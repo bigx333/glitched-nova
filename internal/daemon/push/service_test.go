@@ -21,7 +21,6 @@ type fixture struct {
 	st     *store.Store
 	dir    string
 	clock  time.Time
-	front  string
 	lost   error  // the hub can't look a thread up
 	during func() // runs as the hub looks one up
 }
@@ -45,7 +44,6 @@ func newFixture(t *testing.T) *fixture {
 
 func (f *fixture) restart() *Service {
 	s := New(f.st, f.dir, Hooks{
-		InFront: func(_ context.Context, id string) bool { return id == f.front },
 		Text: func(_ context.Context, ev store.PushEvent) (string, string, bool, error) {
 			if f.during != nil {
 				f.during()
@@ -112,7 +110,7 @@ func TestEachEventIsSentOnce(t *testing.T) {
 	f := newFixture(t)
 	f.ask(t, "r1")
 	f.ask(t, "r1")
-	f.sent(t, "a question", `{"message":{"android":{"notification":{"channel_id":"mygo","icon":"mygo_notification","tag":"nova://thread/th?hub=hub+1"},"priority":"HIGH","ttl":"3600s"},"data":{"link":"nova://thread/th?hub=hub+1"},"notification":{"title":"Nova needs your input"},"token":"address"}}`)
+	f.sent(t, "a question", `{"message":{"android":{"notification":{"channel_id":"mygo","icon":"mygo_notification","tag":"nova://thread/th?hub=hub+1\u0026push=question"},"priority":"HIGH","ttl":"3600s"},"data":{"link":"nova://thread/th?hub=hub+1\u0026push=question"},"notification":{"title":"Nova needs your input"},"token":"address"}}`)
 	f.Service = f.restart()
 	f.ask(t, "r1")
 	f.end(t, "run1", protocol.RunStatusCompleted)
@@ -133,11 +131,6 @@ func TestEachEventIsSentOnce(t *testing.T) {
 
 func TestWhatNeedsNoPush(t *testing.T) {
 	f := newFixture(t)
-	f.front = "phone"
-	f.ask(t, "seen")
-	f.sent(t, "in front")
-	f.front = ""
-	f.sent(t, "in the background again")
 	f.Answered(t.Context(), f.ask(t, "answered"))
 	f.sent(t, "answered")
 	f.Asked(t.Context(), "", protocol.RuntimeRequest{ID: "before", ThreadID: "th"}, f.clock.Add(-time.Minute))
@@ -191,13 +184,6 @@ func TestChangesWhileItSends(t *testing.T) {
 	f.during = func() { f.Answered(t.Context(), protocol.RuntimeRequest{ID: "r1", ThreadID: "th"}) }
 	f.ask(t, "r1")
 	f.sent(t, "answered meanwhile")
-	f.google.OnSend = func() { f.Answered(t.Context(), protocol.RuntimeRequest{ID: "r1b", ThreadID: "th"}) }
-	f.ask(t, "r1b")
-	f.sent(t, "answered too late", "Nova needs your input")
-	if told, _, err := f.store.SeePushPhone(t.Context(), "phone", 0); err != nil || len(told) != 1 || told[0].RequestID != "r1b" {
-		t.Errorf("the phone hears that it shows %v, %v", told, err)
-	}
-	f.google.OnSend = nil
 	f.during = func() { f.register(t, "phone", "second") }
 	f.ask(t, "r2")
 	f.sent(t, "a new address", `"token":"second"`)
@@ -221,10 +207,6 @@ func TestChangesWhileItSends(t *testing.T) {
 	}
 	f.ask(t, "new key")
 	f.sent(t, "a new key", "Nova needs your input")
-	f.during = func() { f.front = "phone" }
-	f.ask(t, "seen")
-	f.sent(t, "in front meanwhile")
-	f.front = ""
 	f.during = func() { f.clock = f.clock.Add(time.Hour) }
 	f.ask(t, "late")
 	f.sent(t, "too late meanwhile")

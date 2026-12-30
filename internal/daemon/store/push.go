@@ -90,20 +90,14 @@ func (s *Store) SignOutPushPhone(ctx context.Context, id, tokenID string) error 
 	})
 }
 
-// SeePushPhone notes that a phone is here now. It returns the last notification
-// that the phone got of each thread, after a time, and the time of the latest.
-func (s *Store) SeePushPhone(ctx context.Context, id string, after int64) (told []protocol.PushTold, to int64, err error) {
-	if err := s.pushWrite(ctx, `UPDATE push_devices SET seen_at = ? WHERE id = ?`, timeToInt64(nowUTC()), id); err != nil {
-		return nil, after, err
-	}
-	rows, err := s.readQuery(ctx, `SELECT o.thread_id, o.request_id, o.done_at FROM push_outbox o WHERE o.phone_id = ? AND o.done_at > ?
-		AND NOT EXISTS (SELECT 1 FROM push_outbox n WHERE n.phone_id = o.phone_id AND n.thread_id = o.thread_id AND n.done_at > o.done_at)
-		ORDER BY o.done_at`, id, max(after, 0))
-	to = after
+// AskedOnPush returns the threads whose questions may have been sent to a phone,
+// the latest first. Android shows at most 50 notifications of an app.
+func (s *Store) AskedOnPush(ctx context.Context, id string) (threads []string, err error) {
+	rows, err := s.readQuery(ctx, `SELECT thread_id FROM push_outbox WHERE phone_id = ? AND request_id != '' GROUP BY thread_id ORDER BY MAX(id) DESC LIMIT 50`, id)
 	for _, r := range rows.Values {
-		told, to = append(told, protocol.PushTold{ThreadID: asString(r[0]), RequestID: asString(r[1])}), asInt64(r[2])
+		threads = append(threads, asString(r[0]))
 	}
-	return told, to, err
+	return threads, err
 }
 
 // SetPushProblem says why the last notification didn't get to a phone, or "".
@@ -158,8 +152,8 @@ func (s *Store) DropPush(ctx context.Context, threadID, requestID string) error 
 
 func dropPush(threadID, requestID string) sqlite.Statement {
 	return sqlite.Statement{
-		SQL:  `UPDATE push_outbox SET done_at = 0 WHERE thread_id = ? AND request_id = ? AND request_id != '' AND done_at IS NULL`, // '' is the end of a run
-		Args: []any{threadID, requestID},
+		SQL:  `UPDATE push_outbox SET done_at = ? WHERE thread_id = ? AND request_id = ? AND request_id != '' AND done_at IS NULL`, // '' is the end of a run
+		Args: []any{timeToInt64(nowUTC()), threadID, requestID},
 	}
 }
 
@@ -202,18 +196,13 @@ func (s *Store) RetryPush(ctx context.Context, p Push, next time.Time) error {
 		timeToInt64(next), p.ID, p.Phone.ID, p.Phone.Token)
 }
 
-// EndPush is done with a notification: done_at is when it was sent, or 0 if it
-// wasn't. One that was sent counts so also if DropPush ended it meanwhile: the
-// phone has it. The older ones of that thread end too: the phone shows only the
-// newest, and an older one would replace it.
+// EndPush is done with a notification. If it was sent, so are the older ones of
+// that thread: the phone shows only the newest, and an older one would replace
+// it.
 func (s *Store) EndPush(ctx context.Context, p Push, sent bool) error {
-	at := int64(0)
-	if sent {
-		at = timeToInt64(nowUTC())
-	}
-	return s.pushWrite(ctx, `UPDATE push_outbox SET done_at = CASE WHEN id = ? THEN ? ELSE 0 END WHERE
-		(id = ? AND (? OR done_at IS NULL) OR ? AND done_at IS NULL AND phone_id = ? AND thread_id = ? AND id < ?)`+sameAddress,
-		p.ID, at, p.ID, sent, sent, p.Phone.ID, p.ThreadID, p.ID, p.Phone.ID, p.Phone.Token)
+	return s.pushWrite(ctx, `UPDATE push_outbox SET done_at = ? WHERE done_at IS NULL AND
+		(id = ? OR ? AND phone_id = ? AND thread_id = ? AND id < ?)`+sameAddress,
+		timeToInt64(nowUTC()), p.ID, sent, p.Phone.ID, p.ThreadID, p.ID, p.Phone.ID, p.Phone.Token)
 }
 
 // SweepPushes forgets the phones that weren't here since then, and older

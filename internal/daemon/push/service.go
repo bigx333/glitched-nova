@@ -20,9 +20,6 @@ const (
 
 // Hooks are what the service asks the hub.
 type Hooks struct {
-	// InFront reports whether the app is in front on a phone, and shows by
-	// itself what happens.
-	InFront func(ctx context.Context, phoneID string) bool
 	// Text returns what a notification says. tell is false if the user isn't
 	// told of the event, or is done with it. After an error it is asked again.
 	Text func(ctx context.Context, ev store.PushEvent) (title, body string, tell bool, err error)
@@ -189,14 +186,14 @@ func (s *Service) deliver(ctx context.Context, p store.Push) error {
 		}
 	}
 	if err == nil {
-		if s.hooks.InFront(ctx, p.Phone.ID) || left() <= 0 {
+		if left() <= 0 {
 			return s.store.EndPush(ctx, p, false)
 		}
 		now, _ := s.keys.get()
 		if stands, err := s.store.PushStands(ctx, p); err != nil || !stands || now != k {
 			return err // It is looked at again if it is still due.
 		}
-		err = s.fcm.send(ctx, k, access, message{to: p.Phone.Token, title: title, body: body, link: notice.ThreadLink(p.ThreadID, p.Phone.HubRef), ttl: left()})
+		err = s.fcm.send(ctx, k, access, message{to: p.Phone.Token, title: title, body: body, link: notice.PushLink(p.ThreadID, p.Phone.HubRef, p.RequestID != ""), ttl: left()})
 	}
 	if ctx.Err() != nil {
 		return ctx.Err() // The hub stops, and tries again when it is back.

@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -13,11 +14,14 @@ import (
 	"testing"
 	"time"
 
+	"glitched-nova/internal/client"
 	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/daemon/push/fakegoogle"
 	"glitched-nova/internal/daemon/server"
+	"glitched-nova/internal/notice"
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/mobile"
+	"glitched-nova/internal/ui/state"
 )
 
 func startPushHub(t *testing.T) (*server.Server, *fakegoogle.Server) {
@@ -43,8 +47,6 @@ type pushedPhone struct {
 	held       atomic.Int32
 	registered atomic.Int32 // how often the app asked Google for its address
 	noGoogle   atomic.Bool
-	ending     atomic.Bool // the app ends before it notes what the hub sent
-	lost       atomic.Int32
 	hubs       atomic.Pointer[map[string]pushHub]
 	address    atomic.Pointer[string]
 }
@@ -69,7 +71,6 @@ func newPushedPhone(t *testing.T, hubs map[string]*server.Server, active string)
 	}
 	p.address.Store(new("address"))
 	push := newPhonePush("phone-1", nil)
-	push.overlap = 100 * time.Millisecond
 	push.pause = 50 * time.Millisecond
 	push.configure = func(_ context.Context, f protocol.PushFirebase) error {
 		if f.ProjectID == "" {
@@ -89,14 +90,6 @@ func newPushedPhone(t *testing.T, hubs map[string]*server.Server, active string)
 	}
 	push.saveHubs = func(hubs map[string]pushHub) { p.hubs.Store(&hubs) }
 	push.serve(p.n, p.MobileHubManager, p.backend)
-	told := push.told
-	push.told = func(want pushWant, status protocol.PushStatus) {
-		if len(status.Told) > 0 && p.ending.Load() {
-			p.lost.Add(1)
-			return
-		}
-		told(want, status)
-	}
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	go push.run(ctx)
@@ -119,14 +112,21 @@ func (p *pushedPhone) note(t *testing.T, when string) phoneNote {
 	return phoneNote{}
 }
 
-// known waits until the hub that sends knows where the app is.
-func (p *pushedPhone) known(t *testing.T, hub string, front bool) {
+// google brings what the hub sent. In front the app gets it, and otherwise the
+// system shows it.
+func (p *pushedPhone) google(t *testing.T, g *fakegoogle.Server, when string) pushedMessage {
 	t.Helper()
-	within(t, fmt.Sprintf("the hub knows that the app is in front: %v", front), func() bool {
-		p.n.push.mu.Lock()
-		defer p.n.push.mu.Unlock()
-		return p.n.push.covered == hub && p.n.push.away.IsZero() == front
-	})
+	var sent []string
+	within(t, when, func() bool { sent = append(sent, g.Take()...); return len(sent) > 0 })
+	var m struct {
+		Message struct {
+			Notification, Data pushedMessage
+		}
+	}
+	if err := json.Unmarshal([]byte(sent[0]), &m); err != nil || len(sent) != 1 {
+		t.Fatalf("%s: sent %q, %v", when, sent, err)
+	}
+	return pushedMessage{Link: m.Message.Data.Link, Title: m.Message.Notification.Title, Body: m.Message.Notification.Body}
 }
 
 func (p *pushedPhone) quiet(t *testing.T, when string) {
@@ -179,15 +179,20 @@ func TestHubSendsWhatThePhoneCannotShow(t *testing.T) {
 		}
 		return *r
 	}
-	link := "nova://thread/" + th.ID + "?hub=" + strings.ReplaceAll(id, ":", "%3A")
+	link := notice.ThreadLink(th.ID, id)
+	question := notice.PushLink(th.ID, id, true)
 	suspend := func() { p.ui.run(p.n.suspend) }
 	resume := func() { p.ui.run(p.n.resume) }
-	done := func(r protocol.RuntimeRequest) {
+	answer := func(r protocol.RuntimeRequest) {
 		t.Helper()
-		within(t, "the hub is done with it", func() bool {
-			rows, err := hub.Store().ReadQuery(ctx, `SELECT 1 FROM push_outbox WHERE request_id = ? AND done_at IS NOT NULL`, r.ID)
-			return err == nil && len(rows.Values) == 1
-		})
+		if err := hub.Store().DismissRuntimeRequest(ctx, r.ID); err != nil {
+			t.Fatal(err)
+		}
+		p.backend.askFor(protocol.HintEvent{Table: protocol.TableRuntimeRequests, Op: protocol.HintUpdate})
+	}
+	sends := func(want bool) {
+		t.Helper()
+		within(t, fmt.Sprint("the hub sends: ", want), func() bool { return p.n.push.sends(id) == want })
 	}
 
 	// Without a key all is as before.
@@ -215,123 +220,97 @@ func TestHubSendsWhatThePhoneCannotShow(t *testing.T) {
 	p.noGoogle.Store(true)
 	resume()
 	p.ui.eventually(t, "the settings say why", func() bool { return strings.Contains(p.st.PhonePushProblem, "no Google services") })
-	if p.n.push.covers(id) || len(phonesOf(t, hub)) != 0 {
+	if p.n.push.sends(id) || len(phonesOf(t, hub)) != 0 {
 		t.Error("a phone without Google's services")
 	}
 	p.noGoogle.Store(false)
-	suspend()
 	resume()
-	p.known(t, id, true)
-	if !slices.Equal(phonesOf(t, hub), []string{"phone-1"}) || !p.n.push.covers(id) {
+	sends(true)
+	if !slices.Equal(phonesOf(t, hub), []string{"phone-1"}) {
 		t.Fatalf("the hub has the phones %q", phonesOf(t, hub))
 	}
 	p.ui.eventually(t, "that is over", func() bool { return p.st.PhonePushProblem == "" })
-
-	// In front the app shows it itself, and otherwise the hub does.
-	first := ask()
-	if n := p.note(t, "in front"); n.id != link {
-		t.Fatalf("in front: %+v", n)
+	// The app's own from before goes as it did.
+	answer(oldest)
+	if n := p.note(t, "after the first answer"); n != (phoneNote{id: link}) {
+		t.Errorf("after the first answer: %+v", n)
 	}
-	done(first)
+
+	// From here on only the hub's are shown. In front, the system leaves that to
+	// the app.
+	first := ask()
+	m := p.google(t, google, "in front")
+	p.quiet(t, "before the hub's comes")
+	p.n.arrived(m)
+	if n := p.note(t, "in front"); n != (phoneNote{id: question, title: "Nova needs your input", body: "Deploy"}) {
+		t.Errorf("in front: %+v", n)
+	}
 	p.ui.run(func() {
 		works()
 		p.n.suspend()
 	})
-	if p.held.Load() != 1 {
-		t.Error("the app doesn't stay until the hub sends")
+	if p.held.Load() != 0 {
+		t.Error("the app stays in the background, although the hub sends")
 	}
-	p.known(t, id, false)
-	within(t, "the app leaves it to the hub", func() bool { return p.held.Load() == 0 && p.n.push.sends(id) })
-	if got := google.Take(); len(got) != 0 {
-		t.Errorf("sent for what the app shows: %q", got)
-	}
-	last := ask()
-	var sent []string
-	within(t, "the hub sends it", func() bool { sent = append(sent, google.Take()...); return len(sent) > 0 })
-	if len(sent) != 1 || !strings.Contains(sent[0], link) {
-		t.Errorf("sent %q", sent)
+	second := ask()
+	if m := p.google(t, google, "in the background"); m.Link != question {
+		t.Errorf("in the background: %+v", m)
 	}
 	p.quiet(t, "while the hub sends")
-	// The hub's has taken the place of the first one.
-	answer := func(r protocol.RuntimeRequest) {
-		t.Helper()
-		if err := hub.Store().DismissRuntimeRequest(ctx, r.ID); err != nil {
-			t.Fatal(err)
-		}
-		p.backend.askFor(protocol.HintEvent{Table: protocol.TableRuntimeRequests, Op: protocol.HintUpdate})
-	}
+
+	// The question's goes once nothing waits any more, and that of a run stays.
 	answer(first)
-	p.quiet(t, "after an answer to the one before")
-
-	// A newer one that wasn't sent doesn't hide it.
-	done(last)
-	google.Refuse(400, "", "")
-	refused := ask()
-	done(refused)
-	p.ui.eventually(t, "the app heard of it", func() bool {
-		return slices.ContainsFunc(p.st.ActiveRequests[th.ID], func(r protocol.RuntimeRequest) bool { return r.ID == refused.ID })
-	})
-	google.Refuse(0, "", "")
-
-	// The app was ended meanwhile, so it doesn't know what the hub sent, and it
-	// ends again before it has noted that. The question's notification still goes
-	// once there is an answer.
-	p.ui.run(func() { clear(p.n.open) })
-	p.ending.Store(true)
-	resume()
-	within(t, "the hub tells what it sent", func() bool { return p.lost.Load() == 1 })
-	p.ending.Store(false)
-	p.n.push.change(func(w *pushWant) { w.token++ })
-	p.ui.eventually(t, "the app knows what it shows", func() bool { return p.n.open[link] == last.Key() })
-	for len(p.notes) > 0 {
-		<-p.notes
-	}
-	answer(last)
 	p.quiet(t, "while the thread asks something else")
-	answer(oldest)
-	answer(refused)
-	if n := p.note(t, "after the answer"); n != (phoneNote{id: link}) {
+	answer(second)
+	if n := p.note(t, "after the answer"); n != (phoneNote{id: question}) {
 		t.Errorf("after the answer: %+v", n)
 	}
-	within(t, "the app is through with them", func() bool { return (*p.hubs.Load())[id].ToldTo > 0 })
 
-	// What the hub tells late doesn't count for the app's own since then.
-	own := ask()
-	p.note(t, "in front again")
-	p.n.push.mu.Lock()
-	want := p.n.push.want
-	p.n.push.mu.Unlock()
-	p.n.push.told(want, protocol.PushStatus{Told: []protocol.PushTold{{ThreadID: th.ID, RequestID: last.ID}}, ToldTo: 1})
-	p.ui.run(func() {
-		if got := p.n.open[link]; got != own.Key() {
-			t.Errorf("the app shows %q, and thinks it is %q", own.Key(), got)
-		}
+	// So too if the app was ended meanwhile, and doesn't know what the hub sent.
+	p.ui.run(func() { clear(p.n.pushed) })
+	resume()
+	if n := p.note(t, "back again"); n != (phoneNote{id: question}) {
+		t.Errorf("back again: %+v", n)
+	}
+
+	// While Google refuses, the app shows them itself. The hub's test is a success.
+	google.Refuse(400, "", "")
+	ask()
+	within(t, "the hub notes the refusal", func() bool {
+		phones, err := hub.Store().PushPhones(ctx)
+		return err == nil && len(phones) == 1 && phones[0].Problem != ""
 	})
-
-	// While Google refuses, the hub doesn't count. Its test is a success.
+	resume()
+	sends(false)
+	own := ask()
+	if n := p.note(t, "while Google refuses"); n.id != link {
+		t.Errorf("while Google refuses: %+v", n)
+	}
+	within(t, "the hub is done with it", func() bool {
+		rows, err := hub.Store().ReadQuery(ctx, `SELECT 1 FROM push_outbox WHERE request_id = ? AND done_at IS NOT NULL`, own.ID)
+		return err == nil && len(rows.Values) == 1
+	})
+	google.Refuse(0, "", "")
 	if err := app.Call(ctx, protocol.MethodPushTest, protocol.PushPhoneParams{PhoneID: "phone-1"}, nil); err != nil {
 		t.Fatal(err)
 	}
-	if p.n.push.covers(id) {
-		t.Error("the app relies on a hub that Google refuses")
-	}
-	suspend()
-	p.known(t, id, false)
 	resume()
-	p.known(t, id, true)
+	sends(true)
 
-	// The key goes while the app is in front, so all is as before.
+	// The key goes, so all is as before.
 	if err := app.Call(ctx, protocol.MethodPushRemoveKeys, nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	p.ui.run(works)
-	suspend()
-	p.ui.eventually(t, "the app stays itself", func() bool { return !p.n.push.covers(id) && p.held.Load() == 1 })
+	resume()
+	sends(false)
+	if n := len(phonesOf(t, hub)); n != 0 {
+		t.Errorf("the hub still has %d phones, and would send with a new key", n)
+	}
 	if err := app.Call(ctx, protocol.MethodPushSetKeys, google.Keys(), nil); err != nil {
 		t.Fatal(err)
 	}
 	resume()
-	p.known(t, id, true)
+	sends(true)
 
 	// The switch, off and on.
 	p.ui.run(func() { p.n.set(false) })
@@ -360,14 +339,14 @@ func TestPhoneLeavesAllHubs(t *testing.T) {
 	if err := p.SwitchHub(t.Context(), hostOf(b)); err != nil {
 		t.Fatal(err)
 	}
-	within(t, "both know it", func() bool { return p.n.push.covers(hostOf(b)) && len(phonesOf(t, a)) == 1 })
+	within(t, "both know it", func() bool { return p.n.push.sends(hostOf(b)) && len(phonesOf(t, a)) == 1 })
 
 	// What the other hub sends while the app is in front, only the app can show.
-	p.ui.run(func() {
-		p.n.arrived(pushedMessage{Link: "nova://thread/t?hub=" + hostOf(b), Title: "Turn completed"})
-		p.n.arrived(pushedMessage{Link: "nova://thread/t?hub=" + hostOf(a), Title: "Run failed"})
-		p.n.arrived(pushedMessage{Title: "Notifications from your hub work"})
-	})
+	// It shows none about the thread on screen.
+	p.ui.run(func() { p.n.sh.ActiveThreadID = "t" })
+	p.n.arrived(pushedMessage{Link: notice.PushLink("t", hostOf(b), false), Title: "Turn completed"})
+	p.n.arrived(pushedMessage{Link: notice.PushLink("t", hostOf(a), false), Title: "Run failed"})
+	p.n.arrived(pushedMessage{Title: "Notifications from your hub work"})
 	if n := p.note(t, "the other hub"); n.title != "Run failed" {
 		t.Errorf("the other hub: %+v", n)
 	}
@@ -398,11 +377,10 @@ func TestPushAsksForNoPermission(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := newPushedPhone(t, map[string]*server.Server{hostOf(hub): hub}, hostOf(hub))
-	within(t, "the hub knows the phone", func() bool { return p.n.push.covers(hostOf(hub)) })
+	within(t, "the hub knows the phone", func() bool { return p.n.push.sends(hostOf(hub)) })
 	was := p.registered.Load()
 	p.allowed.Store(false)                           // in the system's settings
 	p.n.push.change(func(w *pushWant) { w.token++ }) // before the app has seen it
-	within(t, "the app looked", func() bool { return !p.n.push.covers(hostOf(hub)) })
 	p.ui.run(p.n.resume)
 	p.ui.eventually(t, "the switch is off", func() bool { return !p.n.allows })
 	time.Sleep(200 * time.Millisecond)
@@ -411,7 +389,7 @@ func TestPushAsksForNoPermission(t *testing.T) {
 	}
 }
 
-// fakePushHub answers as a hub that knows the phone once it has registered.
+// fakePushHub answers as a hub that keeps the phone's address.
 type fakePushHub struct {
 	project  string
 	away     bool
@@ -424,12 +402,16 @@ func (h *fakePushHub) call(_ context.Context, method string, params, result any)
 	if h.away {
 		return errors.New("no answer")
 	}
-	if method == protocol.MethodPushRegister {
+	switch method {
+	case protocol.MethodPushUnregister:
+		h.address = ""
+		return nil
+	case protocol.MethodPushRegister:
 		h.register++
+		h.address = params.(protocol.PushRegisterParams).Token
 		if h.during != nil {
 			h.during()
 		}
-		h.address = params.(protocol.PushRegisterParams).Token
 	}
 	status := result.(*protocol.PushStatus)
 	if h.project != "" {
@@ -447,8 +429,7 @@ func newTestPush(hubs map[string]*fakePushHub, address *string) *phonePush {
 	p.register = func(context.Context) (string, error) { return *address, nil }
 	p.allowed = func() bool { return true }
 	p.dial = func(hub string) (pushCall, func(), error) { return hubs[hub].call, func() {}, nil }
-	p.told = func(pushWant, protocol.PushStatus) {}
-	p.changed = func() {}
+	p.asked = func(string, []string) {}
 	p.problem = func(string) {}
 	p.saveHubs = func(map[string]pushHub) {}
 	return p
@@ -459,72 +440,52 @@ func (p *phonePush) step(t *testing.T, fn func(w *pushWant)) {
 	t.Helper()
 	p.change(fn)
 	<-p.wake
-	p.settle(t.Context(), p.want)
-	if p.want.on {
-		p.renew(t.Context(), p.want)
-	}
+	p.settle(t.Context())
 }
 
-func TestPushFollowsTheHubsProject(t *testing.T) {
-	address := "one"
-	hub := &fakePushHub{project: "p"}
-	p := newTestPush(map[string]*fakePushHub{"a": hub}, &address)
-	p.step(t, func(w *pushWant) { *w = pushWant{link: &pushLink{"a", hub.call}, on: true, may: true, front: true} })
-	if !p.covers("a") {
-		t.Fatal("the hub doesn't send")
-	}
-	hub.project = "another"
-	p.step(t, func(w *pushWant) { w.link = &pushLink{"a", hub.call} })
-	if p.covers("a") {
-		t.Error("the app relies on an address of the project before, on a new link")
-	}
-	hub.project = "p"
-	hub.during = func() { hub.project = "another" }
-	p.step(t, func(w *pushWant) { w.token++ })
-	if hub.register != 2 || p.covers("a") {
-		t.Errorf("after %d registrations, the last while the project changed, the app relies on the hub: %v", hub.register, p.covers("a"))
-	}
-	var why string
-	p.problem = func(s string) { why = s }
-	p.step(t, func(w *pushWant) { w.front = false })
-	if p.covers("a") || !strings.Contains(why, "started again") {
-		t.Errorf("the app relies on an address of the project before; it says %q", why)
-	}
-}
-
-// What the hub knew of the last time that the app was away says nothing of this
-// time.
-func TestEachTimeAwayCountsAnew(t *testing.T) {
-	address := "one"
-	hub := &fakePushHub{project: "p"}
-	p := newTestPush(map[string]*fakePushHub{"a": hub}, &address)
-	p.overlap = 0
-	p.step(t, func(w *pushWant) { *w = pushWant{link: &pushLink{"a", hub.call}, on: true, may: true, front: true} })
-	p.step(t, func(w *pushWant) { w.front = false })
-	if !p.sends("a") {
-		t.Fatal("the hub doesn't send")
-	}
-	p.change(func(w *pushWant) { w.front = true })
-	p.change(func(w *pushWant) { w.front = false })
-	if p.sends("a") {
-		t.Error("the app relies on the hub before it knows")
-	}
-	p.step(t, func(*pushWant) {})
-	if !p.sends("a") {
-		t.Error("the hub doesn't send again")
-	}
-}
-
-func TestPushTriesAgain(t *testing.T) {
+// Only the hub's answer changes who shows the notifications.
+func TestTheHubSaysWhetherItSends(t *testing.T) {
 	address := "one"
 	hub := &fakePushHub{project: "p", away: true}
 	p := newTestPush(map[string]*fakePushHub{"a": hub}, &address)
 	p.pause = time.Millisecond
-	p.step(t, func(w *pushWant) { *w = pushWant{link: &pushLink{"a", hub.call}, on: true, may: true, front: true} })
+	p.step(t, func(w *pushWant) { *w = pushWant{link: &pushLink{"a", hub.call}, on: true, may: true} })
+	if p.sends("a") {
+		t.Error("before it has answered")
+	}
+	hub.away = false
 	select {
 	case <-p.wake:
 	case <-time.After(10 * time.Second):
-		t.Error("the app doesn't call the hub again after an error")
+		t.Fatal("the app doesn't call the hub again after an error")
+	}
+	if p.settle(t.Context()); !p.sends("a") {
+		t.Error("registered, but the app shows them")
+	}
+	visit := func(w *pushWant) { w.visit++ }
+	p.pause = time.Hour
+	hub.away = true
+	if p.step(t, visit); !p.sends("a") {
+		t.Error("the hub doesn't answer, so it may still send, but the app shows them too")
+	}
+	p.step(t, func(w *pushWant) {
+		w.link = &pushLink{"a", func(context.Context, string, any, any) error { return client.ErrClientClosed }}
+	})
+	if !p.sends("a") {
+		t.Error("the link was closed, so the hub may still send, but the app shows them too")
+	}
+	p.step(t, func(w *pushWant) { w.link = &pushLink{"a", hub.call} })
+	hub.away = false
+
+	// The project changes while the phone registers, and then for good.
+	hub.during = func() { hub.project = "another" }
+	if p.step(t, visit); p.sends("a") {
+		t.Error("the app relies on an address of the project before")
+	}
+	var why string
+	p.problem = func(s string) { why = s }
+	if p.step(t, visit); p.sends("a") || hub.address != "" || !strings.Contains(why, "started again") {
+		t.Errorf("another project: the hub has %q, and the app says %q", hub.address, why)
 	}
 }
 
@@ -533,7 +494,7 @@ func TestSwitchOffStopsARegistration(t *testing.T) {
 	hub := &fakePushHub{project: "p"}
 	p := newTestPush(map[string]*fakePushHub{"a": hub}, &address)
 	p.saveHubs = func(map[string]pushHub) { p.change(func(w *pushWant) { w.on = false }) }
-	p.step(t, func(w *pushWant) { *w = pushWant{link: &pushLink{"a", hub.call}, on: true, may: true, front: true} })
+	p.step(t, func(w *pushWant) { *w = pushWant{link: &pushLink{"a", hub.call}, on: true, may: true} })
 	if hub.register != 0 {
 		t.Error("the phone is registered after the user turned notifications off")
 	}
@@ -546,9 +507,7 @@ func TestEachHubGetsTheNewAddress(t *testing.T) {
 	a, b, none := &fakePushHub{project: "p"}, &fakePushHub{project: "p"}, &fakePushHub{}
 	p := newTestPush(map[string]*fakePushHub{"a": a, "b": b, "none": none}, &address)
 	use := func(id string, hub *fakePushHub) {
-		p.step(t, func(w *pushWant) {
-			*w = pushWant{link: &pushLink{id, hub.call}, on: true, may: true, front: true, token: w.token}
-		})
+		p.step(t, func(w *pushWant) { *w = pushWant{link: &pushLink{id, hub.call}, on: true, may: true, token: w.token} })
 	}
 	use("a", a)
 	use("b", b)
@@ -561,8 +520,41 @@ func TestEachHubGetsTheNewAddress(t *testing.T) {
 	}
 	a.away = false
 	was := b.register
-	p.step(t, func(w *pushWant) { w.front = false })
+	p.step(t, func(w *pushWant) { w.visit++ })
 	if a.address != "two" || b.register != was {
 		t.Errorf("once it is back, the hub has %q; the other was told %d times more", a.address, b.register-was)
+	}
+}
+
+// A question of a closed app's time goes only once the app has the hub's list.
+func TestPushedQuestionsWaitForTheList(t *testing.T) {
+	st := state.NewAppState(nil)
+	st.ActiveHub.ID = "h"
+	var removed []string
+	n := &phoneNotifier{st: st, remove: func(id string) { removed = append(removed, id) }}
+	pass := func(listed bool) int {
+		n.forgetPushed(func(string) bool { return listed })
+		if n.posted != nil {
+			<-n.posted
+		}
+		return len(removed)
+	}
+	set := func(status protocol.RuntimeRequestStatus) {
+		st.ActiveRequests["t"] = []protocol.RuntimeRequest{{ID: "1", ThreadID: "t", Status: status}}
+	}
+	set(protocol.RequestStatusResolved)
+	n.expect("t", "h", true)
+	n.expect("t", "h", false)
+	n.expect("t", "another", false)
+	if pass(false) != 0 {
+		t.Error("removed, although the hub may have asked again")
+	}
+	set(protocol.RequestStatusPending)
+	if pass(true) != 0 {
+		t.Error("removed while it waits")
+	}
+	set(protocol.RequestStatusResolved)
+	if pass(false) != 1 || removed[0] != notice.PushLink("t", "h", true) {
+		t.Errorf("after the answer: removed %q", removed)
 	}
 }

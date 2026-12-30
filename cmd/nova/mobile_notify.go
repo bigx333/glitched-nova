@@ -50,8 +50,8 @@ type phoneNotifier struct {
 	// their requests. It is saved, as they stay when the system ends the app.
 	open     map[string]string
 	saveOpen func(map[string]string)
-	fresh    map[string]bool // Those that the app showed itself since it is back.
-	posted   chan struct{}   // Closed once the last one is shown or removed.
+	pushed   map[string]pushedQuestion // By notification. The hub names them again.
+	posted   chan struct{}             // Closed once the last one is shown or removed.
 
 	want     bool // What the user chose.
 	chosen   bool // The user used the switch, or was asked.
@@ -69,10 +69,10 @@ type phoneNotifier struct {
 // system is known to allow them.
 func (n *phoneNotifier) active() bool { return n.want && n.allows }
 
-// tellPush has the hub know what the user wants and sees.
+// tellPush has the hub know what the user wants.
 func (n *phoneNotifier) tellPush() {
-	on, may, front := n.want, n.active(), !n.hidden
-	n.push.change(func(w *pushWant) { w.on, w.may, w.front = on, may, front })
+	on, may := n.want, n.active()
+	n.push.change(func(w *pushWant) { w.on, w.may = on, may })
 }
 
 // start connects the shell, with what the user chose before, if anything.
@@ -134,22 +134,11 @@ func (n *phoneNotifier) check(ask bool) {
 }
 
 // suspend is called as the app goes to the background. The system soon stops
-// it there, so while an agent works it asks for the time that it can get, or until
+// it there, so while an agent works it asks for the time that it can get, unless
 // the hub sends the notifications.
 func (n *phoneNotifier) suspend() {
 	n.hidden = true
-	n.tellPush()
-	n.hold()
-}
-
-// hold is called as the app goes to the background, and there as the app may leave
-// the notifications to the hub, or no longer.
-func (n *phoneNotifier) hold() {
-	sends := n.push.sends(n.st.ActiveHub.ID)
-	if sends {
-		n.letGo()
-	}
-	if n.hidden && n.release == nil && n.active() && !sends && n.waiting() {
+	if n.release == nil && n.active() && !n.push.sends(n.st.ActiveHub.ID) && n.waiting() {
 		n.release = n.keepRunning("Waiting for your agents")
 		n.after(&n.max, phoneHoldMax, n.letGo)
 	}
@@ -213,9 +202,8 @@ func (n *phoneNotifier) letGo() {
 // resume is called as the app is back. The user may have been in the settings.
 func (n *phoneNotifier) resume() {
 	n.hidden = false
-	clear(n.fresh)
 	n.letGo()
-	n.tellPush()
+	n.push.change(func(w *pushWant) { w.visit++ })
 	n.check(false)
 }
 
@@ -223,34 +211,27 @@ func (n *phoneNotifier) resume() {
 // so a thread has one notification at most.
 // request is the key of the one that it is about, or "".
 func (n *phoneNotifier) tell(threadID, request, title, subtitle, body string) {
-	if n.hidden && n.push.sends(n.st.ActiveHub.ID) {
-		return // The hub says later what got here.
+	if hub := n.st.ActiveHub.ID; n.push.sends(hub) {
+		if request != "" {
+			n.expect(threadID, hub, false)
+		}
+		return
 	}
 	id := n.link(threadID)
-	n.note(id, request)
-	if n.fresh == nil {
-		n.fresh = make(map[string]bool)
+	if n.open[id] != request {
+		if n.open == nil {
+			n.open = make(map[string]string)
+		}
+		if n.open[id] = request; request == "" {
+			delete(n.open, id)
+		}
+		n.saveOpen(maps.Clone(n.open))
 	}
-	n.fresh[id] = true
 	n.post(func() {
 		if err := n.show(id, title, subtitle, body); err != nil {
 			log.Printf("nova mobile: notification: %v", err)
 		}
 	})
-}
-
-// note records which request the notification id asks about, or "" for none.
-func (n *phoneNotifier) note(id, request string) {
-	if n.open[id] == request {
-		return
-	}
-	if n.open == nil {
-		n.open = make(map[string]string)
-	}
-	if n.open[id] = request; request == "" {
-		delete(n.open, id)
-	}
-	n.saveOpen(maps.Clone(n.open))
 }
 
 // link is the ID of the notification about a thread of the hub on screen.
@@ -273,25 +254,17 @@ func (n *phoneNotifier) post(fn func()) {
 
 // forgetAnswered removes the notifications of requests that no longer wait for
 // the user. One that the app doesn't know of goes only if the hub has just
-// listed all of its thread's, which listed tells. None goes while the hub may
-// have put another in its place, or while the thread asks something else, whose
-// notification that may be by now.
+// listed all of its thread's, which listed tells.
 func (n *phoneNotifier) forgetAnswered(listed func(threadID string) bool) {
-	hub := n.st.ActiveHub.ID
-	if n.active() && !n.push.knows(hub) {
-		return
-	}
+	n.forgetPushed(listed)
 	for id, request := range n.open {
 		threadID, _, _ := strings.Cut(request, "/")
 		if id != n.link(threadID) {
 			continue // Of another hub.
 		}
 		all := n.st.ActiveRequests[threadID]
-		known := slices.ContainsFunc(all, func(req protocol.RuntimeRequest) bool { return req.Key() == request })
-		asks := slices.ContainsFunc(all, func(req protocol.RuntimeRequest) bool {
-			return req.Status == protocol.RequestStatusPending && (req.Key() == request || n.push.sender(hub))
-		})
-		if asks || !known && !listed(threadID) {
+		i := slices.IndexFunc(all, func(req protocol.RuntimeRequest) bool { return req.Key() == request })
+		if i >= 0 && all[i].Status == protocol.RequestStatusPending || i < 0 && !listed(threadID) {
 			continue
 		}
 		n.post(func() {

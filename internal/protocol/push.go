@@ -20,17 +20,9 @@ type PushStatus struct {
 	KeyID      string        `json:"keyId,omitempty"`      // names the secret key, which never leaves the hub
 	KeyProblem string        `json:"keyProblem,omitempty"` // why the hub can't use the keys that it has
 	Phones     []PushPhone   `json:"phones"`
-	// Told answers push.presence: the last notification that the phone got of
-	// each thread, after the time that it named. ToldTo is the time to name next.
-	Told   []PushTold `json:"told,omitempty"`
-	ToldTo int64      `json:"toldTo,omitempty"`
-}
-
-// PushTold is what a phone shows of a thread: a request, which it removes once
-// there is an answer, or the end of a run.
-type PushTold struct {
-	ThreadID  string `json:"threadId"`
-	RequestID string `json:"requestId,omitempty"`
+	// Asked answers push.register: the threads whose questions may have been sent
+	// to that phone.
+	Asked []string `json:"asked,omitempty"`
 }
 
 // PushPhone is a phone that the hub sends notifications to.
@@ -60,7 +52,7 @@ type PushSetKeysParams struct {
 }
 
 // PushRegisterParams tells the hub where to send a phone's notifications. A
-// phone says so each time it connects.
+// phone says so each time it connects or its app comes to the front.
 type PushRegisterParams struct {
 	PhoneID string `json:"phoneId"` // made up by the phone
 	Name    string `json:"name"`
@@ -71,14 +63,4 @@ type PushRegisterParams struct {
 
 type PushPhoneParams struct {
 	PhoneID string `json:"phoneId"`
-}
-
-// PushPresenceParams says whether the app is in front on a phone, which then
-// shows by itself what happens. It holds for the connection that it comes on.
-// The hub handles calls side by side, so a phone waits for the answer before it
-// says something else.
-type PushPresenceParams struct {
-	PhoneID string `json:"phoneId"`
-	InFront bool   `json:"inFront"`
-	ToldTo  int64  `json:"toldTo,omitempty"` // the last PushStatus.ToldTo that the phone is through with
 }

@@ -134,29 +134,11 @@ func TestTheHubPushesToPhones(t *testing.T) {
 
 	hide("true")
 
-	// In front, the app shows it by itself. A phone that is gone can't say so.
-	call(protocol.MethodPushPresence, protocol.PushPresenceParams{PhoneID: "pixel", InFront: true})
-	ask(other)
-	time.Sleep(500 * time.Millisecond)
-	if got := google.Take(); len(got) > 0 {
-		t.Errorf("in front: %q", got)
+	// The phone hears which threads have asked, to remove what has an answer.
+	if got := call(protocol.MethodPushRegister, me).Asked; len(got) != 4 || got[0] != other.ID {
+		t.Errorf("the phone hears of questions in %q", got)
 	}
 	_ = phone.Close()
-	// This one is there, but reads nothing any more.
-	still, _, err := websocket.Dial(ctx, hub.WSURL(), &websocket.DialOptions{HTTPHeader: http.Header{"X-Nova-Token": {"phone-login"}}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer still.CloseNow()
-	if err := still.Write(ctx, websocket.MessageText, []byte(`{"id":1,"method":"push.presence","params":{"phoneId":"pixel","inFront":true}}`)); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := still.Read(ctx); err != nil {
-		t.Fatal(err)
-	}
-	ask(here)
-	wants("after the phone was gone", here.ID, "Nova needs your input")
-	_ = still.CloseNow()
 
 	// The machine is away as it asks, and as that is answered.
 	away := func(change func(context.Context) error) {
