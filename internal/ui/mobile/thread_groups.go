@@ -142,6 +142,14 @@ func newGroupsUI() *groupsUI {
 	return &groupsUI{choosing: ui.NewSignal(false), folded: map[string]bool{}, subagents: map[string]bool{}}
 }
 
+// onlyDrafts keeps the subagents that show, for when the phone is back on the
+// hub. See keepsDrafts.
+func (gu *groupsUI) onlyDrafts() any {
+	next := newGroupsUI()
+	next.subagents = gu.subagents
+	return next
+}
+
 // renderGroupingSheet chooses how threads are grouped, here and in the
 // desktop's sidebar.
 func renderGroupingSheet(st *state.AppState, s *Shell) {

@@ -43,7 +43,8 @@ func (v *inboxView) addSubagents(st *state.AppState, s *Shell, bucket string, th
 	}
 	for _, sub := range subs {
 		v.threads[sub.ID] = sub.Thread
-		v.items = append(v.items, inboxItem{key: "subagent-" + sub.ID, bucket: bucket, under: th.ID, id: sub.ID, depth: sub.Depth})
+		// It can show twice: under its parent too, if that needs the user.
+		v.items = append(v.items, inboxItem{key: "subagent-" + th.ID + "-" + sub.ID, bucket: bucket, under: th.ID, id: sub.ID, depth: sub.Depth})
 	}
 }
 
@@ -84,20 +85,22 @@ func renderSubagentRow(st *state.AppState, s *Shell, sub protocol.Thread, depth 
 	if threadNeedsYou(st, sub) {
 		meta, ink = st.AttentionLabel(sub), p.WarningInk
 	}
-	place := st.HostPlace(sub.HostID)
-	label := title
-	if meta != "" {
-		label += ", " + meta
+	place, status := st.HostPlace(sub.HostID), threadStatus(st, state.SubagentForGlyph(sub))
+	says := meta
+	if says == "" { // only the glyph says it
+		if _, says = agentStatus(st, sub); status == StatusSettled {
+			says = "Done"
+		}
 	}
 	row := ui.Row().Key("subagent-"+sub.ID).
 		Style(style.Width(style.Fill), style.MinHeight(RowHeightTwoLine), style.Padding(6, ScreenMargin, 6, ScreenMargin+IconRow+rowGap+float32(depth)*12), style.Gap(rowGap), style.Align(style.Center)).
-		Role(ui.RoleButton).Label(label + ", " + place.Description()).
+		Role(ui.RoleButton).Label(title + ", " + says + ", " + place.Description()).
 		OnClick(func() {
 			mygo.Haptics.Selection()
 			s.openThread(st, sub.ID)
 		})
 	PressFill(row, p).Children(func() {
-		StatusGlyph(threadStatus(st, state.SubagentForGlyph(sub)))
+		StatusGlyph(status)
 		ui.Column().Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Gap(2)).Children(func() {
 			Label(RowTitle, title, p.TextSecondary).Style(style.SingleLine(true), style.Width(style.Fill))
 			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center)).Children(func() { metaWithPlace(meta, ink, place) })

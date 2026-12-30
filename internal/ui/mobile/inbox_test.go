@@ -299,7 +299,7 @@ func TestInboxCardEndsAfterSubagents(t *testing.T) {
 		t.Errorf("folded: %q", got)
 	}
 	perHub(sh, newGroupsUI).subagents["s1"] = true
-	if got := last(); !slices.Equal(got, []string{"subagent-x"}) {
+	if got := last(); !slices.Equal(got, []string{"subagent-s1-x"}) {
 		t.Errorf("open: %q", got)
 	}
 }
@@ -337,4 +337,69 @@ func TestInboxStaysWhereSubagentsComeAbove(t *testing.T) {
 	if now := findRect(t, tt, seen); now != was {
 		t.Errorf("without them %s was at %+v, is at %+v", seen, was, now)
 	}
+}
+
+// A subagent that needs the user has a row of its own beside its parent's. What
+// is under it shows below both, each time as another row of the list.
+func TestInboxShowsASubagentUnderTwoRows(t *testing.T) {
+	st, sh, tt := settledPhone(1)
+	defer tt.Close()
+	st.Threads[0].Settled, st.Threads[0].Disposition = false, protocol.DispositionOpen
+	st.Threads[0].NeedsAttention = true
+	st.UpsertThread(protocol.Thread{ID: "sub", Kind: protocol.ThreadKindSubagent, ParentThreadID: "s0", Title: "Helper"})
+	st.UpsertThread(protocol.Thread{ID: "deep", Kind: protocol.ThreadKindSubagent, ParentThreadID: "sub", Title: "Deep helper"})
+	st.ActiveRequests["sub"] = []protocol.RuntimeRequest{{ID: "r", ThreadID: "sub", Status: protocol.RequestStatusPending}}
+	perHub(sh, newGroupsUI).subagents["s0"] = true
+	perHub(sh, newGroupsUI).subagents["sub"] = true
+	sh.ActivityBucket = bucketInbox
+	seen, deep := map[string]bool{}, 0
+	for _, it := range newInboxView(st, sh, tt.Now()).items {
+		if seen[it.key] {
+			t.Errorf("two rows with the key %q", it.key)
+		}
+		seen[it.key] = true
+		if it.id == "deep" {
+			deep++
+		}
+	}
+	if deep != 2 {
+		t.Errorf("the subagent of the subagent shows %d times: %v", deep, seen)
+	}
+}
+
+// The subagents that show stay so while the phone is on another hub, which has
+// its own.
+func TestInboxKeepsOpenSubagentsPerHub(t *testing.T) {
+	st, _, tt := settledPhone(1)
+	defer tt.Close()
+	list, first := st.Threads, st.ActiveHub
+	visit := func(hub state.HubProfileView) {
+		st.ResetForHubSwitch()
+		st.ActiveHub, st.Threads = hub, list
+		st.UpsertThread(protocol.Thread{ID: "x", Kind: protocol.ThreadKindSubagent, ParentThreadID: "s0", Title: "Helper"})
+		st.Touch(state.DomainThreads, state.DomainData, state.DomainConnection)
+		advanceFrames(tt, 300*time.Millisecond)
+	}
+	visit(first)
+	press(t, tt, "Settled thread 0, 1 subagent, collapsed")
+	wantTexts(t, tt, "Helper")
+	other := first
+	other.ID, other.Name = "hub-2", "Laptop"
+	visit(other)
+	wantTexts(t, tt, "1 subagent, collapsed")
+	visit(first)
+	wantTexts(t, tt, "1 subagent, expanded", "Helper")
+}
+
+// A subagent from before they had a state of their own says what its glyph shows.
+func TestOldSubagentSaysItsStatus(t *testing.T) {
+	st, sh, tt := settledPhone(1)
+	defer tt.Close()
+	for id, status := range map[string]protocol.ThreadStatus{"a": protocol.ThreadStatusWorking, "b": protocol.ThreadStatusError, "c": protocol.ThreadStatusIdle} {
+		st.UpsertThread(protocol.Thread{ID: id, Kind: protocol.ThreadKindSubagent, ParentThreadID: "s0", Title: "Helper " + id, Status: status})
+	}
+	perHub(sh, newGroupsUI).subagents["s0"] = true
+	st.Touch(state.DomainThreads)
+	advanceFrames(tt, 300*time.Millisecond)
+	wantTexts(t, tt, "Helper a, Running, ", "Helper b, Error, ", "Helper c, Done, ")
 }
