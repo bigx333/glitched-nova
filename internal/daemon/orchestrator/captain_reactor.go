@@ -488,12 +488,9 @@ func (e *Engine) storeForTurnLocked(
 		open := protocol.DispositionOpen
 		upd.Disposition, upd.ClearSnooze = &open, true
 	}
-	chosen := upd.ProviderID == nil && (providerID != thread.ProviderID || modelID != thread.ModelID) || upd.Effort == nil && effort != thread.Effort
-	if chosen {
-		_ = e.store.ChooseForThread(ctx, thread, providerID, modelID, effort)
-	}
+	chosen := providerID != thread.ProviderID || modelID != thread.ModelID || effort != thread.Effort
 	if chosen || reopen || upd.ProviderID != nil || upd.Effort != nil || upd.Speed != nil || upd.PermissionMode != nil {
-		if updated, err := e.store.UpdateThread(ctx, upd); err == nil {
+		if updated, err := e.store.UpdateThreadForTurn(ctx, upd, thread, providerID, modelID, effort); err == nil {
 			thread = updated
 			permMode = e.cappedAccess(ctx, thread.ID, permMode) // The user may have lowered it just now.
 		}

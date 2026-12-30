@@ -211,6 +211,29 @@ func TestAMessageChangesOnlyWhatItNames(t *testing.T) {
 	}
 }
 
+// A message names a model in a thread that has no effort, and the user picks another
+// model as soon as the message's is stored. Nothing stores the message's again.
+func TestAMessageStoresItsModelOnce(t *testing.T) {
+	e := newQueueEnv(t, openTestStore(t), endsSoon)
+	if _, err := e.st.UpdatePreferences(t.Context(), json.RawMessage(`{"defaultEffort":"medium"}`)); err != nil {
+		t.Fatal(err)
+	}
+	th, err := e.st.CreateThread(t.Context(), protocol.ThreadCreateParams{ProviderID: provider.MockDriverID, ModelID: "model-0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.thread = th.ID
+	if _, err := e.st.WriteTx(t.Context(), []sqlite.Statement{{SQL: `CREATE TRIGGER pick AFTER UPDATE ON threads WHEN OLD.model_id='model-0' AND NEW.model_id='model-1' BEGIN UPDATE threads SET model_id='model-9' WHERE id=NEW.id; END`}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.eng.SendMessage(t.Context(), "", protocol.MessageSendParams{ThreadID: th.ID, Text: "first", ModelID: "model-1"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.settings(); got != "model-9 medium  " {
+		t.Errorf("the thread has %q", got)
+	}
+}
+
 // The user picks another model for the thread of an automation before that sends
 // its prompt.
 func TestAutomationKeepsTheModelTheUserPicked(t *testing.T) {
