@@ -851,6 +851,7 @@ type ThreadMoveHostParams struct {
 	CaptainID     string                                        `json:"-"`
 	CaptainAccess func(context.Context) (PermissionMode, error) `json:"-"`
 	SourceHostID  string                                        `json:"-"`
+	SourceRunsIt  bool                                          `json:"-"` // or it only knows the way to the thread
 	// NoCaptain refuses the move if the thread turns out to be a Captain.
 	NoCaptain error `json:"-"`
 }

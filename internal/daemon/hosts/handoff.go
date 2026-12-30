@@ -81,7 +81,7 @@ func MoveThreadToHost(
 	}
 
 	// 1. Resolve source thread metadata, source host, messages, and todos.
-	srcThread, srcHostID, srcClient, err := resolveSourceThread(ctx, localStore, mgr, params.ThreadID, params.SourceHostID)
+	srcThread, srcHostID, srcClient, err := resolveSourceThread(ctx, localStore, mgr, params.ThreadID, params.SourceHostID, params.SourceRunsIt)
 	if err != nil {
 		return protocol.ThreadMoveHostResult{}, err
 	}
@@ -196,6 +196,11 @@ func MoveThreadToHost(
 	if err != nil {
 		return protocol.ThreadMoveHostResult{}, fmt.Errorf("handoff: load source messages: %w", err)
 	}
+	if params.SourceRunsIt { // Still, or the messages may be of another machine.
+		if _, _, _, err := resolveSourceThread(ctx, localStore, mgr, params.ThreadID, params.SourceHostID, true); err != nil {
+			return protocol.ThreadMoveHostResult{}, err
+		}
+	}
 	var snap *dirtySnapshot
 	if params.IncludeDirtyPatch && strings.TrimSpace(srcThread.WorktreePath) != "" {
 		snap = captureDirtySnapshot(ctx, localGit, srcClient, srcThread.WorktreePath)
@@ -264,7 +269,7 @@ func MoveThreadToHost(
 		}
 
 		// Only now: the user may have lowered it during the work above.
-		if createParams.PermissionMode, err = accessThere(ctx, localStore, srcClient, params); err != nil {
+		if createParams.PermissionMode, err = accessThere(ctx, localStore, mgr, params); err != nil {
 			return protocol.ThreadMoveHostResult{}, err
 		}
 		created, cerr := localStore.CreateThread(ctx, createParams)
@@ -332,7 +337,7 @@ func MoveThreadToHost(
 		// The user may lower it at any time during the move. What the hub has on
 		// record for a Captain follows, before the other machine hears of it.
 		access := func() (protocol.PermissionMode, error) {
-			now, err := accessThere(ctx, localStore, srcClient, params)
+			now, err := accessThere(ctx, localStore, mgr, params)
 			if err == nil && params.CaptainID != "" {
 				err = localStore.LowerRemoteCaptainMode(ctx, params.CaptainID, now)
 			}
@@ -718,21 +723,24 @@ func targetBase(ctx context.Context, localStore *store.Store, localGit *git.Runn
 		fmt.Sprintf("the target host has neither the branch %s nor its last commit; push the branch and fetch it there first", src.Branch), false)
 }
 
-func resolveSourceThread(ctx context.Context, localStore *store.Store, mgr *Manager, threadID, hostID string) (protocol.Thread, string, *client.Client, error) {
+func resolveSourceThread(ctx context.Context, localStore *store.Store, mgr *Manager, threadID, hostID string, runsIt bool) (protocol.Thread, string, *client.Client, error) {
 	if hostID != "" {
 		cli, err := mgr.PeerClient(ctx, hostID)
 		if err == nil && cli == nil {
 			err = ErrLocalHost
 		}
 		if err != nil {
-			return protocol.Thread{}, "", nil, fmt.Errorf("handoff: the machine that this Captain runs on can't be reached, so it can't be moved: %w", err)
+			return protocol.Thread{}, "", nil, fmt.Errorf("handoff: the machine that this thread runs on can't be reached, so it can't be moved: %w", err)
 		}
 		thr, err := cli.ThreadGet(ctx, threadID)
 		if err != nil {
-			return protocol.Thread{}, "", nil, fmt.Errorf("handoff: read this Captain on its machine: %w", err)
+			return protocol.Thread{}, "", nil, fmt.Errorf("handoff: read this thread on its machine: %w", err)
 		}
 		if thr.ID != threadID {
-			return protocol.Thread{}, "", nil, errors.New("handoff: the machine of this Captain answered with another thread")
+			return protocol.Thread{}, "", nil, errors.New("handoff: the machine of this thread answered with another thread")
+		}
+		if runsIt && thr.HostID != "" && thr.HostID != LocalHostIDAlias && thr.HostID != hostID {
+			return protocol.Thread{}, "", nil, errors.New("handoff: the machine of this thread doesn't have it any more, only another one that it knows")
 		}
 		thr.HostID = hostID
 		return *thr, hostID, cli, nil
@@ -763,29 +771,11 @@ func resolveSourceThread(ctx context.Context, localStore *store.Store, mgr *Mana
 		}
 	}
 
-	// Fallback: search connected remote hosts if thread is not in localStore.
-	hostsList, err := mgr.ListHosts(ctx, protocol.HostListParams{})
-	if err == nil {
-		for _, h := range hostsList {
-			if h.IsLocal || h.Status != protocol.HostStatusOnline {
-				continue
-			}
-			cli, perr := mgr.PeerClient(ctx, h.ID)
-			if perr != nil || cli == nil {
-				continue
-			}
-			if remoteThr, rerr := cli.ThreadGet(ctx, threadID); rerr == nil && remoteThr != nil {
-				remoteThr.HostID = h.ID
-				return *remoteThr, h.ID, cli, nil
-			}
-		}
-	}
-
 	return protocol.Thread{}, "", nil, fmt.Errorf("handoff: source thread %s not found", threadID)
 }
 
 // accessThere is what the thread that is moved runs with now, on its machine.
-func accessThere(ctx context.Context, localStore *store.Store, srcClient *client.Client, p protocol.ThreadMoveHostParams) (mode protocol.PermissionMode, err error) {
+func accessThere(ctx context.Context, localStore *store.Store, mgr *Manager, p protocol.ThreadMoveHostParams) (mode protocol.PermissionMode, err error) {
 	defer func() {
 		if err != nil {
 			err = fmt.Errorf("handoff: read the access that the thread has: %w", err)
@@ -794,18 +784,14 @@ func accessThere(ctx context.Context, localStore *store.Store, srcClient *client
 	if p.CaptainAccess != nil {
 		return p.CaptainAccess(ctx)
 	}
-	if srcClient == nil {
-		t, err := localStore.GetThread(ctx, p.ThreadID)
-		if err != nil {
-			return "", err
-		}
-		return AccessOf(ctx, t, localStore.GetPreferences)
-	}
-	t, err := srcClient.ThreadGet(ctx, p.ThreadID)
+	t, _, srcClient, err := resolveSourceThread(ctx, localStore, mgr, p.ThreadID, p.SourceHostID, p.SourceRunsIt)
 	if err != nil {
 		return "", err
 	}
-	return AccessOf(ctx, *t, func(ctx context.Context) (protocol.AppPreferences, error) {
+	if srcClient == nil {
+		return AccessOf(ctx, t, localStore.GetPreferences)
+	}
+	return AccessOf(ctx, t, func(ctx context.Context) (protocol.AppPreferences, error) {
 		prefs, err := srcClient.SettingsGet(ctx)
 		if err != nil {
 			return protocol.AppPreferences{}, err

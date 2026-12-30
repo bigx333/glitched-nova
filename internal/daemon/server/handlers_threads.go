@@ -2287,6 +2287,12 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		if err := s.enterSandbox(ctx, p.TargetHostID, req.Method); err != nil {
 			return nil, err
 		}
+		p.SourceHostID = s.resolveThreadHost(ctx, p.ThreadID)
+		owner, err := s.threadOnRecord(ctx, p.ThreadID)
+		if err != nil {
+			return nil, err
+		}
+		p.SourceRunsIt = owner != ""
 		var res protocol.ThreadMoveHostResult
 		move := func(id string) (string, error) {
 			p.CaptainID = id
