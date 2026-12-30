@@ -11,6 +11,15 @@ import (
 // linkEnds are what an address or a path in a program's output ends at.
 const linkEnds = " \t\n\"'`<>|│()[]{},;"
 
+// ipv6Host is the start of an address whose brackets belong to it.
+var ipv6Host = regexp.MustCompile(`://\[[0-9A-Fa-f:.]+\]`)
+
+// These stand for the brackets of an ipv6Host, which end no address.
+var (
+	hideBrackets = strings.NewReplacer("[", "\uE000", "]", "\uE001")
+	showBrackets = strings.NewReplacer("\uE000", "[", "\uE001", "]")
+)
+
 // placeInFile is a path with its line, and the text that grep prints after it.
 var placeInFile = regexp.MustCompile(`^([^:]+:\d+(?::\d+)?):.*$`)
 
@@ -67,6 +76,7 @@ func selectedLink(t *terminal.Terminal) string {
 // wordAround returns the word in text around the part that ends closest to end.
 // goesOn says whether the text at an index is of the same line as that before it.
 func wordAround(text, part []rune, end int, goesOn func(at int) bool) string {
+	text = []rune(ipv6Host.ReplaceAllStringFunc(string(text), hideBrackets.Replace))
 	from, off := -1, 0
 	for i := 0; i+len(part) <= len(text); i++ {
 		if d := max(i+len(part)-end, end-i-len(part)); (from < 0 || d < off) && string(text[i:i+len(part)]) == string(part) {
@@ -83,7 +93,7 @@ func wordAround(text, part []rune, end int, goesOn func(at int) bool) string {
 	for to < len(text) && !strings.ContainsRune(linkEnds, text[to]) && goesOn(to) {
 		to++
 	}
-	word := string(text[from:to])
+	word := showBrackets.Replace(string(text[from:to]))
 	if strings.Contains(word, "://") {
 		return strings.TrimRight(word, ".:!?")
 	}

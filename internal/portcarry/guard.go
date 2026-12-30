@@ -94,7 +94,7 @@ func Guard(ctx context.Context, port int, dial func(context.Context) (net.Conn, 
 // query and fragment count. It is good for one request, and until the next
 // call.
 func (g *Guarded) Address(page url.URL) string {
-	to := url.URL{Scheme: "http", Host: g.host, Path: page.Path, RawPath: page.RawPath, RawQuery: page.RawQuery, Fragment: page.Fragment}
+	to := url.URL{Scheme: "http", Host: g.host, Path: page.Path, RawPath: page.RawPath, RawQuery: page.RawQuery, Fragment: page.Fragment, RawFragment: page.RawFragment}
 	if !strings.HasPrefix(to.Path, "/") {
 		to.Path, to.RawPath = "/"+to.Path, ""
 	}
