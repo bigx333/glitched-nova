@@ -366,13 +366,14 @@ func (s *Server) takeWaiting(ctx context.Context, m *store.WaitingMessage) (bool
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.wakes[m.HostID], w.news[m.HostID] = 0, make(chan struct{}, 1) // The connection itself is no news.
-	now, err := s.store.CountWaitingSend(ctx, m.Params.CommandID)
-	if err != nil {
+	now, err := s.store.WaitingMessage(ctx, m.Params.CommandID)
+	if err != nil || now == nil || now.Shown.Error != "" {
 		return false, err
 	}
-	if now == nil || now.Shown.Error != "" {
-		return false, nil
+	if _, err := s.store.CountWaitingSend(ctx, m.Params.CommandID); err != nil {
+		return false, err
 	}
+	*m = *now // It may have changed since nextTry. Sent is from before this send.
 	w.sending[m.HostID] = m.Params.CommandID
 	return true, nil
 }

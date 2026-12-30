@@ -554,8 +554,9 @@ func TestCrewThatLeftGetsNoKeptMessage(t *testing.T) {
 // turn that runs by then, also after the user asked for it.
 func TestInterruptThatGoesAgainStopsNoLaterTurn(t *testing.T) {
 	t.Parallel()
-	for name, unanswered := range map[string]bool{"no answer": true, "a failed write": false} {
+	for _, name := range []string{"no answer", "a failed write", "sent while its machine woke"} {
 		t.Run(name, func(t *testing.T) {
+			unanswered := name == "no answer"
 			t.Parallel()
 			link := newSilentLink(t)
 			runs := provider.MockTurnScript{TextChunks: []string{"working"}, WaitUntilStopped: true}
@@ -594,8 +595,13 @@ func TestInterruptThatGoesAgainStopsNoLaterTurn(t *testing.T) {
 				link.breakAll()
 				link.hold.Unlock()
 				waitUntil(t, "the first turn to be stopped", func() bool { return turn() == "" })
+			} else if h.sleep(); name == "sent while its machine woke" {
+				id := h.tell(kirk, p.Summary, p.Delivery).Result.Queued.ID
+				h.awaitWake()
+				if err := h.hub.Store().WaitingMessageSentAs(ctx, id, id); err != nil {
+					t.Fatal(err)
+				}
 			} else {
-				h.sleep()
 				h.tell(kirk, p.Summary, p.Delivery)
 				h.awaitWake()
 				sql(`ALTER TABLE command_receipts RENAME TO receipts_away`)
@@ -612,7 +618,9 @@ func TestInterruptThatGoesAgainStopsNoLaterTurn(t *testing.T) {
 				sql(`DROP TRIGGER crash`)
 			}
 			link.down.Store(false)
-			if q := h.waiting(); len(q) == 1 {
+			if name == "sent while its machine woke" {
+				h.box.finish <- nil
+			} else if q := h.waiting(); len(q) == 1 {
 				h.retry(q[0].ID)
 			}
 			waitUntil(t, "the message", func() bool { return len(h.waiting()) == 0 && told(t, h.cli, h.thread, "use green") == 1 })
