@@ -492,6 +492,10 @@ type ProjectListParams struct {
 
 type ProjectListResult struct {
 	Projects []Project `json:"projects"`
+	// Answered has the IDs of the other machines whose projects are among these.
+	// Those of any other machine are missing. It is nil if nobody asked them, and
+	// from an older hub, which doesn't say.
+	Answered []string `json:"answered"`
 }
 
 type ProjectCreateParams struct {
@@ -852,6 +856,7 @@ type ThreadMoveHostResult struct {
 	CommitsTransferred int      `json:"commitsTransferred,omitempty"`
 	PatchApplied       bool     `json:"patchApplied"`
 	AttachmentsCopied  int      `json:"attachmentsCopied,omitempty"`
+	OnlyInOldThread    string   `json:"onlyInOldThread,omitempty"` // What of the conversation didn't go along.
 	Warnings           []string `json:"warnings,omitempty"`
 }
 
