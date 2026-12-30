@@ -67,8 +67,8 @@ func TestMCPKeysInCutAndBrokenText(t *testing.T) {
 		t.Errorf("says %v", err)
 	}
 	said := strings.Repeat("x", maxMCPError-10) + srv.Env["K"]
-	for _, text := range []string{cutMCPError([]byte(said)), `{"k":"fake\u0026environment"}`, `{"k":"fake\"quote\/slash"} [K`} {
-		if got := withoutKeys(srv, errors.New(text)).Error(); strings.Contains(got, "fake") || !strings.Contains(got, "[K") {
+	for text, want := range map[string]string{cutMCPError([]byte(said)): "[K", `{"k":"fake\u0026environment"}`: "[K]", `{"k":"fake\"quote\/slash"}`: "[Q]"} {
+		if got := withoutKeys(srv, errors.New(text)).Error(); strings.Contains(got, "fake") || !strings.Contains(got, want) {
 			t.Errorf("says %q", got[max(0, len(got)-60):])
 		}
 	}
