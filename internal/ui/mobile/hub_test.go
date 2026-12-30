@@ -407,3 +407,51 @@ func shown(tt *ui.Tester) []string {
 	}
 	return out
 }
+
+// overtakenHubs has the user ask for "C" before the end of the switch to "B" is
+// told. shown says whether the app shows "C" by then.
+type overtakenHubs struct {
+	*mockMobileHubs
+	shown bool
+	err   error
+}
+
+func (h overtakenHubs) SwitchHub(ctx context.Context, hubID string) error {
+	_ = h.mockMobileHubs.SwitchHub(ctx, hubID)
+	h.st.AskForHubSwitch()
+	if h.shown {
+		h.use(state.HubProfileView{ID: "C"})
+		h.st.HubSwitching = true
+	}
+	return h.err
+}
+
+func TestPhoneLateEndOfASwitch(t *testing.T) {
+	for want, how := range map[string]overtakenHubs{"C": {shown: true}, "B": {}, "B, failed": {err: errors.New("late")}} {
+		hubs := &mockMobileHubs{saved: []state.HubProfileView{{ID: "B"}, {ID: "C"}}}
+		st, sh := seededAppState(&mockMobileBackend{}, hubs), NewShell()
+		how.mockMobileHubs = hubs
+		st.Hubs, st.SavedHubs = how, hubs.saved
+		sh.LastThreadID = "opened since"
+		switchHub(st, sh, "B")
+		if st.ActiveHub.ID != want[:1] || !st.HubSwitching || sh.LastThreadID == "" || sh.HubStatusIsErr {
+			t.Errorf("%s: the hub is %q, switching %v, thread %q, error %v", want, st.ActiveHub.ID, st.HubSwitching, sh.LastThreadID, sh.HubStatusIsErr)
+		}
+	}
+}
+
+// The switch to B may end while C is being paired. Until C is there, no other
+// hub can be chosen.
+func TestPhoneNoSwitchWhilePairing(t *testing.T) {
+	hubs := &mockMobileHubs{}
+	st, sh := seededAppState(&mockMobileBackend{}, hubs), NewShell()
+	sh.HubConnectBusy = true // as submitHubConnect and a pairing link set it
+	hubs.use(state.HubProfileView{ID: "B"})
+	if switchHub(st, sh, "A"); len(hubs.switched) != 0 || st.ActiveHub.ID != "B" {
+		t.Fatalf("switched to %v, the hub is %q", hubs.switched, st.ActiveHub.ID)
+	}
+	sh.HubConnectBusy = false
+	if switchHub(st, sh, "A"); len(hubs.switched) != 1 {
+		t.Fatal("no switch once it is paired")
+	}
+}

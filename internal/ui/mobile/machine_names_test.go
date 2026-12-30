@@ -26,7 +26,8 @@ func TestTitleComesBeforeTheMachine(t *testing.T) {
 			sh.ActiveThreadID, sh.ActiveTab, sh.LastThreadID = "", TabChat, "cap"
 			sh.Sync()
 		}
-		for w, want := range map[float32]bool{320: false, 600: true} {
+		// The bar of the Chat tab has the search too, and never the name.
+		for w, want := range map[float32]bool{320: false, 600: !inTab} {
 			tt.Resize(w, 844)
 			for range 4 {
 				tt.Frame()
@@ -44,24 +45,20 @@ func TestTitleComesBeforeTheMachine(t *testing.T) {
 		}
 		return slices.Contains(tt.Texts(), name)
 	}
-	for _, pushed := range []bool{false, true} {
-		if pushed {
-			sh.openThread(st, "cap")
+	sh.openThread(st, "cap")
+	wider := map[float32]bool{}
+	first := float32(0)
+	for w := float32(320); w <= 520; w += 5 {
+		if wider[w] = at(w); wider[w] && first == 0 {
+			first = w
 		}
-		wider := map[float32]bool{}
-		first := float32(0)
-		for w := float32(360); w <= 520; w += 5 {
-			if wider[w] = at(w); wider[w] && first == 0 {
-				first = w
-			}
-		}
-		if first == 0 || !wider[520] {
-			t.Fatalf("pushed %v: no width shows the name first", pushed)
-		}
-		for w := float32(520); w >= 360; w -= 5 {
-			if got := at(w); got != wider[w] || got != (w >= first) {
-				t.Errorf("pushed %v, %v wide: shown %v after a wider screen, %v after a narrower one; first at %v", pushed, w, got, wider[w], first)
-			}
+	}
+	if first <= 320 || !wider[520] {
+		t.Fatalf("the name first shows at %v", first)
+	}
+	for w := float32(520); w >= 320; w -= 5 {
+		if got := at(w); got != wider[w] || got != (w >= first) {
+			t.Errorf("%v wide: shown %v after a wider screen, %v after a narrower one; first at %v", w, got, wider[w], first)
 		}
 	}
 	sh.ActiveThreadID = ""

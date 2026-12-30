@@ -946,8 +946,8 @@ func EmptyState(spec theme.EmptyStateSpec) ui.Element {
 }
 
 // searchField is a Field to search a list, with a button that clears it.
-func searchField(key string, value *ui.Signal[string], placeholder, label string) {
-	Field(key, value, FieldSpec{
+func searchField(key string, value *ui.Signal[string], placeholder, label string) *ui.TextInputElement {
+	in := Field(key, value, FieldSpec{
 		Leading: func() {
 			theme.Icon("magnifyingglass", IconRow, mygostyle.Palette.TextMuted).Style(mygostyle.NoShrink(true))
 		},
@@ -957,7 +957,9 @@ func searchField(key string, value *ui.Signal[string], placeholder, label string
 					OnClick(func() { value.Set("") })
 			}, func() { ui.Box().Style(mygostyle.Width(10)) })
 		},
-	}).Placeholder(placeholder).ReturnKey(ui.ReturnSearch).Label(label)
+	})
+	in.Placeholder(placeholder).ReturnKey(ui.ReturnSearch).Label(label)
+	return in
 }
 
 // loadingState stands for a list that the hub has not sent yet.

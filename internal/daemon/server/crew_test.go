@@ -340,7 +340,7 @@ func TestCrewShareAVM(t *testing.T) {
 	if _, err := f.app.MessageSend(t.Context(), protocol.MessageSendParams{ThreadID: res.Thread.ID, Text: "Finish it"}); err != nil {
 		t.Fatal(err)
 	}
-	f.waitTold(t, "A crew thread finished its run", "Mate")
+	f.waitTold(t, "mock reply: Finish it", "Mate") // The Painter repeats the notice of the first run.
 }
 
 // Without a sandbox account on the hub, crew run on the Captain's machine. For a

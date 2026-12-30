@@ -1194,10 +1194,15 @@ func TestRemoteVPSHubE2EPairingHotSwitchAndNoLocalDaemon(t *testing.T) {
 	}
 
 	// 7. Hot-switch to Local hub: verify ResetForHubSwitch clears VPS state and hydrates local state cleanly.
+	during := ""
+	st.OnThreadGone = func(string) { during = st.ActiveHub.ID } // called in the switch's epoch
 	if err := hubMgr.SwitchHub(ctx, client.LocalHubID); err != nil {
 		t.Fatalf("SwitchHub(local): %v", err)
 	}
 	queue.Drain()
+	if st.OnThreadGone = nil; during != client.LocalHubID {
+		t.Fatalf("the epoch of the switch began with hub %q", during)
+	}
 
 	if st.IsRemoteHub() {
 		t.Fatalf("expected st.IsRemoteHub() == false after switching to local, ActiveHub=%+v", st.ActiveHub)

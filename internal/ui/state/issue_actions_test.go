@@ -266,6 +266,39 @@ func TestRefusedDescriptionAfterAHubSwitch(t *testing.T) {
 	}
 }
 
+// A relation that is on its way to a hub can't be sent to it again after a look
+// at another one.
+func TestRelationIsAddedOnceAcrossHubs(t *testing.T) {
+	st := NewAppState(BaseBackend{})
+	answers := make(chan func(), 2)
+	st.asyncDispatch = func(f func()) { answers <- f }
+	show := func(hub string) {
+		st.ResetForHubSwitch()
+		st.ActiveHub = HubProfileView{ID: hub}
+	}
+	show("A")
+	add := func() { st.AddIssueRelation("i", "j", protocol.IssueRelationBlocks, func() {}) }
+	add()
+	show("B")
+	if st.AddingIssueRelation("i")() {
+		t.Error("B waits for the answer of A")
+	}
+	show("A")
+	add()
+	if !st.AddingIssueRelation("i")() {
+		t.Fatal("back on A it isn't on its way any more")
+	}
+	(<-answers)()
+	select {
+	case <-answers:
+		t.Error("sent twice")
+	case <-time.After(50 * time.Millisecond):
+	}
+	if st.AddingIssueRelation("i")() {
+		t.Error("still on its way after the answer")
+	}
+}
+
 // A tap is for the hub on screen, also when the app has another one before the
 // call is made.
 func TestIssueChangesGoToTheHubOnScreen(t *testing.T) {

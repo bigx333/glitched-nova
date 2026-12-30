@@ -1,7 +1,6 @@
 package mobile
 
 import (
-	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -50,7 +49,7 @@ func (ps *pullsUI) sheetOpen() bool { return ps.review.Peek() || ps.chat.Peek() 
 
 func (ps *pullsUI) onlyDrafts() any {
 	next := newPullsUI()
-	next.State = ps.ForReturn()
+	next.State = ps.OnlyDrafts()
 	return next
 }
 
@@ -90,8 +89,7 @@ type pullItem struct {
 	dot         style.Color
 	meta        string
 	where       string
-	checks      string
-	failed      bool
+	checks      pulls.ChecksSummary
 	first, last bool // of its state
 }
 
@@ -110,11 +108,7 @@ func pullItems(st *state.AppState, ps *pullsUI, c *ui.Context) []pullItem {
 			}
 			it.meta = strings.Join(meta, " · ")
 			it.where = pr.RepoFullName + " · " + pr.HeadBranch + " → " + pr.BaseBranch
-			if passed, failed := pulls.SummarizeChecks(pr.Checks); failed > 0 {
-				it.checks, it.failed = fmt.Sprintf("%d failed", failed), true
-			} else if len(pr.Checks) > 0 {
-				it.checks = fmt.Sprintf("%d/%d", passed, len(pr.Checks))
-			}
+			it.checks = pulls.SummarizeChecks(pr.Checks)
 			out = append(out, it)
 		}
 	}
@@ -177,6 +171,9 @@ func renderPullList(st *state.AppState, s *Shell, ps *pullsUI) {
 				} else if why := lists.Get().Problem; why != "" {
 					Notice(theme.ToneDanger, "Some lists couldn't be loaded. "+why)
 				}
+				if gone := lists.Get().Missing; gone != "" {
+					Notice(theme.ToneWarning, gone)
+				}
 			})
 		})
 		ui.Show(func() bool { return len(items.Get()) > 0 }, func() {
@@ -211,22 +208,23 @@ func renderPullsEmpty(st *state.AppState, ps *pullsUI, ls pulls.ListState, refre
 	again := func() {
 		Button("mobile-pulls-refresh", ButtonSpec{Variant: ButtonSecondary, Icon: "arrow.clockwise", Label: "Refresh", Loading: ls.Asking, Disabled: ls.Asking}).OnClick(refresh)
 	}
+	withMissing := func(text string) string { return strings.TrimSpace(text + "\n" + ls.Missing) }
 	switch {
 	case issuesOffline(st):
 		EmptyState(theme.EmptyStateSpec{Icon: "exclamationmark.triangle", Title: "Not connected to the hub", Body: "The pull requests appear once the app reaches the hub again."})
 	case ls.Loading:
 		phoneLoading("Loading pull requests…")
 	case ls.Problem != "":
-		EmptyState(theme.EmptyStateSpec{Icon: "exclamationmark.triangle", Title: "Couldn't load all pull requests", Body: ls.Problem, Action: again})
+		EmptyState(theme.EmptyStateSpec{Icon: "exclamationmark.triangle", Title: "Couldn't load all pull requests", Body: withMissing(ls.Problem), Action: again})
 	case len(st.Pulls) > 0:
-		EmptyState(theme.EmptyStateSpec{Icon: "magnifyingglass", Title: "No pull requests here", Body: "Nothing in this view matches.", Action: func() {
+		EmptyState(theme.EmptyStateSpec{Icon: "magnifyingglass", Title: "No pull requests here", Body: withMissing("Nothing in this view matches."), Action: func() {
 			Button("mobile-pulls-reset", ButtonSpec{Variant: ButtonSecondary, Label: "Show all pull requests"}).OnClick(func() {
 				ps.Search.Set("")
 				ps.Filter.Set(pulls.FilterAll)
 			})
 		}})
 	default:
-		EmptyState(theme.EmptyStateSpec{Icon: "arrow.triangle.pull", Title: "No pull requests", Body: "They come from the gh CLI on the hub's machine, for each project there.", Action: again})
+		EmptyState(theme.EmptyStateSpec{Icon: "arrow.triangle.pull", Title: "No pull requests", Body: withMissing("They come from the gh CLI on the hub's machine, for each project there."), Action: again})
 	}
 }
 
@@ -269,8 +267,8 @@ func renderPullRow(it pullItem, open func()) {
 			theme.Divider().Style(style.Margin(0, 0, 0, ScreenMargin+IconRow+rowGap))
 		}
 		label := it.title + ", " + it.meta
-		if it.checks != "" {
-			label += ", checks " + it.checks
+		if it.checks.Label != "" {
+			label += ", " + it.checks.Spoken
 		}
 		row := ui.Row().
 			Style(style.Width(style.Fill), style.MinHeight(RowHeightTwoLine), style.Padding(10, ScreenMargin), style.Gap(rowGap), style.Align(style.Center)).
@@ -285,10 +283,8 @@ func renderPullRow(it pullItem, open func()) {
 				Label(RowTitle, it.title, style.Color{}).Style(style.MaxLines(2))
 				ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
 					theme.Tabular(Label(Meta, it.meta, style.Color{})).Style(style.SingleLine(true), style.Shrink(1))
-					if it.failed {
-						Chip(theme.ChipSpec{Kind: theme.ChipTonal, Tone: theme.ToneDanger, Label: it.checks})
-					} else if it.checks != "" {
-						Chip(theme.ChipSpec{Kind: theme.ChipTonal, Tone: theme.ToneSuccess, Icon: "checkmark", Label: it.checks})
+					if it.checks.Label != "" {
+						Chip(theme.ChipSpec{Kind: theme.ChipTonal, Tone: it.checks.Tone, Icon: it.checks.Icon, Label: it.checks.Label})
 					}
 				})
 				Label(Meta, it.where, style.Color{}).Style(style.SingleLine(true))
