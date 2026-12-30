@@ -3,7 +3,9 @@ package server_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -13,6 +15,7 @@ import (
 	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/daemon/sandbox"
 	"glitched-nova/internal/daemon/server"
+	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
 )
 
@@ -707,6 +710,176 @@ func TestSecondDeleteDoesNotBringASandboxBack(t *testing.T) {
 	}
 	if host, err := h.hub.Store().GetHost(h.ctx, h.hostID); err == nil {
 		t.Errorf("its host is back: %+v", host)
+	}
+}
+
+// The provider's news that a sandbox is gone can come while, or after, it is
+// deleted here. One without chats leaves nothing behind, whichever is first.
+func TestLateNewsKeepsNoRemovedMachine(t *testing.T) {
+	t.Parallel()
+	h := newLoginHub(t)
+	st := h.hub.Store()
+	for i := range 60 {
+		id := fmt.Sprintf("late%d", i)
+		host, err := st.UpsertHost(h.ctx, protocol.Host{ID: "host_" + id, Name: id, Kind: protocol.HostKindSandbox,
+			Sandbox: &protocol.HostSandboxMeta{ProviderID: protocol.SandboxProviderBoat, SandboxID: id}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var news sync.WaitGroup
+		if i > 0 { // The first time, the news is late for sure.
+			news.Go(func() { h.hub.NoteSandboxGone(h.ctx, host) })
+		}
+		if err := h.hub.DropSandbox(h.ctx, host); err != nil {
+			t.Fatal(err)
+		}
+		news.Wait()
+		if i == 0 {
+			h.hub.NoteSandboxGone(h.ctx, host)
+		}
+		left, err := st.ListDeletedMachines(h.ctx)
+		if err != nil || len(left) != 0 || h.hub.DeletedName(host.ID) != "" {
+			t.Fatalf("round %d: the removed machine is back: %+v, known %q, %v", i, left, h.hub.DeletedName(host.ID), err)
+		}
+	}
+}
+
+// Late news is about the machine it was asked for, not about another one that
+// has the sandbox by now. Of two about the same machine, the first counts.
+func TestNewsIsAboutOneMachine(t *testing.T) {
+	t.Parallel()
+	h := newLoginHub(t)
+	host, err := h.hub.Store().GetHost(h.ctx, h.hostID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := host
+	before.ID = "earlier"
+	h.hub.NoteSandboxGone(h.ctx, before)
+	if now, err := h.hub.Store().GetHost(h.ctx, h.hostID); err != nil || now.Sandbox.SandboxState != host.Sandbox.SandboxState || now.Status != host.Status {
+		t.Fatalf("the host that has the sandbox changed: %+v, %v", now, err)
+	}
+	if got := h.state(); got != sandbox.StateRunning || h.hub.DeletedName("earlier")+h.hub.DeletedName(h.hostID) != "" {
+		t.Fatalf("its sandbox is %q, deleted: %q, %q", got, h.hub.DeletedName("earlier"), h.hub.DeletedName(h.hostID))
+	}
+
+	replaced := host
+	replaced.Sandbox = &protocol.HostSandboxMeta{ProviderID: host.Sandbox.ProviderID, SandboxID: "earlier", CachedThreads: []protocol.Thread{{ID: "old", Title: "Old"}}}
+	h.hub.NoteSandboxGone(h.ctx, replaced)
+	if copies, err := h.hub.Store().ListRemoteThreadReplicas(h.ctx, h.hostID); err != nil || len(copies) != 0 {
+		t.Errorf("the host has chats of the one before it: %+v, %v", copies, err)
+	}
+
+	h.hub.NoteSandboxGone(h.ctx, host)
+	host.Name = "second"
+	h.hub.NoteSandboxGone(h.ctx, host)
+	if got := h.hub.DeletedName(h.hostID); got != "blue-box" {
+		t.Errorf("deleted machine = %q", got)
+	}
+	if got := h.state(); got != sandbox.StateDeleted {
+		t.Errorf("state = %q", got)
+	}
+
+	if err := h.hub.Store().UpsertRemoteThreadReplicaMeta(h.ctx, h.hostID, protocol.Thread{ID: "late"}); err != nil {
+		t.Fatal(err)
+	}
+	if kept, err := h.hub.Store().ListRemoteThreadReplicas(h.ctx, h.hostID); err != nil || len(kept) != 0 {
+		t.Errorf("a late copy was kept: %+v, %v", kept, err)
+	}
+
+	// An interruption after the chats are gone leaves the machine to forget.
+	if err := h.hub.Store().DeleteKeptChats(h.ctx, h.hub.Deleted(h.hostID)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.cli.HostForgetDeleted(h.ctx, h.hostID); err != nil || h.hub.DeletedName(h.hostID) != "" {
+		t.Errorf("forget again: %v, still deleted: %q", err, h.hub.DeletedName(h.hostID))
+	}
+}
+
+// Of two requests to forget a machine, the second finds it back, with a chat.
+func TestSecondForgetLeavesWhatIsNew(t *testing.T) {
+	t.Parallel()
+	h := newLoginHub(t)
+	th := h.thread("Chat", 2)
+	h.preview()
+	h.signIn("bob")
+	if err := h.remove(); err != nil {
+		t.Fatal(err)
+	}
+	asked := h.hub.Deleted(h.hostID)
+	if _, err := h.cli.HostForgetDeleted(h.ctx, h.hostID); err != nil || asked.HostID == "" {
+		t.Fatalf("forget %+v: %v", asked, err)
+	}
+	h.signIn(boatMaker)
+	h.look()
+	if err := h.hub.Store().UpsertRemoteThreadReplicaMeta(h.ctx, h.hostID, th); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.hub.ForgetKept(h.ctx, asked); err != nil {
+		t.Error(err)
+	}
+	if copies, err := h.hub.Store().ListRemoteThreadReplicas(h.ctx, h.hostID); err != nil || len(copies) != 1 {
+		t.Errorf("copies = %+v, %v", copies, err)
+	}
+	if got := h.state(); got != sandbox.StateRunning {
+		t.Errorf("state = %q", got)
+	}
+}
+
+// The cleanup of a machine without chats was asked before the next one of the
+// same host was deleted, whose chats stay.
+func TestCleanupLeavesTheChatsOfTheNextMachine(t *testing.T) {
+	t.Parallel()
+	h := newLoginHub(t)
+	th := h.thread("Chat", 2)
+	h.preview()
+	h.signIn("bob")
+	if err := h.remove(); err != nil {
+		t.Fatal(err)
+	}
+	h.hub.DropEmptyDeletedMachine(h.ctx, h.hostID)
+	if copies, err := h.hub.Store().ListRemoteThreadReplicas(h.ctx, h.hostID); err != nil || len(copies) != 1 || copies[0].ID != th.ID {
+		t.Errorf("copies = %+v, %v", copies, err)
+	}
+	if h.hub.Deleted(h.hostID).HostID == "" {
+		t.Error("the machine isn't listed any more")
+	}
+}
+
+// A fork of a sandbox has the same threads. Forgetting the sandbox leaves what
+// the hub has of the fork.
+func TestForgetLeavesTheThreadsOfAFork(t *testing.T) {
+	t.Parallel()
+	h := newLoginHub(t)
+	th := h.thread("Chat", 2)
+	h.preview()
+	h.signIn("bob")
+	if err := h.remove(); err != nil {
+		t.Fatal(err)
+	}
+	st := h.hub.Store()
+	fork, err := st.UpsertHost(h.ctx, protocol.Host{ID: "fork", Name: "fork", Kind: protocol.HostKindMachine})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpsertRemoteThreadReplicaMeta(h.ctx, fork.ID, th); err != nil {
+		t.Fatal(err)
+	}
+	h.hub.RememberRemoteThread(th.ID, fork.ID)
+	if err := st.AddWaitingMessage(h.ctx, store.WaitingMessage{HostID: fork.ID, Params: protocol.MessageSendParams{ThreadID: th.ID, Text: "hi", CommandID: "waits"}, Shown: protocol.QueuedMessage{ID: "waits", ThreadID: th.ID}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.hub.ForgetThreadOf(h.ctx, h.hostID, th.ID); err != nil {
+		t.Fatal(err)
+	}
+	if copies, err := st.ListRemoteThreadReplicas(h.ctx, fork.ID); err != nil || len(copies) != 1 {
+		t.Errorf("copies = %+v, %v", copies, err)
+	}
+	if got := h.hub.RemoteThreadHost(th.ID); got != fork.ID {
+		t.Errorf("the thread is on %q", got)
+	}
+	if left, err := st.WaitingMessages(h.ctx, th.ID); err != nil || len(left) != 1 {
+		t.Errorf("waiting = %+v, %v", left, err)
 	}
 }
 

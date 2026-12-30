@@ -178,7 +178,7 @@ func (s *Server) copyChatsFrom(ctx context.Context, cli *client.Client, hostID s
 				err := copy(th)
 				if isPeerNotFound(err) {
 					if !onlyAdd {
-						s.forgetRemoteThread(th.ID) // Deleted meanwhile.
+						s.forgetRemoteThread(hostID, th.ID) // Deleted meanwhile.
 					}
 				} else if err != nil {
 					mu.Lock()
@@ -238,7 +238,7 @@ func (s *Server) copyChatsFrom(ctx context.Context, cli *client.Client, hostID s
 			continue
 		}
 		if _, err := cli.ThreadGet(ctx, th.ID); isPeerNotFound(err) {
-			s.forgetRemoteThread(th.ID)
+			s.forgetRemoteThread(hostID, th.ID)
 		}
 	}
 	return todo
@@ -403,7 +403,7 @@ func (s *Server) dropSandboxKeepingChats(ctx context.Context, h protocol.Host) e
 		hostID = "" // Another machine has that ID by now.
 	}
 	if hostID != "" {
-		if err := s.keepDeletedMachine(ctx, h); err != nil {
+		if err := s.keepDeletedMachine(ctx, h, false); err != nil {
 			return err // The host stays, so that the next look at it tries again.
 		}
 	}
