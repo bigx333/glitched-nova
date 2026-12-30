@@ -4,9 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/egoist/mygo/plugins/sqlite"
 
 	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/daemon/store"
@@ -431,5 +434,131 @@ func testRunEndOutlivesTheDaemon(t *testing.T, p protocol.ThreadCreateParams) {
 			t.Errorf("the Captain got %q", w.turns())
 		}
 		w.quiet(turns)
+	}
+}
+
+// News counts as told only once the turn or steer with it is stored (CAP-193).
+func TestNewsIsToldAgainIfItsTurnWasNotStored(t *testing.T) {
+	long := provider.MockTurnScript{StepDelay: 5 * time.Millisecond}
+	for range 200 {
+		long.TextChunks = append(long.TextChunks, "x")
+	}
+	sql := func(w *newsWorld, sql string) {
+		w.t.Helper()
+		if _, err := w.st.WriteTx(context.Background(), []sqlite.Statement{{SQL: sql}}); err != nil {
+			w.t.Fatal(err)
+		}
+	}
+	fail := func(w *newsWorld) {
+		sql(w, `CREATE TRIGGER disk_full BEFORE INSERT ON effect_outbox BEGIN SELECT RAISE(ABORT, 'disk full'); END`)
+	}
+	for name, c := range map[string]struct {
+		script provider.MockTurnScript
+		tell   func(*newsWorld)
+		got    func(*newsWorld) string
+	}{
+		"a new turn": {tell: func(w *newsWorld) {
+			fail(w)
+			w.report("needs_you", "Which colour?")
+		}, got: func(w *newsWorld) string { return strings.Join(w.turns(), "\n") }},
+		"the turn after a turn": {script: gated, tell: func(w *newsWorld) {
+			finish := w.busy()
+			w.report("working", "Which colour?")
+			fail(w)
+			finish()
+			waitUntil(w.t, 5*time.Second, func() bool {
+				th, err := w.st.GetThread(context.Background(), w.captain.ID)
+				return err == nil && !w.eng.threadBusy(th) && !w.eng.turnEnding(w.captain.ID)
+			}, "the turn doesn't end")
+		}, got: func(w *newsWorld) string { return strings.Join(w.turns(), "\n") }},
+		"a steer": {script: long, tell: func(w *newsWorld) {
+			send(w.t, w.eng, w.captain.ID)
+			waitUntil(w.t, 5*time.Second, func() bool { return w.eng.canSteer(w.captain.ID, nil) && len(w.turns()) == 1 }, "the Captain isn't busy")
+			fail(w)
+			_, _ = w.eng.DeliverAgentNotification(context.Background(), AgentNotificationParams{TargetThreadID: w.captain.ID, FromThreadID: w.crew.ID, State: "needs_you", Summary: "Which colour?"})
+		}, got: func(w *newsWorld) string {
+			var out []string
+			for _, s := range w.mock.Sessions()[0].RecordedSteers() {
+				out = append(out, s.Text)
+			}
+			return strings.Join(out, "\n")
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newNewsWorld(t, c.script)
+			c.tell(w)
+			if text := c.got(w); strings.Contains(text, "Which colour?") || w.unread() != 1 {
+				t.Fatalf("it was stored after all: %q, %d unread", text, w.unread())
+			}
+			sql(w, `DROP TRIGGER disk_full`)
+			for range 3 { // The hub does it each second.
+				if err := w.eng.TellCrewNews(t.Context(), w.captain.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			waitUntil(t, 5*time.Second, func() bool { return strings.Contains(c.got(w), "Which colour?") && w.unread() == 0 }, "the Captain never got it")
+			if text := c.got(w); strings.Count(text, "Which colour?") != 1 {
+				t.Errorf("the Captain got %q", text)
+			}
+		})
+	}
+}
+
+// The daemon stops while a starter has news that it hasn't read, with a card in
+// its chat. Only a starter that the user had stopped leaves it to the Captain.
+func TestShownNewsWakesNoStoppedStarter(t *testing.T) {
+	for name, stopped := range map[string]bool{"stopped by the user": true, "ended by the restart": false} {
+		t.Run(name, func(t *testing.T) {
+			w := newNewsWorld(t, gated)
+			captain, starter := w.captain, w.crew
+			mate, err := w.st.CreateThread(t.Context(), protocol.ThreadCreateParams{Kind: protocol.ThreadKindSubagent, Title: "Mate", CaptainID: captain.ID, ParentThreadID: starter.ID,
+				ProviderID: provider.MockDriverID, ModelID: "mock-fast"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			w.captain, w.crew = starter, mate
+			w.busy()
+			w.end("run1", protocol.RunStatusCompleted, "")
+			w.report("working", "Halfway.")
+			waitUntil(t, 5*time.Second, func() bool {
+				rows, _ := w.st.UnreadCrewReports(context.Background(), starter.ID)
+				return len(rows) == 2 && !slices.ContainsFunc(rows, func(r store.CrewReport) bool { return !strings.Contains(string(r.Payload), `"shown":true`) })
+			}, "the starter has no cards")
+			if err := w.eng.Shutdown(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if stopped { // The daemon ends before the news is passed up.
+				runs, err := w.st.ListRuns(t.Context(), starter.ID)
+				if err != nil || len(runs) != 1 {
+					t.Fatalf("runs = %+v, %v", runs, err)
+				}
+				now := time.Now()
+				if err := w.st.UpdateRunStatus(t.Context(), runs[0].ID, protocol.RunStatusInterrupted, "", "", nil, &now); err != nil {
+					t.Fatal(err)
+				}
+			}
+			w.start()
+			for range 3 {
+				for _, id := range []string{starter.ID, captain.ID} { // The hub does it each second.
+					if err := w.eng.TellCrewNews(t.Context(), id); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			reader, other := starter, captain
+			if stopped {
+				reader, other = captain, starter
+			}
+			w.waitTurns(1)
+			w.quiet(1)
+			if turn := w.turns()[0]; !strings.Contains(turn, "run1") || !strings.Contains(turn, "Halfway.") {
+				t.Errorf("the turn has %q", turn)
+			}
+			ran := func(threadID string) int { runs, _ := w.st.ListRuns(t.Context(), threadID); return len(runs) }
+			before := map[string]int{starter.ID: 1} // The one that ended.
+			if ran(reader.ID) != before[reader.ID]+1 || ran(other.ID) != before[other.ID] {
+				t.Errorf("the starter has %d runs and the Captain %d", ran(starter.ID), ran(captain.ID))
+			}
+		})
 	}
 }
