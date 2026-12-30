@@ -72,3 +72,49 @@ func TestOpenReplicasLetsVisualsIn(t *testing.T) {
 		t.Errorf("a visual of a thread deleted elsewhere: %v", err)
 	}
 }
+
+func TestLateSavesDontBringASandboxBack(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(ctx, Options{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	sb := protocol.SandboxInstance{ID: "sb", ProviderID: protocol.SandboxProviderBoat, HostID: "h", Name: "blue-box", State: "running"}
+	host := protocol.Host{ID: "h", Name: "blue-box", Kind: protocol.HostKindSandbox, Sandbox: &protocol.HostSandboxMeta{SandboxID: "sb"}}
+	before := s.SandboxRemovals()
+	add := func(since uint64) error {
+		_, err := s.AddSandbox(ctx, sb, since)
+		return err
+	}
+	saves := map[string]func() error{
+		"UpdateSandbox":   func() error { _, err := s.UpdateSandbox(ctx, sb); return err },
+		"SaveSandboxHost": func() error { _, err := s.SaveSandboxHost(ctx, host, "sb"); return err },
+		"UpdateHost":      func() error { _, err := s.UpdateHost(ctx, host); return err },
+	}
+	if err := add(before); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"SaveSandboxHost", "UpdateHost", "UpdateSandbox"} {
+		if err := saves[name](); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+	if err := s.DeleteSandbox(ctx, "sb"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.GetHost(ctx, "h"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("the host didn't go with its sandbox: %v", err)
+	}
+	for name, save := range saves {
+		if err := save(); !errors.Is(err, ErrNotFound) {
+			t.Errorf("%s after the delete: %v", name, err)
+		}
+	}
+	if err := add(before); !errors.Is(err, ErrNotFound) {
+		t.Errorf("AddSandbox by older work: %v", err)
+	}
+	if err := add(s.SandboxRemovals()); err != nil {
+		t.Errorf("AddSandbox by newer work: %v", err)
+	}
+}

@@ -168,3 +168,6 @@ func (s *Server) SendToCrewWith(ctx context.Context, captain protocol.Thread, th
 		Captain: &store.CaptainCard{Thread: captain}, Files: files})
 	return err
 }
+
+// NoteSandboxGone records that the provider of a sandbox no longer has it.
+func (s *Server) NoteSandboxGone(ctx context.Context, h protocol.Host) { s.noteSandboxGone(ctx, h) }
