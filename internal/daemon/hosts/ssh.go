@@ -152,7 +152,7 @@ type SSHTunnelManager struct {
 	closed  bool
 	ctx     context.Context // until Close
 	cancel  context.CancelFunc
-	opening sync.WaitGroup
+	busy    sync.WaitGroup // Close waits for these
 	tunnels map[string]*activeTunnel
 }
 
@@ -268,8 +268,8 @@ func (m *SSHTunnelManager) Open(ctx context.Context, hostID string, cfg protocol
 		m.mu.Unlock()
 		return TunnelInfo{}, errors.New("ssh tunnel manager closed")
 	}
-	m.opening.Add(1)
-	defer m.opening.Done()
+	m.busy.Add(1)
+	defer m.busy.Done()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	defer context.AfterFunc(m.ctx, cancel)()
@@ -410,6 +410,8 @@ func (m *SSHTunnelManager) Disconnect(hostID string) error {
 	at, ok := m.tunnels[hostID]
 	if ok {
 		delete(m.tunnels, hostID)
+		m.busy.Add(1)
+		defer m.busy.Done()
 	}
 	m.mu.Unlock()
 	if !ok {
@@ -436,7 +438,7 @@ func (m *SSHTunnelManager) Close() error {
 			firstErr = err
 		}
 	}
-	m.opening.Wait()
+	m.busy.Wait()
 	return firstErr
 }
 

@@ -208,12 +208,19 @@ func TestRequestSharesTheOpeningOfATunnel(t *testing.T) {
 	case <-waits:
 	case err := <-connected:
 		t.Fatalf("Connect didn't wait: %v", err)
+	case <-ctx.Done():
+		t.Fatal("Connect neither waits for the redial nor returns")
 	}
 	if err := os.Remove(filepath.Join(b.dir, "away")); err != nil {
 		t.Fatal(err)
 	}
-	if err := <-connected; err != nil {
-		t.Errorf("Connect = %v", err)
+	select {
+	case err := <-connected:
+		if err != nil {
+			t.Errorf("Connect = %v", err)
+		}
+	case <-ctx.Done():
+		t.Fatal("Connect doesn't return")
 	}
 	if started, running := b.ssh(t); started != 2 || running != 1 {
 		t.Errorf("%d ssh processes were started, and %d run", started, running)
