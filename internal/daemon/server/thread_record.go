@@ -190,6 +190,7 @@ func (s *Server) threadsElsewhere(ctx context.Context, p protocol.ThreadListPara
 				}
 				l.remembered = true
 			}
+			s.dropDeleted(&l) // Before anything reads whose the threads are.
 			for j := range l.Threads {
 				th := &l.Threads[j]
 				th.HostID, th.Kind = h.ID, cmp.Or(th.Kind, p.Kind)
@@ -227,8 +228,6 @@ func (s *Server) threadsElsewhere(ctx context.Context, p protocol.ThreadListPara
 // noteListed has the threads of an answer in the lists while the machine doesn't
 // answer, and no longer those that it would have had but didn't.
 func (s *Server) noteListed(ctx context.Context, l *hostThreads, whole bool) {
-	s.noteListedMu.Lock()
-	defer s.noteListedMu.Unlock()
 	drop := map[string]bool{}
 	pick := func(from []protocol.Thread, p protocol.ThreadListParams) {
 		res, _ := s.store.PickThreads(ctx, from, p)
@@ -268,28 +267,39 @@ func (s *Server) noteListed(ctx context.Context, l *hostThreads, whole bool) {
 	})
 }
 
+// dropDeleted drops threads that were deleted while the answer was on its way.
+func (s *Server) dropDeleted(l *hostThreads) {
+	had := len(l.Threads)
+	l.Threads = slices.DeleteFunc(l.Threads, func(th protocol.Thread) bool { return s.store.ReplicaClosed(l.hostID, th.ID) })
+	l.Total -= had - len(l.Threads)
+}
+
 // ownThreads drops the threads that a machine lists but another is on record for, and stores the others. on has the machines that list each thread now: if several
 // do and none is on record, none gets there by being first. Such a thread stays
 // in the list, and opening it says why it can't be used.
 func (s *Server) ownThreads(ctx context.Context, l *hostThreads, on map[string][]string) {
+	s.noteListedMu.Lock()
+	defer s.noteListedMu.Unlock()
 	if l.remembered {
 		// Not from the stored copies: the hub keeps chats that are in no list now.
 		l.ThreadListResult, _ = s.store.PickThreads(ctx, s.listedOn(l.hostID), l.asked)
+		s.dropDeleted(l)
+		return
 	}
 	listed := len(l.Threads)
 	whole := l.Total <= listed
 	l.Threads = slices.DeleteFunc(l.Threads, func(th protocol.Thread) bool {
-		if s.store.ReplicaClosed(l.hostID, th.ID) {
-			return true // Deleted while the answer was on its way.
-		}
-		if l.remembered {
-			return false
-		}
 		if len(on[th.ID]) > 1 {
 			s.dispute(ctx, th.ID, on[th.ID])
 		}
 		if len(s.disputed(th.ID)) > 0 {
 			return false
+		}
+		s.remoteIndexMu.RLock()
+		was := s.listedThreads[th.ID]
+		s.remoteIndexMu.RUnlock()
+		if was.hostID == l.hostID && was.ask > l.ask {
+			return false // Its data is newer than this too.
 		}
 		if !s.rememberRemoteThreadInfo(th, l.hostID) && !(s.passToFork(ctx, th.ID, l.hostID) && s.rememberRemoteThreadInfo(th, l.hostID)) {
 			return true
@@ -298,9 +308,7 @@ func (s *Server) ownThreads(ctx context.Context, l *hostThreads, on map[string][
 		return false
 	})
 	l.Total -= listed - len(l.Threads)
-	if !l.remembered {
-		s.noteListed(ctx, l, whole)
-	}
+	s.noteListed(ctx, l, whole)
 }
 
 // passToFork is only for a thread that hostID has just listed.

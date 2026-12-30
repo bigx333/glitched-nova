@@ -1177,6 +1177,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			for i := range remote.Threads {
 				remote.Threads[i].HostID = targetHost
 			}
+			s.dropDeleted(&remote)
 			s.ownThreads(ctx, &remote, nil)
 			s.scheduleRemoteHistoryWarm(targetHost, remote.Threads)
 			return remote.ThreadListResult, nil

@@ -185,6 +185,7 @@ func TestSlowMachineListsWhatItsLastAnswersHad(t *testing.T) {
 			l.Threads = append(l.Threads, byID[id])
 		}
 		l.Total = len(ids)
+		hub.dropDeleted(&l)
 		hub.ownThreads(t.Context(), &l, nil)
 		for _, th := range l.Threads {
 			got = append(got, th.ID)
@@ -210,6 +211,48 @@ func TestSlowMachineListsWhatItsLastAnswersHad(t *testing.T) {
 	hub.takeRemoteThread(&made, host)
 	answer(older, "new", "pinned", "captain")
 	list(everything, "new", "pinned", "captain", "made")
+
+	// An older answer doesn't bring back what a thread was before either.
+	older, newer = hub.askedForThreads(host, everything), hub.askedForThreads(host, everything)
+	was := byID["new"]
+	archived := was
+	archived.Archived = true
+	byID["new"] = archived
+	byID["made"] = made
+	answer(newer, "new", "pinned", "captain", "made")
+	byID["new"] = was
+	answer(older, "new", "pinned", "captain", "made")
+	list(everything, "pinned", "captain", "made")
+}
+
+// A machine that lists a thread late, after the hub heard that it is deleted
+// there, doesn't dispute the one that has it.
+func TestDeletedThreadIsNotDisputed(t *testing.T) {
+	t.Parallel()
+	hub, cli := startInternalHub(t)
+	var hosts []string
+	for _, name := range []string{"a", "b"} {
+		url, tok := startFakePeerWS(t, name, func(_ context.Context, req protocol.Request) (any, error) {
+			if req.Method != protocol.MethodThreadList {
+				return protocol.OKResult{OK: true}, nil
+			}
+			return protocol.ThreadListResult{Threads: []protocol.Thread{{ID: "far", Kind: protocol.ThreadKindThread, Title: "Far"}}, Total: 1}, nil
+		})
+		hosts = append(hosts, connectFakePeer(t, cli, name, url, tok))
+		if name == "b" {
+			break // The hub hears of the deletion before it knows b.
+		}
+		hub.publishRemoteRealtime(protocol.RealtimeEvent{Type: protocol.RealtimeHint, Hint: &protocol.HintEvent{
+			Table: protocol.TableThreads, Op: protocol.HintDelete, EntityID: "far", Scopes: protocol.HintScopes{HostID: hosts[0]},
+		}})
+	}
+	res, err := cli.ThreadList(t.Context(), protocol.ThreadListParams{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if on := hub.disputed("far"); len(on) > 0 || len(res.Threads) != 1 || res.Threads[0].HostID != hosts[1] || res.Total != 1 {
+		t.Errorf("disputed by %v, listed: %+v (%d)", on, res.Threads, res.Total)
+	}
 }
 
 // An app from before ItemsByPage takes no turn items from older pages, so every
