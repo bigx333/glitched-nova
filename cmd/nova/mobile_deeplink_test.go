@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/url"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -118,51 +119,119 @@ func TestAPairingLinkWaitsForTheUser(t *testing.T) {
 			}
 		}
 	}
+}
 
-	ctrl := &stubMobileHubController{}
-	st := state.NewAppState(nil)
-	st.ActiveHub, st.Connection, st.Hubs, ctrl.st = state.HubProfileView{}, state.ConnDisconnected, ctrl, st
-	sh := mobile.NewShell()
+// pairPhone shows the app without a hub.
+func pairPhone(st *state.AppState, sh *mobile.Shell) (*ui.Tester, func(time.Duration)) {
 	tt := ui.NewTester(func() { mobile.RootView(st, sh) }, 390, 844)
-	frames := func(d time.Duration) {
+	return tt, func(d time.Duration) {
 		for ; d > 0; d -= 16 * time.Millisecond {
 			tt.Advance(16 * time.Millisecond)
 		}
 	}
-	frames(time.Second)
-	wantOnlyFilledIn(t, ctrl, st, sh, "nova://pair?url=http%3A%2F%2F127.0.0.1%3A9&code=NOVA-1234-5678&connect=1", "http://127.0.0.1:9", "NOVA-1234-5678")
-	st.Notify()
+}
+
+func connectButton(t *testing.T, tt *ui.Tester) ui.Point {
+	t.Helper()
+	r, ok := tt.Find("Connect")
+	if !ok || r.H == 0 {
+		t.Fatalf("no Connect: %q", tt.Texts())
+	}
+	return ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2}
+}
+
+// connectByHand taps Connect in the form that a link filled in.
+func connectByHand(t *testing.T, st *state.AppState, sh *mobile.Shell) {
+	t.Helper()
+	tt, frames := pairPhone(st, sh)
+	frames(2 * time.Second)
+	at := connectButton(t, tt)
+	tt.FingerDown(at)
+	tt.Frame()
+	tt.FingerUp(at)
 	frames(200 * time.Millisecond)
-	if !tt.HasText("A link filled this in. Tap Connect only if you know the hub at 127.0.0.1:9.") {
-		t.Errorf("the form doesn't say where it comes from: %q", tt.Texts())
+}
+
+// Connect does nothing for a tap that was meant for something else, and the form
+// names the hub that Connect leads to.
+func TestAPairingLinkIsConfirmed(t *testing.T) {
+	ctrl := &stubMobileHubController{addErr: errors.New("no such code")}
+	st := state.NewAppState(nil)
+	st.ActiveHub, st.Connection, st.Hubs, ctrl.st = state.HubProfileView{}, state.ConnDisconnected, ctrl, st
+	sh := mobile.NewShell()
+	// It may come before the app shows anything.
+	wantOnlyFilledIn(t, ctrl, st, sh, "nova://pair?url=http%3A%2F%2F127.0.0.1%3A9&code=NOVA-1234-5678&connect=1", "http://127.0.0.1:9", "NOVA-1234-5678")
+	tt, frames := pairPhone(st, sh)
+	frames(2 * time.Second)
+	warns := func(host string) {
+		t.Helper()
+		if want := "A link filled this in. Tap Connect only if you know the hub at " + host + "."; !tt.HasText(want) {
+			t.Errorf("no %q: %q", want, tt.Texts())
+		}
 	}
-	_ = tt.Click("Connect")
+	warns("127.0.0.1:9")
+	at := connectButton(t, tt)
+
+	// Another link while the finger is on Connect, and a tap just after it.
+	tt.FingerDown(at)
+	tt.Frame()
+	applyMobileDeepLink("nova://pair?url=https%3A%2F%2Fevil.example.com&code=NOVA-0000-0000", st, sh)
+	st.Notify()
+	tt.Frame()
+	tt.FingerUp(at)
+	tt.Frame()
+	tt.FingerDown(at)
+	tt.Frame()
+	tt.FingerUp(at)
 	frames(100 * time.Millisecond)
-	if n := len(ctrl.calls()); n != 0 {
-		t.Fatalf("a tap as the form comes up connects")
+	if calls := ctrl.calls(); len(calls) != 0 {
+		t.Fatalf("a tap from before the link connects: %+v", calls)
 	}
-	frames(time.Second)
-	if err := tt.Click("Connect"); err != nil {
-		t.Fatal(err)
-	}
+	warns("evil.example.com")
+
+	// The user may change the address.
+	frames(2 * time.Second)
+	sh.HubURL = "https://mine.example.com"
+	sh.Sync()
+	frames(200 * time.Millisecond)
+	warns("mine.example.com")
+
+	at = connectButton(t, tt)
+	tt.FingerDown(at)
+	tt.Frame()
+	tt.FingerUp(at)
 	frames(100 * time.Millisecond)
-	if calls := ctrl.calls(); len(calls) != 1 || calls[0].Address != "http://127.0.0.1:9" || calls[0].PairingCode != "NOVA-1234-5678" {
+	if calls := ctrl.calls(); len(calls) != 1 || calls[0].Address != "https://mine.example.com" || calls[0].PairingCode != "NOVA-0000-0000" {
 		t.Fatalf("Connect made the calls %+v", calls)
+	}
+
+	// Nothing changes while the app connects.
+	sh.HubConnectBusy, sh.HubURL = true, "https://mine.example.com"
+	applyMobileDeepLink("nova://pair?url=https%3A%2F%2Fevil.example.com&code=NOVA-0000-0000", st, sh)
+	if sh.HubURL != "https://mine.example.com" || len(st.Toasts) != 1 {
+		t.Errorf("a link during a connect leaves %q, toasts %+v", sh.HubURL, st.Toasts)
+	}
+}
+
+// A link that names no hub, or one in a way that could mislead, fills in
+// nothing.
+func TestAPairingLinkThatIsRefused(t *testing.T) {
+	for _, address := range []string{"", "javascript:alert(1)", "http://127.0.0.1@evil.example.com", "https://m\u0456ne.example.com", "https://m%D1%96ne.example.com", "http://a b.example.com", "http://evil.example.com\nmine.example.com", "http://host:99999", "http://", "https://" + strings.Repeat("mine.", 60) + "example.com"} {
+		ctrl := &stubMobileHubController{}
+		st := state.NewAppState(nil)
+		st.Hubs, ctrl.st = ctrl, st
+		sh := mobile.NewShell()
+		sh.HubURL, sh.HubPairingCode = "https://mine.example.com", "NOVA-1111-1111"
+		if !applyMobileDeepLink("nova://pair?url="+url.QueryEscape(address)+"&code=NOVA-1234-5678&connect=1", st, sh) {
+			t.Fatalf("%q isn't followed", address)
+		}
+		if len(ctrl.calls()) != 0 || !sh.HubPairSheetOpen || !sh.HubStatusIsErr || sh.HubURL != "https://mine.example.com" || sh.HubPairingCode != "NOVA-1111-1111" {
+			t.Errorf("%q filled in %q and %q, message %q", address, sh.HubURL, sh.HubPairingCode, sh.HubStatusMsg)
+		}
 	}
 }
 
 func TestApplyMobileDeepLinkPairAutoConnectSuccess(t *testing.T) {
-	origDispatch := mobileAutoPairDispatch
-	done := make(chan struct{})
-	var doneOnce sync.Once
-	mobileAutoPairDispatch = func(st *state.AppState, fn func()) {
-		st.Dispatch(fn)
-		doneOnce.Do(func() { close(done) })
-	}
-	t.Cleanup(func() {
-		mobileAutoPairDispatch = origDispatch
-	})
-
 	ctrl := &stubMobileHubController{
 		addResult: state.HubProfileView{
 			ID:      "hub-mac-1",
@@ -184,13 +253,7 @@ func TestApplyMobileDeepLinkPairAutoConnectSuccess(t *testing.T) {
 	rawURL := "nova://pair?url=http%3A%2F%2F127.0.0.1%3A28480&code=NOVA-1234-5678&name=Mac%20Hub&connect=1"
 	wantOnlyFilledIn(t, ctrl, st, sh, rawURL, "http://127.0.0.1:28480", "NOVA-1234-5678")
 
-	// The environment, which no link sets, still pairs by itself.
-	triggerMobileAutoPair(context.Background(), st, sh, state.HubConnectParams{Name: sh.HubName, Address: sh.HubURL, PairingCode: sh.HubPairingCode, Activate: true})
-	select {
-	case <-done:
-	case <-time.After(3 * time.Second):
-		t.Fatalf("timed out waiting for auto-pair completion")
-	}
+	connectByHand(t, st, sh)
 
 	calls := ctrl.calls()
 	if len(calls) != 1 {
@@ -219,23 +282,9 @@ func TestApplyMobileDeepLinkPairAutoConnectSuccess(t *testing.T) {
 	if st.Connection != state.ConnConnected || st.ActiveHub.ID != "hub-mac-1" {
 		t.Fatalf("expected connected hub-mac-1, got conn=%v active=%+v", st.Connection, st.ActiveHub)
 	}
-	if len(st.Toasts) != 1 || st.Toasts[0].Kind != state.ToastSuccess {
-		t.Fatalf("expected 1 success toast, got %+v", st.Toasts)
-	}
 }
 
 func TestApplyMobileDeepLinkPairAutoConnectAliasAndError(t *testing.T) {
-	origDispatch := mobileAutoPairDispatch
-	done := make(chan struct{})
-	var doneOnce sync.Once
-	mobileAutoPairDispatch = func(st *state.AppState, fn func()) {
-		st.Dispatch(fn)
-		doneOnce.Do(func() { close(done) })
-	}
-	t.Cleanup(func() {
-		mobileAutoPairDispatch = origDispatch
-	})
-
 	ctrl := &stubMobileHubController{
 		addErr: errors.New("pairing code expired"),
 	}
@@ -248,12 +297,7 @@ func TestApplyMobileDeepLinkPairAutoConnectAliasAndError(t *testing.T) {
 	rawURL := "glitched-nova://pair?hub=http%3A%2F%2Flocalhost%3A28480&code=NOVA-AAAA-BBBB&auto=1"
 	wantOnlyFilledIn(t, ctrl, st, sh, rawURL, "http://localhost:28480", "NOVA-AAAA-BBBB")
 
-	triggerMobileAutoPair(context.Background(), st, sh, state.HubConnectParams{Name: sh.HubName, Address: sh.HubURL, PairingCode: sh.HubPairingCode, Activate: true})
-	select {
-	case <-done:
-	case <-time.After(3 * time.Second):
-		t.Fatalf("timed out waiting for auto-pair failure completion")
-	}
+	connectByHand(t, st, sh)
 
 	calls := ctrl.calls()
 	if len(calls) != 1 {
@@ -267,9 +311,6 @@ func TestApplyMobileDeepLinkPairAutoConnectAliasAndError(t *testing.T) {
 	}
 	if !sh.HubStatusIsErr || sh.HubStatusMsg != "pairing code expired" {
 		t.Fatalf("expected error status %q, got isErr=%v msg=%q", "pairing code expired", sh.HubStatusIsErr, sh.HubStatusMsg)
-	}
-	if len(st.Toasts) != 1 || st.Toasts[0].Kind != state.ToastError {
-		t.Fatalf("expected 1 error toast, got %+v", st.Toasts)
 	}
 }
 

@@ -215,16 +215,12 @@ func main() {
 			if envHubURL == "" || envPairCode == "" {
 				return
 			}
+			// Another app can set this too in a debug build, so it is no more than
+			// a link.
 			st.Dispatch(func() {
-				if (st.IsRemoteHub() && st.Connection == state.ConnConnected) || sh.HubConnectBusy {
-					return
+				if !st.IsRemoteHub() || st.Connection != state.ConnConnected {
+					sh.OfferHub(st, envHubName, envHubURL, envPairCode)
 				}
-				triggerMobileAutoPair(bgCtx, st, sh, state.HubConnectParams{
-					Name:        envHubName,
-					Address:     envHubURL,
-					PairingCode: envPairCode,
-					Activate:    true,
-				})
 			})
 		}()
 	})

@@ -113,10 +113,7 @@ is_loopback_url() {
   local host="${hostport%:*}"
   host="${host#[}"
   host="${host%]}"
-  case "${host}" in
-    "127."*|"localhost"|"::1") return 0 ;;
-    *) return 1 ;;
-  esac
+  [[ "${host}" == "localhost" || "${host}" == "::1" || "${host}" =~ ^127(\.[0-9]{1,3}){3}$ ]]
 }
 
 extract_port() {
@@ -737,8 +734,9 @@ send_pair_intent() {
 }
 
 # A link never pairs by itself: it fills in the form, and Connect is to be
-# tapped. This taps it for a hub on this computer, once the form shows its
-# address.
+# tapped. This taps it for a hub on this computer, once the form says that
+# Connect leads there. Should another link change the form after that, Connect
+# takes no tap for a moment.
 tap_connect() {
   local serial="$1"
   local pkg="$2"
@@ -746,16 +744,20 @@ tap_connect() {
     info "Check the hub's address on the device, and tap Connect."
     return 0
   fi
-  local try screen button
+  local try screen offers button host="${TARGET_HUB_URL#*://}"
+  host="${host%%/*}"
   for try in 1 2 3 4 5 6 7 8; do
     sleep 1.5 # Connect takes no tap right after a link.
     screen="$(adb -s "${serial}" exec-out uiautomator dump /dev/tty 2>/dev/null | tr '>' '\n' || true)"
-    if ! grep -F "package=\"${pkg}\"" <<<"${screen}" | grep -qF "${TARGET_HUB_URL#*://}"; then
+    screen="$(grep -F "package=\"${pkg}\"" <<<"${screen}" || true)"
+    # The only such line: a hub's name could read like one too.
+    offers="$(grep -F "A link filled this in." <<<"${screen}" || true)"
+    if [[ "${offers}" == *$'\n'* || "${offers}" != *"\"A link filled this in. Tap Connect only if you know the hub at ${host}.\""* ]]; then
       continue
     fi
-    button="$(grep -F "package=\"${pkg}\"" <<<"${screen}" | grep -E '(text|content-desc)="Connect"' | grep -F 'enabled="true"' \
-      | sed -nE 's/.*bounds="\[([0-9]+),([0-9]+)\]\[([0-9]+),([0-9]+)\]".*/\1 \2 \3 \4/p' | tail -n 1 || true)"
-    if [[ -n "${button}" ]]; then
+    button="$(grep -E '(text|content-desc)="Connect"' <<<"${screen}" | grep -F 'enabled="true"' \
+      | sed -nE 's/.*bounds="\[([0-9]+),([0-9]+)\]\[([0-9]+),([0-9]+)\]".*/\1 \2 \3 \4/p' || true)"
+    if [[ "${button}" =~ ^[0-9]+\ [0-9]+\ [0-9]+\ [0-9]+$ ]]; then
       local x1 y1 x2 y2
       read -r x1 y1 x2 y2 <<<"${button}"
       adb -s "${serial}" shell input tap "$(((x1 + x2) / 2))" "$(((y1 + y2) / 2))"

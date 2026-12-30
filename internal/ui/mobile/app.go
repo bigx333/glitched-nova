@@ -8,6 +8,7 @@ package mobile
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"net/url"
@@ -1613,13 +1614,13 @@ func renderHubConnectForm(st *state.AppState, s *Shell, prefix string, inSheet b
 			if s.HubStatusMsg == "" {
 				return
 			}
-			tone := theme.ToneSuccess
+			tone, msg := theme.ToneSuccess, s.HubStatusMsg
 			if s.HubStatusIsErr {
 				tone = theme.ToneDanger
-			} else if s.HubStatusMsg == s.hubOfferMsg {
-				tone = theme.ToneWarning
+			} else if msg == s.hubOfferMsg {
+				tone, msg = theme.ToneWarning, hubOfferText(s.hubURLSig.Get())
 			}
-			Notice(tone, s.HubStatusMsg)
+			Notice(tone, msg)
 		})
 
 		// A tap meant for what a link covered, as another app or a website could
@@ -1657,8 +1658,9 @@ func renderHubConnectForm(st *state.AppState, s *Shell, prefix string, inSheet b
 	})
 }
 
-// OfferHub fills in the form to pair with a hub, for a link that names it. The
-// user decides, and taps Connect.
+// OfferHub opens the form to pair with a hub, filled in by a link that names it.
+// The user decides, and taps Connect. Any app and any website can open a link,
+// so no other way in may do more than this.
 func (s *Shell) OfferHub(st *state.AppState, name, address, code string) {
 	if s.HubConnectBusy {
 		if st != nil {
@@ -1666,27 +1668,48 @@ func (s *Shell) OfferHub(st *state.AppState, name, address, code string) {
 		}
 		return
 	}
-	if address != "" {
-		s.HubURL = address
-		s.HubName = name
-		// What was typed for another hub isn't for this one.
-		s.HubPairingCode, s.HubToken, s.HubTokenHeader = "", "", ""
-		s.HubConnectMode = 0
-		at := address
-		if u, err := url.Parse(address); err == nil && u.Host != "" {
-			at = u.Host
-		}
-		s.hubOfferMsg = "A link filled this in. Tap Connect only if you know the hub at " + at + "."
-		s.HubStatusMsg = s.hubOfferMsg
-		s.HubStatusIsErr = false
-	}
-	if code != "" {
-		s.HubPairingCode = code
-		s.HubConnectMode = 0
-	}
 	s.hubOffers++
 	s.HubPairSheetOpen = true
-	s.Sync()
+	defer s.Sync()
+	if err := checkOfferedHub(address); err != nil {
+		s.HubStatusMsg, s.HubStatusIsErr = err.Error(), true
+		return
+	}
+	// What was typed for another hub isn't for this one.
+	s.HubURL, s.HubName, s.HubPairingCode, s.HubToken, s.HubTokenHeader = address, name, code, "", ""
+	s.HubConnectMode = 0
+	s.hubOfferMsg = hubOfferText(address)
+	s.HubStatusMsg, s.HubStatusIsErr = s.hubOfferMsg, false
+}
+
+// checkOfferedHub refuses what a link names instead of a hub, or in a way that
+// may look like another one.
+func checkOfferedHub(address string) error {
+	if address == "" {
+		return errors.New("The link names no hub to pair with.")
+	}
+	u, err := url.Parse(address)
+	if err != nil || !strings.EqualFold(u.Scheme, "http") && !strings.EqualFold(u.Scheme, "https") {
+		return errors.New("Unsupported hub URL scheme (expected http or https).")
+	}
+	host := u.Hostname()
+	plain := !strings.ContainsFunc(host, func(r rune) bool {
+		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune(".-_:", r))
+	})
+	if _, _, err := client.NormalizeHubAddress(address); err != nil || !plain || len(host) > 253 {
+		return errors.New("The hub address in the link isn't valid.")
+	}
+	return nil
+}
+
+// hubOfferText warns about a form that a link filled in. It names the hub that
+// Connect leads to, which the user may have changed.
+func hubOfferText(address string) string {
+	at := strings.TrimSpace(address)
+	if u, err := url.Parse(at); err == nil && u.Host != "" {
+		at = u.Host
+	}
+	return "A link filled this in. Tap Connect only if you know the hub at " + at + "."
 }
 
 func submitHubConnect(st *state.AppState, s *Shell, closeSheet bool) {
