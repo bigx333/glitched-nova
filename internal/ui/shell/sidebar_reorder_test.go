@@ -69,7 +69,9 @@ func newReorderTester(t *testing.T, mode state.SidebarMode, grouping state.Threa
 	be := &reorderBackend{}
 	st.Backend = be
 	tt := ui.NewTester(func() {
-		shell.RootView(st, shell.RouteRenderer{RenderHome: thread.HomeView, RenderThread: thread.ChatView})
+		// The home page would draw its wave in software for every frame, which
+		// takes most of the time and is nothing these tests look at.
+		shell.RootView(st, shell.RouteRenderer{RenderThread: thread.ChatView})
 	}, 1440, 900)
 	tt.Frame()
 	return st, be, tt
