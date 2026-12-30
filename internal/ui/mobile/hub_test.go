@@ -24,6 +24,7 @@ func TestPagesKeepNothingOfAnotherHub(t *testing.T) {
 	for _, p := range phonePages {
 		t.Run(p.Key, func(t *testing.T) {
 			st, sh, tt := navPhone(t)
+			fillSettings(st)
 			tt.Resize(390, 6000) // all of it at once
 			if p.InThread {      // it goes, as its thread does
 				sh.openPage(p.Key, "n1")
@@ -40,7 +41,10 @@ func TestPagesKeepNothingOfAnotherHub(t *testing.T) {
 			advanceFrames(tt, 300*time.Millisecond)
 			before := shown(tt)
 			useAll(tt, sh, p.Key)
-			if p.Key != settingsPage("notifications") && slices.Equal(before, shown(tt)) {
+			// The first two have nothing that only the page keeps. The last
+			// button of the projects is Cancel: see TestIssueSyncFormIsOfOneHub.
+			unchanged := p.Key == settingsPage("notifications") || p.Key == settingsPage("usage") || p.Key == settingsPage("projects")
+			if !unchanged && slices.Equal(before, shown(tt)) {
 				t.Error("nothing on the page changed, so this shows nothing")
 			}
 
@@ -72,6 +76,29 @@ func TestPagesKeepNothingOfAnotherHub(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// The terms of a sync with GitHub are of the hub that was asked.
+func TestIssueSyncFormIsOfOneHub(t *testing.T) {
+	st, sh, tt := navPhone(t)
+	st.Backend = &phoneSyncHub{mockMobileBackend: &mockMobileBackend{}}
+	projects := slices.Clone(st.Projects)
+	sh.openPage(settingsPage("projects"), "")
+	tt.Frame()
+	tapByLabel(t, tt, "Sync issues with GitHub: "+projects[0].Name)
+	advanceFrames(tt, 300*time.Millisecond)
+	if !tt.HasText("Turn on and publish") {
+		t.Fatalf("no terms: %q", tt.Texts())
+	}
+	st.ResetForHubSwitch()
+	st.Projects = projects // The next hub has the same ones.
+	st.Touch(state.DomainConnection, state.DomainData)
+	tt.Frame()
+	sh.openPage(settingsPage("projects"), "")
+	advanceFrames(tt, 300*time.Millisecond)
+	if tt.HasText("Turn on and publish") || !tt.HasText(projects[0].Name) {
+		t.Fatalf("the terms of the last hub: %q", tt.Texts())
 	}
 }
 
@@ -379,4 +406,52 @@ func shown(tt *ui.Tester) []string {
 		out = append(out, fmt.Sprintf("%v %q = %q, on %v, open %v, selected %v", a.Role, a.Name, a.Value, a.Checked, a.Expanded, a.Selected))
 	}
 	return out
+}
+
+// overtakenHubs has the user ask for "C" before the end of the switch to "B" is
+// told. shown says whether the app shows "C" by then.
+type overtakenHubs struct {
+	*mockMobileHubs
+	shown bool
+	err   error
+}
+
+func (h overtakenHubs) SwitchHub(ctx context.Context, hubID string) error {
+	_ = h.mockMobileHubs.SwitchHub(ctx, hubID)
+	h.st.AskForHubSwitch()
+	if h.shown {
+		h.use(state.HubProfileView{ID: "C"})
+		h.st.HubSwitching = true
+	}
+	return h.err
+}
+
+func TestPhoneLateEndOfASwitch(t *testing.T) {
+	for want, how := range map[string]overtakenHubs{"C": {shown: true}, "B": {}, "B, failed": {err: errors.New("late")}} {
+		hubs := &mockMobileHubs{saved: []state.HubProfileView{{ID: "B"}, {ID: "C"}}}
+		st, sh := seededAppState(&mockMobileBackend{}, hubs), NewShell()
+		how.mockMobileHubs = hubs
+		st.Hubs, st.SavedHubs = how, hubs.saved
+		sh.LastThreadID = "opened since"
+		switchHub(st, sh, "B")
+		if st.ActiveHub.ID != want[:1] || !st.HubSwitching || sh.LastThreadID == "" || sh.HubStatusIsErr {
+			t.Errorf("%s: the hub is %q, switching %v, thread %q, error %v", want, st.ActiveHub.ID, st.HubSwitching, sh.LastThreadID, sh.HubStatusIsErr)
+		}
+	}
+}
+
+// The switch to B may end while C is being paired. Until C is there, no other
+// hub can be chosen.
+func TestPhoneNoSwitchWhilePairing(t *testing.T) {
+	hubs := &mockMobileHubs{}
+	st, sh := seededAppState(&mockMobileBackend{}, hubs), NewShell()
+	sh.HubConnectBusy = true // as submitHubConnect and a pairing link set it
+	hubs.use(state.HubProfileView{ID: "B"})
+	if switchHub(st, sh, "A"); len(hubs.switched) != 0 || st.ActiveHub.ID != "B" {
+		t.Fatalf("switched to %v, the hub is %q", hubs.switched, st.ActiveHub.ID)
+	}
+	sh.HubConnectBusy = false
+	if switchHub(st, sh, "A"); len(hubs.switched) != 1 {
+		t.Fatal("no switch once it is paired")
+	}
 }

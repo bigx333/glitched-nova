@@ -2,6 +2,7 @@ package pages
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -268,8 +269,8 @@ func (p *Pages) renderHubSettingsCard(st *state.AppState, q func() string, pal *
 	crewVMSig := prefIntSignal(st, func() int {
 		return slices.Index(crewVMPresets, st.Preferences.EffectiveCrewVMLimit())
 	})
-	cloneSig := prefStringSignal(st, func() string { return st.Preferences.CloneFolder })
-	wtSig := prefStringSignal(st, func() string { return st.Preferences.WorktreeFolder })
+	clone := newPrefDraft(st, func() string { return st.Preferences.CloneFolder })
+	worktree := newPrefDraft(st, func() string { return st.Preferences.WorktreeFolder })
 
 	setCard("set-dev-card", func() {
 		awakeTitle := "Keep awake while running"
@@ -347,32 +348,43 @@ func (p *Pages) renderHubSettingsCard(st *state.AppState, q func() string, pal *
 		)
 		renderSandboxGitHubRow(st, pal)
 		settingRowItem("dev-clone", "Clone folder", "Default folder for cloned repositories.", "clone folder directory", q, pal, func() {
-			setField(cloneSig).
+			setField(clone.Signal).
 				Placeholder(clonePlaceholder).
 				Key("set-dev-clone").
 				Style(style.Width(240))
 		})
 		settingRowItem("dev-wt", "Worktree folder", wtTitle, "worktree folder directory", q, pal, func() {
-			setField(wtSig).
+			setField(worktree.Signal).
 				Placeholder(wtPlaceholder).
 				Key("set-dev-wt").
 				Style(style.Width(220))
 			setAction("set-dev-save", theme.ButtonSecondary, "checkmark", "Save", func() {
-				st.Preferences.CloneFolder = cloneSig.Peek()
-				// The hub looks at the folder first, and may refuse it. Until it
-				// has taken it, no other switch may send it along.
-				next := st.Preferences
-				next.WorktreeFolder = strings.TrimSpace(wtSig.Peek())
-				st.SavePreferencesThen(next, func(err error) {
-					if err == nil {
-						st.Preferences.WorktreeFolder = next.WorktreeFolder
-						st.Touch(state.DomainData)
-						st.PushToast(state.ToastSuccess, "Saved", savedToast)
-					}
-				})
+				saveHubFolders(st, clone, worktree, savedToast)
 			})
 		})
 	})
+}
+
+// saveHubFolders saves both folders, and says so once the hub took them.
+func saveHubFolders(st *state.AppState, clone, worktree *prefDraft, savedToast string) {
+	st.Preferences.CloneFolder = clone.Peek()
+	st.Touch(state.DomainData)
+	said := func(err error) {
+		if err == nil {
+			st.PushToast(state.ToastSuccess, "Saved", savedToast)
+		}
+	}
+	if !worktree.edited() {
+		// Sending it could undo a change made in another app.
+		if worktree.onWay > 0 {
+			said = nil // the hub may still refuse it; its answer says how it went
+		}
+		st.SavePreferencesThen(st.Preferences, said)
+		return
+	}
+	var others error // told first: they are sent first
+	st.SavePreferencesThen(st.Preferences, func(err error) { others = err })
+	worktree.send(st.SaveWorktreeFolder, func(err error) { said(errors.Join(others, err)) })
 }
 
 func (p *Pages) renderSandboxProvidersCard(st *state.AppState, q func() string, pal *ui.Memo[theme.Palette]) {
@@ -381,7 +393,11 @@ func (p *Pages) renderSandboxProvidersCard(st *state.AppState, q func() string, 
 	providers := ui.NewMemoFunc(func() []protocol.SandboxProviderInfo {
 		st.Track(state.DomainData)
 		_ = ss.devicesRev.Get()
-		return mergedSandboxProviders(st)
+		provs := mergedSandboxProviders(st)
+		if p.phone != nil { // signs in to boat.dev beside its sandboxes
+			provs = slices.DeleteFunc(provs, func(sp protocol.SandboxProviderInfo) bool { return sp.ID == protocol.SandboxProviderBoat })
+		}
+		return provs
 	}, func(a, b []protocol.SandboxProviderInfo) bool {
 		if len(a) != len(b) {
 			return false
@@ -435,9 +451,9 @@ func (p *Pages) renderSandboxProvidersCard(st *state.AppState, q func() string, 
 						return
 					}
 					ui.Row().Key("sb-prov-row-"+string(pid)).
-						Style(style.Width(style.Fill), style.Padding(theme.Space12, theme.Space16), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(theme.Space16)).
+						Style(style.Width(style.Fill), style.Padding(theme.Space12, theme.Space16), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(theme.Space16), style.Wrap(phoneKit() != nil)).
 						Children(func() {
-							ui.Column().Style(style.Grow(1), style.Gap(theme.Space2)).Children(func() {
+							ui.Column().Style(style.Grow(1), setBeside(180), style.Gap(theme.Space2)).Children(func() {
 								ui.Dynamic(func() {
 									prov := curProv()
 									ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space6), style.Wrap(true)).Children(func() {
@@ -488,6 +504,7 @@ func (p *Pages) renderSandboxProvidersCard(st *state.AppState, q func() string, 
 
 					ui.Show(expanded, func() {
 						draft := ss.draftForSandboxProvider(pid, curProv().Credentials.BaseURL)
+						setForget(draft.APIKey)
 						ui.Column().Key("sb-prov-form-"+string(pid)).
 							Style(style.Width(style.Fill), style.Padding(theme.Space12, theme.Space16, theme.Space16, theme.Space16), style.Background(func() style.Color { return pal.Get().Hover }), style.Gap(theme.Space8)).
 							Children(func() {
@@ -503,7 +520,7 @@ func (p *Pages) renderSandboxProvidersCard(st *state.AppState, q func() string, 
 									if sp.Capabilities.SupportsBaseURL {
 										urlPH := "Custom base URL (optional)"
 										if pid == protocol.SandboxProviderDocker {
-											urlPH = "Docker socket path (auto-detected if blank)"
+											urlPH = phoneText("Docker socket path (auto-detected if blank)", "Docker socket path (optional)")
 										}
 										setField(draft.BaseURL).
 											Placeholder(urlPH).
@@ -513,7 +530,7 @@ func (p *Pages) renderSandboxProvidersCard(st *state.AppState, q func() string, 
 									}
 								})
 
-								ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.End), style.Gap(theme.Space6)).Children(func() {
+								ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.End), style.Gap(theme.Space6), style.Wrap(phoneKit() != nil)).Children(func() {
 									buildExtra := func() map[string]string {
 										if org := strings.TrimSpace(draft.Org.Peek()); org != "" {
 											return map[string]string{"org": org}
@@ -790,335 +807,339 @@ func (p *Pages) renderManagedSandboxesCard(st *state.AppState, q func() string, 
 						Style(style.TextColor(func() style.Color { return pal.Get().TextSecondary }))
 				})
 			}, func() {
-				ui.For(visibleSandboxes.Get, func(sb protocol.SandboxInstance) string { return sb.ID }, func(item protocol.SandboxInstance) {
-					sbID := item.ID
-					curSB := func() protocol.SandboxInstance {
-						st.Track(state.DomainData)
-						_ = ss.devicesRev.Get()
-						if cur, ok := sandboxByID(st, sbID); ok {
-							return cur
-						}
-						return item
-					}
-					matched := func() bool {
-						query := q()
-						if query == "" {
-							return false
-						}
-						sb := curSB()
-						sbName := nonEmpty(sb.Name, sb.ID)
-						provLabel := state.SandboxProviderShortName(sb.ProviderID)
-						linkedCaps := linkedCaptainsForSandbox(st, sb)
-						linkedCapTitle := ""
-						if len(linkedCaps) > 0 {
-							linkedCapTitle = nonEmpty(strings.TrimSpace(linkedCaps[0].Title), linkedCaps[0].ID)
-						}
-						return matchesQuery(query, sbName, sb.ID, provLabel, sb.State, sb.Size, sb.Image, linkedCapTitle, "sandbox")
-					}
-
-					ui.Column().Key("sb-row-"+sbID).
-						Style(
-							style.Width(style.Fill),
-							style.Padding(theme.Space12, theme.Space16),
-							style.Gap(theme.Space8),
-							style.Background(func() style.Color {
-								if matched() {
-									return pal.Get().Accent.Alpha(0.07)
-								}
-								return style.Color{}
-							}),
-						).
-						Children(func() {
-							ui.Dynamic(func() {
-								sb := curSB()
-								sbName := nonEmpty(sb.Name, sb.ID)
-								provLabel := state.SandboxProviderShortName(sb.ProviderID)
-								linkedCaps := linkedCaptainsForSandbox(st, sb)
-								linkedCapTitle := ""
-								linkedCapID := ""
-								if len(linkedCaps) > 0 {
-									linkedCapID = linkedCaps[0].ID
-									linkedCapTitle = nonEmpty(strings.TrimSpace(linkedCaps[0].Title), linkedCaps[0].ID)
-								}
-								sbStatus := st.SandboxInstanceStatus(sb)
-								isSleepingDocker := sb.ProviderID == protocol.SandboxProviderDocker && sbStatus.Label == "Sleeping"
-
-								ui.Column().Style(style.Width(style.Fill), style.Gap(theme.Space4)).Children(func() {
-									ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space6), style.Wrap(true)).Children(func() {
-										theme.BodyStrong.Apply(ui.Text(sbName)).Style(style.TextColor(style.Palette.Text))
-										theme.TonalChip(theme.ToneAccent, provLabel)
-										stateLabel := nonEmpty(sb.State, "unknown")
-										stateIcon := ""
-										tone := sandboxStateTone(sb.State)
-										if sbStatus.Label != "" {
-											stateLabel, tone, stateIcon = sbStatus.Label, sbStatus.Tone, sbStatus.Icon()
-										}
-										stateBadge := theme.Chip(theme.ChipSpec{
-											Kind:  theme.ChipTonal,
-											Tone:  tone,
-											Icon:  stateIcon,
-											Label: stateLabel,
-										})
-										if sbStatus.Detail != "" {
-											stateBadge.Tooltip(sbStatus.Detail)
-										}
-										if sb.Size != "" {
-											theme.NeutralChip(sb.Size)
-										}
-										if len(linkedCaps) > 0 {
-											pillText := "✦ Captain: " + linkedCapTitle
-											if len(linkedCaps) > 1 {
-												pillText = fmt.Sprintf("✦ Captain: %s (+%d)", linkedCapTitle, len(linkedCaps)-1)
-											}
-											capID := linkedCapID
-											capPill := ui.ButtonBase().Key("sb-cap-pill-"+sb.ID).
-												Style(style.Radius(theme.PillRadius), style.Cursor(style.CursorPointer)).
-												Tooltip("Open Captain " + linkedCapTitle).
-												Label(pillText)
-											capPill.OnClick(func() {
-												st.OpenOrFocusThread(capID)
-											})
-											capPill.Children(func() {
-												theme.TonalChip(theme.ToneAccent, pillText)
-											})
-										}
-									})
-									metaParts := make([]string, 0, 4)
-									if st.BoatSandboxStatus(sb).CanWake {
-										metaParts = append(metaParts, "Wakes on send")
-									} else if isSleepingDocker {
-										metaParts = append(metaParts, "Sleeping · auto-wakes on use")
-									}
-									if sb.Image != "" {
-										metaParts = append(metaParts, sb.Image)
-									}
-									if sb.SnapshotID != "" {
-										metaParts = append(metaParts, "snap:"+sb.SnapshotID)
-									}
-									if sb.Platform != "" || sb.Arch != "" {
-										metaParts = append(metaParts, strings.Trim(sb.Platform+"/"+sb.Arch, "/"))
-									}
-									if len(metaParts) > 0 {
-										theme.Small.Apply(ui.Text(strings.Join(metaParts, " · "))).
-											Style(style.TextColor(style.Palette.TextMuted), style.Font("monospace"), style.SingleLine(true))
-									}
-									if sb.LastError != "" {
-										theme.Small.Apply(ui.Text(sb.LastError)).Style(style.TextColor(func() style.Color { return pal.Get().Danger }))
-									}
-								})
-							})
-
-							ui.Dynamic(func() {
-								c := ui.Current()
-								sb := curSB()
-								sbName := nonEmpty(sb.Name, sb.ID)
-								sbProv := sb.ProviderID
-								sbHostID := sb.HostID
-								linkedCaps := linkedCaptainsForSandbox(st, sb)
-								linkedCapTitle := ""
-								linkedCapID := ""
-								if len(linkedCaps) > 0 {
-									linkedCapID = linkedCaps[0].ID
-									linkedCapTitle = nonEmpty(strings.TrimSpace(linkedCaps[0].Title), linkedCaps[0].ID)
-								}
-								sbStatus := st.SandboxInstanceStatus(sb)
-								isSleepingDocker := sb.ProviderID == protocol.SandboxProviderDocker && sbStatus.Label == "Sleeping"
-								streamBusyKey := ss.SandboxStreamBusy.Get()
-								openBoatStream := func(surface, label string) {
-									busyKey := sbID + ":" + surface
-									if ss.SandboxStreamBusy.Peek() == busyKey {
-										return
-									}
-									ss.SandboxStreamBusy.Set(busyKey)
-									var res protocol.SandboxStreamURLResult
-									hubRPC(st, state.SandboxProvisionTimeout, func(ctx context.Context, hub state.Backend) error {
-										return hub.Call(ctx, protocol.MethodSandboxStreamURL, protocol.SandboxStreamURLParams{
-											ProviderID: sbProv,
-											SandboxID:  sbID,
-											HostID:     sbHostID,
-											Surface:    surface,
-										}, &res)
-									}, func(err error) {
-										if ss.SandboxStreamBusy.Peek() == busyKey {
-											ss.SandboxStreamBusy.Set("")
-										}
-										if err != nil {
-											st.PushToast(state.ToastError, label+" preview failed", err.Error())
-											return
-										}
-										if strings.TrimSpace(res.URL) != "" {
-											c.OpenURL(res.URL)
-											st.PushToast(state.ToastInfo, label+" opened", sbName)
-										}
-									})
-								}
-
-								ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space6), style.Wrap(true)).Children(func() {
-									wakeKey := nonEmpty(sbHostID, sbID)
-									tracksWake := sbProv == protocol.SandboxProviderBoat || sbProv == protocol.SandboxProviderDocker
-									transitioning := (tracksWake && st.IsBoatWaking(wakeKey)) ||
-										sbStatus.Label == "Waking" || sbStatus.Label == "Connecting" || sbStatus.Label == "Going to sleep"
-									start := sbStatus.CanWake || sb.State == "stopped" || sb.State == "error"
-									if !transitioning && (sbProv != protocol.SandboxProviderBoat || sbStatus.CanWake || sb.State == "error" || sb.State == "running") {
-										key, icon, label, access := "sb-stop-", "stop.fill", "Stop", "Stop"
-										if start {
-											key, icon, label, access = "sb-start-", "play.fill", "Start / Resume", "Start"
-											if isSleepingDocker || sbStatus.CanWake {
-												label = "Wake"
-											}
-											if sbProv == protocol.SandboxProviderBoat && sbStatus.CanWake {
-												access = label
-											}
-										}
-										setButton(key+sbID, icon, label, false, func() {
-											activeWakeKey := ""
-											if tracksWake && start {
-												activeWakeKey = wakeKey
-												if st.IsBoatWaking(activeWakeKey) {
-													return
-												}
-												st.SetBoatWaking(activeWakeKey, true)
-												ss.devicesRev.Set(ss.devicesRev.Peek() + 1)
-											}
-											epoch := st.HubEpoch()
-											call := state.PinCall(st.Backend)
-											action := state.SandboxAction{Sandbox: sb, Start: start}
-											runRPCWithTimeout(st, action.Timeout(), func(ctx context.Context) error {
-												return action.RunCall(ctx, call)
-											}, func(err error) {
-												if epoch != st.HubEpoch() {
-													return
-												}
-												if activeWakeKey != "" {
-													st.SetBoatWaking(activeWakeKey, false)
-												}
-												if err != nil {
-													ss.devicesRev.Set(ss.devicesRev.Peek() + 1)
-													st.PushToast(state.ToastError, access+" sandbox failed", err.Error())
-													return
-												}
-												action.Apply(st)
-												ss.devicesRev.Set(ss.devicesRev.Peek() + 1)
-												if action.Sandbox.State == "stopping" {
-													st.PushToast(state.ToastInfo, "Going to sleep", sbName)
-												} else if start {
-													st.PushToast(state.ToastSuccess, "Sandbox running", sbName)
-												} else {
-													st.PushToast(state.ToastInfo, "Sandbox stopped", sbName)
-												}
-											})
-										}).Label(access + " " + sbName)
-									}
-
-									if sbProv == protocol.SandboxProviderBoat {
-										deskLbl := "Desktop"
-										if streamBusyKey == sbID+":desktop" {
-											deskLbl = "Opening…"
-										}
-										setButton("sb-desktop-"+sbID, "macwindow", deskLbl, false, func() {
-											openBoatStream("desktop", "Desktop")
-										}).Label("Desktop " + sbName)
-
-										browserLbl := "Browser"
-										if streamBusyKey == sbID+":browser" {
-											browserLbl = "Opening…"
-										}
-										setButton("sb-browser-"+sbID, "globe", browserLbl, false, func() {
-											openBoatStream("browser", "Browser")
-										}).Label("Browser " + sbName)
-									}
-
-									caps := sandboxCapabilities(st, sbProv)
-									if caps.SupportsFork {
-										setButton("sb-fork-"+sbID, "arrow.triangle.branch", "Fork", false, func() {
-											var res protocol.SandboxCreateResult
-											hubRPC(st, state.SandboxProvisionTimeout, func(ctx context.Context, hub state.Backend) error {
-												return hub.Call(ctx, protocol.MethodSandboxFork, protocol.SandboxForkParams{
-													ProviderID: sbProv,
-													SandboxID:  sbID,
-													HostID:     sbHostID,
-													Name:       sbName + "-fork",
-												}, &res)
-											}, func(err error) {
-												if err != nil {
-													st.PushToast(state.ToastError, "Fork failed", err.Error())
-													return
-												}
-												if res.Sandbox.ID != "" {
-													st.UpsertSandbox(res.Sandbox)
-												}
-												if res.Host != nil && res.Host.ID != "" {
-													st.UpsertHost(*res.Host)
-												}
-												ss.devicesRev.Set(ss.devicesRev.Peek() + 1)
-												st.Touch(state.DomainData)
-												st.PushToast(state.ToastSuccess, "Sandbox forked", nonEmpty(res.Sandbox.Name, sbName+"-fork"))
-											})
-										}).Label("Fork " + sbName)
-									}
-
-									if caps.SupportsSnapshots {
-										setButton("sb-snap-"+sbID, "camera", "Snapshot", false, func() {
-											snapName := sanitizeSnapshotName(sbName) + "-" + time.Now().Format("0102-1504")
-											var snap protocol.SandboxSnapshot
-											hubRPC(st, state.SandboxProvisionTimeout, func(ctx context.Context, hub state.Backend) error {
-												return hub.Call(ctx, protocol.MethodSandboxSnapshotCreate, protocol.SandboxSnapshotCreateParams{
-													ProviderID: sbProv,
-													SandboxID:  sbID,
-													HostID:     sbHostID,
-													Name:       snapName,
-												}, &snap)
-											}, func(err error) {
-												if err != nil {
-													st.PushToast(state.ToastError, "Snapshot failed", err.Error())
-													return
-												}
-												st.PushToast(state.ToastSuccess, "Snapshot created", nonEmpty(snap.Name, snapName))
-											})
-										}).Label("Snapshot " + sbName)
-									}
-
-									if len(linkedCaps) > 0 {
-										capID := linkedCapID
-										setButton("sb-open-cap-"+sbID, "sparkles", "Open Captain", false, func() {
-											st.OpenOrFocusThread(capID)
-										}).Label("Open Captain " + linkedCapTitle)
-									} else {
-										setButton("sb-thread-"+sbID, "square.and.pencil", "Open Thread", false, func() {
-											targetHost := nonEmpty(sbHostID, sbID)
-											st.Navigate(state.Route{Kind: state.RouteNew, ID: targetHost})
-										}).Label("Open Thread " + sbName)
-									}
-
-									// The hub says whether a Boat machine that is out of reach can go.
-									host, _ := st.HostByID(sbHostID)
-									captainStays := len(linkedCaps) > 0 && (sbProv != protocol.SandboxProviderBoat || host != nil && host.Status == protocol.HostStatusOnline)
-									delBtn := setButton("sb-del-"+sbID, "trash", "Delete", true, func() {
-										if captainStays {
-											return
-										}
-										st.PushToast(state.ToastInfo, "Copying the chats from the sandbox", sbName)
-										st.DeleteSandbox(runCall(st), sb, sbName, func(err error) {
-											if err != nil {
-												st.PushToast(state.ToastError, "Delete sandbox failed", err.Error())
-												return
-											}
-											st.MachineDeleted(sbHostID, sbName)
-											st.RemoveSandbox(sbID)
-											ss.devicesRev.Set(ss.devicesRev.Peek() + 1)
-											st.Touch(state.DomainData)
-										})
-									}).Label("Delete " + sbName)
-									if captainStays {
-										delBtn.Disabled(true).Style(ui.LiveOpacity(0.45)).Tooltip("Linked to Captain " + linkedCapTitle + " — delete the Captain to remove this sandbox")
-									}
-								})
-							})
-						})
-				})
+				ui.For(visibleSandboxes.Get, func(sb protocol.SandboxInstance) string { return sb.ID }, func(item protocol.SandboxInstance) { p.renderSandboxRow(st, item, q, pal) })
 			})
 		})
 	})
+}
+
+// renderSandboxRow builds a managed sandbox with all that can be done with it.
+func (p *Pages) renderSandboxRow(st *state.AppState, item protocol.SandboxInstance, q func() string, pal *ui.Memo[theme.Palette]) {
+	ss := p.Settings
+	sbID := item.ID
+	curSB := func() protocol.SandboxInstance {
+		st.Track(state.DomainData)
+		_ = ss.devicesRev.Get()
+		if cur, ok := sandboxByID(st, sbID); ok {
+			return cur
+		}
+		return item
+	}
+	matched := func() bool {
+		query := q()
+		if query == "" {
+			return false
+		}
+		sb := curSB()
+		sbName := nonEmpty(sb.Name, sb.ID)
+		provLabel := state.SandboxProviderShortName(sb.ProviderID)
+		linkedCaps := linkedCaptainsForSandbox(st, sb)
+		linkedCapTitle := ""
+		if len(linkedCaps) > 0 {
+			linkedCapTitle = nonEmpty(strings.TrimSpace(linkedCaps[0].Title), linkedCaps[0].ID)
+		}
+		return matchesQuery(query, sbName, sb.ID, provLabel, sb.State, sb.Size, sb.Image, linkedCapTitle, "sandbox")
+	}
+
+	ui.Column().Key("sb-row-"+sbID).
+		Style(
+			style.Width(style.Fill),
+			style.Padding(theme.Space12, theme.Space16),
+			style.Gap(theme.Space8),
+			style.Background(func() style.Color {
+				if matched() {
+					return pal.Get().Accent.Alpha(0.07)
+				}
+				return style.Color{}
+			}),
+		).
+		Children(func() {
+			ui.Dynamic(func() {
+				sb := curSB()
+				sbName := nonEmpty(sb.Name, sb.ID)
+				provLabel := state.SandboxProviderShortName(sb.ProviderID)
+				linkedCaps := linkedCaptainsForSandbox(st, sb)
+				linkedCapTitle := ""
+				linkedCapID := ""
+				if len(linkedCaps) > 0 {
+					linkedCapID = linkedCaps[0].ID
+					linkedCapTitle = nonEmpty(strings.TrimSpace(linkedCaps[0].Title), linkedCaps[0].ID)
+				}
+				sbStatus := st.SandboxInstanceStatus(sb)
+				isSleepingDocker := sb.ProviderID == protocol.SandboxProviderDocker && sbStatus.Label == "Sleeping"
+
+				ui.Column().Style(style.Width(style.Fill), style.Gap(theme.Space4)).Children(func() {
+					ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space6), style.Wrap(true)).Children(func() {
+						theme.BodyStrong.Apply(ui.Text(sbName)).Style(style.TextColor(style.Palette.Text))
+						theme.TonalChip(theme.ToneAccent, provLabel)
+						stateLabel := nonEmpty(sb.State, "unknown")
+						stateIcon := ""
+						tone := sandboxStateTone(sb.State)
+						if sbStatus.Label != "" {
+							stateLabel, tone, stateIcon = sbStatus.Label, sbStatus.Tone, sbStatus.Icon()
+						}
+						stateBadge := theme.Chip(theme.ChipSpec{
+							Kind:  theme.ChipTonal,
+							Tone:  tone,
+							Icon:  stateIcon,
+							Label: stateLabel,
+						})
+						if sbStatus.Detail != "" {
+							stateBadge.Tooltip(sbStatus.Detail)
+						}
+						if sb.Size != "" {
+							theme.NeutralChip(sb.Size)
+						}
+						if len(linkedCaps) > 0 {
+							pillText := "✦ Captain: " + linkedCapTitle
+							if len(linkedCaps) > 1 {
+								pillText = fmt.Sprintf("✦ Captain: %s (+%d)", linkedCapTitle, len(linkedCaps)-1)
+							}
+							capID := linkedCapID
+							capPill := ui.ButtonBase().Key("sb-cap-pill-"+sb.ID).
+								Style(style.Radius(theme.PillRadius), style.Cursor(style.CursorPointer)).
+								Tooltip("Open Captain " + linkedCapTitle).
+								Label(pillText)
+							capPill.OnClick(func() {
+								p.openThread(st, capID)
+							})
+							capPill.Children(func() {
+								theme.TonalChip(theme.ToneAccent, pillText)
+							})
+						}
+					})
+					metaParts := make([]string, 0, 4)
+					if st.BoatSandboxStatus(sb).CanWake {
+						metaParts = append(metaParts, "Wakes on send")
+					} else if isSleepingDocker {
+						metaParts = append(metaParts, "Sleeping · auto-wakes on use")
+					}
+					if sb.Image != "" {
+						metaParts = append(metaParts, sb.Image)
+					}
+					if sb.SnapshotID != "" {
+						metaParts = append(metaParts, "snap:"+sb.SnapshotID)
+					}
+					if sb.Platform != "" || sb.Arch != "" {
+						metaParts = append(metaParts, strings.Trim(sb.Platform+"/"+sb.Arch, "/"))
+					}
+					if len(metaParts) > 0 {
+						theme.Small.Apply(ui.Text(strings.Join(metaParts, " · "))).
+							Style(style.TextColor(style.Palette.TextMuted), style.Font("monospace"), style.SingleLine(phoneKit() == nil))
+					}
+					if sb.LastError != "" {
+						theme.Small.Apply(ui.Text(sb.LastError)).Style(style.TextColor(func() style.Color { return pal.Get().Danger }))
+					}
+				})
+			})
+
+			ui.Dynamic(func() {
+				c := ui.Current()
+				sb := curSB()
+				sbName := nonEmpty(sb.Name, sb.ID)
+				sbProv := sb.ProviderID
+				sbHostID := sb.HostID
+				linkedCaps := linkedCaptainsForSandbox(st, sb)
+				linkedCapTitle := ""
+				linkedCapID := ""
+				if len(linkedCaps) > 0 {
+					linkedCapID = linkedCaps[0].ID
+					linkedCapTitle = nonEmpty(strings.TrimSpace(linkedCaps[0].Title), linkedCaps[0].ID)
+				}
+				sbStatus := st.SandboxInstanceStatus(sb)
+				isSleepingDocker := sb.ProviderID == protocol.SandboxProviderDocker && sbStatus.Label == "Sleeping"
+				streamBusyKey := ss.SandboxStreamBusy.Get()
+				openBoatStream := func(surface, label string) {
+					busyKey := sbID + ":" + surface
+					if ss.SandboxStreamBusy.Peek() == busyKey {
+						return
+					}
+					ss.SandboxStreamBusy.Set(busyKey)
+					var res protocol.SandboxStreamURLResult
+					hubRPC(st, state.SandboxProvisionTimeout, func(ctx context.Context, hub state.Backend) error {
+						return hub.Call(ctx, protocol.MethodSandboxStreamURL, protocol.SandboxStreamURLParams{
+							ProviderID: sbProv,
+							SandboxID:  sbID,
+							HostID:     sbHostID,
+							Surface:    surface,
+						}, &res)
+					}, func(err error) {
+						if ss.SandboxStreamBusy.Peek() == busyKey {
+							ss.SandboxStreamBusy.Set("")
+						}
+						if err != nil {
+							st.PushToast(state.ToastError, label+" preview failed", err.Error())
+							return
+						}
+						if strings.TrimSpace(res.URL) != "" {
+							c.OpenURL(res.URL)
+							st.PushToast(state.ToastInfo, label+" opened", sbName)
+						}
+					})
+				}
+
+				ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space6), style.Wrap(true)).Children(func() {
+					wakeKey := nonEmpty(sbHostID, sbID)
+					tracksWake := sbProv == protocol.SandboxProviderBoat || sbProv == protocol.SandboxProviderDocker
+					transitioning := (tracksWake && st.IsBoatWaking(wakeKey)) ||
+						sbStatus.Label == "Waking" || sbStatus.Label == "Connecting" || sbStatus.Label == "Going to sleep"
+					start := sbStatus.CanWake || sb.State == "stopped" || sb.State == "error"
+					if !transitioning && (sbProv != protocol.SandboxProviderBoat || sbStatus.CanWake || sb.State == "error" || sb.State == "running") {
+						key, icon, label, access := "sb-stop-", "stop.fill", "Stop", "Stop"
+						if start {
+							key, icon, label, access = "sb-start-", "play.fill", "Start / Resume", "Start"
+							if isSleepingDocker || sbStatus.CanWake {
+								label = "Wake"
+							}
+							if sbProv == protocol.SandboxProviderBoat && sbStatus.CanWake {
+								access = label
+							}
+						}
+						setButton(key+sbID, icon, label, false, func() {
+							activeWakeKey := ""
+							if tracksWake && start {
+								activeWakeKey = wakeKey
+								if st.IsBoatWaking(activeWakeKey) {
+									return
+								}
+								st.SetBoatWaking(activeWakeKey, true)
+								ss.devicesRev.Set(ss.devicesRev.Peek() + 1)
+							}
+							epoch := st.HubEpoch()
+							call := state.PinCall(st.Backend)
+							action := state.SandboxAction{Sandbox: sb, Start: start}
+							runRPCWithTimeout(st, action.Timeout(), func(ctx context.Context) error {
+								return action.RunCall(ctx, call)
+							}, func(err error) {
+								if epoch != st.HubEpoch() {
+									return
+								}
+								if activeWakeKey != "" {
+									st.SetBoatWaking(activeWakeKey, false)
+								}
+								if err != nil {
+									ss.devicesRev.Set(ss.devicesRev.Peek() + 1)
+									st.PushToast(state.ToastError, access+" sandbox failed", err.Error())
+									return
+								}
+								action.Apply(st)
+								ss.devicesRev.Set(ss.devicesRev.Peek() + 1)
+								if action.Sandbox.State == "stopping" {
+									st.PushToast(state.ToastInfo, "Going to sleep", sbName)
+								} else if start {
+									st.PushToast(state.ToastSuccess, "Sandbox running", sbName)
+								} else {
+									st.PushToast(state.ToastInfo, "Sandbox stopped", sbName)
+								}
+							})
+						}).Label(access + " " + sbName)
+					}
+
+					if sbProv == protocol.SandboxProviderBoat {
+						deskLbl := "Desktop"
+						if streamBusyKey == sbID+":desktop" {
+							deskLbl = "Opening…"
+						}
+						setButton("sb-desktop-"+sbID, "macwindow", deskLbl, false, func() {
+							openBoatStream("desktop", "Desktop")
+						}).Label("Desktop " + sbName)
+
+						browserLbl := "Browser"
+						if streamBusyKey == sbID+":browser" {
+							browserLbl = "Opening…"
+						}
+						setButton("sb-browser-"+sbID, "globe", browserLbl, false, func() {
+							openBoatStream("browser", "Browser")
+						}).Label("Browser " + sbName)
+					}
+
+					caps := sandboxCapabilities(st, sbProv)
+					if caps.SupportsFork {
+						setButton("sb-fork-"+sbID, "arrow.triangle.branch", "Fork", false, func() {
+							var res protocol.SandboxCreateResult
+							hubRPC(st, state.SandboxProvisionTimeout, func(ctx context.Context, hub state.Backend) error {
+								return hub.Call(ctx, protocol.MethodSandboxFork, protocol.SandboxForkParams{
+									ProviderID: sbProv,
+									SandboxID:  sbID,
+									HostID:     sbHostID,
+									Name:       sbName + "-fork",
+								}, &res)
+							}, func(err error) {
+								if err != nil {
+									st.PushToast(state.ToastError, "Fork failed", err.Error())
+									return
+								}
+								if res.Sandbox.ID != "" {
+									st.UpsertSandbox(res.Sandbox)
+								}
+								if res.Host != nil && res.Host.ID != "" {
+									st.UpsertHost(*res.Host)
+								}
+								ss.devicesRev.Set(ss.devicesRev.Peek() + 1)
+								st.Touch(state.DomainData)
+								st.PushToast(state.ToastSuccess, "Sandbox forked", nonEmpty(res.Sandbox.Name, sbName+"-fork"))
+							})
+						}).Label("Fork " + sbName)
+					}
+
+					if caps.SupportsSnapshots {
+						setButton("sb-snap-"+sbID, "camera", "Snapshot", false, func() {
+							snapName := sanitizeSnapshotName(sbName) + "-" + time.Now().Format("0102-1504")
+							var snap protocol.SandboxSnapshot
+							hubRPC(st, state.SandboxProvisionTimeout, func(ctx context.Context, hub state.Backend) error {
+								return hub.Call(ctx, protocol.MethodSandboxSnapshotCreate, protocol.SandboxSnapshotCreateParams{
+									ProviderID: sbProv,
+									SandboxID:  sbID,
+									HostID:     sbHostID,
+									Name:       snapName,
+								}, &snap)
+							}, func(err error) {
+								if err != nil {
+									st.PushToast(state.ToastError, "Snapshot failed", err.Error())
+									return
+								}
+								st.PushToast(state.ToastSuccess, "Snapshot created", nonEmpty(snap.Name, snapName))
+							})
+						}).Label("Snapshot " + sbName)
+					}
+
+					if len(linkedCaps) > 0 {
+						capID := linkedCapID
+						setButton("sb-open-cap-"+sbID, "sparkles", "Open Captain", false, func() {
+							p.openThread(st, capID)
+						}).Label("Open Captain " + linkedCapTitle)
+					} else {
+						setButton("sb-thread-"+sbID, "square.and.pencil", "Open Thread", false, func() {
+							targetHost := nonEmpty(sbHostID, sbID)
+							p.newThreadOn(st, targetHost)
+						}).Label("Open Thread " + sbName)
+					}
+
+					// The hub says whether a Boat machine that is out of reach can go.
+					host, _ := st.HostByID(sbHostID)
+					captainStays := len(linkedCaps) > 0 && (sbProv != protocol.SandboxProviderBoat || host != nil && host.Status == protocol.HostStatusOnline)
+					delBtn := setButton("sb-del-"+sbID, "trash", "Delete", true, func() {
+						if captainStays {
+							return
+						}
+						st.PushToast(state.ToastInfo, "Copying the chats from the sandbox", sbName)
+						st.DeleteSandbox(runCall(st), sb, sbName, func(err error) {
+							if err != nil {
+								st.PushToast(state.ToastError, "Delete sandbox failed", err.Error())
+								return
+							}
+							st.MachineDeleted(sbHostID, sbName)
+							st.RemoveSandbox(sbID)
+							ss.devicesRev.Set(ss.devicesRev.Peek() + 1)
+							st.Touch(state.DomainData)
+						})
+					}).Label("Delete " + sbName)
+					if captainStays {
+						delBtn.Disabled(true).Style(ui.LiveOpacity(0.45)).Tooltip("Linked to Captain " + linkedCapTitle + " — delete the Captain to remove this sandbox")
+					}
+				})
+			})
+		})
 }
 
 func (p *Pages) renderNewSandboxForm(st *state.AppState, pal *ui.Memo[theme.Palette]) {
@@ -1170,7 +1191,7 @@ func (p *Pages) renderNewSandboxForm(st *state.AppState, pal *ui.Memo[theme.Pale
 			Style(style.Width(style.Fill), style.Padding(theme.Space12, theme.Space16), style.Background(func() style.Color { return pal.Get().Hover }), style.Gap(theme.Space8)).
 			Children(func() {
 				theme.BodyStrong.Apply(ui.Text("Create new sandbox")).Style(style.TextColor(style.Palette.Text))
-				theme.Small.Apply(ui.Text("Configure a sandbox provider above first.")).Style(style.TextColor(func() style.Color { return pal.Get().TextSecondary }))
+				theme.Small.Apply(ui.Text(phoneText("Configure a sandbox provider above first.", "Connect boat.dev or configure a sandbox provider first."))).Style(style.TextColor(func() style.Color { return pal.Get().TextSecondary }))
 			})
 	}, func() {
 		ui.Column().Key("sb-new-form").
@@ -1191,7 +1212,7 @@ func (p *Pages) renderNewSandboxForm(st *state.AppState, pal *ui.Memo[theme.Pale
 						for i, sp := range provs {
 							provLabels[i] = state.SandboxProviderShortName(sp.ID)
 						}
-						theme.Segmented(ss.NewSandboxProviderIdx, provLabels...).
+						setSegmented(ss.NewSandboxProviderIdx, provLabels...).
 							Key("sb-new-prov").
 							Label("Sandbox provider")
 					})
@@ -1202,11 +1223,11 @@ func (p *Pages) renderNewSandboxForm(st *state.AppState, pal *ui.Memo[theme.Pale
 						Key("sb-new-name").
 						Label("Sandbox name").
 						Style(style.Grow(1), style.MinWidth(180))
-					theme.Segmented(ss.NewSandboxSizeIdx, "small", "default", "large", "xlarge").
+					setSegmented(ss.NewSandboxSizeIdx, "small", "default", "large", "xlarge").
 						Key("sb-new-size").
 						Label("Sandbox size")
 				})
-				ui.Row().Style(style.Width(style.Fill), style.Gap(theme.Space8), style.Align(style.Center)).Children(func() {
+				setLine(theme.Space8).Children(func() {
 					setField(ss.NewSandboxImage).
 						Placeholder("Snapshot or image (optional)").
 						Key("sb-new-image").

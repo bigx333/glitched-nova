@@ -25,7 +25,7 @@ type exploreHub struct {
 
 func (h *exploreHub) Call(ctx context.Context, method string, params, result any) error {
 	switch method {
-	case protocol.MethodSkillToggle, protocol.MethodSkillSave, protocol.MethodMCPUpsert, protocol.MethodMCPProbe, protocol.MethodMCPDelete:
+	case protocol.MethodSkillToggle, protocol.MethodSkillSave, protocol.MethodMCPUpsert, protocol.MethodMCPToggle, protocol.MethodMCPProbe, protocol.MethodMCPDelete:
 	default:
 		return h.mockMobileBackend.Call(ctx, method, params, result)
 	}
@@ -179,11 +179,23 @@ func TestPhoneMCPServers(t *testing.T) {
 	openExplore(tt, sh, exploreServers, exploreServer+"m2")
 	wantTexts(t, tt, "https://mcp.linear.app/mcp", "401 Unauthorized: sign in again.")
 	openExplore(tt, sh, exploreServers, "")
+	st.MCPServers[0].Args = append(st.MCPServers[0].Args, "--token", "sk-very-secret-token")
 	openExplore(tt, sh, exploreServers, exploreServer+"m1")
-	wantTexts(t, tt, "npx -y @playwright/mcp@latest", "browser_navigate", "Opens an address.")
+	wantTexts(t, tt, "npx -y @playwright/mcp@latest --token [token]", "browser_navigate", "Opens an address.")
 	wantNoTexts(t, tt, "sk-very-secret", "API_KEY")
 	press(t, tt, "Probe")
 	wantTexts(t, tt, "browser_click")
+	press(t, tt, "MCP server enabled")
+	if st.MCPServers[0].Enabled || hub.calls[len(hub.calls)-1] != protocol.MethodMCPToggle {
+		t.Fatalf("still on after %v", hub.calls)
+	}
+	wantTexts(t, tt, "off")
+	hub.fail = errors.New("no")
+	press(t, tt, "MCP server enabled")
+	if hub.fail = nil; st.MCPServers[0].Enabled || tt.Checked("MCP server enabled") {
+		t.Fatal("on, though the hub refused")
+	}
+	wantTexts(t, tt, "off")
 	press(t, tt, "Delete MCP server")
 	if len(st.MCPServers) != 2 {
 		t.Fatal("deleted without a question")

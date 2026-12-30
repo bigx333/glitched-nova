@@ -236,3 +236,44 @@ func TestMCPDraftIsKeptWhileItIsTyped(t *testing.T) {
 		t.Fatalf("another hub's form has %q", got)
 	}
 }
+
+// A server's command is shown without its keys, and keeps them.
+func TestMCPServerIsShownWithoutKeys(t *testing.T) {
+	st, _, tt := newHookEnv(t, &hookBackend{})
+	st.MCPServers = []protocol.MCPServer{{ID: "s", Name: "Docs", Command: "npx", Args: []string{"docs-mcp", "--api-key", "fake-secret-key"}}}
+	st.Navigate(state.Route{Kind: state.RouteDrive, Section: "mcp"})
+	frames(tt)
+	if !tt.HasText("npx docs-mcp --api-key [api-key]") || st.MCPServers[0].Args[2] != "fake-secret-key" {
+		t.Fatalf("%q; the server has %q", tt.Texts(), st.MCPServers[0].Args)
+	}
+}
+
+// An MCP server is switched off and on from its row, and stays as it was if
+// the hub refuses.
+func TestMCPServerIsSwitched(t *testing.T) {
+	var refuse error
+	st, _, tt := newHookEnv(t, &hookBackend{call: func(method string, params, _ any) error {
+		if method != protocol.MethodMCPToggle || params.(protocol.MCPToggleParams).ID != "s" {
+			return errNo
+		}
+		return refuse
+	}})
+	st.MCPServers = []protocol.MCPServer{{ID: "s", Name: "Docs", Command: "npx", Status: "ready", Enabled: true}}
+	st.Navigate(state.Route{Kind: state.RouteDrive, Section: "mcp"})
+	frames(tt)
+	if err := tt.Click("Disable"); err != nil {
+		t.Fatal(err)
+	}
+	frames(tt)
+	if st.MCPServers[0].Enabled || !tt.HasText("off") {
+		t.Fatalf("still on: %q", tt.Texts())
+	}
+	refuse = errNo
+	if err := tt.Click("Enable"); err != nil {
+		t.Fatal(err)
+	}
+	frames(tt)
+	if st.MCPServers[0].Enabled || !tt.HasText("Enable") {
+		t.Fatalf("on, though the hub refused: %q", tt.Texts())
+	}
+}
