@@ -2242,6 +2242,20 @@ func TestMCP_CrossHostSubagentAndCrew_HostValidationAndPermissionCeiling(t *test
 		t.Fatalf("expected host alias resolution to host_linux, got %+v", crewCreated)
 	}
 
+	// A thread without a Captain starts one of its own, not in its folder (CAP-141).
+	mock.mu.Lock()
+	mock.threads["thr_alone"] = protocol.Thread{ID: "thr_alone", Kind: protocol.ThreadKindThread, ProjectID: "proj_main", Title: "Alone", PermissionMode: protocol.PermissionSupervised, WorktreePath: "/Users/dev/alone", WorktreeMode: "worktree"}
+	mock.mu.Unlock()
+	alone := newServerHarness(t, mcp.Config{ThreadID: "thr_alone", ProjectID: "proj_main", Client: c})
+	for kind, want := range map[string]string{"thread": "", "side_thread": "/Users/dev/alone"} {
+		alone.callTool("crew_spawn", map[string]any{"title": "Beside", "kind": kind})
+		mock.mu.Lock()
+		if got := mock.createdParams[len(mock.createdParams)-1]; got.Title != "Beside" || string(got.Kind) != kind || got.WorktreePath != want {
+			t.Errorf("a %s starts with %+v, want folder %q", kind, got, want)
+		}
+		mock.mu.Unlock()
+	}
+
 	// 3. subagent_create targeting a stopped managed sandbox (auto-resume allowed).
 	sbxSubRes, _ := h.callTool("subagent_create", map[string]any{
 		"title":   "Sandbox Wake Worker",

@@ -48,6 +48,8 @@ func TestStartLaunchResendsUntilTheHubAnswers(t *testing.T) {
 	s := NewAppState(hub)
 	applied := make(chan func(), 1)
 	s.asyncDispatch = func(fn func()) { applied <- fn }
+	taken := 0
+	s.OnMessageAccepted = func() { taken++ }
 	id := s.StartLaunch(protocol.LaunchStartParams{Title: "Go", Thread: &protocol.ThreadCreateParams{InitialPrompt: "go"}})
 	select {
 	case fn := <-applied:
@@ -58,8 +60,8 @@ func TestStartLaunchResendsUntilTheHubAnswers(t *testing.T) {
 	if len(hub.ids) != 3 || hub.ids[0] != id || hub.ids[2] != id {
 		t.Fatalf("starts = %v, want the same ID three times", hub.ids)
 	}
-	if pl := s.PendingLaunch(id); pl == nil || pl.Failed || pl.confirmedAt.IsZero() {
-		t.Fatalf("pending launch = %+v", pl)
+	if pl := s.PendingLaunch(id); pl == nil || pl.Failed || pl.confirmedAt.IsZero() || taken != 1 {
+		t.Fatalf("pending launch = %+v, heard of it %d times", pl, taken)
 	}
 }
 
@@ -67,6 +69,7 @@ func TestStartLaunchOnOlderHubSaysSo(t *testing.T) {
 	s := NewAppState(&flakyHub{reply: func(protocol.LaunchStartParams) (protocol.Launch, error) {
 		return protocol.Launch{}, protocol.NewRPCError(protocol.ErrCodeNotFound, `unknown method "launch.start"`, false)
 	}})
+	s.OnMessageAccepted = func() { t.Error("heard of a launch that the hub refused") }
 	id := s.StartLaunch(protocol.LaunchStartParams{Thread: &protocol.ThreadCreateParams{}})
 	if pl := s.PendingLaunch(id); pl == nil || !pl.Failed || pl.Error != launchDeliveryError(protocol.NewRPCError(protocol.ErrCodeNotFound, protocol.MethodLaunchStart, false)) {
 		t.Fatalf("pending launch = %+v", pl)
