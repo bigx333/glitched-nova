@@ -144,6 +144,17 @@ func (s *Server) RememberRemoteThread(threadID, hostID string) {
 	s.rememberRemoteThread(threadID, hostID)
 }
 
+// RemoteThreadHost is the machine that calls about a thread go to.
+func (s *Server) RemoteThreadHost(threadID string) string {
+	s.remoteIndexMu.RLock()
+	defer s.remoteIndexMu.RUnlock()
+	return s.remoteThreads[threadID]
+}
+
+func (s *Server) DropEmptyDeletedMachine(ctx context.Context, hostID string) {
+	s.dropEmptyDeletedMachine(ctx, hostID)
+}
+
 // ForgetThreadOf removes what the hub has of a thread on a machine.
 func (s *Server) ForgetThreadOf(ctx context.Context, hostID, id string) error {
 	return s.forgetThreadOf(ctx, hostID, id)

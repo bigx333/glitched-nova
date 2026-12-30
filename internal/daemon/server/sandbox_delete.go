@@ -178,7 +178,7 @@ func (s *Server) copyChatsFrom(ctx context.Context, cli *client.Client, hostID s
 				err := copy(th)
 				if isPeerNotFound(err) {
 					if !onlyAdd {
-						s.forgetRemoteThread(th.ID) // Deleted meanwhile.
+						s.forgetRemoteThread(hostID, th.ID) // Deleted meanwhile.
 					}
 				} else if err != nil {
 					mu.Lock()
@@ -238,7 +238,7 @@ func (s *Server) copyChatsFrom(ctx context.Context, cli *client.Client, hostID s
 			continue
 		}
 		if _, err := cli.ThreadGet(ctx, th.ID); isPeerNotFound(err) {
-			s.forgetRemoteThread(th.ID)
+			s.forgetRemoteThread(hostID, th.ID)
 		}
 	}
 	return todo

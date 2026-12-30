@@ -15,6 +15,7 @@ import (
 	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/daemon/sandbox"
 	"glitched-nova/internal/daemon/server"
+	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
 )
 
@@ -822,6 +823,63 @@ func TestSecondForgetLeavesWhatIsNew(t *testing.T) {
 	}
 	if got := h.state(); got != sandbox.StateRunning {
 		t.Errorf("state = %q", got)
+	}
+}
+
+// The cleanup of a machine without chats was asked before the next one of the
+// same host was deleted, whose chats stay.
+func TestCleanupLeavesTheChatsOfTheNextMachine(t *testing.T) {
+	t.Parallel()
+	h := newLoginHub(t)
+	th := h.thread("Chat", 2)
+	h.preview()
+	h.signIn("bob")
+	if err := h.remove(); err != nil {
+		t.Fatal(err)
+	}
+	h.hub.DropEmptyDeletedMachine(h.ctx, h.hostID)
+	if copies, err := h.hub.Store().ListRemoteThreadReplicas(h.ctx, h.hostID); err != nil || len(copies) != 1 || copies[0].ID != th.ID {
+		t.Errorf("copies = %+v, %v", copies, err)
+	}
+	if h.hub.Deleted(h.hostID).HostID == "" {
+		t.Error("the machine isn't listed any more")
+	}
+}
+
+// A fork of a sandbox has the same threads. Forgetting the sandbox leaves what
+// the hub has of the fork.
+func TestForgetLeavesTheThreadsOfAFork(t *testing.T) {
+	t.Parallel()
+	h := newLoginHub(t)
+	th := h.thread("Chat", 2)
+	h.preview()
+	h.signIn("bob")
+	if err := h.remove(); err != nil {
+		t.Fatal(err)
+	}
+	st := h.hub.Store()
+	fork, err := st.UpsertHost(h.ctx, protocol.Host{ID: "fork", Name: "fork", Kind: protocol.HostKindMachine})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpsertRemoteThreadReplicaMeta(h.ctx, fork.ID, th); err != nil {
+		t.Fatal(err)
+	}
+	h.hub.RememberRemoteThread(th.ID, fork.ID)
+	if err := st.AddWaitingMessage(h.ctx, store.WaitingMessage{HostID: fork.ID, Params: protocol.MessageSendParams{ThreadID: th.ID, Text: "hi", CommandID: "waits"}, Shown: protocol.QueuedMessage{ID: "waits", ThreadID: th.ID}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.hub.ForgetThreadOf(h.ctx, h.hostID, th.ID); err != nil {
+		t.Fatal(err)
+	}
+	if copies, err := st.ListRemoteThreadReplicas(h.ctx, fork.ID); err != nil || len(copies) != 1 {
+		t.Errorf("copies = %+v, %v", copies, err)
+	}
+	if got := h.hub.RemoteThreadHost(th.ID); got != fork.ID {
+		t.Errorf("the thread is on %q", got)
+	}
+	if left, err := st.WaitingMessages(h.ctx, th.ID); err != nil || len(left) != 1 {
+		t.Errorf("waiting = %+v, %v", left, err)
 	}
 }
 

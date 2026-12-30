@@ -1387,7 +1387,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 					dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 					defer cancel()
 					if derr := s.proxyTypedRPC(dctx, targetHost, protocol.MethodThreadDelete, protocol.IDParams{ID: remote.ID}, nil); derr == nil {
-						s.forgetRemoteThread(remote.ID)
+						s.forgetRemoteThread(targetHost, remote.ID)
 					}
 					return nil, fmt.Errorf("send the first message: %w", err)
 				}

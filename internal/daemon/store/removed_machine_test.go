@@ -3,6 +3,9 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
+	"maps"
+	"sync"
 	"testing"
 	"time"
 
@@ -139,7 +142,7 @@ func TestDeletedMachineKeepsItsState(t *testing.T) {
 
 	earlier := m
 	earlier.DeletedAt = now.Add(-time.Minute)
-	if err := s.DeleteKeptChats(ctx, earlier); !errors.Is(err, ErrNotFound) {
+	if err := s.DeleteKeptChats(ctx, earlier); err != nil {
 		t.Errorf("delete the chats of an earlier record: %v", err)
 	}
 	if err := s.ForgetDeletedMachine(ctx, earlier); !errors.Is(err, ErrNotFound) {
@@ -155,6 +158,132 @@ func TestDeletedMachineKeepsItsState(t *testing.T) {
 	_, hostErr := s.GetHost(ctx, "h")
 	if left, err := s.ListRemoteThreadReplicas(ctx, "h"); err != nil || len(left) != 0 || !errors.Is(sbErr, ErrNotFound) || !errors.Is(hostErr, ErrNotFound) {
 		t.Errorf("left: %+v, %v, sandbox %v, host %v", left, err, sbErr, hostErr)
+	}
+}
+
+// What another machine wrote, or a newer read, isn't the kept machine's to change.
+func TestKeptChatsLeaveOtherCopiesAlone(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(ctx, Options{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	copyOf := func(host, id, title string) {
+		t.Helper()
+		if err := s.UpsertRemoteThreadReplicaMeta(ctx, host, protocol.Thread{ID: id, Title: title}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(host string, want map[string]string) {
+		t.Helper()
+		list, err := s.ListRemoteThreadReplicas(ctx, host)
+		got := make(map[string]string)
+		for _, th := range list {
+			got[th.ID] = th.Title
+		}
+		if err != nil || !maps.Equal(got, want) {
+			t.Errorf("chats of %s = %v, %v, want %v", host, got, err, want)
+		}
+	}
+	copyOf("h", "read", "New title")
+	copyOf("fork", "forked", "On the fork")
+	// The messages of a chat can come before the chat itself.
+	if err := s.UpsertRemoteThreadHistoryCache(ctx, "h", protocol.MessageListParams{ThreadID: "untitled"}, protocol.MessageListResult{
+		Messages: []protocol.Message{{ID: "msg", ThreadID: "untitled", Role: protocol.RoleUser, Text: "hi", CreatedAt: time.Now()}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	m := protocol.DeletedMachine{HostID: "h", ProviderID: protocol.SandboxProviderBoat, SandboxID: "sb", DeletedAt: time.Now()}
+	seen := []protocol.Thread{{ID: "read", Title: "Old title"}, {ID: "forked", Title: "Old title"}, {ID: "untitled", Title: "Seen"}, {ID: "moves", Title: "Seen"}}
+	if _, err := s.KeepDeletedMachine(ctx, m, seen, false); err != nil {
+		t.Fatal(err)
+	}
+	check("h", map[string]string{"read": "New title", "untitled": "Seen", "moves": "Seen"})
+	check("fork", map[string]string{"forked": "On the fork"})
+
+	// The automatic cleanup takes no chats.
+	if err := s.ForgetEmptyMachine(ctx, m); !errors.Is(err, ErrNotFound) {
+		t.Errorf("forget a machine with chats: %v", err)
+	}
+	copyOf("fork", "moves", "On the fork")
+	if err := s.DeleteThreadCopyOf(ctx, "h", "moves"); err != nil {
+		t.Error(err)
+	}
+	check("fork", map[string]string{"forked": "On the fork", "moves": "On the fork"})
+	if err := s.DeleteKeptChats(ctx, m); err != nil {
+		t.Fatal(err)
+	}
+	check("h", map[string]string{})
+	check("fork", map[string]string{"forked": "On the fork", "moves": "On the fork"})
+	earlier := m
+	earlier.DeletedAt = m.DeletedAt.Add(-time.Minute)
+	if err := s.ForgetEmptyMachine(ctx, earlier); !errors.Is(err, ErrNotFound) {
+		t.Errorf("forget an earlier record: %v", err)
+	}
+	if err := s.ForgetEmptyMachine(ctx, m); err != nil {
+		t.Error(err)
+	}
+}
+
+// A copy can move to a fork after the chats to delete were listed.
+func TestDeleteKeptChatsWhileOneMoves(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(ctx, Options{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	for i := range 40 {
+		m := protocol.DeletedMachine{HostID: fmt.Sprint("h", i), DeletedAt: time.Now()}
+		var seen []protocol.Thread
+		for j := range 10 {
+			seen = append(seen, protocol.Thread{ID: fmt.Sprintf("th%d-%d", i, j)})
+		}
+		if _, err := s.KeepDeletedMachine(ctx, m, seen, false); err != nil {
+			t.Fatal(err)
+		}
+		fork := m.HostID + "-fork"
+		var moved error
+		var wg sync.WaitGroup
+		wg.Go(func() { moved = s.UpsertRemoteThreadReplicaMeta(ctx, fork, seen[9]) })
+		err := s.DeleteKeptChats(ctx, m)
+		wg.Wait()
+		if err != nil {
+			t.Fatal(err)
+		}
+		list, err := s.ListRemoteThreadReplicas(ctx, fork)
+		if err != nil || moved == nil && len(list) != 1 {
+			t.Fatalf("round %d: the fork's copy = %+v, %v", i, list, err)
+		}
+	}
+}
+
+// Records from old versions can be without their host.
+func TestOldSandboxRecordStaysDeleted(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(ctx, Options{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	sb := protocol.SandboxInstance{ID: "sb", ProviderID: protocol.SandboxProviderDocker, State: "running"}
+	if _, err := s.UpsertSandbox(ctx, sb); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.UpsertHost(ctx, protocol.Host{ID: "added", Name: "box", Kind: protocol.HostKindSandbox, Sandbox: &protocol.HostSandboxMeta{ProviderID: sb.ProviderID, SandboxID: "sb"}}); err != nil {
+		t.Fatal(err)
+	}
+	m := protocol.DeletedMachine{HostID: "added", ProviderID: sb.ProviderID, SandboxID: "sb", DeletedAt: time.Now()}
+	if added, err := s.KeepDeletedMachine(ctx, m, nil, true); err != nil || !added {
+		t.Fatalf("added %t, %v", added, err)
+	}
+	sb.HostID = "derived"
+	if _, err := s.AddSandbox(ctx, sb, s.SandboxRemovals()); !errors.Is(err, ErrNotFound) {
+		t.Errorf("a late list: %v", err)
+	}
+	if got, err := s.GetSandbox(ctx, "sb"); err != nil || got.State != "deleted" {
+		t.Errorf("state = %q, %v", got.State, err)
 	}
 }
 

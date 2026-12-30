@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"slices"
@@ -768,6 +769,16 @@ func (s *Store) SearchRemoteThreadsReplicaForHost(ctx context.Context, hostID, q
 // metadata, messages, turn items, and visuals from the hub store.
 func (s *Store) DeleteRemoteThreadHistoryCache(ctx context.Context, threadID string) error {
 	return s.deleteThreadCopy(ctx, threadID, nil)
+}
+
+// DeleteThreadCopyOf is DeleteRemoteThreadHistoryCache, unless the copy is of
+// another host: a fork of a sandbox has the same threads.
+func (s *Store) DeleteThreadCopyOf(ctx context.Context, hostID, threadID string) error {
+	err := s.deleteThreadCopy(ctx, threadID, hasRow(ctx, `SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM remote_threads_replica WHERE thread_id = ? AND host_id <> ?)`, threadID, hostID))
+	if errors.Is(err, ErrNotFound) {
+		return nil
+	}
+	return err
 }
 
 func (s *Store) deleteThreadCopy(ctx context.Context, threadID string, check func(*sqlite.DB) error) error {

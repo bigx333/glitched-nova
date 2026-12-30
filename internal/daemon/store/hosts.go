@@ -681,7 +681,10 @@ func (s *Store) notGone(ctx context.Context, sb protocol.SandboxInstance, since 
 		if s.removedSandboxes[[2]string{string(sb.ProviderID), strings.TrimSpace(sb.ID)}] > since {
 			return ErrNotFound
 		}
-		return hasRow(ctx, `SELECT 1 WHERE ? NOT IN (SELECT host_id FROM deleted_machines)`, sb.HostID)(w)
+		// An old record can be without the host that was marked as deleted.
+		return hasRow(ctx, `SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM deleted_machines m WHERE host_id = ?1 OR (provider_id = ?2 AND sandbox_id = ?3
+			AND EXISTS (SELECT 1 FROM sandbox_instances WHERE id = ?3 AND provider_id = ?2 AND state = 'deleted')))`,
+			sb.HostID, string(sb.ProviderID), strings.TrimSpace(sb.ID))(w)
 	}
 }
 

@@ -3107,22 +3107,26 @@ func (s *Server) isRemoteCaptainCached(threadID string) bool {
 	return ok && meta.Kind == protocol.ThreadKindCaptain
 }
 
-func (s *Server) forgetRemoteThread(threadID string) {
+// forgetRemoteThread drops a thread of a host, but not one of the same ID on
+// another: a fork of a sandbox has the same threads.
+func (s *Server) forgetRemoteThread(hostID, threadID string) {
 	if threadID == "" {
 		return
 	}
 	s.remoteIndexMu.Lock()
-	delete(s.remoteThreads, threadID)
-	delete(s.remoteThreadMeta, threadID)
+	if owner := s.remoteThreads[threadID]; owner == "" || owner == hostID {
+		delete(s.remoteThreads, threadID)
+		delete(s.remoteThreadMeta, threadID)
+	}
 	for id, owner := range s.remoteVisuals {
-		if owner.threadID == threadID {
+		if owner.threadID == threadID && owner.hostID == hostID {
 			delete(s.remoteVisuals, id)
 		}
 	}
 	s.remoteIndexMu.Unlock()
 	if s.store != nil {
 		delCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		_ = s.store.DeleteRemoteThreadHistoryCache(delCtx, threadID)
+		_ = s.store.DeleteThreadCopyOf(delCtx, hostID, threadID)
 		cancel()
 	}
 }
@@ -3623,7 +3627,7 @@ func (s *Server) publishRemoteRealtime(ev protocol.RealtimeEvent) {
 				if !cp.NeverStarted {
 					s.freshSandboxes.Delete(deletedHostID)
 				}
-				s.forgetRemoteThread(deletedThreadID)
+				s.forgetRemoteThread(deletedHostID, deletedThreadID)
 			}
 		} else {
 			if isActiveRemoteRealtimeHint(&cp) && s.isRemoteHost(cp.Scopes.HostID) {

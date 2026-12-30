@@ -143,7 +143,7 @@ func (s *Store) DeleteWaitingMessage(ctx context.Context, id string) error {
 	return err
 }
 
-func (s *Store) DeleteWaitingMessagesOf(ctx context.Context, threadID string) error {
-	_, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `DELETE FROM waiting_messages WHERE thread_id = ?`, Args: []any{threadID}}})
+func (s *Store) DeleteWaitingMessagesOf(ctx context.Context, hostID, threadID string) error {
+	_, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `DELETE FROM waiting_messages WHERE thread_id = ? AND host_id = ?`, Args: []any{threadID, hostID}}})
 	return err
 }

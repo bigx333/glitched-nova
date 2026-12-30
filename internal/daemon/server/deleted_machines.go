@@ -431,8 +431,8 @@ func (s *Server) deleteKeptThread(ctx context.Context, id, hostID string) (any, 
 func (s *Server) forgetThreadOf(ctx context.Context, hostID, id string) error {
 	s.store.CloseReplicas(hostID, id)
 	s.freshSandboxes.Delete(hostID)
-	s.forgetRemoteThread(id)
-	if err := s.store.DeleteWaitingMessagesOf(ctx, id); err != nil {
+	s.forgetRemoteThread(hostID, id)
+	if err := s.store.DeleteWaitingMessagesOf(ctx, hostID, id); err != nil {
 		return err
 	}
 	if link, err := s.store.CrewLink(ctx, id); err == nil && link.HostID == hostID {
@@ -473,17 +473,8 @@ func threadsDeletedWith(threads []protocol.Thread, root string) []string {
 // dropEmptyDeletedMachine forgets a deleted machine that nothing is kept from.
 // One that still has a host record is listed there, so it stays known.
 func (s *Server) dropEmptyDeletedMachine(ctx context.Context, hostID string) {
-	if _, err := s.store.GetHost(ctx, hostID); err == nil {
-		return
-	}
-	if list, err := s.store.ListRemoteThreadReplicas(ctx, hostID); err != nil || len(list) > 0 {
-		return
-	}
-	if subs, err := s.store.PeerSubagentsByHost(ctx, hostID); err != nil || len(subs) > 0 {
-		return
-	}
 	m, _ := s.deletedMachine(hostID)
-	if err := s.whileKept(m, func() error { return s.forgetMarker(ctx, m) }); err != nil {
+	if err := s.whileKept(m, func() error { return s.dropMarker(ctx, m, s.store.ForgetEmptyMachine) }); err != nil {
 		return
 	}
 	s.engine.EmitHint(ctx, protocol.TableHosts, protocol.HintUpdate, hostID, protocol.HintScopes{HostID: hostID})
@@ -495,9 +486,13 @@ func (s *Server) forgetMarker(ctx context.Context, m protocol.DeletedMachine) er
 	if err := s.store.DeleteKeptChats(ctx, m); err != nil {
 		return err
 	}
+	return s.dropMarker(ctx, m, s.store.ForgetDeletedMachine)
+}
+
+func (s *Server) dropMarker(ctx context.Context, m protocol.DeletedMachine, drop func(context.Context, protocol.DeletedMachine) error) error {
 	s.deletedMu.Lock()
 	defer s.deletedMu.Unlock()
-	err := s.store.ForgetDeletedMachine(ctx, m)
+	err := drop(ctx, m)
 	if err == nil {
 		delete(s.deletedMachines, m.HostID)
 	}
