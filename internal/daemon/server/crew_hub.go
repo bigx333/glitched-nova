@@ -668,7 +668,7 @@ func (s *Server) deliverElsewhere(target, hostID string, reports []store.CrewRep
 			ids = append(ids, r.ID)
 		}
 		if err == nil {
-			_ = s.store.MarkCrewReportsDelivered(context.WithoutCancel(ctx), ids)
+			_ = s.store.MarkCrewReportsDelivered(context.WithoutCancel(ctx), target, ids)
 			return
 		}
 		if errors.Is(err, store.ErrNotFound) || isNotFound(err) || (starter && time.Since(reports[0].CreatedAt) > crewStarterWait) {

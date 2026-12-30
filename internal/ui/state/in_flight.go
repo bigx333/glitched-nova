@@ -3,9 +3,26 @@ package state
 import (
 	"context"
 	"slices"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 )
+
+// RunAsync runs work off the UI thread and then apply on it, or both at once
+// when there is no window, as in tests. Without a backend it does nothing.
+func (s *AppState) RunAsync(timeout time.Duration, work func(ctx context.Context) error, apply func(err error)) {
+	if s == nil || s.Backend == nil || work == nil {
+		return
+	}
+	if timeout <= 0 {
+		timeout = 15 * time.Second
+	}
+	s.runAsync(timeout, work, func(err error) {
+		if apply != nil {
+			apply(err)
+		}
+	})
+}
 
 // InFlight holds the calls that are on their way, by name. A button whose
 // call is under way is off, so a second press posts nothing twice.
@@ -37,9 +54,9 @@ func (f *InFlight) Has(key string) func() bool {
 }
 
 // Run makes the call named key, unless it is under way already.
-func (f *InFlight) Run(s *AppState, key string, call func(ctx context.Context) error, onDone func(err error)) {
+func (f *InFlight) Run(st *AppState, key string, call func(ctx context.Context) error, onDone func(err error)) {
 	f.ensure()
-	if f.keys[key] || s.Backend == nil {
+	if f.keys[key] || st.Backend == nil {
 		return
 	}
 	keys, rev := f.keys, f.rev // f is another one after a hub switch.
@@ -48,7 +65,7 @@ func (f *InFlight) Run(s *AppState, key string, call func(ctx context.Context) e
 		rev.Set(rev.Peek() + 1)
 	}
 	set(true)
-	s.runAsync(issueTimeout, call, func(err error) {
+	st.RunAsync(0, call, func(err error) {
 		set(false)
 		if onDone != nil {
 			onDone(err)

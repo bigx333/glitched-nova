@@ -95,9 +95,9 @@ func (p *Pages) forHub(st *state.AppState) {
 		return
 	}
 	p.hubEpoch = epoch
-	issueTalk, pullDrafts, grouping, view := p.Issues.OnlyDrafts(), p.Pulls.drafts, p.Threads.Grouping, p.Issues.ViewMode
+	issueTalk, pullTalk, grouping, view := p.Issues.OnlyDrafts(), p.Pulls.OnlyDrafts(), p.Threads.Grouping, p.Issues.ViewMode
 	p.Threads, p.Issues, p.Pulls = newThreadsPageState(), newIssuesPageState(), newPullsPageState()
-	p.Issues.IssueTalk, p.Pulls.drafts = issueTalk, pullDrafts
+	p.Issues.IssueTalk, p.Pulls.State = issueTalk, pullTalk
 	p.Threads.Grouping = grouping
 	p.Issues.SetViewMode(view)
 	if !p.Automations.Modified() {
@@ -194,31 +194,7 @@ func runCall(st *state.AppState) state.RunCall {
 // to 15s when timeout <= 0) off the UI thread when attached to a live MyGo
 // window, or synchronously when running headless.
 func runRPCWithTimeout(st *state.AppState, timeout time.Duration, call func(ctx context.Context) error, onDone func(err error)) {
-	if st == nil || st.Backend == nil || call == nil {
-		return
-	}
-	if timeout <= 0 {
-		timeout = 15 * time.Second
-	}
-	if st.Window() == nil {
-		ctx, cancel := context.WithTimeout(context.Background(), timeout)
-		defer cancel()
-		err := call(ctx)
-		if onDone != nil {
-			onDone(err)
-		}
-		return
-	}
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), timeout)
-		defer cancel()
-		err := call(ctx)
-		if onDone != nil {
-			st.Dispatch(func() {
-				onDone(err)
-			})
-		}
-	}()
+	st.RunAsync(timeout, call, onDone)
 }
 
 // --- Shared UI Building Blocks (never storing transient elements) ---

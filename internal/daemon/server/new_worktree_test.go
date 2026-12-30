@@ -103,12 +103,12 @@ func TestPullOfTheSecondRepository(t *testing.T) {
 	}
 }
 
-// A thread without a mode stays out of the project's checkout, unless Git can
-// make no worktree of it (CAP-141).
+// A thread or Captain without a mode stays out of the project's checkout, unless Git can
+// make no worktree of it (CAP-141, CAP-146).
 func TestThreadWithoutAModeGetsAWorktree(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	srv := startTestServer(t)
+	srv := startTestSandbox(t)
 	cli := newConnectedClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
 	unborn := t.TempDir()
 	if out, err := exec.Command("git", "init", "-q", unborn).CombinedOutput(); err != nil {
@@ -131,6 +131,21 @@ func TestThreadWithoutAModeGetsAWorktree(t *testing.T) {
 		}
 		if th.WorktreeMode != c.want || (th.WorktreePath == proj.RootPath) != (c.want == "checkout") {
 			t.Errorf("%s works in %s (%s), want %s", c.code, th.WorktreePath, th.WorktreeMode, c.want)
+		}
+		for name, create := range map[string]func() (*protocol.Thread, error){
+			"captain.create": func() (*protocol.Thread, error) {
+				return cli.CaptainCreate(ctx, protocol.CaptainCreateParams{ProjectID: proj.ID, Title: "T", WorktreeMode: c.mode, ProviderID: provider.MockDriverID, ModelID: "mock-fast"})
+			},
+			"thread.create": func() (*protocol.Thread, error) {
+				return cli.ThreadCreate(ctx, protocol.ThreadCreateParams{Kind: protocol.ThreadKindCaptain, ProjectID: proj.ID, Title: "T", WorktreeMode: c.mode, ProviderID: provider.MockDriverID, ModelID: "mock-fast"})
+			},
+		} {
+			captain, err := create()
+			if err != nil {
+				t.Errorf("%s: Captain with %s: %v", c.code, name, err)
+			} else if captain.WorktreeMode != c.want || (captain.WorktreePath == proj.RootPath) != (c.want == "checkout") || captain.WorktreePath == th.WorktreePath && c.want == "worktree" {
+				t.Errorf("%s: a Captain with %s works in %s (%s), want %s", c.code, name, captain.WorktreePath, captain.WorktreeMode, c.want)
+			}
 		}
 		if c.code != "REPO" {
 			continue
