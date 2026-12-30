@@ -16,7 +16,8 @@ import (
 // screen is shown keeps it with perHub, not in a variable or a field of Shell.
 
 // perHub returns the T that a page keeps while the phone is on one hub. fresh
-// makes it, at first and again for the next hub.
+// makes it, at first and again for the next hub. What the user wrote about
+// something of the hub can outlive a switch: see keepsDrafts.
 func perHub[T any](s *Shell, fresh func() *T) *T {
 	key := reflect.TypeFor[T]()
 	v, ok := s.kept[key].(*T)
@@ -29,6 +30,11 @@ func perHub[T any](s *Shell, fresh func() *T) *T {
 	}
 	return v
 }
+
+// keepsDrafts is a T of perHub with drafts that are kept by the ID of what they
+// are about, so that they can't be sent for something else. onlyDrafts returns
+// a fresh *T that has them and nothing more.
+type keepsDrafts interface{ onlyDrafts() any }
 
 // watchHub drops what belongs to the last hub once another is used. What is
 // built with the function it returns is then built anew.
@@ -48,7 +54,13 @@ func (s *Shell) watchHub(st *state.AppState) func(build func()) {
 
 func (s *Shell) leaveHub() {
 	s.resetProjectSheetCache() // its requests that still run don't count
-	s.hubForms = hubForms{}
+	pages := s.kept
+	s.hubForms = hubForms{kept: make(map[reflect.Type]any)}
+	for key, v := range pages {
+		if d, ok := v.(keepsDrafts); ok {
+			s.kept[key] = d.onlyDrafts()
+		}
+	}
 	s.ensureMaps()
 	s.Refreshing.Set(false)
 	s.visualSheetSig.Set(false)

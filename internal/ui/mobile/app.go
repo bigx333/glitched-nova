@@ -154,7 +154,6 @@ type Shell struct {
 	Refreshing     *ui.Signal[bool]
 
 	issues     *issuesUI
-	pulls      *pullsUI
 	threadMenu *threadMenu
 	clipboard  func(text string)
 

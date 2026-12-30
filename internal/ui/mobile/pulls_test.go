@@ -105,11 +105,11 @@ func TestPhonePullsListAndFilters(t *testing.T) {
 	wantNoTexts(t, tt, "Paste an image")
 	press(t, tt, "All")
 	wantTexts(t, tt, "Closed", "Second try")
-	sh.pulls.Search.Set("paste")
+	perHub(sh, newPullsUI).Search.Set("paste")
 	advanceFrames(tt, 300*time.Millisecond)
 	wantTexts(t, tt, "Paste an image")
 	wantNoTexts(t, tt, "Second try")
-	sh.pulls.Search.Set("zebra")
+	perHub(sh, newPullsUI).Search.Set("zebra")
 	advanceFrames(tt, 300*time.Millisecond)
 	press(t, tt, "Show all pull requests")
 	wantTexts(t, tt, "Second try")
@@ -161,18 +161,23 @@ func TestPhonePullsOfAnotherHub(t *testing.T) {
 	hub, st, sh, tt := pullsPhone(t)
 	sh.openPage(pullsPage, hub.pulls[0].ID)
 	advanceFrames(tt, 300*time.Millisecond)
-	sh.pulls.Drafts("x").Comment.Set("half written")
-	was := sh.pulls
+	perHub(sh, newPullsUI).Drafts("x").Comment.Set("half written")
+	was := perHub(sh, newPullsUI)
 	hub.pulls = nil
 	st.ResetForHubSwitch()
 	st.Connection = state.ConnConnected
 	st.Notify()
 	advanceFrames(tt, 300*time.Millisecond)
-	if sh.pulls == was || len(sh.pulls.Comments) != 0 {
+	if perHub(sh, newPullsUI) == was || len(perHub(sh, newPullsUI).Comments) != 0 {
 		t.Error("another hub has the comments of the last one")
 	}
-	if got := sh.pulls.Drafts("x").Comment.Peek(); got != "half written" {
+	if got := perHub(sh, newPullsUI).Drafts("x").Comment.Peek(); got != "half written" {
 		t.Errorf("the draft is %q", got)
 	}
+	if sh.Page != (PageRef{Key: pullsPage}) {
+		t.Errorf("still open: %+v", sh.Page)
+	}
+	sh.openPage(pullsPage, "gone") // as from a link
+	advanceFrames(tt, 300*time.Millisecond)
 	wantTexts(t, tt, "This pull request isn't here")
 }
