@@ -3649,7 +3649,7 @@ func renderComposerFooter(st *state.AppState, cs *composerState, threadID string
 						if st != nil && !st.IsLocalMacHost(curHostID) && !st.IsCloudProviderHost(curHostID) {
 							addFooterLabel = "+ Add project on " + st.HostDisplayName(curHostID) + "…"
 						}
-						m.Item(addFooterLabel).OnClick(func() {
+						m.Item(addFooterLabel).Disabled(st != nil && st.HostDisabled(curHostID)).OnClick(func() {
 							if st == nil {
 								return
 							}

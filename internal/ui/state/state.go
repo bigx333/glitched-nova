@@ -1503,6 +1503,10 @@ func (s *AppState) OpenAddProjectModal(hostID, initialTab string, onCreated func
 	if s == nil {
 		return
 	}
+	if s.HostDisabled(hostID) {
+		s.PushToast(ToastWarning, s.HostDisplayName(hostID)+" is disabled", "Projects can't be added there.")
+		return
+	}
 	s.AddProjectModal.OpenSeq++
 	s.AddProjectModal.Open = true
 	s.AddProjectModal.HostID = strings.TrimSpace(hostID)

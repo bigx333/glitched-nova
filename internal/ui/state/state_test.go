@@ -1767,7 +1767,7 @@ func TestAddProjectModalStateAndFindExistingProject(t *testing.T) {
 	st := state.NewAppState(nil)
 	st.Hosts = []protocol.Host{
 		{ID: "local", Name: "Local Mac", Kind: protocol.HostKindLocal, IsLocal: true},
-		{ID: "vps-1", Name: "prod-vps", Kind: protocol.HostKindMachine},
+		{ID: "vps-1", Name: "prod-vps", Kind: protocol.HostKindMachine, Enabled: true},
 	}
 
 	// OpenAddProjectModal populates fields and increments OpenSeq.

@@ -22,6 +22,21 @@ func (s *AppState) ShowProjects(read uint64, res protocol.ProjectListResult) {
 	}
 	s.projectsRead = read
 	s.Projects, s.projectsAnswered, s.ProjectsListed = res.Projects, res.Answered, true
+	s.leaveDisabled()
+}
+
+// leaveDisabled takes what is meant for new work on a disabled machine out of the
+// window: its projects, and the dialog that adds one there. It goes by the hub's
+// list of hosts, since the projects are read again once that shows it online.
+func (s *AppState) leaveDisabled() {
+	disabled := func(p protocol.Project) bool { return s.HostDisabled(p.HostID) }
+	if slices.ContainsFunc(s.Projects, disabled) {
+		s.Projects = slices.DeleteFunc(slices.Clone(s.Projects), disabled) // the cache may be saving the old list
+	}
+	if m := s.AddProjectModal; m.Open && s.HostDisabled(m.HostID) {
+		s.CloseAddProjectModal()
+		s.PushToast(ToastWarning, s.HostDisplayName(m.HostID)+" is disabled", "Projects can't be added there.")
+	}
 }
 
 // ProjectsKnown reports whether a machine that shows no project has none. An

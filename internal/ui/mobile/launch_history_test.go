@@ -167,6 +167,21 @@ func TestPhoneDoesNotUseADisabledMachine(t *testing.T) {
 	if n, ok := tt.AccessNamed(hub); !ok || n.Checked {
 		t.Errorf("the hub is offered %v: %+v", ok, n)
 	}
+	for mode := range 4 {
+		sh.ProjectSheetMode = mode
+		show()
+		if !tt.HasText("Attic is disabled. Choose another host.") || tt.HasText("Run without attaching a project directory") || tt.HasText("Clone on host") {
+			t.Errorf("tab %d: %q", mode, tt.Texts())
+		}
+	}
+	// Its own chat still says where it is.
+	st.Threads = append(st.Threads, protocol.Thread{ID: "there", HostID: "attic", Title: "There"})
+	sh.ActiveThreadID = "there"
+	show()
+	if !tt.HasText("Attic is disabled, so projects can't be added there.") {
+		t.Errorf("a chat there: %q", tt.Texts())
+	}
+	sh.ActiveThreadID = ""
 	sh.closeProjectSheet()
 	show()
 	press(t, tt, "Send message")

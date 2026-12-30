@@ -205,9 +205,15 @@ func TestProjectsOfAMachineTheUserConnected(t *testing.T) {
 	if list(protocol.HostStatusOnline) {
 		t.Error("asks again without a change")
 	}
-	// The hub no longer lists the projects of a disabled machine.
+	// The projects of a disabled machine go at once, whatever its status, and come
+	// back with it.
+	st.Projects = []protocol.Project{{ID: "p", HostID: "b"}, {ID: "own", HostID: "hub"}}
 	enabled = false
-	if !list(protocol.HostStatusOffline) || list(protocol.HostStatusOffline) {
-		t.Error("doesn't ask once after the user disabled it")
+	if list(protocol.HostStatusOnline) || len(st.Projects) != 1 || st.Projects[0].ID != "own" {
+		t.Errorf("disabled, but the projects are %+v", st.Projects)
+	}
+	enabled = true
+	if !list(protocol.HostStatusOnline) {
+		t.Error("doesn't ask for the projects of the machine that is enabled again")
 	}
 }

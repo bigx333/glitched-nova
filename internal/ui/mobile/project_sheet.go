@@ -198,6 +198,7 @@ func renderProjectHostPicker(st *state.AppState, s *Shell) {
 			mode      int
 			curHostID string
 			threadID  string
+			disabled  string // the host's name, if nothing new can run there
 		}
 		ui.DynamicOn(func() projectTabKey {
 			_ = st.Track(state.DomainThreads, state.DomainData)
@@ -207,13 +208,25 @@ func renderProjectHostPicker(st *state.AppState, s *Shell) {
 			if mode < 0 || mode > 3 {
 				mode = 0
 			}
-			return projectTabKey{mode: mode, curHostID: curHostID, threadID: s.currentChatThreadID(st)}
+			k := projectTabKey{mode: mode, curHostID: curHostID, threadID: s.currentChatThreadID(st)}
+			if st.HostDisabled(curHostID) {
+				k.disabled = st.HostDisplayName(curHostID)
+			}
+			return k
 		}, func(k projectTabKey) {
 			var th *protocol.Thread
 			if k.threadID != "" {
 				if found, ok := chatThread(st, k.threadID); ok {
 					th = found
 				}
+			}
+			switch {
+			case k.disabled != "" && th == nil:
+				sheetInset().Children(func() { Notice(theme.ToneWarning, k.disabled+" is disabled. Choose another host.") })
+				return
+			case k.disabled != "" && k.mode != 0:
+				sheetInset().Children(func() { Notice(theme.ToneWarning, k.disabled+" is disabled, so projects can't be added there.") })
+				return
 			}
 			switch k.mode {
 			case 0:
