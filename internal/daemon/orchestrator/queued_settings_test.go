@@ -33,9 +33,9 @@ type startAdapter struct {
 	refuses func(provider.SessionRequest) bool
 }
 
-type refusingSession struct{ provider.Session }
+type brokenSession struct{ provider.Session }
 
-func (refusingSession) SendTurn(context.Context, provider.TurnInput) error {
+func (brokenSession) SendTurn(context.Context, provider.TurnInput) error {
 	return errors.New("the connection is gone")
 }
 
@@ -45,7 +45,7 @@ func (a *startAdapter) StartSession(ctx context.Context, req provider.SessionReq
 	}
 	s, err := a.MockAdapter.StartSession(ctx, req, ctrl)
 	if err == nil && a.refuses != nil && a.refuses(req) {
-		return refusingSession{s}, nil
+		return brokenSession{s}, nil
 	}
 	return s, err
 }
