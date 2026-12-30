@@ -45,15 +45,14 @@ func (s *Shell) watchHub(st *state.AppState) func(build func()) {
 		return st.HubEpoch()
 	}, func(epoch, _ uint64) {
 		if epoch != hub.Peek() {
-			s.leaveHub()
+			s.leaveHub(st)
 			hub.Set(epoch) // after it is empty
 		}
 	})
 	return func(build func()) { ui.DynamicOn(hub.Get, func(uint64) { build() }) }
 }
 
-func (s *Shell) leaveHub() {
-	s.resetProjectSheetCache() // its requests that still run don't count
+func (s *Shell) leaveHub(st *state.AppState) {
 	pages := s.kept
 	s.hubForms = hubForms{kept: make(map[reflect.Type]any)}
 	for key, v := range pages {
@@ -64,6 +63,10 @@ func (s *Shell) leaveHub() {
 	s.ensureMaps()
 	s.Refreshing.Set(false)
 	s.visualSheetSig.Set(false)
+	if st.VisualRuntime != nil {
+		st.VisualRuntime.Lightbox.Close()
+	}
+	s.syncBoatSignIn(st)
 	s.threadMenu.open.Set(false)
 	s.issues.leaveHub()
 	s.Page.ID = ""
@@ -73,6 +76,11 @@ func (s *Shell) leaveHub() {
 	s.trail = slices.DeleteFunc(s.trail, func(v visited) bool {
 		return v.thread != "" || v.issue != "" || v.page.ID != "" || v.last != "" || v.composing
 	})
+	for i := range s.trail {
+		s.trail[i].picks = draftPicks{}
+	}
+	s.ActiveThreadID, s.LastThreadID, s.ComposingNew = "", "", false
+	s.placed = false // back doesn't lead to what was open
 	s.touch()
 }
 
@@ -133,6 +141,11 @@ type hubForms struct {
 	ProjectInspectPath      string
 	ProjectInspectLoading   bool
 	ProjectInspectResult    *protocol.ProjectInspectDirResult
+	// The numbers of the last requests. An answer to an earlier one doesn't count.
+	ProjectGHRequestSeq        int
+	ProjectBrowseRequestSeq    int
+	ProjectCheckoutsRequestSeq int
+	ProjectInspectRequestSeq   int
 
 	// The form of a new sandbox.
 	NewSandboxProvider protocol.SandboxProviderID

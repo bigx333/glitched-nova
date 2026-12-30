@@ -113,6 +113,31 @@ func TestDraftsOutliveAHubSwitch(t *testing.T) {
 	}
 }
 
+// Back on the next hub leads to nothing of the last one, and a new chat doesn't
+// start with what was picked there.
+func TestBackAfterAHubSwitch(t *testing.T) {
+	st, sh, tt := navPhone(t)
+	sh.openTab(TabChat)
+	sh.DraftHostID, sh.DraftProjectID, sh.DraftModelID = "local", "proj-1", "a-model"
+	sh.touch()
+	tt.Frame()
+	sh.openThread(st, "n1")
+	tt.Frame()
+	sh.openPage(machinesPage, "")
+	tt.Frame()
+	sh.openPage(settingsPage("general"), "")
+	tt.Frame()
+	st.ResetForHubSwitch()
+	st.Touch(state.DomainConnection, state.DomainData, state.DomainThreads)
+	tt.Frame()
+	for range 5 {
+		back(tt)
+		if sh.ActiveThreadID != "" || sh.DraftProjectID != "" || sh.DraftHostID != "" || sh.DraftModelID != "" {
+			t.Fatalf("back led to chat %q with picks %+v", sh.ActiveThreadID, sh.picks())
+		}
+	}
+}
+
 // useAll types in every field of the page and taps every button, also those
 // that come with the taps.
 func useAll(tt *ui.Tester, sh *Shell, page string) {
