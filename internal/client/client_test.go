@@ -612,7 +612,12 @@ func TestRedialNow(t *testing.T) {
 			case <-ctx.Done():
 				return protocol.BootstrapConfig{}, ctx.Err()
 			}
-			return srv.bootstrap(), <-result
+			select {
+			case err := <-result:
+				return srv.bootstrap(), err
+			case <-ctx.Done():
+				return protocol.BootstrapConfig{}, ctx.Err()
+			}
 		},
 		InitialBackoff: time.Hour, MaxBackoff: time.Hour,
 	})
@@ -637,6 +642,14 @@ func TestRedialNow(t *testing.T) {
 		case <-began:
 		case <-ctx.Done():
 			t.Fatal("no dial ", what)
+		}
+	}
+	end := func(err error) {
+		t.Helper()
+		select {
+		case result <- err:
+		case <-ctx.Done():
+			t.Fatal("the dial is gone")
 		}
 	}
 	redial := func(ctx context.Context) chan error {
@@ -665,7 +678,7 @@ func TestRedialNow(t *testing.T) {
 	// One that asks while a dial runs hears of the next one if that fails.
 	first := redial(ctx)
 	asked(1)
-	result <- errors.New("from before")
+	end(errors.New("from before"))
 	dial("without the pause")
 	gone, leave := context.WithCancel(ctx)
 	second := redial(gone)
@@ -674,14 +687,14 @@ func TestRedialNow(t *testing.T) {
 	if err := <-second; !errors.Is(err, context.Canceled) {
 		t.Errorf("one that left got %v", err)
 	}
-	result <- refused
+	end(refused)
 	if err := <-first; !errors.Is(err, refused) {
 		t.Errorf("the reason is %v", err)
 	}
 	dial("for the one that left") // It had asked for it.
 	third := redial(ctx)
 	asked(1)
-	result <- nil
+	end(nil)
 	if err := <-third; err != nil || c.State() != StateConnected {
 		t.Errorf("the running dial succeeded, but %v, %s", err, c.State())
 	}

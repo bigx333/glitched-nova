@@ -878,8 +878,8 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 			}
 			if !errors.Is(err, errMoved) { // It can't follow there, but a new one can.
 				// The peer itself shows that another machine answers. If only the
-				// caller went away, nothing has failed.
-				if !errors.Is(err, ErrHostIdentityMismatch) && !errors.Is(err, context.Canceled) {
+				// caller or the manager went away, nothing has failed.
+				if !errors.Is(err, ErrHostIdentityMismatch) && !errors.Is(err, context.Canceled) && !errors.Is(err, ErrManagerClosed) {
 					m.noteFailure(ctx, host, err)
 				}
 				return protocol.Host{}, err
@@ -1185,8 +1185,9 @@ func (m *Manager) redialNow(ctx context.Context, host protocol.Host, pc *peerCon
 	m.mu.RLock()
 	left := m.peers[host.ID] != pc
 	m.mu.RUnlock()
-	if left { // The manager was closed meanwhile.
+	if left {
 		_ = m.sshTunnels.Disconnect(host.ID)
+		return ErrManagerClosed
 	}
 	if err != nil {
 		return fmt.Errorf("hosts: connect %s: %w", host.ID, err)
