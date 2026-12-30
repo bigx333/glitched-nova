@@ -71,9 +71,10 @@ func (p CrewPlace) String() string {
 
 // LaunchProject is a project of another machine than the hub.
 type LaunchProject struct {
-	Name         string `json:"name"`
-	CloneURL     string `json:"cloneUrl,omitempty"`
-	RepoIdentity string `json:"repoIdentity,omitempty"`
+	Name          string `json:"name"`
+	CloneURL      string `json:"cloneUrl,omitempty"`
+	RepoIdentity  string `json:"repoIdentity,omitempty"`
+	DefaultBranch string `json:"defaultBranch,omitempty"`
 }
 
 // LaunchCrew makes a launch one of a crew thread on another machine.

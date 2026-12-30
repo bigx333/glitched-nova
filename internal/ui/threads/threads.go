@@ -305,7 +305,7 @@ func (m *State) Groups(st *state.AppState, list []protocol.Thread) []Group {
 		rest.Title = "Scratch"
 		of = func(th protocol.Thread) string { return th.ProjectID }
 		for _, pr := range st.Projects {
-			groups = append(groups, Group{ID: pr.ID, Title: pr.Name})
+			groups = append(groups, Group{ID: pr.ID, Title: st.ProjectLabel(pr)})
 		}
 	case ByFolder:
 		rest.Title = "Unfiled"

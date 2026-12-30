@@ -29,6 +29,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/google/uuid"
 
 	"glitched-nova/internal/daemon/accountpool"
 	"glitched-nova/internal/daemon/cliupdate"
@@ -209,6 +210,7 @@ type Server struct {
 	sandboxes     *sandbox.Registry
 
 	hostID      string
+	process     string // random at each start: a copy of the data has another
 	lookupsMu   sync.Mutex
 	lookups     map[string]int // that run and don't say which hubs they passed
 	hostSecrets *hostSecretStore
@@ -575,6 +577,7 @@ func New(cfg Config) (*Server, error) {
 		importer:                 importer,
 		sandboxes:                sbReg,
 		hostID:                   hostID,
+		process:                  uuid.NewString(),
 		hostSecrets:              hostSec,
 		engine:                   engine,
 		scheduler:                sched,
@@ -2268,7 +2271,11 @@ func (c *wsConn) runUnary(reqCtx context.Context, req protocol.Request) {
 	var err error
 	done := false
 	if c.scope != protocol.ScopeFull {
-		req, err = c.server.holdAgentRPC(reqCtx, req)
+		var mayEnd func() error
+		reqCtx, mayEnd = c.server.resolveAgentEnd(reqCtx, req)
+		if err = mayEnd(); err == nil {
+			req, err = c.server.holdAgentRPC(reqCtx, req)
+		}
 		if errors.As(err, new(heldElsewhere)) {
 			if r, ok, herr := c.server.viaHub(reqCtx, req); ok {
 				res, err, done = r, herr, true

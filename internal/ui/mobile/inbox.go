@@ -867,6 +867,15 @@ func threadStatusColor(st *state.AppState, p theme.Palette, th protocol.Thread) 
 	return p.BorderStrong, false
 }
 
+// projectLabelByID is projectNameByID with what tells it from others of its name.
+func projectLabelByID(st *state.AppState, projectID string) string {
+	pr, ok := st.KnownProject(projectID)
+	if !ok {
+		return ""
+	}
+	return st.ProjectLabel(pr)
+}
+
 func projectNameByID(st *state.AppState, projectID string) string {
 	if st == nil || projectID == "" {
 		return ""

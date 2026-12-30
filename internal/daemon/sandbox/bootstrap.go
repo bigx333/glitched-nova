@@ -800,6 +800,9 @@ var hubCommit = func() string {
 	return cleanCommit(info)
 }
 
+// HubCommit is the Git commit this novad was built from, or "" if that isn't known.
+func HubCommit() string { return hubCommit() }
+
 func cleanCommit(info *debug.BuildInfo) (commit string) {
 	if info == nil {
 		return ""

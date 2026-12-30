@@ -35,7 +35,7 @@ func renderProjectChoice(st *state.AppState, key string, cur *ui.Signal[string],
 					if reason != "" {
 						label += " (" + reason + ")"
 					}
-					m.Item(label).Radio(cur.Peek() == pr.ID).Disabled(reason != "").OnClick(func() { choose(pr.ID) })
+					m.Item(label).Subtitle(st.ProjectPlace(pr)).Radio(cur.Peek() == pr.ID).Disabled(reason != "").OnClick(func() { choose(pr.ID) })
 				}
 				if none != "" {
 					m.Item(none).Radio(cur.Peek() == "").OnClick(func() { choose("") })
@@ -44,7 +44,7 @@ func renderProjectChoice(st *state.AppState, key string, cur *ui.Signal[string],
 				st.Track(state.DomainData)
 				for _, pr := range st.Projects {
 					if pr.ID == cur.Get() {
-						return pr.Name
+						return st.ProjectLabel(pr)
 					}
 				}
 				if st.ProjectGone(cur.Get()) {

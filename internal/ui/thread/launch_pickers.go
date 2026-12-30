@@ -64,7 +64,7 @@ func RenderLaunchPickers(st *state.AppState, keyPrefix string, cfg *LaunchConfig
 		cfg.ProjectID = cs.ProjectID.Peek()
 		cfg.RunOn = cs.RunOn.Peek()
 		cfg.WorktreePath = cs.WorktreePath.Peek()
-		cfg.Branch = ui.Untrack(func() string { return currentHomeBranchState(st, cs).Branch })
+		cfg.Branch = ui.Untrack(func() string { return launchBranch(st, cs) })
 		if cfg.ProjectID == "" {
 			if requireProject {
 				cfg.RunOn = ""

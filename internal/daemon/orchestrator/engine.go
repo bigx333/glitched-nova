@@ -934,14 +934,10 @@ func (e *Engine) Shutdown(ctx context.Context) error {
 		}
 	}
 
-	// Wait for session pumps and effect workers with context bound.
+	// Wait for effect workers and all session pumps with context bound: one
+	// whose session has ended leaves e.sessions before it stores the run's end.
 	done := make(chan struct{})
 	go func() {
-		for _, s := range active {
-			if s.pumpDone != nil {
-				<-s.pumpDone
-			}
-		}
 		e.workersWG.Wait()
 		close(done)
 	}()
@@ -3535,7 +3531,7 @@ func (e *Engine) tryResumeFallback(as *activeSession, ended *turnRef, said strin
 	e.removeSession(context.Background(), as)
 	e.syncKeepAwake()
 
-	go e.retryTurnWithSession(as, retry, next)
+	e.workersWG.Go(func() { e.retryTurnWithSession(as, retry, next) })
 	return true
 }
 
@@ -3946,14 +3942,20 @@ func (e *Engine) ensureSessionAttempt(
 		}
 	}
 	e.sessionsMu.Lock()
+	if e.closed.Load() { // Shutdown has the sessions that it ends.
+		e.sessionsMu.Unlock()
+		ctrl.Cancel()
+		_ = sess.Close()
+		return nil, errRunRefused
+	}
 	// Read as the session becomes the thread's: outdatePromptSuggestions comes
 	// before the old session is removed, so this one is either removed as well
 	// or has the new epoch.
 	as.promptSugEpoch = e.promptSuggestionEpoch(thread.ID)
 	e.sessions[thread.ID] = as
+	e.workersWG.Go(func() { e.pumpSessionEvents(as) })
 	e.sessionsMu.Unlock()
 
-	go e.pumpSessionEvents(as)
 	return as, nil
 }
 
