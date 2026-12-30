@@ -297,3 +297,52 @@ func TestSaveWhileTheHubIsSwitched(t *testing.T) {
 		t.Errorf("says %+v, unsaved %q", st.Toasts, st.UnsavedWork())
 	}
 }
+
+// A save that is refused wrote nothing, but one before it without an answer may have.
+func TestRefusedSaveOfAFile(t *testing.T) {
+	for name, lost := range map[string]bool{"alone": false, "after one without an answer": true} {
+		t.Run(name, func(t *testing.T) {
+			b, st, _, tt, buffer := newRootedFile(t, "one")
+			save := func(err error) {
+				t.Helper()
+				b.mu.Lock()
+				b.writeErr = err
+				b.mu.Unlock()
+				st.Toasts = nil
+				tt.Frame()
+				if err := tt.Click("Save"); err != nil {
+					t.Fatal(err)
+				}
+				waitUntil(t, tt, "the reply", func() bool { return len(st.Toasts) > 0 })
+				tt.Frame()
+			}
+			if lost {
+				buffer().Set("mine")
+				save(context.DeadlineExceeded)
+				buffer().Undo()
+			}
+			save(protocol.NewRPCError(protocol.ErrCodeNotFound, "workspace fs: resolve root: no such file", false))
+			if unsaved := len(st.UnsavedWork()) == 1; buffer().Modified() || unsaved != lost {
+				t.Errorf("unsaved: %q", st.UnsavedWork())
+			}
+		})
+	}
+}
+
+// A save goes to the machine that the file was read from, also in the moment in
+// which the pane hasn't seen yet that the thread is on another.
+func TestSaveBeforeThePaneSeesTheMove(t *testing.T) {
+	b, st, _, tt, buffer := newRootedFile(t, "one")
+	buffer().Set("mine")
+	tt.Frame()
+	st.Threads[0].HostID = "h-vps" // without a Touch
+	if err := tt.Click("Save"); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, tt, "the save", func() bool { return len(st.Toasts) > 0 })
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if w := b.writes[0]; w.HostID != "" {
+		t.Errorf("wrote %+v", w)
+	}
+}

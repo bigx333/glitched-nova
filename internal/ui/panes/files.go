@@ -851,6 +851,21 @@ func (fs *filePaneState) letGo() {
 	fs.saving.Set(false)
 }
 
+// refused reports whether a save was answered with a no, so that it wrote nothing.
+// After any other error it may have.
+func refused(err error) bool {
+	var rpcErr *protocol.RPCError
+	if !errors.As(err, &rpcErr) {
+		return false
+	}
+	switch rpcErr.Code {
+	case protocol.ErrCodeConflict, protocol.ErrCodeAlreadyExists, protocol.ErrCodeNotFound, protocol.ErrCodeForbidden,
+		protocol.ErrCodeUnauthorized, protocol.ErrCodeInvalidRequest, protocol.ErrCodePrecondition, protocol.ErrCodeUnsupported:
+		return true
+	}
+	return false
+}
+
 // SetFileContent pre-populates a PaneFile tab with text (and optional diffBase
 // for git gutter markers), bypassing async RPC load. Useful for tests and direct
 // viewers.
@@ -1087,15 +1102,13 @@ func (m *Manager) saveFileContent(c *ui.Context, st *state.AppState, threadID, l
 	var text strings.Builder
 	_, _ = sent.text.WriteTo(&text)
 	content := text.String()
+	before := fs.lastSave.Peek()
 	fs.lastSave.Set(sent)
 	fs.saving.Set(true)
 	fs.errMsg.Set("")
 	backend := st.PinHub()
 	rootPath := fs.rootPath
-	hostID := fs.hostID
-	if hostID == "" && !fs.leftBehind.Peek() {
-		hostID = resolveThreadHostID(st, threadID)
-	}
+	hostID := fs.hostID // where it was read, "" for the hub's own machine
 	relPath := fs.path
 	expectedSHA := fs.sha256
 	kind := fs.kind
@@ -1134,6 +1147,9 @@ func (m *Manager) saveFileContent(c *ui.Context, st *state.AppState, threadID, l
 				return
 			}
 			if saveErr != nil {
+				if refused(saveErr) {
+					fs.lastSave.Set(before)
+				}
 				fs.errMsg.Set(OpenFileErrText(saveErr))
 				st.PushToast(state.ToastError, "Save failed", OpenFileErrText(saveErr))
 				return
