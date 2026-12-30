@@ -146,6 +146,7 @@ type Shell struct {
 	issues     *issuesUI
 	threadMenu *threadMenu
 	clipboard  func(text string)
+	setBars    func(mygo.BarStyle) // the icons of the phone's own bars
 
 	// Where the user is and came from, see nav.go.
 	Page       PageRef // open on the More tab
@@ -354,6 +355,9 @@ func (s *Shell) ensureMaps() {
 func (s *Shell) ensureSignals(st *state.AppState) {
 	if s == nil {
 		return
+	}
+	if s.setBars == nil {
+		s.setBars = mygo.SystemBars.SetStyle
 	}
 	s.ensureMaps()
 	if s.threadMenu == nil {
@@ -723,6 +727,15 @@ type themeWatchKey struct {
 	ov   theme.Overrides
 }
 
+// barStyle is how the phone's own bars stand out from the app's background,
+// which need not be as light or dark as the phone's own look.
+func barStyle(p theme.Palette) mygo.BarStyle {
+	if p.Dark {
+		return mygo.BarStyleLight
+	}
+	return mygo.BarStyleDark
+}
+
 // RootView renders the complete Glitched Nova mobile experience: either the
 // first-launch Hub pairing onboarding flow or the 5-tab navigation shell with
 // pushed thread detail screens and bottom sheets.
@@ -765,6 +778,7 @@ func RootView(st *state.AppState, s *Shell) ui.Element {
 			st.VisualRuntime.SyncTheme(p)
 		}
 	})
+	ui.Effect(func() { s.setBars(barStyle(theme.Current())) })
 	ui.Effect(func() {
 		if c != nil && c.Theme() != nil {
 			st.DarkMode = c.Theme().Dark
@@ -811,7 +825,14 @@ func RootView(st *state.AppState, s *Shell) ui.Element {
 				ui.Show(pushedChat, func() {
 					renderPushedThreadScreen(st, s)
 				}, func() {
-					ui.DynamicOn(s.issues.open.Get, func(id string) {
+					ui.DynamicOn(func() string {
+						id := s.issues.open.Get()
+						_ = st.Track(state.DomainData)
+						if iss := st.IssueByRef(id); iss != nil {
+							return iss.ID // A link may have named its code.
+						}
+						return id
+					}, func(id string) {
 						if id != "" {
 							renderIssueScreen(st, s, id)
 						} else {
@@ -1992,7 +2013,7 @@ func (s *Shell) ensureMarkdownLinks(st *state.AppState) {
 			s.openThread(st, targetID)
 			return
 		}
-		if s.openPullLink(st, dest) || s.openMemoryLink(dest) || s.openDriveLink(dest) || s.openFileLink(st, dest) {
+		if s.OpenLink(st, dest) || s.openFileLink(st, dest) {
 			return
 		}
 		if state.IsWebLink(dest) {
