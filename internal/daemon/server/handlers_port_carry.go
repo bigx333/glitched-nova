@@ -34,15 +34,20 @@ func (s *Server) handlePortCarry(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad port", http.StatusBadRequest)
 		return
 	}
-	ctx, cancel := context.WithCancel(context.WithoutCancel(r.Context()))
-	defer cancel()
+	ctx, done, ok := s.whileSignedIn(context.WithoutCancel(r.Context()), who)
+	if !ok {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	defer done()
 	there, err := s.dialPort(ctx, r.PathValue("host"), port)
 	if err != nil {
 		http.Error(w, "nothing answers at that port", http.StatusBadGateway)
 		return
 	}
 	defer there.Close()
-	opts := &websocket.AcceptOptions{InsecureSkipVerify: true} // Origin was explicitly validated above.
+	defer context.AfterFunc(ctx, func() { _ = there.Close() })() // Join may wait for a server that reads nothing.
+	opts := &websocket.AcceptOptions{InsecureSkipVerify: true}   // Origin was explicitly validated above.
 	if subprotocol != "" {
 		opts.Subprotocols = []string{subprotocol}
 	}

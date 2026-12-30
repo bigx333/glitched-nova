@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -928,6 +929,13 @@ func (s *Store) deleteThreads(ctx context.Context, ids []string) (int64, error) 
 	return int64(len(gone)), nil
 }
 
+// ThreadDeleted reports whether a thread here was deleted since the start.
+func (s *Store) ThreadDeleted(id string) bool {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	return s.deletedThreads[[2]string{"", id}]
+}
+
 // BulkArchiveThreads archives or unarchives multiple threads in one transaction.
 func (s *Store) BulkArchiveThreads(ctx context.Context, ids []string, archived bool) (int64, error) {
 	if len(ids) == 0 {
@@ -1324,84 +1332,34 @@ func (s *Store) ListCaptainCrew(ctx context.Context, captainID string) ([]protoc
 	return res.Threads, nil
 }
 
-// AddCaptainCrew assigns a thread to a captain's crew.
-func (s *Store) AddCaptainCrew(ctx context.Context, captainID, threadID string) error {
-	if captainID == "" || threadID == "" || captainID == threadID {
-		return fmt.Errorf("%w: valid distinct captainId and threadId are required", ErrInvalidInput)
+// AddCaptainCrew assigns a thread to a captain's crew, under the condition of setCaptain.
+func (s *Store) AddCaptainCrew(ctx context.Context, captainID, threadID string, from ...string) error {
+	if captainID == "" {
+		return fmt.Errorf("%w: captainId is required", ErrInvalidInput)
 	}
-	var captain *CrewCaptain
-	if err := s.withReader(ctx, func(db *sqlite.DB) (err error) {
-		captain, err = captainElsewhere(ctx, db, captainID)
-		return err
-	}); err != nil {
-		return err
-	}
-	if captain != nil {
-		return s.JoinCrew(ctx, threadID, *captain)
-	}
-	nowNS := timeToInt64(nowUTC())
-	results, err := s.WriteTx(ctx, []sqlite.Statement{
-		{
-			SQL:  `UPDATE threads SET captain_id = ?, updated_at = ? WHERE id = ?`,
-			Args: []any{captainID, nowNS, threadID},
-		},
-		dropCrewCaptain(threadID),
-	})
-	if err != nil {
-		return err
-	}
-	if len(results) == 0 || results[0].Changes == 0 {
-		return ErrNotFound
-	}
-	return nil
+	return s.setCaptain(ctx, threadID, captainID, nil, from)
 }
 
 // RemoveCaptainCrew detaches a crew thread from captainID.
 func (s *Store) RemoveCaptainCrew(ctx context.Context, captainID, threadID string) error {
-	nowNS := timeToInt64(nowUTC())
-	results, err := s.WriteTx(ctx, []sqlite.Statement{
-		freeCrew(`id = ?1 AND (captain_id = ?2 OR id IN (SELECT thread_id FROM crew_captains WHERE captain_id = ?2))`, threadID, captainID),
-		{
-			SQL:  `UPDATE threads SET captain_id = NULL, updated_at = ? WHERE id = ? AND captain_id = ?`,
-			Args: []any{nowNS, threadID, captainID},
-		},
-		{SQL: `DELETE FROM crew_captains WHERE thread_id = ? AND captain_id = ?`, Args: []any{threadID, captainID}},
-	})
-	if err != nil {
-		return err
-	}
-	if len(results) < 3 || results[1].Changes+results[2].Changes == 0 {
+	err := s.setCaptain(ctx, threadID, "", nil, []string{captainID})
+	if captainID == "" || errors.Is(err, ErrConflict) {
 		return ErrNotFound
 	}
-	return nil
+	return err
 }
 
 // MoveCaptainCrew moves a crew thread from one captain to another atomically.
 func (s *Store) MoveCaptainCrew(ctx context.Context, p protocol.CaptainCrewMoveParams) error {
-	if p.ToCaptainID == "" || p.ThreadID == "" {
-		return fmt.Errorf("%w: toCaptainId and threadId are required", ErrInvalidInput)
-	}
-	nowNS := timeToInt64(nowUTC())
-	var stmt sqlite.Statement
+	var from []string
 	if p.FromCaptainID != "" {
-		stmt = sqlite.Statement{
-			SQL:  `UPDATE threads SET captain_id = ?, updated_at = ? WHERE id = ? AND captain_id = ?`,
-			Args: []any{p.ToCaptainID, nowNS, p.ThreadID, p.FromCaptainID},
-		}
-	} else {
-		stmt = sqlite.Statement{
-			SQL:  `UPDATE threads SET captain_id = ?, updated_at = ? WHERE id = ?`,
-			Args: []any{p.ToCaptainID, nowNS, p.ThreadID},
-		}
+		from = []string{p.FromCaptainID}
 	}
-	results, err := s.WriteTx(ctx, []sqlite.Statement{stmt})
-	if err != nil {
-		return err
-	}
-	if len(results) == 0 || results[0].Changes == 0 {
+	err := s.AddCaptainCrew(ctx, p.ToCaptainID, p.ThreadID, from...)
+	if errors.Is(err, ErrConflict) {
 		return ErrNotFound
 	}
-	return nil
+	return err
 }
 
 // --- Folders & Tags ---
@@ -3620,7 +3578,7 @@ func hydrateThreadConn(ctx context.Context, db *sqlite.DB, thr *protocol.Thread)
 	if thr.Kind == protocol.ThreadKindCaptain {
 		crewRows, err := db.Query(ctx, `SELECT id FROM (
 			SELECT id, created_at FROM threads WHERE captain_id = ?1 AND archived = 0
-			UNION SELECT thread_id, created_at FROM crew_links WHERE captain_id = ?1 AND archived = 0 AND starting = 0 AND leaving = 0) ORDER BY created_at ASC`, thr.ID)
+			UNION SELECT thread_id, created_at FROM crew_links WHERE captain_id = ?1 AND archived = 0 AND starting = 0 AND leaving = 0 AND replaces = '') ORDER BY created_at ASC`, thr.ID)
 		if err != nil {
 			return err
 		}

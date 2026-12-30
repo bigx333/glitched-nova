@@ -223,7 +223,12 @@ func (s *Server) viaHub(ctx context.Context, req protocol.Request) (any, bool, e
 			return nil, false, nil
 		}
 	default:
-		if _, err := s.store.GetThread(ctx, target); err == nil || target == "" {
+		_, err := s.store.GetThread(ctx, target)
+		here := err == nil
+		if t, ok := targetIn(ctx, target); ok {
+			here = t.Here
+		}
+		if here || target == "" {
 			return nil, false, nil
 		}
 		if p, err := s.store.CrewCaptain(ctx, own.ID); err == nil && req.Method == protocol.MethodThreadNotify && (target == p.CaptainID || target == p.ParentThreadID) {
@@ -563,7 +568,7 @@ func (s *Server) answerSandbox(ctx context.Context, hostID string, call hubCall)
 		ctx = withAgentThread(withRPCScope(ctx, protocol.ScopeAgent), call.ThreadID) // No more rights than the thread has.
 		return pass(p.ThreadID, p)
 	case protocol.MethodThreadNotify:
-		p, err := decodeParams[protocol.ThreadNotifyParams](call.Params)
+		p, err := decodeNotify(call.Params)
 		if err != nil {
 			return nil, err
 		}

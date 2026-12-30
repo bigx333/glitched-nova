@@ -4,6 +4,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/plugins/sqlite"
+
 	"glitched-nova/internal/protocol"
 )
 
@@ -35,6 +37,25 @@ func TestAnAnswerEndsOnlyItsOwnPush(t *testing.T) {
 		}
 		if p, _, err := s.NextPush(ctx, now); err != nil || p.Key != c.next {
 			t.Errorf("after %s for %q: %q is next, %v; want %q", c.command, c.request, p.Key, err, c.next)
+		}
+	}
+}
+
+// Notifications name the thread unless the user turns that off. Hubs that saved
+// any preference before have the old "pushThreadTitles": false, which nobody chose.
+func TestPushTitlesShowByDefault(t *testing.T) {
+	s := openTestStore(t)
+	for _, c := range []struct {
+		stored string
+		hide   bool
+	}{{"", false}, {`{"pushThreadTitles":false}`, false}, {`{"pushHideThreadTitles":true}`, true}} {
+		if c.stored != "" {
+			if _, err := s.WriteTx(t.Context(), []sqlite.Statement{{SQL: `INSERT OR REPLACE INTO settings (key, value_json, updated_at) VALUES (?, ?, 0)`, Args: []any{settingKeyPreferences, c.stored}}}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if p, err := s.GetPreferences(t.Context()); err != nil || p.PushHideTitles != c.hide {
+			t.Errorf("%q: %v, %v", c.stored, p.PushHideTitles, err)
 		}
 	}
 }
