@@ -28,14 +28,30 @@ func TestCrewGetsTheAccessAfterItsFiles(t *testing.T) {
 	}
 	lowered := make(chan error, 1)
 	go func() {
-		w, err := os.OpenFile(path, os.O_WRONLY, 0)
-		if err == nil {
+		lowered <- func() error {
+			// First the hub looks whether the file is there.
+			w, err := os.OpenFile(path, os.O_WRONLY, 0)
+			if err != nil {
+				return err
+			}
+			if err := syscall.Mkfifo(path+".next", 0o600); err != nil {
+				return err
+			}
+			if err := os.Rename(path+".next", path); err != nil {
+				return err
+			}
+			_, _ = w.WriteString("plan")
+			_ = w.Close()
+			// Then it sends the file.
+			if w, err = os.OpenFile(path, os.O_WRONLY, 0); err != nil {
+				return err
+			}
+			defer w.Close()
 			plan := protocol.PermissionPlan
 			_, err = f.app.ThreadUpdate(ctx, protocol.ThreadUpdateParams{ID: f.captain.ID, PermissionMode: &plan})
 			_, _ = w.WriteString("plan")
-			_ = w.Close()
-		}
-		lowered <- err
+			return err
+		}()
 	}()
 	full := protocol.PermissionFullAccess
 	if _, err := f.app.ThreadUpdate(ctx, protocol.ThreadUpdateParams{ID: f.captain.ID, PermissionMode: &full}); err != nil {

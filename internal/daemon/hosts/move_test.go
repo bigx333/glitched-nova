@@ -11,9 +11,9 @@ import (
 	"time"
 
 	"glitched-nova/internal/client"
-	"glitched-nova/internal/daemon/git"
 	"glitched-nova/internal/daemon/hosts"
 	"glitched-nova/internal/daemon/provider"
+	"glitched-nova/internal/daemon/runtime/git"
 	"glitched-nova/internal/daemon/server"
 	"glitched-nova/internal/protocol"
 )
