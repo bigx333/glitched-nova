@@ -1,0 +1,745 @@
+package mobile
+
+import (
+	"context"
+	"fmt"
+	"net/url"
+	"slices"
+	"strings"
+
+	"github.com/egoist/mygo"
+	mygostyle "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+
+	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/theme"
+)
+
+// --- Touch-Native Interactive Takeover Cards ---
+
+func renderTakeoverCard(st *state.AppState, s *Shell, p theme.Palette, threadID string, req protocol.RuntimeRequest, pendingIdx, pendingCount int) {
+	if pendingCount > 1 && req.Kind != protocol.RequestKindClarify { // whose card has its own
+		turn := func(by int) func() {
+			return func() {
+				mygo.Haptics.Selection()
+				s.turnTakeover(st, threadID, req.Key(), by)
+				s.touch()
+			}
+		}
+		ui.Row().Key("m-takeover-turn-"+req.Key()).Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Padding(0, 4, 0, 16)).Children(func() {
+			Label(MetaStrong, fmt.Sprintf("Needs you %d/%d", pendingIdx+1, pendingCount), p.TextSecondary).Style(mygostyle.SingleLine(true), mygostyle.Grow(1))
+			mobileTakeoverIconButton("m-takeover-prev-"+req.Key(), "Previous", mobileChevronUpSVG, turn(-1))
+			mobileTakeoverIconButton("m-takeover-next-"+req.Key(), "Next", mobileChevronDnSVG, turn(1))
+		})
+	}
+	switch req.Kind {
+	case protocol.RequestKindPermission:
+		renderPermissionTakeover(st, s, p, threadID, req)
+	case protocol.RequestKindClarify:
+		renderClarifyTakeover(st, s, p, threadID, req, pendingIdx, pendingCount)
+	case protocol.RequestKindEnvRequest:
+		renderEnvTakeover(st, s, p, threadID, req)
+	}
+}
+
+// takeoverCard draws the frame of a takeover: the Popover surface, radius 16,
+// its shadow, and the amber bar on the left edge that says it needs you.
+//
+// In another chat than that of the thread that asks, it first says which thread
+// that is and where it runs.
+func takeoverCard(st *state.AppState, s *Shell, key string, p theme.Palette, threadID string, req protocol.RuntimeRequest, content func()) {
+	card := ui.Column().Key(key).Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(12, 12, 14, 16), mygostyle.Gap(12))
+	theme.PopoverSurface(card, p).Style(mygostyle.Radius(takeoverRadius), mygostyle.Overflow(mygostyle.Clip)).Children(func() {
+		ui.Box().Style(
+			mygostyle.Position(mygostyle.Absolute),
+			mygostyle.Top(0),
+			mygostyle.Bottom(0),
+			mygostyle.Left(0),
+			mygostyle.Width(3),
+			mygostyle.Background(func() mygostyle.Color { return theme.Current().Warning }),
+		).PassThrough(true)
+		renderRequestOrigin(st, s, threadID, req)
+		content()
+	})
+}
+
+// renderRequestOrigin names the crew thread that asks, as a link to it, and its
+// machine.
+func renderRequestOrigin(st *state.AppState, s *Shell, threadID string, req protocol.RuntimeRequest) {
+	if req.ThreadID == threadID {
+		return
+	}
+	ui.Dynamic(func() {
+		_ = st.Track(state.DomainThreads, state.DomainData)
+		title, place, _ := st.RequestOrigin(threadID, req)
+		p := theme.Current()
+		ui.Column().Key("m-req-origin-" + req.Key()).Style(mygostyle.Width(mygostyle.Fill)).Children(func() {
+			ButtonFrame("m-req-origin-open-"+req.Key(), ButtonSpec{Variant: ButtonGhost, Compact: true, AccessLabel: "Open thread " + title}, func(mygostyle.Color) {
+				Label(Meta, "Crew thread", p.TextMuted).Style(mygostyle.SingleLine(true), mygostyle.NoShrink(true))
+				Label(MetaStrong, title, p.TextLink).Style(mygostyle.SingleLine(true), mygostyle.MinWidth(0))
+			}).Role(ui.RoleLink).Style(mygostyle.Margin(-10, 0, -10, -12), mygostyle.Shrink(1)).OnClick(func() { s.openThread(st, req.ThreadID) })
+			Label(Meta, "Runs on "+place.NamedLabel(), p.TextSecondary)
+		})
+	})
+}
+
+// turnTakeover shows the card by places after the one of reqID.
+func (s *Shell) turnTakeover(st *state.AppState, threadID, reqID string, by int) {
+	reqs := st.RequestsShownIn(threadID)
+	if n := len(reqs); n > 0 {
+		i := slices.IndexFunc(reqs, func(r protocol.RuntimeRequest) bool { return r.Key() == reqID })
+		s.TakeoverShown[threadID] = reqs[((i+by)%n+n)%n].Key()
+	}
+}
+
+const takeoverRadius float32 = 16
+
+// takeoverTitle is a takeover's title: SheetTitle at 18.
+func takeoverTitle(text string) ui.Element {
+	return Label(SheetTitle, text, mygostyle.Color{}).Style(mygostyle.FontSize(18))
+}
+
+// renderMobileTakeoverBar is the minimized takeover: "● Needs you i/N · <title>".
+// Tapping it or Expand restores the card with its drafts intact.
+func renderMobileTakeoverBar(st *state.AppState, s *Shell, p theme.Palette, threadID string, req protocol.RuntimeRequest, idx, total int) {
+	expand := func() {
+		mygo.Haptics.Selection()
+		delete(s.TakeoverMinimized, threadID)
+		s.touch()
+	}
+	title := mobileTakeoverTitle(req)
+	if who, _, crew := st.RequestOrigin(threadID, req); crew {
+		title = who + " · " + title
+	}
+	bar := ui.Row().Key("m-takeover-bar-"+threadID).
+		Style(mygostyle.Width(mygostyle.Fill), mygostyle.MinHeight(ButtonHeight), mygostyle.Padding(0, 4, 0, 16), mygostyle.Align(mygostyle.Center), mygostyle.Gap(6))
+	theme.PopoverSurface(bar, p).Style(mygostyle.Radius(theme.PillRadius)).Children(func() {
+		ui.Row().Key("m-takeover-bar-open-"+threadID).
+			Style(mygostyle.Grow(1), mygostyle.Shrink(1), mygostyle.MinWidth(0), mygostyle.MinHeight(HitMin), mygostyle.Align(mygostyle.Center), mygostyle.Gap(8)).
+			Role(ui.RoleButton).
+			Label("Needs you: " + title).
+			OnClick(expand).
+			Children(func() {
+				ui.Box().Style(
+					mygostyle.Width(8),
+					mygostyle.Height(8),
+					mygostyle.Radius(4),
+					mygostyle.Background(func() mygostyle.Color { return theme.Current().Warning }),
+					mygostyle.NoShrink(true),
+				)
+				Label(MetaStrong, "Needs you", p.TextSecondary).Style(mygostyle.SingleLine(true), mygostyle.NoShrink(true))
+				theme.Tabular(Label(Meta, fmt.Sprintf("%d/%d", idx+1, total), p.TextFaint)).Style(mygostyle.SingleLine(true), mygostyle.NoShrink(true))
+				Label(Meta, "·", p.TextFaint).Style(mygostyle.SingleLine(true), mygostyle.NoShrink(true))
+				Label(Body, title, p.Text).Style(mygostyle.SingleLine(true), mygostyle.Grow(1), mygostyle.Shrink(1), mygostyle.MinWidth(0))
+			})
+		mobileTakeoverIconButton("m-takeover-bar-expand-"+threadID, "Expand", mobileExpandSVG, expand)
+	})
+}
+
+func mobileTakeoverTitle(req protocol.RuntimeRequest) string {
+	if t := strings.TrimSpace(req.Title); t != "" {
+		return t
+	}
+	switch req.Kind {
+	case protocol.RequestKindClarify:
+		if len(req.Questions) > 0 {
+			if q := strings.TrimSpace(req.Questions[0].Prompt); q != "" {
+				return q
+			}
+		}
+		return "Clarification needed"
+	case protocol.RequestKindEnvRequest:
+		return "Credentials needed"
+	default:
+		return "Permission required"
+	}
+}
+
+// mobileTakeoverIconButton is a ghost icon button in a 44-point hit area.
+func mobileTakeoverIconButton(key, label string, icon *ui.SVG, onClick func()) {
+	Button(key, ButtonSpec{Variant: ButtonGhost, Compact: true, SVG: icon, AccessLabel: label}).OnClick(onClick)
+}
+
+func mobileTakeoverMinimizeButton(s *Shell, p theme.Palette, threadID, reqID string) {
+	mobileTakeoverIconButton("m-takeover-min-"+reqID, "Minimize", mobileMinimizeSVG, func() {
+		mygo.Haptics.Selection()
+		s.TakeoverMinimized[threadID] = true
+		s.touch()
+	})
+}
+
+func renderPermissionTakeover(st *state.AppState, s *Shell, p theme.Palette, threadID string, req protocol.RuntimeRequest) {
+	title := nonEmpty(req.Title, "Permission required")
+	summary := nonEmpty(req.Command, nonEmpty(req.Description, req.TargetPath))
+	reqID := req.Key()
+	resolve := func(decision string) {
+		resolveMobileRequest(st, req.ThreadID, req.ID, protocol.RequestStatusResolved, protocol.RuntimeRequestResolution{
+			Decision: decision,
+		})
+	}
+
+	takeoverCard(st, s, "perm-card-"+req.Key(), p, threadID, req, func() {
+		ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Gap(8)).Children(func() {
+			takeoverTitle(title).Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0))
+			if req.ToolName != "" && req.ToolName != protocol.ToolCrossThreadSend {
+				Chip(theme.ChipSpec{Kind: theme.ChipNeutral, Label: req.ToolName})
+			}
+			mobileTakeoverMinimizeButton(s, p, threadID, req.Key())
+		})
+
+		if summary != "" {
+			// The whole command shows: the takeover area scrolls a tall card.
+			ui.Box().
+				Style(
+					mygostyle.Width(mygostyle.Fill),
+					mygostyle.Padding(10, 12),
+					mygostyle.Radius(RadiusChip),
+					mygostyle.Background(func() mygostyle.Color { return theme.Current().CodeBg }),
+				).
+				Children(func() {
+					Label(Mono, summary, p.Text)
+				})
+		}
+		if req.Reason != "" {
+			Label(Body, state.RequestReason(req), p.Text)
+		}
+
+		ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(8)).Children(func() {
+			Button("perm-allow-"+reqID, ButtonSpec{Variant: ButtonPrimary, Label: "Allow once"}).
+				Style(mygostyle.Width(mygostyle.Fill)).
+				OnClick(func() {
+					mygo.Haptics.Selection()
+					resolve("allow")
+				})
+			ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(8)).Children(func() {
+				// A message to another thread is allowed that once only.
+				if req.ToolName != protocol.ToolCrossThreadSend && !req.OnceOnly {
+					Button("perm-always-"+reqID, ButtonSpec{Label: "Always allow"}).
+						Style(mygostyle.Grow(1), mygostyle.Basis(0)).
+						OnClick(func() {
+							mygo.Haptics.Selection()
+							resolve("always")
+						})
+				}
+				Button("perm-deny-"+reqID, ButtonSpec{Variant: ButtonDanger, Label: "Deny"}).
+					Style(mygostyle.Grow(1), mygostyle.Basis(0)).
+					OnClick(func() {
+						mygo.Haptics.Warning()
+						resolve("deny")
+					})
+			})
+		})
+	})
+}
+
+func renderClarifyTakeover(st *state.AppState, s *Shell, p theme.Palette, threadID string, req protocol.RuntimeRequest, pendingIdx, pendingCount int) {
+	c := ui.Current()
+	questions := req.Questions
+	if len(questions) == 0 {
+		questions = []protocol.ClarifyQuestion{
+			{
+				ID:         "q-default",
+				Prompt:     req.Description,
+				AllowOther: true,
+			},
+		}
+	}
+
+	reqID := req.Key()
+
+	ui.DynamicOn(func() int {
+		_ = s.track()
+		stVal := s.ClarifyStep[reqID]
+		if stVal < 0 {
+			stVal = 0
+		}
+		if stVal >= len(questions) {
+			stVal = len(questions) - 1
+		}
+		return stVal
+	}, func(step int) {
+		q := questions[step]
+		qID := q.ID
+		if qID == "" {
+			qID = fmt.Sprintf("q-%d", step)
+		}
+		draftKey := reqID + ":" + qID
+		selMap := s.ClarifySelected[draftKey]
+		if selMap == nil {
+			selMap = make(map[string]bool)
+			s.ClarifySelected[draftKey] = selMap
+		}
+
+		otherPtr := s.clarifyOtherPtr(draftKey)
+		otherSig := s.clarifyOtherSig(draftKey)
+		allowOther := q.AllowOther || len(q.Options) == 0
+		useOtherFn := func() bool {
+			_ = s.track()
+			return s.ClarifyUseOther[draftKey] || len(q.Options) == 0
+		}
+		canConfirmFn := func() bool {
+			_ = s.track()
+			for _, opt := range q.Options {
+				oid := opt.ID
+				if oid == "" {
+					oid = opt.Label
+				}
+				if selMap[oid] {
+					return true
+				}
+			}
+			return useOtherFn() && strings.TrimSpace(otherSig.Get()) != ""
+		}
+
+		counterIdx := 1
+		counterTotal := 1
+		var onPrev, onNext func()
+		if len(questions) > 1 {
+			counterIdx = step + 1
+			counterTotal = len(questions)
+			onPrev = func() {
+				if step > 0 {
+					s.ClarifyStep[reqID] = step - 1
+				} else if pendingCount > 1 {
+					s.turnTakeover(st, threadID, reqID, -1)
+				} else {
+					s.ClarifyStep[reqID] = len(questions) - 1
+				}
+				s.touch()
+			}
+			onNext = func() {
+				if step < len(questions)-1 {
+					s.ClarifyStep[reqID] = step + 1
+				} else if pendingCount > 1 {
+					s.turnTakeover(st, threadID, reqID, 1)
+				} else {
+					s.ClarifyStep[reqID] = 0
+				}
+				s.touch()
+			}
+		} else if pendingCount > 1 {
+			counterIdx = pendingIdx + 1
+			counterTotal = pendingCount
+			onPrev = func() {
+				s.turnTakeover(st, threadID, reqID, -1)
+				s.touch()
+			}
+			onNext = func() {
+				s.turnTakeover(st, threadID, reqID, 1)
+				s.touch()
+			}
+		}
+
+		cardTitle := nonEmpty(strings.TrimSpace(req.Title), nonEmpty(strings.TrimSpace(q.Prompt), "Clarification needed"))
+		relTime := state.FormatRelativeAgo(c.Now(), req.CreatedAt)
+
+		dismissClarify := func() {
+			mygo.Haptics.Selection()
+			resolveMobileRequest(st, req.ThreadID, req.ID, protocol.RequestStatusDismissed, protocol.RuntimeRequestResolution{
+				Decision: "dismiss",
+			})
+		}
+		confirmClarify := func() {
+			if !canConfirmFn() {
+				return
+			}
+			mygo.Haptics.Success()
+			answers := make(map[string][]string, len(questions))
+			for qi, qq := range questions {
+				qqID := qq.ID
+				if qqID == "" {
+					qqID = fmt.Sprintf("q-%d", qi)
+				}
+				dk := reqID + ":" + qqID
+				var vals []string
+				for _, opt := range qq.Options {
+					oid := opt.ID
+					if oid == "" {
+						oid = opt.Label
+					}
+					if s.ClarifySelected[dk][oid] {
+						vals = append(vals, oid)
+					}
+				}
+				otherVal := ""
+				if pOther := s.ClarifyOther[dk]; pOther != nil {
+					otherVal = strings.TrimSpace(*pOther)
+				}
+				if sig, ok := s.clarifyOtherSigs[dk]; ok && sig != nil {
+					if sv := strings.TrimSpace(sig.Peek()); sv != "" {
+						otherVal = sv
+					}
+				}
+				if otherVal != "" && (s.ClarifyUseOther[dk] || len(vals) == 0) {
+					vals = append(vals, otherVal)
+				}
+				if len(vals) > 0 {
+					answers[qqID] = vals
+				}
+				delete(s.ClarifySelected, dk)
+				delete(s.ClarifyOther, dk)
+				delete(s.clarifyOtherSigs, dk)
+				delete(s.ClarifyUseOther, dk)
+			}
+			delete(s.ClarifyStep, reqID)
+			resolveMobileRequest(st, req.ThreadID, req.ID, protocol.RequestStatusResolved, protocol.RuntimeRequestResolution{
+				Decision: "confirm",
+				Answers:  answers,
+			})
+		}
+
+		// choice draws one lettered answer row in the options group.
+		choice := func(key, label, letter, meta string, recommended, chosen bool, onClick func()) {
+			RowSeparator(ScreenMargin + leadingSlot + rowGap)
+			attrs := []mygostyle.Attr{
+				mygostyle.Width(mygostyle.Fill),
+				mygostyle.MinHeight(RowHeight),
+				mygostyle.Padding(10, ScreenMargin),
+				mygostyle.Align(mygostyle.Center),
+				mygostyle.Gap(rowGap),
+			}
+			ink, tagFill, tagInk := p.Text, p.Hover, p.TextMuted
+			if chosen {
+				attrs = append(attrs, mygostyle.Background(func() mygostyle.Color { return theme.Current().Accent.Alpha(tonalAlpha) }))
+				ink, tagFill, tagInk = p.AccentInk, p.Accent, p.AccentText
+			}
+			row := ui.Row().Key(key).
+				Style(attrs...).
+				Role(ui.RoleButton).
+				Label(label).
+				Checked(chosen).
+				OnClick(func() {
+					mygo.Haptics.Selection()
+					onClick()
+					s.touch()
+				})
+			if !chosen {
+				PressFill(row, p)
+			}
+			row.Children(func() {
+				ui.Row().Style(
+					mygostyle.Width(leadingSlot),
+					mygostyle.Height(leadingSlot),
+					mygostyle.Align(mygostyle.Center),
+					mygostyle.Justify(mygostyle.Center),
+					mygostyle.Radius(8),
+					mygostyle.Background(tagFill),
+					mygostyle.NoShrink(true),
+				).Children(func() {
+					Label(MetaStrong, letter, tagInk).Style(mygostyle.SingleLine(true))
+				})
+				ui.Column().Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0), mygostyle.Gap(2)).Children(func() {
+					ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Baseline), mygostyle.Wrap(true), mygostyle.Gap(6)).Children(func() {
+						Label(RowTitle, label, ink)
+						if recommended {
+							Label(Meta, "· Recommended", p.TextMuted).Style(mygostyle.SingleLine(true))
+						}
+					})
+					if meta != "" {
+						Label(Meta, meta, p.TextMuted).Style(mygostyle.MaxLines(2))
+					}
+				})
+			})
+		}
+
+		takeoverCard(st, s, "clarify-card-"+req.Key(), p, threadID, req, func() {
+			// 1. Header: "Needs you" + "1/N" | ^ / v cyclers, minimize, close
+			ui.Row().Key("m-clarify-hdr-"+req.Key()).
+				Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Gap(4), mygostyle.Margin(-4, 0, -4, 0)).
+				Children(func() {
+					ui.Row().Style(mygostyle.Align(mygostyle.Center), mygostyle.Gap(6), mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0)).Children(func() {
+						ui.Box().Style(
+							mygostyle.Width(8),
+							mygostyle.Height(8),
+							mygostyle.Radius(4),
+							mygostyle.Background(func() mygostyle.Color { return theme.Current().Warning }),
+							mygostyle.NoShrink(true),
+						)
+						Label(MetaStrong, "Needs you", p.TextSecondary).Style(mygostyle.SingleLine(true))
+						theme.Tabular(Label(Meta, fmt.Sprintf("%d/%d", counterIdx, counterTotal), p.TextFaint)).Style(mygostyle.SingleLine(true))
+					})
+					if counterTotal > 1 {
+						mobileTakeoverIconButton("m-clarify-prev-"+req.Key(), "Previous", mobileChevronUpSVG, func() {
+							mygo.Haptics.Selection()
+							onPrev()
+						})
+						mobileTakeoverIconButton("m-clarify-next-"+req.Key(), "Next", mobileChevronDnSVG, func() {
+							mygo.Haptics.Selection()
+							onNext()
+						})
+					}
+					mobileTakeoverMinimizeButton(s, p, threadID, req.Key())
+					Button("m-clarify-close-"+req.Key(), ButtonSpec{Variant: ButtonGhost, Compact: true, Icon: "xmark", AccessLabel: "Close"}).
+						OnClick(dismissClarify)
+				})
+
+			// 2. Title + relative timestamp, context, and a distinct prompt
+			ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(4)).Children(func() {
+				takeoverTitle(cardTitle)
+				Label(Meta, relTime, p.TextFaint).Style(mygostyle.SingleLine(true))
+				desc := strings.TrimSpace(req.Description)
+				prompt := strings.TrimSpace(q.Prompt)
+				if desc != "" && desc != cardTitle {
+					Label(Body, desc, p.TextSecondary).Style(mygostyle.Margin(4, 0, 0, 0))
+				}
+				if prompt != "" && prompt != cardTitle && prompt != desc {
+					Label(RowTitle, prompt, p.Text).Style(mygostyle.Margin(6, 0, 0, 0))
+				}
+			})
+
+			// 3. Lettered option rows ([A], [B], ..., [E] Other)
+			ui.Column().Key("clarify-q-"+draftKey).Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(8)).Children(func() {
+				ui.Dynamic(func() {
+					_ = s.track()
+					useOther := useOtherFn()
+					Group(func() {
+						for idx, opt := range q.Options {
+							o := opt
+							oid := o.ID
+							if oid == "" {
+								oid = o.Label
+							}
+							choice("clarify-opt-"+draftKey+"-"+oid, o.Label, string(rune('A'+idx%26)), o.Description, o.Recommended, selMap[oid], func() {
+								if !q.MultiSelect {
+									for k := range selMap {
+										delete(selMap, k)
+									}
+									selMap[oid] = true
+									s.ClarifyUseOther[draftKey] = false
+								} else {
+									selMap[oid] = !selMap[oid]
+								}
+							})
+						}
+						if allowOther {
+							choice("clarify-other-opt-"+draftKey, "Other", string(rune('A'+len(q.Options)%26)), "", false, useOther, func() {
+								s.ClarifyUseOther[draftKey] = true
+								if !q.MultiSelect {
+									for k := range selMap {
+										delete(selMap, k)
+									}
+								}
+							})
+						}
+					})
+				})
+				ui.Show(func() bool {
+					return allowOther && useOtherFn()
+				}, func() {
+					Field("clarify-other-"+draftKey, otherSig, FieldSpec{}).
+						Placeholder("Type a custom answer…").
+						OnChange(func() {
+							*otherPtr = otherSig.Peek()
+							s.touch()
+						}).
+						Label("Other answer")
+				})
+			})
+
+			// 4. Footer: Dismiss + the forward action
+			ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Justify(mygostyle.End), mygostyle.Gap(8)).Children(func() {
+				Button("clarify-dismiss-"+reqID, ButtonSpec{Variant: ButtonGhost, Label: "Dismiss"}).
+					OnClick(dismissClarify)
+				ui.DynamicOn(canConfirmFn, func(canConfirm bool) {
+					if step < len(questions)-1 {
+						next := Button("clarify-step-next-"+reqID, ButtonSpec{
+							Variant:     ButtonPrimary,
+							Label:       "Next",
+							AccessLabel: "Next question",
+							Disabled:    !canConfirm,
+						}).Style(mygostyle.MinWidth(112))
+						next.OnClick(func() {
+							if canConfirm {
+								mygo.Haptics.Selection()
+								s.ClarifyStep[reqID] = step + 1
+								s.touch()
+							}
+						})
+					} else {
+						confirm := Button("clarify-confirm-"+reqID, ButtonSpec{
+							Variant:  ButtonPrimary,
+							Label:    "Confirm",
+							Disabled: !canConfirm,
+						}).Style(mygostyle.MinWidth(112))
+						confirm.OnClick(confirmClarify)
+					}
+				})
+			})
+		})
+	})
+}
+
+func renderEnvTakeover(st *state.AppState, s *Shell, p theme.Palette, threadID string, req protocol.RuntimeRequest) {
+	c := ui.Current()
+	title := nonEmpty(req.Title, "Credentials needed")
+	envFile := nonEmpty(req.EnvFile, ".env")
+
+	takeoverCard(st, s, "env-card-"+req.Key(), p, threadID, req, func() {
+		ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(4)).Children(func() {
+			ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Gap(8)).Children(func() {
+				takeoverTitle(title).Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0))
+				mobileTakeoverMinimizeButton(s, p, threadID, req.Key())
+			})
+			if req.Description != "" {
+				Label(Body, req.Description, p.TextSecondary)
+			}
+			note := fmt.Sprintf("Saved to git-ignored %s. Values are never exposed to the model.", envFile)
+			if req.ThreadID != threadID {
+				note = state.CrewSecretNote
+				if req.EnvFile != "" {
+					note += " Also written to git-ignored " + req.EnvFile + " in its folder."
+				}
+			}
+			Label(Meta, note, p.TextMuted)
+		})
+
+		for _, field := range req.EnvFields {
+			f := field
+			dKey := req.Key() + ":" + f.Key
+			valPtr := s.envDraftPtr(dKey, f.DefaultVal)
+			valSig := s.envDraftSig(dKey, f.DefaultVal)
+
+			ui.Column().Key("env-field-"+dKey).Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(6)).Children(func() {
+				Label(Mono, f.Key, p.Text).Style(mygostyle.SingleLine(true), mygostyle.Padding(0, 4))
+				if f.URL != "" {
+					// The link has its own line, so the destination host shows whole.
+					urlStr := f.URL
+					dest := urlStr
+					if u, err := url.Parse(urlStr); err == nil && u.Host != "" {
+						dest = u.Host
+					}
+					ui.Row().Style(mygostyle.Width(mygostyle.Fill)).Children(func() {
+						ButtonFrame("env-url-"+dKey, ButtonSpec{
+							Variant:     ButtonGhost,
+							Compact:     true,
+							AccessLabel: "Get key " + urlStr,
+						}, func(mygostyle.Color) {
+							ui.Text("Get key").Style(mygostyle.SingleLine(true), mygostyle.NoShrink(true))
+							Label(Meta, "· "+dest, p.TextMuted).Style(mygostyle.SingleLine(true), mygostyle.MinWidth(0))
+						}).Role(ui.RoleLink).Style(mygostyle.Margin(-10, 0, -10, -8), mygostyle.Shrink(1)).OnClick(func() {
+							c.OpenURL(urlStr)
+						})
+					})
+				}
+				if f.Description != "" {
+					Label(Meta, f.Description, p.TextMuted).Style(mygostyle.Padding(0, 4))
+				}
+
+				var trailing func()
+				if f.Secret {
+					trailing = func() {
+						ui.DynamicOn(func() bool {
+							_ = s.track()
+							return s.EnvRevealed[dKey]
+						}, func(revealed bool) {
+							toggleText := "Show"
+							if revealed {
+								toggleText = "Hide"
+							}
+							Button("env-eye-"+dKey, ButtonSpec{
+								Variant:     ButtonGhost,
+								Compact:     true,
+								Label:       toggleText,
+								AccessLabel: toggleText + " " + f.Key,
+							}).OnClick(func() {
+								s.EnvRevealed[dKey] = !s.EnvRevealed[dKey]
+								s.touch()
+							})
+						})
+					}
+				}
+				in := Field("env-in-"+dKey, valSig, FieldSpec{Mono: true, Trailing: trailing}).
+					Placeholder("Enter " + f.Key).
+					Capitalize(ui.CapitalizeNone).
+					Autocorrect(false).
+					OnChange(func() {
+						*valPtr = valSig.Peek()
+					})
+				if f.Secret {
+					in.Password(func() bool {
+						_ = s.track()
+						return !s.EnvRevealed[dKey]
+					})
+				}
+				in.Label(f.Key)
+			})
+		}
+
+		ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(8)).Children(func() {
+			reqID := req.Key()
+			Button("env-save-"+reqID, ButtonSpec{Variant: ButtonPrimary, Label: "Save secrets"}).
+				Style(mygostyle.Grow(1), mygostyle.Basis(0)).
+				Disabled(func() bool {
+					for _, f := range req.EnvFields {
+						if f.Required && strings.TrimSpace(s.envDraftSig(reqID+":"+f.Key, f.DefaultVal).Get()) == "" {
+							return true
+						}
+					}
+					return false
+				}).
+				OnClick(func() {
+					mygo.Haptics.Success()
+					vals := make(map[string]string, len(req.EnvFields))
+					savedKeys := make([]string, 0, len(req.EnvFields))
+					for _, f := range req.EnvFields {
+						dKey := reqID + ":" + f.Key
+						val := ""
+						if vPtr := s.EnvDrafts[dKey]; vPtr != nil {
+							val = *vPtr
+						}
+						if sig, ok := s.envDraftSigs[dKey]; ok && sig != nil && sig.Peek() != "" {
+							val = sig.Peek()
+						}
+						if val != "" {
+							vals[f.Key] = val
+							savedKeys = append(savedKeys, f.Key)
+						}
+						delete(s.EnvDrafts, dKey)
+						delete(s.envDraftSigs, dKey)
+						delete(s.EnvRevealed, dKey)
+					}
+					scope := protocol.EnvScopeProject
+					if req.ThreadID != threadID { // a crew thread's alone
+						scope = protocol.EnvScopeThread
+					}
+					resolveMobileRequest(st, req.ThreadID, req.ID, protocol.RequestStatusResolved, protocol.RuntimeRequestResolution{
+						Decision:    "submit",
+						EnvValues:   vals,
+						EnvScope:    scope,
+						SavedKeys:   savedKeys,
+						EnvFilePath: req.EnvFile,
+					})
+				})
+
+			Button("env-dismiss-"+reqID, ButtonSpec{Variant: ButtonGhost, Label: "Dismiss"}).
+				OnClick(func() {
+					for _, f := range req.EnvFields {
+						dKey := reqID + ":" + f.Key
+						delete(s.EnvDrafts, dKey)
+						delete(s.envDraftSigs, dKey)
+						delete(s.EnvRevealed, dKey)
+					}
+					resolveMobileRequest(st, req.ThreadID, req.ID, protocol.RequestStatusDismissed, protocol.RuntimeRequestResolution{
+						Decision: "later",
+					})
+				})
+		})
+	})
+}
+
+func resolveMobileRequest(
+	st *state.AppState,
+	threadID, reqID string,
+	newStatus protocol.RuntimeRequestStatus,
+	res protocol.RuntimeRequestResolution,
+) {
+	if st == nil || reqID == "" {
+		return
+	}
+	answer := st.AnswerParams(threadID, reqID, res)
+	takeBack := st.AnswerRequest(threadID, reqID, newStatus, res)
+	runBackend(st, func(ctx context.Context) error {
+		return st.Backend.ResolveRequest(ctx, answer)
+	}, func(err error) { st.AnswerDone(err, takeBack) })
+}
