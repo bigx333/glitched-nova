@@ -287,20 +287,95 @@ func TestDiffFromTheChatWaitsForTheAnswer(t *testing.T) {
 		waitUntil(t, tt, "the file after all", func() bool { return tt.HasText("web/a.txt") })
 	}
 
-	// A sleeping machine is asked once it is awake.
+	// A click counts while the answer of the one before is on its way, also after
+	// another file was picked.
+	answer = hold(nil)
+	open()
+	if err := tt.Click("a.txt"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	open()
+	if !tt.HasText(loading) || tt.HasText("New text") {
+		t.Fatalf("the second click on the card is lost; texts=%q", tt.Texts())
+	}
+	answer()
+	waitUntil(t, tt, "the file of the second click", func() bool { return tt.HasText("web/a.txt") && tt.HasText("New text") })
+
+	// The answer is about the folder that the thread was in, and it has moved.
+	answer = hold(nil)
+	st.Threads[0].WorktreePath = "/w/web"
+	st.OpenDiffs(tid, "/w/web/a.txt")
+	st.Notify()
+	advance(tt)
 	n := len(bk.snapshotDiffs())
+	st.Threads[0].WorktreePath = "/w"
+	bk.mu.Lock()
+	bk.diffFolder = ""
+	bk.mu.Unlock()
+	answer()
+	waitUntil(t, tt, "the answer about the new folder", func() bool { return len(bk.snapshotDiffs()) > n && tt.HasText("web/a.txt") })
+	if tt.HasText("web/web/a.txt") {
+		t.Errorf("the old answer went with the new folder; texts=%q", tt.Texts())
+	}
+
+	// Another scope ends the click's request, also if it can't be read.
+	set := func(files ...protocol.DiffFile) {
+		bk.mu.Lock()
+		bk.diffFiles = files
+		bk.mu.Unlock()
+	}
+	const gone = "This file isn't changed any more"
+	files := bk.diffFiles
+	set()
+	open()
+	waitUntil(t, tt, "that the file is gone", func() bool { return tt.HasText(gone) })
+	answer = hold(errors.New("git is stuck"))
+	if err := tt.Click("Uncommitted"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click("PR Preview"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if tt.HasText(gone) {
+		t.Errorf("the other scope shows the old message; texts=%q", tt.Texts())
+	}
+	answer()
+	waitUntil(t, tt, "the failure of the other scope", func() bool { return tt.HasText("Couldn’t load the changes") })
+	if tt.HasText(gone) {
+		t.Errorf("the other scope shows the old message once it failed; texts=%q", tt.Texts())
+	}
+	set(files...)
+	hold(nil)()
+
+	// A sleeping machine is asked once it is awake.
+	open()
+	waitUntil(t, tt, "the file again", func() bool { return tt.HasText("New text") })
+	answer = hold(nil)
+	if err := tt.Click("Refresh diffs"); err != nil {
+		t.Fatal(err)
+	}
+	advance(tt)
+	n = len(bk.snapshotDiffs())
 	st.Threads[0].HostID = "box"
 	st.Hosts = []protocol.Host{{ID: "box", Status: protocol.HostStatusStopped,
 		Sandbox: &protocol.HostSandboxMeta{ProviderID: protocol.SandboxProviderBoat, SandboxState: "stopped"}}}
 	st.Touch(state.DomainData)
 	open()
-	if !tt.HasText("Sleeping") || tt.HasText("New text") || len(bk.snapshotDiffs()) != n {
+	if tt.HasText("New text") || len(bk.snapshotDiffs()) != n {
 		t.Fatalf("on a sleeping machine: %q", tt.Texts())
+	}
+	answer() // of the refresh, which was before
+	advance(tt)
+	if !tt.HasText("Sleeping") || len(bk.snapshotDiffs()) != n {
+		t.Fatalf("a sleeping machine was asked: %q", tt.Texts())
 	}
 	st.Hosts[0].Status, st.Hosts[0].Sandbox.SandboxState = protocol.HostStatusOnline, "running"
 	st.Touch(state.DomainData)
 	st.Notify()
-	waitUntil(t, tt, "the file on the woken machine", func() bool { return tt.HasText("web/a.txt") && tt.HasText("New text") })
+	waitUntil(t, tt, "the file on the woken machine", func() bool { return tt.HasText("a.txt") && tt.HasText("New text") })
 }
 
 // The file that the chat opened stays the one asked for, also when it was the

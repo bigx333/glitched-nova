@@ -302,22 +302,25 @@ func (s *AppState) OpenDiffs(threadID, file string) {
 	if file == "" {
 		return
 	}
-	if s.pendingDiffFiles == nil {
-		s.pendingDiffFiles = make(map[string]string)
+	if s.pendingDiffs == nil {
+		s.pendingDiffs = make(map[string]*DiffRequest)
 	}
-	s.pendingDiffFiles[threadID+":"+tabID] = file
+	s.pendingDiffs[threadID+":"+tabID] = &DiffRequest{File: file}
 	s.Touch(DomainTiles)
 }
 
-// PendingDiffFile returns the file that a Diffs pane is asked to show, until
-// DropPendingDiffFile.
-func (s *AppState) PendingDiffFile(threadID, tabID string) string {
+// DiffRequest is one click in the chat on a file to see its diff. Each is a
+// pointer of its own, also for the same file again.
+type DiffRequest struct{ File string }
+
+// PendingDiff returns what a Diffs pane is asked to show, until DropPendingDiff.
+func (s *AppState) PendingDiff(threadID, tabID string) *DiffRequest {
 	_ = s.Track(DomainTiles)
-	return s.pendingDiffFiles[threadID+":"+tabID]
+	return s.pendingDiffs[threadID+":"+tabID]
 }
 
-func (s *AppState) DropPendingDiffFile(threadID, tabID string) {
-	delete(s.pendingDiffFiles, threadID+":"+tabID)
+func (s *AppState) DropPendingDiff(threadID, tabID string) {
+	delete(s.pendingDiffs, threadID+":"+tabID)
 }
 
 func findVisualPreviewTab(n *TileNode, byTab map[string]string, visualID string) (*TileNode, *PaneTab) {

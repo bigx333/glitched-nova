@@ -21,10 +21,9 @@ type diffsPaneState struct {
 	*DiffReview
 	selectedPath *ui.Signal[string]
 	// ask is the file that the chat opened, until the user chooses one in the
-	// list. Each answer of the hub settles it anew by findAsked, and selectedPath
-	// is "" as long as there is none or the file isn't among Files.
-	ask       *ui.Signal[diffAsk]
-	findAsked func(name string) diffAsk
+	// list or another scope. Each answer of the hub settles it anew, and
+	// selectedPath is "" as long as there is none or the file isn't among Files.
+	ask *ui.Signal[diffAsk]
 
 	layout      *ui.Signal[editor.DiffLayout]
 	layoutSeg   *ui.Signal[int] // the Split/Unified segment, mirrored from layout
@@ -250,11 +249,10 @@ func (ds *diffsPaneState) applyFiles(files []protocol.DiffFile) {
 	}
 	ds.placeDraft()
 
-	if ds.Scope != protocol.DiffScopeUncommitted {
-		ds.ask.Set(diffAsk{}) // The user went on to another scope.
-	}
 	if name := ds.ask.Peek().name; name != "" {
-		ask := ds.findAsked(name)
+		_, inside := ds.AgentPath(name)
+		f, changed := ds.AgentFile(name)
+		ask := diffAsk{name: name, answered: true, path: f.Path, inside: inside, changed: changed}
 		ds.ask.Set(ask)
 		if ask.changed {
 			ds.selectedPath.Set(ask.path)
@@ -342,18 +340,13 @@ func (m *Manager) renderDiffs(st *state.AppState, threadID string, tab state.Pan
 		ds.layout.Set(editor.DiffUnified)
 		ds.layoutSeg.Set(1)
 	}
-	ui.Watch(func() string { return st.PendingDiffFile(threadID, tab.ID) }, func(file, _ string) {
-		if file == "" {
+	ui.Watch(func() *state.DiffRequest { return st.PendingDiff(threadID, tab.ID) }, func(req, _ *state.DiffRequest) {
+		if req == nil {
 			return
 		}
-		st.DropPendingDiffFile(threadID, tab.ID)
-		ds.findAsked = func(name string) diffAsk {
-			_, inside := ds.AgentPath(st, threadID, name)
-			f, changed := ds.AgentFile(st, threadID, name)
-			return diffAsk{name: name, answered: true, path: f.Path, inside: inside, changed: changed}
-		}
+		st.DropPendingDiff(threadID, tab.ID)
 		ds.Show(protocol.DiffScopeUncommitted, -1)
-		ds.ask.Set(diffAsk{name: file})
+		ds.ask.Set(diffAsk{name: req.File})
 		ds.selectedPath.Set("")
 		ds.Outdate() // Only the hub's next answer says which file that is now.
 		if !st.ThreadBoatStatus(threadID).DeferReads {
@@ -382,7 +375,7 @@ func (m *Manager) renderDiffs(st *state.AppState, threadID string, tab state.Pan
 		wokeFromError := prev.deferred && ds.Err.Peek() != ""
 		if ds.Loading.Peek() {
 			if prev.deferred {
-				ds.RetryAfterLoad = true
+				ds.Outdate() // It was asked before.
 			}
 			return
 		}
@@ -561,6 +554,9 @@ func (m *Manager) renderDiffs(st *state.AppState, threadID string, tab state.Pan
 				if ds.Loading.Get() {
 					return "loading"
 				}
+				if ds.Err.Get() != "" {
+					return "failed"
+				}
 				return "empty"
 			}
 			if ds.showSidebar.Get() && !(ds.commenting.Get() && ds.narrow()) {
@@ -571,8 +567,12 @@ func (m *Manager) renderDiffs(st *state.AppState, threadID string, tab state.Pan
 			switch mode {
 			case "loading":
 				renderDiffsLoading()
-			case "empty":
-				theme.EmptyState("doc.on.doc", "No changes", "Working tree is clean for the selected scope.", func() {
+			case "empty", "failed":
+				title, body := "No changes", "Working tree is clean for the selected scope."
+				if mode == "failed" {
+					title, body = "Couldn’t load the changes", ""
+				}
+				theme.EmptyState("doc.on.doc", title, body, func() {
 					paneButton("diff-empty-ref-"+key, theme.ButtonSecondary, "arrow.clockwise", "Refresh", false).OnClick(func() {
 						ds.Load(st, m.runCall(c, st), threadID)
 					})
@@ -748,6 +748,11 @@ func renderGitPRStrip(c *ui.Context, m *Manager, st *state.AppState, ds *diffsPa
 }
 
 func renderTurnPicker(c *ui.Context, m *Manager, st *state.AppState, ds *diffsPaneState, threadID, key string) {
+	show := func(scope protocol.DiffScope, turn int) {
+		ds.ask.Set(diffAsk{})
+		ds.Show(scope, turn)
+		ds.Load(st, m.runCall(c, st), threadID)
+	}
 	ui.Dynamic(func() {
 		_ = ds.Rev.Get()
 
@@ -761,13 +766,11 @@ func renderTurnPicker(c *ui.Context, m *Manager, st *state.AppState, ds *diffsPa
 				if len(ds.Turns) == 0 {
 					return
 				}
-				if ds.Scope != protocol.DiffScopeTurn {
-					ds.Scope = protocol.DiffScopeTurn
-					ds.TurnIdx = len(ds.Turns) - 1
-				} else if ds.TurnIdx > 0 {
-					ds.TurnIdx--
+				turn := len(ds.Turns) - 1
+				if ds.Scope == protocol.DiffScopeTurn {
+					turn = max(ds.TurnIdx-1, 0)
 				}
-				ds.Load(st, m.runCall(c, st), threadID)
+				show(protocol.DiffScopeTurn, turn)
 			})
 
 		// Scope & Turn dropdown button
@@ -778,18 +781,10 @@ func renderTurnPicker(c *ui.Context, m *Manager, st *state.AppState, ds *diffsPa
 		picker.PopoverMenuButton(func(menu *ui.Menu) {
 			menu.Item("Uncommitted changes").
 				Checked(ds.Scope == protocol.DiffScopeUncommitted).
-				OnClick(func() {
-					ds.Scope = protocol.DiffScopeUncommitted
-					ds.TurnIdx = -1
-					ds.Load(st, m.runCall(c, st), threadID)
-				})
+				OnClick(func() { show(protocol.DiffScopeUncommitted, -1) })
 			menu.Item("PR Preview").
 				Checked(ds.Scope == protocol.DiffScopePRPreview).
-				OnClick(func() {
-					ds.Scope = protocol.DiffScopePRPreview
-					ds.TurnIdx = -1
-					ds.Load(st, m.runCall(c, st), threadID)
-				})
+				OnClick(func() { show(protocol.DiffScopePRPreview, -1) })
 			if len(ds.Turns) > 0 {
 				menu.Separator()
 				for i, tr := range ds.Turns {
@@ -797,11 +792,7 @@ func renderTurnPicker(c *ui.Context, m *Manager, st *state.AppState, ds *diffsPa
 					lbl := fmt.Sprintf("Turn #%d (+%d -%d)", tr.TurnIndex, tr.Stats.Additions, tr.Stats.Deletions)
 					menu.Item(lbl).
 						Checked(ds.Scope == protocol.DiffScopeTurn && ds.TurnIdx == idx).
-						OnClick(func() {
-							ds.Scope = protocol.DiffScopeTurn
-							ds.TurnIdx = idx
-							ds.Load(st, m.runCall(c, st), threadID)
-						})
+						OnClick(func() { show(protocol.DiffScopeTurn, idx) })
 				}
 			}
 		}, ui.PopoverMenuButtonOptions{
@@ -816,12 +807,10 @@ func renderTurnPicker(c *ui.Context, m *Manager, st *state.AppState, ds *diffsPa
 					return
 				}
 				if ds.TurnIdx+1 < len(ds.Turns) {
-					ds.TurnIdx++
+					show(protocol.DiffScopeTurn, ds.TurnIdx+1)
 				} else {
-					ds.Scope = protocol.DiffScopeUncommitted
-					ds.TurnIdx = -1
+					show(protocol.DiffScopeUncommitted, -1)
 				}
-				ds.Load(st, m.runCall(c, st), threadID)
 			})
 	})
 }
