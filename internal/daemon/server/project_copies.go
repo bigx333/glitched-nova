@@ -17,7 +17,7 @@ import (
 // recordCopy records there, on a machine that this hub made, as a copy of the hub's
 // project with projectID. It reports whether the hub now knows it as that one.
 func (s *Server) recordCopy(ctx context.Context, hostID, projectID string, there protocol.Project) bool {
-	if projectID == "" || projectID == there.ID || !s.managesSandbox(ctx, hostID) {
+	if projectID == "" || projectID == there.ID {
 		return false
 	}
 	err := s.store.LinkProjectCopy(ctx, store.ProjectCopy{HostID: hostID, CopyID: there.ID, ProjectID: projectID, RootPath: there.RootPath})

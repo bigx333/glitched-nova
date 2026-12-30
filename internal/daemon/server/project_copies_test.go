@@ -215,6 +215,17 @@ func TestOldCopiesAreRecognized(t *testing.T) {
 				t.Fatal(err)
 			}
 		}, 2},
+		"two on the hub, both with Captains there": {func(t *testing.T, f *vmCaptainFixture, vm *store.Store, id string) {
+			spock, err := f.hub.Store().CreateCaptain(t.Context(), protocol.CaptainCreateParams{ProjectID: f.second(t), Title: "Spock", ProviderID: "mock", ModelID: "mock-sonnet"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, captain := range []string{f.captain.ID, spock.ID} {
+				if err := f.hub.Store().SaveCrewLink(t.Context(), store.CrewLink{ThreadID: "t" + captain, HostID: f.kirk.HostID, CaptainID: captain, ParentThreadID: captain}); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}, 3},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newVMCaptainFixture(t, 0)
@@ -224,6 +235,9 @@ func TestOldCopiesAreRecognized(t *testing.T) {
 			sqlOn(t, f.hub.Store(), `UPDATE schema_migrations SET applied_at = ?`, time.Now().Add(time.Hour).UnixNano())
 			c.change(t, f, vm, copyID)
 			f.reconnect(t, f.kirk.HostID)
+			if _, err := f.app.ThreadList(ctx, protocol.ThreadListParams{}); err != nil {
+				t.Fatal(err)
+			}
 
 			list := f.projects(t)
 			want := f.project.ID
@@ -232,6 +246,11 @@ func TestOldCopiesAreRecognized(t *testing.T) {
 			}
 			if copies, err := f.hub.Store().ProjectCopiesOn(ctx, f.kirk.HostID); err != nil || len(copies) == 0 {
 				want = copyID
+			}
+			for _, th := range f.hub.ThreadsSeenOnForTest(f.kirk.HostID) {
+				if th.ProjectID != want {
+					t.Errorf("the hub keeps %s in %q, want %q", th.Title, th.ProjectID, want)
+				}
 			}
 			if th := must[*protocol.Thread](t, "Kirk")(f.app.ThreadGet(ctx, f.kirk.ID)); th.ProjectID != want {
 				t.Errorf("Kirk is in %q, want %q", th.ProjectID, want)
@@ -244,7 +263,7 @@ func TestOldCopiesAreRecognized(t *testing.T) {
 }
 
 // second adds another checkout of the same repository to the hub.
-func (f *vmCaptainFixture) second(t *testing.T) {
+func (f *vmCaptainFixture) second(t *testing.T) string {
 	t.Helper()
 	p, err := f.hub.Store().CreateProject(t.Context(), protocol.ProjectCreateParams{Name: "app 2", RootPath: t.TempDir()})
 	if err != nil {
@@ -256,6 +275,7 @@ func (f *vmCaptainFixture) second(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	return p.ID
 }
 
 // What the hub keeps of a machine that sleeps is under the one project too.
@@ -266,6 +286,7 @@ func TestThreadsKeptOfAMachineNameTheHubsProject(t *testing.T) {
 	sqlOn(t, st, `DELETE FROM project_copies`)
 	kept := `{"providerId":"boat","cachedThreads":[{"id":"t","title":"` + c.CopyID + `","projectId":"` + c.CopyID + `"}],"cachedProjects":[{"id":"` + c.CopyID + `"}]}`
 	sqlOn(t, st, `UPDATE hosts SET sandbox_json = ? WHERE id = ?`, kept, c.HostID)
+	sqlOn(t, st, `INSERT INTO remote_threads_replica (thread_id, host_id, thread_json, updated_at) VALUES ('kept', ?, ?, 1)`, c.HostID, `{"id":"kept","title":"`+c.CopyID+`","projectId":"`+c.CopyID+`"}`)
 	if err := st.LinkProjectCopy(ctx, c); err != nil {
 		t.Fatal(err)
 	}
@@ -275,6 +296,11 @@ func TestThreadsKeptOfAMachineNameTheHubsProject(t *testing.T) {
 	}
 	if th := h.Sandbox.CachedThreads[0]; th.ProjectID != c.ProjectID || th.Title != c.CopyID || h.Sandbox.CachedProjects[0].ID != c.ProjectID {
 		t.Errorf("kept %+v and %+v", th, h.Sandbox.CachedProjects)
+	}
+	replicas := must[[]protocol.Thread](t, "replicas")(st.ListRemoteThreadReplicas(ctx, c.HostID))
+	i := slices.IndexFunc(replicas, func(th protocol.Thread) bool { return th.ID == "kept" })
+	if i < 0 || replicas[i].ProjectID != c.ProjectID || replicas[i].Title != c.CopyID {
+		t.Errorf("the replicas are %+v", replicas)
 	}
 	if err := st.LinkProjectCopy(ctx, store.ProjectCopy{HostID: c.HostID, CopyID: "proj_second", ProjectID: c.ProjectID}); err == nil {
 		t.Error("a machine has two copies of one project")
