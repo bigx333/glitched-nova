@@ -112,7 +112,6 @@ func TestPhoneDriveIsBrowsed(t *testing.T) {
 	press(t, tt, "Show Project, 1")
 	wantTexts(t, tt, "Project Drive")
 
-	sh.ensureMarkdownLinks(sh.markdownBoundState)
 	if !sh.openDriveLink("nova://drive/one/notes/2026/december.md") || sh.Page.ID != "one/notes/2026" {
 		t.Errorf("the link led to %+v", sh.Page)
 	}
