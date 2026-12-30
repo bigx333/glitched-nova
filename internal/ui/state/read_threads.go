@@ -103,6 +103,16 @@ func (s *AppState) ForgetThread(id string) {
 	s.forgetRead(id)
 }
 
+// ThreadDeleted reports whether the thread was deleted and no list has it since,
+// so that a late answer about it alone doesn't count.
+func (s *AppState) ThreadDeleted(id string) bool {
+	if !s.read.deleted[id] {
+		return false
+	}
+	_, listed := s.listedThread(id)
+	return !listed
+}
+
 // readOf returns the records of ids.
 func (s *AppState) readOf(ids []string) []protocol.Thread {
 	var out []protocol.Thread
