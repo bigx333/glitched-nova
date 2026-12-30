@@ -1331,7 +1331,7 @@ var schemaMigrations = []Migration{
 		Version: projectCopiesVersion,
 		Name:    "project_copies",
 		Statements: []string{
-			`CREATE TABLE project_copies (
+			`CREATE TABLE IF NOT EXISTS project_copies (
 				host_id TEXT NOT NULL REFERENCES hosts(id) ON DELETE CASCADE,
 				copy_id TEXT NOT NULL,
 				project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -1340,7 +1340,7 @@ var schemaMigrations = []Migration{
 				PRIMARY KEY (host_id, copy_id),
 				UNIQUE (host_id, project_id)
 			)`,
-			`CREATE INDEX idx_project_copies_project ON project_copies(project_id)`,
+			`CREATE INDEX IF NOT EXISTS idx_project_copies_project ON project_copies(project_id)`,
 		},
 	},
 }

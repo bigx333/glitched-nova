@@ -1,0 +1,279 @@
+package server_test
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/plugins/sqlite"
+
+	"glitched-nova/internal/daemon/store"
+	"glitched-nova/internal/protocol"
+)
+
+func sqlOn(t *testing.T, st *store.Store, sql string, args ...any) {
+	t.Helper()
+	if _, err := st.WriteTx(t.Context(), []sqlite.Statement{{SQL: sql, Args: args}}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (f *vmCaptainFixture) projects(t *testing.T) []protocol.Project {
+	t.Helper()
+	return must[*protocol.ProjectListResult](t, "project.list")(f.app.ProjectList(t.Context(), protocol.ProjectListParams{})).Projects
+}
+
+func (f *vmCaptainFixture) copyOf(t *testing.T, hostID string) store.ProjectCopy {
+	t.Helper()
+	copies, err := f.hub.Store().ProjectCopiesOn(t.Context(), hostID)
+	if err != nil || len(copies) != 1 {
+		t.Fatalf("the copies on %s are %+v, %v", hostID, copies, err)
+	}
+	return copies[0]
+}
+
+func TestACopyIsAPlaceOfTheHubsProject(t *testing.T) {
+	f := newVMCaptainFixture(t, 1)
+	ctx := t.Context()
+	painter := f.start(t, crewParams("Painter"))
+
+	list := f.projects(t)
+	if len(list) != 1 || list[0].ID != f.project.ID || len(list[0].Places) != 2 || list[0].RootPath != f.project.RootPath {
+		t.Fatalf("the projects are %+v", list)
+	}
+	for i, id := range []string{f.kirk.ID, painter.ID} {
+		th := must[*protocol.Thread](t, "thread")(f.app.ThreadGet(ctx, id))
+		there, ok := list[0].At(th.HostID)
+		onVM, err := f.vms[i].Store().GetThread(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if own, err := f.vms[i].Store().GetProject(ctx, onVM.ProjectID); err != nil || !ok || own.ID == f.project.ID || own.RootPath != there.RootPath || th.ProjectID != f.project.ID {
+			t.Errorf("%s is in %q; its machine has %+v, the hub %+v, %v", th.Title, th.ProjectID, own, there, err)
+		}
+	}
+
+	// The app names the one project, and each machine finds its copy.
+	c := f.copyOf(t, painter.HostID)
+	made := must[*protocol.Thread](t, "a thread there")(f.app.ThreadCreate(ctx, protocol.ThreadCreateParams{HostID: painter.HostID, ProjectID: f.project.ID, Title: "By hand", WorktreeMode: "checkout"}))
+	if onVM, err := f.vms[1].Store().GetThread(ctx, made.ID); err != nil || onVM.ProjectID != c.CopyID || made.ProjectID != f.project.ID {
+		t.Errorf("made %+v, there it is %+v, %v", made, onVM, err)
+	}
+	by := must[*protocol.ThreadListResult](t, "threads")(f.app.ThreadList(ctx, protocol.ThreadListParams{ProjectID: f.project.ID}))
+	if len(by.Threads) != 4 { // with the hub's own Captain
+		t.Errorf("the project has the threads %+v", by.Threads)
+	}
+
+	// Without the machine, the project stays.
+	if err := f.hub.Store().DeleteHost(ctx, painter.HostID); err != nil {
+		t.Fatal(err)
+	}
+	if left := must[*protocol.Project](t, "project")(f.app.ProjectGet(ctx, f.project.ID)); len(left.Places) != 1 {
+		t.Errorf("its places are %+v", left.Places)
+	}
+}
+
+func TestATextThatIsAnIDStays(t *testing.T) {
+	f := newVMCaptainFixture(t, 0)
+	ctx := t.Context()
+	c := f.copyOf(t, f.kirk.HostID)
+	for _, text := range []string{c.CopyID, c.ProjectID, `{"projectId":"` + c.CopyID + `"}`} {
+		must[*protocol.MessageSendResult](t, "send")(f.app.MessageSend(ctx, protocol.MessageSendParams{ThreadID: f.kirk.ID, Text: text, Delivery: "queue"}))
+		eventually(t, 10*time.Second, func() bool {
+			there, err := f.vms[0].Store().ListMessages(ctx, protocol.MessageListParams{ThreadID: f.kirk.ID, Limit: 50})
+			here, herr := f.app.MessageList(ctx, protocol.MessageListParams{ThreadID: f.kirk.ID, Limit: 50})
+			return err == nil && herr == nil && hasText(there.Messages, text) && hasText(here.Messages, text)
+		}, "the message "+text+" changed on its way")
+
+		must[*protocol.FSWriteResult](t, "write")(f.app.FSWrite(ctx, protocol.FSWriteParams{HostID: f.kirk.HostID, RootPath: c.RootPath, RelPath: "note", Content: text}))
+		if raw, err := os.ReadFile(filepath.Join(c.RootPath, "note")); err != nil || string(raw) != text {
+			t.Errorf("the file has %q, want %q, %v", raw, text, err)
+		}
+		if got := must[*protocol.FileContent](t, "read")(f.app.FSRead(ctx, protocol.FSReadParams{HostID: f.kirk.HostID, RootPath: c.RootPath, RelPath: "note"})); got.Content != text {
+			t.Errorf("the file reads %q, want %q", got.Content, text)
+		}
+		putIssue(t, f.vms[0].Store(), protocol.IssueCreateParams{Title: "Is " + text, Description: text, ProjectID: c.CopyID})
+	}
+	f.reconnect(t, f.kirk.HostID) // The hub takes the issues over.
+	eventually(t, 10*time.Second, func() bool {
+		return len(must[*protocol.IssueListResult](t, "issues")(f.app.IssueList(ctx, protocol.IssueListParams{})).Issues) == 3
+	}, "the hub never took the issues")
+	for _, iss := range must[*protocol.IssueListResult](t, "issues")(f.app.IssueList(ctx, protocol.IssueListParams{})).Issues {
+		if iss.Title != "Is "+iss.Description || iss.ProjectID != f.project.ID {
+			t.Errorf("an issue became %q, %q in %q", iss.Title, iss.Description, iss.ProjectID)
+		}
+	}
+}
+
+func hasText(msgs []protocol.Message, text string) bool {
+	for _, m := range msgs {
+		if m.Text == text {
+			return true
+		}
+	}
+	return false
+}
+
+// A VM may do the same with the ID of the hub's project and with that of its copy as
+// when the hub doesn't know the copy.
+func TestACopyGivesAVMNoRights(t *testing.T) {
+	f := newVMCaptainFixture(t, 1)
+	ctx := t.Context()
+	c := f.copyOf(t, f.kirk.HostID)
+	must[*protocol.Issue](t, "the user's issue")(f.app.IssueCreate(ctx, protocol.IssueCreateParams{Title: "Secret", ProjectID: f.project.ID}))
+	outcome := func(project string, err error) string {
+		var refused *protocol.RPCError
+		if errors.As(err, &refused) {
+			return string(refused.Code)
+		} else if err != nil {
+			return err.Error()
+		}
+		return project
+	}
+	n := 0
+	try := func() map[string]string {
+		out := map[string]string{}
+		for name, id := range map[string]string{"the hub's": c.ProjectID, "its own": c.CopyID, "none": "proj_none"} {
+			n++
+			iss, err := f.agent.IssueCreate(ctx, protocol.IssueCreateParams{Title: fmt.Sprint("Made ", n), ProjectID: id})
+			if err != nil {
+				iss = &protocol.Issue{}
+			} else if _, derr := f.app.IssueDelete(ctx, iss.ID); derr != nil {
+				t.Fatal(derr)
+			}
+			out[name+", make an issue"] = outcome(iss.ProjectID, err)
+			list, err := f.agent.IssueList(ctx, protocol.IssueListParams{ProjectID: id})
+			if err != nil {
+				list = &protocol.IssueListResult{}
+			}
+			out[name+", list issues"] = outcome(fmt.Sprint(len(list.Issues)), err)
+			p := crewParams(fmt.Sprint("Crew ", n))
+			p.ID, p.ProjectID, p.WorktreeMode, p.HostID = fmt.Sprint("crew_", n), id, "worktree", f.kirk.HostID
+			_, err = f.agent.CaptainCrewStart(ctx, p)
+			out[name+", start crew on its own VM"] = outcome("started", err)
+			_, err = f.agent.ProjectGet(ctx, id)
+			out[name+", read the project"] = outcome("read", err)
+		}
+		return out
+	}
+	linked := try()
+	sqlOn(t, f.hub.Store(), `DELETE FROM project_copies`)
+	f.reconnect(t, f.kirk.HostID)
+	eventually(t, 10*time.Second, func() bool {
+		_, err := f.agent.IssueList(ctx, protocol.IssueListParams{})
+		return err == nil
+	}, "the VM never reached the hub again")
+	for what, got := range linked {
+		t.Logf("%s: %s", what, got)
+	}
+	for what, before := range try() {
+		if linked[what] != before {
+			t.Errorf("%s: %q with the copy on record, %q without", what, linked[what], before)
+		}
+	}
+}
+
+// Copies from before the hub recorded them.
+func TestOldCopiesAreRecognized(t *testing.T) {
+	for name, c := range map[string]struct {
+		change func(t *testing.T, f *vmCaptainFixture, vm *store.Store, copyID string)
+		want   int // projects in the list
+	}{
+		"a copy": {func(*testing.T, *vmCaptainFixture, *store.Store, string) {}, 1},
+		"a copy without a remote": {func(t *testing.T, f *vmCaptainFixture, vm *store.Store, id string) {
+			sqlOn(t, vm, `DELETE FROM project_repos`)
+		}, 1},
+		"a fork": {func(t *testing.T, f *vmCaptainFixture, vm *store.Store, id string) {
+			sqlOn(t, vm, `UPDATE project_repos SET remote_url = 'https://example.com/fork/app.git'`)
+		}, 2},
+		"a folder of the user": {func(t *testing.T, f *vmCaptainFixture, vm *store.Store, id string) {
+			sqlOn(t, vm, `UPDATE projects SET root_path = '/home/me/app' WHERE id = ?`, id)
+		}, 2},
+		"made since": {func(t *testing.T, f *vmCaptainFixture, vm *store.Store, id string) {
+			sqlOn(t, f.hub.Store(), `UPDATE schema_migrations SET applied_at = 1`)
+		}, 2},
+		"from a snapshot": {func(t *testing.T, f *vmCaptainFixture, vm *store.Store, id string) {
+			sqlOn(t, f.hub.Store(), `UPDATE schema_migrations SET applied_at = 1`)
+			sqlOn(t, f.hub.Store(), `INSERT INTO hosts (id, name, created_at, updated_at) VALUES ('original', 'x', 1, 1)`)
+			sqlOn(t, f.hub.Store(), `INSERT INTO project_copies VALUES ('original', ?, ?, '', 1)`, id, f.project.ID)
+		}, 1},
+		"a machine of the user": {func(t *testing.T, f *vmCaptainFixture, vm *store.Store, id string) {
+			sqlOn(t, f.hub.Store(), `DELETE FROM sandbox_instances`)
+		}, 2},
+		"two on the hub": {func(t *testing.T, f *vmCaptainFixture, vm *store.Store, id string) {
+			f.second(t)
+		}, 3},
+		"two on the hub, one with its Captain": {func(t *testing.T, f *vmCaptainFixture, vm *store.Store, id string) {
+			f.second(t)
+			if err := f.hub.Store().SaveCrewLink(t.Context(), store.CrewLink{ThreadID: "t", HostID: f.kirk.HostID, CaptainID: f.captain.ID, ParentThreadID: f.captain.ID}); err != nil {
+				t.Fatal(err)
+			}
+		}, 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newVMCaptainFixture(t, 0)
+			ctx, vm := t.Context(), f.vms[0].Store()
+			copyID := f.copyOf(t, f.kirk.HostID).CopyID
+			sqlOn(t, f.hub.Store(), `DELETE FROM project_copies`)
+			sqlOn(t, f.hub.Store(), `UPDATE schema_migrations SET applied_at = ?`, time.Now().Add(time.Hour).UnixNano())
+			c.change(t, f, vm, copyID)
+			f.reconnect(t, f.kirk.HostID)
+
+			list := f.projects(t)
+			want := f.project.ID
+			if len(list) != c.want {
+				t.Errorf("the projects are %+v", list)
+			}
+			if copies, err := f.hub.Store().ProjectCopiesOn(ctx, f.kirk.HostID); err != nil || len(copies) == 0 {
+				want = copyID
+			}
+			if th := must[*protocol.Thread](t, "Kirk")(f.app.ThreadGet(ctx, f.kirk.ID)); th.ProjectID != want {
+				t.Errorf("Kirk is in %q, want %q", th.ProjectID, want)
+			}
+			if own, err := vm.GetProject(ctx, copyID); err != nil || own.ArchivedAt != nil {
+				t.Errorf("the VM's own project is %+v, %v", own, err)
+			}
+		})
+	}
+}
+
+// second adds another checkout of the same repository to the hub.
+func (f *vmCaptainFixture) second(t *testing.T) {
+	t.Helper()
+	p, err := f.hub.Store().CreateProject(t.Context(), protocol.ProjectCreateParams{Name: "app 2", RootPath: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range must[*protocol.Project](t, "project")(f.app.ProjectGet(t.Context(), f.project.ID)).Repos {
+		r.ID, r.ProjectID = "", p.ID
+		if _, err := f.hub.Store().UpsertProjectRepo(t.Context(), r); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// What the hub keeps of a machine that sleeps is under the one project too.
+func TestThreadsKeptOfAMachineNameTheHubsProject(t *testing.T) {
+	f := newVMCaptainFixture(t, 0)
+	ctx, st := t.Context(), f.hub.Store()
+	c := f.copyOf(t, f.kirk.HostID)
+	sqlOn(t, st, `DELETE FROM project_copies`)
+	kept := `{"providerId":"boat","cachedThreads":[{"id":"t","title":"` + c.CopyID + `","projectId":"` + c.CopyID + `"}],"cachedProjects":[{"id":"` + c.CopyID + `"}]}`
+	sqlOn(t, st, `UPDATE hosts SET sandbox_json = ? WHERE id = ?`, kept, c.HostID)
+	if err := st.LinkProjectCopy(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	h, err := st.GetHost(ctx, c.HostID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if th := h.Sandbox.CachedThreads[0]; th.ProjectID != c.ProjectID || th.Title != c.CopyID || h.Sandbox.CachedProjects[0].ID != c.ProjectID {
+		t.Errorf("kept %+v and %+v", th, h.Sandbox.CachedProjects)
+	}
+	if err := st.LinkProjectCopy(ctx, store.ProjectCopy{HostID: c.HostID, CopyID: "proj_second", ProjectID: c.ProjectID}); err == nil {
+		t.Error("a machine has two copies of one project")
+	}
+}
