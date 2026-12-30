@@ -368,7 +368,10 @@ func renderTouchComposer(
 				ui.Show(func() bool {
 					_ = st.Track(state.DomainThreads)
 					return threadID != "" && st.PendingLaunch(threadID) == nil
-				}, func() { renderContextButton(st, s, threadID) })
+				}, func() {
+					renderDiffStatButton(st, s, threadID)
+					renderContextButton(st, s, threadID)
+				})
 				ui.Show(func() bool {
 					_ = st.Track(state.DomainThreads, state.DomainData)
 					_, ok := threadWorkOf(st, threadID)
@@ -468,7 +471,7 @@ func renderComposerChips(
 			theme.ElectricBorder(string(speed), s.SpeedChangedAt, RadiusChip)
 		}
 		theme.ProviderTile(provID, 20)
-		Label(MetaStrong, name, p.Text).Style(mygostyle.SingleLine(true), mygostyle.MaxWidth(145))
+		Label(MetaStrong, name, theme.Roles.Text).Style(mygostyle.SingleLine(true), mygostyle.MaxWidth(145))
 		if effort != "" {
 			Chip(theme.ChipSpec{Kind: theme.ChipTonal, Hue: theme.EffortColor(string(effort), p.Dark), Label: thread.EffortLabel(effort)}).Style(mygostyle.Height(22))
 		}
@@ -845,8 +848,8 @@ func renderMobilePromptSuggestionPill(
 				s.setDraftText(suggestedText)
 			})
 		PressFill(accept, p).Children(func() {
-			theme.Icon("sparkles", 16, p.AccentInk).Style(mygostyle.NoShrink(true))
-			Label(Body, suggestedText, p.Text).Style(mygostyle.MaxLines(2), mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0))
+			theme.Icon("sparkles", 16, theme.Roles.AccentInk).Style(mygostyle.NoShrink(true))
+			Label(Body, suggestedText, theme.Roles.Text).Style(mygostyle.MaxLines(2), mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0))
 		})
 		Button("mobile-prompt-suggestion-dismiss-"+threadID, ButtonSpec{
 			Variant:     ButtonGhost,

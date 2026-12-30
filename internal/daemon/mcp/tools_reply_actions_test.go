@@ -14,7 +14,6 @@ func TestMCP_ReplyActionsAttachButtonsToLatestReply(t *testing.T) {
 	ctx := context.Background()
 	srv, dataDir := startTestDaemon(t)
 	fullClient := connectDaemonClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
-	agentClient := connectDaemonClient(t, srv, srv.Tokens().Agent, protocol.ScopeAgent)
 
 	proj, err := fullClient.ProjectCreate(ctx, protocol.ProjectCreateParams{Name: "Reply", Code: "RPLY", RootPath: t.TempDir()})
 	if err != nil {
@@ -46,6 +45,7 @@ func TestMCP_ReplyActionsAttachButtonsToLatestReply(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 
+	agentClient := connectAgentClient(t, srv, th.ID)
 	h := newServerHarness(t, mcp.Config{DataDir: dataDir, ThreadID: th.ID, ProjectID: proj.ID, Client: agentClient})
 	res, rpc := h.callTool("reply_actions", map[string]any{
 		"actions": []map[string]any{

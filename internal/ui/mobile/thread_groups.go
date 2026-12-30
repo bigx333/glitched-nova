@@ -2,6 +2,7 @@ package mobile
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/style"
@@ -72,11 +73,11 @@ func (s *Shell) groupFolded(group string) bool {
 	return perHub(s, newGroupsUI).folded[group]
 }
 
-// foldHeading is the heading of a group, which a tap folds or unfolds. It
+// foldHeading is the heading of a group, which a tap folds or unfolds in folds. It
 // takes 16 of its height from the gap above, to stay in line with the headings
 // that don't fold.
-func foldHeading(s *Shell, key, group, title, count string) {
-	folded := s.groupFolded(group)
+func foldHeading(s *Shell, key, group, title, count string, folds map[string]bool) {
+	folded := folds[group]
 	says, chevron := "expanded", "chevron.down"
 	if folded {
 		says, chevron = "collapsed", "chevron.right"
@@ -86,7 +87,7 @@ func foldHeading(s *Shell, key, group, title, count string) {
 		Role(ui.RoleButton).Label(fmt.Sprintf("%s, %s, %s", title, count, says)).
 		OnClick(func() {
 			mygo.Haptics.Selection()
-			perHub(s, newGroupsUI).folded[group] = !folded
+			folds[group] = !folded
 			s.touch()
 		}).
 		Children(func() {
@@ -136,6 +137,21 @@ type groupsUI struct {
 	folded   map[string]bool // by ThreadGroup.Key
 	// The threads whose subagents show in the Inbox.
 	subagents map[string]bool
+	// What the user folded in the results of the search, where all starts unfolded.
+	search       string
+	foldedInThem map[string]bool
+}
+
+// foldsFor are the folded groups of the Inbox, or for a search what is folded in
+// its results, which leaves the others as they are.
+func (gu *groupsUI) foldsFor(query string) map[string]bool {
+	if query = strings.TrimSpace(query); query != gu.search {
+		gu.search, gu.foldedInThem = query, map[string]bool{}
+	}
+	if query == "" {
+		return gu.folded
+	}
+	return gu.foldedInThem
 }
 
 func newGroupsUI() *groupsUI {

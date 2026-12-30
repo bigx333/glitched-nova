@@ -159,10 +159,15 @@ func EditMessage(st *state.AppState, run state.RunCall, threadID, messageID, tex
 	}, "Failed to edit message", done)
 }
 
-// RetryMessage has the agent answer a message again.
+// RetryMessage has the agent answer a message again, unless it is asked to
+// already.
 func RetryMessage(st *state.AppState, run state.RunCall, threadID, messageID string) {
 	if !state.IsSavedMessageID(messageID) {
 		stillSending(st)
+		return
+	}
+	end := st.Retries.Begin(threadID)
+	if end == nil {
 		return
 	}
 	was := protocol.ThreadStatusIdle
@@ -177,6 +182,7 @@ func RetryMessage(st *state.AppState, run state.RunCall, threadID, messageID str
 	run(st.MessageTimeout(threadID, messageTimeout), func(ctx context.Context) error {
 		return hub.Call(ctx, protocol.MethodMessageRetry, protocol.MessageRetryParams{ThreadID: threadID, MessageID: messageID}, nil)
 	}, func(err error) {
+		end()
 		if err == nil {
 			return
 		}
