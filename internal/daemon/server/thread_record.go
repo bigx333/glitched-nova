@@ -190,7 +190,6 @@ func (s *Server) threadsElsewhere(ctx context.Context, p protocol.ThreadListPara
 				}
 				l.remembered = true
 			}
-			s.dropDeleted(&l) // Before anything reads whose the threads are.
 			for j := range l.Threads {
 				th := &l.Threads[j]
 				th.HostID, th.Kind = h.ID, cmp.Or(th.Kind, p.Kind)
@@ -208,6 +207,7 @@ func (s *Server) threadsElsewhere(ctx context.Context, p protocol.ThreadListPara
 			continue
 		}
 		if !l.remembered {
+			s.dropDeleted(&l) // Before anything reads whose the threads are.
 			for _, th := range l.Threads {
 				on[th.ID] = append(on[th.ID], l.hostID)
 			}
@@ -228,6 +228,8 @@ func (s *Server) threadsElsewhere(ctx context.Context, p protocol.ThreadListPara
 // noteListed has the threads of an answer in the lists while the machine doesn't
 // answer, and no longer those that it would have had but didn't.
 func (s *Server) noteListed(ctx context.Context, l *hostThreads, whole bool) {
+	s.noteListedMu.Lock()
+	defer s.noteListedMu.Unlock()
 	drop := map[string]bool{}
 	pick := func(from []protocol.Thread, p protocol.ThreadListParams) {
 		res, _ := s.store.PickThreads(ctx, from, p)
@@ -278,8 +280,6 @@ func (s *Server) dropDeleted(l *hostThreads) {
 // do and none is on record, none gets there by being first. Such a thread stays
 // in the list, and opening it says why it can't be used.
 func (s *Server) ownThreads(ctx context.Context, l *hostThreads, on map[string][]string) {
-	s.noteListedMu.Lock()
-	defer s.noteListedMu.Unlock()
 	if l.remembered {
 		// Not from the stored copies: the hub keeps chats that are in no list now.
 		l.ThreadListResult, _ = s.store.PickThreads(ctx, s.listedOn(l.hostID), l.asked)
