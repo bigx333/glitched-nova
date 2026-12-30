@@ -641,15 +641,6 @@ func renderTopNavPages(st *state.AppState) {
 	})
 }
 
-// crewNeedsYouLabel is the Captain row subtitle while crew, not the Captain
-// itself, wait on the user.
-func crewNeedsYouLabel(n int) string {
-	if n == 1 {
-		return "Crew needs you"
-	}
-	return fmt.Sprintf("%d crew need you", n)
-}
-
 // crewNeedsYouTooltip names the crew waiting on the user and what each asks.
 func crewNeedsYouTooltip(st *state.AppState, needYou []protocol.Thread) string {
 	lines := make([]string, 0, len(needYou))
@@ -969,7 +960,7 @@ func renderCaptainRow(st *state.AppState, capThread protocol.Thread, groupIDs []
 	if captainNeedsYou {
 		attentionLabel = st.AttentionLabel(capThread)
 	} else if needsAttention {
-		attentionLabel = crewNeedsYouLabel(max(len(crewNeedYou), 1)) // or a thread that crew started
+		attentionLabel = state.CrewNeedsYouLabel(max(len(crewNeedYou), 1)) // or a thread that crew started
 	}
 	if isError {
 		tipDetail := errMsg
