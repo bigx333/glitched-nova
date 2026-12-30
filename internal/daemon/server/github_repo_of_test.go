@@ -52,8 +52,8 @@ func fakeProgram(t *testing.T, name, script string) {
 
 const here = "https://github.com/o/r.git" // what the fake GitHub has
 
-// The folder decides if it has an origin. Else what Nova knows does, and if that
-// is nothing, the user reads why and what to do.
+// A folder that Git can read decides. Else what Nova knows does, and if that is
+// nothing plain, the user reads why and what to do.
 func TestWhichRepositoryAProjectSyncsWith(t *testing.T) {
 	srv, user, _ := syncingHub(t)
 	repoWith := func(remotes ...string) string {
@@ -98,12 +98,13 @@ func TestWhichRepositoryAProjectSyncsWith(t *testing.T) {
 		"worktree of a repository that is gone": {dir: brokenWorktree(), known: here},
 		"no repository":                         {dir: t.TempDir(), known: here},
 		"no repository and nothing known":       {dir: t.TempDir(), says: []string{"isn't a working Git repository"}},
-		"no remote":                             {dir: repoWith(), says: []string{"no repository on GitHub", "Add one there"}},
-		"no origin":                             {dir: repoWith("upstream", other), known: here},
-		"another name":                          {dir: repoWith("upstream", here)},
-		"other names":                           {dir: repoWith("mine", here, "theirs", other), says: []string{"mine, theirs", "Rename the right one to origin"}},
+		"no remote":                             {dir: repoWith(), says: []string{"no repository on GitHub", "remote called origin"}},
+		"no origin":                             {dir: repoWith("upstream", here), known: here, says: []string{"remote called origin"}},
+		"SSH alias":                             {dir: repoWith("origin", "git@github.com-work:o/r.git"), says: []string{"an address with github.com in it"}},
+		"folder gone, known by SSH":             {dir: gone(), known: "git@github.com:o/r.git"},
+		"folder gone, known by an SSH alias":    {dir: gone(), known: "git@github.com-work:o/r.git", says: []string{"any more. Put it back or clone"}},
 		"folder gone":                           {dir: gone(), known: here},
-		"folder gone and nothing known":         {dir: gone(), says: []string{"/gone isn't on ", "any more. Put it back"}},
+		"folder gone and nothing known":         {dir: gone(), says: []string{"/gone isn't on ", "any more. Put it back or clone the repository to that place"}},
 		"no folder":                             {known: "o/r"},
 		"folder gone, known elsewhere":          {dir: gone(), known: "git://example.com/o/r.git", says: []string{"any more"}},
 		"folder gone, known as a local path":    {dir: gone(), known: "o/r", says: []string{"any more"}},
@@ -276,30 +277,6 @@ func TestSyncOfferWhenGitHubIsAway(t *testing.T) {
 	err = user.Call(t.Context(), protocol.MethodProjectGitHubSyncOffer, protocol.GitHubSyncParams{ProjectID: proj.ID}, nil)
 	if err == nil || !strings.HasSuffix(err.Error(), "GitHub couldn't be reached. Try again later.") {
 		t.Fatalf("got %v", err)
-	}
-}
-
-// The user's Git config can lead an address elsewhere, also without the folder.
-func TestSyncWithoutTheFolderFollowsTheGitConfig(t *testing.T) {
-	config := filepath.Join(t.TempDir(), "gitconfig")
-	if err := os.WriteFile(config, []byte("[url \"https://example.com/\"]\n\tinsteadOf = git@github.com:\n[url \"https://github.com/\"]\n\tinsteadOf = gh:\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("GIT_CONFIG_GLOBAL", config)
-	srv, user, _ := syncingHub(t)
-	for address, ok := range map[string]bool{"git@github.com:o/r.git": false, "gh:o/r": true} {
-		proj, err := srv.Store().CreateProject(t.Context(), protocol.ProjectCreateParams{Name: "p", RootPath: filepath.Join(t.TempDir(), "gone")})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := srv.Store().UpsertProjectRepo(t.Context(), protocol.ProjectRepo{ProjectID: proj.ID, Name: "r", LocalPath: "/r", RepoFullName: "o/r", RemoteURL: address}); err != nil {
-			t.Fatal(err)
-		}
-		var offer protocol.GitHubSyncOffer
-		err = user.Call(t.Context(), protocol.MethodProjectGitHubSyncOffer, protocol.GitHubSyncParams{ProjectID: proj.ID}, &offer)
-		if (err == nil) != ok || ok && offer.Repo != "o/r" {
-			t.Errorf("%s: %+v, %v", address, offer, err)
-		}
 	}
 }
 

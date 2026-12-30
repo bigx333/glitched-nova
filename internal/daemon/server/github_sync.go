@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"glitched-nova/internal/daemon/githubissues"
-	"glitched-nova/internal/daemon/runtime/git"
 	"glitched-nova/internal/protocol"
 )
 
@@ -58,9 +57,8 @@ func (s *Server) refuseCopy(ctx context.Context, projectID, hostID string) error
 	if err != nil {
 		return elsewhere
 	}
-	// A fork begins with the same commit, so only the name on GitHub counts. The
-	// other machine's address isn't resolved with this one's config.
-	name, _ := git.NormalizeGitHubShorthand(knownAddress(copied))
+	// A fork begins with the same commit, so only the name on GitHub counts.
+	name := knownGitHubRepo(copied)
 	if name == "" {
 		return elsewhere
 	}
