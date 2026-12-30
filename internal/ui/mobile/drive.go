@@ -63,7 +63,7 @@ func (s *Shell) driveFor(st *state.AppState) *driveUI {
 }
 
 // openDriveLink opens the volume and the folder that dest links to.
-func (s *Shell) openDriveLink(dest string) bool {
+func (s *Shell) openDriveLink(st *state.AppState, dest string) bool {
 	route, ok := state.ParseNovaEntityRoute(dest)
 	if !ok || route.Kind != state.RouteDrive || route.Section != "" {
 		return false
@@ -73,6 +73,7 @@ func (s *Shell) openDriveLink(dest string) bool {
 	if folder := path.Dir(strings.Trim(route.SubPath, "/")); at.volume != "" && folder != "." {
 		at.folder = folder
 	}
+	s.driveFor(st).history.Set(false)
 	s.openPage(drivePage, at.id())
 	return true
 }
@@ -235,10 +236,8 @@ func renderDriveVolume(st *state.AppState, s *Shell, ds *driveUI, at driveAt) {
 		ds.FetchVolume(st, at.volume, true)
 		ds.refreshing.Set(ds.TreeLoading[at.volume])
 	}
-	ui.Watch(func() bool { _ = ds.TreeRev.Get(); return ds.TreeLoading[at.volume] }, func(on, _ bool) {
-		if !on {
-			ds.refreshing.Set(false)
-		}
+	ui.Watch(ds.TreeRev.Get, func(_, _ int) { // counts the loads that are done
+		ds.refreshing.Set(ds.refreshing.Peek() && ds.TreeLoading[at.volume])
 	})
 	ui.Column().Key("mobile-drive-volume").Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
 		ui.Column().Style(style.Width(style.Fill), style.Padding(8, ScreenMargin, 4, ScreenMargin), style.Gap(8), style.NoShrink(true)).Children(func() {

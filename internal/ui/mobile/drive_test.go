@@ -95,7 +95,7 @@ func drivePhone(t *testing.T) (*phoneDriveHub, *state.AppState, *Shell, *ui.Test
 }
 
 func TestPhoneDriveIsBrowsed(t *testing.T) {
-	_, _, sh, tt := drivePhone(t)
+	_, st, sh, tt := drivePhone(t)
 	wantTexts(t, tt, "Drive", "User 2", "User Drive", "4 files · 39.1 KB · v3 · 3m")
 	wantNoTexts(t, tt, "Project Drive")
 	press(t, tt, "User Drive, 4 files · 39.1 KB · v3 · 3m")
@@ -112,10 +112,11 @@ func TestPhoneDriveIsBrowsed(t *testing.T) {
 	press(t, tt, "Show Project, 1")
 	wantTexts(t, tt, "Project Drive")
 
-	if !sh.openDriveLink("nova://drive/one/notes/2026/december.md") || sh.Page.ID != "one/notes/2026" {
+	sh.drive.history.Set(true)
+	if !sh.openDriveLink(st, "nova://drive/one/notes/2026/december.md") || sh.Page.ID != "one/notes/2026" || sh.drive.history.Peek() {
 		t.Errorf("the link led to %+v", sh.Page)
 	}
-	if sh.openDriveLink("nova://skills") {
+	if sh.openDriveLink(st, "nova://skills") {
 		t.Error("a link to the skills led to Drive")
 	}
 }
@@ -148,6 +149,7 @@ func TestPhoneDriveProblem(t *testing.T) {
 	advanceFrames(tt, 300*time.Millisecond)
 	wantTexts(t, tt, "Not connected to the hub")
 	st.Connection, hub.fail = state.ConnConnected, nil
+	st.EventStreamSeq++
 	st.Touch(state.DomainConnection)
 	advanceFrames(tt, 300*time.Millisecond)
 	wantTexts(t, tt, "plan.md")
@@ -235,5 +237,20 @@ func TestPhoneDriveOfAnotherHub(t *testing.T) {
 		if sh.drive == was {
 			t.Errorf("%s: the next hub shows what was known of the last one", tc.button)
 		}
+	}
+}
+
+// Pulled down, the list says that it is read until the answer is there.
+func TestPhoneDriveRefreshEnds(t *testing.T) {
+	_, _, sh, tt := drivePhone(t)
+	sh.openPage(drivePage, "one")
+	advanceFrames(tt, 300*time.Millisecond)
+	ds := sh.drive
+	ds.refreshing.Set(true) // as while a load that nothing has told of is on its way
+	advanceFrames(tt, 300*time.Millisecond)
+	ds.TreeRev.Set(ds.TreeRev.Peek() + 1)
+	advanceFrames(tt, 300*time.Millisecond)
+	if ds.refreshing.Peek() {
+		t.Error("it is read for ever")
 	}
 }
