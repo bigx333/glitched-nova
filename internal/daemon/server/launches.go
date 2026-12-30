@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -55,6 +56,9 @@ func newLaunchManager(s *Server) *launchManager {
 // load reads the stored launches at startup. Whatever was running then was
 // cut off with the previous process.
 func (m *launchManager) load() {
+	if err := m.s.store.SettleCrewLinks(context.Background()); err != nil {
+		log.Printf("settle the starts of crew from before: %v", err)
+	}
 	recs, err := m.s.store.ListLaunches(context.Background())
 	if err != nil {
 		return
@@ -376,12 +380,10 @@ func (m *launchManager) checkCrewLimitLocked(ctx context.Context, hostID string)
 // others off it since.
 func (m *launchManager) cleanUpCrewLocked(it *launchItem) {
 	m.s.tellCaptainOfFailedStart(it.Launch, it.Params)
-	hostID, threadID := it.Launch.MadeHostID, it.Params.Crew.ThreadID
+	hostID := it.Launch.MadeHostID
 	m.s.goCleanup(func() {
 		ctx, cancel := context.WithTimeout(m.s.bgCtx, time.Minute)
 		defer cancel()
-		// If it runs there after all, the next collection finds it.
-		_ = m.s.store.CrewLinkStarted(ctx, threadID)
 		host, err := m.s.store.GetHost(ctx, hostID)
 		if err != nil || host.Sandbox == nil {
 			return

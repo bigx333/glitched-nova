@@ -1302,3 +1302,30 @@ func TestAnotherStartLeavesTheCrewLink(t *testing.T) {
 		t.Errorf("a first start with the machine off: %v; it left %+v", err, link("thr_never"))
 	}
 }
+
+// The hub died while it started crew without a launch, as thread.create does.
+// Then nothing says that the start is over, so the hub says it when it starts.
+func TestAStartThatTheHubDidNotSurviveIsSettled(t *testing.T) {
+	f := newCrewFixture(t, 1)
+	close(f.adapter.gate)
+	ctx := t.Context()
+	painter := f.spawn(t, crewParams("Painter"))
+	for id, title := range map[string]string{painter.ID: "Before it had a name", "thr_never": "Never"} {
+		if err := f.hub.Store().SaveCrewLink(ctx, store.CrewLink{ThreadID: id, HostID: painter.HostID, CaptainID: f.captain.ID, Title: title, Starting: true, ByHub: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := f.hub.Shutdown(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	f.start(t)
+	f.app = f.client(t)
+	if _, err := f.app.HostConnect(ctx, painter.HostID); err != nil {
+		t.Fatal(err)
+	}
+	var links []store.CrewLink
+	eventually(t, 20*time.Second, func() bool {
+		links, _ = f.hub.Store().CrewLinksOn(ctx, painter.HostID)
+		return len(links) == 1 && links[0].ThreadID == painter.ID && links[0].Title == "Painter" && !links[0].Starting
+	}, "no collection settled the starts from before the restart")
+}
