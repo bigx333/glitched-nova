@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/ui"
+
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
 )
@@ -238,6 +240,40 @@ func TestPhonePreviewPortsOfAThreadThatMoves(t *testing.T) {
 	hub.mu.Unlock()
 	p.moveThread("n1", "vps")
 	p.wait("those after a move", func() bool { return p.tt.HasText(":5000 go") && !p.tt.HasText(":4000 go") })
+	// An answer for the machine before, whenever it comes, isn't shown.
+	u := perHub(p.sh, newPreviewUI)
+	late := u.ports.Peek()
+	late.of.hostID = ""
+	u.ports.Set(late)
+	p.tt.Frame()
+	if p.tt.HasText(":5000 go") {
+		t.Error("another machine's ports are shown")
+	}
+}
+
+// What a screen was about to ask isn't asked once it is gone, or of another hub.
+func TestPhonePreviewAsksOnlyItsOwnHub(t *testing.T) {
+	st, _, _ := navPhone(t)
+	asked := 0
+	var soon func(func())
+	there := ui.NewSignal(true)
+	tt := ui.NewTester(func() { ui.Show(there.Get, func() { soon = whileShown(st) }) }, 100, 100)
+	defer tt.Close()
+	ask := func() { soon(func() { asked++ }) }
+	ask()
+	tt.Frame()
+	if asked != 1 {
+		t.Fatalf("asked %d times", asked)
+	}
+	ask()
+	st.SetActiveHub(state.HubProfileView{ID: "other-hub"})
+	tt.Frame()
+	ask()
+	there.Set(false)
+	tt.Frame()
+	if asked != 1 {
+		t.Errorf("asked %d times after the hub changed and the screen went", asked)
+	}
 }
 
 // Without its cookies cleared, nothing is opened, now or later.

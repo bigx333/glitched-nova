@@ -48,8 +48,7 @@ type PortGuard interface {
 
 // previewUI is what the phone keeps of previews while it is on one hub.
 type previewUI struct {
-	of      threadFolder // what ports is about
-	ports   *ui.Signal[[]protocol.ListeningPort]
+	ports   *ui.Signal[listedPorts]
 	loading *ui.Signal[bool]
 	problem *ui.Signal[string]
 	asked   int // the newest request for ports
@@ -70,12 +69,18 @@ func threadFolderOf(st *state.AppState, threadID string) threadFolder {
 	return threadFolder{threadID, p.HostID, p.Root}
 }
 
+// listedPorts are the ports that the hub found for a thread's folder.
+type listedPorts struct {
+	of    threadFolder
+	ports []protocol.ListeningPort
+}
+
 // previewed is what there is to show for an item, which is another one for a
 // moment as the screen changes.
 type previewed struct{ item, address, failed string }
 
 func newPreviewUI() *previewUI {
-	return &previewUI{ports: ui.NewSignalFunc[[]protocol.ListeningPort](nil, nil), loading: ui.NewSignal(false), problem: ui.NewSignal(""),
+	return &previewUI{ports: ui.NewSignalFunc(listedPorts{}, nil), loading: ui.NewSignal(false), problem: ui.NewSignal(""),
 		typed: ui.NewSignal(""), page: ui.NewSignal(previewed{})}
 }
 
@@ -103,17 +108,13 @@ func (u *previewUI) hide() {
 }
 
 func (u *previewUI) load(st *state.AppState, threadID string) {
-	if of := threadFolderOf(st, threadID); u.of != of {
-		u.of = of
-		u.ports.Set(nil)
-	}
+	of := threadFolderOf(st, threadID)
 	u.asked++
 	ask := u.asked
 	u.loading.Set(true)
 	var ports []protocol.ListeningPort
-	folder := u.of.folder
 	runOnHub(st, func(ctx context.Context, hub state.Backend) (err error) {
-		ports, err = preview.Ports(ctx, hub, threadID, folder)
+		ports, err = preview.Ports(ctx, hub, threadID, of.folder)
 		return err
 	}, func(err error) {
 		if ask != u.asked {
@@ -125,7 +126,7 @@ func (u *previewUI) load(st *state.AppState, threadID string) {
 			u.problem.Set(err.Error())
 			return
 		}
-		u.ports.Set(ports)
+		u.ports.Set(listedPorts{of, ports})
 	})
 }
 
@@ -248,18 +249,31 @@ func renderPreviewPage(st *state.AppState, s *Shell, id string) {
 	}
 }
 
+// whileShown returns a function that runs another one after the screen is built,
+// if the screen and its hub are still there.
+func whileShown(st *state.AppState) func(fn func()) {
+	c, shown := ui.Current(), true
+	ui.OnCleanup(func() { shown = false })
+	return func(fn func()) {
+		epoch := st.HubEpoch()
+		c.Post(func() {
+			if shown && st.HubEpoch() == epoch && !issuesOffline(st) {
+				fn()
+			}
+		})
+	}
+}
+
 // renderPreviewPorts lists the ports of a thread's machine.
 func renderPreviewPorts(st *state.AppState, s *Shell, u *previewUI, threadID string) {
-	c := ui.Current()
+	soon := whileShown(st)
 	load := func() { u.load(st, threadID) }
 	type at struct {
 		threadFolder
 		offline bool
 	}
-	ui.Watch(func() at { return at{threadFolderOf(st, threadID), issuesOffline(st)} }, func(now, _ at) {
-		if !now.offline {
-			c.Post(load)
-		}
+	ui.Watch(func() at { return at{threadFolderOf(st, threadID), issuesOffline(st)} }, func(_, _ at) {
+		soon(load)
 	})
 	open := func(port int) {
 		mygo.Haptics.Selection()
@@ -285,7 +299,11 @@ func renderPreviewPorts(st *state.AppState, s *Shell, u *previewUI, threadID str
 			})
 			ui.Dynamic(func() {
 				_ = st.Track(state.DomainConnection, state.DomainData, state.DomainThreads)
-				hostID, ports := threadFolderOf(st, threadID).hostID, u.ports.Get()
+				now, listed := threadFolderOf(st, threadID), u.ports.Get()
+				hostID, ports := now.hostID, listed.ports
+				if listed.of != now {
+					ports = nil // The thread has moved.
+				}
 				switch {
 				case issuesOffline(st):
 					Notice(theme.ToneWarning, "Not connected to the hub.")
@@ -315,20 +333,14 @@ func renderPreviewPorts(st *state.AppState, s *Shell, u *previewUI, threadID str
 // renderPreview shows the page of the server at a port.
 func renderPreview(st *state.AppState, s *Shell, u *previewUI, item, threadID string, port int) {
 	c := ui.Current()
-	mounted := true
 	page := ui.NewMemo(func() previewed {
 		if now := u.page.Get(); now.item == item {
 			return now
 		}
 		return previewed{}
 	})
-	again := func() {
-		c.Post(func() {
-			if mounted && !issuesOffline(st) {
-				u.show(c, st, s, threadID, port)
-			}
-		})
-	}
+	soon := whileShown(st)
+	again := func() { soon(func() { u.show(c, st, s, threadID, port) }) }
 	// Its server is on another machine once the thread moves there.
 	type at struct {
 		hostID  string
@@ -343,7 +355,6 @@ func renderPreview(st *state.AppState, s *Shell, u *previewUI, item, threadID st
 		}
 	})
 	ui.OnCleanup(func() {
-		mounted = false
 		if u.page.Peek().item == item {
 			u.hide()
 		}
