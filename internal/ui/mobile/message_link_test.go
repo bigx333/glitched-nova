@@ -1,0 +1,144 @@
+package mobile
+
+import (
+	"errors"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+
+	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/state"
+)
+
+// A link to a message opens the chat there, also when that takes loading
+// earlier messages, and also from the chat itself.
+func TestPhoneLinkToAMessage(t *testing.T) {
+	for _, message := range []int{35, 3} {
+		b := newLongChat(40)
+		b.msgs[39].Text = "See [the source](nova://thread/" + toolsThread + "#" + b.msgs[message].ID + ")."
+		st, tt := openLongChat(t, b, nil)
+		clickLink(t, tt, "the source")
+		advanceFrames(tt, time.Second)
+		r, ok := tt.Find(longText(message))
+		if !ok || r.Y < 47 || r.Y > 220 {
+			t.Errorf("message %d is at %+v (shown: %v): %q", message, r, ok, tt.Texts())
+		}
+		if st.PendingMessageJumpFor(toolsThread) != "" || len(st.Toasts) != 0 {
+			t.Errorf("message %d is still looked for, or there are toasts: %+v", message, st.Toasts)
+		}
+		// What comes now doesn't move it.
+		changeChat(st, tt, func() {
+			m := protocol.Message{ID: "new", ThreadID: toolsThread, Role: protocol.RoleAssistant, Status: "complete", Text: "Something new", CreatedAt: time.Now()}
+			st.ActiveMessages[toolsThread] = append(slices.Clone(st.ActiveMessages[toolsThread]), m)
+			st.TouchThreadMessages(toolsThread)
+		})
+		advanceFrames(tt, time.Second)
+		if now, ok := tt.Find(longText(message)); !ok || now.Y != r.Y {
+			t.Errorf("message %d went from %v to %v", message, r.Y, now.Y)
+		}
+	}
+}
+
+// From another chat, the one of the message isn't loaded yet.
+func TestPhoneLinkToAMessageOfAnotherChat(t *testing.T) {
+	b := newLongChat(40)
+	st := seededAppState(b.mockMobileBackend, &mockMobileHubs{})
+	st.Backend = b
+	st.UpsertThread(protocol.Thread{ID: toolsThread, Title: "Tools", ProjectID: "proj-1", Status: protocol.ThreadStatusIdle, UpdatedAt: time.Now()})
+	st.ActiveMessages["th-1"] = []protocol.Message{{ID: "m1", ThreadID: "th-1", Role: protocol.RoleAssistant, Status: "complete", Text: "See [the source](nova://thread/" + toolsThread + "?message=long-03).", CreatedAt: time.Unix(1, 0)}}
+	sh := NewShell()
+	messagesLoaded(st, sh, "th-1")
+	sh.openThread(st, "th-1")
+	tt := newPhoneTester(st, sh)
+	clickLink(t, tt, "the source")
+	advanceFrames(tt, time.Second)
+	if r, ok := tt.Find(longText(3)); !ok || r.Y < 47 || r.Y > 220 || sh.ActiveThreadID != toolsThread {
+		t.Errorf("in %q the message is at %+v (shown: %v): %q", sh.ActiveThreadID, r, ok, tt.Texts())
+	}
+	back(tt)
+	if sh.ActiveThreadID != "th-1" {
+		t.Errorf("Back led to %q", sh.ActiveThreadID)
+	}
+}
+
+func TestPhoneLinkToAMessageThatIsGone(t *testing.T) {
+	for _, fail := range []error{nil, errors.New("the disk is gone")} {
+		b := newLongChat(40)
+		b.msgs[39].Text = "See [the source](nova://thread/" + toolsThread + "#long-99)."
+		b.fail = fail
+		st, tt := openLongChat(t, b, nil)
+		clickLink(t, tt, "the source")
+		advanceFrames(tt, time.Second)
+		want := "Message not found"
+		if fail != nil {
+			want = "Earlier messages couldn't be loaded"
+		}
+		if len(st.Toasts) != 1 || st.Toasts[0].Title != want || st.PendingMessageJumpFor(toolsThread) != "" {
+			t.Errorf("failing with %v: toasts %+v, still looks for %q", fail, st.Toasts, st.PendingMessageJumpFor(toolsThread))
+		}
+		if fail != nil && b.reads != 1 {
+			t.Errorf("it was asked for %d times", b.reads)
+		}
+	}
+}
+
+// A thread opened without a message shows its end, also if a link to one of its
+// messages is still being followed.
+func TestPhoneOpensAChatAtItsEndAgain(t *testing.T) {
+	st, sh, tt := toolsChat(t, 390, 30, false)
+	st.JumpToMessage(toolsThread, "gone")
+	sh.openThread(st, toolsThread)
+	advanceFrames(tt, time.Second)
+	if !tt.HasText("Answer 29") || len(st.Toasts) != 0 {
+		t.Errorf("shows %q, toasts %+v", tt.Texts(), st.Toasts)
+	}
+}
+
+// #123 and owner/repo#5 in a chat lead to the pull request, and Back to the
+// chat.
+func TestPhonePullRequestsInText(t *testing.T) {
+	st := seededAppState(&mockMobileBackend{}, &mockMobileHubs{})
+	st.Projects[0].RepoIdentity = "remote:acme/swarm"
+	st.Pulls = []protocol.PullRequest{{ID: "Acme/Swarm#12", RepoFullName: "Acme/Swarm", Number: 12, Title: "Faster start", State: protocol.PullStateOpen, ProjectID: "proj-1"}}
+	st.ActiveMessages["th-1"] = []protocol.Message{{ID: "m1", ThreadID: "th-1", Role: protocol.RoleAssistant, Status: "complete", Text: "Merged #12, #13 and other/repo#5.", CreatedAt: time.Unix(1, 0)}}
+	sh := NewShell()
+	messagesLoaded(st, sh, "th-1")
+	sh.openThread(st, "th-1")
+	tt := newPhoneTester(st, sh)
+	for name, want := range map[string]string{"#12": "Acme/Swarm#12", "#13": "acme/swarm#13", "other/repo#5": "other/repo#5"} {
+		clickLink(t, tt, name)
+		advanceFrames(tt, 300*time.Millisecond)
+		if sh.Page != (PageRef{pullsPage, want}) {
+			t.Fatalf("%s led to %+v", name, sh.Page)
+		}
+		if name == "#12" {
+			wantTexts(t, tt, "Faster start")
+		} else {
+			wantTexts(t, tt, "This pull request isn't here")
+		}
+		back(tt)
+		advanceFrames(tt, 300*time.Millisecond)
+		if sh.ActiveThreadID != "th-1" {
+			t.Fatalf("Back from %s led to %+v", name, sh.Page)
+		}
+	}
+
+	// The list may come after the tap, and write the name in another case.
+	clickLink(t, tt, "#13")
+	st.Pulls = append(st.Pulls, protocol.PullRequest{ID: "Acme/Swarm#13", RepoFullName: "Acme/Swarm", Number: 13, Title: "Slower end", State: protocol.PullStateOpen})
+	st.Touch(state.DomainData)
+	advanceFrames(tt, 300*time.Millisecond)
+	wantTexts(t, tt, "Slower end")
+}
+
+func clickLink(t *testing.T, tt *ui.Tester, name string) {
+	t.Helper()
+	a, ok := tt.AccessByRole(ui.RoleLink, name)
+	if !ok {
+		t.Fatalf("no link %q in %q", name, tt.Texts())
+	}
+	tt.ClickAt(a.Bounds.Center())
+	tt.Frame()
+}

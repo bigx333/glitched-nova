@@ -506,13 +506,8 @@ func (m *Manager) renderPR(st *state.AppState, threadID string, tab state.PaneTa
 	scroll := m.scrollFor(key)
 
 	findPR := func() *protocol.PullRequest {
-		for i := range st.Pulls {
-			if tab.ResourceID != "" && st.Pulls[i].ID == tab.ResourceID {
-				return &st.Pulls[i]
-			}
-		}
 		if tab.ResourceID != "" {
-			return nil // The one that the tab names is gone, or not here yet.
+			return st.PullByID(tab.ResourceID) // or nil, if it is gone or not here yet
 		}
 		for i := range st.Pulls {
 			if st.Pulls[i].LinkedThreadID == threadID {

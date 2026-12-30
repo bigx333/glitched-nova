@@ -481,13 +481,20 @@ func (s *AppState) OpenOrFocusThread(threadID string) {
 // OpenOrFocusThreadMessage opens threadID and schedules the timeline to scroll
 // to messageID once that message is loaded.
 func (s *AppState) OpenOrFocusThreadMessage(threadID, messageID string) {
-	if messageID != "" {
-		if s.PendingMessageJump == nil {
-			s.PendingMessageJump = make(map[string]string)
-		}
-		s.PendingMessageJump[threadID] = messageID
-	}
+	s.JumpToMessage(threadID, messageID)
 	s.OpenOrFocusThread(threadID)
+}
+
+// JumpToMessage has the chat of threadID scroll to messageID once it shows and
+// has that message.
+func (s *AppState) JumpToMessage(threadID, messageID string) {
+	if messageID == "" {
+		return
+	}
+	if s.PendingMessageJump == nil {
+		s.PendingMessageJump = make(map[string]string)
+	}
+	s.PendingMessageJump[threadID] = messageID
 	s.Touch(DomainNav)
 }
 

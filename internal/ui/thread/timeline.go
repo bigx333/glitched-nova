@@ -14,7 +14,6 @@ import (
 	"github.com/egoist/mygo/plugins/glass"
 	mygostyle "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
-	"github.com/egoist/mygo/ui/markdown/parser"
 
 	"glitched-nova/internal/annotate"
 	"glitched-nova/internal/protocol"
@@ -389,46 +388,24 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 						TrackScroll(ts.Scroll).
 						Style(mygostyle.Grow(1), mygostyle.Width(mygostyle.Fill), mygostyle.Padding(theme.Space16, theme.Space24, 48, theme.Space24), mygostyle.Gap(theme.Space16))
 					ts.ListEl.Set(list)
-					ui.Effect(func() {
-						st.Track(state.DomainNav)
-						st.TrackThreadMessages(threadID)
-						jumpID := st.PendingMessageJumpFor(threadID)
-						if jumpID == "" {
-							return
-						}
-						entries := entriesFn()
-						msgs := st.MessagesFor(threadID)
-						for idx, entry := range entries {
-							if entry.MessageIdx >= 0 && entry.MessageIdx < len(msgs) && msgs[entry.MessageIdx].ID == jumpID {
-								st.ClearPendingMessageJump(threadID)
-								targetIdx := idx
-								c.Post(func() {
-									ts.FollowEnd.Set(false)
-									if l := ts.ListEl.Peek(); l != nil {
-										l.ScrollTo(targetIdx, mygostyle.Start)
-									}
-								})
-								return
+					chat.Jump{
+						Thread: threadID,
+						Row: func(messageID string) int {
+							msgs := st.MessagesFor(threadID)
+							return slices.IndexFunc(entriesFn(), func(e timelineEntry) bool {
+								return e.MessageIdx >= 0 && e.MessageIdx < len(msgs) && msgs[e.MessageIdx].ID == messageID
+							})
+						},
+						Show: func(row int) {
+							ts.FollowEnd.Set(false)
+							if l := ts.ListEl.Peek(); l != nil {
+								l.ScrollTo(row, mygostyle.Start)
 							}
-						}
-						if ts.OlderLoading.Get() || !ts.History.Loaded() {
-							return
-						}
-						more := ts.hasMore(st, threadID)
-						c.Post(func() {
-							if st.PendingMessageJumpFor(threadID) != jumpID {
-								return
-							}
-							if more {
-								loadOlderThreadHistory(st, ts, threadID)
-								return
-							}
-							// Not kept for later: the chat would jump while
-							// something else is read.
-							st.ClearPendingMessageJump(threadID)
-							st.PushToast(state.ToastInfo, "Message not found", "It isn't in this conversation any more, or another version of it is shown.")
-						})
-					})
+						},
+						Loaded:  ts.History.Loaded,
+						Loading: ts.OlderLoading.Get,
+						Older:   func() { loadOlderThreadHistory(st, ts, threadID) },
+					}.Watch(st)
 					ui.OnCleanup(func() {
 						if ts.ListEl.Peek() == list {
 							ts.ListEl.Set(nil)
@@ -913,16 +890,7 @@ func buildMarkdownOptions(
 			}
 			return "", false
 		},
-		Resolve: func(in parser.Inline) (string, bool) {
-			if repo, num := in.Ref(); num > 0 {
-				if repo != "" {
-					return fmt.Sprintf("pr:%s#%d", repo, num), true
-				}
-				return fmt.Sprintf("pr:#%d", num), true
-			}
-			// Somebody named leads nowhere here, so the name is only text.
-			return "", false
-		},
+		Resolve: state.PullLink,
 		OnLink: func(dest string) {
 			if ref, msgID, ok := state.ParseThreadLinkTarget(dest); ok {
 				targetID := ref
@@ -944,16 +912,16 @@ func buildMarkdownOptions(
 				panes.OpenFileFromChat(st, threadID, path, line)
 				return
 			}
-			switch {
-			case strings.HasPrefix(dest, "pr:"):
-				ref := strings.TrimPrefix(dest, "pr:")
+			if id, ok := st.ParsePullLink(threadID, dest); ok {
 				st.OpenPaneTab(threadID, "", state.PaneTab{
 					Kind:       state.PanePR,
-					Title:      "PR " + ref,
-					ResourceID: ref,
+					Title:      "PR " + strings.TrimPrefix(dest, "pr:"),
+					ResourceID: id,
 					Closable:   true,
 				})
-			case state.IsWebLink(dest):
+				return
+			}
+			if state.IsWebLink(dest) {
 				c.OpenURL(dest)
 			}
 		},

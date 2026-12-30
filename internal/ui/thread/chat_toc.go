@@ -1,7 +1,6 @@
 package thread
 
 import (
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -10,6 +9,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/chat"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
 )
@@ -621,16 +621,7 @@ func loadOlderThreadHistory(st *state.AppState, ts *chatViewState, threadID stri
 	if ts.OlderLoading.Peek() || !st.HasEarlierMessages(threadID) {
 		return
 	}
-	st.LoadOlderMessages(threadID, ts.OlderLoading.Set, func(page *protocol.MessageListResult, err error) {
-		switch {
-		case errors.Is(err, state.ErrOlderMessagesOffline):
-			st.PushToast(state.ToastInfo, "Offline", err.Error())
-		case errors.Is(err, state.ErrOlderMessagesAsleep):
-			st.ClearPendingMessageJump(threadID)
-			st.PushToast(state.ToastInfo, "No earlier messages for now", err.Error())
-		case err != nil:
-			st.ClearPendingMessageJump(threadID) // or it would be asked for again and again
-			st.PushToast(state.ToastError, "Earlier messages couldn't be loaded", err.Error())
-		}
+	st.LoadOlderMessages(threadID, ts.OlderLoading.Set, func(_ *protocol.MessageListResult, err error) {
+		chat.OlderFailed(st, threadID, err)
 	})
 }

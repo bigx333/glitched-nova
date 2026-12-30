@@ -10,6 +10,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/chat"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
 	"glitched-nova/internal/ui/timeline"
@@ -235,7 +236,18 @@ func renderChatRows(st *state.AppState, s *Shell, threadID string, rows *ui.Memo
 			list.Key("mobile-chat-scroll-"+threadID).
 				TrackScroll(s.ChatScroll).
 				Style(mygostyle.Width(mygostyle.Fill), mygostyle.Height(mygostyle.Fill), mygostyle.Padding(0, ScreenMargin, ScreenMargin, ScreenMargin))
-			renderEarlierMessages(st, threadID, list.Visible)
+			loading, older := renderEarlierMessages(st, threadID, list.Visible)
+			chat.Jump{
+				Thread: threadID,
+				Row:    func(messageID string) int { return slices.Index(keys(), "m-"+messageID) },
+				Show: func(row int) {
+					list.HoldPlace()
+					list.ScrollTo(row, mygostyle.Start)
+				},
+				Loaded:  func() bool { return s.history(st, threadID).Loaded() },
+				Loading: loading,
+				Older:   older,
+			}.Watch(st)
 		})
 	}, func() {
 		ui.ScrollView().Key("mobile-chat-empty-"+threadID).
@@ -262,8 +274,9 @@ func renderChatRows(st *state.AppState, s *Shell, threadID string, rows *ui.Memo
 const earlierFrom = 3
 
 // renderEarlierMessages loads the earlier messages of a chat as the user nears
-// its start, and says over its top that they load, or why they can't.
-func renderEarlierMessages(st *state.AppState, threadID string, visible func() (first, last int)) {
+// its start, and says over its top that they load, or why they can't. It returns
+// whether they load, and what loads them for a link to a message.
+func renderEarlierMessages(st *state.AppState, threadID string, visible func() (first, last int)) (isLoading func() bool, older func()) {
 	loading, failed, near := ui.NewSignal(false), ui.NewSignal(""), ui.NewSignal(false)
 	source := 0 // counts changes of where messages come from
 	load := func() {
@@ -275,6 +288,9 @@ func renderEarlierMessages(st *state.AppState, threadID string, visible func() (
 		st.LoadOlderMessages(threadID, loading.Set, func(_ *protocol.MessageListResult, err error) {
 			if err != nil && from == source {
 				failed.Set(err.Error())
+			}
+			if st.PendingMessageJumpFor(threadID) != "" {
+				chat.OlderFailed(st, threadID, err)
 			}
 		})
 	}
@@ -298,7 +314,11 @@ func renderEarlierMessages(st *state.AppState, threadID string, visible func() (
 		failed.Set("")
 	})
 
-	ui.Show(func() bool { return near.Get() && (loading.Get() || failed.Get() != "") }, func() {
+	ui.Show(func() bool {
+		_ = st.Track(state.DomainNav)
+		jumps := st.PendingMessageJumpFor(threadID) != ""
+		return near.Get() && failed.Get() != "" || (near.Get() || jumps) && loading.Get()
+	}, func() {
 		ui.Row().Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Top(8), mygostyle.Width(mygostyle.Fill), mygostyle.Padding(0, ScreenMargin), mygostyle.Justify(mygostyle.Center)).PassThrough(true).Children(func() {
 			card := ui.Row().Key("mobile-earlier-"+threadID).
 				Style(mygostyle.MinHeight(HitMin), mygostyle.Padding(4, 14), mygostyle.Gap(10), mygostyle.Align(mygostyle.Center))
@@ -320,6 +340,7 @@ func renderEarlierMessages(st *state.AppState, threadID string, visible func() (
 			})
 		})
 	})
+	return loading.Get, load
 }
 
 // renderWorkRow draws the work that is not collapsed: cards and visuals.
