@@ -206,6 +206,13 @@ func galleryScenes() []galleryScene {
 			g.st.Navigate(state.Route{Kind: state.RouteNew})
 			g.st.ToggleCommandPalette(state.CmdModeSearch)
 		}},
+		{name: "command-palette-subagent", setup: func(g *gallery) {
+			g.st.UpsertThread(protocol.Thread{ID: "sub", Kind: protocol.ThreadKindSubagent, ParentThreadID: galleryChatThread, Title: "Compare how other apps wrap tables", Status: protocol.ThreadStatusWorking})
+			g.st.Navigate(state.Route{Kind: state.RouteNew})
+			g.st.ToggleCommandPalette(state.CmdModeSearch)
+			g.settle()
+			g.tt.Type("wrap apps")
+		}},
 		{name: "model-picker", setup: func(g *gallery) {
 			g.st.Navigate(state.Route{Kind: state.RouteNew})
 			g.settle()

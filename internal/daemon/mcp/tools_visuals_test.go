@@ -141,7 +141,6 @@ func TestMCP_ShowVisual_PublishUpdateAndValidation(t *testing.T) {
 	ctx := context.Background()
 	srv, dataDir := startTestDaemon(t)
 	fullCli := connectDaemonClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
-	agentCli := connectDaemonClient(t, srv, srv.Tokens().Agent, protocol.ScopeAgent)
 
 	th, err := fullCli.ThreadCreate(ctx, protocol.ThreadCreateParams{
 		Kind:  protocol.ThreadKindThread,
@@ -151,6 +150,7 @@ func TestMCP_ShowVisual_PublishUpdateAndValidation(t *testing.T) {
 		t.Fatalf("ThreadCreate: %v", err)
 	}
 
+	agentCli := connectAgentClient(t, srv, th.ID)
 	h := newServerHarness(t, mcp.Config{
 		DataDir:  dataDir,
 		ThreadID: th.ID,
@@ -361,7 +361,6 @@ func TestMCP_HTMLRender_PublishUpdateAndStrictChecks(t *testing.T) {
 	ctx := context.Background()
 	srv, dataDir := startTestDaemon(t)
 	fullCli := connectDaemonClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
-	agentCli := connectDaemonClient(t, srv, srv.Tokens().Agent, protocol.ScopeAgent)
 
 	workspaceDir := t.TempDir()
 	pngBytes := makeVisualTestPNG(t, 12, 12)
@@ -381,6 +380,7 @@ func TestMCP_HTMLRender_PublishUpdateAndStrictChecks(t *testing.T) {
 		t.Fatalf("ThreadCreate: %v", err)
 	}
 
+	agentCli := connectAgentClient(t, srv, th.ID)
 	h := newServerHarness(t, mcp.Config{
 		DataDir:      dataDir,
 		WorkspaceDir: workspaceDir,
@@ -458,7 +458,6 @@ func TestMCP_ShowImage_ValidFakeAndSymlinkEscape(t *testing.T) {
 	ctx := context.Background()
 	srv, dataDir := startTestDaemon(t)
 	fullCli := connectDaemonClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
-	agentCli := connectDaemonClient(t, srv, srv.Tokens().Agent, protocol.ScopeAgent)
 
 	workspaceDir := t.TempDir()
 	outsideDir := t.TempDir()
@@ -487,6 +486,7 @@ func TestMCP_ShowImage_ValidFakeAndSymlinkEscape(t *testing.T) {
 		t.Fatalf("ThreadCreate: %v", err)
 	}
 
+	agentCli := connectAgentClient(t, srv, th.ID)
 	h := newServerHarness(t, mcp.Config{
 		DataDir:      dataDir,
 		WorkspaceDir: workspaceDir,
