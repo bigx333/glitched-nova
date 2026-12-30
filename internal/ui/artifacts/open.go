@@ -27,7 +27,7 @@ type downloader interface {
 // to show, offers the apps that take the file.
 func Open(parent context.Context, st *state.AppState, a protocol.ThreadArtifact, loading *ui.Signal[bool]) {
 	c := ui.Current()
-	d, ok := st.Backend.(downloader)
+	d, ok := st.PinHub().(downloader)
 	if !ok {
 		st.PushToast(state.ToastError, "Artifact unavailable", "Connect to the hub to open this file.")
 		return

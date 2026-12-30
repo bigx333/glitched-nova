@@ -26,7 +26,7 @@ func ThreadFolder(st *state.AppState, threadID string) (hostID, root string) {
 // thread's files, "" for all of them. Call it on the UI thread, and the
 // function off it.
 func ListFolder(st *state.AppState, threadID, dir string) func(context.Context) ([]protocol.FileEntry, error) {
-	backend := st.Backend
+	backend := st.PinHub()
 	hostID, root := ThreadFolder(st, threadID)
 	return func(ctx context.Context) ([]protocol.FileEntry, error) {
 		return listFolder(ctx, backend, protocol.FSListParams{HostID: hostID, RootPath: root, RelPath: dir, Depth: 1})
@@ -42,7 +42,7 @@ func listFolder(ctx context.Context, backend state.Backend, p protocol.FSListPar
 // SearchFiles returns a function that finds files of a thread by their path. It
 // is used as ListFolder is.
 func SearchFiles(st *state.AppState, threadID, query string) func(context.Context) ([]string, error) {
-	backend := st.Backend
+	backend := st.PinHub()
 	hostID, root := ThreadFolder(st, threadID)
 	return func(ctx context.Context) ([]string, error) { return searchFiles(ctx, backend, hostID, root, query) }
 }
@@ -122,13 +122,28 @@ func AsleepText(bs state.BoatStatus, name string) (icon, title, detail string) {
 // Table is the content of a CSV or TSV file.
 type Table struct{ fs filePaneState }
 
-// ReadTable returns nil if there is nothing to show as a table.
-func ReadTable(path, content string) *Table {
-	t := &Table{filePaneState{path: path, contentRev: ui.NewSignal(uint64(0)), csvSort: ui.NewSignal(ui.SortOrder{})}}
-	if t.fs.parseCSV(content); len(t.fs.csvHeaders) == 0 {
-		return nil
+// What ReadTable takes. A line of a file can hold any number of columns.
+const (
+	tableMaxBytes   = 512 << 10
+	tableMaxColumns = 50
+	tableMaxRows    = 5000
+)
+
+// ReadTable reads a CSV or TSV file. It returns nil if there is nothing to show
+// as a table, or too much of it.
+func ReadTable(path, content string) (t *Table, tooLarge bool) {
+	if len(content) > tableMaxBytes {
+		return nil, true
 	}
-	return t
+	t = &Table{filePaneState{path: path, contentRev: ui.NewSignal(uint64(0)), csvSort: ui.NewSignal(ui.SortOrder{})}}
+	t.fs.parseCSV(content)
+	if len(t.fs.csvHeaders) > tableMaxColumns || len(t.fs.csvRows) > tableMaxRows {
+		return nil, true
+	}
+	if len(t.fs.csvHeaders) == 0 {
+		return nil, false
+	}
+	return t, false
 }
 
 // View builds the table, which keeps its order between views.
@@ -166,4 +181,3 @@ func (fs *filePaneState) csvTable(key string) ui.Element {
 		Style(style.Grow(1), style.Width(style.Fill), style.Height(style.Fill))
 	return tb.Key(key)
 }
-

@@ -26,12 +26,17 @@ type filesHub struct {
 	files     map[string]string
 	err       error
 	calls     []string
+	during    func() // runs once, while the hub answers
 	artifacts []protocol.ThreadArtifact
 }
 
 func (h *filesHub) Call(ctx context.Context, method string, params, result any) error {
 	h.at.Lock()
 	defer h.at.Unlock()
+	if during := h.during; during != nil && (method == protocol.MethodFSList || method == protocol.MethodSearchFiles) {
+		h.during = nil
+		defer during()
+	}
 	switch p := params.(type) {
 	case protocol.FSListParams:
 		h.calls = append(h.calls, "list "+p.RelPath)
@@ -57,7 +62,7 @@ func (h *filesHub) Call(ctx context.Context, method string, params, result any) 
 		return copyJSON(protocol.FSListResult{Entries: out}, result)
 	case protocol.FSReadParams:
 		h.calls = append(h.calls, "read "+p.RelPath)
-		text, ok := h.files[strings.TrimPrefix(p.RelPath, p.RootPath+"/")]
+		text, ok := h.files[p.RelPath] // the hub takes no absolute paths
 		if h.err != nil {
 			return h.err
 		} else if !ok {
@@ -219,6 +224,11 @@ func TestFileLinks(t *testing.T) {
 		t.Error("an image opens in the lightbox")
 	}
 	st.VisualRuntime.Lightbox.Open.Set(false)
+	open("/srv/repos/capy-swarm/internal/ui/shot.png")
+	if imgs := st.VisualRuntime.Lightbox.Images.Peek(); imgs[0].ID != "file-th-1--internal/ui/shot.png" {
+		t.Errorf("an absolute path opens %q", imgs[0].ID)
+	}
+	st.VisualRuntime.Lightbox.Open.Set(false)
 
 	if dest, ok := sh.MarkdownOpts.CodeLink("internal/ui/row.go:7"); !ok || dest != "file:internal/ui/row.go:7" {
 		t.Errorf("a path in code leads to %q", dest)
@@ -327,6 +337,59 @@ func TestFilesOfCrewAndAnotherHub(t *testing.T) {
 	advanceFrames(tt, 200*time.Millisecond)
 	if sh.Page != (PageRef{}) || len(sh.trail) != 0 {
 		t.Fatalf("still shows %+v, with %v behind", sh.Page, sh.trail)
+	}
+}
+
+// What a thread's old folder answers after the thread moved doesn't show.
+func TestFilesOfAThreadThatMoves(t *testing.T) {
+	hub, st, sh, tt := filesPhone(t)
+	st.Sandboxes[0].State = "stopped"
+	moves := func() {
+		st.Threads[0].HostID = "host-boat-1"
+		sh.openedFiles[sh.Page.ID].follow(st)
+	}
+	hub.during = moves
+	sh.openFiles("th-1")
+	advanceFrames(tt, 200*time.Millisecond)
+	f := sh.openedFiles[sh.Page.ID]
+	if len(hub.calls) != 1 || f.loaded.Peek() {
+		t.Fatalf("asked %q, shows %d files", hub.calls, len(f.entries))
+	}
+	wantTexts(t, tt, "Machine is sleeping")
+
+	st.Threads[0].HostID = "local"
+	st.Touch(state.DomainThreads)
+	advanceFrames(tt, 200*time.Millisecond)
+	wantTexts(t, tt, "README.md")
+	hub.during = moves
+	press(t, tt, "Filter files")
+	tt.Type("r")
+	advanceFrames(tt, 200*time.Millisecond)
+	if found := f.found.Peek(); len(found.files) > 0 {
+		t.Fatalf("found %q in the old folder", found.files)
+	}
+	st.Sandboxes[0].State = "running"
+	st.Touch(state.DomainData)
+	advanceFrames(tt, 200*time.Millisecond)
+	if found := f.found.Peek(); found.query != "r" || len(found.files) == 0 {
+		t.Fatalf("found %+v on the new machine", found)
+	}
+}
+
+func TestTableTooLarge(t *testing.T) {
+	hub, st, sh, tt := filesPhone(t)
+	for name, text := range map[string]string{
+		"wide.csv":  strings.Repeat("a,", 100_000) + "a\n1\n",
+		"long.csv":  "a,b\n" + strings.Repeat("1,2\n", 6000),
+		"heavy.csv": "a,b\n1," + strings.Repeat("x", 600<<10) + "\n",
+	} {
+		hub.files[name] = text
+		st.OpenWorkspaceFile("th-1", name, 0)
+		advanceFrames(tt, 200*time.Millisecond)
+		wantTexts(t, tt, "This file is too large to show as a table here.")
+		if _, ok := tt.Find("Table"); ok || sh.openedFiles[sh.Page.ID].code.Buffer.Len() != len(text) {
+			t.Errorf("%s: want its text only", name)
+		}
 	}
 }
 

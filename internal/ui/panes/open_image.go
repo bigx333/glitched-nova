@@ -104,6 +104,10 @@ func OpenFileFromChat(st *state.AppState, threadID, path string, line int) {
 	if parsed, ok := state.ParseFileLink(path); ok {
 		path = parsed
 	}
+	// The hub reads files by their path in the thread's folder only.
+	if _, root := ThreadFolder(st, threadID); root != "" {
+		path = strings.TrimPrefix(path, strings.TrimSuffix(root, "/")+"/")
+	}
 	if !OpenImageFile(st, threadID, state.PaneTab{Kind: state.PaneFile, Path: path}) {
 		st.OpenWorkspaceFile(threadID, path, line)
 	}

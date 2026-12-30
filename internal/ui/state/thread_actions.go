@@ -30,9 +30,9 @@ func (s *AppState) OnHub(run RunCall) (Backend, RunCall) {
 	}
 }
 
-// anyThread is FindThread that finds crew known only from a Captain's roster
+// KnownThread is FindThread that finds crew known only from a Captain's roster
 // as well.
-func (s *AppState) anyThread(id string) (*protocol.Thread, bool) {
+func (s *AppState) KnownThread(id string) (*protocol.Thread, bool) {
 	if th, ok := s.FindThread(id); ok {
 		return th, true
 	}
@@ -51,7 +51,7 @@ func (s *AppState) anyThread(id string) (*protocol.Thread, bool) {
 // the reason shows under failed.
 func (s *AppState) TryThreadChange(run RunCall, threadID, failed string, change func(*protocol.Thread), undo func(cur *protocol.Thread, tried, was protocol.Thread), call func(ctx context.Context, hub Backend) error) {
 	hub, run := s.OnHub(run)
-	cur, ok := s.anyThread(threadID)
+	cur, ok := s.KnownThread(threadID)
 	if !ok {
 		return
 	}
@@ -105,7 +105,7 @@ func (s *AppState) DemoteCaptain(run RunCall, captainID string) {
 
 // ConfirmMakeCaptain asks whether a thread becomes a Captain, and makes it one.
 func (s *AppState) ConfirmMakeCaptain(run RunCall, threadID string) {
-	cur, ok := s.anyThread(threadID)
+	cur, ok := s.KnownThread(threadID)
 	if !ok || !s.CanMakeCaptain(*cur) {
 		return
 	}
@@ -367,7 +367,7 @@ func (s *AppState) DeleteCaptain(run RunCall, captainID, title string, gone func
 	s.PushToast(ToastInfo, "Deleting Captain", title)
 	// Another client may make it a thread before the user answers about its sandbox.
 	still := func() bool {
-		th, ok := s.anyThread(captainID)
+		th, ok := s.KnownThread(captainID)
 		if ok && th.Kind == protocol.ThreadKindCaptain {
 			return true
 		}

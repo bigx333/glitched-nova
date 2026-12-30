@@ -32,13 +32,13 @@ type List struct {
 // NewList reads the artifacts of q.
 func NewList(st *state.AppState, q protocol.ArtifactListParams) *List {
 	c := ui.Current()
-	backend := st.Backend
 	lifetime, dispose := context.WithCancel(context.Background())
 	ui.OnCleanup(dispose)
 	l := &List{
 		Items:  ui.NewSignalFunc([]protocol.ThreadArtifact(nil), slices.Equal[[]protocol.ThreadArtifact]),
 		Loaded: ui.NewSignal(false), Busy: ui.NewSignal(false), Message: ui.NewSignal(""),
 	}
+	epoch := st.HubEpoch()
 	var generation uint64
 	var cancelLoad context.CancelFunc
 	ui.OnCleanup(func() {
@@ -52,6 +52,12 @@ func NewList(st *state.AppState, q protocol.ArtifactListParams) *List {
 		}
 		generation++
 		gen := generation
+		backend := st.PinHub()
+		if epoch != st.HubEpoch() { // another hub, which knows none of these
+			epoch = st.HubEpoch()
+			l.Items.Set(nil)
+			l.Loaded.Set(false)
+		}
 		reqCtx, cancel := context.WithTimeout(lifetime, 15*time.Second)
 		cancelLoad = cancel
 		go func() {
@@ -62,7 +68,7 @@ func NewList(st *state.AppState, q protocol.ArtifactListParams) *List {
 				return
 			}
 			c.Post(func() {
-				if lifetime.Err() != nil || generation != gen {
+				if lifetime.Err() != nil || generation != gen || epoch != st.HubEpoch() {
 					return
 				}
 				if err != nil {
@@ -86,9 +92,10 @@ func NewList(st *state.AppState, q protocol.ArtifactListParams) *List {
 		return watchKey{seq: st.ArtifactsSeq, conn: st.Connection, hubEpoch: st.HubEpoch(), stream: st.EventStreamSeq}
 	}, func(_, _ watchKey) { l.Reload() })
 	mutate := func(id string) {
-		if l.Busy.Peek() {
+		if l.Busy.Peek() || lifetime.Err() != nil || epoch != st.HubEpoch() {
 			return
 		}
+		backend, asked := st.PinHub(), epoch
 		l.Busy.Set(true)
 		go func() {
 			ctx, cancel := context.WithTimeout(lifetime, time.Minute)
@@ -105,6 +112,9 @@ func NewList(st *state.AppState, q protocol.ArtifactListParams) *List {
 					return
 				}
 				l.Busy.Set(false)
+				if asked != st.HubEpoch() {
+					return
+				}
 				if err != nil {
 					st.PushToast(state.ToastError, "Could not update artifacts", err.Error())
 					return
@@ -118,7 +128,8 @@ func NewList(st *state.AppState, q protocol.ArtifactListParams) *List {
 	}
 	l.Scan = func() { mutate("") }
 	l.Delete = func(id string) {
-		if id != "" {
+		// The question may be from before a switch to another hub.
+		if slices.ContainsFunc(l.Items.Peek(), func(a protocol.ThreadArtifact) bool { return a.ID == id }) {
 			mutate(id)
 		}
 	}

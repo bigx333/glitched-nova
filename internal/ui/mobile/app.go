@@ -2152,7 +2152,7 @@ func (s *Shell) ensureMarkdownLinks(st *state.AppState) {
 	}
 	s.markdownBoundState = st
 	st.OnOpenWorkspaceFile = func(threadID, path string, line int) string {
-		s.openFile(st, threadID, path, line)
+		s.openFile(threadID, path, line)
 		return ""
 	}
 	s.MarkdownOpts.WrapCode = true

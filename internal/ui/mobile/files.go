@@ -61,12 +61,8 @@ func parseFileAt(id string) fileAt {
 // openFiles shows the files of a thread.
 func (s *Shell) openFiles(threadID string) { s.openPage(filesPage, fileAt{thread: threadID}.id()) }
 
-// openFile shows a file of a thread, at a line if that isn't 0. A path that
-// begins with the folder of the thread is shown without it.
-func (s *Shell) openFile(st *state.AppState, threadID, p string, line int) {
-	if _, root := panes.ThreadFolder(st, threadID); root != "" {
-		p = strings.TrimPrefix(p, strings.TrimSuffix(root, "/")+"/")
-	}
+// openFile shows a file of a thread, at a line if that isn't 0.
+func (s *Shell) openFile(threadID, p string, line int) {
 	s.openPage(filesPage, fileAt{thread: threadID, path: path.Clean(p), file: true, line: line}.id())
 }
 
@@ -117,16 +113,18 @@ type openFile struct {
 	failed  *ui.Signal[string]
 	rev     *ui.Signal[int] // counts what was read
 	reads   int
-	from    [2]string // the host and folder it was read from
+	from    [2]string // the host and folder it is read from
 
 	entries []protocol.FileEntry
 	rows    *ui.Signal[int]
 	filter  *ui.Signal[string]
 	found   *ui.Signal[foundFiles]
+	finds   int
 
 	file  panes.ThreadFile
 	code  *editor.State
 	table *panes.Table
+	large bool             // too large for a table
 	raw   *ui.Signal[bool] // shows the text of a file that has a view of its own
 }
 
@@ -164,15 +162,29 @@ func (s *Shell) openFileAt(st *state.AppState, id string) *openFile {
 	return kept[id]
 }
 
+// follow reads the item from where the files of its thread are now. What came,
+// or still comes, from another place doesn't count.
+func (f *openFile) follow(st *state.AppState) {
+	host, root := panes.ThreadFolder(st, f.at.thread)
+	if from := [2]string{host, root}; f.from != from {
+		f.from = from
+		f.loaded.Set(false)
+		f.failed.Set("")
+		f.finds++
+		f.found.Set(foundFiles{})
+	}
+	f.read(st)
+	f.search(st, strings.TrimSpace(f.filter.Peek()))
+}
+
 func (f *openFile) read(st *state.AppState) {
+	f.reads++ // what was asked before doesn't count any more, also if nothing is asked now
 	host, root := panes.ThreadFolder(st, f.at.thread)
 	if root == "" || st.BoatHostStatus(host).DeferReads {
 		f.loading.Set(false)
 		return
 	}
-	f.reads++
 	this, epoch := f.reads, st.HubEpoch()
-	from := [2]string{host, root}
 	f.loading.Set(true)
 	var entries []protocol.FileEntry
 	var file panes.ThreadFile
@@ -194,10 +206,8 @@ func (f *openFile) read(st *state.AppState) {
 			return
 		}
 		f.failed.Set("")
-		same := f.loaded.Peek() && f.from == from
-		f.from = from
 		if f.at.file {
-			f.show(file, same)
+			f.show(file, f.loaded.Peek())
 		} else {
 			slices.SortFunc(entries, panes.CompareEntries)
 			f.entries = entries
@@ -230,9 +240,9 @@ func (f *openFile) show(file panes.ThreadFile, again bool) {
 	case f.at.line > 0:
 		f.code.GoTo(editor.Pos{Line: f.at.line - 1})
 	}
-	f.table = nil
+	f.table, f.large = nil, false
 	if panes.IsTableFile(f.at.path) {
-		f.table = panes.ReadTable(f.at.path, file.Content)
+		f.table, f.large = panes.ReadTable(f.at.path, file.Content)
 	}
 }
 
@@ -253,13 +263,7 @@ func renderFilesPage(st *state.AppState, s *Shell, id string) {
 		host, root := panes.ThreadFolder(st, at.thread)
 		return source{host, root, st.BoatHostStatus(host).DeferReads, st.EventStreamSeq}
 	}
-	ui.Watch(where, func(now, _ source) {
-		if f.loaded.Peek() && f.from != [2]string{now.host, now.root} {
-			f.loaded.Set(false)
-			f.found.Set(foundFiles{})
-		}
-		f.read(st)
-	})
+	ui.Watch(where, func(_, _ source) { f.follow(st) })
 
 	type shown struct{ what, icon, title, detail string }
 	body := ui.NewMemo(func() shown {
@@ -426,13 +430,15 @@ func (f *openFile) search(st *state.AppState, query string) {
 		f.found.Set(foundFiles{query: query, failed: title + "."})
 		return
 	}
+	f.finds++
+	this := f.finds
 	find, epoch := panes.SearchFiles(st, f.at.thread, query), st.HubEpoch()
 	var files []string
 	runBackendWithTimeout(st, 20*time.Second, func(ctx context.Context) (err error) {
 		files, err = find(ctx)
 		return err
 	}, func(err error) {
-		if strings.TrimSpace(f.filter.Peek()) != query || epoch != st.HubEpoch() {
+		if this != f.finds || strings.TrimSpace(f.filter.Peek()) != query || epoch != st.HubEpoch() {
 			return
 		}
 		found := foundFiles{query: query, files: files}
@@ -505,14 +511,17 @@ func renderFileView(st *state.AppState, s *Shell, f *openFile, scroll *ui.Scroll
 				})
 			})
 			fileProblem(st, f)
-			ui.DynamicOn(func() [2]string {
+			ui.DynamicOn(func() [3]string {
 				_ = f.rev.Get()
 				cut := ""
 				if f.file.Truncated && !f.file.Binary() {
 					cut = "This file is too long to show whole. This is its beginning."
 				}
-				return [2]string{cut, f.file.FromCrew}
-			}, func(n [2]string) {
+				return [3]string{cut, f.file.FromCrew, fmt.Sprint(f.large)}
+			}, func(n [3]string) {
+				if f.large {
+					Notice(theme.ToneWarning, "This file is too large to show as a table here.")
+				}
 				if n[0] != "" {
 					Notice(theme.ToneWarning, n[0])
 				}
@@ -520,8 +529,8 @@ func renderFileView(st *state.AppState, s *Shell, f *openFile, scroll *ui.Scroll
 					Label(Meta, "From crew worktree: "+n[1], style.Color{}).Style(style.Padding(0, 4))
 				}
 			})
-			ui.DynamicOn(func() [2]bool { _ = f.rev.Get(); return [2]bool{f.file.Binary(), f.raw.Get()} }, func(v [2]bool) {
-				if binary, raw := v[0], v[1]; views != nil && !binary {
+			ui.DynamicOn(func() [2]bool { _ = f.rev.Get(); return [2]bool{f.file.Binary() || f.large, f.raw.Get()} }, func(v [2]bool) {
+				if one, raw := v[0], v[1]; views != nil && !one {
 					on := 1
 					if raw {
 						on = 0
