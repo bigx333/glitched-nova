@@ -920,6 +920,10 @@ func mobileGalleryScenes() []mobileScene {
 		})},
 		{name: "explore-mcp", setup: exploreScene(exploreServers, "", nil)},
 		{name: "explore-mcp-one", setup: exploreScene(exploreServers, exploreServer+"m2", nil)},
+		{name: "explore-mcp-off", setup: func(g *mobileGallery) {
+			g.tt.Resize(320, 640)
+			exploreScene(exploreServers, exploreServer+"m1", func(g *mobileGallery) { g.st.MCPServers[0].Enabled = false; g.st.Notify() })(g)
+		}},
 		{name: "explore-mcp-form", setup: exploreScene(exploreServers, "", func(g *mobileGallery) {
 			g.tt.SetInsets(47, 0, 336, 0)
 			perHub(g.sh, newExploreUI).form.Set(true)
@@ -992,6 +996,16 @@ func mobileGalleryScenes() []mobileScene {
 			g.sh.issues.filters.open.Set(true)
 		})},
 		{name: "issues-filtered", setup: issuesScene(galLabeled(4), func(g *mobileGallery) { g.sh.issues.filters.label.Set("bug") })},
+		{name: "issues-picking-320", setup: issuesScene(galLabeled(4), func(g *mobileGallery) {
+			g.tt.Resize(320, 640)
+			g.sh.issues.picking.start("i1")
+		})},
+		{name: "issues-picking-sheet-320", setup: issuesScene(galLabeled(4), func(g *mobileGallery) {
+			g.tt.Resize(320, 640)
+			g.sh.issues.picking.start("i1")
+			g.sh.issues.picking.sheet.Set(true)
+		})},
+		{name: "issues-picking", setup: issuesScene(galLabeled(4), func(g *mobileGallery) { g.sh.issues.picking.start("i1") })},
 		{name: "issue-new", setup: issuesScene(galIssues(2), func(g *mobileGallery) { openIssueForm(g.st, g.sh.issues, "") })},
 		{name: "issue-edit-keyboard", setup: issuesScene(galIssues(2), func(g *mobileGallery) {
 			g.tt.Resize(320, 640)

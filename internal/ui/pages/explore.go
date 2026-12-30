@@ -9,6 +9,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/redact"
 	"glitched-nova/internal/ui/markdown"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
@@ -773,7 +774,7 @@ func renderExploreMCPTab(st *state.AppState, es *explorePageState, pal *ui.Memo[
 										ui.Row().Style(style.Align(style.Center), style.Wrap(true), style.Gap(theme.Space8)).Children(func() {
 											theme.BodyStrong.Apply(ui.Text(func() string { return curSrv().Name })).
 												Style(style.TextColor(style.Palette.Text), style.SingleLine(true))
-											ui.DynamicOn(func() string { return nonEmpty(curSrv().Status, "disconnected") }, func(status string) {
+											ui.DynamicOn(func() string { return state.MCPStatus(curSrv()) }, func(status string) {
 												mcpStatusMark(status, pal)
 											})
 											ui.DynamicOn(func() string { return string(curSrv().Transport) }, func(tr string) {
@@ -787,13 +788,7 @@ func renderExploreMCPTab(st *state.AppState, es *explorePageState, pal *ui.Memo[
 											s := curSrv()
 											return s.URL != "" || s.Command != ""
 										}, func() {
-											theme.Mono.Apply(ui.Text(func() string {
-												s := curSrv()
-												if s.Command != "" {
-													return strings.TrimSpace(s.Command + " " + strings.Join(s.Args, " "))
-												}
-												return s.URL
-											})).Style(style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
+											theme.Mono.Apply(ui.Text(func() string { return redact.MCPAddress(curSrv()) })).Style(style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
 										})
 									})
 
@@ -801,11 +796,16 @@ func renderExploreMCPTab(st *state.AppState, es *explorePageState, pal *ui.Memo[
 										ghostActionButton("exp-mcp-probe-"+sid, "bolt", "Probe", func() {
 											st.ProbeMCPServer(sid)
 										})
+										ui.DynamicOn(func() bool { return curSrv().Enabled }, func(on bool) {
+											ghostActionButton("exp-mcp-toggle-"+sid, "checkmark", map[bool]string{true: "Disable", false: "Enable"}[on], func() {
+												st.ToggleMCPServer(&es.sending, sid)
+											}).Disabled(es.sending.Has(state.MCPToggling(sid)))
+										})
 										subtleActionButton("exp-mcp-del-"+sid, "trash", "Delete", true, func() {
 											st.Confirm(fmt.Sprintf("Delete MCP server %q?", curSrv().Name), "Its command or address, headers and variables, keys included, are deleted too.", "Delete", func() {
 												st.DeleteMCPServer(sid)
 											})
-										})
+										}).Disabled(es.sending.Has(state.MCPToggling(sid)))
 									})
 								})
 
