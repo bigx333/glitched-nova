@@ -35,7 +35,7 @@ var searchOmits = map[string]string{
 	"act-nav-pos":        "The phone has no sidebar.",
 	"act-toggle-pane":    "The phone has no panes; the menu of a thread has what they show.",
 	"act-open-shell":     "The phone has no terminal.",
-	"act-open-diffs":     "It is about the thread on the screen, whose menu has Changes.",
+	"act-open-diffs":     "It is about the thread on the screen, whose menu has Diffs.",
 
 	"set-general-external-editor": "The editor opens on the computer that runs the desktop app.",
 	"set-projects-repos":          "not built yet",

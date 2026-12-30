@@ -853,6 +853,41 @@ func mobileGalleryScenes() []mobileScene {
 		{name: "toast", setup: func(g *mobileGallery) {
 			g.st.PushToast(state.ToastSuccess, "Settled. Provisionally.", "Per-token rate limiting moved to Settled.")
 		}},
+		{name: "fault-toast", setup: func(g *mobileGallery) { galLongToast(g) }},
+		{name: "fault-toast-whole", setup: func(g *mobileGallery) { galLongToast(g); g.settle(); g.tap("Clone failed") }},
+		{name: "fault-disconnected", setup: func(g *mobileGallery) {
+			g.st.Connection, g.st.ConnectionError = state.ConnDisconnected, "dial tcp 100.64.0.7:3773: connect: connection refused"
+		}},
+		{name: "fault-options", setup: func(g *mobileGallery) { galLongOptions(g) }},
+		{name: "fault-github", setup: func(g *mobileGallery) { galGitHubProblem(g) }},
+		{name: "fault-models", setup: func(g *mobileGallery) {
+			g.st.ThreadErrors[galFailed] = "claude not found in PATH"
+			openChat(galFailed)(g)
+		}},
+		{name: "fault-cli", setup: func(g *mobileGallery) {
+			g.st.ApplyCLIUpdates(galCLIUpdates(), false)
+			g.settle()
+			g.st.ShowCLIUpdatePopup, g.sh.CLIUpdateSheetOpen = true, true
+		}},
+		{name: "fault-toast-320", setup: func(g *mobileGallery) { g.tt.Resize(320, 640); galLongToast(g) }},
+		{name: "fault-toast-whole-320", setup: func(g *mobileGallery) { g.tt.Resize(320, 640); galLongToast(g); g.settle(); g.tap("Clone failed") }},
+		{name: "fault-disconnected-320", setup: func(g *mobileGallery) {
+			g.tt.Resize(320, 640)
+			g.st.Connection, g.st.ConnectionError = state.ConnDisconnected, "dial tcp 100.64.0.7:3773: connect: connection refused"
+		}},
+		{name: "fault-options-320", setup: func(g *mobileGallery) { g.tt.Resize(320, 640); galLongOptions(g) }},
+		{name: "fault-github-320", setup: func(g *mobileGallery) { g.tt.Resize(320, 640); galGitHubProblem(g) }},
+		{name: "fault-models-320", setup: func(g *mobileGallery) {
+			g.tt.Resize(320, 640)
+			g.st.ThreadErrors[galFailed] = "claude not found in PATH"
+			openChat(galFailed)(g)
+		}},
+		{name: "fault-cli-320", setup: func(g *mobileGallery) {
+			g.tt.Resize(320, 640)
+			g.st.ApplyCLIUpdates(galCLIUpdates(), false)
+			g.settle()
+			g.st.ShowCLIUpdatePopup, g.sh.CLIUpdateSheetOpen = true, true
+		}},
 
 		// Chat.
 		{name: "chat-new", setup: func(g *mobileGallery) { g.sh.startNewThread(g.st) }},
@@ -1664,4 +1699,24 @@ func seedGalContext(g *mobileGallery) {
 	th, _ := g.st.FindThread(galChat)
 	g.st.SetRateLimits([]protocol.ProviderRateLimits{{HostID: th.HostID, ProviderID: th.ProviderID,
 		Windows: []protocol.RateLimitWindow{{ID: "five_hour", Kind: protocol.RateLimitSession, Label: "Session (5h)", WindowDurationMins: 300, UsedPercent: &full, ResetsAt: &reset, Status: protocol.RateLimitStatusRejected}}}})
+}
+
+func galLongToast(g *mobileGallery) {
+	g.st.PushToast(state.ToastError, "Clone failed", "fatal: unable to access 'https://github.com/octocat/hello-world.git/': Could not resolve host github.com. Check the network of the machine that clones the repository, and then try again.")
+}
+
+func galGitHubProblem(g *mobileGallery) {
+	g.st.UpsertHost(protocol.Host{ID: "sbx", Name: "build", Kind: protocol.HostKindSandbox, Enabled: true, Status: protocol.HostStatusOnline,
+		Capabilities: []string{"git"},
+		Sandbox:      &protocol.HostSandboxMeta{ProviderID: protocol.SandboxProviderBoat, SandboxID: "build", SandboxState: "running"}})
+	g.be.githubAccess = protocol.SandboxGitHubAccess{State: protocol.GitHubAccessSignedOut, Message: "gh isn't signed in on laptop.", Fix: `Run "gh auth login" in a terminal there.`}
+	g.st.UpsertThread(protocol.Thread{ID: galChat, Title: "Build", HostID: "sbx", Status: protocol.ThreadStatusIdle, UpdatedAt: time.Now()})
+	openChat(galChat)(g)
+}
+
+func galLongOptions(g *mobileGallery) {
+	q := &g.st.ActiveRequests[galClarify][0].Questions[0]
+	q.Options[0].Description = "Covers the list of a project in the order that it shows. It takes about 90 MB more, and each write of a thread updates it too, so a busy hub writes a little slower."
+	q.Options[1].Description = "Smaller, but the list still has to be sorted."
+	openChat(galClarify)(g)
 }

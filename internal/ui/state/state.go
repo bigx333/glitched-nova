@@ -1553,6 +1553,35 @@ func (s *AppState) DismissToast(id string) {
 	}
 }
 
+// KeepToast has the toast stay until it is dismissed.
+func (s *AppState) KeepToast(id string) {
+	if i := slices.IndexFunc(s.Toasts, func(t Toast) bool { return t.ID == id }); i >= 0 {
+		s.Toasts[i].ExpiresAt = time.Time{}
+	}
+}
+
+// ConnectionProblem says what is wrong with the connection to the hub, or ""
+// if nothing is.
+func (s *AppState) ConnectionProblem() string {
+	switch s.Connection {
+	case ConnDisconnected:
+		text := "Daemon disconnected"
+		if s.IsRemoteHub() {
+			text = "Remote VPS hub disconnected (" + s.ActiveHubLabel() + ")"
+		}
+		if s.ConnectionError != "" {
+			text += " — " + s.ConnectionError
+		}
+		return text
+	case ConnReconnecting:
+		if s.IsRemoteHub() {
+			return "Reconnecting to remote VPS hub (" + s.ActiveHubLabel() + ")..."
+		}
+		return "Reconnecting to local Nova daemon..."
+	}
+	return ""
+}
+
 // PruneExpiredToasts removes toasts whose ExpiresAt is before now.
 func (s *AppState) PruneExpiredToasts(now time.Time) {
 	before := len(s.Toasts)
@@ -3134,6 +3163,20 @@ func (s *AppState) OutdatedCLIUpdates() []protocol.CLIUpdateStatus {
 		}
 	}
 	return out
+}
+
+// AutoUpdatableCLIs are the outdated CLIs that the hub can update now.
+func (s *AppState) AutoUpdatableCLIs() []protocol.CLIUpdateStatus {
+	return slices.DeleteFunc(s.OutdatedCLIUpdates(), func(u protocol.CLIUpdateStatus) bool {
+		return u.Manual != "" || s.CLIUpdateBusy[s.CLIUpdateKey(u.HostID, u.Provider)]
+	})
+}
+
+// ManualCLICommand is the command that the user runs to update a CLI that
+// Nova doesn't update itself, or "" if there is none to give. u.Manual only
+// says why.
+func ManualCLICommand(u protocol.CLIUpdateStatus) string {
+	return strings.Join(u.Command, " ")
 }
 
 // UndismissedCLIUpdates returns cached CLIUpdateStatus entries with Available == true
