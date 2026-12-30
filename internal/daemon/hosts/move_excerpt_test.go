@@ -55,9 +55,21 @@ func TestMoveTakesTheNewestMessagesAlong(t *testing.T) {
 		},
 		"a huge message with code": {
 			write: func(t *testing.T, st *store.Store, id string) {
-				say(t, st, id, "```\n"+strings.Repeat("code\n", 9000)+"```\n"+strings.Repeat("prose\n", 500))
+				say(t, st, id, "~~~~go\n```\n"+strings.Repeat("code\n", 9000)+"~~~~\nIt has ```three``` ticks.\n"+strings.Repeat("prose\n", 500))
+				say(t, st, id, "Is it done?")
 			},
-			has: []string{"\n```\n\n_(The middle", "```\ncode\n"}, left: "part of a long message",
+			has: []string{
+				"**user:**\n\n~~~~go\n```\ncode\n", "\n~~~~\n\n_(The middle of", "in the old thread.)_\n\n~~~~\n",
+				"code\n~~~~\nIt has ```three``` ticks.\nprose\n", "prose\n\n**user:**\n\nIs it done?",
+			},
+			left: "part of a long message",
+		},
+		"code without an end": {
+			write: func(t *testing.T, st *store.Store, id string) {
+				say(t, st, id, "```\ncode")
+				say(t, st, id, "Is it done?")
+			},
+			has: []string{"```\ncode\n```\n\n**user:**\n\nIs it done?"},
 		},
 		"only a picture": {
 			write: func(t *testing.T, st *store.Store, id string) { say(t, st, id, "", "plan.png") },
@@ -110,7 +122,7 @@ func TestMoveHereSaysWhatStays(t *testing.T) {
 	for i := range 501 {
 		say(t, e.peer.Store(), away.ID, fmt.Sprintf("message %d.", i))
 	}
-	say(t, e.peer.Store(), away.ID, "", "plan.png")
+	say(t, e.peer.Store(), away.ID, "    code", "plan.png")
 	res, err := e.hubMove(t, protocol.ThreadMoveHostParams{ThreadID: away.ID, TargetHostID: "local", WorktreeMode: "scratch", ArchiveSource: true})
 	const left = "earlier messages, attachments"
 	if err != nil || res.OnlyInOldThread != left {
@@ -121,7 +133,7 @@ func TestMoveHereSaysWhatStays(t *testing.T) {
 		t.Fatalf("messages here: %d, %v", len(here.Messages), err)
 	}
 	first, second, last := here.Messages[0].Text, here.Messages[1].Text, here.Messages[500].Text
-	if !strings.Contains(first, "**Only in the old thread:** "+left) || second != "message 2." || !strings.Contains(last, "plan.png") {
+	if !strings.Contains(first, "**Only in the old thread:** "+left) || second != "message 2." || last != "    code\n\n_(Attached, only in the old thread: plan.png)_" {
 		t.Errorf("the new thread starts with %q, %q and ends with %q", first, second, last)
 	}
 }

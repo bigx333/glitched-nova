@@ -1373,7 +1373,7 @@ func conversationExcerpt(messages []protocol.Message) (excerpt string, earlier, 
 		if text == "" {
 			continue
 		}
-		who := fmt.Sprintf("**%s:** ", m.Role)
+		who := fmt.Sprintf("**%s:**\n\n", m.Role)
 		limit := min(maxHandoffConversationBytes/2, room-len(who)-2)
 		if len(text) > limit {
 			if limit < 1024 { // Too little to be of use.
@@ -1381,6 +1381,9 @@ func conversationExcerpt(messages []protocol.Message) (excerpt string, earlier, 
 				break
 			}
 			text, shortened = shortenMiddle(text, limit), true
+		}
+		if fence := openFence(text); fence != "" { // The next message isn't part of it.
+			text += "\n" + fence
 		}
 		entries = append(entries, who+text)
 		room -= len(who) + len(text) + 2
@@ -1398,23 +1401,48 @@ func movedText(m protocol.Message) string {
 	for i, a := range m.Attachments {
 		names[i] = a.Filename
 	}
-	return strings.TrimSpace(m.Text + "\n\n_(Attached, only in the old thread: " + strings.Join(names, ", ") + ")_")
+	note := "_(Attached, only in the old thread: " + strings.Join(names, ", ") + ")_"
+	if m.Text == "" {
+		return note
+	}
+	return m.Text + "\n\n" + note
 }
 
 // shortenMiddle keeps the start and the end of text. The note between them isn't
 // part of a code block, though the cuts may be in one.
 func shortenMiddle(text string, limit int) string {
-	const fence = "```"
 	const cut = "\n\n_(The middle of this message is left out here. All of it is in the old thread.)_\n\n"
-	half := (limit - len(cut) - 2*len(fence) - 2) / 2
-	start, end := strings.ToValidUTF8(text[:half], ""), strings.ToValidUTF8(text[len(text)-half:], "")
-	if strings.Count(start, fence)%2 == 1 {
+	half := (limit - len(cut) - 32) / 2 // Room for fences.
+	start, rest := text[:half], text[:len(text)-half]
+	end := strings.ToValidUTF8(text[len(rest):], "")
+	if fence := openFence(start); fence != "" {
 		start += "\n" + fence
 	}
-	if strings.Count(end, fence)%2 == 1 {
+	if fence := openFence(rest); fence != "" {
 		end = fence + "\n" + end
 	}
-	return start + cut + end
+	return strings.ToValidUTF8(start, "") + cut + end
+}
+
+// openFence returns the fence of the Markdown code block that text ends in.
+func openFence(text string) string {
+	open := ""
+	for line := range strings.Lines(text) {
+		line = strings.TrimSpace(line)
+		info := strings.TrimLeft(line, "`")
+		if info == line {
+			info = strings.TrimLeft(line, "~")
+		}
+		run := line[:len(line)-len(info)]
+		switch {
+		case len(run) < 3:
+		case open == "" && !strings.Contains(info, "`"):
+			open = run
+		case open != "" && info == "" && strings.HasPrefix(run, open):
+			open = ""
+		}
+	}
+	return open
 }
 
 // leftBehind says what of the conversation is only in the old thread.
