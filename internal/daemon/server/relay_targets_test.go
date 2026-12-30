@@ -358,6 +358,35 @@ func testCrewThatLeftAfterTheCheck(t *testing.T, mode protocol.PermissionMode) {
 	wantRefusal(t, "the notice", sendNotice(), protocol.ErrCodeNotFound, "left the crew")
 }
 
+// A Captain is in its crew without being a member that could leave. So crew on the hub
+// reaches it on its VM, also with less access and started by another of the crew.
+func TestCrewOnTheHubReachesItsCaptainOnAVM(t *testing.T) {
+	ctx := t.Context()
+	f := newVMCaptainFixture(t, 1)
+	p := crewParams("Painter")
+	p.HostID = "local"
+	painter := f.start(t, p)
+	p = crewParams("Mate")
+	p.ShareWith, p.PermissionMode = painter.ID, protocol.PermissionSupervised
+	mate, err := newAgentClient(t, f.hub, painter.ID).CaptainCrewStart(ctx, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if th, err := f.hub.Store().GetThread(ctx, mate.Thread.ID); err != nil || th.ParentThreadID != painter.ID || th.CaptainID != f.kirk.ID || th.PermissionMode != protocol.PermissionSupervised {
+		t.Fatalf("the mate = %+v, %v", th, err)
+	}
+	agent := newAgentClient(t, f.hub, mate.Thread.ID)
+	_, err = agent.MessageSend(ctx, protocol.MessageSendParams{ThreadID: f.kirk.ID, Text: "We need more red"})
+	wantOK(t, "a message", err)
+	_, err = agent.ThreadNotify(ctx, protocol.ThreadNotifyParams{ThreadID: f.kirk.ID, Summary: "And blue"})
+	wantOK(t, "a notice", err)
+	f.waitKirkTold(t, "And blue")
+	msgs, err := f.vms[0].Store().ListMessages(ctx, protocol.MessageListParams{ThreadID: f.kirk.ID})
+	if err != nil || !slices.ContainsFunc(msgs.Messages, func(m protocol.Message) bool { return strings.Contains(m.Text, "We need more red") }) {
+		t.Errorf("the Captain got %+v, %v", msgs, err)
+	}
+}
+
 // The same while the machine of the crew wakes.
 func TestANoticeAsksAgainAfterTheWake(t *testing.T) {
 	ctx := t.Context()

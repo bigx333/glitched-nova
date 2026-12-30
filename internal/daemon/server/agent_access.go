@@ -386,8 +386,8 @@ func (s *Server) resolveTargets(ctx context.Context, req protocol.Request) (cont
 		if t.ID != "" && t.HostID == "" && (t.ID == crew.CaptainID || t.ID == crew.ParentThreadID) && t.CaptainID != crew.CaptainID {
 			t = callTarget{ID: t.ID, Mode: protocol.PermissionFullAccess} // Elsewhere. One here outside the crew is a copy.
 		}
-		alone := t
-		if alone.CaptainID = ""; call.rule(by, alone, call.advice) != nil {
+		alone := t // As if it were in no crew. A Captain is no member of its own.
+		if alone.CaptainID = ""; t.CaptainID != t.ID && call.rule(by, alone, call.advice) != nil {
 			t.Crew = t.CaptainID
 		}
 		found = append(found, t)
