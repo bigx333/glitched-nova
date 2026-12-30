@@ -101,6 +101,9 @@ func (r *cardRig) release() {
 func (r *cardRig) card(kind protocol.RuntimeRequestKind, awaited bool) protocol.RuntimeRequest {
 	r.t.Helper()
 	p := protocol.RequestCreateParams{ThreadID: r.th.ID, Kind: kind, Title: "Approve the plan", Awaited: awaited}
+	if kind == protocol.RequestKindEnvRequest {
+		p.EnvFields = []protocol.EnvRequestField{{Key: "API_KEY"}} // request_credentials always names them
+	}
 	if kind == protocol.RequestKindClarify {
 		p.Questions = []protocol.ClarifyQuestion{{ID: "q-1", Prompt: "Approve?", Options: []protocol.ClarifyOption{{ID: "approve", Label: "Approve it"}}}}
 	}

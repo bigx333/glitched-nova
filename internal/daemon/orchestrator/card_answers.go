@@ -71,8 +71,7 @@ func CredentialsAnswer(card protocol.RuntimeRequest, res protocol.RuntimeRequest
 	if isDismissDecision(res.Decision) {
 		out.Decision = strings.ToLower(strings.TrimSpace(res.Decision))
 	}
-	switch res.EnvScope {
-	case protocol.EnvScopeThread, protocol.EnvScopeProject, protocol.EnvScopeGlobal:
+	if slices.Contains([]protocol.EnvVarScope{protocol.EnvScopeThread, protocol.EnvScopeProject, protocol.EnvScopeGlobal}, res.EnvScope) {
 		out.EnvScope = res.EnvScope
 	}
 	if strings.TrimSpace(res.Note) != "" {
@@ -83,7 +82,6 @@ func CredentialsAnswer(card protocol.RuntimeRequest, res protocol.RuntimeRequest
 			out.SavedKeys = append(out.SavedKeys, f.Key)
 		}
 	}
-	slices.Sort(out.SavedKeys)
 	return out
 }
 
