@@ -778,7 +778,7 @@ func renderThreadDirectoryRow(st *state.AppState, ts *threadsPageState, th proto
 	row := ui.Row().Key("th-dir-row-"+tid).
 		Style(
 			s.Width(s.Fill), s.Padding(0, theme.Space8), s.Gap(theme.Space8), s.Align(s.Center), s.NoShrink(true),
-			s.Height(recordHeight(narrow)), s.Radius(theme.RowRadius), theme.HoverFade,
+			s.Height(recordHeight(narrow)), s.Radius(theme.RowRadius), theme.RowFade,
 			s.Dynamic(func() s.Attr {
 				cp := pal.Get()
 				if checked() {
@@ -912,7 +912,7 @@ func checkToggle(key string, checked func() bool, onToggle func(), pal *ui.Memo[
 			s.NoShrink(true),
 			s.Cursor(s.CursorPointer),
 			s.BorderWidth(theme.HairlineWidth),
-			theme.HoverFade,
+			theme.RowFade,
 			s.Dynamic(func() s.Attr {
 				p := pal.Get()
 				if checked() {

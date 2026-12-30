@@ -203,6 +203,7 @@ func TestPhoneSettingsOfANewChat(t *testing.T) {
 		t.Run(set.name, func(t *testing.T) {
 			hub, st, sh, tt := settingsPhone(t)
 			hub.refuse = func(int) bool { return true }
+			st.Preferences.DefaultProviderID, st.Preferences.DefaultModelID = "claude", "a" // It has the speeds.
 			pickNew := func(second bool) {
 				if set.name == "project" {
 					selectProjectFromSheet(st, sh, nil, protocol.Project{ID: set.picks[map[bool]int{true: 1}[second]]})
