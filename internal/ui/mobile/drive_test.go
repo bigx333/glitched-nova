@@ -31,7 +31,7 @@ type phoneDriveHub struct {
 	now   time.Time
 	calls []string
 	fail  error
-	files map[string]string // what was written, by path
+	files map[string]string   // what was written, by path
 	hold  func(method string) // while a call is on its way
 }
 
@@ -326,6 +326,7 @@ func TestPhoneDriveFileIsEdited(t *testing.T) {
 	}
 	wantNoTexts(t, tt, "Discard")
 
+	press(t, tt, "Edit")
 	f.code.Buffer.Set("# Mine again")
 	advanceFrames(tt, 300*time.Millisecond)
 	press(t, tt, "Discard")
