@@ -11,7 +11,7 @@ import (
 	"glitched-nova/internal/ui/thread"
 )
 
-// contextTarget is the thread that the context sheet was opened for, on the hub
+// contextTarget is the thread that a sheet about a chat was opened for, on the hub
 // that it was opened on (HubEpoch).
 type contextTarget struct {
 	threadID string
@@ -38,22 +38,28 @@ func renderContextButton(st *state.AppState, s *Shell, threadID string) {
 	})
 }
 
-// renderContextSheet shows what fills the context of the chat that it was opened
-// in, and lets the agent compact it. It closes when another chat opens, as from
-// a notification, or the hub changes.
-func renderContextSheet(st *state.AppState, s *Shell) {
-	left := func(of contextTarget) bool {
-		return of.hub != st.HubEpoch() || of.threadID != s.currentChatThreadID(st)
-	}
+// closeWhenLeft closes a sheet of a chat when another chat opens, as from a
+// notification, or the hub changes.
+func closeWhenLeft(st *state.AppState, s *Shell, open *ui.Signal[bool], of *ui.Signal[contextTarget]) {
 	ui.Watch(func() bool {
 		_ = s.track()
 		_ = st.TrackAll()
-		return s.contextSheet.Get() && left(s.contextOf.Get())
+		return open.Get() && s.leftChat(st, of.Get())
 	}, func(gone, _ bool) {
 		if gone {
-			s.contextSheet.Set(false)
+			open.Set(false)
 		}
 	})
+}
+
+func (s *Shell) leftChat(st *state.AppState, of contextTarget) bool {
+	return of.hub != st.HubEpoch() || of.threadID != s.currentChatThreadID(st)
+}
+
+// renderContextSheet shows what fills the context of the chat that it was opened
+// in, and lets the agent compact it.
+func renderContextSheet(st *state.AppState, s *Shell) {
+	closeWhenLeft(st, s, s.contextSheet, s.contextOf)
 	Sheet(s.contextSheet, SheetSpec{Detents: []float32{0.78}, Title: "Context"}, func() {
 		ui.DynamicOn(s.contextOf.Get, func(of contextTarget) {
 			var content ui.Element // The sheet is narrower than a wide window.
@@ -68,7 +74,7 @@ func renderContextSheet(st *state.AppState, s *Shell) {
 						thread.ContextDetails(st, of.threadID, width, meter)
 						Button("mobile-context-compact", ButtonSpec{Label: "Compact"}).Style(style.Width(style.Fill)).OnClick(func() {
 							s.contextSheet.Set(false)
-							if left(of) {
+							if s.leftChat(st, of) {
 								return
 							}
 							mygo.Haptics.Selection()
