@@ -30,6 +30,7 @@ const (
 	sandboxItem    = "sandbox:"
 	newSandboxItem = "new-sandbox"
 	addMachineItem = "add-machine"
+	boatItem       = "boat"
 )
 
 func machinesItemTitle(st *state.AppState, id string) string {
@@ -39,6 +40,8 @@ func machinesItemTitle(st *state.AppState, id string) string {
 		return "New sandbox"
 	case addMachineItem:
 		return "Add machine"
+	case boatItem:
+		return "boat.dev"
 	}
 	if key, ok := strings.CutPrefix(id, machineItem); ok {
 		for _, e := range state.UnifiedMachines(st) {
@@ -71,6 +74,8 @@ func (s *Shell) hasMachinesItem(st *state.AppState, id string) bool {
 		return perHub(s, pages.NewPages).Settings.ShowNewSandbox.Get()
 	case addMachineItem:
 		return perHub(s, pages.NewPages).Settings.ShowAddMachine.Get()
+	case boatItem:
+		return perHub(s, pages.NewPages).Settings.ShowBoat.Get()
 	}
 	if key, ok := strings.CutPrefix(id, machineItem); ok {
 		return slices.ContainsFunc(state.UnifiedMachines(st), func(e state.MachineEntry) bool { return e.Key == key })
@@ -88,6 +93,8 @@ func renderMachinesItem(st *state.AppState, s *Shell, id string) {
 		build = func() { pg.RenderPhoneNewSandbox(st, kit) }
 	case id == addMachineItem:
 		build = func() { pg.RenderPhoneAddMachine(st, kit) }
+	case id == boatItem:
+		build = func() { pg.RenderPhoneBoat(st, kit) }
 	case strings.HasPrefix(id, machineItem):
 		build = func() { pg.RenderPhoneMachine(st, strings.TrimPrefix(id, machineItem), kit) }
 	}
@@ -333,48 +340,11 @@ func mobileLinkedCaptainForSandbox(st *state.AppState, sb protocol.SandboxInstan
 	return protocol.Thread{}, false
 }
 
-func findBoatSandboxProvider(st *state.AppState) *protocol.SandboxProviderInfo {
-	if st == nil {
-		return nil
-	}
-	for i := range st.SandboxProviders {
-		if st.SandboxProviders[i].ID == protocol.SandboxProviderBoat {
-			return &st.SandboxProviders[i]
-		}
-	}
-	return nil
-}
-
-type mobileBackendCallPinner interface {
-	PinCall() func(context.Context, string, any, any) error
-}
-
-func pinMobileBackendCall(b state.Backend) func(context.Context, string, any, any) error {
-	if p, ok := b.(mobileBackendCallPinner); ok {
-		return p.PinCall()
-	}
-	return func(ctx context.Context, method string, params any, result any) error {
-		if b == nil {
-			return fmt.Errorf("backend unavailable")
-		}
-		return b.Call(ctx, method, params, result)
-	}
-}
-
 func renderSandboxesSection(st *state.AppState, s *Shell) {
-	ui.Watch(func() uint64 {
-		return st.Track(state.DomainData, state.DomainConnection)
-	}, func(_, _ uint64) {
-		s.syncBoatSignIn(st)
-	})
-
 	ui.Dynamic(func() {
 		_ = st.Track(state.DomainData, state.DomainThreads)
 		_ = s.track()
 		p := theme.Current()
-		boatProv := findBoatSandboxProvider(st)
-		boatConnected := boatProv != nil && boatProv.Credentials.Configured
-		boatPending := s.boatChallenge.Get() != nil
 		groupSection("mach-sec-sandboxes", "Sandboxes", "", func() {
 			for _, sandbox := range st.Sandboxes {
 				sb := sandbox
@@ -462,60 +432,6 @@ func renderSandboxesSection(st *state.AppState, s *Shell) {
 				})
 			}
 
-			if boatConnected {
-				ident := nonEmpty(boatProv.Credentials.MaskedHint, nonEmpty(boatProv.Credentials.AccountEmail, boatProv.Credentials.AccountLogin))
-				sub := "Connected on active hub"
-				if ident != "" {
-					sub = "Connected as " + ident
-				}
-				GroupRow("mach-boat-account", GroupRowSpec{
-					Leading:  func() { statusDot(p.Success) },
-					Title:    "boat.dev",
-					Subtitle: sub,
-					Static:   true,
-					Trailing: func() {
-						Button("mach-boat-disconnect", ButtonSpec{
-							Variant:     ButtonGhost,
-							Compact:     true,
-							Tone:        theme.ToneDanger,
-							Label:       "Disconnect",
-							AccessLabel: "Disconnect boat.dev",
-							Loading:     s.BoatAuthBusy,
-							Disabled:    s.BoatAuthBusy,
-						}).OnClick(func() {
-							mygo.Haptics.Selection()
-							s.disconnectBoat(st, false)
-						})
-					},
-				})
-			} else {
-				boatDot := p.TextFaint
-				boatSub := "Run Ubuntu sandboxes in the cloud"
-				if boatPending {
-					boatDot = p.Warning
-					boatSub = "Resume sign-in"
-				} else if boatProv != nil && boatProv.Credentials.Revoked {
-					boatDot = p.Danger
-					boatSub = "Session revoked — tap to sign in again"
-				}
-				GroupRow("mach-boat-account", GroupRowSpec{
-					Leading:  func() { statusDot(boatDot) },
-					Title:    "Connect boat.dev",
-					Subtitle: boatSub,
-					Chevron:  true,
-				}).OnClick(func() {
-					mygo.Haptics.Selection()
-					s.boatAuthOpen.Set(true)
-					if s.BoatAuthEmail == "" && boatProv != nil && boatProv.Credentials.AccountEmail != "" {
-						s.BoatAuthEmail = boatProv.Credentials.AccountEmail
-						if s.boatAuthEmailSig != nil {
-							s.boatAuthEmailSig.Set(s.BoatAuthEmail)
-						}
-					}
-					s.touch()
-				})
-			}
-
 			GroupRow("mach-new-sandbox", GroupRowSpec{
 				Leading:  func() { IconTile("plus", nil) },
 				Title:    "New sandbox",
@@ -528,8 +444,6 @@ func renderSandboxesSection(st *state.AppState, s *Shell) {
 			})
 		})
 	})
-
-	renderBoatSheet(st, s)
 }
 
 func toggleSandboxState(st *state.AppState, s *Shell, sb protocol.SandboxInstance, start bool) {

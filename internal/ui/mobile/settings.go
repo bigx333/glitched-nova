@@ -71,6 +71,7 @@ func (s *Shell) settingsKit(st *state.AppState) *pages.PhoneKit {
 			s.DraftHostID = st.NormalizeLaunchHostID(hostID)
 			s.touch()
 		},
+		OpenBoat: func() { s.openPage(machinesPage, boatItem) },
 		Notifications: func() {
 			umobile.Switch(s.sysNotifsSig, "Toggle notifications").Key("sw-notifs")
 		},

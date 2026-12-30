@@ -1,6 +1,7 @@
 package mobile
 
 import (
+	"context"
 	"slices"
 	"strings"
 	"testing"
@@ -215,5 +216,151 @@ func TestMachineThatWaitsForItsCodeIsReachable(t *testing.T) {
 	tt.Frame()
 	if got := ss.HubStatusMessage.Peek(); got != "authentication failed" {
 		t.Errorf("with a wrong token: %q", got)
+	}
+}
+
+// boatPhone shows the account of boat.dev, signed in or not. The hub can sign
+// in without a code.
+func boatPhone(t *testing.T, connected bool) (*state.AppState, *Shell, *ui.Tester, *mockMobileBackend) {
+	t.Helper()
+	st, sh, tt := navPhone(t)
+	be := &mockMobileBackend{}
+	st.Backend = &boatHub{be}
+	fillMachines(st)
+	if !connected {
+		st.SandboxProviders[0].Credentials = protocol.SandboxCredentialStatus{}
+	}
+	tt.Resize(390, 6000)
+	sh.OpenMachines()
+	advanceFrames(tt, 300*time.Millisecond)
+	if connected {
+		tapByLabel(t, tt, "Manage boat.dev")
+	} else {
+		tapByLabel(t, tt, "Sign in to boat.dev")
+	}
+	advanceFrames(tt, 300*time.Millisecond)
+	if sh.Page != (PageRef{machinesPage, boatItem}) {
+		t.Fatalf("on %+v", sh.Page)
+	}
+	return st, sh, tt, be
+}
+
+type boatHub struct{ *mockMobileBackend }
+
+func (h *boatHub) Call(ctx context.Context, method string, params, result any) error {
+	err := h.mockMobileBackend.Call(ctx, method, params, result)
+	switch out := result.(type) {
+	case *protocol.SandboxOAuthStatusResult:
+		out.ClientConfigured = true
+		if method == protocol.MethodSandboxOAuthStart {
+			out.UserCode, out.VerificationURI, out.FlowID = "482910", "https://boat.dev/claim", 1
+		}
+	case *protocol.SandboxCredentialStatus:
+		*out = protocol.SandboxCredentialStatus{Configured: true, AccountEmail: "dev@example.com", MaskedHint: "dev@example.com"}
+	}
+	return err
+}
+
+func (h *boatHub) last(method string) any {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, c := range slices.Backward(h.rpcCalls) {
+		if c.Method == method {
+			return c.Params
+		}
+	}
+	return nil
+}
+
+func typeIn(t *testing.T, tt *ui.Tester, label, text string) {
+	t.Helper()
+	field, ok := tt.AccessByRole(ui.RoleTextField, label)
+	if !ok {
+		t.Fatalf("no field %q: %q", label, tt.Texts())
+	}
+	tapRect(tt, field.Bounds)
+	tt.Type(text)
+	tt.Frame()
+}
+
+// The phone has all of boat.dev that the desktop has: its settings, a test, and
+// both ways to sign in.
+func TestBoatAccountOnThePhone(t *testing.T) {
+	st, sh, tt, _ := boatPhone(t, true)
+	hub := st.Backend.(*boatHub)
+	tapByLabel(t, tt, "Advanced")
+	tt.Frame()
+	typeIn(t, tt, "boat.dev organization", "acme")
+	typeIn(t, tt, "boat.dev base URL", "https://boat.example.com")
+	wantFits(t, tt, "boat.dev, advanced")
+	tapByLabel(t, tt, "Save boat.dev settings")
+	tt.Frame()
+	if p, _ := hub.last(protocol.MethodSandboxSetCredentials).(protocol.SandboxSetCredentialsParams); p.Extra["org"] != "acme" || p.BaseURL != "https://boat.example.com" {
+		t.Fatalf("saved %+v", p)
+	}
+	wantFits(t, tt, "boat.dev, connected")
+	tapByLabel(t, tt, "Test boat.dev")
+	tt.Frame()
+	if p, _ := hub.last(protocol.MethodSandboxTestCredentials).(protocol.SandboxTestCredentialsParams); p.Extra["org"] != "acme" || p.BaseURL != "https://boat.example.com" {
+		t.Fatalf("tested %+v", p)
+	}
+	if sh.Page.ID != boatItem {
+		t.Fatal("a test closed the screen")
+	}
+	tapByLabel(t, tt, "Disconnect Boat")
+	advanceFrames(tt, 300*time.Millisecond)
+	if hub.last(protocol.MethodSandboxOAuthDisconnect) == nil || sh.Page != (PageRef{Key: machinesPage}) || !tt.HasText("Sign in") {
+		t.Fatalf("after disconnecting on %+v: %q", sh.Page, tt.Texts())
+	}
+
+	st, _, tt, _ = boatPhone(t, false)
+	hub = st.Backend.(*boatHub)
+	wantFits(t, tt, "boat.dev, email")
+	tapByLabel(t, tt, "Advanced")
+	tt.Frame()
+	typeIn(t, tt, "Boat OAuth Client ID", "client-1")
+	tapByLabel(t, tt, "Save boat.dev settings")
+	tt.Frame()
+	if p, _ := hub.last(protocol.MethodSandboxSetCredentials).(protocol.SandboxSetCredentialsParams); p.Extra["oauth_client_id"] != "client-1" {
+		t.Fatalf("saved %+v", p)
+	}
+}
+
+// The code needs no answer to the phone, so it is what the phone offers first.
+func TestBoatSignInOnThePhone(t *testing.T) {
+	st, sh, tt, _ := boatPhone(t, false)
+	hub := st.Backend.(*boatHub)
+	if !tt.HasText("Get code") || !tt.HasText("Sign in without a code instead") {
+		t.Fatalf("not both ways: %q", tt.Texts())
+	}
+	tapByLabel(t, tt, "Sign in without a code instead")
+	tt.Frame()
+	if !tt.HasText("Continue in browser") {
+		t.Fatalf("no way without a code: %q", tt.Texts())
+	}
+	wantFits(t, tt, "boat.dev, browser")
+	tapByLabel(t, tt, "Use an email and code instead")
+	tt.Frame()
+	typeIn(t, tt, "Boat.dev email", "dev@example.com")
+	tapByLabel(t, tt, "Get code")
+	tt.Frame()
+	if p, _ := hub.last(protocol.MethodSandboxOAuthStart).(protocol.SandboxOAuthStartParams); p.Email != "dev@example.com" || p.Mode != "claim" {
+		t.Fatalf("started %+v", p)
+	}
+	wantFits(t, tt, "boat.dev, code")
+
+	// Back keeps the code, and the row leads to it again.
+	sh.goBack(st)
+	advanceFrames(tt, 300*time.Millisecond)
+	tapByLabel(t, tt, "Resume boat.dev sign-in")
+	advanceFrames(tt, 300*time.Millisecond)
+	if !tt.HasText("482 910") {
+		t.Fatalf("the code is gone: %q", tt.Texts())
+	}
+	st.SandboxProviders[0].Credentials = protocol.SandboxCredentialStatus{Configured: true, AccountEmail: "dev@example.com"}
+	st.Touch(state.DomainData)
+	advanceFrames(tt, 300*time.Millisecond)
+	if sh.Page != (PageRef{Key: machinesPage}) || !tt.HasText("Connected") {
+		t.Fatalf("signed in, on %+v: %q", sh.Page, tt.Texts())
 	}
 }

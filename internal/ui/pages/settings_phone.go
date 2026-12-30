@@ -5,6 +5,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/chart"
 
+	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
 )
@@ -37,6 +38,8 @@ type PhoneKit struct {
 	UseHub func(e state.MachineEntry)
 	// NewThread starts a chat on a machine.
 	NewThread func(hostID string)
+	// OpenBoat shows the account of boat.dev on a screen of its own.
+	OpenBoat func()
 	// Notifications builds the switch of the phone's own notifications. The
 	// hub's preference is that of the desktop apps.
 	Notifications func()
@@ -103,6 +106,7 @@ func (p *Pages) RenderPhoneSettings(st *state.AppState, section string, kit *Pho
 // settings of the hub itself, the sandbox providers and the deleted machines.
 func (p *Pages) RenderPhoneHubSettings(st *state.AppState, kit *PhoneKit) {
 	p.phoneScreen(st, kit, func(q func() string, pal *ui.Memo[theme.Palette]) {
+		p.followBoatSignIn(st)
 		p.renderHubSettingsCard(st, q, pal)
 		p.renderSandboxProvidersCard(st, q, pal)
 		p.renderDeletedMachinesCard(st, q, pal)
@@ -139,6 +143,32 @@ func (p *Pages) RenderPhoneSandbox(st *state.AppState, id string, kit *PhoneKit)
 				p.renderSandboxRow(st, sb, q, pal)
 			})
 		})
+	})
+}
+
+// RenderPhoneBoat builds the account of boat.dev, or the sign-in there.
+func (p *Pages) RenderPhoneBoat(st *state.AppState, kit *PhoneKit) {
+	p.phoneScreen(st, kit, func(func() string, *ui.Memo[theme.Palette]) {
+		ss := p.Settings
+		cred := func() protocol.SandboxCredentialStatus {
+			st.Track(state.DomainData)
+			_ = ss.devicesRev.Get()
+			return sandboxCredStatus(st, boatID)
+		}
+		p.followBoatSignIn(st)
+		ss.closeBoatOnceSettled(st, func() bool { return cred().Configured })
+		setCard("set-boat-card", func() {
+			ui.Column().Style(s.Width(s.Fill), s.Padding(theme.Space16), s.Gap(theme.Space16)).Children(func() {
+				ss.renderBoatAccount(st, cred)
+			})
+		})
+	})
+}
+
+// followBoatSignIn ends a sign-in at boat.dev when the hub says how it went.
+func (p *Pages) followBoatSignIn(st *state.AppState) {
+	ui.Watch(func() uint64 { return st.Track(state.DomainData, state.DomainConnection) }, func(_, _ uint64) {
+		p.Settings.syncBoatSignIn(st)
 	})
 }
 
