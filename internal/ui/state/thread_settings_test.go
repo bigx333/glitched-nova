@@ -259,3 +259,69 @@ func TestMessageWaitsForAnAccessChange(t *testing.T) {
 		})
 	}
 }
+
+// planMachine is the machine of a thread, which begins plan mode once.
+type planMachine struct {
+	heldBackend
+	th protocol.Thread
+}
+
+func (b *planMachine) UpdateThread(ctx context.Context, p protocol.ThreadUpdateParams) (protocol.Thread, error) {
+	if _, err := b.heldBackend.UpdateThread(ctx, p); err != nil {
+		return protocol.Thread{}, err
+	}
+	switch in := b.th.PermissionMode == protocol.PermissionPlan; {
+	case p.LeavePlan == nil && !in:
+		b.th.PermissionMode, b.th.PlanEntry = *p.PermissionMode, *p.PlanEntry
+	case p.LeavePlan != nil && in && *p.LeavePlan == b.th.PlanEntry:
+		b.th.PermissionMode, b.th.PlanEntry = "", ""
+	}
+	return b.th, nil
+}
+
+// Plan mode can be ended before the hub has answered its start. That ends what
+// the user began here, not what another app began just before.
+func TestPlanModeEndedBeforeItsStartIsAnswered(t *testing.T) {
+	const theirs = "theirs"
+	plan, ask := protocol.PermissionPlan, protocol.PermissionSupervised
+	for name, c := range map[string]struct {
+		other   bool
+		answers [4]error
+		want    protocol.PermissionMode
+	}{
+		"alone":              {},
+		"another app first":  {other: true, want: plan},
+		"the starts refused": {answers: [4]error{errors.New("no"), nil, errors.New("no"), nil}},
+		"the last refused":   {answers: [4]error{nil, nil, nil, errors.New("no")}, want: plan},
+	} {
+		be := &planMachine{heldBackend{asked: make(chan protocol.ThreadUpdateParams, 4), answer: make(chan error, 4)}, protocol.Thread{ID: "t"}}
+		st := state.NewAppState(be)
+		applied := make(chan func(), 4)
+		st.SetAsyncDispatchForTest(func(fn func()) { applied <- fn })
+		st.UpsertThread(be.th)
+		if c.other {
+			be.th.PermissionMode, be.th.PlanEntry = plan, theirs
+		}
+		for _, id := range []string{"1", "2"} {
+			view := func(func(*protocol.Thread)) {}
+			st.ChangeThreadSettings(protocol.ThreadUpdateParams{ID: "t", PermissionMode: &plan, PlanEntry: &id}, view)
+			th, _ := st.FindThread("t")
+			entry := th.PlanEntry
+			if entry != id {
+				t.Errorf("%s: it shows entry %q, want %q", name, entry, id)
+			}
+			st.ChangeThreadSettings(protocol.ThreadUpdateParams{ID: "t", PermissionMode: &ask, LeavePlan: &entry}, view)
+		}
+		for _, err := range c.answers {
+			<-be.asked
+			be.answer <- err
+			(<-applied)()
+		}
+		if th, _ := st.FindThread("t"); th.PermissionMode != c.want || th.PermissionMode != be.th.PermissionMode || th.PlanEntry != be.th.PlanEntry {
+			t.Errorf("%s: shown %q, %q; the machine has %q, %q", name, th.PermissionMode, th.PlanEntry, be.th.PermissionMode, be.th.PlanEntry)
+		}
+		if c.other && be.th.PlanEntry != theirs {
+			t.Errorf("%s: it has entry %q", name, be.th.PlanEntry)
+		}
+	}
+}

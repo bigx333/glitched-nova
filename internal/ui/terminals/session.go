@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/plugins/terminal"
+	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
@@ -43,6 +44,7 @@ type Target struct {
 	OptionAsAlt bool
 	OpenLink    func(link string) bool
 	OnKey       func(mods ui.Modifiers, key ui.Key) bool // takes a key before the shell
+	ScreenKeys  bool                                     // for Session.HoldCtrl and Press
 
 	// Dropped hears of a new shell that nobody waits for: Detach came before
 	// it was there. Its ID is "" if it couldn't be made. It may be nil.
@@ -78,6 +80,8 @@ type Session struct {
 	root           string
 	hostID         string
 	attempted      bool
+	holds          int        // of Ctrl so far
+	keys           *shellKeys // of Term's link, or nil
 
 	Term       *ui.Signal[*terminal.Terminal]
 	ID         *ui.Signal[string] // the daemon's, of the shell
@@ -86,7 +90,8 @@ type Session struct {
 	Exit       *ui.Signal[Exit]
 	Err        *ui.Signal[string] // why it couldn't be attached
 	Search     *ui.Signal[terminal.SearchStatus]
-	View       ui.Element // of Term, while it is shown
+	Ctrl       *ui.Signal[bool] // held for the next key; see HoldCtrl
+	View       ui.Element       // of Term, while it is shown
 }
 
 func New() *Session {
@@ -97,6 +102,7 @@ func New() *Session {
 		Exited:     ui.NewSignal(false),
 		Exit:       ui.NewSignal(Exit{}),
 		Err:        ui.NewSignal(""),
+		Ctrl:       ui.NewSignal(false),
 		Search:     ui.NewSignalFunc(terminal.SearchStatus{}, func(a, b terminal.SearchStatus) bool { return a == b }),
 	}
 }
@@ -135,6 +141,23 @@ func (s *Session) HostID() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.hostID
+}
+
+// SearchLabel says how a search for query in Term goes.
+func (s *Session) SearchLabel(query string) string {
+	status := s.Search.Get()
+	if t := s.Term.Get(); t != nil {
+		status = t.SearchStatus()
+	}
+	switch {
+	case status.Total > 0:
+		return fmt.Sprintf("%d of %d", status.Selected, status.Total)
+	case status.Searching:
+		return "Searching..."
+	case query != "":
+		return "No matches"
+	}
+	return "0/0"
 }
 
 // Unattached says that nothing is shown and nothing on its way, and that it
@@ -189,6 +212,7 @@ func (s *Session) detach(clearPending bool) {
 		cancel()
 	}
 	s.Term.Set(nil)
+	s.Ctrl.Set(false)
 	s.Connecting.Set(false)
 	if t != nil {
 		_ = t.Close()
@@ -402,7 +426,21 @@ func (s *Session) Attach(t Target) {
 			},
 		}
 
+		var onPaste func(transfer.Data) bool
+		if t.ScreenKeys {
+			wrappedConn.keys = newShellKeys(func(hold int) {
+				t.Post(func() {
+					if s.holds == hold {
+						s.Ctrl.Set(false)
+					}
+				})
+			})
+			go wrappedConn.keys.run(conn)
+			onPaste = func(transfer.Data) bool { s.HoldCtrl(false); return false }
+		}
+
 		term, err := terminal.New(terminal.Options{
+			OnPaste:          onPaste,
 			Conn:             wrappedConn,
 			Dir:              t.Dir,
 			ShellIntegration: true,
@@ -465,6 +503,7 @@ func (s *Session) Attach(t Target) {
 				s.armReadyTimerLocked(t, gen, readyFallbackDelay)
 			}
 			s.mu.Unlock()
+			s.keys = wrappedConn.keys
 			s.Term.Set(term)
 			s.ID.Set(sessionID)
 			s.Connecting.Set(false)
