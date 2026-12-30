@@ -1428,6 +1428,9 @@ func shortenMiddle(text string, limit int) string {
 func openFence(text string) string {
 	open := ""
 	for line := range strings.Lines(text) {
+		if strings.HasPrefix(line, "    ") || strings.HasPrefix(line, "\t") {
+			continue // Code without a fence.
+		}
 		line = strings.TrimSpace(line)
 		info := strings.TrimLeft(line, "`")
 		if info == line {
@@ -1435,7 +1438,7 @@ func openFence(text string) string {
 		}
 		run := line[:len(line)-len(info)]
 		switch {
-		case len(run) < 3:
+		case len(run) < 3 || len(run) > 16: // A longer one would take the room of the text.
 		case open == "" && !strings.Contains(info, "`"):
 			open = run
 		case open != "" && info == "" && strings.HasPrefix(run, open):
