@@ -479,3 +479,40 @@ func TestPhoneDriveNewFile(t *testing.T) {
 		t.Errorf("uploaded to the other hub: %q", hub.files)
 	}
 }
+
+// Unsaved edits are there again back on their hub, with what was typed while they
+// were being saved, and another hub's file of the same name has none of them.
+func TestPhoneDriveKeepsDraftsOfItsHub(t *testing.T) {
+	hub, st, sh, tt := drivePhone(t)
+	st.ActiveHub.ID = "a"
+	st.Notify()
+	advanceFrames(tt, 300*time.Millisecond)
+	volumes := st.DriveVolumes
+	use := func(id string) {
+		st.ResetForHubSwitch()
+		st.ActiveHub.ID = id
+		st.DriveVolumes = volumes
+		st.Notify()
+	}
+	f := openDriveFile(tt, sh, "plan.md")
+	press(t, tt, "Edit")
+	f.code.Buffer.Set("sent")
+	advanceFrames(tt, 300*time.Millisecond)
+	hub.hold = func(method string) {
+		if strings.HasPrefix(method, protocol.MethodDriveWrite) {
+			hub.hold = nil
+			f.code.Buffer.Set("sent, and typed on")
+			use("b")
+		}
+	}
+	press(t, tt, "Save")
+	advanceFrames(tt, 300*time.Millisecond)
+	if got := openDriveFile(tt, sh, "plan.md").code.Buffer.String(); got != "sent" || len(perHub(sh, newDriveUI).ModifiedIn("")) != 0 {
+		t.Errorf("the other hub's file shows %q", got)
+	}
+	use("a")
+	advanceFrames(tt, 300*time.Millisecond)
+	if got := openDriveFile(tt, sh, "plan.md"); got.code.Buffer.String() != "sent, and typed on" || got.code.ReadOnly || perHub(sh, newDriveUI).Modified("one", "plan.md") == nil {
+		t.Errorf("back on its hub it shows %q", got.code.Buffer.String())
+	}
+}

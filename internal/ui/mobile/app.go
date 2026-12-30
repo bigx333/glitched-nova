@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"math"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -42,6 +43,8 @@ const (
 // shell, composer, bottom sheets, onboarding/pairing form, and takeover drafts.
 type Shell struct {
 	hubForms // what is dropped when the hub changes
+	// hubDrafts has what perHub keeps for the hubs that aren't in use, by ID.
+	hubDrafts map[string]map[reflect.Type]any
 
 	// Primary navigation state.
 	ActiveTab      int
@@ -861,6 +864,7 @@ func RootView(st *state.AppState, s *Shell) ui.Element {
 		renderIssueSheets(st, s)
 		renderIssueFormSheet(st, s)
 		renderAutomationSheet(st, s)
+		renderMCPSheet(st, s)
 		renderThreadMenu(st, s)
 		renderConfirmSheet(st)
 	})
@@ -1779,7 +1783,7 @@ func (s *Shell) toastPlace() (top bool, offset float32) {
 	onPulls := s.ActiveTab == TabMore && s.Page.Key == pullsPage
 	onFiles := s.ActiveTab == TabMore && s.Page.Key == drivePage && parseDriveAt(s.Page.ID).file == ""
 	switch {
-	case s.ActiveThreadID != "" || s.ComposingNew || s.ActiveTab == TabChat || onPulls && s.Page.ID != "" || s.issues != nil && s.issues.open.Peek() != "":
+	case s.ActiveThreadID != "" || s.ComposingNew || s.ActiveTab == TabChat || onPulls && s.Page.ID != "" || s.ActiveTab == TabMore && s.Page.Key == diffsPage || s.issues != nil && s.issues.open.Peek() != "":
 		return true, NavBarHeight + 8
 	case s.ActiveTab == TabInbox || s.ActiveTab == TabIssues || onPulls || onFiles || s.ActiveTab == TabMore && s.Page.ID == "" && slices.Contains([]string{automationsPage, memoryPage}, s.Page.Key):
 		return false, TabBarHeight + ScreenMargin + FloatingButtonSize + 12
@@ -1934,8 +1938,9 @@ func (s *Shell) anySheetOpen() bool {
 		s.contextSheet != nil && s.contextSheet.Peek() ||
 		s.threadMenu != nil && s.threadMenu.open.Peek() ||
 		perHub(s, newAutomationsUI).form.Peek() ||
+		perHub(s, newExploreUI).form.Peek() ||
 		s.issues != nil && s.issues.sheetOpen() ||
-		perHub(s, newPullsUI).sheetOpen() ||
+		perHub(s, newPullsUI).sheetOpen() || perHub(s, newDiffsUI).sheetOpen() ||
 		perHub(s, newDriveUI).newSheet.Peek() || perHub(s, newDriveUI).fileSheet.Peek()
 }
 

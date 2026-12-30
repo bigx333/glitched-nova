@@ -2,6 +2,7 @@ package mobile
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"testing"
@@ -10,6 +11,8 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/panes"
+	"glitched-nova/internal/ui/pulls"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/visuals"
 )
@@ -169,6 +172,148 @@ func TestDraftsOutliveAHubSwitch(t *testing.T) {
 	}
 	if d := perHub(sh, newPullsUI).Drafts("pr1"); d.Review.Peek() != "For the review" || d.Event.Peek() != 0 {
 		t.Errorf("the review has %q and says %d", d.Review.Peek(), d.Event.Peek())
+	}
+}
+
+// Two hubs can have a thread or a pull request with the same ID. What one wrote
+// for one hub, or has sent there, doesn't show on the other.
+func TestDraftsOfHubsWithTheSameIDs(t *testing.T) {
+	hub, st, sh, tt := pullsPhone(t)
+	a, id, list, projects := st.ActiveHub, st.Pulls[0].ID, st.Pulls, st.Projects
+	b := a
+	b.ID = "hub-2"
+	use := func(h state.HubProfileView) {
+		st.ResetForHubSwitch()
+		st.ActiveHub, st.Pulls, st.Projects = h, list, projects
+		st.Touch(state.DomainData, state.DomainConnection)
+		tt.Frame()
+	}
+	drafts := func() *pulls.Drafts { return perHub(sh, newPullsUI).Drafts(id) }
+	drafts().Comment.Set("for a")
+	use(b)
+	if got := drafts().Comment.Peek(); got != "" {
+		t.Fatalf("b shows %q", got)
+	}
+	drafts().Comment.Set("for b")
+	use(a)
+	if got := drafts().Comment.Peek(); got != "for a" {
+		t.Errorf("back on a there is %q", got)
+	}
+	use(b)
+	if got := drafts().Comment.Peek(); got != "for b" {
+		t.Errorf("back on b there is %q", got)
+	}
+
+	// A comment is on its way while the user looks at the other hub.
+	use(a)
+	hub.during = func() {
+		use(b)
+		if perHub(sh, newPullsUI).Commenting(id)() {
+			t.Error("b waits for a's comment")
+		}
+		use(a)
+		if !perHub(sh, newPullsUI).Commenting(id)() {
+			t.Error("a's comment can be sent again")
+		}
+		use(b)
+	}
+	perHub(sh, newPullsUI).PostComment(st, id)
+	if len(hub.done) != 1 {
+		t.Fatalf("the hub was asked for %+v", hub.done)
+	}
+	if got := drafts().Comment.Peek(); got != "for b" {
+		t.Errorf("a's answer changed b's draft to %q", got)
+	}
+	use(a)
+	if got := drafts().Comment.Peek(); got != "" || perHub(sh, newPullsUI).Commenting(id)() {
+		t.Errorf("a has %q, which was sent", got)
+	}
+}
+
+// The form for a new pull request stays with its hub too, until it is opened.
+func TestNewPullOfAnotherHub(t *testing.T) {
+	hub, st, sh, tt := pullsPhone(t)
+	a, projects := st.ActiveHub, st.Projects
+	b := a
+	b.ID = "hub-2"
+	use := func(h state.HubProfileView) *pullsUI {
+		st.ResetForHubSwitch()
+		st.ActiveHub, st.Projects = h, projects
+		st.Touch(state.DomainData, state.DomainConnection)
+		tt.Frame()
+		return perHub(sh, newPullsUI)
+	}
+	ps := perHub(sh, newPullsUI)
+	ps.ChooseNewProject(st, projects[0].ID)
+	ps.NewTitle.Set("Work offline")
+	ps.NewBody.Set("Why")
+	if on := use(b); on.NewTitle.Peek() != "" || on.NewProject.Peek() != "" {
+		t.Errorf("b has %q of %q", on.NewTitle.Peek(), on.NewProject.Peek())
+	}
+	on := use(a)
+	if on.NewTitle.Peek() != "Work offline" || on.NewBody.Peek() != "Why" || on.NewProject.Peek() != projects[0].ID {
+		t.Fatalf("a has %q, %q of %q", on.NewTitle.Peek(), on.NewBody.Peek(), on.NewProject.Peek())
+	}
+	hub.during = func() { use(b) }
+	on.Create(st, func(string) { t.Error("b opens a's pull request") })
+	if on := use(a); on.NewTitle.Peek() != "" || on.NewBody.Peek() != "" || on.Creating()() {
+		t.Errorf("a still has %q, %q", on.NewTitle.Peek(), on.NewBody.Peek())
+	}
+}
+
+// A commit that ends while the user looks at another hub is over when they are
+// back, and its message gone. One that fails keeps it, and says why.
+func TestCommitEndsOnAnotherHub(t *testing.T) {
+	for _, fails := range []error{nil, errors.New("hook says no")} {
+		_, st, sh, tt := diffsPhone(t)
+		a, b := st.ActiveHub, st.ActiveHub
+		b.ID = "hub-2"
+		use := func(h state.HubProfileView) *panes.Changes {
+			st.ResetForHubSwitch()
+			st.ActiveHub = h
+			st.Touch(state.DomainConnection)
+			tt.Frame()
+			return perHub(sh, newDiffsUI).of("th-1")
+		}
+		ch := perHub(sh, newDiffsUI).of("th-1")
+		ch.CommitMsg.Set("For a")
+		perHub(sh, newDiffsUI).review("th-1").Draft().Set("A comment for a")
+		var answer func(error)
+		ch.Commit(st, func(_ time.Duration, _ func(context.Context) error, done func(error)) { answer = done }, "th-1", false, func() {})
+		if on := use(b); on.Busy.Peek() || on.CommitMsg.Peek() != "" || perHub(sh, newDiffsUI).review("th-1").Draft().Peek() != "" {
+			t.Errorf("b shows %q, busy %v", on.CommitMsg.Peek(), on.Busy.Peek())
+		}
+		if on := use(a); !on.Busy.Peek() {
+			t.Error("a can commit twice")
+		}
+		use(b)
+		answer(fails)
+		on, want, why := use(a), "", ""
+		if fails != nil {
+			want, why = "For a", fails.Error()
+		}
+		if on.Busy.Peek() || on.CommitMsg.Peek() != want || on.ActionErr.Peek() != why {
+			t.Errorf("after %v, a has %q and says %q, busy %v", fails, on.CommitMsg.Peek(), on.ActionErr.Peek(), on.Busy.Peek())
+		}
+		if got := perHub(sh, newDiffsUI).review("th-1").Draft().Peek(); got != "A comment for a" {
+			t.Errorf("the comment is %q", got)
+		}
+	}
+}
+
+// The hubs' IDs come after the first screen. That is no switch.
+func TestHubGetsItsIDLate(t *testing.T) {
+	_, st, sh, tt := pullsPhone(t)
+	st.ActiveHub.ID = ""
+	st.ResetForHubSwitch()
+	st.Touch(state.DomainConnection)
+	tt.Frame()
+	was := perHub(sh, newPullsUI)
+	st.ActiveHub.ID = "hub-1"
+	st.Touch(state.DomainConnection)
+	tt.Frame()
+	if perHub(sh, newPullsUI) != was {
+		t.Error("what the page had is gone")
 	}
 }
 

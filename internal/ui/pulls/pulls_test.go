@@ -25,7 +25,7 @@ type switchingHub struct {
 }
 
 func (h *switchingHub) Call(_ context.Context, method string, _, _ any) error {
-	if method == protocol.MethodPRMerge {
+	if method == protocol.MethodPRMerge || method == protocol.MethodPRComment {
 		h.during()
 	}
 	return nil
@@ -49,5 +49,32 @@ func TestAnswerOfTheLastHubIsDropped(t *testing.T) {
 	}
 	if m.Busy("a/b#1")() {
 		t.Fatal("it stays busy")
+	}
+}
+
+// What was sent while its hub is away is gone from the drafts that wait for the
+// hub. Where the next hub took them over, it may be sending the same text.
+func TestSentWhileItsHubIsAway(t *testing.T) {
+	for want, leave := range map[string]func(*State) *State{"": (*State).ForReturn, "Nice": (*State).OnlyDrafts} {
+		hub := &switchingHub{}
+		st := state.NewAppState(hub)
+		st.Pulls = []protocol.PullRequest{{ID: "a/b#1", Number: 1}}
+		m := New()
+		m.Drafts("a/b#1").Comment.Set("Nice")
+		var next *State
+		hub.during = func() {
+			next = leave(m)
+			if got := next.Commenting("a/b#1")(); got != (want == "") {
+				t.Errorf("want %q: on its way is %v", want, got)
+			}
+			st.ResetForHubSwitch()
+		}
+		m.PostComment(st, "a/b#1")
+		if next == nil {
+			t.Fatal("nothing was sent")
+		}
+		if got := next.Drafts("a/b#1").Comment.Peek(); got != want {
+			t.Errorf("the draft is %q, want %q", got, want)
+		}
 	}
 }
