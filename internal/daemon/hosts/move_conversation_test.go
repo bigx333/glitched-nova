@@ -275,4 +275,8 @@ func TestFailedMoveKeepsTheNewNameOfTheThread(t *testing.T) {
 	if _, err := e.hubMove(t, protocol.ThreadMoveHostParams{ThreadID: e.thread.ID, TargetHostID: h.ID, TargetProjectID: e.target.ID, ArchiveSource: true}); err == nil || !strings.Contains(err.Error(), `"Empty: My name"`) {
 		t.Errorf("moved: %v", err)
 	}
+	there, err := e.peer.Store().ListThreads(t.Context(), protocol.ThreadListParams{})
+	if err != nil || len(there.Threads) != 1 || there.Threads[0].Title != "Empty: My name" {
+		t.Errorf("threads there: %+v, %v", there.Threads, err)
+	}
 }

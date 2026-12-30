@@ -467,24 +467,26 @@ func refused(err error) bool {
 func notMoved(ctx context.Context, localStore *store.Store, cli *client.Client, th protocol.Thread, mark string, cause error) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
 	defer cancel()
-	if cli == nil {
-		if now, err := localStore.GetThread(ctx, th.ID); err == nil {
-			th = now // The user may have renamed it too.
+	get, update := localStore.GetThread, localStore.UpdateThread
+	if cli != nil {
+		get = func(ctx context.Context, id string) (protocol.Thread, error) {
+			now, err := cli.ThreadGet(ctx, id)
+			if err != nil {
+				return protocol.Thread{}, err
+			}
+			return *now, nil
 		}
-	} else if now, err := cli.ThreadGet(ctx, th.ID); err == nil && now != nil {
-		th = *now
+		update = func(ctx context.Context, p protocol.ThreadUpdateParams) (protocol.Thread, error) {
+			_, err := cli.ThreadUpdate(ctx, p)
+			return protocol.Thread{}, err
+		}
 	}
-	title := mark + ": " + th.Title
-	rename := protocol.ThreadUpdateParams{ID: th.ID, Title: &title}
-	var err error
-	if cli == nil {
-		_, err = localStore.UpdateThread(ctx, rename)
-	} else {
-		_, err = cli.ThreadUpdate(ctx, rename)
-	}
-	named := fmt.Sprintf("is now called %q", title)
-	if err != nil {
-		named = "may still have the same name"
+	named := fmt.Sprintf("(%s) may still have the same name", th.ID)
+	if now, err := get(ctx, th.ID); err == nil { // The user may have renamed it.
+		title := mark + ": " + now.Title
+		if _, err := update(ctx, protocol.ThreadUpdateParams{ID: th.ID, Title: &title}); err == nil {
+			named = fmt.Sprintf("is now called %q", title)
+		}
 	}
 	// A conflict, because a Captain made this way is still there.
 	return protocol.NewRPCError(protocol.ErrCodeConflict, fmt.Sprintf("the conversation didn't arrive, so the old thread stays active. The new one %s, and you can archive it: %v", named, cause), false)
