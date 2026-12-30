@@ -445,6 +445,10 @@ type AppState struct {
 	// (its browser pages) can go: its id as RemoveThread drops it, or ""
 	// for every thread on a hub switch. Wiring, kept across hub switches.
 	OnThreadGone func(threadID string)
+
+	// EndSignIn ends the last sign-in at a sandbox provider, if it still runs.
+	// It was begun for the hub on screen, and ends with a switch.
+	EndSignIn func()
 	// BeforeCloseShell, when set, ends the shell of a tab that the user closes
 	// and then calls closeTab, or doesn't if they want to keep it.
 	BeforeCloseShell func(threadID, tabID string, closeTab func())
