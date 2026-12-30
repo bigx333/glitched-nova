@@ -3,6 +3,7 @@ package state
 import (
 	"context"
 	"testing"
+	"time"
 
 	"glitched-nova/internal/protocol"
 )
@@ -20,35 +21,35 @@ func TestReadsDeferredForAThreadThatOnlyAPageRead(t *testing.T) {
 
 // An answer from before a thread was deleted or brought back must not list it.
 func TestArchivedCrewWithoutThoseThatLeftMeanwhile(t *testing.T) {
-	t.Run("archived again", func(t *testing.T) {
-		if got := archivedCrewAfter(func(st *AppState) {
-			st.NoteArchived(protocol.Thread{ID: "gone"})
-			st.NoteArchived(protocol.Thread{ID: "gone", Archived: true})
-		}); len(got) != 2 {
-			t.Errorf("archived crew %v", got)
-		}
-	})
-	for name, change := range map[string]func(*AppState){
-		"deleted":      func(st *AppState) { st.RemoveThread("gone") },
-		"brought back": func(st *AppState) { st.NoteArchived(protocol.Thread{ID: "gone"}) },
+	now := time.Now()
+	thread := func(archived bool, at time.Duration) protocol.Thread {
+		return protocol.Thread{ID: "one", Archived: archived, UpdatedAt: now.Add(at)}
+	}
+	for name, c := range map[string]struct {
+		change func(*AppState)
+		listed bool
+	}{
+		"deleted": {change: func(st *AppState) { st.RemoveThread("one") }},
+		"deleted, then a late answer": {change: func(st *AppState) {
+			st.RemoveThread("one")
+			st.NoteArchived(thread(true, 0))
+			st.NoteArchived(thread(false, -time.Minute))
+		}},
+		"brought back":            {change: func(st *AppState) { st.NoteArchived(thread(false, time.Minute)) }},
+		"archived again since":    {change: func(st *AppState) { st.NoteArchived(thread(false, -time.Minute)) }, listed: true},
+		"listed by the hub since": {change: func(st *AppState) { st.UpsertThread(thread(false, time.Minute)) }},
+		"another is still there":  {change: func(st *AppState) { st.NoteArchived(protocol.Thread{ID: "two", UpdatedAt: now}) }, listed: true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			if got := archivedCrewAfter(change); len(got) != 1 || got[0].ID != "kept" {
+			be := &crewBackend{list: []protocol.Thread{thread(true, 0)}}
+			st := NewAppState(be)
+			be.during = func() { c.change(st) } // The answer is on its way.
+			st.LoadArchivedCrew("cap", "crew:a", true)
+			if got := st.ArchivedCrewOf("cap").List; (len(got) == 1) != c.listed {
 				t.Errorf("archived crew %v", got)
 			}
 		})
 	}
-}
-
-func archivedCrewAfter(change func(*AppState)) []protocol.Thread {
-	be := &crewBackend{list: []protocol.Thread{{ID: "gone", Archived: true}, {ID: "kept", Archived: true}}}
-	st := NewAppState(be)
-	be.during = func() { // The answer is on its way as the thread changes.
-		be.during = nil
-		change(st)
-	}
-	st.LoadArchivedCrew("cap", "crew:a", true)
-	return st.ArchivedCrewOf("cap").List
 }
 
 type crewBackend struct {
@@ -59,8 +60,6 @@ type crewBackend struct {
 
 func (b *crewBackend) Call(_ context.Context, _ string, _, result any) error {
 	result.(*protocol.ThreadListResult).Threads = append([]protocol.Thread(nil), b.list...)
-	if b.during != nil {
-		b.during()
-	}
+	b.during()
 	return nil
 }

@@ -84,22 +84,13 @@ func (s *AppState) ThreadListed(id string) bool {
 			return false
 		}
 	}
-	for read := range s.readCopies(id) {
-		if read == th {
-			return false
-		}
-	}
-	return true
+	return th != s.read.byID[id]
 }
 
 // NoteArchived keeps what the hub said of a thread that its lists leave out, or
 // forgets the thread if it isn't archived any more.
 func (s *AppState) NoteArchived(th protocol.Thread) {
-	for read := range s.readCopies(th.ID) {
-		*read = th
-		s.Touch(DomainThreads)
-	}
-	s.leftArchivedCrew(th.ID, !th.Archived)
+	s.noteRead(th)
 	at := slices.IndexFunc(s.Archived.List, func(a protocol.Thread) bool { return a.ID == th.ID })
 	switch {
 	case at >= 0 && th.Archived:
@@ -108,15 +99,9 @@ func (s *AppState) NoteArchived(th protocol.Thread) {
 		s.Archived.List = slices.Delete(slices.Clone(s.Archived.List), at, at+1)
 	case th.Archived:
 		s.Archived.List = append(slices.Clone(s.Archived.List), th)
-	default:
-		return
 	}
 	s.Touch(DomainThreads)
 }
-
-// ThreadsRemoved counts the threads that were deleted, for who has to tell
-// whether an answer can still have one of them.
-func (s *AppState) ThreadsRemoved() int { return s.Archived.removed }
 
 // BringingBack reports whether the thread is on its way out of the archive.
 func (s *AppState) BringingBack(id string) bool { return s.Archived.back.Has(id)() }

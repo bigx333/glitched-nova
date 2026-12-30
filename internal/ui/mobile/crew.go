@@ -65,18 +65,12 @@ func (ch *threadChildren) load(st *state.AppState, threadID string) {
 	_, shared := st.CaptainRosters[threadID]
 	withCrew := ok && st.IsCaptain(*th) && !shared
 	var read state.CrewRead
-	removed := st.ThreadsRemoved()
 	// ReadCrew has a deadline of 15 seconds for each of the two.
 	runOnHubWithTimeout(st, 31*time.Second, func(ctx context.Context, hub state.Backend) error {
 		read = state.ReadCrew(ctx, hub, threadID, withCrew)
 		return nil
 	}, func(error) {
 		ch.loading = false
-		if st.ThreadsRemoved() != removed {
-			ch.seq = stale // The answer may still have the one that is gone.
-			st.Touch(state.DomainThreads)
-			return
-		}
 		ch.err, ch.crewErr = "", ""
 		if read.ChildrenErr != nil {
 			ch.err = read.ChildrenErr.Error()
@@ -121,10 +115,10 @@ func newCrewPageView(st *state.AppState, list *state.CrewList, ch *threadChildre
 	if !ok {
 		th = &protocol.Thread{ID: threadID}
 	}
-	read := st.CrewReadOf(threadID)
+	children, readCrew := st.CrewReadOf(threadID)
 	roster, known := st.CaptainRosters[threadID]
 	if !known {
-		roster, known = read.Crew, ch.crewLoaded
+		roster, known = readCrew, ch.crewLoaded
 	}
 	v.away = st.ReadsDeferred(threadID)
 	var crewIDs []string
@@ -157,7 +151,7 @@ func newCrewPageView(st *state.AppState, list *state.CrewList, ch *threadChildre
 			v.missing, v.crewErr = missing, ch.crewErr
 		}
 	}
-	roots, below := state.ThreadSubagents(threadID, crewIDs, roster, slices.Concat(st.Threads, st.Subagents), read.Children)
+	roots, below := state.ThreadSubagents(threadID, crewIDs, roster, slices.Concat(st.Threads, st.Subagents), children)
 	for _, r := range state.SubagentRows(roots, below) {
 		it := crewItem(st, state.CrewRow{Thread: r.Thread, NeedsYou: st.NeedsYou(r.Thread)})
 		it.depth = r.Depth

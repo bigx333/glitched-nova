@@ -44,10 +44,8 @@ func (s *AppState) KnownThread(id string) (*protocol.Thread, bool) {
 			}
 		}
 	}
-	for th := range s.readCopies(id) {
-		return th, true
-	}
-	return nil, false
+	th := s.read.byID[id]
+	return th, th != nil
 }
 
 // TryThreadChange shows a change of a thread at once and has the hub make

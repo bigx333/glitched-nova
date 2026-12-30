@@ -364,7 +364,7 @@ type AppState struct {
 	// alongside Captains on every thread hint. Read it via CaptainCrew.
 	CaptainRosters  map[string][]protocol.Thread
 	archivedCrew    map[string]*ArchivedCrew // by Captain, see LoadArchivedCrew
-	crewReads       map[string]CrewRead      // by thread, see NoteCrewRead
+	read            readThreads
 	PendingLaunches map[string]*PendingLaunch
 	launchRevs      map[string]int64  // newest Launch.Rev seen, by launch
 	branchSwitches  map[branchSwitchOf]*branchSwitch // while the hub has one
@@ -1748,7 +1748,7 @@ func (s *AppState) RemoveThread(id string) {
 	s.Subagents = slices.DeleteFunc(s.Subagents, func(th protocol.Thread) bool { return th.ID == id })
 	s.Archived.List = slices.DeleteFunc(s.Archived.List, func(th protocol.Thread) bool { return th.ID == id })
 	s.Archived.removed++
-	s.removeReadCopies(id)
+	s.forgetRead(id)
 	delete(s.ThreadErrors, id)
 	delete(s.UnsentMessages, id)
 	delete(s.ActiveReplyActions, id)
@@ -2925,7 +2925,7 @@ func (s *AppState) updateThreadCopies(threadID string, fn func(*protocol.Thread)
 			}
 		}
 	}
-	for th := range s.readCopies(threadID) {
+	if th := s.read.byID[threadID]; th != nil {
 		fn(th)
 		found = true
 	}
