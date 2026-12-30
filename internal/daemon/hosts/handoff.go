@@ -423,8 +423,11 @@ func sendConversation(ctx context.Context, mgr *Manager, hostID string, cli *cli
 		sending, cancel := context.WithTimeout(ctx, conversationAnswer)
 		res, err := cli.MessageSend(sending, p)
 		cancel()
+		if err == nil && (res == nil || res.Message == nil && res.Queued == nil) {
+			err = errors.New("the answer was empty")
+		}
 		switch {
-		case err == nil && res != nil && res.Message != nil:
+		case err == nil && res.Message != nil:
 			return cli, nil
 		case err == nil:
 			return cli, unclear("that machine took the conversation but hasn't put it in the new thread yet")
@@ -464,6 +467,13 @@ func refused(err error) bool {
 func notMoved(ctx context.Context, localStore *store.Store, cli *client.Client, th protocol.Thread, mark string, cause error) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
 	defer cancel()
+	if cli == nil {
+		if now, err := localStore.GetThread(ctx, th.ID); err == nil {
+			th = now // The user may have renamed it too.
+		}
+	} else if now, err := cli.ThreadGet(ctx, th.ID); err == nil && now != nil {
+		th = *now
+	}
 	title := mark + ": " + th.Title
 	rename := protocol.ThreadUpdateParams{ID: th.ID, Title: &title}
 	var err error

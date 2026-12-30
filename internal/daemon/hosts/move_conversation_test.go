@@ -118,6 +118,10 @@ func TestMoveKeepsTheThreadUntilTheConversationArrived(t *testing.T) {
 		res := protocol.NewErrorResponse(id, protocol.NewRPCError(protocol.ErrCodeForbidden, "not today", false))
 		return &res
 	}
+	empty := func(id uint64) *protocol.Response {
+		res, _ := protocol.NewOKResponse(id, protocol.MessageSendResult{})
+		return &res
+	}
 	var tries atomic.Int32
 	refuseAgain := func(id uint64) *protocol.Response {
 		if tries.Add(1) == 1 {
@@ -145,6 +149,7 @@ func TestMoveKeepsTheThreadUntilTheConversationArrived(t *testing.T) {
 		"fails there":          {onSend: broken, says: "it isn't known whether the conversation arrived (internal: disk is full)", there: 1, sends: 3},
 		"held back":            {onSend: withhold, says: "hasn't put it in the new thread yet", there: 1, sends: 1},
 		"one answer is lost":   {lost: 1, there: 1, sends: 2, arrived: 1},
+		"empty answer":         {onSend: empty, says: "it isn't known whether the conversation arrived (the answer was empty)", there: 1, sends: 3},
 		"lost, then refused":   {onSend: refuseAgain, lost: 1, says: "it isn't known whether the conversation arrived (forbidden: not today)", there: 1, sends: 2, arrived: 1},
 		"every answer is lost": {lost: 99, says: "it isn't known whether the conversation arrived", there: 1, sends: 3, arrived: 1},
 	} {
@@ -244,5 +249,30 @@ func TestMoveKeepsAThreadThatGotAMessageMeanwhile(t *testing.T) {
 	}
 	if old, err := e.hub.Store().GetThread(t.Context(), e.thread.ID); err != nil || old.Archived {
 		t.Errorf("the old thread is archived: %v, %v", old.Archived, err)
+	}
+}
+
+func TestFailedMoveKeepsTheNewNameOfTheThread(t *testing.T) {
+	e := newMoveEnv(t)
+	proxy := &sendProxy{onSend: func(id uint64) *protocol.Response {
+		there, err := e.peer.Store().ListThreads(context.Background(), protocol.ThreadListParams{})
+		if err != nil || len(there.Threads) != 1 {
+			t.Errorf("threads there: %+v, %v", there.Threads, err)
+			return nil
+		}
+		mine := "My name"
+		if _, err := e.peer.Store().UpdateThread(context.Background(), protocol.ThreadUpdateParams{ID: there.Threads[0].ID, Title: &mine}); err != nil {
+			t.Error(err)
+		}
+		res := protocol.NewErrorResponse(id, protocol.NewRPCError(protocol.ErrCodeForbidden, "not today", false))
+		return &res
+	}}
+	edge := proxy.start(t, e.peer)
+	h, err := e.cli.HostAdd(t.Context(), protocol.HostAddParams{Name: "Edge", Transport: protocol.HostTransportDirect, HTTPURL: edge, WSURL: "ws" + strings.TrimPrefix(edge, "http") + "/ws", Token: e.peer.Tokens().Full})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.hubMove(t, protocol.ThreadMoveHostParams{ThreadID: e.thread.ID, TargetHostID: h.ID, TargetProjectID: e.target.ID, ArchiveSource: true}); err == nil || !strings.Contains(err.Error(), `"Empty: My name"`) {
+		t.Errorf("moved: %v", err)
 	}
 }
