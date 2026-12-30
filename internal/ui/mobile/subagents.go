@@ -78,12 +78,12 @@ func renderSubagentsLine(s *Shell, it inboxItem) {
 // is.
 func renderSubagentRow(st *state.AppState, s *Shell, sub protocol.Thread, depth int) {
 	p := theme.Current()
-	title, meta, ink := sub.Title, state.SubagentLine(sub), p.TextMuted
+	title, meta, ink := sub.Title, state.SubagentLine(sub), theme.Roles.TextMuted
 	if title == "" {
 		title = "Subagent"
 	}
 	if threadNeedsYou(st, sub) {
-		meta, ink = st.AttentionLabel(sub), p.WarningInk
+		meta, ink = st.AttentionLabel(sub), theme.ToneInk(theme.ToneWarning)
 	}
 	place, status := st.HostPlace(sub.HostID), threadStatus(st, state.SubagentForGlyph(sub))
 	says := meta
@@ -102,7 +102,7 @@ func renderSubagentRow(st *state.AppState, s *Shell, sub protocol.Thread, depth 
 	PressFill(row, p).Children(func() {
 		StatusGlyph(status)
 		ui.Column().Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Gap(2)).Children(func() {
-			Label(RowTitle, title, p.TextSecondary).Style(style.SingleLine(true), style.Width(style.Fill))
+			Label(RowTitle, title, theme.Roles.TextSecondary).Style(style.SingleLine(true), style.Width(style.Fill))
 			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center)).Children(func() { metaWithPlace(meta, ink, place) })
 		})
 	})
