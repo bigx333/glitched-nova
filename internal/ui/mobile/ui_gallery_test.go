@@ -551,7 +551,7 @@ func threadsScenes() []mobileScene {
 		scene("archived", func(_ *mobileGallery, m *threadsUI) { m.ViewTab.Set(threads.ViewArchived) })
 		scene("select", selected)
 		scene("more", func(g *mobileGallery, m *threadsUI) { selected(g, m); g.tap("More for selected") })
-		scene("filter", func(g *mobileGallery, m *threadsUI) { m.TagFilter.Set("phone"); m.FolderFilter.Set("f2"); g.settle(); g.tap("Filter · 2") })
+		scene("filter", func(g *mobileGallery, m *threadsUI) { m.TagFilter.Set("g1"); m.FolderFilter.Set("f2"); g.settle(); g.tap("Filter · 2") })
 		if w == galWidth {
 			scene("empty", func(_ *mobileGallery, m *threadsUI) { m.ViewTab.Set(threads.ViewPinned); m.Search.Set("zebra") })
 		}
