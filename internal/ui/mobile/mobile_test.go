@@ -536,7 +536,7 @@ func seededAppState(be *mockMobileBackend, hubs *mockMobileHubs) *state.AppState
 	}
 	st.Hosts = []protocol.Host{
 		{ID: "local", Name: "Prod VPS", Kind: protocol.HostKindLocal, Status: protocol.HostStatusOnline, IsLocal: true, Platform: "linux", Arch: "amd64"},
-		{ID: "host-boat-1", Name: "boat-worker", Kind: protocol.HostKindSandbox, Status: protocol.HostStatusOnline, Platform: "linux", Arch: "amd64"},
+		{ID: "host-boat-1", Name: "boat-worker", Kind: protocol.HostKindSandbox, Enabled: true, Status: protocol.HostStatusOnline, Platform: "linux", Arch: "amd64"},
 	}
 	st.Sandboxes = []protocol.SandboxInstance{
 		{ID: "sb-1", ProviderID: protocol.SandboxProviderBoat, HostID: "host-boat-1", Name: "boat-worker", State: "running", Size: "default"},
@@ -747,9 +747,17 @@ func TestOpenThreadSendMessageAndBottomSheets(t *testing.T) {
 		t.Fatalf("expected 1 SendMessage call, got %d", len(sent))
 	}
 	if sent[0].ThreadID != "th-1" || sent[0].Text != "Ship Android APK build" ||
-		sent[0].ModelID != "gpt-5-codex" || sent[0].Effort != protocol.EffortHigh ||
-		sent[0].PermissionMode != protocol.PermissionFullAccess {
+		sent[0].ModelID != "gpt-5-codex" || sent[0].Effort != protocol.EffortHigh {
 		t.Fatalf("unexpected SendMessage params: %+v", sent[0])
+	}
+	// The hub has the access from the picker, so the message doesn't name it.
+	be.mu.Lock()
+	picked := slices.ContainsFunc(be.updated, func(p protocol.ThreadUpdateParams) bool {
+		return p.ID == "th-1" && p.PermissionMode != nil && *p.PermissionMode == protocol.PermissionFullAccess
+	})
+	be.mu.Unlock()
+	if !picked || sent[0].PermissionMode != "" {
+		t.Fatalf("access: the hub was told %v, the message says %q", picked, sent[0].PermissionMode)
 	}
 
 	// Tap Back button to return cleanly to Inbox.
@@ -1079,11 +1087,20 @@ func TestClarifyTakeoverAndProjectSheet(t *testing.T) {
 	}
 }
 
+func countText(tt *ui.Tester, text string) (n int) {
+	for _, got := range tt.Texts() {
+		if got == text {
+			n++
+		}
+	}
+	return n
+}
+
 func TestMobileThreeModeAccessPickerNoPlanOnly(t *testing.T) {
 	be := &mockMobileBackend{}
 	hubs := &mockMobileHubs{}
 	st := seededAppState(be, hubs)
-	// Seed legacy PermissionPlan to ensure it maps cleanly to Ask for approval.
+	// The sheet has no Plan, but a thread that has it says so.
 	st.Threads[0].PermissionMode = protocol.PermissionPlan
 
 	sh := NewShell()
@@ -1093,12 +1110,12 @@ func TestMobileThreeModeAccessPickerNoPlanOnly(t *testing.T) {
 
 	tt := newPhoneTester(st, sh)
 
-	// Composer pill shows Ask for approval (never Plan / Plan only).
-	if _, ok := tt.Find("Access Ask for approval"); !ok {
-		t.Fatalf("expected legacy Plan thread normalized to 'Access Ask for approval'; texts=%q", tt.Texts())
+	if _, ok := tt.Find("Access Plan"); !ok {
+		t.Fatalf("expected the Plan thread to show 'Access Plan'; texts=%q", tt.Texts())
 	}
 
-	tapByLabel(t, tt, "Access Ask for approval")
+	onPill := countText(tt, "Plan")
+	tapByLabel(t, tt, "Access Plan")
 	advanceFrames(tt, 600*time.Millisecond)
 
 	for _, want := range []string{"Ask for approval", "Approve for me", "Full access"} {
@@ -1106,7 +1123,7 @@ func TestMobileThreeModeAccessPickerNoPlanOnly(t *testing.T) {
 			t.Fatalf("expected access option %q; texts=%q", want, tt.Texts())
 		}
 	}
-	if tt.HasText("Plan") || tt.HasText("Plan only") {
+	if countText(tt, "Plan") != onPill || tt.HasText("Plan only") {
 		t.Fatalf("expected no Plan / Plan only option in mobile access picker; texts=%q", tt.Texts())
 	}
 
@@ -1755,6 +1772,16 @@ func TestMobileNewCaptainRequiresProject(t *testing.T) {
 	if callCount != 0 {
 		t.Fatalf("expected 0 RPC calls when launching mobile cloud Captain without Git remote URL, got %d", callCount)
 	}
+
+	// 4. A sandbox that is disabled after it was chosen can't be used.
+	st.Hosts = append(st.Hosts, protocol.Host{ID: "box", Name: "Box", Kind: protocol.HostKindSandbox})
+	sh.NewCaptainHostID = "box"
+	st.Notify()
+	sh.touch()
+	tt.Frame()
+	if launchInfo, _ = tt.AccessByRole(ui.RoleButton, "Launch Captain"); !launchInfo.Disabled || !tt.HasText("Box is disabled. Choose another host.") {
+		t.Fatalf("launch %+v; texts=%q", launchInfo, tt.Texts())
+	}
 }
 
 func TestMobileSandboxHideOrphanCleanupAndExtendedTimeouts(t *testing.T) {
@@ -1762,7 +1789,7 @@ func TestMobileSandboxHideOrphanCleanupAndExtendedTimeouts(t *testing.T) {
 	hubs := &mockMobileHubs{}
 	st := seededAppState(be, hubs)
 	st.Hosts = append(st.Hosts, protocol.Host{
-		ID: "host-vps-1", Name: "dev-vps", Kind: protocol.HostKindMachine, Status: protocol.HostStatusOnline, Platform: "linux", Arch: "amd64",
+		ID: "host-vps-1", Name: "dev-vps", Kind: protocol.HostKindMachine, Enabled: true, Status: protocol.HostStatusOnline, Platform: "linux", Arch: "amd64",
 	})
 	for i := range st.Hosts {
 		if st.Hosts[i].ID == "host-boat-1" {

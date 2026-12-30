@@ -5,6 +5,7 @@ import (
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"glitched-nova/internal/ui/chat"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
 	"glitched-nova/internal/ui/thread"
@@ -97,6 +98,33 @@ func renderLimitNotice(st *state.AppState, threadID string) {
 				Children(func() {
 					theme.Icon("exclamationmark.octagon", 16, danger.Solid).Style(style.NoShrink(true))
 					Label(Body, text, danger.Ink).Style(style.Grow(1), style.Basis(0))
+				})
+		})
+	})
+}
+
+// renderArchivedNotice says above the composer that the thread is archived.
+func renderArchivedNotice(st *state.AppState, s *Shell, threadID string) {
+	chat.ArchivedNotice(st, threadID, func() {
+		s.seen = threadID
+		ui.OnCleanup(func() {
+			if th, ok := chatThread(st, threadID); ok && !th.Archived {
+				s.seen = "" // it was brought back
+			}
+		})
+		ui.Column().Key("mobile-archived-"+threadID).Style(style.Width(style.Fill), style.Padding(4, 12, 2, 12), style.NoShrink(true)).Children(func() {
+			ui.Row().Style(style.Width(style.Fill), style.Padding(4, 4, 4, 12), style.Gap(8), style.Radius(RadiusControl), style.Align(style.Center),
+				style.Background(func() style.Color { return theme.Current().Tone(theme.ToneNeutral).Soft })).
+				Children(func() {
+					theme.Icon("tray.full", 16, style.Palette.TextMuted).Style(style.NoShrink(true))
+					Label(Body, chat.ArchivedTitle, style.Color{}).Style(style.Grow(1), style.Basis(0), style.MinWidth(0),
+						style.TextColor(func() style.Color { return theme.Current().Tone(theme.ToneNeutral).Ink }))
+					ui.DynamicOn(func() bool { return st.BringingBack(threadID) }, func(busy bool) {
+						Button("mobile-archived-back-"+threadID, ButtonSpec{Variant: ButtonTonal, Compact: true, Label: chat.Unarchive, Loading: busy, Disabled: busy}).OnClick(func() {
+							mygo.Haptics.Selection()
+							st.BringBack(threadID)
+						})
+					})
 				})
 		})
 	})

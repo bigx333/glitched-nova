@@ -24,6 +24,7 @@ func (b BoatStatus) IsDeleted() bool { return b.Label == machineDeletedLabel }
 // SetHosts takes a host list from the hub.
 func (s *AppState) SetHosts(res protocol.HostListResult) {
 	s.Hosts, s.DeletedMachines = res.Hosts, res.Deleted
+	s.leaveDisabled()
 }
 
 // DeletedMachine returns the deleted machine that had hostID.

@@ -43,7 +43,7 @@ func renderMessageFile(st *state.AppState, s *Shell, threadID, key string, f thr
 		mygo.Haptics.Selection()
 		switch part.Type {
 		case "diff_ref":
-			s.openDiffs(st, threadID, part.Path)
+			s.openDiffFromChat(st, threadID, part.Path)
 		case "drive_ref":
 			if panes.OpenImageFile(st, threadID, state.PaneTab{Kind: state.PaneDriveFile, ResourceID: part.VolumeID, Path: part.Path}) {
 				return

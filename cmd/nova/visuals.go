@@ -225,8 +225,8 @@ func newVisualRuntime(
 			if prompt == "" || strings.TrimSpace(threadID) == "" || backend == nil {
 				return
 			}
-			timeout, hub := st.MessageTimeout(threadID, 15*time.Second), st.PinHub()
-			go func() {
+			timeout := st.MessageTimeout(threadID, 15*time.Second)
+			send := func(hub state.Backend) {
 				ctx, cancel := context.WithTimeout(context.Background(), timeout)
 				defer cancel()
 				res, err := hub.SendMessage(ctx, protocol.MessageSendParams{
@@ -245,7 +245,8 @@ func newVisualRuntime(
 						st.Touch(state.DomainMessages, state.DomainThreads)
 					}
 				})
-			}()
+			}
+			st.AfterAccessPick(threadID, func(hub state.Backend) { go send(hub) })
 		},
 		OpenFile: func(threadID, path string, line int) {
 			if strings.TrimSpace(path) == "" {

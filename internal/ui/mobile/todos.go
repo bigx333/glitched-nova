@@ -2,6 +2,7 @@ package mobile
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/egoist/mygo"
 	mygostyle "github.com/egoist/mygo/style"
@@ -62,8 +63,7 @@ func renderTodoStrip(st *state.AppState, s *Shell, threadID string) {
 				}).
 				OnClick(func() {
 					mygo.Haptics.Selection()
-					s.TodoSheetOpen = true
-					s.todoSheetSig.Set(true)
+					s.openTodos(st, threadID)
 				})
 			PressFill(row, theme.Palette{}).Children(func() {
 				Label(MetaStrong, "To-dos", mygostyle.Color{}).Style(mygostyle.SingleLine(true), mygostyle.NoShrink(true))
@@ -78,6 +78,15 @@ func renderTodoStrip(st *state.AppState, s *Shell, threadID string) {
 			theme.Divider()
 		})
 	})
+}
+
+// openTodos shows the to-dos of a thread over its chat.
+func (s *Shell) openTodos(st *state.AppState, threadID string) {
+	if s.currentChatThreadID(st) != threadID {
+		s.openThread(st, threadID)
+	}
+	s.TodoSheetOpen = true
+	s.todoSheetSig.Set(true)
 }
 
 // renderTodoSheet is the whole to-do list of the open chat's agent.
@@ -109,11 +118,40 @@ func renderTodoSheet(st *state.AppState, s *Shell) {
 					})
 				}
 			})
+			// Up here, so that the keyboard doesn't cover it.
+			sheetInset().Style(mygostyle.Padding(0, ScreenMargin, 12, ScreenMargin)).Children(func() { renderTodoAdd(st, threadID) })
 			ui.ScrollView().Key("mobile-todo-scroll").Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.Width(mygostyle.Fill)).Children(func() {
 				sheetInset().Style(mygostyle.Padding(0, ScreenMargin, sheetScrollBottom, ScreenMargin)).Children(func() {
 					renderTodoList(st, threadID)
 				})
 			})
+		})
+	})
+}
+
+// renderTodoAdd is a button until it is tapped: a sheet focuses its first
+// field, and the keyboard would cover the list each time it opens.
+func renderTodoAdd(st *state.AppState, threadID string) {
+	title, writing := ui.NewSignal(""), ui.NewSignal(false)
+	add := func() {
+		if _, ok := chatThread(st, threadID); ok && st.AddThreadTodo(threadID, title.Peek()) {
+			mygo.Haptics.Light()
+			title.Set("")
+		}
+	}
+	ui.Show(writing.Get, func() {
+		in := Field("mobile-todo-add", title, FieldSpec{Trailing: func() {
+			ui.DynamicOn(func() bool { return strings.TrimSpace(title.Get()) == "" }, func(empty bool) {
+				Button("mobile-todo-add-go", ButtonSpec{Variant: ButtonGhost, Compact: true, Label: "Add", AccessLabel: "Save to-do", Disabled: empty}).OnClick(add)
+			})
+		}}).Placeholder("Add a to-do…").ReturnKey(ui.ReturnDone).OnSubmit(add)
+		in.Label("New to-do")
+		in.AutoFocus()
+	}, func() {
+		Button("mobile-todo-new", ButtonSpec{Variant: ButtonSecondary, Icon: "plus", Label: "Add a to-do"}).
+			Style(mygostyle.Width(mygostyle.Fill)).OnClick(func() {
+			mygo.Haptics.Selection()
+			writing.Set(true)
 		})
 	})
 }
@@ -144,6 +182,19 @@ func renderTodoList(st *state.AppState, threadID string) {
 }
 
 func renderTodoRow(st *state.AppState, threadID string, i int, td protocol.TodoItem) {
+	if i > 0 {
+		theme.Divider().Style(mygostyle.Margin(0, 0, 0, ScreenMargin+todoBox+rowGap))
+	}
+	ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(0, 4, 0, 0), mygostyle.Align(mygostyle.Start)).Children(func() {
+		renderTodoTick(st, threadID, i, td)
+		Button("mobile-todo-delete", ButtonSpec{Variant: ButtonGhost, Compact: true, Icon: "trash", AccessLabel: "Delete " + td.Title}).Style(mygostyle.Margin(4, 0)).OnClick(func() {
+			mygo.Haptics.Light()
+			st.RemoveThreadTodo(threadID, i, td)
+		})
+	})
+}
+
+func renderTodoTick(st *state.AppState, threadID string, i int, td protocol.TodoItem) {
 	status := func() string {
 		if todos := chatTodos(st, threadID); i < len(todos) {
 			return todos[i].Status
@@ -151,11 +202,8 @@ func renderTodoRow(st *state.AppState, threadID string, i int, td protocol.TodoI
 		return td.Status
 	}
 	done := func() bool { return status() == "completed" }
-	if i > 0 {
-		theme.Divider().Style(mygostyle.Margin(0, 0, 0, ScreenMargin+todoBox+rowGap))
-	}
 	row := ui.Row().Key("mobile-todo-row").
-		Style(mygostyle.Width(mygostyle.Fill), mygostyle.MinHeight(RowHeight), mygostyle.Padding(15, ScreenMargin), mygostyle.Gap(rowGap), mygostyle.Align(mygostyle.Start)).
+		Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0), mygostyle.MinHeight(RowHeight), mygostyle.Padding(15, 0, 15, ScreenMargin), mygostyle.Gap(rowGap), mygostyle.Align(mygostyle.Start)).
 		Focusable().Role(ui.RoleCheckBox).Label(td.Title).Checked(done).
 		OnClick(func() {
 			mygo.Haptics.Selection()
