@@ -501,12 +501,12 @@ func TestCrewOnTheHubWhoseFirstMessageFails(t *testing.T) {
 		t.Errorf("the thread = %+v, %v", th, err)
 	}
 
-	sql(`CREATE TRIGGER full BEFORE INSERT ON threads BEGIN SELECT RAISE(ABORT, 'no room'); END`)
+	sql(`CREATE TRIGGER broken BEFORE INSERT ON threads BEGIN INSERT INTO nowhere VALUES (1); END`)
 	if p, res, err = start("Tester"); err != nil {
 		t.Fatal(err)
 	}
 	waitLaunch(t, f.app, p.ID, protocol.LaunchFailed)
-	sql(`DROP TRIGGER full`)
+	sql(`DROP TRIGGER broken`)
 	_, err = f.app.ThreadArchive(ctx, protocol.ThreadToggleParams{ID: res.Thread.ID, Value: true})
 	wantOK(t, "archiving one that was never made", err)
 	if l := launchByID(t, f.app, p.ID); l != nil {
