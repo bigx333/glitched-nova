@@ -230,10 +230,11 @@ func (s *Server) routePeerSubagent(ctx context.Context, t protocol.Thread, p pee
 		draft.WorktreePath = ""
 		p.Draft = &draft
 	}
+	watched := false // by this call
 	if p.Start != nil || p.Message != nil {
 		// The peer may accept a turn even if the caller disconnects before its
 		// response arrives. Register the watch before crossing that boundary.
-		if err := s.store.SetPeerActive(ctx, t.ID, true); err != nil {
+		if watched, err = s.store.SetPeerActive(ctx, t.ID, true); err != nil {
 			return r, err
 		}
 	}
@@ -244,11 +245,12 @@ func (s *Server) routePeerSubagent(ctx context.Context, t protocol.Thread, p pee
 		return p, err
 	}), &r); err != nil {
 		// Clear the durable watch only on a definitive peer rejection. Leave
-		// ambiguous transport failures active so watchSubagentPeers reconciles.
+		// ambiguous transport failures active so watchSubagentPeers reconciles,
+		// and so an earlier start whose answer was lost: it may run there.
 		isPoll := p.Start == nil && p.Message == nil && p.Diff == nil && p.Publish == nil && p.Stop == nil && p.Acknowledge == nil
-		if (p.Start != nil && isDefinitivePeerRejection(err)) || (isPoll && t.Subagent.Status == protocol.SubagentStatusDraft && isPeerNotFound(err)) {
+		if (p.Start != nil && watched && isDefinitivePeerRejection(err)) || (isPoll && t.Subagent.Status == protocol.SubagentStatusDraft && isPeerNotFound(err)) {
 			bg := context.WithoutCancel(ctx)
-			_ = s.store.SetPeerActive(bg, t.ID, false)
+			_, _ = s.store.SetPeerActive(bg, t.ID, false)
 			s.engine.ReleaseSubagentAncestors(bg, t.ParentThreadID, t.ActiveRunID)
 		}
 		return r, err
@@ -419,7 +421,7 @@ func (s *Server) routeNestedSubagent(ctx context.Context, parent protocol.Thread
 		if ownerID := owners[t.ID]; ownerID != "" && (req.Method == protocol.MethodSubagentStart || req.Method == protocol.MethodSubagentMessage) {
 			unlock := s.subagentPeerLocks.Lock(ownerID)
 			defer unlock()
-			if err := s.store.SetPeerActive(ctx, ownerID, true); err != nil {
+			if _, err := s.store.SetPeerActive(ctx, ownerID, true); err != nil {
 				return nil, true, err
 			}
 		}
@@ -510,7 +512,7 @@ func (s *Server) proxyRemoteThreadCommand(ctx context.Context, threadID, hostID,
 		if ownerID != "" {
 			unlock := s.subagentPeerLocks.Lock(ownerID)
 			defer unlock()
-			if err := s.store.SetPeerActive(ctx, ownerID, true); err != nil {
+			if _, err := s.store.SetPeerActive(ctx, ownerID, true); err != nil {
 				return nil, err
 			}
 		}

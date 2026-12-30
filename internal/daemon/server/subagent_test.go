@@ -1,6 +1,7 @@
 package server_test
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -451,5 +452,43 @@ func TestADraftWithoutAnAccessStartsWithTheHubsDefault(t *testing.T) {
 	}
 	if got, err := user.ThreadUpdate(ctx, protocol.ThreadUpdateParams{ID: parent.ID, PermissionMode: &none}); err != nil || got.PermissionMode != "" {
 		t.Errorf("cleared here: %+v, %v", got, err)
+	}
+}
+
+// A start that never went out leaves nothing to watch, unless an earlier one
+// may have arrived: its answer was lost, so only the machine knows.
+func TestAStartThatNeverWentOutKeepsAnEarlierWatch(t *testing.T) {
+	ctx := t.Context()
+	hub, peer := startTestServer(t), startTestServer(t)
+	user := newConnectedClient(t, hub, hub.Tokens().Full, protocol.ScopeFull)
+	host, err := user.HostAdd(ctx, protocol.HostAddParams{Name: "worker", Transport: protocol.HostTransportDirect, HTTPURL: peer.URL(), WSURL: peer.WSURL(), Token: peer.Tokens().Full})
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent, err := user.ThreadCreate(ctx, protocol.ThreadCreateParams{Title: "Parent", ProviderID: provider.MockDriverID, ModelID: "mock-sonnet"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var drafts []string
+	for _, title := range []string{"First", "Again"} {
+		d, err := user.SubagentDraft(ctx, protocol.SubagentDraftParams{ParentThreadID: parent.ID, Title: title, Prompt: "inspect", HostID: host.ID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		drafts = append(drafts, d.Thread.ID)
+	}
+	if _, err := hub.Store().SetPeerActive(ctx, drafts[1], true); err != nil {
+		t.Fatal(err)
+	}
+	down, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	_ = peer.Shutdown(down)
+	for _, id := range drafts {
+		if _, err := user.SubagentStart(ctx, protocol.SubagentStartParams{ParentThreadID: parent.ID, Ref: id, Placement: protocol.SubagentPlacementFresh}); err == nil {
+			t.Fatal("it started on a machine that is off")
+		}
+	}
+	if ids, err := hub.Store().ActivePeerSubagents(ctx); err != nil || len(ids) != 1 || ids[0] != drafts[1] {
+		t.Errorf("the hub watches %v, %v; want only %s", ids, err, drafts[1])
 	}
 }

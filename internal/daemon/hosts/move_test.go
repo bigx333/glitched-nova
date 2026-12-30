@@ -280,3 +280,34 @@ func TestACallThatCantBeMadeIsNotSent(t *testing.T) {
 		t.Errorf("the machine has %+v, %v", threads, err)
 	}
 }
+
+// Whatever goes wrong before the request is on its way, the caller knows that
+// it did nothing. What the machine answers is something else.
+func TestWhatFailsBeforeTheRequestIsNotSent(t *testing.T) {
+	e := newMoveEnv(t)
+	call := func(ctx context.Context, hostID string, at hosts.AtSend) error {
+		_, err := e.hub.Hosts().ProxyRPC(ctx, hostID, protocol.MethodThreadGet, at)
+		return err
+	}
+	params := func(context.Context) (any, error) { return protocol.IDParams{ID: "thr_none"}, nil }
+	if err := call(t.Context(), e.peer.HostID(), params); err == nil || errors.Is(err, hosts.ErrNotSent) {
+		t.Errorf("answered: %v", err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	err := call(ctx, e.peer.HostID(), func(ctx context.Context) (any, error) {
+		cancel()
+		return params(ctx)
+	})
+	if !errors.Is(err, hosts.ErrNotSent) || !errors.Is(err, context.Canceled) {
+		t.Errorf("out of time after the parameters: %v", err)
+	}
+	if err := call(t.Context(), "host_unknown", params); !errors.Is(err, hosts.ErrNotSent) {
+		t.Errorf("no such machine: %v", err)
+	}
+	down, stop := context.WithTimeout(t.Context(), 5*time.Second)
+	defer stop()
+	_ = e.peer.Shutdown(down)
+	if err := call(down, e.peer.HostID(), params); !errors.Is(err, hosts.ErrNotSent) {
+		t.Errorf("the machine is off: %v", err)
+	}
+}

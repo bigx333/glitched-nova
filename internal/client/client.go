@@ -393,17 +393,29 @@ func via(ctx context.Context, method string) []string {
 	return r.Passed
 }
 
+// ErrNotSent says that a request never went out, so it can't have done anything.
+// An error of the sending itself or of the answer leaves that open.
+var ErrNotSent = errors.New("nothing was sent")
+
+type notSentError struct{ error }
+
+func (e notSentError) Unwrap() error        { return e.error }
+func (e notSentError) Is(target error) bool { return target == ErrNotSent }
+
+// NotSent is err for a request that never went out.
+func NotSent(err error) error { return notSentError{err} }
+
 // CallWithCommandID invokes a unary NDJSON RPC method carrying an explicit
 // idempotence commandId.
 func (c *Client) CallWithCommandID(ctx context.Context, method, commandID string, params any, result any) error {
 	if err := ctx.Err(); err != nil {
-		return err
+		return NotSent(err)
 	}
 	ctx, done := c.patient(ctx, method, params)
 	defer done()
 	rawParams, err := protocol.MarshalParams(params)
 	if err != nil {
-		return fmt.Errorf("marshal params for %s: %w", method, err)
+		return NotSent(fmt.Errorf("marshal params for %s: %w", method, err))
 	}
 
 	id := c.nextID.Add(1)
@@ -415,7 +427,7 @@ func (c *Client) CallWithCommandID(ctx context.Context, method, commandID string
 	c.pendingMu.Lock()
 	if c.isClosed() {
 		c.pendingMu.Unlock()
-		return ErrClientClosed
+		return NotSent(ErrClientClosed)
 	}
 	c.pending[id] = op
 	c.pendingMu.Unlock()
@@ -1097,12 +1109,16 @@ func (c *Client) teardownCurrentConn() {
 // allows. On an error the call is no longer pending.
 func (c *Client) sendRequest(ctx context.Context, req protocol.Request) error {
 	out, m, err := c.enqueue(req)
-	if err == nil {
+	if err != nil {
+		err = NotSent(err)
+	} else {
 		select {
 		case err = <-m.sent:
 		case <-ctx.Done():
 			err = ctx.Err()
-			if !out.drop(m) {
+			if out.drop(m) {
+				err = NotSent(err)
+			} else {
 				// It still goes out whole, so the daemon must be told.
 				_ = c.post(protocol.NewCancel(req.ID))
 			}
