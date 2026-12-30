@@ -48,6 +48,9 @@ func KeepCurrent(st *state.AppState, now func() time.Time, open func() bool) *ui
 	}, func(cur, prev pollState) {
 		now := now()
 		stop()
+		if st.HubSwitching { // The answer could still be the old hub's.
+			return
+		}
 		// If the first load failed, nothing else may fetch until a reconnect:
 		// retry here (polls back off failures) and wake for the next attempt.
 		if _, failed := st.RateLimitRetryIn(now); failed && cur.winActive {

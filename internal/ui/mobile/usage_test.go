@@ -8,10 +8,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/theme"
 )
 
 // usageHub answers what the hub knows about usage limits.
@@ -128,13 +130,19 @@ func TestPhoneShowsUsageOfEachAccount(t *testing.T) {
 	wantUsage(t, tt, "a minute later", "Resets in 2 hr 7 min")
 
 	// Another hub has other accounts.
+	st.HubSwitching = true
+	before = be.calls
 	st.ResetForHubSwitch()
-	st.Connection = state.ConnReconnecting
-	st.Touch(state.DomainConnection, state.DomainData)
 	tt.Frame()
-	wantUsage(t, tt, "between hubs", "The hub can't be reached")
+	if be.calls != before {
+		t.Error("asked for usage before the switch was done")
+	}
+	st.Connection = state.ConnReconnecting
+	st.Touch(state.DomainConnection)
+	tt.Frame()
+	wantUsage(t, tt, "between hubs", "Usage limits appear when")
 	be.list = []protocol.ProviderRateLimits{usageOf("codex", "local", 77, 8)}
-	st.Connection = state.ConnConnected
+	st.HubSwitching, st.Connection = false, state.ConnConnected
 	st.Touch(state.DomainConnection)
 	tt.Frame()
 	tt.Frame()
@@ -202,10 +210,11 @@ func TestPhoneUsageFitsNarrowScreens(t *testing.T) {
 			t.Errorf("at %v: button %+v, title %+v, next %+v", width, btn, title, icon)
 		}
 		tapUsage(t, tt)
-		for _, s := range []string{"Claude Code usage", "42%", "Codex usage"} {
-			if r, ok := tt.Find(s); !ok || r.X < ScreenMargin || r.X+r.W > width-ScreenMargin {
-				t.Errorf("at %v: %q is at %+v", width, s, r)
-			}
+		name, _ := tt.Find("Claude Code usage · a-hub-with-a-rather-long-name")
+		plan, _ := tt.Find("Max 20x")
+		full := ui.ShapeText("Max 20x", style.Of(theme.Small.StyleAttr()), 0).Width
+		if name.X < ScreenMargin || name.X+name.W > plan.X || plan.W < full || plan.X+plan.W > width-ScreenMargin {
+			t.Errorf("at %v: name %+v, plan %+v", width, name, plan)
 		}
 	}
 	all := usageOnAll()
