@@ -225,14 +225,14 @@ func TestPhoneLinkedPageSaysWhatItLacks(t *testing.T) {
 	wantTexts(t, tt, "Paste an image")
 
 	// Pulling down brings the issues too.
-	tt.Touch(1, ui.TouchBegan, ui.Point{X: 195, Y: 300})
-	for y := float32(320); y <= 620; y += 30 {
-		tt.Touch(1, ui.TouchMoved, ui.Point{X: 195, Y: y})
+	tt.FingerDown(ui.Point{X: 195, Y: 300})
+	for y := float32(320); y <= 700; y += 20 {
 		tt.Advance(16 * time.Millisecond)
+		tt.FingerMove(ui.Point{X: 195, Y: y})
 	}
-	tt.Touch(1, ui.TouchEnded, ui.Point{X: 195, Y: 620})
+	tt.FingerUp(ui.Point{X: 195, Y: 700})
 	advanceFrames(tt, 500*time.Millisecond)
-	wantTexts(t, tt, st.Issues[0].Title)
+	wantTexts(t, tt, phoneIssues()[0].Title)
 
 	st.Connection = state.ConnReconnecting
 	st.Touch(state.DomainConnection)
