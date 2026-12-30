@@ -451,3 +451,57 @@ func TestPTYConcurrentWriteResizeDuringExit(t *testing.T) {
 		}
 	}
 }
+
+// A viewer hears what of the output another one was sent before, and so was
+// answered. What came before the first is still open.
+func TestPTYSaysWhatWasShown(t *testing.T) {
+	m := NewManager()
+	defer m.CloseAll()
+	sess, err := m.Create(context.Background(), CreateParams{Cwd: t.TempDir(), Shell: "/bin/sh"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.mu.RLock()
+	s := m.sessions[sess.ID]
+	m.mu.RUnlock()
+	s.publishData([]byte("FIRST"))
+
+	// until reads until text comes, and returns whether that was shown before.
+	until := func(sub *Subscription, text string) bool {
+		t.Helper()
+		for {
+			select {
+			case ev := <-sub.Events():
+				if data, _ := base64.StdEncoding.DecodeString(ev.DataBase64); strings.Contains(string(data), text) {
+					return ev.Shown
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatalf("no %s", text)
+			}
+		}
+	}
+	a, err := m.Subscribe(sess.ID, "a", 0, 80, 24)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if until(a, "FIRST") {
+		t.Error("nobody was sent FIRST before")
+	}
+	s.publishData([]byte("SECOND"))
+	if until(a, "SECOND") {
+		t.Error("SECOND was new")
+	}
+	a.Close()
+	s.publishData([]byte("THIRD")) // while nobody looks
+	b, err := m.Subscribe(sess.ID, "b", 0, 80, 24)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	if !until(b, "FIRST") || !until(b, "SECOND") {
+		t.Error("the replay looks new")
+	}
+	if until(b, "THIRD") {
+		t.Error("nobody was sent THIRD before")
+	}
+}

@@ -616,6 +616,7 @@ type session struct {
 	mirror FrameMirror
 
 	viewers          map[string]*viewerState
+	shownSeq         int64 // the last event that a viewer was sent
 	clientInputSeq   map[string]uint64
 	clientInputOrder []string
 
@@ -697,6 +698,7 @@ func (s *session) subscribe(viewerID string, afterSeq int64, cols, rows int) (*s
 		}
 	} else {
 		for _, ev := range events {
+			ev.Shown = ev.Seq <= s.shownSeq
 			rawLen := 0
 			if ev.Kind == protocol.TerminalEventData {
 				rawLen = base64DecodedLen(ev.DataBase64)
@@ -706,6 +708,7 @@ func (s *session) subscribe(viewerID string, afterSeq int64, cols, rows int) (*s
 	}
 
 	s.viewers[viewerID] = vs
+	s.shownSeq = s.ring.lastSeq()
 	s.recomputeSizeLocked()
 	snap := s.snapshotLocked()
 	s.mu.Unlock()
@@ -1068,6 +1071,9 @@ func (s *session) publishData(data []byte) {
 		s.mirror.Feed(data)
 	}
 	ev := s.ring.appendData(s.id, data, now)
+	if len(s.viewers) > 0 {
+		s.shownSeq = ev.Seq
+	}
 	subs := make([]*subscriber, 0, len(s.viewers))
 	for _, vs := range s.viewers {
 		subs = append(subs, vs.sub)
@@ -1106,6 +1112,7 @@ func (s *session) buildResyncEventLocked() protocol.TerminalEvent {
 		Kind:       protocol.TerminalEventResync,
 		DataBase64: base64.StdEncoding.EncodeToString(data),
 		Timestamp:  time.Now().UTC(),
+		Shown:      s.shownSeq > 0,
 	}
 }
 

@@ -932,6 +932,9 @@ type TerminalEvent struct {
 	DataBase64 string            `json:"dataBase64,omitempty"`
 	ExitCode   *int              `json:"exitCode,omitempty"`
 	Timestamp  time.Time         `json:"timestamp"`
+	// Shown says that a viewer was sent this output before. What a program asks
+	// the terminal in it was answered then.
+	Shown bool `json:"shown,omitempty"`
 }
 
 // --- Providers, Models & Session Import ---
