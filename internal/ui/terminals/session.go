@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/plugins/terminal"
+	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
@@ -43,6 +44,7 @@ type Target struct {
 	OptionAsAlt bool
 	OpenLink    func(link string) bool
 	OnKey       func(mods ui.Modifiers, key ui.Key) bool // takes a key before the shell
+	ScreenKeys  bool                                     // for Session.HoldCtrl and Press
 
 	// Dropped hears of a new shell that nobody waits for: Detach came before
 	// it was there. Its ID is "" if it couldn't be made. It may be nil.
@@ -79,7 +81,7 @@ type Session struct {
 	hostID         string
 	attempted      bool
 	holds          int        // of Ctrl so far
-	keys           *shellKeys // of Term's link
+	keys           *shellKeys // of Term's link, or nil
 
 	Term       *ui.Signal[*terminal.Terminal]
 	ID         *ui.Signal[string] // the daemon's, of the shell
@@ -396,13 +398,6 @@ func (s *Session) Attach(t Target) {
 		wrappedConn := &shellReadinessConn{
 			conn:  conn,
 			ready: make(chan struct{}),
-			keys: &shellKeys{used: func(hold int) {
-				t.Post(func() {
-					if s.holds == hold {
-						s.Ctrl.Set(false)
-					}
-				})
-			}},
 			onApplied: func(sawOut, bracketed bool) {
 				t.Post(func() {
 					s.mu.Lock()
@@ -431,7 +426,21 @@ func (s *Session) Attach(t Target) {
 			},
 		}
 
+		var onPaste func(transfer.Data) bool
+		if t.ScreenKeys {
+			wrappedConn.keys = newShellKeys(func(hold int) {
+				t.Post(func() {
+					if s.holds == hold {
+						s.Ctrl.Set(false)
+					}
+				})
+			})
+			go wrappedConn.keys.run(conn)
+			onPaste = func(transfer.Data) bool { s.HoldCtrl(false); return false }
+		}
+
 		term, err := terminal.New(terminal.Options{
+			OnPaste:          onPaste,
 			Conn:             wrappedConn,
 			Dir:              t.Dir,
 			ShellIntegration: true,

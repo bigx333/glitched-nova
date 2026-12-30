@@ -13,6 +13,7 @@ const (
 	decScanESC
 	decScanCSI
 	decScanPrivateParams
+	decScanSoftReset // ESC [ !, before the p
 )
 
 type decPrivateModeScanner struct {
@@ -51,11 +52,22 @@ func (s *decPrivateModeScanner) feed(p []byte) {
 				s.state = decScanCSI
 			case 0x1b:
 				s.state = decScanESC
+			case 'c': // the terminal starts anew
+				s.appCursor = false
+				s.state = decScanGround
 			default:
 				s.state = decScanGround
 			}
+		case decScanSoftReset:
+			s.appCursor = s.appCursor && b != 'p'
+			s.state = decScanGround
+			if b == 0x1b {
+				s.state = decScanESC
+			}
 		case decScanCSI:
 			switch b {
+			case '!':
+				s.state = decScanSoftReset
 			case '?':
 				s.state = decScanPrivateParams
 				s.curParam = 0
@@ -106,7 +118,7 @@ type shellReadinessConn struct {
 	sawOutput     bool
 	notifyPending bool
 	onApplied     func(sawOutput, bracketedPaste bool)
-	keys          *shellKeys
+	keys          *shellKeys // nil without Target.ScreenKeys
 
 	// Reading waits for the first size, if there is ready: what the shell sent
 	// before would be drawn 80 columns wide, and be garbled in a narrower view.
@@ -162,20 +174,16 @@ func (w *shellReadinessConn) Read(p []byte) (int, error) {
 
 func (w *shellReadinessConn) Write(p []byte) (int, error) {
 	if w.keys != nil {
-		typed := w.keys.typed(p)
-		if len(typed) == 0 {
-			return len(p), nil
-		}
-		if _, err := w.conn.Write(typed); err != nil {
-			return 0, err
-		}
-		return len(p), nil
+		return w.keys.Write(p)
 	}
 	return w.conn.Write(p)
 }
 
 func (w *shellReadinessConn) Close() error {
 	w.begin()
+	if w.keys != nil {
+		w.keys.stop(io.ErrClosedPipe)
+	}
 	return w.conn.Close()
 }
 

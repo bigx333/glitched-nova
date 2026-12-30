@@ -3,6 +3,8 @@ package mobile
 import (
 	"strings"
 	"testing"
+
+	"github.com/egoist/mygo/ui"
 )
 
 func openShellPhone(t *testing.T) (*shellPhone, *phoneShell) {
@@ -62,6 +64,19 @@ func TestPhoneShellKeys(t *testing.T) {
 	tapByLabel(t, p.tt, "Paste")
 	want += "c"
 	p.sent(want)
+	if sh.Ctrl.Peek() {
+		t.Error("Ctrl is held after a paste")
+	}
+}
+
+// The terminal pastes on its own too, from its menu.
+func TestPhoneShellPastesWithoutCtrl(t *testing.T) {
+	p, sh := openShellPhone(t)
+	sh.View.Focus()
+	p.tt.SetClipboard("c")
+	tapByLabel(t, p.tt, "Ctrl")
+	p.tt.Key(ui.Ctrl|ui.Shift, ui.KeyV)
+	p.sent("c")
 	if sh.Ctrl.Peek() {
 		t.Error("Ctrl is held after a paste")
 	}

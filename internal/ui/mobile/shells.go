@@ -410,7 +410,7 @@ func (sh *phoneShell) attach(c *ui.Context, st *state.AppState, s *Shell, u *she
 	}
 	hub, _ := st.PinHub().(terminals.Hub)
 	place, epoch := sh.place, st.HubEpoch()
-	t := terminals.Target{Root: place.Root, HostID: place.HostID, SessionID: sh.ID.Peek(), FontSize: size, Ctx: c, Post: post(c, st)}
+	t := terminals.Target{Root: place.Root, HostID: place.HostID, SessionID: sh.ID.Peek(), FontSize: size, Ctx: c, Post: post(c, st), ScreenKeys: true}
 	t.OnKey = func(mods ui.Modifiers, key ui.Key) bool {
 		// Android's back comes as Escape, before the shortcut of backButton.
 		if key != ui.KeyEscape || mods != 0 {
