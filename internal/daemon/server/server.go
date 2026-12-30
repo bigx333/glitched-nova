@@ -298,6 +298,8 @@ type Server struct {
 	// hub started, until anything but that launch uses them. The value is the
 	// ID of the launch, or "" if a client runs it.
 	freshSandboxes sync.Map
+
+	setupRuns sync.Map // folders where the setup of a project runs now
 	sandboxGate    sandboxGate
 	issueTakeovers sync.Map // *issueTakeover by host ID
 
