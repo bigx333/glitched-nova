@@ -95,7 +95,7 @@ func drivePhone(t *testing.T) (*phoneDriveHub, *state.AppState, *Shell, *ui.Test
 }
 
 func TestPhoneDriveIsBrowsed(t *testing.T) {
-	_, st, sh, tt := drivePhone(t)
+	_, _, sh, tt := drivePhone(t)
 	wantTexts(t, tt, "Drive", "User 2", "User Drive", "4 files · 39.1 KB · v3 · 3m")
 	wantNoTexts(t, tt, "Project Drive")
 	press(t, tt, "User Drive, 4 files · 39.1 KB · v3 · 3m")
