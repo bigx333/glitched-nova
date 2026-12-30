@@ -279,7 +279,7 @@ func pullScenes() []mobileScene {
 		scene := func(name, open string, then func(*mobileGallery)) {
 			out = append(out, mobileScene{name: fmt.Sprintf("pulls-%s-%.0f", name, w), setup: func(g *mobileGallery) {
 				now := g.tt.Now()
-				hub := &phonePullHub{mockMobileBackend: g.be, pulls: phonePulls(now, "acme/glitched-nova"), comments: phonePullComments(now)}
+				hub := &phonePullHub{mockMobileBackend: g.be, pulls: phonePulls(now, "acme/glitched-nova"), comments: phonePullComments(now), files: phonePullFiles()}
 				hub.pulls[0].LinkedThreadID = galChat
 				g.st.Backend, g.st.Pulls = hub, hub.pulls
 				for i := range g.st.Projects {
@@ -302,6 +302,8 @@ func pullScenes() []mobileScene {
 		scene("one", first, nil)
 		scene("one-checks", first, scroll(700))
 		scene("one-end", first, scroll(math.MaxFloat32))
+		scene("files", pullPlace(first, pullFiles), nil)
+		scene("file", pullPlace(first, pullFile+phonePullFiles()[0].Path), nil)
 		if w != galWidth {
 			continue
 		}
@@ -311,6 +313,11 @@ func pullScenes() []mobileScene {
 			g.st.Pulls = nil
 			g.st.Backend.(*phonePullHub).fail = errors.New("gh: could not connect to api.github.com")
 			pulls.Refresh(g.st, g.tt.Now())
+		})
+		scene("guide", pullPlace(first, pullGuide), nil)
+		scene("chat-keyboard", first, func(g *mobileGallery) {
+			g.sh.pulls.chat.Set(true)
+			g.tt.SetInsets(47, 0, 336, 0)
 		})
 		scene("review", first, func(g *mobileGallery) { g.sh.pulls.review.Set(true) })
 		scene("review-keyboard", first, func(g *mobileGallery) {

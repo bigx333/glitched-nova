@@ -2140,7 +2140,7 @@ func (s *Shell) anySheetOpen() bool {
 		s.SnoozeSheetOpen || s.NeedsYouSheetOpen || s.CLIUpdateSheetOpen || s.VisualSheetOpen ||
 		s.threadMenu != nil && s.threadMenu.open.Peek() ||
 		s.issues != nil && (s.issues.stateSheet.Peek() || s.issues.formSheet.Peek()) ||
-		s.pulls != nil && s.pulls.review.Peek()
+		s.pulls != nil && (s.pulls.review.Peek() || s.pulls.chat.Peek())
 }
 
 func (s *Shell) ensureMarkdownLinks(st *state.AppState) {
