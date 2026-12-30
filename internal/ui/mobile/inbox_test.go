@@ -23,7 +23,7 @@ func settledShown(tt *ui.Tester) (rows int) {
 
 // A long list makes only the rows in view, and they follow their threads.
 func TestInboxMakesTheRowsInView(t *testing.T) {
-	st, sh, tt := settledPhone(500)
+	st, sh, tt := settledPhone(t, 500)
 	defer tt.Close()
 	wantTexts(t, tt, "Settled thread 0", "Settled, 500, expanded")
 	if n := settledShown(tt); n < 5 || n > 40 {
@@ -60,7 +60,7 @@ func TestInboxMakesTheRowsInView(t *testing.T) {
 // After an empty list the next one starts at its top, and folding a group far
 // down leaves something to see.
 func TestInboxScrollAfterEmptyAndFolded(t *testing.T) {
-	_, sh, tt := settledPhone(500)
+	_, sh, tt := settledPhone(t, 500)
 	defer tt.Close()
 	sh.InboxScroll.ScrollTo(0, 5000)
 	advanceFrames(tt, 300*time.Millisecond)
@@ -114,7 +114,7 @@ func TestInboxItems(t *testing.T) {
 
 // Far down the list a row still swipes aside.
 func TestInboxSwipe(t *testing.T) {
-	st, sh, tt := settledPhone(500)
+	st, sh, tt := settledPhone(t, 500)
 	defer tt.Close()
 	drag := func(label string, dx float32) {
 		t.Helper()
@@ -153,7 +153,7 @@ func TestInboxSwipe(t *testing.T) {
 // What starts to need the user shows at once if the list is at its top, and
 // moves nothing if it isn't.
 func TestInboxShowsWhatComesFirst(t *testing.T) {
-	st, sh, tt := settledPhone(500)
+	st, sh, tt := settledPhone(t, 500)
 	defer tt.Close()
 	for i := range st.Threads {
 		st.Threads[i].Settled, st.Threads[i].Disposition = false, protocol.DispositionOpen
@@ -191,7 +191,7 @@ func TestInboxShowsWhatComesFirst(t *testing.T) {
 
 // A screen reader stops at a thread once.
 func TestInboxRowsReadOnce(t *testing.T) {
-	_, _, tt := settledPhone(5)
+	_, _, tt := settledPhone(t, 5)
 	defer tt.Close()
 	n := 0
 	for _, a := range tt.AccessAll() {
@@ -207,7 +207,7 @@ func TestInboxRowsReadOnce(t *testing.T) {
 // Another list opens about as many rows down as this one, whatever groups they
 // share.
 func TestInboxKeepsTheOffsetBetweenLists(t *testing.T) {
-	st, sh, tt := settledPhone(200)
+	st, sh, tt := settledPhone(t, 200)
 	defer tt.Close()
 	// Of nova 60 are settled and 15 work, of site 60 are settled and 65 work.
 	of := [2]int{}

@@ -184,6 +184,62 @@ func TestOpenChatCatchesUpWhenItsHostIsBack(t *testing.T) {
 	}
 }
 
+// An app that is open when the hub connects to a machine for the first time
+// shows the threads that were there before.
+func TestOpenAppShowsTheThreadsOfANewHost(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 40*time.Second)
+	defer cancel()
+	hub, vm := startMockDaemon(t), startMockDaemon(t)
+	onHub, onVM := dialDaemon(t, hub, strings.TrimPrefix(hub.URL(), "http://")), dialDaemon(t, vm, strings.TrimPrefix(vm.URL(), "http://"))
+	th, err := onVM.ThreadCreate(ctx, protocol.ThreadCreateParams{Title: "On the VM", ProviderID: provider.MockDriverID, ModelID: "mock-fast"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	host, err := onHub.HostAdd(ctx, protocol.HostAddParams{
+		Name: "VM", Transport: protocol.HostTransportDirect, HTTPURL: vm.URL(), WSURL: vm.WSURL(), Token: vm.Tokens().Full,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	backend := newClientBackend(onHub)
+	backend.cliUpdateInitialDelay = -1
+	var queue uiQueue
+	backend.SetDispatcher(queue.Post)
+	st := state.NewAppState(backend)
+	st.Sound.SetMuted(true)
+	st.ActiveHub = state.HubProfileView{ID: "hub", Name: "My VPS", Kind: "remote", Active: true}
+	st.Connection = state.ConnConnected
+	if err := backend.Hydrate(ctx, st); err != nil {
+		t.Fatal(err)
+	}
+	streamCtx, stopStream := context.WithCancel(ctx)
+	streamDone := make(chan struct{})
+	go func() { defer close(streamDone); _ = backend.RunEventStream(streamCtx, st, st.Sound) }()
+	t.Cleanup(func() { stopStream(); <-streamDone })
+	shows := func() bool {
+		time.Sleep(10 * time.Millisecond)
+		queue.Drain()
+		_, ok := st.FindThread(th.ID)
+		return ok
+	}
+	// The start of the app's own stream reads the lists too. Let that pass.
+	for end := time.Now().Add(time.Second); st.EventStreamSeq == 0 || time.Now().Before(end); {
+		if shows() || ctx.Err() != nil {
+			t.Fatalf("the app has the thread before the hub is connected to its machine, or no events: %v", ctx.Err())
+		}
+	}
+
+	if _, err := onHub.HostConnect(ctx, host.ID); err != nil {
+		t.Fatal(err)
+	}
+	for end := time.Now().Add(10 * time.Second); !shows(); {
+		if time.Now().After(end) {
+			t.Fatal("the app doesn't show the thread of the new machine")
+		}
+	}
+}
+
 // Connecting a machine may show it as online before the list of hosts does.
 func TestProjectsOfAMachineTheUserConnected(t *testing.T) {
 	st := state.NewAppState(nil)

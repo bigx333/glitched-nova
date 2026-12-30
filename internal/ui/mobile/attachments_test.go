@@ -106,7 +106,7 @@ func pickPhone(t *testing.T, thread string, names ...string) (*uploadBackend, *s
 		paths = append(paths, path)
 	}
 	sh.pickFiles = func(bool) ([]string, error) { return paths, nil }
-	tt := newPhoneTester(st, sh)
+	tt := newPhoneTester(t, st, sh)
 	tt.Resize(320, 640)
 	tt.Frame()
 	return be, st, sh, tt, paths
@@ -343,7 +343,7 @@ func TestPhoneDraftFilesComeBack(t *testing.T) {
 	back.ActiveThreadID, back.LastThreadID = "th-1", "th-1"
 	messagesLoaded(st, back, "th-1")
 	back.RestoreDraftFiles(append(sh.DraftFiles(), DraftFile{Attachment: protocol.Attachment{Filename: "late.txt"}, Path: "late.txt", HubID: st.ActiveHub.ID}))
-	tt = newPhoneTester(st, back)
+	tt = newPhoneTester(t, st, back)
 	if _, ok := tt.Find("beach.png"); !ok || !tt.HasText("late.txt isn't uploaded: The upload was interrupted.") {
 		t.Fatalf("the files didn't come back; texts=%q", tt.Texts())
 	}

@@ -134,7 +134,7 @@ func drivePhone(t *testing.T) (*phoneDriveHub, *state.AppState, *Shell, *ui.Test
 	st.Backend = hub
 	sh := NewShell()
 	sh.MachinesFetched, sh.HubsFetched = true, true
-	tt := newPhoneTester(st, sh)
+	tt := newPhoneTester(t, st, sh)
 	hub.now = tt.Now()
 	seedPhoneDrive(st, hub.now)
 	sh.openPage(drivePage, "")
