@@ -187,61 +187,129 @@ func (s *Store) GetThread(ctx context.Context, id string) (protocol.Thread, erro
 	return thr, err
 }
 
+// threadListQuery is which threads t a list has, and in what order and part.
+func threadListQuery(p protocol.ThreadListParams) (clause string, args []any, page string, pageArgs []any) {
+	var where []string
+
+	if hid := strings.TrimSpace(p.HostID); hid != "" {
+		if hid == string(protocol.HostKindLocal) {
+			where = append(where, "(t.host_id = '' OR t.host_id = 'local')")
+		} else {
+			where = append(where, "t.host_id = ?")
+			args = append(args, hid)
+		}
+	}
+	if p.ProjectID != "" {
+		where = append(where, "t.project_id = ?")
+		args = append(args, p.ProjectID)
+	}
+	if p.FolderID != "" {
+		where = append(where, "t.folder_id = ?")
+		args = append(args, p.FolderID)
+	}
+	if p.TagID != "" {
+		where = append(where, "EXISTS (SELECT 1 FROM thread_tags tt WHERE tt.thread_id = t.id AND tt.tag_id = ?)")
+		args = append(args, p.TagID)
+	}
+	if p.CaptainID != "" {
+		where = append(where, "(t.captain_id = ? OR t.id IN (SELECT thread_id FROM crew_captains WHERE captain_id = ?))")
+		args = append(args, p.CaptainID, p.CaptainID)
+	}
+	if p.Kind != "" {
+		where = append(where, "t.kind = ?")
+		args = append(args, string(p.Kind))
+	} else if !p.IncludeSubagent {
+		where = append(where, "t.kind != 'subagent'")
+	}
+	if p.Status != "" {
+		where = append(where, "t.status = ?")
+		args = append(args, string(p.Status))
+	}
+	if !p.IncludeArchived {
+		where = append(where, "t.archived = 0")
+	}
+	if q := strings.TrimSpace(p.Query); q != "" {
+		like := escapeLike(q)
+		where = append(where, `(t.title LIKE ? ESCAPE '\' OR t.code LIKE ? ESCAPE '\' OR t.branch LIKE ? ESCAPE '\')`)
+		args = append(args, like, like, like)
+	}
+
+	if len(where) > 0 {
+		clause = " WHERE " + strings.Join(where, " AND ")
+	}
+
+	page = ` ORDER BY t.pinned DESC, COALESCE(t.last_message_at, t.updated_at) DESC, t.created_at DESC, t.id`
+
+	if p.Limit > 0 {
+		page += ` LIMIT ?`
+		pageArgs = append(pageArgs, p.Limit)
+		if p.Offset > 0 {
+			page += ` OFFSET ?`
+			pageArgs = append(pageArgs, p.Offset)
+		}
+	} else if p.Offset > 0 {
+		page += ` LIMIT -1 OFFSET ?`
+		pageArgs = append(pageArgs, p.Offset)
+	}
+	return clause, args, page, pageArgs
+}
+
+// pickFrom has the threads of a JSON array where the query of a list expects
+// those of this machine.
+const pickFrom = `WITH given AS (SELECT value AS v FROM json_each(?)),
+	threads AS (SELECT v->>'id' AS id, v->>'project' AS project_id, v->>'folder' AS folder_id, v->>'captain' AS captain_id,
+		v->>'kind' AS kind, v->>'status' AS status, v->>'archived' AS archived, v->>'pinned' AS pinned,
+		v->>'title' AS title, v->>'code' AS code, v->>'branch' AS branch,
+		v->>'lastMessage' AS last_message_at, v->>'updated' AS updated_at, v->>'created' AS created_at FROM given),
+	thread_tags AS (SELECT v->>'id' AS thread_id, tag.value AS tag_id FROM given, json_each(v, '$.tags') tag),
+	crew_captains AS (SELECT '' AS thread_id, '' AS captain_id WHERE 0) `
+
+// PickThreads answers a list from given threads of another machine, as that
+// machine's ListThreads would.
+func (s *Store) PickThreads(ctx context.Context, from []protocol.Thread, p protocol.ThreadListParams) (protocol.ThreadListResult, error) {
+	var res protocol.ThreadListResult
+	if len(from) == 0 {
+		return res, nil
+	}
+	p.HostID = ""
+	byID := make(map[string]protocol.Thread, len(from))
+	given := make([]map[string]any, len(from))
+	for i, th := range from {
+		byID[th.ID] = th
+		given[i] = map[string]any{"id": th.ID, "project": th.ProjectID, "folder": th.FolderID, "captain": th.CaptainID,
+			"kind": th.Kind, "status": th.Status, "archived": th.Archived, "pinned": th.Pinned,
+			"title": th.Title, "code": th.Code, "branch": th.Branch, "tags": th.Tags,
+			"updated": timeToInt64(th.UpdatedAt), "created": timeToInt64(th.CreatedAt)}
+		if th.LastMessageAt != nil {
+			given[i]["lastMessage"] = timeToInt64(*th.LastMessageAt)
+		}
+	}
+	raw, err := json.Marshal(given)
+	if err != nil {
+		return res, err
+	}
+	where, args, page, pageArgs := threadListQuery(p)
+	args = append([]any{string(raw)}, args...)
+	count, err := s.readQuery(ctx, pickFrom+`SELECT COUNT(*) FROM threads t`+where, args...)
+	if err != nil {
+		return res, err
+	}
+	rows, err := s.readQuery(ctx, pickFrom+`SELECT t.id FROM threads t`+where+page, append(args, pageArgs...)...)
+	if err != nil {
+		return res, err
+	}
+	res.Total = asInt(count.Values[0][0])
+	for _, r := range rows.Values {
+		res.Threads = append(res.Threads, byID[asString(r[0])])
+	}
+	return res, nil
+}
+
 // ListThreads queries threads with rich filtering, search, pagination, and total count.
 func (s *Store) ListThreads(ctx context.Context, p protocol.ThreadListParams) (protocol.ThreadListResult, error) {
 	var res protocol.ThreadListResult
 	err := s.withReader(ctx, func(reader *sqlite.DB) error {
-		var where []string
-		var args []any
-
-		if hid := strings.TrimSpace(p.HostID); hid != "" {
-			if hid == string(protocol.HostKindLocal) {
-				where = append(where, "(t.host_id = '' OR t.host_id = 'local')")
-			} else {
-				where = append(where, "t.host_id = ?")
-				args = append(args, hid)
-			}
-		}
-		if p.ProjectID != "" {
-			where = append(where, "t.project_id = ?")
-			args = append(args, p.ProjectID)
-		}
-		if p.FolderID != "" {
-			where = append(where, "t.folder_id = ?")
-			args = append(args, p.FolderID)
-		}
-		if p.TagID != "" {
-			where = append(where, "EXISTS (SELECT 1 FROM thread_tags tt WHERE tt.thread_id = t.id AND tt.tag_id = ?)")
-			args = append(args, p.TagID)
-		}
-		if p.CaptainID != "" {
-			where = append(where, "(t.captain_id = ? OR t.id IN (SELECT thread_id FROM crew_captains WHERE captain_id = ?))")
-			args = append(args, p.CaptainID, p.CaptainID)
-		}
-		if p.Kind != "" {
-			where = append(where, "t.kind = ?")
-			args = append(args, string(p.Kind))
-		} else if !p.IncludeSubagent {
-			where = append(where, "t.kind != 'subagent'")
-		}
-		if p.Status != "" {
-			where = append(where, "t.status = ?")
-			args = append(args, string(p.Status))
-		}
-		if !p.IncludeArchived {
-			where = append(where, "t.archived = 0")
-		}
-		if q := strings.TrimSpace(p.Query); q != "" {
-			like := escapeLike(q)
-			where = append(where, `(t.title LIKE ? ESCAPE '\' OR t.code LIKE ? ESCAPE '\' OR t.branch LIKE ? ESCAPE '\')`)
-			args = append(args, like, like, like)
-		}
-
-		whereClause := ""
-		if len(where) > 0 {
-			whereClause = " WHERE " + strings.Join(where, " AND ")
-		}
-
+		whereClause, args, page, pageArgs := threadListQuery(p)
 		countRows, err := reader.Query(ctx, `SELECT COUNT(*) FROM threads t`+whereClause, args...)
 		if err != nil {
 			return err
@@ -251,23 +319,7 @@ func (s *Store) ListThreads(ctx context.Context, p protocol.ThreadListParams) (p
 			total = asInt(countRows.Values[0][0])
 		}
 
-		query := `SELECT ` + threadSelectCols + ` FROM threads t` + whereClause +
-			` ORDER BY t.pinned DESC, COALESCE(t.last_message_at, t.updated_at) DESC, t.created_at DESC`
-
-		qArgs := append([]any(nil), args...)
-		if p.Limit > 0 {
-			query += ` LIMIT ?`
-			qArgs = append(qArgs, p.Limit)
-			if p.Offset > 0 {
-				query += ` OFFSET ?`
-				qArgs = append(qArgs, p.Offset)
-			}
-		} else if p.Offset > 0 {
-			query += ` LIMIT -1 OFFSET ?`
-			qArgs = append(qArgs, p.Offset)
-		}
-
-		rows, err := reader.Query(ctx, query, qArgs...)
+		rows, err := reader.Query(ctx, `SELECT `+threadSelectCols+` FROM threads t`+whereClause+page, append(args, pageArgs...)...)
 		if err != nil {
 			return err
 		}
@@ -2477,7 +2529,19 @@ func (s *Store) ListMessages(ctx context.Context, p protocol.MessageListParams) 
 			messages[i] = m
 		}
 
-		turnItems, err := listTurnItemsConn(ctx, reader, p.ThreadID, "")
+		var activeRunID string
+		if !hasBefore {
+			if thRows, thErr := reader.Query(ctx, `SELECT COALESCE(active_run_id, '') FROM threads WHERE id = ?`, p.ThreadID); thErr == nil && len(thRows.Values) > 0 {
+				activeRunID = strings.TrimSpace(asString(thRows.Values[0][0]))
+			}
+		}
+
+		var turnItems []protocol.TurnItem
+		if p.AllTurnItems {
+			turnItems, err = listTurnItemsConn(ctx, reader, p.ThreadID, "")
+		} else {
+			turnItems, err = listTurnItemsForPageConn(ctx, reader, p.ThreadID, messages, hasBefore, beforeCreated, hasMore, activeRunID)
+		}
 		if err != nil {
 			return err
 		}
@@ -2504,6 +2568,7 @@ func (s *Store) ListMessages(ctx context.Context, p protocol.MessageListParams) 
 			Requests:     requests,
 			Queue:        queue,
 			ReplyActions: replyActions,
+			ActiveRunID:  activeRunID,
 			HasMore:      hasMore,
 			HighSeq:      globalMaxSeq,
 		}
@@ -2678,18 +2743,18 @@ func (s *Store) ListTurnItems(ctx context.Context, threadID, runID string) ([]pr
 	return out, err
 }
 
+const turnItemSelectCols = `id, thread_id, run_id, message_id, ordinal, kind, phase, tool_call_id, tool_name,
+	title, input_summary, output_preview, touched_paths_json, sub_thread_id, exit_code, duration_ms, error,
+	journal_offset, journal_length, meta_json, created_at, updated_at`
+
 func listTurnItemsConn(ctx context.Context, db *sqlite.DB, threadID, runID string) ([]protocol.TurnItem, error) {
 	var rows sqlite.Rows
 	var err error
 	if runID != "" {
-		rows, err = db.Query(ctx, `SELECT id, thread_id, run_id, message_id, ordinal, kind, phase, tool_call_id, tool_name,
-			title, input_summary, output_preview, touched_paths_json, sub_thread_id, exit_code, duration_ms, error,
-			journal_offset, journal_length, meta_json, created_at, updated_at
+		rows, err = db.Query(ctx, `SELECT `+turnItemSelectCols+`
 			FROM turn_items WHERE thread_id = ? AND run_id = ? ORDER BY ordinal ASC, created_at ASC`, threadID, runID)
 	} else {
-		rows, err = db.Query(ctx, `SELECT id, thread_id, run_id, message_id, ordinal, kind, phase, tool_call_id, tool_name,
-			title, input_summary, output_preview, touched_paths_json, sub_thread_id, exit_code, duration_ms, error,
-			journal_offset, journal_length, meta_json, created_at, updated_at
+		rows, err = db.Query(ctx, `SELECT `+turnItemSelectCols+`
 			FROM turn_items WHERE thread_id = ? ORDER BY created_at ASC, ordinal ASC`, threadID)
 	}
 	if err != nil {
@@ -2702,9 +2767,154 @@ func listTurnItemsConn(ctx context.Context, db *sqlite.DB, threadID, runID strin
 	return out, nil
 }
 
+const turnItemQueryChunkSize = 400
+
+// listTurnItemsForPageConn scopes turn_items to the messages and runs in the
+// returned page (plus the active run and live/forming items on the latest page,
+// and unlinked items whose timestamp falls within the page's time window).
+func listTurnItemsForPageConn(
+	ctx context.Context,
+	db *sqlite.DB,
+	threadID string,
+	messages []protocol.Message,
+	hasBefore bool,
+	beforeCreated int64,
+	hasMore bool,
+	activeRunID string,
+) ([]protocol.TurnItem, error) {
+	if len(messages) == 0 {
+		if hasBefore {
+			return []protocol.TurnItem{}, nil
+		}
+		return listTurnItemsConn(ctx, db, threadID, "")
+	}
+
+	msgIDs := make([]string, 0, len(messages))
+	msgSeen := make(map[string]struct{}, len(messages))
+	runIDs := make([]string, 0, len(messages)+1)
+	runSeen := make(map[string]struct{}, len(messages)+1)
+	var oldestCreated int64
+	for i, m := range messages {
+		ts := timeToInt64(m.CreatedAt)
+		if i == 0 || ts < oldestCreated {
+			oldestCreated = ts
+		}
+		if m.ID != "" {
+			if _, ok := msgSeen[m.ID]; !ok {
+				msgSeen[m.ID] = struct{}{}
+				msgIDs = append(msgIDs, m.ID)
+			}
+		}
+		if m.RunID != "" {
+			if _, ok := runSeen[m.RunID]; !ok {
+				runSeen[m.RunID] = struct{}{}
+				runIDs = append(runIDs, m.RunID)
+			}
+		}
+	}
+
+	seen := make(map[string]struct{})
+	out := make([]protocol.TurnItem, 0)
+	appendRows := func(rows sqlite.Rows) {
+		for _, r := range rows.Values {
+			it := scanTurnItem(r)
+			if _, ok := seen[it.ID]; ok {
+				continue
+			}
+			seen[it.ID] = struct{}{}
+			out = append(out, it)
+		}
+	}
+
+	queryInChunks := func(extraWhere, col string, ids []string) error {
+		for chunk := range slices.Chunk(ids, turnItemQueryChunkSize) {
+			placeholders := strings.Repeat("?,", len(chunk))
+			placeholders = placeholders[:len(placeholders)-1]
+			args := make([]any, 0, len(chunk)+1)
+			args = append(args, threadID)
+			for _, id := range chunk {
+				args = append(args, id)
+			}
+			rows, err := db.Query(ctx, `SELECT `+turnItemSelectCols+`
+				FROM turn_items WHERE thread_id = ? `+extraWhere+`AND `+col+` IN (`+placeholders+`)`, args...)
+			if err != nil {
+				return err
+			}
+			appendRows(rows)
+		}
+		return nil
+	}
+
+	// Give message_id links precedence so a split run across multiple assistant
+	// messages does not pull older messages' tool items onto a newer page.
+	if err := queryInChunks("", "message_id", msgIDs); err != nil {
+		return nil, err
+	}
+	if err := queryInChunks("AND message_id = '' ", "run_id", runIDs); err != nil {
+		return nil, err
+	}
+
+	if !hasBefore {
+		if activeRunID != "" {
+			activeRows, err := db.Query(ctx, `SELECT `+turnItemSelectCols+`
+				FROM turn_items WHERE thread_id = ? AND run_id = ?`, threadID, activeRunID)
+			if err != nil {
+				return nil, err
+			}
+			appendRows(activeRows)
+		}
+		liveRows, err := db.Query(ctx, `SELECT `+turnItemSelectCols+`
+			FROM turn_items WHERE thread_id = ? AND phase IN ('forming', 'running')`, threadID)
+		if err != nil {
+			return nil, err
+		}
+		appendRows(liveRows)
+	}
+
+	unlinkedSQL := `SELECT ` + turnItemSelectCols + `
+		FROM turn_items
+		WHERE thread_id = ?
+		  AND message_id = ''
+		  AND (run_id = '' OR NOT EXISTS (
+			SELECT 1 FROM messages m
+			WHERE m.thread_id = turn_items.thread_id AND m.run_id = turn_items.run_id
+		  ))`
+	unlinkedArgs := []any{threadID}
+	switch {
+	case !hasBefore && hasMore:
+		unlinkedSQL += ` AND created_at >= ?`
+		unlinkedArgs = append(unlinkedArgs, oldestCreated)
+	case hasBefore && hasMore:
+		unlinkedSQL += ` AND created_at >= ? AND created_at < ?`
+		unlinkedArgs = append(unlinkedArgs, oldestCreated, beforeCreated)
+	case hasBefore && !hasMore:
+		unlinkedSQL += ` AND created_at < ?`
+		unlinkedArgs = append(unlinkedArgs, beforeCreated)
+	}
+	unlinkedRows, err := db.Query(ctx, unlinkedSQL, unlinkedArgs...)
+	if err != nil {
+		return nil, err
+	}
+	appendRows(unlinkedRows)
+
+	slices.SortFunc(out, func(a, b protocol.TurnItem) int {
+		if c := a.CreatedAt.Compare(b.CreatedAt); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(a.Ordinal, b.Ordinal); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.ID, b.ID)
+	})
+	return out, nil
+}
+
 // shownTurnItemsConn leaves out the steps of answers that belong to a version
 // of a message that isn't shown.
 func shownTurnItemsConn(ctx context.Context, db *sqlite.DB, threadID string, items []protocol.TurnItem) ([]protocol.TurnItem, error) {
+	if len(items) == 0 {
+		return items, nil
+	}
 	rows, err := db.Query(ctx, `SELECT id, run_id, is_active FROM messages WHERE thread_id = ?`, threadID)
 	if err != nil {
 		return nil, err

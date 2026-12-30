@@ -59,10 +59,7 @@ func (s *Server) handleCrewStart(ctx context.Context, req protocol.Request) (any
 	}
 	if rpcScopeFromContext(ctx) == protocol.ScopeAgent {
 		own := s.agentSelf(ctx)
-		p.ParentThreadID, p.CaptainID = own.ID, own.CaptainID
-		if own.Kind == protocol.ThreadKindCaptain {
-			p.CaptainID = own.ID
-		}
+		p.ParentThreadID, p.CaptainID = own.ID, s.crewCaptainOf(ctx, own)
 		if p.CaptainID == "" {
 			return nil, forbidden("only a Captain and its crew can start crew")
 		}
@@ -82,6 +79,7 @@ func (s *Server) handleCrewStart(ctx context.Context, req protocol.Request) (any
 			parent := s.agentSelf(ctx)
 			if known, perr := s.store.GetProject(ctx, firstString(p.ProjectID, parent.ProjectID)); perr == nil {
 				project = launchProject(known)
+				project.CloneURL = s.cloneAddress(ctx, known)
 			}
 			inheritModel(&p, parent)
 			return s.startCrew(ctx, p, captain, s.effectivePermissionMode(ctx, captain), project)
@@ -161,7 +159,9 @@ func (s *Server) startCrew(ctx context.Context, p protocol.CrewStartParams, capt
 	}
 	if project != nil {
 		params.ProjectName = project.Name
-		if target.provider != "" && p.WorktreeMode != "scratch" && project.CloneURL == "" {
+		if target.provider == "" {
+			project.CloneURL = protocol.WithoutLogin(project.CloneURL) // Only compared there.
+		} else if p.WorktreeMode != "scratch" && project.CloneURL == "" {
 			return nil, noRemote(project.Name)
 		}
 	}
@@ -754,7 +754,7 @@ func (s *Server) listCrew(ctx context.Context, captainID string) ([]protocol.Thr
 		crew = append(crew, th)
 	}
 	for _, th := range s.launches.crewOf(captainID) {
-		if !slices.ContainsFunc(crew, func(t protocol.Thread) bool { return t.ID == th.ID }) {
+		if s.crewCaptainOf(ctx, th) == captainID && !slices.ContainsFunc(crew, func(t protocol.Thread) bool { return t.ID == th.ID }) {
 			crew = append(crew, th)
 		}
 	}
@@ -867,7 +867,7 @@ func (s *Server) createCrewElsewhere(ctx context.Context, p protocol.LaunchStart
 		// The project of the hub. That machine has its own ID for it.
 		create.Params.ProjectID, create.ProjectName, create.RepoIdentity, create.CloneURL = "", project.Name, project.RepoIdentity, protocol.ProjectCloneURL(project)
 	} else if c.Project != nil && t.ProjectID == "" {
-		create.ProjectName, create.RepoIdentity, create.CloneURL = c.Project.Name, c.Project.RepoIdentity, c.Project.CloneURL
+		create.ProjectName, create.RepoIdentity, create.CloneURL = c.Project.Name, protocol.WithoutLogin(c.Project.RepoIdentity), protocol.WithoutLogin(c.Project.CloneURL)
 	}
 	if c.ShareWith != "" && !c.OwnProject {
 		create.ProjectName, create.Params.ProjectID = "", ""

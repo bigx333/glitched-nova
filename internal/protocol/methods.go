@@ -930,6 +930,11 @@ type MessageListParams struct {
 	Limit     int    `json:"limit,omitempty"`
 	CacheOnly bool   `json:"cacheOnly,omitempty"`
 	SinceSeq  int64  `json:"sinceSeq,omitempty"`
+	// ItemsByPage has each page bring only its own turn items. A client that
+	// doesn't ask for it expects those of the whole thread with every page.
+	ItemsByPage bool `json:"itemsByPage,omitempty"`
+	// AllTurnItems is for the store: the client didn't ask for ItemsByPage.
+	AllTurnItems bool `json:"-"`
 }
 
 type MessageListResult struct {
@@ -940,6 +945,7 @@ type MessageListResult struct {
 	// ReplyActions holds every reply action of the thread, including ones
 	// whose reply is outside this page or not yet flushed.
 	ReplyActions []ReplyAction `json:"replyActions,omitempty"`
+	ActiveRunID  string        `json:"activeRunId,omitempty"`
 	HasMore      bool          `json:"hasMore"`
 	HighSeq      int64         `json:"highSeq"`
 	Cached       bool          `json:"cached,omitempty"`
