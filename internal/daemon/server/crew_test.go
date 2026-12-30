@@ -1312,13 +1312,14 @@ func TestAStartThatTheHubDidNotSurviveIsSettled(t *testing.T) {
 	close(f.adapter.gate)
 	ctx := t.Context()
 	painter := f.spawn(t, crewParams("Painter"))
-	const late, never = "thr_late", "thr_never"
-	for id, title := range map[string]string{painter.ID: "Before it had a name", late: "Late", never: "Never"} {
+	const late, never, future = "thr_late", "thr_never", "thr_future"
+	for id, title := range map[string]string{painter.ID: "Before it had a name", late: "Late", never: "Never", future: "Future"} {
 		if err := f.hub.Store().SaveCrewLink(ctx, store.CrewLink{ThreadID: id, HostID: painter.HostID, CaptainID: f.captain.ID, Title: title, Starting: true, ByHub: true}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	ageCrewLink(t, f.hub, never)
+	ageCrewLink(t, f.hub, never, time.Hour)
+	ageCrewLink(t, f.hub, future, -time.Hour) // The hub's clock was fast.
 	if err := f.hub.Shutdown(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -1372,10 +1373,10 @@ func TestTheHubNeedsToSettleStarts(t *testing.T) {
 	}
 }
 
-// ageCrewLink has the start of a crew thread be longer ago than one takes.
-func ageCrewLink(t *testing.T, hub *server.Server, threadID string) {
+// ageCrewLink has the start of a crew thread be longer ago.
+func ageCrewLink(t *testing.T, hub *server.Server, threadID string, by time.Duration) {
 	t.Helper()
-	if _, err := hub.Store().WriteTx(t.Context(), []sqlite.Statement{{SQL: `UPDATE crew_links SET created_at = created_at - ? WHERE thread_id = ?`, Args: []any{time.Hour.Nanoseconds(), threadID}}}); err != nil {
+	if _, err := hub.Store().WriteTx(t.Context(), []sqlite.Statement{{SQL: `UPDATE crew_links SET created_at = created_at - ? WHERE thread_id = ?`, Args: []any{by.Nanoseconds(), threadID}}}); err != nil {
 		t.Fatal(err)
 	}
 }
