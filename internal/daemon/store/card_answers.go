@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"time"
 
 	"github.com/egoist/mygo/plugins/sqlite"
 
@@ -34,6 +35,19 @@ const (
 const requestColumns = `id, thread_id, run_id, tool_call_id, kind, status, title, description,
 	tool_name, command, target_path, env_file, questions_json, env_fields_json, resolution_json, created_at, resolved_at,
 	reason, once_only`
+
+// answerStateValue is what is stored of an answer's state, which it takes twice.
+// An answer isn't left for a tool call that ended since the caller looked.
+const answerStateValue = `CASE WHEN ? = 'awaited' AND answer_state != 'awaited' THEN 'owed' ELSE ? END`
+
+// AnswerProjection stores the user's answer to a card. RequestAnswerState then
+// says how it is to reach the agent.
+func AnswerProjection(id string, status protocol.RuntimeRequestStatus, resolutionJSON string, at time.Time, answer AnswerState) sqlite.Statement {
+	return sqlite.Statement{
+		SQL:  `UPDATE runtime_requests SET status = ?, resolution_json = ?, resolved_at = ?, answer_state = ` + answerStateValue + ` WHERE id = ?`,
+		Args: []any{string(status), resolutionJSON, at.UnixNano(), string(answer), string(answer), id},
+	}
+}
 
 // RequestAnswerState returns the state of a card's answer.
 func (s *Store) RequestAnswerState(ctx context.Context, id string) (AnswerState, error) {

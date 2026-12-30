@@ -2161,12 +2161,7 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 		CommandType: "request.resolve",
 		ThreadID:    resolved.ThreadID,
 		ProjectionStatements: []sqlite.Statement{
-			{
-				SQL: `UPDATE runtime_requests
-				        SET status = ?, resolution_json = ?, resolved_at = ?, answer_state = ?
-				        WHERE id = ?`,
-				Args: []any{string(newStatus), string(resJSON), now.UnixNano(), string(answerState), resolved.ID},
-			},
+			store.AnswerProjection(resolved.ID, newStatus, string(resJSON), now, answerState),
 			{
 				SQL: `UPDATE threads
 				        SET status = CASE
@@ -2217,7 +2212,7 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 	// Deliver directly to the live session immediately as well (idempotent with effect worker).
 	e.deliverRequestResolution(ctx, resolved.ThreadID, resolved.ID, resCopy)
 	// Before the subagents' reports: the user goes first.
-	e.cardAnsweredLocked(ctx, resolved, answerState)
+	e.cardAnsweredLocked(ctx, resolved)
 	switch strings.ToLower(strings.TrimSpace(p.Resolution.Decision)) {
 	case "dismiss", "cancel", "deny", "rejected", "later":
 		e.scheduleSubagentWake(ctx, resolved.ThreadID)
@@ -2306,7 +2301,7 @@ func (e *Engine) DismissRequest(ctx context.Context, commandID, requestID string
 		}
 	}
 	// After the update above, which would undo the start of a turn.
-	e.cardAnsweredLocked(ctx, updated, answerState)
+	e.cardAnsweredLocked(ctx, updated)
 	e.deliverRequestResolution(ctx, updated.ThreadID, updated.ID, protocol.RuntimeRequestResolution{
 		Decision: "deny",
 		Note:     "dismissed by user",

@@ -92,33 +92,30 @@ func (e *Engine) answerStateFor(ctx context.Context, thread protocol.Thread, req
 	return store.AnswerOwed, nil
 }
 
-// cardAnsweredLocked sends the stored answer on its way.
-func (e *Engine) cardAnsweredLocked(ctx context.Context, req protocol.RuntimeRequest, state store.AnswerState) {
+// cardAnsweredLocked sends the stored answer on its way, by the state that it
+// has now: the turn may have ended while it was stored.
+func (e *Engine) cardAnsweredLocked(ctx context.Context, req protocol.RuntimeRequest) {
+	ctx = context.WithoutCancel(ctx)
+	state, err := e.store.RequestAnswerState(ctx, req.ID)
+	if err != nil {
+		log.Printf("orchestrator: read the state of the answer to card %s: %v", req.ID, err)
+		state = store.AnswerAwaited // releaseAnswer looks again.
+	}
 	switch state {
 	case store.AnswerAwaited:
-		// The run's end releases the answers it finds. This one may have been
-		// stored right after that.
-		if th, err := e.store.GetThread(ctx, req.ThreadID); err == nil && req.RunID != "" && th.ActiveRunID != req.RunID {
-			e.releaseAnswerLocked(req)
-			return
-		}
 		time.AfterFunc(e.answerCollectGrace, func() { e.releaseAnswer(req) })
 	case store.AnswerOwed:
-		_, _ = e.deliverAnswersLocked(context.WithoutCancel(ctx), req.ThreadID, answerSteers)
+		_, _ = e.deliverAnswersLocked(ctx, req.ThreadID, answerSteers)
 	}
 }
 
 // releaseAnswer delivers an answer that no tool call has collected.
 func (e *Engine) releaseAnswer(req protocol.RuntimeRequest) {
-	defer e.threadLocks.Lock(req.ThreadID)()
-	e.releaseAnswerLocked(req)
-}
-
-func (e *Engine) releaseAnswerLocked(req protocol.RuntimeRequest) {
 	if e.closed.Load() {
 		return // The next start delivers it.
 	}
 	ctx := context.Background()
+	defer e.threadLocks.Lock(req.ThreadID)()
 	// The run's end may have moved it, but not every end delivers.
 	if _, err := e.store.MoveRequestAnswer(ctx, req.ID, store.AnswerAwaited, store.AnswerOwed); err == nil {
 		_, _ = e.deliverAnswersLocked(ctx, req.ThreadID, answerSteers)

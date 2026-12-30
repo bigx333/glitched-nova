@@ -567,7 +567,7 @@ func TestCardAnswer_AwaitedWhenItsTurnEnds(t *testing.T) {
 		r.release()
 		check(r, card)
 	})
-	t.Run("stored right after the end", func(t *testing.T) {
+	storedAfter := func(t *testing.T, reopened bool) (*cardRig, protocol.RuntimeRequest) {
 		r := newCardRig(t, true, heldTurn())
 		_ = r.eng.Shutdown(ctx)
 		var beforeStore atomic.Pointer[func()]
@@ -588,10 +588,28 @@ func TestCardAnswer_AwaitedWhenItsTurnEnds(t *testing.T) {
 				t.Errorf("end the turn: %v", err)
 			}
 			r.waitIdle()
+			if reopened { // As a follow-up turn does.
+				if err := r.st.UpdateThreadRuntimeStateIfRun(ctx, r.th.ID, card.RunID, protocol.ThreadStatusWorking, card.RunID, false); err != nil {
+					t.Error(err)
+				}
+			}
 		}
 		beforeStore.Store(&end)
 		r.answer(card.ID)
+		if beforeStore.Load() != nil {
+			t.Fatal("the turn did not end before the answer was stored")
+		}
+		return r, card
+	}
+	t.Run("stored right after the end", func(t *testing.T) {
+		r, card := storedAfter(t, false)
 		check(r, card)
+	})
+	t.Run("stored after the end, as the run goes on", func(t *testing.T) {
+		r, card := storedAfter(t, true)
+		if got, err := r.st.RequestAnswerState(ctx, card.ID); err != nil || got == store.AnswerAwaited {
+			t.Errorf("the answer is %q, %v: it waits for a call that is over", got, err)
+		}
 	})
 	t.Run("while a stopped turn ends", func(t *testing.T) {
 		r := newCardRig(t, true, provider.MockTurnScript{WaitUntilStopped: true, StopDelay: 200 * time.Millisecond})
