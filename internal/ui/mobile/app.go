@@ -325,7 +325,6 @@ func NewShell() *Shell {
 	s := &Shell{
 		ActiveTab:               TabInbox,
 		pickFiles:               pickFiles,
-		setBars:                 mygo.SystemBars.SetStyle,
 		PromptSuggestionLoaded:  make(map[string]bool),
 		PromptSuggestionLoading: make(map[string]bool),
 		ChatScroll:              ui.NewScrollState(),
@@ -445,6 +444,9 @@ func (s *Shell) ensureMaps() {
 }
 
 func (s *Shell) ensureSignals(st *state.AppState) {
+	if s.setBars == nil {
+		s.setBars = mygo.SystemBars.SetStyle
+	}
 	if s == nil {
 		return
 	}

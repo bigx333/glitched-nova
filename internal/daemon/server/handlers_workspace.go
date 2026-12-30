@@ -869,9 +869,9 @@ func (s *Server) handlePRRPC(ctx context.Context, req protocol.Request) (any, er
 			if strings.TrimSpace(p.RepoPath) == "" {
 				return nil, git.ErrGHNoGitHubRepo
 			}
-			if _, err := os.Stat(p.RepoPath); errors.Is(err, os.ErrNotExist) {
-				return nil, protocol.NewRPCError(protocol.ErrCodePrecondition, protocol.ProjectFolderMissing+": "+p.RepoPath, false)
-			}
+		}
+		if _, err := os.Stat(p.RepoPath); p.RepoPath != "" && errors.Is(err, os.ErrNotExist) {
+			return nil, protocol.NewRPCError(protocol.ErrCodePrecondition, protocol.ProjectFolderMissing+": "+p.RepoPath, false)
 		}
 		pulls, err := s.pulls.List(ctx, p)
 		if err != nil {
