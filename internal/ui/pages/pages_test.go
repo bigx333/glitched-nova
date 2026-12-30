@@ -2763,7 +2763,7 @@ func TestSettingsActiveHubVPSPairingSwitchingAndRemoteProjects(t *testing.T) {
 	if !st.IsRemoteHub() || st.ActiveHubLabel() != "prod-vps" {
 		t.Fatalf("expected active remote hub prod-vps, got %+v", st.ActiveHub)
 	}
-	if !tt.HasText("Hub server (vps-01)") || !tt.HasText("Threads created on this host run directly on your connected VPS hub.") {
+	if !tt.HasText("Hub server (vps-01)") || !tt.HasText("The machine that the hub runs on.") {
 		t.Fatalf("expected Hub server heading & subtitle on remote hub; texts=%q", tt.Texts())
 	}
 	if tt.HasText("Enable pairing mode") || tt.HasText("Pairing mode") {
@@ -3038,10 +3038,14 @@ func TestThemePresetAndCustomThemeBackgroundPropagation(t *testing.T) {
 	if tt.HasText("Apply & Save") {
 		t.Fatalf("expected Custom theme controls folded until Custom card is clicked; texts=%q", tt.Texts())
 	}
+	active := strings.Count(strings.Join(tt.Texts(), "\n"), "Active")
 	if err := tt.Click("Custom"); err != nil {
 		t.Fatalf("click Custom theme card: %v", err)
 	}
 	tt.Frame()
+	if got := strings.Count(strings.Join(tt.Texts(), "\n"), "Active"); got != active {
+		t.Fatalf("opening the editor changes the themes marked Active from %d to %d", active, got)
+	}
 	for _, wellLabel := range []string{"Accent color", "Background color", "Surface color"} {
 		if _, ok := tt.Find(wellLabel); !ok {
 			t.Fatalf("expected native ColorWell %q inside folded Custom theme panel; texts=%q", wellLabel, tt.Texts())

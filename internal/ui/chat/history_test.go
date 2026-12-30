@@ -24,6 +24,7 @@ type hub struct {
 	asked        int
 	own          *protocol.MessageListResult // the app's own copy
 	copy         protocol.MessageListResult  // the hub's
+	copyErr      error                       // what asking for that ends with, once
 	copies       int                         // how often that was asked for
 	whileCopying func()                      // runs once while the hub's copy loads
 }
@@ -52,12 +53,13 @@ func (h *hub) LoadCachedMessages(protocol.MessageListParams) (protocol.MessageLi
 
 func (h *hub) FetchHubCachedMessages(_ context.Context, p protocol.MessageListParams) (protocol.MessageListResult, error) {
 	h.copies++
-	res := h.copy
+	res, err := h.copy, h.copyErr
+	h.copyErr = nil
 	if f := h.whileCopying; f != nil {
 		h.whileCopying = nil
 		f()
 	}
-	return res, nil
+	return res, err
 }
 
 func page(cached bool, texts ...string) protocol.MessageListResult {
@@ -553,5 +555,134 @@ func TestErrorText(t *testing.T) {
 		if got := errorText(err); got != want {
 			t.Errorf("%v: %q, want %q", err, got, want)
 		}
+	}
+}
+
+// Two readers of a chat can end in the wrong order: the refresh after an event
+// shows a reply before the page that was read as the chat opened arrives.
+func TestOlderPageDoesNotWin(t *testing.T) {
+	older, newer := page(false, "a"), page(false, "a", "b")
+	older.HighSeq, newer.HighSeq = 7, 8
+	h := &hub{answers: []answer{{res: older}}}
+	st, hist := newChat(t, h)
+	h.during = func() { st.StartMessageReadAsync(tid).Apply(newer) }
+	hist.Ensure()
+	hist.Ensure()
+	wantShown(t, st, "a", "b")
+	if h.asked != 1 || !hist.Loaded() {
+		t.Errorf("asked %d times, loaded %v; want once", h.asked, hist.Loaded())
+	}
+}
+
+// An answer that says "nothing new" shows nothing, so it must not keep away a
+// page that waits to show.
+func TestNothingNewKeepsNoPageAway(t *testing.T) {
+	first, waiting := page(false, "a"), page(false, "a", "b")
+	first.HighSeq, waiting.HighSeq = 7, 8
+	h := &hub{answers: []answer{{res: first}, {res: protocol.MessageListResult{HighSeq: 9, Unchanged: true}}}}
+	st, hist := newChat(t, h)
+	hist.Ensure()
+	read := st.StartMessageReadAsync(tid)
+	hist.Reload()
+	read.Apply(waiting)
+	wantShown(t, st, "a", "b")
+}
+
+// The thread moves while its messages load. What the machine before says is
+// dropped, and the new one is asked.
+func TestPageOfTheMachineBeforeIsDropped(t *testing.T) {
+	old, now := page(false, "old"), page(false, "a", "b")
+	old.HighSeq, now.HighSeq = 90, 5
+	h := &hub{answers: []answer{{res: old}, {res: now}}}
+	st, hist := newChat(t, h)
+	h.during = func() {
+		st.UpsertThread(protocol.Thread{ID: tid, HostID: "other box", Status: protocol.ThreadStatusIdle})
+	}
+	hist.Ensure()
+	wantShown(t, st)
+	if hist.Loaded() {
+		t.Error("the chat counts as loaded")
+	}
+	hist.Ensure()
+	wantShown(t, st, "a", "b")
+}
+
+// The event stream starts again while the hub's copy of a sleeping chat loads.
+// That copy, or the error that comes instead, is dropped, and doesn't count as
+// the one read.
+func TestObsoleteCopyIsReadAgain(t *testing.T) {
+	for name, err := range map[string]error{"copy": nil, "error": errors.New("no answer")} {
+		t.Run(name, func(t *testing.T) {
+			h := &hub{copy: page(true, "old"), copyErr: err}
+			st, hist := newChat(t, h)
+			setBox(st, "stopped", protocol.HostStatusStopped, "")
+			var reload func()
+			hist.view = newView(func(_ time.Duration, fn func()) func() { reload = fn; return func() {} })
+			h.whileCopying = func() {
+				st.NoteEventStreamStarted()
+				hist.Ensure() // sees the change while the copy still loads
+				h.copy = page(true, "old", "new")
+			}
+			hist.Ensure()
+			reload()
+			wantShown(t, st, "old", "new")
+			if h.copies != 2 {
+				t.Errorf("read the hub's copy %d times, want 2", h.copies)
+			}
+		})
+	}
+}
+
+// A thread that is back is read again, also one whose machine isn't known, and
+// before the first event.
+func TestRestoredThreadIsReadAgain(t *testing.T) {
+	st, hist := newChat(t, &hub{answers: []answer{{res: page(false, "a")}, {res: page(false, "a", "b")}}})
+	th := protocol.Thread{ID: tid, Status: protocol.ThreadStatusIdle}
+	st.UpsertThread(th)
+	hist.Ensure()
+	if missedOf(st, tid) != (missed{}) {
+		t.Fatal("the thread has something to compare")
+	}
+	st.RemoveThread(tid)
+	hist.Ensure()
+	st.UpsertThread(th)
+	hist.Ensure()
+	wantShown(t, st, "a", "b")
+}
+
+// A thread is deleted while its messages load. Whatever comes of that, nothing
+// shows, and nothing more loads until the thread is back.
+func TestRemovedWhileLoading(t *testing.T) {
+	failed := errors.New("no such thread")
+	for name, c := range map[string]struct {
+		asleep bool
+		err    error
+	}{"page": {}, "error": {err: failed}, "copy": {asleep: true}, "error for a copy": {true, failed}} {
+		t.Run(name, func(t *testing.T) {
+			h := &hub{answers: []answer{{page(false, "a"), c.err}, {res: page(false, "a", "b")}}, copy: page(true, "a"), copyErr: c.err}
+			st, hist := newChat(t, h)
+			if c.asleep {
+				setBox(st, "stopped", protocol.HostStatusStopped, "")
+			}
+			visuals := 0
+			hist.OnLoaded = func() { visuals++ }
+			remove := func() { st.RemoveThread(tid) }
+			h.during, h.whileCopying = remove, remove
+			hist.Ensure()
+			if hist.Loading() || hist.failures != 0 || hist.failed != "" {
+				t.Errorf("after the read: loading %v, %d failures, %q", hist.Loading(), hist.failures, hist.failed)
+			}
+			hist.Ensure()
+			hist.Reload()
+			wantShown(t, st)
+			if h.asked+h.copies != 1 || visuals != 0 || hist.Loading() || hist.Notice() != (Notice{}) {
+				t.Errorf("asked %d times, loaded visuals %d times, loading %v, notice %+v", h.asked+h.copies, visuals, hist.Loading(), hist.Notice())
+			}
+			setBox(st, "running", protocol.HostStatusOnline, "")
+			st.UpsertThread(protocol.Thread{ID: tid, HostID: "box", Status: protocol.ThreadStatusIdle})
+			h.answers, h.during = []answer{{res: page(false, "a", "b")}}, nil
+			hist.Ensure()
+			wantShown(t, st, "a", "b")
+		})
 	}
 }
