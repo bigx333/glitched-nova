@@ -3447,7 +3447,12 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 		}
 		if hostID != "" {
 			if from != nil {
-				err := s.callCrewHost(ctx, hostID, methodCrewPeer, joinCrewRequest(p.ThreadID, store.CrewCaptain{CaptainID: p.CaptainID}, from), nil)
+				// Both are on a machine that keeps its own Captains. On any other, a
+				// thread with this ID would be a copy, which nobody checked.
+				if s.remoteID(hostID) != s.remoteID(threadHost) {
+					return nil, refuse(protocol.ErrCodePrecondition, "thread %q isn't on the machine of its new Captain, so it can't be added from here", p.ThreadID)
+				}
+				err := s.callCrewHost(ctx, threadHost, methodCrewPeer, joinCrewRequest(p.ThreadID, store.CrewCaptain{CaptainID: p.CaptainID}, from), nil)
 				return protocol.OKResult{OK: err == nil}, err
 			}
 			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodCaptainCrewAdd, p)

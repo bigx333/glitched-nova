@@ -166,6 +166,43 @@ func TestAgentTakesNoThreadOutOfACrewBesideItsCaptain(t *testing.T) {
 	crewOf(linked, "")
 }
 
+// An agent's add goes to the machine where the thread was checked, not to a copy of
+// it beside the Captain.
+func TestAgentAddsNoCopyBesideItsCaptain(t *testing.T) {
+	ctx := t.Context()
+	for _, where := range []string{"here", "on a third machine"} {
+		t.Run(where, func(t *testing.T) {
+			e, there := newAgentAccessEnv(t), startTestServer(t)
+			app := connectTo(t, e.srv, there)
+			captain := createOn(t, there, protocol.ThreadCreateParams{Kind: protocol.ThreadKindCaptain, PermissionMode: protocol.PermissionFullAccess})
+			own, err := e.srv.Store().CreateCrewThread(ctx, "thr_own", protocol.ThreadCreateParams{Title: "Own", ProviderID: provider.MockDriverID, ModelID: "mock-fast", PermissionMode: protocol.PermissionFullAccess}, store.CrewCaptain{CaptainID: captain.ID})
+			if err != nil {
+				t.Fatal(err)
+			}
+			at := e.srv
+			if where != "here" {
+				at = startTestServer(t)
+				connectTo(t, e.srv, at)
+			}
+			thread := createOn(t, at, protocol.ThreadCreateParams{PermissionMode: protocol.PermissionSupervised})
+			for _, id := range []string{captain.ID, thread.ID} {
+				if _, err := app.ThreadGet(ctx, id); err != nil {
+					t.Fatal(err)
+				}
+			}
+			check, carryOut := agentCall(t, e.srv, own.ID, protocol.MethodCaptainCrewAdd, protocol.CaptainCrewParams{CaptainID: captain.ID, ThreadID: thread.ID})
+			wantOK(t, "the check", check())
+			createOn(t, there, protocol.ThreadCreateParams{ID: thread.ID, PermissionMode: protocol.PermissionFullAccess})
+			wantRefusal(t, "the add", carryOut(), protocol.ErrCodePrecondition, "isn't on the machine")
+			for what, srv := range map[string]*server.Server{"the copy": there, "the thread": at} {
+				if th, err := srv.Store().GetThread(ctx, thread.ID); err != nil || th.CaptainID != "" {
+					t.Errorf("%s is crew of %q, %v", what, th.CaptainID, err)
+				}
+			}
+		})
+	}
+}
+
 // Two Captains add the same threads at the same time. Each gets what it is told.
 func TestOnlyOneCaptainGetsAFreeThread(t *testing.T) {
 	ctx := t.Context()
