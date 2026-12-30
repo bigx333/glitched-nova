@@ -194,6 +194,14 @@ func renderProjectHostPicker(st *state.AppState, s *Shell) {
 			})
 		})
 
+		sheetNotice(0, func() (theme.Tone, string) {
+			_ = s.track()
+			if s.ProjectActionIsErr {
+				return theme.ToneDanger, s.ProjectActionStatus
+			}
+			return theme.ToneSuccess, s.ProjectActionStatus
+		})
+
 		type projectTabKey struct {
 			mode      int
 			curHostID string
@@ -428,11 +436,6 @@ func renderProjectGitHubTab(st *state.AppState, s *Shell, th *protocol.Thread, c
 					Autocorrect(false).
 					Label("Clone folder (optional)")
 			}
-
-			ui.Dynamic(func() {
-				_ = s.track()
-				renderProjectActionStatus(s, theme.Current())
-			})
 		})
 
 		ui.ScrollView().Key("mobile-gh-list").TrackScroll(s.ProjectGHScroll).Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.Width(mygostyle.Fill), mygostyle.Margin(12, 0, 0, 0)).Children(func() {
@@ -822,13 +825,10 @@ func renderProjectBrowseTab(st *state.AppState, s *Shell, th *protocol.Thread, c
 					ui.Dynamic(func() {
 						_ = st.Track(state.DomainData)
 						_ = s.track()
-						curP := theme.Current()
 						dupProj, hasDup := findDuplicateProjectByPath(st, curHostID, s.remotePathSig.Get())
 						if hasDup {
 							Notice(theme.ToneWarning, "Already linked as "+nonEmpty(dupProj.Name, dupProj.RootPath))
 						}
-
-						renderProjectActionStatus(s, curP)
 
 						btnLbl := "Attach project"
 						if s.ProjectActionBusy {
@@ -944,8 +944,6 @@ func renderProjectCloneURLTab(st *state.AppState, s *Shell, th *protocol.Thread,
 					Notice(theme.ToneWarning, "Already linked as "+nonEmpty(dupProj.Name, dupProj.RootPath))
 				}
 
-				renderProjectActionStatus(s, theme.Current())
-
 				btnLbl := "Clone on host"
 				if s.ProjectActionBusy {
 					if isCloud {
@@ -980,17 +978,6 @@ func renderProjectCloneURLTab(st *state.AppState, s *Shell, th *protocol.Thread,
 			})
 		})
 	})
-}
-
-func renderProjectActionStatus(s *Shell, _ theme.Palette) {
-	if s.ProjectActionStatus == "" {
-		return
-	}
-	tone := theme.ToneSuccess
-	if s.ProjectActionIsErr {
-		tone = theme.ToneDanger
-	}
-	Notice(tone, s.ProjectActionStatus)
 }
 
 func renderHostChoicePill(st *state.AppState, _ theme.Palette, s *Shell, hostID, label string, active bool) {

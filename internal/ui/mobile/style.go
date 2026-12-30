@@ -948,6 +948,36 @@ func Notice(tone theme.Tone, text string) ui.Element {
 	})
 }
 
+// sheetNotice says in a sheet what came of its button, such as why nothing was
+// saved. It goes beside the part that scrolls, never in it: there the user may
+// have scrolled past it, and the button would seem to do nothing. top is the room
+// above it.
+func sheetNotice(top float32, says func() (tone theme.Tone, text string)) {
+	type said struct {
+		tone theme.Tone
+		text string
+	}
+	ui.DynamicOn(func() said {
+		tone, text := says()
+		return said{tone, text}
+	}, func(now said) {
+		if now.text != "" {
+			sheetInset().Style(mygostyle.Padding(top, ScreenMargin, 8, ScreenMargin)).Children(func() { Notice(now.tone, now.text) })
+		}
+	})
+}
+
+// notSaved is the sheetNotice of a form with a problem, or "".
+func notSaved(problem *ui.Signal[string]) func() (theme.Tone, string) {
+	return func() (theme.Tone, string) {
+		why := problem.Get()
+		if why != "" {
+			why = "Not saved. " + why
+		}
+		return theme.ToneDanger, why
+	}
+}
+
 // EmptyState builds a centered empty state at phone size from the theme's
 // spec: the icon in a circle over a soft accent glow, a title, one line, and
 // one action. Hints are for keyboards and are not drawn.

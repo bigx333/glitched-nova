@@ -577,6 +577,7 @@ func (s *Shell) newCaptainWork(st *state.AppState) workStart {
 
 func selectMobileCaptainHost(st *state.AppState, s *Shell, hostID string) {
 	s.NewCaptainHostID = st.CaptainHost(hostID)
+	s.NewCaptainError = ""
 	projs := st.ProjectsForHost(s.NewCaptainHostID)
 	if len(projs) > 0 {
 		s.NewCaptainProjectID = projs[0].ID
@@ -785,17 +786,14 @@ func renderNewCaptainSheet(st *state.AppState, s *Shell) {
 							Placeholder("Defaults to the project name").
 							Label("Captain name")
 					})
-
-					ui.Dynamic(func() {
-						_ = s.track()
-						if s.NewCaptainError != "" {
-							Notice(theme.ToneDanger, s.NewCaptainError)
-						}
-					})
 				})
 			})
 		})
 
+		sheetNotice(12, func() (theme.Tone, string) {
+			_ = s.track()
+			return theme.ToneDanger, s.NewCaptainError
+		})
 		ui.Dynamic(func() {
 			_ = s.track()
 			_ = st.Track(state.DomainThreads, state.DomainData, state.DomainConnection)

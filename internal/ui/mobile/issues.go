@@ -852,11 +852,7 @@ func renderIssueForm(st *state.AppState, is *issuesUI, key string, f *issueForm)
 			})
 		})
 	})
-	ui.Show(func() bool { return f.problem.Get() != "" }, func() {
-		sheetInset().Style(style.Padding(0, ScreenMargin, 8, ScreenMargin)).Children(func() {
-			ui.DynamicOn(f.problem.Get, func(why string) { Notice(theme.ToneDanger, "Not saved. "+why) })
-		})
-	})
+	sheetNotice(0, notSaved(f.problem))
 	ui.ScrollView().Key("mobile-issue-form-scroll").Style(style.Grow(1), style.Basis(0), style.Width(style.Fill)).Disabled(f.busy.Get).Children(func() {
 		ui.Column().Style(style.Width(style.Fill), style.Gap(16), style.Padding(4, 0, 16, 0)).Children(func() {
 			sheetInset().Style(style.Gap(16)).Children(func() {

@@ -104,11 +104,7 @@ func renderAutomationForm(st *state.AppState, s *Shell) {
 			})
 		})
 	})
-	ui.DynamicOn(as.problem.Get, func(why string) {
-		if why != "" {
-			sheetInset().Style(style.Padding(0, ScreenMargin, 8, ScreenMargin)).Children(func() { Notice(theme.ToneDanger, "Not saved. "+why) })
-		}
-	})
+	sheetNotice(0, notSaved(as.problem))
 	ui.ScrollView().Key("mobile-automation-form-scroll").Style(style.Grow(1), style.Basis(0), style.Width(style.Fill)).Disabled(as.busy.Get).Children(func() {
 		ui.Column().Style(style.Width(style.Fill), style.Gap(16), style.Padding(4, 0, sheetScrollBottom, 0)).Children(func() {
 			sheetInset().Style(style.Gap(16)).Children(func() {
