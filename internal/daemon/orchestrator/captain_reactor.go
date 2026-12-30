@@ -28,11 +28,10 @@ const (
 	// the same Captain are coalesced into one wake to prevent wake storms.
 	DefaultCaptainReactorCoalesceWindow = 350 * time.Millisecond
 
-	defaultCaptainReactorMaxNotifiedRuns = 4096
-	maxCrewSummaryChars                  = 600
-	minEarlierChars                      = 40
-	queuedMessageModeNotification        = protocol.QueuedMessageModeNotification
-	queuedMessageModeSteerRedispatch     = protocol.QueuedMessageModeSteerRedispatch
+	maxCrewSummaryChars              = 600
+	minEarlierChars                  = 40
+	queuedMessageModeNotification    = protocol.QueuedMessageModeNotification
+	queuedMessageModeSteerRedispatch = protocol.QueuedMessageModeSteerRedispatch
 )
 
 // CrewCompletionSummary captures the outcome of one completed or failed crew run
@@ -113,9 +112,15 @@ func (e *Engine) DeliverAgentNotification(ctx context.Context, params AgentNotif
 		return AgentNotificationResult{}, fmt.Errorf("%w: invalid delivery mode %q", store.ErrInvalidInput, delivery)
 	}
 
-	unlock := e.threadLocks.Lock(targetID)
-	defer unlock()
+	if from, ok := e.reportedBy(ctx, params); ok {
+		return e.reportNews(ctx, from, params)
+	}
 
+	defer e.threadLocks.Lock(targetID)()
+	return e.deliverAgentNotificationLocked(ctx, targetID, delivery, params)
+}
+
+func (e *Engine) deliverAgentNotificationLocked(ctx context.Context, targetID, delivery string, params AgentNotificationParams) (AgentNotificationResult, error) {
 	e.preemptIdleCompaction(targetID)
 	e.NotifyThreadChanged(targetID)
 
@@ -338,12 +343,6 @@ func (e *Engine) DeliverAgentNotification(ctx context.Context, params AgentNotif
 	return AgentNotificationResult{Item: saved, Result: sendRes}, nil
 }
 
-// sendNotificationWake dispatches a previously queued or fallback notification
-// wake without creating a duplicate notification TurnItem or a user bubble.
-func (e *Engine) sendNotificationWake(ctx context.Context, threadID, wakePrompt, delivery string) (protocol.MessageSendResult, error) {
-	return e.sendWithoutUserMessage(ctx, threadID, wakePrompt, nil, delivery, queuedMessageModeNotification)
-}
-
 // sendWithoutUserMessage delivers text (and attachments) to the agent like
 // SendMessage, but persists no user message: used for notification wakes and
 // for re-dispatching steers whose user message already exists. queueMode tags
@@ -558,16 +557,20 @@ func (e *Engine) enqueueNotificationLocked(ctx context.Context, thread protocol.
 // steerNotificationLocked steers text without a user message: a Captain
 // notification, or a re-dispatched user steer (notification=false, so its
 // reply still splits below the steered message).
-func (e *Engine) steerNotificationLocked(ctx context.Context, thread protocol.Thread, wakePrompt string, attachmentIDs []string, notification bool) error {
-	now := e.nowFn()
+func (e *Engine) steerNotificationLocked(ctx context.Context, thread protocol.Thread, wakePrompt string, attachmentIDs []string, notification bool, news ...string) error {
+	now, steerID := e.nowFn(), uuid.NewString()
 	effectPayload, _ := json.Marshal(turnSteerEffectPayload{
 		ThreadID:      thread.ID,
-		SteerID:       uuid.NewString(),
+		SteerID:       steerID,
 		Text:          wakePrompt,
 		AttachmentIDs: attachmentIDs,
 		Notification:  notification,
+		News:          len(news) > 0,
 		StopEpoch:     e.threadStopEpoch(thread.ID),
 	})
+	if len(news) > 0 {
+		e.steeredNews.Store(steerID, news)
+	}
 	_, err := e.commitAndPublish(ctx, store.CommitRequest{
 		CommandType: "notification.steer",
 		ThreadID:    thread.ID,
@@ -588,6 +591,9 @@ func (e *Engine) steerNotificationLocked(ctx context.Context, thread protocol.Th
 			},
 		},
 	}, nil)
+	if err != nil {
+		e.steeredNews.Delete(steerID)
+	}
 	return err
 }
 
@@ -766,16 +772,7 @@ func formatAgentNotificationWakePrompt(params AgentNotificationParams, title, pr
 
 // CaptainReactorConfig configures CaptainReactor coalescing and deduplication bounds.
 type CaptainReactorConfig struct {
-	CoalesceWindow  time.Duration
-	MaxNotifiedRuns int
-}
-
-type captainPendingBatch struct {
-	durable       bool
-	captainID     string
-	isCaptainWake bool
-	items         []CrewCompletionSummary
-	timer         *time.Timer
+	CoalesceWindow time.Duration
 }
 
 // CaptainReactor watches thread run completions via Engine.AddOnThreadRunEnd,
@@ -785,18 +782,15 @@ type CaptainReactor struct {
 	engine *Engine
 	store  *store.Store
 
-	mu              sync.Mutex
-	cond            *sync.Cond
-	coalesceWindow  time.Duration
-	maxNotifiedRuns int
-	attached        bool
-	active          bool
-	stopped         bool
-	inflight        int
+	mu             sync.Mutex
+	cond           *sync.Cond
+	coalesceWindow time.Duration
+	attached       bool
+	active         bool
+	stopped        bool
+	inflight       int
 
-	notifiedRuns  map[string]struct{}
-	notifiedOrder []string
-	pending       map[string]*captainPendingBatch
+	pending map[string]*time.Timer // Signals about to go out, see schedule.
 }
 
 // NewCaptainReactor constructs a CaptainReactor attached to engine and store
@@ -814,18 +808,12 @@ func NewCaptainReactorWithConfig(engine *Engine, st *store.Store, cfg CaptainRea
 	if window <= 0 {
 		window = DefaultCaptainReactorCoalesceWindow
 	}
-	maxRuns := cfg.MaxNotifiedRuns
-	if maxRuns <= 0 {
-		maxRuns = defaultCaptainReactorMaxNotifiedRuns
-	}
 	r := &CaptainReactor{
-		engine:          engine,
-		store:           st,
-		coalesceWindow:  window,
-		maxNotifiedRuns: maxRuns,
-		active:          true,
-		notifiedRuns:    make(map[string]struct{}),
-		pending:         make(map[string]*captainPendingBatch),
+		engine:         engine,
+		store:          st,
+		coalesceWindow: window,
+		active:         true,
+		pending:        make(map[string]*time.Timer),
 	}
 	r.cond = sync.NewCond(&r.mu)
 	if engine != nil {
@@ -884,10 +872,8 @@ func (r *CaptainReactor) Stop() {
 	r.mu.Lock()
 	r.active = false
 	r.stopped = true
-	for capID, batch := range r.pending {
-		if batch.timer != nil {
-			batch.timer.Stop()
-		}
+	for capID, timer := range r.pending {
+		timer.Stop()
 		delete(r.pending, capID)
 	}
 	for r.inflight > 0 {
@@ -908,7 +894,7 @@ func (r *CaptainReactor) SetCoalesceWindow(d time.Duration) {
 
 func (r *CaptainReactor) handleThreadRunEnd(threadID, runID string, status protocol.RunStatus, errMsg string) {
 	if r != nil && r.engine != nil && status != protocol.RunStatusCompleted {
-		go r.engine.passUpQueued(threadID)
+		go r.engine.passUpNewsOfEnded(threadID)
 	}
 	// Only react to completed or failed runs — NEVER wake on aborted/interrupted.
 	if status != protocol.RunStatusCompleted && status != protocol.RunStatusFailed {
@@ -945,92 +931,67 @@ func (r *CaptainReactor) handleThreadRunEnd(threadID, runID string, status proto
 	captain, err := r.store.CrewCaptain(ctx, crew.ID)
 	elsewhere := err == nil
 	var (
-		parent        protocol.Thread
-		isCaptainWake bool
+		parent protocol.Thread
 	)
 	starter, err := r.store.GetThread(ctx, crew.ParentThreadID)
 	switch {
 	case crew.Kind != protocol.ThreadKindSubagent: // The user's fork of a crew thread has a parent too.
 		captain.ParentThreadID = ""
 	case err == nil && crew.CaptainID != "" && starter.CaptainID == crew.CaptainID:
-		parent, isCaptainWake, elsewhere = starter, true, false
+		parent, elsewhere = starter, false
 	}
 	if !elsewhere && parent.ID == "" {
 		var ok bool
-		if parent, isCaptainWake, ok = r.resolveCaptainThread(ctx, crew); !ok {
+		if parent, ok = r.resolveCaptainThread(ctx, crew); !ok {
 			return
 		}
 	}
 
-	// Atomically deduplicate by run end before scheduling a wake. A run a
-	// steer's follow-up turn reopened ends again with a later completion
-	// time, and that answer must still reach the parent.
-	dedupKey := runID
-	if runID != "" {
-		if run, rerr := r.store.GetRun(ctx, runID); rerr == nil && run.CompletedAt != nil {
-			dedupKey = runID + "@" + strconv.FormatInt(run.CompletedAt.UnixNano(), 10)
-		}
-	}
-	r.mu.Lock()
-	if !r.active || r.stopped {
-		r.mu.Unlock()
+	// Its own final report has the news already.
+	target := firstNonEmpty(parent.ID, captain.ParentThreadID, captain.CaptainID)
+	if v, ok := r.engine.finalReports.Load(threadID); ok && status == protocol.RunStatusCompleted && v == runID+" "+target {
 		return
 	}
-	if dedupKey != "" {
-		if _, exists := r.notifiedRuns[dedupKey]; exists {
-			r.mu.Unlock()
-			return
-		}
-		r.recordNotifiedRunLocked(dedupKey)
+	// The ID is the same whenever this end is told again. A run a steer's
+	// follow-up turn reopened ends again with a later completion time, and
+	// that answer must still reach the parent.
+	id := "run:" + firstNonEmpty(runID, uuid.NewString())
+	if run, rerr := r.store.GetRun(ctx, runID); rerr == nil && run.CompletedAt != nil {
+		id += "@" + strconv.FormatInt(run.CompletedAt.UnixNano(), 10)
 	}
-	r.mu.Unlock()
-
 	summary := r.engine.buildCrewCompletionSummary(ctx, crew, runID, status, errMsg)
 	if elsewhere {
-		id := ""
-		if dedupKey != "" {
-			id = "run:" + dedupKey
-		}
-		if _, err := r.engine.ReportToCaptainElsewhere(ctx, id, crew.ID, firstNonEmpty(captain.ParentThreadID, captain.CaptainID), CrewReportPayload{Run: &summary}); err != nil {
-			log.Printf("crew thread %s: report to its Captain: %v", crew.ID, err)
-		}
-		return
+		_, err = r.engine.ReportToCaptainElsewhere(ctx, id, crew.ID, target, CrewReportPayload{Run: &summary})
+	} else if err = r.engine.keepNews(ctx, id, crew.ID, target, CrewReportPayload{Run: &summary, CaptainID: crew.CaptainID}); err == nil {
+		r.schedule(target)
 	}
-	r.enqueueForCaptain(parent.ID, isCaptainWake, summary)
+	if err != nil {
+		log.Printf("crew thread %s: report to its Captain: %v", crew.ID, err)
+	}
 }
 
-func (r *CaptainReactor) resolveCaptainThread(ctx context.Context, crew protocol.Thread) (protocol.Thread, bool, bool) {
+func (r *CaptainReactor) resolveCaptainThread(ctx context.Context, crew protocol.Thread) (protocol.Thread, bool) {
 	candidate := strings.TrimSpace(crew.CaptainID)
 	viaCaptainID := candidate != ""
 	if !viaCaptainID {
 		candidate = strings.TrimSpace(crew.ParentThreadID)
 	}
 	if candidate == "" || candidate == crew.ID {
-		return protocol.Thread{}, false, false
+		return protocol.Thread{}, false
 	}
 
 	parent, err := r.store.GetThread(ctx, candidate)
 	if err != nil || parent.ID == "" || parent.ID == crew.ID {
-		return protocol.Thread{}, false, false
+		return protocol.Thread{}, false
 	}
 	if parent.Archived || parent.ArchivedAt != nil {
-		return protocol.Thread{}, false, false
+		return protocol.Thread{}, false
 	}
 	isCaptainWake := viaCaptainID || parent.Kind == protocol.ThreadKindCaptain
 	if !isCaptainWake && crew.Kind != protocol.ThreadKindSubagent {
-		return protocol.Thread{}, false, false
+		return protocol.Thread{}, false
 	}
-	return parent, isCaptainWake, true
-}
-
-func (r *CaptainReactor) recordNotifiedRunLocked(runID string) {
-	if r.maxNotifiedRuns > 0 && len(r.notifiedRuns) >= r.maxNotifiedRuns && len(r.notifiedOrder) > 0 {
-		evict := r.notifiedOrder[0]
-		r.notifiedOrder = r.notifiedOrder[1:]
-		delete(r.notifiedRuns, evict)
-	}
-	r.notifiedRuns[runID] = struct{}{}
-	r.notifiedOrder = append(r.notifiedOrder, runID)
+	return parent, true
 }
 
 func (r *Engine) buildCrewCompletionSummary(
@@ -1113,42 +1074,25 @@ func (r *Engine) latestAssistantSnippet(ctx context.Context, threadID string, ru
 	return truncateRunes(fallback, maxChars)
 }
 
-func (r *CaptainReactor) enqueueForCaptain(parentID string, isCaptainWake bool, summary CrewCompletionSummary) {
+// schedule signals news to a thread, or to "subagent:" and its parent the end of a subagent, once per window.
+func (r *CaptainReactor) schedule(key string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if !r.active || r.stopped {
+	if !r.active || r.stopped || r.pending[key] != nil || r.engine.closed.Load() {
 		return
 	}
-	if existing, ok := r.pending[parentID]; ok {
-		existing.isCaptainWake = existing.isCaptainWake || isCaptainWake
-		existing.items = append(existing.items, summary)
-		return
-	}
-	batch := &captainPendingBatch{
-		captainID:     parentID,
-		isCaptainWake: isCaptainWake,
-		items:         []CrewCompletionSummary{summary},
-	}
-	window := r.coalesceWindow
-	r.pending[parentID] = batch
-	batch.timer = time.AfterFunc(window, func() {
-		r.flushCaptain(parentID, batch)
-	})
+	var timer *time.Timer
+	timer = time.AfterFunc(r.coalesceWindow, func() { r.flushCaptain(key, &timer) })
+	r.pending[key] = timer
 }
 
-func (r *CaptainReactor) flushCaptain(parentID string, batch *captainPendingBatch) {
+func (r *CaptainReactor) flushCaptain(key string, timer **time.Timer) {
 	r.mu.Lock()
-	if !r.active || r.stopped {
+	if !r.active || r.stopped || r.pending[key] != *timer {
 		r.mu.Unlock()
 		return
 	}
-	if r.pending[parentID] != batch {
-		r.mu.Unlock()
-		return
-	}
-	delete(r.pending, parentID)
-	isCaptainWake := batch.isCaptainWake
-	items := append([]CrewCompletionSummary(nil), batch.items...)
+	delete(r.pending, key)
 	r.inflight++
 	r.mu.Unlock()
 
@@ -1161,23 +1105,15 @@ func (r *CaptainReactor) flushCaptain(parentID string, batch *captainPendingBatc
 		r.mu.Unlock()
 	}()
 
-	if r.engine == nil || r.engine.closed.Load() {
+	if r.engine.closed.Load() {
 		return
 	}
-
 	ctx := context.Background()
-	if batch.durable {
-		r.engine.deliverSubagentReports(ctx, batch.captainID)
-		return
+	if parent, managed := strings.CutPrefix(key, "subagent:"); managed {
+		r.engine.deliverSubagentReports(ctx, parent)
+	} else if err := r.engine.TellCrewNews(ctx, key); err != nil {
+		log.Printf("crew news to %s: %v", key, err)
 	}
-	// Re-verify the parent thread still exists and was not archived during coalescing.
-	parent, err := r.store.GetThread(ctx, parentID)
-	if err != nil {
-		return
-	}
-
-	isCaptain := isCaptainWake || parent.Kind == protocol.ThreadKindCaptain
-	_ = r.engine.deliverCrewRuns(ctx, parent, isCaptain, items)
 }
 
 func buildCrewBatchNotificationParams(target protocol.Thread, isCaptain bool, items []CrewCompletionSummary) AgentNotificationParams {

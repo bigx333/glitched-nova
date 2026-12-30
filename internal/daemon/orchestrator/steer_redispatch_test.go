@@ -453,8 +453,8 @@ func steerDeliveries(t *testing.T, eng *Engine, mock *provider.MockAdapter, thre
 func TestEngine_DroppedNotificationSteerStaysNotification(t *testing.T) {
 	mock := provider.NewMockAdapter(longScript(func(s *provider.MockTurnScript) { s.DropSteers = true }))
 	eng, th, _ := startSteerTurn(t, mock, mock)
-	if _, err := eng.sendNotificationWake(context.Background(), th.ID, "[Agent notification] crew done", "steer"); err != nil {
-		t.Fatalf("sendNotificationWake: %v", err)
+	if _, err := eng.sendWithoutUserMessage(context.Background(), th.ID, "[Agent notification] crew done", nil, "steer", queuedMessageModeNotification); err != nil {
+		t.Fatalf("sendWithoutUserMessage: %v", err)
 	}
 	waitUntil(t, 2*time.Second, func() bool {
 		items, err := eng.store.ListQueuedMessages(context.Background(), th.ID)
@@ -534,8 +534,8 @@ func TestEngine_NotificationSteerDroppedInLaterTurnStaysNotification(t *testing.
 	noAck := false
 	mock := provider.NewMockAdapter(longScript(func(s *provider.MockTurnScript) { s.AckSteers = &noAck }))
 	eng, th, as := startSteerTurn(t, mock, mock)
-	if _, err := eng.sendNotificationWake(context.Background(), th.ID, "[Agent notification] crew done", "steer"); err != nil {
-		t.Fatalf("sendNotificationWake: %v", err)
+	if _, err := eng.sendWithoutUserMessage(context.Background(), th.ID, "[Agent notification] crew done", nil, "steer", queuedMessageModeNotification); err != nil {
+		t.Fatalf("sendWithoutUserMessage: %v", err)
 	}
 	waitUntil(t, 2*time.Second, func() bool { return len(mock.Sessions()[0].RecordedSteers()) == 1 }, "notification steer was not sent")
 	steer := mock.Sessions()[0].RecordedSteers()[0]
@@ -561,8 +561,8 @@ func TestEngine_DrainSeparatesNotificationSteers(t *testing.T) {
 	eng, th, as := startSteerTurn(t, mock, mock)
 	const wake = "[Agent notification] crew done"
 	steerAndWait(t, eng, mock, th.ID, 1)
-	if _, err := eng.sendNotificationWake(context.Background(), th.ID, wake, "steer"); err != nil {
-		t.Fatalf("sendNotificationWake: %v", err)
+	if _, err := eng.sendWithoutUserMessage(context.Background(), th.ID, wake, nil, "steer", queuedMessageModeNotification); err != nil {
+		t.Fatalf("sendWithoutUserMessage: %v", err)
 	}
 	waitUntil(t, 2*time.Second, func() bool { return len(mock.Sessions()[0].RecordedSteers()) == 2 }, "notification steer was not sent")
 

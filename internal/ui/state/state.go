@@ -239,6 +239,10 @@ type AppState struct {
 	rosterGen atomic.Uint64
 	// hubEpoch counts hub switches (HubEpoch).
 	hubEpoch atomic.Uint64
+	// See MachineAsk. The last two are the newest answers that show.
+	machineAsks, machineChanges atomic.Uint64
+	hostsShown, sandboxesShown  uint64
+	machinesSaved               chan struct{} // closed once the last ones are
 	// The place last gone to, not by Back or a tab, and how many before it.
 	visited string
 	visits  uint64
@@ -979,6 +983,7 @@ func (s *AppState) UpsertHost(h protocol.Host) {
 	if s == nil || h.ID == "" {
 		return
 	}
+	s.machineChanges.Add(1)
 	if idx := slices.IndexFunc(s.Hosts, func(c protocol.Host) bool { return c.ID == h.ID }); idx >= 0 {
 		s.Hosts[idx] = h
 		s.Touch(DomainData)
@@ -998,6 +1003,7 @@ func (s *AppState) RemoveHost(id string) {
 	if s == nil || id == "" {
 		return
 	}
+	s.machineChanges.Add(1)
 	s.Hosts = slices.DeleteFunc(s.Hosts, func(h protocol.Host) bool { return h.ID == id })
 	s.Touch(DomainData)
 }
@@ -1007,6 +1013,7 @@ func (s *AppState) UpsertSandbox(sb protocol.SandboxInstance) {
 	if s == nil || sb.ID == "" {
 		return
 	}
+	s.machineChanges.Add(1)
 	if idx := slices.IndexFunc(s.Sandboxes, func(c protocol.SandboxInstance) bool { return c.ID == sb.ID }); idx >= 0 {
 		s.Sandboxes[idx] = sb
 		s.Touch(DomainData)
@@ -1021,6 +1028,7 @@ func (s *AppState) RemoveSandbox(id string) {
 	if s == nil || id == "" {
 		return
 	}
+	s.machineChanges.Add(1)
 	s.Sandboxes = slices.DeleteFunc(s.Sandboxes, func(sb protocol.SandboxInstance) bool { return sb.ID == id })
 	s.Touch(DomainData)
 }
@@ -2410,6 +2418,9 @@ func (s *AppState) ApplyMessageList(threadID string, res protocol.MessageListRes
 			have[cur.ID] = true
 		}
 	}
+	if !res.HasMore && !res.Cached {
+		s.NoEarlierMessages(threadID)
+	}
 	merged = append(older, merged...)
 	sortMessagesByCreatedAt(merged)
 	sending, sendingQueue := s.stillSending(existing, s.QueuedMessages[threadID], res)
@@ -2627,6 +2638,9 @@ func (s *AppState) NoteEarlierMessages(threadID string) {
 		s.earlierThan[threadID] = msgs[0].ID
 	}
 }
+
+// NoEarlierMessages says that the hub has none from before the oldest one here.
+func (s *AppState) NoEarlierMessages(threadID string) { delete(s.earlierThan, threadID) }
 
 // UpToDate reports whether res, the latest page, changes nothing here.
 func (s *AppState) UpToDate(threadID string, res protocol.MessageListResult) bool {
