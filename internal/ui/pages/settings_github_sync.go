@@ -199,8 +199,8 @@ func renderIssueSyncCard(st *state.AppState, f *issueSyncForm, pid, title string
 	quiet := func(p theme.Palette) style.Color { return p.TextSecondary }
 	warning := func(p theme.Palette) style.Color { return p.Tone(theme.ToneWarning).Ink }
 	ui.OnCleanup(func() {
-		// A removed project can come back, but not with the terms from before.
-		if _, ok := findProject(st, pid); !ok && f.project.Peek() == pid && !f.starting() {
+		// The terms say how things are now, so they don't wait for a return.
+		if f.project.Peek() == pid && !f.starting() {
 			f.close()
 		}
 	})

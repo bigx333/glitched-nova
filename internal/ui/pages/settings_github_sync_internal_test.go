@@ -160,29 +160,56 @@ func TestIssueSyncAnswersOnlyItsHub(t *testing.T) {
 	}
 }
 
-// A project that was removed and restored asks again before its issues sync.
+// The terms stay while the project is on screen, and go with it: later there
+// can be more to publish.
 func TestIssueSyncTermsGoWithTheProject(t *testing.T) {
 	st, pg, tt := newHookEnv(t, &hookBackend{})
-	projects := []protocol.Project{{ID: "p1", Name: "Alpha", RootPath: "/alpha"}}
-	st.Projects = projects
+	st.Projects = []protocol.Project{{ID: "p1", Name: "Alpha", RootPath: "/alpha"}, {ID: "p2", Name: "Beta", RootPath: "/beta"}}
 	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "projects"})
 	pg.Settings.SelectedProjectID.Set("p1")
 	f := pg.Settings.issueSync
-	f.project.Set("p1")
-	f.offer = &protocol.GitHubSyncOffer{Repo: "o/r", RepoID: 5, Private: true, Account: "ann"}
-	f.bump()
-	frames(tt)
-	if !tt.HasText("Existing ones too") {
-		t.Fatalf("no form: %q", tt.Texts())
+	offer := func() {
+		f.project.Set("p1")
+		f.offer = &protocol.GitHubSyncOffer{Repo: "o/r", RepoID: 5, Private: true, Account: "ann"}
+		f.bump()
+		frames(tt)
 	}
-	for _, list := range [][]protocol.Project{nil, projects} {
-		st.Projects = list
+	show := func(projects []protocol.Project, selected string) {
+		st.Projects = projects
+		pg.Settings.SelectedProjectID.Set(selected)
 		st.Touch(state.DomainData)
 		frames(tt)
 	}
-	pg.Settings.SelectedProjectID.Set("p1")
-	frames(tt)
-	if !tt.HasText("Sync issues with GitHub") || tt.HasText("Existing ones too") {
-		t.Fatalf("the old terms: %q", tt.Texts())
+	all := st.Projects
+	offer()
+	renamed := slices.Clone(all)
+	renamed[0].Name = "Alpha 2"
+	show(renamed, "p1")
+	if !tt.HasText("Existing ones too") {
+		t.Fatalf("a refresh closed the terms: %q", tt.Texts())
+	}
+	for name, leave := range map[string]func(){
+		"removed":  func() { show(all[1:], "p1") },
+		"the list": func() { show(all, "") },
+		"another":  func() { show(all, "p2") },
+	} {
+		show(all, "p1")
+		offer()
+		if !tt.HasText("Existing ones too") {
+			t.Fatalf("%s: no terms: %q", name, tt.Texts())
+		}
+		leave()
+		show(all, "p1")
+		if !tt.HasText("Sync issues with GitHub") || tt.HasText("Existing ones too") {
+			t.Errorf("%s: the old terms: %q", name, tt.Texts())
+		}
+	}
+
+	// One that is on its way can't be taken back, so it is still there.
+	offer()
+	f.busy = true
+	show(all, "")
+	if f.project.Peek() != "p1" || f.offer == nil {
+		t.Error("left while the hub turns it on, and the form is gone")
 	}
 }
