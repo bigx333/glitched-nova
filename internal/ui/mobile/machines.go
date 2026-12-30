@@ -55,7 +55,7 @@ func renderMachinesPage(st *state.AppState, s *Shell, _ string) {
 					renderMachinesSection(st, s)
 					renderSandboxesSection(st, s)
 					ui.Column().Style(style.Width(style.Fill), style.NoShrink(true)).Children(func() {
-						s.sharedSettings(st, func(p *pages.Pages) { p.RenderPhoneHubSettings(st, s.settingsKit()) })
+						perHub(s, pages.NewPages).RenderPhoneHubSettings(st, s.settingsKit())
 					})
 				})
 		})

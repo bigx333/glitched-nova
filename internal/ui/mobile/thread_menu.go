@@ -236,16 +236,6 @@ func renderThreadMenu(st *state.AppState, s *Shell) {
 	c := ui.Current()
 	safe, window := c.SafeArea(), c.Size()
 	m := s.threadMenu
-	ui.Watch(func() uint64 {
-		_ = st.TrackAll()
-		return st.HubEpoch()
-	}, func(epoch, before uint64) {
-		if epoch != before {
-			m.open.Set(false)
-			s.SnoozeSheetOpen = false
-			s.snoozeSheetSig.Set(false)
-		}
-	})
 	s.clipboard = func(text string) { c.Clipboard().SetText(text) }
 	Sheet(m.open, SheetSpec{
 		DetentsFunc: func() []float32 {
