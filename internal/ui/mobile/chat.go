@@ -1182,8 +1182,8 @@ func retryMobileThread(st *state.AppState, s *Shell, th *protocol.Thread, thread
 	st.Touch(state.DomainThreads, state.DomainToasts)
 
 	if msgID := st.LastUserMessageID(threadID); msgID != "" {
-		runBackendWithTimeout(st, st.MessageTimeout(threadID, 15*time.Second), func(ctx context.Context) error {
-			return st.Backend.Call(ctx, protocol.MethodMessageRetry, protocol.MessageRetryParams{
+		st.RunAfterAccessPick(threadID, st.MessageTimeout(threadID, 15*time.Second), func(ctx context.Context, hub state.Backend) error {
+			return hub.Call(ctx, protocol.MethodMessageRetry, protocol.MessageRetryParams{
 				ThreadID:  threadID,
 				MessageID: msgID,
 			}, nil)
@@ -1209,10 +1209,10 @@ func retryMobileThread(st *state.AppState, s *Shell, th *protocol.Thread, thread
 		Effort:     effort,
 		Speed:      speed,
 	}
-	runBackendWithTimeout(st, st.MessageTimeout(threadID, 15*time.Second), func(ctx context.Context) error {
-		_, err := st.Backend.SendMessage(ctx, params)
+	st.RunAfterAccessPick(threadID, st.MessageTimeout(threadID, 15*time.Second), func(ctx context.Context, hub state.Backend) error {
+		_, err := hub.SendMessage(ctx, params)
 		if errors.Is(err, state.ErrBackendUnavailable) {
-			return st.Backend.Call(ctx, protocol.MethodMessageSend, params, nil)
+			return hub.Call(ctx, protocol.MethodMessageSend, params, nil)
 		}
 		return err
 	}, func(err error) {

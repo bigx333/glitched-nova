@@ -665,15 +665,14 @@ func (m *Manager) sendMessage(st *state.AppState, threadID string, msg state.Uns
 		return
 	}
 	if st.Backend != nil {
-		backend := st.PinHub()
 		delivery := st.Preferences.MessageDelivery()
 		epoch, hubID := st.HubEpoch(), st.ActiveHub.ID
 		timeout := st.MessageTimeout(threadID, reviewCommentSendTimeout)
 		commandID := cmp.Or(msg.CommandID, uuid.NewString())
-		go func() {
+		send := func(hub state.Backend) {
 			ctx, cancel := context.WithTimeout(context.Background(), timeout)
 			defer cancel()
-			res, err := backend.SendMessage(ctx, protocol.MessageSendParams{
+			res, err := hub.SendMessage(ctx, protocol.MessageSendParams{
 				CommandID:     commandID,
 				ThreadID:      threadID,
 				Text:          comment,
@@ -714,7 +713,8 @@ func (m *Manager) sendMessage(st *state.AppState, threadID string, msg state.Uns
 					st.PushToast(state.ToastSuccess, "Review comment sent", "Posted to thread.")
 				}
 			})
-		}()
+		}
+		st.AfterAccessPick(threadID, func(hub state.Backend) { go send(hub) })
 	} else {
 		st.PushToast(state.ToastInfo, "Review comment queued", comment)
 		if done != nil {

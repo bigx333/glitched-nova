@@ -909,14 +909,13 @@ type MessageSendParams struct {
 	ModelID        string          `json:"modelId,omitempty"`
 	Effort         ReasoningEffort `json:"effort,omitempty"`
 	Speed          ModelSpeed      `json:"speed,omitempty"`
-	PermissionMode PermissionMode  `json:"permissionMode,omitempty"`
+	// PermissionMode can lower the thread's access, but not raise it: older apps
+	// send what they show, which may be old. thread.update raises it.
+	PermissionMode PermissionMode `json:"permissionMode,omitempty"`
 	// MayAskUser says that the agent will wait for the user's answer on a card
 	// if it may not send this by itself. The refusal's details are a
 	// SendNeedsUser then.
 	MayAskUser bool `json:"mayAskUser,omitempty"`
-	// FromAgent is set by the daemon that took the message from an agent. Its
-	// PermissionMode never raises the thread's.
-	FromAgent bool `json:"fromAgent,omitempty"`
 }
 
 // SendNeedsUser is in the details of a refused message.send for which the user

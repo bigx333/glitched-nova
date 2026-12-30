@@ -1021,10 +1021,6 @@ type turnStartEffectPayload struct {
 	RunOrdinal    int      `json:"runOrdinal"`
 	Notification  bool     `json:"notification,omitempty"`
 	CwdOverride   string   `json:"cwdOverride,omitempty"`
-	// ChosenAccess says that the user chose Permission with this message. Any
-	// other turn, and one that is tried again, begins with no more than the
-	// thread's.
-	ChosenAccess bool `json:"chosenAccess,omitempty"`
 
 	// Set as the turn starts, see carryAnswers.
 	carried    string // Answers to cards that go along with Text.
@@ -1216,18 +1212,9 @@ func (e *Engine) sendMessageWithExistingUserLocked(ctx context.Context, commandI
 	if p.ProviderID != "" || p.ModelID != "" || p.Effort != "" || p.Speed != "" {
 		p.ProviderID, p.ModelID, p.Effort, p.Speed = providerID, modelID, effort, speed // For the queue.
 	}
-	permMode := p.PermissionMode
-	if p.FromQueue != "" && thread.PermissionMode.AllowsLess(permMode) {
-		permMode = thread.PermissionMode // It was lowered while the message waited.
-	}
-	if permMode == "" {
-		permMode = thread.PermissionMode
-	}
-	if permMode == "" {
-		permMode = prefs.DefaultPermissions
-	}
-	if permMode == "" {
-		permMode = protocol.PermissionSupervised
+	permMode := cmp.Or(thread.PermissionMode, prefs.DefaultPermissions, protocol.PermissionSupervised)
+	if p.PermissionMode != "" && p.PermissionMode.AllowsLess(permMode) {
+		permMode = p.PermissionMode // It can't raise the thread's.
 	}
 
 	reopenDisposition := thread.Disposition == protocol.DispositionSnoozed ||
@@ -1244,10 +1231,8 @@ func (e *Engine) sendMessageWithExistingUserLocked(ctx context.Context, commandI
 			Effort:     &effort,
 			Speed:      &speed,
 		}
-		// Only the user's own choice may raise the access.
-		upd.KeepLowerAccess = p.PermissionMode == "" || p.FromAgent
-		if p.PermissionMode != "" || permMode != thread.PermissionMode {
-			upd.PermissionMode = &permMode
+		if permMode != thread.PermissionMode {
+			upd.PermissionMode, upd.KeepLowerAccess = &permMode, true
 		}
 		if reopenDisposition {
 			open := protocol.DispositionOpen
@@ -1256,7 +1241,7 @@ func (e *Engine) sendMessageWithExistingUserLocked(ctx context.Context, commandI
 		}
 		if updated, uerr := e.store.UpdateThread(ctx, upd); uerr == nil {
 			thread = updated
-			if upd.KeepLowerAccess && thread.PermissionMode.AllowsLess(permMode) {
+			if thread.PermissionMode.AllowsLess(permMode) {
 				permMode = thread.PermissionMode // The user lowered it just now.
 			}
 		}
@@ -1361,16 +1346,6 @@ func (e *Engine) cappedAccess(ctx context.Context, threadID string, mode protoco
 		return now
 	}
 	return mode
-}
-
-// capAccess lowers the access of a turn that is about to begin to the thread's
-// by now. It says whether it did.
-func (e *Engine) capAccess(ctx context.Context, p *turnStartEffectPayload) bool {
-	was := protocol.PermissionMode(p.Permission)
-	mode := e.cappedAccess(ctx, p.ThreadID, was)
-	p.Permission = string(mode)
-	e.turnModes.CompareAndSwap(p.RunID, was, mode) // Unless the run has ended.
-	return mode != was
 }
 
 // hasMoreAccess reports whether a session runs with more access than its
@@ -1685,7 +1660,6 @@ func (e *Engine) startTurnLocked(
 		Speed:         string(speed),
 		Permission:    string(permMode),
 		RunOrdinal:    ordinal,
-		ChosenAccess:  p.PermissionMode != "" && !p.FromAgent && p.FromQueue == "",
 	})
 
 	effects := []store.EffectInput{
@@ -3208,11 +3182,13 @@ func (e *Engine) dispatchTurnToSession(
 		e.endRefusedRun(ctx, thread, p, assistantMsgID)
 		return
 	}
-	if (!p.ChosenAccess || alreadyRetried) && e.capAccess(ctx, &p) {
+	if mode := e.cappedAccess(ctx, thread.ID, protocol.PermissionMode(p.Permission)); string(mode) != p.Permission {
 		// The thread's access was lowered since the turn was stored. From here
 		// on, that is for the next turn.
+		p.Permission = string(mode)
+		e.turnModes.Store(p.RunID, mode)
 		unlockThread()
-		lower, err := e.ensureSessionAttempt(ctx, thread, adapter, p.ModelID, cwd, protocol.ReasoningEffort(p.Effort), protocol.ModelSpeed(p.Speed), protocol.PermissionMode(p.Permission), sessionAttempt{runID: p.RunID})
+		lower, err := e.ensureSessionAttempt(ctx, thread, adapter, p.ModelID, cwd, protocol.ReasoningEffort(p.Effort), protocol.ModelSpeed(p.Speed), mode, sessionAttempt{runID: p.RunID})
 		if err != nil {
 			e.startFailed(ctx, thread, p, assistantMsgID, err)
 			return
@@ -3349,7 +3325,6 @@ func (e *Engine) dispatchTurnToSession(
 			e.evictAndCloseSession(as)
 			e.syncKeepAwake()
 
-			e.capAccess(ctx, &p)
 			freshAS, startErr := e.ensureSessionAttempt(ctx, thread, adapter, p.ModelID, cwd, protocol.ReasoningEffort(p.Effort), protocol.ModelSpeed(p.Speed), protocol.PermissionMode(p.Permission), next)
 			if startErr == nil {
 				e.dispatchTurnToSession(ctx, thread, adapter, cwd, freshAS, p, assistantMsgID, turnID, true)
@@ -3447,7 +3422,6 @@ func (e *Engine) retryTurnWithSession(staleSession *activeSession, retry resumeR
 		return
 	}
 	next.runID = retry.payload.RunID
-	e.capAccess(ctx, &retry.payload)
 	freshAS, err := e.ensureSessionAttempt(ctx, thread, adapter, retry.payload.ModelID, cwd, protocol.ReasoningEffort(retry.payload.Effort), protocol.ModelSpeed(retry.payload.Speed), protocol.PermissionMode(retry.payload.Permission), next)
 	if err != nil {
 		e.startFailed(ctx, thread, retry.payload, retry.assistantMsgID, err)
@@ -3841,7 +3815,7 @@ func (e *Engine) ensureSessionAttempt(
 	applyPoolRouting(&req, poolEnv, poolArgs)
 
 	forRun := cmp.Or(attempt.runID, attempt.startsRun)
-	sess, ctrl, err := e.startSession(ctx, parentCtx, adapter, req, forRun, attempt.runID == "")
+	sess, ctrl, err := e.startSession(ctx, parentCtx, adapter, &req, forRun, attempt.runID == "")
 	var early *provider.StartError
 	for err != nil && req.ProviderSessionID != "" && !errors.As(err, &early) && e.mayStart(ctx, thread.ID, forRun) {
 		attempt = e.attemptAfter(thread.ID, adapter.DriverID(), req.ProviderSessionID, attempt.resume != "", err.Error())
@@ -3850,7 +3824,7 @@ func (e *Engine) ensureSessionAttempt(
 		if resumeID == "" {
 			req.Rights = provider.SessionRights{}
 		}
-		sess, ctrl, err = e.startSession(ctx, parentCtx, adapter, req, forRun, false)
+		sess, ctrl, err = e.startSession(ctx, parentCtx, adapter, &req, forRun, false)
 	}
 	if err != nil {
 		return nil, err
@@ -3868,7 +3842,7 @@ func (e *Engine) ensureSessionAttempt(
 		modelID:           modelID,
 		effort:            effort,
 		speed:             speed,
-		permissionMode:    perm,
+		permissionMode:    req.PermissionMode,
 		cwd:               cwd,
 		isolatedWorktree:  isolated,
 		managedSubagent:   thread.Subagent != nil,
@@ -5552,9 +5526,8 @@ func (e *Engine) runProviderTurnSteer(ctx context.Context, p turnSteerEffectPayl
 		}
 		return e.redispatchSteer(ctx, p.ThreadID, p.Text, p.AttachmentIDs, steerQueueMode(p.Notification), p.StopEpoch)
 	}
-	if as == nil || e.hasMoreAccess(as) {
-		// Session already exited before steer ran, or the thread's access was
-		// lowered; dispatch as a fresh turn.
+	if as == nil {
+		// Session already exited before steer ran; dispatch as a fresh turn.
 		return resend()
 	}
 
@@ -5578,6 +5551,9 @@ func (e *Engine) runProviderTurnSteer(ctx context.Context, p turnSteerEffectPayl
 		}
 	}
 
+	if e.hasMoreAccess(as) { // The access was lowered since the steer was stored.
+		return resend()
+	}
 	as.mu.Lock()
 	sess := as.session
 	ctrl := as.ctrl

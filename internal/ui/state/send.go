@@ -136,16 +136,15 @@ func (s *AppState) SendQueuedNow(threadID string, qm protocol.QueuedMessage) {
 	})
 	s.Touch(DomainMessages)
 	epoch := s.HubEpoch()
-	backend := s.PinHub()
 	var queue protocol.MessageQueueListResult
-	s.RunBackend(s.MessageTimeout(threadID, 20*time.Second), func(ctx context.Context) error {
-		err := backend.Call(ctx, protocol.MethodMessageQueueNow, protocol.MessageQueueItemParams{
+	s.RunAfterAccessPick(threadID, s.MessageTimeout(threadID, 20*time.Second), func(ctx context.Context, hub Backend) error {
+		err := hub.Call(ctx, protocol.MethodMessageQueueNow, protocol.MessageQueueItemParams{
 			ThreadID: threadID,
 			ItemID:   qm.ID,
 		}, nil)
 		// QueueSendNow may have removed the item before dispatch failed.
 		if err != nil {
-			_ = backend.Call(ctx, protocol.MethodMessageQueueList, protocol.IDParams{ID: threadID}, &queue)
+			_ = hub.Call(ctx, protocol.MethodMessageQueueList, protocol.IDParams{ID: threadID}, &queue)
 		}
 		return err
 	}, func(err error) {
@@ -300,15 +299,14 @@ func (s *AppState) PostMessage(params protocol.MessageSendParams, atts []protoco
 	// The hub goes by the access the thread has: what is shown here may be old.
 	params.PermissionMode = ""
 
-	epoch, hub, hubID := s.HubEpoch(), s.PinHub(), s.ActiveHub.ID
+	epoch, hubID := s.HubEpoch(), s.ActiveHub.ID
 	// The hub answers once the thread's host has the attachments.
 	timeout := s.MessageTimeout(threadID, 20*time.Second) + attachmentSendTime(atts)
 	var res protocol.MessageSendResult
-	send := func(ctx context.Context) (err error) {
+	s.RunAfterAccessPick(threadID, timeout, func(ctx context.Context, hub Backend) (err error) {
 		res, err = hub.SendMessage(ctx, params)
 		return err
-	}
-	answered := func(err error) {
+	}, func(err error) {
 		s.SendingMessageAnswered(threadID, cmp.Or(optimisticID, queuedID), res)
 		s.Touch(DomainData) // for StartingTurn
 		if err == nil {
@@ -366,8 +364,7 @@ func (s *AppState) PostMessage(params protocol.MessageSendParams, atts []protoco
 			detail += ". " + protocol.MayHaveArrived
 		}
 		s.PushToast(ToastError, "Failed to send message", detail)
-	}
-	s.afterAccessPick(threadID, func() { s.RunBackend(timeout, send, answered) })
+	})
 }
 
 // RunBackend runs work off the UI thread, then apply on it.

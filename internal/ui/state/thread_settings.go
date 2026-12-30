@@ -91,18 +91,27 @@ func (f *settingPicks) last(set threadSetting) (string, bool) {
 	return "", false
 }
 
-// afterAccessPick runs send once the hub has answered the last change of the
-// thread's access, if one waits.
-func (s *AppState) afterAccessPick(threadID string, send func()) {
+// AfterAccessPick calls send, for something that can start a turn, once the
+// hub has answered the last change of the thread's access, if one waits. hub is
+// the one that is shown now.
+func (s *AppState) AfterAccessPick(threadID string, send func(hub Backend)) {
+	hub := s.PinHub()
 	if f := s.settingPicks[threadID]; f != nil {
 		for i := len(f.waiting) - 1; i >= 0; i-- {
 			if w := &f.waiting[i]; w.params.PermissionMode != nil {
-				w.then = append(w.then, send)
+				w.then = append(w.then, func() { send(hub) })
 				return
 			}
 		}
 	}
-	send()
+	send(hub)
+}
+
+// RunAfterAccessPick is RunBackend after AfterAccessPick.
+func (s *AppState) RunAfterAccessPick(threadID string, timeout time.Duration, work func(ctx context.Context, hub Backend) error, apply func(err error)) {
+	s.AfterAccessPick(threadID, func(hub Backend) {
+		s.RunBackend(timeout, func(ctx context.Context) error { return work(ctx, hub) }, apply)
+	})
 }
 
 // ChangeThreadSettings shows the settings in p at once, in every copy of the

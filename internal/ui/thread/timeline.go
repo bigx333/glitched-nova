@@ -2037,8 +2037,8 @@ func saveEditedMessage(st *state.AppState, threadID string, msgIdx int, newText 
 	st.Touch(state.DomainMessages)
 
 	msgID := msg.ID
-	runBackendWithTimeout(st, st.MessageTimeout(threadID, 20*time.Second), func(ctx context.Context) error {
-		return st.Backend.Call(ctx, protocol.MethodMessageEdit, protocol.MessageEditParams{
+	st.RunAfterAccessPick(threadID, st.MessageTimeout(threadID, 20*time.Second), func(ctx context.Context, hub state.Backend) error {
+		return hub.Call(ctx, protocol.MethodMessageEdit, protocol.MessageEditParams{
 			ThreadID:  threadID,
 			MessageID: msgID,
 			Text:      newText,
@@ -2066,8 +2066,8 @@ func retryMessage(st *state.AppState, threadID, msgID string) {
 	st.Touch(state.DomainData)
 	st.SetThreadStatus(threadID, protocol.ThreadStatusWorking)
 	st.PushToast(state.ToastInfo, "Retrying turn", "Regenerating assistant response.")
-	runBackendWithTimeout(st, st.MessageTimeout(threadID, 20*time.Second), func(ctx context.Context) error {
-		return st.Backend.Call(ctx, protocol.MethodMessageRetry, protocol.MessageRetryParams{
+	st.RunAfterAccessPick(threadID, st.MessageTimeout(threadID, 20*time.Second), func(ctx context.Context, hub state.Backend) error {
+		return hub.Call(ctx, protocol.MethodMessageRetry, protocol.MessageRetryParams{
 			ThreadID:  threadID,
 			MessageID: msgID,
 		}, nil)
@@ -3424,8 +3424,8 @@ func InterruptPendingSteer(st *state.AppState, threadID, msgID string) {
 	}
 	setSteerPending(st, threadID, msgID, false)
 	var res protocol.MessageInterruptSteerResult
-	runBackend(st, func(ctx context.Context) error {
-		return st.Backend.Call(ctx, protocol.MethodMessageInterruptSteer, protocol.MessageInterruptSteerParams{
+	st.RunAfterAccessPick(threadID, 20*time.Second, func(ctx context.Context, hub state.Backend) error {
+		return hub.Call(ctx, protocol.MethodMessageInterruptSteer, protocol.MessageInterruptSteerParams{
 			ThreadID:  threadID,
 			MessageID: msgID,
 		}, &res)

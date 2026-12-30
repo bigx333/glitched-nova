@@ -1273,8 +1273,8 @@ func retryCaptainThread(st *state.AppState, capThread protocol.Thread) {
 	}
 	timeout := st.MessageTimeout(captainID, 15*time.Second)
 	if msgID := st.LastUserMessageID(captainID); msgID != "" {
-		runShellBackendResultWithTimeout(st, timeout, func(ctx context.Context) error {
-			return st.Backend.Call(ctx, protocol.MethodMessageRetry, protocol.MessageRetryParams{
+		st.RunAfterAccessPick(captainID, timeout, func(ctx context.Context, hub state.Backend) error {
+			return hub.Call(ctx, protocol.MethodMessageRetry, protocol.MessageRetryParams{
 				ThreadID:  captainID,
 				MessageID: msgID,
 			}, nil)
@@ -1289,10 +1289,10 @@ func retryCaptainThread(st *state.AppState, capThread protocol.Thread) {
 		Effort:     capThread.Effort,
 		Speed:      capThread.Speed,
 	}
-	runShellBackendResultWithTimeout(st, timeout, func(ctx context.Context) error {
-		_, err := st.Backend.SendMessage(ctx, params)
+	st.RunAfterAccessPick(captainID, timeout, func(ctx context.Context, hub state.Backend) error {
+		_, err := hub.SendMessage(ctx, params)
 		if errors.Is(err, state.ErrBackendUnavailable) {
-			return st.Backend.Call(ctx, protocol.MethodMessageSend, params, nil)
+			return hub.Call(ctx, protocol.MethodMessageSend, params, nil)
 		}
 		return err
 	}, onDone)

@@ -1,6 +1,7 @@
 package orchestrator
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"testing"
@@ -22,9 +23,8 @@ func TestStartingTurnKeepsTheAccessTheUserLowered(t *testing.T) {
 		}
 	}
 	for name, start := range map[string]func(*queueEnv) error{
-		"send":                    send(protocol.MessageSendParams{}),
-		"send with its access":    send(protocol.MessageSendParams{PermissionMode: full}),
-		"agent's with its access": send(protocol.MessageSendParams{PermissionMode: full, FromAgent: true}),
+		"send":                 send(protocol.MessageSendParams{}),
+		"send with its access": send(protocol.MessageSendParams{PermissionMode: full}),
 		"notification": func(e *queueEnv) error {
 			_, err := e.eng.sendWithoutUserMessage(e.Context(), e.thread, "next", nil, "interrupt", queuedMessageModeNotification)
 			return err
@@ -52,24 +52,23 @@ func TestStartingTurnKeepsTheAccessTheUserLowered(t *testing.T) {
 	}
 }
 
-// The user lowered the access after the agent's was checked against it.
-func TestOnlyTheUsersChoiceRaisesTheAccess(t *testing.T) {
-	const full, asks = protocol.PermissionFullAccess, protocol.PermissionSupervised
-	for _, c := range []struct {
-		name      string
-		fromAgent bool
-		want      protocol.PermissionMode
-	}{{"agent", true, asks}, {"user", false, full}} {
-		t.Run(c.name, func(t *testing.T) {
-			e := newQueueEnv(t, openTestStore(t), runsOn)
-			e.start()
-			e.access(asks)
-			e.send(protocol.MessageSendParams{Text: "next", Delivery: "interrupt", PermissionMode: full, FromAgent: c.fromAgent})
-			e.waitFor(firstTurn, "next model-0 low  "+string(c.want))
-			if got := e.settings(); got != "model-0 low  "+string(c.want) {
-				t.Errorf("the thread has %s", got)
-			}
-		})
+// An older app names the access that it shows, which another one may have
+// changed since.
+func TestAMessageCanLowerTheAccessButNotRaiseIt(t *testing.T) {
+	const full, asks, plan = protocol.PermissionFullAccess, protocol.PermissionSupervised, protocol.PermissionPlan
+	for named, want := range map[protocol.PermissionMode]protocol.PermissionMode{full: asks, asks: asks, "": asks, plan: plan} {
+		for _, delivery := range []string{"interrupt", "queue"} {
+			t.Run(fmt.Sprintf("%s %q", delivery, named), func(t *testing.T) {
+				e := newQueueEnv(t, openTestStore(t), endsSoon)
+				e.start()
+				e.access(asks)
+				e.send(protocol.MessageSendParams{Text: "next", Delivery: delivery, PermissionMode: named})
+				e.waitFor(firstTurn, "next model-0 low  "+string(want))
+				if got := e.settings(); got != "model-0 low  "+string(want) {
+					t.Errorf("the thread has %s", got)
+				}
+			})
+		}
 	}
 }
 
@@ -83,20 +82,15 @@ func TestAccessLoweredAsATurnStarts(t *testing.T) {
 			return err
 		}
 	}
-	for _, c := range []struct {
-		name  string
-		start func(*queueEnv) error
-		want  protocol.PermissionMode
-	}{
-		{"send", send(protocol.MessageSendParams{}), plan},
-		{"agent's with its access", send(protocol.MessageSendParams{PermissionMode: full, FromAgent: true}), plan},
-		{"user's with their access", send(protocol.MessageSendParams{PermissionMode: full}), full},
-		{"notification", func(e *queueEnv) error {
+	for name, start := range map[string]func(*queueEnv) error{
+		"send":                 send(protocol.MessageSendParams{}),
+		"send with its access": send(protocol.MessageSendParams{PermissionMode: full}),
+		"notification": func(e *queueEnv) error {
 			_, err := e.eng.sendWithoutUserMessage(e.Context(), e.thread, "next", nil, "interrupt", queuedMessageModeNotification)
 			return err
-		}, plan},
+		},
 	} {
-		t.Run(c.name, func(t *testing.T) {
+		t.Run(name, func(t *testing.T) {
 			e := newQueueEnv(t, openTestStore(t), runsOn)
 			e.start()
 			// A session of its own for the next turn.
@@ -106,65 +100,76 @@ func TestAccessLoweredAsATurnStarts(t *testing.T) {
 					e.access(plan)
 				}
 			}
-			if err := c.start(e); err != nil {
+			if err := start(e); err != nil {
 				t.Fatal(err)
 			}
-			e.waitFor(firstTurn, "next model-0 low  "+string(c.want))
+			e.waitFor(firstTurn, "next model-0 low  "+string(plan))
 			th, err := e.st.GetThread(t.Context(), e.thread)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if begun, _ := e.eng.LivePermissionModes(th); begun != c.want || th.PermissionMode != plan {
+			if begun, _ := e.eng.LivePermissionModes(th); begun != plan || th.PermissionMode != plan {
 				t.Errorf("the turn is taken for %q, the thread has %q", begun, th.PermissionMode)
 			}
 		})
 	}
 }
 
-// The session that takes the place of one that couldn't resume is started with
-// the lowered access from the outset.
-func TestAnotherSessionForATurnStartsWithTheLoweredAccess(t *testing.T) {
+// However often an agent is started for a turn, it gets no more access than the
+// thread has by then.
+func TestEveryStartHasNoMoreThanTheThreadsAccess(t *testing.T) {
 	const full, plan = protocol.PermissionFullAccess, protocol.PermissionPlan
-	for _, chosen := range []bool{false, true} {
-		t.Run(fmt.Sprintf("refused at once, chosen %v", chosen), func(t *testing.T) {
-			e := newQueueEnv(t, openTestStore(t), endsSoon)
-			e.start()
-			var asked []protocol.PermissionMode
-			e.adapter.starting = func(req provider.SessionRequest) { asked = append(asked, req.PermissionMode) }
-			e.adapter.refuses = func(provider.SessionRequest) bool { return len(asked) == 1 }
-			e.adapter.sending = func() { e.access(plan) }
-			p := protocol.MessageSendParams{Text: "next", ModelID: "model-1", Delivery: "interrupt"}
-			if chosen {
-				p.PermissionMode = full
-			}
-			e.send(p)
-			e.waitFor(firstTurn, "next model-1 low  "+string(plan))
-			if !slices.Equal(asked, []protocol.PermissionMode{full, plan}) {
-				t.Errorf("the sessions were started with %q", asked)
-			}
-		})
-		t.Run(fmt.Sprintf("refused later, chosen %v", chosen), func(t *testing.T) {
-			e := newQueueEnv(t, openTestStore(t), runsOn)
-			e.start()
-			as := e.eng.liveSession(e.thread)
-			as.mu.Lock()
-			runID := as.activeRunID
-			as.mu.Unlock()
-			e.eng.sessionsMu.Lock()
-			delete(e.eng.sessions, e.thread) // As tryResumeFallback does.
-			e.eng.sessionsMu.Unlock()
-			e.access(plan)
-			var asked []protocol.PermissionMode
-			e.adapter.starting = func(req provider.SessionRequest) { asked = append(asked, req.PermissionMode) }
-			e.eng.retryTurnWithSession(nil, resumeRetryState{turnID: "turn", payload: turnStartEffectPayload{
-				ThreadID: e.thread, RunID: runID, Text: "first", ProviderID: provider.MockDriverID, ModelID: "model-0", RunOrdinal: 1,
-				Permission: string(full), ChosenAccess: chosen,
-			}}, sessionAttempt{fresh: true})
-			if !slices.Equal(asked, []protocol.PermissionMode{plan}) {
-				t.Errorf("the sessions were started with %q", asked)
-			}
-		})
+	modes := []protocol.PermissionMode{full, plan}
+	setup := func(t *testing.T) (*queueEnv, *[]protocol.PermissionMode) {
+		e := newQueueEnv(t, openTestStore(t), endsSoon)
+		e.start()
+		asked := new([]protocol.PermissionMode)
+		e.adapter.starting = func(req provider.SessionRequest) { *asked = append(*asked, req.PermissionMode) }
+		return e, asked
 	}
+	next := protocol.MessageSendParams{Text: "next", ModelID: "model-1", Delivery: "interrupt", PermissionMode: full}
+	t.Run("it quit as it started", func(t *testing.T) {
+		e, asked := setup(t)
+		e.adapter.quits = func(provider.SessionRequest) error {
+			if len(*asked) > 1 {
+				return nil
+			}
+			e.access(plan)
+			return &provider.StartError{Err: errors.New("quit"), Temporary: true}
+		}
+		e.send(next)
+		e.waitFor(firstTurn, "next model-1 low  plan")
+		if !slices.Equal(*asked, modes) {
+			t.Errorf("it was started with %q", *asked)
+		}
+	})
+	t.Run("it couldn't resume, and refused the turn", func(t *testing.T) {
+		e, asked := setup(t)
+		e.adapter.refuses = func(provider.SessionRequest) bool { return len(*asked) == 1 }
+		e.adapter.sending = func() { e.access(plan) }
+		e.send(next)
+		e.waitFor(firstTurn, "next model-1 low  plan")
+		if !slices.Equal(*asked, modes) {
+			t.Errorf("it was started with %q", *asked)
+		}
+	})
+	t.Run("it couldn't resume, and said so later", func(t *testing.T) {
+		e, asked := setup(t)
+		as := e.eng.liveSession(e.thread)
+		as.mu.Lock()
+		runID := as.activeRunID
+		as.mu.Unlock()
+		e.eng.sessionsMu.Lock()
+		delete(e.eng.sessions, e.thread) // As tryResumeFallback does.
+		e.eng.sessionsMu.Unlock()
+		e.access(plan)
+		e.eng.retryTurnWithSession(nil, resumeRetryState{turnID: "turn", payload: turnStartEffectPayload{
+			ThreadID: e.thread, RunID: runID, Text: "first", ProviderID: provider.MockDriverID, ModelID: "model-0", RunOrdinal: 1, Permission: string(full),
+		}}, sessionAttempt{fresh: true})
+		if !slices.Equal(*asked, modes[1:]) {
+			t.Errorf("it was started with %q", *asked)
+		}
+	})
 }
 
 // An app names no access with an ordinary message. A queued one still runs
@@ -216,7 +221,14 @@ func TestNoSteerIntoASessionWithMoreAccess(t *testing.T) {
 		_, err := e.eng.sendWithoutUserMessage(e.Context(), e.thread, "next", nil, "auto", queuedMessageModeNotification)
 		return err
 	}
-	steer := func(e *queueEnv) error { // Lowered after the steer was stored.
+	steer := func(e *queueEnv) error { // Lowered while the stored steer waits for the thread.
+		e.access(protocol.PermissionFullAccess)
+		unlock := e.eng.threadLocks.Lock(e.thread)
+		go func() {
+			defer unlock()
+			time.Sleep(200 * time.Millisecond)
+			e.access(plan)
+		}()
 		return e.eng.runProviderTurnSteer(e.Context(), turnSteerEffectPayload{ThreadID: e.thread, SteerID: "s", Text: "next", StopEpoch: e.eng.threadStopEpoch(e.thread)})
 	}
 	for name, deliver := range map[string]func(*queueEnv) error{"message": send, "notification": notify, "steer under way": steer} {
