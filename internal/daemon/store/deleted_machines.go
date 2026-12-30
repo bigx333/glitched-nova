@@ -164,13 +164,6 @@ func (s *Store) replicaClosed(hostID, threadID string) bool {
 	return s.closedReplicas[[2]string{hostID, ""}] || s.closedReplicas[[2]string{hostID, threadID}]
 }
 
-// replicaFound has Commit record events of a thread that its host has again. Those
-// without a host stay out: they are about the row that was deleted here. The
-// caller holds writeMu.
-func (s *Store) replicaFound(hostID, threadID string) {
-	delete(s.deletedThreads, [2]string{hostID, threadID})
-}
-
 // UpdateKeptThread changes a thread kept from a deleted machine.
 func (s *Store) UpdateKeptThread(ctx context.Context, th protocol.Thread) error {
 	raw, err := json.Marshal(th)

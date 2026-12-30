@@ -93,7 +93,9 @@ type Store struct {
 	// guarded by writeMu, so that a copy still being made doesn't come back.
 	deletedRemote map[[2]string]bool
 	// deletedThreads are the {host, thread} pairs whose row was deleted since the
-	// start, guarded by writeMu, so that Commit records nothing more of them.
+	// start, guarded by writeMu, so that Commit records nothing more of them. Only
+	// a new row takes one off. A copy of a thread on a restored sandbox doesn't: it
+	// may be from before the deletion. Its events still go out live.
 	deletedThreads map[[2]string]bool
 	// closedReplicas holds {host, thread} pairs no longer copied; see CloseReplicas.
 	closedReplicas map[[2]string]bool
