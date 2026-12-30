@@ -438,7 +438,7 @@ func renderComposerChips(
 	}
 	label := name
 	if effort != "" {
-		label += " · " + effortShortLabel(effort)
+		label += " · " + thread.EffortLabel(effort)
 	}
 	hasSpeed := speed == protocol.ModelSpeedFast || speed == protocol.ModelSpeedUltrafast
 	spLabel, spFG, _ := speedModeVisuals(speed)
@@ -458,7 +458,7 @@ func renderComposerChips(
 		theme.ProviderTile(provID, 20)
 		Label(MetaStrong, name, p.Text).Style(mygostyle.SingleLine(true), mygostyle.MaxWidth(145))
 		if effort != "" {
-			Chip(theme.ChipSpec{Kind: theme.ChipTonal, Hue: theme.EffortColor(string(effort), p.Dark), Label: effortShortLabel(effort)}).Style(mygostyle.Height(22))
+			Chip(theme.ChipSpec{Kind: theme.ChipTonal, Hue: theme.EffortColor(string(effort), p.Dark), Label: thread.EffortLabel(effort)}).Style(mygostyle.Height(22))
 		}
 		if hasSpeed {
 			theme.ZapIcon("mobile-model-zap", 14, speed == protocol.ModelSpeedUltrafast, true, spFG, s.SpeedChangedAt, true).Label("Speed " + spLabel)
