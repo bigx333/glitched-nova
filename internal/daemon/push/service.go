@@ -48,15 +48,20 @@ func (s *Service) UseGoogle(base string) { s.fcm.tokenURL, s.fcm.sendURL = base+
 func (s *Service) Status(ctx context.Context) (protocol.PushStatus, error) {
 	out := protocol.PushStatus{Phones: []protocol.PushPhone{}}
 	k, err := s.keys.get()
-	if err != nil {
+	if err = cmp.Or(err, k.problem); err != nil {
 		out.KeyProblem = err.Error()
 	}
-	if k.google != nil {
+	if k.google != nil && k.google.rsa == nil {
+		out.KeyProblem = unreadable.Error()
+	} else if k.google != nil {
 		firebase := k.google.Firebase
 		out.Firebase, out.KeyID = &firebase, k.google.KeyID
 	}
 	if k.apple != nil {
 		out.Apple = &protocol.PushApple{KeyID: k.apple.KeyID, TeamID: k.apple.TeamID}
+		if k.apple.ec == nil {
+			out.Apple.Problem = unreadable.Error()
+		}
 	}
 	phones, err := s.store.PushPhones(ctx)
 	for _, p := range phones {
@@ -65,15 +70,8 @@ func (s *Service) Status(ctx context.Context) (protocol.PushStatus, error) {
 	return out, err
 }
 
-// SetKeys saves the key for one system.
+// SetKeys saves Google's key.
 func (s *Service) SetKeys(p protocol.PushSetKeysParams) error {
-	if p.Apple != nil {
-		k, err := readAppleKey(*p.Apple)
-		if err != nil {
-			return err
-		}
-		return s.keys.change(func(set *keySet) { set.apple = k })
-	}
 	k, err := readKeys(p)
 	if err != nil {
 		return err
@@ -84,6 +82,14 @@ func (s *Service) SetKeys(p protocol.PushSetKeysParams) error {
 // RemoveKeys deletes Google's key.
 func (s *Service) RemoveKeys() error {
 	return s.keys.change(func(set *keySet) { set.google = nil })
+}
+
+func (s *Service) SetAppleKey(p protocol.PushAppleKey) error {
+	k, err := readAppleKey(p)
+	if err != nil {
+		return err
+	}
+	return s.keys.change(func(set *keySet) { set.apple = k })
 }
 
 func (s *Service) RemoveAppleKey() error {
@@ -233,7 +239,7 @@ func (s *Service) deliver(ctx context.Context, p store.Push) error {
 		if stands, err := s.store.PushStands(ctx, p); err != nil || !stands || s.key(p.Phone) != k {
 			return err // It is looked at again if it is still due.
 		}
-		err = send(message{to: p.Phone.Token, title: title, body: body, link: notice.PushLink(p.ThreadID, p.Phone.HubRef, p.RequestID != ""), ttl: left()})
+		err = send(message{to: p.Phone.Token, title: title, body: body, link: notice.PushLink(p.ThreadID, p.Phone.HubRef, p.RequestID != ""), ttl: left(), seen: p.Phone.SeenAt})
 	}
 	if ctx.Err() != nil {
 		return ctx.Err() // The hub stops, and tries again when it is back.
@@ -246,7 +252,7 @@ func (s *Service) deliver(ctx context.Context, p store.Push) error {
 	}
 	refused, _ := errors.AsType[*sendError](err)
 	if refused != nil && refused.gone {
-		return s.store.RemovePushPhone(ctx, p.Phone.ID, p.Phone.Token)
+		return s.store.RemoveGonePhone(ctx, p.Phone)
 	}
 	pause := min(firstPause<<min(p.Attempts, 10), longestPause)
 	if refused != nil {
@@ -263,9 +269,6 @@ func (s *Service) deliver(ctx context.Context, p store.Push) error {
 
 // Test sends a notification to a phone at once, also if the app is in front.
 func (s *Service) Test(ctx context.Context, phoneID string) error {
-	if _, err := s.keys.get(); err != nil {
-		return err
-	}
 	p, err := s.store.PushPhone(ctx, phoneID)
 	if errors.Is(err, store.ErrNotFound) {
 		return fail("This phone isn't in the list any more.")
@@ -275,20 +278,22 @@ func (s *Service) Test(ctx context.Context, phoneID string) error {
 	}
 	k := s.key(p)
 	if k == nil {
-		return fail("The hub has no key for notifications to this phone yet.")
+		return fail("The hub has no key that it can use for notifications to this phone.")
 	}
 	send, err := s.sender(ctx, k)
 	if err == nil {
-		err = send(message{to: p.Token, title: "Notifications from your hub work", ttl: time.Minute})
+		err = send(message{to: p.Token, title: "Notifications from your hub work", ttl: time.Minute, seen: p.SeenAt})
 	}
 	refused, _ := errors.AsType[*sendError](err)
 	switch {
 	case err == nil:
 		return s.store.SetPushProblem(ctx, p, "")
+	case s.key(p) != k:
+		return fail("The hub's key was changed meanwhile. Send the test again.")
 	case refused == nil:
 		return err
 	case refused.gone:
-		err = s.store.RemovePushPhone(ctx, p.ID, p.Token)
+		err = s.store.RemoveGonePhone(ctx, p)
 	default:
 		err = s.store.SetPushProblem(ctx, p, refused.text)
 	}

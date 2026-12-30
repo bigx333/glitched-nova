@@ -36,6 +36,8 @@ type fakeApple struct {
 	keyFor  string // the server that the key is for, or "" for both
 	refuse  int
 	reason  string
+	gone    time.Time // told with a refusal
+	during  func()    // runs once, as a request arrives
 	sent    []string
 	asked   []string
 	logins  map[string]bool
@@ -63,16 +65,27 @@ func newFakeApple(t *testing.T, f *fixture) *fakeApple {
 	return a
 }
 
-func (a *fakeApple) keys() protocol.PushSetKeysParams {
+func (a *fakeApple) apple() protocol.PushAppleKey {
 	der, _ := x509.MarshalPKCS8PrivateKey(a.key)
-	return protocol.PushSetKeysParams{Apple: &protocol.PushAppleKey{TeamID: "DEF123GHIJ", KeyID: "ABC123DEFG", PrivateKey: string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}))}}
+	return protocol.PushAppleKey{TeamID: "DEF123GHIJ", KeyID: "ABC123DEFG", PrivateKey: string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}))}
 }
 
 func (a *fakeApple) serve(server string, w http.ResponseWriter, r *http.Request) {
 	a.asked = append(a.asked, server)
+	if during := a.during; during != nil {
+		a.during = nil
+		during()
+	}
 	a.remotes[r.RemoteAddr] = true
 	no := func(status int, reason string) {
+		if reason == "cut off" {
+			w.Header().Set("Content-Length", "100")
+		}
 		w.WriteHeader(status)
+		if !a.gone.IsZero() {
+			fmt.Fprintf(w, `{"reason":%q,"timestamp":%d}`, reason, a.gone.UnixMilli())
+			return
+		}
 		fmt.Fprintf(w, `{"reason":%q}`, reason)
 	}
 	login := strings.TrimPrefix(r.Header.Get("Authorization"), "bearer ")
@@ -119,7 +132,7 @@ func newAppleFixture(t *testing.T) (*fixture, *fakeApple) {
 		t.Fatal(err)
 	}
 	a := newFakeApple(t, f)
-	if err := f.SetKeys(a.keys()); err != nil {
+	if err := f.SetAppleKey(a.apple()); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.Register(t.Context(), protocol.PushRegisterParams{PhoneID: "iphone", Name: "iPhone", System: "ios", Token: iPhone, HubRef: "hub 1"}, ""); err != nil {
@@ -166,8 +179,19 @@ func TestIPhonesGetThemFromApple(t *testing.T) {
 		t.Errorf("%d logins after 40 minutes", len(a.logins))
 	}
 
-	// Another key needs a connection of its own.
-	if err := f.SetKeys(a.keys()); err != nil {
+	// The same key again changes nothing. Another needs a connection of its own.
+	if err := f.SetAppleKey(a.apple()); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Test(t.Context(), "iphone"); err != nil || len(a.logins) != 2 || len(a.remotes) != 1 {
+		t.Errorf("the same key: %v, %d logins, %d connections", err, len(a.logins), len(a.remotes))
+	}
+	a.got()
+	var err error
+	if a.key, err = ecdsa.GenerateKey(elliptic.P256(), rand.Reader); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.SetAppleKey(a.apple()); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.Test(t.Context(), "iphone"); err != nil {
@@ -224,9 +248,11 @@ func TestAppleRefuses(t *testing.T) {
 		{400, "TopicDisallowed", true, firstPause, "may not send"},
 		{403, "Forbidden", true, 0, "may not send"},
 		{403, "ExpiredProviderToken", true, firstPause, "clock"},
+		{403, "InvalidProviderToken", true, firstPause, "clock"},
 		{413, "PayloadTooLarge", true, 0, "PayloadTooLarge"},
 		{429, "TooManyRequests", true, firstPause, "right now"},
-		{503, "Shutdown", true, firstPause, "right now"},
+		{503, "Shutdown", true, 15 * time.Minute, "right now"},
+		{500, "cut off", true, 15 * time.Minute, "right now"},
 		{500, "InternalServerError", true, 15 * time.Minute, "right now"},
 	} {
 		t.Run(c.reason, func(t *testing.T) {
@@ -243,14 +269,88 @@ func TestAppleRefuses(t *testing.T) {
 				f.appleSends(t, a, "too early", 0, "")
 				f.clock = f.clock.Add(time.Second)
 				f.appleSends(t, a, "again", 1, "real")
-				if logins := len(a.logins); logins != 1 && c.reason != "ExpiredProviderToken" || logins != 2 && c.reason == "ExpiredProviderToken" {
-					t.Errorf("%d logins", logins)
+				if logins := len(a.logins); logins != 1 {
+					t.Errorf("%d logins within 20 minutes", logins)
 				}
 				return
 			}
 			f.clock = f.clock.Add(50 * time.Minute)
 			f.appleSends(t, a, "never again", 0, "")
 		})
+	}
+}
+
+func TestAnExpiredLoginIsRenewedAfter20Minutes(t *testing.T) {
+	f, a := newAppleFixture(t)
+	f.ask(t, "r1")
+	f.appleSends(t, a, "the first", 1, "real")
+	f.clock = f.clock.Add(20 * time.Minute)
+	a.refuse, a.reason = 403, "ExpiredProviderToken"
+	f.ask(t, "r2")
+	f.appleSends(t, a, "refused", 0, "real")
+	a.refuse = 0
+	f.clock = f.clock.Add(firstPause)
+	f.appleSends(t, a, "again", 1, "real")
+	if len(a.logins) != 2 {
+		t.Errorf("%d logins", len(a.logins))
+	}
+}
+
+// What Apple says of an address counts only for the registration that it was
+// about, and only from the key that the hub still has.
+func TestAPhoneThatIsBackStays(t *testing.T) {
+	f, a := newAppleFixture(t)
+	back := func() {
+		time.Sleep(2 * time.Millisecond) // another time than before
+		if err := f.Register(t.Context(), protocol.PushRegisterParams{PhoneID: "iphone", Name: "iPhone", System: "ios", Token: iPhone, HubRef: "hub 1"}, ""); err != nil {
+			t.Error(err)
+		}
+	}
+	a.refuse, a.reason = 400, "BadDeviceToken"
+	a.during = func() {
+		back()
+		a.during = func() { a.during = func() { a.refuse = 0 } } // Both servers refuse, and then none.
+	}
+	f.ask(t, "r1")
+	f.appleSends(t, a, "back while it was sent", 1, "real test real")
+
+	a.refuse, a.reason, a.gone = 410, "Unregistered", time.Now().Add(-time.Hour)
+	f.ask(t, "r2")
+	f.appleSends(t, a, "gone before it came back", 0, "real")
+	if _, stays := f.phone(t); !stays {
+		t.Fatal("the phone is removed for a time before it came back")
+	}
+
+	a.gone = time.Now().Add(time.Hour)
+	a.during = func() {
+		if err := f.SetAppleKey(a.apple()); err != nil {
+			t.Error(err)
+		}
+	}
+	if err := f.Test(t.Context(), "iphone"); err == nil || !strings.Contains(err.Error(), "changed meanwhile") {
+		t.Errorf("the key was changed: %v", err)
+	}
+	if _, stays := f.phone(t); !stays {
+		t.Fatal("the phone is removed for a key that the hub no longer has")
+	}
+	if err := f.Test(t.Context(), "iphone"); err == nil {
+		t.Error("the test went out")
+	}
+	if _, stays := f.phone(t); stays {
+		t.Error("a phone that is gone stays")
+	}
+}
+
+// A notification that goes to the second server isn't kept longer for that.
+func TestTheSecondServerGetsTheSameEnd(t *testing.T) {
+	f, a := newAppleFixture(t)
+	a.home = "test"
+	f.ask(t, "r1")
+	end := strconv.FormatInt(f.clock.Add(time.Hour).Unix(), 10)
+	a.during = func() { f.clock = f.clock.Add(time.Minute) }
+	f.sendDue(t.Context())
+	if sent, asked := a.got(); len(sent) != 1 || asked != "real test" || !strings.Contains(sent[0], " 10 "+end+" ") {
+		t.Errorf("asked %q, sent %q, want the end %s", asked, sent, end)
 	}
 }
 
@@ -299,14 +399,20 @@ func TestEachSystemHasItsKey(t *testing.T) {
 		t.Error("the file is still there")
 	}
 
-	good := a.keys().Apple
+	good := a.apple()
+	p384, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, _ := x509.MarshalPKCS8PrivateKey(p384)
 	for name, bad := range map[string]protocol.PushAppleKey{
 		"key ID":  {KeyID: "abc", TeamID: good.TeamID, PrivateKey: good.PrivateKey},
 		"team ID": {KeyID: good.KeyID, PrivateKey: good.PrivateKey},
 		"key":     {KeyID: good.KeyID, TeamID: good.TeamID, PrivateKey: "secret"},
+		"curve":   {KeyID: good.KeyID, TeamID: good.TeamID, PrivateKey: string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: other}))},
 		"RSA":     {KeyID: good.KeyID, TeamID: good.TeamID, PrivateKey: rsaKey(t, f)},
 	} {
-		if err := f.SetKeys(protocol.PushSetKeysParams{Apple: &bad}); err == nil || strings.Contains(err.Error(), "secret") {
+		if err := f.SetAppleKey(bad); err == nil || strings.Contains(err.Error(), "secret") {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
@@ -326,18 +432,89 @@ func rsaKey(t *testing.T, f *fixture) string {
 	return account.Key
 }
 
-// A hub from before Apple's key has the same file, without that.
+// A hub from before Apple's key left this file.
 func TestKeysFromBeforeApple(t *testing.T) {
 	f := newFixture(t)
-	raw, err := os.ReadFile(filepath.Join(f.dir, keysFile))
+	a := newFakeApple(t, f)
+	old, err := json.Marshal(map[string]any{
+		"firebase": map[string]string{"projectId": "nova-test", "appId": "1:42:android:1", "apiKey": "public-key", "senderId": "42"},
+		"keyId":    "key-1", "clientEmail": "push@nova-test.example", "privateKey": rsaKey(t, f),
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	var old struct {
-		Firebase                       protocol.PushFirebase
-		KeyID, ClientEmail, PrivateKey string
+	file := filepath.Join(f.dir, keysFile)
+	if err := os.WriteFile(file, old, 0o600); err != nil {
+		t.Fatal(err)
 	}
-	if err := json.Unmarshal(raw, &old); err != nil || old.Firebase.ProjectID != "nova-test" || old.KeyID != "key-1" || old.PrivateKey == "" || strings.Contains(string(raw), "apple") {
-		t.Fatalf("%v in a file that an older hub reads: %q", err, raw)
+	f.Service = f.restart()
+	f.ask(t, "r1")
+	f.sent(t, "with the old file", "Nova needs your input")
+
+	// One that the hub can't use doesn't take the other along, whichever it is,
+	// and is still there after a change of the other.
+	good, google := a.apple(), f.google.Keys()
+	if err := f.SetAppleKey(good); err != nil {
+		t.Fatal(err)
+	}
+	spoil := func(key string) {
+		t.Helper()
+		raw, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		quoted, _ := json.Marshal(key)
+		spoiled := strings.Replace(string(raw), string(quoted), `"broken"`, 1)
+		if spoiled == string(raw) {
+			t.Fatal("the key isn't in the file")
+		}
+		if err := os.WriteFile(file, []byte(spoiled), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		f.Service = f.restart()
+	}
+	is := func(when string, googleOK, appleOK bool) {
+		t.Helper()
+		s, err := f.Status(t.Context())
+		if err != nil || (s.Firebase != nil) != googleOK || (s.KeyProblem == "") != googleOK || s.Apple == nil || (s.Apple.Problem == "") != appleOK {
+			t.Fatalf("%s: %+v, Apple %+v, %v", when, s, s.Apple, err)
+		}
+	}
+	spoil(good.PrivateKey)
+	if err := f.Register(t.Context(), protocol.PushRegisterParams{PhoneID: "iphone", Name: "iPhone", System: "ios", Token: iPhone, HubRef: "hub 1"}, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Test(t.Context(), "iphone"); err == nil || !strings.Contains(err.Error(), "can use") {
+		t.Errorf("a test with a broken key: %v", err)
+	}
+	f.ask(t, "r2")
+	f.sent(t, "with a broken Apple key", "Nova needs your input")
+	if err := f.SetKeys(google); err != nil {
+		t.Fatal(err)
+	}
+	f.Service = f.restart()
+	is("Google's entered beside a broken one", true, false)
+	if err := f.SetAppleKey(good); err != nil {
+		t.Fatal(err)
+	}
+	is("Apple's entered again", true, true)
+	spoil(rsaKey(t, f))
+	is("Google's broken", false, true)
+	if err := f.SetAppleKey(good); err != nil {
+		t.Fatal(err)
+	}
+	f.Service = f.restart()
+	is("Apple's entered beside a broken one", false, true)
+
+	// The keys aren't replaced while the file can't be opened.
+	if err := os.Rename(file, file+".away"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(file, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	f.Service = f.restart()
+	if err := f.SetKeys(google); err == nil || !strings.Contains(err.Error(), "can't open") {
+		t.Errorf("a file that can't be opened: %v", err)
 	}
 }

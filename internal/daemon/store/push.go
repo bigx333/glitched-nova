@@ -73,6 +73,12 @@ func (s *Store) RemovePushPhone(ctx context.Context, id, token string) error {
 	return s.pushWrite(ctx, `DELETE FROM push_devices WHERE id = ? AND ? IN ('', token)`, id, token)
 }
 
+// RemoveGonePhone forgets a phone that can't be reached at its address any more,
+// unless it has registered since p was read, with the same address or another.
+func (s *Store) RemoveGonePhone(ctx context.Context, p PushPhone) error {
+	return s.pushWrite(ctx, `DELETE FROM push_devices WHERE id = ? AND token = ? AND seen_at = ?`, p.ID, p.Token, timeToInt64(p.SeenAt))
+}
+
 // SignOutPushPhone forgets a phone and revokes the remote token that it signed
 // in with, or "" for none. It returns ErrNotFound, and does nothing, if the phone
 // isn't there or signed in another way since.

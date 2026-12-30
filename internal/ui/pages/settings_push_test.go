@@ -21,6 +21,7 @@ type pushHub struct {
 	refuse string
 	calls  []string
 	keys   protocol.PushSetKeysParams
+	apple  protocol.PushAppleKey
 }
 
 func (h *pushHub) Call(ctx context.Context, method string, params, result any) error {
@@ -40,15 +41,12 @@ func (h *pushHub) Call(ctx context.Context, method string, params, result any) e
 	switch p, _ := params.(protocol.PushSetKeysParams); method {
 	case protocol.MethodPushSetKeys:
 		h.keys = p
-		if p.Apple != nil {
-			h.status.Apple = &protocol.PushApple{KeyID: p.Apple.KeyID, TeamID: p.Apple.TeamID}
-			break
-		}
 		h.status.Firebase, h.status.KeyID = &protocol.PushFirebase{ProjectID: "my-nova"}, "key-1"
-	case protocol.MethodPushRemoveKeys:
-		if params.(protocol.PushRemoveKeysParams).System == protocol.PushSystemIOS {
-			h.status.Apple = nil
-		}
+	case protocol.MethodPushSetAppleKey:
+		h.apple = params.(protocol.PushAppleKey)
+		h.status.Apple = &protocol.PushApple{KeyID: h.apple.KeyID, TeamID: h.apple.TeamID}
+	case protocol.MethodPushRemoveAppleKey:
+		h.status.Apple = nil
 	case protocol.MethodPushSignOut:
 		h.status.Phones = h.status.Phones[1:]
 	}
@@ -199,8 +197,8 @@ func TestAppleKeySettings(t *testing.T) {
 	tt.Type("DEF123GHIJ")
 	frames()
 	click("Save Apple key")
-	if want := (protocol.PushAppleKey{KeyID: "ABC123DEFG", TeamID: "DEF123GHIJ", PrivateKey: "{secret}"}); hub.keys.Apple == nil || *hub.keys.Apple != want {
-		t.Fatalf("the hub got %+v", hub.keys.Apple)
+	if want := (protocol.PushAppleKey{KeyID: "ABC123DEFG", TeamID: "DEF123GHIJ", PrivateKey: "{secret}"}); hub.apple != want {
+		t.Fatalf("the hub got %+v", hub.apple)
 	}
 	if !shows("with the key ABC123DEFG of the team DEF123GHIJ") || shows("Contents of the .p8 file") {
 		t.Errorf("after it is saved: %q", tt.Texts())
@@ -219,6 +217,11 @@ func TestAppleKeySettings(t *testing.T) {
 	click("Send a test to iPhone")
 	if !slices.Equal(hub.calls, []string{"push.test p1"}) {
 		t.Errorf("the hub was asked %q", hub.calls)
+	}
+	hub.status.Apple.Problem = "Enter it again."
+	click("Refresh")
+	if tt.Click("Send a test to iPhone") == nil || !shows("Enter it again.") || !shows("Set up") {
+		t.Errorf("with a key that the hub can't use: %q", tt.Texts())
 	}
 	click("Remove the Apple key")
 	if m := st.Modal; m == nil || !strings.Contains(m.Body, "to iPhones") {

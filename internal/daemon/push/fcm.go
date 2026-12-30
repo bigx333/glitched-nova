@@ -31,6 +31,7 @@ type message struct {
 	to, title, body string
 	link            string // what a tap opens, and which older one it replaces
 	ttl             time.Duration
+	seen            time.Time // when the phone last registered
 }
 
 // sendError says what to do after a notification wasn't taken.

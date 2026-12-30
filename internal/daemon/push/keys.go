@@ -126,27 +126,42 @@ func readAppleKey(p protocol.PushAppleKey) (*appleKey, error) {
 func (k *appleKey) parse() error {
 	if block, _ := pem.Decode([]byte(k.PrivateKey)); block != nil {
 		if key, err := x509.ParsePKCS8PrivateKey(block.Bytes); err == nil {
-			k.ec, _ = key.(*ecdsa.PrivateKey)
+			if ec, ok := key.(*ecdsa.PrivateKey); ok && ec.Curve == elliptic.P256() {
+				k.ec = ec
+			}
 		}
 	}
-	if k.ec == nil || k.ec.Curve != elliptic.P256() {
+	if k.ec == nil {
 		return fail("This isn't the .p8 file of an Apple key.")
 	}
 	return nil
 }
 
-// keySet has the keys of the hub, or nil for one that it doesn't have.
-type keySet struct {
-	google *keys
-	apple  *appleKey
+// same reports whether two keys are one, or none.
+func (k *appleKey) same(other *appleKey) bool {
+	if k == nil || other == nil {
+		return k == other
+	}
+	return k.TeamID == other.TeamID && k.KeyID == other.KeyID && k.PrivateKey == other.PrivateKey
 }
 
-// of returns the key for a phone's system, or nil.
+// unreadable is said of a key that the hub has and can't use.
+var unreadable = fail("The hub can't read its key for notifications. Enter it again.")
+
+// keySet has the keys of the hub, or nil for one that it doesn't have. One that
+// it can't use is there as well, so that a change of the other keeps it.
+type keySet struct {
+	google  *keys
+	apple   *appleKey
+	problem error // The file made no sense.
+}
+
+// of returns the key for a phone's system, or nil if there is none to use.
 func (s keySet) of(system string) any {
 	switch {
-	case system == protocol.PushSystemIOS && s.apple != nil:
+	case system == protocol.PushSystemIOS && s.apple != nil && s.apple.ec != nil:
 		return s.apple
-	case system == protocol.PushSystemAndroid && s.google != nil:
+	case system == protocol.PushSystemAndroid && s.google != nil && s.google.rsa != nil:
 		return s.google
 	}
 	return nil
@@ -156,16 +171,6 @@ func (s keySet) of(system string) any {
 type savedKeys struct {
 	keys
 	Apple *appleKey `json:"apple,omitempty"`
-}
-
-func (s *savedKeys) parse() (set keySet, err error) {
-	if s.keys != (keys{}) {
-		set.google, err = &s.keys, s.keys.parse()
-	}
-	if s.Apple != nil && err == nil {
-		set.apple, err = s.Apple, s.Apple.parse()
-	}
-	return set, err
 }
 
 // keyFile holds the keys, in a file that only the hub's user can read.
@@ -181,41 +186,50 @@ func newKeyFile(dataDir string) *keyFile {
 	return &keyFile{path: filepath.Join(dataDir, keysFile)}
 }
 
-// get returns the keys that there are.
 func (f *keyFile) get() (keySet, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.load()
 }
 
+// load reads the file once. A key is the same pointer until it is changed.
 func (f *keyFile) load() (keySet, error) {
 	if f.loaded {
 		return f.keys, nil
 	}
+	var set keySet
 	raw, err := os.ReadFile(f.path)
-	if errors.Is(err, os.ErrNotExist) {
-		f.loaded = true
-		return keySet{}, nil
-	}
-	var saved savedKeys
-	if err == nil {
-		err = json.Unmarshal(raw, &saved)
-	}
-	set, wrong := saved.parse()
-	if err != nil || wrong != nil || set == (keySet{}) {
-		return keySet{}, fail("The hub can't read its key for notifications. Enter it again.")
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+	case err != nil:
+		return set, fail("The hub can't open the file with its keys for notifications.")
+	default:
+		var saved savedKeys
+		if json.Unmarshal(raw, &saved) != nil {
+			set.problem = unreadable
+		}
+		if saved.keys != (keys{}) {
+			set.google = &saved.keys
+			_ = set.google.parse()
+		}
+		if set.apple = saved.Apple; set.apple != nil {
+			_ = set.apple.parse()
+		}
 	}
 	f.loaded, f.keys = true, set
 	return set, nil
 }
 
-// change saves what fn makes of the keys. Those that can't be read are gone then.
+// change saves what fn makes of the keys.
 func (f *keyFile) change(fn func(*keySet)) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	set, _ := f.load()
+	set, err := f.load()
+	if err != nil {
+		return err
+	}
 	fn(&set)
-	var err error
+	set.problem = nil
 	if set == (keySet{}) {
 		if err = os.Remove(f.path); errors.Is(err, os.ErrNotExist) {
 			err = nil

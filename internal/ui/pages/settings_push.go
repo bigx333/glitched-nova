@@ -106,14 +106,14 @@ func (f *pushSettings) saveApple(st *state.AppState) {
 		f.fail("Fill in the key, its ID and the team ID.")
 		return
 	}
-	f.call(st, protocol.MethodPushSetKeys, protocol.PushSetKeysParams{Apple: &k}, f.close)
+	f.call(st, protocol.MethodPushSetAppleKey, k, f.close)
 }
 
 // server is who takes the notifications for a phone, and ready whether the hub
 // has a key for that.
 func (f *pushSettings) server(phone protocol.PushPhone) (name string, ready bool) {
 	if phone.System == protocol.PushSystemIOS {
-		return "Apple", f.status.Apple != nil
+		return "Apple", f.status.Apple != nil && f.status.Apple.Problem == ""
 	}
 	return "Google", f.status.Firebase != nil
 }
@@ -193,6 +193,9 @@ func renderPushCard(st *state.AppState, q func() string, pal *ui.Memo[theme.Pale
 				appleDesc, appleAction := "For iPhones: the hub sends them through Apple. The key needs a paid Apple developer account.", "Set up"
 				if apple {
 					appleDesc, appleAction = "Sent through Apple, with the key "+f.status.Apple.KeyID+" of the team "+f.status.Apple.TeamID+". The key stays on the hub.", "Replace key"
+					if f.status.Apple.Problem != "" {
+						appleDesc = f.status.Apple.Problem
+					}
 				}
 				hairlineH()
 				settingRowItem("push-apple", "Apple key", appleDesc, "push notifications phone iphone apple apns key ios", q, pal, func() {
@@ -204,7 +207,7 @@ func renderPushCard(st *state.AppState, q func() string, pal *ui.Memo[theme.Pale
 						if apple {
 							setSpecButton("push-apple-remove", theme.ButtonSpec{Variant: theme.ButtonDanger, Label: "Remove key", Disabled: f.busy}).Label("Remove the Apple key").OnClick(func() {
 								st.Confirm("Remove the Apple key?", "The hub deletes it and sends no more notifications to iPhones.", "Remove key", func() {
-									f.call(st, protocol.MethodPushRemoveKeys, protocol.PushRemoveKeysParams{System: protocol.PushSystemIOS}, f.close)
+									f.call(st, protocol.MethodPushRemoveAppleKey, struct{}{}, f.close)
 								})
 							})
 						}

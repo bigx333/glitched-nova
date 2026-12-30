@@ -35,12 +35,15 @@ func (s *Server) handlePushRPC(ctx context.Context, req protocol.Request) (any, 
 		}
 		err = s.push.SetKeys(p)
 	case protocol.MethodPushRemoveKeys:
-		var p protocol.PushRemoveKeysParams
-		if p, err = decodeParams[protocol.PushRemoveKeysParams](req.Params); err == nil && p.System == protocol.PushSystemIOS {
-			err = s.push.RemoveAppleKey()
-		} else if err == nil {
-			err = s.push.RemoveKeys()
+		err = s.push.RemoveKeys()
+	case protocol.MethodPushSetAppleKey:
+		var p protocol.PushAppleKey
+		if protocol.UnmarshalParams(req.Params, &p) != nil {
+			return nil, refuse(protocol.ErrCodeInvalidRequest, "The key can't be read.") // The error may quote it.
 		}
+		err = s.push.SetAppleKey(p)
+	case protocol.MethodPushRemoveAppleKey:
+		err = s.push.RemoveAppleKey()
 	case protocol.MethodPushRegister:
 		var p protocol.PushRegisterParams
 		if p, err = decodeParams[protocol.PushRegisterParams](req.Params); err == nil && wc != nil {

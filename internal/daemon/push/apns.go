@@ -24,7 +24,8 @@ const (
 	appleTestServer = "https://api.sandbox.push.apple.com" // for apps that Xcode installed
 	// appleLogin is how long a login is used. Apple takes none that is older than
 	// an hour, and no new one within 20 minutes.
-	appleLogin = 40 * time.Minute
+	appleLogin    = 40 * time.Minute
+	appleLoginMin = 20 * time.Minute
 )
 
 // apns sends through the Apple Push Notification service.
@@ -49,7 +50,7 @@ func newAPNs() *apns {
 func (a *apns) begin(k *appleKey) (*http.Client, string, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.forKey != k {
+	if !a.forKey.same(k) { // The user may have entered the same one again.
 		if a.http != nil {
 			a.http.CloseIdleConnections()
 		}
@@ -92,19 +93,20 @@ func (a *apns) send(ctx context.Context, k *appleKey, m message) error {
 		first = 1
 	}
 	a.mu.Unlock()
-	status, reason, err := a.post(ctx, client, login, a.servers[first], m)
+	until := a.now().Add(m.ttl)
+	status, reason, gone, err := a.post(ctx, client, login, a.servers[first], m, until)
 	if err != nil {
 		return err
 	}
 	if other := 1 - first; reason == "BadDeviceToken" || reason == "BadEnvironmentKeyIdInToken" {
 		was := reason
-		if status, reason, err = a.post(ctx, client, login, a.servers[other], m); err != nil {
+		if status, reason, gone, err = a.post(ctx, client, login, a.servers[other], m, until); err != nil {
 			return err
 		}
 		switch {
 		case status == http.StatusOK:
 			a.mu.Lock()
-			if a.forKey == k {
+			if a.forKey.same(k) {
 				a.test[m.to] = other == 1
 			}
 			a.mu.Unlock()
@@ -115,26 +117,26 @@ func (a *apns) send(ctx context.Context, k *appleKey, m message) error {
 	if status == http.StatusOK {
 		return nil
 	}
-	return a.refused(k, status, reason)
+	return a.refused(k, m, status, reason, gone)
 }
 
-func (a *apns) post(ctx context.Context, client *http.Client, login, server string, m message) (status int, reason string, err error) {
+func (a *apns) post(ctx context.Context, client *http.Client, login, server string, m message, until time.Time) (status int, reason string, gone time.Time, err error) {
 	alert := map[string]string{"title": m.title}
 	if m.body != "" {
 		alert["body"] = short(m.body, 200) // Apple takes 4 KB at most.
 	}
 	body, err := json.Marshal(map[string]any{"aps": map[string]any{"alert": alert, "sound": "default"}, "link": m.link})
 	if err != nil {
-		return 0, "", err
+		return 0, "", gone, err
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, server+"/3/device/"+m.to, bytes.NewReader(body))
 	if err != nil {
-		return 0, "", err
+		return 0, "", gone, err
 	}
 	for name, v := range map[string]string{
 		"Authorization": "bearer " + login, "Content-Type": "application/json",
 		"Apns-Topic": appID, "Apns-Push-Type": "alert", "Apns-Priority": "10",
-		"Apns-Expiration": strconv.FormatInt(a.now().Add(m.ttl).Unix(), 10),
+		"Apns-Expiration": strconv.FormatInt(until.Unix(), 10),
 	} {
 		req.Header.Set(name, v)
 	}
@@ -143,21 +145,27 @@ func (a *apns) post(ctx context.Context, client *http.Client, login, server stri
 	}
 	res, err := client.Do(req)
 	if err != nil {
-		return 0, "", &sendError{text: "The hub can't reach Apple."}
+		return 0, "", gone, &sendError{text: "The hub can't reach Apple."}
 	}
 	defer res.Body.Close()
-	var reply struct{ Reason string }
+	var reply struct {
+		Reason    string
+		Timestamp int64 // in milliseconds
+	}
 	raw, err := io.ReadAll(io.LimitReader(res.Body, 1<<16))
-	if err != nil && res.StatusCode != http.StatusOK {
-		return 0, "", &sendError{text: "The hub can't reach Apple."}
+	if err != nil && res.StatusCode != http.StatusOK && res.StatusCode < 500 {
+		return 0, "", gone, &sendError{text: "The hub can't reach Apple."}
 	}
 	_ = json.Unmarshal(raw, &reply)
-	return res.StatusCode, reply.Reason, nil
+	return res.StatusCode, reply.Reason, time.UnixMilli(reply.Timestamp), nil
 }
 
 // refused reads why Apple didn't take a notification.
-func (a *apns) refused(k *appleKey, status int, reason string) error {
+// gone is since when the address isn't valid, if that is why.
+func (a *apns) refused(k *appleKey, m message, status int, reason string, gone time.Time) error {
 	switch {
+	case status == http.StatusGone && m.seen.After(gone) && gone.UnixMilli() > 0:
+		return &sendError{text: "Apple doesn't know yet that the phone is back."}
 	case status == http.StatusGone, reason == "BadDeviceToken":
 		return &sendError{text: "The phone no longer takes notifications from this hub. Open the app on it once.", gone: true}
 	case reason == "DeviceTokenNotForTopic":
@@ -166,15 +174,15 @@ func (a *apns) refused(k *appleKey, status int, reason string) error {
 		return &sendError{text: "The hub's Apple key may not send to the app " + appID + ".", final: reason == "Forbidden"}
 	case status == http.StatusForbidden:
 		a.mu.Lock()
-		if a.forKey == k {
+		if a.forKey.same(k) {
 			a.http.CloseIdleConnections()
-			if reason == "ExpiredProviderToken" {
+			if reason == "ExpiredProviderToken" && a.now().Sub(a.since) >= appleLoginMin {
 				a.login = ""
 			}
 		}
 		a.mu.Unlock()
 		return &sendError{text: "Apple didn't accept the hub's key. It may have been revoked, the key ID or team ID may be wrong, or the hub's clock."}
-	case status == http.StatusTooManyRequests, reason == "Shutdown":
+	case status == http.StatusTooManyRequests:
 		return &sendError{text: "Apple can't take notifications right now."}
 	case status >= 500:
 		return &sendError{text: "Apple can't take notifications right now.", after: 15 * time.Minute} // as Apple asks
