@@ -86,7 +86,9 @@ func newUnsavedEnv(t *testing.T) (*hubBackend, *state.AppState, *pages.Pages, *u
 	st.Backend = bk
 	pg := newTestPages()
 	routes := pg.RouteRenderer()
-	return bk, st, pg, ui.NewTester(func() { shell.RootView(st, routes) }, 1440, 1280)
+	tt := ui.NewTester(func() { shell.RootView(st, routes) }, 1440, 1280)
+	t.Cleanup(tt.Close)
+	return bk, st, pg, tt
 }
 
 func openDriveFile(tt *ui.Tester, st *state.AppState, pg *pages.Pages, path string) {
@@ -276,6 +278,7 @@ func TestAutomationEditorIsLeftOnlyAfterAQuestion(t *testing.T) {
 	st.Automations = []protocol.Automation{{ID: "a1", Name: "First"}, {ID: "a2", Name: "Second", Enabled: true}, {ID: "a3", Name: "Third"}}
 	routes := pg.RouteRenderer()
 	tt := ui.NewTester(func() { shell.RootView(st, routes) }, 1440, 1280)
+	t.Cleanup(tt.Close)
 	as := &pg.Automations
 
 	// A link opens it once; after that the editor is the user's.

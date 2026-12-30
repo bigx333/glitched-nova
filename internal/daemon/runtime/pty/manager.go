@@ -443,6 +443,12 @@ func (s *Subscription) Events() <-chan protocol.TerminalEvent {
 	return s.sub.out
 }
 
+// Send notes that ev goes out to the viewer now, and returns it with Shown set.
+// Asking only then, one of two viewers that attach together gets it as new.
+func (s *Subscription) Send(ev protocol.TerminalEvent) protocol.TerminalEvent {
+	return s.sub.session.send(ev, s.sub.backlog)
+}
+
 // Session returns the session metadata snapshot captured at subscribe time.
 func (s *Subscription) Session() protocol.TerminalSession {
 	return s.session
@@ -616,6 +622,7 @@ type session struct {
 	mirror FrameMirror
 
 	viewers          map[string]*viewerState
+	shownSeq         int64 // the last event that a viewer was sent
 	clientInputSeq   map[string]uint64
 	clientInputOrder []string
 
@@ -671,6 +678,7 @@ func (s *session) subscribe(viewerID string, afterSeq int64, cols, rows int) (*s
 	}
 
 	sub := newSubscriber(s, s.maxQueuedOutput)
+	sub.backlog = s.ring.lastSeq()
 	vs := &viewerState{sub: sub}
 	if cols > 0 && rows > 0 && cols <= maxCols && rows <= maxRows {
 		vs.cols = cols
@@ -683,8 +691,9 @@ func (s *session) subscribe(viewerID string, afterSeq int64, cols, rows int) (*s
 	// Build initial replay queue while holding s.mu so no live event is missed or duplicated.
 	events, gap := s.ring.replayAfter(afterSeq)
 	if gap {
-		resyncEv := s.buildResyncEventLocked()
-		sub.enqueue(resyncEv, 0)
+		for _, ev := range s.resyncLocked() {
+			sub.enqueue(ev, 0)
+		}
 		if !s.running && s.exitCode != nil {
 			code := *s.exitCode
 			sub.enqueue(protocol.TerminalEvent{
@@ -1083,30 +1092,40 @@ func (s *session) publishData(data []byte) {
 	}
 }
 
-func (s *session) buildResyncEvent() protocol.TerminalEvent {
+// send notes that ev goes to a viewer. What came after its backlog is live and
+// never counts as shown: another viewer may have it but not answer, as a phone
+// in the background.
+func (s *session) send(ev protocol.TerminalEvent, backlog int64) protocol.TerminalEvent {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.buildResyncEventLocked()
+	if ev.Kind == protocol.TerminalEventData && ev.Seq <= backlog {
+		ev.Shown = ev.Seq <= s.shownSeq
+	}
+	s.shownSeq = max(s.shownSeq, ev.Seq)
+	return ev
 }
 
-func (s *session) buildResyncEventLocked() protocol.TerminalEvent {
-	var data []byte
-	seq := s.ring.lastSeq()
+// resyncLocked returns what brings a viewer up to date that missed output: a
+// resync with what a viewer was sent before, and then the rest, which may ask
+// the terminal something that is still open.
+func (s *session) resyncLocked() []protocol.TerminalEvent {
+	ev := protocol.TerminalEvent{
+		TerminalID: s.id,
+		Seq:        s.ring.lastSeq(),
+		Kind:       protocol.TerminalEventResync,
+		Timestamp:  time.Now().UTC(),
+		Shown:      true,
+	}
 	if s.mirror != nil {
 		if frame, err := s.mirror.SnapshotFrame(); err == nil && len(frame) > 0 {
-			data = frame
+			ev.DataBase64 = base64.StdEncoding.EncodeToString(frame)
+			return []protocol.TerminalEvent{ev}
 		}
 	}
-	if len(data) == 0 {
-		data, seq = s.ring.snapshotBytes()
-	}
-	return protocol.TerminalEvent{
-		TerminalID: s.id,
-		Seq:        seq,
-		Kind:       protocol.TerminalEventResync,
-		DataBase64: base64.StdEncoding.EncodeToString(data),
-		Timestamp:  time.Now().UTC(),
-	}
+	data, rest := s.ring.snapshot(s.shownSeq)
+	ev.Seq = min(ev.Seq, s.shownSeq)
+	ev.DataBase64 = base64.StdEncoding.EncodeToString(data)
+	return append([]protocol.TerminalEvent{ev}, rest...)
 }
 
 func (s *session) kill() {
@@ -1163,6 +1182,7 @@ type queuedEvent struct {
 type subscriber struct {
 	session        *session
 	maxQueuedBytes int
+	backlog        int64 // the last event from before it attached
 	mu             sync.Mutex
 	queue          []queuedEvent
 	queuedBytes    int
@@ -1236,6 +1256,7 @@ func (sub *subscriber) signal() {
 
 func (sub *subscriber) pump() {
 	defer close(sub.out)
+	var resynced int64 // the last event in a resync; its output may be queued too
 	for {
 		sub.mu.Lock()
 		if sub.closed {
@@ -1247,15 +1268,20 @@ func (sub *subscriber) pump() {
 			sub.inFlight = true
 			sub.inFlightBytes = 0
 			sub.mu.Unlock()
-			resyncEv := sub.session.buildResyncEvent()
-			select {
-			case sub.out <- resyncEv:
-				sub.mu.Lock()
-				sub.inFlight = false
-				sub.mu.Unlock()
-			case <-sub.done:
-				return
+			sub.session.mu.Lock()
+			events := sub.session.resyncLocked()
+			resynced = sub.session.ring.lastSeq()
+			sub.session.mu.Unlock()
+			for _, ev := range events {
+				select {
+				case sub.out <- ev:
+				case <-sub.done:
+					return
+				}
 			}
+			sub.mu.Lock()
+			sub.inFlight = false
+			sub.mu.Unlock()
 			continue
 		}
 		if len(sub.queue) == 0 {
@@ -1274,6 +1300,10 @@ func (sub *subscriber) pump() {
 		if len(sub.queue) == 0 {
 			sub.queue = nil
 			sub.queuedBytes = 0
+		}
+		if item.ev.Kind == protocol.TerminalEventData && item.ev.Seq <= resynced {
+			sub.mu.Unlock()
+			continue
 		}
 		sub.inFlight = true
 		sub.inFlightBytes = item.rawBytes

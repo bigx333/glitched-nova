@@ -35,6 +35,7 @@ func TestTimelineMermaidBlockRendersTogglesAndExpands(t *testing.T) {
 		thread.ChatView(st, tid)
 		rt.RenderLightbox()
 	}, 980, 900)
+	t.Cleanup(tt.Close)
 
 	deadline := time.Now().Add(3 * time.Second)
 	for !tt.HasText("mermaid · flowchart") {
@@ -122,6 +123,7 @@ func TestTimelineMermaidNoOverlap(t *testing.T) {
 				theme.ApplySystemTheme(theme.Overrides{})
 				thread.ChatView(st, tid)
 			}, 980, 2000)
+			t.Cleanup(tt.Close)
 
 			// diagrams are the diagrams' boxes; rows the message rows, by
 			// the start of their text.

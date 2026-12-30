@@ -33,12 +33,14 @@ func newLaunchBarState(t *testing.T, mb *mockBackend) *state.AppState {
 	return st
 }
 
-func newHomeTester(st *state.AppState) *ui.Tester {
-	return ui.NewTester(func() {
+func newHomeTester(t *testing.T, st *state.AppState) *ui.Tester {
+	tt := ui.NewTester(func() {
 		c := ui.Current()
 		theme.ApplyTheme(c.Theme().Dark, s.Color{})
 		thread.HomeView(st)
 	}, 1280, 840)
+	t.Cleanup(tt.Close)
+	return tt
 }
 
 func mustAccess(t *testing.T, tt *ui.Tester, name string) ui.AccessInfo {
@@ -89,7 +91,7 @@ func TestHomeLaunchBarLongBranchStaysOnOneRow(t *testing.T) {
 		Branches: []string{"main", longWorktreeBranch},
 	}}
 	st := newLaunchBarState(t, mb)
-	tt := newHomeTester(st)
+	tt := newHomeTester(t, st)
 
 	// assertChipsFit checks the launch bar chips stay inside the window and
 	// none covers another. The bar may wrap or tier.
@@ -142,7 +144,7 @@ func TestHomeNewWorktreeBaseBranchIgnoresCheckedOutWorktreeBranch(t *testing.T) 
 		Branches: []string{"glitched-nova/older-task", "develop", "main", longWorktreeBranch},
 	}}
 	st := newLaunchBarState(t, mb)
-	tt := newHomeTester(st)
+	tt := newHomeTester(t, st)
 
 	mustAccess(t, tt, "Run on: New Worktree")
 	base := mustAccess(t, tt, "Base branch: main")
@@ -188,7 +190,7 @@ func TestHomeExistingWorktreeOneClickKeepsBaseBranch(t *testing.T) {
 	st.Worktrees = []protocol.Worktree{
 		{ID: "wt-1", ProjectID: "proj-1", Name: "payments-wt", Path: wtPath, Branch: "feat/payments", Dirty: true},
 	}
-	tt := newHomeTester(st)
+	tt := newHomeTester(t, st)
 
 	if err := tt.Click("Run on: New Worktree"); err != nil {
 		t.Fatalf("open Worktree menu: %v", err)
@@ -237,7 +239,7 @@ func TestHomeExistingWorktreeOneClickKeepsBaseBranch(t *testing.T) {
 func TestHomeCurrentCheckoutShowsLiveBranchReadOnly(t *testing.T) {
 	mb := &mockBackend{branchesRes: protocol.GitBranchesResult{Current: "feat/live", Branches: []string{"main", "feat/live"}}}
 	st := newLaunchBarState(t, mb)
-	tt := newHomeTester(st)
+	tt := newHomeTester(t, st)
 
 	chooseRunOn(t, tt, "New Worktree", "Current Checkout")
 	if c := mustAccess(t, tt, "Run on: Current Checkout"); c.Description != "Current Checkout: /tmp/glitched-nova" {
@@ -279,7 +281,7 @@ func TestHomeBranchesLoadPerHost(t *testing.T) {
 	st.SandboxProviders = []protocol.SandboxProviderInfo{
 		{ID: protocol.SandboxProviderBoat, Name: "boat.dev", Credentials: protocol.SandboxCredentialStatus{Configured: true}},
 	}
-	tt := newHomeTester(st)
+	tt := newHomeTester(t, st)
 
 	chooseRunOn(t, tt, "New Worktree", "Current Checkout")
 	mustAccess(t, tt, "Branch: local-branch")
@@ -332,7 +334,7 @@ func TestHomeExistingWorktreePrefersLiveBranchOverStaleCache(t *testing.T) {
 	st.Worktrees = []protocol.Worktree{
 		{ID: "wt-1", ProjectID: "proj-1", Name: "payments-wt", Path: wtPath, Branch: "feat/stale"},
 	}
-	tt := newHomeTester(st)
+	tt := newHomeTester(t, st)
 
 	chooseRunOn(t, tt, "New Worktree", "payments-wt (feat/stale)")
 	mustAccess(t, tt, "Branch: release")
@@ -345,7 +347,7 @@ func TestHomeNewWorktreeAvoidsWorktreeBranchFallbackWithoutMainOrMaster(t *testi
 	}}
 	st := newLaunchBarState(t, mb)
 	st.Projects[0].DefaultBranch = "removed-default"
-	tt := newHomeTester(st)
+	tt := newHomeTester(t, st)
 
 	mustAccess(t, tt, "Base branch: develop")
 }
@@ -365,6 +367,7 @@ func TestHomeHasNothingToScroll(t *testing.T) {
 				thread.HomeView(st)
 			})
 		}, 1200, h)
+		t.Cleanup(tt.Close)
 		tt.Frame()
 		tt.Frame()
 		if p := (ui.Point{X: 40, Y: 400}); tt.SurfaceScrollsAt(p, -10) || tt.SurfaceScrollsAt(p, 10) {

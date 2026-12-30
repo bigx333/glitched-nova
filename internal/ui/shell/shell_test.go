@@ -89,6 +89,7 @@ func TestRootViewLightDarkSidebarPaletteTabsAndTiles(t *testing.T) {
 	}
 
 	tt := ui.NewTester(view, 1440, 900)
+	t.Cleanup(tt.Close)
 
 	// 1. Verify initial Light render with sidebar + threads + tab strip
 	if !tt.HasText("Native shell foundation") || !tt.HasText("Start a new thread") {
@@ -326,6 +327,7 @@ func TestParseShortcutAndDynamicRebinding(t *testing.T) {
 		shell.RootView(st, shell.RouteRenderer{})
 	}
 	tt := ui.NewTester(view, 1280, 800)
+	t.Cleanup(tt.Close)
 
 	// Old default Cmd+B should no longer toggle the sidebar.
 	tt.Key(ui.Cmd, ui.KeyB)
@@ -711,6 +713,7 @@ func TestSidebarFolderDragAndDropPersistence(t *testing.T) {
 		shell.RootView(st, shell.RouteRenderer{})
 	}
 	tt := ui.NewTester(view, 1440, 900)
+	t.Cleanup(tt.Close)
 
 	// Verify both populated folder, empty folder, and Unfiled drop target render.
 	if !tt.HasText("Core UI") || !tt.HasText("Backend") || !tt.HasText("Unfiled") {
@@ -778,6 +781,7 @@ func TestSidebarCaptainsHybridAndSplitModes(t *testing.T) {
 		shell.RootView(st, shell.RouteRenderer{})
 	}
 	tt := ui.NewTester(view, 1440, 900)
+	t.Cleanup(tt.Close)
 
 	if !tt.HasText("Captains") || !tt.HasText("Create a Captain…") {
 		t.Fatalf("expected Captains section and Create a Captain… row in default Hybrid mode; texts=%q", tt.Texts())
@@ -956,6 +960,7 @@ func TestNovaChromeSurfaceLadderAndFooterFitAt240(t *testing.T) {
 		shell.RootView(st, shell.RouteRenderer{})
 	}
 	tt := ui.NewTester(view, 1280, 800)
+	t.Cleanup(tt.Close)
 
 	// Verify exact Glitched Light sidebar/chrome (#f3f3f5) in outer frame.
 	lightImg := tt.Image()
@@ -997,6 +1002,7 @@ func TestNovaChromeSurfaceLadderAndFooterFitAt240(t *testing.T) {
 			seenAccent = theme.Current().Accent
 		})
 	}, 1280, 800)
+	t.Cleanup(ttAccent.Close)
 	ttAccent.Frame()
 	if seenAccent != theme.AccentByName("Teal") {
 		t.Fatalf("expected active theme Accent=Teal (%v), got %v", theme.AccentByName("Teal"), seenAccent)
@@ -1046,6 +1052,7 @@ func TestSidebarThreadContextMenuMoveToProject(t *testing.T) {
 		shell.RootView(st, shell.RouteRenderer{})
 	}
 	tt := ui.NewTester(view, 1280, 800)
+	t.Cleanup(tt.Close)
 
 	// 1. Right-click thread row and move to backend-api in New worktree mode.
 	if err := tt.RightClick("Native shell foundation"); err != nil {
@@ -1161,6 +1168,7 @@ func TestSidebarMachinesSettingsHostBadgeAndMoveHost(t *testing.T) {
 	tt := ui.NewTester(func() {
 		shell.RootView(st, shell.RouteRenderer{})
 	}, 1280, 800)
+	t.Cleanup(tt.Close)
 
 	if !tt.HasText("boat-api") {
 		t.Fatalf("expected subtle host badge 'boat-api' on remote sidebar thread row; texts=%q", tt.Texts())
@@ -1244,6 +1252,7 @@ func TestTopBarHubPillLocalAndRemoteVPS(t *testing.T) {
 	tt := ui.NewTester(func() {
 		shell.RootView(st, shell.RouteRenderer{})
 	}, 1280, 800)
+	t.Cleanup(tt.Close)
 
 	// 1. Local hub connected: shows "Local" pill; clicking navigates to Settings -> devices.
 	if !tt.HasText("Local") {
@@ -1393,6 +1402,7 @@ func TestNewCaptainModalLaunchAndPickers(t *testing.T) {
 	tt := ui.NewTester(func() {
 		shell.RootView(st, shell.RouteRenderer{})
 	}, 1440, 1000)
+	t.Cleanup(tt.Close)
 
 	// 1. Open New Captain directly from sidebar "+" over RouteIssues without navigating away.
 	if err := tt.Click("New Captain"); err != nil {
@@ -1605,6 +1615,7 @@ func TestNewCaptainModalCloudAutoSandboxLaunch(t *testing.T) {
 	tt := ui.NewTester(func() {
 		shell.RootView(st, shell.RouteRenderer{})
 	}, 1280, 820)
+	t.Cleanup(tt.Close)
 
 	// A new sandbox is the default.
 	if _, ok := tt.Find("Host: Cloud"); !ok {
@@ -1661,6 +1672,7 @@ func TestNewCaptainModalCloudFailureIsReported(t *testing.T) {
 	tt := ui.NewTester(func() {
 		shell.RootView(st, shell.RouteRenderer{})
 	}, 1280, 820)
+	t.Cleanup(tt.Close)
 
 	if err := tt.Click("Launch Captain"); err != nil {
 		t.Fatalf("click Launch Captain: %v", err)
@@ -1719,6 +1731,7 @@ func TestNewCaptainModalCloudSupportsGeminiClaudeAndCodex(t *testing.T) {
 	tt := ui.NewTester(func() {
 		shell.RootView(st, shell.RouteRenderer{})
 	}, 1280, 820)
+	t.Cleanup(tt.Close)
 
 	if _, ok := tt.Find("Host: Docker"); !ok {
 		t.Fatalf("expected Host: Docker pill in New Captain modal; texts=%q", tt.Texts())
@@ -1766,6 +1779,7 @@ func TestNewCaptainModalRequiresProjectAndHidesScratch(t *testing.T) {
 	tt := ui.NewTester(func() {
 		shell.RootView(st, shell.RouteRenderer{})
 	}, 1280, 820)
+	t.Cleanup(tt.Close)
 
 	if tt.HasText("A project is required to launch a Captain.") {
 		t.Fatalf("did not expect redundant project-required banner in New Captain modal; texts=%q", tt.Texts())
@@ -1895,6 +1909,7 @@ func TestSidebarErroredCaptainShowsDetailMenuRetryAndDelete(t *testing.T) {
 	tt := ui.NewTester(func() {
 		shell.RootView(st, shell.RouteRenderer{})
 	}, 1280, 820)
+	t.Cleanup(tt.Close)
 
 	// 1. Errored Captain displays error detail (and fallback when empty).
 	if !tt.HasText("Error · claude not found in PATH") {
@@ -2043,6 +2058,7 @@ func TestNewCaptainImmediatePendingChatAndSidebarStepLabel(t *testing.T) {
 	tt := ui.NewTester(func() {
 		shell.RootView(st, shell.RouteRenderer{})
 	}, 1280, 820)
+	t.Cleanup(tt.Close)
 
 	if err := tt.Click("Launch Captain"); err != nil {
 		t.Fatalf("click Launch Captain: %v", err)
@@ -2171,6 +2187,7 @@ func TestSidebarCaptainAndThreadPendingRequestTitle(t *testing.T) {
 	tt := ui.NewTester(func() {
 		shell.RootView(st, shell.RouteRenderer{})
 	}, 1280, 820)
+	t.Cleanup(tt.Close)
 
 	if !tt.HasText("Release Captain") || !tt.HasText("Approve staging deploy") {
 		t.Fatalf("expected Captain sidebar row to display pending request title 'Approve staging deploy'; texts=%q", tt.Texts())
@@ -2191,6 +2208,7 @@ func TestAddProjectModalLabelsDockerNotCloud(t *testing.T) {
 	tt := ui.NewTester(func() {
 		shell.RootView(st, shell.RouteRenderer{})
 	}, 1280, 820)
+	t.Cleanup(tt.Close)
 	tt.Frame()
 
 	if !tt.HasText("Docker") || !tt.HasText("Add for Docker") {
@@ -2248,6 +2266,7 @@ func TestSidebarDeleteCaptainPrunesLinkedSandbox(t *testing.T) {
 	tt := ui.NewTester(func() {
 		shell.RootView(st, shell.RouteRenderer{})
 	}, 1280, 820)
+	t.Cleanup(tt.Close)
 	tt.Frame()
 
 	if err := tt.RightClick("Atlas Sandbox Captain"); err != nil {
@@ -2325,6 +2344,7 @@ func TestSettingsCatalogAndCommandPaletteDriveConsolidation(t *testing.T) {
 	tt := ui.NewTester(func() {
 		shell.RootView(st, shell.RouteRenderer{})
 	}, 1280, 820)
+	t.Cleanup(tt.Close)
 
 	cases := []struct {
 		query   string
@@ -2358,6 +2378,7 @@ func TestTabStripDisablesNewTabButtonWhenNewThreadOpen(t *testing.T) {
 	tt := ui.NewTester(func() {
 		shell.RootView(st, shell.RouteRenderer{})
 	}, 1280, 800)
+	t.Cleanup(tt.Close)
 
 	// Starts with a single New thread tab: clicking "+" does nothing.
 	if len(st.Tabs) != 1 || !st.HasNewThreadTab() {
@@ -2405,6 +2426,7 @@ func TestFloatingLayerSitsBetweenContentAndOverlays(t *testing.T) {
 		},
 	}
 	tt := ui.NewTester(func() { shell.RootView(st, routes) }, 1440, 900)
+	t.Cleanup(tt.Close)
 	if err := tt.Click("Start a new thread"); err == nil {
 		t.Fatal("a sidebar control took a click the floating layer covers")
 	}

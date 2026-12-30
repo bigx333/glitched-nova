@@ -28,6 +28,7 @@ func TestLinksInAMessage(t *testing.T) {
 		theme.ApplyTheme(true, s.Color{})
 		thread.ChatView(st, "t")
 	}, 1000, 800)
+	t.Cleanup(tt.Close)
 	tt.Frame()
 	if err := clickMarkdownLink(tt, "the entry"); err != nil {
 		t.Fatal(err)

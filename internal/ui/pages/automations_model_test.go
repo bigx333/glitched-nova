@@ -18,6 +18,7 @@ func newAutomationModelTester(t *testing.T) (*recordingBackend, *state.AppState,
 	st.Providers = append(st.Providers, protocol.ProviderInfo{ID: "antigravity", Name: "Antigravity", Available: true, Authenticated: true})
 	routes := newTestPages().RouteRenderer()
 	tt := ui.NewTester(func() { shell.RootView(st, routes) }, 1440, 1280)
+	t.Cleanup(tt.Close)
 	return bk, st, tt
 }
 

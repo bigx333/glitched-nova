@@ -13,12 +13,14 @@ import (
 	"glitched-nova/internal/ui/thread"
 )
 
-func homeTester(st *state.AppState) *ui.Tester {
-	return ui.NewTester(func() {
+func homeTester(t *testing.T, st *state.AppState) *ui.Tester {
+	tt := ui.NewTester(func() {
 		c := ui.Current()
 		theme.ApplyTheme(c.Theme().Dark, st.ResolvedAccentColor())
 		thread.HomeView(st)
 	}, 1280, 900)
+	t.Cleanup(tt.Close)
+	return tt
 }
 
 func homeTestState() (*state.AppState, *mockBackend) {
@@ -37,7 +39,7 @@ func homeTestState() (*state.AppState, *mockBackend) {
 func TestHomeStartersFollowStateAndOnlyFillComposer(t *testing.T) {
 	st, mb := homeTestState()
 	st.Projects = []protocol.Project{{ID: "p1", Name: "glitched-nova", RootPath: "/tmp/nova", DefaultBranch: "main"}}
-	tt := homeTester(st)
+	tt := homeTester(t, st)
 
 	if !tt.HasText("Explain this codebase") {
 		t.Fatalf("expected the explain starter; texts=%q", tt.Texts())
@@ -87,7 +89,7 @@ func TestHomeStartersFollowStateAndOnlyFillComposer(t *testing.T) {
 // states from real state, and each row acts through an existing entry point.
 func TestHomeSetupChecklist(t *testing.T) {
 	st, _ := homeTestState()
-	tt := homeTester(st)
+	tt := homeTester(t, st)
 
 	if !tt.HasText("Get started") || !tt.HasText("1 of 3") || tt.HasText("Explain this codebase") {
 		t.Fatalf("expected the checklist with the provider step done; texts=%q", tt.Texts())
@@ -106,7 +108,7 @@ func TestHomeOfAMachineThatDidNotAnswer(t *testing.T) {
 	st.Hosts = append(st.Hosts, protocol.Host{ID: "attic", Name: "Attic", Enabled: true, Kind: protocol.HostKindMachine, Status: protocol.HostStatusOnline},
 		protocol.Host{ID: "studio", Name: "Studio", Enabled: true, Kind: protocol.HostKindMachine, Status: protocol.HostStatusOnline})
 	st.ShowProjects(st.StartProjectRead(), protocol.ProjectListResult{Answered: []string{"studio"}})
-	tt := homeTester(st)
+	tt := homeTester(t, st)
 	click := func(name string) {
 		t.Helper()
 		if err := tt.Click(name); err != nil {
@@ -132,7 +134,7 @@ func TestHomeLeavesADisabledMachine(t *testing.T) {
 	st, _ := homeTestState()
 	st.Hosts = append(st.Hosts, protocol.Host{ID: "attic", Name: "Attic", Enabled: true, Kind: protocol.HostKindMachine, Status: protocol.HostStatusOnline},
 		protocol.Host{ID: "studio", Name: "Studio", Enabled: true, Kind: protocol.HostKindMachine, Status: protocol.HostStatusOnline})
-	tt := homeTester(st)
+	tt := homeTester(t, st)
 	click := func(name string) {
 		t.Helper()
 		if err := tt.Click(name); err != nil {

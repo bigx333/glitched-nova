@@ -15,6 +15,7 @@ func TestSidebarThreadActionsMenuSurvivesPointerLeavingRow(t *testing.T) {
 	tt := ui.NewTester(func() {
 		shell.RootView(st, shell.RouteRenderer{})
 	}, 1440, 900)
+	t.Cleanup(tt.Close)
 
 	row, ok := tt.Find("Native shell foundation")
 	if !ok {

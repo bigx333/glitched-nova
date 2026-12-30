@@ -16,6 +16,7 @@ func TestSidebarResizeRail(t *testing.T) {
 	st := seedTestState()
 	st.NewTab(state.Route{Kind: state.RouteThreads})
 	tt := ui.NewTester(func() { shell.RootView(st, shell.RouteRenderer{}) }, 1280, 800)
+	t.Cleanup(tt.Close)
 	tt.Frame()
 
 	find := func() ui.Rect {

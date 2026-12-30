@@ -59,6 +59,7 @@ func newThreadLinkTester(t *testing.T) (*state.AppState, *threadLinkBackend, *ui
 	tt := ui.NewTester(func() {
 		shell.RootView(st, shell.RouteRenderer{RenderHome: thread.HomeView, RenderThread: thread.ChatView})
 	}, 1440, 900)
+	t.Cleanup(tt.Close)
 	return st, be, tt
 }
 

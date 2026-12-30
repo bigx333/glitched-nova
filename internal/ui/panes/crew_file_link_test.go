@@ -115,6 +115,7 @@ func TestFileTabFallsBackToCrewWorktree(t *testing.T) {
 		theme.ApplySystemTheme(theme.Overrides{})
 		mgr.RenderPane(st, captainID, tab, "side", true)
 	}, 1000, 700)
+	t.Cleanup(tt.Close)
 
 	waitUntil(t, tt, "file loaded from crew worktree", func() bool {
 		return tt.HasText("From crew worktree: Recommender")
@@ -172,6 +173,7 @@ func TestFileTabKeepsErrorWhenNoCrewHasTheFile(t *testing.T) {
 		theme.ApplySystemTheme(theme.Overrides{})
 		mgr.RenderPane(st, "thr-cap", tab, "side", true)
 	}, 1000, 700)
+	t.Cleanup(tt.Close)
 	waitUntil(t, tt, "error shown", func() bool {
 		return tt.HasText("not_found: lstat /wt/cap/docs/missing.md: no such file or directory")
 	})
@@ -197,6 +199,7 @@ func TestFileTabDoesNotFallBackOnNonNotFoundErrors(t *testing.T) {
 		theme.ApplySystemTheme(theme.Overrides{})
 		mgr.RenderPane(st, "thr-cap", tab, "side", true)
 	}, 1000, 700)
+	t.Cleanup(tt.Close)
 	waitUntil(t, tt, "permission error shown", func() bool {
 		return tt.HasText("internal: open /wt/cap/docs/plan.md: permission denied")
 	})
@@ -229,6 +232,7 @@ func TestFileTabStopsOnNonNotFoundCrewError(t *testing.T) {
 		theme.ApplySystemTheme(theme.Overrides{})
 		mgr.RenderPane(st, "thr-cap", tab, "side", true)
 	}, 1000, 700)
+	t.Cleanup(tt.Close)
 	waitUntil(t, tt, "crew permission error shown", func() bool {
 		return tt.HasText("internal: open /wt/new/docs/plan.md: permission denied")
 	})
@@ -276,6 +280,7 @@ func TestFileTabFallsBackToSubagentCrewWorktreeViaRPC(t *testing.T) {
 			theme.ApplySystemTheme(theme.Overrides{})
 			mgr.RenderPane(st, captainID, tab, "side", true)
 		}, 1000, 700)
+		t.Cleanup(tt.Close)
 
 		waitUntil(t, tt, "file loaded from subagent crew worktree", func() bool {
 			return tt.HasText("From crew worktree: Subagent Recommender")
@@ -332,6 +337,7 @@ func TestFileTabFallsBackToSubagentCrewWorktreeViaRPC(t *testing.T) {
 			theme.ApplySystemTheme(theme.Overrides{})
 			mgr.RenderPane(st, parentID, tab, "side", true)
 		}, 1000, 700)
+		t.Cleanup(tt.Close)
 
 		waitUntil(t, tt, "file loaded from subagent child worktree", func() bool {
 			return tt.HasText("From crew worktree: Subagent Child")
@@ -367,6 +373,7 @@ func newRootedFile(t *testing.T, content string) (*rootedFSBackend, *state.AppSt
 		x, leaf := tab()
 		mgr.RenderPane(st, tid, x, leaf, true)
 	}, 900, 600)
+	t.Cleanup(tt.Close)
 	buffer := func() *editor.Buffer { return panes.FileBufferForTest(mgr, tid, id) }
 	waitUntil(t, tt, "the file", func() bool { return buffer().String() == content })
 	return b, st, mgr, tt, buffer
@@ -432,6 +439,7 @@ func TestNewFileOpensTheOneThatIsThere(t *testing.T) {
 		theme.ApplySystemTheme(theme.Overrides{})
 		mgr.RenderPane(st, tid, tab, "side", true)
 	}, 900, 600)
+	t.Cleanup(tt.Close)
 	create := func(path string) {
 		t.Helper()
 		for _, label := range []string{"New", "New file path"} {
@@ -480,6 +488,7 @@ func TestNothingFallsBackToAnotherProject(t *testing.T) {
 				theme.ApplySystemTheme(theme.Overrides{})
 				mgr.RenderPane(st, thread, state.PaneTab{ID: string(kind) + thread, Kind: kind, ResourceID: named}, "side", true)
 			}, 900, 600)
+			t.Cleanup(tt.Close)
 			if tt.HasText("A stranger's") {
 				t.Errorf("%s shows what isn't the thread's: %q", kind, tt.Texts())
 			}

@@ -121,6 +121,7 @@ func assertValidRGBA(t *testing.T, img *image.RGBA) {
 func renderInBothModes(t *testing.T, view func()) (*ui.Tester, *image.RGBA, *image.RGBA) {
 	t.Helper()
 	tt := ui.NewTester(view, 1100, 720)
+	t.Cleanup(tt.Close)
 	lightImg := tt.Image()
 	assertValidRGBA(t, lightImg)
 
@@ -594,6 +595,7 @@ func TestPaneFileOptimisticSHASaveDiffFilesAndPrune(t *testing.T) {
 		theme.ApplyTheme(false, style.Color{})
 		mgr.RenderPane(st, tid, codeTab, "side", true)
 	}, 960, 640)
+	t.Cleanup(tt.Close)
 	if err := tt.Click("Save"); err != nil {
 		t.Fatalf("click Save failed: %v", err)
 	}
@@ -616,6 +618,7 @@ func TestPaneFileOptimisticSHASaveDiffFilesAndPrune(t *testing.T) {
 		theme.ApplyTheme(false, style.Color{})
 		mgr.RenderPane(st, tid, diffTab, "side", true)
 	}, 960, 640)
+	t.Cleanup(ttDiff.Close)
 	assertValidRGBA(t, ttDiff.Image())
 
 	// Exercise TerminalOpener failure path gracefully without panic
@@ -627,6 +630,7 @@ func TestPaneFileOptimisticSHASaveDiffFilesAndPrune(t *testing.T) {
 		theme.ApplyTheme(false, style.Color{})
 		mgr.RenderPane(st, tid, shTab, "side", true)
 	}, 960, 640)
+	t.Cleanup(ttSh.Close)
 	assertValidRGBA(t, ttSh.Image())
 
 	// PruneThread cleans up tabs no longer in the thread layout
@@ -657,6 +661,7 @@ func TestOverviewTodosPersistenceAddToggleDelete(t *testing.T) {
 		mgr.RenderPane(st, tid, tab, "side", true)
 	}
 	tt := ui.NewTester(view, 960, 720)
+	t.Cleanup(tt.Close)
 
 	// 1. Toggle existing todo -> persists via thread.update with Status="completed".
 	if err := tt.Click("Toggle Write tests"); err != nil {
@@ -704,6 +709,7 @@ func TestCSVTableColumnSortingAscendingAndDescending(t *testing.T) {
 		mgr.RenderPane(st, tid, csvTab, "side", true)
 	}
 	tt := ui.NewTester(view, 960, 640)
+	t.Cleanup(tt.Close)
 
 	indexOf := func(texts []string, target string) int {
 		for i, s := range texts {
@@ -863,6 +869,7 @@ func TestPaneFilesDockerSandboxForwardsHostIDAndNoLocalFallback(t *testing.T) {
 		theme.ApplySystemTheme(theme.Overrides{})
 		mgr.RenderPane(st, tid, filesTab, "side", true)
 	}, 1000, 700)
+	t.Cleanup(ttFiles.Close)
 
 	waitUntil(t, ttFiles, "remote docker files tree to load", func() bool {
 		return ttFiles.HasText("main.go") && ttFiles.HasText("notes.md")
@@ -920,6 +927,7 @@ func TestPaneFilesDockerSandboxForwardsHostIDAndNoLocalFallback(t *testing.T) {
 		theme.ApplySystemTheme(theme.Overrides{})
 		mgr.RenderPane(st, tid, fileTab, "side", true)
 	}, 1000, 700)
+	t.Cleanup(ttFile.Close)
 
 	waitUntil(t, ttFile, "fs.read for remote docker file", func() bool {
 		backend.mu.Lock()
@@ -993,6 +1001,7 @@ func TestPaneFilesDockerSandboxForwardsHostIDAndNoLocalFallback(t *testing.T) {
 		theme.ApplyTheme(false, style.Color{})
 		mgr.RenderPane(stRemote, "th-remote-decoy", decoyFilesTab, "side", true)
 	}, 900, 600)
+	t.Cleanup(ttDecoyFiles.Close)
 	waitUntil(t, ttDecoyFiles, "decoy fs.list attempt", func() bool {
 		unavailBackend.mu.Lock()
 		n := len(unavailBackend.listParams)
@@ -1009,6 +1018,7 @@ func TestPaneFilesDockerSandboxForwardsHostIDAndNoLocalFallback(t *testing.T) {
 		theme.ApplyTheme(false, style.Color{})
 		mgr.RenderPane(stRemote, "th-remote-decoy", decoyFileTab, "side", true)
 	}, 900, 600)
+	t.Cleanup(ttDecoyFile.Close)
 	waitUntil(t, ttDecoyFile, "decoy fs.read attempt", func() bool {
 		unavailBackend.mu.Lock()
 		n := len(unavailBackend.readParams)
