@@ -100,7 +100,7 @@ func renderDiffsFile(st *state.AppState, s *Shell, d *diffsUI, ch *panes.Changes
 				cm := reading.Get()
 				sheetInset().Style(style.Gap(12)).Children(func() {
 					Label(Mono, cm.Place, style.Color{})
-					Label(Body, cm.Body, theme.Current().Text)
+					Label(Body, cm.Body, theme.Roles.Text)
 				})
 			})
 		})
@@ -236,7 +236,7 @@ func renderQueuedReview(st *state.AppState, d *diffsUI, threadID string) {
 	ui.Show(func() bool { return !writing.Get() && review.Unfinished() }, func() {
 		ui.Row().Style(style.Width(style.Fill), style.Padding(8, ScreenMargin, 0, ScreenMargin), style.Gap(8), style.Align(style.Center)).Children(func() {
 			ui.Dynamic(func() {
-				Label(Meta, "Unfinished comment on "+path.Base(review.DraftPlace()), theme.Current().Text).Style(style.Grow(1), style.Basis(0), style.MinWidth(0))
+				Label(Meta, "Unfinished comment on "+path.Base(review.DraftPlace()), theme.Roles.Text).Style(style.Grow(1), style.Basis(0), style.MinWidth(0))
 			})
 			Button("mobile-diffs-unfinished", ButtonSpec{Variant: ButtonSecondary, Compact: true, Label: "Continue", AccessLabel: "Continue comment"}).Style(style.NoShrink(true)).OnClick(func() {
 				mygo.Haptics.Light()
@@ -251,7 +251,7 @@ func renderQueuedReview(st *state.AppState, d *diffsUI, threadID string) {
 			return
 		}
 		ui.Row().Key("mobile-diffs-review").Style(style.Width(style.Fill), style.Padding(8, ScreenMargin, 0, ScreenMargin), style.Gap(8), style.Align(style.Center)).Children(func() {
-			Label(Meta, summary, theme.Current().Text).Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.MaxLines(4))
+			Label(Meta, summary, theme.Roles.Text).Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.MaxLines(4))
 			Button("mobile-diffs-review-clear", ButtonSpec{Variant: ButtonGhost, Compact: true, Label: "Clear", AccessLabel: "Clear queued comments"}).Style(style.NoShrink(true)).OnClick(func() {
 				mygo.Haptics.Selection()
 				review.Clear()

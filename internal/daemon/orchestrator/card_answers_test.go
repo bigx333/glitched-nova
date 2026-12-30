@@ -7,6 +7,7 @@ import (
 	"runtime/debug"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -100,6 +101,9 @@ func (r *cardRig) release() {
 func (r *cardRig) card(kind protocol.RuntimeRequestKind, awaited bool) protocol.RuntimeRequest {
 	r.t.Helper()
 	p := protocol.RequestCreateParams{ThreadID: r.th.ID, Kind: kind, Title: "Approve the plan", Awaited: awaited}
+	if kind == protocol.RequestKindEnvRequest {
+		p.EnvFields = []protocol.EnvRequestField{{Key: "API_KEY"}} // request_credentials always names them
+	}
 	if kind == protocol.RequestKindClarify {
 		p.Questions = []protocol.ClarifyQuestion{{ID: "q-1", Prompt: "Approve?", Options: []protocol.ClarifyOption{{ID: "approve", Label: "Approve it"}}}}
 	}
@@ -965,4 +969,178 @@ func TestCardAnswer_CollectedButUnconfirmed(t *testing.T) {
 		t.Fatalf("turn after the restart = %q", turns[0])
 	}
 	r.waitState(card.ID, store.AnswerDelivered)
+}
+
+// A permission request that closed with the daemon takes one answer, unless the
+// thread has gone on. An answer that is sent again counts once.
+func TestCardAnswer_LateForPermission(t *testing.T) {
+	ctx := context.Background()
+	r := newCardRig(t, false, heldTurn())
+	r.start()
+	held, sibling := r.waitHeld(), r.card(protocol.RequestKindPermission, false)
+	if err := r.eng.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
+	restart := func() {
+		r.mock = provider.NewMockAdapter()
+		r.eng = newCardEngine(t, r.st, r.mock)
+		if _, err := r.eng.RecoverOnBoot(ctx); err != nil {
+			t.Fatal(err)
+		}
+		r.eng.StartEffectWorkers(ctx)
+	}
+	restart()
+	answer := func(command, id, decision string, want bool) {
+		t.Helper()
+		_, answered, err := r.eng.AnswerRequest(ctx, command, protocol.RequestResolveParams{ID: id, Resolution: protocol.RuntimeRequestResolution{Decision: decision}})
+		if err != nil || answered != want {
+			t.Errorf("%s: answered %v, want %v (%v)", command, answered, want, err)
+		}
+	}
+	answer("c1", held, "allow", true)
+	answer("c1", held, "allow", true)
+	answer("c2", held, "allow", false)
+	r.waitTurns(1)
+	r.waitIdle()
+	if _, _, err := r.eng.AnswerRequest(ctx, "c1", protocol.RequestResolveParams{ID: sibling.ID, Resolution: protocol.RuntimeRequestResolution{Decision: "allow"}}); err == nil {
+		t.Error("another card took the command ID of the first")
+	}
+	answer("c3", sibling.ID, "deny", true) // Its turn is the same, which only went on with an answer.
+	r.waitTurns(2)
+	r.waitIdle()
+	r.wantOnce("has allowed that request", 0) // the whole text, which the chat shows
+	r.wantOnce("has denied that request", 0)
+	if msg, err := r.st.GetMessage(ctx, "ans_"+held); err != nil || msg.Role != protocol.RoleUser {
+		t.Errorf("the chat has %+v %v", msg, err)
+	}
+
+	late := r.card(protocol.RequestKindPermission, false)
+	if _, err := r.st.WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE runtime_requests SET run_id = ? WHERE id = ?`, Args: []any{func() string {
+		runs, _ := r.st.ListRuns(ctx, r.th.ID)
+		return runs[0].ID
+	}(), late.ID}}}); err != nil {
+		t.Fatal(err)
+	}
+	_ = r.eng.Shutdown(ctx)
+	restart()
+	if _, err := r.eng.SendMessage(ctx, "", protocol.MessageSendParams{ThreadID: r.th.ID, Text: "never mind"}); err != nil {
+		t.Fatal(err)
+	}
+	r.waitTurns(1)
+	r.waitIdle()
+	answer("c4", late.ID, "allow", false)
+}
+
+// An answer started a turn, and the user said something else in it.
+func TestCardAnswer_LateAfterASteer(t *testing.T) {
+	ctx := context.Background()
+	r := newCardRig(t, true, heldTurn())
+	r.start()
+	held, sibling := r.waitHeld(), r.card(protocol.RequestKindPermission, false)
+	if err := r.eng.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
+	r.mock = provider.NewMockAdapter(provider.MockTurnScript{WaitUntilStopped: true})
+	r.eng = newCardEngine(t, r.st, r.mock)
+	if _, err := r.eng.RecoverOnBoot(ctx); err != nil {
+		t.Fatal(err)
+	}
+	r.eng.StartEffectWorkers(ctx)
+	r.resolve(held, protocol.RuntimeRequestResolution{Decision: "allow"})
+	r.waitTurns(1)
+	if ok, err := r.st.TakesLateAnswer(ctx, sibling.ID); err != nil || !ok {
+		t.Errorf("before the message: %v %v", ok, err)
+	}
+	if _, err := r.eng.SteerMessage(ctx, "", protocol.MessageSendParams{ThreadID: r.th.ID, Text: "do something else"}); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, 5*time.Second, func() bool { _, s := r.received(); return len(s) == 1 }, "the message was not steered")
+	_, answered, err := r.eng.AnswerRequest(ctx, "", protocol.RequestResolveParams{ID: sibling.ID, Resolution: protocol.RuntimeRequestResolution{Decision: "allow"}})
+	if err != nil || answered {
+		t.Errorf("after the message: answered %v (%v)", answered, err)
+	}
+}
+
+// Answers on two threads have the same command ID. Only one may count, and the
+// agent of the other must not hear of it.
+func TestCardAnswer_SameCommandOnTwoThreads(t *testing.T) {
+	ctx := context.Background()
+	a, b := newCardRig(t, false, heldTurn()), newCardRig(t, false)
+	a.start()
+	other, err := a.st.CreateThread(ctx, protocol.ThreadCreateParams{Title: "Other", ProviderID: provider.MockDriverID, ModelID: "mock-fast"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.eng, b.st, b.th = a.eng, a.st, other
+	for i := range 40 {
+		cards := []protocol.RuntimeRequest{a.card(protocol.RequestKindPermission, false), b.card(protocol.RequestKindPermission, false)}
+		var counted [2]bool
+		var wg sync.WaitGroup
+		for j, card := range cards {
+			wg.Go(func() {
+				_, ok, err := a.eng.AnswerRequest(ctx, fmt.Sprint("same", i), protocol.RequestResolveParams{ID: card.ID, Resolution: protocol.RuntimeRequestResolution{Decision: "allow"}})
+				counted[j] = ok && err == nil
+			})
+		}
+		wg.Wait()
+		for j, card := range cards {
+			now, err := a.st.GetRuntimeRequest(ctx, card.ID)
+			if err != nil || counted[j] != (now.Status == protocol.RequestStatusResolved) || counted[0] == counted[1] {
+				t.Fatalf("round %d: counted %v, card %d is %s (%v)", i, counted, j, now.Status, err)
+			}
+		}
+	}
+}
+
+// What is stored of an answer to any other card is what the client sent.
+func TestCardAnswer_ValuesOnlyForCredentials(t *testing.T) {
+	r := newCardRig(t, true, provider.MockTurnScript{WaitUntilStopped: true})
+	r.start()
+	for _, kind := range []protocol.RuntimeRequestKind{protocol.RequestKindPermission, protocol.RequestKindClarify} {
+		card := r.card(kind, false)
+		_, answered, err := r.eng.AnswerRequest(context.Background(), "", protocol.RequestResolveParams{ID: card.ID, Resolution: protocol.RuntimeRequestResolution{
+			Decision: "allow", EnvValues: map[string]string{"API_KEY": "s3cret-value"},
+		}})
+		if answered || !errors.Is(err, store.ErrInvalidInput) || strings.Contains(err.Error(), "s3cret-value") {
+			t.Errorf("%s: answered %v (%v)", kind, answered, err)
+		}
+		now, err := r.st.GetRuntimeRequest(context.Background(), card.ID)
+		if err != nil || now.Status != protocol.RequestStatusPending || now.Resolution != nil {
+			t.Errorf("%s: card = %+v (%v)", kind, now, err)
+		}
+	}
+}
+
+// A message of the thread and an answer have the same command ID. The answer's
+// credentials are saved only if it is the one that counts.
+func TestCardAnswer_SameCommandAsAMessage(t *testing.T) {
+	ctx := context.Background()
+	r := newCardRig(t, true, provider.MockTurnScript{WaitUntilStopped: true})
+	r.start()
+	var won [2]int
+	for i := range 40 {
+		card := r.card(protocol.RequestKindEnvRequest, false)
+		id, value := fmt.Sprint("same", i), fmt.Sprint("s3cret-", i)
+		var answered bool
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			_, _ = r.eng.SendMessage(ctx, id, protocol.MessageSendParams{ThreadID: r.th.ID, Text: "hello"})
+		})
+		wg.Go(func() {
+			_, ok, err := r.eng.AnswerRequest(ctx, id, protocol.RequestResolveParams{ID: card.ID, Resolution: protocol.RuntimeRequestResolution{
+				Decision: "submit", EnvValues: map[string]string{"API_KEY": value},
+			}})
+			answered = ok && err == nil
+		})
+		wg.Wait()
+		if saved := r.eng.vault.Values(r.th.ID)["API_KEY"] == value; saved != answered {
+			t.Fatalf("round %d: answered %v, saved %v", i, answered, saved)
+		}
+		if answered {
+			won[1]++
+		} else {
+			won[0]++
+		}
+	}
+	t.Logf("the message won %d times, the answer %d", won[0], won[1])
 }

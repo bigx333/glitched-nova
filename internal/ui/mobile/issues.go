@@ -160,7 +160,7 @@ func newIssueRow(st *state.AppState, iss protocol.Issue, withProject bool) issue
 	if iss.Priority != protocol.IssuePriorityNone {
 		meta = append(meta, state.IssuePriorityLabel(iss.Priority))
 	}
-	if name := projectNameByID(st, iss.ProjectID); withProject && name != "" {
+	if name := projectLabelByID(st, iss.ProjectID); withProject && name != "" {
 		meta = append(meta, name)
 	}
 	if names := issueLabelNames(st, &iss); names != "" {
@@ -258,7 +258,7 @@ func renderIssueProjects(st *state.AppState, is *issuesUI) {
 		var out []choice
 		for _, pr := range st.Projects {
 			if slices.ContainsFunc(st.Issues, func(iss protocol.Issue) bool { return iss.ProjectID == pr.ID && iss.ArchivedAt == nil }) {
-				out = append(out, choice{pr.ID, nonEmpty(pr.Name, pr.RootPath)})
+				out = append(out, choice{pr.ID, st.ProjectLabel(pr)})
 			}
 		}
 		return out
@@ -610,7 +610,7 @@ func renderIssueFacts(st *state.AppState, is *issuesUI, iss *protocol.Issue) {
 				GroupRow("mobile-issue-"+title, GroupRowSpec{Title: title, Value: value, Static: true})
 			}
 		}
-		fact("Project", projectNameByID(st, iss.ProjectID))
+		fact("Project", projectLabelByID(st, iss.ProjectID))
 		fact("Assignee", iss.Assignee)
 		if g := iss.GitHub; g != nil {
 			web := g.Number > 0 && state.IsWebLink(g.URL)
@@ -640,7 +640,7 @@ func renderIssueDescription(s *Shell, issue func() *protocol.Issue) {
 	})
 	ui.DynamicOn(desc.Get, func(text string) {
 		if text == "" {
-			Label(Body, "No description.", theme.Current().TextMuted)
+			Label(Body, "No description.", theme.Roles.TextMuted)
 			return
 		}
 		s.markdownView(func(o *markdown.Options) {
@@ -877,7 +877,7 @@ func renderIssueForm(st *state.AppState, is *issuesUI, key string, f *issueForm)
 				renderIssueChips("Project", f.project, func() []issueChoice {
 					out := []issueChoice{{id: "", name: "No project"}}
 					for _, pr := range st.Projects {
-						out = append(out, issueChoice{id: pr.ID, name: nonEmpty(pr.Name, pr.RootPath)})
+						out = append(out, issueChoice{id: pr.ID, name: st.ProjectLabel(pr)})
 					}
 					return out
 				}, st)

@@ -13,6 +13,7 @@ import (
 
 	"glitched-nova/internal/browse"
 	"glitched-nova/internal/browsertool"
+	"glitched-nova/internal/ui/preview"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/webtarget"
 )
@@ -556,7 +557,7 @@ func (ab *AgentBrowser) tab(id *int, thread string) (*browserTab, error) {
 
 // page is t's browse.Page, lazily opened if needed. On the view's thread.
 func (ab *AgentBrowser) page(t *browserTab) (browse.Page, error) {
-	if t.url != "" && !isWebURL(t.url) {
+	if t.url != "" && !preview.IsWeb(t.url) {
 		return nil, fmt.Errorf("Tab %d isn't at an http or https address, so tools can't use it: load one with browser_navigate.", t.id)
 	}
 	p := ab.mgr.ensureBrowserPage(ab.st, t)

@@ -1,0 +1,166 @@
+package state
+
+import (
+	"slices"
+
+	"glitched-nova/internal/protocol"
+)
+
+// readThreads has one record for each thread that a page asked the hub for,
+// as the lists that the hub keeps sending leave many out. Whatever answer a
+// thread comes in, noteRead writes it. Answers only keep the IDs they named, so
+// a late one can't bring back what is known to have changed since.
+type readThreads struct {
+	byID    map[string]*protocol.Thread
+	deleted map[string]bool
+	crew    map[string]crewIDs // by the thread that ReadCrew was asked about
+}
+
+type crewIDs struct{ children, crew []string }
+
+// noteRead records threads and returns their IDs. What is newer of a thread
+// stays, and a deleted thread stays deleted.
+func (s *AppState) noteRead(threads ...protocol.Thread) []string {
+	if s.read.byID == nil {
+		s.read.byID = make(map[string]*protocol.Thread)
+	}
+	ids := make([]string, 0, len(threads))
+	for _, t := range threads {
+		if !slices.Contains(ids, t.ID) {
+			ids = append(ids, t.ID)
+		}
+		if s.read.deleted[t.ID] {
+			continue
+		}
+		if s.read.byID[t.ID] == nil { // A list may have got a newer one meanwhile.
+			first := protocol.Thread{}
+			s.updateThreadCopies(t.ID, func(have *protocol.Thread) {
+				if !first.UpdatedAt.After(have.UpdatedAt) {
+					first = *have // Of the same time, the rosters come last.
+				}
+			})
+			s.read.byID[t.ID] = &first
+		}
+		s.latest(t)
+	}
+	return ids
+}
+
+// latest returns the newer of an answer about a thread and its record, and
+// writes that to every copy there is. Without a record it's the answer. Of the
+// same UpdatedAt, the one applied later counts.
+func (s *AppState) latest(t protocol.Thread) protocol.Thread {
+	was := s.read.byID[t.ID]
+	if was == nil {
+		return t
+	}
+	if was.UpdatedAt.After(t.UpdatedAt) {
+		t = *was
+	}
+	s.updateThreadCopies(t.ID, func(have *protocol.Thread) { *have = t })
+	return t
+}
+
+// noteListed is latest for all threads of a list. Every place that applies one
+// calls it, as the lists may leave a thread out again.
+func (s *AppState) noteListed(threads []protocol.Thread) {
+	for i := range threads {
+		threads[i] = s.latest(threads[i])
+	}
+}
+
+// ShowThreads replaces the list of threads by a new one of the hub.
+func (s *AppState) ShowThreads(threads []protocol.Thread) {
+	s.Threads = threads
+	s.ThreadsSeq++
+	s.noteListed(threads)
+}
+
+// ShowSubagents replaces the list of subagents by a new one of the hub.
+func (s *AppState) ShowSubagents(subagents []protocol.Thread) {
+	s.Subagents = subagents
+	s.noteListed(subagents)
+}
+
+// ShowCaptains replaces the list of Captains by a new one of the hub.
+func (s *AppState) ShowCaptains(captains []protocol.Thread) {
+	s.Captains = captains
+	s.noteListed(captains)
+}
+
+// ForgetThread takes a deleted thread out of the lists and the records. No late
+// answer to a page brings it back.
+func (s *AppState) ForgetThread(id string) {
+	isIt := func(th protocol.Thread) bool { return th.ID == id }
+	s.Threads = slices.DeleteFunc(s.Threads, isIt)
+	s.Captains = slices.DeleteFunc(s.Captains, isIt)
+	s.Subagents = slices.DeleteFunc(s.Subagents, isIt)
+	s.Archived.List = slices.DeleteFunc(s.Archived.List, isIt)
+	for captain, roster := range s.CaptainRosters {
+		s.CaptainRosters[captain] = slices.DeleteFunc(roster, isIt)
+	}
+	s.Archived.removed++
+	s.forgetRead(id)
+}
+
+// readOf returns the records of ids.
+func (s *AppState) readOf(ids []string) []protocol.Thread {
+	var out []protocol.Thread
+	for _, id := range ids {
+		if t := s.read.byID[id]; t != nil {
+			out = append(out, *t)
+		}
+	}
+	return out
+}
+
+// AsRead returns threads that a page read by their records, as they are by now.
+func (s *AppState) AsRead(threads []protocol.Thread) []protocol.Thread {
+	ids := make([]string, len(threads))
+	for i := range threads {
+		ids[i] = threads[i].ID
+	}
+	return s.readOf(ids)
+}
+
+func (s *AppState) forgetRead(id string) {
+	if s.read.deleted == nil {
+		s.read.deleted = make(map[string]bool)
+	}
+	delete(s.read.byID, id)
+	s.read.deleted[id] = true
+}
+
+// NoteCrewRead keeps what ReadCrew got for a thread. What failed, or wasn't
+// asked for, stays as it was.
+func (s *AppState) NoteCrewRead(threadID string, read CrewRead) {
+	ids := s.read.crew[threadID]
+	if read.ChildrenErr == nil {
+		ids.children = s.noteRead(read.Children...)
+	}
+	if read.CrewErr == nil && read.WithCrew {
+		ids.crew = s.noteRead(read.Crew...)
+	}
+	if s.read.crew == nil {
+		s.read.crew = make(map[string]crewIDs)
+	}
+	s.read.crew[threadID] = ids
+	s.Touch(DomainThreads)
+}
+
+// CrewReadOf returns the children and the crew that NoteCrewRead kept.
+func (s *AppState) CrewReadOf(threadID string) (children, crew []protocol.Thread) {
+	ids := s.read.crew[threadID]
+	return s.readOf(ids.children), s.readOf(ids.crew)
+}
+
+// ReadsDeferred reports whether the thread's machine can't be asked now, or
+// would have to be woken for it.
+func (s *AppState) ReadsDeferred(threadID string) bool {
+	return s.Connection != ConnConnected || s.MachineAsleep(s.threadHostID(threadID))
+}
+
+// archivedOf returns the threads of ids that are still archived.
+func (s *AppState) archivedOf(ids []string) []protocol.Thread {
+	return slices.DeleteFunc(s.readOf(ids), func(t protocol.Thread) bool { return !t.Archived })
+}

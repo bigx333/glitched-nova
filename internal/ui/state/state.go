@@ -363,12 +363,16 @@ type AppState struct {
 	// CaptainRosters holds each Captain's captain.crewList result, refetched
 	// alongside Captains on every thread hint. Read it via CaptainCrew.
 	CaptainRosters  map[string][]protocol.Thread
+	archivedCrew    map[string]*ArchivedCrew // by Captain, see LoadArchivedCrew
+	read            readThreads
 	PendingLaunches map[string]*PendingLaunch
 	launchRevs      map[string]int64  // newest Launch.Rev seen, by launch
 	branchSwitches  map[branchSwitchOf]*branchSwitch // while the hub has one
 	launchedThreads map[string]string // launch ID -> the thread it made
 	launchesListed  bool              // the hub's launches have been read
 	ThreadErrors    map[string]string
+	// Retries are the threads whose retry is on its way to the hub.
+	Retries InFlight
 	UnsentMessages  map[string][]UnsentMessage // failed sends, by thread, on any hub
 	boatWaking      map[string]bool            // Boat host IDs with an in-flight manual wake/connect
 	ActiveMessages  map[string][]protocol.Message
@@ -456,6 +460,7 @@ type AppState struct {
 	prefsSeq                atomic.Uint64            // saves begun and ended
 	hubPrefs                *protocol.AppPreferences // what the hub has, as far as known
 	prefsSaving             bool
+	orderSaves              InFlight // the save of the sidebar's order
 	prefsAwaited            bool // See AwaitHubPreferences.
 	// OnOpenWorkspaceFile, when set, opens a workspace file at an optional
 	// 1-based line number inside threadID's tiling layout. Wiring, kept across hub switches.
@@ -1374,6 +1379,9 @@ func (s *AppState) FindExistingProject(hostID, rootPath, repoRef string) (protoc
 	var fallback *protocol.Project
 	for i := range s.Projects {
 		pr := s.Projects[i]
+		if there, ok := pr.At(trimmedHost); ok {
+			pr = there
+		}
 		if !matchesHost(pr) || !matchesProject(pr) {
 			continue
 		}
@@ -1412,6 +1420,8 @@ func (s *AppState) ProjectsForHost(hostID string) []protocol.Project {
 		case isRemote:
 			if pr.HostID == hostID {
 				out = append(out, pr)
+			} else if there, ok := pr.At(hostID); ok && !s.HostDisabled(hostID) {
+				out = append(out, there)
 			}
 		default:
 			if !s.IsRemoteHost(pr.HostID) && strings.TrimSpace(pr.RootPath) != "" {
@@ -1419,8 +1429,8 @@ func (s *AppState) ProjectsForHost(hostID string) []protocol.Project {
 			}
 		}
 	}
-	if h, ok := s.HostByID(hostID); ok && isRemote && len(out) == 0 && h.Sandbox != nil {
-		return append(out, h.Sandbox.CachedProjects...) // It sleeps, so the list has none of its.
+	if h, ok := s.HostByID(hostID); ok && isRemote && !slices.ContainsFunc(s.Projects, func(p protocol.Project) bool { return p.HostID == hostID }) && h.Sandbox != nil {
+		return append(out, h.Sandbox.CachedProjects...) // It sleeps, so the list has none of its own.
 	}
 	return out
 }
@@ -1643,6 +1653,24 @@ func (s *AppState) PruneExpiredToasts(now time.Time) {
 	}
 }
 
+// ProjectOfThread is the project of a thread, as it is on the thread's machine.
+func (s *AppState) ProjectOfThread(th *protocol.Thread) (protocol.Project, bool) {
+	i := slices.IndexFunc(s.Projects, func(p protocol.Project) bool { return p.ID == th.ProjectID })
+	if i < 0 || th.ProjectID == "" {
+		return protocol.Project{}, false
+	}
+	there, _ := s.Projects[i].At(strings.TrimSpace(th.HostID))
+	return there, true
+}
+
+// WorktreesOn returns those of a project that a new thread on hostID can use.
+func (s *AppState) WorktreesOn(projectID, hostID string) []protocol.Worktree {
+	if s.IsCloudProviderHost(hostID) {
+		hostID = "" // It isn't there yet.
+	}
+	return slices.DeleteFunc(s.WorktreesForProject(projectID), func(wt protocol.Worktree) bool { return !s.SameHost(wt.HostID, hostID) })
+}
+
 // WorktreesForProject returns all cached non-archived worktrees belonging to projectID.
 func (s *AppState) WorktreesForProject(projectID string) []protocol.Worktree {
 	if projectID == "" {
@@ -1702,6 +1730,7 @@ func (s *AppState) FindThread(id string) (*protocol.Thread, bool) {
 // UpsertThread inserts or updates a thread in the local cache and refreshes
 // open tab titles. A subagent goes to Subagents, never Threads.
 func (s *AppState) UpsertThread(th protocol.Thread) {
+	th = s.latest(th)
 	if th.Kind == protocol.ThreadKindSubagent {
 		if idx := slices.IndexFunc(s.Subagents, func(c protocol.Thread) bool { return c.ID == th.ID }); idx >= 0 {
 			s.Subagents[idx] = th
@@ -1743,11 +1772,7 @@ func (s *AppState) RemoveThread(id string) {
 		return
 	}
 	delete(s.PendingLaunches, id)
-	s.Threads = slices.DeleteFunc(s.Threads, func(th protocol.Thread) bool { return th.ID == id })
-	s.Captains = slices.DeleteFunc(s.Captains, func(th protocol.Thread) bool { return th.ID == id })
-	s.Subagents = slices.DeleteFunc(s.Subagents, func(th protocol.Thread) bool { return th.ID == id })
-	s.Archived.List = slices.DeleteFunc(s.Archived.List, func(th protocol.Thread) bool { return th.ID == id })
-	s.Archived.removed++
+	s.ForgetThread(id)
 	delete(s.ThreadErrors, id)
 	delete(s.UnsentMessages, id)
 	delete(s.ActiveReplyActions, id)
@@ -2019,31 +2044,17 @@ func (s *AppState) FailPendingLaunch(pendingID string, errMsg string) {
 }
 
 // SetThreadStatus updates Status (and clears LastError when leaving the error
-// state) across both Threads and Captains caches for threadID.
+// state) in every copy of the thread.
 func (s *AppState) SetThreadStatus(threadID string, status protocol.ThreadStatus) {
 	if s == nil || threadID == "" {
 		return
 	}
-	now := time.Now()
-	clearErr := status != protocol.ThreadStatusError
-	for i := range s.Threads {
-		if s.Threads[i].ID == threadID {
-			s.Threads[i].Status = status
-			if clearErr {
-				s.Threads[i].LastError = ""
-			}
-			s.Threads[i].UpdatedAt = now
+	s.updateThreadCopies(threadID, func(th *protocol.Thread) {
+		th.Status = status
+		if status != protocol.ThreadStatusError {
+			th.LastError = ""
 		}
-	}
-	for i := range s.Captains {
-		if s.Captains[i].ID == threadID {
-			s.Captains[i].Status = status
-			if clearErr {
-				s.Captains[i].LastError = ""
-			}
-			s.Captains[i].UpdatedAt = now
-		}
-	}
+	})
 	s.Touch(DomainThreads)
 }
 
@@ -2889,6 +2900,8 @@ func (s *AppState) UpdateThreadCopies(threadID string, fn func(*protocol.Thread)
 	return found
 }
 
+// updateThreadCopies edits every copy of a thread. fn leaves UpdatedAt alone:
+// only the hub dates a thread, or its next answers might count as older.
 func (s *AppState) updateThreadCopies(threadID string, fn func(*protocol.Thread)) bool {
 	if threadID == "" {
 		return false
@@ -2925,6 +2938,10 @@ func (s *AppState) updateThreadCopies(threadID string, fn func(*protocol.Thread)
 				found = true
 			}
 		}
+	}
+	if th := s.read.byID[threadID]; th != nil {
+		fn(th)
+		found = true
 	}
 	return found
 }
@@ -2964,15 +2981,8 @@ func (s *AppState) ApplyPendingRequestSnapshot(pending []protocol.RuntimeRequest
 
 // threadHostID returns the host of any cached copy of threadID ("" if none).
 func (s *AppState) threadHostID(threadID string) string {
-	if th, ok := s.FindThread(threadID); ok {
+	if th, ok := s.KnownThread(threadID); ok {
 		return th.HostID
-	}
-	for _, roster := range s.CaptainRosters {
-		for _, th := range roster {
-			if th.ID == threadID {
-				return th.HostID
-			}
-		}
 	}
 	return ""
 }
@@ -3766,7 +3776,6 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 		if th, ok := s.KnownThread(tid); ok && endedRunID != "" && th.ActiveRunID != "" && th.ActiveRunID != endedRunID {
 			return
 		}
-		now := time.Now()
 		nextStatus := protocol.ThreadStatusIdle
 		var runErr string
 		if d.RunEnd != nil && d.RunEnd.Status == protocol.RunStatusFailed {
@@ -3809,7 +3818,6 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 			} else {
 				th.LastError = ""
 			}
-			th.UpdatedAt = now
 		}
 		s.updateThreadCopies(tid, applyRunEnd)
 		if d.RunEnd != nil && d.RunEnd.Status == protocol.RunStatusCompleted && s.Sound != nil && s.Preferences.CompletionSound != "" && !s.QuietRunEnd(tid, d.RunEnd.Status) {
@@ -3817,9 +3825,7 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 		}
 
 	case protocol.DeltaTurnStart:
-		if th, ok := s.FindThread(tid); ok {
-			th.Status = protocol.ThreadStatusWorking
-		}
+		s.updateThreadCopies(tid, func(th *protocol.Thread) { th.Status = protocol.ThreadStatusWorking })
 		if d.TurnStart != nil && d.TurnStart.MessageID != "" {
 			s.completeStreamingAssistantMessages(tid, d.RunID)
 			s.ensureAssistantMessage(tid, d.RunID, d.TurnStart.MessageID, d.Timestamp)
@@ -3848,9 +3854,11 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 			}
 			s.turnEndedMessages[tid][msg.ID] = true
 		}
-		if th, ok := s.FindThread(tid); ok && th.Status == protocol.ThreadStatusWorking {
-			th.Status = protocol.ThreadStatusIdle
-		}
+		s.updateThreadCopies(tid, func(th *protocol.Thread) {
+			if th.Status == protocol.ThreadStatusWorking {
+				th.Status = protocol.ThreadStatusIdle
+			}
+		})
 
 	case protocol.DeltaTextDelta:
 		if d.Text == nil {
@@ -3990,16 +3998,22 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 			return
 		}
 		gc := d.GitChange
-		for i := range s.Threads {
-			if s.Threads[i].WorktreePath != "" && s.Threads[i].WorktreePath == gc.WorktreePath && s.SameHost(s.Threads[i].HostID, d.HostID) {
+		show := func(th *protocol.Thread) {
+			if th.WorktreePath != "" && th.WorktreePath == gc.WorktreePath && s.SameHost(th.HostID, d.HostID) {
 				if gc.Branch != "" {
-					s.Threads[i].Branch = gc.Branch
+					th.Branch = gc.Branch
 				}
 				if gc.DiffStat != nil {
 					ds := *gc.DiffStat
-					s.Threads[i].DiffStat = &ds
+					th.DiffStat = &ds
 				}
 			}
+		}
+		for i := range s.Threads {
+			show(&s.Threads[i])
+		}
+		for _, th := range s.read.byID {
+			show(th)
 		}
 		if s.OnGitChange != nil {
 			s.OnGitChange(*gc)

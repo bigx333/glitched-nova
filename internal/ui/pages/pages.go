@@ -735,8 +735,10 @@ func projectName(st *state.AppState, projectID string) string {
 	if projectID == "" {
 		return "Scratch"
 	}
-	pr, _ := st.KnownProject(projectID)
-	return nonEmpty(pr.Name, projectID)
+	if pr, ok := st.KnownProject(projectID); ok {
+		return st.ProjectLabel(pr)
+	}
+	return projectID
 }
 
 func matchesQuery(query string, fields ...string) bool { return state.MatchesQuery(query, fields...) }

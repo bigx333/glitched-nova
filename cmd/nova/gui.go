@@ -3,6 +3,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -173,18 +174,8 @@ func (t *terminalHostTracker) recordThread(st *state.AppState, threadID string) 
 	}
 	hostID := strings.TrimSpace(th.HostID)
 	root := strings.TrimSpace(th.WorktreePath)
-	if th.ProjectID != "" {
-		for _, pr := range st.Projects {
-			if pr.ID == th.ProjectID {
-				if hostID == "" {
-					hostID = strings.TrimSpace(pr.HostID)
-				}
-				if root == "" {
-					root = strings.TrimSpace(pr.RootPath)
-				}
-				break
-			}
-		}
+	if pr, ok := st.ProjectOfThread(th); ok {
+		hostID, root = cmp.Or(hostID, strings.TrimSpace(pr.HostID)), cmp.Or(root, strings.TrimSpace(pr.RootPath))
 	}
 	if !st.IsRemoteHost(hostID) {
 		hostID = ""

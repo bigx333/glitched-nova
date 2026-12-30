@@ -101,7 +101,7 @@ func (p *Pages) RenderAutomations(st *state.AppState, route state.Route) ui.Elem
 					})
 					for _, pr := range st.Projects {
 						id := pr.ID
-						m.Item(pr.Name).Radio(cur == id).OnClick(func() {
+						m.Item(pr.Name).Subtitle(st.ProjectPlace(pr)).Radio(cur == id).OnClick(func() {
 							as.ProjectFilter.Set(id)
 						})
 					}
@@ -401,7 +401,7 @@ func renderAutomationEditorPanel(st *state.AppState, as *automationsPageState, p
 								})
 								for _, pr := range st.Projects {
 									id := pr.ID
-									m.Item(pr.Name).Radio(cur == id).OnClick(func() {
+									m.Item(pr.Name).Subtitle(st.ProjectPlace(pr)).Radio(cur == id).OnClick(func() {
 										as.DraftProjID.Set(id)
 									})
 								}

@@ -79,14 +79,13 @@ func renderToolPage(st *state.AppState, sh *toolSheet, pg *toolPage) {
 	messageBody(func() {
 		ui.Column().Style(style.Width(style.Fill), style.Gap(12)).Children(func() {
 			ui.DynamicOn(func() toolCall { return newToolCall(item()) }, func(call toolCall) {
-				p := theme.Current()
 				if call.failure != "" || call.took != "" {
 					ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 						if call.failure != "" {
-							Label(MetaStrong, call.failure, p.DangerInk)
+							Label(MetaStrong, call.failure, theme.Roles.DangerInk)
 						}
 						if call.took != "" {
-							theme.Tabular(Label(Meta, call.took, p.TextMuted))
+							theme.Tabular(Label(Meta, call.took, theme.Roles.TextMuted))
 						}
 					})
 				}
@@ -95,7 +94,7 @@ func renderToolPage(st *state.AppState, sh *toolSheet, pg *toolPage) {
 					arg = call.title // the command, which the top may cut
 				}
 				if arg != "" && !slices.Contains(it.TouchedPaths, arg) {
-					codeWell(func() { Label(Mono, arg, p.Text).Selectable() })
+					codeWell(func() { Label(Mono, arg, theme.Roles.Text).Selectable() })
 				}
 			})
 			ui.DynamicOnFunc(func() []string { return item().TouchedPaths }, func(paths []string) {

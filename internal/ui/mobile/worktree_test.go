@@ -386,7 +386,7 @@ func TestPhoneSendsOnlyAPickedBranchToASandbox(t *testing.T) {
 	}
 }
 
-// The phone's New Captain sheet has no branch to pick.
+// Without a pick in the New Captain sheet, the hub finds the branch.
 func TestPhoneCaptainLeavesTheBranchToTheHub(t *testing.T) {
 	be := &mockMobileBackend{}
 	st := seededAppState(be, &mockMobileHubs{})

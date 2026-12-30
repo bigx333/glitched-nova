@@ -101,8 +101,9 @@ type Config struct {
 	LocalStatus    func() (activeRuns int, activeTerminals int, capabilities []string)
 	// PeerSession runs alongside each peer connection until ctx ends. Connect
 	// waits, up to peerSessionReadyTimeout, for it to call ready or return, so
-	// that work started on the peer right after Connect can rely on it.
-	PeerSession func(ctx context.Context, host protocol.Host, cli *client.Client, ready func())
+	// that work started on the peer right after Connect can rely on it. What it
+	// gives to problem is the host's LastError until it gives "".
+	PeerSession func(ctx context.Context, host protocol.Host, cli *client.Client, ready func(), problem func(string))
 }
 
 type storedSecret struct {
@@ -124,6 +125,7 @@ type peerConn struct {
 	status          protocol.HostStatus
 	latencyMs       int64
 	lastError       string
+	problem         string // of the peer session
 	lastSeenAt      *time.Time
 	activeRuns      int
 	activeTerminals int
@@ -150,6 +152,7 @@ type Manager struct {
 	pinnedHostIDs   map[string]string
 	unpinnedAutoIDs map[string]bool
 	memHosts        map[string]protocol.Host // fallback only when cfg.Store == nil
+	projectIDs      sync.Map                 // host ID to *projectIDs
 
 	hostLocksMu sync.Mutex
 	hostLocks   map[string]chan struct{} // holds one value while locked
@@ -978,6 +981,11 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 		ProtocolVersion: protocol.ProtocolVersion,
 	}
 
+	ids, err := m.readProjectIDs(ctx, host.ID)
+	if err != nil {
+		peerCancel()
+		return cleanupOnFailure(err)
+	}
 	pc.first, pc.known = bootstrapCfg, strings.TrimSpace(health.HostID) != ""
 
 	var connected atomic.Bool
@@ -1000,6 +1008,8 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 			return cfg, err
 		},
 		HTTPClient: m.httpClient,
+		Incoming:   func(b []byte) []byte { return ids.now.Load().in.swap(b) },
+		Outgoing:   func(b []byte) []byte { return ids.now.Load().out.swap(b) },
 		OnStateChange: func(st client.State) {
 			var mapped protocol.HostStatus
 			switch st {
@@ -1852,9 +1862,18 @@ func (m *Manager) startPeerSession(ctx, peerCtx context.Context, pc *peerConn, h
 	readyCh := make(chan struct{})
 	var once sync.Once
 	ready := func() { once.Do(func() { close(readyCh) }) }
+	problem := func(text string) {
+		pc.mu.Lock()
+		news := pc.problem != text
+		pc.problem = text
+		pc.mu.Unlock()
+		if news {
+			m.emitHostHint(protocol.HintUpdate, host.ID)
+		}
+	}
 	pc.wg.Go(func() {
 		defer ready()
-		m.cfg.PeerSession(peerCtx, host, pc.client, ready)
+		m.cfg.PeerSession(peerCtx, host, pc.client, ready, problem)
 	})
 	timer := time.NewTimer(peerSessionReadyTimeout)
 	defer timer.Stop()
@@ -2129,7 +2148,7 @@ func (m *Manager) enrichHost(h protocol.Host) protocol.Host {
 		pc.mu.RLock()
 		h.Status = pc.status
 		h.LatencyMs = pc.latencyMs
-		h.LastError = pc.lastError
+		h.LastError = cmp.Or(pc.lastError, pc.problem)
 		if pc.lastSeenAt != nil {
 			t := *pc.lastSeenAt
 			h.LastSeenAt = &t

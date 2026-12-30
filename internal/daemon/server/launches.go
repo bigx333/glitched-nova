@@ -633,6 +633,15 @@ func (s *Server) launchInSandbox(ctx context.Context, p protocol.LaunchStartPara
 		s.emitSetupProgress(p.ID, protocol.LaunchStepClone, "", "", "error", err.Message)
 		return protocol.Thread{}, err
 	}
+	if clone.Project != nil {
+		id := project.ID
+		if id == "" { // The Captain's machine has it, and maybe the hub too.
+			id = s.originalOf(ctx, hostID, s.hubProjects(ctx), *clone.Project)
+		}
+		if s.recordCopy(ctx, hostID, id, *clone.Project) {
+			clone.Project.ID = id
+		}
+	}
 
 	if p.Captain != nil {
 		c := p.Captain

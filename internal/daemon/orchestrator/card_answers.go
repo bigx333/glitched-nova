@@ -63,9 +63,32 @@ func isDismissDecision(decision string) bool {
 	return false
 }
 
+// CredentialsAnswer is all that is stored, published and told of an answer to a
+// credentials card, besides the paths of what was saved. The client may have put
+// a value into any text, so it has none: the names are those the card asked for.
+func CredentialsAnswer(card protocol.RuntimeRequest, res protocol.RuntimeRequestResolution) protocol.RuntimeRequestResolution {
+	out := protocol.RuntimeRequestResolution{Decision: "submit"}
+	if isDismissDecision(res.Decision) {
+		out.Decision = strings.ToLower(strings.TrimSpace(res.Decision))
+	}
+	if slices.Contains([]protocol.EnvVarScope{protocol.EnvScopeThread, protocol.EnvScopeProject, protocol.EnvScopeGlobal}, res.EnvScope) {
+		out.EnvScope = res.EnvScope
+	}
+	if strings.TrimSpace(res.Note) != "" {
+		out.Note = "The user also wrote a note. Nova leaves it out, as it may hold a credential."
+	}
+	for _, f := range card.EnvFields {
+		if _, ok := res.EnvValues[f.Key]; ok {
+			out.SavedKeys = append(out.SavedKeys, f.Key)
+		}
+	}
+	return out
+}
+
 // dismissed reports whether the user closed the card without an answer.
 func dismissed(req protocol.RuntimeRequest) bool {
-	return req.Resolution == nil || req.Status != protocol.RequestStatusResolved || isDismissDecision(req.Resolution.Decision)
+	return req.Resolution == nil || req.Status != protocol.RequestStatusResolved ||
+		req.Kind != protocol.RequestKindPermission && isDismissDecision(req.Resolution.Decision)
 }
 
 // answerStateFor says how an answer to the pending card req reaches the agent.
@@ -453,6 +476,9 @@ func cardAnswerText(req protocol.RuntimeRequest) string {
 		}
 		return text
 	}
+	if req.Kind == protocol.RequestKindPermission {
+		return latePermissionText(title, req, res)
+	}
 	if req.Kind == protocol.RequestKindEnvRequest {
 		lines := []string{"The credentials you requested are saved privately: " + strings.Join(res.SavedKeys, ", ")}
 		if len(res.SavedKeys) == 0 {
@@ -470,6 +496,26 @@ func cardAnswerText(req protocol.RuntimeRequest) string {
 		return strings.Join(lines, "\n")
 	}
 	return clarifyAnswerText(title, req, res)
+}
+
+// latePermissionText tells the agent of a decision on a request whose turn
+// ended with the daemon. It must not read as leave for anything: what the agent
+// does next is asked for anew.
+func latePermissionText(title string, req protocol.RuntimeRequest, res protocol.RuntimeRequestResolution) string {
+	decision := "allowed"
+	if isDismissDecision(res.Decision) {
+		decision = "denied"
+	}
+	lines := []string{fmt.Sprintf("Nova restarted on this machine while you waited for permission, and your turn ended before the action ran. The user has %s that request since:", decision)}
+	for _, s := range []string{title, req.Command, req.TargetPath} {
+		if s = strings.TrimSpace(s); s != "" {
+			lines = append(lines, fmt.Sprintf("- %q", s))
+		}
+	}
+	if decision == "denied" {
+		return strings.Join(append(lines, "Go on without it."), "\n")
+	}
+	return strings.Join(append(lines, "This is for your information and grants no permission by itself. Go on with your work. You may try the action again, and the user may be asked again."), "\n")
 }
 
 func clarifyAnswerText(title string, req protocol.RuntimeRequest, res protocol.RuntimeRequestResolution) string {

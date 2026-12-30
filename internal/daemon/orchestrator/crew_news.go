@@ -1,6 +1,7 @@
 package orchestrator
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -61,7 +62,7 @@ func (e *Engine) reportNews(ctx context.Context, from protocol.Thread, p AgentNo
 	if err != nil {
 		return res, err
 	}
-	if err = e.keepNews(ctx, "msg:"+uuid.NewString(), from.ID, p.TargetThreadID, CrewReportPayload{CaptainID: from.CaptainID, Shown: true, Message: &protocol.ThreadNotifyParams{
+	if err = e.keepNews(ctx, "msg:"+cmp.Or(p.once, uuid.NewString()), from.ID, p.TargetThreadID, CrewReportPayload{CaptainID: from.CaptainID, Shown: true, Message: &protocol.ThreadNotifyParams{
 		FromTitle: p.FromTitle, State: p.State, Status: p.Status, Summary: p.Summary, Delivery: p.Delivery}}); err != nil {
 		return res, err
 	}
@@ -144,7 +145,7 @@ func (e *Engine) TellCrewNews(ctx context.Context, targetID string) error {
 			return nil
 		}
 		text, ids := newsText(now)
-		if err = e.steerNotificationLocked(ctx, target, text, nil, true, ids...); err != nil {
+		if err = e.steerNotificationLocked(ctx, target, text, nil, true, nil, ids...); err != nil {
 			e.tellAgain(targetID)
 		}
 		return err
@@ -462,7 +463,7 @@ func (e *Engine) passUpNews(ctx context.Context, threadID string, keep map[strin
 			}
 		default:
 			err = e.store.RetargetCrewReport(ctx, r.ID, threadID, p.CaptainID)
-			e.EnableCaptainReactor().schedule(p.CaptainID)
+			defer e.EnableCaptainReactor().schedule(p.CaptainID) // Once it has them all: they are one turn.
 		}
 		if err != nil {
 			log.Printf("crew news from %s to %s: %v", r.ThreadID, threadID, err)
