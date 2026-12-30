@@ -54,6 +54,9 @@ func (s *Server) cacheRemoteThreadHistories(ctx context.Context, hostID string, 
 		if strings.TrimSpace(th.ID) == "" {
 			continue
 		}
+		if !s.rememberRemoteThreadInfo(th, hostID) {
+			continue
+		}
 		_ = s.store.UpsertRemoteThreadReplicaMeta(ctx, hostID, th)
 		candidates = append(candidates, th)
 	}
@@ -147,7 +150,7 @@ func (s *Server) scheduleRemoteHistorySync(hostID, threadID string) {
 	if hostID == "" || threadID == "" || s.store == nil || s.hosts == nil || !s.isRemoteHost(hostID) {
 		return
 	}
-	if s.hosts.ConnectedPeerClient(hostID) == nil {
+	if s.hosts.ConnectedPeerClient(hostID) == nil || !s.rememberRemoteThread(threadID, hostID) {
 		return
 	}
 
@@ -245,7 +248,7 @@ func (s *Server) scheduleRemoteHistoryWarm(hostID string, threads []protocol.Thr
 		var todo []string
 		for _, th := range snapshot {
 			tid := strings.TrimSpace(th.ID)
-			if tid == "" || th.AtWork() {
+			if tid == "" || th.AtWork() || !s.rememberRemoteThread(tid, hostID) {
 				continue
 			}
 			if prev, ok := statusByID[tid]; ok {

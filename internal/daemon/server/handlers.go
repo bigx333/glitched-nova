@@ -133,6 +133,14 @@ func decodeParams[T any](raw json.RawMessage) (T, error) {
 
 // dispatchRPC routes every unary RPC method across all 26 namespaces.
 func (s *Server) dispatchRPC(ctx context.Context, req protocol.Request) (any, error) {
+	res, err := s.routeRPC(ctx, req)
+	if refused := s.refuseDisputed(ctx, req); refused != nil {
+		return nil, refused
+	}
+	return res, err
+}
+
+func (s *Server) routeRPC(ctx context.Context, req protocol.Request) (any, error) {
 	if res, ok, err := s.viaHub(ctx, req); ok {
 		return res, err
 	}

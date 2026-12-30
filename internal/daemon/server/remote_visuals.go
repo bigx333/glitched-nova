@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -84,6 +85,7 @@ func (s *Server) visualThreadHost(ctx context.Context, threadID string) string {
 	if hostID, known := s.knownThreadHost(ctx, threadID); known {
 		return hostID
 	}
+	found := ""
 	for _, h := range s.onlineRemoteHosts(ctx) {
 		peer := s.connectedVisualPeer(h.ID)
 		if peer == nil {
@@ -95,14 +97,15 @@ func (s *Server) visualThreadHost(ctx context.Context, threadID string) string {
 		if err != nil {
 			continue
 		}
-		for _, th := range own.Threads {
-			if th.ID == threadID {
-				s.rememberRemoteThread(threadID, h.ID)
-				return h.ID
+		if slices.ContainsFunc(own.Threads, func(th protocol.Thread) bool { return th.ID == threadID }) {
+			if found != "" {
+				return "" // Nobody knows whose it is.
 			}
+			found = h.ID
 		}
 	}
-	return ""
+	s.rememberRemoteThread(threadID, found)
+	return found
 }
 
 // knownThreadHost is visualThreadHost without asking anyone. The kept history

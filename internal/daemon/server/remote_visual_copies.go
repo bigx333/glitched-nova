@@ -119,10 +119,9 @@ func (s *Server) copyVisuals(ctx context.Context, job visualCopyJob) error {
 		if s.connectedVisualPeer(job.hostID) == nil {
 			return errVisualHostAway
 		}
-		if owner, known := s.knownThreadHost(ctx, th.ID); known && owner != job.hostID {
+		if owner, known := s.knownThreadHost(ctx, th.ID); known && owner != job.hostID || !s.rememberRemoteThreadInfo(th, job.hostID) {
 			continue
 		}
-		s.rememberRemoteThreadInfo(th, job.hostID)
 		if err := s.copyVisualsOfThread(ctx, job.hostID, peer, th.ID); err != nil {
 			failed = err
 		}

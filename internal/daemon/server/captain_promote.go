@@ -77,6 +77,9 @@ func (s *Server) promoteElsewhere(ctx context.Context, known string, p protocol.
 	if err := s.store.SaveRemoteCaptain(context.WithoutCancel(ctx), store.RemoteCaptain{HostID: hostID, PermissionMode: full, CaptainCard: store.CaptainCard{Thread: made}}); err != nil {
 		return protocol.Thread{}, err
 	}
+	if known != hostID {
+		s.forgetRemoteThread(known, p.ThreadID) // onlyOwner found that it isn't there.
+	}
 	s.rememberRemoteThreadInfo(made, hostID)
 	s.engine.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, made.ID, protocol.HintScopes{HostID: hostID, ProjectID: made.ProjectID, ThreadID: made.ID})
 	return made, nil

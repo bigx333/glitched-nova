@@ -1147,9 +1147,10 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			}
 			for i := range remote.Threads {
 				remote.Threads[i].HostID = targetHost
-				s.rememberRemoteThreadInfo(remote.Threads[i], targetHost)
-				_ = s.store.UpsertRemoteThreadReplicaMeta(ctx, targetHost, remote.Threads[i])
 			}
+			listed := len(remote.Threads)
+			remote.Threads = s.ownThreads(ctx, targetHost, remote.Threads, nil)
+			remote.Total -= listed - len(remote.Threads)
 			s.scheduleRemoteHistoryWarm(targetHost, remote.Threads)
 			return remote, nil
 		}
@@ -1170,15 +1171,26 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 					seen[th.ID] = struct{}{}
 				}
 			}
-			for _, h := range s.onlineRemoteHosts(ctx) {
+			online := s.onlineRemoteHosts(ctx)
+			lists := make([]protocol.ThreadListResult, len(online))
+			on := map[string][]string{}
+			for n, h := range online {
 				rp := p
 				rp.HostID = hosts.LocalHostIDAlias
-				var remote protocol.ThreadListResult
-				if perr := s.proxyTypedRPC(ctx, h.ID, protocol.MethodThreadList, rp, &remote); perr == nil {
+				if perr := s.proxyTypedRPC(ctx, h.ID, protocol.MethodThreadList, rp, &lists[n]); perr != nil {
+					lists[n] = protocol.ThreadListResult{}
+				}
+				for i := range lists[n].Threads {
+					lists[n].Threads[i].HostID = h.ID
+					on[lists[n].Threads[i].ID] = append(on[lists[n].Threads[i].ID], h.ID)
+				}
+			}
+			for n, h := range online {
+				remote := lists[n]
+				if listed := len(remote.Threads); listed > 0 {
+					remote.Threads = s.ownThreads(ctx, h.ID, remote.Threads, on)
+					remote.Total -= listed - len(remote.Threads)
 					for i := range remote.Threads {
-						remote.Threads[i].HostID = h.ID
-						s.rememberRemoteThreadInfo(remote.Threads[i], h.ID)
-						_ = s.store.UpsertRemoteThreadReplicaMeta(ctx, h.ID, remote.Threads[i])
 						if _, duplicate := seen[remote.Threads[i].ID]; duplicate {
 							remote.Total--
 							continue
@@ -2968,7 +2980,9 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 					if remote.Threads[i].Kind == "" {
 						remote.Threads[i].Kind = protocol.ThreadKindCaptain
 					}
-					s.rememberRemoteThreadInfo(remote.Threads[i], h.ID)
+					if !s.rememberRemoteThreadInfo(remote.Threads[i], h.ID) {
+						continue
+					}
 					if remote.Threads[i].ID != "" {
 						if _, exists := seen[remote.Threads[i].ID]; exists {
 							continue

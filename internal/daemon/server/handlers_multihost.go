@@ -3045,8 +3045,9 @@ func (s *Server) cachedThreadsForStoppedSandboxes(ctx context.Context) []protoco
 				continue
 			}
 			th.HostID = h.ID
-			s.rememberRemoteThreadInfo(th, h.ID)
-			out = append(out, th)
+			if s.rememberRemoteThreadInfo(th, h.ID) {
+				out = append(out, th)
+			}
 		}
 	}
 	return append(out, s.keptThreads(ctx)...)
@@ -3092,38 +3093,6 @@ func (s *Server) onlineRemoteHosts(ctx context.Context) []protocol.Host {
 	return s.notAskedYet(ctx, out)
 }
 
-func (s *Server) rememberRemoteThread(threadID, hostID string) {
-	if threadID == "" || !s.isRemoteHost(hostID) {
-		return
-	}
-	s.remoteIndexMu.Lock()
-	s.remoteThreads[threadID] = hostID
-	if meta, ok := s.remoteThreadMeta[threadID]; ok {
-		meta.HostID = hostID
-		s.remoteThreadMeta[threadID] = meta
-	}
-	s.remoteIndexMu.Unlock()
-}
-
-func (s *Server) rememberRemoteThreadInfo(th protocol.Thread, hostID string) {
-	if th.ID == "" || !s.isRemoteHost(hostID) {
-		return
-	}
-	s.remoteIndexMu.Lock()
-	s.remoteThreads[th.ID] = hostID
-	// Some proxy replies only include the fields changed by the RPC.
-	prev := s.remoteThreadMeta[th.ID]
-	if th.Kind == "" {
-		th.Kind = prev.Kind
-	}
-	if strings.TrimSpace(th.Title) == "" {
-		th.Title = prev.Title
-	}
-	th.HostID = hostID
-	s.remoteThreadMeta[th.ID] = th
-	s.remoteIndexMu.Unlock()
-}
-
 func (s *Server) isRemoteCaptainCached(threadID string) bool {
 	if threadID == "" {
 		return false
@@ -3145,6 +3114,7 @@ func (s *Server) forgetRemoteThread(hostID, threadID string) {
 		delete(s.remoteThreads, threadID)
 		delete(s.remoteThreadMeta, threadID)
 	}
+	delete(s.disputedThreads, threadID)
 	for id, owner := range s.remoteVisuals {
 		if owner.threadID == threadID && owner.hostID == hostID {
 			delete(s.remoteVisuals, id)
@@ -3322,25 +3292,26 @@ func (s *Server) resolveThreadHost(ctx context.Context, threadID string) string 
 	if captain, err := s.store.RemoteCaptain(ctx, threadID); err == nil {
 		return captain.HostID
 	}
+	s.remoteIndexMu.RLock()
+	_, loaded := s.remoteThreads[threadID]
+	s.remoteIndexMu.RUnlock()
+	if !loaded {
+		hostID, err := s.store.RecordedThreadHost(ctx, threadID)
+		if err != nil {
+			return ""
+		}
+		if hostID != "" {
+			s.rememberRemoteThread(threadID, hostID)
+		}
+	}
 	if cached := s.knownRoute(ctx, s.remoteThreads, threadID); cached != "" {
 		return cached
 	}
 	if hostID := s.deletedThreadHost(ctx, threadID); hostID != "" {
 		return hostID
 	}
-	for _, h := range s.onlineRemoteHosts(ctx) {
-		cli, err := s.hosts.PeerClient(ctx, h.ID)
-		if err != nil || cli == nil {
-			continue
-		}
-		if th, err := cli.ThreadGet(ctx, threadID); err == nil {
-			if th != nil {
-				s.rememberRemoteThreadInfo(*th, h.ID)
-			} else {
-				s.rememberRemoteThread(threadID, h.ID)
-			}
-			return h.ID
-		}
+	if hostID := s.findThread(ctx, threadID); hostID != "" {
+		return hostID
 	}
 	for _, th := range s.cachedThreadsForStoppedSandboxes(ctx) {
 		if th.ID == threadID && th.HostID != "" {
