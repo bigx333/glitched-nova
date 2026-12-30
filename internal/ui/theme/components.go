@@ -160,10 +160,11 @@ func fallbackFor(name string) *ui.SVG {
 
 // Icon renders a crisp macOS SF Symbol via plugins/sfsymbols with a geometric
 // SVG fallback when running on non-macOS systems or for unmapped names.
-func Icon(sfName string, size float32, color s.Color) ui.Element {
+func Icon[C ColorOrRole](sfName string, size float32, col C) ui.Element {
 	if size <= 0 {
 		size = 14
 	}
+	ink, color := Follow(col)
 	if color == (s.Color{}) {
 		color = s.Palette.TextMuted
 	}
@@ -172,7 +173,7 @@ func Icon(sfName string, size float32, color s.Color) ui.Element {
 		Color(color).
 		Weight(sfsymbols.Medium).
 		Fallback(fallbackFor(sfName))
-	if ink, ok := Follow(color); ok {
+	if ink != nil {
 		ui.Watch(ink, func(now, _ s.Color) { icon.Color(now) })
 	}
 	return icon.Element

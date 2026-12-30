@@ -144,12 +144,12 @@ func (s TextStyle) Apply(el ui.Element) ui.Element {
 	return el.Style(s.StyleAttr())
 }
 
-func labelColorAttr(s TextStyle, col mygostyle.Color) mygostyle.Attr {
-	if col != (mygostyle.Color{}) {
-		if ink, ok := theme.Follow(col); ok {
-			return mygostyle.TextColor(ink)
-		}
-		return mygostyle.TextColor(col)
+func labelColorAttr[C theme.ColorOrRole](s TextStyle, col C) mygostyle.Attr {
+	switch ink, color := theme.Follow(col); {
+	case ink != nil:
+		return mygostyle.TextColor(ink)
+	case color != (mygostyle.Color{}):
+		return mygostyle.TextColor(color)
 	}
 	return mygostyle.TextColor(func() mygostyle.Color {
 		p := theme.Current()
@@ -164,16 +164,16 @@ func labelColorAttr(s TextStyle, col mygostyle.Color) mygostyle.Attr {
 	})
 }
 
-// Label builds a text in style s and color col, which follows the theme if it is
-// one of a theme.Palette. A zero col takes the rank
+// Label builds a text in style s and color col, one of theme.Roles to keep to
+// the theme. A zero col takes the rank
 // the style reads at: Text for titles, TextSecondary for running text,
 // TextMuted for meta, caption and mono.
-func Label(s TextStyle, text string, col mygostyle.Color) ui.Element {
+func Label[C theme.ColorOrRole](s TextStyle, text string, col C) ui.Element {
 	return s.Apply(ui.Text(text)).Style(labelColorAttr(s, col))
 }
 
 // LabelBind builds a reactive text in style s and color col.
-func LabelBind[V ui.StringValue](s TextStyle, text V, col mygostyle.Color) ui.Element {
+func LabelBind[V ui.StringValue, C theme.ColorOrRole](s TextStyle, text V, col C) ui.Element {
 	return s.Apply(ui.Text(text)).Style(labelColorAttr(s, col))
 }
 

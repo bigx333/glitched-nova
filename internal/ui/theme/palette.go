@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
-	"sync/atomic"
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -669,49 +668,21 @@ func PaletteFromContext(c *ui.Context) Palette {
 	if t == nil {
 		return LightPalette(style.Color{})
 	}
-	return paletteOf(themeColors{t.Dark, t.Accent, t.Background, t.Surface})
-}
-
-// themeColors are what a Palette is made of.
-type themeColors struct {
-	dark                        bool
-	accent, background, surface style.Color
-}
-
-type themePalette struct {
-	themeColors
-	Palette
-}
-
-// lastPalettes are the last light and dark palettes that paletteOf made. Each
-// view asks for one, and they rarely change.
-var lastPalettes [2]atomic.Pointer[themePalette]
-
-func paletteOf(k themeColors) Palette {
-	last := &lastPalettes[0]
-	if k.dark {
-		last = &lastPalettes[1]
-	}
-	if l := last.Load(); l != nil && l.themeColors == k {
-		return l.Palette
-	}
 	var base Palette
-	if k.dark {
-		base = DarkPalette(k.accent)
+	if t.Dark {
+		base = DarkPalette(t.Accent)
 	} else {
-		base = LightPalette(k.accent)
+		base = LightPalette(t.Accent)
 	}
 	// The theme carries the panel as Background and the card as Surface, so
 	// the two are enough to rebuild a custom ladder.
 	var ov Overrides
-	if k.background != (style.Color{}) && k.background != base.Panel {
-		ov.Background, ov.Surface = k.background, k.surface
-	} else if k.surface != (style.Color{}) && k.surface != base.Card {
-		ov.Surface = k.surface
+	if t.Background != (style.Color{}) && t.Background != base.Panel {
+		ov.Background, ov.Surface = t.Background, t.Surface
+	} else if t.Surface != (style.Color{}) && t.Surface != base.Card {
+		ov.Surface = t.Surface
 	}
-	p := ApplyPaletteOverrides(base, ov)
-	last.Store(&themePalette{k, p})
-	return p
+	return ApplyPaletteOverrides(base, ov)
 }
 
 func buildMyGoTheme(dark bool, ov Overrides, existing *ui.Theme) (ui.Theme, Palette) {
