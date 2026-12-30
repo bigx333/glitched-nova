@@ -111,7 +111,6 @@ type Shell struct {
 	markdownColors theme.Overrides
 	markdownRev    *ui.Signal[int]
 
-
 	// Interactive takeover card drafts & collapsible timeline items (never persisted).
 	ClarifySelected map[string]map[string]bool
 	ClarifyOther    map[string]*string

@@ -226,10 +226,13 @@ func TestPhoneMemoryOfAnotherHub(t *testing.T) {
 	if len(st.Toasts) != toasts || len(st.MemoryTopics) != 1 {
 		t.Errorf("a late answer: %+v, topics %+v", st.Toasts, st.MemoryTopics)
 	}
-	wantTexts(t, tt, "This topic isn't here")
-	sh.openPage(memoryPage, "")
-	advanceFrames(tt, 300*time.Millisecond)
+	if sh.Page != (PageRef{Key: memoryPage}) {
+		t.Errorf("still on %+v", sh.Page)
+	}
 	wantTexts(t, tt, "Of the next hub")
+	sh.openPage(memoryPage, "m1")
+	advanceFrames(tt, 300*time.Millisecond)
+	wantTexts(t, tt, "This topic isn't here")
 	if perHub(sh, newMemoryUI) == was || slices.ContainsFunc(st.MemoryTopics, func(x protocol.MemoryTopic) bool { return x.ID == made }) {
 		t.Error("the next hub has a topic that was being made on the last one")
 	}
