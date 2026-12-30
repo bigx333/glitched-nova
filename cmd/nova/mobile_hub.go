@@ -910,7 +910,7 @@ func (m *MobileHubManager) connectTargetLocked(ctx context.Context, target clien
 
 	if err := cli.Connect(ctx); err != nil {
 		connCancel()
-		m.push.change(func(w *pushWant) { w.link = nil })
+		m.push.change(func(w *pushWant) { w.link = &pushLink{hub: hubID} })
 		_ = cli.Close()
 		if parentCtx.Err() != nil {
 			m.clearSwitchingOnUI()

@@ -450,6 +450,46 @@ func TestPushFollowsTheConnection(t *testing.T) {
 	})
 }
 
+// Nor does it reach the hub in use by another way while it can't connect to it,
+// and a call that comes just as the connection is lost isn't repeated by itself.
+func TestPushWaitsForTheHubInUse(t *testing.T) {
+	hub := startMockDaemon(t)
+	proxy := newDroppableProxy(t, hostOf(hub))
+	proxy.down.Store(true)
+	id := proxy.ln.Addr().String()
+	app := newPhoneApp(t, func(*http.Request) {}, map[string]*server.Server{id: hub}, id)
+	app.push = newPhonePush("phone-1", nil)
+	if err := app.start(t); err == nil {
+		t.Fatal("connected to a hub that is down")
+	}
+	if link := app.push.want.link; !link.down(id) {
+		t.Errorf("after a failed start the link is %+v", link)
+	}
+
+	p := newTestPush(nil, new("one"))
+	p.pause = time.Millisecond
+	p.dial = func(hub string) (pushCall, func(), error) {
+		t.Errorf("the app calls %q by another way", hub)
+		return nil, nil, errors.New("no")
+	}
+	p.hubs["a"] = pushHub{Project: "p", Address: "?", Sends: true}
+	p.firebase = &protocol.PushFirebase{ProjectID: "p"}
+	p.step(t, func(w *pushWant) { *w = pushWant{link: &pushLink{hub: "a"}, on: true, may: true, token: 1} })
+	p.step(t, func(w *pushWant) { w.on = false })
+	delete(p.hubs, "a")
+	calls := 0
+	lost := func(context.Context, string, any, any) error { calls++; return client.ErrNotConnected }
+	p.step(t, func(w *pushWant) { *w = pushWant{link: &pushLink{"b", lost}, on: true, may: true, token: 1} })
+	select {
+	case <-p.wake:
+		t.Error("it asks again before the next connection")
+	case <-time.After(100 * time.Millisecond):
+	}
+	if calls != 1 {
+		t.Errorf("%d calls", calls)
+	}
+}
+
 type logText struct {
 	mu sync.Mutex
 	strings.Builder

@@ -258,6 +258,8 @@ func (p *phonePush) settle(ctx context.Context) {
 			p.problem("")
 		case here:
 			p.problem(phone.Error())
+		case errors.Is(err, client.ErrNotConnected): // The next connection asks.
+			err = nil
 		default:
 			time.AfterFunc(p.pause, func() { p.change(func(*pushWant) {}) })
 		}

@@ -2,6 +2,7 @@ package pages
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"time"
 
@@ -90,6 +91,10 @@ func (f *pushSettings) call(st *state.AppState, method string, params any, done 
 		default:
 			if !asks {
 				f.load(st) // It may have changed the list nevertheless.
+			}
+			if _, answered := errors.AsType[*protocol.RPCError](err); again && !answered {
+				f.fail("The connection to the hub was lost meanwhile. If it didn't work, try again.")
+				break
 			}
 			f.fail(hubSays(err))
 		}

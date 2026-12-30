@@ -1,6 +1,7 @@
 package pages
 
 import (
+	"strings"
 	"testing"
 
 	"glitched-nova/internal/protocol"
@@ -45,13 +46,18 @@ func TestPushSettingsConnectWhileTheyWait(t *testing.T) {
 	f.call(st, protocol.MethodPushTest, nil, nil)
 	check("connected during a test", 2, "local")
 
-	answer = errNo
-	during = func() { answer = nil; f.connected(st, false) }
-	f.call(st, protocol.MethodPushTest, nil, nil)
-	if f.problem == "" || len(asked) != 2 {
-		t.Errorf("a failed test says %q, and the hub was asked %q", f.problem, asked)
+	for err, want := range map[error]string{
+		protocol.NewRPCError(protocol.ErrCodePrecondition, "no key", false): "no key",
+		state.ErrBackendUnavailable:                                         "was lost meanwhile", // not that it isn't connected, as it is again
+	} {
+		answer = err
+		during = func() { answer = nil; f.connected(st, false) }
+		f.call(st, protocol.MethodPushTest, nil, nil)
+		if !strings.Contains(f.problem, want) || len(asked) != 2 {
+			t.Errorf("a failed test says %q, want %q, and the hub was asked %q", f.problem, want, asked)
+		}
+		asked = nil
 	}
-	asked = nil
 
 	f.open.Set(true)
 	f.account.Set("secret")
