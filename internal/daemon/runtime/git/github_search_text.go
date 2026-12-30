@@ -6,7 +6,7 @@ import (
 )
 
 var (
-	gitHubAddress = regexp.MustCompile(`(?i)^(?:[a-z0-9+.:-]*://(?:[^/?#\s]*@)?(?:www\.|ssh\.)?github\.com(?::\d+)?/|(?:[^/?#\s]*@)?(?:www\.)?github\.com[:/])/*([^/?#\s]+/[^/?#\s]+)(?:[/?#]\S*)?$`)
+	gitHubAddress = regexp.MustCompile(`(?i)^(?:[a-z0-9+.:-]*://(?:[^/?#\s]*@)?(?:www\.|ssh\.)?github\.com(?::\d+)?/|(?:[^/?#\s]*@)?(?:www\.)?github\.com(?::\d+/|[:/]))/*([^/?#\s]+/[^/?#\s]+)(?:[/?#]\S*)?$`)
 	notPlain      = regexp.MustCompile(`://|[@?]|#\S|:\S*/`)
 )
 

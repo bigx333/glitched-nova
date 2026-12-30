@@ -16,6 +16,7 @@ func TestGitHubSearchText(t *testing.T) {
 
 		"github.com/acme/app?token=fakelogin":                                    "acme/app",
 		"github.com:acme/app.git":                                                "acme/app",
+		"github.com:443/acme/app?token=fakelogin":                                "acme/app",
 		"https://github.com/acme/app.git":                                        "acme/app",
 		"https://github.com:443/acme/app/":                                       "acme/app",
 		"HTTPS://ann:fakelogin@GitHub.com/acme/app.git?key=fakelogin":            "acme/app",
