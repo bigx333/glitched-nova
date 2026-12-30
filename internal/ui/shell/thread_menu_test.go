@@ -90,12 +90,25 @@ func TestThreadMenusHaveThePhonesEntries(t *testing.T) {
 		if !slices.Contains(be.stopped, id) || st.CanStop(id) {
 			t.Errorf("%s: stopped %v", title, be.stopped)
 		}
-		n := len(be.stopped)
-		open(title)
-		if _ = tt.Click("Stop run"); len(be.stopped) != n {
-			t.Errorf("%s: stopped what doesn't run", title)
+		if texts := open(title); slices.Contains(texts, "Stop run") {
+			t.Errorf("%s has nothing to stop: %q", title, texts)
 		}
 		tt.Key(0, ui.KeyEscape)
+		tt.Frame()
+
+		// The entry stays as the run ends with the menu open, and does nothing.
+		working := func(run string, status protocol.ThreadStatus) {
+			st.UpdateThreadCopies(id, func(th *protocol.Thread) { th.Status, th.ActiveRunID = status, run })
+			st.Notify()
+			tt.Frame()
+		}
+		working("again", protocol.ThreadStatusWorking)
+		open(title)
+		working("", protocol.ThreadStatusIdle)
+		n := len(be.stopped)
+		if err := tt.Click("Stop run"); err != nil || len(be.stopped) != n {
+			t.Errorf("%s: click %v, stopped %v", title, err, be.stopped)
+		}
 		tt.Frame()
 	}
 

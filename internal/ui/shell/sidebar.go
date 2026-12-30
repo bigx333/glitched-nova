@@ -1038,6 +1038,7 @@ func renderCaptainRow(st *state.AppState, capThread protocol.Thread, groupIDs []
 	captainID := capThread.ID
 	pendingLaunch := st.PendingLaunch(captainID)
 	isPending := state.IsPendingLaunchID(captainID)
+	stop := stopItem(st, captainID)
 	row.PopoverMenu(func(m *ui.Menu) {
 		capThread, ok := menuThread(st, captainID)
 		if !ok {
@@ -1047,7 +1048,7 @@ func renderCaptainRow(st *state.AppState, capThread protocol.Thread, groupIDs []
 			st.NewTab(state.Route{Kind: state.RouteThread, ID: captainID})
 		})
 		if !isPending {
-			stopItem(m, st, captainID)
+			stop(m)
 		}
 		if capThread.Status == protocol.ThreadStatusError {
 			m.Item("Retry").OnClick(func() {
@@ -1574,8 +1575,9 @@ func renderThreadRow(st *state.AppState, act *sidebarActivityState, th protocol.
 	}
 
 	now := c.Now()
+	stop := stopItem(st, threadID)
 	row.PopoverMenu(func(m *ui.Menu) {
-		buildThreadContextMenu(m, st, act, threadID)
+		buildThreadContextMenu(m, st, act, threadID, stop)
 	})
 
 	ts := th.UpdatedAt
@@ -1617,7 +1619,7 @@ func renderThreadRow(st *state.AppState, act *sidebarActivityState, th protocol.
 					}),
 				).IgnoreInput(func() bool { return !hovered.Get() })
 				more.PopoverMenuButton(func(m *ui.Menu) {
-					buildThreadContextMenu(m, st, act, threadID)
+					buildThreadContextMenu(m, st, act, threadID, stop)
 				}, ui.PopoverMenuButtonOptions{Placement: ui.Placement{Side: ui.SideBottom, Align: style.End}})
 				if relTime != "" {
 					theme.Tabular(theme.Label(theme.Readout, relTime, p.TextMuted)).Style(
@@ -2062,11 +2064,26 @@ func reopenThread(st *state.AppState, act *sidebarActivityState, threadID string
 	})
 }
 
-// stopItem, renameItem and copyLinkItem are in the menus of threads and Captains.
-// Stop run stays when there is nothing to stop: the entries below it would move
-// under the pointer, and an open submenu would close.
-func stopItem(m *ui.Menu, st *state.AppState, threadID string) {
-	m.Item("Stop run").Disabled(!st.CanStop(threadID)).OnClick(func() { st.StopThread(shellRunCall(st), threadID) })
+// stopItem adds Stop run to the menu of a thread or Captain whose agent works.
+// It stays, or stays away, while the menu is open: an entry that comes or goes
+// moves those below it and closes an open submenu.
+func stopItem(st *state.AppState, threadID string) func(m *ui.Menu) {
+	shown := false
+	return func(m *ui.Menu) {
+		if !ui.Untrack(ui.Current().PopoverMenuOpen) {
+			shown = st.CanStop(threadID)
+		}
+		if !shown {
+			return
+		}
+		m.Item("Stop run").OnClick(func() {
+			if !st.CanStop(threadID) {
+				st.PushToast(state.ToastInfo, "The thread has changed", "Nothing was done.")
+				return
+			}
+			st.StopThread(shellRunCall(st), threadID)
+		})
+	}
 }
 
 func renameItem(m *ui.Menu, st *state.AppState, threadID string) {
@@ -2078,7 +2095,7 @@ func copyLinkItem(m *ui.Menu, st *state.AppState, threadID string) {
 	m.Item("Copy link").OnClick(func() { st.CopyThreadLink(clipboard.SetText, threadID) })
 }
 
-func buildThreadContextMenu(m *ui.Menu, st *state.AppState, act *sidebarActivityState, threadID string) {
+func buildThreadContextMenu(m *ui.Menu, st *state.AppState, act *sidebarActivityState, threadID string, stop func(*ui.Menu)) {
 	th, ok := menuThread(st, threadID)
 	if !ok {
 		return
@@ -2103,7 +2120,7 @@ func buildThreadContextMenu(m *ui.Menu, st *state.AppState, act *sidebarActivity
 		return
 	}
 	m.Separator()
-	stopItem(m, st, threadID)
+	stop(m)
 	renameItem(m, st, threadID)
 	pinLabel := "Pin Thread"
 	if th.Pinned {
@@ -2422,8 +2439,9 @@ func renderActivityRow(st *state.AppState, act *sidebarActivityState, th protoco
 		titleColor = p.Text
 	}
 
+	stop := stopItem(st, threadID)
 	row.PopoverMenu(func(m *ui.Menu) {
-		buildThreadContextMenu(m, st, act, threadID)
+		buildThreadContextMenu(m, st, act, threadID, stop)
 	})
 
 	projName := sidebarProjectName(st, th.ProjectID)
