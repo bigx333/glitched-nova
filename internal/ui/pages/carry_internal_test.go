@@ -519,9 +519,8 @@ func TestSettingsCallsStayWithTheirHub(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			var bound, unbound []string
-			b := switchingBackend{bound: &bound, unbound: &unbound}
 			st := state.NewAppState(nil)
-			b.st, st.Backend = st, b
+			st.Backend = switchingBackend{st: st, bound: &bound, unbound: &unbound}
 			ask(st, newSettingsPageState())
 			if len(bound) != 1 || len(unbound) != 0 {
 				t.Errorf("calls bound to the hub: %v, others: %v", bound, unbound)
