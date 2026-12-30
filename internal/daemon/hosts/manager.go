@@ -132,7 +132,6 @@ type Manager struct {
 	mu              sync.RWMutex
 	closed          bool
 	peers           map[string]*peerConn
-	followed        map[string]bool // hosts whose events arrived before
 	activeRPCs      map[string]int
 	secrets         map[string]storedSecret
 	pinnedHostIDs   map[string]string
@@ -183,7 +182,6 @@ func NewManager(cfg Config) (*Manager, error) {
 		ownsTunnels:     ownsTunnels,
 		probeTimeout:    probeTimeout,
 		peers:           make(map[string]*peerConn),
-		followed:        make(map[string]bool),
 		secrets:         make(map[string]storedSecret),
 		pinnedHostIDs:   make(map[string]string),
 		unpinnedAutoIDs: make(map[string]bool),
@@ -1105,14 +1103,10 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 		return protocol.Host{}, ErrManagerClosed
 	}
 	m.peers[host.ID] = pc
-	again := m.followed[host.ID]
-	m.followed[host.ID] = true
 	m.mu.Unlock()
 
 	m.emitHostHint(protocol.HintUpdate, saved.ID)
-	if again {
-		m.emitThreadsHint(host.ID)
-	}
+	m.emitThreadsHint(host.ID)
 	return m.enrichHost(saved), nil
 }
 
@@ -2115,7 +2109,8 @@ func (m *Manager) emitEvent(ev protocol.RealtimeEvent) {
 }
 
 // emitThreadsHint has clients read the threads of hostID and their open chats
-// again: a host that is back replays only some of the events since, or none.
+// again: a new connection replays no events from before it, and a host that is
+// back only some, or none.
 func (m *Manager) emitThreadsHint(hostID string) {
 	m.emitEvent(protocol.RealtimeEvent{
 		Type: protocol.RealtimeHint,
