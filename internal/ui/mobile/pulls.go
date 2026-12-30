@@ -36,6 +36,7 @@ type pullsUI struct {
 	*pulls.State
 	hubEpoch   uint64
 	refreshing *ui.Signal[bool]
+	review     *ui.Signal[bool] // the sheet a review is written in
 }
 
 // pullsFor returns the page's state for the hub in use. What is being written
@@ -43,10 +44,10 @@ type pullsUI struct {
 func (s *Shell) pullsFor(st *state.AppState) *pullsUI {
 	epoch := st.HubEpoch()
 	if s.pulls == nil {
-		s.pulls = &pullsUI{State: pulls.New(), hubEpoch: epoch, refreshing: ui.NewSignal(false)}
+		s.pulls = &pullsUI{State: pulls.New(), hubEpoch: epoch, refreshing: ui.NewSignal(false), review: ui.NewSignal(false)}
 	}
 	if s.pulls.hubEpoch != epoch {
-		s.pulls = &pullsUI{State: s.pulls.OnlyDrafts(), hubEpoch: epoch, refreshing: ui.NewSignal(false)}
+		s.pulls = &pullsUI{State: s.pulls.OnlyDrafts(), hubEpoch: epoch, refreshing: ui.NewSignal(false), review: ui.NewSignal(false)}
 	}
 	return s.pulls
 }

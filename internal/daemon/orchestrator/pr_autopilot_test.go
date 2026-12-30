@@ -15,6 +15,7 @@ import (
 	"glitched-nova/internal/daemon/runtime/git"
 	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/testscript"
 )
 
 func TestPRReadinessPriority(t *testing.T) {
@@ -446,16 +447,14 @@ func TestPRPublisherCommitsDirtyAndPushesAheadWithoutForce(t *testing.T) {
 	bin := filepath.Join(t.TempDir(), "git-stub")
 	record := filepath.Join(t.TempDir(), "push")
 	t.Setenv("NOVA_PUSH_RECORD", record)
-	if err := os.WriteFile(bin, []byte(`#!/bin/sh
+	testscript.Write(t, bin, `#!/bin/sh
 if [ "$1" = "push" ]; then
  echo "$@" > "$NOVA_PUSH_RECORD"
  exit 0
 fi
 [ "$1" = "lfs" ] && exit 0
 exec git "$@"
-`), 0700); err != nil {
-		t.Fatal(err)
-	}
+`)
 	g := PRGitPublisher{Runner: git.NewRunner(git.WithGitBinary(bin))}
 	// Prepare isolates the fix in a dedicated detached worktree even if the main checkout is dirty.
 	if err := os.WriteFile(filepath.Join(dir, "unrelated"), []byte("user"), 0600); err != nil {

@@ -10,6 +10,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"glitched-nova/internal/testscript"
 )
 
 // A stand-in for Claude Code that does what the message says. The sleep it
@@ -88,9 +90,7 @@ func tellResting(t *testing.T, s Session, text string) (asked int) {
 func restingCLI(t *testing.T) string {
 	t.Helper()
 	bin := filepath.Join(t.TempDir(), "claude")
-	if err := os.WriteFile(bin, []byte(restingClaude), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testscript.Write(t, bin, restingClaude)
 	return bin
 }
 
