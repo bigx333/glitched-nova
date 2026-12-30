@@ -354,6 +354,30 @@ func appCopy(dir, file, how string) {
 	}
 }
 
+// list prints what the lists show and how long each took.
+func list(dir string) {
+	c := dial(dir)
+	for range 3 {
+		start := time.Now()
+		all := threads(c)
+		took := time.Since(start)
+		start = time.Now()
+		captains, err := c.CaptainList(ctx)
+		n := 0
+		if err == nil {
+			n = len(captains.Captains)
+		}
+		far := slices.ContainsFunc(all, func(t protocol.Thread) bool { return t.Title == "Far chat" })
+		crew := slices.ContainsFunc(all, func(t protocol.Thread) bool { return t.Title == "Crew seed 1" })
+		text := fmt.Sprintf("%d threads in %.1fs, the machine's chat %v, its crew %v, %d Captains in %.1fs (%v)", len(all), took.Seconds(), far, crew, n, time.Since(start).Seconds(), err)
+		if !far || !crew || n != 1 || err != nil {
+			fail("%s", text)
+		} else {
+			ok("%s", text)
+		}
+	}
+}
+
 // use does with the seeded data what a user does first after an update.
 func use(dir, tag string) {
 	c := dial(dir)
@@ -419,6 +443,8 @@ func main() {
 		snap(a[1])
 	case "copy":
 		appCopy(a[1], a[2], a[3])
+	case "list":
+		list(a[1])
 	case "use":
 		use(a[1], a[2])
 	case "hosts":

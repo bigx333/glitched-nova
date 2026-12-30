@@ -52,6 +52,12 @@ mix() { # name, hub, machine, app
   local d=$W/$1; ip link set lo up; copy "$R/seed-old" "$d"
   up "$d" "$2" "$3" && { "$R/bin/$4/rc" snap "$d/hub/data" >"$d/snap"; same "$R/seed-old/snap" "$d/snap" "hub $2, machine $3, app $4"; cp "$R"/seed-old/app.sqlite* "$d/"; for how in latest fill; do env_lib "$R/bin/$4/rc" copy "$d/hub/data" "$d/app.sqlite" $how; done; [ "$1" != old-app ] || { echo "--- the app is updated"; env_lib "$R/bin/new/rc" copy "$d/hub/data" "$d/app.sqlite" fill; }; "$R/bin/$4/rc" use "$d/hub/data" "$1"; "$R/bin/$4/rc" snap "$d/hub/data" | grep FAIL; }; down
 }
+slow() { # The machine is there but answers nothing, then it goes on.
+  local d=$W/slow; ip link set lo up; copy "$R/seed-old" "$d"; up "$d" new "$1" || return
+  "$R/bin/new/rc" snap "$d/hub/data" >"$d/snap"; "$R/bin/new/rc" list "$d/hub/data"
+  local m; m=$(pgrep -f "[d]ata-dir $d/machine/data"); echo "--- the machine ($1) stops answering"; kill -STOP $m; "$R/bin/new/rc" list "$d/hub/data"
+  echo "--- it answers again"; kill -CONT $m; sleep 1; "$R/bin/new/rc" snap "$d/hub/data" >"$d/snap2"; same "$d/snap" "$d/snap2" "after the pause"; down
+}
 fresh() { ip link set lo up; up "$W/fresh" new new; down; }
 break_it() { # Does the check notice a lost message, thread and column?
   local d=$W/control; ip link set lo up; copy "$R/seed-old" "$d"; copy "$d" "$d/broken"
@@ -73,7 +79,8 @@ seed) stamp=$(date +%s); for v in old pr; do [ -d "$R/seed-$v" ] && mv "$R/seed-
 check) export W=$R/run-$(date +%H%M%S); mkdir -p "$W"
   net upgrade old >"$W/up-old.txt" 2>&1 & net upgrade pr >"$W/up-pr.txt" 2>&1 & 
   net mix old-machine new old new >"$W/old-machine.txt" 2>&1 & net mix old-hub old new old >"$W/old-hub.txt" 2>&1 &
-  net mix old-app new new old >"$W/old-app.txt" 2>&1 & wait
+  net mix old-app new new old >"$W/old-app.txt" 2>&1 &
+  net slow new >"$W/slow.txt" 2>&1 & wait
   net fresh; python3 "$here/schema.py" new="$W/fresh/hub/data/nova.sqlite" after-old="$W/up-old/after1/hub/data/nova.sqlite" after-pr="$W/up-pr/after1/hub/data/nova.sqlite" >"$W/schema.txt"
   for f in "$W"/*.txt; do echo "=== $(basename "$f" .txt)"; cat "$f"; done; echo "daemon errors:"; grep -hiE 'panic|migrat|fatal|SQLITE' "$W"/*/*/novad.log | sort | uniq -c | sort -rn | head ;;
 control) export W=$R/control-$(date +%H%M%S); mkdir -p "$W"; net break_it ;;
@@ -82,5 +89,5 @@ build) cd "$R/src-new" || exit 1; O=$R/out; mkdir -p "$O"; t() { local n=$1; shi
   { for a in amd64 arm64; do t "novad-linux-$a" env CGO_ENABLED=0 GOOS=linux GOARCH=$a go build -o "$O/novad-linux-$a" ./cmd/novad; done
     for a in amd64 arm64; do t "nova-darwin-$a" env CGO_ENABLED=0 GOOS=darwin GOARCH=$a go build -o "$O/nova-darwin-$a" ./cmd/nova; done
     t mygo-build go tool mygo build -skip-dmg; t nova-cli env HOME="$O" build/linux-amd64/glitched-nova version; } & wait ;;
-one_seed|upgrade|mix|fresh|break_it) "$@" ;;
+one_seed|upgrade|mix|fresh|break_it|slow) "$@" ;;
 esac
