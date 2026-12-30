@@ -1,0 +1,174 @@
+package mobile
+
+import (
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+
+	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/state"
+)
+
+// messagePhone shows a question with two versions and its answer.
+func messagePhone(t *testing.T) (*mockMobileBackend, *state.AppState, *Shell, *ui.Tester) {
+	t.Helper()
+	be := &mockMobileBackend{}
+	st := seededAppState(be, &mockMobileHubs{})
+	st.ActiveMessages["th-1"] = []protocol.Message{
+		{ID: "u1", ThreadID: "th-1", Role: protocol.RoleUser, Text: "Second try", CreatedAt: time.Now(), ActiveVersion: 2, VersionCount: 2,
+			Versions: []protocol.MessageVersion{{Index: 1, Text: "First try"}, {Index: 2, Text: "Second try"}}},
+		{ID: "a1", ThreadID: "th-1", Role: protocol.RoleAssistant, Text: "Harbor lights", CreatedAt: time.Now()},
+	}
+	st.ActiveTurnItems["th-1"], st.ActiveRequests["th-1"] = nil, nil
+	st.SetThreadStatus("th-1", protocol.ThreadStatusIdle)
+	sh := NewShell()
+	messagesLoaded(st, sh, "th-1")
+	tt := newPhoneTester(st, sh)
+	tt.Resize(320, 640)
+	sh.openThread(st, "th-1")
+	advanceFrames(tt, time.Second)
+	return be, st, sh, tt
+}
+
+// asked returns the params of the calls of method.
+func (m *mockMobileBackend) asked(method string) []any {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []any
+	for _, c := range m.rpcCalls {
+		if c.Method == method {
+			out = append(out, c.Params)
+		}
+	}
+	return out
+}
+
+// Holding a message, also right on its text, opens what the desktop offers
+// for it.
+func TestHoldingAMessageOffersItsActions(t *testing.T) {
+	all := []string{"Copy", "Select text", "Edit", "Retry", "Fork here", "Previous version", "Next version", "Add to chat"}
+	for text, want := range map[string][]string{
+		"Second try":    {"Copy", "Select text", "Edit", "Retry", "Fork here", "Previous version"},
+		"Harbor lights": {"Copy", "Select text", "Add to chat"},
+	} {
+		_, _, sh, tt := messagePhone(t)
+		holdByLabel(t, tt, text)
+		if !sh.anySheetOpen() {
+			t.Fatalf("%s: nothing opened", text)
+		}
+		for _, a := range all {
+			if _, ok := tt.Find(a); ok != slices.Contains(want, a) {
+				t.Errorf("%s: %q offered: %v", text, a, ok)
+			}
+		}
+	}
+}
+
+func TestMessageActionsOnThePhone(t *testing.T) {
+	be, st, sh, tt := messagePhone(t)
+	do := func(text, action string) {
+		t.Helper()
+		holdByLabel(t, tt, text)
+		press(t, tt, action)
+		if action != "Edit" && sh.anySheetOpen() {
+			t.Fatalf("%s: still open", action)
+		}
+	}
+	if do("Harbor lights", "Copy"); tt.Clipboard() != "Harbor lights" {
+		t.Fatalf("copied %q", tt.Clipboard())
+	}
+	if do("Harbor lights", "Add to chat"); sh.DraftText != "> Harbor lights\n\n" {
+		t.Fatalf("draft %q", sh.DraftText)
+	}
+	do("Second try", "Previous version")
+	if got := be.asked(protocol.MethodMessageSwitchVer); len(got) != 1 || got[0].(protocol.MessageSwitchVersionParams).Version != 1 || !tt.HasText("First try") || !tt.HasText("1/2") {
+		t.Fatalf("switched %+v; texts=%q", got, tt.Texts())
+	}
+	do("First try", "Retry")
+	if got := be.asked(protocol.MethodMessageRetry); len(got) != 1 || got[0].(protocol.MessageRetryParams).MessageID != "u1" {
+		t.Fatalf("retried %+v", got)
+	}
+	do("First try", "Fork here")
+	if got := be.asked(protocol.MethodThreadFork); len(got) != 1 || got[0].(protocol.ThreadForkParams).FromMessageID != "u1" {
+		t.Fatalf("forked %+v", got)
+	}
+	st.Toasts = nil
+}
+
+// A text that is being edited survives the sheet; Cancel and saving end it.
+func TestEditingAMessageOnThePhone(t *testing.T) {
+	be, _, sh, tt := messagePhone(t)
+	edit := func() *messagePage {
+		t.Helper()
+		holdByLabel(t, tt, "Second try")
+		press(t, tt, "Edit")
+		return sh.message.page.Peek()
+	}
+	edit().text.Set("Third try")
+	sh.message.open.Set(false)
+	advanceFrames(tt, time.Second)
+	if got := edit().text.Peek(); got != "Third try" {
+		t.Fatalf("the text is %q again", got)
+	}
+	press(t, tt, "Cancel")
+	pg := edit()
+	if got := pg.text.Peek(); got != "Second try" {
+		t.Fatalf("after Cancel the text is %q", got)
+	}
+	pg.text.Set("  ")
+	advanceFrames(tt, time.Second)
+	_ = tt.Click("Save & Branch")
+	if !sh.anySheetOpen() || len(be.asked(protocol.MethodMessageEdit)) != 0 {
+		t.Fatal("saved nothing")
+	}
+	pg.text.Set("Third try ")
+	advanceFrames(tt, time.Second)
+	press(t, tt, "Save & Branch")
+	if got := be.asked(protocol.MethodMessageEdit); len(got) != 1 || got[0].(protocol.MessageEditParams).Text != "Third try" || !tt.HasText("3/3") || sh.anySheetOpen() {
+		t.Fatalf("sent %+v; texts=%q", got, tt.Texts())
+	}
+}
+
+// Select text shows the message where holding a word selects it.
+func TestSelectingTextOfAMessage(t *testing.T) {
+	_, _, sh, tt := messagePhone(t)
+	holdByLabel(t, tt, "Harbor lights")
+	press(t, tt, "Select text")
+	at := findRect(t, tt, "Harbor lights") // the one in the sheet
+	p := ui.Point{X: at.X + 12, Y: at.Y + at.H/2}
+	tt.FingerDown(p)
+	advanceFrames(tt, time.Second)
+	tt.FingerUp(p)
+	tt.Key(ui.Cmd, ui.KeyC)
+	if got := strings.TrimSpace(tt.Clipboard()); got != "Harbor" {
+		t.Fatalf("copied %q", got)
+	}
+	press(t, tt, "Done")
+	if sh.anySheetOpen() {
+		t.Fatal("still open")
+	}
+}
+
+// A message that is gone, or its hub, by the tap is left alone.
+func TestMessageSheetGoesByTheMessageNow(t *testing.T) {
+	be, st, sh, tt := messagePhone(t)
+	holdByLabel(t, tt, "Second try")
+	st.ActiveMessages["th-1"] = nil
+	st.Touch(state.DomainMessages)
+	press(t, tt, "Retry")
+	if len(be.asked(protocol.MethodMessageRetry)) != 0 || !tt.HasText("The message has changed") || sh.anySheetOpen() {
+		t.Fatalf("texts=%q", tt.Texts())
+	}
+
+	_, st, sh, tt = messagePhone(t)
+	holdByLabel(t, tt, "Second try")
+	press(t, tt, "Edit")
+	st.ResetForHubSwitch()
+	advanceFrames(tt, time.Second)
+	if sh.anySheetOpen() || sh.message.edit != nil {
+		t.Fatal("still open on another hub")
+	}
+}

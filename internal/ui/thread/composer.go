@@ -30,6 +30,7 @@ import (
 
 	"glitched-nova/internal/annotate"
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/chat"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
 )
@@ -3180,32 +3181,7 @@ func runSkillSlashCommand(trimmed string, st *state.AppState, cs *composerState,
 }
 
 func forkThread(st *state.AppState, threadID, fromMessageID string) {
-	if st == nil || threadID == "" {
-		return
-	}
-	var forked protocol.Thread
-	runBackend(st, func(ctx context.Context) error {
-		return st.Backend.Call(ctx, protocol.MethodThreadFork, protocol.ThreadForkParams{
-			ThreadID:      threadID,
-			FromMessageID: fromMessageID,
-		}, &forked)
-	}, func(err error) {
-		if err != nil {
-			st.PushToast(state.ToastError, "Fork failed", err.Error())
-			return
-		}
-		if strings.TrimSpace(forked.ID) == "" {
-			st.PushToast(state.ToastError, "Fork failed", "daemon returned empty forked thread ID")
-			return
-		}
-		st.UpsertThread(forked)
-		st.OpenOrFocusThread(forked.ID)
-		title := forked.Title
-		if title == "" {
-			title = forked.ID
-		}
-		st.PushToast(state.ToastSuccess, "Thread forked", title)
-	})
+	chat.ForkThread(st, threadRunCall(st), threadID, fromMessageID, st.OpenOrFocusThread, nil)
 }
 
 func rollbackThread(st *state.AppState, threadID, checkpointID string, onRolledBack func()) {

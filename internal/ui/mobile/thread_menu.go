@@ -177,20 +177,7 @@ func threadMenuRows(st *state.AppState, s *Shell, th protocol.Thread) []threadMe
 			for _, h := range targets {
 				name, subtitle := st.MoveTargetLabel(h)
 				pg.rows = append(pg.rows, threadMenuRow{key: "host-" + h.ID, title: name, subtitle: subtitle, icon: "server.rack", do: func() {
-					type screen struct {
-						tab  int
-						chat string
-						busy bool
-					}
-					here := func() screen {
-						chat := s.currentChatThreadID(st)
-						writing := chat != "" && (strings.TrimSpace(s.DraftText) != "" || len(s.shownFiles()) > 0)
-						return screen{s.ActiveTab, chat, writing || s.ComposingNew || s.anySheetOpen() || st.Modal != nil}
-					}
-					// The menu is still on its way out.
-					was := here()
-					was.busy = false
-					st.MoveThreadToHost(run, id, h.ID, func(moved string) { s.openThread(st, moved) }, func() bool { return here() == was })
+					st.MoveThreadToHost(run, id, h.ID, func(moved string) { s.openThread(st, moved) }, s.stays(st))
 				}})
 			}
 			return pg
@@ -209,6 +196,25 @@ func threadMenuRows(st *state.AppState, s *Shell, th protocol.Thread) []threadMe
 		}})
 	}
 	return rows
+}
+
+// stays returns whether the user is where they are now by then, and does
+// nothing there that another chat would interrupt.
+func (s *Shell) stays(st *state.AppState) func() bool {
+	type screen struct {
+		tab  int
+		chat string
+		busy bool
+	}
+	here := func() screen {
+		chat := s.currentChatThreadID(st)
+		writing := chat != "" && (strings.TrimSpace(s.DraftText) != "" || len(s.shownFiles()) > 0)
+		return screen{s.ActiveTab, chat, writing || s.ComposingNew || s.anySheetOpen() || st.Modal != nil}
+	}
+	// The menu that asks is still on its way out.
+	was := here()
+	was.busy = false
+	return func() bool { return here() == was }
 }
 
 func moveToProjectPage(st *state.AppState, th protocol.Thread) *threadMenuPage {

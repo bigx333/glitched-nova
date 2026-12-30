@@ -610,6 +610,40 @@ func threadMenuScenes() []mobileScene {
 	return out
 }
 
+// messageScenes are what holding a message opens, on a small phone too.
+func messageScenes() []mobileScene {
+	var out []mobileScene
+	for _, w := range []float32{320, 390} {
+		scene := func(name, message string, then func(*mobileGallery)) {
+			out = append(out, mobileScene{name: fmt.Sprintf("message-%s-%.0f", name, w), setup: func(g *mobileGallery) {
+				g.tt.Resize(w, 640)
+				openChat(galChat)(g)
+				msgs := g.st.ActiveMessages[galChat]
+				i := slices.IndexFunc(msgs, func(m protocol.Message) bool { return string(m.Role) == message })
+				if message == string(protocol.RoleUser) {
+					msgs[i].ActiveVersion, msgs[i].VersionCount = 2, 3
+				}
+				g.sh.openMessage(g.st, galChat, msgs[i].ID)
+				if then != nil {
+					g.settle()
+					then(g)
+				}
+			}})
+		}
+		tap := func(label string) func(*mobileGallery) { return func(g *mobileGallery) { g.tap(label) } }
+		scene("user", string(protocol.RoleUser), nil)
+		scene("agent", string(protocol.RoleAssistant), nil)
+		scene("text", string(protocol.RoleAssistant), tap("Select text"))
+		scene("edit", string(protocol.RoleUser), tap("Edit"))
+		scene("edit-keyboard", string(protocol.RoleUser), func(g *mobileGallery) {
+			g.tap("Edit")
+			g.tt.SetInsets(47, 0, 336, 0)
+			g.settle()
+		})
+	}
+	return out
+}
+
 // attachmentScenes show picked files in the composer, on a phone whose
 // keyboard is open, and in a sent message.
 func attachmentScenes() []mobileScene {
@@ -681,7 +715,7 @@ func attachmentScenes() []mobileScene {
 }
 
 func mobileGalleryScenes() []mobileScene {
-	return append(append(append(append(append(append(composerScenes(), threadMenuScenes()...), pullScenes()...), diffsScenes()...), fileScenes()...), memoryScenes()...), []mobileScene{
+	return append(append(append(append(append(append(composerScenes(), append(threadMenuScenes(), messageScenes()...)...), pullScenes()...), diffsScenes()...), fileScenes()...), memoryScenes()...), []mobileScene{
 		// Onboarding (no hub).
 		{name: "onboarding", fixture: galOnboarding},
 		{name: "onboarding-pair-error", fixture: galOnboarding, setup: func(g *mobileGallery) {

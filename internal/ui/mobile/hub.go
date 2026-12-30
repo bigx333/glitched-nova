@@ -67,6 +67,7 @@ func (s *Shell) leaveHub(st *state.AppState) {
 	s.contextSheet.Set(false)
 	s.syncBoatSignIn(st)
 	s.threadMenu.open.Set(false)
+	s.message.leaveHub()
 	s.issues.leaveHub()
 	if p := findPage(s.Page.Key); p != nil && p.InThread {
 		s.Page = PageRef{} // it is nothing without its thread
