@@ -80,12 +80,11 @@ func usageInBar(all []protocol.ProviderRateLimits, room float32) (shown []protoc
 	}
 	now := usageNow()
 	used := func(rl protocol.ProviderRateLimits) (most float64) {
-		if _, rejected := rl.RejectedWindow(now, ""); rejected {
-			return math.MaxFloat64
-		}
-		for _, w := range state.RateLimitAccountWindows(rl) {
-			pct, _ := state.RateLimitWindowPercent(rl, w, now)
-			most = max(most, pct)
+		for _, ring := range usage.ProviderRings(rl, now) {
+			if ring.State == usage.RingRejected {
+				return math.MaxFloat64
+			}
+			most = max(most, ring.Used)
 		}
 		return most
 	}

@@ -179,7 +179,7 @@ func (s *AppState) fetchRateLimits(now time.Time, refresh bool) {
 			s.rateLimitsFailedAt, s.rateLimitsRefused = time.Time{}, !errors.Is(err, ErrBackendUnavailable)
 		case err != nil:
 			// Not fetched: the next reload retries, polls after a back-off.
-			s.rateLimitsFailedAt = applied
+			s.rateLimitsFailedAt, s.rateLimitsRefused = applied, false
 		default:
 			s.rateLimitsFetchedAt = applied
 			s.rateLimitsFailedAt, s.rateLimitsRefused = time.Time{}, false

@@ -219,13 +219,15 @@ func TestPhoneUsageFitsNarrowScreens(t *testing.T) {
 	}
 	all := []protocol.ProviderRateLimits{usageOf("claude", "local", 20, 5), usageOf("codex", "local", 79, 5), usageOf("claude", "vm-1", 97, 5), usageOf("codex", "vm-1", 1, 1)}
 	all[3].Windows[0].Status = protocol.RateLimitStatusRejected
+	fable := 98.0 // One model's limit counts too.
+	all[0].Windows = append(all[0].Windows, protocol.RateLimitWindow{ID: "seven_day_fable", Kind: protocol.RateLimitWeekly, Scope: "fable", UsedPercent: &fable, ResetsAt: all[0].Windows[1].ResetsAt})
 	for _, c := range []struct {
 		room  float32
 		hosts []string
 		more  int
 	}{
 		{44, []string{"vm-1 codex"}, 0},
-		{100, []string{"vm-1 codex", "vm-1 claude"}, 2},
+		{100, []string{"vm-1 codex", "local claude"}, 2},
 		{126, []string{"local claude", "local codex", "vm-1 claude", "vm-1 codex"}, 0},
 	} {
 		shown, more := usageInBar(slices.Clone(all), c.room)
@@ -253,9 +255,11 @@ func TestPhoneUsageAcceptsARefusal(t *testing.T) {
 		t.Errorf("asked %d times", be.calls)
 	}
 	wantUsage(t, tt, "refused", "Couldn't load usage limits")
-	be.err, be.list = nil, usageOnAll()[:1]
+	be.err, be.list = errors.New("timed out"), usageOnAll()[:1]
 	r, _ := tt.Find("Refresh usage limits")
 	tapRect(tt, r)
 	tt.Frame()
-	wantUsage(t, tt, "refreshed", "42%")
+	be.err = nil
+	wait(state.RateLimitRetryInterval + time.Second)
+	wantUsage(t, tt, "after a failure that passes", "42%")
 }
