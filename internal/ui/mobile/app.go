@@ -21,6 +21,7 @@ import (
 	"glitched-nova/internal/client"
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/boatauth"
+	"glitched-nova/internal/ui/chat"
 	"glitched-nova/internal/ui/markdown"
 	"glitched-nova/internal/ui/pages"
 	"glitched-nova/internal/ui/state"
@@ -106,18 +107,7 @@ type Shell struct {
 	gitFolder               projectFolder // that projectGit is of
 	projectGit              thread.ProjectGit
 	ModelProviderFilter     string
-	MessagesLoaded          map[string]bool
-	CacheMessagesLoaded     map[string]bool
-	HubCacheChecked         map[string]bool
-	HubCacheLoading         map[string]bool
-	eventStreamSeq          uint64            // st.EventStreamSeq that MessagesLoaded belongs to
-	messagesStream          map[string]uint64 // st.ThreadStreamSeq that each chat was last read under
-	MessagesLoading         map[string]uint64 // the number of the load whose result counts
-	messageLoads            uint64
-	MessagesRetryAfter      map[string]time.Time
-	MessagesFailures        map[string]int
-	messagesError           map[string]string // why the last load of a chat failed
-	messagesCopy            map[string]bool   // the last load gave a copy, as its machine can't be reached
+	histories               map[string]*chat.History // of the chats opened
 	PromptSuggestionLoaded  map[string]bool
 	PromptSuggestionLoading map[string]bool
 	ChatScroll              *ui.ScrollState // the open chat's
@@ -332,13 +322,6 @@ func NewShell() *Shell {
 	s := &Shell{
 		ActiveTab:               TabInbox,
 		pickFiles:               pickFiles,
-		MessagesLoaded:          make(map[string]bool),
-		CacheMessagesLoaded:     make(map[string]bool),
-		HubCacheChecked:         make(map[string]bool),
-		HubCacheLoading:         make(map[string]bool),
-		MessagesLoading:         make(map[string]uint64),
-		MessagesRetryAfter:      make(map[string]time.Time),
-		MessagesFailures:        make(map[string]int),
 		PromptSuggestionLoaded:  make(map[string]bool),
 		PromptSuggestionLoading: make(map[string]bool),
 		ChatScroll:              ui.NewScrollState(),
@@ -374,36 +357,6 @@ func NewShell() *Shell {
 }
 
 func (s *Shell) ensureMaps() {
-	if s.MessagesLoaded == nil {
-		s.MessagesLoaded = make(map[string]bool)
-	}
-	if s.messagesStream == nil {
-		s.messagesStream = make(map[string]uint64)
-	}
-	if s.CacheMessagesLoaded == nil {
-		s.CacheMessagesLoaded = make(map[string]bool)
-	}
-	if s.HubCacheChecked == nil {
-		s.HubCacheChecked = make(map[string]bool)
-	}
-	if s.HubCacheLoading == nil {
-		s.HubCacheLoading = make(map[string]bool)
-	}
-	if s.MessagesLoading == nil {
-		s.MessagesLoading = make(map[string]uint64)
-	}
-	if s.MessagesRetryAfter == nil {
-		s.MessagesRetryAfter = make(map[string]time.Time)
-	}
-	if s.messagesError == nil {
-		s.messagesError = make(map[string]string)
-	}
-	if s.messagesCopy == nil {
-		s.messagesCopy = make(map[string]bool)
-	}
-	if s.MessagesFailures == nil {
-		s.MessagesFailures = make(map[string]int)
-	}
 	if s.PromptSuggestionLoaded == nil {
 		s.PromptSuggestionLoaded = make(map[string]bool)
 	}
@@ -935,31 +888,6 @@ func RootView(st *state.AppState, s *Shell) ui.Element {
 	})
 
 	st.WakeSnoozed()
-
-	// Chats loaded before the event stream (re)started may miss messages, tool
-	// calls and approvals. Reload the open one now and the others when opened.
-	ui.Watch(func() uint64 {
-		_ = st.Track(state.DomainConnection)
-		return st.EventStreamSeq
-	}, func(cur, _ uint64) {
-		if cur == s.eventStreamSeq {
-			return
-		}
-		s.eventStreamSeq = cur
-		s.MessagesLoaded = make(map[string]bool)
-		s.MessagesLoading = make(map[string]uint64)
-		s.HubCacheChecked = make(map[string]bool)
-		s.MessagesFailures = make(map[string]int)
-		s.MessagesRetryAfter = make(map[string]time.Time)
-		ensureThreadMessages(st, s, s.currentChatThreadID(st), true)
-	})
-	// The same for the chats of a host that is back.
-	ui.Watch(func() uint64 {
-		_ = st.Track(state.DomainConnection, state.DomainThreads)
-		return st.ThreadStreamSeq(s.currentChatThreadID(st))
-	}, func(_, _ uint64) {
-		ensureThreadMessages(st, s, s.currentChatThreadID(st), false)
-	})
 
 	c.Root().Style(style.Background(func() style.Color { return theme.Current().Canvas }))
 
@@ -1865,14 +1793,6 @@ func switchHub(st *state.AppState, s *Shell, hubID string) {
 		s.ComposingNew = false
 		s.LastThreadID = ""
 		s.MachinesFetched = false
-		s.MessagesLoaded = make(map[string]bool)
-		s.CacheMessagesLoaded = make(map[string]bool)
-		s.HubCacheChecked = make(map[string]bool)
-		s.HubCacheLoading = make(map[string]bool)
-		s.messagesError = make(map[string]string)
-		s.messagesCopy = make(map[string]bool)
-		s.MessagesRetryAfter = make(map[string]time.Time)
-		s.MessagesFailures = make(map[string]int)
 		s.PromptSuggestionLoaded = make(map[string]bool)
 		s.PromptSuggestionLoading = make(map[string]bool)
 		s.resetProjectSheetCache()
@@ -2152,7 +2072,6 @@ func (s *Shell) openThread(st *state.AppState, threadID string) {
 	s.LastThreadID = threadID
 	s.ComposingNew = false
 	s.takeSettings(st, threadID)
-	ensureThreadMessages(st, s, threadID, false)
 	s.touch()
 }
 

@@ -143,7 +143,7 @@ func (g *mobileGallery) showTodos(id string, todos []protocol.TodoItem, open boo
 func messageKindsScene(y float32) func(*mobileGallery) {
 	return func(g *mobileGallery) {
 		addKinds(g.st, g.tt.Now(), messageKinds()...)
-		g.sh.MessagesLoaded[kindsThread] = true
+		messagesLoaded(g.st, g.sh, kindsThread)
 		openChat(kindsThread)(g)
 		g.settle()
 		g.sh.ChatScroll.ScrollTo(0, y)
@@ -612,16 +612,16 @@ func mobileGalleryScenes() []mobileScene {
 		{name: "chat-kinds", setup: messageKindsScene(0)},
 		{name: "chat-kinds-end", setup: messageKindsScene(math.MaxFloat32)},
 		{name: "chat-load-failed", setup: func(g *mobileGallery) {
-			g.sh.messagesError[galChat] = "the machine is not answering"
+			messagesAnswered(g.st, g.sh, hubAnswer{err: errors.New("the machine is not answering")}, galChat)
 			g.st.ActiveMessages[galChat] = nil
 			openChat(galChat)(g)
 		}},
 		{name: "chat-newer-failed", setup: func(g *mobileGallery) {
-			g.sh.messagesError[galChat] = "the machine is not answering"
+			messagesAnswered(g.st, g.sh, hubAnswer{err: errors.New("the machine is not answering")}, galChat)
 			openChat(galChat)(g)
 		}},
 		{name: "chat-saved", setup: func(g *mobileGallery) {
-			g.sh.messagesCopy[galChat] = true
+			messagesAnswered(g.st, g.sh, hubAnswer{res: protocol.MessageListResult{Unchanged: true, Cached: true}}, galChat)
 			openChat(galChat)(g)
 		}},
 		{name: "chat-working", setup: openChat(galWorking)},
@@ -1117,7 +1117,7 @@ func newMobileGallery(t *testing.T, fx galFixture, dark bool, view func()) *mobi
 	sh.MachinesFetched = true
 	// The fixture is what the hub has: its empty answer must not clear it.
 	for id := range st.ActiveMessages {
-		sh.MessagesLoaded[id] = true
+		messagesLoaded(st, sh, id)
 	}
 
 	root := func() { RootView(st, sh) }
