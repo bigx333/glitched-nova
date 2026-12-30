@@ -174,7 +174,7 @@ func (s *Server) registerOrchestrationTools() {
 			"effort":          strSchema("Optional reasoning effort override."),
 			"permission_mode": enumSchema("string", "Optional permission mode override.", "supervised", "auto_edit", "full_access", "plan"),
 			"permissionMode":  enumSchema("string", "Alias for permission_mode.", "supervised", "auto_edit", "full_access", "plan"),
-			"worktree":        enumSchema("string", "Workspace isolation mode.", "worktree", "checkout", "scratch"),
+			"worktree":        enumSchema("string", "Folder to work in. 'worktree' is a new Git worktree with a branch of its own, without a Captain the same as placement 'fresh'. 'checkout' and 'scratch' are only for a Captain's crew, as in crew_spawn.", "worktree", "checkout", "scratch"),
 			"worktreeMode":    enumSchema("string", "Alias for worktree.", "worktree", "checkout", "scratch"),
 			"base_branch":     strSchema("Base git branch when worktree is 'worktree'."),
 			"baseBranch":      strSchema("Alias for base_branch."),
@@ -195,7 +195,7 @@ func (s *Server) registerOrchestrationTools() {
 	}
 	s.registerTool("subagent_draft", "Draft a child subagent brief (does not run until subagent_start) or revise an unstarted draft by ref. Pass a self-contained prompt; subagents do not see the parent conversation.", objSchema(draft), s.subagentHandler("draft"))
 	s.registerTool("subagent_start", "Start a drafted subagent asynchronously in a shared (read-only) or fresh (isolated git worktree/branch) workspace. Completion reports arrive automatically.", objSchema(target(placement(map[string]any{})), "placement"), s.subagentHandler("start"))
-	s.registerTool("subagent_create", "Draft a child subagent and start it immediately when prompt is provided (one-call shortcut for subagent_draft + subagent_start). Defaults to placement='shared' (read-only); pass placement='fresh' for code edits. Captains delegate through crew_spawn.", objSchema(create), s.handleSubagentCreate)
+	s.registerTool("subagent_create", "Draft a child subagent and start it immediately when prompt is provided (one-call shortcut for subagent_draft + subagent_start). Without a Captain, placement defaults to 'shared' (read-only); pass placement='fresh' for code edits. For a Captain and its crew this works like crew_spawn: placement has no effect, and worktree chooses the folder.", objSchema(create), s.handleSubagentCreate)
 	s.registerTool("subagent_message", "Send follow-up feedback, answers, or next steps to a started subagent at rest (cannot message a draft or working subagent; wait for its report or stop it first).", objSchema(target(map[string]any{"text": strSchema("Follow-up task."), "message": strSchema("Alias for text.")})), s.subagentHandler("message"))
 	s.registerTool("subagent_read", "Read a descendant subagent's live status, placement, branch/PR metadata, and latest messages.", objSchema(target(map[string]any{"limit": intRangeSchema("Number of latest messages, default 6.", 1, 20)})), s.subagentHandler("read"))
 	s.registerTool("subagent_stop", "Stop selected working subagents by ref/ID, or all working descendants with all=true. Stopped runs settle as idle and never emit completion reports.", objSchema(stop), s.handleSubagentStop)
