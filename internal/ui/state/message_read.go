@@ -71,6 +71,13 @@ func (s *AppState) messageSource(threadID string) *messageSource {
 	return src
 }
 
+// ThreadRemoved reports whether the thread was removed and isn't back, so that
+// there is nothing to read of it.
+func (s *AppState) ThreadRemoved(threadID string) bool {
+	src := s.messageSource(threadID)
+	return src != nil && src.gone
+}
+
 // endMessageReads has the reads under way of a removed thread bring nothing
 // back.
 func (s *AppState) endMessageReads(threadID string) {

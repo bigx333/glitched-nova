@@ -633,13 +633,36 @@ func TestObsoleteCopyIsReadAgain(t *testing.T) {
 	}
 }
 
-// A thread is deleted while its messages load. Nothing shows, and nothing more
-// loads for it.
+// A thread is deleted while its messages load. Whatever comes of that, nothing
+// shows, and nothing more loads until the thread is back.
 func TestRemovedWhileLoading(t *testing.T) {
-	h := &hub{answers: []answer{{res: page(false, "a")}}}
-	st, hist := newChat(t, h)
-	hist.OnLoaded = func() { t.Error("the visuals load") }
-	h.during = func() { st.RemoveThread(tid) }
-	hist.Ensure()
-	wantShown(t, st)
+	failed := errors.New("no such thread")
+	for name, c := range map[string]struct {
+		asleep bool
+		err    error
+	}{"page": {}, "error": {err: failed}, "copy": {asleep: true}, "error for a copy": {true, failed}} {
+		t.Run(name, func(t *testing.T) {
+			h := &hub{answers: []answer{{page(false, "a"), c.err}, {res: page(false, "a", "b")}}, copy: page(true, "a"), copyErr: c.err}
+			st, hist := newChat(t, h)
+			if c.asleep {
+				setBox(st, "stopped", protocol.HostStatusStopped, "")
+			}
+			visuals := 0
+			hist.OnLoaded = func() { visuals++ }
+			remove := func() { st.RemoveThread(tid) }
+			h.during, h.whileCopying = remove, remove
+			hist.Ensure()
+			hist.Ensure()
+			hist.Reload()
+			wantShown(t, st)
+			if h.asked+h.copies != 1 || visuals != 0 || hist.Loading() || hist.Notice() != (Notice{}) {
+				t.Errorf("asked %d times, loaded visuals %d times, loading %v, notice %+v", h.asked+h.copies, visuals, hist.Loading(), hist.Notice())
+			}
+			setBox(st, "running", protocol.HostStatusOnline, "")
+			st.UpsertThread(protocol.Thread{ID: tid, HostID: "box", Status: protocol.ThreadStatusIdle})
+			h.answers = []answer{{res: page(false, "a", "b")}}
+			hist.Ensure()
+			wantShown(t, st, "a", "b")
+		})
+	}
 }

@@ -187,6 +187,12 @@ func (h *History) stale() {
 	h.loaded, h.current, h.failures, h.retryAt = false, nil, 0, time.Time{}
 }
 
+// end is for a removed thread: nothing is to come, unless the thread is back.
+func (h *History) end() {
+	h.stale()
+	h.loaded, h.failed, h.copied, h.seen = true, "", notCopied, missed{}
+}
+
 func (h *History) touch() {
 	h.st.TouchThreadMessages(h.threadID)
 	h.st.Touch(state.DomainMessages, state.DomainData)
@@ -204,6 +210,10 @@ func (h *History) Ensure() {
 			return // the chat of the hub before, still on screen
 		}
 		*h = History{OnLoaded: h.OnLoaded, st: st, run: h.run, threadID: h.threadID, view: h.view, epoch: epoch, seen: missedOf(st, h.threadID)}
+	}
+	if st.ThreadRemoved(h.threadID) {
+		h.end()
+		return
 	}
 	connected := st.Connection == state.ConnConnected
 	if connected && !h.connected {
@@ -274,6 +284,8 @@ func (h *History) start(l *load) {
 		h.current = nil
 		age := read.Age(res)
 		switch {
+		case age == state.PageRemoved:
+			h.end()
 		case age == state.PageObsolete: // An error, too, says nothing about what is here now.
 			h.stale() // what is here now needs a load of its own
 		case l.copy:
@@ -287,7 +299,7 @@ func (h *History) start(l *load) {
 		default:
 			h.loaded, h.failures, h.failed, h.copied = true, 0, "", copyOf(res)
 			h.apply(read, res)
-			if h.OnLoaded != nil && age != state.PageRemoved {
+			if h.OnLoaded != nil {
 				h.OnLoaded()
 			}
 		}
