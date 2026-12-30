@@ -199,6 +199,11 @@ func MoveThreadToHost(
 	if err != nil {
 		return protocol.ThreadMoveHostResult{}, fmt.Errorf("handoff: load source messages: %w", err)
 	}
+	if params.SourceRunsIt { // Still, or the messages may be of another machine.
+		if _, _, _, err := resolveSourceThread(ctx, localStore, mgr, params.ThreadID, params.SourceHostID, true); err != nil {
+			return protocol.ThreadMoveHostResult{}, err
+		}
+	}
 	var snap *dirtySnapshot
 	if params.IncludeDirtyPatch && strings.TrimSpace(srcThread.WorktreePath) != "" {
 		snap = captureDirtySnapshot(ctx, localGit, srcClient, srcThread.WorktreePath)

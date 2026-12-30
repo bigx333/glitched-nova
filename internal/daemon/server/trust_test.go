@@ -58,11 +58,13 @@ func TestMachinesDontSayWhoMayDirectTheirThreads(t *testing.T) {
 	if _, err := agent.MessageSend(ctx, protocol.MessageSendParams{ThreadID: f.kirk.ID, Text: "Hi"}); err != nil {
 		t.Errorf("to a Captain with the same access: %v", err)
 	}
-	if _, err := vm.UpdateThread(ctx, protocol.ThreadUpdateParams{ID: f.kirk.ID, PermissionMode: &full}); err != nil {
-		t.Fatal(err)
+	for _, mode := range []protocol.PermissionMode{full, ""} { // Without one it has its machine's default.
+		if _, err := vm.WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE threads SET permission_mode = ? WHERE id = ?`, Args: []any{string(mode), f.kirk.ID}}}); err != nil {
+			t.Fatal(err)
+		}
+		_, err = agent.MessageSend(ctx, protocol.MessageSendParams{ThreadID: f.kirk.ID, Text: "Hi"})
+		wantRefusal(t, "to a Captain that has more there: "+string(mode), err, protocol.ErrCodeForbidden, "may do more than you")
 	}
-	_, err = agent.MessageSend(ctx, protocol.MessageSendParams{ThreadID: f.kirk.ID, Text: "Hi"})
-	wantRefusal(t, "to a Captain that still has more", err, protocol.ErrCodeForbidden, "may do more than you")
 }
 
 // Crew and their Captain reach each other on any machine without asking the user,
@@ -157,6 +159,22 @@ func TestCrewProjectComesFromTheNamedMachine(t *testing.T) {
 	mate := f.spawn(t, p)
 	if th, err := there.ThreadGet(ctx, mate.ID); err != nil || th.ProjectID != project.ID {
 		t.Errorf("the mate = %+v, %v", th, err)
+	}
+
+	// Beside other crew there, it is still the one that the Captain names.
+	second, err := there.ProjectCreate(ctx, protocol.ProjectCreateParams{Name: "Second", RootPath: initTempGitRepo(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p = crewParams("Beside")
+	p.ProjectID, p.ShareWith, p.WorktreeMode = second.ID, mate.ID, "worktree"
+	if th, err := there.ThreadGet(ctx, f.spawn(t, p).ID); err != nil || th.ProjectID != second.ID {
+		t.Errorf("beside the mate = %+v, %v", th, err)
+	}
+	p = crewParams("Inherits")
+	p.ShareWith, p.WorktreeMode = mate.ID, "worktree"
+	if th, err := there.ThreadGet(ctx, f.spawn(t, p).ID); err != nil || th.ProjectID != project.ID {
+		t.Errorf("beside the mate without a project = %+v, %v", th, err)
 	}
 
 	// Also if it was on the hub when the crew was asked for.

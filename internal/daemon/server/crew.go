@@ -855,7 +855,7 @@ func (s *Server) createCrewElsewhere(ctx context.Context, p protocol.LaunchStart
 		create.ProjectName, create.RepoIdentity, create.CloneURL = c.Project.Name, c.Project.RepoIdentity, c.Project.CloneURL
 	}
 	if c.ShareWith != "" && !c.OwnProject {
-		create.ProjectName = ""
+		create.ProjectName, create.Params.ProjectID = "", ""
 	}
 	link := store.CrewLink{ThreadID: c.ThreadID, HostID: hostID, CaptainID: c.CaptainID, ParentThreadID: c.ParentThreadID, Title: p.Title, Starting: true, ByHub: true}
 	if c.ShareWith != "" {
