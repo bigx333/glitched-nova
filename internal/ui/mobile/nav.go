@@ -26,6 +26,11 @@ func (p place) root() bool {
 	return p.page == PageRef{} && p.issue == "" && p.thread == "" && !p.composing
 }
 
+// shows says that the place is a page of the thread, with nothing over it.
+func (p place) shows(threadID string) bool {
+	return p.page.thread() == threadID && p.issue == "" && p.thread == "" && !p.composing
+}
+
 type visited struct {
 	place
 	scroll *ui.ScrollState
@@ -159,11 +164,20 @@ func (s *Shell) forgetThread(st *state.AppState, id string) {
 		return
 	}
 	s.followPlace(st)
-	s.trail = slices.DeleteFunc(s.trail, func(v visited) bool {
-		return st.LaunchedThread(v.thread) == id || v.page.thread() == id
-	})
-	if s.at.page.thread() == id && s.at.thread == "" && s.at.issue == "" && !s.at.composing {
+	shown := s.at.shows(id)
+	s.trail = slices.DeleteFunc(s.trail, func(v visited) bool { return st.LaunchedThread(v.thread) == id || v.shows(id) })
+	if shown {
 		s.goBack(st)
+	}
+	// What was opened over such a page stays, without the page under it.
+	for i := range s.trail {
+		if s.trail[i].page.thread() == id {
+			s.trail[i].page = PageRef{}
+		}
+	}
+	if s.at.page.thread() == id {
+		s.at.page, s.Page = PageRef{}, PageRef{}
+		s.pageSig.Set(s.Page)
 	}
 }
 

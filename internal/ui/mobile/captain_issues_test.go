@@ -118,6 +118,33 @@ func TestPagesOfADeletedThreadGo(t *testing.T) {
 	}
 }
 
+// An issue and a chat that were opened from such a page stay on the way back.
+func TestWhatWasOpenedFromAPageOfADeletedThreadStays(t *testing.T) {
+	_, st, sh, tt := issuePhone(t)
+	st.UpsertThread(protocol.Thread{ID: "cap", Kind: protocol.ThreadKindCaptain, Title: "Kirk", Status: protocol.ThreadStatusIdle})
+	wait := func() { advanceFrames(tt, 100*time.Millisecond) }
+	sh.openThread(st, "cap")
+	wait()
+	sh.openPage(captainIssuesPage, "cap")
+	wait()
+	sh.issues.open.Set("i1")
+	wait()
+	sh.issues.open.Set("i2") // which i1 relates to
+	wait()
+	sh.openThread(st, "th-1")
+	wait()
+	st.RemoveThread("cap")
+	wait()
+	var way []string
+	for range 4 {
+		way = append(way, sh.issues.open.Peek()+"/"+sh.ActiveThreadID+"/"+sh.Page.Key)
+		back(tt)
+	}
+	if want := []string{"i2/th-1/", "i2//", "i1//", "//"}; !slices.Equal(way, want) {
+		t.Errorf("the way back is %q, want %q", way, want)
+	}
+}
+
 // What was unfolded is of one hub, as another may have the same IDs.
 func TestUnfoldedIssuesAreOfOneHub(t *testing.T) {
 	_, _, sh, _ := issuePhone(t)
