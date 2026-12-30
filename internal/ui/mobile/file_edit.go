@@ -262,7 +262,7 @@ func (f *openFile) editParts(st *state.AppState, s *Shell) *fileEdit {
 					if d := u.open[key]; d != nil {
 						u.save(st, d, func(to fileAt) {
 							if to.key() == key {
-								f.failed.Set("") // what was wrong with the file before
+								f.failed.Set("")        // what was wrong with the file before
 								if u.open[key] == nil { // the text is in a copy
 									readAgain()
 								}

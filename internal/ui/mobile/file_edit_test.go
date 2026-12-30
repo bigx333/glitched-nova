@@ -257,29 +257,31 @@ func TestCopyThatIsOpenAlready(t *testing.T) {
 // the copy is, and changes nothing in the other file.
 func TestCopyBesideACrewFile(t *testing.T) {
 	const name, second = "docs/crew.md", "docs/crew-2.md"
-	for _, typed := range []bool{false, true} {
+	for _, tc := range []struct{ open, typed bool }{{true, false}, {true, true}, {false, false}, {false, true}} {
 		hub, st, sh, tt := filesPhone(t)
 		hub.crew = map[string]string{name: "text"}
 		hub.files[second] = "mine"
 		st.Threads = append(st.Threads, protocol.Thread{ID: "crew-1", ParentThreadID: "th-1", Title: "Crew", HostID: st.Threads[0].HostID, WorktreePath: crewFolder})
 		st.Touch(state.DomainThreads)
-		openThreadFile(tt, sh, second)
+		if tc.open {
+			openThreadFile(tt, sh, second)
+		}
 		f := openThreadFile(tt, sh, name)
 		typeIn(tt, f, "mine")
 		hub.crew[name] = "theirs"
 		press(t, tt, "Save")
 		shows := "theirs"
-		if typed {
+		if tc.typed {
 			shows = "mine, and more"
 			hub.saving = func() { f.code.Buffer.Set(shows) }
 		}
 		st.Modal.OnAlt()
 		advanceFrames(tt, 200*time.Millisecond)
 		if hub.crew[second] != "mine" || sh.shownFile().path != name || f.code.Buffer.String() != shows {
-			t.Errorf("typed %v: the copy is %q, and %s shows %q", typed, hub.crew[second], sh.shownFile().path, f.code.Buffer.String())
+			t.Errorf("%+v: the copy is %q, and %s shows %q", tc, hub.crew[second], sh.shownFile().path, f.code.Buffer.String())
 		}
-		if d := unsavedFile(sh, name); (d != nil) != typed || d != nil && d.root != crewFolder {
-			t.Errorf("typed %v: unsaved is %+v", typed, d)
+		if d := unsavedFile(sh, name); (d != nil) != tc.typed || d != nil && d.root != crewFolder {
+			t.Errorf("%+v: unsaved is %+v", tc, d)
 		}
 		if d := unsavedFile(sh, second); d != nil {
 			t.Errorf("the thread's own file has %q", d.Buffer.String())
