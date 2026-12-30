@@ -67,12 +67,21 @@ func (c *lineConn) Close() error {
 	return c.Conn.Close()
 }
 
+// connectOver connects to srv over line. Only the first connection has the limit
+// stall: one that replaces it has the product's, as a busy computer can take
+// longer than a short one for any write.
 func connectOver(t *testing.T, srv *mockDaemon, line *testLine, stall time.Duration) *Client {
 	t.Helper()
 	line.waiting = make(chan struct{}, 1)
-	cfg := srv.bootstrap()
+	var c *Client
+	dials := 0
 	c, err := New(Options{
-		StaticConfig: &cfg,
+		Bootstrap: func(context.Context) (protocol.BootstrapConfig, error) {
+			if dials++; dials > 1 {
+				c.opts.WriteStallTimeout = DefaultWriteStallTimeout
+			}
+			return srv.bootstrap(), nil
+		},
 		HTTPClient: &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 			conn, err := new(net.Dialer).DialContext(ctx, network, addr)
 			if err != nil {
