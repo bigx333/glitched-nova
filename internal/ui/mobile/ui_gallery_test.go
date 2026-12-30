@@ -75,6 +75,13 @@ func openSettings(slug string, y float32) func(*mobileGallery) {
 	}
 }
 
+func openMachineItem(id string) func(*mobileGallery) {
+	return func(g *mobileGallery) {
+		fillMachines(g.st)
+		g.sh.openPage(machinesPage, id)
+	}
+}
+
 func openFilledSettings(slug string, y float32) func(*mobileGallery) {
 	return func(g *mobileGallery) {
 		fillSettings(g.st)
@@ -1165,12 +1172,31 @@ func mobileGalleryScenes() []mobileScene {
 			g.settle()
 			g.sh.HubPairSheetOpen = true
 		}},
-		{name: "new-sandbox-sheet", setup: func(g *mobileGallery) {
+		{name: "new-sandbox", setup: func(g *mobileGallery) {
+			ss := perHub(g.sh, pages.NewPages).Settings
+			ss.NewSandboxName.Set("review-runner")
+			ss.NewSandboxRepoURL.Set("https://github.com/acme/glitched-nova")
+			openMachineItem(newSandboxItem)(g)
+		}},
+		{name: "machine-peer", setup: openMachineItem(machineItem + "host:peer")},
+		{name: "machine-sandbox", setup: openMachineItem(sandboxItem + "sbx")},
+		{name: "machine-add", setup: openMachineItem(addMachineItem)},
+		{name: "machine-add-tailscale", setup: func(g *mobileGallery) {
+			foundPeers(perHub(g.sh, pages.NewPages))
+			openMachineItem(addMachineItem)(g)
+			g.settle()
+			g.sh.scroll.ScrollTo(0, 5000)
+		}},
+		{name: "machine-add-ssh", setup: func(g *mobileGallery) {
+			perHub(g.sh, pages.NewPages).Settings.AddMachineMode.Set(1)
+			openMachineItem(addMachineItem)(g)
+		}},
+		{name: "machines-end", setup: func(g *mobileGallery) {
+			perHub(g.sh, pages.NewPages).Settings.ExpandedSandboxProvider.Set(protocol.SandboxProviderDocker)
+			fillMachines(g.st)
 			g.sh.OpenMachines()
 			g.settle()
-			g.sh.NewSandboxName = "review-runner"
-			g.sh.NewSandboxRepoURL = "https://github.com/acme/glitched-nova"
-			g.sh.NewSandboxSheetOpen = true
+			g.sh.MachinesScroll.ScrollTo(0, 5000)
 		}},
 		{name: "cli-update-sheet", setup: func(g *mobileGallery) {
 			g.st.ApplyCLIUpdates(galCLIUpdates(), false)

@@ -65,6 +65,12 @@ func (s *Shell) settingsKit(st *state.AppState) *pages.PhoneKit {
 		},
 		CodeLink: s.MarkdownOpts.CodeLink,
 		OnLink:   s.MarkdownOpts.OnLink,
+		UseHub:   func(e state.MachineEntry) { s.useHub(st, e) },
+		NewThread: func(hostID string) {
+			s.startNewThread(st)
+			s.DraftHostID = st.NormalizeLaunchHostID(hostID)
+			s.touch()
+		},
 		Notifications: func() {
 			umobile.Switch(s.sysNotifsSig, "Toggle notifications").Key("sw-notifs")
 		},

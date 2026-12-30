@@ -113,7 +113,6 @@ type hubForms struct {
 	AccessSheetOpen      bool
 	TodoSheetOpen        bool
 	ProjectSheetOpen     bool
-	NewSandboxSheetOpen  bool
 	NewCaptainSheetOpen  bool
 	SnoozeSheetOpen      bool
 	NeedsYouSheetOpen    bool
@@ -166,14 +165,6 @@ type hubForms struct {
 	ProjectBrowseRequestSeq    int
 	ProjectCheckoutsRequestSeq int
 	ProjectInspectRequestSeq   int
-
-	// The form of a new sandbox.
-	NewSandboxProvider protocol.SandboxProviderID
-	NewSandboxName     string
-	NewSandboxSize     string
-	NewSandboxRepoURL  string
-	NewSandboxBusy     bool
-	NewSandboxError    string
 
 	// The form of a new Captain.
 	NewCaptainInitialized bool
