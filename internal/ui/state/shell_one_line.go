@@ -74,10 +74,7 @@ var notSimple = strings.Fields(`if then elif else fi for while until do done cas
 func plainShellText(s string) bool {
 	quote := byte(0)
 	for i := 0; i < len(s); i++ {
-		c, prev, rest := s[i], byte(' '), s[i+1:]
-		if i > 0 {
-			prev = s[i-1]
-		}
+		c, before, rest := s[i], s[:i], s[i+1:]
 		switch {
 		case c == '\t', quote != '\'' && (c == '`' || c == '$' && rest != "" && strings.IndexByte("({['?", rest[0]) >= 0), quote != '\'' && strings.HasPrefix(s[i:], "$status"):
 			return false
@@ -89,7 +86,7 @@ func plainShellText(s string) bool {
 		case quote != 0:
 		case c == '\'' || c == '"':
 			quote = c
-		case strings.IndexByte("();{}!#", c) >= 0, c == '&' && prev != '>', (c == '|' || c == '<') && strings.HasPrefix(rest, string(c)):
+		case strings.IndexByte("();{}!#", c) >= 0, c == '&' && !strings.HasSuffix(before, " >") && !strings.HasSuffix(before, " 2>"), (c == '|' || c == '<') && strings.HasPrefix(rest, string(c)):
 			return false
 		}
 	}
