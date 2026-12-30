@@ -646,7 +646,7 @@ func testTakesThePlace(t *testing.T, id string) {
 	h.hub.SetWaitingPauses(time.Hour)
 	from, kirk := h.sender()
 	ctx, own := t.Context(), newConnectedClient(t, h.peer, h.peer.Tokens().Full, protocol.ScopeFull)
-	p := protocol.ThreadNotifyParams{ThreadID: h.thread, FromThreadID: from, Summary: "Use more red"}
+	p := protocol.ThreadNotifyParams{ThreadID: h.thread, FromThreadID: from, FromTitle: "Kirk", Summary: "Use more red"} // As the hub has the sender on record.
 	link.hold.Lock()
 	answer := make(chan error, 1)
 	go func() { answer <- kirk.CallWithCommandID(ctx, protocol.MethodThreadNotify, "first", p, nil) }()
