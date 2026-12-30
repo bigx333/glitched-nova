@@ -3,7 +3,6 @@ package panes
 import (
 	"github.com/egoist/mygo/ui/editor"
 
-	"glitched-nova/internal/ui/changes"
 	"glitched-nova/internal/ui/state"
 )
 
@@ -12,7 +11,7 @@ func FileBufferForTest(m *Manager, threadID, tabID string) *editor.Buffer {
 }
 
 func DiffTargetForTest(st *state.AppState, threadID string) (root, host, base string) {
-	t := changes.TargetOf(st, threadID)
+	t := diffGitTargetFor(st, threadID)
 	return t.WorktreePath, t.HostID, t.BaseBranch
 }
 

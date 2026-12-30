@@ -14,7 +14,6 @@ import (
 	"github.com/egoist/mygo/ui/editor"
 
 	"glitched-nova/internal/protocol"
-	"glitched-nova/internal/ui/changes"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
 )
@@ -61,7 +60,7 @@ func (m *Manager) askToRevert(ds *diffsPaneState, st *state.AppState, threadID s
 	if th, ok := st.FindThread(threadID); ok && th != nil && th.AtWork() {
 		body += "\n\nThe agent is still working and may be changing this file."
 	}
-	target := changes.TargetOf(st, threadID)
+	target := diffGitTargetFor(st, threadID)
 	sum := sha256.Sum256([]byte(f.Patch))
 	params := protocol.GitRevertParams{
 		HostID: target.HostID, WorktreePath: target.WorktreePath, ThreadID: threadID,

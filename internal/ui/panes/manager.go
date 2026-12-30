@@ -576,7 +576,7 @@ func resolveThreadHostID(st *state.AppState, threadID string) string {
 	if st == nil || threadID == "" {
 		return ""
 	}
-	if th, ok := st.FindThread(threadID); ok && th != nil {
+	if th, ok := st.KnownThread(threadID); ok && th != nil {
 		if hid := strings.TrimSpace(th.HostID); hid != "" {
 			return hid
 		}
@@ -591,12 +591,33 @@ func resolveThreadHostID(st *state.AppState, threadID string) string {
 
 // workspaceRootForThread resolves the active worktree or project root path for threadID.
 func workspaceRootForThread(st *state.AppState, threadID string) string {
-	return st.ThreadFolder(threadID)
+	if th, ok := st.KnownThread(threadID); ok && th != nil {
+		if strings.TrimSpace(th.WorktreePath) != "" {
+			return th.WorktreePath
+		}
+		if th.ProjectID != "" {
+			for _, pr := range st.Projects {
+				if pr.ID == th.ProjectID && pr.RootPath != "" {
+					return pr.RootPath
+				}
+			}
+		}
+	}
+	// Never another project's folder: what is written, committed or deleted
+	// there would be someone else's.
+	return ""
 }
 
 // projectForThread returns the Project associated with threadID, if any.
 func projectForThread(st *state.AppState, threadID string) *protocol.Project {
-	return st.ThreadProject(threadID)
+	if th, ok := st.KnownThread(threadID); ok && th != nil && th.ProjectID != "" {
+		for i := range st.Projects {
+			if st.Projects[i].ID == th.ProjectID {
+				return &st.Projects[i]
+			}
+		}
+	}
+	return nil
 }
 
 // OpenFileTab opens a workspace file (optionally jumping to a 1-based line
