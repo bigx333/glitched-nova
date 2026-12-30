@@ -125,13 +125,10 @@ func TestAskAndEnd(t *testing.T) {
 			t.Errorf("%s: began %v, asks %+v", name, began, st.Modal)
 			continue
 		}
+		end := st.Modal.OnConfirm
 		st.ResetForHubSwitch()
-		end := st.Modal
-		if end == nil {
-			continue
-		}
-		end.OnConfirm()
-		if began {
+		end()
+		if began || len(posted) != 0 {
 			t.Errorf("%s: a shell of another hub ends", name)
 		}
 	}
