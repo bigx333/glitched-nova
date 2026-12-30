@@ -295,15 +295,8 @@ func (e *Engine) deliverAgentNotificationLocked(ctx context.Context, targetID, d
 			return AgentNotificationResult{Item: saved}, nil
 
 		case "interrupt":
-			e.interruptAndAwaitSettleLocked(ctx, target.ID)
-			if target.Subagent != nil {
-				e.bumpThreadStopEpoch(target.ID)
-				if target.ActiveRunID != "" {
-					now := e.nowFn()
-					if err := e.store.UpdateRunStatus(ctx, target.ActiveRunID, protocol.RunStatusInterrupted, "", "", nil, &now); err != nil {
-						return AgentNotificationResult{}, err
-					}
-				}
+			if err := e.interruptAndAwaitSettleLocked(ctx, target); err != nil {
+				return AgentNotificationResult{}, err
 			}
 			// Fall through to start a fresh notification turn.
 
@@ -403,15 +396,8 @@ func (e *Engine) sendWithoutUserMessageLocked(ctx context.Context, threadID, wak
 		case "steer":
 			return protocol.MessageSendResult{}, e.steerNotificationLocked(ctx, target, wakePrompt, attachmentIDs, queueMode == queuedMessageModeNotification, nil)
 		case "interrupt":
-			e.interruptAndAwaitSettleLocked(ctx, target.ID)
-			if target.Subagent != nil {
-				e.bumpThreadStopEpoch(target.ID)
-				if target.ActiveRunID != "" {
-					now := e.nowFn()
-					if err := e.store.UpdateRunStatus(ctx, target.ActiveRunID, protocol.RunStatusInterrupted, "", "", nil, &now); err != nil {
-						return protocol.MessageSendResult{}, err
-					}
-				}
+			if err := e.interruptAndAwaitSettleLocked(ctx, target); err != nil {
+				return protocol.MessageSendResult{}, err
 			}
 		default:
 			if e.canSteer(target.ID, attachmentIDs) {

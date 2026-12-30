@@ -118,3 +118,31 @@ func TestAgentInterruptWaitsForBusyTurnToSettle(t *testing.T) {
 		t.Errorf("the agent got %+v", turns)
 	}
 }
+
+// What crew tells its Captain comes as news, and interrupts in the same way.
+func TestCrewInterruptWaitsForCaptainsTurnToSettle(t *testing.T) {
+	w := newNewsWorld(t,
+		provider.MockTurnScript{TextChunks: []string{"working..."}, WaitUntilStopped: true, StopDelay: 300 * time.Millisecond},
+		provider.MockTurnScript{TextChunks: []string{"answered"}},
+	)
+	send(t, w.eng, w.captain.ID)
+	w.waitTurns(1)
+	if _, err := w.eng.DeliverAgentNotification(t.Context(), AgentNotificationParams{TargetThreadID: w.captain.ID, FromThreadID: w.crew.ID,
+		State: "working", Summary: "Look now.", Delivery: "interrupt"}); err != nil {
+		t.Fatal(err)
+	}
+	var runs []protocol.Run
+	waitUntil(t, 5*time.Second, func() bool {
+		runs, _ = w.st.ListRuns(context.Background(), w.captain.ID)
+		return len(runs) == 2 && runs[0].CompletedAt != nil && runs[1].CompletedAt != nil
+	}, "the runs never ended")
+	for _, run := range runs {
+		if want := map[int]protocol.RunStatus{1: protocol.RunStatusInterrupted, 2: protocol.RunStatusCompleted}[run.Ordinal]; run.Status != want {
+			t.Errorf("run %d is %s (%q), want %s", run.Ordinal, run.Status, run.Error, want)
+		}
+	}
+	w.quiet(2)
+	if turns := w.turns(); !strings.Contains(turns[len(turns)-1], "Look now.") || w.unread() != 0 {
+		t.Errorf("the Captain got %q, %d unread", turns, w.unread())
+	}
+}
