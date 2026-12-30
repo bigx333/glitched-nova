@@ -192,7 +192,11 @@ func (s *Shell) addDraftFile(st *state.AppState, threadID, name, path string) Dr
 // attachPasted attaches the image on the clipboard to the next message, and
 // reports whether it took the paste of text.
 func (s *Shell) attachPasted(st *state.AppState, threadID string, clip ui.Clipboard, text string) bool {
-	paths, took, err := thread.PastedFiles(clip.Data(transfer.PNG), text)
+	var drafts []string // one that isn't uploaded yet is only there
+	for _, f := range s.files().Peek() {
+		drafts = append(drafts, f.Path)
+	}
+	paths, took, err := thread.PastedFiles(clip.Data(transfer.PNG), text, drafts...)
 	if err != nil {
 		st.PushToast(state.ToastError, "Paste failed", err.Error())
 	}

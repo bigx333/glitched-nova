@@ -71,8 +71,9 @@ func MessagePreview(text string, atts []protocol.Attachment) string {
 // PastedFiles returns the files to attach for a paste of clip into a message:
 // files copied in Finder when at least one is an image, or image data when no
 // text is pasted alongside it (so spreadsheet cells, which carry both, still
-// paste as text). took says that text isn't to be pasted.
-func PastedFiles(clip transfer.Data, text string) (paths []string, took bool, err error) {
+// paste as text). took says that text isn't to be pasted. keep are images from
+// before that are still needed: others are deleted after a day.
+func PastedFiles(clip transfer.Data, text string, keep ...string) (paths []string, took bool, err error) {
 	if files, err := clip.Files(); err == nil {
 		if slices.ContainsFunc(files, func(f string) bool { return isImageMIME(detectAttachmentMIME(f, nil)) }) {
 			// Attach every copied file, as a drop of the same files would.
@@ -81,16 +82,23 @@ func PastedFiles(clip transfer.Data, text string) (paths []string, took bool, er
 			return files, clipboardTextIsFileNames(text, files), nil
 		}
 	}
-	if strings.TrimSpace(text) != "" {
+	if strings.TrimSpace(text) != "" && !isContentURI(text) {
 		return nil, false, nil
 	}
 	png, err := clip.Read(transfer.PNG)
 	if err != nil || len(png) == 0 {
 		return nil, false, nil
 	}
-	path, err := savePastedImage(png)
+	path, err := savePastedImage(png, keep)
 	if err != nil {
 		return nil, true, err
 	}
 	return []string{path}, true, nil
+}
+
+// isContentURI reports whether text is only the address of an app's data on
+// Android, which its clipboard gives as the text of a copied image.
+func isContentURI(text string) bool {
+	text = strings.TrimSpace(text)
+	return strings.HasPrefix(text, "content://") && !strings.ContainsAny(text, " \t\r\n")
 }

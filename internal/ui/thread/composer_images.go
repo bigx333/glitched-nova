@@ -178,8 +178,9 @@ func pastedImagesDir() string {
 	return filepath.Join(os.TempDir(), "glitched-nova-pastes")
 }
 
-// prunePastedImages removes pasted-image temp files older than maxAge.
-func prunePastedImages(dir string, maxAge time.Duration, now time.Time) {
+// prunePastedImages removes pasted-image temp files older than maxAge, but for
+// the paths in keep.
+func prunePastedImages(dir string, maxAge time.Duration, now time.Time, keep ...string) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return
@@ -188,18 +189,21 @@ func prunePastedImages(dir string, maxAge time.Duration, now time.Time) {
 		if e.IsDir() || !strings.HasPrefix(e.Name(), "pasted-image-") && !strings.HasPrefix(e.Name(), "browser-annotation-") {
 			continue
 		}
+		if slices.Contains(keep, filepath.Join(dir, e.Name())) {
+			continue
+		}
 		if info, err := e.Info(); err == nil && now.Sub(info.ModTime()) > maxAge {
 			_ = os.Remove(filepath.Join(dir, e.Name()))
 		}
 	}
 }
 
-func savePastedImage(png []byte) (string, error) {
+func savePastedImage(png []byte, keep []string) (string, error) {
 	dir := pastedImagesDir()
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
 	}
-	prunePastedImages(dir, pastedImageRetention, time.Now())
+	prunePastedImages(dir, pastedImageRetention, time.Now(), keep...)
 	f, err := os.CreateTemp(dir, "pasted-image-*.png")
 	if err != nil {
 		return "", err
@@ -601,7 +605,7 @@ func openSentAttachment(st *state.AppState, threadID string, atts []protocol.Att
 func openComposerImage(st *state.AppState, cs *composerState, id string) {
 	var atts []protocol.Attachment
 	for _, a := range cs.Attachments.Peek() {
-		atts = append(atts, protocol.Attachment{ID: a.ID, Filename: a.Filename, MimeType: a.MimeType, LocalPath: a.Path})
+		atts = append(atts, protocol.Attachment{ID: a.ID, Filename: a.Filename, MimeType: a.MimeType, SHA256: a.SHA256, LocalPath: a.Path})
 	}
 	OpenImageAttachments(st, "", atts, id, true)
 }

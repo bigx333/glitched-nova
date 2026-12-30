@@ -3,6 +3,7 @@ package mobile
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"image"
@@ -41,7 +42,7 @@ func (b *uploadBackend) UploadAttachment(ctx context.Context, threadID, filename
 	}
 	a := protocol.Attachment{
 		ID: fmt.Sprintf("att-%s-%d", filename, len(b.uploads)), ThreadID: threadID, Filename: filename, MimeType: mimeType,
-		Size: int64(len(data)), LocalPath: "/hub/blobs/" + filename,
+		Size: int64(len(data)), SHA256: fmt.Sprintf("%x", sha256.Sum256(data)), LocalPath: "/hub/blobs/" + filename,
 	}
 	b.uploads = append(b.uploads, a)
 	return a, nil

@@ -1,7 +1,9 @@
 package thread_test
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -306,6 +308,37 @@ func TestImagesOfAMessageAreAGallery(t *testing.T) {
 	tt.Advance(time.Second)
 	if !tt.Focused("Open two.png") {
 		t.Fatal("closing did not give the focus back to the image")
+	}
+}
+
+// The composer shows the image that is sent, also if its file changed since.
+func TestComposerOpensTheImageThatIsSent(t *testing.T) {
+	st, ub, tt, dir := lightboxFixture(t)
+	shot, data := writeTestPNG(t, dir, "shot.png")
+	ub.uploadAtt = protocol.Attachment{ID: "att-shot", SHA256: fmt.Sprintf("%x", sha256.Sum256(data))}
+	dropOnComposer(t, tt, shot)
+	st.Backend = &lightboxBackend{blobs: map[string][]byte{"att-shot": data}}
+	load := func() []byte {
+		t.Helper()
+		if err := tt.Click("Open shot.png"); err != nil {
+			t.Fatal(err)
+		}
+		im, err := st.VisualRuntime.Lightbox.Images.Peek()[0].Load()(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		tt.Key(0, ui.KeyEscape)
+		tt.Advance(time.Second)
+		return im.Data
+	}
+	if !bytes.Equal(load(), data) {
+		t.Error("shows another image")
+	}
+	if err := os.WriteFile(shot, []byte("changed"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(load(), data) {
+		t.Error("shows the changed file, which isn't sent")
 	}
 }
 

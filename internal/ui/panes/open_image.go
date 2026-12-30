@@ -3,6 +3,7 @@ package panes
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -32,8 +33,9 @@ func OpenAttachmentImages(st *state.AppState, threadID string, atts []protocol.A
 					return load
 				}
 				return func(ctx context.Context) (visuals.LoadedImage, error) {
-					// The hub may not have it yet, or be out of reach.
-					if raw, err := readAttachmentFile(tab.Path); err == nil {
+					// The hub may not have it yet, or be out of reach. But what it
+					// has is sent, also if the file was changed since.
+					if raw, err := readAttachmentFile(tab.Path); err == nil && (a.SHA256 == "" || fmt.Sprintf("%x", sha256.Sum256(raw)) == strings.ToLower(a.SHA256)) {
 						return visuals.LoadedImage{Data: raw, LocalPath: tab.Path}, nil
 					}
 					return load(ctx)

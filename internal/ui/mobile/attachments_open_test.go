@@ -1,7 +1,9 @@
 package mobile
 
 import (
+	"bytes"
 	"errors"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -139,7 +141,7 @@ func TestPhoneOpensAnImageBeforeSending(t *testing.T) {
 }
 
 func TestPhoneShowsPicturesOfWaitingMessages(t *testing.T) {
-	_, st, _, tt, _ := pickPhone(t, "th-1")
+	be, st, _, tt, _ := pickPhone(t, "th-1")
 	opened := withLightbox(t, st, tt)
 	file := func(name string) protocol.Attachment { return protocol.Attachment{ID: "att-" + name, Filename: name} }
 	changeChat(st, tt, func() {
@@ -164,6 +166,82 @@ func TestPhoneShowsPicturesOfWaitingMessages(t *testing.T) {
 	if r := findRect(t, tt, "Cancel queued message: Like this"); r.X+r.W > 320 {
 		t.Errorf("Cancel is at %+v", r)
 	}
+
+	// Also of messages that wait for the machine, and that didn't arrive.
+	for name, put := range map[string]func(protocol.Attachment){
+		"waiting": func(a protocol.Attachment) {
+			st.UnsentMessages = nil
+			st.QueuedMessages["th-1"] = []protocol.QueuedMessage{{ID: "w-1", ThreadID: "th-1", Text: "Later", Mode: protocol.QueuedMessageModeWaiting, Attachments: []protocol.Attachment{a}}}
+		},
+		"unsent": func(a protocol.Attachment) {
+			st.QueuedMessages["th-1"] = nil
+			st.UnsentMessages = map[string][]state.UnsentMessage{"th-1": {{CommandID: "c-1", Text: "Again", HubID: st.ActiveHub.ID, Attachments: []protocol.Attachment{a}}}}
+		},
+	} {
+		changeChat(st, tt, func() { put(file(name + ".png")) })
+		advanceFrames(tt, time.Second)
+		open := findRect(t, tt, "Open "+name+".png")
+		if r, ok := tt.Find(name + ".png"); !ok || r.W < 30 || r.X < open.X || r.X+r.W > open.X+open.W {
+			t.Errorf("%s: the picture is at %+v (shown: %v), its button at %+v", name, r, ok, open)
+		}
+		if !slices.Contains(be.downloads, "att-"+name+".png") {
+			t.Errorf("%s: its picture wasn't loaded: %q", name, be.downloads)
+		}
+		tapByLabel(t, tt, "Open "+name+".png")
+		if got := opened(); !slices.Equal(got, []string{name + ".png"}) {
+			t.Errorf("%s opened %q", name, got)
+		}
+	}
+}
+
+// A pasted image that didn't get to the hub yet is only on the phone, however
+// long that takes.
+func TestPhoneKeepsAPastedImageThatWaits(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	be, _, sh, tt, _ := pickPhone(t, "th-1")
+	be.err = errors.New("no space left")
+	paste := func() {
+		sh.ComposerEl.Focus()
+		tt.SetClipboardData(transfer.New(transfer.NewItem(transfer.Bytes(transfer.PNG, testPhoto(40, 30)))))
+		tt.Key(ui.Cmd, ui.KeyV)
+		tt.Frame()
+	}
+	paste()
+	first := sh.DraftFiles()[0].Path
+	old := time.Now().Add(-72 * time.Hour)
+	if err := os.Chtimes(first, old, old); err != nil {
+		t.Fatal(err)
+	}
+	paste()
+	if _, err := os.Stat(first); err != nil || len(sh.DraftFiles()) != 2 {
+		t.Errorf("%d drafts, the first is gone: %v", len(sh.DraftFiles()), err)
+	}
+}
+
+// What is sent is what the hub has, also if the file changed since.
+func TestPhoneOpensTheImageThatIsSent(t *testing.T) {
+	be, st, _, tt, paths := pickPhone(t, "th-1", "beach.png")
+	opened := withLightbox(t, st, tt)
+	pickFrom(t, tt, "Files")
+	load := func() []byte {
+		t.Helper()
+		tapByLabel(t, tt, "Open beach.png")
+		im, err := st.VisualRuntime.Lightbox.Images.Peek()[0].Load()(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		opened()
+		return im.Data
+	}
+	if load(); len(be.downloads) != 0 {
+		t.Errorf("asked the hub for %q", be.downloads)
+	}
+	if err := os.WriteFile(paths[0], testPhoto(8, 8), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := load(); !bytes.Equal(got, testPhoto(40, 30)) || len(be.downloads) != 1 {
+		t.Errorf("shows %d bytes of another image, asked the hub for %q", len(got), be.downloads)
+	}
 }
 
 func TestPhonePastesAnImage(t *testing.T) {
@@ -179,6 +257,13 @@ func TestPhonePastesAnImage(t *testing.T) {
 	if len(be.uploads) != 1 || !strings.HasPrefix(be.uploads[0].Filename, "pasted-image-") || be.uploads[0].MimeType != "image/png" || be.uploads[0].ThreadID != "th-1" {
 		t.Fatalf("uploaded %+v", be.uploads)
 	}
+	// Android has the address of a copied image as text.
+	paste(photo, transfer.Bytes(transfer.Text, []byte("content://media/external/images/7")))
+	if len(be.uploads) != 2 || sh.DraftText != "" {
+		t.Errorf("uploaded %+v, the draft is %q", be.uploads, sh.DraftText)
+	}
+	tapByLabel(t, tt, "Remove "+be.uploads[1].Filename)
+	be.uploads = be.uploads[:1]
 	// Cells of a table come as both.
 	paste(photo, transfer.Bytes(transfer.Text, []byte("a cell")))
 	if len(be.uploads) != 1 || sh.DraftText != "a cell" {
