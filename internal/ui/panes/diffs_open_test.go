@@ -490,7 +490,7 @@ func TestDiffFromTheChatOfTheLastChange(t *testing.T) {
 			return tt.HasText("Couldn’t load the changes")
 		})
 		fail(nil)
-		choose("PR Preview", "Uncommitted")
+		choose("PR Preview", "Uncommitted changes")
 		waitUntil(t, tt, "the first scope", func() bool { return tt.HasText(clean) })
 	}
 	choose("Uncommitted", "PR Preview")
