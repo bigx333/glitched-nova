@@ -120,8 +120,12 @@ func (b watchingBackend) SendMessage(context.Context, protocol.MessageSendParams
 func TestMessagesThatWaitForTheHubAreUnsaved(t *testing.T) {
 	qm := protocol.QueuedMessage{ID: "q1", ThreadID: "th", Text: "Later"}
 	for name, act := range map[string]func(*AppState){
-		"send":     func(s *AppState) { s.PostMessage(protocol.MessageSendParams{ThreadID: "th", Text: "a"}, nil, false, false) },
-		"queue":    func(s *AppState) { s.PostMessage(protocol.MessageSendParams{ThreadID: "th", Text: "a"}, nil, true, false) },
+		"send": func(s *AppState) {
+			s.PostMessage(protocol.MessageSendParams{ThreadID: "th", Text: "a"}, nil, false, false)
+		},
+		"queue": func(s *AppState) {
+			s.PostMessage(protocol.MessageSendParams{ThreadID: "th", Text: "a"}, nil, true, false)
+		},
 		"send now": func(s *AppState) { s.SendQueuedNow("th", qm) },
 	} {
 		asked := false
