@@ -467,6 +467,9 @@ func (s *AppState) MoveThreadToHost(run RunCall, threadID, targetHostID string, 
 			dest = place.Label
 		}
 		body := "Moved to " + dest
+		if res.OnlyInOldThread != "" {
+			body += " · Only in the old thread: " + res.OnlyInOldThread
+		}
 		if len(res.Warnings) > 0 {
 			body += " · Warning: " + strings.Join(res.Warnings, "; ")
 		}

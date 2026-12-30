@@ -62,7 +62,7 @@ func TestMobileSlashCommands(t *testing.T) {
 	write("/")
 	for label, want := range map[string]bool{
 		"/compact Compact context": true, "/clear Clear draft": true, "/review Code review": true, "/fork Fork thread": true, "/rollback Rollback turn": true, "/release-notes Release notes": true,
-		"/diff Open diffs": false, "/files Open files": false, "/shell Open terminal": false, "/plan Plan mode": false, "/off Off": false,
+		"/diff Open diffs": true, "/files Open files": true, "/shell Open terminal": false, "/plan Plan mode": false, "/off Off": false,
 	} {
 		if offers(label) != want {
 			t.Errorf("%s is offered: %v", label, !want)
@@ -81,6 +81,17 @@ func TestMobileSlashCommands(t *testing.T) {
 	tap("/compact Compact context")
 	if sh.DraftText != "" || len(be.asked(protocol.MethodThreadCompact)) != 1 {
 		t.Errorf("after a tap on /compact the draft is %q, asked %d times", sh.DraftText, len(be.asked(protocol.MethodThreadCompact)))
+	}
+	for cmd, page := range map[string]PageRef{"/diff": {diffsPage, "th-1"}, "/files": {filesPage, fileAt{thread: "th-1"}.id()}} {
+		write(cmd)
+		tap("Send message")
+		if sh.Page != page || sh.ActiveThreadID != "" {
+			t.Errorf("%s led to %+v in the chat %q", cmd, sh.Page, sh.ActiveThreadID)
+		}
+		tap("Back")
+		if sh.ActiveThreadID != "th-1" || sh.DraftText != "" {
+			t.Errorf("back from %s the chat %q has the draft %q", cmd, sh.ActiveThreadID, sh.DraftText)
+		}
 	}
 	write("/clear")
 	tap("Send message")

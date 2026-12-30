@@ -545,7 +545,7 @@ func TestAppStateRemoteHubAndResetForHubSwitch(t *testing.T) {
 		t.Fatalf("expected hostname fallback vps-01, got %q", st.ActiveHubLabel())
 	}
 	st.ActiveHub.Hostname = ""
-	if st.ActiveHubLabel() != "Remote VPS" {
+	if st.ActiveHubLabel() != "Remote hub" {
 		t.Fatalf("expected default fallback Remote VPS, got %q", st.ActiveHubLabel())
 	}
 
