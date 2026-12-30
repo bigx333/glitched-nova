@@ -10,6 +10,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"io"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -34,8 +35,9 @@ import (
 	"glitched-nova/internal/ui/visuals"
 )
 
-// TerminalOpener is terminals.Opener.
-type TerminalOpener = terminals.Opener
+// TerminalOpener attaches to a shell by its ID, or to a new one at p. It returns
+// the shell's ID.
+type TerminalOpener func(ctx context.Context, id string, p terminals.Place) (io.ReadWriteCloser, string, error)
 
 // Manager owns all persistent, non-transient widget state across open thread
 // panes (editors, diffs, file outlines, Ghostty terminals, web views, scroll

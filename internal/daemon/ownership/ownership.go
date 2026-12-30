@@ -135,6 +135,8 @@ var Tables = []Entry{
 	note(Machine, "subagent_peers", "how this daemon reaches a subagent on another host"),
 	note(Machine, "remote_tokens", "pairing"),
 	note(Machine, "pairing_codes", "pairing"),
+	note(Machine, "push_devices", "the phones that this hub sends notifications to; each registers again as it connects"),
+	note(Machine, "push_outbox", "notifications on their way to those phones, for an hour at most"),
 	note(Machine, "schema_migrations", "which migrations this database has"),
 }
 
@@ -196,6 +198,7 @@ var Files = []Entry{
 	note(Machine, "novad-starts", "the token and the result of each start by the sandbox bootstrap, and a lock"),
 	note(Machine, "host-secrets.json", "how the hub signs in to its hosts"),
 	note(Machine, "sandbox-secrets.json", "the hub's sandbox provider login, which a sandbox never gets"),
+	note(Machine, "push-secrets.json", "the key that the hub sends notifications to phones with, which a sandbox never gets"),
 	note(Machine, "sandbox-auth", "the Antigravity login of this computer's Docker sandboxes"),
 	note(Machine, "hubs.json", "the hubs that the app on this computer connects to"),
 	note(Machine, "hub-secrets.json", "the hubs that the app on this computer connects to"),

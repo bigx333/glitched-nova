@@ -10,18 +10,31 @@ import (
 // with a "/" in it, which must not look like a port and a path.
 var addressLogin = regexp.MustCompile(`^((?:(?i:remote):\s*)?([A-Za-z][A-Za-z0-9+.-]*)://)([^/?#:@\[]*)(?:[^/?#]*|:\d*[^\d/?#@].*?)@`)
 
+var webSlashes = regexp.MustCompile(`(?i)^\s*((?:remote:\s*)?https?:)/{3,}`)
+
 // WithoutLogin returns the address of a repository without the user name and
 // password or token in it. The user of an ssh address stays: git needs it, and
 // it is no secret.
 func WithoutLogin(address string) string {
+	helper, address := CutRemoteHelper(address)
 	m := addressLogin.FindStringSubmatch(address)
 	if m == nil {
-		return address
+		return helper + address
 	}
 	if strings.Contains(strings.ToLower(m[2]), "ssh") {
 		m[1] += m[3] + "@"
 	}
-	return m[1] + address[len(m[0]):]
+	return helper + m[1] + address[len(m[0]):]
+}
+
+// CutRemoteHelper cuts what names a Git remote helper off an address, as "http::"
+// of "http::https://example.com/app". A web address gets its usual two slashes, as
+// Git takes more.
+func CutRemoteHelper(address string) (helper, rest string) {
+	if i := strings.Index(address, "::"); i >= 0 && !strings.ContainsAny(address[:i], "/@?#[") {
+		helper, address = address[:i+2], address[i+2:]
+	}
+	return helper, webSlashes.ReplaceAllString(address, "$1//")
 }
 
 // What is decoded may come from an older novad, or be saved by one, with a login.

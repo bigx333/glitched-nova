@@ -1,7 +1,6 @@
 package mobile
 
 import (
-	"cmp"
 	"strings"
 
 	"github.com/egoist/mygo"
@@ -102,8 +101,7 @@ func (s *Shell) restartShell(c *ui.Context, st *state.AppState, u *shellsUI, ite
 		if !ok {
 			delete(u.ending, id) // it is still there
 		} else if same() {
-			if next := s.startShell(st, u, sh.place); next != nil {
-				next.on = cmp.Or(sh.machine(), sh.on)
+			if s.startBeside(st, u, sh) != nil {
 				sh.Detach()
 				delete(u.open, item)
 			}

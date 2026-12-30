@@ -95,12 +95,12 @@ func (s *Server) handlePoolRelay(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "forbidden origin", http.StatusForbidden)
 		return
 	}
-	scope, ok := s.authenticateBearer(r)
+	who, ok := s.authenticateBearer(r)
 	if !ok {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
-	if scope != protocol.ScopeFull {
+	if who.scope != protocol.ScopeFull {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}

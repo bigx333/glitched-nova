@@ -3,7 +3,11 @@
 // those that it pushes to phones.
 package notice
 
-import "glitched-nova/internal/protocol"
+import (
+	"net/url"
+
+	"glitched-nova/internal/protocol"
+)
 
 // NeedsInput is the title for a request that waits for the user.
 const NeedsInput = "Nova needs your input"
@@ -26,4 +30,15 @@ func RunEnd(status protocol.RunStatus, crew bool) (title string, ok bool) {
 func IsCrew(th protocol.Thread, listed bool) bool {
 	return th.Kind != protocol.ThreadKindCaptain &&
 		(listed || th.Kind == protocol.ThreadKindSubagent || th.ParentThreadID != "" || th.CaptainID != "")
+}
+
+// ThreadLink is what a tap on a notification about a thread opens. It is also
+// the notification's ID, so a thread has one at most, whoever shows it. hub is
+// the phone's own ID for the hub.
+func ThreadLink(threadID, hub string) string {
+	link := url.URL{Scheme: "nova", Host: "thread", Path: "/" + threadID}
+	if hub != "" {
+		link.RawQuery = url.Values{"hub": {hub}}.Encode()
+	}
+	return link.String()
 }

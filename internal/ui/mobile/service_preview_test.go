@@ -24,6 +24,7 @@ type previewHub struct {
 	did   []string
 	ports []protocol.ListeningPort
 	fail  error
+	pages []string      // that were shown
 	gate  chan struct{} // holds back a port that is carried over, if set
 }
 
@@ -60,7 +61,13 @@ func (h *previewHub) GuardPort(_ context.Context, hostID string, port int) (func
 	if gate != nil {
 		<-gate
 	}
-	return func(page url.URL) string { h.do("show " + what); return "http://127.0.0.1:1/x" }, func() { h.do("close " + what) }, fail
+	return func(page url.URL) string {
+		h.do("show " + what)
+		h.mu.Lock()
+		h.pages = append(h.pages, page.String())
+		h.mu.Unlock()
+		return "http://127.0.0.1:1/x"
+	}, func() { h.do("close " + what) }, fail
 }
 
 func newPreviewPhone(t *testing.T) (*shellPhone, *previewHub) {

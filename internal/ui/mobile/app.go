@@ -2211,6 +2211,14 @@ func (s *Shell) ensureMarkdownLinks(st *state.AppState) {
 		if s.OpenLink(st, dest) || s.openFileLink(st, dest) {
 			return
 		}
+		if id := s.currentChatThreadID(st); id != "" && serverLink(dest) > 0 {
+			s.openServerLink(st, id, dest)
+			return
+		}
+		if state.IsWebLink(dest) && !phoneOpens(dest) {
+			st.PushToast(state.ToastInfo, "The phone can't open this link", "It leads to a server on the machine that it is from.")
+			return
+		}
 		if state.IsWebLink(dest) {
 			c.OpenURL(dest)
 		}

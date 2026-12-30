@@ -717,7 +717,7 @@ func (m *WorktreeManager) FindCheckouts(ctx context.Context, searchRoots []strin
 	if maxDepth <= 0 {
 		maxDepth = 4
 	}
-	filterLower := strings.ToLower(strings.TrimSpace(repoFilter))
+	filterLower := strings.ToLower(protocol.WithoutLogin(strings.TrimSpace(repoFilter)))
 	skipDirs := map[string]bool{
 		".git":         true,
 		"node_modules": true,
