@@ -1,6 +1,7 @@
 package mobile
 
 import (
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -134,6 +135,53 @@ func TestEditingAMessageOnThePhone(t *testing.T) {
 	}
 }
 
+// The hub refuses an edit. The message is as before, and the text is still
+// there to send again.
+func TestRefusedEditKeepsItsText(t *testing.T) {
+	be, st, sh, tt := messagePhone(t)
+	be.messages = map[string][]protocol.Message{"th-1": slices.Clone(st.ActiveMessages["th-1"])}
+	save := func(shown, edited string) (began string) {
+		t.Helper()
+		st.Toasts = nil
+		st.Touch(state.DomainToasts)
+		advanceFrames(tt, time.Second)
+		holdByLabel(t, tt, shown)
+		press(t, tt, "Edit")
+		pg := sh.message.page.Peek()
+		began = pg.text.Peek()
+		pg.text.Set(edited)
+		advanceFrames(tt, time.Second)
+		press(t, tt, "Save & Branch")
+		return began
+	}
+	be.refuse = &refusal{protocol.MethodMessageEdit, errors.New("no")}
+	save("Second try", "Third try")
+	if got := save("Second try", "Third try!"); got != "Third try" {
+		t.Fatalf("Edit begins with %q", got)
+	}
+	be.refuse = nil
+	st.ActiveMessages["th-1"][0].Text = "Elsewhere" // Another app has edited it.
+	st.Touch(state.DomainMessages)
+	if got := save("Elsewhere", "Fourth try"); got != "Third try!" || len(sh.message.edits) != 0 || !tt.HasText("Fourth try") {
+		t.Fatalf("Edit begins with %q, %d texts are kept; texts=%q", got, len(sh.message.edits), tt.Texts())
+	}
+}
+
+// A thread that failed before it had a message is asked to start again, by the
+// hub that has it.
+func TestRetryWithoutAMessage(t *testing.T) {
+	be, st, sh, _ := messagePhone(t)
+	st.ActiveMessages["th-1"] = nil
+	st.SetThreadStatus("th-1", protocol.ThreadStatusError)
+	be.refuse = &refusal{protocol.MethodMessageSend, errors.New("no")}
+	th, _ := st.FindThread("th-1")
+	retryMobileThread(st, sh, th, "th-1")
+	th, _ = st.FindThread("th-1")
+	if len(be.sent) != 1 || th.Status != protocol.ThreadStatusError || st.ThreadErrors["th-1"] != "no" || len(st.ActiveMessages["th-1"]) != 0 {
+		t.Fatalf("sent %+v; the thread is %s, error %q, messages %+v", be.sent, th.Status, st.ThreadErrors["th-1"], st.ActiveMessages["th-1"])
+	}
+}
+
 // Select text shows the message where holding a word selects it.
 func TestSelectingTextOfAMessage(t *testing.T) {
 	_, _, sh, tt := messagePhone(t)
@@ -170,7 +218,7 @@ func TestMessageSheetGoesByTheMessageNow(t *testing.T) {
 	press(t, tt, "Edit")
 	st.ResetForHubSwitch()
 	advanceFrames(tt, time.Second)
-	if sh.anySheetOpen() || sh.message.edit != nil {
+	if sh.anySheetOpen() || len(sh.message.edits) != 0 {
 		t.Fatal("still open on another hub")
 	}
 }

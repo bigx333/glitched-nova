@@ -22,6 +22,12 @@ import (
 	"glitched-nova/internal/ui/theme"
 )
 
+// refusal is how the hub answers calls of method.
+type refusal struct {
+	method string
+	err    error
+}
+
 type mockMobileBackend struct {
 	state.BaseBackend
 
@@ -31,6 +37,7 @@ type mockMobileBackend struct {
 	created           []protocol.ThreadCreateParams
 	updated           []protocol.ThreadUpdateParams
 	resolved          []protocol.RequestResolveParams
+	refuse            *refusal
 	archived          []string
 	pinned            []string
 	pinErr            error
@@ -77,6 +84,9 @@ func (m *mockMobileBackend) Call(ctx context.Context, method string, params any,
 		remaining = time.Until(dl)
 	}
 	m.rpcCalls = append(m.rpcCalls, rpcCallRecord{Method: method, Params: params, TimeoutRemaining: remaining})
+	if m.refuse != nil && method == m.refuse.method {
+		return m.refuse.err
+	}
 	switch method {
 	case protocol.MethodHostList:
 		return copyJSON(protocol.HostListResult{Hosts: m.hosts}, result)
@@ -329,6 +339,9 @@ func (m *mockMobileBackend) SendMessage(_ context.Context, p protocol.MessageSen
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.sent = append(m.sent, p)
+	if m.refuse != nil && m.refuse.method == protocol.MethodMessageSend {
+		return protocol.MessageSendResult{}, m.refuse.err
+	}
 	if m.sendRes != nil {
 		return *m.sendRes, nil
 	}

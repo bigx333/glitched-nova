@@ -43,9 +43,10 @@ func Actions(threadID string, m protocol.Message) []Action {
 		}
 		return out
 	}
-	if !state.IsPendingLaunchID(threadID) {
-		out = append(out, Edit, Retry, Fork)
+	if state.IsPendingLaunchID(threadID) || !state.IsSavedMessageID(m.ID) {
+		return out // The hub doesn't know it yet.
 	}
+	out = append(out, Edit, Retry, Fork)
 	version, of := Version(m)
 	if of > 1 && version > 1 {
 		out = append(out, PreviousVersion)
@@ -67,11 +68,12 @@ func Version(m protocol.Message) (version, of int) {
 	return version, of
 }
 
-// message returns the message id of a thread in the app's state, or nil.
+// message returns the message id of a thread in the app's state, or nil if it
+// isn't there or not saved.
 func message(st *state.AppState, threadID, id string) *protocol.Message {
 	msgs := st.ActiveMessages[threadID]
-	if id == "" {
-		return nil // The hub knows none without one.
+	if !state.IsSavedMessageID(id) {
+		return nil
 	}
 	if i := slices.IndexFunc(msgs, func(m protocol.Message) bool { return m.ID == id }); i >= 0 {
 		return &msgs[i]
@@ -79,21 +81,32 @@ func message(st *state.AppState, threadID, id string) *protocol.Message {
 	return nil
 }
 
-// change calls the hub for what the app shows of a message already. If the
-// call fails, the message is again as it was.
-func change(st *state.AppState, run state.RunCall, timeout time.Duration, threadID string, was protocol.Message, method string, params any, failed string) {
+// stillSending says why nothing was done with a message that isn't saved.
+func stillSending(st *state.AppState) {
+	st.PushToast(state.ToastInfo, "The message is still being sent", "Try again in a moment.")
+}
+
+// change calls the hub for what the app shows of a message already, and then
+// saved, if given. If the call fails, the message is again as it was, unless
+// something else has changed it since. As was may not be what the hub has
+// either, the messages are read again.
+func change(st *state.AppState, run state.RunCall, timeout time.Duration, threadID string, was, shown protocol.Message, method string, params any, failed string, saved func()) {
 	st.Touch(state.DomainMessages)
 	hub, run := st.OnHub(run)
 	run(timeout, func(ctx context.Context) error {
 		return hub.Call(ctx, method, params, nil)
 	}, func(err error) {
+		if err == nil && saved != nil {
+			saved()
+		}
 		if err == nil || errors.Is(err, state.ErrBackendUnavailable) {
 			return
 		}
-		if m := message(st, threadID, was.ID); m != nil {
-			*m = was
+		if m := message(st, threadID, was.ID); m != nil && m.UpdatedAt.Equal(shown.UpdatedAt) && m.ActiveVersion == shown.ActiveVersion {
+			m.Text, m.Versions, m.VersionCount, m.ActiveVersion, m.UpdatedAt = was.Text, was.Versions, was.VersionCount, was.ActiveVersion, was.UpdatedAt
 			st.Touch(state.DomainMessages)
 		}
+		st.ReadMessagesAgain(threadID)
 		st.PushToast(state.ToastError, failed, err.Error())
 	})
 }
@@ -115,14 +128,14 @@ func SwitchVersion(st *state.AppState, run state.RunCall, threadID, messageID st
 		m.Text = m.Versions[to-1].Text
 	}
 	m.UpdatedAt = time.Now()
-	change(st, run, messageTimeout, threadID, was, protocol.MethodMessageSwitchVer, protocol.MessageSwitchVersionParams{
+	change(st, run, messageTimeout, threadID, was, *m, protocol.MethodMessageSwitchVer, protocol.MessageSwitchVersionParams{
 		ThreadID: threadID, MessageID: messageID, Version: to,
-	}, "Failed to switch version")
+	}, "Failed to switch version", nil)
 }
 
 // EditMessage makes text a new version of a message, which the agent answers.
-// Without text it does nothing.
-func EditMessage(st *state.AppState, run state.RunCall, threadID, messageID, text string) {
+// Without text it does nothing. Once the hub has the text, saved runs, if given.
+func EditMessage(st *state.AppState, run state.RunCall, threadID, messageID, text string, saved func()) {
 	text = strings.TrimSpace(text)
 	m := message(st, threadID, messageID)
 	if m == nil || text == "" {
@@ -137,13 +150,17 @@ func EditMessage(st *state.AppState, run state.RunCall, threadID, messageID, tex
 	m.Versions = append(m.Versions, protocol.MessageVersion{VersionID: fmt.Sprintf("v%d", next), Index: next, Text: text, CreatedAt: now})
 	m.VersionCount, m.ActiveVersion = next, next
 	m.Text, m.UpdatedAt = text, now
-	change(st, run, st.MessageTimeout(threadID, messageTimeout), threadID, was, protocol.MethodMessageEdit, protocol.MessageEditParams{
+	change(st, run, st.MessageTimeout(threadID, messageTimeout), threadID, was, *m, protocol.MethodMessageEdit, protocol.MessageEditParams{
 		ThreadID: threadID, MessageID: messageID, Text: text,
-	}, "Failed to edit message")
+	}, "Failed to edit message", saved)
 }
 
 // RetryMessage has the agent answer a message again.
 func RetryMessage(st *state.AppState, run state.RunCall, threadID, messageID string) {
+	if !state.IsSavedMessageID(messageID) {
+		stillSending(st)
+		return
+	}
 	was := protocol.ThreadStatusIdle
 	if th, ok := st.FindThread(threadID); ok && th != nil {
 		was = th.Status
@@ -175,6 +192,10 @@ func RetryMessage(st *state.AppState, run state.RunCall, threadID, messageID str
 // opens the copy. If follow, when given, says no by then, a notice offers it.
 func ForkThread(st *state.AppState, run state.RunCall, threadID, messageID string, open func(threadID string), follow func() bool) {
 	if st == nil || threadID == "" {
+		return
+	}
+	if messageID != "" && !state.IsSavedMessageID(messageID) {
+		stillSending(st)
 		return
 	}
 	var forked protocol.Thread

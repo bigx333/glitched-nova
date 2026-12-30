@@ -1459,7 +1459,7 @@ func renderUserMessage(st *state.AppState, ts *chatViewState, threadID string, m
 								if ts != nil {
 									draft = ts.EditDraft.Peek()
 								}
-								chat.EditMessage(st, threadRunCall(st), threadID, msgID, draft)
+								chat.EditMessage(st, threadRunCall(st), threadID, msgID, draft, nil)
 								if ts != nil {
 									ts.EditingMsgID.Set("")
 									ts.EditDraft.Set("")
