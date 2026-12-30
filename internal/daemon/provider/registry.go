@@ -30,7 +30,6 @@ type modelFlagOverride struct {
 
 type refreshFlight struct {
 	done chan struct{}
-	out  []protocol.ProviderInfo
 	err  error
 }
 
@@ -237,7 +236,7 @@ func (r *Registry) Refresh(ctx context.Context) ([]protocol.ProviderInfo, error)
 				if fl.err != nil && ctx.Err() == nil {
 					continue
 				}
-				return cloneProviderInfos(fl.out), fl.err
+				return r.refreshed(fl.err)
 			case <-ctx.Done():
 				return nil, ctx.Err()
 			}
@@ -250,21 +249,31 @@ func (r *Registry) Refresh(ctx context.Context) ([]protocol.ProviderInfo, error)
 		}
 		r.mu.Unlock()
 
-		out, err := r.runRefresh(ctx, adapters)
+		err := r.runRefresh(ctx, adapters)
 
 		r.mu.Lock()
-		fl.out = out
 		fl.err = err
 		if r.inFlight == fl {
 			r.inFlight = nil
 		}
 		close(fl.done)
 		r.mu.Unlock()
-		return cloneProviderInfos(out), err
+		return r.refreshed(err)
 	}
 }
 
-func (r *Registry) runRefresh(ctx context.Context, adapters []ProviderAdapter) ([]protocol.ProviderInfo, error) {
+// refreshed is what a caller of Refresh gets once the sweep it waited for is
+// over. The flags are those of now: they can change while a sweep goes on.
+func (r *Registry) refreshed(err error) ([]protocol.ProviderInfo, error) {
+	if err != nil {
+		return nil, err
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return cloneProviderInfos(r.snapshotProvidersLocked()), nil
+}
+
+func (r *Registry) runRefresh(ctx context.Context, adapters []ProviderAdapter) error {
 	type probeResult struct {
 		id   string
 		info protocol.ProviderInfo
@@ -298,7 +307,7 @@ func (r *Registry) runRefresh(ctx context.Context, adapters []ProviderAdapter) (
 	wg.Wait()
 
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return err
 	}
 
 	r.mu.Lock()
@@ -306,12 +315,9 @@ func (r *Registry) runRefresh(ctx context.Context, adapters []ProviderAdapter) (
 		r.probes[res.id] = res.info
 	}
 	r.cacheLoaded = false
-	out := r.snapshotProvidersLocked()
 	r.mu.Unlock()
-	if len(out) > 0 {
-		_ = r.saveCache()
-	}
-	return out, nil
+	_ = r.saveCache() // Nothing to save without a provider.
+	return nil
 }
 
 func cloneProviderInfo(p protocol.ProviderInfo) protocol.ProviderInfo {
