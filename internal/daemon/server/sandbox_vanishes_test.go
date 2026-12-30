@@ -243,7 +243,7 @@ func makeOneOfEach(t *testing.T, h *hubWithVM) map[string]check {
 		return err == nil
 	}, "the first turn did not ask")
 	writeFile(t, filepath.Join(th.WorktreePath, "uncommitted.txt"), "two\n")
-	must[*protocol.RuntimeRequest](t, "RequestResolve")(vm.RequestResolve(ctx, protocol.RequestResolveParams{ID: "may-build", Resolution: protocol.RuntimeRequestResolution{Decision: "allow"}}))
+	must[*protocol.RequestResolveResult](t, "RequestResolve")(vm.RequestResolve(ctx, protocol.RequestResolveParams{ID: "may-build", Resolution: protocol.RuntimeRequestResolution{Decision: "allow"}}))
 	eventually(t, vmPatience, func() bool {
 		got, err := vm.ThreadGet(ctx, th.ID)
 		turns, terr := vm.GitTurns(ctx, th.ID)
@@ -482,7 +482,7 @@ func makeOneOfEach(t *testing.T, h *hubWithVM) map[string]check {
 	ask := must[*protocol.RuntimeRequest](t, "RequestCreate")(vm.RequestCreate(ctx, protocol.RequestCreateParams{
 		ThreadID: th.ID, Kind: protocol.RequestKindEnvRequest, Title: "Launch code", EnvFields: []protocol.EnvRequestField{{Key: "LAUNCH_CODE", Secret: true, Required: true}},
 	}))
-	must[*protocol.RuntimeRequest](t, "RequestResolve")(vm.RequestResolve(ctx, protocol.RequestResolveParams{
+	must[*protocol.RequestResolveResult](t, "RequestResolve")(vm.RequestResolve(ctx, protocol.RequestResolveParams{
 		ID: ask.ID, Resolution: protocol.RuntimeRequestResolution{Decision: "submit", EnvValues: map[string]string{"LAUNCH_CODE": "four-eight-fifteen"}, EnvScope: protocol.EnvScopeThread},
 	}))
 	checks["requests"] = chat(func(r *protocol.MessageListResult) bool {

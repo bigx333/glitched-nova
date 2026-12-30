@@ -1498,7 +1498,7 @@ func (p *Pages) renderPullDiffTab(st *state.AppState, prID string, pal *ui.Memo[
 								row := ui.Row().Key(fmt.Sprintf("pr-df-%d", idx)).
 									Style(
 										s.Width(s.Fill), s.Padding(0, theme.Space8), s.Align(s.Center), s.Gap(theme.Space8),
-										s.Height(theme.RowHeight), s.Radius(theme.RowRadius), theme.HoverFade,
+										s.Height(theme.RowHeight), s.Radius(theme.RowRadius), theme.RowFade,
 										s.Dynamic(func() s.Attr {
 											cp := pal.Get()
 											if isSel() {

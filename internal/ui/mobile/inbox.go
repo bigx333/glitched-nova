@@ -631,6 +631,9 @@ func classifyMobileThreadBucket(st *state.AppState, th protocol.Thread, now time
 	if th.Archived || th.ArchivedAt != nil {
 		return "", false
 	}
+	if st.CaptainStandsFor(th.ID) {
+		return bucketWorking, true
+	}
 	// Of the Captains, inboxThreads has only those that need the user.
 	if st.IsCaptain(th) || threadNeedsYou(st, th) {
 		return bucketInbox, true

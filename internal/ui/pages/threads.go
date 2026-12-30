@@ -104,6 +104,9 @@ func (p *Pages) RenderThreads(st *state.AppState) ui.Element {
 
 	filtered := ui.NewMemoFunc(func() []protocol.Thread {
 		st.Track(state.DomainThreads, state.DomainData)
+		if ts.ViewTab.Get() == threadsTabNeedsYou {
+			return filterThreads(st.AttentionThreads(), ts)
+		}
 		return filterThreads(st.Threads, ts)
 	}, nil)
 
@@ -215,7 +218,9 @@ func (p *Pages) RenderThreads(st *state.AppState) ui.Element {
 		// Saved views as quiet text tabs.
 		counts := ui.NewMemo(func() threadTabCounts {
 			st.Track(state.DomainThreads)
-			return countThreadsByTab(st.Threads)
+			c := countThreadsByTab(st.Threads)
+			c.needsYou = len(st.AttentionThreads())
+			return c
 		})
 		pageTabRow("threads-tabs", pal, func() {
 			for _, t := range []struct {
@@ -357,9 +362,6 @@ func countThreadsByTab(threads []protocol.Thread) threadTabCounts {
 		if !th.Settled {
 			c.active++
 		}
-		if th.NeedsAttention || th.Status == protocol.ThreadStatusWaiting {
-			c.needsYou++
-		}
 		if th.Pinned {
 			c.pinned++
 		}
@@ -386,10 +388,7 @@ func filterThreads(threads []protocol.Thread, ts *threadsPageState) []protocol.T
 			if th.Archived || th.Settled {
 				continue
 			}
-		case threadsTabNeedsYou:
-			if th.Archived || (!th.NeedsAttention && th.Status != protocol.ThreadStatusWaiting) {
-				continue
-			}
+		case threadsTabNeedsYou: // already just those
 		case threadsTabPinned:
 			if th.Archived || !th.Pinned {
 				continue
@@ -779,7 +778,7 @@ func renderThreadDirectoryRow(st *state.AppState, ts *threadsPageState, th proto
 	row := ui.Row().Key("th-dir-row-"+tid).
 		Style(
 			s.Width(s.Fill), s.Padding(0, theme.Space8), s.Gap(theme.Space8), s.Align(s.Center), s.NoShrink(true),
-			s.Height(recordHeight(narrow)), s.Radius(theme.RowRadius), theme.HoverFade,
+			s.Height(recordHeight(narrow)), s.Radius(theme.RowRadius), theme.RowFade,
 			s.Dynamic(func() s.Attr {
 				cp := pal.Get()
 				if checked() {
@@ -913,7 +912,7 @@ func checkToggle(key string, checked func() bool, onToggle func(), pal *ui.Memo[
 			s.NoShrink(true),
 			s.Cursor(s.CursorPointer),
 			s.BorderWidth(theme.HairlineWidth),
-			theme.HoverFade,
+			theme.RowFade,
 			s.Dynamic(func() s.Attr {
 				p := pal.Get()
 				if checked() {

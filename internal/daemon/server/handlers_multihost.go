@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"glitched-nova/internal/client"
 	"glitched-nova/internal/daemon/hosts"
 	"glitched-nova/internal/daemon/lifecycle"
 	"glitched-nova/internal/daemon/sandbox"
@@ -3360,6 +3361,83 @@ func (s *Server) resolveRequestHost(ctx context.Context, requestID string) strin
 		}
 	}
 	return ""
+}
+
+// answerHost returns the machine that an answer goes to and the request there,
+// or "" for this machine. It refuses an answer whose thread, machine and
+// request don't belong together.
+func (s *Server) answerHost(ctx context.Context, p protocol.RequestResolveParams) (string, protocol.RuntimeRequest, error) {
+	var there protocol.RuntimeRequest
+	if p.ThreadID == "" {
+		return s.onlyHostWithRequest(ctx, p.ID)
+	}
+	hostID := s.resolveThreadHost(ctx, p.ThreadID)
+	if p.HostID != "" && (s.isRemoteHost(p.HostID) != (hostID != "") || hostID != "" && p.HostID != hostID) {
+		return "", there, refuse(protocol.ErrCodeConflict, "The thread that asks isn't on the machine this answer is for. Nothing was answered.")
+	}
+	if hostID == "" {
+		return "", there, nil // the engine compares the thread
+	}
+	// An older novad there looks at the ID only.
+	if err := s.proxyTypedRPC(ctx, hostID, protocol.MethodRequestGet, protocol.IDParams{ID: p.ID}, &there); err != nil {
+		return "", there, err
+	}
+	if there.ThreadID != p.ThreadID {
+		return "", there, refuse(protocol.ErrCodeNotFound, "That request is of another thread. Nothing was answered.")
+	}
+	return hostID, there, nil
+}
+
+// onlyHostWithRequest finds a request and its machine by the ID alone, which is
+// all that older apps send. It never guesses: it refuses an ID that requests of
+// several threads have, and one that may be in use on a machine it can't ask.
+func (s *Server) onlyHostWithRequest(ctx context.Context, requestID string) (string, protocol.RuntimeRequest, error) {
+	const again = "Nothing was answered. Update the Nova app, or answer in the thread on its own machine."
+	var hostID string
+	var only protocol.RuntimeRequest
+	several := false
+	// Hubs also answer for their own machines, so one request can come twice.
+	found := func(on string, req protocol.RuntimeRequest) {
+		if only.ID == "" {
+			hostID, only = on, req
+		} else if req.ThreadID != only.ThreadID {
+			several = true
+		}
+	}
+	if req, err := s.store.GetRuntimeRequest(ctx, requestID); err == nil {
+		found("", req)
+	}
+	unasked := false
+	// A hub that the answer passed must not send it back there.
+	ctx = client.WithRoute(ctx, client.Route{Passed: client.RouteOf(ctx).Passed, Search: true})
+	if s.hosts != nil {
+		all, err := s.hosts.ListHosts(ctx, protocol.HostListParams{})
+		unasked = err != nil
+		for _, h := range all {
+			if h.IsLocal || !h.Enabled {
+				continue
+			}
+			if h.Status != protocol.HostStatusOnline {
+				unasked = true
+				continue
+			}
+			var there protocol.RuntimeRequest
+			var rpcErr *protocol.RPCError
+			err := s.proxyTypedRPC(ctx, h.ID, protocol.MethodRequestGet, protocol.IDParams{ID: requestID}, &there)
+			if err == nil {
+				found(h.ID, there)
+			} else if !errors.As(err, &rpcErr) || rpcErr.Code != protocol.ErrCodeNotFound {
+				unasked = true
+			}
+		}
+	}
+	switch {
+	case several:
+		return "", only, refuse(protocol.ErrCodeConflict, "Several machines have a request with this ID. %s", again)
+	case unasked && protocol.CountedRequestID(requestID):
+		return "", only, refuse(protocol.ErrCodeConflict, "A machine that can't be asked now may have a request with this ID too. %s", again)
+	}
+	return hostID, only, nil
 }
 
 // stripHostIDFromRaw removes "hostId" from a JSON object payload before

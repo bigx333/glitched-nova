@@ -530,8 +530,8 @@ func (c *Client) RequestCreate(ctx context.Context, p protocol.RequestCreatePara
 	return &out, nil
 }
 
-func (c *Client) RequestResolve(ctx context.Context, p protocol.RequestResolveParams) (*protocol.RuntimeRequest, error) {
-	var out protocol.RuntimeRequest
+func (c *Client) RequestResolve(ctx context.Context, p protocol.RequestResolveParams) (*protocol.RequestResolveResult, error) {
+	var out protocol.RequestResolveResult
 	if err := c.Call(ctx, protocol.MethodRequestResolve, p, &out); err != nil {
 		return nil, err
 	}
