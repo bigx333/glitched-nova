@@ -82,7 +82,7 @@ func (e *Engine) keepNews(ctx context.Context, id, threadID, targetID string, p 
 // One that is gone, or crew that was stopped, leaves it to the Captain.
 func (e *Engine) TellCrewNews(ctx context.Context, targetID string) error {
 	rows, err := e.store.UnreadCrewReports(ctx, targetID)
-	if err != nil || e.closed.Load() || !slices.ContainsFunc(rows, func(r store.CrewReport) bool { _, told := e.toldNews.Load(r.ID); return !told }) {
+	if err != nil || e.closed.Load() || !slices.ContainsFunc(rows, func(r store.CrewReport) bool { told, _ := e.toldNews.Load(r.ID); return told != targetID }) {
 		return err // Without waiting for the lock.
 	}
 	defer e.threadLocks.Lock(targetID)()
@@ -115,12 +115,12 @@ func (e *Engine) TellCrewNews(ctx context.Context, targetID string) error {
 		if busy && (awaited || steer && (!canSteer || size > 0 && size+len(n.text) > maxNewsBytes)) {
 			continue // crew_wait returns it, or a later tick has it.
 		}
-		isNew := false
+		isNew, first := false, false
 		for _, id := range n.ids {
-			_, told := e.toldNews.LoadOrStore(id, targetID)
-			isNew = isNew || !told
+			told, again := e.toldNews.Swap(id, targetID)
+			isNew, first = isNew || told != targetID, first || !again
 		}
-		interrupt = interrupt || isNew && !n.steered && n.delivery == "interrupt"
+		interrupt = interrupt || first && n.delivery == "interrupt"
 		if isNew && steer {
 			now, size = append(now, n), size+len(n.text)
 		}
@@ -131,9 +131,7 @@ func (e *Engine) TellCrewNews(ctx context.Context, targetID string) error {
 		}
 		text, ids := newsText(now)
 		if err = e.steerNotificationLocked(ctx, target, text, nil, true, ids...); err != nil {
-			for _, id := range ids { // Not the rest: news interrupts a turn only once.
-				e.toldNews.Delete(id)
-			}
+			e.tellAgain(targetID)
 		}
 		return err
 	} else if busy {
@@ -144,11 +142,11 @@ func (e *Engine) TellCrewNews(ctx context.Context, targetID string) error {
 }
 
 // tellAgain has the next tick signal the thread's news once more, since the turn
-// that was to have it isn't stored.
+// or steer that was to have it isn't stored. It interrupts no turn a second time.
 func (e *Engine) tellAgain(threadID string) {
 	e.toldNews.Range(func(id, target any) bool {
 		if target == threadID {
-			e.toldNews.Delete(id)
+			e.toldNews.Store(id, "")
 		}
 		return true
 	})

@@ -289,7 +289,7 @@ type Engine struct {
 	answerSteers       sync.Map // Steers that carry one, until the provider takes them.
 
 	// Crew news, see crew_news.go.
-	toldNews     sync.Map // IDs of unread news that was signalled: whom to.
+	toldNews     sync.Map // IDs of unread news that was signalled: whom to, or "" if it has to be again.
 	newsRuns     sync.Map // Runs with news, until the provider has it: their IDs.
 	steeredNews  sync.Map // Steers with news, until the provider has it: their IDs.
 	newsWaits    sync.Map // By thread, what its running crew_wait asks (protocol.CrewNewsParams).

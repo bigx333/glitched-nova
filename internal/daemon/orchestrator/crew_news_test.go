@@ -454,6 +454,15 @@ func TestNewsIsToldAgainIfItsTurnWasNotStored(t *testing.T) {
 	fail := func(w *newsWorld) {
 		sql(w, `CREATE TRIGGER disk_full BEFORE INSERT ON effect_outbox BEGIN SELECT RAISE(ABORT, 'disk full'); END`)
 	}
+	drop := func(w *newsWorld) { sql(w, `DROP TRIGGER IF EXISTS disk_full`) }
+	// An older report was told before, and its provider refused it.
+	refused := func(w *newsWorld) {
+		if err := w.st.ReceiveCrewReports(w.t.Context(), []store.CrewReport{{ID: "old", ThreadID: w.crew.ID, TargetID: w.captain.ID, CreatedAt: time.Now(),
+			Payload: json.RawMessage(`{"message":{"state":"working","summary":"Look now.","delivery":"interrupt"},"shown":true}`)}}); err != nil {
+			w.t.Fatal(err)
+		}
+		w.eng.toldNews.Store("old", w.captain.ID)
+	}
 	for name, c := range map[string]struct {
 		script provider.MockTurnScript
 		tell   func(*newsWorld)
@@ -462,6 +471,14 @@ func TestNewsIsToldAgainIfItsTurnWasNotStored(t *testing.T) {
 		"a new turn": {tell: func(w *newsWorld) {
 			fail(w)
 			w.report("needs_you", "Which colour?")
+		}, got: func(w *newsWorld) string { return strings.Join(w.turns(), "\n") }},
+		"a new turn, but the user is faster": {script: short, tell: func(w *newsWorld) {
+			refused(w)
+			fail(w)
+			w.report("working", "Which colour?")
+			drop(w)
+			send(w.t, w.eng, w.captain.ID)
+			w.waitTurns(1)
 		}, got: func(w *newsWorld) string { return strings.Join(w.turns(), "\n") }},
 		"the turn after a turn": {script: short, tell: func(w *newsWorld) {
 			send(w.t, w.eng, w.captain.ID)
@@ -476,12 +493,7 @@ func TestNewsIsToldAgainIfItsTurnWasNotStored(t *testing.T) {
 		"a steer": {script: long, tell: func(w *newsWorld) {
 			send(w.t, w.eng, w.captain.ID)
 			waitUntil(w.t, 5*time.Second, func() bool { return w.eng.canSteer(w.captain.ID, nil) && len(w.turns()) == 1 }, "the Captain isn't busy")
-			// This one was told before, and its provider refused it.
-			if err := w.st.ReceiveCrewReports(w.t.Context(), []store.CrewReport{{ID: "old", ThreadID: w.crew.ID, TargetID: w.captain.ID, CreatedAt: time.Now(),
-				Payload: json.RawMessage(`{"message":{"state":"working","summary":"Look now.","delivery":"interrupt"},"shown":true}`)}}); err != nil {
-				w.t.Fatal(err)
-			}
-			w.eng.toldNews.Store("old", w.captain.ID)
+			refused(w)
 			fail(w)
 			_, _ = w.eng.DeliverAgentNotification(context.Background(), AgentNotificationParams{TargetThreadID: w.captain.ID, FromThreadID: w.crew.ID, State: "needs_you", Summary: "Which colour?"})
 		}, got: func(w *newsWorld) string {
@@ -498,7 +510,7 @@ func TestNewsIsToldAgainIfItsTurnWasNotStored(t *testing.T) {
 			if text := c.got(w); strings.Contains(text, "Which colour?") || w.unread() == 0 {
 				t.Fatalf("it was stored after all: %q, %d unread", text, w.unread())
 			}
-			sql(w, `DROP TRIGGER disk_full`)
+			drop(w)
 			for range 3 { // The hub does it each second.
 				if err := w.eng.TellCrewNews(t.Context(), w.captain.ID); err != nil {
 					t.Fatal(err)
