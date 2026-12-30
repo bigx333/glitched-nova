@@ -64,6 +64,17 @@ type BootstrapConfig struct {
 	Daemon          DaemonInfo        `json:"daemon"`
 }
 
+// IsNovadLogin reports whether a request header is for a login at novad, which
+// takes its token in tokenHeader. Without a header of its own for that, it is in
+// Authorization, which otherwise belongs to a proxy in front of novad.
+func IsNovadLogin(header, tokenHeader string) bool {
+	header, tokenHeader = strings.TrimSpace(header), strings.TrimSpace(tokenHeader)
+	if tokenHeader == "" {
+		tokenHeader = "Authorization"
+	}
+	return strings.EqualFold(header, tokenHeader) || strings.EqualFold(header, "X-Nova-Token")
+}
+
 // --- Projects, Worktrees & Environment ---
 
 // Project represents a local repository/workspace collection managed by Nova.
