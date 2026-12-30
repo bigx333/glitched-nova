@@ -479,11 +479,22 @@ func (s *Server) collectCrewLocked(ctx context.Context, hostID string) (found, s
 		was, had := before[r.ThreadID]
 		is, has := links[r.ThreadID]
 		if mayReport(was, had, r.TargetID) || mayReport(is, has, r.TargetID) {
-			// Machines can't answer for each other's reports either.
-			r.ID = hostID + "/" + id
 			if !mayReport(is, has, r.TargetID) {
 				is = was
 			}
+			if r.TargetID == is.CaptainID {
+				// One that the hub gave to that thread, which can't take it.
+				returned, err := s.store.ReturnCrewReport(ctx, id, r.ThreadID, r.TargetID)
+				if err != nil {
+					return len(res.Reports), 0, err
+				}
+				if returned {
+					ids = append(ids, id)
+					continue
+				}
+			}
+			// Machines can't answer for each other's reports either.
+			r.ID = hostID + "/" + id
 			var p orchestrator.CrewReportPayload
 			_ = json.Unmarshal(r.Payload, &p)
 			p.CaptainID = is.CaptainID // not what the machine says

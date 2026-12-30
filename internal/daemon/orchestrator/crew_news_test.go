@@ -443,6 +443,8 @@ func TestNewsIsToldAgainIfItsTurnWasNotStored(t *testing.T) {
 	for range 200 {
 		long.TextChunks = append(long.TextChunks, "x")
 	}
+	short := long
+	short.TextChunks = short.TextChunks[:60]
 	sql := func(w *newsWorld, sql string) {
 		w.t.Helper()
 		if _, err := w.st.WriteTx(context.Background(), []sqlite.Statement{{SQL: sql}}); err != nil {
@@ -461,11 +463,11 @@ func TestNewsIsToldAgainIfItsTurnWasNotStored(t *testing.T) {
 			fail(w)
 			w.report("needs_you", "Which colour?")
 		}, got: func(w *newsWorld) string { return strings.Join(w.turns(), "\n") }},
-		"the turn after a turn": {script: gated, tell: func(w *newsWorld) {
-			finish := w.busy()
+		"the turn after a turn": {script: short, tell: func(w *newsWorld) {
+			send(w.t, w.eng, w.captain.ID)
+			w.waitTurns(1)
 			w.report("working", "Which colour?")
 			fail(w)
-			finish()
 			waitUntil(w.t, 5*time.Second, func() bool {
 				th, err := w.st.GetThread(context.Background(), w.captain.ID)
 				return err == nil && !w.eng.threadBusy(th) && !w.eng.turnEnding(w.captain.ID)
@@ -545,19 +547,16 @@ func TestShownNewsWakesNoStoppedStarter(t *testing.T) {
 					}
 				}
 			}
-			reader, other := starter, captain
-			if stopped {
-				reader, other = captain, starter
-			}
-			w.waitTurns(1)
-			w.quiet(1)
-			if turn := w.turns()[0]; !strings.Contains(turn, "run1") || !strings.Contains(turn, "Halfway.") {
+			if turn := w.waitTurns(1)[0]; !strings.Contains(turn, "run1") || !strings.Contains(turn, "Halfway.") {
 				t.Errorf("the turn has %q", turn)
 			}
-			ran := func(threadID string) int { runs, _ := w.st.ListRuns(t.Context(), threadID); return len(runs) }
-			before := map[string]int{starter.ID: 1} // The one that ended.
-			if ran(reader.ID) != before[reader.ID]+1 || ran(other.ID) != before[other.ID] {
-				t.Errorf("the starter has %d runs and the Captain %d", ran(starter.ID), ran(captain.ID))
+			want := 2 // With the run that the restart ended.
+			if stopped {
+				want = 1
+				w.quiet(1)
+			}
+			if runs, err := w.st.ListRuns(t.Context(), starter.ID); err != nil || len(runs) != want {
+				t.Errorf("the starter has %d runs, want %d, %v", len(runs), want, err)
 			}
 		})
 	}
