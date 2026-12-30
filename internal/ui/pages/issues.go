@@ -1036,25 +1036,13 @@ func (p *Pages) renderIssueDetailPanel(st *state.AppState, id string, states *ui
 									r := rel
 									ui.Row().Key("iss-rel-"+r.ID).Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(theme.Space6)).Children(func() {
 										ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space8)).Children(func() {
-											theme.NeutralChip(string(r.Kind))
+											theme.NeutralChip(state.IssueRelationLabel(r.Kind))
 											theme.Tabular(theme.Mono.Apply(ui.Text(r.TargetCode))).Style(style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
 											theme.Body.Apply(ui.Text(r.TargetTitle)).Style(style.TextColor(p.TextSecondary), style.SingleLine(true))
 										})
-										theme.Button("iss-rel-del-"+r.ID, theme.ButtonSpec{Variant: theme.ButtonGhost, Size: theme.SizeCompact, Icon: "xmark", Tooltip: "Remove relation"}).OnClick(func() {
-											relID := r.ID
-											runRPC(st, func(ctx context.Context) error {
-												return st.Backend.Call(ctx, protocol.MethodIssueRelationDelete, protocol.IDParams{ID: relID}, nil)
-											}, func(err error) {
-												if err != nil {
-													st.PushToast(state.ToastError, "Remove relation failed", err.Error())
-													return
-												}
-												if idx := slices.IndexFunc(st.Issues, func(x protocol.Issue) bool { return x.ID == id }); idx >= 0 {
-													st.Issues[idx].Relations = slices.DeleteFunc(st.Issues[idx].Relations, func(x protocol.IssueRelation) bool { return x.ID == relID })
-													st.Touch(state.DomainData)
-												}
-											})
-										})
+										theme.Button("iss-rel-del-"+r.ID, theme.ButtonSpec{Variant: theme.ButtonGhost, Size: theme.SizeCompact, Icon: "xmark", Tooltip: "Remove relation"}).
+											Disabled(st.RemovingIssueRelation(r.ID)).
+											OnClick(func() { st.RemoveIssueRelation(id, r.ID) })
 									})
 								}
 							}
@@ -1066,18 +1054,12 @@ func (p *Pages) renderIssueDetailPanel(st *state.AppState, id string, states *ui
 								return is.NewRelationKind.Get() != ""
 							}, func(m *ui.Menu) {
 								cur := is.NewRelationKind.Peek()
-								for _, k := range []protocol.IssueRelationKind{
-									protocol.IssueRelationBlocks,
-									protocol.IssueRelationBlockedBy,
-									protocol.IssueRelationRelated,
-									protocol.IssueRelationDuplicate,
-								} {
-									kind := k
-									m.Item(string(kind)).Radio(cur == kind).OnClick(func() {
+								for _, kind := range state.IssueRelationKinds {
+									m.Item(state.IssueRelationLabel(kind)).Radio(cur == kind).OnClick(func() {
 										is.NewRelationKind.Set(kind)
 									})
 								}
-							}, func() string { return string(is.NewRelationKind.Get()) }, pal)
+							}, func() string { return state.IssueRelationLabel(is.NewRelationKind.Get()) }, pal)
 
 							renderThreadFilterMenu("iss-rel-target", "Target", is.NewRelationTargetID, func(m *ui.Menu) {
 								curTarget := is.NewRelationTargetID.Peek()
@@ -1108,49 +1090,8 @@ func (p *Pages) renderIssueDetailPanel(st *state.AppState, id string, states *ui
 							}, pal)
 
 							subtleActionButton("iss-rel-add-btn", "plus", "Add Relation", false, func() {
-								targetID := strings.TrimSpace(is.NewRelationTargetID.Peek())
-								if targetID == "" || targetID == id {
-									return
-								}
-								kind := is.NewRelationKind.Peek()
-								if kind == "" {
-									kind = protocol.IssueRelationRelated
-								}
-								var created protocol.IssueRelation
-								is.sending.Run(st, "relation", func(ctx context.Context) error {
-									return st.Backend.Call(ctx, protocol.MethodIssueRelationAdd, protocol.IssueRelationAddParams{
-										IssueID:       id,
-										TargetIssueID: targetID,
-										Kind:          kind,
-									}, &created)
-								}, func(err error) {
-									if err != nil {
-										st.PushToast(state.ToastError, "Add relation failed", err.Error())
-										return
-									}
-									if created.TargetIssueID == "" {
-										created.TargetIssueID = targetID
-									}
-									if created.Kind == "" {
-										created.Kind = kind
-									}
-									if created.TargetCode == "" || created.TargetTitle == "" {
-										for _, other := range st.Issues {
-											if other.ID == created.TargetIssueID {
-												created.TargetCode = nonEmpty(created.TargetCode, other.Code)
-												created.TargetTitle = nonEmpty(created.TargetTitle, other.Title)
-												break
-											}
-										}
-									}
-									if idx := slices.IndexFunc(st.Issues, func(x protocol.Issue) bool { return x.ID == id }); idx >= 0 && created.ID != "" {
-										st.Issues[idx].Relations = append(st.Issues[idx].Relations, created)
-										st.Touch(state.DomainData)
-									}
-									is.NewRelationTargetID.Set("")
-									st.PushToast(state.ToastSuccess, "Relation added", string(kind))
-								})
-							}).Disabled(is.sending.Has("relation"))
+								st.AddIssueRelation(id, is.NewRelationTargetID.Peek(), is.NewRelationKind.Peek(), func() { is.NewRelationTargetID.Set("") })
+							}).Disabled(st.AddingIssueRelation(id))
 						})
 					})
 

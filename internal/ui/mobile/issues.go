@@ -31,6 +31,7 @@ type issuesUI struct {
 
 	filters issueFilters
 	picking issuePicking
+	relate  issueRelate
 
 	stateSheet, prioritySheet, labelsSheet *ui.Signal[bool]
 
@@ -43,13 +44,13 @@ func newIssuesUI() *issuesUI {
 	return &issuesUI{
 		open: ui.NewSignal(""), search: ui.NewSignal(""), project: ui.NewSignal(""),
 		more: make(map[string]int), moreRev: ui.NewSignal(0), scroll: ui.NewScrollState(), refreshing: ui.NewSignal(false),
-		filters: newIssueFilters(), picking: newIssuePicking(), stateSheet: ui.NewSignal(false), prioritySheet: ui.NewSignal(false), labelsSheet: ui.NewSignal(false),
+		filters: newIssueFilters(), picking: newIssuePicking(), relate: newIssueRelate(), stateSheet: ui.NewSignal(false), prioritySheet: ui.NewSignal(false), labelsSheet: ui.NewSignal(false),
 		formSheet: ui.NewSignal(false), formFor: ui.NewSignal(""), forms: make(map[string]*issueForm),
 	}
 }
 
 func (is *issuesUI) sheets() []*ui.Signal[bool] {
-	return []*ui.Signal[bool]{is.stateSheet, is.prioritySheet, is.labelsSheet, is.formSheet, is.filters.open, is.picking.sheet}
+	return []*ui.Signal[bool]{is.stateSheet, is.prioritySheet, is.labelsSheet, is.formSheet, is.filters.open, is.picking.sheet, is.relate.open}
 }
 
 func (is *issuesUI) closeSheets() {
@@ -488,6 +489,11 @@ func renderIssueScreen(st *state.AppState, s *Shell, id string) {
 					})
 					renderIssueDescription(s, issue)
 					ui.Dynamic(func() {
+						if iss := issue(); iss != nil {
+							renderIssueRelations(st, is, iss)
+						}
+					})
+					ui.Dynamic(func() {
 						_ = st.Track(state.DomainThreads)
 						if iss := issue(); iss != nil {
 							renderIssueLinks(st, s, iss)
@@ -669,7 +675,8 @@ func textBox(key string, value *ui.Signal[string], placeholder, label string, mi
 type issueForm struct {
 	was            protocol.Issue // what is edited, as it was when the form opened
 	title, desc    *ui.Signal[string]
-	project, state *ui.Signal[string] // of a new issue, as is the priority
+	project, state *ui.Signal[string] // of a new issue, as are the two below
+	assignee       *ui.Signal[string]
 	priority       *ui.Signal[protocol.IssuePriority]
 	busy           *ui.Signal[bool]
 	problem        *ui.Signal[string] // why it was not saved
@@ -678,13 +685,14 @@ type issueForm struct {
 func newIssueForm(was protocol.Issue) *issueForm {
 	return &issueForm{
 		was: was, title: ui.NewSignal(was.Title), desc: ui.NewSignal(was.Description),
-		project: ui.NewSignal(was.ProjectID), state: ui.NewSignal(was.StateID), priority: ui.NewSignal(was.Priority),
+		project: ui.NewSignal(was.ProjectID), state: ui.NewSignal(was.StateID), assignee: ui.NewSignal(was.Assignee), priority: ui.NewSignal(was.Priority),
 		busy: ui.NewSignal(false), problem: ui.NewSignal(""),
 	}
 }
 
 func (f *issueForm) written() bool {
-	return f.title.Peek() != f.was.Title || f.desc.Peek() != f.was.Description || f.priority.Peek() != f.was.Priority
+	return f.title.Peek() != f.was.Title || f.desc.Peek() != f.was.Description || f.priority.Peek() != f.was.Priority ||
+		f.assignee.Peek() != f.was.Assignee
 }
 
 // openIssueForm opens the form of the issue id, or of a new one. It has what
@@ -787,6 +795,9 @@ func renderIssueForm(st *state.AppState, is *issuesUI, key string, f *issueForm)
 					}
 					return out
 				}, st)
+				sheetInset().Children(func() {
+					Field("mobile-issue-assignee", f.assignee, FieldSpec{Label: "Assignee"}).Placeholder("Optional")
+				})
 			}
 		})
 	})
@@ -839,7 +850,7 @@ func saveIssueForm(st *state.AppState, is *issuesUI, key string, f *issueForm) {
 	}
 	call, epoch := st.PinHub().Call, st.HubEpoch()
 	var got protocol.Issue
-	made := protocol.IssueCreateParams{Title: title, Description: desc, Priority: f.priority.Peek(), ProjectID: f.project.Peek(), StateID: f.state.Peek()}
+	made := protocol.IssueCreateParams{Title: title, Description: desc, Priority: f.priority.Peek(), ProjectID: f.project.Peek(), StateID: f.state.Peek(), Assignee: strings.TrimSpace(f.assignee.Peek())}
 	work := func(ctx context.Context) (err error) {
 		got, err = state.CreateIssue(ctx, call, made)
 		return err

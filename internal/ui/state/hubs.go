@@ -239,6 +239,7 @@ func (s *AppState) ResetForHubSwitch() {
 	s.resetRenames()
 	s.settingPicks = nil
 	s.keepUnansweredIssueEdits()
+	s.issueSending = InFlight{}
 	s.todoEdits, s.todoErrors = nil, nil
 	s.pendingChatQuotes = nil
 	s.ProvidersLoaded = false

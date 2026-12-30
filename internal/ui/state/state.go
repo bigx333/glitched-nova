@@ -295,6 +295,7 @@ type AppState struct {
 	// ChangeThreadSettings).
 	settingPicks map[string]*settingPicks
 	issueEdits   map[issueOnHub]*issueEdits
+	issueSending InFlight // of relations
 
 	// todoEdits has the unanswered changes of to-dos per thread and todoErrors
 	// why the last one failed (see ChangeThreadTodo).

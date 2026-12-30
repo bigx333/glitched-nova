@@ -458,6 +458,16 @@ func galLabeled(n int) []protocol.Issue {
 	return out
 }
 
+// galRelated are issues of which the first relates to two others.
+func galRelated() []protocol.Issue {
+	out := galLabeled(4)
+	out[0].Relations = []protocol.IssueRelation{
+		{ID: "r1", IssueID: "i0", TargetIssueID: "i2", TargetCode: "CAP-91", TargetTitle: out[2].Title, Kind: protocol.IssueRelationBlockedBy},
+		{ID: "r2", IssueID: "i0", TargetIssueID: "gone", TargetCode: "CAP-12", TargetTitle: "Measure the rows of long lists only once", Kind: protocol.IssueRelationDuplicate},
+	}
+	return out
+}
+
 // composerScenes are the composer's states on a small and a usual phone.
 func composerScenes() []mobileScene {
 	var out []mobileScene
@@ -932,6 +942,26 @@ func mobileGalleryScenes() []mobileScene {
 			g.sh.issues.filters.open.Set(true)
 		})},
 		{name: "issues-filtered", setup: issuesScene(galLabeled(4), func(g *mobileGallery) { g.sh.issues.filters.label.Set("bug") })},
+		{name: "issue-relations-320", setup: issuesScene(galRelated(), func(g *mobileGallery) {
+			g.tt.Resize(320, 640)
+			openGalIssue(g)
+			g.tt.Scroll(ui.Point{X: 160, Y: 400}, 0, 560)
+		})},
+		{name: "issue-relate-320", setup: issuesScene(galRelated(), func(g *mobileGallery) {
+			g.tt.Resize(320, 640)
+			openGalIssue(g)
+			g.sh.issues.relate.open.Set(true)
+		})},
+		{name: "issue-relate", setup: issuesScene(galRelated(), func(g *mobileGallery) {
+			openGalIssue(g)
+			g.sh.issues.relate.open.Set(true)
+		})},
+		{name: "issue-new-end-320", setup: issuesScene(galIssues(2), func(g *mobileGallery) {
+			g.tt.Resize(320, 640)
+			openIssueForm(g.st, g.sh.issues, "")
+			g.settle()
+			g.tt.Scroll(ui.Point{X: 160, Y: 400}, 0, 2000)
+		})},
 		{name: "issues-picking-320", setup: issuesScene(galLabeled(4), func(g *mobileGallery) {
 			g.tt.Resize(320, 640)
 			g.sh.issues.picking.start("i1")
