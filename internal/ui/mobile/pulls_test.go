@@ -24,6 +24,7 @@ type phonePullHub struct {
 	diffs    int   // how often it was asked for them
 	done     []any // the changes it was asked for
 	fail     error
+	during   func() // runs while it posts a comment or opens a pull request
 }
 
 func (h *phonePullHub) ListPulls(context.Context, protocol.PRListParams) (protocol.PRListResult, error) {
@@ -62,9 +63,15 @@ func (h *phonePullHub) Call(ctx context.Context, method string, params, result a
 		h.done = append(h.done, p)
 		made := protocol.PullRequest{ID: "acme/capy-swarm#50", Number: 50, Title: p.Title, RepoFullName: "acme/capy-swarm", State: protocol.PullStateOpen}
 		h.pulls = append(h.pulls, made)
+		if h.during != nil {
+			h.during()
+		}
 		return copyJSON(made, result)
 	case protocol.PRMergeParams, protocol.PRActionParams, protocol.PRCommentParams, protocol.PRReviewParams, protocol.PRMarkViewedParams:
 		h.done = append(h.done, p)
+		if _, ok := p.(protocol.PRCommentParams); ok && h.during != nil {
+			h.during()
+		}
 		return nil
 	}
 	return h.mockMobileBackend.Call(ctx, method, params, result)
