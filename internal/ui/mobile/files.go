@@ -599,7 +599,7 @@ func renderFileView(st *state.AppState, s *Shell, f *openFile, scroll *ui.Scroll
 			fileProblem(st, f)
 			ui.DynamicOn(func() bool { return f.leftBehind(st) }, func(left bool) {
 				if left {
-					Notice(theme.ToneWarning, "This thread has moved. This file is still in its old folder.")
+					Notice(theme.ToneWarning, panes.LeftBehindText)
 				}
 			})
 			ui.DynamicOn(func() [3]string {

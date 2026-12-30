@@ -168,6 +168,9 @@ func CreateFile(st *state.AppState, threadID, hostID, rootPath, content string, 
 // IsMissing says that a file or folder couldn't be read as it isn't there.
 func IsMissing(err error) bool { return isNotFoundErr(err) }
 
+// LeftBehindText says that a file is open where its thread has moved away from.
+const LeftBehindText = "This thread has moved. This file is still in its old folder."
+
 // IsFolderMissing says that not even the folder of the thread is there.
 func IsFolderMissing(err error) bool {
 	return isNotFoundErr(err) && strings.Contains(err.Error(), "workspace fs: resolve root")
@@ -175,6 +178,14 @@ func IsFolderMissing(err error) bool {
 
 // FileErrText says in the user's words why a file or folder can't be read.
 func FileErrText(err error) string { return fileErrText(err) }
+
+// OpenFileErrText is FileErrText for a file that was read before from its folder.
+func OpenFileErrText(err error) string {
+	if IsFolderMissing(err) {
+		return "The folder that this file was in isn't there any more."
+	}
+	return fileErrText(err)
+}
 
 // FileIcon is the icon of a file or folder.
 func FileIcon(path string, isDir bool) string { return fileIconName(path, isDir) }
