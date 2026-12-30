@@ -1,6 +1,7 @@
 package server_test
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -304,9 +305,44 @@ func TestTwoListsWithAnOldCopy(t *testing.T) {
 			t.Errorf("the %s list names %s, want %s", list, there[0].ID, c.ProjectID)
 		}
 	}
+	// Apps read the machine again, whose kept projects are fewer now.
+	events, _, err := st.EventSink().ListEventsAfter(ctx, "", 0, 1000, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := events[len(events)-3:]
+	if !slices.ContainsFunc(last, func(e store.StoredEvent) bool {
+		var h protocol.HintEvent
+		return json.Unmarshal(e.Payload, &h) == nil && h.Table == protocol.TableHosts && h.EntityID == c.HostID
+	}) {
+		t.Errorf("after the link the apps were told %+v", last)
+	}
 	second := f.second(t)
 	if err := st.LinkProjectCopy(ctx, store.ProjectCopy{HostID: c.HostID, CopyID: c.CopyID, ProjectID: second}); err == nil {
 		t.Error("a copy is of two projects")
+	}
+}
+
+// A list names the hub's project once the copy is recorded, also if the connection
+// can't use that yet and closes.
+func TestAListWithACopyThatTheConnectionCantUse(t *testing.T) {
+	f := newVMCaptainFixture(t, 0)
+	ctx, st := t.Context(), f.hub.Store()
+	c := f.copyOf(t, f.kirk.HostID)
+	old := must[protocol.Project](t, "the VM's project")(f.vms[0].Store().GetProject(ctx, c.CopyID))
+	old.RootPath = "/home/vm/.glitched-nova/clones/app"
+	sqlOn(t, st, `UPDATE schema_migrations SET applied_at = ?`, time.Now().Add(time.Hour).UnixNano())
+	// The table takes a link, but fails when one is read whole.
+	sqlOn(t, st, `DROP TABLE project_copies`)
+	sqlOn(t, st, `CREATE TABLE links (host_id, copy_id, project_id, created_at)`)
+	sqlOn(t, st, `CREATE VIEW project_copies AS SELECT host_id, copy_id, project_id, created_at, json_extract(copy_id, '$') AS root_path FROM links`)
+	sqlOn(t, st, `CREATE TRIGGER link INSTEAD OF INSERT ON project_copies BEGIN INSERT INTO links VALUES (NEW.host_id, NEW.copy_id, NEW.project_id, NEW.created_at); END`)
+	there := []protocol.Project{old}
+	if f.hub.RecordOldCopiesForTest(ctx, c.HostID, there); there[0].ID != c.ProjectID {
+		t.Errorf("the list names %s, want %s", there[0].ID, c.ProjectID)
+	}
+	if h, err := st.GetHost(ctx, c.HostID); err != nil || h.Status != protocol.HostStatusOffline {
+		t.Errorf("the machine is %s, %v", h.Status, err)
 	}
 }
 

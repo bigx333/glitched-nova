@@ -24,15 +24,16 @@ func (s *Server) recordCopy(ctx context.Context, hostID, projectID string, there
 	}
 	ctx = context.WithoutCancel(ctx) // The link and who uses it belong together.
 	err := s.store.LinkProjectCopy(ctx, store.ProjectCopy{HostID: hostID, CopyID: there.ID, ProjectID: projectID, RootPath: there.RootPath})
-	if err == nil {
-		err = s.hosts.ProjectCopiesChanged(ctx, hostID)
-	}
 	if err != nil {
 		slog.Warn("a machine's copy of a project stays a project of its own", "host", hostID, "project", projectID, "err", err)
 		return false
 	}
+	if err := s.hosts.ProjectCopiesChanged(ctx, hostID); err != nil { // The next connection uses the link.
+		slog.Warn("closed the connection to a machine, as its copies can't be read", "host", hostID, "err", err)
+	}
 	// Apps then read the machine's threads again, which names the hub's project.
 	s.engine.EmitHint(ctx, protocol.TableProjects, protocol.HintUpdate, projectID, protocol.HintScopes{ProjectID: projectID})
+	s.engine.EmitHint(ctx, protocol.TableHosts, protocol.HintUpdate, hostID, protocol.HintScopes{HostID: hostID})
 	s.engine.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, "", protocol.HintScopes{HostID: hostID, ProjectID: projectID})
 	return true
 }
