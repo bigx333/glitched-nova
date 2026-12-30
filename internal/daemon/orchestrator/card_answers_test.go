@@ -627,6 +627,38 @@ func TestCardAnswer_AwaitedWhenItsTurnEnds(t *testing.T) {
 	})
 }
 
+// The end of a turn takes the run off the session before it stores that. A call
+// that asks in between is about to be dropped, so it doesn't get the answer.
+func TestCardAnswer_CollectedAsItsTurnEnds(t *testing.T) {
+	ctx := context.Background()
+	r := newCardRig(t, true, heldTurn())
+	r.eng.answerCollectGrace = time.Hour
+	r.start()
+	r.waitHeld()
+	card := r.card(protocol.RequestKindClarify, true)
+	r.answer(card.ID)
+	r.waitState(card.ID, store.AnswerAwaited)
+
+	as := r.eng.liveSession(r.th.ID)
+	setRun := func(id string) {
+		as.mu.Lock()
+		defer as.mu.Unlock()
+		as.activeRunID = id
+	}
+	setRun("")
+	res, err := r.eng.CollectRequest(ctx, protocol.RequestCollectParams{ID: card.ID})
+	if err != nil || res.Collected {
+		t.Errorf("collected by a call whose turn is over: %+v, %v", res, err)
+	}
+	if got, err := r.st.RequestAnswerState(ctx, card.ID); err != nil || got != store.AnswerOwed {
+		t.Errorf("the answer is %q, %v, want it owed", got, err)
+	}
+	setRun(card.RunID)
+	r.release()
+	r.waitState(card.ID, store.AnswerDelivered)
+	r.wantOnce(cardAnswer, 1)
+}
+
 // A follow-up turn goes on with the run of the turn before, whose tool calls are
 // over all the same.
 func TestCardAnswer_AwaitedByTheTurnBefore(t *testing.T) {

@@ -142,6 +142,12 @@ func (e *Engine) CollectRequest(ctx context.Context, p protocol.RequestCollectPa
 		return out, err
 	case answered:
 		runID := e.activeRun(req.ThreadID)
+		if runID == "" && req.RunID != "" {
+			// The turn that made the call is ending, and the call may be gone
+			// with it. That end sends the answer, or else releaseAnswer does.
+			_, err = e.store.MoveRequestAnswer(ctx, req.ID, store.AnswerAwaited, store.AnswerOwed)
+			break
+		}
 		if runID == "" { // Nothing that could confirm it.
 			out.Collected, err = e.store.MoveRequestAnswer(ctx, req.ID, store.AnswerAwaited, store.AnswerDelivered)
 			break
