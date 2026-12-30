@@ -64,10 +64,14 @@ func (p SandboxDeletePreview) MayLoseMessages() bool {
 	return p.Copy == SandboxCopyFailed || (p.Copy == SandboxCopyAsleep && p.KeptThreads > 0)
 }
 
-// Consequences says in plain sentences what deleting the sandbox does.
+// Consequences says in plain sentences what deleting the sandbox does, or
+// removing it if Nova can't delete it.
 func (p SandboxDeletePreview) Consequences() string {
 	if p.Copy == SandboxCopyGone {
 		return "This sandbox no longer exists at its provider. " + p.kept()
+	}
+	if p.OnlyRemove {
+		return p.RemovalConsequences()
 	}
 	out := []string{"This can't be undone. Everything that is only on the sandbox is lost: files, uncommitted and unpushed work, and any issues, memories, automations and Drive files kept there."}
 	if p.WorkingThreads > 0 {
@@ -108,7 +112,7 @@ func (p SandboxDeletePreview) RemovalConsequences() string {
 	if p.MadeWith != "" {
 		out[0] = fmt.Sprintf("Nova can't delete this sandbox at boat.dev, because it isn't signed in to the account that made it. To delete it, sign in as %s first.", p.MadeWith)
 	}
-	out = append(out, "This only removes it from Nova. Nothing is deleted at boat.dev: if the machine still exists there, it keeps running and may cost money.")
+	out = append(out, "This only removes it from Nova. The machine isn't deleted at boat.dev: if it still exists there, it keeps running and may cost money.")
 	kept := p.kept()
 	if p.MayLoseMessages() {
 		kept += " Messages that Nova has no copy of stay only on the machine."
