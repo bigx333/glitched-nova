@@ -283,12 +283,16 @@ func (s *Server) joinCrewElsewhere(ctx context.Context, captainID, threadID, hos
 	if captain.Kind != protocol.ThreadKindCaptain {
 		return refuse(protocol.ErrCodeInvalidRequest, "thread %q isn't a Captain", captainID)
 	}
-	if host, err := s.hosts.GetHost(ctx, protocol.HostGetParams{ID: hostID}); err != nil {
-		return err
-	} else if host.Kind == protocol.HostKindSandbox {
-		if err := s.noCaptainOn(ctx, hostID, captainID); err != nil {
+	done, err := s.placements.place(hostID, true, func() error {
+		host, err := s.hosts.GetHost(ctx, protocol.HostGetParams{ID: hostID})
+		if err != nil || host.Kind != protocol.HostKindSandbox {
 			return err
 		}
+		return s.noCaptainOn(ctx, hostID, captainID)
+	})
+	defer done()
+	if err != nil {
+		return err
 	}
 	th, err := s.threadAnywhere(ctx, threadID)
 	if err != nil {

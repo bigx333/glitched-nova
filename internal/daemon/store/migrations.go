@@ -1234,6 +1234,13 @@ var schemaMigrations = []Migration{
 			)`,
 		},
 	},
+	{
+		Version: 27,
+		Name:    "queued_message_settings",
+		Statements: []string{
+			`ALTER TABLE queued_messages ADD COLUMN settings_json TEXT`,
+		},
+	},
 }
 
 func (s *Store) migrate(ctx context.Context) error {
