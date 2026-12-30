@@ -182,7 +182,7 @@ func (s *Store) ReceiveCrewReports(ctx context.Context, reports []CrewReport, ru
 			Args: []any{r.ID, r.ThreadID, r.TargetID, string(r.Payload), r.CreatedAt.UnixNano()},
 		})
 	}
-	_, err := s.WriteTx(ctx, append(stmts, settleQuestions()))
+	_, err := s.WriteTx(ctx, stmts)
 	return err
 }
 
@@ -221,20 +221,6 @@ func (s *Store) MarkCrewReportsDelivered(ctx context.Context, targetID string, i
 	return err
 }
 
-// AnswerCrewQuestions is done with what a crew thread asked before at, also if
-// it only arrives later: the time stays, in a row that nobody gets.
-func (s *Store) AnswerCrewQuestions(ctx context.Context, threadID string, at time.Time) error {
-	_, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `INSERT INTO crew_inbox (id, thread_id, target_id, payload_json, created_at, delivered_at) VALUES ('answered:' || ?1, ?1, '', '{}', ?2, ?3)
-		ON CONFLICT(id) DO UPDATE SET created_at = MAX(created_at, excluded.created_at), delivered_at = excluded.delivered_at`,
-		Args: []any{threadID, at.UnixNano(), nowUTC().UnixNano()}}, settleQuestions()})
-	return err
-}
-
-func settleQuestions() sqlite.Statement {
-	return sqlite.Statement{SQL: `UPDATE crew_inbox SET delivered_at = ? WHERE delivered_at IS NULL AND json_extract(payload_json, '$.message.state') = 'needs_you'
-		AND created_at < (SELECT a.created_at FROM crew_inbox a WHERE a.id = 'answered:' || crew_inbox.thread_id)`, Args: []any{nowUTC().UnixNano()}}
-}
-
 // untoldRunEnd notes, with the end of a crew thread's run, that its news isn't
 // stored yet. The note is in crew_inbox as if delivered, so nobody gets it.
 func untoldRunEnd(threadID, runID string, now int64) sqlite.Statement {
@@ -243,10 +229,10 @@ func untoldRunEnd(threadID, runID string, now int64) sqlite.Statement {
 		Args: []any{runID, now, now, threadID}}
 }
 
-// UntoldRunEnds returns the ended runs of crew whose news was never stored.
+// UntoldRunEnds returns the completed and failed runs of crew whose news was never stored.
 func (s *Store) UntoldRunEnds(ctx context.Context) ([]protocol.Run, error) {
 	rows, err := s.readQuery(ctx, `SELECT id, thread_id, ordinal, provider_id, provider_session_id, model_id, status, error, usage_json, started_at, completed_at
-		FROM runs WHERE id IN (SELECT substr(id, 5) FROM crew_inbox WHERE id >= 'end:' AND id < 'end;') ORDER BY completed_at, ordinal`)
+		FROM runs WHERE id IN (SELECT substr(id, 5) FROM crew_inbox WHERE id >= 'end:' AND id < 'end;') AND status IN ('completed', 'failed') ORDER BY completed_at, ordinal`)
 	if err != nil {
 		return nil, err
 	}

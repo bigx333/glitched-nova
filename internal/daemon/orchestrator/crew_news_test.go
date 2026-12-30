@@ -396,20 +396,6 @@ func TestNewsPassedUpToAnotherMachineIsFromOneOfItsOwn(t *testing.T) {
 	}
 }
 
-func TestFinalReportSettlesTheQuestion(t *testing.T) {
-	w := newNewsWorld(t, gated)
-	finish := w.busy()
-	if _, err := w.eng.DeliverAgentNotification(t.Context(), AgentNotificationParams{TargetThreadID: w.captain.ID, FromThreadID: w.crew.ID, FromTitle: "Worker", State: "needs_you", Summary: "Which colour?", Delivery: "queue"}); err != nil {
-		t.Fatal(err)
-	}
-	w.report("final", "Found it: blue.")
-	finish()
-	if turn := w.waitTurns(2)[1]; strings.Contains(turn, "Which colour?") || !strings.Contains(turn, "Found it") {
-		t.Errorf("the Captain got %q", turn)
-	}
-	waitUntil(t, 5*time.Second, func() bool { return w.unread() == 0 }, "the question stays unread")
-}
-
 // The daemon stops after it stored a run's end, and before it stored its news.
 func TestRunEndOutlivesTheDaemon(t *testing.T) {
 	w := newNewsWorld(t)

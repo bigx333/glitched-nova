@@ -956,9 +956,9 @@ func (r *CaptainReactor) handleThreadRunEnd(threadID, runID string, status proto
 		}
 	}
 
-	// Its own final report has the news already.
+	// Its own final report has the news already, but not that of the runs it took over.
 	target := firstNonEmpty(parent.ID, captain.ParentThreadID, captain.CaptainID)
-	if v, ok := r.engine.finalReports.Load(threadID); ok && status == protocol.RunStatusCompleted && v == runID+" "+target {
+	if v, ok := r.engine.finalReports.Load(threadID); ok && status == protocol.RunStatusCompleted && v == runID+" "+target && len(runs) == 1 {
 		told()
 		return
 	}
