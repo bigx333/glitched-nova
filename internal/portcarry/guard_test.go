@@ -118,7 +118,7 @@ func TestGuardLetsOnlyItsWebViewIn(t *testing.T) {
 		"a used address":           func() (int, string, http.Header) { return get(t, other, used) },
 		"an address replaced":      func() (int, string, http.Header) { return get(t, other, first) },
 		"an address made up":       func() (int, string, http.Header) { return get(t, other, root+enterPath[1:]) },
-		"another name of the host": func() (int, string, http.Header) { return get(t, own, root, "Host", "evil.example") },
+		"another name of the host": func() (int, string, http.Header) { return get(t, other, root, "Host", "evil.example", "Cookie", g.name+"="+g.pass) },
 		"a service worker":         func() (int, string, http.Header) { return get(t, own, root, "Service-Worker", "script") },
 	} {
 		if got, body, _ := code(); got != http.StatusForbidden {
@@ -137,7 +137,7 @@ func TestGuardShowsNothingBeforeTheOldDataIsDeleted(t *testing.T) {
 	c := webView()
 	for range 2 {
 		code, body, header := get(t, c, g.Address(url.URL{Path: "/"}))
-		if code != 200 || nextTicket.FindString(body) == "" || header.Get("Clear-Site-Data") != `"storage"` {
+		if code != 200 || nextTicket.FindString(body) == "" || header.Get("Clear-Site-Data") != `"cache", "storage"` {
 			t.Fatalf("it shows %d %q", code, body)
 		}
 	}

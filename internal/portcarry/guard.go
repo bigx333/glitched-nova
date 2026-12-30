@@ -146,7 +146,7 @@ func (g *Guarded) enter(w http.ResponseWriter, r *http.Request, ticket string) {
 	if !g.wiped {
 		nonce := rand.Text()
 		h.Set("Content-Security-Policy", "default-src 'none'; script-src 'nonce-"+nonce+"'")
-		h.Set("Clear-Site-Data", `"storage"`)
+		h.Set("Clear-Site-Data", `"cache", "storage"`)
 		h.Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = io.WriteString(w, strings.NewReplacer("{{nonce}}", nonce, "{{next}}", g.newTicket(true)).Replace(wipePage))
 		return
