@@ -600,9 +600,9 @@ func TestFourTabNavigation(t *testing.T) {
 		t.Fatalf("expected Captain row visible in Agents tab")
 	}
 
-	tapByLabel(t, tt, "Machines")
-	if sh.ActiveTab != TabMachines {
-		t.Fatalf("expected TabMachines after tapping Machines, got %d", sh.ActiveTab)
+	tapByLabel(t, tt, "More")
+	if sh.ActiveTab != TabMore {
+		t.Fatalf("expected TabMore after tapping More, got %d", sh.ActiveTab)
 	}
 
 	tapByLabel(t, tt, "Inbox")
@@ -861,7 +861,7 @@ func TestAppearanceAccentSwatchAndSandboxToggle(t *testing.T) {
 	hubs := &mockMobileHubs{}
 	st := seededAppState(be, hubs)
 	sh := NewShell()
-	sh.ActiveTab = TabMachines
+	sh.OpenMachines()
 	sh.MachinesFetched = true
 	sh.HubsFetched = true
 
@@ -1282,7 +1282,7 @@ func TestMobileSettingsWindCompactCLIUpdatesAndUpdateSheet(t *testing.T) {
 	hubs := &mockMobileHubs{}
 	st := seededAppState(be, hubs)
 	sh := NewShell()
-	sh.ActiveTab = TabMachines
+	sh.OpenMachines()
 	sh.MachinesFetched = true
 	sh.HubsFetched = true
 
@@ -3289,7 +3289,7 @@ func TestMobileSandboxesLinkedCaptainRow(t *testing.T) {
 	}
 
 	sh := NewShell()
-	sh.ActiveTab = TabMachines
+	sh.OpenMachines()
 	sh.MachinesFetched = true
 	sh.HubsFetched = true
 	tt := newPhoneTester(st, sh)
@@ -3562,7 +3562,7 @@ func TestMobileReactiveHygieneAndComposerScrollPreservation(t *testing.T) {
 	tt := newPhoneTester(st, sh)
 
 	// Walk through main tabs so all major sections are exercised for reactive hygiene.
-	for _, tab := range []string{"Chat", "Agents", "Machines", "Inbox"} {
+	for _, tab := range []string{"Chat", "Agents", "More", "Inbox"} {
 		tapByLabel(t, tt, tab)
 		tt.Frame()
 	}
@@ -3638,7 +3638,7 @@ func TestMobileMachinesUnifiedListDedupesAndSwitchesHub(t *testing.T) {
 		protocol.Host{ID: "peer-ssh", Name: "ssh-runner", Kind: protocol.HostKindMachine, Transport: protocol.HostTransportSSH, Status: protocol.HostStatusError},
 	)
 	sh := NewShell()
-	sh.ActiveTab = TabMachines
+	sh.OpenMachines()
 	sh.MachinesFetched = true
 	sh.HubsFetched = true
 	tt := newPhoneTester(st, sh)
@@ -3669,7 +3669,7 @@ func TestMobileMachinesUnifiedListDedupesAndSwitchesHub(t *testing.T) {
 	}
 
 	sh2 := NewShell()
-	sh2.ActiveTab = TabMachines
+	sh2.OpenMachines()
 	sh2.MachinesFetched = true
 	sh2.HubsFetched = true
 	tt2 := newPhoneTester(st, sh2)
@@ -3869,7 +3869,7 @@ func TestMobileMachinesBoatClientlessSignIn(t *testing.T) {
 	}
 
 	sh := NewShell()
-	sh.ActiveTab = TabMachines
+	sh.OpenMachines()
 	sh.MachinesFetched = true
 	sh.HubsFetched = true
 	tt := newPhoneTester(st, sh)

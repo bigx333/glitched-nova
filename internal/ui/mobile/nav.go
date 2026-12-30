@@ -1,0 +1,145 @@
+package mobile
+
+import (
+	"slices"
+
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+
+	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/theme"
+)
+
+// place is what the user is looking at. Back leads to the places before it.
+type place struct {
+	tab       int
+	page      PageRef // on More
+	issue     string
+	thread    string // over the others
+	composing bool   // a new thread, over the others
+	last      string // the chat of the Chat tab
+}
+
+// root says that the place is a tab itself, with nothing opened on it.
+func (p place) root() bool {
+	return p.page == PageRef{} && p.issue == "" && p.thread == "" && !p.composing
+}
+
+type visited struct {
+	place
+	scroll *ui.ScrollState
+}
+
+func (s *Shell) currentPlace(st *state.AppState) place {
+	p := place{tab: s.ActiveTab, issue: s.issues.open.Get(), thread: s.ActiveThreadID}
+	p.composing = s.ComposingNew && p.thread == ""
+	if p.tab == TabMore && findPage(s.Page.Key) != nil {
+		p.page = s.Page
+	}
+	if p.tab == TabChat && p.root() {
+		p.last = s.chatTabThreadID(st)
+	}
+	return p
+}
+
+// followPlace notes where the user went, whatever led there: a tap, a link or
+// a notification. What opens over a place adds to the way back; a tab begins
+// anew.
+func (s *Shell) followPlace(st *state.AppState) {
+	now, was, scroll := s.currentPlace(st), s.at, s.scroll
+	if s.placed && now == was {
+		return
+	}
+	first := !s.placed
+	s.at, s.placed, s.scroll = now, true, nil
+	switch {
+	case first:
+	case now.root():
+		s.trail = nil
+	case was.composing && now.thread != "", was.thread != now.thread && st.LaunchedThread(was.thread) == now.thread:
+		// The new thread or the launch became this chat.
+	default:
+		if (was.thread != "" || was.last != "") && scroll != nil && scroll.Y() >= scroll.MaxY()-1 {
+			scroll = nil // a chat left at its end opens there, with what is new
+		}
+		s.trail = append(s.trail, visited{was, scroll})
+	}
+}
+
+// screenScroll is the scroll state of the place that is shown: where it was
+// left if the user came back to it.
+func (s *Shell) screenScroll(st *state.AppState) *ui.ScrollState {
+	ui.Untrack(func() bool { s.followPlace(st); return true })
+	if s.scroll == nil {
+		s.scroll = ui.NewScrollState()
+	}
+	return s.scroll
+}
+
+// goBack leads to where the user came from, or to the tab if that isn't known.
+func (s *Shell) goBack(st *state.AppState) { s.goBackOr(st, s.ActiveTab) }
+
+func (s *Shell) goBackOr(st *state.AppState, tab int) {
+	s.followPlace(st)
+	to := visited{place: place{tab: tab}}
+	if s.at.issue != "" && s.at.thread != "" {
+		to.issue = s.at.issue // still open under the chat
+	}
+	if tab == TabChat && s.at.thread != "" {
+		to.tab = TabInbox // the Chat tab shows the same chat
+	}
+	for len(s.trail) > 0 {
+		last := s.trail[len(s.trail)-1]
+		s.trail = s.trail[:len(s.trail)-1]
+		if id := st.LaunchedThread(last.thread); last.thread != "" {
+			if _, ok := chatThread(st, id); !ok && st.PendingLaunch(id) == nil {
+				continue // deleted in the meantime
+			}
+			last.thread = id
+		}
+		to = last
+		break
+	}
+	s.ActiveTab, s.Page, s.ActiveThreadID, s.ComposingNew = to.tab, to.page, to.thread, to.composing
+	if chat := nonEmpty(to.thread, to.last); chat != "" {
+		s.LastThreadID = chat
+	}
+	s.at, s.scroll = to.place, to.scroll
+	s.issues.open.Set(to.issue)
+	s.activeTabSig.Set(to.tab)
+	s.pageSig.Set(to.page)
+	s.touch()
+}
+
+// forgetHub drops the chats, issues and page details of the hub one has left.
+func (s *Shell) forgetHub() {
+	s.trail = slices.DeleteFunc(s.trail, func(v visited) bool {
+		return v.thread != "" || v.issue != "" || v.page.ID != "" || v.last != ""
+	})
+}
+
+// openTab shows a tab itself, without what was open on it.
+func (s *Shell) openTab(tab int) {
+	s.ActiveTab, s.Page = tab, PageRef{}
+	s.activeTabSig.Set(tab)
+	s.pageSig.Set(PageRef{})
+	s.touch()
+}
+
+// backButton builds the back button of a nav bar, for Android's back too,
+// which comes as Escape.
+func backButton(st *state.AppState, s *Shell, key string) {
+	goBack := func() {
+		mygo.Haptics.Selection()
+		s.goBack(st)
+	}
+	ui.Shortcut(0, ui.KeyEscape, func() {
+		if !s.anySheetOpen() {
+			goBack()
+		}
+	})
+	navIconButton(key, "Back", func() {
+		theme.Icon("chevron.left", IconNav, style.Palette.Text)
+	}).OnClick(goBack)
+}

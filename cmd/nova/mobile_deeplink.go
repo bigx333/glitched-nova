@@ -123,10 +123,7 @@ func applyMobileDeepLinkWithContext(ctx context.Context, rawURL string, st *stat
 		sh.Sync()
 		return true
 	case "machines", "hosts", "hubs":
-		sh.ActiveThreadID = ""
-		sh.ComposingNew = false
-		sh.ActiveTab = mobile.TabMachines
-		sh.Sync()
+		sh.OpenMachines()
 		return true
 	case "pair":
 		q := u.Query()

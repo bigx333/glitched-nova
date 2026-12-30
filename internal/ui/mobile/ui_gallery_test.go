@@ -63,6 +63,8 @@ func openTab(tab int) func(*mobileGallery) {
 	return func(g *mobileGallery) { g.sh.ActiveTab = tab }
 }
 
+func openMachines(g *mobileGallery) { g.sh.OpenMachines() }
+
 func inboxBucket(bucket string) func(*mobileGallery) {
 	return func(g *mobileGallery) { g.sh.ActivityBucket = bucket }
 }
@@ -560,23 +562,24 @@ func mobileGalleryScenes() []mobileScene {
 			openIssueForm(g.st, g.sh.issues, "i0")
 			g.sh.issues.forms["i0"].problem.Set("The hub refused the change.")
 		})},
-		{name: "machines", setup: openTab(TabMachines)},
+		{name: "more", setup: openTab(TabMore)},
+		{name: "machines", setup: openMachines},
 		{name: "machines-appearance", setup: func(g *mobileGallery) {
-			g.sh.ActiveTab = TabMachines
+			g.sh.OpenMachines()
 			g.scrollTo(g.sh.MachinesScroll, "Appearance")
 		}},
 		{name: "machines-preferences", setup: func(g *mobileGallery) {
-			g.sh.ActiveTab = TabMachines
+			g.sh.OpenMachines()
 			g.scrollTo(g.sh.MachinesScroll, "Preferences")
 		}},
-		{name: "machines-empty", fixture: galEmpty, setup: openTab(TabMachines)},
+		{name: "machines-empty", fixture: galEmpty, setup: openMachines},
 		{name: "hub-pair-sheet", setup: func(g *mobileGallery) {
-			g.sh.ActiveTab = TabMachines
+			g.sh.OpenMachines()
 			g.settle()
 			g.sh.HubPairSheetOpen = true
 		}},
 		{name: "new-sandbox-sheet", setup: func(g *mobileGallery) {
-			g.sh.ActiveTab = TabMachines
+			g.sh.OpenMachines()
 			g.settle()
 			g.sh.NewSandboxName = "review-runner"
 			g.sh.NewSandboxRepoURL = "https://github.com/acme/glitched-nova"
