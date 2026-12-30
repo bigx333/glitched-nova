@@ -111,23 +111,14 @@ func renderDriveFile(st *state.AppState, s *Shell, ds *driveUI, at driveAt) {
 			})
 		},
 		buttons: func() {
-			ui.Dynamic(func() {
-				on, changing := edited(), busy()
-				if on {
-					Button("mobile-drive-discard", ButtonSpec{Variant: ButtonGhost, Compact: true, Label: "Discard", Disabled: changing}).OnClick(func() {
-						st.Confirm("Discard your changes?", "What you wrote in this file since it was saved is lost.", "Discard", func() {
-							delete(ds.Open, key)
-							ds.ReadRev.Set(ds.ReadRev.Peek() + 1)
-						})
-					})
-				}
-				Button("mobile-drive-save", ButtonSpec{Variant: ButtonPrimary, Compact: true, Label: "Save", Loading: changing, Disabled: changing || !on || ds.Problem(at.volume, at.file) != ""}).OnClick(func() {
-					mygo.Haptics.Light()
-					ds.Save(st, at.volume, at.file, func(mine string) {
-						if shown() {
-							s.openPage(drivePage, driveAt{volume: at.volume, file: mine}.id())
-						}
-					})
+			saveButtons(st, "mobile-drive", edited, busy, func() bool { return ds.Problem(at.volume, at.file) == "" }, func() {
+				delete(ds.Open, key)
+				ds.ReadRev.Set(ds.ReadRev.Peek() + 1)
+			}, func() {
+				ds.Save(st, at.volume, at.file, func(mine string) {
+					if shown() {
+						s.openPage(drivePage, driveAt{volume: at.volume, file: mine}.id())
+					}
 				})
 			})
 		},
@@ -163,9 +154,24 @@ func volumeName(st *state.AppState, id string) string {
 	return v.Name
 }
 
+// saveButtons are Save, and Discard while there is something to discard.
+func saveButtons(st *state.AppState, key string, edited, busy, can func() bool, discard, save func()) {
+	ui.Dynamic(func() {
+		on, changing := edited(), busy()
+		if on {
+			Button(key+"-discard", ButtonSpec{Variant: ButtonGhost, Compact: true, Label: "Discard", Disabled: changing}).OnClick(func() {
+				st.Confirm("Discard your changes?", "What you wrote in this file since it was saved is lost.", "Discard", discard)
+			})
+		}
+		Button(key+"-save", ButtonSpec{Variant: ButtonPrimary, Compact: true, Label: "Save", Loading: changing, Disabled: changing || !on || !can()}).OnClick(func() {
+			mygo.Haptics.Light()
+			save()
+		})
+	})
+}
+
 // newFileSheet asks for the name of a new file, or for one of the phone's.
 func newFileSheet(st *state.AppState, s *Shell, ds *driveUI, at driveAt) {
-	ui.OnCleanup(func() { ds.fileSheet.Set(false) })
 	open := func(name string) {
 		if ds.fileSheet.Peek() {
 			ds.fileSheet.Set(false)
@@ -173,25 +179,35 @@ func newFileSheet(st *state.AppState, s *Shell, ds *driveUI, at driveAt) {
 			s.openPage(drivePage, driveAt{volume: at.volume, file: name}.id())
 		}
 	}
-	Sheet(ds.fileSheet, SheetSpec{Detents: []float32{0.6}, Label: "New file"}, func() {
+	nameSheet("mobile-drive", ds.fileSheet, ds.newPath, func(name string) bool { return ds.Changing(at.volume, name)() }, func(name string) {
+		ds.Add(st, at.volume, name, "", open)
+	}, func() {
+		Button("mobile-drive-upload", ButtonSpec{Variant: ButtonTonal, Icon: "square.and.arrow.down", Label: "Upload a text file"}).Style(style.Width(style.Fill)).OnClick(func() {
+			mygo.Haptics.Light()
+			s.uploadToDrive(st, ds, at.volume, open)
+		})
+	})
+}
+
+// nameSheet asks for the name of a new file. more is below the name.
+func nameSheet(key string, open *ui.Signal[bool], typed *ui.Signal[string], busy func(name string) bool, create func(name string), more func()) {
+	ui.OnCleanup(func() { open.Set(false) })
+	Sheet(open, SheetSpec{Detents: []float32{0.6}, Label: "New file"}, func() {
 		// The button is up here, so that the keyboard doesn't cover it.
 		ui.Row().Style(style.Width(style.Fill), style.Padding(0, ScreenMargin, 8, ScreenMargin), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 			Label(SheetTitle, "New file", style.Color{}).Style(style.Grow(1), style.Basis(0), style.SingleLine(true)).Role(ui.RoleHeading).Level(1)
 			ui.Dynamic(func() {
-				name := drive.CleanPath(ds.newPath.Get())
-				busy := ds.Changing(at.volume, name)()
-				Button("mobile-drive-add", ButtonSpec{Variant: ButtonPrimary, Compact: true, Label: "Create", AccessLabel: "Create file", Loading: busy, Disabled: busy || name == ""}).OnClick(func() {
+				name := drive.CleanPath(typed.Get())
+				busy := busy(name)
+				Button(key+"-add", ButtonSpec{Variant: ButtonPrimary, Compact: true, Label: "Create", AccessLabel: "Create file", Loading: busy, Disabled: busy || name == ""}).OnClick(func() {
 					mygo.Haptics.Light()
-					ds.Add(st, at.volume, name, "", open)
+					create(name)
 				})
 			})
 		})
 		sheetInset().Style(style.Gap(16)).Children(func() {
-			Field("mobile-drive-path", ds.newPath, FieldSpec{Label: "Name, with its folder"})
-			Button("mobile-drive-upload", ButtonSpec{Variant: ButtonTonal, Icon: "square.and.arrow.down", Label: "Upload a text file"}).Style(style.Width(style.Fill)).OnClick(func() {
-				mygo.Haptics.Light()
-				s.uploadToDrive(st, ds, at.volume, open)
-			})
+			Field(key+"-path", typed, FieldSpec{Label: "Name, with its folder"})
+			more()
 		})
 	})
 }
