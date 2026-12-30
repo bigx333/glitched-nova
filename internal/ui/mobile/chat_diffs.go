@@ -20,7 +20,7 @@ import (
 // agent calls name if that isn't "".
 func (s *Shell) openDiffFromChat(st *state.AppState, threadID, name string) {
 	perHub(s, newDiffsUI).of(threadID).Show(protocol.DiffScopeUncommitted, -1)
-	s.openDiffs(st, threadID, panes.WholePath(st, threadID, name))
+	s.openDiffs(st, threadID, name)
 }
 
 // diffCardFiles is how many rows a card of changed files has at most.

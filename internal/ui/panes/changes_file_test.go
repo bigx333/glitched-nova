@@ -1,7 +1,6 @@
 package panes
 
 import (
-	"strings"
 	"testing"
 
 	"glitched-nova/internal/protocol"
@@ -35,6 +34,7 @@ func TestChangedFileThatAnAgentNames(t *testing.T) {
 		{"/r", "", "", "/tools/a.go", ""},
 		// a thread that the app doesn't have yet
 		{"", "/r", "", "/r/a.go", "a.go"},
+		{"", "/r", "web", "a.go", "web/a.go"},
 		{"", "", "", "/r/a.go", ""},
 	} {
 		st := state.NewAppState(nil)
@@ -44,8 +44,8 @@ func TestChangedFileThatAnAgentNames(t *testing.T) {
 		for _, p := range []string{"a.go", "web/a.go", "web/web/app/a.go", "web/app/a.go", "tools/a.go"} {
 			ch.Files = append(ch.Files, protocol.DiffFile{Path: p})
 		}
-		f, ok := ch.File(st, "th", WholePath(st, "th", tc.name))
-		if ok != (tc.want != "") || ok && f.Path != tc.want || !ok && !strings.HasPrefix(f.Path, "/") {
+		f, ok := ch.AgentFile(st, "th", tc.name)
+		if ok != (tc.want != "") || ok && f.Path != tc.want || !ok && f.Path != tc.name {
 			t.Errorf("%s in %s is %q, %v, not %q", tc.name, tc.folder, f.Path, ok, tc.want)
 		}
 	}
@@ -60,8 +60,11 @@ func TestChangedFileByItsOldPath(t *testing.T) {
 		{Path: "d.go", OldPath: "c.go", Status: "renamed"}, {Path: "c.go", Status: "added"},
 	}
 	for name, want := range map[string]string{"/r/a.go": "b.go", "a.go": "b.go", "/r/c.go": "c.go"} {
-		if f, ok := ch.File(st, "th", name); !ok || f.Path != want {
+		if f, ok := ch.AgentFile(st, "th", name); !ok || f.Path != want {
 			t.Errorf("%s is %q, %v, not %q", name, f.Path, ok, want)
 		}
+	}
+	if f, ok := ch.File("a.go"); ok {
+		t.Errorf("in the list, a.go is %q", f.Path)
 	}
 }
