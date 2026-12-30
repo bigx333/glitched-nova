@@ -144,7 +144,7 @@ func TestCrewStartFromTheProjectsDefaultBranch(t *testing.T) {
 	}
 	f := putCaptainOnVM(t, crew)
 	home := crewParams("Homebody")
-	home.HostID = "local"
+	home.HostID, home.WorktreeMode = "local", "checkout"
 	mate := crewParams("Mate") // of crew on the hub, whose Captain is on a VM
 	if _, err := crew.agent(t, f.start(t, home).ID).CaptainCrewStart(t.Context(), mate); err != nil {
 		t.Fatal(err)
