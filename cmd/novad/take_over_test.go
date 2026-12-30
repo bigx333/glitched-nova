@@ -157,7 +157,7 @@ func TestTakeOver(t *testing.T) {
 		{name: "doesn't stop", as: "401! old", result: "failed: the old novad (pid {pid}) did not stop within 1s, so no new one was started", leave: true},
 		{name: "is starting", as: "503 starts", args: takingOver, result: "failed: another start of novad is under way: daemon lock already held (pid {pid})", leave: true},
 		{name: "hangs while it starts", as: "503 starts", args: takingOver, lockedFor: time.Hour},
-		{name: "under another program", as: "401 old", args: []string{"serve", "--listen", "{addr}", "--data-dir", "{dir}"}, result: "failed: {dir} is in use by process {pid}", leave: true},
+		{name: "under another program", as: "401 old", args: []string{"serve", "--listen", "{addr}", "--data-dir", "{dir}"}, result: "failed: {dir} is in use: daemon lock already held (pid {pid})", leave: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir, addr := filepath.Join(t.TempDir(), "data"), freeAddr(t)

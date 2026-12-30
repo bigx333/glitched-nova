@@ -67,11 +67,12 @@ func takeOver(ctx context.Context, dataDir, listenAddr, newTokenFile, tokenFile 
 			return lock, err
 		}
 	}
-	if held, pid, err := lifecycle.IsLockHeld(dataDir); err != nil {
-		return lock, err
-	} else if held {
-		return lock, fmt.Errorf("%s is in use by process %d", dataDir, pid)
+	// Also a moment after its end, the old one can still hold this lock.
+	data, err := lifecycle.AcquireLock(dataDir)
+	if err != nil {
+		return lock, fmt.Errorf("%s is in use: %w", dataDir, err)
 	}
+	_ = data.Unlock()
 	if err := lifecycle.WriteRemoteToken(tokenFile, token); err != nil {
 		return lock, err
 	}
