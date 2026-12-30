@@ -505,4 +505,13 @@ func TestPhoneCallWithoutABackendFails(t *testing.T) {
 	if ch.Busy.Peek() || len(st.Toasts) != 1 || st.Toasts[0].Title != "Push failed" {
 		t.Errorf("pushing: %v, toasts %+v", ch.Busy.Peek(), st.Toasts)
 	}
+	// Without a client, the real backend fails the same way.
+	for _, none := range []state.Backend{nil, state.BaseBackend{}} {
+		st.Backend, st.Toasts = none, nil
+		th, _ := st.FindThread("th-1")
+		deleteMobileThread(st, NewShell(), th, "th-1")
+		if _, there := st.FindThread("th-1"); !there || len(st.Toasts) != 1 || st.Toasts[0].Title != "Delete failed" {
+			t.Fatalf("%T: the thread is there: %v, toasts %+v", none, there, st.Toasts)
+		}
+	}
 }
