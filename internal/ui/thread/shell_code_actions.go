@@ -67,7 +67,7 @@ func renderShellCodeRunButton(
 		if ui.Untrack(b.Open) || state.IsPendingLaunchID(threadID) {
 			return
 		}
-		cmd, ok := st.CommandToSend(b.Language, ui.Untrack(b.Code))
+		cmd, ok := state.PrepareShellCommand(b.Language, ui.Untrack(b.Code))
 		if !ok {
 			return
 		}

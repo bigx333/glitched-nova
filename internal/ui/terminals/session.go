@@ -298,7 +298,7 @@ func (s *Session) flush(c *ui.Context) {
 
 	// Never a line break, also in bracketed paste mode: the shell can leave that
 	// at any time, and one that is shown again first plays back when it did.
-	if line, ok := state.FormatForPlainTerminal(cmd); ok {
+	if line := state.FormatForPlainTerminal(cmd); line != "" {
 		t.Paste(line)
 	}
 	if wantFocus {

@@ -172,6 +172,7 @@ func TestPhoneLinkAtTheEdgeOfAShell(t *testing.T) {
 func TestPhoneSendsSeveralLinesAsOne(t *testing.T) {
 	for code, want := range map[string]string{
 		"cd ui\ngo test ./...": "cd ui && go test ./...",
+		"cat <<E\na 'b'\nE":    `eval "$(printf 'cat <<E\na \047b\047\nE')"`,
 		"printf hello\\ ":      "printf hello\\ ", // one is sent as it is
 	} {
 		p := chatWithCommand(t, "```sh\n"+code+"\n```")
@@ -179,21 +180,6 @@ func TestPhoneSendsSeveralLinesAsOne(t *testing.T) {
 		p.shows("term_a")
 		p.wait("the command", func() bool { return p.typed("term_a") == want })
 	}
-}
-
-// A command that can't be one line isn't sent, not even in part.
-func TestPhoneSendsNoHereDocument(t *testing.T) {
-	p := chatWithCommand(t, "```sh\ncat <<EOF\necho no\nEOF\n```")
-	tapByLabel(t, p.tt, "Send to terminal")
-	advanceFrames(p.tt, 300*time.Millisecond)
-	if p.sh.Page.Key == shellsPage || len(p.st.Toasts) != 1 || p.st.Toasts[0].Title != state.CommandNotSentTitle {
-		t.Errorf("page %+v, toasts %+v", p.sh.Page, p.st.Toasts)
-	}
-	p.hub.see(func() {
-		if len(p.hub.conns) != 0 {
-			t.Errorf("%d shells were opened", len(p.hub.conns))
-		}
-	})
 }
 
 func TestPhoneOpensOnlyWhatItReaches(t *testing.T) {

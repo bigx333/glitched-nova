@@ -68,12 +68,11 @@ func PrepareShellCommand(lang, raw string) (string, bool) {
 	return cmd, true
 }
 
-// StageShellCommand reveals or creates a Shell tab in threadID's layout, and
-// stores rawCommand as one line, the latest undelivered command for that tab. It
-// does nothing for one that can't be a line; see CommandToSend.
+// StageShellCommand sanitizes rawCommand, reveals or creates a Shell tab in
+// threadID's layout, and stores the latest undelivered command for that tab.
 func (s *AppState) StageShellCommand(threadID, rawCommand string) (string, bool) {
-	cmd, ok := FormatForPlainTerminal(rawCommand)
-	if s == nil || !ok || threadID == "" || strings.TrimSpace(cmd) == "" {
+	cmd := SanitizeShellCommand(rawCommand)
+	if s == nil || threadID == "" || strings.TrimSpace(cmd) == "" {
 		return "", false
 	}
 	tabID := s.EnsureShellTab(threadID)
