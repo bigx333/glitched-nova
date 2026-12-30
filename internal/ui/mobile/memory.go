@@ -34,17 +34,6 @@ func newMemoryUI() *memoryUI { return &memoryUI{memory.New()} }
 // onlyDrafts also has what is on its way of them: see memory.State.OnlyDrafts.
 func (ms *memoryUI) onlyDrafts() any { return &memoryUI{ms.OnlyDrafts()} }
 
-// openMemoryLink opens the page if dest links to it.
-func (s *Shell) openMemoryLink(dest string) bool {
-	route, ok := state.ParseNovaEntityRoute(dest)
-	if !ok || route.Kind != state.RouteMemory {
-		return false
-	}
-	mygo.Haptics.Selection()
-	s.openPage(memoryPage, "")
-	return true
-}
-
 func renderMemoryPage(st *state.AppState, s *Shell, id string) {
 	ms := perHub(s, newMemoryUI)
 	ui.Watch(func() uint64 { return st.Track(state.DomainData) }, func(_, _ uint64) { ms.Keep(st) })

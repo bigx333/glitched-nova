@@ -2,7 +2,6 @@ package shell
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"time"
 
@@ -52,7 +51,7 @@ func removeProject(st *state.AppState, projectID, name string) {
 	run(0, func(ctx context.Context) error {
 		return hub.Call(ctx, protocol.MethodProjectDelete, protocol.IDParams{ID: projectID}, nil)
 	}, func(err error) {
-		if err != nil && !errors.Is(err, state.ErrBackendUnavailable) {
+		if err != nil {
 			if ok {
 				st.RestoreProjectAt(removed, idx)
 			}
@@ -91,7 +90,7 @@ func restoreProject(st *state.AppState, projectID string, prev protocol.Project,
 	run(0, func(ctx context.Context) error {
 		return hub.Call(ctx, protocol.MethodProjectRestore, protocol.IDParams{ID: projectID}, &restored)
 	}, func(err error) {
-		if err != nil && !errors.Is(err, state.ErrBackendUnavailable) {
+		if err != nil {
 			// The Undo toast is gone and archived projects aren't listed, so
 			// keep a way back: a Retry that doesn't expire until the restore succeeds.
 			st.PushStickyToastAction(state.ToastError, "Failed to restore project", err.Error(), "Retry", restoreOnThisHub(st, func() {
