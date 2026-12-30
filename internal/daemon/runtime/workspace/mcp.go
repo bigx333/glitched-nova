@@ -98,6 +98,7 @@ func (h *MCPHost) Probe(ctx context.Context, server protocol.MCPServer) (protoco
 	res := server
 	entry, err := h.ensureConnected(ctx, server, true)
 	if err != nil {
+		err = withoutKeys(server, err)
 		res.Status = "error"
 		res.LastError = err.Error()
 		res.UpdatedAt = time.Now().UTC()
@@ -112,7 +113,8 @@ func (h *MCPHost) Probe(ctx context.Context, server protocol.MCPServer) (protoco
 }
 
 // ListTools ensures server is connected and fetches its current tools list.
-func (h *MCPHost) ListTools(ctx context.Context, server protocol.MCPServer) ([]protocol.MCPTool, error) {
+func (h *MCPHost) ListTools(ctx context.Context, server protocol.MCPServer) (_ []protocol.MCPTool, err error) {
+	defer func() { err = withoutKeys(server, err) }()
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -138,7 +140,8 @@ func (h *MCPHost) ListTools(ctx context.Context, server protocol.MCPServer) ([]p
 }
 
 // CallTool invokes a tool on server via JSON-RPC 2.0 `tools/call`.
-func (h *MCPHost) CallTool(ctx context.Context, server protocol.MCPServer, toolName string, args json.RawMessage) (protocol.MCPCallResult, error) {
+func (h *MCPHost) CallTool(ctx context.Context, server protocol.MCPServer, toolName string, args json.RawMessage) (_ protocol.MCPCallResult, err error) {
+	defer func() { err = withoutKeys(server, err) }()
 	if strings.TrimSpace(toolName) == "" {
 		return protocol.MCPCallResult{}, errors.New("mcp: toolName is required")
 	}
@@ -425,7 +428,7 @@ func newStdioMCPConn(server protocol.MCPServer) (*stdioMCPConn, error) {
 		pending:  make(map[int64]chan jsonRPCResponse),
 		readDone: make(chan struct{}),
 	}
-	cmd.Stderr = &limitedBuffer{buf: &c.stderr, max: 16 << 10}
+	cmd.Stderr = &limitedBuffer{buf: &c.stderr, max: maxMCPError}
 
 	if err := cmd.Start(); err != nil {
 		_ = stdin.Close()
@@ -473,7 +476,7 @@ func (c *stdioMCPConn) readLoop(stdout io.Reader) {
 	c.mu.Lock()
 	c.closed = true
 	if waitErr != nil {
-		tail := strings.TrimSpace(c.stderr.String())
+		tail := cutMCPError(c.stderr.Bytes())
 		if tail != "" {
 			c.closeErr = fmt.Errorf("mcp stdio exited (%v): %s", waitErr, tail)
 		} else {
@@ -666,7 +669,7 @@ func (c *httpMCPConn) call(ctx context.Context, method string, params any) (json
 		return nil, err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("mcp http %s: status %d: %s", method, resp.StatusCode, strings.TrimSpace(string(raw)))
+		return nil, fmt.Errorf("mcp http %s: status %d: %s", method, resp.StatusCode, cutMCPError(raw))
 	}
 
 	ct := strings.ToLower(resp.Header.Get("Content-Type"))

@@ -43,6 +43,7 @@ const (
 	KindErrorRow
 	KindSetupProgress
 	KindReplyActions
+	KindCount // how many there are
 )
 
 // Entry is one row of a chat.

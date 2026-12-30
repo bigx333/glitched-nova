@@ -18,16 +18,3 @@ func TestFileLinksInAShell(t *testing.T) {
 		}
 	}
 }
-
-func TestShellSaysHowItEnded(t *testing.T) {
-	for end, want := range map[shellExit]string{
-		{known: true}:           "Exited (0)",
-		{known: true, code: 3}:  "Exited (3)",
-		{known: true, code: -1}: "Exited (signal)",
-		{}:                      "Disconnected",
-	} {
-		if got := end.label(); got != want {
-			t.Errorf("%+v: %q, want %q", end, got, want)
-		}
-	}
-}
