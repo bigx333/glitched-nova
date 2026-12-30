@@ -51,7 +51,7 @@ func NewThreadParams(st *state.AppState, p protocol.ThreadCreateParams, git Proj
 	}
 	if p.WorktreeMode == "" || p.WorktreeMode == "scratch" {
 		p.WorktreeMode = def.RunOn
-		if git.OneFolder {
+		if git.OneFolder && !st.IsCloudProviderHost(p.HostID) {
 			p.WorktreeMode = "checkout"
 		}
 	}

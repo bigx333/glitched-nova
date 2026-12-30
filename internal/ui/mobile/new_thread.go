@@ -59,9 +59,14 @@ func folderOf(st *state.AppState, hostID, projectID string) projectFolder {
 	return projectFolder{}
 }
 
-// watchProjectGit asks Git about the project of the new chat, now and when
-// another is chosen.
-func (s *Shell) watchProjectGit(st *state.AppState) {
+// watchNewThread asks the machine of the new chat for its models, and Git about
+// the project, now and when another is chosen.
+func (s *Shell) watchNewThread(st *state.AppState) {
+	ui.Watch(func() string {
+		_ = st.Track(state.DomainData, state.DomainConnection)
+		_ = s.track()
+		return s.newThreadParams(st).HostID
+	}, func(host, _ string) { s.loadHostProviders(st, host) })
 	ui.Watch(func() projectFolder {
 		_ = st.Track(state.DomainThreads, state.DomainData, state.DomainConnection)
 		_ = s.track()

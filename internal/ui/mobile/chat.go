@@ -2014,7 +2014,7 @@ func renderTouchComposer(
 	}
 
 	if threadID == "" {
-		s.watchProjectGit(st)
+		s.watchNewThread(st)
 	}
 
 	send := func(busyDelivery string) {

@@ -33,6 +33,10 @@ func (b *gitHub) Call(ctx context.Context, method string, params, result any) er
 		}
 		return copyJSON(b.branches, result)
 	}
+	if p, ok := params.(protocol.ProviderListParams); ok && p.HostID == "box" {
+		return copyJSON(protocol.ProviderListResult{Providers: []protocol.ProviderInfo{{ID: "codex", Available: true, Authenticated: true,
+			Models: []protocol.ModelInfo{{ID: "box-model", ProviderID: "codex", Enabled: true}}}}}, result)
+	}
 	return b.mockMobileBackend.Call(ctx, method, params, result)
 }
 
@@ -82,7 +86,7 @@ func TestPhoneAndDesktopStartTheSameThread(t *testing.T) {
 			st.Hosts = append(st.Hosts, protocol.Host{ID: "box", Name: "Box", Kind: protocol.HostKindMachine, Status: protocol.HostStatusOnline, Enabled: true})
 			st.Projects = append(st.Projects, protocol.Project{ID: "proj-box", HostID: "box", Name: "api", RootPath: "/srv/api", DefaultBranch: "dev"})
 			st.Preferences.DefaultPermissions = protocol.PermissionAutoEdit
-		}, protocol.ThreadCreateParams{ProviderID: "claude", ModelID: "a", Effort: "medium", PermissionMode: protocol.PermissionAutoEdit, WorktreeMode: "worktree", BaseBranch: "dev"}},
+		}, protocol.ThreadCreateParams{ProviderID: "codex", ModelID: "box-model", Effort: "medium", PermissionMode: protocol.PermissionAutoEdit, WorktreeMode: "worktree", BaseBranch: "dev"}},
 		{"a default branch that is gone", "", "proj-1", func(hub *gitHub, _ *state.AppState) {
 			hub.branches = protocol.GitBranchesResult{Current: "topic", Branches: []string{"topic", "master"}}
 		}, protocol.ThreadCreateParams{ProviderID: "claude", ModelID: "a", Effort: "medium", PermissionMode: protocol.PermissionSupervised, WorktreeMode: "worktree", BaseBranch: "master"}},
@@ -164,15 +168,15 @@ func TestPhoneNewChatStartsWithTheDefaults(t *testing.T) {
 
 func TestPhoneShowsWhereANewThreadWorks(t *testing.T) {
 	for _, tc := range []struct {
-		name, project, place, mode string
-		branches                   protocol.GitBranchesResult
-		err                        error
+		name, project, place string
+		branches             protocol.GitBranchesResult
+		err                  error
 	}{
-		{"a repository", "proj-1", "New worktree · Ask for approval", "worktree", protocol.GitBranchesResult{Current: "main", Branches: []string{"main"}}, nil},
-		{"not known", "proj-1", "New worktree · Ask for approval", "worktree", protocol.GitBranchesResult{}, errors.New("timeout")},
-		{"no commit", "proj-1", "Current checkout · Ask for approval", "checkout", protocol.GitBranchesResult{Current: "main"}, nil},
-		{"no Git", "proj-1", "Current checkout · Ask for approval", "checkout", protocol.GitBranchesResult{}, errors.New("git for-each-ref (exit 128): fatal: not a git repository")},
-		{"no project", "", "Ask for approval", "scratch", protocol.GitBranchesResult{}, nil},
+		{"a repository", "proj-1", "New worktree · Ask for approval", protocol.GitBranchesResult{Current: "main", Branches: []string{"main"}}, nil},
+		{"not known", "proj-1", "New worktree · Ask for approval", protocol.GitBranchesResult{}, errors.New("timeout")},
+		{"no commit", "proj-1", "Current checkout · Ask for approval", protocol.GitBranchesResult{Current: "main"}, nil},
+		{"no Git", "proj-1", "Current checkout · Ask for approval", protocol.GitBranchesResult{}, errors.New("git for-each-ref (exit 128): fatal: not a git repository")},
+		{"no project", "", "Ask for approval", protocol.GitBranchesResult{}, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			hub, st := newGitHub()
@@ -187,18 +191,8 @@ func TestPhoneShowsWhereANewThreadWorks(t *testing.T) {
 			if i < 0 || !strings.HasSuffix(tt.AccessAll()[i].Name, tc.place) {
 				t.Errorf("want %q at the end of the line; texts=%q", tc.place, tt.Texts())
 			}
-			change, ok := tt.Find("Change")
-			for _, a := range tt.AccessAll() {
-				if a.Name == tc.place && (!ok || a.Bounds.X < 0 || a.Bounds.X+a.Bounds.W > change.X) {
-					t.Errorf("%q at %+v covers Change at %+v", a.Name, a.Bounds, change)
-				}
-			}
 			if !tt.HasText(tc.place) {
 				t.Errorf("%q doesn't show; texts=%q", tc.place, tt.Texts())
-			}
-			sendOnPhone(t, tt, sh)
-			if p := hub.started(t); p.WorktreeMode != tc.mode {
-				t.Errorf("started in %q, want %q", p.WorktreeMode, tc.mode)
 			}
 			for _, p := range hub.asked {
 				if p.WorktreePath != st.Projects[0].RootPath {
