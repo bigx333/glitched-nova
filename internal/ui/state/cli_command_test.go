@@ -30,6 +30,7 @@ func TestCLIUpdateOutcome(t *testing.T) {
 		{"1.4.0", "1.5.0", "1.6.0", true, "CLI updated: Codex is at v1.5.0. v1.6.0 is available."},
 		{"1.4.0", "v1.4.0", "1.5.0", true, "CLI not updated: Codex is still at v1.4.0. v1.5.0 is available."},
 		{"1.5.0", "1.5.0", "1.5.0", false, "CLI up to date: Codex is at v1.5.0."},
+		{"1.4.0", "1.4.0", "", false, "CLI update finished: Codex is at v1.4.0."},
 		{"1.4.0", "", "1.5.0", false, "CLI update finished: The hub can't tell which version of Codex is installed now."},
 		{"", "1.5.0", "1.5.0", false, "CLI update finished: Codex is at v1.5.0."},
 	} {

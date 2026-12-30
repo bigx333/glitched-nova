@@ -3209,10 +3209,10 @@ func (s *AppState) PushCLIUpdated(name string, before, after protocol.CLIUpdateS
 		newer = " v" + latest + " is available."
 	}
 	switch {
-	case is != "" && was == "":
-		s.PushToast(ToastInfo, "CLI update finished", name+" is at v"+is+"."+newer)
 	case is == "":
 		s.PushToast(ToastInfo, "CLI update finished", "The hub can't tell which version of "+name+" is installed now.")
+	case was == "", was == is && latest == "":
+		s.PushToast(ToastInfo, "CLI update finished", name+" is at v"+is+"."+newer)
 	case was != is:
 		s.PushToast(ToastSuccess, "CLI updated", name+" is at v"+is+"."+newer)
 	case after.Available:
