@@ -68,12 +68,12 @@ func (e *Engine) reportNews(ctx context.Context, from protocol.Thread, p AgentNo
 	return res, e.TellCrewNews(ctx, p.TargetThreadID)
 }
 
-func (e *Engine) keepNews(ctx context.Context, id, threadID, targetID string, p CrewReportPayload) error {
+func (e *Engine) keepNews(ctx context.Context, id, threadID, targetID string, p CrewReportPayload, runs ...string) error {
 	raw, err := json.Marshal(p)
 	if err != nil {
 		return err
 	}
-	return e.store.ReceiveCrewReports(ctx, []store.CrewReport{{ID: id, ThreadID: threadID, TargetID: targetID, Payload: raw, CreatedAt: e.nowFn()}})
+	return e.store.ReceiveCrewReports(ctx, []store.CrewReport{{ID: id, ThreadID: threadID, TargetID: targetID, Payload: raw, CreatedAt: e.nowFn()}}, runs...)
 }
 
 // TellCrewNews signals news that this process hasn't signalled yet. A receiver

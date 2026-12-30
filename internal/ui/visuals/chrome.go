@@ -562,6 +562,7 @@ func RenderLightbox(st *LightboxState, cache *ImageCache, renderHTML func(zoom f
 	if st == nil {
 		return
 	}
+	theme.CoverWhile(st.Open)
 	ui.DialogBase(st.Open, func(backdrop, panel ui.Element) {
 		backdrop.Style(
 			s.Background(func() s.Color { return theme.Current().Scrim }),

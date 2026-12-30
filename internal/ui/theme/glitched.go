@@ -45,10 +45,25 @@ func loadShimmerShader() (*shader.Shader, shader.Uniform, shader.Uniform, shader
 // backdrop shaders degrade cleanly without vibrancy bleed or CPU churn.
 var gpuAccelerated atomic.Bool
 
+// gpuRetry is how often a window that lost its GPU paints a frame. MyGo looks
+// for the GPU again only as it shows one, 1 to 30 seconds after it went.
+const gpuRetry = 5 * time.Second
+
 // NoteGPU records on root's paint pass whether the active window is GPU-accelerated.
-func NoteGPU(root ui.Element) {
+// A window that had a GPU and lost it paints now and then until the GPU is
+// back: nothing else may, as the lights rest without one (lightRests). A
+// window that never had one asks for nothing.
+func NoteGPU(root ui.Element) { noteGPU(root, (*ui.Painter).Accelerated) }
+
+func noteGPU(root ui.Element, accelerated func(*ui.Painter) bool) {
+	had := false
 	root.Draw(func(p *ui.Painter, _ ui.Rect) {
-		gpuAccelerated.Store(p.Accelerated())
+		on := accelerated(p)
+		gpuAccelerated.Store(on)
+		had = had || on
+		if had && !on {
+			p.RepaintAfter(gpuRetry)
+		}
 	})
 }
 
@@ -192,7 +207,7 @@ func workingGlow[V ui.BoolValue](card ui.Element, working V, radius float32, out
 			wash(ui.LinearGradient{Angle: 180, From: hue.Alpha(0.049), To: hue.Alpha(0), Start: 0.21, End: 0.78})
 		}
 		var frame pulseFrame
-		if pt.ReduceMotion() {
+		if pulse.still = lightRests(pt); pulse.still {
 			phase = 0
 		} else {
 			now := pt.Now()

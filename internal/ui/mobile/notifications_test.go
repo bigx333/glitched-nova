@@ -8,13 +8,10 @@ func TestNotificationSwitchIsThePhonesOwn(t *testing.T) {
 	st := seededAppState(&mockMobileBackend{}, &mockMobileHubs{})
 	st.Preferences.SystemNotifications = true
 	sh := NewShell()
-	sh.OpenMachines()
-	sh.MachinesFetched, sh.HubsFetched = true, true
+	sh.openPage(settingsPage("notifications"), "")
 	var heard []bool
 	sh.OnNotifications = func(on bool) { heard = append(heard, on) }
 	tt := newPhoneTester(st, sh)
-	sh.MachinesScroll.ScrollTo(0, 900)
-	tt.Frame()
 	tt.Frame()
 	tapByLabel(t, tt, "Toggle notifications")
 	if len(heard) != 1 || !heard[0] || !sh.NotificationsOn {

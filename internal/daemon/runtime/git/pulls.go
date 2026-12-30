@@ -185,7 +185,7 @@ func isGHAuthError(stderr string) bool {
 func isGHNoRepoError(stderr string) bool {
 	lower := strings.ToLower(stderr)
 	return strings.Contains(lower, "no git remotes found") ||
-		strings.Contains(lower, "not a git repository")
+		saysNotRepo(lower)
 }
 
 // CheckAuth verifies that `gh` is installed and logged in.

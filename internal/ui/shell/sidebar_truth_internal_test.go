@@ -62,6 +62,7 @@ func TestCaptainTheHubKeepsStays(t *testing.T) {
 	st.Threads = []protocol.Thread{captain, {ID: "crew", CaptainID: "cap", HostID: "box"}}
 	demoteCaptain(st, "cap")
 	deleteCaptainThread(st, "cap", "Ada")
+	st.Modal.OnConfirm()
 	if len(st.Captains) != 1 || st.Captains[0].Kind != protocol.ThreadKindCaptain || len(st.Threads) != 2 || len(st.Hosts) != 1 {
 		t.Fatalf("captains %+v threads %+v hosts %+v", st.Captains, st.Threads, st.Hosts)
 	}

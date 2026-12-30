@@ -129,3 +129,21 @@ func (b movingBackend) Call(_ context.Context, _ string, _, result any) error {
 	*result.(*protocol.ThreadMoveHostResult) = protocol.ThreadMoveHostResult{TargetThread: protocol.Thread{ID: "new"}, Warnings: b.warnings}
 	return nil
 }
+
+// A run that starts before the answer to a stop comes still shows, and can be
+// stopped (CAP-135).
+func TestStopLeavesALaterRun(t *testing.T) {
+	for later, want := range map[string]string{"": "", "r2": "r2"} {
+		s := NewAppState(BaseBackend{})
+		s.Threads = []protocol.Thread{{ID: "t", Status: protocol.ThreadStatusWorking, ActiveRunID: "r1"}}
+		s.StopThread(func(_ time.Duration, _ func(ctx context.Context) error, done func(err error)) {
+			if later != "" {
+				s.UpdateThreadCopies("t", func(th *protocol.Thread) { th.ActiveRunID = later })
+			}
+			done(nil)
+		}, "t")
+		if th := s.Threads[0]; th.ActiveRunID != want || s.CanStop("t") != (want != "") {
+			t.Errorf("later run %q: %s, run %q", later, th.Status, th.ActiveRunID)
+		}
+	}
+}
