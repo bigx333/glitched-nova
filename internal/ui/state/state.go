@@ -331,6 +331,7 @@ type AppState struct {
 	Projects  []protocol.Project
 	Worktrees []protocol.Worktree
 	Threads   []protocol.Thread
+	Archived  ArchivedThreads
 	// Subagents holds the synced kind=subagent threads, kept apart from
 	// Threads so the top-level thread list never shows them.
 	Subagents []protocol.Thread
@@ -344,7 +345,7 @@ type AppState struct {
 	// under an earlier value may be missing some.
 	EventStreamSeq uint64
 	hostStreamSeq  map[string]uint64 // the same for hosts that are back, see ThreadStreamSeq
-	heldText       map[string][]textPiece // pieces of replies that wait, by message
+	heldText       map[string]*heldText // pieces of replies that wait, by message
 	textGaps       map[string]uint64
 	// ArtifactsSeq increments only when TableThreadArtifacts hints arrive, so
 	// artifact views do not refetch on unrelated state.Notify() dispatches.
@@ -1586,7 +1587,7 @@ func (s *AppState) UpsertWorktree(wt protocol.Worktree) {
 }
 
 // FindThread returns a pointer to the cached thread by ID (searching Threads,
-// Captains and Subagents).
+// Captains, Subagents and the archived threads).
 func (s *AppState) FindThread(id string) (*protocol.Thread, bool) {
 	for i := range s.Threads {
 		if s.Threads[i].ID == id {
@@ -1601,6 +1602,11 @@ func (s *AppState) FindThread(id string) (*protocol.Thread, bool) {
 	for i := range s.Subagents {
 		if s.Subagents[i].ID == id {
 			return &s.Subagents[i], true
+		}
+	}
+	for i := range s.Archived.List {
+		if s.Archived.List[i].ID == id {
+			return &s.Archived.List[i], true
 		}
 	}
 	return nil, false
@@ -1653,6 +1659,7 @@ func (s *AppState) RemoveThread(id string) {
 	s.Threads = slices.DeleteFunc(s.Threads, func(th protocol.Thread) bool { return th.ID == id })
 	s.Captains = slices.DeleteFunc(s.Captains, func(th protocol.Thread) bool { return th.ID == id })
 	s.Subagents = slices.DeleteFunc(s.Subagents, func(th protocol.Thread) bool { return th.ID == id })
+	s.Archived.List = slices.DeleteFunc(s.Archived.List, func(th protocol.Thread) bool { return th.ID == id })
 	delete(s.ThreadErrors, id)
 	delete(s.UnsentMessages, id)
 	delete(s.ActiveReplyActions, id)
@@ -2807,6 +2814,12 @@ func (s *AppState) updateThreadCopies(threadID string, fn func(*protocol.Thread)
 	for i := range s.Subagents {
 		if s.Subagents[i].ID == threadID {
 			fn(&s.Subagents[i])
+			found = true
+		}
+	}
+	for i := range s.Archived.List {
+		if s.Archived.List[i].ID == threadID {
+			fn(&s.Archived.List[i])
 			found = true
 		}
 	}
