@@ -229,7 +229,7 @@ func TestPhoneLinkedPageSaysWhatItLacks(t *testing.T) {
 	st.IssuesFailed(errors.New("the database is locked"))
 	st.Touch(state.DomainData)
 	advanceFrames(tt, 200*time.Millisecond)
-	wantTexts(t, tt, "Couldn't load the issues. Pull down to try again. the database is locked")
+	wantTexts(t, tt, "Couldn't load the issues. Pull down to try again.\nthe database is locked")
 	st.AttachWindow(nil) // from here on, answers apply at once
 	*st.ProjectPullsSync("proj-1") = state.ProjectPullsSync{}
 	st.Touch(state.DomainData)

@@ -157,7 +157,7 @@ func linkedItems(st *state.AppState, c *ui.Context, threadID string, showClosed 
 	} else if waiting {
 		none = "Loading issues…"
 		if why := st.IssuesProblem(); why != "" {
-			none = "Couldn't load the issues. Pull down to try again. " + why
+			none = "Couldn't load the issues. Pull down to try again.\n" + why
 		}
 	}
 	return append(out, part("issues", "Linked issues", len(issues), none, issues)...)
