@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -17,6 +18,8 @@ import (
 
 // phonePullHub keeps pull requests and what is done with them, as the hub does.
 type phonePullHub struct {
+	failFor map[string]error // of a project's list
+
 	*mockMobileBackend
 	pulls    []protocol.PullRequest
 	comments []protocol.PullComment
@@ -27,7 +30,10 @@ type phonePullHub struct {
 	during   func() // runs while it posts a comment or opens a pull request
 }
 
-func (h *phonePullHub) ListPulls(context.Context, protocol.PRListParams) (protocol.PRListResult, error) {
+func (h *phonePullHub) ListPulls(_ context.Context, p protocol.PRListParams) (protocol.PRListResult, error) {
+	if err := h.failFor[p.ProjectID]; err != nil {
+		return protocol.PRListResult{}, err
+	}
 	return protocol.PRListResult{Pulls: h.pulls}, h.fail
 }
 
@@ -82,6 +88,7 @@ func phonePulls(now time.Time, repo string) []protocol.PullRequest {
 		{Name: "test (ubuntu-latest, race detector, every package)", Status: "completed", Conclusion: "success"},
 		{Name: "lint", Status: "completed", Conclusion: "failure"},
 		{Name: "android", Status: "in_progress"},
+		{Name: "release", Status: "completed", Conclusion: "skipped"},
 	}
 	pr := func(n int, title, branch string, s protocol.PullState) protocol.PullRequest {
 		return protocol.PullRequest{
@@ -93,10 +100,12 @@ func phonePulls(now time.Time, repo string) []protocol.PullRequest {
 	first.Checks, first.Mergeable, first.ReviewDecision = checks, "MERGEABLE", "REVIEW_REQUIRED"
 	first.Reviewers, first.Labels = []string{"octocat", "release-captain"}, []string{"phone", "performance"}
 	first.Body = "The list is measured **twice** per frame.\n\n- Measure it once\n- Keep the place when a row grows\n\n`go test ./internal/ui/mobile` passes."
-	first.Reviews = []protocol.PullReview{{ID: "r1", Author: "octocat", State: "CHANGES_REQUESTED", Body: "Please cover the light theme as well."}}
+	first.Reviews = []protocol.PullReview{{ID: "r1", Author: "octocat", State: "CHANGES_REQUESTED", Body: "Please cover the **light theme** as well:\n\n- the list\n- `pull.go`"}}
+	second := pr(42, "Paste an image", "paste", protocol.PullStateOpen)
+	second.Checks = checks[2:3]
 	return []protocol.PullRequest{
 		first,
-		pr(42, "Paste an image", "paste", protocol.PullStateOpen),
+		second,
 		pr(43, "Rename a project", "rename", protocol.PullStateDraft),
 		pr(44, "Say why a sandbox could not start", "why", protocol.PullStateMerged),
 		pr(45, "Second try", "second", protocol.PullStateClosed),
@@ -166,6 +175,35 @@ func TestPhonePullsListAndFilters(t *testing.T) {
 	sh.MarkdownOpts.OnLink("nova://pulls")
 	advanceFrames(tt, 300*time.Millisecond)
 	wantTexts(t, tt, "Pull requests", "Second try")
+}
+
+// A project whose folder is gone is named on the page, and a refresh doesn't
+// say it again.
+func TestPhonePullsOfAMissingFolder(t *testing.T) {
+	hub, st, _, tt := pullsPhone(t)
+	hub.failFor = map[string]error{st.Projects[0].ID: protocol.NewRPCError(protocol.ErrCodeNotFound, protocol.RepoFolderMissing, false)}
+	st.Toasts = nil
+	pulls.Refresh(st, tt.Now())
+	advanceFrames(tt, 300*time.Millisecond)
+	wantTexts(t, tt, "The folder of "+st.Projects[0].Name+" is missing on the hub's machine.", "Paste an image")
+	wantNoTexts(t, tt, "couldn't be loaded", protocol.RepoFolderMissing)
+	for _, toast := range st.Toasts {
+		if toast.Kind == state.ToastError {
+			t.Errorf("a refresh says %q: %q", toast.Title, toast.Body)
+		}
+	}
+}
+
+// A review's text is Markdown, as a comment's is, and GitHub's words are ours.
+func TestPhonePullWords(t *testing.T) {
+	_, _, sh, tt := pullsPhone(t)
+	if !slices.ContainsFunc(tt.AccessAll(), func(a ui.AccessInfo) bool { return strings.Contains(a.Name, "checks 0/1, not finished") }) {
+		t.Error("a check that still runs isn't told")
+	}
+	sh.openPage(pullsPage, "acme/capy-swarm#41")
+	advanceFrames(tt, 300*time.Millisecond)
+	wantTexts(t, tt, "Mergeable", "Yes")
+	showInPull(t, tt, sh, "Please cover the light theme as well:")
 }
 
 // showInPull scrolls a pull request's screen to label.

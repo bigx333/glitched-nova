@@ -351,6 +351,10 @@ func pullScenes() []mobileScene {
 		}
 		scene("offline", "", func(g *mobileGallery) { g.st.Connection = state.ConnReconnecting })
 		scene("empty", "", func(g *mobileGallery) { g.st.Pulls = nil })
+		scene("missing", "", func(g *mobileGallery) {
+			g.st.Backend.(*phonePullHub).failFor = map[string]error{g.st.Projects[0].ID: errors.New(protocol.RepoFolderMissing)}
+			pulls.Refresh(g.st, g.tt.Now())
+		})
 		scene("problem", "", func(g *mobileGallery) {
 			g.st.Pulls = nil
 			g.st.Backend.(*phonePullHub).fail = errors.New("gh: could not connect to api.github.com")

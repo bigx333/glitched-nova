@@ -39,6 +39,7 @@ func mapRPCError(err error) *protocol.RPCError {
 	}
 	if errors.Is(err, store.ErrNotFound) ||
 		errors.Is(err, fs.ErrNotExist) ||
+		errors.Is(err, git.ErrRepoFolderMissing) ||
 		errors.Is(err, pty.ErrSessionNotFound) ||
 		errors.Is(err, workspace.ErrVolumeNotFound) ||
 		errors.Is(err, workspace.ErrMemoryNotFound) ||
