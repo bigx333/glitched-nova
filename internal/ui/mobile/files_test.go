@@ -27,6 +27,9 @@ type filesHub struct {
 	err       error
 	calls     []string
 	during    func() // runs once, while the hub answers
+	writes    []protocol.FSWriteParams
+	cut       string // a file that is too long
+	saving    func() // runs once, after a file was written and before the hub answers
 	artifacts []protocol.ThreadArtifact
 }
 
@@ -68,11 +71,39 @@ func (h *filesHub) Call(ctx context.Context, method string, params, result any) 
 		} else if !ok {
 			return &protocol.RPCError{Code: protocol.ErrCodeNotFound, Message: "no such file"}
 		}
-		fc := protocol.FileContent{Path: p.RelPath, Kind: "text", Content: text, Size: int64(len(text)), SHA256: fmt.Sprintf("%x", sha256.Sum256([]byte(text)))}
+		fc := protocol.FileContent{Path: p.RelPath, Kind: "text", Content: text, Size: int64(len(text)), SHA256: digest(text)}
 		if strings.HasSuffix(p.RelPath, ".bin") {
 			fc.Kind, fc.Content, fc.Base64, fc.MimeType = "binary", "", "AAEC", "application/octet-stream"
 		}
+		fc.Truncated = p.RelPath == h.cut
 		return copyJSON(fc, result)
+	case protocol.FSPathParams:
+		if h.err != nil {
+			return h.err
+		}
+		if _, ok := h.files[p.RelPath]; !ok && method == protocol.MethodFSStat {
+			return &protocol.RPCError{Code: protocol.ErrCodeNotFound, Message: "no such file"}
+		}
+		return nil
+	case protocol.FSWriteParams:
+		h.writes = append(h.writes, p)
+		was, ok := h.files[p.RelPath]
+		switch {
+		case h.err != nil:
+			return h.err
+		case p.CreateOnly && ok:
+			return &protocol.RPCError{Code: protocol.ErrCodeAlreadyExists, Message: "there is one"}
+		case p.ExpectedSHA != "" && (!ok || p.ExpectedSHA != digest(was)):
+			return &protocol.RPCError{Code: protocol.ErrCodeConflict, Message: "changed"}
+		}
+		h.files[p.RelPath] = p.Content
+		if saving := h.saving; saving != nil {
+			h.saving = nil
+			h.at.Unlock()
+			saving()
+			h.at.Lock()
+		}
+		return copyJSON(protocol.FSWriteResult{SHA256: digest(p.Content)}, result)
 	case protocol.SearchFilesParams:
 		if h.err != nil {
 			return h.err
@@ -96,6 +127,8 @@ func (h *filesHub) Call(ctx context.Context, method string, params, result any) 
 	}
 	return h.mockMobileBackend.Call(ctx, method, params, result)
 }
+
+func digest(text string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(text))) }
 
 func (h *filesHub) DownloadArtifact(context.Context, string, string) ([]byte, error) {
 	return testPhoto(400, 300), nil
@@ -491,6 +524,35 @@ func fileScenes() []mobileScene {
 		scene("markdown", file("README.md", 0))
 		scene("table", file("build.csv", 0))
 		scene("binary", file("firmware.bin", 0))
+		edited := func(g *mobileGallery, h *filesHub, name string) {
+			file(name, 1)(g, h)
+			g.settle()
+			d := perHub(g.sh, newFilesUI).open[fileAt{thread: galWorking, path: name}.key()]
+			d.Buffer.Set("# Plan\n\nShip it on Friday.\n")
+		}
+		scene("edited", func(g *mobileGallery, h *filesHub) { edited(g, h, "docs/plan.md") })
+		scene("conflict", func(g *mobileGallery, h *filesHub) {
+			edited(g, h, "docs/plan.md")
+			g.settle()
+			h.files["docs/plan.md"] = "theirs"
+			g.tap("Save")
+		})
+		scene("gone", func(g *mobileGallery, h *filesHub) {
+			edited(g, h, "docs/plan.md")
+			g.settle()
+			delete(h.files, "docs/plan.md")
+			g.tap("Reload file")
+		})
+		scene("unsaved", func(g *mobileGallery, h *filesHub) {
+			edited(g, h, "docs/plan.md")
+			edited(g, h, "go.mod")
+			g.sh.openFiles(galWorking)
+		})
+		scene("new", func(g *mobileGallery, h *filesHub) {
+			g.sh.openFiles(galWorking)
+			g.settle()
+			g.tap("New file")
+		})
 		artifacts := []protocol.ThreadArtifact{
 			{ID: "a1", Kind: protocol.ArtifactScreenshot, FileName: "thread-menu-on-a-small-phone-dark.png", SizeBytes: 231_000},
 			{ID: "a2", Kind: protocol.ArtifactRecording, FileName: "scroll.mp4", SizeBytes: 3 << 20, DurationSeconds: 71},

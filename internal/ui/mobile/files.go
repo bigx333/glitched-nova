@@ -126,7 +126,8 @@ type openFile struct {
 	table *panes.Table
 	large bool             // too large for a table
 	raw   *ui.Signal[bool] // shows the text of a file that has a view of its own
-	edit  *fileEdit        // of a file that isn't a thread's and can be edited
+	edit  *fileEdit        // of a file that can be edited
+	files *filesUI         // nil for a file that isn't a thread's
 }
 
 type foundFiles struct {
@@ -158,8 +159,10 @@ func (s *Shell) openFileAt(st *state.AppState, id string) *openFile {
 	}
 	if kept[id] == nil {
 		kept[id] = newOpenFile(parseFileAt(id))
+		kept[id].files = perHub(s, newFilesUI)
 	}
 	s.openedFiles = kept
+	perHub(s, newFilesUI).forget(kept)
 	return kept[id]
 }
 
@@ -173,6 +176,9 @@ func (f *openFile) follow(st *state.AppState) {
 		f.failed.Set("")
 		f.finds++
 		f.found.Set(foundFiles{})
+	}
+	if d := f.hold(); d != nil && d.Modified() {
+		f.keep("")
 	}
 	f.read(st)
 	f.search(st, strings.TrimSpace(f.filter.Peek()))
@@ -202,17 +208,17 @@ func (f *openFile) read(st *state.AppState) {
 			return
 		}
 		f.loading.Set(false)
+		if f.at.file {
+			f.took(file, err)
+			return
+		}
 		if err != nil {
 			f.failed.Set(panes.FileErrText(err))
 			return
 		}
 		f.failed.Set("")
-		if f.at.file {
-			f.show(file, f.loaded.Peek())
-		} else {
-			slices.SortFunc(entries, panes.CompareEntries)
-			f.entries = entries
-		}
+		slices.SortFunc(entries, panes.CompareEntries)
+		f.entries = entries
 		f.loaded.Set(true)
 		f.rev.Set(f.rev.Peek() + 1)
 	})
@@ -229,11 +235,7 @@ func (f *openFile) show(file panes.ThreadFile, again bool) {
 		return
 	}
 	y := f.code.ScrollY()
-	buf := editor.NewBuffer(file.Content)
-	if lang := editor.LanguageForText(f.at.path, file.Content); lang != nil {
-		buf.SetLanguage(lang)
-	}
-	f.code.Buffer = buf
+	f.code.Buffer = fileBuffer(f.at.path, file.Content)
 	f.code.Refresh()
 	switch {
 	case again:
@@ -245,6 +247,15 @@ func (f *openFile) show(file panes.ThreadFile, again bool) {
 	if panes.IsTableFile(f.at.path) {
 		f.table, f.large = panes.ReadTable(f.at.path, file.Content)
 	}
+}
+
+// fileBuffer is a buffer with the text of a file, coloured by its language.
+func fileBuffer(name, text string) *editor.Buffer {
+	buf := editor.NewBuffer(text)
+	if lang := editor.LanguageForText(name, text); lang != nil {
+		buf.SetLanguage(lang)
+	}
+	return buf
 }
 
 func renderFilesPage(st *state.AppState, s *Shell, id string) {
@@ -263,6 +274,9 @@ func renderFilesPage(st *state.AppState, s *Shell, id string) {
 		_ = st.Track(state.DomainThreads, state.DomainData, state.DomainConnection)
 		host, root := panes.ThreadFolder(st, at.thread)
 		return source{host, root, st.BoatHostStatus(host).DeferReads, st.EventStreamSeq}
+	}
+	if at.file {
+		f.edit = f.editParts(st, s)
 	}
 	ui.Watch(where, func(_, _ source) { f.follow(st) })
 
@@ -309,7 +323,10 @@ func renderFilesPage(st *state.AppState, s *Shell, id string) {
 		case at.file:
 			renderFileView(st, s, f, scroll)
 		default:
-			renderFolder(st, s, f, scroll)
+			ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+				renderFolder(st, s, f, scroll)
+				f.newFile(st, s)
+			})
 		}
 	})
 }
@@ -332,7 +349,7 @@ func fileProblem(st *state.AppState, f *openFile) {
 func filePlace(f *openFile) {
 	ui.DynamicOn(func() int { return f.rev.Get() }, func(int) {
 		where := f.at.path
-		if f.edit != nil {
+		if f.edit != nil && f.edit.place != "" {
 			where = f.edit.place
 		} else if !path.IsAbs(where) {
 			where = path.Join(filepath.Base(f.from[1]), where)
@@ -379,16 +396,19 @@ func renderFolder(st *state.AppState, s *Shell, f *openFile, scroll *ui.ScrollSt
 			}).
 			Style(style.Grow(1), style.Basis(0), style.Width(style.Fill)).
 			Children(func() {
-				ui.Column().Style(style.Width(style.Fill), style.Padding(8, ScreenMargin, 36, ScreenMargin), style.Gap(12)).Children(func() {
+				ui.Column().Style(style.Width(style.Fill), style.Padding(8, ScreenMargin, ScreenMargin+FloatingButtonSize+16, ScreenMargin), style.Gap(12)).Children(func() {
 					fileProblem(st, f)
 					ui.DynamicOn(func() bool { return query() != "" }, func(searching bool) {
 						if searching {
 							ui.Dynamic(func() { renderFoundFiles(st, f, query()) })
 							return
 						}
+						if f.at.path == "" {
+							ui.DynamicOn(f.files.rev.Get, func(int) { renderUnsaved(s, f) })
+						}
 						ui.Row().Style(style.Width(style.Fill), style.Padding(0, 4)).Children(func() { filePlace(f) })
 						ui.Dynamic(func() {
-							_ = f.rev.Get()
+							_, _ = f.rev.Get(), f.files.rev.Get()
 							renderEntries(st, s, f, f.rows.Get())
 						})
 					})
@@ -404,9 +424,13 @@ func renderEntries(st *state.AppState, s *Shell, f *openFile, most int) {
 	}
 	Group(func() {
 		for _, e := range f.entries[:min(most, len(f.entries))] {
+			value := e.GitStatus
+			if d := f.files.open[fileAt{thread: f.at.thread, path: e.Path}.key()]; d != nil && d.Modified() {
+				value = "Not saved"
+			}
 			GroupRow("file-"+e.Path, GroupRowSpec{
 				Leading: func() { IconTile(panes.FileIcon(e.Path, e.IsDir), nil) },
-				Title:   e.Name, Value: e.GitStatus, Chevron: e.IsDir,
+				Title:   e.Name, Value: value, Chevron: e.IsDir,
 			}).OnClick(func() {
 				mygo.Haptics.Selection()
 				if e.IsDir {
@@ -488,7 +512,7 @@ func renderFileView(st *state.AppState, s *Shell, f *openFile, scroll *ui.Scroll
 	s.bindMarkdownTheme(st)
 	isMermaid := panes.IsMermaidFile(f.at.path)
 	views := []Segment{{Label: "Code"}, {Label: "Preview"}}
-	if f.edit != nil {
+	if !f.code.ReadOnly {
 		views[0].Label = "Edit"
 	}
 	if panes.IsTableFile(f.at.path) {
@@ -530,7 +554,7 @@ func renderFileView(st *state.AppState, s *Shell, f *openFile, scroll *ui.Scroll
 				_ = f.rev.Get()
 				cut := ""
 				if f.file.Truncated && !f.file.Binary() {
-					cut = "This file is too long to show whole. This is its beginning."
+					cut = "This file is too long to show whole. This is its beginning, and it can't be edited here."
 				}
 				return [3]string{cut, f.file.FromCrew, fmt.Sprint(f.large)}
 			}, func(n [3]string) {

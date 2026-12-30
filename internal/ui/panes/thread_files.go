@@ -2,9 +2,11 @@ package panes
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -58,6 +60,7 @@ func searchFiles(ctx context.Context, backend state.Backend, hostID, root, query
 type ThreadFile struct {
 	protocol.FileContent
 	FromCrew string // the title of the crew thread that has it, if this one doesn't
+	Root     string // the folder it was found in
 }
 
 // Binary says that the file is no text.
@@ -74,9 +77,76 @@ func ReadFile(st *state.AppState, threadID, path string) func(context.Context) (
 	read := newPaneFileReader(st, threadID, state.PaneTab{Kind: state.PaneFile, Path: path}, hostID, root)
 	return func(ctx context.Context) (ThreadFile, error) {
 		res := read(ctx)
-		return ThreadFile{FileContent: res.fc, FromCrew: res.fromCrew}, res.err
+		return ThreadFile{FileContent: res.fc, FromCrew: res.fromCrew, Root: res.root}, res.err
 	}
 }
+
+// WrittenFile is how writing a file went.
+type WrittenFile struct {
+	SHA256 string        // of the file as it is now
+	Exists bool          // nothing was written, as there is one of that name
+	Host   protocol.Host // the machine, if it was woken for this
+	Err    error
+}
+
+// Taken says that nothing was written because of what is there.
+func (w WrittenFile) Taken() bool {
+	var rpcErr *protocol.RPCError
+	return w.Exists && w.Err == nil || state.IsConflict(w.Err) || errors.As(w.Err, &rpcErr) && rpcErr.Code == protocol.ErrCodeAlreadyExists
+}
+
+// WriteFile writes a file over the one that ExpectedSHA is the digest of. Without
+// one it replaces whatever is there.
+func WriteFile(ctx context.Context, hub state.Backend, p protocol.FSWriteParams) WrittenFile {
+	var res protocol.FSWriteResult
+	err := hub.Call(ctx, protocol.MethodFSWrite, p, &res)
+	return WrittenFile{SHA256: res.SHA256, Err: err}
+}
+
+// CreateFile returns a function that writes a new file, and never replaces one. It
+// wakes the machine for it. It is used as ListFolder is.
+func CreateFile(st *state.AppState, threadID, hostID, rootPath, rel, content string) func(context.Context) WrittenFile {
+	call := state.PinCall(st.Backend)
+	isBoat := hostID != "" && st.BoatHostStatus(hostID).Label != ""
+	needsWake := isBoat && st.BoatHostStatus(hostID).DeferReads
+	wakeTimeout := st.MessageTimeout(threadID, 20*time.Second)
+	return func(ctx context.Context) (made WrittenFile) {
+		wakeHost := func() error {
+			ctx, cancel := context.WithTimeout(ctx, wakeTimeout)
+			defer cancel()
+			return call(ctx, protocol.MethodHostConnect, protocol.IDParams{ID: hostID}, &made.Host)
+		}
+		stat := func() error {
+			return call(ctx, protocol.MethodFSStat, protocol.FSPathParams{HostID: hostID, RootPath: rootPath, RelPath: rel}, nil)
+		}
+		if needsWake {
+			if made.Err = wakeHost(); made.Err != nil {
+				return made
+			}
+		}
+		// The tree shows a few levels only, so the name may be taken without the
+		// user seeing it. Ask first, as an older daemon doesn't know CreateOnly.
+		err := stat()
+		if err != nil && isBoat && !needsWake && strings.Contains(err.Error(), "Boat machine is asleep") {
+			if err = wakeHost(); err == nil {
+				err = stat()
+			}
+		}
+		if !isNotFoundErr(err) {
+			made.Exists, made.Err = err == nil, err
+			return made
+		}
+		var res protocol.FSWriteResult
+		made.Err = call(ctx, protocol.MethodFSWrite, protocol.FSWriteParams{
+			HostID: hostID, RootPath: rootPath, RelPath: rel, Content: content, CreateOnly: true,
+		}, &res)
+		made.SHA256 = res.SHA256
+		return made
+	}
+}
+
+// IsMissing says that a file or folder couldn't be read as it isn't there.
+func IsMissing(err error) bool { return isNotFoundErr(err) }
 
 // FileErrText says in the user's words why a file or folder can't be read.
 func FileErrText(err error) string { return fileErrText(err) }

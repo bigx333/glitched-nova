@@ -1,0 +1,253 @@
+package mobile
+
+import (
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+
+	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/state"
+)
+
+func openThreadFile(tt *ui.Tester, sh *Shell, name string) *openFile {
+	sh.openFile("th-1", name, 1)
+	advanceFrames(tt, 200*time.Millisecond)
+	return sh.openedFiles[sh.Page.ID]
+}
+
+func typeIn(tt *ui.Tester, f *openFile, text string) {
+	f.code.Buffer.Set(text)
+	advanceFrames(tt, 200*time.Millisecond)
+}
+
+func unsavedFile(sh *Shell, name string) *editedFile {
+	if d := perHub(sh, newFilesUI).open[fileAt{thread: "th-1", path: name}.key()]; d != nil && d.Modified() {
+		return d
+	}
+	return nil
+}
+
+func TestEditAThreadsFile(t *testing.T) {
+	hub, st, sh, tt := filesPhone(t)
+	hub.files["go.mod"] = "module capy\r\n"
+	f := openThreadFile(tt, sh, "go.mod")
+	wantNoTexts(t, tt, "Discard")
+	typeIn(tt, f, f.code.Buffer.String()+"go 1.27\n")
+
+	// The text is there after a look elsewhere, and the file is easy to find.
+	sh.openFiles("th-1")
+	advanceFrames(tt, 200*time.Millisecond)
+	wantTexts(t, tt, "Not saved")
+	sh.openedFiles = nil // as after more pages than back leads to
+	if f = openThreadFile(tt, sh, "go.mod"); f.code.Buffer.String() != "module capy\ngo 1.27\n" {
+		t.Fatalf("shows %q", f.code.Buffer.String())
+	}
+	hub.saving = func() { f.code.Buffer.Set("typed on") }
+	press(t, tt, "Save")
+	if got := hub.files["go.mod"]; got != "module capy\r\ngo 1.27\r\n" {
+		t.Errorf("saved %q", got)
+	}
+	if w := hub.writes[0]; w.RootPath == "" || w.ExpectedSHA != digest("module capy\r\n") {
+		t.Errorf("wrote %+v", w)
+	}
+	if unsavedFile(sh, "go.mod") == nil {
+		t.Error("what was typed meanwhile counts as saved")
+	}
+	press(t, tt, "Save") // from the version that it saved itself
+	if hub.files["go.mod"] != "typed on" || unsavedFile(sh, "go.mod") != nil || st.Modal != nil {
+		t.Errorf("saved %q, asks %v", hub.files["go.mod"], st.Modal)
+	}
+	wantNoTexts(t, tt, "Discard")
+
+	typeIn(tt, f, "a mistake")
+	press(t, tt, "Discard")
+	st.Modal.OnConfirm()
+	advanceFrames(tt, 200*time.Millisecond)
+	if f.code.Buffer.String() != "typed on" || f.code.ReadOnly || unsavedFile(sh, "go.mod") != nil {
+		t.Errorf("after Discard it shows %q", f.code.Buffer.String())
+	}
+}
+
+// A file that has changed is only replaced if the user says so.
+func TestThreadsFileHasChanged(t *testing.T) {
+	const name = "docs/plan.md"
+	begin := func(t *testing.T) (*filesHub, *state.AppState, *Shell, *ui.Tester, *openFile) {
+		hub, st, sh, tt := filesPhone(t)
+		f := openThreadFile(tt, sh, name)
+		typeIn(tt, f, "mine")
+		hub.files[name] = "theirs"
+		press(t, tt, "Reload file") // the text stays, and with it what it began from
+		press(t, tt, "Save")
+		if hub.files[name] != "theirs" || f.code.Buffer.String() != "mine" || st.Modal == nil {
+			t.Fatalf("the file is %q, the text %q, asks %v", hub.files[name], f.code.Buffer.String(), st.Modal != nil)
+		}
+		return hub, st, sh, tt, f
+	}
+	t.Run("replace", func(t *testing.T) {
+		hub, st, sh, _, _ := begin(t)
+		st.Modal.OnConfirm()
+		if hub.files[name] != "mine" || unsavedFile(sh, name) != nil {
+			t.Errorf("the file is %q", hub.files[name])
+		}
+	})
+	t.Run("keep both", func(t *testing.T) {
+		hub, st, sh, tt, f := begin(t)
+		hub.files["docs/plan-2.md"] = "another"
+		hub.saving = func() { f.code.Buffer.Set("mine, and more") }
+		st.Modal.OnAlt()
+		advanceFrames(tt, 200*time.Millisecond)
+		if hub.files[name] != "theirs" || hub.files["docs/plan-2.md"] != "another" || hub.files["docs/plan-3.md"] != "mine" {
+			t.Errorf("the files are %q, %q and %q", hub.files[name], hub.files["docs/plan-2.md"], hub.files["docs/plan-3.md"])
+		}
+		if d := unsavedFile(sh, "docs/plan-3.md"); sh.shownFile().path != "docs/plan-3.md" || d == nil || d.Buffer.String() != "mine, and more" || unsavedFile(sh, name) != nil {
+			t.Errorf("shows %+v", sh.shownFile())
+		}
+		if f = openThreadFile(tt, sh, name); f.code.Buffer.String() != "theirs" {
+			t.Errorf("the first file shows %q", f.code.Buffer.String())
+		}
+	})
+	t.Run("discarded while its copy is written", func(t *testing.T) {
+		hub, st, sh, _, _ := begin(t)
+		u, key := perHub(sh, newFilesUI), fileAt{thread: "th-1", path: name}.key()
+		later := &editedFile{at: u.open[key].at}
+		hub.saving = func() { u.open[key] = later }
+		st.Modal.OnAlt()
+		if u.open[key] != later || sh.shownFile().path != name {
+			t.Error("the end of the copy takes along what was opened since")
+		}
+	})
+}
+
+// A file that is gone is made anew, but doesn't replace one that is there again.
+func TestThreadsFileIsGone(t *testing.T) {
+	const name = "docs/plan.md"
+	for _, again := range []bool{false, true} {
+		hub, st, sh, tt := filesPhone(t)
+		f := openThreadFile(tt, sh, name)
+		typeIn(tt, f, "mine")
+		delete(hub.files, name)
+		press(t, tt, "Reload file")
+		wantTexts(t, tt, "This file isn't there any more. Save makes it anew.")
+		if again {
+			hub.files[name] = "theirs"
+		}
+		press(t, tt, "Save")
+		if again != (st.Modal != nil) || again != (hub.files[name] == "theirs") || again != (unsavedFile(sh, name) != nil) {
+			t.Errorf("again %v: the file is %q, asks %v", again, hub.files[name], st.Modal != nil)
+		}
+		if !again {
+			wantNoTexts(t, tt, "This file isn't there any more. Save makes it anew.")
+		}
+	}
+}
+
+// Unsaved text stays with its hub, and a save goes to no other one.
+func TestThreadsFileStaysOnItsHub(t *testing.T) {
+	hub, st, sh, tt := filesPhone(t)
+	st.ActiveHub.ID = "a"
+	st.Notify()
+	tt.Frame()
+	threads, projects := st.Threads, st.Projects
+	use := func(id string) {
+		st.SwitchToHub(state.HubProfileView{ID: id})
+		st.Threads, st.Projects = threads, projects
+		st.Notify()
+		advanceFrames(tt, 200*time.Millisecond)
+	}
+	f := openThreadFile(tt, sh, "go.mod")
+	typeIn(tt, f, "sent")
+	toasts := len(st.Toasts)
+	hub.saving = func() {
+		f.code.Buffer.Set("sent, and typed on")
+		use("b")
+	}
+	press(t, tt, "Save")
+	if len(st.Toasts) != toasts || unsavedFile(sh, "go.mod") != nil {
+		t.Errorf("the next hub has an unsaved text, or says %+v", st.Toasts)
+	}
+	use("a")
+	if f = openThreadFile(tt, sh, "go.mod"); f.code.Buffer.String() != "sent, and typed on" || unsavedFile(sh, "go.mod") == nil {
+		t.Errorf("back on its hub it shows %q", f.code.Buffer.String())
+	}
+}
+
+// A save goes where the file is: to the crew thread's folder that it was read
+// from, or to where its thread has moved.
+func TestThreadsFileIsSavedWhereItIs(t *testing.T) {
+	hub, st, sh, tt := filesPhone(t)
+	f := openThreadFile(tt, sh, "go.mod")
+	typeIn(tt, f, "mine")
+	d := unsavedFile(sh, "go.mod")
+	d.root = "/srv/wt/crew-1"
+	press(t, tt, "Save")
+	if w := hub.writes[0]; w.RootPath != "/srv/wt/crew-1" {
+		t.Errorf("wrote %+v", w)
+	}
+	typeIn(tt, f, "mine again")
+	st.Threads[0].WorktreePath, st.Threads[0].HostID = "/srv/wt/moved", "host-2"
+	st.Touch(state.DomainThreads)
+	advanceFrames(tt, 200*time.Millisecond)
+	if f.code.Buffer.String() != "mine again" {
+		t.Fatalf("shows %q", f.code.Buffer.String())
+	}
+	press(t, tt, "Save")
+	if w := hub.writes[1]; w.RootPath != "/srv/wt/moved" || w.HostID != "host-2" || w.ExpectedSHA != digest("mine") {
+		t.Errorf("wrote %+v", w)
+	}
+}
+
+func TestThreadsFileThatCannotBeEdited(t *testing.T) {
+	hub, _, sh, tt := filesPhone(t)
+	hub.cut = "go.mod"
+	for name, why := range map[string]string{
+		"go.mod":       "This file is too long to show whole. This is its beginning, and it can't be edited here.",
+		"firmware.bin": "Binary or media file",
+	} {
+		if f := openThreadFile(tt, sh, name); !f.code.ReadOnly {
+			t.Errorf("%s can be edited", name)
+		}
+		wantTexts(t, tt, why)
+		wantNoTexts(t, tt, "Save", "Discard")
+	}
+}
+
+func TestNewFileInAThreadsFolder(t *testing.T) {
+	hub, st, sh, tt := filesPhone(t)
+	sh.openPage(filesPage, fileAt{thread: "th-1", path: "docs"}.id())
+	advanceFrames(tt, 200*time.Millisecond)
+	u := perHub(sh, newFilesUI)
+	create := func(name string) {
+		press(t, tt, "New file")
+		if got := u.newPath.Peek(); got != "docs/untitled.md" {
+			t.Errorf("suggests %q", got)
+		}
+		u.newPath.Set(name)
+		tt.Frame()
+		press(t, tt, "Create file")
+	}
+	hub.err = &protocol.RPCError{Code: protocol.ErrCodeForbidden, Message: "internal path"}
+	create(".git/config")
+	if last := st.Toasts[len(st.Toasts)-1]; last.Title != "Create file failed" || sh.shownFile().file {
+		t.Errorf("a refused name leads to %+v, and says %+v", sh.shownFile(), last)
+	}
+	hub.err = nil
+	u.sheet.Set(false)
+	advanceFrames(tt, 500*time.Millisecond)
+
+	create("docs/guide.md")
+	if len(hub.files["docs/guide.md"]) == 0 || sh.shownFile().path != "docs/guide.md" {
+		t.Errorf("a file that is there is %q", hub.files["docs/guide.md"])
+	}
+	back(tt)
+	advanceFrames(tt, 500*time.Millisecond)
+	create(`docs\new.md`)
+	text, made := hub.files["docs/new.md"]
+	if f := sh.openedFiles[sh.Page.ID]; !made || text != "" || f.at.path != "docs/new.md" || f.code.ReadOnly || !f.raw.Peek() {
+		t.Errorf("made %v, shows %+v", made, f.at)
+	}
+	if !slices.ContainsFunc(hub.writes, func(w protocol.FSWriteParams) bool { return w.RelPath == "docs/new.md" && w.CreateOnly }) {
+		t.Errorf("wrote %+v", hub.writes)
+	}
+}
