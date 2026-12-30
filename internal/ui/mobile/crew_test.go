@@ -180,8 +180,30 @@ func TestCrewPageReadsAgainWhenTheMachineIsBack(t *testing.T) {
 		a.settle()
 	}
 	a.wantRows("back", "unlisted helper deep")
+	for _, method := range []string{protocol.MethodThreadChildren, protocol.MethodThreadList, protocol.MethodCaptainCrewList} {
+		if n := crewCalls(be, method); n != 1 {
+			t.Errorf("%d calls of %s once back", n, method)
+		}
+	}
 	a.tap("Done crew, 1")
 	a.wantRows("archived", "gone helper deep")
+
+	// Its last crew leaves, and another subagent starts.
+	be.mu.Lock()
+	be.crew, be.children = nil, append(be.children, protocol.Thread{ID: "late", Title: "late", ParentThreadID: "cap-1", Kind: protocol.ThreadKindSubagent, HostID: "local"})
+	be.mu.Unlock()
+	a.st.Captains[0].CaptainMeta.CrewIDs = nil
+	a.st.ThreadsSeq++
+	a.st.Touch(state.DomainThreads)
+	for range 5 {
+		time.Sleep(4 * time.Millisecond)
+		a.settle()
+	}
+	a.tap("All crew, 0")
+	a.wantRows("left", "helper deep late")
+	a.st.RemoveThread("late")
+	a.settle()
+	a.wantRows("deleted", "helper deep")
 
 	// The hub's lists have neither of them, but their chats have titles.
 	a.tap(rowNamed(t, a.tt, "helper"))
@@ -200,7 +222,10 @@ func TestArchivedCrewBroughtBack(t *testing.T) {
 	back, _ := a.st.KnownThread("gone")
 	now := *back
 	now.Archived = false
+	a.tap("Done crew, 2")
 	a.st.NoteArchived(now)
+	a.settle()
+	a.wantRows("brought back", "done helper deep")
 	if th, ok := a.st.KnownThread("gone"); !ok || th.Archived || len(a.st.ArchivedCrewOf("cap-1").List) != 0 {
 		t.Errorf("%+v, archived crew %v", th, a.st.ArchivedCrewOf("cap-1").List)
 	}

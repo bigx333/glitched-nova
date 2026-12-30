@@ -97,6 +97,7 @@ func (s *AppState) ThreadListed(id string) bool {
 func (s *AppState) NoteArchived(th protocol.Thread) {
 	for read := range s.readCopies(th.ID) {
 		*read = th
+		s.Touch(DomainThreads)
 	}
 	at := slices.IndexFunc(s.Archived.List, func(a protocol.Thread) bool { return a.ID == th.ID })
 	switch {

@@ -44,7 +44,7 @@ func (s *AppState) NoteCrewRead(threadID string, read CrewRead) {
 	if read.ChildrenErr != nil {
 		read.Children = was.Children
 	}
-	if read.CrewErr != nil || read.Crew == nil {
+	if read.CrewErr != nil || !read.WithCrew {
 		read.Crew = was.Crew
 	}
 	if s.crewReads == nil {
@@ -74,6 +74,19 @@ func (s *AppState) readCopies(id string) iter.Seq[*protocol.Thread] {
 				return
 			}
 		}
+	}
+}
+
+func (s *AppState) removeReadCopies(id string) {
+	without := func(list []protocol.Thread) []protocol.Thread {
+		return slices.DeleteFunc(list, func(t protocol.Thread) bool { return t.ID == id })
+	}
+	for _, crew := range s.archivedCrew {
+		crew.List = without(crew.List)
+	}
+	for of, read := range s.crewReads {
+		read.Children, read.Crew = without(read.Children), without(read.Crew)
+		s.crewReads[of] = read
 	}
 }
 

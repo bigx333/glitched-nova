@@ -146,10 +146,10 @@ func (m *Manager) renderOverviewCaptainCrew(st *state.AppState, threadID, leafID
 		_ = st.Track(state.DomainConnection)
 		return fetchKey{view.Get().members, st.ReadsDeferred(threadID)}
 	}, func(k, was fetchKey) {
-		st.LoadArchivedCrew(threadID, k.members)
 		if was.deferred {
 			st.ReloadArchivedCrew(threadID)
 		}
+		st.LoadArchivedCrew(threadID, k.members)
 	})
 
 	// Bring the filter chosen into view, by the arrows too.

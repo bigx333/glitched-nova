@@ -3,8 +3,10 @@ package mobile
 import (
 	"context"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/style"
@@ -60,8 +62,8 @@ func (ch *threadChildren) load(st *state.AppState, threadID string) {
 	_, shared := st.CaptainRosters[threadID]
 	withCrew := ok && st.IsCaptain(*th) && !shared
 	var read state.CrewRead
-	// It has a deadline of its own for each of the two.
-	runOnHubWithTimeout(st, 0, func(ctx context.Context, hub state.Backend) error {
+	// ReadCrew has a deadline of 15 seconds for each of the two.
+	runOnHubWithTimeout(st, 31*time.Second, func(ctx context.Context, hub state.Backend) error {
 		read = state.ReadCrew(ctx, hub, threadID, withCrew)
 		return nil
 	}, func(error) {
@@ -167,7 +169,8 @@ func renderCrewPage(st *state.AppState, s *Shell, threadID string) {
 		u.lists[threadID], u.children[threadID] = list, ch
 	}
 	list.Restart()
-	ch.seq = 0 // They may have changed while the page was away.
+	const stale = math.MaxUint64
+	ch.seq = stale // They may have changed while the page was away.
 	st.ReloadArchivedCrew(threadID)
 	view := ui.NewMemoFunc(func() crewPageView {
 		_ = st.Track(state.DomainThreads, state.DomainData, state.DomainConnection)
@@ -186,13 +189,14 @@ func renderCrewPage(st *state.AppState, s *Shell, threadID string) {
 		if now.away {
 			return
 		}
-		if ch.seq != now.seq || was.away || !ch.loaded && ch.err == "" {
+		if was.away {
+			ch.seq = stale // also what a call from before brings
+			st.ReloadArchivedCrew(threadID)
+		}
+		if ch.seq != now.seq || !ch.loaded && ch.err == "" {
 			ch.load(st, threadID)
 		}
 		st.LoadArchivedCrew(threadID, now.members)
-		if was.away {
-			st.ReloadArchivedCrew(threadID)
-		}
 	})
 
 	info := func() crewPageInfo { return view.Get().crewPageInfo }
