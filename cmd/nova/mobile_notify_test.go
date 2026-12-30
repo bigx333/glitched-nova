@@ -223,13 +223,16 @@ func TestPhoneRemovesAnAnsweredRequestOnceItsHostIsBack(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			var online atomic.Bool
-			hub := newScriptedHub(t, func(method string, _ int) (any, *protocol.RPCError) {
+			hub := newScriptedHub(t, func(method string, n int) (any, *protocol.RPCError) {
 				status, failed := protocol.HostStatusOnline, []string(nil)
 				if !online.Load() {
 					status, failed = protocol.HostStatusOffline, []string{"box"}
 				}
 				switch method {
 				case protocol.MethodRequestList:
+					if n > 1 { // Of one thread, it says nothing of hosts.
+						failed = nil
+					}
 					return protocol.RequestListResult{FailedHostIDs: failed}, nil
 				case protocol.MethodHostList:
 					return protocol.HostListResult{Hosts: []protocol.Host{{ID: "box", Kind: protocol.HostKindMachine, Status: status}}}, nil
