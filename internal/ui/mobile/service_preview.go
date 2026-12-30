@@ -310,12 +310,19 @@ func whileShown(st *state.AppState) func(fn func()) {
 // renderPreviewPorts lists the ports of a thread's machine.
 func renderPreviewPorts(st *state.AppState, s *Shell, u *previewUI, threadID string) {
 	soon := whileShown(st)
-	load := func() { u.load(st, threadID) }
+	load := func() {
+		if _, known := chatThread(st, threadID); known {
+			u.load(st, threadID)
+		}
+	}
 	type at struct {
 		threadFolder
-		offline bool
+		known, offline bool
 	}
-	ui.Watch(func() at { return at{threadFolderOf(st, threadID), issuesOffline(st)} }, func(_, _ at) {
+	ui.Watch(func() at {
+		_, known := chatThread(st, threadID)
+		return at{threadFolderOf(st, threadID), known, issuesOffline(st)}
+	}, func(_, _ at) {
 		soon(load)
 	})
 	open := func(port int) {
@@ -344,9 +351,12 @@ func renderPreviewPorts(st *state.AppState, s *Shell, u *previewUI, threadID str
 				_ = st.Track(state.DomainConnection, state.DomainData, state.DomainThreads)
 				now, listed := threadFolderOf(st, threadID), u.ports.Get()
 				hostID := now.hostID
+				_, known := chatThread(st, threadID)
 				switch {
 				case issuesOffline(st):
 					Notice(theme.ToneWarning, "Not connected to the hub.")
+				case !known:
+					Notice(theme.ToneWarning, "The thread isn't there.")
 				case st.HostDisabled(hostID):
 					Notice(theme.ToneWarning, machineName(st, hostID)+" is disabled, so its servers can't be shown.")
 				case listed.of != now: // at first, and when the thread has moved

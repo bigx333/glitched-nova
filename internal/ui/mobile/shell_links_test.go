@@ -190,7 +190,8 @@ func TestPhoneOpensOnlyWhatItReaches(t *testing.T) {
 	for link, want := range map[string]bool{
 		"https://example.com/a": true, "mailto:a@b.c": true, "http://192.168.1.4:3000": true,
 		"http://localhost:5173/": false, "http://LOCALHOST./": false, "http://app.localhost": false, "http://127.0.0.2": false,
-		"http://[::1]:80/": false, "http://0.0.0.0:8080": false, "http://127.1/": false, "http://2130706433": false, "http://0x7f000001": false, "https://": false, "file:///etc/passwd": false, "ui/row.go": false,
+		"http://[::1]:80/": false, "http://0.0.0.0:8080": false, "http://127.1/": false, "http://2130706433": false, "http://0x7f000001": false,
+		"http://ｌｏｃａｌｈｏｓｔ:3000/": false, "http://127。0。0。1/": false, "https://bücher.example/": true, "http://my_box.example": true, "https://": false, "file:///etc/passwd": false, "ui/row.go": false,
 	} {
 		if got := phoneOpens(link); got != want {
 			t.Errorf("%s: %v", link, got)
@@ -324,6 +325,8 @@ func TestPhonePreviewOfAnUnknownThread(t *testing.T) {
 	th := p.st.Threads[i]
 	p.st.Threads = slices.Delete(slices.Clone(p.st.Threads), i, i+1)
 	p.st.Touch(state.DomainThreads)
+	p.sh.openPage(previewPage, "n1")
+	p.wait("the reason", func() bool { return p.tt.HasText("The thread isn't there.") })
 	p.sh.openPage(previewPage, "n1?5173")
 	p.wait("the reason", func() bool { return p.tt.HasText("The thread isn't there.") })
 	if hub := p.st.Backend.(*serverShells).servers.all(); hub != "" {

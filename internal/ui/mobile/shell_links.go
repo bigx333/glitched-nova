@@ -11,6 +11,7 @@ import (
 	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"golang.org/x/net/idna"
 
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/panes"
@@ -84,7 +85,11 @@ func phoneOpens(link string) bool {
 	if err != nil || !state.IsWebLink(link) {
 		return false
 	}
-	host := strings.TrimSuffix(strings.ToLower(at.Hostname()), ".")
+	host := at.Hostname()
+	if ascii, err := idna.Lookup.ToASCII(host); err == nil {
+		host = ascii // Browsers read ｌｏｃａｌｈｏｓｔ and 127。0。0。1 so too.
+	}
+	host = strings.TrimSuffix(strings.ToLower(host), ".")
 	ip := net.ParseIP(host)
 	switch {
 	case strings.EqualFold(at.Scheme, "mailto"):
