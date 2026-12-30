@@ -55,6 +55,8 @@ func (galleryBackend) Call(_ context.Context, _ string, _ any, result any) error
 		out.Kind = "text"
 		out.Content = galleryRoadmapMarkdown
 		out.TotalLines = strings.Count(galleryRoadmapMarkdown, "\n") + 1
+	case *protocol.GitHubSyncOffer:
+		*out = protocol.GitHubSyncOffer{Repo: "acme/hub-relay", RepoID: 5, Account: "maya", IssuesHere: 12, CommentsHere: 31, IssuesThere: 100, CommentsThere: 64, MoreThere: true}
 	case *protocol.IssueCommentsResult:
 		out.Comments = []protocol.IssueComment{
 			{ID: "ic-1", IssueID: galleryIssueID, Author: "maya", Body: "Repro: open a thread with 400+ messages and scroll fast. The list jumps by one row every few frames.", CreatedAt: ago(30 * time.Hour)},
@@ -252,6 +254,7 @@ func galleryIssues() []protocol.Issue {
 	issues[0].Description = "## Repro\n\n1. Open a thread with 400+ messages.\n2. Scroll quickly with a trackpad.\n3. The list jumps by one row every few frames.\n\n## Expected\n\nScrolling stays anchored to the content under the pointer.\n\n```go\nrow := list.Measure(i) // returns stale height after reflow\n```"
 	issues[0].LinkedThreadIDs = []string{galleryChatThread}
 	issues[0].LinkedPRURLs = []string{"https://github.com/glitched/nova/pull/214"}
+	issues[0].GitHub = &protocol.IssueGitHub{Number: 12, URL: "https://github.com/glitched/nova/issues/12", Author: "octocat", Problem: "The description is too long for GitHub, which allows 65,536 characters."}
 	issues[0].DueDate = agoPtr(-3 * 24 * time.Hour)
 	issues[0].Relations = []protocol.IssueRelation{{ID: "rel-1", IssueID: galleryIssueID, TargetIssueID: "iss-nova-15", TargetCode: "NOVA-15", TargetTitle: "Table cells clip wide code spans", Kind: "related"}}
 	return issues
@@ -457,7 +460,7 @@ func seedGalleryChat(st *state.AppState) {
 		item("ti-7", "run-chat-2", "m4", 3, protocol.TurnItemCommand, "bash", "go test ./internal/ui/markdown", "go test ./internal/ui/markdown", "ok  \tglitched-nova/internal/ui/markdown\t0.412s", &exit0, 1980),
 		item("ti-8", "run-chat-3", "m7", 1, protocol.TurnItemCommand, "bash", "go test ./...", "go test ./...", "ok  \tglitched-nova/...\t(41 packages)", &exit0, 38200),
 	}
-	st.CommandOutputs["ti-7"] = "ok  \tglitched-nova/internal/ui/markdown\t0.412s"
+	st.CommandOutputs[state.ItemKey{ThreadID: tid, ItemID: "ti-7"}] = state.CommandOutput{Text: "ok  \tglitched-nova/internal/ui/markdown\t0.412s"}
 	st.ActiveRequests[tid] = []protocol.RuntimeRequest{{
 		ID: "req-push", ThreadID: tid, RunID: "run-chat-3", Kind: protocol.RequestKindPermission, Status: protocol.RequestStatusPending,
 		Title: "Allow shell command", ToolName: "bash", Command: "git push -u origin feat/markdown-polish", Description: "Push the branch so the draft PR can be opened", CreatedAt: ago(4 * time.Minute),

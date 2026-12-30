@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -49,7 +50,10 @@ func (b *hubBackend) Call(ctx context.Context, method string, params, result any
 			}
 			return decodeInto(fc, result)
 		}
-		text := b.files[p.Path]
+		text, ok := b.files[p.Path]
+		if !ok {
+			return errors.New("not found")
+		}
 		return decodeInto(protocol.FileContent{Path: p.Path, Kind: "text", Content: text, SHA256: digest(text)}, result)
 	case protocol.MethodDriveWrite:
 		p := params.(protocol.DriveWriteParams)
@@ -208,12 +212,12 @@ func TestMemoryKeepsUnsavedText(t *testing.T) {
 	st.Navigate(state.Route{Kind: state.RouteDrive, Section: "memory"})
 	pg.Memory.SelectedID.Set("m1")
 	tt.Frame()
-	pg.Memory.Draft(one).Body.Set("one, edited")
+	pg.Memory.Draft(st, one).Body.Set("one, edited")
 	pg.Memory.SelectedID.Set("m2")
 	tt.Frame()
 	pg.Memory.SelectedID.Set("m1")
 	tt.Frame()
-	if got := pg.Memory.Draft(one).Body.Peek(); got != "one, edited" {
+	if got := pg.Memory.Draft(st, one).Body.Peek(); got != "one, edited" {
 		t.Fatalf("the text typed in the topic is gone: %q", got)
 	}
 

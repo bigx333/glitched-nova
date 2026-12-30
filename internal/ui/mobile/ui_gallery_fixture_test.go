@@ -310,7 +310,8 @@ func galCLIUpdates() []protocol.CLIUpdateStatus {
 	return []protocol.CLIUpdateStatus{
 		{HostID: "local", HostName: "Nova VPS", Provider: "claude", Installed: "1.4.0", Latest: "1.5.0", Available: true},
 		{HostID: "host-gal-gpu", HostName: "gpu-node", Provider: "codex", Installed: "0.40.0", Latest: "0.42.0", Available: true},
-		{HostID: "host-gal-mac", HostName: "Studio Mac", Provider: "antigravity", Installed: "0.8.0", Latest: "0.9.0", Available: true, Manual: "brew upgrade antigravity"},
+		{HostID: "host-gal-mac", HostName: "Studio Mac", Provider: "antigravity", Installed: "0.8.0", Latest: "0.9.0", Available: true, Manual: "Antigravity's Homebrew is another user's to write, so its update is theirs to run.", Command: []string{"/opt/homebrew/bin/brew", "upgrade", "antigravity"}},
+		{HostID: "host-gal-old", HostName: "old-node", Provider: "gemini", Installed: "0.1.0", Latest: "0.2.0", Available: true, Manual: "Glitched Nova can't tell how gemini was installed, so it won't run its updater for you."},
 	}
 }
 

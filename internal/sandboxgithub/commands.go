@@ -101,7 +101,10 @@ func fetch(ctx context.Context, dataDir string) Reply {
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	// A proxy from the environment must not see the login.
-	client := &http.Client{Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true}}
+	client := &http.Client{
+		Transport:     &http.Transport{Proxy: nil, DisableKeepAlives: true},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return stopped

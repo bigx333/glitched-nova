@@ -300,6 +300,50 @@ func TestUnmanagedHostGetsNoGitHubLogin(t *testing.T) {
 	}
 }
 
+// Nor does one that is added under the ID of a sandbox that was removed. The
+// sandbox itself is found again with the next list.
+func TestHostOfARemovedSandboxGetsNoGitHubLogin(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	g := newGitHubBox(t, ctx, "gho_managed octocat")
+	g.wantToken(t, "gho_managed")
+	host, err := g.hub.Store().GetHost(ctx, g.hostID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	remove := func() {
+		t.Helper()
+		if _, err := g.cli.HostRemove(ctx, protocol.HostRemoveParams{ID: g.hostID, AllowHistoryLoss: true}); err != nil {
+			t.Fatal(err)
+		}
+		if res, err := g.cli.SandboxList(ctx, protocol.SandboxListParams{}); err != nil || len(res.Sandboxes) != 0 {
+			t.Errorf("sandboxes after the removal: %+v, %v", res, err)
+		}
+	}
+	remove()
+	if _, err := g.cli.HostAdd(ctx, protocol.HostAddParams{
+		ID: g.hostID, Name: host.Name, Kind: host.Kind, Transport: host.Transport,
+		HTTPURL: g.box.URL(), WSURL: g.box.WSURL(), Token: g.box.Tokens().Full, Sandbox: host.Sandbox,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.cli.HostConnect(ctx, g.hostID); err != nil {
+		t.Fatal(err)
+	}
+	g.wantNone(t, "not a sandbox that Nova manages")
+	if _, err := g.hub.Store().GetSandbox(ctx, host.Sandbox.SandboxID); err == nil {
+		t.Error("connecting made it a sandbox of the hub")
+	}
+
+	remove()
+	if res, err := g.cli.SandboxList(ctx, protocol.SandboxListParams{Refresh: true}); err != nil || len(res.Sandboxes) != 1 || res.Sandboxes[0].HostID != g.hostID {
+		t.Errorf("sandboxes that the provider lists: %+v, %v", res, err)
+	}
+	if _, err := g.hub.Store().GetHost(ctx, g.hostID); err != nil {
+		t.Errorf("its host: %v", err)
+	}
+}
+
 // What an agent prints of a borrowed login stays out of its transcript.
 func TestBorrowedLoginStaysOutOfTranscripts(t *testing.T) {
 	ctx := t.Context()

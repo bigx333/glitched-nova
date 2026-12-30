@@ -27,6 +27,7 @@ type rootedFSBackend struct {
 	writes   []protocol.FSWriteParams
 
 	writeGate chan struct{} // Holds writes until it is closed.
+	writeErr  error
 }
 
 func (b *rootedFSBackend) Call(_ context.Context, method string, params any, result any) error {
@@ -60,6 +61,9 @@ func (b *rootedFSBackend) Call(_ context.Context, method string, params any, res
 		}
 		*result.(*protocol.FileContent) = protocol.FileContent{Content: content, Kind: "text", SHA256: "sha-1"}
 		return nil
+	case protocol.MethodDriveRead:
+		*result.(*protocol.FileContent) = protocol.FileContent{Content: "in Drive", Kind: "text", SHA256: "sha-1"}
+		return nil
 	case protocol.MethodFSStat:
 		p := params.(protocol.FSPathParams)
 		if _, ok := b.files[p.RootPath+"|"+p.RelPath]; !ok {
@@ -73,6 +77,9 @@ func (b *rootedFSBackend) Call(_ context.Context, method string, params any, res
 			b.mu.Lock()
 		}
 		b.writes = append(b.writes, params.(protocol.FSWriteParams))
+		if b.writeErr != nil {
+			return b.writeErr
+		}
 		if res, ok := result.(*protocol.FSWriteResult); ok {
 			res.SHA256 = "sha-2"
 		}

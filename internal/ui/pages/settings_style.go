@@ -67,15 +67,16 @@ func setInset(key string) ui.Element {
 // optional Small description, and actions on the right.
 func setBoxHeader(title, desc string, trailing func()) ui.Element {
 	pal := pagePalette(nil)
-	return ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(theme.Space12)).Children(func() {
-		ui.Column().Style(s.Grow(1), s.Shrink(1), s.MinWidth(0), s.Gap(theme.Space2)).Children(func() {
-			theme.Label(theme.BodyStrong, title, s.Color{}).Style(s.SingleLine(true))
+	phone := phoneKit() != nil
+	return ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(theme.Space12), s.Wrap(phone)).Children(func() {
+		ui.Column().Style(s.Grow(1), s.Shrink(1), setBeside(220), s.Gap(theme.Space2)).Children(func() {
+			theme.Label(theme.BodyStrong, title, s.Color{}).Style(s.SingleLine(!phone))
 			if desc != "" {
 				theme.Label(theme.Small, desc, s.Color{}).Style(s.TextColor(func() s.Color { return pal.Get().TextSecondary }), s.MaxWidth(settingsDescWidth))
 			}
 		})
 		if trailing != nil {
-			ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space8), s.NoShrink(true)).Children(trailing)
+			ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space8), s.NoShrink(!phone), s.Wrap(phone)).Children(trailing)
 		}
 	})
 }
@@ -134,7 +135,9 @@ func setRows(key string, children func()) ui.Element {
 
 // setListItem builds one row of a setRows list: content on the left,
 // trailing values and actions on the right.
+// On the phone what has no room beside the content goes under it.
 func setListItem(key string) ui.Element {
+	phone := phoneKit() != nil
 	return ui.Row().Key(key).
-		Style(s.Width(s.Fill), s.MinHeight(theme.RowHeightPage), s.Padding(theme.Space8, 0), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(theme.Space12))
+		Style(s.Wrap(phone), s.Width(s.Fill), s.MinHeight(theme.RowHeightPage), s.Padding(theme.Space8, 0), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(theme.Space12))
 }

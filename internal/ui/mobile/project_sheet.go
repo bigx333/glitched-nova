@@ -16,6 +16,7 @@ import (
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
+	"glitched-nova/internal/ui/thread"
 )
 
 // --- Project & Host Bottom Sheet ---
@@ -64,11 +65,27 @@ func (s *Shell) resetProjectSheetCache() {
 }
 
 func renderProjectHostSheet(st *state.AppState, s *Shell) {
+	ui.Watch(s.projectSheetSig.Get, func(open, was bool) {
+		if open && !was {
+			s.projectSheetSession++
+		} else if was && !open {
+			s.projectSheetSession++ // What it still does is for no chat any more.
+			s.projectSheetClosed()
+		}
+	})
 	Sheet(s.projectSheetSig, SheetSpec{
 		Detents: []float32{0.92},
-		Title:   "Project & host",
 		Label:   "Project and host",
 	}, func() {
+		ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(4, ScreenMargin, 16, ScreenMargin), mygostyle.NoShrink(true)).Children(func() {
+			LabelBind(SheetTitle, func() string {
+				_ = s.track()
+				if s.addingProject {
+					return "Add project"
+				}
+				return "Project & host"
+			}, mygostyle.Color{}).Role(ui.RoleHeading).Level(1)
+		})
 		ui.Show(func() bool {
 			_ = st.Track(state.DomainThreads)
 			_ = s.track()
@@ -146,27 +163,11 @@ func renderProjectHostPicker(st *state.AppState, s *Shell) {
 		sheetInset().Children(func() {
 			SectionLabel(theme.SectionLabelSpec{Title: "Target host"})
 		})
-		edgeScroll(ui.ScrollView().Style(mygostyle.Direction(mygostyle.Horizontal), mygostyle.Overflow(mygostyle.ScrollX), mygostyle.Width(mygostyle.Fill), mygostyle.NoShrink(true)).Key("mobile-host-pills"), ScreenMargin, 8, func() {
-			ui.Dynamic(func() {
-				_ = st.Track(state.DomainThreads, state.DomainData)
-				_ = s.track()
-				curP := theme.Current()
-				curHostID, _, th := configOf()
-				renderHostChoicePill(st, curP, s, "", st.ActiveHubLabel(), curHostID == "" || curHostID == "local")
-				if th == nil {
-					for _, sp := range st.ConfiguredSandboxProviders() {
-						cloudID := state.CloudProviderHostID(sp.ID)
-						renderHostChoicePill(st, curP, s, cloudID, st.HostDisplayName(cloudID), curHostID == cloudID)
-					}
-				}
-				for _, h := range st.Hosts {
-					if h.IsLocal || h.Kind == protocol.HostKindLocal || h.Kind == protocol.HostKindSandbox {
-						continue
-					}
-					renderHostChoicePill(st, curP, s, h.ID, nonEmpty(h.Name, h.ID), curHostID == h.ID)
-				}
-			})
-		})
+		ui.Show(func() bool {
+			_ = st.Track(state.DomainThreads)
+			_ = s.track()
+			return s.currentChatThreadID(st) != ""
+		}, func() { renderThreadHostRow(st, s) }, func() { renderHostChoices(st, s, configOf) })
 
 		sheetInset().Style(mygostyle.Margin(12, 0, 4, 0)).Children(func() {
 			ui.DynamicOn(func() int {
@@ -177,6 +178,13 @@ func renderProjectHostPicker(st *state.AppState, s *Shell) {
 				}
 				return mode
 			}, func(mode int) {
+				if s.addingProject { // the page has the list of projects
+					renderSegmentedControl("mobile-proj-mode", mode-1, []string{"GitHub", "Browse", "Clone URL"}, func(idx int) {
+						s.ProjectSheetMode, s.ProjectActionStatus, s.ProjectActionIsErr = idx+1, "", false
+						s.touch()
+					})
+					return
+				}
 				renderSegmentedControl("mobile-proj-mode", mode, []string{"Projects", "GitHub", "Browse", "Clone URL"}, func(idx int) {
 					s.ProjectSheetMode = idx
 					s.ProjectActionStatus = ""
@@ -221,6 +229,88 @@ func renderProjectHostPicker(st *state.AppState, s *Shell) {
 	})
 }
 
+// renderHostChoices lets the user choose where a new thread runs.
+func renderHostChoices(st *state.AppState, s *Shell, configOf func() (hostID, projID string, th *protocol.Thread)) {
+	edgeScroll(ui.ScrollView().Style(mygostyle.Direction(mygostyle.Horizontal), mygostyle.Overflow(mygostyle.ScrollX), mygostyle.Width(mygostyle.Fill), mygostyle.NoShrink(true)).Key("mobile-host-pills"), ScreenMargin, 8, func() {
+		ui.Dynamic(func() {
+			_ = st.Track(state.DomainThreads, state.DomainData)
+			_ = s.track()
+			curP := theme.Current()
+			curHostID, _, _ := configOf()
+			renderHostChoicePill(st, curP, s, "", st.HostDisplayName(""), curHostID == "" || curHostID == "local")
+			for _, sp := range st.ConfiguredSandboxProviders() {
+				cloudID := state.CloudProviderHostID(sp.ID)
+				renderHostChoicePill(st, curP, s, cloudID, st.HostDisplayName(cloudID), curHostID == cloudID)
+			}
+			for _, h := range st.Hosts {
+				if h.IsLocal || h.Kind == protocol.HostKindLocal || h.Kind == protocol.HostKindSandbox {
+					continue
+				}
+				renderHostChoicePill(st, curP, s, h.ID, st.HostDisplayName(h.ID), curHostID == h.ID)
+			}
+		})
+	})
+}
+
+// renderThreadHostRow shows where the thread on the screen runs. It moves from
+// its menu, as from there.
+func renderThreadHostRow(st *state.AppState, s *Shell) {
+	type host struct {
+		thread, name string
+		place        state.HostPlace
+		moves        bool
+	}
+	ui.DynamicOn(func() host {
+		_ = st.Track(state.DomainThreads, state.DomainData)
+		_ = s.track()
+		th, ok := chatThread(st, s.currentChatThreadID(st))
+		if !ok {
+			return host{}
+		}
+		moves := slices.ContainsFunc(threadMenuRows(st, s, *th), func(r threadMenuRow) bool { return r.key == "host" })
+		return host{th.ID, st.HostDisplayName(th.HostID), st.HostPlace(th.HostID), moves}
+	}, func(h host) {
+		sheetInset().Children(func() {
+			Group(func() {
+				spec := GroupRowSpec{Leading: func() { IconTile(h.place.Icon, nil) }, Title: h.name, Static: !h.moves, Chevron: h.moves}
+				if h.moves {
+					spec.Subtitle = "Move to Machine / Sandbox"
+				}
+				row := GroupRow("thread-host", spec)
+				if h.moves {
+					row.OnClick(func() {
+						mygo.Haptics.Selection()
+						s.moveFromSheet(st, h.thread, "host")
+					})
+				}
+			})
+		})
+	})
+}
+
+func (s *Shell) closeProjectSheet() {
+	s.ProjectSheetOpen = false
+	s.projectSheetSig.Set(false)
+	s.touch()
+}
+
+// moveFromSheet closes the sheet and does what the entry of the thread's menu
+// does that path leads to, or shows its choices.
+func (s *Shell) moveFromSheet(st *state.AppState, threadID string, path ...string) {
+	s.closeProjectSheet()
+	s.followThreadMenu(st, threadID, path...)
+}
+
+// pickProject puts the thread th in a project, or the next new one if th is
+// nil. As on the desktop, a thread first asks for the folder to work in.
+func (s *Shell) pickProject(st *state.AppState, th *protocol.Thread, proj protocol.Project) {
+	if th == nil {
+		selectProjectFromSheet(st, s, th, proj)
+		return
+	}
+	s.moveFromSheet(st, th.ID, "project", "project-"+proj.ID)
+}
+
 func renderProjectListTab(st *state.AppState, s *Shell, th *protocol.Thread, curHostID string) {
 	ui.ScrollView().Key("mobile-proj-list").Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.Width(mygostyle.Fill)).Children(func() {
 		sheetInset().Style(mygostyle.Padding(8, ScreenMargin, sheetScrollBottom, ScreenMargin)).Children(func() {
@@ -230,19 +320,27 @@ func renderProjectListTab(st *state.AppState, s *Shell, th *protocol.Thread, cur
 				_, _, _, _, _, _, curProjID := activeComposerConfig(st, s, th)
 				projects := st.ProjectsForHost(curHostID)
 				Group(func() {
-					GroupRow("proj-scratch", GroupRowSpec{
-						Leading:  func() { IconTile("sparkles", nil) },
-						Title:    "Scratch workspace",
-						Subtitle: "Run without attaching a project directory",
-						Checked:  curProjID == "",
-					}).OnClick(func() {
-						mygo.Haptics.Selection()
-						s.DraftProjectID = ""
-						s.ProjectSheetOpen = false
-						s.projectSheetSig.Set(false)
-						s.touch()
-						st.Touch(state.DomainThreads, state.DomainData)
-					})
+					if th == nil || th.Kind != protocol.ThreadKindCaptain { // which the hub keeps in a project
+						GroupRow("proj-scratch", GroupRowSpec{
+							Leading:  func() { IconTile("sparkles", nil) },
+							Title:    "Scratch workspace",
+							Subtitle: "Run without attaching a project directory",
+							Checked:  curProjID == "",
+						}).OnClick(func() {
+							mygo.Haptics.Selection()
+							if th != nil {
+								s.moveFromSheet(st, th.ID, "project", "scratch")
+								return
+							}
+							s.DraftProjectID = ""
+							s.DraftWork = WorkPick{HostID: curHostID, Mode: "scratch"}
+							s.closeProjectSheet()
+							st.Touch(state.DomainThreads, state.DomainData)
+						})
+					}
+					if step, ok := thread.UnansweredStep(st, curHostID, phoneRunCall(st)); ok && len(projects) == 0 {
+						renderStep(step)
+					}
 					for _, proj := range projects {
 						pr := proj
 						GroupRow("proj-"+pr.ID, GroupRowSpec{
@@ -252,7 +350,7 @@ func renderProjectListTab(st *state.AppState, s *Shell, th *protocol.Thread, cur
 							Checked:  pr.ID == curProjID,
 						}).OnClick(func() {
 							mygo.Haptics.Selection()
-							selectProjectFromSheet(st, s, th, pr)
+							s.pickProject(st, th, pr)
 						})
 					}
 				})
@@ -391,7 +489,7 @@ func renderProjectGitHubTab(st *state.AppState, s *Shell, th *protocol.Thread, c
 							renderSheetActionRow("gh-repo-"+name, actionText+" "+name, s.ProjectActionBusy, func() {
 								mygo.Haptics.Selection()
 								if isAdded {
-									selectProjectFromSheet(st, s, th, dupProj)
+									s.pickProject(st, th, dupProj)
 									return
 								}
 								if isCloud {
@@ -523,6 +621,7 @@ func renderProjectBrowseTab(st *state.AppState, s *Shell, th *protocol.Thread, c
 	}
 
 	rpcHostID := projectRPCHostID(st, curHostID)
+	inspectTypedPath(st, s, rpcHostID)
 	ui.Watch(func() bool {
 		_ = s.track()
 		return s.projectSheetSig.Get() && (!s.ProjectCheckoutsLoaded || s.ProjectCheckoutsHostID != rpcHostID) && !s.ProjectCheckoutsLoading
@@ -664,10 +763,7 @@ func renderProjectBrowseTab(st *state.AppState, s *Shell, th *protocol.Thread, c
 					ui.Dynamic(func() {
 						_ = s.track()
 						curPath := s.remotePathSig.Get()
-						inspected := s.ProjectInspectResult != nil &&
-							cleanProjectPath(s.ProjectInspectResult.Path) == cleanProjectPath(curPath)
-						if inspected && cleanProjectPath(s.ProjectInspectResult.Path) != "" {
-							insp := s.ProjectInspectResult
+						if insp := s.inspection(rpcHostID, curPath); insp != nil {
 							ui.Row().Key("mobile-inspect-badges").Style(mygostyle.Width(mygostyle.Fill), mygostyle.Wrap(true), mygostyle.Gap(6), mygostyle.Padding(0, 4)).Children(func() {
 								if insp.IsGitRepo {
 									lbl := "Git repo"
@@ -682,6 +778,7 @@ func renderProjectBrowseTab(st *state.AppState, s *Shell, th *protocol.Thread, c
 									Chip(theme.ChipSpec{Kind: theme.ChipNeutral, Label: tech})
 								}
 							})
+							renderSuggestedSetup(s, insp)
 						}
 					})
 
@@ -689,10 +786,8 @@ func renderProjectBrowseTab(st *state.AppState, s *Shell, th *protocol.Thread, c
 						Placeholder(func() string {
 							_ = s.track()
 							curPath := s.remotePathSig.Get()
-							inspected := s.ProjectInspectResult != nil &&
-								cleanProjectPath(s.ProjectInspectResult.Path) == cleanProjectPath(curPath)
-							if inspected && s.ProjectInspectResult.SuggestedName != "" {
-								return "Project name (default: " + s.ProjectInspectResult.SuggestedName + ")"
+							if insp := s.inspection(rpcHostID, curPath); insp != nil && insp.SuggestedName != "" {
+								return "Project name (default: " + insp.SuggestedName + ")"
 							}
 							return "Project name (optional)"
 						}).
@@ -1132,21 +1227,48 @@ func unlinkedCheckouts(st *state.AppState, hostID string, checkouts []protocol.C
 	return out
 }
 
+// startProjectAction begins to add a project, and returns the session of the
+// sheet that asked for it. One action runs at a time.
+func (s *Shell) startProjectAction() (session int) {
+	s.ProjectActionBusy = true
+	s.ProjectActionStatus, s.ProjectActionIsErr = "", false
+	s.touch()
+	return s.projectSheetSession
+}
+
+// endProjectAction notes how the action went, and reports whether it did.
+func (s *Shell) endProjectAction(st *state.AppState, session int, err error) bool {
+	s.ProjectActionBusy = false
+	if err != nil && session != s.projectSheetSession {
+		st.PushToast(state.ToastError, "Project not added", err.Error())
+	} else if err != nil {
+		s.ProjectActionStatus, s.ProjectActionIsErr = err.Error(), true
+	}
+	s.touch()
+	return err == nil
+}
+
 func selectProjectFromSheet(st *state.AppState, s *Shell, th *protocol.Thread, proj protocol.Project) {
 	if s == nil {
 		return
 	}
 	s.ProjectActionStatus = ""
 	s.ProjectActionIsErr = false
+	adding := s.addingProject
 	s.ProjectSheetOpen = false
 	s.projectSheetSig.Set(false)
+	if adding {
+		st.Touch(state.DomainData)
+		s.openPage(projectsPage, proj.ID)
+		return
+	}
 	if proj.ID == "" {
 		th = nil // Nothing to ask the hub for.
 	}
 	changeThreadSettings(st, s, th, protocol.ThreadUpdateParams{ProjectID: &proj.ID})
 }
 
-func upsertAndSelectProject(st *state.AppState, s *Shell, th *protocol.Thread, created protocol.Project) {
+func upsertAndSelectProject(st *state.AppState, s *Shell, th *protocol.Thread, created protocol.Project, session int, cloned bool, setup state.ProjectSetupOutcome) {
 	if st != nil && created.ID != "" {
 		if idx := slices.IndexFunc(st.Projects, func(pr protocol.Project) bool { return pr.ID == created.ID }); idx >= 0 {
 			st.Projects[idx] = created
@@ -1154,7 +1276,15 @@ func upsertAndSelectProject(st *state.AppState, s *Shell, th *protocol.Thread, c
 			st.Projects = append([]protocol.Project{created}, st.Projects...)
 		}
 	}
-	selectProjectFromSheet(st, s, th, created)
+	if session != s.projectSheetSession {
+		st.Touch(state.DomainData)
+		st.ToastProjectAdded(created.Name, cloned, setup)
+		return
+	}
+	if setup.Configured || setup.Err != nil {
+		st.ToastProjectAdded(created.Name, cloned, setup)
+	}
+	s.pickProject(st, th, created)
 }
 
 func searchGitHubRepos(st *state.AppState, s *Shell, ghHostID, query string) {
@@ -1176,8 +1306,8 @@ func searchGitHubRepos(st *state.AppState, s *Shell, ghHostID, query string) {
 	s.touch()
 
 	var res protocol.ProjectSearchGitHubResult
-	runBackend(st, func(ctx context.Context) error {
-		return st.Backend.Call(ctx, protocol.MethodProjectSearchGitHub, protocol.ProjectSearchGitHubParams{
+	runOnHub(st, func(ctx context.Context, hub state.Backend) error {
+		return hub.Call(ctx, protocol.MethodProjectSearchGitHub, protocol.ProjectSearchGitHubParams{
 			HostID: ghHostID,
 			Query:  query,
 			Limit:  25,
@@ -1225,8 +1355,8 @@ func loadDiscoveredCheckouts(st *state.AppState, s *Shell, rpcHostID string) {
 	s.touch()
 
 	var res protocol.ProjectFindCheckoutsResult
-	runBackend(st, func(ctx context.Context) error {
-		return st.Backend.Call(ctx, protocol.MethodProjectFindCheckout, protocol.ProjectFindCheckoutsParams{
+	runOnHub(st, func(ctx context.Context, hub state.Backend) error {
+		return hub.Call(ctx, protocol.MethodProjectFindCheckout, protocol.ProjectFindCheckoutsParams{
 			HostID: rpcHostID,
 		}, &res)
 	}, func(err error) {
@@ -1267,8 +1397,8 @@ func browseProjectDirs(st *state.AppState, s *Shell, rpcHostID, dirPath string) 
 	s.touch()
 
 	var res protocol.ProjectBrowseDirsResult
-	runBackend(st, func(ctx context.Context) error {
-		return st.Backend.Call(ctx, protocol.MethodProjectBrowseDirs, protocol.ProjectBrowseDirsParams{
+	runOnHub(st, func(ctx context.Context, hub state.Backend) error {
+		return hub.Call(ctx, protocol.MethodProjectBrowseDirs, protocol.ProjectBrowseDirsParams{
 			HostID: rpcHostID,
 			Path:   dirPath,
 		}, &res)
@@ -1293,20 +1423,51 @@ func browseProjectDirs(st *state.AppState, s *Shell, rpcHostID, dirPath string) 
 	})
 }
 
+// inspection is what is known of a folder on a machine, or nil.
+func (s *Shell) inspection(rpcHostID, dirPath string) *protocol.ProjectInspectDirResult {
+	insp, want := s.ProjectInspectResult, cleanProjectPath(dirPath)
+	if insp == nil || want == "" || s.ProjectInspectHostID != rpcHostID || want != cleanProjectPath(insp.Path) && want != cleanProjectPath(s.ProjectInspectPath) {
+		return nil
+	}
+	return insp
+}
+
+// inspectTypedPath looks at the folder in the path field once the user pauses.
+func inspectTypedPath(st *state.AppState, s *Shell, rpcHostID string) {
+	c, stop := ui.Current(), func() {}
+	ui.OnCleanup(func() { stop() })
+	ui.Watch(s.remotePathSig.Get, func(typed, _ string) {
+		stop()
+		typed = strings.TrimSpace(typed)
+		if typed == "" || s.ProjectInspectHostID == rpcHostID && s.ProjectInspectPath == typed {
+			return
+		}
+		stop = c.After(350*time.Millisecond, func() {
+			if s.ProjectInspectHostID != rpcHostID || s.ProjectInspectPath != typed {
+				inspectProjectDir(st, s, rpcHostID, typed)
+			}
+		})
+	})
+}
+
 func inspectProjectDir(st *state.AppState, s *Shell, rpcHostID, dirPath string) {
 	if s == nil || strings.TrimSpace(dirPath) == "" || st == nil || st.Backend == nil {
 		return
 	}
 	s.ProjectInspectRequestSeq++
 	seq := s.ProjectInspectRequestSeq
+	if s.ProjectInspectHostID != rpcHostID || s.ProjectInspectPath != dirPath {
+		s.ProjectInspectResult = nil
+		perHub(s, newSetupUI).apply.Set(true)
+	}
 	s.ProjectInspectHostID = rpcHostID
 	s.ProjectInspectPath = dirPath
 	s.ProjectInspectLoading = true
 	s.touch()
 
 	var res protocol.ProjectInspectDirResult
-	runBackend(st, func(ctx context.Context) error {
-		return st.Backend.Call(ctx, protocol.MethodProjectInspectDir, protocol.ProjectInspectDirParams{
+	runOnHub(st, func(ctx context.Context, hub state.Backend) error {
+		return hub.Call(ctx, protocol.MethodProjectInspectDir, protocol.ProjectInspectDirParams{
 			HostID: rpcHostID,
 			Path:   dirPath,
 		}, &res)
@@ -1345,32 +1506,25 @@ func addCloudGitHubRepo(st *state.AppState, s *Shell, th *protocol.Thread, repo 
 		s.touch()
 		return
 	}
-	s.ProjectActionBusy = true
-	s.ProjectActionStatus = ""
-	s.ProjectActionIsErr = false
-	s.touch()
+	session := s.startProjectAction()
 
 	var created protocol.Project
-	runBackend(st, func(ctx context.Context) error {
+	runOnHub(st, func(ctx context.Context, hub state.Backend) error {
 		var err error
-		created, err = st.Backend.CreateProject(ctx, protocol.ProjectCreateParams{
+		created, err = hub.CreateProject(ctx, protocol.ProjectCreateParams{
 			Name:          firstNonEmptyStr(repo.Name, repo.FullName, deriveRepoNameFromInput(repoURL)),
 			RepoURL:       repoURL,
 			DefaultBranch: repo.DefaultBranch,
 		})
 		return err
 	}, func(err error) {
-		s.ProjectActionBusy = false
-		if err != nil {
-			s.ProjectActionStatus = err.Error()
-			s.ProjectActionIsErr = true
-			s.touch()
+		if !s.endProjectAction(st, session, err) {
 			return
 		}
 		if strings.TrimSpace(created.RepoIdentity) == "" {
 			created.RepoIdentity = nonEmpty(repo.FullName, repoURL)
 		}
-		upsertAndSelectProject(st, s, th, created)
+		upsertAndSelectProject(st, s, th, created, session, false, state.ProjectSetupOutcome{})
 	})
 }
 
@@ -1390,15 +1544,13 @@ func cloneGitHubRepo(st *state.AppState, s *Shell, th *protocol.Thread, hostID s
 	if baseDir == "" {
 		baseDir = strings.TrimSpace(s.ProjectGHCloneBaseDir)
 	}
-	s.ProjectActionBusy = true
-	s.ProjectActionStatus = ""
-	s.ProjectActionIsErr = false
-	s.touch()
+	session := s.startProjectAction()
 
 	var cloned protocol.ProjectCloneResult
 	var created protocol.Project
-	runBackendWithTimeout(st, 2*time.Minute, func(ctx context.Context) error {
-		if err := st.Backend.Call(ctx, protocol.MethodProjectClone, protocol.ProjectCloneParams{
+	var setup state.ProjectSetupOutcome
+	runOnHubWithTimeout(st, 2*time.Minute, func(ctx context.Context, hub state.Backend) error {
+		if err := hub.Call(ctx, protocol.MethodProjectClone, protocol.ProjectCloneParams{
 			HostID:    rpcHostID,
 			RemoteURL: repoURL,
 			BaseDir:   baseDir,
@@ -1408,35 +1560,36 @@ func cloneGitHubRepo(st *state.AppState, s *Shell, th *protocol.Thread, hostID s
 				RepoURL:       nonEmpty(repo.CloneURL, repo.URL),
 				DefaultBranch: repo.DefaultBranch,
 			},
+			SetUp: true,
 		}, &cloned); err != nil {
 			return err
 		}
 		if cloned.Project != nil {
 			created = *cloned.Project
+			setup = state.SetUpFolder(ctx, hub, rpcHostID, cloned.Path, &created)
 			return nil
 		}
 		// An older hub only clones.
 		var err error
-		created, err = st.Backend.CreateProject(ctx, protocol.ProjectCreateParams{
+		created, err = hub.CreateProject(ctx, protocol.ProjectCreateParams{
 			HostID:        rpcHostID,
 			Name:          firstNonEmptyStr(repo.Name, cloned.Checkout.RepoFullName, repo.FullName, deriveRepoNameFromInput(repoURL)),
 			RootPath:      cloned.Path,
 			RepoURL:       nonEmpty(repo.CloneURL, repo.URL),
 			DefaultBranch: nonEmpty(repo.DefaultBranch, cloned.Checkout.DefaultBranch),
 		})
+		if err == nil {
+			setup = state.SetUpFolder(ctx, hub, rpcHostID, cloned.Path, &created)
+		}
 		return err
 	}, func(err error) {
-		s.ProjectActionBusy = false
-		if err != nil {
-			s.ProjectActionStatus = err.Error()
-			s.ProjectActionIsErr = true
-			s.touch()
+		if !s.endProjectAction(st, session, err) {
 			return
 		}
 		if strings.TrimSpace(created.RepoIdentity) == "" {
 			created.RepoIdentity = firstNonEmptyStr(repo.FullName, cloned.Checkout.RepoIdentity, repo.CloneURL)
 		}
-		upsertAndSelectProject(st, s, th, created)
+		upsertAndSelectProject(st, s, th, created, session, true, setup)
 	})
 }
 
@@ -1445,20 +1598,17 @@ func attachDiscoveredCheckout(st *state.AppState, s *Shell, th *protocol.Thread,
 		return
 	}
 	if existing, ok := findDuplicateProjectByPath(st, hostID, co.Path); ok {
-		selectProjectFromSheet(st, s, th, existing)
+		s.pickProject(st, th, existing)
 		return
 	}
 	rpcHostID := projectRPCHostID(st, hostID)
 	name := firstNonEmptyStr(co.RepoFullName, path.Base(strings.TrimRight(co.Path, "/")), co.Path)
-	s.ProjectActionBusy = true
-	s.ProjectActionStatus = ""
-	s.ProjectActionIsErr = false
-	s.touch()
+	session := s.startProjectAction()
 
 	var created protocol.Project
-	runBackend(st, func(ctx context.Context) error {
+	runOnHub(st, func(ctx context.Context, hub state.Backend) error {
 		var err error
-		created, err = st.Backend.CreateProject(ctx, protocol.ProjectCreateParams{
+		created, err = hub.CreateProject(ctx, protocol.ProjectCreateParams{
 			HostID:        rpcHostID,
 			Name:          name,
 			RootPath:      co.Path,
@@ -1467,14 +1617,10 @@ func attachDiscoveredCheckout(st *state.AppState, s *Shell, th *protocol.Thread,
 		})
 		return err
 	}, func(err error) {
-		s.ProjectActionBusy = false
-		if err != nil {
-			s.ProjectActionStatus = err.Error()
-			s.ProjectActionIsErr = true
-			s.touch()
+		if !s.endProjectAction(st, session, err) {
 			return
 		}
-		upsertAndSelectProject(st, s, th, created)
+		upsertAndSelectProject(st, s, th, created, session, false, state.ProjectSetupOutcome{})
 	})
 }
 
@@ -1493,7 +1639,7 @@ func attachRemotePath(st *state.AppState, s *Shell, th *protocol.Thread, hostID 
 		return
 	}
 	if existing, ok := findDuplicateProjectByPath(st, hostID, rootPath); ok {
-		selectProjectFromSheet(st, s, th, existing)
+		s.pickProject(st, th, existing)
 		return
 	}
 	name := strings.TrimSpace(s.remoteProjNameSig.Peek())
@@ -1501,45 +1647,48 @@ func attachRemotePath(st *state.AppState, s *Shell, th *protocol.Thread, hostID 
 		name = strings.TrimSpace(s.RemoteProjectName)
 	}
 	if name == "" {
-		if s.ProjectInspectResult != nil && cleanProjectPath(s.ProjectInspectResult.Path) == cleanProjectPath(rootPath) && s.ProjectInspectResult.SuggestedName != "" {
-			name = s.ProjectInspectResult.SuggestedName
+		if insp := s.inspection(projectRPCHostID(st, hostID), rootPath); insp != nil && insp.SuggestedName != "" {
+			name = insp.SuggestedName
 		} else {
 			name = path.Base(strings.TrimRight(rootPath, "/"))
 		}
 	}
 	rpcHostID := projectRPCHostID(st, hostID)
 	initGit := s.projectInitGitSig.Peek() || s.ProjectInitGit
-	s.ProjectActionBusy = true
-	s.ProjectActionStatus = ""
-	s.ProjectActionIsErr = false
-	s.touch()
+	install, run := s.suggestedScripts(rpcHostID, rootPath)
+	unseen := s.inspection(rpcHostID, rootPath) == nil // The user was faster.
+	session := s.startProjectAction()
 
 	var created protocol.Project
-	runBackend(st, func(ctx context.Context) error {
+	var setup state.ProjectSetupOutcome
+	runOnHub(st, func(ctx context.Context, hub state.Backend) error {
 		var err error
-		created, err = st.Backend.CreateProject(ctx, protocol.ProjectCreateParams{
+		created, err = hub.CreateProject(ctx, protocol.ProjectCreateParams{
 			HostID:   rpcHostID,
 			Name:     name,
 			RootPath: rootPath,
 			InitGit:  initGit,
 		})
+		if err == nil && unseen {
+			setup = state.SetUpFolder(ctx, hub, rpcHostID, rootPath, &created)
+		} else if err == nil {
+			setup = state.ApplyProjectSetup(ctx, hub, &created, install, run)
+		}
 		return err
 	}, func(err error) {
-		s.ProjectActionBusy = false
-		if err != nil {
-			s.ProjectActionStatus = err.Error()
-			s.ProjectActionIsErr = true
-			s.touch()
+		if !s.endProjectAction(st, session, err) {
 			return
 		}
-		s.RemotePathInput = ""
-		s.RemoteProjectName = ""
-		s.ProjectInitGit = false
-		s.remotePathSig.Set("")
-		s.remoteProjNameSig.Set("")
-		s.projectInitGitSig.Set(false)
-		s.ProjectInspectResult = nil
-		upsertAndSelectProject(st, s, th, created)
+		if session == s.projectSheetSession {
+			s.RemotePathInput = ""
+			s.RemoteProjectName = ""
+			s.ProjectInitGit = false
+			s.remotePathSig.Set("")
+			s.remoteProjNameSig.Set("")
+			s.projectInitGitSig.Set(false)
+			s.ProjectInspectResult = nil
+		}
+		upsertAndSelectProject(st, s, th, created, session, false, setup)
 	})
 }
 
@@ -1555,38 +1704,33 @@ func addCloudRepoURL(st *state.AppState, s *Shell, th *protocol.Thread, hostID, 
 		return
 	}
 	if existing, ok := findDuplicateProjectByRemoteURL(st, hostID, repoURL); ok {
-		selectProjectFromSheet(st, s, th, existing)
+		s.pickProject(st, th, existing)
 		return
 	}
 	normalized := normalizeRepoURLForProject(repoURL)
 	name := deriveRepoNameFromInput(repoURL)
-	s.ProjectActionBusy = true
-	s.ProjectActionStatus = ""
-	s.ProjectActionIsErr = false
-	s.touch()
+	session := s.startProjectAction()
 
 	var created protocol.Project
-	runBackend(st, func(ctx context.Context) error {
+	runOnHub(st, func(ctx context.Context, hub state.Backend) error {
 		var err error
-		created, err = st.Backend.CreateProject(ctx, protocol.ProjectCreateParams{
+		created, err = hub.CreateProject(ctx, protocol.ProjectCreateParams{
 			Name:    name,
 			RepoURL: normalized,
 		})
 		return err
 	}, func(err error) {
-		s.ProjectActionBusy = false
-		if err != nil {
-			s.ProjectActionStatus = err.Error()
-			s.ProjectActionIsErr = true
-			s.touch()
+		if !s.endProjectAction(st, session, err) {
 			return
 		}
 		if strings.TrimSpace(created.RepoIdentity) == "" {
 			created.RepoIdentity = normalized
 		}
-		s.CloneURLInput = ""
-		s.cloneURLSig.Set("")
-		upsertAndSelectProject(st, s, th, created)
+		if session == s.projectSheetSession {
+			s.CloneURLInput = ""
+			s.cloneURLSig.Set("")
+		}
+		upsertAndSelectProject(st, s, th, created, session, false, state.ProjectSetupOutcome{})
 	})
 }
 
@@ -1605,7 +1749,7 @@ func cloneRemoteRepo(st *state.AppState, s *Shell, th *protocol.Thread, hostID s
 		return
 	}
 	if existing, ok := findDuplicateProjectByRemoteURL(st, hostID, repoURL); ok {
-		selectProjectFromSheet(st, s, th, existing)
+		s.pickProject(st, th, existing)
 		return
 	}
 	rpcHostID := projectRPCHostID(st, hostID)
@@ -1613,26 +1757,26 @@ func cloneRemoteRepo(st *state.AppState, s *Shell, th *protocol.Thread, hostID s
 	if baseDir == "" {
 		baseDir = strings.TrimSpace(s.CloneBaseDirInput)
 	}
-	s.ProjectActionBusy = true
-	s.ProjectActionStatus = ""
-	s.ProjectActionIsErr = false
-	s.touch()
+	session := s.startProjectAction()
 
 	var cloned protocol.ProjectCloneResult
 	var created protocol.Project
-	runBackendWithTimeout(st, 2*time.Minute, func(ctx context.Context) error {
-		if err := st.Backend.Call(ctx, protocol.MethodProjectClone, protocol.ProjectCloneParams{
+	var setup state.ProjectSetupOutcome
+	runOnHubWithTimeout(st, 2*time.Minute, func(ctx context.Context, hub state.Backend) error {
+		if err := hub.Call(ctx, protocol.MethodProjectClone, protocol.ProjectCloneParams{
 			HostID:    rpcHostID,
 			RemoteURL: repoURL,
 			BaseDir:   baseDir,
 			CreateProject: &protocol.ProjectCreateParams{
 				RepoURL: normalizeRepoURLForProject(repoURL),
 			},
+			SetUp: true,
 		}, &cloned); err != nil {
 			return err
 		}
 		if cloned.Project != nil {
 			created = *cloned.Project
+			setup = state.SetUpFolder(ctx, hub, rpcHostID, cloned.Path, &created)
 			return nil
 		}
 		// An older hub only clones.
@@ -1641,29 +1785,30 @@ func cloneRemoteRepo(st *state.AppState, s *Shell, th *protocol.Thread, hostID s
 			name = cloned.Checkout.RepoFullName
 		}
 		var err error
-		created, err = st.Backend.CreateProject(ctx, protocol.ProjectCreateParams{
+		created, err = hub.CreateProject(ctx, protocol.ProjectCreateParams{
 			HostID:        rpcHostID,
 			Name:          nonEmpty(name, "Cloned repo"),
 			RootPath:      cloned.Path,
 			RepoURL:       normalizeRepoURLForProject(repoURL),
 			DefaultBranch: cloned.Checkout.DefaultBranch,
 		})
+		if err == nil {
+			setup = state.SetUpFolder(ctx, hub, rpcHostID, cloned.Path, &created)
+		}
 		return err
 	}, func(err error) {
-		s.ProjectActionBusy = false
-		if err != nil {
-			s.ProjectActionStatus = err.Error()
-			s.ProjectActionIsErr = true
-			s.touch()
+		if !s.endProjectAction(st, session, err) {
 			return
 		}
 		if strings.TrimSpace(created.RepoIdentity) == "" {
 			created.RepoIdentity = nonEmpty(cloned.Checkout.RepoIdentity, normalizeRepoURLForProject(repoURL))
 		}
-		s.CloneURLInput = ""
-		s.CloneBaseDirInput = ""
-		s.cloneURLSig.Set("")
-		s.cloneBaseDirSig.Set("")
-		upsertAndSelectProject(st, s, th, created)
+		if session == s.projectSheetSession {
+			s.CloneURLInput = ""
+			s.CloneBaseDirInput = ""
+			s.cloneURLSig.Set("")
+			s.cloneBaseDirSig.Set("")
+		}
+		upsertAndSelectProject(st, s, th, created, session, true, setup)
 	})
 }

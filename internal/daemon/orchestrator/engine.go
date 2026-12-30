@@ -250,6 +250,7 @@ type Engine struct {
 	onThreadRunEndMu    sync.RWMutex
 	onThreadRunEnd      func(threadID string, status protocol.RunStatus, errMsg string)
 	onThreadRunEndHooks []func(threadID, runID string, status protocol.RunStatus, errMsg string)
+	onHint atomic.Pointer[func(protocol.HintEvent)]
 	onThreadStopHooks   []func(threadID string) string
 
 	// Automatic idle compaction before prompt cache expiry.
@@ -288,7 +289,7 @@ type Engine struct {
 	answerSteers       sync.Map // Steers that carry one, until the provider takes them.
 
 	// Crew news, see crew_news.go.
-	toldNews     sync.Map // IDs of unread news that was signalled.
+	toldNews     sync.Map // IDs of unread news that was signalled: whom to, or "" if it has to be again.
 	newsRuns     sync.Map // Runs with news, until the provider has it: their IDs.
 	steeredNews  sync.Map // Steers with news, until the provider has it: their IDs.
 	newsWaits    sync.Map // By thread, what its running crew_wait asks (protocol.CrewNewsParams).
@@ -406,6 +407,9 @@ type activeSession struct {
 	waiting   *waitingRun
 	stoppedAt time.Time
 	stoppedRunID string
+	// stop is the user's: from before it is carried out, any end of the turn is
+	// that stop's. See whyTurnEnded.
+	stop userStop
 	// idleSince is when its last run ended, and toolsSince when its first
 	// tool began, see rest.go.
 	idleSince  time.Time
@@ -660,6 +664,7 @@ func (e *Engine) notifyThreadStop(threadID string) string {
 
 func (e *Engine) notifyThreadRunEnd(threadID, runID string, status protocol.RunStatus, errMsg string) {
 	e.turnModes.Delete(runID)
+	e.newsRuns.Delete(runID)
 	e.onThreadRunEndMu.RLock()
 	hook := e.onThreadRunEnd
 	var hooks []func(threadID, runID string, status protocol.RunStatus, errMsg string)
@@ -940,6 +945,10 @@ func (e *Engine) EmitHint(ctx context.Context, table string, op protocol.HintOp,
 	return e.EmitHintEvent(ctx, protocol.HintEvent{Table: table, Op: op, EntityID: entityID, Scopes: scopes})
 }
 
+// SetOnHint has fn called with each hint of EmitHint, for a part of the hub that
+// follows changes. It must not block.
+func (e *Engine) SetOnHint(fn func(protocol.HintEvent)) { e.onHint.Store(&fn) }
+
 // EmitHintEvent is EmitHint for a hint with more to say.
 func (e *Engine) EmitHintEvent(ctx context.Context, hint protocol.HintEvent) int64 {
 	now, scopes := e.nowFn(), hint.Scopes
@@ -954,6 +963,8 @@ func (e *Engine) EmitHintEvent(ctx context.Context, hint protocol.HintEvent) int
 				EventType:  string(protocol.RealtimeHint),
 				Payload:    payload,
 				OccurredAt: now,
+				HostID:     scopes.HostID,
+				OfDeletion: hint.Table == protocol.TableThreads && hint.Op == protocol.HintDelete,
 			},
 		},
 	})
@@ -961,6 +972,9 @@ func (e *Engine) EmitHintEvent(ctx context.Context, hint protocol.HintEvent) int
 		hint.Seq = res.Events[0].Seq
 	}
 	e.hub.PublishHint(hint)
+	if fn := e.onHint.Load(); fn != nil {
+		(*fn)(hint)
+	}
 	return hint.Seq
 }
 
@@ -1819,14 +1833,12 @@ func (e *Engine) StopThread(ctx context.Context, commandID string, p protocol.Th
 		return err
 	}
 	e.withdrawAsksOf(ctx, p.ThreadID, "")
-	if err := e.store.HoldOwedAnswers(ctx, p.ThreadID); err != nil {
-		return err
-	}
 	// After it, as a thread that waits no more may hear from its subagents.
 	e.cancelSubagentWake(p.ThreadID)
-	e.stopWait(e.session(p.ThreadID))
-	e.finishThreadFollowUp(p.ThreadID)
 
+	// Before all that ends the turn, which may also end by itself meanwhile.
+	unmark := e.session(p.ThreadID).markStop(p.Teardown)
+	e.stopWait(e.session(p.ThreadID))
 	stoppedPrepRunID := e.notifyThreadStop(p.ThreadID)
 
 	now := e.nowFn()
@@ -1839,7 +1851,7 @@ func (e *Engine) StopThread(ctx context.Context, commandID string, p protocol.Th
 	_, err = e.commitAndPublish(ctx, store.CommitRequest{
 		CommandID:            commandID,
 		CommandType:          "thread.stop",
-		ProjectionStatements: []sqlite.Statement{store.StopPRAutopilot(p.ThreadID, stoppedPrepRunID, now)},
+		ProjectionStatements: []sqlite.Statement{store.StopPRAutopilot(p.ThreadID, stoppedPrepRunID, now), store.HoldAnswers(p.ThreadID)},
 		ThreadID:             p.ThreadID,
 		Effects: []store.EffectInput{
 			{
@@ -1853,8 +1865,10 @@ func (e *Engine) StopThread(ctx context.Context, commandID string, p protocol.Th
 		},
 	}, nil)
 	if err != nil {
+		unmark()
 		return err
 	}
+	e.finishThreadFollowUp(p.ThreadID)
 	if stoppedPrepRunID != "" {
 		e.EmitHint(ctx, protocol.TablePRAutopilot, protocol.HintUpdate, p.ThreadID, protocol.HintScopes{ThreadID: p.ThreadID})
 	}
@@ -2161,12 +2175,7 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 		CommandType: "request.resolve",
 		ThreadID:    resolved.ThreadID,
 		ProjectionStatements: []sqlite.Statement{
-			{
-				SQL: `UPDATE runtime_requests
-				        SET status = ?, resolution_json = ?, resolved_at = ?, answer_state = ?
-				        WHERE id = ?`,
-				Args: []any{string(newStatus), string(resJSON), now.UnixNano(), string(answerState), resolved.ID},
-			},
+			store.AnswerProjection(resolved.ID, newStatus, string(resJSON), now, answerState),
 			{
 				SQL: `UPDATE threads
 				        SET status = CASE
@@ -2217,7 +2226,7 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 	// Deliver directly to the live session immediately as well (idempotent with effect worker).
 	e.deliverRequestResolution(ctx, resolved.ThreadID, resolved.ID, resCopy)
 	// Before the subagents' reports: the user goes first.
-	e.cardAnsweredLocked(ctx, resolved, answerState)
+	e.cardAnsweredLocked(ctx, resolved)
 	switch strings.ToLower(strings.TrimSpace(p.Resolution.Decision)) {
 	case "dismiss", "cancel", "deny", "rejected", "later":
 		e.scheduleSubagentWake(ctx, resolved.ThreadID)
@@ -2306,7 +2315,7 @@ func (e *Engine) DismissRequest(ctx context.Context, commandID, requestID string
 		}
 	}
 	// After the update above, which would undo the start of a turn.
-	e.cardAnsweredLocked(ctx, updated, answerState)
+	e.cardAnsweredLocked(ctx, updated)
 	e.deliverRequestResolution(ctx, updated.ThreadID, updated.ID, protocol.RuntimeRequestResolution{
 		Decision: "deny",
 		Note:     "dismissed by user",
@@ -2467,6 +2476,9 @@ func (e *Engine) noteCompaction(ctx context.Context, commandID string, p protoco
 		Timestamp: now,
 	}
 	hintRaw, _ := json.Marshal(hint)
+	usageHint := hint // The thread itself has how full the context is.
+	usageHint.Table, usageHint.Op, usageHint.EntityID = protocol.TableThreads, protocol.HintUpdate, thread.ID
+	usageHintRaw, _ := json.Marshal(usageHint)
 
 	_, err = e.commitAndPublish(ctx, store.CommitRequest{
 		CommandID:   commandID,
@@ -2488,12 +2500,14 @@ func (e *Engine) noteCompaction(ctx context.Context, commandID string, p protoco
 		},
 		Events: []store.EventInput{
 			{ThreadID: thread.ID, EventType: string(protocol.RealtimeHint), Payload: hintRaw, OccurredAt: now},
+			{ThreadID: thread.ID, EventType: string(protocol.RealtimeHint), Payload: usageHintRaw, OccurredAt: now},
 		},
 	}, func(events []store.StoredEvent) {
-		if len(events) > 0 {
-			hint.Seq = events[0].Seq
+		if len(events) > 1 {
+			hint.Seq, usageHint.Seq = events[0].Seq, events[1].Seq
 		}
 		e.hub.PublishHint(hint)
+		e.hub.PublishHint(usageHint)
 	})
 	return err
 }
@@ -3175,7 +3189,7 @@ func (e *Engine) dispatchTurnToSession(
 	as.mu.Unlock()
 	unlockThread()
 	if fu != nil && fu.finish != nil {
-		fu.finish(false)
+		fu.finish("settled", "", false)
 	}
 	if superseded {
 		e.settleTurn(ctx, as, "settled", "", nil, false)
@@ -3234,6 +3248,7 @@ func (e *Engine) dispatchTurnToSession(
 	as.activeMessageID = assistantMsgID
 	as.activeTurnID = turnID
 	as.runStopEpoch = e.noteTurnBegins(thread.ID)
+	as.turnBeginsLocked()
 	if p.CwdOverride != "" {
 		as.isolatedWorktree = true
 	}
@@ -3287,7 +3302,7 @@ func (e *Engine) dispatchTurnToSession(
 	as.mu.Unlock()
 	unlockThread()
 	if lateFU != nil && lateFU.finish != nil {
-		lateFU.finish(false)
+		lateFU.finish("settled", "", false)
 	}
 	e.carryWait(as)
 
@@ -4069,7 +4084,8 @@ func (e *Engine) pumpSessionEvents(as *activeSession) {
 	e.sessionsMu.Unlock()
 
 	if stillActive {
-		e.settleTurnTerminal(ctx, as, "aborted", "provider session exited unexpectedly", nil)
+		outcome, errMsg := e.whyTurnEnded(as, "aborted", "provider session exited unexpectedly")
+		e.settleTurnTerminal(ctx, as, outcome, errMsg, nil)
 	} else {
 		e.syncKeepAwake()
 	}
@@ -4166,7 +4182,7 @@ func redactRequest(req protocol.RuntimeRequest, vals map[string]string) protocol
 		out.Title, out.Description, out.Reason, out.Command, out.TargetPath, out.Questions = "", "", "", "", "", nil
 	}
 	out.ID, out.ThreadID, out.RunID, out.ToolCallID = req.ID, req.ThreadID, req.RunID, req.ToolCallID
-	out.OnceOnly = req.OnceOnly
+	out.OnceOnly, out.RawInput = req.OnceOnly, req.RawInput
 	return out
 }
 
@@ -4850,9 +4866,11 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		}
 		// A turn that ends properly with an error, such as a used-up plan, is
 		// no reason to give up its conversation.
-		if said := ev.TurnCompleted.Error; ev.TurnCompleted.Outcome == "error" &&
-			(provider.SaysSessionGone(said) || strings.Contains(strings.ToLower(said), "failed to resume session")) &&
-			e.tryResumeFallback(as, said) {
+		outcome, errMsg := e.whyTurnEnded(as, ev.TurnCompleted.Outcome, ev.TurnCompleted.Error)
+		errored := outcome == "error"
+		if errored &&
+			(provider.SaysSessionGone(errMsg) || strings.Contains(strings.ToLower(errMsg), "failed to resume session")) &&
+			e.tryResumeFallback(as, errMsg) {
 			return
 		}
 		// The provider answers queued steers in a turn of its own after this
@@ -4862,7 +4880,6 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		// at that boundary, so it leaves no late reopen. An errored run ends as
 		// failed; the reply then lands in a new run.
 		queued := ev.TurnCompleted.QueuedSteerIDs
-		errored := ev.TurnCompleted.Outcome == "error"
 		if len(queued) > 0 && !errored {
 			as.mu.Lock()
 			for _, id := range queued {
@@ -4874,7 +4891,7 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 			as.pendingSteerID = as.pendingSteerIDs[len(as.pendingSteerIDs)-1]
 			as.mu.Unlock()
 		}
-		e.settleTurnTerminal(ctx, as, ev.TurnCompleted.Outcome, ev.TurnCompleted.Error, ev.TurnCompleted.Usage)
+		e.settleTurnTerminal(ctx, as, outcome, errMsg, ev.TurnCompleted.Usage)
 		if len(queued) > 0 && errored {
 			e.awaitFollowUpRun(as, queued)
 		}
@@ -4885,6 +4902,59 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 	case provider.EventHeartbeat:
 		// Liveness signal only — never triggers a stall timeout.
 	}
+}
+
+// userStop is what the user's stop ends.
+type userStop int
+
+const (
+	stopNothing userStop = iota
+	stopTurn
+	stopSession // With its process, so also any turn that begins meanwhile.
+)
+
+// markStop marks what the user stops. The returned function takes that back, if
+// the stop can't be carried out.
+func (as *activeSession) markStop(teardown bool) (unmark func()) {
+	if as == nil {
+		return func() {}
+	}
+	as.mu.Lock()
+	defer as.mu.Unlock()
+	before := as.stop
+	if teardown {
+		as.stop = stopSession
+	} else {
+		as.stop = max(as.stop, stopTurn)
+	}
+	return func() {
+		as.mu.Lock()
+		defer as.mu.Unlock()
+		as.stop = before
+	}
+}
+
+// turnBeginsLocked forgets the stop of the turn before.
+func (as *activeSession) turnBeginsLocked() {
+	if as.stop == stopTurn {
+		as.stop = stopNothing
+	}
+}
+
+// whyTurnEnded tells the user's stop from an end by the provider. Providers say
+// "interrupted" also of a turn that they canceled themselves, which has failed
+// like any other, and "aborted" if the user's stop ended their process too.
+func (e *Engine) whyTurnEnded(as *activeSession, outcome, errMsg string) (string, string) {
+	as.mu.Lock()
+	stopped, ctrl := as.stop != stopNothing, as.ctrl
+	as.mu.Unlock()
+	switch {
+	case stopped && (outcome == "aborted" || outcome == "interrupted"):
+		return "interrupted", ""
+	case outcome == "interrupted" && ctrl != nil && !ctrl.StopRequested(): // Nor by a message that interrupts.
+		return "error", cmp.Or(errMsg, "The provider canceled the turn.")
+	}
+	return outcome, errMsg
 }
 
 // settleTurnTerminal guarantees EVERY exit path (settled, interrupted, aborted,
@@ -4931,12 +5001,9 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, outcome, err
 		as.settling = true
 		defer e.endTurn(as.threadID)()
 		as.mu.Unlock()
-		if fu.wait != nil && outcome == "error" {
-			fu.finish = func(bool) { e.endWait(as, fu.wait, protocol.RunStatusFailed, errMsg, true) }
-		}
 		// An interrupted follow-up turn was stopped for input that starts a
 		// turn of its own: draining the queue would steer into that turn.
-		fu.finish(drain && outcome != "interrupted")
+		fu.finish(outcome, errMsg, drain && outcome != "interrupted")
 		as.mu.Lock()
 		as.settling = false
 		as.mu.Unlock()
@@ -5246,15 +5313,18 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, outcome, err
 	}
 
 	// 6. Append synthetic Done entry to RunJournal (flushes immediately).
-	if j := e.store.Journal(); j != nil {
-		donePayload, _ := json.Marshal(map[string]any{"outcome": turnOutcome, "status": runStatus, "error": errMsg})
-		_, _, _ = j.Append(as.threadID, store.JournalEntry{
-			Kind:      store.JournalKindDone,
-			RunID:     runID,
-			Payload:   donePayload,
-			Timestamp: now,
-		})
+	journalDone := func(outcome string) {
+		if j := e.store.Journal(); j != nil {
+			donePayload, _ := json.Marshal(map[string]any{"outcome": outcome, "status": runStatus, "error": errMsg})
+			_, _, _ = j.Append(as.threadID, store.JournalEntry{
+				Kind:      store.JournalKindDone,
+				RunID:     runID,
+				Payload:   donePayload,
+				Timestamp: now,
+			})
+		}
 	}
+	journalDone(turnOutcome)
 
 	// 7. Commit TurnEnd/RunEnd events + decoupled async checkpoint.capture effect
 	// AFTER turn completion so slow git hashing never blocks turn completion!
@@ -5379,8 +5449,19 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, outcome, err
 		return
 	}
 	if fu != nil {
-		finish := func(drain bool) {
+		finish := func(outcome, said string, drain bool) {
 			ctx := context.Background()
+			if outcome == "error" || outcome == "interrupted" { // The run was stored as completed.
+				now, runStatus, errMsg = e.nowFn(), protocol.RunStatusFailed, said
+				if outcome == "interrupted" {
+					outcome, runStatus = "aborted", protocol.RunStatusInterrupted
+				}
+				_ = e.store.UpdateRunStatus(ctx, runID, runStatus, "", errMsg, nil, &now)
+				journalDone(outcome)
+				runEndDelta.Timestamp, runEndDelta.RunEnd.Status, runEndDelta.RunEnd.Error = now, runStatus, errMsg
+				runEndRaw, _ = json.Marshal(runEndDelta)
+				defer e.EmitHint(ctx, threadHint.Table, threadHint.Op, threadHint.EntityID, threadHint.Scopes)
+			}
 			_, _ = e.commitAndPublish(ctx, store.CommitRequest{
 				ThreadID: as.threadID,
 				Events: []store.EventInput{
@@ -5415,7 +5496,7 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, outcome, err
 			// A taker (dispatch, stop, exit, or a rejected steer) took the
 			// follow-up before it could finish. Only a rejected steer asks for
 			// the queue drain.
-			finish(fu.drainOnFinish)
+			finish("settled", "", fu.drainOnFinish)
 		}
 		return
 	}
@@ -5430,7 +5511,6 @@ func (e *Engine) finishSettledRun(ctx context.Context, as *activeSession, thread
 	if runStatus == protocol.RunStatusCompleted {
 		e.newsRead(ctx, as.threadID, &e.newsRuns, runID)
 	}
-	e.newsRuns.Delete(runID)
 
 	// Notify automation scheduler and registered run-end hooks.
 	e.notifyThreadRunEnd(as.threadID, runID, runStatus, errMsg)
@@ -6298,6 +6378,7 @@ func (e *Engine) endRefusedRun(ctx context.Context, thread protocol.Thread, p tu
 // endUnsentRun ends a run whose turn was never sent, since the thread was
 // stopped or given another message before its session had started.
 func (e *Engine) endUnsentRun(ctx context.Context, thread protocol.Thread, runID, assistantMsgID string) {
+	defer e.newsRuns.Delete(runID) // Also if the run has ended already.
 	if assistantMsgID != "" {
 		e.abortAssistantMessage(ctx, assistantMsgID)
 	}

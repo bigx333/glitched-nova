@@ -30,6 +30,10 @@ const (
 	MethodProjectEnvList      = "project.envList"
 	MethodProjectEnvSet       = "project.envSet"
 	MethodProjectEnvDelete    = "project.envDelete"
+	// Only the user turns the sync with GitHub on, so agents can't call these.
+	MethodProjectGitHubSyncOffer = "project.gitHubSyncOffer"
+	MethodProjectGitHubSyncStart = "project.gitHubSyncStart"
+	MethodProjectGitHubSyncStop  = "project.gitHubSyncStop"
 
 	// worktree.*
 	MethodWorktreeList        = "worktree.list"
@@ -457,10 +461,13 @@ type OKResult struct {
 
 // ThreadDeleteParams deletes a thread. When that would also destroy the
 // sandbox it ran on, the call is refused with SandboxDeleteNeedsConfirm unless
-// DeleteSandbox is set.
+// DeleteSandbox is set. RemoveSandboxes has the IDs of those that Nova may only
+// remove from its own list (SandboxDeletePreview.OnlyRemove). DeleteSandbox
+// doesn't count for them.
 type ThreadDeleteParams struct {
-	ID            string `json:"id"`
-	DeleteSandbox bool   `json:"deleteSandbox,omitempty"`
+	ID              string   `json:"id"`
+	DeleteSandbox   bool     `json:"deleteSandbox,omitempty"`
+	RemoveSandboxes []string `json:"removeSandboxes,omitempty"`
 	// AllowHistoryLoss goes with DeleteSandbox; see SandboxDeleteParams.
 	AllowHistoryLoss bool `json:"allowHistoryLoss,omitempty"`
 }
@@ -485,6 +492,10 @@ type ProjectListParams struct {
 
 type ProjectListResult struct {
 	Projects []Project `json:"projects"`
+	// Answered has the IDs of the other machines whose projects are among these.
+	// Those of any other machine are missing. It is nil if nobody asked them, and
+	// from an older hub, which doesn't say.
+	Answered []string `json:"answered"`
 }
 
 type ProjectCreateParams struct {
@@ -533,6 +544,9 @@ type ProjectCloneParams struct {
 	// goes away meanwhile does not leave a clone without one. The hub fills in
 	// the host and path, and the name, URL and branch when they are empty.
 	CreateProject *ProjectCreateParams `json:"createProject,omitempty"`
+	// SetUp also gives that project the setup scripts that project.inspectDir
+	// suggests for the clone. Its Setup in the result says that it has them.
+	SetUp bool `json:"setUp,omitempty"`
 }
 
 type ProjectCloneResult struct {
@@ -842,6 +856,7 @@ type ThreadMoveHostResult struct {
 	CommitsTransferred int      `json:"commitsTransferred,omitempty"`
 	PatchApplied       bool     `json:"patchApplied"`
 	AttachmentsCopied  int      `json:"attachmentsCopied,omitempty"`
+	OnlyInOldThread    string   `json:"onlyInOldThread,omitempty"` // What of the conversation didn't go along.
 	Warnings           []string `json:"warnings,omitempty"`
 }
 
@@ -1537,6 +1552,10 @@ type PRListParams struct {
 	Refresh   bool      `json:"refresh,omitempty"`
 }
 
+// RepoFolderMissing is in the error of a pr.* call for a repository whose
+// folder is no longer on the machine.
+const RepoFolderMissing = "the repository's folder is missing"
+
 type PRListResult struct {
 	Pulls []PullRequest `json:"pulls"`
 }
@@ -1666,6 +1685,7 @@ type IssueMoveParams struct {
 
 type IssueCommentsResult struct {
 	Comments []IssueComment `json:"comments"`
+	Notice   string         `json:"notice,omitempty"` // see Issue
 }
 
 type IssueAddCommentParams struct {
