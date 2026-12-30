@@ -1003,7 +1003,7 @@ func (s *Server) endStart(ctx context.Context, threadID string) (th protocol.Thr
 		if s.isRemoteHost(hostID) {
 			err = s.proxyTypedRPC(ctx, hostID, protocol.MethodThreadGet, protocol.IDParams{ID: threadID}, nil)
 		}
-		if (isPeerNotFound(err) || errors.Is(err, store.ErrNotFound)) && s.launches.dismissCrew(threadID, true) {
+		if isPeerNotFound(err) && s.launches.dismissCrew(threadID, true) {
 			return th, "", true
 		}
 	}
