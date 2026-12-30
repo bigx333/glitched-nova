@@ -110,7 +110,7 @@ func TestMobileMentions(t *testing.T) {
 		t.Error("a thread on another machine is offered")
 	}
 	tap("Mention The other work")
-	if sh.DraftText != "Like in " || !offers("Remove The other work") {
+	if sh.DraftText != "Like in " || len(sh.shownFiles()) != 1 {
 		t.Fatalf("the draft is %q, its files %+v", sh.DraftText, sh.DraftFiles())
 	}
 	tap("Send message")
