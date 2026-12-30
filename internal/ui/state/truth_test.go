@@ -45,6 +45,44 @@ func TestStreamedTextIsWholeAndOnce(t *testing.T) {
 	}
 }
 
+// A list that keeps lacking the same text doesn't have the chat read it for ever.
+// It starts anew once there is more text, or the stream starts again.
+func TestMissingTextIsToldAFewTimes(t *testing.T) {
+	s := NewAppState(nil)
+	s.UpsertThread(protocol.Thread{ID: "t", Status: protocol.ThreadStatusWorking, ActiveRunID: "r"})
+	reads := func(text string) int {
+		before := s.TextGaps("t")
+		for range 50 {
+			gaps := s.TextGaps("t")
+			s.ApplyMessageList("t", listOf(text))
+			if s.TextGaps("t") == gaps {
+				break
+			}
+		}
+		return int(s.TextGaps("t") - before)
+	}
+	s.ApplyMessageList("t", listOf("The "))
+	s.ApplyRealtimeEvent(textEvent(10, "brown "))
+	if n := reads("The "); n != maxGapTold-1 { // the piece told of it first
+		t.Errorf("told %d times more of the same gap, want %d", n, maxGapTold-1)
+	}
+	s.ApplyRealtimeEvent(textEvent(16, "fox"))
+	if n := reads("The "); n != 0 {
+		t.Errorf("told %d times more once it gave up", n)
+	}
+	if n := reads("The qu"); n != maxGapTold {
+		t.Errorf("told %d times with more text, want %d", n, maxGapTold)
+	}
+	s.NoteEventStreamStarted()
+	if n := reads("The qu"); n != maxGapTold {
+		t.Errorf("told %d times on a new stream, want %d", n, maxGapTold)
+	}
+	s.ApplyMessageList("t", listOf("The quick "))
+	if got := s.ActiveMessages["t"][0].Text; got != "The quick brown fox" {
+		t.Errorf("text %q", got)
+	}
+}
+
 func TestTabsGoWhereTheyShould(t *testing.T) {
 	s := NewAppState(nil)
 	for _, id := range []string{"a", "b"} {

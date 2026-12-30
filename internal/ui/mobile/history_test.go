@@ -76,3 +76,48 @@ func TestPhoneBringsALostPieceOfAReply(t *testing.T) {
 		t.Errorf("the reply lacks a piece: %q", tt.Texts())
 	}
 }
+
+// A hub that keeps giving the reply without the lost piece is asked a few times.
+func TestPhoneStopsAskingForALostPiece(t *testing.T) {
+	const tid = "th-1"
+	be := &mockMobileBackend{messages: map[string][]protocol.Message{tid: {{ID: "m", ThreadID: tid, RunID: "r", Role: agent, Status: "streaming", Text: "The ", CreatedAt: time.Unix(1, 0)}}}}
+	st := seededAppState(be, &mockMobileHubs{})
+	sh := NewShell()
+	sh.openThread(st, tid)
+	tt := newPhoneTester(st, sh)
+	defer tt.Close()
+	tt.Frame()
+	reads, offset := be.listMessagesCalls, 10
+	st.ApplyRealtimeEvent(protocol.RealtimeEvent{Type: protocol.RealtimeDelta, Delta: &protocol.DeltaEvent{Kind: protocol.DeltaTextDelta, ThreadID: tid, RunID: "r",
+		Text: &protocol.TextDelta{MessageID: "m", Delta: "brown", Offset: &offset}}})
+	for range 60 {
+		tt.Advance(250 * time.Millisecond)
+	}
+	if n := be.listMessagesCalls - reads; n < 2 || n > 6 {
+		t.Errorf("read the messages %d times in 15 seconds, want a few", n)
+	}
+}
+
+// A chat that closes takes its waiting reads with it, also to another hub.
+func TestPhoneClosedChatAsksNoOtherHub(t *testing.T) {
+	const tid = "th-1"
+	be := &mockMobileBackend{messages: map[string][]protocol.Message{tid: {{ID: "m", ThreadID: tid, Role: user, Status: "complete", Text: "Of the first hub", CreatedAt: time.Unix(1, 0)}}}}
+	st := seededAppState(be, &mockMobileHubs{})
+	sh := NewShell()
+	sh.openThread(st, tid)
+	tt := newPhoneTester(st, sh)
+	defer tt.Close()
+	tt.Frame()
+	st.NoteEventStreamStarted()
+	tt.Frame() // it will read again
+	reads := be.listMessagesCalls
+	switchHub(st, sh, "other")
+	st.Connection = state.ConnConnected
+	st.Notify()
+	for range 8 {
+		tt.Advance(250 * time.Millisecond)
+	}
+	if n := be.listMessagesCalls - reads; n != 0 {
+		t.Errorf("the other hub was asked %d times for the chat before", n)
+	}
+}
