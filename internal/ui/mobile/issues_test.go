@@ -758,8 +758,8 @@ func TestPhoneIssuesThatCouldNotBeRead(t *testing.T) {
 	}
 
 	hub.fail = nil
-	hub.onList = func() { // a live update of the states alone
-		st.IssueStates = slices.Clone(st.IssueStates)
+	hub.onList = func() { // one that is filed live is no list yet
+		st.Issues = []protocol.Issue{{ID: "filed", Title: "Filed live", StateID: "todo"}}
 	}
 	tapByLabel(t, tt, "Try again")
 	tt.Frame()
