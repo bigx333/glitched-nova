@@ -151,8 +151,8 @@ func (s *Server) registerOrchestrationTools() {
 		return fields
 	}
 	placement := func(fields map[string]any) map[string]any {
-		fields["placement"] = enumSchema("string", "Shared is read-only. Fresh creates an isolated git branch and worktree.", "shared", "fresh")
-		fields["stack_on"] = strSchema("Fresh sibling ref with a pushed branch.")
+		fields["placement"] = enumSchema("string", "Shared is read-only. Fresh creates an isolated git branch and worktree. No effect on a Captain's crew.", "shared", "fresh")
+		fields["stack_on"] = strSchema("Fresh sibling ref with a pushed branch. No effect on a Captain's crew.")
 		fields["stackOn"] = strSchema("Alias for stack_on.")
 		fields["base_branch"] = strSchema("Base branch for a fresh worktree.")
 		fields["baseBranch"] = strSchema("Alias for base_branch.")
@@ -180,19 +180,25 @@ func (s *Server) registerOrchestrationTools() {
 			"baseBranch":      strSchema("Alias for base_branch."),
 		}
 	}
-	s.registerTool("subagent_list", "List direct child subagents (or the full descendant tree with tree=true) with positional path (1, 1.2), status, placement, branch, and PR.", objSchema(map[string]any{"tree": boolSchema("Include all descendants.")}), s.handleSubagentList)
+	s.registerTool("subagent_list", "List direct child subagents (or the full descendant tree with tree=true) with positional path (1, 1.2), status, placement, branch, and PR.", objSchema(map[string]any{"tree": boolSchema("Include all descendants. No effect on a Captain's crew.")}), s.handleSubagentList)
+	create := placement(draftFields())
+	create["attachments"] = strArraySchema("Only for a Captain's crew: files to attach to the prompt, as in crew_spawn.")
+	create["share_with"] = strSchema("Only for a Captain's crew: ID of a crew thread to run beside, as in crew_spawn.")
+	create["shareWith"] = strSchema("Alias for share_with.")
+	stop := target(map[string]any{
+		"refs": strArraySchema("Subagent refs or IDs."), "thread_ids": strArraySchema("Alias for refs."), "threadIds": strArraySchema("Alias for refs."), "all": boolSchema("Stop all working descendants."), "teardown": boolSchema("Close the provider process."),
+	})
+	delete(stop, "subagent") // It has never taken this one.
 	draft := target(draftFields())
 	for _, name := range []string{"worktree", "worktreeMode", "base_branch", "baseBranch"} {
 		delete(draft, name) // Those are up to subagent_start.
 	}
 	s.registerTool("subagent_draft", "Draft a child subagent brief (does not run until subagent_start) or revise an unstarted draft by ref. Pass a self-contained prompt; subagents do not see the parent conversation.", objSchema(draft), s.subagentHandler("draft"))
 	s.registerTool("subagent_start", "Start a drafted subagent asynchronously in a shared (read-only) or fresh (isolated git worktree/branch) workspace. Completion reports arrive automatically.", objSchema(target(placement(map[string]any{})), "placement"), s.subagentHandler("start"))
-	s.registerTool("subagent_create", "Draft a child subagent and start it immediately when prompt is provided (one-call shortcut for subagent_draft + subagent_start). Defaults to placement='shared' (read-only); pass placement='fresh' for code edits. Captains delegate through crew_spawn.", objSchema(placement(draftFields())), s.handleSubagentCreate)
+	s.registerTool("subagent_create", "Draft a child subagent and start it immediately when prompt is provided (one-call shortcut for subagent_draft + subagent_start). Defaults to placement='shared' (read-only); pass placement='fresh' for code edits. Captains delegate through crew_spawn.", objSchema(create), s.handleSubagentCreate)
 	s.registerTool("subagent_message", "Send follow-up feedback, answers, or next steps to a started subagent at rest (cannot message a draft or working subagent; wait for its report or stop it first).", objSchema(target(map[string]any{"text": strSchema("Follow-up task."), "message": strSchema("Alias for text.")})), s.subagentHandler("message"))
 	s.registerTool("subagent_read", "Read a descendant subagent's live status, placement, branch/PR metadata, and latest messages.", objSchema(target(map[string]any{"limit": intRangeSchema("Number of latest messages, default 6.", 1, 20)})), s.subagentHandler("read"))
-	s.registerTool("subagent_stop", "Stop selected working subagents by ref/ID, or all working descendants with all=true. Stopped runs settle as idle and never emit completion reports.", objSchema(target(map[string]any{
-		"refs": strArraySchema("Subagent refs or IDs."), "thread_ids": strArraySchema("Alias for refs."), "threadIds": strArraySchema("Alias for refs."), "all": boolSchema("Stop all working descendants."), "teardown": boolSchema("Close the provider process."),
-	})), s.handleSubagentStop)
+	s.registerTool("subagent_stop", "Stop selected working subagents by ref/ID, or all working descendants with all=true. Stopped runs settle as idle and never emit completion reports.", objSchema(stop), s.handleSubagentStop)
 	s.registerTool("subagent_diff", "Inspect a fresh subagent's diff against its base branch, including uncommitted edits. Lockfiles are summarized unless path is specified.", objSchema(target(map[string]any{"path": strSchema("Optional relative file path.")})), s.subagentHandler("diff"))
 	s.registerTool("subagent_open_pr", "Requires full daemon authorization (ScopeFull; denied for standard agent-scoped MCP sessions). Commits uncommitted edits on a reviewed fresh subagent branch, verifies origin, pushes, and opens or updates its PR.", objSchema(target(map[string]any{"title": strSchema("PR title."), "body": strSchema("PR description."), "draft": boolSchema("Open as draft."), "commit_message": strSchema("Commit message for uncommitted edits.")})), s.subagentHandler("openPR"))
 
@@ -1308,6 +1314,17 @@ func (s *Server) handleSubagentCreate(ctx context.Context, raw json.RawMessage) 
 		return nil, err
 	}
 	if s.currentCaptainID(current) == "" {
+		args, err := decodeToolArgs[struct {
+			Attachments    []string `json:"attachments"`
+			ShareWithSnake string   `json:"share_with"`
+			ShareWith      string   `json:"shareWith"`
+		}](raw)
+		if err != nil {
+			return nil, err
+		}
+		if len(args.Attachments) > 0 || firstNonEmptyStr(args.ShareWithSnake, args.ShareWith) != "" {
+			return nil, errInvalidArgs("attachments and share_with are only for a Captain's crew")
+		}
 		return s.subagentHandler("create")(ctx, raw)
 	}
 	// Preserve the Captain shortcut without admitting Crew into the state machine.
@@ -1334,7 +1351,6 @@ type subagentStopResponse struct {
 func (s *Server) handleSubagentStop(ctx context.Context, raw json.RawMessage) (any, error) {
 	args, err := decodeToolArgs[struct {
 		Ref            string   `json:"ref"`
-		Subagent       string   `json:"subagent"`
 		Refs           []string `json:"refs"`
 		ThreadIDSnake  string   `json:"thread_id"`
 		ThreadID       string   `json:"threadId"`
@@ -1357,7 +1373,6 @@ func (s *Server) handleSubagentStop(ctx context.Context, raw json.RawMessage) (a
 		}
 	}
 	addID(args.Ref)
-	addID(args.Subagent)
 	for _, ref := range args.Refs {
 		addID(ref)
 	}
@@ -1616,7 +1631,7 @@ func (s *Server) handleThreadArchive(ctx context.Context, raw json.RawMessage) (
 		return nil, err
 	}
 	done := "Archived"
-	if !archived {
+	if !res.Archived {
 		done = "Unarchived"
 	}
 	whose := "the thread"
@@ -1624,7 +1639,7 @@ func (s *Server) handleThreadArchive(ctx context.Context, raw json.RawMessage) (
 		whose = "your own thread,"
 	}
 	return threadArchiveResponse{
-		Done:   fmt.Sprintf("%s %s %q (%s).", done, whose, th.Title, th.ID),
+		Done:   fmt.Sprintf("%s %s %q (%s).", done, whose, res.Title, res.ID),
 		Thread: res,
 	}, nil
 }

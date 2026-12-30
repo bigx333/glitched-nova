@@ -19,6 +19,9 @@ func TestToolsReadTheParametersTheyOffer(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := newServerHarness(t, mcp.Config{DataDir: dataDir, ThreadID: th.ID, Client: agent, ExposeAllTools: true})
+	if _, resp := h.callTool("subagent_create", map[string]any{"title": "Child", "share_with": "thr_2"}); resp.Error == nil {
+		t.Error("subagent_create ignores share_with without a Captain")
+	}
 	list := h.call("tools/list", nil)
 	var tools struct {
 		Tools []mcp.ToolDefinition `json:"tools"`
@@ -46,7 +49,11 @@ func TestToolsReadTheParametersTheyOffer(t *testing.T) {
 			case "array", "object":
 				wrong = 5
 			}
-			_, resp := h.callTool(tool.Name, map[string]any{param: wrong})
+			args := map[string]any{param: wrong}
+			if tool.Name == "crew_spawn" && param != "title" {
+				args["title"] = "Needed to get to the parameters for subagents"
+			}
+			_, resp := h.callTool(tool.Name, args)
 			if resp.Error == nil || !strings.Contains(resp.Error.Message, "cannot unmarshal") {
 				t.Errorf("%s ignores its parameter %s: %+v", tool.Name, param, resp.Error)
 			}
