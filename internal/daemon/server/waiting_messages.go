@@ -53,7 +53,7 @@ type hostDelivery struct {
 	news    chan struct{}  // holds a value if the machine is worth another try
 	trying  bool           // to wake the machine and send a message
 	opened  *client.Client // the connection that came up meanwhile
-	broken  bool           // the machine is there, but takes no message
+	broken  bool           // a thread's messages fail though the machine is there
 }
 
 // host returns the delivery to a machine. The caller holds mu.
@@ -397,12 +397,12 @@ func (s *Server) markWaiting(ctx context.Context, hostID, threadID, reason strin
 
 // machineOnline has the messages for a machine go out when a connection to it
 // comes up. If a delivery is trying, a first one may be its own: it decides.
-// If sending is what fails, a new connection doesn't help.
+// If sending is what failed, a new connection doesn't help: the user decides.
 func (s *Server) machineOnline(hostID string, cli *client.Client, first bool) {
 	s.waiting.mu.Lock()
 	h := s.waiting.host(hostID)
 	own := first && h.trying
-	if own {
+	if own && !h.broken {
 		h.opened = cli
 	}
 	again := !own && !h.broken

@@ -700,13 +700,12 @@ func TestMessageThatBreaksTheConnection(t *testing.T) {
 	}
 	h.box.finish <- nil
 	waitUntil(t, "the other thread's message", func() bool { return len(h.arrived()) > 0 })
-	// It also tries again once another message got there.
 	waitUntil(t, "the hub to give up", func() bool {
 		q := h.waiting()
-		return link.files.Load() == 6 && len(q) == 2 && q[0].Error == "The machine did not answer." && q[1].Error == q[0].Error
+		return link.files.Load() == 3 && len(q) == 2 && q[0].Error == "The machine did not answer." && q[1].Error == q[0].Error
 	})
 	time.Sleep(2500 * time.Millisecond) // The hub connects again after 1 second.
-	if n := link.files.Load(); n != 6 || !strings.Contains(strings.Join(h.arrived(), "|"), "elsewhere") || len(h.arrived()) != 1 {
+	if n := link.files.Load(); n != 3 || !strings.Contains(strings.Join(h.arrived(), "|"), "elsewhere") || len(h.arrived()) != 1 {
 		t.Fatalf("%d tries, the agent got %q", n, h.arrived())
 	}
 	link.noFiles.Store(false)
