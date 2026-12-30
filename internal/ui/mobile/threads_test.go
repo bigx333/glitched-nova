@@ -37,6 +37,15 @@ func (h *phoneThreadHub) ArchiveThread(_ context.Context, id string, archived bo
 	return h.fail
 }
 
+func (h *phoneThreadHub) GetThread(_ context.Context, id string) (protocol.Thread, error) {
+	for _, th := range h.threads {
+		if th.ID == id {
+			return th, h.fail
+		}
+	}
+	return protocol.Thread{}, errors.New("no such thread")
+}
+
 func (h *phoneThreadHub) DeleteThread(_ context.Context, p protocol.ThreadDeleteParams) error {
 	h.threads = slices.DeleteFunc(h.threads, func(th protocol.Thread) bool { return th.ID == p.ID })
 	return h.fail
@@ -140,6 +149,7 @@ func TestPhoneArchivedThreadsComeBack(t *testing.T) {
 	advanceFrames(tt, 300*time.Millisecond)
 	wantTexts(t, tt, "Couldn't load the archived threads", "the hub said no")
 	hub.fail, hub.threads[0].Archived = nil, true
+	st.Threads = slices.Clone(hub.threads[1:]) // as the hub's list has them
 	press(t, tt, "Try again")
 	wantTexts(t, tt, "Keep the scroll position")
 }

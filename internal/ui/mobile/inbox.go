@@ -269,11 +269,11 @@ func renderThreadSwipeRow(st *state.AppState, s *Shell, p theme.Palette, th prot
 	var actions []rowAction
 	switch {
 	case isSnoozedOrSettled:
-		actions = []rowAction{{"reopen-btn-" + threadID, "undo", "Back to inbox " + title, reopen}}
+		actions = []rowAction{{"reopen-btn-" + threadID, "undo", "Back to inbox " + title, reopen, false}}
 	case bucket == bucketInbox:
 		actions = []rowAction{
-			{"snooze-btn-" + threadID, "clock", "Snooze " + title, snooze},
-			{"settle-btn-" + threadID, "check-circle", "Settle " + title, settle},
+			{"snooze-btn-" + threadID, "clock", "Snooze " + title, snooze, false},
+			{"settle-btn-" + threadID, "check-circle", "Settle " + title, settle, false},
 		}
 	}
 
@@ -343,6 +343,7 @@ func renderThreadSwipeRow(st *state.AppState, s *Shell, p theme.Palette, th prot
 type rowAction struct {
 	key, icon, label string
 	onTap            func()
+	busy             bool // it is being done
 }
 
 // renderThreadRow draws a thread row: the status column, the title on up to
@@ -367,7 +368,7 @@ func threadRow(st *state.AppState, p theme.Palette, th protocol.Thread, title st
 		meta, metaCol = st.AttentionLabel(th), p.WarningInk
 	} else if th.Status == protocol.ThreadStatusBackground {
 		meta, metaCol = state.BackgroundLabel, p.InfoInk
-	} else if threadStatus(st, th) == StatusFailed && st.PendingLaunch(threadID) == nil && !state.Snoozed(th, c.Now()) {
+	} else if threadStatus(st, th) == StatusFailed && st.PendingLaunch(th.ID) == nil && !state.Snoozed(th, c.Now()) {
 		// A snoozed thread says until when.
 		meta, metaCol = errorLine(st, th), p.DangerInk
 	}
@@ -430,7 +431,7 @@ func threadRow(st *state.AppState, p theme.Palette, th protocol.Thread, title st
 			metaWithPlace(meta, metaCol, place)
 			diffMark(add, del)
 			for _, a := range actions {
-				Button(a.key, ButtonSpec{Variant: ButtonGhost, Compact: true, SVG: theme.GlitchedSVG(a.icon), AccessLabel: a.label}).OnClick(a.onTap)
+				Button(a.key, ButtonSpec{Variant: ButtonGhost, Compact: true, SVG: theme.GlitchedSVG(a.icon), AccessLabel: a.label, Loading: a.busy, Disabled: a.busy}).OnClick(a.onTap)
 			}
 		})
 	})

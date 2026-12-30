@@ -9,6 +9,7 @@ import (
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"glitched-nova/internal/ui/chat"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
 	"glitched-nova/internal/ui/threads"
@@ -287,10 +288,10 @@ func renderListedThread(st *state.AppState, s *Shell, m *threadsUI, it listedIte
 				return
 			}
 			// An archived thread has no menu.
-			threadRow(st, p, th, title, false, []rowAction{{"unarchive-" + it.id, "undo", "Unarchive " + title, func() {
+			threadRow(st, p, th, title, false, []rowAction{{"unarchive-" + it.id, "undo", chat.Unarchive + " " + title, func() {
 				mygo.Haptics.Selection()
-				threads.Archive(st, []string{it.id}, false)
-			}}}, nil).OnClick(func() {
+				st.BringBack(it.id)
+			}, st.BringingBack(it.id)}}, nil).OnClick(func() {
 				mygo.Haptics.Selection()
 				s.openThread(st, it.id)
 			}).OnLongPress(func() {
