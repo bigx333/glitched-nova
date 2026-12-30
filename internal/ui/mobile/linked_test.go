@@ -438,9 +438,9 @@ func TestPhoneCaptainSeesPullRequestsOfAllItsCrew(t *testing.T) {
 	if hub.times(protocol.MethodThreadChildren) != before {
 		t.Error("woke a machine that sleeps")
 	}
-	st.UpdateThreadCopies(captain, func(th *protocol.Thread) { th.HostID = host })
-	st.Connection = state.ConnReconnecting
+	st.Connection = state.ConnReconnecting // first, or the open page asks the machine that is awake again
 	st.Touch(state.DomainConnection)
+	st.UpdateThreadCopies(captain, func(th *protocol.Thread) { th.HostID = host })
 	open(captain)
 	if hub.times(protocol.MethodThreadChildren) != before {
 		t.Error("asked without a connection")

@@ -229,7 +229,11 @@ func renderLinkedItem(s *Shell, it linkedItem, showClosed *ui.Signal[bool]) {
 		}
 		ui.Box().Style(style.Width(style.Fill), style.Padding(top, 0, 0, 0)).Children(func() { Notice(it.tone, it.title) })
 	case linkedNone:
-		Label(Meta, it.title, style.Color{}).Style(style.Width(style.Fill), style.Padding(0, 4))
+		var top float32
+		if it.key == "crew" { // it comes after rows
+			top = 8
+		}
+		Label(Meta, it.title, style.Color{}).Style(style.Width(style.Fill), style.Padding(top, 4, 0, 4))
 	}
 }
 
