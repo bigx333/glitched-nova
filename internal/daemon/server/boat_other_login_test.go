@@ -23,7 +23,8 @@ type boatWithLogins struct {
 	t       *testing.T
 	shared  atomic.Value // the access that other logins have, "" for none
 	offline atomic.Bool
-	unshare atomic.Bool // during the next start
+	unshare atomic.Bool            // during the next start
+	asked   atomic.Pointer[func()] // runs once, when next asked about a sandbox
 }
 
 const boatMaker = "ann"
@@ -55,6 +56,9 @@ func (b *boatWithLogins) List(ctx context.Context, creds map[string]string) ([]p
 }
 
 func (b *boatWithLogins) Get(ctx context.Context, creds map[string]string, id string) (protocol.SandboxInstance, error) {
+	if f := b.asked.Swap(nil); f != nil {
+		(*f)()
+	}
 	if b.access(creds) == "" {
 		return protocol.SandboxInstance{}, sandbox.ErrSandboxNotFound
 	}
@@ -471,23 +475,24 @@ func TestSandboxGoneForItsMakerIsOnlyRemoved(t *testing.T) {
 	h.wantKept(th.ID, 2)
 }
 
-func TestRemovalChecksForCaptainsAfterItsCopy(t *testing.T) {
+func TestRemovalSeesACaptainThatStartsMeanwhile(t *testing.T) {
 	t.Parallel()
 	h := newLoginHub(t)
 	project, err := h.cli.ProjectCreate(h.ctx, protocol.ProjectCreateParams{HostID: h.hostID, Name: "Repo", RootPath: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := h.cli.CaptainCreate(h.ctx, protocol.CaptainCreateParams{HostID: h.hostID, ProjectID: project.ID, Title: "Atlas"}); err != nil {
-		t.Fatal(err)
-	}
 	h.signIn("bob")
-	if _, err := h.cli.HostDisconnect(h.ctx, h.hostID); err != nil {
-		t.Fatal(err)
+	started := false
+	start := func() {
+		_, err := h.cli.CaptainCreate(h.ctx, protocol.CaptainCreateParams{HostID: h.hostID, ProjectID: project.ID, Title: "Atlas"})
+		if started = err == nil; err != nil {
+			t.Errorf("CaptainCreate: %v", err)
+		}
 	}
-	// The copy connects the machine, which shows that the Captain still runs.
-	if err := h.remove(); err == nil || !strings.Contains(err.Error(), "Atlas") {
-		t.Fatalf("removing a machine that turns out to be up = %v", err)
+	h.boat.asked.Store(&start) // The first check for Captains is over by then.
+	if err := h.remove(); !started || err == nil || !strings.Contains(err.Error(), "Atlas") {
+		t.Fatalf("started = %v, remove = %v", started, err)
 	}
 	if _, err := h.hub.Store().GetHost(h.ctx, h.hostID); err != nil {
 		t.Error(err)
