@@ -1617,7 +1617,7 @@ func TestServer_CaptainCreateFullFieldsAndAutoStart(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CaptainCreate with unregistered provider should not fail: %v", err)
 	}
-	if unregCap.Title != "Alpha Core Captain" || unregCap.ProjectID != proj.ID || unregCap.WorktreeMode != "checkout" {
+	if unregCap.Title != "Alpha Core Captain" || unregCap.ProjectID != proj.ID || unregCap.WorktreeMode != "worktree" || unregCap.WorktreePath == repoDir {
 		t.Fatalf("unexpected default project captain: %+v", unregCap)
 	}
 }
