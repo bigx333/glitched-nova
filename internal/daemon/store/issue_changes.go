@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"slices"
 
 	"github.com/egoist/mygo/plugins/sqlite"
 )
@@ -41,6 +42,9 @@ func (s *Store) DropIssueChange(ctx context.Context, id string) error {
 
 type issueReceiptKey struct{}
 
+// issueAlsoKey holds statements that belong to the next change to an issue.
+type issueAlsoKey struct{}
+
 // WithIssueReceipt has the next change to an issue recorded under id, together
 // with the change itself. A change with an ID that is on record fails.
 func WithIssueReceipt(ctx context.Context, id string) context.Context {
@@ -48,12 +52,13 @@ func WithIssueReceipt(ctx context.Context, id string) context.Context {
 }
 
 func issueReceipt(ctx context.Context) []sqlite.Statement {
+	also, _ := ctx.Value(issueAlsoKey{}).([]sqlite.Statement)
 	id, _ := ctx.Value(issueReceiptKey{}).(string)
 	if id == "" {
-		return nil
+		return also
 	}
-	return []sqlite.Statement{{
+	return append(slices.Clone(also), sqlite.Statement{
 		SQL:  `INSERT INTO command_receipts (command_id, command_type, accepted_at) VALUES (?, 'issue', ?)`,
 		Args: []any{id, timeToInt64(nowUTC())},
-	}}
+	})
 }

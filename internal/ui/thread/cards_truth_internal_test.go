@@ -93,7 +93,7 @@ func TestAnswerTheHubDidNotGetIsTakenBack(t *testing.T) {
 	st := state.NewAppState(&refusingHub{})
 	st.Threads = []protocol.Thread{{ID: "t", Status: protocol.ThreadStatusWaiting, NeedsAttention: true, AttentionReason: "Key"}}
 	st.ActiveRequests["t"] = []protocol.RuntimeRequest{{ID: "r", ThreadID: "t", Kind: protocol.RequestKindEnvRequest, Status: protocol.RequestStatusPending}}
-	resolveRuntimeRequest(st, "t", "r", protocol.RequestStatusResolved, protocol.RuntimeRequestResolution{})
+	st.ResolveRequest(st.ActiveRequests["t"][0], protocol.RuntimeRequestResolution{})
 	if len(st.PendingRequestsFor("t")) != 1 {
 		t.Fatal("the card is gone though the agent still waits")
 	}
