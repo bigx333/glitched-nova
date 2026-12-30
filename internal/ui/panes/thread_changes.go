@@ -84,7 +84,8 @@ func (s *Changes) File(folder, name string) (protocol.DiffFile, bool) {
 		if f.Path == name {
 			return f, true
 		}
-		// What is before it must be the repository: folder, or one around it.
+		// What is before it must be the repository: folder, or one around it. If
+		// both fit, it is folder, as threads mostly work at the top.
 		root, ends := strings.CutSuffix(full, "/"+f.Path)
 		if ends && strings.HasPrefix(folder+"/", root+"/") && (!ok || len(f.Path) < len(found.Path)) {
 			found, ok = f, true

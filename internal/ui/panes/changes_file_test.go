@@ -10,7 +10,7 @@ import (
 // top of the repository.
 func TestChangedFileByTheNameAnAgentUses(t *testing.T) {
 	ch := NewChanges()
-	for _, p := range []string{"a.go", "web/a.go", "web/src/app/b.go", "src/app/b.go"} {
+	for _, p := range []string{"a.go", "web/a.go", "web/src/app/b.go", "src/app/b.go", "web/only.go"} {
 		ch.Files = append(ch.Files, protocol.DiffFile{Path: p})
 	}
 	for _, tc := range []struct{ folder, name, want string }{
@@ -18,9 +18,10 @@ func TestChangedFileByTheNameAnAgentUses(t *testing.T) {
 		{"/r", "/r/web/a.go", "web/a.go"},
 		{"/r", "/r/a.go", "a.go"},
 		{"/r", "./web/a.go", "web/a.go"},
-		{"/r/web", "/r/web/a.go", "web/a.go"},
+		{"/r/web", "/r/web/only.go", "web/only.go"}, // from inside the repository
+		{"/r/web", "./only.go", "web/only.go"},
+		{"/r/web", "/r/web/a.go", "a.go"}, // could be either
 		{"/r/web", "src/app/b.go", "src/app/b.go"}, // as in Files
-		{"/r/web", "./src/app/b.go", "web/src/app/b.go"},
 		{"/r", "/r/docs/a.go", ""}, // another file of that name
 		{"/r", "/elsewhere/a.go", ""},
 		{"/r", "/r2/a.go", ""},
