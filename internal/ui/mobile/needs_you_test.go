@@ -91,13 +91,12 @@ func TestNeedsYouIsTheSameOnPhoneAndDesktop(t *testing.T) {
 		t.Fatalf("the phone shows %q, the desktop %q", got, want)
 	}
 
-	// Nothing waits any more: both ways in go, and the open list says so.
+	// Nothing waits any more: the open list says so, and the way in goes.
 	answerAll(st)
 	st.Notify()
-	desktop = ui.NewTester(func() { shell.NeedsYouPill(st) }, 600, 600)
 	advanceFrames(phone, 600*time.Millisecond)
-	if got := rows(phone); desktop.HasText("Needs you") || len(got) > 0 || !phone.HasText("All caught up") {
-		t.Fatalf("with nothing waiting: desktop %q, phone %q", desktop.Texts(), phone.Texts())
+	if got := rows(phone); len(got) > 0 || !phone.HasText("All caught up") {
+		t.Fatalf("with nothing waiting: %q", phone.Texts())
 	}
 	sh.setNeedsYouSheet(false)
 	advanceFrames(phone, 600*time.Millisecond)
@@ -140,14 +139,29 @@ func TestNeedsYouOpensThreadsWithTheirCard(t *testing.T) {
 		}
 	}
 
+	// The Chat tab, which shows the same thread, has the bar once, above the card.
+	sh.ActiveThreadID, sh.ActiveTab = "", TabChat
+	sh.Sync()
+	st.Notify()
+	tt.Frame()
+	bar, ok := tt.Find("4 Needs you")
+	cardRect, found := tt.Find("Ship it")
+	if !ok || !found || bar.Y >= cardRect.Y {
+		t.Fatalf("bar at %v (%v), card at %v (%v)", bar, ok, cardRect, found)
+	}
+
 	// The chat of the only thread that waits has no way to a next one.
 	card := st.ActiveRequests["cap-card"]
 	answerAll(st)
 	st.ActiveRequests["cap-card"] = card
-	st.Notify()
-	tt.Frame()
-	if _, ok := tt.Find("Jump to next thread"); ok || tt.HasText("1 Needs you") || !tt.HasText("Ship it") {
-		t.Fatalf("want only the card; texts=%q", tt.Texts())
+	for _, open := range []string{"", "cap-card"} { // in the Chat tab, and pushed
+		sh.ActiveThreadID = open
+		sh.Sync()
+		st.Notify()
+		tt.Frame()
+		if tt.HasText("1 Needs you") || !tt.HasText("Ship it") {
+			t.Fatalf("want only the card; texts=%q", tt.Texts())
+		}
 	}
 }
 

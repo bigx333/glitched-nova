@@ -24,13 +24,13 @@ func attentionThreads(st *state.AppState) []protocol.Thread {
 
 // needsYouBar builds the way to the threads that wait for the user: their
 // count, which opens the list, and a button that opens the next one. It is
-// there while a thread other than the one in exceptOpen's chat waits.
-func needsYouBar(st *state.AppState, s *Shell, exceptOpen bool) {
+// there while a thread other than the one on the screen waits.
+func needsYouBar(st *state.AppState, s *Shell) {
 	safe := ui.Current().SafeArea()
 	// Where Next goes, or "" when that is the chat on the screen.
 	next := func() string {
 		_ = s.track()
-		_ = attentionThreads(st)
+		_ = st.Track(state.DomainThreads, state.DomainData)
 		cur := s.currentChatThreadID(st)
 		if id := st.NextAttentionThreadID(cur); id != cur {
 			return id
@@ -38,10 +38,7 @@ func needsYouBar(st *state.AppState, s *Shell, exceptOpen bool) {
 		return ""
 	}
 	ui.Show(func() bool {
-		if safe.Get().Bottom > keyboardInset {
-			return false
-		}
-		return next() != "" || !exceptOpen && len(attentionThreads(st)) > 0
+		return safe.Get().Bottom <= keyboardInset && next() != ""
 	}, func() {
 		ui.Column().Key("mobile-needs-you-bar").Style(
 			style.Width(style.Fill),
@@ -68,14 +65,12 @@ func needsYouBar(st *state.AppState, s *Shell, exceptOpen bool) {
 						theme.Tabular(LabelBind(MetaStrong, label, style.Color{})).Style(style.TextColor(ink), style.SingleLine(true))
 						ui.DynamicOn(ink, func(c style.Color) { theme.Icon("chevron.right", 12, c) })
 					})
-				ui.Show(func() bool { return next() != "" }, func() {
-					Button("mobile-needs-you-next", ButtonSpec{Variant: ButtonGhost, Compact: true, Label: "Next thread", AccessLabel: "Jump to next thread"}).
-						OnClick(func() {
-							if id := next(); id != "" {
-								s.openNeedsYou(st, id)
-							}
-						})
-				})
+				Button("mobile-needs-you-next", ButtonSpec{Variant: ButtonGhost, Compact: true, Label: "Next thread", AccessLabel: "Jump to next thread"}).
+					OnClick(func() {
+						if id := next(); id != "" {
+							s.openNeedsYou(st, id)
+						}
+					})
 			})
 		})
 	})

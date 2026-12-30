@@ -1172,7 +1172,12 @@ func renderTopLevelShell(st *state.AppState, s *Shell) {
 			})
 		})
 
-	needsYouBar(st, s, false)
+	// A chat has the bar above its card.
+	ui.Show(func() bool {
+		_ = s.track()
+		_ = st.Track(state.DomainThreads)
+		return s.activeTabSig.Get() != TabChat || s.chatTabThreadID(st) == ""
+	}, func() { needsYouBar(st, s) })
 	tabBar(st, s)
 }
 
