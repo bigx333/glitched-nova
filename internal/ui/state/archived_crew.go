@@ -18,7 +18,7 @@ type ArchivedCrew struct {
 	// crew only become archived by leaving it, so nothing else needs a fetch.
 	members, asked string
 	loading        bool
-	outdated       bool // a thread was deleted or brought back during the fetch
+	left           []string // threads deleted or brought back since the fetch began
 }
 
 // ArchivedCrewOf returns what is known of the Captain's archived crew.
@@ -78,13 +78,23 @@ func (s *AppState) readCopies(id string) iter.Seq[*protocol.Thread] {
 	}
 }
 
+// leftArchivedCrew keeps the thread out of answers that are on their way.
+func (s *AppState) leftArchivedCrew(id string) {
+	for _, crew := range s.archivedCrew {
+		if crew.loading {
+			crew.left = append(crew.left, id)
+		}
+	}
+}
+
 func (s *AppState) removeReadCopies(id string) {
 	without := func(list []protocol.Thread) []protocol.Thread {
 		return slices.DeleteFunc(list, func(t protocol.Thread) bool { return t.ID == id })
 	}
 	for _, crew := range s.archivedCrew {
-		crew.List, crew.outdated = without(crew.List), true
+		crew.List = without(crew.List)
 	}
+	s.leftArchivedCrew(id)
 	for of, read := range s.crewReads {
 		read.Children, read.Crew = without(read.Children), without(read.Crew)
 		s.crewReads[of] = read
@@ -115,7 +125,7 @@ func (s *AppState) LoadArchivedCrew(captainID, members string, fresh bool) {
 	if th, _ := s.FindThread(captainID); th != nil && th.HostID != "" {
 		params.HostID = th.HostID
 	}
-	a.loading, a.outdated, a.asked = true, false, members
+	a.loading, a.left, a.asked = true, nil, members
 	hub, run := s.OnHub(s.RunAsync)
 	var res protocol.ThreadListResult
 	run(15*time.Second, func(ctx context.Context) error {
@@ -124,10 +134,8 @@ func (s *AppState) LoadArchivedCrew(captainID, members string, fresh bool) {
 		a.loading, a.Err = false, ""
 		if err != nil {
 			a.Err = err.Error()
-		} else if a.outdated {
-			a.asked = ""
 		} else {
-			a.List = slices.DeleteFunc(res.Threads, func(t protocol.Thread) bool { return !t.Archived })
+			a.List = slices.DeleteFunc(res.Threads, func(t protocol.Thread) bool { return !t.Archived || slices.Contains(a.left, t.ID) })
 		}
 		s.Touch(DomainThreads)
 		s.LoadArchivedCrew(captainID, a.members, false) // the crew may have changed meanwhile

@@ -100,9 +100,7 @@ func (s *AppState) NoteArchived(th protocol.Thread) {
 		s.Touch(DomainThreads)
 	}
 	if !th.Archived {
-		for _, crew := range s.archivedCrew {
-			crew.outdated = true
-		}
+		s.leftArchivedCrew(th.ID)
 	}
 	at := slices.IndexFunc(s.Archived.List, func(a protocol.Thread) bool { return a.ID == th.ID })
 	switch {
