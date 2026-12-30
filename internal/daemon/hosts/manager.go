@@ -969,27 +969,15 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 	}
 
 	var connected atomic.Bool
-	dialed := host // The rest of connect changes host, maybe while the client dials again.
 	cli, err := client.New(client.Options{
-		// A sandbox's token can change while the peer is disconnected.
+		// It has the headers too. As options, they would win over new ones.
 		Bootstrap: func(ctx context.Context) (protocol.BootstrapConfig, error) {
-			cfg := bootstrapCfg
-			if !connected.Load() || dialed.Sandbox == nil || m.cfg.SettleToken == nil {
-				return cfg, nil
+			if !connected.Load() {
+				return bootstrapCfg, nil
 			}
-			if _, _, err := m.verifyRemoteIdentity(ctx, dialed, httpURL, extraHeaders); err != nil {
-				return cfg, err
-			}
-			settled, err := m.cfg.SettleToken(ctx, dialed.ID, httpURL, extraHeaders, tokenHeader)
-			if err == nil && settled == "" {
-				settled, _, _, err = m.lookupSecret(dialed.ID, dialed)
-			}
-			cfg.Token = cmp.Or(settled, cfg.Token)
-			return cfg, err
+			return m.redialConfig(ctx, hostID, bootstrapCfg)
 		},
-		HTTPClient:   m.httpClient,
-		TokenHeader:  tokenHeader,
-		ExtraHeaders: extraHeaders,
+		HTTPClient: m.httpClient,
 		OnStateChange: func(st client.State) {
 			var mapped protocol.HostStatus
 			switch st {
@@ -1125,6 +1113,29 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 		m.emitThreadsHint(host.ID)
 	}
 	return m.enrichHost(saved), nil
+}
+
+// redialConfig is how a peer that connected with cfg connects again by itself:
+// with the address, headers and token that the hub has for the host by now.
+func (m *Manager) redialConfig(ctx context.Context, hostID string, cfg protocol.BootstrapConfig) (protocol.BootstrapConfig, error) {
+	host, err := m.loadHost(ctx, hostID)
+	if err != nil {
+		return cfg, err
+	}
+	if host.Transport != protocol.HostTransportSSH { // The SSH tunnel stays the same.
+		if cfg.HTTPURL, cfg.WSURL, err = resolveEndpoints(host); err != nil {
+			return cfg, err
+		}
+	}
+	if cfg.Token, cfg.ExtraHeaders, cfg.TokenHeader, err = m.lookupSecret(host.ID, host); err != nil {
+		return cfg, err
+	}
+	if _, _, err = m.verifyRemoteIdentity(ctx, host, cfg.HTTPURL, cfg.ExtraHeaders); err != nil || m.cfg.SettleToken == nil {
+		return cfg, err
+	}
+	settled, err := m.cfg.SettleToken(ctx, host.ID, cfg.HTTPURL, cfg.ExtraHeaders, cfg.TokenHeader)
+	cfg.Token = cmp.Or(settled, cfg.Token)
+	return cfg, err
 }
 
 // Disconnect cleanly stops the peer client, fan-in stream, and any local SSH tunnel
@@ -1367,17 +1378,17 @@ func (m *Manager) currentURL(host protocol.Host) (string, *peerConn, error) {
 	m.mu.RLock()
 	pc := m.peers[host.ID]
 	m.mu.RUnlock()
+	if host.Transport != protocol.HostTransportSSH {
+		httpURL, _, err := resolveEndpoints(host)
+		return httpURL, pc, err
+	}
 	if pc != nil && strings.TrimSpace(pc.httpURL) != "" {
 		return pc.httpURL, pc, nil
 	}
-	if host.Transport == protocol.HostTransportSSH {
-		if existing, ok := m.sshTunnels.Get(host.ID); ok && strings.TrimSpace(existing.HTTPURL) != "" {
-			return existing.HTTPURL, pc, nil
-		}
-		return "", pc, errors.New("hosts: ssh tunnel not connected")
+	if existing, ok := m.sshTunnels.Get(host.ID); ok && strings.TrimSpace(existing.HTTPURL) != "" {
+		return existing.HTTPURL, pc, nil
 	}
-	httpURL, _, err := resolveEndpoints(host)
-	return httpURL, pc, err
+	return "", pc, errors.New("hosts: ssh tunnel not connected")
 }
 
 // VerifiedEndpoint returns where hostID answers now and how to send it a token,
