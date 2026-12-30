@@ -16,9 +16,10 @@ const (
 	startStopPoll   = 100 * time.Millisecond // How often a start that waits looks for a stop.
 )
 
-// startSession starts an agent for runID, and ends one that still starts when
-// the run is stopped. With again set, an agent that quit before it had begun,
-// for a reason that may pass, is started once more.
+// startSession starts an agent for runID. After a stop, no turn may reach it: a
+// process that raced with the stop may briefly run its startup code, and is
+// ended at once. With again set, an agent that quit before it had begun, for a
+// reason that may pass, is started once more.
 func (e *Engine) startSession(ctx, parent context.Context, adapter provider.ProviderAdapter, req provider.SessionRequest, runID string, again bool) (provider.Session, *provider.TurnControl, error) {
 	try := func() (provider.Session, *provider.TurnControl, error) {
 		started, err := e.beginStart(ctx, adapter.DriverID(), req.ThreadID, runID)
@@ -37,8 +38,7 @@ func (e *Engine) startSession(ctx, parent context.Context, adapter provider.Prov
 		}()
 		ctrl := provider.NewTurnControl(parent)
 		ctrl.Redact = func(s string) string { return secrets.RedactTail(s, e.redactValues(req.ThreadID)) }
-		// Also ends a write to an agent that reads no more.
-		defer context.AfterFunc(startCtx, ctrl.Cancel)()
+		defer context.AfterFunc(startCtx, ctrl.Cancel)() // Also ends a blocked write.
 		sess, err := adapter.StartSession(startCtx, req, ctrl)
 		if err != nil {
 			ctrl.Cancel()
