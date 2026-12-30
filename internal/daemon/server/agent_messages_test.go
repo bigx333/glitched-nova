@@ -468,21 +468,78 @@ func TestNoticesStayForASenderThatSleeps(t *testing.T) {
 // A sender's machine that can't take a notice now gets it when it can.
 func TestNoticeStaysWhenItsMachineFails(t *testing.T) {
 	t.Parallel()
-	h := newSleepyHub(t, protocol.SandboxProviderBoat)
+	for name, c := range map[string]struct {
+		fail, mend string
+		retry      bool
+	}{
+		"refused": {`CREATE TRIGGER disk_full BEFORE INSERT ON turn_items BEGIN SELECT RAISE(ABORT, 'disk full'); END`, `DROP TRIGGER disk_full`, true},
+		"broken":  {`ALTER TABLE turn_items RENAME TO turn_items_away`, `ALTER TABLE turn_items_away RENAME TO turn_items`, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			h := newSleepyHub(t, protocol.SandboxProviderBoat)
+			ctx := t.Context()
+			sql := func(text string) {
+				if _, err := h.peer.Store().WriteTx(ctx, []sqlite.Statement{{SQL: text}}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			sql(c.fail)
+			p := protocol.ThreadNotifyParams{ThreadID: h.thread, FromTitle: "Nova", Summary: "It was lost."}
+			if err := h.hub.Store().AddWaitingMessage(ctx, store.WaitingMessage{HostID: h.hostID, Agent: &store.AgentMessage{ThreadNotifyParams: p, Notice: true},
+				Params: protocol.MessageSendParams{ThreadID: h.thread, CommandID: "notice:a"}, Shown: protocol.QueuedMessage{ID: "notice:a", ThreadID: h.thread, Mode: protocol.QueuedMessageModeWaiting}}); err != nil {
+				t.Fatal(err)
+			}
+			h.hub.DeliverWaiting(h.hostID)
+			waitUntil(t, "the failure", func() bool {
+				m, err := h.hub.Store().WaitingMessage(ctx, "notice:a")
+				if err != nil || m == nil {
+					t.Fatalf("it is gone: %v", err)
+				}
+				return c.retry && m.Shown.Error != "" || !c.retry && m.Sends > 0
+			})
+			sql(c.mend)
+			if c.retry {
+				h.retry("notice:a")
+			}
+			waitUntil(t, "the notice", func() bool { return len(h.waiting()) == 0 && told(t, h.cli, h.thread, "It was lost.") == 1 })
+		})
+	}
+}
+
+// Crew that leaves while a message of its Captain waits doesn't get it, however
+// the Captain wrote its ID.
+func TestCrewThatLeftGetsNoKeptMessage(t *testing.T) {
+	f := newCrewFixture(t, 1)
+	close(f.adapter.gate)
 	ctx := t.Context()
-	if _, err := h.peer.Store().WriteTx(ctx, []sqlite.Statement{{SQL: `CREATE TRIGGER disk_full BEFORE INSERT ON turn_items BEGIN SELECT RAISE(ABORT, 'disk full'); END`}}); err != nil {
+	painter := f.spawn(t, crewParams("Painter"))
+	f.waitTold(t, "Painter")
+	if _, err := f.app.SandboxStop(ctx, protocol.SandboxActionParams{ProviderID: protocol.SandboxProviderBoat, SandboxID: strings.TrimPrefix(painter.HostID, "sbx_boat_")}); err != nil {
 		t.Fatal(err)
 	}
-	p := protocol.ThreadNotifyParams{ThreadID: h.thread, FromTitle: "Nova", Summary: "It was lost."}
-	if err := h.hub.Store().AddWaitingMessage(ctx, store.WaitingMessage{HostID: h.hostID, Agent: &store.AgentMessage{ThreadNotifyParams: p, Notice: true},
-		Params: protocol.MessageSendParams{ThreadID: h.thread, CommandID: "notice:a"}, Shown: protocol.QueuedMessage{ID: "notice:a", ThreadID: h.thread, Mode: protocol.QueuedMessageModeWaiting}}); err != nil {
+	sql := func(text string) {
+		if _, err := f.hub.Store().WriteTx(ctx, []sqlite.Statement{{SQL: text}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sql(`CREATE TRIGGER no_send BEFORE UPDATE ON waiting_messages WHEN NEW.sends > OLD.sends BEGIN SELECT RAISE(ABORT, 'disk full'); END`)
+	res, err := f.agent(t, f.captain.ID).ThreadNotify(ctx, protocol.ThreadNotifyParams{ThreadID: painter.ID + " ", Summary: "Use less blue"})
+	if err != nil || res.Result.Queued == nil {
+		t.Fatalf("answer %+v, %v", res, err)
+	}
+	link, err := f.hub.Store().CrewLink(ctx, painter.ID)
+	if err != nil {
 		t.Fatal(err)
 	}
-	h.hub.DeliverWaiting(h.hostID)
-	waitUntil(t, "the failure", func() bool { q := h.waiting(); return len(q) == 1 && q[0].Error != "" })
-	if _, err := h.peer.Store().WriteTx(ctx, []sqlite.Statement{{SQL: `DROP TRIGGER disk_full`}}); err != nil {
+	link.CaptainID = "thr_other"
+	if err := f.hub.Store().SaveCrewLink(ctx, link); err != nil {
 		t.Fatal(err)
 	}
-	h.retry("notice:a")
-	waitUntil(t, "the notice", func() bool { return len(h.waiting()) == 0 && told(t, h.cli, h.thread, "It was lost.") == 1 })
+	sql(`DROP TRIGGER no_send`)
+	f.hub.DeliverWaiting(painter.HostID)
+	f.waitTold(t, "not delivered", "left the crew", "Use less blue")
+	if n := told(t, f.app, painter.ID, "Use less blue"); n != 0 {
+		t.Errorf("the painter was told %d times", n)
+	}
 }

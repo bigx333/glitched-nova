@@ -261,7 +261,7 @@ func (s *Server) nextTry(ctx context.Context, hostID string) (*store.WaitingMess
 // with cause, and what ends it early. If that won't pass, it gives up.
 func (s *Server) waitingFailed(ctx context.Context, m *store.WaitingMessage, sent bool, cause error) (pause time.Duration, news <-chan struct{}, err error) {
 	w := &s.waiting
-	reason, temporary := s.whyNotDelivered(ctx, cause, sent)
+	reason, temporary := s.whyNotDelivered(ctx, m, cause, sent)
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	delete(w.sending, m.HostID)
@@ -294,13 +294,13 @@ const (
 
 // whyNotDelivered says in the user's words why a message could not be sent, or
 // its machine not be reached, and whether that may pass.
-func (s *Server) whyNotDelivered(ctx context.Context, err error, sent bool) (reason string, temporary bool) {
+func (s *Server) whyNotDelivered(ctx context.Context, m *store.WaitingMessage, err error, sent bool) (reason string, temporary bool) {
 	var refused *protocol.RPCError
 	if errors.Is(err, errSenderGone) {
 		return err.Error(), false
 	}
 	if sent {
-		if s.unreachable(ctx, err) || errors.As(err, &refused) && refused.Retryable {
+		if s.unreachable(ctx, err) || errors.As(err, &refused) && (refused.Retryable || m.Agent != nil && refused.Code == protocol.ErrCodeInternal) {
 			return notAnswered, true
 		}
 		return "The machine did not accept this message.", false

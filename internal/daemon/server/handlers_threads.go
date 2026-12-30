@@ -2344,7 +2344,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		if err != nil {
 			return nil, err
 		}
-		if strings.TrimSpace(p.ThreadID) == "" {
+		if p.ThreadID = strings.TrimSpace(p.ThreadID); p.ThreadID == "" {
 			return nil, protocol.NewRPCError(protocol.ErrCodeInvalidRequest, "threadId is required", false)
 		}
 		// Before its route: crew on the hub may have their Captain on a VM.
