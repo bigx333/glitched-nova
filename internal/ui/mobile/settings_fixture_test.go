@@ -64,3 +64,18 @@ func fillSettings(st *state.AppState) {
 	st.CLIUpdates = []protocol.CLIUpdateStatus{{Provider: "claude", Installed: "2.1.0", Latest: "2.2.0", Available: true, Checked: now}}
 	st.Touch(state.DomainData)
 }
+
+// fillMachines gives the hub a peer, a sandbox and one that was deleted.
+func fillMachines(st *state.AppState) {
+	st.SandboxProviders = []protocol.SandboxProviderInfo{
+		{ID: protocol.SandboxProviderBoat, Name: "boat.dev", Capabilities: protocol.SandboxCapabilities{SupportsFork: true, SupportsSnapshots: true}, Credentials: protocol.SandboxCredentialStatus{Configured: true, AccountEmail: "dev@example.com"}},
+		{ID: protocol.SandboxProviderDocker, Name: "Docker", Description: "Containers on the hub's own Docker.", Capabilities: protocol.SandboxCapabilities{SupportsBaseURL: true}, Credentials: protocol.SandboxCredentialStatus{Configured: true, Source: "local"}},
+	}
+	st.Hosts = append(st.Hosts, protocol.Host{
+		ID: "peer", Name: "Workstation under the desk", Kind: protocol.HostKindMachine, Transport: protocol.HostTransportTailscale, Status: protocol.HostStatusError,
+		HTTPURL: "https://workstation-under-the-desk.tailnet-1234.ts.net:28480", Platform: "linux", Arch: "amd64", Version: "v0.9.1", LastError: "dial tcp: i/o timeout", Enabled: true,
+	})
+	st.Sandboxes = append(st.Sandboxes, protocol.SandboxInstance{ID: "sbx", ProviderID: protocol.SandboxProviderBoat, HostID: "sbx-host", Name: "review-runner-for-the-phone", Size: "large", State: "running", Platform: "linux", Arch: "amd64"})
+	st.DeletedMachines = []protocol.DeletedMachine{{HostID: "gone", Name: "old-runner", ProviderID: protocol.SandboxProviderBoat, Threads: 12, DeletedAt: time.Now().Add(-72 * time.Hour)}}
+	st.Touch(state.DomainData)
+}

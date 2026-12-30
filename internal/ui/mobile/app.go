@@ -206,8 +206,6 @@ type Shell struct {
 	cloneBaseDirSig      *ui.Signal[string]
 	ghCloneBaseDirSig    *ui.Signal[string]
 	projectGHQuerySig    *ui.Signal[string]
-	newSandboxNameSig    *ui.Signal[string]
-	newSandboxRepoURLSig *ui.Signal[string]
 	newCaptainTitleSig   *ui.Signal[string]
 	clarifyOtherSigs     map[string]*ui.Signal[string]
 	envDraftSigs         map[string]*ui.Signal[string]
@@ -220,7 +218,6 @@ type Shell struct {
 	todoSheetSig       *ui.Signal[bool]
 	projectSheetSig    *ui.Signal[bool]
 	hubPairSheetSig    *ui.Signal[bool]
-	newSandboxSheetSig *ui.Signal[bool]
 	newCaptainSheetSig *ui.Signal[bool]
 	snoozeSheetSig     *ui.Signal[bool]
 	needsYouSheetSig   *ui.Signal[bool]
@@ -255,8 +252,6 @@ func NewShell() *Shell {
 		EnvDrafts:               make(map[string]*string),
 		EnvRevealed:             make(map[string]bool),
 		SandboxBusy:             make(map[string]bool),
-		NewSandboxProvider:      protocol.SandboxProviderBoat,
-		NewSandboxSize:          "default",
 		NewCaptainPermission:    protocol.PermissionSupervised,
 		NewCaptainEffort:        protocol.EffortMedium,
 		NewCaptainSpeed:         protocol.ModelSpeedStandard,
@@ -305,12 +300,6 @@ func (s *Shell) ensureMaps() {
 	}
 	if s.SandboxBusy == nil {
 		s.SandboxBusy = make(map[string]bool)
-	}
-	if s.NewSandboxProvider == "" {
-		s.NewSandboxProvider = protocol.SandboxProviderBoat
-	}
-	if s.NewSandboxSize == "" {
-		s.NewSandboxSize = "default"
 	}
 	if s.NewCaptainHostProvs == nil {
 		s.NewCaptainHostProvs = make(map[string]bool)
@@ -423,12 +412,6 @@ func (s *Shell) ensureSignals(st *state.AppState) {
 	if s.projectGHQuerySig == nil {
 		s.projectGHQuerySig = ui.NewSignal(s.ProjectGHQuery)
 	}
-	if s.newSandboxNameSig == nil {
-		s.newSandboxNameSig = ui.NewSignal(s.NewSandboxName)
-	}
-	if s.newSandboxRepoURLSig == nil {
-		s.newSandboxRepoURLSig = ui.NewSignal(s.NewSandboxRepoURL)
-	}
 	if s.newCaptainTitleSig == nil {
 		s.newCaptainTitleSig = ui.NewSignal(s.NewCaptainTitle)
 	}
@@ -450,9 +433,6 @@ func (s *Shell) ensureSignals(st *state.AppState) {
 	}
 	if s.hubPairSheetSig == nil {
 		s.hubPairSheetSig = ui.NewSignal(s.HubPairSheetOpen)
-	}
-	if s.newSandboxSheetSig == nil {
-		s.newSandboxSheetSig = ui.NewSignal(s.NewSandboxSheetOpen)
 	}
 	if s.newCaptainSheetSig == nil {
 		s.newCaptainSheetSig = ui.NewSignal(s.NewCaptainSheetOpen)
@@ -533,15 +513,12 @@ func (s *Shell) syncSignalsFromFields(st *state.AppState) {
 	syncSig(s.cloneBaseDirSig, s.CloneBaseDirInput)
 	syncSig(s.ghCloneBaseDirSig, s.ProjectGHCloneBaseDir)
 	syncSig(s.projectGHQuerySig, s.ProjectGHQuery)
-	syncSig(s.newSandboxNameSig, s.NewSandboxName)
-	syncSig(s.newSandboxRepoURLSig, s.NewSandboxRepoURL)
 	syncSig(s.newCaptainTitleSig, s.NewCaptainTitle)
 	syncSig(s.modelSheetSig, s.ModelSheetOpen)
 	syncSig(s.accessSheetSig, s.AccessSheetOpen)
 	syncSig(s.todoSheetSig, s.TodoSheetOpen)
 	syncSig(s.projectSheetSig, s.ProjectSheetOpen)
 	syncSig(s.hubPairSheetSig, s.HubPairSheetOpen)
-	syncSig(s.newSandboxSheetSig, s.NewSandboxSheetOpen)
 	syncSig(s.newCaptainSheetSig, s.NewCaptainSheetOpen)
 	syncSig(s.snoozeSheetSig, s.SnoozeSheetOpen)
 	syncSig(s.needsYouSheetSig, s.NeedsYouSheetOpen)
@@ -633,8 +610,6 @@ func (s *Shell) bindSignalSync(st *state.AppState) {
 	watchStr(s.cloneBaseDirSig, &s.CloneBaseDirInput)
 	watchStr(s.ghCloneBaseDirSig, &s.ProjectGHCloneBaseDir)
 	watchStr(s.projectGHQuerySig, &s.ProjectGHQuery)
-	watchStr(s.newSandboxNameSig, &s.NewSandboxName)
-	watchStr(s.newSandboxRepoURLSig, &s.NewSandboxRepoURL)
 	watchStr(s.newCaptainTitleSig, &s.NewCaptainTitle)
 
 	watchBool(s.modelSheetSig, &s.ModelSheetOpen)
@@ -642,7 +617,6 @@ func (s *Shell) bindSignalSync(st *state.AppState) {
 	watchBool(s.todoSheetSig, &s.TodoSheetOpen)
 	watchBool(s.projectSheetSig, &s.ProjectSheetOpen)
 	watchBool(s.hubPairSheetSig, &s.HubPairSheetOpen)
-	watchBool(s.newSandboxSheetSig, &s.NewSandboxSheetOpen)
 	watchBool(s.newCaptainSheetSig, &s.NewCaptainSheetOpen)
 	watchBool(s.snoozeSheetSig, &s.SnoozeSheetOpen)
 	watchBool(s.needsYouSheetSig, &s.NeedsYouSheetOpen)
@@ -851,7 +825,6 @@ func RootView(st *state.AppState, s *Shell) ui.Element {
 		renderContextSheet(st, s)
 		renderTodoSheet(st, s)
 		renderProjectHostSheet(st, s)
-		renderNewSandboxSheet(st, s)
 		renderNewCaptainSheet(st, s)
 		renderSnoozeSheet(st, s)
 		renderNeedsYouSheet(st, s)
@@ -1928,7 +1901,7 @@ func renderMobileToast(st *state.AppState, s *Shell) {
 
 func (s *Shell) anySheetOpen() bool {
 	return s.ModelSheetOpen || s.AccessSheetOpen || s.TodoSheetOpen || s.ProjectSheetOpen ||
-		s.HubPairSheetOpen || s.NewSandboxSheetOpen || s.NewCaptainSheetOpen ||
+		s.HubPairSheetOpen || s.NewCaptainSheetOpen ||
 		s.SnoozeSheetOpen || s.NeedsYouSheetOpen || s.CLIUpdateSheetOpen || s.VisualSheetOpen ||
 		s.contextSheet != nil && s.contextSheet.Peek() ||
 		s.threadMenu != nil && s.threadMenu.open.Peek() ||

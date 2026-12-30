@@ -20,51 +20,13 @@ import (
 func (p *Pages) renderMachinesCard(st *state.AppState, q func() string, pal *ui.Memo[theme.Palette]) {
 	ss := p.Settings
 
-	runTailscaleDiscovery := func() {
-		if ss.TailscaleScanning.Peek() {
-			return
-		}
-		pairingOnly := !ss.TailscaleShowAll.Peek()
-		ss.TailscaleScanning.Set(true)
-		var res protocol.HostDiscoverTailscaleResult
-		hubRPC(st, 0, func(ctx context.Context, hub state.Backend) error {
-			return hub.Call(ctx, protocol.MethodHostDiscoverTailscale, protocol.HostDiscoverTailscaleParams{
-				ProbeNova:   true,
-				PairingOnly: pairingOnly,
-			}, &res)
-		}, func(err error) {
-			ss.TailscaleScanning.Set(false)
-			ss.TailscaleScanned.Set(true)
-			if err != nil {
-				st.PushToast(state.ToastError, "Tailscale discovery failed", err.Error())
-				return
-			}
-			ss.TailscalePeers = res.Peers
-			ss.TailscaleSelfDNS = res.SelfDNSName
-			ss.TailscaleWarning = res.Warning
-			ss.TailscaleTotalOnline = res.TotalOnlinePeers
-			ss.TailscaleNovaCount = res.NovaPeersCount
-			ss.TailscalePairingCount = res.PairingPeersCount
-			ss.devicesRev.Set(ss.devicesRev.Peek() + 1)
-			if len(res.Peers) > 0 {
-				if pairingOnly {
-					st.PushToast(state.ToastInfo, "Tailscale discovery", fmt.Sprintf("Found %d peer(s) in pairing mode", len(res.Peers)))
-				} else {
-					st.PushToast(state.ToastInfo, "Tailscale discovery", fmt.Sprintf("Found %d peer(s)", len(res.Peers)))
-				}
-			} else if res.Warning != "" {
-				st.PushToast(state.ToastWarning, "Tailscale", res.Warning)
-			}
-		})
-	}
-
 	setGroupTitle("Machines", func() {
 		ui.DynamicOn(ss.TailscaleScanning.Get, func(scanning bool) {
 			discoverLbl := "Discover Tailscale"
 			if scanning {
 				discoverLbl = "Scanning…"
 			}
-			setButton("mach-discover-ts", "globe", discoverLbl, false, runTailscaleDiscovery)
+			setButton("mach-discover-ts", "globe", discoverLbl, false, func() { p.discoverTailscale(st) })
 		})
 		ui.DynamicOn(ss.ShowAddMachine.Get, func(open bool) {
 			addLbl := "Add machine"
@@ -88,7 +50,7 @@ func (p *Pages) renderMachinesCard(st *state.AppState, q func() string, pal *ui.
 			p.renderAddMachineForm(st, pal)
 		})
 		ui.Show(ss.TailscaleScanned.Get, func() {
-			p.renderTailscaleResults(st, pal, runTailscaleDiscovery)
+			p.renderTailscaleResults(st, pal)
 		})
 		ui.Dynamic(func() {
 			st.Track(state.DomainData, state.DomainConnection)
@@ -105,6 +67,46 @@ func (p *Pages) renderMachinesCard(st *state.AppState, q func() string, pal *ui.
 				})
 			}
 		})
+	})
+}
+
+// discoverTailscale has the hub look for machines on its Tailscale network.
+func (p *Pages) discoverTailscale(st *state.AppState) {
+	ss := p.Settings
+	if ss.TailscaleScanning.Peek() {
+		return
+	}
+	pairingOnly := !ss.TailscaleShowAll.Peek()
+	ss.TailscaleScanning.Set(true)
+	var res protocol.HostDiscoverTailscaleResult
+	hubRPC(st, 0, func(ctx context.Context, hub state.Backend) error {
+		return hub.Call(ctx, protocol.MethodHostDiscoverTailscale, protocol.HostDiscoverTailscaleParams{
+			ProbeNova:   true,
+			PairingOnly: pairingOnly,
+		}, &res)
+	}, func(err error) {
+		ss.TailscaleScanning.Set(false)
+		ss.TailscaleScanned.Set(true)
+		if err != nil {
+			st.PushToast(state.ToastError, "Tailscale discovery failed", err.Error())
+			return
+		}
+		ss.TailscalePeers = res.Peers
+		ss.TailscaleSelfDNS = res.SelfDNSName
+		ss.TailscaleWarning = res.Warning
+		ss.TailscaleTotalOnline = res.TotalOnlinePeers
+		ss.TailscaleNovaCount = res.NovaPeersCount
+		ss.TailscalePairingCount = res.PairingPeersCount
+		ss.devicesRev.Set(ss.devicesRev.Peek() + 1)
+		if len(res.Peers) > 0 {
+			if pairingOnly {
+				st.PushToast(state.ToastInfo, "Tailscale discovery", fmt.Sprintf("Found %d peer(s) in pairing mode", len(res.Peers)))
+			} else {
+				st.PushToast(state.ToastInfo, "Tailscale discovery", fmt.Sprintf("Found %d peer(s)", len(res.Peers)))
+			}
+		} else if res.Warning != "" {
+			st.PushToast(state.ToastWarning, "Tailscale", res.Warning)
+		}
 	})
 }
 
@@ -182,9 +184,9 @@ func (p *Pages) renderMachineRow(st *state.AppState, e state.MachineEntry, q fun
 	}
 
 	ui.Row().Key("mach-row-"+e.Key).
-		Style(style.Width(style.Fill), style.Padding(theme.Space12, theme.Space16), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(theme.Space12), style.Background(bg)).
+		Style(style.Width(style.Fill), style.Padding(theme.Space12, theme.Space16), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(theme.Space12), style.Wrap(phoneKit() != nil), style.Background(bg)).
 		Children(func() {
-			ui.Column().Style(style.Grow(1), style.Gap(theme.Space2)).Children(func() {
+			ui.Column().Style(style.Grow(1), setBeside(220), style.Gap(theme.Space2)).Children(func() {
 				ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space6), style.Wrap(true)).Children(func() {
 					theme.BodyStrong.Apply(ui.Text(e.Name)).Style(style.TextColor(style.Palette.Text))
 					switch {
@@ -221,7 +223,7 @@ func (p *Pages) renderMachineRow(st *state.AppState, e state.MachineEntry, q fun
 					theme.Small.Apply(ui.Text(e.LastError)).Style(style.TextColor(func() style.Color { return pal.Get().Danger }))
 				}
 			})
-			ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space6), style.NoShrink(true)).Children(func() {
+			setActions().Children(func() {
 				p.renderMachineActions(st, e)
 			})
 		})
@@ -300,6 +302,10 @@ func (p *Pages) renderMachineActions(st *state.AppState, e state.MachineEntry) {
 func (p *Pages) useMachineAsHub(st *state.AppState, e state.MachineEntry) {
 	ss := p.Settings
 	if ss.HubActionBusy.Peek() || st.HubSwitching || st.Hubs == nil {
+		return
+	}
+	if p.phone != nil {
+		p.phone.UseHub(e)
 		return
 	}
 	if e.HubID == "" {
@@ -473,16 +479,14 @@ func (p *Pages) renderPeerHostActions(st *state.AppState, e state.MachineEntry) 
 
 func (p *Pages) renderAddMachineForm(st *state.AppState, pal *ui.Memo[theme.Palette]) {
 	ss := p.Settings
-	row := func(children func()) {
-		ui.Row().Style(style.Width(style.Fill), style.Gap(theme.Space8), style.Align(style.Center)).Children(children)
-	}
+	row := func(children func()) { setLine(theme.Space8).Children(children) }
 
 	ui.Column().Key("mach-add-form").
 		Style(style.Width(style.Fill), style.Padding(theme.Space12, theme.Space16), style.Background(func() style.Color { return pal.Get().Hover }), style.Gap(theme.Space8)).
 		Children(func() {
-			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(theme.Space8)).Children(func() {
+			setLine(theme.Space8).Style(style.Justify(style.SpaceBetween)).Children(func() {
 				theme.BodyStrong.Apply(ui.Text("Add machine")).Style(style.TextColor(style.Palette.Text))
-				theme.Segmented(ss.AddMachineMode, "Direct / Tailscale", "SSH").Key("mach-add-mode").Label("Connection mode")
+				setSegmented(ss.AddMachineMode, "Direct / Tailscale", "SSH").Key("mach-add-mode").Label("Connection mode")
 			})
 
 			ui.Show(func() bool { return ss.AddMachineMode.Get() == 0 }, func() {
@@ -491,19 +495,21 @@ func (p *Pages) renderAddMachineForm(st *state.AppState, pal *ui.Memo[theme.Pale
 					setField(ss.MachineDraftName).Placeholder("my-vps (optional)").Key("mach-dir-name").Label("Machine name").Style(style.Width(170))
 				})
 				row(func() {
-					theme.Segmented(ss.MachineAuthMode, "Pair with code", "Bearer token").Key("mach-auth-mode").Label("Auth mode")
+					setSegmented(ss.MachineAuthMode, "Pair with code", "Bearer token").Key("mach-auth-mode").Label("Auth mode")
 				})
 				ui.Show(func() bool { return ss.MachineAuthMode.Get() == 0 }, func() {
+					setForget(ss.MachineDraftPairCode)
 					row(func() {
 						setField(ss.MachineDraftPairCode).Placeholder("NOVA-XXXX-XXXX").Key("mach-dir-pair").Label("Pairing code").Style(style.Grow(1))
 					})
 				}, func() {
+					setForget(ss.MachineDraftToken)
 					row(func() {
 						setField(ss.MachineDraftToken).Password(true).Placeholder("Bearer token").Key("mach-dir-tok").Label("Bearer token").Style(style.Grow(1))
 						setField(ss.MachineDraftTokenHeader).Placeholder("Token header (optional)").Key("mach-dir-tok-hdr").Label("Token header").Style(style.Width(190))
 					})
 				})
-				ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(theme.Space8)).Children(func() {
+				setLine(theme.Space8).Style(style.Justify(style.SpaceBetween)).Children(func() {
 					ui.Box().Style(style.Grow(1)).Children(func() {
 						ui.Show(func() bool { return ss.HubStatusMessage.Get() != "" }, func() {
 							theme.Small.Apply(ui.Text(ss.HubStatusMessage.Get)).Style(style.TextColor(func() style.Color {
@@ -514,7 +520,7 @@ func (p *Pages) renderAddMachineForm(st *state.AppState, pal *ui.Memo[theme.Pale
 							}))
 						})
 					})
-					ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space6), style.NoShrink(true)).Children(func() {
+					setActions().Children(func() {
 						p.renderAddMachineButtons(st)
 					})
 				})
@@ -556,7 +562,7 @@ func (p *Pages) renderAddMachineButtons(st *state.AppState) {
 		p.addDirectMachine(st, false)
 	}).Label("Add").Disabled(isBusy).Style(opacity)
 
-	if st.Hubs != nil {
+	if st.Hubs != nil && p.phone == nil { // the phone has its own form for that
 		setPrimaryButton("mach-connect-hub-btn", "bolt", "Add & use as Hub", func() {
 			p.addDirectMachine(st, true)
 		}).Label("Add & use as Hub").Disabled(isBusy).Style(opacity)
@@ -801,12 +807,12 @@ func (p *Pages) addSSHMachine(st *state.AppState) {
 	})
 }
 
-func (p *Pages) renderTailscaleResults(st *state.AppState, pal *ui.Memo[theme.Palette], runDiscovery func()) {
+func (p *Pages) renderTailscaleResults(st *state.AppState, pal *ui.Memo[theme.Palette]) {
 	ss := p.Settings
 	ui.Column().Key("mach-ts-results").
 		Style(style.Width(style.Fill), style.Padding(theme.Space12, theme.Space16), style.Background(func() style.Color { return pal.Get().Hover }), style.Gap(theme.Space8)).
 		Children(func() {
-			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(theme.Space8)).Children(func() {
+			setLine(theme.Space8).Style(style.Justify(style.SpaceBetween)).Children(func() {
 				theme.BodyStrong.Apply(ui.Text(func() string {
 					_ = ss.devicesRev.Get()
 					if ss.TailscaleSelfDNS != "" {
@@ -814,7 +820,7 @@ func (p *Pages) renderTailscaleResults(st *state.AppState, pal *ui.Memo[theme.Pa
 					}
 					return "Tailscale peers"
 				})).Style(style.TextColor(style.Palette.Text))
-				ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space6), style.NoShrink(true)).Children(func() {
+				setActions().Children(func() {
 					ui.DynamicOn(ss.TailscaleShowAll.Get, func(showAll bool) {
 						toggleLbl := "Show all peers"
 						if showAll {
@@ -824,7 +830,7 @@ func (p *Pages) renderTailscaleResults(st *state.AppState, pal *ui.Memo[theme.Pa
 							ss.TailscaleShowAll.Set(!ss.TailscaleShowAll.Peek())
 							ss.TailscalePairTargetID.Set("")
 							ss.TailscalePairCodeDraft.Set("")
-							runDiscovery()
+							p.discoverTailscale(st)
 						})
 					})
 					setButton("mach-ts-dismiss", "xmark", "Hide", false, func() {
@@ -914,9 +920,9 @@ func (p *Pages) renderTailscalePeer(st *state.AppState, pal *ui.Memo[theme.Palet
 		).
 		Children(func() {
 			ui.Row().
-				Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(theme.Space8)).
+				Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(theme.Space8), style.Wrap(phoneKit() != nil)).
 				Children(func() {
-					ui.Column().Style(style.Grow(1), style.Gap(theme.Space2)).Children(func() {
+					ui.Column().Style(style.Grow(1), setBeside(200), style.Gap(theme.Space2)).Children(func() {
 						ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space6), style.Wrap(true)).Children(func() {
 							online := pr.Online
 							ui.DynamicOn(func() style.Color {
@@ -980,11 +986,11 @@ func (p *Pages) renderTailscalePeer(st *state.AppState, pal *ui.Memo[theme.Palet
 					}).Label("Add " + peerName)
 				})
 			ui.Show(isPairingOpen, func() {
-				ui.Row().Key("ts-pair-inline-"+peerKey).Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space8)).Children(func() {
+				setLine(theme.Space8).Key("ts-pair-inline-" + peerKey).Children(func() {
 					setField(ss.TailscalePairCodeDraft).
 						Placeholder("NOVA-XXXX-XXXX").
-						Key("ts-pair-code-"+peerKey).
-						Label("Pairing code for "+peerName).
+						Key("ts-pair-code-" + peerKey).
+						Label("Pairing code for " + peerName).
 						Style(style.Grow(1))
 					ui.DynamicOn(func() bool { return ss.TailscalePairingBusyID.Get() == peerKey }, func(busy bool) {
 						connLbl := "Connect"

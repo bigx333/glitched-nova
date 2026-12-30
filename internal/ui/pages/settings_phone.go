@@ -5,6 +5,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/chart"
 
+	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
 )
@@ -33,6 +34,10 @@ type PhoneKit struct {
 	// CodeLink and OnLink follow the links in Markdown.
 	CodeLink func(code string) (dest string, ok bool)
 	OnLink   func(dest string)
+	// UseHub switches to a machine, or asks for what that takes.
+	UseHub func(e state.MachineEntry)
+	// NewThread starts a chat on a machine.
+	NewThread func(hostID string)
 	// Notifications builds the switch of the phone's own notifications. The
 	// hub's preference is that of the desktop apps.
 	Notifications func()
@@ -95,17 +100,111 @@ func (p *Pages) RenderPhoneSettings(st *state.AppState, section string, kit *Pho
 	})
 }
 
-// RenderPhoneHubSettings builds the settings of the hub itself, which the
-// desktop has among its machines.
+// RenderPhoneHubSettings builds what the desktop has under its machines: the
+// settings of the hub itself, the sandbox providers and the deleted machines.
 func (p *Pages) RenderPhoneHubSettings(st *state.AppState, kit *PhoneKit) {
 	p.phoneScreen(st, kit, func(q func() string, pal *ui.Memo[theme.Palette]) {
 		p.renderHubSettingsCard(st, q, pal)
+		p.renderSandboxProvidersCard(st, q, pal)
+		p.renderDeletedMachinesCard(st, q, pal)
 	})
+}
+
+// RenderPhoneMachine builds one machine with all that can be done with it.
+func (p *Pages) RenderPhoneMachine(st *state.AppState, key string, kit *PhoneKit) {
+	if ss := p.Settings; ss.HostTestResults == nil {
+		ss.HostTestResults = make(map[string]protocol.HostTestResult)
+	}
+	p.phoneScreen(st, kit, func(q func() string, pal *ui.Memo[theme.Palette]) {
+		setCard("set-machine-card", func() {
+			ui.Dynamic(func() {
+				st.Track(state.DomainData, state.DomainConnection)
+				_ = p.Settings.devicesRev.Get()
+				for _, e := range state.UnifiedMachines(st) {
+					if e.Key == key {
+						p.renderMachineRow(st, e, q, pal)
+					}
+				}
+			})
+		})
+	})
+}
+
+// RenderPhoneSandbox builds one sandbox with all that can be done with it.
+func (p *Pages) RenderPhoneSandbox(st *state.AppState, id string, kit *PhoneKit) {
+	p.phoneScreen(st, kit, func(q func() string, pal *ui.Memo[theme.Palette]) {
+		setCard("set-sandbox-card", func() {
+			ui.Show(func() bool {
+				st.Track(state.DomainData)
+				_, ok := sandboxByID(st, id)
+				return ok
+			}, func() {
+				sb, _ := sandboxByID(st, id)
+				p.renderSandboxRow(st, sb, q, pal)
+			})
+		})
+	})
+}
+
+func (p *Pages) RenderPhoneNewSandbox(st *state.AppState, kit *PhoneKit) {
+	p.phoneScreen(st, kit, func(_ func() string, pal *ui.Memo[theme.Palette]) {
+		setCard("set-new-sandbox-card", func() { p.renderNewSandboxForm(st, pal) })
+	})
+}
+
+// RenderPhoneAddMachine builds the form for a machine of the hub, and the
+// machines that the hub finds on its Tailscale network.
+func (p *Pages) RenderPhoneAddMachine(st *state.AppState, kit *PhoneKit) {
+	p.phoneScreen(st, kit, func(_ func() string, pal *ui.Memo[theme.Palette]) {
+		ss := p.Settings
+		setCard("set-add-machine-card", func() { p.renderAddMachineForm(st, pal) })
+		setGroupTitle("Tailscale", nil)
+		ui.DynamicOn(ss.TailscaleScanning.Get, func(scanning bool) {
+			setSpecButton("mach-discover-ts", theme.ButtonSpec{Variant: theme.ButtonSecondary, Icon: "globe", Label: "Discover Tailscale", Loading: scanning, Disabled: scanning}).
+				OnClick(func() { p.discoverTailscale(st) })
+		})
+		ui.Show(ss.TailscaleScanned.Get, func() {
+			setBoxGap()
+			setCard("set-tailscale-card", func() { p.renderTailscaleResults(st, pal) })
+		})
+	})
+}
+
+func (p *Pages) openThread(st *state.AppState, id string) {
+	if p.phone != nil {
+		p.phone.OnLink("thread:" + id)
+		return
+	}
+	st.OpenOrFocusThread(id)
+}
+
+func (p *Pages) newThreadOn(st *state.AppState, hostID string) {
+	if p.phone != nil {
+		p.phone.NewThread(hostID)
+		return
+	}
+	st.Navigate(state.Route{Kind: state.RouteNew, ID: hostID})
+}
+
+func phoneText(desktop, phone string) string {
+	if phoneKit() != nil {
+		return phone
+	}
+	return desktop
+}
+
+// setActions builds the row of buttons at the end of a line, which wraps on
+// the phone.
+func setActions() ui.Element {
+	if phoneKit() != nil {
+		return ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space6), s.Wrap(true))
+	}
+	return ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space6), s.NoShrink(true))
 }
 
 func (p *Pages) phoneScreen(st *state.AppState, kit *PhoneKit, build func(q func() string, pal *ui.Memo[theme.Palette])) {
 	window := ui.Current().SafeArea()
-	phoneKits[window] = kit
+	phoneKits[window], p.phone = kit, kit
 	ui.OnCleanup(func() {
 		if phoneKits[window] == kit { // and not that of a screen after this one
 			delete(phoneKits, window)
