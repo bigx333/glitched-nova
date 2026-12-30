@@ -1,6 +1,7 @@
 package mobile
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"strings"
@@ -135,6 +136,56 @@ func TestEditingAMessageOnThePhone(t *testing.T) {
 	}
 }
 
+// What the user has typed stays when the message changes, and when the hub takes
+// an earlier text of it while the user types on.
+func TestDraftOfAnEditOutlivesChanges(t *testing.T) {
+	_, st, sh, tt := messagePhone(t)
+	edit := func(shown string) *messagePage {
+		t.Helper()
+		holdByLabel(t, tt, shown)
+		press(t, tt, "Edit")
+		return sh.message.page.Peek()
+	}
+	dismiss := func() {
+		sh.message.open.Set(false)
+		advanceFrames(tt, time.Second)
+	}
+	pg := edit("Second try")
+	pg.text.Set("Mine")
+	dismiss()
+	st.ActiveMessages["th-1"][0].Text = "Elsewhere"
+	st.Touch(state.DomainMessages)
+	advanceFrames(tt, time.Second)
+	if got := edit("Elsewhere").text.Peek(); got != "Mine" {
+		t.Fatalf("Edit begins with %q", got)
+	}
+
+	hub := &slowHub{mockMobileBackend: st.Backend.(*mockMobileBackend)}
+	st.Backend = hub
+	hub.during = func() { // The user opens Edit again before the hub answers.
+		sh.message.open.Set(true)
+	}
+	press(t, tt, "Save & Branch")
+	pg.text.Set("Mine, and more")
+	dismiss()
+	if got := edit("Mine").text.Peek(); got != "Mine, and more" {
+		t.Fatalf("after the save, Edit begins with %q", got)
+	}
+}
+
+// slowHub does something before it answers an edit.
+type slowHub struct {
+	*mockMobileBackend
+	during func()
+}
+
+func (h *slowHub) Call(ctx context.Context, method string, params, result any) error {
+	if method == protocol.MethodMessageEdit {
+		h.during()
+	}
+	return h.mockMobileBackend.Call(ctx, method, params, result)
+}
+
 // The hub refuses an edit. The message is as before, and the text is still
 // there to send again.
 func TestRefusedEditKeepsItsText(t *testing.T) {
@@ -162,8 +213,13 @@ func TestRefusedEditKeepsItsText(t *testing.T) {
 	be.refuse = nil
 	st.ActiveMessages["th-1"][0].Text = "Elsewhere" // Another app has edited it.
 	st.Touch(state.DomainMessages)
-	if got := save("Elsewhere", "Fourth try"); got != "Third try!" || len(sh.message.edits) != 0 || !tt.HasText("Fourth try") {
-		t.Fatalf("Edit begins with %q, %d texts are kept; texts=%q", got, len(sh.message.edits), tt.Texts())
+	if got := save("Elsewhere", "Fourth try"); got != "Third try!" || !tt.HasText("Fourth try") {
+		t.Fatalf("Edit begins with %q; texts=%q", got, tt.Texts())
+	}
+	st.ActiveMessages["th-1"][0].Text = "Elsewhere again"
+	st.Touch(state.DomainMessages)
+	if got := save("Elsewhere again", "Fifth try"); got != "Elsewhere again" {
+		t.Fatalf("Edit begins with %q, which the hub has taken", got)
 	}
 }
 

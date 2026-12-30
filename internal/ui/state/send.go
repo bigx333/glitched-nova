@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -123,9 +124,9 @@ func (s *AppState) SendQueuedNow(threadID string, qm protocol.QueuedMessage) {
 		return x.ID == qm.ID
 	})
 	// Append steered message optimistically to timeline.
-	now := time.Now()
+	now, shown := time.Now(), unsavedMessageID("steer", qm.ID)
 	s.ActiveMessages[threadID] = append(s.ActiveMessages[threadID], protocol.Message{
-		ID:          "msg-steer-" + qm.ID,
+		ID:          shown,
 		ThreadID:    threadID,
 		Role:        protocol.RoleUser,
 		Status:      "complete",
@@ -152,7 +153,7 @@ func (s *AppState) SendQueuedNow(threadID string, qm protocol.QueuedMessage) {
 		if err == nil || epoch != s.HubEpoch() {
 			return
 		}
-		s.ActiveMessages[threadID] = slices.DeleteFunc(s.ActiveMessages[threadID], func(m protocol.Message) bool { return m.ID == "msg-steer-"+qm.ID })
+		s.ActiveMessages[threadID] = slices.DeleteFunc(s.ActiveMessages[threadID], func(m protocol.Message) bool { return m.ID == shown })
 		same := func(item protocol.QueuedMessage) bool { return item.ID == qm.ID }
 		if i := slices.IndexFunc(queue.Items, same); i >= 0 && !slices.ContainsFunc(s.QueuedMessages[threadID], same) {
 			s.QueuedMessages[threadID] = append(s.QueuedMessages[threadID], queue.Items[i])
@@ -231,12 +232,15 @@ func (s *AppState) messageAccepted() {
 	}
 }
 
-// unsavedMessageID begins the ID of a message that the hub hasn't answered yet.
-const unsavedMessageID = "msg-user-"
+const unsavedPrefix = "unsaved-"
+
+// unsavedMessageID makes the ID of a message that shows before the hub has
+// saved it. All such IDs come from here, for IsSavedMessageID.
+func unsavedMessageID(kind, id string) string { return unsavedPrefix + kind + "-" + id }
 
 // IsSavedMessageID reports whether id is one that the hub knows.
 func IsSavedMessageID(id string) bool {
-	return id != "" && !strings.HasPrefix(id, unsavedMessageID)
+	return id != "" && !strings.HasPrefix(id, unsavedPrefix)
 }
 
 // PostMessage shows a message at once, as sent or as queued, and sends it.
@@ -262,7 +266,7 @@ func (s *AppState) PostMessage(params protocol.MessageSendParams, atts []protoco
 	if isRunning && !steer {
 		params.Delivery = "queue"
 		qm := protocol.QueuedMessage{
-			ID:          fmt.Sprintf("qm-%d", now.UnixNano()),
+			ID:          unsavedMessageID("queued", strconv.FormatInt(now.UnixNano(), 10)),
 			ThreadID:    threadID,
 			Text:        text,
 			Attachments: atts,
@@ -279,7 +283,7 @@ func (s *AppState) PostMessage(params protocol.MessageSendParams, atts []protoco
 		s.Touch(DomainData)
 	} else {
 		msg := protocol.Message{
-			ID:            fmt.Sprintf(unsavedMessageID+"%d", now.UnixNano()),
+			ID:            unsavedMessageID("user", strconv.FormatInt(now.UnixNano(), 10)),
 			ThreadID:      threadID,
 			Role:          protocol.RoleUser,
 			Status:        "complete",

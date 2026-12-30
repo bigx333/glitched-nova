@@ -4070,7 +4070,7 @@ func (s *AppState) ensureAssistantMessage(threadID, runID, messageID string, at 
 				return m
 			}
 		}
-		messageID = s.nextID("msg")
+		messageID = unsavedMessageID("reply", s.nextID("msg"))
 	}
 	for i := range msgs {
 		if msgs[i].ID == messageID {
