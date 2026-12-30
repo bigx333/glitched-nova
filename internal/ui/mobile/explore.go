@@ -237,8 +237,9 @@ func renderSkill(st *state.AppState, s *Shell, id string) {
 			enabledSwitch("Skill enabled", func() bool { return skill().Enabled }, busy, func() { st.ToggleSkill(id) })
 			ui.Column().Style(style.Width(style.Fill)).Disabled(busy).Children(func() {
 				SectionLabel(theme.SectionLabelSpec{Title: "Scope"})
-				ui.DynamicOn(func() string { return nonEmpty(skill().Scope, "project") }, func(cur string) {
-					scopePicker("mobile-skill-scope", cur, func(to string) { st.SetSkillScope(id, to) })
+				ui.DynamicOn(func() [2]string { sk := skill(); return [2]string{nonEmpty(sk.Scope, "project"), sk.ProjectID} }, func(cur [2]string) {
+					offers := func(sc string) bool { return state.OffersSkillScope(protocol.Skill{ProjectID: cur[1]}, sc) }
+					scopePicker("mobile-skill-scope", cur[0], offers, func(to string) { st.SetSkillScope(id, to) })
 				})
 			})
 			ui.Dynamic(func() {
@@ -301,9 +302,9 @@ func switchOf(label string, enabled func() bool, toggle func()) ui.Element {
 	return umobile.Switch(on, label)
 }
 
-// scopePicker chooses where a skill applies.
-func scopePicker(key, cur string, pick func(string)) {
-	scopes := []string{"global", "project", "drive"}
+// scopePicker chooses where a skill applies, among the scopes on offer.
+func scopePicker(key, cur string, offers func(scope string) bool, pick func(string)) {
+	scopes := slices.DeleteFunc([]string{"global", "project", "drive"}, func(sc string) bool { return !offers(sc) })
 	var segs []Segment
 	for _, sc := range scopes {
 		segs = append(segs, Segment{Label: state.SkillScopeLabel(sc)})
@@ -341,7 +342,9 @@ func renderSkillDirectory(st *state.AppState, es *exploreUI) {
 	})
 	ui.Column().Style(style.Width(style.Fill)).Children(func() {
 		SectionLabel(theme.SectionLabelSpec{Title: "Install to"})
-		ui.DynamicOn(es.scope.Get, func(cur string) { scopePicker("mobile-skills-scope", cur, es.scope.Set) })
+		ui.DynamicOn(es.scope.Get, func(cur string) {
+			scopePicker("mobile-skills-scope", cur, func(string) bool { return true }, es.scope.Set)
+		})
 	})
 	ui.Dynamic(func() {
 		_ = st.Track(state.DomainData)
