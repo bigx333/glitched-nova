@@ -597,20 +597,18 @@ func (s *Server) separateFolder(ctx context.Context, projectID string) string {
 }
 
 // folderOfPull returns the folder of proj that has the repository repo, also if
-// that was renamed. remote is its remote there, if that had to be looked up.
+// that was renamed, and its remote there.
 func (s *Server) folderOfPull(ctx context.Context, proj protocol.Project, repo string) (dir, remote string, err error) {
 	folders := []string{proj.RootPath}
 	for _, r := range proj.Repos {
 		if r.LocalPath == "" {
 			continue
 		}
-		folders = append(folders, r.LocalPath)
 		if strings.EqualFold(r.RepoFullName, repo) {
-			dir = r.LocalPath
+			folders = slices.Insert(folders, 0, r.LocalPath)
+		} else {
+			folders = append(folders, r.LocalPath)
 		}
-	}
-	if dir != "" {
-		return dir, "", nil
 	}
 	return s.worktrees.RemoteOf(ctx, repo, folders...)
 }

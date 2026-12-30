@@ -211,18 +211,43 @@ func (r *Runner) remoteOf(ctx context.Context, dir, repo string) (string, error)
 	return "", fmt.Errorf("%s has no remote for %s", dir, repo)
 }
 
-// RemoteOf returns the first of dirs that has a remote for the GitHub repository
-// repo, and the name of that. A remote can have the name from before the
-// repository was renamed, so if none has the one of now, GitHub is asked what
-// theirs are called.
-func (m *WorktreeManager) RemoteOf(ctx context.Context, repo string, dirs ...string) (dir, remote string, err error) {
-	var notFound error
-	for _, dir := range dirs {
-		remote, err := m.runner.remoteOf(ctx, dir, repo)
-		if err == nil {
-			return dir, remote, nil
+// githubRepo returns the repository on github.com that git fetches from remote,
+// or "". Only the first address of a remote counts. The user's settings can turn
+// it into another one; if that is a mirror elsewhere, the address itself counts.
+func (r *Runner) githubRepo(ctx context.Context, dir, remote string) string {
+	used, _ := r.RunText(ctx, dir, PriorityInteractive, nil, "remote", "get-url", remote)
+	set, _ := r.RunText(ctx, dir, PriorityInteractive, nil, "config", "--get-all", "remote."+remote+".url")
+	set, _, _ = strings.Cut(set, "\n")
+	for _, url := range []string{used, set} {
+		if repo, ok := NormalizeGitHubShorthand(url); ok && strings.Contains(url, ":") { // A folder can look like a short name.
+			return repo
 		}
-		notFound = cmp.Or(notFound, err)
+	}
+	return ""
+}
+
+// RemoteOf returns the one of dirs that has a remote for the GitHub repository
+// repo, the first if it can, and the name of the remote. A remote can have the
+// name from before the repository was renamed, so if none has the one of now,
+// GitHub is asked what theirs are called.
+func (m *WorktreeManager) RemoteOf(ctx context.Context, repo string, dirs ...string) (dir, remote string, err error) {
+	remote, notFound := m.runner.remoteOf(ctx, dirs[0], repo)
+	if notFound == nil {
+		return dirs[0], remote, nil
+	}
+	type place struct{ dir, remote, repo string }
+	var places []place
+	for _, dir := range dirs {
+		out, _ := m.runner.RunText(ctx, dir, PriorityInteractive, nil, "remote")
+		for _, name := range strings.Fields(out) {
+			p := place{dir, name, m.runner.githubRepo(ctx, dir, name)}
+			if strings.EqualFold(p.repo, repo) {
+				return dir, name, nil
+			}
+			if p.repo != "" {
+				places = append(places, p)
+			}
+		}
 	}
 	m.mu.RLock()
 	github := m.github
@@ -232,22 +257,12 @@ func (m *WorktreeManager) RemoteOf(ctx context.Context, repo string, dirs ...str
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	for _, dir := range dirs {
-		out, _ := m.runner.RunText(ctx, dir, PriorityInteractive, nil, "remote")
-		for _, name := range strings.Fields(out) {
-			// Git fetches from the first address.
-			urls, _ := m.runner.RunText(ctx, dir, PriorityInteractive, nil, "config", "--get-all", "remote."+name+".url")
-			url, _, _ := strings.Cut(urls, "\n")
-			old, ok := NormalizeGitHubShorthand(url)
-			if !ok || !strings.Contains(url, ":") { // A folder can look like a short name.
-				continue
-			}
-			now, err := github.currentName(ctx, old)
-			if err != nil {
-				notFound = fmt.Errorf("%w, and GitHub didn't say what %s is called now: %w", notFound, old, err)
-			} else if strings.EqualFold(now, repo) {
-				return dir, name, nil
-			}
+	for _, p := range places {
+		now, err := github.currentName(ctx, p.repo)
+		if err != nil {
+			notFound = fmt.Errorf("%w, and GitHub didn't say what %s is called now: %w", notFound, p.repo, err)
+		} else if strings.EqualFold(now, repo) {
+			return p.dir, p.remote, nil
 		}
 	}
 	return "", "", notFound

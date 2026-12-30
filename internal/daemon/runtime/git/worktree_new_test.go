@@ -198,7 +198,27 @@ esac
 	if dir, name, err := f.m.RemoteOf(context.Background(), "org/new", f.repo, second); err != nil || dir != second || name != "up" || asked() != "" {
 		t.Errorf("the repository is at %q in %s (%v), or GitHub was asked", name, dir, err)
 	}
-	f.git(second, "remote", "remove", "up")
+	// What git fetches from counts, not an address that it leaves out or turns
+	// into another, and not one on another host.
+	f.git(second, "remote", "set-url", "up", "https://gitlab.com/org/new.git")
+	f.git(second, "remote", "add", "both", "https://github.com/org/first.git")
+	f.git(second, "remote", "set-url", "--add", "both", "https://github.com/org/new.git")
+	f.git(second, "remote", "add", "turned", "https://github.com/org/old.git")
+	f.git(second, "config", "url.https://github.com/org/unrelated.insteadOf", "https://github.com/org/old")
+	f.git(f.repo, "remote", "remove", "folder")
+	if dir, name, err := f.m.RemoteOf(context.Background(), "org/new", f.repo, second); err == nil {
+		t.Errorf("the repository is at %q in %s", name, dir)
+	}
+	// A mirror has the same repository.
+	f.git(second, "config", "url.https://mirror.example/old.insteadOf", "https://github.com/org/old")
+	f.git(second, "config", "--remove-section", "url.https://github.com/org/unrelated")
+	if dir, name, err := f.m.RemoteOf(context.Background(), "org/new", f.repo, second); err != nil || dir != second || name != "turned" {
+		t.Errorf("the mirror is at %q in %s (%v)", name, dir, err)
+	}
+	for _, name := range []string{"up", "both", "turned"} {
+		f.git(second, "remote", "remove", name)
+	}
+	f.git(f.repo, "remote", "add", "folder", "https://github.com/org/old.git")
 	if dir, name, err := f.m.RemoteOf(context.Background(), "org/new", second, f.repo); err != nil || dir != f.repo || name != "folder" {
 		t.Errorf("the renamed repository is at %q in %s (%v)", name, dir, err)
 	}
