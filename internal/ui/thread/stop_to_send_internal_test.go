@@ -97,11 +97,27 @@ func TestStopTurnsToSendWhileTyping(t *testing.T) {
 				t.Fatalf("sent %q", hub.sent)
 			}
 			wantAction(t, tt, "it is sent", "Stop")
-			_ = tt.Click("Stop")
-			if hub.stops != 1 {
-				t.Fatal("a double click on Send stopped the agent")
+			noStop := func() {
+				t.Helper()
+				if err := tt.Click("Stop"); err != nil || hub.stops != 1 {
+					t.Fatalf("%v; %d stops right after Send", err, hub.stops)
+				}
 			}
-			tt.Advance(time.Second)
+			noStop()
+			// Another Send starts the time again.
+			tt.Advance(600 * time.Millisecond)
+			if err := tt.Click("Queue a follow-up message... (/ for commands, @ for context)"); err != nil {
+				t.Fatal(err)
+			}
+			tt.Type("b")
+			tt.Frame()
+			if err := tt.Click("Send"); err != nil || len(hub.sent) != 2 {
+				t.Fatalf("%v, sent %q", err, hub.sent)
+			}
+			tt.Frame()
+			tt.Advance(600 * time.Millisecond)
+			noStop()
+			tt.Advance(200 * time.Millisecond)
 			if err := tt.Click("Stop"); err != nil || hub.stops != 2 {
 				t.Fatalf("%v, %d stops", err, hub.stops)
 			}

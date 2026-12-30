@@ -1989,6 +1989,7 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 			// Stop while the agent works and nothing is drafted, else Send, in
 			// the notch of the card's corner. Cmd+. stops with a draft too.
 			justSent := false // Stop takes no second click of a double click on Send.
+			endGuard := func() {}
 			ui.Box().Key(opts.KeyPrefix+"-composer-action").
 				Style(style.Position(style.Absolute), style.Right(composerSendInset), style.Bottom(composerSendInset)).
 				Children(func() {
@@ -2121,7 +2122,8 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 							})
 						sendBtn.OnClick(func() {
 							justSent = true
-							c.After(composerStopGuard, func() { justSent = false })
+							endGuard()
+							endGuard = c.After(composerStopGuard, func() { justSent = false })
 							submitNow(cs.Draft.Peek())
 						})
 						sendBtn.Children(func() {
