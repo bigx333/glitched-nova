@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -196,6 +197,9 @@ func (s *Shell) attachPasted(st *state.AppState, threadID string, clip ui.Clipbo
 	for _, f := range s.files().Peek() {
 		drafts = append(drafts, f.Path)
 	}
+	if isContentURI(text) {
+		text = ""
+	}
 	paths, took, err := thread.PastedFiles(clip.Data(transfer.PNG), text, drafts...)
 	if err != nil {
 		st.PushToast(state.ToastError, "Paste failed", err.Error())
@@ -205,6 +209,13 @@ func (s *Shell) attachPasted(st *state.AppState, threadID string, clip ui.Clipbo
 	}
 	s.uploadNext(st)
 	return took
+}
+
+// isContentURI reports whether text is only the address of an app's data on
+// Android, which its clipboard gives as the text of a copied image.
+func isContentURI(text string) bool {
+	text = strings.TrimSpace(text)
+	return strings.HasPrefix(text, "content://") && !strings.ContainsAny(text, " \t\r\n")
 }
 
 // uploadNext uploads the first file that waits for it and is for this hub. One

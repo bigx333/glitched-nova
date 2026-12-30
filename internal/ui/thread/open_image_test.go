@@ -340,6 +340,14 @@ func TestComposerOpensTheImageThatIsSent(t *testing.T) {
 	if !bytes.Equal(load(), data) {
 		t.Error("shows the changed file, which isn't sent")
 	}
+	// Nor if the hub can't be asked.
+	st.Backend = &lightboxBackend{errs: map[string]error{"att-shot": errors.New("the connection dropped")}}
+	if err := tt.Click("Open shot.png"); err != nil {
+		t.Fatal(err)
+	}
+	if im, err := st.VisualRuntime.Lightbox.Images.Peek()[0].Load()(t.Context()); err == nil || len(im.Data) != 0 {
+		t.Errorf("shows %q, %v", im.Data, err)
+	}
 }
 
 // On a remote hub, the lightbox opens at once and says that it loads, then why

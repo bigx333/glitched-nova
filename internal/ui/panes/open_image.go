@@ -20,7 +20,7 @@ import (
 // host; stillHere says that these haven't left this computer.
 func OpenAttachmentImages(st *state.AppState, threadID string, atts []protocol.Attachment, index int, stillHere bool) {
 	backend := st.Backend
-	readLocal := stillHere || st.IsLocalMacHost(resolveThreadHostID(st, threadID))
+	readLocal := !stillHere && st.IsLocalMacHost(resolveThreadHostID(st, threadID))
 	items := make([]visuals.ImageItem, len(atts))
 	for i, a := range atts {
 		tab := state.PaneTab{Kind: state.PaneAttachment, Title: a.Filename, ResourceID: a.ID, Path: a.LocalPath}

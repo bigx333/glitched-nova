@@ -82,7 +82,7 @@ func PastedFiles(clip transfer.Data, text string, keep ...string) (paths []strin
 			return files, clipboardTextIsFileNames(text, files), nil
 		}
 	}
-	if strings.TrimSpace(text) != "" && !isContentURI(text) {
+	if strings.TrimSpace(text) != "" {
 		return nil, false, nil
 	}
 	png, err := clip.Read(transfer.PNG)
@@ -94,11 +94,4 @@ func PastedFiles(clip transfer.Data, text string, keep ...string) (paths []strin
 		return nil, true, err
 	}
 	return []string{path}, true, nil
-}
-
-// isContentURI reports whether text is only the address of an app's data on
-// Android, which its clipboard gives as the text of a copied image.
-func isContentURI(text string) bool {
-	text = strings.TrimSpace(text)
-	return strings.HasPrefix(text, "content://") && !strings.ContainsAny(text, " \t\r\n")
 }
