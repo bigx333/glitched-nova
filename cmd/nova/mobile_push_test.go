@@ -428,7 +428,7 @@ func TestPushFollowsTheConnection(t *testing.T) {
 	within(t, "the connection is lost", func() bool {
 		p.n.push.mu.Lock()
 		defer p.n.push.mu.Unlock()
-		return p.n.push.want.link.down(id)
+		return p.n.push.want.link.downTo(id)
 	})
 	p.address.Store(new("address 2"))
 	p.n.push.change(func(w *pushWant) { w.token++ })
@@ -460,21 +460,21 @@ func TestPushWaitsForTheHubInUse(t *testing.T) {
 	app := newPhoneApp(t, func(*http.Request) {}, map[string]*server.Server{id: hub}, id)
 	push := newPhonePush("phone-1", nil)
 	push.serve(&phoneNotifier{}, app.MobileHubManager, app.backend)
-	if !push.want.link.down(id) {
+	if !push.want.link.downTo(id) {
 		t.Errorf("before the start the link is %+v", push.want.link)
 	}
 	app.push = push
 	if err := app.start(t); err == nil {
 		t.Fatal("connected to a hub that is down")
 	}
-	if link := app.push.want.link; !link.down(id) {
+	if link := app.push.want.link; !link.downTo(id) {
 		t.Errorf("after a failed start the link is %+v", link)
 	}
 	// So from the start of an attempt on, as this one ends before it connects.
 	if _, err := app.store.Save(client.HubProfile{ID: "no token", Kind: client.HubKindRemote, Address: "http://127.0.0.1:1"}, ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := app.SwitchHub(t.Context(), "no token"); err == nil || !app.push.want.link.down("no token") {
+	if err := app.SwitchHub(t.Context(), "no token"); err == nil || !app.push.want.link.downTo("no token") {
 		t.Errorf("without a token: %v, and the link is %+v", err, app.push.want.link)
 	}
 
@@ -488,10 +488,20 @@ func TestPushWaitsForTheHubInUse(t *testing.T) {
 	p.firebase = &protocol.PushFirebase{ProjectID: "p"}
 	p.step(t, func(w *pushWant) { *w = pushWant{link: &pushLink{hub: "a"}, on: true, may: true, token: 1} })
 	p.step(t, func(w *pushWant) { w.on = false })
+	// The user changes to another hub while the phone gets its address.
+	p.hubs = map[string]pushHub{"c": {Project: "p", Address: "?", Sends: true}}
+	register := p.register
+	p.register = func(ctx context.Context) (string, error) {
+		p.change(func(w *pushWant) { w.link = &pushLink{hub: "c"} })
+		return register(ctx)
+	}
+	p.step(t, func(w *pushWant) { *w = pushWant{link: &pushLink{hub: "a"}, on: true, may: true, token: 2} })
+	p.register = register
+	<-p.wake
 	calls := 0
 	p.hubs = map[string]pushHub{"b": {Project: "p", Address: "?", Sends: true}} // with an old address
 	lost := func(context.Context, string, any, any) error { calls++; return client.ErrNotConnected }
-	p.step(t, func(w *pushWant) { *w = pushWant{link: &pushLink{"b", lost}, on: true, may: true, token: 1} })
+	p.step(t, func(w *pushWant) { *w = pushWant{link: &pushLink{"b", lost}, on: true, may: true, token: 2} })
 	select {
 	case <-p.wake:
 		t.Error("it asks again before the next connection")
@@ -501,6 +511,9 @@ func TestPushWaitsForTheHubInUse(t *testing.T) {
 		t.Errorf("%d calls", calls)
 	}
 }
+
+// downTo reports whether hub is the one in use and the app isn't connected to it.
+func (l *pushLink) downTo(hub string) bool { return l != nil && l.hub == hub && !l.up() }
 
 type logText struct {
 	mu sync.Mutex

@@ -40,9 +40,6 @@ type pushLink struct {
 
 func (l *pushLink) up() bool { return l != nil && l.call != nil }
 
-// down reports whether hub is the one in use and the app isn't connected to it.
-func (l *pushLink) down(hub string) bool { return l != nil && l.hub == hub && l.call == nil }
-
 // phonePush has the hubs send this phone's notifications, so that they come
 // also while the app is closed. Of a hub that sends, the app shows none by
 // itself, in front or not. Of any other, it shows them all, as before: one
@@ -247,7 +244,7 @@ func (p *phonePush) settle(ctx context.Context) {
 	}
 	if !want.on {
 		p.done = pushWant{}
-		p.leaveAll(ctx, want.link)
+		p.leaveAll(ctx)
 		return
 	}
 	if !want.may {
@@ -280,10 +277,17 @@ func (p *phonePush) within(ctx context.Context, fn func(context.Context) error) 
 	return fn(ctx)
 }
 
-// callSaved calls a saved hub.
-func (p *phonePush) callSaved(ctx context.Context, hub string, link *pushLink, fn func(ctx context.Context, call pushCall) error) error {
+// callSaved calls a saved hub: the one in use only by the app's connection, or not
+// at all while that is down. Which one that is may have changed since settle began.
+func (p *phonePush) callSaved(ctx context.Context, hub string, fn func(ctx context.Context, call pushCall) error) error {
+	p.mu.Lock()
+	link := p.want.link
+	p.mu.Unlock()
 	return p.within(ctx, func(ctx context.Context) error {
 		if link != nil && link.hub == hub {
+			if !link.up() {
+				return client.ErrNotConnected
+			}
 			return fn(ctx, link.call)
 		}
 		call, done, err := p.dial(hub)
@@ -297,13 +301,13 @@ func (p *phonePush) callSaved(ctx context.Context, hub string, link *pushLink, f
 
 // leaveAll has no hub send any more. One that doesn't answer is asked again at the
 // next change, also after the app was started again.
-func (p *phonePush) leaveAll(ctx context.Context, link *pushLink) {
+func (p *phonePush) leaveAll(ctx context.Context) {
 	for hub := range maps.Clone(p.hubs) {
-		if link.down(hub) {
-			continue
-		}
-		if err := p.callSaved(ctx, hub, link, func(ctx context.Context, call pushCall) error { return p.leave(ctx, hub, call) }); err != nil && !errors.Is(err, client.ErrHubNotFound) {
-			log.Printf("nova mobile: a hub still sends notifications: %v", err)
+		err := p.callSaved(ctx, hub, func(ctx context.Context, call pushCall) error { return p.leave(ctx, hub, call) })
+		if err != nil && !errors.Is(err, client.ErrHubNotFound) {
+			if !errors.Is(err, client.ErrNotConnected) {
+				log.Printf("nova mobile: a hub still sends notifications: %v", err)
+			}
 			continue
 		}
 		p.dropHub(hub)
@@ -383,10 +387,10 @@ func (p *phonePush) renew(ctx context.Context, want pushWant) {
 		}
 	}
 	for hub, h := range maps.Clone(p.hubs) {
-		if h.Project != p.firebase.ProjectID || h.Address == hashOf(p.address) || want.link.down(hub) {
+		if h.Project != p.firebase.ProjectID || h.Address == hashOf(p.address) {
 			continue
 		}
-		if err := p.callSaved(ctx, hub, want.link, func(ctx context.Context, call pushCall) error { return p.enroll(ctx, hub, call) }); err != nil {
+		if err := p.callSaved(ctx, hub, func(ctx context.Context, call pushCall) error { return p.enroll(ctx, hub, call) }); err != nil && !errors.Is(err, client.ErrNotConnected) {
 			log.Printf("nova mobile: a hub has an old address of this phone: %v", err)
 		}
 	}
