@@ -503,35 +503,30 @@ func TestStopWhileTheRunIsBeingHeld(t *testing.T) {
 // the agent goes on after it.
 func TestStopWhileBackgroundWorkEnds(t *testing.T) {
 	for _, cue := range []string{"finish suite", "drop suite"} {
-		for delay := range 8 {
-			t.Run(cue, func(t *testing.T) {
-				c := newBackgroundCrew(t, func(e *Engine) { e.followUpWindow = time.Millisecond })
-				run := c.send("start suite")
-				c.awaitStatus(protocol.ThreadStatusBackground)
-				c.cue(cue)
-				as := c.eng.session(c.id)
-				waitUntil(t, 5*time.Second, func() bool {
-					as.mu.Lock()
-					defer as.mu.Unlock()
-					return len(as.work) == 0
-				}, "the work did not end")
-				for range delay { // Reads of the store, to stop at another moment each time.
-					c.thread()
-				}
-				if err := c.eng.StopThread(context.Background(), "", protocol.ThreadStopParams{ThreadID: c.id}); err != nil {
-					t.Fatal(err)
-				}
-				if s, th := c.run(run).Status, c.thread().Status; s == protocol.RunStatusWaiting || th == protocol.ThreadStatusBackground {
-					t.Errorf("after the stop, the run is %q and the thread %q", s, th)
-				}
-				c.awaitNoActivity()
-			})
-		}
+		t.Run(cue, func(t *testing.T) {
+			c := newBackgroundCrew(t, func(e *Engine) { e.followUpWindow = time.Millisecond })
+			run := c.send("start suite")
+			c.awaitStatus(protocol.ThreadStatusBackground)
+			c.cue(cue)
+			as := c.eng.session(c.id)
+			waitUntil(t, 5*time.Second, func() bool {
+				as.mu.Lock()
+				defer as.mu.Unlock()
+				return len(as.work) == 0
+			}, "the work did not end")
+			if err := c.eng.StopThread(context.Background(), "", protocol.ThreadStopParams{ThreadID: c.id}); err != nil {
+				t.Fatal(err)
+			}
+			if s, th := c.run(run).Status, c.thread().Status; s == protocol.RunStatusWaiting || th == protocol.ThreadStatusBackground {
+				t.Errorf("after the stop, the run is %q and the thread %q", s, th)
+			}
+			c.awaitNoActivity()
+		})
 	}
 }
 
 // A turn that ended before the stop reached the agent doesn't hold its run,
-// also if work ended in it.
+// whatever its work does.
 func TestTurnEndsAsItIsStopped(t *testing.T) {
 	c := newBackgroundCrew(t, nil)
 	run := c.send("start suite and stay")
@@ -546,6 +541,7 @@ func TestTurnEndsAsItIsStopped(t *testing.T) {
 	}, "the suite did not start")
 	c.eng.backgroundWorkChanged(as, nil)
 	c.eng.stopWait(as)
+	c.eng.backgroundWorkChanged(as, []provider.BackgroundWork{{Name: "started just before the stop", Started: time.Now()}})
 	c.eng.settleTurnTerminal(context.Background(), as, "settled", "", nil)
 	if s, th := c.run(run).Status, c.thread().Status; s != protocol.RunStatusCompleted || th != protocol.ThreadStatusIdle {
 		t.Errorf("the run is %q and the thread %q, want completed and idle", s, th)

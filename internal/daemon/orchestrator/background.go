@@ -191,7 +191,7 @@ func (e *Engine) stopWait(as *activeSession) {
 	}
 	as.mu.Lock()
 	as.stoppedAt = time.Now()
-	as.wakeBy = time.Time{}
+	as.stoppedRunID = as.activeRunID
 	w, held := takeWaitLocked(as), as.held
 	as.mu.Unlock()
 	if w != nil {
@@ -223,19 +223,21 @@ func (as *activeSession) isHeld(w *waitingRun) bool {
 	return as.held == w
 }
 
+// release lets go of w once the store no longer has it as waiting.
+func (as *activeSession) release(w *waitingRun) {
+	as.mu.Lock()
+	defer as.mu.Unlock()
+	if as.held == w {
+		as.held = nil
+	}
+}
+
 // endWait ends a held run and, with drain, sends what is queued. If another run
 // has the thread by now, that one reports for both. It is told so before the
 // look at the thread: should they meet, the Captain gets two reports, not none.
 func (e *Engine) endWait(as *activeSession, w *waitingRun, status protocol.RunStatus, errMsg string, drain bool) {
-	release := func() {
-		as.mu.Lock()
-		if as.held == w {
-			as.held = nil
-		}
-		as.mu.Unlock()
-	}
 	if e.closed.Load() { // The next start aborts the run.
-		release()
+		as.release(w)
 		if w.dequeued != nil {
 			w.dequeued()
 		}
@@ -255,7 +257,7 @@ func (e *Engine) endWait(as *activeSession, w *waitingRun, status protocol.RunSt
 	if len(pending) > 0 {
 		_ = e.store.UpdateThreadRuntimeStateIfRun(ctx, as.threadID, w.runID, protocol.ThreadStatusWaiting, "", true)
 	}
-	release()
+	as.release(w)
 	e.syncKeepAwake()
 	end := protocol.DeltaEvent{Kind: protocol.DeltaRunEnd, ThreadID: as.threadID, RunID: w.runID, Timestamp: now,
 		RunEnd: &protocol.RunEndDelta{RunID: w.runID, Status: status, Error: errMsg}}
@@ -308,15 +310,11 @@ func (e *Engine) RestingStatus(threadID string) protocol.ThreadStatus {
 	if as := e.session(threadID); as != nil {
 		as.mu.Lock()
 		defer as.mu.Unlock()
-		if as.heldLocked() {
+		if as.waiting != nil || as.followUp != nil && as.followUp.wait != nil {
 			return protocol.ThreadStatusBackground
 		}
 	}
 	return protocol.ThreadStatusIdle
-}
-
-func (as *activeSession) heldLocked() bool {
-	return as.held != nil
 }
 
 func (e *Engine) session(threadID string) *activeSession {

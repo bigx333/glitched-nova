@@ -503,9 +503,9 @@ func (e *Engine) openFollowUpTurn(ctx context.Context, as *activeSession) {
 		return
 	}
 	takeFollowUpLocked(as)
-	if as.held != nil && as.held.runID == runID { // It goes on, and is settled again.
-		takeWaitLocked(as)
-		as.held = nil
+	held := as.held
+	if as.waiting != nil && as.waiting.runID == runID {
+		takeWaitLocked(as) // It goes on, and is settled again.
 	}
 	if newRunOrdinal > 0 {
 		as.turnOrdinal = newRunOrdinal
@@ -557,6 +557,9 @@ func (e *Engine) openFollowUpTurn(ctx context.Context, as *activeSession) {
 	_ = e.store.UpdateRunStatus(ctx, runID, protocol.RunStatusRunning, providerSessionID, "", nil, nil)
 	// Not if a message has begun another run meanwhile: its turn takes over.
 	_ = e.store.UpdateThreadRuntimeStateIfRun(ctx, as.threadID, runID, protocol.ThreadStatusWorking, runID, false)
+	if held != nil && held.runID == runID {
+		as.release(held)
+	}
 
 	scopes := protocol.HintScopes{ThreadID: as.threadID, RunID: runID}
 	e.EmitHint(ctx, protocol.TableMessages, protocol.HintInsert, msg.ID, scopes)
