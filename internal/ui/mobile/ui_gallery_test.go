@@ -444,6 +444,10 @@ func mobileGalleryScenes() []mobileScene {
 
 		// Chat.
 		{name: "chat-new", setup: func(g *mobileGallery) { g.sh.startNewThread(g.st) }},
+		{name: "chat-new-project", setup: func(g *mobileGallery) {
+			g.sh.startNewThread(g.st)
+			g.sh.DraftProjectID = g.st.Projects[0].ID
+		}},
 		{name: "chat-tab-new", setup: openTab(TabChat)},
 		{name: "chat-tab-thread", setup: func(g *mobileGallery) {
 			g.sh.LastThreadID = galChat

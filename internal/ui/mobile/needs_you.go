@@ -137,11 +137,12 @@ func renderNeedsYouSheet(st *state.AppState, s *Shell) {
 }
 
 // inboxThreads returns the threads the Inbox tab sorts into its buckets: all
-// but the Captains, of which only those that need the user are there.
+// but the Captains, of which only those that need the user are there, and
+// those that need the user but that only their crew roster or parent has.
 func inboxThreads(st *state.AppState) []protocol.Thread {
 	var out []protocol.Thread
 	for _, th := range st.AttentionThreads() {
-		if st.IsCaptain(th) {
+		if st.IsCaptain(th) || !slices.ContainsFunc(st.Threads, func(t protocol.Thread) bool { return t.ID == th.ID }) {
 			out = append(out, th)
 		}
 	}

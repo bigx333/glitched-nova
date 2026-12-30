@@ -116,6 +116,18 @@ func (kl *KeyedLock) Lock(key string) func() {
 	}
 }
 
+// Waiting returns how many calls of Lock wait for key. The count is valid while
+// the caller holds the key after acquiring it uncontended, as the placement
+// tests do.
+func (kl *KeyedLock) Waiting(key string) int {
+	kl.mu.Lock()
+	defer kl.mu.Unlock()
+	if km, ok := kl.locks[key]; ok {
+		return km.refs - 1
+	}
+	return 0
+}
+
 // TryLock is Lock, but reports false instead of waiting when key is locked.
 func (kl *KeyedLock) TryLock(key string) (unlock func(), ok bool) {
 	kl.mu.Lock()
@@ -203,6 +215,8 @@ type Engine struct {
 
 	sessionsMu sync.Mutex
 	sessions   map[string]*activeSession
+	starting   map[string]int            // Sessions that are starting, by provider.
+	updating   map[string]chan time.Time // Closed when the provider's program is replaced.
 
 	// Messages that the user is asked about, see ask_to_send.go.
 	asksMu       sync.Mutex
@@ -465,6 +479,8 @@ func NewEngine(cfg Config) (*Engine, error) {
 		commandLocks:       NewKeyedLock(),
 		driveLocks:         NewKeyedLock(),
 		sessions:           make(map[string]*activeSession),
+		starting:           make(map[string]int),
+		updating:           make(map[string]chan time.Time),
 		rested:             make(map[string]restedSession),
 		staleSessions:      make(map[string]map[string]bool),
 		lanes:              make(map[string]chan struct{}),
@@ -674,7 +690,7 @@ func (e *Engine) ActiveRunCount() int {
 }
 
 // ActiveRunCountForProvider returns the number of threads with an active
-// in-flight run using providerID (case-insensitive trimmed match).
+// in-flight run or a starting session of providerID, trimmed and in any case.
 func (e *Engine) ActiveRunCountForProvider(providerID string) int {
 	target := strings.TrimSpace(providerID)
 	if target == "" {
@@ -682,7 +698,7 @@ func (e *Engine) ActiveRunCountForProvider(providerID string) int {
 	}
 	e.sessionsMu.Lock()
 	defer e.sessionsMu.Unlock()
-	count := 0
+	count := e.starting[strings.ToLower(target)]
 	for _, s := range e.sessions {
 		s.mu.Lock()
 		if (s.activeRunID != "" || s.held != nil) && strings.EqualFold(strings.TrimSpace(s.providerID), target) {
@@ -1366,6 +1382,19 @@ func (e *Engine) canSteer(threadID string, attachmentIDs []string) bool {
 	return len(attachmentIDs) == 0 || adapter.Capabilities().SteerAttachments
 }
 
+// queueEnd is the place behind all of a thread's queue as the message is
+// stored. The messages before it may have gone, so their number doesn't tell.
+const queueEnd = `(SELECT COALESCE(MAX(position), -1) + 1 FROM queued_messages WHERE thread_id = ?)`
+
+// withPosition is qm with the position it was stored at.
+func (e *Engine) withPosition(ctx context.Context, qm protocol.QueuedMessage) *protocol.QueuedMessage {
+	queue, _ := e.store.ListQueuedMessages(ctx, qm.ThreadID)
+	if i := slices.IndexFunc(queue, func(q protocol.QueuedMessage) bool { return q.ID == qm.ID }); i >= 0 {
+		qm.Position = queue[i].Position
+	}
+	return &qm
+}
+
 func (e *Engine) enqueueMessageLocked(ctx context.Context, commandID string, thread protocol.Thread, p protocol.MessageSendParams) (protocol.MessageSendResult, error) {
 	now := e.nowFn()
 	existingQueue, _ := e.store.ListQueuedMessages(ctx, thread.ID)
@@ -1381,7 +1410,6 @@ func (e *Engine) enqueueMessageLocked(ctx context.Context, commandID string, thr
 		Text:        p.Text,
 		Attachments: attachments,
 		Mode:        "queue",
-		Position:    len(existingQueue),
 		CreatedAt:   now,
 	}
 	var settingsJSON []byte
@@ -1410,8 +1438,8 @@ func (e *Engine) enqueueMessageLocked(ctx context.Context, commandID string, thr
 			},
 			{
 				SQL: `INSERT INTO queued_messages (id, thread_id, text, attachments_json, mode, position, created_at, settings_json)
-				        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-				Args: []any{qm.ID, qm.ThreadID, qm.Text, nullableJSON(attJSON), qm.Mode, qm.Position, now.UnixNano(), nullableJSON(settingsJSON)},
+				        VALUES (?, ?, ?, ?, ?, ` + queueEnd + `, ?, ?)`,
+				Args: []any{qm.ID, qm.ThreadID, qm.Text, nullableJSON(attJSON), qm.Mode, qm.ThreadID, now.UnixNano(), nullableJSON(settingsJSON)},
 			},
 		},
 		Events: []store.EventInput{
@@ -1431,7 +1459,7 @@ func (e *Engine) enqueueMessageLocked(ctx context.Context, commandID string, thr
 	if err != nil {
 		return protocol.MessageSendResult{}, err
 	}
-	return protocol.MessageSendResult{Queued: &qm}, nil
+	return protocol.MessageSendResult{Queued: e.withPosition(ctx, qm)}, nil
 }
 
 func (e *Engine) steerLocked(ctx context.Context, commandID string, thread protocol.Thread, p protocol.MessageSendParams) (protocol.MessageSendResult, error) {
@@ -1947,6 +1975,9 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 		return protocol.RuntimeRequest{}, false, err
 	}
 	defer unlock()
+	if p.ThreadID != "" && p.ThreadID != existing.ThreadID {
+		return protocol.RuntimeRequest{}, false, fmt.Errorf("%w: request %s is not of thread %s", store.ErrNotFound, p.ID, p.ThreadID)
+	}
 	if existing.Status != protocol.RequestStatusPending {
 		return existing, false, nil
 	}
@@ -3056,7 +3087,7 @@ func (e *Engine) runProviderTurnStart(ctx context.Context, p turnStartEffectPayl
 	}
 
 	e.carryWait(e.session(p.ThreadID)) // Before its session may be replaced.
-	as, err := e.ensureSession(ctx, thread, adapter, p.ModelID, cwd, protocol.ReasoningEffort(p.Effort), protocol.ModelSpeed(p.Speed), protocol.PermissionMode(p.Permission))
+	as, err := e.ensureSessionAttempt(ctx, thread, adapter, p.ModelID, cwd, protocol.ReasoningEffort(p.Effort), protocol.ModelSpeed(p.Speed), protocol.PermissionMode(p.Permission), sessionAttempt{startsRun: p.RunID})
 	if err != nil {
 		e.startFailed(ctx, thread, p, "", err)
 		return nil
@@ -3277,6 +3308,10 @@ func (e *Engine) dispatchTurnToSession(
 			next := e.nextAttempt(as, err.Error())
 			next.runID = p.RunID
 			as.mu.Lock()
+			if as.activeRunID != p.RunID {
+				as.mu.Unlock()
+				return // tryResumeFallback was told first, and has the run.
+			}
 			as.activeRunID = ""
 			as.activeMessageID = ""
 			as.activeTurnID = ""
@@ -3309,6 +3344,8 @@ type sessionAttempt struct {
 	fresh    bool   // Begin a new conversation, whatever the thread had before.
 	replaces string // The conversation the new one takes the place of, if it may still be there.
 	runID    string // The run that tries again: once it may not begin, the thread's session isn't its to touch.
+
+	startsRun string // The run that a first session is for: once it may not begin, no other start is tried.
 }
 
 var errRunRefused = errors.New("the run was stopped or replaced")
@@ -3754,7 +3791,6 @@ func (e *Engine) ensureSessionAttempt(
 	}
 	e.lanesMu.Unlock()
 
-	ctrl := provider.NewTurnControl(parentCtx)
 	req := provider.SessionRequest{
 		ThreadID:          thread.ID,
 		ProviderSessionID: resumeID,
@@ -3774,20 +3810,19 @@ func (e *Engine) ensureSessionAttempt(
 	req.Rights = e.takeRights(thread.ID, adapter.DriverID(), resumeID, perm)
 	applyPoolRouting(&req, poolEnv, poolArgs)
 
-	sess, err := adapter.StartSession(ctx, req, ctrl)
-	for err != nil && req.ProviderSessionID != "" && ctx.Err() == nil {
+	forRun := cmp.Or(attempt.runID, attempt.startsRun)
+	sess, ctrl, err := e.startSession(ctx, parentCtx, adapter, req, forRun, attempt.runID == "")
+	var early *provider.StartError
+	for err != nil && req.ProviderSessionID != "" && !errors.As(err, &early) && e.mayStart(ctx, thread.ID, forRun) {
 		attempt = e.attemptAfter(thread.ID, adapter.DriverID(), req.ProviderSessionID, attempt.resume != "", err.Error())
-		ctrl.Cancel()
-		ctrl = provider.NewTurnControl(parentCtx)
 		req.ProviderSessionID = attempt.resume
 		resumeID = attempt.resume
 		if resumeID == "" {
 			req.Rights = provider.SessionRights{}
 		}
-		sess, err = adapter.StartSession(ctx, req, ctrl)
+		sess, ctrl, err = e.startSession(ctx, parentCtx, adapter, req, forRun, false)
 	}
 	if err != nil {
-		ctrl.Cancel()
 		return nil, err
 	}
 	if got := sess.ProviderSessionID(); resumeID != "" && got != "" && got != resumeID {
@@ -3824,10 +3859,10 @@ func (e *Engine) ensureSessionAttempt(
 		pumpDone:          make(chan struct{}),
 	}
 
-	if retryID != "" {
+	if forRun != "" {
 		unlock := e.threadLocks.Lock(thread.ID)
 		defer unlock()
-		if !e.runMayBegin(ctx, thread.ID, retryID) {
+		if !e.runMayBegin(ctx, thread.ID, forRun) {
 			ctrl.Cancel()
 			_ = sess.Close()
 			return nil, errRunRefused
@@ -4101,8 +4136,8 @@ func redactRequest(req protocol.RuntimeRequest, vals map[string]string) protocol
 // redactAgentEvent hides credentials in ev. The pieces of streamed text and
 // output are joined first, where they are handled.
 func redactAgentEvent(ev provider.AgentEvent, vals map[string]string) provider.AgentEvent {
-	if len(vals) == 0 {
-		return ev
+	if ev.Error != nil || ev.TurnCompleted != nil && ev.TurnCompleted.Error != "" {
+		ev.Raw = nil // The error below says it, without the logins that agents tell.
 	}
 	if len(ev.Raw) > 0 {
 		ev.Raw = secrets.RedactJSON(ev.Raw, vals)
@@ -4130,13 +4165,13 @@ func redactAgentEvent(ev provider.AgentEvent, vals map[string]string) provider.A
 	if ev.Error != nil {
 		cp := *ev.Error
 		// Only the end of stderr is kept, and it is part of the message.
-		cp.Message = secrets.RedactCut(secrets.RedactTail(cp.Message, vals), vals)
-		cp.Stderr = secrets.RedactTail(cp.Stderr, vals)
+		cp.Message = provider.HideSecrets(secrets.RedactCut(secrets.RedactTail(cp.Message, vals), vals))
+		cp.Stderr = provider.HideSecrets(secrets.RedactTail(cp.Stderr, vals))
 		ev.Error = &cp
 	}
 	if ev.TurnCompleted != nil {
 		cp := *ev.TurnCompleted
-		cp.Error = secrets.RedactCut(secrets.RedactTail(cp.Error, vals), vals)
+		cp.Error = provider.HideSecrets(secrets.RedactCut(secrets.RedactTail(cp.Error, vals), vals))
 		ev.TurnCompleted = &cp
 	}
 	if ev.PromptSuggestion != nil {
@@ -4270,7 +4305,7 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 	}
 
 	redactVals := e.redactValues(as.threadID)
-	if len(redactVals) > 0 {
+	if len(redactVals) > 0 || ev.Error != nil || ev.TurnCompleted != nil {
 		ev = redactAgentEvent(ev, redactVals)
 	}
 
@@ -4824,9 +4859,7 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, outcome, err
 	}
 
 	redactVals := e.redactValues(as.threadID)
-	if len(redactVals) > 0 && errMsg != "" {
-		errMsg = secrets.Redact(errMsg, redactVals)
-	}
+	errMsg = provider.HideSecrets(secrets.Redact(errMsg, redactVals))
 
 	as.mu.Lock()
 	runID := as.activeRunID
@@ -6091,11 +6124,7 @@ func (e *Engine) ensureRunErrorMessage(ctx context.Context, threadID, modelID, r
 
 func (e *Engine) failRunImmediately(ctx context.Context, thread protocol.Thread, runID, assistantMsgID, errMsg string) {
 	now := e.nowFn()
-	if e.vault != nil && errMsg != "" {
-		if redactVals := e.vault.RedactValues(thread.ID); len(redactVals) > 0 {
-			errMsg = secrets.Redact(errMsg, redactVals)
-		}
-	}
+	errMsg = provider.HideSecrets(secrets.Redact(errMsg, e.redactValues(thread.ID)))
 
 	if thread.Subagent != nil {
 		unlock := e.threadLocks.Lock(thread.ID)
