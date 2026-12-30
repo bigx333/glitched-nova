@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -60,7 +59,6 @@ type chatViewState struct {
 	ExpandedReason    map[string]*ui.Signal[bool]
 	ExpandedSummary   map[string]*ui.Signal[bool]
 	ExpandedBootstrap map[string]*ui.Signal[bool]
-	LoadedFullOut     map[string]*ui.Signal[bool]
 	LoadingFullOut    map[string]*ui.Signal[bool]
 	EditingMsgID      *ui.Signal[string]
 	EditDraft         *ui.Signal[string]
@@ -97,7 +95,6 @@ func newChatViewState() *chatViewState {
 		ExpandedReason:     make(map[string]*ui.Signal[bool]),
 		ExpandedSummary:    make(map[string]*ui.Signal[bool]),
 		ExpandedBootstrap:  make(map[string]*ui.Signal[bool]),
-		LoadedFullOut:      make(map[string]*ui.Signal[bool]),
 		LoadingFullOut:     make(map[string]*ui.Signal[bool]),
 		EditingMsgID:       ui.NewSignal(""),
 		MarkdownRev:        ui.NewSignal(0),
@@ -144,10 +141,6 @@ func (ts *chatViewState) summaryOpen(key string) *ui.Signal[bool] {
 
 func (ts *chatViewState) bootstrapOpen(key string) *ui.Signal[bool] {
 	return boolSignalFromMap(&ts.ExpandedBootstrap, key)
-}
-
-func (ts *chatViewState) loadedFullOut(key string) *ui.Signal[bool] {
-	return boolSignalFromMap(&ts.LoadedFullOut, key)
 }
 
 func (ts *chatViewState) loadingFullOut(key string) *ui.Signal[bool] {
@@ -2216,41 +2209,17 @@ func renderToolRow(st *state.AppState, ts *chatViewState, threadID string, item 
 	}
 	p := ui.Untrack(pFn)
 
-	title := item.Title
-	if state.IsVisualPreviewTool(item.ToolName) {
-		if item.Phase == protocol.TurnPhaseForming || item.Phase == protocol.TurnPhaseRunning {
-			title = "Previewing visual"
-		} else {
-			title = "Previewed visual"
-		}
-	}
-	if title == "" {
-		title = item.ToolName
-	}
-	if title == "" {
-		title = string(item.Kind)
-	}
+	title := timeline.ToolTitle(item)
 
 	liveOutFn := func() string {
-		if st != nil {
-			st.Track(state.DomainData)
-			st.TrackThreadMessages(threadID)
-			// An app that wasn't connected all the time a command ran has only
-			// a part of its output. The hub's preview shows more if it starts or
-			// ends with that part; it may also be cut and lack the last lines.
-			s := st.CommandOutputs[item.ID]
-			part, preview := strings.TrimSpace(s), item.OutputPreview
-			loaded := ts != nil && ts.loadedFullOut(item.ID).Get()
-			showsMore := !loaded && part != "" && len(preview) > len(s) &&
-				(strings.HasPrefix(preview, part) || strings.HasSuffix(preview, part))
-			if s != "" && !showsMore {
-				return s
-			}
-		}
-		return item.OutputPreview
+		st.Track(state.DomainData)
+		st.TrackThreadMessages(threadID)
+		return chat.ToolOutput(st, threadID, item)
 	}
 	hasOutputFn := func() bool {
-		return liveOutFn() != "" || item.Error != "" || item.JournalLength > 0
+		st.Track(state.DomainData)
+		st.TrackThreadMessages(threadID)
+		return chat.HasToolOutput(st, threadID, item)
 	}
 	var showOutSig *ui.Signal[bool]
 	if ts != nil {
@@ -2345,10 +2314,8 @@ func renderToolRow(st *state.AppState, ts *chatViewState, threadID string, item 
 						}
 					})
 					ui.Row().Style(mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space6), mygostyle.NoShrink(true)).Children(func() {
-						if item.ExitCode != nil && *item.ExitCode != 0 {
-							theme.TonalChip(theme.ToneDanger, "exit "+strconv.Itoa(*item.ExitCode))
-						} else if item.ExitCode == nil && item.Phase == protocol.TurnPhaseFailed {
-							theme.TonalChip(theme.ToneDanger, string(item.Phase))
+						if failure := timeline.ToolFailure(item); failure != "" {
+							theme.TonalChip(theme.ToneDanger, failure)
 						}
 						if item.DurationMs > 0 {
 							theme.Tabular(theme.Label(theme.Small, timeline.FormatDuration(item.DurationMs), p.TextMuted)).
@@ -2411,7 +2378,7 @@ func renderToolRow(st *state.AppState, ts *chatViewState, threadID string, item 
 									displayOut = item.Error
 								}
 								if displayOut == "" {
-									displayOut = "(no preview captured yet)"
+									displayOut = chat.NoOutputYet
 								}
 								outCol := p.TextSecondary
 								if liveOut == "" && item.Error != "" {
@@ -2423,10 +2390,9 @@ func renderToolRow(st *state.AppState, ts *chatViewState, threadID string, item 
 									theme.Label(theme.Mono, "Error: "+item.Error, p.DangerInk)
 								}
 
-								loaded := ts != nil && ts.loadedFullOut(item.ID).Get()
 								loading := ts != nil && ts.loadingFullOut(item.ID).Get()
-								if !loaded {
-									loadLbl := "Load full output"
+								if chat.OffersFullOutput(st, threadID, item) {
+									loadLbl := chat.LoadFullOutput
 									if loading {
 										loadLbl = "Loading..."
 									}
@@ -2440,7 +2406,9 @@ func renderToolRow(st *state.AppState, ts *chatViewState, threadID string, item 
 										})
 										if !loading {
 											b.OnClick(func() {
-												loadFullToolOutput(st, ts, threadID, item.ID)
+												if ts != nil {
+													chat.LoadToolOutput(st, threadRunCall(st), state.ItemKey{ThreadID: threadID, ItemID: item.ID}, ts.loadingFullOut(item.ID))
+												}
 											})
 										}
 									})
@@ -2450,78 +2418,6 @@ func renderToolRow(st *state.AppState, ts *chatViewState, threadID string, item 
 				})
 			})
 		})
-}
-
-func loadFullToolOutput(st *state.AppState, ts *chatViewState, threadID, itemID string) {
-	if ts != nil {
-		ts.loadingFullOut(itemID).Set(true)
-	}
-	var out string
-	runBackendWithTimeout(st, 2*time.Minute, func(ctx context.Context) error {
-		var err error
-		out, err = readFullToolOutput(ctx, st.Backend, threadID, itemID)
-		return err
-	}, func(err error) {
-		if ts != nil {
-			ts.loadingFullOut(itemID).Set(false)
-		}
-		if err != nil {
-			st.PushToast(state.ToastError, "The output couldn't be loaded", err.Error())
-			return
-		}
-		if out != "" {
-			if st.CommandOutputs == nil {
-				st.CommandOutputs = make(map[string]string)
-			}
-			st.CommandOutputs[itemID] = out
-			st.Touch(state.DomainData)
-		}
-		if ts != nil {
-			ts.loadedFullOut(itemID).Set(true)
-		}
-	})
-}
-
-// A very long output shows its start and its end, where the result is.
-const (
-	fullOutputStart = 32 << 10
-	fullOutputEnd   = 96 << 10
-)
-
-// readFullToolOutput reads all that a command has printed, which the hub gives
-// a part at a time.
-func readFullToolOutput(ctx context.Context, backend state.Backend, threadID, itemID string) (string, error) {
-	var start, end strings.Builder
-	left := 0 // bytes between the two
-	for offset := int64(0); ; {
-		var res protocol.ThreadReadToolOutputResult
-		if err := backend.Call(ctx, protocol.MethodThreadReadToolOutput, protocol.ThreadReadToolOutputParams{
-			ThreadID: threadID, ItemID: itemID, Offset: offset,
-		}, &res); err != nil {
-			return "", err
-		}
-		part := res.Content
-		if room := fullOutputStart - start.Len(); left == 0 && end.Len() == 0 && room > 0 {
-			n := min(room, len(part))
-			start.WriteString(part[:n])
-			part = part[n:]
-		}
-		end.WriteString(part)
-		if over := end.Len() - fullOutputEnd; over > fullOutputEnd || res.EOF && over > 0 {
-			tail := end.String()[over:]
-			end.Reset()
-			end.WriteString(tail)
-			left += over
-		}
-		if res.EOF || res.NextOffset <= offset {
-			break
-		}
-		offset = res.NextOffset
-	}
-	if left == 0 {
-		return start.String() + end.String(), nil
-	}
-	return strings.ToValidUTF8(fmt.Sprintf("%s\n\n… %d KB left out …\n\n%s", start.String(), (left+1023)/1024, end.String()), ""), nil
 }
 
 func toolKindMeta(kind protocol.TurnItemKind, phase protocol.TurnItemPhase, p theme.Palette) (string, mygostyle.Color) {

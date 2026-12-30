@@ -146,6 +146,7 @@ type Shell struct {
 	issues     *issuesUI
 	threadMenu *threadMenu
 	message    *messageSheet
+	tool       *toolSheet
 	clipboard  func(text string)
 	setBars    func(mygo.BarStyle) // the icons of the phone's own bars
 
@@ -366,6 +367,9 @@ func (s *Shell) ensureSignals(st *state.AppState) {
 	}
 	if s.message == nil {
 		s.message = &messageSheet{open: ui.NewSignal(false), page: ui.NewSignal[*messagePage](nil)}
+	}
+	if s.tool == nil {
+		s.tool = &toolSheet{open: ui.NewSignal(false), page: ui.NewSignal[*toolPage](nil)}
 	}
 	if s.issues == nil {
 		s.issues = newIssuesUI()
@@ -875,6 +879,7 @@ func RootView(st *state.AppState, s *Shell) ui.Element {
 		renderMCPSheet(st, s)
 		renderThreadMenu(st, s)
 		renderMessageSheet(st, s)
+		renderToolSheet(st, s)
 		renderConfirmSheet(st)
 	})
 
@@ -1973,6 +1978,7 @@ func (s *Shell) anySheetOpen() bool {
 		s.workSheet != nil && s.workSheet.Peek() ||
 		s.threadMenu != nil && s.threadMenu.open.Peek() ||
 		s.message != nil && s.message.open.Peek() ||
+		s.tool != nil && s.tool.open.Peek() ||
 		perHub(s, newAutomationsUI).form.Peek() ||
 		perHub(s, newExploreUI).form.Peek() ||
 		perHub(s, newGroupsUI).choosing.Peek() ||
