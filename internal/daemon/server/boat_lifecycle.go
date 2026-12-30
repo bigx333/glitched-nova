@@ -32,9 +32,19 @@ func (s *Server) knownBoatThreads(hostID string) []protocol.Thread {
 // reconcileBoatState only observes Boat. It never starts a VM, renews its TTL
 // or replaces novad's authenticated port with the provider's machine URL.
 func (s *Server) reconcileBoatState(ctx context.Context, h protocol.Host, listed *protocol.SandboxInstance) string {
+	return s.reconcileBoatStateIn(ctx, h, listed, s.hosts.WithHostLock)
+}
+
+// reconcileFreeBoatState leaves a machine that is connecting or stopping for
+// later, so that it doesn't hold up others.
+func (s *Server) reconcileFreeBoatState(ctx context.Context, h protocol.Host) string {
+	return s.reconcileBoatStateIn(ctx, h, nil, s.hosts.WithFreeHostLock)
+}
+
+func (s *Server) reconcileBoatStateIn(ctx context.Context, h protocol.Host, listed *protocol.SandboxInstance, withLock func(context.Context, string, func(disconnect func()))) string {
 	state := h.Sandbox.SandboxState
 	id := h.Sandbox.SandboxID
-	s.hosts.WithHostLock(ctx, h.ID, func(disconnect func()) {
+	withLock(ctx, h.ID, func(disconnect func()) {
 		// Same lock order as Connect -> wakeSandboxHost. A concurrent wake or
 		// stop may have completed since the list was fetched.
 		if s.sandboxLifecycleLocks != nil {

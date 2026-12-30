@@ -150,7 +150,6 @@ type Hub struct {
 	maxAffinity  int
 	parentRoute  func(context.Context, protocol.PoolProvider) *ParentPool
 	onChange     func()
-	relay        *relayParent
 
 	quotaMu   sync.Mutex
 	secretMu  sync.Mutex
@@ -463,40 +462,20 @@ func (h *Hub) handle(w http.ResponseWriter, r *http.Request, provider protocol.P
 		writeAdapterError(w, adapter, failure{status: http.StatusServiceUnavailable, message: "Account Pooler is not accepting requests."})
 		return
 	}
-	parent := h.parentRoute(r.Context(), provider)
 	var body []byte
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		var err error
-		all := http.MaxBytesReader(w, r.Body, maxRequestBodyBytes)
-		var reader io.Reader = all
-		if parent != nil && parent.client == h.relay.pool.client {
-			held := &heldBody{Reader: all, relay: h.relay}
-			defer held.release()
-			reader = held
-		}
-		body, err = io.ReadAll(reader)
-		if errors.Is(err, errRelayFull) {
-			_, _ = io.Copy(io.Discard, all) // An agent that still sends may miss the answer.
-			writeAdapterError(w, adapter, relayFullFailure())
-			return
-		}
+		body, err = io.ReadAll(http.MaxBytesReader(w, r.Body, maxRequestBodyBytes))
 		if err != nil {
 			writeAdapterError(w, adapter, failure{status: http.StatusBadRequest, message: "Account Pooler could not read the request body."})
 			return
 		}
 	}
-	if parent != nil {
+	if parent := h.parentRoute(r.Context(), provider); parent != nil {
 		h.forwardToParent(w, r, body, adapter, routePath, *parent)
 		return
 	}
 	h.forward(w, r, body, adapter, hostID, routePath)
-}
-
-func relayFullFailure() failure {
-	return failure{
-		status: http.StatusServiceUnavailable, header: retryAfterHeader("30"),
-		message: "Too many requests wait for the Nova app that owns the pool. Open Nova there, then retry.",
-	}
 }
 
 func (h *Hub) forwardToParent(w http.ResponseWriter, r *http.Request, body []byte, adapter providerAdapter, routePath string, parent ParentPool) {
@@ -526,7 +505,10 @@ func (h *Hub) forwardToParent(w http.ResponseWriter, r *http.Request, body []byt
 			return
 		}
 		if errors.Is(err, errRelayFull) {
-			writeAdapterError(w, adapter, relayFullFailure())
+			writeAdapterError(w, adapter, failure{
+				status: http.StatusServiceUnavailable, header: retryAfterHeader("30"),
+				message: "Too many requests wait for the Nova app that owns the pool. Open Nova there, then retry.",
+			})
 			return
 		}
 		message := "Account Pooler could not reach the parent pool."

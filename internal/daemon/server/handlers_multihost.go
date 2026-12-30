@@ -2837,7 +2837,7 @@ func (s *Server) reapIdleSandboxesOnce(ctx context.Context, now time.Time) {
 			// An omitted machine may have been deleted. Only a direct lookup
 			// can confirm that, and a failed listing tells us nothing.
 			if (listedBoat && observed != sbState) || sbState == sandbox.StateStopping || sbState == sandbox.StateStarting {
-				s.reconcileBoatState(ctx, h, nil)
+				s.reconcileFreeBoatState(ctx, h)
 				continue
 			}
 			if sbState != sandbox.StateRunning || h.Status == protocol.HostStatusStopped {
@@ -2847,7 +2847,7 @@ func (s *Server) reapIdleSandboxesOnce(ctx context.Context, now time.Time) {
 			probeCtx, probeCancel := context.WithTimeout(ctx, 4*time.Second)
 			health, herr := s.hosts.ProbeHostHealth(probeCtx, h.ID)
 			probeCancel()
-			if herr != nil && s.reconcileBoatState(ctx, h, nil) != sandbox.StateRunning {
+			if herr != nil && s.reconcileFreeBoatState(ctx, h) != sandbox.StateRunning {
 				continue
 			}
 

@@ -150,7 +150,6 @@ func NewService(opts ServiceOptions) (*Service, error) {
 	}
 	s.hub.onChange = onChange
 	s.relay = newRelayParent(now)
-	s.hub.relay = s.relay
 	if s.parent = ReadParentPool(getenv); s.parent != nil {
 		s.parentAvail = NewParentAvailability(*s.parent, client, now)
 	}

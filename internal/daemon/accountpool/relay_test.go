@@ -3,7 +3,6 @@ package accountpool
 import (
 	"context"
 	"encoding/base64"
-	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -431,7 +430,7 @@ func TestRequestsThatWaitForTheHubAreLimited(t *testing.T) {
 		resp.Body.Close()
 		first <- resp.StatusCode
 	}()
-	for child.svc.hub.inFlightTotal() == 0 {
+	for relay.held.Load() == 0 {
 		time.Sleep(time.Millisecond)
 	}
 	for _, more := range []string{body, big} {
@@ -441,20 +440,6 @@ func TestRequestsThatWaitForTheHubAreLimited(t *testing.T) {
 			t.Errorf("%d bytes more: %d, %v", len(more), resp.StatusCode, resp.Header)
 		}
 	}
-	// It is refused before it takes the memory.
-	tooBig := &heldBody{Reader: strings.NewReader(big), relay: relay}
-	if raw, err := io.ReadAll(tooBig); !errors.Is(err, errRelayFull) || int64(len(raw)) > relay.maxHeld {
-		t.Errorf("kept %d bytes: %v", len(raw), err)
-	}
-	tooBig.release()
-	// The hub may also go after a body was read.
-	relay.held.Add(100)
-	req, _ := http.NewRequest(http.MethodPost, relayBaseURL, strings.NewReader("{}"))
-	if _, err := relay.RoundTrip(req); !errors.Is(err, errRelayFull) {
-		t.Errorf("a request that was read already: %v", err)
-	}
-	relay.held.Add(-100)
-
 	// Requests for this daemon's own accounts don't wait for the hub.
 	child.svc.hub.parentRoute = func(context.Context, protocol.PoolProvider) *ParentPool { return nil }
 	resp := child.post(protocol.PoolProviderClaude, big, nil)
@@ -470,7 +455,6 @@ func TestRequestsThatWaitForTheHubAreLimited(t *testing.T) {
 		t.Errorf("the request that waited: %d", got)
 	}
 	child.sendOK(protocol.PoolProviderClaude, body, nil)
-	child.hub.Close() // Waits for the handlers.
 	if n := relay.held.Load(); n != 0 {
 		t.Errorf("%d bytes still count", n)
 	}

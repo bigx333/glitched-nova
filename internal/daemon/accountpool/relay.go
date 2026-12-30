@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"maps"
 	"net"
 	"net/http"
@@ -37,8 +36,8 @@ const (
 	// this leaves the model some time to begin its answer.
 	relayReattachWait = 4*time.Minute + 30*time.Second
 
-	// relayMaxHeldBytes is how much the bodies of requests may hold in memory
-	// together while the hub is away. One request of any allowed size fits.
+	// relayMaxHeldBytes is how much the bodies of the requests that wait for
+	// the hub may take together. One request of any allowed size fits.
 	relayMaxHeldBytes = maxRequestBodyBytes
 )
 
@@ -172,7 +171,7 @@ type relayParent struct {
 	avail *ParentAvailability
 	wait  time.Duration
 
-	held    atomic.Int64 // bytes of request bodies in memory
+	held    atomic.Int64 // bytes of the request bodies that wait
 	maxHeld int64
 
 	mu       sync.Mutex
@@ -209,39 +208,6 @@ func (r *relayParent) used() bool {
 	return r.everUsed
 }
 
-// full reports whether the hub is away and no more bodies may wait for it.
-func (r *relayParent) full() bool {
-	if r.held.Load() <= r.maxHeld {
-		return false
-	}
-	conn, _, _ := r.current()
-	return conn == nil
-}
-
-// heldBody counts the body of a request for the relay while it is in memory. Reading it fails with
-// errRelayFull once too much waits for the hub.
-type heldBody struct {
-	io.Reader
-	relay *relayParent
-	n     int64
-}
-
-func (b *heldBody) Read(p []byte) (int, error) {
-	n, err := b.Reader.Read(p)
-	b.n += int64(n)
-	b.relay.held.Add(int64(n))
-	if n > 0 && b.relay.full() {
-		b.release()
-		return 0, errRelayFull
-	}
-	return n, err
-}
-
-func (b *heldBody) release() {
-	b.relay.held.Add(-b.n)
-	b.n = 0
-}
-
 // RoundTrip sends req over the live relay, waiting for the pool owner to
 // reconnect when there is none.
 func (r *relayParent) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -249,6 +215,24 @@ func (r *relayParent) RoundTrip(req *http.Request) (*http.Response, error) {
 }
 
 func (r *relayParent) roundTrip(req *http.Request, wait time.Duration) (*http.Response, error) {
+	conn, _, _ := r.current()
+	if conn == nil {
+		var err error
+		if conn, err = r.await(req, wait); err != nil {
+			return nil, err
+		}
+	}
+	return conn.RoundTrip(req)
+}
+
+// await returns the connection to the pool owner once there is one. The body of
+// req counts towards maxHeld until then.
+func (r *relayParent) await(req *http.Request, wait time.Duration) (*http.ClientConn, error) {
+	size := max(req.ContentLength, 0)
+	defer r.held.Add(-size)
+	if r.held.Add(size) > r.maxHeld && size > 0 {
+		return nil, errRelayFull
+	}
 	timer := time.NewTimer(wait)
 	defer timer.Stop()
 	for {
@@ -257,9 +241,7 @@ func (r *relayParent) roundTrip(req *http.Request, wait time.Duration) (*http.Re
 		case closed:
 			return nil, errRelayDetached
 		case conn != nil:
-			return conn.RoundTrip(req)
-		case req.ContentLength > 0 && r.full():
-			return nil, errRelayFull
+			return conn, nil
 		}
 		select {
 		case <-attached:

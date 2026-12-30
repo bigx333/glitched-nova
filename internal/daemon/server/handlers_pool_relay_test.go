@@ -1,6 +1,7 @@
 package server_test
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -262,6 +264,12 @@ func TestRestartedHubServesSandboxesThatWork(t *testing.T) {
 type slowBoat struct {
 	*gatedBoat
 	proxies map[string]string // address of a sandbox's daemon to that of its proxy
+	omitted *atomic.Value     // ID of a sandbox that isn't listed
+}
+
+func (a slowBoat) List(ctx context.Context, creds map[string]string) ([]protocol.SandboxInstance, error) {
+	all, err := a.gatedBoat.List(ctx, creds)
+	return slices.DeleteFunc(all, func(sb protocol.SandboxInstance) bool { return sb.ID == a.omitted.Load() }), err
 }
 
 func (a slowBoat) Endpoint(ctx context.Context, creds map[string]string, id string, port int) (sandbox.EndpointInfo, error) {
@@ -281,7 +289,7 @@ func TestRestartedHubConnectsSandboxesSideBySide(t *testing.T) {
 	defer cancel()
 	var hold atomic.Bool
 	held, letGo := make(chan string, 16), make(chan struct{})
-	adapter := slowBoat{&gatedBoat{mockSandboxAdapter: newMockSandboxAdapter(protocol.SandboxProviderBoat, nil)}, map[string]string{}}
+	adapter := slowBoat{&gatedBoat{mockSandboxAdapter: newMockSandboxAdapter(protocol.SandboxProviderBoat, nil)}, map[string]string{}, new(atomic.Value)}
 	hubDir := t.TempDir()
 	secrets := sandbox.NewSecretStoreWithOptions(sandbox.SecretStoreOptions{DataDir: hubDir, DisableKeychain: true, DisableEnv: true})
 	seedMockBoatOAuth(t, secrets, "boat_side_by_side")
@@ -291,6 +299,7 @@ func TestRestartedHubConnectsSandboxesSideBySide(t *testing.T) {
 	hub := startHub(time.Hour)
 	cli := newConnectedClient(t, hub, hub.Tokens().Full, protocol.ScopeFull)
 	var hostIDs []string
+	var first string
 	for range 2 {
 		box := startPoolServer(t, ctx, server.Config{Registry: provider.NewRegistry(provider.NewMockAdapter(provider.MockTurnScript{TextChunks: []string{"working"}, WaitUntilStopped: true}))})
 		target, _ := url.Parse(box.URL())
@@ -314,6 +323,7 @@ func TestRestartedHubConnectsSandboxesSideBySide(t *testing.T) {
 			t.Fatalf("SandboxCreate: %+v, %v", created, err)
 		}
 		adapter.sandboxTargets[created.Sandbox.ID] = box
+		first = cmp.Or(first, created.Sandbox.ID)
 		hostIDs = append(hostIDs, created.Host.ID)
 		th, err := cli.ThreadCreate(ctx, protocol.ThreadCreateParams{HostID: created.Host.ID, WorktreeMode: "scratch", Title: "work", ProviderID: "mock", ModelID: "mock-model"})
 		if err != nil {
@@ -342,6 +352,10 @@ func TestRestartedHubConnectsSandboxesSideBySide(t *testing.T) {
 	}
 	renewals := adapter.keepAlives.Load()
 	eventually(t, 10*time.Second, func() bool { return adapter.keepAlives.Load() >= renewals+4 }, "no renewals while sandboxes stall")
+	// Boat's list may miss one of them, and the hub then wants to look at it.
+	adapter.omitted.Store(first)
+	renewals = adapter.keepAlives.Load()
+	eventually(t, 10*time.Second, func() bool { return adapter.keepAlives.Load() >= renewals+6 }, "no renewals while a sandbox that stalls isn't listed")
 	close(letGo)
 	for _, id := range hostIDs {
 		eventually(t, 20*time.Second, func() bool { return hub.Hosts().ConnectedPeerClient(id) != nil }, id+" isn't connected")
