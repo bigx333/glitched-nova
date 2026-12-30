@@ -51,8 +51,8 @@ func (ds *driveUI) take(f *openFile, at driveAt) {
 		}
 		f.loaded.Set(true)
 	} else if why == "" && ds.ReadFetched[key] {
-		text, was := ds.Contents[at.volume][at.file], f.code.Buffer
-		if !f.loaded.Peek() || was.Modified() || was.String() != text {
+		text := ds.Contents[at.volume][at.file]
+		if !f.loaded.Peek() || f.code.Buffer.String() != text {
 			f.file = panes.ThreadFile{}
 			f.show(panes.ThreadFile{FileContent: protocol.FileContent{Kind: "text", Content: text, Size: int64(len(text))}}, f.loaded.Peek())
 		}
