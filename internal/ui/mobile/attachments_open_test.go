@@ -2,6 +2,7 @@ package mobile
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"os"
 	"slices"
@@ -99,6 +100,31 @@ func TestPhoneOpensASentFile(t *testing.T) {
 	if _, ok := tt.Find("Open notes.md"); !ok || sh.ActiveThreadID != "th-1" {
 		t.Error("back doesn't lead to the chat")
 	}
+}
+
+type sentFileHub struct{ *filesHub }
+
+func (sentFileHub) DownloadAttachment(context.Context, string) ([]byte, error) {
+	return []byte("as it was sent"), nil
+}
+
+// A sent file and an unsaved one of the thread can have the same name.
+func TestPhoneSentFileBesideAnUnsavedOne(t *testing.T) {
+	hub, st, sh, tt := filesPhone(t)
+	st.Backend = sentFileHub{hub}
+	mine := openThreadFile(tt, sh, "go.mod")
+	typeInFile(tt, mine, "not saved yet")
+	sh.openAttachment("th-1", protocol.Attachment{ID: "att-1", Filename: "go.mod"})
+	advanceFrames(tt, 200*time.Millisecond)
+	if sent := sh.openedFiles[sh.Page.ID]; sent == mine || !sent.code.ReadOnly || sent.code.Buffer.String() != "as it was sent" {
+		t.Fatalf("shows %q; texts=%q", sent.code.Buffer.String(), tt.Texts())
+	}
+	wantNoTexts(t, tt, "Discard")
+	back(tt)
+	if d := unsavedFile(sh, "go.mod"); d == nil || d.Buffer.String() != "not saved yet" || len(hub.writes) != 0 {
+		t.Errorf("the unsaved text is %+v, wrote %d", d, len(hub.writes))
+	}
+	wantTexts(t, tt, "Discard")
 }
 
 // An image can be looked at while it is still in the composer, also if it
