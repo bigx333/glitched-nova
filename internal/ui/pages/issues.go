@@ -45,9 +45,6 @@ type issuesPageState struct {
 	NewAssignee  *ui.Signal[string]
 	NewProject   *ui.Signal[string] // the project the dialog is for, or ""
 
-	// Relation add draft
-	NewRelationKind *ui.Signal[protocol.IssueRelationKind]
-
 	ListScroll   *ui.ScrollState
 	BoardScroll  *ui.ScrollState
 	DetailScroll *ui.ScrollState
@@ -72,7 +69,6 @@ func newIssuesPageState() issuesPageState {
 		NewStateID:      ui.NewSignal(""),
 		NewPriority:     ui.NewSignal(int(protocol.IssuePriorityMedium)),
 		NewAssignee:     ui.NewSignal(""),
-		NewRelationKind: ui.NewSignal(protocol.IssueRelationRelated),
 		ListScroll:      ui.NewScrollState(),
 		BoardScroll:     ui.NewScrollState(),
 		DetailScroll:    ui.NewScrollState(),
@@ -128,11 +124,6 @@ func ensureIssuesMaps(is *issuesPageState) {
 	}
 	if is.NewAssignee == nil {
 		is.NewAssignee = ui.NewSignal("")
-	}
-	if is.NewRelationKind == nil {
-		is.NewRelationKind = ui.NewSignal(protocol.IssueRelationRelated)
-	} else if is.NewRelationKind.Peek() == "" {
-		is.NewRelationKind.Set(protocol.IssueRelationRelated)
 	}
 	if is.ListScroll == nil {
 		is.ListScroll = ui.NewScrollState()
@@ -1045,18 +1036,19 @@ func (p *Pages) renderIssueDetailPanel(st *state.AppState, id string, states *ui
 
 						// Add relation controls (wired to issue.relationAdd)
 						ui.Row().Key("iss-rel-add-row").Style(style.Width(style.Fill), style.Wrap(true), style.Gap(theme.Space6), style.Align(style.Center)).Children(func() {
+							draft := is.Drafts(st, id)
+							target, kind := draft.Target, draft.Kind
 							renderFilterMenu("iss-rel-kind", "Kind", func() bool {
-								return is.NewRelationKind.Get() != ""
+								return kind.Get() != ""
 							}, func(m *ui.Menu) {
-								cur := is.NewRelationKind.Peek()
-								for _, kind := range state.IssueRelationKinds {
-									m.Item(state.IssueRelationLabel(kind)).Radio(cur == kind).OnClick(func() {
-										is.NewRelationKind.Set(kind)
+								cur := kind.Peek()
+								for _, k := range state.IssueRelationKinds {
+									m.Item(state.IssueRelationLabel(k)).Radio(cur == k).OnClick(func() {
+										kind.Set(k)
 									})
 								}
-							}, func() string { return state.IssueRelationLabel(is.NewRelationKind.Get()) }, pal)
+							}, func() string { return state.IssueRelationLabel(kind.Get()) }, pal)
 
-							target := is.Drafts(st, id).Target
 							renderThreadFilterMenu("iss-rel-target", "Target", target, func(m *ui.Menu) {
 								curTarget := target.Peek()
 								hasAny := false
@@ -1086,9 +1078,9 @@ func (p *Pages) renderIssueDetailPanel(st *state.AppState, id string, states *ui
 							}, pal)
 
 							subtleActionButton("iss-rel-add-btn", "plus", "Add Relation", false, func() {
-								picked := target.Peek()
-								st.AddIssueRelation(id, picked, is.NewRelationKind.Peek(), func() {
-									if target.Peek() == picked {
+								picked, as := target.Peek(), kind.Peek()
+								st.AddIssueRelation(id, picked, as, func() {
+									if target.Peek() == picked && kind.Peek() == as {
 										target.Set("")
 									}
 								})

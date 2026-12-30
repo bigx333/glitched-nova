@@ -649,11 +649,14 @@ func TestRelationTargetIsOfOneIssue(t *testing.T) {
 	st.Touch(state.DomainData)
 	tt.Frame()
 	target := func(id string) *ui.Signal[string] { return pg.Issues.Drafts(st, id).Target }
+	kind := func(id string) *ui.Signal[protocol.IssueRelationKind] { return pg.Issues.Drafts(st, id).Kind }
 	target("a").Set("b")
+	kind("a").Set(protocol.IssueRelationBlocks)
 	bk.call = func(method string, _, _ any) error {
 		if method == protocol.MethodIssueRelationAdd {
 			pg.Issues.SelectedIssueID.Set("c")
 			target("c").Set("b")
+			kind("c").Set(protocol.IssueRelationDuplicate)
 			tt.Frame()
 		}
 		return nil
@@ -664,6 +667,24 @@ func TestRelationTargetIsOfOneIssue(t *testing.T) {
 	}
 	if target("a").Peek() != "" || target("c").Peek() != "b" {
 		t.Errorf("picked for a: %q, for c: %q", target("a").Peek(), target("c").Peek())
+	}
+	if kind("a").Peek() != protocol.IssueRelationBlocks {
+		t.Errorf("the kind chosen for c is a's too: %q", kind("a").Peek())
+	}
+
+	// With another kind it is another relation, which isn't added yet.
+	bk.call = func(method string, _, _ any) error {
+		if method == protocol.MethodIssueRelationAdd {
+			kind("c").Set(protocol.IssueRelationBlockedBy)
+		}
+		return nil
+	}
+	tt.Frame()
+	if err := tt.Click("Add Relation"); err != nil {
+		t.Fatal(err)
+	}
+	if target("c").Peek() != "b" {
+		t.Error("the answer cleared a relation that was changed while it was on its way")
 	}
 }
 
