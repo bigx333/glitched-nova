@@ -118,6 +118,13 @@ func TestMoveKeepsTheThreadUntilTheConversationArrived(t *testing.T) {
 		res := protocol.NewErrorResponse(id, protocol.NewRPCError(protocol.ErrCodeForbidden, "not today", false))
 		return &res
 	}
+	var tries atomic.Int32
+	refuseAgain := func(id uint64) *protocol.Response {
+		if tries.Add(1) == 1 {
+			return nil
+		}
+		return refuse(id)
+	}
 	broken := func(id uint64) *protocol.Response {
 		res := protocol.NewErrorResponse(id, protocol.NewRPCError(protocol.ErrCodeInternal, "disk is full", false))
 		return &res
@@ -136,8 +143,9 @@ func TestMoveKeepsTheThreadUntilTheConversationArrived(t *testing.T) {
 		"it arrives":           {there: 1, sends: 1, arrived: 1},
 		"refused":              {onSend: refuse, says: `The new one is now called "Empty: Feature", and you can archive it: forbidden: not today`, there: 1, sends: 1},
 		"fails there":          {onSend: broken, says: "it isn't known whether the conversation arrived (internal: disk is full)", there: 1, sends: 3},
-		"held back":            {onSend: withhold, says: "holds the conversation back", there: 1, sends: 1},
+		"held back":            {onSend: withhold, says: "hasn't put it in the new thread yet", there: 1, sends: 1},
 		"one answer is lost":   {lost: 1, there: 1, sends: 2, arrived: 1},
+		"lost, then refused":   {onSend: refuseAgain, lost: 1, says: "it isn't known whether the conversation arrived (forbidden: not today)", there: 1, sends: 2, arrived: 1},
 		"every answer is lost": {lost: 99, says: "it isn't known whether the conversation arrived", there: 1, sends: 3, arrived: 1},
 	} {
 		t.Run(name, func(t *testing.T) {

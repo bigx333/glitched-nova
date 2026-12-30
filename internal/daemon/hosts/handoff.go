@@ -325,8 +325,8 @@ func MoveThreadToHost(
 			BaseBranch:     baseBranch,
 		}
 		created, cerr := targetClient.ThreadCreate(ctx, createParams)
-		if client.IsTransportOrUnavailableError(cerr) {
-			return protocol.ThreadMoveHostResult{}, fmt.Errorf("the old thread stays active. The other machine didn't say whether it made the new one, so there may be an empty one there: %w", cerr)
+		if cerr != nil && !refused(cerr) {
+			return protocol.ThreadMoveHostResult{}, fmt.Errorf("the old thread stays active. It isn't known whether the other machine made the new one, so there may be an empty one there: %w", cerr)
 		}
 		if cerr != nil {
 			return protocol.ThreadMoveHostResult{}, fmt.Errorf("handoff: create remote target thread on %s: %w", targetHostID, cerr)
@@ -427,10 +427,10 @@ func sendConversation(ctx context.Context, mgr *Manager, hostID string, cli *cli
 		case err == nil && res != nil && res.Message != nil:
 			return cli, nil
 		case err == nil:
-			return cli, unclear("that machine holds the conversation back, so it isn't in the new thread yet")
-		case refused(err):
+			return cli, unclear("that machine took the conversation but hasn't put it in the new thread yet")
+		case refused(err) && try == 1:
 			return cli, notMoved(ctx, nil, cli, th, "Empty", err)
-		case ctx.Err() != nil || try == 3:
+		case refused(err) || ctx.Err() != nil || try == 3: // An earlier try may have arrived.
 			return cli, unclear(fmt.Sprintf("it isn't known whether the conversation arrived (%v)", err))
 		}
 		select {
@@ -443,8 +443,8 @@ func sendConversation(ctx context.Context, mgr *Manager, hostID string, cli *cli
 	}
 }
 
-// refused says that a machine turned a message down before it took it. After any
-// other error the message may be there.
+// refused says that a machine turned a request down before it did anything. After
+// any other error it may be done.
 func refused(err error) bool {
 	var rpcErr *protocol.RPCError
 	if !errors.As(err, &rpcErr) || rpcErr.Retryable {
@@ -474,7 +474,7 @@ func notMoved(ctx context.Context, localStore *store.Store, cli *client.Client, 
 	}
 	named := fmt.Sprintf("is now called %q", title)
 	if err != nil {
-		named = "has the same name"
+		named = "may still have the same name"
 	}
 	// A conflict, because a Captain made this way is still there.
 	return protocol.NewRPCError(protocol.ErrCodeConflict, fmt.Sprintf("the conversation didn't arrive, so the old thread stays active. The new one %s, and you can archive it: %v", named, cause), false)
