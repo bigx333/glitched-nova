@@ -33,7 +33,7 @@ func TestPhoneFilesOfAReplyOpen(t *testing.T) {
 		page  PageRef
 	}{
 		{"README.md", PageRef{filesPage, fileAt{thread: "th-1", path: "README.md", file: true}.id()}},
-		{"src/a.go", PageRef{diffsPage, "th-1?src/a.go"}},
+		{"src/a.go", PageRef{diffsPage, "th-1?./src/a.go"}},
 		{"Diffs", PageRef{diffsPage, "th-1"}},
 		{"notes/2026/plan.md", PageRef{drivePage, "vol-1//notes/2026/plan.md"}},
 	} {
@@ -275,8 +275,28 @@ func TestPhoneDiffFromTheChatIsTheRightOne(t *testing.T) {
 	st.TouchThreadMessages("th-1")
 	advanceFrames(tt, 300*time.Millisecond)
 	press(t, tt, "Open diff for /srv/README.md")
-	wantTexts(t, tt, "/srv/README.md isn’t among this thread’s changes.")
-	if sh.Page != (PageRef{}) {
-		t.Errorf("the tap led to %+v", sh.Page)
-	}
+	wantTexts(t, tt, "This file isn’t among this thread’s changes.")
+	wantNoTexts(t, tt, "This file isn't changed any more")
+}
+
+// A thread may work in a folder of its repository. Its a.go isn't the one at
+// the top, which the page names in full.
+func TestPhoneDiffOfAFileBelowTheTop(t *testing.T) {
+	hub, st, _, tt := chatWithADiff(t)
+	patch := func(line string) string { return "@@ -1,1 +1,2 @@\n old\n+" + line + "\n" }
+	hub.in, hub.files = "work", []protocol.DiffFile{{Path: "a.go", Additions: 7, Patch: patch("top")}, {Path: "work/a.go", Additions: 5, Patch: patch("work")}}
+	st.ActiveTurnItems["th-1"] = []protocol.TurnItem{{ID: "e1", ThreadID: "th-1", RunID: "r1", Kind: protocol.TurnItemFileEdit, Phase: protocol.TurnPhaseDone, TouchedPaths: []string{"/srv/work/a.go", "/srv/a.go"}, CreatedAt: time.Unix(1, 0)}}
+	st.TouchThreadMessages("th-1")
+	advanceFrames(tt, 300*time.Millisecond)
+	press(t, tt, "Open diff for a.go")
+	wantTexts(t, tt, "work/a.go", "+5")
+	back(tt)
+	press(t, tt, "Open diff for /srv/a.go")
+	wantTexts(t, tt, "+7")
+	wantNoTexts(t, tt, "work/a.go")
+	back(tt)
+
+	hub.files = hub.files[:1]
+	press(t, tt, "Open diff for a.go")
+	wantTexts(t, tt, "work/a.go", "This file isn't changed any more")
 }

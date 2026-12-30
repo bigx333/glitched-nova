@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path"
 	"strings"
 	"time"
 
@@ -32,6 +33,7 @@ type Changes struct {
 	TurnIdx int // -1 for uncommitted/pr_preview, 0..N-1 for turns
 	Turns   []protocol.TurnDiff
 	Files   []protocol.DiffFile
+	folder  string // where the thread works in the repository, whose top Files are named from
 	// OnFiles, if any, runs as Files were loaded.
 	OnFiles func()
 
@@ -69,6 +71,15 @@ func NewChanges() *Changes {
 		PRBody:    ui.NewSignal(""),
 		PRDraft:   ui.NewSignal(false),
 	}
+}
+
+// Path returns what Files call the file name, which is from ChangedPath or
+// already so. What begins with "../" is outside the repository.
+func (s *Changes) Path(name string) string {
+	if strings.HasPrefix(name, "./") || strings.HasPrefix(name, "../") {
+		return path.Join(s.folder, name)
+	}
+	return name
 }
 
 func (s *Changes) Bump() { s.Rev.Set(s.Rev.Peek() + 1) }
@@ -210,7 +221,7 @@ func (s *Changes) Load(st *state.AppState, run state.RunCall, threadID string) {
 			s.Turns = turns.Turns
 		}
 		if err == nil || len(s.Files) == 0 {
-			s.Files = diff.Files
+			s.Files, s.folder = diff.Files, diff.Folder
 			if s.OnFiles != nil {
 				s.OnFiles()
 			}
