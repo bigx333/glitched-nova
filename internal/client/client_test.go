@@ -160,12 +160,12 @@ func (m *mockDaemon) handleWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	m.dialCount.Add(1) // before the client is connected, and may ask for it
 	conn, err := websocket.Accept(w, r, nil)
 	if err != nil {
 		return
 	}
 	conn.SetReadLimit(64 << 20)
-	m.dialCount.Add(1)
 
 	m.activeConnsMu.Lock()
 	m.activeConns[conn] = struct{}{}

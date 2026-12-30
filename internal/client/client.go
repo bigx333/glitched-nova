@@ -297,9 +297,14 @@ func (c *Client) ProbeOrReconnect(ctx context.Context) error {
 		err := conn.Ping(pingCtx)
 		cancel()
 		if err == nil {
-			return nil
+			c.connMu.Lock()
+			live := c.conn == conn && c.sendsLocked()
+			c.connMu.Unlock()
+			if live {
+				return nil
+			}
 		}
-		// Ping failed: tear down broken socket so the supervisor reconnects immediately.
+		// Tear down the broken socket so the supervisor reconnects immediately.
 		_ = conn.CloseNow()
 	}
 
@@ -312,7 +317,7 @@ func (c *Client) ProbeOrReconnect(ctx context.Context) error {
 			c.connMu.Unlock()
 			return ErrClientClosed
 		}
-		if c.state == StateConnected && c.conn != nil && c.conn != conn {
+		if c.conn != conn && c.sendsLocked() {
 			c.connMu.Unlock()
 			return nil
 		}
@@ -321,19 +326,19 @@ func (c *Client) ProbeOrReconnect(ctx context.Context) error {
 
 		select {
 		case <-ch:
-			// Re-verify we observed a live connection.
-			c.connMu.Lock()
-			ok := !c.closed && c.state == StateConnected && c.conn != nil
-			c.connMu.Unlock()
-			if ok {
-				return nil
-			}
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-c.closeCh:
 			return ErrClientClosed
 		}
 	}
+}
+
+// sendsLocked reports whether the connection still sends. One that was given up
+// doesn't, though its WebSocket may answer a ping until it closes a moment later.
+// It needs connMu.
+func (c *Client) sendsLocked() bool {
+	return c.state == StateConnected && c.conn != nil && c.outbox.ctx.Err() == nil
 }
 
 // RedialNow has a client that lost its connection dial without a further pause,
