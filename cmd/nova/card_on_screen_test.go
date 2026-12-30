@@ -135,7 +135,7 @@ func TestNoNotificationForTheCardOnTheDesktop(t *testing.T) {
 
 	chat := st.LayoutForThread("cap").ChatLeaf()
 	menu := func() {
-		if err := a.tt.Click("Permissions: Ask for approval"); err != nil {
+		if err := a.tt.Click("Model: Select model"); err != nil {
 			a.Fatal(err)
 		}
 	}
