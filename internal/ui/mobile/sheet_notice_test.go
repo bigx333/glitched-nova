@@ -3,6 +3,7 @@ package mobile
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -10,6 +11,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/state"
 )
 
 // refusedScene is the New Captain sheet, long enough to scroll, after the hub's
@@ -132,6 +134,136 @@ func TestRefusedProjectElsewhere(t *testing.T) {
 				t.Errorf("in the sheet %v, as a toast %v (%q)", here, toast, lastToastBody(st))
 			}
 		})
+	}
+}
+
+// A toast is above the sheets, whether it comes before or after one, and takes
+// neither the focus nor the sheet away.
+func TestToastAboveSheets(t *testing.T) {
+	const title = "Create file failed"
+	for _, first := range []bool{false, true} {
+		t.Run(fmt.Sprintf("toast first %v", first), func(t *testing.T) {
+			_, st, sh, tt := captainPhone(t)
+			tt.Resize(390, 844)
+			tt.SetInsets(47, 0, 34, 0)
+			sh.newCaptainSheetSig.Set(false)
+			advanceFrames(tt, time.Second)
+			if first {
+				st.PushToast(state.ToastError, title, "The name is taken.")
+				advanceFrames(tt, time.Second)
+				if r := findRect(t, tt, title); r.Y < 500 {
+					t.Errorf("without a sheet, the toast is at %+v", r)
+				}
+			}
+			openMobileNewCaptainSheet(st, sh)
+			advanceFrames(tt, time.Second)
+			if r := findRect(t, tt, "Launch Captain"); first && findRect(t, tt, title).Y > r.Y {
+				t.Error("the toast didn't move clear of the button")
+			}
+			if err := tt.Focus("Captain name"); err != nil {
+				t.Fatal(err)
+			}
+			tt.SetInsets(47, 0, 336, 0)
+			if !first {
+				st.PushToast(state.ToastError, title, "The name is taken.")
+			}
+			advanceFrames(tt, time.Second)
+			toast := findRect(t, tt, "The name is taken.")
+			if button := findRect(t, tt, "Launch Captain"); toast.Y < 844/3 || toast.Y+toast.H > button.Y {
+				t.Errorf("the toast is at %+v, the button at %+v", toast, button)
+			}
+			if !tt.Focused("Captain name") {
+				t.Error("the toast took the focus")
+			}
+			if err := tt.Click(title); err != nil || len(st.Toasts) != 0 {
+				t.Errorf("a tap didn't reach the toast: %v, %d left", err, len(st.Toasts))
+			}
+			advanceFrames(tt, time.Second)
+			if tt.HasText(title) || !sh.newCaptainSheetSig.Peek() {
+				t.Errorf("after the tap: the toast %v, the sheet %v", tt.HasText(title), sh.newCaptainSheetSig.Peek())
+			}
+			if !tt.Focused("Captain name") {
+				t.Error("the tap closed the keyboard")
+			}
+		})
+	}
+	// Above a sheet that leaves it the room, also with its whole text.
+	for _, height := range []float32{568, 844} {
+		t.Run(fmt.Sprintf("a short sheet at %v", height), func(t *testing.T) {
+			_, st, sh, tt := captainPhone(t)
+			sh.newCaptainSheetSig.Set(false)
+			tt.Resize(390, height)
+			tt.SetInsets(47, 0, 34, 0)
+			ds := perHub(sh, newDriveUI)
+			sh.openPage(drivePage, "")
+			advanceFrames(tt, time.Second)
+			ds.newSheet.Set(true)
+			why := strings.Repeat("The name is taken. ", 40)
+			st.PushToast(state.ToastError, title, why)
+			advanceFrames(tt, time.Second)
+			sheet := height * 0.4 // where it begins
+			if r := findRect(t, tt, title); r.Y < 47 || r.Y > sheet-40 {
+				t.Errorf("the toast is at %+v, the sheet from %v", r, sheet)
+			}
+			tapByLabel(t, tt, title)
+			advanceFrames(tt, time.Second)
+			if r := findRect(t, tt, title); !st.ToastOpen(st.Toasts[0].ID) || r.Y < 47 || r.Y > sheet-40 {
+				t.Errorf("its whole text begins at %+v", r)
+			}
+		})
+	}
+	t.Run("as the sheet closes", func(t *testing.T) {
+		_, st, sh, tt := captainPhone(t)
+		tt.Resize(390, 844)
+		tt.SetInsets(47, 0, 34, 0)
+		advanceFrames(tt, time.Second)
+		sh.newCaptainSheetSig.Set(false)
+		st.PushToast(state.ToastSuccess, title, "")
+		advanceFrames(tt, time.Second)
+		if r := findRect(t, tt, title); r.Y < 500 {
+			t.Errorf("the toast is at %+v, as if there were a sheet", r)
+		}
+	})
+	t.Run("it goes by itself", func(t *testing.T) {
+		_, st, _, tt := captainPhone(t)
+		if err := tt.Focus("Captain name"); err != nil {
+			t.Fatal(err)
+		}
+		st.PushToast(state.ToastInfo, title, "")
+		advanceFrames(tt, time.Second)
+		st.PruneExpiredToasts(time.Now().Add(time.Hour))
+		st.Touch(state.DomainToasts)
+		advanceFrames(tt, time.Second)
+		if tt.HasText(title) || !tt.Focused("Captain name") {
+			t.Errorf("the toast %v, the focus %v", tt.HasText(title), tt.Focused("Captain name"))
+		}
+	})
+}
+
+// A toast moves in and out, on a page and over a sheet.
+func TestToastMoves(t *testing.T) {
+	for _, sheet := range []bool{false, true} {
+		_, st, sh, tt := faultRig(t) // on a page where nothing else moves
+		tt.Resize(390, 844)
+		if sheet {
+			openMobileNewCaptainSheet(st, sh)
+		}
+		advanceFrames(tt, time.Second)
+		look := func(after time.Duration) []uint8 {
+			advanceFrames(tt, after)
+			return tt.Image().Pix
+		}
+		empty := look(0)
+		st.PushToast(state.ToastInfo, "Hello", "there")
+		in, rest := look(50*time.Millisecond), look(time.Second)
+		st.DismissToast(st.Toasts[0].ID)
+		out, end := look(50*time.Millisecond), look(time.Second)
+		if slices.Equal(in, rest) || slices.Equal(rest, empty) {
+			t.Errorf("sheet %v: the toast is there at once, or never", sheet)
+		}
+		if slices.Equal(out, empty) || !slices.Equal(end, empty) {
+			t.Errorf("sheet %v: the toast is gone at once, or never", sheet)
+		}
 	}
 }
 

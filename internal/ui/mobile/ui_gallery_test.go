@@ -1650,6 +1650,16 @@ func mobileGalleryScenes() []mobileScene {
 		{name: "captain-refused-390", setup: refusedScene(390)},
 		{name: "captain-refused-320", setup: refusedScene(320)},
 		{name: "captain-refused-keyboard", setup: keyboardScene},
+		{name: "sheet-toast", setup: func(g *mobileGallery) {
+			g.sh.openPage(drivePage, "")
+			g.settle()
+			perHub(g.sh, newDriveUI).newSheet.Set(true)
+			g.st.PushToast(state.ToastError, "Create volume failed", "A volume with this name is there already.")
+		}},
+		{name: "captain-refused-toast", setup: func(g *mobileGallery) {
+			captainScene(390, false)(g)
+			g.st.PushToast(state.ToastError, "Create file failed", "The name is taken.")
+		}},
 		{name: "captain-work-390", setup: captainScene(390, true)},
 		{name: "captain-work-320", setup: captainScene(320, true)},
 		{name: "new-captain-no-sandbox", setup: func(g *mobileGallery) {

@@ -45,6 +45,7 @@ package mobile
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/egoist/mygo"
@@ -1067,6 +1068,36 @@ func detentsAbove(detents []float32, bottom, window float32) []float32 {
 // sheetGrabberHeight is the room the grabber takes, with its margins.
 const sheetGrabberHeight float32 = 20
 
+// openSheet is a sheet that is open in c, for the toasts, which stay above it.
+type openSheet struct {
+	c    *ui.Context
+	tall func() float32 // the part of the window that it takes at most
+}
+
+var (
+	openSheets   = ui.NewSignalFunc[[]*openSheet](nil, nil)
+	sheetsOpened = ui.NewSignal(0) // how often one did
+)
+
+// noteSheet has openSheets list a sheet while it is open, once it is there.
+func noteSheet(c *ui.Context, open *ui.Signal[bool], detents func() []float32) {
+	ui.Effect(func() {
+		if !open.Get() {
+			return
+		}
+		sheet := &openSheet{c, func() float32 { return slices.Max(detents()) }}
+		c.Post(func() {
+			openSheets.Set(append(slices.Clone(openSheets.Peek()), sheet))
+			sheetsOpened.Set(sheetsOpened.Peek() + 1)
+		})
+		ui.OnCleanup(func() {
+			c.Post(func() {
+				openSheets.Set(slices.DeleteFunc(slices.Clone(openSheets.Peek()), func(o *openSheet) bool { return o == sheet }))
+			})
+		})
+	})
+}
+
 // Sheet shows the phone bottom sheet while open is true: the Popover surface with a
 // top radius of 20, the grabber, a scrim behind, and the optional title.
 // content fills the rest; give it a side padding of ScreenMargin. A sheet
@@ -1078,7 +1109,11 @@ func Sheet(open *ui.Signal[bool], spec SheetSpec, content func()) {
 	if detents == nil && len(spec.Detents) > 0 {
 		detents = func() []float32 { return detentsAbove(spec.Detents, safe.Get().Bottom, window.Get().Height) }
 	}
+	if detents == nil {
+		detents = func() []float32 { return []float32{0.5} } // MyGo's default
+	}
 	theme.CoverWhile(open)
+	noteSheet(c, open, detents)
 	umobile.Sheet(open, umobile.SheetOptions{
 		DetentsFunc: detents,
 		NoGrabber:   true,
