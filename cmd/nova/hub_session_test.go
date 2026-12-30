@@ -489,7 +489,8 @@ func TestQuestionAskedWhileTheLinkWasDownIsToldOf(t *testing.T) {
 }
 
 // A request can come as an event, in a list of the thread's requests and in the
-// list after a break of the link, in any order. The user hears of it once.
+// list after a break of the link, in any order. The user hears of it once, but
+// not of one that was there before the app and that the hub repeats later.
 func TestQuestionIsToldOfOnce(t *testing.T) {
 	event := func(b *clientBackend, st *state.AppState, req protocol.RuntimeRequest) {
 		ev := protocol.RealtimeEvent{Type: protocol.RealtimeDelta, Delta: &protocol.DeltaEvent{
@@ -498,7 +499,15 @@ func TestQuestionIsToldOfOnce(t *testing.T) {
 		st.ApplyRealtimeEvent(ev)
 		b.handleSideEffectsOnUI(st, ev, nil)
 	}
-	for _, order := range []string{"event list hydrate", "list event hydrate", "hydrate event list", "list hydrate"} {
+	for order, want := range map[string]int{
+		"hydrate ask event list hydrate": 1,
+		"hydrate ask list event hydrate": 1,
+		"hydrate ask hydrate event list": 1,
+		"hydrate ask list hydrate":       1,
+		"ask hydrate event event list":   1, // Asked while the app read its first list.
+		"ask hydrate list hydrate":       0,
+		"ask hydrate linkback event":     0,
+	} {
 		t.Run(order, func(t *testing.T) {
 			req := protocol.RuntimeRequest{ID: "new", ThreadID: "th", Kind: protocol.RequestKindClarify, Status: protocol.RequestStatusPending, Title: "new"}
 			var mu sync.Mutex
@@ -517,17 +526,17 @@ func TestQuestionIsToldOfOnce(t *testing.T) {
 			b, st, ui := hub.dial(t)
 			told := 0
 			b.SetNotifyFunc(func(_, _, _, _ string) { told++ })
-			if err := b.Hydrate(t.Context(), st); err != nil {
-				t.Fatal(err)
-			}
-			mu.Lock()
-			open = []protocol.RuntimeRequest{req}
-			mu.Unlock()
 			r := newCDCRefresher(t.Context(), b, st)
 			defer r.stop()
 			for _, way := range strings.Fields(order) {
 				var err error
 				switch way {
+				case "ask":
+					mu.Lock()
+					open = []protocol.RuntimeRequest{req}
+					mu.Unlock()
+				case "linkback":
+					b.linkIsBack()
 				case "event":
 					ui.run(func() { event(b, st, req) })
 				case "list":
@@ -538,8 +547,15 @@ func TestQuestionIsToldOfOnce(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				ui.eventually(t, "the notification", func() bool { return told == 1 })
+				if way == "list" { // It reaches the UI a little later.
+					ui.eventually(t, "the list", func() bool { return len(st.PendingRequestsFor("th")) == 1 })
+				}
 			}
+			ui.run(func() {
+				if told != want {
+					t.Errorf("told of it %d times, want %d", told, want)
+				}
+			})
 		})
 	}
 }

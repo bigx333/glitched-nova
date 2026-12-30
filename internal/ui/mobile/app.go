@@ -65,8 +65,6 @@ type Shell struct {
 	// OnNotifications hears of the user's change of its switch.
 	NotificationsOn bool
 	OnNotifications func(on bool)
-	// OnMessageSent hears of each message that the user sends from here.
-	OnMessageSent func()
 
 	// Fullscreen HTML visual modal sheet state.
 	VisualSheetTitle    string

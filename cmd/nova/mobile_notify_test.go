@@ -164,19 +164,19 @@ func TestPhoneAsksOnceByItself(t *testing.T) {
 	for _, answer := range []bool{true, false} {
 		f := newFakePhone(false, false)
 		f.answer = answer
-		f.n.sh.OnMessageSent()
+		f.n.st.OnMessageAccepted()
 		f.runUI()
 		if f.n.sh.NotificationsOn != answer || f.saved[len(f.saved)-1] != answer || len(f.n.st.Toasts) != 0 {
 			t.Fatalf("answer %v: on %v, saved %v, toasts %+v", answer, f.n.sh.NotificationsOn, f.saved, f.n.st.Toasts)
 		}
 		asked := len(f.saved)
-		if f.n.sh.OnMessageSent(); len(f.saved) != asked {
+		if f.n.st.OnMessageAccepted(); len(f.saved) != asked {
 			t.Fatalf("answer %v: asked again", answer)
 		}
 	}
 	f := newFakePhone(false, false)
 	f.n.set(false) // The user used the switch.
-	if f.n.sh.OnMessageSent(); f.n.want {
+	if f.n.st.OnMessageAccepted(); f.n.want {
 		t.Fatal("asked a user who turned the switch off")
 	}
 }
@@ -212,8 +212,14 @@ func TestPhoneKeepsRunningOnlyWhileAnAgentWorks(t *testing.T) {
 		t.Fatal("held longer than the system allows")
 	}
 	f.n.suspend()
+	f.n.max.Reset(0)
+	late := <-f.ui // The time is up, just as the app comes back.
 	if f.n.resume(); f.held != 0 {
 		t.Fatal("still held when the app is back")
 	}
 	f.runUI()
+	f.n.suspend()
+	if late(); f.held != 1 {
+		t.Fatal("an old timer ended the new hold")
+	}
 }

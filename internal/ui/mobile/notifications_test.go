@@ -27,23 +27,3 @@ func TestNotificationSwitchIsThePhonesOwn(t *testing.T) {
 		t.Fatalf("heard %v, on %v, hub's preference %v", heard, sh.NotificationsOn, st.Preferences.SystemNotifications)
 	}
 }
-
-func TestSendingAMessageIsHeardOf(t *testing.T) {
-	st := seededAppState(&mockMobileBackend{}, &mockMobileHubs{})
-	sh := NewShell()
-	sent := 0
-	sh.OnMessageSent = func() { sent++ }
-	tt := newPhoneTester(st, sh)
-	send := func(text string) {
-		sh.DraftText = text
-		sh.Sync()
-		tt.Frame()
-		sendMobileMessage(st, sh, "", "claude", "", "", "", "", "", "", "")
-	}
-	if send(""); sent != 0 {
-		t.Fatal("an empty draft counts as sent")
-	}
-	if send("Fix the build"); sent != 1 {
-		t.Fatalf("heard of %d messages, want 1", sent)
-	}
-}

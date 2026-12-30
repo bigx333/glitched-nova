@@ -61,7 +61,7 @@ func (n *phoneNotifier) active() bool { return n.want && n.allows }
 func (n *phoneNotifier) start(want, chosen bool) {
 	n.want, n.chosen = want, chosen
 	n.sh.OnNotifications = n.set
-	n.sh.OnMessageSent = n.offer
+	n.st.OnMessageAccepted = n.offer
 	n.check(false)
 }
 
@@ -118,7 +118,7 @@ func (n *phoneNotifier) suspend() {
 	n.hidden = true
 	if n.release == nil && n.active() && n.waiting() {
 		n.release = n.keepRunning("Waiting for your agents")
-		n.max = n.after(phoneHoldMax, n.letGo)
+		n.after(&n.max, phoneHoldMax, n.letGo)
 	}
 }
 
@@ -135,13 +135,9 @@ func (n *phoneNotifier) workChanged() {
 	switch {
 	case n.release == nil:
 	case n.waiting():
-		if n.idle != nil {
-			n.idle.Stop()
-			n.idle = nil
-		}
+		stopTimer(&n.idle)
 	case n.idle == nil:
-		n.idle = n.after(phoneHoldIdle, func() {
-			n.idle = nil
+		n.after(&n.idle, phoneHoldIdle, func() {
 			if !n.waiting() {
 				n.letGo()
 			}
@@ -149,21 +145,36 @@ func (n *phoneNotifier) workChanged() {
 	}
 }
 
-func (n *phoneNotifier) after(d time.Duration, fn func()) *time.Timer {
-	return time.AfterFunc(d, func() { n.dispatch(fn) })
+// after sets the timer in slot, which runs fn on the UI thread unless it was
+// stopped by then.
+func (n *phoneNotifier) after(slot **time.Timer, d time.Duration, fn func()) {
+	var t *time.Timer
+	t = time.AfterFunc(d, func() {
+		n.dispatch(func() {
+			if *slot == t {
+				*slot = nil
+				fn()
+			}
+		})
+	})
+	*slot = t
+}
+
+func stopTimer(slot **time.Timer) {
+	if *slot != nil {
+		(*slot).Stop()
+		*slot = nil
+	}
 }
 
 // letGo has the system stop the app in the background as it likes.
 func (n *phoneNotifier) letGo() {
-	if n.release == nil {
-		return
+	stopTimer(&n.max)
+	stopTimer(&n.idle)
+	if n.release != nil {
+		n.release()
+		n.release = nil
 	}
-	n.max.Stop()
-	if n.idle != nil {
-		n.idle.Stop()
-	}
-	n.release()
-	n.release, n.idle = nil, nil
 }
 
 // resume is called as the app is back. The user may have been in the settings.

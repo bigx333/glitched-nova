@@ -485,6 +485,10 @@ type AppState struct {
 	LastEventSeq   int64
 	OnHint         func(protocol.HintEvent)
 	OnNotification func(protocol.NotificationItem)
+
+	// OnMessageAccepted, when set, hears that a hub took a message or the start
+	// of a thread that the user sent from here.
+	OnMessageAccepted func()
 	OnTerminalData func(protocol.TerminalDataDelta)
 	OnTerminalExit func(protocol.TerminalExitDelta)
 	OnGitChange    func(protocol.GitChangeDelta)

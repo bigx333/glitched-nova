@@ -2667,9 +2667,6 @@ func sendMobileMessage(
 	atts := s.draftAttachments()
 	s.clearDraft()
 	s.touch()
-	if s.OnMessageSent != nil {
-		s.OnMessageSent()
-	}
 
 	if threadID == "" {
 		// Create new thread immediately with a live PendingLaunch chat view.

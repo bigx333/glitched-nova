@@ -64,8 +64,8 @@ type clientBackend struct {
 	// requestsClient is the client whose open requests the UI state has. What
 	// a later hydration finds beyond them was asked while the link was down.
 	requestsClient *client.Client
-	// toldRequests are the requests that the user heard of or that were there
-	// before, by ID.
+	// toldRequests has, by ID, whether the user heard of a request. One of the
+	// first list has false.
 	toldRequests map[string]bool
 	// turnEnds is what is known of each thread's last turn that ended.
 	turnEnds map[string]*turnEnd
@@ -1963,19 +1963,33 @@ func (b *clientBackend) tellOfNewRequests(st *state.AppState, cli *client.Client
 	for tid := range st.ActiveRequests {
 		for _, req := range st.PendingRequestsFor(tid) {
 			if first {
-				b.noteRequest(req.ID)
-			} else {
+				b.markRequest(req.ID)
+			} else if b.noteRequest(req.ID, false) {
 				b.tellOfRequest(st, req, nil)
 			}
 		}
 	}
 }
 
-// noteRequest reports whether the request with id is news.
-func (b *clientBackend) noteRequest(id string) bool {
+// markRequest records a request of the first list, which the user didn't hear
+// of. It may have been asked since the app listens: then its event still comes.
+func (b *clientBackend) markRequest(id string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.toldRequests[id] {
+	if b.toldRequests == nil {
+		b.toldRequests = make(map[string]bool)
+	}
+	if !b.toldRequests[id] {
+		b.toldRequests[id] = false
+	}
+}
+
+// noteRequest reports whether the request with id is news, and records that
+// the user hears of it. One of the first list is news only as an event.
+func (b *clientBackend) noteRequest(id string, event bool) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if told, known := b.toldRequests[id]; told || known && !event {
 		return false
 	}
 	if b.toldRequests == nil {
@@ -1985,11 +1999,17 @@ func (b *clientBackend) noteRequest(id string) bool {
 	return true
 }
 
-// tellOfRequest tells of a request, once however often the hub sends it.
-func (b *clientBackend) tellOfRequest(st *state.AppState, req protocol.RuntimeRequest, player *theme.SoundPlayer) {
-	if !b.noteRequest(req.ID) {
-		return
+// linkIsBack has the events that the hub repeats now be no news for the
+// requests of the first list.
+func (b *clientBackend) linkIsBack() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for id := range b.toldRequests {
+		b.toldRequests[id] = true
 	}
+}
+
+func (b *clientBackend) tellOfRequest(st *state.AppState, req protocol.RuntimeRequest, player *theme.SoundPlayer) {
 	if player == nil {
 		player = st.Sound
 	}
@@ -2323,6 +2343,7 @@ func (b *clientBackend) runEventStream(ctx context.Context, st *state.AppState, 
 		// one made between reading and listening would be missed.
 		if needsRehydrate {
 			needsRehydrate = false
+			b.linkIsBack()
 			select {
 			case rehydrate <- struct{}{}:
 			default: // one is waiting to start already
@@ -2440,7 +2461,9 @@ func (b *clientBackend) handleSideEffectsOnUI(st *state.AppState, ev protocol.Re
 		if req.Status != protocol.RequestStatusPending {
 			return
 		}
-		b.tellOfRequest(st, req, soundPlayer)
+		if b.noteRequest(req.ID, true) {
+			b.tellOfRequest(st, req, soundPlayer)
+		}
 
 	case protocol.EventCLIUpdatesAvailable:
 		// Already projected into st.ApplyCLIUpdates(..., true) by st.ApplyRealtimeEvent on the UI thread.
