@@ -290,3 +290,21 @@ func TestDriveFileAfterASaveWithoutAnAnswer(t *testing.T) {
 		t.Errorf("the copy is %q, and it shows %q: %q", hub.file("plan-2.md"), buffer().String(), tt.Texts())
 	}
 }
+
+// Once the pane shows the other version, a save before that has no say in it.
+func TestDriveFileShownAnewAfterASaveWithoutAnAnswer(t *testing.T) {
+	hub := &driveHub{lost: true}
+	st, tt, buffer := newDriveFile(t, hub)
+	buffer().Set("mine")
+	clickSave(t, tt)
+	waitUntil(t, tt, "the error", func() bool { return tt.HasText("no answer") })
+	buffer().Undo()
+	clickSave(t, tt)
+	waitUntil(t, tt, "the question", func() bool { return st.Modal != nil })
+	st.Modal.OnAlt()
+	waitUntil(t, tt, "the version in Drive", func() bool { return buffer().String() == "mine" })
+	tt.Frame()
+	if tt.HasText("Modified") {
+		t.Errorf("counts as unsaved: %q", tt.Texts())
+	}
+}
