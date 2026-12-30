@@ -1187,10 +1187,18 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			s.scheduleRemoteHistoryWarm(targetHost, remote.Threads)
 			return remote.ThreadListResult, nil
 		}
+		page := p
+		if p.CaptainID != "" {
+			p.Limit, p.Offset = 0, 0 // Who is crew is only known below.
+		}
 		res, err := s.store.ListThreads(ctx, p)
 		if err != nil {
 			return nil, err
 		}
+		dropThreads(&res, func(th protocol.Thread) bool {
+			at := s.crewHost(ctx, th.ID)
+			return at != "" && at != th.HostID
+		})
 		for i := range res.Threads {
 			if res.Threads[i].HostID == "" {
 				res.Threads[i].HostID = hosts.LocalHostIDAlias
@@ -1198,7 +1206,6 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		}
 		s.hydrateThreadsAttention(ctx, res.Threads)
 		if strings.TrimSpace(p.HostID) == "" {
-			s.onlyCrew(ctx, p.CaptainID, &res)
 			seen := make(map[string]struct{}, len(res.Threads))
 			for _, th := range res.Threads {
 				if th.ID != "" {
@@ -1206,7 +1213,9 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 				}
 			}
 			for _, remote := range s.threadsElsewhere(ctx, p) {
-				s.onlyCrew(ctx, p.CaptainID, &remote.ThreadListResult)
+				dropThreads(&remote.ThreadListResult, func(th protocol.Thread) bool {
+					return p.CaptainID != "" && s.crewCaptainOf(ctx, th, th.HostID) != p.CaptainID
+				})
 				for i := range remote.Threads {
 					if _, duplicate := seen[remote.Threads[i].ID]; duplicate {
 						remote.Total--
@@ -1228,7 +1237,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 					continue
 				}
 				if p.CaptainID != "" && th.Kind != protocol.ThreadKindCaptain {
-					th.CaptainID = s.crewCaptainOf(ctx, th, s.remoteID(th.HostID))
+					th.CaptainID = s.crewCaptainOf(ctx, th, th.HostID)
 				}
 				if !matchesThreadListParams(th, p) {
 					continue
@@ -1240,9 +1249,12 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			sort.SliceStable(res.Threads, func(i, j int) bool {
 				return res.Threads[i].UpdatedAt.After(res.Threads[j].UpdatedAt)
 			})
-			if p.Limit > 0 && len(res.Threads) > p.Limit {
-				res.Threads = res.Threads[:p.Limit]
-			}
+		}
+		if p.CaptainID != "" {
+			res.Threads = res.Threads[min(max(page.Offset, 0), len(res.Threads)):]
+		}
+		if page.Limit > 0 && len(res.Threads) > page.Limit {
+			res.Threads = res.Threads[:page.Limit]
 		}
 		return res, nil
 
@@ -2998,13 +3010,9 @@ func (s *Server) handleTagRPC(ctx context.Context, req protocol.Request) (any, e
 
 // --- 9. captain.* ---
 
-// onlyCrew drops what the hub knows not to be in the Captain's crew, whatever its
-// machine says. Without a Captain it keeps all.
-func (s *Server) onlyCrew(ctx context.Context, captainID string, l *protocol.ThreadListResult) {
+func dropThreads(l *protocol.ThreadListResult, drop func(protocol.Thread) bool) {
 	listed := len(l.Threads)
-	l.Threads = slices.DeleteFunc(l.Threads, func(th protocol.Thread) bool {
-		return captainID != "" && s.crewCaptainOf(ctx, th, s.remoteID(th.HostID)) != captainID
-	})
+	l.Threads = slices.DeleteFunc(l.Threads, drop)
 	l.Total -= listed - len(l.Threads)
 }
 

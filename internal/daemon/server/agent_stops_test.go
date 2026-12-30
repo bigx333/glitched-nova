@@ -190,6 +190,14 @@ func TestCrewThatLeavesWhileItStartsIsOutOfReach(t *testing.T) {
 	if launchByID(t, f.app, p.ID) == nil {
 		t.Error("the start is gone")
 	}
+	// The user reaches the thread where the link says that it is.
+	createOn(t, f.vms[0], protocol.ThreadCreateParams{ID: id})
+	if err := f.hub.Store().SaveCrewLink(ctx, store.CrewLink{ThreadID: id, HostID: f.kirk.HostID, CaptainID: f.kirk.ID, Title: "Painter", Leaving: true, ByHub: true}); err != nil {
+		t.Fatal(err)
+	}
+	if th, err := f.app.ThreadGet(ctx, id); err != nil || th.ID != id {
+		t.Errorf("the user gets %+v, %v", th, err)
+	}
 }
 
 // What becomes known of a thread after it was looked up changes neither the check
