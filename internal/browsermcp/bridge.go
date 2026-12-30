@@ -91,9 +91,6 @@ func Server(dir string) (ServerConfig, bool) {
 // mcp__nova-browser__browser_*.
 const ServerName = "nova-browser"
 
-// ErrNoApp is why a tool fails while the app isn't open.
-var ErrNoApp = errors.New("The Nova app isn't open on this machine, so its browser can't be reached. Ask the user to open Nova, then try again.")
-
 type bridgeRequest struct {
 	Token  string `json:"token,omitempty"`
 	Thread string `json:"thread,omitempty"`

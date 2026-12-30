@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"glitched-nova/internal/browse"
-	"glitched-nova/internal/browsermcp"
+	"glitched-nova/internal/browsertool"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/webtarget"
 )
@@ -33,7 +33,7 @@ type AgentBrowser struct {
 
 	// Optional handler for internal html_preview offscreen captures. When nil,
 	// falls back to Manager.SetVisualPreviewHandler.
-	VisualPreviewFn func(ctx context.Context, req browsermcp.VisualPreviewRequest) (*browsermcp.VisualPreviewResult, error)
+	VisualPreviewFn func(ctx context.Context, req browsertool.VisualPreviewRequest) (*browsertool.VisualPreviewResult, error)
 
 	// headlessMu serializes view callbacks when running headless without a
 	// live MyGo window (e.g. unit tests).
@@ -220,16 +220,16 @@ type browserToolArgs struct {
 	TimeoutMS int     `json:"timeout_ms"`
 }
 
-// Call implements browsermcp.Call, dispatching one browser_* tool invocation
+// Call implements browsertool.Call, dispatching one browser_* tool invocation
 // or the internal visual preview bridge tool.
-func (ab *AgentBrowser) Call(ctx context.Context, tool string, raw json.RawMessage) (browsermcp.Reply, error) {
-	if tool == browsermcp.InternalVisualPreviewTool {
+func (ab *AgentBrowser) Call(ctx context.Context, tool string, raw json.RawMessage) (browsertool.Reply, error) {
+	if tool == browsertool.InternalVisualPreviewTool {
 		return ab.visualPreview(ctx, raw)
 	}
 	var args browserToolArgs
 	if len(raw) > 0 {
 		if err := json.Unmarshal(raw, &args); err != nil {
-			return browsermcp.Reply{}, fmt.Errorf("%s's arguments: %v", tool, err)
+			return browsertool.Reply{}, fmt.Errorf("%s's arguments: %v", tool, err)
 		}
 	}
 	ctx, cancel := context.WithTimeout(ctx, agentBrowserToolTime)
@@ -237,12 +237,12 @@ func (ab *AgentBrowser) Call(ctx context.Context, tool string, raw json.RawMessa
 	switch tool {
 	case "browser_tabs":
 		out, err := ab.tabs(ctx, args)
-		return browsermcp.Text(out), err
+		return browsertool.Text(out), err
 	case "browser_navigate":
 		out, err := ab.navigate(ctx, args)
-		return browsermcp.Text(out), err
+		return browsertool.Text(out), err
 	case "browser_snapshot":
-		thread := browsermcp.ThreadFromContext(ctx)
+		thread := browsertool.ThreadFromContext(ctx)
 		var t *browserTab
 		var p browse.Page
 		made := false
@@ -255,57 +255,57 @@ func (ab *AgentBrowser) Call(ctx context.Context, tool string, raw json.RawMessa
 			return err
 		})
 		if err != nil {
-			return browsermcp.Reply{}, err
+			return browsertool.Reply{}, err
 		}
 		if made {
 			out, err := ab.loaded(ctx, t, p, args.Full)
-			return browsermcp.Text(out), err
+			return browsertool.Text(out), err
 		}
 		out, err := ab.snapshot(ctx, t, p, args.Full)
-		return browsermcp.Text(out), err
+		return browsertool.Text(out), err
 	case "browser_screenshot":
 		return ab.screenshot(ctx, args)
 	case "browser_click", "browser_type", "browser_select":
 		out, err := ab.act(ctx, tool, args)
-		return browsermcp.Text(out), err
+		return browsertool.Text(out), err
 	case "browser_scroll":
 		out, err := ab.scroll(ctx, args)
-		return browsermcp.Text(out), err
+		return browsertool.Text(out), err
 	case "browser_wait_for":
 		out, err := ab.waitFor(ctx, args)
-		return browsermcp.Text(out), err
+		return browsertool.Text(out), err
 	}
-	return browsermcp.Reply{}, fmt.Errorf("no tool %s", tool)
+	return browsertool.Reply{}, fmt.Errorf("no tool %s", tool)
 }
 
-func (ab *AgentBrowser) visualPreview(ctx context.Context, raw json.RawMessage) (browsermcp.Reply, error) {
+func (ab *AgentBrowser) visualPreview(ctx context.Context, raw json.RawMessage) (browsertool.Reply, error) {
 	fn := ab.VisualPreviewFn
 	if fn == nil && ab.mgr != nil {
 		fn = ab.mgr.getVisualPreviewHandler()
 	}
 	if fn == nil {
-		return browsermcp.Reply{}, browsermcp.ErrNoApp
+		return browsertool.Reply{}, browsertool.ErrNoApp
 	}
-	var req browsermcp.VisualPreviewRequest
+	var req browsertool.VisualPreviewRequest
 	if len(raw) > 0 {
 		if err := json.Unmarshal(raw, &req); err != nil {
-			return browsermcp.Reply{}, fmt.Errorf("visual preview arguments: %w", err)
+			return browsertool.Reply{}, fmt.Errorf("visual preview arguments: %w", err)
 		}
 	}
 	callCtx, cancel := context.WithTimeout(ctx, agentBrowserToolTime)
 	defer cancel()
 	res, err := fn(callCtx, req)
 	if err != nil {
-		return browsermcp.Reply{}, err
+		return browsertool.Reply{}, err
 	}
 	if res == nil {
-		return browsermcp.Reply{}, errors.New("visual preview returned empty result")
+		return browsertool.Reply{}, errors.New("visual preview returned empty result")
 	}
 	metaJSON, err := json.Marshal(res)
 	if err != nil {
-		return browsermcp.Reply{}, fmt.Errorf("encode visual preview metadata: %w", err)
+		return browsertool.Reply{}, fmt.Errorf("encode visual preview metadata: %w", err)
 	}
-	reply := browsermcp.Reply{
+	reply := browsertool.Reply{
 		Text: string(metaJSON),
 	}
 	if len(res.PNG) > 0 {
@@ -600,7 +600,7 @@ func agentBrowserURL(typed string) (string, error) {
 }
 
 func (ab *AgentBrowser) tabs(ctx context.Context, args browserToolArgs) (string, error) {
-	thread := browsermcp.ThreadFromContext(ctx)
+	thread := browsertool.ThreadFromContext(ctx)
 	var opened *browserTab
 	var p browse.Page
 	err := ab.view(ctx, func() error {
@@ -715,7 +715,7 @@ func (ab *AgentBrowser) list(thread string) string {
 }
 
 func (ab *AgentBrowser) navigate(ctx context.Context, args browserToolArgs) (string, error) {
-	thread := browsermcp.ThreadFromContext(ctx)
+	thread := browsertool.ThreadFromContext(ctx)
 	var u string
 	switch {
 	case args.URL != "" && args.Action != "":
@@ -788,8 +788,8 @@ func (ab *AgentBrowser) navigate(ctx context.Context, args browserToolArgs) (str
 	return ab.loaded(ctx, t, p, false)
 }
 
-func (ab *AgentBrowser) screenshot(ctx context.Context, args browserToolArgs) (browsermcp.Reply, error) {
-	thread := browsermcp.ThreadFromContext(ctx)
+func (ab *AgentBrowser) screenshot(ctx context.Context, args browserToolArgs) (browsertool.Reply, error) {
+	thread := browsertool.ThreadFromContext(ctx)
 	var t *browserTab
 	var p browse.Page
 	var tabURL string
@@ -808,19 +808,19 @@ func (ab *AgentBrowser) screenshot(ctx context.Context, args browserToolArgs) (b
 		return nil
 	})
 	if err != nil {
-		return browsermcp.Reply{}, err
+		return browsertool.Reply{}, err
 	}
 	if made {
 		if _, err := ab.waitForLoad(ctx, t, p); err != nil {
-			return browsermcp.Reply{}, err
+			return browsertool.Reply{}, err
 		}
 	}
 	capturer, ok := p.(browse.Capturer)
 	if !ok {
-		return browsermcp.Reply{}, errors.New("Screenshots are not supported by this browser engine.")
+		return browsertool.Reply{}, errors.New("Screenshots are not supported by this browser engine.")
 	}
 	if err := checkOnWeb(ctx, p); err != nil {
-		return browsermcp.Reply{}, agentBrowserError(err)
+		return browsertool.Reply{}, agentBrowserError(err)
 	}
 	png, err := capturer.CapturePage(ctx)
 	if errors.Is(err, browse.ErrNotLaidOut) {
@@ -831,9 +831,9 @@ func (ab *AgentBrowser) screenshot(ctx context.Context, args browserToolArgs) (b
 		err = checkOnWeb(ctx, p)
 	}
 	if err != nil {
-		return browsermcp.Reply{}, fmt.Errorf("Tab %d's screenshot failed: %w", t.id, agentBrowserError(err))
+		return browsertool.Reply{}, fmt.Errorf("Tab %d's screenshot failed: %w", t.id, agentBrowserError(err))
 	}
-	return browsermcp.Reply{
+	return browsertool.Reply{
 		Text:     fmt.Sprintf("Screenshot of tab %d (%s).", t.id, tabURL),
 		Image:    png,
 		MimeType: "image/png",
@@ -890,7 +890,7 @@ func (ab *AgentBrowser) snapForRef(ref string) (int, webtarget.Snapshot, error) 
 }
 
 func (ab *AgentBrowser) act(ctx context.Context, tool string, args browserToolArgs) (string, error) {
-	thread := browsermcp.ThreadFromContext(ctx)
+	thread := browsertool.ThreadFromContext(ctx)
 	id, snap, err := ab.snapForRef(args.Ref)
 	if err != nil {
 		return "", err
@@ -965,7 +965,7 @@ func (ab *AgentBrowser) act(ctx context.Context, tool string, args browserToolAr
 }
 
 func (ab *AgentBrowser) scroll(ctx context.Context, args browserToolArgs) (string, error) {
-	thread := browsermcp.ThreadFromContext(ctx)
+	thread := browsertool.ThreadFromContext(ctx)
 	var snap *webtarget.Snapshot
 	tabHint := args.Tab
 	if args.Ref != "" {
@@ -1016,7 +1016,7 @@ func (ab *AgentBrowser) waitFor(ctx context.Context, args browserToolArgs) (stri
 	if args.Text == "" && args.Selector == "" && args.URL == "" {
 		return "", errors.New("browser_wait_for needs at least one of text, selector or url.")
 	}
-	thread := browsermcp.ThreadFromContext(ctx)
+	thread := browsertool.ThreadFromContext(ctx)
 	timeout := 10 * time.Second
 	if args.TimeoutMS > 0 {
 		timeout = min(max(time.Duration(args.TimeoutMS)*time.Millisecond, 100*time.Millisecond), 30*time.Second)

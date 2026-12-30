@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"glitched-nova/internal/daemon/gittest"
 	"glitched-nova/internal/daemon/server"
 	"glitched-nova/internal/daemon/skills"
 	"glitched-nova/internal/protocol"
@@ -92,8 +93,7 @@ func TestSkillOnDiskCanBeTurnedOff(t *testing.T) {
 // preferences say of commits goes with one made from the window (150).
 func TestGitPreferencesCount(t *testing.T) {
 	ctx := context.Background()
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	gittest.NoIdentity(t)
 	srv := startTestServer(t)
 	cli := newConnectedClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
 	if _, err := cli.SettingsUpdate(ctx, protocol.SettingsUpdateParams{Patch: []byte(`{"branchPrefix":"a b/"}`)}); err == nil {

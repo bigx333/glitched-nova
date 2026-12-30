@@ -3523,7 +3523,8 @@ func moveThreadToHost(st *state.AppState, threadID, targetHostID string) {
 			st.PushToast(state.ToastError, "Failed to move thread", err.Error())
 			return
 		}
-		if src, ok := st.FindThread(threadID); ok {
+		// A warning may be that the old thread could not be archived.
+		if src, ok := st.FindThread(threadID); ok && len(res.Warnings) == 0 {
 			src.Archived = true
 			st.Touch(state.DomainThreads)
 		}
