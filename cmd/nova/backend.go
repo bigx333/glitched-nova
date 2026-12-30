@@ -19,6 +19,7 @@ import (
 	"github.com/google/uuid"
 
 	"glitched-nova/internal/client"
+	"glitched-nova/internal/notice"
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
@@ -450,11 +451,10 @@ func applyCachedWorkspaceOnUI(st *state.AppState, ws client.ClientWorkspaceCache
 		st.Worktrees = ws.Worktrees
 	}
 	if len(ws.Subagents) > 0 {
-		st.Subagents = ws.Subagents
+		st.ShowSubagents(ws.Subagents)
 	}
 	if len(ws.Threads) > 0 {
-		st.Threads = ws.Threads
-		st.ThreadsSeq++
+		st.ShowThreads(ws.Threads)
 		syncOpenTabTitles(st)
 	}
 	if len(ws.Folders) > 0 {
@@ -464,7 +464,7 @@ func applyCachedWorkspaceOnUI(st *state.AppState, ws client.ClientWorkspaceCache
 		st.Tags = ws.Tags
 	}
 	if len(ws.Captains) > 0 {
-		st.Captains = ws.Captains
+		st.ShowCaptains(ws.Captains)
 	}
 	if len(ws.Hosts) > 0 {
 		st.SetHosts(protocol.HostListResult{Hosts: ws.Hosts, Deleted: ws.DeletedMachines})
@@ -1771,11 +1771,10 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 			st.Worktrees = snap.worktrees
 		}
 		if snap.hasSubagents {
-			st.Subagents = snap.subagents
+			st.ShowSubagents(snap.subagents)
 		}
 		if snap.hasThreads {
-			st.Threads = snap.threads
-			st.ThreadsSeq++
+			st.ShowThreads(snap.threads)
 			syncOpenTabTitles(st)
 		}
 		if snap.hasFolders {
@@ -1785,7 +1784,8 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 			st.Tags = snap.tags
 		}
 		if snap.hasCaptains {
-			st.Captains, st.UnrecordedCaptains = snap.captains, snap.unrecorded
+			st.ShowCaptains(snap.captains)
+			st.UnrecordedCaptains = snap.unrecorded
 		}
 		if snap.hasStates {
 			st.SetIssueStates(snap.issueStates)
@@ -2047,7 +2047,7 @@ func (b *clientBackend) tellOfRequest(st *state.AppState, req protocol.RuntimeRe
 	if player != nil && st.Preferences.CompletionSound != "" {
 		player.Play("knock")
 	}
-	b.notifyUser(st, req.ThreadID, req.Key(), "Nova needs your input", requestText(req), st.CardOnScreen() == req.Key())
+	b.notifyUser(st, req.ThreadID, req.Key(), notice.NeedsInput, requestText(req), st.CardOnScreen() == req.Key())
 }
 
 // requestText says in a notification what a request asks for, but not with the
@@ -2236,20 +2236,13 @@ func howRunEnded(ctx context.Context, cli *client.Client, threadID string, end t
 }
 
 func (b *clientBackend) tellOfRunEnd(st *state.AppState, threadID string, status protocol.RunStatus, errText string) {
-	title := "Turn completed"
-	body := "Your agent finished its run."
-	if st.QuietRunEnd(threadID, status) {
+	title, ok := st.TellsRunEnd(threadID, status)
+	if !ok {
 		return
 	}
-	switch status {
-	case protocol.RunStatusCompleted:
-	case protocol.RunStatusFailed:
-		title = "Run failed"
-		if errText != "" {
-			body = errText
-		}
-	default:
-		return
+	body := "Your agent finished its run."
+	if status == protocol.RunStatusFailed && errText != "" {
+		body = errText
 	}
 	b.mu.RLock()
 	phone := b.phone
@@ -3658,8 +3651,7 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 			threads := res.Threads
 			r.noteTurnEnds(cli, threads)
 			r.dispatchCDC(protocol.TableThreads, func() {
-				r.state.Threads = threads
-				r.state.ThreadsSeq++
+				r.state.ShowThreads(threads)
 				tabChanged := syncOpenTabTitles(r.state)
 				r.state.SyncPendingThreadFlags()
 				r.backend.syncTray()
@@ -3673,7 +3665,7 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 			subagents := subs.Threads
 			r.noteTurnEnds(cli, subagents)
 			r.dispatchCDC("subagents", func() {
-				r.state.Subagents = subagents
+				r.state.ShowSubagents(subagents)
 				r.state.Touch(state.DomainThreads)
 			})
 		}
@@ -3685,7 +3677,8 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 			captains := caps.Captains
 			r.noteTurnEnds(cli, captains)
 			r.dispatchCDC("captains", func() {
-				r.state.Captains, r.state.UnrecordedCaptains = captains, caps.Unrecorded
+				r.state.ShowCaptains(captains)
+				r.state.UnrecordedCaptains = caps.Unrecorded
 				r.state.SyncPendingThreadFlags()
 				r.backend.syncTray()
 			})

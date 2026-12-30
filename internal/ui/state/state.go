@@ -1728,8 +1728,13 @@ func (s *AppState) FindThread(id string) (*protocol.Thread, bool) {
 }
 
 // UpsertThread inserts or updates a thread in the local cache and refreshes
-// open tab titles. A subagent goes to Subagents, never Threads.
+// open tab titles. A subagent goes to Subagents, never Threads. A deleted thread
+// stays away: only a whole list of the hub can show it again.
 func (s *AppState) UpsertThread(th protocol.Thread) {
+	if s.ThreadDeleted(th.ID) {
+		return
+	}
+	th = s.latest(th)
 	if th.Kind == protocol.ThreadKindSubagent {
 		if idx := slices.IndexFunc(s.Subagents, func(c protocol.Thread) bool { return c.ID == th.ID }); idx >= 0 {
 			s.Subagents[idx] = th
@@ -1771,12 +1776,7 @@ func (s *AppState) RemoveThread(id string) {
 		return
 	}
 	delete(s.PendingLaunches, id)
-	s.Threads = slices.DeleteFunc(s.Threads, func(th protocol.Thread) bool { return th.ID == id })
-	s.Captains = slices.DeleteFunc(s.Captains, func(th protocol.Thread) bool { return th.ID == id })
-	s.Subagents = slices.DeleteFunc(s.Subagents, func(th protocol.Thread) bool { return th.ID == id })
-	s.Archived.List = slices.DeleteFunc(s.Archived.List, func(th protocol.Thread) bool { return th.ID == id })
-	s.Archived.removed++
-	s.forgetRead(id)
+	s.ForgetThread(id)
 	delete(s.ThreadErrors, id)
 	delete(s.UnsentMessages, id)
 	delete(s.ActiveReplyActions, id)
@@ -2048,31 +2048,17 @@ func (s *AppState) FailPendingLaunch(pendingID string, errMsg string) {
 }
 
 // SetThreadStatus updates Status (and clears LastError when leaving the error
-// state) across both Threads and Captains caches for threadID.
+// state) in every copy of the thread.
 func (s *AppState) SetThreadStatus(threadID string, status protocol.ThreadStatus) {
 	if s == nil || threadID == "" {
 		return
 	}
-	now := time.Now()
-	clearErr := status != protocol.ThreadStatusError
-	for i := range s.Threads {
-		if s.Threads[i].ID == threadID {
-			s.Threads[i].Status = status
-			if clearErr {
-				s.Threads[i].LastError = ""
-			}
-			s.Threads[i].UpdatedAt = now
+	s.updateThreadCopies(threadID, func(th *protocol.Thread) {
+		th.Status = status
+		if status != protocol.ThreadStatusError {
+			th.LastError = ""
 		}
-	}
-	for i := range s.Captains {
-		if s.Captains[i].ID == threadID {
-			s.Captains[i].Status = status
-			if clearErr {
-				s.Captains[i].LastError = ""
-			}
-			s.Captains[i].UpdatedAt = now
-		}
-	}
+	})
 	s.Touch(DomainThreads)
 }
 
@@ -2199,6 +2185,8 @@ func errorMatchesAny(lower string, needles ...string) bool {
 func ErrorRecoveryHint(errMsg string) string {
 	lower := strings.ToLower(strings.TrimSpace(errMsg))
 	switch {
+	case strings.Contains(lower, "git could not clone") && errorMatchesAny(lower, "no space left on device", "disk quota exceeded"):
+		return "The disk is full. Free some space or use a machine with a larger disk, then retry."
 	case isGitCloneError(lower):
 		return "Could not clone the repository. Check your Git access (run gh auth login for GitHub) and repository URL, then retry."
 	case errorMatchesAny(lower, "not found in path", "provider binary not available", "unregistered"):
@@ -2217,7 +2205,7 @@ func ErrorRecoveryHint(errMsg string) string {
 // isGitCloneError reports whether lower (a lowercased error) comes from
 // cloning a repository rather than from a provider or an unreachable host.
 func isGitCloneError(lower string) bool {
-	if errorMatchesAny(lower, "git clone", "could not read username",
+	if errorMatchesAny(lower, "git clone", "git could not clone", "could not read username",
 		"permission denied (publickey)", "host key verification failed", "repository not found") {
 		return true
 	}
@@ -2598,13 +2586,53 @@ func (s *AppState) ApplyMessageList(threadID string, res protocol.MessageListRes
 
 	items := make([]protocol.TurnItem, len(res.TurnItems))
 	copy(items, res.TurnItems)
+	itemIDs := make(map[string]struct{}, len(items))
+	for _, it := range items {
+		if it.ID != "" {
+			itemIDs[it.ID] = struct{}{}
+		}
+	}
+	var keptOlderItems []protocol.TurnItem
+	var olderMsgIDs, olderRunIDs map[string]bool
+	var oldestKept time.Time
+	hasAllOlder := s.earlierThan[threadID] == ""
+	if len(older) > 0 {
+		olderMsgIDs = make(map[string]bool, len(older))
+		olderRunIDs = make(map[string]bool, len(older))
+		for i, m := range older {
+			olderMsgIDs[m.ID] = true
+			if m.RunID != "" {
+				olderRunIDs[m.RunID] = true
+			}
+			if i == 0 || m.CreatedAt.Before(oldestKept) {
+				oldestKept = m.CreatedAt
+			}
+		}
+	}
 	for _, cur := range s.ActiveTurnItems[threadID] {
-		if cur.Phase != protocol.TurnPhaseRunning && cur.Phase != protocol.TurnPhaseForming {
+		if cur.ID != "" {
+			if _, exists := itemIDs[cur.ID]; exists {
+				continue
+			}
+		}
+		if cur.Phase == protocol.TurnPhaseRunning || cur.Phase == protocol.TurnPhaseForming {
+			if cur.ID != "" {
+				itemIDs[cur.ID] = struct{}{}
+			}
+			items = append(items, cur)
 			continue
 		}
-		if !slices.ContainsFunc(items, func(it protocol.TurnItem) bool { return it.ID == cur.ID }) {
-			items = append(items, cur)
+		if len(older) > 0 && ((cur.MessageID != "" && olderMsgIDs[cur.MessageID]) ||
+			(cur.MessageID == "" && cur.RunID != "" && olderRunIDs[cur.RunID]) ||
+			(cur.MessageID == "" && (hasAllOlder || !cur.CreatedAt.Before(oldestKept)) && (oldestIncoming.IsZero() || cur.CreatedAt.Before(oldestIncoming)))) {
+			if cur.ID != "" {
+				itemIDs[cur.ID] = struct{}{}
+			}
+			keptOlderItems = append(keptOlderItems, cur)
 		}
+	}
+	if len(keptOlderItems) > 0 {
+		items = append(keptOlderItems, items...)
 	}
 	s.ActiveTurnItems[threadID] = items
 
@@ -2753,9 +2781,45 @@ func (s *AppState) MergeOlderPage(threadID string, page protocol.MessageListResu
 	from := s.earlierThan[threadID]
 	delete(s.earlierThan, threadID)
 	s.MergeOlderMessages(threadID, page.Messages)
+	s.mergeOlderTurnItems(threadID, page.TurnItems)
 	if msgs := s.ActiveMessages[threadID]; page.HasMore && len(msgs) > 0 && msgs[0].ID != from {
 		s.NoteEarlierMessages(threadID)
 	}
+}
+
+func (s *AppState) mergeOlderTurnItems(threadID string, older []protocol.TurnItem) {
+	if threadID == "" || len(older) == 0 {
+		return
+	}
+	existing := s.ActiveTurnItems[threadID]
+	have := make(map[string]struct{}, len(existing))
+	for _, it := range existing {
+		if it.ID != "" {
+			have[it.ID] = struct{}{}
+		}
+	}
+	added := make([]protocol.TurnItem, 0, len(older))
+	for _, it := range older {
+		if it.ID != "" {
+			if _, exists := have[it.ID]; exists {
+				continue
+			}
+			have[it.ID] = struct{}{}
+		}
+		added = append(added, it)
+	}
+	if len(added) == 0 {
+		return
+	}
+	merged := append(added, existing...)
+	slices.SortStableFunc(merged, func(a, b protocol.TurnItem) int {
+		if c := a.CreatedAt.Compare(b.CreatedAt); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.Ordinal, b.Ordinal)
+	})
+	s.ActiveTurnItems[threadID] = merged
+	s.Touch(DomainMessages)
 }
 
 // NoteEarlierMessages says that the hub has messages from before the oldest one
@@ -2916,6 +2980,8 @@ func (s *AppState) UpdateThreadCopies(threadID string, fn func(*protocol.Thread)
 	return found
 }
 
+// updateThreadCopies edits every copy of a thread. fn leaves UpdatedAt alone:
+// only the hub dates a thread, or its next answers might count as older.
 func (s *AppState) updateThreadCopies(threadID string, fn func(*protocol.Thread)) bool {
 	if threadID == "" {
 		return false
@@ -3790,7 +3856,6 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 		if th, ok := s.KnownThread(tid); ok && endedRunID != "" && th.ActiveRunID != "" && th.ActiveRunID != endedRunID {
 			return
 		}
-		now := time.Now()
 		nextStatus := protocol.ThreadStatusIdle
 		var runErr string
 		if d.RunEnd != nil && d.RunEnd.Status == protocol.RunStatusFailed {
@@ -3833,7 +3898,6 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 			} else {
 				th.LastError = ""
 			}
-			th.UpdatedAt = now
 		}
 		s.updateThreadCopies(tid, applyRunEnd)
 		if d.RunEnd != nil && d.RunEnd.Status == protocol.RunStatusCompleted && s.Sound != nil && s.Preferences.CompletionSound != "" && !s.QuietRunEnd(tid, d.RunEnd.Status) {
@@ -3841,9 +3905,7 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 		}
 
 	case protocol.DeltaTurnStart:
-		if th, ok := s.FindThread(tid); ok {
-			th.Status = protocol.ThreadStatusWorking
-		}
+		s.updateThreadCopies(tid, func(th *protocol.Thread) { th.Status = protocol.ThreadStatusWorking })
 		if d.TurnStart != nil && d.TurnStart.MessageID != "" {
 			s.completeStreamingAssistantMessages(tid, d.RunID)
 			s.ensureAssistantMessage(tid, d.RunID, d.TurnStart.MessageID, d.Timestamp)
@@ -3872,9 +3934,11 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 			}
 			s.turnEndedMessages[tid][msg.ID] = true
 		}
-		if th, ok := s.FindThread(tid); ok && th.Status == protocol.ThreadStatusWorking {
-			th.Status = protocol.ThreadStatusIdle
-		}
+		s.updateThreadCopies(tid, func(th *protocol.Thread) {
+			if th.Status == protocol.ThreadStatusWorking {
+				th.Status = protocol.ThreadStatusIdle
+			}
+		})
 
 	case protocol.DeltaTextDelta:
 		if d.Text == nil {
@@ -4014,16 +4078,22 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 			return
 		}
 		gc := d.GitChange
-		for i := range s.Threads {
-			if s.Threads[i].WorktreePath != "" && s.Threads[i].WorktreePath == gc.WorktreePath && s.SameHost(s.Threads[i].HostID, d.HostID) {
+		show := func(th *protocol.Thread) {
+			if th.WorktreePath != "" && th.WorktreePath == gc.WorktreePath && s.SameHost(th.HostID, d.HostID) {
 				if gc.Branch != "" {
-					s.Threads[i].Branch = gc.Branch
+					th.Branch = gc.Branch
 				}
 				if gc.DiffStat != nil {
 					ds := *gc.DiffStat
-					s.Threads[i].DiffStat = &ds
+					th.DiffStat = &ds
 				}
 			}
+		}
+		for i := range s.Threads {
+			show(&s.Threads[i])
+		}
+		for _, th := range s.read.byID {
+			show(th)
 		}
 		if s.OnGitChange != nil {
 			s.OnGitChange(*gc)

@@ -42,11 +42,11 @@ func TestArchivedNotice(t *testing.T) {
 	st := state.NewAppState(h)
 	st.Connection = state.ConnConnected
 	list := func() { // as after any change of threads
-		st.Threads = []protocol.Thread{{ID: "other"}}
+		threads := []protocol.Thread{{ID: "other"}}
 		if !h.th.Archived {
-			st.Threads = append(st.Threads, h.th)
+			threads = append(threads, h.th)
 		}
-		st.ThreadsSeq++
+		st.ShowThreads(threads)
 		st.Touch(state.DomainThreads)
 	}
 	list()

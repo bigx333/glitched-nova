@@ -1820,6 +1820,11 @@ func mobileGalleryScenes() []mobileScene {
 			g.tt.Resize(320, 640)
 			g.tt.SetInsets(47, 0, 300, 0)
 		})},
+		{name: "shell-menu", setup: shellScene(listedShell+"term_a", func(g *mobileGallery) {
+			g.tt.Resize(320, 640)
+			perHub(g.sh, newShellsUI).menu.Set(true)
+		})},
+		{name: "shell-small", setup: shellScene(listedShell+"term_a", func(g *mobileGallery) { g.tt.Resize(320, 640) })},
 		{name: "shell-ctrl", setup: shellScene(listedShell+"term_a", func(g *mobileGallery) {
 			perHub(g.sh, newShellsUI).open[listedShell+"term_a"].HoldCtrl(true)
 		})},

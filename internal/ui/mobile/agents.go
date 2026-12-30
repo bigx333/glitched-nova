@@ -850,6 +850,9 @@ func launchMobileCaptain(st *state.AppState, s *Shell) {
 		return
 	}
 	p := s.newCaptainParams(st)
+	if st.IsCloudProviderHost(hostID) { // As thread.launchBranch.
+		p.BaseBranch = s.NewCaptainWork.on(st, protocol.ThreadCreateParams{HostID: hostID, ProjectID: projID}).BaseBranch
+	}
 	params := protocol.CaptainCreateParams{
 		Title:          title,
 		HostID:         hostID,

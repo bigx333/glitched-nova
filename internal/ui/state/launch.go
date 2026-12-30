@@ -197,6 +197,12 @@ func (s *AppState) ApplyLaunch(l protocol.Launch) {
 		if l.Thread == nil {
 			return
 		}
+		if s.ThreadDeleted(l.Thread.ID) { // before this client heard of the launch
+			if pl != nil {
+				s.RemoveThread(l.ID)
+			}
+			return
+		}
 		if s.launchedThreads == nil {
 			s.launchedThreads = make(map[string]string)
 		}
@@ -340,6 +346,7 @@ func (s *AppState) showPendingLaunch(pl *PendingLaunch) {
 		}
 		s.ThreadErrors[pl.ID] = pl.Error
 	}
+	delete(s.read.deleted, pl.ID) // The placeholder comes back with its launch.
 	s.UpsertThread(th)
 	if prompt := strings.TrimSpace(pl.InitialPrompt); (prompt != "" || len(pl.Attachments) > 0) && len(s.ActiveMessages[pl.ID]) == 0 {
 		s.ActiveMessages[pl.ID] = []protocol.Message{{

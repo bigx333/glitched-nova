@@ -167,7 +167,7 @@ func TestPhonePullShowsItsArtifacts(t *testing.T) {
 	be.pulls[1].LinkedThreadID = "th-1"
 	st.Pulls = be.pulls
 	sh.openPage(pullsPage, be.pulls[1].ID)
-	advanceFrames(tt, 500*time.Millisecond)
+	shows(t, tt, "light.png")
 	st.Touch(state.DomainData)
 	advanceFrames(tt, 500*time.Millisecond)
 	wantTexts(t, tt, "Artifacts", "light.png")
@@ -345,12 +345,13 @@ func TestPhonePullAsksForArtifactsOfItsProjectOnceKnown(t *testing.T) {
 	pr.LinkedThreadID, pr.ProjectID = "th-1", ""
 	st.Pulls = []protocol.PullRequest{pr}
 	sh.openPage(pullsPage, pr.ID)
-	advanceFrames(tt, 300*time.Millisecond)
+	// The hub answers in its own time, which frames don't wait for.
+	shows(t, tt, "light.png")
 	pr.ProjectID = "proj-1"
 	st.Pulls = []protocol.PullRequest{pr}
 	st.Touch(state.DomainData)
-	advanceFrames(tt, 300*time.Millisecond)
-	wantTexts(t, tt, "light.png")
+	advanceFrames(tt, 300*time.Millisecond) // The files of before are gone.
+	shows(t, tt, "light.png")
 	hub.mu.Lock()
 	defer hub.mu.Unlock()
 	if n := len(hub.asked); n != 2 || hub.asked[0].ThreadID != "th-1" || hub.asked[1].ProjectID != "proj-1" {
@@ -549,6 +550,36 @@ func TestPhoneIssuesTabWaitsForTheIssues(t *testing.T) {
 	st.Touch(state.DomainData)
 	advanceFrames(tt, 200*time.Millisecond)
 	wantTexts(t, tt, "No issues yet")
+}
+
+// Crew that switches its branch shows the new one's pull request, also when no
+// list has the crew any more.
+func TestPhoneLinkedFollowsTheBranchOfCrew(t *testing.T) {
+	be, st, sh, tt := pullsPhone(t)
+	be.pulls[0].LinkedThreadID, be.pulls[0].HeadBranch = "", "moved"
+	st.Pulls, st.CaptainRosters = be.pulls, nil
+	st.Backend = &crewHub{phonePullHub: be}
+	sh.openPage(linkedPage, st.Captains[0].ID)
+	advanceFrames(tt, 500*time.Millisecond)
+	wantNoTexts(t, tt, be.pulls[0].Title)
+	threads := st.Threads
+	// A single answer is ahead of the list.
+	st.ShowThreads(append(slices.Clone(threads), protocol.Thread{ID: "kid", Branch: "old"}))
+	st.NoteCrewRead("th-1", state.CrewRead{Children: []protocol.Thread{{ID: "kid", Branch: "moved", UpdatedAt: time.Now()}}})
+	advanceFrames(tt, 300*time.Millisecond)
+	wantTexts(t, tt, be.pulls[0].Title)
+	st.NoteCrewRead("th-1", state.CrewRead{Children: []protocol.Thread{{ID: "kid", UpdatedAt: time.Now()}}})
+	advanceFrames(tt, 300*time.Millisecond)
+	wantNoTexts(t, tt, be.pulls[0].Title)
+	st.ShowThreads(append(slices.Clone(threads), protocol.Thread{ID: "kid", Branch: "moved", UpdatedAt: time.Now()}))
+	st.ShowThreads(threads)
+	st.Touch(state.DomainThreads)
+	advanceFrames(tt, 300*time.Millisecond)
+	wantTexts(t, tt, be.pulls[0].Title)
+	st.RemoveThread("kid")
+	st.Touch(state.DomainThreads)
+	advanceFrames(tt, 300*time.Millisecond)
+	wantNoTexts(t, tt, be.pulls[0].Title)
 }
 
 // A read belongs to the machine that the Captain was on, and to the page.
