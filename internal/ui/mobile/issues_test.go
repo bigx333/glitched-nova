@@ -228,6 +228,9 @@ func TestPhoneIssuesStates(t *testing.T) {
 	wantTexts(t, tt, "Loading issues…")
 	set(nil, nil, state.ConnDisconnected)
 	wantTexts(t, tt, "Not connected to the hub")
+	set(nil, phoneIssueStates(), state.ConnConnected) // the states came, the issues didn't
+	wantTexts(t, tt, "Loading issues…")
+	st.SetIssues(nil)
 	set(nil, phoneIssueStates(), state.ConnConnected)
 	wantTexts(t, tt, "No issues yet")
 	set(phoneIssues(), phoneIssueStates(), state.ConnReconnecting)
