@@ -297,8 +297,7 @@ func (m *launchManager) dismissCrew(threadID string, none bool) bool {
 }
 
 // stoppedCrew reports whether the start of a crew thread was stopped. A thread
-// that turns up all the same, once its machine is back, is
-// archived.
+// that turns up all the same, once its machine is back, is archived.
 func (m *launchManager) stoppedCrew(threadID string) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()

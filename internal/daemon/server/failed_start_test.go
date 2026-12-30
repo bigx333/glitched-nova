@@ -241,33 +241,12 @@ func TestACaptainOnAVMEndsARetry(t *testing.T) {
 	}
 }
 
-// The hub can have a copy of the thread, which nothing may touch in its place.
-func TestEndingALostStartSparesACopy(t *testing.T) {
-	ctx := t.Context()
-	f := newLostStart(t, nil)
-	copied := createOn(t, f.hub, protocol.ThreadCreateParams{ID: f.id})
-	_, err := f.app.ThreadArchive(ctx, protocol.ThreadToggleParams{ID: f.id, Value: true})
-	wantOK(t, "archiving it", err)
-	if th := f.checkStays(t); !th.Archived {
-		t.Error("the thread isn't archived")
-	}
-	_, err = f.app.ThreadDelete(ctx, f.id)
-	wantOK(t, "deleting it", err)
-	if _, err := f.machine.Store().GetThread(ctx, f.id); !errors.Is(err, store.ErrNotFound) {
-		t.Errorf("the thread is still there: %v", err)
-	}
-	if th, err := f.hub.Store().GetThread(ctx, f.id); err != nil || th.Archived || th.Title != copied.Title {
-		t.Errorf("the copy = %+v, %v", th, err)
-	}
-}
-
 // Who stops a start that runs wants no thread. One that was made all the same is
 // archived once, whatever is in it. Only the user deletes it.
 func TestStoppingAStartArchives(t *testing.T) {
-	for what, c := range map[string]struct{ noPrompt, copied bool }{
-		"with a prompt":     {},
-		"without a prompt":  {noPrompt: true},
-		"a copy on the hub": {copied: true},
+	for what, c := range map[string]struct{ noPrompt bool }{
+		"with a prompt":    {},
+		"without a prompt": {noPrompt: true},
 	} {
 		t.Run(what, func(t *testing.T) {
 			ctx := t.Context()
@@ -280,9 +259,6 @@ func TestStoppingAStartArchives(t *testing.T) {
 					t.Error(err)
 				}
 				f.work(t)
-				if c.copied {
-					createOn(t, f.hub, protocol.ThreadCreateParams{ID: f.id})
-				}
 			})
 			eventually(t, 20*time.Second, func() bool {
 				f.hub.CollectCrew(ctx, f.host.ID)
@@ -308,11 +284,6 @@ func TestStoppingAStartArchives(t *testing.T) {
 			wantOK(t, "deleting it", err)
 			if _, err := f.machine.Store().GetThread(ctx, f.id); !errors.Is(err, store.ErrNotFound) {
 				t.Errorf("the thread is still there: %v", err)
-			}
-			if c.copied {
-				if th, err := f.hub.Store().GetThread(ctx, f.id); err != nil || th.Archived {
-					t.Errorf("the copy = %+v, %v", th, err)
-				}
 			}
 		})
 	}
@@ -478,4 +449,82 @@ func TestAThreadWhoseFirstMessageFailsStays(t *testing.T) {
 	if err != nil || !slices.ContainsFunc(msgs.Messages, func(m protocol.Message) bool { return m.Role == protocol.RoleUser && m.Text == p.Prompt }) {
 		t.Errorf("messages = %+v, %v", msgs, err)
 	}
+}
+
+// The same on the hub itself, for a Captain on a VM and for one here.
+func TestCrewOnTheHubWhoseFirstMessageFails(t *testing.T) {
+	ctx := t.Context()
+	f := newVMCaptainFixture(t, 0)
+	sql := func(text string) {
+		t.Helper()
+		if _, err := f.hub.Store().WriteTx(ctx, []sqlite.Statement{{SQL: text}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	taken := func(id string) string {
+		return `CREATE TRIGGER taken AFTER INSERT ON threads BEGIN
+			INSERT INTO command_receipts (command_id, thread_id, command_type, accepted_at) VALUES ('crew:' || ` + id + ` || ':prompt', NEW.id, 'other', 1); END`
+	}
+	has := func(id, text string) {
+		t.Helper()
+		msgs, err := f.hub.Store().ListMessages(ctx, protocol.MessageListParams{ThreadID: id})
+		if err != nil || !slices.ContainsFunc(msgs.Messages, func(m protocol.Message) bool { return m.Role == protocol.RoleUser && m.Text == text }) {
+			t.Errorf("messages = %+v, %v; want %q", msgs, err, text)
+		}
+	}
+	start := func(title string) (protocol.CrewStartParams, *protocol.CrewStartResult, error) {
+		p := crewParams(title)
+		p.HostID, p.WorktreeMode, p.ProjectID = "local", "scratch", ""
+		res, err := f.agent.CaptainCrewStart(ctx, p)
+		return p, res, err
+	}
+
+	sql(taken("NEW.id"))
+	p, res, err := start("Painter")
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitLaunch(t, f.app, p.ID, protocol.LaunchFailed)
+	sql(`DROP TRIGGER taken`)
+	id := res.Thread.ID
+	for name, by := range map[string]*client.Client{"the user": f.app, "the Captain": f.agent} {
+		if th, err := by.ThreadGet(ctx, id); err != nil || th.LastError != "" {
+			t.Errorf("%s gets %+v, %v; want the thread itself", name, th, err)
+		}
+		_, err := by.MessageSend(ctx, protocol.MessageSendParams{ThreadID: id, Text: "Use red, says " + name})
+		wantOK(t, "a message of "+name, err)
+		has(id, "Use red, says "+name)
+	}
+	_, err = f.app.ThreadArchive(ctx, protocol.ThreadToggleParams{ID: id, Value: true})
+	wantOK(t, "archiving it", err)
+	if th, err := f.hub.Store().GetThread(ctx, id); err != nil || !th.Archived {
+		t.Errorf("the thread = %+v, %v", th, err)
+	}
+
+	sql(`CREATE TRIGGER full BEFORE INSERT ON threads BEGIN SELECT RAISE(ABORT, 'no room'); END`)
+	if p, res, err = start("Tester"); err != nil {
+		t.Fatal(err)
+	}
+	waitLaunch(t, f.app, p.ID, protocol.LaunchFailed)
+	sql(`DROP TRIGGER full`)
+	_, err = f.app.ThreadArchive(ctx, protocol.ThreadToggleParams{ID: res.Thread.ID, Value: true})
+	wantOK(t, "archiving one that was never made", err)
+	if l := launchByID(t, f.app, p.ID); l != nil {
+		t.Errorf("its start is still there: %+v", l)
+	}
+
+	p = crewParams("Writer")
+	p.HostID, p.WorktreeMode = "local", "scratch"
+	sql(taken("'" + p.ID + "'"))
+	here := f.crewFixture.agent(t, f.captain.ID)
+	_, err = here.CaptainCrewStart(ctx, p)
+	sql(`DROP TRIGGER taken`)
+	crew, lerr := f.hub.Store().ListCaptainCrew(ctx, f.captain.ID)
+	if lerr != nil || len(crew) != 1 {
+		t.Fatalf("crew = %+v, %v", crew, lerr)
+	}
+	wantRefusal(t, "a start on the Captain's own machine", err, protocol.ErrCodeInternal, "Thread "+crew[0].ID+" is there")
+	_, err = here.MessageSend(ctx, protocol.MessageSendParams{ThreadID: crew[0].ID, Text: p.Prompt})
+	wantOK(t, "the message after that", err)
+	has(crew[0].ID, p.Prompt)
 }

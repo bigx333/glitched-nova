@@ -575,7 +575,9 @@ func (s *Server) startCrewHere(ctx context.Context, p protocol.CrewStartParams, 
 	// The rules above were checked. What follows isn't the agent's own doing.
 	ctx = withRPCScope(ctx, protocol.ScopeFull)
 	th, runID, err := s.createCrewRow(ctx, "crew:"+p.ID, c, p.Prompt)
-	if err != nil {
+	if err != nil && th.ID != "" {
+		return nil, protocol.NewRPCError(protocol.ErrCodeInternal, fmt.Sprintf("Thread %s is there, but without its first message. Send it that with crew_message instead of starting another thread. The message failed: %s", th.ID, mapRPCError(err).Message), false)
+	} else if err != nil {
 		return nil, err
 	}
 	place := s.crewPlaceOn(ctx, "", th.ID, nil)
@@ -996,9 +998,12 @@ func (s *Server) endStart(ctx context.Context, threadID string) (th protocol.Thr
 		return th, "", true
 	}
 	hostID = s.resolveThreadHost(ctx, threadID)
-	if starts && s.isRemoteHost(hostID) {
-		err := s.proxyTypedRPC(ctx, hostID, protocol.MethodThreadGet, protocol.IDParams{ID: threadID}, nil)
-		if isPeerNotFound(err) && s.launches.dismissCrew(threadID, true) {
+	if starts {
+		_, err := s.store.GetThread(ctx, threadID)
+		if s.isRemoteHost(hostID) {
+			err = s.proxyTypedRPC(ctx, hostID, protocol.MethodThreadGet, protocol.IDParams{ID: threadID}, nil)
+		}
+		if (isPeerNotFound(err) || errors.Is(err, store.ErrNotFound)) && s.launches.dismissCrew(threadID, true) {
 			return th, "", true
 		}
 	}
@@ -1022,8 +1027,6 @@ func (s *Server) archiveStoppedCrew(threadID string) {
 		}
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(s.bgCtx), time.Minute)
 		defer cancel()
-		// Both go to where it is now.
-		ctx = context.WithValue(ctx, callTargetsKey{}, []callTarget{{ID: threadID, HostID: s.resolveThreadHost(ctx, threadID)}})
 		err := s.callLocal(ctx, protocol.MethodThreadStop, protocol.ThreadStopParams{ThreadID: threadID}, nil)
 		if err == nil {
 			err = s.callLocal(ctx, protocol.MethodThreadArchive, protocol.ThreadToggleParams{ID: threadID, Value: true}, nil)
