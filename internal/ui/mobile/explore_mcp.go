@@ -129,7 +129,7 @@ func renderMCPServer(st *state.AppState, s *Shell, id string) {
 func renderMCPSheet(st *state.AppState, s *Shell) {
 	es := perHub(s, newExploreUI)
 	busy := func() bool { return es.sending.Has(state.MCPAdding(es.name.Get()))() }
-	Sheet(es.form, SheetSpec{Detents: []float32{0.92}, Label: "MCP server form"}, func() {
+	Sheet(s, es.form, SheetSpec{Detents: []float32{0.92}, Label: "MCP server form"}, func() {
 		// The button is up here, so that the keyboard leaves room for the text.
 		ui.Row().Style(style.Width(style.Fill), style.Padding(0, ScreenMargin, 8, ScreenMargin), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 			Label(SheetTitle, "Add MCP server", style.Color{}).Style(style.Grow(1), style.Basis(0)).Role(ui.RoleHeading).Level(1)

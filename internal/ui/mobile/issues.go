@@ -218,7 +218,7 @@ func renderIssuesTab(st *state.AppState, s *Shell) {
 			})
 			ui.Show(is.picking.on.Get, func() { renderIssuePickBar(s, view, picked) })
 		})
-		renderIssuePickSheet(st, is, picked)
+		renderIssuePickSheet(st, s, is, picked)
 		ui.Show(func() bool { return !is.picking.on.Get() }, func() {
 			addButton("mobile-issues-fab", "New issue", func() { openIssueForm(st, is, "") })
 		})
@@ -818,7 +818,7 @@ func openIssueForm(st *state.AppState, is *issuesUI, id string) {
 
 func renderIssueFormSheet(st *state.AppState, s *Shell) {
 	is := s.issues
-	Sheet(is.formSheet, SheetSpec{Detents: []float32{0.92}, Label: "Issue form"}, func() {
+	Sheet(s, is.formSheet, SheetSpec{Detents: []float32{0.92}, Label: "Issue form"}, func() {
 		ui.DynamicOn(is.formFor.Get, func(key string) {
 			if f := is.forms[key]; f != nil {
 				renderIssueForm(st, is, key, f)

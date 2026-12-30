@@ -546,7 +546,7 @@ func threadRow(st *state.AppState, p theme.Palette, th protocol.Thread, title st
 
 func renderSnoozeSheet(st *state.AppState, s *Shell) {
 	c := ui.Current()
-	Sheet(s.snoozeSheetSig, SheetSpec{
+	Sheet(s, s.snoozeSheetSig, SheetSpec{
 		Detents: []float32{0.52},
 		Title:   "Snooze thread",
 	}, func() {

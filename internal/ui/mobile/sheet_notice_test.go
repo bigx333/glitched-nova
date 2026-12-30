@@ -240,6 +240,65 @@ func TestToastAboveSheets(t *testing.T) {
 	})
 }
 
+// A toast is in the part of the window that the keyboard leaves, also where that
+// is hardly higher than the toast.
+func TestToastFitsAboveTheKeyboard(t *testing.T) {
+	const title = "Create file failed"
+	why := strings.Repeat("The name is taken. ", 40)
+	for _, at := range []string{"a page", "a chat", "a tall sheet", "a short sheet"} {
+		for _, keyboard := range []float32{180, 250} {
+			t.Run(fmt.Sprintf("%s, %v", at, keyboard), func(t *testing.T) {
+				_, st, sh, tt := captainPhone(t)
+				if at != "a tall sheet" {
+					sh.newCaptainSheetSig.Set(false)
+				}
+				switch at {
+				case "a chat":
+					messagesLoaded(st, sh, "th-1")
+					sh.openThread(st, "th-1")
+				case "a short sheet":
+					sh.openPage(drivePage, "")
+					advanceFrames(tt, time.Second)
+					perHub(sh, newDriveUI).newSheet.Set(true)
+				}
+				tt.Resize(568, 320)
+				tt.SetInsets(0, 0, keyboard, 0)
+				advanceFrames(tt, time.Second)
+				st.PushToast(state.ToastError, title, why)
+				advanceFrames(tt, time.Second)
+				const padding = 10
+				fits := func(when, last string) {
+					t.Helper()
+					top, end := findRect(t, tt, title), findRect(t, tt, last)
+					if top.Y < padding-1 || end.Y+end.H > 320-keyboard-padding+1 {
+						t.Errorf("%s its texts are from %+v to %+v, the keyboard from %v", when, top, end, 320-keyboard)
+					}
+				}
+				fits("at first", why)
+				tapByLabel(t, tt, title)
+				advanceFrames(tt, time.Second)
+				if !st.ToastOpen(st.Toasts[0].ID) {
+					t.Fatal("the tap didn't show the whole text")
+				}
+				fits("opened", title)
+			})
+		}
+	}
+}
+
+// The Shell knows the sheets of its window, and only while they are open.
+func TestShellKnowsItsOpenSheets(t *testing.T) {
+	_, _, sh, tt := captainPhone(t)
+	_, _, other, _ := faultRig(t)
+	if n, m := len(sh.sheets.Peek().list), len(other.sheets.Peek().list); n != 1 || m != 0 {
+		t.Fatalf("%d sheets are open, and %d in the other window", n, m)
+	}
+	tt.Close()
+	if n := len(sh.sheets.Peek().list); n != 0 {
+		t.Errorf("%d are open in a closed window", n)
+	}
+}
+
 // A toast moves in and out, on a page and over a sheet.
 func TestToastMoves(t *testing.T) {
 	for _, sheet := range []bool{false, true} {

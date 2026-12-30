@@ -73,7 +73,7 @@ func renderProjectHostSheet(st *state.AppState, s *Shell) {
 			s.projectSheetClosed()
 		}
 	})
-	Sheet(s.projectSheetSig, SheetSpec{
+	Sheet(s, s.projectSheetSig, SheetSpec{
 		Detents: []float32{0.92},
 		Label:   "Project and host",
 	}, func() {
@@ -1240,10 +1240,14 @@ func (s *Shell) startProjectAction(st *state.AppState, what string) (session int
 }
 
 // endProjectAction notes how the action went, and reports whether it did. Where
-// the user has left the tab or the machine it was for, a toast says it.
+// the user has left the tab or the machine it was for, a toast says it, and what
+// they do there now stays as it is.
 func (s *Shell) endProjectAction(st *state.AppState, session int, err error) bool {
 	s.ProjectActionBusy = false
-	if err != nil && (session != s.projectSheetSession || s.projectAddingAt != s.projectPlace(st)) {
+	if session == s.projectSheetSession && s.projectAddingAt != s.projectPlace(st) {
+		s.projectSheetSession++ // It isn't for this sheet any more, as if that had been closed.
+	}
+	if err != nil && session != s.projectSheetSession {
 		st.PushToast(state.ToastError, "Project not added", s.projectAdding+": "+err.Error())
 	} else if err != nil {
 		s.ProjectActionStatus, s.ProjectActionIsErr = err.Error(), true

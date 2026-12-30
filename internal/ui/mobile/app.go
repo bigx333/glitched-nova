@@ -44,6 +44,8 @@ const (
 // Shell holds persistent, mygo-vet-safe UI state for the mobile navigation
 // shell, composer, bottom sheets, onboarding/pairing form, and takeover drafts.
 type Shell struct {
+	sheets *ui.Signal[openSheets] // those that are open now
+
 	hubForms // what is dropped when the hub changes
 	// hubDrafts has what perHub keeps for the hubs that aren't in use, by ID.
 	hubDrafts map[string]map[reflect.Type]any
@@ -369,6 +371,9 @@ func (s *Shell) ensureSignals(st *state.AppState) {
 	}
 	if s.issues == nil {
 		s.issues = newIssuesUI()
+	}
+	if s.sheets == nil {
+		s.sheets = ui.NewSignalFunc(openSheets{}, nil)
 	}
 	if s.revSig == nil {
 		s.revSig = ui.NewSignal(uint64(0))
@@ -873,7 +878,7 @@ func RootView(st *state.AppState, s *Shell) ui.Element {
 		renderThreadMenu(st, s)
 		renderMessageSheet(st, s)
 		renderToolSheet(st, s)
-		renderConfirmSheet(st)
+		renderConfirmSheet(st, s)
 	})
 
 	return root
@@ -986,7 +991,7 @@ func renderTopLevelShell(st *state.AppState, s *Shell) {
 			})
 		}, func() {
 			ui.Show(onPage, func() { backButton(st, s, "mobile-page-back") }, func() {
-				ui.Show(func() bool { return s.activeTabSig.Get() == TabAgents }, func() { renderUsageButton(st, usageRoom) }, func() {
+				ui.Show(func() bool { return s.activeTabSig.Get() == TabAgents }, func() { renderUsageButton(st, s, usageRoom) }, func() {
 					ui.Row().Key("mobile-header-logo").Style(style.Width(HitMin), style.Height(HitMin), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
 						theme.AppLogo(24)
 					})
@@ -1964,24 +1969,24 @@ func (s *Shell) toastPlace() (top bool, offset float32) {
 	return false, TabBarHeight + 12
 }
 
-// toastSheetPlace says how far from the bottom of the window a toast floats while
-// a sheet is open in c, and the room that it has there: above the sheet if it
-// fits. A sheet as tall as the screen has its buttons in the row at its top or in
-// one at its bottom, and the toast floats above that.
-func toastSheetPlace(c *ui.Context) (offset, room float32, open bool) {
-	const fits, buttons = 72, 12 + HitMin + 8 + 12
-	safe, height := c.SafeArea().Get(), c.Size().Get().Height
+// toastOverSheet says how far from the bottom of the visible part of the window,
+// which is height high, a toast floats while a sheet is open: above the sheet if
+// it fits there. A sheet as tall as the screen has its buttons in the row at its
+// top or in one at its bottom, and the toast floats above that.
+func (s *Shell) toastOverSheet(c *ui.Context, height float32) (offset float32, open bool) {
+	const buttons = 12 + HitMin + 8 + 12
 	tall := float32(0)
-	for _, sheet := range openSheets.Get() {
-		if sheet.c == c {
-			tall, open = max(tall, sheet.tall()), true
-		}
+	for _, sheet := range s.sheets.Get().list {
+		tall, open = max(tall, sheet.tall()), true
 	}
-	if offset = height*tall + 8; height-safe.Top-offset < fits {
-		offset = safe.Bottom + buttons
+	if offset = max(c.Size().Get().Height*tall+8-c.SafeArea().Get().Bottom, 0); height-offset < toastRoom {
+		offset = buttons
 	}
-	return offset, height - safe.Top - offset, open
+	return offset, open
 }
+
+// toastRoom is about the height of a toast with a title and two lines.
+const toastRoom = 72
 
 // toastCut reports whether text needs more than lines at width.
 func toastCut(as TextStyle, text string, lines int, width float32) bool {
@@ -2023,43 +2028,54 @@ func renderMobileToast(st *state.AppState, s *Shell) {
 		}
 	})
 
+	// visible is the height that the bars and the keyboard leave.
+	safe := c.SafeArea()
+	visible := func() float32 { return max(c.Size().Get().Height-safe.Get().Top-safe.Get().Bottom, 0) }
+	// place says how far from the top or the bottom of that a toast floats.
+	place := func() (top bool, offset float32) {
+		_ = s.track()
+		_ = st.Track(state.DomainConnection, state.DomainNav)
+		if over, open := s.toastOverSheet(c, visible()); open {
+			return false, over
+		}
+		if !st.IsRemoteHub() && st.Connection != state.ConnConnected {
+			return false, 12
+		}
+		if top, offset = s.toastPlace(); !top && len(attentionThreads(st)) > 0 {
+			offset += needsYouBarHeight
+		}
+		return top, offset
+	}
+	// gap keeps that distance. It gives way where the toast wouldn't fit.
+	gap := func(atTop bool) {
+		ui.Box().Style(style.Shrink(1), style.MinHeight(0), style.Height(func() float32 {
+			if top, offset := place(); top == atTop {
+				return offset
+			}
+			return 0
+		}))
+	}
+
 	// The toasts are in a layer, made anew as a sheet opens to be above that. The
 	// slot is there also while it is empty, so that the first toast and the last
 	// one move in and out.
-	safe := c.SafeArea()
-	ui.DynamicOn(sheetsOpened.Get, func(int) {
+	ui.DynamicOn(func() int { return s.sheets.Get().opened }, func(int) {
 		ui.Overlay(func() {
 			slot := ui.Column().Key("mobile-toast-slot").
 				Style(style.Dynamic(func() style.Attr {
-					_ = s.track()
-					_ = st.Track(state.DomainConnection, state.DomainNav)
-					top, offset := false, float32(12)
-					if st.IsRemoteHub() || st.Connection == state.ConnConnected {
-						top, offset = s.toastPlace()
-						if !top && len(attentionThreads(st)) > 0 {
-							offset += needsYouBarHeight
-						}
+					justify := style.End
+					if top, _ := place(); top {
+						justify = style.Start
 					}
-					if top {
-						offset += safe.Get().Top
-					} else {
-						offset += safe.Get().Bottom
-					}
-					if over, _, open := toastSheetPlace(c); open {
-						top, offset = false, over
-					}
-					attrs := []style.Attr{
+					return style.Of(
 						style.Position(style.Absolute),
 						style.Left(ScreenMargin),
 						style.Right(ScreenMargin),
+						style.Top(safe.Get().Top),
+						style.Bottom(safe.Get().Bottom),
 						style.Align(style.Center),
-					}
-					if top {
-						attrs = append(attrs, style.Top(offset))
-					} else {
-						attrs = append(attrs, style.Bottom(offset))
-					}
-					return style.Of(attrs...)
+						style.Justify(justify),
+					)
 				})).
 				PassThrough(true)
 			type toastRenderKey struct {
@@ -2067,6 +2083,8 @@ func renderMobileToast(st *state.AppState, s *Shell) {
 				pal theme.Palette
 			}
 			slot.Children(func() {
+				gap(true)
+				defer gap(false)
 				ui.DynamicOn(func() toastRenderKey {
 					_ = st.Track(state.DomainToasts)
 					if len(st.Toasts) == 0 {
@@ -2091,17 +2109,12 @@ func renderMobileToast(st *state.AppState, s *Shell) {
 					case state.ToastError:
 						tone = theme.ToneDanger
 					}
-					top := false
-					if st.IsRemoteHub() || st.Connection == state.ConnConnected {
-						top, _ = s.toastPlace()
-					}
-					if ui.Untrack(func() bool { _, _, open := toastSheetPlace(c); return open }) {
-						top = false
-					}
-					from := float32(16)
-					if top {
-						from = -from
-					}
+					from := ui.Untrack(func() float32 {
+						if top, _ := place(); top {
+							return -16
+						}
+						return 16
+					})
 					// A tap shows the whole text of a toast that is cut, and it then stays
 					// until the next tap.
 					whole := func() bool {
@@ -2109,12 +2122,19 @@ func renderMobileToast(st *state.AppState, s *Shell) {
 						return st.ToastOpen(latest.ID)
 					}
 					var room ui.Reader[ui.Size] // of the texts
+					// lines is how many the body has at most.
+					lines := func() int {
+						if visible() < toastRoom+8 {
+							return 1 // above the keyboard of a phone that lies
+						}
+						return 2
+					}
 					cut := func() bool {
 						w := room.Peek().Width
-						return toastCut(Body, latest.Title, 1, w) || toastCut(Meta, latest.Body, 2, w)
+						return toastCut(Body, latest.Title, 1, w) || toastCut(Meta, latest.Body, lines(), w)
 					}
 					toast := ui.Row().Key("mobile-toast-"+latest.ID).KeepFocus().
-						Style(style.MinHeight(HitMin), style.Padding(10, 20, 10, 16), style.Gap(10), style.Align(style.Center)).
+						Style(style.MinHeight(HitMin), style.NoShrink(true), style.Padding(10, 20, 10, 16), style.Gap(10), style.Align(style.Center)).
 						OnClick(func() {
 							if st.ToastOpen(latest.ID) || !cut() {
 								st.DismissToast(latest.ID)
@@ -2151,17 +2171,18 @@ func renderMobileToast(st *state.AppState, s *Shell) {
 											Label(Body, latest.Title, theme.Roles.Text).Style(style.MaxLines(1))
 										}
 										if latest.Body != "" {
-											Label(Meta, latest.Body, theme.Roles.TextSecondary).Style(style.MaxLines(2))
+											Label(Meta, latest.Body, theme.Roles.TextSecondary).Style(style.MaxLines(lines))
 										}
 									})
 									return
 								}
 								ui.ScrollView().Key("mobile-toast-whole").Style(style.Width(style.Fill), style.NoShrink(true), style.Dynamic(func() style.Attr {
 									most := 0.4 * c.Size().Get().Height
-									if _, free, open := toastSheetPlace(c); open {
-										most = min(most, free-20) // less its padding
+									height := visible()
+									if offset, open := s.toastOverSheet(c, height); open {
+										most = min(most, max(height-offset, toastRoom)-20) // less its padding
 									}
-									return style.MaxHeight(most)
+									return style.MaxHeight(max(min(most, height-20), 0))
 								})).Children(func() {
 									ui.Column().Style(style.Gap(1)).Children(func() {
 										Label(Body, latest.Title, theme.Roles.Text)
@@ -2635,7 +2656,7 @@ func runMobileCLIUpdate(st *state.AppState, u protocol.CLIUpdateStatus, whenIdle
 
 func renderCLIUpdateSheet(st *state.AppState, s *Shell) {
 	c := ui.Current()
-	Sheet(s.cliUpdateSheetSig, SheetSpec{
+	Sheet(s, s.cliUpdateSheetSig, SheetSpec{
 		Detents:  []float32{0.78},
 		Title:    "CLI updates available",
 		Subtitle: "Newer provider CLIs are available across your connected servers.",

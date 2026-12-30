@@ -324,7 +324,7 @@ func changedFileDiff(st *state.AppState, file func() (protocol.DiffFile, bool), 
 // renderPullChatSheet starts a thread on the pull request.
 func renderPullChatSheet(st *state.AppState, s *Shell, ps *pullsUI, id string) {
 	ui.OnCleanup(func() { ps.chat.Set(false) })
-	Sheet(ps.chat, SheetSpec{Detents: []float32{0.7}, Label: "Chat with Nova"}, func() {
+	Sheet(s, ps.chat, SheetSpec{Detents: []float32{0.7}, Label: "Chat with Nova"}, func() {
 		// The button is up here, so that the keyboard doesn't cover it.
 		ui.Row().Style(style.Width(style.Fill), style.Padding(0, ScreenMargin, 8, ScreenMargin), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 			Label(SheetTitle, "Chat with Nova", style.Color{}).Style(style.Grow(1), style.Basis(0), style.SingleLine(true)).Role(ui.RoleHeading).Level(1)

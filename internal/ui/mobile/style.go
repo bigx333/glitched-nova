@@ -1068,41 +1068,46 @@ func detentsAbove(detents []float32, bottom, window float32) []float32 {
 // sheetGrabberHeight is the room the grabber takes, with its margins.
 const sheetGrabberHeight float32 = 20
 
-// openSheet is a sheet that is open in c, for the toasts, which stay above it.
+// openSheet is a sheet that is open, for the toasts, which stay above it.
 type openSheet struct {
-	c    *ui.Context
 	tall func() float32 // the part of the window that it takes at most
 }
 
-var (
-	openSheets   = ui.NewSignalFunc[[]*openSheet](nil, nil)
-	sheetsOpened = ui.NewSignal(0) // how often one did
-)
+// openSheets are the sheets that are open in a Shell's window.
+type openSheets struct {
+	list   []*openSheet
+	opened int // how often one did
+}
 
-// noteSheet has openSheets list a sheet while it is open, once it is there.
-func noteSheet(c *ui.Context, open *ui.Signal[bool], detents func() []float32) {
+// noteSheet has s.sheets list a sheet while it is open.
+func (s *Shell) noteSheet(open *ui.Signal[bool], detents func() []float32) {
+	c := ui.Current()
 	ui.Effect(func() {
 		if !open.Get() {
 			return
 		}
-		sheet := &openSheet{c, func() float32 { return slices.Max(detents()) }}
-		c.Post(func() {
-			openSheets.Set(append(slices.Clone(openSheets.Peek()), sheet))
-			sheetsOpened.Set(sheetsOpened.Peek() + 1)
+		sheet, gone := &openSheet{func() float32 { return slices.Max(detents()) }}, false
+		c.Post(func() { // once the sheet is there, for the toasts to go above it
+			if !gone {
+				was := s.sheets.Peek()
+				s.sheets.Set(openSheets{append(slices.Clone(was.list), sheet), was.opened + 1})
+			}
 		})
 		ui.OnCleanup(func() {
-			c.Post(func() {
-				openSheets.Set(slices.DeleteFunc(slices.Clone(openSheets.Peek()), func(o *openSheet) bool { return o == sheet }))
-			})
+			gone = true
+			was := s.sheets.Peek()
+			if i := slices.Index(was.list, sheet); i >= 0 {
+				s.sheets.Set(openSheets{slices.Delete(slices.Clone(was.list), i, i+1), was.opened})
+			}
 		})
 	})
 }
 
-// Sheet shows the phone bottom sheet while open is true: the Popover surface with a
+// Sheet shows the phone bottom sheet of s while open is true: the Popover surface with a
 // top radius of 20, the grabber, a scrim behind, and the optional title.
 // content fills the rest; give it a side padding of ScreenMargin. A sheet
 // has at most one ButtonPrimary.
-func Sheet(open *ui.Signal[bool], spec SheetSpec, content func()) {
+func Sheet(s *Shell, open *ui.Signal[bool], spec SheetSpec, content func()) {
 	c := ui.Current()
 	safe, window := c.SafeArea(), c.Size()
 	detents := spec.DetentsFunc
@@ -1113,7 +1118,7 @@ func Sheet(open *ui.Signal[bool], spec SheetSpec, content func()) {
 		detents = func() []float32 { return []float32{0.5} } // MyGo's default
 	}
 	theme.CoverWhile(open)
-	noteSheet(c, open, detents)
+	s.noteSheet(open, detents)
 	umobile.Sheet(open, umobile.SheetOptions{
 		DetentsFunc: detents,
 		NoGrabber:   true,

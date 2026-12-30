@@ -2055,6 +2055,8 @@ const (
 // kitchenSink returns a view of one page of the phone kitchen sink: every
 // primitive of style.go in its states.
 func kitchenSink(page int) func() {
+	sh := NewShell()
+	sh.ensureSignals(nil)
 	mode, bucket := ui.NewSignal(0), ui.NewSignal(1)
 	empty := ui.NewSignal("")
 	url := ui.NewSignal("https://nova-vps.tailnet:3773")
@@ -2212,7 +2214,7 @@ func kitchenSink(page int) func() {
 			})
 		})
 		if page == sinkSheet {
-			Sheet(sheet, SheetSpec{Detents: []float32{0.46}, Title: "Snooze thread", Subtitle: "It comes back to your inbox at the time you pick."}, func() {
+			Sheet(sh, sheet, SheetSpec{Detents: []float32{0.46}, Title: "Snooze thread", Subtitle: "It comes back to your inbox at the time you pick."}, func() {
 				ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(0, ScreenMargin, 16, ScreenMargin), style.Gap(16)).Children(func() {
 					Group(func() {
 						GroupRow(nil, GroupRowSpec{Title: "Later today", Value: "6:00 PM"})

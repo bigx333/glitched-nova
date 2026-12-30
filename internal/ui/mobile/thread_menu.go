@@ -324,7 +324,7 @@ func renderThreadMenu(st *state.AppState, s *Shell) {
 	safe, window := c.SafeArea(), c.Size()
 	m := s.threadMenu
 	s.clipboard = func(text string) { c.Clipboard().SetText(text) }
-	Sheet(m.open, SheetSpec{
+	Sheet(s, m.open, SheetSpec{
 		DetentsFunc: func() []float32 {
 			height := 20 + HitMin + 16 + sheetScrollBottom
 			if pg := m.page.Get(); pg != nil {

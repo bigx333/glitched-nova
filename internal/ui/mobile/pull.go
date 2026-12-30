@@ -93,7 +93,7 @@ func renderPull(st *state.AppState, s *Shell, ps *pullsUI, id string) {
 			})
 			renderPullCommentBox(st, ps, id)
 		})
-		renderPullReviewSheet(st, ps, id)
+		renderPullReviewSheet(st, s, ps, id)
 		renderPullChatSheet(st, s, ps, id)
 	}, func() {
 		ui.ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
@@ -418,9 +418,9 @@ func renderPullCommentBox(st *state.AppState, ps *pullsUI, id string) {
 	commentBar("mobile-pull-comment", draft, ps.Commenting(id), func() { ps.PostComment(st, id) })
 }
 
-func renderPullReviewSheet(st *state.AppState, ps *pullsUI, id string) {
+func renderPullReviewSheet(st *state.AppState, s *Shell, ps *pullsUI, id string) {
 	ui.OnCleanup(func() { ps.review.Set(false) })
-	Sheet(ps.review, SheetSpec{Detents: []float32{0.7}, Label: "Review"}, func() {
+	Sheet(s, ps.review, SheetSpec{Detents: []float32{0.7}, Label: "Review"}, func() {
 		d := ps.Drafts(id)
 		// The button is up here, so that the keyboard doesn't cover it.
 		ui.Row().Style(style.Width(style.Fill), style.Padding(0, ScreenMargin, 8, ScreenMargin), style.Align(style.Center), style.NoShrink(true)).Children(func() {

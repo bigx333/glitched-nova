@@ -634,7 +634,7 @@ func renderNewCaptainSheet(st *state.AppState, s *Shell) {
 		return folderOf(st, s.NewCaptainHostID, s.NewCaptainProjectID)
 	}, func(folder, _ projectFolder) { s.captainGit.ask(st, s, folder, s.newCaptainParams) })
 
-	Sheet(s.newCaptainSheetSig, SheetSpec{
+	Sheet(s, s.newCaptainSheetSig, SheetSpec{
 		Detents:  []float32{0.92},
 		Title:    "New Captain",
 		Subtitle: "Uses built-in Captain orchestration prompts automatically.",

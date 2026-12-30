@@ -45,7 +45,7 @@ func (as *automationsUI) show(fill func()) {
 
 func renderAutomationSheet(st *state.AppState, s *Shell) {
 	as := perHub(s, newAutomationsUI)
-	Sheet(as.form, SheetSpec{Detents: []float32{0.92}, Label: "Automation form"}, func() {
+	Sheet(s, as.form, SheetSpec{Detents: []float32{0.92}, Label: "Automation form"}, func() {
 		ui.DynamicOn(as.models.Get, func(models bool) {
 			if models {
 				renderAutomationModels(st, as)

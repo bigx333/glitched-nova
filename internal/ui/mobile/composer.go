@@ -776,7 +776,7 @@ func renderActionButton(st *state.AppState, s *Shell, threadID string, workingFn
 			btn.OnLongPress(nil)
 		}
 	})
-	renderHoldSheet(open, held, submit, stop)
+	renderHoldSheet(s, open, held, submit, stop)
 }
 
 // deliveryTitle names a way to send a message while the agent works.
@@ -789,10 +789,10 @@ func deliveryTitle(delivery string) string {
 
 // renderHoldSheet offers to send the draft by delivery, if there is one, for
 // this message only, and to stop the agent.
-func renderHoldSheet(open *ui.Signal[bool], delivery *ui.Signal[string], submit func(delivery string), stop func()) {
+func renderHoldSheet(s *Shell, open *ui.Signal[bool], delivery *ui.Signal[string], submit func(delivery string), stop func()) {
 	c := ui.Current()
 	safe, window := c.SafeArea(), c.Size()
-	Sheet(open, SheetSpec{
+	Sheet(s, open, SheetSpec{
 		DetentsFunc: func() []float32 {
 			height := 20 + 48 + RowHeight + sheetScrollBottom
 			if delivery.Get() != "" {

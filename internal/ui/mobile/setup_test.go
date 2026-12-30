@@ -272,6 +272,39 @@ func TestCloneOfADismissedSheetChoosesNothing(t *testing.T) {
 	}
 }
 
+// A project that is there once the user has gone on to another tab or machine
+// leaves alone what they do there, and a toast says that it was added.
+func TestProjectAddedAfterTheUserWentOn(t *testing.T) {
+	const typed = "https://github.com/acme/next.git"
+	for name, leave := range map[string]func(sh *Shell){
+		"tab":     func(sh *Shell) { sh.ProjectSheetMode = 0 },
+		"machine": func(sh *Shell) { sh.DraftHostID = "gpu" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			hub, st, _, _ := setupPhone(t)
+			st.Hosts = append(st.Hosts, protocol.Host{ID: "gpu", Name: "GPU box", Kind: protocol.HostKindMachine, Status: protocol.HostStatusOnline, Enabled: true})
+			sh, tt := openProjectSheet(t, st, "")
+			sh.ProjectSheetMode = 3
+			was := sh.DraftProjectID
+			hub.cloneFunc = func(protocol.ProjectCloneParams) (protocol.ProjectCloneResult, error) {
+				leave(sh)
+				sh.cloneURLSig.Set(typed)
+				return protocol.ProjectCloneResult{Path: "/srv/app", Project: &protocol.Project{ID: "new", Name: "app", RootPath: "/srv/app"}}, nil
+			}
+			sh.cloneURLSig.Set("https://github.com/acme/app.git")
+			cloneRemoteRepo(st, sh, nil, "")
+			advanceFrames(tt, 600*time.Millisecond)
+			if sh.cloneURLSig.Peek() != typed || !sh.projectSheetSig.Peek() || sh.DraftProjectID != was {
+				t.Errorf("the address is %q, the sheet %v, the project %q", sh.cloneURLSig.Peek(), sh.projectSheetSig.Peek(), sh.DraftProjectID)
+			}
+			there := slices.ContainsFunc(st.Projects, func(pr protocol.Project) bool { return pr.ID == "new" })
+			if sh.ProjectActionBusy || !there || !slices.Equal(toastTitles(st), []string{"Project cloned · Setup configured"}) {
+				t.Errorf("busy %v, the project %v, toasts %q", sh.ProjectActionBusy, there, toastTitles(st))
+			}
+		})
+	}
+}
+
 // A project that a chat adds gets its scripts, and the chat is asked for the
 // folder to work in there.
 func TestProjectAddedFromAChatIsSetUpAndAsksForTheFolder(t *testing.T) {

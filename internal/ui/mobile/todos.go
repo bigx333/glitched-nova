@@ -91,7 +91,7 @@ func (s *Shell) openTodos(st *state.AppState, threadID string) {
 
 // renderTodoSheet is the whole to-do list of the open chat's agent.
 func renderTodoSheet(st *state.AppState, s *Shell) {
-	Sheet(s.todoSheetSig, SheetSpec{
+	Sheet(s, s.todoSheetSig, SheetSpec{
 		// One height at a time: at a lower rest, a sheet's end is off the screen.
 		DetentsFunc: func() []float32 {
 			_ = s.track()
