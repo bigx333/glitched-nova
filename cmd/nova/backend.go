@@ -502,6 +502,15 @@ func applyCachedWorkspaceOnUI(st *state.AppState, ws client.ClientWorkspaceCache
 	st.Touch(state.DomainData, state.DomainThreads)
 }
 
+// SaveMachines keeps a list of hosts or sandboxes for the hub that b is pinned to.
+func (b *clientBackend) SaveMachines(list any) {
+	hosts, isHosts := list.(protocol.HostListResult)
+	sandboxes, isSandboxes := list.(protocol.SandboxListResult)
+	b.pinnedTo.saveWorkspaceCacheForHub(b.activeHubKey, hydrateSnapshot{
+		hosts: hosts, hasHosts: isHosts, sandboxes: sandboxes.Sandboxes, hasSandboxes: isSandboxes,
+	})
+}
+
 func (b *clientBackend) saveWorkspaceCacheForHub(hubKey string, snap hydrateSnapshot) {
 	if b == nil || (!snap.hasProjects && !snap.hasWorktrees && !snap.hasThreads && !snap.hasSubagents && !snap.hasFolders && !snap.hasTags && !snap.hasCaptains && !snap.hasHosts && !snap.hasSandboxes && !snap.hasSandboxProviders) {
 		return
@@ -635,18 +644,18 @@ func (b *clientBackend) hasCustomDispatcher() bool {
 	return custom != nil
 }
 
-// notifyUser shows a system notification about a thread if the user wants them.
-func (b *clientBackend) notifyUser(st *state.AppState, threadID, title, subtitle, body, group string) {
+// notifyUser shows a wanted system notification, unless the page has it shown.
+func (b *clientBackend) notifyUser(st *state.AppState, threadID, title, subtitle, body, group string, shown bool) {
 	b.mu.RLock()
 	fn, phone := b.notify, b.phone
 	b.mu.RUnlock()
 	if phone != nil {
-		if phone.active() {
+		if phone.active() && (phone.hidden || !shown) {
 			phone.tell(threadID, title, subtitle, body)
 		}
 		return
 	}
-	if fn != nil && st.Preferences.SystemNotifications {
+	if fn != nil && !shown && st.Preferences.SystemNotifications {
 		fn(title, subtitle, body, group)
 	}
 }
@@ -869,10 +878,18 @@ func (b *clientBackend) ListMessages(ctx context.Context, p protocol.MessageList
 	b.saveCachedMessagesForHub(hubKey, req, *res)
 	if res.Unchanged && injectedSinceSeq {
 		if cached, ok := b.loadCachedMessagesForHub(hubKey, p); ok {
+			if cached.HasMore && !res.HasMore && !res.Cached {
+				// The copy lacks messages, or has them all without knowing it.
+				req.SinceSeq = 0
+				if whole, err := cli.MessageList(ctx, req); err == nil && whole != nil {
+					b.saveCachedMessagesForHub(hubKey, req, *whole)
+					return *whole, nil
+				}
+			}
 			cached.HasMore = cached.HasMore || res.HasMore
 			cached.HighSeq = res.HighSeq
 			cached.Unchanged = true
-			cached.Cached = res.Cached // the hub may have only a copy too
+			cached.Cached, cached.OwnCopy = res.Cached, false // the hub may have only a copy too
 			return cached, nil
 		}
 	}
@@ -1379,6 +1396,7 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 	reqCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
 	prefsAsked := st.PreferencesSeq()
+	machines := st.AskMachines()
 
 	b.dispatchUI(st, func() {
 		if !st.ProvidersLoaded {
@@ -1738,7 +1756,10 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 	if snap.hasProviders && len(snap.providers) > 0 {
 		b.saveProviderCache(snap.providers)
 	}
-	b.saveWorkspaceCacheForHub(hubKey, snap)
+	cached := snap
+	cached.hasHosts, cached.hasSandboxes = false, false // Show saves these.
+	b.saveWorkspaceCacheForHub(hubKey, cached)
+	machines.Hub = &clientBackend{pinnedTo: b, activeHubKey: hubKey}
 
 	b.dispatchUI(st, func() {
 		if snap.hasProjects {
@@ -1820,13 +1841,13 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 			st.SyncNotifications(snap.notifications, false)
 		}
 		if snap.hasHosts {
-			st.SetHosts(snap.hosts)
+			machines.Show(&snap.hosts, nil)
 		}
 		if snap.hasSandboxProviders {
 			st.SandboxProviders = snap.sandboxProviders
 		}
 		if snap.hasSandboxes {
-			st.Sandboxes = snap.sandboxes
+			machines.Show(nil, &protocol.SandboxListResult{Sandboxes: snap.sandboxes})
 		}
 		if snap.hasReqs {
 			defer b.tellOfNewRequests(st, cli, true)
@@ -2023,7 +2044,7 @@ func (b *clientBackend) tellOfRequest(st *state.AppState, req protocol.RuntimeRe
 	if body == "" {
 		body = fmt.Sprintf("Thread needs your %s response.", req.Kind)
 	}
-	b.notifyUser(st, req.ThreadID, "Nova needs your input", subtitle, body, "nova.req."+req.Key())
+	b.notifyUser(st, req.ThreadID, "Nova needs your input", subtitle, body, "nova.req."+req.Key(), st.CardOnScreen() == req.Key())
 }
 
 // turnEnd is what is known of the last turn that ended in a thread.
@@ -2203,7 +2224,10 @@ func (b *clientBackend) tellOfRunEnd(st *state.AppState, threadID string, status
 	if th, ok := st.FindThread(threadID); ok && th.Title != "" {
 		subtitle = th.Title
 	}
-	b.notifyUser(st, threadID, title, subtitle, body, "nova.run."+threadID)
+	b.mu.RLock()
+	phone := b.phone
+	b.mu.RUnlock()
+	b.notifyUser(st, threadID, title, subtitle, body, "nova.run."+threadID, phone != nil && phone.sh.OnScreenThreadID(st) == threadID)
 }
 
 // listCrew loads one Captain's crew roster (captain.crewList), which carries
@@ -3486,11 +3510,14 @@ func (r *cdcRefresher) settle(key string, h protocol.HintEvent, err error) {
 // refreshTable reads what a hint is about and shows it. It returns what went
 // wrong; the part that did arrive is shown all the same. Lists are cached before
 // they are dispatched: from then on the UI thread owns them and changes them.
+// The machines are saved once they show (MachineAsk).
 func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
+	machines := r.state.AskMachines()
 	cli, hubKey, err := r.backend.readyWithHubKey()
 	if err != nil {
 		return err
 	}
+	machines.Hub = &clientBackend{pinnedTo: r.backend, activeHubKey: hubKey}
 	ctx, cancel := context.WithTimeout(r.ctx, 10*time.Second)
 	defer cancel()
 
@@ -3822,21 +3849,12 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 	case protocol.TableHosts:
 		res, err := cli.HostList(ctx, protocol.HostListParams{IncludeDisabled: true})
 		if got(err) && res != nil {
-			r.backend.saveWorkspaceCacheForHub(hubKey, hydrateSnapshot{hosts: *res, hasHosts: true})
-			r.dispatchCDC(protocol.TableHosts, func() {
-				r.state.SetHosts(*res)
-				r.state.Touch(state.DomainData, state.DomainThreads)
-			})
+			r.dispatchCDC(protocol.TableHosts, func() { machines.Show(res, nil) })
 		}
 
 	case protocol.TableSandboxes:
 		if res, err := cli.SandboxList(ctx, protocol.SandboxListParams{}); got(err) && res != nil {
-			r.backend.saveWorkspaceCacheForHub(hubKey, hydrateSnapshot{sandboxes: res.Sandboxes, hasSandboxes: true})
-			sandboxes := res.Sandboxes
-			r.dispatchCDC(protocol.TableSandboxes, func() {
-				r.state.Sandboxes = sandboxes
-				r.state.Touch(state.DomainData, state.DomainThreads)
-			})
+			r.dispatchCDC(protocol.TableSandboxes, func() { machines.Show(nil, res) })
 		}
 		if pres, err := cli.SandboxProviders(ctx); got(err) && pres != nil {
 			r.backend.saveWorkspaceCacheForHub(hubKey, hydrateSnapshot{sandboxProviders: pres.Providers, hasSandboxProviders: true})
@@ -3847,11 +3865,7 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 			})
 		}
 		if hres, err := cli.HostList(ctx, protocol.HostListParams{IncludeDisabled: true}); got(err) && hres != nil {
-			r.backend.saveWorkspaceCacheForHub(hubKey, hydrateSnapshot{hosts: *hres, hasHosts: true})
-			r.dispatchCDC(protocol.TableHosts, func() {
-				r.state.SetHosts(*hres)
-				r.state.Touch(state.DomainData, state.DomainThreads)
-			})
+			r.dispatchCDC(protocol.TableHosts, func() { machines.Show(hres, nil) })
 		}
 	}
 	return errors.Join(errs...)

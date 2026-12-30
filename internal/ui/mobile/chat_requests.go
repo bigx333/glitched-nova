@@ -84,6 +84,19 @@ func renderRequestOrigin(st *state.AppState, s *Shell, threadID string, req prot
 	})
 }
 
+// takeovers returns the requests that threadID's chat shows, and the place of the
+// one whose card it draws, which then stays that one.
+func (s *Shell) takeovers(st *state.AppState, threadID string) (reqs []protocol.RuntimeRequest, at int) {
+	reqs = st.RequestsShownIn(threadID)
+	if len(reqs) == 0 {
+		delete(s.TakeoverShown, threadID)
+		return nil, 0
+	}
+	at = max(slices.IndexFunc(reqs, func(r protocol.RuntimeRequest) bool { return r.Key() == s.TakeoverShown[threadID] }), 0)
+	s.TakeoverShown[threadID] = reqs[at].Key()
+	return reqs, at
+}
+
 // turnTakeover shows the card by places after the one of reqID.
 func (s *Shell) turnTakeover(st *state.AppState, threadID, reqID string, by int) {
 	reqs := st.RequestsShownIn(threadID)

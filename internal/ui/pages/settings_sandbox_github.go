@@ -54,7 +54,7 @@ func renderSandboxGitHubRow(st *state.AppState, pal *ui.Memo[theme.Palette]) {
 		settingRowItem("dev-sandbox-github", "GitHub access for sandboxes", r.detail, "github gh login account credentials token", nil, pal, func() {
 			theme.TonalChip(r.tone, r.label).Key("sandbox-github-status").Style(style.NoShrink(true))
 			if r.on {
-				theme.Button("sandbox-github-check", theme.ButtonSpec{Variant: theme.ButtonSecondary, Label: "Check again"}).
+				setSpecButton("sandbox-github-check", theme.ButtonSpec{Variant: theme.ButtonSecondary, Label: "Check again"}).
 					Disabled(r.loading).
 					OnClick(func() { st.FetchSandboxGitHub(true) })
 			}
