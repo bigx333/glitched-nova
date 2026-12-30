@@ -2311,7 +2311,7 @@ func renderTouchComposer(
 	}
 	workingFn := func() bool {
 		_ = st.Track(state.DomainThreads, state.DomainData)
-		return canStop(st, threadID)
+		return st.CanStop(threadID)
 	}
 	canSteerFn := func() bool {
 		_ = st.Track(state.DomainThreads, state.DomainData)
@@ -2727,7 +2727,7 @@ func renderActionButton(st *state.AppState, s *Shell, threadID string, workingFn
 	stop := func() {
 		if ui.Untrack(workingFn) {
 			mygo.Haptics.Medium()
-			stopMobileThread(st, threadID)
+			st.StopThread(phoneRunCall(st), threadID)
 		}
 	}
 	submit := func(delivery string) {
@@ -3036,31 +3036,6 @@ func (s *Shell) postMessage(st *state.AppState, params protocol.MessageSendParam
 }
 
 // canStop reports whether threadID has a run to stop.
-func canStop(st *state.AppState, threadID string) bool {
-	th, ok := chatThread(st, threadID)
-	return ok && (th.Status == protocol.ThreadStatusWorking || th.ActiveRunID != "") &&
-		st.PendingLaunch(threadID) == nil && !st.StartingTurn(threadID)
-}
-
-func stopMobileThread(st *state.AppState, threadID string) {
-	if st == nil || st.Backend == nil || threadID == "" {
-		return
-	}
-	runOnHub(st, func(ctx context.Context, hub state.Backend) error {
-		return hub.StopThread(ctx, protocol.ThreadStopParams{ThreadID: threadID})
-	}, func(err error) {
-		if err != nil {
-			st.PushToast(state.ToastError, "Stop failed", err.Error())
-			return
-		}
-		if th, ok := chatThread(st, threadID); ok {
-			th.Status = protocol.ThreadStatusIdle
-			th.ActiveRunID = ""
-		}
-		st.Touch(state.DomainThreads, state.DomainData)
-	})
-}
-
 // --- Model & Effort Bottom Sheet ---
 
 func renderModelSheet(st *state.AppState, s *Shell) {
