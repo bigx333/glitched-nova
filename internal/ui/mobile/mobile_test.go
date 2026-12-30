@@ -1172,6 +1172,8 @@ func TestMobileLabNamesAndFastSuperfastSpeedModes(t *testing.T) {
 	sh.DraftProviderID = "antigravity"
 	sh.DraftModelID = "gemini-2.5-pro"
 	sh.DraftSpeed = protocol.ModelSpeedFast
+	sh.Sync()
+	tt.Frame()
 	sh.DraftText = "Start fast thread"
 	sh.Sync()
 	tt.Frame()

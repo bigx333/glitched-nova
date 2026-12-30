@@ -466,6 +466,9 @@ func (s *Server) noCaptainOn(ctx context.Context, hostID, captainID string) erro
 	if known, err := s.store.RemoteCaptain(ctx, captainID); err == nil && known.HostID == hostID {
 		return refuse(protocol.ErrCodeForbidden, onCaptainsVM)
 	}
+	if s.placements.arriving(hostID, false) {
+		return refuse(protocol.ErrCodeForbidden, "Crew can't run on VM %s, because a Captain starts there. %s", s.machineName(ctx, hostID), useShareWith)
+	}
 	captains := s.activeCaptainsOnHost(ctx, hostID)
 	ids, err := s.store.RemoteCaptainsOn(ctx, hostID)
 	if err != nil {
@@ -490,6 +493,9 @@ func (s *Server) noCrewOn(ctx context.Context, hostID, except string) error {
 	host, err := s.hosts.GetHost(ctx, protocol.HostGetParams{ID: hostID})
 	if err != nil || host.Kind != protocol.HostKindSandbox {
 		return nil
+	}
+	if s.placements.arriving(hostID, true) {
+		return refuse(protocol.ErrCodeForbidden, "A Captain can't run on VM %s, because a crew thread starts there.", s.machineName(ctx, hostID))
 	}
 	links, err := s.store.CrewLinksOn(ctx, hostID)
 	if err != nil {
@@ -815,7 +821,7 @@ func (s *Server) createCrewElsewhere(ctx context.Context, p protocol.LaunchStart
 	if captain.Kind != protocol.ThreadKindCaptain || captain.Archived {
 		return protocol.Thread{}, refuse(protocol.ErrCodePrecondition, "%q isn't an active Captain any more.", captain.Title)
 	}
-	if s.isRemoteHost(hostID) { // A Captain or other crew may have come since.
+	if s.isRemoteHost(hostID) { // Checked again below, but files go there first.
 		if err := s.mayHostCrew(ctx, hostID, captain); err != nil {
 			return protocol.Thread{}, err
 		}
@@ -846,7 +852,16 @@ func (s *Server) createCrewElsewhere(ctx context.Context, p protocol.LaunchStart
 		share, err := s.store.CrewLink(ctx, c.ShareWith)
 		link.ByHub = err == nil && share.ByHub
 	}
-	if err := s.store.SaveCrewLink(ctx, link); err != nil {
+	done, err := s.placements.place(hostID, true, func() error {
+		if s.isRemoteHost(hostID) { // A Captain or other crew may have come since.
+			if err := s.mayHostCrew(ctx, hostID, captain); err != nil {
+				return err
+			}
+		}
+		return s.store.SaveCrewLink(ctx, link)
+	})
+	defer done()
+	if err != nil {
 		return protocol.Thread{}, err
 	}
 	var res peerCrewResponse

@@ -55,6 +55,12 @@ func (s *Server) ClaimThread(ctx context.Context, threadID string) error {
 	return err
 }
 
+// LockPlacement stands in for a Captain or crew that is being placed on a machine.
+func (s *Server) LockPlacement(hostID string) (unlock func()) { return s.placements.locks.Lock(hostID) }
+
+// CaptainStartsOn reports whether a Captain is being made on a machine.
+func (s *Server) CaptainStartsOn(hostID string) bool { return s.placements.arriving(hostID, false) }
+
 // AnyLeft reports whether threads keep a sandbox in use without those leaving.
 var AnyLeft = anyLeft
 

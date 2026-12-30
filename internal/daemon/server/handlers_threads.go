@@ -1327,7 +1327,9 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			targetHost = s.resolveThreadHost(ctx, p.CaptainID)
 		}
 		if p.Kind == protocol.ThreadKindCaptain {
-			if err := s.mayStartCaptain(ctx, targetHost, ""); err != nil {
+			done, err := s.placeCaptain(ctx, targetHost, "")
+			defer done()
+			if err != nil {
 				return nil, err
 			}
 		}
@@ -2201,7 +2203,9 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		p.ThreadID, p.TargetHostID = strings.TrimSpace(p.ThreadID), strings.TrimSpace(p.TargetHostID)
 		captain, cerr := s.captain(ctx, p.ThreadID)
 		isCaptain := cerr == nil && captain.Kind == protocol.ThreadKindCaptain
-		p.NoCaptain = s.mayStartCaptain(ctx, p.TargetHostID, "")
+		done, noCaptain := s.placeCaptain(ctx, p.TargetHostID, "") // Its machine may still say that it is one.
+		defer done()
+		p.NoCaptain = noCaptain
 		if isCaptain && p.NoCaptain != nil {
 			return nil, p.NoCaptain
 		}
@@ -2967,7 +2971,9 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 		} else if strings.TrimSpace(p.HostID) == "" && p.ProjectID != "" {
 			targetHost = s.resolveProjectHost(ctx, p.ProjectID)
 		}
-		if err := s.mayStartCaptain(ctx, targetHost, ""); err != nil {
+		done, err := s.placeCaptain(ctx, targetHost, "")
+		defer done()
+		if err != nil {
 			return nil, err
 		}
 		if isAgent {

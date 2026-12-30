@@ -18,6 +18,8 @@ type mobileKeepState struct {
 	ComposingNew    bool
 	LastThreadID    string
 	DraftText       string
+	DraftChat       string
+	Drafts          map[string]string
 	DraftFiles      []mobile.DraftFile
 	DraftProviderID string
 	DraftModelID    string
@@ -40,6 +42,8 @@ func encodeKeptMobileState(sh *mobile.Shell, st *state.AppState) []byte {
 		ComposingNew:    sh.ComposingNew,
 		LastThreadID:    sh.LastThreadID,
 		DraftText:       sh.DraftText,
+		DraftChat:       sh.DraftChat,
+		Drafts:          sh.Drafts,
 		DraftFiles:      sh.DraftFiles(),
 		DraftProviderID: sh.DraftProviderID,
 		DraftModelID:    sh.DraftModelID,
@@ -77,7 +81,7 @@ func applyKeptMobileState(sh *mobile.Shell, st *state.AppState, saved *mobileKee
 	sh.ActiveThreadID = saved.ActiveThreadID
 	sh.ComposingNew = saved.ComposingNew
 	sh.LastThreadID = saved.LastThreadID
-	sh.DraftText = saved.DraftText
+	sh.DraftText, sh.DraftChat, sh.Drafts = saved.DraftText, saved.DraftChat, saved.Drafts
 	sh.RestoreDraftFiles(saved.DraftFiles)
 	sh.DraftProviderID = saved.DraftProviderID
 	sh.DraftModelID = saved.DraftModelID
