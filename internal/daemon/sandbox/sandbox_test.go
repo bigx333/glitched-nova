@@ -877,7 +877,7 @@ func (m *mockBootstrapAdapter) Exec(_ context.Context, _ map[string]string, _ st
 		if versionMatch {
 			return protocol.SandboxExecResult{ExitCode: 0}, nil
 		}
-		return protocol.SandboxExecResult{ExitCode: 1, Stderr: string(out)}, nil // not installed yet
+		return protocol.SandboxExecResult{ExitCode: 1}, nil // not installed yet
 	}
 	if params.Env[lifecycle.EnvRemoteToken] != "" {
 		return protocol.SandboxExecResult{Stdout: tokenStaged + "\n"}, nil
