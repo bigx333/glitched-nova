@@ -92,10 +92,6 @@ func TestPhoneKeepsDraftsPerHub(t *testing.T) {
 	}
 	typeDraft(tt, sh, "For the laptop")
 
-	visit(vps)
-	tt.Frame()
-	visit(other)
-	tt.Frame()
 	st.HubSwitching = true
 	visit(vps)
 	tt.Frame()

@@ -174,7 +174,9 @@ func (s *Shell) attachPicked(st *state.AppState, threadID string, photos bool) {
 // at a time holds only one file in memory.
 func (s *Shell) uploadNext(st *state.AppState) {
 	files := s.files().Peek()
-	i := slices.IndexFunc(files, func(f DraftFile) bool { return f.waiting() && f.Path != "" && cmp.Or(f.HubID, st.ActiveHub.ID) == st.ActiveHub.ID })
+	i := slices.IndexFunc(files, func(f DraftFile) bool {
+		return f.waiting() && f.Path != "" && cmp.Or(f.HubID, st.ActiveHub.ID) == st.ActiveHub.ID
+	})
 	if i < 0 || s.cancelUpload != nil || st.HubSwitching { // A switch goes on with it at its end.
 		return
 	}
