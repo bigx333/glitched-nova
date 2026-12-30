@@ -1102,9 +1102,12 @@ func TestDeletedFolderSurvivesTheNextHint(t *testing.T) {
 		}
 		r.enqueue(protocol.HintEvent{Table: table, Op: protocol.HintDelete})
 		r.enqueue(protocol.HintEvent{Table: table, Op: protocol.HintUpdate})
+		if _, ok := r.pending[protocol.TableThreads]; !ok {
+			t.Errorf("%s: the threads aren't read again: %v", table, r.pending)
+		}
 		r.enqueue(protocol.HintEvent{Table: protocol.TableThreads, Op: protocol.HintUpdate})
-		if _, ok := r.pending[protocol.TableThreads]; !ok || len(r.pending) != 2 {
-			t.Errorf("%s: pending %v", table, r.pending)
+		if len(r.pending) != 2 {
+			t.Errorf("%s: the threads are read more than once: %v", table, r.pending)
 		}
 	}
 }
