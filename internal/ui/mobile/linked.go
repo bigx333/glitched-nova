@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/style"
@@ -118,12 +119,6 @@ func renderLinkedPage(st *state.AppState, s *Shell, threadID string) {
 			refreshing.Set(false)
 		}
 	})
-	refresh := func() {
-		readingIssues.Set(true)
-		readIssues(st, func() { readingIssues.Set(false) })
-		pulls.Refresh(st, c.Now())
-		refreshing.Set(readingIssues.Peek() || pulls.ListStateOf(st).Asking)
-	}
 	ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
 		ui.Column().Style(style.Width(style.Fill), style.Padding(0, ScreenMargin), style.Gap(8), style.NoShrink(true)).Children(func() {
 			ui.Dynamic(func() { pullListNotices(st, lists.Get()) })
@@ -132,10 +127,18 @@ func renderLinkedPage(st *state.AppState, s *Shell, threadID string) {
 			ui.List(items.Get, func(it linkedItem) string { return strconv.Itoa(int(it.kind)) + it.key }, func(it linkedItem, _ ui.ListRow) {
 				renderLinkedItem(s, it, showClosed)
 			}).Key("mobile-linked-scroll").TrackScroll(s.screenScroll(st)).
-				PullToRefresh(refreshing, refresh).
+				PullToRefresh(refreshing, func() { refreshLinked(st, c.Now(), refreshing, readingIssues) }).
 				Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(0, ScreenMargin, 36, ScreenMargin))
 		})
 	})
+}
+
+// refreshLinked reads both parts of the page again.
+func refreshLinked(st *state.AppState, now time.Time, refreshing, readingIssues *ui.Signal[bool]) {
+	readingIssues.Set(true)
+	readIssues(st, func() { readingIssues.Set(false) })
+	pulls.Refresh(st, now)
+	refreshing.Set(readingIssues.Peek() || pulls.ListStateOf(st).Asking)
 }
 
 func renderLinkedItem(s *Shell, it linkedItem, showClosed *ui.Signal[bool]) {

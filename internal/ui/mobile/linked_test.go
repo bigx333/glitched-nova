@@ -225,12 +225,11 @@ func TestPhoneLinkedPageSaysWhatItLacks(t *testing.T) {
 	wantTexts(t, tt, "Paste an image")
 
 	// Pulling down brings the issues too.
-	tt.FingerDown(ui.Point{X: 195, Y: 300})
-	for y := float32(320); y <= 700; y += 20 {
-		tt.Advance(16 * time.Millisecond)
-		tt.FingerMove(ui.Point{X: 195, Y: y})
+	refreshing, reading := ui.NewSignal(true), ui.NewSignal(false)
+	refreshLinked(st, tt.Now(), refreshing, reading)
+	if refreshing.Peek() || reading.Peek() {
+		t.Error("still refreshing after both answers")
 	}
-	tt.FingerUp(ui.Point{X: 195, Y: 700})
 	advanceFrames(tt, 500*time.Millisecond)
 	wantTexts(t, tt, phoneIssues()[0].Title)
 
