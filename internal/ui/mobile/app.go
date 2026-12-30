@@ -21,6 +21,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/markdown/parser"
 
 	"glitched-nova/internal/client"
 	"glitched-nova/internal/protocol"
@@ -2155,25 +2156,33 @@ func (s *Shell) ensureMarkdownLinks(st *state.AppState) {
 	s.MarkdownOpts.WrapCode = true
 	s.MarkdownOpts.InlineLink = s.inlineReplyActions(st)
 	s.MarkdownOpts.CodeLink = func(code string) (string, bool) {
-		if ref, ok := state.ParseThreadLink(code); ok {
-			return "thread:" + ref, true
-		}
-		if id, ok := st.ResolveKnownThreadRef(code); ok {
-			return "thread:" + id, true
+		if dest, ok := st.ThreadCodeLink(code); ok {
+			return dest, true
 		}
 		if state.LooksLikeFilePath(code) && s.filesThread(st) != "" {
 			return "file:" + code, true
 		}
 		return "", false
 	}
+	s.MarkdownOpts.Resolve = func(in parser.Inline) (string, bool) {
+		if ui.Untrack(func() string { return s.currentChatThreadID(st) }) == "" {
+			return "", false // #123 is of a chat's repository.
+		}
+		return state.PullLink(in)
+	}
 	s.MarkdownOpts.OnLink = func(dest string) {
-		if ref, ok := state.ParseThreadLink(dest); ok {
+		if ref, message, ok := state.ParseThreadLinkTarget(dest); ok {
 			targetID := ref
 			if resolved, found := st.ResolveThreadRef(ref); found {
 				targetID = resolved
 			}
 			mygo.Haptics.Selection()
-			s.openThread(st, targetID)
+			s.OpenThreadAt(st, targetID, message)
+			return
+		}
+		if id, ok := st.ParsePullLink(s.currentChatThreadID(st), dest); ok {
+			mygo.Haptics.Selection()
+			s.openPage(pullsPage, id)
 			return
 		}
 		if s.OpenLink(st, dest) || s.openFileLink(st, dest) {
@@ -2188,8 +2197,14 @@ func (s *Shell) ensureMarkdownLinks(st *state.AppState) {
 // OnScreenThreadID returns the thread whose chat is on the screen, or "".
 func (s *Shell) OnScreenThreadID(st *state.AppState) string { return s.currentChatThreadID(st) }
 
-func (s *Shell) openThread(st *state.AppState, threadID string) {
-	if threadID == s.ActiveThreadID && s.ChatScroll != nil {
+func (s *Shell) openThread(st *state.AppState, threadID string) { s.OpenThreadAt(st, threadID, "") }
+
+// OpenThreadAt opens a thread's chat at a message, or at its end without one.
+func (s *Shell) OpenThreadAt(st *state.AppState, threadID, messageID string) {
+	st.ClearPendingMessageJump(threadID)
+	if messageID != "" {
+		st.JumpToMessage(threadID, messageID)
+	} else if threadID == s.ActiveThreadID && s.ChatScroll != nil {
 		// Shown already, as when its notification is tapped: a chat opens at
 		// its newest message.
 		s.ChatScroll.ScrollTo(0, math.MaxFloat32)
