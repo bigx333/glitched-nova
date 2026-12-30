@@ -222,6 +222,7 @@ func TestRealSSHTunnelWithTheUsersConfig(t *testing.T) {
 	var log strings.Builder
 	server := exec.Command(sshd, "-D", "-e", "-f", write("sshd", fmt.Sprintf("Port %d\nListenAddress 127.0.0.1\nHostKey %[2]s/host\nAuthorizedKeysFile %[2]s/id.pub\nPidFile none\nStrictModes no\nUsePAM no\n", port, dir)))
 	server.Stderr = &log
+	server.WaitDelay = time.Second // Its sessions hold on to stderr.
 	if err := server.Start(); err != nil {
 		t.Skip(err)
 	}
@@ -241,7 +242,7 @@ func TestRealSSHTunnelWithTheUsersConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer os.RemoveAll(control)
-	conf := write("config", fmt.Sprintf("Host box\n HostName 127.0.0.1\n Port %d\n User %s\n IdentityFile %[3]s/id\n IdentitiesOnly yes\n UserKnownHostsFile %[3]s/known\n StrictHostKeyChecking accept-new\n ControlMaster auto\n ControlPath %[4]s/cm\n ControlPersist 20\n ExitOnForwardFailure yes\n LocalForward %[5]d 127.0.0.1:1\n",
+	conf := write("config", fmt.Sprintf("Host box\n HostName 127.0.0.1\n Port %d\n User %s\n IdentityFile %[3]s/id\n IdentitiesOnly yes\n UserKnownHostsFile %[3]s/known\n StrictHostKeyChecking accept-new\n ControlMaster auto\n ControlPath %[4]s/cm\n ControlPersist 20\n ExitOnForwardFailure yes\n LocalForward 127.0.0.1:%[5]d 127.0.0.1:1\n",
 		port, me.Username, dir, control, taken.Addr().(*net.TCPAddr).Port))
 	defer func() { _ = exec.Command("ssh", "-F", conf, "-O", "exit", "box").Run() }()
 
