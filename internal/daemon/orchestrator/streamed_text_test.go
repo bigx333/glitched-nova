@@ -51,7 +51,7 @@ func TestLateStreamedWriteKeepsTheFinishedReply(t *testing.T) {
 	eng.handleProviderEvent(ctx, as, turnEndEvent(nil))
 	eng.openFollowUpTurn(ctx, as)
 	addReplyText(as, "Rep")
-	holdTextWrite(t, eng, as, func() { eng.flushStreamedText(ctx, as) }, func() {
+	holdTextWrite(t, eng, as, func() { eng.flushStreamedText(ctx, as, 0) }, func() {
 		addReplyText(as, "ly.")
 		eng.handleProviderEvent(ctx, as, turnEndEvent(nil))
 	})
@@ -68,7 +68,7 @@ func TestStreamedTextIsStoredInOrder(t *testing.T) {
 	msgID := as.activeMessageID
 	as.mu.Unlock()
 	addReplyText(as, " Some.")
-	holdTextWrite(t, eng, as, func() { eng.flushStreamedText(ctx, as) }, func() {
+	holdTextWrite(t, eng, as, func() { eng.flushStreamedText(ctx, as, 0) }, func() {
 		eng.handleProviderEvent(ctx, as, provider.AgentEvent{Kind: provider.EventTextDelta, TextDelta: &provider.TextDeltaEvent{Delta: " More.", Done: true}})
 	})
 	if msg, err := eng.store.GetMessage(ctx, msgID); err != nil || msg.Text != "Before steer. Some. More." {
@@ -82,7 +82,7 @@ func TestForkHasTheWholeReply(t *testing.T) {
 		name, want string
 		write      func(*Engine, *activeSession)
 	}{
-		{"streaming", "Before steer. More.", func(eng *Engine, as *activeSession) { eng.flushStreamedText(t.Context(), as) }},
+		{"streaming", "Before steer. More.", func(eng *Engine, as *activeSession) { eng.flushStreamedText(t.Context(), as, 0) }},
 		{"turn ends", "Before steer. More.", func(eng *Engine, as *activeSession) {
 			eng.handleProviderEvent(t.Context(), as, turnEndEvent(nil))
 		}},
@@ -154,10 +154,6 @@ func TestRemovedSessionStoresItsText(t *testing.T) {
 	as.mu.Lock()
 	msgID := as.activeMessageID
 	as.mu.Unlock()
-	limit := func(d time.Duration) {
-		defer as.lockText()() // It is read with it.
-		eng.textWriteLimit = d
-	}
 	text := func() string {
 		t.Helper()
 		msg, err := eng.store.GetMessage(t.Context(), msgID)
@@ -166,21 +162,20 @@ func TestRemovedSessionStoresItsText(t *testing.T) {
 		}
 		return msg.Text
 	}
+	gone, cancel := context.WithCancel(t.Context())
+	cancel()
 	addReplyText(as, " One.")
-	limit(-1)
-	eng.flushStreamedText(t.Context(), as)
+	eng.flushStreamedText(gone, as, 0)
 	if got := text(); strings.Contains(got, "One.") {
-		t.Fatalf("stored %q without any time", got)
+		t.Fatalf("stored %q for a caller that gave up", got)
 	}
-	limit(time.Second)
-	eng.flushStreamedText(t.Context(), as)
+	eng.flushStreamedText(t.Context(), as, 0)
 	if got := text(); got != "Before steer. One." {
 		t.Errorf("after a write that failed, the next one stored %q", got)
 	}
 
 	addReplyText(as, " Two.")
-	gone, cancel := context.WithCancel(t.Context())
-	cancel()
+	eng.lastTextLimit = time.Second
 	stored, removed := as.lockText(), make(chan struct{})
 	go func() {
 		defer close(removed)

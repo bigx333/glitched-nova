@@ -195,9 +195,8 @@ type Engine struct {
 	// beforeFollowUpReopen, when set (tests only), runs between writing a
 	// reopened follow-up's message and claiming the run.
 	beforeFollowUpReopen func()
-	// textWriteLimit bounds one write of streamed text. The next one, or the end
-	// of the turn, has the text if it fails.
-	textWriteLimit time.Duration
+	// lastTextLimit bounds the write of a session's text when it is removed.
+	lastTextLimit time.Duration
 	// beforeTextWrite, when set (tests only), runs between reading the
 	// text of a session's reply and storing it.
 	beforeTextWrite func()
@@ -508,7 +507,7 @@ func NewEngine(cfg Config) (*Engine, error) {
 		vault:              vault,
 		nowFn:              cfg.Now,
 		followUpWindow:     defaultFollowUpWindow,
-		textWriteLimit:     10 * time.Second,
+		lastTextLimit:      10 * time.Second,
 		workLimit:          backgroundWorkLimit,
 		answerCollectGrace: defaultAnswerCollectGrace,
 		turnStartWatch:     defaultProviderTurnWatchdog,
@@ -2758,7 +2757,7 @@ func (e *Engine) ForkThread(ctx context.Context, commandID string, p protocol.Th
 	as := e.sessions[p.ThreadID]
 	e.sessionsMu.Unlock()
 	if as != nil {
-		e.flushStreamedText(ctx, as)
+		e.flushStreamedText(ctx, as, 0)
 	}
 	forked, err := e.store.ForkThread(ctx, p)
 	if err != nil {
@@ -3551,7 +3550,7 @@ func (e *Engine) tryResumeFallback(as *activeSession, ended *turnRef, said strin
 // removeSession takes as off its thread, if the thread still has it. Its last
 // text is stored first, while a fork still finds the session.
 func (e *Engine) removeSession(ctx context.Context, as *activeSession) {
-	e.flushStreamedText(ctx, as)
+	e.flushStreamedText(ctx, as, e.lastTextLimit)
 	e.sessionsMu.Lock()
 	defer e.sessionsMu.Unlock()
 	if e.sessions[as.threadID] == as {
@@ -4066,13 +4065,16 @@ func (as *activeSession) lockText() (stored func()) {
 
 // flushStreamedText stores streamed text that came since the last write. When
 // it returns, all text from before the call is stored. Its message may end
-// meanwhile: the store then keeps the final text. A caller that gives up doesn't
-// stop the write, and its time doesn't run while another one has the text.
-func (e *Engine) flushStreamedText(ctx context.Context, as *activeSession) {
+// meanwhile: the store then keeps the final text. With a limit, the write has
+// that long once no other one is under way, also if the caller gives up.
+func (e *Engine) flushStreamedText(ctx context.Context, as *activeSession, limit time.Duration) {
 	vals := e.redactValues(as.threadID)
 	defer as.lockText()()
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), e.textWriteLimit)
-	defer cancel()
+	if limit != 0 {
+		detached, cancel := context.WithTimeout(context.WithoutCancel(ctx), limit)
+		defer cancel()
+		ctx = detached
+	}
 	as.mu.Lock()
 	unsaved := as.unsavedText && as.activeRunID != "" && as.activeMessageID != "" && !as.settling
 	as.unsavedText = false
@@ -4112,7 +4114,7 @@ func (e *Engine) pumpSessionEvents(as *activeSession) {
 				pause.Reset(streamMessageFlushPeriod)
 			}
 		case <-pause.C:
-			e.flushStreamedText(ctx, as)
+			e.flushStreamedText(ctx, as, 0)
 		}
 	}
 
@@ -4538,7 +4540,7 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		as.mu.Unlock()
 
 		if shouldFlush {
-			e.flushStreamedText(ctx, as)
+			e.flushStreamedText(ctx, as, 0)
 		}
 		if joinsPieces {
 			shown := *ev.TextDelta
@@ -4596,7 +4598,7 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		as.mu.Unlock()
 
 		if shouldFlush {
-			e.flushStreamedText(ctx, as)
+			e.flushStreamedText(ctx, as, 0)
 		}
 		if joinsPieces {
 			shown := *ev.ReasoningDelta
