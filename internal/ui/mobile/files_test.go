@@ -479,7 +479,7 @@ func TestArtifactsOfAThread(t *testing.T) {
 
 	press(t, tt, "Delete menu.png")
 	shows(t, tt, `Delete "menu.png"?`)
-	wantTexts(t, tt, "This deletes the copy that Nova saved. Nova knows of no other, and this can't be undone.")
+	wantTexts(t, tt, "This deletes the copy that Nova saved, and can't be undone. Scan won't add this version again.")
 	press(t, tt, "Cancel")
 	advanceFrames(tt, time.Second)
 	if len(hub.artifacts) != 3 {
@@ -537,6 +537,46 @@ func TestArtifactFilterOnThePhone(t *testing.T) {
 	has("b.zip", false)
 	has("Binaries", false)
 	has("Markdown", false)
+}
+
+// With every type on a small phone the last one is a swipe away, and the filter
+// stays there when the list changes.
+func TestArtifactFilterScrolls(t *testing.T) {
+	hub, st, _, tt := filesPhone(t)
+	tt.Resize(320, 640)
+	for i, name := range []string{"a.png", "b.md", "c.txt", "d.go", "e.zip", "f"} {
+		hub.artifacts = append(hub.artifacts, protocol.ThreadArtifact{ID: fmt.Sprint("a", i), ThreadID: "th-1", Kind: protocol.ArtifactFile, FileName: name, SizeBytes: 1})
+	}
+	press(t, tt, "Thread menu")
+	press(t, tt, "Artifacts")
+	shows(t, tt, "a.png")
+	at := func(name string) ui.Rect {
+		t.Helper()
+		r, ok := tt.Find(name)
+		if !ok {
+			t.Fatalf("no %s in %q", name, tt.Texts())
+		}
+		return r
+	}
+	if r := at("Other artifacts, 1"); r.X < 320 {
+		t.Fatalf("all types fit: %+v", r)
+	}
+	first := at("Media artifacts, 1")
+	tt.Scroll(ui.Point{X: 160, Y: first.Y + first.H/2}, 1000, 0)
+	advanceFrames(tt, time.Second)
+	if r := at("Other artifacts, 1"); r.X < 0 || r.X+r.W > 320 {
+		t.Fatalf("Other is out of reach at %+v", r)
+	}
+	press(t, tt, "Other artifacts, 1")
+	hub.artifacts = append(slices.Clone(hub.artifacts), protocol.ThreadArtifact{ID: "g", ThreadID: "th-1", Kind: protocol.ArtifactFile, FileName: "g", SizeBytes: 1})
+	st.ApplyHint(protocol.HintEvent{Table: protocol.TableThreadArtifacts, Scopes: protocol.HintScopes{ThreadID: "th-1"}})
+	shows(t, tt, "Other artifacts, 2")
+	advanceFrames(tt, time.Second)
+	if r := at("Other artifacts, 2"); r.X < 0 || r.X+r.W > 320.5 {
+		t.Fatalf("the filter went back: Other is at %+v", r)
+	}
+	wantNoTexts(t, tt, "a.png")
+	wantTexts(t, tt, "f", "g")
 }
 
 func fileScenes() []mobileScene {

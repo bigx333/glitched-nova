@@ -63,6 +63,9 @@ func TypeOf(a protocol.ThreadArtifact) Type {
 	if t, ok := typeOfName[name]; ok {
 		return t
 	}
+	if strings.Contains(name, ".so.") { // libnova.so.1
+		return Binary
+	}
 	switch content {
 	case "text/markdown", "text/x-markdown":
 		return Markdown

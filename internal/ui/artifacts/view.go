@@ -92,17 +92,18 @@ func (l *List) ConfirmDelete(st *state.AppState, a protocol.ThreadArtifact) {
 }
 
 // deleteNote says what goes: the hub deletes the copy it saved, never the file
-// that it was made of, and remembers not to take the same content in a scan.
+// that it was made of, and a scan doesn't take the same content again. Links to
+// a public copy, such as a pull request's, aren't Nova's to delete.
 func deleteNote(a protocol.ThreadArtifact) string {
-	note := "This deletes the copy that Nova saved. Nova knows of no other, and this can't be undone."
+	note := "This deletes the copy that Nova saved, and can't be undone."
 	if a.SourcePath != "" {
 		note = fmt.Sprintf("This deletes the copy that Nova saved, not the original at %s in the thread's folder.", a.SourcePath)
-		if a.Kind != protocol.ArtifactFile { // which a scan takes no other of
-			note += " Scan won't add it again unless it changes."
-		}
+	}
+	if a.Kind != protocol.ArtifactFile { // which a scan takes none of
+		note += " Scan won't add this version again."
 	}
 	if a.PublicURL != "" {
-		note += " What was uploaded for a pull request stays online."
+		note += " A copy uploaded for a pull request isn't deleted."
 	}
 	return note
 }

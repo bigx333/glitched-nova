@@ -448,11 +448,11 @@ func SegmentedFit(key string, selected int, segments []Segment, onSelect func(in
 
 // SegmentedToggle is SegmentedFit for a filter that may have nothing chosen, -1:
 // a tap on the segment that is on calls onSelect with -1. It scrolls sideways
-// where it doesn't fit, so put it in a row of the screen's full width.
-func SegmentedToggle(key string, selected func() int, segments []Segment, onSelect func(int)) {
+// where it doesn't fit, and stays where it is when the segments change.
+func SegmentedToggle(key string, segments func() []Segment, selected func() int, onSelect func(int)) {
 	edgeScroll(ui.ScrollView().Key(key+"-scroll").Style(mygostyle.Direction(mygostyle.Horizontal), mygostyle.Overflow(mygostyle.ScrollX), mygostyle.Width(mygostyle.Fill), mygostyle.NoShrink(true)), 0, 0, func() {
-		ui.DynamicOn(selected, func(on int) {
-			segmented(key, on, segments, mygostyle.Of(mygostyle.Basis(mygostyle.Auto), mygostyle.Padding(0, 10)), true, onSelect).
+		ui.Dynamic(func() {
+			segmented(key, selected(), segments(), mygostyle.Of(mygostyle.Basis(mygostyle.Auto), mygostyle.Padding(0, 10)), true, onSelect).
 				Style(mygostyle.Width(mygostyle.Auto), mygostyle.Grow(1))
 		})
 	})
@@ -461,9 +461,13 @@ func SegmentedToggle(key string, selected func() int, segments []Segment, onSele
 func segmented(key string, selected int, segments []Segment, width mygostyle.Attr, toggle bool, onSelect func(int)) ui.Element {
 	const inset = (HitMin - CompactHeight) / 2
 	slide := !theme.ReduceMotion()
+	group, item := ui.RoleTabList, ui.RoleTab
+	if toggle { // of which none may be on
+		group, item = ui.RoleGroup, ui.RoleToggleButton
+	}
 	return ui.Row().Key(key).
 		Style(mygostyle.Width(mygostyle.Fill), mygostyle.Height(HitMin), mygostyle.NoShrink(true)).
-		Role(ui.RoleTabList).
+		Role(group).
 		Children(func() {
 			ui.Box().
 				Style(
@@ -492,7 +496,7 @@ func segmented(key string, selected int, segments []Segment, width mygostyle.Att
 				}
 				ui.Row().Key(segKey).
 					Style(mygostyle.Grow(1), width, mygostyle.MinWidth(0), mygostyle.Height(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Justify(mygostyle.Center), mygostyle.Gap(4)).
-					Role(ui.RoleTab).
+					Role(item).
 					Label(nonEmpty(seg.AccessLabel, seg.Label)).
 					Checked(on).
 					OnClick(func() {

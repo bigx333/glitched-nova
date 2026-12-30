@@ -46,10 +46,11 @@ func renderArtifactsPage(st *state.AppState, s *Shell, threadID string) {
 						Notice(theme.ToneWarning, "Not connected to the hub.")
 					}
 				})
+				has := func() bool { return len(list.Items.Get()) > 0 }
+				ui.Show(has, func() { artifactRows(st, list, true) })
 				ui.Dynamic(func() {
 					switch {
-					case len(list.Items.Get()) > 0:
-						artifactRows(st, list, true)
+					case has():
 					case list.Loaded.Get():
 						EmptyState(theme.EmptyStateSpec{Icon: "photo", Title: "No artifacts", Body: "No screenshots, recordings or files yet."})
 					case list.Message.Get() == "" && !issuesOffline(st):
@@ -75,14 +76,13 @@ func artifactRows(st *state.AppState, list *artifacts.List, deletes bool) {
 	ui.Column().Style(style.Width(style.Fill)).Children(func() {
 		ui.Show(func() bool { return len(types.Get()) > 0 }, func() {
 			ui.Row().Style(style.Width(style.Fill), style.Padding(0, 0, LabelGap, 0), style.NoShrink(true)).Children(func() {
-				ui.Dynamic(func() {
-					all := types.Get()
-					segments := make([]Segment, len(all))
-					for i, c := range all {
-						segments[i] = Segment{Label: c.Type.String(), Count: fmt.Sprint(c.N), AccessLabel: fmt.Sprintf("%s artifacts, %d", c.Type, c.N)}
+				SegmentedToggle("artifacts-filter", func() []Segment {
+					var out []Segment
+					for _, c := range types.Get() {
+						out = append(out, Segment{Label: c.Type.String(), Count: fmt.Sprint(c.N), AccessLabel: fmt.Sprintf("%s artifacts, %d", c.Type, c.N)})
 					}
-					SegmentedToggle("artifacts-filter", func() int { return list.Chosen(all) }, segments, func(i int) { list.Choose(all, i) })
-				})
+					return out
+				}, func() int { return list.Chosen(types.Get()) }, func(i int) { list.Choose(types.Peek(), i) })
 			})
 		})
 		ui.Dynamic(func() {

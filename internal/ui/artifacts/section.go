@@ -115,10 +115,14 @@ func NewList(st *state.AppState, q protocol.ArtifactListParams) *List {
 		st.Track(state.DomainArtifacts, state.DomainConnection)
 		return watchKey{seq: st.ArtifactsSeq, conn: st.Connection, hubEpoch: st.HubEpoch(), stream: st.EventStreamSeq}
 	}, func(_, _ watchKey) { l.Reload() })
+	running := 0
+	deleting := make(map[string]bool)
 	mutate := func(id string) {
-		if l.Busy.Peek() || lifetime.Err() != nil || epoch != st.HubEpoch() {
+		if lifetime.Err() != nil || epoch != st.HubEpoch() {
 			return
 		}
+		running++
+		deleting[id] = id != ""
 		backend, asked := st.PinHub(), epoch
 		l.Busy.Set(true)
 		go func() {
@@ -135,7 +139,9 @@ func NewList(st *state.AppState, q protocol.ArtifactListParams) *List {
 				if lifetime.Err() != nil {
 					return
 				}
-				l.Busy.Set(false)
+				running--
+				l.Busy.Set(running > 0)
+				delete(deleting, id)
 				if asked != st.HubEpoch() {
 					return
 				}
@@ -150,10 +156,15 @@ func NewList(st *state.AppState, q protocol.ArtifactListParams) *List {
 			})
 		}()
 	}
-	l.Scan = func() { mutate("") }
+	l.Scan = func() {
+		if !l.Busy.Peek() {
+			mutate("")
+		}
+	}
 	l.Delete = func(id string) {
-		// The question may be from before a switch to another hub.
-		if slices.ContainsFunc(l.Items.Peek(), func(a protocol.ThreadArtifact) bool { return a.ID == id }) {
+		// The question may be from before a switch to another hub. A yes to it
+		// counts while a scan or another delete still runs.
+		if !deleting[id] && slices.ContainsFunc(l.Items.Peek(), func(a protocol.ThreadArtifact) bool { return a.ID == id }) {
 			mutate(id)
 		}
 	}

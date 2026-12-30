@@ -41,6 +41,7 @@ func TestTypeOf(t *testing.T) {
 		{"nova.apk", bytes, Binary},
 		{"Nova.dmg", bytes, Binary},
 		{"setup.exe", bytes, Binary},
+		{"libnova.so.1", bytes, Binary},
 		{"archive", "application/zip", Binary},
 		{"thing.xyz", bytes, Other},
 		{"thing", "", Other},
@@ -61,14 +62,14 @@ func TestTypeOf(t *testing.T) {
 }
 
 func TestDeleteNote(t *testing.T) {
-	const url = " What was uploaded for a pull request stays online."
+	const url = " A copy uploaded for a pull request isn't deleted."
 	for _, tc := range []struct {
 		a    protocol.ThreadArtifact
 		want string
 	}{
-		{protocol.ThreadArtifact{Kind: protocol.ArtifactScreenshot, SourcePath: "out/a.png"}, "This deletes the copy that Nova saved, not the original at out/a.png in the thread's folder. Scan won't add it again unless it changes."},
+		{protocol.ThreadArtifact{Kind: protocol.ArtifactScreenshot, SourcePath: "out/a.png"}, "This deletes the copy that Nova saved, not the original at out/a.png in the thread's folder. Scan won't add this version again."},
 		{protocol.ThreadArtifact{Kind: protocol.ArtifactFile, SourcePath: "out/a.md", PublicURL: "https://x"}, "This deletes the copy that Nova saved, not the original at out/a.md in the thread's folder." + url},
-		{protocol.ThreadArtifact{Kind: protocol.ArtifactFile}, "This deletes the copy that Nova saved. Nova knows of no other, and this can't be undone."},
+		{protocol.ThreadArtifact{Kind: protocol.ArtifactFile}, "This deletes the copy that Nova saved, and can't be undone."},
 	} {
 		if got := deleteNote(tc.a); got != tc.want {
 			t.Errorf("%+v:\n%s", tc.a, got)

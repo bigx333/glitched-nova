@@ -32,6 +32,7 @@ type captureBackend struct {
 	mu        sync.Mutex
 	data      []byte
 	hold      chan struct{} // a download waits for it
+	holdScan  chan struct{} // and a scan for this
 	items     []protocol.ThreadArtifact
 	lastQuery protocol.ArtifactListParams
 	listCalls int
@@ -45,6 +46,9 @@ func (b *captureBackend) DownloadArtifact(_ context.Context, _, _ string) ([]byt
 }
 
 func (b *captureBackend) Call(_ context.Context, method string, p, out any) error {
+	if method == protocol.MethodArtifactScan && b.holdScan != nil {
+		<-b.holdScan
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	switch method {
@@ -571,7 +575,7 @@ func TestArtifactDeleteAsks(t *testing.T) {
 			t.Fatal(err)
 		}
 		tt.Advance(time.Second)
-		if !tt.HasText(`Delete "a.md"?`) || !tt.HasText("This deletes the copy that Nova saved. Nova knows of no other, and this can't be undone.") {
+		if !tt.HasText(`Delete "a.md"?`) || !tt.HasText("This deletes the copy that Nova saved, and can't be undone.") {
 			t.Fatalf("asks %q", tt.Texts())
 		}
 		no()
@@ -591,4 +595,21 @@ func TestArtifactDeleteAsks(t *testing.T) {
 	if backend.has("a.md") {
 		t.Fatal("it is still there")
 	}
+}
+
+// A yes counts while a scan still runs.
+func TestArtifactDeleteDuringAScan(t *testing.T) {
+	backend := &captureBackend{items: named("a.md"), holdScan: make(chan struct{})}
+	st, tt, _ := sectionTester(t, backend, 420)
+	awaitView(t, tt, "Open a.md", true)
+	for _, press := range []string{"Scan", "Delete a.md"} {
+		if err := tt.Click(press); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+	}
+	st.Modal.OnConfirm()
+	awaitView(t, tt, "Open a.md", false)
+	close(backend.holdScan)
+	awaitView(t, tt, "Open output.txt", true)
 }

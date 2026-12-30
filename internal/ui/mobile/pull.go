@@ -149,13 +149,15 @@ func renderPullPart(st *state.AppState, s *Shell, ps *pullsUI, pr *protocol.Pull
 		if files == nil {
 			return
 		}
-		if why := files.Message.Get(); why != "" {
-			section("Artifacts", 0)
-			Notice(theme.ToneWarning, why)
-		} else if all := files.Items.Get(); len(all) > 0 {
-			section("Artifacts", len(all))
-			artifactRows(st, files, false)
-		}
+		ui.Dynamic(func() {
+			if why := files.Message.Get(); why != "" {
+				section("Artifacts", 0)
+				Notice(theme.ToneWarning, why)
+			} else if n := len(files.Items.Get()); n > 0 {
+				section("Artifacts", n)
+			}
+		})
+		ui.Show(func() bool { return files.Message.Get() == "" && len(files.Items.Get()) > 0 }, func() { artifactRows(st, files, false) })
 	case "checks":
 		section("CI checks", len(pr.Checks))
 		if len(pr.Checks) == 0 {
