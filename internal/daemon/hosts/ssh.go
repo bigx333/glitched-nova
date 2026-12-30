@@ -32,7 +32,7 @@ const (
 	// DefaultSSHTunnelReadyTimeout bounds waiting for an ssh -N -L tunnel to bind its local socket.
 	DefaultSSHTunnelReadyTimeout = 10 * time.Second
 	// maxSSHStderrBytes caps diagnostic stderr captured from an ssh subprocess.
-	maxSSHStderrBytes = 64 * 1024
+	maxSSHStderrBytes = 8 * 1024
 )
 
 // TunnelInfo describes an active local-to-remote OpenSSH port-forwarding tunnel.
@@ -154,7 +154,8 @@ type SSHTunnelManager struct {
 	cancel  context.CancelFunc
 	busy    sync.WaitGroup // Close waits for these
 	tunnels map[string]*activeTunnel
-	noLogin map[protocol.HostSSHConfig]error // until the next try
+	failed  map[protocol.HostSSHConfig]sshFailure // since ssh last got there
+	now     func() time.Time
 }
 
 // NewSSHTunnelManager creates an SSHTunnelManager with sensible defaults.
@@ -163,7 +164,8 @@ func NewSSHTunnelManager(opts ...SSHTunnelOption) *SSHTunnelManager {
 		sshBin:       "ssh",
 		readyTimeout: DefaultSSHTunnelReadyTimeout,
 		tunnels:      make(map[string]*activeTunnel),
-		noLogin:      make(map[protocol.HostSSHConfig]error),
+		failed:       make(map[protocol.HostSSHConfig]sshFailure),
+		now:          time.Now,
 	}
 	m.ctx, m.cancel = context.WithCancel(context.Background())
 	for _, opt := range opts {
@@ -174,10 +176,16 @@ func NewSSHTunnelManager(opts ...SSHTunnelOption) *SSHTunnelManager {
 	return m
 }
 
-// errSSHLogin indicates a machine that answers, but where ssh got no login. It
-// may have asked the user for a key, who declined or missed it, so Open doesn't
-// try again for an Unasked caller.
+// errSSHLogin indicates that the machine refused the login.
 var errSSHLogin = errors.New("ssh couldn't sign in")
+
+// sshFailure has Unasked callers wait, as each ssh can ask the user for a key:
+// after a refused login until somebody asks, else for a pause that doubles.
+type sshFailure struct {
+	err   error
+	pause time.Duration
+	until time.Time
+}
 
 type unaskedKey struct{}
 
@@ -186,15 +194,15 @@ func Unasked(ctx context.Context) context.Context {
 	return context.WithValue(ctx, unaskedKey{}, true)
 }
 
-// refused returns why ssh got no login with cfg, if an Unasked caller has to
-// leave it at that.
-func (m *SSHTunnelManager) refused(ctx context.Context, cfg protocol.HostSSHConfig) error {
-	if ctx.Value(unaskedKey{}) == nil {
-		return nil
-	}
+// pausing returns the last failure with cfg if the caller has to wait after it.
+func (m *SSHTunnelManager) pausing(ctx context.Context, cfg protocol.HostSSHConfig) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.noLogin[cfg]
+	f := m.failed[cfg]
+	if ctx.Value(unaskedKey{}) != nil && (errors.Is(f.err, errSSHLogin) || m.now().Before(f.until)) {
+		return f.err
+	}
+	return nil
 }
 
 var ErrInvalidSSHConfig = errors.New("hosts: invalid ssh config")
@@ -246,8 +254,6 @@ func BuildSSHArgs(socket string, cfg protocol.HostSSHConfig) []string {
 		"-o", "ExitOnForwardFailure=no",
 		"-o", "ControlMaster=no",
 		"-o", "ControlPath=none",
-		"-v", // Tells whether a login began: see tunnelFailure.
-		"-o", "ConnectTimeout=8",
 		"-o", "ServerAliveInterval=15",
 		"-o", "ServerAliveCountMax=3",
 	}
@@ -279,7 +285,7 @@ func (m *SSHTunnelManager) Open(ctx context.Context, hostID string, cfg protocol
 	if err := ValidateSSHConfig(cfg); err != nil {
 		return TunnelInfo{}, err
 	}
-	if err := m.refused(ctx, cfg); err != nil {
+	if err := m.pausing(ctx, cfg); err != nil {
 		return TunnelInfo{}, err
 	}
 	asGiven := cfg
@@ -299,7 +305,6 @@ func (m *SSHTunnelManager) Open(ctx context.Context, hostID string, cfg protocol
 		m.mu.Unlock()
 		return TunnelInfo{}, errors.New("ssh tunnel manager closed")
 	}
-	delete(m.noLogin, asGiven)
 	m.busy.Add(1)
 	defer m.busy.Done()
 	ctx, cancel := context.WithCancel(ctx)
@@ -372,11 +377,13 @@ func (m *SSHTunnelManager) Open(ctx context.Context, hostID string, cfg protocol
 		if err := waitForTunnelReady(ctx, socket, m.readyTimeout, at.doneCh, stderrBuf, &at.waitErr); err != nil {
 			_ = at.stop()
 			err = fmt.Errorf("ssh tunnel to %s failed: %w", cfg.Target, err)
-			if errors.Is(err, errSSHLogin) {
-				m.mu.Lock()
-				m.noLogin[asGiven] = err
-				m.mu.Unlock()
+			pause := 10 * time.Second
+			m.mu.Lock()
+			if ctx.Value(unaskedKey{}) != nil {
+				pause = min(max(pause, 2*m.failed[asGiven].pause), 5*time.Minute)
 			}
+			m.failed[asGiven] = sshFailure{err, pause, m.now().Add(pause)}
+			m.mu.Unlock()
 			return TunnelInfo{}, err
 		}
 	} else {
@@ -401,6 +408,7 @@ func (m *SSHTunnelManager) Open(ctx context.Context, hostID string, cfg protocol
 		_ = at.stop()
 		return TunnelInfo{}, errors.New("ssh tunnel manager closed")
 	}
+	delete(m.failed, asGiven)
 	if prev, ok := m.tunnels[hostID]; ok {
 		delete(m.tunnels, hostID)
 		m.tunnels[hostID] = at
@@ -562,8 +570,8 @@ func waitForTunnelReady(ctx context.Context, socket string, timeout time.Duratio
 	for {
 		select {
 		case <-doneCh:
-			msg, noLogin := tunnelFailure(stderrBuf.String(), socket, true)
-			if noLogin {
+			msg := strings.ReplaceAll(strings.TrimSpace(stderrBuf.String()), socket, "the local socket")
+			if strings.Contains(msg, "Permission denied (") || strings.Contains(msg, "Too many authentication failures") {
 				return fmt.Errorf("%w: %s", errSSHLogin, msg)
 			}
 			if msg != "" {
@@ -574,10 +582,7 @@ func waitForTunnelReady(ctx context.Context, socket string, timeout time.Duratio
 			}
 			return errors.New("ssh exited before forward became ready")
 		case <-waitCtx.Done():
-			msg, noLogin := tunnelFailure(stderrBuf.String(), socket, false)
-			if noLogin && !errors.Is(ctx.Err(), context.Canceled) {
-				return fmt.Errorf("%w in time: maybe it asked for a key and got no answer", errSSHLogin)
-			}
+			msg := strings.ReplaceAll(strings.TrimSpace(stderrBuf.String()), socket, "the local socket")
 			if msg != "" {
 				return fmt.Errorf("timed out waiting for the local socket (%s): %w", msg, waitCtx.Err())
 			}
@@ -590,29 +595,6 @@ func waitForTunnelReady(ctx context.Context, socket string, timeout time.Duratio
 			}
 		}
 	}
-}
-
-// tunnelFailure returns what the log of ssh -v says to the user, and whether ssh
-// got no login: it was refused, or time ran out during one, maybe at a jump host.
-func tunnelFailure(log, socket string, exited bool) (msg string, noLogin bool) {
-	var said []string
-	logins := 0 // that began and didn't succeed
-	for line := range strings.Lines(log) {
-		line = strings.TrimSpace(line)
-		switch {
-		case strings.HasPrefix(line, "Authenticated to "):
-			logins--
-		case strings.HasPrefix(line, "debug1: "):
-			if strings.Contains(line, "SSH2_MSG_SERVICE_ACCEPT received") {
-				logins++
-			}
-		case line != "" && !strings.HasPrefix(line, "OpenSSH_"):
-			said = append(said, line)
-		}
-	}
-	msg = strings.ReplaceAll(strings.Join(said, "\n"), socket, "the local socket")
-	return msg, strings.Contains(msg, "Permission denied (") || strings.Contains(msg, "Too many authentication failures") ||
-		logins > 0 && (!exited || strings.Contains(msg, "timed out"))
 }
 
 type cappedBuffer struct {

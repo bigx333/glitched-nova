@@ -872,6 +872,11 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 	m.mu.RLock()
 	existingPeer := m.peers[hostID]
 	m.mu.RUnlock()
+	if host.SSH != nil && host.Transport == protocol.HostTransportSSH && (existingPeer == nil || existingPeer.client.State() != client.StateConnected) {
+		if err := m.sshTunnels.pausing(ctx, *host.SSH); err != nil {
+			return protocol.Host{}, err // The try that failed noted it.
+		}
+	}
 	if !wake && existingPeer != nil && existingPeer.client != nil {
 		switch existingPeer.client.State() {
 		case client.StateConnected:
@@ -891,12 +896,6 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 				}
 				return protocol.Host{}, err
 			}
-		}
-	}
-
-	if host.Transport == protocol.HostTransportSSH && host.SSH != nil {
-		if err := m.sshTunnels.refused(ctx, *host.SSH); err != nil {
-			return protocol.Host{}, err // The try that failed noted it.
 		}
 	}
 

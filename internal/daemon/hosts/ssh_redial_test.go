@@ -196,19 +196,23 @@ func TestOnlyARequestAsksForTheKeyAgain(t *testing.T) {
 	fail("ssh: connect to host box.test port 22: No route to host")
 	b.kill(t, false)
 	eventually(t, "an attempt", func() bool { return started() > 1 })
-	for range 2 {
+	for range 2 { // An attempt that still runs starts its pause only later.
 		before := started()
-		if err := background(); err == nil || started() == before {
-			t.Fatalf("the background gave up on a machine that is away: %v", err)
-		}
+		eventually(t, "another attempt, as the machine is only away", func() bool {
+			b.tunnels.PassTime(5 * time.Minute)
+			return background() != nil && started() > before
+		})
 	}
 	fail("me@box.test: Permission denied (publickey).")
 	eventually(t, "the reason why it stays away", func() bool {
+		b.tunnels.PassTime(5 * time.Minute)
+		_ = background()
 		h, err := b.mgr.GetHost(t.Context(), protocol.HostGetParams{ID: b.id})
 		return err == nil && h.Status == protocol.HostStatusOffline && strings.Contains(h.LastError, "Permission denied (publickey)")
 	})
 	before := started()
 	for range 3 {
+		b.tunnels.PassTime(time.Hour)
 		if err := background(); err == nil || !strings.Contains(err.Error(), "Permission denied") {
 			t.Errorf("the background's attempt = %v", err)
 		}
@@ -251,6 +255,62 @@ func TestOnlyARequestAsksForTheKeyAgain(t *testing.T) {
 	before = started()
 	b.kill(t, false)
 	eventually(t, "the connection over a new tunnel", func() bool { return started() > before && peer.State() == client.StateConnected })
+}
+
+// A machine that is away, or a question for a key that nobody answers: the
+// background's pause doubles, and starts again after a request or a connection.
+func TestTheBackgroundsPauseDoubles(t *testing.T) {
+	b := newSSHBox(t, false)
+	if _, err := b.mgr.Disconnect(t.Context(), b.id); err != nil { // Only this test opens tunnels.
+		t.Fatal(err)
+	}
+	h, err := b.mgr.GetHost(t.Context(), protocol.HostGetParams{ID: b.id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	open := func(ctx context.Context) (tried bool, err error) {
+		before, _ := b.ssh(t)
+		_, err = b.tunnels.Open(ctx, b.id, *h.SSH)
+		after, _ := b.ssh(t)
+		return after > before, err
+	}
+	background := hosts.Unasked(t.Context())
+	failing := filepath.Join(b.dir, "fail")
+	const slack = 5 * time.Second // for the real time that passes meanwhile
+	for _, first := range []context.Context{background, t.Context()} {
+		if err := os.WriteFile(failing, []byte("No route to host"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if tried, err := open(first); !tried || err == nil {
+			t.Fatalf("the first try: %v, %v", tried, err)
+		}
+		pauses := []time.Duration{10, 20, 40, 80, 160, 300, 300}
+		for i, pause := range pauses {
+			b.tunnels.PassTime(pause*time.Second - slack)
+			if tried, err := open(background); tried || err == nil || !strings.Contains(err.Error(), "No route") {
+				t.Errorf("before the end of pause %d: %v, %v", i, tried, err)
+			}
+			b.tunnels.PassTime(slack)
+			if tried, err := open(background); !tried || err == nil {
+				t.Errorf("after pause %d: %v, %v", i, tried, err)
+			}
+		}
+		if first == background { // The next round starts with a request.
+			continue
+		}
+		if err := os.Remove(failing); err != nil {
+			t.Fatal(err)
+		}
+		if tried, err := open(t.Context()); !tried || err != nil {
+			t.Errorf("a request during the pause: %v, %v", tried, err)
+		}
+		if err := b.tunnels.Disconnect(b.id); err != nil {
+			t.Fatal(err)
+		}
+		if tried, err := open(background); !tried || err != nil {
+			t.Errorf("after a connection: %v, %v", tried, err)
+		}
+	}
 }
 
 // Other settings can bring the login, so the background tries those.
