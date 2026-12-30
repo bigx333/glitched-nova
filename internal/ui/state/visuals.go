@@ -302,8 +302,8 @@ type DiffRequest struct {
 	n    int
 }
 
-// OpenDiffs opens the Diffs pane of a thread at file, as its changes name it, or
-// where it is if file is "".
+// OpenDiffs opens the Diffs pane of a thread at file, as Changes.Path takes it,
+// or where it is if file is "".
 func (s *AppState) OpenDiffs(threadID, file string) {
 	tabID := s.OpenPaneTab(threadID, "", PaneTab{Kind: PaneDiffs, Title: "Diffs", Closable: true})
 	if file == "" {

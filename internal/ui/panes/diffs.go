@@ -20,7 +20,9 @@ type diffsPaneState struct {
 	*Changes
 	*DiffReview
 	selectedPath *ui.Signal[string]
-	asked        string // the file that the chat opened, which stays chosen when it goes
+	// asked is the file that the chat opened, and askedPath what Files call it.
+	// It stays chosen when it isn't among them.
+	asked, askedPath string
 
 	layout      *ui.Signal[editor.DiffLayout]
 	layoutSeg   *ui.Signal[int] // the Split/Unified segment, mirrored from layout
@@ -214,10 +216,10 @@ func (m *Manager) SetDiffFiles(threadID, tabID string, files []protocol.DiffFile
 	ds.Bump()
 }
 
-// isGone reports whether file is the one that the chat opened. If it isn't among
+// isAsked reports whether file is the one that the chat opened. If it isn't among
 // the changes, the pane says so and doesn't show another in its place.
-func (ds *diffsPaneState) isGone(file string) bool {
-	return file != "" && file == ds.asked && ds.Scope == protocol.DiffScopeUncommitted
+func (ds *diffsPaneState) isAsked(file string) bool {
+	return file != "" && file == ds.askedPath && ds.Scope == protocol.DiffScopeUncommitted
 }
 
 func (ds *diffsPaneState) applyFiles(files []protocol.DiffFile) {
@@ -247,7 +249,12 @@ func (ds *diffsPaneState) applyFiles(files []protocol.DiffFile) {
 		return
 	}
 	cur := ds.selectedPath.Peek()
-	found := ds.isGone(cur)
+	if ds.isAsked(cur) { // The hub has said by now where the thread's folder is.
+		ds.askedPath = ds.Path(ds.asked)
+		cur = ds.askedPath
+		ds.selectedPath.Set(cur)
+	}
+	found := ds.isAsked(cur)
 	for _, f := range files {
 		if f.Path == cur {
 			found = true
@@ -331,9 +338,9 @@ func (m *Manager) renderDiffs(st *state.AppState, threadID string, tab state.Pan
 			return
 		}
 		st.DropPendingDiffFile(threadID, tab.ID)
-		ds.asked = file
+		ds.asked, ds.askedPath = file, ds.Path(file)
 		ds.Show(protocol.DiffScopeUncommitted, -1)
-		ds.selectedPath.Set(file)
+		ds.selectedPath.Set(ds.askedPath)
 		if !st.ThreadBoatStatus(threadID).DeferReads {
 			ds.Outdate() // The agent may have changed more since.
 			ds.Load(st, m.runCall(c, st), threadID)
@@ -872,8 +879,12 @@ func renderActiveDiffSurface(m *Manager, st *state.AppState, ds *diffsPaneState,
 				break
 			}
 		}
-		if activeFile == nil && ds.isGone(ak.path) {
-			theme.EmptyState("doc.text", "This file isn't changed any more", ak.path+" was committed or undone since.", nil)
+		if activeFile == nil && ds.isAsked(ak.path) {
+			title, body := "This file isn't changed any more", ak.path+" was committed or undone since."
+			if strings.HasPrefix(ak.path, "../") {
+				title, body = "No changes to show", "This file isn’t among this thread’s changes."
+			}
+			theme.EmptyState("doc.text", title, body, nil)
 			return
 		}
 		if activeFile == nil {

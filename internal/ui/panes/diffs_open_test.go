@@ -54,6 +54,11 @@ func TestDiffFromTheChatOpensItsFile(t *testing.T) {
 	}, 1200, 760)
 	shows := func(desc, text, not string) {
 		t.Helper()
+		defer func() {
+			if t.Failed() {
+				t.Logf("%s: texts=%q toasts=%+v asked=%+v", desc, tt.Texts(), st.Toasts, bk.snapshotDiffs())
+			}
+		}()
 		waitUntil(t, tt, desc, func() bool { return tt.HasText(text) })
 		if tt.HasText(not) {
 			t.Fatalf("%s: shows %q; texts=%q", desc, not, tt.Texts())
