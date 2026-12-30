@@ -171,11 +171,13 @@ type Shell struct {
 	ProjectInspectRequestSeq   int
 
 	// Interactive takeover card drafts & collapsible timeline items (never persisted).
-	ClarifySelected  map[string]map[string]bool
-	ClarifyOther     map[string]*string
-	ClarifyUseOther  map[string]bool
-	ClarifyStep      map[string]int
-	ClarifyActiveIdx map[string]int
+	ClarifySelected map[string]map[string]bool
+	ClarifyOther    map[string]*string
+	ClarifyUseOther map[string]bool
+	ClarifyStep     map[string]int
+	// TakeoverShown is the request whose card a chat shows (threadID -> request
+	// key), so that the card stays put when others come and go.
+	TakeoverShown map[string]string
 	// TakeoverMinimized collapses a thread's takeover card to a one-line
 	// bar (threadID -> minimized). Cleared once the thread has no pending request.
 	TakeoverMinimized map[string]bool
@@ -184,7 +186,6 @@ type Shell struct {
 	UserMarkdown      state.UserMarkdownCache
 	EnvDrafts         map[string]*string
 	EnvRevealed       map[string]bool
-	EnvScopes         map[string]protocol.EnvVarScope
 
 	// Inbox search, activity bucket, snooze target, scroll, and pull-to-refresh.
 	SearchQuery          string
@@ -328,12 +329,11 @@ func NewShell() *Shell {
 		ClarifyOther:            make(map[string]*string),
 		ClarifyUseOther:         make(map[string]bool),
 		ClarifyStep:             make(map[string]int),
-		ClarifyActiveIdx:        make(map[string]int),
+		TakeoverShown:           make(map[string]string),
 		TakeoverMinimized:       make(map[string]bool),
 		ExpandedItems:           make(map[string]bool),
 		EnvDrafts:               make(map[string]*string),
 		EnvRevealed:             make(map[string]bool),
-		EnvScopes:               make(map[string]protocol.EnvVarScope),
 		SandboxBusy:             make(map[string]bool),
 		NewSandboxProvider:      protocol.SandboxProviderBoat,
 		NewSandboxSize:          "default",
@@ -398,8 +398,8 @@ func (s *Shell) ensureMaps() {
 	if s.ClarifyStep == nil {
 		s.ClarifyStep = make(map[string]int)
 	}
-	if s.ClarifyActiveIdx == nil {
-		s.ClarifyActiveIdx = make(map[string]int)
+	if s.TakeoverShown == nil {
+		s.TakeoverShown = make(map[string]string)
 	}
 	if s.TakeoverMinimized == nil {
 		s.TakeoverMinimized = make(map[string]bool)
@@ -412,9 +412,6 @@ func (s *Shell) ensureMaps() {
 	}
 	if s.EnvRevealed == nil {
 		s.EnvRevealed = make(map[string]bool)
-	}
-	if s.EnvScopes == nil {
-		s.EnvScopes = make(map[string]protocol.EnvVarScope)
 	}
 	if s.SandboxBusy == nil {
 		s.SandboxBusy = make(map[string]bool)
@@ -732,7 +729,7 @@ func (s *Shell) bindSignalSync(st *state.AppState) {
 		return st.TrackAll() + s.track()
 	}, func(_, _ uint64) {
 		for tid := range s.TakeoverMinimized {
-			if len(st.PendingRequestsFor(tid)) == 0 {
+			if len(st.RequestsShownIn(tid)) == 0 {
 				delete(s.TakeoverMinimized, tid)
 			}
 		}
@@ -1504,15 +1501,7 @@ func tabBadgeCount(st *state.AppState, idx int) string {
 	}
 	switch idx {
 	case TabInbox:
-		attnCount := 0
-		for _, th := range st.Threads {
-			if th.Archived || th.ArchivedAt != nil {
-				continue
-			}
-			if th.NeedsAttention || th.Status == protocol.ThreadStatusWaiting || len(st.PendingRequestsFor(th.ID)) > 0 {
-				attnCount++
-			}
-		}
+		attnCount := len(st.AttentionThreads())
 		if attnCount > 0 {
 			return fmt.Sprintf("%d", attnCount)
 		}
@@ -1531,15 +1520,7 @@ func tabBadgeCount(st *state.AppState, idx int) string {
 }
 
 func tabItems(st *state.AppState) []tabItem {
-	attnCount := 0
-	for _, th := range st.Threads {
-		if th.Archived || th.ArchivedAt != nil {
-			continue
-		}
-		if th.NeedsAttention || th.Status == protocol.ThreadStatusWaiting || len(st.PendingRequestsFor(th.ID)) > 0 {
-			attnCount++
-		}
-	}
+	attnCount := len(st.AttentionThreads())
 	inboxBadge := ""
 	if attnCount > 0 {
 		inboxBadge = fmt.Sprintf("%d", attnCount)

@@ -150,6 +150,13 @@ func (s *Server) NoCaptainOn(ctx context.Context, hostID, captainID string) erro
 	return s.noCaptainOn(ctx, hostID, captainID)
 }
 
+// CallHubAs passes an agent's call on to the hub without the checks here.
+func (s *Server) CallHubAs(ctx context.Context, captain protocol.Thread, method string, params any) error {
+	raw, _ := json.Marshal(params)
+	_, err := s.callHub(ctx, hubCall{Method: method, Params: raw, ThreadID: captain.ID, Mode: protocol.PermissionFullAccess, Captain: &store.CaptainCard{Thread: captain}})
+	return err
+}
+
 // SendToCrewWith has this VM ask the hub to send crew a message with an
 // attachment, whether or not it has the file or says which one it is.
 func (s *Server) SendToCrewWith(ctx context.Context, captain protocol.Thread, threadID, attachmentID string, files ...protocol.Attachment) error {
