@@ -144,7 +144,7 @@ func TestNeedsYouOpensThreadsWithTheirCard(t *testing.T) {
 	sh.Sync()
 	st.Notify()
 	tt.Frame()
-	bar, ok := tt.Find("4 Needs you")
+	bar, ok := tt.Find("Jump to next thread")
 	cardRect, found := tt.Find("Ship it")
 	if !ok || !found || bar.Y >= cardRect.Y {
 		t.Fatalf("bar at %v (%v), card at %v (%v); texts=%q", bar, ok, cardRect, found, tt.Texts())
