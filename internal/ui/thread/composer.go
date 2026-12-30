@@ -1498,9 +1498,10 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 			return m
 		}, cs.AccessChangedAt.Get, reduceMotion, composerContour)
 
-		hasContentFn := func() bool {
-			return !opts.disabled() && !composerUploadsPending(cs) && (strings.TrimSpace(cs.Draft.Get()) != "" || len(cs.Attachments.Get()) > 0 || len(cs.LinkedThreads.Get()) > 0)
+		draftedFn := func() bool {
+			return strings.TrimSpace(cs.Draft.Get()) != "" || len(cs.Attachments.Get()) > 0 || len(cs.LinkedThreads.Get()) > 0 || composerUploadsPending(cs)
 		}
+		hasContentFn := func() bool { return !opts.disabled() && !composerUploadsPending(cs) && draftedFn() }
 		runningFn := func() bool { return opts.isRunning() && !opts.disabled() }
 
 		body := func() {
@@ -1985,11 +1986,13 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 				Style(style.Width(style.Fill), style.Grow(1), style.Padding(theme.HairlineWidth), style.Radius(composerCardRadius), style.Overflow(style.Clip)).
 				Children(body)
 
-			// The send or stop button, in the notch of the card's corner.
+			// Stop while the agent works and nothing is drafted, else Send, in
+			// the notch of the card's corner. Cmd+. stops with a draft too.
+			justSent := false // Stop takes no second click of a double click on Send.
 			ui.Box().Key(opts.KeyPrefix+"-composer-action").
 				Style(style.Position(style.Absolute), style.Right(composerSendInset), style.Bottom(composerSendInset)).
 				Children(func() {
-					ui.Show(runningFn, func() {
+					ui.Show(func() bool { return runningFn() && !draftedFn() }, func() {
 						stopHover := ui.NewSignal(false)
 						stopPress := ui.NewSignal(false)
 						stopBg := ui.AnimateColorTo(func() style.Color {
@@ -2021,7 +2024,7 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 								style.Shadow(style.BoxShadow{Y: 1, Color: style.RGBA(255, 255, 255, 0.18), Inset: true}),
 							).
 							Style(ui.LivePose(ui.AnimatedPose{Scale: stopScale})).
-							Tooltip("Stop run (⌘.)").
+							Tooltip("Stop run (" + state.FormatShortcut(ui.Cmd, ui.KeyPeriod) + ")").
 							Label("Stop").
 							OnHover(stopHover.Set).
 							OnPointer(func(ev ui.PointerEvent) {
@@ -2035,7 +2038,7 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 								}
 							})
 						stopBtn.OnClick(func() {
-							if opts.OnStop != nil {
+							if opts.OnStop != nil && !justSent {
 								opts.OnStop()
 							}
 						})
@@ -2096,7 +2099,13 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 								}),
 							).
 							Style(ui.LivePose(ui.AnimatedPose{Scale: sendScale})).
-							Tooltip(func() string { return composerSendTooltip(st, submitLabel) }).
+							Tooltip(func() string {
+								tip := composerSendTooltip(st, submitLabel)
+								if runningFn() {
+									tip += "\n" + state.FormatShortcut(ui.Cmd, ui.KeyPeriod) + " stops the run"
+								}
+								return tip
+							}).
 							Label(submitLabel).
 							Disabled(func() bool { return !hasContentFn() }).
 							OnHover(sendHover.Set).
@@ -2111,6 +2120,8 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 								}
 							})
 						sendBtn.OnClick(func() {
+							justSent = true
+							c.After(composerStopGuard, func() { justSent = false })
 							submitNow(cs.Draft.Peek())
 						})
 						sendBtn.Children(func() {
