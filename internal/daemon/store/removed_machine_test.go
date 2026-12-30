@@ -210,12 +210,21 @@ func TestKeptChatsLeaveOtherCopiesAlone(t *testing.T) {
 		t.Errorf("forget a machine with chats: %v", err)
 	}
 	copyOf("fork", "moves", "On the fork")
+	page := protocol.MessageListParams{ThreadID: "moves"}
+	if err := s.UpsertRemoteThreadHistoryCache(ctx, "fork", page, protocol.MessageListResult{
+		Messages: []protocol.Message{{ID: "msg2", ThreadID: "moves", Role: protocol.RoleUser, Text: "hi", CreatedAt: time.Now()}},
+	}); err != nil {
+		t.Fatal(err)
+	}
 	if err := s.DeleteRemoteThreadHistoryCache(ctx, "h", "moves"); err != nil {
 		t.Error(err)
 	}
 	check("fork", map[string]string{"forked": "On the fork", "moves": "On the fork"})
 	if err := s.DeleteKeptChats(ctx, m); err != nil {
 		t.Fatal(err)
+	}
+	if got, _, err := s.GetRemoteThreadHistoryCache(ctx, page); err != nil || len(got.Messages) != 1 {
+		t.Errorf("messages of the fork = %+v, %v", got.Messages, err)
 	}
 	check("h", map[string]string{})
 	check("fork", map[string]string{"forked": "On the fork", "moves": "On the fork"})
