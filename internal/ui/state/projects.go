@@ -30,16 +30,19 @@ func (s *AppState) ProjectsKnown(hostID string) bool {
 	if !s.IsRemoteHost(hostID) || s.IsCloudProviderHost(hostID) {
 		return s.ProjectsListed
 	}
-	return slices.Contains(s.projectsAnswered, strings.TrimSpace(hostID))
+	return !s.hostDisabled(hostID) && slices.Contains(s.projectsAnswered, strings.TrimSpace(hostID))
 }
 
 // ProjectsUnanswered reports whether a machine didn't tell the hub its projects.
-// A disabled one isn't asked.
 func (s *AppState) ProjectsUnanswered(hostID string) bool {
-	if h, ok := s.HostByID(hostID); ok && !h.Enabled {
-		return false
-	}
-	return s.projectsAnswered != nil && !s.ProjectsKnown(hostID)
+	return s.projectsAnswered != nil && !s.hostDisabled(hostID) && !s.ProjectsKnown(hostID)
+}
+
+// hostDisabled reports whether the user turned a machine off, which the hub then
+// doesn't ask.
+func (s *AppState) hostDisabled(hostID string) bool {
+	h, ok := s.HostByID(hostID)
+	return ok && !h.IsLocal && !h.Enabled
 }
 
 // NoProjects says that a machine didn't tell its projects, or else otherwise.

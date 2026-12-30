@@ -59,6 +59,8 @@ func TestWhichMachinesHaveNoProjects(t *testing.T) {
 		t.Errorf("names %q", got)
 	}
 	s.Hosts[2].Enabled = false
+	show([]string{"b", "c"})
+	check("one that answered is disabled since", "hub b "+cloud, "")
 	if got := s.UnansweredNames(); got != "Cellar" || s.ProjectsUnanswered("c") {
 		t.Errorf("without the disabled one: %q", got)
 	}
