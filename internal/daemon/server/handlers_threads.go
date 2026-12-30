@@ -2295,12 +2295,6 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 				p.SourceHostID = captain.HostID
 			}
 			err = s.makeCaptain(ctx, p.TargetHostID, captain.Title, mode, move)
-			// The user lowered it meanwhile. A Captain without the conversation is there too.
-			if made := res.TargetThread; made.ID != "" && p.CaptainID != "" && made.PermissionMode.AllowsLess(mode) {
-				if serr := s.store.SetRemoteCaptainMode(context.WithoutCancel(ctx), p.CaptainID, made.PermissionMode); err == nil {
-					err = serr
-				}
-			}
 		} else {
 			_, err = move("")
 		}

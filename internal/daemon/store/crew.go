@@ -380,6 +380,19 @@ func (s *Store) SetRemoteCaptainMode(ctx context.Context, captainID string, mode
 	return err
 }
 
+// LowerRemoteCaptainMode lowers what a Captain that is known may do to mode. If
+// it may do less already, that stays.
+func (s *Store) LowerRemoteCaptainMode(ctx context.Context, captainID string, mode protocol.PermissionMode) error {
+	var lower []sqlite.Statement
+	for _, more := range []protocol.PermissionMode{"", protocol.PermissionFullAccess, protocol.PermissionAutoEdit, protocol.PermissionSupervised} {
+		if more == "" || mode.AllowsLess(more) { // None on record is full access.
+			lower = append(lower, sqlite.Statement{SQL: `UPDATE remote_captains SET permission_mode = ? WHERE captain_id = ? AND permission_mode = ?`, Args: []any{string(mode), captainID, string(more)}})
+		}
+	}
+	_, err := s.WriteTx(ctx, lower)
+	return err
+}
+
 // RemoteCaptainMade notes that a Captain's machine has made it.
 func (s *Store) RemoteCaptainMade(ctx context.Context, captainID string) error {
 	_, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE remote_captains SET asked_at = 0 WHERE captain_id = ?`, Args: []any{captainID}}})

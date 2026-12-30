@@ -322,8 +322,16 @@ func MoveThreadToHost(
 			WorktreePath: strings.TrimSpace(params.TargetPath),
 			BaseBranch:   baseBranch,
 		}
-		// Only now: the user may have lowered it during the work above.
-		if createParams.PermissionMode, err = accessThere(ctx, localStore, srcClient, params); err != nil {
+		// The user may lower it at any time during the move. What the hub has on
+		// record for a Captain follows, before the other machine hears of it.
+		access := func() (protocol.PermissionMode, error) {
+			now, err := accessThere(ctx, localStore, srcClient, params)
+			if err == nil && params.CaptainID != "" {
+				err = localStore.LowerRemoteCaptainMode(ctx, params.CaptainID, now)
+			}
+			return now, err
+		}
+		if createParams.PermissionMode, err = access(); err != nil {
 			return protocol.ThreadMoveHostResult{}, err
 		}
 		created, cerr := targetClient.ThreadCreate(ctx, createParams)
@@ -355,8 +363,7 @@ func MoveThreadToHost(
 		}
 
 		preamble := buildHandoffPreamble(srcHostID, srcThread, sourceBranch, srcMessages, params.IncludeDirtyPatch, patchApplied, warnings)
-		access := func() (protocol.PermissionMode, error) { return accessThere(ctx, localStore, srcClient, params) }
-		if targetClient, err = sendConversation(ctx, mgr, params.TargetHostID, targetClient, targetThread, access, protocol.MessageSendParams{
+		if targetClient, err = sendConversation(ctx, mgr, params.TargetHostID, targetClient, &targetThread, access, protocol.MessageSendParams{
 			CommandID:  uuid.NewString(),
 			ThreadID:   targetThread.ID,
 			Text:       preamble,
@@ -416,17 +423,26 @@ var (
 // sendConversation sends the first message of the new thread th, which carries
 // the conversation. It returns an error unless the message is in the thread. If
 // no clear answer comes, it sends the message again: a machine takes a command
-// ID once. It asks for the access before every try, because the user may have
-// lowered it since the last one.
-func sendConversation(ctx context.Context, mgr *Manager, hostID string, cli *client.Client, th protocol.Thread, access func() (protocol.PermissionMode, error), p protocol.MessageSendParams) (*client.Client, error) {
+// ID once. So before every try it lowers the access of th to what the old thread
+// has now: an earlier try may be there, and the message then changes nothing.
+func sendConversation(ctx context.Context, mgr *Manager, hostID string, cli *client.Client, th *protocol.Thread, access func() (protocol.PermissionMode, error), p protocol.MessageSendParams) (*client.Client, error) {
 	unclear := func(why string) error {
 		return protocol.NewRPCError(protocol.ErrCodeConflict, "the old thread stays active, but there is a new one on the other machine now too: "+why+". Look at the new one before you go on, and archive the one that you don't need", false)
 	}
 	for try := 1; ; try++ {
 		var err error
-		if p.PermissionMode, err = access(); err != nil {
+		if p.PermissionMode, err = access(); err == nil && p.PermissionMode.AllowsLess(th.PermissionMode) {
+			lowering, cancel := context.WithTimeout(ctx, conversationAnswer)
+			var now *protocol.Thread
+			now, err = cli.ThreadUpdate(lowering, protocol.ThreadUpdateParams{ID: th.ID, PermissionMode: &p.PermissionMode, KeepLowerAccess: true})
+			cancel()
+			if err == nil {
+				*th = *now
+			}
+		}
+		if err != nil {
 			if try == 1 {
-				return cli, notMoved(ctx, nil, cli, th, "Empty", err)
+				return cli, notMoved(ctx, nil, cli, *th, "Empty", err)
 			}
 			return cli, unclear(fmt.Sprintf("it isn't known whether the conversation arrived (%v)", err))
 		}
@@ -442,7 +458,7 @@ func sendConversation(ctx context.Context, mgr *Manager, hostID string, cli *cli
 		case err == nil:
 			return cli, unclear("that machine took the conversation but hasn't put it in the new thread yet")
 		case refused(err) && try == 1:
-			return cli, notMoved(ctx, nil, cli, th, "Empty", err)
+			return cli, notMoved(ctx, nil, cli, *th, "Empty", err)
 		case refused(err) || ctx.Err() != nil || try == 3: // An earlier try may have arrived.
 			return cli, unclear(fmt.Sprintf("it isn't known whether the conversation arrived (%v)", err))
 		}

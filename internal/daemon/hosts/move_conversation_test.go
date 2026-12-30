@@ -2,6 +2,7 @@ package hosts_test
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/coder/websocket"
 	"github.com/egoist/mygo/plugins/sqlite"
@@ -19,12 +21,15 @@ import (
 	"glitched-nova/internal/daemon/hosts"
 	"glitched-nova/internal/daemon/runtime/git"
 	"glitched-nova/internal/daemon/server"
+	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
 )
 
 // sendProxy stands before a novad. onSend answers a message in its place, unless
 // it returns nil. The first lost answers to messages end the connection instead.
+// It refuses every call of the method refuse.
 type sendProxy struct {
+	refuse string
 	onSend func(id uint64) *protocol.Response
 	lost   atomic.Int32
 	sends  atomic.Int32
@@ -85,6 +90,13 @@ func (p *sendProxy) start(t *testing.T, novad *server.Server) string {
 							}
 						}
 						send.Store(req.ID)
+					}
+					if p.refuse != "" && req.Method == p.refuse {
+						raw, _ := json.Marshal(protocol.NewErrorResponse(req.ID, protocol.NewRPCError(protocol.ErrCodeForbidden, "not today", false)))
+						if front.Write(ctx, kind, append(raw, '\n')) != nil {
+							return
+						}
+						continue
 					}
 					if back.Write(ctx, kind, line) != nil {
 						return
@@ -282,42 +294,46 @@ func TestFailedMoveKeepsTheNewNameOfTheThread(t *testing.T) {
 	}
 }
 
-// The user lowers the access between two tries, or it can't be read any more.
-func TestMoveReadsTheAccessBeforeEveryTry(t *testing.T) {
+// The user lowers the access between two tries, or it can't be read or lowered
+// any more. The first try may be there, with the access from before.
+func TestMoveLowersTheNewThreadBeforeEveryTry(t *testing.T) {
 	hosts.ShortConversationWaits(t)
 	const plan, full = protocol.PermissionPlan, protocol.PermissionFullAccess
+	const unknown = "it isn't known whether the conversation arrived"
 	for name, c := range map[string]struct {
-		third error // of the third read, before the second try
-		says  string
-		sends int32
+		fails  bool   // the first try, without a trace
+		read   error  // of the access before the second try
+		refuse string // a method that the other machine refuses
+		says   string
+		sends  int32
+		has    protocol.PermissionMode // the new thread, in the end
 	}{
-		"lowered":    {sends: 2},
-		"unreadable": {third: errors.New("the machine is gone"), says: "it isn't known whether the conversation arrived", sends: 1},
+		"the first try failed": {fails: true, sends: 2, has: plan},
+		"its answer was lost":  {sends: 2, has: plan},
+		"it can't be read":     {read: errors.New("the machine is gone"), says: unknown, sends: 1, has: full},
+		"it can't be lowered":  {refuse: protocol.MethodThreadUpdate, says: unknown, sends: 1, has: full},
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := newMoveEnv(t)
-			var tries atomic.Int32
-			proxy := &sendProxy{onSend: func(id uint64) *protocol.Response {
-				if tries.Add(1) > 1 {
-					return nil
+			proxy := &sendProxy{refuse: c.refuse}
+			if c.fails {
+				var tries atomic.Int32
+				proxy.onSend = func(id uint64) *protocol.Response {
+					if tries.Add(1) > 1 {
+						return nil
+					}
+					res := protocol.NewErrorResponse(id, protocol.NewRPCError(protocol.ErrCodeInternal, "disk is full", false))
+					return &res
 				}
-				res := protocol.NewErrorResponse(id, protocol.NewRPCError(protocol.ErrCodeInternal, "disk is full", false))
-				return &res
-			}}
-			edge := proxy.start(t, e.peer)
-			h, err := e.cli.HostAdd(t.Context(), protocol.HostAddParams{Name: "Edge", Transport: protocol.HostTransportDirect, HTTPURL: edge, WSURL: "ws" + strings.TrimPrefix(edge, "http") + "/ws", Token: e.peer.Tokens().Full})
-			if err != nil {
-				t.Fatal(err)
+			} else {
+				proxy.lost.Store(1)
 			}
 			reads := 0
-			res, err := hosts.MoveThreadToHost(t.Context(), e.hub.Store(), git.NewRunner(), e.hub.Hosts(), e.hub.Engine(), protocol.ThreadMoveHostParams{
-				ThreadID: e.thread.ID, TargetHostID: h.ID, TargetProjectID: e.target.ID,
-				CaptainAccess: func(context.Context) (protocol.PermissionMode, error) {
-					if reads++; reads > 2 {
-						return plan, c.third
-					}
-					return full, nil
-				},
+			res, err := e.moveThrough(t, proxy, "", func(context.Context) (protocol.PermissionMode, error) {
+				if reads++; reads > 2 {
+					return plan, c.read
+				}
+				return full, nil
 			})
 			if c.says == "" && err != nil || c.says != "" && (err == nil || !strings.Contains(err.Error(), c.says)) {
 				t.Errorf("moved: %v", err)
@@ -325,10 +341,71 @@ func TestMoveReadsTheAccessBeforeEveryTry(t *testing.T) {
 			if reads != 3 || proxy.sends.Load() != c.sends {
 				t.Errorf("%d reads, %d sends", reads, proxy.sends.Load())
 			}
-			th, err := e.peer.Store().GetThread(t.Context(), res.TargetThread.ID)
-			if err != nil || c.says == "" && th.PermissionMode != plan {
-				t.Errorf("the new thread has %q, %v", th.PermissionMode, err)
+			if th, err := e.peer.Store().GetThread(t.Context(), res.TargetThread.ID); err != nil || th.PermissionMode != c.has || res.TargetThread.PermissionMode != c.has {
+				t.Errorf("the new thread has %q, the move says %q, %v", th.PermissionMode, res.TargetThread.PermissionMode, err)
+			}
+			if old, err := e.hub.Store().GetThread(t.Context(), e.thread.ID); err != nil || old.Archived != (c.says == "") {
+				t.Errorf("the old thread is archived: %v, %v", old.Archived, err)
 			}
 		})
 	}
+}
+
+// The hub's record of a Captain says what its crew may get. It follows what the
+// user lowers during a move, even if no answer comes.
+func TestMoveLowersTheRecordOfACaptain(t *testing.T) {
+	hosts.ShortConversationWaits(t)
+	const plan, supervised, full = protocol.PermissionPlan, protocol.PermissionSupervised, protocol.PermissionFullAccess
+	for name, c := range map[string]struct {
+		fullReads   int // before the user lowers it
+		lowered     protocol.PermissionMode
+		record, has protocol.PermissionMode // the record before and after
+	}{
+		"before the creation":          {fullReads: 0, lowered: plan, record: full, has: plan},
+		"before the first try":         {fullReads: 1, lowered: plan, record: full, has: plan},
+		"before the last try":          {fullReads: 3, lowered: plan, record: full, has: plan},
+		"the record allows less still": {fullReads: 1, lowered: supervised, record: plan, has: plan},
+		"never":                        {fullReads: 99, record: full, has: full},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newMoveEnv(t)
+			const id = "thr_moved_captain"
+			card := store.CaptainCard{Thread: protocol.Thread{ID: id, Kind: protocol.ThreadKindCaptain, Title: "Kirk"}}
+			if err := e.hub.Store().SaveRemoteCaptain(t.Context(), store.RemoteCaptain{HostID: e.peer.HostID(), PermissionMode: c.record, AskedAt: time.Now(), CaptainCard: card}); err != nil {
+				t.Fatal(err)
+			}
+			proxy := &sendProxy{}
+			proxy.lost.Store(99)
+			reads := 0
+			res, err := e.moveThrough(t, proxy, id, func(context.Context) (protocol.PermissionMode, error) {
+				if reads++; reads > c.fullReads {
+					return c.lowered, nil
+				}
+				return full, nil
+			})
+			if err == nil || res.TargetThread.ID != id || proxy.sends.Load() != 3 {
+				t.Fatalf("moved to %q after %d sends: %v", res.TargetThread.ID, proxy.sends.Load(), err)
+			}
+			if known, err := e.hub.Store().RemoteCaptain(t.Context(), id); err != nil || known.PermissionMode != c.has {
+				t.Errorf("the hub has %q, %v", known.PermissionMode, err)
+			}
+			want := cmp.Or(c.lowered, full)
+			if th, err := e.peer.Store().GetThread(t.Context(), id); err != nil || th.PermissionMode != want {
+				t.Errorf("the Captain has %q, %v", th.PermissionMode, err)
+			}
+		})
+	}
+}
+
+// moveThrough moves the thread through proxy, with an access that access says.
+func (e *moveEnv) moveThrough(t *testing.T, proxy *sendProxy, captainID string, access func(context.Context) (protocol.PermissionMode, error)) (protocol.ThreadMoveHostResult, error) {
+	t.Helper()
+	edge := proxy.start(t, e.peer)
+	h, err := e.cli.HostAdd(t.Context(), protocol.HostAddParams{Name: "Edge", Transport: protocol.HostTransportDirect, HTTPURL: edge, WSURL: "ws" + strings.TrimPrefix(edge, "http") + "/ws", Token: e.peer.Tokens().Full})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return hosts.MoveThreadToHost(t.Context(), e.hub.Store(), git.NewRunner(), e.hub.Hosts(), e.hub.Engine(), protocol.ThreadMoveHostParams{
+		ThreadID: e.thread.ID, TargetHostID: h.ID, TargetProjectID: e.target.ID, ArchiveSource: true, CaptainID: captainID, CaptainAccess: access,
+	})
 }
