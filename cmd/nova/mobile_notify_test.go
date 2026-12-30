@@ -72,7 +72,7 @@ func TestPhoneTellsOfWhatTheDesktopTellsOf(t *testing.T) {
 		t.Helper()
 		select {
 		case got := <-f.notes:
-			if got.title != title || got.subtitle != subtitle {
+			if got.title != title || got.subtitle != subtitle || got.body == "" {
 				t.Fatalf("%s: %+v", when, got)
 			}
 		case <-time.After(10 * time.Second):
