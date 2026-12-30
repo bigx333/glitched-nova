@@ -77,8 +77,8 @@ func poolProviderName(p protocol.PoolProvider) string {
 
 func refreshPoolStatus(st *state.AppState, onDone func(error)) {
 	var res protocol.PoolStatus
-	runRPC(st, func(ctx context.Context) error {
-		return st.Backend.Call(ctx, protocol.MethodPoolStatus, nil, &res)
+	hubRPC(st, 0, func(ctx context.Context, hub state.Backend) error {
+		return hub.Call(ctx, protocol.MethodPoolStatus, nil, &res)
 	}, func(err error) {
 		if err == nil {
 			st.SetPoolStatus(&res)
@@ -89,9 +89,9 @@ func refreshPoolStatus(st *state.AppState, onDone func(error)) {
 	})
 }
 
-func poolAction(st *state.AppState, ps *accountPoolState, busyKey, failTitle string, call func(ctx context.Context) error, onOK func()) {
+func poolAction(st *state.AppState, ps *accountPoolState, busyKey, failTitle string, call func(ctx context.Context, hub state.Backend) error, onOK func()) {
 	ps.Busy.Set(busyKey)
-	runRPC(st, call, func(err error) {
+	hubRPC(st, 0, call, func(err error) {
 		if ps.Busy.Peek() == busyKey {
 			ps.Busy.Set("")
 		}
@@ -105,8 +105,8 @@ func poolAction(st *state.AppState, ps *accountPoolState, busyKey, failTitle str
 }
 
 func poolSetConfig(st *state.AppState, ps *accountPoolState, busyKey string, u protocol.PoolConfigUpdate, onOK func()) {
-	poolAction(st, ps, busyKey, "Could not update pool settings", func(ctx context.Context) error {
-		return st.Backend.Call(ctx, protocol.MethodPoolConfigSet, u, nil)
+	poolAction(st, ps, busyKey, "Could not update pool settings", func(ctx context.Context, hub state.Backend) error {
+		return hub.Call(ctx, protocol.MethodPoolConfigSet, u, nil)
 	}, onOK)
 }
 
@@ -195,10 +195,10 @@ func poolRefreshAll(st *state.AppState, ps *accountPoolState) {
 	for _, a := range st.PoolStatus.Accounts {
 		ids = append(ids, a.ID)
 	}
-	poolAction(st, ps, "refresh-all", "Could not refresh usage", func(ctx context.Context) error {
+	poolAction(st, ps, "refresh-all", "Could not refresh usage", func(ctx context.Context, hub state.Backend) error {
 		var errs []string
 		for _, id := range ids {
-			if err := st.Backend.Call(ctx, protocol.MethodPoolAccountRefreshUsage, protocol.PoolAccountRefreshParams{ID: id}, nil); err != nil {
+			if err := hub.Call(ctx, protocol.MethodPoolAccountRefreshUsage, protocol.PoolAccountRefreshParams{ID: id}, nil); err != nil {
 				errs = append(errs, err.Error())
 			}
 		}
@@ -350,8 +350,8 @@ func (p *Pages) renderPoolProviderCard(st *state.AppState, ps *accountPoolState,
 				Label(name + " pool routing").
 				OnChange(func() {
 					enabled := routing.Peek()
-					poolAction(st, ps, "routing-"+pid, "Could not change "+name+" routing", func(ctx context.Context) error {
-						return st.Backend.Call(ctx, protocol.MethodPoolRoutingSet, protocol.PoolRoutingSetParams{Provider: prov, Enabled: enabled}, nil)
+					poolAction(st, ps, "routing-"+pid, "Could not change "+name+" routing", func(ctx context.Context, hub state.Backend) error {
+						return hub.Call(ctx, protocol.MethodPoolRoutingSet, protocol.PoolRoutingSetParams{Provider: prov, Enabled: enabled}, nil)
 					}, nil)
 				})
 		})
@@ -410,8 +410,8 @@ func poolStartLogin(st *state.AppState, ps *accountPoolState, prov protocol.Pool
 	if prov == protocol.PoolProviderClaude {
 		var res protocol.PoolClaudeLoginStartResult
 		ps.Busy.Set("login-" + pid)
-		runRPC(st, func(ctx context.Context) error {
-			return st.Backend.Call(ctx, protocol.MethodPoolLoginClaudeStart, nil, &res)
+		hubRPC(st, 0, func(ctx context.Context, hub state.Backend) error {
+			return hub.Call(ctx, protocol.MethodPoolLoginClaudeStart, nil, &res)
 		}, func(err error) {
 			ps.Busy.Set("")
 			if err != nil {
@@ -426,8 +426,8 @@ func poolStartLogin(st *state.AppState, ps *accountPoolState, prov protocol.Pool
 	}
 	var res protocol.PoolCodexLoginStartResult
 	ps.Busy.Set("login-" + pid)
-	runRPC(st, func(ctx context.Context) error {
-		return st.Backend.Call(ctx, protocol.MethodPoolLoginCodexStart, nil, &res)
+	hubRPC(st, 0, func(ctx context.Context, hub state.Backend) error {
+		return hub.Call(ctx, protocol.MethodPoolLoginCodexStart, nil, &res)
 	}, func(err error) {
 		ps.Busy.Set("")
 		if err != nil {
@@ -507,8 +507,8 @@ func poolCompleteClaudeLogin(st *state.AppState, ps *accountPoolState) {
 	}
 	params := protocol.PoolClaudeLoginCompleteParams{SessionID: ps.ClaudeLogin.Peek().SessionID, Pasted: code}
 	var acct protocol.PoolAccountSummary
-	poolAction(st, ps, "claude-complete", "Claude sign-in failed", func(ctx context.Context) error {
-		return st.Backend.Call(ctx, protocol.MethodPoolLoginClaudeComplete, params, &acct)
+	poolAction(st, ps, "claude-complete", "Claude sign-in failed", func(ctx context.Context, hub state.Backend) error {
+		return hub.Call(ctx, protocol.MethodPoolLoginClaudeComplete, params, &acct)
 	}, func() {
 		ps.ClaudePanel.Set(poolPanelNone)
 		ps.ClaudeLogin.Set(protocol.PoolClaudeLoginStartResult{})
@@ -529,8 +529,8 @@ func poolSaveAPIKey(st *state.AppState, ps *accountPoolState) {
 		APIKey:     key,
 		Label:      strings.TrimSpace(ps.APIKeyLabel.Peek()),
 	}
-	poolAction(st, ps, "apikey", "Could not add the API key", func(ctx context.Context) error {
-		return st.Backend.Call(ctx, protocol.MethodPoolAccountAdd, params, nil)
+	poolAction(st, ps, "apikey", "Could not add the API key", func(ctx context.Context, hub state.Backend) error {
+		return hub.Call(ctx, protocol.MethodPoolAccountAdd, params, nil)
 	}, func() {
 		ps.ClaudePanel.Set(poolPanelNone)
 		ps.APIKey.Set("")
@@ -615,8 +615,8 @@ func poolCodexWaitingText(login protocol.PoolCodexLoginStartResult, now time.Tim
 
 func poolPollCodex(st *state.AppState, ps *accountPoolState, session string) {
 	var res protocol.PoolCodexLoginPollResult
-	runRPC(st, func(ctx context.Context) error {
-		return st.Backend.Call(ctx, protocol.MethodPoolLoginCodexPoll, protocol.PoolCodexLoginPollParams{SessionID: session}, &res)
+	hubRPC(st, 0, func(ctx context.Context, hub state.Backend) error {
+		return hub.Call(ctx, protocol.MethodPoolLoginCodexPoll, protocol.PoolCodexLoginPollParams{SessionID: session}, &res)
 	}, func(err error) {
 		if ps.CodexLogin.Peek().SessionID != session {
 			return
@@ -647,8 +647,8 @@ func poolCancelCodex(st *state.AppState, ps *accountPoolState) {
 	if session == "" {
 		return
 	}
-	runRPC(st, func(ctx context.Context) error {
-		return st.Backend.Call(ctx, protocol.MethodPoolLoginCodexCancel, protocol.PoolCodexLoginCancelParams{SessionID: session}, nil)
+	hubRPC(st, 0, func(ctx context.Context, hub state.Backend) error {
+		return hub.Call(ctx, protocol.MethodPoolLoginCodexCancel, protocol.PoolCodexLoginCancelParams{SessionID: session}, nil)
 	}, nil)
 }
 
@@ -705,8 +705,8 @@ func poolAccountRow(st *state.AppState, ps *accountPoolState, prov protocol.Pool
 					poolMove(st, ps, prov, id, 1)
 				})
 				poolIconButton("pool-refresh-"+id, "arrow.clockwise", "Refresh usage", "Refresh "+a.Label+" usage", false, busy == "refresh-"+id, func() {
-					poolAction(st, ps, "refresh-"+id, "Could not refresh usage", func(ctx context.Context) error {
-						return st.Backend.Call(ctx, protocol.MethodPoolAccountRefreshUsage, protocol.PoolAccountRefreshParams{ID: id}, nil)
+					poolAction(st, ps, "refresh-"+id, "Could not refresh usage", func(ctx context.Context, hub state.Backend) error {
+						return hub.Call(ctx, protocol.MethodPoolAccountRefreshUsage, protocol.PoolAccountRefreshParams{ID: id}, nil)
 					}, nil)
 				})
 				toggleLabel, method := "Disable", protocol.MethodPoolAccountDisable
@@ -716,16 +716,16 @@ func poolAccountRow(st *state.AppState, ps *accountPoolState, prov protocol.Pool
 				theme.Button("pool-toggle-"+id, theme.ButtonSpec{Variant: theme.ButtonSecondary, Size: theme.SizeCompact, Label: toggleLabel, Loading: busy == "toggle-"+id}).
 					Label(toggleLabel + " " + a.Label).
 					OnClick(func() {
-						poolAction(st, ps, "toggle-"+id, "Could not "+strings.ToLower(toggleLabel)+" the account", func(ctx context.Context) error {
-							return st.Backend.Call(ctx, method, protocol.PoolAccountIDParams{ID: id}, nil)
+						poolAction(st, ps, "toggle-"+id, "Could not "+strings.ToLower(toggleLabel)+" the account", func(ctx context.Context, hub state.Backend) error {
+							return hub.Call(ctx, method, protocol.PoolAccountIDParams{ID: id}, nil)
 						}, nil)
 					})
 				if confirm {
 					theme.Button("pool-remove-confirm-"+id, theme.ButtonSpec{Variant: theme.ButtonPrimary, Size: theme.SizeCompact, Label: "Confirm remove", Loading: busy == "remove-"+id}).
 						Label("Confirm remove " + a.Label).
 						OnClick(func() {
-							poolAction(st, ps, "remove-"+id, "Could not remove the account", func(ctx context.Context) error {
-								return st.Backend.Call(ctx, protocol.MethodPoolAccountRemove, protocol.PoolAccountIDParams{ID: id}, nil)
+							poolAction(st, ps, "remove-"+id, "Could not remove the account", func(ctx context.Context, hub state.Backend) error {
+								return hub.Call(ctx, protocol.MethodPoolAccountRemove, protocol.PoolAccountIDParams{ID: id}, nil)
 							}, func() { ps.ConfirmID.Set("") })
 						})
 				} else {
@@ -756,8 +756,8 @@ func poolMove(st *state.AppState, ps *accountPoolState, prov protocol.PoolProvid
 		return
 	}
 	ids[i], ids[j] = ids[j], ids[i]
-	poolAction(st, ps, "move-"+id, "Could not reorder accounts", func(ctx context.Context) error {
-		return st.Backend.Call(ctx, protocol.MethodPoolAccountReorder, protocol.PoolAccountReorderParams{Provider: prov, AccountIDs: ids}, nil)
+	poolAction(st, ps, "move-"+id, "Could not reorder accounts", func(ctx context.Context, hub state.Backend) error {
+		return hub.Call(ctx, protocol.MethodPoolAccountReorder, protocol.PoolAccountReorderParams{Provider: prov, AccountIDs: ids}, nil)
 	}, nil)
 }
 
@@ -935,8 +935,8 @@ func (p *Pages) renderPoolAdvanced(st *state.AppState, ps *accountPoolState, q f
 							})
 							setButton("pool-rotate-"+h.HostID, "arrow.triangle.2.circlepath", "Rotate", false, func() {
 								host := h.HostID
-								poolAction(st, ps, "rotate-"+host, "Could not rotate the token", func(ctx context.Context) error {
-									return st.Backend.Call(ctx, protocol.MethodPoolTokenRotate, protocol.PoolTokenRotateParams{HostID: host}, nil)
+								poolAction(st, ps, "rotate-"+host, "Could not rotate the token", func(ctx context.Context, hub state.Backend) error {
+									return hub.Call(ctx, protocol.MethodPoolTokenRotate, protocol.PoolTokenRotateParams{HostID: host}, nil)
 								}, func() { st.PushToast(state.ToastSuccess, "Token rotated", name) })
 							}).Label("Rotate token for " + name)
 						})

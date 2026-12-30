@@ -95,7 +95,7 @@ func drivePhone(t *testing.T) (*phoneDriveHub, *state.AppState, *Shell, *ui.Test
 }
 
 func TestPhoneDriveIsBrowsed(t *testing.T) {
-	_, st, sh, tt := drivePhone(t)
+	_, _, sh, tt := drivePhone(t)
 	wantTexts(t, tt, "Drive", "User 2", "User Drive", "4 files · 39.1 KB · v3 · 3m")
 	wantNoTexts(t, tt, "Project Drive")
 	press(t, tt, "User Drive, 4 files · 39.1 KB · v3 · 3m")
@@ -112,11 +112,11 @@ func TestPhoneDriveIsBrowsed(t *testing.T) {
 	press(t, tt, "Show Project, 1")
 	wantTexts(t, tt, "Project Drive")
 
-	sh.drive.history.Set(true)
-	if !sh.openDriveLink(st, "nova://drive/one/notes/2026/december.md") || sh.Page.ID != "one/notes/2026" || sh.drive.history.Peek() {
+	perHub(sh, newDriveUI).history.Set(true)
+	if !sh.openDriveLink("nova://drive/one/notes/2026/december.md") || sh.Page.ID != "one/notes/2026" || perHub(sh, newDriveUI).history.Peek() {
 		t.Errorf("the link led to %+v", sh.Page)
 	}
-	if sh.openDriveLink(st, "nova://skills") {
+	if sh.openDriveLink("nova://skills") {
 		t.Error("a link to the skills led to Drive")
 	}
 }
@@ -170,14 +170,14 @@ func TestPhoneDriveNewVolume(t *testing.T) {
 	press(t, tt, "Show Project, 1")
 	press(t, tt, "New volume")
 	wantTexts(t, tt, "Scope: Project")
-	if got := sh.drive.newName.Peek(); got != "Project Drive" {
+	if got := perHub(sh, newDriveUI).newName.Peek(); got != "Project Drive" {
 		t.Errorf("it is called %q at first", got)
 	}
-	sh.drive.newName.Set("Plans")
+	perHub(sh, newDriveUI).newName.Set("Plans")
 	advanceFrames(tt, 300*time.Millisecond)
 	hub.fail = errors.New("no room")
 	press(t, tt, "Create volume")
-	if !sh.drive.newSheet.Peek() || sh.drive.newName.Peek() != "Plans" {
+	if !perHub(sh, newDriveUI).newSheet.Peek() || perHub(sh, newDriveUI).newName.Peek() != "Plans" {
 		t.Error("a refused volume closed the form")
 	}
 	hub.fail = nil
@@ -216,7 +216,7 @@ func TestPhoneDriveOfAnotherHub(t *testing.T) {
 		} else {
 			press(t, tt, "New volume")
 		}
-		was, toasts := sh.drive, len(st.Toasts)
+		was, toasts := perHub(sh, newDriveUI), len(st.Toasts)
 		hub.hold = func(method string) {
 			if method == tc.method {
 				st.ResetForHubSwitch()
@@ -234,7 +234,7 @@ func TestPhoneDriveOfAnotherHub(t *testing.T) {
 		sh.openPage(drivePage, "")
 		advanceFrames(tt, 300*time.Millisecond)
 		wantTexts(t, tt, "Of the next hub")
-		if sh.drive == was {
+		if perHub(sh, newDriveUI) == was {
 			t.Errorf("%s: the next hub shows what was known of the last one", tc.button)
 		}
 	}
@@ -245,7 +245,7 @@ func TestPhoneDriveRefreshEnds(t *testing.T) {
 	_, _, sh, tt := drivePhone(t)
 	sh.openPage(drivePage, "one")
 	advanceFrames(tt, 300*time.Millisecond)
-	ds := sh.drive
+	ds := perHub(sh, newDriveUI)
 	ds.refreshing.Set(true) // as while a load that nothing has told of is on its way
 	advanceFrames(tt, 300*time.Millisecond)
 	ds.TreeRev.Set(ds.TreeRev.Peek() + 1)

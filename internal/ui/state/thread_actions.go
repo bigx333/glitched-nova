@@ -559,3 +559,22 @@ func (s *AppState) RetryCaptain(run RunCall, capThread protocol.Thread) {
 		return err
 	}, onDone)
 }
+
+// CompactThread has the agent summarize the earlier turns of a thread. done
+// runs once it has.
+func (s *AppState) CompactThread(threadID string, done func()) {
+	s.PushToast(ToastInfo, "Compacting the context", "The agent summarizes earlier turns. This may take a few minutes.")
+	hub, run := s.OnHub(s.RunBackend)
+	run(0, func(ctx context.Context) error {
+		return hub.Call(ctx, protocol.MethodThreadCompact, protocol.ThreadCompactParams{ThreadID: threadID}, nil)
+	}, func(err error) {
+		if err != nil {
+			s.PushToast(ToastError, "The context wasn't compacted", err.Error())
+			return
+		}
+		if done != nil {
+			done()
+		}
+		s.PushToast(ToastInfo, "Context compacted", "Earlier turns summarized.")
+	})
+}

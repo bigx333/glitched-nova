@@ -22,11 +22,12 @@ type downloader interface {
 	DownloadArtifact(context.Context, string, string) ([]byte, error)
 }
 
-// open shows a screenshot in the lightbox, plays a recording in the system's
-// player and shows any other file in its folder.
-func open(parent context.Context, st *state.AppState, a protocol.ThreadArtifact, loading *ui.Signal[bool]) {
-	c := ui.Current()
-	d, ok := st.Backend.(downloader)
+// Open shows a screenshot in the lightbox, plays a recording in the system's
+// player and shows any other file in its folder. A phone, which has no folders
+// to show, offers the apps that take the file.
+func Open(parent context.Context, st *state.AppState, a protocol.ThreadArtifact, loading *ui.Signal[bool]) {
+	c, epoch := ui.Current(), st.HubEpoch()
+	d, ok := st.PinHub().(downloader)
 	if !ok {
 		st.PushToast(state.ToastError, "Artifact unavailable", "Connect to the hub to open this file.")
 		return
@@ -38,6 +39,9 @@ func open(parent context.Context, st *state.AppState, a protocol.ThreadArtifact,
 			Load: func() visuals.ImageLoader {
 				return func(ctx context.Context) (visuals.LoadedImage, error) {
 					data, err := d.DownloadArtifact(ctx, a.ThreadID, a.SHA256)
+					if epoch != st.HubEpoch() {
+						return visuals.LoadedImage{}, errors.New("this screenshot is from another hub")
+					}
 					if err == nil {
 						err = verify(a, data)
 					}
@@ -61,11 +65,17 @@ func open(parent context.Context, st *state.AppState, a protocol.ThreadArtifact,
 				return
 			}
 			loading.Set(false)
+			if epoch != st.HubEpoch() {
+				return
+			}
 			if err == nil {
 				if a.Kind == protocol.ArtifactRecording {
 					err = mygo.Shell.OpenPath(path)
 				} else {
 					err = mygo.Shell.RevealItem(path)
+					if errors.Is(err, errors.ErrUnsupported) {
+						err = mygo.Share(mygo.ShareOptions{Files: []string{path}})
+					}
 				}
 			}
 			if err != nil {
