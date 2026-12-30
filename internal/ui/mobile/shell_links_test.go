@@ -181,6 +181,19 @@ func TestPhoneSendsSeveralLinesAsOne(t *testing.T) {
 	}
 }
 
+// A command that can't be one line isn't sent, not even in part.
+func TestPhoneSendsNoHereDocument(t *testing.T) {
+	p := chatWithCommand(t, "```sh\ncat <<EOF\necho no\nEOF\n```")
+	tapByLabel(t, p.tt, "Send to terminal")
+	advanceFrames(p.tt, 300*time.Millisecond)
+	if p.sh.Page.Key == shellsPage || len(p.st.Toasts) != 1 || p.st.Toasts[0].Title != state.CommandNotSentTitle {
+		t.Errorf("page %+v, toasts %+v", p.sh.Page, p.st.Toasts)
+	}
+	if got := p.typed("term_a"); got != "" {
+		t.Errorf("typed %q", got)
+	}
+}
+
 func TestPhoneOpensOnlyWhatItReaches(t *testing.T) {
 	for link, want := range map[string]bool{
 		"https://example.com/a": true, "mailto:a@b.c": true, "http://192.168.1.4:3000": true,

@@ -182,12 +182,12 @@ func TestFormatForPlainTerminal(t *testing.T) {
 		{
 			name: "pipe and logical operators join with space",
 			in:   "git log --oneline |\n  head -n 5\ncmd1 &&\n  cmd2 ||\n  cmd3",
-			want: "git log --oneline | head -n 5 && cmd1 && cmd2 || cmd3",
+			want: "git log --oneline | head -n 5; cmd1 && cmd2 || cmd3",
 		},
 		{
 			name: "semicolon brace paren and standalone keywords join with space",
 			in:   "echo one;\nif [ -f go.mod ]; then\n  echo ok\nelse\n  echo missing\nfor x in a b; do\n  echo $x\n{\n  echo grouped\n(\n  echo sub",
-			want: "echo one; if [ -f go.mod ]; then echo ok && else echo missing && for x in a b; do echo $x && { echo grouped && ( echo sub",
+			want: "echo one; if [ -f go.mod ]; then echo ok; else echo missing; for x in a b; do echo $x; { echo grouped; ( echo sub",
 		},
 		{
 			name: "then preceded by semicolon without space",
@@ -213,9 +213,9 @@ func TestFormatForPlainTerminal(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := FormatForPlainTerminal(tc.in)
-			if got != tc.want {
-				t.Fatalf("FormatForPlainTerminal(%q) = %q, want %q", tc.in, got, tc.want)
+			got, ok := FormatForPlainTerminal(tc.in)
+			if got != tc.want || ok != (tc.want != "") {
+				t.Fatalf("FormatForPlainTerminal(%q) = %q, %v, want %q", tc.in, got, ok, tc.want)
 			}
 			if strings.ContainsAny(got, "\r\n") {
 				t.Fatalf("FormatForPlainTerminal(%q) contains line break: %q", tc.in, got)

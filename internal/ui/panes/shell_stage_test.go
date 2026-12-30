@@ -315,13 +315,32 @@ func TestShellStageMultiLineBracketedPasteDoesNotRun(t *testing.T) {
 	})
 	conn := rec.get(0).conn
 
-	want := "\x1b[200~echo line1\necho line2\x1b[201~"
+	want := "\x1b[200~echo line1 && echo line2\x1b[201~"
 	waitUntil(t, tt, "multi-line bracketed paste", func() bool {
 		return conn.Written() == want
 	})
-	if strings.HasSuffix(conn.Written(), "\r") || strings.HasSuffix(conn.Written(), "\n") {
+	if strings.ContainsAny(conn.Written(), "\r\n") {
 		t.Fatalf("multi-line bracketed paste pressed Return: %q", conn.Written())
 	}
+}
+
+// A command that can't be one line isn't sent, not even in part.
+func TestShellStageSendsNoHereDocument(t *testing.T) {
+	const tid = "thr-stage-heredoc"
+	st, _, rec, tt := newWorkspaceStageTest(t, tid, "/tmp/nova-worktree-heredoc",
+		"```bash\ncat <<EOF\necho no\nEOF\n```\n\n```bash\necho yes\n```\n",
+		func(_ int, conn *fakePTYConn) { conn.Emit("\x1b[?2004h") },
+	)
+	buttons := playButtonCenters(tt)
+	tt.ClickAt(buttons[0])
+	tt.Frame()
+	if len(st.Toasts) != 1 || st.Toasts[0].Title != state.CommandNotSentTitle || countShellTabs(st, tid) != 0 {
+		t.Fatalf("toasts %+v, %d shells", st.Toasts, countShellTabs(st, tid))
+	}
+	tt.ClickAt(buttons[1])
+	waitUntil(t, tt, "the other command", func() bool {
+		return rec.count() == 1 && rec.get(0).conn.Written() == "\x1b[200~echo yes\x1b[201~"
+	})
 }
 
 func TestShellStageMultiLinePlainFallbackFlattensWithoutNewlines(t *testing.T) {

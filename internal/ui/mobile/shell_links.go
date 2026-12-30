@@ -19,15 +19,8 @@ import (
 
 // sendToShell shows a shell of the thread with cmd typed into it, which the user
 // runs. It is one where no program runs, or else a new one.
-//
-// Several lines become one. A shell takes them without running them only
-// in a mode that it can leave at any time, and one that is shown again first plays
-// back when it did.
 func (s *Shell) sendToShell(c *ui.Context, st *state.AppState, threadID, cmd string) {
 	mygo.Haptics.Selection()
-	if strings.Contains(cmd, "\n") {
-		cmd = state.FormatForPlainTerminal(cmd)
-	}
 	u := perHub(s, newShellsUI)
 	u.loadThen(st, func(err error) {
 		if s.currentChatThreadID(st) != threadID {

@@ -19,11 +19,6 @@ var shellFenceLanguages = map[string]struct{}{
 	"terminal":      {},
 }
 
-var (
-	shellContinuationOperators = []string{"&&", "||", "|", ";", "{", "("}
-	shellContinuationKeywords  = []string{"then", "do", "else"}
-)
-
 type shellCommandKey struct {
 	threadID string
 	tabID    string
@@ -73,55 +68,12 @@ func PrepareShellCommand(lang, raw string) (string, bool) {
 	return cmd, true
 }
 
-// FormatForPlainTerminal flattens a shell command into a single line with zero
-// carriage returns or newlines so a terminal without bracketed paste mode can
-// stage the text safely without auto-executing any line.
-func FormatForPlainTerminal(cmd string) string {
-	s := SanitizeShellCommand(cmd)
-	if s == "" {
-		return ""
-	}
-	collapsed := collapseBackslashContinuations(s)
-	rawLines := strings.Split(collapsed, "\n")
-
-	var parts []string
-	var firstNonEmpty string
-	for _, line := range rawLines {
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "" {
-			continue
-		}
-		if firstNonEmpty == "" {
-			firstNonEmpty = trimmed
-		}
-		if strings.HasPrefix(trimmed, "#") {
-			continue
-		}
-		parts = append(parts, trimmed)
-	}
-	if len(parts) == 0 {
-		return stripLineBreaks(firstNonEmpty)
-	}
-
-	var out strings.Builder
-	for i, part := range parts {
-		if i > 0 {
-			if endsWithShellContinuation(parts[i-1]) {
-				out.WriteByte(' ')
-			} else {
-				out.WriteString(" && ")
-			}
-		}
-		out.WriteString(part)
-	}
-	return stripLineBreaks(out.String())
-}
-
-// StageShellCommand sanitizes rawCommand, reveals or creates a Shell tab in
-// threadID's layout, and stores the latest undelivered command for that tab.
+// StageShellCommand reveals or creates a Shell tab in threadID's layout, and
+// stores rawCommand as one line, the latest undelivered command for that tab. It
+// does nothing for one that can't be a line; see CommandToSend.
 func (s *AppState) StageShellCommand(threadID, rawCommand string) (string, bool) {
-	cmd := SanitizeShellCommand(rawCommand)
-	if s == nil || threadID == "" || strings.TrimSpace(cmd) == "" {
+	cmd, ok := FormatForPlainTerminal(rawCommand)
+	if s == nil || !ok || threadID == "" || strings.TrimSpace(cmd) == "" {
 		return "", false
 	}
 	tabID := s.EnsureShellTab(threadID)
@@ -230,68 +182,4 @@ func allNonEmptyHavePrefix(lines []string, prefix string) bool {
 		}
 	}
 	return hasNonEmpty
-}
-
-func collapseBackslashContinuations(s string) string {
-	var b strings.Builder
-	b.Grow(len(s))
-	bsRun := 0
-	for i := 0; i < len(s); {
-		if s[i] == '\\' && i+1 < len(s) && s[i+1] == '\n' && bsRun%2 == 0 {
-			j := i
-			for j < len(s) && s[j] == '\\' && j+1 < len(s) && s[j+1] == '\n' {
-				j += 2
-				for j < len(s) && (s[j] == ' ' || s[j] == '\t') {
-					j++
-				}
-			}
-			if b.Len() > 0 && j < len(s) && s[j] != '\n' {
-				prev := b.String()
-				last := prev[len(prev)-1]
-				if last != ' ' && last != '\t' && last != '\n' {
-					b.WriteByte(' ')
-				}
-			}
-			i = j
-			bsRun = 0
-			continue
-		}
-		c := s[i]
-		b.WriteByte(c)
-		if c == '\\' {
-			bsRun++
-		} else {
-			bsRun = 0
-		}
-		i++
-	}
-	return b.String()
-}
-
-func endsWithShellContinuation(piece string) bool {
-	for _, op := range shellContinuationOperators {
-		if strings.HasSuffix(piece, op) {
-			return true
-		}
-	}
-	for _, kw := range shellContinuationKeywords {
-		if !strings.HasSuffix(piece, kw) {
-			continue
-		}
-		prefixLen := len(piece) - len(kw)
-		if prefixLen == 0 {
-			return true
-		}
-		switch piece[prefixLen-1] {
-		case ' ', '\t', ';':
-			return true
-		}
-	}
-	return false
-}
-
-func stripLineBreaks(s string) string {
-	s = strings.ReplaceAll(s, "\r", "")
-	s = strings.ReplaceAll(s, "\n", "")
-	return s
 }

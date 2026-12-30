@@ -189,7 +189,7 @@ func (s *Shell) codeBlock(st *state.AppState, b *markdown.CodeBlockView) {
 					return ok && !b.Open() && !state.IsPendingLaunchID(thread)
 				}, func(ready bool) {
 					Button(nil, ButtonSpec{Variant: ButtonGhost, Compact: true, Icon: "terminal", AccessLabel: "Send to terminal", Disabled: !ready}).OnClick(func() {
-						if cmd, ok := state.PrepareShellCommand(b.Language, b.Code()); ok {
+						if cmd, ok := st.CommandToSend(b.Language, b.Code()); ok {
 							s.sendToShell(c, st, thread, cmd)
 						}
 					})
