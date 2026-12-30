@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"glitched-nova/internal/client"
 	"glitched-nova/internal/daemon/githubissues"
@@ -96,7 +97,8 @@ func TestWhichRepositoryAProjectSyncsWith(t *testing.T) {
 		"worktree":                              {dir: worktree()},
 		"worktree of a repository that is gone": {dir: brokenWorktree(), known: here},
 		"no repository":                         {dir: t.TempDir(), known: here},
-		"no repository and nothing known":       {dir: t.TempDir(), says: []string{"no repository on GitHub"}},
+		"no repository and nothing known":       {dir: t.TempDir(), says: []string{"isn't a working Git repository"}},
+		"no remote":                             {dir: repoWith(), says: []string{"no repository on GitHub", "Add one there"}},
 		"no origin":                             {dir: repoWith("upstream", other), known: here},
 		"another name":                          {dir: repoWith("upstream", here)},
 		"other names":                           {dir: repoWith("mine", here, "theirs", other), says: []string{"mine, theirs", "Rename the right one to origin"}},
@@ -134,7 +136,7 @@ func TestSyncWhenGitCannotReadTheFolder(t *testing.T) {
 		"privacy":   {`echo "fatal: Unable to read current working directory: Operation not permitted" >&2; exit 128`, "isn't allowed to read the project's folder"},
 		"license":   {`echo "You have not agreed to the Xcode license agreements. Please run 'sudo xcodebuild -license' from within a Terminal window" >&2; exit 69`, "sudo xcodebuild -license accept"},
 		"tools":     {`echo "xcrun: error: invalid active developer path (/Library/Developer/CommandLineTools)" >&2; exit 1`, "xcode-select --install"},
-		"ownership": {`echo "fatal: detected dubious ownership in repository at '/x'" >&2; exit 128`, "git config --global --add safe.directory"},
+		"ownership": {`echo "fatal: detected dubious ownership in repository at '/x/it's'" >&2; exit 128`, `git config --global --add safe.directory '/x/it'\''s'`},
 		"other":     {`echo "fatal: bad config line 1 in file .git/config" >&2; exit 128`, "Git says: fatal: bad config line 1"},
 		"missing":   {"", "can't find Git on"},
 	} {
@@ -229,9 +231,25 @@ func TestSyncRefusesACopyOnAnotherMachine(t *testing.T) {
 			}
 		}
 	}
+	// A fork has the same first commit, but isn't the same repository.
+	fork, err := srv.Store().CreateProject(t.Context(), protocol.ProjectCreateParams{Name: "fork", RootPath: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []struct {
+		srv     *server.Server
+		id, url string
+	}{{srv, fork.ID, "https://github.com/fork/r.git"}, {srv, row.ID, here}, {peer, there.ID, here}} {
+		if err := p.srv.Store().TouchProject(t.Context(), p.id, "root:abc"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := p.srv.Store().UpsertProjectRepo(t.Context(), protocol.ProjectRepo{ProjectID: p.id, Name: "r", LocalPath: "/r", RemoteURL: p.url}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	refused("Add the repository there first.")
 	dir := t.TempDir()
-	if _, err := srv.Store().CreateProject(t.Context(), protocol.ProjectCreateParams{Name: "Swarm", RootPath: dir, RepoURL: here}); err != nil {
+	if _, err := srv.Store().CreateProject(t.Context(), protocol.ProjectCreateParams{Name: "Swarm", RootPath: dir, RepoURL: "git@github.com:o/r.git"}); err != nil {
 		t.Fatal(err)
 	}
 	refused(", the one in " + dir + ".")
@@ -252,4 +270,65 @@ func TestSyncOfferWhenGitHubIsAway(t *testing.T) {
 	if err == nil || !strings.HasSuffix(err.Error(), "GitHub couldn't be reached. Try again later.") {
 		t.Fatalf("got %v", err)
 	}
+}
+
+// The user's Git config can lead an address elsewhere, also without the folder.
+func TestSyncWithoutTheFolderFollowsTheGitConfig(t *testing.T) {
+	config := filepath.Join(t.TempDir(), "gitconfig")
+	if err := os.WriteFile(config, []byte("[url \"https://example.com/\"]\n\tinsteadOf = git@github.com:\n[url \"https://github.com/\"]\n\tinsteadOf = gh:\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", config)
+	srv, user, _ := syncingHub(t)
+	for address, ok := range map[string]bool{"git@github.com:o/r.git": false, "gh:o/r": true} {
+		proj, err := srv.Store().CreateProject(t.Context(), protocol.ProjectCreateParams{Name: "p", RootPath: filepath.Join(t.TempDir(), "gone")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := srv.Store().UpsertProjectRepo(t.Context(), protocol.ProjectRepo{ProjectID: proj.ID, Name: "r", LocalPath: "/r", RepoFullName: "o/r", RemoteURL: address}); err != nil {
+			t.Fatal(err)
+		}
+		var offer protocol.GitHubSyncOffer
+		err = user.Call(t.Context(), protocol.MethodProjectGitHubSyncOffer, protocol.GitHubSyncParams{ProjectID: proj.ID}, &offer)
+		if (err == nil) != ok || ok && offer.Repo != "o/r" {
+			t.Errorf("%s: %+v, %v", address, offer, err)
+		}
+	}
+}
+
+// A worktree whose repository moved doesn't end a sync, whatever Nova knew.
+func TestSyncGoesOnWhenAWorktreeBreaks(t *testing.T) {
+	t.Parallel()
+	srv, user, gh := syncingHub(t)
+	dir := t.TempDir()
+	gitRun(t, dir, "init", "-q")
+	gitRun(t, dir, "remote", "add", "origin", here)
+	proj, err := srv.Store().CreateProject(t.Context(), protocol.ProjectCreateParams{Name: "p", RootPath: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := srv.Store().UpsertProjectRepo(t.Context(), protocol.ProjectRepo{ProjectID: proj.ID, Name: "r", LocalPath: dir, RemoteURL: "https://github.com/o/older.git"}); err != nil {
+		t.Fatal(err)
+	}
+	var offer protocol.GitHubSyncOffer
+	if err := user.Call(t.Context(), protocol.MethodProjectGitHubSyncOffer, protocol.GitHubSyncParams{ProjectID: proj.ID}, &offer); err != nil {
+		t.Fatal(err)
+	}
+	if err := user.Call(t.Context(), protocol.MethodProjectGitHubSyncStart, protocol.GitHubSyncStartParams{ProjectID: proj.ID, RepoID: offer.RepoID, Private: offer.Private, Account: offer.Account}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(dir, ".git"), filepath.Join(dir, "moved")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".git"), []byte("gitdir: "+filepath.Join(dir, "none")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := user.IssueCreate(t.Context(), protocol.IssueCreateParams{ProjectID: proj.ID, Title: "one"}); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, 30*time.Second, func() bool {
+		n := 0
+		gh.Do(func() { n = len(gh.Issues) })
+		return n == 1
+	}, "the sync didn't go on")
 }

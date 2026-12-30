@@ -23,15 +23,22 @@ func GitHubRepoAt(ctx context.Context, address string) (string, error) {
 	if name, ok := NormalizeGitHubShorthand(address); ok {
 		return name, nil
 	}
+	user := ""
 	host, path, _ := strings.Cut(address, ":")
 	if strings.Contains(address, "://") {
 		u, err := url.Parse(address)
 		if err != nil || !strings.EqualFold(u.Scheme, "ssh") {
 			return "", nil
 		}
-		host, path = u.Hostname(), u.Path
+		user, host, path = u.User.Username(), u.Hostname(), u.Path
 	}
-	host = host[strings.LastIndex(host, "@")+1:]
+	args := []string{"-G"} // It only reads the config, whose rules can name the user.
+	if at := strings.LastIndex(host, "@"); at >= 0 {
+		user, host = host[:at], host[at+1:]
+	}
+	if sshHostName.MatchString(user) {
+		args = append(args, "-l", user)
+	}
 	name, ok := parseOwnerRepoPair(path)
 	if !ok || !sshHostName.MatchString(host) {
 		return "", nil
@@ -41,7 +48,7 @@ func GitHubRepoAt(ctx context.Context, address string) (string, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "ssh", "-G", "--", host) // It only reads the config.
+	cmd := exec.CommandContext(ctx, "ssh", append(args, "--", host)...)
 	cmd.WaitDelay = time.Second
 	out, err := cmd.Output()
 	if err != nil {

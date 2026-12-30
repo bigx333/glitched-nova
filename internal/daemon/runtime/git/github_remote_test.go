@@ -10,11 +10,14 @@ func TestGitHubRepoAt(t *testing.T) {
 	bin := t.TempDir()
 	// The user's SSH config has two names for GitHub, and one for another place.
 	script := `#!/bin/sh
-case "$3" in
+[ "$2" = -l ] && user=$3
+for host; do :; done
+case "$host" in
+only-git) [ "$user" != git ] || echo "hostname github.com" ;;
 github.com-work) echo "user git"; echo "hostname github.com" ;;
 gh443) echo "hostname ssh.github.com" ;;
 broken) exit 255 ;;
-*) echo "hostname $3.example.com" ;;
+*) echo "hostname $host.example.com" ;;
 esac
 `
 	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(script), 0o755); err != nil {
@@ -29,6 +32,9 @@ esac
 		"git@github.com-work:o/r.git":          "o/r",
 		"ssh://git@github.com-work/o/r":        "o/r",
 		"gh443:o/r.git":                        "o/r",
+		"git@only-git:o/r":                     "o/r",
+		"ssh://git@only-git/o/r":               "o/r",
+		"other@only-git:o/r":                   "",
 		"git@github.com-elsewhere:o/r.git":     "",
 		"git@gitlab.com:o/r.git":               "",
 		"https://github.com-work/o/r.git":      "", // Only ssh reads the SSH config.

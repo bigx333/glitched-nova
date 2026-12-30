@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 
@@ -25,7 +26,7 @@ var inEnglish = map[string]string{"LC_ALL": "C"}
 // if it has none. What the origin of its folder is now decides. Without one, the
 // address does that Nova knows for the project.
 func (s *Server) gitHubRepoOf(ctx context.Context, proj protocol.Project) (string, error) {
-	known := knownAddress(proj)
+	known := s.rewritten(ctx, knownAddress(proj))
 	if proj.RootPath == "" || s.isRemoteHost(proj.HostID) {
 		return s.gitHubRepoAt(ctx, known)
 	}
@@ -72,6 +73,19 @@ func knownAddress(proj protocol.Project) string {
 	return protocol.ProjectCloneURL(proj)
 }
 
+// rewritten applies the insteadOf rules of the user's Git config to an address.
+// Git does that by itself in a folder.
+func (s *Server) rewritten(ctx context.Context, address string) string {
+	if address == "" {
+		return ""
+	}
+	out, err := s.git.RunText(ctx, string(filepath.Separator), git.PriorityBackground, inEnglish, "ls-remote", "--get-url", "--", address)
+	if err != nil { // Without Git, the address is all there is.
+		return address
+	}
+	return out
+}
+
 func (s *Server) gitHubRepoAt(ctx context.Context, address string) (string, error) {
 	name, err := git.GitHubRepoAt(ctx, address)
 	if err != nil && ctx.Err() == nil {
@@ -82,14 +96,14 @@ func (s *Server) gitHubRepoAt(ctx context.Context, address string) (string, erro
 }
 
 // originOf returns the address of a folder's remote "origin", or "" if it has
-// none or is no repository.
+// none.
 func (s *Server) originOf(ctx context.Context, dir string) (string, error) {
 	if _, err := os.Stat(dir); err != nil {
 		return "", err
 	}
 	out, err := s.git.RunText(ctx, dir, git.PriorityBackground, inEnglish, "remote", "get-url", "origin")
 	var failed *git.GitError
-	if git.IsNotRepo(err) || (errors.As(err, &failed) && failed.ExitCode == noSuchRemote) {
+	if !git.IsNotRepo(err) && errors.As(err, &failed) && failed.ExitCode == noSuchRemote {
 		return "", nil
 	}
 	if err != nil {
@@ -102,9 +116,6 @@ func (s *Server) originOf(ctx context.Context, dir string) (string, error) {
 // or "" if it has none.
 func (s *Server) onlyRemoteOf(ctx context.Context, dir string) (string, error) {
 	out, err := s.git.RunText(ctx, dir, git.PriorityBackground, inEnglish, "remote")
-	if git.IsNotRepo(err) {
-		return "", nil
-	}
 	names := strings.Fields(out)
 	if err == nil && len(names) == 1 {
 		out, err = s.git.RunText(ctx, dir, git.PriorityBackground, inEnglish, "remote", "get-url", "--", names[0])
@@ -143,8 +154,18 @@ func (s *Server) whyNoOrigin(ctx context.Context, dir string, err error) string 
 		return fmt.Sprintf("The project's folder %s isn't on %s any more. Put it back, or add the repository's folder to Nova again and turn the sync on there.", dir, hub)
 	case isGit && (errors.Is(err, exec.ErrNotFound) || errors.Is(err, fs.ErrNotExist)):
 		return fmt.Sprintf("Nova can't find Git on %s. Install it there, then check again.", hub)
+	case git.IsNotRepo(err):
+		return fmt.Sprintf("The project's folder %s on %s isn't a working Git repository. Clone the repository there or repair it, then check again.", dir, hub)
 	case says("dubious ownership"):
-		return fmt.Sprintf("Git on %s doesn't trust the project's folder, as it belongs to another user. Run this there, then check again: git config --global --add safe.directory %q", hub, dir)
+		// Git names the repository, which can be above the project's folder.
+		if _, after, ok := strings.Cut(said, "ownership in repository at '"); ok {
+			if at, _, ok := strings.Cut(after, "'\n"); ok {
+				dir = at
+			} else {
+				dir = strings.TrimSuffix(after, "'")
+			}
+		}
+		return fmt.Sprintf("Git on %s doesn't trust the project's folder, as it belongs to another user. Run this there, then check again: git config --global --add safe.directory '%s'", hub, strings.ReplaceAll(dir, "'", `'\''`))
 	case says("xcodebuild -license") || says("xcode license"):
 		return fmt.Sprintf("Git doesn't work on %s until somebody accepts Xcode's license. Run this there, then check again: sudo xcodebuild -license accept", hub)
 	case says("xcrun: error") || says("xcode-select"):

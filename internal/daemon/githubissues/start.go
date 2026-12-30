@@ -57,7 +57,7 @@ func (y *Syncer) find(ctx context.Context, proj protocol.Project) (Repo, string,
 		return Repo{}, "", err
 	}
 	if name == "" {
-		return Repo{}, "", &Error{Problem: NoAccess, Message: "This project has no repository on GitHub. Nova goes by the Git remote \"origin\" of the project's folder."}
+		return Repo{}, "", &Error{Problem: NoAccess, Message: "This project has no repository on GitHub. Nova goes by the Git remote called origin of its folder. Add one there that is on GitHub, then check again."}
 	}
 	r, _, _, err := y.gh.As(account).Repo(ctx, name, "")
 	if err != nil {

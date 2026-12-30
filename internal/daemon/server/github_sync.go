@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"strings"
 
 	"glitched-nova/internal/daemon/githubissues"
 	"glitched-nova/internal/protocol"
@@ -55,8 +56,20 @@ func (s *Server) refuseCopy(ctx context.Context, projectID, hostID string) error
 	if err != nil {
 		return refuse(protocol.ErrCodeUnsupported, "This is the copy on %s. Only a project on %s can sync its issues with GitHub. Turn the sync on for that one.", there, hub)
 	}
+	// A fork begins with the same commit, so what a project is on GitHub comes first.
+	on := func(p protocol.Project) string {
+		name, _ := s.gitHubRepoAt(ctx, s.rewritten(ctx, knownAddress(p)))
+		return name
+	}
+	copiedOn := on(copied)
+	same := func(p protocol.Project) bool {
+		if name := on(p); name != "" && copiedOn != "" {
+			return strings.EqualFold(name, copiedOn)
+		}
+		return sameRepo(p, protocol.LaunchProject{RepoIdentity: copied.RepoIdentity, CloneURL: protocol.ProjectCloneURL(copied)})
+	}
 	for _, p := range own {
-		if !s.isRemoteHost(p.HostID) && sameRepo(p, protocol.LaunchProject{RepoIdentity: copied.RepoIdentity, CloneURL: protocol.ProjectCloneURL(copied)}) {
+		if !s.isRemoteHost(p.HostID) && same(p) {
 			at := ""
 			if p.RootPath != "" {
 				at = ", the one in " + p.RootPath
