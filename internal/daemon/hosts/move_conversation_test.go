@@ -10,6 +10,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -314,7 +315,15 @@ func TestOneMoveAtATime(t *testing.T) {
 	go func() {
 		first <- e.cli.Call(t.Context(), protocol.MethodThreadMoveHost, move, nil)
 	}()
-	<-arrived
+	release := sync.OnceFunc(func() { close(goOn) })
+	defer release()
+	select {
+	case <-arrived:
+	case err := <-first:
+		t.Fatalf("the first move ended early: %v", err)
+	case <-time.After(20 * time.Second):
+		t.Fatal("the first move doesn't get to its message")
+	}
 	soon, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	err := e.cli.Call(soon, protocol.MethodThreadMoveHost, move, nil)
@@ -325,7 +334,7 @@ func TestOneMoveAtATime(t *testing.T) {
 	if there, err := e.peer.Store().ListThreads(t.Context(), protocol.ThreadListParams{}); err != nil || len(there.Threads) != 1 {
 		t.Errorf("%d new threads, %v", len(there.Threads), err)
 	}
-	close(goOn)
+	release()
 	if err := <-first; err == nil || !strings.Contains(err.Error(), "not today") {
 		t.Errorf("the first move: %v", err)
 	}

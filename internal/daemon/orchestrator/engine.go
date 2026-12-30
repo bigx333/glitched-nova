@@ -6441,10 +6441,10 @@ func (e *Engine) LockThread(threadID string) (unlock func()) {
 	return e.threadLocks.Lock(threadID)
 }
 
-// ArchiveIfLast archives a thread, but not its subagents. It returns a conflict
-// if the thread has a newer message than lastMessageID, one that waits, or a
-// turn that runs. No message gets in between.
-func (e *Engine) ArchiveIfLast(ctx context.Context, threadID, lastMessageID string) error {
+// ArchiveIfLast archives a thread, and its subagents if asked to. It returns a
+// conflict if the thread has a newer message than lastMessageID, one that waits,
+// or a turn that runs. No message gets in between.
+func (e *Engine) ArchiveIfLast(ctx context.Context, threadID, lastMessageID string, subagents bool) error {
 	defer e.threadLocks.Lock(threadID)()
 	thread, err := e.store.GetThread(ctx, threadID)
 	if err != nil {
@@ -6460,6 +6460,10 @@ func (e *Engine) ArchiveIfLast(ctx context.Context, threadID, lastMessageID stri
 	}
 	if last != lastMessageID || len(page.Queue) > 0 || thread.AtWork() || e.threadBusy(thread) {
 		return protocol.NewRPCError(protocol.ErrCodeConflict, "The thread has new messages or work.", false)
+	}
+	if subagents {
+		_, err = e.store.SetThreadArchived(ctx, threadID, true)
+		return err
 	}
 	return e.store.ArchiveOnlyThread(ctx, threadID)
 }

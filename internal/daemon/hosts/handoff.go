@@ -503,19 +503,17 @@ type LocalRuns interface {
 	HasActiveRun(threadID string) bool
 	CheckThreadModel(ctx context.Context, providerID, modelID string) error
 	LockThread(threadID string) (unlock func())
-	ArchiveIfLast(ctx context.Context, threadID, lastMessageID string) error
+	ArchiveIfLast(ctx context.Context, threadID, lastMessageID string, subagents bool) error
 }
 
 // archiveSource archives the thread that was moved, or returns a conflict if
 // last isn't its last message any more.
 func archiveSource(ctx context.Context, localStore *store.Store, runs LocalRuns, srcClient *client.Client, threadID, last string) error {
 	if srcClient == nil {
-		if err := runs.ArchiveIfLast(ctx, threadID, last); err != nil {
-			return err
-		}
-		_, err := localStore.SetThreadArchived(ctx, threadID, true) // Its subagents too.
-		return err
+		return runs.ArchiveIfLast(ctx, threadID, last, true)
 	}
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second) // The lock holds up messages.
+	defer cancel()
 	defer runs.LockThread(threadID)() // The hub keeps no message for it meanwhile.
 	changed := protocol.NewRPCError(protocol.ErrCodeConflict, "something came after the last message that was copied", false)
 	if localStore != nil { // The hub keeps messages that its machine didn't take yet.
