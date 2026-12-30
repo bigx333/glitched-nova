@@ -16,7 +16,8 @@ var placeInFile = regexp.MustCompile(`^([^:]+:\d+(?::\d+)?):.*$`)
 
 // selectedLink returns the word of t's output that the selection is in, with
 // what a selected word leaves out of an address or a path, as "https:" or ":42".
-// It is "" if more is selected than a part of one word.
+// It is "" if more is selected than a part of one word,
+// or if it isn't certain where the word ends.
 func selectedLink(t *terminal.Terminal) string {
 	sel := t.Selection()
 	height, top, ok := t.RowMetrics()
@@ -47,14 +48,20 @@ func selectedLink(t *terminal.Terminal) string {
 		full[before] = line
 	}
 	joined := sync.OnceValue(t.Text)
-	return wordAround(text, []rune(sel.Text), end, func(at int) bool {
+	unsure := false
+	word := wordAround(text, []rune(sel.Text), end, func(at int) bool {
 		row, is := full[at]
 		if !is {
 			return true
 		}
-		// The same rows may be there twice, and only once be one line.
-		return next[at] != "" && strings.Contains(joined(), row+next[at]) && !strings.Contains(joined(), row+"\n"+next[at])
+		one, two := strings.Contains(joined(), row+next[at]), strings.Contains(joined(), row+"\n"+next[at])
+		unsure = unsure || one && two // the same rows are there twice
+		return next[at] != "" && one
 	})
+	if unsure {
+		return ""
+	}
+	return word
 }
 
 // wordAround returns the word in text around the part that ends closest to end.

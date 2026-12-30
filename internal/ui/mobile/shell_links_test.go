@@ -146,7 +146,7 @@ func TestPhoneLinkAtTheEdgeOfAShell(t *testing.T) {
 	link := "https://example.com:8443/"
 	link += strings.Repeat("p", cols-len(link))
 	path := "ui/" + strings.Repeat("r", cols-3-len(".go:4")) + ".go:42"
-	p.hub.conns["term_a"].out <- "\x1b[2J\x1b[H" + link + "\r\ndone\r\n" + path + "\r\n" + link + "done\r\nend"
+	p.hub.conns["term_a"].out <- "\x1b[2J\x1b[H" + link + "\r\ndone\r\n" + path + "\r\nend"
 	p.wait("output", func() bool { return strings.Contains(p.screen(), "end") })
 	for row, want := range map[int]string{0: link, 1: "done", 2: path} {
 		if p.hold(sh, 2+row%2, row); row == 0 {
@@ -154,6 +154,17 @@ func TestPhoneLinkAtTheEdgeOfAShell(t *testing.T) {
 		}
 		if got := sh.Link.Peek(); got != want {
 			t.Errorf("row %d is of %q, want %q", row, got, want)
+		}
+	}
+
+	// With the same rows as one line, neither is certain.
+	p.hub.conns["term_a"].out <- "\r\n" + link + "done\r\nend of both"
+	p.wait("output", func() bool { return strings.Contains(p.screen(), "end of both") })
+	sh.Term.Peek().ClearSelection()
+	advanceFrames(p.tt, 100*time.Millisecond)
+	for _, row := range []int{0, 5} {
+		if p.hold(sh, 12, row); sh.Link.Peek() != "" {
+			t.Errorf("row %d is of %q", row, sh.Link.Peek())
 		}
 	}
 }
