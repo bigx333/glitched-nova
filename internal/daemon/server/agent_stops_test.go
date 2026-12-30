@@ -154,7 +154,8 @@ func TestThreadThatLeavesACrewLosesItsRights(t *testing.T) {
 	if err := st.SaveCrewLink(ctx, store.CrewLink{ThreadID: "thr_copy", HostID: "host_away", CaptainID: "thr_kirk", Title: "thr_copy", ByHub: true}); err != nil {
 		t.Fatal(err)
 	}
-	wantForbidden(t, "a stop of one whose link names another machine", stop("thr_mate", "thr_copy"))
+	// The call goes to that machine, which isn't there, and not to the copy here.
+	wantRefusal(t, "a stop of one whose link names another machine", stop("thr_mate", "thr_copy"), protocol.ErrCodeNotFound, "host_away")
 	if err := st.LeaveCrewLink(ctx, "thr_free", "thr_kirk"); err != nil {
 		t.Fatal(err)
 	}
@@ -186,8 +187,8 @@ func TestCrewThatLeavesWhileItStartsIsOutOfReach(t *testing.T) {
 	if got := f.places(t, f.kirk.ID); len(got) != 0 {
 		t.Errorf("crew = %v", got)
 	}
-	if _, err := f.app.ThreadGet(ctx, id); err != nil {
-		t.Errorf("the start is gone: %v", err)
+	if launchByID(t, f.app, p.ID) == nil {
+		t.Error("the start is gone")
 	}
 }
 
