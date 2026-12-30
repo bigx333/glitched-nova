@@ -2125,11 +2125,9 @@ func refreshAll(st *state.AppState, s *Shell) {
 		projectsRes protocol.ProjectListResult
 		captainsRes protocol.CaptainListResult
 		provRes     protocol.ProviderListResult
-		hostsRes    protocol.HostListResult
 		sbProvRes   protocol.SandboxProvidersResult
-		sbListRes   protocol.SandboxListResult
 
-		gotThreads, gotProjects, gotCaptains, gotProv, gotHosts, gotSBProv, gotSBList bool
+		gotThreads, gotProjects, gotCaptains, gotProv, gotSBProv bool
 	)
 	cachePath := ""
 	if s != nil {
@@ -2152,14 +2150,8 @@ func refreshAll(st *state.AppState, s *Shell) {
 				_ = client.SaveProviderCache(cachePath, hubKey, r.Providers)
 			}
 		}
-		if err := st.Backend.Call(ctx, protocol.MethodHostList, protocol.HostListParams{IncludeDisabled: true}, &hostsRes); err == nil {
-			gotHosts = true
-		}
 		if err := st.Backend.Call(ctx, protocol.MethodSandboxProviders, nil, &sbProvRes); err == nil {
 			gotSBProv = true
-		}
-		if err := st.Backend.Call(ctx, protocol.MethodSandboxList, protocol.SandboxListParams{Refresh: true}, &sbListRes); err == nil {
-			gotSBList = true
 		}
 		return nil
 	}, func(_ error) {
@@ -2176,24 +2168,21 @@ func refreshAll(st *state.AppState, s *Shell) {
 		if gotProv {
 			st.SetProviders(provRes.Providers)
 		}
-		if gotHosts {
-			st.SetHosts(hostsRes)
-		}
 		if gotSBProv {
 			st.SandboxProviders = sbProvRes.Providers
 		}
-		if gotSBList {
-			st.Sandboxes = sbListRes.Sandboxes
-		}
-		if s != nil {
+		st.Touch(state.DomainThreads, state.DomainData)
+		st.LoadMachines(true, func() {
+			if s == nil {
+				return
+			}
 			if s.Refreshing != nil {
 				s.Refreshing.Set(false)
 			}
 			s.MachinesFetched = true
 			s.MachinesLoading = false
 			s.touch()
-		}
-		st.Touch(state.DomainThreads, state.DomainData)
+		})
 	})
 	if st.Hubs != nil {
 		st.RefreshHubs()

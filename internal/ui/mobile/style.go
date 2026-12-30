@@ -962,6 +962,7 @@ const sheetGrabberHeight float32 = 20
 func Sheet(open *ui.Signal[bool], spec SheetSpec, content func()) {
 	c := ui.Current()
 	safe := c.SafeArea()
+	theme.CoverWhile(open)
 	umobile.Sheet(open, umobile.SheetOptions{
 		Detents:     spec.Detents,
 		DetentsFunc: spec.DetentsFunc,

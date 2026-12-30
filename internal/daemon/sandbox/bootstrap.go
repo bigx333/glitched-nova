@@ -128,9 +128,8 @@ func BootstrapNovad(
 }
 
 // BootstrapNovadWithEnv is BootstrapNovad plus launchEnv, passed via
-// SandboxExecParams.Env so adapters with native env support (Docker) keep
-// secrets out of command argv and Docker exec events, while shell-exec
-// adapters (Boat) export them into the novad shell.
+// SandboxExecParams.Env, which adapters hand to the provider apart from the
+// command: its text stays readable on the machine and in the provider's logs.
 // launchEnv never reaches the installed bundle, so snapshots stay
 // credential-free, and launchEnv["GH_TOKEN"] is scrubbed from errors.
 func BootstrapNovadWithEnv(
@@ -159,6 +158,9 @@ func BootstrapNovadWithEnv(
 	}
 	return ep, err
 }
+
+// tokenStaged is how the command that writes novad's token confirms it.
+const tokenStaged = "nova-token-staged"
 
 func bootstrapNovad(
 	ctx context.Context,
@@ -256,42 +258,56 @@ func bootstrapNovad(
 	// 5. Export PATH and IS_SANDBOX=1 (so Claude Code permits bypassPermissions when
 	// running as root inside isolated containers/VMs), write 0600 remote-token file,
 	// copy any read-only host auth credential files into $HOME (0600), and launch
-	// novad detached with NOVA_REMOTE_TOKEN and MYGO_NATIVE_SQLITECORE pointing to
+	// novad detached with the launch environment and MYGO_NATIVE_SQLITECORE pointing to
 	// the sibling libSqlitecore.so.
 	ReportProgress(ctx, "bootstrap_novad", "Setting up sandbox daemon", "Starting novad daemon…", "running")
-	tokenB64 := base64.StdEncoding.EncodeToString([]byte(remoteToken))
+	// The token is staged first, by a command that is waited for and confirms
+	// it: a detached one can't say that it failed. It becomes the active one only
+	// after the old novad is stopped.
+	tokenRes, err := adapter.Exec(ctx, creds, inst.ID, protocol.SandboxExecParams{
+		Command: fmt.Sprintf(`umask 077 && mkdir -p %[2]s && chmod 700 %[2]s && `+
+			`{ [ -n "$%[1]s" ] || { echo "%[1]s did not reach the sandbox" | tee -a %[2]s/novad.log >&2; exit 1; }; } && `+
+			`printf '%%s' "$%[1]s" > %[2]s/remote-token.new && chmod 600 %[2]s/remote-token.new && echo %[3]s`,
+			lifecycle.EnvRemoteToken, remoteNovadData, tokenStaged),
+		Env:            map[string]string{lifecycle.EnvRemoteToken: remoteToken},
+		TimeoutSeconds: 15,
+	})
+	if err == nil && (tokenRes.ExitCode != 0 || strings.TrimSpace(tokenRes.Stdout) != tokenStaged) {
+		err = fmt.Errorf("not confirmed (exit %d): %s", tokenRes.ExitCode, strings.TrimSpace(tokenRes.Stderr))
+	}
+	if err != nil {
+		err = fmt.Errorf("write novad's token inside sandbox: %w", err)
+		ReportProgress(ctx, "bootstrap_novad", "Setting up sandbox daemon", err.Error(), "error")
+		return EndpointInfo{}, err
+	}
 	launchCmd := fmt.Sprintf(
 		`export PATH="%s" IS_SANDBOX=1 && `+
 			// 077 is for the files with secrets only: novad and every program
 			// that it starts inherit the mask of this shell.
-			`umask 022 && mkdir -p %s && chmod 700 %s && `+
-			`(umask 077 && printf '%%s' %s | base64 -d > %s/remote-token && chmod 600 %s/remote-token) && `+
+			`umask 022 && `+
 			`{ (umask 077; %s); NOVAD_BIN=%s; [ -x "$NOVAD_BIN" ] || NOVAD_BIN="$(command -v novad 2>/dev/null || echo %s)"; `+
 			`NOVAD_DIR="$(dirname "$NOVAD_BIN")"; `+
 			`if [ -f "$NOVAD_DIR/libSqlitecore.so" ]; then export MYGO_NATIVE_SQLITECORE="$NOVAD_DIR/libSqlitecore.so" LD_LIBRARY_PATH="$NOVAD_DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"; fi; `+
-			`(pkill -f '[n]ovad daemon' 2>/dev/null || true); `+
+			`(pkill -f '[n]ovad daemon' 2>/dev/null || true); mv -f %s/remote-token.new %s/remote-token 2>>%s/novad.log || exit 1; `+
 			`nohup "$NOVAD_BIN" daemon --data-dir %s --listen %s --remote-token-file %s/remote-token >%s/novad.log 2>&1 </dev/null & }`,
 		remoteNovadLaunchPath,
-		remoteNovadData,
-		remoteNovadData,
-		shellQuote(tokenB64),
-		remoteNovadData,
-		remoteNovadData,
 		hostAuthSyncShellSnippet,
 		remoteNovadPath,
 		remoteNovadPath,
+		remoteNovadData,
+		remoteNovadData,
+		remoteNovadData,
 		remoteNovadData,
 		shellQuote(listenAddr),
 		remoteNovadData,
 		remoteNovadData,
 	)
-	execEnv := make(map[string]string, len(launchEnv)+1)
+	execEnv := make(map[string]string, len(launchEnv))
 	for k, v := range launchEnv {
 		if isValidEnvKey(k) {
 			execEnv[k] = v
 		}
 	}
-	execEnv[lifecycle.EnvRemoteToken] = remoteToken
 	startRes, err := adapter.Exec(ctx, creds, inst.ID, protocol.SandboxExecParams{
 		Command:        launchCmd,
 		Env:            execEnv,
@@ -320,7 +336,7 @@ func bootstrapNovad(
 
 	// 7. Wait for novad /healthz readiness.
 	ReportProgress(ctx, "wait_healthz", "Waiting for daemon readiness", "Polling /healthz…", "running")
-	if err := waitForNovadHealth(ctx, adapter, creds, inst.ID, ep, port); err != nil {
+	if err := waitForNovadHealth(ctx, adapter, creds, inst.ID, ep, port, remoteToken); err != nil {
 		err = fmt.Errorf("wait for novad /healthz: %w", err)
 		ReportProgress(ctx, "wait_healthz", "Waiting for daemon readiness", err.Error(), "error")
 		return EndpointInfo{}, err
@@ -1039,6 +1055,7 @@ func waitForNovadHealth(
 	sandboxID string,
 	ep EndpointInfo,
 	port int,
+	remoteToken string,
 ) error {
 	timeout := BootstrapHealthTimeout
 	if timeout <= 0 {
@@ -1058,6 +1075,9 @@ func waitForNovadHealth(
 	for {
 		if ep.HTTPURL != "" && ep.Transport != EndpointSSHTunnel {
 			err := probeHTTPHealthz(deadlineCtx, client, ep)
+			if err == nil {
+				err = probeRemoteToken(deadlineCtx, client, ep, remoteToken)
+			}
 			if err == nil {
 				return nil
 			}
@@ -1129,11 +1149,43 @@ func readRemoteNovadLogTail(ctx context.Context, adapter Adapter, creds map[stri
 }
 
 func probeHTTPHealthz(ctx context.Context, client *http.Client, ep EndpointInfo) error {
+	status, body, err := askNovad(ctx, client, ep, http.MethodGet, "/healthz", "")
+	if err != nil {
+		return err
+	}
+	if status != http.StatusOK {
+		return fmt.Errorf("GET /healthz returned status %d", status)
+	}
+	if !healthBodyReady(body) {
+		return fmt.Errorf("GET /healthz reported not ready")
+	}
+	return nil
+}
+
+// probeRemoteToken asks for a ticket, which proves that a novad accepts the
+// token. That can be the one from before, if its token stays the same.
+func probeRemoteToken(ctx context.Context, client *http.Client, ep EndpointInfo, remoteToken string) error {
+	direct := *client
+	direct.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	status, body, err := askNovad(ctx, &direct, ep, http.MethodPost, "/api/ws-ticket", remoteToken)
+	if err != nil {
+		return err
+	}
+	var reply struct {
+		Ticket string `json:"ticket"`
+	}
+	if status != http.StatusOK || json.Unmarshal(body, &reply) != nil || reply.Ticket == "" {
+		return fmt.Errorf("novad did not accept its new token (status %d)", status)
+	}
+	return nil
+}
+
+func askNovad(ctx context.Context, client *http.Client, ep EndpointInfo, method, path, remoteToken string) (int, []byte, error) {
 	u, err := url.Parse(ep.HTTPURL)
 	if err != nil {
-		return fmt.Errorf("invalid endpoint HTTPURL: %w", err)
+		return 0, nil, fmt.Errorf("invalid endpoint HTTPURL: %w", err)
 	}
-	u.Path = strings.TrimRight(u.Path, "/") + "/healthz"
+	u.Path = strings.TrimRight(u.Path, "/") + path
 	q := u.Query()
 	for k, v := range ep.QueryParams {
 		if q.Get(k) == "" {
@@ -1142,13 +1194,20 @@ func probeHTTPHealthz(ctx context.Context, client *http.Client, ep EndpointInfo)
 	}
 	u.RawQuery = q.Encode()
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	req, err := http.NewRequestWithContext(ctx, method, u.String(), nil)
 	if err != nil {
-		return err
+		return 0, nil, err
 	}
 	for k, v := range ep.Headers {
 		if strings.TrimSpace(v) != "" {
 			req.Header.Set(k, v)
+		}
+	}
+	if remoteToken != "" { // as the hub connects afterwards
+		if ep.TokenHeader != "" && !strings.EqualFold(ep.TokenHeader, "Authorization") {
+			req.Header.Set(ep.TokenHeader, remoteToken)
+		} else {
+			req.Header.Set("Authorization", "Bearer "+remoteToken)
 		}
 	}
 
@@ -1158,20 +1217,11 @@ func probeHTTPHealthz(ctx context.Context, client *http.Client, ep EndpointInfo)
 		if errors.As(err, &ue) {
 			ue.URL = redactURLForError(ue.URL)
 		}
-		return err
+		return 0, nil, err
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil {
-		return err
-	}
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("GET /healthz returned status %d", resp.StatusCode)
-	}
-	if !healthBodyReady(body) {
-		return fmt.Errorf("GET /healthz reported not ready")
-	}
-	return nil
+	return resp.StatusCode, body, err
 }
 
 func healthBodyReady(body []byte) bool {

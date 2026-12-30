@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/ui"
+
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/mobile"
 	"glitched-nova/internal/ui/state"
@@ -98,7 +100,10 @@ func TestPhoneTellsOfWhatTheDesktopTellsOf(t *testing.T) {
 
 	// None for the chat on the screen, but again once the app is out of sight.
 	sh.ActiveThreadID = "th"
+	card := ui.NewTester(func() { st.ShowCards(func() string { return fmt.Sprint("th/r", asked) }) }, 390, 844)
 	ask()
+	card.Close()
+	b.tellOfRunEnd(st, "th", protocol.RunStatusCompleted, "")
 	f.n.suspend()
 	b.tellOfRunEnd(st, "th", protocol.RunStatusFailed, "boom")
 	want("in the background", "Run failed", "Deploy")

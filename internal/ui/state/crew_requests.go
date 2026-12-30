@@ -5,7 +5,10 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/egoist/mygo/ui"
+
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/theme"
 )
 
 // RequestsShownIn returns the open requests that threadID's chat shows: its
@@ -18,6 +21,32 @@ func (s *AppState) RequestsShownIn(threadID string) []protocol.RuntimeRequest {
 		own[i].ThreadID = threadID
 	}
 	return append(own, s.crewRequests(threadID)...)
+}
+
+// ShowCards has CardOnScreen ask card while the chat that is made now is there.
+// card returns the key of the request whose card that draws in full, or "".
+func (s *AppState) ShowCards(card func() string) {
+	c := ui.Current()
+	shown := func() string {
+		if !c.WindowActive().Peek() || theme.Covered(c) {
+			return ""
+		}
+		return card()
+	}
+	s.cards = &shown
+	ui.OnCleanup(func() {
+		if s.cards == &shown {
+			s.cards = nil
+		}
+	})
+}
+
+// CardOnScreen returns the key of the request whose card the user can see, or "".
+func (s *AppState) CardOnScreen() string {
+	if s.cards == nil {
+		return ""
+	}
+	return (*s.cards)()
 }
 
 // crewRequests returns the open requests that captainID shows for its crew.
