@@ -92,6 +92,9 @@ type Store struct {
 	// deletedRemote are remote threads deleted since the start, with their host,
 	// guarded by writeMu, so that a copy still being made doesn't come back.
 	deletedRemote map[[2]string]bool
+	// deletedThreads are the threads deleted since the start, guarded by writeMu,
+	// so that Commit records nothing more of them.
+	deletedThreads map[string]bool
 	// closedReplicas holds {host, thread} pairs no longer copied; see CloseReplicas.
 	closedReplicas map[[2]string]bool
 	// removedSandboxes has the value of sandboxRemovals after each {provider,

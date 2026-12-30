@@ -2355,3 +2355,46 @@ func TestOldWaitingErrorsAreReplaced(t *testing.T) {
 		t.Errorf("once online, %q wait %v", threads, err)
 	}
 }
+
+// Work of a thread that was still ending when the thread was deleted leaves
+// nothing in the log. Only the news of that, or of another machine's copy, does.
+func TestCommitRecordsNothingOfADeletedThread(t *testing.T) {
+	ctx, s := context.Background(), openTestStore(t)
+	const id = "thr_gone"
+	create := func(id string) {
+		t.Helper()
+		if _, err := s.CreateThread(ctx, protocol.ThreadCreateParams{ID: id, Title: id}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	create(id)
+	create("thr_stays")
+	commit := func(threadID string, afterDelete bool) (seq int64, effects int) {
+		t.Helper()
+		res, err := s.EventSink().Commit(ctx, CommitRequest{
+			ThreadID: threadID,
+			Events:   []EventInput{{EventType: "hint", Payload: json.RawMessage(`{"late":true}`), AfterDelete: afterDelete}},
+			Effects:  []EffectInput{{Kind: "checkpoint.capture", Payload: json.RawMessage(`{"late":true}`)}},
+		})
+		if err != nil || len(res.Events) != 1 {
+			t.Fatalf("Commit = %+v, %v", res, err)
+		}
+		return res.Events[0].Seq, len(res.EffectIDs)
+	}
+	if err := s.DeleteThread(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if seq, effects := commit(id, false); seq != 0 || effects != 0 {
+		t.Errorf("recorded event %d and %d effects of a deleted thread", seq, effects)
+	}
+	if seq, effects := commit(id, true); seq == 0 || effects != 0 {
+		t.Errorf("the news of the deletion is event %d, with %d effects", seq, effects)
+	}
+	if seq, effects := commit("thr_stays", false); seq == 0 || effects != 1 {
+		t.Errorf("another thread has event %d and %d effects", seq, effects)
+	}
+	create(id) // As when it comes back from another host.
+	if seq, effects := commit(id, false); seq == 0 || effects != 1 {
+		t.Errorf("the thread that came back has event %d and %d effects", seq, effects)
+	}
+}

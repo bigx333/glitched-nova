@@ -42,6 +42,9 @@ type EventInput struct {
 	EventType  string
 	Payload    json.RawMessage
 	OccurredAt time.Time
+	// AfterDelete records the event also if the thread was deleted: it tells of
+	// that, or of the copy that another machine has.
+	AfterDelete bool
 }
 
 // CommandReceipt records mark-before-execute idempotence for a client command.
@@ -118,6 +121,9 @@ func NewEventSink(s *Store) *EventSink {
 //     returns Duplicate=true with the cached receipt without re-applying anything.
 //  2. Applies ProjectionStatements, inserts Events, inserts the CommandReceipt,
 //     and inserts EffectOutbox rows in ONE sqlite.DB.Transaction.
+//
+// Of a thread that was deleted it records neither events, which then have no
+// Seq, nor effects: work that was still ending may commit some.
 func (e *EventSink) Commit(ctx context.Context, req CommitRequest) (CommitResult, error) {
 	if e.store.closed.Load() {
 		return CommitResult{}, ErrClosed
@@ -176,18 +182,22 @@ func (e *EventSink) Commit(ctx context.Context, req CommitRequest) (CommitResult
 		if threadID == "" {
 			threadID = req.ThreadID
 		}
-		eventIndices = append(eventIndices, len(stmts))
-		stmts = append(stmts, sqlite.Statement{
-			SQL: `INSERT INTO events (thread_id, run_id, event_type, payload_json, occurred_at)
-			      VALUES (?, ?, ?, ?, ?)`,
-			Args: []any{threadID, ev.RunID, ev.EventType, string(payload), timeToInt64(occ)},
-		})
 		preparedEvents = append(preparedEvents, StoredEvent{
 			ThreadID:   threadID,
 			RunID:      ev.RunID,
 			EventType:  ev.EventType,
 			Payload:    payload,
 			OccurredAt: occ,
+		})
+		if e.store.deletedThreads[threadID] && !ev.AfterDelete {
+			eventIndices = append(eventIndices, -1)
+			continue
+		}
+		eventIndices = append(eventIndices, len(stmts))
+		stmts = append(stmts, sqlite.Statement{
+			SQL: `INSERT INTO events (thread_id, run_id, event_type, payload_json, occurred_at)
+			      VALUES (?, ?, ?, ?, ?)`,
+			Args: []any{threadID, ev.RunID, ev.EventType, string(payload), timeToInt64(occ)},
 		})
 	}
 
@@ -218,6 +228,9 @@ func (e *EventSink) Commit(ctx context.Context, req CommitRequest) (CommitResult
 		if threadID == "" {
 			threadID = req.ThreadID
 		}
+		if e.store.deletedThreads[threadID] {
+			continue
+		}
 		effectIndices = append(effectIndices, len(stmts))
 		stmts = append(stmts, sqlite.Statement{
 			SQL: `INSERT INTO effect_outbox
@@ -238,7 +251,7 @@ func (e *EventSink) Commit(ctx context.Context, req CommitRequest) (CommitResult
 	}
 
 	if len(stmts) == 0 {
-		return CommitResult{}, nil
+		return CommitResult{Events: preparedEvents}, nil
 	}
 
 	results, err := e.store.writer.Transaction(ctx, stmts)
@@ -248,6 +261,9 @@ func (e *EventSink) Commit(ctx context.Context, req CommitRequest) (CommitResult
 
 	var resultSeq int64 = baseSeq
 	for i, idx := range eventIndices {
+		if idx < 0 {
+			continue
+		}
 		seq := results[idx].LastInsertID
 		preparedEvents[i].Seq = seq
 		resultSeq = seq

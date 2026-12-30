@@ -154,8 +154,11 @@ func (s *Store) createThread(ctx context.Context, p protocol.ThreadCreateParams,
 			})
 		}
 
-		_, err := writer.Transaction(ctx, stmts)
-		return err
+		if _, err := writer.Transaction(ctx, stmts); err != nil {
+			return err
+		}
+		delete(s.deletedThreads, id) // It may have come back from another host.
+		return nil
 	})
 	if err != nil {
 		return protocol.Thread{}, err
@@ -751,8 +754,16 @@ func (s *Store) DeleteThread(ctx context.Context, id string) error {
 				sqlite.Statement{SQL: `DELETE FROM env_vars WHERE scope=? AND scope_id=?`, Args: []any{string(protocol.EnvScopeThread), tid}},
 			)
 		}
-		_, err = writer.Transaction(ctx, append(stmts, deleteThreadProjection(id)))
-		return err
+		if _, err = writer.Transaction(ctx, append(stmts, deleteThreadProjection(id))); err != nil {
+			return err
+		}
+		if s.deletedThreads == nil {
+			s.deletedThreads = make(map[string]bool)
+		}
+		for _, tid := range gone {
+			s.deletedThreads[tid] = true
+		}
+		return nil
 	})
 	if err != nil {
 		return err
