@@ -74,8 +74,8 @@ func TestCrewOfOneCaptain(t *testing.T) {
 			a.wantRows("all", "busy calm done helper deep")
 			a.tap("Done crew, 2")
 			a.wantRows("done", "done gone helper deep")
-			if !a.tt.HasExactText("Archived") {
-				t.Errorf("the archived one doesn't say so; texts=%q", a.tt.Texts())
+			if name := rowNamed(t, a.tt, "gone"); !a.tt.HasExactText("Archived") || !strings.HasSuffix(name, ", Archived") {
+				t.Errorf("the archived one doesn't say so: %q; texts=%q", name, a.tt.Texts())
 			}
 			for _, r := range a.tt.AccessAll() {
 				if r.Role == ui.RoleButton && (r.Bounds.X < 0 || r.Bounds.X+r.Bounds.W > width+0.5 || r.Bounds.H < HitMin) {
@@ -151,4 +151,69 @@ func TestCrewPageTellsWhatFailed(t *testing.T) {
 	if n := crewCalls(be, protocol.MethodThreadChildren); n != calls {
 		t.Errorf("a failed call was repeated %d times", n-calls)
 	}
+}
+
+// The first roster may fail to come, and the machine may be away for a while.
+func TestCrewPageReadsAgainWhenTheMachineIsBack(t *testing.T) {
+	a, be := openCrewPhone(t, 390)
+	sub := crewThread("unlisted", protocol.ThreadStatusIdle, 1)
+	sub.Kind = protocol.ThreadKindSubagent
+	be.crew = []protocol.Thread{sub}
+	a.st.CaptainRosters = nil
+	a.st.Captains[0].CaptainMeta.CrewIDs = []string{"unlisted"}
+	a.st.Threads = nil
+	a.st.Connection = state.ConnReconnecting
+	a.st.Touch(state.DomainThreads, state.DomainConnection)
+	a.settle()
+	a.tap("Crew of Release Captain")
+	if !a.tt.HasText("They show when the machine is back.") {
+		t.Errorf("texts=%q", a.tt.Texts())
+	}
+	if n := crewCalls(be, protocol.MethodThreadChildren) + crewCalls(be, protocol.MethodThreadList) + crewCalls(be, protocol.MethodCaptainCrewList); n != 0 {
+		t.Errorf("%d calls while offline", n)
+	}
+
+	a.st.Connection = state.ConnConnected
+	a.st.Touch(state.DomainConnection)
+	for range 5 {
+		time.Sleep(4 * time.Millisecond)
+		a.settle()
+	}
+	a.wantRows("back", "unlisted helper deep")
+	a.tap("Done crew, 1")
+	a.wantRows("archived", "gone helper deep")
+
+	// The hub's lists have neither of them, but their chats have titles.
+	a.tap(rowNamed(t, a.tt, "helper"))
+	if a.sh.ActiveThreadID != "helper" || !a.tt.HasExactText("helper") {
+		t.Errorf("chat %q; texts=%q", a.sh.ActiveThreadID, a.tt.Texts())
+	}
+}
+
+// A thread that only the archived crew has was brought back elsewhere.
+func TestArchivedCrewBroughtBack(t *testing.T) {
+	a, _ := openCrewPhone(t, 390)
+	a.tap("Crew of Release Captain")
+	if a.st.ThreadListed("gone") {
+		t.Error("the hub doesn't keep sending an archived thread")
+	}
+	back, _ := a.st.KnownThread("gone")
+	now := *back
+	now.Archived = false
+	a.st.NoteArchived(now)
+	if th, ok := a.st.KnownThread("gone"); !ok || th.Archived || len(a.st.ArchivedCrewOf("cap-1").List) != 0 {
+		t.Errorf("%+v, archived crew %v", th, a.st.ArchivedCrewOf("cap-1").List)
+	}
+}
+
+func TestCaptainRowKeepsWhatMatters(t *testing.T) {
+	a, _ := openCrewPhone(t, 320)
+	a.set("calm", func(t *protocol.Thread) { t.NeedsAttention = true })
+	if !a.tt.HasText("Crew needs you · 1 working") {
+		t.Errorf("texts=%q", a.tt.Texts())
+	}
+	a.st.CaptainRosters["cap-2"] = nil
+	a.st.Captains[1].CaptainMeta.CrewIDs = nil
+	a.set("theirs", func(t *protocol.Thread) { t.Archived = true })
+	a.tap("Crew of Docs Captain") // its archived crew are still there
 }

@@ -40,12 +40,15 @@ func newCrewUI() *crewUI {
 	return &crewUI{map[string]*state.CrewList{}, map[string]*threadChildren{}}
 }
 
-// threadChildren is what the hub says of the threads right below another.
+// threadChildren is how reading the threads right below another went, and the
+// crew of a Captain that no shared roster has.
 type threadChildren struct {
-	list            []protocol.Thread
 	loading, loaded bool
 	err             string
 	seq             uint64 // ThreadsSeq as the last fetch began
+
+	crewLoaded bool
+	crewErr    string
 }
 
 func (ch *threadChildren) load(st *state.AppState, threadID string) {
@@ -53,17 +56,27 @@ func (ch *threadChildren) load(st *state.AppState, threadID string) {
 		return
 	}
 	ch.loading, ch.seq = true, st.ThreadsSeq
-	var res protocol.ThreadChildrenResult
-	runOnHub(st, func(ctx context.Context, hub state.Backend) error {
-		return hub.Call(ctx, protocol.MethodThreadChildren, protocol.IDParams{ID: threadID}, &res)
-	}, func(err error) {
-		ch.loading, ch.err = false, ""
-		if err != nil {
-			ch.err = err.Error()
+	th, ok := chatThread(st, threadID)
+	_, shared := st.CaptainRosters[threadID]
+	withCrew := ok && st.IsCaptain(*th) && !shared
+	var read state.CrewRead
+	// It has a deadline of its own for each of the two.
+	runOnHubWithTimeout(st, 0, func(ctx context.Context, hub state.Backend) error {
+		read = state.ReadCrew(ctx, hub, threadID, withCrew)
+		return nil
+	}, func(error) {
+		ch.loading, ch.err, ch.crewErr = false, "", ""
+		if read.ChildrenErr != nil {
+			ch.err = read.ChildrenErr.Error()
 		} else {
-			ch.loaded, ch.list = true, res.Children
+			ch.loaded = true
 		}
-		st.Touch(state.DomainThreads)
+		if read.CrewErr != nil {
+			ch.crewErr = read.CrewErr.Error()
+		} else if withCrew {
+			ch.crewLoaded = true
+		}
+		st.NoteCrewRead(threadID, read)
 	})
 }
 
@@ -78,11 +91,12 @@ type crewPageInfo struct {
 	head    agentsCrewHead
 	foot    agentsCrewFoot
 	missing int    // crew that no roster has yet
+	away    bool   // see state.ReadsDeferred
 	members string // see state.LoadArchivedCrew
 
-	direct             int // of subs, those that the thread started itself
-	subsLoaded         bool
-	archiveErr, subErr string
+	direct                      int // of subs, those that the thread started itself
+	subsLoaded                  bool
+	crewErr, archiveErr, subErr string // why reading them failed; "" while away
 }
 
 func (a crewPageView) equal(b crewPageView) bool {
@@ -95,13 +109,18 @@ func newCrewPageView(st *state.AppState, list *state.CrewList, ch *threadChildre
 	if !ok {
 		th = &protocol.Thread{ID: threadID}
 	}
+	read := st.CrewReadOf(threadID)
 	roster, known := st.CaptainRosters[threadID]
+	if !known {
+		roster, known = read.Crew, ch.crewLoaded
+	}
+	v.away = st.ReadsDeferred(threadID)
 	var crewIDs []string
 	if v.captain = st.IsCaptain(*th); v.captain {
 		if th.CaptainMeta != nil {
 			crewIDs = th.CaptainMeta.CrewIDs
 		}
-		crew, missing := st.CaptainCrew(*th)
+		crew, missing := state.ResolveCaptainCrew(*th, roster, st.Threads)
 		archived := st.ArchivedCrewOf(threadID)
 		list.Archived = archived.List
 		cv := list.View(st, crew, false)
@@ -123,16 +142,19 @@ func newCrewPageView(st *state.AppState, list *state.CrewList, ch *threadChildre
 			slices.Sort(ids)
 			v.members = "crew:" + strings.Join(ids, ",")
 		} else {
-			v.missing = missing
+			v.missing, v.crewErr = missing, ch.crewErr
 		}
 	}
-	roots, below := state.ThreadSubagents(threadID, crewIDs, roster, slices.Concat(st.Threads, st.Subagents), ch.list)
+	roots, below := state.ThreadSubagents(threadID, crewIDs, roster, slices.Concat(st.Threads, st.Subagents), read.Children)
 	for _, r := range state.SubagentRows(roots, below) {
 		it := crewItem(st, state.CrewRow{Thread: r.Thread, NeedsYou: st.NeedsYou(r.Thread)})
 		it.depth = r.Depth
 		v.subs = append(v.subs, it)
 	}
 	v.direct, v.subsLoaded, v.subErr = len(roots), ch.loaded, ch.err
+	if v.away { // They are read again when it is back.
+		v.crewErr, v.archiveErr, v.subErr = "", "", ""
+	}
 	return v
 }
 
@@ -148,26 +170,29 @@ func renderCrewPage(st *state.AppState, s *Shell, threadID string) {
 	ch.seq = 0 // They may have changed while the page was away.
 	st.ReloadArchivedCrew(threadID)
 	view := ui.NewMemoFunc(func() crewPageView {
-		_ = st.Track(state.DomainThreads, state.DomainData)
+		_ = st.Track(state.DomainThreads, state.DomainData, state.DomainConnection)
 		return newCrewPageView(st, list, ch, threadID)
 	}, crewPageView.equal)
 
 	type fetchKey struct {
 		rev, seq uint64
 		members  string
-		asleep   bool
+		away     bool
 	}
 	ui.Watch(func() fetchKey {
 		rev := st.Track(state.DomainThreads, state.DomainData)
-		return fetchKey{rev, st.ThreadsSeq, view.Get().members, issuesOffline(st) || st.ThreadBoatStatus(threadID).DeferReads}
+		return fetchKey{rev, st.ThreadsSeq, view.Get().members, view.Get().away}
 	}, func(now, was fetchKey) {
-		if now.asleep {
+		if now.away {
 			return
 		}
-		if ch.seq != now.seq || was.asleep || !ch.loaded && ch.err == "" {
+		if ch.seq != now.seq || was.away || !ch.loaded && ch.err == "" {
 			ch.load(st, threadID)
 		}
 		st.LoadArchivedCrew(threadID, now.members)
+		if was.away {
+			st.ReloadArchivedCrew(threadID)
+		}
 	})
 
 	info := func() crewPageInfo { return view.Get().crewPageInfo }
@@ -179,6 +204,9 @@ func renderCrewPage(st *state.AppState, s *Shell, threadID string) {
 		ui.Row().Style(style.Width(style.Fill), style.Justify(style.Center), style.Padding(24)).Children(func() {
 			theme.Spinner(24, style.Palette.Accent)
 		})
+	}
+	away := func() {
+		Label(Meta, "They show when the machine is back.", style.Color{}).Style(style.Padding(12, 4))
 	}
 	section := func(key, title string, count func() int, body func()) {
 		ui.Column().Key(key).Style(style.Width(style.Fill), style.NoShrink(true)).Children(func() {
@@ -194,8 +222,17 @@ func renderCrewPage(st *state.AppState, s *Shell, threadID string) {
 				section("crew-sec-crew", "Crew", func() int { v := info(); return v.head.counts[state.CrewAll] + v.missing }, func() {
 					crew := func() []agentItem { return view.Get().crew }
 					renderCrewList(list, func() agentsCrewHead { return info().head }, func() agentsCrewFoot { return info().foot }, crew, func() { agentRows(st, s, "crew", crew) })
-					ui.DynamicOn(func() bool { return info().missing > 0 }, func(missing bool) {
-						if missing {
+					type rest struct {
+						missing, away bool
+						err           string
+					}
+					ui.DynamicOn(func() rest { v := info(); return rest{v.missing > 0, v.away, v.crewErr} }, func(r rest) {
+						switch {
+						case r.err != "":
+							retry("mobile-crew-again", "Couldn't load crew: "+r.err, func() { ch.load(st, threadID) })
+						case r.missing && r.away:
+							away()
+						case r.missing:
 							loading()
 						}
 					})
@@ -210,16 +247,18 @@ func renderCrewPage(st *state.AppState, s *Shell, threadID string) {
 				subs := func() []agentItem { return view.Get().subs }
 				ui.Show(func() bool { return len(subs()) > 0 }, func() { agentRows(st, s, "sub", subs) })
 				type rest struct {
-					none, loaded bool
-					err          string
+					none, loaded, away bool
+					err                string
 				}
-				ui.DynamicOn(func() rest { v := info(); return rest{v.direct == 0, v.subsLoaded, v.subErr} }, func(r rest) {
+				ui.DynamicOn(func() rest { v := info(); return rest{v.direct == 0, v.subsLoaded, v.away, v.subErr} }, func(r rest) {
 					switch {
 					case r.err != "":
 						retry("mobile-subs-again", "Couldn't load all of them: "+r.err, func() { ch.load(st, threadID) })
 					case r.none && r.loaded:
 						Label(Meta, "No nested subagents or side threads spawned.", style.Color{}).Style(style.Padding(12, 4))
-					case r.none && !issuesOffline(st):
+					case r.none && r.away:
+						away()
+					case r.none:
 						loading()
 					}
 				})

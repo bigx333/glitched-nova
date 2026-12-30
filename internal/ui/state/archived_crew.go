@@ -2,6 +2,7 @@ package state
 
 import (
 	"context"
+	"iter"
 	"slices"
 	"time"
 
@@ -21,14 +22,64 @@ type ArchivedCrew struct {
 
 // ArchivedCrewOf returns what is known of the Captain's archived crew.
 func (s *AppState) ArchivedCrewOf(captainID string) ArchivedCrew {
-	if a := s.archivedCrew[captainID]; a != nil {
-		return *a
+	a := s.archivedCrew[captainID]
+	if a == nil {
+		return ArchivedCrew{}
 	}
-	return ArchivedCrew{}
+	out := *a
+	out.List = slices.DeleteFunc(slices.Clone(a.List), func(t protocol.Thread) bool { return !t.Archived }) // one was brought back
+	return out
+}
+
+// ReadsDeferred reports whether the thread's machine can't be asked now, or
+// would have to be woken for it.
+func (s *AppState) ReadsDeferred(threadID string) bool {
+	return s.Connection != ConnConnected || s.MachineAsleep(s.threadHostID(threadID))
+}
+
+// NoteCrewRead keeps what ReadCrew got for a thread, as the lists that the hub
+// keeps sending may leave some of them out. What failed stays as it was.
+func (s *AppState) NoteCrewRead(threadID string, read CrewRead) {
+	was := s.crewReads[threadID]
+	if read.ChildrenErr != nil {
+		read.Children = was.Children
+	}
+	if read.CrewErr != nil || read.Crew == nil {
+		read.Crew = was.Crew
+	}
+	if s.crewReads == nil {
+		s.crewReads = make(map[string]CrewRead)
+	}
+	s.crewReads[threadID] = read
+	s.Touch(DomainThreads)
+}
+
+// CrewReadOf returns what NoteCrewRead kept.
+func (s *AppState) CrewReadOf(threadID string) CrewRead { return s.crewReads[threadID] }
+
+// readCopies yields the copies of a thread in what pages asked the hub for.
+func (s *AppState) readCopies(id string) iter.Seq[*protocol.Thread] {
+	return func(yield func(*protocol.Thread) bool) {
+		in := func(list []protocol.Thread) bool {
+			i := slices.IndexFunc(list, func(t protocol.Thread) bool { return t.ID == id })
+			return i < 0 || yield(&list[i])
+		}
+		for _, crew := range s.archivedCrew {
+			if !in(crew.List) {
+				return
+			}
+		}
+		for _, read := range s.crewReads {
+			if !in(read.Crew) || !in(read.Children) {
+				return
+			}
+		}
+	}
 }
 
 // LoadArchivedCrew fetches the Captain's archived crew once for each membership
-// of its crew: members are their IDs, or "" until they are known.
+// of its crew: members are their IDs, or "" until they are known. It does
+// nothing while ReadsDeferred: call ReloadArchivedCrew after that.
 func (s *AppState) LoadArchivedCrew(captainID, members string) {
 	a := s.archivedCrew[captainID]
 	if a == nil {
@@ -39,7 +90,7 @@ func (s *AppState) LoadArchivedCrew(captainID, members string) {
 		s.archivedCrew[captainID] = a
 	}
 	a.members = members
-	if members == "" || members == a.asked || a.loading || s.Backend == nil {
+	if members == "" || members == a.asked || a.loading || s.Backend == nil || s.ReadsDeferred(captainID) {
 		return
 	}
 	params := protocol.ThreadListParams{HostID: "local", CaptainID: captainID, IncludeArchived: true, IncludeSubagent: true}

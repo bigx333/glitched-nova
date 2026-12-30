@@ -138,15 +138,17 @@ func (m *Manager) renderOverviewCaptainCrew(st *state.AppState, threadID, leafID
 	}, crewView.equal)
 
 	type fetchKey struct {
-		members string
-		asleep  bool
+		members  string
+		deferred bool
 	}
 	ui.Watch(func() fetchKey {
 		_ = st.Track(state.DomainData)
-		return fetchKey{view.Get().members, st.ThreadBoatStatus(threadID).DeferReads}
-	}, func(k, _ fetchKey) {
-		if !k.asleep {
-			st.LoadArchivedCrew(threadID, k.members)
+		_ = st.Track(state.DomainConnection)
+		return fetchKey{view.Get().members, st.ReadsDeferred(threadID)}
+	}, func(k, was fetchKey) {
+		st.LoadArchivedCrew(threadID, k.members)
+		if was.deferred {
+			st.ReloadArchivedCrew(threadID)
 		}
 	})
 

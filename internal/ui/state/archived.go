@@ -84,12 +84,20 @@ func (s *AppState) ThreadListed(id string) bool {
 			return false
 		}
 	}
+	for read := range s.readCopies(id) {
+		if read == th {
+			return false
+		}
+	}
 	return true
 }
 
 // NoteArchived keeps what the hub said of a thread that its lists leave out, or
 // forgets the thread if it isn't archived any more.
 func (s *AppState) NoteArchived(th protocol.Thread) {
+	for read := range s.readCopies(th.ID) {
+		*read = th
+	}
 	at := slices.IndexFunc(s.Archived.List, func(a protocol.Thread) bool { return a.ID == th.ID })
 	switch {
 	case at >= 0 && th.Archived:

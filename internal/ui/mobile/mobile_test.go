@@ -76,7 +76,8 @@ type mockMobileBackend struct {
 	files             []string                      // what a search for files finds
 	archivedCrew      []protocol.Thread
 	children          []protocol.Thread
-	crewErr           error // of the two above
+	crew              []protocol.Thread
+	crewErr           error // of the three above
 	githubAccess      protocol.SandboxGitHubAccess
 }
 
@@ -113,6 +114,8 @@ func (m *mockMobileBackend) Call(ctx context.Context, method string, params any,
 			}
 		}
 		return errors.Join(m.crewErr, copyJSON(res, result))
+	case protocol.MethodCaptainCrewList:
+		return errors.Join(m.crewErr, copyJSON(protocol.ThreadListResult{Threads: m.crew}, result))
 	case protocol.MethodThreadChildren:
 		return errors.Join(m.crewErr, copyJSON(protocol.ThreadChildrenResult{Children: m.children}, result))
 	case protocol.MethodSandboxList:

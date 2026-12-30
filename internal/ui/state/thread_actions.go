@@ -31,8 +31,8 @@ func (s *AppState) OnHub(run RunCall) (Backend, RunCall) {
 	}
 }
 
-// KnownThread is FindThread that finds crew known only from a Captain's roster
-// or its archived crew as well.
+// KnownThread is FindThread that finds threads known only from a Captain's
+// roster, or from what a page asked the hub for, as well.
 func (s *AppState) KnownThread(id string) (*protocol.Thread, bool) {
 	if th, ok := s.FindThread(id); ok {
 		return th, true
@@ -44,10 +44,8 @@ func (s *AppState) KnownThread(id string) (*protocol.Thread, bool) {
 			}
 		}
 	}
-	for _, crew := range s.archivedCrew {
-		if i := slices.IndexFunc(crew.List, func(t protocol.Thread) bool { return t.ID == id }); i >= 0 {
-			return &crew.List[i], true
-		}
+	for th := range s.readCopies(id) {
+		return th, true
 	}
 	return nil, false
 }

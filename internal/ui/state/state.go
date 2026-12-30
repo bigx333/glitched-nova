@@ -364,6 +364,7 @@ type AppState struct {
 	// alongside Captains on every thread hint. Read it via CaptainCrew.
 	CaptainRosters  map[string][]protocol.Thread
 	archivedCrew    map[string]*ArchivedCrew // by Captain, see LoadArchivedCrew
+	crewReads       map[string]CrewRead      // by thread, see NoteCrewRead
 	PendingLaunches map[string]*PendingLaunch
 	launchRevs      map[string]int64  // newest Launch.Rev seen, by launch
 	branchSwitches  map[branchSwitchOf]*branchSwitch // while the hub has one
@@ -2922,6 +2923,10 @@ func (s *AppState) updateThreadCopies(threadID string, fn func(*protocol.Thread)
 				found = true
 			}
 		}
+	}
+	for th := range s.readCopies(threadID) {
+		fn(th)
+		found = true
 	}
 	return found
 }

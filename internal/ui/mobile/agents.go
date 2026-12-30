@@ -241,6 +241,7 @@ type agentItem struct {
 	metaTone   theme.Tone
 	place      state.HostPlace // where the thread runs, after the meta text
 	pinned     bool
+	archived   bool
 	add, del   int      // lines, see diffMark
 	group      runGroup // of an active run
 	status     Status
@@ -284,6 +285,9 @@ func agentRow(s *Shell, key string, it agentItem, first func() bool, onClick fun
 	place := it.place.Description() + diffWords(it.add, it.del)
 	if it.pinned {
 		place += ", Pinned"
+	}
+	if it.archived {
+		place += ", Archived"
 	}
 	row := ui.Row().Key(key).
 		Style(style.Width(style.Fill), style.MinHeight(RowHeightTwoLine), style.Padding(10, ScreenMargin, 10, ScreenMargin+float32(it.depth)*16), style.Gap(rowGap), style.Align(style.Center)).
@@ -374,7 +378,8 @@ func captainItem(st *state.AppState, th protocol.Thread) agentItem {
 		parts = append(parts, shortModelLabel(st, th.HostID, th.ModelID))
 	}
 	count, working, needYou := st.CaptainCrewStats(th)
-	if it.hasCrew = count > 0; it.hasCrew {
+	it.hasCrew = true // Archived ones aren't counted.
+	if count > 0 {
 		parts = slices.Insert(parts, 0, state.CrewSubtitle(count, working))
 	}
 	it.meta = launchStepOr(st, th.ID, strings.Join(parts, " · "))
@@ -387,6 +392,9 @@ func captainItem(st *state.AppState, th protocol.Thread) agentItem {
 		it.metaTone = theme.ToneWarning
 	} else if len(needYou) > 0 {
 		it.meta = state.CrewNeedsYouLabel(len(needYou))
+		if working > 0 {
+			it.meta += fmt.Sprintf(" · %d working", working)
+		}
 		it.metaTone = theme.ToneWarning
 	}
 	return it
@@ -434,7 +442,7 @@ func crewItem(st *state.AppState, r state.CrewRow) agentItem {
 	if group == state.CrewDone && !r.NeedsYou && st.PendingLaunch(th.ID) == nil {
 		it.status, it.statusText = StatusSettled, "Done"
 		if th.Archived {
-			it.statusText = "Archived"
+			it.statusText, it.archived = "Archived", true
 		}
 	} else if it.status == StatusFailed && st.PendingLaunch(th.ID) == nil {
 		it.showError(st, th)
