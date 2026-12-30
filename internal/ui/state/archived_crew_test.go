@@ -122,6 +122,25 @@ func TestEveryAppliedAnswerReachesTheRecord(t *testing.T) {
 	}
 }
 
+type listBackend struct {
+	Backend
+	threads []protocol.Thread
+}
+
+func (b listBackend) ListThreads(context.Context, protocol.ThreadListParams) (protocol.ThreadListResult, error) {
+	return protocol.ThreadListResult{Threads: b.threads}, nil
+}
+
+func TestLoadOfArchivedThreadsReachesTheRecord(t *testing.T) {
+	now := time.Now()
+	st := NewAppState(listBackend{threads: []protocol.Thread{{ID: "one", Title: "loaded", UpdatedAt: now}}})
+	st.NoteCrewRead("parent", CrewRead{Children: []protocol.Thread{{ID: "one", Archived: true, UpdatedAt: now.Add(-time.Hour)}}})
+	st.LoadArchivedThreads()
+	if th, _ := st.KnownThread("one"); th.Title != "loaded" || th.Archived {
+		t.Errorf("the record has %+v", th)
+	}
+}
+
 func TestShowThreadsCountsTheLists(t *testing.T) {
 	st := NewAppState(nil)
 	st.ShowThreads([]protocol.Thread{{ID: "one"}})
@@ -141,6 +160,10 @@ func TestLiveChangesReachTheRecord(t *testing.T) {
 	st.SetThreadStatus("one", protocol.ThreadStatusWorking)
 	if got, _ := st.KnownThread("one"); got.Status != protocol.ThreadStatusWorking || got.LastError != "" {
 		t.Errorf("the record has %+v", got)
+	}
+	st.ApplyRealtimeEvent(protocol.RealtimeEvent{Type: protocol.RealtimeDelta, Delta: &protocol.DeltaEvent{Kind: protocol.DeltaGitChange, GitChange: &protocol.GitChangeDelta{WorktreePath: "/w", Branch: "moved"}}})
+	if got, _ := st.KnownThread("one"); got.Branch != "moved" {
+		t.Errorf("the record has branch %q", got.Branch)
 	}
 	st.ShowThreads([]protocol.Thread{{ID: "one", Title: "next", UpdatedAt: at.Add(time.Second)}})
 	if got, _ := st.KnownThread("one"); got.Title != "next" {
