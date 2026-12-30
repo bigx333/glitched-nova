@@ -3023,6 +3023,7 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 		} else if strings.TrimSpace(p.HostID) == "" && p.ProjectID != "" {
 			targetHost = s.resolveProjectHost(ctx, p.ProjectID)
 		}
+		ctx = context.WithValue(ctx, captainAskID{}, uuid.NewString())
 		done, err := s.placeCaptain(ctx, targetHost, "")
 		defer done()
 		if err != nil {

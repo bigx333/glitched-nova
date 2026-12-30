@@ -185,14 +185,14 @@ func (s *Server) SendToCrewWith(ctx context.Context, captain protocol.Thread, th
 	return err
 }
 
-// AskForCaptain asks the hub for a Captain on record, as an older novad did for an
-// agent whose thread is own.
-func (s *Server) AskForCaptain(ctx context.Context, own protocol.Thread) error {
+// AskForCaptain asks the hub for a Captain on record, for an agent whose thread is
+// own. placed is the ID of a captainAsk; an older novad has none.
+func (s *Server) AskForCaptain(ctx context.Context, own protocol.Thread, placed string) error {
 	raw, err := json.Marshal(protocol.CaptainCreateParams{Title: "Spock"})
 	if err != nil {
 		return err
 	}
-	_, err = s.callHub(ctx, hubCall{Method: protocol.MethodCaptainCreate, Params: raw, ThreadID: own.ID, Mode: protocol.PermissionSupervised, Captain: &store.CaptainCard{Thread: own}})
+	_, err = s.callHub(ctx, hubCall{Method: protocol.MethodCaptainCreate, Params: raw, ThreadID: own.ID, Mode: protocol.PermissionSupervised, Captain: &store.CaptainCard{Thread: own}, Placed: placed})
 	return err
 }
 

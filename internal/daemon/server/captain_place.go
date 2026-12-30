@@ -35,7 +35,7 @@ type placements struct {
 	locks    *orchestrator.KeyedLock // by host ID
 	mu       sync.Mutex
 	arrivals map[string][]*arrival // by host ID
-	onVMs    sync.Map              // a *func() for each Captain that a VM makes on its own, see hold
+	onVMs    sync.Map              // a *captainNote by captainAsk.key, see hold
 }
 
 // arrival is a thread that its machine or the hub's record may not have yet.
@@ -76,25 +76,41 @@ func (pl *placements) arriving(hostID string, crew bool) bool {
 	return slices.ContainsFunc(pl.arrivals[hostID], func(a *arrival) bool { return a.crew == crew && time.Since(a.since) < captainMakeLimit })
 }
 
-// hold calls done, of a Captain that a VM makes on its own, at letGo of key or
-// after captainMakeLimit. A key that is held already stays as it is.
-func (pl *placements) hold(key string, done func()) {
-	note := &done
-	if _, held := pl.onVMs.LoadOrStore(key, note); held {
+// captainNote is what a VM asked for a Captain that it makes on its own. After
+// it said that this is over there is no done.
+type captainNote struct{ done func() }
+
+// hold calls done at letGo of key or after captainMakeLimit. A key that is held
+// already stays as it is, and one that was let go before is refused.
+func (pl *placements) hold(key string, done func()) error {
+	note := &captainNote{done}
+	if old, seen := pl.onVMs.LoadOrStore(key, note); seen {
 		done()
-		return
+		if old.(*captainNote).done == nil {
+			return refuse(protocol.ErrCodeConflict, "This Captain was given up already. Try again.")
+		}
+		return nil
 	}
 	time.AfterFunc(captainMakeLimit, func() {
-		if pl.onVMs.CompareAndDelete(key, note) { // Another one may have the key by now.
+		if pl.onVMs.CompareAndDelete(key, note) { // Not what came after it.
 			done()
 		}
 	})
+	return nil
 }
 
+func (pl *placements) holds(key string) bool {
+	note, seen := pl.onVMs.Load(key)
+	return seen && note.(*captainNote).done != nil
+}
+
+// letGo can come before hold, if the VM didn't wait for the answer.
 func (pl *placements) letGo(key string) {
-	if note, held := pl.onVMs.LoadAndDelete(key); held {
-		(*note.(*func()))()
+	over := &captainNote{}
+	if note, seen := pl.onVMs.Swap(key, over); seen && note.(*captainNote).done != nil {
+		note.(*captainNote).done()
 	}
+	time.AfterFunc(captainMakeLimit, func() { pl.onVMs.CompareAndDelete(key, over) })
 }
 
 // placeCaptain is mayStartCaptain for a Captain that starts now. An agent on a
@@ -113,12 +129,17 @@ type captainAsk struct {
 	Done bool   `json:"done,omitempty"`
 }
 
+// captainAskID is the context key of the ID for a captainAsk, if a later call to
+// the hub names it.
+type captainAskID struct{}
+
 func (a captainAsk) key(hostID string) string { return hostID + " " + a.ID }
 
 // askToPlaceCaptain asks the hub whether a Captain may start on this sandbox. The
 // hub keeps crew off it until done. One of an older version can't be asked.
 func (s *Server) askToPlaceCaptain(ctx context.Context) (done func(), err error) {
-	ask := captainAsk{ID: uuid.NewString()}
+	id, _ := ctx.Value(captainAskID{}).(string)
+	ask := captainAsk{ID: cmp.Or(id, uuid.NewString())}
 	_, err = s.callHubAt(ctx, hubCaptainPath, ask)
 	var rpcErr *protocol.RPCError
 	code := protocol.ErrorCode("")
@@ -156,6 +177,5 @@ func (s *Server) answerCaptainAsk(ctx context.Context, hostID string, ask captai
 		done()
 		return nil, err
 	}
-	s.placements.hold(ask.key(hostID), done)
-	return nil, nil
+	return nil, s.placements.hold(ask.key(hostID), done)
 }

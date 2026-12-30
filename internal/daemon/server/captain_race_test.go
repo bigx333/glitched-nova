@@ -310,7 +310,7 @@ func TestAgentsMakeNoCaptainBesideCrew(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantRefusal(t, "an older VM's question", f.vms[1].AskForCaptain(ctx, unknown), protocol.ErrCodeForbidden, why)
+	wantRefusal(t, "an older VM's question", f.vms[1].AskForCaptain(ctx, unknown, ""), protocol.ErrCodeForbidden, why)
 
 	// An older hub can't be asked, and VMs go on as before.
 	f.hub.ForgetCaptainPath()
@@ -330,22 +330,27 @@ func TestAgentsMakeNoCaptainBesideCrew(t *testing.T) {
 }
 
 // An older VM makes a Captain that the hub has no record of, and never says when.
-func TestCrewStayOffAnOlderVMThatMayMakeACaptain(t *testing.T) {
-	f := newRaceFixture(t)
-	ctx := t.Context()
-	unknown, err := f.vms[1].Store().CreateThread(ctx, protocol.ThreadCreateParams{Kind: protocol.ThreadKindCaptain, Title: "Unknown", ProjectID: f.plain.ProjectID})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := makeCaptainThere(ctx, newAgentClient(t, f.vms[1], unknown.ID), f.plain.ProjectID); err != nil {
-		t.Fatal(err)
-	}
-	if f.hub.CaptainStartsOn(f.hostID) {
-		t.Error("the Captain of a VM of this version still counts as starting")
-	}
-	wantRefusal(t, "an older VM's question", f.vms[1].AskForCaptain(ctx, unknown), protocol.ErrCodeForbidden, "no record of this thread")
-	if !f.hub.CaptainStartsOn(f.hostID) {
-		t.Error("nothing keeps crew off an older VM that may make a Captain now")
+// One that names a note that the hub doesn't have is no different.
+func TestCrewStayOffAVMThatMayMakeACaptain(t *testing.T) {
+	for what, placed := range map[string]string{"an older VM": "", "a VM with an unknown note": "made up"} {
+		t.Run(what, func(t *testing.T) {
+			f := newRaceFixture(t)
+			ctx := t.Context()
+			unknown, err := f.vms[1].Store().CreateThread(ctx, protocol.ThreadCreateParams{Kind: protocol.ThreadKindCaptain, Title: "Unknown", ProjectID: f.plain.ProjectID})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := makeCaptainThere(ctx, newAgentClient(t, f.vms[1], unknown.ID), f.plain.ProjectID); err != nil {
+				t.Fatal(err)
+			}
+			if f.hub.CaptainStartsOn(f.hostID) {
+				t.Error("a Captain that was made still counts as starting")
+			}
+			wantRefusal(t, "the question", f.vms[1].AskForCaptain(ctx, unknown, placed), protocol.ErrCodeForbidden, "no record of this thread")
+			if !f.hub.CaptainStartsOn(f.hostID) {
+				t.Error("nothing keeps crew off a VM that may make a Captain now")
+			}
+		})
 	}
 }
 
