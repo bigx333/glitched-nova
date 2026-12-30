@@ -740,10 +740,7 @@ func PaletteItems(st *state.AppState, query string, can func(PaletteItem) bool) 
 
 	// Threads
 	if kindFilter == "" || kindFilter == "thread" || kindFilter == "threads" {
-		subagents := st.SubagentSearch(strings.Join(pq.terms, " "))
-		hasStatus := func(th protocol.Thread) bool {
-			return statusFilter == "" || strings.ToLower(string(th.Status)) == statusFilter
-		}
+		subagents := st.SubagentSearch(strings.Join(pq.terms, " "), statusFilter)
 		for _, th := range st.Threads {
 			if th.Archived {
 				continue
@@ -751,8 +748,8 @@ func PaletteItems(st *state.AppState, query string, can func(PaletteItem) bool) 
 			if projectFilter != "" && !strings.Contains(projNames[th.ProjectID], projectFilter) {
 				continue
 			}
-			found := slices.DeleteFunc(subagents(th), func(sub state.NestedSubagent) bool { return !hasStatus(sub.Thread) })
-			if len(found) == 0 && !(hasStatus(th) && fuzzyMatch(th.Title+" "+th.Code+" "+th.Branch, pq.terms)) {
+			found := slices.DeleteFunc(subagents(th), func(sub state.NestedSubagent) bool { return shownInNeedsYou[sub.ID] })
+			if len(found) == 0 && ((statusFilter != "" && strings.ToLower(string(th.Status)) != statusFilter) || !fuzzyMatch(th.Title+" "+th.Code+" "+th.Branch, pq.terms)) {
 				continue
 			}
 			tid := th.ID

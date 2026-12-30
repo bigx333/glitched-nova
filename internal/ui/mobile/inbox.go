@@ -120,9 +120,9 @@ type inboxItem struct {
 	group, title, count string
 	first, last         bool // thread of its group, or first heading
 	// Of the line that counts the subagents of a thread, and of each of them.
-	under                 string // the thread
-	depth                 int
-	open, found, needsYou bool
+	under          string // the thread
+	depth          int
+	open, needsYou bool
 }
 
 // inboxView is the open list of the Inbox.
@@ -132,7 +132,8 @@ type inboxView struct {
 }
 
 func newInboxView(st *state.AppState, s *Shell, now time.Time) inboxView {
-	bucket := activeMobileBucket(s)
+	_ = s.track()
+	bucket, folds := activeMobileBucket(s), perHub(s, newGroupsUI).foldsFor(s.SearchQuery) // also if it finds nothing
 	shown := filterBucketThreads(st, s.SearchQuery, bucket, now)
 	if len(shown) == 0 {
 		return inboxView{items: []inboxItem{{key: "empty-" + bucket, bucket: bucket}}}
@@ -140,8 +141,7 @@ func newInboxView(st *state.AppState, s *Shell, now time.Time) inboxView {
 	v := inboxView{threads: make(map[string]protocol.Thread, len(shown))}
 	subagents := st.SubagentsByParent()
 	childrenOf := func(id string) []protocol.Thread { return subagents[id] }
-	found, folds := st.SubagentSearch(s.SearchQuery), perHub(s, newGroupsUI).foldsFor(s.SearchQuery)
-	_ = s.track()
+	found := st.SubagentSearch(s.SearchQuery, "")
 	for i, g := range inboxGroups(st, bucket, shown) {
 		v.items = append(v.items, inboxItem{key: "group-" + g.Key, bucket: bucket, group: g.Key, title: g.Title, count: fmt.Sprint(len(g.Threads)), first: i == 0})
 		if g.Key != needsYouGroup && folds[g.Key] {
@@ -767,7 +767,7 @@ func filterBucketThreads(st *state.AppState, query, bucket string, now time.Time
 // threadFinder returns what says whether the query finds a thread, by itself or
 // by one of its subagents.
 func threadFinder(st *state.AppState, query string) func(protocol.Thread) bool {
-	q, subagents := strings.ToLower(strings.TrimSpace(query)), st.SubagentSearch(query)
+	q, subagents := strings.ToLower(strings.TrimSpace(query)), st.SubagentSearch(query, "")
 	return func(th protocol.Thread) bool {
 		return q == "" || threadMatchesQuery(st, th, q) || len(subagents(th)) > 0
 	}

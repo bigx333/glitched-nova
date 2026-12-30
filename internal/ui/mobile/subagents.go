@@ -2,6 +2,7 @@ package mobile
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/style"
@@ -39,10 +40,14 @@ func (v *inboxView) addSubagents(st *state.AppState, s *Shell, bucket string, th
 	}
 	key, gu := "subagents-"+th.ID, perHub(s, newGroupsUI)
 	open := gu.subagents[th.ID]
-	if found {
-		open = !gu.foldsFor(s.SearchQuery)[key]
+	if strings.TrimSpace(s.SearchQuery) != "" {
+		if folded, set := gu.foldsFor(s.SearchQuery)[key]; set {
+			open = !folded
+		} else {
+			open = open || found
+		}
 	}
-	v.items = append(v.items, inboxItem{key: key, bucket: bucket, under: th.ID, title: threadDisplayTitle(th), count: count, open: open, found: found, needsYou: needYou > 0})
+	v.items = append(v.items, inboxItem{key: key, bucket: bucket, under: th.ID, title: threadDisplayTitle(th), count: count, open: open, needsYou: needYou > 0})
 	if !open {
 		return
 	}
@@ -65,7 +70,7 @@ func renderSubagentsLine(s *Shell, it inboxItem) {
 		Role(ui.RoleButton).Label(fmt.Sprintf("%s, %s, %s", it.title, it.count, says)).
 		OnClick(func() {
 			mygo.Haptics.Selection()
-			if gu := perHub(s, newGroupsUI); it.found {
+			if gu := perHub(s, newGroupsUI); strings.TrimSpace(s.SearchQuery) != "" {
 				gu.foldsFor(s.SearchQuery)[it.key] = it.open
 			} else {
 				gu.subagents[it.under] = !it.open

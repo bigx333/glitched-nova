@@ -434,6 +434,18 @@ func TestInboxSearchFindsSubagents(t *testing.T) {
 	search("parser")
 	wantTexts(t, tt, "Settled, 2, expanded", "Parser of s0", "Parser of s1")
 
+	// Another query, also one that finds nothing, starts anew.
+	press(t, tt, "Settled, 2, expanded")
+	search("nothing has this")
+	search("parser")
+	wantTexts(t, tt, "Settled, 2, expanded", "Parser of s0")
+
+	// Neither does it change the Inbox if only the thread is found.
+	search("thread 0")
+	wantTexts(t, tt, line+"collapsed")
+	press(t, tt, line+"collapsed")
+	wantTexts(t, tt, line+"expanded", "Parser of s0")
+
 	search("")
 	wantTexts(t, tt, "Settled, 3, collapsed")
 	press(t, tt, "Settled, 3, collapsed")

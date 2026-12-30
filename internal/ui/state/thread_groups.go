@@ -34,7 +34,7 @@ func (s *AppState) SidebarCaptains() (visible []protocol.Thread, total int) {
 // the sidebar's order.
 func (s *AppState) SidebarThreads() []protocol.Thread {
 	filter := strings.ToLower(strings.TrimSpace(s.Sidebar.ThreadFilter))
-	subagents := s.SubagentSearch(filter)
+	subagents := s.SubagentSearch(filter, "")
 	filtered := make([]protocol.Thread, 0, len(s.Threads))
 	for _, th := range s.Threads {
 		if th.Archived || th.Kind == protocol.ThreadKindCaptain {

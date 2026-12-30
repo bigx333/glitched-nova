@@ -21,13 +21,19 @@ func TestPaletteFindsSubagents(t *testing.T) {
 	for id, parent := range map[string]string{"a": "t", "b": "ask", "c": "gone"} {
 		st.Subagents = append(st.Subagents, protocol.Thread{ID: id, Kind: protocol.ThreadKindSubagent, ParentThreadID: parent, Title: "Review the parser", Status: protocol.ThreadStatusWorking})
 	}
+	// One that waits for the user is under "Needs you" already.
+	st.Subagents = append(st.Subagents, protocol.Thread{ID: "waits", Kind: protocol.ThreadKindSubagent, ParentThreadID: "none", Title: "Run the linter", Status: protocol.ThreadStatusWaiting})
+	st.ActiveRequests["waits"] = []protocol.RuntimeRequest{{ID: "r", ThreadID: "waits", Status: protocol.RequestStatusPending}}
 	for query, want := range map[string][]string{
 		"review parser":                     {"thr-t", "sub-a", "thr-ask", "sub-b"},
 		"parser":                            {"needs-you-ask", "thr-t", "sub-a", "sub-b"},
-		"kind:thread":                       {"needs-you-ask", "thr-t", "thr-none"},
+		"kind:thread":                       {"needs-you-ask", "needs-you-waits", "thr-t", "thr-none"},
 		"parser kind:pr":                    nil,
 		"parser project:web kind:thread":    {"thr-t", "sub-a"},
 		"review status:working kind:thread": {"thr-t", "sub-a", "thr-ask", "sub-b"},
+		"linter":                            {"needs-you-waits"},
+		"status:working kind:thread":        {"thr-t", "sub-a", "thr-ask", "sub-b"},
+		"project:web kind:thread":           {"thr-t"},
 		"review status:idle kind:thread":    nil,
 	} {
 		var got []string
