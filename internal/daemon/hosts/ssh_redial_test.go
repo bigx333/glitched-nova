@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -195,10 +196,12 @@ func TestRequestSharesTheOpeningOfATunnel(t *testing.T) {
 	b := newSSHBox(t, false)
 	b.kill(t, true)
 	b.opening(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
 	waits, connected := make(chan struct{}), make(chan error, 1)
 	var once sync.Once
 	go func() {
-		_, err := b.mgr.Connect(inRedialNow{t.Context(), func() { once.Do(func() { close(waits) }) }}, b.id)
+		_, err := b.mgr.Connect(inRedialNow{ctx, func() { once.Do(func() { close(waits) }) }}, b.id)
 		connected <- err
 	}()
 	select {
@@ -217,23 +220,47 @@ func TestRequestSharesTheOpeningOfATunnel(t *testing.T) {
 	}
 }
 
-// The SSH settings of a machine changed. Its peer follows, as it can tell that
-// this is still the same machine.
+// The SSH settings of a machine changed. Its peer follows, but sends no login to
+// another machine that is there.
 func TestPeerFollowsItsSSHSettings(t *testing.T) {
 	b := newSSHBox(t, false)
 	h, err := b.mgr.GetHost(t.Context(), protocol.HostGetParams{ID: b.id})
 	if err != nil {
 		t.Fatal(err)
 	}
-	edited := *h.SSH
-	edited.Target = "me@new.test"
-	if _, err := b.mgr.UpdateHost(t.Context(), protocol.HostUpdateParams{ID: b.id, SSH: &edited}); err != nil {
+	other, err := url.Parse(startTestDaemon(t, "other").URL())
+	if err != nil {
 		t.Fatal(err)
 	}
+	var asked, logins atomic.Int32
+	proxy := httputil.NewSingleHostReverseProxy(other)
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		asked.Add(1)
+		if req.URL.Path != "/healthz" || req.Header.Get("Authorization") != "" {
+			logins.Add(1)
+		}
+		proxy.ServeHTTP(w, req)
+	}))
+	defer front.Close()
+	edit := func(target string, port int) {
+		ssh := protocol.HostSSHConfig{Target: target, RemotePort: port}
+		if _, err := b.mgr.UpdateHost(t.Context(), protocol.HostUpdateParams{ID: b.id, SSH: &ssh}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	edit("me@other.test", portOf(t, front.URL))
 	b.kill(t, false)
-	eventually(t, "the connection over a new tunnel", func() bool { started, _ := b.ssh(t); return started > 1 && b.peer.State() == client.StateConnected })
-	if tunnel, ok := b.tunnels.Get(b.id); !ok || tunnel.Target != "me@new.test" {
-		t.Errorf("the tunnel leads to %q", tunnel.Target)
+	eventually(t, "the reason why it stays away", func() bool {
+		h, err := b.mgr.GetHost(t.Context(), protocol.HostGetParams{ID: b.id})
+		return err == nil && h.Status == protocol.HostStatusOffline && strings.Contains(h.LastError, "identity mismatch")
+	})
+	if asked.Load() == 0 || logins.Load() != 0 || b.peer.State() == client.StateConnected {
+		t.Errorf("%d requests and %d logins at another machine, and the peer is %s", asked.Load(), logins.Load(), b.peer.State())
+	}
+	edit("me@new.test", h.SSH.RemotePort)
+	eventually(t, "the connection to its machine", func() bool { return b.peer.State() == client.StateConnected })
+	if tunnel, ok := b.tunnels.Get(b.id); !ok || tunnel.Target != "me@new.test" || logins.Load() != 0 {
+		t.Errorf("the tunnel leads to %q, after %d logins at another machine", tunnel.Target, logins.Load())
 	}
 }
 

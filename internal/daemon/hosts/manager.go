@@ -1207,15 +1207,17 @@ func (m *Manager) redialNow(ctx context.Context, host protocol.Host, pc *peerCon
 // the host's SSH settings changed. Only pc's redials may call it: whoever stops
 // pc waits for them, and then closes the tunnel.
 func (m *Manager) reopenTunnel(ctx context.Context, pc *peerConn) error {
-	host, err := m.loadHost(ctx, pc.hostID)
+	loadCtx, cancel := context.WithTimeout(ctx, client.DefaultDialTimeout)
+	defer cancel()
+	host, err := m.loadHost(loadCtx, pc.hostID)
 	if err != nil || host.Transport != protocol.HostTransportSSH || host.SSH == nil {
 		return err
 	}
 	m.mu.RLock()
 	current := m.peers[pc.hostID] == pc
 	m.mu.RUnlock()
-	if !host.Enabled || !current { // Nobody would close it.
-		return errors.New("hosts: this connection may not open an ssh tunnel now")
+	if !host.Enabled || !current { // Nobody would close a new one.
+		return nil
 	}
 	_, err = m.sshTunnels.Open(ctx, host.ID, *host.SSH)
 	return err
