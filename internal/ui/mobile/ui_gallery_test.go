@@ -720,11 +720,17 @@ func mobileGalleryScenes() []mobileScene {
 		}},
 		{name: "context-sheet", setup: func(g *mobileGallery) {
 			seedGalContext(g)
-			withSheet(galChat, func(s *Shell) { s.contextSheet.Set(true) })(g)
+			withSheet(galChat, func(s *Shell) {
+				s.contextOf.Set(contextTarget{galChat, g.st.HubEpoch()})
+				s.contextSheet.Set(true)
+			})(g)
 		}},
 		{name: "context-sheet-small", setup: func(g *mobileGallery) {
 			seedGalContext(g)
-			withSheet(galChat, func(s *Shell) { s.contextSheet.Set(true) })(g)
+			withSheet(galChat, func(s *Shell) {
+				s.contextOf.Set(contextTarget{galChat, g.st.HubEpoch()})
+				s.contextSheet.Set(true)
+			})(g)
 			g.tt.Resize(320, 640)
 		}},
 
