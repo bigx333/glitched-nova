@@ -174,7 +174,7 @@ func TestThreadMenuMovesCopiesAndArchives(t *testing.T) {
 		t.Fatalf("copied %q", got)
 	}
 	press(t, tt, "Thread menu")
-	press(t, tt, "Move to Project")
+	pressRow(t, tt, "Move to Project")
 	press(t, tt, "capy-swarm")
 	press(t, tt, "Current checkout")
 	if len(be.updated) != 1 || *be.updated[0].ProjectID != "proj-1" || *be.updated[0].WorktreeMode != "checkout" {
