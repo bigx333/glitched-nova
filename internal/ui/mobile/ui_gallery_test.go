@@ -433,12 +433,21 @@ func driveScenes() []mobileScene {
 		scene("volumes", "", nil)
 		scene("files", "one", nil)
 		scene("folder", "one/notes", nil)
+		scene("file", "one//plan.md", nil)
+		scene("file-edited", "one//plan.md", func(g *mobileGallery) {
+			f := perHub(g.sh, newDriveUI).fileAt(parseDriveAt("one//plan.md"))
+			f.raw.Set(true)
+			f.code.Buffer.Set("# Plan\n\nAsk before a **release**, and say what isn't finished by then.\n")
+		})
+		scene("file-go", "one//notes/tools/main.go", nil)
+		scene("new-file", "one/notes", func(g *mobileGallery) { _ = g.tt.Click("New file") })
 		scene("history", "one", func(g *mobileGallery) { perHub(g.sh, newDriveUI).history.Set(true) })
 		scene("new", "", func(g *mobileGallery) { _ = g.tt.Click("New volume") })
 		if w == galWidth {
 			scene("none", "", func(g *mobileGallery) { perHub(g.sh, newDriveUI).ScopeFilter.Set(protocol.DriveScopeThread) })
 			scene("empty", "two", nil)
 			scene("problem", "bad", nil)
+			scene("file-problem", "one//tool.bin", nil)
 		}
 	}
 	return out

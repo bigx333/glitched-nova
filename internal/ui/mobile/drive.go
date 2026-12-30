@@ -25,6 +25,9 @@ func init() {
 		Render: renderDrivePage,
 		ItemTitle: func(st *state.AppState, id string) string {
 			at := parseDriveAt(id)
+			if at.file != "" {
+				return path.Base(at.file)
+			}
 			if at.folder != "" {
 				return path.Base(at.folder)
 			}
@@ -34,14 +37,22 @@ func init() {
 	})
 }
 
-// driveAt is a folder of a volume; "" for its top.
-type driveAt struct{ volume, folder string }
+// driveAt is a file or a folder of a volume; "" for its top.
+type driveAt struct{ volume, folder, file string }
 
-func (a driveAt) id() string { return strings.TrimSuffix(a.volume+"/"+a.folder, "/") }
+func (a driveAt) id() string {
+	if a.file != "" {
+		return a.volume + "//" + a.file
+	}
+	return strings.TrimSuffix(a.volume+"/"+a.folder, "/")
+}
 
 func parseDriveAt(id string) driveAt {
 	volume, folder, _ := strings.Cut(id, "/")
-	return driveAt{volume, strings.Trim(folder, "/")}
+	if file, ok := strings.CutPrefix(folder, "/"); ok {
+		return driveAt{volume: volume, file: file}
+	}
+	return driveAt{volume: volume, folder: strings.Trim(folder, "/")}
 }
 
 // driveUI is what the Drive page holds.
@@ -51,13 +62,17 @@ type driveUI struct {
 	refreshing *ui.Signal[bool]
 	newSheet   *ui.Signal[bool]
 	newName    *ui.Signal[string]
+	files      map[string]*openFile // by drive.ReadKey, with where they are scrolled to
+	fileSheet  *ui.Signal[bool]
+	newPath    *ui.Signal[string]
 }
 
 func newDriveUI() *driveUI {
-	return &driveUI{State: drive.New(), history: ui.NewSignal(false), refreshing: ui.NewSignal(false), newSheet: ui.NewSignal(false), newName: ui.NewSignal("")}
+	return &driveUI{State: drive.New(), history: ui.NewSignal(false), refreshing: ui.NewSignal(false), newSheet: ui.NewSignal(false), newName: ui.NewSignal(""),
+		files: make(map[string]*openFile), fileSheet: ui.NewSignal(false), newPath: ui.NewSignal("")}
 }
 
-// openDriveLink opens the volume and the folder that dest links to.
+// openDriveLink opens the volume or the file that dest links to.
 func (s *Shell) openDriveLink(dest string) bool {
 	route, ok := state.ParseNovaEntityRoute(dest)
 	if !ok || route.Kind != state.RouteDrive || route.Section != "" {
@@ -65,8 +80,8 @@ func (s *Shell) openDriveLink(dest string) bool {
 	}
 	mygo.Haptics.Selection()
 	at := driveAt{volume: route.ID}
-	if folder := path.Dir(strings.Trim(route.SubPath, "/")); at.volume != "" && folder != "." {
-		at.folder = folder
+	if at.volume != "" {
+		at.file = strings.Trim(route.SubPath, "/")
 	}
 	perHub(s, newDriveUI).history.Set(false)
 	s.openPage(drivePage, at.id())
@@ -75,9 +90,12 @@ func (s *Shell) openDriveLink(dest string) bool {
 
 func renderDrivePage(st *state.AppState, s *Shell, id string) {
 	ds := perHub(s, newDriveUI)
-	if id != "" {
-		renderDriveVolume(st, s, ds, parseDriveAt(id))
-	} else {
+	switch at := parseDriveAt(id); {
+	case at.file != "":
+		renderDriveFile(st, s, ds, at)
+	case id != "":
+		renderDriveVolume(st, s, ds, at)
+	default:
 		renderDriveVolumes(st, s, ds)
 	}
 }
@@ -88,7 +106,7 @@ type driveRow struct {
 	opens                  string // the item of the page that it leads to
 	volume                 string // of a version
 	version                int
-	current                bool
+	current, file, edited  bool
 	first, last            bool
 }
 
@@ -163,11 +181,7 @@ func renderDriveVolumes(st *state.AppState, s *Shell, ds *driveUI) {
 				})
 			})
 		})
-		FloatingButton("New volume", strokeIcon(func(path *ui.Path, r ui.Rect) {
-			cx, cy := r.X+r.W/2, r.Y+r.H/2
-			path.MoveTo(cx-7, cy).LineTo(cx+7, cy)
-			path.MoveTo(cx, cy-7).LineTo(cx, cy+7)
-		})).Key("mobile-drive-fab").Style(style.Position(style.Absolute), style.Right(16), style.Bottom(16)).OnClick(add)
+		FloatingButton("New volume", plusIcon).Key("mobile-drive-fab").Style(style.Position(style.Absolute), style.Right(16), style.Bottom(16)).OnClick(add)
 	})
 	renderNewVolumeSheet(st, s, ds)
 }
@@ -220,7 +234,8 @@ func renderDriveVolume(st *state.AppState, s *Shell, ds *driveUI, at driveAt) {
 		if ds.history.Get() {
 			return versionRows(c, at.volume, ds.Versions[at.volume], cur)
 		}
-		return folderRows(c, ds.Entries[at.volume], at)
+		_, _ = ds.ReadRev.Get(), ds.SaveRev.Get()
+		return folderRows(c, ds.Entries[at.volume], at, func(p string) bool { return ds.Modified(at.volume, p) != nil })
 	}, slices.Equal)
 	refresh := func() {
 		ds.FetchVolume(st, at.volume, true)
@@ -229,6 +244,20 @@ func renderDriveVolume(st *state.AppState, s *Shell, ds *driveUI, at driveAt) {
 	ui.Watch(ds.TreeRev.Get, func(_, _ int) { // counts the loads that are done
 		ds.refreshing.Set(ds.refreshing.Peek() && ds.TreeLoading[at.volume])
 	})
+	ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+		renderDriveList(st, s, ds, at, volume, rows, refresh)
+		ui.Show(func() bool { return !ds.history.Get() && volume().ID != "" }, func() {
+			FloatingButton("New file", plusIcon).Key("mobile-drive-file-fab").Style(style.Position(style.Absolute), style.Right(16), style.Bottom(16)).OnClick(func() {
+				mygo.Haptics.Selection()
+				ds.newPath.Set(ds.FreePath(at.volume, path.Join(at.folder, "untitled.md")))
+				ds.fileSheet.Set(true)
+			})
+		})
+	})
+	newFileSheet(st, s, ds, at)
+}
+
+func renderDriveList(st *state.AppState, s *Shell, ds *driveUI, at driveAt, volume func() protocol.DriveVolume, rows *ui.Memo[[]driveRow], refresh func()) {
 	ui.Column().Key("mobile-drive-volume").Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
 		ui.Column().Style(style.Width(style.Fill), style.Padding(8, ScreenMargin, 4, ScreenMargin), style.Gap(8), style.NoShrink(true)).Children(func() {
 			ui.Dynamic(func() {
@@ -279,7 +308,7 @@ func renderVolumeEmpty(st *state.AppState, ds *driveUI, at driveAt, v protocol.D
 }
 
 // folderRows are the folders and then the files of at.
-func folderRows(c *ui.Context, entries []protocol.DriveEntry, at driveAt) []driveRow {
+func folderRows(c *ui.Context, entries []protocol.DriveEntry, at driveAt, edited func(p string) bool) []driveRow {
 	tree := drive.BuildTree(entries)
 	names := tree.Roots
 	if at.folder != "" {
@@ -292,9 +321,9 @@ func folderRows(c *ui.Context, entries []protocol.DriveEntry, at driveAt) []driv
 	var folders, rest []driveRow
 	for _, p := range names {
 		if tree.IsDir[p] {
-			folders = append(folders, driveRow{key: "folder-" + p, icon: "folder", title: path.Base(p), meta: counted(len(tree.Children[p]), "item"), opens: driveAt{at.volume, p}.id()})
+			folders = append(folders, driveRow{key: "folder-" + p, icon: "folder", title: path.Base(p), meta: counted(len(tree.Children[p]), "item"), opens: driveAt{volume: at.volume, folder: p}.id()})
 		} else {
-			rest = append(rest, driveRow{key: "file-" + p, icon: "doc.text", title: path.Base(p), meta: withAge(c, drive.Size(files[p].Size), files[p].UpdatedAt)})
+			rest = append(rest, driveRow{key: "file-" + p, icon: "doc.text", title: path.Base(p), meta: withAge(c, drive.Size(files[p].Size), files[p].UpdatedAt), opens: driveAt{volume: at.volume, file: p}.id(), file: true, edited: edited(p)})
 		}
 	}
 	return endRows(append(folders, rest...))
@@ -344,7 +373,7 @@ func renderDriveRow(st *state.AppState, s *Shell, ds *driveUI, r driveRow) {
 		row.Children(func() {
 			if r.icon != "" {
 				ink := style.Palette.TextMuted
-				if r.opens != "" {
+				if r.opens != "" && !r.file {
 					ink = style.Palette.Accent
 				}
 				theme.Icon(r.icon, IconRow, ink).Style(style.NoShrink(true))
@@ -363,6 +392,8 @@ func renderDriveRow(st *state.AppState, s *Shell, ds *driveUI, r driveRow) {
 						ds.AskRestore(st, r.volume, r.version)
 					})
 				})
+			case r.edited:
+				Chip(theme.ChipSpec{Kind: theme.ChipTonal, Tone: theme.ToneInfo, Label: "Not saved"})
 			case r.opens != "":
 				theme.Icon("chevron.right", 13, style.Palette.TextMuted).Style(style.NoShrink(true))
 			}

@@ -1777,10 +1777,11 @@ func (s *Shell) envDraftSig(key, defaultVal string) *ui.Signal[string] {
 // the toast floats under the nav bar instead.
 func (s *Shell) toastPlace() (top bool, offset float32) {
 	onPulls := s.ActiveTab == TabMore && s.Page.Key == pullsPage
+	onFiles := s.ActiveTab == TabMore && s.Page.Key == drivePage && parseDriveAt(s.Page.ID).file == ""
 	switch {
 	case s.ActiveThreadID != "" || s.ComposingNew || s.ActiveTab == TabChat || onPulls && s.Page.ID != "" || s.issues != nil && s.issues.open.Peek() != "":
 		return true, NavBarHeight + 8
-	case s.ActiveTab == TabInbox || s.ActiveTab == TabIssues || onPulls || s.ActiveTab == TabMore && s.Page.ID == "" && slices.Contains([]string{automationsPage, memoryPage, drivePage}, s.Page.Key):
+	case s.ActiveTab == TabInbox || s.ActiveTab == TabIssues || onPulls || onFiles || s.ActiveTab == TabMore && s.Page.ID == "" && slices.Contains([]string{automationsPage, memoryPage}, s.Page.Key):
 		return false, TabBarHeight + ScreenMargin + FloatingButtonSize + 12
 	}
 	return false, TabBarHeight + 12
@@ -1935,7 +1936,7 @@ func (s *Shell) anySheetOpen() bool {
 		perHub(s, newAutomationsUI).form.Peek() ||
 		s.issues != nil && s.issues.sheetOpen() ||
 		perHub(s, newPullsUI).sheetOpen() ||
-		perHub(s, newDriveUI).newSheet.Peek()
+		perHub(s, newDriveUI).newSheet.Peek() || perHub(s, newDriveUI).fileSheet.Peek()
 }
 
 func (s *Shell) ensureMarkdownLinks(st *state.AppState) {

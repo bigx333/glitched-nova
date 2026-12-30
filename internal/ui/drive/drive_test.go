@@ -301,6 +301,15 @@ func TestLateReadDoesNotCount(t *testing.T) {
 		ds.SelectedPath.Set("1.md")
 		hub.during = func(string) { hub.during = nil; change(hub, st, ds) }
 		ds.FetchFile(st, "vol", "1.md", false)
+		// Another file isn't read again until it is shown, but then it is.
+		other := ReadKey("vol", "2.md")
+		hub.text = "old"
+		hub.during = func(string) { hub.during = nil; hub.text = "new"; hub.write(st) }
+		ds.FetchFile(st, "vol", "2.md", false)
+		ds.FetchFile(st, "vol", "2.md", false)
+		if ds.Contents["vol"]["2.md"] != "new" || ds.Digests[other] != "new" {
+			t.Errorf("%s: another file shows %q", name, ds.Contents["vol"]["2.md"])
+		}
 		if ds.Contents["vol"]["1.md"] != "new" || ds.Digests[key] != "new" || !ds.ReadFetched[key] || ds.ReadLoading[key] {
 			t.Errorf("%s: shows %q, loading %v", name, ds.Contents["vol"]["1.md"], ds.ReadLoading[key])
 		}
