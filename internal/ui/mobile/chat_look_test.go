@@ -75,7 +75,7 @@ func TestChatFollowsTheTheme(t *testing.T) {
 		for _, text := range texts {
 			r, ok := tt.Find(text)
 			if r2, ok2 := fresh.Find(text); !ok || !ok2 || r != r2 {
-				t.Fatalf("%q is at %v, not %v", text, r, r2)
+				t.Fatalf("%q is at %v, not %v; texts=%q", text, r, r2, tt.Texts())
 			}
 			a, b := colorsIn(got, r), colorsIn(want, r)
 			for c, n := range b {

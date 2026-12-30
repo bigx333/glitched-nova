@@ -31,7 +31,7 @@ func Follow(col style.Color) func() style.Color {
 	now := ui.Untrack(func() Palette { return PaletteFromContext(c) })
 	ink := inkOf(col, now)
 	if ink == nil {
-		ink = inkOf(col, PaletteFor(!now.Dark, Overrides{Accent: now.Accent}))
+		ink = inkOf(col, paletteOf(themeColors{dark: !now.Dark, accent: now.Accent}))
 	}
 	if ink == nil {
 		return func() style.Color { return col }
