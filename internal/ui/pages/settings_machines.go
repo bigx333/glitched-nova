@@ -269,9 +269,8 @@ func (p *Pages) renderHubSettingsCard(st *state.AppState, q func() string, pal *
 	crewVMSig := prefIntSignal(st, func() int {
 		return slices.Index(crewVMPresets, st.Preferences.EffectiveCrewVMLimit())
 	})
-	cloneSig := prefDraftSignal(st, func() string { return st.Preferences.CloneFolder })
-	wtSig := prefDraftSignal(st, func() string { return st.Preferences.WorktreeFolder })
-	foldersOnTheWay := 0
+	clone := newPrefDraft(st, func() string { return st.Preferences.CloneFolder })
+	worktree := newPrefDraft(st, func() string { return st.Preferences.WorktreeFolder })
 
 	setCard("set-dev-card", func() {
 		awakeTitle := "Keep awake while running"
@@ -349,35 +348,32 @@ func (p *Pages) renderHubSettingsCard(st *state.AppState, q func() string, pal *
 		)
 		renderSandboxGitHubRow(st, pal)
 		settingRowItem("dev-clone", "Clone folder", "Default folder for cloned repositories.", "clone folder directory", q, pal, func() {
-			setField(cloneSig).
+			setField(clone.Signal).
 				Placeholder(clonePlaceholder).
 				Key("set-dev-clone").
 				Style(style.Width(240))
 		})
 		settingRowItem("dev-wt", "Worktree folder", wtTitle, "worktree folder directory", q, pal, func() {
-			setField(wtSig).
+			setField(worktree.Signal).
 				Placeholder(wtPlaceholder).
 				Key("set-dev-wt").
 				Style(style.Width(220))
 			setAction("set-dev-save", theme.ButtonSecondary, "checkmark", "Save", func() {
-				st.Preferences.CloneFolder = cloneSig.Peek()
+				st.Preferences.CloneFolder = clone.Peek()
 				st.Touch(state.DomainData)
-				folder := strings.TrimSpace(wtSig.Peek())
 				said := func(err error) {
 					if err == nil {
 						st.PushToast(state.ToastSuccess, "Saved", savedToast)
 					}
 				}
-				if folder == st.Preferences.WorktreeFolder && foldersOnTheWay == 0 {
-					// Not edited, so don't undo a change made in another app.
+				if !worktree.edited() {
+					// Sending it could undo a change made in another app.
 					st.SavePreferencesThen(st.Preferences, said)
 					return
 				}
 				var others error // told first: they are sent first
 				st.SavePreferencesThen(st.Preferences, func(err error) { others = err })
-				foldersOnTheWay++
-				st.SaveWorktreeFolder(folder, func(err error) {
-					foldersOnTheWay--
+				worktree.send(st.SaveWorktreeFolder, func(err error) {
 					said(errors.Join(others, err))
 				})
 			})
