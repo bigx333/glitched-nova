@@ -160,6 +160,7 @@ type Client struct {
 
 	closeCh        chan struct{}
 	reconnectNowCh chan struct{}
+	redialed       []chan error // who waits for how the next redial goes
 	wg             sync.WaitGroup
 }
 
@@ -333,6 +334,42 @@ func (c *Client) ProbeOrReconnect(ctx context.Context) error {
 			return ErrClientClosed
 		}
 	}
+}
+
+// RedialNow has a client that lost its connection dial without a further pause,
+// and returns how the first dial from now on went, or nil if one that already
+// runs succeeds. After a failure, or the end of ctx, the client goes on dialing.
+func (c *Client) RedialNow(ctx context.Context) error {
+	result := make(chan error, 1)
+	c.connMu.Lock()
+	switch {
+	case c.closed:
+		c.connMu.Unlock()
+		return ErrClientClosed
+	case c.state == StateConnected:
+		c.connMu.Unlock()
+		return nil
+	}
+	c.redialed = append(c.redialed, result)
+	c.connMu.Unlock()
+	c.triggerReconnectNow()
+	select {
+	case err := <-result:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-c.closeCh:
+		return ErrClientClosed
+	}
+}
+
+// takeRedialed returns who waits for a redial by now.
+func (c *Client) takeRedialed() []chan error {
+	c.connMu.Lock()
+	defer c.connMu.Unlock()
+	waiting := c.redialed
+	c.redialed = nil
+	return waiting
 }
 
 // Close shuts down the client, stops the retry supervisor, closes any active
@@ -1083,6 +1120,7 @@ func (c *Client) reconnectLoop() (<-chan error, bool) {
 		case <-c.reconnectNowCh:
 		default:
 		}
+		waiting := c.takeRedialed()
 
 		dialCtx, cancel := context.WithCancel(context.Background())
 		stopCancel := make(chan struct{})
@@ -1105,12 +1143,18 @@ func (c *Client) reconnectLoop() (<-chan error, bool) {
 			return nil, false
 		}
 		if err != nil {
+			for _, w := range waiting {
+				w <- err
+			}
 			continue
 		}
 
 		errCh := c.installConn(conn, cfg)
 		if cb := c.opts.OnReconnect; cb != nil {
 			cb()
+		}
+		for _, w := range append(waiting, c.takeRedialed()...) {
+			w <- nil
 		}
 		return errCh, true
 	}
