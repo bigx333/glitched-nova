@@ -26,7 +26,7 @@ func TestDiffSaysWhereItsFolderIs(t *testing.T) {
 	if err := os.Symlink(top, link); err != nil {
 		t.Fatal(err)
 	}
-	trees := NewSnapshotManager(r)
+	trees := NewSnapshotManager(r, t.TempDir())
 	for dir, want := range map[string]string{top: "", sub: "web/app", link: "", filepath.Join(link, "web"): "web"} {
 		res, err := r.DiffUncommitted(ctx, dir, "")
 		if err != nil || res.Folder != want || len(res.Files) != 1 || res.Files[0].Path != "web/app/a.go" {
