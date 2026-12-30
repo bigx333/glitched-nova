@@ -61,6 +61,7 @@ type mockMobileBackend struct {
 	listMessagesCalls int
 	listMessagesErr   error
 	messages          map[string][]protocol.Message // what ListMessages returns
+	files             []string                      // what a search for files finds
 }
 
 type rpcCallRecord struct {
@@ -80,6 +81,8 @@ func (m *mockMobileBackend) Call(ctx context.Context, method string, params any,
 	switch method {
 	case protocol.MethodHostList:
 		return copyJSON(protocol.HostListResult{Hosts: m.hosts}, result)
+	case protocol.MethodSearchFiles:
+		return copyJSON(protocol.SearchResult{Files: m.files}, result)
 	case protocol.MethodSandboxList:
 		return copyJSON(protocol.SandboxListResult{Sandboxes: m.sandboxes}, result)
 	case protocol.MethodSandboxProviders:

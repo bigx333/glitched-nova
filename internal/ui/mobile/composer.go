@@ -16,6 +16,7 @@ import (
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
+	"glitched-nova/internal/ui/thread"
 )
 
 func ensurePromptSuggestion(st *state.AppState, s *Shell, threadID string, th *protocol.Thread, isWorking bool) {
@@ -208,6 +209,10 @@ func renderTouchComposer(
 
 			renderMobileUnsent(st, threadID, sendAgain)
 			s.renderMobileQueue(st, threadID)
+			renderDraftOffers(st, s, threadID, func() (hostID, projID string) {
+				_, _, _, _, _, hostID, projID, _, _, _, _ = configOf()
+				return hostID, projID
+			})
 
 			// The composer card: Card surface, accent ring and glow on focus,
 			// the working glow while an agent runs. It steps in around the
@@ -800,12 +805,7 @@ func renderMobilePromptSuggestionPill(
 			Label("Use suggested prompt: " + suggestedText).
 			OnClick(func() {
 				mygo.Haptics.Selection()
-				s.DraftText = suggestedText
-				s.draftTextSig.Set(suggestedText)
-				s.touch()
-				if s.ComposerEl != (ui.Element{}) {
-					s.ComposerEl.Focus()
-				}
+				s.setDraftText(suggestedText)
 			})
 		PressFill(accept, p).Children(func() {
 			theme.Icon("sparkles", 16, p.AccentInk).Style(mygostyle.NoShrink(true))
@@ -841,6 +841,11 @@ func sendMobileMessage(
 	if text == "" && len(s.shownFiles()) == 0 || st == nil || st.Backend == nil || state.IsPendingLaunchID(threadID) {
 		return
 	}
+	// It sends nothing, so the files can't be in its way.
+	if s.runCommand(st, threadID, text) {
+		s.setDraftText("")
+		return
+	}
 	launchHostID := st.NormalizeLaunchHostID(hostID)
 	if threadID == "" && launchHostID == "" && st.IsRemoteHost(hostID) {
 		// The chosen sandbox or machine is gone or signed out. Its work must
@@ -848,8 +853,12 @@ func sendMobileMessage(
 		st.PushToast(state.ToastError, "Host unavailable", "Nothing was sent. Choose where to run this under Project & host.")
 		return
 	}
-	if s.sendBlocked(st, providerID, hostID) {
+	links, ok := s.draftLinks(st, threadID, hostID)
+	if !ok || s.sendBlocked(st, providerID, hostID) {
 		return
+	}
+	if prompt, ok := thread.SkillPrompt(text, thread.SlashCommands(st, threadID)); ok {
+		text = prompt
 	}
 	atts := s.draftAttachments()
 	s.clearDraft()
@@ -864,6 +873,7 @@ func sendMobileMessage(
 		if title == "" {
 			title = "New thread"
 		}
+		text = protocol.ComposeMessageWithLinkedThreads(text, links)
 		// It has no title: another thread of that title would share its worktree.
 		params := s.completeNewThread(st, protocol.ThreadCreateParams{
 			HostID:         launchHostID,
@@ -882,7 +892,7 @@ func sendMobileMessage(
 	th, ok := chatThread(st, threadID)
 	s.postMessage(st, protocol.MessageSendParams{
 		ThreadID:       threadID,
-		Text:           text,
+		Text:           protocol.ComposeMessageWithLinkedThreads(text, links),
 		AttachmentIDs:  attachmentIDs(atts),
 		Delivery:       cmp.Or(busyDelivery, st.BusyDelivery(st.CanSteer(threadID, providerID, hostID))),
 		ProviderID:     providerID,

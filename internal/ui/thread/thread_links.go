@@ -24,23 +24,30 @@ func canonicalThreadHost(st *state.AppState, hostID string) string {
 	return trimmed
 }
 
-func composerTargetHost(st *state.AppState, cs *composerState, currentThreadID string) string {
+func composerTargetHost(st *state.AppState, newHostID, currentThreadID string) string {
 	if currentThreadID != "" {
 		if cur, ok := st.FindThread(currentThreadID); ok && cur != nil {
 			return canonicalThreadHost(st, cur.HostID)
 		}
 		return ""
 	}
-	if cs != nil && cs.HostID != nil {
-		return canonicalThreadHost(st, cs.HostID.Peek())
-	}
-	return ""
+	return canonicalThreadHost(st, newHostID)
 }
 
 // linkableThread resolves draggedID to a thread the composer of
 // currentThreadID ("" on Home) may link: a known, launched thread on the
 // same host daemon as the target chat, other than the current one.
 func linkableThread(st *state.AppState, cs *composerState, currentThreadID, draggedID string) (protocol.LinkedThreadRef, bool) {
+	newHostID := ""
+	if cs != nil && cs.HostID != nil {
+		newHostID = cs.HostID.Peek()
+	}
+	return LinkableThread(st, newHostID, currentThreadID, draggedID)
+}
+
+// LinkableThread is linkableThread for a composer whose new chat, when there is
+// no currentThreadID, is to run on newHostID.
+func LinkableThread(st *state.AppState, newHostID, currentThreadID, draggedID string) (protocol.LinkedThreadRef, bool) {
 	if st == nil || draggedID == "" || state.IsPendingLaunchID(draggedID) || draggedID == currentThreadID {
 		return protocol.LinkedThreadRef{}, false
 	}
@@ -48,7 +55,7 @@ func linkableThread(st *state.AppState, cs *composerState, currentThreadID, drag
 	if !ok || th == nil {
 		return protocol.LinkedThreadRef{}, false
 	}
-	if canonicalThreadHost(st, th.HostID) != composerTargetHost(st, cs, currentThreadID) {
+	if canonicalThreadHost(st, th.HostID) != composerTargetHost(st, newHostID, currentThreadID) {
 		return protocol.LinkedThreadRef{}, false
 	}
 	return protocol.LinkedThreadRef{
@@ -127,8 +134,8 @@ func renderThreadDropOverlay(key string, cs *composerState, pFn func() theme.Pal
 	})
 }
 
-// linkedThreadTitle is ref's title, or a placeholder for its kind.
-func linkedThreadTitle(ref protocol.LinkedThreadRef) string {
+// LinkedThreadTitle is ref's title, or a placeholder for its kind.
+func LinkedThreadTitle(ref protocol.LinkedThreadRef) string {
 	if t := strings.TrimSpace(ref.Title); t != "" {
 		return t
 	}
@@ -138,7 +145,7 @@ func linkedThreadTitle(ref protocol.LinkedThreadRef) string {
 	return "Untitled thread"
 }
 
-func linkedThreadIcon(ref protocol.LinkedThreadRef) string {
+func LinkedThreadIcon(ref protocol.LinkedThreadRef) string {
 	if ref.IsCaptain {
 		return "crown"
 	}
@@ -149,7 +156,7 @@ func linkedThreadIcon(ref protocol.LinkedThreadRef) string {
 // with a remove button.
 func renderLinkedThreadChips(cs *composerState, keyPrefix string, pFn func() theme.Palette) {
 	ui.For(cs.LinkedThreads.Get, func(r protocol.LinkedThreadRef) string { return r.ThreadID }, func(ref protocol.LinkedThreadRef) {
-		title := linkedThreadTitle(ref)
+		title := LinkedThreadTitle(ref)
 		ui.Row().Key(keyPrefix+"-link-"+ref.ThreadID).
 			Style(
 				style.Align(style.Center),
@@ -161,7 +168,7 @@ func renderLinkedThreadChips(cs *composerState, keyPrefix string, pFn func() the
 			).
 			Tooltip(title).
 			Children(func() {
-				theme.Icon(linkedThreadIcon(ref), 12, ui.Untrack(pFn).AccentInk)
+				theme.Icon(LinkedThreadIcon(ref), 12, ui.Untrack(pFn).AccentInk)
 				theme.SmallStrong.Apply(ui.Text(title)).
 					Style(style.TextColor(func() style.Color { return pFn().Text }), style.SingleLine(true), style.MaxWidth(220))
 				rm := ui.ButtonBase().Key(keyPrefix+"-rmlink-"+ref.ThreadID).
@@ -200,7 +207,7 @@ func renderSentLinkedThreads(st *state.AppState, keyPrefix string, refs []protoc
 				}
 				ref.IsCaptain = th.Kind == protocol.ThreadKindCaptain
 			}
-			title := linkedThreadTitle(ref)
+			title := LinkedThreadTitle(ref)
 			targetID := ref.ThreadID
 			chip := theme.ButtonFrame(keyPrefix+targetID, theme.ButtonSecondary, theme.SizeCompact, false).
 				Style(style.Radius(theme.PillRadius)).
@@ -208,7 +215,7 @@ func renderSentLinkedThreads(st *state.AppState, keyPrefix string, refs []protoc
 				Label("Open linked thread " + title)
 			chip.OnClick(func() { st.OpenOrFocusThread(targetID) })
 			chip.Children(func() {
-				theme.Icon(linkedThreadIcon(ref), 12, p.AccentInk)
+				theme.Icon(LinkedThreadIcon(ref), 12, p.AccentInk)
 				ui.Text(title).Style(style.SingleLine(true), style.MaxWidth(220))
 			})
 		}
@@ -223,7 +230,7 @@ func linkedMessagePreview(text string) string {
 	case len(refs) == 0 || strings.TrimSpace(body) != "":
 		return body
 	case len(refs) == 1:
-		return "Linked: " + linkedThreadTitle(refs[0])
+		return "Linked: " + LinkedThreadTitle(refs[0])
 	default:
 		return fmt.Sprintf("%d linked threads", len(refs))
 	}
