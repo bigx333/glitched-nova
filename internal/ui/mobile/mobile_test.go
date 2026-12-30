@@ -1059,11 +1059,20 @@ func TestClarifyTakeoverAndProjectSheet(t *testing.T) {
 	}
 }
 
+func countText(tt *ui.Tester, text string) (n int) {
+	for _, got := range tt.Texts() {
+		if got == text {
+			n++
+		}
+	}
+	return n
+}
+
 func TestMobileThreeModeAccessPickerNoPlanOnly(t *testing.T) {
 	be := &mockMobileBackend{}
 	hubs := &mockMobileHubs{}
 	st := seededAppState(be, hubs)
-	// Seed legacy PermissionPlan to ensure it maps cleanly to Ask for approval.
+	// The sheet has no Plan, but a thread that has it says so.
 	st.Threads[0].PermissionMode = protocol.PermissionPlan
 
 	sh := NewShell()
@@ -1073,12 +1082,12 @@ func TestMobileThreeModeAccessPickerNoPlanOnly(t *testing.T) {
 
 	tt := newPhoneTester(st, sh)
 
-	// Composer pill shows Ask for approval (never Plan / Plan only).
-	if _, ok := tt.Find("Access Ask for approval"); !ok {
-		t.Fatalf("expected legacy Plan thread normalized to 'Access Ask for approval'; texts=%q", tt.Texts())
+	if _, ok := tt.Find("Access Plan"); !ok {
+		t.Fatalf("expected the Plan thread to show 'Access Plan'; texts=%q", tt.Texts())
 	}
 
-	tapByLabel(t, tt, "Access Ask for approval")
+	onPill := countText(tt, "Plan")
+	tapByLabel(t, tt, "Access Plan")
 	advanceFrames(tt, 600*time.Millisecond)
 
 	for _, want := range []string{"Ask for approval", "Approve for me", "Full access"} {
@@ -1086,7 +1095,7 @@ func TestMobileThreeModeAccessPickerNoPlanOnly(t *testing.T) {
 			t.Fatalf("expected access option %q; texts=%q", want, tt.Texts())
 		}
 	}
-	if tt.HasText("Plan") || tt.HasText("Plan only") {
+	if countText(tt, "Plan") != onPill || tt.HasText("Plan only") {
 		t.Fatalf("expected no Plan / Plan only option in mobile access picker; texts=%q", tt.Texts())
 	}
 
