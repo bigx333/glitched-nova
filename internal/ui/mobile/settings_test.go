@@ -52,6 +52,7 @@ func TestSharedSettingsFitThePhone(t *testing.T) {
 		if few := slug == "usage" || slug == "threads" || slug == "projects" || slug == "import"; seen < 5 && !few || seen == 0 {
 			t.Fatalf("%s: only %d controls found", slug, seen)
 		}
+		tt.Close() // 14 pages this tall are much to keep
 	}
 }
 

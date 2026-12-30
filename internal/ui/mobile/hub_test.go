@@ -60,7 +60,7 @@ func TestPagesKeepNothingOfAnotherHub(t *testing.T) {
 
 			fresh := NewShell()
 			fresh.NotificationsOn = sh.NotificationsOn // the phone's own
-			tt = newPhoneTester(st, fresh)
+			tt = newPhoneTester(t, st, fresh)
 			tt.Resize(390, 6000)
 			fresh.openPage(p.Key, "")
 			advanceFrames(tt, time.Second)
@@ -107,7 +107,7 @@ func TestLateAnswersOfAnotherHub(t *testing.T) {
 	be := &mockMobileBackend{}
 	st := seededAppState(be, &mockMobileHubs{})
 	sh := NewShell()
-	tt := newPhoneTester(st, sh)
+	tt := newPhoneTester(t, st, sh)
 	leave := func() {
 		st.ResetForHubSwitch()
 		st.Touch(state.DomainConnection)
@@ -133,7 +133,7 @@ func TestLightboxStopsLoadingAtAHubSwitch(t *testing.T) {
 	rt := visuals.NewRuntime(visuals.RuntimeConfig{})
 	t.Cleanup(rt.Close)
 	st.VisualRuntime = rt
-	tt := newPhoneTester(st, NewShell())
+	tt := newPhoneTester(t, st, NewShell())
 	rt.AttachFactory(nil, func(f func()) { f() })
 	begun, ended := make(chan bool, 1), make(chan bool, 1)
 	rt.OpenImages([]visuals.ImageItem{{ID: "1", Title: "1.png", Load: func() visuals.ImageLoader {
@@ -469,7 +469,7 @@ func TestPhoneRefusedSwitchKeepsTheSheet(t *testing.T) {
 	st, sh := seededAppState(&mockMobileBackend{}, hubs.mockMobileHubs), NewShell()
 	st.Hubs, st.SavedHubs = hubs, saved
 	sh.MachinesFetched, sh.HubsFetched, sh.HubPairSheetOpen = true, true, true
-	tt := newPhoneTester(st, sh)
+	tt := newPhoneTester(t, st, sh)
 	advanceFrames(tt, time.Second)
 
 	sh.HubConnectBusy = true

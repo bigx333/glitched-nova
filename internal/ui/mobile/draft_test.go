@@ -171,7 +171,7 @@ func TestPhoneChatShowsThatItLoads(t *testing.T) {
 	st := seededAppState(&mockMobileBackend{}, &mockMobileHubs{})
 	sh := NewShell()
 	sh.ActiveThreadID, sh.LastThreadID = "th-1", "th-1"
-	tt := newPhoneTester(st, sh)
+	tt := newPhoneTester(t, st, sh)
 	loads := false
 	st.Backend = &slowLoadBackend{mockMobileBackend: &mockMobileBackend{}, meanwhile: func() {
 		loads = true
