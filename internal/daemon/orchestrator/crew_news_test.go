@@ -433,3 +433,68 @@ func testRunEndOutlivesTheDaemon(t *testing.T, p protocol.ThreadCreateParams) {
 		w.quiet(turns)
 	}
 }
+
+// The starter's chat has the card already, but the starter is archived before
+// its agent gets the news (CAP-183).
+func TestNewsOfAnArchivedStarterGoesToTheCaptain(t *testing.T) {
+	w := newNewsWorld(t, gated)
+	captain, starter := w.captain, w.crew
+	mate, err := w.st.CreateThread(t.Context(), protocol.ThreadCreateParams{Kind: protocol.ThreadKindSubagent, Title: "Mate", CaptainID: captain.ID, ParentThreadID: starter.ID,
+		ProviderID: provider.MockDriverID, ModelID: "mock-fast"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.captain, w.crew = starter, mate
+	w.busy() // For good: nobody answers.
+	w.end("run1", protocol.RunStatusCompleted, "")
+	w.end("run2", protocol.RunStatusCompleted, "")
+	cards := func(threadID string) string {
+		items, _ := w.st.ListTurnItems(t.Context(), threadID, "")
+		raw, _ := json.Marshal(items)
+		return string(raw)
+	}
+	waitUntil(t, 5*time.Second, func() bool {
+		return strings.Contains(cards(starter.ID), "run1") && strings.Contains(cards(starter.ID), "run2")
+	}, "the starter has no cards")
+	tick := func() { // The hub does it each second.
+		t.Helper()
+		if err := w.eng.TellCrewNews(t.Context(), starter.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tick()
+	if w.unread() != 2 {
+		t.Fatalf("the starter has %d unread before it is archived, want 2", w.unread())
+	}
+
+	rows, err := w.st.UnreadCrewReports(t.Context(), starter.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.eng.steeredNews.Store("steer", []string{rows[0].ID}) // Its agent is getting this one.
+	if _, err := w.st.SetThreadArchived(t.Context(), starter.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	tick()
+	waitUntil(t, 5*time.Second, func() bool { return strings.Contains(cards(captain.ID), "run2") }, "the Captain was never told")
+	if strings.Contains(cards(captain.ID), "run1") || w.unread() != 1 {
+		t.Errorf("the Captain got what the starter's agent is getting: %s", cards(captain.ID))
+	}
+	w.eng.newsRuns.Store("never sent", []string{rows[0].ID})
+	w.eng.newsRuns.Store("stopped", []string{rows[0].ID})
+	for _, end := range []func(){
+		func() { w.eng.steeredNews.Delete("steer") }, // It didn't take it.
+		func() { w.eng.endUnsentRun(t.Context(), starter, "never sent", "") },
+		func() { w.eng.notifyThreadRunEnd(starter.ID, "stopped", protocol.RunStatusInterrupted, "") },
+	} {
+		if tick(); w.unread() != 1 {
+			t.Error("the Captain got news that the starter's agent may be getting")
+		}
+		end()
+	}
+	tick()
+	waitUntil(t, 5*time.Second, func() bool { return strings.Contains(cards(captain.ID), "run1") }, "the Captain never got what the starter's agent didn't take")
+	if w.unread() != 0 {
+		t.Errorf("the starter still has %d unread", w.unread())
+	}
+}

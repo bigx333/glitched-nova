@@ -264,7 +264,8 @@ func (s *Server) handleHostRPC(ctx context.Context, req protocol.Request) (any, 
 		if err != nil {
 			return nil, err
 		}
-		if existing, gerr := s.hosts.GetHost(ctx, protocol.HostGetParams{ID: p.ID}); gerr == nil {
+		existing, gerr := s.hosts.GetHost(ctx, protocol.HostGetParams{ID: p.ID})
+		if gerr == nil {
 			if existing.Kind == protocol.HostKindSandbox {
 				if err := s.errIfCaptainsLinked(ctx, existing, p.KeepChats); err != nil {
 					return nil, err
@@ -292,6 +293,9 @@ func (s *Server) handleHostRPC(ctx context.Context, req protocol.Request) (any, 
 			return nil, err
 		}
 		s.forgetRemoteHost(p.ID)
+		if existing.Sandbox != nil {
+			s.engine.EmitHint(ctx, protocol.TableSandboxes, protocol.HintDelete, existing.Sandbox.SandboxID, protocol.HintScopes{HostID: p.ID})
+		}
 		s.engine.EmitHint(ctx, protocol.TableHosts, protocol.HintDelete, p.ID, protocol.HintScopes{HostID: p.ID})
 		return protocol.OKResult{OK: true}, nil
 
@@ -1674,6 +1678,29 @@ func (s *Server) resolveSandboxTarget(
 			"sandboxId (or hostId) and providerId are required",
 			false,
 		)
+	}
+	if providerID == protocol.SandboxProviderDocker {
+		// Docker takes a container's name or a short ID too, but the hub's records,
+		// host IDs and locks go by the full ID.
+		usual := sandboxHostID(providerID, sandboxID)
+		h, herr := s.store.GetHost(ctx, usual)
+		of := protocol.Host{ID: usual, Sandbox: &protocol.HostSandboxMeta{ProviderID: providerID, SandboxID: sandboxID}}
+		onlyHost := hostID == "" && herr == nil && store.SameMachine(h, of)
+		inst, err := s.sandboxes.Get(ctx, providerID, sandboxID)
+		gone := isSandboxNotFound(err) || (err == nil && inst.ID == "")
+		switch {
+		case gone && !onlyHost:
+			// Not to be asked for again: another container can take the name.
+			return "", "", protocol.SandboxInstance{}, sandbox.ErrSandboxNotFound
+		case err != nil && !gone:
+			return "", "", protocol.SandboxInstance{}, err
+		case !gone && inst.ID != sandboxID:
+			return s.resolveSandboxTarget(ctx, providerID, inst.ID, hostID)
+		case onlyHost:
+			return s.resolveSandboxTarget(ctx, providerID, sandboxID, usual)
+		case (hostID != "" && hostID != usual) || !errors.Is(herr, store.ErrNotFound): // Of another machine.
+			return "", "", protocol.SandboxInstance{}, refuse(protocol.ErrCodeNotFound, "The sandbox %s is not on the machine %q.", sandboxID, firstString(hostID, usual))
+		}
 	}
 	// Not the caller's host ID, which could be another machine's.
 	return providerID, sandboxID, protocol.SandboxInstance{

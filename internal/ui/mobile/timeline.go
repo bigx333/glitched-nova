@@ -153,7 +153,9 @@ func (s *Shell) holdChat() {
 // at its end and follows it while it shows it. Elsewhere the row at the top
 // stays where it is as rows above it change, as when earlier messages load near
 // the start.
-func renderChatTimeline(st *state.AppState, s *Shell, threadID string) {
+// renderChatTimeline returns the height that the other parts of the chat leave
+// to the messages.
+func renderChatTimeline(st *state.AppState, s *Shell, threadID string) (height func() float32) {
 	s.ensureMaps()
 	// Its own for every opening, for the chat to open at its end. Only the way
 	// back leads to where it was left.
@@ -169,8 +171,14 @@ func renderChatTimeline(st *state.AppState, s *Shell, threadID string) {
 	}, nil)
 	keys := ui.NewMemoFunc(func() []string { return rows.Get().keys }, slices.Equal).Get
 
+	ui.Show(func() bool { return len(keys()) > 0 }, func() { renderHistoryNotice(st, s, threadID) })
+	area := ui.Column().Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.Width(mygostyle.Fill)).
+		Children(func() { renderChatRows(st, s, threadID, rows, keys) })
+	return func() float32 { return area.Size().Get().Height }
+}
+
+func renderChatRows(st *state.AppState, s *Shell, threadID string, rows *ui.Memo[chatRows], keys func() []string) {
 	ui.Show(func() bool { return len(keys()) > 0 }, func() {
-		renderHistoryNotice(st, s, threadID)
 		ui.Box().Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.Width(mygostyle.Fill)).Children(func() {
 			list := ui.List(keys, func(k string) string { return k }, func(k string, _ ui.ListRow) {
 				row := ui.Untrack(rows.Get).byKey[k]

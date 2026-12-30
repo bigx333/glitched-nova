@@ -2892,6 +2892,16 @@ func (s *AppState) ThreadHostOnline(threadID string) bool {
 	return ok && h.Status == protocol.HostStatusOnline
 }
 
+// RequestsListed reports whether a hub-wide list of requests, which couldn't ask
+// the failed hosts, has those of threadID. It isn't sure for an unknown thread.
+func (s *AppState) RequestsListed(threadID string, failed []string) bool {
+	th, ok := s.KnownThread(threadID)
+	if !ok {
+		return len(failed) == 0
+	}
+	return !s.hostUnreachable(th.HostID, failed)
+}
+
 // hostUnreachable reports whether hostID is in failed or is a known remote
 // host that is not online.
 func (s *AppState) hostUnreachable(hostID string, failed []string) bool {
