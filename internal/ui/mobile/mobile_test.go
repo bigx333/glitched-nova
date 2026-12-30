@@ -705,7 +705,7 @@ func TestOpenThreadSendMessageAndBottomSheets(t *testing.T) {
 	}
 
 	// Open Model & Effort bottom sheet, pick High effort and GPT-5 Codex model.
-	tapByLabel(t, tt, "Model Claude Sonnet 4.5")
+	tapByLabel(t, tt, "Model Claude Sonnet 4.5 · Medium")
 	if !sh.ModelSheetOpen {
 		t.Fatalf("expected ModelSheetOpen=true")
 	}
@@ -1122,6 +1122,9 @@ func TestMobileThreeModeAccessPickerNoPlanOnly(t *testing.T) {
 	}
 
 	onPill := countText(tt, "Plan")
+	chip, _ := tt.Find("Model Claude Sonnet 4.5 · Medium")
+	tt.Scroll(chip.Center(), 500, 0) // The effort leaves no room for it.
+	advanceFrames(tt, 300*time.Millisecond)
 	tapByLabel(t, tt, "Access Plan")
 	advanceFrames(tt, 600*time.Millisecond)
 
@@ -1197,7 +1200,7 @@ func TestMobileLabNamesAndFastSuperfastSpeedModes(t *testing.T) {
 	tt := newPhoneTester(t, st, sh)
 
 	// Open model sheet on Anthropic model that supports Fast + Superfast.
-	tapByLabel(t, tt, "Model Claude Opus 4.6")
+	tapByLabel(t, tt, "Model Claude Opus 4.6 · Medium")
 	advanceFrames(tt, 600*time.Millisecond)
 
 	// Verify real lab names (Anthropic, OpenAI, Antigravity) and Speed toggles.
@@ -1243,14 +1246,14 @@ func TestMobileLabNamesAndFastSuperfastSpeedModes(t *testing.T) {
 	}
 
 	// Switch to GPT-5 Codex (no Speeds supported) -> Speed resets to standard and toggles hide.
-	tapByLabel(t, tt, "Model Claude Opus 4.6")
+	tapByLabel(t, tt, "Model Claude Opus 4.6 · Medium")
 	advanceFrames(tt, 600*time.Millisecond)
 	tapByLabel(t, tt, "GPT-5 Codex, OpenAI")
 	advanceFrames(tt, 600*time.Millisecond)
 	if sh.DraftSpeed != protocol.ModelSpeedStandard {
 		t.Fatalf("expected DraftSpeed cleared on unsupported model, got %q", sh.DraftSpeed)
 	}
-	tapByLabel(t, tt, "Model GPT-5 Codex")
+	tapByLabel(t, tt, "Model GPT-5 Codex · Medium")
 	advanceFrames(tt, 600*time.Millisecond)
 	if tt.HasText("Superfast") || tt.HasText("Fast") {
 		t.Fatalf("expected no Fast/Superfast toggles for model without Speeds; texts=%q", tt.Texts())

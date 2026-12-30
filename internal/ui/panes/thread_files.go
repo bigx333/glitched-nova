@@ -36,6 +36,16 @@ func Below(folder, file string) (string, bool) {
 	return strings.CutPrefix(path.Clean(file), strings.TrimSuffix(path.Clean(folder), "/")+"/")
 }
 
+// ShownPath is what to call a file that an agent changed: by its path from the
+// thread's folder if it is there, or else as the agent did.
+func ShownPath(st *state.AppState, threadID, file string) string {
+	_, root := ThreadFolder(st, threadID)
+	if inside, ok := Below(root, file); ok {
+		return inside
+	}
+	return file
+}
+
 // ListFolder returns a function that reads what is in the folder dir of a
 // thread's files, "" for all of them. Call it on the UI thread, and the
 // function off it.
