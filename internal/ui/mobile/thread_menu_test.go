@@ -18,7 +18,7 @@ func menuPhone(t *testing.T) (*mockMobileBackend, *state.AppState, *Shell, *ui.T
 	be := &mockMobileBackend{}
 	st := seededAppState(be, &mockMobileHubs{})
 	sh := NewShell()
-	sh.MessagesLoaded["th-1"] = true
+	messagesLoaded(st, sh, "th-1")
 	tt := newPhoneTester(st, sh)
 	tt.Resize(320, 640)
 	tt.Frame()
@@ -178,7 +178,7 @@ func TestThreadMenuMovesCopiesAndArchives(t *testing.T) {
 // Delete asks first.
 func TestThreadMenuDeletesACaptain(t *testing.T) {
 	_, st, sh, tt := menuPhone(t)
-	sh.MessagesLoaded["cap-1"] = true
+	messagesLoaded(st, sh, "cap-1")
 	sh.openThread(st, "cap-1")
 	advanceFrames(tt, time.Second)
 	press(t, tt, "Thread menu")
