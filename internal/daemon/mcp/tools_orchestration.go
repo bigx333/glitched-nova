@@ -145,6 +145,7 @@ func (s *Server) registerOrchestrationTools() {
 	// --- Subagent Lifecycle ---
 	target := func(fields map[string]any) map[string]any {
 		fields["ref"] = strSchema("Subagent ordinal, full path, label or thread ID (1, 1.2, Subagent 1.2).")
+		fields["subagent"] = strSchema("Alias for ref.")
 		fields["thread_id"] = strSchema("Alias for ref.")
 		fields["threadId"] = strSchema("Alias for ref.")
 		return fields
@@ -180,7 +181,11 @@ func (s *Server) registerOrchestrationTools() {
 		}
 	}
 	s.registerTool("subagent_list", "List direct child subagents (or the full descendant tree with tree=true) with positional path (1, 1.2), status, placement, branch, and PR.", objSchema(map[string]any{"tree": boolSchema("Include all descendants.")}), s.handleSubagentList)
-	s.registerTool("subagent_draft", "Draft a child subagent brief (does not run until subagent_start) or revise an unstarted draft by ref. Pass a self-contained prompt; subagents do not see the parent conversation.", objSchema(target(draftFields())), s.subagentHandler("draft"))
+	draft := target(draftFields())
+	for _, name := range []string{"worktree", "worktreeMode", "base_branch", "baseBranch"} {
+		delete(draft, name) // Those are up to subagent_start.
+	}
+	s.registerTool("subagent_draft", "Draft a child subagent brief (does not run until subagent_start) or revise an unstarted draft by ref. Pass a self-contained prompt; subagents do not see the parent conversation.", objSchema(draft), s.subagentHandler("draft"))
 	s.registerTool("subagent_start", "Start a drafted subagent asynchronously in a shared (read-only) or fresh (isolated git worktree/branch) workspace. Completion reports arrive automatically.", objSchema(target(placement(map[string]any{})), "placement"), s.subagentHandler("start"))
 	s.registerTool("subagent_create", "Draft a child subagent and start it immediately when prompt is provided (one-call shortcut for subagent_draft + subagent_start). Defaults to placement='shared' (read-only); pass placement='fresh' for code edits. Captains delegate through crew_spawn.", objSchema(placement(draftFields())), s.handleSubagentCreate)
 	s.registerTool("subagent_message", "Send follow-up feedback, answers, or next steps to a started subagent at rest (cannot message a draft or working subagent; wait for its report or stop it first).", objSchema(target(map[string]any{"text": strSchema("Follow-up task."), "message": strSchema("Alias for text.")})), s.subagentHandler("message"))
@@ -1179,6 +1184,15 @@ func (s *Server) handleCaptainStatus(ctx context.Context, raw json.RawMessage) (
 	}, nil
 }
 
+// stoppedAt is the error of the thread ids[i], and says which ones before it are
+// done.
+func stoppedAt(done string, ids []string, i int, err error) error {
+	if i == 0 {
+		return fmt.Errorf("thread %s: %w", ids[i], err)
+	}
+	return fmt.Errorf("thread %s: %w (%s before it: %s)", ids[i], err, done, strings.Join(ids[:i], ", "))
+}
+
 type crewRemoveResponse struct {
 	CaptainID string   `json:"captainId"`
 	Removed   []string `json:"removed"`
@@ -1225,12 +1239,12 @@ func (s *Server) handleCrewRemove(ctx context.Context, raw json.RawMessage) (any
 	if err != nil {
 		return nil, err
 	}
-	for _, tid := range ids {
+	for i, tid := range ids {
 		if _, err := s.client.CaptainCrewRemove(ctx, protocol.CaptainCrewParams{
 			CaptainID: capThread.ID,
 			ThreadID:  tid,
 		}); err != nil {
-			return nil, err
+			return nil, stoppedAt("removed", ids, i, err)
 		}
 	}
 	return crewRemoveResponse{
@@ -1320,6 +1334,7 @@ type subagentStopResponse struct {
 func (s *Server) handleSubagentStop(ctx context.Context, raw json.RawMessage) (any, error) {
 	args, err := decodeToolArgs[struct {
 		Ref            string   `json:"ref"`
+		Subagent       string   `json:"subagent"`
 		Refs           []string `json:"refs"`
 		ThreadIDSnake  string   `json:"thread_id"`
 		ThreadID       string   `json:"threadId"`
@@ -1342,6 +1357,7 @@ func (s *Server) handleSubagentStop(ctx context.Context, raw json.RawMessage) (a
 		}
 	}
 	addID(args.Ref)
+	addID(args.Subagent)
 	for _, ref := range args.Refs {
 		addID(ref)
 	}
@@ -1402,12 +1418,12 @@ func (s *Server) handleSubagentStop(ctx context.Context, raw json.RawMessage) (a
 	}
 
 	stopped := make([]string, 0, len(targets))
-	for _, tid := range targets {
+	for i, tid := range targets {
 		if _, err := s.client.ThreadStop(ctx, protocol.ThreadStopParams{
 			ThreadID: tid,
 			Teardown: args.Teardown,
 		}); err != nil {
-			return nil, err
+			return nil, stoppedAt("stopped", targets, i, err)
 		}
 		stopped = append(stopped, tid)
 	}
@@ -1592,10 +1608,31 @@ func (s *Server) handleThreadArchive(ctx context.Context, raw json.RawMessage) (
 	if err != nil {
 		return nil, err
 	}
-	return s.client.ThreadArchive(ctx, protocol.ThreadToggleParams{
+	res, err := s.client.ThreadArchive(ctx, protocol.ThreadToggleParams{
 		ID:    th.ID,
 		Value: archived,
 	})
+	if err != nil {
+		return nil, err
+	}
+	done := "Archived"
+	if !archived {
+		done = "Unarchived"
+	}
+	whose := "the thread"
+	if th.ID == s.threadID {
+		whose = "your own thread,"
+	}
+	return threadArchiveResponse{
+		Done:   fmt.Sprintf("%s %s %q (%s).", done, whose, th.Title, th.ID),
+		Thread: res,
+	}, nil
+}
+
+// threadArchiveResponse is the thread, and first of all which one it is.
+type threadArchiveResponse struct {
+	Done string `json:"done"`
+	*protocol.Thread
 }
 
 // --- Async Wait ---

@@ -21,7 +21,10 @@ func TestMCPArtifactTools(t *testing.T) {
 	if err = os.WriteFile(filepath.Join(th.WorktreePath, "report.txt"), []byte("Passed"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	res, rpc := h.callTool("artifact_save", map[string]any{"path": "report.txt", "thread_id": "other"})
+	if _, rpc := h.callTool("artifact_save", map[string]any{"path": "report.txt", "thread_id": "other"}); rpc.Error == nil {
+		t.Fatal("saved for another thread")
+	}
+	res, rpc := h.callTool("artifact_save", map[string]any{"path": "report.txt"})
 	if rpc.Error != nil || res.IsError {
 		t.Fatalf("save %v %v", rpc.Error, res)
 	}

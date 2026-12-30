@@ -7,9 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"mime"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -29,6 +31,49 @@ type toolHandler func(ctx context.Context, args json.RawMessage) (any, error)
 type registeredTool struct {
 	def     ToolDefinition
 	handler toolHandler
+	params  map[string]any // Their schemas by name.
+}
+
+// call runs the tool, unless args has a parameter that the tool doesn't know:
+// ignoring a misspelt thread_id would act on the caller's own thread.
+func (t registeredTool) call(ctx context.Context, args json.RawMessage) (any, error) {
+	given, err := decodeToolArgs[map[string]json.RawMessage](args)
+	if err != nil {
+		return nil, err
+	}
+	var unknown []string
+	for name := range given {
+		// The case doesn't matter to encoding/json either.
+		if !slices.ContainsFunc(slices.Collect(maps.Keys(t.params)), func(p string) bool { return strings.EqualFold(p, name) }) {
+			unknown = append(unknown, strconv.Quote(name))
+		}
+	}
+	if len(unknown) == 0 {
+		return t.handler(ctx, args)
+	}
+	slices.Sort(unknown)
+	takes := "it takes no parameters"
+	if names := t.mainParams(); len(names) > 0 {
+		takes = "it takes " + strings.Join(names, ", ")
+	}
+	what := "unknown parameter"
+	if len(unknown) > 1 {
+		what += "s"
+	}
+	return nil, errInvalidArgs("%s %s for %s, so nothing was done; %s", what, strings.Join(unknown, ", "), t.def.Name, takes)
+}
+
+// mainParams names the parameters of the tool without their aliases.
+func (t registeredTool) mainParams() []string {
+	var names []string
+	for name, schema := range t.params {
+		m, _ := schema.(map[string]any)
+		if desc, _ := m["description"].(string); !strings.HasPrefix(desc, "Alias for ") {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	return names
 }
 
 func (s *Server) registerTool(name, description string, schema map[string]any, handler toolHandler) {
@@ -39,7 +84,9 @@ func (s *Server) registerTool(name, description string, schema map[string]any, h
 	if _, exists := s.tools[name]; !exists {
 		s.toolOrder = append(s.toolOrder, name)
 	}
+	params, _ := schema["properties"].(map[string]any)
 	s.tools[name] = registeredTool{
+		params: params,
 		def: ToolDefinition{
 			Name:        name,
 			Description: description,
