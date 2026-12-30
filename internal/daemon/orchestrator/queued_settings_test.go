@@ -29,13 +29,23 @@ type queueEnv struct {
 type startAdapter struct {
 	*provider.MockAdapter
 	starting func(provider.SessionRequest)
+	// quits, if set, is the error that the start of a session fails with.
+	quits func(provider.SessionRequest) error
 	// refuses, if set, says whether the session doesn't take its turn.
 	refuses func(provider.SessionRequest) bool
+	// sending, if set, is called as such a session is given its turn.
+	sending func()
 }
 
-type brokenSession struct{ provider.Session }
+type brokenSession struct {
+	provider.Session
+	sending func()
+}
 
-func (brokenSession) SendTurn(context.Context, provider.TurnInput) error {
+func (s brokenSession) SendTurn(context.Context, provider.TurnInput) error {
+	if s.sending != nil {
+		s.sending()
+	}
 	return errors.New("the connection is gone")
 }
 
@@ -43,9 +53,14 @@ func (a *startAdapter) StartSession(ctx context.Context, req provider.SessionReq
 	if a.starting != nil {
 		a.starting(req)
 	}
+	if a.quits != nil {
+		if err := a.quits(req); err != nil {
+			return nil, err
+		}
+	}
 	s, err := a.MockAdapter.StartSession(ctx, req, ctrl)
 	if err == nil && a.refuses != nil && a.refuses(req) {
-		return brokenSession{s}, nil
+		return brokenSession{s, a.sending}, nil
 	}
 	return s, err
 }
@@ -154,6 +169,7 @@ func TestQueuedMessagesRunWithTheirOwnSettings(t *testing.T) {
 	e := newQueueEnv(t, openTestStore(t), endsSoon)
 	e.start()
 	e.queue(ownFast)
+	e.access(protocol.PermissionSupervised) // A message can't raise it.
 	e.queue(ownSlow)
 	e.queue(protocol.MessageSendParams{Text: "plain"})
 	model, effort := "model-3", protocol.EffortLow
@@ -180,6 +196,7 @@ func TestQueuedMessagesKeepTheirSettingsOverARestart(t *testing.T) {
 	e := newQueueEnv(t, st, runsOn)
 	e.start()
 	first := e.queue(ownFast)
+	e.access(protocol.PermissionSupervised) // A message can't raise it.
 	e.queue(ownSlow)
 	if err := e.eng.Shutdown(context.Background()); err != nil {
 		t.Fatal(err)

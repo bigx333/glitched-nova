@@ -437,6 +437,8 @@ func (m *SnapshotManager) DiffTrees(ctx context.Context, worktreePath string, ob
 	sum := sha256.Sum256(patchOut)
 	return TreeDiffBundle{
 		Diff: protocol.GitDiffResult{
+			Top:      filepath.ToSlash(ident.Path),
+			Folder:   folderIn(ident.Path, worktreePath),
 			Scope:    protocol.DiffScopeTurn,
 			FromSHA:  fromSHA,
 			ToSHA:    toSHA,

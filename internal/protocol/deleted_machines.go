@@ -17,6 +17,7 @@ type DeletedMachine struct {
 	SandboxID  string            `json:"sandboxId,omitempty"`
 	DeletedAt  time.Time         `json:"deletedAt"`
 	Threads    int               `json:"threads"`
+	Confirmed  bool              `json:"-"` // Its provider deleted it. Or else it may still run.
 }
 
 // SandboxCopyState tells how far the hub's copy of a sandbox's chats is known

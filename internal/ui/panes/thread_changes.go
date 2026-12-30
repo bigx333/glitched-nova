@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path"
+	"slices"
 	"strings"
 	"time"
 
@@ -32,6 +34,9 @@ type Changes struct {
 	TurnIdx int // -1 for uncommitted/pr_preview, 0..N-1 for turns
 	Turns   []protocol.TurnDiff
 	Files   []protocol.DiffFile
+	// top is the path of the repository, from which Files are named, and folder
+	// is where the thread works in it.
+	top, folder string
 	// OnFiles, if any, runs as Files were loaded.
 	OnFiles func()
 
@@ -69,6 +74,40 @@ func NewChanges() *Changes {
 		PRBody:    ui.NewSignal(""),
 		PRDraft:   ui.NewSignal(false),
 	}
+}
+
+// File returns the changed file that Files call name.
+func (s *Changes) File(name string) (protocol.DiffFile, bool) {
+	return s.find(name, func(f protocol.DiffFile) bool { return f.Path == name })
+}
+
+// AgentFile returns the changed file that an agent calls name, by its whole path
+// or from the thread's folder. Without such a file, its Path is what the hub
+// would call it, or still name if it is outside the repository.
+func (s *Changes) AgentFile(st *state.AppState, threadID, name string) (protocol.DiffFile, bool) {
+	_, root := ThreadFolder(st, threadID)
+	whole := name
+	if !path.IsAbs(name) {
+		root, whole = "/", "/"+name
+	}
+	if rest, ok := Below(root, whole); ok {
+		name = path.Join(s.folder, rest)
+	} else if rest, ok := Below(s.top, name); ok {
+		name = rest
+	} else {
+		return protocol.DiffFile{Path: name}, false
+	}
+	if f, ok := s.File(name); ok {
+		return f, true
+	}
+	return s.find(name, func(f protocol.DiffFile) bool { return f.Status == "renamed" && f.OldPath == name })
+}
+
+func (s *Changes) find(name string, is func(protocol.DiffFile) bool) (protocol.DiffFile, bool) {
+	if i := slices.IndexFunc(s.Files, is); i >= 0 {
+		return s.Files[i], true
+	}
+	return protocol.DiffFile{Path: name}, false
 }
 
 func (s *Changes) Bump() { s.Rev.Set(s.Rev.Peek() + 1) }
@@ -210,7 +249,7 @@ func (s *Changes) Load(st *state.AppState, run state.RunCall, threadID string) {
 			s.Turns = turns.Turns
 		}
 		if err == nil || len(s.Files) == 0 {
-			s.Files = diff.Files
+			s.Files, s.top, s.folder = diff.Files, diff.Top, diff.Folder
 			if s.OnFiles != nil {
 				s.OnFiles()
 			}

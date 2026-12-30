@@ -358,12 +358,17 @@ func findExistingProjectForModal(st *state.AppState, hostID, rootPath, repoRef s
 	return existing, true
 }
 
-func finishAddProjectSelection(st *state.AppState, proj protocol.Project) {
+// finishAddProjectSelection gives proj to what opened the dialog of ms. Another
+// one may show by the time that a project is made.
+func finishAddProjectSelection(st *state.AppState, ms *addProjectModalState, proj protocol.Project) {
 	if st == nil {
 		return
 	}
 	if proj.ID != "" {
 		st.UpsertProject(proj)
+	}
+	if !st.AddProjectModal.Open || st.AddProjectModal.OpenSeq != ms.OpenSeq {
+		return
 	}
 	cb := st.AddProjectModal.OnCreated
 	st.CloseAddProjectModal()
@@ -540,7 +545,7 @@ func renderSmartPasteRepoRow(st *state.AppState, ms *addProjectModalState, hostI
 					theme.Badge("Added", pal.Success, pal.SuccessSoft)
 					theme.Button("add-proj-paste-select", theme.ButtonSpec{Variant: theme.ButtonSecondary, Size: theme.SizeCompact, Label: "Select"}).
 						OnClick(func() {
-							finishAddProjectSelection(st, existing)
+							finishAddProjectSelection(st, ms, existing)
 						})
 				})
 			} else {
@@ -625,7 +630,7 @@ func renderGitHubRepoRow(st *state.AppState, ms *addProjectModalState, hostID st
 					theme.Button("add-proj-gh-select-"+repo.FullName, theme.ButtonSpec{Variant: theme.ButtonSecondary, Size: theme.SizeCompact, Label: "Select"}).
 						Tooltip("Select " + repo.FullName).
 						OnClick(func() {
-							finishAddProjectSelection(st, existing)
+							finishAddProjectSelection(st, ms, existing)
 						})
 					return
 				}
@@ -1166,7 +1171,7 @@ func renderFolderInspectPreview(st *state.AppState, ms *addProjectModalState, ho
 					})
 					theme.Button("add-proj-insp-select-existing", theme.ButtonSpec{Variant: theme.ButtonSecondary, Size: theme.SizeCompact, Label: "Select existing"}).
 						OnClick(func() {
-							finishAddProjectSelection(st, existing)
+							finishAddProjectSelection(st, ms, existing)
 						})
 				})
 				return
@@ -1320,7 +1325,7 @@ func renderDiscoveredCheckoutsSection(st *state.AppState, ms *addProjectModalSta
 								theme.Badge("Added", pal.Success, pal.SuccessSoft)
 								theme.Button("add-proj-disc-sel-"+item.Path, theme.ButtonSpec{Variant: theme.ButtonSecondary, Size: theme.SizeCompact, Label: "Select"}).
 									OnClick(func() {
-										finishAddProjectSelection(st, existing)
+										finishAddProjectSelection(st, ms, existing)
 									})
 								return
 							}
@@ -1387,7 +1392,7 @@ func renderAddProjectURLTab(st *state.AppState, ms *addProjectModalState, hostID
 					})
 					theme.Button("add-proj-url-select-dup", theme.ButtonSpec{Variant: theme.ButtonSecondary, Size: theme.SizeCompact, Label: "Select existing"}).
 						OnClick(func() {
-							finishAddProjectSelection(st, existing)
+							finishAddProjectSelection(st, ms, existing)
 						})
 				})
 		}
@@ -1742,7 +1747,7 @@ func addCloudProjectFromModal(st *state.AppState, ms *addProjectModalState, busy
 			created.RepoIdentity = params.RepoURL
 		}
 		st.PushToast(state.ToastSuccess, "Project added", created.Name)
-		finishAddProjectSelection(st, created)
+		finishAddProjectSelection(st, ms, created)
 	})
 }
 
@@ -1837,7 +1842,7 @@ func cloneAndAddProjectFromModal(st *state.AppState, ms *addProjectModalState, h
 			created.HostID = rpcHostID
 		}
 		st.ToastProjectAdded(created.Name, true, setup)
-		finishAddProjectSelection(st, created)
+		finishAddProjectSelection(st, ms, created)
 	})
 }
 
@@ -1931,7 +1936,7 @@ func submitFolderProjectFromModal(st *state.AppState, ms *addProjectModalState, 
 			created.HostID = rpcHostID
 		}
 		st.ToastProjectAdded(created.Name, false, setup)
-		finishAddProjectSelection(st, created)
+		finishAddProjectSelection(st, ms, created)
 	})
 }
 
@@ -1990,7 +1995,7 @@ func addDiscoveredCheckoutFromModal(st *state.AppState, ms *addProjectModalState
 			created.HostID = rpcHostID
 		}
 		st.PushToast(state.ToastSuccess, "Project added", created.Name)
-		finishAddProjectSelection(st, created)
+		finishAddProjectSelection(st, ms, created)
 	})
 }
 
@@ -2053,7 +2058,7 @@ func submitURLProjectFromModal(st *state.AppState, ms *addProjectModalState, hos
 				created.RepoIdentity = repoURL
 			}
 			st.PushToast(state.ToastSuccess, "Project added", created.Name)
-			finishAddProjectSelection(st, created)
+			finishAddProjectSelection(st, ms, created)
 		})
 		return
 	}
@@ -2141,7 +2146,7 @@ func submitURLProjectFromModal(st *state.AppState, ms *addProjectModalState, hos
 			created.HostID = rpcHostID
 		}
 		st.ToastProjectAdded(created.Name, true, setup)
-		finishAddProjectSelection(st, created)
+		finishAddProjectSelection(st, ms, created)
 	})
 }
 

@@ -1561,30 +1561,15 @@ func (m *Manager) ProxyRPC(ctx context.Context, hostID, method string, params an
 	return m.ProxyCommand(ctx, hostID, method, "", params)
 }
 
-// ProxyCommand is ProxyRPC for a request with a command ID.
+// ProxyCommand is ProxyRPC for a request with a command ID. Its error is
+// ErrNotSent if the request never got as far as the connection.
 func (m *Manager) ProxyCommand(ctx context.Context, hostID, method, commandID string, params any) (json.RawMessage, error) {
-	passive := IsPassiveRemoteMethod(method)
-	if !passive && m.cfg.EnterHost != nil {
-		if err := m.cfg.EnterHost(ctx, hostID, method); err != nil {
-			return nil, err
-		}
-	}
-	wakePolicy := wakeAllSandboxes
-	if passive {
-		wakePolicy = wakeNonBoatSandboxes
-	}
-	cli, release, err := m.acquirePeerClient(ctx, hostID, wakePolicy, !passive)
-	if err != nil {
-		return nil, err
-	}
+	cli, params, release, err := m.prepareCall(ctx, hostID, method, params)
 	if release != nil {
 		defer release()
 	}
-	if cli == nil {
-		return nil, ErrLocalHost
-	}
-	if m.cfg.OnProxyActivity != nil {
-		m.cfg.OnProxyActivity(hostID, method)
+	if err != nil {
+		return nil, client.NotSent(err)
 	}
 	var raw json.RawMessage
 	if err := cli.CallWithCommandID(ctx, method, commandID, params, &raw); err != nil {
@@ -1594,6 +1579,35 @@ func (m *Manager) ProxyCommand(ctx context.Context, hostID, method, commandID st
 		m.cfg.OnProxyActivity(hostID, method)
 	}
 	return raw, nil
+}
+
+// prepareCall does all that comes before a call: it connects to the machine and
+// then makes the parameters. The caller calls release, if any, when it is done.
+func (m *Manager) prepareCall(ctx context.Context, hostID, method string, params any) (cli *client.Client, _ any, release func(), err error) {
+	passive := IsPassiveRemoteMethod(method)
+	if !passive && m.cfg.EnterHost != nil {
+		if err := m.cfg.EnterHost(ctx, hostID, method); err != nil {
+			return nil, nil, nil, err
+		}
+	}
+	wakePolicy := wakeAllSandboxes
+	if passive {
+		wakePolicy = wakeNonBoatSandboxes
+	}
+	cli, release, err = m.acquirePeerClient(ctx, hostID, wakePolicy, !passive)
+	if err != nil {
+		return nil, nil, release, err
+	}
+	if cli == nil {
+		return nil, nil, release, ErrLocalHost
+	}
+	if m.cfg.OnProxyActivity != nil {
+		m.cfg.OnProxyActivity(hostID, method)
+	}
+	if at, ok := params.(AtSend); ok {
+		params, err = at.Params(ctx)
+	}
+	return cli, params, release, err
 }
 
 // ProxyStream forwards a streaming NDJSON RPC (e.g. terminal.attach, subscribe.thread,

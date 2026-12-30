@@ -406,6 +406,12 @@ func (m *mockSandboxAdapter) Fork(_ context.Context, _ map[string]string, id, na
 	}
 	cp.CreatedAt = time.Now().UTC()
 	cp.UpdatedAt = cp.CreatedAt
+	if len(m.targetServers) > 0 {
+		target := m.targetServers[0]
+		m.targetServers = m.targetServers[1:]
+		m.sandboxTargets[forkID] = target
+		cp.HTTPURL, cp.WSURL = target.URL(), target.WSURL()
+	}
 	m.sandboxes[forkID] = cp
 	return cp, nil
 }

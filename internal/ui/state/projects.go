@@ -22,6 +22,46 @@ func (s *AppState) ShowProjects(read uint64, res protocol.ProjectListResult) {
 	}
 	s.projectsRead = read
 	s.Projects, s.projectsAnswered, s.ProjectsListed = res.Projects, res.Answered, true
+	// The hub doesn't ask a disabled machine, so these are all that is known of it.
+	// One that answered is enabled, whatever the hosts say here so far.
+	s.projectsOff = slices.DeleteFunc(slices.Clone(s.projectsOff), func(p protocol.Project) bool {
+		return !s.HostDisabled(p.HostID) || slices.Contains(res.Answered, p.HostID)
+	})
+	s.leaveDisabled()
+}
+
+// leaveDisabled takes what is meant for new work on a disabled machine out of the
+// window: its projects, and the dialog that adds one there. The projects show
+// again once it is enabled, so it doesn't matter whether they or the hosts are
+// read first.
+func (s *AppState) leaveDisabled() {
+	var show, off []protocol.Project
+	for _, p := range s.Projects {
+		if s.HostDisabled(p.HostID) {
+			off = append(off, p)
+		} else {
+			show = append(show, p)
+		}
+	}
+	changed := len(off) > 0
+	for _, p := range s.projectsOff {
+		if _, known := s.HostByID(p.HostID); !known || slices.ContainsFunc(s.Projects, func(c protocol.Project) bool { return c.ID == p.ID }) {
+			continue
+		}
+		if s.HostDisabled(p.HostID) {
+			off = append(off, p)
+		} else {
+			show, changed = append(show, p), true
+		}
+	}
+	s.projectsOff = off
+	if changed {
+		s.Projects = show
+	}
+	if m := s.AddProjectModal; m.Open && s.HostDisabled(m.HostID) {
+		s.CloseAddProjectModal()
+		s.PushToast(ToastWarning, s.HostDisplayName(m.HostID)+" is disabled", "Projects can't be added there.")
+	}
 }
 
 // ProjectsKnown reports whether a machine that shows no project has none. An
@@ -30,19 +70,45 @@ func (s *AppState) ProjectsKnown(hostID string) bool {
 	if !s.IsRemoteHost(hostID) || s.IsCloudProviderHost(hostID) {
 		return s.ProjectsListed
 	}
-	return !s.hostDisabled(hostID) && slices.Contains(s.projectsAnswered, strings.TrimSpace(hostID))
+	return !s.HostDisabled(hostID) && slices.Contains(s.projectsAnswered, strings.TrimSpace(hostID))
 }
 
 // ProjectsUnanswered reports whether a machine didn't tell the hub its projects.
 func (s *AppState) ProjectsUnanswered(hostID string) bool {
-	return s.projectsAnswered != nil && !s.hostDisabled(hostID) && !s.ProjectsKnown(hostID)
+	return s.projectsAnswered != nil && !s.HostDisabled(hostID) && !s.ProjectsKnown(hostID)
 }
 
-// hostDisabled reports whether the user turned a machine off, which the hub then
-// doesn't ask.
-func (s *AppState) hostDisabled(hostID string) bool {
+// HostDisabled reports whether the user turned a machine off. The hub then doesn't
+// ask it anything, and nothing new can run there.
+func (s *AppState) HostDisabled(hostID string) bool {
 	h, ok := s.HostByID(hostID)
 	return ok && !h.IsLocal && !h.Enabled
+}
+
+// KnownProject finds the project of something that exists already, whose machine
+// may be disabled.
+func (s *AppState) KnownProject(id string) (protocol.Project, bool) {
+	for _, list := range [][]protocol.Project{s.Projects, s.projectsOff} {
+		if i := slices.IndexFunc(list, func(p protocol.Project) bool { return p.ID == id }); i >= 0 {
+			return list[i], true
+		}
+	}
+	return protocol.Project{}, false
+}
+
+// ProjectGone reports whether a project that was chosen for something new is no
+// longer listed, as after its machine was disabled.
+func (s *AppState) ProjectGone(id string) bool {
+	return id != "" && !slices.ContainsFunc(s.Projects, func(p protocol.Project) bool { return p.ID == id })
+}
+
+// RefuseGoneProject tells the user to choose another project if that one is gone.
+func (s *AppState) RefuseGoneProject(id string) bool {
+	gone := s.ProjectGone(id)
+	if gone {
+		s.PushToast(ToastWarning, "Choose a project", "The chosen project is no longer available.")
+	}
+	return gone
 }
 
 // NoProjects says that a machine didn't tell its projects, or else otherwise.

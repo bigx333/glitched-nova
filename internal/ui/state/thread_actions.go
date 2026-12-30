@@ -365,7 +365,7 @@ func (s *AppState) MoveTargetHosts(th protocol.Thread) []protocol.Host {
 			}
 			continue
 		}
-		if _, gone := s.DeletedMachine(h.ID); gone || h.ID == "" || h.ID == currentHostID {
+		if _, gone := s.DeletedMachine(h.ID); gone || h.ID == "" || h.ID == currentHostID || s.HostDisabled(h.ID) {
 			continue
 		}
 		if h.Kind == protocol.HostKindSandbox {
@@ -631,6 +631,7 @@ func (s *AppState) RetryCaptain(run RunCall, capThread protocol.Thread) {
 		}
 	}
 	timeout := s.MessageTimeout(captainID, 15*time.Second)
+	run = s.WaitForAccessPick(captainID, run)
 	if msgID := s.LastUserMessageID(captainID); msgID != "" {
 		run(timeout, func(ctx context.Context) error {
 			return hub.Call(ctx, protocol.MethodMessageRetry, protocol.MessageRetryParams{

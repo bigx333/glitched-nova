@@ -112,6 +112,7 @@ type Shell struct {
 	PromptSuggestionLoading map[string]bool
 	ChatScroll              *ui.ScrollState // the open chat's
 	chatHold                func()          // see holdChat
+	chatView                *chatView       // of the chat on screen, once it has messages
 	MarkdownOpts            markdown.Options
 	markdownBoundState      *state.AppState
 	// markdownDark and markdownColors record the appearance and custom colors
@@ -161,6 +162,7 @@ type Shell struct {
 	scroll     *ui.ScrollState // of at, see screenScroll
 	returned   bool            // back led to at, and scroll is where it was left
 	trail      []visited       // the places before at, the last one last
+	seen       string          // the chat that said last that it is archived
 	replaced   *draftPicks     // by openThread, until followPlace notes them
 
 	// Agents & Machines state.
@@ -219,6 +221,7 @@ type Shell struct {
 	workSheet          *ui.Signal[bool]
 	workSearch         *ui.Signal[string]
 	contextOf          *ui.Signal[contextTarget]
+	contents           *chatContents
 	todoSheetSig       *ui.Signal[bool]
 	projectSheetSig    *ui.Signal[bool]
 	hubPairSheetSig    *ui.Signal[bool]
@@ -430,6 +433,9 @@ func (s *Shell) ensureSignals(st *state.AppState) {
 	if s.contextSheet == nil {
 		s.contextSheet = ui.NewSignal(false)
 		s.contextOf = ui.NewSignal(contextTarget{})
+	}
+	if s.contents == nil {
+		s.contents = newChatContents()
 	}
 	if s.accessSheetSig == nil {
 		s.accessSheetSig = ui.NewSignal(s.AccessSheetOpen)
@@ -847,6 +853,7 @@ func RootView(st *state.AppState, s *Shell) ui.Element {
 		renderModelSheet(st, s)
 		renderAccessSheet(st, s)
 		renderContextSheet(st, s)
+		renderContentsSheet(st, s)
 		renderWorkSheet(st, s)
 		renderThreadWorkSheet(st, s)
 		renderTodoSheet(st, s)
@@ -1439,6 +1446,12 @@ func tabBadgeCount(st *state.AppState, idx int) string {
 		}
 		if activeAgents > 0 {
 			return fmt.Sprintf("%d", activeAgents)
+		}
+	case TabIssues:
+		if n := st.OpenIssuesCount(); n > 99 {
+			return "99+"
+		} else if n > 0 {
+			return fmt.Sprintf("%d", n)
 		}
 	}
 	return ""
@@ -2125,6 +2138,7 @@ func (s *Shell) anySheetOpen() bool {
 		s.HubPairSheetOpen || s.NewCaptainSheetOpen ||
 		s.SnoozeSheetOpen || s.NeedsYouSheetOpen || s.CLIUpdateSheetOpen || s.VisualSheetOpen ||
 		s.contextSheet != nil && s.contextSheet.Peek() ||
+		s.contents != nil && s.contents.open.Peek() ||
 		s.workSheet != nil && s.workSheet.Peek() ||
 		s.threadMenu != nil && s.threadMenu.open.Peek() ||
 		perHub(s, newThreadWorkUI).sheet.Peek() ||
@@ -2255,10 +2269,14 @@ func (s *Shell) startNewThread(st *state.AppState) {
 	s.touch()
 }
 
+// chatTabThreadID is the thread of the Chat tab, or "" for a new chat. While its
+// chat is on the screen it stays, also if the hub's lists leave it out, as they do
+// once it is archived.
 func (s *Shell) chatTabThreadID(st *state.AppState) string {
-	if s.LastThreadID != "" {
-		if _, ok := chatThread(st, s.LastThreadID); ok {
-			return s.LastThreadID
+	if id := s.LastThreadID; id != "" {
+		shown := s.at.tab == TabChat && s.at.root() && s.at.last == id && !state.IsPendingLaunchID(id)
+		if _, ok := chatThread(st, id); ok || shown {
+			return id
 		}
 	}
 	return ""

@@ -3,6 +3,7 @@ package mobile
 import (
 	"cmp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/egoist/mygo"
@@ -11,6 +12,7 @@ import (
 
 	"glitched-nova/internal/ui/shell"
 	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/theme"
 )
 
 // phonePage is a screen that the More tab lists, or that a thread opens. A page adds itself with
@@ -114,15 +116,29 @@ func renderMoreTab(st *state.AppState, s *Shell) {
 			Style(style.Width(style.Fill), style.Height(style.Fill)).
 			Children(func() {
 				ui.Column().Style(style.Width(style.Fill), style.Padding(12, ScreenMargin, 36, ScreenMargin), style.Gap(GroupGap)).Children(func() {
-					renderMoreList(s)
+					renderMoreList(st, s)
 				})
 			})
 	})
 }
 
-func renderMoreList(s *Shell) {
+func renderMoreList(st *state.AppState, s *Shell) {
 	row := func(key, title, icon string) {
-		GroupRow("more-"+key, GroupRowSpec{Leading: func() { IconTile(icon, nil) }, Title: title, Chevron: true}).OnClick(func() {
+		spec := GroupRowSpec{Leading: func() { IconTile(icon, nil) }, Title: title, Chevron: true}
+		open := func() string {
+			_ = st.Track(state.DomainData)
+			if n := st.OpenPullsCount(); key == pullsPage && n > 0 {
+				return strconv.Itoa(n)
+			}
+			return ""
+		}
+		spec.Trailing = func() { theme.Tabular(LabelBind(Meta, open, style.Color{})) }
+		GroupRow("more-"+key, spec).Label(func() string {
+			if n := open(); n != "" {
+				return title + ", " + n + " open"
+			}
+			return title
+		}).OnClick(func() {
 			mygo.Haptics.Selection()
 			s.openPage(key, "")
 		})
