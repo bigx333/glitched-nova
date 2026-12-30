@@ -94,8 +94,8 @@ func renderOrderSheet(st *state.AppState, s *Shell) {
 			return o.group.Get().rows(st)
 		}, slices.Equal)
 		// The others can leave the group while the sheet is open.
-		ui.Effect(func() {
-			if len(rows.Get()) < 2 {
+		ui.Watch(func() bool { return len(rows.Get()) < 2 }, func(few, _ bool) {
+			if few {
 				o.open.Set(false)
 			}
 		})
