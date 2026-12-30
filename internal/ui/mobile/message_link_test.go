@@ -85,6 +85,102 @@ func TestPhoneLinkToAMessageThatIsGone(t *testing.T) {
 	}
 }
 
+// While the machine sleeps, the hub's copy of the chat is all there is to look
+// in. Offline, the message is looked for once the app is back.
+func TestPhoneLinkToAMessageOfASleepingChat(t *testing.T) {
+	box := protocol.Host{ID: "box", Kind: protocol.HostKindSandbox, Enabled: true, Status: protocol.HostStatusStopped,
+		Sandbox: &protocol.HostSandboxMeta{ProviderID: protocol.SandboxProviderBoat, SandboxID: "box", SandboxState: "stopped"}}
+	follow := func(st *state.AppState, tt *ui.Tester, id string) {
+		st.JumpToMessage(toolsThread, id)
+		advanceFrames(tt, time.Second)
+	}
+	b := newLongChat(40)
+	b.copied = 5
+	st, tt := openLongChat(t, b, &box)
+	follow(st, tt, "long-03")
+	if r, ok := tt.Find(longText(3)); !ok || r.Y < 47 || r.Y > 220 || len(st.Toasts) != 0 {
+		t.Errorf("message 3 is at %+v (shown: %v), toasts %+v: %q", r, ok, st.Toasts, tt.Texts())
+	}
+	follow(st, tt, "long-20")
+	if st.PendingMessageJumpFor(toolsThread) != "" || len(st.Toasts) != 1 || st.Toasts[0].Title != "Message not found" {
+		t.Errorf("still looks for %q, toasts %+v", st.PendingMessageJumpFor(toolsThread), st.Toasts)
+	}
+
+	b = newLongChat(40)
+	st, tt = openLongChat(t, b, nil)
+	connect := func(to state.ConnectionStatus) {
+		changeChat(st, tt, func() {
+			st.Connection = to
+			st.Touch(state.DomainConnection)
+		})
+	}
+	connect(state.ConnReconnecting)
+	follow(st, tt, "long-03")
+	if st.PendingMessageJumpFor(toolsThread) != "long-03" || len(st.Toasts) != 0 {
+		t.Errorf("offline it looks for %q, toasts %+v", st.PendingMessageJumpFor(toolsThread), st.Toasts)
+	}
+	connect(state.ConnConnected)
+	advanceFrames(tt, time.Second)
+	if r, ok := tt.Find(longText(3)); !ok || r.Y < 47 || r.Y > 220 {
+		t.Errorf("back online message 3 is at %+v (shown: %v): %q", r, ok, tt.Texts())
+	}
+}
+
+func TestPhoneLinkToAMessageLooksInCopies(t *testing.T) {
+	// The hub's copy can't be read: that is said, and not that the message is gone.
+	b := newLongChat(40)
+	b.copyFail = errors.New("the disk is gone")
+	box := protocol.Host{ID: "box", Kind: protocol.HostKindSandbox, Enabled: true, Status: protocol.HostStatusStopped,
+		Sandbox: &protocol.HostSandboxMeta{ProviderID: protocol.SandboxProviderBoat, SandboxID: "box", SandboxState: "stopped"}}
+	st, tt := openLongChat(t, b, &box)
+	st.JumpToMessage(toolsThread, "long-03")
+	advanceFrames(tt, time.Second)
+	if len(st.Toasts) != 1 || st.Toasts[0].Title != "The message couldn't be looked for" || st.PendingMessageJumpFor(toolsThread) != "" {
+		t.Errorf("still looks for %q, toasts %+v", st.PendingMessageJumpFor(toolsThread), st.Toasts)
+	}
+
+	// Offline, the latest messages are here from before, and the app's own copy
+	// has the rest.
+	b = newLongChat(40)
+	b.own = b.msgs[:28]
+	st, sh, tt := toolsChat(t, 390, 0, false)
+	changeChat(st, tt, func() {
+		st.Connection = state.ConnReconnecting
+		st.Touch(state.DomainConnection)
+	})
+	st.Backend = b
+	delete(sh.histories, toolsThread)
+	st.ApplyMessageList(toolsThread, protocol.MessageListResult{Messages: b.msgs[28:]})
+	st.NoteEarlierMessages(toolsThread)
+	st.JumpToMessage(toolsThread, "long-03")
+	advanceFrames(tt, time.Second)
+	if r, ok := tt.Find(longText(3)); !ok || r.Y < 47 || r.Y > 220 {
+		t.Errorf("message 3 is at %+v (shown: %v): %q", r, ok, tt.Texts())
+	}
+}
+
+// A chat without any message says that the one of the link is gone too.
+func TestPhoneLinkToAMessageOfAnEmptyChat(t *testing.T) {
+	st, tt := openLongChat(t, newLongChat(0), nil)
+	st.JumpToMessage(toolsThread, "long-03")
+	advanceFrames(tt, time.Second)
+	if st.PendingMessageJumpFor(toolsThread) != "" || len(st.Toasts) != 1 || st.Toasts[0].Title != "Message not found" {
+		t.Errorf("still looks for %q, toasts %+v", st.PendingMessageJumpFor(toolsThread), st.Toasts)
+	}
+}
+
+func TestPhoneLinkToAMessageInCode(t *testing.T) {
+	b := newLongChat(40)
+	link := "nova://thread/" + toolsThread + "#long-03"
+	b.msgs[39].Text = "See `" + link + "`."
+	_, tt := openLongChat(t, b, nil)
+	clickLink(t, tt, link)
+	advanceFrames(tt, time.Second)
+	if r, ok := tt.Find(longText(3)); !ok || r.Y < 47 || r.Y > 220 {
+		t.Errorf("the message is at %+v (shown: %v): %q", r, ok, tt.Texts())
+	}
+}
+
 // A thread opened without a message shows its end, also if a link to one of its
 // messages is still being followed.
 func TestPhoneOpensAChatAtItsEndAgain(t *testing.T) {
@@ -94,6 +190,15 @@ func TestPhoneOpensAChatAtItsEndAgain(t *testing.T) {
 	advanceFrames(tt, time.Second)
 	if !tt.HasText("Answer 29") || len(st.Toasts) != 0 {
 		t.Errorf("shows %q, toasts %+v", tt.Texts(), st.Toasts)
+	}
+
+	// Also if the chat was about to go to that message.
+	first := st.MessagesFor(toolsThread)[0].ID
+	st.JumpToMessage(toolsThread, first)
+	sh.openThread(st, toolsThread)
+	advanceFrames(tt, time.Second)
+	if !tt.HasText("Answer 29") {
+		t.Errorf("shows %q", tt.Texts())
 	}
 }
 

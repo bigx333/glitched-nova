@@ -353,6 +353,7 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 
 			listBox.Children(func() {
 				ui.Show(func() bool { return len(entriesFn()) == 0 }, func() {
+					chat.JumpNowhere(threadID, func() *chat.History { return ts.History }).Watch(st)
 					ui.Dynamic(func() {
 						st.Track(state.DomainThreads)
 						title := "Start the conversation"
@@ -402,7 +403,7 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 								l.ScrollTo(row, mygostyle.Start)
 							}
 						},
-						Loaded:  ts.History.Loaded,
+						History: func() *chat.History { return ts.History },
 						Loading: ts.OlderLoading.Get,
 						Older:   func() { loadOlderThreadHistory(st, ts, threadID) },
 					}.Watch(st)
@@ -879,11 +880,8 @@ func buildMarkdownOptions(
 			})
 		},
 		CodeLink: func(code string) (string, bool) {
-			if ref, ok := state.ParseThreadLink(code); ok {
-				return "thread:" + ref, true
-			}
-			if id, ok := st.ResolveKnownThreadRef(code); ok {
-				return "thread:" + id, true
+			if dest, ok := st.ThreadCodeLink(code); ok {
+				return dest, true
 			}
 			if state.LooksLikeFilePath(code) {
 				return "file:" + code, true

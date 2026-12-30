@@ -244,13 +244,14 @@ func renderChatRows(st *state.AppState, s *Shell, threadID string, rows *ui.Memo
 					list.HoldPlace()
 					list.ScrollTo(row, mygostyle.Start)
 				},
-				Loaded:  func() bool { return s.history(st, threadID).Loaded() },
+				History: func() *chat.History { return s.history(st, threadID) },
 				Loading: loading,
 				Older:   older,
 			}.Watch(st)
 			renderJumpToLatest(list.AtEnd, list.ScrollToEnd)
 		})
 	}, func() {
+		chat.JumpNowhere(threadID, func() *chat.History { return s.history(st, threadID) }).Watch(st)
 		ui.ScrollView().Key("mobile-chat-empty-"+threadID).
 			Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.Width(mygostyle.Fill)).
 			Children(func() {
