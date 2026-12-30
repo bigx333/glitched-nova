@@ -341,3 +341,25 @@ func TestDeleteKeepsWhatIsTypedMeanwhile(t *testing.T) {
 		}
 	}
 }
+
+// A file is deleted on the hub it was asked on, and an answer that comes after a
+// switch to another one changes nothing there.
+func TestDeleteStaysOnItsHub(t *testing.T) {
+	first, next := &fakeHub{version: 1}, &fakeHub{version: 1}
+	st, ds, show := follow(t, first)
+	show()
+	first.during = func(method string) {
+		if method == protocol.MethodDriveDelete {
+			st.ResetForHubSwitch()
+			st.Backend = next
+		}
+	}
+	files, calls, toasts, left := len(ds.Entries["vol"]), first.calls, len(st.Toasts), false
+	ds.AskDelete(st, "vol", "1.md", func() { left = true })
+	if first.calls != calls+1 || next.calls != 0 {
+		t.Errorf("%d calls to the first hub, %d to the next", first.calls-calls, next.calls)
+	}
+	if left || len(ds.Entries["vol"]) != files || len(st.Toasts) != toasts || ds.Changing("vol", "1.md")() {
+		t.Errorf("a late answer counts: left %v, %d files, toasts %+v", left, len(ds.Entries["vol"]), st.Toasts)
+	}
+}
