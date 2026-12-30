@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/plugins/sqlite"
+
 	"glitched-nova/internal/protocol"
 )
 
@@ -51,6 +53,24 @@ func TestAFailedStartHidesTheAddress(t *testing.T) {
 	}
 }
 
+// The VM of a failed start is gone before the error is stored, and with it what the
+// hub knows of its address.
+func TestAFailedStartHidesTheAddressOfItsDeletedVM(t *testing.T) {
+	ctx := t.Context()
+	f := newVMCaptainFixture(t, 1)
+	address := f.adapter.edgeEndpoint(f.vms[1].URL()).HTTPURL
+	if _, err := f.vms[1].Store().WriteTx(ctx, []sqlite.Statement{{SQL: `CREATE TRIGGER fail BEFORE INSERT ON projects BEGIN SELECT RAISE(ABORT, 'no room at ` + address + `'); END`}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.agent.CaptainCrewStart(ctx, crewParams("Painter")); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(waitLaunch(t, f.app, "crew_Painter", protocol.LaunchFailed))
+	if err != nil || !strings.Contains(string(raw), "no room at the machine") || strings.Contains(string(raw), strings.TrimPrefix(address, "http://")) {
+		t.Errorf("the launch = %s, %v; the address is %s", raw, err, address)
+	}
+}
+
 func TestErrorsOfALaunchWithoutAddresses(t *testing.T) {
 	f := newCrewFixture(t, 1)
 	close(f.adapter.gate)
@@ -71,6 +91,7 @@ func TestErrorsOfALaunchWithoutAddresses(t *testing.T) {
 		`dial a.example.dev: failed to send handshake request: Get "https://a.b/ws": EOF`: `failed to send handshake request: EOF`,
 		`HTTP 502 from https://a.example.dev/healthz`:                                     `HTTP 502`,
 		`certificate is valid for b, not ` + u.Hostname():                                 `certificate is valid for b, not the machine`,
+		`https://a.b redirects to https://c.d, which is another address. Nova doesn't.`:   `The machine redirects to another address. Nova doesn't.`,
 		host.HTTPURL + "/x redirects to " + u.Host:                                        `the machine/x redirects to the machine`,
 		`fatal: unable to access 'https://github.com/acme/app.git/': error 403`:           `fatal: unable to access 'https://github.com/acme/app.git/': error 403`,
 		`Out of credits. Add some at https://boat.dev/billing: then try again.`:           `Out of credits. Add some at https://boat.dev/billing: then try again.`,

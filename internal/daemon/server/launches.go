@@ -435,12 +435,16 @@ func (m *launchManager) setStep(id, key, label, detail, phase, errMsg string) bo
 
 // connecting is what errors of a connection, by Go or by us, say of where it went.
 var connecting = regexp.MustCompile(`\b(?:(?:Get|Head|Post|Put|Patch|Delete) "[^"]*"|dial (?:(?:tcp|udp)[46]? )?\S+|lookup \S+(?: on \S+)?|(?:read|write) (?:tcp|udp)[46]? \S+): `)
-var answeredFrom = regexp.MustCompile(`(HTTP \d+) from \w+://\S+`)
+var (
+	answeredFrom = regexp.MustCompile(`(HTTP \d+) from \w+://\S+`)
+	redirected   = regexp.MustCompile(`\S+ redirects to \S+, which is another address`) // client.HubRedirectError
+)
 
 // withoutAddresses is the text of a launch's error without how the hub reaches the
 // launch's machine. Agents get to see it, so only the hub's log has all of it.
 func (s *Server) withoutAddresses(hostID, text string) string {
 	out := answeredFrom.ReplaceAllString(connecting.ReplaceAllString(text, ""), "$1")
+	out = redirected.ReplaceAllString(out, "The machine redirects to another address")
 	if host, err := s.store.GetHost(context.Background(), hostID); err == nil && hostID != "" {
 		for _, address := range []string{host.HTTPURL, host.WSURL, host.Address} {
 			at := address
