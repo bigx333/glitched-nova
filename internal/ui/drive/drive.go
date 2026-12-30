@@ -10,6 +10,7 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
@@ -617,4 +618,128 @@ func Size(n int64) string {
 	default:
 		return fmt.Sprintf("%.2f GB", float64(n)/(1024*1024*1024))
 	}
+}
+
+// Save writes the unsaved text of an open file. If the hub has a newer version it
+// asks; moved gets the name of a file that keeps the text beside that one.
+func (ds *State) Save(st *state.AppState, volID, relPath string, moved func(to string)) {
+	key := ReadKey(volID, relPath)
+	of := ds.Open[key]
+	if volID == "" || relPath == "" || of == nil || ds.Problems[key] != "" {
+		return
+	}
+	// What is typed while the file is being saved isn't in it.
+	sent := of.Buffer.Snapshot()
+	var lines strings.Builder // each with its own end
+	_, _ = sent.WriteTo(&lines)
+	text := lines.String()
+	saved := func() {
+		of.Buffer.MarkSavedAt(sent)
+		st.PushToast(state.ToastSuccess, "Drive saved", fmt.Sprintf("Saved %s", relPath))
+	}
+	var base *string
+	if from := of.Base; from != "" {
+		base = &from
+	}
+	ds.Write(st, volID, relPath, text, "Updated "+relPath, base, saved, func() {
+		st.Modal = &state.ModalState{
+			Kind:         "confirm",
+			Title:        fmt.Sprintf("%q has changed", path.Base(relPath)),
+			Body:         "A newer version was saved since you began to edit, by an agent or in another window. Replace it with yours, or keep both?",
+			ConfirmLabel: "Replace",
+			Danger:       true,
+			OnConfirm: func() {
+				ds.Write(st, volID, relPath, text, "Updated "+relPath, nil, saved, nil)
+			},
+			AltLabel: "Keep Both",
+			OnAlt: func() {
+				mine := ds.FreePath(volID, relPath)
+				ds.Write(st, volID, mine, text, "Added "+mine, new(string), func() {
+					// What was typed since goes along, unsaved.
+					of.Buffer.MarkSavedAt(sent)
+					delete(ds.Open, key)
+					k := ReadKey(volID, mine) // The same if the file is gone by now.
+					ds.Open[k] = &OpenFile{Buffer: of.Buffer, Base: ds.Digests[k]}
+					ds.FetchFile(st, volID, relPath, true)
+					moved(mine)
+					st.PushToast(state.ToastSuccess, "Drive saved", "Your text is in "+mine)
+				}, nil)
+			},
+		}
+		st.Touch(state.DomainModal)
+	})
+}
+
+// AskDelete deletes a file, after a question if it has unsaved edits.
+func (ds *State) AskDelete(st *state.AppState, volID, relPath string, deleted func()) {
+	if volID == "" || relPath == "" {
+		return
+	}
+	remove := func() {
+		ds.sending.RunOnHub(st, "delete-"+ReadKey(volID, relPath), func(ctx context.Context, hub state.Backend) error {
+			return hub.Call(ctx, protocol.MethodDriveDelete, protocol.DriveDeleteParams{
+				VolumeID: volID,
+				Path:     relPath,
+				Message:  "Deleted " + relPath,
+			}, nil)
+		}, func(err error) {
+			if err != nil {
+				st.PushToast(state.ToastError, "Delete failed", err.Error())
+				return
+			}
+			delete(ds.Contents[volID], relPath)
+			delete(ds.ReadFetched, ReadKey(volID, relPath))
+			delete(ds.Open, ReadKey(volID, relPath))
+			ds.Entries[volID] = slices.DeleteFunc(ds.Entries[volID], func(e protocol.DriveEntry) bool {
+				return strings.Trim(e.Path, "/") == relPath
+			})
+			deleted()
+			ds.TreeRev.Set(ds.TreeRev.Peek() + 1)
+			ds.ReadRev.Set(ds.ReadRev.Peek() + 1)
+			ds.FetchVolume(st, volID, true)
+			st.PushToast(state.ToastInfo, "File deleted", relPath)
+		})
+	}
+	if ds.Modified(volID, relPath) == nil {
+		remove()
+		return
+	}
+	st.Confirm(fmt.Sprintf("Delete %q?", path.Base(relPath)), "Your unsaved changes are lost. The saved versions stay in the volume's history.", "Delete", remove)
+}
+
+// Add makes a new file, and never replaces one.
+func (ds *State) Add(st *state.AppState, volID, relPath, body string, added func(relPath string)) {
+	clean := strings.Trim(strings.TrimSpace(relPath), "/")
+	if volID == "" || clean == "" {
+		return
+	}
+	ds.Write(st, volID, clean, body, "Added "+clean, new(string), func() {
+		added(clean)
+		ds.ReadRev.Set(ds.ReadRev.Peek() + 1)
+		st.PushToast(state.ToastSuccess, "File added", clean)
+	}, func() {
+		st.PushToast(state.ToastError, "Create file failed", clean+" is there already. Choose another name.")
+	})
+}
+
+// Upload puts a file named name in the volume's uploads. Drive takes only text.
+func (ds *State) Upload(st *state.AppState, volID, name string, raw []byte, uploaded func(relPath string)) {
+	base := path.Base(name)
+	if base == "" || base == "." || base == "/" {
+		base = "uploaded.txt"
+	}
+	if !utf8.Valid(raw) {
+		// It would travel as text, and arrive broken.
+		st.PushToast(state.ToastError, "Upload failed", base+" isn't a text file, and Drive takes only text here.")
+		return
+	}
+	relPath := ds.FreePath(volID, "uploads/"+base)
+	ds.Write(st, volID, relPath, string(raw), "Uploaded "+path.Base(relPath), new(string), func() {
+		uploaded(relPath)
+		ds.ReadRev.Set(ds.ReadRev.Peek() + 1)
+		st.PushToast(state.ToastSuccess, "File uploaded", relPath)
+	}, func() {
+		ds.FetchVolume(st, volID, true)
+		st.PushToast(state.ToastError, "Upload failed", relPath+" was made meanwhile. Upload it again to give it another name.")
+	})
 }

@@ -1,7 +1,6 @@
 package pages
 
 import (
-	"context"
 	"fmt"
 	"maps"
 	"os"
@@ -9,7 +8,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -324,24 +322,7 @@ func (p *Pages) renderDriveFilesTab(st *state.AppState, ds *drivePageState, pal 
 								st.PushToast(state.ToastError, "Upload failed", err.Error())
 								return
 							}
-							base := path.Base(filepath.ToSlash(picked))
-							if base == "" || base == "." || base == "/" {
-								base = "uploaded.txt"
-							}
-							if !utf8.Valid(raw) {
-								// It would travel as text, and arrive broken.
-								st.PushToast(state.ToastError, "Upload failed", base+" isn't a text file, and Drive takes only text here.")
-								return
-							}
-							relPath := ds.FreePath(vid, "uploads/"+base)
-							ds.Write(st, vid, relPath, string(raw), "Uploaded "+path.Base(relPath), new(string), func() {
-								ds.SelectedPath.Set(relPath)
-								ds.ReadRev.Set(ds.ReadRev.Peek() + 1)
-								st.PushToast(state.ToastSuccess, "File uploaded", relPath)
-							}, func() {
-								ds.FetchVolume(st, vid, true)
-								st.PushToast(state.ToastError, "Upload failed", relPath+" was made meanwhile. Upload it again to give it another name.")
-							})
+							ds.Upload(st, vid, filepath.ToSlash(picked), raw, func(relPath string) { ds.SelectedPath.Set(relPath) })
 						})
 						return
 					}
@@ -628,51 +609,10 @@ func (p *Pages) renderDriveEditorPane(st *state.AppState, ds *drivePageState, ac
 	save := func() {
 		vid := activeVolID.Peek()
 		curPath := ds.SelectedPath.Peek()
-		of := ds.Open[drive.ReadKey(vid, curPath)]
-		if vid == "" || curPath == "" || of == nil || ds.Problems[drive.ReadKey(vid, curPath)] != "" {
-			return
-		}
-		// What is typed while the file is being saved isn't in it.
-		sent := of.Buffer.Snapshot()
-		var lines strings.Builder // each with its own end
-		_, _ = sent.WriteTo(&lines)
-		text := lines.String()
-		saved := func() {
-			of.Buffer.MarkSavedAt(sent)
-			st.PushToast(state.ToastSuccess, "Drive saved", fmt.Sprintf("Saved %s", curPath))
-		}
-		var base *string
-		if of.Base != "" {
-			base = &of.Base
-		}
-		ds.Write(st, vid, curPath, text, "Updated "+curPath, base, saved, func() {
-			st.Modal = &state.ModalState{
-				Kind:         "confirm",
-				Title:        fmt.Sprintf("%q has changed", path.Base(curPath)),
-				Body:         "A newer version was saved since you began to edit, by an agent or in another window. Replace it with yours, or keep both?",
-				ConfirmLabel: "Replace",
-				Danger:       true,
-				OnConfirm: func() {
-					ds.Write(st, vid, curPath, text, "Updated "+curPath, nil, saved, nil)
-				},
-				AltLabel: "Keep Both",
-				OnAlt: func() {
-					mine := ds.FreePath(vid, curPath)
-					ds.Write(st, vid, mine, text, "Added "+mine, new(string), func() {
-						// What was typed since goes along, unsaved.
-						of.Buffer.MarkSavedAt(sent)
-						delete(ds.Open, drive.ReadKey(vid, curPath))
-						k := drive.ReadKey(vid, mine) // The same if the file is gone by now.
-						ds.Open[k] = &drive.OpenFile{Buffer: of.Buffer, Base: ds.Digests[k]}
-						ds.FetchFile(st, vid, curPath, true)
-						if ds.SelectedVolID.Peek() == vid && ds.SelectedPath.Peek() == curPath {
-							ds.SelectedPath.Set(mine)
-						}
-						st.PushToast(state.ToastSuccess, "Drive saved", "Your text is in "+mine)
-					}, nil)
-				},
+		ds.Save(st, vid, curPath, func(mine string) {
+			if ds.SelectedVolID.Peek() == vid && ds.SelectedPath.Peek() == curPath {
+				ds.SelectedPath.Set(mine)
 			}
-			st.Touch(state.DomainModal)
 		})
 	}
 
@@ -709,40 +649,11 @@ func (p *Pages) renderDriveEditorPane(st *state.AppState, ds *drivePageState, ac
 							if vid == "" || curPath == "" {
 								return
 							}
-							remove := func() {
-								runRPC(st, func(ctx context.Context) error {
-									return st.Backend.Call(ctx, protocol.MethodDriveDelete, protocol.DriveDeleteParams{
-										VolumeID: vid,
-										Path:     curPath,
-										Message:  "Deleted " + curPath,
-									}, nil)
-								}, func(err error) {
-									if err != nil {
-										st.PushToast(state.ToastError, "Delete failed", err.Error())
-										return
-									}
-									if ds.Contents[vid] != nil {
-										delete(ds.Contents[vid], curPath)
-									}
-									delete(ds.ReadFetched, drive.ReadKey(vid, curPath))
-									delete(ds.Open, drive.ReadKey(vid, curPath))
-									ds.Entries[vid] = slices.DeleteFunc(ds.Entries[vid], func(e protocol.DriveEntry) bool {
-										return strings.Trim(e.Path, "/") == curPath
-									})
-									if ds.SelectedPath.Peek() == curPath {
-										ds.SelectedPath.Set("")
-									}
-									ds.TreeRev.Set(ds.TreeRev.Peek() + 1)
-									ds.ReadRev.Set(ds.ReadRev.Peek() + 1)
-									ds.FetchVolume(st, vid, true)
-									st.PushToast(state.ToastInfo, "File deleted", curPath)
-								})
-							}
-							if ds.Modified(vid, curPath) == nil {
-								remove()
-								return
-							}
-							st.Confirm(fmt.Sprintf("Delete %q?", path.Base(curPath)), "Your unsaved changes are lost. The saved versions stay in the volume's history.", "Delete", remove)
+							ds.AskDelete(st, vid, curPath, func() {
+								if ds.SelectedPath.Peek() == curPath {
+									ds.SelectedPath.Set("")
+								}
+							})
 						})
 						ui.DynamicOn(isModified, func(mod bool) {
 							saveVariant := theme.ButtonSecondary
@@ -927,20 +838,10 @@ func renderNewDriveFileModal(st *state.AppState, ds *drivePageState, activeVolID
 		ui.Row().Style(style.Width(style.Fill), style.Justify(style.End), style.Gap(theme.Space8)).Children(func() {
 			ghostActionButton("drv-nf-cancel", "", "Cancel", func() { ds.NewFileModal.Set(false) })
 			primaryActionButton("drv-nf-create", "plus", "Create File", func() {
-				vid := activeVolID.Peek()
-				clean := strings.Trim(strings.TrimSpace(ds.NewFilePath.Peek()), "/")
-				if vid == "" || clean == "" {
-					return
-				}
-				body := ds.NewFileBody.Peek()
-				ds.Write(st, vid, clean, body, "Added "+clean, new(string), func() {
+				ds.Add(st, activeVolID.Peek(), ds.NewFilePath.Peek(), ds.NewFileBody.Peek(), func(clean string) {
 					ds.SelectedPath.Set(clean)
-					ds.ReadRev.Set(ds.ReadRev.Peek() + 1)
 					ds.NewFileBody.Set("")
 					ds.NewFileModal.Set(false)
-					st.PushToast(state.ToastSuccess, "File added", clean)
-				}, func() {
-					st.PushToast(state.ToastError, "Create file failed", clean+" is there already. Choose another name.")
 				})
 			})
 		})
