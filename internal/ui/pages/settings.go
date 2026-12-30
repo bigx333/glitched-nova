@@ -209,8 +209,8 @@ func (ss *settingsPageState) showSavedTheme(st *state.AppState) {
 	show("surface", ss.CustomThemeSurface, ss.CustomThemeSurfaceCol)
 }
 
-func newSettingsPageState() settingsPageState {
-	return settingsPageState{
+func newSettingsPageState() *settingsPageState {
+	return &settingsPageState{
 		Scroll:                  ui.NewScrollState(),
 		CustomThemeOpen:         ui.NewSignal(false),
 		CustomThemeName:         ui.NewSignal("My Local Theme"),
@@ -346,8 +346,9 @@ func boolPrefValue(ptr *bool, defaultVal bool) bool {
 // SettingsSidebar, honoring st.Sidebar.SettingsSearch highlight/filter.
 func (p *Pages) RenderSettings(st *state.AppState, section string) ui.Element {
 	p.ensureMarkdownLinks(st)
+	p.forHub(st)
 	pal := pagePalette(st)
-	ss := &p.Settings
+	ss := p.Settings
 
 	activeSection := func() string {
 		if section != "" {
@@ -393,8 +394,17 @@ func (p *Pages) RenderSettings(st *state.AppState, section string) ui.Element {
 									})
 								})
 
-								ui.DynamicOn(activeSection, func(sec string) {
-									p.renderSettingsSection(st, sec, searchQuery, pal)
+								// A hub can be changed from here, which builds the section anew.
+								type content struct {
+									section string
+									hub     uint64
+								}
+								ui.DynamicOn(func() content {
+									st.Track(state.DomainConnection)
+									return content{activeSection(), st.HubEpoch()}
+								}, func(c content) {
+									p.forHub(st)
+									p.renderSettingsSection(st, c.section, searchQuery, pal)
 								})
 							})
 					})
@@ -911,7 +921,7 @@ func (p *Pages) renderSettingsGeneral(st *state.AppState, q func() string, pal *
 				st.Track(state.DomainData)
 				return st.DaemonInfo != nil && !st.DaemonInfo.RiftAvailable
 			}, func() {
-				renderRiftInstallWell(st, &p.Settings, c, pal)
+				renderRiftInstallWell(st, p.Settings, c, pal)
 			})
 		})
 	})
@@ -926,7 +936,7 @@ func syncColorDraft(hexStr string, col *ui.Signal[style.Color]) {
 }
 
 func (p *Pages) renderSettingsAppearance(st *state.AppState, q func() string, pal *ui.Memo[theme.Palette]) {
-	ss := &p.Settings
+	ss := p.Settings
 
 	// Keep hex strings and ColorWells synchronized without writing in view body.
 	ui.Watch(ss.CustomThemeAccent.Get, func(hex, _ string) {
@@ -1530,7 +1540,7 @@ func (p *Pages) renderSettingsProfile(st *state.AppState, q func() string, pal *
 // --- 4. Notifications & macOS Permissions (plugins/permissionflow) ---
 
 func (p *Pages) renderSettingsNotifications(st *state.AppState, q func() string, pal *ui.Memo[theme.Palette]) {
-	ss := &p.Settings
+	ss := p.Settings
 	if ss.PermStatuses == nil {
 		ss.PermStatuses = make(map[permissionflow.Permission]permissionflow.Status)
 	}
@@ -1722,7 +1732,7 @@ func effectiveShortcutsCatalog(saved []protocol.ShortcutBinding) []protocol.Shor
 }
 
 func (p *Pages) renderSettingsShortcuts(st *state.AppState, q func() string, pal *ui.Memo[theme.Palette]) {
-	ss := &p.Settings
+	ss := p.Settings
 
 	settingRowCard("sc-opt-meta", "Terminal Option-as-Meta", "Treat macOS Option key as Meta/Esc inside embedded PTY shell panes.", "option meta alt terminal", q, pal, func() {
 		prefSwitch(st, "set-opt-meta", "Terminal Option-as-Meta", func() bool {
@@ -2236,7 +2246,7 @@ func refreshProvidersAndModels(st *state.AppState, onDone func(error)) {
 }
 
 func (p *Pages) renderSettingsProvidersModels(st *state.AppState, q func() string, pal *ui.Memo[theme.Palette]) {
-	ss := &p.Settings
+	ss := p.Settings
 
 	// Local CLI providers, probed live.
 	setGroupTitle("Providers", nil)
@@ -2553,7 +2563,7 @@ func scanImportCandidates(st *state.AppState, ss *settingsPageState, notify bool
 }
 
 func (p *Pages) renderSettingsImport(st *state.AppState, q func() string, pal *ui.Memo[theme.Palette]) {
-	ss := &p.Settings
+	ss := p.Settings
 	if ss.ImportSelected == nil {
 		ss.ImportSelected = ui.NewSet[string]()
 	}
@@ -2732,7 +2742,7 @@ func (p *Pages) renderSettingsImport(st *state.AppState, q func() string, pal *u
 // --- 11. Agent: Instructions, Skills, Threads, Git ---
 
 func (p *Pages) renderSettingsInstructions(st *state.AppState, q func() string, pal *ui.Memo[theme.Palette]) {
-	ss := &p.Settings
+	ss := p.Settings
 
 	ui.Watch(func() uint64 {
 		return st.Track(state.DomainData)
@@ -2965,7 +2975,7 @@ func (p *Pages) renderSettingsGit(st *state.AppState, q func() string, pal *ui.M
 // --- 12. Issue States ---
 
 func (p *Pages) renderSettingsIssueStates(st *state.AppState, q func() string, pal *ui.Memo[theme.Palette]) {
-	ss := &p.Settings
+	ss := p.Settings
 	prefixSig := prefStringSignal(st, func() string { return st.Preferences.IssuePrefix })
 
 	settingRowCard("iss-prefix", "Issue code prefix", "Short uppercase code prefix for local issues (e.g. CAP -> CAP-12).", "issue prefix code kanban", q, pal, func() {
@@ -3208,7 +3218,7 @@ func fetchUsageSummary(st *state.AppState, ss *settingsPageState, refresh bool) 
 
 func (p *Pages) renderSettingsUsage(st *state.AppState, _ func() string, pal *ui.Memo[theme.Palette]) {
 	c := ui.Current()
-	ss := &p.Settings
+	ss := p.Settings
 	usageTick := ui.NewSignal(0)
 
 	// Fetch summary & poll rate limits outside view body.

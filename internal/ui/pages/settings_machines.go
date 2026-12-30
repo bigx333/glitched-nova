@@ -189,7 +189,7 @@ func runHubOp(st *state.AppState, call func(ctx context.Context) error, onDone f
 }
 
 func (p *Pages) renderSettingsMachinesAndSandboxes(st *state.AppState, q func() string, pal *ui.Memo[theme.Palette]) {
-	ss := &p.Settings
+	ss := p.Settings
 	if ss.HostTestResults == nil {
 		ss.HostTestResults = make(map[string]protocol.HostTestResult)
 	}
@@ -377,7 +377,7 @@ func (p *Pages) renderHubSettingsCard(st *state.AppState, q func() string, pal *
 }
 
 func (p *Pages) renderSandboxProvidersCard(st *state.AppState, q func() string, pal *ui.Memo[theme.Palette]) {
-	ss := &p.Settings
+	ss := p.Settings
 
 	providers := ui.NewMemoFunc(func() []protocol.SandboxProviderInfo {
 		st.Track(state.DomainData)
@@ -694,7 +694,7 @@ func sandboxByID(st *state.AppState, id string) (protocol.SandboxInstance, bool)
 }
 
 func (p *Pages) renderManagedSandboxesCard(st *state.AppState, q func() string, pal *ui.Memo[theme.Palette]) {
-	ss := &p.Settings
+	ss := p.Settings
 
 	stoppedCount := ui.NewMemo(func() int {
 		st.Track(state.DomainData)
@@ -1123,7 +1123,7 @@ func (p *Pages) renderManagedSandboxesCard(st *state.AppState, q func() string, 
 }
 
 func (p *Pages) renderNewSandboxForm(st *state.AppState, pal *ui.Memo[theme.Palette]) {
-	ss := &p.Settings
+	ss := p.Settings
 
 	configuredProviders := ui.NewMemoFunc(func() []protocol.SandboxProviderInfo {
 		st.Track(state.DomainData)

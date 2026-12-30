@@ -64,7 +64,7 @@ type Pages struct {
 	Drive       drivePageState
 	Memory      memoryPageState
 	Explore     explorePageState
-	Settings    settingsPageState
+	Settings    *settingsPageState // replaced for another hub, so late answers go to the old one
 
 	hubEpoch uint64 // the hub the filters and choices are for
 }
@@ -88,7 +88,8 @@ func NewPages() *Pages {
 }
 
 // forHub forgets the filters, choices and lists of the hub one has left. What
-// was being written stays.
+// was being written stays, except in the settings, which would save it on the
+// next hub.
 func (p *Pages) forHub(st *state.AppState) {
 	epoch := st.HubEpoch()
 	if p.hubEpoch == epoch {
@@ -103,6 +104,9 @@ func (p *Pages) forHub(st *state.AppState) {
 	if !p.Automations.modified() {
 		p.Automations = newAutomationsPageState()
 	}
+	p.Settings.syncBoatSignIn(st) // ends one that still runs
+	p.Settings = newSettingsPageState()
+	p.Settings.boatOAuthEpoch = epoch
 }
 
 // BindRoutes populates every non-thread page renderer on r.

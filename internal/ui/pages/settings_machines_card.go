@@ -18,7 +18,7 @@ import (
 // renderMachinesCard lists every computer running novad once (local, saved
 // hubs, peers) and lets the user add one or pick which one is the active Hub.
 func (p *Pages) renderMachinesCard(st *state.AppState, q func() string, pal *ui.Memo[theme.Palette]) {
-	ss := &p.Settings
+	ss := p.Settings
 
 	runTailscaleDiscovery := func() {
 		if ss.TailscaleScanning.Peek() {
@@ -161,7 +161,7 @@ func inferMachineTransport(addr string) protocol.HostTransport {
 }
 
 func (p *Pages) renderMachineRow(st *state.AppState, e state.MachineEntry, q func() string, pal *ui.Memo[theme.Palette]) {
-	ss := &p.Settings
+	ss := p.Settings
 	bg := style.Color{}
 	if query := q(); query != "" && matchesQuery(query, e.Name, e.Address, e.Platform, e.Arch, string(e.Transport), "machine hub remote local vps ssh tailscale") {
 		bg = pal.Get().Accent.Alpha(0.07)
@@ -228,7 +228,7 @@ func (p *Pages) renderMachineRow(st *state.AppState, e state.MachineEntry, q fun
 }
 
 func (p *Pages) renderMachineActions(st *state.AppState, e state.MachineEntry) {
-	ss := &p.Settings
+	ss := p.Settings
 	busy := func() bool {
 		st.Track(state.DomainConnection)
 		return ss.HubActionBusy.Get() || st.HubSwitching
@@ -298,7 +298,7 @@ func (p *Pages) renderMachineActions(st *state.AppState, e state.MachineEntry) {
 }
 
 func (p *Pages) useMachineAsHub(st *state.AppState, e state.MachineEntry) {
-	ss := &p.Settings
+	ss := p.Settings
 	if ss.HubActionBusy.Peek() || st.HubSwitching || st.Hubs == nil {
 		return
 	}
@@ -340,7 +340,7 @@ func (p *Pages) useMachineAsHub(st *state.AppState, e state.MachineEntry) {
 // It asks first where the machine's token goes with it: pairing it again
 // takes a code from there.
 func (p *Pages) removeMachine(st *state.AppState, e state.MachineEntry) {
-	if ss := &p.Settings; ss.HubActionBusy.Peek() || st.HubSwitching {
+	if ss := p.Settings; ss.HubActionBusy.Peek() || st.HubSwitching {
 		return
 	}
 	if e.Transport == protocol.HostTransportSSH && e.HubID == "" {
@@ -355,7 +355,7 @@ func (p *Pages) removeMachine(st *state.AppState, e state.MachineEntry) {
 }
 
 func (p *Pages) removeMachineNow(st *state.AppState, e state.MachineEntry) {
-	ss := &p.Settings
+	ss := p.Settings
 	if ss.HubActionBusy.Peek() || st.HubSwitching {
 		return
 	}
@@ -403,7 +403,7 @@ func (p *Pages) removeMachineNow(st *state.AppState, e state.MachineEntry) {
 }
 
 func (p *Pages) renderPeerHostActions(st *state.AppState, e state.MachineEntry) {
-	ss := &p.Settings
+	ss := p.Settings
 	hid, hname := e.HostID, e.Name
 	setButton("mach-test-"+hid, "checkmark", "Test", false, func() {
 		var res protocol.HostTestResult
@@ -472,7 +472,7 @@ func (p *Pages) renderPeerHostActions(st *state.AppState, e state.MachineEntry) 
 }
 
 func (p *Pages) renderAddMachineForm(st *state.AppState, pal *ui.Memo[theme.Palette]) {
-	ss := &p.Settings
+	ss := p.Settings
 	row := func(children func()) {
 		ui.Row().Style(style.Width(style.Fill), style.Gap(theme.Space8), style.Align(style.Center)).Children(children)
 	}
@@ -536,7 +536,7 @@ func (p *Pages) renderAddMachineForm(st *state.AppState, pal *ui.Memo[theme.Pale
 }
 
 func (p *Pages) renderAddMachineButtons(st *state.AppState) {
-	ss := &p.Settings
+	ss := p.Settings
 	isBusy := func() bool {
 		st.Track(state.DomainConnection)
 		return ss.HubActionBusy.Get() || st.HubSwitching
@@ -564,7 +564,7 @@ func (p *Pages) renderAddMachineButtons(st *state.AppState) {
 }
 
 func (p *Pages) testMachineDraft(st *state.AppState) {
-	ss := &p.Settings
+	ss := p.Settings
 	if ss.HubActionBusy.Peek() || st.HubSwitching {
 		return
 	}
@@ -627,7 +627,7 @@ func (p *Pages) testMachineDraft(st *state.AppState) {
 // redeems the pairing code once and saves the machine as a switchable hub that
 // is also registered as a peer; activate makes it the active Hub instead.
 func (p *Pages) addDirectMachine(st *state.AppState, activate bool) {
-	ss := &p.Settings
+	ss := p.Settings
 	if ss.HubActionBusy.Peek() || st.HubSwitching {
 		return
 	}
@@ -693,7 +693,7 @@ func (p *Pages) addDirectMachine(st *state.AppState, activate bool) {
 // addDirectMachineViaHost is the hub-controller-free path: register the
 // machine on the connected daemon through host.add or host.pairRedeem.
 func (p *Pages) addDirectMachineViaHost(st *state.AppState, params state.HubConnectParams) {
-	ss := &p.Settings
+	ss := p.Settings
 	name := nonEmpty(params.Name, nonEmpty(params.Address, "Remote machine"))
 	transport := inferMachineTransport(params.Address)
 	var added protocol.Host
@@ -754,7 +754,7 @@ func portOf(st *state.AppState, field, text string) (int, bool) {
 }
 
 func (p *Pages) addSSHMachine(st *state.AppState) {
-	ss := &p.Settings
+	ss := p.Settings
 	target := strings.TrimSpace(ss.MachineDraftSSHTarget.Peek())
 	if target == "" {
 		st.PushToast(state.ToastWarning, "SSH target required", "Enter user@host to connect via SSH.")
@@ -802,7 +802,7 @@ func (p *Pages) addSSHMachine(st *state.AppState) {
 }
 
 func (p *Pages) renderTailscaleResults(st *state.AppState, pal *ui.Memo[theme.Palette], runDiscovery func()) {
-	ss := &p.Settings
+	ss := p.Settings
 	ui.Column().Key("mach-ts-results").
 		Style(style.Width(style.Fill), style.Padding(theme.Space12, theme.Space16), style.Background(func() style.Color { return pal.Get().Hover }), style.Gap(theme.Space8)).
 		Children(func() {
@@ -870,7 +870,7 @@ func (p *Pages) renderTailscaleResults(st *state.AppState, pal *ui.Memo[theme.Pa
 }
 
 func (p *Pages) renderTailscalePeer(st *state.AppState, pal *ui.Memo[theme.Palette], pr protocol.TailscalePeer) {
-	ss := &p.Settings
+	ss := p.Settings
 	addr := pr.HTTPURL
 	if addr == "" && pr.DNSName != "" {
 		addr = pr.DNSName

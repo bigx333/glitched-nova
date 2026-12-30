@@ -414,6 +414,52 @@ func TestFiltersGoWithWhatTheyFilterBy(t *testing.T) {
 	}
 }
 
+// What was typed in the settings for one hub can't be saved on the next, also
+// when the page stays open during the switch. A sign-in still running ends.
+func TestSettingsDraftsGoWithTheHub(t *testing.T) {
+	for _, open := range []bool{true, false} {
+		t.Run(fmt.Sprintf("open=%t", open), func(t *testing.T) {
+			st, pg := state.NewAppState(&hookBackend{}), NewPages()
+			shown := ui.NewSignal(true)
+			tt := ui.NewTester(func() {
+				ui.Show(shown.Get, func() { pg.RenderSettings(st, "appearance") })
+			}, 1000, 1400)
+			frames(tt)
+			old := pg.Settings
+			old.CustomThemeOpen.Set(true)
+			old.CustomThemeName.Set("Half a theme")
+			old.CaptainPromptDraft.Set("Half a prompt")
+			old.BoatOAuthBusy.Set(true)
+			frames(tt)
+			if pg.Settings != old || !tt.HasText("Custom Theme") {
+				t.Fatalf("the form is not open: %q", tt.Texts())
+			}
+			shown.Set(open)
+			frames(tt)
+
+			st.ResetForHubSwitch()
+			frames(tt)
+			shown.Set(true)
+			frames(tt)
+			ss := pg.Settings
+			if name := ss.CustomThemeName.Peek(); name == "Half a theme" || ss.CustomThemeOpen.Peek() || ss.CaptainPromptDraft.Peek() != "" {
+				t.Fatalf("the next hub has the drafts of the last one: theme %q", name)
+			}
+			if old.BoatOAuthBusy.Peek() {
+				t.Fatal("the sign-in of the last hub still runs")
+			}
+			ss.CustomThemeOpen.Set(true)
+			frames(tt)
+			if !tt.HasText("Custom Theme") {
+				t.Fatal("the page shows the settings of the last hub")
+			}
+			if n := len(tt.Untracked()) + len(tt.StaticEffects()) + len(tt.OwnedWrites()); n != 0 {
+				t.Fatalf("reactive warnings: %v %v %v", tt.Untracked(), tt.StaticEffects(), tt.OwnedWrites())
+			}
+		})
+	}
+}
+
 // A diff that can't be refreshed says so, and stays (172).
 func TestDiffThatCannotBeRefreshedSaysSo(t *testing.T) {
 	st := state.NewAppState(&hookBackend{})
