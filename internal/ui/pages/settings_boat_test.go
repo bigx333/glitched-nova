@@ -83,9 +83,6 @@ func TestBoatSignInRecovery(t *testing.T) {
 		t.Fatal("retry should ignore the previous attempt’s error")
 	}
 	st.ResetForHubSwitch()
-	if pg.Settings.BoatChallenge.Peek() != nil {
-		t.Fatal("the sign-in goes on until a page is opened")
-	}
 	tt.Frame()
 	if pg.Settings.BoatChallenge.Peek() != nil || pg.Settings.BoatOAuthEmail.Peek() != "" || tt.HasText("012 345") {
 		t.Fatal("a hub switch must drop the previous sign-in")

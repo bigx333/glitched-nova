@@ -533,6 +533,27 @@ func TestSettingsCallsStayWithTheirHub(t *testing.T) {
 	}
 }
 
+// A Boat sign-in ends with a switch of the hub, though no page is open.
+func TestBoatSignInEndsWithTheHub(t *testing.T) {
+	st := state.NewAppState(&hookBackend{call: func(_ string, _, result any) error {
+		if r, ok := result.(*protocol.SandboxOAuthStatusResult); ok {
+			r.FlowID, r.AuthURL = 1, "https://boat.dev/sign-in"
+		}
+		return nil
+	}})
+	ss := newSettingsPageState()
+	ss.boatOAuthEpoch = st.HubEpoch()
+	ss.startBoatSignIn(st, &sandboxCredDraft{BaseURL: ui.NewSignal(""), Org: ui.NewSignal("")}, true)
+	if ss.BoatChallenge.Peek() == nil {
+		t.Fatalf("no sign-in: %q", ss.BoatOAuthStatusErr.Peek())
+	}
+	ss.boatOAuthLocalListener = &boatLocalOAuthListener{}
+	st.ResetForHubSwitch()
+	if ss.boatOAuthLocalListener != nil || ss.BoatChallenge.Peek() != nil {
+		t.Fatal("the sign-in goes on")
+	}
+}
+
 // A diff that can't be refreshed says so, and stays (172).
 func TestDiffThatCannotBeRefreshedSaysSo(t *testing.T) {
 	st := state.NewAppState(&hookBackend{})
