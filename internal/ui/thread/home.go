@@ -296,7 +296,8 @@ func consumeHomeComposeDraft(st *state.AppState) string {
 	return draft
 }
 
-func worktreeShortName(wt protocol.Worktree) string {
+// WorktreeShortName names a worktree without its branch.
+func WorktreeShortName(wt protocol.Worktree) string {
 	if strings.TrimSpace(wt.Name) != "" {
 		return strings.TrimSpace(wt.Name)
 	}
@@ -309,9 +310,8 @@ func worktreeShortName(wt protocol.Worktree) string {
 	return wt.ID
 }
 
-// WorktreeMenuLabel names a worktree with its branch in a list.
-func WorktreeMenuLabel(wt protocol.Worktree) string {
-	label := worktreeShortName(wt)
+func worktreeMenuLabel(wt protocol.Worktree) string {
+	label := WorktreeShortName(wt)
 	if wt.Branch != "" && wt.Branch != label {
 		label += " (" + wt.Branch + ")"
 	}
@@ -1026,7 +1026,7 @@ func renderHomeWorkspaceSelect(st *state.AppState, cs *composerState, keyPrefix 
 			path := strings.TrimSpace(sn.wtPath)
 			switch {
 			case sn.selectedWT != nil:
-				name = worktreeShortName(*sn.selectedWT)
+				name = WorktreeShortName(*sn.selectedWT)
 				tooltip = "Worktree: " + name + " — " + sn.selectedWT.Path
 			case path != "":
 				name = filepath.Base(path)
@@ -1067,7 +1067,7 @@ func renderHomeWorkspaceSelect(st *state.AppState, cs *composerState, keyPrefix 
 				m.Item("Existing worktrees").Disabled(true)
 				for _, wtItem := range wts {
 					wt := wtItem
-					m.Item(WorktreeMenuLabel(wt)).Subtitle(wt.Path).Radio(runOn == "existing_worktree" && wtPath == wt.Path).OnClick(func() {
+					m.Item(worktreeMenuLabel(wt)).Subtitle(wt.Path).Radio(runOn == "existing_worktree" && wtPath == wt.Path).OnClick(func() {
 						selectHomeRunOn(cs, "existing_worktree", wt.Path)
 					})
 				}

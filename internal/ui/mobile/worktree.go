@@ -82,7 +82,7 @@ func (s *Shell) workPlace(st *state.AppState, p protocol.ThreadCreateParams) str
 	case p.WorktreeMode == "existing_worktree":
 		for _, wt := range st.WorktreesForProject(p.ProjectID) {
 			if wt.Path == p.WorktreePath {
-				return thread.WorktreeMenuLabel(wt)
+				return thread.WorktreeShortName(wt)
 			}
 		}
 		return p.WorktreePath
@@ -207,10 +207,17 @@ func (s *Shell) renderWorkChoices(st *state.AppState, p protocol.ThreadCreatePar
 					choice("work-"+m.mode, m.icon, m.title, m.note, p.WorktreeMode == m.mode, func(w *WorkPick) { w.Mode, w.Path = m.mode, "" })
 				})
 			}
-			wts := slices.DeleteFunc(st.WorktreesForProject(proj.ID), func(wt protocol.Worktree) bool { return !found(thread.WorktreeMenuLabel(wt), wt.Path) })
+			wts := slices.DeleteFunc(st.WorktreesForProject(proj.ID), func(wt protocol.Worktree) bool { return !found(thread.WorktreeShortName(wt), wt.Branch, wt.Path) })
 			section("work-worktrees", "Existing worktrees", len(wts), func(i int) {
 				wt := wts[i]
-				choice("work-wt-"+cmp.Or(wt.ID, wt.Path), "folder", thread.WorktreeMenuLabel(wt), wt.Path, p.WorktreeMode == "existing_worktree" && p.WorktreePath == wt.Path,
+				note := wt.Path
+				if wt.Branch != "" {
+					note = wt.Branch + "\n" + note
+				}
+				if wt.Dirty {
+					note = "Uncommitted changes · " + note
+				}
+				choice("work-wt-"+cmp.Or(wt.ID, wt.Path), "folder", thread.WorktreeShortName(wt), note, p.WorktreeMode == "existing_worktree" && p.WorktreePath == wt.Path,
 					func(w *WorkPick) { w.Mode, w.Path = "existing_worktree", wt.Path })
 			})
 		}

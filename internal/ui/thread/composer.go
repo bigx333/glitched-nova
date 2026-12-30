@@ -3803,7 +3803,7 @@ func renderComposerFooter(st *state.AppState, cs *composerState, threadID string
 										for _, wt := range wts {
 											w := wt
 											isCurWT := th != nil && th.WorktreePath != "" && th.WorktreePath == w.Path
-											sub.Item(WorktreeMenuLabel(w)).
+											sub.Item(worktreeMenuLabel(w)).
 												Subtitle(w.Path).
 												Radio(isCurWT).
 												OnClick(func() {

@@ -86,8 +86,8 @@ func TestPhonePicksWhereANewChatWorks(t *testing.T) {
 		{"a branch", []string{"topic, checked out"}, "New worktree from topic · Ask for approval", protocol.ThreadCreateParams{WorktreeMode: "worktree", BaseBranch: "topic"}},
 		{"the branch of a worktree", []string{"glitched-nova/old"}, "New worktree from glitched-nova/old · Ask for approval", protocol.ThreadCreateParams{WorktreeMode: "worktree", BaseBranch: "glitched-nova/old"}},
 		{"the checkout", []string{checkout}, "Current checkout · Ask for approval", protocol.ThreadCreateParams{WorktreeMode: "checkout"}},
-		{"a worktree", []string{"fix (glitched-nova/fix), /w/fix"}, "fix (glitched-nova/fix) · Ask for approval", protocol.ThreadCreateParams{WorktreeMode: "existing_worktree", WorktreePath: "/w/fix"}},
-		{"a branch is kept", []string{"topic, checked out", checkout, "fix (glitched-nova/fix), /w/fix", newOne}, "New worktree from topic · Ask for approval", protocol.ThreadCreateParams{WorktreeMode: "worktree", BaseBranch: "topic"}},
+		{"a worktree", []string{"fix, glitched-nova/fix\n/w/fix"}, "fix · Ask for approval", protocol.ThreadCreateParams{WorktreeMode: "existing_worktree", WorktreePath: "/w/fix"}},
+		{"a branch is kept", []string{"topic, checked out", checkout, "fix, glitched-nova/fix\n/w/fix", newOne}, "New worktree from topic · Ask for approval", protocol.ThreadCreateParams{WorktreeMode: "worktree", BaseBranch: "topic"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			hub, _, sh, tt := workPhone(t)
@@ -212,7 +212,7 @@ func TestPhoneFindsABranchAmongMany(t *testing.T) {
 	}
 	sh.workSearch.Set(" TOPIC-99 ")
 	advanceFrames(tt, time.Second)
-	if tt.HasText("Work in") || tt.HasText("fix (glitched-nova/fix)") {
+	if tt.HasText("Work in") || tt.HasText("fix") {
 		t.Errorf("the search shows more than it found: %q", tt.Texts())
 	}
 	press(t, tt, "topic-99")
