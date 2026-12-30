@@ -87,6 +87,15 @@ func TestPhoneMemoryList(t *testing.T) {
 	_, _, sh, tt := memoryPhone(t)
 	wantTexts(t, tt, "Memory", "Go and MyGo coding style", "Release steps", "All 3")
 	wantNoTexts(t, tt, "Old habits")
+	chip, ok := tt.Find("Show All, 3")
+	if !ok {
+		t.Fatal("no scopes")
+	}
+	swipe := func(dx float32) {
+		tt.Scroll(ui.Point{X: chip.X + chip.W/2, Y: chip.Y + chip.H/2}, dx, 0)
+		advanceFrames(tt, 300*time.Millisecond)
+	}
+	swipe(500)
 	press(t, tt, "Show forgotten")
 	wantTexts(t, tt, "Old habits", "Forgotten", "All 4")
 	press(t, tt, "Show Project, 1")
@@ -131,6 +140,7 @@ func TestPhoneMemoryTopicIsEdited(t *testing.T) {
 
 	// An agent changed it meanwhile.
 	d.Body.Set("# Mine again")
+	advanceFrames(tt, 300*time.Millisecond)
 	theirs := hub.topics["m1"]
 	theirs.Body, theirs.UpdatedAt = "theirs", theirs.UpdatedAt.Add(time.Minute)
 	hub.topics["m1"] = theirs

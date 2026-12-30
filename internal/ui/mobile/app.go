@@ -1930,13 +1930,13 @@ func (s *Shell) envDraftSig(key, defaultVal string) *ui.Signal[string] {
 }
 
 // toastPlace says where a toast floats: above the tab bar, clear of the
-// floating button on the inbox. On a chat screen the composer is there, so
+// floating button if the screen has one. On a chat screen the composer is there, so
 // the toast floats under the nav bar instead.
 func (s *Shell) toastPlace() (top bool, offset float32) {
 	switch {
 	case s.ActiveThreadID != "" || s.ComposingNew || s.ActiveTab == TabChat || s.issues != nil && s.issues.open.Peek() != "":
 		return true, NavBarHeight + 8
-	case s.ActiveTab == TabInbox || s.ActiveTab == TabIssues:
+	case s.ActiveTab == TabInbox || s.ActiveTab == TabIssues || s.ActiveTab == TabMore && s.Page == PageRef{Key: memoryPage}:
 		return false, TabBarHeight + ScreenMargin + FloatingButtonSize + 12
 	}
 	return false, TabBarHeight + 12
