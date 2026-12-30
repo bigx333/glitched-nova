@@ -67,9 +67,9 @@ func TestThreadMenuEntries(t *testing.T) {
 		th   protocol.Thread
 		want string
 	}{
-		"idle":    {th, "diffs files artifacts rename pin copy snooze settle project host archive"},
-		"working": {with(th, func(t *protocol.Thread) { t.Status = protocol.ThreadStatusWorking }), "stop diffs files artifacts rename pin copy snooze settle project host archive"},
-		"settled": {with(th, func(t *protocol.Thread) { t.Settled = true }), "diffs files artifacts rename pin copy snooze reopen project host archive"},
+		"idle":    {th, "diffs files setup artifacts rename pin copy snooze settle project host archive"},
+		"working": {with(th, func(t *protocol.Thread) { t.Status = protocol.ThreadStatusWorking }), "stop diffs files setup artifacts rename pin copy snooze settle project host archive"},
+		"settled": {with(th, func(t *protocol.Thread) { t.Settled = true }), "diffs files setup artifacts rename pin copy snooze reopen project host archive"},
 		"captain": {captain, "stop issues artifacts rename copy demote archive delete"},
 		"failed captain": {with(captain, func(t *protocol.Thread) { t.Status = protocol.ThreadStatusError }),
 			"retry issues artifacts rename copy demote archive delete"},
@@ -174,7 +174,7 @@ func TestThreadMenuMovesCopiesAndArchives(t *testing.T) {
 		t.Fatalf("copied %q", got)
 	}
 	press(t, tt, "Thread menu")
-	press(t, tt, "Move to Project")
+	pressRow(t, tt, "Move to Project")
 	press(t, tt, "capy-swarm")
 	press(t, tt, "Current checkout")
 	if len(be.updated) != 1 || *be.updated[0].ProjectID != "proj-1" || *be.updated[0].WorktreeMode != "checkout" {
@@ -326,6 +326,24 @@ func TestThreadMenuFollowsAMoveOnlyFromTheSamePlace(t *testing.T) {
 				t.Fatalf("%s: Open led to %q, toasts %+v", name, sh.ActiveThreadID, st.Toasts)
 			}
 		}
+	}
+}
+
+// A move that the hub gives up leaves the phone on the old thread, with the reason.
+func TestThreadMenuShowsWhyAMoveFailed(t *testing.T) {
+	be, st, sh, tt := menuPhone(t)
+	be.moveHostErr = errors.New("the conversation didn't arrive, so the old thread stays active")
+	sh.openThread(st, "th-1")
+	sh.openThreadMenu(st, "th-1")
+	advanceFrames(tt, time.Second)
+	pressRow(t, tt, "Move to Machine / Sandbox")
+	tapByLabel(t, tt, "boat-worker")
+	advanceFrames(tt, time.Second)
+	if th, ok := st.FindThread("th-1"); sh.ActiveThreadID != "th-1" || !ok || th.Archived {
+		t.Errorf("on %q, the old thread is %+v", sh.ActiveThreadID, th)
+	}
+	if len(st.Toasts) != 1 || !strings.Contains(st.Toasts[0].Body, "stays active") {
+		t.Errorf("toasts = %+v", st.Toasts)
 	}
 }
 

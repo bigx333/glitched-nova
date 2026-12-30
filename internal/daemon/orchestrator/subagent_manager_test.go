@@ -491,3 +491,42 @@ func TestSubagentStopRaceAndSendNowWhileStarting(t *testing.T) {
 		}
 	}
 }
+
+// The answer of a subagent's machine may arrive while the subagent is deleted.
+// What it changed is recorded no more, but the news of the deletion is.
+func TestLateNewsOfADeletedPeerSubagentIsNotRecorded(t *testing.T) {
+	ctx, st := t.Context(), openTestStore(t)
+	eng, err := NewEngine(Config{Store: st, Registry: provider.NewRegistry(provider.NewMockAdapter())})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = eng.Shutdown(context.Background()) })
+	parent, err := st.CreateThread(ctx, protocol.ThreadCreateParams{Title: "Parent"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	child, err := st.CreateSubagentDraft(ctx, protocol.ThreadCreateParams{ParentThreadID: parent.ID, Title: "Child", HostID: "sandbox-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.DeleteThread(ctx, child.ID); err != nil {
+		t.Fatal(err)
+	}
+	scopes := protocol.HintScopes{ThreadID: child.ID, HostID: "sandbox-1"}
+	if seq := eng.EmitHint(ctx, protocol.TableThreads, protocol.HintDelete, child.ID, scopes); seq == 0 {
+		t.Error("the deletion is not recorded")
+	}
+	before, err := st.EventSink().HighWaterSeq(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eng.PeerSubagentChanged(ctx, child, "", false)
+	late, _, err := st.EventSink().ListEventsAfter(ctx, child.ID, before, 10, 1<<20)
+	if err != nil || len(late) != 0 {
+		t.Errorf("recorded after the deletion: %+v, %v", late, err)
+	}
+	scopes.HostID = "sandbox-2" // A fork of the sandbox still has it.
+	if seq := eng.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, child.ID, scopes); seq == 0 {
+		t.Error("the copy on another machine is not recorded")
+	}
+}

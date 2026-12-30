@@ -30,9 +30,9 @@ func TestRemoveAndRestoreProjectWithoutAHub(t *testing.T) {
 
 func TestSetupThatNoHubSavedIsReported(t *testing.T) {
 	proj := protocol.Project{ID: "p"}
-	saved, err := applySuggestedProjectSetup(context.Background(), state.BaseBackend{}, &proj, "npm ci", "")
-	if saved || !errors.Is(err, state.ErrBackendUnavailable) || proj.Setup != nil {
-		t.Errorf("saved %v, error %v, setup %+v", saved, err, proj.Setup)
+	got := state.ApplyProjectSetup(context.Background(), state.BaseBackend{}, &proj, "npm ci", "")
+	if got.Configured || !errors.Is(got.Err, state.ErrBackendUnavailable) || proj.Setup != nil {
+		t.Errorf("saved %v, error %v, setup %+v", got.Configured, got.Err, proj.Setup)
 	}
 }
 
