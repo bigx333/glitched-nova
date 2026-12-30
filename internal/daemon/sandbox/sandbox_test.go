@@ -888,8 +888,9 @@ func (m *mockBootstrapAdapter) UploadFile(_ context.Context, _ map[string]string
 }
 
 // mockBootstrapExecOnlyAdapter does NOT implement FileUploader to exercise chunked base64 upload fallback.
+// It embeds the interface, as the mock itself would bring its UploadFile along.
 type mockBootstrapExecOnlyAdapter struct {
-	*mockBootstrapAdapter
+	Adapter
 }
 
 func (m *mockBootstrapExecOnlyAdapter) ID() protocol.SandboxProviderID {
@@ -1022,16 +1023,13 @@ func TestBootstrapNovadRoundtrip(t *testing.T) {
 	}
 
 	// 2. Without FileUploader (chunked base64 exec fallback).
-	execOnly := &mockBootstrapExecOnlyAdapter{
-		mockBootstrapAdapter: &mockBootstrapAdapter{
-			endpoint: mock.endpoint,
-		},
-	}
+	execMock := &mockBootstrapAdapter{endpoint: mock.endpoint}
+	execOnly := &mockBootstrapExecOnlyAdapter{Adapter: execMock}
 	if _, err := BootstrapNovad(context.Background(), execOnly, nil, inst, fakeBinPath, "remote_tok_abc", DefaultNovadPort); err != nil {
 		t.Fatalf("BootstrapNovad base64 fallback: %v", err)
 	}
 	foundB64 := false
-	for _, call := range execOnly.execCalls {
+	for _, call := range execMock.execCalls {
 		if strings.Contains(call.Command, "base64 -d") {
 			foundB64 = true
 		}
@@ -3101,7 +3099,7 @@ func TestBoatExecEnvRoundTripUnderShell(t *testing.T) {
 	}))
 	defer srv.Close()
 	boat := &BoatAdapter{BaseURL: srv.URL, HTTPClient: srv.Client()}
-	if _, err := boat.Exec(context.Background(), map[string]string{CredAPIKey: "made-up"}, "bx_1", protocol.SandboxExecParams{
+	if _, err := boat.Exec(context.Background(), map[string]string{CredAccessToken: "made-up"}, "bx_1", protocol.SandboxExecParams{
 		Command: "{ nohup env -0 & }; wait",
 		Env:     env,
 	}); err != nil {

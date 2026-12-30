@@ -55,7 +55,7 @@ func TestLaunchKeepsSecretsOutOfTheCommand(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			bodies = nil
 			inst := protocol.SandboxInstance{ID: "sbx_1", ProviderID: adapter.ID(), Arch: "amd64"}
-			_, _ = BootstrapNovadWithEnv(context.Background(), adapter, map[string]string{CredAPIKey: "made-up"}, inst, writeFakeNovad(t), remote, DefaultNovadPort, launchEnv)
+			_, _ = BootstrapNovadWithEnv(context.Background(), adapter, map[string]string{CredAccessToken: "made-up"}, inst, writeFakeNovad(t), remote, DefaultNovadPort, launchEnv)
 			launches := 0
 			for _, body := range bodies {
 				got := map[string]string{}
