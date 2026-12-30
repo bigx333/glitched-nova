@@ -43,6 +43,7 @@ type phoneNotifier struct {
 	remove      func(id string)
 	save        func(on bool)
 	keepRunning func(reason string) (release func())
+	push        *phonePush   // nil if hubs can't send to this phone
 	dispatch    func(func()) // Onto the UI thread.
 
 	// open has the notifications that ask for an answer, with the keys of
@@ -67,11 +68,23 @@ type phoneNotifier struct {
 // system is known to allow them.
 func (n *phoneNotifier) active() bool { return n.want && n.allows }
 
+// tellPush has the hub know what the user wants and sees. look has its own state
+// read again.
+func (n *phoneNotifier) tellPush(look bool) {
+	on, may, front := n.want, n.active(), !n.hidden
+	n.push.change(func(w *pushWant) {
+		if w.on, w.may, w.front = on, may, front; look {
+			w.look++
+		}
+	})
+}
+
 // start connects the shell, with what the user chose before, if anything.
 func (n *phoneNotifier) start(want, chosen bool) {
 	n.want, n.chosen = want, chosen
 	n.sh.OnNotifications = n.set
 	n.st.OnMessageAccepted = n.offer
+	n.tellPush(false)
 	n.check(false)
 }
 
@@ -87,6 +100,7 @@ func (n *phoneNotifier) offer() {
 func (n *phoneNotifier) set(on bool) {
 	n.want, n.chosen, n.allows = on, true, false
 	n.save(on)
+	n.tellPush(false)
 	n.check(true)
 }
 
@@ -117,16 +131,19 @@ func (n *phoneNotifier) check(ask bool) {
 				}
 			}
 			n.allows, n.sh.NotificationsOn = ok, ok
+			n.tellPush(false)
 			n.sh.Sync()
 		})
 	}()
 }
 
 // suspend is called as the app goes to the background. The system soon stops
-// it there, so while an agent works it asks for the time that it can get.
+// it there, so while an agent works it asks for the time that it can get, unless
+// the hub sends the notifications.
 func (n *phoneNotifier) suspend() {
 	n.hidden = true
-	if n.release == nil && n.active() && n.waiting() {
+	n.tellPush(false)
+	if n.release == nil && n.active() && !n.push.covers(n.st.ActiveHub.ID) && n.waiting() {
 		n.release = n.keepRunning("Waiting for your agents")
 		n.after(&n.max, phoneHoldMax, n.letGo)
 	}
@@ -191,6 +208,7 @@ func (n *phoneNotifier) letGo() {
 func (n *phoneNotifier) resume() {
 	n.hidden = false
 	n.letGo()
+	n.tellPush(true)
 	n.check(false)
 }
 
@@ -199,20 +217,29 @@ func (n *phoneNotifier) resume() {
 // request is the key of the one that it is about, or "".
 func (n *phoneNotifier) tell(threadID, request, title, subtitle, body string) {
 	id := n.link(threadID)
-	if n.open[id] != request {
-		if n.open == nil {
-			n.open = make(map[string]string)
-		}
-		if n.open[id] = request; request == "" {
-			delete(n.open, id)
-		}
-		n.saveOpen(maps.Clone(n.open))
+	n.note(id, request)
+	if n.hidden && n.push.covers(n.st.ActiveHub.ID) {
+		return // The hub does.
 	}
 	n.post(func() {
 		if err := n.show(id, title, subtitle, body); err != nil {
 			log.Printf("nova mobile: notification: %v", err)
 		}
 	})
+}
+
+// note records which request the notification id asks about, or "" for none.
+func (n *phoneNotifier) note(id, request string) {
+	if n.open[id] == request {
+		return
+	}
+	if n.open == nil {
+		n.open = make(map[string]string)
+	}
+	if n.open[id] = request; request == "" {
+		delete(n.open, id)
+	}
+	n.saveOpen(maps.Clone(n.open))
 }
 
 // link is the ID of the notification about a thread of the hub on screen.

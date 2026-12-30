@@ -20,6 +20,15 @@ type PushStatus struct {
 	KeyID      string        `json:"keyId,omitempty"`      // names the secret key, which never leaves the hub
 	KeyProblem string        `json:"keyProblem,omitempty"` // why the hub can't use the keys that it has
 	Phones     []PushPhone   `json:"phones"`
+	Told       []PushTold    `json:"told,omitempty"` // only to push.presence
+}
+
+// PushTold is a request that the hub told a phone of since that was last here,
+// if it is the last that it told of the thread. The phone removes the
+// notification once there is an answer.
+type PushTold struct {
+	ThreadID  string `json:"threadId"`
+	RequestID string `json:"requestId"`
 }
 
 // PushPhone is a phone that the hub sends notifications to.

@@ -11,6 +11,7 @@ import (
 
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/pages"
+	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
 )
 
@@ -140,6 +141,12 @@ func TestPushSettings(t *testing.T) {
 		t.Errorf("a phone with the hub's own token: %q", m.Body)
 	}
 
+	st.PhonePushProblem = "no Google services"
+	st.Touch(state.DomainData)
+	frames()
+	if !shows("only the app itself can notify you: no Google services.") {
+		t.Errorf("a phone that Google can't reach: %q", tt.Texts())
+	}
 	click("Show the thread's title")
 	if !st.Preferences.PushHideTitles {
 		t.Error("the title stays on")

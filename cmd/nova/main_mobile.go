@@ -16,6 +16,7 @@ import (
 	"github.com/egoist/mygo/plugins/preferences"
 	mygoprotocol "github.com/egoist/mygo/protocol"
 	"github.com/egoist/mygo/ui"
+	"github.com/google/uuid"
 
 	"glitched-nova/internal/ui/mobile"
 	"glitched-nova/internal/ui/state"
@@ -68,6 +69,7 @@ func main() {
 
 	// A notification's ID is the link to its thread.
 	mygo.App.OnNotificationClick(handleURL)
+	onPushOpened(handleURL)
 
 	mygo.App.WhenReady(func() {
 		dataDir := resolveMobileDataDir()
@@ -146,6 +148,24 @@ func main() {
 			},
 			keepRunning: mygo.Power.KeepRunning,
 			dispatch:    st.Dispatch,
+		}
+		phoneID, pushHubs := "", []string(nil)
+		if preferences.Get(phonePushIDKey, &phoneID); phoneID == "" {
+			phoneID = uuid.NewString()
+			if err := preferences.Set(phonePushIDKey, phoneID); err != nil {
+				log.Printf("nova mobile: save the phone's ID: %v", err)
+			}
+		}
+		preferences.Get(phonePushHubsKey, &pushHubs)
+		if pusher := newPhonePush(phoneID, pushHubs); connectPhonePush(pusher) {
+			pusher.saveHubs = func(hubs []string) {
+				if err := preferences.Set(phonePushHubsKey, hubs); err != nil {
+					log.Printf("nova mobile: save the hubs that send notifications: %v", err)
+				}
+			}
+			pusher.serve(notifier, hubMgr, backend)
+			onPushArrived(notifier.arrived)
+			go pusher.run(bgCtx)
 		}
 		preferences.Get(phoneOpenPrefKey, &notifier.open)
 		wantNotifications := false

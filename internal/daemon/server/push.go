@@ -24,6 +24,7 @@ func (s *Server) handlePushRPC(ctx context.Context, req protocol.Request) (any, 
 		return nil, err
 	}
 	wc, _ := ctx.Value(wsConnContextKey{}).(*wsConn)
+	var told []protocol.PushTold
 	switch req.Method {
 	case protocol.MethodPushStatus:
 	case protocol.MethodPushSetKeys:
@@ -49,7 +50,7 @@ func (s *Server) handlePushRPC(ctx context.Context, req protocol.Request) (any, 
 				front = p.PhoneID
 			}
 			wc.phoneInFront.Store(&front)
-			err = s.store.SeePushPhone(ctx, p.PhoneID)
+			told, err = s.store.SeePushPhone(ctx, p.PhoneID)
 		}
 	case protocol.MethodPushTest:
 		err = s.push.Test(ctx, phone.PhoneID)
@@ -73,6 +74,7 @@ func (s *Server) handlePushRPC(ctx context.Context, req protocol.Request) (any, 
 	}
 	s.followForPush() // before the answer, so that a phone misses nothing after it
 	status, err := s.push.Status(ctx)
+	status.Told = told
 	if known, ok := errors.AsType[*push.Error](err); ok {
 		return nil, refuse(protocol.ErrCodePrecondition, "%s", known.Message)
 	}

@@ -73,9 +73,11 @@ func (f *fcm) send(ctx context.Context, k *keys, access string, m message) error
 		"token":        m.to,
 		"notification": notification,
 		"android": map[string]any{
-			"priority":     "HIGH", // Also while the phone sleeps.
-			"ttl":          strconv.Itoa(int(m.ttl.Seconds())) + "s",
-			"notification": map[string]string{"tag": m.link},
+			"priority": "HIGH", // Also while the phone sleeps.
+			"ttl":      strconv.Itoa(int(m.ttl.Seconds())) + "s",
+			// The channel and the icon of those that the app shows itself. Without
+			// them, Android takes a channel "Miscellaneous" and the launcher's icon.
+			"notification": map[string]string{"tag": m.link, "channel_id": "mygo", "icon": "mygo_notification"},
 		},
 		"data": map[string]string{"link": m.link},
 	}})

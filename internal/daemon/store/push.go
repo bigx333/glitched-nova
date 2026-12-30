@@ -90,9 +90,24 @@ func (s *Store) SignOutPushPhone(ctx context.Context, id, tokenID string) error 
 	})
 }
 
-// SeePushPhone notes that a phone was here now.
-func (s *Store) SeePushPhone(ctx context.Context, id string) error {
-	return s.pushWrite(ctx, `UPDATE push_devices SET seen_at = ? WHERE id = ?`, timeToInt64(nowUTC()), id)
+// SeePushPhone notes that a phone is here now. It returns the requests since
+// the last time, of the threads where nothing came after them.
+func (s *Store) SeePushPhone(ctx context.Context, id string) (told []protocol.PushTold, err error) {
+	err = s.WithWriteLock(ctx, func(writer *sqlite.DB) error {
+		rows, err := writer.Query(ctx, `SELECT o.thread_id, o.request_id FROM push_outbox o JOIN push_devices d ON d.id = o.phone_id
+			WHERE d.id = ? AND o.happened_at >= d.seen_at AND o.request_id != ''
+				AND NOT EXISTS (SELECT 1 FROM push_outbox n WHERE n.phone_id = o.phone_id AND n.thread_id = o.thread_id AND n.id > o.id)
+			ORDER BY o.id`, id)
+		if err != nil {
+			return err
+		}
+		for _, r := range rows.Values {
+			told = append(told, protocol.PushTold{ThreadID: asString(r[0]), RequestID: asString(r[1])})
+		}
+		_, err = writer.Transaction(ctx, []sqlite.Statement{{SQL: `UPDATE push_devices SET seen_at = ? WHERE id = ?`, Args: []any{timeToInt64(nowUTC()), id}}})
+		return err
+	})
+	return told, err
 }
 
 // SetPushProblem says why the last notification didn't get to a phone, or "".
