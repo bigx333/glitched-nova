@@ -176,6 +176,13 @@ func (s *Store) CrewLinkStarted(ctx context.Context, threadID string) error {
 	return err
 }
 
+// SettleCrewLinks notes that no start of crew is under way, as when the hub
+// starts. What a start before that made, the next collection finds out.
+func (s *Store) SettleCrewLinks(ctx context.Context) error {
+	_, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE crew_links SET starting = 0 WHERE starting = 1`}})
+	return err
+}
+
 // DropCrewLink deletes l, unless it has changed whose crew the thread is since
 // l was read.
 func (s *Store) DropCrewLink(ctx context.Context, l CrewLink) error {
