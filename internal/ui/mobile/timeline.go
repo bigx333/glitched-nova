@@ -199,7 +199,7 @@ func renderChatTimeline(st *state.AppState, s *Shell, threadID string) {
 						renderThinkingRow()
 						return
 					case rowBackground:
-						renderBackgroundRow(func() { stopMobileThread(st, threadID) })
+						renderBackgroundRow(func() { st.StopThread(phoneRunCall(st), threadID) })
 						return
 					}
 					if row.msgKey != "" {

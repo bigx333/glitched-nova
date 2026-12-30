@@ -22,6 +22,7 @@ import (
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/boatauth"
 	"glitched-nova/internal/ui/markdown"
+	"glitched-nova/internal/ui/pages"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
 	"glitched-nova/internal/ui/thread"
@@ -220,6 +221,9 @@ type Shell struct {
 	trail      []visited        // the places before at, the last one last
 	replaced   *draftPicks      // by openThread, until followPlace notes them
 
+	settings    *pages.Pages // of the settings that are the desktop's code
+	settingsHub uint64       // the hub (HubEpoch) that settings is for
+
 	// Agents & Machines state.
 	AgentsScroll    *ui.ScrollState
 	crewList        state.CrewList
@@ -319,11 +323,7 @@ type Shell struct {
 	cliUpdateSheetSig  *ui.Signal[bool]
 	visualSheetSig     *ui.Signal[bool]
 	projectInitGitSig  *ui.Signal[bool]
-
-	sysNotifsSig     *ui.Signal[bool]
-	keepAwakeSig     *ui.Signal[bool]
-	compactExpireSig *ui.Signal[bool]
-	cliUpdatesSig    *ui.Signal[bool]
+	sysNotifsSig       *ui.Signal[bool] // NotificationsOn
 }
 
 // NewShell returns an initialized mobile Shell with Glitched Nova defaults.
@@ -604,27 +604,8 @@ func (s *Shell) ensureSignals(st *state.AppState) {
 	if s.projectInitGitSig == nil {
 		s.projectInitGitSig = ui.NewSignal(s.ProjectInitGit)
 	}
-	keepAwake, compactExpire, cliUpdates := false, true, true
-	if st != nil {
-		keepAwake = st.Preferences.KeepAwake
-		if st.Preferences.CompactBeforeExpire != nil {
-			compactExpire = *st.Preferences.CompactBeforeExpire
-		}
-		if st.Preferences.CheckCLIUpdates != nil {
-			cliUpdates = *st.Preferences.CheckCLIUpdates
-		}
-	}
 	if s.sysNotifsSig == nil {
 		s.sysNotifsSig = ui.NewSignal(s.NotificationsOn)
-	}
-	if s.keepAwakeSig == nil {
-		s.keepAwakeSig = ui.NewSignal(keepAwake)
-	}
-	if s.compactExpireSig == nil {
-		s.compactExpireSig = ui.NewSignal(compactExpire)
-	}
-	if s.cliUpdatesSig == nil {
-		s.cliUpdatesSig = ui.NewSignal(cliUpdates)
 	}
 }
 
@@ -695,6 +676,7 @@ func (s *Shell) syncSignalsFromFields(st *state.AppState) {
 	syncSig(s.needsYouSheetSig, s.NeedsYouSheetOpen)
 	syncSig(s.visualSheetSig, s.VisualSheetOpen)
 	syncSig(s.projectInitGitSig, s.ProjectInitGit)
+	syncSig(s.sysNotifsSig, s.NotificationsOn)
 
 	for k, sig := range s.clarifyOtherSigs {
 		val := ""
@@ -717,18 +699,6 @@ func (s *Shell) syncSignalsFromFields(st *state.AppState) {
 			s.CLIUpdateSheetOpen = wantCLI
 		}
 		syncSig(s.cliUpdateSheetSig, s.CLIUpdateSheetOpen)
-		syncSig(s.sysNotifsSig, s.NotificationsOn)
-		syncSig(s.keepAwakeSig, st.Preferences.KeepAwake)
-		compactExpire := true
-		if st.Preferences.CompactBeforeExpire != nil {
-			compactExpire = *st.Preferences.CompactBeforeExpire
-		}
-		syncSig(s.compactExpireSig, compactExpire)
-		cliUpdates := true
-		if st.Preferences.CheckCLIUpdates != nil {
-			cliUpdates = *st.Preferences.CheckCLIUpdates
-		}
-		syncSig(s.cliUpdatesSig, cliUpdates)
 	} else {
 		syncSig(s.cliUpdateSheetSig, s.CLIUpdateSheetOpen)
 	}
@@ -806,6 +776,15 @@ func (s *Shell) bindSignalSync(st *state.AppState) {
 	watchBool(s.needsYouSheetSig, &s.NeedsYouSheetOpen)
 	watchBool(s.projectInitGitSig, &s.ProjectInitGit)
 
+	ui.Watch(s.sysNotifsSig.Get, func(v, _ bool) {
+		if s.NotificationsOn != v {
+			s.NotificationsOn = v
+			if s.OnNotifications != nil {
+				s.OnNotifications(v)
+			}
+		}
+	})
+
 	ui.Watch(s.visualSheetSig.Get, func(v, _ bool) {
 		if s.VisualSheetOpen != v {
 			s.VisualSheetOpen = v
@@ -824,38 +803,6 @@ func (s *Shell) bindSignalSync(st *state.AppState) {
 				st.Touch(state.DomainModal)
 			}
 			s.touch()
-		}
-	})
-
-	ui.Watch(s.sysNotifsSig.Get, func(v, _ bool) {
-		if s.NotificationsOn != v {
-			s.NotificationsOn = v
-			if s.OnNotifications != nil {
-				s.OnNotifications(v)
-			}
-		}
-	})
-	ui.Watch(s.keepAwakeSig.Get, func(v, _ bool) {
-		if st.Preferences.KeepAwake != v {
-			st.Preferences.KeepAwake = v
-			persistPreferences(st)
-			st.Touch(state.DomainData)
-		}
-	})
-	ui.Watch(s.compactExpireSig.Get, func(v, _ bool) {
-		ptr := ensureMobileBoolPref(&st.Preferences.CompactBeforeExpire, true)
-		if *ptr != v {
-			*ptr = v
-			persistPreferences(st)
-			st.Touch(state.DomainData)
-		}
-	})
-	ui.Watch(s.cliUpdatesSig.Get, func(v, _ bool) {
-		ptr := ensureMobileBoolPref(&st.Preferences.CheckCLIUpdates, true)
-		if *ptr != v {
-			*ptr = v
-			persistPreferences(st)
-			st.Touch(state.DomainData)
 		}
 	})
 }
@@ -2228,9 +2175,7 @@ func (s *Shell) takeSettings(st *state.AppState, threadID string) {
 		if th.HostID != "" {
 			s.DraftHostID = th.HostID
 		}
-		if th.ProjectID != "" {
-			s.DraftProjectID = th.ProjectID
-		}
+		s.DraftProjectID = th.ProjectID // none, for a chat without a project
 	}
 }
 
@@ -2387,17 +2332,6 @@ func runHub(st *state.AppState, call func(ctx context.Context) error, onDone fun
 	}()
 }
 
-func persistPreferences(st *state.AppState) {
-	if st == nil || st.Backend == nil {
-		return
-	}
-	prefs := st.Preferences
-	runBackend(st, func(ctx context.Context) error {
-		_, err := st.Backend.UpdateSettings(ctx, prefs)
-		return err
-	}, nil)
-}
-
 func nonEmpty(a, b string) string {
 	if strings.TrimSpace(a) != "" {
 		return strings.TrimSpace(a)
@@ -2461,45 +2395,6 @@ func formatCLIVersionDiff(installed, latest string) string {
 	default:
 		return inst
 	}
-}
-
-func checkMobileCLIUpdatesNow(st *state.AppState) {
-	if st == nil || st.Backend == nil || st.CLIUpdatesLoading {
-		return
-	}
-	st.CLIUpdatesLoading = true
-	var res *protocol.ProviderCheckUpdatesResult
-	runBackend(st, func(ctx context.Context) error {
-		var err error
-		res, err = st.Backend.CheckCLIUpdates(ctx, protocol.ProviderCheckUpdatesParams{Force: true})
-		return err
-	}, func(err error) {
-		st.CLIUpdatesLoading = false
-		if err != nil {
-			mygo.Haptics.Error()
-			st.PushToast(state.ToastError, "CLI check failed", err.Error())
-			return
-		}
-		var updates []protocol.CLIUpdateStatus
-		if res != nil {
-			updates = res.Updates
-		}
-		st.ApplyCLIUpdates(updates, false)
-		outdated := st.OutdatedCLIUpdates()
-		if len(outdated) > 0 {
-			if st.CLIUpdateDismissed != nil {
-				clear(st.CLIUpdateDismissed)
-			}
-			msg := "1 CLI update available — tap the update icon in the header"
-			if len(outdated) > 1 {
-				msg = fmt.Sprintf("%d CLI updates available — tap the update icon in the header", len(outdated))
-			}
-			st.PushToast(state.ToastInfo, "CLI updates available", msg)
-		} else {
-			mygo.Haptics.Success()
-			st.PushToast(state.ToastSuccess, "All CLIs up to date", "Every connected CLI is on the latest version.")
-		}
-	})
 }
 
 func runMobileCLIUpdate(st *state.AppState, u protocol.CLIUpdateStatus, whenIdle bool) {
