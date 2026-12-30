@@ -150,8 +150,6 @@ type hubForms struct {
 	ProjectCheckoutsRequestSeq int
 	ProjectInspectRequestSeq   int
 
-	// The form of a new sandbox.
-
 	// The form of a new Captain.
 	NewCaptainInitialized bool
 	NewCaptainTitle       string

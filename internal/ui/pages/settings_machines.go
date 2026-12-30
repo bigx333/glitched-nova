@@ -520,7 +520,7 @@ func (p *Pages) renderSandboxProvidersCard(st *state.AppState, q func() string, 
 									if sp.Capabilities.SupportsBaseURL {
 										urlPH := "Custom base URL (optional)"
 										if pid == protocol.SandboxProviderDocker {
-											urlPH = "Docker socket path (auto-detected if blank)"
+											urlPH = phoneText("Docker socket path (auto-detected if blank)", "Docker socket path (optional)")
 										}
 										setField(draft.BaseURL).
 											Placeholder(urlPH).

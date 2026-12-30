@@ -530,8 +530,8 @@ func (p *Pages) renderAddMachineForm(st *state.AppState, pal *ui.Memo[theme.Pale
 					setField(ss.MachineDraftSSHTarget).Placeholder("user@host").Key("mach-ssh-target").Label("SSH target").Style(style.Grow(1))
 				})
 				row(func() {
-					setField(ss.MachineDraftSSHPort).Placeholder("22").Key("mach-ssh-port").Label("SSH port").Style(style.Width(120))
-					setField(ss.MachineDraftRemotePort).Placeholder("28480").Key("mach-remote-port").Label("Remote port").Style(style.Width(160))
+					setField(ss.MachineDraftSSHPort).Placeholder(phoneText("22", "SSH port (22)")).Key("mach-ssh-port").Label("SSH port").Style(style.Width(120))
+					setField(ss.MachineDraftRemotePort).Placeholder(phoneText("28480", "Remote port (28480)")).Key("mach-remote-port").Label("Remote port").Style(style.Width(160))
 					ui.Spacer()
 					setPrimaryButton("mach-save-ssh", "plus", "Add machine", func() {
 						p.addSSHMachine(st)
@@ -948,7 +948,7 @@ func (p *Pages) renderTailscalePeer(st *state.AppState, pal *ui.Memo[theme.Palet
 							}
 						})
 						if addr != "" {
-							theme.Mono.Apply(ui.Text(addr)).Style(style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
+							theme.Mono.Apply(ui.Text(addr)).Style(style.TextColor(style.Palette.TextMuted), style.SingleLine(phoneKit() == nil))
 						}
 					})
 					if pr.PairingMode {
@@ -986,6 +986,7 @@ func (p *Pages) renderTailscalePeer(st *state.AppState, pal *ui.Memo[theme.Palet
 					}).Label("Add " + peerName)
 				})
 			ui.Show(isPairingOpen, func() {
+				setForget(ss.TailscalePairCodeDraft)
 				setLine(theme.Space8).Key("ts-pair-inline-" + peerKey).Children(func() {
 					setField(ss.TailscalePairCodeDraft).
 						Placeholder("NOVA-XXXX-XXXX").

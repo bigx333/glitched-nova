@@ -38,13 +38,15 @@ func TestMachinesFitThePhone(t *testing.T) {
 		{machineItem + "host:peer", 0, 4},
 		{sandboxItem + "sbx", 0, 7},
 		{newSandboxItem, 0, 7},
-		{addMachineItem, 0, 5},
-		{addMachineItem, 1, 5},
+		{addMachineItem, 0, 13},
+		{addMachineItem, 1, 12},
 	} {
 		_, sh, tt := machinesPhone(t, tc.id)
 		ss := perHub(sh, pages.NewPages).Settings
 		ss.AddMachineMode.Set(tc.mode)
-		if tc.id == "" {
+		if tc.id == addMachineItem {
+			foundPeers(perHub(sh, pages.NewPages))
+		} else if tc.id == "" {
 			ss.ExpandedSandboxProvider.Set(protocol.SandboxProviderDocker)
 		}
 		tt.Frame()
@@ -92,9 +94,9 @@ func TestRemovedMachineLeadsBack(t *testing.T) {
 func TestSandboxOpensAChatOnThePhone(t *testing.T) {
 	st, sh, tt := machinesPhone(t, sandboxItem+"sbx")
 	tapByLabel(t, tt, "Open Thread review-runner-for-the-phone")
-	tt.Frame()
-	if !sh.ComposingNew || sh.DraftHostID != state.CloudProviderHostID(protocol.SandboxProviderBoat) {
-		t.Errorf("new chat %v on %q", sh.ComposingNew, sh.DraftHostID)
+	advanceFrames(tt, time.Second)
+	if !sh.ComposingNew || tt.HasText("Snapshot") || sh.DraftHostID != state.CloudProviderHostID(protocol.SandboxProviderBoat) {
+		t.Errorf("new chat %v on %q; texts %q", sh.ComposingNew, sh.DraftHostID, tt.Texts())
 	}
 
 	for i := range st.Threads {

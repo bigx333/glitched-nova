@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/pages"
 	"glitched-nova/internal/ui/state"
 )
 
@@ -81,4 +82,16 @@ func fillMachines(st *state.AppState) {
 	st.Sandboxes = append(st.Sandboxes, protocol.SandboxInstance{ID: "sbx", ProviderID: protocol.SandboxProviderBoat, HostID: "sbx-host", Name: "review-runner-for-the-phone", Size: "large", State: "running", Platform: "linux", Arch: "amd64"})
 	st.DeletedMachines = []protocol.DeletedMachine{{HostID: "gone", Name: "old-runner", ProviderID: protocol.SandboxProviderBoat, Threads: 12, DeletedAt: time.Now().Add(-72 * time.Hour)}}
 	st.Touch(state.DomainData)
+}
+
+// foundPeers are what the hub finds on its Tailscale network.
+func foundPeers(pg *pages.Pages) {
+	ss := pg.Settings
+	ss.TailscalePeers = []protocol.TailscalePeer{
+		{ID: "ts-1", HostName: "build-server-in-the-basement", HTTPURL: "http://build-server-in-the-basement.tailnet-1234.ts.net:28480", OS: "linux", Online: true, NovaDetected: true, PairingMode: true, Version: "v0.9.1"},
+		{ID: "ts-2", HostName: "laptop", TailscaleIPs: []string{"100.64.0.7"}, OS: "macOS", Online: true},
+	}
+	ss.TailscaleSelfDNS = "nova-vps.tailnet-1234.ts.net"
+	ss.TailscalePairTargetID.Set("ts-1")
+	ss.TailscaleScanned.Set(true)
 }

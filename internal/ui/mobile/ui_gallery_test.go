@@ -1082,6 +1082,12 @@ func mobileGalleryScenes() []mobileScene {
 		{name: "machine-peer", setup: openMachineItem(machineItem + "host:peer")},
 		{name: "machine-sandbox", setup: openMachineItem(sandboxItem + "sbx")},
 		{name: "machine-add", setup: openMachineItem(addMachineItem)},
+		{name: "machine-add-tailscale", setup: func(g *mobileGallery) {
+			foundPeers(perHub(g.sh, pages.NewPages))
+			openMachineItem(addMachineItem)(g)
+			g.settle()
+			g.sh.scroll.ScrollTo(0, 5000)
+		}},
 		{name: "machine-add-ssh", setup: func(g *mobileGallery) {
 			perHub(g.sh, pages.NewPages).Settings.AddMachineMode.Set(1)
 			openMachineItem(addMachineItem)(g)

@@ -119,6 +119,7 @@ func renderMachinesPage(st *state.AppState, s *Shell, id string) {
 
 	ui.ScrollView().Key("mobile-machines-scroll").
 		TrackScroll(s.MachinesScroll).
+		PullToRefresh(s.Refreshing, func() { refreshAll(st, s) }).
 		Style(style.Width(style.Fill), style.Height(style.Fill)).
 		Children(func() {
 			ui.Column().
@@ -167,7 +168,11 @@ func renderMachinesSection(st *state.AppState, s *Shell) {
 				e := entry
 				var meta []string
 				if e.Address != "" {
-					meta = append(meta, e.Address)
+					_, addr, ok := strings.Cut(e.Address, "://") // its screen has all of it
+					if !ok {
+						addr = e.Address
+					}
+					meta = append(meta, addr)
 				}
 				if plat := strings.Trim(e.Platform+"/"+e.Arch, "/"); plat != "" {
 					meta = append(meta, plat)
