@@ -1,12 +1,14 @@
 package server_test
 
 import (
+	"context"
 	"slices"
 	"testing"
 	"time"
 
 	"glitched-nova/internal/client"
 	"glitched-nova/internal/daemon/provider"
+	"glitched-nova/internal/daemon/server"
 	"glitched-nova/internal/protocol"
 )
 
@@ -96,6 +98,29 @@ func TestAnswerReachesTheThreadThatAsks(t *testing.T) {
 			got := mock.Sessions()[0].RecordedResolutions()
 			return len(got) == 1 && got[0].Resolution["note"] == th
 		}, "the answer didn't reach the thread that asked")
+	}
+}
+
+// Hubs that also know each other's machines find one request more than once.
+func TestAnswerByIDAloneAmongConnectedHubs(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 40*time.Second)
+	defer cancel()
+	hubs := connectedHubs(t, ctx, 3, [][2]int{{0, 1}, {0, 2}, {1, 2}}, (*server.Server).WSURL)
+	there := newConnectedClient(t, hubs[2], hubs[2].Tokens().Full, protocol.ScopeFull)
+	th, err := there.ThreadCreate(ctx, protocol.ThreadCreateParams{Title: "There", ProviderID: "mock"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var req protocol.RuntimeRequest
+	if err := there.Call(ctx, protocol.MethodRequestCreate, protocol.RequestCreateParams{ThreadID: th.ID, Kind: protocol.RequestKindClarify, Title: "Which?"}, &req); err != nil {
+		t.Fatal(err)
+	}
+	app := newConnectedClient(t, hubs[0], hubs[0].Tokens().Full, protocol.ScopeFull)
+	for i, late := range []bool{false, true} {
+		res, err := app.RequestResolve(ctx, protocol.RequestResolveParams{ID: req.ID, Resolution: protocol.RuntimeRequestResolution{Decision: "later"}})
+		if err != nil || res.ThreadID != th.ID || res.AlreadyAnswered != late {
+			t.Errorf("answer %d = %+v, %v", i+1, res, err)
+		}
 	}
 }
 

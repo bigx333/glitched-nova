@@ -2627,12 +2627,16 @@ func (s *Server) handleRequestRPC(ctx context.Context, req protocol.Request) (an
 		if err != nil {
 			return nil, err
 		}
-		hostID, err := s.answerHost(ctx, p)
+		hostID, there, err := s.answerHost(ctx, p)
 		if err != nil {
 			return nil, err
 		}
 		p.HostID = "" // that machine's own name for itself is another
 		if hostID != "" {
+			if there.Status != protocol.RequestStatusPending {
+				// An older novad there doesn't say that it was closed.
+				return protocol.RequestResolveResult{RuntimeRequest: there, AlreadyAnswered: true}, nil
+			}
 			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodRequestResolve, p)
 		}
 		resolved, answered, err := s.engine.AnswerRequest(ctx, req.CommandID, p)
@@ -2670,7 +2674,7 @@ func (s *Server) handleRequestRPC(ctx context.Context, req protocol.Request) (an
 		if err != nil {
 			return nil, err
 		}
-		hostID, err := s.onlyHostWithRequest(ctx, p.ID)
+		hostID, _, err := s.onlyHostWithRequest(ctx, p.ID)
 		if err != nil {
 			return nil, err
 		}

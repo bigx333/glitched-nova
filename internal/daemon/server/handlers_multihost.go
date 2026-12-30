@@ -3362,38 +3362,49 @@ func (s *Server) resolveRequestHost(ctx context.Context, requestID string) strin
 	return ""
 }
 
-// answerHost returns the machine that an answer goes to, "" for this one. It
-// refuses an answer whose thread, machine and request don't belong together.
-func (s *Server) answerHost(ctx context.Context, p protocol.RequestResolveParams) (string, error) {
+// answerHost returns the machine that an answer goes to and the request there,
+// or "" for this machine. It refuses an answer whose thread, machine and
+// request don't belong together.
+func (s *Server) answerHost(ctx context.Context, p protocol.RequestResolveParams) (string, protocol.RuntimeRequest, error) {
+	var there protocol.RuntimeRequest
 	if p.ThreadID == "" {
 		return s.onlyHostWithRequest(ctx, p.ID)
 	}
 	hostID := s.resolveThreadHost(ctx, p.ThreadID)
 	if p.HostID != "" && (s.isRemoteHost(p.HostID) != (hostID != "") || hostID != "" && p.HostID != hostID) {
-		return "", refuse(protocol.ErrCodeConflict, "The thread that asks isn't on the machine this answer is for. Nothing was answered.")
+		return "", there, refuse(protocol.ErrCodeConflict, "The thread that asks isn't on the machine this answer is for. Nothing was answered.")
 	}
 	if hostID == "" {
-		return "", nil // the engine compares the thread
+		return "", there, nil // the engine compares the thread
 	}
 	// An older novad there looks at the ID only.
-	var there protocol.RuntimeRequest
 	if err := s.proxyTypedRPC(ctx, hostID, protocol.MethodRequestGet, protocol.IDParams{ID: p.ID}, &there); err != nil {
-		return "", err
+		return "", there, err
 	}
 	if there.ThreadID != p.ThreadID {
-		return "", refuse(protocol.ErrCodeNotFound, "That request is of another thread. Nothing was answered.")
+		return "", there, refuse(protocol.ErrCodeNotFound, "That request is of another thread. Nothing was answered.")
 	}
-	return hostID, nil
+	return hostID, there, nil
 }
 
-// onlyHostWithRequest finds the machine of a request by its ID alone, which is
-// all that older apps send. It never guesses: it refuses an ID that several
-// machines use, and one that may be in use on a machine it can't ask.
-func (s *Server) onlyHostWithRequest(ctx context.Context, requestID string) (string, error) {
+// onlyHostWithRequest finds a request and its machine by the ID alone, which is
+// all that older apps send. It never guesses: it refuses an ID that requests of
+// several threads have, and one that may be in use on a machine it can't ask.
+func (s *Server) onlyHostWithRequest(ctx context.Context, requestID string) (string, protocol.RuntimeRequest, error) {
 	const again = "Nothing was answered. Update the Nova app, or answer in the thread on its own machine."
-	var found []string
-	if _, err := s.store.GetRuntimeRequest(ctx, requestID); err == nil {
-		found = append(found, "")
+	var hostID string
+	var only protocol.RuntimeRequest
+	several := false
+	// Hubs also answer for their own machines, so one request can come twice.
+	found := func(on string, req protocol.RuntimeRequest) {
+		if only.ID == "" {
+			hostID, only = on, req
+		} else if req.ThreadID != only.ThreadID {
+			several = true
+		}
+	}
+	if req, err := s.store.GetRuntimeRequest(ctx, requestID); err == nil {
+		found("", req)
 	}
 	unasked := false
 	if s.hosts != nil {
@@ -3411,21 +3422,19 @@ func (s *Server) onlyHostWithRequest(ctx context.Context, requestID string) (str
 			var rpcErr *protocol.RPCError
 			err := s.proxyTypedRPC(ctx, h.ID, protocol.MethodRequestGet, protocol.IDParams{ID: requestID}, &there)
 			if err == nil {
-				found = append(found, h.ID)
+				found(h.ID, there)
 			} else if !errors.As(err, &rpcErr) || rpcErr.Code != protocol.ErrCodeNotFound {
 				unasked = true
 			}
 		}
 	}
 	switch {
-	case len(found) > 1:
-		return "", refuse(protocol.ErrCodeConflict, "Several machines have a request with this ID. %s", again)
+	case several:
+		return "", only, refuse(protocol.ErrCodeConflict, "Several machines have a request with this ID. %s", again)
 	case unasked && protocol.CountedRequestID(requestID):
-		return "", refuse(protocol.ErrCodeConflict, "A machine that can't be asked now may have a request with this ID too. %s", again)
-	case len(found) == 1:
-		return found[0], nil
+		return "", only, refuse(protocol.ErrCodeConflict, "A machine that can't be asked now may have a request with this ID too. %s", again)
 	}
-	return "", nil
+	return hostID, only, nil
 }
 
 // stripHostIDFromRaw removes "hostId" from a JSON object payload before

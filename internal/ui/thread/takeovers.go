@@ -1136,8 +1136,9 @@ func resolveRuntimeRequest(
 	if st == nil {
 		return
 	}
+	answer := st.AnswerParams(threadID, reqID, res)
 	takeBack := st.AnswerRequest(threadID, reqID, newStatus, res)
 	runBackend(st, func(ctx context.Context) error {
-		return st.Backend.ResolveRequest(ctx, st.AnswerParams(threadID, reqID, res))
+		return st.Backend.ResolveRequest(ctx, answer)
 	}, func(err error) { st.AnswerDone(err, takeBack) })
 }
