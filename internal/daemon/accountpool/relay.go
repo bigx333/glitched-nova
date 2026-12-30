@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -171,10 +170,10 @@ type relayParent struct {
 	avail *ParentAvailability
 	wait  time.Duration
 
-	held    atomic.Int64 // bytes of the request bodies that wait
 	maxHeld int64
 
 	mu       sync.Mutex
+	held     int64 // bytes of the request bodies that wait
 	conn     *http.ClientConn
 	attached chan struct{}
 	everUsed bool
@@ -215,24 +214,33 @@ func (r *relayParent) RoundTrip(req *http.Request) (*http.Response, error) {
 }
 
 func (r *relayParent) roundTrip(req *http.Request, wait time.Duration) (*http.Response, error) {
-	conn, _, _ := r.current()
-	if conn == nil {
-		var err error
-		if conn, err = r.await(req, wait); err != nil {
-			return nil, err
-		}
+	conn, err := r.await(req, wait)
+	if err != nil {
+		return nil, err
 	}
 	return conn.RoundTrip(req)
 }
 
-// await returns the connection to the pool owner once there is one. The body of
-// req counts towards maxHeld until then.
+// await returns the connection to the pool owner, once there is one. While req
+// waits for that, its body counts towards maxHeld.
 func (r *relayParent) await(req *http.Request, wait time.Duration) (*http.ClientConn, error) {
 	size := max(req.ContentLength, 0)
-	defer r.held.Add(-size)
-	if r.held.Add(size) > r.maxHeld && size > 0 {
+	r.mu.Lock()
+	if r.conn != nil && r.conn.Err() == nil {
+		defer r.mu.Unlock()
+		return r.conn, nil
+	}
+	if size > 0 && r.held+size > r.maxHeld {
+		r.mu.Unlock()
 		return nil, errRelayFull
 	}
+	r.held += size
+	r.mu.Unlock()
+	defer func() {
+		r.mu.Lock()
+		r.held -= size
+		r.mu.Unlock()
+	}()
 	timer := time.NewTimer(wait)
 	defer timer.Stop()
 	for {

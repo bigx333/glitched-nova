@@ -430,7 +430,13 @@ func TestRequestsThatWaitForTheHubAreLimited(t *testing.T) {
 		resp.Body.Close()
 		first <- resp.StatusCode
 	}()
-	for relay.held.Load() == 0 {
+	held := func(add int64) int64 {
+		relay.mu.Lock()
+		defer relay.mu.Unlock()
+		relay.held += add
+		return relay.held
+	}
+	for held(0) == 0 {
 		time.Sleep(time.Millisecond)
 	}
 	for _, more := range []string{body, big} {
@@ -454,8 +460,11 @@ func TestRequestsThatWaitForTheHubAreLimited(t *testing.T) {
 	if got := <-first; got != http.StatusOK {
 		t.Errorf("the request that waited: %d", got)
 	}
+	// The hub is back, though those that waited still count.
+	held(relay.maxHeld)
 	child.sendOK(protocol.PoolProviderClaude, body, nil)
-	if n := relay.held.Load(); n != 0 {
+	held(-relay.maxHeld)
+	if n := held(0); n != 0 {
 		t.Errorf("%d bytes still count", n)
 	}
 }

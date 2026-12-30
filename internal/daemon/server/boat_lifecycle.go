@@ -32,19 +32,9 @@ func (s *Server) knownBoatThreads(hostID string) []protocol.Thread {
 // reconcileBoatState only observes Boat. It never starts a VM, renews its TTL
 // or replaces novad's authenticated port with the provider's machine URL.
 func (s *Server) reconcileBoatState(ctx context.Context, h protocol.Host, listed *protocol.SandboxInstance) string {
-	return s.reconcileBoatStateIn(ctx, h, listed, s.hosts.WithHostLock)
-}
-
-// reconcileFreeBoatState leaves a machine that is connecting or stopping for
-// later, so that it doesn't hold up others.
-func (s *Server) reconcileFreeBoatState(ctx context.Context, h protocol.Host) string {
-	return s.reconcileBoatStateIn(ctx, h, nil, s.hosts.WithFreeHostLock)
-}
-
-func (s *Server) reconcileBoatStateIn(ctx context.Context, h protocol.Host, listed *protocol.SandboxInstance, withLock func(context.Context, string, func(disconnect func()))) string {
 	state := h.Sandbox.SandboxState
 	id := h.Sandbox.SandboxID
-	withLock(ctx, h.ID, func(disconnect func()) {
+	s.hosts.WithHostLock(ctx, h.ID, func(disconnect func()) {
 		// Same lock order as Connect -> wakeSandboxHost. A concurrent wake or
 		// stop may have completed since the list was fetched.
 		if s.sandboxLifecycleLocks != nil {
@@ -144,11 +134,9 @@ func (s *Server) keepBoatWorking(ctx context.Context, sandboxID string, ttl int)
 	return got, err
 }
 
-// meetSandboxes connects a hub that has just started to the sandboxes whose
-// agents went on without it: they wait for its account pool. It does so once
-// for each, so that a machine that the user disconnects later stays so.
-func (s *Server) meetSandboxes(ctx context.Context) {
-	if s.hosts == nil {
+// eachRunningSandbox calls do for the sandboxes that run, eight at a time.
+func (s *Server) eachRunningSandbox(ctx context.Context, do func(h protocol.Host)) {
+	if s.hosts == nil || s.sandboxes == nil || s.store == nil {
 		return
 	}
 	all, err := s.hosts.ListHosts(ctx, protocol.HostListParams{})
@@ -159,31 +147,93 @@ func (s *Server) meetSandboxes(ctx context.Context) {
 	defer wg.Wait()
 	slots := make(chan struct{}, 8)
 	for _, h := range all {
-		if h.IsLocal || !h.Enabled || h.Sandbox == nil || h.Status == protocol.HostStatusStopped || h.Status == protocol.HostStatusProvisioning {
+		if h.IsLocal || !h.Enabled || h.Sandbox == nil || h.Status == protocol.HostStatusStopped {
 			continue
 		}
 		if state := h.Sandbox.SandboxState; state != sandbox.StateRunning && state != "" {
 			continue
 		}
-		if _, met := s.metSandboxes.Load(h.ID); met {
-			continue
-		}
 		slots <- struct{}{}
 		wg.Go(func() {
 			defer func() { <-slots }()
-			ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-			defer cancel()
-			health, err := s.hosts.ProbeHostHealth(ctx, h.ID)
-			if err == nil && health.ActiveRuns > 0 {
-				_, err = s.hosts.NoWakePeerClient(ctx, h.ID)
-			}
-			if err != nil {
-				slog.Warn("look at a sandbox after the start", "host", h.ID, "err", withoutURLSecrets(err.Error()))
-				return // The next pass tries again.
-			}
-			s.metSandboxes.Store(h.ID, true)
+			do(h)
 		})
 	}
+}
+
+// renewBoats extends the time of the Boat machines that work or were used. It
+// must not wait for a host lock: a machine could stop meanwhile.
+func (s *Server) renewBoats(ctx context.Context, now time.Time) {
+	s.eachRunningSandbox(ctx, func(h protocol.Host) {
+		if h.Sandbox.ProviderID != protocol.SandboxProviderBoat {
+			return
+		}
+		prefs, err := s.store.GetPreferences(ctx)
+		threshold, autoSleepDisabled, explicitAutoStop := effectiveSandboxAutoStop(h.Sandbox, prefs, err == nil)
+		// Only live work or recent explicit activity should extend Boat's TTL.
+		probeCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+		health, err := s.hosts.ProbeHostHealth(probeCtx, h.ID)
+		cancel()
+		liveBusy := err == nil && (health.ActiveRuns > 0 || health.ActiveTerminals > 0)
+		ttl := sandbox.DefaultBoatTTLSeconds
+		if threshold > 0 {
+			ttl = max(int(threshold/time.Second), 1)
+		}
+		lastExplicit := s.explicitSandboxActivityTime(h.ID)
+		lastRenewal := s.sandboxRenewed(h.ID)
+		raisedAt := s.sandboxPrefRaisedTime()
+		unrenewedUser := !lastExplicit.IsZero() && lastExplicit.After(lastRenewal.at)
+		ttlGrew := lastRenewal.ttl > 0 && ttl > lastRenewal.ttl
+		prefRaised := !explicitAutoStop && !raisedAt.IsZero() && raisedAt.After(lastRenewal.at)
+		keepAwakeOff := autoSleepDisabled && (lastRenewal.at.IsZero() || now.Sub(lastRenewal.at) >= time.Duration(max(ttl/2, 30))*time.Second)
+		if liveBusy || unrenewedUser || ttlGrew || prefRaised || keepAwakeOff {
+			got, kerr := ttl, error(nil)
+			if liveBusy {
+				got, kerr = s.keepBoatWorking(ctx, h.Sandbox.SandboxID, ttl)
+			} else {
+				kaCtx, kaCancel := context.WithTimeout(ctx, 10*time.Second)
+				kerr = s.sandboxes.KeepAlive(kaCtx, protocol.SandboxProviderBoat, h.Sandbox.SandboxID, ttl)
+				kaCancel()
+			}
+			if kerr == nil {
+				mark := lastExplicit
+				if (liveBusy || keepAwakeOff || ttlGrew || prefRaised) && now.After(mark) {
+					mark = now
+				}
+				if prefRaised && raisedAt.After(mark) {
+					mark = raisedAt
+				}
+				if !mark.IsZero() {
+					s.markSandboxActivityRenewed(h.ID, mark, got)
+				}
+			}
+		}
+		if liveBusy {
+			s.touchSandboxBusy(h.ID, now)
+		}
+	})
+}
+
+// meetSandboxes connects a hub that has just started to the sandboxes whose
+// agents went on without it: they wait for its account pool. It does so once
+// for each, so that a machine that the user disconnects later stays so.
+func (s *Server) meetSandboxes(ctx context.Context, _ time.Time) {
+	s.eachRunningSandbox(ctx, func(h protocol.Host) {
+		if _, met := s.metSandboxes.Load(h.ID); met || h.Status == protocol.HostStatusProvisioning {
+			return
+		}
+		ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		health, err := s.hosts.ProbeHostHealth(ctx, h.ID)
+		if err == nil && health.ActiveRuns > 0 {
+			_, err = s.hosts.NoWakePeerClient(ctx, h.ID)
+		}
+		if err != nil {
+			slog.Warn("look at a sandbox after the start", "host", h.ID, "err", withoutURLSecrets(err.Error()))
+			return // The next pass tries again.
+		}
+		s.metSandboxes.Store(h.ID, true)
+	})
 }
 
 // A websocket may still look connected after Boat starts archiving. Confirm

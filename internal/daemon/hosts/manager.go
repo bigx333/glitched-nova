@@ -1176,16 +1176,6 @@ func (m *Manager) WithHostLock(ctx context.Context, hostID string, fn func(disco
 	fn(func() { m.disconnectLocked(ctx, hostID) })
 }
 
-// WithFreeHostLock is WithHostLock, but does nothing if another holds the lock.
-func (m *Manager) WithFreeHostLock(ctx context.Context, hostID string, fn func(disconnect func())) {
-	noWait, cancel := context.WithCancel(ctx)
-	cancel()
-	if unlock, err := m.lockHostContext(noWait, hostID); err == nil {
-		defer unlock()
-		fn(func() { m.disconnectLocked(ctx, hostID) })
-	}
-}
-
 // disconnectLocked requires the caller to hold lockHost(hostID).
 func (m *Manager) disconnectLocked(ctx context.Context, hostID string) {
 	m.mu.Lock()

@@ -20,13 +20,18 @@ func SetSandboxWaitPollIntervalForTest(d time.Duration) func() {
 	}
 }
 
-// ReapIdleSandboxesOnceForTest runs a single idle sandbox reap pass at the given timestamp.
+// ReapIdleSandboxesOnceForTest renews Boat machines and then runs a single idle
+// sandbox reap pass, both at the given timestamp.
 func (s *Server) ReapIdleSandboxesOnceForTest(ctx context.Context, now time.Time) {
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	s.renewBoats(ctx, now)
 	s.reapIdleSandboxesOnce(ctx, now)
 }
 
 // MeetSandboxesForTest runs one round of connecting to sandboxes that work.
-func (s *Server) MeetSandboxesForTest(ctx context.Context) { s.meetSandboxes(ctx) }
+func (s *Server) MeetSandboxesForTest(ctx context.Context) { s.meetSandboxes(ctx, time.Now()) }
 
 // SetBeforeIdleStopForTest registers a hook invoked right after the reaper's
 // idle snapshot and immediately before sleepSandboxHostIfIdle acquires the host lock.
