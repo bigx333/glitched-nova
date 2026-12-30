@@ -158,17 +158,7 @@ func renderIssuesTab(st *state.AppState, s *Shell) {
 		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
 			ui.Column().Style(style.Width(style.Fill), style.Padding(8, 0, 4, 0), style.Gap(4), style.NoShrink(true)).Children(func() {
 				ui.Row().Style(style.Width(style.Fill), style.Padding(0, ScreenMargin)).Children(func() {
-					Field("mobile-issues-search", is.search, FieldSpec{
-						Leading: func() {
-							theme.Icon("magnifyingglass", IconRow, style.Palette.TextMuted).Style(style.NoShrink(true))
-						},
-						Trailing: func() {
-							ui.Show(func() bool { return strings.TrimSpace(is.search.Get()) != "" }, func() {
-								Button("mobile-issues-search-clear", ButtonSpec{Variant: ButtonGhost, Compact: true, Label: "Clear", AccessLabel: "Clear search"}).
-									OnClick(func() { is.search.Set("") })
-							}, func() { ui.Box().Style(style.Width(10)) })
-						},
-					}).Placeholder("Search issues…").ReturnKey(ui.ReturnSearch).Label("Search issues")
+					searchField("mobile-issues-search", is.search, "Search issues…", "Search issues")
 				})
 				renderIssueProjects(st, is)
 			})
@@ -185,11 +175,7 @@ func renderIssuesTab(st *state.AppState, s *Shell) {
 					})
 				})
 		})
-		FloatingButton("New issue", strokeIcon(func(path *ui.Path, r ui.Rect) {
-			cx, cy := r.X+r.W/2, r.Y+r.H/2
-			path.MoveTo(cx-7, cy).LineTo(cx+7, cy)
-			path.MoveTo(cx, cy-7).LineTo(cx, cy+7)
-		})).
+		FloatingButton("New issue", plusIcon).
 			Key("mobile-issues-fab").
 			Style(style.Position(style.Absolute), style.Right(16), style.Bottom(16)).
 			OnClick(func() {
@@ -198,6 +184,12 @@ func renderIssuesTab(st *state.AppState, s *Shell) {
 			})
 	})
 }
+
+var plusIcon = strokeIcon(func(path *ui.Path, r ui.Rect) {
+	cx, cy := r.X+r.W/2, r.Y+r.H/2
+	path.MoveTo(cx-7, cy).LineTo(cx+7, cy)
+	path.MoveTo(cx, cy-7).LineTo(cx, cy+7)
+})
 
 // renderIssueProjects builds the project filter. It has the projects with
 // issues, and shows only if there is something to choose.
@@ -252,10 +244,8 @@ func renderIssueGroups(st *state.AppState, s *Shell, v issuesView) {
 		EmptyState(theme.EmptyStateSpec{Icon: "exclamationmark.triangle", Title: "Not connected to the hub", Body: "The issues appear once the app reaches the hub again."})
 		return
 	case v.waiting:
-		ui.Column().Key("mobile-issues-loading").Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(12), style.Padding(48, 0)).Children(func() {
-			theme.Spinner(IconTab, theme.Current().TextMuted)
-			Label(Body, "Loading issues…", style.Color{})
-		})
+		loadingState("Loading issues…")
+
 		return
 	case !v.any:
 		EmptyState(theme.EmptyStateSpec{Icon: "circle.inset.filled", Title: "No issues yet", Body: "Create one to track work, or ask an agent to.", Action: func() {
