@@ -65,7 +65,7 @@ func TestPhoneShowsTheDefaultAccessOfAThread(t *testing.T) {
 	for mode, label := range map[protocol.PermissionMode]string{protocol.PermissionFullAccess: "Full access", protocol.PermissionPlan: "Plan"} {
 		st.Preferences.DefaultPermissions = mode
 		_, _, _, _, perm, _, _ := activeComposerConfig(st, sh, &protocol.Thread{ID: "t"})
-		if shown, _, _, _ := accessModeVisuals(theme.Current(), perm); perm != mode || shown != label {
+		if shown, _, _, _ := accessModeVisuals(theme.Palette{}, perm); perm != mode || shown != label {
 			t.Errorf("default %q: it shows %q, %q", mode, perm, shown)
 		}
 	}
