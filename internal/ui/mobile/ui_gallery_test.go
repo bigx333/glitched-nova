@@ -1642,6 +1642,17 @@ func mobileGalleryScenes() []mobileScene {
 			g.tt.Resize(320, 640)
 			g.tt.SetInsets(47, 0, 300, 0)
 		})},
+		{name: "shell-ctrl", setup: shellScene(listedShell+"term_a", func(g *mobileGallery) {
+			perHub(g.sh, newShellsUI).open[listedShell+"term_a"].HoldCtrl(true)
+		})},
+		{name: "shell-find", setup: shellScene(listedShell+"term_a", func(g *mobileGallery) {
+			g.tt.Resize(320, 640)
+			g.tt.SetInsets(47, 0, 300, 0)
+			sh := perHub(g.sh, newShellsUI).open[listedShell+"term_a"]
+			sh.finding.Set(true)
+			g.settle()
+			sh.query.Set("ui")
+		})},
 		{name: "shell-gone", setup: shellScene(listedShell+"term_x", nil)},
 		{name: "more", setup: openTab(TabMore)},
 		{name: "machines", setup: openMachines},
@@ -2075,6 +2086,7 @@ func newMobileGallery(t *testing.T, fx galFixture, dark bool, view func()) *mobi
 		}
 	}
 	tt := ui.NewTester(root, galWidth, galHeight)
+	t.Cleanup(tt.Close)
 	tt.SetInsets(47, 0, 34, 0)
 	tt.SetScale(galScale)
 	tt.SetDark(dark)

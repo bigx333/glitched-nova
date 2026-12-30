@@ -231,12 +231,25 @@ func TestSteerAnsweredAfterTurnEndOpensOneFollowUpMessage(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			noAck := false
-			ctx, st, eng, th := startSteerSplitThread(t, provider.MockTurnScript{
+			ctx, st, eng, th := newSteerSplitThread(t, provider.MockTurnScript{
 				TextChunks:       []string{"Before steer."},
 				WaitUntilStopped: true,
 				AckSteers:        &noAck,
 			})
-			waitUntil(t, 3*time.Second, func() bool { return streamedText(eng, th.ID) == "Before steer." }, "pre-steer text did not stream")
+			before := eng.Hub().Subscribe(EventFilter{ThreadID: th.ID})
+			defer before.Close()
+			if _, err := eng.SendMessage(ctx, "cmd-1", protocol.MessageSendParams{ThreadID: th.ID, Text: "Start"}); err != nil {
+				t.Fatalf("SendMessage: %v", err)
+			}
+			// Until it is published, so that it isn't among the deltas below.
+			for timeout, published := time.After(3*time.Second), false; !published; {
+				select {
+				case ev := <-before.Events():
+					published = ev.Delta != nil && ev.Delta.Kind == protocol.DeltaTextDelta && ev.Delta.Text != nil && ev.Delta.Text.Delta == "Before steer."
+				case <-timeout:
+					t.Fatal("pre-steer text did not stream")
+				}
+			}
 			eng.sessionsMu.Lock()
 			as := eng.sessions[th.ID]
 			eng.sessionsMu.Unlock()

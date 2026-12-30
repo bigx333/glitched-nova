@@ -99,7 +99,7 @@ func TestMobileShowVisualInlineAndHTMLRenderSheet(t *testing.T) {
 	sh.ActiveTab = TabChat
 	sh.ActiveThreadID = tid
 	messagesLoaded(st, sh, tid)
-	tt := newPhoneTester(st, sh)
+	tt := newPhoneTester(t, st, sh)
 
 	// 1. html_preview renders quietly with crisp label "Previewed visual", in
 	// the group of tool calls.
@@ -212,7 +212,7 @@ func TestWidgetThatFailedIsRetried(t *testing.T) {
 	sh.ActiveTab = TabChat
 	sh.ActiveThreadID = tid
 	messagesLoaded(st, sh, tid)
-	tt := newPhoneTester(st, sh)
+	tt := newPhoneTester(t, st, sh)
 	wait := func(text string) {
 		t.Helper()
 		for end := time.Now().Add(5 * time.Second); !strings.Contains(strings.Join(tt.Texts(), "\n"), text); time.Sleep(5 * time.Millisecond) {
