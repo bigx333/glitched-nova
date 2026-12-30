@@ -13,15 +13,16 @@ import (
 	"glitched-nova/internal/ui/theme"
 )
 
-// issueRelate is the sheet that relates the open issue to another one.
+// issueRelate is the sheet that relates the issue from to another one.
 type issueRelate struct {
 	open  *ui.Signal[bool]
+	from  *ui.Signal[string]
 	kind  *ui.Signal[protocol.IssueRelationKind]
 	query *ui.Signal[string]
 }
 
 func newIssueRelate() issueRelate {
-	return issueRelate{open: ui.NewSignal(false), kind: ui.NewSignal(protocol.IssueRelationRelated), query: ui.NewSignal("")}
+	return issueRelate{open: ui.NewSignal(false), from: ui.NewSignal(""), kind: ui.NewSignal(protocol.IssueRelationRelated), query: ui.NewSignal("")}
 }
 
 func renderIssueRelations(st *state.AppState, is *issuesUI, iss *protocol.Issue) {
@@ -56,6 +57,7 @@ func renderIssueRelations(st *state.AppState, is *issuesUI, iss *protocol.Issue)
 		GroupRow("mobile-issue-relate", GroupRowSpec{Title: "Add relation", Chevron: true}).OnClick(func() {
 			mygo.Haptics.Selection()
 			is.relate.query.Set("")
+			is.relate.from.Set(id)
 			is.relate.open.Set(true)
 		})
 	})
@@ -67,6 +69,11 @@ const issueTargetsShown = 40
 
 func renderIssueRelateSheet(st *state.AppState, is *issuesUI) {
 	r := is.relate
+	ui.Watch(is.open.Get, func(id, _ string) {
+		if id != r.from.Peek() {
+			r.open.Set(false)
+		}
+	})
 	Sheet(r.open, SheetSpec{Detents: []float32{0.92}, Title: "Add relation"}, func() {
 		ui.Column().Style(style.Width(style.Fill), style.Gap(16), style.Padding(0, 0, 12, 0), style.NoShrink(true)).Children(func() {
 			renderIssueChips("Kind", r.kind, func() []issueChoiceOf[protocol.IssueRelationKind] {
@@ -84,7 +91,7 @@ func renderIssueRelateSheet(st *state.AppState, is *issuesUI) {
 			sheetInset().Children(func() {
 				ui.Dynamic(func() {
 					_ = st.Track(state.DomainData)
-					id := is.open.Get()
+					id := r.from.Get()
 					targets := issueTargets(st, id, r.query.Get())
 					if len(targets) == 0 {
 						Label(Body, "No other issue matches.", style.Color{}).Style(style.Padding(8, 4))

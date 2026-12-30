@@ -882,8 +882,9 @@ func saveIssueForm(st *state.AppState, is *issuesUI, key string, f *issueForm) {
 		if epoch != st.HubEpoch() {
 			return
 		}
+		shown := is.formSheet.Peek() && is.formFor.Peek() == key
 		done(got)
-		if id == "" {
+		if id == "" && shown { // else the user went on to something else
 			is.open.Set(got.ID)
 		}
 	})

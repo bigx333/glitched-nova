@@ -46,8 +46,7 @@ type issuesPageState struct {
 	NewProject   *ui.Signal[string] // the project the dialog is for, or ""
 
 	// Relation add draft
-	NewRelationTargetID *ui.Signal[string]
-	NewRelationKind     *ui.Signal[protocol.IssueRelationKind]
+	NewRelationKind *ui.Signal[protocol.IssueRelationKind]
 
 	ListScroll   *ui.ScrollState
 	BoardScroll  *ui.ScrollState
@@ -59,25 +58,24 @@ type issuesPageState struct {
 
 func newIssuesPageState() issuesPageState {
 	return issuesPageState{
-		ViewMode:            0,
-		viewModeSig:         ui.NewSignal(0),
-		Search:              ui.NewSignal(""),
-		StateFilter:         ui.NewSignal(""),
-		PriorityFilter:      ui.NewSignal(-1),
-		LabelFilter:         ui.NewSignal(""),
-		SelectedIssueID:     ui.NewSignal(""),
-		Selected:            ui.NewSet[string](),
-		NewModalOpen:        ui.NewSignal(false),
-		NewTitle:            ui.NewSignal(""),
-		NewDesc:             ui.NewSignal(""),
-		NewStateID:          ui.NewSignal(""),
-		NewPriority:         ui.NewSignal(int(protocol.IssuePriorityMedium)),
-		NewAssignee:         ui.NewSignal(""),
-		NewRelationTargetID: ui.NewSignal(""),
-		NewRelationKind:     ui.NewSignal(protocol.IssueRelationRelated),
-		ListScroll:          ui.NewScrollState(),
-		BoardScroll:         ui.NewScrollState(),
-		DetailScroll:        ui.NewScrollState(),
+		ViewMode:        0,
+		viewModeSig:     ui.NewSignal(0),
+		Search:          ui.NewSignal(""),
+		StateFilter:     ui.NewSignal(""),
+		PriorityFilter:  ui.NewSignal(-1),
+		LabelFilter:     ui.NewSignal(""),
+		SelectedIssueID: ui.NewSignal(""),
+		Selected:        ui.NewSet[string](),
+		NewModalOpen:    ui.NewSignal(false),
+		NewTitle:        ui.NewSignal(""),
+		NewDesc:         ui.NewSignal(""),
+		NewStateID:      ui.NewSignal(""),
+		NewPriority:     ui.NewSignal(int(protocol.IssuePriorityMedium)),
+		NewAssignee:     ui.NewSignal(""),
+		NewRelationKind: ui.NewSignal(protocol.IssueRelationRelated),
+		ListScroll:      ui.NewScrollState(),
+		BoardScroll:     ui.NewScrollState(),
+		DetailScroll:    ui.NewScrollState(),
 	}
 }
 
@@ -130,9 +128,6 @@ func ensureIssuesMaps(is *issuesPageState) {
 	}
 	if is.NewAssignee == nil {
 		is.NewAssignee = ui.NewSignal("")
-	}
-	if is.NewRelationTargetID == nil {
-		is.NewRelationTargetID = ui.NewSignal("")
 	}
 	if is.NewRelationKind == nil {
 		is.NewRelationKind = ui.NewSignal(protocol.IssueRelationRelated)
@@ -1061,8 +1056,9 @@ func (p *Pages) renderIssueDetailPanel(st *state.AppState, id string, states *ui
 								}
 							}, func() string { return state.IssueRelationLabel(is.NewRelationKind.Get()) }, pal)
 
-							renderThreadFilterMenu("iss-rel-target", "Target", is.NewRelationTargetID, func(m *ui.Menu) {
-								curTarget := is.NewRelationTargetID.Peek()
+							target := is.Drafts(st, id).Target
+							renderThreadFilterMenu("iss-rel-target", "Target", target, func(m *ui.Menu) {
+								curTarget := target.Peek()
 								hasAny := false
 								for _, other := range st.Issues {
 									if other.ID == id || other.ArchivedAt != nil {
@@ -1072,7 +1068,7 @@ func (p *Pages) renderIssueDetailPanel(st *state.AppState, id string, states *ui
 									oid := other.ID
 									lbl := strings.TrimSpace(other.Code + " " + other.Title)
 									m.Item(lbl).Radio(curTarget == oid).OnClick(func() {
-										is.NewRelationTargetID.Set(oid)
+										target.Set(oid)
 									})
 								}
 								if !hasAny {
@@ -1080,7 +1076,7 @@ func (p *Pages) renderIssueDetailPanel(st *state.AppState, id string, states *ui
 								}
 							}, func() string {
 								st.Track(state.DomainData)
-								tid := is.NewRelationTargetID.Get()
+								tid := target.Get()
 								for _, other := range st.Issues {
 									if other.ID == tid {
 										return nonEmpty(other.Code, other.Title)
@@ -1090,7 +1086,12 @@ func (p *Pages) renderIssueDetailPanel(st *state.AppState, id string, states *ui
 							}, pal)
 
 							subtleActionButton("iss-rel-add-btn", "plus", "Add Relation", false, func() {
-								st.AddIssueRelation(id, is.NewRelationTargetID.Peek(), is.NewRelationKind.Peek(), func() { is.NewRelationTargetID.Set("") })
+								picked := target.Peek()
+								st.AddIssueRelation(id, picked, is.NewRelationKind.Peek(), func() {
+									if target.Peek() == picked {
+										target.Set("")
+									}
+								})
 							}).Disabled(st.AddingIssueRelation(id))
 						})
 					})

@@ -39,7 +39,7 @@ func (s *AppState) AddIssueRelation(id, targetID string, kind protocol.IssueRela
 	}
 	kind = cmp.Or(kind, protocol.IssueRelationRelated)
 	var made protocol.IssueRelation
-	s.issueSending.RunOnHub(s, "relate "+id, func(ctx context.Context, hub Backend) error {
+	s.issueSending.RunOnHub(s, s.ActiveHub.ID+" relate "+id, func(ctx context.Context, hub Backend) error {
 		return hub.Call(ctx, protocol.MethodIssueRelationAdd, protocol.IssueRelationAddParams{IssueID: id, TargetIssueID: targetID, Kind: kind}, &made)
 	}, func(err error) {
 		if err != nil {
@@ -63,7 +63,7 @@ func (s *AppState) AddIssueRelation(id, targetID string, kind protocol.IssueRela
 // AddingIssueRelation reports whether an AddIssueRelation of the issue id is on
 // its way. The result is reactive.
 func (s *AppState) AddingIssueRelation(id string) func() bool {
-	return s.issueSending.Has("relate " + id)
+	return s.issueSending.Has(s.ActiveHub.ID + " relate " + id)
 }
 
 func hasRelation(iss *protocol.Issue, relID string) bool {
@@ -72,7 +72,7 @@ func hasRelation(iss *protocol.Issue, relID string) bool {
 
 // RemoveIssueRelation takes the relation relID off the issue id.
 func (s *AppState) RemoveIssueRelation(id, relID string) {
-	s.issueSending.RunOnHub(s, "unrelate "+relID, func(ctx context.Context, hub Backend) error {
+	s.issueSending.RunOnHub(s, s.ActiveHub.ID+" unrelate "+relID, func(ctx context.Context, hub Backend) error {
 		return hub.Call(ctx, protocol.MethodIssueRelationDelete, protocol.IDParams{ID: relID}, nil)
 	}, func(err error) {
 		if err != nil {
@@ -89,5 +89,5 @@ func (s *AppState) RemoveIssueRelation(id, relID string) {
 // RemovingIssueRelation reports whether a RemoveIssueRelation is on its way.
 // The result is reactive.
 func (s *AppState) RemovingIssueRelation(relID string) func() bool {
-	return s.issueSending.Has("unrelate " + relID)
+	return s.issueSending.Has(s.ActiveHub.ID + " unrelate " + relID)
 }

@@ -634,6 +634,41 @@ func lastToastBody(st *state.AppState) string {
 	return st.Toasts[len(st.Toasts)-1].Body
 }
 
+// A new issue that is saved late doesn't take the user from the issue that they
+// opened since, and the sheet for a relation keeps to the issue it is for.
+func TestLateNewIssueLeavesTheScreen(t *testing.T) {
+	hub, st, sh, tt := issuePhone(t)
+	is := sh.issues
+	openIssueForm(st, is, "")
+	key := is.formFor.Peek()
+	is.forms[key].title.Set("Late")
+	hub.onCreate = func() {
+		is.formSheet.Set(false)
+		is.open.Set("i1")
+		is.relate.from.Set("i1")
+		is.relate.open.Set(true)
+		advanceFrames(tt, 600*time.Millisecond)
+	}
+	saveIssueForm(st, is, key, is.forms[key])
+	advanceFrames(tt, 600*time.Millisecond)
+	if st.FindIssue("new") == nil || is.open.Peek() != "i1" || !is.relate.open.Peek() {
+		t.Fatalf("made %v, on %q, sheet %v", st.FindIssue("new") != nil, is.open.Peek(), is.relate.open.Peek())
+	}
+	tapByLabel(t, tt, "Keep the draft of a comment, CAP-2 · Todo")
+	if len(hub.related) != 1 || hub.related[0].IssueID != "i1" {
+		t.Errorf("related %+v", hub.related)
+	}
+
+	// The sheet goes with its issue.
+	is.relate.open.Set(true)
+	tt.Frame()
+	is.open.Set("i2")
+	tt.Frame()
+	if is.relate.open.Peek() {
+		t.Error("the sheet for i1 is open on i2")
+	}
+}
+
 func TestPhoneIssueRelations(t *testing.T) {
 	hub, st, sh, tt := issuePhone(t)
 	st.Issues[0].Relations = []protocol.IssueRelation{
