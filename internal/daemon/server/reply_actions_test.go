@@ -127,6 +127,17 @@ func TestReplyAction_AgentCreateBindsToReplyAndHydrates(t *testing.T) {
 	if bound.RunID != activeRun || bound.MessageID != activeMsg || bound.State != protocol.ReplyActionStateReady {
 		t.Fatalf("mid-turn action = %+v, want ready on run %s message %s", bound, activeRun, activeMsg)
 	}
+	older, err := f.srv.Store().CreateMessage(ctx, protocol.Message{ThreadID: src.ID, Role: protocol.RoleAssistant, Text: "Before"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	named, err := agent.ReplyActionCreate(ctx, protocol.ReplyActionCreateParams{
+		ThreadID: src.ID, MessageID: older.ID,
+		Actions: []protocol.ReplyActionInput{{Label: "Look again", Prompt: "Look again.", Target: protocol.ReplyActionTargetThread}},
+	})
+	if err != nil || named.Actions[0].MessageID != older.ID || named.Actions[0].RunID != "" {
+		t.Fatalf("mid-turn action of an older reply without a run = %+v, %v", named, err)
+	}
 
 	if _, err := f.full.ThreadStop(ctx, protocol.ThreadStopParams{ThreadID: src.ID}); err != nil {
 		t.Fatalf("ThreadStop: %v", err)

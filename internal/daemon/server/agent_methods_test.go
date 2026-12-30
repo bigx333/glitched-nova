@@ -115,5 +115,15 @@ func TestChildThreadsAskForNoCredentials(t *testing.T) {
 	}
 	wantForbidden(t, "a child's credential card", ask(child.ID, protocol.RequestKindEnvRequest))
 	wantOK(t, "a child's question", ask(child.ID, protocol.RequestKindClarify))
+	// Its machine would take the card, but the hub can't look up whose child it is.
+	at := startTestServer(t)
+	connectTo(t, e.srv, at)
+	far, err := at.Store().CreateThread(ctx, protocol.ThreadCreateParams{Title: "Far", ParentThreadID: "thr_parent", ProviderID: provider.MockDriverID, ModelID: "mock-fast"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ask(far.ID, protocol.RequestKindEnvRequest) == nil {
+		t.Error("the card of a child that the hub doesn't know was taken")
+	}
 	wantOK(t, "its parent's credential card", ask(parent.ID, protocol.RequestKindEnvRequest))
 }

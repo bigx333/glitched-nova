@@ -348,8 +348,14 @@ func (s *Server) holdAgentRPC(ctx context.Context, req protocol.Request) (protoc
 		if err != nil {
 			return req, err
 		}
-		if own := s.agentSelf(ctx); p.Kind == protocol.RequestKindEnvRequest && (own.ParentThreadID != "" || own.Kind == protocol.ThreadKindSubagent) {
-			return req, forbidden("a child thread can't ask the user for credentials; ask the thread that started it")
+		if p.Kind == protocol.RequestKindEnvRequest {
+			own, err := s.store.GetThread(ctx, p.ThreadID)
+			if err != nil {
+				return req, err
+			}
+			if own.ParentThreadID != "" || own.Kind == protocol.ThreadKindSubagent {
+				return req, forbidden("a child thread can't ask the user for credentials; ask the thread that started it")
+			}
 		}
 		held = p
 	case protocol.MethodMemorySave:
