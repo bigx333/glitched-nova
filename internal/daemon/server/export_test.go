@@ -145,6 +145,15 @@ func (s *Server) RememberRemoteThread(threadID, hostID string) {
 	s.rememberRemoteThread(threadID, hostID)
 }
 
+// PublishRemoteHint relays a hint of another machine to the clients.
+func (s *Server) PublishRemoteHint(h protocol.HintEvent) {
+	s.publishRemoteRealtime(protocol.RealtimeEvent{Type: protocol.RealtimeHint, Hint: &h})
+}
+
+func (s *Server) SaveVisualCopy(ctx context.Context, hostID string, a protocol.VisualArtifact, data []byte) error {
+	return s.saveVisualCopy(ctx, hostID, a, data, a.ContentType)
+}
+
 // RemoteThreadHost is the machine that calls about a thread go to.
 func (s *Server) RemoteThreadHost(threadID string) string {
 	s.remoteIndexMu.RLock()

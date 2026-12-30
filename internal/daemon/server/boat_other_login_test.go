@@ -2,8 +2,14 @@ package server_test
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -869,8 +875,34 @@ func TestForgetLeavesTheThreadsOfAFork(t *testing.T) {
 	if err := st.AddWaitingMessage(h.ctx, store.WaitingMessage{HostID: fork.ID, Params: protocol.MessageSendParams{ThreadID: th.ID, Text: "hi", CommandID: "waits"}, Shown: protocol.QueuedMessage{ID: "waits", ThreadID: th.ID}}); err != nil {
 		t.Fatal(err)
 	}
+	events, err := h.cli.SubscribeEvents(h.ctx, protocol.SubscribeEventsParams{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = events.Cancel() }()
+	for h.hub.Engine().Hub().SubscriberCount() == 0 && h.ctx.Err() == nil {
+		time.Sleep(10 * time.Millisecond)
+	}
 	if err := h.hub.ForgetThreadOf(h.ctx, h.hostID, th.ID); err != nil {
 		t.Fatal(err)
+	}
+	h.hub.PublishRemoteHint(protocol.HintEvent{Table: protocol.TableThreads, Op: protocol.HintDelete, EntityID: th.ID, Scopes: protocol.HintScopes{HostID: h.hostID, ThreadID: th.ID}})
+	if err := h.hub.ForgetThreadOf(h.ctx, h.hostID, "only-here"); err != nil {
+		t.Fatal(err)
+	}
+	var told []string
+	for !slices.Contains(told, "delete only-here "+h.hostID) {
+		var ev protocol.RealtimeEvent
+		if ok, err := events.NextContext(h.ctx, &ev); !ok {
+			t.Fatalf("told %q, then %v", told, err)
+		}
+		if ev.Hint != nil && ev.Hint.Table == protocol.TableThreads && (ev.Hint.EntityID == th.ID || ev.Hint.EntityID == "only-here") {
+			told = append(told, fmt.Sprintf("%s %s %s", ev.Hint.Op, ev.Hint.EntityID, ev.Hint.Scopes.HostID))
+		}
+	}
+	moved := "update " + th.ID + " " + fork.ID
+	if want := []string{moved, moved, "delete only-here " + h.hostID}; !slices.Equal(told, want) {
+		t.Errorf("the clients were told %q, want %q", told, want)
 	}
 	if copies, err := st.ListRemoteThreadReplicas(h.ctx, fork.ID); err != nil || len(copies) != 1 {
 		t.Errorf("copies = %+v, %v", copies, err)
@@ -880,6 +912,66 @@ func TestForgetLeavesTheThreadsOfAFork(t *testing.T) {
 	}
 	if left, err := st.WaitingMessages(h.ctx, th.ID); err != nil || len(left) != 1 {
 		t.Errorf("waiting = %+v, %v", left, err)
+	}
+}
+
+// Forgetting a machine must not take the file that a fork is just saving. A copy
+// from before paths had the machine in them is still read, and replaced.
+func TestVisualCopiesHaveAFilePerMachine(t *testing.T) {
+	t.Parallel()
+	h := newLoginHub(t)
+	st := h.hub.Store()
+	data := []byte("<p>hi</p>")
+	a := protocol.VisualArtifact{ID: "vis_a", ThreadID: "th", Kind: protocol.VisualKindHTML, Version: 1, ContentType: "text/html",
+		Bytes: len(data), SHA256: fmt.Sprintf("%x", sha256.Sum256(data)), CreatedAt: time.Now(), UpdatedAt: time.Now()}
+	saved := func(host string) store.RemoteVisualRecord {
+		t.Helper()
+		if err := h.hub.SaveVisualCopy(h.ctx, host, a, data); err != nil {
+			t.Fatal(err)
+		}
+		rec, err := st.GetRemoteVisual(h.ctx, a.ID)
+		if err != nil || rec.HostID != host {
+			t.Fatalf("copy = %+v, %v", rec, err)
+		}
+		if _, err := os.Stat(rec.StoragePath); err != nil {
+			t.Fatal(err)
+		}
+		return *rec
+	}
+	first := saved("original")
+	fork := saved("fork")
+	if first.StoragePath == fork.StoragePath {
+		t.Errorf("both machines save to %s", fork.StoragePath)
+	}
+	if again := saved("fork"); again.StoragePath != fork.StoragePath {
+		t.Errorf("the same copy moved from %s to %s", fork.StoragePath, again.StoragePath)
+	}
+
+	old := fork
+	old.StoragePath = filepath.Join(filepath.Dir(fork.StoragePath), fmt.Sprintf("%s.%.16s.copy", a.ID, a.SHA256))
+	if err := os.Rename(fork.StoragePath, old.StoragePath); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SaveRemoteVisual(h.ctx, old); err != nil {
+		t.Fatal(err)
+	}
+	req, err := http.NewRequestWithContext(h.ctx, http.MethodGet, h.hub.URL()+"/api/visuals/"+a.ID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("X-Nova-Token", h.hub.Tokens().Full)
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _ := io.ReadAll(res.Body)
+	_ = res.Body.Close()
+	if res.StatusCode != http.StatusOK || !strings.Contains(string(got), "hi") {
+		t.Errorf("the old copy: %s, %q", res.Status, got)
+	}
+	saved("fork")
+	if _, err := os.Stat(old.StoragePath); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the old file stays: %v", err)
 	}
 }
 

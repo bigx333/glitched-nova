@@ -3628,6 +3628,7 @@ func (s *Server) publishRemoteRealtime(ev protocol.RealtimeEvent) {
 					s.freshSandboxes.Delete(deletedHostID)
 				}
 				s.forgetRemoteThread(deletedHostID, deletedThreadID)
+				cp = s.threadGone(context.Background(), cp)
 			}
 		} else {
 			if isActiveRemoteRealtimeHint(&cp) && s.isRemoteHost(cp.Scopes.HostID) {

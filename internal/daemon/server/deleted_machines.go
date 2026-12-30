@@ -447,8 +447,20 @@ func (s *Server) forgetThreadOf(ctx context.Context, hostID, id string) error {
 		}
 		s.engine.ReleaseSubagentAncestors(ctx, shadow.ParentThreadID, shadow.ActiveRunID)
 	}
-	s.engine.EmitHint(ctx, protocol.TableThreads, protocol.HintDelete, id, protocol.HintScopes{HostID: hostID, ThreadID: id})
+	s.engine.EmitHintEvent(ctx, s.threadGone(ctx, protocol.HintEvent{
+		Table: protocol.TableThreads, Op: protocol.HintDelete, EntityID: id, Scopes: protocol.HintScopes{HostID: hostID, ThreadID: id},
+	}))
 	return nil
+}
+
+// threadGone is what to tell the clients when a host deleted a thread. They know
+// a thread by its ID alone, so while another machine has it, such as a fork of
+// the sandbox, it only changed its place.
+func (s *Server) threadGone(ctx context.Context, h protocol.HintEvent) protocol.HintEvent {
+	if owner, known := s.knownThreadHost(ctx, h.EntityID); known && owner != h.Scopes.HostID {
+		h.Op, h.Scopes.HostID = protocol.HintUpdate, owner
+	}
+	return h
 }
 
 // threadsDeletedWith returns the threads that go when root is deleted: the
