@@ -423,7 +423,7 @@ func renderIssueScreen(st *state.AppState, s *Shell, id string) {
 
 	scroll := s.screenScroll(st)
 	c := ui.Current()
-	ui.Watch(func() bool { return is.talk.Posting(id) }, func(on, was bool) {
+	ui.Watch(func() bool { return is.talk.Posting(st, id) }, func(on, was bool) {
 		if was && !on {
 			c.Post(func() { scroll.ScrollTo(0, math.MaxFloat32) })
 		}
@@ -592,7 +592,7 @@ func renderIssueComments(s *Shell, id string) {
 }
 
 func renderCommentBox(st *state.AppState, is *issuesUI, id string) {
-	commentBar("mobile-issue-comment", is.talk.Drafts(st, id).Comment, func() bool { return is.talk.Posting(id) }, func() { is.talk.Post(st, id) })
+	commentBar("mobile-issue-comment", is.talk.Drafts(st, id).Comment, func() bool { return is.talk.Posting(st, id) }, func() { is.talk.Post(st, id) })
 }
 
 // commentBar is the row under a screen in which a comment is written.

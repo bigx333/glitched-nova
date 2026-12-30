@@ -208,6 +208,7 @@ func (s *AppState) ShowIssue(iss protocol.Issue) {
 type IssueDrafts struct {
 	Editing       *ui.Signal[bool] // The description is open for editing.
 	Desc, Comment *ui.Signal[string]
+	posting       bool // The comment is on its way, also while another hub is on screen.
 }
 
 // issueOnHub names an issue. Two hubs can have the same one.
@@ -221,14 +222,13 @@ type IssueTalk struct {
 	loading  map[string]bool
 	again    map[string]bool   // changed while they were read
 	problem  map[string]string // why they couldn't be read
-	posting  map[string]bool
 	rev      *ui.Signal[uint64]
 }
 
 func (t *IssueTalk) ensure() {
 	if t.rev == nil {
 		t.Comments, t.loading, t.again = make(map[string][]protocol.IssueComment), make(map[string]bool), make(map[string]bool)
-		t.problem, t.posting, t.rev = make(map[string]string), make(map[string]bool), ui.NewSignal(uint64(0))
+		t.problem, t.rev = make(map[string]string), ui.NewSignal(uint64(0))
 	}
 	if t.drafts == nil {
 		t.drafts = make(map[issueOnHub]*IssueDrafts)
@@ -314,22 +314,22 @@ func (t *IssueTalk) Fetch(s *AppState, id string, changed bool) {
 
 // Posting reports whether a comment on the issue id is on its way. It is
 // reactive.
-func (t *IssueTalk) Posting(id string) bool {
+func (t *IssueTalk) Posting(s *AppState, id string) bool {
 	t.ensure()
 	_ = t.rev.Get()
-	return t.posting[id]
+	return t.Drafts(s, id).posting
 }
 
 // Post sends the comment written about the issue id. The draft goes once the
 // hub has it, and stays if it is refused.
 func (t *IssueTalk) Post(s *AppState, id string) {
-	draft := t.Drafts(s, id).Comment
+	d := t.Drafts(s, id)
+	draft := d.Comment
 	body := strings.TrimSpace(draft.Peek())
-	if body == "" || t.posting[id] || s.Backend == nil {
+	if body == "" || d.posting || s.Backend == nil {
 		return
 	}
-	posting := t.posting
-	posting[id] = true
+	d.posting = true
 	t.touch()
 	var made protocol.IssueComment
 	call, epoch := s.PinHub().Call, s.HubEpoch()
@@ -343,7 +343,9 @@ func (t *IssueTalk) Post(s *AppState, id string) {
 		}
 		return nil
 	}, func(err error) {
-		delete(posting, id)
+		d.posting = false
+		t.ensure()
+		t.touch() // Also for another hub: this one may be back on screen.
 		if err == nil && strings.TrimSpace(draft.Peek()) == body {
 			draft.Set("")
 		}

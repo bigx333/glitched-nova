@@ -1233,7 +1233,7 @@ func (p *Pages) renderIssueDetailPanel(st *state.AppState, id string, states *ui
 						ui.Row().Style(style.Width(style.Fill), style.Justify(style.End)).Children(func() {
 							primaryActionButton("iss-cm-post", "checkmark", "Comment", func() {
 								is.Post(st, id)
-							}).Disabled(func() bool { return is.Posting(id) })
+							}).Disabled(func() bool { return is.Posting(st, id) })
 						})
 					})
 				})

@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"fmt"
 	"slices"
-	"time"
 
 	"glitched-nova/internal/protocol"
 )
@@ -29,22 +28,19 @@ func (f IssueField) copy(to *protocol.Issue, from protocol.Issue) {
 	}
 }
 
-// olderListFor is how long after it a list that was read before a change can
-// still come.
-const olderListFor = time.Minute
-
 // issueEdits are the unanswered changes of an issue. They lie on top of the
-// newest value that the hub gave, in a list or as an answer.
+// newest value that the hub gave, in a list or as an answer. That stays when
+// they are answered, as a list that was read before can still come.
 type issueEdits struct {
 	hub  protocol.Issue
-	came time.Time // when hub did, by this device's clock
 	want map[IssueField]protocol.Issue
 }
 
-// take notes a value from the hub, unless it is older than the one known.
+// take notes a value from the hub, unless it is older than the one known. The
+// hub makes UpdatedAt later with every change.
 func (e *issueEdits) take(iss protocol.Issue) {
-	if !iss.UpdatedAt.Before(e.hub.UpdatedAt) || time.Since(e.came) > olderListFor {
-		e.hub, e.came = iss, time.Now()
+	if !iss.UpdatedAt.Before(e.hub.UpdatedAt) {
+		e.hub = iss
 	}
 }
 
@@ -74,7 +70,7 @@ func (s *AppState) setIssueField(id string, field IssueField, want protocol.Issu
 	}
 	e := s.issueEdits[id]
 	if e == nil {
-		e = &issueEdits{hub: *cur, came: time.Now(), want: make(map[IssueField]protocol.Issue)}
+		e = &issueEdits{hub: *cur, want: make(map[IssueField]protocol.Issue)}
 		if s.issueEdits == nil {
 			s.issueEdits = make(map[string]*issueEdits)
 		}
@@ -118,16 +114,10 @@ func (s *AppState) SetIssues(issues []protocol.Issue) {
 }
 
 func (s *AppState) keepIssueEdits(iss *protocol.Issue) {
-	e := s.issueEdits[iss.ID]
-	if e == nil {
-		return
+	if e := s.issueEdits[iss.ID]; e != nil {
+		e.take(*iss)
+		e.show(iss)
 	}
-	if len(e.want) == 0 && time.Since(e.came) > olderListFor {
-		delete(s.issueEdits, iss.ID)
-		return
-	}
-	e.take(*iss)
-	e.show(iss)
 }
 
 // MoveIssue gives an issue another state. It returns false if there is nothing
@@ -160,17 +150,19 @@ func (s *AppState) ToggleIssueLabel(id, labelID string) bool {
 	return s.setIssueField(id, IssueLabelsField, protocol.Issue{LabelIDs: labels}, protocol.MethodIssueUpdate, protocol.IssueUpdateParams{ID: id, LabelIDs: labels})
 }
 
-// changeIssues has try change each of the issues ids that hasn't what it is
-// changed to yet. It returns how many it changed, that as text (the code of
+// changeIssues has try change a field of each of the issues ids that hasn't what
+// it is changed to yet. It returns how many it changed, that as text (the code of
 // one), and those whose last change is unanswered, which stay as they are.
-func (s *AppState) changeIssues(ids []string, has func(*protocol.Issue) bool, try func(id string) bool) (n int, what string, skipped []string) {
+func (s *AppState) changeIssues(ids []string, field IssueField, has func(*protocol.Issue) bool, try func(id string) bool) (n int, what string, skipped []string) {
 	for _, id := range ids {
 		iss := s.FindIssue(id)
-		if iss == nil || has(iss) {
+		if iss == nil {
 			continue
 		}
-		if !try(id) {
+		if s.IssueChanging(id, field) { // It can still be refused.
 			skipped = append(skipped, id)
+		} else if has(iss) || !try(id) {
+			continue
 		} else if iss = s.FindIssue(id); iss != nil && has(iss) { // else the hub refused already
 			n, what = n+1, cmp.Or(iss.Code, "1 issue")
 		}
@@ -192,7 +184,7 @@ func issueCount(n int) string {
 }
 
 func (s *AppState) moveIssues(ids []string, stateID string) (n int, what string, skipped []string) {
-	return s.changeIssues(ids, func(iss *protocol.Issue) bool { return iss.StateID == stateID }, func(id string) bool { return s.MoveIssue(id, stateID) })
+	return s.changeIssues(ids, IssueStateField, func(iss *protocol.Issue) bool { return iss.StateID == stateID }, func(id string) bool { return s.MoveIssue(id, stateID) })
 }
 
 // MoveIssues gives issues another state and says so. It returns those that it
@@ -207,7 +199,7 @@ func (s *AppState) MoveIssues(ids []string, stateID string) []string {
 
 // SetIssuesPriority gives issues another priority, as MoveIssues does a state.
 func (s *AppState) SetIssuesPriority(ids []string, priority protocol.IssuePriority) []string {
-	n, _, skipped := s.changeIssues(ids, func(iss *protocol.Issue) bool { return iss.Priority == priority }, func(id string) bool { return s.SetIssuePriority(id, priority) })
+	n, _, skipped := s.changeIssues(ids, IssuePriorityField, func(iss *protocol.Issue) bool { return iss.Priority == priority }, func(id string) bool { return s.SetIssuePriority(id, priority) })
 	if n > 0 {
 		s.PushToast(ToastInfo, "Priority updated", "Updated "+issueCount(n))
 	}

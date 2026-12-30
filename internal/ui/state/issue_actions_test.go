@@ -87,15 +87,6 @@ func TestOlderListKeepsTheChange(t *testing.T) {
 	want("before the refusal", "z", "a")
 	(<-answers)()
 	want("after the refusal", "z")
-
-	// Such a list can't come much later, so then the hub is right even if its
-	// clock went back.
-	st.issueEdits["i"].came = time.Now().Add(-2 * olderListFor)
-	st.SetIssues(older())
-	want("a while later", "x")
-	if len(st.issueEdits) != 0 {
-		t.Errorf("kept %v", st.issueEdits)
-	}
 }
 
 // What another client changed between a change and its answer stays, so that
@@ -128,6 +119,10 @@ func TestSeveralIssuesSkipUnanswered(t *testing.T) {
 	st.asyncDispatch = func(func()) {} // no answer
 	st.MoveIssue("i", "done")
 	st.SetIssuePriority("i", protocol.IssuePriorityLow)
+	// That it already looks done doesn't mean that the hub has done it.
+	if skipped := st.MoveIssues([]string{"i"}, "done"); !slices.Equal(skipped, []string{"i"}) || len(st.Toasts) != 1 {
+		t.Errorf("the same change again: skipped %q, toasts %+v", skipped, st.Toasts)
+	}
 	all := []string{"i", "j", "k"}
 	for name, change := range map[string]func([]string) []string{
 		"Archived issues":  st.ArchiveIssues,
@@ -140,6 +135,41 @@ func TestSeveralIssuesSkipUnanswered(t *testing.T) {
 		if n := len(st.Toasts); n != 2 || st.Toasts[0].Title != "Not changed: 1 issue" || st.Toasts[1].Title != name {
 			t.Errorf("%s: toasts %+v", name, st.Toasts)
 		}
+	}
+}
+
+// A comment that is on its way to a hub can't be sent to it again after a look
+// at another one.
+func TestCommentIsPostedOnceAcrossHubs(t *testing.T) {
+	st := NewAppState(BaseBackend{})
+	var talk IssueTalk
+	show := func(hub string) {
+		st.ResetForHubSwitch()
+		st.ActiveHub = HubProfileView{ID: hub}
+		talk = talk.OnlyDrafts()
+	}
+	answers := make(chan func(), 2)
+	st.asyncDispatch = func(f func()) { answers <- f }
+	show("A")
+	talk.Drafts(st, "i").Comment.Set("Hello")
+	talk.Post(st, "i")
+	show("B")
+	if talk.Posting(st, "i") {
+		t.Error("B waits for the answer of A")
+	}
+	show("A")
+	talk.Post(st, "i")
+	if !talk.Posting(st, "i") {
+		t.Fatal("back on A it isn't posting any more")
+	}
+	(<-answers)()
+	select {
+	case <-answers:
+		t.Error("posted twice")
+	case <-time.After(50 * time.Millisecond):
+	}
+	if talk.Posting(st, "i") {
+		t.Error("still posting after the answer")
 	}
 }
 
