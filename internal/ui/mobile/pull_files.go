@@ -166,7 +166,7 @@ func renderPullFiles(st *state.AppState, s *Shell, ps *pullsUI, id string) {
 		ui.List(rows.Get, func(r fileRow) string { return r.f.Path }, func(r fileRow, _ ui.ListRow) {
 			ui.Dynamic(func() { // of the colors
 				view := func() { viewedButton(r.f, func() { ps.ToggleViewed(st, id, r.f.Path) }) }
-				changedFileRow(r.f.Path, r.f.Additions, r.f.Deletions, r.first, r.last, view, func() {
+				changedFileRow(r.f.Path, r.f.Additions, r.f.Deletions, "", r.first, r.last, view, func() {
 					s.openPage(pullsPage, pullPlace(id, pullFile+r.f.Path))
 				})
 			})
@@ -176,8 +176,8 @@ func renderPullFiles(st *state.AppState, s *Shell, ps *pullsUI, id string) {
 }
 
 // changedFileRow is a row of a card of changed files. lead, if any, builds
-// what stands before its name, HitMin wide.
-func changedFileRow(name string, add, del int, first, last bool, lead, open func()) {
+// what stands before its name, HitMin wide. note, if any, is under it.
+func changedFileRow(name string, add, del int, note string, first, last bool, lead, open func()) {
 	cardRow(ui.Column(), first, last).Children(func() {
 		left := ScreenMargin
 		if lead != nil {
@@ -207,6 +207,9 @@ func changedFileRow(name string, add, del int, first, last bool, lead, open func
 					Label(RowTitle, base, style.Color{}).Style(style.MaxLines(2))
 					if dir != "" {
 						Label(Meta, dir, style.Color{}).Style(style.MaxLines(2))
+					}
+					if note != "" {
+						Label(Meta, note, theme.Current().Tone(theme.ToneWarning).Ink)
 					}
 				})
 				changeStat(add, del)
@@ -259,7 +262,9 @@ func renderPullFile(st *state.AppState, ps *pullsUI, id, name string) {
 				changedFileHead(f.DiffFile, ok, func() { viewedButton(f, func() { ps.ToggleViewed(st, id, name) }) })
 			})
 			theme.Divider()
-			changedFileDiff(st, func() (protocol.DiffFile, bool) { f, ok := file(); return f.DiffFile, ok })
+			changedFileDiff(st, func() (protocol.DiffFile, bool) { f, ok := file(); return f.DiffFile, ok }, func(f protocol.DiffFile) *editor.DiffState {
+				return pulls.DiffOf(protocol.PullDiffFile{DiffFile: f}, 0)
+			})
 			key := pulls.FileDraft(id, name)
 			commentBar("mobile-pull-file-comment", ps.Drafts(key).Comment, ps.Commenting(key), func() { ps.PostFileComment(st, id, name) })
 		})
@@ -284,8 +289,9 @@ func changedFileHead(f protocol.DiffFile, changed bool, lead func()) {
 	})
 }
 
-// changedFileDiff shows the diff of a file, in one column: two don't fit.
-func changedFileDiff(st *state.AppState, file func() (protocol.DiffFile, bool)) {
+// changedFileDiff shows the diff of a file, as view makes it, in one column:
+// two don't fit.
+func changedFileDiff(st *state.AppState, file func() (protocol.DiffFile, bool), view func(protocol.DiffFile) *editor.DiffState) {
 	type shown struct {
 		path, old, new, patch string
 		binary, ok            bool
@@ -304,8 +310,9 @@ func changedFileDiff(st *state.AppState, file func() (protocol.DiffFile, bool)) 
 				EmptyState(theme.EmptyStateSpec{Icon: "doc.text", Title: "No text to show", Body: "It is empty, binary or too large."})
 				return
 			}
-			d := pulls.DiffOf(protocol.PullDiffFile{DiffFile: protocol.DiffFile{Path: t.path, OldContent: t.old, NewContent: t.new, Patch: t.patch}}, max(st.Preferences.CodeFontSize, 12))
-			d.Layout = editor.DiffUnified
+			d := view(protocol.DiffFile{Path: t.path, OldContent: t.old, NewContent: t.new, Patch: t.patch})
+			d.Font, d.LineHeight = editor.Font{Family: "monospace", Size: max(st.Preferences.CodeFontSize, 12)}, 1.45
+			d.Layout, d.Wrap = editor.DiffUnified, true
 			editor.DiffView(d).Key("mobile-file-diff").Style(style.Width(style.Fill), style.Height(style.Fill))
 		})
 	})

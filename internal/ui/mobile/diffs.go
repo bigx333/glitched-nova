@@ -37,17 +37,19 @@ const (
 	diffsScope  = "scope"
 	diffsCommit = "commit"
 	diffsPR     = "pr"
+	diffsNote   = "comment"
 )
 
 // diffsUI is what the page keeps of each thread.
 type diffsUI struct {
 	threads map[string]*panes.Changes
+	reviews map[string]*panes.DiffReview
 	sheets  map[string]*ui.Signal[bool]
 }
 
 func newDiffsUI() *diffsUI {
-	return &diffsUI{threads: make(map[string]*panes.Changes), sheets: map[string]*ui.Signal[bool]{
-		diffsScope: ui.NewSignal(false), diffsCommit: ui.NewSignal(false), diffsPR: ui.NewSignal(false),
+	return &diffsUI{threads: make(map[string]*panes.Changes), reviews: make(map[string]*panes.DiffReview), sheets: map[string]*ui.Signal[bool]{
+		diffsScope: ui.NewSignal(false), diffsCommit: ui.NewSignal(false), diffsPR: ui.NewSignal(false), diffsNote: ui.NewSignal(false),
 	}}
 }
 
@@ -58,6 +60,15 @@ func (d *diffsUI) of(threadID string) *panes.Changes {
 		d.threads[threadID] = ch
 	}
 	return ch
+}
+
+func (d *diffsUI) review(threadID string) *panes.DiffReview {
+	r := d.reviews[threadID]
+	if r == nil {
+		r = panes.NewDiffReview()
+		d.reviews[threadID] = r
+	}
+	return r
 }
 
 func (d *diffsUI) sheetOpen() bool {
@@ -74,6 +85,7 @@ func (d *diffsUI) onlyDrafts() any {
 	for id, ch := range d.threads {
 		next.threads[id] = ch.OnlyDrafts()
 	}
+	next.reviews = d.reviews // all of it is the user's own
 	return next
 }
 
@@ -100,10 +112,11 @@ func renderDiffsPage(st *state.AppState, s *Shell, id string) {
 		}
 	})
 	if one {
-		renderDiffsFile(st, ch, file)
+		renderDiffsFile(st, s, d, ch, threadID, file)
 		return
 	}
-	files := ui.NewMemoFunc(func() []diffsRow { _ = ch.Rev.Get(); return diffsRows(ch.Files) }, slices.Equal)
+	review := d.review(threadID)
+	files := ui.NewMemoFunc(func() []diffsRow { _, _ = ch.Rev.Get(), review.CommentsRev(); return diffsRows(ch.Files, review) }, slices.Equal)
 	pulling := ui.NewSignal(false)
 	ui.Watch(ch.Loading.Get, func(now, _ bool) {
 		if !now {
@@ -118,7 +131,7 @@ func renderDiffsPage(st *state.AppState, s *Shell, id string) {
 			ui.Box().Style(style.Grow(1), style.Basis(0), style.Width(style.Fill)).Children(func() {
 				ui.List(files.Get, func(r diffsRow) string { return r.path }, func(r diffsRow, _ ui.ListRow) {
 					ui.Dynamic(func() { // of the colors
-						changedFileRow(r.path, r.add, r.del, r.first, r.last, nil, func() { s.openPage(diffsPage, threadID+"?"+r.path) })
+						changedFileRow(r.path, r.add, r.del, r.note, r.first, r.last, nil, func() { s.openPage(diffsPage, threadID+"?"+r.path) })
 					})
 				}).Key("mobile-diffs-files").TrackScroll(s.screenScroll(st)).PullToRefresh(pulling, refresh).
 					Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(4, ScreenMargin, 24, ScreenMargin))
@@ -143,13 +156,20 @@ func renderDiffsPage(st *state.AppState, s *Shell, id string) {
 type diffsRow struct {
 	path        string
 	add, del    int
+	note        string
 	first, last bool
 }
 
-func diffsRows(files []protocol.DiffFile) []diffsRow {
+func diffsRows(files []protocol.DiffFile, review *panes.DiffReview) []diffsRow {
 	out := make([]diffsRow, len(files))
 	for i, f := range files {
-		out[i] = diffsRow{f.Path, f.Additions, f.Deletions, i == 0, i == len(files)-1}
+		note := ""
+		if n := review.QueuedIn(f.Path); n == 1 {
+			note = "1 queued comment"
+		} else if n > 1 {
+			note = fmt.Sprintf("%d queued comments", n)
+		}
+		out[i] = diffsRow{f.Path, f.Additions, f.Deletions, note, i == 0, i == len(files)-1}
 	}
 	return out
 }
@@ -232,6 +252,7 @@ func renderDiffsEmpty(st *state.AppState, ch *panes.Changes, threadID string, as
 func renderDiffsBar(st *state.AppState, d *diffsUI, ch *panes.Changes, threadID string, asleep func() bool) {
 	ui.Column().Style(style.Width(style.Fill), style.NoShrink(true), style.Background(func() style.Color { return theme.Current().Panel })).Children(func() {
 		theme.Divider()
+		renderQueuedReview(st, d.review(threadID), threadID)
 		ui.Dynamic(func() {
 			busy, label := ch.Busy.Get(), ch.BusyLabel.Get()
 			off := busy || asleep()
@@ -354,25 +375,5 @@ func renderDiffsPRSheet(st *state.AppState, open *ui.Signal[bool], ch *panes.Cha
 				})
 			})
 		})
-	})
-}
-
-func renderDiffsFile(st *state.AppState, ch *panes.Changes, name string) {
-	file := func() (protocol.DiffFile, bool) {
-		_ = ch.Rev.Get()
-		if i := slices.IndexFunc(ch.Files, func(f protocol.DiffFile) bool { return f.Path == name }); i >= 0 {
-			return ch.Files[i], true
-		}
-		return protocol.DiffFile{Path: name}, false
-	}
-	ui.Column().Key("mobile-diffs-file").Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
-		ui.Dynamic(func() {
-			f, ok := file()
-			changedFileHead(f, ok, nil)
-		})
-		theme.Divider()
-		ui.Show(func() bool { return ch.Loaded.Get() || ch.Err.Get() != "" }, func() {
-			changedFileDiff(st, file)
-		}, func() { phoneLoading("Loading the changes…") })
 	})
 }

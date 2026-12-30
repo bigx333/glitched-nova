@@ -369,6 +369,20 @@ func diffsScenes() []mobileScene {
 		}
 		scene("list", "", nil)
 		scene("file", "?"+phoneDiffFiles()[0].Path, nil)
+		queued := func(g *mobileGallery, _ *diffsHub, d *diffsUI) {
+			r, name := d.review(galChat), phoneDiffFiles()[0].Path
+			for _, text := range []string{"The list should keep its place when the hub changes too, not only when the user comes back.", "Name it."} {
+				r.StartAtTop(name)
+				r.Draft().Set(text)
+				r.Queue()
+			}
+		}
+		scene("queued", "?"+phoneDiffFiles()[0].Path, queued)
+		scene("queued-list", "", queued)
+		scene("comment", "?"+phoneDiffFiles()[0].Path, func(g *mobileGallery, h *diffsHub, d *diffsUI) {
+			d.review(galChat).StartAtTop(phoneDiffFiles()[0].Path)
+			sheet(diffsNote, 336)(g, h, d)
+		})
 		scene("commit", "", sheet(diffsCommit, 336))
 		scene("pr", "", sheet(diffsPR, 336))
 		if w != galWidth {

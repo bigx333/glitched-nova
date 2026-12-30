@@ -10,6 +10,7 @@ import (
 	"github.com/egoist/mygo/ui/editor"
 	"github.com/google/uuid"
 
+	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
 )
 
@@ -149,9 +150,10 @@ type DiffReview struct {
 	fileDiffs map[string]*editor.DiffState
 	// filePatches holds the patch of each file whose view was made with
 	// SetPatch (hunks only), to map view lines to file lines.
-	filePatches map[string]*editor.FilePatch
-	shown       func() string // the path of the file on screen
-	draftHeight float32       // the room of the draft among the lines, 0 if it isn't there
+	filePatches   map[string]*editor.FilePatch
+	shown         func() string // the path of the file on screen
+	draftHeight   float32       // the room of the draft among the lines, 0 if it isn't there
+	commentHeight float32       // the room of any other comment there
 
 	commenting     *ui.Signal[bool]
 	commentPath    *ui.Signal[string]
@@ -172,15 +174,80 @@ type DiffReview struct {
 
 func NewDiffReview() *DiffReview {
 	return &DiffReview{
-		fileDiffs:    make(map[string]*editor.DiffState),
-		filePatches:  make(map[string]*editor.FilePatch),
-		shown:        func() string { return "" },
-		commenting:   ui.NewSignal(false),
-		commentPath:  ui.NewSignal(""),
-		commentRange: ui.NewSignal(editor.DiffLineRange{}),
-		commentDraft: ui.NewSignal(""),
-		commentsRev:  ui.NewSignal(uint64(0)),
+		fileDiffs:     make(map[string]*editor.DiffState),
+		filePatches:   make(map[string]*editor.FilePatch),
+		shown:         func() string { return "" },
+		commentHeight: 54,
+		commenting:    ui.NewSignal(false),
+		commentPath:   ui.NewSignal(""),
+		commentRange:  ui.NewSignal(editor.DiffLineRange{}),
+		commentDraft:  ui.NewSignal(""),
+		commentsRev:   ui.NewSignal(uint64(0)),
 	}
+}
+
+// CommentsRev changes with the comments.
+func (ds *DiffReview) CommentsRev() uint64 { return ds.commentsRev.Get() }
+
+// Draft is the text of the comment being written.
+func (ds *DiffReview) Draft() *ui.Signal[string] { return ds.commentDraft }
+
+// DraftPlace names the file and the lines that the comment being written is
+// about.
+func (ds *DiffReview) DraftPlace() string {
+	return ds.commentPath.Get() + ":" + formatLineRanges(spanRanges(ds.commentSpans, ds.commentRange.Get()))
+}
+
+// OneColumn makes the view of f's diff in one column, with the comments on its
+// lines, each as high as height. The comment being written isn't among them.
+// The view is the file's until the next one is made.
+func (ds *DiffReview) OneColumn(f protocol.DiffFile, height float32) *editor.DiffState {
+	d, patch := newFileDiffState(f, editor.DiffUnified, true)
+	ds.fileDiffs[f.Path], ds.filePatches[f.Path] = d, patch
+	ds.shown, ds.commentHeight = func() string { return f.Path }, height
+	if ds.commentPath.Peek() == f.Path {
+		ds.placeDraft()
+	}
+	ds.syncAnnotations(f.Path)
+	return d
+}
+
+// Lines names the file's lines that r of path's diff view shows.
+func (ds *DiffReview) Lines(path string, r editor.DiffLineRange) string {
+	return formatLineRanges(ds.fileRanges(path, r))
+}
+
+// Quote is those lines as "Add to chat" quotes them, or "".
+func (ds *DiffReview) Quote(path string, r editor.DiffLineRange) string {
+	return diffSelectionQuote(path, ds.selectionSpans(path, r))
+}
+
+// StartAtTop is Start on the first line, unless a comment on the file was begun
+// already: that one goes on where it is.
+func (ds *DiffReview) StartAtTop(path string) {
+	if !ds.commenting.Peek() || ds.commentPath.Peek() != path || strings.TrimSpace(ds.commentDraft.Peek()) == "" {
+		ds.Start(path, ds.headerCommentRange(path))
+	}
+}
+
+// DiffComment is a comment that shows among the lines.
+type DiffComment struct {
+	ID, Body, Lines string
+	Queued          bool // for a review; else it is sent
+}
+
+// CommentAt returns the comment that a shows, if it is still there.
+func (ds *DiffReview) CommentAt(a editor.DiffAnnotation) (DiffComment, bool) {
+	key, _ := a.Key.(string)
+	kind, id, _ := strings.Cut(key, ":")
+	from := ds.postedComments
+	if kind == "queued" {
+		from = ds.queuedComments
+	}
+	if i := slices.IndexFunc(from, func(cm diffCommentItem) bool { return cm.ID == id }); i >= 0 {
+		return DiffComment{id, from[i].Body, from[i].lineBadge(), kind == "queued"}, true
+	}
+	return DiffComment{}, false
 }
 
 // Start opens the comment on lines r of path's diff view.
@@ -324,7 +391,7 @@ func (ds *DiffReview) syncAnnotations(filePath string) {
 			anns = append(anns, editor.DiffAnnotation{
 				Side:   cm.Side,
 				Line:   ds.anchorOf(cm),
-				Height: 54,
+				Height: ds.commentHeight,
 				Key:    "posted:" + cm.ID,
 			})
 		}
@@ -334,7 +401,7 @@ func (ds *DiffReview) syncAnnotations(filePath string) {
 			anns = append(anns, editor.DiffAnnotation{
 				Side:   cm.Side,
 				Line:   ds.anchorOf(cm),
-				Height: 54,
+				Height: ds.commentHeight,
 				Key:    "queued:" + cm.ID,
 			})
 		}
@@ -398,7 +465,25 @@ func (ds *DiffReview) Remove(id string) {
 	ds.bumpComments()
 }
 
-func (ds *DiffReview) queuedCountForFile(path string) int {
+// Queued returns how many comments are queued, and says so.
+func (ds *DiffReview) Queued() (n int, summary string) {
+	n = len(ds.queuedComments)
+	files := make(map[string]struct{}, n)
+	for _, cm := range ds.queuedComments {
+		files[cm.Path] = struct{}{}
+	}
+	summary = fmt.Sprintf("%d queued inline comments", n)
+	if n == 1 {
+		summary = "1 queued inline comment"
+	}
+	if len(files) > 1 {
+		summary = fmt.Sprintf("%s across %d files", summary, len(files))
+	}
+	return n, summary
+}
+
+// QueuedIn returns how many comments are queued about the file path.
+func (ds *DiffReview) QueuedIn(path string) int {
 	n := 0
 	for _, cm := range ds.queuedComments {
 		if cm.Path == path {

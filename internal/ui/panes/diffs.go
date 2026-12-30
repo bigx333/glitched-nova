@@ -556,18 +556,7 @@ func (m *Manager) renderDiffs(st *state.AppState, threadID string, tab state.Pan
 }
 
 func renderQueuedReviewStrip(m *Manager, st *state.AppState, ds *diffsPaneState, threadID, key string) {
-	n := len(ds.queuedComments)
-	files := make(map[string]struct{}, n)
-	for _, cm := range ds.queuedComments {
-		files[cm.Path] = struct{}{}
-	}
-	summary := fmt.Sprintf("%d queued inline comments", n)
-	if n == 1 {
-		summary = "1 queued inline comment"
-	}
-	if len(files) > 1 {
-		summary = fmt.Sprintf("%s across %d files", summary, len(files))
-	}
+	n, summary := ds.Queued()
 
 	ui.Row().Key("diff-review-strip-"+key).
 		Style(style.Width(style.Fill), style.Padding(theme.Space6, theme.Space8), style.Align(style.Center), style.Gap(theme.Space8), style.NoShrink(true)).
@@ -832,7 +821,7 @@ func renderDiffFileSidebar(ds *diffsPaneState, key string) {
 										theme.Label(theme.Small, dir, style.Color{}).Style(style.SingleLine(true))
 									}
 								})
-								if qCount := ds.queuedCountForFile(file.Path); qCount > 0 {
+								if qCount := ds.QueuedIn(file.Path); qCount > 0 {
 									theme.TonalChip(theme.ToneWarning, fmt.Sprintf("%d", qCount))
 								}
 								diffStat(file.Additions, file.Deletions)

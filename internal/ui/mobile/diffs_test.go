@@ -35,6 +35,9 @@ func (h *diffsHub) Call(ctx context.Context, method string, params, result any) 
 	case protocol.GitCommitParams:
 		h.done, h.files = append(h.done, p), nil
 		return copyJSON(protocol.GitCommitResult{SHA: "0123456789"}, result)
+	case protocol.GitRevertParams:
+		h.done = append(h.done, p)
+		return copyJSON(protocol.GitRevertResult{Undo: "undo-1"}, result)
 	case protocol.GitPushParams, protocol.PRCreateParams:
 		h.done = append(h.done, p)
 		return nil
