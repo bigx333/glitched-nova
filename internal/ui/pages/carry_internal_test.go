@@ -77,12 +77,12 @@ func TestWhatTheHubRefusesGoesBack(t *testing.T) {
 		do func()
 		ok func() bool
 	}{
-		"issue state":     {func() { moveIssueToState(st, "i", "done", "Done") }, func() bool { return st.Issues[0].StateID == "todo" }},
+		"issue state":     {func() { st.MoveIssues([]string{"i"}, "done") }, func() bool { return st.Issues[0].StateID == "todo" }},
 		"automation off":  {func() { as.Toggle(st, "two", false) }, func() bool { return st.Automations[1].Enabled }},
 		"automation gone": {func() { as.Delete(st, "one") }, func() bool { return len(st.Automations) == 2 && st.Automations[0].ID == "one" }},
-		"issue priority":  {func() { setIssuePriority(st, "i", protocol.IssuePriorityHigh) }, func() bool { return st.Issues[0].Priority == protocol.IssuePriorityLow }},
-		"issue label off": {func() { toggleIssueLabel(st, "i", "a") }, func() bool { return slices.Equal(st.Issues[0].LabelIDs, []string{"a"}) }},
-		"issue label on":  {func() { toggleIssueLabel(st, "i", "b") }, func() bool { return slices.Equal(st.Issues[0].LabelIDs, []string{"a"}) }},
+		"issue priority":  {func() { st.SetIssuePriority("i", protocol.IssuePriorityHigh) }, func() bool { return st.Issues[0].Priority == protocol.IssuePriorityLow }},
+		"issue label off": {func() { st.ToggleIssueLabel("i", "a") }, func() bool { return slices.Equal(st.Issues[0].LabelIDs, []string{"a"}) }},
+		"issue label on":  {func() { st.ToggleIssueLabel("i", "b") }, func() bool { return slices.Equal(st.Issues[0].LabelIDs, []string{"a"}) }},
 		"skill":           {func() { toggleSkill(st, "sk") }, func() bool { return st.Skills[0].Enabled }},
 		"viewed file":     {func() { ps.ToggleViewed(st, "pr", "a.go") }, func() bool { return !ps.DiffFiles["pr"][0].Viewed }},
 		"order of states": {func() { swapIssueStates(st, 0, 1) }, func() bool { return st.IssueStates[0].ID == "x" }},
@@ -571,4 +571,71 @@ func (b *deadlineBackend) Call(ctx context.Context, method string, _, result any
 		res.Candidates = []protocol.ImportCandidate{{ID: "c", Title: "Old session"}}
 	}
 	return nil
+}
+
+// The menus of an issue are off while the hub has yet to answer to their last
+// choice: a second one would do nothing.
+// Archive leaves the issue selected that it skips, as its last change is
+// unanswered.
+func TestSkippedIssuesStaySelected(t *testing.T) {
+	bk := &hookBackend{}
+	st, pg, tt := newHookEnv(t, bk)
+	st.IssueStates = []protocol.IssueState{{ID: "todo", Name: "Todo"}, {ID: "no", Name: "Canceled", Category: protocol.IssueCategoryCanceled}}
+	st.Issues = []protocol.Issue{{ID: "i", Title: "One", StateID: "no"}, {ID: "j", Title: "Two", StateID: "todo"}}
+	st.Navigate(state.Route{Kind: state.RouteIssues})
+	pg.Issues.SetViewMode(0)
+	pg.Issues.Selected.Add("i")
+	pg.Issues.Selected.Add("j")
+	st.Touch(state.DomainData)
+	tt.Frame()
+	bk.call = func(string, any, any) error {
+		bk.call = func(string, any, any) error { return nil }
+		tt.Frame()
+		if err := tt.Click("Archive"); err != nil {
+			t.Fatal(err)
+		}
+		return nil
+	}
+	st.MoveIssue("i", "todo")
+	if !pg.Issues.Selected.PeekHas("i") || pg.Issues.Selected.PeekHas("j") || st.FindIssue("j").StateID != "no" {
+		t.Errorf("i selected %v, j %v; issues %+v", pg.Issues.Selected.PeekHas("i"), pg.Issues.Selected.PeekHas("j"), st.Issues)
+	}
+}
+
+func TestIssueMenusAreOffWhileSaving(t *testing.T) {
+	bk := &hookBackend{}
+	st, pg, tt := newHookEnv(t, bk)
+	st.IssueStates = []protocol.IssueState{{ID: "todo", Name: "Todo"}, {ID: "done", Name: "Done"}}
+	st.IssueLabels = []protocol.IssueLabel{{ID: "a", Name: "Bug"}}
+	st.Issues = []protocol.Issue{{ID: "i", Title: "Fix it", StateID: "todo"}}
+	st.Navigate(state.Route{Kind: state.RouteIssues})
+	pg.Issues.SelectedIssueID.Set("i")
+	st.Touch(state.DomainData)
+	tt.Frame()
+	off := func(name string) bool {
+		t.Helper()
+		tt.Frame()
+		a, ok := tt.AccessByRole(ui.RoleMenuButton, name)
+		if !ok {
+			t.Fatalf("no menu %q; texts %q", name, tt.Texts())
+		}
+		return a.Disabled
+	}
+	for name, change := range map[string]func(){
+		"State: Done":    func() { st.MoveIssue("i", "done") },
+		"Priority: High": func() { st.SetIssuePriority("i", protocol.IssuePriorityHigh) },
+		"Labels":         func() { st.ToggleIssueLabel("i", "a") },
+	} {
+		asked := false
+		bk.call = func(string, any, any) error {
+			if asked = true; !off(name) {
+				t.Errorf("%s is on while it saves", name)
+			}
+			return nil
+		}
+		change()
+		if !asked || off(name) {
+			t.Errorf("%s: asked %v, and off after the answer", name, asked)
+		}
+	}
 }

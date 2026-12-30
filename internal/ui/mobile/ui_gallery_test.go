@@ -271,6 +271,9 @@ func issuesScene(issues []protocol.Issue, then func(*mobileGallery)) func(*mobil
 			{ID: "c2", Author: "local", Body: "Please fix it before the next build.\n\n- Keep the scroll position\n- Check the light theme", CreatedAt: now.Add(-4 * time.Minute)},
 		}}}
 		g.st.Issues, g.st.IssueStates = issues, phoneIssueStates()
+		if slices.ContainsFunc(issues, func(iss protocol.Issue) bool { return len(iss.LabelIDs) > 0 }) {
+			g.st.IssueLabels = phoneIssueLabels()
+		}
 		g.sh.ActiveTab = TabIssues
 		g.sh.Sync()
 		g.settle()
@@ -426,6 +429,16 @@ func galIssues(n int) []protocol.Issue {
 			Description:     "Scrolling the inbox drops frames while the crew works.\n\n1. Start a Captain with **six** crew threads\n2. Scroll the inbox\n\nExpected: it stays smooth. `renderThreadRow` runs for every row.",
 			LinkedThreadIDs: []string{galChat}, LinkedPRURLs: []string{"https://github.com/acme/glitched-nova/pull/244"},
 		})
+	}
+	return out
+}
+
+// galLabeled are issues with labels, once and twice.
+func galLabeled(n int) []protocol.Issue {
+	out := galIssues(n)
+	for i := range out {
+		out[i].LabelIDs = []string{"bug", "ui"}[:1+i%2]
+		out[i].UpdatedAt = time.Now().Add(-3 * time.Hour)
 	}
 	return out
 }
@@ -838,7 +851,7 @@ func mobileGalleryScenes() []mobileScene {
 			g.tt.Resize(320, 640)
 			g.tt.SetInsets(47, 0, 300, 0)
 			openGalIssue(g)
-			g.sh.issues.talk.Drafts("i0").Comment.Set("It also happens on a narrow phone, with the keyboard open.")
+			g.sh.issues.talk.Drafts(g.st, "i0").Comment.Set("It also happens on a narrow phone, with the keyboard open.")
 		})},
 		{name: "issue-refused", setup: issuesScene(galIssues(2), func(g *mobileGallery) {
 			openGalIssue(g)
@@ -849,13 +862,33 @@ func mobileGalleryScenes() []mobileScene {
 			openGalIssue(g)
 			g.sh.issues.stateSheet.Set(true)
 		})},
+		{name: "issue-priority-sheet", setup: issuesScene(galLabeled(2), func(g *mobileGallery) {
+			openGalIssue(g)
+			g.sh.issues.prioritySheet.Set(true)
+		})},
+		{name: "issue-labels-sheet", setup: issuesScene(galLabeled(2), func(g *mobileGallery) {
+			openGalIssue(g)
+			g.sh.issues.labelsSheet.Set(true)
+		})},
+		{name: "issue-labels-320", setup: issuesScene(galLabeled(2), func(g *mobileGallery) {
+			g.tt.Resize(320, 640)
+			openGalIssue(g)
+		})},
+		{name: "issues-labels-320", setup: issuesScene(galLabeled(4), func(g *mobileGallery) { g.tt.Resize(320, 640) })},
+		{name: "issues-filter-320", setup: issuesScene(galLabeled(4), func(g *mobileGallery) {
+			g.tt.Resize(320, 640)
+			g.sh.issues.filters.label.Set("bug")
+			g.sh.issues.filters.priority.Set(int(protocol.IssuePriorityHigh))
+			g.sh.issues.filters.open.Set(true)
+		})},
+		{name: "issues-filtered", setup: issuesScene(galLabeled(4), func(g *mobileGallery) { g.sh.issues.filters.label.Set("bug") })},
 		{name: "issue-new", setup: issuesScene(galIssues(2), func(g *mobileGallery) { openIssueForm(g.st, g.sh.issues, "") })},
 		{name: "issue-edit-keyboard", setup: issuesScene(galIssues(2), func(g *mobileGallery) {
 			g.tt.Resize(320, 640)
 			g.tt.SetInsets(47, 0, 300, 0)
 			openGalIssue(g)
 			openIssueForm(g.st, g.sh.issues, "i0")
-			g.sh.issues.forms["i0"].problem.Set("The hub refused the change.")
+			g.sh.issues.forms[g.sh.issues.formFor.Peek()].problem.Set("The hub refused the change.")
 		})},
 		{name: "more", setup: openTab(TabMore)},
 		{name: "machines", setup: openMachines},
