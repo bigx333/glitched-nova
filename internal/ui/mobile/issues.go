@@ -368,8 +368,14 @@ func issuePriorityIcon(pr protocol.IssuePriority) {
 
 // refreshIssues reads the issues anew, as the list is pulled down.
 func refreshIssues(st *state.AppState, is *issuesUI) {
+	readIssues(st, func() { is.refreshing.Set(false) })
+}
+
+// readIssues reads the issues of the hub on screen, and calls done unless
+// there is another one by then.
+func readIssues(st *state.AppState, done func()) {
 	if st.Backend == nil {
-		is.refreshing.Set(false)
+		done()
 		return
 	}
 	var res protocol.IssueListResult
@@ -393,7 +399,7 @@ func refreshIssues(st *state.AppState, is *issuesUI) {
 		if epoch != st.HubEpoch() {
 			return
 		}
-		is.refreshing.Set(false)
+		done()
 		if err != nil {
 			st.PushToast(state.ToastError, "Issues not refreshed", err.Error())
 			return

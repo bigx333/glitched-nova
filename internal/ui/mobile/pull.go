@@ -66,18 +66,26 @@ func renderPull(st *state.AppState, s *Shell, ps *pullsUI, id string) {
 		return nil
 	}, slices.Equal)
 	ui.Show(func() bool { return pull() != nil }, func() {
-		// Made here, so that scrolling away from them doesn't drop them.
-		var files *artifacts.List
-		if q, ok := artifacts.OfPull(ui.Untrack(pull)); ok {
-			files = artifacts.NewList(st, q)
-		}
+		// Kept here, so that scrolling away from them doesn't drop them.
+		files := ui.NewSignal[*artifacts.List](nil)
+		c := ui.Current()
+		ui.DynamicOn(func() protocol.ArtifactListParams {
+			q, _ := artifacts.OfPull(pull())
+			return q
+		}, func(q protocol.ArtifactListParams) {
+			var list *artifacts.List
+			if q.PRNumber > 0 {
+				list = artifacts.NewList(st, q)
+			}
+			c.Post(func() { files.Set(list) })
+		})
 		ui.Column().Key("mobile-pull").Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
 			ui.Box().Style(style.Grow(1), style.Basis(0), style.Width(style.Fill)).Children(func() {
 				ui.List(parts.Get, func(p pullPart) string { return p.key }, func(p pullPart, _ ui.ListRow) {
 					ui.Dynamic(func() {
 						_ = ps.CommentsRev.Get()
 						if pr := pull(); pr != nil {
-							renderPullPart(st, s, ps, pr, files, p)
+							renderPullPart(st, s, ps, pr, files.Get, p)
 						}
 					})
 				}).Key("mobile-pull-scroll").TrackScroll(s.screenScroll(st)).
@@ -105,7 +113,7 @@ func renderPullMissing(st *state.AppState) {
 	EmptyState(theme.EmptyStateSpec{Icon: "arrow.triangle.pull", Title: "This pull request isn't here", Body: "The lists of this hub's projects don't have it."})
 }
 
-func renderPullPart(st *state.AppState, s *Shell, ps *pullsUI, pr *protocol.PullRequest, files *artifacts.List, p pullPart) {
+func renderPullPart(st *state.AppState, s *Shell, ps *pullsUI, pr *protocol.PullRequest, filesOf func() *artifacts.List, p pullPart) {
 	section := func(title string, n int) {
 		count := ""
 		if n > 0 {
@@ -137,6 +145,7 @@ func renderPullPart(st *state.AppState, s *Shell, ps *pullsUI, pr *protocol.Pull
 			Label(Body, "No description.", theme.Current().TextMuted)
 		}
 	case "artifacts":
+		files := filesOf()
 		if files == nil {
 			return
 		}

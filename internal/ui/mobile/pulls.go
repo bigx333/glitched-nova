@@ -177,14 +177,7 @@ func renderPullList(st *state.AppState, s *Shell, ps *pullsUI) {
 				if len(items.Get()) == 0 {
 					return // The empty state says it.
 				}
-				if issuesOffline(st) {
-					Notice(theme.ToneWarning, "Not connected to the hub. This list may be out of date.")
-				} else if why := lists.Get().Problem; why != "" {
-					Notice(theme.ToneDanger, "Some lists couldn't be loaded. "+why)
-				}
-				if gone := lists.Get().Missing; gone != "" {
-					Notice(theme.ToneWarning, gone)
-				}
+				pullListNotices(st, lists.Get())
 			})
 		})
 		ui.Show(func() bool { return len(items.Get()) > 0 }, func() {
@@ -213,6 +206,18 @@ func renderPullList(st *state.AppState, s *Shell, ps *pullsUI) {
 		})
 		addButton("mobile-pulls-add", "New pull request", func() { s.openPage(pullsPage, pullPlace("", pullNew)) })
 	})
+}
+
+// pullListNotices says what the lists on screen may lack.
+func pullListNotices(st *state.AppState, ls pulls.ListState) {
+	if issuesOffline(st) {
+		Notice(theme.ToneWarning, "Not connected to the hub. This list may be out of date.")
+	} else if why := ls.Problem; why != "" {
+		Notice(theme.ToneDanger, "Some lists couldn't be loaded. "+why)
+	}
+	if gone := ls.Missing; gone != "" {
+		Notice(theme.ToneWarning, gone)
+	}
 }
 
 func renderPullsEmpty(st *state.AppState, ps *pullsUI, ls pulls.ListState, refresh func()) {
