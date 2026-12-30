@@ -34,7 +34,7 @@ func TestMobileContextMeter(t *testing.T) {
 	sh.openThread(st, "th-1")
 	tt.Frame()
 	tt.Frame()
-	btn, bar := findRect(t, tt, "Context 50K / 200K (25%)"), findRect(t, tt, "Project and host")
+	btn, bar := findRect(t, tt, "Context 50K / 200K (25%)"), findRect(t, tt, "Project and host Prod VPS · capy-swarm")
 	if btn.H < HitMin || btn.W < HitMin || btn.X+btn.W > 320 || overlaps(btn, bar) {
 		t.Errorf("the button is at %+v, the project at %+v", btn, bar)
 	}

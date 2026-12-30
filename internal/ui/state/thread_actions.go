@@ -564,8 +564,9 @@ func (s *AppState) RetryCaptain(run RunCall, capThread protocol.Thread) {
 // runs once it has.
 func (s *AppState) CompactThread(threadID string, done func()) {
 	s.PushToast(ToastInfo, "Compacting the context", "The agent summarizes earlier turns. This may take a few minutes.")
-	s.RunBackend(0, func(ctx context.Context) error {
-		return s.Backend.Call(ctx, protocol.MethodThreadCompact, protocol.ThreadCompactParams{ThreadID: threadID}, nil)
+	hub, run := s.OnHub(s.RunBackend)
+	run(0, func(ctx context.Context) error {
+		return hub.Call(ctx, protocol.MethodThreadCompact, protocol.ThreadCompactParams{ThreadID: threadID}, nil)
 	}, func(err error) {
 		if err != nil {
 			s.PushToast(ToastError, "The context wasn't compacted", err.Error())
