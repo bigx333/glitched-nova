@@ -33,7 +33,7 @@ func TestMobileNeedsYouMinimizeRestoreAndReset(t *testing.T) {
 	st.ActiveRequests[th.ID] = []protocol.RuntimeRequest{clarify("req-m1", "Approve canary rollout")}
 
 	sh := NewShell()
-	sh.MessagesLoaded[th.ID] = true
+	messagesLoaded(st, sh, th.ID)
 	tt := newPhoneTester(st, sh)
 	sh.openThread(st, th.ID)
 	tt.Frame()
@@ -102,8 +102,8 @@ func TestMobileNeedsYouMinimizeResetsWhileViewingAnotherThread(t *testing.T) {
 	st.ActiveRequests[th1.ID] = []protocol.RuntimeRequest{clarify("req-1", "First ask")}
 
 	sh := NewShell()
-	sh.MessagesLoaded[th1.ID] = true
-	sh.MessagesLoaded[th2.ID] = true
+	messagesLoaded(st, sh, th1.ID)
+	messagesLoaded(st, sh, th2.ID)
 	tt := newPhoneTester(st, sh)
 	sh.openThread(st, th1.ID)
 	tt.Frame()

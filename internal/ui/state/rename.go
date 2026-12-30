@@ -130,7 +130,7 @@ func (s *AppState) CommitThreadRename() {
 // changed elsewhere meanwhile. It reports whether a rename was sent.
 func (s *AppState) RenameThread(threadID, title string) bool {
 	title = NormalizeThreadTitle(title)
-	th, ok := s.anyThread(threadID)
+	th, ok := s.KnownThread(threadID)
 	if !ok || title == "" || title == th.Title {
 		return false
 	}
@@ -174,7 +174,7 @@ func (s *AppState) RenameThread(threadID, title string) bool {
 			return // nothing to undo
 		}
 		last, custom := flight.titles[flight.confirmed], flight.confirmed > 0 || flight.custom
-		if cur, ok := s.anyThread(threadID); ok && slices.Contains(flight.titles, cur.Title) {
+		if cur, ok := s.KnownThread(threadID); ok && slices.Contains(flight.titles, cur.Title) {
 			s.setThreadTitle(threadID, last, custom)
 		}
 	}

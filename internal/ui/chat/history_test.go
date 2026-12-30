@@ -175,12 +175,13 @@ func TestWaitsForTheHubToStoreText(t *testing.T) {
 	h := &hub{answers: []answer{{res: page(false, "a")}, {res: page(false, "a", "b")}}}
 	st, hist := newChat(t, h)
 	var later []func()
-	hist.after = func(d time.Duration, fn func()) {
+	hist.view = newView(func(d time.Duration, fn func()) func() {
 		if d != storePause {
 			t.Errorf("waits %v", d)
 		}
 		later = append(later, fn)
-	}
+		return func() {}
+	})
 	hist.Ensure()
 	st.NoteEventStreamStarted()
 	hist.Ensure()
@@ -201,6 +202,11 @@ func TestOtherHubsMessagesAreDropped(t *testing.T) {
 	wantShown(t, st)
 	st.Connection = state.ConnConnected
 	hist.Ensure()
+	if h.asked != 1 {
+		t.Errorf("asked %d times, want no question about a thread that the new hub doesn't have", h.asked)
+	}
+	st.UpsertThread(protocol.Thread{ID: tid})
+	hist.Ensure()
 	if h.asked != 2 {
 		t.Errorf("asked %d times, want the new hub to be asked too", h.asked)
 	}
@@ -218,6 +224,81 @@ func TestClosedChatTakesNothing(t *testing.T) {
 	wantShown(t, st)
 	if h.asked != 1 {
 		t.Errorf("asked %d times, want 1", h.asked)
+	}
+}
+
+// What a chat waits for, and what it loads, ends with its view: a reread after
+// lost text, a try after a failure, and the answer of a load under way. The hub
+// that the app moved to is never asked for the chat of the one before.
+func TestNothingFollowsAClosedView(t *testing.T) {
+	missed := func(st *state.AppState) { st.NoteEventStreamStarted() }
+	for name, leaves := range map[string]func(*state.AppState, *History){
+		"closed":                 func(_ *state.AppState, hist *History) { hist.leave() },
+		"on another hub":         func(st *state.AppState, _ *History) { st.ResetForHubSwitch() },
+		"closed, on another hub": func(st *state.AppState, hist *History) { hist.leave(); st.ResetForHubSwitch() },
+	} {
+		for _, failing := range []bool{false, true} {
+			h := &hub{answers: []answer{{res: page(false, "a")}}}
+			if failing {
+				h.answers = []answer{{err: errors.New("no")}}
+			}
+			st, hist := newChat(t, h)
+			var later []func()
+			hist.view = newView(func(_ time.Duration, fn func()) func() {
+				later = append(later, fn)
+				return func() {} // it may be too late to cancel
+			})
+			hist.Ensure()
+			if !failing {
+				missed(st)
+				hist.Ensure()
+			}
+			if len(later) != 1 {
+				t.Fatalf("%s, failing %v: %d loads to come, want 1", name, failing, len(later))
+			}
+			asked := h.asked
+			leaves(st, hist)
+			st.Connection = state.ConnConnected
+			st.UpsertThread(protocol.Thread{ID: tid}) // the same thread, as on the hub before
+			v := hist.view
+			later[0]()
+			if v != nil && len(v.waits) != 0 {
+				t.Errorf("%s, failing %v: the view keeps %d waits that are over", name, failing, len(v.waits))
+			}
+			if h.asked != asked {
+				t.Errorf("%s, failing %v: a load that was to come ran", name, failing)
+			}
+			// Opened again, it loads what it missed.
+			hist.Ensure()
+			if h.asked != asked+1 {
+				t.Errorf("%s, failing %v: asked %d times once opened again, want 1", name, failing, h.asked-asked)
+			}
+		}
+	}
+
+	h := &hub{answers: []answer{{res: page(false, "late")}}}
+	st, hist := newChat(t, h)
+	h.during = hist.leave
+	hist.Ensure()
+	wantShown(t, st)
+}
+
+// A view that goes before its first read was due leaves it out.
+func TestViewThatIsGoneAtOnceReadsNothing(t *testing.T) {
+	h := &hub{answers: []answer{{res: page(false, "a")}}}
+	_, hist := newChat(t, h)
+	gone := newView(nil)
+	hist.view = gone
+	hist.leave()
+	hist.open(gone)
+	hist.view = newView(nil)
+	hist.open(gone)
+	if h.asked != 0 {
+		t.Errorf("asked %d times for a view that is gone", h.asked)
+	}
+	hist.open(hist.view)
+	if h.asked != 1 {
+		t.Errorf("asked %d times for the view that is there, want 1", h.asked)
 	}
 }
 
@@ -273,6 +354,7 @@ func TestLoadStaysOnItsHub(t *testing.T) {
 		st.ResetForHubSwitch()
 		st.ActiveHub = state.HubProfileView{ID: "B"}
 		st.Connection = state.ConnConnected
+		st.UpsertThread(protocol.Thread{ID: tid})
 		hist.Ensure()
 		wantShown(t, st, "copy of B")
 		for range 2 {
@@ -323,7 +405,10 @@ func TestFailedLoadWaits(t *testing.T) {
 	h := &hub{answers: []answer{{err: errors.New("no")}}}
 	_, hist := newChat(t, h)
 	var pauses []time.Duration
-	hist.after = func(d time.Duration, _ func()) { pauses = append(pauses, d) }
+	hist.view = newView(func(d time.Duration, _ func()) func() {
+		pauses = append(pauses, d)
+		return func() {}
+	})
 	hist.Ensure()
 	hist.Ensure()
 	if h.asked != 1 || len(pauses) != 1 || pauses[0] != RetryPause {
@@ -436,8 +521,24 @@ func TestWithoutTheHub(t *testing.T) {
 	st.Connection = state.ConnConnected
 	h.answers = []answer{{err: state.ErrBackendUnavailable}}
 	hist.Reload()
+	if n := hist.Notice(); n.Title != "Newer messages couldn't be loaded" || n.Action != "Try again" {
+		t.Errorf("over messages, while the app says it is connected: %+v", n)
+	}
+	st.Connection = state.ConnDisconnected
+	hist.Ensure()
 	if n := hist.Notice(); n != (Notice{}) {
-		t.Errorf("over messages, before the app knows: %+v", n)
+		t.Errorf("once the app knows: %+v", n)
+	}
+	h.during = func() {
+		if n := hist.Notice(); n != (Notice{}) {
+			t.Errorf("while it loads again: %+v", n)
+		}
+	}
+	h.answers = []answer{{res: page(false, "hello")}}
+	st.Connection = state.ConnConnected
+	hist.Ensure()
+	if n := hist.Notice(); n != (Notice{}) {
+		t.Errorf("connected again: %+v", n)
 	}
 }
 

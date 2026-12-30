@@ -45,10 +45,10 @@ func (f issueFilters) clear() {
 
 // watch clears the filters by a state or label that is gone.
 func (f issueFilters) watch(st *state.AppState) {
-	st.FilterGoesWith(f.state, func(id string) bool {
+	state.FilterGoesWith(st, f.state, func(id string) bool {
 		return len(st.IssueStates) == 0 || slices.ContainsFunc(st.IssueStates, func(ws protocol.IssueState) bool { return ws.ID == id })
 	})
-	st.FilterGoesWith(f.label, func(id string) bool { return len(st.IssueLabelsOf([]string{id})) > 0 })
+	state.FilterGoesWith(st, f.label, func(id string) bool { return len(st.IssueLabelsOf([]string{id})) > 0 })
 }
 
 func (f issueFilters) button() {

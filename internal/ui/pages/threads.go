@@ -2,7 +2,6 @@ package pages
 
 import (
 	"cmp"
-	"context"
 	"fmt"
 	"slices"
 	"strings"
@@ -14,73 +13,17 @@ import (
 	"glitched-nova/internal/ui/hostplace"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
-)
-
-type threadsViewTab string
-
-const (
-	threadsTabAll      threadsViewTab = "all"
-	threadsTabActive   threadsViewTab = "active"
-	threadsTabNeedsYou threadsViewTab = "needs_you"
-	threadsTabPinned   threadsViewTab = "pinned"
-	threadsTabArchived threadsViewTab = "archived"
+	"glitched-nova/internal/ui/threads"
 )
 
 type threadsPageState struct {
-	ViewTab       *ui.Signal[threadsViewTab]
-	Search        *ui.Signal[string]
-	ProjectFilter *ui.Signal[string] // "" or projectID
-	Provider      *ui.Signal[string] // "" or providerID
-	TagFilter     *ui.Signal[string] // "" or tag name/id
-	FolderFilter  *ui.Signal[string] // "" or folderID
-	Grouping      *ui.Signal[int]    // 0=Flat, 1=Projects, 2=Folders
-	Selected      *ui.Set[string]
-	Scroll        *ui.ScrollState
-	SearchEl      ui.Element
+	*threads.State
+	Scroll   *ui.ScrollState
+	SearchEl ui.Element
 }
 
 func newThreadsPageState() threadsPageState {
-	return threadsPageState{
-		ViewTab:       ui.NewSignal(threadsTabAll),
-		Search:        ui.NewSignal(""),
-		ProjectFilter: ui.NewSignal(""),
-		Provider:      ui.NewSignal(""),
-		TagFilter:     ui.NewSignal(""),
-		FolderFilter:  ui.NewSignal(""),
-		Grouping:      ui.NewSignal(0),
-		Selected:      ui.NewSet[string](),
-		Scroll:        ui.NewScrollState(),
-	}
-}
-
-func ensureThreadsState(ts *threadsPageState) {
-	if ts.ViewTab == nil {
-		ts.ViewTab = ui.NewSignal(threadsTabAll)
-	}
-	if ts.Search == nil {
-		ts.Search = ui.NewSignal("")
-	}
-	if ts.ProjectFilter == nil {
-		ts.ProjectFilter = ui.NewSignal("")
-	}
-	if ts.Provider == nil {
-		ts.Provider = ui.NewSignal("")
-	}
-	if ts.TagFilter == nil {
-		ts.TagFilter = ui.NewSignal("")
-	}
-	if ts.FolderFilter == nil {
-		ts.FolderFilter = ui.NewSignal("")
-	}
-	if ts.Grouping == nil {
-		ts.Grouping = ui.NewSignal(0)
-	}
-	if ts.Selected == nil {
-		ts.Selected = ui.NewSet[string]()
-	}
-	if ts.Scroll == nil {
-		ts.Scroll = ui.NewScrollState()
-	}
+	return threadsPageState{State: threads.New(), Scroll: ui.NewScrollState()}
 }
 
 // RenderThreads renders Nova's full-page Threads directory with saved views,
@@ -88,26 +31,17 @@ func ensureThreadsState(ts *threadsPageState) {
 func (p *Pages) RenderThreads(st *state.AppState) ui.Element {
 	p.forHub(st)
 	ts := &p.Threads
-	ensureThreadsState(ts)
+	if ts.State == nil {
+		*ts = newThreadsPageState()
+	}
 	pal := pagePalette(st)
 
-	// A filter goes with what it filters by.
-	st.FilterGoesWith(ts.ProjectFilter, func(id string) bool {
-		return slices.ContainsFunc(st.Projects, func(pr protocol.Project) bool { return pr.ID == id })
-	})
-	st.FilterGoesWith(ts.FolderFilter, func(id string) bool {
-		return slices.ContainsFunc(st.Folders, func(f protocol.Folder) bool { return f.ID == id })
-	})
-	st.FilterGoesWith(ts.TagFilter, func(name string) bool {
-		return slices.ContainsFunc(st.Tags, func(tg protocol.Tag) bool { return tg.Name == name })
-	})
+	ts.KeepFilters(st)
+	ts.FollowArchived(st)
 
 	filtered := ui.NewMemoFunc(func() []protocol.Thread {
 		st.Track(state.DomainThreads, state.DomainData)
-		if ts.ViewTab.Get() == threadsTabNeedsYou {
-			return filterThreads(st.AttentionThreads(), ts)
-		}
-		return filterThreads(st.Threads, ts)
+		return ts.Shown(st)
 	}, nil)
 
 	root := pageShell("page-threads", pal)
@@ -195,16 +129,8 @@ func (p *Pages) RenderThreads(st *state.AppState) ui.Element {
 						return folderNameOrAll(st, ts.FolderFilter.Get())
 					}, pal)
 
-					ui.Show(func() bool {
-						return ts.Search.Get() != "" || ts.ProjectFilter.Get() != "" || ts.Provider.Get() != "" || ts.TagFilter.Get() != "" || ts.FolderFilter.Get() != ""
-					}, func() {
-						ghostActionButton("th-flt-clear", "xmark", "Reset", func() {
-							ts.Search.Set("")
-							ts.ProjectFilter.Set("")
-							ts.Provider.Set("")
-							ts.TagFilter.Set("")
-							ts.FolderFilter.Set("")
-						})
+					ui.Show(ts.Filtering, func() {
+						ghostActionButton("th-flt-clear", "xmark", "Reset", ts.ClearFilters)
 					})
 				})
 			})
@@ -216,23 +142,21 @@ func (p *Pages) RenderThreads(st *state.AppState) ui.Element {
 		})
 
 		// Saved views as quiet text tabs.
-		counts := ui.NewMemo(func() threadTabCounts {
+		counts := ui.NewMemo(func() threads.Counts {
 			st.Track(state.DomainThreads)
-			c := countThreadsByTab(st.Threads)
-			c.needsYou = len(st.AttentionThreads())
-			return c
+			return threads.Count(st)
 		})
 		pageTabRow("threads-tabs", pal, func() {
 			for _, t := range []struct {
 				key, label string
-				tab        threadsViewTab
-				count      func(threadTabCounts) int
+				tab        threads.View
+				count      func(threads.Counts) int
 			}{
-				{"th-tab-all", "All", threadsTabAll, func(c threadTabCounts) int { return c.all }},
-				{"th-tab-active", "Active", threadsTabActive, func(c threadTabCounts) int { return c.active }},
-				{"th-tab-needs", "Needs You", threadsTabNeedsYou, func(c threadTabCounts) int { return c.needsYou }},
-				{"th-tab-pinned", "Pinned", threadsTabPinned, func(c threadTabCounts) int { return c.pinned }},
-				{"th-tab-archived", "Archived", threadsTabArchived, func(c threadTabCounts) int { return c.archived }},
+				{"th-tab-all", "All", threads.ViewAll, func(c threads.Counts) int { return c.All }},
+				{"th-tab-active", "Active", threads.ViewActive, func(c threads.Counts) int { return c.Active }},
+				{"th-tab-needs", "Needs You", threads.ViewNeedsYou, func(c threads.Counts) int { return c.NeedsYou }},
+				{"th-tab-pinned", "Pinned", threads.ViewPinned, func(c threads.Counts) int { return c.Pinned }},
+				{"th-tab-archived", "Archived", threads.ViewArchived, func(c threads.Counts) int { return c.Archived }},
 			} {
 				tab := t.tab
 				getCount := t.count
@@ -249,7 +173,7 @@ func (p *Pages) RenderThreads(st *state.AppState) ui.Element {
 
 		// BulkBar appears whenever 1+ threads are selected
 		selectedIDs := ui.NewMemoFunc(func() []string {
-			return selectedThreadIDs(filtered.Get(), ts.Selected)
+			return ts.SelectedOf(filtered.Get())
 		}, slices.Equal)
 		anySelected := ui.NewMemo(func() bool {
 			return len(selectedIDs.Get()) > 0
@@ -283,17 +207,36 @@ func (p *Pages) RenderThreads(st *state.AppState) ui.Element {
 				columnTitle("Updated", colDate)
 			}, pal, 1040)
 
+			ui.Show(func() bool {
+				st.Track(state.DomainThreads)
+				return ts.ViewTab.Get() == threads.ViewArchived && st.Archived.Err != nil
+			}, func() {
+				ui.Row().Key("th-archived-problem").Style(s.Width(s.Fill), s.Padding(theme.Space8, theme.Space16), s.Gap(theme.Space8), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+					theme.Icon("exclamationmark.triangle", theme.IconControl, s.Palette.Warning)
+					theme.Small.Apply(ui.Text(func() string {
+						st.Track(state.DomainThreads)
+						if st.Archived.Err == nil {
+							return ""
+						}
+						return "This list may be out of date. " + st.Archived.Err.Error()
+					})).Style(s.TextColor(func() s.Color { return pal.Get().TextSecondary }), s.Grow(1), s.MinWidth(0), s.MaxLines(2))
+					subtleActionButton("th-archived-again", "arrow.clockwise", "Try Again", false, st.LoadArchivedThreads)
+				})
+			})
+
 			pageList("th-list-scroll", ts.Scroll).Children(func() {
 				ui.Dynamic(func() {
 					list := filtered.Get()
 					narrow := compact.Get()
-					switch ts.Grouping.Get() {
-					case 1:
-						renderThreadsDirByProject(st, ts, list, anySelected.Get, pal, narrow)
-					case 2:
-						renderThreadsDirByFolder(st, ts, list, anySelected.Get, pal, narrow)
-					default:
-						renderThreadGroup(st, ts, "flat", "", "Threads", list, anySelected.Get, pal, narrow)
+					for _, g := range ts.Groups(st, list) {
+						kind, suffix := "flat", ""
+						switch ts.Grouping.Get() {
+						case threads.ByProject:
+							kind, suffix = "proj", "-"+cmp.Or(g.ID, "scratch")
+						case threads.ByFolder:
+							kind, suffix = "fld", "-"+cmp.Or(g.ID, "unfiled")
+						}
+						renderThreadGroup(st, ts, kind, suffix, g.Title, g.Threads, anySelected.Get, pal, narrow)
 					}
 				})
 			})
@@ -305,10 +248,33 @@ func (p *Pages) RenderThreads(st *state.AppState) ui.Element {
 // renderThreadsEmpty explains an empty directory: no threads at all, or none
 // that match the current view and filters.
 func renderThreadsEmpty(st *state.AppState, ts *threadsPageState) {
-	ui.DynamicOn(func() bool {
+	type shown struct {
+		filteredOut, loading bool
+		problem              string
+	}
+	ui.DynamicOn(func() shown {
 		st.Track(state.DomainThreads)
-		return len(st.Threads) > 0
-	}, func(filteredOut bool) {
+		a, v := st.Archived, shown{filteredOut: len(st.Threads) > 0 || len(st.Archived.List) > 0}
+		if ts.ViewTab.Get() == threads.ViewArchived {
+			if v.loading = a.Loading && !a.Loaded; !a.Loading && a.Err != nil {
+				v.problem = a.Err.Error()
+			}
+		}
+		return v
+	}, func(v shown) {
+		if v.loading {
+			theme.EmptyStateWith(theme.EmptyStateSpec{Icon: "tray.full", Title: "Loading archived threads…"})
+			return
+		}
+		if v.problem != "" {
+			theme.EmptyStateWith(theme.EmptyStateSpec{
+				Icon: "exclamationmark.triangle", Title: "Couldn't load the archived threads", Body: v.problem,
+				Action: func() {
+					primaryActionButton("th-archived-retry", "arrow.clockwise", "Try Again", st.LoadArchivedThreads)
+				},
+			})
+			return
+		}
 		spec := theme.EmptyStateSpec{
 			Icon:  "bubble.left.and.bubble.right",
 			Title: "No threads yet",
@@ -324,18 +290,14 @@ func renderThreadsEmpty(st *state.AppState, ts *threadsPageState) {
 				{Keys: []string{"⇧", "⌘", "U"}, Text: "Go to the next thread that needs you"},
 			},
 		}
-		if filteredOut {
+		if v.filteredOut {
 			spec.Icon = "magnifyingglass"
 			spec.Title = "No threads match"
 			spec.Body = "Nothing in this view matches the search and filters. Clear them to see every thread."
 			spec.Action = func() {
 				subtleActionButton("th-empty-reset", "xmark", "Clear Filters", false, func() {
-					ts.ViewTab.Set(threadsTabAll)
-					ts.Search.Set("")
-					ts.ProjectFilter.Set("")
-					ts.Provider.Set("")
-					ts.TagFilter.Set("")
-					ts.FolderFilter.Set("")
+					ts.ViewTab.Set(threads.ViewAll)
+					ts.ClearFilters()
 				})
 				primaryActionButton("th-empty-new", "square.and.pencil", "New Thread", func() {
 					st.Navigate(state.Route{Kind: state.RouteNew})
@@ -345,92 +307,6 @@ func renderThreadsEmpty(st *state.AppState, ts *threadsPageState) {
 		}
 		theme.EmptyStateWith(spec)
 	})
-}
-
-type threadTabCounts struct {
-	all, active, needsYou, pinned, archived int
-}
-
-func countThreadsByTab(threads []protocol.Thread) threadTabCounts {
-	var c threadTabCounts
-	for _, th := range threads {
-		if th.Archived {
-			c.archived++
-			continue
-		}
-		c.all++
-		if !th.Settled {
-			c.active++
-		}
-		if th.Pinned {
-			c.pinned++
-		}
-	}
-	return c
-}
-
-func filterThreads(threads []protocol.Thread, ts *threadsPageState) []protocol.Thread {
-	viewTab := ts.ViewTab.Get()
-	projectFilter := ts.ProjectFilter.Get()
-	provider := ts.Provider.Get()
-	folderFilter := ts.FolderFilter.Get()
-	tagFilter := ts.TagFilter.Get()
-	search := ts.Search.Get()
-
-	out := make([]protocol.Thread, 0, len(threads))
-	for _, th := range threads {
-		switch viewTab {
-		case threadsTabArchived:
-			if !th.Archived {
-				continue
-			}
-		case threadsTabActive:
-			if th.Archived || th.Settled {
-				continue
-			}
-		case threadsTabNeedsYou: // already just those
-		case threadsTabPinned:
-			if th.Archived || !th.Pinned {
-				continue
-			}
-		default:
-			if th.Archived {
-				continue
-			}
-		}
-
-		if projectFilter != "" && th.ProjectID != projectFilter {
-			continue
-		}
-		if provider != "" && th.ProviderID != provider {
-			continue
-		}
-		if folderFilter != "" && th.FolderID != folderFilter {
-			continue
-		}
-		if tagFilter != "" && !slices.Contains(th.Tags, tagFilter) {
-			continue
-		}
-		if !matchesQuery(search, th.Title, th.Code, th.Branch, th.ModelID, strings.Join(th.Tags, " ")) {
-			continue
-		}
-		out = append(out, th)
-	}
-	return out
-}
-
-func selectedThreadIDs(visible []protocol.Thread, sel *ui.Set[string]) []string {
-	if sel == nil {
-		return nil
-	}
-	_ = sel.Len()
-	out := make([]string, 0)
-	for _, th := range visible {
-		if sel.PeekHas(th.ID) {
-			out = append(out, th.ID)
-		}
-	}
-	return out
 }
 
 func renderFilterMenu(key, label string, active func() bool, build func(m *ui.Menu), display func() string, pal *ui.Memo[theme.Palette]) ui.Element {
@@ -510,59 +386,27 @@ func bulkBar(key, clearKey string, count func() int, onClear func(), actions fun
 	hairlineH()
 }
 
-func undoUnread(cur *protocol.Thread, tried, was protocol.Thread) {
-	back(&cur.UnreadCount, tried.UnreadCount, was.UnreadCount)
-}
-
-func undoFolder(cur *protocol.Thread, tried, was protocol.Thread) {
-	back(&cur.FolderID, tried.FolderID, was.FolderID)
-}
-
 func renderThreadsBulkBar(st *state.AppState, ts *threadsPageState, selectedIDs *ui.Memo[[]string], pal *ui.Memo[theme.Palette]) {
 	bulkBar("threads-bulk-bar", "bulk-clear", func() int { return len(selectedIDs.Get()) }, func() { ts.Selected.Clear() }, func() {
-		subtleActionButton("bulk-read", "checkmark", "Mark Read", false, func() {
-			threadChange{
-				change: func(th *protocol.Thread) { th.UnreadCount = 0 },
-				undo:   undoUnread,
-				call:   func(ctx context.Context, id string) error { return st.Backend.MarkThreadRead(ctx, id, false) },
-				done: func(n int) {
-					st.PushToast(state.ToastInfo, "Marked read", fmt.Sprintf("Updated %d threads", n))
-				},
-				failed: "Not marked read",
-			}.run(st, selectedIDs.Peek())
-		})
-		subtleActionButton("bulk-unread", "circle.inset.filled", "Mark Unread", false, func() {
-			threadChange{
-				change: func(th *protocol.Thread) { th.UnreadCount = max(1, th.UnreadCount) },
-				undo:   undoUnread,
-				call:   func(ctx context.Context, id string) error { return st.Backend.MarkThreadRead(ctx, id, true) },
-				failed: "Not marked unread",
-			}.run(st, selectedIDs.Peek())
-		})
-		subtleActionButton("bulk-settle", "checkmark", "Settle", false, func() {
-			ids := selectedIDs.Peek()
-			ts.Selected.Clear()
-			threadChange{
-				change: func(th *protocol.Thread) { th.Settled = true },
-				undo:   func(cur *protocol.Thread, tried, was protocol.Thread) { back(&cur.Settled, tried.Settled, was.Settled) },
-				call:   func(ctx context.Context, id string) error { return st.Backend.SettleThread(ctx, id, true) },
-				failed: "Not settled",
-			}.run(st, ids)
-		})
-		subtleActionButton("bulk-archive", "tray.full", "Archive", false, func() {
-			ids := selectedIDs.Peek()
-			ts.Selected.Clear()
-			threadChange{
-				change: func(th *protocol.Thread) { th.Archived = true },
-				undo: func(cur *protocol.Thread, tried, was protocol.Thread) {
-					back(&cur.Archived, tried.Archived, was.Archived)
-				},
-				call: func(ctx context.Context, id string) error { return st.Backend.ArchiveThread(ctx, id, true) },
-				done: func(n int) {
-					st.PushToast(state.ToastInfo, "Archived threads", fmt.Sprintf("Archived %d threads", n))
-				},
-				failed: "Not archived",
-			}.run(st, ids)
+		subtleActionButton("bulk-read", "checkmark", "Mark Read", false, func() { threads.MarkRead(st, selectedIDs.Peek()) })
+		subtleActionButton("bulk-unread", "circle.inset.filled", "Mark Unread", false, func() { threads.MarkUnread(st, selectedIDs.Peek()) })
+		ui.Show(func() bool { return ts.ViewTab.Get() == threads.ViewArchived }, func() {
+			subtleActionButton("bulk-unarchive", "tray.full", "Unarchive", false, func() {
+				ids := selectedIDs.Peek()
+				ts.Selected.Clear()
+				threads.Archive(st, ids, false)
+			})
+		}, func() {
+			subtleActionButton("bulk-settle", "checkmark", "Settle", false, func() {
+				ids := selectedIDs.Peek()
+				ts.Selected.Clear()
+				threads.Settle(st, ids)
+			})
+			subtleActionButton("bulk-archive", "tray.full", "Archive", false, func() {
+				ids := selectedIDs.Peek()
+				ts.Selected.Clear()
+				threads.Archive(st, ids, true)
+			})
 		})
 
 		// Add Tag popover menu
@@ -572,168 +416,24 @@ func renderThreadsBulkBar(st *state.AppState, ts *threadsPageState, selectedIDs 
 				m.Item("No tags defined").Disabled(true)
 				return
 			}
-			for _, tg := range st.Tags {
-				tag := tg
-				m.Item(tag.Name).OnClick(func() {
-					threadChange{
-						change: func(th *protocol.Thread) {
-							if !slices.Contains(th.Tags, tag.Name) {
-								th.Tags = append(slices.Clone(th.Tags), tag.Name)
-							}
-						},
-						undo: func(cur *protocol.Thread, _, was protocol.Thread) {
-							if !slices.Contains(was.Tags, tag.Name) {
-								cur.Tags = slices.DeleteFunc(slices.Clone(cur.Tags), func(name string) bool { return name == tag.Name })
-							}
-						},
-						call: func(ctx context.Context, id string) error {
-							return st.Backend.Call(ctx, protocol.MethodTagAssign, protocol.TagThreadParams{TagID: tag.ID, ThreadID: id}, nil)
-						},
-						done: func(n int) {
-							st.PushToast(state.ToastSuccess, "Tag added", fmt.Sprintf("Tagged %d threads with %s", n, tag.Name))
-						},
-						failed: "Not tagged",
-					}.run(st, selectedIDs.Peek())
-				})
+			for _, tag := range st.Tags {
+				m.Item(tag.Name).OnClick(func() { threads.AddTag(st, selectedIDs.Peek(), tag) })
 			}
 		}, ui.PopoverMenuButtonOptions{Placement: ui.Placement{Align: s.End}})
 
 		// Move to Folder popover menu
 		fldBtn := subtleActionButton("bulk-folder", "folder", "Move to Folder", false, nil)
 		fldBtn.PopoverMenuButton(func(m *ui.Menu) {
-			m.Item("Unfiled").OnClick(func() {
-				ids := selectedIDs.Peek()
-				folderOf := make(map[string]string, len(ids))
-				for _, id := range ids {
-					if th, ok := st.FindThread(id); ok {
-						folderOf[id] = th.FolderID
-					}
-				}
-				threadChange{
-					change: func(th *protocol.Thread) { th.FolderID = "" },
-					undo:   undoFolder,
-					call: func(ctx context.Context, id string) error {
-						var err error
-						if folder := folderOf[id]; folder != "" {
-							err = st.Backend.Call(ctx, protocol.MethodFolderUnassign, protocol.FolderThreadParams{FolderID: folder, ThreadID: id}, nil)
-							if err == nil {
-								return nil
-							}
-						}
-						empty := ""
-						if _, uerr := st.Backend.UpdateThread(ctx, protocol.ThreadUpdateParams{ID: id, FolderID: &empty}); uerr != nil {
-							return cmp.Or(err, uerr)
-						}
-						return nil
-					},
-					done: func(n int) {
-						st.PushToast(state.ToastSuccess, "Removed from folder", fmt.Sprintf("Moved %d threads to Unfiled", n))
-					},
-					failed: "Not moved",
-				}.run(st, ids)
-			})
-			for _, fld := range st.Folders {
-				f := fld
-				m.Item(f.Name).OnClick(func() {
-					threadChange{
-						change: func(th *protocol.Thread) { th.FolderID = f.ID },
-						undo:   undoFolder,
-						call: func(ctx context.Context, id string) error {
-							return st.Backend.Call(ctx, protocol.MethodFolderAssign, protocol.FolderThreadParams{FolderID: f.ID, ThreadID: id}, nil)
-						},
-						done: func(n int) {
-							st.PushToast(state.ToastSuccess, "Moved to folder", fmt.Sprintf("Moved %d threads to %s", n, f.Name))
-						},
-						failed: "Not moved",
-					}.run(st, selectedIDs.Peek())
-				})
+			m.Item("Unfiled").OnClick(func() { threads.Unfile(st, selectedIDs.Peek()) })
+			for _, f := range st.Folders {
+				m.Item(f.Name).OnClick(func() { threads.MoveToFolder(st, selectedIDs.Peek(), f) })
 			}
 		}, ui.PopoverMenuButtonOptions{Placement: ui.Placement{Align: s.End}})
 
 		subtleActionButton("bulk-delete", "trash", "Delete", true, func() {
-			ids := selectedIDs.Peek()
-			toDelete := append([]string(nil), ids...)
-			st.Modal = &state.ModalState{
-				Kind:         "confirm",
-				Title:        fmt.Sprintf("Delete %d thread(s)?", len(toDelete)),
-				Body:         "This deletes the selected threads permanently.",
-				ConfirmLabel: "Delete",
-				Danger:       true,
-				OnConfirm: func() {
-					ts.Selected.Clear()
-					// They go once the hub has deleted them.
-					deleteThreads(st, toDelete, protocol.ThreadDeleteParams{})
-				},
-			}
-			st.Touch(state.DomainModal)
+			threads.ConfirmDelete(st, selectedIDs.Peek(), func() { ts.Selected.Clear() })
 		})
 	}, pal)
-}
-
-// deleteThreads deletes threads, asking about the sandboxes that would go too.
-func deleteThreads(st *state.AppState, ids []string, how protocol.ThreadDeleteParams) {
-	threadChange{
-		call: func(ctx context.Context, id string) error {
-			p := how
-			p.ID = id
-			return st.Backend.DeleteThread(ctx, p)
-		},
-		gone: true,
-		done: func(n int) {
-			st.PushToast(state.ToastInfo, "Deleted threads", fmt.Sprintf("Removed %d threads", n))
-		},
-		failed: "Not deleted",
-		ask: func(refused []string, sandboxes []protocol.SandboxDeletePreview) {
-			what := "this thread"
-			if len(refused) > 1 {
-				what = "these threads"
-			}
-			st.ConfirmSandboxDeletes(what, sandboxes, func(allowLoss bool) {
-				deleteThreads(st, refused, protocol.ThreadDeleteParams{DeleteSandbox: true, AllowHistoryLoss: allowLoss})
-			})
-		},
-	}.run(st, ids)
-}
-
-func renderThreadsDirByProject(st *state.AppState, ts *threadsPageState, threads []protocol.Thread, anySelected func() bool, pal *ui.Memo[theme.Palette], narrow bool) {
-	byProj := make(map[string][]protocol.Thread)
-	for _, th := range threads {
-		byProj[th.ProjectID] = append(byProj[th.ProjectID], th)
-	}
-	for _, pr := range st.Projects {
-		if list := byProj[pr.ID]; len(list) > 0 {
-			renderThreadGroup(st, ts, "proj", "-"+pr.ID, pr.Name, list, anySelected, pal, narrow)
-		}
-	}
-	// Threads of removed projects fall back to Scratch, in incoming order.
-	var scratch []protocol.Thread
-	for _, th := range threads {
-		if !slices.ContainsFunc(st.Projects, func(p protocol.Project) bool { return p.ID == th.ProjectID }) {
-			scratch = append(scratch, th)
-		}
-	}
-	if len(scratch) > 0 {
-		renderThreadGroup(st, ts, "proj", "-scratch", "Scratch", scratch, anySelected, pal, narrow)
-	}
-}
-
-func renderThreadsDirByFolder(st *state.AppState, ts *threadsPageState, threads []protocol.Thread, anySelected func() bool, pal *ui.Memo[theme.Palette], narrow bool) {
-	byFld := make(map[string][]protocol.Thread)
-	for _, th := range threads {
-		id := th.FolderID
-		if !slices.ContainsFunc(st.Folders, func(f protocol.Folder) bool { return f.ID == id }) {
-			id = "" // Its folder is gone.
-		}
-		byFld[id] = append(byFld[id], th)
-	}
-	for _, fld := range st.Folders {
-		if list := byFld[fld.ID]; len(list) > 0 {
-			renderThreadGroup(st, ts, "fld", "-"+fld.ID, fld.Name, list, anySelected, pal, narrow)
-		}
-	}
-	if unfiled := byFld[""]; len(unfiled) > 0 {
-		renderThreadGroup(st, ts, "fld", "-unfiled", "Unfiled", unfiled, anySelected, pal, narrow)
-	}
 }
 
 // renderThreadGroup builds one group: a section label and its rows, keyed

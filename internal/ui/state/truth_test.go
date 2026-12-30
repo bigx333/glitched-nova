@@ -45,6 +45,68 @@ func TestStreamedTextIsWholeAndOnce(t *testing.T) {
 	}
 }
 
+// A list that keeps lacking the same text doesn't have the chat read it for ever.
+// It starts anew once there is more text, or the stream starts again.
+func TestMissingTextIsToldAFewTimes(t *testing.T) {
+	s := NewAppState(nil)
+	s.UpsertThread(protocol.Thread{ID: "t", Status: protocol.ThreadStatusWorking, ActiveRunID: "r"})
+	reads := func(text string) int {
+		before := s.TextGaps("t")
+		for range 50 {
+			gaps := s.TextGaps("t")
+			s.ApplyMessageList("t", listOf(text))
+			if s.TextGaps("t") == gaps {
+				break
+			}
+		}
+		return int(s.TextGaps("t") - before)
+	}
+	s.ApplyMessageList("t", listOf("The "))
+	s.ApplyRealtimeEvent(textEvent(10, "brown "))
+	if n := reads("The "); n != maxGapTold-1 { // the piece told of it first
+		t.Errorf("told %d times more of the same gap, want %d", n, maxGapTold-1)
+	}
+	s.ApplyRealtimeEvent(textEvent(16, "fox"))
+	if n := reads("The "); n != 0 {
+		t.Errorf("told %d times more once it gave up", n)
+	}
+	if n := reads("The qu"); n != maxGapTold {
+		t.Errorf("told %d times with more text, want %d", n, maxGapTold)
+	}
+	s.NoteEventStreamStarted()
+	if n := reads("The qu"); n != maxGapTold {
+		t.Errorf("told %d times on a new stream, want %d", n, maxGapTold)
+	}
+	s.ApplyMessageList("t", listOf("The quick "))
+	if got := s.ActiveMessages["t"][0].Text; got != "The quick brown fox" {
+		t.Errorf("text %q", got)
+	}
+}
+
+// Missing reasoning and missing text are two gaps, also with as much before each.
+func TestMissingReasoningAndTextAreTwoGaps(t *testing.T) {
+	s := NewAppState(nil)
+	s.UpsertThread(protocol.Thread{ID: "t", Status: protocol.ThreadStatusWorking, ActiveRunID: "r"})
+	list := func(reasoning string) protocol.MessageListResult {
+		res := listOf("abcd")
+		res.Messages[0].Reasoning = reasoning
+		return res
+	}
+	s.ApplyMessageList("t", list("1234"))
+	thought := 8
+	s.ApplyRealtimeEvent(protocol.RealtimeEvent{Type: protocol.RealtimeDelta, Delta: &protocol.DeltaEvent{Kind: protocol.DeltaReasoningDelta, ThreadID: "t", RunID: "r",
+		Reasoning: &protocol.ReasoningDelta{MessageID: "m", Delta: "9", Offset: &thought}}})
+	s.ApplyRealtimeEvent(textEvent(8, "i"))
+	for range 2 * maxGapTold {
+		s.ApplyMessageList("t", list("1234"))
+	}
+	gaps := s.TextGaps("t")
+	s.ApplyMessageList("t", list("12345678"))
+	if m := s.ActiveMessages["t"][0]; m.Reasoning != "123456789" || s.TextGaps("t") != gaps+1 {
+		t.Errorf("reasoning %q, told %d times of the text that still lacks, want 1", m.Reasoning, s.TextGaps("t")-gaps)
+	}
+}
+
 func TestTabsGoWhereTheyShould(t *testing.T) {
 	s := NewAppState(nil)
 	for _, id := range []string{"a", "b"} {
