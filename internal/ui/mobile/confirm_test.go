@@ -229,3 +229,18 @@ func TestPhoneConfirmationFitsASmallPhone(t *testing.T) {
 		t.Errorf("the text ends at %v, behind the buttons at %v", body.Y+body.H, confirm.Y)
 	}
 }
+
+func TestPhoneRemovesASandboxOfAnotherLogin(t *testing.T) {
+	ask := askLoss
+	ask.OnlyRemove, ask.MadeWith = true, "ann"
+	tt, _, _, be := deletingPhone(t, 390, 844, ask)
+	tapDelete(t, tt)
+	if !tt.HasText(`Also remove "atlas-box" from Nova?`) || tt.HasText("Delete Sandbox Too") {
+		t.Fatalf("texts=%q", tt.Texts())
+	}
+	tapByLabel(t, tt, "Remove from Nova Too")
+	advanceFrames(tt, time.Second)
+	if want := []protocol.ThreadDeleteParams{{ID: "thr-last"}, {ID: "thr-last", RemoveSandbox: true}}; !slices.Equal(be.deletes, want) {
+		t.Errorf("deletes = %+v, want %+v", be.deletes, want)
+	}
+}

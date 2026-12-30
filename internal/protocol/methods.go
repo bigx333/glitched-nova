@@ -457,10 +457,12 @@ type OKResult struct {
 
 // ThreadDeleteParams deletes a thread. When that would also destroy the
 // sandbox it ran on, the call is refused with SandboxDeleteNeedsConfirm unless
-// DeleteSandbox is set.
+// DeleteSandbox is set. For a sandbox that Nova can only remove from its own
+// list (SandboxDeletePreview.OnlyRemove), RemoveSandbox has to be set.
 type ThreadDeleteParams struct {
 	ID            string `json:"id"`
 	DeleteSandbox bool   `json:"deleteSandbox,omitempty"`
+	RemoveSandbox bool   `json:"removeSandbox,omitempty"`
 	// AllowHistoryLoss goes with DeleteSandbox; see SandboxDeleteParams.
 	AllowHistoryLoss bool `json:"allowHistoryLoss,omitempty"`
 }

@@ -916,3 +916,75 @@ func TestStartOfAnOldRecordLeavesTheMachineWithItsHostID(t *testing.T) {
 		t.Errorf("the other machine = %+v, %v", got.Sandbox, err)
 	}
 }
+
+// The last Captain on a sandbox of another login goes only once the user knows
+// that Nova can't delete the sandbox, and the sandbox leaves Nova with it (CAP-151).
+func TestDeleteLastCaptainOnSandboxOfAnotherLogin(t *testing.T) {
+	t.Parallel()
+	for name, connected := range map[string]bool{"connected": true, "out of reach": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			h := newLoginHub(t)
+			old := h.thread("Old chat", 3)
+			if _, err := h.cli.ThreadArchive(h.ctx, protocol.ThreadToggleParams{ID: old.ID, Value: true}); err != nil {
+				t.Fatal(err)
+			}
+			project, err := h.cli.ProjectCreate(h.ctx, protocol.ProjectCreateParams{HostID: h.hostID, Name: "Repo", RootPath: t.TempDir()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			captain, err := h.cli.CaptainCreate(h.ctx, protocol.CaptainCreateParams{HostID: h.hostID, ProjectID: project.ID, Title: "Atlas"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := h.delete(protocol.MethodThreadDelete, captain.ID); err == nil { // This also copies the chats.
+				t.Fatal("the sandbox went without a question")
+			}
+			if !connected {
+				_ = h.peer.Shutdown(h.ctx)
+				if _, err := h.cli.HostDisconnect(h.ctx, h.hostID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			h.signIn("bob")
+			err = h.delete(protocol.MethodThreadDelete, captain.ID)
+			h.wantRefused(err, "Nothing was deleted", "sign in as ann first", "keeps running and may cost money")
+			if ask := protocol.SandboxDeletesToConfirm(err); len(ask) != 1 || !ask[0].OnlyRemove || ask[0].MadeWith != "ann" || ask[0].KeptThreads != 1 {
+				t.Fatalf("asked about %+v", ask)
+			}
+			// An older app agrees to a deletion, which can't be. It must not ask again.
+			err = h.delete(protocol.MethodThreadDelete, captain.ID, "deleteSandbox", "allowHistoryLoss")
+			h.wantRefused(err, "Nothing was deleted", "can't delete this sandbox")
+			if ask := protocol.SandboxDeletesToConfirm(err); len(ask) != 0 {
+				t.Fatalf("asked again about %+v", ask)
+			}
+			if connected {
+				if _, err := h.peer.Store().GetThread(h.ctx, captain.ID); err != nil {
+					t.Fatalf("the Captain was deleted before the user agreed: %v", err)
+				}
+				// Once the maker is back, Nova can delete it, and has to ask for that.
+				h.signIn(boatMaker)
+				err = h.delete(protocol.MethodThreadDelete, captain.ID, "removeSandbox")
+				if ask := protocol.SandboxDeletesToConfirm(err); len(ask) != 1 || ask[0].OnlyRemove {
+					t.Fatalf("with the maker's login: %v", err)
+				}
+				h.signIn("bob")
+			}
+			if _, err := h.cli.ThreadGet(h.ctx, captain.ID); err != nil && connected {
+				t.Fatalf("the Captain is gone: %v", err)
+			}
+
+			if err := h.delete(protocol.MethodThreadDelete, captain.ID, "removeSandbox"); err != nil {
+				t.Fatal(err)
+			}
+			h.wantRemoved()
+			h.wantGone(captain.ID)
+			h.wantKept(old.ID, 3)
+			if connected {
+				if _, err := h.peer.Store().GetThread(h.ctx, captain.ID); err == nil {
+					t.Error("the Captain still runs on the sandbox")
+				}
+			}
+		})
+	}
+}

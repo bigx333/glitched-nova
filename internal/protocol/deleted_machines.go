@@ -64,10 +64,14 @@ func (p SandboxDeletePreview) MayLoseMessages() bool {
 	return p.Copy == SandboxCopyFailed || (p.Copy == SandboxCopyAsleep && p.KeptThreads > 0)
 }
 
-// Consequences says in plain sentences what deleting the sandbox does.
+// Consequences says in plain sentences what deleting the sandbox does, or
+// removing it if Nova can't delete it.
 func (p SandboxDeletePreview) Consequences() string {
 	if p.Copy == SandboxCopyGone {
 		return "This sandbox no longer exists at its provider. " + p.kept()
+	}
+	if p.OnlyRemove {
+		return p.RemovalConsequences()
 	}
 	out := []string{"This can't be undone. Everything that is only on the sandbox is lost: files, uncommitted and unpushed work, and any issues, memories, automations and Drive files kept there."}
 	if p.WorkingThreads > 0 {

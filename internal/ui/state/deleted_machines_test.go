@@ -24,6 +24,9 @@ type deletingBackend struct {
 
 func (b *deletingBackend) DeleteThread(_ context.Context, p protocol.ThreadDeleteParams) error {
 	b.threads = append(b.threads, p)
+	if b.preview.OnlyRemove && p.RemoveSandbox {
+		return nil
+	}
 	if !p.DeleteSandbox || (b.preview.MayLoseMessages() && !p.AllowHistoryLoss) {
 		return protocol.NewSandboxDeleteNeedsConfirm("Nothing was deleted.", "Confirm.", b.preview)
 	}
@@ -200,5 +203,56 @@ func TestSandboxThatIsGoneIsOnlyRemovedFromNova(t *testing.T) {
 	}
 	if len(be.sandboxes) != 0 || len(be.removed) != 1 {
 		t.Errorf("deleted %+v, removed %+v", be.sandboxes, be.removed)
+	}
+}
+
+// The last thread on a sandbox of another login: the user learns that Nova
+// can't delete that one, and agrees to its removal, not to a deletion (CAP-151).
+func TestDeleteThreadOnASandboxOfAnotherLogin(t *testing.T) {
+	be := &deletingBackend{preview: protocol.SandboxDeletePreview{Name: "blue-box", Copy: protocol.SandboxCopyFailed, KeptThreads: 2, OnlyRemove: true, MadeWith: "ann"}}
+	st := NewAppState(be)
+	done := 0
+	st.DeleteThread(runNow, "t", func(err error) {
+		if err != nil {
+			t.Error(err)
+		}
+		done++
+	})
+	if label := st.Modal.ConfirmLabel; label != "Remove from Nova Too" {
+		t.Errorf("the button says %q", label)
+	}
+	asked := confirm(t, st)
+	for _, want := range []string{`Also remove "blue-box" from Nova?`, "removed from Nova with this thread", "sign in as ann first", "may cost money", "2 chats stay in Nova"} {
+		if !strings.Contains(asked, want) {
+			t.Errorf("%q does not mention %q", asked, want)
+		}
+	}
+	if strings.Contains(asked, "is lost") {
+		t.Errorf("%q says that something is lost", asked)
+	}
+	want := []protocol.ThreadDeleteParams{{ID: "t"}, {ID: "t", RemoveSandbox: true}}
+	if done != 1 || !slices.Equal(be.threads, want) {
+		t.Errorf("done %d, calls %+v", done, be.threads)
+	}
+}
+
+func TestConfirmSandboxesThatGoInDifferentWays(t *testing.T) {
+	lost := protocol.SandboxDeletePreview{Name: "red-box", Copy: protocol.SandboxCopyFailed}
+	other := protocol.SandboxDeletePreview{Name: "blue-box", Copy: protocol.SandboxCopyFailed, OnlyRemove: true}
+	for _, c := range []struct {
+		ask   []protocol.SandboxDeletePreview
+		title string
+		how   protocol.ThreadDeleteParams
+	}{
+		{[]protocol.SandboxDeletePreview{lost, lost}, "Also delete 2 sandboxes?", protocol.ThreadDeleteParams{DeleteSandbox: true, AllowHistoryLoss: true}},
+		{[]protocol.SandboxDeletePreview{other, other}, "Also remove 2 sandboxes from Nova?", protocol.ThreadDeleteParams{RemoveSandbox: true}},
+		{[]protocol.SandboxDeletePreview{other, lost}, "Also delete or remove 2 sandboxes?", protocol.ThreadDeleteParams{DeleteSandbox: true, RemoveSandbox: true, AllowHistoryLoss: true}},
+	} {
+		st := NewAppState(nil)
+		var got protocol.ThreadDeleteParams
+		st.ConfirmSandboxDeletes("these threads", c.ask, func(how protocol.ThreadDeleteParams) { got = how })
+		if asked := confirm(t, st); !strings.HasPrefix(asked, c.title+"\n") || got != c.how {
+			t.Errorf("asked %q, agreed to %+v, want %q and %+v", asked, got, c.title, c.how)
+		}
 	}
 }

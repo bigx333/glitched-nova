@@ -240,7 +240,7 @@ func deleteQuestionScene(w, h float32, ask protocol.SandboxDeletePreview) func(*
 		g.tt.Resize(w, h)
 		openChat(galChat)(g)
 		g.settle()
-		g.st.ConfirmSandboxDeletes("this thread", []protocol.SandboxDeletePreview{ask}, func(bool) {})
+		g.st.ConfirmSandboxDeletes("this thread", []protocol.SandboxDeletePreview{ask}, func(protocol.ThreadDeleteParams) {})
 	}
 }
 
