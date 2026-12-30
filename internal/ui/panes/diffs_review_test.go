@@ -968,15 +968,33 @@ func TestReviewSentAgainStaysTheSameMessage(t *testing.T) {
 	if second := sent(2)[1]; strings.Contains(second.Text, "First.") || second.CommandID == first.CommandID {
 		t.Errorf("the new comment went out as %+v, the first as %+v", second, first)
 	}
-	msg, _ := st.TakeUnsentMessage(tid, first.CommandID)
-	panes.SendToThread(st, st.RunAsync, tid, msg, nil, nil)
+	// As the thread's Send again does. That one is refused says nothing of the
+	// first try.
+	bk.mu.Lock()
+	bk.sendErr = protocol.NewRPCError(protocol.ErrCodeNotFound, "no such thread", false)
+	bk.mu.Unlock()
+	st.SendUnsentAgain(protocol.MessageSendParams{ThreadID: tid}, first.CommandID, false)
 	if again := sent(3)[2]; again.CommandID != first.CommandID || again.Text != first.Text || !strings.Contains(again.Text, "With it.") {
 		t.Errorf("sent again as %+v, first as %+v", again, first)
+	}
+	if msg, ok := st.TakeUnsentMessage(tid, first.CommandID); !ok || !msg.MayHaveArrived || msg.Text != first.Text || !strings.Contains(st.Toasts[2].Body, protocol.MayHaveArrived) {
+		t.Errorf("after the refusal: unsent %+v, toasts %+v", msg, st.Toasts)
 	}
 	comment("Second.", "Queue")
 	click("Send Review (1)")
 	if last := sent(4); last[3].Text != last[1].Text || last[3].CommandID == last[1].CommandID {
 		t.Errorf("written anew it went out as %+v, before as %+v", last[3], last[1])
+	}
+}
+
+// Without a hub, a comment waits like one that a hub refused.
+func TestReviewWithoutAHubIsKept(t *testing.T) {
+	st := state.NewAppState(nil)
+	failed := false
+	panes.SendToThread(st, func(_ time.Duration, work func(context.Context) error, done func(error)) { done(work(context.Background())) },
+		"th", state.UnsentMessage{CommandID: "c", Text: "Why?", MayHaveArrived: true}, nil, func() { failed = true })
+	if unsent := st.Unsent("th"); !failed || len(unsent) != 1 || unsent[0].Text != "Why?" || unsent[0].CommandID != "c" || !unsent[0].MayHaveArrived {
+		t.Errorf("failed %v, unsent %+v", failed, unsent)
 	}
 }
 

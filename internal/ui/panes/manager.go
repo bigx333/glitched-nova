@@ -680,10 +680,6 @@ func SendToThread(st *state.AppState, run state.RunCall, threadID string, msg st
 	if comment == "" && len(msg.Attachments) == 0 {
 		return
 	}
-	if st.Backend == nil {
-		st.PushToast(state.ToastInfo, "Review comment queued", comment)
-		return
-	}
 	backend := st.PinHub()
 	delivery := st.Preferences.MessageDelivery()
 	epoch, hubID := st.HubEpoch(), st.ActiveHub.ID
@@ -700,11 +696,11 @@ func SendToThread(st *state.AppState, run state.RunCall, threadID string, msg st
 		})
 		return err
 	}, func(err error) {
-		mayHaveArrived := err != nil && (msg.MayHaveArrived || state.SendMayHaveArrived(err))
+		var detail string
 		if err != nil {
-			st.SaveUnsentMessage(threadID, state.UnsentMessage{
-				CommandID: commandID, Text: comment, Attachments: msg.Attachments, HubID: hubID, MayHaveArrived: mayHaveArrived,
-			})
+			detail = st.KeepUnsent(threadID, state.UnsentMessage{
+				CommandID: commandID, Text: comment, Attachments: msg.Attachments, HubID: hubID, MayHaveArrived: msg.MayHaveArrived,
+			}, err)
 			if failed != nil {
 				failed()
 			}
@@ -712,10 +708,6 @@ func SendToThread(st *state.AppState, run state.RunCall, threadID string, msg st
 		switch {
 		case epoch != st.HubEpoch():
 		case err != nil:
-			detail := err.Error()
-			if mayHaveArrived && !strings.Contains(detail, protocol.MayHaveArrived) {
-				detail += ". " + protocol.MayHaveArrived
-			}
 			st.PushToast(state.ToastError, "Comment failed", detail+"\nIt waits above the thread's message box.")
 		case res.Queued != nil:
 			st.PushToast(state.ToastSuccess, "Review comment queued", "Sends when the agent is free and its machine is awake.")
