@@ -487,7 +487,7 @@ func renderModelPickerButton(st *state.AppState, cs *composerState, keyPrefix, t
 												return
 											}
 
-											for _, model := range g.Models {
+											for _, model := range st.FavoritesFirst(g.Models) {
 												mod := model
 												shortName := mod.Name
 												if shortName == "" {

@@ -53,7 +53,7 @@ func TestAvailableSlashCommandsFiltersDisableModelInvocation(t *testing.T) {
 
 	cmds := availableSlashCommands(st, composerOptions{ThreadID: "th-1"})
 	has := func(slug string) bool {
-		return slices.ContainsFunc(cmds, func(c slashCommandSpec) bool { return c.Command == slug })
+		return slices.ContainsFunc(cmds, func(c SlashCommand) bool { return c.Command == slug })
 	}
 
 	for _, want := range []string{"/plan-mode", "/setup-project", "/deslop"} {
