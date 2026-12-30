@@ -338,7 +338,7 @@ func TestPhoneWakesCrewFromTheRoster(t *testing.T) {
 	for _, withMessages := range []bool{false, true} {
 		be := &mockMobileBackend{}
 		st := seededAppState(be, &mockMobileHubs{})
-		st.CaptainRosters = map[string][]protocol.Thread{"cap": {{ID: "crew-9", Title: "Far crew", Kind: protocol.ThreadKindCrew, HostID: "host-boat-1", Status: protocol.ThreadStatusIdle}}}
+		st.CaptainRosters = map[string][]protocol.Thread{"cap": {{ID: "crew-9", Title: "Far crew", HostID: "host-boat-1", Status: protocol.ThreadStatusIdle}}}
 		st.Sandboxes[0].State = "stopped"
 		if withMessages {
 			st.ActiveMessages["crew-9"] = []protocol.Message{{ID: "m", ThreadID: "crew-9", Role: user, Status: "complete", Text: "It was here", CreatedAt: time.Now()}}
