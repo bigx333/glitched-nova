@@ -2279,13 +2279,16 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 				p.SourceHostID = captain.HostID
 			}
 			err = s.makeCaptain(ctx, p.TargetHostID, captain.Title, mode, move)
-			if made := res.TargetThread.PermissionMode; err == nil && p.CaptainID != "" && made.AllowsLess(mode) {
-				err = s.store.SetRemoteCaptainMode(context.WithoutCancel(ctx), p.CaptainID, made) // The user lowered it meanwhile.
+			// The user lowered it meanwhile. A Captain without the conversation is there too.
+			if made := res.TargetThread; made.ID != "" && p.CaptainID != "" && made.PermissionMode.AllowsLess(mode) {
+				if serr := s.store.SetRemoteCaptainMode(context.WithoutCancel(ctx), p.CaptainID, made.PermissionMode); err == nil {
+					err = serr
+				}
 			}
 		} else {
 			_, err = move("")
 		}
-		if err != nil {
+		if err != nil && res.TargetThread.ID == "" {
 			return nil, err
 		}
 		if s.isRemoteHost(res.TargetHostID) && res.TargetThread.ID != "" {
@@ -2297,6 +2300,9 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			ProjectID: res.TargetThread.ProjectID,
 			ThreadID:  res.TargetThread.ID,
 		})
+		if err != nil {
+			return nil, err // The new thread is there without the conversation.
+		}
 		if p.ArchiveSource && res.SourceThreadID != "" {
 			s.engine.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, res.SourceThreadID, protocol.HintScopes{
 				HostID:   res.SourceHostID,

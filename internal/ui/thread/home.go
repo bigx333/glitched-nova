@@ -241,8 +241,8 @@ func HomeView(st *state.AppState) ui.Element {
 											renderHomeSetup(homeSetupSteps(st, cs))
 											return
 										}
-										renderHomeStarters(cs, homeStarters(st, homeActiveProject(st, cs)))
-										renderHomeJumpBackIn(st, homeRecentThreads(st, 3))
+										renderHomeStarters(cs, HomeStarters(st, homeActiveProject(st, cs)))
+										renderHomeJumpBackIn(st, HomeRecentThreads(st, HomeRecentShown))
 									})
 								})
 						})

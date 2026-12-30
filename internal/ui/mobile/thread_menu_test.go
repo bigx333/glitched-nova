@@ -329,6 +329,24 @@ func TestThreadMenuFollowsAMoveOnlyFromTheSamePlace(t *testing.T) {
 	}
 }
 
+// A move that the hub gives up leaves the phone on the old thread, with the reason.
+func TestThreadMenuShowsWhyAMoveFailed(t *testing.T) {
+	be, st, sh, tt := menuPhone(t)
+	be.moveHostErr = errors.New("the conversation didn't arrive, so the old thread stays active")
+	sh.openThread(st, "th-1")
+	sh.openThreadMenu(st, "th-1")
+	advanceFrames(tt, time.Second)
+	pressRow(t, tt, "Move to Machine / Sandbox")
+	tapByLabel(t, tt, "boat-worker")
+	advanceFrames(tt, time.Second)
+	if th, ok := st.FindThread("th-1"); sh.ActiveThreadID != "th-1" || !ok || th.Archived {
+		t.Errorf("on %q, the old thread is %+v", sh.ActiveThreadID, th)
+	}
+	if len(st.Toasts) != 1 || !strings.Contains(st.Toasts[0].Body, "stays active") {
+		t.Errorf("toasts = %+v", st.Toasts)
+	}
+}
+
 // The notice of a move outlives a switch to another hub; its button then opens
 // nothing.
 func TestMoveNoticeStaysWithItsHub(t *testing.T) {

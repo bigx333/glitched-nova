@@ -248,6 +248,7 @@ func TestMoveWithoutTheAccessStartsNothing(t *testing.T) {
 	reads := 0
 	res, err := hosts.MoveThreadToHost(t.Context(), e.hub.Store(), git.NewRunner(), e.hub.Hosts(), e.hub.Engine(), protocol.ThreadMoveHostParams{
 		ThreadID: e.thread.ID, TargetHostID: e.peer.HostID(), TargetProjectID: e.target.ID,
+		ArchiveSource: true,
 		CaptainAccess: func(context.Context) (protocol.PermissionMode, error) {
 			if reads++; reads > 1 {
 				return "", errors.New("the machine is gone")
@@ -255,11 +256,16 @@ func TestMoveWithoutTheAccessStartsNothing(t *testing.T) {
 			return protocol.PermissionFullAccess, nil
 		},
 	})
-	if err != nil || reads != 2 {
-		t.Fatalf("after %d reads: %v", reads, err)
+	if err == nil || reads != 2 || res.TargetThread.ID == "" {
+		t.Fatalf("after %d reads: %+v, %v", reads, res.TargetThread, err)
 	}
-	if !strings.Contains(strings.Join(res.Warnings, "\n"), "did not get the conversation") || !strings.Contains(strings.Join(res.Warnings, "\n"), "the machine is gone") {
-		t.Errorf("the user reads %q", res.Warnings)
+	for _, want := range []string{"the conversation didn't arrive, so the old thread stays active", `"Empty: Feature"`, "the machine is gone"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the user reads %v, without %q", err, want)
+		}
+	}
+	if old, err := e.hub.Store().GetThread(t.Context(), e.thread.ID); err != nil || old.Archived {
+		t.Errorf("the old thread is archived: %v, %v", old.Archived, err)
 	}
 	msgs, err := e.peer.Store().ListMessages(t.Context(), protocol.MessageListParams{ThreadID: res.TargetThread.ID})
 	if err != nil || len(msgs.Messages) != 0 {

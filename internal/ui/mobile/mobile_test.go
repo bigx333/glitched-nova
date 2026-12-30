@@ -46,6 +46,7 @@ type mockMobileBackend struct {
 	pinErr            error
 	hostTest          protocol.HostTestResult
 	moveHost          func() protocol.ThreadMoveHostResult
+	moveHostErr       error
 	stopped           []string
 	rpcCalls          []rpcCallRecord
 	prefsUpdated      []protocol.AppPreferences
@@ -130,6 +131,9 @@ func (m *mockMobileBackend) Call(ctx context.Context, method string, params any,
 			State:      "running",
 		}, result)
 	case protocol.MethodThreadMoveHost:
+		if m.moveHostErr != nil {
+			return m.moveHostErr
+		}
 		if m.moveHost != nil {
 			return copyJSON(m.moveHost(), result)
 		}
