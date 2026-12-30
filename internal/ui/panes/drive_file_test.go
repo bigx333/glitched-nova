@@ -262,13 +262,12 @@ func TestDriveFileAfterASaveWithoutAnAnswer(t *testing.T) {
 	typed := make(chan struct{})
 	hub.during = func() { <-typed }
 	keepBoth()
-	buffer().Set("more")
-	buffer().Undo()
+	buffer().Set("mine") // as in the file now, but the lost save can still come
 	st.Toasts = nil
 	close(typed)
 	waitUntil(t, tt, "the copy", func() bool { return len(st.Toasts) > 0 })
 	tt.Frame()
-	if hub.file("plan-2.md") != "one" || buffer().Modified() || !tt.HasText("Modified") {
+	if hub.file("plan-2.md") != "one" || buffer().String() != "mine" || buffer().Modified() || !tt.HasText("Modified") {
 		t.Errorf("the copy is %q, and it shows %q: %q", hub.file("plan-2.md"), buffer().String(), tt.Texts())
 	}
 }
