@@ -24,9 +24,12 @@ type phoneIssueHub struct {
 	updates  []protocol.IssueUpdateParams
 	fail     error
 	keep     string // an issue it doesn't delete
-	onList   func() // Runs before the list is answered.
-	onCreate func() // The same for a new issue.
-	onMove   func() // The same for another state.
+
+	related   []protocol.IssueRelationAddParams
+	unrelated []string
+	onList    func() // Runs before the list is answered.
+	onCreate  func() // The same for a new issue.
+	onMove    func() // The same for another state.
 }
 
 func (h *phoneIssueHub) Call(ctx context.Context, method string, params, result any) error {
@@ -71,7 +74,7 @@ func (h *phoneIssueHub) Call(ctx context.Context, method string, params, result 
 		}
 		iss := protocol.Issue{
 			ID: "new", Code: "CAP-99", Title: p.Title, Description: p.Description,
-			StateID: nonEmpty(p.StateID, "todo"), Priority: p.Priority, ProjectID: p.ProjectID,
+			StateID: nonEmpty(p.StateID, "todo"), Priority: p.Priority, ProjectID: p.ProjectID, Assignee: p.Assignee,
 		}
 		h.issues = append(h.issues, iss)
 		return copyJSON(iss, result)
@@ -79,6 +82,14 @@ func (h *phoneIssueHub) Call(ctx context.Context, method string, params, result 
 		cm := protocol.IssueComment{ID: fmt.Sprint("c", len(h.comments[p.IssueID])+1), IssueID: p.IssueID, Author: p.Author, Body: p.Body, CreatedAt: time.Now()}
 		h.comments[p.IssueID] = append(h.comments[p.IssueID], cm)
 		return copyJSON(cm, result)
+	}
+	if p, ok := params.(protocol.IssueRelationAddParams); ok {
+		h.related = append(h.related, p)
+		return copyJSON(protocol.IssueRelation{ID: "new-rel", IssueID: p.IssueID, TargetIssueID: p.TargetIssueID, Kind: p.Kind}, result)
+	}
+	if method == protocol.MethodIssueRelationDelete {
+		h.unrelated = append(h.unrelated, params.(protocol.IDParams).ID)
+		return nil
 	}
 	if method == protocol.MethodIssueDelete {
 		id := params.(protocol.IDParams).ID
@@ -312,6 +323,7 @@ func TestPhoneIssueForm(t *testing.T) {
 	f.desc.Set("Steps:\n1. Open it")
 	tapByLabel(t, tt, "Project Site")
 	f.priority.Set(protocol.IssuePriorityUrgent)
+	f.assignee.Set(" Release Captain ")
 	tt.Frame()
 	hub.fail = errors.New("no room")
 	tapByLabel(t, tt, "Create issue")
@@ -319,7 +331,7 @@ func TestPhoneIssueForm(t *testing.T) {
 	hub.fail = nil
 	tapByLabel(t, tt, "Create issue")
 	advanceFrames(tt, 600*time.Millisecond)
-	if got := st.Issues[0]; got.Title != "Broken on the phone" || got.ProjectID != "p2" || got.Priority != protocol.IssuePriorityUrgent || got.Description != "Steps:\n1. Open it" {
+	if got := st.Issues[0]; got.Title != "Broken on the phone" || got.ProjectID != "p2" || got.Assignee != "Release Captain" || got.Priority != protocol.IssuePriorityUrgent || got.Description != "Steps:\n1. Open it" {
 		t.Errorf("made %+v", got)
 	}
 	if is.open.Peek() != "new" || is.formSheet.Peek() || len(is.forms) != 0 {
@@ -640,4 +652,89 @@ func lastToastBody(st *state.AppState) string {
 		return ""
 	}
 	return st.Toasts[len(st.Toasts)-1].Body
+}
+
+// A new issue that is saved late doesn't take the user from the issue that they
+// opened since, and the sheet for a relation keeps to the issue it is for.
+func TestLateNewIssueLeavesTheScreen(t *testing.T) {
+	hub, st, sh, tt := issuePhone(t)
+	is := sh.issues
+	openIssueForm(st, is, "")
+	key := is.formFor.Peek()
+	is.forms[key].title.Set("Late")
+	hub.onCreate = func() {
+		is.formSheet.Set(false)
+		is.open.Set("i1")
+		is.relate.from.Set("i1")
+		is.relate.open.Set(true)
+		advanceFrames(tt, 600*time.Millisecond)
+	}
+	saveIssueForm(st, is, key, is.forms[key])
+	advanceFrames(tt, 600*time.Millisecond)
+	if st.FindIssue("new") == nil || is.open.Peek() != "i1" || !is.relate.open.Peek() {
+		t.Fatalf("made %v, on %q, sheet %v", st.FindIssue("new") != nil, is.open.Peek(), is.relate.open.Peek())
+	}
+	tapByLabel(t, tt, "Keep the draft of a comment, CAP-2 · Todo")
+	if len(hub.related) != 1 || hub.related[0].IssueID != "i1" {
+		t.Errorf("related %+v", hub.related)
+	}
+
+	// The sheet goes with its issue.
+	is.relate.open.Set(true)
+	tt.Frame()
+	is.open.Set("i2")
+	tt.Frame()
+	if is.relate.open.Peek() {
+		t.Error("the sheet for i1 is open on i2")
+	}
+}
+
+func TestPhoneIssueRelations(t *testing.T) {
+	hub, st, sh, tt := issuePhone(t)
+	st.Issues[0].Relations = []protocol.IssueRelation{
+		{ID: "r1", IssueID: "i1", TargetIssueID: "i3", TargetCode: "CAP-3", TargetTitle: "Old and finished", Kind: protocol.IssueRelationBlockedBy},
+	}
+	tap := func(labels ...string) {
+		t.Helper()
+		for _, l := range labels {
+			tapByLabel(t, tt, l)
+			advanceFrames(tt, 600*time.Millisecond)
+		}
+	}
+	tt.Resize(320, 1400) // The relations are below the comments.
+	sh.issues.open.Set("i1")
+	advanceFrames(tt, 100*time.Millisecond)
+	wantTexts(t, tt, "Relations", "Blocked by · CAP-3")
+	tap("Add relation", "Kind Blocks")
+	if len(issueTargets(st, "i1", "")) != 2 {
+		t.Error("the issue itself is offered, or another is missing")
+	}
+	sh.issues.relate.query.Set("draft")
+	tt.Frame()
+	tap("Keep the draft of a comment, CAP-2 · Todo")
+	want := protocol.IssueRelationAddParams{IssueID: "i1", TargetIssueID: "i2", Kind: protocol.IssueRelationBlocks}
+	if len(hub.related) != 1 || hub.related[0] != want || sh.issues.relate.open.Peek() {
+		t.Fatalf("asked for %+v, sheet %v", hub.related, sh.issues.relate.open.Peek())
+	}
+	wantTexts(t, tt, "Blocks · CAP-2")
+
+	hub.fail = errors.New("the hub is read-only")
+	tap("Remove relation to CAP-3")
+	wantTexts(t, tt, "Blocked by · CAP-3", "the hub is read-only")
+	hub.fail = nil
+	tap("Remove relation to CAP-3")
+	wantNoTexts(t, tt, "Blocked by · CAP-3")
+	if !slices.Equal(hub.unrelated, []string{"r1"}) {
+		t.Errorf("removed %q", hub.unrelated)
+	}
+
+	// A relation leads to the other issue, and Back to this one.
+	tap("Keep the draft of a comment, Blocks · CAP-2")
+	if got := sh.issues.open.Peek(); got != "i2" {
+		t.Fatalf("opened %q", got)
+	}
+	tap("Back")
+	if got := sh.issues.open.Peek(); got != "i1" {
+		t.Errorf("Back led to %q", got)
+	}
 }

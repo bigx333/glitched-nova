@@ -2453,6 +2453,7 @@ func (s *acpSession) handleServerRequest(rawID json.RawMessage, method string, p
 		Status:      protocol.RequestStatusPending,
 		Title:       title,
 		Description: desc,
+		RawInput:    true,
 		ToolName:    toolName,
 		Command:     cmdStr,
 		TargetPath:  targetPath,

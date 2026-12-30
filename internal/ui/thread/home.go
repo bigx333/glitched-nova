@@ -562,7 +562,12 @@ func newWorktreeBase(st *state.AppState, defaultBranch, picked string, fetched p
 // git.branches. Cloud sandboxes are synthetic until launch, so a local project
 // launched in Cloud still reads its branch list from its source host.
 func homeBranchLookupHostID(st *state.AppState, cs *composerState, proj *protocol.Project) string {
-	hostID := cs.HostID.Get()
+	return projectLookupHost(st, cs.HostID.Get(), proj)
+}
+
+// projectLookupHost is the machine to look in for the files of proj, for a new
+// chat that is to run on hostID: a sandbox that isn't made yet has none.
+func projectLookupHost(st *state.AppState, hostID string, proj *protocol.Project) string {
 	if st != nil && st.IsCloudProviderHost(hostID) && proj != nil && strings.TrimSpace(proj.RootPath) != "" && !st.IsCloudProviderHost(proj.HostID) {
 		return proj.HostID
 	}
@@ -1213,7 +1218,7 @@ func launchNewThread(st *state.AppState, cs *composerState, prompt string) {
 		title = title[:56] + "…"
 	}
 	if title == "" && len(links) > 0 {
-		title = "Linked: " + linkedThreadTitle(links[0])
+		title = "Linked: " + LinkedThreadTitle(links[0])
 	}
 	if title == "" {
 		title = "New thread"

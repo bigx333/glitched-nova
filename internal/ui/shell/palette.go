@@ -2,6 +2,7 @@ package shell
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -14,7 +15,10 @@ import (
 	"glitched-nova/internal/ui/theme"
 )
 
-type paletteItem struct {
+// PaletteItem is a result of the search, in the desktop's palette and on the
+// phone. Route says where it leads, if it leads somewhere. Run is what the
+// desktop does instead of going there.
+type PaletteItem struct {
 	ID       string
 	Category string
 	Title    string
@@ -22,7 +26,27 @@ type paletteItem struct {
 	Icon     string
 	Shortcut string
 	Place    state.HostPlace // where a thread runs, or zero if that needs no mark
+	Route    state.Route
 	Run      func()
+}
+
+func (it PaletteItem) open(st *state.AppState) {
+	switch {
+	case it.Run != nil:
+		it.Run()
+	case it.Route.Kind == state.RouteThread:
+		st.OpenOrFocusThread(it.Route.ID)
+	default:
+		st.Navigate(it.Route)
+	}
+}
+
+// SamePaletteItems says that two results look the same.
+func SamePaletteItems(a, b []PaletteItem) bool {
+	return slices.EqualFunc(a, b, func(a, b PaletteItem) bool {
+		return a.ID == b.ID && a.Category == b.Category && a.Title == b.Title && a.Subtitle == b.Subtitle &&
+			a.Icon == b.Icon && a.Place == b.Place && a.Shortcut == b.Shortcut
+	})
 }
 
 func markedPlace(st *state.AppState, th protocol.Thread) state.HostPlace {
@@ -86,26 +110,10 @@ func CommandPalette(st *state.AppState) {
 			}
 		})
 
-		itemsMemo := ui.NewMemoFunc(func() []paletteItem {
+		itemsMemo := ui.NewMemoFunc(func() []PaletteItem {
 			_ = st.Track(state.DomainData, state.DomainThreads, state.DomainNav, state.DomainPalette, state.DomainConnection)
 			return buildPaletteItemsForQuery(st, querySig.Get())
-		}, func(a, b []paletteItem) bool {
-			if len(a) != len(b) {
-				return false
-			}
-			for i := range a {
-				if a[i].ID != b[i].ID ||
-					a[i].Category != b[i].Category ||
-					a[i].Title != b[i].Title ||
-					a[i].Subtitle != b[i].Subtitle ||
-					a[i].Icon != b[i].Icon ||
-					a[i].Place != b[i].Place ||
-					a[i].Shortcut != b[i].Shortcut {
-					return false
-				}
-			}
-			return true
-		})
+		}, SamePaletteItems)
 
 		clampedIdx := ui.NewMemo(func() int {
 			n := len(itemsMemo.Get())
@@ -134,11 +142,8 @@ func CommandPalette(st *state.AppState) {
 			if idx < 0 || idx >= len(items) {
 				return
 			}
-			fn := items[idx].Run
 			st.CloseCommandPalette()
-			if fn != nil {
-				fn()
-			}
+			items[idx].open(st)
 		}
 
 		moveSelection := func(delta int) {
@@ -292,9 +297,7 @@ func CommandPalette(st *state.AppState) {
 							})
 							row.OnClick(func() {
 								st.CloseCommandPalette()
-								if it.Run != nil {
-									it.Run()
-								}
+								it.open(st)
 							})
 
 							row.Children(func() {
@@ -351,7 +354,7 @@ func CommandPalette(st *state.AppState) {
 						Label(name).Tooltip(name).
 						OnClick(func() {
 							q := querySig.Peek()
-							next, lo, hi := paletteFilterEdit(q, key)
+							next, lo, hi := PaletteFilterEdit(q, key)
 							input.ReplaceText(0, utf8.RuneCountInString(q), next)
 							input.Focus()
 							input.SetTextSelection(lo, hi)
@@ -374,9 +377,10 @@ func CommandPalette(st *state.AppState) {
 	})
 }
 
-// Click a filter to enter a value, or select its current value for
-// replacement. MyGo selection offsets are runes, including in project names.
-func paletteFilterEdit(query, key string) (text string, start, end int) {
+// PaletteFilterEdit is the query after a click on a filter: ready to enter a
+// value, or with its current value selected for replacement. MyGo selection
+// offsets are runes, including in project names.
+func PaletteFilterEdit(query, key string) (text string, start, end int) {
 	if key == ">" {
 		text = strings.TrimSpace(query)
 		if strings.HasPrefix(text, ">") {
@@ -480,13 +484,24 @@ func subsequenceMatch(hay, needle string) bool {
 	return ni == len(needle)
 }
 
-func buildPaletteItemsForQuery(st *state.AppState, query string) []paletteItem {
+func buildPaletteItemsForQuery(st *state.AppState, query string) []PaletteItem {
+	return PaletteItems(st, query, func(PaletteItem) bool { return true })
+}
+
+// PaletteItems finds what matches the query, in the order it is shown. It leaves
+// out what the app can't open.
+func PaletteItems(st *state.AppState, query string, can func(PaletteItem) bool) []PaletteItem {
 	pq := parsePaletteQuery(query)
 	kindFilter := pq.filters["kind"]
 	statusFilter := pq.filters["status"]
 	projectFilter := pq.filters["project"]
 
-	var items []paletteItem
+	var items []PaletteItem
+	add := func(it PaletteItem) {
+		if can(it) {
+			items = append(items, it)
+		}
+	}
 	attention := AttentionThreads(st)
 	projNames := make(map[string]string, len(st.Projects))
 	for _, pr := range st.Projects {
@@ -496,13 +511,14 @@ func buildPaletteItemsForQuery(st *state.AppState, query string) []paletteItem {
 	// Quick compose action when user types a freeform prompt in search mode
 	if !pq.actionsOnly && len(pq.terms) > 0 && kindFilter == "" {
 		prompt := strings.Join(pq.words, " ")
-		items = append(items, paletteItem{
+		add(PaletteItem{
 			ID:       "quick-new-thread",
 			Category: "Quick start",
 			Title:    "New thread: " + pq.rawText,
 			Subtitle: "Start a local agent thread",
 			Icon:     "square.and.pencil",
 			Shortcut: shortcutLabel(st, "thread.new"),
+			Route:    state.Route{Kind: state.RouteNew, Query: prompt},
 			Run: func() {
 				st.CommandPalette.ComposeDraft = prompt
 				st.Navigate(state.Route{Kind: state.RouteNew, Query: prompt})
@@ -535,28 +551,28 @@ func buildPaletteItemsForQuery(st *state.AppState, query string) []paletteItem {
 				icon = "sparkles"
 			}
 			shownInNeedsYou[tid] = true
-			items = append(items, paletteItem{
+			add(PaletteItem{
 				ID:       "needs-you-" + tid,
 				Category: "Needs you",
 				Title:    title,
 				Subtitle: ask,
 				Icon:     icon,
 				Place:    markedPlace(st, th),
-				Run:      func() { st.OpenOrFocusThread(tid) },
+				Route:    state.Route{Kind: state.RouteThread, ID: tid},
 			})
 		}
 	}
 
 	// Actions (always available in ">" mode, and matched in search mode)
 	if kindFilter == "" || kindFilter == "action" || kindFilter == "actions" {
-		actions := []paletteItem{
+		actions := []PaletteItem{
 			{
 				ID: "act-next-needs-you", Category: "Actions", Title: "Jump to Next Needs You", Subtitle: needsYouCountSubtitle(len(attention)), Icon: "bell.badge", Shortcut: shortcutLabel(st, "thread.nextNeedsYou"),
 				Run: func() { jumpToNextNeedsYouWithFeedback(st) },
 			},
 			{
 				ID: "act-new-thread", Category: "Actions", Title: "New Thread", Icon: "square.and.pencil", Shortcut: shortcutLabel(st, "thread.new"),
-				Run: func() { st.Navigate(state.Route{Kind: state.RouteNew}) },
+				Route: state.Route{Kind: state.RouteNew},
 			},
 			{
 				ID: "act-new-captain", Category: "Actions", Title: "New Captain", Subtitle: "Launch a persistent Captain", Icon: "sparkles",
@@ -615,23 +631,23 @@ func buildPaletteItemsForQuery(st *state.AppState, query string) []paletteItem {
 			},
 			{
 				ID: "act-settings", Category: "Actions", Title: "Open Settings", Icon: "gearshape", Shortcut: shortcutLabel(st, "settings.open"),
-				Run: func() { st.Navigate(state.Route{Kind: state.RouteSettings, Section: "general"}) },
+				Route: state.Route{Kind: state.RouteSettings, Section: "general"},
 			},
 		}
 		if r := st.ActiveRoute(); r.Kind == state.RouteThread && r.ID != "" {
 			tid := r.ID
 			actions = append(actions,
-				paletteItem{
+				PaletteItem{
 					ID: "act-toggle-pane", Category: "Actions", Title: "Toggle Right Inspector Pane", Icon: "rectangle.split.2x1", Shortcut: shortcutLabel(st, "pane.toggle"),
 					Run: func() { st.ToggleRightPane(tid) },
 				},
-				paletteItem{
+				PaletteItem{
 					ID: "act-open-shell", Category: "Actions", Title: "Open Shell Terminal Pane", Icon: "terminal", Shortcut: shortcutLabel(st, "shell.focus"),
 					Run: func() {
 						st.FocusShell(tid)
 					},
 				},
-				paletteItem{
+				PaletteItem{
 					ID: "act-open-diffs", Category: "Actions", Title: "Open Diffs Pane", Icon: "doc.on.doc", Shortcut: shortcutLabel(st, "diffs.open"),
 					Run: func() {
 						st.OpenPaneTab(tid, "", state.PaneTab{Kind: state.PaneDiffs, Title: "Diffs", Icon: "doc.on.doc", Closable: true})
@@ -641,7 +657,7 @@ func buildPaletteItemsForQuery(st *state.AppState, query string) []paletteItem {
 		}
 		for _, act := range actions {
 			if fuzzyMatch(act.Title+" "+act.Subtitle, pq.terms) {
-				items = append(items, act)
+				add(act)
 			}
 		}
 	}
@@ -657,12 +673,12 @@ func buildPaletteItemsForQuery(st *state.AppState, query string) []paletteItem {
 			if !fuzzyMatch(p.Label, pq.terms) {
 				continue
 			}
-			items = append(items, paletteItem{
+			add(PaletteItem{
 				ID:       "nav-" + p.ID,
 				Category: "Navigation",
 				Title:    p.Label,
 				Icon:     p.Icon,
-				Run:      func() { st.Navigate(state.Route{Kind: p.Route}) },
+				Route:    state.Route{Kind: p.Route},
 			})
 		}
 		quickNav := []struct {
@@ -671,7 +687,7 @@ func buildPaletteItemsForQuery(st *state.AppState, query string) []paletteItem {
 			subtitle string
 			icon     string
 			search   string
-			run      func()
+			route    state.Route
 		}{
 			{
 				id:       "nav-drive-memory",
@@ -679,7 +695,7 @@ func buildPaletteItemsForQuery(st *state.AppState, query string) []paletteItem {
 				subtitle: "Agent memory topics & Markdown notes",
 				icon:     "brain",
 				search:   "drive memory topics notes",
-				run:      func() { st.Navigate(state.Route{Kind: state.RouteDrive, Section: "memory"}) },
+				route:    state.Route{Kind: state.RouteDrive, Section: "memory"},
 			},
 			{
 				id:       "nav-drive-skills",
@@ -687,7 +703,7 @@ func buildPaletteItemsForQuery(st *state.AppState, query string) []paletteItem {
 				subtitle: "Installed SKILL.md modules & skills.sh directory",
 				icon:     "sparkles",
 				search:   "drive skills skill.md skills.sh explore",
-				run:      func() { st.Navigate(state.Route{Kind: state.RouteDrive, Section: "skills"}) },
+				route:    state.Route{Kind: state.RouteDrive, Section: "skills"},
 			},
 			{
 				id:       "nav-drive-mcp",
@@ -695,7 +711,7 @@ func buildPaletteItemsForQuery(st *state.AppState, query string) []paletteItem {
 				subtitle: "Local stdio / HTTP / SSE MCP servers & starter templates",
 				icon:     "bolt",
 				search:   "drive mcp servers tools plugins explore",
-				run:      func() { st.Navigate(state.Route{Kind: state.RouteDrive, Section: "mcp"}) },
+				route:    state.Route{Kind: state.RouteDrive, Section: "mcp"},
 			},
 			{
 				id:       "nav-themes",
@@ -703,10 +719,7 @@ func buildPaletteItemsForQuery(st *state.AppState, query string) []paletteItem {
 				subtitle: "Color presets & custom palette",
 				icon:     "paintbrush",
 				search:   "themes presets custom colors palette appearance settings",
-				run: func() {
-					st.Sidebar.ActiveSettingsSection = "appearance"
-					st.Navigate(state.Route{Kind: state.RouteSettings, Section: "appearance"})
-				},
+				route:    state.Route{Kind: state.RouteSettings, Section: "appearance"},
 			},
 		}
 		for _, qn := range quickNav {
@@ -714,13 +727,13 @@ func buildPaletteItemsForQuery(st *state.AppState, query string) []paletteItem {
 			if !fuzzyMatch(q.title+" "+q.subtitle+" "+q.search, pq.terms) {
 				continue
 			}
-			items = append(items, paletteItem{
+			add(PaletteItem{
 				ID:       q.id,
 				Category: "Navigation",
 				Title:    q.title,
 				Subtitle: q.subtitle,
 				Icon:     q.icon,
-				Run:      q.run,
+				Route:    q.route,
 			})
 		}
 	}
@@ -745,14 +758,14 @@ func buildPaletteItemsForQuery(st *state.AppState, query string) []paletteItem {
 			if th.Branch != "" {
 				sub = th.Branch + " · " + sub
 			}
-			items = append(items, paletteItem{
+			add(PaletteItem{
 				ID:       "thr-" + tid,
 				Category: "Threads",
 				Title:    th.Title,
 				Subtitle: sub,
 				Icon:     "bubble.left.and.bubble.right",
 				Place:    markedPlace(st, th),
-				Run:      func() { st.OpenOrFocusThread(tid) },
+				Route:    state.Route{Kind: state.RouteThread, ID: tid},
 			})
 		}
 	}
@@ -765,12 +778,12 @@ func buildPaletteItemsForQuery(st *state.AppState, query string) []paletteItem {
 			}
 			id := is.ID
 			code := is.Code
-			items = append(items, paletteItem{
+			add(PaletteItem{
 				ID:       "iss-" + id,
 				Category: "Issues",
 				Title:    strings.TrimSpace(code + " " + is.Title),
 				Icon:     "circle.inset.filled",
-				Run:      func() { st.Navigate(state.Route{Kind: state.RouteIssueDetail, ID: id}) },
+				Route:    state.Route{Kind: state.RouteIssueDetail, ID: id},
 			})
 		}
 	}
@@ -782,13 +795,13 @@ func buildPaletteItemsForQuery(st *state.AppState, query string) []paletteItem {
 				continue
 			}
 			prID := pr.ID
-			items = append(items, paletteItem{
+			add(PaletteItem{
 				ID:       "pr-" + prID,
 				Category: "Pull requests",
 				Title:    fmt.Sprintf("#%d %s", pr.Number, pr.Title),
 				Subtitle: pr.RepoFullName,
 				Icon:     "arrow.triangle.pull",
-				Run:      func() { st.Navigate(state.Route{Kind: state.RoutePullDetail, ID: prID}) },
+				Route:    state.Route{Kind: state.RoutePullDetail, ID: prID},
 			})
 		}
 	}
@@ -802,16 +815,13 @@ func buildPaletteItemsForQuery(st *state.AppState, query string) []paletteItem {
 				}
 				r := row
 				secTitle := sec.Title
-				items = append(items, paletteItem{
+				add(PaletteItem{
 					ID:       "set-" + r.Section + "-" + r.RowID,
 					Category: "Settings",
 					Title:    r.Title,
 					Subtitle: secTitle,
 					Icon:     sec.Icon,
-					Run: func() {
-						st.Sidebar.ActiveSettingsSection = r.Section
-						st.Navigate(state.Route{Kind: state.RouteSettings, Section: r.Section, SubPath: r.RowID})
-					},
+					Route:    state.Route{Kind: state.RouteSettings, Section: r.Section, SubPath: r.RowID},
 				})
 			}
 		}

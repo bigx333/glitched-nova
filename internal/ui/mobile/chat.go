@@ -59,7 +59,7 @@ func renderChatView(st *state.AppState, s *Shell, threadID string, bottomBarVisi
 
 		ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Height(mygostyle.Fill)).Children(func() {
 			renderTodoStrip(st, s, threadID)
-			renderChatTimeline(st, s, threadID)
+			chatHeight := renderChatTimeline(st, s, threadID)
 			if threadID != "" || !bottomBarVisible {
 				needsYouBar(st, s)
 			}
@@ -134,7 +134,7 @@ func renderChatView(st *state.AppState, s *Shell, threadID string, bottomBarVisi
 				})
 			})
 
-			renderTouchComposer(st, s, threadID, bottomBarVisible)
+			renderTouchComposer(st, s, threadID, bottomBarVisible, chatHeight)
 		})
 	})
 }

@@ -113,6 +113,12 @@ func TestMethodScopes(t *testing.T) {
 	if got := RequiredScope(MethodSettingsUpdate); got != ScopeFull {
 		t.Fatalf("settings.update scope = %q, want %q", got, ScopeFull)
 	}
+	// Turning it on publishes what is private, so only the user may.
+	for _, m := range []string{MethodProjectGitHubSyncOffer, MethodProjectGitHubSyncStart, MethodProjectGitHubSyncStop} {
+		if got := RequiredScope(m); got != ScopeFull {
+			t.Fatalf("%s scope = %q, want %q", m, got, ScopeFull)
+		}
+	}
 }
 
 func TestCoreModelsRoundTrip(t *testing.T) {

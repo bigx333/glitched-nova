@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/plugins/sqlite"
+
+	"glitched-nova/internal/protocol"
 )
 
 // GitHubSync is the sync of a project's issues with a GitHub repository, as the
@@ -287,5 +289,34 @@ func (s *Store) SaveGitHubCommentLink(ctx context.Context, l GitHubCommentLink) 
 		return err
 	}
 	_, err = s.WriteTx(ctx, []sqlite.Statement{stmt})
+	return err
+}
+
+// hydrateIssueGitHub sets what iss is on GitHub. The repository that its project
+// syncs with now comes first, if it had others.
+func hydrateIssueGitHub(ctx context.Context, db *sqlite.DB, iss *protocol.Issue) error {
+	rows, err := db.Query(ctx, `SELECT l.number, l.url, CASE l.marker WHEN '' THEN l.author ELSE '' END, COALESCE(NULLIF(l.problem, ''),
+			(SELECT c.problem FROM github_comment_links c WHERE c.issue_id = l.issue_id AND c.repo_id = l.repo_id AND c.problem <> '' LIMIT 1), '')
+		FROM github_issue_links l LEFT JOIN github_issue_sync s ON s.repo_id = l.repo_id AND s.project_id = ?
+		WHERE l.issue_id = ? ORDER BY s.project_id IS NULL, l.rowid DESC LIMIT 1`, iss.ProjectID, iss.ID)
+	if err != nil || len(rows.Values) == 0 {
+		return err
+	}
+	r := rows.Values[0]
+	g := protocol.IssueGitHub{Number: asInt(r[0]), URL: asString(r[1]), Author: asString(r[2]), Problem: asString(r[3])}
+	if g != (protocol.IssueGitHub{}) {
+		iss.GitHub = &g
+	}
+	return nil
+}
+
+// hydrateProjectGitHub sets the sync of a project that has or had one.
+func hydrateProjectGitHub(ctx context.Context, db *sqlite.DB, p *protocol.Project) error {
+	rows, err := db.Query(ctx, `SELECT `+githubSyncCols+` FROM github_issue_sync WHERE project_id = ?`, p.ID)
+	if err != nil || len(rows.Values) == 0 {
+		return err
+	}
+	g, err := scanGitHubSync(rows.Values[0])
+	p.GitHubIssues = &protocol.GitHubIssueSync{Enabled: g.Enabled, Repo: g.RepoName, Account: g.Account, Problem: g.Progress.Problem}
 	return err
 }
