@@ -82,12 +82,16 @@ type endHub struct {
 	state.BaseBackend
 	list  []protocol.TerminalSession
 	fail  error
+	gone  bool // it doesn't find the shell to end
 	ended chan string
 }
 
 func (h *endHub) Call(_ context.Context, method string, params, result any) error {
 	if method == protocol.MethodTerminalClose {
 		h.ended <- params.(protocol.IDParams).ID
+		if h.gone {
+			return protocol.NewRPCError(protocol.ErrCodeNotFound, "not found", false)
+		}
 		return nil
 	}
 	result.(*protocol.TerminalListResult).Sessions = h.list
@@ -130,6 +134,34 @@ func TestAskAndEnd(t *testing.T) {
 		end()
 		if began || len(posted) != 0 {
 			t.Errorf("%s: a shell of another hub ends", name)
+		}
+	}
+}
+
+// A hub that doesn't find a shell may have lost the way to its machine since the
+// machine was asked. Only the machine knows.
+func TestEndingAShellThatTheHubDoesNotFind(t *testing.T) {
+	running := []protocol.TerminalSession{{ID: "term_a", Running: true}}
+	for name, c := range map[string]struct {
+		before, after []protocol.TerminalSession
+		machine       string
+		fail          error
+		unsure, want  bool
+	}{
+		"it still runs":       {before: running, after: running, machine: "gpu", unsure: true},
+		"no answer":           {before: running, machine: "gpu", fail: errors.New("away"), unsure: true},
+		"no machine":          {before: running, unsure: true},
+		"it is gone":          {before: running, machine: "gpu", unsure: true, want: true},
+		"nobody wants to ask": {before: running, after: running, want: true},
+	} {
+		hub := &endHub{list: c.before, gone: true, ended: make(chan string, 1)}
+		posted, done := make(chan func()), make(chan bool, 1)
+		AskAndEnd(state.NewAppState(hub), "term_a", c.machine, c.unsure, func(fn func()) { posted <- fn },
+			func() { hub.list, hub.fail = c.after, c.fail }, func(ok bool) { done <- ok })
+		(<-posted)()
+		(<-posted)()
+		if got := <-done; got != c.want {
+			t.Errorf("%s: ended %v", name, got)
 		}
 	}
 }
