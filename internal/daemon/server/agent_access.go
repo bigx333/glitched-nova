@@ -422,11 +422,11 @@ func targetIn(ctx context.Context, id string) (callTarget, bool) {
 // goes there.
 func (s *Server) unstartedCrew(ctx context.Context, id string) (protocol.Thread, bool) {
 	th, ok := s.launches.crewThread(id)
-	hostID := s.resolveThreadHost(ctx, id)
-	if th.LastError != "" && hostID != protocol.CloudProviderHostPrefix && s.isRemoteHost(hostID) {
-		return protocol.Thread{}, false
+	if !ok || th.LastError == "" {
+		return th, ok
 	}
-	return th, ok
+	hostID := s.resolveThreadHost(ctx, id)
+	return th, hostID == protocol.CloudProviderHostPrefix || !s.isRemoteHost(hostID)
 }
 
 // linkOn refuses to link a new thread on hostID to one of ids that wasn't found on

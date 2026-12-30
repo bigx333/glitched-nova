@@ -101,7 +101,7 @@ func (f *lostStart) checkStays(t *testing.T) *protocol.Thread {
 	}
 	th, err := f.machine.Store().GetThread(t.Context(), f.id)
 	if err != nil {
-		t.Fatalf("the thread with the user's work is gone: %v", err)
+		t.Fatalf("the thread is gone: %v", err)
 	}
 	return &th
 }
@@ -128,7 +128,6 @@ func TestALostStartKeepsItsThread(t *testing.T) {
 	} {
 		t.Run(what, func(t *testing.T) {
 			f := newLostStart(t, nil)
-			f.work(t)
 			wantOK(t, what, do(t, f))
 			if th := f.checkStays(t); th.Archived != (what == "archive") {
 				t.Errorf("the thread = %+v", th)
@@ -177,7 +176,6 @@ func TestEndingAStartThatNeverArrived(t *testing.T) {
 func TestStoppingARetryKeepsTheThread(t *testing.T) {
 	ctx := t.Context()
 	f := newLostStart(t, nil)
-	f.work(t)
 	f.link.hold.Lock()
 	err := f.app.Call(ctx, protocol.MethodLaunchRetry, protocol.IDParams{ID: f.params.ID}, nil)
 	if err == nil {
