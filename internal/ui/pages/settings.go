@@ -2532,6 +2532,9 @@ func (p *Pages) renderSettingsInstructions(st *state.AppState, q func() string, 
 	ui.Watch(func() uint64 {
 		return st.Track(state.DomainData)
 	}, func(_, _ uint64) {
+		if st.HubPreferencesAwaited() {
+			return
+		}
 		if !ss.CaptainPromptLoaded {
 			if strings.TrimSpace(st.Preferences.CaptainPrompt) != "" {
 				ss.CaptainPromptDraft.Set(st.Preferences.CaptainPrompt)

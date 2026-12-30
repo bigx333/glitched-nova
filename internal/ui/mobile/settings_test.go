@@ -25,10 +25,13 @@ func TestSharedSettingsFitThePhone(t *testing.T) {
 		if slug == "appearance" {
 			tapByLabel(t, tt, "Custom")
 		}
-		ss := perHub(sh, pages.NewPages).Settings
-		ss.CaptainPromptMode.Set(1)
-		ss.CrewPromptMode.Set(1)
-		ss.EditingStateID.Set(st.IssueStates[1].ID)
+		switch ss := perHub(sh, pages.NewPages).Settings; slug {
+		case "instructions":
+			ss.CaptainPromptMode.Set(1)
+			ss.CrewPromptMode.Set(1)
+		case "issue-states":
+			ss.EditingStateID.Set(st.IssueStates[1].ID)
+		}
 		if slug == "accounts" {
 			open := []string{"Show advanced pool settings", "Add API key", "Remove Work"}
 			tt.Resize(390, 6000)
@@ -124,6 +127,34 @@ func TestSettingsFormsAreOfOneHub(t *testing.T) {
 		if v := show(); strings.Contains(v, "typed-for-A") || strings.Contains(v, "Sea") {
 			t.Errorf("%s still has %q of the hub before", tc.field, v)
 		}
+	}
+}
+
+// The prompts of a hub are not offered to the next while its own load.
+func TestPromptsWaitForTheHub(t *testing.T) {
+	st, sh, tt := navPhone(t)
+	st.Preferences.CaptainPrompt, st.Preferences.CrewPrompt = "captain of A", "crew of A"
+	st.ResetForHubSwitch()
+	st.Touch(state.DomainConnection, state.DomainData)
+	sh.openPage(settingsPage("instructions"), "")
+	tt.Frame()
+	st.ApplyHubPreferences(protocol.AppPreferences{CaptainPrompt: "captain of B", CrewPrompt: "crew of B"}, st.PreferencesSeq())
+	st.Touch(state.DomainData)
+	tt.Frame()
+	ss := perHub(sh, pages.NewPages).Settings
+	if a, b := ss.CaptainPromptDraft.Peek(), ss.CrewPromptDraft.Peek(); a != "captain of B" || b != "crew of B" {
+		t.Fatalf("the drafts are %q and %q", a, b)
+	}
+}
+
+func TestInstructionsLinkOpensTheChat(t *testing.T) {
+	st, sh, tt := navPhone(t)
+	sh.openPage(settingsPage("instructions"), "")
+	tt.Frame()
+	perHub(sh, pages.NewPages).MarkdownOpts.OnLink("thread:n1")
+	tt.Frame()
+	if got := sh.OnScreenThreadID(st); got != "n1" {
+		t.Fatalf("on the screen: %q, page %+v", got, sh.Page)
 	}
 }
 

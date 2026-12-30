@@ -30,6 +30,9 @@ type PhoneKit struct {
 	Choice func(labels []string, selected func() int, pick func(int)) ui.Element
 	// Model shows the model that current returns, and has one choose another.
 	Model func(current func() (provID, modelID string), choose func(provID, modelID string))
+	// CodeLink and OnLink follow the links in Markdown.
+	CodeLink func(code string) (dest string, ok bool)
+	OnLink   func(dest string)
 	// Notifications builds the switch of the phone's own notifications. The
 	// hub's preference is that of the desktop apps.
 	Notifications func()
@@ -109,6 +112,7 @@ func (p *Pages) phoneScreen(st *state.AppState, kit *PhoneKit, build func(q func
 		}
 	})
 	p.ensureMarkdownLinks(st)
+	p.MarkdownOpts.CodeLink, p.MarkdownOpts.OnLink = kit.CodeLink, kit.OnLink
 	build(func() string { return "" }, pagePalette(st))
 }
 

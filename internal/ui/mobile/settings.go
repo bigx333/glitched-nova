@@ -34,6 +34,7 @@ func renderSharedSettings(st *state.AppState, s *Shell, slug string) {
 
 // settingsKit is how the desktop's settings look on the phone.
 func (s *Shell) settingsKit(st *state.AppState) *pages.PhoneKit {
+	s.ensureMarkdownLinks(st)
 	return &pages.PhoneKit{
 		GroupTitle: func(title string, trailing func()) ui.Element {
 			el := SectionLabel(theme.SectionLabelSpec{Title: title, Trailing: trailing})
@@ -51,6 +52,8 @@ func (s *Shell) settingsKit(st *state.AppState) *pages.PhoneKit {
 		Model: func(current func() (string, string), choose func(string, string)) {
 			renderModelSetting(st, s, current, choose)
 		},
+		CodeLink: s.MarkdownOpts.CodeLink,
+		OnLink:   s.MarkdownOpts.OnLink,
 		Notifications: func() {
 			umobile.Switch(s.sysNotifsSig, "Toggle notifications").Key("sw-notifs")
 		},
