@@ -68,3 +68,16 @@ func TestRemoveProjectRestoresProjectOnlyWhenHubRejects(t *testing.T) {
 		}
 	}
 }
+
+func TestProjectIsNotRestoredOnAnotherHub(t *testing.T) {
+	bk := &restoreBackend{}
+	st := state.NewAppState(bk)
+	st.Projects = []protocol.Project{{ID: "p1", Name: "Alpha"}}
+	removeProject(st, "p1", "Alpha")
+	undo := st.Toasts[len(st.Toasts)-1].OnAction
+	st.ResetForHubSwitch()
+	undo()
+	if bk.restores != 0 || len(st.Projects) != 0 {
+		t.Fatalf("restores=%d projects=%+v", bk.restores, st.Projects)
+	}
+}

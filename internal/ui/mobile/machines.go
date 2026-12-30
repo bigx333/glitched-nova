@@ -21,7 +21,7 @@ import (
 var machinesPage = settingsPage("devices")
 
 func init() {
-	registerPage(phonePage{Key: machinesPage, Title: state.SettingsSectionTitle("devices"), Render: renderMachinesPage, ItemTitle: machinesItemTitle})
+	registerPage(phonePage{Key: machinesPage, Title: state.SettingsSectionTitle("devices"), Render: renderMachinesPage, ItemTitle: machinesItemTitle, HasItem: hasMachinesItem})
 }
 
 // The items of the page: a machine or a sandbox by its key, and the forms.
@@ -64,7 +64,7 @@ func findSandbox(st *state.AppState, id string) *protocol.SandboxInstance {
 
 // hasMachinesItem reports whether the item is still there, or for a form
 // whether it isn't done.
-func (s *Shell) hasMachinesItem(st *state.AppState, id string) bool {
+func hasMachinesItem(st *state.AppState, s *Shell, id string) bool {
 	_ = st.Track(state.DomainData, state.DomainConnection)
 	switch id {
 	case newSandboxItem:
@@ -91,12 +91,17 @@ func renderMachinesItem(st *state.AppState, s *Shell, id string) {
 	case strings.HasPrefix(id, machineItem):
 		build = func() { pg.RenderPhoneMachine(st, strings.TrimPrefix(id, machineItem), kit) }
 	}
-	ui.Watch(func() bool { return s.hasMachinesItem(st, id) }, func(now, before bool) {
-		if before && !now && s.Page == (PageRef{machinesPage, id}) {
+	s.settingsItem(st, PageRef{machinesPage, id}, build)
+}
+
+// settingsItem builds the screen of an item, and leaves it once it is gone.
+func (s *Shell) settingsItem(st *state.AppState, ref PageRef, build func()) {
+	ui.Watch(func() bool { return findPage(ref.Key).HasItem(st, s, ref.ID) }, func(now, before bool) {
+		if before && !now && s.Page == ref {
 			s.goBack(st)
 		}
 	})
-	ui.ScrollView().Key("mobile-machines-item").TrackScroll(s.screenScroll(st)).Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+	ui.ScrollView().Key("mobile-settings-item").TrackScroll(s.screenScroll(st)).Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
 		ui.Column().Style(style.Width(style.Fill), style.Padding(12, ScreenMargin, 36, ScreenMargin)).Children(build)
 	})
 }
@@ -803,11 +808,10 @@ func renderDiscoveredHubsSection(st *state.AppState, s *Shell, prefix string, in
 					selectHub := func() {
 						mygo.Haptics.Selection()
 						if sameSavedAddr && !h.PairingMode {
-							if inSheet {
+							if switchHub(st, s, h.SavedHubID) && inSheet {
 								s.HubPairSheetOpen = false
 								s.hubPairSheetSig.Set(false)
 							}
-							switchHub(st, s, h.SavedHubID)
 							return
 						}
 						s.HubURL = h.Address
