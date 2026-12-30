@@ -47,6 +47,9 @@ func TestPhoneRestartsAShell(t *testing.T) {
 	if got := p.endedShells(); !slices.Equal(got, []string{"term_a"}) || sh.Term.Peek() != nil {
 		t.Errorf("ended %q, the old one is attached: %v", got, sh.Term.Peek() != nil)
 	}
+	if next := perHub(p.sh, newShellsUI).open[p.sh.Page.ID]; next.place != was {
+		t.Errorf("the new shell's place is %+v, want %+v", next.place, was)
+	}
 	p.hub.see(func() {
 		at := slices.IndexFunc(p.hub.shells, func(t protocol.TerminalSession) bool { return t.ID == id })
 		if n := p.hub.shells[at]; n.HostID != "local" || n.ThreadID != was.ThreadID || n.Cwd != was.Root {

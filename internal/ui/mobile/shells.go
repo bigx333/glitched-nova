@@ -67,6 +67,7 @@ type shellsUI struct {
 type phoneShell struct {
 	*terminals.Session
 	place terminals.Place
+	on    string    // the machine for a new shell if not place's: for "" the hub takes the thread's
 	found bool      // place is what the hub says
 	tried time.Time // when it was last attached or looked for
 	fails int       // in a row
@@ -445,13 +446,15 @@ func (sh *phoneShell) attach(c *ui.Context, st *state.AppState, s *Shell, u *she
 		u.load(st)
 	}
 	if hub != nil {
+		at := place
+		at.HostID = cmp.Or(sh.on, place.HostID)
 		t.Open = func(ctx context.Context, _, id string) (io.ReadWriteCloser, string, error) {
 			if id == "" {
 				var cancel context.CancelFunc
 				ctx, cancel = context.WithTimeout(ctx, newShellMost)
 				defer cancel()
 			}
-			conn, got, err := hub.OpenShell(ctx, id, place)
+			conn, got, err := hub.OpenShell(ctx, id, at)
 			if got == "" && err != nil {
 				t.Post(func() {
 					if st.HubEpoch() == epoch {

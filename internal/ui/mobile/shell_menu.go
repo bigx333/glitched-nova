@@ -87,8 +87,6 @@ func (s *Shell) restartShell(c *ui.Context, st *state.AppState, u *shellsUI, ite
 	sh.restarts++
 	ask := sh.restarts
 	same := func() bool { return !left() && sh.ID.Peek() == id }
-	place := sh.place
-	place.HostID = cmp.Or(sh.machine(), place.HostID) // for "" the hub takes the thread's
 	onUI, answered := post(c, st), false
 	terminals.AskAndEnd(st, id, sh.machine(), true, func(fn func()) {
 		onUI(func() {
@@ -103,9 +101,12 @@ func (s *Shell) restartShell(c *ui.Context, st *state.AppState, u *shellsUI, ite
 	}, func(ok bool) {
 		if !ok {
 			delete(u.ending, id) // it is still there
-		} else if same() && s.startShell(st, u, place) != nil {
-			sh.Detach()
-			delete(u.open, item)
+		} else if same() {
+			if next := s.startShell(st, u, sh.place); next != nil {
+				next.on = cmp.Or(sh.machine(), sh.on)
+				sh.Detach()
+				delete(u.open, item)
+			}
 		}
 		u.load(st)
 	})
