@@ -1,9 +1,15 @@
 package server_test
 
 import (
+	"slices"
 	"testing"
+	"time"
+
+	"github.com/egoist/mygo/plugins/sqlite"
 
 	"glitched-nova/internal/client"
+	"glitched-nova/internal/daemon/provider"
+	"glitched-nova/internal/daemon/server"
 	"glitched-nova/internal/protocol"
 )
 
@@ -20,6 +26,15 @@ func TestCaptainOnAVMReachesNoCopyOfItsCrew(t *testing.T) {
 	}
 	_, err := f.agent.MessageSend(ctx, protocol.MessageSendParams{ThreadID: painter.ID, Text: "Mix the red"})
 	wantOK(t, "a message", err)
+	list, err := f.agent.MessageList(ctx, protocol.MessageListParams{ThreadID: painter.ID})
+	if err != nil || !slices.ContainsFunc(list.Messages, func(m protocol.Message) bool { return m.Text == "Mix the red" }) {
+		t.Errorf("its messages = %+v, %v", list, err)
+	}
+	_, err = f.agent.ThreadNotify(ctx, protocol.ThreadNotifyParams{ThreadID: painter.ID, Summary: "Use the big brush"})
+	wantOK(t, "a notice", err)
+	eventually(t, 20*time.Second, func() bool {
+		return told(t, newConnectedClient(t, f.vms[1], f.vms[1].Tokens().Full, protocol.ScopeFull), painter.ID, "Use the big brush") == 1
+	}, "the painter wasn't told")
 	title := "Red"
 	_, err = f.agent.ThreadUpdate(ctx, protocol.ThreadUpdateParams{ID: painter.ID, Title: &title})
 	wantOK(t, "a new title", err)
@@ -36,6 +51,82 @@ func TestCaptainOnAVMReachesNoCopyOfItsCrew(t *testing.T) {
 	}
 	if msgs, err := f.hub.Store().ListMessages(ctx, protocol.MessageListParams{ThreadID: painter.ID}); err != nil || len(msgs.Messages) != 0 {
 		t.Errorf("the copy got %+v, %v", msgs, err)
+	}
+	if items, err := f.hub.Store().ListTurnItems(ctx, painter.ID, ""); err != nil || len(items) != 0 {
+		t.Errorf("the copy got %+v, %v", items, err)
+	}
+
+	if err := f.hub.Store().LeaveCrewLink(ctx, painter.ID, f.kirk.ID); err != nil {
+		t.Fatal(err)
+	}
+	_, err = f.agent.ThreadUpdate(ctx, protocol.ThreadUpdateParams{ID: painter.ID, Title: &title})
+	wantRefusal(t, "a title for one that leaves the crew", err, protocol.ErrCodeNotFound, painter.ID)
+}
+
+// Crew that is still starting is on no machine yet, so a thread with its ID on the
+// hub is a copy as well.
+func TestCaptainOnAVMReachesNoCopyOfStartingCrew(t *testing.T) {
+	ctx := t.Context()
+	f := newVMCaptainFixture(t, 1)
+	gate := make(chan struct{})
+	f.adapter.gate = gate
+	res, err := f.agent.CaptainCrewStart(ctx, crewParams("Painter"))
+	if err != nil || !res.Starting {
+		t.Fatalf("the start = %+v, %v", res, err)
+	}
+	id := res.Thread.ID
+	copied := createOn(t, f.hub, protocol.ThreadCreateParams{ID: id})
+	if th, err := f.agent.ThreadGet(ctx, id); err != nil || th.Title != "Painter" {
+		t.Errorf("the painter = %+v, %v", th, err)
+	}
+	title := "Red"
+	for what, call := range map[string]func() error{
+		"a message": func() error {
+			_, err := f.agent.MessageSend(ctx, protocol.MessageSendParams{ThreadID: id, Text: "Hi"})
+			return err
+		},
+		"a notice": func() error {
+			_, err := f.agent.ThreadNotify(ctx, protocol.ThreadNotifyParams{ThreadID: id, Summary: "Hi"})
+			return err
+		},
+		"a title": func() error {
+			_, err := f.agent.ThreadUpdate(ctx, protocol.ThreadUpdateParams{ID: id, Title: &title})
+			return err
+		},
+		"its messages": func() error {
+			_, err := f.agent.MessageList(ctx, protocol.MessageListParams{ThreadID: id})
+			return err
+		},
+	} {
+		wantRefusal(t, what, call(), protocol.ErrCodeConflict, "still starting")
+	}
+	if th, err := f.hub.Store().GetThread(ctx, id); err != nil || th.Title != copied.Title {
+		t.Errorf("the copy = %+v, %v", th, err)
+	}
+	close(gate)
+	waitLaunch(t, f.app, "crew_Painter", protocol.LaunchDone)
+}
+
+// A Captain on record on a VM stays there, also when the user picks a copy of it.
+func TestACopyOfACaptainIsNoneItself(t *testing.T) {
+	ctx := t.Context()
+	f := newVMCaptainFixture(t, 1)
+	before, err := f.hub.Store().RemoteCaptain(ctx, f.kirk.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	host, err := f.app.HostGet(ctx, f.kirk.HostID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	createOn(t, f.hub, protocol.ThreadCreateParams{ID: f.kirk.ID, ProjectID: f.project.ID})
+	_, err = f.app.CaptainPromoteThread(ctx, protocol.CaptainPromoteThreadParams{ThreadID: f.kirk.ID})
+	wantRefusal(t, "making the copy a Captain", err, protocol.ErrCodeConflict, "already a Captain on "+host.Name)
+	if th, err := f.hub.Store().GetThread(ctx, f.kirk.ID); err != nil || th.Kind != protocol.ThreadKindThread {
+		t.Errorf("the copy = %+v, %v", th, err)
+	}
+	if now, err := f.hub.Store().RemoteCaptain(ctx, f.kirk.ID); err != nil || now.HostID != before.HostID || now.PermissionMode != before.PermissionMode {
+		t.Errorf("the record = %+v, %v; it was %+v", now, err, before)
 	}
 }
 
@@ -72,6 +163,7 @@ func TestACopyOfACaptainRaisesNoCrew(t *testing.T) {
 // The user is only asked about a thread that was found here, not about a copy that
 // turned up since.
 func TestTheUserIsNotAskedAboutACopy(t *testing.T) {
+	ctx := t.Context()
 	e, peer := newAgentAccessEnv(t), startTestServer(t)
 	connectTo(t, e.srv, peer)
 	own := e.thread(t, protocol.PermissionSupervised)
@@ -79,4 +171,32 @@ func TestTheUserIsNotAskedAboutACopy(t *testing.T) {
 	check, _ := agentCall(t, e.srv, own.ID, protocol.MethodMessageSend, protocol.MessageSendParams{ThreadID: there.ID, Text: "Hi", MayAskUser: true})
 	createOn(t, e.srv, protocol.ThreadCreateParams{ID: there.ID, PermissionMode: protocol.PermissionFullAccess})
 	wantRefusal(t, "the message", check(), protocol.ErrCodeForbidden, "ask the user to send it there themselves")
+
+	// The hub has a row of its subagent on another machine, but that is not here.
+	hosts, err := e.user.HostList(ctx, protocol.HostListParams{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hostID := hosts.Hosts[slices.IndexFunc(hosts.Hosts, func(h protocol.Host) bool { return h.Name == "peer" })].ID
+	parent := e.thread(t, protocol.PermissionFullAccess)
+	draft, err := e.user.SubagentDraft(ctx, protocol.SubagentDraftParams{ParentThreadID: parent.ID, Title: "Child", Prompt: "Help", HostID: hostID, ProviderID: provider.MockDriverID, ModelID: "mock-fast", PermissionMode: protocol.PermissionFullAccess})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := draft.Thread.ID
+	if _, err := e.user.SubagentStart(ctx, protocol.SubagentStartParams{ParentThreadID: parent.ID, Ref: id, Placement: protocol.SubagentPlacementShared}); err != nil {
+		t.Fatal(err)
+	}
+	sql := func(srv *server.Server, text string) {
+		t.Helper()
+		if _, err := srv.Store().WriteTx(ctx, []sqlite.Statement{{SQL: text, Args: []any{id}}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, srv := range []*server.Server{e.srv, peer} {
+		sql(srv, `UPDATE threads SET permission_mode = 'full_access' WHERE id = ?`) // Sharing a folder made it read-only.
+	}
+	check, _ = agentCall(t, e.srv, own.ID, protocol.MethodMessageSend, protocol.MessageSendParams{ThreadID: id, Text: "Hi", MayAskUser: true})
+	sql(e.srv, `UPDATE threads SET host_id = '' WHERE id = ?`)
+	wantRefusal(t, "the message to a subagent elsewhere", check(), protocol.ErrCodeForbidden, "ask the user to send it there themselves")
 }

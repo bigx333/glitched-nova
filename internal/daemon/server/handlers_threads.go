@@ -3348,6 +3348,11 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 		if s.isRemoteHost(p.HostID) {
 			return nil, refuse(protocol.ErrCodeConflict, "This thread is on %s, but also on %s. The hub can't tell whose it is, so it can't become a Captain.", s.machineName(ctx, p.HostID), s.machineName(ctx, ""))
 		}
+		if known, err := s.store.RemoteCaptain(ctx, p.ThreadID); err == nil {
+			return nil, refuse(protocol.ErrCodeConflict, "This thread is already a Captain on %s. The hub only has a copy of it, which can't become one too.", s.machineName(ctx, known.HostID))
+		} else if !errors.Is(err, store.ErrNotFound) {
+			return nil, err
+		}
 		if gerr == nil && strings.TrimSpace(existing.ProjectID) == "" {
 			return nil, protocol.NewRPCError(protocol.ErrCodeInvalidRequest, "a project is required to promote a thread to a Captain", false)
 		}
