@@ -163,22 +163,17 @@ func renderTouchComposer(
 		if _, ok := checkLinks(st, threadID, hostID, linked, "The message stays here."); !ok {
 			return
 		}
-		msg, ok := st.TakeUnsentMessage(threadID, commandID)
-		if !ok {
-			return
-		}
-		s.postMessage(st, protocol.MessageSendParams{
-			CommandID:      msg.CommandID,
+		if st.SendUnsentAgain(protocol.MessageSendParams{
 			ThreadID:       threadID,
-			Text:           msg.Text,
-			AttachmentIDs:  msg.AttachmentIDs(),
 			Delivery:       st.BusyDelivery(st.CanSteer(threadID, provID, hostID)),
 			ProviderID:     provID,
 			ModelID:        modelID,
 			Effort:         effort,
 			Speed:          speed,
 			PermissionMode: perm,
-		}, msg.Attachments, isWorking)
+		}, commandID, isWorking) {
+			s.showLastMessage()
+		}
 	}
 	workingFn := func() bool {
 		_ = st.Track(state.DomainThreads, state.DomainData)
@@ -920,9 +915,13 @@ func sendMobileMessage(
 	}, atts, ok && (th.Status == protocol.ThreadStatusWorking || th.ActiveRunID != ""))
 }
 
-// postMessage sends a message and goes to the end of the chat, as the desktop
-// does, so that it also shows to a user who scrolled up.
 func (s *Shell) postMessage(st *state.AppState, params protocol.MessageSendParams, atts []protocol.Attachment, isRunning bool) {
 	st.PostMessage(params, atts, isRunning, true)
+	s.showLastMessage()
+}
+
+// showLastMessage goes to the end of the chat, as the desktop does, so that a
+// message just sent also shows to a user who scrolled up.
+func (s *Shell) showLastMessage() {
 	s.ChatScroll.ScrollTo(0, math.MaxFloat32)
 }

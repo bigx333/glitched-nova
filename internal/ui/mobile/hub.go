@@ -93,7 +93,7 @@ func (s *Shell) leaveHub(st *state.AppState, was string) {
 		return v.thread != "" || v.issue != "" || v.page.ID != "" || v.last != "" || v.composing
 	})
 	for i := range s.trail {
-		s.trail[i].picks = draftPicks{}
+		s.trail[i].picks, s.trail[i].scroll = draftPicks{}, nil
 	}
 	s.ActiveThreadID, s.LastThreadID, s.ComposingNew = "", "", false
 	s.placed = false // back doesn't lead to what was open
