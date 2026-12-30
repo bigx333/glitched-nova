@@ -8,8 +8,10 @@ package mobile
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
+	"net/url"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -176,6 +178,8 @@ type Shell struct {
 	HubTokenRevealed    bool
 	HubConnectBusy      bool
 	HubStatusMsg        string
+	hubOffers           int    // links that filled in the form
+	hubOfferMsg         string // what HubStatusMsg says for the last of them
 	HubStatusIsErr      bool
 	HubDiscoverFetched  bool
 	HubDiscoverBusy     bool
@@ -843,6 +847,7 @@ func RootView(st *state.AppState, s *Shell) ui.Element {
 		renderAccessSheet(st, s)
 		renderContextSheet(st, s)
 		renderWorkSheet(st, s)
+		renderThreadWorkSheet(st, s)
 		renderTodoSheet(st, s)
 		renderProjectHostSheet(st, s)
 		renderNewCaptainSheet(st, s)
@@ -1598,17 +1603,32 @@ func renderHubConnectForm(st *state.AppState, s *Shell, prefix string, inSheet b
 			if s.HubStatusMsg == "" {
 				return
 			}
-			tone := theme.ToneSuccess
+			tone, msg := theme.ToneSuccess, s.HubStatusMsg
 			if s.HubStatusIsErr {
 				tone = theme.ToneDanger
+			} else if msg == s.hubOfferMsg {
+				tone, msg = theme.ToneWarning, hubOfferText(s.hubURLSig.Get())
 			}
-			Notice(tone, s.HubStatusMsg)
+			Notice(tone, msg)
 		})
 
-		ui.DynamicOn(func() bool {
+		// A tap meant for what a link covered, as another app or a website could
+		// time it, isn't one on Connect.
+		c, ready := ui.Current(), ui.NewSignal(true)
+		wait := func() {}
+		ui.OnCleanup(func() { wait() })
+		ui.Watch(func() int { _ = s.track(); return s.hubOffers }, func(n, _ int) {
+			if n > 0 {
+				wait()
+				ready.Set(false)
+				wait = c.After(stopGuard, func() { ready.Set(true) })
+			}
+		})
+		ui.DynamicOn(func() [2]bool {
 			_ = s.track()
-			return s.HubConnectBusy
-		}, func(busy bool) {
+			return [2]bool{s.HubConnectBusy, ready.Get()}
+		}, func(is [2]bool) {
+			busy := is[0]
 			btnLabel := "Connect"
 			if busy {
 				btnLabel = "Connecting…"
@@ -1617,7 +1637,7 @@ func renderHubConnectForm(st *state.AppState, s *Shell, prefix string, inSheet b
 				Variant:  ButtonPrimary,
 				Label:    btnLabel,
 				Loading:  busy,
-				Disabled: busy,
+				Disabled: busy || !is[1],
 			}).
 				Style(style.Width(style.Fill), style.Margin(4, 0, 0, 0)).
 				OnClick(func() {
@@ -1625,6 +1645,60 @@ func renderHubConnectForm(st *state.AppState, s *Shell, prefix string, inSheet b
 				})
 		})
 	})
+}
+
+// OfferHub opens the form to pair with a hub, filled in by a link that names it.
+// The user decides, and taps Connect. Any app and any website can open a link,
+// so no other way in may do more than this.
+func (s *Shell) OfferHub(st *state.AppState, name, address, code string) {
+	if s.HubConnectBusy {
+		if st != nil {
+			st.PushToast(state.ToastInfo, "Still connecting to a hub", "Open the pairing link again when that is done.")
+		}
+		return
+	}
+	s.hubOffers++
+	s.HubPairSheetOpen = true
+	defer s.Sync()
+	if err := checkOfferedHub(address); err != nil {
+		s.HubStatusMsg, s.HubStatusIsErr = err.Error(), true
+		return
+	}
+	// What was typed for another hub isn't for this one.
+	s.HubURL, s.HubName, s.HubPairingCode, s.HubToken, s.HubTokenHeader = address, name, code, "", ""
+	s.HubConnectMode = 0
+	s.hubOfferMsg = hubOfferText(address)
+	s.HubStatusMsg, s.HubStatusIsErr = s.hubOfferMsg, false
+}
+
+// checkOfferedHub refuses what a link names instead of a hub, or in a way that
+// may look like another one.
+func checkOfferedHub(address string) error {
+	if address == "" {
+		return errors.New("The link names no hub to pair with.")
+	}
+	u, err := url.Parse(address)
+	if err != nil || !strings.EqualFold(u.Scheme, "http") && !strings.EqualFold(u.Scheme, "https") {
+		return errors.New("Unsupported hub URL scheme (expected http or https).")
+	}
+	host := u.Hostname()
+	plain := !strings.ContainsFunc(host, func(r rune) bool {
+		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune(".-_:", r))
+	})
+	if _, _, err := client.NormalizeHubAddress(address); err != nil || !plain || len(host) > 253 {
+		return errors.New("The hub address in the link isn't valid.")
+	}
+	return nil
+}
+
+// hubOfferText warns about a form that a link filled in. It names the hub that
+// Connect leads to, which the user may have changed.
+func hubOfferText(address string) string {
+	at := strings.TrimSpace(address)
+	if u, err := url.Parse(at); err == nil && u.Host != "" {
+		at = u.Host
+	}
+	return "A link filled this in. Tap Connect only if you know the hub at " + at + "."
 }
 
 func submitHubConnect(st *state.AppState, s *Shell, closeSheet bool) {
@@ -1955,6 +2029,7 @@ func (s *Shell) anySheetOpen() bool {
 		s.contextSheet != nil && s.contextSheet.Peek() ||
 		s.workSheet != nil && s.workSheet.Peek() ||
 		s.threadMenu != nil && s.threadMenu.open.Peek() ||
+		perHub(s, newThreadWorkUI).sheet.Peek() ||
 		s.message != nil && s.message.open.Peek() ||
 		s.tool != nil && s.tool.open.Peek() ||
 		perHub(s, newAutomationsUI).form.Peek() ||
@@ -2126,7 +2201,7 @@ func refreshAll(st *state.AppState, s *Shell) {
 			st.SyncPendingThreadFlags()
 		}
 		if gotProjects {
-			st.Projects = projectsRes.Projects
+			st.Projects, st.ProjectsListed = projectsRes.Projects, true
 		}
 		if gotCaptains {
 			st.Captains = captainsRes.Captains

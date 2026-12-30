@@ -374,11 +374,16 @@ func (ds *State) Changing(volID, relPath string) func() bool {
 
 // Write saves content, unless the file is Changing. base is the digest of the version it was made
 // from, or "" for a new file; the hub refuses to replace another one, and
-// onConflict runs. A nil base replaces whatever is there.
-func (ds *State) Write(st *state.AppState, volID, cleanPath, content, message string, base *string, onSuccess, onConflict func()) {
+// onConflict runs. A nil base replaces whatever is there. What is open of the file
+// keeps its Base, as it can have begun from another version. The files at the keys in
+// also are Changing with it.
+func (ds *State) Write(st *state.AppState, volID, cleanPath, content, message string, base *string, onSuccess, onConflict func(), also ...string) {
 	var entry protocol.DriveEntry
 	k := ReadKey(volID, cleanPath)
 	before, _ := VolumeByID(st, volID)
+	for i, key := range also {
+		also[i] = "file-" + key
+	}
 	ds.sending.RunOnHub(st, "file-"+k, func(ctx context.Context, hub state.Backend) error {
 		return hub.Call(ctx, protocol.MethodDriveWrite, protocol.DriveWriteParams{
 			VolumeID: volID,
@@ -407,9 +412,6 @@ func (ds *State) Write(st *state.AppState, volID, cleanPath, content, message st
 		ds.newLoad(st, k, volID).version = before.CurrentVersion
 		ds.Digests[k] = entry.SHA256
 		delete(ds.Problems, k)
-		if of := ds.Open[k]; of != nil {
-			of.Base = entry.SHA256
-		}
 		if entry.Path == "" {
 			entry = protocol.DriveEntry{
 				VolumeID: volID,
@@ -429,7 +431,7 @@ func (ds *State) Write(st *state.AppState, volID, cleanPath, content, message st
 		ds.TreeRev.Set(ds.TreeRev.Peek() + 1)
 		ds.SaveRev.Set(ds.SaveRev.Peek() + 1)
 		ds.FetchVolume(st, volID, true)
-	})
+	}, also...)
 }
 
 func (ds *State) ActiveVolume(st *state.AppState) string {
@@ -765,12 +767,15 @@ func (ds *State) Save(st *state.AppState, volID, relPath string, moved func(to s
 	}
 	// What is typed while the file is being saved isn't in it.
 	sent := of.Buffer.Snapshot()
-	var lines strings.Builder // each with its own end
-	_, _ = sent.WriteTo(&lines)
-	text := lines.String()
+	written := func(s editor.Snapshot) string {
+		var lines strings.Builder // each with its own end
+		_, _ = s.WriteTo(&lines)
+		return lines.String()
+	}
+	text := written(sent)
 	saved := func() {
 		of.Buffer.MarkSavedAt(sent)
-		of.draft = false
+		of.draft, of.Base = false, ds.Digests[key]
 		st.PushToast(state.ToastSuccess, "Drive saved", fmt.Sprintf("Saved %s", relPath))
 	}
 	var base *string
@@ -792,18 +797,24 @@ func (ds *State) Save(st *state.AppState, volID, relPath string, moved func(to s
 			taken = func() { keepBoth(append(refused, mine)) }
 		}
 		ds.Write(st, volID, mine, text, "Added "+mine, new(string), func() {
-			// What was typed since goes along, unsaved. If the edits were discarded
-			// meanwhile, what is open now is not of this copy.
-			if ds.Open[key] == of {
+			k := ReadKey(volID, mine)
+			switch {
+			case ds.Open[key] != of:
+				// The edits were discarded meanwhile. What is open now is not of this copy.
+			case ds.Open[k] == nil || k == key:
+				// What was typed since goes along, unsaved.
 				of.Buffer.MarkSavedAt(sent)
 				delete(ds.Open, key)
-				k := ReadKey(volID, mine)
 				ds.Open[k] = &OpenFile{Buffer: of.Buffer, Base: ds.Digests[k]}
+				moved(mine)
+			case written(of.Buffer.Snapshot()) == text:
+				// The copy was opened already and stays as it is.
+				delete(ds.Open, key)
 				moved(mine)
 			}
 			ds.FetchFile(st, volID, relPath, true)
 			st.PushToast(state.ToastSuccess, "Drive saved", "Your text is in "+mine)
-		}, taken)
+		}, taken, key)
 	}
 	of.draft = true // until it is known what was saved
 	ds.Write(st, volID, relPath, text, "Updated "+relPath, base, saved, func() {
