@@ -122,12 +122,17 @@ func TestPhonePreviewOfAnotherMachineOrHub(t *testing.T) {
 	p.moveThread("n2", "")
 	p.sh.openPage(previewPage, "n1?3000")
 	p.wait("the page", func() bool { return strings.Contains(hub.all(), "show") })
+	p.sh.openPage(previewPage, "n1?8080")
+	p.wait("another port's page", func() bool { return strings.HasSuffix(hub.all(), `open 8080 on "vps", show 8080 on "vps"`) })
 	p.sh.openPage(previewPage, "n2?3000")
 	p.wait("the other machine's page", func() bool { return strings.Contains(hub.all(), `show 3000 on ""`) })
-	first := `clear cookies, open 3000 on "vps", show 3000 on "vps", `
-	second := `close 3000 on "vps", clear cookies, open 3000 on "", show 3000 on ""`
-	if got := hub.all(); got != first+second {
-		t.Fatalf("it did %s", got)
+	first := `clear cookies, open 3000 on "vps", show 3000 on "vps", open 8080 on "vps", show 8080 on "vps", `
+	second := `clear cookies, open 3000 on "", show 3000 on ""`
+	// Both ports are closed, in any order, before the cookies are cleared.
+	got := strings.TrimPrefix(hub.all(), first)
+	ports, rest, _ := strings.Cut(got, second)
+	if got == hub.all() || rest != "" || len(ports) != 2*len(`close 3000 on "vps", `) || !strings.Contains(ports, `close 3000 on "vps", `) || !strings.Contains(ports, `close 8080 on "vps", `) {
+		t.Fatalf("it did %s", hub.all())
 	}
 	// Also when the thread moves while its page is shown.
 	p.moveThread("n2", "vps")
@@ -162,6 +167,77 @@ func TestPhonePreviewReadyAfterItsHubWasLeft(t *testing.T) {
 	if strings.Contains(hub.all(), "show") {
 		t.Errorf("it did %s", hub.all())
 	}
+}
+
+// A hub that is paired anew at the address of another can keep its ID.
+func TestPhonePreviewOfAHubPairedInPlaceOfAnother(t *testing.T) {
+	p, hub := newPreviewPhone(t)
+	p.moveThread("n2", "")
+	p.sh.openPage(previewPage, "n2?3000")
+	p.wait("the page", func() bool { return strings.Contains(hub.all(), "show") })
+	threads := slices.Clone(p.st.Threads)
+	p.st.SwitchToHub(p.st.ActiveHub)
+	p.st.Threads, p.st.Backend = threads, hub
+	p.st.Connection = state.ConnConnected
+	p.st.Touch(state.DomainData, state.DomainThreads, state.DomainConnection)
+	p.tt.Frame()
+	p.sh.openPage(previewPage, "n2?3000")
+	p.wait("its page", func() bool {
+		return strings.HasSuffix(hub.all(), `close 3000 on "", clear cookies, open 3000 on "", show 3000 on ""`)
+	})
+}
+
+// While the phone has no hub, a thread that moves takes its page off the
+// screen, or the request for it, and the new machine's comes with the hub.
+func TestPhonePreviewOfAThreadThatMovesOffline(t *testing.T) {
+	for _, pending := range []bool{false, true} {
+		p, hub := newPreviewPhone(t)
+		gate := make(chan struct{})
+		if pending {
+			hub.gate = gate
+		}
+		p.moveThread("n1", "vps")
+		p.sh.openPage(previewPage, "n1?3000")
+		p.wait("the port", func() bool { return strings.Contains(hub.all(), map[bool]string{true: "open", false: "show"}[pending]) })
+		p.st.Connection = state.ConnReconnecting
+		p.st.Touch(state.DomainConnection)
+		p.moveThread("n1", "")
+		close(gate)
+		p.wait("the end", func() bool { return strings.HasSuffix(hub.all(), `close 3000 on "vps"`) })
+		if u := perHub(p.sh, newPreviewUI); u.page.Peek() != (previewed{}) || !p.tt.HasText("Not connected to the hub.") {
+			t.Errorf("pending %t: it still has %+v and shows %q", pending, u.page.Peek(), p.tt.Texts())
+		}
+		p.st.Connection = state.ConnConnected
+		p.st.Touch(state.DomainConnection)
+		p.wait("the new machine's page", func() bool {
+			return strings.HasSuffix(hub.all(), `close 3000 on "vps", clear cookies, open 3000 on "", show 3000 on ""`)
+		})
+	}
+}
+
+// The ports of the machine that a thread has left aren't those of the next.
+func TestPhonePreviewPortsOfAThreadThatMoves(t *testing.T) {
+	p, hub := newPreviewPhone(t)
+	p.moveThread("n1", "vps")
+	p.sh.openPage(previewPage, "n1")
+	p.wait("the ports", func() bool { return p.tt.HasText(":3000 node") })
+	p.st.Connection = state.ConnReconnecting
+	p.st.Touch(state.DomainConnection)
+	p.moveThread("n1", "")
+	if p.tt.HasText(":3000 node") {
+		t.Error("the old machine's ports stay")
+	}
+	hub.mu.Lock()
+	hub.ports = []protocol.ListeningPort{{Port: 4000, Command: "go"}}
+	hub.mu.Unlock()
+	p.st.Connection = state.ConnConnected
+	p.st.Touch(state.DomainConnection)
+	p.wait("the new ports", func() bool { return p.tt.HasText(":4000 go") && !p.tt.HasText(":3000 node") })
+	hub.mu.Lock()
+	hub.ports = []protocol.ListeningPort{{Port: 5000, Command: "go"}}
+	hub.mu.Unlock()
+	p.moveThread("n1", "vps")
+	p.wait("those after a move", func() bool { return p.tt.HasText(":5000 go") && !p.tt.HasText(":4000 go") })
 }
 
 // Without its cookies cleared, nothing is opened, now or later.

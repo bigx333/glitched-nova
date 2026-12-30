@@ -2,8 +2,8 @@ package mobile
 
 import (
 	"context"
+	"fmt"
 	"net/url"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -14,7 +14,6 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
-	"glitched-nova/internal/ui/panes"
 	"glitched-nova/internal/ui/preview"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
@@ -49,7 +48,7 @@ type PortGuard interface {
 
 // previewUI is what the phone keeps of previews while it is on one hub.
 type previewUI struct {
-	thread  string // that ports is about
+	of      threadFolder // what ports is about
 	ports   *ui.Signal[[]protocol.ListeningPort]
 	loading *ui.Signal[bool]
 	problem *ui.Signal[string]
@@ -62,6 +61,15 @@ type previewUI struct {
 	view    *mygo.WebView // of page
 }
 
+// threadFolder is where a thread's servers run.
+type threadFolder struct{ thread, hostID, folder string }
+
+func threadFolderOf(st *state.AppState, threadID string) threadFolder {
+	_ = st.Track(state.DomainThreads, state.DomainData)
+	p := newShellPlaces(st, threadID)[0]
+	return threadFolder{threadID, p.HostID, p.Root}
+}
+
 // previewed is what there is to show for an item, which is another one for a
 // moment as the screen changes.
 type previewed struct{ item, address, failed string }
@@ -71,11 +79,17 @@ func newPreviewUI() *previewUI {
 		typed: ui.NewSignal(""), page: ui.NewSignal(previewed{})}
 }
 
-// onlyDrafts ends what is carried over from the last hub.
+// onlyDrafts ends what is of the last hub.
 func (u *previewUI) onlyDrafts() any {
+	u.leave()
+	return newPreviewUI()
+}
+
+// leave ends all that is of the machine: its page first, then its ports.
+func (u *previewUI) leave() {
 	u.hide()
 	u.servers.Close()
-	return newPreviewUI()
+	u.at, u.servers = "", nil
 }
 
 // hide takes the page off the screen. Its server stays carried over, so that it
@@ -89,15 +103,15 @@ func (u *previewUI) hide() {
 }
 
 func (u *previewUI) load(st *state.AppState, threadID string) {
-	if u.thread != threadID {
-		u.thread = threadID
+	if of := threadFolderOf(st, threadID); u.of != of {
+		u.of = of
 		u.ports.Set(nil)
 	}
 	u.asked++
 	ask := u.asked
 	u.loading.Set(true)
 	var ports []protocol.ListeningPort
-	_, folder := panes.ThreadFolder(st, threadID)
+	folder := u.of.folder
 	runOnHub(st, func(ctx context.Context, hub state.Backend) (err error) {
 		ports, err = preview.Ports(ctx, hub, threadID, folder)
 		return err
@@ -155,11 +169,13 @@ func (p *previewCookies) ready(machine string, turn int64) error {
 
 // show carries a port of the thread's machine over and shows its page.
 func (u *previewUI) show(c *ui.Context, st *state.AppState, s *Shell, threadID string, port int) {
-	u.hide()
 	item := threadID + "?" + strconv.Itoa(port)
 	hostID := newShellPlaces(st, threadID)[0].HostID
-	if at := st.ActiveHub.ID + " " + hostID; u.servers == nil || u.at != at {
-		u.servers.Close()
+	// Another hub can be paired in the place of one, and keep its ID.
+	if at := fmt.Sprint(st.HubEpoch(), " ", st.ActiveHub.ID, " ", hostID); u.at == at {
+		u.hide()
+	} else {
+		u.leave()
 		u.at, u.servers = at, &preview.Machine{HostID: hostID, Post: post(c, st)}
 		s.previewCookies.next.Add(1)
 	}
@@ -236,8 +252,12 @@ func renderPreviewPage(st *state.AppState, s *Shell, id string) {
 func renderPreviewPorts(st *state.AppState, s *Shell, u *previewUI, threadID string) {
 	c := ui.Current()
 	load := func() { u.load(st, threadID) }
-	ui.Watch(func() bool { return issuesOffline(st) }, func(offline, _ bool) {
-		if !offline {
+	type at struct {
+		threadFolder
+		offline bool
+	}
+	ui.Watch(func() at { return at{threadFolderOf(st, threadID), issuesOffline(st)} }, func(now, _ at) {
+		if !now.offline {
 			c.Post(load)
 		}
 	})
@@ -265,11 +285,7 @@ func renderPreviewPorts(st *state.AppState, s *Shell, u *previewUI, threadID str
 			})
 			ui.Dynamic(func() {
 				_ = st.Track(state.DomainConnection, state.DomainData, state.DomainThreads)
-				hostID := newShellPlaces(st, threadID)[0].HostID
-				ports := slices.Clone(u.ports.Get())
-				if u.thread != threadID {
-					ports = nil
-				}
+				hostID, ports := threadFolderOf(st, threadID).hostID, u.ports.Get()
 				switch {
 				case issuesOffline(st):
 					Notice(theme.ToneWarning, "Not connected to the hub.")
@@ -318,11 +334,11 @@ func renderPreview(st *state.AppState, s *Shell, u *previewUI, item, threadID st
 		hostID  string
 		offline bool
 	}
-	ui.Watch(func() at {
-		_ = st.Track(state.DomainThreads, state.DomainData)
-		return at{newShellPlaces(st, threadID)[0].HostID, issuesOffline(st)}
-	}, func(now, was at) {
-		if now.hostID != was.hostID || page.Peek().address == "" {
+	ui.Watch(func() at { return at{threadFolderOf(st, threadID).hostID, issuesOffline(st)} }, func(now, _ at) {
+		if u.servers != nil && u.servers.HostID != now.hostID {
+			u.leave() // at once: without the hub, the new one can't be shown yet
+		}
+		if page.Peek().address == "" {
 			again()
 		}
 	})
@@ -333,8 +349,7 @@ func renderPreview(st *state.AppState, s *Shell, u *previewUI, item, threadID st
 		}
 	})
 	where := func() string {
-		_ = st.Track(state.DomainThreads, state.DomainData)
-		return machineName(st, newShellPlaces(st, threadID)[0].HostID)
+		return machineName(st, threadFolderOf(st, threadID).hostID)
 	}
 	ui.Column().Key("mobile-preview").Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
 		ui.Row().Style(style.Width(style.Fill), style.MinHeight(HitMin), style.Align(style.Center), style.NoShrink(true), style.Padding(0, navPad, 0, ScreenMargin)).Children(func() {
