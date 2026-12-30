@@ -81,7 +81,7 @@ func readLinkedCrew(st *state.AppState, threadID string) (crew *ui.Signal[linked
 		var now state.CrewRead
 		wanted, cancel := context.WithCancel(context.Background())
 		stop = cancel
-		runOnHubWithTimeout(st, 0, func(_ context.Context, hub state.Backend) error {
+		runOnHubWithTimeout(st, 30*time.Second, func(_ context.Context, hub state.Backend) error {
 			now = state.ReadCrew(wanted, hub, threadID, !listed) // it has deadlines of its own
 			return nil
 		}, func(error) {
