@@ -755,6 +755,14 @@ type csvTableRow struct {
 	cells []string
 }
 
+// fileSave is a save whose outcome isn't known: it is on its way, or failed and
+// may have been written nevertheless.
+type fileSave struct {
+	hub  string // the ID of the hub it went to
+	buf  *editor.Buffer
+	text editor.Snapshot
+}
+
 type filePaneState struct {
 	path     string
 	rootPath string // root the file was actually read from (and is saved to)
@@ -764,6 +772,8 @@ type filePaneState struct {
 	// leftBehind is set while the thread has moved away from a file that had
 	// unsaved text. The file stays the one it was until it is read again.
 	leftBehind *ui.Signal[bool]
+	// lastSave is nil once it succeeded, or if the pane has let go of that text.
+	lastSave *ui.Signal[*fileSave]
 	cutOff *ui.Signal[bool] // only the beginning of a long file is here
 	// fromCrew names the crew thread whose worktree the file came from when it
 	// wasn't found in the thread's own workspace.
@@ -807,6 +817,7 @@ func (m *Manager) fileStateFor(key string) *filePaneState {
 	buf := editor.NewBuffer("")
 	s := &filePaneState{
 		leftBehind: ui.NewSignal(false),
+		lastSave: ui.NewSignal[*fileSave](nil),
 		cutOff:   ui.NewSignal(false),
 		fromCrew:   ui.NewSignal(""),
 		loading:    ui.NewSignal(false),
@@ -827,6 +838,18 @@ func (m *Manager) fileStateFor(key string) *filePaneState {
 	}
 	m.files[key] = s
 	return s
+}
+
+// unsaved reports whether the pane has text that may be in no file. Undone to what
+// was read, it still is if a save can have replaced that.
+func (fs *filePaneState) unsaved() bool {
+	return fs.lastSave.Peek() != nil || fs.editorState.Buffer.Modified()
+}
+
+// letGo makes the pane forget its save, so that the reply changes nothing.
+func (fs *filePaneState) letGo() {
+	fs.lastSave.Set(nil)
+	fs.saving.Set(false)
 }
 
 // SetFileContent pre-populates a PaneFile tab with text (and optional diffBase
@@ -977,6 +1000,7 @@ func (m *Manager) loadFileContent(c *ui.Context, st *state.AppState, fs *filePan
 		return
 	}
 	fs.loading.Set(true)
+	fs.letGo()
 	fs.retryAfterLoad = false
 	fs.loadSeq++
 	seq := fs.loadSeq
@@ -1059,31 +1083,41 @@ func (m *Manager) saveFileContent(c *ui.Context, st *state.AppState, threadID, l
 	}
 	// What is typed while the file is being saved isn't in it.
 	buf := fs.editorState.Buffer
-	sent := buf.Snapshot()
+	sent := &fileSave{hub: st.ActiveHub.ID, buf: buf, text: buf.Snapshot()}
 	// Each line with its own end, which String() writes as "\n" for all.
 	var text strings.Builder
-	_, _ = buf.WriteTo(&text)
+	_, _ = sent.text.WriteTo(&text)
 	content := text.String()
 	relPath := fs.path
 	// write runs work off the UI thread, one at a time. It returns the digest of
 	// what it wrote.
 	write := func(work func(ctx context.Context) (string, error), done func(sha string), conflict func()) {
-		if fs.saving.Peek() {
+		if fs.saving.Peek() || fs.editorState.Buffer != buf {
 			return
 		}
+		before := fs.lastSave.Peek()
+		fs.lastSave.Set(sent)
 		fs.saving.Set(true)
 		fs.errMsg.Set("")
 		go func() {
 			sha, err := work(context.Background())
 			m.postUICtx(c, st, func() {
+				if fs.lastSave.Peek() != sent || fs.editorState.Buffer != buf {
+					return // The pane shows another text by now.
+				}
 				fs.saving.Set(false)
+				if sent.hub != "" && sent.hub != st.ActiveHub.ID { // "" until the hubs are loaded
+					return
+				}
 				switch {
 				case conflict != nil && state.IsConflict(err):
+					fs.lastSave.Set(before) // Nothing was written now.
 					conflict()
 				case err != nil:
 					fs.errMsg.Set(OpenFileErrText(err))
 					st.PushToast(state.ToastError, "Save failed", OpenFileErrText(err))
 				default:
+					fs.lastSave.Set(nil)
 					done(sha)
 				}
 			})
@@ -1093,16 +1127,17 @@ func (m *Manager) saveFileContent(c *ui.Context, st *state.AppState, threadID, l
 		if sha != "" || fs.kind == state.PaneDriveFile {
 			fs.sha256 = sha
 		}
-		buf.MarkSavedAt(sent)
-		dirty := fs.editorState.Buffer.Modified()
+		buf.MarkSavedAt(sent.text)
+		dirty := fs.unsaved()
 		fs.editorState.Refresh()
 		fs.dirty.Set(dirty)
 		setPaneTabDirty(st, threadID, leafID, tab.ID, dirty)
 		st.PushToast(state.ToastSuccess, "Saved", filepath.Base(relPath))
 	}
 
+	hub := st.PinHub()
 	if fs.kind == state.PaneDriveFile && fs.volumeID != "" {
-		hub, volID := st.PinHub(), fs.volumeID
+		volID := fs.volumeID
 		// See protocol.DriveWriteParams for base.
 		put := func(ctx context.Context, name, message string, base *string) (string, error) {
 			var entry protocol.DriveEntry
@@ -1127,7 +1162,7 @@ func (m *Manager) saveFileContent(c *ui.Context, st *state.AppState, threadID, l
 			}, func(string) {
 				st.PushToast(state.ToastSuccess, "Saved", "Your text is in "+name)
 				// What was typed since is in no file yet, so it stays.
-				if fs.editorState.Buffer == buf && buf.Version() == sent.Version() {
+				if buf.Version() == sent.text.Version() {
 					m.loadFileContent(c, st, fs, threadID, tab, fs.hostID, fs.threadRoot)
 				}
 			}, nil)
@@ -1143,15 +1178,15 @@ func (m *Manager) saveFileContent(c *ui.Context, st *state.AppState, threadID, l
 		return
 	}
 
-	backend, rootPath, hostID, expectedSHA := st.Backend, fs.rootPath, fs.hostID, fs.sha256
+	rootPath, hostID, expectedSHA := fs.rootPath, fs.hostID, fs.sha256
 	if hostID == "" && !fs.leftBehind.Peek() {
 		hostID = resolveThreadHostID(st, threadID)
 	}
 	write(func(ctx context.Context) (string, error) {
-		if backend == nil || rootPath == "" || relPath == "" {
+		if rootPath == "" || relPath == "" {
 			return "", state.ErrBackendUnavailable
 		}
-		res := WriteFile(ctx, backend, protocol.FSWriteParams{
+		res := WriteFile(ctx, hub, protocol.FSWriteParams{
 			HostID:      hostID,
 			RootPath:    rootPath,
 			RelPath:     relPath,
@@ -1211,12 +1246,13 @@ func (m *Manager) renderFile(st *state.AppState, threadID string, tab state.Pane
 		rootChanged := cur.rootPath != "" && fs.threadRoot != "" && fs.threadRoot != cur.rootPath
 		hostChanged := cur.hostID != fs.hostID && (cur.hostID != "" || fs.hostID != "")
 		// Nothing is read over unsaved text.
-		stays := !pathChanged && fs.loaded.Peek() && (fs.leftBehind.Peek() || fs.editorState.Buffer.Modified())
+		stays := !pathChanged && fs.loaded.Peek() && (fs.leftBehind.Peek() || fs.unsaved())
 		fs.leftBehind.Set(stays && tab.Kind == state.PaneFile && (rootChanged || hostChanged))
 		if !stays && (pathChanged || rootChanged || hostChanged) {
 			fs.hostID = cur.hostID
 			fs.threadRoot = cur.rootPath
 			fs.sha256 = ""
+			fs.letGo()
 			fs.loadSeq++
 			fs.retryAfterLoad = false
 			fs.loading.Set(false)
@@ -1288,8 +1324,8 @@ func (m *Manager) renderFile(st *state.AppState, threadID string, tab state.Pane
 		if fs.editorState == nil || fs.editorState.Buffer == nil {
 			return false
 		}
-		_ = fs.editorState.Version()
-		return fs.editorState.Buffer.Modified()
+		_, _ = fs.editorState.Version(), fs.lastSave.Get()
+		return fs.unsaved()
 	}, func(dirty, _ bool) {
 		fs.dirty.Set(dirty)
 		setPaneTabDirty(st, threadID, leafID, tab.ID, dirty)

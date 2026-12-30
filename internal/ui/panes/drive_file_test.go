@@ -22,6 +22,7 @@ type driveHub struct {
 	writes []protocol.DriveWriteParams
 	during func() // while a write is answered
 	noSHA  bool
+	lost   bool // the next write is done, but not answered
 }
 
 func (h *driveHub) Call(_ context.Context, method string, params, result any) error {
@@ -43,6 +44,10 @@ func (h *driveHub) Call(_ context.Context, method string, params, result any) er
 			return protocol.NewRPCError(protocol.ErrCodeConflict, "changed", false)
 		}
 		h.files[p.Path] = p.Content
+		if h.lost {
+			h.lost = false
+			return protocol.NewRPCError(protocol.ErrCodeUnavailable, "no answer", false)
+		}
 		if entry, ok := result.(*protocol.DriveEntry); ok {
 			*entry = protocol.DriveEntry{VolumeID: p.VolumeID, Path: p.Path, SHA256: p.Content}
 		}
@@ -185,5 +190,23 @@ func TestDriveFileOfAnUnknownVersion(t *testing.T) {
 	waitUntil(t, tt, "the question", func() bool { return st.Modal != nil })
 	if len(hub.writes) != 0 {
 		t.Errorf("wrote %+v", hub.writes)
+	}
+}
+
+// A save without an answer may have been written. A refused one after it doesn't
+// change that, so the text still counts as unsaved.
+func TestDriveFileAfterASaveWithoutAnAnswer(t *testing.T) {
+	hub := &driveHub{lost: true}
+	st, tt, buffer := newDriveFile(t, hub)
+	buffer().Set("mine")
+	clickSave(t, tt)
+	waitUntil(t, tt, "the error", func() bool { return tt.HasText("no answer") })
+	buffer().Undo()
+	clickSave(t, tt)
+	waitUntil(t, tt, "the question", func() bool { return st.Modal != nil })
+	st.Modal = nil // Cancel
+	tt.Frame()
+	if hub.file("plan.md") != "mine" || buffer().String() != "one" || !tt.HasText("Modified") {
+		t.Errorf("the file is %q, and it shows %q: %q", hub.file("plan.md"), buffer().String(), tt.Texts())
 	}
 }
