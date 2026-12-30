@@ -839,6 +839,32 @@ func openGalIssue(g *mobileGallery) {
 	g.settle()
 }
 
+// agentsCrew shows the crew on the Agents tab: some twenty of them, of whom a
+// few work and one needs the user, or nobody.
+func agentsCrew(width float32, atWork bool) func(*mobileGallery) {
+	return func(g *mobileGallery) {
+		g.tt.Resize(width, 844)
+		g.st.Threads = slices.DeleteFunc(g.st.Threads, func(t protocol.Thread) bool { return t.CaptainID != "" })
+		g.st.Subagents, g.st.CaptainRosters = nil, nil
+		for i := range 20 {
+			th := protocol.Thread{ID: fmt.Sprint("crew", i), Title: fmt.Sprint("Check the installer, part ", i+1), CaptainID: galCaptain, ProviderID: "codex", ModelID: "gpt-5-codex", HostID: "local", Status: protocol.ThreadStatusIdle, UpdatedAt: time.Now().Add(-time.Duration(i) * time.Minute)}
+			switch {
+			case i > 8:
+				th.Disposition = protocol.DispositionSettled
+			case i == 5 && atWork:
+				th.Title, th.NeedsAttention = "Ask before the release", true
+			case i < 4 && atWork:
+				th.Status = protocol.ThreadStatusWorking
+			}
+			g.st.Threads = append(g.st.Threads, th)
+		}
+		g.st.Touch(state.DomainThreads)
+		g.sh.ActiveTab = TabAgents
+		g.settle()
+		g.sh.AgentsScroll.ScrollTo(0, math.MaxFloat32)
+	}
+}
+
 func galIssues(n int) []protocol.Issue {
 	titles := []string{"The thread list stutters while a Captain's crew is running on many machines at once", "Paste an image into the composer", "Say why a sandbox could not start", "Rename a project"}
 	states := []string{"doing", "todo", "todo", "done"}
@@ -1512,6 +1538,10 @@ func mobileGalleryScenes() []mobileScene {
 
 		// Agents.
 		{name: "agents", setup: openTab(TabAgents)},
+		{name: "agents-crew-390", setup: agentsCrew(galWidth, true)},
+		{name: "agents-crew-320", setup: agentsCrew(320, true)},
+		{name: "agents-crew-nobody-works-390", setup: agentsCrew(galWidth, false)},
+		{name: "agents-crew-nobody-works-320", setup: agentsCrew(320, false)},
 		{name: "agents-crew-places", setup: func(g *mobileGallery) {
 			seedGalPlaces(g.st)
 			g.sh.ActiveTab = TabAgents
