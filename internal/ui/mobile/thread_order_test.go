@@ -113,3 +113,23 @@ func TestChangeOrderOnlyWhereThereIsOne(t *testing.T) {
 		}
 	}
 }
+
+// The sheet closes once there is nothing left to put in order.
+func TestOrderSheetClosesWithItsGroup(t *testing.T) {
+	_, st, sh, tt := orderPhone(t)
+	sh.openThreadMenu(st, "first")
+	advanceFrames(tt, time.Second)
+	pressRow(t, tt, "Change order")
+	leave := func(id string) {
+		st.UpdateThreadCopies(id, func(th *protocol.Thread) { th.Settled, th.Disposition = true, protocol.DispositionSettled })
+		st.Touch(state.DomainThreads)
+		advanceFrames(tt, time.Second)
+	}
+	leave("second")
+	wantTexts(t, tt, "Move New down", "Move First up")
+	leave("new")
+	wantNoTexts(t, tt, "Hold a row to drag it")
+	if sh.anySheetOpen() {
+		t.Error("the sheet is still known to be open")
+	}
+}

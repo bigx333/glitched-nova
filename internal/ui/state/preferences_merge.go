@@ -102,48 +102,76 @@ func clonePreferences(prefs protocol.AppPreferences) *protocol.AppPreferences {
 	return out
 }
 
-// MoveInSidebarOrder moves a thread or Captain within its group, as
-// ReorderSidebarThread does, and has the hub keep that order, and none of the
-// other preferences, which another device may have changed. The order shows at
-// once. If the hub doesn't take it, what it has shows again, and failed is told.
-func (s *AppState) MoveInSidebarOrder(f *InFlight, groupIDs []string, id, target string, edge ThreadDropEdge, isCaptain bool, failed func(error)) {
+// MoveInSidebarOrder moves a thread or Captain within shown, the IDs of a list
+// that may have only some of a group, as ReorderSidebarThread does. It has the
+// hub keep that order, and none of the other preferences, which another device
+// may have changed. The order shows at once. If the hub doesn't take it, what it has shows again, and failed is told.
+func (s *AppState) MoveInSidebarOrder(f *InFlight, shown []string, id, target string, edge ThreadDropEdge, isCaptain bool, failed func(error)) {
 	if s.prefsAwaited { // the order here isn't the hub's
 		failed(fmt.Errorf("the hub's settings are not loaded yet: %w", ErrBackendUnavailable))
 		return
 	}
 	was := s.Preferences.SidebarThreadOrder
-	if s.ReorderSidebarThread(groupIDs, id, target, edge, isCaptain, false) {
+	if s.ReorderSidebarThread(s.WithHiddenSiblings(shown, isCaptain), id, target, edge, isCaptain, false) {
 		s.saveSidebarOrder(f, was, failed)
 	}
 }
 
 // saveSidebarOrder saves the order, one save at a time, until the hub has the
-// newest. was is what the hub has, if nothing else is known of it.
+// newest. Then it asks the hub for its preferences and shows the order that it
+// has: another device may have changed it since. was is what the hub has, if
+// nothing else is known of it.
 func (s *AppState) saveSidebarOrder(f *InFlight, was []string, failed func(error)) {
 	order := slices.Clone(s.Preferences.SidebarThreadOrder)
-	f.RunOnHub(s, "sidebar-order", func(ctx context.Context, hub Backend) error {
-		patch, err := json.Marshal(map[string][]string{"sidebarThreadOrder": order})
-		if err != nil {
-			return err
-		}
+	patch, err := json.Marshal(map[string][]string{"sidebarThreadOrder": order})
+	if err != nil {
+		failed(err)
+		return
+	}
+	s.syncSidebarOrder(f, order, func(ctx context.Context, hub Backend) error {
 		s.prefsSeq.Add(1)
 		defer s.prefsSeq.Add(1)
 		return hub.Call(ctx, protocol.MethodSettingsUpdate, protocol.SettingsUpdateParams{Patch: patch}, nil)
 	}, func(err error) {
-		if err != nil {
-			if s.hubPrefs != nil {
-				was = s.hubPrefs.SidebarThreadOrder
-			}
-			s.Preferences.SidebarThreadOrder = slices.Clone(was)
-			s.Touch(DomainThreads, DomainSidebar)
-			failed(err)
-			return
-		}
 		if s.hubPrefs != nil {
-			s.hubPrefs.SidebarThreadOrder = order // so that the next one of another device shows
+			was = s.hubPrefs.SidebarThreadOrder
 		}
-		if !slices.Equal(s.Preferences.SidebarThreadOrder, order) {
+		s.Preferences.SidebarThreadOrder = slices.Clone(was)
+		s.Touch(DomainThreads, DomainSidebar)
+		failed(err)
+	}, failed)
+}
+
+// syncSidebarOrder does save and reads the hub's preferences after it. order is
+// what shows here.
+func (s *AppState) syncSidebarOrder(f *InFlight, order []string, save func(context.Context, Backend) error, refused, failed func(error)) {
+	var has protocol.AppPreferences
+	var asked uint64
+	var unread error
+	f.RunOnHub(s, "sidebar-order", func(ctx context.Context, hub Backend) error {
+		if err := save(ctx, hub); err != nil {
+			return err
+		}
+		asked = s.prefsSeq.Load()
+		has, unread = hub.GetSettings(ctx)
+		return nil
+	}, func(err error) {
+		switch {
+		case err != nil:
+			refused(err)
+		case !slices.Equal(s.Preferences.SidebarThreadOrder, order):
 			s.saveSidebarOrder(f, order, failed) // moved again meanwhile
+		case s.hubPrefs == nil: // nothing is known of the hub's
+		case unread == nil && s.prefsSeq.Load() != asked: // from before another save
+			s.syncSidebarOrder(f, order, func(context.Context, Backend) error { return nil }, refused, failed)
+		default:
+			// It is no change made here any more. If the hub couldn't be asked,
+			// its order comes with the next reading.
+			s.Preferences.SidebarThreadOrder = slices.Clone(s.hubPrefs.SidebarThreadOrder)
+			if unread == nil {
+				s.ApplyHubPreferences(has, asked)
+			}
+			s.Touch(DomainThreads, DomainSidebar)
 		}
 	})
 }

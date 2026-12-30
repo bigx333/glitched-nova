@@ -273,3 +273,19 @@ func TestSidebarDragCancelledWithEscapeKeepsOrder(t *testing.T) {
 	assertShown(t, tt, "Alpha task", "Bravo task", "Charlie task", "Delta task")
 	assertNoSave(t, be)
 }
+
+// A section of the Activity view has only some threads of a project. The others
+// keep their places in it.
+func TestSidebarDragInActivityKeepsTheRestOfTheProject(t *testing.T) {
+	st, _, tt := newReorderTester(t, state.SidebarModeActivity, state.GroupProjects)
+	for i := range st.Threads {
+		st.Threads[i].ProjectID = "proj-1"
+	}
+	st.Threads = append([]protocol.Thread{{ID: "busy", Title: "Busy task", ProjectID: "proj-1", Status: protocol.ThreadStatusWorking, ActiveRunID: "run"}}, st.Threads...)
+	st.Touch(state.DomainThreads)
+	tt.Frame()
+	dragRow(t, tt, "Bravo task", "Alpha task", state.DropBefore)
+	if got := st.Preferences.SidebarThreadOrder; len(got) < 3 || !slices.Equal(got[:3], []string{"busy", "b", "a"}) {
+		t.Fatalf("order = %v, want busy, b, a first", got)
+	}
+}

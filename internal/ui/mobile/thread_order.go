@@ -93,6 +93,12 @@ func renderOrderSheet(st *state.AppState, s *Shell) {
 			_ = st.Track(state.DomainThreads, state.DomainData, state.DomainSidebar)
 			return o.group.Get().rows(st)
 		}, slices.Equal)
+		// The others can leave the group while the sheet is open.
+		ui.Effect(func() {
+			if len(rows.Get()) < 2 {
+				o.open.Set(false)
+			}
+		})
 		// move puts the row from before the one that is at to.
 		move := func(from, to int) {
 			list := rows.Peek()

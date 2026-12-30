@@ -91,7 +91,8 @@ func uniqueIDs(ids, dst []string, skip map[string]bool) []string {
 // groupIDs (the display order of that sidebar group) and stores the new
 // order in Preferences. Untouched groups stay unranked so live activity
 // keeps sorting them. When groupIDs is empty, all live items of that kind
-// are used. It reports whether the order changed.
+// are used. A list that shows only some of a group passes what WithHiddenSiblings
+// returns. It reports whether the order changed.
 func (s *AppState) ReorderSidebarThread(groupIDs []string, draggedID, targetID string, edge ThreadDropEdge, isCaptain, forceRank bool) bool {
 	source := s.Threads
 	if isCaptain {
@@ -145,6 +146,47 @@ func (s *AppState) ReorderSidebarThread(groupIDs []string, draggedID, targetID s
 	s.Preferences.SidebarThreadOrder = order
 	s.Touch(DomainThreads, DomainSidebar)
 	return true
+}
+
+// WithHiddenSiblings returns the IDs of shown, a list in display order that has
+// only some threads of its groups, with the others between them: the rest of
+// those groups, and what the order names already. So they keep their places as
+// ReorderSidebarThread moves one of shown.
+func (s *AppState) WithHiddenSiblings(shown []string, isCaptain bool) []string {
+	source := s.Threads
+	if isCaptain {
+		source = s.Captains
+	}
+	inShown := make(map[string]bool, len(shown))
+	for _, id := range shown {
+		inShown[id] = true
+	}
+	live := make([]protocol.Thread, 0, len(source))
+	for _, th := range source {
+		if !th.Archived && !IsPendingLaunchID(th.ID) && (isCaptain || th.Kind != protocol.ThreadKindCaptain) {
+			live = append(live, th)
+		}
+	}
+	named := make(map[string]bool, len(shown))
+	for _, id := range s.Preferences.SidebarThreadOrder {
+		named[id] = true
+	}
+	if !isCaptain {
+		for _, g := range s.GroupThreads(live) {
+			if slices.ContainsFunc(g.Threads, func(th protocol.Thread) bool { return inShown[th.ID] }) {
+				for _, th := range g.Threads {
+					named[th.ID] = true
+				}
+			}
+		}
+	}
+	out := make([]string, 0, len(live))
+	for _, th := range ApplySidebarThreadOrder(live, s.Preferences.SidebarThreadOrder) {
+		if inShown[th.ID] || named[th.ID] {
+			out = append(out, th.ID)
+		}
+	}
+	return out
 }
 
 // SavePreferences persists prefs via Backend.UpdateSettings. When a window is
