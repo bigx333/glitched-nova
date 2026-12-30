@@ -426,7 +426,6 @@ func TestMorePageTitlesFit(t *testing.T) {
 var notOnPhone = map[string]string{
 	"threads":           "not built yet",
 	"drive":             "not built yet; has Artifacts, MCP and Skills too",
-	"memory":            "not built yet",
 	"explore":           "not built yet",
 
 	"settings/shortcuts":    "not built yet",

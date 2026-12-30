@@ -322,6 +322,49 @@ func prefStringSignal(st *state.AppState, get func() string) *ui.Signal[string] 
 	return sig
 }
 
+// prefDraft is the text of a preference that a Save button saves. It follows
+// the preference, but keeps what is typed and not saved yet.
+type prefDraft struct {
+	*ui.Signal[string]
+	pref   func() string
+	synced string // last taken from the preference, or sent
+	onWay  int    // saves without an answer yet
+}
+
+func newPrefDraft(st *state.AppState, get func() string) *prefDraft {
+	d := &prefDraft{Signal: ui.NewSignal(get()), pref: get, synced: get()}
+	ui.Watch(func() string {
+		st.Track(state.DomainData)
+		return get()
+	}, func(v, _ string) {
+		if d.onWay > 0 {
+			return // the last answer brings the preference again, or a refusal
+		}
+		if d.Peek() == d.synced {
+			d.Set(v)
+		}
+		d.synced = v
+	})
+	return d
+}
+
+// edited reports whether the text is neither the preference nor sent already.
+func (d *prefDraft) edited() bool { return strings.TrimSpace(d.Peek()) != strings.TrimSpace(d.synced) }
+
+// send hands the text to save, and tells done how that went.
+func (d *prefDraft) send(save func(string, func(error)), done func(error)) {
+	d.synced = strings.TrimSpace(d.Peek())
+	d.Set(d.synced)
+	d.onWay++
+	save(d.synced, func(err error) {
+		d.onWay--
+		if err != nil && d.onWay == 0 {
+			d.synced = d.pref() // so the text can be sent again
+		}
+		done(err)
+	})
+}
+
 func prefIntSignal(st *state.AppState, get func() int) *ui.Signal[int] {
 	sig := ui.NewSignal(get())
 	ui.Watch(func() int {
