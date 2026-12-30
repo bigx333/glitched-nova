@@ -1760,6 +1760,18 @@ func mobileGalleryScenes() []mobileScene {
 			g.settle()
 			sh.query.Set("ui")
 		})},
+		{name: "shell-link", setup: shellScene(listedShell+"term_a", func(g *mobileGallery) {
+			g.tt.Resize(320, 640)
+			g.tt.SetInsets(47, 0, 300, 0)
+			g.settle()
+			perHub(g.sh, newShellsUI).open[listedShell+"term_a"].Link.Set("internal/ui/row.go:42")
+		})},
+		{name: "chat-command", setup: func(g *mobileGallery) {
+			g.tt.Resize(320, 640)
+			th := g.st.Threads[0].ID
+			g.st.ActiveMessages[th] = []protocol.Message{{ID: "cmd", ThreadID: th, Role: protocol.RoleAssistant, Status: "complete", Text: "Run this once it is built:\n\n```bash\ngo test ./internal/ui/mobile\n```\n\n```go\nfmt.Println(42)\n```", CreatedAt: time.Now(), UpdatedAt: time.Now()}}
+			g.sh.openThread(g.st, th)
+		}},
 		{name: "shell-gone", setup: shellScene(listedShell+"term_x", nil)},
 		{name: "more", setup: openTab(TabMore)},
 		{name: "machines", setup: openMachines},
