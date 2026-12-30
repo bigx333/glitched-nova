@@ -514,7 +514,7 @@ func (e *Engine) enqueueNotificationLocked(ctx context.Context, thread protocol.
 		Text:        wakePrompt,
 		Attachments: attachments,
 		Mode:        mode,
-		Position:    len(existingQueue),
+		Position:    nextPosition(existingQueue),
 		CreatedAt:   now,
 	}
 

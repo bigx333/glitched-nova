@@ -1366,6 +1366,15 @@ func (e *Engine) canSteer(threadID string, attachmentIDs []string) bool {
 	return len(attachmentIDs) == 0 || adapter.Capabilities().SteerAttachments
 }
 
+// nextPosition is the place behind all of queue. The messages before them may
+// have gone, so their number doesn't tell.
+func nextPosition(queue []protocol.QueuedMessage) int {
+	if len(queue) == 0 {
+		return 0
+	}
+	return queue[len(queue)-1].Position + 1
+}
+
 func (e *Engine) enqueueMessageLocked(ctx context.Context, commandID string, thread protocol.Thread, p protocol.MessageSendParams) (protocol.MessageSendResult, error) {
 	now := e.nowFn()
 	existingQueue, _ := e.store.ListQueuedMessages(ctx, thread.ID)
@@ -1381,7 +1390,7 @@ func (e *Engine) enqueueMessageLocked(ctx context.Context, commandID string, thr
 		Text:        p.Text,
 		Attachments: attachments,
 		Mode:        "queue",
-		Position:    len(existingQueue),
+		Position:    nextPosition(existingQueue),
 		CreatedAt:   now,
 	}
 	var settingsJSON []byte
