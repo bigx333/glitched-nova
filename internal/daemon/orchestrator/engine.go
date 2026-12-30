@@ -661,6 +661,7 @@ func (e *Engine) notifyThreadStop(threadID string) string {
 
 func (e *Engine) notifyThreadRunEnd(threadID, runID string, status protocol.RunStatus, errMsg string) {
 	e.turnModes.Delete(runID)
+	e.newsRuns.Delete(runID)
 	e.onThreadRunEndMu.RLock()
 	hook := e.onThreadRunEnd
 	var hooks []func(threadID, runID string, status protocol.RunStatus, errMsg string)
@@ -5443,7 +5444,6 @@ func (e *Engine) finishSettledRun(ctx context.Context, as *activeSession, thread
 	if runStatus == protocol.RunStatusCompleted {
 		e.newsRead(ctx, as.threadID, &e.newsRuns, runID)
 	}
-	e.newsRuns.Delete(runID)
 
 	// Notify automation scheduler and registered run-end hooks.
 	e.notifyThreadRunEnd(as.threadID, runID, runStatus, errMsg)
@@ -6311,6 +6311,7 @@ func (e *Engine) endRefusedRun(ctx context.Context, thread protocol.Thread, p tu
 // endUnsentRun ends a run whose turn was never sent, since the thread was
 // stopped or given another message before its session had started.
 func (e *Engine) endUnsentRun(ctx context.Context, thread protocol.Thread, runID, assistantMsgID string) {
+	defer e.newsRuns.Delete(runID) // Also if the run has ended already.
 	if assistantMsgID != "" {
 		e.abortAssistantMessage(ctx, assistantMsgID)
 	}
