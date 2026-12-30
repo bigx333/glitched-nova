@@ -336,10 +336,7 @@ func captainItem(st *state.AppState, th protocol.Thread) agentItem {
 	if th.CaptainMeta != nil {
 		meta = *th.CaptainMeta
 	}
-	it := agentItem{id: th.ID, title: strings.TrimSpace(meta.Alias), providerID: th.ProviderID, place: st.HostPlace(th.HostID)}
-	if it.title == "" {
-		it.title = threadDisplayTitle(th)
-	}
+	it := agentItem{id: th.ID, title: threadDisplayTitle(th), providerID: th.ProviderID, place: st.HostPlace(th.HostID)}
 	if it.avatar = strings.TrimSpace(meta.AvatarEmoji); it.avatar == "" {
 		it.avatar = initialGlyph(it.title)
 	}
@@ -366,12 +363,17 @@ func captainItem(st *state.AppState, th protocol.Thread) agentItem {
 	return it
 }
 
+// errorLine is the line of a row that says why th failed.
+func errorLine(st *state.AppState, th protocol.Thread) string {
+	if errMsg := state.CompactErrorSummary(st.ThreadErrorMessage(th), 60); errMsg != "" {
+		return "Error · " + errMsg
+	}
+	return "Error"
+}
+
 // showError has the meta line say why th failed, so the glyph stands alone.
 func (it *agentItem) showError(st *state.AppState, th protocol.Thread) {
-	it.meta = "Error"
-	if errMsg := state.CompactErrorSummary(st.ThreadErrorMessage(th), 60); errMsg != "" {
-		it.meta = "Error · " + errMsg
-	}
+	it.meta = errorLine(st, th)
 	it.metaTone = theme.ToneDanger
 	it.status, it.statusText = StatusFailed, ""
 }

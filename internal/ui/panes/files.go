@@ -489,47 +489,11 @@ func (m *Manager) renderFiles(st *state.AppState, threadID string, tab state.Pan
 						rootPath := workspaceRootForThread(st, threadID)
 						hostID := resolveThreadHostID(st, threadID)
 						if st.Backend != nil && rootPath != "" {
-							call := state.PinCall(st.Backend)
-							isBoat := hostID != "" && st.BoatHostStatus(hostID).Label != ""
-							needsWake := isBoat && st.BoatHostStatus(hostID).DeferReads
-							wakeTimeout := st.MessageTimeout(threadID, 20*time.Second)
+							create := CreateFile(st, threadID, hostID, rootPath, "", rel)
 							epoch := st.HubEpoch()
 							go func() {
-								var connected protocol.Host
-								var err error
-								wakeHost := func() error {
-									ctx, cancel := context.WithTimeout(context.Background(), wakeTimeout)
-									defer cancel()
-									return call(ctx, protocol.MethodHostConnect, protocol.IDParams{ID: hostID}, &connected)
-								}
-								if needsWake {
-									err = wakeHost()
-								}
-								// The tree shows a few levels only, so the name may be
-								// taken without the user seeing it. Ask first, as an
-								// older daemon doesn't know CreateOnly.
-								exists := true
-								if err == nil {
-									err = call(context.Background(), protocol.MethodFSStat, protocol.FSPathParams{
-										HostID: hostID, RootPath: rootPath, RelPath: rel,
-									}, nil)
-									if err != nil && isBoat && !needsWake && strings.Contains(err.Error(), "Boat machine is asleep") {
-										if err = wakeHost(); err == nil {
-											err = call(context.Background(), protocol.MethodFSStat, protocol.FSPathParams{
-												HostID: hostID, RootPath: rootPath, RelPath: rel,
-											}, nil)
-										}
-									}
-									if isNotFoundErr(err) {
-										exists = false
-										err = call(context.Background(), protocol.MethodFSWrite, protocol.FSWriteParams{
-											HostID:     hostID,
-											RootPath:   rootPath,
-											RelPath:    rel,
-											CreateOnly: true,
-										}, nil)
-									}
-								}
+								made := create(context.Background())
+								connected, exists, err := made.Host, made.Exists, made.Err
 								m.postUICtx(c, st, func() {
 									if st.HubEpoch() != epoch {
 										return
@@ -1119,17 +1083,14 @@ func (m *Manager) saveFileContent(c *ui.Context, st *state.AppState, threadID, l
 				Content:  content,
 			}, &ok)
 		} else if backend != nil && rootPath != "" && relPath != "" {
-			var res protocol.FSWriteResult
-			saveErr = backend.Call(context.Background(), protocol.MethodFSWrite, protocol.FSWriteParams{
+			res := WriteFile(context.Background(), backend, protocol.FSWriteParams{
 				HostID:      hostID,
 				RootPath:    rootPath,
 				RelPath:     relPath,
 				Content:     content,
 				ExpectedSHA: expectedSHA,
-			}, &res)
-			if saveErr == nil {
-				newSHA = res.SHA256
-			}
+			})
+			newSHA, saveErr = res.SHA256, res.Err
 		} else {
 			saveErr = state.ErrBackendUnavailable
 		}

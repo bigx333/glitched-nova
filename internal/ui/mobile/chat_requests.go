@@ -515,7 +515,7 @@ func renderClarifyTakeover(st *state.AppState, s *Shell, p theme.Palette, thread
 						}
 					})
 					if meta != "" {
-						Label(Meta, meta, p.TextMuted).Style(mygostyle.MaxLines(2))
+						Label(Meta, meta, p.TextMuted)
 					}
 				})
 			})
