@@ -239,3 +239,38 @@ func TestReturnCrewReport(t *testing.T) {
 	}
 	give("to thr_starter", true, 0) // The Captain has it.
 }
+
+func TestJoinCrewIfFree(t *testing.T) {
+	ctx := t.Context()
+	s := openTestStore(t)
+	create := func(p protocol.ThreadCreateParams) string {
+		t.Helper()
+		p.Title = "Thread"
+		th, err := s.CreateThread(ctx, p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return th.ID
+	}
+	captain, free := create(protocol.ThreadCreateParams{Kind: protocol.ThreadKindCaptain}), create(protocol.ThreadCreateParams{})
+	mate := create(protocol.ThreadCreateParams{CaptainID: captain})
+	kirk, picard := CrewCaptain{CaptainID: "thr_kirk"}, CrewCaptain{CaptainID: "thr_picard"}
+	for _, c := range []struct {
+		what string
+		err  error
+		want error
+	}{
+		{"a Captain", s.JoinCrewIfFree(ctx, captain, kirk), ErrConflict},
+		{"crew of a Captain here", s.JoinCrewIfFree(ctx, mate, kirk), ErrConflict},
+		{"a free thread", s.JoinCrewIfFree(ctx, free, kirk), nil},
+		{"its own crew", s.JoinCrewIfFree(ctx, free, kirk), nil},
+		{"crew of a Captain elsewhere", s.JoinCrewIfFree(ctx, free, picard), ErrConflict},
+		{"the same for a Captain here", s.AddCaptainCrewIfFree(ctx, captain, free), ErrConflict},
+		{"the crew of the Captain here", s.AddCaptainCrewIfFree(ctx, captain, mate), nil},
+		{"no thread", s.JoinCrewIfFree(ctx, "thr_none", kirk), ErrNotFound},
+	} {
+		if !errors.Is(c.err, c.want) {
+			t.Errorf("%s: got %v, want %v", c.what, c.err, c.want)
+		}
+	}
+}

@@ -36,6 +36,10 @@ type peerCrewRequest struct {
 	Leave   *peerCrewMember    `json:"leave,omitempty"`   // take it away again
 	Captain *store.CrewCaptain `json:"captain,omitempty"` // what is true of it now
 	Deliver []store.CrewReport `json:"deliver,omitempty"` // to threads there
+
+	// JoinIfFree is Join for an agent, which takes no thread from another crew. An
+	// older machine doesn't know it and refuses the empty request that it sees.
+	JoinIfFree *peerCrewMember `json:"joinIfFree,omitempty"`
 }
 
 type peerCrewCreate struct {
@@ -106,6 +110,8 @@ func (s *Server) handleCrewPeer(ctx context.Context, req protocol.Request) (any,
 		return peerCrewResponse{Thread: &th}, nil
 	case p.Join != nil:
 		changed, err = p.Join.ThreadID, s.store.JoinCrew(ctx, p.Join.ThreadID, p.Join.Captain)
+	case p.JoinIfFree != nil:
+		changed, err = p.JoinIfFree.ThreadID, inOtherCrew(s.store.JoinCrewIfFree(ctx, p.JoinIfFree.ThreadID, p.JoinIfFree.Captain))
 	case p.Leave != nil:
 		changed, err = p.Leave.ThreadID, s.store.RemoveCaptainCrew(ctx, p.Leave.Captain.CaptainID, p.Leave.ThreadID)
 	case p.Captain != nil:
@@ -291,8 +297,17 @@ func (s *Server) sendCrewRules(ctx context.Context, threadID, hostID string) {
 	}
 }
 
+// inOtherCrew says what a conflict means when an agent adds a thread to a crew.
+func inOtherCrew(err error) error {
+	if errors.Is(err, store.ErrConflict) {
+		return forbidden("the thread is a Captain or in another Captain's crew; ask the user to move it")
+	}
+	return err
+}
+
 // joinCrewElsewhere makes a thread on another machine crew of a Captain here.
-func (s *Server) joinCrewElsewhere(ctx context.Context, captainID, threadID, hostID string) error {
+// With ifFree, that machine refuses one in the crew of another Captain.
+func (s *Server) joinCrewElsewhere(ctx context.Context, captainID, threadID, hostID string, ifFree bool) error {
 	captain, err := s.captain(ctx, captainID)
 	if err != nil {
 		return err
@@ -320,17 +335,28 @@ func (s *Server) joinCrewElsewhere(ctx context.Context, captainID, threadID, hos
 	// Without an answer from the machine, the thread may have joined there all the
 	// same. A link that is leaving makes it leave again, but keeps its reports.
 	link := store.CrewLink{ThreadID: threadID, HostID: hostID, CaptainID: captainID, Title: th.Title, Archived: th.Archived, Leaving: true}
-	if _, err := s.store.CrewLink(ctx, threadID); errors.Is(err, store.ErrNotFound) {
+	if ifFree {
+		// No such link then: it would make a thread that was refused change crews.
+		if old, err := s.store.LastCrewLink(ctx, threadID); err == nil && old.CaptainID != captainID {
+			return inOtherCrew(store.ErrConflict) // Or it still leaves that one.
+		} else if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
+	} else if _, err := s.store.CrewLink(ctx, threadID); errors.Is(err, store.ErrNotFound) {
 		if err := s.store.SaveCrewLink(ctx, link); err != nil {
 			return err
 		}
 	} else if err != nil {
 		return err
 	}
-	join := peerCrewMember{ThreadID: threadID, Captain: s.crewCaptain(ctx, captain, "")}
+	member := peerCrewMember{ThreadID: threadID, Captain: s.crewCaptain(ctx, captain, "")}
+	join := peerCrewRequest{Join: &member}
+	if ifFree {
+		join = peerCrewRequest{JoinIfFree: &member}
+	}
 	joinCtx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
-	if err := s.callCrewHost(joinCtx, hostID, methodCrewPeer, peerCrewRequest{Join: &join}, nil); err != nil {
+	if err := s.callCrewHost(joinCtx, hostID, methodCrewPeer, join, nil); err != nil {
 		return err
 	}
 	link.Leaving = false

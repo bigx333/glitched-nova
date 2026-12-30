@@ -141,19 +141,22 @@ func (s *Server) sameCrew(ctx context.Context, own, target protocol.Thread) bool
 	return mine != "" && (mine == target.ID || mine == s.crewCaptainOf(ctx, target))
 }
 
-// crewCaptainOf is the Captain in whose crew t works, or t if it is one. The
-// hub's record counts more than the thread's: that one stays until the thread's
-// machine knows that the thread has left.
+// crewCaptainOf is the Captain in whose crew t works, or t if it is one. Only
+// here is it decided which record counts: the hub's link if there is one, which
+// gives no rights once the thread leaves. Its machine may not know of that yet,
+// and its start may still go on.
 func (s *Server) crewCaptainOf(ctx context.Context, t protocol.Thread) string {
 	if t.Kind == protocol.ThreadKindCaptain {
 		return t.ID
 	}
 	link, err := s.store.LastCrewLink(ctx, t.ID)
-	switch {
-	case err == nil && !link.Leaving:
+	if err == nil && !link.Leaving {
 		return link.CaptainID
-	case err == nil && link.CaptainID == t.CaptainID, err != nil && !errors.Is(err, store.ErrNotFound):
+	} else if !errors.Is(err, store.ErrNotFound) {
 		return ""
+	}
+	if th, ok := s.launches.crewThread(t.ID); ok {
+		return th.CaptainID
 	}
 	return t.CaptainID
 }

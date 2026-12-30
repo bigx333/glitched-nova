@@ -751,7 +751,7 @@ func (s *Server) listCrew(ctx context.Context, captainID string) ([]protocol.Thr
 		crew = append(crew, th)
 	}
 	for _, th := range s.launches.crewOf(captainID) {
-		if !slices.ContainsFunc(crew, func(t protocol.Thread) bool { return t.ID == th.ID }) {
+		if s.crewCaptainOf(ctx, th) == captainID && !slices.ContainsFunc(crew, func(t protocol.Thread) bool { return t.ID == th.ID }) {
 			crew = append(crew, th)
 		}
 	}

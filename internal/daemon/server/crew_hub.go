@@ -427,10 +427,7 @@ func (s *Server) answerSandbox(ctx context.Context, hostID string, call hubCall)
 	ctx = withRPCScope(ctx, protocol.ScopeFull)
 	ceiling := lowerPermissionMode(s.effectivePermissionMode(ctx, captain), call.Mode)
 	mayReach := func(threadID string) error {
-		if link, err := s.store.CrewLink(ctx, threadID); err == nil && link.CaptainID == captainID && !link.Leaving {
-			return nil
-		}
-		if th, ok := s.launches.crewThread(threadID); ok && th.CaptainID == captainID {
+		if s.crewCaptainOf(ctx, protocol.Thread{ID: threadID}) == captainID {
 			return nil
 		}
 		return protocol.NewRPCError(protocol.ErrCodeNotFound, "thread "+threadID+" isn't crew of your Captain", false)

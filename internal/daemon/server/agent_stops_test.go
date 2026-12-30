@@ -194,3 +194,78 @@ func TestAgentPutsThreadsOnlyIntoItsOwnCrew(t *testing.T) {
 	wantForbidden(t, "taking a thread out of another crew", add(captain, theirs, captain.ID))
 	wantOK(t, "adding a thread without a crew", add(captain, alone, captain.ID))
 }
+
+// The hub may know nothing of a crew on another machine but the way there. That
+// machine decides whether an agent can have a thread.
+func TestAgentTakesNoThreadOutOfACrewElsewhere(t *testing.T) {
+	ctx := t.Context()
+	e, there := newAgentAccessEnv(t), startTestServer(t)
+	connectTo(t, e.srv, there)
+	create := func(srv *server.Server, title string, p protocol.ThreadCreateParams) protocol.Thread {
+		t.Helper()
+		p.Title, p.ProviderID, p.ModelID, p.PermissionMode = title, provider.MockDriverID, "mock-fast", protocol.PermissionFullAccess
+		th, err := srv.Store().CreateThread(ctx, p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return th
+	}
+	captain := create(e.srv, "Captain", protocol.ThreadCreateParams{Kind: protocol.ThreadKindCaptain})
+	other := create(there, "Other", protocol.ThreadCreateParams{Kind: protocol.ThreadKindCaptain})
+	theirs, free := create(there, "Theirs", protocol.ThreadCreateParams{CaptainID: other.ID}), create(there, "Free", protocol.ThreadCreateParams{})
+	add := func(c *client.Client, id string) error {
+		_, err := c.CaptainCrewAdd(ctx, protocol.CaptainCrewParams{CaptainID: captain.ID, ThreadID: id})
+		return err
+	}
+	agent := newAgentClient(t, e.srv, captain.ID)
+	wantForbidden(t, "taking a thread out of a crew elsewhere", add(agent, theirs.ID))
+	wantForbidden(t, "taking a Captain elsewhere", add(agent, other.ID))
+	if th, err := there.Store().GetThread(ctx, theirs.ID); err != nil || th.CaptainID != other.ID {
+		t.Errorf("the thread = %+v, %v", th, err)
+	}
+	// A collection would act on a link that is left behind.
+	if links, err := e.srv.Store().AllCrewLinks(ctx); err != nil || len(links) != 0 {
+		t.Errorf("links after the refusals = %+v, %v", links, err)
+	}
+	wantOK(t, "adding a thread without a crew", add(agent, free.ID))
+	wantOK(t, "adding it again", add(agent, free.ID))
+	wantOK(t, "the user taking a thread out of a crew", add(e.user, theirs.ID))
+	if th, err := there.Store().GetThread(ctx, theirs.ID); err != nil || th.CaptainID != captain.ID {
+		t.Errorf("the thread = %+v, %v", th, err)
+	}
+	// So does a machine that is too old to know the condition.
+	peer := newConnectedClient(t, there, there.Tokens().Full, protocol.ScopeFull)
+	if err := peer.Call(ctx, "crew.peer", map[string]any{"joinInAWayOfTheFuture": map[string]any{"threadId": free.ID}}, nil); err == nil {
+		t.Error("a machine accepts a request that it doesn't know")
+	}
+}
+
+// The user takes a thread out of a crew while its start still goes on.
+func TestCrewThatLeavesWhileItStartsIsOutOfReach(t *testing.T) {
+	ctx := t.Context()
+	f := newVMCaptainFixture(t, 1)
+	p := crewParams("Painter")
+	p.BaseBranch = "only-here"
+	res, err := f.agent.CaptainCrewStart(ctx, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitLaunch(t, f.app, p.ID, protocol.LaunchFailed)
+	id := res.Thread.ID
+	if _, err := f.agent.ThreadGet(ctx, id); err != nil {
+		t.Fatalf("its Captain doesn't reach it: %v", err)
+	}
+	if err := f.hub.Store().SaveCrewLink(ctx, store.CrewLink{ThreadID: id, HostID: "host_away", CaptainID: f.kirk.ID, Title: "Painter", Leaving: true, ByHub: true}); err != nil {
+		t.Fatal(err)
+	}
+	_, err = f.agent.ThreadStop(ctx, protocol.ThreadStopParams{ThreadID: id})
+	wantRefusal(t, "a stop", err, protocol.ErrCodeNotFound, "isn't crew")
+	_, err = f.agent.ThreadArchive(ctx, protocol.ThreadToggleParams{ID: id, Value: true})
+	wantRefusal(t, "an archive", err, protocol.ErrCodeNotFound, "isn't crew")
+	if got := f.places(t, f.kirk.ID); len(got) != 0 {
+		t.Errorf("crew = %v", got)
+	}
+	if _, err := f.app.ThreadGet(ctx, id); err != nil {
+		t.Errorf("the start is gone: %v", err)
+	}
+}
