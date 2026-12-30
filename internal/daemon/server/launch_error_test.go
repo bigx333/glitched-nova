@@ -94,7 +94,7 @@ func TestAFailedStartOnTheUsersMachine(t *testing.T) {
 	if _, err := machine.Store().WriteTx(ctx, []sqlite.Statement{{SQL: `CREATE TRIGGER fail BEFORE INSERT ON threads BEGIN INSERT INTO "http://10.1.2.3:4000/x" VALUES (1); END`}}); err != nil {
 		t.Fatal(err)
 	}
-	checkSays(t, "launch that the machine refuses", start("refused"), own)
+	checkSays(t, "launch that the machine refuses", start("refused").Error, own)
 	address := machine.URL()
 	if err := machine.Shutdown(context.Background()); err != nil {
 		t.Fatal(err)
