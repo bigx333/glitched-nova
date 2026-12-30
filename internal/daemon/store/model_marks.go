@@ -5,14 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
-	"sync"
 
 	"glitched-nova/internal/protocol"
 )
 
 const modelMarksKey = "models.marks"
-
-var modelMarksMu sync.Mutex
 
 // ModelMarks returns the models that the user marked as a favorite or hid, or
 // took such a mark from. They can be of a provider or model that is gone.
@@ -29,9 +26,8 @@ func (s *Store) ModelMarks(ctx context.Context) ([]protocol.ProviderSetModelFlag
 }
 
 // MarkModel saves the marks that are set in p, and leaves the other as it was.
+// Calls must not overlap; the provider registry makes them one at a time.
 func (s *Store) MarkModel(ctx context.Context, p protocol.ProviderSetModelFlagsParams) error {
-	modelMarksMu.Lock()
-	defer modelMarksMu.Unlock()
 	marks, err := s.ModelMarks(ctx)
 	if err != nil {
 		return err
