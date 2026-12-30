@@ -3281,12 +3281,14 @@ func (s *Server) forgetRemoteThread(hostID, threadID string) {
 	if threadID == "" {
 		return
 	}
+	if s.store != nil {
+		s.endClaim(context.Background(), threadID, hostID)
+	}
 	s.remoteIndexMu.Lock()
 	if owner := s.remoteThreads[threadID]; owner == "" || owner == hostID {
 		delete(s.remoteThreads, threadID)
 		delete(s.remoteThreadMeta, threadID)
 	}
-	delete(s.disputedThreads, threadID)
 	delete(s.threadRoutes, threadID)
 	for id, owner := range s.remoteVisuals {
 		if owner.threadID == threadID && owner.hostID == hostID {

@@ -47,14 +47,22 @@ func (s *Server) loadDeletedMachines(ctx context.Context) error {
 
 // storeSeenThreads stores the threads of h that the hub has no copy of yet.
 func (s *Server) storeSeenThreads(ctx context.Context, h protocol.Host) {
-	for _, th := range s.uncopiedThreads(ctx, h) {
+	for _, th := range s.recordUncopied(ctx, h) {
 		_ = s.store.UpsertRemoteThreadReplicaMeta(ctx, h.ID, th)
 	}
 }
 
+// recordUncopied puts h on record for its uncopied threads, and returns those that
+// aren't another machine's too.
+func (s *Server) recordUncopied(ctx context.Context, h protocol.Host) []protocol.Thread {
+	return slices.DeleteFunc(s.uncopiedThreads(ctx, h), func(th protocol.Thread) bool {
+		owner, err := s.putOnRecord(ctx, th.ID, []string{h.ID}, nil)
+		return err != nil || owner != h.ID
+	})
+}
+
 // uncopiedThreads lists the threads of h that the hub knows of but has no copy of
-// yet: one that was only just made, say. Those that another machine says it has too
-// aren't in it, as storing one puts h on record for it.
+// yet: one that was only just made, say.
 func (s *Server) uncopiedThreads(ctx context.Context, h protocol.Host) []protocol.Thread {
 	stored, err := s.store.ListRemoteThreadReplicas(ctx, h.ID)
 	if err != nil {
@@ -66,7 +74,7 @@ func (s *Server) uncopiedThreads(ctx context.Context, h protocol.Host) []protoco
 		seen = h.Sandbox.CachedThreads
 	}
 	return slices.DeleteFunc(slices.Clone(seen), func(th protocol.Thread) bool {
-		return th.ID == "" || len(s.disputed(th.ID)) > 0 || slices.ContainsFunc(stored, func(have protocol.Thread) bool { return have.ID == th.ID })
+		return th.ID == "" || slices.ContainsFunc(stored, func(have protocol.Thread) bool { return have.ID == th.ID })
 	})
 }
 
@@ -110,7 +118,7 @@ func (s *Server) keepDeletedMachine(ctx context.Context, h protocol.Host, news, 
 	if _, known := s.deletedMachine(h.ID); known && !news || h.ID == "" || h.Sandbox == nil {
 		return nil
 	}
-	seen := s.uncopiedThreads(ctx, h)
+	seen := s.recordUncopied(ctx, h)
 	m := protocol.DeletedMachine{
 		HostID:     h.ID,
 		Name:       firstString(h.Name, h.Sandbox.SandboxID, h.ID),

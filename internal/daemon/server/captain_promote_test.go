@@ -234,6 +234,28 @@ func TestMakeCaptainWithoutARecord(t *testing.T) {
 		return err == nil && th.HostID == own
 	}, "it stays blocked after the other machine gave the thread up")
 
+	// Nobody answers: both claims stand, whoever is back first.
+	four := unknown()
+	f.claimOnOther(t, four.th, "mine")
+	four.refused(t, "before both sleep", own, protocol.ErrCodeConflict, "but also on")
+	f.stopVM(t, own)
+	f.stopVM(t, other)
+	if _, err := f.app.ThreadGet(ctx, four.th.ID); err == nil {
+		t.Error("one that sleeps got the thread")
+	}
+	start := func(hostID string) {
+		t.Helper()
+		if _, err := f.app.SandboxStart(ctx, protocol.SandboxActionParams{ProviderID: protocol.SandboxProviderBoat, SandboxID: strings.TrimPrefix(hostID, "sbx_boat_")}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	start(own)
+	four.refused(t, "the first one that is back", own, protocol.ErrCodeConflict, "also on "+four.name(t, other))
+	if host, err := f.hub.Store().RecordedThreadHost(ctx, four.th.ID); err != nil || host != "" {
+		t.Errorf("the first one that is back is on record: %q, %v", host, err)
+	}
+	start(other)
+
 	f.stopVM(t, three.other)
 	three.refused(t, "before the other machine is deleted", own, protocol.ErrCodeConflict, "also on "+three.name(t, three.other))
 	if _, err := f.app.SandboxDelete(ctx, protocol.SandboxDeleteParams{ProviderID: protocol.SandboxProviderBoat, SandboxID: strings.TrimPrefix(three.other, "sbx_boat_"), Confirm: true, AllowHistoryLoss: true}); err != nil {
