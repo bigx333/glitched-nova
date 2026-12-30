@@ -883,6 +883,10 @@ type MessageSendParams struct {
 	// CommandID goes with the request, not in its params. A message sent
 	// again under the same ID is stored once.
 	CommandID string `json:"-"`
+	// FromQueue is the ID that the message has in the thread's queue, which it
+	// leaves as it is sent. Its settings are for its own turn and don't become
+	// the thread's.
+	FromQueue string `json:"-"`
 
 	ThreadID       string          `json:"threadId"`
 	Text           string          `json:"text"`
