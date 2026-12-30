@@ -4103,6 +4103,7 @@ func redactRequest(req protocol.RuntimeRequest, vals map[string]string) protocol
 		out.Title, out.Description, out.Reason, out.Command, out.TargetPath, out.Questions = "", "", "", "", "", nil
 	}
 	out.ID, out.ThreadID, out.RunID, out.ToolCallID = req.ID, req.ThreadID, req.RunID, req.ToolCallID
+	out.OnceOnly = req.OnceOnly
 	return out
 }
 
