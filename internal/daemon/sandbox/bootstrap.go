@@ -268,13 +268,14 @@ func bootstrapNovad(
 	// The token is staged first, by a command that is waited for and confirms
 	// it: a detached one can't say that it failed. The new novad makes it the
 	// active one after it has stopped the old one, or keeps that one if it takes
-	// this token (see takeOver in cmd/novad). Each attempt has a file of its own.
+	// this token (see takeOver in cmd/novad). Each attempt has a file of its own,
+	// and removes what is left of those that must have ended.
 	staged := remoteNovadData + "/novad-starts/" + uuid.NewString()
 	tokenRes, err := adapter.Exec(ctx, creds, inst.ID, protocol.SandboxExecParams{
 		Command: fmt.Sprintf(`umask 077 && mkdir -p %[2]s && chmod 700 %[2]s && `+
 			`{ [ -n "$%[1]s" ] || { echo "%[1]s did not reach the sandbox" | tee -a %[2]s/novad.log >&2; exit 1; }; } && `+
-			`mkdir -p %[2]s/novad-starts && printf '%%s' "$%[1]s" > %[4]s && chmod 600 %[4]s && echo %[3]s`,
-			lifecycle.EnvRemoteToken, remoteNovadData, tokenStaged, staged),
+			`mkdir -p %[2]s/novad-starts && { find %[2]s/novad-starts -type f ! -name '%[5]s*' -mmin +10 -exec rm -f {} + || :; } && printf '%%s' "$%[1]s" > %[4]s && chmod 600 %[4]s && echo %[3]s`,
+			lifecycle.EnvRemoteToken, remoteNovadData, tokenStaged, staged, lifecycle.LockFileName),
 		Env:            map[string]string{lifecycle.EnvRemoteToken: remoteToken},
 		TimeoutSeconds: 15,
 	})
@@ -319,11 +320,15 @@ func bootstrapNovad(
 	})
 	if err != nil {
 		err = fmt.Errorf("start novad inside sandbox: %w", err)
-		ReportProgress(ctx, "bootstrap_novad", "Setting up sandbox daemon", err.Error(), "error")
-		return EndpointInfo{}, err
-	}
-	if startRes.ExitCode != 0 {
+	} else if startRes.ExitCode != 0 {
 		err = fmt.Errorf("start novad failed (exit %d): %s", startRes.ExitCode, strings.TrimSpace(startRes.Stderr))
+	}
+	if err != nil {
+		// No novad removes the token then. One that did start changes nothing
+		// without it, and says so.
+		rmCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+		_, _ = adapter.Exec(rmCtx, creds, inst.ID, protocol.SandboxExecParams{Command: "rm -f " + staged, TimeoutSeconds: 15})
+		cancel()
 		ReportProgress(ctx, "bootstrap_novad", "Setting up sandbox daemon", err.Error(), "error")
 		return EndpointInfo{}, err
 	}

@@ -3355,8 +3355,25 @@ func TestLaunchCommandLeavesAUsualUmask(t *testing.T) {
 	if log, _ := os.ReadFile(filepath.Join(dir, ".glitched-nova", "novad.log")); !strings.Contains(string(log), lifecycle.EnvRemoteToken) {
 		t.Errorf("novad.log does not say what is missing: %q", log)
 	}
-	if out, err := run(writeToken.Command, lifecycle.EnvRemoteToken+"="+writeToken.Env[lifecycle.EnvRemoteToken]); err != nil {
+	// What older attempts left goes, but not one that may still go on, or the lock.
+	starts := filepath.Join(dir, ".glitched-nova", "novad-starts")
+	if err := os.MkdirAll(starts, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for name, age := range map[string]time.Duration{"old": time.Hour, "old.result": time.Hour, "now": time.Minute, lifecycle.LockFileName: time.Hour} {
+		at := time.Now().Add(-age)
+		if err := errors.Join(os.WriteFile(filepath.Join(starts, name), nil, 0o600), os.Chtimes(filepath.Join(starts, name), at, at)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if out, err := run(writeToken.Command, lifecycle.EnvRemoteToken+"="+writeToken.Env[lifecycle.EnvRemoteToken]); err != nil || strings.TrimSpace(out) != tokenStaged {
 		t.Fatalf("%v: %s", err, out)
+	}
+	for name, stays := range map[string]bool{"old": false, "old.result": false, "now": true, lifecycle.LockFileName: true} {
+		if _, err := os.Stat(filepath.Join(starts, name)); (err == nil) != stays {
+			t.Errorf("%s: %v", name, err)
+		}
+		_ = os.Remove(filepath.Join(starts, name))
 	}
 	if _, err := os.Stat(filepath.Join(dir, ".glitched-nova", "remote-token")); err == nil {
 		t.Error("the token's file changed before the launch")
@@ -3466,6 +3483,44 @@ func TestBootstrapAsksForHealthOnlyOnceTheNewNovadHasDecided(t *testing.T) {
 	}
 	if early.Load() {
 		t.Errorf("asked before the decision: %+v", mock.execCalls)
+	}
+}
+
+type refusedLaunchAdapter struct {
+	*mockBootstrapAdapter
+	res protocol.SandboxExecResult
+	err error
+}
+
+func (a refusedLaunchAdapter) Exec(ctx context.Context, creds map[string]string, id string, p protocol.SandboxExecParams) (protocol.SandboxExecResult, error) {
+	res, err := a.mockBootstrapAdapter.Exec(ctx, creds, id, p)
+	if p.Detached {
+		return a.res, a.err
+	}
+	return res, err
+}
+
+// No novad runs then that would remove its token.
+func TestBootstrapRemovesTheTokenOfARefusedLaunch(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "novad-linux-amd64")
+	if err := os.WriteFile(bin, []byte("x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range []refusedLaunchAdapter{{err: errors.New("no process left")}, {res: protocol.SandboxExecResult{ExitCode: 1}}} {
+		a.mockBootstrapAdapter = &mockBootstrapAdapter{}
+		inst := protocol.SandboxInstance{ID: "bx_refused", ProviderID: protocol.SandboxProviderBoat, Arch: "amd64"}
+		if _, err := BootstrapNovad(t.Context(), a, nil, inst, bin, "tok", DefaultNovadPort); err == nil || !strings.Contains(err.Error(), "start novad") {
+			t.Errorf("error %v", err)
+		}
+		staged, calls := "", a.execCalls
+		for _, call := range calls {
+			if _, after, ok := strings.Cut(call.Command, " --take-over "); ok {
+				staged, _, _ = strings.Cut(after, " ")
+			}
+		}
+		if last := calls[len(calls)-1]; staged == "" || last.Command != "rm -f "+staged {
+			t.Errorf("%q stays, the last command was %q", staged, last.Command)
+		}
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -128,8 +129,8 @@ func freeAddr(t *testing.T) string {
 	return ln.Addr().String()
 }
 
-// needsProc also returns this test binary, and a copy that stands for a novad
-// of another version. Every data directory here is a new one, so that no real
+// needsProc also returns this test binary, and a copy that differs in a byte
+// without a meaning, for a novad of another version. Every data directory here is a new one, so that no real
 // novad of this machine is ever found.
 func needsProc(t *testing.T) (exe, otherVersion string) {
 	t.Helper()
@@ -147,6 +148,7 @@ func needsProc(t *testing.T) (exe, otherVersion string) {
 	if !strings.HasPrefix(filepath.Base(exe), "novad") {
 		t.Skip("the test binary isn't called novad")
 	}
+	data[15] ^= 1 // the last one of the ELF header's padding
 	otherVersion = filepath.Join(t.TempDir(), "novad")
 	if err := os.WriteFile(otherVersion, data, 0o755); err != nil {
 		t.Fatal(err)
@@ -164,6 +166,14 @@ func TestTakeOver(t *testing.T) {
 		token   = "the-hubs-token"
 		unclear = "running but doesn't answer. Stop and start the sandbox"
 	)
+	copyOf := func(t *testing.T, exe string) string {
+		data, err := os.ReadFile(exe)
+		file := filepath.Join(t.TempDir(), "novad")
+		if err = errors.Join(err, os.WriteFile(file, data, 0o755)); err != nil {
+			t.Fatal(err)
+		}
+		return file
+	}
 	usual := []string{"daemon", "--data-dir", "{dir}", "--listen", "{addr}", "--remote-token-file", "{dir}/remote-token"}
 	takingOver := append(slices.Clone(usual), "--take-over", "x")
 
@@ -174,6 +184,8 @@ func TestTakeOver(t *testing.T) {
 		kept          bool
 		fails         string // the error
 		leave         bool   // the process goes on, and isn't kept as the novad
+		reinstalled   bool   // its program's file was replaced since it started
+		tokenIs       string // what became of the token's file since then: "gone", "a directory" or "a loop"
 	}{
 		{name: "uses the token", as: "ready", active: token, kept: true},
 		{name: "written differently", as: "ready", active: token, args: []string{"daemon", "--listen={addr}", "--data-dir=data/", "--remote-token-file= data/../data/remote-token "}, kept: true},
@@ -185,6 +197,12 @@ func TestTakeOver(t *testing.T) {
 		{name: "reads its token elsewhere", as: "ready", active: token, args: []string{"daemon", "--data-dir", "{dir}", "--listen", "{addr}", "--remote-token-file", "{dir}/another"}},
 		{name: "reads no token", as: "ready", active: token, args: []string{"daemon", "--data-dir", "{dir}", "--listen", "{addr}"}},
 		{name: "another version", exe: otherVersion, as: "silent", active: token},
+		{name: "installed again", as: "ready", active: token, reinstalled: true, kept: true},
+		{name: "installed again and has another token", as: "ready", reinstalled: true},
+		{name: "another version installed since", exe: otherVersion, as: "silent", active: token, reinstalled: true},
+		{name: "its token's file is gone", as: "ready", active: token, tokenIs: "gone"},
+		{name: "its token can't be read", as: "ready", active: token, tokenIs: "a directory", fails: "isn't clear which token", leave: true},
+		{name: "its token's file can't be looked at", as: "ready", active: token, tokenIs: "a loop", fails: "isn't clear which token", leave: true},
 		{name: "has no lock", as: "ready?", active: token, leave: true},
 		{name: "has no lock and another token", as: "ready?", leave: true},
 		{name: "isn't ready", as: "busy", active: token, fails: unclear, leave: true},
@@ -217,7 +235,27 @@ func TestTakeOver(t *testing.T) {
 			for _, arg := range tc.args {
 				args = append(args, strings.NewReplacer("{dir}", dir, "{addr}", addr, "{port}", portOf(addr)).Replace(arg))
 			}
+			if tc.reinstalled {
+				tc.exe = copyOf(t, tc.exe)
+			}
 			old := startNovad(t, filepath.Dir(dir), tc.exe, tc.as, args...)
+			if tc.reinstalled {
+				if err := os.Rename(copyOf(t, exe), tc.exe); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.tokenIs != "" {
+				err := os.Remove(active)
+				switch tc.tokenIs {
+				case "a directory":
+					err = errors.Join(err, os.Mkdir(active, 0o700))
+				case "a loop":
+					err = errors.Join(err, os.Symlink(active, active))
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
 
 			kept, lock, err := takeOver(t.Context(), dir, addr, staged, " "+active)
 			fails := strings.ReplaceAll(tc.fails, "{pid}", fmt.Sprint(old.Process.Pid))
@@ -231,6 +269,9 @@ func TestTakeOver(t *testing.T) {
 			want := token
 			if tc.fails != "" {
 				want = before
+				if tc.tokenIs != "" {
+					want = "" // it stays as it is
+				}
 			}
 			if got, _ := lifecycle.ReadToken(active); got != want {
 				t.Errorf("the active token is %q, want %q", got, want)

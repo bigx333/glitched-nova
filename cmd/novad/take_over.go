@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -87,9 +88,10 @@ func takeOver(ctx context.Context, dataDir, listenAddr, newTokenFile, tokenFile 
 }
 
 // keepOrStop looks at the novad that has the lock of dataDir, if any. That one
-// read its token after it had the lock, and tokenFile only changes under the
-// lock, so the file says what it uses. The token is never sent to the port:
-// another program could have it.
+// read its token after it had the lock, and nothing but a take-over writes
+// tokenFile, under that lock. So the file says what the novad uses, as long as
+// it can be read. The token is never sent to the port: another program could
+// have it.
 func keepOrStop(ctx context.Context, dataDir, listenAddr, token, tokenFile string) (kept bool, err error) {
 	held, pid, err := lifecycle.IsLockHeld(dataDir)
 	if err != nil || !held {
@@ -100,12 +102,22 @@ func keepOrStop(ctx context.Context, dataDir, listenAddr, token, tokenFile strin
 	if !ok {
 		return false, fmt.Errorf("process %d uses %s, and it isn't clear what it is. Stop and start the sandbox if this goes on", pid, dataDir)
 	}
-	if runsThisVersion(pid) {
+	same, err := runsThisVersion(pid)
+	if err != nil {
+		return false, fmt.Errorf("it isn't clear which version of Nova process %d is: %w. Stop and start the sandbox if this goes on", pid, err)
+	}
+	if same {
 		if !isReady(ctx, listenAddr, pid) {
 			return false, errors.New("Nova on this sandbox is running but doesn't answer. Stop and start the sandbox to restart it.")
 		}
-		active, _ := lifecycle.ReadToken(tokenFile)
-		kept = active == token && readsFile(pid, df.remoteTokenFile, tokenFile)
+		active, err := "", error(nil)
+		if kept, err = readsFile(pid, df.remoteTokenFile, tokenFile); kept {
+			active, err = lifecycle.ReadToken(tokenFile)
+		}
+		if err != nil {
+			return false, fmt.Errorf("it isn't clear which token Nova on this sandbox uses: %w. Stop and start the sandbox if this goes on", err)
+		}
+		kept = kept && active == token
 	}
 	if _, now, _ := lifecycle.IsLockHeld(dataDir); now != pid {
 		return false, errors.New("Nova on this sandbox was stopped or started by something else meanwhile. Try again.")
@@ -139,14 +151,23 @@ func isReady(ctx context.Context, listenAddr string, pid int) bool {
 	return json.NewDecoder(resp.Body).Decode(&health) == nil && health.Ready && health.PID == pid
 }
 
-// readsFile reports whether name, as process pid was given it, is file.
-func readsFile(pid int, name, file string) bool {
+// readsFile reports whether name, as process pid was given it, is file. One
+// that doesn't exist isn't.
+func readsFile(pid int, name, file string) (bool, error) {
 	if name = strings.TrimSpace(name); name != "" && !filepath.IsAbs(name) {
 		name = filepath.Join(fmt.Sprintf("/proc/%d/cwd", pid), name)
 	}
 	its, err := os.Stat(name)
-	mine, err2 := os.Stat(file)
-	return err == nil && err2 == nil && os.SameFile(its, mine)
+	if err == nil {
+		var mine os.FileInfo
+		if mine, err = os.Stat(file); err == nil {
+			return os.SameFile(its, mine), nil
+		}
+	}
+	if errors.Is(err, os.ErrNotExist) {
+		err = nil
+	}
+	return false, err
 }
 
 // daemonFlagsOf reads the arguments of a novad daemon as novad does. A process
@@ -164,8 +185,29 @@ func daemonFlagsOf(pid int) (df daemonFlags, ok bool) {
 	return df, err == nil && strings.HasPrefix(filepath.Base(exe), "novad")
 }
 
-func runsThisVersion(pid int) bool {
-	mine, _ := os.Stat("/proc/self/exe")
-	other, _ := os.Stat(fmt.Sprintf("/proc/%d/exe", pid))
-	return os.SameFile(mine, other)
+// runsThisVersion compares what the files hold: the same version can have been
+// installed again since pid started. What it runs can still be read then.
+func runsThisVersion(pid int) (bool, error) {
+	mine, size, err := hashFile("/proc/self/exe", -1)
+	if err != nil {
+		return false, err
+	}
+	other, _, err := hashFile(fmt.Sprintf("/proc/%d/exe", pid), size)
+	return err == nil && mine == other, err
+}
+
+// hashFile returns no hash for a file that hasn't the wanted size, if one is.
+func hashFile(name string, want int64) (hash string, size int64, err error) {
+	f, err := os.Open(name)
+	if err != nil {
+		return "", 0, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || want >= 0 && info.Size() != want {
+		return "", 0, err
+	}
+	h := sha256.New()
+	size, err = io.Copy(h, f)
+	return string(h.Sum(nil)), size, err
 }
