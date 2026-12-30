@@ -163,19 +163,21 @@ func TestCrewListGroupsCountsAndOrder(t *testing.T) {
 	be := &archiveBackend{archived: []protocol.Thread{archived(crewMember("a-1", idle, 3)), crewMember("i-old", idle, 50)}}
 	l := openCrewList(t, 720, be, mixedCrew()...)
 
-	l.wantTexts("All 6", "Working 2", "Idle 3", "Done 2")
-	l.wantRows("all", "needs w-new w-old i-new i-old d-new")
+	// It opens on those at work, with those that need the user, who count there.
+	l.wantTexts("6", "Working 3", "Idle 2", "Done 2")
+	if l.tt.HasText("All 6") {
+		t.Error("the filter still offers all")
+	}
+	l.wantRows("opened", "needs w-new w-old")
 
 	// Crew that need the user stay, whatever the filter.
-	l.click("Working 2")
-	l.wantRows("working", "needs w-new w-old")
-	l.click("Idle 3")
+	l.click("Idle 2")
 	l.wantRows("idle", "needs i-new i-old")
 	l.click("Done 2")
 	l.wantRows("done", "needs d-new a-1")
 	l.wantTexts("done", "archived")
-	l.click("All 6")
-	l.wantRows("all again", "needs w-new w-old i-new i-old d-new")
+	l.click("Working 3")
+	l.wantRows("working again", "needs w-new w-old")
 
 	// Only a change of membership fetches archived crew again.
 	n := be.lists.Load()
@@ -193,7 +195,7 @@ func TestCrewListGroupsCountsAndOrder(t *testing.T) {
 	if got := be.lists.Load(); got != n+1 {
 		t.Errorf("archiving a member fetched archived crew %d times, want once", got-n)
 	}
-	l.wantTexts("All 5", "Idle 2", "Done 3")
+	l.wantTexts("5", "Idle 1", "Done 3")
 
 	// One added and archived while the card was away is found on return.
 	l.visible.Set(false)
@@ -201,38 +203,38 @@ func TestCrewListGroupsCountsAndOrder(t *testing.T) {
 	be.archived = append(be.archived, archived(crewMember("a-2", idle, 4)))
 	l.visible.Set(true)
 	l.settle()
-	l.wantTexts("All 5", "Done 4")
+	l.wantTexts("5", "Done 4")
 }
 
 func TestCrewListKeepsStillWhileRead(t *testing.T) {
 	l := openCrewList(t, 720, &archiveBackend{}, mixedCrew()...)
-	l.wantRows("start", "needs w-new w-old i-new i-old d-new")
+	l.wantRows("start", "needs w-new w-old")
 
 	// Activity alone moves nothing.
 	l.set("w-old", func(t *protocol.Thread) { now := t.LastMessageAt.Add(24 * time.Hour); t.LastMessageAt = &now })
-	l.wantRows("after a message", "needs w-new w-old i-new i-old d-new")
+	l.wantRows("after a message", "needs w-new w-old")
 
 	// Under the pointer rows hold their place, though they still update.
-	if err := l.tt.Hover("i-new"); err != nil {
+	if err := l.tt.Hover("w-new"); err != nil {
 		t.Fatal(err)
 	}
 	l.settle()
 	l.set("w-new", func(t *protocol.Thread) { t.Status = idle })
 	l.set("i-old", func(t *protocol.Thread) { t.Status = working })
-	l.wantRows("hovered", "needs w-new w-old i-new i-old d-new")
-	l.wantTexts("Working 2")
+	l.wantRows("hovered", "needs w-new w-old")
+	l.wantTexts("Working 3")
 
 	// So does one that leaves the crew.
 	l.crew = slices.DeleteFunc(l.crew, func(t protocol.Thread) bool { return t.ID == "w-old" })
 	l.sync()
 	l.tt.Frame()
-	if !l.tt.HasExactText("w-old") || !l.tt.HasExactText("All 5") {
+	if !l.tt.HasExactText("w-old") || !l.tt.HasExactText("5") {
 		t.Errorf("a row under the pointer left with its crew; texts=%q", l.tt.Texts())
 	}
 
 	l.tt.MoveTo(ui.Point{})
 	l.settle()
-	l.wantRows("pointer gone", "needs i-old w-new i-new d-new")
+	l.wantRows("pointer gone", "needs i-old")
 }
 
 // An archived crew thread is not in the cache. Its pane must not show, or send
@@ -263,6 +265,9 @@ func TestCrewListPaging(t *testing.T) {
 			t.Errorf("%d rows, want %d", got, want)
 		}
 	}
+	count(0)
+	l.wantTexts("No working crew.")
+	l.click("Idle 40")
 	count(8)
 	l.wantTexts("Show more (32 left)")
 
@@ -290,14 +295,13 @@ func TestCrewListPaging(t *testing.T) {
 	}
 
 	// The page and the filter outlast updates and leaving the pane.
-	l.click("Idle 40")
 	l.set("c01", func(t *protocol.Thread) { t.Title = "c01" })
 	l.visible.Set(false)
 	l.settle()
 	l.visible.Set(true)
 	l.settle()
 	count(40)
-	if !l.tt.Checked("Idle 40") {
+	if !l.tt.Checked("Idle 38") {
 		t.Error("the filter was lost")
 	}
 	l.click("Show less")
@@ -311,7 +315,7 @@ func TestCrewListPaging(t *testing.T) {
 	l.sync()
 	l.settle()
 	l.click("Show more (24 left)")
-	l.click("Working 8")
+	l.click("Working 10")
 	count(10)
 	if err := l.tt.Hover("c03"); err != nil {
 		t.Fatal(err)
@@ -325,9 +329,10 @@ func TestCrewListPaging(t *testing.T) {
 
 func TestCrewListShortAndEmpty(t *testing.T) {
 	l := openCrewList(t, 720, &archiveBackend{}, crewMember("one", working, 1), crewMember("two", idle, 2))
-	if l.tt.HasText("All 2") || l.tt.HasText("Show more") {
+	if l.tt.HasText("Idle 1") || l.tt.HasText("Show more") {
 		t.Errorf("a very short list needs no controls; texts=%q", l.tt.Texts())
 	}
+	l.wantRows("without a filter", "one two")
 	l.wantTexts("1 working")
 	// The filter does not push rows down under the pointer. Once there it stays.
 	if err := l.tt.Hover("two"); err != nil {
@@ -337,12 +342,12 @@ func TestCrewListShortAndEmpty(t *testing.T) {
 	l.crew = append(l.crew, mixedCrew()...)
 	l.sync()
 	l.tt.Frame()
-	if l.tt.HasText("Idle 4") || l.tt.HasText("Show more") {
+	if l.tt.HasText("Idle 3") || l.tt.HasText("Show more") {
 		t.Error("the filter or paging came while the pointer was over the rows")
 	}
 	l.tt.MoveTo(ui.Point{})
 	l.settle()
-	l.click("Idle 4")
+	l.click("Idle 3")
 	l.crew = l.crew[:2]
 	l.sync()
 	l.visible.Set(false)
@@ -353,11 +358,11 @@ func TestCrewListShortAndEmpty(t *testing.T) {
 	l.crew = nil
 	l.sync()
 	l.settle()
-	l.click("All 0")
-	l.wantTexts("No current crew.")
+	l.click("Working 0")
+	l.wantTexts("No working crew.")
 	// However short the list, the filter leads to archived crew.
 	l = openCrewList(t, 720, &archiveBackend{archived: []protocol.Thread{archived(crewMember("a-1", idle, 3))}})
-	l.wantTexts("No current crew.")
+	l.wantTexts("0", "No working crew.")
 	l.click("Done 1")
 	l.wantRows("archived only", "a-1")
 
@@ -368,11 +373,11 @@ func TestCrewListShortAndEmpty(t *testing.T) {
 	be := &archiveBackend{}
 	be.fail.Store(true)
 	l = openCrewList(t, 720, be, crew...)
-	if l.tt.HasText("Show more") {
-		t.Error("ten rows need no paging")
-	}
-	l.click("Working 0")
 	l.wantTexts("No working crew.")
+	l.click("Idle 10")
+	if l.tt.HasText("Show more") || len(strings.Fields(l.rows())) != 10 {
+		t.Errorf("ten rows need no paging; texts=%q", l.tt.Texts())
+	}
 	l.click("Done 0")
 	if !l.tt.HasText("Couldn't load archived crew") {
 		t.Errorf("a failed fetch is not shown; texts=%q", l.tt.Texts())
@@ -381,6 +386,16 @@ func TestCrewListShortAndEmpty(t *testing.T) {
 	be.archived = []protocol.Thread{archived(crewMember("a-1", idle, 3))}
 	l.click("Retry")
 	l.wantRows("after a retry", "a-1")
+
+	// One that needs the user stays in sight, and then nothing says there is none.
+	l = openCrewList(t, 720, &archiveBackend{}, crew...)
+	l.click("Done 0")
+	l.wantTexts("No done crew.")
+	l.set("c3", func(t *protocol.Thread) { t.NeedsAttention = true })
+	l.wantRows("needs you in an empty group", "c3")
+	if l.tt.HasText("No done crew.") {
+		t.Error("the row above it is there")
+	}
 }
 
 func TestCrewListKeyboardAndNames(t *testing.T) {
@@ -393,12 +408,12 @@ func TestCrewListKeyboardAndNames(t *testing.T) {
 	if _, ok := l.tt.AccessNamed("Filter crew"); !ok {
 		t.Error("the filter has no name")
 	}
-	if err := l.tt.Focus("All 20"); err != nil {
+	if err := l.tt.Focus("Working 1"); err != nil {
 		t.Fatal(err)
 	}
 	l.tt.Key(0, ui.KeyRight)
 	l.settle()
-	if !l.tt.Checked("Working 1") {
+	if !l.tt.Checked("Idle 19") {
 		t.Fatal("the arrows do not choose a filter")
 	}
 	// A count that changes keeps the focus, so the arrows go on working.
@@ -406,9 +421,11 @@ func TestCrewListKeyboardAndNames(t *testing.T) {
 	l.settle()
 	l.tt.Key(0, ui.KeyRight)
 	l.settle()
-	if !l.tt.Checked("Idle 18") {
+	if !l.tt.Checked("Done 0") {
 		t.Errorf("the filter lost the focus when a count changed")
 	}
+	l.tt.Key(0, ui.KeyLeft)
+	l.settle()
 	if err := l.tt.Focus("Show more (10 left)"); err != nil {
 		t.Fatal(err)
 	}
@@ -427,7 +444,8 @@ func TestCrewListNarrow(t *testing.T) {
 			crew = append(crew, crewMember(fmt.Sprintf("c%03d", i), idle, i))
 		}
 		l := openCrewList(t, width, &archiveBackend{}, crew...)
-		labels := []string{fmt.Sprintf("All %d", n), "Working 0", fmt.Sprintf("Idle %d", n), "Done 0"}
+		labels := []string{"Working 0", fmt.Sprintf("Idle %d", n), "Done 0"}
+		l.click(labels[1])
 		for _, dark := range []bool{true, false} {
 			l.tt.SetDark(dark)
 			l.settle()
@@ -451,7 +469,7 @@ func TestCrewListNarrow(t *testing.T) {
 		if err := l.tt.Focus(labels[0]); err != nil {
 			t.Fatal(err)
 		}
-		for range 3 {
+		for range len(labels) - 1 {
 			l.tt.Key(0, ui.KeyRight)
 			l.settle()
 		}

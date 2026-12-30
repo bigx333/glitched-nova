@@ -15,6 +15,7 @@ func TestInactiveTabCloseShowsUnderKeyboardFocus(t *testing.T) {
 	st := state.NewAppState(nil)
 	st.Sound.SetMuted(true)
 	tt := ui.NewTester(func() { shell.RootView(st, shell.RouteRenderer{}) }, 1280, 800)
+	t.Cleanup(tt.Close)
 	st.Navigate(state.Route{Kind: state.RouteThreads})
 	st.NewTab(state.Route{Kind: state.RouteIssues})
 	tt.Frame()

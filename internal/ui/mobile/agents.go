@@ -50,7 +50,8 @@ type agentsView struct {
 }
 
 type agentsCrewHead struct {
-	counts     [4]int // by state.CrewGroup
+	total      int
+	counts     [3]int
 	showFilter bool
 	filter     state.CrewGroup
 }
@@ -67,7 +68,7 @@ func (a agentsView) equal(b agentsView) bool {
 }
 
 func (a agentsView) empty() bool {
-	return len(a.runs)+len(a.captains)+a.head.counts[state.CrewAll] == 0
+	return len(a.runs)+len(a.captains)+a.head.total == 0
 }
 
 func newAgentsView(st *state.AppState, list *state.CrewList) agentsView {
@@ -91,7 +92,7 @@ func newAgentsView(st *state.AppState, list *state.CrewList) agentsView {
 	for _, r := range cv.Rows {
 		v.crew = append(v.crew, crewItem(st, r))
 	}
-	v.head = agentsCrewHead{cv.Counts, cv.ShowFilter, cv.Filter}
+	v.head = agentsCrewHead{cv.Total, cv.Counts, cv.ShowFilter, cv.Filter}
 	v.foot = agentsCrewFoot{left: cv.Left, expanded: cv.Expanded}
 	if cv.NoMatch {
 		v.foot.none = "No " + strings.ToLower(cv.Filter.String()) + " crew."
@@ -172,7 +173,7 @@ func renderAgentSections(st *state.AppState, s *Shell) {
 	})
 	captains := func() []agentItem { return view.Get().captains }
 	section("agents-sec-captains", "Captains", func() int { return len(captains()) }, func() { rows("captain", captains) })
-	section("agents-sec-crew", "Crew & subagents", func() int { return view.Get().head.counts[state.CrewAll] }, func() {
+	section("agents-sec-crew", "Crew & subagents", func() int { return view.Get().head.total }, func() {
 		ui.DynamicOn(func() agentsCrewHead { return view.Get().head }, func(h agentsCrewHead) { renderCrewFilter(list, h) })
 		crew := func() []agentItem { return view.Get().crew }
 		ui.Show(func() bool { return len(crew()) > 0 }, func() { rows("crew", crew) })

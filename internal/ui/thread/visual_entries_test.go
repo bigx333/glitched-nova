@@ -145,6 +145,7 @@ func TestTimelineShowVisualNativeWidgetAndInteraction(t *testing.T) {
 		theme.ApplySystemTheme(theme.Overrides{})
 		thread.ChatView(st, tid)
 	}, 980, 900)
+	t.Cleanup(tt.Close)
 
 	for _, want := range []string{"Cluster Health", "Live regional status", "Active region: us-east", "Switch to EU"} {
 		if !tt.HasText(want) {
@@ -243,6 +244,7 @@ func TestTimelineHTMLRenderLivePoolInPlaceDedupAndSidePane(t *testing.T) {
 		theme.ApplySystemTheme(theme.Overrides{})
 		thread.ChatView(st, tid)
 	}, 980, 900)
+	t.Cleanup(tt.Close)
 
 	if tt.HasText("Pipeline v1") || tt.HasText("Initial draft") {
 		t.Fatalf("expected superseded v1 deduplicated out of timeline; texts=%q", tt.Texts())
@@ -360,6 +362,7 @@ func TestTimelineShowImageGroupingSilentRetryAndHTMLPreview(t *testing.T) {
 		theme.ApplySystemTheme(theme.Overrides{})
 		thread.ChatView(st, tid)
 	}, 980, 900)
+	t.Cleanup(tt.Close)
 
 	// Suppressed retry must NOT appear anywhere.
 	if tt.HasText("Suppressed Broken Image") || tt.HasText("file not found: wrong.png") {

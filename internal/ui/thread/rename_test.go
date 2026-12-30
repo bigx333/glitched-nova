@@ -36,6 +36,7 @@ func headerRenameTester(t *testing.T, kind protocol.ThreadKind, title string) (*
 		theme.ApplyTheme(true, style.Color{})
 		thread.ChatView(st, id)
 	}, 980, 760)
+	t.Cleanup(tt.Close)
 	tt.SetDark(true)
 	tt.Frame()
 	if !tt.HasText("hello crew") {
@@ -117,6 +118,7 @@ func TestCaptainHeaderRenameCancelsOnThreadSwitch(t *testing.T) {
 			thread.ChatView(st, tid)
 		})
 	}, 980, 760)
+	t.Cleanup(tt.Close)
 	tt.Frame()
 	st.BeginThreadRename("cap-a", state.RenameSurfaceHeader)
 	tt.Frame()

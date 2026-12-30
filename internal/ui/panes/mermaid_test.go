@@ -58,6 +58,7 @@ func TestPanesRenderMermaid(t *testing.T) {
 				mgr.RenderPane(st, tid, tc.tab, "side", true)
 				rt.RenderLightbox()
 			}, 1100, 900)
+			t.Cleanup(tt.Close)
 			if tc.preview {
 				if err := tt.Click("Preview"); err != nil {
 					t.Fatalf("click Preview: %v; texts=%q", err, tt.Texts())

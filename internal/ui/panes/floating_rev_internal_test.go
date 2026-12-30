@@ -48,6 +48,7 @@ func TestQueuedWorkRunsOutsidePaneBody(t *testing.T) {
 		theme.ApplyTheme(true, s.Color{})
 		m.RenderPane(st, "th", tab, "leaf", true)
 	}, 900, 700)
+	t.Cleanup(tt.Close)
 	tt.Frame()
 	if m.floatSig().Peek() == rev {
 		t.Fatal("the work queued before the pane mounted didn't run")

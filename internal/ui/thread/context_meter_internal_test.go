@@ -193,6 +193,7 @@ func renderMeter(t *testing.T, usage *protocol.ContextUsage) (pill []string, tt 
 		theme.ApplyTheme(c.Theme().Dark, s.Color{})
 		renderContextMeter(st, cs, "thr_meter", nil)
 	}, 400, 700)
+	t.Cleanup(tt.Close)
 	pill = tt.Texts()
 	cs.ShowContextPop.Set(true)
 	tt.Frame()
