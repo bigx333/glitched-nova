@@ -963,6 +963,8 @@ func (e *Engine) EmitHintEvent(ctx context.Context, hint protocol.HintEvent) int
 				EventType:  string(protocol.RealtimeHint),
 				Payload:    payload,
 				OccurredAt: now,
+				HostID:     scopes.HostID,
+				OfDeletion: hint.Table == protocol.TableThreads && hint.Op == protocol.HintDelete,
 			},
 		},
 	})
