@@ -920,6 +920,10 @@ func mobileGalleryScenes() []mobileScene {
 		})},
 		{name: "explore-mcp", setup: exploreScene(exploreServers, "", nil)},
 		{name: "explore-mcp-one", setup: exploreScene(exploreServers, exploreServer+"m2", nil)},
+		{name: "explore-mcp-off", setup: func(g *mobileGallery) {
+			g.tt.Resize(320, 640)
+			exploreScene(exploreServers, exploreServer+"m1", func(g *mobileGallery) { g.st.MCPServers[0].Enabled = false; g.st.Notify() })(g)
+		}},
 		{name: "explore-mcp-form", setup: exploreScene(exploreServers, "", func(g *mobileGallery) {
 			g.tt.SetInsets(47, 0, 336, 0)
 			perHub(g.sh, newExploreUI).form.Set(true)

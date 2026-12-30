@@ -116,6 +116,48 @@ func (s *AppState) ProbeMCPServer(sid string) {
 	})
 }
 
+// MCPStatus is the status of a server in a word. One that is off keeps the
+// status of its last use.
+func MCPStatus(srv protocol.MCPServer) string {
+	if !srv.Enabled {
+		return "off"
+	}
+	return nonEmpty(srv.Status, "disconnected")
+}
+
+// MCPToggling names the switching of a server among the calls under way.
+func MCPToggling(id string) string { return "toggle-" + id }
+
+// ToggleMCPServer switches a server on or off for agents, and back if the hub
+// refuses. It does nothing while the last switch is under way.
+func (s *AppState) ToggleMCPServer(sending *InFlight, id string) {
+	find := func() *protocol.MCPServer {
+		if i := slices.IndexFunc(s.MCPServers, func(x protocol.MCPServer) bool { return x.ID == id }); i >= 0 {
+			return &s.MCPServers[i]
+		}
+		return nil
+	}
+	srv := find()
+	if srv == nil || s.Backend == nil || sending.Has(MCPToggling(id))() {
+		return
+	}
+	next := !srv.Enabled
+	srv.Enabled = next
+	s.Touch(DomainData)
+	sending.RunOnHub(s, MCPToggling(id), func(ctx context.Context, hub Backend) error {
+		return hub.Call(ctx, protocol.MethodMCPToggle, protocol.MCPToggleParams{ID: id, Enabled: next}, nil)
+	}, func(err error) {
+		if err == nil {
+			return
+		}
+		if srv := find(); srv != nil {
+			Back(&srv.Enabled, next, !next)
+			s.Touch(DomainData)
+		}
+		s.PushToast(ToastError, "MCP server not changed", err.Error())
+	})
+}
+
 // DeleteMCPServer removes a server, and brings it back if the hub refuses.
 func (s *AppState) DeleteMCPServer(id string) {
 	idx := slices.IndexFunc(s.MCPServers, func(x protocol.MCPServer) bool { return x.ID == id })

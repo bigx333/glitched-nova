@@ -234,19 +234,7 @@ func renderSkill(st *state.AppState, s *Shell, id string) {
 					Button("mobile-skill-update", ButtonSpec{Variant: ButtonPrimary, Label: "Update", Loading: busy(), Disabled: busy()}).Style(style.Width(style.Fill)).OnClick(func() { st.UpdateSkill(sk) })
 				}
 			})
-			on := ui.NewSignal(skill().Enabled)
-			ui.Watch(func() bool { return skill().Enabled }, func(v, _ bool) { on.Set(v) })
-			ui.Watch(on.Get, func(v, _ bool) {
-				if skill().Enabled != v {
-					st.ToggleSkill(id)
-				}
-			})
-			Group(func() {
-				RowSeparator(ScreenMargin)
-				kitRow("mobile-skill-enabled", "Enabled", "", func() {
-					umobile.Switch(on, "Skill enabled").Key("mobile-skill-switch").Disabled(busy)
-				})
-			})
+			enabledSwitch("Skill enabled", func() bool { return skill().Enabled }, busy, func() { st.ToggleSkill(id) })
 			ui.Column().Style(style.Width(style.Fill)).Disabled(busy).Children(func() {
 				SectionLabel(theme.SectionLabelSpec{Title: "Scope"})
 				ui.DynamicOn(func() string { return nonEmpty(skill().Scope, "project") }, func(cur string) {
@@ -273,6 +261,24 @@ func renderSkill(st *state.AppState, s *Shell, id string) {
 					})
 				})
 			})
+		})
+	})
+}
+
+// enabledSwitch is the switch of a skill or an MCP server.
+func enabledSwitch(label string, enabled, busy func() bool, toggle func()) {
+	on := ui.NewSignal(enabled())
+	ui.Watch(enabled, func(v, _ bool) { on.Set(v) })
+	ui.Watch(on.Get, func(v, _ bool) {
+		if enabled() != v {
+			toggle()
+			on.Set(enabled()) // It may be refused right away.
+		}
+	})
+	Group(func() {
+		RowSeparator(ScreenMargin)
+		kitRow("mobile-explore-enabled", "Enabled", "", func() {
+			umobile.Switch(on, label).Key("mobile-explore-switch").Disabled(busy)
 		})
 	})
 }
