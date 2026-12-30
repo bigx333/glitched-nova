@@ -1635,6 +1635,14 @@ func mobileGalleryScenes() []mobileScene {
 			openIssueForm(g.st, g.sh.issues, "i0")
 			g.sh.issues.forms[g.sh.issues.formFor.Peek()].problem.Set("The hub refused the change.")
 		})},
+		{name: "shells", setup: shellScene("", nil)},
+		{name: "shells-offline", setup: shellScene("", func(g *mobileGallery) { g.st.Connection = state.ConnReconnecting })},
+		{name: "shell", setup: shellScene(listedShell+"term_a", nil)},
+		{name: "shell-keyboard", setup: shellScene(listedShell+"term_a", func(g *mobileGallery) {
+			g.tt.Resize(320, 640)
+			g.tt.SetInsets(47, 0, 300, 0)
+		})},
+		{name: "shell-gone", setup: shellScene(listedShell+"term_x", nil)},
 		{name: "more", setup: openTab(TabMore)},
 		{name: "machines", setup: openMachines},
 		{name: "settings-general", setup: openSettings("general", 0)},
