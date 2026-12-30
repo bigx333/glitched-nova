@@ -248,22 +248,26 @@ func (s *Store) SetSandboxProjects(ctx context.Context, hostID string, projects 
 	return err
 }
 
-// DeleteHost permanently removes a host record by ID.
+// DeleteHost permanently removes a host, and the records of sandboxes that name
+// it. One that stayed would vouch for the next host with this ID.
 func (s *Store) DeleteHost(ctx context.Context, id string) error {
-	del := sqlite.Statement{SQL: `DELETE FROM hosts WHERE id = ?`, Args: []any{strings.TrimSpace(id)}}
-	if h, err := s.GetHost(ctx, id); err == nil && h.Sandbox != nil {
-		// The record of the sandbox goes too. It would vouch for the next host with this ID.
-		_, err := s.deleteSandbox(ctx, h, hasRow(ctx, `SELECT 1 FROM hosts WHERE id = ?`, h.ID), del)
-		return err
-	}
-	results, err := s.WriteTx(ctx, []sqlite.Statement{del})
-	if err != nil {
-		return err
-	}
-	if len(results) == 0 || results[0].Changes == 0 {
-		return ErrNotFound
-	}
-	return nil
+	id = strings.TrimSpace(id)
+	return s.lockedIf(ctx, hasRow(ctx, `SELECT 1 FROM hosts WHERE id = ?`, id), func(w *sqlite.DB) error {
+		sandboxes, err := w.Query(ctx, `SELECT provider_id, id FROM sandbox_instances WHERE host_id = ?`, id)
+		if err != nil {
+			return err
+		}
+		if _, err := w.Transaction(ctx, []sqlite.Statement{
+			{SQL: `DELETE FROM hosts WHERE id = ?`, Args: []any{id}},
+			{SQL: `DELETE FROM sandbox_instances WHERE host_id = ?`, Args: []any{id}},
+		}); err != nil {
+			return err
+		}
+		for _, r := range sandboxes.Values {
+			s.removedSandboxes[[2]string{asString(r[0]), asString(r[1])}] = s.sandboxRemovals.Add(1)
+		}
+		return nil
+	})
 }
 
 // UpdateHostStatus updates connectivity status, last error, latency, and optional last_seen_at for a host.
