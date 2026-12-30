@@ -1060,8 +1060,6 @@ func renderCaptainRow(st *state.AppState, capThread protocol.Thread, groupIDs []
 			renameItem(m, st, captainID)
 			copyLinkItem(m, st, captainID)
 			thread.CaptainAccessMenu(m, st, captainID)
-		}
-		if !isPending {
 			makeCaptainItem(m, st, captainID)
 			m.Item("Demote to Thread").OnClick(func() {
 				demoteCaptain(st, captainID)
