@@ -100,7 +100,7 @@ type contentsLine struct {
 func renderContentsSheet(st *state.AppState, s *Shell) {
 	c := s.contents
 	closeWhenLeft(st, s, c.open, c.of)
-	Sheet(c.open, SheetSpec{Detents: []float32{0.78}, Title: "Contents"}, func() {
+	Sheet(s, c.open, SheetSpec{Detents: []float32{0.78}, Title: "Contents"}, func() {
 		ui.DynamicOn(c.view.Get, func(v *chatView) { renderContents(st, c, v) })
 	})
 }

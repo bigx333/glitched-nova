@@ -166,7 +166,7 @@ func renderIssuePickBar(s *Shell, view *ui.Memo[issuesView], picked *ui.Memo[[]s
 }
 
 // renderIssuePickSheet has what the desktop's bar for selected issues has.
-func renderIssuePickSheet(st *state.AppState, is *issuesUI, picked *ui.Memo[[]string]) {
+func renderIssuePickSheet(st *state.AppState, s *Shell, is *issuesUI, picked *ui.Memo[[]string]) {
 	p := is.picking
 	row := func(key, title string, leading, do func()) {
 		GroupRow("mobile-issues-pick-"+key, GroupRowSpec{Title: title, Leading: leading}).OnClick(func() {
@@ -174,7 +174,7 @@ func renderIssuePickSheet(st *state.AppState, is *issuesUI, picked *ui.Memo[[]st
 			do()
 		})
 	}
-	Sheet(p.sheet, SheetSpec{Detents: []float32{0.6}, Label: "Change selected issues"}, func() {
+	Sheet(s, p.sheet, SheetSpec{Detents: []float32{0.6}, Label: "Change selected issues"}, func() {
 		ui.ScrollView().Style(style.Grow(1), style.Basis(0), style.Width(style.Fill)).Children(func() {
 			sheetInset().Children(func() {
 				ui.Dynamic(func() {

@@ -479,7 +479,7 @@ func renderHubPairSheet(st *state.AppState, s *Shell) {
 			startMobileHubDiscovery(st, s)
 		}
 	})
-	Sheet(s.hubPairSheetSig, SheetSpec{
+	Sheet(s, s.hubPairSheetSig, SheetSpec{
 		Detents: []float32{0.72, 0.92},
 		Title:   "Add machine",
 	}, func() {

@@ -25,7 +25,7 @@ const usageRingSize, usageRingGap, usageBtnPad float32 = 28, 2, 4
 // renderUsageButton shows the desktop sidebar's usage rings, one per account,
 // in the nav bar, where room is how wide it can be. A tap opens the details of
 // all accounts.
-func renderUsageButton(st *state.AppState, room func() float32) {
+func renderUsageButton(st *state.AppState, s *Shell, room func() float32) {
 	open := ui.NewSignal(false)
 	tick := usage.KeepCurrent(st, usageNow, open.Get)
 	accounts := func() []protocol.ProviderRateLimits {
@@ -66,7 +66,7 @@ func renderUsageButton(st *state.AppState, room func() float32) {
 			}
 		})
 	})
-	renderUsageSheet(st, open, accounts)
+	renderUsageSheet(st, s, open, accounts)
 }
 
 func moreAccounts(n int) string { return fmt.Sprintf("+%d", n) }
@@ -98,8 +98,8 @@ func usageInBar(all []protocol.ProviderRateLimits, room float32) (shown []protoc
 	return all[:1], 0 // No room for the count.
 }
 
-func renderUsageSheet(st *state.AppState, open *ui.Signal[bool], accounts func() []protocol.ProviderRateLimits) {
-	Sheet(open, SheetSpec{Detents: []float32{0.78}, Title: "Usage limits"}, func() {
+func renderUsageSheet(st *state.AppState, s *Shell, open *ui.Signal[bool], accounts func() []protocol.ProviderRateLimits) {
+	Sheet(s, open, SheetSpec{Detents: []float32{0.78}, Title: "Usage limits"}, func() {
 		ui.ScrollView().Key("mobile-usage-scroll").Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
 			ui.Column().Style(style.Width(style.Fill), style.Padding(0, ScreenMargin, 24, ScreenMargin), style.Gap(12)).Children(func() {
 				ui.Dynamic(func() {

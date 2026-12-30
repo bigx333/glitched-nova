@@ -1647,6 +1647,19 @@ func mobileGalleryScenes() []mobileScene {
 		}},
 		{name: "captain-form-390", setup: captainScene(390, false)},
 		{name: "captain-form-320", setup: captainScene(320, false)},
+		{name: "captain-refused-390", setup: refusedScene(390)},
+		{name: "captain-refused-320", setup: refusedScene(320)},
+		{name: "captain-refused-keyboard", setup: keyboardScene},
+		{name: "sheet-toast", setup: func(g *mobileGallery) {
+			g.sh.openPage(drivePage, "")
+			g.settle()
+			perHub(g.sh, newDriveUI).newSheet.Set(true)
+			g.st.PushToast(state.ToastError, "Create volume failed", "A volume with this name is there already.")
+		}},
+		{name: "captain-refused-toast", setup: func(g *mobileGallery) {
+			captainScene(390, false)(g)
+			g.st.PushToast(state.ToastError, "Create file failed", "The name is taken.")
+		}},
 		{name: "captain-work-390", setup: captainScene(390, true)},
 		{name: "captain-work-320", setup: captainScene(320, true)},
 		{name: "new-captain-no-sandbox", setup: func(g *mobileGallery) {
@@ -2042,6 +2055,8 @@ const (
 // kitchenSink returns a view of one page of the phone kitchen sink: every
 // primitive of style.go in its states.
 func kitchenSink(page int) func() {
+	sh := NewShell()
+	sh.ensureSignals(nil)
 	mode, bucket := ui.NewSignal(0), ui.NewSignal(1)
 	empty := ui.NewSignal("")
 	url := ui.NewSignal("https://nova-vps.tailnet:3773")
@@ -2199,7 +2214,7 @@ func kitchenSink(page int) func() {
 			})
 		})
 		if page == sinkSheet {
-			Sheet(sheet, SheetSpec{Detents: []float32{0.46}, Title: "Snooze thread", Subtitle: "It comes back to your inbox at the time you pick."}, func() {
+			Sheet(sh, sheet, SheetSpec{Detents: []float32{0.46}, Title: "Snooze thread", Subtitle: "It comes back to your inbox at the time you pick."}, func() {
 				ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(0, ScreenMargin, 16, ScreenMargin), style.Gap(16)).Children(func() {
 					Group(func() {
 						GroupRow(nil, GroupRowSpec{Title: "Later today", Value: "6:00 PM"})

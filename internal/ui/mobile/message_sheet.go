@@ -114,7 +114,7 @@ func renderMessageSheet(st *state.AppState, s *Shell) {
 	c := ui.Current()
 	safe, window := c.SafeArea(), c.Size()
 	sh := s.message
-	Sheet(sh.open, SheetSpec{
+	Sheet(s, sh.open, SheetSpec{
 		DetentsFunc: func() []float32 {
 			pg := sh.page.Get()
 			if pg == nil || pg.kind == messageText {
