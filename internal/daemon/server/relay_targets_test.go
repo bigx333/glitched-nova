@@ -372,8 +372,15 @@ func TestCrewOnTheHubReachesItsCaptainOnAVM(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if th, err := f.hub.Store().GetThread(ctx, mate.Thread.ID); err != nil || th.ParentThreadID != painter.ID || th.CaptainID != f.kirk.ID || th.PermissionMode != protocol.PermissionSupervised {
-		t.Fatalf("the mate = %+v, %v", th, err)
+	if mate.Starting {
+		waitLaunch(t, f.app, p.ID, protocol.LaunchDone)
+	}
+	th, err := f.hub.Store().GetThread(ctx, mate.Thread.ID)
+	if err != nil || th.PermissionMode != protocol.PermissionSupervised {
+		t.Fatalf("the mate = %v, %s", err, th.PermissionMode)
+	}
+	if link, err := f.hub.Store().CrewLink(ctx, th.ID); err != nil || link.ParentThreadID != painter.ID || link.CaptainID != f.kirk.ID {
+		t.Fatalf("the mate's link = %+v, %v", link, err)
 	}
 	agent := newAgentClient(t, f.hub, mate.Thread.ID)
 	_, err = agent.MessageSend(ctx, protocol.MessageSendParams{ThreadID: f.kirk.ID, Text: "We need more red"})
