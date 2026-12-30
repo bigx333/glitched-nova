@@ -30,7 +30,6 @@ func (ss *settingsPageState) syncBoatSignIn(st *state.AppState) {
 		ss.endBoatSignIn("")
 		ss.BoatOAuthEmail.Set("")
 		ss.BoatOAuthClientID.Set("")
-		delete(ss.SandboxDrafts, boatID)
 		return
 	}
 	if ss.BoatChallenge.Peek() == nil {
@@ -55,15 +54,13 @@ func boatIdentity(cred protocol.SandboxCredentialStatus) string {
 	return nonEmpty(cred.AccountEmail, nonEmpty(cred.AccountLogin, cred.MaskedHint))
 }
 
-func (ss *settingsPageState) startBoatSignIn(st *state.AppState, draft *sandboxCredDraft, browser bool) {
+func (ss *settingsPageState) startBoatSignIn(st *state.AppState, browser bool) {
 	if ss.BoatOAuthBusy.Peek() || ss.BoatChallenge.Peek() != nil {
 		return
 	}
-	params := protocol.SandboxOAuthStartParams{
-		ProviderID: boatID,
-		BaseURL:    strings.TrimSpace(draft.BaseURL.Peek()),
-		Org:        strings.TrimSpace(draft.Org.Peek()),
-	}
+	// The hub knows the address and the organization. What this app last heard of
+	// them can be older than what another one has saved.
+	params := protocol.SandboxOAuthStartParams{ProviderID: boatID}
 	if browser {
 		params.ClientID = strings.TrimSpace(ss.BoatOAuthClientID.Peek())
 	} else {
@@ -115,7 +112,7 @@ func (ss *settingsPageState) startBoatSignIn(st *state.AppState, draft *sandboxC
 		ss.BoatChallenge.Set(ch)
 		// A provider update can arrive before the start RPC returns.
 		ss.syncBoatSignIn(st)
-		if ss.BoatChallenge.Peek() == ch && ch.Code == "" {
+		if ss.BoatChallenge.Peek() == ch && ch.Code == "" && ss.boatShown {
 			// PKCE goes straight to the browser. With a code the user
 			// explicitly chooses when to copy it and switch to the browser.
 			ch.Continue(ss.BoatChallenge)

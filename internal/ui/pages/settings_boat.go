@@ -128,7 +128,8 @@ func (ss *settingsPageState) closeBoatOnceSettled(st *state.AppState, connected 
 // signed in, with its settings.
 func (ss *settingsPageState) renderBoatAccount(st *state.AppState, cred func() protocol.SandboxCredentialStatus) {
 	connected := func() bool { return cred().Configured }
-	draft := ss.draftForSandboxProvider(boatID, ui.Untrack(cred).BaseURL)
+	ss.boatShown = true
+	ui.OnCleanup(func() { ss.boatShown = false })
 	advanced := ui.NewSignal(false)
 	closeDialog := func() { ss.ShowBoat.Set(false) }
 	showAdvanced := func() {
@@ -138,7 +139,7 @@ func (ss *settingsPageState) renderBoatAccount(st *state.AppState, cred func() p
 	}
 	ui.DynamicOn(advanced.Get, func(editing bool) {
 		if editing {
-			ss.renderBoatAdvanced(st, draft, ui.Untrack(connected), ss.boatClient, func() { advanced.Set(false) })
+			ss.renderBoatAdvanced(st, ui.Untrack(connected), ss.boatClient, func() { advanced.Set(false) })
 			return
 		}
 		if ui.Untrack(connected) {
@@ -150,7 +151,7 @@ func (ss *settingsPageState) renderBoatAccount(st *state.AppState, cred func() p
 				showAdvanced()
 				boatSpace()
 				setButton("sb-test-key-boat", "", "Test", false, func() {
-					ss.testBoat(st, draft)
+					ss.testBoat(st)
 				}).Label("Test boat.dev").Disabled(ss.BoatOAuthBusy)
 				setButton("sb-boat-oauth-disconnect", "", "Disconnect", true, func() {
 					ss.disconnectBoat(st, false)
@@ -166,7 +167,7 @@ func (ss *settingsPageState) renderBoatAccount(st *state.AppState, cred func() p
 				ss.renderBoatApproval(st, ch)
 				return
 			}
-			ss.renderBoatEmail(st, draft, ss.boatClient, showAdvanced, closeDialog)
+			ss.renderBoatEmail(st, ss.boatClient, showAdvanced, closeDialog)
 		})
 	})
 }
@@ -207,7 +208,7 @@ func boatError(message func() string) {
 	})
 }
 
-func (ss *settingsPageState) renderBoatEmail(st *state.AppState, draft *sandboxCredDraft, configured *ui.Signal[bool], advanced, closeDialog func()) {
+func (ss *settingsPageState) renderBoatEmail(st *state.AppState, configured *ui.Signal[bool], advanced, closeDialog func()) {
 	// The browser's answer goes to this app, which a phone may have put to
 	// sleep by then. The code needs no answer, so it comes first there.
 	phone := phoneKit() != nil
@@ -215,7 +216,7 @@ func (ss *settingsPageState) renderBoatEmail(st *state.AppState, draft *sandboxC
 	browser := func() bool {
 		return configured.Get() && !useEmail.Get()
 	}
-	start := func() { ss.startBoatSignIn(st, draft, ui.Untrack(browser)) }
+	start := func() { ss.startBoatSignIn(st, ui.Untrack(browser)) }
 	ui.DynamicOn(browser, func(skipCode bool) {
 		if skipCode {
 			boatHeader("Connect boat.dev", "")
@@ -322,11 +323,11 @@ func (ss *settingsPageState) renderBoatApproval(st *state.AppState, ch *boatauth
 	})
 }
 
-func (ss *settingsPageState) renderBoatAdvanced(st *state.AppState, draft *sandboxCredDraft, connected bool, configured *ui.Signal[bool], back func()) {
+func (ss *settingsPageState) renderBoatAdvanced(st *state.AppState, connected bool, configured *ui.Signal[bool], back func()) {
 	boatHeader("Advanced settings", "")
 	saved := sandboxCredStatus(st, boatID)
-	org := ui.NewSignal(nonEmpty(draft.Org.Peek(), saved.Org))
-	baseURL := ui.NewSignal(nonEmpty(draft.BaseURL.Peek(), saved.BaseURL))
+	org := ui.NewSignal(saved.Org)
+	baseURL := ui.NewSignal(saved.BaseURL)
 	clientID := ui.NewSignal(ss.BoatOAuthClientID.Peek())
 	field := func(value *ui.Signal[string], key, label, access string) {
 		ui.Column().Style(style.Width(style.Fill), style.Gap(theme.Space6)).Children(func() {
@@ -342,7 +343,8 @@ func (ss *settingsPageState) renderBoatAdvanced(st *state.AppState, draft *sandb
 	} else {
 		boatDescription("Changing the server address may require signing in again.")
 	}
-	saveError := ui.NewSignal("")
+	saveError, left := ui.NewSignal(""), false
+	ui.OnCleanup(func() { left = true })
 	boatError(saveError.Get)
 	boatActions(style.End).Children(func() {
 		setButton("sb-boat-back", "", "Back", false, back).Disabled(ss.BoatOAuthBusy)
@@ -361,12 +363,15 @@ func (ss *settingsPageState) renderBoatAdvanced(st *state.AppState, draft *sandb
 					return
 				}
 				ss.BoatOAuthBusy.Set(false)
+				if err != nil && left {
+					st.PushToast(state.ToastError, "Boat settings not saved", err.Error())
+					return
+				}
 				if err != nil {
 					saveError.Set(err.Error())
 					return
 				}
-				draft.Org.Set(params.Extra["org"])
-				draft.BaseURL.Set(params.BaseURL)
+				status.Org = nonEmpty(status.Org, params.Extra["org"])
 				ss.BoatOAuthClientID.Set(params.Extra["oauth_client_id"])
 				if ss.BoatOAuthClientID.Peek() != "" {
 					configured.Set(true)
@@ -381,12 +386,9 @@ func (ss *settingsPageState) renderBoatAdvanced(st *state.AppState, draft *sandb
 	})
 }
 
-func (ss *settingsPageState) testBoat(st *state.AppState, draft *sandboxCredDraft) {
-	params := protocol.SandboxTestCredentialsParams{ProviderID: boatID, BaseURL: draft.BaseURL.Peek()}
-	org := nonEmpty(draft.Org.Peek(), sandboxCredStatus(st, boatID).Org)
-	if org != "" {
-		params.Extra = map[string]string{"org": org}
-	}
+func (ss *settingsPageState) testBoat(st *state.AppState) {
+	// Of what the hub has: see startBoatSignIn.
+	params := protocol.SandboxTestCredentialsParams{ProviderID: boatID}
 	var status protocol.SandboxCredentialStatus
 	pinned, epoch := pinBackendCall(st.Backend), st.HubEpoch()
 	ss.BoatOAuthBusy.Set(true)
@@ -402,7 +404,7 @@ func (ss *settingsPageState) testBoat(st *state.AppState, draft *sandboxCredDraf
 			ss.BoatOAuthStatusErr.Set(err.Error())
 			return
 		}
-		status.Org = nonEmpty(status.Org, org)
+		status.Org = nonEmpty(status.Org, sandboxCredStatus(st, boatID).Org)
 		updateSandboxProviderCredStatus(st, boatID, status)
 		st.Touch(state.DomainData)
 		if status.Valid != nil && !*status.Valid {

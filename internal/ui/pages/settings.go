@@ -139,6 +139,7 @@ type settingsPageState struct {
 	BoatChallenge           *ui.Signal[*boatauth.Challenge]
 	ShowBoat                *ui.Signal[bool] // its account
 	boatClient              *ui.Signal[bool] // the hub can sign in without a code
+	boatShown               bool
 	BoatOAuthStatusErr     *ui.Signal[string]
 	boatOAuthLocalListener *boatLocalOAuthListener
 	boatOAuthFlowID        uint64

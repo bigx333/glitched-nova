@@ -4036,9 +4036,10 @@ func TestMobileMachinesBoatClientlessSignIn(t *testing.T) {
 	}
 
 	// S4: Switching hubs from initial epoch 0 must clear pending claim state.
+	last := settings().Settings
 	st.ResetForHubSwitch()
 	tt.Frame()
-	if code() != "" {
+	if code() != "" || last.BoatChallenge.Peek() != nil {
 		t.Fatalf("expected hub switch from epoch 0 to clear pending mobile Boat code, got %q", code())
 	}
 

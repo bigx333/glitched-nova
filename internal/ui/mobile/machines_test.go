@@ -301,7 +301,8 @@ func TestBoatAccountOnThePhone(t *testing.T) {
 	wantFits(t, tt, "boat.dev, connected")
 	tapByLabel(t, tt, "Test boat.dev")
 	tt.Frame()
-	if p, _ := hub.last(protocol.MethodSandboxTestCredentials).(protocol.SandboxTestCredentialsParams); p.Extra["org"] != "acme" || p.BaseURL != "https://boat.example.com" {
+	// The hub tests what it has. What the phone last heard can be older.
+	if p, _ := hub.last(protocol.MethodSandboxTestCredentials).(protocol.SandboxTestCredentialsParams); p.ProviderID != protocol.SandboxProviderBoat || p.BaseURL != "" || len(p.Extra) != 0 {
 		t.Fatalf("tested %+v", p)
 	}
 	if sh.Page.ID != boatItem {
@@ -330,6 +331,7 @@ func TestBoatAccountOnThePhone(t *testing.T) {
 func TestBoatSignInOnThePhone(t *testing.T) {
 	st, sh, tt, _ := boatPhone(t, false)
 	hub := st.Backend.(*boatHub)
+	st.SandboxProviders[0].Credentials.BaseURL = "https://saved-before.example.com"
 	if !tt.HasText("Get code") || !tt.HasText("Sign in without a code instead") {
 		t.Fatalf("not both ways: %q", tt.Texts())
 	}
@@ -344,7 +346,7 @@ func TestBoatSignInOnThePhone(t *testing.T) {
 	typeIn(t, tt, "Boat.dev email", "dev@example.com")
 	tapByLabel(t, tt, "Get code")
 	tt.Frame()
-	if p, _ := hub.last(protocol.MethodSandboxOAuthStart).(protocol.SandboxOAuthStartParams); p.Email != "dev@example.com" || p.Mode != "claim" {
+	if p, _ := hub.last(protocol.MethodSandboxOAuthStart).(protocol.SandboxOAuthStartParams); p.Email != "dev@example.com" || p.Mode != "claim" || p.BaseURL != "" {
 		t.Fatalf("started %+v", p)
 	}
 	wantFits(t, tt, "boat.dev, code")
