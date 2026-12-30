@@ -25,7 +25,10 @@ var inEnglish = map[string]string{"LC_ALL": "C"}
 // if it has none. A folder counts as what its origin is now. If it can't be used,
 // the error is a FolderError with the repository that Nova knows without it.
 func (s *Server) gitHubRepoOf(ctx context.Context, proj protocol.Project) (string, error) {
-	if proj.RootPath == "" || s.isRemoteHost(proj.HostID) {
+	if proj.RootPath == "" {
+		return plainGitHubRepo(protocol.ProjectCloneURL(proj)), nil
+	}
+	if s.isRemoteHost(proj.HostID) { // Its folder isn't here.
 		return knownGitHubRepo(proj), nil
 	}
 	origin, err := s.originOf(ctx, proj.RootPath)
@@ -38,23 +41,23 @@ func (s *Server) gitHubRepoOf(ctx context.Context, proj protocol.Project) (strin
 	return plainGitHubRepo(origin), nil
 }
 
-// knownGitHubRepo goes by the address that Nova clones a project from, if that
-// plainly names github.com. Unlike protocol.ProjectCloneURL it doesn't guess that
-// an owner/name is on GitHub when the address is another one, as issues could go
-// to a stranger's repository.
+// knownGitHubRepo goes by the saved address of a project whose folder can't tell,
+// if that plainly names github.com. Unlike protocol.ProjectCloneURL it doesn't
+// take an owner/name for one on GitHub, as issues could go to a stranger's
+// repository.
 func knownGitHubRepo(proj protocol.Project) string {
+	saved := proj.RepoIdentity
 	for _, r := range proj.Repos {
-		if r.RemoteURL != "" && (proj.RootPath != "" || strings.Contains(r.RemoteURL, ":")) {
-			return plainGitHubRepo(r.RemoteURL)
-		}
-		if r.RemoteURL != "" || r.RepoFullName != "" {
+		if saved = r.RemoteURL; saved != "" {
 			break
 		}
 	}
-	if strings.HasPrefix(proj.RepoIdentity, "remote:") { // It doesn't say where.
-		proj.RepoIdentity = ""
+	for _, plain := range []string{"https://", "ssh://", "git@github.com:"} {
+		if strings.HasPrefix(strings.ToLower(saved), plain) {
+			return plainGitHubRepo(saved)
+		}
 	}
-	return plainGitHubRepo(protocol.ProjectCloneURL(proj))
+	return ""
 }
 
 func plainGitHubRepo(address string) string {
