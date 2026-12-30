@@ -137,13 +137,13 @@ func TestPhoneGetsStarted(t *testing.T) {
 	if tt.HasText("Continue last thread") || !tt.HasText("Jump back in") {
 		t.Errorf("a machine without a project: %q", tt.Texts())
 	}
-	st.SetProjects(protocol.ProjectListResult{Unanswered: []string{"host-boat-1"}})
+	st.ShowProjects(st.StartProjectRead(), protocol.ProjectListResult{Answered: []string{}})
 	st.Touch(state.DomainData)
 	advanceFrames(tt, time.Second)
-	if tt.HasText("Get started") || !tt.HasText("The machine didn't answer") || !tt.HasText("Jump back in") {
+	if tt.HasText("Get started") || !tt.HasText("No answer") || !tt.HasText("Jump back in") {
 		t.Errorf("a machine that didn't answer: %q", tt.Texts())
 	}
-	st.SetProjects(protocol.ProjectListResult{Unanswered: []string{}})
+	st.ShowProjects(st.StartProjectRead(), protocol.ProjectListResult{Answered: []string{"host-boat-1"}})
 	st.Touch(state.DomainData)
 	advanceFrames(tt, time.Second)
 	if !tt.HasText("Get started") {
@@ -233,5 +233,21 @@ func TestSuggestionsLeaveTheComposerWhole(t *testing.T) {
 		if at[0] != at[1] {
 			t.Errorf("at %v the composer moves from %v to %v", size, at[0], at[1])
 		}
+	}
+}
+
+func TestMoveToAProjectOfAMachineThatIsAway(t *testing.T) {
+	_, st, _, _ := newChatPhone(t)
+	th := st.Threads[0]
+	st.Hosts = append(st.Hosts, protocol.Host{ID: "attic", Name: "Attic", Enabled: true})
+	first := func(res protocol.ProjectListResult) string {
+		st.ShowProjects(st.StartProjectRead(), res)
+		return moveToProjectPage(st, th).rows[0].key
+	}
+	if got := first(protocol.ProjectListResult{Answered: []string{}}); got != "unanswered" {
+		t.Errorf("begins with %q", got)
+	}
+	if got := first(protocol.ProjectListResult{}); got != "scratch" {
+		t.Errorf("with an older hub, begins with %q", got)
 	}
 }

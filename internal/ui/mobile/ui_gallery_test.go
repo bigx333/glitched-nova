@@ -1813,7 +1813,7 @@ func unansweredScene(w, h float32, sheet bool) func(g *mobileGallery) {
 	return func(g *mobileGallery) {
 		newChatScene(w, h)(g)
 		id := "host-gal-gpu"
-		g.st.SetProjects(protocol.ProjectListResult{Projects: g.st.ProjectsForHost(""), Unanswered: []string{id}})
+		g.st.ShowProjects(g.st.StartProjectRead(), protocol.ProjectListResult{Projects: g.st.ProjectsForHost(""), Answered: []string{}})
 		g.sh.DraftHostID, g.sh.DraftProjectID = id, ""
 		if sheet {
 			g.sh.ProjectSheetOpen = true

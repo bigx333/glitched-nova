@@ -492,10 +492,10 @@ type ProjectListParams struct {
 
 type ProjectListResult struct {
 	Projects []Project `json:"projects"`
-	// Unanswered has the IDs of the other machines whose projects are missing,
-	// because they are away or didn't answer. It is empty if all answered, and nil
-	// if nobody can tell, as from an older hub.
-	Unanswered []string `json:"unanswered"`
+	// Answered has the IDs of the other machines whose projects are among these.
+	// Those of any other machine are missing. It is nil if nobody asked them, and
+	// from an older hub, which doesn't say.
+	Answered []string `json:"answered"`
 }
 
 type ProjectCreateParams struct {

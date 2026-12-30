@@ -295,7 +295,7 @@ type HomeSetupStep struct {
 func UnansweredStep(st *state.AppState, hostID string, run state.RunCall) (step HomeSetupStep, ok bool) {
 	return HomeSetupStep{
 		Key: "unanswered", Icon: "arrow.clockwise",
-		Title: "The machine didn't answer", Hint: "Projects on " + st.HostDisplayName(hostID) + " don't show. Try again",
+		Title: "No answer", Hint: "Projects on " + st.HostDisplayName(hostID) + " don't show. Try again",
 		Do: func() { st.ReadProjects(run) },
 	}, st.ProjectsUnanswered(hostID)
 }
@@ -396,10 +396,7 @@ func renderHomeStep(step HomeSetupStep) {
 				style.NoShrink(true), style.Background(tint.Soft),
 			).Children(func() { theme.Icon(icon, theme.IconRow, tint.Ink) })
 		})
-		title := theme.Label(theme.BodyStrong, step.Title, titleCol).Style(style.SingleLine(true))
-		if title.Style(style.NoShrink(true)); step.Key != "unanswered" { // which is alone
-			title.Style(style.Width(148))
-		}
+		theme.Label(theme.BodyStrong, step.Title, titleCol).Style(style.Width(148), style.SingleLine(true), style.NoShrink(true))
 		theme.Label(theme.Small, step.Hint, style.Palette.TextMuted).Style(style.SingleLine(true), style.Grow(1), style.MinWidth(0), style.Shrink(1))
 		if step.Done {
 			theme.Label(theme.Readout, "Done", style.Palette.TextMuted).Style(style.SingleLine(true), style.NoShrink(true))

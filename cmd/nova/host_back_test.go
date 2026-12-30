@@ -167,7 +167,7 @@ func TestOpenChatCatchesUpWhenItsHostIsBack(t *testing.T) {
 				}
 				eventually("new title", func() bool { return tt.HasText("Renamed") })
 			}
-			st.SetProjects(protocol.ProjectListResult{Unanswered: []string{host.ID}}) // as if it had been away
+			st.ShowProjects(st.StartProjectRead(), protocol.ProjectListResult{Answered: []string{}}) // as if it had been away
 			if tc.anew {
 				if _, err := onHub.HostDisconnect(ctx, host.ID); err != nil {
 					t.Fatal(err)

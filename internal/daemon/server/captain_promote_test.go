@@ -172,19 +172,19 @@ func TestProjectsOfASleepingSandbox(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	silent := 0 // machines that didn't answer
+	answered := false
 	listed := func() bool {
 		t.Helper()
 		res, err := f.app.ProjectList(ctx, protocol.ProjectListParams{})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if silent = len(res.Unanswered); silent == 1 && res.Unanswered[0] != box.Host.ID || res.Unanswered == nil {
-			t.Fatalf("no answer of %#v", res.Unanswered)
+		if answered = slices.Contains(res.Answered, box.Host.ID); res.Answered == nil {
+			t.Fatal("the hub doesn't say who answered")
 		}
 		return slices.ContainsFunc(res.Projects, func(p protocol.Project) bool { return p.ID == project.ID })
 	}
-	if !listed() || silent != 0 {
+	if !listed() || !answered {
 		t.Fatal("the project isn't listed while its sandbox runs")
 	}
 	if _, err := f.app.SandboxStop(ctx, protocol.SandboxActionParams{ProviderID: protocol.SandboxProviderBoat, SandboxID: box.Sandbox.ID}); err != nil {
@@ -195,8 +195,8 @@ func TestProjectsOfASleepingSandbox(t *testing.T) {
 	}
 	f.start(t)
 	f.app = f.client(t)
-	if listed() || silent != 1 {
-		t.Fatal("the hub asked a sleeping sandbox, or doesn't say that it had no answer")
+	if listed() || answered {
+		t.Fatal("the hub asked a sleeping sandbox, or says that it answered")
 	}
 	hosts, err := f.app.HostList(ctx, protocol.HostListParams{})
 	if err != nil {

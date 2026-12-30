@@ -55,9 +55,9 @@ func (s *Server) handleProjectRPC(ctx context.Context, req protocol.Request) (an
 				projects[i].HostID = hosts.LocalHostIDAlias
 			}
 		}
-		var unanswered []string
+		var answered []string
 		if strings.TrimSpace(p.HostID) == "" {
-			var answered []string
+			answered = []string{}
 			for _, h := range s.onlineRemoteHosts(ctx) {
 				var remote protocol.ProjectListResult
 				rp := p
@@ -74,9 +74,8 @@ func (s *Server) handleProjectRPC(ctx context.Context, req protocol.Request) (an
 					}
 				}
 			}
-			unanswered = s.hostsBut(ctx, answered)
 		}
-		return protocol.ProjectListResult{Projects: projects, Unanswered: unanswered}, nil
+		return protocol.ProjectListResult{Projects: projects, Answered: answered}, nil
 
 	case protocol.MethodProjectGet:
 		p, err := decodeParams[protocol.IDParams](req.Params)

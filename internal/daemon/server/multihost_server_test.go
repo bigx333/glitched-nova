@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"runtime"
 	"strings"
 	"sync"
@@ -646,8 +647,8 @@ func TestMultiHost_TwoDaemonE2E_PairingProxySandboxAndMoveHost(t *testing.T) {
 	if len(allProjs.Projects) < 2 {
 		t.Fatalf("expected >=2 aggregated projects, got %d: %+v", len(allProjs.Projects), allProjs.Projects)
 	}
-	if allProjs.Unanswered == nil || len(allProjs.Unanswered) != 0 {
-		t.Fatalf("both answered, but unanswered is %#v", allProjs.Unanswered)
+	if !slices.Equal(allProjs.Answered, []string{peerB.HostID()}) {
+		t.Fatalf("Peer B answered, but the hub names %q", allProjs.Answered)
 	}
 
 	// Aggregated provider.list returns providers from BOTH local and Peer B!

@@ -105,7 +105,7 @@ func TestHomeOfAMachineThatDidNotAnswer(t *testing.T) {
 	st, _ := homeTestState()
 	st.Hosts = append(st.Hosts, protocol.Host{ID: "attic", Name: "Attic", Kind: protocol.HostKindMachine, Status: protocol.HostStatusOnline},
 		protocol.Host{ID: "studio", Name: "Studio", Kind: protocol.HostKindMachine, Status: protocol.HostStatusOnline})
-	st.SetProjects(protocol.ProjectListResult{Unanswered: []string{"attic"}})
+	st.ShowProjects(st.StartProjectRead(), protocol.ProjectListResult{Answered: []string{"studio"}})
 	tt := homeTester(st)
 	click := func(name string) {
 		t.Helper()
@@ -116,13 +116,13 @@ func TestHomeOfAMachineThatDidNotAnswer(t *testing.T) {
 	}
 	click("Host: " + st.HostDisplayName(""))
 	click("Attic")
-	if tt.HasText("Get started") || !tt.HasText("The machine didn't answer") || !tt.HasText("Projects on Attic don't show. Try again") {
+	if tt.HasText("Get started") || !tt.HasText("No answer") || !tt.HasText("Projects on Attic don't show. Try again") {
 		t.Fatalf("texts=%q", tt.Texts())
 	}
-	st.SetProjects(protocol.ProjectListResult{Unanswered: []string{}})
+	st.ShowProjects(st.StartProjectRead(), protocol.ProjectListResult{Answered: []string{"studio", "attic"}})
 	st.Touch(state.DomainData)
 	tt.Frame()
-	if !tt.HasText("Get started") || tt.HasText("The machine didn't answer") {
+	if !tt.HasText("Get started") || tt.HasText("No answer") {
 		t.Fatalf("after it answered: %q", tt.Texts())
 	}
 }

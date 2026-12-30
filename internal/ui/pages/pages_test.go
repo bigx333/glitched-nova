@@ -4769,8 +4769,8 @@ func TestSettingsProjectsEmptyState(t *testing.T) {
 // Without the projects of a machine that is away, nobody knows that there are none.
 func TestSettingsProjectsOfAMachineThatIsAway(t *testing.T) {
 	_, st, _, tt := newProjectSettingsTest(t, nil)
-	st.Hosts = append(st.Hosts, protocol.Host{ID: "attic", Name: "Attic"})
-	st.SetProjects(protocol.ProjectListResult{Unanswered: []string{"attic"}})
+	st.Hosts = append(st.Hosts, protocol.Host{ID: "attic", Name: "Attic", Enabled: true})
+	st.ShowProjects(st.StartProjectRead(), protocol.ProjectListResult{Answered: []string{}})
 	st.Touch(state.DomainData)
 	tt.Frame()
 	if tt.HasText("No projects linked") || !tt.HasText("Attic didn't answer") || !tt.HasText("Add Project") {

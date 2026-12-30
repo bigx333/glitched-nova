@@ -1345,7 +1345,8 @@ func classifyAttachmentDownloadErr(err error) error {
 
 type hydrateSnapshot struct {
 	projects            []protocol.Project
-	projectsUnanswered  []string
+	projectsAnswered    []string
+	projectsRead        uint64
 	hasProjects         bool
 	worktrees           []protocol.Worktree
 	hasWorktrees        bool
@@ -1462,12 +1463,13 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 	}
 
 	fetch(true, protocol.TableProjects, func(c context.Context) error {
+		read := st.StartProjectRead()
 		res, err := cli.ProjectList(c, protocol.ProjectListParams{})
 		if err != nil {
 			return err
 		}
 		mu.Lock()
-		snap.projects, snap.projectsUnanswered = res.Projects, res.Unanswered
+		snap.projects, snap.projectsAnswered, snap.projectsRead = res.Projects, res.Answered, read
 		snap.hasProjects = true
 		mu.Unlock()
 		return nil
@@ -1792,7 +1794,7 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 
 	b.dispatchUI(st, func() {
 		if snap.hasProjects {
-			st.SetProjects(protocol.ProjectListResult{Projects: snap.projects, Unanswered: snap.projectsUnanswered})
+			st.ShowProjects(snap.projectsRead, protocol.ProjectListResult{Projects: snap.projects, Answered: snap.projectsAnswered})
 		}
 		if snap.hasWorktrees {
 			st.Worktrees = snap.worktrees
@@ -3613,11 +3615,12 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 		}
 
 	case protocol.TableProjects, protocol.TableProjectRepos, protocol.TableProjectSetups, protocol.TableEnvVars:
+		read := r.state.StartProjectRead()
 		res, err := cli.ProjectList(ctx, protocol.ProjectListParams{})
 		if got(err) && res != nil {
 			r.backend.saveWorkspaceCacheForHub(hubKey, hydrateSnapshot{projects: res.Projects, hasProjects: true})
 			r.dispatchCDC(protocol.TableProjects, func() {
-				r.state.SetProjects(*res)
+				r.state.ShowProjects(read, *res)
 				r.state.Touch(state.DomainData)
 			})
 		}
@@ -3631,10 +3634,11 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 				r.state.Touch(state.DomainData)
 			})
 		}
+		read := r.state.StartProjectRead()
 		if pres, err := cli.ProjectList(ctx, protocol.ProjectListParams{}); got(err) && pres != nil {
 			r.backend.saveWorkspaceCacheForHub(hubKey, hydrateSnapshot{projects: pres.Projects, hasProjects: true})
 			r.dispatchCDC(protocol.TableProjects, func() {
-				r.state.SetProjects(*pres)
+				r.state.ShowProjects(read, *pres)
 				r.state.Touch(state.DomainData)
 			})
 		}

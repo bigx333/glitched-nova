@@ -23,7 +23,7 @@ func (h *projectHub) ListProjects(context.Context, protocol.ProjectListParams) (
 // Only the hub's word makes a machine without projects one that has none.
 func TestWhichMachinesHaveNoProjects(t *testing.T) {
 	s := NewAppState(nil)
-	s.Hosts = []protocol.Host{{ID: "hub", IsLocal: true}, {ID: "b", Name: "Studio"}, {ID: "c", Name: "Attic"}}
+	s.Hosts = []protocol.Host{{ID: "hub", IsLocal: true}, {ID: "b", Name: "Studio", Enabled: true}, {ID: "c", Name: "Attic", Enabled: true}}
 	cloud := CloudProviderHostID(protocol.SandboxProviderBoat)
 	check := func(when string, known, unanswered string) {
 		t.Helper()
@@ -43,24 +43,42 @@ func TestWhichMachinesHaveNoProjects(t *testing.T) {
 			t.Errorf("%s: no answer of %q, want %q", when, got, unanswered)
 		}
 	}
+	show := func(answered []string) {
+		s.ShowProjects(s.StartProjectRead(), protocol.ProjectListResult{Answered: answered})
+	}
 	check("before the hub answered", "", "")
-	s.SetProjects(protocol.ProjectListResult{})
+	show(nil)
 	check("an older hub", "hub "+cloud, "")
-	s.SetProjects(protocol.ProjectListResult{Unanswered: []string{"c"}})
+	show([]string{"b"})
 	check("one is away", "hub b "+cloud, "c")
 	if got := s.NoProjects("c", "x") + s.NoProjects("b", "x"); got != "Attic didn't answer, so its projects don't show.x" {
 		t.Errorf("says %q", got)
 	}
-	s.SetProjects(protocol.ProjectListResult{Unanswered: []string{"b", "c"}})
-	if got := s.UnansweredNames(); got != "Studio and Attic" {
+	s.Hosts = append(s.Hosts, protocol.Host{ID: "d", Name: "Cellar", Enabled: true}) // added since
+	if got := s.UnansweredNames(); got != "Attic and Cellar" {
 		t.Errorf("names %q", got)
+	}
+	s.Hosts[2].Enabled = false
+	if got := s.UnansweredNames(); got != "Cellar" {
+		t.Errorf("without the disabled one: %q", got)
 	}
 	s.ResetForHubSwitch()
 	check("on another hub", "", "")
 }
 
+// Reads can end in another order than they began.
+func TestTheLastReadOfTheProjectsShows(t *testing.T) {
+	s := NewAppState(nil)
+	first, second := s.StartProjectRead(), s.StartProjectRead()
+	s.ShowProjects(second, protocol.ProjectListResult{Answered: []string{"b"}})
+	s.ShowProjects(first, protocol.ProjectListResult{Answered: []string{}})
+	if !s.ProjectsKnown("b") {
+		t.Error("an earlier read shows")
+	}
+}
+
 func TestReadingTheProjectsAgain(t *testing.T) {
-	hub := &projectHub{res: protocol.ProjectListResult{Projects: []protocol.Project{{ID: "p"}}, Unanswered: []string{}}}
+	hub := &projectHub{res: protocol.ProjectListResult{Projects: []protocol.Project{{ID: "p"}}, Answered: []string{"b"}}}
 	s := NewAppState(hub)
 	var end []func()
 	run := func(_ time.Duration, work func(context.Context) error, done func(error)) {
@@ -82,7 +100,11 @@ func TestReadingTheProjectsAgain(t *testing.T) {
 	hub.err = nil
 	s.ReadProjects(run)
 	s.ResetForHubSwitch()
+	s.ReadProjects(run)
 	if end[2](); len(s.Projects) != 0 {
 		t.Fatal("another hub shows them")
+	}
+	if s.ReadProjects(run); len(end) != 4 {
+		t.Fatal("the end of a read on the last hub allows a second one")
 	}
 }
