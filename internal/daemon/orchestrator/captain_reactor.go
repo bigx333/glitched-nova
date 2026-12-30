@@ -889,7 +889,9 @@ func (r *CaptainReactor) SetCoalesceWindow(d time.Duration) {
 
 func (r *CaptainReactor) handleThreadRunEnd(threadID, runID string, status protocol.RunStatus, errMsg string) {
 	if r != nil && r.engine != nil && status != protocol.RunStatusCompleted {
-		go r.engine.passUpNewsOfEnded(threadID)
+		if _, goesOn := r.engine.canceledRuns.Load(runID); !goesOn {
+			go r.engine.passUpNewsOfEnded(threadID)
+		}
 	}
 	if r == nil || r.engine == nil || r.store == nil || r.engine.closed.Load() {
 		return

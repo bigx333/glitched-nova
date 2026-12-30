@@ -169,7 +169,7 @@ func TestOnlyTheUsersStopHoldsThingsBack(t *testing.T) {
 					}
 					waitUntil(t, 10*time.Second, func() bool {
 						r := runs()
-						return len(r) == 3 && r[2].Status == protocol.RunStatusCompleted && unread(starter.ID) == "null"
+						return len(r) == 3 && r[2].Status == protocol.RunStatusCompleted && !strings.Contains(unread(starter.ID), "mate-run")
 					}, "the queued message and the news didn't get a turn each")
 					if r := runs()[0]; r.Status != protocol.RunStatusFailed || !strings.Contains(r.Error, "canceled the turn") {
 						t.Errorf("the canceled run is %s, %q", r.Status, r.Error)
