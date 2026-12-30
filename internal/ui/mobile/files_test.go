@@ -24,10 +24,23 @@ type filesHub struct {
 	*mockMobileBackend
 	at        sync.Mutex
 	files     map[string]string
+	crew      map[string]string // what is in crewFolder instead
 	err       error
 	calls     []string
 	during    func() // runs once, while the hub answers
+	writes    []protocol.FSWriteParams
+	cut       string // a file that is too long
+	saving    func() // runs once, after a file was written and before the hub answers
 	artifacts []protocol.ThreadArtifact
+}
+
+const crewFolder = "/srv/wt/crew-1"
+
+func (h *filesHub) in(root string) map[string]string {
+	if root == crewFolder && h.crew != nil {
+		return h.crew
+	}
+	return h.files
 }
 
 func (h *filesHub) Call(ctx context.Context, method string, params, result any) error {
@@ -62,17 +75,45 @@ func (h *filesHub) Call(ctx context.Context, method string, params, result any) 
 		return copyJSON(protocol.FSListResult{Entries: out}, result)
 	case protocol.FSReadParams:
 		h.calls = append(h.calls, "read "+p.RelPath)
-		text, ok := h.files[p.RelPath] // the hub takes no absolute paths
+		text, ok := h.in(p.RootPath)[p.RelPath] // the hub takes no absolute paths
 		if h.err != nil {
 			return h.err
 		} else if !ok {
 			return &protocol.RPCError{Code: protocol.ErrCodeNotFound, Message: "no such file"}
 		}
-		fc := protocol.FileContent{Path: p.RelPath, Kind: "text", Content: text, Size: int64(len(text)), SHA256: fmt.Sprintf("%x", sha256.Sum256([]byte(text)))}
+		fc := protocol.FileContent{Path: p.RelPath, Kind: "text", Content: text, Size: int64(len(text)), SHA256: digest(text)}
 		if strings.HasSuffix(p.RelPath, ".bin") {
 			fc.Kind, fc.Content, fc.Base64, fc.MimeType = "binary", "", "AAEC", "application/octet-stream"
 		}
+		fc.Truncated = p.RelPath == h.cut
 		return copyJSON(fc, result)
+	case protocol.FSPathParams:
+		if h.err != nil {
+			return h.err
+		}
+		if _, ok := h.in(p.RootPath)[p.RelPath]; !ok && method == protocol.MethodFSStat {
+			return &protocol.RPCError{Code: protocol.ErrCodeNotFound, Message: "no such file"}
+		}
+		return nil
+	case protocol.FSWriteParams:
+		h.writes = append(h.writes, p)
+		was, ok := h.in(p.RootPath)[p.RelPath]
+		switch {
+		case h.err != nil:
+			return h.err
+		case p.CreateOnly && ok:
+			return &protocol.RPCError{Code: protocol.ErrCodeAlreadyExists, Message: "there is one"}
+		case p.ExpectedSHA != "" && (!ok || p.ExpectedSHA != digest(was)):
+			return &protocol.RPCError{Code: protocol.ErrCodeConflict, Message: "changed"}
+		}
+		h.in(p.RootPath)[p.RelPath] = p.Content
+		if saving := h.saving; saving != nil {
+			h.saving = nil
+			h.at.Unlock()
+			saving()
+			h.at.Lock()
+		}
+		return copyJSON(protocol.FSWriteResult{SHA256: digest(p.Content)}, result)
 	case protocol.SearchFilesParams:
 		if h.err != nil {
 			return h.err
@@ -96,6 +137,8 @@ func (h *filesHub) Call(ctx context.Context, method string, params, result any) 
 	}
 	return h.mockMobileBackend.Call(ctx, method, params, result)
 }
+
+func digest(text string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(text))) }
 
 func (h *filesHub) DownloadArtifact(context.Context, string, string) ([]byte, error) {
 	return testPhoto(400, 300), nil
@@ -199,7 +242,7 @@ func TestFileLinks(t *testing.T) {
 	open := func(dest string) { sh.MarkdownOpts.OnLink(dest); advanceFrames(tt, 200*time.Millisecond) }
 
 	open("internal/ui/row.go#L120")
-	if at := sh.shownFile(); at != (fileAt{"th-1", "internal/ui/row.go", true, 120}) {
+	if at := sh.shownFile(); at != (fileAt{thread: "th-1", path: "internal/ui/row.go", file: true, line: 120}) {
 		t.Fatalf("opened %+v", at)
 	}
 	if code := sh.openedFiles[sh.Page.ID].code; code.Buffer.Pos(code.Cursor()).Line != 119 {
@@ -247,7 +290,7 @@ func TestFileViews(t *testing.T) {
 	}
 	open("README.md")
 	wantTexts(t, tt, "Capy swarm", "Phone")
-	press(t, tt, "Code")
+	press(t, tt, "Edit")
 	if _, ok := tt.Find("Capy swarm"); ok {
 		t.Error("the preview still shows")
 	}
@@ -491,6 +534,56 @@ func fileScenes() []mobileScene {
 		scene("markdown", file("README.md", 0))
 		scene("table", file("build.csv", 0))
 		scene("binary", file("firmware.bin", 0))
+		edited := func(g *mobileGallery, h *filesHub, name string) {
+			file(name, 1)(g, h)
+			g.settle()
+			d := perHub(g.sh, newFilesUI).open[g.sh.openedFiles[g.sh.Page.ID].slot()]
+			d.Buffer.Set("# Plan\n\nShip it on Friday.\n")
+		}
+		scene("edited", func(g *mobileGallery, h *filesHub) { edited(g, h, "docs/plan.md") })
+		scene("conflict", func(g *mobileGallery, h *filesHub) {
+			edited(g, h, "docs/plan.md")
+			g.settle()
+			h.files["docs/plan.md"] = "theirs"
+			g.tap("Save")
+		})
+		scene("gone", func(g *mobileGallery, h *filesHub) {
+			edited(g, h, "docs/plan.md")
+			g.settle()
+			delete(h.files, "docs/plan.md")
+			g.tap("Reload file")
+		})
+		scene("unsaved-asleep", func(g *mobileGallery, h *filesHub) {
+			edited(g, h, "docs/plan.md")
+			for i := range g.st.Threads {
+				if g.st.Threads[i].ID == galWorking {
+					g.st.Threads[i].HostID = "host-boat-1"
+				}
+			}
+			g.st.Sandboxes = []protocol.SandboxInstance{{ID: "sb-1", HostID: "host-boat-1", ProviderID: protocol.SandboxProviderBoat, State: "stopped"}}
+			g.st.Touch(state.DomainThreads, state.DomainData)
+			g.sh.openFiles(galWorking)
+		})
+		scene("moved", func(g *mobileGallery, h *filesHub) {
+			edited(g, h, "docs/plan.md")
+			g.settle()
+			for i := range g.st.Threads {
+				if g.st.Threads[i].ID == galWorking {
+					g.st.Threads[i].WorktreePath = "/srv/wt/moved"
+				}
+			}
+			g.st.Touch(state.DomainThreads)
+		})
+		scene("unsaved", func(g *mobileGallery, h *filesHub) {
+			edited(g, h, "docs/plan.md")
+			edited(g, h, "go.mod")
+			g.sh.openFiles(galWorking)
+		})
+		scene("new", func(g *mobileGallery, h *filesHub) {
+			g.sh.openFiles(galWorking)
+			g.settle()
+			g.tap("New file")
+		})
 		artifacts := []protocol.ThreadArtifact{
 			{ID: "a1", Kind: protocol.ArtifactScreenshot, FileName: "thread-menu-on-a-small-phone-dark.png", SizeBytes: 231_000},
 			{ID: "a2", Kind: protocol.ArtifactRecording, FileName: "scroll.mp4", SizeBytes: 3 << 20, DurationSeconds: 71},

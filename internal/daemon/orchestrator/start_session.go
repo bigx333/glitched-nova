@@ -19,8 +19,9 @@ const (
 // startSession starts an agent for runID. After a stop, no turn may reach it: a
 // process that raced with the stop may briefly run its startup code, and is
 // ended at once. With again set, an agent that quit before it had begun, for a
-// reason that may pass, is started once more.
-func (e *Engine) startSession(ctx, parent context.Context, adapter provider.ProviderAdapter, req provider.SessionRequest, runID string, again bool) (provider.Session, *provider.TurnControl, error) {
+// reason that may pass, is started once more. Each start is made with no more
+// access than the thread has by then, and req tells which.
+func (e *Engine) startSession(ctx, parent context.Context, adapter provider.ProviderAdapter, req *provider.SessionRequest, runID string, again bool) (provider.Session, *provider.TurnControl, error) {
 	try := func() (provider.Session, *provider.TurnControl, error) {
 		started, err := e.beginStart(ctx, adapter.DriverID(), req.ThreadID, runID)
 		if err != nil {
@@ -39,7 +40,10 @@ func (e *Engine) startSession(ctx, parent context.Context, adapter provider.Prov
 		ctrl := provider.NewTurnControl(parent)
 		ctrl.Redact = func(s string) string { return secrets.RedactTail(s, e.redactValues(req.ThreadID)) }
 		defer context.AfterFunc(startCtx, ctrl.Cancel)() // Also ends a blocked write.
-		sess, err := adapter.StartSession(startCtx, req, ctrl)
+		if mode := e.cappedAccess(ctx, req.ThreadID, req.PermissionMode); mode != req.PermissionMode {
+			req.PermissionMode, req.Rights = mode, provider.SessionRights{} // Those are for the other mode.
+		}
+		sess, err := adapter.StartSession(startCtx, *req, ctrl)
 		if err != nil {
 			ctrl.Cancel()
 			return nil, nil, err

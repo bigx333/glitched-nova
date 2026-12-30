@@ -478,10 +478,14 @@ func renderIssuesList(st *state.AppState, is *issuesPageState, states *ui.Memo[[
 // renderIssuesEmpty explains an empty tracker, or a search that matched
 // nothing.
 func renderIssuesEmpty(st *state.AppState, is *issuesPageState) {
-	ui.DynamicOn(func() bool {
+	type what struct {
+		live, listed bool
+		why          state.IssuesMissing
+	}
+	ui.DynamicOn(func() what {
 		st.Track(state.DomainData)
-		return hasLiveIssues(st.Issues)
-	}, func(live bool) {
+		return what{hasLiveIssues(st.Issues), st.IssuesListed(), st.WhyNoIssues()}
+	}, func(now what) {
 		newIssue := func() {
 			primaryActionButton("iss-empty-new", "plus", "New Issue", func() {
 				is.NewModalOpen.Set(true)
@@ -497,7 +501,13 @@ func renderIssuesEmpty(st *state.AppState, is *issuesPageState) {
 				{Keys: []string{"⌘", "N"}, Text: "Start a thread for the work right away"},
 			},
 		}
-		if live {
+		if !now.live && !now.listed {
+			spec = theme.EmptyStateSpec{Icon: "exclamationmark.triangle", Title: now.why.Title, Body: now.why.Body, Action: newIssue}
+			if now.why.Loading {
+				spec.Icon = "circle.inset.filled"
+			}
+		}
+		if now.live {
 			spec.Icon = "magnifyingglass"
 			spec.Title = "No issues match"
 			spec.Body = "Nothing matches the search and filters. Clear them to see every issue."
@@ -850,7 +860,7 @@ func (p *Pages) renderIssueDetailPanel(st *state.AppState, id string, states *ui
 						if cur == nil {
 							return
 						}
-						st.Navigate(state.Route{Kind: state.RouteNew, Query: state.IssuePrompt(cur)})
+						st.Navigate(state.Route{Kind: state.RouteNew, Query: state.IssuePrompt(cur), Project: cur.ProjectID})
 					})
 					theme.Button("iss-det-close", theme.ButtonSpec{Variant: theme.ButtonGhost, Icon: "xmark", Tooltip: "Close panel"}).OnClick(func() {
 						is.SelectedIssueID.Set("")
@@ -1245,7 +1255,7 @@ func renderNewIssueModal(st *state.AppState, is *issuesPageState, states *ui.Mem
 			})
 			primaryActionButton("new-iss-submit", "plus", "Create Issue", func() {
 				title := strings.TrimSpace(is.NewTitle.Peek())
-				if title == "" {
+				if title == "" || st.RefuseGoneProject(is.NewProject.Peek()) {
 					return
 				}
 				params := protocol.IssueCreateParams{

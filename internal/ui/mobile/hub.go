@@ -79,8 +79,12 @@ func (s *Shell) leaveHub(st *state.AppState, was string) {
 	s.Refreshing.Set(false)
 	s.visualSheetSig.Set(false)
 	s.contextSheet.Set(false)
-	s.syncBoatSignIn(st)
+	s.workSheet.Set(false)
+	s.gitQuestion++ // The answer is of this hub.
+	s.gitAsked = projectFolder{}
 	s.threadMenu.open.Set(false)
+	s.message.leaveHub()
+	s.tool.leaveHub()
 	s.issues.leaveHub()
 	if p := findPage(s.Page.Key); p != nil && p.InThread {
 		s.Page = PageRef{} // it is nothing without its thread
@@ -163,6 +167,9 @@ type hubForms struct {
 	ProjectBrowseRequestSeq    int
 	ProjectCheckoutsRequestSeq int
 	ProjectInspectRequestSeq   int
+	addingProject              bool // see addProject
+	picksBeforeAdding          *draftPicks
+	projectSheetSession        int // counts the times the sheet was opened
 
 	// The form of a new Captain.
 	NewCaptainInitialized bool

@@ -9,6 +9,7 @@ import (
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/pulls"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
@@ -53,28 +54,20 @@ func (ps *pullsUI) onlyDrafts() any {
 	return next
 }
 
-// openPullLink opens the pull request that dest links to, or the page of all.
-func (s *Shell) openPullLink(st *state.AppState, dest string) bool {
-	route, ok := state.ParseNovaEntityRoute(dest)
-	if !ok || route.Kind != state.RoutePulls && route.Kind != state.RoutePullDetail {
-		return false
-	}
-	mygo.Haptics.Selection()
-	id := route.ID
-	if pulls.Find(st, id) == nil {
-		id = "" // The list, as on the desktop.
-	}
-	s.openPage(pullsPage, id)
-	return true
-}
-
 func renderPullsPage(st *state.AppState, s *Shell, id string) {
 	ps := perHub(s, newPullsUI)
 	pulls.KeepListed(st)
 	if id, part, ok := strings.Cut(id, "?"); ok {
 		renderPullPlace(st, s, ps, id, part)
 	} else if id != "" {
-		renderPull(st, s, ps, id)
+		// A link may name it in another case than the lists do.
+		ui.DynamicOn(func() string {
+			_ = st.Track(state.DomainData)
+			if pr := pulls.Find(st, id); pr != nil {
+				return pr.ID
+			}
+			return id
+		}, func(id string) { renderPull(st, s, ps, id) })
 	} else {
 		renderPullList(st, s, ps)
 	}
@@ -89,6 +82,8 @@ type pullItem struct {
 	dot         style.Color
 	meta        string
 	where       string
+	labels      string
+	add, del    int
 	checks      pulls.ChecksSummary
 	first, last bool // of its state
 }
@@ -98,21 +93,29 @@ func pullItems(st *state.AppState, ps *pullsUI, c *ui.Context) []pullItem {
 	for _, g := range pulls.Groups(theme.Current(), ps.Filtered(st.Pulls)) {
 		out = append(out, pullItem{key: "state-" + g.Key, title: g.Title, count: strconv.Itoa(len(g.Items)), dot: g.Dot})
 		for i, pr := range g.Items {
-			it := pullItem{key: "pr-" + pr.ID, id: pr.ID, title: pr.Title, dot: g.Dot, first: i == 0, last: i == len(g.Items)-1}
-			meta := []string{"#" + strconv.Itoa(pr.Number)}
-			if pr.Author != "" {
-				meta = append(meta, "@"+pr.Author)
-			}
-			if !pr.UpdatedAt.IsZero() {
-				meta = append(meta, shortAgo(c.Now(), pr.UpdatedAt))
-			}
-			it.meta = strings.Join(meta, " · ")
-			it.where = pr.RepoFullName + " · " + pr.HeadBranch + " → " + pr.BaseBranch
-			it.checks = pulls.SummarizeChecks(pr.Checks)
+			it := newPullItem(c, pr, g.Dot)
+			it.first, it.last = i == 0, i == len(g.Items)-1
 			out = append(out, it)
 		}
 	}
 	return out
+}
+
+// newPullItem is the row of a pull request.
+func newPullItem(c *ui.Context, pr protocol.PullRequest, dot style.Color) pullItem {
+	meta := []string{"#" + strconv.Itoa(pr.Number)}
+	if pr.Author != "" {
+		meta = append(meta, "@"+pr.Author)
+	}
+	if !pr.UpdatedAt.IsZero() {
+		meta = append(meta, shortAgo(c.Now(), pr.UpdatedAt))
+	}
+	return pullItem{
+		key: "pr-" + pr.ID, id: pr.ID, title: pr.Title, dot: dot, meta: strings.Join(meta, " · "),
+		where:  pr.RepoFullName + " · " + pr.HeadBranch + " → " + pr.BaseBranch,
+		labels: strings.Join(pr.Labels, ", "), add: pr.Additions, del: pr.Deletions,
+		checks: pulls.SummarizeChecks(pr.Checks),
+	}
 }
 
 func renderPullList(st *state.AppState, s *Shell, ps *pullsUI) {
@@ -166,13 +169,8 @@ func renderPullList(st *state.AppState, s *Shell, ps *pullsUI) {
 				if len(items.Get()) == 0 {
 					return // The empty state says it.
 				}
-				if issuesOffline(st) {
-					Notice(theme.ToneWarning, "Not connected to the hub. This list may be out of date.")
-				} else if why := lists.Get().Problem; why != "" {
-					Notice(theme.ToneDanger, "Some lists couldn't be loaded. "+why)
-				}
-				if gone := lists.Get().Missing; gone != "" {
-					Notice(theme.ToneWarning, gone)
+				for _, n := range pullListNotices(st, lists.Get()) {
+					Notice(n.tone, n.text)
 				}
 			})
 		})
@@ -202,6 +200,25 @@ func renderPullList(st *state.AppState, s *Shell, ps *pullsUI) {
 		})
 		addButton("mobile-pulls-add", "New pull request", func() { s.openPage(pullsPage, pullPlace("", pullNew)) })
 	})
+}
+
+type pullNotice struct {
+	tone theme.Tone
+	text string
+}
+
+// pullListNotices says what the lists on screen may lack.
+func pullListNotices(st *state.AppState, ls pulls.ListState) []pullNotice {
+	var out []pullNotice
+	if issuesOffline(st) {
+		out = append(out, pullNotice{theme.ToneWarning, "Not connected to the hub. This list may be out of date."})
+	} else if ls.Problem != "" {
+		out = append(out, pullNotice{theme.ToneDanger, "Some lists couldn't be loaded. " + ls.Problem})
+	}
+	if ls.Missing != "" {
+		out = append(out, pullNotice{theme.ToneWarning, ls.Missing})
+	}
+	return out
 }
 
 func renderPullsEmpty(st *state.AppState, ps *pullsUI, ls pulls.ListState, refresh func()) {
@@ -270,6 +287,10 @@ func renderPullRow(it pullItem, open func()) {
 		if it.checks.Label != "" {
 			label += ", " + it.checks.Spoken
 		}
+		label += diffWords(it.add, it.del)
+		if it.labels != "" {
+			label += ", " + it.labels
+		}
 		row := ui.Row().
 			Style(style.Width(style.Fill), style.MinHeight(RowHeightTwoLine), style.Padding(10, ScreenMargin), style.Gap(rowGap), style.Align(style.Center)).
 			Role(ui.RoleButton).Label(label).
@@ -287,7 +308,13 @@ func renderPullRow(it pullItem, open func()) {
 						Chip(theme.ChipSpec{Kind: theme.ChipTonal, Tone: it.checks.Tone, Icon: it.checks.Icon, Label: it.checks.Label})
 					}
 				})
-				Label(Meta, it.where, style.Color{}).Style(style.SingleLine(true))
+				ui.Row().Style(style.Width(style.Fill), style.Align(style.Center)).Children(func() {
+					Label(Meta, it.where, style.Color{}).Style(style.SingleLine(true), style.Grow(1), style.Basis(0), style.MinWidth(0))
+					diffMark(it.add, it.del)
+				})
+				if it.labels != "" {
+					Label(Meta, it.labels, style.Color{}).Style(style.SingleLine(true))
+				}
 			})
 		})
 	})

@@ -197,23 +197,42 @@ func TestPhoneIssuesRefresh(t *testing.T) {
 		t.Fatalf("title = %q after a refresh", got)
 	}
 
-	hub.issues[0].Title = "Older"
-	for name, live := range map[string]func(){
-		"issues": func() { st.Issues = slices.Clone(st.Issues) },
-		"states": func() {
-			st.IssueStates = slices.Clone(st.IssueStates)
-			st.IssueStates[0].Name = "Shipped"
-		},
-		"labels": func() { st.IssueLabels = []protocol.IssueLabel{{ID: "l1", Name: "New"}} },
-	} {
-		hub.onList = live
+	// Each list has its own age: what came live stays, the rest is shown.
+	for _, live := range []string{"issues", "states", "labels"} {
+		hub.issues[0].Title = "Old"
+		hub.onList = nil
 		refreshIssues(st, sh.issues)
-		if got := st.Issues[0].Title; got != "Read anew" {
-			t.Errorf("%s changed meanwhile, but the older list was shown", name)
+		st.IssueStates = phoneIssueStates()
+		st.IssueStates[0].Name = "Stale"
+		st.IssueLabels = []protocol.IssueLabel{{ID: "l0", Name: "Stale"}}
+		hub.issues[0].Title = "Answer"
+		hub.onList = func() {
+			switch live {
+			case "issues":
+				issues := slices.Clone(st.Issues)
+				issues[0].Title = "Live"
+				st.SetIssues(issues)
+			case "states":
+				states := slices.Clone(st.IssueStates)
+				states[0].Name = "Live"
+				st.SetIssueStates(states)
+			case "labels":
+				st.SetIssueLabels([]protocol.IssueLabel{{ID: "l1", Name: "Live"}})
+			}
 		}
-	}
-	if st.IssueStates[0].Name != "Shipped" || len(st.IssueLabels) != 1 {
-		t.Errorf("live states or labels were undone: %v, %v", st.IssueStates, st.IssueLabels)
+		refreshIssues(st, sh.issues)
+		title, stateName, labels := "Answer", phoneIssueStates()[0].Name, 0
+		switch live {
+		case "issues":
+			title = "Live"
+		case "states":
+			stateName = "Live"
+		case "labels":
+			labels = 1
+		}
+		if st.Issues[0].Title != title || st.IssueStates[0].Name != stateName || len(st.IssueLabels) != labels {
+			t.Errorf("%s came live: title %q, state %q, labels %v", live, st.Issues[0].Title, st.IssueStates[0].Name, st.IssueLabels)
+		}
 	}
 }
 
@@ -228,6 +247,9 @@ func TestPhoneIssuesStates(t *testing.T) {
 	wantTexts(t, tt, "Loading issues…")
 	set(nil, nil, state.ConnDisconnected)
 	wantTexts(t, tt, "Not connected to the hub")
+	set(nil, phoneIssueStates(), state.ConnConnected) // the states came, the issues didn't
+	wantTexts(t, tt, "Loading issues…")
+	st.SetIssues(nil)
 	set(nil, phoneIssueStates(), state.ConnConnected)
 	wantTexts(t, tt, "No issues yet")
 	set(phoneIssues(), phoneIssueStates(), state.ConnReconnecting)
@@ -298,7 +320,7 @@ func TestPhoneIssueScreen(t *testing.T) {
 	wantTexts(t, tt, "Keep the draft of a comment")
 
 	sh.issues.open.Set("i1")
-	st.Issues = st.Issues[1:]
+	st.SetIssues(st.Issues[1:])
 	st.Touch(state.DomainData)
 	tt.Frame()
 	wantTexts(t, tt, "This issue is gone")
@@ -321,6 +343,12 @@ func TestPhoneIssueForm(t *testing.T) {
 	}
 	f.title.Set("Broken on the phone")
 	f.desc.Set("Steps:\n1. Open it")
+	f.project.Set("gone") // as with its machine disabled meanwhile
+	tt.Frame()
+	tapByLabel(t, tt, "Create issue")
+	if len(hub.issues) != 3 || !is.formSheet.Peek() {
+		t.Fatal("made an issue for a project that is gone")
+	}
 	tapByLabel(t, tt, "Project Site")
 	f.priority.Set(protocol.IssuePriorityUrgent)
 	f.assignee.Set(" Release Captain ")
@@ -525,6 +553,26 @@ func TestPhoneIssueStartsThread(t *testing.T) {
 	}
 }
 
+// The new thread is for the issue's project, on a machine that has it.
+func TestPhoneIssueStartsThreadInItsProject(t *testing.T) {
+	_, st, sh, tt := issuePhone(t)
+	st.Hosts = append(st.Hosts, protocol.Host{ID: "box", Name: "workshop", Kind: protocol.HostKindMachine, Enabled: true})
+	st.Projects = []protocol.Project{{ID: "p2", Name: "Site", RootPath: "/site"}, {ID: "p1", Name: "Nova", RootPath: "/nova"}}
+	for _, host := range []string{"", "box"} {
+		st.Projects[1].HostID = host
+		sh.DraftHostID, sh.DraftProjectID = "", "p2"
+		sh.issues.open.Set("i1")
+		sh.touch()
+		advanceFrames(tt, 100*time.Millisecond)
+		tapByLabel(t, tt, "Start thread")
+		if got := sh.newThreadParams(st); got.HostID != host || got.ProjectID != "p1" {
+			t.Errorf("starts on %q in project %q, want %q and p1", got.HostID, got.ProjectID, host)
+		}
+		sh.goBack(st)
+		advanceFrames(tt, 100*time.Millisecond)
+	}
+}
+
 func TestPhoneIssuesSelected(t *testing.T) {
 	hub, st, sh, tt := issuePhone(t)
 	p := sh.issues.picking
@@ -717,4 +765,83 @@ func TestPhoneIssueRelations(t *testing.T) {
 	if got := sh.issues.open.Peek(); got != "i1" {
 		t.Errorf("Back led to %q", got)
 	}
+}
+
+// A list that failed says so, and can be read again from there.
+func TestPhoneIssuesThatCouldNotBeRead(t *testing.T) {
+	hub, st, _, tt := issuePhone(t)
+	st.Issues = nil
+	st.IssuesFailed(errors.New("the database is locked"))
+	hub.fail = protocol.NewRPCError(protocol.ErrCodeNotFound, `unknown RPC method "issue.list"`, false)
+	st.Touch(state.DomainData)
+	tt.Frame()
+	wantTexts(t, tt, "Couldn't load the issues", "the database is locked")
+	wantNoTexts(t, tt, "Loading issues…", "No issues yet")
+	tapByLabel(t, tt, "Try again")
+	tt.Frame()
+	const old = "The Nova on the hub is too old to list issues. Update it, then try again."
+	wantTexts(t, tt, "Couldn't load the issues", old)
+	if len(st.Toasts) != 0 {
+		t.Errorf("toasts besides the page: %+v", st.Toasts)
+	}
+
+	hub.fail = nil
+	// An answer from before an issue was filed doesn't take it away: the list,
+	// which is still to come, is read again.
+	filed := protocol.Issue{ID: "filed", Title: "Filed meanwhile", StateID: "todo"}
+	hub.onList = func() {
+		st.ShowIssue(filed)
+		hub.onList = func() {
+			if st.FindIssue(filed.ID) == nil {
+				t.Error("the older answer took the new issue away")
+			}
+			hub.issues = append(hub.issues, filed)
+		}
+	}
+	tapByLabel(t, tt, "Try again")
+	tt.Frame()
+	wantTexts(t, tt, phoneIssues()[0].Title, filed.Title)
+	if !st.IssuesListed() {
+		t.Error("no list after the second read")
+	}
+
+	hub.onList, hub.fail = nil, errors.New("the database is locked")
+	refreshIssues(st, newIssuesUI())
+	tt.Frame()
+	wantTexts(t, tt, phoneIssues()[0].Title, "Issues not refreshed")
+}
+
+// A refresh whose answer comes after another was shown changes nothing, also if
+// that one was empty.
+func TestPhoneLateRefreshBringsNoIssueBack(t *testing.T) {
+	hub, st, sh, _ := issuePhone(t)
+	st.SetIssues(nil)
+	late := hub.issues
+	hub.onList = func() { // while the first waits for its answer
+		hub.onList, hub.issues = nil, nil
+		refreshIssues(st, sh.issues)
+		hub.issues = late
+	}
+	refreshIssues(st, sh.issues)
+	if len(st.Issues) != 0 {
+		t.Errorf("a late answer brought %d issues back", len(st.Issues))
+	}
+}
+
+// A hub where something changes during every read is asked twice, not forever.
+func TestPhoneIssuesOfABusyHubEndTheRefresh(t *testing.T) {
+	hub, st, _, tt := issuePhone(t)
+	st.Issues, st.DirtyTables = nil, map[string]int64{}
+	reads, ended := 0, 0
+	hub.onList = func() {
+		if reads++; reads < 10 {
+			st.DirtyTables[protocol.TableIssues]++
+		}
+	}
+	readIssues(st, func() { ended++ })
+	tt.Frame()
+	if reads != 2 || ended != 1 {
+		t.Errorf("%d reads, ended %d times", reads, ended)
+	}
+	wantTexts(t, tt, "Couldn't load the issues", "Try again")
 }

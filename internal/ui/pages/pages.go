@@ -741,15 +741,8 @@ func projectName(st *state.AppState, projectID string) string {
 	if projectID == "" {
 		return "Scratch"
 	}
-	for _, pr := range st.Projects {
-		if pr.ID == projectID {
-			if pr.Name != "" {
-				return pr.Name
-			}
-			return pr.ID
-		}
-	}
-	return projectID
+	pr, _ := st.KnownProject(projectID)
+	return nonEmpty(pr.Name, projectID)
 }
 
 func folderName(st *state.AppState, folderID string) string {

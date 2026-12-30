@@ -121,12 +121,7 @@ func (m *State) send(st *state.AppState, key string, work func(ctx context.Conte
 }
 
 // Find returns the pull request id, or nil if the hub's lists don't have it.
-func Find(st *state.AppState, id string) *protocol.PullRequest {
-	if i := slices.IndexFunc(st.Pulls, func(pr protocol.PullRequest) bool { return pr.ID == id }); i >= 0 {
-		return &st.Pulls[i]
-	}
-	return nil
-}
+func Find(st *state.AppState, id string) *protocol.PullRequest { return st.PullByID(id) }
 
 // Drafts is what is being written about one pull request.
 type Drafts struct {

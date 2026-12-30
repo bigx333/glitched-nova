@@ -111,13 +111,31 @@ func (s *AppState) FindIssue(id string) *protocol.Issue {
 	return nil
 }
 
+// IssueByRef returns the cached issue that a link names by its ID or its code,
+// or nil.
+func (s *AppState) IssueByRef(ref string) *protocol.Issue {
+	if iss := s.FindIssue(ref); iss != nil || ref == "" {
+		return iss
+	}
+	if i := slices.IndexFunc(s.Issues, func(iss protocol.Issue) bool { return iss.Code == ref }); i >= 0 {
+		return &s.Issues[i]
+	}
+	return nil
+}
+
 // AnyIssuePriority is an IssueFilter's Priority that lets all pass.
 const AnyIssuePriority = -1
 
 // IssueFilter picks the issues to list. An empty field lets all pass.
 type IssueFilter struct {
-	Query, StateID, LabelID, ProjectID string
-	Priority                           int // a protocol.IssuePriority or AnyIssuePriority
+	Query, StateID, LabelID, ProjectID, CaptainID string
+	Priority                                      int // a protocol.IssuePriority or AnyIssuePriority
+}
+
+// CaptainIssues passes the issues of a Captain, as the desktop's Captain Issues
+// pane and the phone's page show them.
+func CaptainIssues(captainID string) IssueFilter {
+	return IssueFilter{CaptainID: captainID, Priority: AnyIssuePriority}
 }
 
 // Of returns the issues that pass, without archived ones.
@@ -128,6 +146,7 @@ func (f IssueFilter) Of(issues []protocol.Issue) []protocol.Issue {
 			(f.StateID == "" || iss.StateID == f.StateID) &&
 			(f.LabelID == "" || slices.Contains(iss.LabelIDs, f.LabelID)) &&
 			(f.ProjectID == "" || iss.ProjectID == f.ProjectID) &&
+			(f.CaptainID == "" || iss.CaptainID == f.CaptainID) &&
 			(f.Priority == AnyIssuePriority || int(iss.Priority) == f.Priority) &&
 			MatchesQuery(f.Query, iss.Code, iss.Title, iss.Description, iss.Assignee) {
 			out = append(out, iss)
@@ -204,6 +223,7 @@ func (s *AppState) ShowIssue(iss protocol.Issue) {
 	} else {
 		s.Issues = append([]protocol.Issue{iss}, s.Issues...)
 	}
+	s.issuesApplied.Issues++
 	s.Touch(DomainData)
 }
 

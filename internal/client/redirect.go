@@ -1,0 +1,106 @@
+package client
+
+import (
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"strings"
+)
+
+// HubRedirectError is a hub's redirect to an address that nobody chose. It isn't
+// followed: a request to a hub can carry its token or a pairing code.
+type HubRedirectError struct {
+	From, To string // Without path and query, which may hold a secret.
+}
+
+func (e *HubRedirectError) Error() string {
+	return fmt.Sprintf("%s redirects to %s, which is another address. Nova doesn't send your login there. If you trust that address, use it as the machine's address.", e.From, e.To)
+}
+
+// StayOnHub returns base with one rule more: a redirect may lead to another path
+// on the hub, and from http to https on their usual ports, which is what a proxy
+// in front of a hub does. Every client that sends a hub's token or a pairing
+// code has to come from here.
+func StayOnHub(base *http.Client) *http.Client {
+	if base == nil {
+		base = &http.Client{Timeout: defaultHubTimeout}
+	}
+	cp := *base
+	cp.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if err := checkHubRedirect(via[len(via)-1].URL, req.URL); err != nil {
+			return err
+		}
+		if base.CheckRedirect != nil {
+			return base.CheckRedirect(req, via)
+		}
+		if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		return nil
+	}
+	return &cp
+}
+
+func checkHubRedirect(from, to *url.URL) error {
+	wasSecure, secure := strings.EqualFold(from.Scheme, "https"), strings.EqualFold(to.Scheme, "https")
+	if wasSecure && !secure {
+		return ErrHubTLSDowngrade
+	}
+	if sameHostName(from.Hostname(), to.Hostname()) {
+		if wasSecure == secure && portOf(from) == portOf(to) || !wasSecure && secure && portOf(from) == "80" && portOf(to) == "443" {
+			return nil
+		}
+	}
+	return &HubRedirectError{From: originOf(from), To: originOf(to)}
+}
+
+// sameHostName ignores case, except in the zone of an IPv6 address, which names
+// a network interface.
+func sameHostName(a, b string) bool {
+	a, zoneA, _ := strings.Cut(a, "%")
+	b, zoneB, _ := strings.Cut(b, "%")
+	return strings.EqualFold(a, b) && zoneA == zoneB
+}
+
+func portOf(u *url.URL) string {
+	if p := u.Port(); p != "" {
+		return p
+	}
+	if strings.EqualFold(u.Scheme, "https") {
+		return "443"
+	}
+	return "80"
+}
+
+func originOf(u *url.URL) string { return u.Scheme + "://" + u.Host }
+
+// shortHubURL is raw without its path and query, for a message.
+func shortHubURL(raw string) string {
+	if u, err := url.Parse(raw); err == nil && u.Host != "" {
+		return originOf(u)
+	}
+	return "the hub"
+}
+
+// HubRequestError is the error of a request to a hub without the paths and
+// queries that net/http puts into it, of the request and of a redirect. They
+// can hold a secret.
+func HubRequestError(err error) error {
+	if refused, ok := errors.AsType[*HubRedirectError](err); ok {
+		return refused
+	}
+	if errors.Is(err, ErrHubTLSDowngrade) {
+		return ErrHubTLSDowngrade
+	}
+	failed, ok := errors.AsType[*url.Error](err)
+	if !ok {
+		return err
+	}
+	clean := *failed
+	clean.URL = shortHubURL(failed.URL)
+	if strings.Contains(failed.Err.Error(), "Location header") {
+		clean.Err = errors.New("it redirects to an invalid address")
+	}
+	return &clean
+}

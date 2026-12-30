@@ -2,8 +2,6 @@ package panes
 
 import (
 	"cmp"
-	"context"
-	"errors"
 	"fmt"
 	"strings"
 
@@ -18,25 +16,13 @@ import (
 
 // --- PaneSetup (Project setup scripts, execution log, Run Setup again) ---
 
-type setupPaneState struct {
-	loaded  bool
-	loading bool
-	setup   *ui.Signal[protocol.ProjectSetup]
-	running *ui.Signal[bool]
-	errMsg  *ui.Signal[string]
-}
-
-func (m *Manager) setupStateFor(key string) *setupPaneState {
+func (m *Manager) setupStateFor(key string) *Setup {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if s, ok := m.setups[key]; ok {
 		return s
 	}
-	s := &setupPaneState{
-		setup:   ui.NewSignalFunc(protocol.ProjectSetup{}, nil),
-		running: ui.NewSignal(false),
-		errMsg:  ui.NewSignal(""),
-	}
+	s := NewSetup()
 	m.setups[key] = s
 	return s
 }
@@ -44,103 +30,11 @@ func (m *Manager) setupStateFor(key string) *setupPaneState {
 // SetSetupInfo populates a PaneSetup tab directly (useful for tests and instant updates).
 func (m *Manager) SetSetupInfo(threadID, tabID string, setup protocol.ProjectSetup) {
 	ss := m.setupStateFor(paneKey(threadID, tabID))
-	ss.setup.Set(setup)
-	ss.loaded = true
-	ss.loading = false
-	ss.errMsg.Set("")
-}
-
-func (m *Manager) loadSetupInfo(c *ui.Context, st *state.AppState, ss *setupPaneState, threadID string) {
-	if ss.loading {
-		return
-	}
-	pr := projectForThread(st, threadID)
-	if pr != nil && pr.Setup != nil {
-		ss.setup.Set(*pr.Setup)
-	}
-	ss.loading = true
-	ss.errMsg.Set("")
-	backend := st.Backend
-	var projID string
-	if pr != nil {
-		projID = pr.ID
-	}
-
-	go func() {
-		var fetched protocol.ProjectSetup
-		var loadErr error
-		if backend != nil && projID != "" {
-			err := backend.Call(context.Background(), protocol.MethodProjectSetupGet, protocol.IDParams{ID: projID}, &fetched)
-			if err != nil && !errors.Is(err, state.ErrBackendUnavailable) {
-				loadErr = err
-			}
-		}
-		m.postUICtx(c, st, func() {
-			ss.loading = false
-			ss.loaded = true
-			if loadErr != nil {
-				ss.errMsg.Set(loadErr.Error())
-				return
-			}
-			if fetched.ProjectID != "" || len(fetched.Hooks) > 0 || fetched.InstallScript != "" || fetched.LastLog != "" {
-				ss.setup.Set(fetched)
-			}
-		})
-	}()
-}
-
-func (m *Manager) runSetupAgain(c *ui.Context, st *state.AppState, ss *setupPaneState, threadID string) {
-	if ss.running.Peek() {
-		return
-	}
-	pr := projectForThread(st, threadID)
-	cur := ss.setup.Peek()
-	projID := cur.ProjectID
-	if projID == "" && pr != nil {
-		projID = pr.ID
-	}
-	worktree := workspaceRootForThread(st, threadID)
-	ss.running.Set(true)
-	cur.LastStatus = "running"
-	ss.setup.Set(cur)
-	ss.errMsg.Set("")
-	backend := st.Backend
-
-	go func() {
-		var res protocol.ProjectSetup
-		var runErr error
-		if backend != nil && projID != "" {
-			runErr = backend.Call(context.Background(), protocol.MethodProjectSetupRun, protocol.ProjectSetupRunParams{
-				ProjectID:    projID,
-				WorktreePath: worktree,
-			}, &res)
-		} else {
-			runErr = state.ErrBackendUnavailable
-		}
-		m.postUICtx(c, st, func() {
-			ss.running.Set(false)
-			if runErr != nil {
-				next := ss.setup.Peek()
-				next.LastStatus = "failed"
-				ss.setup.Set(next)
-				ss.errMsg.Set(runErr.Error())
-				st.PushToast(state.ToastError, "Setup run failed", runErr.Error())
-				return
-			}
-			if res.ProjectID != "" || res.LastLog != "" || res.LastStatus != "" {
-				ss.setup.Set(res)
-			} else {
-				next := ss.setup.Peek()
-				next.LastStatus = "succeeded"
-				ss.setup.Set(next)
-			}
-			if ss.setup.Peek().LastStatus == "failed" {
-				st.PushToast(state.ToastError, "Setup failed", "A setup script ended with an error. Its log says why.")
-				return
-			}
-			st.PushToast(state.ToastSuccess, "Setup completed", "Project setup finished.")
-		})
-	}()
+	ss.of(setup.ProjectID)
+	ss.Info.Set(setup)
+	ss.Loaded.Set(true)
+	ss.Loading.Set(false)
+	ss.Err.Set("")
 }
 
 func (m *Manager) renderSetup(st *state.AppState, threadID string, tab state.PaneTab, _ string, _ bool) ui.Element {
@@ -149,9 +43,11 @@ func (m *Manager) renderSetup(st *state.AppState, threadID string, tab state.Pan
 	ss := m.setupStateFor(key)
 	scroll := m.scrollFor(key)
 
-	if !ss.loaded && !ss.loading {
-		m.loadSetupInfo(c, st, ss, threadID)
+	run := m.runCall(c, st)
+	if !ss.Loaded.Peek() {
+		ss.Load(st, run, threadID)
 	}
+	ss.Follow(st, run, threadID)
 
 	root := ui.Column().Key("pane-setup-"+key).
 		Style(style.Grow(1), style.Width(style.Fill), style.Height(style.Fill), panelBg())
@@ -161,28 +57,22 @@ func (m *Manager) renderSetup(st *state.AppState, threadID string, tab state.Pan
 			theme.Icon("wrench.and.screwdriver", theme.IconControl, style.Palette.TextMuted)
 			theme.Label(theme.BodyStrong, "Project Setup", style.Color{}).Style(style.SingleLine(true))
 
-			ui.DynamicOn(func() string {
-				status := ss.setup.Get().LastStatus
-				if status == "" {
-					return "idle"
-				}
-				return status
-			}, func(status string) {
-				theme.TonalChip(setupStatusTone(status), status)
+			ui.DynamicOn(ss.Status, func(status string) {
+				theme.TonalChip(SetupStatusTone(status), status)
 			})
 
 			ui.Spacer()
 
 			paneButton("setup-run-"+key, theme.ButtonPrimary, "play", "Run Setup again", false).
-				Disabled(ss.running).
+				Disabled(ss.Running).
 				OnClick(func() {
-					m.runSetupAgain(c, st, ss, threadID)
+					ss.Run(st, run, threadID)
 				})
 		})
 		theme.Divider()
 
-		ui.Show(func() bool { return ss.errMsg.Get() != "" }, func() {
-			paneErrorBanner(ss.errMsg)
+		ui.Show(func() bool { return ss.Err.Get() != "" }, func() {
+			paneErrorBanner(ss.Err)
 		})
 
 		ui.ScrollView().Key("setup-scroll-"+key).
@@ -191,7 +81,7 @@ func (m *Manager) renderSetup(st *state.AppState, threadID string, tab state.Pan
 			Children(func() {
 				// Setup scripts & hooks card
 				ui.Dynamic(func() {
-					setup := ss.setup.Get()
+					setup := ss.Info.Get()
 					ui.Column().Key("setup-scripts-"+key).Style(style.Width(style.Fill), style.Gap(theme.Space2)).
 						Children(func() {
 							version := ""
@@ -199,7 +89,7 @@ func (m *Manager) renderSetup(st *state.AppState, threadID string, tab state.Pan
 								version = fmt.Sprintf("v%d", setup.Version)
 							}
 							theme.SectionLabel(theme.SectionLabelSpec{Title: "Setup scripts", Count: version})
-							if len(setup.Hooks) == 0 && setup.InstallScript == "" && setup.RunScript == "" {
+							if !hasScripts(setup) {
 								theme.Label(theme.Small, "No setup scripts configured for this project.", style.Color{}).Style(style.Padding(0, theme.Space8))
 							}
 							for i, hook := range setup.Hooks {
@@ -229,18 +119,12 @@ func (m *Manager) renderSetup(st *state.AppState, threadID string, tab state.Pan
 				ui.Column().Key("setup-log-"+key).Style(style.Width(style.Fill), style.Gap(theme.Space2)).
 					Children(func() {
 						theme.SectionHeader("Execution log", func() {
-							ui.Show(ss.running, func() {
+							ui.Show(ss.Running.Get, func() {
 								theme.Spinner(12, style.Palette.Accent)
 							})
 						})
 						ui.Box().Style(style.Width(style.Fill), style.Padding(0, theme.Space8)).Children(func() {
-							commandWell(func() string {
-								logText := ss.setup.Get().LastLog
-								if strings.TrimSpace(logText) == "" {
-									return "No setup execution output recorded yet."
-								}
-								return logText
-							})
+							commandWell(ss.Log)
 						})
 					})
 			})
@@ -249,7 +133,8 @@ func (m *Manager) renderSetup(st *state.AppState, threadID string, tab state.Pan
 	return root
 }
 
-func setupStatusTone(status string) theme.Tone {
+// SetupStatusTone is the color of a setup's Status.
+func SetupStatusTone(status string) theme.Tone {
 	switch status {
 	case "succeeded":
 		return theme.ToneSuccess
@@ -506,13 +391,8 @@ func (m *Manager) renderPR(st *state.AppState, threadID string, tab state.PaneTa
 	scroll := m.scrollFor(key)
 
 	findPR := func() *protocol.PullRequest {
-		for i := range st.Pulls {
-			if tab.ResourceID != "" && st.Pulls[i].ID == tab.ResourceID {
-				return &st.Pulls[i]
-			}
-		}
 		if tab.ResourceID != "" {
-			return nil // The one that the tab names is gone, or not here yet.
+			return st.PullByID(tab.ResourceID) // or nil, if it is gone or not here yet
 		}
 		for i := range st.Pulls {
 			if st.Pulls[i].LinkedThreadID == threadID {
@@ -648,12 +528,8 @@ func (m *Manager) renderIssue(st *state.AppState, threadID string, tab state.Pan
 		if tab.ResourceID != "" {
 			return nil
 		}
-		for i := range st.Issues {
-			for _, lt := range st.Issues[i].LinkedThreadIDs {
-				if lt == threadID {
-					return &st.Issues[i]
-				}
-			}
+		if linked := st.LinkedIssues(threadID); len(linked) > 0 {
+			return &linked[0]
 		}
 		return nil
 	}
@@ -725,6 +601,9 @@ func (m *Manager) renderIssue(st *state.AppState, threadID string, tab state.Pan
 
 // --- PaneCaptainIssues (Captain's inline issues list) ---
 
+// NoCaptainIssues is what a Captain without issues shows.
+var NoCaptainIssues = theme.EmptyStateSpec{Icon: "circle.inset.filled", Title: "No Captain issues", Body: "Issues assigned to this Captain appear here."}
+
 func (m *Manager) renderCaptainIssues(st *state.AppState, threadID string, tab state.PaneTab, leafID string, _ bool) ui.Element {
 	key := paneKey(threadID, tab.ID)
 	scroll := m.scrollFor(key)
@@ -740,12 +619,7 @@ func (m *Manager) renderCaptainIssues(st *state.AppState, threadID string, tab s
 	root.Children(func() {
 		ui.Dynamic(func() {
 			_ = st.Track(state.DomainData)
-			var list []protocol.Issue
-			for _, is := range st.Issues {
-				if is.CaptainID == captainID {
-					list = append(list, is)
-				}
-			}
+			list := state.CaptainIssues(captainID).Of(st.Issues)
 			paneToolbar("cap-iss-bar-"+key, func() {
 				theme.Icon("circle.inset.filled", theme.IconControl, style.Palette.TextMuted)
 				theme.Label(theme.BodyStrong, "Captain Issues", style.Color{}).Style(style.SingleLine(true))
@@ -759,7 +633,7 @@ func (m *Manager) renderCaptainIssues(st *state.AppState, threadID string, tab s
 			theme.Divider()
 
 			if len(list) == 0 {
-				theme.EmptyState("circle.inset.filled", "No Captain issues", "Issues assigned to this Captain appear here.", nil)
+				theme.EmptyState(NoCaptainIssues.Icon, NoCaptainIssues.Title, NoCaptainIssues.Body, nil)
 				return
 			}
 

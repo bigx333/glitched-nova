@@ -32,6 +32,21 @@ func ParseThreadLinkTarget(dest string) (threadRef, messageID string, ok bool) {
 	return protocol.ParseThreadLinkTarget(dest)
 }
 
+// ThreadCodeLink returns the link that code within a chat's text is, if it names
+// a thread, or a message of one.
+func (s *AppState) ThreadCodeLink(code string) (dest string, ok bool) {
+	if ref, message, ok := ParseThreadLinkTarget(code); ok {
+		if message != "" {
+			ref += "#" + message
+		}
+		return "thread:" + ref, true
+	}
+	if id, ok := s.ResolveKnownThreadRef(code); ok {
+		return "thread:" + id, true
+	}
+	return "", false
+}
+
 func stripQueryAndFragment(s string) string {
 	if idx := strings.IndexAny(s, "?#"); idx >= 0 {
 		return s[:idx]

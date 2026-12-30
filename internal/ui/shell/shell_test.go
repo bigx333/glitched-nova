@@ -1257,7 +1257,7 @@ func TestTopBarHubPillLocalAndRemoteVPS(t *testing.T) {
 		t.Fatalf("expected RouteSettings/devices after clicking Local pill, got %+v", got)
 	}
 
-	// 2. Remote VPS hub connected: shows "VPS · prod-vps" and navigates on click.
+	// 2. Remote VPS hub connected: shows "Hub · prod-vps" and navigates on click.
 	st.Navigate(state.Route{Kind: state.RouteNew})
 	st.ActiveHub = state.HubProfileView{
 		ID:       "hub-vps-1",
@@ -1270,10 +1270,10 @@ func TestTopBarHubPillLocalAndRemoteVPS(t *testing.T) {
 	st.Connection = state.ConnConnected
 	st.Touch(state.DomainConnection)
 	tt.Frame()
-	if !tt.HasText("VPS · prod-vps") {
-		t.Fatalf("expected 'VPS · prod-vps' pill; texts=%q", tt.Texts())
+	if !tt.HasText("Hub · prod-vps") {
+		t.Fatalf("expected 'Hub · prod-vps' pill; texts=%q", tt.Texts())
 	}
-	if err := tt.Click("VPS · prod-vps"); err != nil {
+	if err := tt.Click("Hub · prod-vps"); err != nil {
 		t.Fatalf("click VPS pill failed: %v", err)
 	}
 	tt.Frame()
@@ -1290,21 +1290,21 @@ func TestTopBarHubPillLocalAndRemoteVPS(t *testing.T) {
 	}
 	st.HubSwitching = false
 
-	// 4. Disconnected remote VPS hub: shows "VPS Offline · prod-vps" and navigates back to devices on click.
+	// 4. Disconnected remote VPS hub: shows "Hub Offline · prod-vps" and navigates back to devices on click.
 	st.Navigate(state.Route{Kind: state.RouteNew})
 	st.Connection = state.ConnDisconnected
 	st.ConnectionError = "dial tcp timeout"
 	st.Touch(state.DomainConnection)
 	tt.Frame()
-	if !tt.HasText("VPS Offline · prod-vps") {
-		t.Fatalf("expected 'VPS Offline · prod-vps' pill; texts=%q", tt.Texts())
+	if !tt.HasText("Hub Offline · prod-vps") {
+		t.Fatalf("expected 'Hub Offline · prod-vps' pill; texts=%q", tt.Texts())
 	}
-	if err := tt.Click("VPS Offline · prod-vps"); err != nil {
-		t.Fatalf("click VPS Offline pill failed: %v", err)
+	if err := tt.Click("Hub Offline · prod-vps"); err != nil {
+		t.Fatalf("click Hub Offline pill failed: %v", err)
 	}
 	tt.Frame()
 	if got := st.ActiveRoute(); got.Kind != state.RouteSettings || got.Section != "devices" {
-		t.Fatalf("expected RouteSettings/devices after clicking VPS Offline pill, got %+v", got)
+		t.Fatalf("expected RouteSettings/devices after clicking Hub Offline pill, got %+v", got)
 	}
 }
 

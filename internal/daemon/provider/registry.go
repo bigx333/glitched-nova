@@ -30,7 +30,6 @@ type modelFlagOverride struct {
 
 type refreshFlight struct {
 	done chan struct{}
-	out  []protocol.ProviderInfo
 	err  error
 }
 
@@ -237,7 +236,7 @@ func (r *Registry) Refresh(ctx context.Context) ([]protocol.ProviderInfo, error)
 				if fl.err != nil && ctx.Err() == nil {
 					continue
 				}
-				return cloneProviderInfos(fl.out), fl.err
+				return r.refreshed(fl.err)
 			case <-ctx.Done():
 				return nil, ctx.Err()
 			}
@@ -250,21 +249,31 @@ func (r *Registry) Refresh(ctx context.Context) ([]protocol.ProviderInfo, error)
 		}
 		r.mu.Unlock()
 
-		out, err := r.runRefresh(ctx, adapters)
+		err := r.runRefresh(ctx, adapters)
 
 		r.mu.Lock()
-		fl.out = out
 		fl.err = err
 		if r.inFlight == fl {
 			r.inFlight = nil
 		}
 		close(fl.done)
 		r.mu.Unlock()
-		return cloneProviderInfos(out), err
+		return r.refreshed(err)
 	}
 }
 
-func (r *Registry) runRefresh(ctx context.Context, adapters []ProviderAdapter) ([]protocol.ProviderInfo, error) {
+// refreshed returns what a sweep found, with the flags of this moment: one may
+// have changed since the sweep ended, while the cache was written.
+func (r *Registry) refreshed(err error) ([]protocol.ProviderInfo, error) {
+	if err != nil {
+		return nil, err
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.snapshotProvidersLocked(), nil
+}
+
+func (r *Registry) runRefresh(ctx context.Context, adapters []ProviderAdapter) error {
 	type probeResult struct {
 		id   string
 		info protocol.ProviderInfo
@@ -298,7 +307,7 @@ func (r *Registry) runRefresh(ctx context.Context, adapters []ProviderAdapter) (
 	wg.Wait()
 
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return err
 	}
 
 	r.mu.Lock()
@@ -306,12 +315,9 @@ func (r *Registry) runRefresh(ctx context.Context, adapters []ProviderAdapter) (
 		r.probes[res.id] = res.info
 	}
 	r.cacheLoaded = false
-	out := r.snapshotProvidersLocked()
 	r.mu.Unlock()
-	if len(out) > 0 {
-		_ = r.saveCache()
-	}
-	return out, nil
+	_ = r.saveCache()
+	return nil
 }
 
 func cloneProviderInfo(p protocol.ProviderInfo) protocol.ProviderInfo {
@@ -347,17 +353,6 @@ func cloneProviderInfo(p protocol.ProviderInfo) protocol.ProviderInfo {
 		p.Models = models
 	}
 	return p
-}
-
-func cloneProviderInfos(in []protocol.ProviderInfo) []protocol.ProviderInfo {
-	if len(in) == 0 {
-		return nil
-	}
-	out := make([]protocol.ProviderInfo, len(in))
-	for i, p := range in {
-		out[i] = cloneProviderInfo(p)
-	}
-	return out
 }
 
 // ProbeOne passively probes a single registered adapter and updates its cached entry.

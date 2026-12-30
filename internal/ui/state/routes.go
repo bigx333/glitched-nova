@@ -32,6 +32,7 @@ type Route struct {
 	Section string    `json:"section,omitempty"` // Settings section ID (e.g. "general", "appearance", "models")
 	Query   string    `json:"query,omitempty"`   // Optional filter/search query
 	Label   string    `json:"label,omitempty"`   // Optional display title override
+	Project string    `json:"project,omitempty"` // With RouteNew and a Query: the project the new thread is for
 }
 
 // IsSettings reports whether r renders inside SettingsSidebar mode.
@@ -180,11 +181,11 @@ func (s *AppState) HasNewThreadTab() bool {
 	return false
 }
 
-func (s *AppState) focusNewThreadTab(query string) *Tab {
+func (s *AppState) focusNewThreadTab(route Route) *Tab {
 	for i := range s.Tabs {
 		if s.Tabs[i].Route.Kind == RouteNew {
-			if query != "" {
-				s.Tabs[i].Route.Query = query
+			if route.Query != "" {
+				s.Tabs[i].Route.Query, s.Tabs[i].Route.Project = route.Query, route.Project
 				if idx := s.Tabs[i].HistoryIdx; idx >= 0 && idx < len(s.Tabs[i].History) {
 					s.Tabs[i].History[idx] = s.Tabs[i].Route
 				}
@@ -218,7 +219,7 @@ func (s *AppState) NewTab(route Route) *Tab {
 		route.Kind = RouteNew
 	}
 	if route.Kind == RouteNew {
-		if existing := s.focusNewThreadTab(route.Query); existing != nil {
+		if existing := s.focusNewThreadTab(route); existing != nil {
 			s.Touch(DomainNav)
 			return existing
 		}
@@ -307,7 +308,7 @@ func (s *AppState) ReopenClosedTab() bool {
 	last := s.ClosedTabs[len(s.ClosedTabs)-1]
 	s.ClosedTabs = s.ClosedTabs[:len(s.ClosedTabs)-1]
 	if last.Route.Kind == RouteNew {
-		if existing := s.focusNewThreadTab(last.Route.Query); existing != nil {
+		if existing := s.focusNewThreadTab(last.Route); existing != nil {
 			s.Touch(DomainNav)
 			return true
 		}
@@ -426,7 +427,7 @@ func (s *AppState) Navigate(route Route) {
 		route.Kind = RouteNew
 	}
 	if route.Kind == RouteNew {
-		if existing := s.focusNewThreadTab(route.Query); existing != nil {
+		if existing := s.focusNewThreadTab(route); existing != nil {
 			s.Touch(DomainNav)
 			return
 		}
@@ -480,13 +481,20 @@ func (s *AppState) OpenOrFocusThread(threadID string) {
 // OpenOrFocusThreadMessage opens threadID and schedules the timeline to scroll
 // to messageID once that message is loaded.
 func (s *AppState) OpenOrFocusThreadMessage(threadID, messageID string) {
-	if messageID != "" {
-		if s.PendingMessageJump == nil {
-			s.PendingMessageJump = make(map[string]string)
-		}
-		s.PendingMessageJump[threadID] = messageID
-	}
+	s.JumpToMessage(threadID, messageID)
 	s.OpenOrFocusThread(threadID)
+}
+
+// JumpToMessage has the chat of threadID scroll to messageID once it shows and
+// has that message.
+func (s *AppState) JumpToMessage(threadID, messageID string) {
+	if messageID == "" {
+		return
+	}
+	if s.PendingMessageJump == nil {
+		s.PendingMessageJump = make(map[string]string)
+	}
+	s.PendingMessageJump[threadID] = messageID
 	s.Touch(DomainNav)
 }
 

@@ -81,6 +81,9 @@ func TestHostPlaceOnRemoteHub(t *testing.T) {
 			t.Errorf("HostPlace(%q) on the hub: %+v", id, got)
 		}
 	}
+	if got := st.HostDisplayName("local"); got != "prod-vps" {
+		t.Errorf("the hub's own machine is called %q", got)
+	}
 	if got := st.HostPlace("h-mac"); got.Kind != state.HostPlaceLocal {
 		t.Errorf("this computer as a peer of the hub: %+v", got)
 	}
@@ -117,5 +120,39 @@ func TestHostPlaceWithoutHub(t *testing.T) {
 	st.ActiveHub = state.HubProfileView{}
 	if got := st.HostPlace(""); got.Description() != "Unknown host · Not connected" {
 		t.Errorf("without a hub: %+v", got)
+	}
+}
+
+func TestMachineAsleep(t *testing.T) {
+	st := state.NewAppState(state.BaseBackend{})
+	st.Hosts = placeHosts()
+	docker := func(id string, status protocol.HostStatus, vm string) {
+		st.Hosts = append(st.Hosts, protocol.Host{ID: id, Kind: protocol.HostKindSandbox, Status: status, Sandbox: &protocol.HostSandboxMeta{ProviderID: protocol.SandboxProviderDocker, SandboxState: vm}})
+	}
+	docker("d-stopped", protocol.HostStatusOnline, "stopped")
+	docker("d-stopping", protocol.HostStatusOnline, "stopping")
+	docker("d-status", protocol.HostStatusStopped, "")
+	for id, want := range map[string]bool{
+		"": false, "hub-id": false, "h-vps": false, "h-off": false, "unknown": false, "h-docker": false, "h-bare": false,
+		"h-boat": true, "d-stopped": true, "d-stopping": true, "d-status": true,
+	} {
+		if got := st.MachineAsleep(id); got != want {
+			t.Errorf("%q asleep: %v, want %v", id, got, want)
+		}
+	}
+
+	// The list of sandboxes can say it before the hosts do.
+	for _, sb := range []protocol.SandboxInstance{{ID: "sb", HostID: "h-docker"}, {ID: "h-docker"}} {
+		for vm, want := range map[string]bool{"stopped": true, "stopping": true, "running": false} {
+			sb.ProviderID, sb.State = protocol.SandboxProviderDocker, vm
+			st.Sandboxes = []protocol.SandboxInstance{{ID: "other", State: "stopped"}, sb}
+			if got := st.MachineAsleep("h-docker"); got != want {
+				t.Errorf("sandbox %+v: asleep %v, want %v", sb, got, want)
+			}
+		}
+	}
+	st.Sandboxes = []protocol.SandboxInstance{{ID: "sb", HostID: "d-stopped", State: "running"}}
+	if !st.MachineAsleep("d-stopped") {
+		t.Error("a stopped host counts as awake")
 	}
 }

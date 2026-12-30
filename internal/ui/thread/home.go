@@ -26,7 +26,7 @@ var OnAddProjectFolder func(cb func(path string))
 // LaunchPickers) without writing signals during the view body pass.
 func newHomeComposerState(st *state.AppState) *composerState {
 	preHost := consumeHomeHostID(st)
-	hydrated := consumeHomeComposeDraft(st)
+	hydrated, projID := consumeHomeComposeDraft(st)
 	quotes := st.TakeChatQuotes("")
 
 	snap := computeComposerDefaults(composerDefaultsSnapshot{}, st, "")
@@ -34,6 +34,12 @@ func newHomeComposerState(st *state.AppState) *composerState {
 		snap.HostID = st.NormalizeLaunchHostID(preHost)
 	} else if snap.HostID != "" {
 		snap.HostID = st.NormalizeLaunchHostID(snap.HostID)
+	}
+	if host, ok := st.LaunchHostOf(projID, snap.HostID); ok {
+		if host != snap.HostID { // It may have other models.
+			snap = computeComposerDefaults(composerDefaultsSnapshot{HostID: host}, st, "")
+		}
+		snap.HostID, snap.ProjectID = host, projID
 	}
 	hostProjects := st.ProjectsForHost(snap.HostID)
 	if len(hostProjects) > 0 {
@@ -134,8 +140,9 @@ func HomeView(st *state.AppState) ui.Element {
 		} else if hid := cs.HostID.Peek(); hid != "" && st.NormalizeLaunchHostID(hid) != hid {
 			selectHomeHost(st, cs, hid)
 		}
-		if hydrated := consumeHomeComposeDraft(st); hydrated != "" {
+		if hydrated, projID := consumeHomeComposeDraft(st); hydrated != "" {
 			cs.resetDraft(hydrated)
+			cs.goToProject(st, projID)
 			ui.Flush()
 			if cs.Editor.Valid() {
 				cs.Editor.Focus()
@@ -230,12 +237,17 @@ func HomeView(st *state.AppState) ui.Element {
 									ui.Dynamic(func() {
 										st.Track(state.DomainData, state.DomainThreads)
 										hostProjects := st.ProjectsForHost(cs.HostID.Get())
+										if step, ok := UnansweredStep(st, cs.HostID.Get(), threadRunCall(st)); ok && len(hostProjects) == 0 {
+											renderHomeStep(step)
+											renderHomeJumpBackIn(st, HomeRecentThreads(st, HomeRecentShown))
+											return
+										}
 										if len(hostProjects) == 0 {
 											renderHomeSetup(homeSetupSteps(st, cs))
 											return
 										}
-										renderHomeStarters(cs, homeStarters(st, homeActiveProject(st, cs)))
-										renderHomeJumpBackIn(st, homeRecentThreads(st, 3))
+										renderHomeStarters(cs, HomeStarters(st, homeActiveProject(st, cs)))
+										renderHomeJumpBackIn(st, HomeRecentThreads(st, HomeRecentShown))
 									})
 								})
 						})
@@ -273,11 +285,12 @@ func homeTargetLine(st *state.AppState, cs *composerState) string {
 	return "Runs in " + proj.Name + ", " + where + "."
 }
 
-func consumeHomeComposeDraft(st *state.AppState) string {
+// consumeHomeComposeDraft takes what the next new thread is to begin with, and
+// the project it is for, if any.
+func consumeHomeComposeDraft(st *state.AppState) (draft, projectID string) {
 	if st == nil {
-		return ""
+		return "", ""
 	}
-	var draft string
 	if strings.TrimSpace(st.CommandPalette.ComposeDraft) != "" {
 		draft = st.CommandPalette.ComposeDraft
 		st.CommandPalette.ComposeDraft = ""
@@ -285,18 +298,49 @@ func consumeHomeComposeDraft(st *state.AppState) string {
 	if tab := st.ActiveTab(); tab != nil && tab.Route.Kind == state.RouteNew {
 		if strings.TrimSpace(tab.Route.Query) != "" {
 			if draft == "" {
-				draft = tab.Route.Query
+				draft, projectID = tab.Route.Query, tab.Route.Project
 			}
-			tab.Route.Query = ""
+			tab.Route.Query, tab.Route.Project = "", ""
 			if tab.HistoryIdx >= 0 && tab.HistoryIdx < len(tab.History) && tab.History[tab.HistoryIdx].Kind == state.RouteNew {
-				tab.History[tab.HistoryIdx].Query = ""
+				tab.History[tab.HistoryIdx].Query, tab.History[tab.HistoryIdx].Project = "", ""
 			}
 		}
 	}
-	return draft
+	return draft, projectID
 }
 
-func worktreeShortName(wt protocol.Worktree) string {
+// goToProject chooses a project, and its machine if the chosen one doesn't have
+// it. It does nothing if the hub can't run a thread there.
+func (cs *composerState) goToProject(st *state.AppState, id string) {
+	host, ok := st.LaunchHostOf(id, cs.HostID.Peek())
+	if !ok {
+		return
+	}
+	if host != cs.HostID.Peek() {
+		selectHomeHost(st, cs, host)
+		if len(st.ProvidersForHost(host)) == 0 {
+			// The hub's models stand in for the machine's. Once those are known,
+			// the choice is checked again.
+			cs.UserPickedModel = false
+		}
+	}
+	cs.pickProject(id)
+}
+
+// pickProject chooses a project of the chosen machine.
+func (cs *composerState) pickProject(id string) {
+	cs.ProjectID.Set(id)
+	cs.SkipProjectSetup.Set(false)
+	cs.UserPickedBranch = false
+	cs.WorktreePath.Set("")
+	cs.ShowCustomWorktreeInput.Set(false)
+	if r := cs.RunOn.Peek(); r == "scratch" || r == "" || r == "existing_worktree" {
+		cs.RunOn.Set("worktree")
+	}
+}
+
+// WorktreeShortName names a worktree without its branch.
+func WorktreeShortName(wt protocol.Worktree) string {
 	if strings.TrimSpace(wt.Name) != "" {
 		return strings.TrimSpace(wt.Name)
 	}
@@ -310,7 +354,7 @@ func worktreeShortName(wt protocol.Worktree) string {
 }
 
 func worktreeMenuLabel(wt protocol.Worktree) string {
-	label := worktreeShortName(wt)
+	label := WorktreeShortName(wt)
 	if wt.Branch != "" && wt.Branch != label {
 		label += " (" + wt.Branch + ")"
 	}
@@ -364,6 +408,13 @@ func selectHomeHost(st *state.AppState, cs *composerState, hostID string) {
 	cs.initSignals()
 	norm := cs.launchHost(st, hostID)
 	cs.HostID.Set(norm)
+	if st.HostDisabled(hostID) {
+		where := "Choose where to run this."
+		if norm != "" || !cs.Captain {
+			where = "This now runs on " + st.HostDisplayName(norm) + "."
+		}
+		st.PushToast(state.ToastWarning, st.HostDisplayName(hostID)+" is disabled", where)
+	}
 	if len(cs.LinkedThreads.Peek()) > 0 {
 		cs.LinkedThreads.Update(func(prev []protocol.LinkedThreadRef) []protocol.LinkedThreadRef {
 			return slices.DeleteFunc(slices.Clone(prev), func(r protocol.LinkedThreadRef) bool {
@@ -577,10 +628,10 @@ func selectHomeRunOn(cs *composerState, mode, worktreePath string) {
 	cs.ShowCustomWorktreeInput.Set(false)
 }
 
-// baseBranchMenuGroups orders base-branch choices: the default branch, the
+// BaseBranchMenuGroups orders base-branch choices: the default branch, the
 // checked-out branch, then the rest. Nova worktree branches go in their own
 // group so they never crowd out normal branches.
-func baseBranchMenuGroups(st *state.AppState, proj *protocol.Project, fetched protocol.GitBranchesResult, selected string) (primary, worktree []string) {
+func BaseBranchMenuGroups(st *state.AppState, proj *protocol.Project, fetched protocol.GitBranchesResult, selected string) (primary, worktree []string) {
 	add := func(b string) {
 		b = strings.TrimSpace(b)
 		if b == "" || slices.Contains(primary, b) || slices.Contains(worktree, b) {
@@ -602,6 +653,17 @@ func baseBranchMenuGroups(st *state.AppState, proj *protocol.Project, fetched pr
 		add(r.BaseBranch)
 	}
 	return primary, worktree
+}
+
+// BranchNote says what is special about a branch of BaseBranchMenuGroups.
+func BranchNote(proj *protocol.Project, fetched protocol.GitBranchesResult, branch string) string {
+	switch branch {
+	case proj.DefaultBranch:
+		return "default"
+	case fetched.Current:
+		return "checked out"
+	}
+	return ""
 }
 
 type homeBarSnap struct {
@@ -769,7 +831,7 @@ func renderHomeControlBar(st *state.AppState, cs *composerState, keyPrefix strin
 							localName := st.HostDisplayName("")
 							localSub := "This computer"
 							if st.IsRemoteHub() {
-								localSub = "Active VPS hub"
+								localSub = "Active hub"
 							}
 							m.Item(localName).Subtitle(localSub).Radio(!st.IsRemoteHost(curHost)).OnClick(func() {
 								selectHomeHost(st, cs, "")
@@ -820,11 +882,8 @@ func renderHomeControlBar(st *state.AppState, cs *composerState, keyPrefix strin
 								}
 							}
 						}
-						for _, h := range st.Hosts {
-							if cs.Captain || h.IsLocal || h.Kind == protocol.HostKindLocal || h.Kind == protocol.HostKindSandbox {
-								continue
-							}
-							machines = append(machines, h)
+						if !cs.Captain {
+							machines = st.LaunchMachines()
 						}
 
 						if len(machines) > 0 {
@@ -890,18 +949,14 @@ func renderHomeControlBar(st *state.AppState, cs *composerState, keyPrefix strin
 						projSub = strings.TrimSpace(proj.RepoIdentity)
 					}
 					m.Item(proj.Name).Subtitle(projSub).Radio(curProjID == proj.ID).OnClick(func() {
-						cs.ProjectID.Set(proj.ID)
-						cs.SkipProjectSetup.Set(false)
-						cs.UserPickedBranch = false
-						cs.WorktreePath.Set("")
-						cs.ShowCustomWorktreeInput.Set(false)
-						if r := cs.RunOn.Peek(); r == "scratch" || r == "" || r == "existing_worktree" {
-							cs.RunOn.Set("worktree")
-						}
+						cs.pickProject(proj.ID)
 					})
 				}
 				if !cs.RequireProject.Peek() || len(sn.hostProjects) > 0 {
 					m.Separator()
+				}
+				if step, ok := UnansweredStep(st, curHostID, threadRunCall(st)); ok && len(sn.hostProjects) == 0 {
+					m.Item(step.Title).Subtitle(step.Hint).OnClick(step.Do)
 				}
 				addProjLabel := "+ Add project…"
 				if !st.IsLocalMacHost(curHostID) && !st.IsCloudProviderHost(curHostID) {
@@ -1014,7 +1069,7 @@ func renderHomeWorkspaceSelect(st *state.AppState, cs *composerState, keyPrefix 
 			path := strings.TrimSpace(sn.wtPath)
 			switch {
 			case sn.selectedWT != nil:
-				name = worktreeShortName(*sn.selectedWT)
+				name = WorktreeShortName(*sn.selectedWT)
 				tooltip = "Worktree: " + name + " — " + sn.selectedWT.Path
 			case path != "":
 				name = filepath.Base(path)
@@ -1141,16 +1196,9 @@ func renderHomeBranchControl(st *state.AppState, cs *composerState, keyPrefix st
 			if sn.activeProject == nil {
 				return
 			}
-			primary, worktree := baseBranchMenuGroups(st, sn.activeProject, sn.fetchedBranches, sn.branchState.Branch)
+			primary, worktree := BaseBranchMenuGroups(st, sn.activeProject, sn.fetchedBranches, sn.branchState.Branch)
 			item := func(b string) {
-				sub := ""
-				switch b {
-				case sn.activeProject.DefaultBranch:
-					sub = "default"
-				case sn.fetchedBranches.Current:
-					sub = "checked out"
-				}
-				m.Item(b).Subtitle(sub).Radio(b == sn.branchState.Branch).OnClick(func() {
+				m.Item(b).Subtitle(BranchNote(sn.activeProject, sn.fetchedBranches, b)).Radio(b == sn.branchState.Branch).OnClick(func() {
 					cs.Branch.Set(b)
 					cs.UserPickedBranch = true
 				})

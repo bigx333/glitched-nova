@@ -245,6 +245,16 @@ func TestSomethingNewIsForAChosenProject(t *testing.T) {
 	if issue.ProjectID != "" {
 		t.Fatalf("the issue is for %q, not for none", issue.ProjectID)
 	}
+	// Its project may go while one writes, as with its machine disabled.
+	pg.Issues.NewProject.Set("gone")
+	frames(tt)
+	issue.Title = ""
+	if err := tt.Click("Create Issue"); err != nil {
+		t.Fatal(err)
+	}
+	if issue.Title != "" || !tt.HasText("Project: Unavailable project") || lastToast(st).Title != "Choose a project" {
+		t.Fatalf("made %+v; toast %+v; %q", issue, lastToast(st), tt.Texts())
+	}
 	pg.Issues.NewModalOpen.Set(false)
 
 	st.Navigate(state.Route{Kind: state.RoutePulls})
@@ -569,7 +579,7 @@ func TestBoatSignInEndsWithTheHub(t *testing.T) {
 	}})
 	ss := newSettingsPageState()
 	ss.boatOAuthEpoch = st.HubEpoch()
-	ss.startBoatSignIn(st, &sandboxCredDraft{BaseURL: ui.NewSignal(""), Org: ui.NewSignal("")}, true)
+	ss.startBoatSignIn(st, true)
 	if ss.BoatChallenge.Peek() == nil {
 		t.Fatalf("no sign-in: %q", ss.BoatOAuthStatusErr.Peek())
 	}
@@ -577,6 +587,54 @@ func TestBoatSignInEndsWithTheHub(t *testing.T) {
 	st.ResetForHubSwitch()
 	if ss.boatOAuthLocalListener != nil || ss.BoatChallenge.Peek() != nil {
 		t.Fatal("the sign-in goes on")
+	}
+}
+
+// A client that was saved while the app still asked whether there is one stays.
+func TestBoatClientSavedDuringTheQuestion(t *testing.T) {
+	ss := newSettingsPageState()
+	st := state.NewAppState(nil)
+	st.Backend = &hookBackend{call: func(method string, _, _ any) error {
+		if method == protocol.MethodSandboxOAuthStatus { // answers "none" after the save
+			ss.saveBoat(st, protocol.SandboxSetCredentialsParams{ProviderID: boatID, Extra: map[string]string{"oauth_client_id": "c"}}, func(error) {})
+		}
+		return nil
+	}}
+	ss.askBoatClient(st)
+	if !ss.boatClient.Peek() {
+		t.Fatal("the older answer won")
+	}
+}
+
+// The browser opens by itself only while the account is on screen: who has left
+// it finds the link there.
+func TestBoatOpensNoBrowserAfterItIsLeft(t *testing.T) {
+	for _, leaves := range []bool{false, true} {
+		st := state.NewAppState(&hookBackend{call: func(_ string, _, result any) error {
+			if r, ok := result.(*protocol.SandboxOAuthStatusResult); ok {
+				r.ClientConfigured, r.FlowID, r.AuthURL = true, 1, "https://boat.dev/authorize"
+			}
+			return nil
+		}})
+		ss := newSettingsPageState()
+		ss.boatOAuthEpoch = st.HubEpoch()
+		open := ui.NewSignal(true)
+		tt := ui.NewTester(func() {
+			ui.Button("The answer comes").OnClick(func() { ss.startBoatSignIn(st, true) })
+			ui.Show(open.Get, func() {
+				ss.renderBoatAccount(st, func() protocol.SandboxCredentialStatus { return protocol.SandboxCredentialStatus{} })
+			})
+		}, 432, 400)
+		tt.Frame()
+		open.Set(!leaves)
+		tt.Frame()
+		if err := tt.Click("The answer comes"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+		if n := len(tt.OpenedURLs()); (n == 0) != leaves || ss.BoatChallenge.Peek() == nil {
+			t.Errorf("left %v: opened %d, sign-in %v", leaves, n, ss.BoatChallenge.Peek())
+		}
 	}
 }
 
@@ -723,6 +781,22 @@ func TestRelationTargetIsOfOneIssue(t *testing.T) {
 	}
 	if target("c").Peek() != "b" {
 		t.Error("the answer cleared a relation that was changed while it was on its way")
+	}
+}
+
+func TestIssueStartsThreadForItsProject(t *testing.T) {
+	st, pg, tt := newHookEnv(t, &hookBackend{})
+	st.IssueStates = []protocol.IssueState{{ID: "todo", Name: "Todo"}}
+	st.Issues = []protocol.Issue{{ID: "a", Title: "A", StateID: "todo", ProjectID: "two"}}
+	st.Navigate(state.Route{Kind: state.RouteIssues})
+	pg.Issues.SelectedIssueID.Set("a")
+	st.Touch(state.DomainData)
+	tt.Frame()
+	if err := tt.Click("Start Thread"); err != nil {
+		t.Fatal(err)
+	}
+	if r := st.ActiveRoute(); r.Kind != state.RouteNew || r.Project != "two" {
+		t.Errorf("went to %+v", r)
 	}
 }
 

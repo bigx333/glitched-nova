@@ -1,6 +1,7 @@
 package mobile
 
 import (
+	"cmp"
 	"slices"
 	"strings"
 
@@ -11,6 +12,7 @@ import (
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
+	"glitched-nova/internal/ui/thread"
 )
 
 // --- Model & Effort Bottom Sheet ---
@@ -36,25 +38,41 @@ func renderModelSheet(st *state.AppState, s *Shell) {
 			sheetInset().Style(mygostyle.Gap(16)).Children(func() {
 				ui.Column().Style(mygostyle.Width(mygostyle.Fill)).Children(func() {
 					SectionLabel(theme.SectionLabelSpec{Title: "Reasoning effort"})
-					efforts := []protocol.ReasoningEffort{protocol.EffortLow, protocol.EffortMedium, protocol.EffortHigh, protocol.EffortMax}
-					ui.DynamicOn(func() int {
+					type effortPick struct {
+						levels   []thread.EffortChoice
+						selected int
+					}
+					ui.DynamicOnFunc(func() effortPick {
 						_ = st.Track(state.DomainThreads, state.DomainData)
 						_ = s.track()
-						_, _, curEffort, _, _, _ := configOf()
-						selIdx := 1
-						for i, ef := range efforts {
-							if ef == curEffort {
-								selIdx = i
-							}
-						}
-						return selIdx
-					}, func(selIdx int) {
-						renderSegmentedControl("mobile-effort-seg", selIdx, []string{"Low", "Medium", "High", "Max"}, func(idx int) {
-							chosen := efforts[idx]
+						prov, model, effort, _, hostID, _ := configOf()
+						levels := thread.EffortChoices(st, hostID, prov, model)
+						// None is selected if the provider doesn't have the thread's.
+						want := cmp.Or(effort, protocol.EffortMedium)
+						return effortPick{levels, slices.IndexFunc(levels, func(l thread.EffortChoice) bool { return l.ID == want })}
+					}, func(pick effortPick) {
+						choose := func(i int) {
 							_, _, _, _, _, th := configOf()
-							changeThreadSettings(st, s, th, protocol.ThreadUpdateParams{Effort: &chosen})
+							changeThreadSettings(st, s, th, protocol.ThreadUpdateParams{Effort: &pick.levels[i].ID})
+						}
+						if len(pick.levels) <= 4 {
+							segments := make([]Segment, len(pick.levels))
+							for i, l := range pick.levels {
+								segments[i].Label = l.Label
+							}
+							Segmented("mobile-effort-seg", pick.selected, segments, choose)
+							return
+						}
+						// More don't fit beside each other on a small phone.
+						ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Wrap(true), mygostyle.Gap(8)).Children(func() {
+							for i, l := range pick.levels {
+								ChoiceChip("mobile-effort-"+string(l.ID), ChoiceChipSpec{Label: l.Label, Selected: i == pick.selected}).OnClick(func() {
+									mygo.Haptics.Selection()
+									choose(i)
+								})
+							}
 						})
-					})
+					}, func(a, b effortPick) bool { return a.selected == b.selected && slices.Equal(a.levels, b.levels) })
 				})
 
 				// Fast and Superfast show only when the selected model supports them.
@@ -284,9 +302,6 @@ func renderCaptainAccessButton(st *state.AppState, s *Shell) {
 			return
 		}
 		label, icon, _, _ := accessModeVisuals(ui.Untrack(theme.Current), mode)
-		if mode == protocol.PermissionPlan {
-			label = "Plan"
-		}
 		navIconButton("mobile-captain-access", "Captain access: "+label, func() {
 			ui.Icon(icon).Style(mygostyle.Width(IconNav), mygostyle.Height(IconNav), mygostyle.TextColor(func() mygostyle.Color { return theme.Current().TextSecondary }))
 		}).OnClick(func() {
@@ -363,15 +378,8 @@ func activeComposerConfig(st *state.AppState, s *Shell, th *protocol.Thread) (
 		if th.Speed != "" {
 			speed = th.Speed
 		}
-		if th.PermissionMode != "" {
-			perm = th.PermissionMode
-		}
-		if th.HostID != "" {
-			hostID = th.HostID
-		}
-		if th.ProjectID != "" {
-			projID = th.ProjectID
-		}
+		perm = cmp.Or(th.PermissionMode, st.Preferences.DefaultPermissions)
+		hostID, projID = th.HostID, th.ProjectID // none is the hub, and Scratch
 	}
 	if provID == "" && st != nil && st.Preferences.DefaultProviderID != "" {
 		provID = st.Preferences.DefaultProviderID
@@ -392,7 +400,7 @@ func activeComposerConfig(st *state.AppState, s *Shell, th *protocol.Thread) (
 	}
 	if th != nil && th.Kind == protocol.ThreadKindCaptain {
 		perm = th.PermissionMode
-	} else if perm == "" || perm == protocol.PermissionPlan {
+	} else if perm == "" || th == nil && perm == protocol.PermissionPlan {
 		perm = protocol.PermissionSupervised
 	}
 	if speed != protocol.ModelSpeedStandard {
@@ -567,21 +575,6 @@ func mobileModelRowSubtitle(st *state.AppState, hostID string, mod protocol.Mode
 	return lab
 }
 
-func effortShortLabel(e protocol.ReasoningEffort) string {
-	switch e {
-	case protocol.EffortLow:
-		return "Low"
-	case protocol.EffortMedium:
-		return "Medium"
-	case protocol.EffortHigh:
-		return "High"
-	case protocol.EffortMax, protocol.EffortXHigh:
-		return "Max"
-	default:
-		return string(e)
-	}
-}
-
 func accessModeVisuals(p theme.Palette, mode protocol.PermissionMode) (label string, icon *ui.SVG, fg, bg mygostyle.Color) {
 	switch mode {
 	case protocol.PermissionAutoEdit:
@@ -590,6 +583,8 @@ func accessModeVisuals(p theme.Palette, mode protocol.PermissionMode) (label str
 	case protocol.PermissionFullAccess:
 		t := p.Tone(theme.ToneDanger)
 		return "Full access", theme.GlitchedSVG("shield-warning"), t.Ink, t.Soft
+	case protocol.PermissionPlan:
+		return "Plan", theme.GlitchedSVG("hand"), p.TextMuted, p.Hover
 	default:
 		return "Ask for approval", theme.GlitchedSVG("hand"), p.TextMuted, p.Hover
 	}

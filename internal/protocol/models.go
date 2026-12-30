@@ -290,6 +290,24 @@ const (
 	PermissionPlan       PermissionMode = "plan"
 )
 
+// OrPlan is m by its usual name, or Plan if it is no known mode: an agent would
+// take that for one that allows more.
+func (m PermissionMode) OrPlan() PermissionMode {
+	switch {
+	case m == "ask":
+		return PermissionSupervised
+	case !m.Valid():
+		return PermissionPlan
+	}
+	return m
+}
+
+// AllowsLess reports whether m allows less than other. None allows least.
+func (m PermissionMode) AllowsLess(other PermissionMode) bool {
+	order := []PermissionMode{PermissionPlan, PermissionSupervised, PermissionAutoEdit, PermissionFullAccess}
+	return slices.Index(order, m.OrPlan()) < slices.Index(order, other.OrPlan())
+}
+
 // Valid reports whether m is empty (inherit the default) or a known mode.
 func (m PermissionMode) Valid() bool {
 	switch m {
@@ -1392,6 +1410,11 @@ type Skill struct {
 	DisableModelInvocation bool     `json:"disableModelInvocation,omitempty"`
 	Enabled                bool     `json:"enabled"`
 	Content                string   `json:"content,omitempty"`
+
+	// Removable is set by the hub for a skill that skill.delete takes. Folder is
+	// the one on the hub's machine that moves away with it, if any.
+	Removable bool   `json:"removable,omitempty"`
+	Folder    string `json:"folder,omitempty"`
 }
 
 // SkillLockEntry records one installed skill entry in skills-lock.json (version 2).

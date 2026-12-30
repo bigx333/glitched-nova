@@ -139,3 +139,60 @@ func TestMobileRestoredLaunchOpensItsThread(t *testing.T) {
 		t.Fatalf("active %q, last %q", sh.ActiveThreadID, sh.LastThreadID)
 	}
 }
+
+// A disabled machine isn't offered. A chat that was meant for it isn't sent
+// anywhere else.
+func TestPhoneDoesNotUseADisabledMachine(t *testing.T) {
+	be, st, sh, tt := newChatPhone(t)
+	st.Hosts = append(st.Hosts, protocol.Host{ID: "attic", Name: "Attic", Enabled: true, Kind: protocol.HostKindMachine, Status: protocol.HostStatusOnline})
+	sh.DraftHostID, sh.DraftProjectID, sh.DraftText = "attic", "", "Hi"
+	sh.ProjectSheetOpen = true
+	sh.projectSheetSig.Set(true)
+	show := func() {
+		st.Touch(state.DomainData)
+		sh.touch()
+		advanceFrames(tt, time.Second)
+	}
+	show()
+	if n, ok := tt.AccessNamed("Host Attic"); !ok || !n.Checked {
+		t.Fatalf("the machine is offered %v: %+v", ok, n)
+	}
+	h, _ := st.HostByID("attic")
+	h.Enabled = false
+	show()
+	if _, ok := tt.AccessNamed("Host Attic"); ok {
+		t.Error("the disabled machine is offered")
+	}
+	hub := "Host " + st.HostDisplayName("")
+	if n, ok := tt.AccessNamed(hub); !ok || n.Checked {
+		t.Errorf("the hub is offered %v: %+v", ok, n)
+	}
+	for mode := range 4 {
+		sh.ProjectSheetMode = mode
+		show()
+		if !tt.HasText("Attic is disabled. Choose another host.") || tt.HasText("Run without attaching a project directory") || tt.HasText("Clone on host") {
+			t.Errorf("tab %d: %q", mode, tt.Texts())
+		}
+	}
+	// Another host doesn't get the project of this one.
+	sh.DraftProjectID = "on-attic"
+	tapByLabel(t, tt, hub)
+	if sh.DraftHostID != "" || sh.DraftProjectID != "" {
+		t.Errorf("the chat is on %q in %q", sh.DraftHostID, sh.DraftProjectID)
+	}
+	sh.DraftHostID = "attic"
+	// Its own chat still says where it is.
+	st.Threads = append(st.Threads, protocol.Thread{ID: "there", HostID: "attic", Title: "There"})
+	sh.ActiveThreadID = "there"
+	show()
+	if !tt.HasText("Attic is disabled, so projects can't be added there.") {
+		t.Errorf("a chat there: %q", tt.Texts())
+	}
+	sh.ActiveThreadID = ""
+	sh.closeProjectSheet()
+	show()
+	press(t, tt, "Send message")
+	if len(be.created) != 0 || sh.DraftText != "Hi" || !tt.HasText("Host unavailable") {
+		t.Fatalf("created %+v, draft %q; texts=%q", be.created, sh.DraftText, tt.Texts())
+	}
+}

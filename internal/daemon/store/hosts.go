@@ -53,6 +53,39 @@ func (s *Store) UpdateHost(ctx context.Context, h protocol.Host) (protocol.Host,
 	return s.saveHost(ctx, h, hasRow(ctx, `SELECT 1 FROM hosts WHERE id = ?`, strings.TrimSpace(h.ID)))
 }
 
+// ChangeHost changes the record of a host as it is now. Nothing else is written
+// in between. It returns ErrNotFound if the host was removed, and writes nothing
+// if change fails. What change wrote elsewhere, its undo takes back if the record
+// can't be written.
+func (s *Store) ChangeHost(ctx context.Context, id string, change func(*protocol.Host) (undo func() error, err error)) (protocol.Host, error) {
+	err := s.WithWriteLock(ctx, func(w *sqlite.DB) error {
+		rows, err := w.Query(ctx, `SELECT `+hostSelectCols+` FROM hosts WHERE id = ?`, strings.TrimSpace(id))
+		if err == nil && len(rows.Values) == 0 {
+			err = ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		h := scanHost(rows.Values[0])
+		undo, err := change(&h)
+		if err != nil {
+			return err
+		}
+		stmt, err := hostStatement(&h)
+		if err == nil {
+			_, err = w.Transaction(ctx, []sqlite.Statement{stmt})
+		}
+		if err != nil && undo != nil {
+			err = errors.Join(err, undo())
+		}
+		return err
+	})
+	if err != nil {
+		return protocol.Host{}, err
+	}
+	return s.GetHost(ctx, id)
+}
+
 // SaveSandboxHost makes or changes the host of a sandbox. It returns ErrNotFound
 // if the sandbox itself has no record any more, or was deleted by its provider.
 func (s *Store) SaveSandboxHost(ctx context.Context, h protocol.Host, sandboxID string) (protocol.Host, error) {
@@ -91,13 +124,25 @@ func (s *Store) lockedIf(ctx context.Context, check, fn func(*sqlite.DB) error) 
 }
 
 func (s *Store) saveHost(ctx context.Context, h protocol.Host, check func(*sqlite.DB) error) (protocol.Host, error) {
+	stmt, err := hostStatement(&h)
+	if err == nil {
+		err = s.writeIf(ctx, check, stmt)
+	}
+	if err != nil {
+		return protocol.Host{}, err
+	}
+	return s.GetHost(ctx, h.ID)
+}
+
+// hostStatement completes a host and returns what saves it.
+func hostStatement(h *protocol.Host) (sqlite.Statement, error) {
 	h.ID = strings.TrimSpace(h.ID)
 	h.Name = strings.TrimSpace(h.Name)
 	if h.ID == "" {
 		h.ID = "host_" + uuid.NewString()
 	}
 	if h.Name == "" {
-		return protocol.Host{}, fmt.Errorf("%w: host name is required", ErrInvalidInput)
+		return sqlite.Statement{}, fmt.Errorf("%w: host name is required", ErrInvalidInput)
 	}
 	if h.Kind == "" {
 		if h.IsLocal {
@@ -129,78 +174,72 @@ func (s *Store) saveHost(ctx context.Context, h protocol.Host, check func(*sqlit
 
 	extraHeadersJSON, err := marshalOptionalJSON(h.ExtraHeaders)
 	if err != nil {
-		return protocol.Host{}, fmt.Errorf("marshal host extraHeaders: %w", err)
+		return sqlite.Statement{}, fmt.Errorf("marshal host extraHeaders: %w", err)
 	}
 	sshJSON, err := marshalOptionalJSON(h.SSH)
 	if err != nil {
-		return protocol.Host{}, fmt.Errorf("marshal host ssh config: %w", err)
+		return sqlite.Statement{}, fmt.Errorf("marshal host ssh config: %w", err)
 	}
 	sandboxJSON, err := marshalOptionalJSON(h.Sandbox)
 	if err != nil {
-		return protocol.Host{}, fmt.Errorf("marshal host sandbox meta: %w", err)
+		return sqlite.Statement{}, fmt.Errorf("marshal host sandbox meta: %w", err)
 	}
 	capsJSON, err := marshalOptionalJSON(h.Capabilities)
 	if err != nil {
-		return protocol.Host{}, fmt.Errorf("marshal host capabilities: %w", err)
+		return sqlite.Statement{}, fmt.Errorf("marshal host capabilities: %w", err)
 	}
 
-	err = s.writeIf(ctx, check,
-		sqlite.Statement{
-			SQL: `INSERT INTO hosts (
-				id, name, kind, transport, status, is_local, address, http_url, ws_url,
-				tls_required, token_header, extra_headers_json, ssh_json, sandbox_json,
-				enabled, has_token, platform, arch, hostname, version, build_id,
-				protocol_version, capabilities_json, latency_ms, active_runs, active_terminals,
-				last_error, last_seen_at, created_at, updated_at
-			) VALUES (
-				?, ?, ?, ?, ?, ?, ?, ?, ?,
-				?, ?, ?, ?, ?,
-				?, ?, ?, ?, ?, ?, ?,
-				?, ?, ?, ?, ?,
-				?, ?, ?, ?
-			) ON CONFLICT(id) DO UPDATE SET
-				name = excluded.name,
-				kind = excluded.kind,
-				transport = excluded.transport,
-				status = excluded.status,
-				is_local = excluded.is_local,
-				address = excluded.address,
-				http_url = excluded.http_url,
-				ws_url = excluded.ws_url,
-				tls_required = excluded.tls_required,
-				token_header = excluded.token_header,
-				extra_headers_json = excluded.extra_headers_json,
-				ssh_json = excluded.ssh_json,
-				sandbox_json = excluded.sandbox_json,
-				enabled = excluded.enabled,
-				has_token = excluded.has_token,
-				platform = excluded.platform,
-				arch = excluded.arch,
-				hostname = excluded.hostname,
-				version = excluded.version,
-				build_id = excluded.build_id,
-				protocol_version = excluded.protocol_version,
-				capabilities_json = excluded.capabilities_json,
-				latency_ms = excluded.latency_ms,
-				active_runs = excluded.active_runs,
-				active_terminals = excluded.active_terminals,
-				last_error = excluded.last_error,
-				last_seen_at = excluded.last_seen_at,
-				updated_at = excluded.updated_at`,
-			Args: []any{
-				h.ID, h.Name, string(h.Kind), string(h.Transport), string(h.Status), boolToInt(h.IsLocal),
-				h.Address, h.HTTPURL, h.WSURL,
-				boolToInt(h.TLSRequired), h.TokenHeader, extraHeadersJSON, sshJSON, sandboxJSON,
-				boolToInt(h.Enabled), boolToInt(h.HasToken), h.Platform, h.Arch, h.Hostname, h.Version, h.BuildID,
-				h.ProtocolVersion, capsJSON, h.LatencyMs, h.ActiveRuns, h.ActiveTerminals,
-				h.LastError, nullTime(h.LastSeenAt), timeToInt64(h.CreatedAt), timeToInt64(h.UpdatedAt),
-			},
+	return sqlite.Statement{
+		SQL: `INSERT INTO hosts (
+			id, name, kind, transport, status, is_local, address, http_url, ws_url,
+			tls_required, token_header, extra_headers_json, ssh_json, sandbox_json,
+			enabled, has_token, platform, arch, hostname, version, build_id,
+			protocol_version, capabilities_json, latency_ms, active_runs, active_terminals,
+			last_error, last_seen_at, created_at, updated_at
+		) VALUES (
+			?, ?, ?, ?, ?, ?, ?, ?, ?,
+			?, ?, ?, ?, ?,
+			?, ?, ?, ?, ?, ?, ?,
+			?, ?, ?, ?, ?,
+			?, ?, ?, ?
+		) ON CONFLICT(id) DO UPDATE SET
+			name = excluded.name,
+			kind = excluded.kind,
+			transport = excluded.transport,
+			status = excluded.status,
+			is_local = excluded.is_local,
+			address = excluded.address,
+			http_url = excluded.http_url,
+			ws_url = excluded.ws_url,
+			tls_required = excluded.tls_required,
+			token_header = excluded.token_header,
+			extra_headers_json = excluded.extra_headers_json,
+			ssh_json = excluded.ssh_json,
+			sandbox_json = excluded.sandbox_json,
+			enabled = excluded.enabled,
+			has_token = excluded.has_token,
+			platform = excluded.platform,
+			arch = excluded.arch,
+			hostname = excluded.hostname,
+			version = excluded.version,
+			build_id = excluded.build_id,
+			protocol_version = excluded.protocol_version,
+			capabilities_json = excluded.capabilities_json,
+			latency_ms = excluded.latency_ms,
+			active_runs = excluded.active_runs,
+			active_terminals = excluded.active_terminals,
+			last_error = excluded.last_error,
+			last_seen_at = excluded.last_seen_at,
+			updated_at = excluded.updated_at`,
+		Args: []any{
+			h.ID, h.Name, string(h.Kind), string(h.Transport), string(h.Status), boolToInt(h.IsLocal),
+			h.Address, h.HTTPURL, h.WSURL,
+			boolToInt(h.TLSRequired), h.TokenHeader, extraHeadersJSON, sshJSON, sandboxJSON,
+			boolToInt(h.Enabled), boolToInt(h.HasToken), h.Platform, h.Arch, h.Hostname, h.Version, h.BuildID,
+			h.ProtocolVersion, capsJSON, h.LatencyMs, h.ActiveRuns, h.ActiveTerminals,
+			h.LastError, nullTime(h.LastSeenAt), timeToInt64(h.CreatedAt), timeToInt64(h.UpdatedAt),
 		},
-	)
-	if err != nil {
-		return protocol.Host{}, err
-	}
-	return s.GetHost(ctx, h.ID)
+	}, nil
 }
 
 // GetHost fetches a single Host by ID.

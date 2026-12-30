@@ -62,8 +62,8 @@ func (f *issueSyncForm) open(st *state.AppState, pid string) {
 	f.bump()
 	asked := f.asked
 	var offer protocol.GitHubSyncOffer
-	runRPCWithTimeout(st, time.Minute, func(ctx context.Context) error {
-		return st.Backend.Call(ctx, protocol.MethodProjectGitHubSyncOffer, protocol.GitHubSyncParams{ProjectID: pid}, &offer)
+	hubRPC(st, time.Minute, func(ctx context.Context, hub state.Backend) error {
+		return hub.Call(ctx, protocol.MethodProjectGitHubSyncOffer, protocol.GitHubSyncParams{ProjectID: pid}, &offer)
 	}, func(err error) {
 		if asked != f.asked {
 			return
@@ -89,8 +89,8 @@ func (f *issueSyncForm) start(st *state.AppState, pid string) {
 	p := protocol.GitHubSyncStartParams{ProjectID: pid, RepoID: o.RepoID, Private: o.Private, Account: o.Account, Existing: f.existing.Peek() == 1}
 	var proj protocol.Project
 	latest := f.request(pid)
-	runRPCWithTimeout(st, time.Minute, func(ctx context.Context) error {
-		return st.Backend.Call(ctx, protocol.MethodProjectGitHubSyncStart, p, &proj)
+	hubRPC(st, time.Minute, func(ctx context.Context, hub state.Backend) error {
+		return hub.Call(ctx, protocol.MethodProjectGitHubSyncStart, p, &proj)
 	}, func(err error) {
 		if err == nil && latest() {
 			setIssueSync(st, pid, proj.GitHubIssues)
@@ -115,8 +115,8 @@ func (f *issueSyncForm) stop(st *state.AppState, pid string) {
 	f.stopping.Set(pid)
 	var proj protocol.Project
 	latest := f.request(pid)
-	runRPCWithTimeout(st, time.Minute, func(ctx context.Context) error {
-		return st.Backend.Call(ctx, protocol.MethodProjectGitHubSyncStop, protocol.GitHubSyncParams{ProjectID: pid}, &proj)
+	hubRPC(st, time.Minute, func(ctx context.Context, hub state.Backend) error {
+		return hub.Call(ctx, protocol.MethodProjectGitHubSyncStop, protocol.GitHubSyncParams{ProjectID: pid}, &proj)
 	}, func(err error) {
 		f.stopping.Set("")
 		if err != nil {
@@ -134,8 +134,8 @@ func (f *issueSyncForm) stop(st *state.AppState, pid string) {
 // end. It belongs to that request, so a newer one outdates both.
 func askIssueSync(st *state.AppState, pid string, latest func() bool) {
 	var list protocol.ProjectListResult
-	runRPCWithTimeout(st, time.Minute, func(ctx context.Context) (err error) {
-		list, err = st.Backend.ListProjects(ctx, protocol.ProjectListParams{})
+	hubRPC(st, time.Minute, func(ctx context.Context, hub state.Backend) (err error) {
+		list, err = hub.ListProjects(ctx, protocol.ProjectListParams{})
 		return err
 	}, func(err error) {
 		if i := slices.IndexFunc(list.Projects, func(p protocol.Project) bool { return p.ID == pid }); err == nil && i >= 0 && latest() {
@@ -198,6 +198,12 @@ func renderIssueSyncCard(st *state.AppState, f *issueSyncForm, pid, title string
 	}
 	quiet := func(p theme.Palette) style.Color { return p.TextSecondary }
 	warning := func(p theme.Palette) style.Color { return p.Tone(theme.ToneWarning).Ink }
+	ui.OnCleanup(func() {
+		// The terms say how things are now, so they don't wait for a return.
+		if f.project.Peek() == pid && !f.starting() {
+			f.close()
+		}
+	})
 	setCard("proj-github-card-"+pid, func() {
 		ui.DynamicOn(now.Get, func(g protocol.GitHubIssueSync) {
 			ui.Column().Style(style.Width(style.Fill)).Children(func() {
@@ -270,32 +276,6 @@ func renderIssueSyncCard(st *state.AppState, f *issueSyncForm, pid, title string
 						}
 					})
 				})
-			})
-		})
-	})
-}
-
-// RenderPhoneIssueSync builds the switches of all projects for a phone.
-func (p *Pages) RenderPhoneIssueSync(st *state.AppState, kit *PhoneKit) {
-	p.phoneScreen(st, kit, func(q func() string, pal *ui.Memo[theme.Palette]) {
-		setGroupTitle("Sync issues with GitHub", nil)
-		ui.DynamicOn(func() string {
-			st.Track(state.DomainData)
-			var ids []string
-			for i, label := range projectSwitcherLabels(st.Projects) {
-				ids = append(ids, st.Projects[i].ID+"\t"+label)
-			}
-			return strings.Join(ids, "\n")
-		}, func(list string) {
-			if list == "" {
-				theme.Label(theme.Small, "No projects yet.", style.Color{}).Style(style.TextColor(func() style.Color { return pal.Get().TextSecondary }))
-				return
-			}
-			ui.Column().Style(style.Width(style.Fill), style.Gap(theme.Space12)).Children(func() {
-				for _, row := range strings.Split(list, "\n") {
-					id, label, _ := strings.Cut(row, "\t")
-					renderIssueSyncCard(st, p.Settings.issueSync, id, label, q, pal)
-				}
 			})
 		})
 	})

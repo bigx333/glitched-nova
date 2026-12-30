@@ -110,7 +110,7 @@ func (s *AppState) IsLocalMacHost(hostID string) bool {
 }
 
 // ActiveHubLabel returns a concise label for the active hub ("Local" for the
-// local machine daemon, or the remote hub's Name / Hostname / "Remote VPS").
+// local machine daemon, or the remote hub's Name / Hostname / "Remote hub").
 func (s *AppState) ActiveHubLabel() string {
 	if !s.IsRemoteHub() {
 		return "Local"
@@ -121,7 +121,7 @@ func (s *AppState) ActiveHubLabel() string {
 	if host := strings.TrimSpace(s.ActiveHub.Hostname); host != "" {
 		return host
 	}
-	return "Remote VPS"
+	return "Remote hub"
 }
 
 // SetActiveHub sets the hub in use, or what is known of it. Another ID begins
@@ -129,9 +129,21 @@ func (s *AppState) ActiveHubLabel() string {
 // one of the next. Use SwitchToHub to drop the last hub's data as well.
 func (s *AppState) SetActiveHub(hub HubProfileView) {
 	if was := s.ActiveHub.ID; was != "" && was != hub.ID { // "" until the hubs are loaded
-		s.hubEpoch.Add(1)
+		s.beginHubEpoch()
 	}
 	s.ActiveHub = hub
+}
+
+// beginHubEpoch makes the calls under way obsolete, and forgets what reads were
+// compared with and the edits that saves would have ended.
+func (s *AppState) beginHubEpoch() {
+	s.hubEpoch.Add(1)
+	for _, e := range s.messageEdits { // Views on screen keep theirs.
+		e.drop()
+	}
+	s.messageSourcesMu.Lock()
+	s.messageSources = nil
+	s.messageSourcesMu.Unlock()
 }
 
 // ApplyHubProfiles updates SavedHubs and ActiveHub from a ListHubs result.
@@ -177,7 +189,7 @@ func (s *AppState) SwitchToHub(hub HubProfileView) {
 	if s == nil {
 		return
 	}
-	s.Projects = nil
+	s.Projects, s.projectsOff = nil, nil
 	s.Worktrees = nil
 	s.Threads = nil
 	s.Archived = ArchivedThreads{}
@@ -203,7 +215,7 @@ func (s *AppState) SwitchToHub(hub HubProfileView) {
 	s.QueuedMessages = make(map[string][]protocol.QueuedMessage)
 	s.PromptSuggestions = make(map[string]protocol.PromptSuggestionDelta)
 	s.DismissedPromptSuggestions = make(map[string]string)
-	s.CommandOutputs = make(map[string]string)
+	s.CommandOutputs = make(map[ItemKey]CommandOutput)
 	s.commandOrder = nil
 	s.heldText, s.textGaps = nil, nil
 	s.PreviewURLs = make(map[string]string)
@@ -220,10 +232,11 @@ func (s *AppState) SwitchToHub(hub HubProfileView) {
 	s.UnrecordedCaptains = nil
 	s.CaptainRosters = nil
 	s.archivedCrew = nil
+	s.branchSwitches = nil
 	s.rosterApplied = nil
 	s.rosterListed = nil
 	s.rosterFloor = s.rosterGen.Load()
-	s.hubEpoch.Add(1) // also when it is the same hub
+	s.beginHubEpoch() // also when it is the same hub
 	s.ActiveHub = hub
 	s.hubPrefs = nil
 	s.AwaitHubPreferences()
@@ -231,7 +244,7 @@ func (s *AppState) SwitchToHub(hub HubProfileView) {
 	s.rosterMaxGen = s.rosterFloor
 	s.requestsChangedAt = nil
 	s.lastSnapshotGen = s.requestSnapshotGen.Load()
-	s.Issues = nil
+	s.Issues, s.issuesListed, s.issuesProblem = nil, false, ""
 	s.IssueStates = nil
 	s.IssueLabels = nil
 	s.Pulls = nil
@@ -262,6 +275,7 @@ func (s *AppState) SwitchToHub(hub HubProfileView) {
 	s.todoEdits, s.todoErrors = nil, nil
 	s.pendingChatQuotes = nil
 	s.ProvidersLoaded = false
+	s.ProjectsListed, s.projectsAnswered, s.readingProjects = false, nil, 0
 	s.ProvidersLoading = false
 	s.CLIUpdates = nil
 	s.CLIUpdatesLoading = false

@@ -67,12 +67,12 @@ func TestThreadMenuEntries(t *testing.T) {
 		th   protocol.Thread
 		want string
 	}{
-		"idle":    {th, "diffs files crew artifacts rename pin copy snooze settle project host archive"},
-		"working": {with(th, func(t *protocol.Thread) { t.Status = protocol.ThreadStatusWorking }), "stop diffs files crew artifacts rename pin copy snooze settle project host archive"},
-		"settled": {with(th, func(t *protocol.Thread) { t.Settled = true }), "diffs files crew artifacts rename pin copy snooze reopen project host archive"},
-		"captain": {captain, "stop crew artifacts rename copy demote archive delete"},
+		"idle":    {th, "diffs files setup crew artifacts todos linked rename pin copy snooze settle project host archive"},
+		"working": {with(th, func(t *protocol.Thread) { t.Status = protocol.ThreadStatusWorking }), "stop diffs files setup crew artifacts todos linked rename pin copy snooze settle project host archive"},
+		"settled": {with(th, func(t *protocol.Thread) { t.Settled = true }), "diffs files setup crew artifacts todos linked rename pin copy snooze reopen project host archive"},
+		"captain": {captain, "stop issues crew artifacts todos linked rename copy project demote archive delete"},
 		"failed captain": {with(captain, func(t *protocol.Thread) { t.Status = protocol.ThreadStatusError }),
-			"retry crew artifacts rename copy demote archive delete"},
+			"retry issues crew artifacts todos linked rename copy project demote archive delete"},
 	} {
 		st.UpsertThread(c.th)
 		if got := menuKeys(threadMenuRows(st, NewShell(), c.th)); got != c.want {
@@ -169,7 +169,7 @@ func TestThreadMenuMovesCopiesAndArchives(t *testing.T) {
 	sh.openThread(st, "th-1")
 	advanceFrames(tt, time.Second)
 	press(t, tt, "Thread menu")
-	press(t, tt, "Copy link")
+	pressRow(t, tt, "Copy link")
 	if got := tt.Clipboard(); got != "nova://thread/th-1" {
 		t.Fatalf("copied %q", got)
 	}
@@ -183,8 +183,19 @@ func TestThreadMenuMovesCopiesAndArchives(t *testing.T) {
 	archive := threadMenuRows(st, sh, st.Threads[0])
 	archive[len(archive)-1].do()
 	advanceFrames(tt, time.Second)
-	if !slices.Equal(be.archived, []string{"th-1"}) || sh.ActiveThreadID != "" {
+	if !slices.Equal(be.archived, []string{"th-1"}) || sh.ActiveThreadID != "" || !tt.HasText("Archived") {
 		t.Fatalf("archived %q, still on %q", be.archived, sh.ActiveThreadID)
+	}
+}
+
+func TestPhoneSaysArchivedOnlyWhenItIs(t *testing.T) {
+	be, st, _, tt := menuPhone(t)
+	be.archiveErr = errors.New("no network")
+	archiveThread(st, "th-1")
+	archiveThread(st, "nobody")
+	advanceFrames(tt, time.Second)
+	if tt.HasText("Archived") || !tt.HasText("Failed to archive thread") {
+		t.Fatalf("texts=%q", tt.Texts())
 	}
 }
 
@@ -195,7 +206,7 @@ func TestThreadMenuDeletesACaptain(t *testing.T) {
 	sh.openThread(st, "cap-1")
 	advanceFrames(tt, time.Second)
 	press(t, tt, "Thread menu")
-	press(t, tt, "Delete")
+	pressRow(t, tt, "Delete")
 	if len(st.Captains) != 1 {
 		t.Fatal("deleted without asking")
 	}
@@ -235,7 +246,7 @@ func TestThreadMenuLeavesAChangedThreadAlone(t *testing.T) {
 				c.change(st)
 				tt.Frame()
 			}
-			press(t, tt, label)
+			pressRow(t, tt, label)
 		}
 		if len(st.Toasts) != 1 || st.Toasts[0].Title != "The thread has changed" || len(st.Captains) != 1 || len(be.sent)+len(be.updated)+len(be.rpcCalls) != 0 {
 			t.Errorf("%s: toasts %+v, sent %d, updated %d, calls %+v", name, st.Toasts, len(be.sent), len(be.updated), be.rpcCalls)
@@ -318,6 +329,24 @@ func TestThreadMenuFollowsAMoveOnlyFromTheSamePlace(t *testing.T) {
 	}
 }
 
+// A move that the hub gives up leaves the phone on the old thread, with the reason.
+func TestThreadMenuShowsWhyAMoveFailed(t *testing.T) {
+	be, st, sh, tt := menuPhone(t)
+	be.moveHostErr = errors.New("the conversation didn't arrive, so the old thread stays active")
+	sh.openThread(st, "th-1")
+	sh.openThreadMenu(st, "th-1")
+	advanceFrames(tt, time.Second)
+	pressRow(t, tt, "Move to Machine / Sandbox")
+	tapByLabel(t, tt, "boat-worker")
+	advanceFrames(tt, time.Second)
+	if th, ok := st.FindThread("th-1"); sh.ActiveThreadID != "th-1" || !ok || th.Archived {
+		t.Errorf("on %q, the old thread is %+v", sh.ActiveThreadID, th)
+	}
+	if len(st.Toasts) != 1 || !strings.Contains(st.Toasts[0].Body, "stays active") {
+		t.Errorf("toasts = %+v", st.Toasts)
+	}
+}
+
 // The notice of a move outlives a switch to another hub; its button then opens
 // nothing.
 func TestMoveNoticeStaysWithItsHub(t *testing.T) {
@@ -343,7 +372,7 @@ func TestThreadMenuChecksTheChoice(t *testing.T) {
 	}
 	be, st, _, tt := open("Move to Machine / Sandbox")
 	st.Hosts[1].Status = protocol.HostStatusError
-	st.Hosts = append(st.Hosts, protocol.Host{ID: "h2", Name: "other", Kind: protocol.HostKindSandbox})
+	st.Hosts = append(st.Hosts, protocol.Host{ID: "h2", Name: "other", Kind: protocol.HostKindSandbox, Enabled: true})
 	tapByLabel(t, tt, "boat-worker")
 	if len(be.rpcCalls) != 0 || st.Toasts[0].Title != "The thread has changed" {
 		t.Fatalf("calls %+v, toasts %+v", be.rpcCalls, st.Toasts)

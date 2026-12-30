@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/egoist/mygo/style"
@@ -98,34 +97,23 @@ func (m *Manager) renderOverview(st *state.AppState, threadID string, tab state.
 			_, sharedRoster := st.CaptainRosters[threadID]
 			fetchCrew := isCaptain && !sharedRoster
 			go func() {
-				// Separate deadlines so a slow children call can't starve the crew call.
-				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-				var res protocol.ThreadChildrenResult
-				err := backend.Call(ctx, protocol.MethodThreadChildren, protocol.IDParams{ID: threadID}, &res)
-				cancel()
-				var crewRes protocol.ThreadListResult
-				var crewErr error
-				if fetchCrew {
-					crewCtx, crewCancel := context.WithTimeout(context.Background(), 15*time.Second)
-					crewErr = backend.Call(crewCtx, protocol.MethodCaptainCrewList, protocol.IDParams{ID: threadID}, &crewRes)
-					crewCancel()
-				}
+				read := state.ReadCrew(context.Background(), backend, threadID, fetchCrew)
 				m.postUICtx(c, st, func() {
 					os.loading = false
 					os.loadedChildren = true
 					os.syncedSeq = seq
-					if err == nil {
-						os.remoteChildren = res.Children
+					if read.ChildrenErr == nil {
+						os.remoteChildren = read.Children
 					}
 					switch {
 					case isCaptain && !fetchCrew:
 						os.crewLoaded = true
 						os.crewErr = ""
 					case isCaptain:
-						if crewErr != nil {
-							os.crewErr = crewErr.Error()
+						if read.CrewErr != nil {
+							os.crewErr = read.CrewErr.Error()
 						} else {
-							os.crew = crewRes.Threads
+							os.crew = read.Crew
 							os.crewErr = ""
 							os.crewLoaded = true
 						}
@@ -367,14 +355,11 @@ func renderOverviewTodos(st *state.AppState, threadID string, os *overviewPaneSt
 				Style(style.Width(style.Fill), style.Padding(theme.Space2, theme.Space8), style.Gap(theme.Space6), style.Align(style.Center)).
 				Children(func() {
 					addFn := func() {
-						txt := strings.TrimSpace(os.newTodoText.Peek())
-						if th, _ := st.FindThread(threadID); txt == "" || th == nil {
+						if th, _ := st.FindThread(threadID); th == nil || !st.AddThreadTodo(threadID, os.newTodoText.Peek()) {
 							return
 						}
 						os.newTodoText.Set("")
 						os.showNewTodo.Set(false)
-						td := protocol.TodoItem{ID: fmt.Sprintf("todo-%d", time.Now().UnixNano()), Title: txt, Status: "pending"}
-						st.ChangeThreadTodo(threadID, protocol.TodoChange{Op: protocol.TodoChangeAdd, Index: -1, Item: td})
 					}
 					inp := theme.Field(os.newTodoText, theme.FieldSpec{Size: theme.SizeCompact}).
 						Placeholder("Add thread todo...").
@@ -436,7 +421,7 @@ func renderOverviewTodos(st *state.AppState, threadID string, os *overviewPaneSt
 						theme.TonalChip(theme.ToneAccent, "active")
 					}
 					paneIconButton(fmt.Sprintf("ov-todo-del-%s-%d-%s", key, idx, td.ID), "xmark", "Delete "+td.Title, false).OnClick(func() {
-						st.ChangeThreadTodo(threadID, protocol.TodoChange{Op: protocol.TodoChangeRemove, Index: idx, Item: td})
+						st.RemoveThreadTodo(threadID, idx, td)
 					})
 				})
 			}
@@ -515,95 +500,7 @@ func mergeCaptainCrew(captainID string, crewIDs []string, fetched, cached []prot
 }
 
 func isCaptainThread(th *protocol.Thread) bool {
-	return th != nil && (th.Kind == protocol.ThreadKindCaptain || th.CaptainMeta != nil)
-}
-
-// captainPullOwners returns the Captain's direct children and crew from every
-// source the Overview has. Subagent-kind crew never reach the thread cache, so
-// thread.children and the crew roster are needed too. The cache copy of a
-// thread wins over a fetched one.
-func captainPullOwners(captain *protocol.Thread, cached, children, roster []protocol.Thread) []protocol.Thread {
-	member := make(map[string]bool)
-	if captain.CaptainMeta != nil {
-		for _, id := range captain.CaptainMeta.CrewIDs {
-			member[id] = true
-		}
-	}
-	for _, t := range children {
-		member[t.ID] = true
-	}
-	for _, t := range roster {
-		member[t.ID] = true
-	}
-	seen := map[string]bool{captain.ID: true}
-	var out []protocol.Thread
-	for _, src := range [][]protocol.Thread{cached, children, roster} {
-		for _, t := range src {
-			if t.ID == "" || seen[t.ID] {
-				continue
-			}
-			if member[t.ID] || t.ParentThreadID == captain.ID || t.CaptainID == captain.ID {
-				seen[t.ID] = true
-				out = append(out, t)
-			}
-		}
-	}
-	return out
-}
-
-// linkedPull is a PR shown on a thread's Overview. Source is the crew thread
-// that owns it, or nil when it belongs to the viewed thread itself.
-type linkedPull struct {
-	PR     protocol.PullRequest
-	Source *protocol.Thread
-}
-
-// overviewLinkedPulls collects PRs owned by the thread and, for a Captain, by
-// the given crew and children (see captainPullOwners). A PR is owned by a thread when the hub linked
-// it there or its head branch is the thread's branch. Open PRs sort first.
-func overviewLinkedPulls(pulls []protocol.PullRequest, threadID string, th *protocol.Thread, crew []protocol.Thread) []linkedPull {
-	type owner struct {
-		thread *protocol.Thread
-		source *protocol.Thread
-	}
-	owners := []owner{{thread: th}}
-	for i := range crew {
-		owners = append(owners, owner{thread: &crew[i], source: &crew[i]})
-	}
-	owns := func(o owner, pr protocol.PullRequest) bool {
-		id := threadID
-		if o.thread != nil {
-			id = o.thread.ID
-		}
-		if pr.LinkedThreadID != "" {
-			return pr.LinkedThreadID == id
-		}
-		t := o.thread
-		if t == nil || t.Branch == "" || pr.HeadBranch != t.Branch {
-			return false
-		}
-		return pr.ProjectID == "" || t.ProjectID == "" || pr.ProjectID == t.ProjectID
-	}
-
-	var out []linkedPull
-	for _, pr := range pulls {
-		for _, o := range owners {
-			if owns(o, pr) {
-				out = append(out, linkedPull{PR: pr, Source: o.source})
-				break
-			}
-		}
-	}
-	slices.SortStableFunc(out, func(a, b linkedPull) int {
-		if oa, ob := isPullOpen(a.PR.State), isPullOpen(b.PR.State); oa != ob {
-			if oa {
-				return -1
-			}
-			return 1
-		}
-		return b.PR.UpdatedAt.Compare(a.PR.UpdatedAt)
-	})
-	return out
+	return state.HasCrew(th)
 }
 
 func renderOverviewLinkedPRs(st *state.AppState, threadID, leafID string, os *overviewPaneState, key string) {
@@ -614,18 +511,14 @@ func renderOverviewLinkedPRs(st *state.AppState, threadID, leafID string, os *ov
 		th, _ := st.FindThread(threadID)
 		showClosed := os.showClosedPRs.Get()
 
-		var crew []protocol.Thread
-		if isCaptainThread(th) {
-			crew = captainPullOwners(th, st.Threads, os.remoteChildren, os.crew)
-		}
-		linked := overviewLinkedPulls(st.Pulls, threadID, th, crew)
-		// overviewLinkedPulls sorts open/draft first, so this splits the list.
-		nOpen := slices.IndexFunc(linked, func(lp linkedPull) bool { return !isPullOpen(lp.PR.State) })
+		linked := st.LinkedPulls(threadID, os.remoteChildren, os.crew)
+		// LinkedPulls sorts open/draft first, so this splits the list.
+		nOpen := slices.IndexFunc(linked, func(lp state.LinkedPull) bool { return !state.OpenPull(lp.PR.State) })
 		if nOpen < 0 {
 			nOpen = len(linked)
 		}
 		open, closed := linked[:nOpen], linked[nOpen:]
-		renderRow := func(lp linkedPull) {
+		renderRow := func(lp state.LinkedPull) {
 			item := lp.PR
 			source := lp.Source
 			row := overviewRow("ov-pr-"+key+"-"+item.ID, 0)
@@ -647,7 +540,7 @@ func renderOverviewLinkedPRs(st *state.AppState, threadID, leafID string, os *ov
 				diffStat(item.Additions, item.Deletions)
 				pullStateChip(item.State)
 			})
-			if isPullOpen(item.State) {
+			if state.OpenPull(item.State) {
 				ownerID := threadID
 				if source != nil {
 					ownerID = source.ID
@@ -786,10 +679,6 @@ func pullStateChip(s protocol.PullState) ui.Element {
 	return theme.Chip(spec)
 }
 
-func isPullOpen(s protocol.PullState) bool {
-	return s == protocol.PullStateOpen || s == protocol.PullStateDraft
-}
-
 func crewLabel(t *protocol.Thread) string {
 	if t.Title != "" {
 		return t.Title
@@ -801,7 +690,7 @@ const (
 	// overviewPullsRefreshInterval is how often a visible Overview in the
 	// active window refetches its project's PRs, so merges made elsewhere
 	// show up.
-	overviewPullsRefreshInterval = 60 * time.Second
+	overviewPullsRefreshInterval = state.PullsRefreshInterval
 	// overviewPullsReshowMinAge is how old a project's last fetch must be for
 	// showing a pane anew to refetch, so clicking through threads does not
 	// run gh for each.
