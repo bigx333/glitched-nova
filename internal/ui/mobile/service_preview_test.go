@@ -44,7 +44,7 @@ func (h *previewHub) Call(ctx context.Context, method string, params, result any
 		h.mu.Lock()
 		defer h.mu.Unlock()
 		p := params.(protocol.PortsListParams)
-		h.did = append(h.did, "list "+p.ThreadID+" "+p.WorktreePath)
+		h.did = append(h.did, "list "+p.ThreadID+" "+p.WorktreePath+" on "+p.HostID)
 		*result.(*protocol.PortsListResult) = protocol.PortsListResult{Ports: h.ports}
 		return h.fail
 	}
@@ -91,7 +91,7 @@ func TestPhonePreviewOfAThreadsServer(t *testing.T) {
 	p.wait("the port", func() bool { return p.tt.HasText(":3000 node") && p.tt.HasText("Ports on builder") })
 	tapByLabel(t, p.tt, ":3000 node")
 	p.wait("the page", func() bool { return strings.Contains(hub.all(), "show") })
-	if got, want := hub.all(), `list n1 /w, clear cookies, open 3000 on "vps", show 3000 on "vps"`; got != want {
+	if got, want := hub.all(), `list n1 /w on vps, clear cookies, open 3000 on "vps", show 3000 on "vps"`; got != want {
 		t.Errorf("it did %s, want %s", got, want)
 	}
 	if !p.tt.HasText(":3000 on builder") || !p.tt.HasText("Port 3000") {
@@ -248,6 +248,22 @@ func TestPhonePreviewPortsOfAThreadThatMoves(t *testing.T) {
 	p.tt.Frame()
 	if p.tt.HasText(":5000 go") {
 		t.Error("another machine's ports are shown")
+	}
+	// Nor why that one couldn't be asked.
+	hub.mu.Lock()
+	hub.fail = errors.New("no answer")
+	hub.mu.Unlock()
+	p.moveThread("n1", "")
+	p.wait("the reason", func() bool { return p.tt.HasText("The ports couldn't be listed. no answer") })
+	if !strings.HasSuffix(hub.all(), "list n1 /w on local") {
+		t.Errorf("it asks for %s", hub.all())
+	}
+	failed := u.ports.Peek()
+	failed.of.hostID = "vps"
+	u.ports.Set(failed)
+	p.tt.Frame()
+	if p.tt.HasText("The ports couldn't be listed. no answer") || !p.tt.HasText("Looking for servers…") {
+		t.Errorf("another machine's problem is shown: %q", p.tt.Texts())
 	}
 }
 

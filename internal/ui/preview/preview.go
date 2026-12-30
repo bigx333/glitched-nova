@@ -15,10 +15,10 @@ import (
 )
 
 // Ports lists the ports that the servers of a thread listen on, on the machine
-// of its folder.
-func Ports(ctx context.Context, hub state.Backend, threadID, folder string) ([]protocol.ListeningPort, error) {
+// hostID, or where the thread is by now for "".
+func Ports(ctx context.Context, hub state.Backend, hostID, threadID, folder string) ([]protocol.ListeningPort, error) {
 	var res protocol.PortsListResult
-	err := hub.Call(ctx, protocol.MethodPortsList, protocol.PortsListParams{WorktreePath: folder, ThreadID: threadID}, &res)
+	err := hub.Call(ctx, protocol.MethodPortsList, protocol.PortsListParams{HostID: hostID, WorktreePath: folder, ThreadID: threadID}, &res)
 	return res.Ports, err
 }
 

@@ -910,7 +910,7 @@ func (m *Manager) loadListeningPorts(c *ui.Context, st *state.AppState, ps *serv
 		var loadErr error
 		if backend != nil {
 			var err error
-			if ports, err = preview.Ports(context.Background(), backend, threadID, worktree); err != nil && !errors.Is(err, state.ErrBackendUnavailable) {
+			if ports, err = preview.Ports(context.Background(), backend, "", threadID, worktree); err != nil && !errors.Is(err, state.ErrBackendUnavailable) {
 				loadErr = err
 			}
 		}

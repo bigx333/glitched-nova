@@ -1,6 +1,7 @@
 package mobile
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"net/url"
@@ -50,7 +51,6 @@ type PortGuard interface {
 type previewUI struct {
 	ports   *ui.Signal[listedPorts]
 	loading *ui.Signal[bool]
-	problem *ui.Signal[string]
 	asked   int // the newest request for ports
 	typed   *ui.Signal[string]
 
@@ -69,10 +69,12 @@ func threadFolderOf(st *state.AppState, threadID string) threadFolder {
 	return threadFolder{threadID, p.HostID, p.Root}
 }
 
-// listedPorts are the ports that the hub found for a thread's folder.
+// listedPorts are the ports that the hub found for a thread's folder, or why it
+// didn't.
 type listedPorts struct {
-	of    threadFolder
-	ports []protocol.ListeningPort
+	of      threadFolder
+	ports   []protocol.ListeningPort
+	problem string
 }
 
 // previewed is what there is to show for an item, which is another one for a
@@ -80,7 +82,7 @@ type listedPorts struct {
 type previewed struct{ item, address, failed string }
 
 func newPreviewUI() *previewUI {
-	return &previewUI{ports: ui.NewSignalFunc(listedPorts{}, nil), loading: ui.NewSignal(false), problem: ui.NewSignal(""),
+	return &previewUI{ports: ui.NewSignalFunc(listedPorts{}, nil), loading: ui.NewSignal(false),
 		typed: ui.NewSignal(""), page: ui.NewSignal(previewed{})}
 }
 
@@ -114,19 +116,18 @@ func (u *previewUI) load(st *state.AppState, threadID string) {
 	u.loading.Set(true)
 	var ports []protocol.ListeningPort
 	runOnHub(st, func(ctx context.Context, hub state.Backend) (err error) {
-		ports, err = preview.Ports(ctx, hub, threadID, of.folder)
+		ports, err = preview.Ports(ctx, hub, cmp.Or(of.hostID, "local"), threadID, of.folder)
 		return err
 	}, func(err error) {
 		if ask != u.asked {
 			return
 		}
 		u.loading.Set(false)
-		u.problem.Set("")
+		now := listedPorts{of: of, ports: ports}
 		if err != nil {
-			u.problem.Set(err.Error())
-			return
+			now.problem = err.Error()
 		}
-		u.ports.Set(listedPorts{of, ports})
+		u.ports.Set(now)
 	})
 }
 
@@ -300,27 +301,24 @@ func renderPreviewPorts(st *state.AppState, s *Shell, u *previewUI, threadID str
 			ui.Dynamic(func() {
 				_ = st.Track(state.DomainConnection, state.DomainData, state.DomainThreads)
 				now, listed := threadFolderOf(st, threadID), u.ports.Get()
-				hostID, ports := now.hostID, listed.ports
-				if listed.of != now {
-					ports = nil // The thread has moved.
-				}
+				hostID := now.hostID
 				switch {
 				case issuesOffline(st):
 					Notice(theme.ToneWarning, "Not connected to the hub.")
 				case st.HostDisabled(hostID):
 					Notice(theme.ToneWarning, machineName(st, hostID)+" is disabled, so its servers can't be shown.")
-				case u.problem.Get() != "":
-					Notice(theme.ToneDanger, "The ports couldn't be listed. "+u.problem.Get())
-				case len(ports) > 0:
-					groupSection("mobile-preview-ports", "Ports on "+machineName(st, hostID), strconv.Itoa(len(ports)), func() {
-						for _, p := range ports {
+				case listed.of != now: // at first, and when the thread has moved
+					phoneLoading("Looking for servers…")
+				case listed.problem != "":
+					Notice(theme.ToneDanger, "The ports couldn't be listed. "+listed.problem)
+				case len(listed.ports) > 0:
+					groupSection("mobile-preview-ports", "Ports on "+machineName(st, hostID), strconv.Itoa(len(listed.ports)), func() {
+						for _, p := range listed.ports {
 							GroupRow("mobile-preview-port-"+strconv.Itoa(p.Port), GroupRowSpec{
 								Leading: func() { IconTile("globe", nil) }, Title: preview.PortLabel(p), Subtitle: p.Cwd, Chevron: true,
 							}).OnClick(func() { open(p.Port) })
 						}
 					})
-				case u.loading.Get():
-					phoneLoading("Looking for servers…")
 				default:
 					EmptyState(theme.EmptyStateSpec{Icon: "globe", Title: "No listening dev servers detected",
 						Body: "Start one on " + machineName(st, hostID) + ", or enter its port above."})
