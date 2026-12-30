@@ -101,7 +101,7 @@ func (p *Pages) forHub(st *state.AppState) {
 	p.Issues.IssueTalk, p.Pulls.State = issueTalk, pullTalk
 	p.Threads.Grouping = grouping
 	p.Issues.ViewMode, p.Issues.viewModeSig = view, ui.NewSignal(view)
-	if !p.Automations.modified() {
+	if !p.Automations.Modified() {
 		p.Automations = newAutomationsPageState()
 	}
 	p.Settings = newSettingsPageState()

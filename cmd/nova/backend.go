@@ -138,6 +138,9 @@ func (b *clientBackend) markPrefsLoaded(cli *client.Client) {
 }
 
 func (b *clientBackend) prefsLoaded(cli *client.Client) bool {
+	if b.pinnedTo != nil {
+		return b.pinnedTo.prefsLoaded(cli)
+	}
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 	return cli != nil && b.prefsClient == cli

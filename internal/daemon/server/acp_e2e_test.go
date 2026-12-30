@@ -14,6 +14,7 @@ import (
 
 	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/testscript"
 )
 
 // TestHelperServerACPProcess emulates `agy acp --stdio` for end-to-end daemon server tests.
@@ -210,9 +211,7 @@ func TestServer_AntigravityACPThreadMCPAndPermissionResolution(t *testing.T) {
 	tmpDir := t.TempDir()
 	scriptPath := filepath.Join(tmpDir, "fake-agy-e2e")
 	script := fmt.Sprintf("#!/bin/sh\nexec %q -test.run=^TestHelperServerACPProcess$ -- \"$@\"\n", exe)
-	if err := os.WriteFile(scriptPath, []byte(script), 0o755); err != nil {
-		t.Fatalf("write fake-agy-e2e: %v", err)
-	}
+	testscript.Write(t, scriptPath, script)
 	mcpRecordPath := filepath.Join(tmpDir, "recorded_mcp.json")
 
 	agyAdapter := provider.NewAntigravityAdapter(provider.AntigravityConfig{

@@ -349,7 +349,6 @@ func (p *Pages) renderHubSettingsCard(st *state.AppState, q func() string, pal *
 		settingRowItem("dev-clone", "Clone folder", "Default folder for cloned repositories.", "clone folder directory", q, pal, func() {
 			setField(cloneSig).
 				Placeholder(clonePlaceholder).
-				OnChange(func() { st.Preferences.CloneFolder = cloneSig.Peek() }).
 				Key("set-dev-clone").
 				Style(style.Width(240))
 		})

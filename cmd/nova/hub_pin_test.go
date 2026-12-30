@@ -48,6 +48,35 @@ func TestPinnedBackendStaysOnItsHub(t *testing.T) {
 	}
 }
 
+// Settings are saved on the hub they were changed for, and only once it has
+// said what they are.
+func TestPinnedBackendSavesSettings(t *testing.T) {
+	answer := func(string, int) (any, *protocol.RPCError) { return protocol.AppPreferences{}, nil }
+	hubA, hubB := newScriptedHub(t, answer), newScriptedHub(t, answer)
+	backend, st, _ := hubA.dial(t)
+	other, _, _ := hubB.dial(t)
+	backend.SetActiveHubKey("A")
+	st.ActiveHub = state.HubProfileView{ID: "A"}
+	pinned := st.PinHub()
+	save := func() error {
+		_, err := pinned.UpdateSettings(t.Context(), protocol.AppPreferences{WorktreeFolder: "/a"})
+		return err
+	}
+	if err := save(); err == nil {
+		t.Fatal("saved before the settings were loaded")
+	}
+	backend.markPrefsLoaded(backend.Client())
+	if err := save(); err != nil || hubA.count(protocol.MethodSettingsUpdate) != 1 {
+		t.Fatalf("not saved: %v", err)
+	}
+	backend.SetActiveHubKey("B")
+	backend.SetClient(other.Client())
+	backend.markPrefsLoaded(other.Client())
+	if err := save(); err == nil || hubB.count(protocol.MethodSettingsUpdate) != 0 {
+		t.Fatalf("after the switch: %v, B got %d", err, hubB.count(protocol.MethodSettingsUpdate))
+	}
+}
+
 // A pinned backend uses the app's copy of its own hub: a thread that it deletes
 // goes from there too.
 func TestPinnedBackendUsesItsHubsCache(t *testing.T) {

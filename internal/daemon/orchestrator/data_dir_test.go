@@ -11,6 +11,7 @@ import (
 	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/daemon/runtime/git"
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/testscript"
 )
 
 // prDataRepo is a checkout with Nova's data folder in it. A stub of git writes
@@ -32,16 +33,14 @@ func newPRDataRepo(t *testing.T, top string) *prDataRepo {
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	bin := filepath.Join(t.TempDir(), "git-stub")
-	if err := os.WriteFile(bin, []byte(`#!/bin/sh
+	testscript.Write(t, bin, `#!/bin/sh
 for arg; do
  case "$arg" in push) echo "$@ submodules=$(git config --get push.recurseSubmodules)" >> "$NOVA_TEST_SENT"; exit 0;; ls-remote)
   git rev-parse refs/heads/main | sed 's|$|	refs/heads/main|'; exit 0;; esac
  case "$arg" in -c|*=*) ;; *) break;; esac
 done
 exec git "$@"
-`), 0o700); err != nil {
-		t.Fatal(err)
-	}
+`)
 	d.run = git.NewRunner(git.WithGitBinary(bin))
 	d.run.SetDataDir(filepath.Join(top, "nova-data"))
 	d.git("init", "-q", "-b", "main")

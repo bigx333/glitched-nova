@@ -208,6 +208,7 @@ type Shell struct {
 	issues     *issuesUI
 	pulls      *pullsUI
 	threadMenu *threadMenu
+	automations *automationsUI
 	clipboard  func(text string)
 
 	// Where the user is and came from, see nav.go.
@@ -496,6 +497,9 @@ func (s *Shell) ensureSignals(st *state.AppState) {
 	}
 	if s.issues == nil {
 		s.issues = newIssuesUI()
+	}
+	if s.automations == nil {
+		s.automations = newAutomationsUI()
 	}
 	if s.revSig == nil {
 		s.revSig = ui.NewSignal(uint64(0))
@@ -1008,6 +1012,7 @@ func RootView(st *state.AppState, s *Shell) ui.Element {
 	}
 	renderIssueStateSheet(st, s)
 	renderIssueFormSheet(st, s)
+	renderAutomationSheet(st, s)
 	renderThreadMenu(st, s)
 	renderConfirmSheet(st)
 
@@ -1935,7 +1940,7 @@ func (s *Shell) toastPlace() (top bool, offset float32) {
 	switch {
 	case s.ActiveThreadID != "" || s.ComposingNew || s.ActiveTab == TabChat || s.issues != nil && s.issues.open.Peek() != "":
 		return true, NavBarHeight + 8
-	case s.ActiveTab == TabInbox || s.ActiveTab == TabIssues:
+	case s.ActiveTab == TabInbox || s.ActiveTab == TabIssues || s.ActiveTab == TabMore && s.Page == PageRef{Key: automationsPage}:
 		return false, TabBarHeight + ScreenMargin + FloatingButtonSize + 12
 	}
 	return false, TabBarHeight + 12
@@ -2086,7 +2091,9 @@ func (s *Shell) anySheetOpen() bool {
 		s.HubPairSheetOpen || s.NewSandboxSheetOpen || s.NewCaptainSheetOpen ||
 		s.SnoozeSheetOpen || s.NeedsYouSheetOpen || s.CLIUpdateSheetOpen || s.VisualSheetOpen ||
 		s.threadMenu != nil && s.threadMenu.open.Peek() ||
-		s.issues != nil && (s.issues.stateSheet.Peek() || s.issues.formSheet.Peek())
+		s.automations != nil && s.automations.form.Peek() ||
+		s.issues != nil && (s.issues.stateSheet.Peek() || s.issues.formSheet.Peek()) ||
+		s.pulls != nil && (s.pulls.review.Peek() || s.pulls.chat.Peek())
 }
 
 func (s *Shell) ensureMarkdownLinks(st *state.AppState) {
