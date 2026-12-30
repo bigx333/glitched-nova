@@ -177,11 +177,11 @@ func (s *Service) sendDue(ctx context.Context) time.Time {
 // that the hub couldn't even write that down.
 func (s *Service) deliver(ctx context.Context, p store.Push) error {
 	k, _ := s.keys.get()
-	left := p.At.Add(keepFor).Sub(s.now())
-	if left <= 0 || k == nil || s.hooks.InFront(ctx, p.Phone.ID) {
+	left := func() time.Duration { return p.At.Add(keepFor).Sub(s.now()) }
+	if left() <= 0 || k == nil {
 		return s.store.EndPush(ctx, p, false)
 	}
-	// First what takes time, as the event may be settled meanwhile.
+	// First what takes time, as all of this may change meanwhile.
 	access, err := s.fcm.login(ctx, k)
 	var title, body string
 	if err == nil {
@@ -191,11 +191,14 @@ func (s *Service) deliver(ctx context.Context, p store.Push) error {
 		}
 	}
 	if err == nil {
+		if s.hooks.InFront(ctx, p.Phone.ID) || left() <= 0 {
+			return s.store.EndPush(ctx, p, false)
+		}
 		now, _ := s.keys.get()
 		if stands, err := s.store.PushStands(ctx, p); err != nil || !stands || now != k {
 			return err // It is looked at again if it is still due.
 		}
-		err = s.fcm.send(ctx, k, access, message{to: p.Phone.Token, title: title, body: body, link: notice.ThreadLink(p.ThreadID, p.Phone.HubRef), ttl: left})
+		err = s.fcm.send(ctx, k, access, message{to: p.Phone.Token, title: title, body: body, link: notice.ThreadLink(p.ThreadID, p.Phone.HubRef), ttl: left()})
 	}
 	if ctx.Err() != nil {
 		return ctx.Err() // The hub stops, and tries again when it is back.
@@ -217,5 +220,5 @@ func (s *Service) deliver(ctx context.Context, p store.Push) error {
 	if refused != nil && refused.final {
 		return s.store.EndPush(ctx, p, false)
 	}
-	return s.store.RetryPush(ctx, p.ID, s.now().Add(pause))
+	return s.store.RetryPush(ctx, p, s.now().Add(pause))
 }

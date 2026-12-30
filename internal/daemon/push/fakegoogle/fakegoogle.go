@@ -31,7 +31,7 @@ type Server struct {
 	logins int
 	refuse func(http.ResponseWriter) bool
 
-	OnSend func() // runs once, as a message arrives
+	OnSend func() // runs once, as a message arrives, and may call Accept
 }
 
 func New(t testing.TB) *Server {
@@ -74,6 +74,9 @@ func (g *Server) Refuse(status int, retryAfter, body string) {
 	}
 }
 
+// Accept ends what Refuse began, for OnSend.
+func (g *Server) Accept() { g.refuse = nil }
+
 // Take returns the messages that were sent since the last call, as JSON.
 func (g *Server) Take() []string {
 	g.mu.Lock()
@@ -102,13 +105,15 @@ func (g *Server) serve(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(w, `{"access_token":"access-%d","expires_in":3600}`, g.logins)
 	case r.URL.Path != "/v1/projects/nova-test/messages:send" || r.Header.Get("Authorization") != fmt.Sprintf("Bearer access-%d", g.logins):
 		http.Error(w, "{}", http.StatusUnauthorized)
-	case g.refuse != nil && g.refuse(w):
 	default:
-		raw, _ := io.ReadAll(r.Body)
 		if during := g.OnSend; during != nil {
 			g.OnSend = nil
 			during()
 		}
+		if g.refuse != nil && g.refuse(w) {
+			return
+		}
+		raw, _ := io.ReadAll(r.Body)
 		g.sent = append(g.sent, string(raw))
 	}
 }

@@ -2,6 +2,7 @@ package push
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -196,6 +197,23 @@ func TestChangesWhileItSends(t *testing.T) {
 	f.google.OnSend = func() { f.register(t, "phone", "third") }
 	f.ask(t, "r3")
 	f.sent(t, "a new address, too late", `"token":"second"`, `"token":"third"`)
+	for _, status := range []int{503, 400} {
+		token := fmt.Sprint("after ", status)
+		f.google.Refuse(status, "3600", "")
+		f.google.OnSend = func() {
+			f.register(t, "phone", token)
+			f.google.OnSend = func() { f.google.Accept() }
+		}
+		f.ask(t, token)
+		f.sent(t, "a new address after a refusal", `"token":"`+token+`"`)
+	}
+	f.during = func() { f.front = "phone" }
+	f.ask(t, "seen")
+	f.sent(t, "in front meanwhile")
+	f.front = ""
+	f.during = func() { f.clock = f.clock.Add(time.Hour) }
+	f.ask(t, "late")
+	f.sent(t, "too late meanwhile")
 	f.during = func() { _ = f.RemoveKeys() }
 	f.ask(t, "r4")
 	f.sent(t, "the key is removed")

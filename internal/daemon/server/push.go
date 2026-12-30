@@ -65,16 +65,23 @@ func (s *Server) handlePushRPC(ctx context.Context, req protocol.Request) (any, 
 	return status, err
 }
 
+// pushLookupTimeout is how long a machine has to answer about an event.
+const pushLookupTimeout = 5 * time.Second
+
 // wsConnContextKey holds the connection that a call came on.
 type wsConnContextKey struct{}
 
 // phoneInFront reports whether the app is in front on a phone. A phone that
 // went offline can't say that it left, so it has to answer now.
 func (s *Server) phoneInFront(ctx context.Context, phoneID string) bool {
+	in := func(c *wsConn) bool {
+		front := c.phoneInFront.Load()
+		return front != nil && *front == phoneID
+	}
 	s.connsMu.Lock()
 	var conns []*wsConn
 	for c := range s.conns {
-		if front := c.phoneInFront.Load(); front != nil && *front == phoneID {
+		if in(c) {
 			conns = append(conns, c)
 		}
 	}
@@ -83,7 +90,7 @@ func (s *Server) phoneInFront(ctx context.Context, phoneID string) bool {
 	defer cancel()
 	answers := make(chan bool, len(conns))
 	for _, c := range conns {
-		go func() { answers <- c.conn.Ping(ctx) == nil }()
+		go func() { answers <- c.conn.Ping(ctx) == nil && in(c) }()
 	}
 	for range conns {
 		if <-answers {
@@ -169,8 +176,6 @@ func (s *Server) pushOpenRequests(hostID string) {
 // thread's title, it is the same for all threads: it goes through Google and
 // may show on a locked phone.
 func (s *Server) pushText(ctx context.Context, ev store.PushEvent) (title, body string, tell bool, err error) {
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
 	prefs, err := s.store.GetPreferences(ctx)
 	if err != nil {
 		return "", "", false, err
@@ -205,7 +210,9 @@ func (s *Server) stillAsks(ctx context.Context, ev store.PushEvent) bool {
 	var now protocol.RuntimeRequest
 	err := errMachineAsleep
 	if cli := s.hosts.ConnectedPeerClient(ev.HostID); cli != nil {
-		err = cli.Call(ctx, protocol.MethodRequestGet, protocol.IDParams{ID: r.ID}, &now)
+		asking, cancel := context.WithTimeout(ctx, pushLookupTimeout)
+		defer cancel()
+		err = cli.Call(asking, protocol.MethodRequestGet, protocol.IDParams{ID: r.ID}, &now)
 	} else if !s.isRemoteHost(ev.HostID) {
 		now, err = s.store.GetRuntimeRequest(ctx, r.ID)
 	}
@@ -222,8 +229,10 @@ func (s *Server) threadForPush(ctx context.Context, ev store.PushEvent) (protoco
 	}
 	err := errMachineAsleep
 	if cli := s.hosts.ConnectedPeerClient(ev.HostID); cli != nil {
+		asking, cancel := context.WithTimeout(ctx, pushLookupTimeout)
+		defer cancel()
 		var th *protocol.Thread
-		if th, err = cli.ThreadGet(ctx, ev.ThreadID); err == nil {
+		if th, err = cli.ThreadGet(asking, ev.ThreadID); err == nil {
 			return *th, nil
 		}
 	}

@@ -144,19 +144,23 @@ func (s *Store) PushStands(ctx context.Context, p Push) (bool, error) {
 	return len(rows.Values) > 0, err
 }
 
+// sameAddress is for changes to push_outbox after a try. If the phone has given
+// up the address that it went to, the try doesn't count, and it goes again.
+const sameAddress = ` AND EXISTS (SELECT 1 FROM push_devices WHERE id = ? AND token = ?)`
+
 // RetryPush has a notification wait until next.
-func (s *Store) RetryPush(ctx context.Context, id int64, next time.Time) error {
-	return s.pushWrite(ctx, `UPDATE push_outbox SET attempts = attempts + 1, next_at = ? WHERE id = ?`, timeToInt64(next), id)
+func (s *Store) RetryPush(ctx context.Context, p Push, next time.Time) error {
+	return s.pushWrite(ctx, `UPDATE push_outbox SET attempts = attempts + 1, next_at = ? WHERE id = ?`+sameAddress,
+		timeToInt64(next), p.ID, p.Phone.ID, p.Phone.Token)
 }
 
 // EndPush is done with a notification. If it was sent, so are the older ones of
 // that thread: the phone shows only the newest, and an older one would replace
-// it. One that went to an address that the phone has given up since goes again.
+// it.
 func (s *Store) EndPush(ctx context.Context, p Push, sent bool) error {
 	return s.pushWrite(ctx, `UPDATE push_outbox SET done_at = ? WHERE done_at IS NULL AND
-		(id = ? OR ? AND phone_id = ? AND thread_id = ? AND id < ?) AND
-		(NOT ? OR EXISTS (SELECT 1 FROM push_devices WHERE id = ? AND token = ?))`,
-		timeToInt64(nowUTC()), p.ID, sent, p.Phone.ID, p.ThreadID, p.ID, sent, p.Phone.ID, p.Phone.Token)
+		(id = ? OR ? AND phone_id = ? AND thread_id = ? AND id < ?)`+sameAddress,
+		timeToInt64(nowUTC()), p.ID, sent, p.Phone.ID, p.ThreadID, p.ID, p.Phone.ID, p.Phone.Token)
 }
 
 // SweepPushes forgets the phones that weren't here since then, and older
