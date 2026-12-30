@@ -746,6 +746,7 @@ func (s *Store) DeleteThread(ctx context.Context, id string) error {
 func (s *Store) deleteThreads(ctx context.Context, ids []string) (int64, error) {
 	gone := make(map[string]string) // Their hosts.
 	err := s.WithWriteLock(ctx, func(writer *sqlite.DB) error {
+		// First all of them: a deletion changes who belongs to whom.
 		var stmts []sqlite.Statement
 		for _, id := range ids {
 			rows, err := writer.Query(ctx, `SELECT id, host_id FROM threads WHERE id IN (`+managedThreadIDs+`)`, id)
@@ -754,6 +755,9 @@ func (s *Store) deleteThreads(ctx context.Context, ids []string) (int64, error) 
 			}
 			for _, row := range rows.Values {
 				tid := asString(row[0])
+				if _, ok := gone[tid]; ok {
+					continue
+				}
 				gone[tid] = asString(row[1])
 				stmts = append(stmts,
 					// Clients go by the number of the newest event, so that row stays, empty.
@@ -762,9 +766,9 @@ func (s *Store) deleteThreads(ctx context.Context, ids []string) (int64, error) 
 					sqlite.Statement{SQL: `DELETE FROM effect_outbox WHERE thread_id=?`, Args: []any{tid}},
 					freeCrew(`captain_id = ?`, tid),
 					sqlite.Statement{SQL: `DELETE FROM env_vars WHERE scope=? AND scope_id=?`, Args: []any{string(protocol.EnvScopeThread), tid}},
+					sqlite.Statement{SQL: `DELETE FROM threads WHERE id=?`, Args: []any{tid}},
 				)
 			}
-			stmts = append(stmts, deleteThreadProjection(id))
 		}
 		if len(gone) == 0 {
 			return nil

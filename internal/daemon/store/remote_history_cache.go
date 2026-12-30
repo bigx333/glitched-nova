@@ -45,8 +45,11 @@ func (s *Store) UpsertRemoteThreadReplicaMeta(ctx context.Context, hostID string
 	if s.replicaClosed(hostID, threadID) {
 		return nil
 	}
-	_, err = s.writer.Execute(ctx, stmt.SQL, stmt.Args...)
-	return err
+	if _, err = s.writer.Execute(ctx, stmt.SQL, stmt.Args...); err != nil {
+		return err
+	}
+	s.replicaFound(hostID, threadID)
+	return nil
 }
 
 func threadMetaStatement(hostID, threadID string, th protocol.Thread) (sqlite.Statement, error) {
@@ -403,6 +406,7 @@ func (s *Store) upsertRemoteHistory(ctx context.Context, hostID string, p protoc
 	if err != nil {
 		return fmt.Errorf("upsert remote thread history replica: %w", err)
 	}
+	s.replicaFound(hostID, threadID)
 	return nil
 }
 

@@ -2443,3 +2443,101 @@ func TestDeletedSubagentsLeaveNoEvents(t *testing.T) {
 		t.Errorf("Commit = %+v, %v", res, err)
 	}
 }
+
+// A deletion in bulk takes those who belonged to its threads when it began. A
+// subagent that a Captain has is not among them, also if that Captain goes too.
+func TestBulkDeleteLeavesACaptainsSubagent(t *testing.T) {
+	for _, captainFirst := range []bool{true, false} {
+		t.Run(fmt.Sprintf("Captain first: %v", captainFirst), func(t *testing.T) {
+			ctx, s := context.Background(), openTestStore(t)
+			captain, err := s.CreateThread(ctx, protocol.ThreadCreateParams{Title: "Captain", Kind: protocol.ThreadKindCaptain})
+			if err != nil {
+				t.Fatal(err)
+			}
+			parent, err := s.CreateThread(ctx, protocol.ThreadCreateParams{Title: "Parent"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			child, err := s.CreateSubagentDraft(ctx, protocol.ThreadCreateParams{ParentThreadID: parent.ID, Title: "Child"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE threads SET captain_id=? WHERE id=?`, Args: []any{captain.ID, child.ID}}}); err != nil {
+				t.Fatal(err)
+			}
+			record := func() {
+				t.Helper()
+				res, err := s.EventSink().Commit(ctx, CommitRequest{ThreadID: child.ID, Events: []EventInput{{EventType: "hint", Payload: json.RawMessage(`{"of":"child"}`)}},
+					Effects: []EffectInput{{ThreadID: child.ID, Kind: "checkpoint.capture", Payload: json.RawMessage(`{}`)}}})
+				if err != nil || res.Events[0].Seq == 0 || len(res.EffectIDs) != 1 {
+					t.Errorf("Commit = %+v, %v", res, err)
+				}
+			}
+			record()
+			ids := []string{captain.ID, parent.ID}
+			if !captainFirst {
+				slices.Reverse(ids)
+			}
+			if n, err := s.BulkDeleteThreads(ctx, ids); err != nil || n != 2 {
+				t.Errorf("BulkDeleteThreads = %d, %v, want 2", n, err)
+			}
+			if _, err := s.GetThread(ctx, child.ID); err != nil {
+				t.Errorf("the Captain's subagent went too: %v", err)
+			}
+			record()
+			rows, err := s.ReadQuery(ctx, `SELECT (SELECT COUNT(*) FROM events WHERE thread_id=?1 AND payload_json<>'{}'), (SELECT COUNT(*) FROM effect_outbox WHERE thread_id=?1)`, child.ID)
+			if err != nil || asInt64(rows.Values[0][0]) != 2 || asInt64(rows.Values[0][1]) != 2 {
+				t.Errorf("events and effects of the subagent: %+v, %v, want 2 each", rows, err)
+			}
+		})
+	}
+}
+
+// A sandbox can be restored with a thread whose copy here was deleted. Once it is
+// found there again, its host's events are recorded, but no others.
+func TestReplicaFoundAgainIsRecorded(t *testing.T) {
+	const host, id = "sandbox-1", "thr_shadow"
+	find := map[string]func(*Store) error{
+		"metadata": func(s *Store) error {
+			return s.UpsertRemoteThreadReplicaMeta(context.Background(), host, protocol.Thread{ID: id})
+		},
+		"history": func(s *Store) error {
+			return s.UpsertRemoteThreadHistoryCache(context.Background(), host, protocol.MessageListParams{ThreadID: id}, protocol.MessageListResult{HighSeq: 1})
+		},
+	}
+	for name, find := range find {
+		t.Run(name, func(t *testing.T) {
+			ctx, s := context.Background(), openTestStore(t)
+			for _, h := range []string{host, "sandbox-2"} { // The ID was here for two hosts, one after the other.
+				if _, err := s.CreateThread(ctx, protocol.ThreadCreateParams{ID: id, Title: "Shadow", HostID: h}); err != nil {
+					t.Fatal(err)
+				}
+				if err := s.DeleteThread(ctx, id); err != nil {
+					t.Fatal(err)
+				}
+			}
+			s.CloseReplicas(host, id)
+			check := func(when string, want bool) {
+				t.Helper()
+				for h, want := range map[string]bool{host: want, "sandbox-2": false, "": false} {
+					res, err := s.EventSink().Commit(ctx, CommitRequest{Events: []EventInput{{ThreadID: id, HostID: h, EventType: "hint"}}})
+					if err != nil || (res.Events[0].Seq != 0) != want {
+						t.Errorf("%s, host %q: Commit = %+v, %v, want it recorded: %v", when, h, res, err, want)
+					}
+				}
+			}
+			if err := find(s); err != nil {
+				t.Fatal(err)
+			}
+			check("a read that was under way", false)
+			if err := s.OpenReplicas(ctx, protocol.SandboxInstance{ID: "sbx", ProviderID: protocol.SandboxProviderBoat, HostID: host}, s.SandboxRemovals()); err != nil {
+				t.Fatal(err)
+			}
+			check("the sandbox is back", false)
+			if err := find(s); err != nil {
+				t.Fatal(err)
+			}
+			check("the thread is found", true)
+		})
+	}
+}
