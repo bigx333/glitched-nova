@@ -467,6 +467,19 @@ func (m *Manager) registerUICtx(c *ui.Context) {
 	})
 }
 
+// runCall runs what the desktop shares with the phone, and posts its end as
+// postUICtx does.
+func (m *Manager) runCall(c *ui.Context, st *state.AppState) state.RunCall {
+	return func(timeout time.Duration, work func(ctx context.Context) error, done func(err error)) {
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), timeout)
+			defer cancel()
+			err := work(ctx)
+			m.postUICtx(c, st, func() { done(err) })
+		}()
+	}
+}
+
 // postUICtx marshals background updates onto the UI thread via st.Dispatch when
 // a live MyGo window is attached, else c.Post (works in both live windows and
 // ui.Tester), falling back to drainPending when no UI context is mounted.
@@ -561,7 +574,7 @@ func resolveThreadHostID(st *state.AppState, threadID string) string {
 	if st == nil || threadID == "" {
 		return ""
 	}
-	if th, ok := st.FindThread(threadID); ok && th != nil {
+	if th, ok := st.KnownThread(threadID); ok && th != nil {
 		if hid := strings.TrimSpace(th.HostID); hid != "" {
 			return hid
 		}
@@ -576,7 +589,7 @@ func resolveThreadHostID(st *state.AppState, threadID string) string {
 
 // workspaceRootForThread resolves the active worktree or project root path for threadID.
 func workspaceRootForThread(st *state.AppState, threadID string) string {
-	if th, ok := st.FindThread(threadID); ok && th != nil {
+	if th, ok := st.KnownThread(threadID); ok && th != nil {
 		if strings.TrimSpace(th.WorktreePath) != "" {
 			return th.WorktreePath
 		}
@@ -595,7 +608,7 @@ func workspaceRootForThread(st *state.AppState, threadID string) string {
 
 // projectForThread returns the Project associated with threadID, if any.
 func projectForThread(st *state.AppState, threadID string) *protocol.Project {
-	if th, ok := st.FindThread(threadID); ok && th != nil && th.ProjectID != "" {
+	if th, ok := st.KnownThread(threadID); ok && th != nil && th.ProjectID != "" {
 		for i := range st.Projects {
 			if st.Projects[i].ID == th.ProjectID {
 				return &st.Projects[i]
