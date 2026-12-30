@@ -22,18 +22,21 @@ type chatView struct {
 	atEnd    func() bool
 	keys     func() []string // of the rows
 	earlier  earlierMessages
+	gone     bool // the list is no longer there
 }
 
-// chatContents is the sheet with the messages of a long chat to jump to.
+// chatContents is the sheet with the messages of a long chat to jump to. It
+// belongs to one view of the chat and closes with it.
 type chatContents struct {
 	open *ui.Signal[bool]
+	view *ui.Signal[*chatView]
 	of   *ui.Signal[contextTarget]
 	role *ui.Signal[thread.ContentsRole]
 	at   []thread.ContentsItem // the message on screen as it opened and those above it
 }
 
 func newChatContents() *chatContents {
-	return &chatContents{open: ui.NewSignal(false), of: ui.NewSignal(contextTarget{}), role: ui.NewSignal(thread.ContentsUser)}
+	return &chatContents{open: ui.NewSignal(false), view: ui.NewSignal[*chatView](nil), of: ui.NewSignal(contextTarget{}), role: ui.NewSignal(thread.ContentsUser)}
 }
 
 // contentsItems are the messages of a chat that have a row there. Their EntryIdx
@@ -71,6 +74,9 @@ func (s *Shell) contentsRow(st *state.AppState, th protocol.Thread) (threadMenuR
 }
 
 func (s *Shell) openContents(st *state.AppState, v *chatView) {
+	if v.gone {
+		return
+	}
 	items := contentsItems(st, v)
 	first, last := v.visible()
 	s.contents.at = items[:thread.ActiveContents(items, first, last-1, v.atEnd())+1]
@@ -79,6 +85,7 @@ func (s *Shell) openContents(st *state.AppState, v *chatView) {
 		role = thread.ContentsAgent
 	}
 	s.contents.role.Set(role)
+	s.contents.view.Set(v)
 	s.contents.of.Set(contextTarget{v.threadID, st.HubEpoch()})
 	s.contents.open.Set(true)
 }
@@ -94,52 +101,64 @@ func renderContentsSheet(st *state.AppState, s *Shell) {
 	c := s.contents
 	closeWhenLeft(st, s, c.open, c.of)
 	Sheet(c.open, SheetSpec{Detents: []float32{0.78}, Title: "Contents"}, func() {
-		v := s.chatView
-		if v == nil {
-			return
+		ui.DynamicOn(c.view.Get, func(v *chatView) { renderContents(st, c, v) })
+	})
+}
+
+func renderContents(st *state.AppState, c *chatContents, v *chatView) {
+	if v == nil {
+		return
+	}
+	items := ui.NewMemoFunc(func() []thread.ContentsItem { return contentsItems(st, v) }, slices.Equal)
+	shownRole := ui.NewMemo(func() thread.ContentsRole {
+		if len(thread.ContentsByRole(items.Get(), thread.ContentsAgent)) == 0 {
+			return thread.ContentsUser // without a tab to leave the agent's
 		}
-		items := ui.NewMemoFunc(func() []thread.ContentsItem { return contentsItems(st, v) }, slices.Equal)
-		ui.Dynamic(func() {
-			role := c.role.Get()
-			sheetInset().Style(style.Gap(12), style.Padding(0, ScreenMargin, 12, ScreenMargin)).Children(func() {
-				ui.Show(func() bool { return len(thread.ContentsByRole(items.Get(), thread.ContentsAgent)) > 0 }, func() {
-					Segmented("mobile-contents-role", int(role), []Segment{{Label: "Your messages"}, {Label: "Agent messages"}}, func(i int) {
-						c.role.Set(thread.ContentsRole(i))
-					})
-				})
-				renderContentsEarlier(st, v)
-			})
-			here := thread.NearestContents(c.at, len(c.at)-1, role)
-			lines := ui.NewMemoFunc(func() []contentsLine {
-				of := thread.ContentsByRole(items.Get(), role)
-				out := make([]contentsLine, len(of))
-				for i, it := range of {
-					out[i] = contentsLine{it.MessageID, it.Label, i == 0, i == len(of)-1, it.MessageID == here}
-				}
-				return out
-			}, slices.Equal)
-			ui.Show(func() bool { return len(lines.Get()) == 0 }, func() {
-				sheetInset().Children(func() {
-					Label(Body, "None of the loaded messages are yours.", style.Color{}).Style(style.TextColor(func() style.Color { return theme.Current().TextSecondary }))
+		return c.role.Get()
+	})
+	ui.Dynamic(func() {
+		role := shownRole.Get()
+		sheetInset().Style(style.Gap(12), style.Padding(0, ScreenMargin, 12, ScreenMargin)).Children(func() {
+			ui.Show(func() bool { return len(thread.ContentsByRole(items.Get(), thread.ContentsAgent)) > 0 }, func() {
+				Segmented("mobile-contents-role", int(role), []Segment{{Label: "Your messages"}, {Label: "Agent messages"}}, func(i int) {
+					c.role.Set(thread.ContentsRole(i))
 				})
 			})
-			list := ui.List(lines.Get, func(l contentsLine) string { return l.id }, func(l contentsLine, _ ui.ListRow) {
-				cardRow(ui.Column(), l.first, l.last).Children(func() {
-					if !l.first {
-						theme.Divider().Style(style.Margin(0, 0, 0, ScreenMargin))
-					}
-					GroupRow("mobile-contents-"+l.id, GroupRowSpec{Title: l.label, Wrap: true, Checked: l.here}).OnClick(func() {
-						mygo.Haptics.Selection()
-						c.open.Set(false)
-						st.JumpToMessage(v.threadID, l.id)
-					})
-				})
-			})
-			list.Key("mobile-contents-list").Style(style.Grow(1), style.Basis(0), style.Width(style.Fill), style.Padding(0, ScreenMargin, sheetScrollBottom, ScreenMargin))
-			if at := slices.IndexFunc(ui.Untrack(lines.Get), func(l contentsLine) bool { return l.here }); at >= 0 {
-				list.ScrollTo(at, style.Center)
-			}
+			renderContentsEarlier(st, v)
 		})
+		here := thread.NearestContents(c.at, len(c.at)-1, role)
+		lines := ui.NewMemoFunc(func() []contentsLine {
+			of := thread.ContentsByRole(items.Get(), role)
+			out := make([]contentsLine, len(of))
+			for i, it := range of {
+				out[i] = contentsLine{it.MessageID, it.Label, i == 0, i == len(of)-1, it.MessageID == here}
+			}
+			return out
+		}, slices.Equal)
+		ui.Show(func() bool { return len(lines.Get()) == 0 }, func() {
+			sheetInset().Children(func() {
+				Label(Body, "None of the loaded messages are yours.", style.Color{}).Style(style.TextColor(func() style.Color { return theme.Current().TextSecondary }))
+			})
+		})
+		list := ui.List(lines.Get, func(l contentsLine) string { return l.id }, func(l contentsLine, _ ui.ListRow) {
+			cardRow(ui.Column(), l.first, l.last).Children(func() {
+				if !l.first {
+					theme.Divider().Style(style.Margin(0, 0, 0, ScreenMargin))
+				}
+				GroupRow("mobile-contents-"+l.id, GroupRowSpec{Title: l.label, Wrap: true, Checked: l.here}).OnClick(func() {
+					mygo.Haptics.Selection()
+					c.open.Set(false)
+					if v.gone {
+						return
+					}
+					st.JumpToMessage(v.threadID, l.id)
+				})
+			})
+		})
+		list.Key("mobile-contents-list").Style(style.Grow(1), style.Basis(0), style.Width(style.Fill), style.Padding(0, ScreenMargin, sheetScrollBottom, ScreenMargin))
+		if at := slices.IndexFunc(ui.Untrack(lines.Get), func(l contentsLine) bool { return l.here }); at >= 0 {
+			list.ScrollTo(at, style.Center)
+		}
 	})
 }
 
@@ -164,7 +183,11 @@ func renderContentsEarlier(st *state.AppState, v *chatView) {
 			if v.earlier.loading() {
 				spec.Label, spec.Loading, spec.Disabled = "Loading earlier messages…", true, true
 			}
-			Button("mobile-contents-earlier", spec).Style(style.Width(style.Fill)).OnClick(v.earlier.load)
+			Button("mobile-contents-earlier", spec).Style(style.Width(style.Fill)).OnClick(func() {
+				if !v.gone {
+					v.earlier.load()
+				}
+			})
 		})
 	})
 }

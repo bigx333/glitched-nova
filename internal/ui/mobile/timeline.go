@@ -259,8 +259,12 @@ func renderChatRows(st *state.AppState, s *Shell, threadID string, rows *ui.Memo
 			})
 			ui.OnCleanup(func() {
 				shown.Set(nil)
+				view.gone = true
 				if s.chatView == view {
 					s.chatView = nil
+				}
+				// Another list of the same chat may have come first.
+				if s.contents.view.Peek() == view {
 					s.contents.open.Set(false)
 				}
 			})

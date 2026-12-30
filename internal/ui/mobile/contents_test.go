@@ -3,6 +3,7 @@ package mobile
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -19,11 +20,21 @@ func openChatContents(t *testing.T, tt *ui.Tester) {
 	pressRow(t, tt, "Contents")
 }
 
+// timesShown counts text on screen. The chat stays there behind its contents.
+func timesShown(tt *ui.Tester, text string) (n int) {
+	for _, s := range tt.Texts() {
+		if s == text {
+			n++
+		}
+	}
+	return n
+}
+
 func TestPhoneContentsGoToAMessage(t *testing.T) {
 	_, sh, tt := toolsChat(t, 390, 30, false)
 	openChatContents(t, tt)
 	wantTexts(t, tt, "Your messages", "Agent messages", "Question 29")
-	if _, ok := tt.Find("mobile-contents-a-run-29"); ok || tt.HasText("Load earlier messages") {
+	if timesShown(tt, "Question 29") != 2 || timesShown(tt, "Answer 29") != 1 || tt.HasText("Load earlier messages") {
 		t.Errorf("shows %q", tt.Texts())
 	}
 	press(t, tt, "Question 25")
@@ -36,7 +47,7 @@ func TestPhoneContentsGoToAMessage(t *testing.T) {
 	if got := thread.NearestContents(sh.contents.at, len(sh.contents.at)-1, thread.ContentsUser); got != "u-run-25" {
 		t.Errorf("the message on screen is %q", got)
 	}
-	if _, ok := tt.Find("Question 25"); !ok || tt.HasText("Question 0") {
+	if timesShown(tt, "Question 25") != 2 || tt.HasText("Question 0") {
 		t.Errorf("the list opens elsewhere: %q", tt.Texts())
 	}
 	press(t, tt, "Agent messages")
@@ -138,5 +149,58 @@ func TestPhoneContentsCloseWithTheList(t *testing.T) {
 	changeChat(st, tt, func() { st.ActiveMessages[toolsThread], st.ActiveTurnItems[toolsThread] = nil, nil })
 	if sh.contents.open.Peek() || sh.chatView != nil {
 		t.Errorf("open %t, list kept %t", sh.contents.open.Peek(), sh.chatView != nil)
+	}
+}
+
+// A notification can open the chat of the Chat tab once more, over the tab. The
+// contents belong to the list that was there before.
+func TestPhoneContentsCloseWhenTheChatOpensAgain(t *testing.T) {
+	st, sh, tt := toolsChat(t, 390, 30, false)
+	st.Dispatch(func() {
+		sh.ActiveThreadID, sh.ActiveTab = "", TabChat
+		sh.touch()
+	})
+	advanceFrames(tt, time.Second)
+	if sh.currentChatThreadID(st) != toolsThread || sh.chatView == nil {
+		t.Fatalf("the Chat tab shows %q: %q", sh.currentChatThreadID(st), tt.Texts())
+	}
+	openChatContents(t, tt)
+	old := sh.chatView
+	if sh.contents.view.Peek() != old || !sh.contents.open.Peek() {
+		t.Fatal("the contents are not open")
+	}
+	sh.openThread(st, toolsThread)
+	advanceFrames(tt, time.Second)
+	if sh.contents.open.Peek() || !old.gone || sh.chatView == nil || sh.chatView == old {
+		t.Errorf("open %t, old list gone %t, new one %t", sh.contents.open.Peek(), old.gone, sh.chatView != nil && sh.chatView != old)
+	}
+	sh.openContents(st, old)
+	if sh.contents.open.Peek() {
+		t.Error("the contents of a list that is gone open")
+	}
+
+	openChatContents(t, tt)
+	press(t, tt, "Question 25")
+	if !tt.HasText("Question 25") || tt.HasText("Answer 29") {
+		t.Errorf("after the tap: %q", tt.Texts())
+	}
+	back(tt)
+	advanceFrames(tt, time.Second)
+	openChatContents(t, tt) // the Chat tab has its own again
+	wantTexts(t, tt, "Your messages")
+}
+
+// Without messages of the agent there is no tab to leave theirs, so the user's
+// show.
+func TestPhoneContentsLeaveAnEmptyTab(t *testing.T) {
+	st, _, tt := toolsChat(t, 390, 5, false)
+	openChatContents(t, tt)
+	press(t, tt, "Agent messages")
+	changeChat(st, tt, func() {
+		st.ActiveMessages[toolsThread] = slices.DeleteFunc(slices.Clone(st.ActiveMessages[toolsThread]), func(m protocol.Message) bool { return m.Role != protocol.RoleUser })
+	})
+	advanceFrames(tt, time.Second)
+	if timesShown(tt, "Question 3") != 2 || tt.HasText("Agent messages") || tt.HasText("None of the loaded messages are yours.") {
+		t.Errorf("shows %q", tt.Texts())
 	}
 }
