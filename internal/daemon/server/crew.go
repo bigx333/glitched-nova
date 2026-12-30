@@ -340,7 +340,7 @@ func (s *Server) crewMachines(ctx context.Context, captain protocol.Thread) ([]p
 func crewOn(links []store.CrewLink, hostID, captainID string) (own, others bool) {
 	for _, l := range links {
 		if l.HostID == hostID && !l.Archived {
-			own, others = own || l.CaptainID == captainID, others || l.CaptainID != captainID
+			own, others = own || l.Active() && l.CaptainID == captainID, others || l.CaptainID != captainID
 		}
 	}
 	return own, others
@@ -883,7 +883,7 @@ func (s *Server) createCrewElsewhere(ctx context.Context, p protocol.LaunchStart
 		if err != nil {
 			return err
 		}
-		if there.HostID != hostID || there.CaptainID != c.CaptainID || there.Leaving {
+		if there.HostID != hostID || there.CaptainID != c.CaptainID || !there.Active() {
 			return s.unsettledStart(ctx, there)
 		}
 		placed = ours

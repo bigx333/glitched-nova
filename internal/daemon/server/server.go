@@ -286,6 +286,7 @@ type Server struct {
 	// replyActionLocks serializes presses of one reply action.
 	replyActionLocks  *orchestrator.KeyedLock
 	subagentPeerLocks *orchestrator.KeyedLock
+	oldCrewHosts      sync.Map // Machines that the log has as too old for joinFrom.
 	moves sync.Map // threads that are being moved, to the name of the machine they go to
 	placements        *placements
 	hubManages        atomic.Bool // a hub made this machine, see onManagedSandbox

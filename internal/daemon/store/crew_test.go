@@ -239,3 +239,85 @@ func TestReturnCrewReport(t *testing.T) {
 	}
 	give("to thr_starter", true, 0) // The Captain has it.
 }
+
+func TestCrewChangesOnlyFromTheCaptainsNamed(t *testing.T) {
+	ctx := t.Context()
+	s := openTestStore(t)
+	create := func(p protocol.ThreadCreateParams) string {
+		t.Helper()
+		p.Title = "Thread"
+		th, err := s.CreateThread(ctx, p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return th.ID
+	}
+	captain, free := create(protocol.ThreadCreateParams{Kind: protocol.ThreadKindCaptain}), create(protocol.ThreadCreateParams{})
+	mate := create(protocol.ThreadCreateParams{CaptainID: captain})
+	kirk, picard := CrewCaptain{CaptainID: "thr_kirk"}, CrewCaptain{CaptainID: "thr_picard"}
+	for _, c := range []struct {
+		what string
+		err  error
+		want error
+	}{
+		{"a Captain", s.JoinCrew(ctx, captain, kirk, "", kirk.CaptainID), ErrConflict},
+		{"crew of a Captain here", s.JoinCrew(ctx, mate, kirk, "", kirk.CaptainID), ErrConflict},
+		{"a free thread", s.JoinCrew(ctx, free, kirk, "", kirk.CaptainID), nil},
+		{"its own crew", s.JoinCrew(ctx, free, kirk, "", kirk.CaptainID), nil},
+		{"crew of a Captain elsewhere", s.JoinCrew(ctx, free, picard, "", picard.CaptainID), ErrConflict},
+		{"the same for a Captain here", s.AddCaptainCrew(ctx, captain, free, "", captain), ErrConflict},
+		{"a named former Captain", s.JoinCrew(ctx, free, picard, kirk.CaptainID), nil},
+		{"removal by a former Captain", s.RemoveCaptainCrew(ctx, kirk.CaptainID, free), ErrNotFound},
+		{"a move from a former Captain", s.MoveCaptainCrew(ctx, protocol.CaptainCrewMoveParams{ThreadID: free, FromCaptainID: kirk.CaptainID, ToCaptainID: captain}), ErrNotFound},
+		{"a move from its Captain elsewhere", s.MoveCaptainCrew(ctx, protocol.CaptainCrewMoveParams{ThreadID: free, FromCaptainID: picard.CaptainID, ToCaptainID: captain}), nil},
+		{"any Captain, for the user", s.JoinCrew(ctx, mate, kirk), nil},
+		{"no thread", s.JoinCrew(ctx, "thr_none", kirk, ""), ErrNotFound},
+	} {
+		if !errors.Is(c.err, c.want) {
+			t.Errorf("%s: got %v, want %v", c.what, c.err, c.want)
+		}
+	}
+	for id, want := range map[string]string{free: captain, mate: kirk.CaptainID, captain: ""} {
+		if th, err := s.GetThread(ctx, id); err != nil || th.CaptainID != want {
+			t.Errorf("the Captain of %s = %q, %v, want %q", id, th.CaptainID, err, want)
+		}
+	}
+}
+
+// The latest wish of the hub counts, and gives no rights until the machine agrees.
+func TestCrewLinksSayWhatTheHubWants(t *testing.T) {
+	ctx := t.Context()
+	s := openTestStore(t)
+	to := func(captainID string) CrewLink {
+		return CrewLink{ThreadID: "thr_painter", HostID: "vm", CaptainID: captainID}
+	}
+	want := func(when string, err error, captainID, replaces string, leaving bool) CrewLink {
+		t.Helper()
+		l, lerr := s.LastCrewLink(ctx, "thr_painter")
+		if err != nil || lerr != nil || l.CaptainID != captainID || l.Replaces != replaces || l.Leaving != leaving {
+			t.Errorf("%s: %v; link = %+v, %v", when, err, l, lerr)
+		}
+		if active, err := s.CrewLink(ctx, "thr_painter"); (err == nil) != (replaces == "" && !leaving) || err == nil && !active.Active() {
+			t.Errorf("%s: active link = %+v, %v", when, active, err)
+		}
+		return l
+	}
+	wish := want("wanted by an agent", s.WantCrewLink(ctx, to("kirk"), true), "kirk", `["","kirk"]`, false)
+	want("wanted by the user too", s.WantCrewLink(ctx, to("kirk"), false), "kirk", "*", false)
+	want("a refusal of the agent's wish", s.DropCrewLink(ctx, wish), "kirk", "*", false)
+	want("agreed", s.AgreeCrewLink(ctx, to("kirk")), "kirk", "", false)
+	want("wanted again by an agent", s.WantCrewLink(ctx, to("kirk"), true), "kirk", "", false)
+	if err := s.WantCrewLink(ctx, to("picard"), true); !errors.Is(err, ErrConflict) {
+		t.Errorf("an agent takes it out of a crew: %v", err)
+	}
+	want("removed", s.LeaveCrewLink(ctx, "thr_painter", "kirk"), "kirk", "", true)
+	if err := s.AgreeCrewLink(ctx, to("kirk")); !errors.Is(err, ErrConflict) {
+		t.Errorf("an answer after the removal: %v", err)
+	}
+	want("wanted by another agent", s.WantCrewLink(ctx, to("picard"), true), "picard", `["","picard","kirk"]`, false)
+	if err := s.WantCrewLink(ctx, to("kirk"), true); !errors.Is(err, ErrConflict) {
+		t.Errorf("an agent takes it from a crew that it is about to join: %v", err)
+	}
+	want("removed before it joined", s.LeaveCrewLink(ctx, "thr_painter", "picard"), "picard", "", true)
+	want("wanted by the user", s.WantCrewLink(ctx, to("kirk"), false), "kirk", "*", false)
+}

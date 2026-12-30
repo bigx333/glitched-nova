@@ -36,6 +36,25 @@ type peerCrewRequest struct {
 	Leave   *peerCrewMember    `json:"leave,omitempty"`   // take it away again
 	Captain *store.CrewCaptain `json:"captain,omitempty"` // what is true of it now
 	Deliver []store.CrewReport `json:"deliver,omitempty"` // to threads there
+
+	// JoinFrom is Join only if the thread's Captain is one of From. An older
+	// machine doesn't know it and refuses the empty request that it sees.
+	JoinFrom *peerCrewJoin `json:"joinFrom,omitempty"`
+}
+
+type peerCrewJoin struct {
+	peerCrewMember
+	From []string `json:"from"` // "" is none
+}
+
+// joinCrewRequest has a machine give a thread there a Captain, if its Captain is
+// one of from. Without from it does so in any case, which only the user may ask for.
+func joinCrewRequest(threadID string, captain store.CrewCaptain, from []string) peerCrewRequest {
+	member := peerCrewMember{ThreadID: threadID, Captain: captain}
+	if len(from) == 0 {
+		return peerCrewRequest{Join: &member}
+	}
+	return peerCrewRequest{JoinFrom: &peerCrewJoin{member, from}}
 }
 
 type peerCrewCreate struct {
@@ -106,6 +125,15 @@ func (s *Server) handleCrewPeer(ctx context.Context, req protocol.Request) (any,
 		return peerCrewResponse{Thread: &th}, nil
 	case p.Join != nil:
 		changed, err = p.Join.ThreadID, s.store.JoinCrew(ctx, p.Join.ThreadID, p.Join.Captain)
+	case p.JoinFrom != nil:
+		j := p.JoinFrom
+		if len(j.From) == 0 {
+			return nil, store.ErrInvalidInput
+		}
+		if err := s.refuseCrewHere(ctx, j.Captain.CaptainID); err != nil {
+			return nil, err
+		}
+		changed, err = j.ThreadID, s.store.JoinCrew(ctx, j.ThreadID, j.Captain, j.From...)
 	case p.Leave != nil:
 		changed, err = p.Leave.ThreadID, s.store.RemoveCaptainCrew(ctx, p.Leave.Captain.CaptainID, p.Leave.ThreadID)
 	case p.Captain != nil:
@@ -291,8 +319,10 @@ func (s *Server) sendCrewRules(ctx context.Context, threadID, hostID string) {
 	}
 }
 
-// joinCrewElsewhere makes a thread on another machine crew of a Captain here.
-func (s *Server) joinCrewElsewhere(ctx context.Context, captainID, threadID, hostID string) error {
+// joinCrewElsewhere makes a thread on another machine crew of a Captain here, but
+// if free, only one that is in no other crew. The hub writes down first what it
+// wants. If the machine doesn't answer, the collections there go on asking.
+func (s *Server) joinCrewElsewhere(ctx context.Context, captainID, threadID, hostID string, free bool) error {
 	captain, err := s.captain(ctx, captainID)
 	if err != nil {
 		return err
@@ -315,31 +345,56 @@ func (s *Server) joinCrewElsewhere(ctx context.Context, captainID, threadID, hos
 	if err != nil {
 		return err
 	}
-	// A collection between the two would find crew that the hub doesn't know.
+	link := store.CrewLink{ThreadID: threadID, HostID: hostID, CaptainID: captainID, Title: th.Title, Archived: th.Archived}
+	if err := s.store.WantCrewLink(ctx, link, free); err != nil {
+		return err
+	}
 	defer s.subagentPeerLocks.Lock("crew:" + hostID)()
-	// Without an answer from the machine, the thread may have joined there all the
-	// same. A link that is leaving makes it leave again, but keeps its reports.
-	link := store.CrewLink{ThreadID: threadID, HostID: hostID, CaptainID: captainID, Title: th.Title, Archived: th.Archived, Leaving: true}
-	if _, err := s.store.CrewLink(ctx, threadID); errors.Is(err, store.ErrNotFound) {
-		if err := s.store.SaveCrewLink(ctx, link); err != nil {
+	if link, err = s.store.LastCrewLink(ctx, threadID); err != nil {
+		return err
+	}
+	if link.Leaving || link.CaptainID != captainID || link.HostID != hostID {
+		return fmt.Errorf("%w: the thread was taken out of the crew meanwhile", store.ErrConflict)
+	}
+	if link.Replaces != "" { // Else a collection was faster.
+		joinCtx, cancel := context.WithTimeout(ctx, time.Minute)
+		defer cancel()
+		if err := s.askForCrew(joinCtx, link, func(req peerCrewRequest) error {
+			return s.callCrewHost(joinCtx, hostID, methodCrewPeer, req, nil)
+		}); err != nil {
 			return err
 		}
-	} else if err != nil {
-		return err
-	}
-	join := peerCrewMember{ThreadID: threadID, Captain: s.crewCaptain(ctx, captain, "")}
-	joinCtx, cancel := context.WithTimeout(ctx, time.Minute)
-	defer cancel()
-	if err := s.callCrewHost(joinCtx, hostID, methodCrewPeer, peerCrewRequest{Join: &join}, nil); err != nil {
-		return err
-	}
-	link.Leaving = false
-	if err := s.store.SaveCrewLink(ctx, link); err != nil {
-		return err
 	}
 	s.engine.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, captainID, protocol.HintScopes{ThreadID: captainID})
 	return nil
 }
+
+// askForCrew has a machine do what the hub wants by l, which it hasn't agreed to.
+// If it refuses, the hub no longer wants it.
+func (s *Server) askForCrew(ctx context.Context, l store.CrewLink, call func(peerCrewRequest) error) error {
+	after := context.WithoutCancel(ctx) // The machine may use up the time.
+	captain, err := s.captain(ctx, l.CaptainID)
+	if errors.Is(err, store.ErrNotFound) {
+		return cmp.Or(s.store.LeaveCrewLink(after, l.ThreadID, l.CaptainID), err)
+	} else if err != nil {
+		return err
+	}
+	if err = call(joinCrewRequest(l.ThreadID, s.crewCaptain(ctx, captain, l.ParentThreadID), l.From())); err == nil {
+		return s.store.AgreeCrewLink(after, l)
+	}
+	switch code := mapRPCError(err).Code; {
+	case errors.Is(err, hosts.ErrNotSent):
+	case code == protocol.ErrCodeInvalidRequest && l.From() != nil:
+		err = refuse(code, "%s runs an older Nova that can't tell whether the thread is free. Update it first.", s.machineName(ctx, l.HostID))
+		return cmp.Or(s.store.DropCrewLink(after, l), err)
+	case code == protocol.ErrCodeNotFound, code == protocol.ErrCodeConflict, code == protocol.ErrCodeForbidden, code == protocol.ErrCodeInvalidRequest:
+		return cmp.Or(s.store.DropCrewLink(after, l), err)
+	}
+	log.Printf("crew thread %s: join on %s: %v", l.ThreadID, l.HostID, err)
+	return errCrewUnanswered
+}
+
+var errCrewUnanswered = protocol.NewRPCError(protocol.ErrCodeUnavailable, "The machine didn't answer. The thread joins the crew when it does.", false)
 
 // leaveCrewElsewhere undoes the link. Its machine is told now, or by the next
 // collection there.
@@ -355,24 +410,30 @@ func (s *Server) leaveCrewElsewhere(ctx context.Context, link store.CrewLink) er
 }
 
 func (s *Server) tellCrewToLeave(ctx context.Context, hostID string, l store.CrewLink) {
-	s.correctCrew(ctx, hostID, peerCrewRequest{Leave: &peerCrewMember{ThreadID: l.ThreadID, Captain: store.CrewCaptain{CaptainID: l.CaptainID}}})
+	_ = s.correctCrew(ctx, hostID, peerCrewRequest{Leave: &peerCrewMember{ThreadID: l.ThreadID, Captain: store.CrewCaptain{CaptainID: l.CaptainID}}})
 }
 
 // correctCrew tells a machine whose crew a thread there is. It wakes no machine:
 // one that sleeps by now is told after a later collection.
-func (s *Server) correctCrew(ctx context.Context, hostID string, req peerCrewRequest) {
+func (s *Server) correctCrew(ctx context.Context, hostID string, req peerCrewRequest) error {
 	if !s.isRemoteHost(hostID) {
-		_ = s.callCrewHost(ctx, hostID, methodCrewPeer, req, nil)
-	} else if cli, err := s.hosts.NoWakePeerClient(ctx, hostID); err == nil && cli != nil {
-		_ = cli.Call(ctx, methodCrewPeer, req, nil)
+		return s.callCrewHost(ctx, hostID, methodCrewPeer, req, nil)
 	}
+	cli, err := s.hosts.NoWakePeerClient(ctx, hostID)
+	if err != nil || cli == nil {
+		return cmp.Or(err, hosts.ErrNotSent)
+	}
+	return cli.Call(ctx, methodCrewPeer, req, nil)
 }
 
 // releaseCrew lets go of all crew elsewhere of a Captain that is no more.
 func (s *Server) releaseCrew(ctx context.Context, captainID string) {
 	s.launches.dismissCrewOf(captainID)
-	for _, l := range s.crewNames(ctx, captainID) {
-		_ = s.leaveCrewElsewhere(ctx, l)
+	links, _ := s.store.AllCrewLinks(ctx)
+	for _, l := range links {
+		if l.CaptainID == captainID && !l.Leaving {
+			_ = s.leaveCrewElsewhere(ctx, l)
+		}
 	}
 }
 
@@ -495,6 +556,19 @@ func (s *Server) collectCrewLocked(ctx context.Context, hostID string) (found, s
 		id := r.ID
 		was, had := before[r.ThreadID]
 		is, has := links[r.ThreadID]
+		// One to a Captain that the hub doesn't have the thread with goes to the one
+		// that it does, or did.
+		l := cmp.Or(is, was)
+		if l.Replaces != "" {
+			continue // Whose crew it is isn't settled.
+		}
+		if l.Leaving || slices.ContainsFunc(res.Threads, func(t store.CrewLink) bool {
+			return t.ThreadID == r.ThreadID && t.CaptainID == r.TargetID
+		}) {
+			if _, err := s.captain(ctx, r.TargetID); err == nil && l.CaptainID != "" && r.TargetID != l.ParentThreadID {
+				r.TargetID = l.CaptainID
+			}
+		}
 		if mayReport(was, had, r.TargetID) || mayReport(is, has, r.TargetID) {
 			if !mayReport(is, has, r.TargetID) {
 				is = was
@@ -519,8 +593,8 @@ func (s *Server) collectCrewLocked(ctx context.Context, hostID string) (found, s
 			allowed = append(allowed, r)
 		} else if slices.ContainsFunc(res.Threads, func(t store.CrewLink) bool {
 			return t.ThreadID == r.ThreadID && (!has || is.CaptainID != t.CaptainID)
-		}) {
-			continue // The next collection settles whose crew it is.
+		}) || !s.knowsTarget(ctx, r.TargetID) {
+			continue // The next collection settles whose crew it is, or another hub does.
 		}
 		ids = append(ids, id)
 	}
@@ -528,6 +602,14 @@ func (s *Server) collectCrewLocked(ctx context.Context, hostID string) (found, s
 		return len(res.Reports), 0, err
 	}
 	return len(res.Reports), len(ids), call(crewCollectRequest{Confirm: ids}, nil)
+}
+
+// knowsTarget reports whether a refused report is for a thread that the hub knows,
+// if only as deleted. Of others it can't tell that nobody waits for the report.
+func (s *Server) knowsTarget(ctx context.Context, threadID string) bool {
+	_, noThread := s.captain(ctx, threadID)
+	_, noLink := s.store.LastCrewLink(ctx, threadID)
+	return noThread == nil || noLink == nil || s.store.ThreadDeleted(threadID)
 }
 
 func (s *Server) crewLinksByThread(ctx context.Context, hostID string) (map[string]store.CrewLink, error) {
@@ -550,28 +632,59 @@ func (s *Server) syncCrewLinks(ctx context.Context, hostID string, res crewColle
 	if err != nil {
 		return nil, err
 	}
-	captains := map[string]bool{}
-	for _, l := range links {
-		if !l.Leaving {
+	changed, there, captains := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	for id, l := range links {
+		if !l.Leaving && l.Replaces != "" {
+			if err := s.askForCrew(ctx, l, func(req peerCrewRequest) error { return s.correctCrew(ctx, hostID, req) }); err == nil {
+				l.Replaces, changed[l.CaptainID] = "", true
+				links[id] = l
+			} else if err != errCrewUnanswered {
+				s.tellCaptainOfRefusal(ctx, l, err)
+				delete(links, id)
+			}
+		}
+		if l.Active() {
 			captains[l.CaptainID] = true
 		}
 	}
-	changed, there := map[string]bool{}, map[string]bool{}
+	// Its last reports have to be stored before a link goes.
+	pending := func(threadID string) bool {
+		return len(res.Reports) >= store.CrewNewsLimit || slices.ContainsFunc(res.Reports, func(r store.CrewReport) bool { return r.ThreadID == threadID })
+	}
 	for _, t := range res.Threads {
 		there[t.ThreadID] = true
 		l, known := links[t.ThreadID]
+		if known && l.Leaving && l.CaptainID != t.CaptainID && l == before[t.ThreadID] && !pending(t.ThreadID) {
+			// It has left. The hub has no record of the crew that it is in now.
+			if err := s.store.DropCrewLink(ctx, l); err != nil {
+				return nil, err
+			}
+			delete(links, t.ThreadID)
+			known = false
+		}
+		_, err := s.captain(ctx, t.CaptainID)
 		switch {
 		case s.launches.stoppedCrew(t.ThreadID):
 			s.dropStoppedCrew(t.ThreadID)
-		case known && l.CaptainID != t.CaptainID:
-			// Also one that leaves: its reports go to the right Captain with it.
-			if captain, err := s.captain(ctx, l.CaptainID); err == nil {
-				s.correctCrew(ctx, hostID, peerCrewRequest{Join: &peerCrewMember{ThreadID: t.ThreadID, Captain: s.crewCaptain(ctx, captain, l.ParentThreadID)}})
-			} else if l.Leaving {
+		case before[t.ThreadID].Replaces != "", known && l.Replaces != "":
+			// The list may be from before the machine agreed.
+		case known && l.Leaving:
+			if l.CaptainID == t.CaptainID {
 				s.tellCrewToLeave(ctx, hostID, t)
 			}
-		case known && l.Leaving, !known && !captains[t.CaptainID]:
-			s.tellCrewToLeave(ctx, hostID, t)
+		case known && l.CaptainID != t.CaptainID:
+			if captain, err := s.captain(ctx, l.CaptainID); err == nil {
+				err = s.correctCrew(ctx, hostID, joinCrewRequest(t.ThreadID, s.crewCaptain(ctx, captain, l.ParentThreadID), []string{t.CaptainID}))
+				if err != nil && mapRPCError(err).Code == protocol.ErrCodeInvalidRequest {
+					if _, told := s.oldCrewHosts.LoadOrStore(hostID, true); !told {
+						log.Printf("crew on %s: its Nova is too old to correct whose crew a thread there is. Update it.", hostID)
+					}
+				}
+			}
+		case !known && !captains[t.CaptainID]:
+			if err == nil { // Else it can be a Captain of another hub.
+				s.tellCrewToLeave(ctx, hostID, t)
+			}
 		case known:
 			if !l.Starting && (l.Title != t.Title || l.Archived != t.Archived) {
 				l.Title, l.Archived = t.Title, t.Archived
@@ -586,7 +699,7 @@ func (s *Server) syncCrewLinks(ctx context.Context, hostID string, res crewColle
 			if owner := s.resolveThreadHost(ctx, t.ThreadID); owner != hostID && (owner != "" || s.isRemoteHost(hostID)) {
 				continue
 			}
-			if parent, ok := links[t.ParentThreadID]; !ok || parent.Leaving || parent.CaptainID != t.CaptainID {
+			if parent, ok := links[t.ParentThreadID]; !ok || !parent.Active() || parent.CaptainID != t.CaptainID {
 				t.ParentThreadID = t.CaptainID
 			}
 			t.HostID = hostID
@@ -597,15 +710,15 @@ func (s *Server) syncCrewLinks(ctx context.Context, hostID string, res crewColle
 		}
 	}
 	for id, l := range links {
-		if len(res.Reports) > 0 {
-			break // Its last reports have to be stored first.
+		if pending(id) {
+			continue
 		}
 		// Its machine may still be making it for a hub that is gone. A link from
 		// the future is from a clock that was wrong, so it says nothing.
 		if age := time.Since(l.CreatedAt); !l.Leaving && age >= 0 && age < crewCreateLimit {
 			continue
 		}
-		if old, ok := before[id]; ok && !there[id] && !old.Starting && old.Leaving == l.Leaving && old.CaptainID == l.CaptainID {
+		if old, ok := before[id]; ok && !there[id] && !old.Starting && old.Leaving == l.Leaving && old.Replaces == l.Replaces && old.CaptainID == l.CaptainID {
 			if err := s.store.DropCrewLink(ctx, l); err != nil {
 				return nil, err
 			}
@@ -617,6 +730,15 @@ func (s *Server) syncCrewLinks(ctx context.Context, hostID string, res crewColle
 		s.engine.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, id, protocol.HintScopes{ThreadID: id})
 	}
 	return links, nil
+}
+
+// tellCaptainOfRefusal stores the news that a thread won't join after all.
+func (s *Server) tellCaptainOfRefusal(ctx context.Context, l store.CrewLink, err error) {
+	raw, _ := json.Marshal(orchestrator.CrewReportPayload{Message: &protocol.ThreadNotifyParams{
+		FromTitle: l.Title, State: "failed", Summary: "This thread didn't join the crew: " + mapRPCError(err).Message,
+	}})
+	now := time.Now()
+	_ = s.store.ReceiveCrewReports(ctx, []store.CrewReport{{ID: fmt.Sprintf("join:%s@%d", l.ThreadID, now.UnixNano()), ThreadID: l.ThreadID, TargetID: l.CaptainID, Payload: raw, CreatedAt: now}})
 }
 
 // captainInstead returns the Captain to tell if the crew thread that r is for can't be.

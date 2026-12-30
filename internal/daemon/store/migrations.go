@@ -1350,6 +1350,11 @@ var schemaMigrations = []Migration{
 			`CREATE INDEX IF NOT EXISTS idx_project_copies_project ON project_copies(project_id)`,
 		},
 	},
+	{
+		Version:    36,
+		Name:       "crew_links_replaces",
+		Statements: []string{`ALTER TABLE crew_links ADD COLUMN replaces TEXT NOT NULL DEFAULT ''`},
+	},
 }
 
 func (s *Store) migrate(ctx context.Context) error {

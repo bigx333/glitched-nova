@@ -2944,7 +2944,6 @@ func (e *Engine) SpawnCrewThread(ctx context.Context, captainID string, p protoc
 	if err != nil {
 		return protocol.Thread{}, err
 	}
-	_ = e.store.AddCaptainCrew(ctx, captain.ID, child.ID)
 	e.EmitHint(ctx, protocol.TableThreads, protocol.HintInsert, child.ID, protocol.HintScopes{
 		ProjectID:    child.ProjectID,
 		ThreadID:     child.ID,

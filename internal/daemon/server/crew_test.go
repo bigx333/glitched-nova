@@ -1168,7 +1168,7 @@ func TestJoiningWithoutAnAnswerKeepsReports(t *testing.T) {
 		INSERT INTO crew_outbox (id, thread_id, target_id, payload_json, created_at) VALUES ('eager', NEW.thread_id, NEW.captain_id, '{"message":{"summary":"Already at work"}}', 1); END`}}); err != nil {
 		t.Fatal(err)
 	}
-	const broken = `WHEN NEW.leaving = 0 BEGIN SELECT RAISE(ABORT, 'broken'); END`
+	const broken = `WHEN NEW.leaving = 0 AND NEW.replaces = '' BEGIN SELECT RAISE(ABORT, 'broken'); END`
 	if _, err := f.hub.Store().WriteTx(ctx, []sqlite.Statement{
 		{SQL: `CREATE TRIGGER broken_insert BEFORE INSERT ON crew_links ` + broken}, {SQL: `CREATE TRIGGER broken_update BEFORE UPDATE ON crew_links ` + broken},
 	}); err != nil {

@@ -176,7 +176,7 @@ func (s *Server) issueCaptains(ctx context.Context, hostID string) ([]string, er
 	}
 	links, err := s.store.CrewLinksOn(ctx, hostID)
 	for _, l := range links {
-		if l.ByHub {
+		if l.ByHub && l.Active() {
 			ids = append(ids, l.CaptainID)
 		}
 	}
