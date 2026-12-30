@@ -336,6 +336,10 @@ func TestKeptSteerOfAnAgentLeavesTheTurnWhole(t *testing.T) {
 					return len(steers) == 1 && strings.Contains(steers[0].Text, "Use more red")
 				})
 			}
+			waitUntil(t, "the answer", func() bool {
+				msgs, err := h.peer.Store().ListMessages(ctx, protocol.MessageListParams{ThreadID: h.thread})
+				return err == nil && slices.ContainsFunc(msgs.Messages, func(m protocol.Message) bool { return m.Role == protocol.RoleAssistant })
+			})
 			msgs, err := h.peer.Store().ListMessages(ctx, protocol.MessageListParams{ThreadID: h.thread})
 			answers, runs := 0, map[string]bool{}
 			for _, m := range msgs.Messages {
