@@ -3,6 +3,7 @@ package mobile
 import (
 	"cmp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/egoist/mygo"
@@ -99,15 +100,23 @@ func renderMoreTab(st *state.AppState, s *Shell) {
 			Style(style.Width(style.Fill), style.Height(style.Fill)).
 			Children(func() {
 				ui.Column().Style(style.Width(style.Fill), style.Padding(12, ScreenMargin, 36, ScreenMargin), style.Gap(GroupGap)).Children(func() {
-					renderMoreList(s)
+					renderMoreList(st, s)
 				})
 			})
 	})
 }
 
-func renderMoreList(s *Shell) {
+func renderMoreList(st *state.AppState, s *Shell) {
 	row := func(key, title, icon string) {
-		GroupRow("more-"+key, GroupRowSpec{Leading: func() { IconTile(icon, nil) }, Title: title, Chevron: true}).OnClick(func() {
+		spec := GroupRowSpec{Leading: func() { IconTile(icon, nil) }, Title: title, Chevron: true}
+		if key == pullsPage {
+			_ = st.Track(state.DomainData)
+			if n := st.OpenPullsCount(); n > 0 {
+				spec.Value = strconv.Itoa(n)
+				spec.AccessLabel = title + ", " + spec.Value + " open"
+			}
+		}
+		GroupRow("more-"+key, spec).OnClick(func() {
 			mygo.Haptics.Selection()
 			s.openPage(key, "")
 		})

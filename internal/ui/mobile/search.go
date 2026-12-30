@@ -114,10 +114,7 @@ func (s *Shell) resultOpener(st *state.AppState, it shell.PaletteItem) func() {
 	case state.RouteIssues:
 		return func() { s.openTab(TabIssues) }
 	case state.RouteIssueDetail:
-		return func() {
-			s.openTab(TabIssues)
-			s.issues.open.Set(r.ID)
-		}
+		return func() { s.openIssue(r.ID) }
 	case state.RoutePullDetail:
 		return page(pullsPage, r.ID)
 	case state.RouteSettings:

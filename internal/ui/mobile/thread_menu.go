@@ -143,6 +143,8 @@ func threadMenuRows(st *state.AppState, s *Shell, th protocol.Thread) []threadMe
 		rows = append(rows, threadMenuRow{key: "files", title: "Files", icon: "folder", do: func() { s.openFiles(id) }})
 	}
 	rows = append(rows, threadMenuRow{key: "artifacts", title: "Artifacts", icon: "photo", do: func() { s.openPage(artifactsPage, id) }})
+	rows = append(rows, threadMenuRow{key: "todos", title: "To-dos", icon: "checklist", do: func() { s.openTodos(st, id) }})
+	rows = append(rows, threadMenuRow{key: "linked", title: "Pull requests & issues", icon: "arrow.triangle.pull", do: func() { s.openPage(linkedPage, id) }})
 	rows = append(rows, threadMenuRow{key: "rename", title: "Rename…", icon: "square.and.pencil", more: func() *threadMenuPage {
 		return &threadMenuPage{title: "Rename", rename: &th}
 	}})
@@ -167,6 +169,9 @@ func threadMenuRows(st *state.AppState, s *Shell, th protocol.Thread) []threadMe
 			rows = append(rows, threadMenuRow{key: "settle", title: "Mark settled", svg: theme.GlitchedSVG("check-circle"), do: func() { settleMobileThread(st, id) }})
 		}
 		rows = append(rows, threadMenuRow{key: "project", title: "Move to Project", icon: "folder", more: func() *threadMenuPage { return moveToProjectPage(st, th) }})
+		if len(st.Folders) > 0 {
+			rows = append(rows, threadMenuRow{key: "folder", title: "Move to Folder", icon: "folder", more: func() *threadMenuPage { return moveToFolderPage(st, th) }})
+		}
 	}
 	if st.CanMakeCaptain(th) {
 		rows = append(rows, threadMenuRow{key: "make-captain", title: "Make Captain", icon: "sparkles", do: func() { st.ConfirmMakeCaptain(run, id) }})
@@ -228,6 +233,20 @@ func moveToProjectPage(st *state.AppState, th protocol.Thread) *threadMenuPage {
 	pg.rows = append(pg.rows, threadMenuRow{key: "scratch", title: "Scratch (no project)", icon: "folder", checked: th.ProjectID == "", do: func() {
 		st.MoveThreadToProject(run, th.ID, "", "scratch", "")
 	}})
+	return pg
+}
+
+func moveToFolderPage(st *state.AppState, th protocol.Thread) *threadMenuPage {
+	pg := &threadMenuPage{title: "Move to Folder"}
+	row := func(id, name string) {
+		pg.rows = append(pg.rows, threadMenuRow{key: "folder-" + id, title: name, icon: "folder", checked: th.FolderID == id, do: func() {
+			st.MoveThreadToFolder(phoneRunCall(st), th.ID, id)
+		}})
+	}
+	for _, f := range st.Folders {
+		row(f.ID, f.Name)
+	}
+	row("", "Unfiled")
 	return pg
 }
 

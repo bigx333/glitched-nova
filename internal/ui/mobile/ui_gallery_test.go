@@ -404,6 +404,33 @@ func pullScenes() []mobileScene {
 			return func(g *mobileGallery) { g.sh.scroll.ScrollTo(0, y); g.settle(); g.sh.scroll.ScrollTo(0, y) }
 		}
 		scene("list", "", nil)
+		scene("artifacts", first, func(g *mobileGallery) {
+			g.st.Backend = &pullFilesHub{phonePullHub: g.st.Backend.(*phonePullHub)}
+			g.sh.openPage(pullsPage, "")
+			g.settle()
+			g.sh.openPage(pullsPage, first)
+			g.settle()
+			g.sh.scroll.ScrollTo(0, 500)
+		})
+		linked := func(closed bool) func(*mobileGallery) {
+			return func(g *mobileGallery) {
+				g.st.Pulls[1].LinkedThreadID, g.st.Pulls[3].LinkedThreadID = galChat, galChat
+				g.st.Issues, g.st.IssueStates = phoneIssues(), phoneIssueStates()
+				g.st.Issues[0].LinkedThreadIDs = []string{galChat}
+				g.sh.openPage(linkedPage, galChat)
+				g.settle()
+				if closed {
+					g.tap("Show 1 merged/closed")
+				}
+			}
+		}
+		scene("linked", "", linked(false))
+		scene("linked-closed", "", linked(true))
+		scene("linked-none", "", func(g *mobileGallery) { g.sh.openPage(linkedPage, galWorking) })
+		scene("more", "", func(g *mobileGallery) {
+			g.st.Issues, g.st.IssueStates = phoneIssues(), phoneIssueStates()
+			g.sh.openTab(TabMore)
+		})
 		scene("list-all", "", func(g *mobileGallery) { perHub(g.sh, newPullsUI).Filter.Set(pulls.FilterAll) })
 		scene("one", first, nil)
 		scene("one-checks", first, scroll(700))
@@ -719,6 +746,28 @@ func threadMenuScenes() []mobileScene {
 			tap("Rename…")(g)
 			g.tt.SetInsets(47, 0, 336, 0)
 			g.settle()
+		})
+		folders := func(then func(*mobileGallery)) func(*mobileGallery) {
+			return func(g *mobileGallery) {
+				g.st.Folders = []protocol.Folder{{ID: "f1", Name: "Release"}, {ID: "f2", Name: "Things to look at once the next version is out"}}
+				then(g)
+			}
+		}
+		scene("folder", galWorking, folders(tap("Move to Folder")))
+		scene("todos", galWorking, func(g *mobileGallery) { g.showTodos(galWorking, galTodos(4), true) })
+		scene("todos-first", galWorking, func(g *mobileGallery) { g.showTodos(galWorking, nil, true) })
+		scene("asleep", galWorking, func(g *mobileGallery) {
+			seedGalPlaces(g.st)
+			for i := range g.st.Hosts {
+				if sb := g.st.Hosts[i].Sandbox; sb != nil {
+					sb.SandboxState = "stopped"
+				}
+			}
+			for i := range g.st.Sandboxes {
+				g.st.Sandboxes[i].State = "stopped"
+			}
+			g.sh.ActiveThreadID, g.sh.ActiveTab = "", TabAgents
+			g.sh.Sync()
 		})
 		scene("project", galWorking, tap("Move to Project"))
 		scene("host", galWorking, tap("Move to Machine / Sandbox"))

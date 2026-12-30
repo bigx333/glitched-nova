@@ -13,6 +13,7 @@ import (
 	umobile "github.com/egoist/mygo/ui/mobile"
 
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/artifacts"
 	"glitched-nova/internal/ui/markdown"
 	"glitched-nova/internal/ui/prcontrols"
 	"glitched-nova/internal/ui/pulls"
@@ -30,7 +31,7 @@ type pullPart struct {
 }
 
 func pullParts(pr *protocol.PullRequest, comments int) []pullPart {
-	out := []pullPart{{kind: "head", key: "head"}, {kind: "facts", key: "facts"}, {kind: "body", key: "body"}, {kind: "checks", key: "checks"}}
+	out := []pullPart{{kind: "head", key: "head"}, {kind: "facts", key: "facts"}, {kind: "body", key: "body"}, {kind: "artifacts", key: "artifacts"}, {kind: "checks", key: "checks"}}
 	several := func(kind string, n int) {
 		for i := range n {
 			out = append(out, pullPart{kind: kind, key: kind + strconv.Itoa(i), i: i, first: i == 0, last: i == n-1})
@@ -65,13 +66,18 @@ func renderPull(st *state.AppState, s *Shell, ps *pullsUI, id string) {
 		return nil
 	}, slices.Equal)
 	ui.Show(func() bool { return pull() != nil }, func() {
+		// Made here, so that scrolling away from them doesn't drop them.
+		var files *artifacts.List
+		if q, ok := artifacts.OfPull(ui.Untrack(pull)); ok {
+			files = artifacts.NewList(st, q)
+		}
 		ui.Column().Key("mobile-pull").Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
 			ui.Box().Style(style.Grow(1), style.Basis(0), style.Width(style.Fill)).Children(func() {
 				ui.List(parts.Get, func(p pullPart) string { return p.key }, func(p pullPart, _ ui.ListRow) {
 					ui.Dynamic(func() {
 						_ = ps.CommentsRev.Get()
 						if pr := pull(); pr != nil {
-							renderPullPart(st, s, ps, pr, p)
+							renderPullPart(st, s, ps, pr, files, p)
 						}
 					})
 				}).Key("mobile-pull-scroll").TrackScroll(s.screenScroll(st)).
@@ -99,7 +105,7 @@ func renderPullMissing(st *state.AppState) {
 	EmptyState(theme.EmptyStateSpec{Icon: "arrow.triangle.pull", Title: "This pull request isn't here", Body: "The lists of this hub's projects don't have it."})
 }
 
-func renderPullPart(st *state.AppState, s *Shell, ps *pullsUI, pr *protocol.PullRequest, p pullPart) {
+func renderPullPart(st *state.AppState, s *Shell, ps *pullsUI, pr *protocol.PullRequest, files *artifacts.List, p pullPart) {
 	section := func(title string, n int) {
 		count := ""
 		if n > 0 {
@@ -129,6 +135,21 @@ func renderPullPart(st *state.AppState, s *Shell, ps *pullsUI, pr *protocol.Pull
 			})
 		} else {
 			Label(Body, "No description.", theme.Current().TextMuted)
+		}
+	case "artifacts":
+		if files == nil {
+			return
+		}
+		if why := files.Message.Get(); why != "" {
+			section("Artifacts", 0)
+			Notice(theme.ToneWarning, why)
+		} else if all := files.Items.Get(); len(all) > 0 {
+			section("Artifacts", len(all))
+			Group(func() {
+				for _, a := range all {
+					artifactRow(st, files, a, false)
+				}
+			})
 		}
 	case "checks":
 		section("CI checks", len(pr.Checks))

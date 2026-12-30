@@ -1,0 +1,158 @@
+package mobile
+
+import (
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+
+	"glitched-nova/internal/ui/pulls"
+	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/theme"
+)
+
+const linkedPage = "linked"
+
+func init() {
+	registerPage(phonePage{Key: linkedPage, Title: "Pull requests & issues", InThread: true, Render: renderLinkedPage})
+}
+
+// linkedItem is a row of the page: the heading of a part, a pull request, an
+// issue, the row that shows the merged ones, or why there is nothing.
+type linkedItem struct {
+	key, title, value string
+	kind              linkedKind
+	pull              pullItem
+	first, last       bool
+}
+
+type linkedKind uint8
+
+const (
+	linkedHead linkedKind = iota
+	linkedPull
+	linkedIssue
+	linkedClosed
+	linkedNone
+)
+
+func linkedItems(st *state.AppState, c *ui.Context, threadID string, showClosed bool) []linkedItem {
+	_ = st.Track(state.DomainData, state.DomainThreads)
+	var rows []linkedItem
+	open, closed := 0, 0
+	for _, lp := range st.LinkedPulls(threadID) {
+		if state.OpenPull(lp.PR.State) {
+			open++
+		} else if closed++; !showClosed {
+			continue
+		}
+		it := newPullItem(c, lp.PR, pulls.StateTone(theme.Current(), lp.PR).Solid)
+		it.meta = pulls.StateLabel(lp.PR) + " · " + it.meta
+		if lp.Source != nil {
+			it.where = threadDisplayTitle(*lp.Source) + " · " + it.where
+		}
+		rows = append(rows, linkedItem{key: it.key, kind: linkedPull, pull: it})
+	}
+	if closed > 0 {
+		toggle := linkedItem{key: "closed", kind: linkedClosed, title: fmt.Sprintf("Show %d merged/closed", closed)}
+		if showClosed {
+			toggle.title = "Hide merged/closed"
+		}
+		rows = slices.Insert(rows, open, toggle)
+	}
+	count := func(n int) string {
+		if n == 0 {
+			return ""
+		}
+		return strconv.Itoa(n)
+	}
+	part := func(key, title string, n int, none string, rows []linkedItem) []linkedItem {
+		out := []linkedItem{{key: key, title: title, value: count(n)}}
+		if len(rows) == 0 {
+			return append(out, linkedItem{key: key + "-none", kind: linkedNone, title: none})
+		}
+		rows[0].first, rows[len(rows)-1].last = true, true
+		return append(out, rows...)
+	}
+	none := "No pull requests linked to this thread."
+	switch ls := pulls.ListStateOf(st); {
+	case issuesOffline(st):
+		none = "Not connected to the hub."
+	case ls.Loading:
+		none = "Loading pull requests…"
+	case ls.Problem != "":
+		none = "Couldn't load all pull requests. " + ls.Problem
+	}
+	out := part("pulls", "Linked pull requests", open, none, rows)
+
+	var issues []linkedItem
+	for _, iss := range st.LinkedIssues(threadID) {
+		issues = append(issues, linkedItem{key: iss.ID, kind: linkedIssue, title: iss.Title, value: strings.Trim(iss.Code+" · "+state.IssueStateName(st.IssueStates, iss.StateID), " ·")})
+	}
+	return append(out, part("issues", "Linked issues", len(issues), "No issues linked to this thread.", issues)...)
+}
+
+// renderLinkedPage lists the pull requests and the issues of a thread, as the
+// desktop's Overview and Issue panes do.
+func renderLinkedPage(st *state.AppState, s *Shell, threadID string) {
+	c := ui.Current()
+	pulls.KeepListed(st)
+	showClosed, refreshing := ui.NewSignal(false), ui.NewSignal(false)
+	items := ui.NewMemoFunc(func() []linkedItem { return linkedItems(st, c, threadID, showClosed.Get()) }, slices.Equal)
+	asking := func() bool {
+		_ = st.Track(state.DomainData)
+		return pulls.ListStateOf(st).Asking
+	}
+	ui.Watch(asking, func(on, _ bool) {
+		if !on {
+			refreshing.Set(false)
+		}
+	})
+	ui.List(items.Get, func(it linkedItem) string { return strconv.Itoa(int(it.kind)) + it.key }, func(it linkedItem, _ ui.ListRow) {
+		renderLinkedItem(s, it, showClosed)
+	}).Key("mobile-linked-scroll").TrackScroll(s.screenScroll(st)).
+		PullToRefresh(refreshing, func() {
+			pulls.Refresh(st, c.Now())
+			refreshing.Set(ui.Untrack(asking))
+		}).
+		Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(0, ScreenMargin, 36, ScreenMargin))
+}
+
+func renderLinkedItem(s *Shell, it linkedItem, showClosed *ui.Signal[bool]) {
+	row := func(spec GroupRowSpec, do func()) {
+		cardRow(ui.Column(), it.first, it.last).Children(func() {
+			if !it.first {
+				theme.Divider().Style(style.Margin(0, 0, 0, ScreenMargin))
+			}
+			GroupRow("linked-"+it.key, spec).OnClick(func() {
+				mygo.Haptics.Selection()
+				do()
+			})
+		})
+	}
+	switch it.kind {
+	case linkedHead:
+		ui.Row().Style(style.Width(style.Fill), style.Padding(GroupGap, 0, 0, 0)).Children(func() {
+			SectionLabel(theme.SectionLabelSpec{Title: it.title, Count: it.value})
+		})
+	case linkedPull:
+		it.pull.first, it.pull.last = it.first, it.last
+		renderPullRow(it.pull, func() { s.openPage(pullsPage, it.pull.id) })
+	case linkedIssue:
+		row(GroupRowSpec{Leading: func() { IconTile("circle.inset.filled", nil) }, Title: it.title, Subtitle: it.value, Chevron: true}, func() { s.openIssue(it.key) })
+	case linkedClosed:
+		row(GroupRowSpec{Title: it.title}, func() { showClosed.Set(!showClosed.Peek()) })
+	case linkedNone:
+		Label(Meta, it.title, style.Color{}).Style(style.Width(style.Fill), style.Padding(0, 4))
+	}
+}
+
+// openIssue shows an issue over the Issues tab.
+func (s *Shell) openIssue(id string) {
+	s.openTab(TabIssues)
+	s.issues.open.Set(id)
+}
