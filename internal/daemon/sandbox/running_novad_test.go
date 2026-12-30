@@ -3,6 +3,7 @@ package sandbox
 import (
 	"context"
 	"errors"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -12,6 +13,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -46,13 +48,13 @@ func TestBootstrapKeepsARunningNovad(t *testing.T) {
 		name, state  string
 		installed    bool
 		takes        string // the token that the novad accepts
-		unready      int    // answers of /healthz before it is ready
+		unready      int32  // answers of /healthz before it is ready
 		launch, fail bool
 	}{
 		{name: "healthy", state: novadReady, installed: true, takes: "tok"},
 		{name: "still starting", state: novadStarting, installed: true, takes: "tok", unready: 3},
-		{name: "out of reach", state: novadReady, installed: true, takes: "tok", unready: 1 << 30, fail: true},
-		{name: "starts too slowly", state: novadStarting, installed: true, takes: "tok", unready: 1 << 30, fail: true},
+		{name: "out of reach", state: novadReady, installed: true, takes: "tok", unready: math.MaxInt32, fail: true},
+		{name: "starts too slowly", state: novadStarting, installed: true, takes: "tok", unready: math.MaxInt32, fail: true},
 		{name: "another token", state: novadReady, installed: true, takes: "other", launch: true},
 		{name: "hung or none", installed: true, takes: "tok", launch: true},
 		{name: "another version", state: novadReady, takes: "tok", launch: true},
@@ -69,10 +71,10 @@ func TestBootstrapKeepsARunningNovad(t *testing.T) {
 				}
 				return false
 			}
-			asked := 0
+			var asked atomic.Int32
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path == "/healthz" {
-					if asked++; asked <= tc.unready {
+					if asked.Add(1) <= tc.unready {
 						w.WriteHeader(http.StatusServiceUnavailable)
 					}
 					return
@@ -159,9 +161,10 @@ func TestCommandsThatFindAndAwaitTheOldNovad(t *testing.T) {
 		out, err := cmd.Output()
 		return strings.TrimSpace(string(out)), err
 	}
-	healthy := true
+	var healthy atomic.Bool
+	healthy.Store(true)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !healthy || r.URL.Path != "/healthz" {
+		if !healthy.Load() || r.URL.Path != "/healthz" {
 			w.WriteHeader(http.StatusServiceUnavailable)
 		}
 	}))
@@ -178,14 +181,14 @@ func TestCommandsThatFindAndAwaitTheOldNovad(t *testing.T) {
 	probe("none runs", "")
 	stop := start()
 	probe("healthy", novadReady)
-	healthy = false
+	healthy.Store(false)
 	probe("no answer yet", novadStarting)
 	old := time.Now().Add(-time.Hour)
 	if err := os.Chtimes(token, old, old); err != nil {
 		t.Fatal(err)
 	}
 	probe("no answer for an hour", "")
-	healthy = true
+	healthy.Store(true)
 	install()
 	probe("of a version that was replaced", "")
 
