@@ -875,35 +875,12 @@ func TestForgetLeavesTheThreadsOfAFork(t *testing.T) {
 	if err := st.AddWaitingMessage(h.ctx, store.WaitingMessage{HostID: fork.ID, Params: protocol.MessageSendParams{ThreadID: th.ID, Text: "hi", CommandID: "waits"}, Shown: protocol.QueuedMessage{ID: "waits", ThreadID: th.ID}}); err != nil {
 		t.Fatal(err)
 	}
-	events, err := h.cli.SubscribeEvents(h.ctx, protocol.SubscribeEventsParams{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = events.Cancel() }()
-	for h.hub.Engine().Hub().SubscriberCount() == 0 && h.ctx.Err() == nil {
-		time.Sleep(10 * time.Millisecond)
-	}
+	told := h.threadHints(th.ID)
 	if err := h.hub.ForgetThreadOf(h.ctx, h.hostID, th.ID); err != nil {
 		t.Fatal(err)
 	}
-	h.hub.PublishRemoteHint(protocol.HintEvent{Table: protocol.TableThreads, Op: protocol.HintDelete, EntityID: th.ID, Scopes: protocol.HintScopes{HostID: h.hostID, ThreadID: th.ID}})
-	if err := h.hub.ForgetThreadOf(h.ctx, h.hostID, "only-here"); err != nil {
-		t.Fatal(err)
-	}
-	var told []string
-	for !slices.Contains(told, "delete only-here "+h.hostID) {
-		var ev protocol.RealtimeEvent
-		if ok, err := events.NextContext(h.ctx, &ev); !ok {
-			t.Fatalf("told %q, then %v", told, err)
-		}
-		if ev.Hint != nil && ev.Hint.Table == protocol.TableThreads && (ev.Hint.EntityID == th.ID || ev.Hint.EntityID == "only-here") {
-			told = append(told, fmt.Sprintf("%s %s %s", ev.Hint.Op, ev.Hint.EntityID, ev.Hint.Scopes.HostID))
-		}
-	}
-	moved := "update " + th.ID + " " + fork.ID
-	if want := []string{moved, moved, "delete only-here " + h.hostID}; !slices.Equal(told, want) {
-		t.Errorf("the clients were told %q, want %q", told, want)
-	}
+	h.reportDeleted(h.hostID, th.ID)
+	told("update "+fork.ID, "update "+fork.ID)
 	if copies, err := st.ListRemoteThreadReplicas(h.ctx, fork.ID); err != nil || len(copies) != 1 {
 		t.Errorf("copies = %+v, %v", copies, err)
 	}
@@ -913,6 +890,119 @@ func TestForgetLeavesTheThreadsOfAFork(t *testing.T) {
 	if left, err := st.WaitingMessages(h.ctx, th.ID); err != nil || len(left) != 1 {
 		t.Errorf("waiting = %+v, %v", left, err)
 	}
+}
+
+// threadHints listens to what the clients are told of a thread. The function it
+// returns compares that, and checks that a delete of another one is told as such.
+func (h *loginHub) threadHints(id string) func(want ...string) {
+	h.t.Helper()
+	events, err := h.cli.SubscribeEvents(h.ctx, protocol.SubscribeEventsParams{})
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	h.t.Cleanup(func() { _ = events.Cancel() })
+	for h.hub.Engine().Hub().SubscriberCount() == 0 && h.ctx.Err() == nil {
+		time.Sleep(10 * time.Millisecond)
+	}
+	return func(want ...string) {
+		h.t.Helper()
+		if err := h.hub.ForgetThreadOf(h.ctx, h.hostID, "only-here"); err != nil {
+			h.t.Fatal(err)
+		}
+		var told []string
+		for {
+			var ev protocol.RealtimeEvent
+			if ok, err := events.NextContext(h.ctx, &ev); !ok {
+				h.t.Fatalf("told %q, then %v", told, err)
+			}
+			if ev.Hint == nil || ev.Hint.Table != protocol.TableThreads {
+				continue
+			}
+			if ev.Hint.EntityID == "only-here" && ev.Hint.Op == protocol.HintDelete {
+				break
+			}
+			if ev.Hint.EntityID == id {
+				told = append(told, string(ev.Hint.Op)+" "+ev.Hint.Scopes.HostID)
+			}
+		}
+		if !slices.Equal(told, want) {
+			h.t.Errorf("the clients were told %q, want %q", told, want)
+		}
+	}
+}
+
+// reportDeleted is the news from a machine that a thread was deleted there.
+func (h *loginHub) reportDeleted(hostID, id string) {
+	h.hub.PublishRemoteHint(protocol.HintEvent{Table: protocol.TableThreads, Op: protocol.HintDelete, EntityID: id, Scopes: protocol.HintScopes{HostID: hostID, ThreadID: id}})
+}
+
+// The hub has a row of its own for a subagent on another machine. It goes when
+// that machine deletes the subagent, so that the fork's is found.
+func TestDeletedSubagentStaysOnTheFork(t *testing.T) {
+	t.Parallel()
+	h := newLoginHub(t)
+	st := h.hub.Store()
+	root, err := st.CreateThread(h.ctx, protocol.ThreadCreateParams{Title: "Root"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent, err := st.CreateSubagentDraft(h.ctx, protocol.ThreadCreateParams{ParentThreadID: root.ID, InitialPrompt: "work"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	if _, err := st.WriteTx(h.ctx, []sqlite.Statement{{SQL: `UPDATE subagent_states SET started_at=?,deferred_report_at=? WHERE thread_id=?`, Args: []any{now.UnixNano(), now.UnixNano(), parent.ID}}}); err != nil {
+		t.Fatal(err)
+	}
+	child, err := st.CreateSubagentDraft(h.ctx, protocol.ThreadCreateParams{ParentThreadID: parent.ID, InitialPrompt: "work", HostID: h.hostID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	child.Subagent.Status = protocol.SubagentStatusDone
+	if _, err := st.SyncPeerSubagent(h.ctx, child, store.SubagentState{StartedAt: &now, RestState: protocol.SubagentStatusDone}, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.UpsertHost(h.ctx, protocol.Host{ID: "fork", Name: "fork", Kind: protocol.HostKindMachine}); err != nil {
+		t.Fatal(err)
+	}
+	h.hub.RememberRemoteThread(child.ID, "fork")
+	told := h.threadHints(child.ID)
+	h.reportDeleted("fork-of-another", child.ID)
+	if got, err := st.GetThread(h.ctx, child.ID); err != nil || got.Subagent == nil || got.Subagent.Status != protocol.SubagentStatusDone {
+		t.Fatalf("after the news of another machine: %+v, %v", got.Subagent, err)
+	}
+	h.reportDeleted(h.hostID, child.ID)
+	told("update "+h.hostID, "update fork")
+	if _, err := st.GetThread(h.ctx, child.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("the hub's own row stays: %v", err)
+	}
+	if state, err := st.GetSubagentState(h.ctx, parent.ID); err != nil || state.DeferredReportAt != nil {
+		t.Errorf("the parent still waits: %+v, %v", state, err)
+	}
+}
+
+// A list that was on its way when its machine deleted a thread doesn't bring the
+// thread back.
+func TestLateListBringsNoDeletedThreadBack(t *testing.T) {
+	t.Parallel()
+	h := newLoginHub(t)
+	th := h.thread("Chat", 1)
+	if _, err := h.hub.Store().UpsertHost(h.ctx, protocol.Host{ID: "fork", Name: "fork", Kind: protocol.HostKindMachine}); err != nil {
+		t.Fatal(err)
+	}
+	h.hub.RememberThread(th, "fork")
+	told := h.threadHints(th.ID)
+	h.reportDeleted("fork", th.ID)
+	for name, late := range map[string]func(){
+		"list":  func() { h.hub.RememberThread(th, "fork") },
+		"route": func() { h.hub.RememberRemoteThread(th.ID, "fork") },
+	} {
+		if late(); h.hub.RemoteThreadHost(th.ID) == "fork" {
+			t.Errorf("a late %s brought the thread back", name)
+		}
+	}
+	h.reportDeleted(h.hostID, th.ID)
+	told("update "+h.hostID, "delete "+h.hostID)
 }
 
 // Forgetting a machine must not take the file that a fork is just saving. A copy

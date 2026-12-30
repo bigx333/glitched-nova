@@ -143,6 +143,8 @@ func (s *Store) CloseReplicas(hostID, threadID string) {
 }
 
 func (s *Store) closeReplicas(hostID, threadID string) {
+	s.closedMu.Lock()
+	defer s.closedMu.Unlock()
 	if s.closedReplicas == nil {
 		s.closedReplicas = make(map[[2]string]bool)
 	}
@@ -153,6 +155,8 @@ func (s *Store) closeReplicas(hostID, threadID string) {
 // copied again. Like AddSandbox, it returns ErrNotFound if the sandbox is gone.
 func (s *Store) OpenReplicas(ctx context.Context, sb protocol.SandboxInstance, since uint64) error {
 	return s.lockedIf(ctx, s.notGone(ctx, sb, since), func(*sqlite.DB) error {
+		s.closedMu.Lock()
+		defer s.closedMu.Unlock()
 		maps.DeleteFunc(s.closedReplicas, func(k [2]string, _ bool) bool { return k[0] == sb.HostID })
 		maps.DeleteFunc(s.deletedRemote, func(k [2]string, _ bool) bool { return k[0] == sb.HostID })
 		return nil
@@ -162,6 +166,14 @@ func (s *Store) OpenReplicas(ctx context.Context, sb protocol.SandboxInstance, s
 // replicaClosed reports whether CloseReplicas covers a thread. The caller holds writeMu.
 func (s *Store) replicaClosed(hostID, threadID string) bool {
 	return s.closedReplicas[[2]string{hostID, ""}] || s.closedReplicas[[2]string{hostID, threadID}]
+}
+
+// ThreadClosed reports whether CloseReplicas ended the copying of this very
+// thread, as when it is deleted. It doesn't wait for a write.
+func (s *Store) ThreadClosed(hostID, threadID string) bool {
+	s.closedMu.RLock()
+	defer s.closedMu.RUnlock()
+	return s.closedReplicas[[2]string{hostID, threadID}]
 }
 
 // UpdateKeptThread changes a thread kept from a deleted machine.

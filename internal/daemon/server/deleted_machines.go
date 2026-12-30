@@ -441,15 +441,25 @@ func (s *Server) forgetThreadOf(ctx context.Context, hostID, id string) error {
 	if captain, err := s.store.RemoteCaptain(ctx, id); err == nil && captain.HostID == hostID {
 		s.forgetCaptain(ctx, id)
 	}
-	if shadow, err := s.store.GetThread(ctx, id); err == nil && shadow.Subagent != nil && shadow.HostID == hostID {
-		if err := s.store.DeleteThread(ctx, id); err != nil {
-			return err
-		}
-		s.engine.ReleaseSubagentAncestors(ctx, shadow.ParentThreadID, shadow.ActiveRunID)
+	if err := s.forgetShadow(ctx, hostID, id); err != nil {
+		return err
 	}
 	s.engine.EmitHintEvent(ctx, s.threadGone(ctx, protocol.HintEvent{
 		Table: protocol.TableThreads, Op: protocol.HintDelete, EntityID: id, Scopes: protocol.HintScopes{HostID: hostID, ThreadID: id},
 	}))
+	return nil
+}
+
+// forgetShadow removes the hub's own row of a subagent on another host.
+func (s *Server) forgetShadow(ctx context.Context, hostID, id string) error {
+	shadow, err := s.store.GetThread(ctx, id)
+	if err != nil || shadow.Subagent == nil || shadow.HostID != hostID {
+		return nil
+	}
+	if err := s.store.DeleteThread(ctx, id); err != nil {
+		return err
+	}
+	s.engine.ReleaseSubagentAncestors(ctx, shadow.ParentThreadID, shadow.ActiveRunID)
 	return nil
 }
 
