@@ -188,7 +188,7 @@ func (m *launchManager) dismiss(id string) {
 // dismissLocked dismisses a launch. With none, no earlier start has made the thread.
 func (m *launchManager) dismissLocked(it *launchItem, none bool) {
 	// Only what this start makes is unwanted. An earlier one may be in use.
-	if c := it.Params.Crew; c != nil && it.Launch.Status == protocol.LaunchRunning && (none || !m.s.mayBeMade(it.crewThread())) {
+	if c := it.Params.Crew; c != nil && (none || it.Launch.Status == protocol.LaunchRunning && !m.s.mayBeMade(it.crewThread())) {
 		stopped := *c
 		stopped.Stopped = true
 		it.Params.Crew = &stopped

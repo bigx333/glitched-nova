@@ -178,9 +178,18 @@ func TestEndingAStartThatNeverArrived(t *testing.T) {
 	if _, err := f.there.ThreadDelete(ctx, f.id); err != nil {
 		t.Fatal(err)
 	}
+	if th, err := f.app.ThreadArchive(ctx, protocol.ThreadToggleParams{ID: f.id}); err == nil {
+		t.Errorf("unarchiving it = %+v", th)
+	}
+	if launchByID(t, f.app, f.params.ID) == nil {
+		t.Error("unarchiving it ended the start")
+	}
 	th, err := f.app.ThreadArchive(ctx, protocol.ThreadToggleParams{ID: f.id, Value: true})
 	if err != nil || !th.Archived {
 		t.Errorf("archiving it = %+v, %v", th, err)
+	}
+	if !f.stopped(t) {
+		t.Error("a thread that still comes would run")
 	}
 	var launches protocol.LaunchListResult
 	if err := f.app.Call(ctx, protocol.MethodLaunchList, struct{}{}, &launches); err != nil || len(launches.Launches) != 0 {
@@ -285,7 +294,7 @@ func TestStoppingAStartArchives(t *testing.T) {
 				t.Error("the user's message is gone")
 			}
 			list, err := f.app.ThreadList(ctx, protocol.ThreadListParams{CaptainID: f.captain.ID, IncludeArchived: true, IncludeSubagent: true})
-			if err != nil || !c.copied && !slices.ContainsFunc(list.Threads, func(th protocol.Thread) bool { return th.ID == f.id && th.Archived && th.HostID == f.host.ID }) {
+			if err != nil || !slices.ContainsFunc(list.Threads, func(th protocol.Thread) bool { return th.ID == f.id && th.Archived && th.HostID == f.host.ID }) {
 				t.Errorf("it isn't listed as archived: %+v, %v", list, err)
 			}
 			// The user brings it back, and it stays so.
@@ -408,5 +417,65 @@ func TestTheVMOfAStoppedStartSleeps(t *testing.T) {
 	wantOK(t, "deleting it as the user confirms", f.app.Call(ctx, protocol.MethodThreadDelete, del, nil))
 	if left, err := f.adapter.List(ctx, nil); err != nil || len(left) != 0 {
 		t.Errorf("VMs left: %+v, %v", left, err)
+	}
+}
+
+// The machine makes the thread but refuses its first message. The thread stays, in
+// the crew, and a retry sends the message.
+func TestAThreadWhoseFirstMessageFailsStays(t *testing.T) {
+	ctx := t.Context()
+	f := newCrewFixture(t, 0)
+	machine := startTestServer(t)
+	there := newConnectedClient(t, machine, machine.Tokens().Full, protocol.ScopeFull)
+	pair, err := there.HostPairCreate(ctx, protocol.HostPairCreateParams{Label: "hub", TTLSeconds: 300})
+	if err != nil {
+		t.Fatal(err)
+	}
+	host, err := f.app.HostAdd(ctx, protocol.HostAddParams{Name: "workshop", Transport: protocol.HostTransportDirect, Address: machine.URL(), PairCode: pair.Code})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.app.HostConnect(ctx, host.ID); err != nil {
+		t.Fatal(err)
+	}
+	sql := func(text string) {
+		t.Helper()
+		if _, err := machine.Store().WriteTx(ctx, []sqlite.Statement{{SQL: text}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The ID of the message is taken as soon as the thread is there.
+	sql(`CREATE TRIGGER taken AFTER INSERT ON threads BEGIN
+		INSERT INTO command_receipts (command_id, thread_id, command_type, accepted_at) VALUES ('crew:' || NEW.id || ':prompt', NEW.id, 'other', 1); END`)
+	p := crewParams("Painter")
+	p.HostID, p.WorktreeMode = host.ID, "scratch"
+	res, err := f.agent(t, f.captain.ID).CaptainCrewStart(ctx, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l := waitLaunch(t, f.app, p.ID, protocol.LaunchFailed); !strings.Contains(l.Error, "its first message failed") {
+		t.Errorf("the start says %q", l.Error)
+	}
+	id := res.Thread.ID
+	for range 3 {
+		f.hub.CollectCrew(ctx, host.ID)
+	}
+	th, err := machine.Store().GetThread(ctx, id)
+	if err != nil || th.CaptainID != f.captain.ID {
+		t.Fatalf("the thread there = %+v, %v", th, err)
+	}
+	crew, err := f.app.CaptainCrewList(ctx, f.captain.ID)
+	if err != nil || len(crew.Threads) != 1 || crew.Threads[0].ID != id || crew.Threads[0].HostID != host.ID {
+		t.Errorf("crew = %+v, %v", crew, err)
+	}
+	sql(`DROP TRIGGER taken`)
+	sql(`DELETE FROM command_receipts WHERE command_type = 'other'`)
+	wantOK(t, "the retry", f.app.Call(ctx, protocol.MethodLaunchRetry, protocol.IDParams{ID: p.ID}, nil))
+	if l := waitLaunch(t, f.app, p.ID, protocol.LaunchDone); l.Thread == nil || l.Thread.ID != id {
+		t.Errorf("the retry made %+v", l.Thread)
+	}
+	msgs, err := machine.Store().ListMessages(ctx, protocol.MessageListParams{ThreadID: id})
+	if err != nil || !slices.ContainsFunc(msgs.Messages, func(m protocol.Message) bool { return m.Role == protocol.RoleUser && m.Text == p.Prompt }) {
+		t.Errorf("messages = %+v, %v", msgs, err)
 	}
 }

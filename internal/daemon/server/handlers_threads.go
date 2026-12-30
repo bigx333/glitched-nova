@@ -1982,10 +1982,14 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		if err != nil {
 			return nil, err
 		}
-		starting, hostID, ended := s.endStart(ctx, p.ID)
-		if ended {
+		hostID := ""
+		if !p.Value {
+			hostID = s.resolveThreadHost(ctx, p.ID)
+		} else if starting, at, ended := s.endStart(ctx, p.ID); ended {
 			starting.Archived = true
 			return starting, nil
+		} else {
+			hostID = at
 		}
 		if hostID != "" {
 			var remote protocol.Thread

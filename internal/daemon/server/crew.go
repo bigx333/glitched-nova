@@ -637,19 +637,13 @@ func worktreeName(ctx context.Context, p protocol.ThreadCreateParams) (name stri
 }
 
 // createCrewRow creates a thread on this machine and starts it. The same
-// command ID gives the same thread. A new one that can't start doesn't stay.
+// command ID gives the same thread. If its prompt fails it stays, and th is set.
 func (s *Server) createCrewRow(ctx context.Context, commandID string, c protocol.ThreadCreateParams, prompt string) (th protocol.Thread, runID string, err error) {
 	if err := s.haveAttachments(ctx, c.AttachmentIDs); err != nil {
 		return th, "", err
 	}
 	attachments := c.AttachmentIDs
 	c.AttachmentIDs = nil
-	defer s.subagentPeerLocks.Lock("create:" + commandID)()
-	before, unlock, err := s.engine.CreatedThread(ctx, commandID, protocol.MethodThreadCreate)
-	if err != nil {
-		return th, "", err
-	}
-	unlock()
 	ctx = context.WithValue(ctx, crewFolderContextKey{}, commandID)
 	raw, err := protocol.MarshalParams(c)
 	if err != nil {
@@ -670,9 +664,6 @@ func (s *Server) createCrewRow(ctx context.Context, commandID string, c protocol
 		ThreadID: th.ID, Text: prompt, AttachmentIDs: attachments, PermissionMode: c.PermissionMode,
 	})
 	if err != nil {
-		if before == "" { // Else it may be in use since.
-			_ = s.callLocal(context.WithoutCancel(ctx), protocol.MethodThreadDelete, protocol.IDParams{ID: th.ID}, nil)
-		}
 		return th, "", err
 	}
 	if sent.Run != nil {
@@ -1031,6 +1022,8 @@ func (s *Server) archiveStoppedCrew(threadID string) {
 		}
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(s.bgCtx), time.Minute)
 		defer cancel()
+		// Both go to where it is now.
+		ctx = context.WithValue(ctx, callTargetsKey{}, []callTarget{{ID: threadID, HostID: s.resolveThreadHost(ctx, threadID)}})
 		err := s.callLocal(ctx, protocol.MethodThreadStop, protocol.ThreadStopParams{ThreadID: threadID}, nil)
 		if err == nil {
 			err = s.callLocal(ctx, protocol.MethodThreadArchive, protocol.ThreadToggleParams{ID: threadID, Value: true}, nil)

@@ -205,6 +205,9 @@ func (s *Server) createCrewFor(ctx context.Context, c peerCrewCreate) (protocol.
 	p.InitialPrompt, p.ParentThreadID = "", "" // The record has the parent.
 	ctx = context.WithValue(ctx, newCrewContextKey{}, newCrewThread{id: c.ThreadID, captain: c.Captain})
 	th, _, err := s.createCrewRow(ctx, "crew:"+c.ThreadID, p, prompt)
+	if err != nil && th.ID != "" { // No refusal, or the hub would forget the thread.
+		err = protocol.NewRPCError(protocol.ErrCodeInternal, "The thread is there, but its first message failed: "+mapRPCError(err).Message, false)
+	}
 	return th, err
 }
 
