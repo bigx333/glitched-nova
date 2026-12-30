@@ -81,7 +81,11 @@ func (s *Store) AddWaitingMessage(ctx context.Context, m WaitingMessage) error {
 		stmts = append(stmts, retryWaiting(m.HostID, m.Params.ThreadID))
 	}
 	if m.Answer != nil {
-		stmts = append(stmts, dropPush(m.Answer.ThreadID, m.Answer.ID)) // The user is done with the card.
+		// The user is done with the card, unless the row is of another answer.
+		drop := dropPush(m.Answer.ThreadID, m.Answer.ID)
+		drop.SQL += ` AND EXISTS (SELECT 1 FROM waiting_messages WHERE id = ? AND thread_id = push_outbox.thread_id AND json_extract(params_json, '$.answer.id') = push_outbox.request_id)`
+		drop.Args = append(drop.Args, m.Params.CommandID)
+		stmts = append(stmts, drop)
 	}
 	_, err = s.WriteTx(ctx, stmts)
 	return err

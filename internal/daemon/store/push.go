@@ -117,7 +117,10 @@ func (s *Store) DropPush(ctx context.Context, threadID, requestID string) error 
 }
 
 func dropPush(threadID, requestID string) sqlite.Statement {
-	return sqlite.Statement{SQL: `UPDATE push_outbox SET done_at = ? WHERE thread_id = ? AND request_id = ? AND done_at IS NULL`, Args: []any{timeToInt64(nowUTC()), threadID, requestID}}
+	return sqlite.Statement{
+		SQL:  `UPDATE push_outbox SET done_at = ? WHERE thread_id = ? AND request_id = ? AND request_id != '' AND done_at IS NULL`, // '' is the end of a run
+		Args: []any{timeToInt64(nowUTC()), threadID, requestID},
+	}
 }
 
 // NextPush returns the oldest notification that is due by now, or
