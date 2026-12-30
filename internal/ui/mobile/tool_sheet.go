@@ -120,6 +120,7 @@ func renderToolPage(st *state.AppState, sh *toolSheet, pg *toolPage) {
 			}, slices.Equal)
 			ui.Show(func() bool {
 				_ = st.Track(state.DomainData)
+				_ = st.TrackThreadMessages(pg.key.ThreadID)
 				it := item()
 				return it.Kind == protocol.TurnItemCommand || chat.HasToolOutput(st, pg.key.ThreadID, it)
 			}, func() { renderToolOutput(st, pg, item) })
@@ -128,14 +129,18 @@ func renderToolPage(st *state.AppState, sh *toolSheet, pg *toolPage) {
 }
 
 func renderToolOutput(st *state.AppState, pg *toolPage, item func() protocol.TurnItem) {
-	output := func() string {
+	track := func() {
 		_ = st.Track(state.DomainData)
+		_ = st.TrackThreadMessages(pg.key.ThreadID) // other threads' output may push this one out
+	}
+	output := func() string {
+		track()
 		return chat.ToolOutput(st, pg.key.ThreadID, item())
 	}
 	failed := func() string { return item().Error }
 	// Before the output, whose end may be far down.
 	ui.Show(func() bool {
-		_ = st.Track(state.DomainData)
+		track()
 		return chat.OffersFullOutput(st, pg.key.ThreadID, item())
 	}, func() {
 		ui.DynamicOn(pg.loading.Get, func(loading bool) {

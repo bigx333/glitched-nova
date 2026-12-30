@@ -3,6 +3,7 @@ package mobile
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -101,7 +102,13 @@ func TestToolCallOffersItsOutputOnceItEnded(t *testing.T) {
 	wantTexts(t, tt, "elsewhere", "Load full output")
 
 	sh.openToolCall(toolsThread, "run-0-0")
-	changeChat(st, tt, func() { clear(st.CommandOutputs) })
+	advanceFrames(tt, time.Second)
+	wantTexts(t, tt, "all of it")
+	for i := range 200 { // Commands of another thread print.
+		st.ApplyRealtimeEvent(protocol.RealtimeEvent{Type: protocol.RealtimeDelta, Delta: &protocol.DeltaEvent{Kind: protocol.DeltaCommandOutput, ThreadID: "th-1",
+			CommandOutput: &protocol.CommandOutputDelta{ItemID: fmt.Sprint("live", i), Chunk: "x"}}})
+	}
+	advanceFrames(tt, time.Second)
 	wantTexts(t, tt, "the start", "Load full output")
 }
 

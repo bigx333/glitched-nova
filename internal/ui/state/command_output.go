@@ -83,11 +83,12 @@ func (s *AppState) keepCommandOutput(c ItemKey, out CommandOutput) {
 		return
 	}
 	s.commandOrder = slices.DeleteFunc(s.commandOrder, func(o ItemKey) bool {
-		if extra <= 0 || o == c || s.threadInUse(o.ThreadID) {
+		if extra <= 0 || o == c || !s.CommandOutputs[o].Full && s.threadInUse(o.ThreadID) {
 			return false
 		}
 		extra--
 		delete(s.CommandOutputs, o)
+		s.TouchThreadMessages(o.ThreadID)
 		return true
 	})
 }

@@ -231,6 +231,15 @@ func TestCommandOutputBelongsToItsThread(t *testing.T) {
 	if len(s.CommandOutputs) != maxCommandOutputs || s.CommandOutputs[a].Full {
 		t.Fatalf("%d are kept, a has %+v", len(s.CommandOutputs), s.CommandOutputs[a])
 	}
+	// What can be loaded again goes also from an open thread, live output doesn't.
+	s.UpsertThread(protocol.Thread{ID: "open", Status: protocol.ThreadStatusWorking, ActiveRunID: "r"})
+	put("open", "live", "tail", false)
+	for i := range maxCommandOutputs {
+		s.SetFullOutput(ItemKey{"open", fmt.Sprint(i)}, "x")
+	}
+	if len(s.CommandOutputs) != maxCommandOutputs || s.CommandOutputs[ItemKey{"open", "live"}].Text != "tail" {
+		t.Fatalf("%d are kept, the live output is %+v", len(s.CommandOutputs), s.CommandOutputs[ItemKey{"open", "live"}])
+	}
 }
 
 func TestLateCopyOfTextKeepsHowTheTurnEnded(t *testing.T) {
