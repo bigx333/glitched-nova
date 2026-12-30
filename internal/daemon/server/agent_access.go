@@ -376,9 +376,10 @@ func (by agentCaller) mayStart(t callTarget, advice string) error {
 }
 
 // mayStartCrew is the rule for the parent of a new thread in the crew of captain. The
-// hub reports to that by its ID, so it is one whose place in the crew is known.
+// hub reports to that by its ID, so it is the caller or found in the crew, as the
+// Captain is too.
 func (by agentCaller) mayStartCrew(parent, captain callTarget) error {
-	if captain.ID == "" || parent.ID == "" || parent.ID == by.ID || parent.ID == captain.ID || parent.CaptainID == captain.ID {
+	if captain.ID == "" || parent.ID == "" || parent.ID == by.ID || parent.CaptainID == captain.ID {
 		return nil
 	}
 	return fmt.Errorf("%w: thread %s in the crew of %s", store.ErrNotFound, parent.ID, captain.ID)
