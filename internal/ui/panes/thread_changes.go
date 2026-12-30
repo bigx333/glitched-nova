@@ -36,6 +36,7 @@ type Changes struct {
 	OnFiles func()
 
 	RetryAfterLoad bool
+	again          bool // load once more, as the load under way may be too old
 	Loading        *ui.Signal[bool]
 	Loaded         *ui.Signal[bool]
 	Err            *ui.Signal[string]
@@ -154,6 +155,12 @@ func shortCommitSHA(sha string) string {
 	return sha
 }
 
+// Outdate makes the next Load count, not what is there or on its way.
+func (s *Changes) Outdate() {
+	s.Loaded.Set(false)
+	s.again = s.Loading.Peek()
+}
+
 // Load asks for the changes of Scope and TurnIdx.
 func (s *Changes) Load(st *state.AppState, run state.RunCall, threadID string) {
 	if s.Loading.Peek() {
@@ -177,11 +184,13 @@ func (s *Changes) Load(st *state.AppState, run state.RunCall, threadID string) {
 		s.Loading.Set(false)
 		retry := s.RetryAfterLoad
 		s.RetryAfterLoad = false
+		again := s.again
+		s.again = false
 		if st.HubEpoch() != epoch {
 			s.Loaded.Set(false) // It is read again when its hub is back.
 			return
 		}
-		if s.Scope != params.Scope || s.TurnIdx != turn {
+		if again || s.Scope != params.Scope || s.TurnIdx != turn {
 			s.Load(st, run, threadID) // Something else was chosen meanwhile.
 			return
 		}

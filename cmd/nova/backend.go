@@ -1791,7 +1791,7 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 
 	b.dispatchUI(st, func() {
 		if snap.hasProjects {
-			st.Projects = snap.projects
+			st.Projects, st.ProjectsListed = snap.projects, true
 		}
 		if snap.hasWorktrees {
 			st.Worktrees = snap.worktrees
@@ -2674,8 +2674,8 @@ type uiEventBatcher struct {
 	nextGen             uint64
 	appliedGen          uint64
 	coalesce            map[eventCoalesceKey]int
-	evictedCmdItems     map[string]string            // itemID -> threadID to clear stale partial output on next drain
-	invalidatedCmdItems map[string]struct{}          // itemIDs whose live tail was evicted; ignore append-only chunks until replace
+	evictedCmdItems     map[state.ItemKey]struct{}   // to clear stale partial output on next drain
+	invalidatedCmdItems map[state.ItemKey]struct{}   // those whose live tail was evicted; ignore append-only chunks until replace
 	evictedHints        map[string]protocol.HintEvent // latest evicted hint per table so TableRev/DirtyTables never misses an invalidation
 	notFull             chan struct{}
 	scheduled           bool
@@ -2866,13 +2866,14 @@ func (eb *uiEventBatcher) tryCoalesceLocked(ev protocol.RealtimeEvent) bool {
 				return false
 			}
 			itemID := d.CommandOutput.ItemID
-			if _, invalid := eb.invalidatedCmdItems[itemID]; invalid {
+			item := state.ItemKey{ThreadID: d.ThreadID, ItemID: itemID}
+			if _, invalid := eb.invalidatedCmdItems[item]; invalid {
 				if !d.CommandOutput.Replace {
 					// Live tail was evicted; ignore append-only suffixes until a
 					// replacement arrives so partial text never masks OutputPreview.
 					return true
 				}
-				delete(eb.invalidatedCmdItems, itemID)
+				delete(eb.invalidatedCmdItems, item)
 			}
 			key := eventCoalesceKey{evType: protocol.RealtimeDelta, kind: d.Kind, threadID: d.ThreadID, id: itemID}
 			if idx, ok := eb.coalesce[key]; ok && idx < len(eb.pending) {
@@ -3036,18 +3037,18 @@ func (eb *uiEventBatcher) evictOverflowLocked(recoveryHints *[]protocol.HintEven
 			}
 		}
 		if dropped.ev.Type == protocol.RealtimeDelta && dropped.ev.Delta != nil && dropped.ev.Delta.Kind == protocol.DeltaCommandOutput && dropped.ev.Delta.CommandOutput != nil {
-			itemID := dropped.ev.Delta.CommandOutput.ItemID
+			item := state.ItemKey{ThreadID: dropped.ev.Delta.ThreadID, ItemID: dropped.ev.Delta.CommandOutput.ItemID}
 			if eb.evictedCmdItems == nil {
-				eb.evictedCmdItems = make(map[string]string)
+				eb.evictedCmdItems = make(map[state.ItemKey]struct{})
 			}
-			eb.evictedCmdItems[itemID] = dropped.ev.Delta.ThreadID
+			eb.evictedCmdItems[item] = struct{}{}
 			if eb.invalidatedCmdItems == nil {
-				eb.invalidatedCmdItems = make(map[string]struct{})
+				eb.invalidatedCmdItems = make(map[state.ItemKey]struct{})
 			}
 			if len(eb.invalidatedCmdItems) >= maxInvalidatedCmdItems {
 				clear(eb.invalidatedCmdItems)
 			}
-			eb.invalidatedCmdItems[itemID] = struct{}{}
+			eb.invalidatedCmdItems[item] = struct{}{}
 		}
 		if h, ok := overflowRecoveryHint(dropped.ev); ok {
 			*recoveryHints = append(*recoveryHints, h)
@@ -3176,11 +3177,11 @@ func (eb *uiEventBatcher) drain() {
 	eb.mu.Unlock()
 	eb.signalNotFull()
 
-	for itemID, tid := range evictedCmds {
+	for item := range evictedCmds {
 		// Drop stale partial live output so the row falls back to the hub's
 		// OutputPreview and on-demand full journal reader.
-		delete(eb.state.CommandOutputs, itemID)
-		eb.state.TouchThreadMessages(tid)
+		eb.state.DropPartialOutput(item)
+		eb.state.TouchThreadMessages(item.ThreadID)
 	}
 	for _, h := range evictedHints {
 		eb.state.ApplyHint(h)
@@ -3613,7 +3614,7 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 		if got(err) && res != nil {
 			r.backend.saveWorkspaceCacheForHub(hubKey, hydrateSnapshot{projects: res.Projects, hasProjects: true})
 			r.dispatchCDC(protocol.TableProjects, func() {
-				r.state.Projects = res.Projects
+				r.state.Projects, r.state.ProjectsListed = res.Projects, true
 				r.state.Touch(state.DomainData)
 			})
 		}
@@ -3631,7 +3632,7 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 			r.backend.saveWorkspaceCacheForHub(hubKey, hydrateSnapshot{projects: pres.Projects, hasProjects: true})
 			projects := pres.Projects
 			r.dispatchCDC(protocol.TableProjects, func() {
-				r.state.Projects = projects
+				r.state.Projects, r.state.ProjectsListed = projects, true
 				r.state.Touch(state.DomainData)
 			})
 		}

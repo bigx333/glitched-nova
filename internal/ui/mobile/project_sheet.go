@@ -331,6 +331,7 @@ func renderProjectListTab(st *state.AppState, s *Shell, th *protocol.Thread, cur
 								return
 							}
 							s.DraftProjectID = ""
+							s.DraftWork = WorkPick{HostID: curHostID, Mode: "scratch"}
 							s.closeProjectSheet()
 							st.Touch(state.DomainThreads, state.DomainData)
 						})
@@ -1278,7 +1279,7 @@ func upsertAndSelectProject(st *state.AppState, s *Shell, th *protocol.Thread, c
 		st.PushToast(state.ToastSuccess, "Project added", created.Name)
 		return
 	}
-	selectProjectFromSheet(st, s, th, created)
+	s.pickProject(st, th, created)
 }
 
 func searchGitHubRepos(st *state.AppState, s *Shell, ghHostID, query string) {

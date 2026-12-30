@@ -359,6 +359,7 @@ type AppState struct {
 	CaptainRosters  map[string][]protocol.Thread
 	PendingLaunches map[string]*PendingLaunch
 	launchRevs      map[string]int64  // newest Launch.Rev seen, by launch
+	branchSwitches  map[branchSwitchOf]*branchSwitch // while the hub has one
 	launchedThreads map[string]string // launch ID -> the thread it made
 	launchesListed  bool              // the hub's launches have been read
 	ThreadErrors    map[string]string
@@ -377,8 +378,8 @@ type AppState struct {
 	QueuedMessages             map[string][]protocol.QueuedMessage
 	PromptSuggestions          map[string]protocol.PromptSuggestionDelta
 	DismissedPromptSuggestions map[string]string // threadID -> dismissed runID (or "__any__" when runID empty)
-	CommandOutputs             map[string]string
-	commandOrder               []commandOf // of CommandOutputs, the latest last
+	CommandOutputs             map[ItemKey]CommandOutput
+	commandOrder               []ItemKey   // of CommandOutputs, the latest last
 	// ActiveReplyActions holds each thread's reply actions, merged
 	// monotonically so a stale snapshot never regresses a started one.
 	ActiveReplyActions map[string][]protocol.ReplyAction
@@ -420,6 +421,7 @@ type AppState struct {
 	Models                  []protocol.ModelInfo
 	HostProviders           map[string][]protocol.ProviderInfo
 	ProvidersLoaded         bool
+	ProjectsListed          bool // the hub has said which projects there are
 	ProvidersLoading        bool
 	CLIUpdates              []protocol.CLIUpdateStatus
 	CLIUpdatesLoading       bool
@@ -550,7 +552,7 @@ func NewAppState(backend Backend) *AppState {
 		QueuedMessages:             make(map[string][]protocol.QueuedMessage),
 		PromptSuggestions:          make(map[string]protocol.PromptSuggestionDelta),
 		DismissedPromptSuggestions: make(map[string]string),
-		CommandOutputs:             make(map[string]string),
+		CommandOutputs:             make(map[ItemKey]CommandOutput),
 		ActiveReplyActions:         make(map[string][]protocol.ReplyAction),
 		PressingReplyActions:       make(map[string]bool),
 		PreviewURLs:                make(map[string]string),
@@ -873,6 +875,9 @@ func (s *AppState) HostDisplayName(hostID string) string {
 	}
 	if !s.IsRemoteHost(trimmed) {
 		if s != nil {
+			if !s.hubIsHere() {
+				return s.ActiveHubLabel() // as in HostPlace: the hub may call itself "This Machine"
+			}
 			if h, ok := s.HostByID("local"); ok && strings.TrimSpace(h.Name) != "" {
 				return strings.TrimSpace(h.Name)
 			}
@@ -3840,8 +3845,7 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 			return
 		}
 		co := d.CommandOutput
-		s.CommandOutputs[co.ItemID] = appendLiveCommandOutput(s.CommandOutputs[co.ItemID], co.Chunk, co.Replace)
-		s.noteCommandOutput(tid, co.ItemID)
+		s.addCommandOutput(ItemKey{tid, co.ItemID}, co.Chunk, co.Replace)
 
 	case protocol.DeltaRuntimeRequest:
 		if d.RuntimeRequest == nil {
@@ -4089,7 +4093,7 @@ func (s *AppState) ensureAssistantMessage(threadID, runID, messageID string, at 
 				return m
 			}
 		}
-		messageID = s.nextID("msg")
+		messageID = unsavedMessageID("reply", s.nextID("msg"))
 	}
 	for i := range msgs {
 		if msgs[i].ID == messageID {
