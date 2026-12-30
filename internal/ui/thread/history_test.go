@@ -125,6 +125,33 @@ func TestLinkToAnOlderMessage(t *testing.T) {
 	}
 }
 
+// The user may go to the end of the chat before the message of a link is there.
+func TestJumpToLatestLeavesTheMessageOfALink(t *testing.T) {
+	st, open := newHistoryChat(t, &pagedBackend{msgs: tocTestMessages("t", time.Now().Add(-time.Hour), 0, 120)})
+	st.OpenOrFocusThreadMessage("t", "m40")
+	tt := open()
+	for range 60 {
+		tt.Frame()
+	}
+	st.Connection = state.ConnReconnecting
+	for range 20 {
+		tt.Frame()
+	}
+	st.OpenOrFocusThreadMessage("t", "m02")
+	for range 5 {
+		tt.Frame()
+	}
+	if st.PendingMessageJumpFor("t") != "m02" {
+		t.Fatalf("looks for %q", st.PendingMessageJumpFor("t"))
+	}
+	if err := tt.Click("Jump to latest"); err != nil {
+		t.Fatal(err)
+	}
+	if id := st.PendingMessageJumpFor("t"); id != "" {
+		t.Errorf("still looks for %q", id)
+	}
+}
+
 func TestMessagesThatCannotBeLoadedSayWhy(t *testing.T) {
 	defer thread.SetHistoryRetryPauseForTest(0)()
 	b := &pagedBackend{fail: errors.New("the host doesn't answer")}

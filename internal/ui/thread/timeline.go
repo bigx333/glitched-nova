@@ -332,6 +332,15 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 		RollbackThread(st, threadID, checkpointID, ts.History.Reload)
 	}
 
+	// The user goes to the end, and not to a message that is still looked for.
+	toEnd := func() {
+		st.ClearPendingMessageJump(threadID)
+		ts.FollowEnd.Set(true)
+		if l := ts.ListEl.Peek(); l != nil {
+			l.ScrollToEnd()
+		}
+	}
+
 	root.Children(func() {
 		// Drawn last, over the whole view.
 		defer renderThreadDropOverlay("chat-link-drop-"+threadID, cs, pFn)
@@ -458,10 +467,7 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 								theme.Enter(theme.EnterPop),
 							)
 							pill.OnClick(func() {
-								ts.FollowEnd.Set(true)
-								if l := ts.ListEl.Peek(); l != nil {
-									l.ScrollToEnd()
-								}
+								toEnd()
 							})
 							pill.Children(func() {
 								theme.Icon("arrow.down", 12, ui.Untrack(pFn).TextSecondary)
@@ -518,10 +524,7 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 							return
 						}
 						sendThreadMessage(st, cs, threadID, text, cs.Attachments.Peek(), ui.Untrack(isRunningFn), delivery)
-						ts.FollowEnd.Set(true)
-						if l := ts.ListEl.Peek(); l != nil {
-							l.ScrollToEnd()
-						}
+						toEnd()
 					}
 					renderComposer(st, cs, composerOptions{
 						KeyPrefix: "chat-" + threadID,

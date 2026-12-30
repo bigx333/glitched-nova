@@ -323,6 +323,7 @@ func renderChatTOC(st *state.AppState, ts *chatViewState, threadID string, entri
 		})
 		activeSel := ui.NewSelector(activeIDMemo)
 		jump := func(it tocItem) {
+			st.ClearPendingMessageJump(threadID)
 			ts.FollowEnd.Set(false)
 			if list := ts.ListEl.Peek(); list != nil {
 				list.ScrollTo(it.EntryIdx, s.Start)
@@ -621,7 +622,8 @@ func loadOlderThreadHistory(st *state.AppState, ts *chatViewState, threadID stri
 	if ts.OlderLoading.Peek() || !st.HasEarlierMessages(threadID) {
 		return
 	}
+	message := st.PendingMessageJumpFor(threadID)
 	st.LoadOlderMessages(threadID, ts.OlderLoading.Set, func(_ *protocol.MessageListResult, err error) {
-		chat.OlderFailed(st, threadID, err)
+		chat.OlderFailed(st, threadID, message, err)
 	})
 }

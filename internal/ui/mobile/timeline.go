@@ -253,7 +253,10 @@ func renderChatRows(st *state.AppState, s *Shell, threadID string, rows *ui.Memo
 				Older:   older,
 			})
 			ui.OnCleanup(func() { shown.Set(nil) })
-			renderJumpToLatest(list.AtEnd, list.ScrollToEnd)
+			renderJumpToLatest(list.AtEnd, func() {
+				st.ClearPendingMessageJump(threadID)
+				list.ScrollToEnd()
+			})
 		})
 	}, func() {
 		ui.ScrollView().Key("mobile-chat-empty-"+threadID).
@@ -308,13 +311,13 @@ func renderEarlierMessages(st *state.AppState, threadID string, visible func() (
 			return
 		}
 		failed.Set("")
-		from := source
+		from, message := source, st.PendingMessageJumpFor(threadID)
 		st.LoadOlderMessages(threadID, loading.Set, func(_ *protocol.MessageListResult, err error) {
 			if err != nil && from == source {
 				failed.Set(err.Error())
 			}
-			if st.PendingMessageJumpFor(threadID) != "" {
-				chat.OlderFailed(st, threadID, err)
+			if message != "" {
+				chat.OlderFailed(st, threadID, message, err)
 			}
 		})
 	}

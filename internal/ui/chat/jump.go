@@ -83,11 +83,17 @@ func (j Jump) step(st *state.AppState) {
 }
 
 // OlderFailed says why earlier messages didn't load, and gives up the message
-// that they were loaded for, unless they load once the app is back online.
-func OlderFailed(st *state.AppState, threadID string, err error) {
+// that they were loaded for, or "", unless the app is about to be back online.
+// If another message is looked for by now, or none any more, the failure is of
+// no interest: the jump asks again if it has to.
+func OlderFailed(st *state.AppState, threadID, message string, err error) {
+	if st.PendingMessageJumpFor(threadID) != message {
+		return
+	}
 	switch {
 	case errors.Is(err, state.ErrOlderMessagesOffline):
 		if st.Connection == state.ConnDisconnected { // else it is on its way back
+			st.ClearPendingMessageJump(threadID)
 			st.PushToast(state.ToastInfo, "Offline", err.Error())
 		}
 	case errors.Is(err, state.ErrOlderMessagesAsleep):

@@ -1,11 +1,13 @@
 package mobile
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
@@ -196,6 +198,60 @@ func TestPhoneLinkToAMessageThatJustComes(t *testing.T) {
 	advanceFrames(tt, time.Second)
 	if r, ok := tt.Find(longText(3)); !ok || r.Y < 47 || r.Y > 220 || len(st.Toasts) != 0 {
 		t.Errorf("message 3 is at %+v (shown: %v), toasts %+v: %q", r, ok, st.Toasts, tt.Texts())
+	}
+}
+
+// Earlier messages that load, or fail to, for a link lead nowhere once the user
+// went elsewhere.
+func TestPhoneLeavesTheMessageOfALink(t *testing.T) {
+	// For a message that is loaded, as those before it fail to load.
+	b := newLongChat(40)
+	st, tt := openLongChat(t, b, nil)
+	b.fail, b.during = errors.New("connection lost"), func() { st.JumpToMessage(toolsThread, "long-30") }
+	st.JumpToMessage(toolsThread, "long-03")
+	advanceFrames(tt, time.Second)
+	if r, ok := tt.Find(longText(30)); !ok || r.Y < 47 || r.Y > 220 || len(st.Toasts) != 0 {
+		t.Errorf("message 30 is at %+v (shown: %v), toasts %+v: %q", r, ok, st.Toasts, tt.Texts())
+	}
+
+	// For the end of the chat.
+	b = newLongChat(40)
+	st, tt = openLongChat(t, b, nil)
+	st.JumpToMessage(toolsThread, "long-33")
+	advanceFrames(tt, time.Second)
+	b.asked, b.release = make(chan context.Context, 1), make(chan struct{})
+	st.AttachWindow(&mygo.Window{}) // load in the background
+	st.JumpToMessage(toolsThread, "long-20")
+	settle(tt)
+	var load context.Context
+	select {
+	case load = <-b.asked:
+	case <-time.After(10 * time.Second):
+		t.Fatal("nothing loads")
+	}
+	if err := tt.Click("Jump to latest"); err != nil {
+		t.Fatal(err)
+	}
+	advanceFrames(tt, time.Second)
+	st.AttachWindow(nil) // from here on, results apply at once
+	close(b.release)
+	<-load.Done() // canceled once the result is handled
+	b.asked = nil
+	advanceFrames(tt, time.Second)
+	if n := len(st.MessagesFor(toolsThread)); n != 24 || !tt.HasText(longText(39)) || tt.HasText(longText(20)) {
+		t.Errorf("with %d messages it shows %q", n, tt.Texts())
+	}
+
+	// Without a hub, it says so once.
+	st, tt = openLongChat(t, newLongChat(40), nil)
+	st.Connection = state.ConnDisconnected
+	st.JumpToMessage(toolsThread, "long-03")
+	for range 3 {
+		st.TouchThreadMessages(toolsThread)
+		advanceFrames(tt, 200*time.Millisecond)
+	}
+	if len(st.Toasts) != 1 || st.Toasts[0].Title != "Offline" {
+		t.Errorf("toasts %+v", st.Toasts)
 	}
 }
 
