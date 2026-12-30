@@ -85,6 +85,41 @@ func TestLatePageOfAReplacedDatabase(t *testing.T) {
 	}
 }
 
+// The newest page may have no messages, only what waits in the queue.
+func TestOldPageNextToOneWithoutMessages(t *testing.T) {
+	s := NewAppState(nil)
+	s.UpsertThread(protocol.Thread{ID: "t", HostID: "box"})
+	late := s.StartMessageRead("t")
+	s.StartMessageRead("t").Apply(protocol.MessageListResult{HighSeq: 90, Queue: []protocol.QueuedMessage{{ID: "q", ThreadID: "t", Text: "later"}}})
+	if age := late.Apply(protocol.MessageListResult{HighSeq: 89}); age != PageOld || len(s.QueuedMessages["t"]) != 1 {
+		t.Errorf("the late page is %v, and %d messages wait; want %v and 1", age, len(s.QueuedMessages["t"]), PageOld)
+	}
+}
+
+func TestReadOfARemovedThreadBringsNothingBack(t *testing.T) {
+	s := NewAppState(nil)
+	th := protocol.Thread{ID: "t", HostID: "box"}
+	s.UpsertThread(th)
+	unread := s.StartMessageReadAsync("t") // Nothing was read before, so it knows no source.
+	read, async := s.StartMessageRead("t"), s.StartMessageReadAsync("t")
+	unlisted := s.Threads
+	s.Threads = nil
+	if age := read.Age(readPage(1, "a")); age != PageCurrent {
+		t.Errorf("a page is %v while the list lacks the thread", age)
+	}
+	s.Threads = unlisted
+	s.RemoveThread("t")
+	for i, r := range []MessageRead{unread, read, async} {
+		if age := r.Apply(readPage(90, "a")); age != PageRemoved || len(s.ActiveMessages["t"]) != 0 {
+			t.Errorf("read %d is %v and shows %d messages", i, age, len(s.ActiveMessages["t"]))
+		}
+	}
+	s.UpsertThread(th)
+	if a, b := read.Age(readPage(90, "a")), s.StartMessageRead("t").Apply(readPage(1, "a")); a != PageObsolete || b != PageCurrent {
+		t.Errorf("once the thread is back, the page from before is %v and a new one %v", a, b)
+	}
+}
+
 func TestMessageReadBeforeTheThreadIsListed(t *testing.T) {
 	s := NewAppState(nil)
 	first, second := s.StartMessageRead("t"), s.StartMessageRead("t")

@@ -9,6 +9,7 @@ type messageSource struct {
 	host   string
 	stream uint64
 	shown  int64 // HighSeq of the newest page here. For the UI thread.
+	gone   bool  // The thread was removed.
 }
 
 // MessageRead is one read of a thread's latest messages. It knows what was
@@ -27,6 +28,7 @@ const (
 	PageCurrent  PageAge = iota
 	PageOld              // A newer one is here.
 	PageObsolete         // It is from another hub, or from before a break. Read again.
+	PageRemoved          // The thread was removed meanwhile.
 )
 
 // StartMessageRead is called before the hub is asked, on the UI thread.
@@ -52,7 +54,7 @@ func (s *AppState) messageSource(threadID string) *messageSource {
 	host, stream := s.threadHostID(threadID), s.ThreadStreamSeq(threadID)
 	s.messageSourcesMu.Lock()
 	defer s.messageSourcesMu.Unlock()
-	if src := s.messageSources[threadID]; src != nil && src.host == host && src.stream == stream {
+	if src := s.messageSources[threadID]; src != nil && !src.gone && src.host == host && src.stream == stream {
 		return src
 	}
 	if s.messageSources == nil {
@@ -63,15 +65,23 @@ func (s *AppState) messageSource(threadID string) *messageSource {
 	return src
 }
 
-func (s *AppState) forgetMessageSources(threadIDs ...string) {
+// endMessageReads has the reads under way of a removed thread bring nothing
+// back.
+func (s *AppState) endMessageReads(threadID string) {
 	s.messageSourcesMu.Lock()
 	defer s.messageSourcesMu.Unlock()
-	if len(threadIDs) == 0 {
-		s.messageSources = nil
+	if s.messageSources == nil {
+		s.messageSources = make(map[string]*messageSource)
 	}
-	for _, id := range threadIDs {
-		delete(s.messageSources, id)
-	}
+	s.messageSources[threadID] = &messageSource{gone: true}
+}
+
+// removed reports whether the thread was removed since the read began.
+func (r MessageRead) removed() bool {
+	r.s.messageSourcesMu.Lock()
+	defer r.s.messageSourcesMu.Unlock()
+	src := r.s.messageSources[r.threadID]
+	return src != nil && src.gone && src != r.source
 }
 
 // Age compares the page that was read with what is here now.
@@ -81,13 +91,15 @@ func (r MessageRead) Age(res protocol.MessageListResult) PageAge {
 	}
 	now := r.s.messageSource(r.threadID)
 	switch {
+	case now == nil && r.removed():
+		return PageRemoved
 	case now == nil:
 		return PageCurrent
 	case r.source == nil && now.shown == 0:
 		return PageCurrent // Nothing to compare it with.
 	case r.source != now:
 		return PageObsolete
-	case !res.Cached && res.HighSeq > 0 && res.HighSeq < now.shown && len(r.s.ActiveMessages[r.threadID]) > 0:
+	case !res.Cached && res.HighSeq > 0 && res.HighSeq < now.shown:
 		return PageOld // A copy has no say in this, and always counts.
 	}
 	return PageCurrent

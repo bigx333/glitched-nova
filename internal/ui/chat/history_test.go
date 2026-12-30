@@ -604,3 +604,24 @@ func TestPageOfTheMachineBeforeIsDropped(t *testing.T) {
 	hist.Ensure()
 	wantShown(t, st, "a", "b")
 }
+
+// The event stream starts again while the hub's copy of a sleeping chat loads.
+// That copy is dropped, and doesn't count as the one read.
+func TestObsoleteCopyIsReadAgain(t *testing.T) {
+	h := &hub{copy: page(true, "old")}
+	st, hist := newChat(t, h)
+	setBox(st, "stopped", protocol.HostStatusStopped, "")
+	var reload func()
+	hist.view = newView(func(_ time.Duration, fn func()) func() { reload = fn; return func() {} })
+	h.whileCopying = func() {
+		st.NoteEventStreamStarted()
+		hist.Ensure() // sees the change while the copy still loads
+		h.copy = page(true, "old", "new")
+	}
+	hist.Ensure()
+	reload()
+	wantShown(t, st, "old", "new")
+	if h.copies != 2 {
+		t.Errorf("read the hub's copy %d times, want 2", h.copies)
+	}
+}

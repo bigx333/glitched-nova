@@ -273,6 +273,8 @@ func (h *History) start(l *load) {
 		}
 		h.current = nil
 		switch {
+		case err == nil && read.Age(res) == state.PageObsolete:
+			h.stale() // what is here now needs a load of its own
 		case l.copy:
 			h.hubCopy = true
 			if err == nil {
@@ -281,8 +283,6 @@ func (h *History) start(l *load) {
 		case err != nil:
 			h.fail(err)
 			return
-		case read.Age(res) == state.PageObsolete:
-			h.stale() // what is here now needs a load of its own
 		default:
 			h.loaded, h.failures, h.failed, h.copied = true, 0, "", copyOf(res)
 			h.apply(read, res)

@@ -85,7 +85,7 @@ func (m *Manager) loadNestedHistory(st *state.AppState, target func() string) *n
 				case state.PageObsolete:
 					h.reload()
 					return
-				case state.PageOld:
+				case state.PageOld, state.PageRemoved:
 					return
 				}
 				have := len(st.MessagesFor(src.threadID))

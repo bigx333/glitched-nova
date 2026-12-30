@@ -5,7 +5,6 @@ import (
 	"time"
 
 	"glitched-nova/internal/protocol"
-	"glitched-nova/internal/ui/state"
 )
 
 // The refresher's answer comes late: after a newer page, or from before the
@@ -24,21 +23,22 @@ func TestLateRefreshOfMessages(t *testing.T) {
 		"the machine again": {true, 1, true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			var st *state.AppState
 			hub := newScriptedHub(t, func(method string, n int) (any, *protocol.RPCError) {
 				if method != protocol.MethodMessageList {
 					return nil, protocol.NewRPCError(protocol.ErrCodeUnsupported, method, false)
 				}
+				return page(c.answer, "late"), nil
+			})
+			b, st, _ := hub.dial(t)
+			st.UpsertThread(protocol.Thread{ID: "t", HostID: "box"})
+			st.StartMessageRead("t").Apply(page(6, "first"))
+			b.SetDispatcher(func(show func()) { // The answer is here, but doesn't show yet.
 				if c.broke {
 					st.NoteEventStreamStarted()
 				}
 				st.StartMessageRead("t").Apply(page(8, "new"))
-				return page(c.answer, "late"), nil
+				show()
 			})
-			b, s, _ := hub.dial(t)
-			st = s
-			st.UpsertThread(protocol.Thread{ID: "t", HostID: "box"})
-			st.StartMessageRead("t").Apply(page(6, "first"))
 			r := &cdcRefresher{ctx: t.Context(), backend: b, state: st, wakeCh: make(chan struct{}, 1)}
 			if err := r.refreshTable(protocol.HintEvent{Table: protocol.TableMessages, Scopes: protocol.HintScopes{ThreadID: "t"}}); err != nil {
 				t.Fatal(err)
