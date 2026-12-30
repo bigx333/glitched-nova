@@ -7,33 +7,39 @@ package hosts
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
 
+	"glitched-nova/internal/client"
 	"glitched-nova/internal/protocol"
 )
 
 const (
 	// DefaultRemoteNovadPort is the standard loopback port for a remote novad instance.
 	DefaultRemoteNovadPort = 28480
-	// DefaultSSHTunnelReadyTimeout bounds waiting for an ssh -N -L tunnel to bind its local port.
+	// DefaultSSHTunnelReadyTimeout bounds waiting for an ssh -N -L tunnel to bind its local socket.
 	DefaultSSHTunnelReadyTimeout = 10 * time.Second
 	// maxSSHStderrBytes caps diagnostic stderr captured from an ssh subprocess.
 	maxSSHStderrBytes = 8 * 1024
 )
 
 // TunnelInfo describes an active local-to-remote OpenSSH port-forwarding tunnel.
+// Only the manager's HTTP client reaches its URLs.
 type TunnelInfo struct {
 	HostID          string    `json:"hostId"`
 	Target          string    `json:"target"`
-	LocalPort       int       `json:"localPort"`
+	Socket          string    `json:"socket"`
 	RemotePort      int       `json:"remotePort"`
 	HTTPURL         string    `json:"httpUrl"`
 	WSURL           string    `json:"wsUrl"`
@@ -56,7 +62,7 @@ func WithSSHBinary(bin string) SSHTunnelOption {
 
 // WithSSHArgsBuilder overrides argument construction for deterministic tests
 // without requiring a live OpenSSH server.
-func WithSSHArgsBuilder(fn func(localPort int, cfg protocol.HostSSHConfig) []string) SSHTunnelOption {
+func WithSSHArgsBuilder(fn func(socket string, cfg protocol.HostSSHConfig) []string) SSHTunnelOption {
 	return func(m *SSHTunnelManager) {
 		m.buildArgs = fn
 	}
@@ -136,13 +142,14 @@ func (t *activeTunnel) stop() error {
 // remote daemons on disconnect (respecting KeepRemoteAlive).
 type SSHTunnelManager struct {
 	sshBin       string
-	buildArgs    func(localPort int, cfg protocol.HostSSHConfig) []string
+	buildArgs    func(socket string, cfg protocol.HostSSHConfig) []string
 	extraEnv     []string
 	readyTimeout time.Duration
 	skipTCPWait  bool
 
 	mu      sync.Mutex
 	closed  bool
+	dir     string // of the sockets, once there was one
 	tunnels map[string]*activeTunnel
 }
 
@@ -195,8 +202,10 @@ func ValidateSSHConfig(cfg protocol.HostSSHConfig) error {
 }
 
 // BuildSSHArgs constructs the standard OpenSSH arguments for forwarding
-// 127.0.0.1:<localPort> -> 127.0.0.1:<remotePort> on cfg.Target.
-func BuildSSHArgs(localPort int, cfg protocol.HostSSHConfig) []string {
+// the local socket -> 127.0.0.1:<remotePort> on cfg.Target. A master process of
+// the user's would keep the forward when this one ends, and a forward in their
+// config that fails, as its port is taken, is no reason to end.
+func BuildSSHArgs(socket string, cfg protocol.HostSSHConfig) []string {
 	remotePort := cfg.RemotePort
 	if remotePort <= 0 {
 		remotePort = DefaultRemoteNovadPort
@@ -205,7 +214,9 @@ func BuildSSHArgs(localPort int, cfg protocol.HostSSHConfig) []string {
 		"-N",
 		"-T",
 		"-o", "BatchMode=yes",
-		"-o", "ExitOnForwardFailure=yes",
+		"-o", "ExitOnForwardFailure=no",
+		"-o", "ControlMaster=no",
+		"-o", "ControlPath=none",
 		"-o", "ServerAliveInterval=15",
 		"-o", "ServerAliveCountMax=3",
 	}
@@ -216,7 +227,7 @@ func BuildSSHArgs(localPort int, cfg protocol.HostSSHConfig) []string {
 		args = append(args, "-i", idFile)
 	}
 	args = append(args,
-		"-L", fmt.Sprintf("127.0.0.1:%d:127.0.0.1:%d", localPort, remotePort),
+		"-L", fmt.Sprintf("%s:127.0.0.1:%d", socket, remotePort),
 		"--",
 		strings.TrimSpace(cfg.Target),
 	)
@@ -266,16 +277,16 @@ func (m *SSHTunnelManager) Open(ctx context.Context, hostID string, cfg protocol
 		m.mu.Unlock()
 	}
 
-	localPort, err := allocateLoopbackPort()
+	socket, host, err := m.newSocket(cfg.Target)
 	if err != nil {
-		return TunnelInfo{}, fmt.Errorf("ssh tunnel: allocate local port: %w", err)
+		return TunnelInfo{}, fmt.Errorf("ssh tunnel: make a local socket: %w", err)
 	}
 
 	var args []string
 	if m.buildArgs != nil {
-		args = m.buildArgs(localPort, cfg)
+		args = m.buildArgs(socket, cfg)
 	} else {
-		args = BuildSSHArgs(localPort, cfg)
+		args = BuildSSHArgs(socket, cfg)
 	}
 
 	cmd := exec.Command(m.sshBin, args...)
@@ -293,10 +304,10 @@ func (m *SSHTunnelManager) Open(ctx context.Context, hostID string, cfg protocol
 		info: TunnelInfo{
 			HostID:          hostID,
 			Target:          cfg.Target,
-			LocalPort:       localPort,
+			Socket:          socket,
 			RemotePort:      cfg.RemotePort,
-			HTTPURL:         fmt.Sprintf("http://127.0.0.1:%d", localPort),
-			WSURL:           fmt.Sprintf("ws://127.0.0.1:%d/ws", localPort),
+			HTTPURL:         "http://" + host,
+			WSURL:           "ws://" + host + "/ws",
 			KeepRemoteAlive: keepRemoteAlive,
 			PID:             cmd.Process.Pid,
 			StartedAt:       time.Now().UTC(),
@@ -309,11 +320,12 @@ func (m *SSHTunnelManager) Open(ctx context.Context, hostID string, cfg protocol
 
 	go func() {
 		at.waitErr = cmd.Wait()
+		_ = os.Remove(socket) // ssh leaves it.
 		close(at.doneCh)
 	}()
 
 	if !m.skipTCPWait {
-		if err := waitForTunnelReady(ctx, localPort, m.readyTimeout, at.doneCh, stderrBuf, &at.waitErr); err != nil {
+		if err := waitForTunnelReady(ctx, socket, m.readyTimeout, at.doneCh, stderrBuf, &at.waitErr); err != nil {
 			_ = at.stop()
 			return TunnelInfo{}, fmt.Errorf("ssh tunnel to %s failed: %w", cfg.Target, err)
 		}
@@ -411,6 +423,11 @@ func (m *SSHTunnelManager) Close() error {
 			firstErr = err
 		}
 	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.dir != "" {
+		_ = os.RemoveAll(m.dir)
+	}
 	return firstErr
 }
 
@@ -421,27 +438,71 @@ func sameSSHConfig(a, b protocol.HostSSHConfig) bool {
 		a.RemotePort == b.RemotePort
 }
 
-func allocateLoopbackPort() (int, error) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		return 0, err
+// newSocket returns the path for the socket of a new tunnel to target, and the
+// tunnel's address. Neither is ever used again, so what was meant for a tunnel
+// that has ended can't get to another one.
+func (m *SSHTunnelManager) newSocket(target string) (path, host string, err error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return "", "", errors.New("ssh tunnel manager closed")
 	}
-	defer ln.Close()
-	tcpAddr, ok := ln.Addr().(*net.TCPAddr)
-	if !ok || tcpAddr.Port <= 0 {
-		return 0, errors.New("failed to obtain ephemeral TCP port")
+	// Chmod fails if the folder was cleaned up, or if it isn't ours.
+	if m.dir == "" || os.Chmod(m.dir, 0o700) != nil {
+		base := os.TempDir()
+		// A socket's path has at most 103 bytes on macOS, and ssh reads some characters in it.
+		if !filepath.IsAbs(base) || len(base) > 60 || strings.ContainsAny(base, `:%$\[]`) {
+			base = "/tmp"
+		}
+		if m.dir, err = os.MkdirTemp(base, "nova-ssh-"); err != nil {
+			return "", "", err
+		}
 	}
-	return tcpAddr.Port, nil
+	id := strings.ToLower(rand.Text())[:16]
+	return filepath.Join(m.dir, id), id + "." + client.SSHAddress(target), nil
 }
 
-func waitForTunnelReady(ctx context.Context, localPort int, timeout time.Duration, doneCh <-chan struct{}, stderrBuf *cappedBuffer, waitErr *error) error {
+// roundTripper sends what is for a tunnel's address through its socket, without
+// DNS and proxies, and the rest through base.
+func (m *SSHTunnelManager) roundTripper(base http.RoundTripper) http.RoundTripper {
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	return tunnelRoundTripper{base: base, tunnels: &http.Transport{
+		IdleConnTimeout: 90 * time.Second,
+		DialContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
+			id, _, _ := strings.Cut(addr, ".")
+			m.mu.Lock()
+			path := filepath.Join(m.dir, id)
+			m.mu.Unlock()
+			conn, err := new(net.Dialer).DialContext(ctx, "unix", path)
+			if err != nil && ctx.Err() == nil {
+				err = errors.New("the ssh tunnel has ended")
+			}
+			return conn, err
+		},
+	}}
+}
+
+type tunnelRoundTripper struct {
+	base    http.RoundTripper
+	tunnels *http.Transport
+}
+
+func (t tunnelRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	if client.IsSSHAddress(req.URL.Hostname()) {
+		return t.tunnels.RoundTrip(req)
+	}
+	return t.base.RoundTrip(req)
+}
+
+func waitForTunnelReady(ctx context.Context, socket string, timeout time.Duration, doneCh <-chan struct{}, stderrBuf *cappedBuffer, waitErr *error) error {
 	if timeout <= 0 {
 		timeout = DefaultSSHTunnelReadyTimeout
 	}
 	waitCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	addr := fmt.Sprintf("127.0.0.1:%d", localPort)
 	ticker := time.NewTicker(25 * time.Millisecond)
 	defer ticker.Stop()
 
@@ -460,11 +521,11 @@ func waitForTunnelReady(ctx context.Context, localPort int, timeout time.Duratio
 		case <-waitCtx.Done():
 			msg := strings.TrimSpace(stderrBuf.String())
 			if msg != "" {
-				return fmt.Errorf("timed out waiting for local forward on %s (%s): %w", addr, msg, waitCtx.Err())
+				return fmt.Errorf("timed out waiting for the local socket (%s): %w", msg, waitCtx.Err())
 			}
-			return fmt.Errorf("timed out waiting for local forward on %s: %w", addr, waitCtx.Err())
+			return fmt.Errorf("timed out waiting for the local socket: %w", waitCtx.Err())
 		case <-ticker.C:
-			conn, err := dialer.DialContext(waitCtx, "tcp", addr)
+			conn, err := dialer.DialContext(waitCtx, "unix", socket)
 			if err == nil {
 				_ = conn.Close()
 				return nil
