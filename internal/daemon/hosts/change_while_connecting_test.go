@@ -134,7 +134,8 @@ func TestConnectKnowsACopyRecordedMeanwhile(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = mgr.Close() })
-	if _, err := mgr.AddHost(ctx, protocol.HostAddParams{ID: "box", Name: "Box", HTTPURL: edge.URL}); err != nil {
+	if _, err := mgr.AddHost(ctx, protocol.HostAddParams{ID: "box", Name: "Box", HTTPURL: edge.URL,
+		Sandbox: &protocol.HostSandboxMeta{ProviderID: protocol.SandboxProviderDocker, SandboxID: "box", SandboxState: "running"}}); err != nil {
 		t.Fatal(err)
 	}
 	rename := func(from, to string) {
@@ -143,8 +144,8 @@ func TestConnectKnowsACopyRecordedMeanwhile(t *testing.T) {
 		}
 	}
 	rename("project_copies", "unreadable")
-	if _, err := mgr.Connect(ctx, "box"); err == nil {
-		t.Fatal("connected without knowing the copies")
+	if _, err := mgr.Connect(ctx, "box"); err == nil || !strings.Contains(err.Error(), "read the projects of box") {
+		t.Fatalf("connected without knowing the copies: %v", err)
 	}
 	rename("unreadable", "project_copies")
 	var once sync.Once
