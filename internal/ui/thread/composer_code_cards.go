@@ -262,6 +262,7 @@ func renderComposerCodeLanguagePicker(cs *composerState, doc *blockedit.Doc, btn
 		}
 		dismiss()
 	}
+	theme.CoverWhile(open)
 	ui.PopoverBase(btn, open, func(panel ui.Element) {
 		panel.Key(keyPrefix+"-code-lang-pop").
 			Style(style.Width(224), style.Padding(theme.Space6), style.Gap(theme.Space4))

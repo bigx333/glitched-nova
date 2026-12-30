@@ -352,6 +352,7 @@ func renderContextMeter(st *state.AppState, cs *composerState, threadID string, 
 			Style(style.TextColor(func() style.Color { return snapFn().fg }), style.SingleLine(true))
 	})
 
+	theme.CoverWhile(cs.ShowContextPop)
 	ui.Popover(anchor, cs.ShowContextPop, func(panel ui.Element) {
 		panel.Key("ctx-pop-" + threadID)
 		ui.Column().Style(style.Width(contextPopoverWidth), style.Padding(theme.Space16), style.Gap(theme.Space12)).Children(func() {

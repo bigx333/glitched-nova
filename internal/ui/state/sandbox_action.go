@@ -65,14 +65,16 @@ func (a *SandboxAction) Apply(st *AppState) {
 	if a.host.ID != "" {
 		st.UpsertHost(a.host)
 	} else if h, ok := st.HostByID(a.Sandbox.HostID); a.Sandbox.HostID != "" && ok {
+		host := *h
 		if a.Start {
-			h.Status = protocol.HostStatusOnline
+			host.Status = protocol.HostStatusOnline
 		} else {
-			h.Status = protocol.HostStatusStopped
+			host.Status = protocol.HostStatusStopped
 		}
 		if h.Sandbox != nil {
-			h.Sandbox.SandboxState = a.Sandbox.State
+			box := *h.Sandbox // Others may read the old one.
+			box.SandboxState, host.Sandbox = a.Sandbox.State, &box
 		}
-		st.Touch(DomainData)
+		st.UpsertHost(host)
 	}
 }
