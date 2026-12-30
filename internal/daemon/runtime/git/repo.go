@@ -452,7 +452,7 @@ func (r *Runner) PushRef(ctx context.Context, dir string, prio Priority, remote,
 	}
 	// Setting it once more has git go by branch.autoSetupRebase. A remote without
 	// a name has no ref for that.
-	if ref, err := r.RunText(ctx, dir, prio, nil, "rev-parse", "--symbolic-full-name", "refs/heads/"+upstream+"@{upstream}"); err == nil {
+	if ref, err := r.RunText(ctx, dir, prio, nil, "rev-parse", "--symbolic-full-name", upstream+"@{upstream}"); err == nil {
 		_, _ = r.RunText(ctx, dir, prio, nil, "branch", "--quiet", "--set-upstream-to="+ref, "--", upstream)
 	}
 	return nil
