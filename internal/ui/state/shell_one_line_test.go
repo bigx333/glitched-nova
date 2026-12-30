@@ -26,6 +26,7 @@ func TestSimpleCommandsAreJoined(t *testing.T) {
 // These aren't joined, so the shell has to read them from the line.
 var notJoined = []string{
 	"\\\n\necho a",
+	"echo a | [[ -p /dev/stdin\n]]\necho b",
 	"echo a: \\>&\nwait",
 	"printf '<%s>' foo\\ \\\n  bar",
 	"echo a |# b\n  tr a-z A-Z\necho c",

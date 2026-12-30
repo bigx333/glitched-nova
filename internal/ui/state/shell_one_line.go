@@ -51,10 +51,14 @@ func joinSimpleCommands(s string) (string, bool) {
 		*cmd = strings.Trim(*cmd+" "+strings.Trim(text, " "), " ")
 		goesOn, gap = ends%2 == 1, strings.HasSuffix(text, " ") || text == ""
 	}
-	if goesOn || slices.ContainsFunc(cmds, func(cmd string) bool {
-		first, _, _ := strings.Cut(cmd, " ")
-		return cmd == "" || slices.Contains(notSimple, first) || strings.HasPrefix(cmd, "|") || strings.HasSuffix(cmd, "|")
-	}) {
+	for _, cmd := range cmds {
+		for piped := range strings.SplitSeq(cmd, "|") {
+			if words := strings.Fields(piped); len(words) == 0 || slices.Contains(notSimple, words[0]) {
+				return "", false
+			}
+		}
+	}
+	if goesOn {
 		return "", false
 	}
 	if len(cmds) == 0 { // comments alone
