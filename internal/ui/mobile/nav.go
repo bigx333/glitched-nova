@@ -61,9 +61,9 @@ func (s *Shell) followPlace(st *state.AppState) {
 	}
 	s.at, s.placed, s.scroll, s.returned = now, true, nil, false
 	switch {
-	case first:
 	case now.root():
 		s.trail = nil
+	case first:
 	case was.thread != now.thread && st.LaunchedThread(was.thread) == now.thread:
 		// The launch became this chat.
 	default:
@@ -163,13 +163,6 @@ func (s *Shell) leaveThread(st *state.AppState, id string, captain bool) {
 		s.goBackOr(st, listTab(captain))
 	}
 	s.touch()
-}
-
-// forgetHub drops the chats, issues and page details of the hub one has left.
-func (s *Shell) forgetHub() {
-	s.trail = slices.DeleteFunc(s.trail, func(v visited) bool {
-		return v.thread != "" || v.issue != "" || v.page.ID != "" || v.last != ""
-	})
 }
 
 // openTab shows a tab itself, without what was open on it.

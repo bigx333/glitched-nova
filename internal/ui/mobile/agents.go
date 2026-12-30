@@ -476,8 +476,8 @@ func (s *Shell) loadHostProviders(st *state.AppState, hid string) {
 	}
 	s.NewCaptainHostProvs[hid] = true
 	var res protocol.ProviderListResult
-	runBackend(st, func(ctx context.Context) error {
-		return st.Backend.Call(ctx, protocol.MethodProviderList, protocol.ProviderListParams{HostID: hid}, &res)
+	runOnHub(st, func(ctx context.Context, hub state.Backend) error {
+		return hub.Call(ctx, protocol.MethodProviderList, protocol.ProviderListParams{HostID: hid}, &res)
 	}, func(err error) {
 		if err != nil {
 			delete(s.NewCaptainHostProvs, hid) // Ask again when it is chosen again.

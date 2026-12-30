@@ -143,7 +143,7 @@ func (g *mobileGallery) showTodos(id string, todos []protocol.TodoItem, open boo
 func messageKindsScene(y float32) func(*mobileGallery) {
 	return func(g *mobileGallery) {
 		addKinds(g.st, g.tt.Now(), messageKinds()...)
-		g.sh.MessagesLoaded[kindsThread] = true
+		messagesLoaded(g.st, g.sh, kindsThread)
 		openChat(kindsThread)(g)
 		g.settle()
 		g.sh.ChatScroll.ScrollTo(0, y)
@@ -328,7 +328,7 @@ func pullScenes() []mobileScene {
 			return func(g *mobileGallery) { g.sh.scroll.ScrollTo(0, y); g.settle(); g.sh.scroll.ScrollTo(0, y) }
 		}
 		scene("list", "", nil)
-		scene("list-all", "", func(g *mobileGallery) { g.sh.pulls.Filter.Set(pulls.FilterAll) })
+		scene("list-all", "", func(g *mobileGallery) { perHub(g.sh, newPullsUI).Filter.Set(pulls.FilterAll) })
 		scene("one", first, nil)
 		scene("one-checks", first, scroll(700))
 		scene("one-end", first, scroll(math.MaxFloat32))
@@ -348,16 +348,16 @@ func pullScenes() []mobileScene {
 		scene("new-keyboard", pullPlace("", pullNew), func(g *mobileGallery) { g.tt.SetInsets(47, 0, 336, 0) })
 		scene("guide", pullPlace(first, pullGuide), nil)
 		scene("chat-keyboard", first, func(g *mobileGallery) {
-			g.sh.pulls.chat.Set(true)
+			perHub(g.sh, newPullsUI).chat.Set(true)
 			g.tt.SetInsets(47, 0, 336, 0)
 		})
-		scene("review", first, func(g *mobileGallery) { g.sh.pulls.review.Set(true) })
+		scene("review", first, func(g *mobileGallery) { perHub(g.sh, newPullsUI).review.Set(true) })
 		scene("review-keyboard", first, func(g *mobileGallery) {
-			g.sh.pulls.review.Set(true)
+			perHub(g.sh, newPullsUI).review.Set(true)
 			g.tt.SetInsets(47, 0, 336, 0)
 		})
 		scene("comment-keyboard", first, func(g *mobileGallery) {
-			g.sh.pulls.Drafts(first).Comment.Set("One more thing")
+			perHub(g.sh, newPullsUI).Drafts(first).Comment.Set("One more thing")
 			g.tt.SetInsets(47, 0, 336, 0)
 		})
 		scene("merge", first, func(g *mobileGallery) {
@@ -552,7 +552,7 @@ func attachmentScenes() []mobileScene {
 }
 
 func mobileGalleryScenes() []mobileScene {
-	return append(append(append(composerScenes(), threadMenuScenes()...), pullScenes()...), []mobileScene{
+	return append(append(append(append(composerScenes(), threadMenuScenes()...), pullScenes()...), fileScenes()...), []mobileScene{
 		// Onboarding (no hub).
 		{name: "onboarding", fixture: galOnboarding},
 		{name: "onboarding-pair-error", fixture: galOnboarding, setup: func(g *mobileGallery) {
@@ -614,16 +614,16 @@ func mobileGalleryScenes() []mobileScene {
 		{name: "chat-kinds", setup: messageKindsScene(0)},
 		{name: "chat-kinds-end", setup: messageKindsScene(math.MaxFloat32)},
 		{name: "chat-load-failed", setup: func(g *mobileGallery) {
-			g.sh.messagesError[galChat] = "the machine is not answering"
+			messagesAnswered(g.st, g.sh, hubAnswer{err: errors.New("the machine is not answering")}, galChat)
 			g.st.ActiveMessages[galChat] = nil
 			openChat(galChat)(g)
 		}},
 		{name: "chat-newer-failed", setup: func(g *mobileGallery) {
-			g.sh.messagesError[galChat] = "the machine is not answering"
+			messagesAnswered(g.st, g.sh, hubAnswer{err: errors.New("the machine is not answering")}, galChat)
 			openChat(galChat)(g)
 		}},
 		{name: "chat-saved", setup: func(g *mobileGallery) {
-			g.sh.messagesCopy[galChat] = true
+			messagesAnswered(g.st, g.sh, hubAnswer{res: protocol.MessageListResult{Unchanged: true, Cached: true}}, galChat)
 			openChat(galChat)(g)
 		}},
 		{name: "chat-working", setup: openChat(galWorking)},
@@ -694,6 +694,21 @@ func mobileGalleryScenes() []mobileScene {
 			g.tap("Composite (project_id, updated_at)")
 		}},
 		{name: "takeover-env", setup: openChat(galEnv)},
+		{name: "takeover-permission-small", setup: func(g *mobileGallery) {
+			g.st.ActiveRequests[galPerm][0].TargetPath = "/workspace/app/node_modules"
+			g.st.ActiveRequests[galPerm][0].Reason = "It deletes files outside of Git."
+			openChat(galPerm)(g)
+			g.tt.Resize(320, 640)
+		}},
+		{name: "takeover-permission-once", setup: func(g *mobileGallery) {
+			g.st.ActiveRequests[galPerm][0].OnceOnly = true
+			openChat(galPerm)(g)
+			g.tt.Resize(320, 640)
+		}},
+		{name: "takeover-env-small", setup: func(g *mobileGallery) {
+			openChat(galEnv)(g)
+			g.tt.Resize(320, 640)
+		}},
 		{name: "takeover-minimized", setup: func(g *mobileGallery) {
 			g.sh.TakeoverMinimized[galPerm] = true
 			openChat(galPerm)(g)
@@ -751,15 +766,15 @@ func mobileGalleryScenes() []mobileScene {
 		{name: "automations-offline", setup: automationsScene("", func(g *mobileGallery) { g.st.Connection = state.ConnReconnecting })},
 		{name: "automation-one", setup: automationsScene("a1", nil)},
 		{name: "automation-runs", setup: automationsScene("a1", func(g *mobileGallery) { g.sh.scroll.ScrollTo(0, 9999) })},
-		{name: "automation-new", setup: automationsScene("", func(g *mobileGallery) { g.sh.automations.openForm(g.st, "new") })},
+		{name: "automation-new", setup: automationsScene("", func(g *mobileGallery) { perHub(g.sh, newAutomationsUI).openForm(g.st, "new") })},
 		{name: "automation-form-keyboard", setup: automationsScene("a1", func(g *mobileGallery) {
 			g.tt.SetInsets(47, 0, 336, 0)
-			g.sh.automations.openForm(g.st, "a1")
-			g.sh.automations.problem.Set("The hub refused the schedule.")
+			perHub(g.sh, newAutomationsUI).openForm(g.st, "a1")
+			perHub(g.sh, newAutomationsUI).problem.Set("The hub refused the schedule.")
 		})},
 		{name: "automation-models", setup: automationsScene("a1", func(g *mobileGallery) {
-			g.sh.automations.openForm(g.st, "a1")
-			g.sh.automations.models.Set(true)
+			perHub(g.sh, newAutomationsUI).openForm(g.st, "a1")
+			perHub(g.sh, newAutomationsUI).models.Set(true)
 		})},
 		{name: "issues", setup: issuesScene(galIssues(4), nil)},
 		{name: "issues-long", setup: issuesScene(galIssues(40), func(g *mobileGallery) {
@@ -1119,7 +1134,7 @@ func newMobileGallery(t *testing.T, fx galFixture, dark bool, view func()) *mobi
 	sh.MachinesFetched = true
 	// The fixture is what the hub has: its empty answer must not clear it.
 	for id := range st.ActiveMessages {
-		sh.MessagesLoaded[id] = true
+		messagesLoaded(st, sh, id)
 	}
 
 	root := func() { RootView(st, sh) }

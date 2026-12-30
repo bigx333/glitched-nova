@@ -20,9 +20,8 @@ import (
 
 // issuesUI is what the Issues tab and the screen of one issue hold.
 type issuesUI struct {
-	hubEpoch uint64
-	open     *ui.Signal[string] // the issue whose screen is shown, or ""
-	talk     state.IssueTalk
+	open *ui.Signal[string] // the issue whose screen is shown, or ""
+	talk state.IssueTalk
 
 	search, project *ui.Signal[string]
 	more            map[string]int // rows shown beyond the first ones, by state
@@ -44,29 +43,16 @@ func newIssuesUI() *issuesUI {
 	}
 }
 
-// watchIssuesHub closes what belongs to the last hub once another is used.
-func (s *Shell) watchIssuesHub(st *state.AppState) {
-	is := s.issues
-	ui.Watch(func() uint64 {
-		_ = st.TrackAll()
-		return st.HubEpoch()
-	}, func(epoch, _ uint64) {
-		if is.hubEpoch == epoch {
-			return
-		}
-		is.hubEpoch = epoch
-		is.open.Set("")
-		s.forgetHub()
-		is.project.Set("")
-		is.stateSheet.Set(false)
-		is.formSheet.Set(false)
-		is.refreshing.Set(false)
-		is.talk = is.talk.OnlyDrafts()
-		if f := is.forms[""]; f != nil {
-			f.project.Set("")
-			f.state.Set("")
-		}
-	})
+// leaveHub closes what is open of the last hub. What is written about its
+// issues stays, by their IDs.
+func (is *issuesUI) leaveHub() {
+	is.open.Set("")
+	is.project.Set("")
+	is.stateSheet.Set(false)
+	is.formSheet.Set(false)
+	is.refreshing.Set(false)
+	is.talk = is.talk.OnlyDrafts()
+	delete(is.forms, "")
 }
 
 const (
@@ -836,7 +822,9 @@ func saveIssueForm(st *state.AppState, is *issuesUI, id string, f *issueForm) {
 			return
 		}
 		if epoch != st.HubEpoch() {
-			delete(is.forms, id)
+			if is.forms[id] == f {
+				delete(is.forms, id)
+			}
 			return
 		}
 		done(got)

@@ -95,10 +95,9 @@ func openLongChat(t *testing.T, b *longChatBackend, host *protocol.Host) (*state
 			onHost.HostID = host.ID
 			st.UpsertThread(onHost)
 		})
-		delete(sh.MessagesLoaded, toolsThread)
-		ensureThreadMessages(st, sh, toolsThread, false)
+		sh.history(st, toolsThread).Reload()
 	} else {
-		ensureThreadMessages(st, sh, toolsThread, true)
+		sh.history(st, toolsThread).Reload()
 	}
 	settle(tt)
 	return st, tt
@@ -187,8 +186,13 @@ func TestPhoneSaysWhyEarlierMessagesDontLoad(t *testing.T) {
 		st.Touch(state.DomainConnection)
 	})
 	settle(tt)
-	if n := len(st.MessagesFor(toolsThread)); n != 16 {
-		t.Errorf("%d messages once connected again, want 16 with a page more", n)
+	if n := len(st.MessagesFor(toolsThread)); n != 12 || tt.HasText(state.ErrOlderMessagesOffline.Error()) {
+		t.Errorf("%d messages once connected again, want the latest 12: %q", n, tt.Texts())
+	}
+	toTop(tt)
+	settle(tt)
+	if n := len(st.MessagesFor(toolsThread)); n != 20 {
+		t.Errorf("%d messages at the top, want 20 with a page more", n)
 	}
 }
 

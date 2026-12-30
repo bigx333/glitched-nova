@@ -25,6 +25,21 @@ type textPiece struct {
 	delta  string
 }
 
+// heldText are the pieces of a reply that wait.
+type heldText struct {
+	pieces []textPiece
+	// The gap in this part of the reply was told so often, with this much text
+	// before it and this stream.
+	told   int
+	part   textPart
+	have   int
+	stream uint64
+}
+
+// maxGapTold is how often a chat reads its messages for the same missing text.
+// The hub stores text within a second of sending it.
+const maxGapTold = 5
+
 // maxHeldText is how much of a reply waits for the text before it.
 const maxHeldText = 256 << 10
 
@@ -45,9 +60,14 @@ func (s *AppState) addTextPiece(threadID string, msg *protocol.Message, part tex
 	piece := textPiece{part, *offset, delta}
 	if !joinPiece(text, piece) {
 		if s.heldText == nil {
-			s.heldText = make(map[string][]textPiece)
+			s.heldText = make(map[string]*heldText)
 		}
-		held := append(s.heldText[msg.ID], piece)
+		waits := s.heldText[msg.ID]
+		if waits == nil {
+			waits = &heldText{}
+			s.heldText[msg.ID] = waits
+		}
+		held := append(waits.pieces, piece)
 		size := 0
 		for _, p := range held {
 			size += len(p.delta)
@@ -56,9 +76,9 @@ func (s *AppState) addTextPiece(threadID string, msg *protocol.Message, part tex
 			size -= len(held[0].delta)
 			held = held[1:]
 		}
-		s.heldText[msg.ID] = held
+		waits.pieces = held
 		if len(held) == 1 {
-			s.noteTextGap(threadID)
+			s.noteTextGap(threadID, msg)
 		}
 		return
 	}
@@ -81,24 +101,34 @@ func joinPiece(text *string, p textPiece) bool {
 // joinHeldText adds the pieces of msg that waited, as far as they join on now.
 func (s *AppState) joinHeldText(threadID string, msg *protocol.Message) {
 	held := s.heldText[msg.ID]
-	if len(held) == 0 {
+	if held == nil {
 		return
 	}
 	if msg.Status != "streaming" {
 		delete(s.heldText, msg.ID) // it is whole
 		return
 	}
-	held = slices.DeleteFunc(held, func(p textPiece) bool { return joinPiece(partOf(msg, p.part), p) })
-	if len(held) == 0 {
+	held.pieces = slices.DeleteFunc(held.pieces, func(p textPiece) bool { return joinPiece(partOf(msg, p.part), p) })
+	if len(held.pieces) == 0 {
 		delete(s.heldText, msg.ID)
 		return
 	}
-	s.heldText[msg.ID] = held
-	s.noteTextGap(threadID)
+	s.noteTextGap(threadID, msg)
 }
 
-// noteTextGap has an open chat read the thread's messages again.
-func (s *AppState) noteTextGap(threadID string) {
+// noteTextGap has an open chat read the thread's messages again, unless that
+// didn't help so far.
+func (s *AppState) noteTextGap(threadID string, msg *protocol.Message) {
+	held, stream := s.heldText[msg.ID], s.ThreadStreamSeq(threadID)
+	part := held.pieces[0].part
+	have := len(*partOf(msg, part))
+	if held.part != part || held.have != have || held.stream != stream {
+		held.told, held.part, held.have, held.stream = 0, part, have, stream
+	}
+	if held.told >= maxGapTold {
+		return
+	}
+	held.told++
 	if s.textGaps == nil {
 		s.textGaps = make(map[string]uint64)
 	}

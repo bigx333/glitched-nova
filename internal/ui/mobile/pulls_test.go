@@ -140,11 +140,11 @@ func TestPhonePullsListAndFilters(t *testing.T) {
 	wantNoTexts(t, tt, "Paste an image")
 	press(t, tt, "All")
 	wantTexts(t, tt, "Closed", "Second try")
-	sh.pulls.Search.Set("paste")
+	perHub(sh, newPullsUI).Search.Set("paste")
 	advanceFrames(tt, 300*time.Millisecond)
 	wantTexts(t, tt, "Paste an image")
 	wantNoTexts(t, tt, "Second try")
-	sh.pulls.Search.Set("zebra")
+	perHub(sh, newPullsUI).Search.Set("zebra")
 	advanceFrames(tt, 300*time.Millisecond)
 	press(t, tt, "Show all pull requests")
 	wantTexts(t, tt, "Second try")
@@ -195,24 +195,24 @@ func TestPhonePullActions(t *testing.T) {
 	show("Write a review")
 	press(t, tt, "Write a review")
 	press(t, tt, "Request changes")
-	sh.pulls.Drafts(id).Review.Set("Not yet")
+	perHub(sh, newPullsUI).Drafts(id).Review.Set("Not yet")
 	tt.Frame()
 	press(t, tt, "Submit review")
 	last(protocol.PRReviewParams{RepoPath: repo, Number: 41, Event: "REQUEST_CHANGES", Body: "Not yet"})
 
 	show("Write a review")
 	press(t, tt, "Write a review")
-	sh.pulls.Drafts(id).Review.Set("Looks fine")
+	perHub(sh, newPullsUI).Drafts(id).Review.Set("Looks fine")
 	tt.Frame()
 	press(t, tt, "Submit review")
 	last(protocol.PRReviewParams{RepoPath: repo, Number: 41, Event: "COMMENT", Body: "Looks fine"})
 
 	// What the hub refuses stays written.
 	hub.fail = errors.New("no network")
-	sh.pulls.Drafts(id).Comment.Set("Nice")
+	perHub(sh, newPullsUI).Drafts(id).Comment.Set("Nice")
 	tt.Frame()
 	press(t, tt, "Send comment")
-	if got := sh.pulls.Drafts(id).Comment.Peek(); got != "Nice" || !tt.HasText("Comment failed") {
+	if got := perHub(sh, newPullsUI).Drafts(id).Comment.Peek(); got != "Nice" || !tt.HasText("Comment failed") {
 		t.Fatalf("the comment is %q; texts=%q", got, tt.Texts())
 	}
 	hub.fail = nil
@@ -287,19 +287,24 @@ func TestPhonePullsOfAnotherHub(t *testing.T) {
 	hub, st, sh, tt := pullsPhone(t)
 	sh.openPage(pullsPage, hub.pulls[0].ID)
 	advanceFrames(tt, 300*time.Millisecond)
-	sh.pulls.Drafts("x").Comment.Set("half written")
-	was := sh.pulls
+	perHub(sh, newPullsUI).Drafts("x").Comment.Set("half written")
+	was := perHub(sh, newPullsUI)
 	hub.pulls = nil
 	st.ResetForHubSwitch()
 	st.Connection = state.ConnConnected
 	st.Notify()
 	advanceFrames(tt, 300*time.Millisecond)
-	if sh.pulls == was || len(sh.pulls.Comments) != 0 {
+	if perHub(sh, newPullsUI) == was || len(perHub(sh, newPullsUI).Comments) != 0 {
 		t.Error("another hub has the comments of the last one")
 	}
-	if got := sh.pulls.Drafts("x").Comment.Peek(); got != "half written" {
+	if got := perHub(sh, newPullsUI).Drafts("x").Comment.Peek(); got != "half written" {
 		t.Errorf("the draft is %q", got)
 	}
+	if sh.Page != (PageRef{Key: pullsPage}) {
+		t.Errorf("still open: %+v", sh.Page)
+	}
+	sh.openPage(pullsPage, "gone") // as from a link
+	advanceFrames(tt, 300*time.Millisecond)
 	wantTexts(t, tt, "This pull request isn't here")
 }
 
@@ -328,10 +333,10 @@ func TestPhonePullFiles(t *testing.T) {
 	press(t, tt, long+", 3 added, 1 deleted")
 	wantTexts(t, tt, long)
 	key := pulls.FileDraft(id, long)
-	sh.pulls.Drafts(key).Comment.Set("Why not both?")
+	perHub(sh, newPullsUI).Drafts(key).Comment.Set("Why not both?")
 	back(tt)
 	press(t, tt, "README.md, 1 added, 0 deleted")
-	if got := sh.pulls.Drafts(pulls.FileDraft(id, "README.md")).Comment.Peek(); got != "" {
+	if got := perHub(sh, newPullsUI).Drafts(pulls.FileDraft(id, "README.md")).Comment.Peek(); got != "" {
 		t.Errorf("README.md has the draft %q", got)
 	}
 	back(tt)
@@ -340,7 +345,7 @@ func TestPhonePullFiles(t *testing.T) {
 	if want := (protocol.PRCommentParams{RepoPath: repo, Number: 41, Body: "Why not both?", Path: long}); hub.done[len(hub.done)-1] != want {
 		t.Fatalf("the hub was asked for %+v", hub.done)
 	}
-	if got := sh.pulls.Drafts(key).Comment.Peek(); got != "" {
+	if got := perHub(sh, newPullsUI).Drafts(key).Comment.Peek(); got != "" {
 		t.Errorf("the sent comment is still there: %q", got)
 	}
 	if hub.diffs != 1 {
@@ -362,20 +367,20 @@ func TestPhonePullGuideAndChat(t *testing.T) {
 	advanceFrames(tt, 300*time.Millisecond)
 	showInPull(t, tt, sh, "Chat with Nova")
 	press(t, tt, "Chat with Nova")
-	sh.pulls.Drafts(id).Chat.Set("Is it safe?")
+	perHub(sh, newPullsUI).Drafts(id).Chat.Set("Is it safe?")
 	tt.Frame()
 	hub.fail = errors.New("no network")
 	press(t, tt, "Open in Thread")
 	wantTexts(t, tt, "Failed to start thread")
-	if got := sh.pulls.Drafts(id).Chat.Peek(); got != "Is it safe?" || sh.pulls.chat.Peek() {
-		t.Fatalf("the prompt is %q, the sheet %v", got, sh.pulls.chat.Peek())
+	if got := perHub(sh, newPullsUI).Drafts(id).Chat.Peek(); got != "Is it safe?" || perHub(sh, newPullsUI).chat.Peek() {
+		t.Fatalf("the prompt is %q, the sheet %v", got, perHub(sh, newPullsUI).chat.Peek())
 	}
 	hub.fail = nil
 	showInPull(t, tt, sh, "Chat with Nova")
 	press(t, tt, "Chat with Nova")
 	press(t, tt, "Open in Thread")
-	if sh.ActiveThreadID == "" || sh.pulls.chat.Peek() {
-		t.Fatalf("thread %q, sheet %v; texts=%q", sh.ActiveThreadID, sh.pulls.chat.Peek(), tt.Texts())
+	if sh.ActiveThreadID == "" || perHub(sh, newPullsUI).chat.Peek() {
+		t.Fatalf("thread %q, sheet %v; texts=%q", sh.ActiveThreadID, perHub(sh, newPullsUI).chat.Peek(), tt.Texts())
 	}
 }
 

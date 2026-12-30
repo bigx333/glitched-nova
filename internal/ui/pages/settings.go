@@ -209,8 +209,8 @@ func (ss *settingsPageState) showSavedTheme(st *state.AppState) {
 	show("surface", ss.CustomThemeSurface, ss.CustomThemeSurfaceCol)
 }
 
-func newSettingsPageState() settingsPageState {
-	return settingsPageState{
+func newSettingsPageState() *settingsPageState {
+	return &settingsPageState{
 		Scroll:                  ui.NewScrollState(),
 		CustomThemeOpen:         ui.NewSignal(false),
 		CustomThemeName:         ui.NewSignal("My Local Theme"),
@@ -347,7 +347,6 @@ func boolPrefValue(ptr *bool, defaultVal bool) bool {
 func (p *Pages) RenderSettings(st *state.AppState, section string) ui.Element {
 	p.ensureMarkdownLinks(st)
 	pal := pagePalette(st)
-	ss := &p.Settings
 
 	activeSection := func() string {
 		if section != "" {
@@ -367,38 +366,45 @@ func (p *Pages) RenderSettings(st *state.AppState, section string) ui.Element {
 	initSec := activeSection()
 	root := pageShell("page-settings-"+initSec, pal)
 	root.Children(func() {
-		ui.ScrollView().Key("settings-scroll-"+initSec).
-			TrackScroll(ss.Scroll).
-			Style(style.Grow(1), style.Width(style.Fill), style.Padding(theme.Space32, theme.Space24, 48, theme.Space24)).
-			Children(func() {
-				ui.Column().Key("settings-center-wrap").
-					Style(style.Width(style.Fill), style.Align(style.Center)).
-					Children(func() {
-						ui.Column().Key("settings-container").
-							Style(style.Width(style.Fill), style.MaxWidth(768), style.Gap(theme.Space12)).
-							Children(func() {
-								ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(theme.Space12), style.Padding(0, theme.Space4, theme.Space8, theme.Space4)).Children(func() {
-									ui.Column().Style(style.Gap(theme.Space4), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
-										theme.Heading.Apply(ui.Text(func() string {
-											return state.SettingsSectionTitle(activeSection())
-										})).Style(style.TextColor(style.Palette.Text))
-										theme.Body.Apply(ui.Text(func() string {
-											return settingsSectionSubtitle(activeSection())
-										})).Style(style.TextColor(func() style.Color { return pal.Get().TextSecondary }))
+		// A hub can be changed from here, which builds the page anew.
+		ui.DynamicOn(func() uint64 {
+			st.Track(state.DomainConnection)
+			return st.HubEpoch()
+		}, func(uint64) {
+			p.forHub(st)
+			ui.ScrollView().Key("settings-scroll-"+initSec).
+				TrackScroll(p.Settings.Scroll).
+				Style(style.Grow(1), style.Width(style.Fill), style.Padding(theme.Space32, theme.Space24, 48, theme.Space24)).
+				Children(func() {
+					ui.Column().Key("settings-center-wrap").
+						Style(style.Width(style.Fill), style.Align(style.Center)).
+						Children(func() {
+							ui.Column().Key("settings-container").
+								Style(style.Width(style.Fill), style.MaxWidth(768), style.Gap(theme.Space12)).
+								Children(func() {
+									ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(theme.Space12), style.Padding(0, theme.Space4, theme.Space8, theme.Space4)).Children(func() {
+										ui.Column().Style(style.Gap(theme.Space4), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
+											theme.Heading.Apply(ui.Text(func() string {
+												return state.SettingsSectionTitle(activeSection())
+											})).Style(style.TextColor(style.Palette.Text))
+											theme.Body.Apply(ui.Text(func() string {
+												return settingsSectionSubtitle(activeSection())
+											})).Style(style.TextColor(func() style.Color { return pal.Get().TextSecondary }))
+										})
+										ui.DynamicOn(searchQuery, func(sq string) {
+											if sq != "" {
+												theme.Chip(theme.ChipSpec{Kind: theme.ChipTonal, Tone: theme.ToneAccent, Icon: "magnifyingglass", Label: "Filtering: " + sq})
+											}
+										})
 									})
-									ui.DynamicOn(searchQuery, func(sq string) {
-										if sq != "" {
-											theme.Chip(theme.ChipSpec{Kind: theme.ChipTonal, Tone: theme.ToneAccent, Icon: "magnifyingglass", Label: "Filtering: " + sq})
-										}
-									})
-								})
 
-								ui.DynamicOn(activeSection, func(sec string) {
-									p.renderSettingsSection(st, sec, searchQuery, pal)
+									ui.DynamicOn(activeSection, func(sec string) {
+										p.renderSettingsSection(st, sec, searchQuery, pal)
+									})
 								})
-							})
-					})
-			})
+						})
+				})
+		})
 	})
 
 	return root
@@ -573,9 +579,9 @@ func checkCLIUpdatesNow(st *state.AppState) {
 	st.CLIUpdatesLoading = true
 	st.Touch(state.DomainData)
 	var res *protocol.ProviderCheckUpdatesResult
-	runRPC(st, func(ctx context.Context) error {
+	hubRPC(st, 0, func(ctx context.Context, hub state.Backend) error {
 		var err error
-		res, err = st.Backend.CheckCLIUpdates(ctx, protocol.ProviderCheckUpdatesParams{Force: true})
+		res, err = hub.CheckCLIUpdates(ctx, protocol.ProviderCheckUpdatesParams{Force: true})
 		return err
 	}, func(err error) {
 		st.CLIUpdatesLoading = false
@@ -911,7 +917,7 @@ func (p *Pages) renderSettingsGeneral(st *state.AppState, q func() string, pal *
 				st.Track(state.DomainData)
 				return st.DaemonInfo != nil && !st.DaemonInfo.RiftAvailable
 			}, func() {
-				renderRiftInstallWell(st, &p.Settings, c, pal)
+				renderRiftInstallWell(st, p.Settings, c, pal)
 			})
 		})
 	})
@@ -926,7 +932,7 @@ func syncColorDraft(hexStr string, col *ui.Signal[style.Color]) {
 }
 
 func (p *Pages) renderSettingsAppearance(st *state.AppState, q func() string, pal *ui.Memo[theme.Palette]) {
-	ss := &p.Settings
+	ss := p.Settings
 
 	// Keep hex strings and ColorWells synchronized without writing in view body.
 	ui.Watch(ss.CustomThemeAccent.Get, func(hex, _ string) {
@@ -1068,8 +1074,8 @@ func (p *Pages) renderSettingsAppearance(st *state.AppState, q func() string, pa
 								ss.savedThemeShown = true
 								st.UpsertCustomTheme(ct)
 								applyThemePreset(st, preset)
-								runRPC(st, func(ctx context.Context) error {
-									return st.Backend.Call(ctx, protocol.MethodSettingsThemeUpsert, ct, nil)
+								hubRPC(st, 0, func(ctx context.Context, hub state.Backend) error {
+									return hub.Call(ctx, protocol.MethodSettingsThemeUpsert, ct, nil)
 								}, func(err error) {
 									if err != nil {
 										st.PushToast(state.ToastError, "Theme not saved", err.Error())
@@ -1530,7 +1536,7 @@ func (p *Pages) renderSettingsProfile(st *state.AppState, q func() string, pal *
 // --- 4. Notifications & macOS Permissions (plugins/permissionflow) ---
 
 func (p *Pages) renderSettingsNotifications(st *state.AppState, q func() string, pal *ui.Memo[theme.Palette]) {
-	ss := &p.Settings
+	ss := p.Settings
 	if ss.PermStatuses == nil {
 		ss.PermStatuses = make(map[permissionflow.Permission]permissionflow.Status)
 	}
@@ -1722,7 +1728,7 @@ func effectiveShortcutsCatalog(saved []protocol.ShortcutBinding) []protocol.Shor
 }
 
 func (p *Pages) renderSettingsShortcuts(st *state.AppState, q func() string, pal *ui.Memo[theme.Palette]) {
-	ss := &p.Settings
+	ss := p.Settings
 
 	settingRowCard("sc-opt-meta", "Terminal Option-as-Meta", "Treat macOS Option key as Meta/Esc inside embedded PTY shell panes.", "option meta alt terminal", q, pal, func() {
 		prefSwitch(st, "set-opt-meta", "Terminal Option-as-Meta", func() bool {
@@ -1992,11 +1998,11 @@ func refreshProvidersAndModels(st *state.AppState, onDone func(error)) {
 	st.ProvidersLoading = true
 	st.Touch(state.DomainData)
 	var res protocol.ProviderListResult
-	runRPC(st, func(ctx context.Context) error {
-		if err := st.Backend.Call(ctx, protocol.MethodProviderProbe, protocol.ProviderProbeParams{}, &res); err == nil {
+	hubRPC(st, 0, func(ctx context.Context, hub state.Backend) error {
+		if err := hub.Call(ctx, protocol.MethodProviderProbe, protocol.ProviderProbeParams{}, &res); err == nil {
 			return nil
 		}
-		listed, err := st.Backend.ListProviders(ctx)
+		listed, err := hub.ListProviders(ctx)
 		if err != nil {
 			return err
 		}
@@ -2015,7 +2021,7 @@ func refreshProvidersAndModels(st *state.AppState, onDone func(error)) {
 }
 
 func (p *Pages) renderSettingsProvidersModels(st *state.AppState, q func() string, pal *ui.Memo[theme.Palette]) {
-	ss := &p.Settings
+	ss := p.Settings
 
 	// Local CLI providers, probed live.
 	setGroupTitle("Providers", nil)
@@ -2238,8 +2244,8 @@ func (p *Pages) renderSettingsProvidersModels(st *state.AppState, q func() strin
 								}
 							}
 							st.Touch(state.DomainData)
-							runRPC(st, func(ctx context.Context) error {
-								return st.Backend.Call(ctx, protocol.MethodProviderSetModelFlags, protocol.ProviderSetModelFlagsParams{
+							hubRPC(st, 0, func(ctx context.Context, hub state.Backend) error {
+								return hub.Call(ctx, protocol.MethodProviderSetModelFlags, protocol.ProviderSetModelFlagsParams{
 									ProviderID: provID,
 									ModelID:    mid,
 									Favorite:   &fav,
@@ -2310,8 +2316,8 @@ func scanImportCandidates(st *state.AppState, ss *settingsPageState, notify bool
 	}
 	ss.ImportScanning.Set(true)
 	var res protocol.ImportScanResult
-	runRPC(st, func(ctx context.Context) error {
-		return st.Backend.Call(ctx, protocol.MethodImportScan, protocol.ImportScanParams{}, &res)
+	hubRPC(st, 0, func(ctx context.Context, hub state.Backend) error {
+		return hub.Call(ctx, protocol.MethodImportScan, protocol.ImportScanParams{}, &res)
 	}, func(err error) {
 		ss.ImportScanning.Set(false)
 		ss.ImportScanned = true
@@ -2332,7 +2338,7 @@ func scanImportCandidates(st *state.AppState, ss *settingsPageState, notify bool
 }
 
 func (p *Pages) renderSettingsImport(st *state.AppState, q func() string, pal *ui.Memo[theme.Palette]) {
-	ss := &p.Settings
+	ss := p.Settings
 	if ss.ImportSelected == nil {
 		ss.ImportSelected = ui.NewSet[string]()
 	}
@@ -2379,12 +2385,12 @@ func (p *Pages) renderSettingsImport(st *state.AppState, q func() string, pal *u
 					var res protocol.ImportResult
 					var refreshedThreads protocol.ThreadListResult
 					var threadsOK bool
-					runRPCWithTimeout(st, importTimeout, func(ctx context.Context) error {
-						if err := st.Backend.Call(ctx, protocol.MethodImportRun, protocol.ImportRunParams{CandidateIDs: idsCopy}, &res); err != nil {
+					hubRPC(st, importTimeout, func(ctx context.Context, hub state.Backend) error {
+						if err := hub.Call(ctx, protocol.MethodImportRun, protocol.ImportRunParams{CandidateIDs: idsCopy}, &res); err != nil {
 							return err
 						}
 						if res.ImportedCount > 0 {
-							if tl, err := st.Backend.ListThreads(ctx, protocol.ThreadListParams{IncludeArchived: true}); err == nil {
+							if tl, err := hub.ListThreads(ctx, protocol.ThreadListParams{IncludeArchived: true}); err == nil {
 								refreshedThreads = tl
 								threadsOK = true
 							}
@@ -2511,7 +2517,7 @@ func (p *Pages) renderSettingsImport(st *state.AppState, q func() string, pal *u
 // --- 11. Agent: Instructions, Skills, Threads, Git ---
 
 func (p *Pages) renderSettingsInstructions(st *state.AppState, q func() string, pal *ui.Memo[theme.Palette]) {
-	ss := &p.Settings
+	ss := p.Settings
 
 	ui.Watch(func() uint64 {
 		return st.Track(state.DomainData)
@@ -2744,7 +2750,7 @@ func (p *Pages) renderSettingsGit(st *state.AppState, q func() string, pal *ui.M
 // --- 12. Issue States ---
 
 func (p *Pages) renderSettingsIssueStates(st *state.AppState, q func() string, pal *ui.Memo[theme.Palette]) {
-	ss := &p.Settings
+	ss := p.Settings
 	prefixSig := prefStringSignal(st, func() string { return st.Preferences.IssuePrefix })
 
 	settingRowCard("iss-prefix", "Issue code prefix", "Short uppercase code prefix for local issues (e.g. CAP -> CAP-12).", "issue prefix code kanban", q, pal, func() {
@@ -2795,8 +2801,8 @@ func (p *Pages) renderSettingsIssueStates(st *state.AppState, q func() string, p
 											updated := stDef
 											updated.Name = newName
 											var saved protocol.IssueState
-											runRPC(st, func(ctx context.Context) error {
-												return st.Backend.Call(ctx, protocol.MethodIssueStateUpsert, updated, &saved)
+											hubRPC(st, 0, func(ctx context.Context, hub state.Backend) error {
+												return hub.Call(ctx, protocol.MethodIssueStateUpsert, updated, &saved)
 											}, func(err error) {
 												if err != nil {
 													st.PushToast(state.ToastError, "Update state failed", err.Error())
@@ -2844,8 +2850,8 @@ func (p *Pages) renderSettingsIssueStates(st *state.AppState, q func() string, p
 										theme.IconButton("xmark", "Delete state", false).
 											Key("ist-del-" + delID).
 											OnClick(func() {
-												runRPC(st, func(ctx context.Context) error {
-													return st.Backend.Call(ctx, protocol.MethodIssueStateDelete, protocol.IDParams{ID: delID}, nil)
+												hubRPC(st, 0, func(ctx context.Context, hub state.Backend) error {
+													return hub.Call(ctx, protocol.MethodIssueStateDelete, protocol.IDParams{ID: delID}, nil)
 												}, func(err error) {
 													if err != nil {
 														st.PushToast(state.ToastError, "Delete state failed", err.Error())
@@ -2891,8 +2897,8 @@ func (p *Pages) renderSettingsIssueStates(st *state.AppState, q func() string, p
 						Position: len(st.IssueStates),
 					}
 					var saved protocol.IssueState
-					runRPC(st, func(ctx context.Context) error {
-						return st.Backend.Call(ctx, protocol.MethodIssueStateUpsert, req, &saved)
+					hubRPC(st, 0, func(ctx context.Context, hub state.Backend) error {
+						return hub.Call(ctx, protocol.MethodIssueStateUpsert, req, &saved)
 					}, func(err error) {
 						if err != nil {
 							st.PushToast(state.ToastError, "Create state failed", err.Error())
@@ -2934,8 +2940,8 @@ func swapIssueStates(st *state.AppState, a, b int) {
 		return ids
 	}
 	ids := idsOf(next)
-	runRPC(st, func(ctx context.Context) error {
-		return st.Backend.Call(ctx, protocol.MethodIssueStateReorder, protocol.IssueStateReorderParams{StateIDs: ids}, nil)
+	hubRPC(st, 0, func(ctx context.Context, hub state.Backend) error {
+		return hub.Call(ctx, protocol.MethodIssueStateReorder, protocol.IssueStateReorderParams{StateIDs: ids}, nil)
 	}, func(err error) {
 		if err == nil {
 			return
@@ -2965,9 +2971,9 @@ func fetchUsageSummary(st *state.AppState, ss *settingsPageState, refresh bool) 
 	}
 	ss.UsageLoading = true
 	var summary protocol.UsageSummary
-	runRPC(st, func(ctx context.Context) error {
+	hubRPC(st, 0, func(ctx context.Context, hub state.Backend) error {
 		var err error
-		summary, err = st.Backend.GetUsageSummary(ctx, protocol.UsageSummaryParams{})
+		summary, err = hub.GetUsageSummary(ctx, protocol.UsageSummaryParams{})
 		return err
 	}, func(err error) {
 		ss.UsageLoading = false
@@ -2987,7 +2993,7 @@ func fetchUsageSummary(st *state.AppState, ss *settingsPageState, refresh bool) 
 
 func (p *Pages) renderSettingsUsage(st *state.AppState, _ func() string, pal *ui.Memo[theme.Palette]) {
 	c := ui.Current()
-	ss := &p.Settings
+	ss := p.Settings
 	usageTick := ui.NewSignal(0)
 
 	// Fetch summary & poll rate limits outside view body.
