@@ -3,6 +3,7 @@ package state
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -52,6 +53,36 @@ func TestUnsentMessageKeepsItsCommandID(t *testing.T) {
 	}
 	if th, _ := st.FindThread("th"); th.Status != protocol.ThreadStatusIdle {
 		t.Errorf("the thread shows %q for a turn that is over", th.Status)
+	}
+}
+
+// A message without an answer may have arrived, also when the hub refuses it, or
+// can't be reached, the next time.
+func TestUnsentMessageStaysOneThatMayHaveArrived(t *testing.T) {
+	be := &lossyBackend{err: context.DeadlineExceeded}
+	st := NewAppState(be)
+	st.UpsertThread(protocol.Thread{ID: "th", Status: protocol.ThreadStatusIdle})
+	atts := []protocol.Attachment{{ID: "a1"}}
+	st.PostMessage(protocol.MessageSendParams{ThreadID: "th", Text: "one", AttachmentIDs: []string{"a1"}}, atts, false, true)
+	id := be.sent[0].CommandID
+	for _, err := range []error{protocol.NewRPCError(protocol.ErrCodeNotFound, "no such thread", false), ErrBackendUnavailable} {
+		be.err, st.Toasts = err, nil
+		if !st.SendUnsentAgain(protocol.MessageSendParams{ThreadID: "th"}, id, false) {
+			t.Fatal("the message is gone")
+		}
+		unsent := st.Unsent("th")
+		if len(unsent) != 1 || !unsent[0].MayHaveArrived || unsent[0].CommandID != id || unsent[0].Text != "one" || len(unsent[0].Attachments) != 1 {
+			t.Errorf("%v: unsent %+v", err, unsent)
+		}
+		if len(st.Toasts) != 1 || !strings.Contains(st.Toasts[0].Body, protocol.MayHaveArrived) {
+			t.Errorf("%v: toasts %+v", err, st.Toasts)
+		}
+		if last := be.sent[len(be.sent)-1]; last.CommandID != id || last.Text != "one" || len(last.AttachmentIDs) != 1 {
+			t.Errorf("%v: sent %+v", err, last)
+		}
+	}
+	if st.SendUnsentAgain(protocol.MessageSendParams{ThreadID: "th"}, "another", false) || len(be.sent) != 3 {
+		t.Error("sent a message that isn't there")
 	}
 }
 

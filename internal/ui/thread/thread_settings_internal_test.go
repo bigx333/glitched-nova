@@ -256,3 +256,29 @@ func TestDesktopRefusedProviderInAReopenedComposer(t *testing.T) {
 		t.Errorf("the reopened composer has %q and %q", p, m)
 	}
 }
+
+// A model that the settings mark as a favorite moves up at once. What runs
+// without a choice stays.
+func TestPickerListsFavoritesFirst(t *testing.T) {
+	_, st, cs, tt := settingsDesktop(t, nil)
+	st.Providers[0].DefaultModel = ""
+	cs.ShowModelPop.Set(true)
+	tt.Frame()
+	st.Models[2].Favorite = true
+	st.Touch(state.DomainData)
+	tt.Frame()
+	var y []float32
+	for _, name := range []string{"Model C", "Model A", "Model B"} {
+		a, ok := tt.AccessByRole(ui.RoleButton, name)
+		if !ok {
+			t.Fatalf("no %q in %q", name, tt.Texts())
+		}
+		y = append(y, a.Bounds.Y)
+	}
+	if !slices.IsSorted(y) {
+		t.Errorf("C, A and B are at %v", y)
+	}
+	if _, m := st.DefaultModel(""); m != "a" {
+		t.Errorf("the default became %q", m)
+	}
+}

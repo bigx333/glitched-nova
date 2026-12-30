@@ -64,6 +64,7 @@ func TestKeptMobileStateIsReadAtSave(t *testing.T) {
 	sh.DraftText, sh.DraftChat = "half-written prompt", "hub-1 th-42"
 	sh.Drafts = map[string]string{"hub-1 th-7": "for another chat"}
 	sh.DraftPermission = protocol.PermissionFullAccess
+	sh.DraftWork = mobile.WorkPick{ProjectID: "proj-1", Mode: "existing_worktree", Path: "/w/topic", Branch: "dev"}
 	photo := protocol.Attachment{ID: "att-1", Filename: "beach.jpg", MimeType: "image/jpeg", Size: 7}
 	sh.RestoreDraftFiles([]mobile.DraftFile{{Attachment: photo, HubID: "hub-1"}})
 
@@ -77,7 +78,7 @@ func TestKeptMobileStateIsReadAtSave(t *testing.T) {
 		t.Fatalf("restored unsent messages = %+v", got)
 	}
 	if restored.ActiveTab != mobile.TabMore || restored.Page != sh.Page || sh.Page.Key == "" || restored.ActiveThreadID != "th-42" ||
-		restored.DraftText != "half-written prompt" || restored.DraftPermission != protocol.PermissionFullAccess {
+		restored.DraftWork != sh.DraftWork || restored.DraftText != "half-written prompt" || restored.DraftPermission != protocol.PermissionFullAccess {
 		t.Fatalf("restored shell = tab %d thread %q draft %q permission %q",
 			restored.ActiveTab, restored.ActiveThreadID, restored.DraftText, restored.DraftPermission)
 	}
