@@ -74,6 +74,7 @@ type mockMobileBackend struct {
 	listMessagesErr   error
 	messages          map[string][]protocol.Message // what ListMessages returns
 	files             []string                      // what a search for files finds
+	githubAccess      protocol.SandboxGitHubAccess
 }
 
 type rpcCallRecord struct {
@@ -96,6 +97,8 @@ func (m *mockMobileBackend) Call(ctx context.Context, method string, params any,
 	switch method {
 	case protocol.MethodHostList:
 		return copyJSON(protocol.HostListResult{Hosts: m.hosts}, result)
+	case protocol.MethodSandboxGitHubAccess:
+		return copyJSON(m.githubAccess, result)
 	case protocol.MethodSearchFiles:
 		return copyJSON(protocol.SearchResult{Files: m.files}, result)
 	case protocol.MethodSandboxList:
@@ -1401,7 +1404,7 @@ func TestMobileSettingsWindCompactCLIUpdatesAndUpdateSheet(t *testing.T) {
 	be.cliUpdates = []protocol.CLIUpdateStatus{
 		{HostID: "local", HostName: "Prod VPS", Provider: "claude", Installed: "1.4.0", Latest: "1.5.0", Available: true},
 		{HostID: "host-vps", HostName: "GPU Node", Provider: "codex", Installed: "0.40.0", Latest: "0.42.0", Available: true},
-		{HostID: "host-mac", HostName: "Mac Studio", Provider: "antigravity", Installed: "0.8.0", Latest: "0.9.0", Available: true, Manual: "brew upgrade antigravity"},
+		{HostID: "host-mac", HostName: "Mac Studio", Provider: "antigravity", Installed: "0.8.0", Latest: "0.9.0", Available: true, Manual: "Its Homebrew is another user's.", Command: []string{"brew", "upgrade", "antigravity"}},
 	}
 	tapByLabel(t, tt, "Check now")
 	advanceFrames(tt, 300*time.Millisecond)
@@ -1426,7 +1429,7 @@ func TestMobileSettingsWindCompactCLIUpdatesAndUpdateSheet(t *testing.T) {
 	if !st.ShowCLIUpdatePopup || !sh.CLIUpdateSheetOpen {
 		t.Fatalf("expected mobile CLI update sheet open after tapping header icon, popup=%v sheet=%v", st.ShowCLIUpdatePopup, sh.CLIUpdateSheetOpen)
 	}
-	for _, want := range []string{"CLI updates available", "Anthropic", "Prod VPS", "v1.4.0 → v1.5.0", "OpenAI", "GPU Node", "v0.40.0 → v0.42.0", "Antigravity", "Mac Studio", "Copy command"} {
+	for _, want := range []string{"CLI updates available", "Anthropic", "Prod VPS", "v1.4.0 → v1.5.0", "OpenAI", "GPU Node", "v0.40.0 → v0.42.0", "Antigravity", "Mac Studio", "Its Homebrew is another user's.", "brew upgrade antigravity", "Copy command", "Update all"} {
 		if !tt.HasText(want) {
 			t.Fatalf("expected %q in mobile CLI update sheet; texts=%q", want, tt.Texts())
 		}

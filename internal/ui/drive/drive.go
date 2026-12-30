@@ -86,6 +86,22 @@ type OpenFile struct {
 // Modified reports whether it has unsaved edits.
 func (of *OpenFile) Modified() bool { return of.draft || of.Buffer.Modified() }
 
+// Sending returns the text as it is saved now, each line with its own end. What is
+// typed while it is on its way isn't in it. Until Saved, the text is unsaved.
+func (of *OpenFile) Sending() (editor.Snapshot, string) {
+	sent := of.Buffer.Snapshot()
+	var lines strings.Builder
+	_, _ = sent.WriteTo(&lines)
+	of.draft = true
+	return sent, lines.String()
+}
+
+// Saved takes note that what Sending returned was saved.
+func (of *OpenFile) Saved(sent editor.Snapshot) {
+	of.Buffer.MarkSavedAt(sent)
+	of.draft = false
+}
+
 // OnlyDrafts returns a fresh state with nothing but the unsaved edits and what is on
 // its way, for when the hub is left and used again.
 func (ds *State) OnlyDrafts() *State {
@@ -190,12 +206,17 @@ func (ds *State) FreePath(volID, relPath string, refused ...string) string {
 		return ds.Changing(volID, p)() || slices.ContainsFunc(ds.ModifiedIn(volID), same) || slices.ContainsFunc(refused, same) ||
 			slices.ContainsFunc(ds.Entries[volID], func(e protocol.DriveEntry) bool { return same(strings.Trim(e.Path, "/")) })
 	}
-	ext := path.Ext(relPath)
-	name, free := strings.TrimSuffix(relPath, ext), relPath
+	free := relPath
 	for n := 2; taken(free); n++ {
-		free = fmt.Sprintf("%s-%d%s", name, n, ext)
+		free = CopyName(relPath, n)
 	}
 	return free
+}
+
+// CopyName is the name of the nth file that is called like relPath.
+func CopyName(relPath string, n int) string {
+	ext := path.Ext(relPath)
+	return fmt.Sprintf("%s-%d%s", strings.TrimSuffix(relPath, ext), n, ext)
 }
 
 func ReadKey(volID, relPath string) string {
@@ -765,17 +786,10 @@ func (ds *State) Save(st *state.AppState, volID, relPath string, moved func(to s
 	if volID == "" || relPath == "" || of == nil || ds.Problem(volID, relPath) != "" {
 		return
 	}
-	// What is typed while the file is being saved isn't in it.
-	sent := of.Buffer.Snapshot()
-	written := func(s editor.Snapshot) string {
-		var lines strings.Builder // each with its own end
-		_, _ = s.WriteTo(&lines)
-		return lines.String()
-	}
-	text := written(sent)
+	sent, text := of.Sending()
 	saved := func() {
-		of.Buffer.MarkSavedAt(sent)
-		of.draft, of.Base = false, ds.Digests[key]
+		of.Saved(sent)
+		of.Base = ds.Digests[key]
 		st.PushToast(state.ToastSuccess, "Drive saved", fmt.Sprintf("Saved %s", relPath))
 	}
 	var base *string
@@ -798,6 +812,7 @@ func (ds *State) Save(st *state.AppState, volID, relPath string, moved func(to s
 		}
 		ds.Write(st, volID, mine, text, "Added "+mine, new(string), func() {
 			k := ReadKey(volID, mine)
+			_, now := of.Sending()
 			switch {
 			case ds.Open[key] != of:
 				// The edits were discarded meanwhile. What is open now is not of this copy.
@@ -807,7 +822,7 @@ func (ds *State) Save(st *state.AppState, volID, relPath string, moved func(to s
 				delete(ds.Open, key)
 				ds.Open[k] = &OpenFile{Buffer: of.Buffer, Base: ds.Digests[k]}
 				moved(mine)
-			case written(of.Buffer.Snapshot()) == text:
+			case now == text:
 				// The copy was opened already and stays as it is.
 				delete(ds.Open, key)
 				moved(mine)
@@ -816,22 +831,26 @@ func (ds *State) Save(st *state.AppState, volID, relPath string, moved func(to s
 			st.PushToast(state.ToastSuccess, "Drive saved", "Your text is in "+mine)
 		}, taken, key)
 	}
-	of.draft = true // until it is known what was saved
 	ds.Write(st, volID, relPath, text, "Updated "+relPath, base, saved, func() {
-		st.Modal = &state.ModalState{
-			Kind:         "confirm",
-			Title:        fmt.Sprintf("%q has changed", path.Base(relPath)),
-			Body:         "A newer version was saved since you began to edit, by an agent or in another window. Replace it with yours, or keep both?",
-			ConfirmLabel: "Replace",
-			Danger:       true,
-			OnConfirm: func() {
-				ds.Write(st, volID, relPath, text, "Updated "+relPath, nil, saved, nil)
-			},
-			AltLabel: "Keep Both",
-			OnAlt:    func() { keepBoth(nil) },
-		}
-		st.Touch(state.DomainModal)
+		AskConflict(st, relPath, func() {
+			ds.Write(st, volID, relPath, text, "Updated "+relPath, nil, saved, nil)
+		}, func() { keepBoth(nil) })
 	})
+}
+
+// AskConflict asks what to do with the user's text of a file that has changed.
+func AskConflict(st *state.AppState, relPath string, replace, keepBoth func()) {
+	st.Modal = &state.ModalState{
+		Kind:         "confirm",
+		Title:        fmt.Sprintf("%q has changed", path.Base(relPath)),
+		Body:         "A newer version was saved since you began to edit, by an agent or in another window. Replace it with yours, or keep both?",
+		ConfirmLabel: "Replace",
+		Danger:       true,
+		OnConfirm:    replace,
+		AltLabel:     "Keep Both",
+		OnAlt:        keepBoth,
+	}
+	st.Touch(state.DomainModal)
 }
 
 // AskDelete deletes a file, after a question if it has unsaved edits or always.
