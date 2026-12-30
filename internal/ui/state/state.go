@@ -423,6 +423,7 @@ type AppState struct {
 	DeletedMachines         []protocol.DeletedMachine
 	SandboxProviders        []protocol.SandboxProviderInfo
 	Sandboxes               []protocol.SandboxInstance
+	removals                []string // IDs of the hosts and sandboxes removed since the start, in order
 	sandboxGitHub           sandboxGitHub
 	CustomThemes            []protocol.CustomTheme
 	Preferences             protocol.AppPreferences
@@ -995,6 +996,7 @@ func (s *AppState) RemoveHost(id string) {
 		return
 	}
 	s.Hosts = slices.DeleteFunc(s.Hosts, func(h protocol.Host) bool { return h.ID == id })
+	s.removals = append(s.removals, id)
 	s.Touch(DomainData)
 }
 
@@ -1018,6 +1020,7 @@ func (s *AppState) RemoveSandbox(id string) {
 		return
 	}
 	s.Sandboxes = slices.DeleteFunc(s.Sandboxes, func(sb protocol.SandboxInstance) bool { return sb.ID == id })
+	s.removals = append(s.removals, id)
 	s.Touch(DomainData)
 }
 

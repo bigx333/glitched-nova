@@ -143,35 +143,31 @@ func fetchMachinesAndSandboxes(st *state.AppState, ss *settingsPageState, force 
 	}
 	ss.DevicesLoading = true
 	var (
-		hostRes protocol.HostListResult
-		provRes protocol.SandboxProvidersResult
-		sbRes   protocol.SandboxListResult
-		hasHost bool
-		hasProv bool
-		hasSB   bool
+		hosts     *protocol.HostListResult
+		sandboxes *protocol.SandboxListResult
+		hostRes   protocol.HostListResult
+		provRes   protocol.SandboxProvidersResult
+		sbRes     protocol.SandboxListResult
+		hasProv   bool
 	)
+	show := st.LoadMachines()
 	runRPC(st, func(ctx context.Context) error {
 		if err := st.Backend.Call(ctx, protocol.MethodSandboxProviders, nil, &provRes); err == nil {
 			hasProv = true
 		}
 		if err := st.Backend.Call(ctx, protocol.MethodSandboxList, protocol.SandboxListParams{Refresh: force}, &sbRes); err == nil {
-			hasSB = true
+			sandboxes = &sbRes
 		}
-		if err := st.Backend.Call(ctx, protocol.MethodHostList, protocol.HostListParams{IncludeDisabled: true}, &hostRes); err == nil {
-			hasHost = true
+		if err := st.Backend.Call(ctx, protocol.MethodHostList, protocol.HostListParams{IncludeDisabled: true}, &hostRes); err == nil && (len(hostRes.Hosts) > 0 || force) {
+			hosts = &hostRes
 		}
 		return nil
 	}, func(_ error) {
 		ss.DevicesLoading = false
 		ss.DevicesFetched = true
-		if hasHost && (len(hostRes.Hosts) > 0 || force) {
-			st.SetHosts(hostRes)
-		}
+		show(hosts, sandboxes)
 		if hasProv && (len(provRes.Providers) > 0 || force) {
 			st.SandboxProviders = provRes.Providers
-		}
-		if hasSB && (len(sbRes.Sandboxes) > 0 || force) {
-			st.Sandboxes = sbRes.Sandboxes
 		}
 		ss.devicesRev.Set(ss.devicesRev.Peek() + 1)
 		st.Touch(state.DomainData)

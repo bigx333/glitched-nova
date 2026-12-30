@@ -56,35 +56,31 @@ func renderMachinesTab(st *state.AppState, s *Shell) {
 
 func fetchMobileMachines(st *state.AppState, s *Shell) {
 	var (
+		hosts     *protocol.HostListResult
+		sandboxes *protocol.SandboxListResult
 		hostsRes  protocol.HostListResult
 		sbProvRes protocol.SandboxProvidersResult
 		sbListRes protocol.SandboxListResult
-		gotHosts  bool
 		gotProv   bool
-		gotSB     bool
 	)
+	show := st.LoadMachines()
 	runBackend(st, func(ctx context.Context) error {
-		if err := st.Backend.Call(ctx, protocol.MethodHostList, protocol.HostListParams{IncludeDisabled: true}, &hostsRes); err == nil {
-			gotHosts = true
+		if err := st.Backend.Call(ctx, protocol.MethodHostList, protocol.HostListParams{IncludeDisabled: true}, &hostsRes); err == nil && len(hostsRes.Hosts) > 0 {
+			hosts = &hostsRes
 		}
 		if err := st.Backend.Call(ctx, protocol.MethodSandboxProviders, nil, &sbProvRes); err == nil {
 			gotProv = true
 		}
 		if err := st.Backend.Call(ctx, protocol.MethodSandboxList, protocol.SandboxListParams{}, &sbListRes); err == nil {
-			gotSB = true
+			sandboxes = &sbListRes
 		}
 		return nil
 	}, func(_ error) {
 		s.MachinesLoading = false
 		s.MachinesFetched = true
-		if gotHosts && len(hostsRes.Hosts) > 0 {
-			st.SetHosts(hostsRes)
-		}
+		show(hosts, sandboxes)
 		if gotProv && len(sbProvRes.Providers) > 0 {
 			st.SandboxProviders = sbProvRes.Providers
-		}
-		if gotSB && len(sbListRes.Sandboxes) > 0 {
-			st.Sandboxes = sbListRes.Sandboxes
 		}
 	})
 }

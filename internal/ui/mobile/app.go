@@ -2224,9 +2224,12 @@ func refreshAll(st *state.AppState, s *Shell) {
 		hostsRes    protocol.HostListResult
 		sbProvRes   protocol.SandboxProvidersResult
 		sbListRes   protocol.SandboxListResult
+		hosts       *protocol.HostListResult
+		sandboxes   *protocol.SandboxListResult
 
-		gotThreads, gotProjects, gotCaptains, gotProv, gotHosts, gotSBProv, gotSBList bool
+		gotThreads, gotProjects, gotCaptains, gotProv, gotSBProv bool
 	)
+	show := st.LoadMachines()
 	cachePath := ""
 	if s != nil {
 		cachePath = s.ProviderCachePath()
@@ -2249,13 +2252,13 @@ func refreshAll(st *state.AppState, s *Shell) {
 			}
 		}
 		if err := st.Backend.Call(ctx, protocol.MethodHostList, protocol.HostListParams{IncludeDisabled: true}, &hostsRes); err == nil {
-			gotHosts = true
+			hosts = &hostsRes
 		}
 		if err := st.Backend.Call(ctx, protocol.MethodSandboxProviders, nil, &sbProvRes); err == nil {
 			gotSBProv = true
 		}
 		if err := st.Backend.Call(ctx, protocol.MethodSandboxList, protocol.SandboxListParams{Refresh: true}, &sbListRes); err == nil {
-			gotSBList = true
+			sandboxes = &sbListRes
 		}
 		return nil
 	}, func(_ error) {
@@ -2272,14 +2275,9 @@ func refreshAll(st *state.AppState, s *Shell) {
 		if gotProv {
 			st.SetProviders(provRes.Providers)
 		}
-		if gotHosts {
-			st.SetHosts(hostsRes)
-		}
+		show(hosts, sandboxes)
 		if gotSBProv {
 			st.SandboxProviders = sbProvRes.Providers
-		}
-		if gotSBList {
-			st.Sandboxes = sbListRes.Sandboxes
 		}
 		if s != nil {
 			if s.Refreshing != nil {
