@@ -22,7 +22,7 @@ type mobileKeepState struct {
 	DraftChat       string
 	Drafts          map[string]string
 	DraftFiles      []mobile.DraftFile
-	DraftSettingsOf string
+	DraftSettingsOf *string // nil when an older app saved it
 	DraftProviderID string
 	DraftModelID    string
 	DraftEffort     protocol.ReasoningEffort
@@ -47,7 +47,7 @@ func encodeKeptMobileState(sh *mobile.Shell, st *state.AppState) []byte {
 		DraftChat:       sh.DraftChat,
 		Drafts:          sh.Drafts,
 		DraftFiles:      sh.DraftFiles(),
-		DraftSettingsOf: sh.DraftSettingsOf,
+		DraftSettingsOf: &sh.DraftSettingsOf,
 		DraftProviderID: sh.DraftProviderID,
 		DraftModelID:    sh.DraftModelID,
 		DraftEffort:     sh.DraftEffort,
@@ -86,9 +86,10 @@ func applyKeptMobileState(sh *mobile.Shell, st *state.AppState, saved *mobileKee
 	sh.LastThreadID = saved.LastThreadID
 	sh.DraftText, sh.DraftChat, sh.Drafts = saved.DraftText, saved.DraftChat, saved.Drafts
 	sh.RestoreDraftFiles(saved.DraftFiles)
-	sh.DraftSettingsOf = saved.DraftSettingsOf
-	if !saved.ComposingNew { // An older app didn't save whose they are.
-		sh.DraftSettingsOf = cmp.Or(saved.DraftSettingsOf, saved.ActiveThreadID, saved.LastThreadID)
+	if saved.DraftSettingsOf != nil {
+		sh.DraftSettingsOf = *saved.DraftSettingsOf
+	} else if !saved.ComposingNew {
+		sh.DraftSettingsOf = cmp.Or(saved.ActiveThreadID, saved.LastThreadID)
 	}
 	sh.DraftProviderID = saved.DraftProviderID
 	sh.DraftModelID = saved.DraftModelID
