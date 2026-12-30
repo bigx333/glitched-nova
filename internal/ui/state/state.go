@@ -244,6 +244,10 @@ type AppState struct {
 
 	// rosterGen numbers crew roster fetches (NextRosterGen).
 	rosterGen atomic.Uint64
+	// PhonePushProblem is why the hub can't send notifications to this phone, or
+	// "".
+	PhonePushProblem string
+
 	// hubEpoch counts hub switches (HubEpoch).
 	hubEpoch atomic.Uint64
 	// messageSources has the one of each thread that was read (MessageRead).

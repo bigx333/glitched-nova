@@ -5,6 +5,9 @@ import "time"
 // PushSystemAndroid is a phone that Google's Firebase Cloud Messaging reaches.
 const PushSystemAndroid = "android"
 
+// PushSystemIOS is an iPhone, which Apple's Push Notification service reaches.
+const PushSystemIOS = "ios"
+
 // PushFirebase is what the Android app needs to get an address for
 // notifications. It is part of every such app, and no secret.
 type PushFirebase struct {
@@ -14,12 +17,24 @@ type PushFirebase struct {
 	SenderID  string `json:"senderId"`
 }
 
+// PushApple names the hub's Apple key. The key itself never leaves the hub.
+type PushApple struct {
+	KeyID  string `json:"keyId"`
+	TeamID string `json:"teamId"`
+	// Problem says why the hub can't use it.
+	Problem string `json:"problem,omitempty"`
+}
+
 // PushStatus says whether the hub can send notifications, and to which phones.
 type PushStatus struct {
 	Firebase   *PushFirebase `json:"firebase,omitempty"`   // nil without keys
 	KeyID      string        `json:"keyId,omitempty"`      // names the secret key, which never leaves the hub
-	KeyProblem string        `json:"keyProblem,omitempty"` // why the hub can't use the keys that it has
+	Apple      *PushApple    `json:"apple,omitempty"`      // nil without a key for iPhones
+	KeyProblem string        `json:"keyProblem,omitempty"` // why the hub can't use the Firebase key that it has
 	Phones     []PushPhone   `json:"phones"`
+	// Asked answers push.register, and push.status for a phone: the threads whose questions may have been sent
+	// to that phone.
+	Asked []string `json:"asked,omitempty"`
 }
 
 // PushPhone is a phone that the hub sends notifications to.
@@ -48,8 +63,15 @@ type PushSetKeysParams struct {
 	ServiceAccount string `json:"serviceAccount"` // the service account's key, a secret
 }
 
+// PushAppleKey is a key for the Apple Push Notification service.
+type PushAppleKey struct {
+	TeamID     string `json:"teamId"`
+	KeyID      string `json:"keyId"`
+	PrivateKey string `json:"privateKey"` // the .p8 file, a secret
+}
+
 // PushRegisterParams tells the hub where to send a phone's notifications. A
-// phone says so each time it connects.
+// phone says so each time it connects or its app comes to the front.
 type PushRegisterParams struct {
 	PhoneID string `json:"phoneId"` // made up by the phone
 	Name    string `json:"name"`
@@ -60,13 +82,4 @@ type PushRegisterParams struct {
 
 type PushPhoneParams struct {
 	PhoneID string `json:"phoneId"`
-}
-
-// PushPresenceParams says whether the app is in front on a phone, which then
-// shows by itself what happens. It holds for the connection that it comes on.
-// The hub handles calls side by side, so a phone waits for the answer before it
-// says something else.
-type PushPresenceParams struct {
-	PhoneID string `json:"phoneId"`
-	InFront bool   `json:"inFront"`
 }
