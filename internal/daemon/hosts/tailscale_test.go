@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/testscript"
 )
 
 func stubTailscaleHooks(
@@ -142,9 +143,7 @@ func TestResolveTailscaleBinaryFallbackMacOSAppBundle(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(mockAppBin), 0o755); err != nil {
 		t.Fatalf("mkdir app bundle: %v", err)
 	}
-	if err := os.WriteFile(mockAppBin, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
-		t.Fatalf("write mock Tailscale.app binary: %v", err)
-	}
+	testscript.Write(t, mockAppBin, "#!/bin/sh\nexit 0\n")
 
 	stubTailscaleHooks(
 		t,
@@ -173,9 +172,7 @@ func TestResolveTailscaleBinaryFallbackSymlink(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 		t.Fatalf("mkdir target: %v", err)
 	}
-	if err := os.WriteFile(target, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
-		t.Fatalf("write target: %v", err)
-	}
+	testscript.Write(t, target, "#!/bin/sh\nexit 0\n")
 	link := filepath.Join(tmp, "homebrew-tailscale")
 	if err := os.Symlink(target, link); err != nil {
 		t.Fatalf("symlink: %v", err)
@@ -214,9 +211,7 @@ if [ "$1" = "status" ] && [ "$2" = "--json" ]; then
 fi
 exit 2
 `
-	if err := os.WriteFile(mockAppBin, []byte(script), 0o755); err != nil {
-		t.Fatalf("write mock Tailscale.app binary: %v", err)
-	}
+	testscript.Write(t, mockAppBin, script)
 
 	// Keep real exec.LookPath so this verifies PATH lookup genuinely misses,
 	// while injecting candidates pointing to our temp macOS Tailscale.app bundle.
@@ -306,9 +301,7 @@ JSON
 fi
 exit 2
 `
-	if err := os.WriteFile(mockBin, []byte(script), 0o755); err != nil {
-		t.Fatalf("write mock tailscale binary: %v", err)
-	}
+	testscript.Write(t, mockBin, script)
 
 	expA := time.Now().UTC().Add(8 * time.Minute).Truncate(time.Second)
 	expZ := time.Now().UTC().Add(5 * time.Minute).Truncate(time.Second)
@@ -425,9 +418,7 @@ JSON
 fi
 exit 2
 `
-	if err := os.WriteFile(mockBin, []byte(script), 0o755); err != nil {
-		t.Fatalf("write mock tailscale binary: %v", err)
-	}
+	testscript.Write(t, mockBin, script)
 
 	httpCli := &http.Client{
 		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {

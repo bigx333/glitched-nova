@@ -469,6 +469,19 @@ func (m *Manager) registerUICtx(c *ui.Context) {
 	})
 }
 
+// runCall runs what the desktop shares with the phone, and posts its end as
+// postUICtx does.
+func (m *Manager) runCall(c *ui.Context, st *state.AppState) state.RunCall {
+	return func(timeout time.Duration, work func(ctx context.Context) error, done func(err error)) {
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), timeout)
+			defer cancel()
+			err := work(ctx)
+			m.postUICtx(c, st, func() { done(err) })
+		}()
+	}
+}
+
 // postUICtx marshals background updates onto the UI thread via st.Dispatch when
 // a live MyGo window is attached, else c.Post (works in both live windows and
 // ui.Tester), falling back to drainPending when no UI context is mounted.

@@ -17,6 +17,7 @@ import (
 	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/daemon/server"
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/testscript"
 	"glitched-nova/internal/ui/state"
 )
 
@@ -68,9 +69,7 @@ func TestClientBackendStageABWiring(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(claudeReal), 0o755); err != nil {
 		t.Fatalf("mkdir fake real bin: %v", err)
 	}
-	if err := os.WriteFile(claudeReal, []byte("#!/bin/sh\n"), 0o755); err != nil {
-		t.Fatalf("write fake real bin: %v", err)
-	}
+	testscript.Write(t, claudeReal, "#!/bin/sh\n")
 	fakeBin := filepath.Join(home, ".local", "bin", "claude")
 	if err := os.MkdirAll(filepath.Dir(fakeBin), 0o755); err != nil {
 		t.Fatalf("mkdir fake bin dir: %v", err)

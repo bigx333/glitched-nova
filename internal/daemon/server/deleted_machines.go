@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"glitched-nova/internal/daemon/sandbox"
+	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
 )
 
@@ -133,11 +135,14 @@ func (s *Server) noteSandboxGone(ctx context.Context, h protocol.Host) {
 	if h.Sandbox == nil {
 		return
 	}
-	if sb, err := s.store.GetSandbox(ctx, h.Sandbox.SandboxID); err == nil {
+	if sb, err := s.store.GetSandbox(ctx, h.Sandbox.SandboxID); err == nil && sb.ProviderID == h.Sandbox.ProviderID {
 		sb.State = sandbox.StateDeleted
-		if saved, err := s.store.UpsertSandbox(ctx, sb); err == nil {
+		if saved, err := s.store.UpdateSandbox(ctx, sb); err == nil {
 			s.syncSandboxHostRecordWithCache(ctx, saved, nil, false, 0, false, nil)
 		}
+	}
+	if _, err := s.store.GetHost(ctx, h.ID); errors.Is(err, store.ErrNotFound) {
+		return // It was removed meanwhile.
 	}
 	if err := s.keepDeletedMachine(ctx, h); err != nil {
 		slog.Error("keep the chats of a deleted sandbox", "err", err)
@@ -496,20 +501,22 @@ func (s *Server) forgetDeletedMachine(ctx context.Context, hostID string) error 
 		}
 	}
 	// One that its provider deleted still has its host and sandbox records.
-	if h, err := s.store.GetHost(ctx, m.HostID); err == nil && h.Sandbox != nil {
-		if err := s.hosts.RemoveHost(ctx, m.HostID); err != nil {
-			return err
-		}
-		_ = s.store.DeleteSandbox(ctx, m.SandboxID)
-		s.engine.EmitHint(ctx, protocol.TableSandboxes, protocol.HintDelete, m.SandboxID, protocol.HintScopes{HostID: m.HostID})
+	kept := protocol.Host{ID: m.HostID, Sandbox: &protocol.HostSandboxMeta{ProviderID: m.ProviderID, SandboxID: m.SandboxID}}
+	if err := s.store.DeleteSandbox(ctx, kept); err != nil && !errors.Is(err, store.ErrNotFound) {
+		return err
 	}
+	s.engine.EmitHint(ctx, protocol.TableSandboxes, protocol.HintDelete, m.SandboxID, protocol.HintScopes{HostID: m.HostID})
 	if err := s.store.ForgetDeletedMachine(ctx, m.HostID); err != nil {
 		return err
 	}
-	s.forgetRemoteHost(m.HostID)
+	op := protocol.HintUpdate
+	if s.hosts.ForgetHost(ctx, m.HostID) {
+		s.forgetRemoteHost(m.HostID)
+		op = protocol.HintDelete
+	}
 	s.deletedMu.Lock()
 	delete(s.deletedMachines, m.HostID)
 	s.deletedMu.Unlock()
-	s.engine.EmitHint(ctx, protocol.TableHosts, protocol.HintDelete, m.HostID, protocol.HintScopes{HostID: m.HostID})
+	s.engine.EmitHint(ctx, protocol.TableHosts, op, m.HostID, protocol.HintScopes{HostID: m.HostID})
 	return nil
 }
