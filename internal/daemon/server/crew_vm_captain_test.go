@@ -273,6 +273,7 @@ func TestReportsWakeACaptainsVM(t *testing.T) {
 
 func TestCrewWithoutAHubToAsk(t *testing.T) {
 	f := newVMCaptainFixture(t, 1)
+	project := f.copyOf(t, f.kirk.HostID).CopyID
 	ctx := t.Context()
 	painter := f.start(t, crewParams("Painter"))
 	if err := f.hub.Shutdown(context.Background()); err != nil {
@@ -282,7 +283,7 @@ func TestCrewWithoutAHubToAsk(t *testing.T) {
 	wantRefusal(t, "a start without the hub", err, protocol.ErrCodeUnavailable, "hub can't be reached")
 	_, err = f.agent.ThreadGet(ctx, painter.ID)
 	wantRefusal(t, "a look at crew without the hub", err, protocol.ErrCodeUnavailable, "hub can't be reached")
-	_, err = f.agent.CaptainCreate(ctx, protocol.CaptainCreateParams{ProjectID: f.copyOf(t, f.kirk.HostID).CopyID, Title: "Refused", WorktreeMode: "checkout"})
+	_, err = f.agent.CaptainCreate(ctx, protocol.CaptainCreateParams{ProjectID: project, Title: "Refused", WorktreeMode: "checkout"})
 	wantRefusal(t, "a new Captain without the hub", err, protocol.ErrCodeUnavailable, "hub can't be reached")
 	threads, err := f.vms[0].Store().ListThreads(ctx, protocol.ThreadListParams{})
 	if err != nil || slices.ContainsFunc(threads.Threads, func(th protocol.Thread) bool { return th.Title == "Refused" }) {
