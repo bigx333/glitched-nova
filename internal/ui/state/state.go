@@ -363,6 +363,8 @@ type AppState struct {
 	// CaptainRosters holds each Captain's captain.crewList result, refetched
 	// alongside Captains on every thread hint. Read it via CaptainCrew.
 	CaptainRosters  map[string][]protocol.Thread
+	archivedCrew    map[string]*ArchivedCrew // by Captain, see LoadArchivedCrew
+	read            readThreads
 	PendingLaunches map[string]*PendingLaunch
 	launchRevs      map[string]int64  // newest Launch.Rev seen, by launch
 	branchSwitches  map[branchSwitchOf]*branchSwitch // while the hub has one
@@ -1773,6 +1775,7 @@ func (s *AppState) RemoveThread(id string) {
 	s.Subagents = slices.DeleteFunc(s.Subagents, func(th protocol.Thread) bool { return th.ID == id })
 	s.Archived.List = slices.DeleteFunc(s.Archived.List, func(th protocol.Thread) bool { return th.ID == id })
 	s.Archived.removed++
+	s.forgetRead(id)
 	delete(s.ThreadErrors, id)
 	delete(s.UnsentMessages, id)
 	delete(s.ActiveReplyActions, id)
@@ -2949,6 +2952,10 @@ func (s *AppState) updateThreadCopies(threadID string, fn func(*protocol.Thread)
 			}
 		}
 	}
+	if th := s.read.byID[threadID]; th != nil {
+		fn(th)
+		found = true
+	}
 	return found
 }
 
@@ -2987,15 +2994,8 @@ func (s *AppState) ApplyPendingRequestSnapshot(pending []protocol.RuntimeRequest
 
 // threadHostID returns the host of any cached copy of threadID ("" if none).
 func (s *AppState) threadHostID(threadID string) string {
-	if th, ok := s.FindThread(threadID); ok {
+	if th, ok := s.KnownThread(threadID); ok {
 		return th.HostID
-	}
-	for _, roster := range s.CaptainRosters {
-		for _, th := range roster {
-			if th.ID == threadID {
-				return th.HostID
-			}
-		}
 	}
 	return ""
 }
