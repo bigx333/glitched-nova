@@ -185,18 +185,23 @@ func renderIssuesTab(st *state.AppState, s *Shell) {
 					})
 				})
 		})
-		FloatingButton("New issue", strokeIcon(func(path *ui.Path, r ui.Rect) {
-			cx, cy := r.X+r.W/2, r.Y+r.H/2
-			path.MoveTo(cx-7, cy).LineTo(cx+7, cy)
-			path.MoveTo(cx, cy-7).LineTo(cx, cy+7)
-		})).
-			Key("mobile-issues-fab").
-			Style(style.Position(style.Absolute), style.Right(16), style.Bottom(16)).
-			OnClick(func() {
-				mygo.Haptics.Selection()
-				openIssueForm(st, is, "")
-			})
+		addButton("mobile-issues-fab", "New issue", func() { openIssueForm(st, is, "") })
 	})
+}
+
+// addButton is the plus over the lower corner of a list.
+func addButton(key, label string, add func()) {
+	FloatingButton(label, strokeIcon(func(path *ui.Path, r ui.Rect) {
+		cx, cy := r.X+r.W/2, r.Y+r.H/2
+		path.MoveTo(cx-7, cy).LineTo(cx+7, cy)
+		path.MoveTo(cx, cy-7).LineTo(cx, cy+7)
+	})).
+		Key(key).
+		Style(style.Position(style.Absolute), style.Right(16), style.Bottom(16)).
+		OnClick(func() {
+			mygo.Haptics.Selection()
+			add()
+		})
 }
 
 // renderIssueProjects builds the project filter. It has the projects with
