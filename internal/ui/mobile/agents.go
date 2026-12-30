@@ -344,13 +344,14 @@ func captainItem(st *state.AppState, th protocol.Thread) agentItem {
 	it.color = meta.Color
 
 	var parts []string
+	// The crew first: a long description is cut.
+	if n, working, _ := st.CaptainCrewStats(th); n > 0 {
+		parts = append(parts, state.CrewSummary(n, working))
+	}
 	if desc := strings.TrimSpace(meta.Description); desc != "" {
 		parts = append(parts, desc)
 	} else if th.ModelID != "" {
 		parts = append(parts, shortModelLabel(st, th.HostID, th.ModelID))
-	}
-	if len(meta.CrewIDs) > 0 {
-		parts = append(parts, fmt.Sprintf("%d crew", len(meta.CrewIDs)))
 	}
 	it.meta = launchStepOr(st, th.ID, strings.Join(parts, " · "))
 	it.status, it.statusText = agentStatus(st, th)
