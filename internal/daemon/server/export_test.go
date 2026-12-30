@@ -357,3 +357,8 @@ func ActsOn(method string) bool {
 
 // ForgetAnswer is what follows the delivery of the answer commandID.
 func (s *Server) ForgetAnswer(commandID string) { s.forgetAnswer(commandID) }
+
+// HoldCrewOn keeps a repeated start of crew on hostID, and collections there, waiting.
+func (s *Server) HoldCrewOn(hostID string) (letGo func()) {
+	return s.subagentPeerLocks.Lock("crew:" + hostID)
+}

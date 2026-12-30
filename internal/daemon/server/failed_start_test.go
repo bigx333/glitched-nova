@@ -208,24 +208,19 @@ func TestACaptainOnAVMEndsARetry(t *testing.T) {
 			p := crewParams("Painter")
 			p.ProjectID = ""
 			f := loseStart(t, kirk.crewFixture, kirk.agent, p, nil)
-			f.link.hold.Lock()
-			if err := f.app.Call(ctx, protocol.MethodLaunchRetry, protocol.IDParams{ID: f.params.ID}, nil); err != nil {
-				f.link.hold.Unlock()
-				t.Fatal(err)
+			letGo := f.hub.HoldCrewOn(f.host.ID) // The retry waits for it.
+			err := f.app.Call(ctx, protocol.MethodLaunchRetry, protocol.IDParams{ID: f.params.ID}, nil)
+			wantOK(t, "the retry", err)
+			if what == "stop" {
+				_, err = kirk.agent.ThreadStop(ctx, protocol.ThreadStopParams{ThreadID: f.id})
+			} else {
+				_, err = kirk.agent.ThreadArchive(ctx, protocol.ThreadToggleParams{ID: f.id, Value: true})
 			}
-			done := make(chan error, 1)
-			go func() {
-				var err error
-				if what == "stop" {
-					_, err = kirk.agent.ThreadStop(ctx, protocol.ThreadStopParams{ThreadID: f.id})
-				} else {
-					_, err = kirk.agent.ThreadArchive(ctx, protocol.ThreadToggleParams{ID: f.id, Value: true})
-				}
-				done <- err
-			}()
-			time.Sleep(500 * time.Millisecond) // The call is on its way while the retry waits.
-			f.link.hold.Unlock()
-			wantOK(t, what, <-done)
+			letGo()
+			wantOK(t, what, err)
+			if l := launchByID(t, f.app, f.params.ID); l != nil {
+				t.Errorf("the retry goes on: %+v", l)
+			}
 			if th := f.checkStays(t); th.Archived != (what == "archive") {
 				t.Errorf("the thread = %+v", th)
 			}
