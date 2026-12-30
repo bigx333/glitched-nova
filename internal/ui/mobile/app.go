@@ -313,6 +313,7 @@ type Shell struct {
 
 	modelSheetSig      *ui.Signal[bool]
 	accessSheetSig     *ui.Signal[bool]
+	contextSheet       *ui.Signal[bool]
 	todoSheetSig       *ui.Signal[bool]
 	projectSheetSig    *ui.Signal[bool]
 	hubPairSheetSig    *ui.Signal[bool]
@@ -567,6 +568,9 @@ func (s *Shell) ensureSignals(st *state.AppState) {
 	}
 	if s.modelSheetSig == nil {
 		s.modelSheetSig = ui.NewSignal(s.ModelSheetOpen)
+	}
+	if s.contextSheet == nil {
+		s.contextSheet = ui.NewSignal(false)
 	}
 	if s.accessSheetSig == nil {
 		s.accessSheetSig = ui.NewSignal(s.AccessSheetOpen)
@@ -994,6 +998,7 @@ func RootView(st *state.AppState, s *Shell) ui.Element {
 	// Global bottom sheets always mount cleanly at root level.
 	renderModelSheet(st, s)
 	renderAccessSheet(st, s)
+	renderContextSheet(st, s)
 	renderTodoSheet(st, s)
 	renderProjectHostSheet(st, s)
 	renderHubPairSheet(st, s)
@@ -2085,6 +2090,7 @@ func (s *Shell) anySheetOpen() bool {
 	return s.ModelSheetOpen || s.AccessSheetOpen || s.TodoSheetOpen || s.ProjectSheetOpen ||
 		s.HubPairSheetOpen || s.NewSandboxSheetOpen || s.NewCaptainSheetOpen ||
 		s.SnoozeSheetOpen || s.NeedsYouSheetOpen || s.CLIUpdateSheetOpen || s.VisualSheetOpen ||
+		s.contextSheet != nil && s.contextSheet.Peek() ||
 		s.threadMenu != nil && s.threadMenu.open.Peek() ||
 		s.issues != nil && (s.issues.stateSheet.Peek() || s.issues.formSheet.Peek())
 }
