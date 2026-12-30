@@ -332,6 +332,15 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 		RollbackThread(st, threadID, checkpointID, ts.History.Reload)
 	}
 
+	// The user goes to the end, and not to a message that is still looked for.
+	toEnd := func() {
+		st.ClearPendingMessageJump(threadID)
+		ts.FollowEnd.Set(true)
+		if l := ts.ListEl.Peek(); l != nil {
+			l.ScrollToEnd()
+		}
+	}
+
 	root.Children(func() {
 		// Drawn last, over the whole view.
 		defer renderThreadDropOverlay("chat-link-drop-"+threadID, cs, pFn)
@@ -352,8 +361,31 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 				Style(mygostyle.Grow(1), mygostyle.Height(mygostyle.Fill), mygostyle.Overflow(mygostyle.Clip))
 
 			listBox.Children(func() {
+				chat.Jump{
+					Thread:  threadID,
+					History: func() *chat.History { return ts.History },
+					Row: func(messageID string) int {
+						msgs := st.MessagesFor(threadID)
+						return slices.IndexFunc(entriesFn(), func(e timelineEntry) bool {
+							return e.MessageIdx >= 0 && e.MessageIdx < len(msgs) && msgs[e.MessageIdx].ID == messageID
+						})
+					},
+					List: func() *chat.JumpList {
+						list := ts.ListEl.Get()
+						if list == nil {
+							return nil
+						}
+						return &chat.JumpList{
+							Show: func(row int) {
+								ts.FollowEnd.Set(false)
+								list.ScrollTo(row, mygostyle.Start)
+							},
+							Loading: ts.OlderLoading.Get,
+							Older:   func() { loadOlderThreadHistory(st, ts, threadID) },
+						}
+					},
+				}.Watch(st)
 				ui.Show(func() bool { return len(entriesFn()) == 0 }, func() {
-					chat.JumpNowhere(threadID, func() *chat.History { return ts.History }).Watch(st)
 					ui.Dynamic(func() {
 						st.Track(state.DomainThreads)
 						title := "Start the conversation"
@@ -389,24 +421,6 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 						TrackScroll(ts.Scroll).
 						Style(mygostyle.Grow(1), mygostyle.Width(mygostyle.Fill), mygostyle.Padding(theme.Space16, theme.Space24, 48, theme.Space24), mygostyle.Gap(theme.Space16))
 					ts.ListEl.Set(list)
-					chat.Jump{
-						Thread: threadID,
-						Row: func(messageID string) int {
-							msgs := st.MessagesFor(threadID)
-							return slices.IndexFunc(entriesFn(), func(e timelineEntry) bool {
-								return e.MessageIdx >= 0 && e.MessageIdx < len(msgs) && msgs[e.MessageIdx].ID == messageID
-							})
-						},
-						Show: func(row int) {
-							ts.FollowEnd.Set(false)
-							if l := ts.ListEl.Peek(); l != nil {
-								l.ScrollTo(row, mygostyle.Start)
-							}
-						},
-						History: func() *chat.History { return ts.History },
-						Loading: ts.OlderLoading.Get,
-						Older:   func() { loadOlderThreadHistory(st, ts, threadID) },
-					}.Watch(st)
 					ui.OnCleanup(func() {
 						if ts.ListEl.Peek() == list {
 							ts.ListEl.Set(nil)
@@ -453,10 +467,7 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 								theme.Enter(theme.EnterPop),
 							)
 							pill.OnClick(func() {
-								ts.FollowEnd.Set(true)
-								if l := ts.ListEl.Peek(); l != nil {
-									l.ScrollToEnd()
-								}
+								toEnd()
 							})
 							pill.Children(func() {
 								theme.Icon("arrow.down", 12, ui.Untrack(pFn).TextSecondary)
@@ -513,10 +524,7 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 							return
 						}
 						sendThreadMessage(st, cs, threadID, text, cs.Attachments.Peek(), ui.Untrack(isRunningFn), delivery)
-						ts.FollowEnd.Set(true)
-						if l := ts.ListEl.Peek(); l != nil {
-							l.ScrollToEnd()
-						}
+						toEnd()
 					}
 					renderComposer(st, cs, composerOptions{
 						KeyPrefix: "chat-" + threadID,

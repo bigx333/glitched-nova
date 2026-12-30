@@ -46,6 +46,8 @@ func (r *chatRows) add(key string, row chatRow) {
 	r.byKey[key] = row
 }
 
+func messageRowKey(messageID string) string { return "m-" + messageID }
+
 // buildChatRows returns the rows of a thread's chat, its groups of tool calls
 // closed. The desktop's cards of changed files are left out: the phone has
 // nowhere to open them. It keeps opened, the calls of the open groups, as calls
@@ -79,7 +81,7 @@ func buildChatRows(st *state.AppState, opened map[string]bool, threadID string) 
 			}
 			// One key for a message whatever it shows, so that one that ends
 			// in an error stays the same row.
-			add("m-"+key, chatRow{msgKey: key})
+			add(messageRowKey(key), chatRow{msgKey: key})
 		case timeline.KindVisual:
 			// A widget and a page may have the same ID.
 			add(e.Key+"-"+string(e.Visual.VisualKind), chatRow{entry: e})
@@ -179,6 +181,13 @@ func renderChatTimeline(st *state.AppState, s *Shell, threadID string) (height f
 }
 
 func renderChatRows(st *state.AppState, s *Shell, threadID string, rows *ui.Memo[chatRows], keys func() []string) {
+	shown := ui.NewSignal[*chat.JumpList](nil).OwnedWrite()
+	chat.Jump{
+		Thread:  threadID,
+		History: func() *chat.History { return s.history(st, threadID) },
+		Row:     func(messageID string) int { return slices.Index(keys(), messageRowKey(messageID)) },
+		List:    shown.Get,
+	}.Watch(st)
 	ui.Show(func() bool { return len(keys()) > 0 }, func() {
 		ui.Box().Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.Width(mygostyle.Fill)).Children(func() {
 			list := ui.List(keys, func(k string) string { return k }, func(k string, _ ui.ListRow) {
@@ -236,31 +245,30 @@ func renderChatRows(st *state.AppState, s *Shell, threadID string, rows *ui.Memo
 			list.Key("mobile-chat-scroll-"+threadID).
 				TrackScroll(s.ChatScroll).
 				Style(mygostyle.Width(mygostyle.Fill), mygostyle.Height(mygostyle.Fill), mygostyle.Padding(0, ScreenMargin, ScreenMargin, ScreenMargin))
-			row := func(messageID string) int { return slices.Index(keys(), "m-"+messageID) }
 			earlier := renderEarlierMessages(st, threadID, list.Visible)
-			view := &chatView{threadID: threadID, visible: list.Visible, atEnd: list.AtEnd, row: row, earlier: earlier}
+			view := &chatView{threadID: threadID, visible: list.Visible, atEnd: list.AtEnd, keys: keys, earlier: earlier}
 			s.chatView = view
+			shown.Set(&chat.JumpList{
+				Show: func(row int) {
+					list.HoldPlace()
+					list.ScrollTo(row, mygostyle.Start)
+				},
+				Loading: earlier.loading,
+				Older:   earlier.load,
+			})
 			ui.OnCleanup(func() {
+				shown.Set(nil)
 				if s.chatView == view {
 					s.chatView = nil
 					s.contents.open.Set(false)
 				}
 			})
-			chat.Jump{
-				Thread: threadID,
-				Row:    row,
-				Show: func(row int) {
-					list.HoldPlace()
-					list.ScrollTo(row, mygostyle.Start)
-				},
-				History: func() *chat.History { return s.history(st, threadID) },
-				Loading: earlier.loading,
-				Older:   earlier.load,
-			}.Watch(st)
-			renderJumpToLatest(list.AtEnd, list.ScrollToEnd)
+			renderJumpToLatest(list.AtEnd, func() {
+				st.ClearPendingMessageJump(threadID)
+				list.ScrollToEnd()
+			})
 		})
 	}, func() {
-		chat.JumpNowhere(threadID, func() *chat.History { return s.history(st, threadID) }).Watch(st)
 		ui.ScrollView().Key("mobile-chat-empty-"+threadID).
 			Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.Width(mygostyle.Fill)).
 			Children(func() {
@@ -321,13 +329,13 @@ func renderEarlierMessages(st *state.AppState, threadID string, visible func() (
 			return
 		}
 		failed.Set("")
-		from := source
+		from, message := source, st.PendingMessageJumpFor(threadID)
 		st.LoadOlderMessages(threadID, loading.Set, func(_ *protocol.MessageListResult, err error) {
 			if err != nil && from == source {
 				failed.Set(err.Error())
 			}
-			if st.PendingMessageJumpFor(threadID) != "" {
-				chat.OlderFailed(st, threadID, err)
+			if message != "" {
+				chat.OlderFailed(st, threadID, message, err)
 			}
 		})
 	}

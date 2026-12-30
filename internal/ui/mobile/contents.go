@@ -20,7 +20,7 @@ type chatView struct {
 	threadID string
 	visible  func() (first, last int) // rows, without last
 	atEnd    func() bool
-	row      func(messageID string) int // or -1
+	keys     func() []string // of the rows
 	earlier  earlierMessages
 }
 
@@ -36,14 +36,25 @@ func newChatContents() *chatContents {
 	return &chatContents{open: ui.NewSignal(false), of: ui.NewSignal(contextTarget{}), role: ui.NewSignal(thread.ContentsUser)}
 }
 
-// contentsItems are the messages of a chat that have a row on screen, with its
-// number.
+// contentsItems are the messages of a chat that have a row there. Their EntryIdx
+// is the number of that row.
 func contentsItems(st *state.AppState, v *chatView) []thread.ContentsItem {
 	_ = st.Track(state.DomainThreads, state.DomainData)
 	_ = st.TrackThreadMessages(v.threadID)
 	th, _ := chatThread(st, v.threadID)
 	items := thread.ChatContents(timeline.Build(st, v.threadID, th), st.MessagesFor(v.threadID))
-	return slices.DeleteFunc(items, func(it thread.ContentsItem) bool { return v.row(it.MessageID) < 0 })
+	rows := map[string]int{}
+	for i, key := range v.keys() {
+		rows[key] = i
+	}
+	shown := items[:0]
+	for _, it := range items {
+		if row, ok := rows[messageRowKey(it.MessageID)]; ok {
+			it.EntryIdx = row
+			shown = append(shown, it)
+		}
+	}
+	return shown
 }
 
 // contentsRow is the entry of the menu of the chat on screen for its contents.
@@ -61,9 +72,6 @@ func (s *Shell) contentsRow(st *state.AppState, th protocol.Thread) (threadMenuR
 
 func (s *Shell) openContents(st *state.AppState, v *chatView) {
 	items := contentsItems(st, v)
-	for i := range items {
-		items[i].EntryIdx = v.row(items[i].MessageID)
-	}
 	first, last := v.visible()
 	s.contents.at = items[:thread.ActiveContents(items, first, last-1, v.atEnd())+1]
 	role := thread.ContentsUser

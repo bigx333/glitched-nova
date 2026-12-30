@@ -148,6 +148,7 @@ type Shell struct {
 	issues     *issuesUI
 	threadMenu *threadMenu
 	clipboard  func(text string)
+	setBars    func(mygo.BarStyle) // the icons of the phone's own bars
 
 	// Where the user is and came from, see nav.go.
 	Page       PageRef // open on the More tab
@@ -357,6 +358,9 @@ func (s *Shell) ensureMaps() {
 func (s *Shell) ensureSignals(st *state.AppState) {
 	if s == nil {
 		return
+	}
+	if s.setBars == nil {
+		s.setBars = mygo.SystemBars.SetStyle
 	}
 	s.ensureMaps()
 	if s.threadMenu == nil {
@@ -729,6 +733,15 @@ type themeWatchKey struct {
 	ov   theme.Overrides
 }
 
+// barStyle is how the phone's own bars stand out from the app's background,
+// which need not be as light or dark as the phone's own look.
+func barStyle(p theme.Palette) mygo.BarStyle {
+	if p.Dark {
+		return mygo.BarStyleLight
+	}
+	return mygo.BarStyleDark
+}
+
 // RootView renders the complete Glitched Nova mobile experience: either the
 // first-launch Hub pairing onboarding flow or the 5-tab navigation shell with
 // pushed thread detail screens and bottom sheets.
@@ -771,6 +784,7 @@ func RootView(st *state.AppState, s *Shell) ui.Element {
 			st.VisualRuntime.SyncTheme(p)
 		}
 	})
+	ui.Effect(func() { s.setBars(barStyle(theme.Current())) })
 	ui.Effect(func() {
 		if c != nil && c.Theme() != nil {
 			st.DarkMode = c.Theme().Dark
