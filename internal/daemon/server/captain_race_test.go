@@ -22,6 +22,8 @@ type raceFixture struct {
 	plain  *protocol.Thread // on that VM
 
 	plainAgent *client.Client
+
+	kirksCopy string // what his VM calls the project
 }
 
 func makeCaptainThere(ctx context.Context, agent *client.Client, projectID string) error {
@@ -48,6 +50,7 @@ func newRaceFixture(t *testing.T) *raceFixture {
 	}
 	f.plain = f.crewFixture.plain(t, f.hostID, project.ID)
 	f.plainAgent = newAgentClient(t, f.vms[1], f.plain.ID)
+	f.kirksCopy = f.copyOf(t, f.kirk.HostID).CopyID
 	return f
 }
 
@@ -86,7 +89,7 @@ func (f *raceFixture) ways() map[string]func(context.Context) error {
 			return err
 		},
 		"create by an agent": func(ctx context.Context) error {
-			_, err := f.agent.CaptainCreate(ctx, protocol.CaptainCreateParams{ProjectID: f.copyOf(t, f.kirk.HostID).CopyID, Title: "Spock", WorktreeMode: "checkout"})
+			_, err := f.agent.CaptainCreate(ctx, protocol.CaptainCreateParams{ProjectID: f.kirksCopy, Title: "Spock", WorktreeMode: "checkout"})
 			return err
 		},
 		// The hub has no record of this agent's thread.
