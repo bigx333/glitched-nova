@@ -185,8 +185,8 @@ func archived(st *state.AppState) []protocol.Thread {
 // while agents work, threads change all the time.
 const archivedPause = 5 * time.Second
 
-// FollowArchived loads the archived threads if they are stale, and again as
-// threads change while the page shows them.
+// FollowArchived loads the archived threads if they are stale as the page or
+// their view opens, and again as threads change while the view is open.
 func (m *State) FollowArchived(st *state.AppState) {
 	c := ui.Current()
 	had := st.Threads
@@ -204,12 +204,16 @@ func (m *State) FollowArchived(st *state.AppState) {
 	}
 	stop := func() {}
 	ui.OnCleanup(func() { stop() })
-	ui.Watch(func() bool {
+	type look struct{ open, due bool }
+	ui.Watch(func() look {
 		st.Track(state.DomainThreads)
-		return m.ViewTab.Get() == ViewArchived && !st.Archived.Loading && st.ArchivedStale()
-	}, func(due, _ bool) {
+		return look{m.ViewTab.Get() == ViewArchived, st.ArchivedDue()}
+	}, func(now, was look) {
 		stop()
-		if due {
+		switch {
+		case now.open && !was.open && st.ArchivedStale():
+			load() // also after a load that failed
+		case now.open && now.due:
 			stop = c.After(max(0, archivedPause-c.Now().Sub(last)), load)
 		}
 	})

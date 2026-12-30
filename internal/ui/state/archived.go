@@ -16,14 +16,22 @@ type ArchivedThreads struct {
 	Loading bool
 	Err     error // why the last load failed
 
-	asked bool
-	seq   uint64 // ThreadsSeq as the last load that counts began
+	seq uint64 // ThreadsSeq as the load that List is from began
+	// failedAt is ThreadsSeq as the load that failed last began.
+	failedAt uint64
 }
 
-// ArchivedStale reports whether threads have changed since the archived ones
-// were last asked for.
+// ArchivedStale reports whether threads have changed since the hub was asked
+// for the archived ones that are listed.
 func (s *AppState) ArchivedStale() bool {
-	return !s.Archived.asked || s.Archived.seq != s.ThreadsSeq
+	return !s.Archived.Loaded || s.Archived.seq != s.ThreadsSeq
+}
+
+// ArchivedDue is ArchivedStale, but false after a load that failed until
+// threads change again, so that nothing asks over and over.
+func (s *AppState) ArchivedDue() bool {
+	a := s.Archived
+	return !a.Loading && s.ArchivedStale() && (a.Err == nil || a.failedAt != s.ThreadsSeq)
 }
 
 // LoadArchivedThreads asks the hub for the archived threads.
@@ -51,9 +59,10 @@ func (s *AppState) loadArchivedThreads(askAgain bool) {
 			s.loadArchivedThreads(false)
 			return
 		}
-		s.Archived.asked, s.Archived.seq, s.Archived.Err = true, seq, err
-		if err == nil {
-			s.Archived.Loaded = true
+		if s.Archived.Err = err; err != nil {
+			s.Archived.failedAt = seq
+		} else {
+			s.Archived.Loaded, s.Archived.seq = true, seq
 			s.Archived.List = slices.DeleteFunc(res.Threads, func(th protocol.Thread) bool { return !th.Archived })
 		}
 		s.Touch(DomainThreads)

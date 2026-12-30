@@ -207,6 +207,23 @@ func (p *Pages) RenderThreads(st *state.AppState) ui.Element {
 				columnTitle("Updated", colDate)
 			}, pal, 1040)
 
+			ui.Show(func() bool {
+				st.Track(state.DomainThreads)
+				return ts.ViewTab.Get() == threads.ViewArchived && st.Archived.Err != nil
+			}, func() {
+				ui.Row().Key("th-archived-problem").Style(s.Width(s.Fill), s.Padding(theme.Space8, theme.Space16), s.Gap(theme.Space8), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+					theme.Icon("exclamationmark.triangle", theme.IconControl, s.Palette.Warning)
+					theme.Small.Apply(ui.Text(func() string {
+						st.Track(state.DomainThreads)
+						if st.Archived.Err == nil {
+							return ""
+						}
+						return "This list may be out of date. " + st.Archived.Err.Error()
+					})).Style(s.TextColor(func() s.Color { return pal.Get().TextSecondary }), s.Grow(1), s.MinWidth(0), s.MaxLines(2))
+					subtleActionButton("th-archived-again", "arrow.clockwise", "Try Again", false, st.LoadArchivedThreads)
+				})
+			})
+
 			pageList("th-list-scroll", ts.Scroll).Children(func() {
 				ui.Dynamic(func() {
 					list := filtered.Get()
@@ -238,8 +255,8 @@ func renderThreadsEmpty(st *state.AppState, ts *threadsPageState) {
 	ui.DynamicOn(func() shown {
 		st.Track(state.DomainThreads)
 		a, v := st.Archived, shown{filteredOut: len(st.Threads) > 0 || len(st.Archived.List) > 0}
-		if ts.ViewTab.Get() == threads.ViewArchived && !a.Loaded {
-			if v.loading = a.Loading; !a.Loading && a.Err != nil {
+		if ts.ViewTab.Get() == threads.ViewArchived {
+			if v.loading = a.Loading && !a.Loaded; !a.Loading && a.Err != nil {
 				v.problem = a.Err.Error()
 			}
 		}

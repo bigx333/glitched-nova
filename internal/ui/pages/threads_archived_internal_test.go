@@ -8,6 +8,7 @@ import (
 
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/threads"
 )
 
 // archiveHub keeps threads as the hub does: it lists the archived ones only
@@ -165,6 +166,56 @@ func TestArchivedThreadsFollowOtherClients(t *testing.T) {
 	tt.Advance(time.Second)
 	frames(tt)
 	want("shown again")
+}
+
+// A reload that failed leaves the rows with a note. Nothing asks again by
+// itself, but opening the view or the page does, as does the next change.
+func TestArchivedThreadsLoadAgainAfterAFailure(t *testing.T) {
+	hub := &archiveHub{threads: []protocol.Thread{{ID: "a", Code: "OLD-1", Archived: true}, {ID: "b", Code: "OLD-2", Archived: true}}}
+	st, pg, tt := newHookEnv(t, &hookBackend{})
+	st.Backend = hub
+	change := func() {
+		st.ThreadsSeq++
+		st.Touch(state.DomainThreads)
+		frames(tt)
+		tt.Advance(6 * time.Second)
+		frames(tt)
+	}
+	view := func(v threads.View) { pg.Threads.ViewTab.Set(v); frames(tt) }
+	st.Navigate(state.Route{Kind: state.RouteThreads})
+	view(threads.ViewArchived)
+	for name, again := range map[string]func(){
+		"the view": func() { view(threads.ViewAll); view(threads.ViewArchived) },
+		"the page": func() {
+			st.Navigate(state.Route{Kind: state.RouteIssues})
+			frames(tt)
+			st.Navigate(state.Route{Kind: state.RouteThreads})
+			frames(tt)
+		},
+		"a change":   change,
+		"the button": func() { _ = tt.Click("Try Again"); frames(tt) },
+	} {
+		hub.down, hub.threads[0].Archived = nil, true
+		change()
+		if !tt.HasText("OLD-1") || tt.HasText("Try Again") {
+			t.Fatalf("%s: before the failure: %q", name, tt.Texts())
+		}
+		hub.down, hub.threads[0].Archived = errNo, false
+		change()
+		if !tt.HasText("OLD-1") || !tt.HasText("This list may be out of date. "+errNo.Error()) {
+			t.Errorf("%s: after the failure: %q", name, tt.Texts())
+		}
+		asked := hub.asked
+		tt.Advance(time.Minute)
+		if hub.asked != asked {
+			t.Errorf("%s: asked %d times by itself", name, hub.asked-asked)
+		}
+		hub.down = nil
+		again()
+		if tt.HasText("OLD-1") || !tt.HasText("OLD-2") || tt.HasText("Try Again") {
+			t.Errorf("%s: not loaded again: %q", name, tt.Texts())
+		}
+	}
 }
 
 func TestArchivedThreadsThatCannotLoadSaySo(t *testing.T) {
