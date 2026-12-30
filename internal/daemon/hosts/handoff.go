@@ -708,8 +708,13 @@ func resolveSourceThread(ctx context.Context, localStore *store.Store, mgr *Mana
 		if thr.ID != threadID {
 			return protocol.Thread{}, "", nil, errors.New("handoff: the machine of this thread answered with another thread")
 		}
-		if runsIt && thr.HostID != "" && thr.HostID != LocalHostIDAlias && thr.HostID != hostID {
-			return protocol.Thread{}, "", nil, errors.New("handoff: the machine of this thread doesn't have it any more, only another one that it knows")
+		if thr.HostID != "" && thr.HostID != LocalHostIDAlias && thr.HostID != hostID { // It only knows the way.
+			if runsIt {
+				return protocol.Thread{}, "", nil, errors.New("handoff: the machine of this thread doesn't have it any more, only another one that it knows")
+			}
+			if strings.TrimSpace(string(thr.PermissionMode)) == "" { // Its settings would be those of the wrong machine.
+				return protocol.Thread{}, "", nil, protocol.NewRPCError(protocol.ErrCodePrecondition, "This thread uses the default access of its machine, which can't be read from here. Choose an access in the thread, then move it again.", false)
+			}
 		}
 		thr.HostID = hostID
 		return *thr, hostID, cli, nil
@@ -720,20 +725,7 @@ func resolveSourceThread(ctx context.Context, localStore *store.Store, mgr *Mana
 			if mgr.IsLocalHost(thr.HostID) {
 				return thr, LocalHostIDAlias, nil, nil
 			}
-			// Thread record mirrored locally with remote HostID; fetch fresh state from owning peer.
-			cli, perr := mgr.PeerClient(ctx, thr.HostID)
-			if perr != nil {
-				return protocol.Thread{}, "", nil, fmt.Errorf("handoff: connect source host %s: %w", thr.HostID, perr)
-			}
-			if cli != nil {
-				remoteThr, rerr := cli.ThreadGet(ctx, threadID)
-				if rerr != nil {
-					return protocol.Thread{}, "", nil, fmt.Errorf("handoff: fetch source thread from %s: %w", thr.HostID, rerr)
-				}
-				remoteThr.HostID = thr.HostID
-				return *remoteThr, thr.HostID, cli, nil
-			}
-			return thr, LocalHostIDAlias, nil, nil
+			return resolveSourceThread(ctx, localStore, mgr, threadID, thr.HostID, runsIt)
 		}
 		if !errors.Is(err, store.ErrNotFound) {
 			return protocol.Thread{}, "", nil, fmt.Errorf("handoff: read source thread: %w", err)
