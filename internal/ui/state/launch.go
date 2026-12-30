@@ -343,7 +343,7 @@ func (s *AppState) showPendingLaunch(pl *PendingLaunch) {
 	s.UpsertThread(th)
 	if prompt := strings.TrimSpace(pl.InitialPrompt); (prompt != "" || len(pl.Attachments) > 0) && len(s.ActiveMessages[pl.ID]) == 0 {
 		s.ActiveMessages[pl.ID] = []protocol.Message{{
-			ID:            "msg-init-" + pl.ID,
+			ID:            unsavedMessageID("init", pl.ID),
 			ThreadID:      pl.ID,
 			Role:          protocol.RoleUser,
 			Status:        "complete",

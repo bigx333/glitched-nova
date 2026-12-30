@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -186,14 +187,84 @@ func (s *AppState) makeCaptain(hub Backend, run RunCall, threadID, hostID, title
 	})
 }
 
-// MoveThreadToProject moves a thread to a project, or to none.
-func (s *AppState) MoveThreadToProject(run RunCall, threadID, projectID, mode, baseBranch string) {
+// branchSwitchOf is the thread whose branch is switched, and where it works.
+type branchSwitchOf struct{ threadID, folder string }
+
+// branchSwitch is a switch of a branch that the hub hasn't answered yet.
+type branchSwitch struct {
+	next   func() // sends the one that was asked for since, if any
+	stands string // the branch that the thread is on
+}
+
+// SwitchBranch checks branch out in folder, which the thread works in, and shows
+// it at once. The hub's Git refuses when that would overwrite uncommitted
+// changes. The hub gets one switch of a thread in a folder at a time, and of those
+// asked for meanwhile only the last, so that the answers come in the order of the
+// checkouts. Once the thread works elsewhere, nothing more is sent, and its branch
+// there stays as it is.
+func (s *AppState) SwitchBranch(run RunCall, threadID, folder, branch string) {
+	cur, ok := s.KnownThread(threadID)
+	if !ok {
+		return
+	}
+	hub, run := s.OnHub(run)
+	was, key := *cur, branchSwitchOf{threadID, folder}
+	moved := func(th *protocol.Thread) bool {
+		// A thread that moves to another machine is archived on its old one.
+		return th.Archived || th.HostID != was.HostID || th.WorktreePath != was.WorktreePath || th.ProjectID != was.ProjectID
+	}
+	s.UpdateThreadCopies(threadID, func(th *protocol.Thread) { th.Branch = branch })
+	sw := s.branchSwitches[key]
+	send := func() {
+		sw.next = nil
+		if now, ok := s.KnownThread(threadID); !ok || moved(now) {
+			delete(s.branchSwitches, key)
+			return
+		}
+		run(threadActionTimeout, func(ctx context.Context) error {
+			return hub.Call(ctx, protocol.MethodGitCheckout, protocol.GitCheckoutParams{WorktreePath: folder, ThreadID: threadID, Branch: branch}, nil)
+		}, func(err error) {
+			if err == nil {
+				sw.stands = branch
+			} else {
+				s.PushToast(ToastError, "Could not switch to "+branch, err.Error())
+			}
+			if sw.next != nil {
+				sw.next()
+				return
+			}
+			delete(s.branchSwitches, key)
+			s.UpdateThreadCopies(threadID, func(th *protocol.Thread) {
+				if th.Branch == branch && !moved(th) {
+					th.Branch = sw.stands
+				}
+			})
+		})
+	}
+	if sw != nil {
+		sw.next = send
+		return
+	}
+	sw = &branchSwitch{stands: was.Branch}
+	if s.branchSwitches == nil {
+		s.branchSwitches = make(map[branchSwitchOf]*branchSwitch)
+	}
+	s.branchSwitches[key] = sw
+	send()
+}
+
+// MoveThreadToProject has the thread work in a project, or in none if projectID
+// is "". The mode is that of ThreadUpdateParams, and worktreePath the folder of
+// an existing worktree. The function moved, if any, is told of the success. A new
+// worktree gets into the list with the hint that the hub sends of it.
+func (s *AppState) MoveThreadToProject(run RunCall, threadID, projectID, mode, worktreePath, baseBranch string, moved func()) {
 	if s == nil || threadID == "" {
 		return
 	}
 	hub, run := s.OnHub(run)
 	pid := strings.TrimSpace(projectID)
 	md := strings.TrimSpace(mode)
+	wp := strings.TrimSpace(worktreePath)
 	bb := strings.TrimSpace(baseBranch)
 
 	params := protocol.ThreadUpdateParams{
@@ -201,27 +272,17 @@ func (s *AppState) MoveThreadToProject(run RunCall, threadID, projectID, mode, b
 		ProjectID:    &pid,
 		WorktreeMode: &md,
 	}
+	if wp != "" {
+		params.WorktreePath = &wp
+	}
 	if bb != "" {
 		params.BaseBranch = &bb
 	}
 
-	var (
-		updated      protocol.Thread
-		refreshedWTs []protocol.Worktree
-		refreshed    bool
-	)
-	run(threadActionTimeout, func(ctx context.Context) error {
-		th, err := hub.UpdateThread(ctx, params)
-		if err != nil {
-			return err
-		}
-		updated = th
-		var wtRes protocol.WorktreeListResult
-		if werr := hub.Call(ctx, protocol.MethodWorktreeList, protocol.WorktreeListParams{}, &wtRes); werr == nil {
-			refreshedWTs = wtRes.Worktrees
-			refreshed = true
-		}
-		return nil
+	var updated protocol.Thread
+	run(threadActionTimeout, func(ctx context.Context) (err error) {
+		updated, err = hub.UpdateThread(ctx, params)
+		return err
 	}, func(err error) {
 		if err != nil {
 			s.PushToast(ToastError, "Failed to move thread", err.Error())
@@ -230,6 +291,7 @@ func (s *AppState) MoveThreadToProject(run RunCall, threadID, projectID, mode, b
 		if updated.ID == "" {
 			updated.ID = threadID
 		}
+		// Preserve cached fields if a minimal test backend returned only ID.
 		if prev, ok := s.FindThread(threadID); ok {
 			if updated.Title == "" {
 				updated.Title = prev.Title
@@ -246,20 +308,43 @@ func (s *AppState) MoveThreadToProject(run RunCall, threadID, projectID, mode, b
 			if updated.WorktreeMode == "" && md != "" {
 				updated.WorktreeMode = md
 			}
-		}
-		s.UpsertThread(updated)
-		if refreshed {
-			s.Worktrees = refreshedWTs
-			s.Touch(DomainData)
-		}
-		dest := "Scratch"
-		if updated.ProjectID != "" {
-			dest = updated.ProjectID
-			if i := slices.IndexFunc(s.Projects, func(pr protocol.Project) bool { return pr.ID == dest && pr.Name != "" }); i >= 0 {
-				dest = s.Projects[i].Name
+			if updated.WorktreePath == "" && wp != "" {
+				updated.WorktreePath = wp
+			}
+			if updated.Branch == "" && bb != "" {
+				updated.Branch = bb
+			}
+			if !updated.UpdatedAt.IsZero() && prev.UpdatedAt.After(updated.UpdatedAt) {
+				updated = *prev // It has changed again since.
 			}
 		}
-		s.PushToast(ToastSuccess, "Thread moved", dest)
+		s.UpsertThread(updated)
+		if moved != nil {
+			moved()
+		}
+		summary := "Moved to Scratch workspace"
+		if updated.ProjectID != "" {
+			projName := updated.ProjectID
+			for _, pr := range s.Projects {
+				if pr.ID == updated.ProjectID {
+					projName = pr.Name
+					break
+				}
+			}
+			switch updated.WorktreeMode {
+			case "checkout":
+				summary = "Checkout · " + projName
+			case "existing_worktree", "worktree":
+				if updated.WorktreePath != "" {
+					summary = "Worktree · " + filepath.Base(updated.WorktreePath)
+				} else {
+					summary = "Worktree · " + projName
+				}
+			default:
+				summary = projName
+			}
+		}
+		s.PushToast(ToastSuccess, "Workspace updated", summary)
 	})
 }
 

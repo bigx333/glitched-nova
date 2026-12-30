@@ -1,6 +1,7 @@
 package mobile
 
 import (
+	"cmp"
 	"context"
 	"slices"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"glitched-nova/internal/ui/panes"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
+	"glitched-nova/internal/ui/thread"
 )
 
 // threadMenu is the sheet with what can be done to a thread. Holding its row
@@ -204,20 +206,7 @@ func threadMenuRows(st *state.AppState, s *Shell, th protocol.Thread) []threadMe
 			for _, h := range targets {
 				name, subtitle := st.MoveTargetLabel(h)
 				pg.rows = append(pg.rows, threadMenuRow{key: "host-" + h.ID, title: name, subtitle: subtitle, icon: "server.rack", do: func() {
-					type screen struct {
-						tab  int
-						chat string
-						busy bool
-					}
-					here := func() screen {
-						chat := s.currentChatThreadID(st)
-						writing := chat != "" && (strings.TrimSpace(s.DraftText) != "" || len(s.shownFiles()) > 0)
-						return screen{s.ActiveTab, chat, writing || s.ComposingNew || s.anySheetOpen() || st.Modal != nil}
-					}
-					// The menu is still on its way out.
-					was := here()
-					was.busy = false
-					st.MoveThreadToHost(run, id, h.ID, func(moved string) { s.openThread(st, moved) }, func() bool { return here() == was })
+					st.MoveThreadToHost(run, id, h.ID, func(moved string) { s.openThread(st, moved) }, s.stays(st))
 				}})
 			}
 			return pg
@@ -238,6 +227,25 @@ func threadMenuRows(st *state.AppState, s *Shell, th protocol.Thread) []threadMe
 	return rows
 }
 
+// stays returns whether the user is where they are now by then, and does
+// nothing there that another chat would interrupt.
+func (s *Shell) stays(st *state.AppState) func() bool {
+	type screen struct {
+		tab  int
+		chat string
+		busy bool
+	}
+	here := func() screen {
+		chat := s.currentChatThreadID(st)
+		writing := chat != "" && (strings.TrimSpace(s.DraftText) != "" || len(s.shownFiles()) > 0)
+		return screen{s.ActiveTab, chat, writing || s.ComposingNew || s.anySheetOpen() || st.Modal != nil}
+	}
+	// The menu that asks is still on its way out.
+	was := here()
+	was.busy = false
+	return func() bool { return here() == was }
+}
+
 func moveToProjectPage(st *state.AppState, th protocol.Thread) *threadMenuPage {
 	run := phoneRunCall(st)
 	pg := &threadMenuPage{title: "Move to Project"}
@@ -246,14 +254,21 @@ func moveToProjectPage(st *state.AppState, th protocol.Thread) *threadMenuPage {
 		pg.rows = append(pg.rows, threadMenuRow{key: "project-" + pr.ID, title: pr.Name, icon: "folder", checked: in, more: func() *threadMenuPage {
 			mode := func(key, title string) threadMenuRow {
 				return threadMenuRow{key: "mode-" + key, title: title, icon: "folder", checked: in && th.WorktreeMode == key, do: func() {
-					st.MoveThreadToProject(run, th.ID, pr.ID, key, pr.DefaultBranch)
+					st.MoveThreadToProject(run, th.ID, pr.ID, key, "", pr.DefaultBranch, nil)
 				}}
 			}
-			return &threadMenuPage{title: pr.Name, rows: []threadMenuRow{mode("worktree", "New worktree"), mode("checkout", "Current checkout")}}
+			rows := []threadMenuRow{mode("worktree", "New worktree"), mode("checkout", "Current checkout")}
+			host, _ := panes.ThreadFolder(st, th.ID)
+			for _, wt := range worktreesFor(st, protocol.ThreadCreateParams{HostID: host, ProjectID: pr.ID}) {
+				rows = append(rows, threadMenuRow{key: "wt-" + cmp.Or(wt.ID, wt.Path), title: thread.WorktreeShortName(wt), subtitle: cmp.Or(wt.Branch, wt.Path), icon: "arrow.triangle.branch", checked: th.WorktreePath == wt.Path, do: func() {
+					st.MoveThreadToProject(run, th.ID, pr.ID, "existing_worktree", wt.Path, wt.Branch, nil)
+				}})
+			}
+			return &threadMenuPage{title: pr.Name, rows: rows}
 		}})
 	}
 	pg.rows = append(pg.rows, threadMenuRow{key: "scratch", title: "Scratch (no project)", icon: "folder", checked: th.ProjectID == "", do: func() {
-		st.MoveThreadToProject(run, th.ID, "", "scratch", "")
+		st.MoveThreadToProject(run, th.ID, "", "scratch", "", "", nil)
 	}})
 	return pg
 }
