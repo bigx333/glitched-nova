@@ -54,7 +54,7 @@ func (h *phoneThreadHub) DeleteThread(_ context.Context, p protocol.ThreadDelete
 func phoneThreads(now time.Time) []protocol.Thread {
 	return []protocol.Thread{
 		{ID: "t1", Code: "NOVA-1", Title: "Keep the scroll position", ProjectID: "p1", FolderID: "f1", Pinned: true, UpdatedAt: now},
-		{ID: "t2", Code: "NOVA-2", Title: "Paste an image", ProjectID: "p2", Tags: []string{"phone"}, UnreadCount: 2, UpdatedAt: now.Add(-time.Hour)},
+		{ID: "t2", Code: "NOVA-2", Title: "Paste an image", ProjectID: "p2", Tags: []string{"tag_1"}, UnreadCount: 2, UpdatedAt: now.Add(-time.Hour)},
 		{ID: "t3", Code: "NOVA-3", Title: "Rename a project", ProjectID: "p1", Settled: true, Disposition: protocol.DispositionSettled, UpdatedAt: now.Add(-2 * time.Hour)},
 		{ID: "a1", Code: "NOVA-4", Title: "Put away last week", ProjectID: "p1", Archived: true, UpdatedAt: now.Add(-200 * time.Hour)},
 		{ID: "a2", Code: "NOVA-5", Title: "Put away last month", Archived: true, UpdatedAt: now.Add(-900 * time.Hour)},
@@ -70,7 +70,7 @@ func threadsPhone(t *testing.T) (*phoneThreadHub, *state.AppState, *threadsUI, *
 	st.Threads, st.Captains = hub.threads[:3:3], nil
 	st.Projects = []protocol.Project{{ID: "p1", Name: "nova"}, {ID: "p2", Name: "site"}}
 	st.Folders = []protocol.Folder{{ID: "f1", Name: "Release"}}
-	st.Tags = []protocol.Tag{{ID: "g1", Name: "phone"}}
+	st.Tags = []protocol.Tag{{ID: "tag_1", Name: "phone"}}
 	sh := NewShell()
 	sh.MachinesFetched, sh.HubsFetched = true, true
 	tt := newPhoneTester(st, sh)
@@ -185,7 +185,7 @@ func TestPhoneThreadsBulkActions(t *testing.T) {
 	press(t, tt, "More for selected")
 	press(t, tt, "Add tag")
 	press(t, tt, "phone")
-	if !slices.Equal(find("t1").Tags, []string{"phone"}) {
+	if !slices.Equal(find("t1").Tags, []string{"tag_1"}) {
 		t.Errorf("tag: %+v", find("t1"))
 	}
 	pick("t1", "t2")
@@ -346,13 +346,30 @@ func TestGroupRowCutsALongValue(t *testing.T) {
 
 func TestPhoneThreadsRowsSayWhatTheDesktopsDo(t *testing.T) {
 	_, st, _, tt := threadsPhone(t)
-	st.Tags = append(st.Tags, protocol.Tag{ID: "g2", Name: "later"})
+	st.Tags = append(st.Tags, protocol.Tag{ID: "tag_2", Name: "later"}, protocol.Tag{ID: "tag_3", Name: "third"}, protocol.Tag{ID: "tag_4", Name: "fourth"})
 	st.UpdateThreadCopies("t1", func(th *protocol.Thread) {
-		th.ModelID, th.Tags = "opus-9", []string{"phone", "later", "third", "fourth"}
+		th.ModelID, th.Tags = "opus-9", []string{"tag_1", "tag_2", "tag_3", "tag_4"}
 	})
 	st.Touch(state.DomainThreads)
 	advanceFrames(tt, 300*time.Millisecond)
-	wantTexts(t, tt, "NOVA-1 · Release · opus-9", "phone", "later", "+2", "NOVA-3")
+	wantTexts(t, tt, "NOVA-1 · opus-9 · Release", "phone", "later", "+2", "NOVA-3")
+	wantNoTexts(t, tt, "tag_") // no ID, in sight or in a label
+	if !tt.HasText("Keep the scroll position, nova, Remote hub · Prod VPS, Pinned, NOVA-1 · opus-9 · Release, tagged phone, later, third, fourth") {
+		t.Errorf("no such label in %q", tt.Texts())
+	}
+
+	// On a narrow phone a long folder is cut, not the model.
+	tt.Resize(320, 844)
+	st.Folders[0].Name = "Things for later that nobody has looked at yet, and then some more of them"
+	st.Tags[0].Name = "handset"
+	st.Touch(state.DomainData)
+	advanceFrames(tt, 300*time.Millisecond)
+	details := findRect(t, tt, "NOVA-1 · opus-9 · "+st.Folders[0].Name)
+	one := findRect(t, tt, "NOVA-3")
+	wantTexts(t, tt, "handset")
+	if details.H < 1.5*one.H || details.H > 2.5*one.H || details.X+details.W > 320 {
+		t.Errorf("details %+v, one line %+v", details, one)
+	}
 }
 
 func TestInboxSearchFindsTheBranch(t *testing.T) {

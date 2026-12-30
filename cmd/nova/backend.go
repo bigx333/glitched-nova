@@ -3784,6 +3784,9 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 		}
 
 	case protocol.TableFolders, protocol.TableFolderItems:
+		if h.Table == protocol.TableFolderItems || h.Op == protocol.HintDelete {
+			r.backend.refreshThreads() // a thread has its folder
+		}
 		res, err := cli.FolderList(ctx)
 		if got(err) && res != nil {
 			r.backend.saveWorkspaceCacheForHub(hubKey, hydrateSnapshot{folders: res.Folders, hasFolders: true})
@@ -3794,6 +3797,9 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 		}
 
 	case protocol.TableTags, protocol.TableThreadTags:
+		if h.Table == protocol.TableThreadTags || h.Op == protocol.HintDelete {
+			r.backend.refreshThreads() // a thread has its tags
+		}
 		res, err := cli.TagList(ctx)
 		if got(err) && res != nil {
 			r.backend.saveWorkspaceCacheForHub(hubKey, hydrateSnapshot{tags: res.Tags, hasTags: true})
