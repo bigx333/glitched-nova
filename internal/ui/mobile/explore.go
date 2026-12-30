@@ -272,6 +272,7 @@ func enabledSwitch(label string, enabled, busy func() bool, toggle func()) {
 	ui.Watch(on.Get, func(v, _ bool) {
 		if enabled() != v {
 			toggle()
+			on.Set(enabled()) // It may be refused right away.
 		}
 	})
 	Group(func() {

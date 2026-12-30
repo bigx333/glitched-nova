@@ -192,7 +192,7 @@ func TestPhoneMCPServers(t *testing.T) {
 	wantTexts(t, tt, "off")
 	hub.fail = errors.New("no")
 	press(t, tt, "MCP server enabled")
-	if hub.fail = nil; st.MCPServers[0].Enabled {
+	if hub.fail = nil; st.MCPServers[0].Enabled || tt.Checked("MCP server enabled") {
 		t.Fatal("on, though the hub refused")
 	}
 	wantTexts(t, tt, "off")

@@ -805,7 +805,7 @@ func renderExploreMCPTab(st *state.AppState, es *explorePageState, pal *ui.Memo[
 											st.Confirm(fmt.Sprintf("Delete MCP server %q?", curSrv().Name), "Its command or address, headers and variables, keys included, are deleted too.", "Delete", func() {
 												st.DeleteMCPServer(sid)
 											})
-										})
+										}).Disabled(es.sending.Has(state.MCPToggling(sid)))
 									})
 								})
 

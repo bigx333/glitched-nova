@@ -113,7 +113,7 @@ func renderMCPServer(st *state.AppState, s *Shell, id string) {
 					}
 				})
 			}
-			Button("mobile-mcp-delete", ButtonSpec{Variant: ButtonDanger, Icon: "xmark", Label: "Delete MCP server"}).Style(style.Width(style.Fill)).OnClick(func() {
+			Button("mobile-mcp-delete", ButtonSpec{Variant: ButtonDanger, Icon: "xmark", Label: "Delete MCP server", Disabled: es.sending.Has(state.MCPToggling(id))()}).Style(style.Width(style.Fill)).OnClick(func() {
 				st.Confirm(fmt.Sprintf("Delete MCP server %q?", srv.Name), "Its command or address, headers and variables, keys included, are deleted too.", "Delete", func() {
 					st.DeleteMCPServer(id)
 					if s.ActiveThreadID == "" && s.ActiveTab == TabMore && s.Page == (PageRef{explorePage, exploreServer + id}) {
