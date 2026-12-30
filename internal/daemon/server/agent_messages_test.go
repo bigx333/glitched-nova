@@ -475,7 +475,7 @@ func TestNoticeStaysWhenItsMachineFails(t *testing.T) {
 	}
 	p := protocol.ThreadNotifyParams{ThreadID: h.thread, FromTitle: "Nova", Summary: "It was lost."}
 	if err := h.hub.Store().AddWaitingMessage(ctx, store.WaitingMessage{HostID: h.hostID, Agent: &store.AgentMessage{ThreadNotifyParams: p, Notice: true},
-		Params: protocol.MessageSendParams{ThreadID: h.thread, CommandID: "notice:a"}, Shown: protocol.QueuedMessage{ID: "notice:a", ThreadID: h.thread}}); err != nil {
+		Params: protocol.MessageSendParams{ThreadID: h.thread, CommandID: "notice:a"}, Shown: protocol.QueuedMessage{ID: "notice:a", ThreadID: h.thread, Mode: protocol.QueuedMessageModeWaiting}}); err != nil {
 		t.Fatal(err)
 	}
 	h.hub.DeliverWaiting(h.hostID)
