@@ -65,7 +65,11 @@ func renderPullPlaces(s *Shell, ps *pullsUI, pr *protocol.PullRequest) {
 		}
 		row("files", "Changed files", files, func() { s.openPage(pullsPage, pullPlace(pr.ID, pullFiles)) })
 		row("guide", "Guide", "", func() { s.openPage(pullsPage, pullPlace(pr.ID, pullGuide)) })
-		row("chat", "Chat with Nova", "", func() { ps.chat.Set(true) })
+		starting := ""
+		if ps.StartingThread(pr.ID)() {
+			starting = "Starting…"
+		}
+		row("chat", "Chat with Nova", starting, func() { ps.chat.Set(starting == "") })
 	})
 }
 
@@ -104,7 +108,10 @@ func withPullDiff(st *state.AppState, ps *pullsUI, id string, content func(refre
 			c.Post(func() { fetch(false) })
 		}
 	})
-	ui.Show(func() bool { _ = ps.DiffRev.Get(); return len(ps.DiffFiles[id]) > 0 }, func() {
+	ui.Show(func() bool {
+		_, _ = ps.DiffRev.Get(), st.Track(state.DomainData)
+		return len(ps.DiffFiles[id]) > 0 && pulls.Find(st, id) != nil
+	}, func() {
 		content(func() { fetch(true) })
 	}, func() {
 		ui.ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
@@ -246,13 +253,13 @@ func renderPullFile(st *state.AppState, ps *pullsUI, id, name string) {
 				// A mark as viewed must not build the diff again.
 				ui.DynamicOn(func() pullText {
 					f, ok := file()
-					return pullText{f.OldContent, f.NewContent, f.Patch, ok}
+					return pullText{f.OldContent, f.NewContent, f.Patch, f.Binary, ok}
 				}, func(t pullText) {
 					if !t.ok {
 						EmptyState(theme.EmptyStateSpec{Icon: "doc.text", Title: "This file isn't changed any more", Body: "The pull request was updated since."})
 						return
 					}
-					if t.old+t.new+t.patch == "" {
+					if t.binary || t.old+t.new+t.patch == "" {
 						EmptyState(theme.EmptyStateSpec{Icon: "doc.text", Title: "No text to show", Body: "It is empty, binary or too large."})
 						return
 					}
@@ -270,7 +277,7 @@ func renderPullFile(st *state.AppState, ps *pullsUI, id, name string) {
 
 type pullText struct {
 	old, new, patch string
-	ok              bool
+	binary, ok      bool
 }
 
 // renderPullChatSheet starts a thread on the pull request.
@@ -280,14 +287,14 @@ func renderPullChatSheet(st *state.AppState, s *Shell, ps *pullsUI, id string) {
 		// The button is up here, so that the keyboard doesn't cover it.
 		ui.Row().Style(style.Width(style.Fill), style.Padding(0, ScreenMargin, 8, ScreenMargin), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 			Label(SheetTitle, "Chat with Nova", style.Color{}).Style(style.Grow(1), style.Basis(0), style.SingleLine(true)).Role(ui.RoleHeading).Level(1)
-			ui.Dynamic(func() {
-				busy := ps.StartingThread(id)()
-				Button("mobile-pull-chat-start", ButtonSpec{Variant: ButtonPrimary, Compact: true, Label: "Start", AccessLabel: "Open in Thread", Loading: busy, Disabled: busy}).OnClick(func() {
-					mygo.Haptics.Light()
-					ps.StartThread(st, id, func(threadID string) {
-						ps.chat.Set(false)
+			Button("mobile-pull-chat-start", ButtonSpec{Variant: ButtonPrimary, Compact: true, Label: "Start", AccessLabel: "Open in Thread"}).OnClick(func() {
+				mygo.Haptics.Light()
+				// After a failure the text is still there, and a message says why.
+				ps.chat.Set(false)
+				ps.StartThread(st, id, func(threadID string) {
+					if s.Page == (PageRef{pullsPage, id}) && s.ActiveTab == TabMore && s.ActiveThreadID == "" {
 						s.openThread(st, threadID)
-					})
+					}
 				})
 			})
 		})

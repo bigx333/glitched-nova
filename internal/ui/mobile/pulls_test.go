@@ -30,6 +30,13 @@ func (h *phonePullHub) ListPulls(context.Context, protocol.PRListParams) (protoc
 	return protocol.PRListResult{Pulls: h.pulls}, h.fail
 }
 
+func (h *phonePullHub) CreateThread(ctx context.Context, p protocol.ThreadCreateParams) (protocol.Thread, error) {
+	if h.fail != nil {
+		return protocol.Thread{}, h.fail
+	}
+	return h.mockMobileBackend.CreateThread(ctx, p)
+}
+
 func (h *phonePullHub) Call(ctx context.Context, method string, params, result any) error {
 	if h.fail != nil && strings.HasPrefix(method, "pr.") {
 		return h.fail
@@ -98,9 +105,9 @@ func phonePullFiles() []protocol.PullDiffFile {
 	out := []protocol.PullDiffFile{
 		file("internal/ui/mobile/inbox_with_a_long_name_for_a_file.go", 3, 1, "@@ -210,5 +210,7 @@ func (s *Shell) renderInbox(st *state.AppState) {\n \trows := s.rows(st)\n-\tui.ScrollView().Children(func() {\n+\t// The list keeps its place while a Captain's crew is running on many machines.\n+\tscroll := s.screenScroll(st)\n+\tui.List(rows.Get, key, row).TrackScroll(scroll).Children(func() {\n \t\trenderRows(rows)\n \t})\n }\n"),
 		file("README.md", 1, 0, "@@ -1 +1,2 @@\n # Nova\n+On a phone, too.\n"),
-		file("logo.png", 0, 0, ""),
+		file("logo.png", 0, 0, "diff --git a/logo.png b/logo.png\nBinary files a/logo.png and b/logo.png differ\n"),
 	}
-	out[1].Viewed = true
+	out[1].Viewed, out[2].Binary = true, true
 	return out
 }
 
@@ -149,6 +156,21 @@ func TestPhonePullsListAndFilters(t *testing.T) {
 	wantTexts(t, tt, "Pull requests", "Second try")
 }
 
+// showInPull scrolls a pull request's screen to label.
+func showInPull(t *testing.T, tt *ui.Tester, sh *Shell, label string) {
+	t.Helper()
+	sh.scroll.ScrollTo(0, 0)
+	advanceFrames(tt, 200*time.Millisecond)
+	for range 20 {
+		if r, ok := tt.Find(label); ok && r.Y > 110 && r.Y+r.H < 640 {
+			return
+		}
+		sh.scroll.ScrollTo(0, sh.scroll.Y()+150)
+		advanceFrames(tt, 200*time.Millisecond)
+	}
+	t.Fatalf("no %q; texts=%q", label, tt.Texts())
+}
+
 // The hub is asked for what the desktop asks it for, and a merge or a close
 // only after a yes.
 func TestPhonePullActions(t *testing.T) {
@@ -157,19 +179,7 @@ func TestPhonePullActions(t *testing.T) {
 	sh.openPage(pullsPage, id)
 	advanceFrames(tt, 300*time.Millisecond)
 	repo := st.Projects[0].RootPath
-	show := func(label string) {
-		t.Helper()
-		sh.scroll.ScrollTo(0, 0)
-		advanceFrames(tt, 200*time.Millisecond)
-		for range 20 {
-			if r, ok := tt.Find(label); ok && r.Y > 110 && r.Y+r.H < 640 {
-				return
-			}
-			sh.scroll.ScrollTo(0, sh.scroll.Y()+150)
-			advanceFrames(tt, 200*time.Millisecond)
-		}
-		t.Fatalf("no %q; texts=%q", label, tt.Texts())
-	}
+	show := func(label string) { t.Helper(); showInPull(t, tt, sh, label) }
 	last := func(want any) {
 		t.Helper()
 		if n := len(hub.done); n == 0 || hub.done[n-1] != want {
@@ -345,9 +355,19 @@ func TestPhonePullGuideAndChat(t *testing.T) {
 
 	sh.openPage(pullsPage, id)
 	advanceFrames(tt, 300*time.Millisecond)
-	sh.pulls.chat.Set(true)
+	showInPull(t, tt, sh, "Chat with Nova")
+	press(t, tt, "Chat with Nova")
 	sh.pulls.Drafts(id).Chat.Set("Is it safe?")
-	advanceFrames(tt, time.Second)
+	tt.Frame()
+	hub.fail = errors.New("no network")
+	press(t, tt, "Open in Thread")
+	wantTexts(t, tt, "Failed to start thread")
+	if got := sh.pulls.Drafts(id).Chat.Peek(); got != "Is it safe?" || sh.pulls.chat.Peek() {
+		t.Fatalf("the prompt is %q, the sheet %v", got, sh.pulls.chat.Peek())
+	}
+	hub.fail = nil
+	showInPull(t, tt, sh, "Chat with Nova")
+	press(t, tt, "Chat with Nova")
 	press(t, tt, "Open in Thread")
 	if sh.ActiveThreadID == "" || sh.pulls.chat.Peek() {
 		t.Fatalf("thread %q, sheet %v; texts=%q", sh.ActiveThreadID, sh.pulls.chat.Peek(), tt.Texts())
