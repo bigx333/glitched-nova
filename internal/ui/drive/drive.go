@@ -389,11 +389,6 @@ func (ds *State) Write(st *state.AppState, volID, cleanPath, content, message st
 			BaseSHA256: base,
 		}, &entry)
 	}, func(err error) {
-		if state.IsConflict(err) && base != nil && *base == "" && ds.Gone(volID, cleanPath) {
-			// It is there after all, so its name is taken.
-			ds.Entries[volID] = append(ds.Entries[volID], protocol.DriveEntry{VolumeID: volID, Path: cleanPath})
-			ds.FetchVolume(st, volID, true)
-		}
 		if state.IsConflict(err) && onConflict != nil {
 			onConflict()
 			return
