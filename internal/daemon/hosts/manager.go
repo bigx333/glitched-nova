@@ -105,8 +105,6 @@ type storedSecret struct {
 type peerConn struct {
 	hostID      string
 	client      *client.Client
-	httpURL     string
-	wsURL       string
 	cancel      context.CancelFunc
 	reconnectCh chan struct{}
 	wg          sync.WaitGroup
@@ -956,8 +954,6 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 	peerCtx, peerCancel := context.WithCancel(context.Background())
 	pc := &peerConn{
 		hostID:      host.ID,
-		httpURL:     httpURL,
-		wsURL:       wsURL,
 		cancel:      peerCancel,
 		reconnectCh: make(chan struct{}, 1),
 		status:      protocol.HostStatusConnecting,
