@@ -79,9 +79,7 @@ func newAgentsView(st *state.AppState, list *state.CrewList) agentsView {
 				it.meta = launchStepOr(st, th.ID, work)
 			}
 			it.add, it.del = diffOf(th)
-			if st.Sidebar.ThreadGrouping != state.GroupFlat {
-				it.group = runGroup{g.Key, g.Title}
-			}
+			it.group = runGroup{g.Key, g.Title}
 			v.runs = append(v.runs, it)
 		}
 	}
@@ -161,11 +159,12 @@ func renderAgentSections(st *state.AppState, s *Shell) {
 			}
 			return out
 		}
-		title := "Active runs"
-		if g.title != "" {
-			title += " · " + g.title
-		}
-		section("agents-sec-active"+g.key, title, func() int { return len(runs()) }, func() { rows("run", runs) })
+		key, fold := "agents-sec-active-"+g.key, "run-"+g.key
+		ui.Column().Key(key).Style(style.Width(style.Fill), style.NoShrink(true)).Children(func() {
+			count := ui.NewMemo(func() string { return fmt.Sprint(len(runs())) })
+			ui.Dynamic(func() { foldHeading(s, key+"-head", fold, "Active runs · "+g.title, count.Get()) })
+			ui.Show(func() bool { return !s.groupFolded(fold) }, func() { rows("run", runs) })
+		})
 	})
 	captains := func() []agentItem { return view.Get().captains }
 	section("agents-sec-captains", "Captains", func() int { return len(captains()) }, func() { rows("captain", captains) })
@@ -214,7 +213,7 @@ func renderCrewPaging(list *state.CrewList, f agentsCrewFoot) {
 	})
 }
 
-// runGroup is a group of active runs, "" when they are not grouped.
+// runGroup is a group of active runs.
 type runGroup struct{ key, title string }
 
 // agentItem is all that a row of the Agents tab shows.

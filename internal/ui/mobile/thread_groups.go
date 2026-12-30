@@ -81,33 +81,43 @@ func threadGroupSection(s *Shell, g state.ThreadGroup, row func(protocol.Thread)
 		groupSection(key, g.Title, count, rows)
 		return
 	}
-	faint := func() style.Color { return theme.Current().TextFaint }
-	all := perHub(s, newGroupsUI).folded
-	folded := all[g.Key]
-	says, chevron := "expanded", "chevron.down"
-	if folded {
-		says, chevron = "collapsed", "chevron.right"
-	}
+	folded := s.groupFolded(g.Key)
 	ui.Column().Key(key).Style(style.Width(style.Fill), style.NoShrink(true)).Children(func() {
-		// Its height comes out of the gap above, so the headings stay in line.
-		ui.Row().Key(key+"-head").
-			Style(style.Width(style.Fill), style.MinHeight(HitMin), style.Margin(-16, 0, 0, 0), style.Padding(0, 4, 4, 4), style.Gap(6), style.Align(style.End), style.NoShrink(true)).
-			Role(ui.RoleButton).Label(fmt.Sprintf("%s, %s, %s", g.Title, count, says)).
-			OnClick(func() {
-				mygo.Haptics.Selection()
-				all[g.Key] = !folded
-				s.touch()
-			}).
-			Children(func() {
-				Label(Caption, g.Title, style.Color{}).Style(style.SingleLine(true), style.MinWidth(0))
-				theme.Tabular(Label(Caption, count, style.Color{})).Style(style.TextColor(faint), style.SingleLine(true), style.NoShrink(true))
-				ui.Box().Style(style.Grow(1))
-				theme.Icon(chevron, 12, style.Palette.TextMuted).Style(style.NoShrink(true))
-			})
+		foldHeading(s, key+"-head", g.Key, g.Title, count)
 		if !folded {
 			Group(rows)
 		}
 	})
+}
+
+func (s *Shell) groupFolded(group string) bool {
+	_ = s.track()
+	return perHub(s, newGroupsUI).folded[group]
+}
+
+// foldHeading is the heading of a group, which a tap folds or unfolds. It
+// takes 16 of its height from the gap above, to stay in line with the headings
+// that don't fold.
+func foldHeading(s *Shell, key, group, title, count string) {
+	folded := s.groupFolded(group)
+	says, chevron := "expanded", "chevron.down"
+	if folded {
+		says, chevron = "collapsed", "chevron.right"
+	}
+	ui.Row().Key(key).
+		Style(style.Width(style.Fill), style.MinHeight(HitMin), style.Margin(-16, 0, 0, 0), style.Padding(0, 4, 4, 4), style.Gap(6), style.Align(style.End), style.NoShrink(true)).
+		Role(ui.RoleButton).Label(fmt.Sprintf("%s, %s, %s", title, count, says)).
+		OnClick(func() {
+			mygo.Haptics.Selection()
+			perHub(s, newGroupsUI).folded[group] = !folded
+			s.touch()
+		}).
+		Children(func() {
+			Label(Caption, title, style.Color{}).Style(style.SingleLine(true), style.MinWidth(0))
+			theme.Tabular(Label(Caption, count, style.Color{})).Style(style.TextColor(func() style.Color { return theme.Current().TextFaint }), style.SingleLine(true), style.NoShrink(true))
+			ui.Box().Style(style.Grow(1))
+			theme.Icon(chevron, 12, style.Palette.TextMuted).Style(style.NoShrink(true))
+		})
 }
 
 // diffMark is how many lines a thread's branch adds and deletes.
@@ -186,19 +196,22 @@ func renderGroupingSheet(st *state.AppState, s *Shell) {
 // saveGrouping has the hub keep the grouping, and nothing else of the settings,
 // which another device may have changed. The lists follow once it has.
 func saveGrouping(st *state.AppState, gu *groupsUI, by state.ThreadGrouping) {
+	var now protocol.AppPreferences
+	asked := st.PreferencesSeq()
 	gu.saving.RunOnHub(st, "grouping", func(ctx context.Context, hub state.Backend) error {
 		patch, err := json.Marshal(map[string]string{"sidebarGroup": string(by)})
 		if err != nil {
 			return err
 		}
-		return hub.Call(ctx, protocol.MethodSettingsUpdate, protocol.SettingsUpdateParams{Patch: patch}, nil)
+		return hub.Call(ctx, protocol.MethodSettingsUpdate, protocol.SettingsUpdateParams{Patch: patch}, &now)
 	}, func(err error) {
 		if err != nil {
 			st.PushToast(state.ToastError, "Grouping not changed", err.Error())
 			return
 		}
 		gu.choosing.Set(false)
-		st.Sidebar.ThreadGrouping = by // the hub's settings, with it, are on their way
-		st.Touch(state.DomainSidebar)
+		// If another save got in between, the hub's news of the change brings it.
+		st.ApplyHubPreferences(now, asked)
+		st.Touch(state.DomainTheme, state.DomainSidebar, state.DomainData)
 	})
 }
