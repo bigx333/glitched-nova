@@ -1,6 +1,7 @@
 package mobile
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strconv"
@@ -103,13 +104,12 @@ func linkedItems(st *state.AppState, c *ui.Context, threadID string, showClosed 
 		issues = append(issues, linkedItem{key: iss.ID, kind: linkedIssue, title: iss.Title, value: strings.Trim(iss.Code+" · "+state.IssueStateName(st.IssueStates, iss.StateID), " ·")})
 	}
 	none = "No issues linked to this thread."
-	if waiting := !st.IssuesListed(); waiting && issuesOffline(st) {
-		none = "Linked ones appear once the app reaches the hub again."
-	} else if waiting {
-		none = "Loading issues…"
-		if why := st.IssuesProblem(); why != "" {
-			none = "Couldn't load the issues. Pull down to try again.\n" + why
-		}
+	if why := st.WhyNoIssues(); st.IssuesListed() {
+		// There are none.
+	} else if why.Failed {
+		none = why.Title + ". Pull down to try again.\n" + why.Body
+	} else {
+		none = cmp.Or(why.Body, why.Title)
 	}
 	return append(out, part("issues", "Linked issues", len(issues), none, issues)...)
 }

@@ -12,18 +12,21 @@ func TestIssuesPageTellsNoneFromNotRead(t *testing.T) {
 	st, pg, tt := newHookEnv(t, &hookBackend{})
 	st.Navigate(state.Route{Kind: state.RouteIssues})
 	pg.Issues.SetViewMode(0)
+	const offline = "Not connected to the hub"
 	for _, step := range []struct {
 		do   func()
 		want string
 	}{
-		{func() {}, "Loading issues…"},
+		{func() { st.Connection = state.ConnDisconnected }, offline},
+		{func() { st.Connection = state.ConnConnected }, "Loading issues…"},
 		{func() { st.IssuesFailed(errors.New("the database is locked")) }, "the database is locked"},
+		{func() { st.Connection = state.ConnReconnecting }, offline},
 		{func() { st.SetIssues(nil) }, "No known issues"},
 	} {
 		step.do()
-		st.Touch(state.DomainData)
+		st.Touch(state.DomainData, state.DomainConnection)
 		frames(tt)
-		for _, text := range []string{"Loading issues…", "the database is locked", "No known issues"} {
+		for _, text := range []string{offline, "Loading issues…", "the database is locked", "No known issues"} {
 			if tt.HasText(text) != (text == step.want) {
 				t.Errorf("want only %q; texts=%q", step.want, tt.Texts())
 			}
