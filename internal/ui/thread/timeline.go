@@ -280,6 +280,7 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 		status        protocol.ThreadStatus
 		activeRunID   string
 		pendingLaunch bool
+		waitsForUser  bool
 	}
 	threadMetaMemo := ui.NewMemo(func() timelineThreadMeta {
 		st.Track(state.DomainThreads, state.DomainData)
@@ -290,6 +291,7 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 		if th != nil {
 			m.status = th.Status
 			m.activeRunID = th.ActiveRunID
+			m.waitsForUser = st.WaitsForUser(th)
 		}
 		return m
 	})

@@ -2,6 +2,7 @@ package state
 
 import (
 	"slices"
+	"strings"
 
 	"glitched-nova/internal/protocol"
 )
@@ -14,7 +15,8 @@ const (
 
 // WaitsForUser reports whether the agent of th goes on only once the user has
 // answered. The cards of clarify_questions and request_credentials can stay
-// open while it works on: they stop its run only as long as their call runs.
+// open while it works on: they stop its run only as long as the call runs that
+// made them.
 func (s *AppState) WaitsForUser(th *protocol.Thread) bool {
 	pending := s.PendingRequestsFor(th.ID)
 	if th.ActiveRunID == "" || len(pending) == 0 {
@@ -25,7 +27,11 @@ func (s *AppState) WaitsForUser(th *protocol.Thread) bool {
 			return true
 		}
 		return slices.ContainsFunc(s.ActiveTurnItems[th.ID], func(it protocol.TurnItem) bool {
-			return hasSuffixASCIIFold(it.ToolName, r.ToolName) && (it.Phase == protocol.TurnPhaseForming || it.Phase == protocol.TurnPhaseRunning)
+			if it.Phase != protocol.TurnPhaseForming && it.Phase != protocol.TurnPhaseRunning || it.CreatedAt.After(r.CreatedAt) {
+				return false
+			}
+			// tool_call calls another tool, which its input names.
+			return hasSuffixASCIIFold(it.ToolName, r.ToolName) || hasSuffixASCIIFold(it.ToolName, "tool_call") && strings.Contains(it.InputSummary, r.ToolName)
 		})
 	})
 }

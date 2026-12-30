@@ -20,7 +20,7 @@ func TestBothAppsSayWhatTheAgentDoes(t *testing.T) {
 	card := func(tool string, phase protocol.TurnItemPhase) func(*state.AppState, time.Time) {
 		return func(st *state.AppState, at time.Time) {
 			addItem(protocol.TurnItem{Kind: protocol.TurnItemMCPTool, ToolName: "mcp__nova__" + tool, Phase: phase, RunID: "run-1"})(st, at)
-			st.ReconcileRuntimeRequests(kindsThread, []protocol.RuntimeRequest{{ID: "r", ThreadID: kindsThread, Kind: protocol.RequestKindClarify, Status: protocol.RequestStatusPending, ToolName: tool, Title: "Which one?"}}, false)
+			st.ReconcileRuntimeRequests(kindsThread, []protocol.RuntimeRequest{{ID: "r", ThreadID: kindsThread, Kind: protocol.RequestKindClarify, Status: protocol.RequestStatusPending, ToolName: tool, Title: "Which one?", CreatedAt: at.Add(time.Millisecond)}}, false)
 		}
 	}
 	inRun := protocol.Thread{Status: protocol.ThreadStatusWorking, ActiveRunID: "run-1"}
@@ -104,6 +104,16 @@ func TestTheSignFollowsTheAgent(t *testing.T) {
 				st.UpdateThreadCopies(kindsThread, func(th *protocol.Thread) { th.Status, th.ActiveRunID = protocol.ThreadStatusWorking, "run-1" })
 			}, state.WorkingTitle},
 			{func() { addRequest(st, time.Time{}) }, state.WaitingForTitle},
+			{func() { st.ReconcileRuntimeRequests(kindsThread, nil, false) }, state.WorkingTitle},
+			{func() { // a card that lets the agent work on, and a request that doesn't
+				st.ReconcileRuntimeRequests(kindsThread, []protocol.RuntimeRequest{
+					{ID: "card", ThreadID: kindsThread, Kind: protocol.RequestKindClarify, Status: protocol.RequestStatusPending, ToolName: "clarify_questions", Title: "Which one?"},
+					{ID: "r", ThreadID: kindsThread, Kind: protocol.RequestKindPermission, Status: protocol.RequestStatusPending, Title: "Run it?"},
+				}, false)
+			}, state.WaitingForTitle},
+			{func() {
+				st.AnswerRequest(kindsThread, "r", protocol.RequestStatusResolved, protocol.RuntimeRequestResolution{Decision: "allow"})
+			}, state.WorkingTitle},
 			{func() { st.ReconcileRuntimeRequests(kindsThread, nil, false) }, state.WorkingTitle},
 			{func() {
 				st.UpdateThreadCopies(kindsThread, func(th *protocol.Thread) { th.Status, th.ActiveRunID = protocol.ThreadStatusIdle, "" })
