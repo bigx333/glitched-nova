@@ -8,26 +8,22 @@ import (
 	"glitched-nova/internal/ui/state"
 )
 
-// Jump leads a chat on screen to the message that a link names.
+// Jump leads a chat on screen to the message that a link names. A chat has one,
+// whether it shows messages yet or not.
 type Jump struct {
 	Thread  string
 	History func() *History
 	Row     func(messageID string) int // of a message, or -1; it is tracked
-	Show    func(row int)
+	List    func() *JumpList           // nil while the chat shows no messages; it is tracked
+}
+
+// JumpList is the list of messages on screen.
+type JumpList struct {
+	Show func(row int)
 	// Loading reports whether earlier messages are on their way, and Older
 	// asks for them.
 	Loading func() bool
 	Older   func()
-}
-
-// JumpNowhere is the Jump of a chat that shows no messages.
-func JumpNowhere(threadID string, history func() *History) Jump {
-	return Jump{
-		Thread: threadID, History: history,
-		Row:     func(string) int { return -1 },
-		Loading: func() bool { return false },
-		Older:   func() {},
-	}
 }
 
 // Watch goes to the message asked for with AppState.JumpToMessage, now or later,
@@ -38,7 +34,10 @@ func (j Jump) Watch(st *state.AppState) {
 		st.Track(state.DomainNav, state.DomainConnection)
 		st.TrackThreadMessages(j.Thread)
 		if id := st.PendingMessageJumpFor(j.Thread); id != "" {
-			_, _ = j.Row(id), j.Loading()
+			_ = j.Row(id)
+			if list := j.List(); list != nil {
+				_ = list.Loading()
+			}
 			c.Post(func() { j.step(st) })
 		}
 	})
@@ -51,17 +50,20 @@ func (j Jump) step(st *state.AppState) {
 	if id == "" {
 		return
 	}
-	if row := j.Row(id); row >= 0 {
+	row, list, history := j.Row(id), j.List(), j.History()
+	switch {
+	case row >= 0 && list != nil:
 		st.ClearPendingMessageJump(j.Thread)
-		j.Show(row)
+		list.Show(row)
 		return
-	}
-	history := j.History()
-	if j.Loading() || !history.Settled() {
+	case row >= 0: // the list is about to come up with it
 		return
-	}
-	if st.HasEarlierMessages(j.Thread) {
-		j.Older()
+	case list != nil && list.Loading() || !history.Settled():
+		return
+	case st.HasEarlierMessages(j.Thread):
+		if list != nil {
+			list.Older()
+		}
 		return
 	}
 	loaded := history.Loaded()

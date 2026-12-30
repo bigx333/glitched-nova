@@ -179,6 +179,13 @@ func renderChatTimeline(st *state.AppState, s *Shell, threadID string) (height f
 }
 
 func renderChatRows(st *state.AppState, s *Shell, threadID string, rows *ui.Memo[chatRows], keys func() []string) {
+	shown := ui.NewSignal[*chat.JumpList](nil).OwnedWrite()
+	chat.Jump{
+		Thread:  threadID,
+		History: func() *chat.History { return s.history(st, threadID) },
+		Row:     func(messageID string) int { return slices.Index(keys(), "m-"+messageID) },
+		List:    shown.Get,
+	}.Watch(st)
 	ui.Show(func() bool { return len(keys()) > 0 }, func() {
 		ui.Box().Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.Width(mygostyle.Fill)).Children(func() {
 			list := ui.List(keys, func(k string) string { return k }, func(k string, _ ui.ListRow) {
@@ -237,21 +244,18 @@ func renderChatRows(st *state.AppState, s *Shell, threadID string, rows *ui.Memo
 				TrackScroll(s.ChatScroll).
 				Style(mygostyle.Width(mygostyle.Fill), mygostyle.Height(mygostyle.Fill), mygostyle.Padding(0, ScreenMargin, ScreenMargin, ScreenMargin))
 			loading, older := renderEarlierMessages(st, threadID, list.Visible)
-			chat.Jump{
-				Thread: threadID,
-				Row:    func(messageID string) int { return slices.Index(keys(), "m-"+messageID) },
+			shown.Set(&chat.JumpList{
 				Show: func(row int) {
 					list.HoldPlace()
 					list.ScrollTo(row, mygostyle.Start)
 				},
-				History: func() *chat.History { return s.history(st, threadID) },
 				Loading: loading,
 				Older:   older,
-			}.Watch(st)
+			})
+			ui.OnCleanup(func() { shown.Set(nil) })
 			renderJumpToLatest(list.AtEnd, list.ScrollToEnd)
 		})
 	}, func() {
-		chat.JumpNowhere(threadID, func() *chat.History { return s.history(st, threadID) }).Watch(st)
 		ui.ScrollView().Key("mobile-chat-empty-"+threadID).
 			Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.Width(mygostyle.Fill)).
 			Children(func() {

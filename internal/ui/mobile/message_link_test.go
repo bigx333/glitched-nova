@@ -169,6 +169,36 @@ func TestPhoneLinkToAMessageOfAnEmptyChat(t *testing.T) {
 	}
 }
 
+// The first messages of a chat may come just as it looks for that of the link.
+func TestPhoneLinkToAMessageThatJustComes(t *testing.T) {
+	b := newLongChat(0)
+	st, sh, _ := toolsChat(t, 390, 0, false)
+	st.Backend = b
+	delete(sh.histories, toolsThread)
+	tt := ui.NewTester(func() {
+		c := ui.Current()
+		// Made before the chat, this runs before it looks for the message.
+		ui.Effect(func() {
+			st.Track(state.DomainNav)
+			if st.PendingMessageJumpFor(toolsThread) != "" {
+				c.Post(func() {
+					st.ApplyMessageList(toolsThread, protocol.MessageListResult{Messages: newLongChat(20).msgs})
+				})
+			}
+		})
+		RootView(st, sh)
+	}, 390, 844)
+	advanceFrames(tt, time.Second)
+	if n := len(st.MessagesFor(toolsThread)); n != 0 {
+		t.Fatalf("the chat has %d messages", n)
+	}
+	st.JumpToMessage(toolsThread, "long-03")
+	advanceFrames(tt, time.Second)
+	if r, ok := tt.Find(longText(3)); !ok || r.Y < 47 || r.Y > 220 || len(st.Toasts) != 0 {
+		t.Errorf("message 3 is at %+v (shown: %v), toasts %+v: %q", r, ok, st.Toasts, tt.Texts())
+	}
+}
+
 func TestPhoneLinkToAMessageInCode(t *testing.T) {
 	b := newLongChat(40)
 	link := "nova://thread/" + toolsThread + "#long-03"
