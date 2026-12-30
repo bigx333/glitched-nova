@@ -22,6 +22,8 @@ func TestCaptainNotesWithOneID(t *testing.T) {
 		notes := func(when string, want int) {
 			t.Helper()
 			synctest.Wait()
+			pl.mu.Lock()
+			defer pl.mu.Unlock()
 			if got := len(pl.arrivals["vm"]); got != want {
 				t.Errorf("%s: %d notes, want %d", when, got, want)
 			}
