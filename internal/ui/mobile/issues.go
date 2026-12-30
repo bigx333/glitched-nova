@@ -70,6 +70,7 @@ func (is *issuesUI) leaveHub() {
 	is.project.Set("")
 	is.filters.state.Set("")
 	is.filters.label.Set("")
+	clear(is.more)
 	is.closeSheets()
 	is.picking.stop()
 	is.refreshing.Set(false)

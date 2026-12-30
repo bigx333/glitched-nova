@@ -82,3 +82,48 @@ func TestCaptainIssuesAreNotSelected(t *testing.T) {
 		t.Error("a tap doesn't open the issue")
 	}
 }
+
+// The pages of a thread go with it, also from the way back.
+func TestPagesOfADeletedThreadGo(t *testing.T) {
+	for _, page := range []PageRef{{captainIssuesPage, "cap"}, {diffsPage, "cap"}, {diffsPage, "cap?a/b.go"}, {filesPage, fileAt{thread: "cap", path: "a:b?.go", file: true}.id()}, {artifactsPage, "cap"}} {
+		for _, covered := range []bool{false, true} {
+			_, st, sh, tt := issuePhone(t)
+			st.UpsertThread(protocol.Thread{ID: "cap", Kind: protocol.ThreadKindCaptain, Title: "Kirk", Status: protocol.ThreadStatusIdle})
+			sh.openThread(st, "th-1")
+			advanceFrames(tt, 100*time.Millisecond)
+			sh.openThread(st, "cap")
+			advanceFrames(tt, 100*time.Millisecond)
+			sh.openPage(page.Key, page.ID)
+			advanceFrames(tt, 100*time.Millisecond)
+			if covered {
+				sh.issues.open.Set("i1")
+				advanceFrames(tt, 100*time.Millisecond)
+			}
+			st.RemoveThread("other")
+			if sh.Page != page {
+				t.Fatalf("%+v goes with another thread", page)
+			}
+			st.RemoveThread("cap")
+			advanceFrames(tt, 100*time.Millisecond)
+			if covered {
+				if sh.issues.open.Peek() != "i1" {
+					t.Errorf("%+v: the issue over it is gone", page)
+				}
+				back(tt)
+			}
+			if sh.ActiveThreadID != "th-1" || sh.issues.open.Peek() != "" {
+				t.Errorf("%+v, covered %v: at thread %q, page %+v", page, covered, sh.ActiveThreadID, sh.Page)
+			}
+		}
+	}
+}
+
+// What was unfolded is of one hub, as another may have the same IDs.
+func TestUnfoldedIssuesAreOfOneHub(t *testing.T) {
+	_, _, sh, _ := issuePhone(t)
+	sh.issues.more["cap/done"], sh.issues.more["/done"] = issueRowsMore, issueRowsMore
+	sh.issues.leaveHub()
+	if len(sh.issues.more) != 0 {
+		t.Errorf("still unfolded: %v", sh.issues.more)
+	}
+}

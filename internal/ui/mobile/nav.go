@@ -152,9 +152,19 @@ func (s *Shell) goBackOr(st *state.AppState, tab int) {
 	s.touch()
 }
 
-// forgetThread drops a deleted chat from the way back.
+// forgetThread drops a deleted chat and its pages from the way back, and leaves
+// such a page if it is shown.
 func (s *Shell) forgetThread(st *state.AppState, id string) {
-	s.trail = slices.DeleteFunc(s.trail, func(v visited) bool { return id != "" && st.LaunchedThread(v.thread) == id })
+	if id == "" {
+		return
+	}
+	s.followPlace(st)
+	s.trail = slices.DeleteFunc(s.trail, func(v visited) bool {
+		return st.LaunchedThread(v.thread) == id || v.page.thread() == id
+	})
+	if s.at.page.thread() == id && s.at.thread == "" && s.at.issue == "" && !s.at.composing {
+		s.goBack(st)
+	}
 }
 
 // leaveThread leaves a chat that was archived or deleted, if it is shown.
