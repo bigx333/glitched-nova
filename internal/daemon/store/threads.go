@@ -370,7 +370,7 @@ func (s *Store) UpdateThread(ctx context.Context, p protocol.ThreadUpdateParams)
 		if p.Speed != nil {
 			thr.Speed = *p.Speed
 		}
-		if p.PermissionMode != nil {
+		if p.PermissionMode != nil && !(p.KeepLowerAccess && thr.PermissionMode != "" && thr.PermissionMode.AllowsLess(*p.PermissionMode)) {
 			thr.PermissionMode = *p.PermissionMode
 		}
 		if p.Disposition != nil {

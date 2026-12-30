@@ -734,6 +734,9 @@ type ThreadUpdateParams struct {
 	Todos          *[]TodoItem      `json:"todos,omitempty"`
 	TodoChange     *TodoChange      `json:"todoChange,omitempty"` // Older daemons ignore it and answer without TodoChangeDone.
 	PaneLayoutJSON json.RawMessage  `json:"paneLayoutJson,omitempty"`
+
+	// KeepLowerAccess has PermissionMode not replace one that allows less.
+	KeepLowerAccess bool `json:"-"`
 }
 
 type ThreadToggleParams struct {
@@ -901,6 +904,9 @@ type MessageSendParams struct {
 	// if it may not send this by itself. The refusal's details are a
 	// SendNeedsUser then.
 	MayAskUser bool `json:"mayAskUser,omitempty"`
+	// FromAgent is set by the daemon that took the message from an agent. Its
+	// PermissionMode never raises the thread's.
+	FromAgent bool `json:"fromAgent,omitempty"`
 }
 
 // SendNeedsUser is in the details of a refused message.send for which the user

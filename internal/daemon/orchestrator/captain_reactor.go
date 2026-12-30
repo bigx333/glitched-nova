@@ -478,12 +478,14 @@ func (e *Engine) resolveThreadExecutionConfigLocked(
 
 	if providerID != thread.ProviderID || modelID != thread.ModelID || effort != thread.Effort || speed != thread.Speed || permMode != thread.PermissionMode || reopenDisposition {
 		upd := protocol.ThreadUpdateParams{
-			ID:             thread.ID,
-			ProviderID:     &providerID,
-			ModelID:        &modelID,
-			Effort:         &effort,
-			Speed:          &speed,
-			PermissionMode: &permMode,
+			ID:         thread.ID,
+			ProviderID: &providerID,
+			ModelID:    &modelID,
+			Effort:     &effort,
+			Speed:      &speed,
+		}
+		if permMode != thread.PermissionMode {
+			upd.PermissionMode, upd.KeepLowerAccess = &permMode, true
 		}
 		if reopenDisposition {
 			open := protocol.DispositionOpen
@@ -492,6 +494,9 @@ func (e *Engine) resolveThreadExecutionConfigLocked(
 		}
 		if updated, uerr := e.store.UpdateThread(ctx, upd); uerr == nil {
 			thread = updated
+			if thread.PermissionMode.AllowsLess(permMode) {
+				permMode = thread.PermissionMode // The user lowered it just now.
+			}
 		}
 		if reopenDisposition {
 			e.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, thread.ID, protocol.HintScopes{
@@ -691,13 +696,13 @@ func (e *Engine) startNotificationTurnWithCwdLocked(
 			{
 				SQL: `UPDATE threads
 				        SET status = ?, active_run_id = ?, needs_attention = 0,
-				            provider_id = ?, model_id = ?, effort = ?, speed = ?, permission_mode = ?,
+				            provider_id = ?, model_id = ?, effort = ?, speed = ?,
 				            settled = 0, disposition = 'open', snoozed_until = NULL,
 				            last_message_at = ?, updated_at = ?
 				        WHERE id = ?`,
 				Args: []any{
 					string(protocol.ThreadStatusWorking), run.ID,
-					providerID, modelID, string(effort), string(speed), string(permMode),
+					providerID, modelID, string(effort), string(speed),
 					now.UnixNano(), now.UnixNano(), thread.ID,
 				},
 			},

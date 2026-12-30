@@ -1560,13 +1560,12 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 
 		if strings.TrimSpace(p.InitialPrompt) != "" || len(p.AttachmentIDs) > 0 {
 			_, _ = s.engine.SendMessage(ctx, orchestrator.PromptCommandID(req.CommandID), protocol.MessageSendParams{
-				ThreadID:       th.ID,
-				Text:           p.InitialPrompt,
-				AttachmentIDs:  p.AttachmentIDs,
-				ProviderID:     th.ProviderID,
-				ModelID:        th.ModelID,
-				Effort:         th.Effort,
-				PermissionMode: th.PermissionMode,
+				ThreadID:      th.ID,
+				Text:          p.InitialPrompt,
+				AttachmentIDs: p.AttachmentIDs,
+				ProviderID:    th.ProviderID,
+				ModelID:       th.ModelID,
+				Effort:        th.Effort,
 			})
 			if fresh, ferr := s.store.GetThread(ctx, th.ID); ferr == nil {
 				th = fresh
@@ -2403,6 +2402,7 @@ func (s *Server) handleThreadMessageRPC(ctx context.Context, req protocol.Reques
 			return nil, err
 		}
 		isAgent := rpcScopeFromContext(ctx) == protocol.ScopeAgent
+		p.FromAgent = p.FromAgent || isAgent // Or the hub says so.
 		if th, ok := s.launches.crewThread(p.ThreadID); ok {
 			if th.LastError != "" {
 				return nil, refuse(protocol.ErrCodePrecondition, "%s", th.LastError)
@@ -3149,13 +3149,12 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 				startCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 				defer cancel()
 				_, sendErr := s.engine.SendMessage(startCtx, "", protocol.MessageSendParams{
-					ThreadID:       captain.ID,
-					Text:           bootstrapPrompt,
-					ProviderID:     captain.ProviderID,
-					ModelID:        captain.ModelID,
-					Effort:         captain.Effort,
-					Speed:          captain.Speed,
-					PermissionMode: captain.PermissionMode,
+					ThreadID:   captain.ID,
+					Text:       bootstrapPrompt,
+					ProviderID: captain.ProviderID,
+					ModelID:    captain.ModelID,
+					Effort:     captain.Effort,
+					Speed:      captain.Speed,
 				})
 				if sendErr != nil {
 					if watched, ok := s.popNewbornCaptain(captain.ID); ok {

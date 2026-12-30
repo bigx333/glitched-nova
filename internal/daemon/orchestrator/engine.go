@@ -1198,7 +1198,7 @@ func (e *Engine) sendMessageWithExistingUserLocked(ctx context.Context, commandI
 		p.ProviderID, p.ModelID, p.Effort, p.Speed = providerID, modelID, effort, speed // For the queue.
 	}
 	permMode := p.PermissionMode
-	if p.FromQueue != "" && allowsLess(thread.PermissionMode, permMode) {
+	if p.FromQueue != "" && thread.PermissionMode.AllowsLess(permMode) {
 		permMode = thread.PermissionMode // It was lowered while the message waited.
 	}
 	if permMode == "" {
@@ -1219,12 +1219,16 @@ func (e *Engine) sendMessageWithExistingUserLocked(ctx context.Context, commandI
 	// Persist provider/model/speed changes and auto-reopen snoozed/settled threads.
 	if p.FromQueue == "" && (providerID != thread.ProviderID || modelID != thread.ModelID || effort != thread.Effort || speed != thread.Speed || permMode != thread.PermissionMode || reopenDisposition) {
 		upd := protocol.ThreadUpdateParams{
-			ID:             thread.ID,
-			ProviderID:     &providerID,
-			ModelID:        &modelID,
-			Effort:         &effort,
-			Speed:          &speed,
-			PermissionMode: &permMode,
+			ID:         thread.ID,
+			ProviderID: &providerID,
+			ModelID:    &modelID,
+			Effort:     &effort,
+			Speed:      &speed,
+		}
+		// Only the user's own choice may raise the access.
+		upd.KeepLowerAccess = p.PermissionMode == "" || p.FromAgent
+		if p.PermissionMode != "" || permMode != thread.PermissionMode {
+			upd.PermissionMode = &permMode
 		}
 		if reopenDisposition {
 			open := protocol.DispositionOpen
@@ -1233,6 +1237,9 @@ func (e *Engine) sendMessageWithExistingUserLocked(ctx context.Context, commandI
 		}
 		if updated, uerr := e.store.UpdateThread(ctx, upd); uerr == nil {
 			thread = updated
+			if upd.KeepLowerAccess && thread.PermissionMode.AllowsLess(permMode) {
+				permMode = thread.PermissionMode // The user lowered it just now.
+			}
 		}
 		if reopenDisposition {
 			e.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, thread.ID, protocol.HintScopes{
@@ -1310,8 +1317,8 @@ func (e *Engine) turnHasSettingsOf(thread protocol.Thread, p protocol.MessageSen
 	begun, _ := e.LivePermissionModes(thread) // Of a turn that may still be starting.
 	as.mu.Lock()
 	defer as.mu.Unlock()
-	return !allowsLess(access, begun) && (plain || as.activeRunID == thread.ActiveRunID) && // Else it is the session of the turn before.
-		!allowsLess(access, as.permissionMode) &&
+	return !access.AllowsLess(begun) && (plain || as.activeRunID == thread.ActiveRunID) && // Else it is the session of the turn before.
+		!access.AllowsLess(as.permissionMode) &&
 		(p.PermissionMode == "" || as.permissionMode == access) &&
 		(p.ProviderID == "" || as.providerID == p.ProviderID && as.modelID == p.ModelID && as.effort == p.Effort && as.speed == p.Speed)
 }
@@ -1327,17 +1334,10 @@ func (e *Engine) cappedAccess(ctx context.Context, threadID string, mode protoco
 		prefs, _ := e.store.GetPreferences(ctx)
 		now = cmp.Or(prefs.DefaultPermissions, protocol.PermissionSupervised)
 	}
-	if allowsLess(now, mode) {
+	if now.AllowsLess(mode) {
 		return now
 	}
 	return mode
-}
-
-// allowsLess reports whether mode allows less than other. An unknown mode
-// allows least.
-func allowsLess(mode, other protocol.PermissionMode) bool {
-	order := []protocol.PermissionMode{protocol.PermissionPlan, protocol.PermissionSupervised, protocol.PermissionAutoEdit, protocol.PermissionFullAccess}
-	return slices.Index(order, mode) < slices.Index(order, other)
 }
 
 // canSteer reports whether a message can be steered into the thread's live
@@ -1607,10 +1607,12 @@ func (e *Engine) startTurnLocked(
 		StartedAt:  now,
 	}
 
+	// The access isn't among them: it was stored if it was chosen, and the user
+	// may have changed it since.
 	if p.FromQueue == "" { // The settings of a queued message are for its turn only.
 		projections = append(projections, sqlite.Statement{
-			SQL:  `UPDATE threads SET provider_id = ?, model_id = ?, effort = ?, speed = ?, permission_mode = ? WHERE id = ?`,
-			Args: []any{providerID, modelID, string(effort), string(speed), string(permMode), thread.ID},
+			SQL:  `UPDATE threads SET provider_id = ?, model_id = ?, effort = ?, speed = ? WHERE id = ?`,
+			Args: []any{providerID, modelID, string(effort), string(speed), thread.ID},
 		})
 	}
 

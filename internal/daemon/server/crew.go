@@ -631,7 +631,7 @@ func (s *Server) createCrewRow(ctx context.Context, commandID string, c protocol
 		return th, "", nil
 	}
 	sent, err := s.engine.SendMessage(ctx, orchestrator.PromptCommandID(commandID), protocol.MessageSendParams{
-		ThreadID: th.ID, Text: prompt, AttachmentIDs: attachments, ProviderID: c.ProviderID, ModelID: c.ModelID, Effort: c.Effort, PermissionMode: c.PermissionMode,
+		ThreadID: th.ID, Text: prompt, AttachmentIDs: attachments, ProviderID: c.ProviderID, ModelID: c.ModelID, Effort: c.Effort, // Its access is the thread's.
 	})
 	if err != nil {
 		_ = s.callLocal(context.WithoutCancel(ctx), protocol.MethodThreadDelete, protocol.IDParams{ID: th.ID}, nil)

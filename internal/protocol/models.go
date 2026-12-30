@@ -287,6 +287,13 @@ const (
 	PermissionPlan       PermissionMode = "plan"
 )
 
+// AllowsLess reports whether m allows less than other. An unknown mode allows
+// least.
+func (m PermissionMode) AllowsLess(other PermissionMode) bool {
+	order := []PermissionMode{PermissionPlan, PermissionSupervised, PermissionAutoEdit, PermissionFullAccess}
+	return slices.Index(order, m) < slices.Index(order, other)
+}
+
 // Valid reports whether m is empty (inherit the default) or a known mode.
 func (m PermissionMode) Valid() bool {
 	switch m {

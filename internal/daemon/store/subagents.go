@@ -163,6 +163,9 @@ func SubagentStartProjections(t protocol.Thread, d SubagentState, now time.Time)
 			Args: []any{string(d.Placement), d.SharedWorkspaceThreadID, d.StackOnThreadID, d.BaseBranch, now.UnixNano(), now.UnixNano(), t.ID}},
 		{SQL: `UPDATE threads SET worktree_path=?,worktree_mode=?,branch=? WHERE id=?`, Args: []any{t.WorktreePath, t.WorktreeMode, t.Branch, t.ID}},
 	}
+	if d.Placement == protocol.SubagentPlacementShared {
+		stmts = append(stmts, sqlite.Statement{SQL: `UPDATE threads SET permission_mode=? WHERE id=?`, Args: []any{string(protocol.PermissionPlan), t.ID}})
+	}
 	if d.Placement == protocol.SubagentPlacementFresh {
 		stmts = append(stmts, sqlite.Statement{SQL: `INSERT INTO subagent_publications(thread_id,repo_full_name) VALUES(?,?)`, Args: []any{t.ID, d.RepoFullName}})
 	}
