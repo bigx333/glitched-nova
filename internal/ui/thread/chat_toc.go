@@ -16,7 +16,7 @@ import (
 // hover popover listing message previews, modelled on bb's
 // ThreadTableOfContents.
 const (
-	tocMaxRailTicks    = 20
+	tocMaxRailTicks = 20
 	// tocMinPaneWidth hides the rail when the chat pane can't fit it beside
 	// the reading column without crowding it.
 	tocMinPaneWidth float32 = 600
@@ -27,8 +27,8 @@ const (
 	tocTickWidth       float32 = 12
 	tocActiveTickWidth float32 = 20
 
-	tocPanelWidth      float32 = 292
-	tocPanelListMax    float32 = 256
+	tocPanelWidth   float32 = 292
+	tocPanelListMax float32 = 256
 )
 
 // Popover tab selection stored in chatViewState.TocTab; empty follows the

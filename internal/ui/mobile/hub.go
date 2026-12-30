@@ -79,6 +79,7 @@ func (s *Shell) leaveHub(st *state.AppState, was string) {
 	s.Refreshing.Set(false)
 	s.visualSheetSig.Set(false)
 	s.contextSheet.Set(false)
+	s.contents.open.Set(false)
 	s.workSheet.Set(false)
 	s.gitQuestion++ // The answer is of this hub.
 	s.gitAsked = projectFolder{}
