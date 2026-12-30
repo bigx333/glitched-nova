@@ -80,8 +80,12 @@ func TestPhoneDiffs(t *testing.T) {
 	if p := hub.asked[0]; p.ThreadID != "th-1" || p.WorktreePath != "/srv/work" || p.HostID != "h-1" || p.Scope != protocol.DiffScopeUncommitted {
 		t.Fatalf("the hub was asked for %+v", p)
 	}
+	asked := len(hub.asked)
 	press(t, tt, "README.md, 1 added, 0 deleted")
 	wantTexts(t, tt, "README.md", "+1")
+	if len(hub.asked) != asked {
+		t.Error("a file that is there was asked for again")
+	}
 	back(tt)
 
 	press(t, tt, "Changes shown: Uncommitted")
