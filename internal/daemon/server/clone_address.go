@@ -23,7 +23,9 @@ func (s *Server) cloneAddress(ctx context.Context, p protocol.Project) string {
 			RepoIdentity string
 			Repos        []struct{ RemoteURL, RepoFullName string }
 		}
-		_ = s.proxyTypedRPC(ctx, hostID, protocol.MethodProjectGet, protocol.IDParams{ID: p.ID}, &old)
+		if err := s.proxyTypedRPC(ctx, hostID, protocol.MethodProjectGet, protocol.IDParams{ID: p.ID}, &old); err != nil {
+			return protocol.ProjectCloneURL(p)
+		}
 		p.RepoIdentity, p.Repos = old.RepoIdentity, nil
 		for _, r := range old.Repos {
 			p.Repos = append(p.Repos, protocol.ProjectRepo{RemoteURL: r.RemoteURL, RepoFullName: r.RepoFullName})
