@@ -1,6 +1,7 @@
 package mobile
 
 import (
+	"context"
 	"slices"
 	"testing"
 	"time"
@@ -188,8 +189,10 @@ func TestThreadsFileIsSavedWhereItIs(t *testing.T) {
 	}
 	typeIn(tt, f, "mine again")
 	st.Threads[0].WorktreePath, st.Threads[0].HostID = "/srv/wt/moved", "host-2"
+	hub.err = context.DeadlineExceeded // it can't be read there yet
 	st.Touch(state.DomainThreads)
 	advanceFrames(tt, 200*time.Millisecond)
+	hub.err = nil
 	if f.code.Buffer.String() != "mine again" {
 		t.Fatalf("shows %q", f.code.Buffer.String())
 	}
