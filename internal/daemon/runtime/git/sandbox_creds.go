@@ -57,8 +57,9 @@ func isPlaceholderHTTPUser(u string) bool {
 // token@host forms while preserving ssh://git@host and git@host:path URLs. A
 // query or fragment can hold a token too, so both are cut off.
 func RedactURL(rawURL string) string {
-	if helper, address := protocol.CutRemoteHelper(rawURL); helper != "" {
-		return helper + RedactURL(address)
+	helper, rawURL := protocol.CutRemoteHelper(rawURL)
+	if helper != "" {
+		return helper + RedactURL(rawURL)
 	}
 	if scheme, after, ok := strings.Cut(rawURL, "://"); ok {
 		if i := strings.IndexAny(after, "?#"); i >= 0 {
