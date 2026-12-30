@@ -10,6 +10,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -382,11 +383,11 @@ func (s *Server) captainOfCaller(ctx context.Context, hostID string, call hubCal
 		}
 		return link.CaptainID, nil
 	}
-	if s.resolveThreadHost(ctx, call.ThreadID) != hostID {
-		return "", held
-	}
 	known, err := s.store.RemoteCaptain(ctx, call.ThreadID)
 	if errors.Is(err, store.ErrNotFound) {
+		if s.resolveThreadHost(ctx, call.ThreadID) != hostID {
+			return "", held
+		}
 		return "", errNotOnRecord
 	} else if err != nil {
 		return "", err
@@ -409,6 +410,9 @@ func (s *Server) captainOfCaller(ctx context.Context, hostID string, call hubCal
 	}
 	return call.ThreadID, nil
 }
+
+// startingAnswers are the calls that a crew thread's launch answers until it runs.
+var startingAnswers = []string{protocol.MethodThreadGet, protocol.MethodThreadStop, protocol.MethodThreadArchive, protocol.MethodMessageSend}
 
 // answerSandbox does what an agent on one of the hub's sandboxes asks for, if
 // that is about crew of its own Captain.
@@ -441,22 +445,51 @@ func (s *Server) answerSandbox(ctx context.Context, hostID string, call hubCall)
 	// The checks here stand in for those on an agent of the hub.
 	ctx = withRPCScope(ctx, protocol.ScopeFull)
 	ceiling := lowerPermissionMode(s.effectivePermissionMode(ctx, captain), call.Mode)
-	mayReach := func(threadID string) error {
-		if s.crewCaptainOf(ctx, protocol.Thread{ID: threadID}) == captainID {
-			return nil
+	// It returns where the thread is by the link that lets the Captain reach it. One
+	// that is still starting is on no machine that anything can go to.
+	mayReach := func(threadID string) (callTarget, error) {
+		t := callTarget{ID: threadID, CaptainID: captainID, Crew: captainID, Found: true}
+		th, launch := s.launches.crewThread(threadID) // First, as a start that ends leaves a link.
+		link, err := s.store.CrewLink(ctx, threadID)
+		linked := err == nil && link.CaptainID == captainID
+		if !linked && !(launch && errors.Is(err, store.ErrNotFound) && s.crewCaptainOf(ctx, th) == captainID) {
+			return t, protocol.NewRPCError(protocol.ErrCodeNotFound, "thread "+threadID+" isn't crew of your Captain", false)
 		}
-		return protocol.NewRPCError(protocol.ErrCodeNotFound, "thread "+threadID+" isn't crew of your Captain", false)
+		if t.HostID = s.remoteID(link.HostID); !linked || launch && th.LastError == "" {
+			t.HostID = protocol.CloudProviderHostPrefix
+		}
+		t.Here = t.HostID == ""
+		return t, nil
 	}
-	pass := func(threadID string, params any) (any, error) {
-		if err := mayReach(threadID); err != nil {
-			return nil, err
+	// What the launch says of its failure is for the hub alone.
+	notRunning := func(threadID string) error {
+		if th, _ := s.launches.crewThread(threadID); th.LastError != "" {
+			return refuse(protocol.ErrCodePrecondition, "This crew thread didn't start.")
 		}
+		return protocol.NewRPCError(protocol.ErrCodeConflict, "This crew thread is still starting. Try again once it runs.", true)
+	}
+	carry := func(ctx context.Context, t callTarget, params any) (any, error) {
+		starting := t.HostID == protocol.CloudProviderHostPrefix
+		if starting && !slices.Contains(startingAnswers, call.Method) {
+			return nil, notRunning(t.ID)
+		}
+		ctx = context.WithValue(ctx, callTargetsKey{}, []callTarget{t})
 		raw, err := protocol.MarshalParams(params)
 		if err != nil {
 			return nil, err
 		}
 		res, err := s.dispatchRPC(ctx, protocol.Request{Method: call.Method, CommandID: call.CommandID, Params: raw})
-		return res, s.withoutAddress(ctx, s.resolveThreadHost(ctx, threadID), err)
+		if starting && err != nil { // Also if the launch ended since, and so no longer answers.
+			return nil, notRunning(t.ID)
+		}
+		return res, s.withoutAddress(ctx, t.HostID, err)
+	}
+	pass := func(threadID string, params any) (any, error) {
+		t, err := mayReach(threadID)
+		if err != nil {
+			return nil, err
+		}
+		return carry(ctx, t, params)
 	}
 
 	switch call.Method {
@@ -552,7 +585,8 @@ func (s *Server) answerSandbox(ctx context.Context, hostID string, call hubCall)
 		if err != nil {
 			return nil, err
 		}
-		if err := mayReach(p.ThreadID); err != nil {
+		t, err := mayReach(p.ThreadID)
+		if err != nil {
 			return nil, err
 		}
 		if p.AttachmentIDs, err = s.fetchAttachments(ctx, hostID, p.ThreadID, p.AttachmentIDs, call.Files); err != nil {
@@ -562,23 +596,33 @@ func (s *Server) answerSandbox(ctx context.Context, hostID string, call hubCall)
 			p.PermissionMode = lowerPermissionMode(ceiling, p.PermissionMode)
 		}
 		p.MayAskUser = false
-		if link, err := s.store.CrewLink(ctx, p.ThreadID); err == nil && link.CaptainID == captainID && !s.isRemoteHost(link.HostID) {
-			s.sendCrewRules(ctx, p.ThreadID, link.HostID)
+		if t.Here {
+			// The files took a while. On the way to another machine, mayStillSend asks.
+			if now, err := mayReach(p.ThreadID); err != nil {
+				return nil, err
+			} else if !now.Here {
+				return nil, notRunning(p.ThreadID)
+			}
+			s.sendCrewRules(ctx, p.ThreadID, "")
 		}
 		ctx = withAgentThread(withRPCScope(ctx, protocol.ScopeAgent), call.ThreadID) // No more rights than the thread has.
-		return pass(p.ThreadID, p)
+		return carry(ctx, t, p)
 	case protocol.MethodThreadNotify:
 		p, err := decodeNotify(call.Params)
 		if err != nil {
 			return nil, err
 		}
 		p.FromThreadID = call.ThreadID
-		done, err := s.wakeCrewOf(ctx, p.ThreadID, mayReach)
+		t, err := mayReach(p.ThreadID)
+		if err != nil {
+			return nil, err
+		}
+		done, err := s.wakeCrewVM(ctx, t.HostID)
 		if err != nil {
 			return nil, err
 		}
 		defer done()
-		return pass(p.ThreadID, p)
+		return carry(ctx, t, p)
 	}
 	return nil, forbidden("%s isn't available to sandboxes", call.Method)
 }
@@ -605,27 +649,15 @@ func forSandbox(h protocol.Host) protocol.Host {
 	return out
 }
 
-func (s *Server) wakeCrewOf(ctx context.Context, threadID string, mayReach func(string) error) (func(), error) {
-	if err := mayReach(threadID); err != nil {
-		return nil, err
-	}
-	link, err := s.store.CrewLink(ctx, threadID)
-	if err != nil {
-		return func() {}, nil // Still starting.
-	}
-	return s.wakeCrewVM(ctx, link.HostID)
-}
-
 // captain returns a Captain of the hub or of one of its sandboxes, the latter
-// with the permission mode that the user gave it.
+// with the permission mode that the user gave it. One on record there has at most
+// a copy on the hub, since a thread that moves gets a new ID.
 func (s *Server) captain(ctx context.Context, id string) (protocol.Thread, error) {
-	th, err := s.store.GetThread(ctx, id)
-	if !errors.Is(err, store.ErrNotFound) {
-		return th, err
-	}
 	c, err := s.store.RemoteCaptain(ctx, id)
-	if err != nil {
-		return th, err
+	if errors.Is(err, store.ErrNotFound) {
+		return s.store.GetThread(ctx, id)
+	} else if err != nil {
+		return protocol.Thread{}, err
 	}
 	c.Thread.HostID, c.Thread.PermissionMode = c.HostID, c.PermissionMode
 	if isUnsetMode(c.PermissionMode) {

@@ -329,6 +329,8 @@ type AppState struct {
 	ShowNewCaptainModal bool
 	AddProjectModal     AddProjectModalState
 	Toasts              []Toast
+	// ToastInset is the height at the window's bottom that toasts leave free.
+	ToastInset          float32
 	Connection          ConnectionStatus
 	ConnectionError     string
 	Modal               *ModalState
@@ -1600,6 +1602,15 @@ func (s *AppState) pushToast(kind ToastKind, title, body, actionLabel string, on
 	}
 	s.Touch(DomainToasts)
 	return t.ID
+}
+
+// SetToastInset has the toasts leave h free at the window's bottom, for what
+// has its buttons where they would be. Zero puts them back in the corner.
+func (s *AppState) SetToastInset(h float32) {
+	if s.ToastInset != h {
+		s.ToastInset = h
+		s.Touch(DomainToasts)
+	}
 }
 
 // DismissToast removes a toast by ID.

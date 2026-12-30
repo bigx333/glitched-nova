@@ -68,16 +68,34 @@ func ToastStack(st *state.AppState) {
 	// Keep the pass-through toast viewport mounted even when empty so the first
 	// toast animates in and the last toast animates out cleanly. It is as high
 	// as the window, so a toast that goes keeps its place on the way out.
-	ui.Overlay(func() {
-		ui.Column().Key("nova-toast-stack").
-			Style(s.Position(s.Absolute), s.Right(18), s.Top(18), s.Bottom(18), s.Width(340), s.Gap(8), s.Justify(s.End)).
-			PassThrough(true).
-			Children(func() {
-				ui.For(toasts, func(t state.Toast) string { return t.ID }, func(t state.Toast) {
-					renderToastCard(st, t)
-				})
-			})
+	//
+	// MyGo keeps the layer of its toast viewport above all others, also above a
+	// dialog that opens later. The viewport's own column, for Context.Toast,
+	// stays empty. The layer outlives this component, so shown empties it.
+	shown := ui.NewSignal(true)
+	ui.OnCleanup(func() { shown.Set(false) })
+	ui.ToastViewport(func(ui.Element) {
+		ui.Show(shown.Get, func() { toastColumn(st, toasts) })
 	})
+}
+
+func toastColumn(st *state.AppState, toasts *ui.Memo[[]state.Toast]) {
+	c := ui.Current()
+	bottom := func() float32 {
+		_ = st.Track(state.DomainToasts)
+		if theme.ModalOpen(c) {
+			return 18 // The page is under a dialog, whose buttons are higher up.
+		}
+		return 18 + st.ToastInset
+	}
+	ui.Column().Key("nova-toast-stack").
+		Style(s.Position(s.Absolute), s.Right(18), s.Top(18), s.Bottom(bottom), s.Width(340), s.Gap(8), s.Justify(s.End)).
+		PassThrough(true).
+		Children(func() {
+			ui.For(toasts, func(t state.Toast) string { return t.ID }, func(t state.Toast) {
+				renderToastCard(st, t)
+			})
+		})
 }
 
 func renderToastCard(st *state.AppState, t state.Toast) {
@@ -87,7 +105,12 @@ func renderToastCard(st *state.AppState, t state.Toast) {
 	fg, icon := toastVisuals(p, t.Kind)
 
 	card := theme.PopoverSurface(ui.Row().Key("toast-"+t.ID), theme.Palette{}).
-		Style(s.Width(s.Fill), s.Padding(10, theme.Space12), s.Align(s.Start), s.Gap(10))
+		Style(s.Width(s.Fill), s.Padding(10, theme.Space12), s.Align(s.Start), s.Gap(10)).
+		// With a dialog open, a press beside the buttons stays with the toast,
+		// or it would close the dialog. Otherwise it goes on to the page.
+		OnHover(func(bool) {}).
+		PassThrough(func() bool { return !theme.ModalOpen(c) }).
+		KeepFocus()
 
 	if !reduceMotion {
 		card.Style(
@@ -102,6 +125,11 @@ func renderToastCard(st *state.AppState, t state.Toast) {
 			s.Enter(s.Y(theme.Space8), s.Scale(0.97), s.Opacity(0)),
 			s.Exit(s.X(24), s.Scale(0.96), s.Opacity(0)),
 		)
+	}
+
+	// With a dialog open, Tab stays in it, though the toasts are above it.
+	tabStop := func(b ui.Element) {
+		ui.Effect(func() { b.TabStop(!theme.ModalOpen(c)) })
 	}
 
 	card.Children(func() {
@@ -121,14 +149,17 @@ func renderToastCard(st *state.AppState, t state.Toast) {
 					t.OnAction()
 					st.DismissToast(t.ID)
 				})
+				tabStop(actBtn)
 			}
 		})
 
-		theme.IconButton("xmark", "Dismiss", false).
+		// Without a tooltip, which would open under the toasts.
+		tabStop(theme.IconButton("xmark", "", false).
 			Key("toast-close-" + t.ID).
+			Label("Dismiss").
 			OnClick(func() {
 				st.DismissToast(t.ID)
-			})
+			}))
 	})
 }
 

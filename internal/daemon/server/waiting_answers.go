@@ -48,7 +48,7 @@ func (s *Server) sendAnswer(ctx context.Context, hostID, commandID string, p pro
 // sendWaiting sends what has waited for m's machine, which has to be awake.
 func (s *Server) sendWaiting(ctx context.Context, m *store.WaitingMessage) error {
 	if m.Answer == nil {
-		_, err := s.sendToHost(ctx, m.HostID, m.Params)
+		_, err := s.sendToHost(ctx, m.HostID, m.Params, nil)
 		return err
 	}
 	p := m.Answer.RequestResolveParams
