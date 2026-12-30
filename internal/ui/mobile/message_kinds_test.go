@@ -56,6 +56,14 @@ func addItem(it protocol.TurnItem) func(*state.AppState, time.Time) {
 	}
 }
 
+func addRequest(st *state.AppState, _ time.Time) {
+	st.ReconcileRuntimeRequests(kindsThread, []protocol.RuntimeRequest{{ID: "r", ThreadID: kindsThread, Kind: protocol.RequestKindPermission, Status: protocol.RequestStatusPending, Title: "Run it?"}}, false)
+}
+
+func withThread(change func(*protocol.Thread)) func(*state.AppState, time.Time) {
+	return func(st *state.AppState, _ time.Time) { st.UpdateThreadCopies(kindsThread, change) }
+}
+
 func addQueued(qm protocol.QueuedMessage) func(*state.AppState, time.Time) {
 	return func(st *state.AppState, at time.Time) {
 		qm.ID, qm.ThreadID, qm.CreatedAt = "q-kind", kindsThread, at
@@ -109,6 +117,8 @@ func messageKinds() []messageKind {
 		{"background work", func(st *state.AppState, _ time.Time) {
 			st.UpdateThreadCopies(kindsThread, func(th *protocol.Thread) { th.Status = protocol.ThreadStatusBackground })
 		}, []string{state.BackgroundTitle}},
+		{"working", withThread(func(th *protocol.Thread) { th.Status = protocol.ThreadStatusWorking }), []string{state.WorkingTitle}},
+		{"waiting for the user", addRequest, []string{state.WaitingForTitle}},
 		{"setup", func(st *state.AppState, at time.Time) {
 			st.PendingLaunches[kindsThread] = &state.PendingLaunch{ID: kindsThread, HostLabel: "Build box", StartedAt: at}
 		}, []string{"Setting up Build box"}},
@@ -152,6 +162,7 @@ func desktopKinds(t *testing.T, h float32, kinds ...messageKind) *ui.Tester {
 		theme.ApplySystemTheme(theme.Overrides{})
 		thread.ChatView(st, kindsThread)
 	}, 920, h)
+	t.Cleanup(tt.Close)
 	tt.Frame()
 	tt.Frame()
 	return tt
@@ -170,6 +181,7 @@ func phoneKinds(t *testing.T, h float32, kinds ...messageKind) *ui.Tester {
 		}
 		RootView(st, sh)
 	}, 390, h)
+	t.Cleanup(tt.Close)
 	tt.SetInsets(47, 0, 34, 0)
 	tt.Frame()
 	tt.Frame()
@@ -294,7 +306,7 @@ func TestPhoneSaysWhyMessagesAreMissing(t *testing.T) {
 	st.Threads[0].Status, st.Threads[0].ActiveRunID = protocol.ThreadStatusIdle, ""
 	sh := NewShell()
 	sh.openThread(st, "th-1")
-	tt := newPhoneTester(st, sh)
+	tt := newPhoneTester(t, st, sh)
 	defer tt.Close()
 	if !tt.HasText("The messages couldn't be loaded") || !tt.HasText("the machine is not answering") || tt.HasText("What should we build?") {
 		t.Fatalf("after the load failed: %q", tt.Texts())
@@ -315,7 +327,7 @@ func TestPhoneOffersToWakeForMessages(t *testing.T) {
 	st.Sandboxes[0].State = "stopped"
 	sh := NewShell()
 	sh.openThread(st, st.Threads[0].ID)
-	tt := newPhoneTester(st, sh)
+	tt := newPhoneTester(t, st, sh)
 	defer tt.Close()
 	for _, want := range []string{"Wake failed", "out of credits", "Wake machine"} {
 		if !tt.HasText(want) {
@@ -338,7 +350,7 @@ func TestPhoneSaysThatTheHubIsAway(t *testing.T) {
 	st.Threads[0].Status, st.Threads[0].ActiveRunID = protocol.ThreadStatusIdle, ""
 	sh := NewShell()
 	sh.openThread(st, "th-1")
-	tt := newPhoneTester(st, sh)
+	tt := newPhoneTester(t, st, sh)
 	defer tt.Close()
 	for _, want := range []string{"The messages couldn't be loaded", "The app isn't connected to the hub.", "Try again"} {
 		if !tt.HasText(want) {
@@ -362,7 +374,7 @@ func TestPhoneNoticeOverMessages(t *testing.T) {
 	st.Threads[0].Status, st.Threads[0].ActiveRunID = protocol.ThreadStatusWorking, "run"
 	sh := NewShell()
 	sh.openThread(st, "th-1")
-	tt := newPhoneTester(st, sh)
+	tt := newPhoneTester(t, st, sh)
 	defer tt.Close()
 	for _, want := range []string{"The messages couldn't be loaded", "the machine is not answering", "Try again"} {
 		if !tt.HasText(want) {
@@ -405,7 +417,7 @@ func TestPhoneWakesCrewFromTheRoster(t *testing.T) {
 		}
 		sh := NewShell()
 		sh.openThread(st, "crew-9")
-		tt := newPhoneTester(st, sh)
+		tt := newPhoneTester(t, st, sh)
 		if _, ok := st.FindThread("crew-9"); ok {
 			t.Fatal("the thread is in the cache")
 		}
@@ -446,7 +458,7 @@ func TestPhoneSaysThatMessagesAreSaved(t *testing.T) {
 		}
 		sh := NewShell()
 		sh.openThread(st, "th-1")
-		tt := newPhoneTester(st, sh)
+		tt := newPhoneTester(t, st, sh)
 		if !tt.HasText(title) || !slices.ContainsFunc(tt.Texts(), func(s string) bool { return strings.Contains(s, "can't be reached right now.") }) || tt.HasText("What should we build?") || tt.HasText("It was here") != (msgs != nil) {
 			t.Fatalf("%s: %q", title, tt.Texts())
 		}
@@ -468,7 +480,7 @@ func TestPhoneCalmNoticeForASleepingMachine(t *testing.T) {
 	st.ActiveMessages["th-1"] = []protocol.Message{{ID: "m", ThreadID: "th-1", Role: user, Status: "complete", Text: "It was here", CreatedAt: time.Now()}}
 	sh := NewShell()
 	sh.openThread(st, "th-1")
-	tt := newPhoneTester(st, sh)
+	tt := newPhoneTester(t, st, sh)
 	defer tt.Close()
 	for _, want := range []string{"Asleep, showing saved messages", "Wake machine", "It was here"} {
 		if !tt.HasText(want) {
@@ -484,7 +496,7 @@ func TestPhoneSleepingMachineWithoutMessages(t *testing.T) {
 	st.Hosts[1].Status, st.Sandboxes[0].State = protocol.HostStatusStopped, "stopped"
 	sh := NewShell()
 	sh.openThread(st, "th-1")
-	tt := newPhoneTester(st, sh)
+	tt := newPhoneTester(t, st, sh)
 	defer tt.Close()
 	if !tt.HasText("Sleeping") || !tt.HasText("Wake machine") || tt.HasText("Asleep, showing saved messages") {
 		t.Errorf("texts=%q", tt.Texts())
@@ -499,7 +511,7 @@ func TestPhoneTryAgainOnce(t *testing.T) {
 	st.Threads[0].Status, st.Threads[0].ActiveRunID = protocol.ThreadStatusWorking, "run"
 	sh := NewShell()
 	sh.openThread(st, "th-1")
-	tt := newPhoneTester(st, sh)
+	tt := newPhoneTester(t, st, sh)
 	defer tt.Close()
 	be.err = nil
 	loads := be.listMessagesCalls

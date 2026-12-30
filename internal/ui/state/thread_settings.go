@@ -27,6 +27,7 @@ var threadSettings = []threadSetting{
 	newThreadSetting("effort", func(t *protocol.Thread) *protocol.ReasoningEffort { return &t.Effort }, func(p protocol.ThreadUpdateParams) *protocol.ReasoningEffort { return p.Effort }),
 	newThreadSetting("speed", func(t *protocol.Thread) *protocol.ModelSpeed { return &t.Speed }, func(p protocol.ThreadUpdateParams) *protocol.ModelSpeed { return p.Speed }),
 	newThreadSetting("access", func(t *protocol.Thread) *protocol.PermissionMode { return &t.PermissionMode }, func(p protocol.ThreadUpdateParams) *protocol.PermissionMode { return p.PermissionMode }),
+	newThreadSetting("access", func(t *protocol.Thread) *string { return &t.PlanEntry }, func(p protocol.ThreadUpdateParams) *string { return p.PlanEntry }),
 }
 
 func newThreadSetting[T ~string](name string, of func(*protocol.Thread) *T, in func(protocol.ThreadUpdateParams) *T) threadSetting {
@@ -187,8 +188,9 @@ func (s *AppState) ChangeThreadSettings(p protocol.ThreadUpdateParams, view Thre
 
 func (s *AppState) sendSettingPick(threadID string, f *settingPicks) {
 	pick, backend, epoch := f.waiting[0], s.Backend, s.HubEpoch()
-	s.runAsync(s.MessageTimeout(threadID, threadSettingsTimeout), func(ctx context.Context) error {
-		_, err := backend.UpdateThread(ctx, pick.params)
+	var answer protocol.Thread
+	s.runAsync(s.MessageTimeout(threadID, threadSettingsTimeout), func(ctx context.Context) (err error) {
+		answer, err = backend.UpdateThread(ctx, pick.params)
 		return err
 	}, func(err error) {
 		pick = f.waiting[0]
@@ -206,6 +208,18 @@ func (s *AppState) sendSettingPick(threadID string, f *settingPicks) {
 		}
 		f.waiting = f.waiting[1:]
 		if err == nil {
+			if pick.params.PermissionMode != nil && answer.ID != "" {
+				pick.params.PlanEntry = &answer.PlanEntry
+				if pick.params.LeavePlan != nil { // Its machine chose the access.
+					pick.params.PermissionMode = &answer.PermissionMode
+				}
+				answered[0] = pick
+				for i, set := range threadSettings {
+					if v, ok := set.picked(pick.params); ok {
+						f.known[knownSetting{i, v}] = true
+					}
+				}
+			}
 			ApplyThreadSettings(&f.thread, pick.params)
 			ApplyThreadSettings(&f.view, pick.params)
 		} else {
@@ -261,10 +275,10 @@ func (f *settingPicks) dropSpeeds() (dropped []settingPick) {
 	return dropped
 }
 
-// CaptainAccess is what a Captain may do. Without a mode of its own it goes by
-// the default.
-func (s *AppState) CaptainAccess(captain *protocol.Thread) protocol.PermissionMode {
-	return cmp.Or(captain.PermissionMode, s.Preferences.DefaultPermissions, protocol.PermissionSupervised)
+// ThreadAccess is what turns of a thread run with. Without a mode of its own it
+// goes by the default of its machine. An older machine doesn't say that.
+func (s *AppState) ThreadAccess(th *protocol.Thread) protocol.PermissionMode {
+	return cmp.Or(th.PermissionMode, th.DefaultAccess, s.Preferences.DefaultPermissions, protocol.PermissionSupervised)
 }
 
 func settingName(p protocol.ThreadUpdateParams) string {

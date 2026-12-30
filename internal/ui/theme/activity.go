@@ -52,6 +52,36 @@ func Activity(size float32, running bool) ui.Element {
 	})
 }
 
+// WorkingSign says that an agent works, for both apps: Activity and title with
+// Glitched's sweeping highlight, or still where motion is reduced, then detail,
+// if any. It takes what its row leaves.
+func WorkingSign(title, detail string, size float32) ui.Element {
+	c := ui.Current()
+	return ui.Row().Style(s.Align(s.Center), s.Gap(Space8), s.Grow(1), s.Basis(0), s.MinWidth(0)).Children(func() {
+		Activity(16, true)
+		ui.Show(func() bool { return c.Preferences().ReduceMotion }, func() {
+			stillTitle(title, size)
+		}, func() {
+			ShimmerText(title, size, s.Color{}, s.Color{})
+		})
+		if detail != "" {
+			ui.Text(detail).Style(s.FontSize(size), s.TextColor(func() s.Color { return Current().TextFaint }), s.SingleLine(true), s.MaxWidth(s.Percent(60)), s.MinWidth(0))
+		}
+	})
+}
+
+// WaitingSign is WorkingSign of an agent that waits: it stands still.
+func WaitingSign(title string, size float32) ui.Element {
+	return ui.Row().Style(s.Align(s.Center), s.Gap(Space8), s.Grow(1), s.Basis(0), s.MinWidth(0)).Children(func() {
+		Activity(16, false)
+		stillTitle(title, size)
+	})
+}
+
+func stillTitle(title string, size float32) {
+	ui.Text(title).Style(s.FontSize(size), s.TextColor(func() s.Color { return Current().TextMuted }), s.SingleLine(true), s.Grow(1), s.Shrink(1), s.MinWidth(0))
+}
+
 // Lamp is a steady indicator. The small collar keeps a single pixel of
 // radiance visible on dark surfaces without pulsing at rest.
 func Lamp(col s.Color) ui.Element {

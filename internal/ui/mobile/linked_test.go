@@ -146,14 +146,16 @@ func TestPhoneRowsShowASandboxAsleep(t *testing.T) {
 type pullFilesHub struct {
 	*phonePullHub
 	asked []protocol.ArtifactListParams
+	more  []protocol.ThreadArtifact
 }
 
 func (h *pullFilesHub) Call(ctx context.Context, method string, params, result any) error {
 	if p, ok := params.(protocol.ArtifactListParams); ok {
 		h.mu.Lock()
 		h.asked = append(h.asked, p)
+		all := append([]protocol.ThreadArtifact{{ID: "a1", ThreadID: "th-1", FileName: "light.png", Kind: protocol.ArtifactScreenshot, SizeBytes: 2048}}, h.more...)
 		h.mu.Unlock()
-		return copyJSON(protocol.ArtifactListResult{Artifacts: []protocol.ThreadArtifact{{ID: "a1", ThreadID: "th-1", FileName: "light.png", Kind: protocol.ArtifactScreenshot, SizeBytes: 2048}}}, result)
+		return copyJSON(protocol.ArtifactListResult{Artifacts: all}, result)
 	}
 	return h.phonePullHub.Call(ctx, method, params, result)
 }
@@ -177,6 +179,38 @@ func TestPhonePullShowsItsArtifacts(t *testing.T) {
 	if len(hub.asked) != 1 || hub.asked[0].PRNumber != 42 || hub.asked[0].ThreadID == "" && hub.asked[0].ProjectID == "" {
 		t.Errorf("the hub was asked %+v", hub.asked)
 	}
+}
+
+// A pull request's page is built again for much that happens. Its artifact
+// filter keeps the type and the place it was scrolled to.
+func TestPhonePullKeepsItsArtifactFilter(t *testing.T) {
+	be, st, sh, tt := pullsPhone(t)
+	tt.Resize(320, 1600)
+	hub := &pullFilesHub{phonePullHub: be}
+	for _, name := range []string{"b.md", "c.txt", "d.go", "e.zip", "f"} {
+		hub.more = append(hub.more, protocol.ThreadArtifact{ID: name, ThreadID: "th-1", FileName: name, Kind: protocol.ArtifactFile, SizeBytes: 1})
+	}
+	st.Backend = hub
+	be.pulls[1].LinkedThreadID = "th-1"
+	st.Pulls = be.pulls
+	sh.openPage(pullsPage, be.pulls[1].ID)
+	advanceFrames(tt, 500*time.Millisecond)
+	shows(t, tt, "Other artifacts, 1")
+	first, _ := tt.Find("Media artifacts, 1")
+	tt.Scroll(ui.Point{X: 160, Y: first.Y + first.H/2}, 1000, 0)
+	advanceFrames(tt, time.Second)
+	press(t, tt, "Other artifacts, 1")
+	hub.mu.Lock()
+	hub.more = append(hub.more, protocol.ThreadArtifact{ID: "g", ThreadID: "th-1", FileName: "g", Kind: protocol.ArtifactFile, SizeBytes: 1})
+	hub.mu.Unlock()
+	st.ApplyHint(protocol.HintEvent{Table: protocol.TableThreadArtifacts, Scopes: protocol.HintScopes{ThreadID: "th-1"}})
+	shows(t, tt, "Other artifacts, 2")
+	advanceFrames(tt, time.Second)
+	if r, _ := tt.Find("Other artifacts, 2"); r.X < 0 || r.X+r.W > 320.5 {
+		t.Errorf("the filter went back: Other is at %+v", r)
+	}
+	wantNoTexts(t, tt, "light.png")
+	wantTexts(t, tt, "f", "g", "Artifacts")
 }
 
 // linkedHub answers with lists of pull requests and issues, or fails.
@@ -530,6 +564,7 @@ func TestPhoneCrewReadEndsWithItsPlace(t *testing.T) {
 	tt := ui.NewTester(func() {
 		ui.Show(open.Get, func() { crew, again = readLinkedCrew(st, captain) })
 	}, 100, 100)
+	t.Cleanup(tt.Close)
 	tt.Frame()
 	if n := len(crew.Peek().read.Children); n != 1 {
 		t.Fatalf("%d children at first", n)

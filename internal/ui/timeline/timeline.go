@@ -39,6 +39,7 @@ const (
 	KindDiffCard
 	KindWaitingMarker
 	KindBackgroundMarker // the agent waits for its work in the background
+	KindNeedsYouMarker   // the agent waits for the user
 	KindSummaryCard
 	KindErrorRow
 	KindSetupProgress
@@ -286,11 +287,7 @@ func Build(st *state.AppState, threadID string, th *protocol.Thread) []Entry {
 		}
 	}
 
-	hasStreamingAssistant := false
 	for i, m := range msgs {
-		if m.Role == protocol.RoleAssistant && m.Status == "streaming" {
-			hasStreamingAssistant = true
-		}
 		placeOrphansBefore(m)
 
 		// Attach tool items belonging to this assistant turn right before the response text.
@@ -380,16 +377,21 @@ func Build(st *state.AppState, threadID string, th *protocol.Thread) []Entry {
 		return entries
 	}
 
-	// Show Glitched ShimmerText thinking row when thread is actively working without a streaming reply yet.
-	if th != nil && th.Status == protocol.ThreadStatusWorking && !hasStreamingAssistant {
+	// The last row says what the agent does, also while its reply streams in.
+	if th == nil {
+		return entries
+	}
+	switch {
+	case st.WaitsForUser(th): // NeedsAttention alone doesn't stop an agent
+		entries = append(entries, Entry{Key: "needs-you-" + threadID, Kind: KindNeedsYouMarker, MessageIdx: -1})
+	case th.Status == protocol.ThreadStatusWorking, th.ActiveRunID != "":
 		entries = append(entries, Entry{
 			Key:        "wait-active-" + threadID,
 			Kind:       KindWaitingMarker,
 			MessageIdx: -1,
-			Title:      "Thinking…",
+			Title:      state.WorkingTitle,
 		})
-	}
-	if th != nil && th.Status == protocol.ThreadStatusBackground {
+	case th.Status == protocol.ThreadStatusBackground:
 		entries = append(entries, Entry{Key: "background-" + threadID, Kind: KindBackgroundMarker, MessageIdx: -1})
 	}
 

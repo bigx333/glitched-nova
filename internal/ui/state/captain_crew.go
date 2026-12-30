@@ -1,10 +1,44 @@
 package state
 
 import (
+	"fmt"
 	"slices"
+	"strings"
 
 	"glitched-nova/internal/protocol"
 )
+
+// What a chat says at its end whose agent works, or waits for the user.
+const (
+	WorkingTitle    = "Thinking…"
+	WaitingForTitle = "Waiting for you"
+)
+
+// WaitsForUser reports whether the agent of th goes on only once the user has
+// answered. The cards of clarify_questions and request_credentials can stay
+// open while it works on: they stop its run only as long as such a call runs.
+// The hub doesn't say which call made a card, so another one counts for the
+// moment that it takes.
+func (s *AppState) WaitsForUser(th *protocol.Thread) bool {
+	pending := s.PendingRequestsFor(th.ID)
+	if th.ActiveRunID == "" || len(pending) == 0 {
+		return th.Status == protocol.ThreadStatusWaiting || len(pending) > 0
+	}
+	return slices.ContainsFunc(pending, func(r protocol.RuntimeRequest) bool {
+		if r.ToolName != "clarify_questions" && r.ToolName != "request_credentials" {
+			return true
+		}
+		return slices.ContainsFunc(s.ActiveTurnItems[th.ID], func(it protocol.TurnItem) bool {
+			if it.Phase != protocol.TurnPhaseForming && it.Phase != protocol.TurnPhaseRunning {
+				return false
+			}
+			// tool_call calls another tool, which its input names. Codex says
+			// only the name of tool_call itself.
+			return hasSuffixASCIIFold(it.ToolName, r.ToolName) ||
+				hasSuffixASCIIFold(it.ToolName, "tool_call") && (strings.Contains(it.InputSummary, r.ToolName) || it.InputSummary == it.ToolName)
+		})
+	})
+}
 
 // What a thread says whose agent waits for its own work in the background.
 const (
@@ -231,3 +265,28 @@ func (s *AppState) ApplyCaptainRosters(captains []protocol.Thread, fetched map[s
 
 // NextRosterGen returns a new roster fetch generation. Safe from any goroutine.
 func (s *AppState) NextRosterGen() uint64 { return s.rosterGen.Add(1) }
+
+// CaptainCrewStats counts a Captain's crew, how many of them are working and
+// which of them need the user, using the same resolution as the Overview
+// "Captain crew" card.
+func (s *AppState) CaptainCrewStats(captain protocol.Thread) (crewCount, workingCrew int, needYou []protocol.Thread) {
+	crew, unresolved := s.CaptainCrew(captain)
+	for _, th := range crew {
+		if CrewWorking(th) {
+			workingCrew++
+		}
+		if s.NeedsYou(th) {
+			needYou = append(needYou, th)
+		}
+	}
+	return len(crew) + unresolved, workingCrew, needYou
+}
+
+// CrewSummary is the crew line of a Captain's row: "3 crew", or
+// "3 crew · 1 working" while any crew member is working.
+func CrewSummary(crewCount, workingCrew int) string {
+	if workingCrew > 0 {
+		return fmt.Sprintf("%d crew · %d working", crewCount, workingCrew)
+	}
+	return fmt.Sprintf("%d crew", crewCount)
+}
