@@ -65,6 +65,7 @@ func renderChatView(st *state.AppState, s *Shell, threadID string, bottomBarVisi
 			}
 
 			renderLimitNotice(st, threadID)
+			renderSandboxGitHubNotice(st, threadID)
 
 			// Actionable error banner docked above the composer when a thread/Captain errored.
 			ui.Dynamic(func() {
