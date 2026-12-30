@@ -2041,8 +2041,7 @@ func renderTouchComposer(
 	}
 	workingFn := func() bool {
 		_ = st.Track(state.DomainThreads, state.DomainData)
-		_, _, _, _, _, _, _, _, _, isPending, isWorking := configOf()
-		return isWorking && !isPending && !st.StartingTurn(threadID)
+		return canStop(st, threadID)
 	}
 	canSteerFn := func() bool {
 		_ = st.Track(state.DomainThreads, state.DomainData)
@@ -2175,6 +2174,12 @@ func renderTouchComposer(
 				Style(mygostyle.Width(mygostyle.Fill), mygostyle.MinHeight(HitMin), mygostyle.Padding(0, 10), mygostyle.Gap(6), mygostyle.Align(mygostyle.Center), mygostyle.Radius(RadiusControl)).
 				Role(ui.RoleButton).
 				Label(func() string { return "Project and host " + ctxTextFn() }).
+				Description(func() string {
+					if workingFn() {
+						return "Has Stop run while the agent works"
+					}
+					return ""
+				}).
 				OnClick(func() {
 					mygo.Haptics.Selection()
 					s.ProjectSheetOpen = true
@@ -2482,17 +2487,25 @@ func renderActionButton(st *state.AppState, s *Shell, threadID string, workingFn
 	}
 
 	pressed := ui.NewSignal(false)
-	pressedOn := "" // the face under the finger as it came down
+	pressedOn, presses := "", 0 // the face under the finger as it came down
 	btn := ui.ButtonBase().Key("mobile-action-btn").Style(mygostyle.Width(HitMin), mygostyle.Height(HitMin), mygostyle.NoShrink(true))
 	btn.OnPointer(func(ev ui.PointerEvent) {
 		switch ev.Kind {
 		case ui.PointerPress:
 			if ev.Button == 0 {
 				pressedOn = face()
+				presses++
 				pressed.Set(true)
 			}
 		case ui.PointerRelease, ui.PointerCancel:
 			pressed.Set(false)
+			// Not every press ends in a click, which would come right away.
+			n := presses
+			c.Post(func() {
+				if n == presses {
+					pressedOn = ""
+				}
+			})
 		}
 	})
 	btn.Label(func() string {
@@ -2516,9 +2529,7 @@ func renderActionButton(st *state.AppState, s *Shell, threadID string, workingFn
 		OnClick(func() {
 			// A tap on a button that changed under the finger does nothing.
 			now := face()
-			on := cmp.Or(pressedOn, now)
-			pressedOn = ""
-			if on != now {
+			if cmp.Or(pressedOn, now) != now {
 				return
 			}
 			switch now {
@@ -2747,6 +2758,13 @@ func sendMobileMessage(
 func (s *Shell) postMessage(st *state.AppState, params protocol.MessageSendParams, atts []protocol.Attachment, isRunning bool) {
 	st.PostMessage(params, atts, isRunning, true)
 	s.ChatScroll.ScrollTo(0, math.MaxFloat32)
+}
+
+// canStop reports whether threadID has a run to stop.
+func canStop(st *state.AppState, threadID string) bool {
+	th, ok := chatThread(st, threadID)
+	return ok && (th.Status == protocol.ThreadStatusWorking || th.ActiveRunID != "") &&
+		st.PendingLaunch(threadID) == nil && !st.StartingTurn(threadID)
 }
 
 func stopMobileThread(st *state.AppState, threadID string) {
@@ -3103,6 +3121,23 @@ func renderProjectHostSheet(st *state.AppState, s *Shell) {
 		Title:   "Project & host",
 		Label:   "Project and host",
 	}, func() {
+		// Stop, also for who can't hold Send, as with a screen reader.
+		ui.Show(func() bool {
+			_ = st.Track(state.DomainThreads, state.DomainData)
+			_ = s.track()
+			return canStop(st, s.currentChatThreadID(st))
+		}, func() {
+			sheetInset().Style(mygostyle.Margin(0, 0, 12, 0)).Children(func() {
+				Group(func() {
+					GroupRow("mobile-sheet-stop", GroupRowSpec{Leading: func() { IconTile("stop.fill", nil) }, Title: "Stop run"}).OnClick(func() {
+						mygo.Haptics.Medium()
+						s.ProjectSheetOpen = false
+						s.projectSheetSig.Set(false)
+						stopMobileThread(st, s.currentChatThreadID(st))
+					})
+				})
+			})
+		})
 		ui.Show(func() bool {
 			_ = st.Track(state.DomainThreads)
 			_ = s.track()

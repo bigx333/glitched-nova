@@ -250,41 +250,43 @@ func TestPhoneDoubleTapOnSendDoesNotStop(t *testing.T) {
 	}
 }
 
-// The button changes while a finger is on it: the tap does nothing.
-func TestPhoneButtonThatChangesUnderTheFinger(t *testing.T) {
-	for _, tc := range []struct {
-		name, before, after string // drafts
-		workingBefore       bool
-	}{
-		{"Send to Stop", "also run the tests", "", true},
-		{"Stop to Send", "", "also run the tests", true},
-		{"nothing to Stop", "", "", false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			be, st, sh, tt := busyPhone(t, true, "")
-			set := func(draft string, working bool) {
-				changeChat(st, tt, func() {
-					st.Threads[0].Status, st.Threads[0].ActiveRunID = protocol.ThreadStatusIdle, ""
-					if working {
-						st.Threads[0].Status, st.Threads[0].ActiveRunID = protocol.ThreadStatusWorking, "run-1"
-					}
-					sh.DraftText = draft
-					sh.Sync()
-				})
-			}
-			set(tc.before, tc.workingBefore)
-			advanceFrames(tt, time.Second)
-			r := findRect(t, tt, map[bool]string{true: "Stop run", false: "Send message"}[tc.workingBefore && tc.before == ""])
-			at := ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2}
-			tt.FingerDown(at)
-			tt.Frame()
-			set(tc.after, true)
-			tt.FingerUp(at)
-			tt.Frame()
-			if len(be.sent) != 0 || len(be.stopped) != 0 {
-				t.Fatalf("sent %d, stopped %d", len(be.sent), len(be.stopped))
-			}
+// Stop becomes Send while a finger is on it: the tap does nothing. The next
+// press, as of a screen reader, counts also after a finger that slid off.
+func TestPhoneStopThatBecomesSendUnderTheFinger(t *testing.T) {
+	be, st, sh, tt := busyPhone(t, true, "")
+	advanceFrames(tt, time.Second)
+	r := findRect(t, tt, "Stop run")
+	at := ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2}
+	draft := func(text string) {
+		changeChat(st, tt, func() {
+			sh.DraftText = text
+			sh.Sync()
 		})
+	}
+	tt.FingerDown(at)
+	tt.Frame()
+	draft("also run the tests")
+	tt.FingerUp(at)
+	tt.Frame()
+	if len(be.sent) != 0 || len(be.stopped) != 0 {
+		t.Fatalf("sent %d, stopped %d", len(be.sent), len(be.stopped))
+	}
+
+	draft("")
+	advanceFrames(tt, time.Second)
+	tt.FingerDown(at)
+	tt.Frame()
+	off := ui.Point{X: at.X, Y: at.Y - 200}
+	tt.FingerMove(off)
+	tt.FingerUp(off)
+	tt.Frame()
+	draft("also run the tests")
+	if err := tt.Click("Send message"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if len(be.sent) != 1 || len(be.stopped) != 0 {
+		t.Fatalf("sent %d, stopped %d", len(be.sent), len(be.stopped))
 	}
 }
 
@@ -340,5 +342,36 @@ func TestPhoneAgentFinishesWhileSendIsHeld(t *testing.T) {
 	tapByLabel(t, tt, "Queue the message, Send it after this turn")
 	if len(be.sent) != 1 || sh.DraftText != "" {
 		t.Fatalf("sent %+v, draft %q", be.sent, sh.DraftText)
+	}
+}
+
+// A screen reader can't hold Send: Stop is also in the sheet under the
+// composer, while the agent works.
+func TestPhoneStopsFromTheProjectSheet(t *testing.T) {
+	be, st, sh, tt := busyPhone(t, true, "")
+	sh.DraftText = "also run the tests"
+	sh.Sync()
+	tt.Frame()
+	press := func(prefix string) {
+		t.Helper()
+		all := tt.AccessAll()
+		i := slices.IndexFunc(all, func(a ui.AccessInfo) bool { return a.Role == ui.RoleButton && strings.HasPrefix(a.Name, prefix) })
+		if i < 0 {
+			t.Fatalf("no %q", prefix)
+		}
+		if err := tt.Click(all[i].Name); err != nil {
+			t.Fatal(err)
+		}
+		advanceFrames(tt, time.Second)
+	}
+	press("Project and host")
+	press("Stop run")
+	if len(be.stopped) != 1 || sh.ProjectSheetOpen || sh.DraftText != "also run the tests" {
+		t.Fatalf("stopped %d, sheet open %v, draft %q", len(be.stopped), sh.ProjectSheetOpen, sh.DraftText)
+	}
+	changeChat(st, tt, func() { st.Threads[0].Status, st.Threads[0].ActiveRunID = protocol.ThreadStatusIdle, "" })
+	press("Project and host")
+	if _, ok := tt.Find("Stop run"); ok {
+		t.Fatal("there is nothing to stop")
 	}
 }
