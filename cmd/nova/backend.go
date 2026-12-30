@@ -34,7 +34,6 @@ type clientBackend struct {
 	client                *client.Client
 	notify                NotifyFunc
 	phone                 *phoneNotifier // On a phone, instead of notify.
-	inFront               func() bool    // Whether the user has the app in front of them.
 	onTraySync            func()
 	dispatch              func(func())
 	cliUpdateInitialDelay time.Duration
@@ -186,18 +185,10 @@ func (b *clientBackend) SetNotifyFunc(fn NotifyFunc) {
 	b.mu.Unlock()
 }
 
-// setInFront registers what tells, on the UI thread, whether the user has the app
-// in front of them.
-func (b *clientBackend) setInFront(fn func() bool) {
-	b.mu.Lock()
-	b.inFront = fn
-	b.mu.Unlock()
-}
-
 // setPhoneNotifier has a phone's notifier tell what notify tells on a desktop.
 func (b *clientBackend) setPhoneNotifier(n *phoneNotifier) {
 	b.mu.Lock()
-	b.phone, b.inFront = n, func() bool { return !n.hidden }
+	b.phone = n
 	b.mu.Unlock()
 }
 
@@ -644,18 +635,19 @@ func (b *clientBackend) hasCustomDispatcher() bool {
 	return custom != nil
 }
 
-// notifyUser shows a system notification about a thread if the user wants them.
-func (b *clientBackend) notifyUser(st *state.AppState, threadID, title, subtitle, body, group string) {
+// notifyUser shows a system notification about a thread if the user wants them,
+// unless the page shows it already.
+func (b *clientBackend) notifyUser(st *state.AppState, threadID, title, subtitle, body, group string, shown bool) {
 	b.mu.RLock()
 	fn, phone := b.notify, b.phone
 	b.mu.RUnlock()
 	if phone != nil {
-		if phone.active() {
+		if phone.active() && (phone.hidden || !shown) {
 			phone.tell(threadID, title, subtitle, body)
 		}
 		return
 	}
-	if fn != nil && st.Preferences.SystemNotifications {
+	if fn != nil && !shown && st.Preferences.SystemNotifications {
 		fn(title, subtitle, body, group)
 	}
 }
@@ -2032,18 +2024,7 @@ func (b *clientBackend) tellOfRequest(st *state.AppState, req protocol.RuntimeRe
 	if body == "" {
 		body = fmt.Sprintf("Thread needs your %s response.", req.Kind)
 	}
-	if b.showsRequest(st, req) {
-		return
-	}
-	b.notifyUser(st, req.ThreadID, "Nova needs your input", subtitle, body, "nova.req."+req.Key())
-}
-
-// showsRequest reports whether the user has the card of req in front of them.
-func (b *clientBackend) showsRequest(st *state.AppState, req protocol.RuntimeRequest) bool {
-	b.mu.RLock()
-	inFront := b.inFront
-	b.mu.RUnlock()
-	return inFront != nil && inFront() && st.CardOnScreen() == req.Key()
+	b.notifyUser(st, req.ThreadID, "Nova needs your input", subtitle, body, "nova.req."+req.Key(), st.CardOnScreen() == req.Key())
 }
 
 // turnEnd is what is known of the last turn that ended in a thread.
@@ -2226,10 +2207,7 @@ func (b *clientBackend) tellOfRunEnd(st *state.AppState, threadID string, status
 	b.mu.RLock()
 	phone := b.phone
 	b.mu.RUnlock()
-	if phone != nil && !phone.hidden && phone.sh.OnScreenThreadID(st) == threadID {
-		return
-	}
-	b.notifyUser(st, threadID, title, subtitle, body, "nova.run."+threadID)
+	b.notifyUser(st, threadID, title, subtitle, body, "nova.run."+threadID, phone != nil && phone.sh.OnScreenThreadID(st) == threadID)
 }
 
 // listCrew loads one Captain's crew roster (captain.crewList), which carries

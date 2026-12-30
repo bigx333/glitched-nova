@@ -117,13 +117,12 @@ func (a *cardApp) covers(all map[string][2]func()) {
 // A question gives no notification while its card is what the user looks at. In
 // doubt it does.
 func TestNoNotificationForTheCardOnTheDesktop(t *testing.T) {
-	st, last, inFront := state.NewAppState(nil), "", true
+	st, last := state.NewAppState(nil), ""
 	a := &cardApp{T: t, told: func(bool) string { defer func() { last = "" }(); return last }}
 	a.fill(st, newClientBackend(nil))
 	st.VisualRuntime = visuals.NewRuntime(visuals.RuntimeConfig{})
 	st.Preferences.SystemNotifications = true
 	a.b.SetNotifyFunc(func(_, subtitle, _, _ string) { last = subtitle })
-	a.b.setInFront(func() bool { return inFront })
 	paneMgr := panes.NewManager()
 	t.Cleanup(paneMgr.Close)
 	routes := buildRouteRenderer(paneMgr, pages.NewPages())
@@ -159,7 +158,7 @@ func TestNoNotificationForTheCardOnTheDesktop(t *testing.T) {
 	})
 	a.send("crew", "first", protocol.RequestStatusResolved)
 	a.frames()
-	inFront = false
+	a.tt.SetWindowActive(false)
 	a.ask("another app in front", "crew", "last", false)
 }
 

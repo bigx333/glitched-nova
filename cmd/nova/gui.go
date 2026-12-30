@@ -814,7 +814,6 @@ func runGUI(args []string) error {
 		backend.SetNotifyFunc(func(title, subtitle, body, group string) {
 			shell.SendNotification(title, subtitle, body, group)
 		})
-		backend.setInFront(func() bool { return !win.IsDestroyed() && win.IsFocused() })
 
 		showMainWindow := func() {
 			if !win.IsDestroyed() {

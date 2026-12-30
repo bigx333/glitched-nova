@@ -28,7 +28,7 @@ func (s *AppState) RequestsShownIn(threadID string) []protocol.RuntimeRequest {
 func (s *AppState) ShowCards(card func() string) {
 	c := ui.Current()
 	shown := func() string {
-		if theme.Covered(c) {
+		if !c.WindowActive().Peek() || theme.Covered(c) {
 			return ""
 		}
 		return card()
