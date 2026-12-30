@@ -3806,5 +3806,12 @@ func (s *Server) proxyRemoteStream(ctx context.Context, hostID, method string, p
 		if err := emit(raw); err != nil {
 			return err
 		}
+		// The host stops when too much is unacknowledged, and the viewer
+		// acknowledges to the hub alone. emit waits for the viewer.
+		if hasOutputWindow(method) {
+			if err := stream.Ack(1); err != nil {
+				return err
+			}
+		}
 	}
 }
