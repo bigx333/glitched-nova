@@ -501,6 +501,9 @@ type AppState struct {
 	// pullsGen counts hub switches, so pr.list answers from the old hub are dropped.
 	pullsGen        uint64
 	projectPulls    map[string]*ProjectPullsSync
+	issuesListed    bool   // see IssuesListed
+	issuesProblem   string // see IssuesProblem
+	issuesApplied   IssuesApplied
 	prAutopilots    map[string]*AutopilotState
 	pullsCreated    uint64
 	Notifications   []protocol.NotificationItem

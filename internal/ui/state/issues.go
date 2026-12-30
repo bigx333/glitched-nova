@@ -223,6 +223,7 @@ func (s *AppState) ShowIssue(iss protocol.Issue) {
 	} else {
 		s.Issues = append([]protocol.Issue{iss}, s.Issues...)
 	}
+	s.issuesApplied.Issues++
 	s.Touch(DomainData)
 }
 

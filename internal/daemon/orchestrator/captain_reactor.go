@@ -1,6 +1,7 @@
 package orchestrator
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -454,15 +455,10 @@ func (e *Engine) resolveThreadExecutionConfigLocked(
 		effort = prefs.DefaultEffort
 	}
 	speed := thread.Speed
-	permMode := thread.PermissionMode
-	if thread.Subagent != nil && thread.Subagent.Placement == protocol.SubagentPlacementShared {
+	permMode := cmp.Or(thread.PermissionMode, prefs.DefaultPermissions, protocol.PermissionSupervised)
+	readOnly := thread.Subagent != nil && thread.Subagent.Placement == protocol.SubagentPlacementShared && thread.PermissionMode != protocol.PermissionPlan
+	if readOnly {
 		permMode = protocol.PermissionPlan
-	}
-	if permMode == "" {
-		permMode = prefs.DefaultPermissions
-	}
-	if permMode == "" {
-		permMode = protocol.PermissionSupervised
 	}
 
 	reopenDisposition := thread.Disposition == protocol.DispositionSnoozed ||
@@ -470,14 +466,16 @@ func (e *Engine) resolveThreadExecutionConfigLocked(
 		thread.Settled ||
 		thread.SnoozedUntil != nil
 
-	if providerID != thread.ProviderID || modelID != thread.ModelID || effort != thread.Effort || speed != thread.Speed || permMode != thread.PermissionMode || reopenDisposition {
+	if providerID != thread.ProviderID || modelID != thread.ModelID || effort != thread.Effort || speed != thread.Speed || readOnly || reopenDisposition {
 		upd := protocol.ThreadUpdateParams{
-			ID:             thread.ID,
-			ProviderID:     &providerID,
-			ModelID:        &modelID,
-			Effort:         &effort,
-			Speed:          &speed,
-			PermissionMode: &permMode,
+			ID:         thread.ID,
+			ProviderID: &providerID,
+			ModelID:    &modelID,
+			Effort:     &effort,
+			Speed:      &speed,
+		}
+		if readOnly {
+			upd.PermissionMode, upd.KeepLowerAccess = &permMode, true
 		}
 		if reopenDisposition {
 			open := protocol.DispositionOpen
@@ -486,6 +484,7 @@ func (e *Engine) resolveThreadExecutionConfigLocked(
 		}
 		if updated, uerr := e.store.UpdateThread(ctx, upd); uerr == nil {
 			thread = updated
+			permMode = e.cappedAccess(ctx, thread.ID, permMode) // The user may have lowered it just now.
 		}
 		if reopenDisposition {
 			e.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, thread.ID, protocol.HintScopes{
@@ -690,13 +689,13 @@ func (e *Engine) startNotificationTurnWithCwdLocked(
 			{
 				SQL: `UPDATE threads
 				        SET status = ?, active_run_id = ?, needs_attention = 0,
-				            provider_id = ?, model_id = ?, effort = ?, speed = ?, permission_mode = ?,
+				            provider_id = ?, model_id = ?, effort = ?, speed = ?,
 				            settled = 0, disposition = 'open', snoozed_until = NULL,
 				            last_message_at = ?, updated_at = ?
 				        WHERE id = ?`,
 				Args: []any{
 					string(protocol.ThreadStatusWorking), run.ID,
-					providerID, modelID, string(effort), string(speed), string(permMode),
+					providerID, modelID, string(effort), string(speed),
 					now.UnixNano(), now.UnixNano(), thread.ID,
 				},
 			},
