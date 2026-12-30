@@ -341,9 +341,14 @@ func (p *Pages) renderDriveFilesTab(st *state.AppState, ds *drivePageState, pal 
 						return
 					}
 					if p.OnBrowseFile != nil {
+						epoch := st.HubEpoch()
 						p.OnBrowseFile(func(picked string) {
 							picked = strings.TrimSpace(picked)
 							if picked == "" {
+								return
+							}
+							if epoch != st.HubEpoch() {
+								st.PushToast(state.ToastError, "Upload failed", "You changed to another hub meanwhile.")
 								return
 							}
 							raw, err := os.ReadFile(picked)
@@ -690,7 +695,9 @@ func (p *Pages) renderDriveEditorPane(st *state.AppState, ds *drivePageState, ac
 								saveVariant = theme.ButtonPrimary
 							}
 							theme.Button("drv-save-file", theme.ButtonSpec{Variant: saveVariant, Icon: "checkmark", Label: "Save Version"}).
-								Disabled(func() bool { return problem() != "" }).OnClick(save)
+								Disabled(func() bool {
+									return problem() != "" || ds.Changing(activeVolID.Get(), ds.SelectedPath.Get())()
+								}).OnClick(save)
 						})
 					})
 				})

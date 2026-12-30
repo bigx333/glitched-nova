@@ -39,6 +39,7 @@ type State struct {
 	Trouble     map[string]string    // Why a volume's files or versions couldn't be read.
 	loads       map[string]*load     // The last load of each volume.
 	seen        map[string]int       // The version of each volume that ReadFetched is about.
+	reads       map[string]int       // Counts the reads of a file, by ReadKey: only the last one's answer counts.
 	sending     state.InFlight
 
 	TreeRev *ui.Signal[int]
@@ -70,6 +71,7 @@ func New() *State {
 		Open:          make(map[string]*OpenFile),
 		Trouble:       make(map[string]string),
 		loads:         make(map[string]*load),
+		reads:         make(map[string]int),
 		seen:          make(map[string]int),
 		TreeRev:       ui.NewSignal(0),
 		ReadRev:       ui.NewSignal(0),
@@ -217,6 +219,8 @@ func (ds *State) FetchFile(st *state.AppState, volID, relPath string, refresh bo
 	if !refresh && (ds.ReadFetched[k] || ds.ReadLoading[k]) {
 		return
 	}
+	ds.dropReads(k)
+	this := ds.reads[k]
 	ds.ReadLoading[k] = true
 	var fc protocol.FileContent
 	call(st, func(ctx context.Context, hub state.Backend) error {
@@ -224,7 +228,10 @@ func (ds *State) FetchFile(st *state.AppState, volID, relPath string, refresh bo
 			VolumeID: volID,
 			Path:     relPath,
 		}, &fc)
-	}, func() { ds.ReadLoading[k] = false }, func(err error) {
+	}, func() { ds.ReadLoading[k] = ds.ReadLoading[k] && ds.reads[k] != this }, func(err error) {
+		if ds.reads[k] != this {
+			return
+		}
 		ds.ReadFetched[k] = true
 		// What isn't the whole text must not be edited: saving would put it in
 		// the file's place.
@@ -253,12 +260,36 @@ func (ds *State) FetchFile(st *state.AppState, volID, relPath string, refresh bo
 	})
 }
 
-// Write saves content. base is the digest of the version it was made
+// dropReads has no answer count of a read that is under way: the file is another
+// one by now.
+func (ds *State) dropReads(key string) {
+	ds.reads[key]++
+	ds.ReadLoading[key] = false
+}
+
+// forgetReads has each file of a volume read again when it is shown.
+func (ds *State) forgetReads(volID string) {
+	for k := range ds.reads {
+		if strings.HasPrefix(k, volID+"\x00") {
+			delete(ds.ReadFetched, k)
+			ds.dropReads(k)
+		}
+	}
+}
+
+// Changing reports whether a file is being written or deleted. That is one thing
+// at a time, so that each begins from what the last one left.
+func (ds *State) Changing(volID, relPath string) func() bool {
+	return ds.sending.Has("file-" + ReadKey(volID, relPath))
+}
+
+// Write saves content, unless the file is Changing. base is the digest of the version it was made
 // from, or "" for a new file; the hub refuses to replace another one, and
 // onConflict runs. A nil base replaces whatever is there.
 func (ds *State) Write(st *state.AppState, volID, cleanPath, content, message string, base *string, onSuccess, onConflict func()) {
 	var entry protocol.DriveEntry
-	call(st, func(ctx context.Context, hub state.Backend) error {
+	k := ReadKey(volID, cleanPath)
+	ds.sending.RunOnHub(st, "file-"+k, func(ctx context.Context, hub state.Backend) error {
 		return hub.Call(ctx, protocol.MethodDriveWrite, protocol.DriveWriteParams{
 			VolumeID: volID,
 			Path:     cleanPath,
@@ -267,7 +298,7 @@ func (ds *State) Write(st *state.AppState, volID, cleanPath, content, message st
 
 			BaseSHA256: base,
 		}, &entry)
-	}, func() {}, func(err error) {
+	}, func(err error) {
 		if state.IsConflict(err) && onConflict != nil {
 			onConflict()
 			return
@@ -280,7 +311,7 @@ func (ds *State) Write(st *state.AppState, volID, cleanPath, content, message st
 			ds.Contents[volID] = make(map[string]string)
 		}
 		ds.Contents[volID][cleanPath] = content
-		k := ReadKey(volID, cleanPath)
+		ds.dropReads(k)
 		ds.ReadFetched[k] = true
 		ds.Digests[k] = entry.SHA256
 		delete(ds.Problems, k)
@@ -443,11 +474,7 @@ func (ds *State) Restore(st *state.AppState, vol *protocol.DriveVolume, targetVe
 		}
 		delete(ds.Contents, vid)
 		prefix := vid + "\x00"
-		for k := range ds.ReadFetched {
-			if strings.HasPrefix(k, prefix) {
-				delete(ds.ReadFetched, k)
-			}
-		}
+		ds.forgetReads(vid)
 		for k, of := range ds.Open {
 			text, ok := lose[k]
 			if strings.HasPrefix(k, prefix) && (!of.Buffer.Modified() || ok && text == of.Buffer.String()) {
@@ -550,11 +577,7 @@ func (ds *State) Follow(st *state.AppState, active func() string) {
 		if ds.seen[now.id] = max(seen, now.version); now.id == "" || !known || now.version <= seen {
 			return
 		}
-		for k := range ds.ReadFetched {
-			if strings.HasPrefix(k, now.id+"\x00") {
-				delete(ds.ReadFetched, k)
-			}
-		}
+		ds.forgetReads(now.id)
 		if ds.Modified(now.id, ds.SelectedPath.Peek()) != nil {
 			return
 		}
@@ -706,8 +729,12 @@ func (ds *State) AskDelete(st *state.AppState, volID, relPath string, deleted fu
 	if volID == "" || relPath == "" {
 		return
 	}
+	key, lose := ReadKey(volID, relPath), ""
+	if of := ds.Modified(volID, relPath); of != nil {
+		lose = of.Buffer.String()
+	}
 	remove := func() {
-		ds.sending.RunOnHub(st, "delete-"+ReadKey(volID, relPath), func(ctx context.Context, hub state.Backend) error {
+		ds.sending.RunOnHub(st, "file-"+key, func(ctx context.Context, hub state.Backend) error {
 			return hub.Call(ctx, protocol.MethodDriveDelete, protocol.DriveDeleteParams{
 				VolumeID: volID,
 				Path:     relPath,
@@ -719,12 +746,16 @@ func (ds *State) AskDelete(st *state.AppState, volID, relPath string, deleted fu
 				return
 			}
 			delete(ds.Contents[volID], relPath)
-			delete(ds.ReadFetched, ReadKey(volID, relPath))
-			delete(ds.Open, ReadKey(volID, relPath))
+			delete(ds.ReadFetched, key)
+			ds.dropReads(key)
 			ds.Entries[volID] = slices.DeleteFunc(ds.Entries[volID], func(e protocol.DriveEntry) bool {
 				return strings.Trim(e.Path, "/") == relPath
 			})
-			deleted()
+			// What was typed since stays open, to be saved again.
+			if of := ds.Modified(volID, relPath); of == nil || of.Buffer.String() == lose {
+				delete(ds.Open, key)
+				deleted()
+			}
 			ds.TreeRev.Set(ds.TreeRev.Peek() + 1)
 			ds.ReadRev.Set(ds.ReadRev.Peek() + 1)
 			ds.FetchVolume(st, volID, true)

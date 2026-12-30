@@ -21,9 +21,11 @@ type fakeHub struct {
 	fail    error
 	calls   int
 	during  func(method string) // while a call is answered
+	text    string              // of every file; its digest is the same
+	writes  []protocol.DriveWriteParams
 }
 
-func (h *fakeHub) Call(_ context.Context, method string, _, result any) error {
+func (h *fakeHub) Call(_ context.Context, method string, params, result any) error {
 	h.calls++
 	var answer any
 	switch method {
@@ -42,6 +44,14 @@ func (h *fakeHub) Call(_ context.Context, method string, _, result any) error {
 	case protocol.MethodDriveRestore:
 		h.version++
 		answer = h.volume()
+	case protocol.MethodDriveRead:
+		answer = protocol.FileContent{Content: h.text, SHA256: h.text}
+	case protocol.MethodDriveWrite:
+		p := params.(protocol.DriveWriteParams)
+		h.writes = append(h.writes, p)
+		h.text = p.Content
+		h.version++
+		answer = protocol.DriveEntry{Path: p.Path, SHA256: p.Content}
 	case protocol.MethodDriveSyncMount:
 		answer = protocol.DriveSyncMountResult{Path: "/drive", Mounted: true}
 	}
@@ -51,6 +61,9 @@ func (h *fakeHub) Call(_ context.Context, method string, _, result any) error {
 	}
 	if fail != nil {
 		return fail
+	}
+	if result == nil {
+		return nil
 	}
 	raw, err := json.Marshal(answer)
 	if err != nil {
@@ -236,5 +249,86 @@ func TestMountIsAskedForOnANewConnection(t *testing.T) {
 	tt.Frame()
 	if hub.calls != calls {
 		t.Error("a known path is asked for again")
+	}
+}
+
+// A file is saved once at a time, so that the next save begins from what the last
+// one left there.
+func TestSavesOfAFileAreOneAfterTheOther(t *testing.T) {
+	hub := &fakeHub{version: 1, text: "one"}
+	st, ds, show := follow(t, hub)
+	show()
+	of := &OpenFile{Buffer: editor.NewBuffer("one"), Base: "one"}
+	ds.Open[ReadKey("vol", "1.md")] = of
+	save := func() { ds.Save(st, "vol", "1.md", func(string) {}) }
+	of.Buffer.Set("two")
+	hub.during = func(method string) {
+		if method != protocol.MethodDriveWrite {
+			return
+		}
+		hub.during = nil
+		of.Buffer.Set("three")
+		if !ds.Changing("vol", "1.md")() || ds.Changing("vol", "2.md")() {
+			t.Error("it doesn't say which file is being saved")
+		}
+		save()
+	}
+	save()
+	if len(hub.writes) != 1 || ds.Modified("vol", "1.md") != of {
+		t.Fatalf("%d writes, modified %v", len(hub.writes), of.Buffer.Modified())
+	}
+	save()
+	if len(hub.writes) != 2 || hub.writes[1].Content != "three" || *hub.writes[1].BaseSHA256 != "two" || of.Buffer.Modified() {
+		t.Errorf("wrote %+v", hub.writes)
+	}
+}
+
+// What was read before the file changed doesn't take the place of the change.
+func TestLateReadDoesNotCount(t *testing.T) {
+	key := ReadKey("vol", "1.md")
+	for name, change := range map[string]func(*fakeHub, *state.AppState, *State){
+		"a save": func(_ *fakeHub, st *state.AppState, ds *State) {
+			ds.Write(st, "vol", "1.md", "new", "", nil, nil, nil)
+		},
+		"another client": func(hub *fakeHub, st *state.AppState, _ *State) {
+			hub.text = "new"
+			hub.write(st)
+		},
+	} {
+		hub := &fakeHub{version: 1, text: "old"}
+		st, ds, show := follow(t, hub)
+		show()
+		ds.SelectedPath.Set("1.md")
+		hub.during = func(string) { hub.during = nil; change(hub, st, ds) }
+		ds.FetchFile(st, "vol", "1.md", false)
+		if ds.Contents["vol"]["1.md"] != "new" || ds.Digests[key] != "new" || !ds.ReadFetched[key] || ds.ReadLoading[key] {
+			t.Errorf("%s: shows %q, loading %v", name, ds.Contents["vol"]["1.md"], ds.ReadLoading[key])
+		}
+	}
+}
+
+// Deleting a file drops the edits that the user gave up, and no others.
+func TestDeleteKeepsWhatIsTypedMeanwhile(t *testing.T) {
+	for _, typed := range []bool{false, true} {
+		hub := &fakeHub{version: 1}
+		st, ds, show := follow(t, hub)
+		show()
+		of := &OpenFile{Buffer: editor.NewBuffer("old"), Base: "old"}
+		ds.Open[ReadKey("vol", "1.md")] = of
+		of.Buffer.Set("given up")
+		hub.during = func(method string) {
+			if typed && method == protocol.MethodDriveDelete {
+				of.Buffer.Set("typed on")
+			}
+		}
+		left := false
+		ds.AskDelete(st, "vol", "1.md", func() { left = true })
+		if st.Modal == nil {
+			t.Fatal("it doesn't ask")
+		}
+		st.Modal.OnConfirm()
+		if left == typed || (ds.Modified("vol", "1.md") == of) != typed {
+			t.Errorf("typed %v: left the file %v, still open %v", typed, left, ds.Modified("vol", "1.md") == of)
+		}
 	}
 }
