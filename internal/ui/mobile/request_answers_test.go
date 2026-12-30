@@ -65,7 +65,7 @@ func TestMobileSecretsGoToTheThreadOrTheProject(t *testing.T) {
 		sh := NewShell()
 		sh.MessagesLoaded["th-1"] = true
 		tt := newPhoneTester(st, sh)
-		tt.Resize(320, 640)
+		tt.Resize(320, 844)
 		sh.openThread(st, "th-1")
 		tt.Frame()
 		tt.Frame()
