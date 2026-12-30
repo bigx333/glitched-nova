@@ -42,8 +42,9 @@ func (s *Server) sandboxHost(ctx context.Context, providerID protocol.SandboxPro
 
 // copySandboxChats brings the hub's copy of the chats on h up to date and says
 // how far that worked. It never wakes the sandbox. The threads in leaving are
-// about to be deleted and don't count.
-func (s *Server) copySandboxChats(ctx context.Context, h protocol.Host, leaving []string) protocol.SandboxDeletePreview {
+// about to be deleted and don't count. With onlyAdd it never drops what the hub
+// has, also if the sandbox no longer does.
+func (s *Server) copySandboxChats(ctx context.Context, h protocol.Host, leaving []string, onlyAdd bool) protocol.SandboxDeletePreview {
 	ctx, cancel := context.WithTimeout(ctx, sandboxCopyTimeout)
 	defer cancel()
 	skip := make(map[string]bool, len(leaving))
@@ -72,7 +73,7 @@ func (s *Server) copySandboxChats(ctx context.Context, h protocol.Host, leaving 
 	} else if cli, err := s.hosts.NoWakePeerClient(ctx, h.ID); err != nil {
 		fail(err)
 	} else {
-		threads := s.copyChatsFrom(ctx, cli, h.ID, skip, &p, fail)
+		threads := s.copyChatsFrom(ctx, cli, h.ID, skip, onlyAdd, &p, fail)
 		if p.Copy == protocol.SandboxCopyCurrent {
 			if err := s.collectLastNews(ctx, h.ID); err != nil {
 				fail(fmt.Errorf("the last reports of its crew could not be collected: %v", err))
@@ -143,7 +144,7 @@ func (s *Server) saveVisuals(ctx context.Context, cli *client.Client, hostID str
 }
 
 // copyChatsFrom returns the threads on the sandbox that don't leave.
-func (s *Server) copyChatsFrom(ctx context.Context, cli *client.Client, hostID string, skip map[string]bool, p *protocol.SandboxDeletePreview, fail func(error)) []protocol.Thread {
+func (s *Server) copyChatsFrom(ctx context.Context, cli *client.Client, hostID string, skip map[string]bool, onlyAdd bool, p *protocol.SandboxDeletePreview, fail func(error)) []protocol.Thread {
 	listCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	res, err := cli.ThreadList(listCtx, protocol.ThreadListParams{
 		HostID: hosts.LocalHostIDAlias, IncludeArchived: true, IncludeSubagent: true,
@@ -176,7 +177,9 @@ func (s *Server) copyChatsFrom(ctx context.Context, cli *client.Client, hostID s
 				defer func() { <-sem }()
 				err := copy(th)
 				if isPeerNotFound(err) {
-					s.forgetRemoteThread(th.ID) // Deleted meanwhile.
+					if !onlyAdd {
+						s.forgetRemoteThread(th.ID) // Deleted meanwhile.
+					}
 				} else if err != nil {
 					mu.Lock()
 					defer mu.Unlock()
@@ -194,7 +197,7 @@ func (s *Server) copyChatsFrom(ctx context.Context, cli *client.Client, hostID s
 		if err := s.store.UpsertRemoteThreadReplicaMeta(ctx, hostID, th); err != nil {
 			return err
 		}
-		page, err := s.copyHistoryPage(ctx, cli, hostID, th.ID, "")
+		page, err := s.copyHistoryPage(ctx, cli, hostID, th.ID, "", onlyAdd)
 		if err == nil && page.HasMore && len(page.Messages) > 0 {
 			mu.Lock()
 			defer mu.Unlock()
@@ -209,7 +212,7 @@ func (s *Server) copyChatsFrom(ctx context.Context, cli *client.Client, hostID s
 		// The usual sync reads only the newest page, so it leaves a gap after a
 		// longer absence. Copy every page, up to the most that the hub keeps.
 		for copied := remoteHistoryCacheDefaultLimit; copied < remoteHistoryMaxBackfillMsgs; {
-			page, err := s.copyHistoryPage(ctx, cli, hostID, th.ID, before)
+			page, err := s.copyHistoryPage(ctx, cli, hostID, th.ID, before, onlyAdd)
 			if err != nil {
 				return err
 			}
@@ -227,7 +230,7 @@ func (s *Server) copyChatsFrom(ctx context.Context, cli *client.Client, hostID s
 
 	// A thread deleted on the sandbox while the hub was away must not come back.
 	known, err := s.store.ListRemoteThreadReplicas(ctx, hostID)
-	if err != nil {
+	if err != nil || onlyAdd {
 		return todo
 	}
 	for _, th := range known {
@@ -241,14 +244,18 @@ func (s *Server) copyChatsFrom(ctx context.Context, cli *client.Client, hostID s
 	return todo
 }
 
-func (s *Server) copyHistoryPage(ctx context.Context, cli *client.Client, hostID, threadID, before string) (*protocol.MessageListResult, error) {
+func (s *Server) copyHistoryPage(ctx context.Context, cli *client.Client, hostID, threadID, before string, onlyAdd bool) (*protocol.MessageListResult, error) {
+	store := s.store.UpsertRemoteThreadHistoryCache
+	if onlyAdd {
+		store = s.store.AddToRemoteThreadHistoryCache
+	}
 	p := protocol.MessageListParams{ThreadID: threadID, Limit: remoteHistoryCacheDefaultLimit, BeforeID: before}
 	for range 5 {
 		res, err := cli.MessageList(ctx, p)
 		if err != nil {
 			return nil, err
 		}
-		if err := s.store.UpsertRemoteThreadHistoryCache(ctx, hostID, p, *res); err != nil {
+		if err := store(ctx, hostID, p, *res); err != nil {
 			return nil, err
 		}
 		// The store drops a page that is older than what it has. Read it again.
@@ -284,7 +291,7 @@ func (s *Server) errIfCopiesWouldGo(ctx context.Context, h protocol.Host, allowe
 // deleteSandboxKeepingChats deletes the sandbox of h once the caller has
 // confirmed what goes with it.
 func (s *Server) deleteSandboxKeepingChats(ctx context.Context, h protocol.Host, confirmed, allowLoss bool) error {
-	p := s.copySandboxChats(ctx, h, nil)
+	p := s.copySandboxChats(ctx, h, nil, false)
 	if !confirmed || (p.MayLoseMessages() && !allowLoss) {
 		return protocol.NewSandboxDeleteNeedsConfirm(fmt.Sprintf("The sandbox %q was not deleted.", p.Name),
 			"Set confirm to delete it, and allowHistoryLoss if messages may be lost.", p)
@@ -300,7 +307,15 @@ func (s *Server) removeSandboxOfOtherLogin(ctx context.Context, h protocol.Host)
 	if !s.checkSandboxGone(ctx, h) && !s.isOfOtherLogin(ctx, h) {
 		return protocol.NewRPCError(protocol.ErrCodeConflict, fmt.Sprintf("The sandbox %q was not removed: Nova can delete it, or can't ask its provider now.", h.Name), false)
 	}
-	s.copySandboxChats(ctx, h, nil) // As far as it can be reached.
+	s.copySandboxChats(ctx, h, nil, true) // As far as it can be reached.
+	// That can have connected it, so that a Captain there shows or can start.
+	defer s.placements.locks.Lock(h.ID)()
+	if s.placements.arriving(h.ID, false) {
+		return protocol.NewRPCError(protocol.ErrCodeConflict, fmt.Sprintf("The sandbox %q was not removed: a Captain is starting on it.", h.Name), false)
+	}
+	if err := s.errIfCaptainsLinked(ctx, h, true); err != nil {
+		return err
+	}
 	return s.dropSandboxKeepingChats(context.WithoutCancel(ctx), h)
 }
 
@@ -361,7 +376,8 @@ func (s *Server) destroySandbox(ctx context.Context, h protocol.Host, leaving []
 }
 
 // dropSandboxKeepingChats removes the records of a sandbox, but not the hub's
-// copy of its chats.
+// copy of its chats. Without chats there is nothing to remember it by, so it can
+// come back once its owner signs in, who can then delete it.
 func (s *Server) dropSandboxKeepingChats(ctx context.Context, h protocol.Host) error {
 	hostID, sandboxID := h.ID, h.Sandbox.SandboxID
 	if hostID != "" {
@@ -512,7 +528,7 @@ func (s *Server) deleteRemoteThread(ctx context.Context, hostID string, p protoc
 
 	remote := protocol.IDParams{ID: p.ID}
 	if last {
-		preview := s.copySandboxChats(ctx, host, append([]string{p.ID}, with...))
+		preview := s.copySandboxChats(ctx, host, append([]string{p.ID}, with...), false)
 		if !p.DeleteSandbox || (preview.MayLoseMessages() && !p.AllowHistoryLoss) {
 			return nil, confirmThreadDelete(preview)
 		}
@@ -604,7 +620,7 @@ func (s *Server) confirmSubagentSandboxes(ctx context.Context, p protocol.Thread
 		for id := range leaving[hostID] {
 			ids = append(ids, id)
 		}
-		preview := s.copySandboxChats(ctx, host, ids)
+		preview := s.copySandboxChats(ctx, host, ids, false)
 		confirmed = confirmed && (p.AllowHistoryLoss || !preview.MayLoseMessages())
 		ask = append(ask, preview)
 	}

@@ -546,7 +546,8 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 					byID[sb.ID] = sb
 				}
 				for _, inst := range live {
-					if prev, ok := byID[inst.ID]; ok {
+					prev, known := byID[inst.ID]
+					if known {
 						delete(byID, inst.ID)
 						// A provider listing contains Boat's machine URL, not
 						// the authenticated novad endpoint. Reconcile managed
@@ -572,6 +573,9 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 					}
 					if _, removed := s.deletedMachine(inst.HostID); removed {
 						continue // It was taken out of Nova while another login was signed in.
+					}
+					if !known {
+						s.store.OpenReplicas(inst.HostID) // Its history may have been removed.
 					}
 					if saved, uerr := s.store.UpsertSandbox(ctx, inst); uerr == nil {
 						s.syncSandboxHostRecord(ctx, saved, nil, false, 0, false)
@@ -1032,8 +1036,12 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 			}
 		}
 		if req.Method == protocol.MethodSandboxDeletePreview {
-			preview := s.copySandboxChats(ctx, host, nil)
-			if preview.OtherLogin = s.isOfOtherLogin(ctx, host); preview.OtherLogin {
+			gone := s.checkSandboxGone(ctx, host)
+			onlyRemove := gone || s.isOfOtherLogin(ctx, host)
+			preview := s.copySandboxChats(ctx, host, nil, onlyRemove)
+			if preview.OnlyRemove = onlyRemove; gone {
+				preview.Copy = protocol.SandboxCopyGone
+			} else if onlyRemove {
 				_, preview.MadeWith, _ = s.store.SandboxLogin(ctx, sandboxID)
 			}
 			return preview, nil

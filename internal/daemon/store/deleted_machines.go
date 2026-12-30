@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"strings"
 
 	"github.com/egoist/mygo/plugins/sqlite"
@@ -71,6 +72,13 @@ func (s *Store) CloseReplicas(hostID, threadID string) {
 		s.closedReplicas = make(map[[2]string]bool)
 	}
 	s.closedReplicas[[2]string{hostID, threadID}] = true
+}
+
+// OpenReplicas lets the threads of a host be copied again.
+func (s *Store) OpenReplicas(hostID string) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	maps.DeleteFunc(s.closedReplicas, func(k [2]string, _ bool) bool { return k[0] == hostID })
 }
 
 // replicaClosed reports whether CloseReplicas covers a thread. The caller holds writeMu.

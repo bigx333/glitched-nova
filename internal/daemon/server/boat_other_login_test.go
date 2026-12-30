@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/plugins/sqlite"
+
 	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/daemon/sandbox"
 	"glitched-nova/internal/daemon/server"
@@ -364,7 +366,7 @@ func TestRemoveOldSandboxThatBoatNoLongerHas(t *testing.T) {
 	t.Parallel()
 	h := newLoginHub(t)
 	th := h.thread("Chat", 3)
-	if h.preview().OtherLogin { // This also copies the chat.
+	if h.preview().OnlyRemove { // This also copies the chat.
 		t.Fatal("ann can delete her own sandbox")
 	}
 	project, err := h.cli.ProjectCreate(h.ctx, protocol.ProjectCreateParams{HostID: h.hostID, Name: "Repo", RootPath: t.TempDir()})
@@ -386,7 +388,7 @@ func TestRemoveOldSandboxThatBoatNoLongerHas(t *testing.T) {
 	if _, err := h.cli.HostDisconnect(h.ctx, h.hostID); err != nil {
 		t.Fatal(err)
 	}
-	if p := h.preview(); !p.OtherLogin || p.MadeWith != "" || p.KeptThreads != 2 {
+	if p := h.preview(); !p.OnlyRemove || p.MadeWith != "" || p.KeptThreads != 2 {
 		t.Fatalf("preview = %+v", p)
 	}
 	if err := h.remove(); err != nil {
@@ -412,7 +414,7 @@ func TestRemovedSandboxOfAnotherLoginStaysAway(t *testing.T) {
 		t.Fatal("removed a sandbox while nobody knows who is signed in")
 	}
 	h.boat.offline.Store(false)
-	if p := h.preview(); !p.OtherLogin || p.MadeWith != "ann" {
+	if p := h.preview(); !p.OnlyRemove || p.MadeWith != "ann" {
 		t.Fatalf("preview = %+v", p)
 	}
 	h.say(th.ID, 2, 5) // The hub hasn't seen these when the user confirms.
@@ -426,4 +428,90 @@ func TestRemovedSandboxOfAnotherLoginStaysAway(t *testing.T) {
 	h.look()
 	h.wantRemoved()
 	h.wantKept(th.ID, 5)
+}
+
+func TestRemovalKeepsWhatTheMachineLacks(t *testing.T) {
+	t.Parallel()
+	h := newLoginHub(t)
+	shorter, deleted := h.thread("Shorter", 3), h.thread("Deleted", 2)
+	if p := h.preview(); p.KeptThreads != 2 { // This also copies the chats.
+		t.Fatalf("preview = %+v", p)
+	}
+	if _, err := h.peer.Store().WriteTx(h.ctx, []sqlite.Statement{{SQL: `DELETE FROM messages WHERE thread_id = ? AND text = 'message 1'`, Args: []any{shorter.ID}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.peer.Store().DeleteThread(h.ctx, deleted.ID); err != nil {
+		t.Fatal(err)
+	}
+	h.signIn("bob")
+	if p := h.preview(); !p.OnlyRemove || p.Copy != protocol.SandboxCopyCurrent || p.KeptThreads != 2 {
+		t.Fatalf("preview = %+v", p)
+	}
+	if err := h.remove(); err != nil {
+		t.Fatal(err)
+	}
+	h.wantRemoved()
+	h.wantKept(shorter.ID, 3)
+	h.wantKept(deleted.ID, 2)
+}
+
+func TestSandboxGoneForItsMakerIsOnlyRemoved(t *testing.T) {
+	t.Parallel()
+	h := newLoginHub(t)
+	th := h.thread("Chat", 2)
+	h.preview()
+	h.adapter.vanish(h.sbID)
+	if p := h.preview(); !p.OnlyRemove || p.Copy != protocol.SandboxCopyGone || p.KeptThreads != 1 {
+		t.Fatalf("preview = %+v", p)
+	}
+	if err := h.remove(); err != nil {
+		t.Fatal(err)
+	}
+	h.wantRemoved()
+	h.wantKept(th.ID, 2)
+}
+
+func TestRemovalChecksForCaptainsAfterItsCopy(t *testing.T) {
+	t.Parallel()
+	h := newLoginHub(t)
+	project, err := h.cli.ProjectCreate(h.ctx, protocol.ProjectCreateParams{HostID: h.hostID, Name: "Repo", RootPath: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.cli.CaptainCreate(h.ctx, protocol.CaptainCreateParams{HostID: h.hostID, ProjectID: project.ID, Title: "Atlas"}); err != nil {
+		t.Fatal(err)
+	}
+	h.signIn("bob")
+	if _, err := h.cli.HostDisconnect(h.ctx, h.hostID); err != nil {
+		t.Fatal(err)
+	}
+	// The copy connects the machine, which shows that the Captain still runs.
+	if err := h.remove(); err == nil || !strings.Contains(err.Error(), "Atlas") {
+		t.Fatalf("removing a machine that turns out to be up = %v", err)
+	}
+	if _, err := h.hub.Store().GetHost(h.ctx, h.hostID); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestSandboxThatComesBackIsCopiedAgain(t *testing.T) {
+	t.Parallel()
+	h := newLoginHub(t)
+	h.thread("Chat", 2)
+	h.preview()
+	h.signIn("bob")
+	if err := h.remove(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.cli.HostForgetDeleted(h.ctx, h.hostID); err != nil {
+		t.Fatal(err)
+	}
+	h.signIn(boatMaker)
+	h.look()
+	if _, err := h.cli.HostConnect(h.ctx, h.hostID); err != nil {
+		t.Fatal(err)
+	}
+	if p := h.preview(); p.Copy != protocol.SandboxCopyCurrent || p.KeptThreads != 1 {
+		t.Fatalf("preview = %+v", p)
+	}
 }

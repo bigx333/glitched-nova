@@ -334,7 +334,7 @@ type otherLoginBackend struct {
 
 func (b otherLoginBackend) Call(ctx context.Context, method string, params, result any) error {
 	if p, ok := result.(*protocol.SandboxDeletePreview); ok {
-		*p = protocol.SandboxDeletePreview{Copy: protocol.SandboxCopyFailed, KeptThreads: 3, OtherLogin: true, MadeWith: b.madeWith}
+		*p = protocol.SandboxDeletePreview{Copy: protocol.SandboxCopyFailed, KeptThreads: 3, ShortenedThreads: 1, OnlyRemove: true, MadeWith: b.madeWith}
 		return nil
 	}
 	return b.galleryBackend.Call(ctx, method, params, result)

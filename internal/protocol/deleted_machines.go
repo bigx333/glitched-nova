@@ -51,10 +51,10 @@ type SandboxDeletePreview struct {
 	ShortenedThreads int `json:"shortenedThreads,omitempty"`
 	// WorkingThreads counts the chats with a turn running now.
 	WorkingThreads int `json:"workingThreads,omitempty"`
-	// OtherLogin is set if the login of the provider that is signed in can't
-	// delete the sandbox, nor say whether it still exists. MadeWith names the
-	// login that can, if known.
-	OtherLogin bool   `json:"otherLogin,omitempty"`
+	// OnlyRemove is set if the sandbox can only be removed from Nova: it is gone,
+	// or the login of the provider that is signed in can't delete it, nor say
+	// whether it still exists. MadeWith names the login that can, if known.
+	OnlyRemove bool   `json:"onlyRemove,omitempty"`
 	MadeWith   string `json:"madeWith,omitempty"`
 }
 
@@ -98,9 +98,12 @@ func (p SandboxDeletePreview) Consequences() string {
 	return strings.Join(out, "\n\n")
 }
 
-// RemovalConsequences says what removing a sandbox of another login from Nova
-// does, and what it leaves.
+// RemovalConsequences says what removing a sandbox from Nova alone does, and
+// what it leaves.
 func (p SandboxDeletePreview) RemovalConsequences() string {
+	if p.Copy == SandboxCopyGone {
+		return strings.TrimSpace(p.Consequences())
+	}
 	out := []string{"Nova can't delete this sandbox at boat.dev, because it isn't signed in to the account that made it, or the sandbox is already gone there."}
 	if p.MadeWith != "" {
 		out[0] = fmt.Sprintf("Nova can't delete this sandbox at boat.dev, because it isn't signed in to the account that made it. To delete it, sign in as %s first.", p.MadeWith)
@@ -108,11 +111,12 @@ func (p SandboxDeletePreview) RemovalConsequences() string {
 	out = append(out, "This only removes it from Nova. Nothing is deleted at boat.dev: if the machine still exists there, it keeps running and may cost money.")
 	kept := p.kept()
 	if p.MayLoseMessages() {
-		kept = strings.TrimSpace(kept + " Messages that Nova has no copy of stay only on the machine.")
+		kept += " Messages that Nova has no copy of stay only on the machine."
 	}
-	if kept != "" {
-		out = append(out, kept)
+	if p.ShortenedThreads > 0 {
+		kept += fmt.Sprintf(" Of %s, only the newest messages are kept.", countChats(p.ShortenedThreads, "", ""))
 	}
+	out = append(out, strings.TrimSpace(kept+" Files and images that are only on the machine stay there."))
 	return strings.Join(out, "\n\n")
 }
 

@@ -110,7 +110,7 @@ func TestDeleteSandboxSaysWhatIsLost(t *testing.T) {
 }
 
 func TestSandboxOfAnotherLoginIsOnlyRemovedFromNova(t *testing.T) {
-	be := &deletingBackend{preview: protocol.SandboxDeletePreview{Name: "blue-box", Copy: protocol.SandboxCopyFailed, KeptThreads: 2, OtherLogin: true}}
+	be := &deletingBackend{preview: protocol.SandboxDeletePreview{Name: "blue-box", Copy: protocol.SandboxCopyFailed, KeptThreads: 2, ShortenedThreads: 1, OnlyRemove: true}}
 	st := NewAppState(be)
 	sb := protocol.SandboxInstance{ID: "sb", HostID: "h"}
 	for madeWith, want := range map[string]string{"": "already gone there", "ann": "sign in as ann first"} {
@@ -124,7 +124,7 @@ func TestSandboxOfAnotherLoginIsOnlyRemovedFromNova(t *testing.T) {
 			t.Fatal("removed it without asking")
 		}
 		asked := confirm(t, st)
-		for _, w := range []string{`Remove "blue-box" from Nova?`, "isn't signed in to the account", want, "Nothing is deleted at boat.dev", "keeps running and may cost money", "2 chats stay in Nova", "no copy of"} {
+		for _, w := range []string{`Remove "blue-box" from Nova?`, "isn't signed in to the account", want, "Nothing is deleted at boat.dev", "keeps running and may cost money", "2 chats stay in Nova", "no copy of", "Of 1 chat, only the newest messages are kept", "Files and images that are only on the machine stay there"} {
 			if !strings.Contains(asked, w) {
 				t.Errorf("%q does not mention %q", asked, w)
 			}
@@ -169,5 +169,18 @@ func TestThreadsOfADeletedMachineAreMarked(t *testing.T) {
 	st.ForgetDeletedMachine("h")
 	if slices.ContainsFunc(st.Threads, func(th protocol.Thread) bool { return th.ID == "kept" }) || len(st.DeletedMachines) != 0 {
 		t.Errorf("left: %+v %+v", st.Threads, st.DeletedMachines)
+	}
+}
+
+func TestSandboxThatIsGoneIsOnlyRemovedFromNova(t *testing.T) {
+	be := &deletingBackend{preview: protocol.SandboxDeletePreview{Name: "blue-box", Copy: protocol.SandboxCopyGone, KeptThreads: 2, OnlyRemove: true}}
+	st := NewAppState(be)
+	st.DeleteSandbox(runNow, protocol.SandboxInstance{ID: "sb", HostID: "h"}, "blue-box", func(error) {})
+	asked := confirm(t, st)
+	if !strings.Contains(asked, "no longer exists") || !strings.Contains(asked, "2 chats stay in Nova") || strings.Contains(asked, "cost") || strings.Contains(asked, "sign") {
+		t.Errorf("asked %q", asked)
+	}
+	if len(be.sandboxes) != 0 || len(be.removed) != 1 {
+		t.Errorf("deleted %+v, removed %+v", be.sandboxes, be.removed)
 	}
 }

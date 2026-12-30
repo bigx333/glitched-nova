@@ -110,8 +110,8 @@ func (s *AppState) ConfirmSandboxDeletes(what string, ask []protocol.SandboxDele
 }
 
 // DeleteSandbox has the hub copy the chats of a sandbox, says what deleting it
-// destroys, and deletes it if the user agrees. One that another login of its
-// provider made can only be removed from Nova.
+// destroys, and deletes it if the user agrees. One that is gone, or that another
+// login of its provider made, can only be removed from Nova.
 func (s *AppState) DeleteSandbox(run RunCall, sb protocol.SandboxInstance, name string, done func(err error)) {
 	target := protocol.SandboxActionParams{ProviderID: sb.ProviderID, SandboxID: sb.ID, HostID: sb.HostID}
 	var preview protocol.SandboxDeletePreview
@@ -136,7 +136,7 @@ func (s *AppState) DeleteSandbox(run RunCall, sb protocol.SandboxInstance, name 
 			done(err)
 			return
 		}
-		if preview.OtherLogin {
+		if preview.OnlyRemove {
 			s.Confirm(fmt.Sprintf("Remove %q from Nova?", name), preview.RemovalConsequences(), "Remove from Nova", func() {
 				run(SandboxDeleteTimeout, func(ctx context.Context) error {
 					return s.Backend.Call(ctx, protocol.MethodHostRemove, protocol.HostRemoveParams{ID: sb.HostID, KeepChats: true}, nil)
