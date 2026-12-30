@@ -143,7 +143,8 @@ func (s Setup) writeSystemConfig(lookup func(string) (string, bool)) error {
 	if machine != "" && slices.Contains([]string{"", "0", "false", "no", "off"}, strings.ToLower(off)) {
 		want += "\tpath = " + gitQuote(machine) + "\n"
 	}
-	const end = "# Below is what \"git config --system\" added.\n"
+	// Git adds an include to the last such section.
+	const end = "# Below is what \"git config --system\" added.\n[include]\n"
 	old, _ := os.ReadFile(s.systemConfig())
 	_, added, _ := strings.Cut(string(old), end)
 	return writeFile(s.systemConfig(), want+end+added, 0o644)

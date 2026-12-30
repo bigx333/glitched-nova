@@ -98,17 +98,24 @@ func TestMachineConfigIsTurnedOffLater(t *testing.T) {
 		t.Fatal(err)
 	}
 	env := f.environ(t, nil)
+	more := filepath.Join(t.TempDir(), "more")
+	if err := os.WriteFile(more, []byte("[core]\n\tabbrev = 9\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, env, "", "", "config", "--system", "--add", "include.path", more)
+	runGit(t, env, "", "", "config", "--system", "init.defaultBranch", "trunk")
 	for _, c := range []struct{ system, want string }{{machine, "machine@example.com"}, {"", ready.Email}, {machine, "machine@example.com"}} {
-		if err := f.Prepare(func(k string) (string, bool) { return map[string]string{"GIT_CONFIG_SYSTEM": c.system}[k], k == "GIT_CONFIG_SYSTEM" }); err != nil {
+		if err := f.Prepare(func(k string) (string, bool) {
+			return map[string]string{"GIT_CONFIG_SYSTEM": c.system}[k], k == "GIT_CONFIG_SYSTEM"
+		}); err != nil {
 			t.Fatal(err)
 		}
 		if got := runGit(t, env, "", "", "config", "user.email"); got != c.want {
 			t.Errorf("with %q: %s, want %s", c.system, got, c.want)
 		}
-		runGit(t, env, "", "", "config", "--system", "core.abbrev", "9")
-	}
-	if got := runGit(t, env, "", "", "config", "--get-all", "core.abbrev"); got != "9" {
-		t.Errorf("the added setting is %q", got)
+		if got := runGit(t, env, "", "", "config", "--get-regexp", "^(core.abbrev|init.defaultbranch)$"); got != "core.abbrev 9\ninit.defaultbranch trunk" {
+			t.Errorf("with %q, what was added is %q", c.system, got)
+		}
 	}
 }
 
