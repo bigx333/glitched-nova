@@ -116,7 +116,8 @@ func (kl *KeyedLock) Lock(key string) func() {
 	}
 }
 
-// Waiting returns how many calls of Lock wait for key.
+// Waiting returns how many calls of Lock wait for key. The count is only right
+// while the caller holds key.
 func (kl *KeyedLock) Waiting(key string) int {
 	kl.mu.Lock()
 	defer kl.mu.Unlock()
