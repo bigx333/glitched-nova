@@ -101,6 +101,7 @@ type Shell struct {
 	DraftHostID             string
 	DraftProjectID          string
 	DraftWork               WorkPick
+	starterPrompt           string // that a starter put into the composer last
 	gitAsked                projectFolder // that Git is being asked about
 	gitQuestion             int           // counts the times it was
 	gitFolder               projectFolder // that projectGit is of
@@ -2115,7 +2116,7 @@ func refreshAll(st *state.AppState, s *Shell) {
 			st.SyncPendingThreadFlags()
 		}
 		if gotProjects {
-			st.Projects = projectsRes.Projects
+			st.Projects, st.ProjectsListed = projectsRes.Projects, true
 		}
 		if gotCaptains {
 			st.Captains = captainsRes.Captains

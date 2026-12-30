@@ -74,6 +74,10 @@ func TestPhoneStartersFillTheComposer(t *testing.T) {
 	if want := starters[3].Prompt + "\n\nMine"; sh.DraftText != want {
 		t.Errorf("over a text of the user: %q", sh.DraftText)
 	}
+	tap(1)
+	if want := starters[1].Prompt + "\n\nMine"; sh.DraftText != want {
+		t.Errorf("another starter over a text of the user: %q", sh.DraftText)
+	}
 	if len(be.created) != 0 {
 		t.Errorf("a starter sent %+v", be.created)
 	}
@@ -89,8 +93,21 @@ func TestPhoneJumpsBackIn(t *testing.T) {
 	if sh.ActiveTab != TabInbox || sh.ComposingNew || tt.HasText("Jump back in") {
 		t.Errorf("tab %d, texts %q", sh.ActiveTab, tt.Texts())
 	}
+	st.Issues = []protocol.Issue{{ID: "i", Code: "NOVA-3", ProjectID: "proj-1", Title: "High"}}
+	sh.issues.open.Set("i")
 	sh.startNewThread(st)
 	advanceFrames(tt, time.Second)
+	pressRow(t, tt, "View all threads")
+	if sh.issues.open.Peek() != "" || !tt.HasText("Inbox") {
+		t.Errorf("shows the issue again: %q", tt.Texts())
+	}
+
+	tt.Resize(320, 568)
+	sh.startNewThread(st)
+	advanceFrames(tt, time.Second)
+	tt.Scroll(ui.Point{X: 160, Y: 200}, 0, 2000)
+	advanceFrames(tt, time.Second)
+	left := sh.ChatScroll.Y()
 	for _, a := range tt.AccessAll() {
 		if strings.HasPrefix(a.Name, threadDisplayTitle(recent[0])+", ") {
 			pressRow(t, tt, a.Name)
@@ -103,19 +120,24 @@ func TestPhoneJumpsBackIn(t *testing.T) {
 	if tt.HasText("Jump back in") {
 		t.Error("a thread shows suggestions")
 	}
+	back(tt)
+	advanceFrames(tt, time.Second)
+	if got := sh.ChatScroll.Y(); left == 0 || got != left || !sh.ComposingNew {
+		t.Errorf("back at %v, left at %v", got, left)
+	}
 }
 
 func TestPhoneGetsStarted(t *testing.T) {
 	_, st, sh, tt := newChatPhone(t)
 	st.Projects, st.Threads = nil, nil
-	st.Connection = state.ConnDisconnected
-	st.Touch(state.DomainData, state.DomainThreads, state.DomainConnection)
+	sh.DraftHostID, sh.DraftProjectID = "host-boat-1", ""
+	st.Touch(state.DomainData, state.DomainThreads)
 	advanceFrames(tt, time.Second)
 	if tt.HasText("Get started") {
 		t.Error("says what is missing before the hub has answered")
 	}
-	st.Connection = state.ConnConnected
-	st.Touch(state.DomainConnection)
+	st.ProjectsListed = true
+	st.Touch(state.DomainData)
 	advanceFrames(tt, time.Second)
 	if !tt.HasText("Get started") || !tt.HasText("0 of 3") || tt.HasText("Explain this codebase") {
 		t.Fatalf("texts %q", tt.Texts())
@@ -125,8 +147,8 @@ func TestPhoneGetsStarted(t *testing.T) {
 		t.Error("the composer has no focus")
 	}
 	pressRow(t, tt, "Add a project, Point Nova at a folder or a git repository")
-	if !sh.ProjectSheetOpen {
-		t.Error("no sheet to add a project")
+	if !sh.ProjectSheetOpen || sh.addingProject || sh.DraftHostID != "host-boat-1" {
+		t.Errorf("no sheet to add a project to the chat's machine, %q", sh.DraftHostID)
 	}
 	sh.ProjectSheetOpen = false
 	sh.projectSheetSig.Set(false)
@@ -134,6 +156,24 @@ func TestPhoneGetsStarted(t *testing.T) {
 	pressRow(t, tt, "Connect a provider, Sign in to a coding agent CLI")
 	if sh.Page.Key != settingsPage("models") {
 		t.Errorf("opened %+v", sh.Page)
+	}
+}
+
+// Without a project, the starters are about the first one, as on the desktop, and
+// put the chat into it.
+func TestPhoneStarterPicksItsProject(t *testing.T) {
+	_, st, sh, tt := newChatPhone(t)
+	sh.DraftProjectID = ""
+	sh.touch()
+	advanceFrames(tt, time.Second)
+	starters := thread.HomeStarters(st, &st.Projects[0])
+	press(t, tt, starterRow(starters[0]))
+	if sh.DraftProjectID != "" {
+		t.Errorf("continuing a thread picks %q", sh.DraftProjectID)
+	}
+	pressRow(t, tt, starterRow(starters[len(starters)-1]))
+	if p := sh.newThreadParams(st); p.ProjectID != "proj-1" || sh.DraftText != starters[len(starters)-1].Prompt {
+		t.Errorf("starts %+v with %q", p, sh.DraftText)
 	}
 }
 
