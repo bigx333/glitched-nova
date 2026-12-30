@@ -197,12 +197,20 @@ func TestSearchButtonFitsEveryTab(t *testing.T) {
 	th, _ := chatThread(st, "n3")
 	th.Kind = protocol.ThreadKindCaptain
 	sh.LastThreadID = "n3"
+	st.ActiveHub.Name = "a-hub-with-a-rather-long-name"
 	st.CLIUpdates = []protocol.CLIUpdateStatus{{Provider: "claude", Installed: "2.1.0", Latest: "2.2.0", Available: true, Checked: time.Now()}}
 	st.Touch(state.DomainData, state.DomainThreads)
 	tt.Resize(320, 844)
 	for _, tab := range []int{TabInbox, TabChat, TabAgents, TabIssues, TabMore} {
 		sh.openTab(tab)
 		advanceFrames(tt, 300*time.Millisecond)
+		title, least := []string{"Inbox", "Chat 3", "Agents", "Issues", "More"}[tab], float32(40)
+		if tab == TabChat {
+			least = 24 // between six buttons
+		}
+		if r := findRect(t, tt, title); r.W < least {
+			t.Errorf("tab %d: the title is at %+v", tab, r)
+		}
 		labels := []string{"Search", "CLI updates icon"}
 		if tab == TabChat {
 			labels = append(labels, "Thread menu", "New thread")
@@ -212,5 +220,75 @@ func TestSearchButtonFitsEveryTab(t *testing.T) {
 				t.Errorf("tab %d: %q is at %+v", tab, label, r)
 			}
 		}
+	}
+}
+
+// Next goes on from the chat that the search was opened over.
+func TestSearchJumpsToTheNextWaitingThread(t *testing.T) {
+	st, sh, tt := searchPhone(t)
+	for _, id := range []string{"n3", "n5"} {
+		th, _ := chatThread(st, id)
+		th.Status = protocol.ThreadStatusWaiting
+	}
+	st.Touch(state.DomainThreads)
+	first := st.NextAttentionThreadID("")
+	sh.LastThreadID = first
+	sh.openTab(TabChat)
+	advanceFrames(tt, 300*time.Millisecond)
+	search(t, tt, "> jump")
+	want := st.NextAttentionThreadID(first)
+	items := shell.PaletteItems(st, "> jump", func(shell.PaletteItem) bool { return true })
+	tapByLabel(t, tt, items[0].Title+", "+items[0].Subtitle)
+	advanceFrames(tt, 300*time.Millisecond)
+	if want == first || sh.ActiveThreadID != want {
+		t.Fatalf("from %q to %q, want %q", first, sh.ActiveThreadID, want)
+	}
+}
+
+// The mode is saved without the desktop's sidebar, which the phone doesn't know.
+func TestSearchTogglesTheModeAlone(t *testing.T) {
+	st, _, tt := searchPhone(t)
+	st.SetThemeMode("dark")
+	st.Preferences.SidebarOpen, st.Sidebar.Open = false, true
+	search(t, tt, "> toggle light")
+	tapByLabel(t, tt, "Toggle Light / Dark Mode")
+	tt.Frame()
+	if st.Preferences.ThemeMode != "light" || st.DarkMode || st.Preferences.SidebarOpen {
+		t.Fatalf("saved %+v", st.Preferences)
+	}
+}
+
+// Back to a search of the last hub starts anew, at the top.
+func TestSearchStartsAnewOnAnotherHub(t *testing.T) {
+	st, sh, tt := searchPhone(t)
+	search(t, tt, "Chat")
+	sh.scroll.ScrollTo(0, 400)
+	advanceFrames(tt, 300*time.Millisecond)
+	sh.OpenMachines()
+	advanceFrames(tt, 300*time.Millisecond)
+	threads := slices.Clone(st.Threads)
+	st.ResetForHubSwitch()
+	st.Threads = threads
+	st.Touch(state.DomainConnection, state.DomainData, state.DomainThreads)
+	advanceFrames(tt, 300*time.Millisecond)
+	back(tt)
+	if sh.Page.Key == searchPage && (query(sh) != "" || sh.scroll.Y() != 0) || len(sh.trail) > 1 {
+		t.Fatalf("back on %+v with %q at %v", sh.Page, query(sh), sh.scroll.Y())
+	}
+	if sh.Page.Key != searchPage {
+		t.Fatalf("back led to %+v", sh.Page)
+	}
+}
+
+// Pull requests are found without a visit to their page first.
+func TestSearchListsThePullRequests(t *testing.T) {
+	st, _, tt := navPhone(t)
+	id := st.Projects[0].ID
+	if sync := st.ProjectPullsSync(id); sync.Loading || !sync.FetchedAt.IsZero() || sync.Err != nil {
+		t.Fatalf("already asked: %+v", sync)
+	}
+	search(t, tt, "wombat")
+	if sync := st.ProjectPullsSync(id); !sync.Loading && sync.FetchedAt.IsZero() && sync.Err == nil {
+		t.Fatal("the hub was not asked for them")
 	}
 }

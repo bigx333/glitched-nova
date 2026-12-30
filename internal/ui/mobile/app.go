@@ -951,16 +951,22 @@ func renderTopLevelShell(st *state.AppState, s *Shell) {
 	}
 	navBar("mobile-top-header", titleFn, func() {
 		ui.Show(func() bool { return s.chatOnTab(st) }, func() {
-			Button("mobile-chat-new-btn", ButtonSpec{
-				Variant:     ButtonGhost,
-				Compact:     true,
-				Icon:        "square.and.pencil",
-				Label:       "New",
-				AccessLabel: "New thread",
-			}).OnClick(func() {
-				mygo.Haptics.Selection()
-				s.LastThreadID = ""
-				s.touch()
+			ui.DynamicOn(func() bool { return bar.Get().Width < 360 }, func(narrow bool) {
+				label := "New"
+				if narrow {
+					label = ""
+				}
+				Button("mobile-chat-new-btn", ButtonSpec{
+					Variant:     ButtonGhost,
+					Compact:     true,
+					Icon:        "square.and.pencil",
+					Label:       label,
+					AccessLabel: "New thread",
+				}).OnClick(func() {
+					mygo.Haptics.Selection()
+					s.LastThreadID = ""
+					s.touch()
+				})
 			})
 		}, func() {
 			ui.Show(onPage, func() { backButton(st, s, "mobile-page-back") }, func() {
@@ -1149,6 +1155,9 @@ func (s *Shell) chatOnTab(st *state.AppState) bool {
 // renderHubStatusPill builds the hub status in the nav bar: a state dot and
 // the hub name, with no outline and no fill.
 func renderHubStatusPill(st *state.AppState, s *Shell) {
+	bar := ui.Current().Size()
+	// What the title of a tab and the buttons beside the name leave of it.
+	nameMax := func() float32 { return min(navSideMax, bar.Get().Width-252) }
 	labelFn := func() string {
 		_ = st.Track(state.DomainConnection, state.DomainData)
 		return st.ActiveHubLabel()
@@ -1184,7 +1193,7 @@ func renderHubStatusPill(st *state.AppState, s *Shell) {
 			LabelBind(Meta, labelFn, style.Color{}).Style(
 				style.TextColor(func() style.Color { return theme.Current().TextSecondary }),
 				style.SingleLine(true),
-				style.MaxWidth(navSideMax),
+				style.MaxWidth(nameMax),
 			)
 		})
 	})

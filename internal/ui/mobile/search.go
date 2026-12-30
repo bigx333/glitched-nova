@@ -10,6 +10,7 @@ import (
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"glitched-nova/internal/ui/pulls"
 	"glitched-nova/internal/ui/shell"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
@@ -77,7 +78,11 @@ func (s *Shell) resultOpener(st *state.AppState, it shell.PaletteItem) func() {
 	switch it.ID {
 	case "act-next-needs-you":
 		return func() {
-			if id := st.NextAttentionThreadID(""); id != "" {
+			from := "" // the chat that the search was opened from
+			if n := len(s.trail); n > 0 {
+				from = cmp.Or(s.trail[n-1].thread, s.trail[n-1].last)
+			}
+			if id := st.NextAttentionThreadID(from); id != "" {
 				s.openNeedsYou(st, id)
 			} else {
 				s.setNeedsYouSheet(true) // it says that nothing does
@@ -92,7 +97,14 @@ func (s *Shell) resultOpener(st *state.AppState, it shell.PaletteItem) func() {
 			s.projectSheetSig.Set(true)
 		}
 	case "act-toggle-theme":
-		return it.Run
+		return func() { // not the desktop's, which saves its sidebar too
+			mode := "dark"
+			if st.DarkMode {
+				mode = "light"
+			}
+			st.SetThemeMode(mode)
+			st.SavePreferences(st.Preferences)
+		}
 	}
 	switch r := it.Route; r.Kind {
 	case state.RouteThread:
@@ -134,6 +146,7 @@ func renderSearchPage(st *state.AppState, s *Shell, _ string) {
 		_ = st.Track(state.DomainData, state.DomainThreads, state.DomainNav, state.DomainConnection)
 		return shell.PaletteItems(st, se.query.Get(), func(it shell.PaletteItem) bool { return s.resultOpener(st, it) != nil })
 	}, shell.SamePaletteItems)
+	pulls.KeepListed(st)
 	last := se.query.Peek()
 	ui.Watch(se.query.Get, func(q, _ string) {
 		if q != last { // and not on the way back to these results
