@@ -3,6 +3,7 @@ package state
 import (
 	"cmp"
 	"context"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -135,18 +136,31 @@ func (s *AppState) ProjectPlace(p protocol.Project) string {
 	return machine + " · " + where
 }
 
-// folderOrRepo is a project's folder, or the owner/name of its repository. The
-// address isn't for showing: it can have a password in it.
+// folderOrRepo is a project's folder, or the owner/name of its repository.
 func folderOrRepo(p protocol.Project) string {
-	if folder := strings.Trim(p.RootPath, "/"); folder != "" {
-		return folder
-	}
-	parts := strings.Split(NormalizeRepoRef(ProjectCloneURL(p)), "/")
-	repo := strings.Join(parts[max(0, len(parts)-2):], "/")
-	if strings.Contains(repo, "@") {
+	return cmp.Or(strings.Trim(p.RootPath, "/"), repoInAddress(ProjectCloneURL(p)))
+}
+
+// repoInAddress is the end of the path in a repository's address, or "". The rest
+// isn't for showing, as it can have a password in it, and neither is a path that
+// may be a part of one.
+func repoInAddress(address string) string {
+	_, path, short := strings.Cut(address, ":")
+	if strings.Contains(address, "://") {
+		u, err := url.Parse(address)
+		if err != nil || strings.Contains(u.RawQuery+u.Fragment, "@") {
+			return ""
+		}
+		path = u.Path
+	} else if !short {
 		return ""
 	}
-	return repo
+	path = strings.TrimSuffix(strings.Trim(path, "/"), ".git")
+	parts := strings.Split(path, "/")
+	if len(parts) < 2 || slices.Contains(parts, "") || strings.ContainsAny(path, "@?#:") {
+		return ""
+	}
+	return strings.Join(parts[len(parts)-2:], "/")
 }
 
 // ProjectLabel names a project on one line, with its ProjectPlace.

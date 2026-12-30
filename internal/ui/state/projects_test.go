@@ -122,7 +122,7 @@ func TestProjectsOfOneNameSayWhereTheyAre(t *testing.T) {
 		{ID: "nova4", Name: "nova", RepoIdentity: "root:abc"},
 		{ID: "proj_app111111", Name: "app", RepoIdentity: "https://me:secret@github.com/o/app.git"},
 		{ID: "proj_app222222", Name: "app", RepoIdentity: "https://me:secret@github.com/o/app.git"},
-		{ID: "app3", Name: "app", RepoIdentity: "https://me:sec/ret@github.com/o/other.git"},
+		{ID: "app3", Name: "app", RepoIdentity: "o/other"},
 		{ID: "app4", Name: "app", RootPath: "/home/o/other"},
 		{ID: "app5", Name: "app", HostID: "b", RootPath: "/srv/o/app"},
 		{ID: "there", Name: "there", HostID: "b", RootPath: "/srv/there"},
@@ -152,5 +152,37 @@ func TestProjectsOfOneNameSayWhereTheyAre(t *testing.T) {
 		if p.ID == "swarm" && s.ProjectPlace(p) != "" {
 			t.Errorf("the hub's project is %q in the list of a machine with a copy", s.ProjectLabel(p))
 		}
+	}
+}
+
+func TestARepositorysNameHasNothingElseOfItsAddress(t *testing.T) {
+	for address, want := range map[string]string{
+		"https://github.com/o/App.git":               "o/App",
+		"https://me:secret@example.com:8443/a/b/c/":  "b/c",
+		"ssh://git@example.com/o/r.git":              "o/r",
+		"git@example.com:o/r.git":                    "o/r",
+		"https://example.com/o/r.git?token=se/cr/et": "o/r",
+		"https://example.com/o/r#se/cr/et":           "o/r",
+		"https://example.com?token=se/cr/et":         "",
+		"https://example.com/?token=se/cr/et":        "",
+		"https://example.com#se/cr/et":               "",
+		"https://example.com/r":                      "",
+		"https://me:se/cr/et@example.com/o/r":        "",
+		"https://me:1/se/cr@example.com/o/r":         "",
+		"https://me:1/se/cr?et@example.com/o/r":      "",
+		"https://me:1/se/cr#et@example.com/o/r":      "",
+		"https://example.com/se%40cr/et":             "",
+		"git@example.com:r?token=se/cr/et":           "",
+		"git@example.com/se/cr":                      "",
+		"":                                           "",
+	} {
+		if got := repoInAddress(address); got != want {
+			t.Errorf("%q gives %q, want %q", address, got, want)
+		}
+	}
+	s := NewAppState(nil)
+	s.Projects = []protocol.Project{{ID: "one", Name: "app", RepoIdentity: "https://example.com?token=se/cr/et"}, {ID: "two", Name: "app"}}
+	if got := s.ProjectLabel(s.Projects[0]); !strings.HasSuffix(got, " · one") || strings.Contains(got, "cr") {
+		t.Errorf("the label is %q", got)
 	}
 }
