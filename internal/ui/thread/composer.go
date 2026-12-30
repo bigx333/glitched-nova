@@ -1153,18 +1153,7 @@ func renderQueuedImages(c *ui.Context, st *state.AppState, threadID string, qm p
 	})
 }
 
-// queuedPreview is a queued message in one line: its attachments' names if it
-// has no text.
-func queuedPreview(qm protocol.QueuedMessage) string {
-	if text := strings.TrimSpace(linkedMessagePreview(qm.Text)); text != "" {
-		return text
-	}
-	names := make([]string, len(qm.Attachments))
-	for i, a := range qm.Attachments {
-		names[i] = a.Filename
-	}
-	return strings.Join(names, ", ")
-}
+func queuedPreview(qm protocol.QueuedMessage) string { return MessagePreview(qm.Text, qm.Attachments) }
 
 func steerQueuedMessage(st *state.AppState, threadID string, qm protocol.QueuedMessage) {
 	if st != nil {
@@ -3719,7 +3708,7 @@ func renderComposerFooter(st *state.AppState, cs *composerState, threadID string
 									subLabel := hostMenuSubtitle(dst)
 									if dst.IsLocal || dst.Kind == protocol.HostKindLocal {
 										if st.IsRemoteHub() {
-											subLabel = "Active VPS hub"
+											subLabel = "Active hub"
 										} else {
 											subLabel = "This computer"
 										}

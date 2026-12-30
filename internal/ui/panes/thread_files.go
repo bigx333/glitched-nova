@@ -90,6 +90,20 @@ func readFile(st *state.AppState, threadID, hostID, root, path string) func(cont
 	}
 }
 
+// ReadAttachment returns a function that reads a file sent with a message. It
+// is used as ListFolder is.
+func ReadAttachment(st *state.AppState, threadID, id, name string) func(context.Context) (ThreadFile, error) {
+	hostID, root := ThreadFolder(st, threadID)
+	read := newPaneFileReader(st, threadID, state.PaneTab{Kind: state.PaneAttachment, Title: name, ResourceID: id}, hostID, root)
+	return func(ctx context.Context) (ThreadFile, error) {
+		res := read(ctx)
+		if errors.Is(res.err, protocol.ErrAttachmentUnavailable) {
+			return ThreadFile{}, errors.New(attachmentGone)
+		}
+		return ThreadFile{FileContent: res.fc}, res.err
+	}
+}
+
 // WrittenFile is how writing a file went.
 type WrittenFile struct {
 	Path   string

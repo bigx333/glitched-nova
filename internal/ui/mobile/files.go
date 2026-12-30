@@ -42,11 +42,15 @@ type fileAt struct {
 	file   bool
 	line   int       // to show in a file, from 1, or 0
 	from   [2]string // the host and folder of unsaved text; others are looked for
+
+	attachment string // the ID of a file sent with a message, whose name path is
 }
 
 func (a fileAt) id() string {
 	kind := "dir"
-	if a.file {
+	if a.attachment != "" {
+		kind = sentFile + a.attachment
+	} else if a.file {
 		kind = strconv.Itoa(a.line)
 	}
 	id := a.thread + ":" + kind + ":" + a.path
@@ -56,9 +60,14 @@ func (a fileAt) id() string {
 	return id
 }
 
+const sentFile = "sent-"
+
 func parseFileAt(id string) fileAt {
 	thread, rest, _ := strings.Cut(id, ":")
 	kind, p, _ := strings.Cut(rest, ":")
+	if sent, ok := strings.CutPrefix(kind, sentFile); ok {
+		return fileAt{thread: thread, path: p, file: true, attachment: sent}
+	}
 	p, place, _ := strings.Cut(p, "\x00")
 	host, root, _ := strings.Cut(place, "\x00")
 	line, err := strconv.Atoi(kind)
@@ -71,6 +80,11 @@ func (s *Shell) openFiles(threadID string) { s.openPage(filesPage, fileAt{thread
 // openFile shows a file of a thread, at a line if that isn't 0.
 func (s *Shell) openFile(threadID, p string, line int) {
 	s.openPage(filesPage, fileAt{thread: threadID, path: path.Clean(p), file: true, line: line}.id())
+}
+
+// openAttachment shows a file sent with a message of a thread.
+func (s *Shell) openAttachment(threadID string, a protocol.Attachment) {
+	s.openPage(filesPage, fileAt{thread: threadID, path: a.Filename, file: true, attachment: a.ID}.id())
 }
 
 // filesThread is the thread that a file named on the screen belongs to, or "".
@@ -181,8 +195,12 @@ func (s *Shell) openFileAt(st *state.AppState, id string) *openFile {
 }
 
 // place is where the item is read from: the files of its thread, wherever they are
-// now, or where a file was found.
+// now, or where a file was found. The hub has what was sent with a message, so
+// that has no place.
 func (f *openFile) place(st *state.AppState) (host, root string) {
+	if f.at.attachment != "" {
+		return "", ""
+	}
 	if f.placed {
 		return f.from[0], f.from[1]
 	}
@@ -219,7 +237,7 @@ func (f *openFile) follow(st *state.AppState) {
 func (f *openFile) read(st *state.AppState) {
 	f.reads++ // what was asked before doesn't count any more, also if nothing is asked now
 	host, root := f.place(st)
-	if root == "" || st.BoatHostStatus(host).DeferReads {
+	if f.at.attachment == "" && (root == "" || st.BoatHostStatus(host).DeferReads) {
 		f.loading.Set(false)
 		return
 	}
@@ -228,7 +246,12 @@ func (f *openFile) read(st *state.AppState) {
 	var entries []protocol.FileEntry
 	var file panes.ThreadFile
 	work := func(ctx context.Context) (err error) { return nil }
-	if f.at.file {
+	timeout := 30 * time.Second
+	if f.at.attachment != "" {
+		timeout = 2 * time.Minute // as it can have 16 MB
+		read := panes.ReadAttachment(st, f.at.thread, f.at.attachment, f.at.path)
+		work = func(ctx context.Context) (err error) { file, err = read(ctx); return err }
+	} else if f.at.file {
 		read := panes.ReadFile(st, f.at.thread, f.at.path)
 		if f.placed {
 			read = panes.ReadFileIn(st, host, root, f.at.path)
@@ -238,11 +261,15 @@ func (f *openFile) read(st *state.AppState) {
 		list := panes.ListFolder(st, f.at.thread, f.at.path)
 		work = func(ctx context.Context) (err error) { entries, err = list(ctx); return err }
 	}
-	runBackendWithTimeout(st, 30*time.Second, work, func(err error) {
+	runBackendWithTimeout(st, timeout, work, func(err error) {
 		if this != f.reads || epoch != st.HubEpoch() {
 			return
 		}
 		f.loading.Set(false)
+		if f.at.attachment != "" {
+			f.tookSent(file, err)
+			return
+		}
 		if f.at.file {
 			if err == nil && !f.placed {
 				f.from, f.crew, f.placed = [2]string{host, file.Root}, file.FromCrew, true
@@ -261,6 +288,18 @@ func (f *openFile) read(st *state.AppState) {
 		f.loaded.Set(true)
 		f.rev.Set(f.rev.Peek() + 1)
 	})
+}
+
+// tookSent takes over a file sent with a message, which can only be read.
+func (f *openFile) tookSent(file panes.ThreadFile, err error) {
+	if err != nil {
+		f.failed.Set(panes.FileErrText(err))
+		return
+	}
+	f.failed.Set("")
+	f.show(file, f.loaded.Peek())
+	f.loaded.Set(true)
+	f.rev.Set(f.rev.Peek() + 1)
 }
 
 // show takes over a file that was read. If it was read before, the text stays
@@ -314,7 +353,7 @@ func renderFilesPage(st *state.AppState, s *Shell, id string) {
 		host, root := f.place(st)
 		return source{host, root, st.BoatHostStatus(host).DeferReads, st.EventStreamSeq}
 	}
-	if at.file {
+	if at.file && at.attachment == "" {
 		f.edit = f.editParts(st, s)
 	}
 	ui.Watch(where, func(_, _ source) { f.follow(st) })
@@ -329,7 +368,7 @@ func renderFilesPage(st *state.AppState, s *Shell, id string) {
 			return shown{"empty", "folder", "This thread is gone", "It was deleted, or belongs to another hub."}
 		}
 		host, root := f.place(st)
-		if root == "" {
+		if root == "" && at.attachment == "" {
 			return shown{"empty", "folder", "No files", "This thread has no project folder."}
 		}
 		if f.loaded.Get() {
@@ -339,7 +378,7 @@ func renderFilesPage(st *state.AppState, s *Shell, id string) {
 		if at.path != "" {
 			name = path.Base(at.path)
 		}
-		if bs := st.BoatHostStatus(host); bs.DeferReads {
+		if bs := st.BoatHostStatus(host); bs.DeferReads && at.attachment == "" {
 			icon, title, detail := panes.AsleepText(bs, name)
 			return shown{"empty", icon, title, detail}
 		}
@@ -398,6 +437,8 @@ func filePlace(f *openFile) {
 		where := f.at.path
 		if f.edit != nil && f.edit.place != "" {
 			where = f.edit.place
+		} else if f.at.attachment != "" {
+			where = "Sent in this chat"
 		} else if !path.IsAbs(where) {
 			where = path.Join(filepath.Base(f.from[1]), where)
 		}

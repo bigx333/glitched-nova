@@ -59,7 +59,14 @@ func renderPullsPage(st *state.AppState, s *Shell, id string) {
 	if id, part, ok := strings.Cut(id, "?"); ok {
 		renderPullPlace(st, s, ps, id, part)
 	} else if id != "" {
-		renderPull(st, s, ps, id)
+		// A link may name it in another case than the lists do.
+		ui.DynamicOn(func() string {
+			_ = st.Track(state.DomainData)
+			if pr := pulls.Find(st, id); pr != nil {
+				return pr.ID
+			}
+			return id
+		}, func(id string) { renderPull(st, s, ps, id) })
 	} else {
 		renderPullList(st, s, ps)
 	}
