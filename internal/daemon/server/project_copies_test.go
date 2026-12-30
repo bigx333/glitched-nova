@@ -202,11 +202,20 @@ func TestOldCopiesAreRecognized(t *testing.T) {
 			sqlOn(t, f.hub.Store(), `UPDATE project_repos SET remote_url = 'https://example.com/team/app.git'`)
 			sqlOn(t, vm, `UPDATE project_repos SET remote_url = 'https://example.com/Team/App.git'`)
 		}, 2},
-		"a remote known only in lower case": {func(t *testing.T, f *vmCaptainFixture, vm *store.Store, id string) {
-			sqlOn(t, f.hub.Store(), `UPDATE project_repos SET remote_url = 'https://example.com/team/app.git'`)
+		"a remote known only without its server": {func(t *testing.T, f *vmCaptainFixture, vm *store.Store, id string) {
+			sqlOn(t, f.hub.Store(), `UPDATE project_repos SET remote_url = 'https://github.com/team/app.git'`)
 			sqlOn(t, vm, `DELETE FROM project_repos`)
-			sqlOn(t, vm, `UPDATE projects SET repo_identity = 'https://example.com/team/app' WHERE id = ?`, id)
+			sqlOn(t, vm, `UPDATE projects SET repo_identity = 'remote:team/app' WHERE id = ?`, id)
 		}, 2},
+		"a remote of another server": {func(t *testing.T, f *vmCaptainFixture, vm *store.Store, id string) {
+			sqlOn(t, f.hub.Store(), `UPDATE project_repos SET remote_url = 'https://github.com/team/app.git', repo_full_name = 'team/app'`)
+			sqlOn(t, vm, `UPDATE project_repos SET remote_url = 'deploy@example.com:team/app.git', repo_full_name = 'team/app'`)
+		}, 2},
+		"a project of the hub without a folder": {func(t *testing.T, f *vmCaptainFixture, vm *store.Store, id string) {
+			sqlOn(t, f.hub.Store(), `DELETE FROM project_repos`)
+			sqlOn(t, f.hub.Store(), `UPDATE projects SET repo_identity = 'https://github.com/team/app' WHERE id = ?`, f.project.ID)
+			sqlOn(t, vm, `UPDATE project_repos SET remote_url = 'https://github.com/team/app.git'`)
+		}, 1},
 		"a GitHub remote in another case": {func(t *testing.T, f *vmCaptainFixture, vm *store.Store, id string) {
 			sqlOn(t, f.hub.Store(), `UPDATE project_repos SET remote_url = 'https://github.com/team/app.git'`)
 			sqlOn(t, vm, `UPDATE project_repos SET remote_url = 'git@github.com:Team/App.git'`)

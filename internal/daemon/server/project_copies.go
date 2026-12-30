@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"log/slog"
 	"path/filepath"
@@ -106,11 +107,17 @@ func clonedFrom(here, there protocol.Project) bool {
 }
 
 func remoteKey(p protocol.Project) string {
-	if name, ok := git.NormalizeGitHubShorthand(protocol.ProjectCloneURL(p)); ok {
+	url := p.RepoIdentity // what the user gave, or what Nova read from the folder
+	if strings.HasPrefix(url, "root:") || strings.HasPrefix(url, "gitdir:") || strings.HasPrefix(url, "remote:") {
+		url = "" // The last is in lower case and lacks the server.
+	}
+	for _, r := range slices.Backward(p.Repos) {
+		url = cmp.Or(r.RemoteURL, url)
+	}
+	if name, ok := git.NormalizeGitHubShorthand(url); ok {
 		return strings.ToLower(name)
 	}
-	p.RepoIdentity = "" // It is in lower case, and elsewhere case can matter.
-	return strings.TrimSuffix(protocol.ProjectCloneURL(p), ".git")
+	return strings.TrimSuffix(url, ".git") // Elsewhere case can matter.
 }
 
 // ownProjects leaves out what is a copy of a project in here.
