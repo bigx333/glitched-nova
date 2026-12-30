@@ -208,9 +208,9 @@ func TestThreadsFileIsSavedWhereItIs(t *testing.T) {
 	if w := hub.writes[1]; w.RootPath != "/srv/wt/moved" || w.HostID != "host-2" || w.ExpectedSHA != digest("mine") || st.Modal == nil {
 		t.Errorf("wrote %+v", w)
 	}
-	st.Modal = nil
-	st.Touch(state.DomainModal)
-	advanceFrames(tt, 200*time.Millisecond)
+	st.Toasts = nil // which are over the button
+	st.Touch(state.DomainToasts)
+	press(t, tt, "Cancel")
 	press(t, tt, "Reload file") // now it is read there
 	wantTexts(t, tt, "Discard")
 	wantNoTexts(t, tt, "From crew worktree: Crew")
