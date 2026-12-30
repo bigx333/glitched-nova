@@ -411,6 +411,35 @@ func TestReviewVerdictStaysOnItsHub(t *testing.T) {
 	}
 }
 
+// Two hubs can list the same pull request. What is written about it on one isn't
+// on the other, and is there again on the way back, also if no page was looked at.
+func TestPullDraftsStayOnTheirHub(t *testing.T) {
+	for _, look := range []bool{true, false} {
+		st, pg, tt := newHookEnv(t, &hookBackend{})
+		show := func(id string) {
+			st.SwitchToHub(state.HubProfileView{ID: id})
+			if id == "A" || look {
+				st.Navigate(state.Route{Kind: state.RoutePulls})
+			}
+			frames(tt)
+		}
+		show("A")
+		pg.Pulls.Drafts("o/r#1").Comment.Set("For A")
+		pg.Pulls.NewTitle.Set("A new one")
+		show("B")
+		if look {
+			if c, n := pg.Pulls.Drafts("o/r#1").Comment.Peek(), pg.Pulls.NewTitle.Peek(); c != "" || n != "" {
+				t.Fatalf("hub B has %q and %q", c, n)
+			}
+			pg.Pulls.Drafts("o/r#1").Comment.Set("For B")
+		}
+		show("A")
+		if c, n := pg.Pulls.Drafts("o/r#1").Comment.Peek(), pg.Pulls.NewTitle.Peek(); c != "For A" || n != "A new one" {
+			t.Fatalf("back on A, look %v: %q and %q", look, c, n)
+		}
+	}
+}
+
 // What was typed in the settings for one hub can't be saved on the next, also
 // when the page stays open during the switch.
 func TestSettingsDraftsGoWithTheHub(t *testing.T) {
@@ -644,6 +673,56 @@ func TestDeleteLeavesIssuesThatChanged(t *testing.T) {
 	st.Modal.OnConfirm()
 	if !slices.Equal(deleted, []string{"i"}) || !slices.ContainsFunc(st.Toasts, func(tc state.Toast) bool { return tc.Title == "Not deleted: 1 issue" }) {
 		t.Errorf("deleted %q, toasts %+v", deleted, st.Toasts)
+	}
+}
+
+// The answer to a relation of one issue leaves alone what is picked for another.
+func TestRelationTargetIsOfOneIssue(t *testing.T) {
+	bk := &hookBackend{}
+	st, pg, tt := newHookEnv(t, bk)
+	st.IssueStates = []protocol.IssueState{{ID: "todo", Name: "Todo"}}
+	st.Issues = []protocol.Issue{{ID: "a", Title: "A", StateID: "todo"}, {ID: "b", Title: "B", StateID: "todo"}, {ID: "c", Title: "C", StateID: "todo"}}
+	st.Navigate(state.Route{Kind: state.RouteIssues})
+	pg.Issues.SelectedIssueID.Set("a")
+	st.Touch(state.DomainData)
+	tt.Frame()
+	target := func(id string) *ui.Signal[string] { return pg.Issues.Drafts(st, id).Target }
+	kind := func(id string) *ui.Signal[protocol.IssueRelationKind] { return pg.Issues.Drafts(st, id).Kind }
+	target("a").Set("b")
+	kind("a").Set(protocol.IssueRelationBlocks)
+	bk.call = func(method string, _, _ any) error {
+		if method == protocol.MethodIssueRelationAdd {
+			pg.Issues.SelectedIssueID.Set("c")
+			target("c").Set("b")
+			kind("c").Set(protocol.IssueRelationDuplicate)
+			tt.Frame()
+		}
+		return nil
+	}
+	tt.Frame()
+	if err := tt.Click("Add Relation"); err != nil {
+		t.Fatal(err)
+	}
+	if target("a").Peek() != "" || target("c").Peek() != "b" {
+		t.Errorf("picked for a: %q, for c: %q", target("a").Peek(), target("c").Peek())
+	}
+	if kind("a").Peek() != protocol.IssueRelationBlocks {
+		t.Errorf("the kind chosen for c is a's too: %q", kind("a").Peek())
+	}
+
+	// With another kind it is another relation, which isn't added yet.
+	bk.call = func(method string, _, _ any) error {
+		if method == protocol.MethodIssueRelationAdd {
+			kind("c").Set(protocol.IssueRelationBlockedBy)
+		}
+		return nil
+	}
+	tt.Frame()
+	if err := tt.Click("Add Relation"); err != nil {
+		t.Fatal(err)
+	}
+	if target("c").Peek() != "b" {
+		t.Error("the answer cleared a relation that was changed while it was on its way")
 	}
 }
 

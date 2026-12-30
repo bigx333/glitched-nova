@@ -295,6 +295,7 @@ type AppState struct {
 	// ChangeThreadSettings).
 	settingPicks map[string]*settingPicks
 	issueEdits   map[issueOnHub]*issueEdits
+	issueSending InFlight // of relations, by hub and issue
 
 	// todoEdits has the unanswered changes of to-dos per thread and todoErrors
 	// why the last one failed (see ChangeThreadTodo).
@@ -479,6 +480,9 @@ type AppState struct {
 	threadUsageLoading map[string]bool
 	threadUsageAt      map[string]time.Time
 	rateLimitGen       int
+
+	hubSwitchSeq uint64 // see AskForHubSwitch
+
 	// pullsGen counts hub switches, so pr.list answers from the old hub are dropped.
 	pullsGen        uint64
 	projectPulls    map[string]*ProjectPullsSync

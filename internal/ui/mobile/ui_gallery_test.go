@@ -112,6 +112,19 @@ func needsYouScene(open bool) func(*mobileGallery) {
 	}
 }
 
+func searchScene(width float32, query string, keyboard bool) func(*mobileGallery) {
+	return func(g *mobileGallery) {
+		g.tt.Resize(width, 844)
+		g.settle()
+		g.tap("Search")
+		g.settle()
+		g.tt.Type(query)
+		if keyboard {
+			g.tt.SetInsets(47, 0, 336, 0)
+		}
+	}
+}
+
 func inboxBucket(bucket string) func(*mobileGallery) {
 	return func(g *mobileGallery) { g.sh.ActivityBucket = bucket; g.sh.Sync() }
 }
@@ -560,6 +573,37 @@ func memoryScenes() []mobileScene {
 	return out
 }
 
+// driveScenes are the Drive page, a volume's files and its versions.
+func driveScenes() []mobileScene {
+	var out []mobileScene
+	for _, w := range []float32{320, galWidth, 430} {
+		scene := func(name, open string, then func(*mobileGallery)) {
+			out = append(out, mobileScene{name: fmt.Sprintf("drive-%s-%.0f", name, w), setup: func(g *mobileGallery) {
+				seedPhoneDrive(g.st, g.tt.Now())
+				g.st.Backend = &phoneDriveHub{mockMobileBackend: &mockMobileBackend{}, now: g.tt.Now()}
+				g.sh.LastThreadID = galChat
+				g.tt.Resize(w, galHeight)
+				g.sh.openPage(drivePage, open)
+				g.settle()
+				if then != nil {
+					then(g)
+				}
+			}})
+		}
+		scene("volumes", "", nil)
+		scene("files", "one", nil)
+		scene("folder", "one/notes", nil)
+		scene("history", "one", func(g *mobileGallery) { perHub(g.sh, newDriveUI).history.Set(true) })
+		scene("new", "", func(g *mobileGallery) { _ = g.tt.Click("New volume") })
+		if w == galWidth {
+			scene("none", "", func(g *mobileGallery) { perHub(g.sh, newDriveUI).ScopeFilter.Set(protocol.DriveScopeThread) })
+			scene("empty", "two", nil)
+			scene("problem", "bad", nil)
+		}
+	}
+	return out
+}
+
 func openGalIssue(g *mobileGallery) {
 	g.sh.issues.open.Set("i0")
 	g.settle()
@@ -591,6 +635,16 @@ func galLabeled(n int) []protocol.Issue {
 	for i := range out {
 		out[i].LabelIDs = []string{"bug", "ui"}[:1+i%2]
 		out[i].UpdatedAt = time.Now().Add(-3 * time.Hour)
+	}
+	return out
+}
+
+// galRelated are issues of which the first relates to two others.
+func galRelated() []protocol.Issue {
+	out := galLabeled(4)
+	out[0].Relations = []protocol.IssueRelation{
+		{ID: "r1", IssueID: "i0", TargetIssueID: "i2", TargetCode: "CAP-91", TargetTitle: out[2].Title, Kind: protocol.IssueRelationBlockedBy},
+		{ID: "r2", IssueID: "i0", TargetIssueID: "gone", TargetCode: "CAP-12", TargetTitle: "Measure the rows of long lists only once", Kind: protocol.IssueRelationDuplicate},
 	}
 	return out
 }
@@ -758,7 +812,7 @@ func attachmentScenes() []mobileScene {
 }
 
 func mobileGalleryScenes() []mobileScene {
-	return append(append(append(append(append(append(composerScenes(), threadMenuScenes()...), pullScenes()...), diffsScenes()...), fileScenes()...), memoryScenes()...), []mobileScene{
+	return append(append(append(append(append(append(composerScenes(), threadMenuScenes()...), pullScenes()...), diffsScenes()...), fileScenes()...), append(memoryScenes(), driveScenes()...)...), []mobileScene{
 		// Onboarding (no hub).
 		{name: "onboarding", fixture: galOnboarding},
 		{name: "onboarding-pair-error", fixture: galOnboarding, setup: func(g *mobileGallery) {
@@ -1097,6 +1151,26 @@ func mobileGalleryScenes() []mobileScene {
 			g.sh.issues.filters.open.Set(true)
 		})},
 		{name: "issues-filtered", setup: issuesScene(galLabeled(4), func(g *mobileGallery) { g.sh.issues.filters.label.Set("bug") })},
+		{name: "issue-relations-320", setup: issuesScene(galRelated(), func(g *mobileGallery) {
+			g.tt.Resize(320, 640)
+			openGalIssue(g)
+			g.tt.Scroll(ui.Point{X: 160, Y: 400}, 0, 560)
+		})},
+		{name: "issue-relate-320", setup: issuesScene(galRelated(), func(g *mobileGallery) {
+			g.tt.Resize(320, 640)
+			openGalIssue(g)
+			g.sh.issues.relate.open.Set(true)
+		})},
+		{name: "issue-relate", setup: issuesScene(galRelated(), func(g *mobileGallery) {
+			openGalIssue(g)
+			g.sh.issues.relate.open.Set(true)
+		})},
+		{name: "issue-new-end-320", setup: issuesScene(galIssues(2), func(g *mobileGallery) {
+			g.tt.Resize(320, 640)
+			openIssueForm(g.st, g.sh.issues, "")
+			g.settle()
+			g.tt.Scroll(ui.Point{X: 160, Y: 400}, 0, 2000)
+		})},
 		{name: "issues-picking-320", setup: issuesScene(galLabeled(4), func(g *mobileGallery) {
 			g.tt.Resize(320, 640)
 			g.sh.issues.picking.start("i1")
@@ -1129,6 +1203,21 @@ func mobileGalleryScenes() []mobileScene {
 			g.tap("Sync issues with GitHub: " + g.st.Projects[0].Name)
 			g.settle()
 			g.tap("Existing ones too")
+		}},
+		{name: "search-390", setup: searchScene(390, "", false)},
+		{name: "search-320", setup: searchScene(320, "a", false)},
+		{name: "search-keyboard-390", setup: searchScene(390, "a", true)},
+		{name: "search-keyboard-320", setup: searchScene(320, "kind:settings", true)},
+		{name: "search-none", setup: searchScene(320, "kind:issue zzzq", true)},
+		{name: "search-button-inbox", setup: func(g *mobileGallery) { g.tt.Resize(320, 844); openTab(TabInbox)(g) }},
+		{name: "search-button-chat", setup: func(g *mobileGallery) { g.tt.Resize(320, 844); openTab(TabChat)(g) }},
+		{name: "search-button-agents", setup: func(g *mobileGallery) { g.tt.Resize(320, 844); openTab(TabAgents)(g) }},
+		{name: "search-button-issues", setup: func(g *mobileGallery) { g.tt.Resize(320, 844); openTab(TabIssues)(g) }},
+		{name: "search-button-more", setup: func(g *mobileGallery) { g.tt.Resize(320, 844); openTab(TabMore)(g) }},
+		{name: "search-button-captain", setup: func(g *mobileGallery) {
+			g.tt.Resize(320, 844)
+			openTab(TabChat)(g)
+			g.sh.LastThreadID = g.st.Captains[0].ID
 		}},
 		{name: "settings-appearance-narrow", setup: func(g *mobileGallery) {
 			g.tt.Resize(320, 844)

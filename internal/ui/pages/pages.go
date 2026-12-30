@@ -21,8 +21,10 @@ import (
 
 	"glitched-nova/internal/exteditor"
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/drive"
 	"glitched-nova/internal/ui/markdown"
 	"glitched-nova/internal/ui/mermaid"
+	"glitched-nova/internal/ui/pulls"
 	"glitched-nova/internal/ui/shell"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
@@ -63,12 +65,16 @@ type Pages struct {
 	Issues      issuesPageState
 	Pulls       pullsPageState
 	Automations automationsPageState
-	Drive       drivePageState
+	Drive       drivePageState // of driveHub
+	driveHub    string
+	drives      map[string]drivePageState // by hub, with files that are open there
 	Memory      memoryPageState
 	Explore     explorePageState
 	Settings    *settingsPageState // replaced for another hub, so late answers go to the old one
 
-	hubEpoch uint64 // the hub the filters and choices are for
+	hubEpoch  uint64 // the hub the filters and choices are for
+	hubID     string
+	pullsAway map[string]*pulls.State // what is being written on the other hubs, by their ID
 }
 
 // NewPages creates a Pages coordinator with sensible Nova defaults.
@@ -90,17 +96,27 @@ func NewPages() *Pages {
 }
 
 // forHub forgets the filters, choices and lists of the hub one has left. What
-// was being written stays, except in the settings and a new MCP server, which
-// would be saved on the next hub.
+// was being written about pull requests waits for that hub to be back; elsewhere
+// it stays, except in the settings and a new MCP server, which would be saved on
+// the next hub.
 func (p *Pages) forHub(st *state.AppState) {
 	epoch := st.HubEpoch()
 	if p.hubEpoch == epoch {
+		p.hubID = st.ActiveHub.ID
 		return
 	}
-	p.hubEpoch = epoch
-	issueTalk, pullTalk, grouping, view := p.Issues.OnlyDrafts(), p.Pulls.OnlyDrafts(), p.Threads.Grouping, p.Issues.ViewMode
+	if p.pullsAway == nil {
+		p.pullsAway = make(map[string]*pulls.State)
+	}
+	p.pullsAway[p.hubID] = p.Pulls.OnlyDrafts()
+	p.hubEpoch, p.hubID = epoch, st.ActiveHub.ID
+	issueTalk, grouping, view := p.Issues.OnlyDrafts(), p.Threads.Grouping, p.Issues.ViewMode
 	p.Threads, p.Issues, p.Pulls = newThreadsPageState(), newIssuesPageState(), newPullsPageState()
-	p.Issues.IssueTalk, p.Pulls.State = issueTalk, pullTalk
+	p.Issues.IssueTalk = issueTalk
+	if back := p.pullsAway[p.hubID]; back != nil {
+		p.Pulls.State = back
+		delete(p.pullsAway, p.hubID)
+	}
 	p.Threads.Grouping = grouping
 	tab := p.Explore.ActiveTab
 	p.Explore = newExplorePageState()
@@ -708,18 +724,7 @@ func formatRelTime(t time.Time) string {
 	}
 }
 
-func formatBytes(n int64) string {
-	switch {
-	case n < 1024:
-		return fmt.Sprintf("%d B", n)
-	case n < 1024*1024:
-		return fmt.Sprintf("%.1f KB", float64(n)/1024)
-	case n < 1024*1024*1024:
-		return fmt.Sprintf("%.1f MB", float64(n)/(1024*1024))
-	default:
-		return fmt.Sprintf("%.2f GB", float64(n)/(1024*1024*1024))
-	}
-}
+func formatBytes(n int64) string { return drive.Size(n) }
 
 func FormatCompactNumber(n int64) string {
 	switch {

@@ -3147,13 +3147,7 @@ func postThreadMessage(st *state.AppState, cs *composerState, threadID, text str
 // sendUnsentAgain sends an unsent message once more, with what cs has now for
 // the model, permission and delivery.
 func sendUnsentAgain(st *state.AppState, cs *composerState, threadID, commandID string, isRunning bool) {
-	msg, ok := st.TakeUnsentMessage(threadID, commandID)
-	if !ok {
-		return
-	}
-	params := threadSendParams(st, cs, threadID, "")
-	params.CommandID, params.Text, params.AttachmentIDs = msg.CommandID, msg.Text, msg.AttachmentIDs()
-	st.PostMessage(params, msg.Attachments, isRunning, true)
+	st.SendUnsentAgain(threadSendParams(st, cs, threadID, ""), commandID, isRunning)
 }
 
 // threadSendParams is a message to threadID with cs's settings, still empty.

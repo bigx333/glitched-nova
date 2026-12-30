@@ -51,8 +51,6 @@ func (s *Shell) watchHub(st *state.AppState) func(build func()) {
 		_ = st.TrackAll()
 		return inUse()
 	}, func(now, _ hub) {
-		// A switch begins the epoch and then sets the ID, so this can run for
-		// each: first with the old ID, which gives the old hub its drafts back.
 		if now.epoch != at.epoch || at.id != "" && now.id != at.id {
 			s.leaveHub(st, at.id)
 			left.Set(left.Peek() + 1) // after it is empty
@@ -95,7 +93,7 @@ func (s *Shell) leaveHub(st *state.AppState, was string) {
 		return v.thread != "" || v.issue != "" || v.page.ID != "" || v.last != "" || v.composing
 	})
 	for i := range s.trail {
-		s.trail[i].picks = draftPicks{}
+		s.trail[i].picks, s.trail[i].scroll = draftPicks{}, nil
 	}
 	s.ActiveThreadID, s.LastThreadID, s.ComposingNew = "", "", false
 	s.placed = false // back doesn't lead to what was open

@@ -1,0 +1,334 @@
+package drive
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"testing"
+
+	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/editor"
+
+	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/state"
+)
+
+// fakeHub has one volume, with one more file in each version.
+type fakeHub struct {
+	state.BaseBackend
+	version int
+	fail    error
+	calls   int
+	during  func(method string) // while a call is answered
+	text    string              // of every file, and its digest
+}
+
+func (h *fakeHub) Call(_ context.Context, method string, params, result any) error {
+	h.calls++
+	var answer any
+	switch method {
+	case protocol.MethodDriveTree:
+		res := protocol.DriveTreeResult{}
+		for i := range h.version {
+			res.Entries = append(res.Entries, protocol.DriveEntry{Path: fmt.Sprintf("%d.md", i+1), Size: 1})
+		}
+		answer = res
+	case protocol.MethodDriveVersions:
+		res := protocol.DriveVersionsResult{}
+		for i := range h.version {
+			res.Versions = append(res.Versions, protocol.DriveVersion{Version: i + 1})
+		}
+		answer = res
+	case protocol.MethodDriveRestore:
+		h.version++
+		answer = h.volume()
+	case protocol.MethodDriveRead:
+		answer = protocol.FileContent{Content: h.text, SHA256: h.text}
+	case protocol.MethodDriveWrite:
+		h.version++
+		h.text = params.(protocol.DriveWriteParams).Content
+		answer = protocol.DriveEntry{Path: "1.md", SHA256: h.text}
+	case protocol.MethodDriveSyncMount:
+		answer = protocol.DriveSyncMountResult{Path: "/drive", Mounted: true}
+	}
+	fail := h.fail
+	if h.during != nil {
+		h.during(method)
+	}
+	if fail != nil {
+		return fail
+	}
+	raw, err := json.Marshal(answer)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(raw, result)
+}
+
+func (h *fakeHub) volume() protocol.DriveVolume {
+	return protocol.DriveVolume{ID: "vol", Name: "Vol", CurrentVersion: h.version}
+}
+
+// write makes a newer version and tells of it.
+func (h *fakeHub) write(st *state.AppState) {
+	h.version++
+	st.DriveVolumes = []protocol.DriveVolume{h.volume()}
+	st.Touch(state.DomainData)
+}
+
+func follow(t *testing.T, hub *fakeHub) (*state.AppState, *State, func()) {
+	t.Helper()
+	st, ds := state.NewAppState(hub), New()
+	st.DriveVolumes = []protocol.DriveVolume{hub.volume()}
+	var tt *ui.Tester
+	show := func() {
+		if tt == nil {
+			tt = ui.NewTester(func() { ds.Follow(st, func() string { return "vol" }) }, 100, 100)
+		}
+		tt.Frame()
+		tt.Frame()
+	}
+	return st, ds, show
+}
+
+func (ds *State) check(t *testing.T, st *state.AppState, hub *fakeHub) {
+	t.Helper()
+	vol, _ := VolumeByID(st, "vol")
+	if n, v := len(ds.Entries["vol"]), len(ds.Versions["vol"]); n != hub.version || v != hub.version || vol.CurrentVersion != hub.version || vol.FileCount != hub.version || ds.Loading(st, "vol") {
+		t.Errorf("%d files, %d versions, volume %+v, loading %v; the hub is at %d", n, v, vol, ds.Loading(st, "vol"), hub.version)
+	}
+}
+
+// A write between the two answers of a load, the first one too, is noticed.
+func TestVolumeIsReadAgainAfterAWriteMeanwhile(t *testing.T) {
+	for _, method := range []string{protocol.MethodDriveVersions, protocol.MethodDriveTree} {
+		hub := &fakeHub{version: 2}
+		st, ds, show := follow(t, hub)
+		hub.during = func(got string) {
+			if got == method {
+				hub.during = nil
+				hub.write(st)
+			}
+		}
+		show()
+		ds.check(t, st, hub)
+	}
+}
+
+// An answer that comes after that of a later load doesn't count.
+func TestLateLoadDoesNotCount(t *testing.T) {
+	hub := &fakeHub{version: 2}
+	st, ds, show := follow(t, hub)
+	show()
+	hub.during = func(method string) {
+		if method == protocol.MethodDriveTree {
+			hub.during = nil
+			hub.version++
+			ds.FetchVolume(st, "vol", true)
+		}
+	}
+	ds.FetchVolume(st, "vol", true)
+	ds.check(t, st, hub)
+	// Nor does its failure.
+	hub.fail = errors.New("away")
+	hub.during = func(string) {
+		hub.during, hub.fail = nil, nil
+		ds.FetchVolume(st, "vol", true)
+	}
+	ds.FetchVolume(st, "vol", true)
+	if ds.Trouble["vol"] != "" {
+		t.Errorf("a late failure counts: %q", ds.Trouble["vol"])
+	}
+	calls := hub.calls
+	show()
+	if hub.calls != calls {
+		t.Errorf("read %d times more though nothing is newer", hub.calls-calls)
+	}
+}
+
+// A volume that couldn't be read is read once more on a new connection, also if
+// the answer of the old one comes after that is made.
+func TestFailedVolumeIsReadOnANewConnection(t *testing.T) {
+	for _, late := range []bool{false, true} {
+		hub := &fakeHub{version: 2, fail: errors.New("away")}
+		st, ds, show := follow(t, hub)
+		connect := func() { hub.fail = nil; st.NoteEventStreamStarted() }
+		if late {
+			hub.fail = nil
+			show()
+			hub.fail = errors.New("away")
+			hub.during = func(string) { hub.during = nil; connect() }
+			ds.FetchVolume(st, "vol", true)
+		} else {
+			show()
+			if ds.Trouble["vol"] == "" {
+				t.Fatal("it doesn't say why")
+			}
+			connect()
+			show()
+		}
+		ds.check(t, st, hub)
+		if ds.Trouble["vol"] != "" {
+			t.Errorf("late %v: still %q", late, ds.Trouble["vol"])
+		}
+	}
+	// While the hub refuses, it is asked once per connection.
+	hub := &fakeHub{version: 2, fail: errors.New("no")}
+	st, _, show := follow(t, hub)
+	show()
+	st.NoteEventStreamStarted()
+	show()
+	if hub.calls != 4 {
+		t.Errorf("%d calls, want two loads of two", hub.calls)
+	}
+}
+
+// Restoring drops the edits that the user gave up, and no others.
+func TestRestoreKeepsWhatIsTypedMeanwhile(t *testing.T) {
+	hub := &fakeHub{version: 2}
+	st, ds, show := follow(t, hub)
+	show()
+	open := func(p, typed string) *OpenFile {
+		of := &OpenFile{Buffer: editor.NewBuffer("old"), Base: "digest"}
+		ds.Open[ReadKey("vol", p)] = of
+		if typed != "" {
+			of.Buffer.Set(typed)
+		}
+		return of
+	}
+	open("1.md", "given up")
+	more, later := open("2.md", "given up"), open("3.md", "")
+	open("4.md", "")
+	hub.during = func(method string) {
+		if method == protocol.MethodDriveRestore {
+			more.Buffer.Set("typed on")
+			later.Buffer.Set("typed meanwhile")
+		}
+	}
+	ds.AskRestore(st, "vol", 1)
+	if st.Modal == nil {
+		t.Fatal("it doesn't ask")
+	}
+	st.Modal.OnConfirm()
+	if ds.Open[ReadKey("vol", "1.md")] != nil || ds.Open[ReadKey("vol", "4.md")] != nil {
+		t.Error("what was given up is still there")
+	}
+	for p, of := range map[string]*OpenFile{"2.md": more, "3.md": later} {
+		if ds.Open[ReadKey("vol", p)] != of || of.Base != "digest" {
+			t.Errorf("%s: what was typed meanwhile is gone", p)
+		}
+	}
+}
+
+// The mount path that couldn't be asked for is asked for on a new connection.
+func TestMountIsAskedForOnANewConnection(t *testing.T) {
+	hub := &fakeHub{fail: errors.New("away")}
+	st := state.NewAppState(hub)
+	st.Threads = []protocol.Thread{{ID: "th"}}
+	var m *Mount
+	tt := ui.NewTester(func() { m = NewMount(st, func() string { return "th" }, func() {}) }, 100, 100)
+	tt.Frame()
+	if m.Path.Peek() != "" || m.Busy.Peek() {
+		t.Fatalf("path %q, busy %v", m.Path.Peek(), m.Busy.Peek())
+	}
+	hub.fail = nil
+	st.NoteEventStreamStarted()
+	tt.Frame()
+	calls := hub.calls
+	if m.Path.Peek() != "/drive" {
+		t.Fatal("the path still isn't known")
+	}
+	st.NoteEventStreamStarted()
+	tt.Frame()
+	if hub.calls != calls {
+		t.Error("a known path is asked for again")
+	}
+}
+
+// What the first hub was asked is asked again back on it, as its answer was
+// dropped on the next one.
+func TestReadsBeginAgainBackOnTheirHub(t *testing.T) {
+	hub := &fakeHub{version: 2, text: "text"}
+	st, ds, show := follow(t, hub)
+	ds.SelectedPath.Set("1.md")
+	key := ReadKey("vol", "1.md")
+	leave := func(method, held string, times int) {
+		if method != held {
+			return
+		}
+		hub.during = nil
+		for range times {
+			st.ResetForHubSwitch()
+		}
+		st.DriveVolumes = []protocol.DriveVolume{hub.volume()}
+	}
+	for _, held := range []string{protocol.MethodDriveTree, protocol.MethodDriveRead} {
+		hub.during = func(method string) { leave(method, held, 2) }
+		show()
+		st.Touch(state.DomainData, state.DomainConnection)
+		show()
+		ds.check(t, st, hub)
+		if ds.Contents["vol"]["1.md"] != "text" || ds.Loading(st, key) {
+			t.Errorf("%s: the file is %q, loading %v", held, ds.Contents["vol"]["1.md"], ds.Loading(st, key))
+		}
+		hub.version++ // to be read again in the next round
+		hub.text = "text"
+		delete(ds.Contents, "vol")
+		hub.write(st)
+	}
+}
+
+// What was read before the file changed doesn't take the place of the change.
+func TestLateReadDoesNotCount(t *testing.T) {
+	key := ReadKey("vol", "1.md")
+	for name, tc := range map[string]struct {
+		change func(*fakeHub, *state.AppState, *State)
+		want   string
+	}{
+		"a save": {func(hub *fakeHub, st *state.AppState, ds *State) {
+			// That there is a newer version isn't heard of yet.
+			hub.during = func(string) { hub.during, hub.fail = nil, errors.New("away") }
+			ds.Write(st, "vol", "1.md", "saved", "", nil, nil, nil)
+		}, "saved"},
+		"another client": {func(hub *fakeHub, st *state.AppState, _ *State) {
+			hub.text = "new"
+			hub.write(st)
+		}, "new"},
+		"a restore": {func(hub *fakeHub, st *state.AppState, ds *State) {
+			hub.text = "older"
+			ds.Restore(st, &protocol.DriveVolume{ID: "vol"}, 1, nil)
+		}, "older"},
+	} {
+		hub := &fakeHub{version: 1, text: "old"}
+		st, ds, show := follow(t, hub)
+		show()
+		hub.during = func(string) { hub.during = nil; tc.change(hub, st, ds) }
+		ds.FetchFile(st, "vol", "1.md", false)
+		ds.FetchFile(st, "vol", "1.md", false) // as it is shown again
+		if got := ds.Contents["vol"]["1.md"]; got != tc.want || ds.Loading(st, key) {
+			t.Errorf("%s: shows %q, loading %v", name, got, ds.Loading(st, key))
+		}
+	}
+}
+
+// A volume that couldn't be read is read once it is shown again, if the
+// connection was made anew while another one was.
+func TestFailedVolumeIsReadWhenShownAgain(t *testing.T) {
+	hub := &fakeHub{version: 2, fail: errors.New("away")}
+	st, ds, _ := follow(t, hub)
+	active := ui.NewSignal("vol")
+	tt := ui.NewTester(func() { ds.Follow(st, active.Get) }, 100, 100)
+	tt.Frame()
+	active.Set("")
+	tt.Frame()
+	hub.fail = nil
+	st.NoteEventStreamStarted()
+	tt.Frame()
+	active.Set("vol")
+	tt.Frame()
+	ds.check(t, st, hub)
+	if ds.Trouble["vol"] != "" {
+		t.Errorf("still %q", ds.Trouble["vol"])
+	}
+}

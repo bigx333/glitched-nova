@@ -12,6 +12,7 @@ import (
 	"math"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 
@@ -928,22 +929,23 @@ func renderTopLevelShell(st *state.AppState, s *Shell) {
 		return bar.Get().Width - 2*(navPad+navGap) - navTextWidth(NavTitle, tabTitles[TabAgents]) - trailing.Get()
 	}
 	navBar("mobile-top-header", titleFn, func() {
-		showNewBtn := func() bool {
-			_ = s.track()
-			_ = st.Track(state.DomainThreads)
-			return s.activeTabSig.Get() == TabChat && s.chatTabThreadID(st) != ""
-		}
-		ui.Show(showNewBtn, func() {
-			Button("mobile-chat-new-btn", ButtonSpec{
-				Variant:     ButtonGhost,
-				Compact:     true,
-				Icon:        "square.and.pencil",
-				Label:       "New",
-				AccessLabel: "New thread",
-			}).OnClick(func() {
-				mygo.Haptics.Selection()
-				s.LastThreadID = ""
-				s.touch()
+		ui.Show(func() bool { return s.chatOnTab(st) }, func() {
+			ui.DynamicOn(func() bool { return bar.Get().Width < 360 }, func(narrow bool) {
+				label := "New"
+				if narrow {
+					label = ""
+				}
+				Button("mobile-chat-new-btn", ButtonSpec{
+					Variant:     ButtonGhost,
+					Compact:     true,
+					Icon:        "square.and.pencil",
+					Label:       label,
+					AccessLabel: "New thread",
+				}).OnClick(func() {
+					mygo.Haptics.Selection()
+					s.LastThreadID = ""
+					s.touch()
+				})
 			})
 		}, func() {
 			ui.Show(onPage, func() { backButton(st, s, "mobile-page-back") }, func() {
@@ -959,7 +961,10 @@ func renderTopLevelShell(st *state.AppState, s *Shell) {
 			renderCaptainAccessButton(st, s)
 			renderMobileCLIUpdateIcon(st, s)
 			// A page's title needs the room.
-			ui.Show(func() bool { return !onPage() }, func() { renderHubStatusPill(st, s) })
+			ui.Show(func() bool { return !onPage() }, func() {
+				renderHubStatusPill(st, s)
+				searchButton(s)
+			})
 			renderThreadMenuButton(st, s)
 		})
 		ui.Watch(func() float32 { return row.Size().Get().Width }, func(w, _ float32) { trailing.Set(w) })
@@ -1119,9 +1124,19 @@ func renderMobileCLIUpdateIcon(st *state.AppState, s *Shell) {
 	})
 }
 
+// chatOnTab says that the Chat tab shows a chat, not a new thread.
+func (s *Shell) chatOnTab(st *state.AppState) bool {
+	_ = s.track()
+	_ = st.Track(state.DomainThreads)
+	return s.activeTabSig.Get() == TabChat && s.chatTabThreadID(st) != ""
+}
+
 // renderHubStatusPill builds the hub status in the nav bar: a state dot and
 // the hub name, with no outline and no fill.
 func renderHubStatusPill(st *state.AppState, s *Shell) {
+	bar := ui.Current().Size()
+	// What the title of a tab and the buttons beside the name leave of it.
+	nameMax := func() float32 { return min(navSideMax, bar.Get().Width-252) }
 	labelFn := func() string {
 		_ = st.Track(state.DomainConnection, state.DomainData)
 		return st.ActiveHubLabel()
@@ -1152,11 +1167,14 @@ func renderHubStatusPill(st *state.AppState, s *Shell) {
 			}),
 			style.NoShrink(true),
 		)
-		LabelBind(Meta, labelFn, style.Color{}).Style(
-			style.TextColor(func() style.Color { return theme.Current().TextSecondary }),
-			style.SingleLine(true),
-			style.MaxWidth(navSideMax),
-		)
+		// A chat's bar has more buttons, and a title that needs the room.
+		ui.Show(func() bool { return !s.chatOnTab(st) }, func() {
+			LabelBind(Meta, labelFn, style.Color{}).Style(
+				style.TextColor(func() style.Color { return theme.Current().TextSecondary }),
+				style.SingleLine(true),
+				style.MaxWidth(nameMax),
+			)
+		})
 	})
 }
 
@@ -1605,20 +1623,18 @@ func submitHubConnect(st *state.AppState, s *Shell, closeSheet bool) {
 	}
 
 	s.HubConnectBusy = true
-	st.HubSwitching = true
+	ended := st.AskForHubSwitch()
 	s.HubStatusMsg = ""
 	s.HubStatusIsErr = false
 	s.touch()
 	st.Touch(state.DomainConnection)
 
-	var added state.HubProfileView
 	runHub(st, func(ctx context.Context) error {
-		var err error
-		added, err = st.Hubs.AddAndConnectHub(ctx, params)
+		_, err := st.Hubs.AddAndConnectHub(ctx, params)
 		return err
 	}, func(err error) {
 		s.HubConnectBusy = false
-		st.HubSwitching = false
+		ended()
 		if err != nil {
 			s.HubStatusMsg = err.Error()
 			s.HubStatusIsErr = true
@@ -1628,16 +1644,6 @@ func submitHubConnect(st *state.AppState, s *Shell, closeSheet bool) {
 			return
 		}
 		mygo.Haptics.Success()
-		if added.Kind == "" {
-			added.Kind = "remote"
-		}
-		if added.Address == "" {
-			added.Address = params.Address
-		}
-		added.Active = true
-		st.ActiveHub = added
-		st.Connection = state.ConnConnected
-		st.ConnectionError = ""
 		s.HubURL = ""
 		s.HubPairingCode = ""
 		s.HubToken = ""
@@ -1659,18 +1665,19 @@ func submitHubConnect(st *state.AppState, s *Shell, closeSheet bool) {
 }
 
 func switchHub(st *state.AppState, s *Shell, hubID string) {
-	if st == nil || st.Hubs == nil || st.HubSwitching || hubID == "" {
-		return
+	if st == nil || st.Hubs == nil || st.HubSwitching || s.HubConnectBusy || hubID == "" {
+		return // HubConnectBusy: a new hub is being paired, and will be the one in use.
 	}
-	st.HubSwitching = true
+	ended := st.AskForHubSwitch()
 	s.HubStatusMsg = ""
 	s.HubStatusIsErr = false
 	s.touch()
-	st.Touch(state.DomainConnection)
 	runHub(st, func(ctx context.Context) error {
 		return st.Hubs.SwitchHub(ctx, hubID)
 	}, func(err error) {
-		st.HubSwitching = false
+		if !ended() {
+			return
+		}
 		if err != nil {
 			s.HubStatusMsg = err.Error()
 			s.HubStatusIsErr = true
@@ -1681,13 +1688,6 @@ func switchHub(st *state.AppState, s *Shell, hubID string) {
 			return
 		}
 		mygo.Haptics.Success()
-		st.Connection = state.ConnConnected
-		for i := range st.SavedHubs {
-			st.SavedHubs[i].Active = st.SavedHubs[i].ID == hubID
-			if st.SavedHubs[i].Active {
-				st.ActiveHub = st.SavedHubs[i]
-			}
-		}
 		s.ActiveThreadID = ""
 		s.ComposingNew = false
 		s.LastThreadID = ""
@@ -1758,7 +1758,7 @@ func (s *Shell) toastPlace() (top bool, offset float32) {
 	switch {
 	case s.ActiveThreadID != "" || s.ComposingNew || s.ActiveTab == TabChat || onPulls && s.Page.ID != "" || s.ActiveTab == TabMore && s.Page.Key == diffsPage || s.issues != nil && s.issues.open.Peek() != "":
 		return true, NavBarHeight + 8
-	case s.ActiveTab == TabInbox || s.ActiveTab == TabIssues || onPulls || s.ActiveTab == TabMore && (s.Page == PageRef{Key: automationsPage} || s.Page == PageRef{Key: memoryPage}):
+	case s.ActiveTab == TabInbox || s.ActiveTab == TabIssues || onPulls || s.ActiveTab == TabMore && s.Page.ID == "" && slices.Contains([]string{automationsPage, memoryPage, drivePage}, s.Page.Key):
 		return false, TabBarHeight + ScreenMargin + FloatingButtonSize + 12
 	}
 	return false, TabBarHeight + 12
@@ -1915,7 +1915,8 @@ func (s *Shell) anySheetOpen() bool {
 		perHub(s, newGroupsUI).choosing.Peek() ||
 		s.issues != nil && s.issues.sheetOpen() ||
 		perHub(s, newPullsUI).sheetOpen() || perHub(s, newDiffsUI).sheetOpen() ||
-		perHub(s, newSettingsUI).models.Peek()
+		perHub(s, newSettingsUI).models.Peek() ||
+		perHub(s, newDriveUI).newSheet.Peek()
 }
 
 func (s *Shell) ensureMarkdownLinks(st *state.AppState) {
@@ -1955,7 +1956,7 @@ func (s *Shell) ensureMarkdownLinks(st *state.AppState) {
 			s.openThread(st, targetID)
 			return
 		}
-		if s.openPullLink(st, dest) || s.openMemoryLink(dest) || s.openFileLink(st, dest) {
+		if s.openPullLink(st, dest) || s.openMemoryLink(dest) || s.openDriveLink(dest) || s.openFileLink(st, dest) {
 			return
 		}
 		if state.IsWebLink(dest) {
