@@ -333,6 +333,7 @@ func pullScenes() []mobileScene {
 		scene("one-checks", first, scroll(700))
 		scene("one-end", first, scroll(math.MaxFloat32))
 		scene("files", pullPlace(first, pullFiles), nil)
+		scene("new", pullPlace("", pullNew), nil)
 		scene("file", pullPlace(first, pullFile+phonePullFiles()[0].Path), nil)
 		if w != galWidth {
 			continue
@@ -344,6 +345,7 @@ func pullScenes() []mobileScene {
 			g.st.Backend.(*phonePullHub).fail = errors.New("gh: could not connect to api.github.com")
 			pulls.Refresh(g.st, g.tt.Now())
 		})
+		scene("new-keyboard", pullPlace("", pullNew), func(g *mobileGallery) { g.tt.SetInsets(47, 0, 336, 0) })
 		scene("guide", pullPlace(first, pullGuide), nil)
 		scene("chat-keyboard", first, func(g *mobileGallery) {
 			perHub(g.sh, newPullsUI).chat.Set(true)
