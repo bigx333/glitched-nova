@@ -1924,7 +1924,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		if hostID != "" {
 			res, err := s.deleteRemoteThread(ctx, hostID, p)
 			if err == nil {
-				s.launches.dismissCrew(p.ID) // The failed start of it, if any.
+				s.launches.dismissCrew(p.ID, false) // The failed start of it, if any.
 			}
 			return res, err
 		}

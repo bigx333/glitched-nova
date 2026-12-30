@@ -455,7 +455,7 @@ func (s *Server) answerSandbox(ctx context.Context, hostID string, call hubCall)
 		if !linked && !(launch && errors.Is(err, store.ErrNotFound) && s.crewCaptainOf(ctx, th) == captainID) {
 			return t, protocol.NewRPCError(protocol.ErrCodeNotFound, "thread "+threadID+" isn't crew of your Captain", false)
 		}
-		if t.HostID = s.remoteID(link.HostID); !linked || launch && th.LastError == "" && !link.CreatedAt.Before(th.CreatedAt) {
+		if t.HostID = s.remoteID(link.HostID); !linked || launch && !s.mayBeMade(th) {
 			t.HostID = protocol.CloudProviderHostPrefix
 		}
 		t.Here = t.HostID == ""

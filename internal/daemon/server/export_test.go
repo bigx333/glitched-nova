@@ -362,3 +362,6 @@ func (s *Server) ForgetAnswer(commandID string) { s.forgetAnswer(commandID) }
 func (s *Server) HoldCrewOn(hostID string) (letGo func()) {
 	return s.subagentPeerLocks.Lock("crew:" + hostID)
 }
+
+// ArchiveStoppedCrew is what a collection does that has the thread of a stopped start.
+func (s *Server) ArchiveStoppedCrew(threadID string) { s.archiveStoppedCrew(threadID) }

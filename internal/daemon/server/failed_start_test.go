@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/plugins/sqlite"
+
 	"glitched-nova/internal/client"
 	"glitched-nova/internal/daemon/server"
 	"glitched-nova/internal/daemon/store"
@@ -280,20 +282,14 @@ func TestStoppingAStartArchives(t *testing.T) {
 			if !f.has(t, "Mix the red") {
 				t.Error("the user's message is gone")
 			}
-			if c.copied {
-				if th, err := f.hub.Store().GetThread(ctx, f.id); err != nil || th.Archived {
-					t.Errorf("the copy = %+v, %v", th, err)
-				}
-				return
-			}
-
 			list, err := f.app.ThreadList(ctx, protocol.ThreadListParams{CaptainID: f.captain.ID, IncludeArchived: true, IncludeSubagent: true})
-			if err != nil || !slices.ContainsFunc(list.Threads, func(th protocol.Thread) bool { return th.ID == f.id && th.Archived && th.HostID == f.host.ID }) {
+			if err != nil || !c.copied && !slices.ContainsFunc(list.Threads, func(th protocol.Thread) bool { return th.ID == f.id && th.Archived && th.HostID == f.host.ID }) {
 				t.Errorf("it isn't listed as archived: %+v, %v", list, err)
 			}
 			// The user brings it back, and it stays so.
 			_, err = f.app.ThreadArchive(ctx, protocol.ThreadToggleParams{ID: f.id})
 			wantOK(t, "bringing it back", err)
+			f.hub.ArchiveStoppedCrew(f.id) // As by a collection from before that.
 			if th := f.checkStays(t); th.Archived {
 				t.Error("it was archived again")
 			}
@@ -302,7 +298,76 @@ func TestStoppingAStartArchives(t *testing.T) {
 			if _, err := f.machine.Store().GetThread(ctx, f.id); !errors.Is(err, store.ErrNotFound) {
 				t.Errorf("the thread is still there: %v", err)
 			}
+			if c.copied {
+				if th, err := f.hub.Store().GetThread(ctx, f.id); err != nil || th.Archived {
+					t.Errorf("the copy = %+v, %v", th, err)
+				}
+			}
 		})
+	}
+}
+
+// stopped reports whether the hub still has to archive the thread, if it turns up.
+func (f *lostStart) stopped(t *testing.T) bool {
+	t.Helper()
+	recs, err := f.hub.Store().ListLaunches(t.Context())
+	if err != nil || len(recs) != 1 {
+		t.Fatalf("launches = %+v, %v", recs, err)
+	}
+	return recs[0].Params.Crew.Stopped
+}
+
+// The machine can still be making the thread when the hub asks it for it.
+func TestAStoppedStartWaitsForItsThread(t *testing.T) {
+	ctx := t.Context()
+	remove := func(f *lostStart) {
+		if _, err := f.there.ThreadDelete(ctx, f.id); err != nil {
+			t.Error(err)
+		}
+	}
+	t.Run("the first", func(t *testing.T) {
+		f := newLostStart(t, func(f *lostStart) {
+			if _, err := f.app.ThreadStop(ctx, protocol.ThreadStopParams{ThreadID: f.id}); err != nil {
+				t.Error(err)
+			}
+			remove(f)
+		})
+		f.hub.ArchiveStoppedCrew(f.id)
+		time.Sleep(500 * time.Millisecond)
+		if !f.stopped(t) {
+			t.Error("the hub no longer waits for the thread")
+		}
+	})
+	t.Run("a retry", func(t *testing.T) {
+		f := newLostStart(t, nil)
+		remove(f)
+		letGo := f.hub.HoldCrewOn(f.host.ID)
+		defer letGo()
+		wantOK(t, "the retry", f.app.Call(ctx, protocol.MethodLaunchRetry, protocol.IDParams{ID: f.params.ID}, nil))
+		_, err := f.app.ThreadStop(ctx, protocol.ThreadStopParams{ThreadID: f.id})
+		wantOK(t, "stopping it", err)
+		if !f.stopped(t) {
+			t.Error("a thread that the retry makes would run")
+		}
+	})
+}
+
+// A second try finds the thread of the first. If its prompt fails, the thread stays.
+func TestAFailedRetryKeepsTheThread(t *testing.T) {
+	ctx := t.Context()
+	f := newLostStart(t, nil)
+	f.work(t)
+	_, err := f.machine.Store().WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE command_receipts SET command_type = 'broken' WHERE command_id = ?`, Args: []any{"crew:" + f.id + ":prompt"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantOK(t, "the retry", f.app.Call(ctx, protocol.MethodLaunchRetry, protocol.IDParams{ID: f.params.ID}, nil))
+	if l := waitLaunch(t, f.app, f.params.ID, protocol.LaunchFailed); !strings.Contains(l.Error, "command ID") {
+		t.Errorf("the retry says %q", l.Error)
+	}
+	f.checkStays(t)
+	if !f.has(t, "Mix the red") {
+		t.Error("the user's message is gone")
 	}
 }
 

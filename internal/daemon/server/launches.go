@@ -182,18 +182,16 @@ func (m *launchManager) dismiss(id string) {
 		it.Launch.ID = id
 		m.items[id] = it
 	}
-	m.dismissLocked(it)
+	m.dismissLocked(it, false)
 }
 
-func (m *launchManager) dismissLocked(it *launchItem) {
-	// Only what this start makes is unwanted. An earlier one, or one that failed, may
-	// have left a thread that is in use.
-	if c := it.Params.Crew; c != nil && it.Launch.Status == protocol.LaunchRunning {
-		if _, err := m.s.madeBefore(c.ThreadID, it.Launch.StartedAt); errors.Is(err, store.ErrNotFound) {
-			stopped := *c
-			stopped.Stopped = true
-			it.Params.Crew = &stopped
-		}
+// dismissLocked dismisses a launch. With none, no earlier start has made the thread.
+func (m *launchManager) dismissLocked(it *launchItem, none bool) {
+	// Only what this start makes is unwanted. An earlier one may be in use.
+	if c := it.Params.Crew; c != nil && it.Launch.Status == protocol.LaunchRunning && (none || !m.s.mayBeMade(it.crewThread())) {
+		stopped := *c
+		stopped.Stopped = true
+		it.Params.Crew = &stopped
 	}
 	if it.cancel != nil {
 		it.cancel()
@@ -287,14 +285,14 @@ func (m *launchManager) crewOf(captainID string) []protocol.Thread {
 
 // dismissCrew stops the start of a crew thread, or forgets a failed one. It
 // reports false when the thread isn't being started.
-func (m *launchManager) dismissCrew(threadID string) bool {
+func (m *launchManager) dismissCrew(threadID string, none bool) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	it := m.crewLocked(threadID)
 	if it == nil {
 		return false
 	}
-	m.dismissLocked(it)
+	m.dismissLocked(it, none)
 	return true
 }
 
@@ -329,7 +327,7 @@ func (m *launchManager) stopSettled(threadID string) {
 
 func (m *launchManager) dismissCrewOf(captainID string) {
 	for _, th := range m.crewOf(captainID) {
-		m.dismissCrew(th.ID)
+		m.dismissCrew(th.ID, false)
 	}
 }
 
@@ -469,8 +467,8 @@ func (m *launchManager) finish(it *launchItem, th protocol.Thread, err, ctxErr e
 	it.cancel, it.hostID, it.block = nil, "", nil
 	if it.Launch.Status != protocol.LaunchRunning { // dismissed
 		if c := it.Params.Crew; c != nil && c.Stopped {
-			if link, err := m.s.store.CrewLink(context.Background(), c.ThreadID); err == nil {
-				m.s.archiveStoppedCrew(link.HostID, c.ThreadID)
+			if _, err := m.s.store.CrewLink(context.Background(), c.ThreadID); err == nil {
+				m.s.archiveStoppedCrew(c.ThreadID)
 			}
 		}
 		return

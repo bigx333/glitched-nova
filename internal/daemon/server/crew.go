@@ -637,13 +637,19 @@ func worktreeName(ctx context.Context, p protocol.ThreadCreateParams) (name stri
 }
 
 // createCrewRow creates a thread on this machine and starts it. The same
-// command ID gives the same thread. One that can't start doesn't stay.
+// command ID gives the same thread. A new one that can't start doesn't stay.
 func (s *Server) createCrewRow(ctx context.Context, commandID string, c protocol.ThreadCreateParams, prompt string) (th protocol.Thread, runID string, err error) {
 	if err := s.haveAttachments(ctx, c.AttachmentIDs); err != nil {
 		return th, "", err
 	}
 	attachments := c.AttachmentIDs
 	c.AttachmentIDs = nil
+	defer s.subagentPeerLocks.Lock("create:" + commandID)()
+	before, unlock, err := s.engine.CreatedThread(ctx, commandID, protocol.MethodThreadCreate)
+	if err != nil {
+		return th, "", err
+	}
+	unlock()
 	ctx = context.WithValue(ctx, crewFolderContextKey{}, commandID)
 	raw, err := protocol.MarshalParams(c)
 	if err != nil {
@@ -664,7 +670,9 @@ func (s *Server) createCrewRow(ctx context.Context, commandID string, c protocol
 		ThreadID: th.ID, Text: prompt, AttachmentIDs: attachments, PermissionMode: c.PermissionMode,
 	})
 	if err != nil {
-		_ = s.callLocal(context.WithoutCancel(ctx), protocol.MethodThreadDelete, protocol.IDParams{ID: th.ID}, nil)
+		if before == "" { // Else it may be in use since.
+			_ = s.callLocal(context.WithoutCancel(ctx), protocol.MethodThreadDelete, protocol.IDParams{ID: th.ID}, nil)
+		}
 		return th, "", err
 	}
 	if sent.Run != nil {
@@ -982,63 +990,54 @@ func (s *Server) createCrewElsewhere(ctx context.Context, p protocol.LaunchStart
 	return *res.Thread, nil
 }
 
-// madeBefore returns the link of a crew thread that a start before at may have made,
-// or store.ErrNotFound. The answer to that start was lost.
-func (s *Server) madeBefore(threadID string, at time.Time) (store.CrewLink, error) {
-	link, err := s.store.LastCrewLink(context.Background(), threadID)
-	if err == nil && !link.CreatedAt.Before(at) {
-		err = store.ErrNotFound
-	}
-	return link, err
-}
-
-// madeByStart is madeBefore for th, which its launch answers for.
-func (s *Server) madeByStart(th protocol.Thread) (store.CrewLink, error) {
-	if th.LastError != "" { // Its own start counts too, now that it has ended.
-		return s.madeBefore(th.ID, time.Now())
-	}
-	return s.madeBefore(th.ID, th.CreatedAt)
+// mayBeMade reports whether an earlier start may have made the crew thread th, which
+// its launch answers for, or its own if that failed: the answer can be lost.
+func (s *Server) mayBeMade(th protocol.Thread) bool {
+	link, err := s.store.LastCrewLink(context.Background(), th.ID)
+	return err == nil && (th.LastError != "" || link.CreatedAt.Before(th.CreatedAt)) || err != nil && !errors.Is(err, store.ErrNotFound)
 }
 
 // endStart stops or forgets the start of a crew thread for a call that ends the
 // thread. Without ended, the call has to go on to the thread itself, on hostID.
 func (s *Server) endStart(ctx context.Context, threadID string) (th protocol.Thread, hostID string, ended bool) {
-	th, ok := s.launches.crewThread(threadID)
-	if ok {
-		if _, err := s.madeByStart(th); errors.Is(err, store.ErrNotFound) && s.launches.dismissCrew(threadID) {
-			return th, "", true
-		}
+	th, starts := s.launches.crewThread(threadID)
+	if starts && !s.mayBeMade(th) && s.launches.dismissCrew(threadID, false) {
+		return th, "", true
 	}
 	hostID = s.resolveThreadHost(ctx, threadID)
-	if !ok {
-		return th, hostID, false
-	}
-	if s.isRemoteHost(hostID) {
+	if starts && s.isRemoteHost(hostID) {
 		err := s.proxyTypedRPC(ctx, hostID, protocol.MethodThreadGet, protocol.IDParams{ID: threadID}, nil)
-		if isPeerNotFound(err) && s.launches.dismissCrew(threadID) {
+		if isPeerNotFound(err) && s.launches.dismissCrew(threadID, true) {
 			return th, "", true
 		}
 	}
-	if th.LastError == "" {
-		s.launches.dismissCrew(threadID)
+	if starts && th.LastError == "" {
+		s.launches.dismissCrew(threadID, false)
 	}
 	return th, hostID, false
 }
 
-// archiveStoppedCrew stops and archives a crew thread that hostID made all the same
-// when its start was stopped. It may be in use, so only the user deletes it.
-func (s *Server) archiveStoppedCrew(hostID, threadID string) {
+// archiveStoppedCrew stops and archives a crew thread that was made all the same when
+// its start was stopped. It may be in use, so only the user deletes it.
+func (s *Server) archiveStoppedCrew(threadID string) {
 	s.goCleanup(func() {
+		unlock, ok := s.subagentPeerLocks.TryLock("stopped:" + threadID)
+		if !ok {
+			return
+		}
+		defer unlock()
+		if !s.launches.stoppedCrew(threadID) { // Done since, and the user may have brought it back.
+			return
+		}
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(s.bgCtx), time.Minute)
 		defer cancel()
-		ctx = context.WithValue(ctx, callTargetsKey{}, []callTarget{{ID: threadID, HostID: s.remoteID(hostID), Found: true}})
 		err := s.callLocal(ctx, protocol.MethodThreadStop, protocol.ThreadStopParams{ThreadID: threadID}, nil)
 		if err == nil {
 			err = s.callLocal(ctx, protocol.MethodThreadArchive, protocol.ThreadToggleParams{ID: threadID, Value: true}, nil)
 		}
-		if err != nil && !isPeerNotFound(err) {
+		if err != nil { // The thread may still come. A collection that has it tries again.
 			log.Printf("crew thread %s: archive it after its start was stopped: %v", threadID, err)
-			return // The next collection tries again.
+			return
 		}
 		s.launches.stopSettled(threadID)
 	})

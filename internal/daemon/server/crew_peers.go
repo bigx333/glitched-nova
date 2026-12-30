@@ -649,7 +649,7 @@ func (s *Server) syncCrewLinks(ctx context.Context, hostID string, res crewColle
 		there[t.ThreadID] = ours
 		switch {
 		case known && s.launches.stoppedCrew(t.ThreadID):
-			s.archiveStoppedCrew(hostID, t.ThreadID)
+			s.archiveStoppedCrew(t.ThreadID)
 		case !ours, before[t.ThreadID].Replaces != "", l.Replaces != "":
 			// The list may be from before the machine agreed.
 		case l.Leaving, !known && !captains[t.CaptainID]:
