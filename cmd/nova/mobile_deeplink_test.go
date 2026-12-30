@@ -346,6 +346,9 @@ func TestMobileDeepLinksOpenPages(t *testing.T) {
 	if !applyMobileDeepLink("nova://thread/th-1?hub=hub-1&message=m-7", st, sh) || sh.ActiveThreadID != "th-1" || st.PendingMessageJumpFor("th-1") != "m-7" {
 		t.Errorf("the message's link led to %q at %q", sh.ActiveThreadID, st.PendingMessageJumpFor("th-1"))
 	}
+	if applyMobileDeepLink("nova://thread/th-1?hub=hub-1", st, sh); st.PendingMessageJumpFor("th-1") != "" {
+		t.Error("the link to the thread leads to the message of the link before")
+	}
 	if applyMobileDeepLink("nova://thread/th-2?hub=hub-2#m-8", st, sh); sh.ActiveThreadID == "th-2" || st.PendingMessageJumpFor("th-2") != "" {
 		t.Error("another hub's message was opened")
 	}

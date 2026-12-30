@@ -112,12 +112,11 @@ func applyMobileDeepLinkWithContext(ctx context.Context, rawURL string, st *stat
 			sh.ShowTab(mobile.TabInbox)
 			return true
 		}
-		sh.ActiveThreadID = id
-		sh.LastThreadID = id
-		sh.ComposingNew = false
-		if _, message, ok := state.ParseThreadLinkTarget(rawURL); ok && st != nil {
-			st.JumpToMessage(id, message)
+		if st == nil {
+			return false
 		}
+		_, message, _ := state.ParseThreadLinkTarget(rawURL)
+		sh.OpenThreadAt(st, id, message)
 		sh.Sync()
 		return true
 	case "threads", "inbox":

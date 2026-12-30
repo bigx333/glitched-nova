@@ -1979,11 +1979,8 @@ func (s *Shell) ensureMarkdownLinks(st *state.AppState) {
 	s.MarkdownOpts.WrapCode = true
 	s.MarkdownOpts.InlineLink = s.inlineReplyActions(st)
 	s.MarkdownOpts.CodeLink = func(code string) (string, bool) {
-		if ref, ok := state.ParseThreadLink(code); ok {
-			return "thread:" + ref, true
-		}
-		if id, ok := st.ResolveKnownThreadRef(code); ok {
-			return "thread:" + id, true
+		if dest, ok := st.ThreadCodeLink(code); ok {
+			return dest, true
 		}
 		if state.LooksLikeFilePath(code) && s.filesThread(st) != "" {
 			return "file:" + code, true
@@ -2003,7 +2000,7 @@ func (s *Shell) ensureMarkdownLinks(st *state.AppState) {
 				targetID = resolved
 			}
 			mygo.Haptics.Selection()
-			s.openThreadAt(st, targetID, message)
+			s.OpenThreadAt(st, targetID, message)
 			return
 		}
 		if id, ok := st.ParsePullLink(s.currentChatThreadID(st), dest); ok {
@@ -2023,10 +2020,10 @@ func (s *Shell) ensureMarkdownLinks(st *state.AppState) {
 // OnScreenThreadID returns the thread whose chat is on the screen, or "".
 func (s *Shell) OnScreenThreadID(st *state.AppState) string { return s.currentChatThreadID(st) }
 
-func (s *Shell) openThread(st *state.AppState, threadID string) { s.openThreadAt(st, threadID, "") }
+func (s *Shell) openThread(st *state.AppState, threadID string) { s.OpenThreadAt(st, threadID, "") }
 
-// openThreadAt opens a thread's chat at a message, or at its end without one.
-func (s *Shell) openThreadAt(st *state.AppState, threadID, messageID string) {
+// OpenThreadAt opens a thread's chat at a message, or at its end without one.
+func (s *Shell) OpenThreadAt(st *state.AppState, threadID, messageID string) {
 	st.ClearPendingMessageJump(threadID)
 	if messageID != "" {
 		st.JumpToMessage(threadID, messageID)

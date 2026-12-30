@@ -1,6 +1,7 @@
 package state
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strconv"
@@ -44,20 +45,34 @@ func (s *AppState) ParsePullLink(threadID, dest string) (id string, ok bool) {
 		return ref, true
 	}
 	n, _ := strconv.Atoi(number)
-	if i := slices.IndexFunc(s.Projects, func(p protocol.Project) bool { return p.ID == th.ProjectID }); i >= 0 {
-		if repo := NormalizeRepoRef(ProjectCloneURL(s.Projects[i])); repo != "" {
-			id := fmt.Sprintf("%s#%d", repo, n)
-			if pr := s.PullByID(id); pr != nil {
-				return pr.ID, true
-			}
-			return id, true
+	if repo := s.projectPullRepo(th.ProjectID); repo != "" {
+		id := fmt.Sprintf("%s#%d", repo, n)
+		if pr := s.PullByID(id); pr != nil {
+			return pr.ID, true
 		}
-	}
-	// A project may have no remote of its own on record, but its list has.
-	if i := slices.IndexFunc(s.Pulls, func(pr protocol.PullRequest) bool { return pr.ProjectID == th.ProjectID && pr.Number == n }); i >= 0 {
-		return s.Pulls[i].ID, true
+		return id, true
 	}
 	return ref, true
+}
+
+// projectPullRepo is the repository that a number in a project's chat is of:
+// the one its pull requests are from, as it may have changed since the project
+// was added, or else the one on record.
+func (s *AppState) projectPullRepo(projectID string) string {
+	recorded, from := "", ""
+	if i := slices.IndexFunc(s.Projects, func(p protocol.Project) bool { return p.ID == projectID }); i >= 0 {
+		recorded = NormalizeRepoRef(ProjectCloneURL(s.Projects[i]))
+	}
+	for _, pr := range s.Pulls {
+		switch {
+		case pr.ProjectID != projectID:
+		case strings.EqualFold(pr.RepoFullName, recorded):
+			return recorded
+		case from == "":
+			from = pr.RepoFullName
+		}
+	}
+	return cmp.Or(from, recorded)
 }
 
 // PullByID returns the pull request id, or nil if the hub's lists don't have it.

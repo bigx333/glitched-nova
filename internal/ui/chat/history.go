@@ -356,6 +356,20 @@ func (h *History) apply(read state.MessageRead, res protocol.MessageListResult) 
 // Loaded reports whether the messages here are what the hub has.
 func (h *History) Loaded() bool { return h.loaded }
 
+// Settled reports whether the messages here are all that is to come for now:
+// what the hub has, or a copy while the hub or the thread's machine is away.
+func (h *History) Settled() bool {
+	switch {
+	case h.loaded:
+		return true
+	case h.current != nil:
+		return false
+	case h.st.Connection != state.ConnConnected:
+		return h.ownCopy
+	}
+	return h.hubCopy && h.st.ThreadBoatStatus(h.threadID).DeferReads
+}
+
 // Loading reports whether messages of a chat that shows none are still to
 // come. It is false once loading them has failed.
 func (h *History) Loading() bool {
