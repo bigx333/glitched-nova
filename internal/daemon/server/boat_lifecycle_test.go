@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"glitched-nova/internal/client"
+	"glitched-nova/internal/daemon/orchestrator"
 	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/daemon/sandbox"
 	"glitched-nova/internal/daemon/server"
@@ -775,12 +776,25 @@ func TestBoatThatWorksOutlivesTheHub(t *testing.T) {
 	}
 	stop := func() {
 		t.Helper()
+		events := peer.Engine().Hub().Subscribe(orchestrator.EventFilter{ThreadID: th.ID})
+		defer events.Close()
 		if _, err := cli.ThreadStop(ctx, protocol.ThreadStopParams{ThreadID: th.ID}); err != nil {
 			t.Fatal(err)
 		}
-		eventually(t, 20*time.Second, func() bool {
-			return peer.Engine().ActiveRunCount() == 0
-		}, "the run did not end")
+		// The run no longer counts as active before its end is saved. Until then
+		// the hub rightly doesn't stop the machine. The thread's hint after the
+		// run's end is the last that comes of it.
+		for run, ended := "", false; !ended; {
+			select {
+			case ev := <-events.Events():
+				if ev.Delta != nil && ev.Delta.Kind == protocol.DeltaRunEnd {
+					run = ev.Delta.RunID
+				}
+				ended = run != "" && ev.Hint != nil && ev.Hint.Table == protocol.TableThreads && ev.Hint.Scopes.RunID == run
+			case <-ctx.Done():
+				t.Fatal("the run did not end")
+			}
+		}
 		awaitPeerEvents(t, ctx, cli, peer, created.Host.ID)
 	}
 	sleepAfter := func(minutes int) {

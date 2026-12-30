@@ -45,7 +45,7 @@ func (s *Store) createThread(ctx context.Context, p protocol.ThreadCreateParams,
 	if kind == "" {
 		kind = protocol.ThreadKindThread
 	}
-	title := strings.TrimSpace(p.Title)
+	title := ThreadTitle(strings.TrimSpace(p.Title))
 	if title == "" {
 		title = "New Thread"
 	}
@@ -551,7 +551,7 @@ func (s *Store) updateThread(ctx context.Context, p protocol.ThreadUpdateParams,
 				          context_usage_json = ?, todos_json = ?, pane_layout_json = ?, updated_at = ?
 				      WHERE id = ?`,
 				Args: []any{
-					thr.Title, boolToInt(thr.TitleCustom), nullString(thr.FolderID), nullString(thr.ProjectID),
+					ThreadTitle(thr.Title), boolToInt(thr.TitleCustom), nullString(thr.FolderID), nullString(thr.ProjectID),
 					thr.WorktreePath, thr.WorktreeMode, thr.Branch,
 					thr.ProviderID, thr.ModelID, string(thr.Effort), string(thr.Speed), string(thr.PermissionMode), beforePlan,
 					boolToInt(thr.Settled), string(thr.Disposition), nullTimeText(thr.SnoozedUntil),
@@ -1057,9 +1057,10 @@ func (s *Store) ForkThread(ctx context.Context, p protocol.ThreadForkParams) (pr
 			orig.CaptainID = ""
 		}
 
-		title := strings.TrimSpace(p.Title)
+		title := ThreadTitle(strings.TrimSpace(p.Title))
 		if title == "" {
-			title = orig.Title + " (Fork)"
+			const fork = " (Fork)"
+			title = cutTitle(orig.Title, MaxThreadTitle-len(fork)) + fork
 		}
 
 		msgRows, err := writer.Query(ctx, `SELECT id, run_id, role, status, text, reasoning, parts_json, attachments_json, model_id, usage_json, created_at
@@ -1236,7 +1237,7 @@ func (s *Store) UpdateCaptain(ctx context.Context, p protocol.CaptainUpdateParam
 		_, err = writer.Transaction(ctx, []sqlite.Statement{
 			{
 				SQL:  `UPDATE threads SET title = ?, captain_meta_json = ?, updated_at = ? WHERE id = ?`,
-				Args: []any{title, metaJSON, nowNS, p.ID},
+				Args: []any{ThreadTitle(title), metaJSON, nowNS, p.ID},
 			},
 		})
 		return err
