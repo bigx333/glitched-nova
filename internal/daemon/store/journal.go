@@ -391,7 +391,7 @@ func lastJournalEntry(path string, whole bool) (last JournalEntry, end, size int
 				break // The line begins before buf.
 			}
 			line := buf[i+1:]
-			if (!whole || line[len(line)-1] == '\n') && json.Unmarshal(line, &last) == nil {
+			if (!whole || line[len(line)-1] == '\n') && json.Unmarshal(bytes.TrimSpace(line), &last) == nil {
 				return last, start + int64(len(buf)), size, nil
 			}
 			last, buf = JournalEntry{}, buf[:i+1]
