@@ -40,6 +40,10 @@ type PhoneKit struct {
 	NewThread func(hostID string)
 	// OpenBoat shows the account of boat.dev on a screen of its own.
 	OpenBoat func()
+	// OpenProject shows a project on a screen of its own, and AddProject the
+	// ways to add one.
+	OpenProject func(id string)
+	AddProject  func()
 	// Notifications builds the switch of the phone's own notifications. The
 	// hub's preference is that of the desktop apps.
 	Notifications func()
@@ -63,10 +67,9 @@ var phoneNotes = map[string]string{
 	"gen-pages-pos":          desktopOnly,
 	"gen-floating-browser":   desktopOnly,
 	"gen-prompt-suggestions": "On the phone, tap the suggestion to fill it in.",
-	"app-code-font":          desktopOnly,
 	"app-diff-layout":        desktopOnly,
-	"th-subagents":           "Only for the desktop app; the phone has no tabs.",
-	"git-sign":               "Only for the desktop app; the phone doesn't commit.",
+	"th-subagents":           "Only for the desktop app; the phone has no thread tabs.",
+	"sc-opt-meta":            "Only for the desktop app.",
 	"notif-sys":              "This switch is for this phone alone.",
 	"app-bg":                 "The phone shows only Aurora; the others are for the desktop app.",
 }
@@ -127,6 +130,19 @@ func (p *Pages) RenderPhoneMachine(st *state.AppState, key string, kit *PhoneKit
 				}
 			})
 		})
+	})
+}
+
+// RenderPhoneProject builds the settings of a project.
+func (p *Pages) RenderPhoneProject(st *state.AppState, id string, kit *PhoneKit) {
+	ss := &p.Settings.projectSettingsState
+	p.phoneScreen(st, kit, func(q func() string, pal *ui.Memo[theme.Palette]) {
+		ui.Watch(func() uint64 { return st.Track(state.DomainData) }, func(_, _ uint64) {
+			ss.SelectedProjectID.Set(id)
+			ss.reconcile(st)
+		})
+		ss.fetchWorktrees(st, id, true) // chats make them in the background
+		renderProjectDetail(st, ss, id, q, pal)
 	})
 }
 
@@ -296,6 +312,18 @@ func setCheck(key, name string, checked func() bool, toggle func(), pal *ui.Memo
 	on := ui.NewSignal(checked())
 	ui.Watch(checked, func(v, _ bool) { on.Set(v) })
 	k.Switch(on).Key(key).Label(name).OnChange(toggle)
+}
+
+// setCheckbox builds a box to check with its label, on the phone a switch.
+func setCheckbox(on *ui.Signal[bool], label string) ui.Element {
+	k := phoneKit()
+	if k == nil {
+		return ui.Checkbox(on, label)
+	}
+	return ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
+		theme.Label(theme.Body, label, s.Color{})
+		k.Switch(on).Label(label)
+	})
 }
 
 // setBeside is on the phone the width that a row's content needs beside its

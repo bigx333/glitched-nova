@@ -84,7 +84,7 @@ func TestIssueSyncFormIsOfOneHub(t *testing.T) {
 	st, sh, tt := navPhone(t)
 	st.Backend = &phoneSyncHub{mockMobileBackend: &mockMobileBackend{}}
 	projects := slices.Clone(st.Projects)
-	sh.openPage(settingsPage("projects"), "")
+	sh.openPage(projectsPage, projects[0].ID)
 	tt.Frame()
 	tapByLabel(t, tt, "Sync issues with GitHub: "+projects[0].Name)
 	advanceFrames(tt, 300*time.Millisecond)
@@ -95,7 +95,7 @@ func TestIssueSyncFormIsOfOneHub(t *testing.T) {
 	st.Projects = projects // The next hub has the same ones.
 	st.Touch(state.DomainConnection, state.DomainData)
 	tt.Frame()
-	sh.openPage(settingsPage("projects"), "")
+	sh.openPage(projectsPage, projects[0].ID)
 	advanceFrames(tt, 300*time.Millisecond)
 	if tt.HasText("Turn on and publish") || !tt.HasText(projects[0].Name) {
 		t.Fatalf("the terms of the last hub: %q", tt.Texts())

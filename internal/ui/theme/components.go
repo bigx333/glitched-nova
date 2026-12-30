@@ -64,6 +64,7 @@ func initFallbacks() {
 			"camera":                             parse(`<path d="M2 5.5h2.8L6 3.5h4l1.2 2H14v7.5H2z"/><circle cx="8" cy="9" r="2.3"/>`),
 			"line.3.horizontal.decrease.circle":  parse(`<circle cx="8" cy="8" r="5.5"/><line x1="5" y1="6.2" x2="11" y2="6.2"/><line x1="6" y1="8.2" x2="10" y2="8.2"/><line x1="7" y1="10.2" x2="9" y2="10.2"/>`),
 			"link":                               parse(`<path d="M7 9a2.5 2.5 0 0 0 3.6 0l2-2A2.5 2.5 0 0 0 9 3.4l-1 1"/><path d="M9 7a2.5 2.5 0 0 0-3.6 0l-2 2A2.5 2.5 0 0 0 7 12.6l1-1"/>`),
+			"tray.full":                          parse(`<path d="M2.5 9.5h3l1 2h3l1-2h3v3a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1z"/><path d="M2.5 9.5l1.5-6h8l1.5 6"/><line x1="6" y1="6" x2="10" y2="6"/>`),
 			"macwindow":                          parse(`<rect x="2" y="3" width="12" height="10" rx="1.5"/><line x1="2" y1="6" x2="14" y2="6"/>`),
 			"arrow.triangle.branch":              parse(`<circle cx="4.5" cy="3.5" r="1.5"/><circle cx="4.5" cy="12.5" r="1.5"/><circle cx="11.5" cy="5.5" r="1.5"/><line x1="4.5" y1="5" x2="4.5" y2="11"/><path d="M11.5 7c0 2.5-2 3.5-7 4"/>`),
 			"ellipsis":                           parse(`<circle cx="4" cy="8" r="1"/><circle cx="8" cy="8" r="1"/><circle cx="12" cy="8" r="1"/>`),
