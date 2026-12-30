@@ -63,6 +63,19 @@ func openTab(tab int) func(*mobileGallery) {
 	return func(g *mobileGallery) { g.sh.ActiveTab = tab }
 }
 
+// needsYouScene adds a Captain with a question to the waiting threads, and
+// opens the Needs you list.
+func needsYouScene(open bool) func(*mobileGallery) {
+	return func(g *mobileGallery) {
+		g.st.Captains[1].Status = protocol.ThreadStatusWaiting
+		g.st.ActiveRequests["cap-gal-docs"] = []protocol.RuntimeRequest{{
+			ID: "rq-gal-cap", ThreadID: "cap-gal-docs", Kind: protocol.RequestKindClarify, Status: protocol.RequestStatusPending,
+			Title: "Publish the new docs site today?", Questions: []protocol.ClarifyQuestion{{ID: "q", Prompt: "Publish?", Options: []protocol.ClarifyOption{{ID: "y", Label: "Publish"}}}},
+		}}
+		g.sh.NeedsYouSheetOpen = open
+	}
+}
+
 func inboxBucket(bucket string) func(*mobileGallery) {
 	return func(g *mobileGallery) { g.sh.ActivityBucket = bucket }
 }
@@ -384,6 +397,11 @@ func mobileGalleryScenes() []mobileScene {
 			g.sh.SnoozeTargetThreadID = "th-gal-ratelimit"
 			g.sh.SnoozeSheetOpen = true
 		}},
+		{name: "needs-you-list", setup: needsYouScene(true)},
+		{name: "needs-you-bar", setup: needsYouScene(false)},
+		{name: "needs-you-bar-machines", setup: openTab(TabMachines)},
+		{name: "needs-you-list-empty", fixture: galEmpty, setup: func(g *mobileGallery) { g.sh.NeedsYouSheetOpen = true }},
+		{name: "needs-you-chat", setup: openChat(galClarify)},
 		{name: "toast", setup: func(g *mobileGallery) {
 			g.st.PushToast(state.ToastSuccess, "Settled. Provisionally.", "Per-token rate limiting moved to Settled.")
 		}},
