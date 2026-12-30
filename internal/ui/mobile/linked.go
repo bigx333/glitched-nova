@@ -1,10 +1,12 @@
 package mobile
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/style"
@@ -40,11 +42,57 @@ const (
 	linkedNone
 )
 
-func linkedItems(st *state.AppState, c *ui.Context, threadID string, showClosed bool) []linkedItem {
+// linkedCrew is what the hub says about a Captain's crew.
+type linkedCrew struct {
+	asking bool
+	read   state.CrewRead
+}
+
+// readLinkedCrew reads it once the page is there and the hub and the Captain's
+// machine can be asked. again reads it anew.
+func readLinkedCrew(st *state.AppState, threadID string) (crew *ui.Signal[linkedCrew], again func()) {
+	crew = ui.NewSignalFunc(linkedCrew{}, func(linkedCrew, linkedCrew) bool { return false })
+	can := func() bool {
+		_ = st.Track(state.DomainThreads, state.DomainData, state.DomainConnection)
+		th, ok := chatThread(st, threadID)
+		return ok && state.HasCrew(th) && !issuesOffline(st) && !st.ThreadBoatStatus(threadID).DeferReads
+	}
+	again = func() {
+		was := crew.Peek()
+		if was.asking || !ui.Untrack(can) {
+			return
+		}
+		crew.Set(linkedCrew{asking: true, read: was.read})
+		_, listed := st.CaptainRosters[threadID]
+		var now state.CrewRead
+		runOnHubWithTimeout(st, 30*time.Second, func(ctx context.Context, hub state.Backend) error {
+			now = state.ReadCrew(ctx, hub, threadID, !listed)
+			return nil
+		}, func(err error) {
+			if now.ChildrenErr != nil {
+				now.Children = was.read.Children
+			}
+			if now.CrewErr != nil {
+				now.Crew = was.read.Crew
+			}
+			crew.Set(linkedCrew{read: now})
+		})
+	}
+	c := ui.Current()
+	ui.Watch(can, func(ok, _ bool) {
+		if ok {
+			again()
+		}
+	})
+	c.Post(again)
+	return crew, again
+}
+
+func linkedItems(st *state.AppState, c *ui.Context, threadID string, showClosed bool, crew linkedCrew) []linkedItem {
 	_ = st.Track(state.DomainData, state.DomainThreads)
 	var rows []linkedItem
 	open, closed := 0, 0
-	for _, lp := range st.LinkedPulls(threadID) {
+	for _, lp := range st.LinkedPulls(threadID, crew.read.Children, crew.read.Crew) {
 		if state.OpenPull(lp.PR.State) {
 			open++
 		} else if closed++; !showClosed {
@@ -82,12 +130,16 @@ func linkedItems(st *state.AppState, c *ui.Context, threadID string, showClosed 
 	switch ls := pulls.ListStateOf(st); {
 	case issuesOffline(st):
 		none = "Not connected to the hub."
-	case ls.Loading:
+	case ls.Loading || crew.asking:
 		none = "Loading pull requests…"
 	case ls.Problem != "":
 		none = "Couldn't load all pull requests. " + ls.Problem
 	}
 	out := part("pulls", "Linked pull requests", open, none, rows)
+
+	if !crew.asking && (crew.read.ChildrenErr != nil || crew.read.CrewErr != nil) {
+		out = append(out, linkedItem{key: "crew", kind: linkedNone, title: "Couldn't load the whole crew, so some pull requests may be missing."})
+	}
 
 	var issues []linkedItem
 	for _, iss := range st.LinkedIssues(threadID) {
@@ -102,7 +154,8 @@ func renderLinkedPage(st *state.AppState, s *Shell, threadID string) {
 	c := ui.Current()
 	pulls.KeepListed(st)
 	showClosed, refreshing := ui.NewSignal(false), ui.NewSignal(false)
-	items := ui.NewMemoFunc(func() []linkedItem { return linkedItems(st, c, threadID, showClosed.Get()) }, slices.Equal)
+	crew, readCrew := readLinkedCrew(st, threadID)
+	items := ui.NewMemoFunc(func() []linkedItem { return linkedItems(st, c, threadID, showClosed.Get(), crew.Get()) }, slices.Equal)
 	asking := func() bool {
 		_ = st.Track(state.DomainData)
 		return pulls.ListStateOf(st).Asking
@@ -116,6 +169,7 @@ func renderLinkedPage(st *state.AppState, s *Shell, threadID string) {
 		renderLinkedItem(s, it, showClosed)
 	}).Key("mobile-linked-scroll").TrackScroll(s.screenScroll(st)).
 		PullToRefresh(refreshing, func() {
+			readCrew()
 			pulls.Refresh(st, c.Now())
 			refreshing.Set(ui.Untrack(asking))
 		}).

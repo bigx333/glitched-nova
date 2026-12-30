@@ -2,6 +2,7 @@ package mobile
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -174,3 +175,128 @@ func TestPhonePullShowsItsArtifacts(t *testing.T) {
 		t.Errorf("the hub was asked %+v", hub.asked)
 	}
 }
+
+// A Captain moves to a project or a folder as on the desktop, but not to no
+// project.
+func TestPhoneCaptainsMove(t *testing.T) {
+	be, st, _, _ := menuPhone(t)
+	st.Folders = []protocol.Folder{{ID: "f1", Name: "Release"}}
+	captain := st.Captains[0]
+	rows := func() []threadMenuRow {
+		th, _ := chatThread(st, captain.ID)
+		return threadMenuRows(st, NewShell(), *th)
+	}
+	entry := func(key string) *threadMenuPage {
+		t.Helper()
+		all := rows()
+		i := slices.IndexFunc(all, func(r threadMenuRow) bool { return r.key == key })
+		if i < 0 {
+			t.Fatalf("no %s in %q", key, menuKeys(all))
+		}
+		return all[i].more()
+	}
+	if got := menuKeys(entry("project").rows); got != "project-proj-1" {
+		t.Errorf("a Captain can go to %q", got)
+	}
+	entry("project").rows[0].more().rows[0].do()
+	if len(be.updated) != 1 || be.updated[0].ID != captain.ID || *be.updated[0].ProjectID != "proj-1" {
+		t.Errorf("sent %+v", be.updated)
+	}
+	entry("folder").rows[0].do()
+	if th, _ := chatThread(st, captain.ID); th.FolderID != "f1" {
+		t.Errorf("the Captain is in %q", th.FolderID)
+	}
+	st.Projects = nil
+	if strings.Contains(menuKeys(rows()), "project") {
+		t.Error("a Captain is offered projects that there are none of")
+	}
+}
+
+type crewHub struct {
+	*phonePullHub
+	asked       []string
+	childrenErr error
+}
+
+func (h *crewHub) Call(ctx context.Context, method string, params, result any) error {
+	h.mu.Lock()
+	h.asked = append(h.asked, method)
+	fail := h.childrenErr
+	h.mu.Unlock()
+	switch method {
+	case protocol.MethodThreadChildren:
+		if fail != nil {
+			return fail
+		}
+		return copyJSON(protocol.ThreadChildrenResult{Children: []protocol.Thread{{ID: "kid", Title: "Subagent"}}}, result)
+	case protocol.MethodCaptainCrewList:
+		return copyJSON(protocol.ThreadListResult{Threads: []protocol.Thread{{ID: "far", Title: "Far crew"}}}, result)
+	}
+	return h.phonePullHub.Call(ctx, method, params, result)
+}
+
+func (h *crewHub) times(method string) (n int) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, m := range h.asked {
+		if m == method {
+			n++
+		}
+	}
+	return n
+}
+
+// Crew that is in neither the cache nor a roster is read from the hub.
+func TestPhoneCaptainSeesPullRequestsOfAllItsCrew(t *testing.T) {
+	be, st, sh, tt := pullsPhone(t)
+	be.pulls[0].LinkedThreadID, be.pulls[1].LinkedThreadID = "kid", "far"
+	st.Pulls, st.CaptainRosters = be.pulls, nil
+	hub := &crewHub{phonePullHub: be}
+	st.Backend = hub
+	captain := st.Captains[0].ID
+	open := func(id string) {
+		sh.openPage(pullsPage, "")
+		advanceFrames(tt, 300*time.Millisecond)
+		sh.openPage(linkedPage, id)
+		advanceFrames(tt, 500*time.Millisecond)
+	}
+	open(captain)
+	wantTexts(t, tt, be.pulls[0].Title, be.pulls[1].Title)
+	st.Touch(state.DomainThreads)
+	st.Touch(state.DomainData)
+	advanceFrames(tt, 300*time.Millisecond)
+	if n := hub.times(protocol.MethodThreadChildren); n != 1 {
+		t.Errorf("the children were read %d times", n)
+	}
+
+	st.CaptainRosters = map[string][]protocol.Thread{captain: {{ID: "far"}}}
+	hub.mu.Lock()
+	hub.childrenErr = errNoCrew
+	hub.mu.Unlock()
+	open(captain)
+	wantTexts(t, tt, be.pulls[1].Title, "Couldn't load the whole crew, so some pull requests may be missing.")
+	if n := hub.times(protocol.MethodCaptainCrewList); n != 1 {
+		t.Errorf("the crew was read %d times, though its roster is known", n)
+	}
+
+	before := hub.times(protocol.MethodThreadChildren)
+	open("th-1")
+	if hub.times(protocol.MethodThreadChildren) != before {
+		t.Error("a thread that is no Captain asks for crew")
+	}
+	st.Connection = state.ConnReconnecting
+	st.Touch(state.DomainConnection)
+	open(captain)
+	if hub.times(protocol.MethodThreadChildren) != before {
+		t.Error("asked without a connection")
+	}
+	hub.mu.Lock()
+	hub.childrenErr = nil
+	hub.mu.Unlock()
+	st.Connection = state.ConnConnected
+	st.Touch(state.DomainConnection)
+	advanceFrames(tt, 500*time.Millisecond)
+	wantTexts(t, tt, be.pulls[0].Title)
+}
+
+var errNoCrew = errors.New("the machine is off")

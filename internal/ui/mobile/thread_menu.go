@@ -168,10 +168,12 @@ func threadMenuRows(st *state.AppState, s *Shell, th protocol.Thread) []threadMe
 		} else {
 			rows = append(rows, threadMenuRow{key: "settle", title: "Mark settled", svg: theme.GlitchedSVG("check-circle"), do: func() { settleMobileThread(st, id) }})
 		}
+	}
+	if !captain || len(st.Projects) > 0 {
 		rows = append(rows, threadMenuRow{key: "project", title: "Move to Project", icon: "folder", more: func() *threadMenuPage { return moveToProjectPage(st, th) }})
-		if len(st.Folders) > 0 {
-			rows = append(rows, threadMenuRow{key: "folder", title: "Move to Folder", icon: "folder", more: func() *threadMenuPage { return moveToFolderPage(st, th) }})
-		}
+	}
+	if len(st.Folders) > 0 {
+		rows = append(rows, threadMenuRow{key: "folder", title: "Move to Folder", icon: "folder", more: func() *threadMenuPage { return moveToFolderPage(st, th) }})
 	}
 	if st.CanMakeCaptain(th) {
 		rows = append(rows, threadMenuRow{key: "make-captain", title: "Make Captain", icon: "sparkles", do: func() { st.ConfirmMakeCaptain(run, id) }})
@@ -229,6 +231,9 @@ func moveToProjectPage(st *state.AppState, th protocol.Thread) *threadMenuPage {
 			}
 			return &threadMenuPage{title: pr.Name, rows: []threadMenuRow{mode("worktree", "New worktree"), mode("checkout", "Current checkout")}}
 		}})
+	}
+	if th.Kind == protocol.ThreadKindCaptain {
+		return pg // a Captain needs a project, as on the desktop
 	}
 	pg.rows = append(pg.rows, threadMenuRow{key: "scratch", title: "Scratch (no project)", icon: "folder", checked: th.ProjectID == "", do: func() {
 		st.MoveThreadToProject(run, th.ID, "", "scratch", "")

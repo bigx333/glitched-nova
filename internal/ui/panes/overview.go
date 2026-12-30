@@ -98,34 +98,23 @@ func (m *Manager) renderOverview(st *state.AppState, threadID string, tab state.
 			_, sharedRoster := st.CaptainRosters[threadID]
 			fetchCrew := isCaptain && !sharedRoster
 			go func() {
-				// Separate deadlines so a slow children call can't starve the crew call.
-				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-				var res protocol.ThreadChildrenResult
-				err := backend.Call(ctx, protocol.MethodThreadChildren, protocol.IDParams{ID: threadID}, &res)
-				cancel()
-				var crewRes protocol.ThreadListResult
-				var crewErr error
-				if fetchCrew {
-					crewCtx, crewCancel := context.WithTimeout(context.Background(), 15*time.Second)
-					crewErr = backend.Call(crewCtx, protocol.MethodCaptainCrewList, protocol.IDParams{ID: threadID}, &crewRes)
-					crewCancel()
-				}
+				read := state.ReadCrew(context.Background(), backend, threadID, fetchCrew)
 				m.postUICtx(c, st, func() {
 					os.loading = false
 					os.loadedChildren = true
 					os.syncedSeq = seq
-					if err == nil {
-						os.remoteChildren = res.Children
+					if read.ChildrenErr == nil {
+						os.remoteChildren = read.Children
 					}
 					switch {
 					case isCaptain && !fetchCrew:
 						os.crewLoaded = true
 						os.crewErr = ""
 					case isCaptain:
-						if crewErr != nil {
-							os.crewErr = crewErr.Error()
+						if read.CrewErr != nil {
+							os.crewErr = read.CrewErr.Error()
 						} else {
-							os.crew = crewRes.Threads
+							os.crew = read.Crew
 							os.crewErr = ""
 							os.crewLoaded = true
 						}
@@ -564,7 +553,7 @@ func mergeCaptainCrew(captainID string, crewIDs []string, fetched, cached []prot
 }
 
 func isCaptainThread(th *protocol.Thread) bool {
-	return th != nil && (th.Kind == protocol.ThreadKindCaptain || th.CaptainMeta != nil)
+	return state.HasCrew(th)
 }
 
 func renderOverviewLinkedPRs(st *state.AppState, threadID, leafID string, os *overviewPaneState, key string) {
