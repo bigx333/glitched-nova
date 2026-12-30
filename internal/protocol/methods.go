@@ -145,6 +145,15 @@ const (
 	MethodReplyActionList   = "reply_action.list"
 	MethodReplyActionPress  = "reply_action.press"
 
+	// push.*: notifications that the hub sends to phones. Only for the user's
+	// own apps.
+	MethodPushStatus     = "push.status"
+	MethodPushSetKeys    = "push.setKeys"
+	MethodPushRemoveKeys = "push.removeKeys"
+	MethodPushRegister   = "push.register"
+	MethodPushUnregister = "push.unregister"
+	MethodPushPresence   = "push.presence"
+
 	// request.* (interactive takeovers: clarify, permission, env_request)
 	MethodRequestList    = "request.list"
 	MethodRequestGet     = "request.get"

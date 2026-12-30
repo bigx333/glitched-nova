@@ -1,0 +1,183 @@
+package server_test
+
+import (
+	"context"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+
+	"glitched-nova/internal/daemon/provider"
+	"glitched-nova/internal/daemon/push/fakegoogle"
+	"glitched-nova/internal/daemon/server"
+	"glitched-nova/internal/protocol"
+)
+
+func TestTheHubPushesToPhones(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	google := fakegoogle.New(t)
+	dir := t.TempDir()
+	hub, err := server.New(server.Config{DataDir: dir, ListenAddr: "127.0.0.1:0", PushGoogle: google.URL, Registry: provider.NewRegistry(provider.NewMockAdapter())})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := hub.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = hub.Shutdown(context.Background()) })
+	app := newConnectedClient(t, hub, hub.Tokens().Full, protocol.ScopeFull)
+	machine := startTestServer(t)
+	host, err := app.HostAdd(ctx, protocol.HostAddParams{Name: "workshop", Transport: protocol.HostTransportDirect, HTTPURL: machine.URL(), WSURL: machine.WSURL(), Token: machine.Tokens().Full})
+	if err != nil {
+		t.Fatal(err)
+	}
+	paired, err := hub.Store().CreateRemoteToken(ctx, "Pixel", "phone-login", protocol.ScopeFull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	phone := newConnectedClient(t, hub, "phone-login", protocol.ScopeFull)
+
+	call := func(method string, p any) (s protocol.PushStatus) {
+		t.Helper()
+		if err := phone.Call(ctx, method, p, &s); err != nil {
+			t.Fatalf("%s: %v", method, err)
+		}
+		return s
+	}
+	agent := newConnectedClient(t, hub, hub.Tokens().Agent, protocol.ScopeAgent)
+	for _, m := range []string{protocol.MethodPushStatus, protocol.MethodPushSetKeys, protocol.MethodPushRegister} {
+		if err := agent.Call(ctx, m, google.Keys(), nil); err == nil {
+			t.Errorf("an agent can call %s", m)
+		}
+	}
+	call(protocol.MethodPushSetKeys, google.Keys())
+	me := protocol.PushRegisterParams{PhoneID: "pixel", Name: "Pixel", System: "android", Token: "address", HubRef: "h"}
+	if s := call(protocol.MethodPushRegister, me); len(s.Phones) != 1 || s.Phones[0].Name != "Pixel" || s.Firebase == nil {
+		t.Fatalf("%+v", s)
+	}
+
+	// wants waits for one notification, about a thread.
+	wants := func(when, threadID, title string) {
+		t.Helper()
+		var got []string
+		eventually(t, 20*time.Second, func() bool { got = append(got, google.Take()...); return len(got) > 0 }, when)
+		if len(got) != 1 || !strings.Contains(got[0], "nova://thread/"+threadID+"?hub=h") || !strings.Contains(got[0], title) || strings.Contains(got[0], "Secret") {
+			t.Fatalf("%s: %q", when, got)
+		}
+	}
+	thread := func(hostID string, p protocol.ThreadCreateParams) *protocol.Thread {
+		t.Helper()
+		p.HostID, p.Title, p.WorktreeMode, p.ProviderID, p.ModelID = hostID, "Secret plan", "scratch", "mock", "mock-sonnet"
+		th, err := app.ThreadCreate(ctx, p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return th
+	}
+	ask := func(th *protocol.Thread) {
+		t.Helper()
+		if _, err := app.RequestCreate(ctx, protocol.RequestCreateParams{ThreadID: th.ID, Kind: protocol.RequestKindClarify, Title: "Secret?"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	send := func(th *protocol.Thread) {
+		t.Helper()
+		if _, err := app.MessageSend(ctx, protocol.MessageSendParams{ThreadID: th.ID, Text: "Secret work"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	here, there := thread("", protocol.ThreadCreateParams{}), thread(host.ID, protocol.ThreadCreateParams{})
+	for _, th := range []*protocol.Thread{here, there} {
+		send(th)
+		wants("a run", th.ID, "Turn completed")
+		ask(th)
+		wants("a question", th.ID, "Nova needs your input")
+	}
+	// Its parent hears of crew that finished.
+	crew := thread("", protocol.ThreadCreateParams{ParentThreadID: here.ID})
+	send(crew)
+	eventually(t, 20*time.Second, func() bool {
+		th, err := app.ThreadGet(ctx, crew.ID)
+		return err == nil && th.LastTurnEndedAt != nil && !th.AtWork()
+	}, "crew works")
+	ask(crew)
+	wants("crew that asks", crew.ID, "Nova needs your input")
+
+	if _, err := hub.Store().UpdatePreferences(ctx, []byte(`{"pushThreadTitles":true}`)); err != nil {
+		t.Fatal(err)
+	}
+	other := thread("", protocol.ThreadCreateParams{})
+	ask(other)
+	eventually(t, 20*time.Second, func() bool { got := google.Take(); return len(got) == 1 && strings.Contains(got[0], "Secret plan") }, "the title")
+
+	if _, err := hub.Store().UpdatePreferences(ctx, []byte(`{"pushThreadTitles":false}`)); err != nil {
+		t.Fatal(err)
+	}
+
+	// In front, the app shows it by itself. A phone that is gone can't say so.
+	call(protocol.MethodPushPresence, protocol.PushPresenceParams{PhoneID: "pixel", InFront: true})
+	ask(other)
+	time.Sleep(500 * time.Millisecond)
+	if got := google.Take(); len(got) > 0 {
+		t.Errorf("in front: %q", got)
+	}
+	_ = phone.Close()
+	// This one is there, but reads nothing any more.
+	still, _, err := websocket.Dial(ctx, hub.WSURL(), &websocket.DialOptions{HTTPHeader: http.Header{"X-Nova-Token": {"phone-login"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer still.CloseNow()
+	if err := still.Write(ctx, websocket.MessageText, []byte(`{"id":1,"method":"push.presence","params":{"phoneId":"pixel","inFront":true}}`)); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := still.Read(ctx); err != nil {
+		t.Fatal(err)
+	}
+	ask(here)
+	wants("after the phone was gone", here.ID, "Nova needs your input")
+	_ = still.CloseNow()
+
+	// Neither of these comes with an event.
+	quiet := func(th *protocol.Thread) protocol.RuntimeRequest {
+		t.Helper()
+		r, err := hub.Store().CreateRuntimeRequest(ctx, protocol.RuntimeRequest{ThreadID: th.ID, Kind: protocol.RequestKindClarify, Title: "Secret?"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		hub.Engine().Hub().HostEventsMissed(host.ID)
+		return r
+	}
+	quiet(here)
+	wants("a question whose event was missed", here.ID, "Nova needs your input")
+	google.Refuse(503, "2", "")
+	r := quiet(here)
+	eventually(t, 20*time.Second, func() bool {
+		phones, err := hub.Store().PushPhones(ctx)
+		return err == nil && phones[0].Problem != ""
+	}, "it wasn't refused")
+	if err := hub.Store().DismissRuntimeRequest(ctx, r.ID); err != nil {
+		t.Fatal(err)
+	}
+	google.Refuse(0, "", "")
+	time.Sleep(11 * time.Second)
+	if got := google.Take(); len(got) > 0 {
+		t.Errorf("an answered question: %q", got)
+	}
+
+	raw, err := os.ReadFile(filepath.Join(dir, "push-secrets.json"))
+	if err != nil || !strings.Contains(string(raw), "PRIVATE KEY") {
+		t.Fatalf("the key isn't where it belongs: %v", err)
+	}
+	if err := hub.Store().RevokeRemoteToken(ctx, paired.ID); err != nil {
+		t.Fatal(err)
+	}
+	if phones, err := hub.Store().PushPhones(ctx); err != nil || len(phones) > 0 {
+		t.Errorf("after the phone was unpaired: %+v, %v", phones, err)
+	}
+}

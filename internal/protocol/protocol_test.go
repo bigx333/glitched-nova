@@ -113,6 +113,12 @@ func TestMethodScopes(t *testing.T) {
 	if got := RequiredScope(MethodSettingsUpdate); got != ScopeFull {
 		t.Fatalf("settings.update scope = %q, want %q", got, ScopeFull)
 	}
+	// They have the key for notifications, and where the user's phones are.
+	for _, m := range []string{MethodPushStatus, MethodPushSetKeys, MethodPushRemoveKeys, MethodPushRegister, MethodPushUnregister, MethodPushPresence} {
+		if got := RequiredScope(m); got != ScopeFull {
+			t.Fatalf("%s scope = %q, want %q", m, got, ScopeFull)
+		}
+	}
 	// Turning it on publishes what is private, so only the user may.
 	for _, m := range []string{MethodProjectGitHubSyncOffer, MethodProjectGitHubSyncStart, MethodProjectGitHubSyncStop} {
 		if got := RequiredScope(m); got != ScopeFull {

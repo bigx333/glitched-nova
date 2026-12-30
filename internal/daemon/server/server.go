@@ -36,6 +36,7 @@ import (
 	"glitched-nova/internal/daemon/lifecycle"
 	"glitched-nova/internal/daemon/orchestrator"
 	"glitched-nova/internal/daemon/provider"
+	"glitched-nova/internal/daemon/push"
 	"glitched-nova/internal/daemon/runtime/git"
 	"glitched-nova/internal/daemon/runtime/pty"
 	"glitched-nova/internal/daemon/runtime/workspace"
@@ -89,6 +90,7 @@ type Config struct {
 	Worktrees     *git.WorktreeManager
 	Pulls         *git.PullsClient
 	GitHubIssues  *githubissues.Client
+	PushGoogle    string // another server than Google's for notifications, in tests
 	FS            *workspace.FS
 	WatchHub      *workspace.FsWatchHub
 	Search        *workspace.SearchService
@@ -180,6 +182,7 @@ type Server struct {
 	reverts *git.Reverter
 	pulls         *git.PullsClient
 	issueSync     *githubissues.Syncer
+	push          *push.Service
 	fs            *workspace.FS
 	watchHub      *workspace.FsWatchHub
 	search        *workspace.SearchService
@@ -603,6 +606,10 @@ func New(cfg Config) (*Server, error) {
 		issuesClient = githubissues.NewClient(pullsClient)
 	}
 	s.issueSync = githubissues.NewSyncer(st, issuesClient, githubissues.Hooks{RepoOf: s.gitHubRepoOf, Changed: s.gitHubSyncChanged, Off: s.onManagedSandbox})
+	s.push = push.New(st, cfg.DataDir, push.Hooks{InFront: s.phoneInFront, Text: s.pushText})
+	if cfg.PushGoogle != "" {
+		s.push.UseGoogle(cfg.PushGoogle)
+	}
 	engine.SetOnHint(s.sendIssuesSoon)
 
 
@@ -995,6 +1002,8 @@ func (s *Server) Start(ctx context.Context) error {
 	}
 	s.serveWG.Go(func() { s.github.watch(bgCtx) })
 	s.serveWG.Go(func() { s.issueSync.Run(bgCtx) })
+	s.serveWG.Go(func() { s.push.Run(bgCtx) })
+	s.serveWG.Go(func() { s.followForPush(bgCtx) })
 	if s.cfg.SandboxGitHub != nil {
 		s.serveWG.Go(func() { s.followHubGitHub(bgCtx) })
 	}
@@ -1728,6 +1737,7 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	conn.SetReadLimit(DefaultReadLimit)
 
 	wc := newWSConn(s, conn, scope)
+	wc.auth = authOf(r)
 	if scope == protocol.ScopeAgent {
 		wc.agentThread = lifecycle.VerifyAgentThreadProof(r.Header.Get(lifecycle.AgentThreadHeader), s.Tokens().Full)
 	}
@@ -2050,6 +2060,8 @@ type wsConn struct {
 	scope        protocol.Scope
 	agentThread  string // The thread an agent proved to work for, or "".
 	companionSrv *http.Server
+	auth         string                 // the token it came with, or "" for a ticket
+	phoneInFront atomic.Pointer[string] // the phone that this is and that shows the app now
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -2222,7 +2234,7 @@ func (c *wsConn) unary(req protocol.Request) func() {
 }
 
 func (c *wsConn) runUnary(reqCtx context.Context, req protocol.Request) {
-	reqCtx, looked := c.server.withRequestVia(reqCtx, req)
+	reqCtx, looked := c.server.withRequestVia(context.WithValue(reqCtx, wsConnContextKey{}, c), req)
 	var res any
 	var err error
 	done := false
