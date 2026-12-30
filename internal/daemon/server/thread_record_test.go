@@ -401,12 +401,12 @@ func TestOnlyForksOfDeletedMachinesTakeOver(t *testing.T) {
 		}
 	}
 	set(`UPDATE deleted_machines SET confirmed = 1`)
-	set(`INSERT INTO deleted_machines (host_id, name, provider_id, sandbox_id, deleted_at) VALUES ('fork', 'fork', 'boat', 'fork', 1)`)
-	pass(false) // The fork is gone too.
-	set(`DELETE FROM deleted_machines WHERE host_id = 'fork'`)
 	h.hub.RememberThread(th, "fork") // From a list of before, so it changes nothing.
 	if owner, err := st.RecordedThreadHost(h.ctx, th.ID); err != nil || owner != h.hostID {
 		t.Errorf("an old list gave the thread to %q, %v", owner, err)
 	}
 	pass(true)
+	set(`UPDATE remote_threads_replica SET host_id = ?`, h.hostID)
+	st.CloseReplicas("fork", th.ID) // The fork's was deleted since it was listed.
+	pass(false)
 }

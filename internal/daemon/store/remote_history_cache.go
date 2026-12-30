@@ -57,12 +57,18 @@ func (s *Store) RecordThreadHost(ctx context.Context, threadID, hostID string) (
 // PassToFork puts hostID on record for a thread that it has now, if the provider
 // deleted the machine on record, and the hub had made hostID as a fork of it.
 func (s *Store) PassToFork(ctx context.Context, threadID, hostID string) (bool, error) {
+	if err := s.lockWriter(); err != nil {
+		return false, err
+	}
+	defer s.writeMu.Unlock()
+	if s.replicaClosed(hostID, threadID) {
+		return false, nil // The fork, or its thread, was deleted since.
+	}
 	// Without high_seq, a kept chat stays until that of the fork is read in full.
-	res, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE remote_threads_replica SET host_id = ?2, high_seq = 0 WHERE thread_id = ?1
-		AND NOT EXISTS (SELECT 1 FROM deleted_machines WHERE host_id = ?2)
+	res, err := s.writer.Execute(ctx, `UPDATE remote_threads_replica SET host_id = ?2, high_seq = 0 WHERE thread_id = ?1
 		AND host_id = (SELECT d.host_id FROM hosts h JOIN deleted_machines d ON d.confirmed AND d.host_id =
-			json_extract(CASE WHEN json_valid(h.sandbox_json) THEN h.sandbox_json END, '$.forkedFrom') WHERE h.id = ?2)`, Args: []any{threadID, hostID}}})
-	return err == nil && res[0].Changes > 0, err
+			json_extract(CASE WHEN json_valid(h.sandbox_json) THEN h.sandbox_json END, '$.forkedFrom') WHERE h.id = ?2)`, threadID, hostID)
+	return err == nil && res.Changes > 0, err
 }
 
 // UpsertRemoteThreadReplicaMeta persists a remote/sandbox thread's metadata
