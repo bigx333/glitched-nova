@@ -88,8 +88,8 @@ func NewPages() *Pages {
 }
 
 // forHub forgets the filters, choices and lists of the hub one has left. What
-// was being written stays, except in the settings, which would save it on the
-// next hub.
+// was being written stays, except in the settings and a new MCP server, which
+// would be saved on the next hub.
 func (p *Pages) forHub(st *state.AppState) {
 	epoch := st.HubEpoch()
 	if p.hubEpoch == epoch {
@@ -100,6 +100,9 @@ func (p *Pages) forHub(st *state.AppState) {
 	p.Threads, p.Issues, p.Pulls = newThreadsPageState(), newIssuesPageState(), newPullsPageState()
 	p.Issues.IssueTalk, p.Pulls.State = issueTalk, pullTalk
 	p.Threads.Grouping = grouping
+	tab := p.Explore.ActiveTab
+	p.Explore = newExplorePageState()
+	p.Explore.ActiveTab = tab
 	p.Issues.ViewMode, p.Issues.viewModeSig = view, ui.NewSignal(view)
 	if !p.Automations.Modified() {
 		p.Automations = newAutomationsPageState()
@@ -716,7 +719,7 @@ func formatBytes(n int64) string {
 	}
 }
 
-func formatCompactNumber(n int64) string {
+func FormatCompactNumber(n int64) string {
 	switch {
 	case n >= 1_000_000:
 		return fmt.Sprintf("%.2fM", float64(n)/1_000_000)
