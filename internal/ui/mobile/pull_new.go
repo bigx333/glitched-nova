@@ -1,7 +1,6 @@
 package mobile
 
 import (
-	"slices"
 	"strings"
 
 	"github.com/egoist/mygo"
@@ -18,9 +17,18 @@ import (
 // renderNewPull is the desktop's New Pull Request, as a screen.
 func renderNewPull(st *state.AppState, s *Shell, ps *pullsUI) {
 	can := func(pr protocol.Project) bool { return pulls.NoPullsFrom(st, pr) == "" }
-	ps.ChooseNewProject(st, st.LikelyProject(can, "", ps.NewProject.Peek()))
-	ui.Watch(ps.NewProject.Get, func(id, _ string) { ps.ChooseNewProject(st, id) })
-	usable := func() bool { _ = st.Track(state.DomainData); return slices.ContainsFunc(st.Projects, can) }
+	ofThread := ""
+	if th, ok := chatThread(st, s.LastThreadID); ok {
+		ofThread = th.ProjectID
+	}
+	ps.ChooseNewProject(st, st.LikelyProject(can, ofThread, ps.NewProject.Peek()))
+	// Another choice brings its base branch. A project that is gone, or the
+	// first that arrives, changes the choice.
+	ui.Watch(func() string {
+		_ = st.Track(state.DomainData)
+		return st.LikelyProject(can, ps.NewProject.Get(), "")
+	}, func(id, _ string) { ps.ChooseNewProject(st, id) })
+	usable := func() bool { return ps.NewProject.Get() != "" }
 
 	ui.Column().Key("mobile-pull-new").Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
 		ui.ScrollView().Key("mobile-pull-new-scroll").TrackScroll(s.screenScroll(st)).
@@ -66,9 +74,6 @@ func renderNewPull(st *state.AppState, s *Shell, ps *pullsUI) {
 					off := busy || strings.TrimSpace(ps.NewTitle.Get()) == "" || !usable()
 					Button("mobile-pull-new-create", ButtonSpec{Variant: ButtonPrimary, Icon: "arrow.triangle.pull", Label: "Create PR", Loading: busy, Disabled: off}).
 						Style(style.Width(style.Fill)).OnClick(func() {
-						if off {
-							return
-						}
 						mygo.Haptics.Light()
 						ps.Create(st, func(id string) {
 							if s.Page != (PageRef{pullsPage, pullPlace("", pullNew)}) || s.ActiveTab != TabMore || s.ActiveThreadID != "" {

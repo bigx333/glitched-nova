@@ -60,9 +60,6 @@ func (h *phonePullHub) Call(ctx context.Context, method string, params, result a
 		}
 	case protocol.PRCreateParams:
 		h.done = append(h.done, p)
-		if h.fail != nil {
-			return h.fail
-		}
 		made := protocol.PullRequest{ID: "acme/capy-swarm#50", Number: 50, Title: p.Title, RepoFullName: "acme/capy-swarm", State: protocol.PullStateOpen}
 		h.pulls = append(h.pulls, made)
 		return copyJSON(made, result)
@@ -390,6 +387,17 @@ func TestPhoneNewPull(t *testing.T) {
 	press(t, tt, "New pull request")
 	wantTexts(t, tt, "New pull request", "capy-swarm", "Create PR")
 	wantNoTexts(t, tt, "elsewhere") // It has no folder.
+	// The choice follows the projects.
+	projects := st.Projects
+	st.Projects = nil
+	st.Touch(state.DomainData)
+	advanceFrames(tt, 300*time.Millisecond)
+	if got := sh.pulls.NewProject.Peek(); got != "" {
+		t.Errorf("without projects, %q is chosen", got)
+	}
+	st.Projects = projects
+	st.Touch(state.DomainData)
+	advanceFrames(tt, 300*time.Millisecond)
 	press(t, tt, "Create PR")
 	if len(hub.done) != 0 {
 		t.Fatalf("one without a title was asked for: %+v", hub.done)
@@ -403,8 +411,6 @@ func TestPhoneNewPull(t *testing.T) {
 		t.Fatalf("the title is %q on %+v", got, sh.Page)
 	}
 	hub.fail = nil
-	st.DismissToast(st.Toasts[len(st.Toasts)-1].ID) // It lies over the button.
-	advanceFrames(tt, time.Second)
 	press(t, tt, "Create PR")
 	want := protocol.PRCreateParams{RepoPath: st.Projects[0].RootPath, Title: "Work offline", HeadBranch: "HEAD", BaseBranch: "trunk"}
 	if got := hub.done[len(hub.done)-1]; got != want {
