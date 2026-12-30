@@ -27,7 +27,7 @@ func TestWritesDuringCloseReturnErrClosed(t *testing.T) {
 		"UpsertRemoteThreadHistoryCache": func(ctx context.Context) error {
 			return s.UpsertRemoteThreadHistoryCache(ctx, "host", protocol.MessageListParams{ThreadID: th.ID}, page)
 		},
-		"DeleteRemoteThreadHistoryCache":        func(ctx context.Context) error { return s.DeleteRemoteThreadHistoryCache(ctx, "thr_other") },
+		"DeleteRemoteThreadHistoryCache":        func(ctx context.Context) error { return s.DeleteRemoteThreadHistoryCache(ctx, "host", "thr_other") },
 		"ClearRemoteThreadHistoryMessages":      func(ctx context.Context) error { return s.ClearRemoteThreadHistoryMessages(ctx, th.ID) },
 		"DeleteRemoteThreadHistoryCacheForHost": func(ctx context.Context) error { return s.DeleteRemoteThreadHistoryCacheForHost(ctx, "host") },
 		"WriteTx": func(ctx context.Context) error {
