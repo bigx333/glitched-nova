@@ -269,11 +269,11 @@ func renderThreadSwipeRow(st *state.AppState, s *Shell, p theme.Palette, th prot
 	var actions []rowAction
 	switch {
 	case isSnoozedOrSettled:
-		actions = []rowAction{{"reopen-btn-" + threadID, "undo", "Back to inbox " + title, reopen}}
+		actions = []rowAction{{"reopen-btn-" + threadID, "undo", "Back to inbox " + title, reopen, false}}
 	case bucket == bucketInbox:
 		actions = []rowAction{
-			{"snooze-btn-" + threadID, "clock", "Snooze " + title, snooze},
-			{"settle-btn-" + threadID, "check-circle", "Settle " + title, settle},
+			{"snooze-btn-" + threadID, "clock", "Snooze " + title, snooze, false},
+			{"settle-btn-" + threadID, "check-circle", "Settle " + title, settle, false},
 		}
 	}
 
@@ -343,6 +343,7 @@ func renderThreadSwipeRow(st *state.AppState, s *Shell, p theme.Palette, th prot
 type rowAction struct {
 	key, icon, label string
 	onTap            func()
+	busy             bool // it is being done
 }
 
 // renderThreadRow draws a thread row: the status column, the title on up to
@@ -350,15 +351,24 @@ type rowAction struct {
 // reason. actions, when set, sits at the trailing end of the last line, below
 // the title and the time, so no hit area covers them. Next to actions or a diff
 // the meta text has a line of its own, else a narrow phone shows little of it.
+// A tap opens the thread, and holding the row its menu.
 func renderThreadRow(st *state.AppState, s *Shell, p theme.Palette, th protocol.Thread, title string, needsYou bool, actions []rowAction) {
+	threadRow(st, p, th, title, needsYou, actions, nil).OnClick(func() {
+		mygo.Haptics.Selection()
+		s.openThread(st, th.ID)
+	}).OnLongPress(func() { s.openThreadMenu(st, th.ID) })
+}
+
+// threadRow is renderThreadRow without what a tap does. lead, if set, takes the
+// place of the status.
+func threadRow(st *state.AppState, p theme.Palette, th protocol.Thread, title string, needsYou bool, actions []rowAction, lead func()) ui.Element {
 	c := ui.Current()
-	threadID := th.ID
 	meta, metaCol := threadMetaLine(st, th, c.Now()), p.TextMuted
 	if needsYou {
 		meta, metaCol = st.AttentionLabel(th), p.WarningInk
 	} else if th.Status == protocol.ThreadStatusBackground {
 		meta, metaCol = state.BackgroundLabel, p.InfoInk
-	} else if threadStatus(st, th) == StatusFailed && st.PendingLaunch(threadID) == nil && !state.Snoozed(th, c.Now()) {
+	} else if threadStatus(st, th) == StatusFailed && st.PendingLaunch(th.ID) == nil && !state.Snoozed(th, c.Now()) {
 		// A snoozed thread says until when.
 		meta, metaCol = errorLine(st, th), p.DangerInk
 	}
@@ -375,14 +385,18 @@ func renderThreadRow(st *state.AppState, s *Shell, p theme.Palette, th protocol.
 	if th.Pinned {
 		label += ", Pinned"
 	}
-	row := ui.Column().Key("row-"+threadID).
+	row := ui.Column().Key("row-"+th.ID).
 		Style(style.Width(style.Fill), style.MinHeight(RowHeightTwoLine), style.Padding(12, ScreenMargin, 12, ScreenMargin), style.Gap(2), style.Justify(style.Center)).
 		Role(ui.RoleButton).
 		Label(label)
 	PressFill(row, p).Children(func() {
 		ui.Row().Style(style.Width(style.Fill), style.Gap(rowGap), style.Align(style.Start)).Children(func() {
 			// The glyph centers on the title's first line.
-			StatusGlyph(threadStatus(st, th)).Style(style.Margin(1, 0, 0, 0))
+			if lead != nil {
+				lead()
+			} else {
+				StatusGlyph(threadStatus(st, th)).Style(style.Margin(1, 0, 0, 0))
+			}
 			Label(RowTitle, title, titleCol).Style(style.MaxLines(2), style.Grow(1), style.Basis(0), style.MinWidth(0))
 			if ago := shortAgo(c.Now(), threadActivityTime(th)); ago != "" {
 				theme.Tabular(theme.Label(theme.Readout, ago, p.TextMuted)).Style(style.SingleLine(true), style.NoShrink(true), style.Margin(2, 0, 0, 0))
@@ -417,14 +431,11 @@ func renderThreadRow(st *state.AppState, s *Shell, p theme.Palette, th protocol.
 			metaWithPlace(meta, metaCol, place)
 			diffMark(add, del)
 			for _, a := range actions {
-				Button(a.key, ButtonSpec{Variant: ButtonGhost, Compact: true, SVG: theme.GlitchedSVG(a.icon), AccessLabel: a.label}).OnClick(a.onTap)
+				Button(a.key, ButtonSpec{Variant: ButtonGhost, Compact: true, SVG: theme.GlitchedSVG(a.icon), AccessLabel: a.label, Loading: a.busy, Disabled: a.busy}).OnClick(a.onTap)
 			}
 		})
 	})
-	row.OnClick(func() {
-		mygo.Haptics.Selection()
-		s.openThread(st, threadID)
-	}).OnLongPress(func() { s.openThreadMenu(st, threadID) })
+	return row
 }
 
 func renderSnoozeSheet(st *state.AppState, s *Shell) {
@@ -745,13 +756,6 @@ func projectNameByID(st *state.AppState, projectID string) string {
 	if st == nil || projectID == "" {
 		return ""
 	}
-	for _, pr := range st.Projects {
-		if pr.ID == projectID {
-			if strings.TrimSpace(pr.Name) != "" {
-				return strings.TrimSpace(pr.Name)
-			}
-			return pr.RootPath
-		}
-	}
-	return ""
+	pr, _ := st.KnownProject(projectID)
+	return nonEmpty(strings.TrimSpace(pr.Name), pr.RootPath)
 }

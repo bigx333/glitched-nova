@@ -51,7 +51,7 @@ func renderArtifactsPage(st *state.AppState, s *Shell, threadID string) {
 					case len(items) > 0:
 						Group(func() {
 							for _, a := range items {
-								artifactRow(st, list, a)
+								artifactRow(st, list, a, true)
 							}
 						})
 					case list.Loaded.Get():
@@ -72,7 +72,8 @@ func renderArtifactsPage(st *state.AppState, s *Shell, threadID string) {
 		})
 }
 
-func artifactRow(st *state.AppState, list *artifacts.List, a protocol.ThreadArtifact) {
+// artifactRow is an artifact in a Group. Only its thread's page deletes it.
+func artifactRow(st *state.AppState, list *artifacts.List, a protocol.ThreadArtifact, deletes bool) {
 	loading := ui.NewSignal(false)
 	ctx, cancel := context.WithCancel(context.Background())
 	ui.OnCleanup(cancel)
@@ -83,6 +84,9 @@ func artifactRow(st *state.AppState, list *artifacts.List, a protocol.ThreadArti
 		Subtitle:    artifacts.KindName(a.Kind) + " · " + artifacts.Metadata(a),
 		AccessLabel: "Open " + a.FileName,
 		Trailing: func() {
+			if !deletes {
+				return
+			}
 			ui.DynamicOn(func() bool { return loading.Get() || list.Busy.Get() }, func(busy bool) {
 				Button("artifact-delete-"+a.ID, ButtonSpec{
 					Variant: ButtonGhost, Compact: true, Icon: "trash", AccessLabel: "Delete " + a.FileName, Loading: loading.Peek(), Disabled: busy,

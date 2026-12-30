@@ -189,7 +189,7 @@ func (s *AppState) SwitchToHub(hub HubProfileView) {
 	if s == nil {
 		return
 	}
-	s.Projects = nil
+	s.Projects, s.projectsOff = nil, nil
 	s.Worktrees = nil
 	s.Threads = nil
 	s.Archived = ArchivedThreads{}
@@ -243,7 +243,7 @@ func (s *AppState) SwitchToHub(hub HubProfileView) {
 	s.rosterMaxGen = s.rosterFloor
 	s.requestsChangedAt = nil
 	s.lastSnapshotGen = s.requestSnapshotGen.Load()
-	s.Issues = nil
+	s.Issues, s.issuesListed, s.issuesProblem = nil, false, ""
 	s.IssueStates = nil
 	s.IssueLabels = nil
 	s.Pulls = nil

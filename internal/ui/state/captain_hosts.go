@@ -54,7 +54,7 @@ func (s *AppState) CanMakeCaptain(th protocol.Thread) bool {
 // captainCanRunOn ignores the thread except and its crew.
 func (s *AppState) captainCanRunOn(hostID, except string) bool {
 	h, ok := s.HostByID(hostID)
-	if !ok || h.Kind != protocol.HostKindSandbox || !h.Enabled {
+	if !ok || h.Kind != protocol.HostKindSandbox || s.HostDisabled(h.ID) {
 		return false
 	}
 	if _, gone := s.DeletedMachine(h.ID); gone {

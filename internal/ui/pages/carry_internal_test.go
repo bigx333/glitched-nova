@@ -245,6 +245,16 @@ func TestSomethingNewIsForAChosenProject(t *testing.T) {
 	if issue.ProjectID != "" {
 		t.Fatalf("the issue is for %q, not for none", issue.ProjectID)
 	}
+	// Its project may go while one writes, as with its machine disabled.
+	pg.Issues.NewProject.Set("gone")
+	frames(tt)
+	issue.Title = ""
+	if err := tt.Click("Create Issue"); err != nil {
+		t.Fatal(err)
+	}
+	if issue.Title != "" || !tt.HasText("Project: Unavailable project") || lastToast(st).Title != "Choose a project" {
+		t.Fatalf("made %+v; toast %+v; %q", issue, lastToast(st), tt.Texts())
+	}
 	pg.Issues.NewModalOpen.Set(false)
 
 	st.Navigate(state.Route{Kind: state.RoutePulls})
@@ -370,11 +380,11 @@ func TestFiltersGoWithWhatTheyFilterBy(t *testing.T) {
 	st, pg, tt := newHookEnv(t, &hookBackend{})
 	st.Folders = []protocol.Folder{{ID: "f", Name: "Work"}}
 	st.Tags = []protocol.Tag{{ID: "g", Name: "ui"}}
-	st.Threads = []protocol.Thread{{ID: "t", Title: "Filed thread", FolderID: "f", Tags: []string{"ui"}, ProviderID: "claude", UpdatedAt: time.Now()}}
+	st.Threads = []protocol.Thread{{ID: "t", Title: "Filed thread", FolderID: "f", Tags: []string{"g"}, ProviderID: "claude", UpdatedAt: time.Now()}}
 	st.Navigate(state.Route{Kind: state.RouteThreads})
 	pg.Threads.Grouping.Set(2)
 	pg.Threads.FolderFilter.Set("f")
-	pg.Threads.TagFilter.Set("ui")
+	pg.Threads.TagFilter.Set("g")
 	frames(tt)
 	st.Folders, st.Tags = nil, nil
 	st.Touch(state.DomainData)
@@ -825,5 +835,24 @@ func TestIssueMenusAreOffWhileSaving(t *testing.T) {
 		if !asked || off(name) {
 			t.Errorf("%s: asked %v, and off after the answer", name, asked)
 		}
+	}
+}
+
+// The hub gives a thread the IDs of its tags, and the row says their names, also
+// once a tag is renamed.
+func TestThreadRowNamesItsTags(t *testing.T) {
+	st, _, tt := newHookEnv(t, &hookBackend{})
+	st.Tags = []protocol.Tag{{ID: "tag_1", Name: "Release"}, {ID: "tag_2", Name: "Later"}, {ID: "tag_3", Name: "Phone"}}
+	st.Threads = []protocol.Thread{{ID: "t", Title: "Ship it", Tags: []string{"tag_1", "tag_gone", "tag_2", "tag_3"}, UpdatedAt: time.Now()}}
+	st.Navigate(state.Route{Kind: state.RouteThreads})
+	frames(tt)
+	if !tt.HasText("Release") || !tt.HasText("Later") || !tt.HasText("+1") || tt.HasText("tag_1") || tt.HasText("tag_gone") {
+		t.Fatalf("texts: %q", tt.Texts())
+	}
+	st.Tags[0].Name = "Shipping"
+	st.Touch(state.DomainData)
+	frames(tt)
+	if !tt.HasText("Shipping") || tt.HasText("Release") {
+		t.Fatalf("after renaming: %q", tt.Texts())
 	}
 }

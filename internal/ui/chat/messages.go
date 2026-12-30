@@ -154,7 +154,7 @@ func EditMessage(st *state.AppState, run state.RunCall, threadID, messageID, tex
 	m.Versions = append(m.Versions, protocol.MessageVersion{VersionID: fmt.Sprintf("v%d", next), Index: next, Text: text, CreatedAt: now})
 	m.VersionCount, m.ActiveVersion = next, next
 	m.Text, m.UpdatedAt = text, now
-	change(st, run, st.MessageTimeout(threadID, messageTimeout), threadID, was, *m, protocol.MethodMessageEdit, protocol.MessageEditParams{
+	change(st, st.WaitForAccessPick(threadID, run), st.MessageTimeout(threadID, messageTimeout), threadID, was, *m, protocol.MethodMessageEdit, protocol.MessageEditParams{
 		ThreadID: threadID, MessageID: messageID, Text: text,
 	}, "Failed to edit message", done)
 }
@@ -173,7 +173,7 @@ func RetryMessage(st *state.AppState, run state.RunCall, threadID, messageID str
 	st.Touch(state.DomainData)
 	st.SetThreadStatus(threadID, protocol.ThreadStatusWorking)
 	st.PushToast(state.ToastInfo, "Retrying turn", "Regenerating assistant response.")
-	hub, run := st.OnHub(run)
+	hub, run := st.OnHub(st.WaitForAccessPick(threadID, run))
 	run(st.MessageTimeout(threadID, messageTimeout), func(ctx context.Context) error {
 		return hub.Call(ctx, protocol.MethodMessageRetry, protocol.MessageRetryParams{ThreadID: threadID, MessageID: messageID}, nil)
 	}, func(err error) {

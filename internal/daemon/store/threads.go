@@ -310,6 +310,16 @@ func (s *Store) ListThreadChildren(ctx context.Context, parentThreadID string) (
 	return out, err
 }
 
+// accessOfConn is the access of a thread whose row says mode: the default if
+// it names none.
+func accessOfConn(ctx context.Context, db *sqlite.DB, mode protocol.PermissionMode) (protocol.PermissionMode, error) {
+	if mode != "" {
+		return mode, nil
+	}
+	prefs, err := getPreferencesConn(ctx, db)
+	return cmp.Or(prefs.DefaultPermissions, protocol.PermissionSupervised), err
+}
+
 // UpdateThread applies partial updates to a thread's mutable fields.
 func (s *Store) UpdateThread(ctx context.Context, p protocol.ThreadUpdateParams) (protocol.Thread, error) {
 	if p.ID == "" {
@@ -376,7 +386,13 @@ func (s *Store) UpdateThread(ctx context.Context, p protocol.ThreadUpdateParams)
 			thr.Speed = *p.Speed
 		}
 		if p.PermissionMode != nil {
-			thr.PermissionMode = *p.PermissionMode
+			now, err := accessOfConn(ctx, writer, thr.PermissionMode)
+			if err != nil {
+				return err
+			}
+			if !p.KeepLowerAccess || !now.AllowsLess(*p.PermissionMode) {
+				thr.PermissionMode = *p.PermissionMode
+			}
 		}
 		if p.Disposition != nil {
 			d := *p.Disposition
@@ -692,6 +708,13 @@ func (s *Store) SetThreadArchived(ctx context.Context, id string, archived bool)
 		return protocol.Thread{}, ErrNotFound
 	}
 	return s.GetThread(ctx, id)
+}
+
+// ArchiveOnlyThread archives a thread and leaves its subagents as they are.
+func (s *Store) ArchiveOnlyThread(ctx context.Context, id string) error {
+	now := timeToInt64(nowUTC())
+	_, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE threads SET archived=1,archived_at=?,updated_at=? WHERE id=?`, Args: []any{now, now, id}}})
+	return err
 }
 
 // SetThreadPinned toggles pinned state.

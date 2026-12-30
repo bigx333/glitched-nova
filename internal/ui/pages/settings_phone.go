@@ -89,6 +89,14 @@ func phoneOmits(key string) bool {
 	return phoneKit() != nil && PhoneOmits[key] != ""
 }
 
+// desktopKeys is a hint about the keyboard, which the phone leaves out.
+func desktopKeys(hint string) string {
+	if phoneKit() != nil {
+		return ""
+	}
+	return hint
+}
+
 // phoneDesc is the description of a row, with its note on a phone.
 func phoneDesc(key, desc string) string {
 	if note := phoneNotes[key]; note != "" && phoneKit() != nil {

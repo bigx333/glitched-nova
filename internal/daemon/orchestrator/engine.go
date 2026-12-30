@@ -1079,7 +1079,6 @@ type turnStartEffectPayload struct {
 	RunOrdinal    int      `json:"runOrdinal"`
 	Notification  bool     `json:"notification,omitempty"`
 	CwdOverride   string   `json:"cwdOverride,omitempty"`
-	FromQueue     bool     `json:"fromQueue,omitempty"`
 
 	// Set as the turn starts, see carryAnswers.
 	carried    string // Answers to cards that go along with Text.
@@ -1272,18 +1271,10 @@ func (e *Engine) sendMessageWithExistingUserLocked(ctx context.Context, commandI
 	if p.ProviderID != "" || p.ModelID != "" || p.Effort != "" || p.Speed != "" {
 		p.ProviderID, p.ModelID, p.Effort, p.Speed = providerID, modelID, effort, speed // For the queue.
 	}
-	permMode := p.PermissionMode
-	if p.FromQueue != "" && allowsLess(thread.PermissionMode, permMode) {
-		permMode = thread.PermissionMode // It was lowered while the message waited.
-	}
-	if permMode == "" {
-		permMode = thread.PermissionMode
-	}
-	if permMode == "" {
-		permMode = prefs.DefaultPermissions
-	}
-	if permMode == "" {
-		permMode = protocol.PermissionSupervised
+	permMode := cmp.Or(thread.PermissionMode, prefs.DefaultPermissions, protocol.PermissionSupervised)
+	lowers := p.PermissionMode != "" && p.PermissionMode.AllowsLess(permMode) // It can't raise the thread's.
+	if lowers {
+		permMode = p.PermissionMode
 	}
 
 	reopenDisposition := thread.Disposition == protocol.DispositionSnoozed ||
@@ -1292,14 +1283,16 @@ func (e *Engine) sendMessageWithExistingUserLocked(ctx context.Context, commandI
 		thread.SnoozedUntil != nil
 
 	// Persist provider/model/speed changes and auto-reopen snoozed/settled threads.
-	if p.FromQueue == "" && (providerID != thread.ProviderID || modelID != thread.ModelID || effort != thread.Effort || speed != thread.Speed || permMode != thread.PermissionMode || reopenDisposition) {
+	if p.FromQueue == "" && (providerID != thread.ProviderID || modelID != thread.ModelID || effort != thread.Effort || speed != thread.Speed || lowers || reopenDisposition) {
 		upd := protocol.ThreadUpdateParams{
-			ID:             thread.ID,
-			ProviderID:     &providerID,
-			ModelID:        &modelID,
-			Effort:         &effort,
-			Speed:          &speed,
-			PermissionMode: &permMode,
+			ID:         thread.ID,
+			ProviderID: &providerID,
+			ModelID:    &modelID,
+			Effort:     &effort,
+			Speed:      &speed,
+		}
+		if lowers { // A thread without an access of its own goes on following the default.
+			upd.PermissionMode, upd.KeepLowerAccess = &permMode, true
 		}
 		if reopenDisposition {
 			open := protocol.DispositionOpen
@@ -1308,6 +1301,7 @@ func (e *Engine) sendMessageWithExistingUserLocked(ctx context.Context, commandI
 		}
 		if updated, uerr := e.store.UpdateThread(ctx, upd); uerr == nil {
 			thread = updated
+			permMode = e.cappedAccess(ctx, thread.ID, permMode) // The user may have lowered it just now.
 		}
 		if reopenDisposition {
 			e.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, thread.ID, protocol.HintScopes{
@@ -1345,9 +1339,13 @@ func (e *Engine) sendMessageWithExistingUserLocked(ctx context.Context, commandI
 			// The turn that runs is ending: this message gets one of its own.
 			delivery = "interrupt"
 		}
+		enqueue := func() (protocol.MessageSendResult, error) {
+			p.PermissionMode = permMode // It gets no more later on.
+			return e.enqueueMessageLocked(ctx, commandID, thread, p)
+		}
 		switch delivery {
 		case "queue":
-			return e.enqueueMessageLocked(ctx, commandID, thread, p)
+			return enqueue()
 		case "interrupt":
 			e.interruptAndAwaitSettleLocked(ctx, thread.ID)
 			if thread.Subagent != nil {
@@ -1367,7 +1365,7 @@ func (e *Engine) sendMessageWithExistingUserLocked(ctx context.Context, commandI
 			if e.canSteer(thread.ID, p.AttachmentIDs) {
 				return e.steerLocked(ctx, commandID, thread, p)
 			}
-			return e.enqueueMessageLocked(ctx, commandID, thread, p)
+			return enqueue()
 		}
 	}
 
@@ -1385,34 +1383,37 @@ func (e *Engine) turnHasSettingsOf(thread protocol.Thread, p protocol.MessageSen
 	begun, _ := e.LivePermissionModes(thread) // Of a turn that may still be starting.
 	as.mu.Lock()
 	defer as.mu.Unlock()
-	return !allowsLess(access, begun) && (plain || as.activeRunID == thread.ActiveRunID) && // Else it is the session of the turn before.
-		!allowsLess(access, as.permissionMode) &&
+	return !access.AllowsLess(begun) && (plain || as.activeRunID == thread.ActiveRunID) && // Else it is the session of the turn before.
+		!access.AllowsLess(as.permissionMode) &&
 		(p.PermissionMode == "" || as.permissionMode == access) &&
 		(p.ProviderID == "" || as.providerID == p.ProviderID && as.modelID == p.ModelID && as.effort == p.Effort && as.speed == p.Speed)
 }
 
-// cappedAccess is mode, or the thread's access if that allows less by now.
+// cappedAccess is mode, or the thread's access if that allows less by now. One
+// that Nova doesn't know counts as Plan.
 func (e *Engine) cappedAccess(ctx context.Context, threadID string, mode protocol.PermissionMode) protocol.PermissionMode {
 	th, err := e.store.GetThread(ctx, threadID)
 	if err != nil {
-		return mode
+		return mode.OrPlan()
 	}
 	now := th.PermissionMode
 	if now == "" {
 		prefs, _ := e.store.GetPreferences(ctx)
 		now = cmp.Or(prefs.DefaultPermissions, protocol.PermissionSupervised)
 	}
-	if allowsLess(now, mode) {
-		return now
+	if mode == "" || now.AllowsLess(mode) {
+		mode = now
 	}
-	return mode
+	return mode.OrPlan()
 }
 
-// allowsLess reports whether mode allows less than other. An unknown mode
-// allows least.
-func allowsLess(mode, other protocol.PermissionMode) bool {
-	order := []protocol.PermissionMode{protocol.PermissionPlan, protocol.PermissionSupervised, protocol.PermissionAutoEdit, protocol.PermissionFullAccess}
-	return slices.Index(order, mode) < slices.Index(order, other)
+// hasMoreAccess reports whether a session runs with more access than its
+// thread has by now. It gets no more messages.
+func (e *Engine) hasMoreAccess(as *activeSession) bool {
+	as.mu.Lock()
+	mode := as.permissionMode
+	as.mu.Unlock()
+	return e.cappedAccess(context.Background(), as.threadID, mode).AllowsLess(mode)
 }
 
 // canSteer reports whether a message can be steered into the thread's live
@@ -1431,7 +1432,7 @@ func (e *Engine) canSteer(threadID string, attachmentIDs []string) bool {
 	live := !as.closed && as.session != nil && !as.managedSubagent
 	providerID := as.providerID
 	as.mu.Unlock()
-	if !live {
+	if !live || e.hasMoreAccess(as) {
 		return false
 	}
 	adapter, err := e.registry.Get(providerID)
@@ -1694,10 +1695,12 @@ func (e *Engine) startTurnLocked(
 		StartedAt:  now,
 	}
 
+	// The access isn't among them: it was stored if it was chosen, and the user
+	// may have changed it since.
 	if p.FromQueue == "" { // The settings of a queued message are for its turn only.
 		projections = append(projections, sqlite.Statement{
-			SQL:  `UPDATE threads SET provider_id = ?, model_id = ?, effort = ?, speed = ?, permission_mode = ? WHERE id = ?`,
-			Args: []any{providerID, modelID, string(effort), string(speed), string(permMode), thread.ID},
+			SQL:  `UPDATE threads SET provider_id = ?, model_id = ?, effort = ?, speed = ? WHERE id = ?`,
+			Args: []any{providerID, modelID, string(effort), string(speed), thread.ID},
 		})
 	}
 
@@ -1716,7 +1719,6 @@ func (e *Engine) startTurnLocked(
 		Speed:         string(speed),
 		Permission:    string(permMode),
 		RunOrdinal:    ordinal,
-		FromQueue:     p.FromQueue != "",
 	})
 
 	effects := []store.EffectInput{
@@ -3226,6 +3228,17 @@ func (e *Engine) dispatchTurnToSession(
 		}
 	}
 
+	turnAtts := e.resolveTurnAttachments(ctx, p.AttachmentIDs)
+
+	// Links come from this message only, never from agent notifications or a handoff's older ones.
+	turnText := p.Text
+	if !p.Notification {
+		turnText = e.appendLinkedThreadContext(ctx, thread.ID, p.Text)
+	}
+	if p.carried != "" {
+		turnText = p.carried + "\n\n---\n\n" + turnText
+	}
+
 	// Serialize final Stop check with activeRunID/BeginTurn registration under
 	// threadLocks so StopThread either cancels before dispatch (including
 	// Drive mount and fresh-session retries) or observes an interruptible turn.
@@ -3240,15 +3253,15 @@ func (e *Engine) dispatchTurnToSession(
 		e.endRefusedRun(ctx, thread, p, assistantMsgID)
 		return
 	}
-	mode := protocol.PermissionMode(p.Permission)
-	if p.FromQueue {
-		mode = e.cappedAccess(ctx, thread.ID, mode)
-	}
-	if string(mode) != p.Permission {
-		// The thread's access was lowered since the turn was stored. From here
-		// on, that is for the next turn.
-		p.Permission = string(mode)
-		e.turnModes.Store(p.RunID, mode)
+	// The turn takes its access here. If the user lowers it later, that is as if
+	// the turn were already running.
+	as.mu.Lock()
+	has := as.permissionMode
+	as.mu.Unlock()
+	mode := e.cappedAccess(ctx, thread.ID, has)
+	p.Permission = string(mode)
+	e.turnModes.Store(p.RunID, mode)
+	if mode.AllowsLess(has) {
 		unlockThread()
 		lower, err := e.ensureSessionAttempt(ctx, thread, adapter, p.ModelID, cwd, protocol.ReasoningEffort(p.Effort), protocol.ModelSpeed(p.Speed), mode, sessionAttempt{runID: p.RunID})
 		if err != nil {
@@ -3335,16 +3348,6 @@ func (e *Engine) dispatchTurnToSession(
 	e.ClearPromptSuggestion(thread.ID)
 	_ = e.store.UpdateRunStatus(ctx, p.RunID, protocol.RunStatusRunning, provSessionID, "", nil, nil)
 
-	turnAtts := e.resolveTurnAttachments(ctx, p.AttachmentIDs)
-
-	// Links come from this message only, never from agent notifications or a handoff's older ones.
-	turnText := p.Text
-	if !p.Notification {
-		turnText = e.appendLinkedThreadContext(ctx, thread.ID, p.Text)
-	}
-	if p.carried != "" {
-		turnText = p.carried + "\n\n---\n\n" + turnText
-	}
 	if shouldBuildHandoff {
 		if preamble := e.buildProviderHandoffPreamble(ctx, thread, p.ProviderID, p.RunID, p.UserMessageID, assistantMsgID); preamble != "" {
 			if strings.TrimSpace(turnText) != "" {
@@ -3769,6 +3772,7 @@ func (e *Engine) ensureSessionAttempt(
 	runSkills := e.prepareRunSkills(ctx, thread, cwd)
 	poolEnv, poolArgs, poolSignature := e.poolRouting(ctx, adapter.DriverID(), thread.ID)
 
+	perm = e.cappedAccess(ctx, thread.ID, perm)
 	// Another message may start its turn while a run tries again.
 	retryID, unlockRetry := attempt.runID, func() {}
 	if retryID != "" {
@@ -3895,7 +3899,7 @@ func (e *Engine) ensureSessionAttempt(
 	applyPoolRouting(&req, poolEnv, poolArgs)
 
 	forRun := cmp.Or(attempt.runID, attempt.startsRun)
-	sess, ctrl, err := e.startSession(ctx, parentCtx, adapter, req, forRun, attempt.runID == "")
+	sess, ctrl, err := e.startSession(ctx, parentCtx, adapter, &req, forRun, attempt.runID == "")
 	var early *provider.StartError
 	for err != nil && req.ProviderSessionID != "" && !errors.As(err, &early) && e.mayStart(ctx, thread.ID, forRun) {
 		attempt = e.attemptAfter(thread.ID, adapter.DriverID(), req.ProviderSessionID, attempt.resume != "", err.Error())
@@ -3904,7 +3908,7 @@ func (e *Engine) ensureSessionAttempt(
 		if resumeID == "" {
 			req.Rights = provider.SessionRights{}
 		}
-		sess, ctrl, err = e.startSession(ctx, parentCtx, adapter, req, forRun, false)
+		sess, ctrl, err = e.startSession(ctx, parentCtx, adapter, &req, forRun, false)
 	}
 	if err != nil {
 		return nil, err
@@ -3922,7 +3926,7 @@ func (e *Engine) ensureSessionAttempt(
 		modelID:           modelID,
 		effort:            effort,
 		speed:             speed,
-		permissionMode:    perm,
+		permissionMode:    req.PermissionMode,
 		cwd:               cwd,
 		isolatedWorktree:  isolated,
 		managedSubagent:   thread.Subagent != nil,
@@ -5757,6 +5761,9 @@ func (e *Engine) runProviderTurnSteer(ctx context.Context, p turnSteerEffectPayl
 		}
 	}
 
+	if e.hasMoreAccess(as) { // The access was lowered since the steer was stored.
+		return resend()
+	}
 	as.mu.Lock()
 	sess := as.session
 	ctrl := as.ctrl
@@ -6506,6 +6513,52 @@ func (e *Engine) HasActiveRun(threadID string) bool {
 // its reply would never be persisted.
 func (e *Engine) threadBusy(thread protocol.Thread) bool {
 	return thread.Status == protocol.ThreadStatusWorking || e.hasActiveRun(thread.ID) || e.followUpPending(thread.ID)
+}
+
+// LockThread keeps messages and turns of a thread from starting until unlock. It
+// waits for its turn until ctx ends.
+func (e *Engine) LockThread(ctx context.Context, threadID string) (unlock func(), err error) {
+	for {
+		if unlock, ok := e.threadLocks.TryLock(threadID); ok {
+			return unlock, nil
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+}
+
+// ArchiveIfLast archives a thread, and its subagents if asked to. It returns a
+// conflict if the thread has a newer message than lastMessageID, one that waits,
+// or a turn that runs. No message gets in between.
+func (e *Engine) ArchiveIfLast(ctx context.Context, threadID, lastMessageID string, subagents bool) error {
+	unlock, err := e.LockThread(ctx, threadID)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	thread, err := e.store.GetThread(ctx, threadID)
+	if err != nil {
+		return err
+	}
+	page, err := e.store.ListMessages(ctx, protocol.MessageListParams{ThreadID: threadID, Limit: 1})
+	if err != nil {
+		return err
+	}
+	last := ""
+	if len(page.Messages) > 0 {
+		last = page.Messages[0].ID
+	}
+	if last != lastMessageID || len(page.Queue) > 0 || thread.AtWork() || e.threadBusy(thread) {
+		return protocol.NewRPCError(protocol.ErrCodeConflict, "The thread has new messages or work.", false)
+	}
+	if subagents {
+		_, err = e.store.SetThreadArchived(ctx, threadID, true)
+		return err
+	}
+	return e.store.ArchiveOnlyThread(ctx, threadID)
 }
 
 // LivePermissionModes are what turns of the thread were started with: begun is

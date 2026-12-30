@@ -348,6 +348,10 @@ func TestStopKeepsTheQueueFromStarting(t *testing.T) {
 func TestFailedReplacementKeepsTheTurnsMode(t *testing.T) {
 	eng, st, th := newRaceEngine(t, provider.NewMockAdapter(provider.MockTurnScript{WaitUntilStopped: true}))
 	ctx := t.Context()
+	full := protocol.PermissionFullAccess
+	if _, err := st.UpdateThread(ctx, protocol.ThreadUpdateParams{ID: th.ID, PermissionMode: &full}); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := eng.SendMessage(ctx, "", protocol.MessageSendParams{ThreadID: th.ID, Text: "one", PermissionMode: protocol.PermissionFullAccess}); err != nil {
 		t.Fatal(err)
 	}

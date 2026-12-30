@@ -1,6 +1,8 @@
 package server_test
 
 import (
+	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,6 +13,7 @@ import (
 	"github.com/egoist/mygo/plugins/sqlite"
 
 	"glitched-nova/internal/daemon/provider"
+	"glitched-nova/internal/daemon/server"
 	"glitched-nova/internal/protocol"
 )
 
@@ -102,6 +105,71 @@ func TestSubagentTwoDaemonReportAndCleanup(t *testing.T) {
 	}
 	if _, err := peer.Store().GetThread(ctx, result.Thread.ID); err == nil {
 		t.Fatal("remote child left behind")
+	}
+}
+
+// A stop that fails partway says which threads it stopped, also when it is
+// another machine that fails.
+func TestSubagentStopNamesWhatItStopped(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	hub := startTestServer(t, provider.NewMockAdapter(provider.MockTurnScript{WaitUntilStopped: true}, provider.MockTurnScript{WaitUntilStopped: true}))
+	peer := startTestServer(t, provider.NewMockAdapter(provider.MockTurnScript{WaitUntilStopped: true}, provider.MockTurnScript{WaitUntilStopped: true}))
+	client := newConnectedClient(t, hub, hub.Tokens().Full, protocol.ScopeFull)
+	remote := newConnectedClient(t, peer, peer.Tokens().Full, protocol.ScopeFull)
+	pair, err := remote.HostPairCreate(ctx, protocol.HostPairCreateParams{Label: "peer", TTLSeconds: 300})
+	if err != nil {
+		t.Fatal(err)
+	}
+	host, err := client.HostAdd(ctx, protocol.HostAddParams{Name: "worker", Transport: protocol.HostTransportDirect, Address: peer.URL(), PairCode: pair.Code})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.HostConnect(ctx, host.ID); err != nil {
+		t.Fatal(err)
+	}
+	parent, err := client.ThreadCreate(ctx, protocol.ThreadCreateParams{Title: "Parent", ProviderID: provider.MockDriverID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, hostID := range []string{"", host.ID, "", host.ID} {
+		d, err := client.SubagentDraft(ctx, protocol.SubagentDraftParams{ParentThreadID: parent.ID, Title: "Child", Prompt: "wait", HostID: hostID, ModelID: "mock-sonnet", ProviderID: provider.MockDriverID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := client.SubagentStart(ctx, protocol.SubagentStartParams{ParentThreadID: parent.ID, Ref: d.Thread.ID, Placement: protocol.SubagentPlacementShared}); err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, d.Thread.ID)
+	}
+	stop := func(refs ...string) *protocol.RPCError {
+		t.Helper()
+		_, err := client.SubagentStop(ctx, protocol.SubagentStopParams{ParentThreadID: parent.ID, Refs: refs})
+		var refused *protocol.RPCError
+		if !errors.As(err, &refused) {
+			t.Fatalf("got %v, want a refusal", err)
+		}
+		return refused
+	}
+	if _, err := remote.ThreadDelete(ctx, ids[1]); err != nil {
+		t.Fatal(err)
+	}
+	gone := stop(ids[0], ids[1])
+	if gone.Code != protocol.ErrCodeNotFound || !strings.HasPrefix(gone.Message, "thread "+ids[1]+": ") || !strings.HasSuffix(gone.Message, " (already stopped: "+ids[0]+")") {
+		t.Fatalf("got %v, want the failed %s and the stopped %s", gone, ids[1], ids[0])
+	}
+	eventually(t, 8*time.Second, func() bool {
+		first, err := hub.Store().GetThread(ctx, ids[0])
+		return err == nil && first.Subagent.Status == protocol.SubagentStatusIdle
+	}, "the first one isn't stopped")
+
+	// The machine stops the last one, but the hub can't note it.
+	if _, err := hub.Store().WriteTx(ctx, []sqlite.Statement{{SQL: `CREATE TRIGGER disk_full BEFORE UPDATE ON threads WHEN NEW.id='` + ids[3] + `' BEGIN SELECT RAISE(ABORT, 'disk full'); END`}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := stop(ids[2], ids[3]); !strings.Contains(err.Message, "disk full") || !strings.HasSuffix(err.Message, " (already stopped: "+ids[2]+", "+ids[3]+")") {
+		t.Fatalf("got %v, want the stopped %s and %s", err, ids[2], ids[3])
 	}
 }
 
@@ -310,6 +378,14 @@ func TestSubagentPeerDeactivationAndColdCacheOwnerFailClosed(t *testing.T) {
 		t.Fatalf("unchanged terminal peer poll did not release deferred ancestor: %+v %v", st, err)
 	}
 
+	// Only its machine says what a nested subagent may do, so the hub takes it to be everything.
+	nested, err := p1Client.SubagentDraft(ctx, protocol.SubagentDraftParams{ParentThreadID: remoteDraft.Thread.ID, Title: "Nested", Prompt: "local", ProviderID: provider.MockDriverID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = newAgentClient(t, hub, root.ID).SubagentStart(ctx, protocol.SubagentStartParams{ParentThreadID: localChild.Thread.ID, Ref: nested.Thread.ID, Placement: protocol.SubagentPlacementShared})
+	wantRefusal(t, "a subagent below one elsewhere", err, protocol.ErrCodeForbidden, "may do more than you")
+
 	// S20: create nested subagent 1.1.1 on peer1 and 1.1.2 on peer2 directly on peer1 so hub's cache is cold.
 	nestedLocal, err := p1Client.SubagentDraft(ctx, protocol.SubagentDraftParams{ParentThreadID: remoteDraft.Thread.ID, Title: "NestedLocal", Prompt: "local", ProviderID: provider.MockDriverID})
 	if err != nil {
@@ -346,5 +422,147 @@ func TestSubagentPeerDeactivationAndColdCacheOwnerFailClosed(t *testing.T) {
 	afterMsgs, err := peer1.Store().ListMessages(ctx, protocol.MessageListParams{ThreadID: nestedLocal.Thread.ID})
 	if err != nil || len(afterMsgs.Messages) != len(beforeMsgs.Messages) {
 		t.Fatalf("failed cold-cache lookup still forwarded message: before=%d after=%d err=%v", len(beforeMsgs.Messages), len(afterMsgs.Messages), err)
+	}
+}
+
+// A blank access is the default of the hub, where the draft was made, not that
+// of the machine that it starts on.
+func TestADraftWithoutAnAccessStartsWithTheHubsDefault(t *testing.T) {
+	const plan, asks, full = protocol.PermissionPlan, protocol.PermissionSupervised, protocol.PermissionFullAccess
+	ctx := t.Context()
+	hub, peer := startTestServer(t), startTestServer(t)
+	user := newConnectedClient(t, hub, hub.Tokens().Full, protocol.ScopeFull)
+	host, err := user.HostAdd(ctx, protocol.HostAddParams{Name: "worker", Transport: protocol.HostTransportDirect, HTTPURL: peer.URL(), WSURL: peer.WSURL(), Token: peer.Tokens().Full})
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo := initTempGitRepo(t)
+	here, err := user.ProjectCreate(ctx, protocol.ProjectCreateParams{Name: "here", RootPath: repo, DefaultBranch: "main"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	there, err := peer.Store().CreateProject(ctx, protocol.ProjectCreateParams{Name: "there", RootPath: initTempGitRepo(t), DefaultBranch: "main"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defaults := func(srv *server.Server, mode protocol.PermissionMode) {
+		t.Helper()
+		if _, err := srv.Store().UpdatePreferences(ctx, []byte(`{"defaultPermissions":"`+string(mode)+`"}`)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	defaults(peer, full)
+	parent, err := user.ThreadCreate(ctx, protocol.ThreadCreateParams{ProjectID: here.ID, Title: "Parent", ProviderID: provider.MockDriverID, ModelID: "mock-sonnet"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := func(p protocol.SubagentDraftParams, now protocol.PermissionMode) (*protocol.SubagentResult, error) {
+		t.Helper()
+		defaults(hub, full)
+		p.ParentThreadID, p.Title, p.Prompt = parent.ID, "Task", "inspect"
+		d, err := user.SubagentDraft(ctx, p)
+		if err != nil || d.Thread.PermissionMode != "" {
+			t.Fatalf("draft: %+v, %v", d, err)
+		}
+		defaults(hub, now)
+		return user.SubagentStart(ctx, protocol.SubagentStartParams{ParentThreadID: parent.ID, Ref: d.Thread.ID, Placement: protocol.SubagentPlacementFresh})
+	}
+	for _, now := range []protocol.PermissionMode{asks, plan} {
+		got, err := start(protocol.SubagentDraftParams{HostID: host.ID, ProjectID: there.ID}, now)
+		if err != nil {
+			t.Fatalf("default %q: %v", now, err)
+		}
+		if th, err := peer.Store().GetThread(ctx, got.Thread.ID); err != nil || th.PermissionMode != now {
+			t.Errorf("default %q: started there with %q, %v", now, th.PermissionMode, err)
+		}
+	}
+	// A start that failed left a copy there, from before the user lowered it.
+	defaults(hub, full)
+	left, err := user.SubagentDraft(ctx, protocol.SubagentDraftParams{ParentThreadID: parent.ID, Title: "Left", Prompt: "inspect", HostID: host.ID, ProjectID: there.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	copied := left.Thread
+	copied.ProjectID, copied.PermissionMode = there.ID, full
+	if _, err := peer.Store().ImportSubagentDraft(ctx, copied); err != nil {
+		t.Fatal(err)
+	}
+	defaults(hub, plan)
+	if _, err := user.SubagentStart(ctx, protocol.SubagentStartParams{ParentThreadID: parent.ID, Ref: copied.ID, Placement: protocol.SubagentPlacementFresh}); err != nil {
+		t.Fatal(err)
+	}
+	if th, err := peer.Store().GetThread(ctx, copied.ID); err != nil || th.PermissionMode != plan {
+		t.Errorf("the copy started with %q, %v", th.PermissionMode, err)
+	}
+	if _, err := start(protocol.SubagentDraftParams{}, plan); err != nil {
+		t.Errorf("here, on Plan: %v", err)
+	}
+
+	// Its parent may do less than the default.
+	defaults(hub, full)
+	d, err := user.SubagentDraft(ctx, protocol.SubagentDraftParams{ParentThreadID: parent.ID, Title: "Late", Prompt: "inspect", HostID: host.ID, ProjectID: there.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mode := asks
+	if _, err := user.ThreadUpdate(ctx, protocol.ThreadUpdateParams{ID: parent.ID, PermissionMode: &mode}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := user.SubagentStart(ctx, protocol.SubagentStartParams{ParentThreadID: parent.ID, Ref: d.Thread.ID, Placement: protocol.SubagentPlacementFresh}); err == nil {
+		t.Error("it started with more than its parent has")
+	}
+
+	defaults(hub, plan)
+	th, err := user.ThreadCreate(ctx, protocol.ThreadCreateParams{HostID: host.ID, ProjectID: there.ID, Title: "New", ProviderID: provider.MockDriverID, ModelID: "mock-sonnet"})
+	if err != nil || th.PermissionMode != plan {
+		t.Errorf("a new thread there: %+v, %v", th, err)
+	}
+
+	// Without an access again, it gets the default of the hub as well.
+	defaults(hub, asks)
+	none := protocol.PermissionMode("")
+	if got, err := user.ThreadUpdate(ctx, protocol.ThreadUpdateParams{ID: th.ID, PermissionMode: &none}); err != nil || got.PermissionMode != asks {
+		t.Errorf("cleared there: %+v, %v", got, err)
+	}
+	if got, err := user.ThreadUpdate(ctx, protocol.ThreadUpdateParams{ID: parent.ID, PermissionMode: &none}); err != nil || got.PermissionMode != "" {
+		t.Errorf("cleared here: %+v, %v", got, err)
+	}
+}
+
+// A start that never went out leaves nothing to watch, unless an earlier one
+// may have arrived: its answer was lost, so only the machine knows.
+func TestAStartThatNeverWentOutKeepsAnEarlierWatch(t *testing.T) {
+	ctx := t.Context()
+	hub, peer := startTestServer(t), startTestServer(t)
+	user := newConnectedClient(t, hub, hub.Tokens().Full, protocol.ScopeFull)
+	host, err := user.HostAdd(ctx, protocol.HostAddParams{Name: "worker", Transport: protocol.HostTransportDirect, HTTPURL: peer.URL(), WSURL: peer.WSURL(), Token: peer.Tokens().Full})
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent, err := user.ThreadCreate(ctx, protocol.ThreadCreateParams{Title: "Parent", ProviderID: provider.MockDriverID, ModelID: "mock-sonnet"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var drafts []string
+	for _, title := range []string{"First", "Again"} {
+		d, err := user.SubagentDraft(ctx, protocol.SubagentDraftParams{ParentThreadID: parent.ID, Title: title, Prompt: "inspect", HostID: host.ID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		drafts = append(drafts, d.Thread.ID)
+	}
+	if _, err := hub.Store().SetPeerActive(ctx, drafts[1], true); err != nil {
+		t.Fatal(err)
+	}
+	down, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	_ = peer.Shutdown(down)
+	for _, id := range drafts {
+		if _, err := user.SubagentStart(ctx, protocol.SubagentStartParams{ParentThreadID: parent.ID, Ref: id, Placement: protocol.SubagentPlacementFresh}); err == nil {
+			t.Fatal("it started on a machine that is off")
+		}
+	}
+	if ids, err := hub.Store().ActivePeerSubagents(ctx); err != nil || len(ids) != 1 || ids[0] != drafts[1] {
+		t.Errorf("the hub watches %v, %v; want only %s", ids, err, drafts[1])
 	}
 }
