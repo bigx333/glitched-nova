@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -630,7 +631,9 @@ func (s *Server) stopSubagent(ctx context.Context, t protocol.Thread, p protocol
 	_, err := s.store.PeerProject(ctx, t.ID)
 	if err == nil {
 		r, err := s.routePeerSubagent(ctx, t, peerSubagentRequest{Stop: &p})
-		return r.Thread.ID == t.ID, err
+		var there protocol.SubagentStopResult
+		_ = json.Unmarshal(r.Result, &there)
+		return err == nil || slices.Contains(there.Stopped, t.ID), err
 	} else if errors.Is(err, store.ErrNotFound) {
 		stop := protocol.SubagentStopParams{ParentThreadID: t.ParentThreadID, Ref: t.ID, Teardown: p.Teardown}
 		_, err = s.hosts.ProxyRPC(ctx, t.HostID, protocol.MethodSubagentStop, stop)
