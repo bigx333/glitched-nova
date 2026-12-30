@@ -93,6 +93,33 @@ func (s *Shell) openThreadMenu(st *state.AppState, threadID string) {
 	s.threadMenu.open.Set(true)
 }
 
+// followThreadMenu does what the entry of a thread's menu does that keys lead
+// to, or opens the menu at its choices.
+func (s *Shell) followThreadMenu(st *state.AppState, threadID string, keys ...string) {
+	var rows, path []threadMenuRow
+	if th, ok := chatThread(st, threadID); ok && !th.Archived {
+		rows = threadMenuRows(st, s, *th)
+	}
+	for i, key := range keys {
+		at := slices.IndexFunc(rows, func(r threadMenuRow) bool { return r.key == key })
+		if at < 0 {
+			st.PushToast(state.ToastInfo, "The thread has changed", "Nothing was done.")
+			return
+		}
+		row := rows[at]
+		if path = append(path, row); row.more == nil {
+			row.do()
+			return
+		}
+		pg := row.more()
+		if rows = pg.rows; i == len(keys)-1 {
+			pg.thread, pg.path = threadID, path
+			s.threadMenu.page.Set(pg)
+			s.threadMenu.open.Set(true)
+		}
+	}
+}
+
 // renderThreadMenuButton shows the menu's button for the chat on screen.
 func renderThreadMenuButton(st *state.AppState, s *Shell) {
 	current := func() string {
@@ -177,20 +204,7 @@ func threadMenuRows(st *state.AppState, s *Shell, th protocol.Thread) []threadMe
 			for _, h := range targets {
 				name, subtitle := st.MoveTargetLabel(h)
 				pg.rows = append(pg.rows, threadMenuRow{key: "host-" + h.ID, title: name, subtitle: subtitle, icon: "server.rack", do: func() {
-					type screen struct {
-						tab  int
-						chat string
-						busy bool
-					}
-					here := func() screen {
-						chat := s.currentChatThreadID(st)
-						writing := chat != "" && (strings.TrimSpace(s.DraftText) != "" || len(s.shownFiles()) > 0)
-						return screen{s.ActiveTab, chat, writing || s.ComposingNew || s.anySheetOpen() || st.Modal != nil}
-					}
-					// The menu is still on its way out.
-					was := here()
-					was.busy = false
-					st.MoveThreadToHost(run, id, h.ID, func(moved string) { s.openThread(st, moved) }, func() bool { return here() == was })
+					st.MoveThreadToHost(run, id, h.ID, func(moved string) { s.openThread(st, moved) }, s.stays(st))
 				}})
 			}
 			return pg
@@ -209,6 +223,25 @@ func threadMenuRows(st *state.AppState, s *Shell, th protocol.Thread) []threadMe
 		}})
 	}
 	return rows
+}
+
+// stays returns whether the user is where they are now by then, and does
+// nothing there that another chat would interrupt.
+func (s *Shell) stays(st *state.AppState) func() bool {
+	type screen struct {
+		tab  int
+		chat string
+		busy bool
+	}
+	here := func() screen {
+		chat := s.currentChatThreadID(st)
+		writing := chat != "" && (strings.TrimSpace(s.DraftText) != "" || len(s.shownFiles()) > 0)
+		return screen{s.ActiveTab, chat, writing || s.ComposingNew || s.anySheetOpen() || st.Modal != nil}
+	}
+	// The menu that asks is still on its way out.
+	was := here()
+	was.busy = false
+	return func() bool { return here() == was }
 }
 
 func moveToProjectPage(st *state.AppState, th protocol.Thread) *threadMenuPage {
