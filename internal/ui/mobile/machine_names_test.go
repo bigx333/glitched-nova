@@ -19,7 +19,7 @@ func TestTitleComesBeforeTheMachine(t *testing.T) {
 	st.Captains, st.Threads = append(st.Captains, captain), append(st.Threads, captain)
 	sh := NewShell()
 	messagesLoaded(st, sh, "cap")
-	tt := newPhoneTester(st, sh)
+	tt := newPhoneTester(t, st, sh)
 	name := st.HostDisplayName("")
 	for _, inTab := range []bool{false, true} {
 		if sh.openThread(st, "cap"); inTab {
@@ -79,7 +79,7 @@ func TestTitleWithALineBreak(t *testing.T) {
 	sh := NewShell()
 	messagesLoaded(st, sh, "two")
 	sh.openThread(st, "two")
-	tt := newPhoneTester(st, sh)
+	tt := newPhoneTester(t, st, sh)
 	tt.Frame()
 	h, ok := tt.AccessByRole(ui.RoleHeading, "Fix it\nand test it")
 	if !ok {

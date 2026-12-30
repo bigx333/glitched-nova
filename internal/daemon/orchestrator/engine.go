@@ -195,6 +195,11 @@ type Engine struct {
 	// beforeFollowUpReopen, when set (tests only), runs between writing a
 	// reopened follow-up's message and claiming the run.
 	beforeFollowUpReopen func()
+	// lastTextLimit bounds the write of a session's text when it is removed.
+	lastTextLimit time.Duration
+	// beforeTextWrite, when set (tests only), runs between reading the
+	// text of a session's reply and storing it.
+	beforeTextWrite func()
 	// beforeFollowUpFinishSet, when set (tests only), runs after a settle
 	// armed a follow-up and before it attaches the run's finish.
 	beforeFollowUpFinishSet func()
@@ -356,7 +361,8 @@ type activeSession struct {
 	calls            map[string]callName   // The calls of this process, by the agent's names.
 	outputRedactHeld map[string]heldOutput // Command output that may start a secret, by item ID and stream.
 	lastFlush          time.Time
-	unsavedText        bool // Text came since lastFlush.
+	unsavedText        bool       // Text came since lastFlush.
+	textMu             sync.Mutex // See lockText.
 	latestUsage        *protocol.TokenUsage
 	latestContext      *protocol.ContextUsage
 	hasLastCompactAt   bool
@@ -501,6 +507,7 @@ func NewEngine(cfg Config) (*Engine, error) {
 		vault:              vault,
 		nowFn:              cfg.Now,
 		followUpWindow:     defaultFollowUpWindow,
+		lastTextLimit:      10 * time.Second,
 		workLimit:          backgroundWorkLimit,
 		answerCollectGrace: defaultAnswerCollectGrace,
 		turnStartWatch:     defaultProviderTurnWatchdog,
@@ -1261,6 +1268,7 @@ func (e *Engine) sendMessageWithExistingUserLocked(ctx context.Context, commandI
 			speed = thread.Speed
 		}
 	}
+	upd := settingsNamedIn(p, providerID, modelID)
 	if p.ProviderID != "" || p.ModelID != "" || p.Effort != "" || p.Speed != "" {
 		p.ProviderID, p.ModelID, p.Effort, p.Speed = providerID, modelID, effort, speed // For the queue.
 	}
@@ -1270,38 +1278,11 @@ func (e *Engine) sendMessageWithExistingUserLocked(ctx context.Context, commandI
 		permMode = p.PermissionMode
 	}
 
-	reopenDisposition := thread.Disposition == protocol.DispositionSnoozed ||
-		thread.Disposition == protocol.DispositionSettled ||
-		thread.Settled ||
-		thread.SnoozedUntil != nil
-
-	// Persist provider/model/speed changes and auto-reopen snoozed/settled threads.
-	if p.FromQueue == "" && (providerID != thread.ProviderID || modelID != thread.ModelID || effort != thread.Effort || speed != thread.Speed || lowers || reopenDisposition) {
-		upd := protocol.ThreadUpdateParams{
-			ID:         thread.ID,
-			ProviderID: &providerID,
-			ModelID:    &modelID,
-			Effort:     &effort,
-			Speed:      &speed,
-		}
+	if p.FromQueue == "" {
 		if lowers { // A thread without an access of its own goes on following the default.
 			upd.PermissionMode, upd.KeepLowerAccess = &permMode, true
 		}
-		if reopenDisposition {
-			open := protocol.DispositionOpen
-			upd.Disposition = &open
-			upd.ClearSnooze = true
-		}
-		if updated, uerr := e.store.UpdateThread(ctx, upd); uerr == nil {
-			thread = updated
-			permMode = e.cappedAccess(ctx, thread.ID, permMode) // The user may have lowered it just now.
-		}
-		if reopenDisposition {
-			e.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, thread.ID, protocol.HintScopes{
-				ProjectID: thread.ProjectID,
-				ThreadID:  thread.ID,
-			})
-		}
+		thread, permMode = e.storeForTurnLocked(ctx, thread, upd, providerID, modelID, effort, permMode)
 	}
 
 	delivery := strings.ToLower(strings.TrimSpace(p.Delivery))
@@ -1363,6 +1344,21 @@ func (e *Engine) sendMessageWithExistingUserLocked(ctx context.Context, commandI
 	}
 
 	return e.startTurnLocked(ctx, commandID, thread, p, providerID, modelID, effort, speed, permMode, existingUserMsg)
+}
+
+// settingsNamedIn is what p asks to change in its thread, where it runs with modelID
+// of providerID.
+func settingsNamedIn(p protocol.MessageSendParams, providerID, modelID string) (upd protocol.ThreadUpdateParams) {
+	if p.ProviderID != "" || p.ModelID != "" {
+		upd.ProviderID, upd.ModelID = &providerID, &modelID // A model is one of its provider's.
+	}
+	if p.Effort != "" {
+		upd.Effort = &p.Effort
+	}
+	if p.Speed != "" {
+		upd.Speed = &p.Speed
+	}
+	return upd
 }
 
 // turnHasSettingsOf reports whether the turn that runs has the settings that
@@ -1688,15 +1684,8 @@ func (e *Engine) startTurnLocked(
 		StartedAt:  now,
 	}
 
-	// The access isn't among them: it was stored if it was chosen, and the user
-	// may have changed it since.
-	if p.FromQueue == "" { // The settings of a queued message are for its turn only.
-		projections = append(projections, sqlite.Statement{
-			SQL:  `UPDATE threads SET provider_id = ?, model_id = ?, effort = ?, speed = ? WHERE id = ?`,
-			Args: []any{providerID, modelID, string(effort), string(speed), thread.ID},
-		})
-	}
-
+	// The thread's settings aren't among them: they were stored if they were
+	// chosen, and the user may have changed them since.
 	projections = append(projections, dequeue(p))
 
 	e.turnModes.Store(run.ID, permMode)
@@ -2421,9 +2410,9 @@ func (e *Engine) CompactThread(ctx context.Context, commandID string, p protocol
 	defer ended()
 	e.sessionsMu.Lock()
 	idle := e.sessions[thread.ID]
-	delete(e.sessions, thread.ID)
 	e.sessionsMu.Unlock()
 	if idle != nil {
+		e.removeSession(ctx, idle)
 		// The user asked for it, so whatever runs ends; what they allowed stays.
 		e.keepRights(idle)
 		if idle.ctrl != nil {
@@ -2752,7 +2741,7 @@ func (e *Engine) ForkThread(ctx context.Context, commandID string, p protocol.Th
 	as := e.sessions[p.ThreadID]
 	e.sessionsMu.Unlock()
 	if as != nil {
-		e.flushPausedText(ctx, as)
+		e.flushStreamedText(ctx, as, 0)
 	}
 	forked, err := e.store.ForkThread(ctx, p)
 	if err != nil {
@@ -3525,7 +3514,6 @@ func (e *Engine) tryResumeFallback(as *activeSession, ended *turnRef, said strin
 		return false
 	}
 	retry := *as.resumeRetry
-	tid := as.threadID
 	as.activeRunID = ""
 	as.activeMessageID = ""
 	as.activeTurnID = ""
@@ -3537,26 +3525,29 @@ func (e *Engine) tryResumeFallback(as *activeSession, ended *turnRef, said strin
 	as.mu.Unlock()
 
 	next := e.nextAttempt(as, said)
-	e.sessionsMu.Lock()
-	if e.sessions[tid] == as {
-		delete(e.sessions, tid)
-	}
-	e.sessionsMu.Unlock()
+	e.removeSession(context.Background(), as)
 	e.syncKeepAwake()
 
 	go e.retryTurnWithSession(as, retry, next)
 	return true
 }
 
+// removeSession takes as off its thread, if the thread still has it. Its last
+// text is stored first, while a fork still finds the session.
+func (e *Engine) removeSession(ctx context.Context, as *activeSession) {
+	e.flushStreamedText(ctx, as, e.lastTextLimit)
+	e.sessionsMu.Lock()
+	defer e.sessionsMu.Unlock()
+	if e.sessions[as.threadID] == as {
+		delete(e.sessions, as.threadID)
+	}
+}
+
 func (e *Engine) evictAndCloseSession(as *activeSession) {
 	if as == nil {
 		return
 	}
-	e.sessionsMu.Lock()
-	if e.sessions[as.threadID] == as {
-		delete(e.sessions, as.threadID)
-	}
-	e.sessionsMu.Unlock()
+	e.removeSession(context.Background(), as)
 	if as.ctrl != nil {
 		as.ctrl.Cancel()
 	}
@@ -3802,9 +3793,11 @@ func (e *Engine) ensureSessionAttempt(
 			unlockRetry()
 			return existing, nil
 		}
-		delete(e.sessions, thread.ID)
 	}
 	e.sessionsMu.Unlock()
+	if existing != nil {
+		e.removeSession(ctx, existing)
+	}
 	unlockRetry()
 
 	var priorSessionID string
@@ -4047,9 +4040,27 @@ func (e *Engine) skillsOff(ctx context.Context, thread protocol.Thread, cwd stri
 	return off
 }
 
-// flushPausedText stores streamed text that came since the last write.
-func (e *Engine) flushPausedText(ctx context.Context, as *activeSession) {
+// lockText is for everyone who stores the text of the session's reply: they
+// have it from reading that text until it is stored. So nobody writes an older
+// text after a newer one, and whoever has it finds all text stored that is no
+// longer in the session. It is taken before mu. stored may be called again.
+func (as *activeSession) lockText() (stored func()) {
+	as.textMu.Lock()
+	return sync.OnceFunc(as.textMu.Unlock)
+}
+
+// flushStreamedText stores streamed text that came since the last write. When
+// it returns, all text from before the call is stored. Its message may end
+// meanwhile: the store then keeps the final text. With a limit, the write has
+// that long once no other one is under way, also if the caller gives up.
+func (e *Engine) flushStreamedText(ctx context.Context, as *activeSession, limit time.Duration) {
 	vals := e.redactValues(as.threadID)
+	defer as.lockText()()
+	if limit != 0 {
+		detached, cancel := context.WithTimeout(context.WithoutCancel(ctx), limit)
+		defer cancel()
+		ctx = detached
+	}
 	as.mu.Lock()
 	unsaved := as.unsavedText && as.activeRunID != "" && as.activeMessageID != "" && !as.settling
 	as.unsavedText = false
@@ -4060,7 +4071,11 @@ func (e *Engine) flushPausedText(ctx context.Context, as *activeSession) {
 	}
 	as.mu.Unlock()
 	if unsaved {
-		e.flushAssistantMessage(ctx, as.threadID, runID, msgID, "streaming", secrets.Redact(text, vals), secrets.Redact(reason, vals), as.modelID, nil)
+		if err := e.flushAssistantMessage(ctx, as.threadID, runID, msgID, "streaming", secrets.Redact(text, vals), secrets.Redact(reason, vals), as.modelID, nil); err != nil {
+			as.mu.Lock()
+			as.unsavedText = true
+			as.mu.Unlock()
+		}
 	}
 }
 
@@ -4085,7 +4100,7 @@ func (e *Engine) pumpSessionEvents(as *activeSession) {
 				pause.Reset(streamMessageFlushPeriod)
 			}
 		case <-pause.C:
-			e.flushPausedText(ctx, as)
+			e.flushStreamedText(ctx, as, 0)
 		}
 	}
 
@@ -4111,11 +4126,7 @@ func (e *Engine) pumpSessionEvents(as *activeSession) {
 		as.awaitRelease(held)
 	}
 
-	e.sessionsMu.Lock()
-	if e.sessions[as.threadID] == as {
-		delete(e.sessions, as.threadID)
-	}
-	e.sessionsMu.Unlock()
+	e.removeSession(ctx, as)
 
 	if stillActive {
 		outcome, errMsg := e.whyTurnEnded(as, "aborted", "provider session exited unexpectedly")
@@ -4511,20 +4522,11 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		msgID := as.activeMessageID
 		runID := as.activeRunID
 		shouldFlush := ev.TextDelta.Done || now.Sub(as.lastFlush) >= streamMessageFlushPeriod
-		textSnap := as.assistantText.String()
-		reasonSnap := as.assistantReason.String()
-		if shouldFlush {
-			as.lastFlush = now
-		}
-		as.unsavedText = !shouldFlush
+		as.unsavedText = true
 		as.mu.Unlock()
 
-		if len(redactVals) > 0 {
-			textSnap = secrets.Redact(textSnap, redactVals)
-			reasonSnap = secrets.Redact(reasonSnap, redactVals)
-		}
-		if shouldFlush && msgID != "" {
-			e.flushAssistantMessage(ctx, as.threadID, runID, msgID, "streaming", textSnap, reasonSnap, as.modelID, nil)
+		if shouldFlush {
+			e.flushStreamedText(ctx, as, 0)
 		}
 		if joinsPieces {
 			shown := *ev.TextDelta
@@ -4578,20 +4580,11 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		msgID := as.activeMessageID
 		runID := as.activeRunID
 		shouldFlush := ev.ReasoningDelta.Done || now.Sub(as.lastFlush) >= streamMessageFlushPeriod
-		textSnap := as.assistantText.String()
-		reasonSnap := as.assistantReason.String()
-		if shouldFlush {
-			as.lastFlush = now
-		}
-		as.unsavedText = !shouldFlush
+		as.unsavedText = true
 		as.mu.Unlock()
 
-		if len(redactVals) > 0 {
-			textSnap = secrets.Redact(textSnap, redactVals)
-			reasonSnap = secrets.Redact(reasonSnap, redactVals)
-		}
-		if shouldFlush && msgID != "" {
-			e.flushAssistantMessage(ctx, as.threadID, runID, msgID, "streaming", textSnap, reasonSnap, as.modelID, nil)
+		if shouldFlush {
+			e.flushStreamedText(ctx, as, 0)
 		}
 		if joinsPieces {
 			shown := *ev.ReasoningDelta
@@ -5026,6 +5019,8 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, ended *turnR
 	redactVals := e.redactValues(as.threadID)
 	errMsg = provider.HideSecrets(secrets.Redact(errMsg, redactVals))
 
+	stored := as.lockText()
+	defer stored()
 	as.mu.Lock()
 	if ended != nil && *ended != as.turnLocked() {
 		as.mu.Unlock()
@@ -5033,6 +5028,7 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, ended *turnR
 	}
 	runID := as.activeRunID
 	if runID == "" {
+		stored()
 		// A follow-up turn that ended without output finishes the run still
 		// waiting for one.
 		fu := takeFollowUpLocked(as)
@@ -5239,8 +5235,9 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, ended *turnR
 		})
 	}
 	if msgID != "" && errorMsgHintOp != protocol.HintInsert {
-		e.flushAssistantMessage(ctx, as.threadID, runID, msgID, msgStatus, textSnap, reasonSnap, as.modelID, usage)
+		_ = e.flushAssistantMessage(ctx, as.threadID, runID, msgID, msgStatus, textSnap, reasonSnap, as.modelID, usage)
 	}
+	stored()
 
 	// 2. Settle ALL open tool items so no spinner stays stuck forever.
 	itemTerminalPhase := protocol.TurnPhaseDone
@@ -6043,11 +6040,7 @@ func (e *Engine) stopActiveSessionLocked(ctx context.Context, threadID string, t
 // stopSession interrupts the turn of as, or with teardown ends as itself.
 func (e *Engine) stopSession(ctx context.Context, as *activeSession, teardown bool) {
 	if teardown {
-		e.sessionsMu.Lock()
-		if e.sessions[as.threadID] == as {
-			delete(e.sessions, as.threadID)
-		}
-		e.sessionsMu.Unlock()
+		e.removeSession(ctx, as)
 		if as.ctrl != nil {
 			as.ctrl.Cancel()
 		}
@@ -6471,8 +6464,11 @@ func (e *Engine) endUnsentRun(ctx context.Context, thread protocol.Thread, runID
 	e.notifyThreadRunEnd(thread.ID, runID, protocol.RunStatusInterrupted, "")
 }
 
-func (e *Engine) flushAssistantMessage(ctx context.Context, threadID, runID, msgID, status, text, reasoning, modelID string, usage *protocol.TokenUsage) {
-	_, _ = e.store.UpdateMessage(ctx, protocol.Message{
+func (e *Engine) flushAssistantMessage(ctx context.Context, threadID, runID, msgID, status, text, reasoning, modelID string, usage *protocol.TokenUsage) error {
+	if e.beforeTextWrite != nil {
+		e.beforeTextWrite()
+	}
+	_, err := e.store.UpdateMessage(ctx, protocol.Message{
 		ID:        msgID,
 		ThreadID:  threadID,
 		RunID:     runID,
@@ -6484,6 +6480,7 @@ func (e *Engine) flushAssistantMessage(ctx context.Context, threadID, runID, msg
 		Usage:     usage,
 		UpdatedAt: e.nowFn(),
 	})
+	return err
 }
 
 // HasActiveRun reports whether threadID currently has an active in-flight run.

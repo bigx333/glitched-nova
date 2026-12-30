@@ -25,7 +25,8 @@ const threadSelectCols = `
 	t.effort, t.permission_mode, t.worktree_path, t.worktree_mode, t.branch,
 	t.diff_stat_json, t.context_usage_json, t.todos_json, t.pane_layout_json,
 	t.last_message_at, t.archived_at, t.created_at, t.updated_at, t.host_id,
-	t.speed, t.disposition, t.snoozed_until, t.cache_expires, t.last_turn_ended_at`
+	t.speed, t.disposition, t.snoozed_until, t.cache_expires, t.last_turn_ended_at, t.access_before_plan,
+	COALESCE((SELECT NULLIF(json_extract(value_json, '$.defaultPermissions'), '') FROM settings WHERE key = '` + settingKeyPreferences + `'), 'supervised')`
 
 // --- Threads ---
 
@@ -320,8 +321,28 @@ func accessOfConn(ctx context.Context, db *sqlite.DB, mode protocol.PermissionMo
 	return cmp.Or(prefs.DefaultPermissions, protocol.PermissionSupervised), err
 }
 
+// followedDefault is in access_before_plan for a thread that had no access of
+// its own. An ID follows the access there, new each time that plan mode begins.
+// Empty means that nothing is known.
+const followedDefault protocol.PermissionMode = "default"
+
 // UpdateThread applies partial updates to a thread's mutable fields.
 func (s *Store) UpdateThread(ctx context.Context, p protocol.ThreadUpdateParams) (protocol.Thread, error) {
+	return s.updateThread(ctx, p, func(*protocol.Thread) {})
+}
+
+// UpdateThreadForTurn stores p and, unless the thread's settings aren't those of
+// was any more, what a turn runs with where p doesn't say it.
+func (s *Store) UpdateThreadForTurn(ctx context.Context, p protocol.ThreadUpdateParams, was protocol.Thread, providerID, modelID string, effort protocol.ReasoningEffort) (protocol.Thread, error) {
+	return s.updateThread(ctx, p, func(now *protocol.Thread) {
+		if now.ProviderID == was.ProviderID && now.ModelID == was.ModelID && now.Effort == was.Effort {
+			now.ProviderID, now.ModelID, now.Effort = providerID, modelID, effort
+		}
+	})
+}
+
+// updateThread has first change the thread before it applies p, in the same write.
+func (s *Store) updateThread(ctx context.Context, p protocol.ThreadUpdateParams, first func(*protocol.Thread)) (protocol.Thread, error) {
 	if p.ID == "" {
 		return protocol.Thread{}, fmt.Errorf("%w: thread id is required", ErrInvalidInput)
 	}
@@ -346,6 +367,7 @@ func (s *Store) UpdateThread(ctx context.Context, p protocol.ThreadUpdateParams)
 			}
 		}
 		oldFolderID := thr.FolderID
+		first(&thr)
 
 		if p.Title != nil {
 			thr.Title = strings.TrimSpace(*p.Title)
@@ -385,13 +407,31 @@ func (s *Store) UpdateThread(ctx context.Context, p protocol.ThreadUpdateParams)
 		if p.Speed != nil {
 			thr.Speed = *p.Speed
 		}
-		if p.PermissionMode != nil {
-			now, err := accessOfConn(ctx, writer, thr.PermissionMode)
-			if err != nil {
-				return err
-			}
-			if !p.KeepLowerAccess || !now.AllowsLess(*p.PermissionMode) {
+		beforePlan := asString(rows.Values[0][39])
+		if p.PermissionMode != nil || p.LeavePlan != nil {
+			was, now := thr.PermissionMode, cmp.Or(thr.PermissionMode, thr.DefaultAccess)
+			switch {
+			case p.LeavePlan != nil && (now != protocol.PermissionPlan || *p.LeavePlan != thr.PlanEntry): // Somebody else ended it.
+			case p.LeavePlan != nil:
+				before, _, _ := strings.Cut(beforePlan, " ")
+				thr.PermissionMode = cmp.Or(protocol.PermissionMode(before), protocol.PermissionSupervised)
+				follows := thr.PermissionMode == followedDefault
+				if thr.Kind == protocol.ThreadKindCaptain || follows && thr.DefaultAccess == protocol.PermissionPlan {
+					thr.PermissionMode = protocol.PermissionSupervised
+				} else if follows {
+					thr.PermissionMode = ""
+				}
+			case !p.KeepLowerAccess || !now.AllowsLess(*p.PermissionMode):
 				thr.PermissionMode = *p.PermissionMode
+			}
+			if thr.PermissionMode != protocol.PermissionPlan {
+				beforePlan = ""
+			} else if was != protocol.PermissionPlan {
+				id := uuid.NewString()
+				if p.PlanEntry != nil {
+					id = cmp.Or(*p.PlanEntry, id)
+				}
+				beforePlan = string(cmp.Or(was, followedDefault)) + " " + id
 			}
 		}
 		if p.Disposition != nil {
@@ -453,14 +493,14 @@ func (s *Store) UpdateThread(ctx context.Context, p protocol.ThreadUpdateParams)
 				SQL: `UPDATE threads
 				      SET title = ?, title_custom = ?, folder_id = ?, project_id = ?,
 				          worktree_path = ?, worktree_mode = ?, branch = ?,
-				          provider_id = ?, model_id = ?, effort = ?, speed = ?, permission_mode = ?,
+				          provider_id = ?, model_id = ?, effort = ?, speed = ?, permission_mode = ?, access_before_plan = ?,
 				          settled = ?, disposition = ?, snoozed_until = ?,
 				          context_usage_json = ?, todos_json = ?, pane_layout_json = ?, updated_at = ?
 				      WHERE id = ?`,
 				Args: []any{
 					thr.Title, boolToInt(thr.TitleCustom), nullString(thr.FolderID), nullString(thr.ProjectID),
 					thr.WorktreePath, thr.WorktreeMode, thr.Branch,
-					thr.ProviderID, thr.ModelID, string(thr.Effort), string(thr.Speed), string(thr.PermissionMode),
+					thr.ProviderID, thr.ModelID, string(thr.Effort), string(thr.Speed), string(thr.PermissionMode), beforePlan,
 					boolToInt(thr.Settled), string(thr.Disposition), nullTimeText(thr.SnoozedUntil),
 					ctxUsageJSON, todosJSON, paneJSON, nowNS, thr.ID,
 				},
@@ -1971,6 +2011,9 @@ func (s *Store) GetMessage(ctx context.Context, id string) (protocol.Message, er
 }
 
 // UpdateMessage updates mutable streaming/final fields on an existing message.
+//
+// A message that has ended stays as it is if msg is still streaming: that is
+// an older state of it, written late. The result is ErrNotFound then.
 func (s *Store) UpdateMessage(ctx context.Context, msg protocol.Message) (protocol.Message, error) {
 	if msg.ID == "" {
 		return protocol.Message{}, fmt.Errorf("%w: message id is required", ErrInvalidInput)
@@ -1992,8 +2035,8 @@ func (s *Store) UpdateMessage(ctx context.Context, msg protocol.Message) (protoc
 		{
 			SQL: `UPDATE messages
 			      SET status = ?, text = ?, reasoning = ?, parts_json = ?, attachments_json = ?, model_id = ?, usage_json = ?, updated_at = ?
-			      WHERE id = ?`,
-			Args: []any{msg.Status, msg.Text, msg.Reasoning, partsJSON, attJSON, msg.ModelID, usageJSON, nowNS, msg.ID},
+			      WHERE id = ? AND (status = 'streaming' OR ? != 'streaming')`,
+			Args: []any{msg.Status, msg.Text, msg.Reasoning, partsJSON, attJSON, msg.ModelID, usageJSON, nowNS, msg.ID, msg.Status},
 		},
 	})
 	if err != nil {
@@ -3338,6 +3381,10 @@ func scanThread(r []any) protocol.Thread {
 	}
 	if len(r) > 38 {
 		thr.LastTurnEndedAt = asTimeTextPtr(r[38])
+	}
+	if len(r) > 40 {
+		_, thr.PlanEntry, _ = strings.Cut(asString(r[39]), " ")
+		thr.DefaultAccess = protocol.PermissionMode(asString(r[40]))
 	}
 	return thr
 }

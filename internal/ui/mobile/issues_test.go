@@ -133,7 +133,7 @@ func issuePhone(t *testing.T) (*phoneIssueHub, *state.AppState, *Shell, *ui.Test
 	st.Issues, st.IssueStates = phoneIssues(), phoneIssueStates()
 	sh := NewShell()
 	sh.ActiveTab = TabIssues
-	tt := newPhoneTester(st, sh)
+	tt := newPhoneTester(t, st, sh)
 	tt.Resize(320, 640)
 	advanceFrames(tt, 100*time.Millisecond)
 	return hub, st, sh, tt

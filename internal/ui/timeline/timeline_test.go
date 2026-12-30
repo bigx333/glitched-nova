@@ -173,7 +173,10 @@ func TestRowsStayWhenCallsFinish(t *testing.T) {
 	calls := []protocol.TurnItem{call(2, "r"), call(3, "r")}
 	calls[0].Phase, calls[1].Phase, calls[1].MessageID = protocol.TurnPhaseRunning, protocol.TurnPhaseRunning, "m2"
 	st.ActiveTurnItems[chat] = calls
-	key := func() string { e := timeline.Build(st, chat, &st.Threads[0]); return e[len(e)-1].Key }
+	key := func() string { // of the calls, above what the agent does
+		e := timeline.Build(st, chat, &st.Threads[0])
+		return e[slices.IndexFunc(e, func(e timeline.Entry) bool { return e.Kind == timeline.KindActivityCluster })].Key
+	}
 	before := key()
 	for _, step := range []func(){
 		func() { calls[1].Phase = protocol.TurnPhaseDone },

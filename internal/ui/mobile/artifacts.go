@@ -3,6 +3,7 @@ package mobile
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/style"
@@ -45,15 +46,11 @@ func renderArtifactsPage(st *state.AppState, s *Shell, threadID string) {
 						Notice(theme.ToneWarning, "Not connected to the hub.")
 					}
 				})
+				has := func() bool { return len(list.Items.Get()) > 0 }
+				ui.Show(has, func() { artifactRows(st, list, true) })
 				ui.Dynamic(func() {
-					items := list.Items.Get()
 					switch {
-					case len(items) > 0:
-						Group(func() {
-							for _, a := range items {
-								artifactRow(st, list, a, true)
-							}
-						})
+					case has():
 					case list.Loaded.Get():
 						EmptyState(theme.EmptyStateSpec{Icon: "photo", Title: "No artifacts", Body: "No screenshots, recordings or files yet."})
 					case list.Message.Get() == "" && !issuesOffline(st):
@@ -70,6 +67,34 @@ func renderArtifactsPage(st *state.AppState, s *Shell, threadID string) {
 				})
 			})
 		})
+}
+
+// artifactRows shows what list has, with the filter and paging that the
+// desktop's section has too.
+func artifactRows(st *state.AppState, list *artifacts.List, deletes bool) {
+	types := ui.NewMemoFunc(list.Types, slices.Equal)
+	ui.Column().Style(style.Width(style.Fill)).Children(func() {
+		ui.Show(func() bool { return len(types.Get()) > 0 }, func() {
+			ui.Row().Style(style.Width(style.Fill), style.Padding(0, 0, LabelGap, 0), style.NoShrink(true)).Children(func() {
+				SegmentedToggle("artifacts-filter", list.FilterScroll, func() []Segment {
+					var out []Segment
+					for _, c := range types.Get() {
+						out = append(out, Segment{Label: c.Type.String(), Count: fmt.Sprint(c.N), AccessLabel: fmt.Sprintf("%s artifacts, %d", c.Type, c.N)})
+					}
+					return out
+				}, func() int { return list.Chosen(types.Get()) }, func(i int) { list.Choose(types.Peek(), i) })
+			})
+		})
+		ui.Dynamic(func() {
+			v := list.View()
+			Group(func() {
+				for _, a := range v.Rows {
+					artifactRow(st, list, a, deletes)
+				}
+			})
+			renderPaging("artifacts", v.Left, v.Expanded, list.ShowMore, list.ShowLess)
+		})
+	})
 }
 
 // artifactRow is an artifact in a Group. Only its thread's page deletes it.
@@ -91,7 +116,7 @@ func artifactRow(st *state.AppState, list *artifacts.List, a protocol.ThreadArti
 				Button("artifact-delete-"+a.ID, ButtonSpec{
 					Variant: ButtonGhost, Compact: true, Icon: "trash", AccessLabel: "Delete " + a.FileName, Loading: loading.Peek(), Disabled: busy,
 				}).OnClick(func() {
-					st.Confirm(fmt.Sprintf("Delete %q?", a.FileName), "It is deleted from the hub.", "Delete", func() { list.Delete(a.ID) })
+					list.ConfirmDelete(st, a)
 				})
 			})
 		},

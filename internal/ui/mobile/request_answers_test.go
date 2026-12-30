@@ -30,7 +30,7 @@ func TestMobilePermissionCardAnswers(t *testing.T) {
 				Title: "Allow Bash", ToolName: "Bash", Description: "Paints the shed.", Command: "make paint", TargetPath: "/srv/shed", OnceOnly: once}}
 			sh := NewShell()
 			messagesLoaded(st, sh, "th-1")
-			tt := newPhoneTester(st, sh)
+			tt := newPhoneTester(t, st, sh)
 			tt.Resize(320, 640)
 			sh.openThread(st, "th-1")
 			tt.Frame()
@@ -70,7 +70,7 @@ func TestMobileSecretsGoToTheThreadOrTheProject(t *testing.T) {
 			EnvFields: []protocol.EnvRequestField{{Key: "API_KEY", Required: true}, {Key: "REGION"}}}}
 		sh := NewShell()
 		messagesLoaded(st, sh, "th-1")
-		tt := newPhoneTester(st, sh)
+		tt := newPhoneTester(t, st, sh)
 		tt.Resize(320, 844)
 		sh.openThread(st, "th-1")
 		tt.Frame()
@@ -104,7 +104,7 @@ func TestMobileSecretsCardNamesTheFile(t *testing.T) {
 		st.ActiveRequests["th-1"] = []protocol.RuntimeRequest{req}
 		sh := NewShell()
 		messagesLoaded(st, sh, "th-1")
-		tt := newPhoneTester(st, sh)
+		tt := newPhoneTester(t, st, sh)
 		sh.openThread(st, "th-1")
 		tt.Frame()
 		tt.Frame()
@@ -133,7 +133,7 @@ func TestMobileDoubleTapAnswersOneCard(t *testing.T) {
 		}
 		sh := NewShell()
 		messagesLoaded(st, sh, "th-1")
-		tt := newPhoneTester(st, sh)
+		tt := newPhoneTester(t, st, sh)
 		sh.openThread(st, "th-1")
 		tt.Frame()
 		advanceFrames(tt, stopGuard+50*time.Millisecond)
@@ -171,7 +171,7 @@ func TestMobileDoubleTapAnswersOneCard(t *testing.T) {
 func TestMobileSecretGoesWithItsHub(t *testing.T) {
 	st := seededAppState(&mockMobileBackend{}, &mockMobileHubs{})
 	sh := NewShell()
-	tt := newPhoneTester(st, sh)
+	tt := newPhoneTester(t, st, sh)
 	sh.ActiveThreadID, sh.ActiveTab = "", TabMore
 	sh.touch()
 	tt.Frame()
@@ -206,7 +206,7 @@ func TestMobileSecretStaysOnItsHub(t *testing.T) {
 	ask()
 	sh := NewShell()
 	messagesLoaded(st, sh, "th-1")
-	tt := newPhoneTester(st, sh)
+	tt := newPhoneTester(t, st, sh)
 	sh.openThread(st, "th-1")
 	tt.Frame()
 	if !strings.Contains(strings.Join(tt.Texts(), "\n"), "file .env.local in the thread's folder. Other threads that work in that folder can read it.") {

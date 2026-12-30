@@ -404,6 +404,7 @@ type AppState struct {
 	VisualSidePaneIDs          map[string]string
 	VisualSidePaneExternalURLs map[string]string
 	PendingFileLines           map[string]int
+	pendingDiffs               map[string]*DiffRequest // by thread and tab
 	Folders                 []protocol.Folder
 	Tags                    []protocol.Tag
 	Captains                []protocol.Thread
@@ -3752,21 +3753,7 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 				}
 			}
 		}
-		for i := range s.Threads {
-			if s.Threads[i].ID == tid {
-				applyRunStart(&s.Threads[i])
-			}
-		}
-		for i := range s.Captains {
-			if s.Captains[i].ID == tid {
-				applyRunStart(&s.Captains[i])
-			}
-		}
-		for i := range s.Subagents {
-			if s.Subagents[i].ID == tid {
-				applyRunStart(&s.Subagents[i])
-			}
-		}
+		s.updateThreadCopies(tid, applyRunStart)
 
 	case protocol.DeltaRunEnd:
 		delete(s.threadUsageAt, tid)
@@ -3775,7 +3762,7 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 			endedRunID = d.RunEnd.RunID
 		}
 		// A late end for an earlier run must not end the run now active.
-		if th, ok := s.FindThread(tid); ok && endedRunID != "" && th.ActiveRunID != "" && th.ActiveRunID != endedRunID {
+		if th, ok := s.KnownThread(tid); ok && endedRunID != "" && th.ActiveRunID != "" && th.ActiveRunID != endedRunID {
 			return
 		}
 		now := time.Now()
@@ -3823,21 +3810,7 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 			}
 			th.UpdatedAt = now
 		}
-		for i := range s.Threads {
-			if s.Threads[i].ID == tid {
-				applyRunEnd(&s.Threads[i])
-			}
-		}
-		for i := range s.Captains {
-			if s.Captains[i].ID == tid {
-				applyRunEnd(&s.Captains[i])
-			}
-		}
-		for i := range s.Subagents {
-			if s.Subagents[i].ID == tid {
-				applyRunEnd(&s.Subagents[i])
-			}
-		}
+		s.updateThreadCopies(tid, applyRunEnd)
 		if d.RunEnd != nil && d.RunEnd.Status == protocol.RunStatusCompleted && s.Sound != nil && s.Preferences.CompletionSound != "" && !s.QuietRunEnd(tid, d.RunEnd.Status) {
 			s.Sound.Play(s.Preferences.CompletionSound)
 		}

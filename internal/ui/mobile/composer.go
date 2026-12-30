@@ -878,6 +878,9 @@ func sendMobileMessage(
 	if text == "" && len(s.shownFiles()) == 0 || st == nil || st.Backend == nil || state.IsPendingLaunchID(threadID) {
 		return
 	}
+	if thread.PlanWaits(st, threadID, text) {
+		return
+	}
 	// It sends nothing, so the files can't be in its way.
 	if s.runCommand(st, threadID, text) {
 		s.setDraftText("")

@@ -23,6 +23,7 @@ const (
 	rowSetup        = "setup"
 	rowThinking     = "thinking"
 	rowBackground   = "background"
+	rowNeedsYou     = "needs-you"
 )
 
 // chatRow is one row of the phone's chat: a message, work from the timeline
@@ -55,7 +56,7 @@ func messageRowKey(messageID string) string { return "m-" + messageID }
 func buildChatRows(st *state.AppState, opened map[string]bool, threadID string) chatRows {
 	rows := chatRows{byKey: map[string]chatRow{}}
 	add := rows.add
-	th, ok := chatThread(st, threadID)
+	th, _ := chatThread(st, threadID)
 	msgs := st.MessagesFor(threadID)
 	var left []protocol.TurnItem // the calls of an open group just before, which show as visuals now
 	for _, e := range timeline.Build(st, threadID, th) {
@@ -88,21 +89,20 @@ func buildChatRows(st *state.AppState, opened map[string]bool, threadID string) 
 		case timeline.KindActivityCluster, timeline.KindNotificationCard, timeline.KindImageGallery, timeline.KindVisualError, timeline.KindDiffCard:
 			add(e.Key, chatRow{entry: e})
 		case timeline.KindWaitingMarker:
-			if len(e.Items) > 0 { // a subagent; rowThinking stands for the agent itself
+			if len(e.Items) > 0 { // a subagent
 				add(e.Key, chatRow{entry: e})
+			} else {
+				add(rowThinking, chatRow{})
 			}
+		case timeline.KindBackgroundMarker:
+			add(rowBackground, chatRow{})
+		case timeline.KindNeedsYouMarker:
+			add(rowNeedsYou, chatRow{})
+		case timeline.KindReplyActions: // of a reply that isn't loaded
+			add(rowReplyActions, chatRow{})
+		case timeline.KindSetupProgress:
+			add(rowSetup, chatRow{})
 		}
-	}
-	// Reply actions whose reply isn't loaded still show.
-	if len(st.UnattachedReplyActionsFor(threadID)) > 0 {
-		add(rowReplyActions, chatRow{})
-	}
-	if st.PendingLaunch(threadID) != nil {
-		add(rowSetup, chatRow{})
-	} else if ok && (th.Status == protocol.ThreadStatusWorking || th.ActiveRunID != "") {
-		add(rowThinking, chatRow{})
-	} else if ok && th.Status == protocol.ThreadStatusBackground {
-		add(rowBackground, chatRow{})
 	}
 	return rows
 }
@@ -214,7 +214,14 @@ func renderChatRows(st *state.AppState, s *Shell, threadID string, rows *ui.Memo
 						})
 						return
 					case rowThinking:
-						renderThinkingRow()
+						ui.Row().Key("mobile-thinking").Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Padding(2, 0)).Children(func() {
+							theme.WorkingSign(state.WorkingTitle, "", typeScale[Meta].Size)
+						})
+						return
+					case rowNeedsYou:
+						ui.Row().Key("mobile-needs-you").Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Padding(2, 0)).Children(func() {
+							theme.WaitingSign(state.WaitingForTitle, typeScale[Meta].Size)
+						})
 						return
 					case rowBackground:
 						renderBackgroundRow(func() { st.StopThread(phoneRunCall(st), threadID) })
@@ -422,9 +429,8 @@ func renderWorkRow(st *state.AppState, s *Shell, p theme.Palette, threadID strin
 			renderMobileWidgetVisual(st, s, p, threadID, key, e.Visual)
 		}
 	case timeline.KindWaitingMarker:
-		ui.Row().Key("m-wait-"+key).Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Gap(8)).Children(func() {
-			StatusGlyph(StatusRunning)
-			Label(Meta, e.Title, theme.Roles.TextSecondary).Style(mygostyle.SingleLine(true), mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0))
+		ui.Row().Key("m-wait-"+key).Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center)).Children(func() {
+			theme.WorkingSign(e.Title, e.Detail, typeScale[Meta].Size)
 		})
 	}
 }

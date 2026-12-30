@@ -81,22 +81,10 @@ func (p *Pages) RenderThreads(st *state.AppState) ui.Element {
 						m.Item("All providers").Radio(cur == "").OnClick(func() {
 							ts.Provider.Set("")
 						})
-						seen := make(map[string]bool)
-						for _, pr := range st.Providers {
-							seen[pr.ID] = true
-							id := pr.ID
-							m.Item(pr.Name).Radio(cur == id).OnClick(func() {
-								ts.Provider.Set(id)
+						for _, pr := range threads.Providers(st) {
+							m.Item(pr.Name).Radio(cur == pr.ID).OnClick(func() {
+								ts.Provider.Set(pr.ID)
 							})
-						}
-						for _, th := range st.Threads {
-							if th.ProviderID != "" && !seen[th.ProviderID] {
-								seen[th.ProviderID] = true
-								id := th.ProviderID
-								m.Item(id).Radio(cur == id).OnClick(func() {
-									ts.Provider.Set(id)
-								})
-							}
 						}
 					}, ts.Provider.Get, pal)
 
@@ -106,12 +94,16 @@ func (p *Pages) RenderThreads(st *state.AppState) ui.Element {
 							ts.TagFilter.Set("")
 						})
 						for _, tg := range st.Tags {
-							name := tg.Name
-							m.Item(name).Radio(cur == name).OnClick(func() {
-								ts.TagFilter.Set(name)
+							id := tg.ID
+							m.Item(tg.Name).Radio(cur == id).OnClick(func() {
+								ts.TagFilter.Set(id)
 							})
 						}
-					}, ts.TagFilter.Get, pal)
+					}, func() string {
+						st.Track(state.DomainData)
+						id := ts.TagFilter.Get()
+						return strings.Join(threads.TagNames(threads.TagsOf(st, protocol.Thread{Tags: []string{id}})), "")
+					}, pal)
 
 					renderThreadFilterMenu("th-flt-folder", "Folder", ts.FolderFilter, func(m *ui.Menu) {
 						cur := ts.FolderFilter.Peek()
@@ -539,23 +531,25 @@ func renderThreadDirectoryRow(st *state.AppState, ts *threadsPageState, th proto
 				if narrow {
 					theme.Label(theme.Readout, th.Code, s.Palette.TextMuted).Style(s.SingleLine(true), s.NoShrink(true))
 				}
-				for i, tg := range th.Tags {
-					if i == 2 {
-						theme.NeutralChip(fmt.Sprintf("+%d", len(th.Tags)-2)).Tooltip(strings.Join(th.Tags, ", "))
-						break
+				ui.Dynamic(func() {
+					st.Track(state.DomainData)
+					tags := threads.TagsOf(st, th)
+					for i, tg := range tags {
+						if i == 2 {
+							theme.NeutralChip(fmt.Sprintf("+%d", len(tags)-2)).Tooltip(strings.Join(threads.TagNames(tags), ", "))
+							break
+						}
+						theme.DotChip(threads.TagColor(tg, pal.Get()), tg.Name)
 					}
-					tagName := tg
-					ui.DynamicOn(func() s.Color { return threadTagColor(st, tagName, pal.Get()) }, func(c s.Color) {
-						theme.DotChip(c, tagName)
-					})
-				}
+				})
+				folder := folderNameOrAll(st, th.FolderID)
 				where := threadProjectLabel(st, th.ProjectID)
 				if th.Branch != "" {
 					where += " · " + th.Branch
 				}
 				if narrow {
-					if th.FolderID != "" {
-						where += " · " + folderName(st, th.FolderID)
+					if folder != "" {
+						where += " · " + folder
 					}
 					recordMeta(where)
 					ui.Spacer()
@@ -569,8 +563,8 @@ func renderThreadDirectoryRow(st *state.AppState, ts *threadsPageState, th proto
 				// The branch gives way first, so the folder always shows.
 				ui.Row().Style(s.Width(colWhere), s.Justify(s.End), s.Align(s.Center), s.Gap(theme.Space4), s.NoShrink(true)).Children(func() {
 					recordMeta(where)
-					if th.FolderID != "" {
-						theme.Small.Apply(ui.Text("· "+folderName(st, th.FolderID))).Style(s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.MaxWidth(colWhere/2), s.NoShrink(true))
+					if folder != "" {
+						theme.Small.Apply(ui.Text("· "+folder)).Style(s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.MaxWidth(colWhere/2), s.NoShrink(true))
 					}
 				})
 				ui.Row().Style(s.Width(colDiff), s.Justify(s.End), s.NoShrink(true)).Children(func() {
@@ -583,16 +577,6 @@ func renderThreadDirectoryRow(st *state.AppState, ts *threadsPageState, th proto
 			})
 		})
 	})
-}
-
-// threadTagColor returns the tag's own color, or the info hue.
-func threadTagColor(st *state.AppState, name string, pal theme.Palette) s.Color {
-	for _, tg := range st.Tags {
-		if tg.Name == name || tg.ID == name {
-			return parseColorOr(tg.Color, pal.Info)
-		}
-	}
-	return pal.Info
 }
 
 func renderCheckToggle(key string, checked func() bool, onToggle func(), pal *ui.Memo[theme.Palette]) {
@@ -658,5 +642,5 @@ func folderNameOrAll(st *state.AppState, id string) string {
 	if id == "" {
 		return ""
 	}
-	return folderName(st, id)
+	return threads.FolderName(st, id)
 }

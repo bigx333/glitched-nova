@@ -204,3 +204,42 @@ func TestArchiveDuringAStart(t *testing.T) {
 		t.Fatalf("a project that isn't there: %v", err)
 	}
 }
+
+// A folder that can't tell doesn't end or move a sync. The address that Nova
+// knows can be from before the folder got another origin.
+func TestSyncWithoutTheFolder(t *testing.T) {
+	r := newRig(t, false)
+	r.sync()
+	r.repoErr = &FolderError{Known: "o/older", Reason: "The folder is gone.", Err: errors.New("no such file")}
+	r.add("one", "")
+	r.sync()
+	if g := r.state(); !g.Enabled || g.RepoName != "o/r" || g.Progress.Problem != "" || len(r.onGitHub()) != 1 {
+		t.Fatalf("%+v, %+v", g, r.onGitHub())
+	}
+	// Another repository under the name that the user agreed to isn't the same.
+	r.gh.Do(func() { r.gh.RepoID = 88 })
+	r.add("two", "")
+	r.sync()
+	if g := r.state(); g.Enabled || g.Progress.Problem == "" || len(r.onGitHub()) != 1 {
+		t.Fatalf("it went on with another repository: %+v", g)
+	}
+}
+
+func TestOfferWithoutTheFolder(t *testing.T) {
+	r := newRigOff(t)
+	r.repo, r.repoErr = "", &FolderError{Known: "o/r", Reason: "The folder is gone.", Err: errors.New("no such file")}
+	o := r.offer()
+	if o.Repo != "o/r" {
+		t.Fatalf("%+v", o)
+	}
+	if err := r.accept(o, false); err != nil || !r.state().Enabled {
+		t.Fatalf("%+v, %v", r.state(), err)
+	}
+	if err := r.y.Stop(t.Context(), r.project); err != nil {
+		t.Fatal(err)
+	}
+	r.repoErr = &FolderError{Reason: "The folder is gone.", Err: errors.New("no such file")}
+	if _, err := r.y.Offer(t.Context(), r.proj()); err == nil || err.Error() != "The folder is gone." {
+		t.Fatalf("got %v", err)
+	}
+}

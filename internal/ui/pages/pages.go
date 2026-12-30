@@ -739,18 +739,6 @@ func projectName(st *state.AppState, projectID string) string {
 	return nonEmpty(pr.Name, projectID)
 }
 
-func folderName(st *state.AppState, folderID string) string {
-	if folderID == "" {
-		return "Unfiled"
-	}
-	for _, f := range st.Folders {
-		if f.ID == folderID {
-			return f.Name
-		}
-	}
-	return folderID
-}
-
 func matchesQuery(query string, fields ...string) bool { return state.MatchesQuery(query, fields...) }
 
 func editorStateFor(bufText, filename string, readOnly bool, fontSize float32) *editor.State {

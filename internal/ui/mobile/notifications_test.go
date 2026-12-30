@@ -11,7 +11,7 @@ func TestNotificationSwitchIsThePhonesOwn(t *testing.T) {
 	sh.openPage(settingsPage("notifications"), "")
 	var heard []bool
 	sh.OnNotifications = func(on bool) { heard = append(heard, on) }
-	tt := newPhoneTester(st, sh)
+	tt := newPhoneTester(t, st, sh)
 	tt.Frame()
 	tapByLabel(t, tt, "Toggle notifications")
 	if len(heard) != 1 || !heard[0] || !sh.NotificationsOn {
