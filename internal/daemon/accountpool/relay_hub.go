@@ -22,6 +22,8 @@ const (
 	// relayAliveTimeout one that is there is heard, however busy it is.
 	relayQuiet        = 2 * time.Second
 	relayAliveTimeout = 5 * time.Second
+
+	relaySetupTimeout = 5 * time.Second // of a hub that was admitted
 )
 
 // hubVersion is a release number or a commit. Nothing else goes into a log or an
@@ -116,7 +118,10 @@ func (s *Service) AdmitRelay(ctx context.Context, hub RelayHub) (RelayAdmission,
 	for {
 		wire, holder := r.holder()
 		if wire != nil && !hub.replaces(holder) && r.hears(ctx, wire) {
-			return RelayAdmission{}, r.refuse(hub, holder)
+			if err := r.refuse(hub, holder, wire); err != nil {
+				return RelayAdmission{}, err
+			}
+			continue
 		}
 		select {
 		case r.admitted <- struct{}{}:
@@ -154,18 +159,30 @@ func (s *Service) RelayHub() (RelayHub, bool) {
 func (r *relayParent) holder() (*closeNotifyConn, RelayHub) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.conn == nil || r.conn.Err() != nil {
-		return nil, r.hub
-	}
-	return r.wire, r.hub
+	return r.holderLocked(), r.hub
 }
 
-// refuse logs that hub can't take holder's place, once.
-func (r *relayParent) refuse(hub, holder RelayHub) error {
+func (r *relayParent) holderLocked() *closeNotifyConn {
+	if r.conn == nil || r.conn.Err() != nil {
+		return nil
+	}
+	return r.wire
+}
+
+// refuse returns the refusal of hub, and logs it once. It returns nil if holder
+// has left wire meanwhile.
+func (r *relayParent) refuse(hub, holder RelayHub, wire *closeNotifyConn) error {
+	pair := [2]string{hub.Process, holder.Process}
 	r.mu.Lock()
-	defer r.mu.Unlock()
-	if pair := [2]string{hub.Process, holder.Process}; !r.refused[pair] {
+	left, known := r.holderLocked() != wire, r.refused[pair]
+	if !left {
 		r.refused[pair] = true
+	}
+	r.mu.Unlock()
+	if left {
+		return nil
+	}
+	if !known {
 		r.log(fmt.Sprintf("refused another hub (%s): the one connected since %s is alive (%s)", hub, holder.SinceText(), holder))
 	}
 	return &RelayRefusedError{Holder: holder}

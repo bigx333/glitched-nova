@@ -3,6 +3,7 @@ package accountpool
 import (
 	"context"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -239,6 +240,57 @@ func TestHubsThatDialAtOnce(t *testing.T) {
 		if givesUp && err != nil || !givesUp && (!errors.As(err, &refused) || refused.Holder.Process != first.Process) {
 			t.Errorf("gives up: %v, the second gets %v", givesUp, err)
 		}
+	}
+}
+
+// stuckConn takes no byte until it is closed, like a half-open connection.
+type stuckConn struct{ *closeNotifyConn }
+
+func (c stuckConn) Write([]byte) (int, error) { <-c.done; return 0, net.ErrClosed }
+
+func TestStuckSetupGivesThePlaceBack(t *testing.T) {
+	t.Parallel()
+	r := newHubRig(t)
+	adm, err := r.box.svc.AdmitRelay(t.Context(), hubNamed("0.1.1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, far := tcpPair(t)
+	done := make(chan error, 1)
+	go func() { done <- r.box.svc.AttachRelay(t.Context(), stuckConn{newCloseNotifyConn(far)}, adm) }()
+	next := hubNamed("0.1.2")
+	if _, took, err := r.dial(next, false); err != nil || took > relaySetupTimeout+time.Second {
+		t.Errorf("the next hub: %v after %s", err, took)
+	}
+	r.holds(next)
+	if err := <-done; err == nil {
+		t.Error("the stuck one attached")
+	}
+}
+
+func TestRefusalNeedsTheHolderAndNoLock(t *testing.T) {
+	t.Parallel()
+	r := newHubRig(t)
+	relay := r.box.svc.relay
+	real := hubNamed("0.1.1")
+	drop, _, err := r.dial(real, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wire, holder := relay.holder()
+	stuck, letGo := make(chan struct{}), make(chan struct{})
+	relay.log = func(string) { close(stuck); <-letGo }
+	refused := make(chan error, 1)
+	go func() { refused <- relay.refuse(hubNamed("0.1.2"), holder, wire) }()
+	<-stuck
+	r.holds(real) // The log is stuck, the relay isn't.
+	close(letGo)
+	if <-refused == nil {
+		t.Error("not refused")
+	}
+	drop()
+	if err := relay.refuse(hubNamed("0.1.3"), holder, wire); err != nil {
+		t.Errorf("a hub that left still holds the place: %v", err)
 	}
 }
 

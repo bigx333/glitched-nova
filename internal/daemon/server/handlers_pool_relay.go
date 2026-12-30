@@ -22,6 +22,8 @@ const (
 	// Shorter than the wait a relayed request allows for a reconnect.
 	poolRelayMaxBackoff = 15 * time.Second
 	poolRelayStableFor  = time.Minute
+
+	poolRelayUpgradeLimit = 5 * time.Second
 )
 
 // servePoolRelay lends this daemon's account pool to a connected sandbox.
@@ -110,6 +112,7 @@ func (s *Server) handlePoolRelay(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer admission.Release()
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(poolRelayUpgradeLimit)) // Until the upgrade is done.
 	ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{
 		InsecureSkipVerify: true, // Origin was explicitly validated above.
 	})

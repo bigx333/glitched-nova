@@ -287,7 +287,8 @@ func (r *relayParent) availability(ctx context.Context) protocol.PoolAvailabilit
 	return r.avail.Get(ctx)
 }
 
-func (r *relayParent) attach(conn *http.ClientConn, wire *closeNotifyConn, hub RelayHub) bool {
+func (r *relayParent) attach(conn *http.ClientConn, wire *closeNotifyConn, adm RelayAdmission) bool {
+	hub := adm.hub
 	hub.Since = time.Now()
 	r.mu.Lock()
 	if r.closed {
@@ -300,6 +301,7 @@ func (r *relayParent) attach(conn *http.ClientConn, wire *closeNotifyConn, hub R
 	close(r.attached)
 	r.attached = make(chan struct{})
 	r.mu.Unlock()
+	adm.Release() // Nothing below may hold up the next hub.
 	if first {
 		r.log(fmt.Sprintf("hub connected (%s)", hub))
 	} else if hub.Process != was.Process {
@@ -400,6 +402,7 @@ func (s *Service) WaitRelay(ctx context.Context) error {
 func (s *Service) AttachRelay(ctx context.Context, conn net.Conn, adm RelayAdmission) error {
 	c := newCloseNotifyConn(conn)
 	defer c.Close()
+	defer adm.Release()
 	defer context.AfterFunc(ctx, func() { _ = c.Close() })()
 
 	var once sync.Once
@@ -418,16 +421,17 @@ func (s *Service) AttachRelay(ctx context.Context, conn net.Conn, adm RelayAdmis
 		},
 	}
 	host := strings.TrimSuffix(strings.TrimPrefix(relayBaseURL, "http://"), RoutePrefix)
+	setup := time.AfterFunc(relaySetupTimeout, func() { _ = c.Close() }) // It writes, and holds the place.
 	cc, err := tr.NewClientConn(ctx, "http", host+":80")
+	setup.Stop()
 	if err != nil {
 		return err
 	}
 	defer cc.Close()
-	if !s.relay.attach(cc, c, adm.hub) {
+	if !s.relay.attach(cc, c, adm) {
 		return errRelayDetached
 	}
 	defer s.relay.detach(cc)
-	adm.Release()
 	adm.Attached()
 	s.relay.availability(ctx)
 	s.changed()
