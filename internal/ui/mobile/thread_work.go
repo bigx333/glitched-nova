@@ -30,6 +30,7 @@ type threadWorkUI struct {
 type threadGit struct {
 	folder projectFolder
 	asking bool
+	fresh  bool // the last question got this answer
 	thread.ProjectGit
 }
 
@@ -79,7 +80,7 @@ func (u *threadWorkUI) ask(st *state.AppState, folder projectFolder) {
 	if git.folder != folder {
 		git = threadGit{folder: folder}
 	}
-	git.asking = true
+	git.asking, git.fresh = true, false
 	u.git.Set(&git)
 	u.asked++
 	question := u.asked
@@ -93,6 +94,7 @@ func (u *threadWorkUI) ask(st *state.AppState, folder projectFolder) {
 		}
 		git := *u.git.Peek()
 		git.asking = false
+		git.fresh = answer.Known
 		if answer.Known || answer.OneFolder || !git.Known {
 			git.ProjectGit = answer // Otherwise the last one is better than nothing.
 		}
@@ -184,7 +186,7 @@ func renderThreadWorkChoices(st *state.AppState, u *threadWorkUI, w threadWork, 
 		do(phoneRunCall(st))
 	}
 	current := cmp.Or(w.th.Branch, git.Branches.Current)
-	if git.Known && !git.asking {
+	if git.fresh {
 		current = cmp.Or(git.Branches.Current, current) // The roster of a Captain may lag behind.
 	}
 	branches := thread.BranchChoices(current, git.Branches)

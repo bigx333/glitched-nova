@@ -155,12 +155,16 @@ func TestStopLeavesALaterRun(t *testing.T) {
 func TestSwitchBranchShowsTheBranchThatStands(t *testing.T) {
 	for _, tc := range []struct {
 		first, second error
+		late          bool // the first answer comes last
 		want          string
 	}{
-		{nil, nil, "b"},
-		{errors.New("no"), errors.New("no"), "main"},
-		{nil, errors.New("no"), "a"},
-		{errors.New("no"), nil, "b"},
+		{nil, nil, false, "b"},
+		{errors.New("no"), errors.New("no"), false, "main"},
+		{nil, errors.New("no"), false, "a"},
+		{errors.New("no"), nil, false, "b"},
+		{errors.New("no"), errors.New("no"), true, "main"},
+		{nil, errors.New("no"), true, "a"},
+		{errors.New("no"), nil, true, "b"},
 	} {
 		s := NewAppState(BaseBackend{})
 		s.UpsertThread(protocol.Thread{ID: "t", Branch: "main"})
@@ -171,10 +175,15 @@ func TestSwitchBranchShowsTheBranchThatStands(t *testing.T) {
 		if s.Threads[0].Branch != "b" {
 			t.Errorf("shows %q at first", s.Threads[0].Branch)
 		}
-		done[0](tc.first)
-		done[1](tc.second)
+		if tc.late {
+			done[1](tc.second)
+			done[0](tc.first)
+		} else {
+			done[0](tc.first)
+			done[1](tc.second)
+		}
 		if got := s.Threads[0].Branch; got != tc.want || len(s.branchSwitches) != 0 {
-			t.Errorf("%v, %v: shows %q, want %q; left %v", tc.first, tc.second, got, tc.want, s.branchSwitches)
+			t.Errorf("%+v: shows %q; left %v", tc, got, s.branchSwitches)
 		}
 	}
 }
@@ -196,5 +205,41 @@ func TestLateMoveKeepsTheNewerPlace(t *testing.T) {
 	}, "t", "p", "existing_worktree", "/first", "", nil)
 	if got := s.Threads[0].WorktreePath; got != "/later" {
 		t.Errorf("shows %q", got)
+	}
+}
+
+type worktreeHub struct {
+	BaseBackend
+	list *[]protocol.Worktree
+}
+
+func (worktreeHub) UpdateThread(_ context.Context, p protocol.ThreadUpdateParams) (protocol.Thread, error) {
+	return protocol.Thread{ID: p.ID}, nil
+}
+
+func (h worktreeHub) Call(_ context.Context, _ string, _, result any) error {
+	result.(*protocol.WorktreeListResult).Worktrees = *h.list
+	return nil
+}
+
+// Of the worktree lists after two moves, the one that was asked for last counts.
+func TestMovesKeepTheNewestWorktrees(t *testing.T) {
+	list := []protocol.Worktree{{ID: "one"}}
+	s := NewAppState(worktreeHub{list: &list})
+	s.UpsertThread(protocol.Thread{ID: "t"})
+	var done []func()
+	run := func(_ time.Duration, work func(context.Context) error, end func(error)) {
+		err := work(context.Background())
+		done = append(done, func() { end(err) })
+	}
+	s.MoveThreadToProject(run, "t", "p", "worktree", "", "", nil)
+	done[0]()
+	list = []protocol.Worktree{{ID: "one"}, {ID: "two"}}
+	s.MoveThreadToProject(run, "t", "p", "worktree", "", "", nil)
+	done[2]()
+	done[3]()
+	done[1]()
+	if len(s.Worktrees) != 2 {
+		t.Errorf("has %+v", s.Worktrees)
 	}
 }

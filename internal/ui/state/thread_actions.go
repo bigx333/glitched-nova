@@ -190,6 +190,7 @@ func (s *AppState) makeCaptain(hub Backend, run RunCall, threadID, hostID, title
 // branchSwitch is what is on its way of the branch switches of a thread.
 type branchSwitch struct {
 	waiting int
+	shown   string // the branch that was asked for last
 	stands  string // the branch that the thread is on if the rest is refused
 }
 
@@ -211,23 +212,25 @@ func (s *AppState) SwitchBranch(run RunCall, threadID, folder, branch string) {
 		s.branchSwitches[threadID] = sw
 	}
 	sw.waiting++
+	sw.shown = branch
 	s.UpdateThreadCopies(threadID, func(th *protocol.Thread) { th.Branch = branch })
 	run(threadActionTimeout, func(ctx context.Context) error {
 		return hub.Call(ctx, protocol.MethodGitCheckout, protocol.GitCheckoutParams{WorktreePath: folder, ThreadID: threadID, Branch: branch}, nil)
 	}, func(err error) {
-		if sw.waiting--; sw.waiting == 0 {
-			delete(s.branchSwitches, threadID)
-		}
 		if err == nil {
 			sw.stands = branch
-			return
+		} else {
+			s.PushToast(ToastError, "Could not switch to "+branch, err.Error())
 		}
+		if sw.waiting--; sw.waiting > 0 {
+			return // The answers can come in any order.
+		}
+		delete(s.branchSwitches, threadID)
 		s.UpdateThreadCopies(threadID, func(th *protocol.Thread) {
-			if th.Branch == branch {
+			if th.Branch == sw.shown {
 				th.Branch = sw.stands
 			}
 		})
-		s.PushToast(ToastError, "Could not switch to "+branch, err.Error())
 	})
 }
 
@@ -256,23 +259,10 @@ func (s *AppState) MoveThreadToProject(run RunCall, threadID, projectID, mode, w
 		params.BaseBranch = &bb
 	}
 
-	var (
-		updated      protocol.Thread
-		refreshedWTs []protocol.Worktree
-		refreshed    bool
-	)
-	run(threadActionTimeout, func(ctx context.Context) error {
-		th, err := hub.UpdateThread(ctx, params)
-		if err != nil {
-			return err
-		}
-		updated = th
-		var wtRes protocol.WorktreeListResult
-		if werr := hub.Call(ctx, protocol.MethodWorktreeList, protocol.WorktreeListParams{}, &wtRes); werr == nil {
-			refreshedWTs = wtRes.Worktrees
-			refreshed = true
-		}
-		return nil
+	var updated protocol.Thread
+	run(threadActionTimeout, func(ctx context.Context) (err error) {
+		updated, err = hub.UpdateThread(ctx, params)
+		return err
 	}, func(err error) {
 		if err != nil {
 			s.PushToast(ToastError, "Workspace update failed", err.Error())
@@ -309,10 +299,17 @@ func (s *AppState) MoveThreadToProject(run RunCall, threadID, projectID, mode, w
 			}
 		}
 		s.UpsertThread(updated)
-		if refreshed {
-			s.Worktrees = refreshedWTs
-			s.Touch(DomainData)
-		}
+		s.worktreeQuestion++
+		question := s.worktreeQuestion
+		var list protocol.WorktreeListResult
+		run(threadActionTimeout, func(ctx context.Context) error {
+			return hub.Call(ctx, protocol.MethodWorktreeList, protocol.WorktreeListParams{}, &list)
+		}, func(err error) {
+			if err == nil && question == s.worktreeQuestion {
+				s.Worktrees = list.Worktrees
+				s.Touch(DomainData)
+			}
+		})
 		if moved != nil {
 			moved()
 		}

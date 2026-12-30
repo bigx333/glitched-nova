@@ -31,7 +31,7 @@ func threadWorkScene(w, h float32, open bool) func(g *mobileGallery) {
 		at, _ := threadWorkOf(g.st, galChat)
 		u := perHub(g.sh, newThreadWorkUI)
 		git := threadGit{folder: at.folder}
-		git.Known = true
+		git.Known, git.fresh = true, true
 		git.Branches = protocol.GitBranchesResult{Current: "glitched-nova/dark-mode", Branches: []string{"glitched-nova/dark-mode", "main", "feature/a-long-name-for-a-branch"}}
 		u.git.Set(&git)
 		u.thread = galChat
@@ -215,5 +215,18 @@ func TestThreadMenuMovesToAWorktreeOfAnotherProject(t *testing.T) {
 	press(t, tt, "other, /w/other")
 	if len(hub.updated) != 1 || *hub.updated[0].ProjectID != "proj-2" || *hub.updated[0].WorktreePath != "/w/other" || *hub.updated[0].WorktreeMode != "existing_worktree" {
 		t.Errorf("sent %+v", hub.updated)
+	}
+}
+
+// If Git can't be asked again, the branch of the thread counts, not the last
+// answer.
+func TestPhoneThreadWorkMarksNoOldBranch(t *testing.T) {
+	hub, st, _, tt := threadWorkPhone(t)
+	openWork(t, tt)
+	hub.err = errors.New("timed out")
+	st.UpdateThreadCopies("th-1", func(th *protocol.Thread) { th.Branch = "topic" })
+	advanceFrames(tt, time.Second)
+	if !hasAccess(tt, "topic, selected") || !hasAccess(tt, "main, default") {
+		t.Errorf("texts %q", tt.Texts())
 	}
 }
