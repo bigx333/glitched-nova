@@ -635,30 +635,28 @@ func TestListOnItsWayDoesNotBringAMachineBack(t *testing.T) {
 			return r.refreshTable(protocol.HintEvent{Table: table})
 		}
 	}
+	connect := func(t *testing.T, b *clientBackend, st *state.AppState) error { return b.Hydrate(t.Context(), st) }
 	for name, load := range map[string]func(*testing.T, *clientBackend, *state.AppState) error{
-		"connecting":        func(t *testing.T, b *clientBackend, st *state.AppState) error { return b.Hydrate(t.Context(), st) },
+		"connecting, hosts": connect,
+		"connecting, boxes": connect,
 		"hosts changed":     refresh(protocol.TableHosts),
 		"sandboxes changed": refresh(protocol.TableSandboxes),
 	} {
 		t.Run(name, func(t *testing.T) {
 			var remove func()
 			var gone atomic.Bool
-			// Both lists are on their way when the machine is removed.
-			var both sync.WaitGroup
-			if name == "connecting" {
-				both.Add(2)
-			}
+			// Only one list arrives at first, or else the other could hide a mistake.
+			missing := map[string]string{"connecting, hosts": protocol.MethodSandboxList, "connecting, boxes": protocol.MethodHostList}[name]
 			hub := newScriptedHub(t, func(method string, n int) (any, *protocol.RPCError) {
 				if method != protocol.MethodHostList && method != protocol.MethodSandboxList {
 					return nil, nil
 				}
+				if n == 1 && method == missing {
+					return nil, &protocol.RPCError{Code: protocol.ErrCodeUnsupported, Message: "unknown method"}
+				}
 				host, sandbox := "h", "sb"
 				if gone.Load() {
 					host, sandbox = "new", "new"
-				}
-				if n == 1 && name == "connecting" {
-					both.Done()
-					both.Wait()
 				}
 				remove()
 				if method == protocol.MethodHostList {
