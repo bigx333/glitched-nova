@@ -30,6 +30,9 @@ func (s *Server) ReapIdleSandboxesOnceForTest(ctx context.Context, now time.Time
 	s.reapIdleSandboxesOnce(ctx, now)
 }
 
+// RenewBoatsForTest runs one pass of renewing Boat machines.
+func (s *Server) RenewBoatsForTest(ctx context.Context, now time.Time) { s.renewBoats(ctx, now) }
+
 // MeetSandboxesForTest runs one round of connecting to sandboxes that work.
 func (s *Server) MeetSandboxesForTest(ctx context.Context) { s.meetSandboxes(ctx, time.Now()) }
 

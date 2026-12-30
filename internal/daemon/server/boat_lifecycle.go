@@ -134,7 +134,7 @@ func (s *Server) keepBoatWorking(ctx context.Context, sandboxID string, ttl int)
 	return got, err
 }
 
-// eachRunningSandbox calls do for the sandboxes that run, eight at a time.
+// eachRunningSandbox calls do for all sandboxes that run at once, and waits.
 func (s *Server) eachRunningSandbox(ctx context.Context, do func(h protocol.Host)) {
 	if s.hosts == nil || s.sandboxes == nil || s.store == nil {
 		return
@@ -145,7 +145,6 @@ func (s *Server) eachRunningSandbox(ctx context.Context, do func(h protocol.Host
 	}
 	var wg sync.WaitGroup
 	defer wg.Wait()
-	slots := make(chan struct{}, 8)
 	for _, h := range all {
 		if h.IsLocal || !h.Enabled || h.Sandbox == nil || h.Status == protocol.HostStatusStopped {
 			continue
@@ -153,16 +152,13 @@ func (s *Server) eachRunningSandbox(ctx context.Context, do func(h protocol.Host
 		if state := h.Sandbox.SandboxState; state != sandbox.StateRunning && state != "" {
 			continue
 		}
-		slots <- struct{}{}
-		wg.Go(func() {
-			defer func() { <-slots }()
-			do(h)
-		})
+		wg.Go(func() { do(h) })
 	}
 }
 
 // renewBoats extends the time of the Boat machines that work or were used. It
-// must not wait for a host lock: a machine could stop meanwhile.
+// must not wait for a host lock, nor one machine for another: a machine could
+// stop meanwhile. Each takes at most about 15 seconds, so passes don't overlap.
 func (s *Server) renewBoats(ctx context.Context, now time.Time) {
 	s.eachRunningSandbox(ctx, func(h protocol.Host) {
 		if h.Sandbox.ProviderID != protocol.SandboxProviderBoat {
@@ -218,10 +214,13 @@ func (s *Server) renewBoats(ctx context.Context, now time.Time) {
 // agents went on without it: they wait for its account pool. It does so once
 // for each, so that a machine that the user disconnects later stays so.
 func (s *Server) meetSandboxes(ctx context.Context, _ time.Time) {
+	slots := make(chan struct{}, 8)
 	s.eachRunningSandbox(ctx, func(h protocol.Host) {
 		if _, met := s.metSandboxes.Load(h.ID); met || h.Status == protocol.HostStatusProvisioning {
 			return
 		}
+		slots <- struct{}{}
+		defer func() { <-slots }()
 		ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 		defer cancel()
 		health, err := s.hosts.ProbeHostHealth(ctx, h.ID)

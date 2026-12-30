@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -860,5 +861,61 @@ func TestBoatThatWorksOutlivesTheHub(t *testing.T) {
 	boat.keepAliveErr.Store(nil)
 	if got := renewed(31 * time.Minute); got != 7200 {
 		t.Errorf("the next pass gave the machine %d s", got)
+	}
+}
+
+// Machines that are slow to answer don't keep others from their time.
+func TestBoatsAreRenewedAtOnce(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	const machines = 30
+	asked, answer := make(chan struct{}, machines), make(chan struct{})
+	box := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked <- struct{}{}
+		select {
+		case <-answer:
+			_ = json.NewEncoder(w).Encode(protocol.HealthStatus{Ready: true, HostID: "box", ActiveRuns: 1})
+		case <-r.Context().Done():
+		}
+	}))
+	defer box.Close()
+	boat := &gatedBoat{mockSandboxAdapter: newMockSandboxAdapter(t, protocol.SandboxProviderBoat, nil)}
+	dir := t.TempDir()
+	creds := sandbox.NewSecretStoreWithOptions(sandbox.SecretStoreOptions{DataDir: dir, DisableKeychain: true, DisableEnv: true})
+	seedMockBoatOAuth(t, creds, "boat_at_once")
+	hub, err := server.New(server.Config{
+		DataDir: dir, ListenAddr: "127.0.0.1:0", Registry: provider.NewRegistry(provider.NewMockAdapter()),
+		Sandboxes: sandbox.NewRegistry(creds, boat), SandboxIdleCheckInterval: time.Hour, DisableCLIUpdateChecker: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := hub.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = hub.Shutdown(context.Background()) })
+	for i := range machines {
+		id := fmt.Sprintf("boat-%d", i)
+		if _, err := hub.Store().UpsertHost(ctx, protocol.Host{
+			ID: id, Name: id, Kind: protocol.HostKindSandbox, Transport: protocol.HostTransportSandbox, Enabled: true, HTTPURL: box.URL,
+			Sandbox: &protocol.HostSandboxMeta{ProviderID: protocol.SandboxProviderBoat, SandboxID: id, SandboxState: sandbox.StateRunning},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	done := make(chan struct{})
+	go func() { hub.RenewBoatsForTest(ctx, time.Now().UTC()); close(done) }()
+	for i := range machines {
+		select {
+		case <-asked:
+		case <-done:
+			t.Fatalf("the pass asked only %d machines", i)
+		}
+	}
+	close(answer)
+	<-done
+	if got := boat.keepAlives.Load(); got != machines {
+		t.Errorf("%d of %d renewed", got, machines)
 	}
 }
