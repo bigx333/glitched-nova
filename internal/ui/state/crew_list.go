@@ -41,17 +41,20 @@ type CrewList struct {
 	filtered bool // the filter has shown, so it stays
 }
 
-// NewCrewList returns a list of the first page of all crew.
+// NewCrewList returns a list of the first page of the crew at work.
 func NewCrewList() CrewList {
-	return CrewList{Filter: ui.NewSignal(int(CrewAll)), extra: ui.NewSignal(0)}
+	return CrewList{Filter: ui.NewSignal(int(CrewBusy)), extra: ui.NewSignal(0)}
 }
 
 // Restart starts the order anew, for a list that is shown again.
-func (l *CrewList) Restart() { l.shownFor = crewPage{filter: -1} }
+func (l *CrewList) Restart() { l.shownFor = crewPage{filter: -2} }
 
 // ShowMore shows another page, and ShowLess the first alone.
 func (l *CrewList) ShowMore() { l.extra.Set(l.extra.Peek() + crewMoreRows) }
 func (l *CrewList) ShowLess() { l.extra.Set(0) }
+
+// crewUnfiltered is the filter of a list that shows none: all but the archived.
+const crewUnfiltered CrewGroup = -1
 
 type crewPage struct {
 	filter CrewGroup
@@ -120,7 +123,8 @@ func crewActiveAt(t *protocol.Thread) time.Time {
 
 // CrewView is what a CrewList shows.
 type CrewView struct {
-	Counts     [4]int // by CrewGroup
+	Total      int    // of the current crew
+	Counts     [3]int // by CrewGroup, archived crew too
 	ShowFilter bool
 	Filter     CrewGroup
 
@@ -139,13 +143,19 @@ type CrewRow struct {
 // where they are, even those of crew that left: they only update, and crew that
 // come to need the user join at the end.
 func (l *CrewList) View(st *AppState, crew []protocol.Thread, hold bool) CrewView {
-	var v CrewView
+	v := CrewView{Total: len(crew), Filter: crewUnfiltered}
+	needsYou := func(t *protocol.Thread) bool { return !t.Archived && st.NeedsYou(*t) }
+	group := func(t *protocol.Thread) CrewGroup {
+		if needsYou(t) {
+			return CrewBusy // where the list opens
+		}
+		return CrewGroupOf(*t)
+	}
 	current := make(map[string]bool, len(crew))
 	for i := range crew {
 		current[crew[i].ID] = true
-		v.Counts[CrewGroupOf(crew[i])]++
+		v.Counts[group(&crew[i])]++
 	}
-	v.Counts[CrewAll] = len(crew)
 	all := slices.Clip(crew)
 	for _, t := range l.Archived {
 		if !current[t.ID] {
@@ -160,12 +170,11 @@ func (l *CrewList) View(st *AppState, crew []protocol.Thread, hold bool) CrewVie
 	}
 	page := crewPage{filter: v.Filter, extra: l.extra.Get()}
 
-	needsYou := func(t *protocol.Thread) bool { return !t.Archived && st.NeedsYou(*t) }
 	matches := func(t *protocol.Thread) bool {
-		if page.filter == CrewAll {
+		if page.filter == crewUnfiltered {
 			return !t.Archived
 		}
-		return CrewGroupOf(*t) == page.filter
+		return group(t) == page.filter
 	}
 	if page.filter != l.shownFor.filter {
 		l.order.reset()
@@ -194,7 +203,7 @@ func (l *CrewList) View(st *AppState, crew []protocol.Thread, hold bool) CrewVie
 		var order []int
 		for _, i := range l.order.arrange(all, func(t *protocol.Thread) int {
 			if needsYou(t) {
-				return 0
+				return -1
 			}
 			return int(CrewGroupOf(*t))
 		}) {
