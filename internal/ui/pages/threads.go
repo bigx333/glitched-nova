@@ -37,6 +37,7 @@ func (p *Pages) RenderThreads(st *state.AppState) ui.Element {
 	pal := pagePalette(st)
 
 	ts.KeepFilters(st)
+	threads.FollowArchived(st)
 
 	filtered := ui.NewMemoFunc(func() []protocol.Thread {
 		st.Track(state.DomainThreads, state.DomainData)
@@ -230,10 +231,33 @@ func (p *Pages) RenderThreads(st *state.AppState) ui.Element {
 // renderThreadsEmpty explains an empty directory: no threads at all, or none
 // that match the current view and filters.
 func renderThreadsEmpty(st *state.AppState, ts *threadsPageState) {
-	ui.DynamicOn(func() bool {
+	type shown struct {
+		filteredOut, loading bool
+		problem              string
+	}
+	ui.DynamicOn(func() shown {
 		st.Track(state.DomainThreads)
-		return len(st.Threads) > 0
-	}, func(filteredOut bool) {
+		a, v := st.Archived, shown{filteredOut: len(st.Threads) > 0 || len(st.Archived.List) > 0}
+		if ts.ViewTab.Get() == threads.ViewArchived && !a.Loaded {
+			if v.loading = a.Loading; !a.Loading && a.Err != nil {
+				v.problem = a.Err.Error()
+			}
+		}
+		return v
+	}, func(v shown) {
+		if v.loading {
+			theme.EmptyStateWith(theme.EmptyStateSpec{Icon: "tray.full", Title: "Loading archived threads…"})
+			return
+		}
+		if v.problem != "" {
+			theme.EmptyStateWith(theme.EmptyStateSpec{
+				Icon: "exclamationmark.triangle", Title: "Couldn't load the archived threads", Body: v.problem,
+				Action: func() {
+					primaryActionButton("th-archived-retry", "arrow.clockwise", "Try Again", st.LoadArchivedThreads)
+				},
+			})
+			return
+		}
 		spec := theme.EmptyStateSpec{
 			Icon:  "bubble.left.and.bubble.right",
 			Title: "No threads yet",
@@ -249,7 +273,7 @@ func renderThreadsEmpty(st *state.AppState, ts *threadsPageState) {
 				{Keys: []string{"⇧", "⌘", "U"}, Text: "Go to the next thread that needs you"},
 			},
 		}
-		if filteredOut {
+		if v.filteredOut {
 			spec.Icon = "magnifyingglass"
 			spec.Title = "No threads match"
 			spec.Body = "Nothing in this view matches the search and filters. Clear them to see every thread."
@@ -348,15 +372,23 @@ func renderThreadsBulkBar(st *state.AppState, ts *threadsPageState, selectedIDs 
 	bulkBar("threads-bulk-bar", "bulk-clear", func() int { return len(selectedIDs.Get()) }, func() { ts.Selected.Clear() }, func() {
 		subtleActionButton("bulk-read", "checkmark", "Mark Read", false, func() { threads.MarkRead(st, selectedIDs.Peek()) })
 		subtleActionButton("bulk-unread", "circle.inset.filled", "Mark Unread", false, func() { threads.MarkUnread(st, selectedIDs.Peek()) })
-		subtleActionButton("bulk-settle", "checkmark", "Settle", false, func() {
-			ids := selectedIDs.Peek()
-			ts.Selected.Clear()
-			threads.Settle(st, ids)
-		})
-		subtleActionButton("bulk-archive", "tray.full", "Archive", false, func() {
-			ids := selectedIDs.Peek()
-			ts.Selected.Clear()
-			threads.Archive(st, ids)
+		ui.Show(func() bool { return ts.ViewTab.Get() == threads.ViewArchived }, func() {
+			subtleActionButton("bulk-unarchive", "tray.full", "Unarchive", false, func() {
+				ids := selectedIDs.Peek()
+				ts.Selected.Clear()
+				threads.Archive(st, ids, false)
+			})
+		}, func() {
+			subtleActionButton("bulk-settle", "checkmark", "Settle", false, func() {
+				ids := selectedIDs.Peek()
+				ts.Selected.Clear()
+				threads.Settle(st, ids)
+			})
+			subtleActionButton("bulk-archive", "tray.full", "Archive", false, func() {
+				ids := selectedIDs.Peek()
+				ts.Selected.Clear()
+				threads.Archive(st, ids, true)
+			})
 		})
 
 		// Add Tag popover menu

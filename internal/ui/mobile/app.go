@@ -2217,7 +2217,7 @@ func refreshAll(st *state.AppState, s *Shell) {
 	}
 	hubKey := mobileHubCacheKey(st)
 	runBackend(st, func(ctx context.Context) error {
-		if r, err := st.Backend.ListThreads(ctx, protocol.ThreadListParams{IncludeSubagent: true}); err == nil {
+		if r, err := st.Backend.ListThreads(ctx, protocol.ThreadListParams{Limit: 500}); err == nil {
 			threadsRes, gotThreads = r, true
 		}
 		if r, err := st.Backend.ListProjects(ctx, protocol.ProjectListParams{}); err == nil {
@@ -2239,6 +2239,7 @@ func refreshAll(st *state.AppState, s *Shell) {
 	}, func(_ error) {
 		if gotThreads {
 			st.Threads = threadsRes.Threads
+			st.ThreadsSeq++
 			st.SyncPendingThreadFlags()
 		}
 		if gotProjects {

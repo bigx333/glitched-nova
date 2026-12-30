@@ -16,7 +16,7 @@ import (
 type bulk struct {
 	change func(*protocol.Thread)
 	undo   func(cur *protocol.Thread, tried, was protocol.Thread)
-	call   func(ctx context.Context, id string) error
+	call   func(ctx context.Context, hub state.Backend, id string) error
 	done   func(n int) // told once, of how many the hub took
 	failed string      // e.g. "Not archived"
 	gone   bool        // what the hub took is deleted
@@ -26,6 +26,7 @@ type bulk struct {
 }
 
 func (tc bulk) run(st *state.AppState, ids []string) {
+	hub, async := st.OnHub(st.RunAsync)
 	ok, left := 0, len(ids)
 	var lastErr error
 	var refused []string
@@ -47,7 +48,7 @@ func (tc bulk) run(st *state.AppState, ids []string) {
 		if tc.gone {
 			timeout = state.SandboxDeleteTimeout
 		}
-		st.RunAsync(timeout, func(ctx context.Context) error { return tc.call(ctx, id) }, func(err error) {
+		async(timeout, func(ctx context.Context) error { return tc.call(ctx, hub, id) }, func(err error) {
 			left--
 			if err == nil {
 				ok++
@@ -55,6 +56,7 @@ func (tc bulk) run(st *state.AppState, ids []string) {
 					isIt := func(th protocol.Thread) bool { return th.ID == id }
 					st.Threads = slices.DeleteFunc(st.Threads, isIt)
 					st.Captains = slices.DeleteFunc(st.Captains, isIt)
+					st.Archived.List = slices.DeleteFunc(st.Archived.List, isIt)
 					st.Touch(state.DomainThreads)
 				}
 			} else if ask := protocol.SandboxDeletesToConfirm(err); tc.ask != nil && len(ask) > 0 {
@@ -101,7 +103,7 @@ func MarkRead(st *state.AppState, ids []string) {
 	bulk{
 		change: func(th *protocol.Thread) { th.UnreadCount = 0 },
 		undo:   undoUnread,
-		call:   func(ctx context.Context, id string) error { return st.Backend.MarkThreadRead(ctx, id, false) },
+		call:   func(ctx context.Context, hub state.Backend, id string) error { return hub.MarkThreadRead(ctx, id, false) },
 		done: func(n int) {
 			st.PushToast(state.ToastInfo, "Marked read", fmt.Sprintf("Updated %d threads", n))
 		},
@@ -114,7 +116,7 @@ func MarkUnread(st *state.AppState, ids []string) {
 	bulk{
 		change: func(th *protocol.Thread) { th.UnreadCount = max(1, th.UnreadCount) },
 		undo:   undoUnread,
-		call:   func(ctx context.Context, id string) error { return st.Backend.MarkThreadRead(ctx, id, true) },
+		call:   func(ctx context.Context, hub state.Backend, id string) error { return hub.MarkThreadRead(ctx, id, true) },
 		failed: "Not marked unread",
 	}.run(st, ids)
 }
@@ -126,23 +128,29 @@ func Settle(st *state.AppState, ids []string) {
 		undo: func(cur *protocol.Thread, tried, was protocol.Thread) {
 			state.Back(&cur.Settled, tried.Settled, was.Settled)
 		},
-		call:   func(ctx context.Context, id string) error { return st.Backend.SettleThread(ctx, id, true) },
+		call:   func(ctx context.Context, hub state.Backend, id string) error { return hub.SettleThread(ctx, id, true) },
 		failed: "Not settled",
 	}.run(st, ids)
 }
 
-// Archive archives threads.
-func Archive(st *state.AppState, ids []string) {
+// Archive archives threads, or brings archived ones back.
+func Archive(st *state.AppState, ids []string, archived bool) {
+	failed, title, what := "Not archived", "Archived threads", "Archived"
+	if !archived {
+		failed, title, what = "Not unarchived", "Unarchived threads", "Brought back"
+	}
 	bulk{
-		change: func(th *protocol.Thread) { th.Archived = true },
+		change: func(th *protocol.Thread) { th.Archived = archived },
 		undo: func(cur *protocol.Thread, tried, was protocol.Thread) {
 			state.Back(&cur.Archived, tried.Archived, was.Archived)
 		},
-		call: func(ctx context.Context, id string) error { return st.Backend.ArchiveThread(ctx, id, true) },
-		done: func(n int) {
-			st.PushToast(state.ToastInfo, "Archived threads", fmt.Sprintf("Archived %d threads", n))
+		call: func(ctx context.Context, hub state.Backend, id string) error {
+			return hub.ArchiveThread(ctx, id, archived)
 		},
-		failed: "Not archived",
+		done: func(n int) {
+			st.PushToast(state.ToastInfo, title, fmt.Sprintf("%s %d threads", what, n))
+		},
+		failed: failed,
 	}.run(st, ids)
 }
 
@@ -159,8 +167,8 @@ func AddTag(st *state.AppState, ids []string, tag protocol.Tag) {
 				cur.Tags = slices.DeleteFunc(slices.Clone(cur.Tags), func(name string) bool { return name == tag.Name })
 			}
 		},
-		call: func(ctx context.Context, id string) error {
-			return st.Backend.Call(ctx, protocol.MethodTagAssign, protocol.TagThreadParams{TagID: tag.ID, ThreadID: id}, nil)
+		call: func(ctx context.Context, hub state.Backend, id string) error {
+			return hub.Call(ctx, protocol.MethodTagAssign, protocol.TagThreadParams{TagID: tag.ID, ThreadID: id}, nil)
 		},
 		done: func(n int) {
 			st.PushToast(state.ToastSuccess, "Tag added", fmt.Sprintf("Tagged %d threads with %s", n, tag.Name))
@@ -180,16 +188,16 @@ func Unfile(st *state.AppState, ids []string) {
 	bulk{
 		change: func(th *protocol.Thread) { th.FolderID = "" },
 		undo:   undoFolder,
-		call: func(ctx context.Context, id string) error {
+		call: func(ctx context.Context, hub state.Backend, id string) error {
 			var err error
 			if folder := folderOf[id]; folder != "" {
-				err = st.Backend.Call(ctx, protocol.MethodFolderUnassign, protocol.FolderThreadParams{FolderID: folder, ThreadID: id}, nil)
+				err = hub.Call(ctx, protocol.MethodFolderUnassign, protocol.FolderThreadParams{FolderID: folder, ThreadID: id}, nil)
 				if err == nil {
 					return nil
 				}
 			}
 			empty := ""
-			if _, uerr := st.Backend.UpdateThread(ctx, protocol.ThreadUpdateParams{ID: id, FolderID: &empty}); uerr != nil {
+			if _, uerr := hub.UpdateThread(ctx, protocol.ThreadUpdateParams{ID: id, FolderID: &empty}); uerr != nil {
 				return cmp.Or(err, uerr)
 			}
 			return nil
@@ -206,8 +214,8 @@ func MoveToFolder(st *state.AppState, ids []string, f protocol.Folder) {
 	bulk{
 		change: func(th *protocol.Thread) { th.FolderID = f.ID },
 		undo:   undoFolder,
-		call: func(ctx context.Context, id string) error {
-			return st.Backend.Call(ctx, protocol.MethodFolderAssign, protocol.FolderThreadParams{FolderID: f.ID, ThreadID: id}, nil)
+		call: func(ctx context.Context, hub state.Backend, id string) error {
+			return hub.Call(ctx, protocol.MethodFolderAssign, protocol.FolderThreadParams{FolderID: f.ID, ThreadID: id}, nil)
 		},
 		done: func(n int) {
 			st.PushToast(state.ToastSuccess, "Moved to folder", fmt.Sprintf("Moved %d threads to %s", n, f.Name))
@@ -238,10 +246,10 @@ func ConfirmDelete(st *state.AppState, ids []string, onConfirm func()) {
 // deleteThreads deletes threads, asking about the sandboxes that would go too.
 func deleteThreads(st *state.AppState, ids []string, how protocol.ThreadDeleteParams) {
 	bulk{
-		call: func(ctx context.Context, id string) error {
+		call: func(ctx context.Context, hub state.Backend, id string) error {
 			p := how
 			p.ID = id
-			return st.Backend.DeleteThread(ctx, p)
+			return hub.DeleteThread(ctx, p)
 		},
 		gone: true,
 		done: func(n int) {

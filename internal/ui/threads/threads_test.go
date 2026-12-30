@@ -22,7 +22,7 @@ func TestThreadsTheHubRefusesStay(t *testing.T) {
 		undo: func(cur *protocol.Thread, tried, was protocol.Thread) {
 			state.Back(&cur.Archived, tried.Archived, was.Archived)
 		},
-		call: func(_ context.Context, id string) error {
+		call: func(_ context.Context, _ state.Backend, id string) error {
 			if id == "b" {
 				return errNo
 			}

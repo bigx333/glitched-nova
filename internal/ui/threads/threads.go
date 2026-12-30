@@ -90,9 +90,9 @@ type Counts struct {
 // Count counts the threads of each view.
 func Count(st *state.AppState) Counts {
 	var c Counts
+	c.Archived = len(archived(st))
 	for _, th := range st.Threads {
 		if th.Archived {
-			c.Archived++
 			continue
 		}
 		c.All++
@@ -117,21 +117,20 @@ func (m *State) Shown(st *state.AppState) []protocol.Thread {
 	search := m.Search.Get()
 
 	threads := st.Threads
-	if viewTab == ViewNeedsYou {
+	switch viewTab {
+	case ViewNeedsYou:
 		threads = st.AttentionThreads()
+	case ViewArchived:
+		threads = archived(st)
 	}
 	out := make([]protocol.Thread, 0, len(threads))
 	for _, th := range threads {
 		switch viewTab {
-		case ViewArchived:
-			if !th.Archived {
-				continue
-			}
 		case ViewActive:
 			if th.Archived || th.Settled {
 				continue
 			}
-		case ViewNeedsYou: // already just those
+		case ViewArchived, ViewNeedsYou: // already just those
 		case ViewPinned:
 			if th.Archived || !th.Pinned {
 				continue
@@ -160,6 +159,52 @@ func (m *State) Shown(st *state.AppState) []protocol.Thread {
 		out = append(out, th)
 	}
 	return out
+}
+
+// archived returns the archived threads: those the hub listed as such, and
+// those archived since that are still in the main list.
+func archived(st *state.AppState) []protocol.Thread {
+	inMain := make(map[string]bool, len(st.Threads))
+	var out []protocol.Thread
+	for _, th := range st.Threads {
+		inMain[th.ID] = true
+		if th.Archived {
+			out = append(out, th)
+		}
+	}
+	for _, th := range st.Archived.List {
+		if th.Archived && !inMain[th.ID] {
+			out = append(out, th)
+		}
+	}
+	return out
+}
+
+// FollowArchived loads the archived threads, and again once a thread has left
+// the main list, for as long as the page is built.
+func FollowArchived(st *state.AppState) {
+	had := st.Threads
+	ui.Watch(func() uint64 {
+		st.Track(state.DomainThreads)
+		return st.ThreadsSeq
+	}, func(_, _ uint64) {
+		have := make(map[string]bool, len(st.Threads))
+		for _, th := range st.Threads {
+			have[th.ID] = true
+		}
+		left := slices.DeleteFunc(slices.Clone(had), func(th protocol.Thread) bool { return have[th.ID] })
+		had = st.Threads
+		// One archived here stays in sight during the load.
+		for _, th := range left {
+			if th.Archived && !slices.ContainsFunc(st.Archived.List, func(a protocol.Thread) bool { return a.ID == th.ID }) {
+				st.Archived.List = append(st.Archived.List, th)
+			}
+		}
+		if len(left) > 0 || !st.Archived.Loaded {
+			st.LoadArchivedThreads()
+		}
+	})
+	ui.Current().Post(st.LoadArchivedThreads)
 }
 
 // SelectedOf returns the IDs of the selected threads among visible.
