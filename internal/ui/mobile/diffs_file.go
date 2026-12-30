@@ -110,17 +110,14 @@ func renderDiffsFileBar(st *state.AppState, s *Shell, d *diffsUI, ch *panes.Chan
 				}
 				Label(Meta, what, style.Color{}).Style(style.MaxLines(2))
 				ui.Row().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
-					button := func(key, title, access string, v ButtonVariant, off bool, do func()) {
-						wide := float32(1)
-						if key == "quote" {
-							wide = 1.2 // the longest label
-						}
-						Button("mobile-diffs-line-"+key, ButtonSpec{Variant: v, Compact: true, Label: title, AccessLabel: access, Disabled: off}).Style(style.Grow(wide), style.Basis(0)).OnClick(func() {
+					// wide shares the row so that each label fits at 320 points.
+					button := func(key, title, access string, wide float32, off bool, do func()) {
+						Button("mobile-diffs-line-"+key, ButtonSpec{Variant: ButtonSecondary, Compact: true, Label: title, AccessLabel: access, Disabled: off}).Style(style.Grow(wide), style.Basis(0)).OnClick(func() {
 							mygo.Haptics.Light()
 							do()
 						})
 					}
-					button("comment", "Comment", "", ButtonSecondary, false, func() {
+					button("comment", "Comment", "", 1.08, false, func() {
 						if l.ok {
 							review.Start(f.Path, l.r)
 						} else {
@@ -128,12 +125,12 @@ func renderDiffsFileBar(st *state.AppState, s *Shell, d *diffsUI, ch *panes.Chan
 						}
 						d.sheets[diffsNote].Set(true)
 					})
-					button("quote", "Add to chat", "", ButtonSecondary, !l.ok || review.Quote(f.Path, l.r) == "", func() {
+					button("quote", "Add to chat", "", 1.2, !l.ok || review.Quote(f.Path, l.r) == "", func() {
 						s.addToChat(st, threadID, review.Quote(f.Path, l.r))
 					})
 					if ch.CanRevert(f) {
 						n := changeAt(view(), l)
-						button("revert", "Revert", "Revert this change", ButtonSecondary, n < 0 || issuesOffline(st), func() {
+						button("revert", "Revert", "Revert this change", 0.82, n < 0 || issuesOffline(st), func() {
 							h := view().Hunks()[n]
 							ch.AskToRevert(st, phoneRunCall(st), threadID, f, n, h.NewEnd-h.NewStart, h.OldEnd-h.OldStart)
 						})
