@@ -1176,12 +1176,13 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 // redialNow has a peer that connects again by itself do so now, and returns how
 // that went. After a failure it goes on.
 func (m *Manager) redialNow(ctx context.Context, host protocol.Host, pc *peerConn) error {
+	var err error
 	if host.Transport == protocol.HostTransportSSH && host.SSH != nil {
-		if _, err := m.sshTunnels.Open(ctx, host.ID, *host.SSH); err != nil {
-			return err
-		}
+		_, err = m.sshTunnels.Open(ctx, host.ID, *host.SSH)
 	}
-	err := pc.client.RedialNow(ctx)
+	if err == nil {
+		err = pc.client.RedialNow(ctx)
+	}
 	m.mu.RLock()
 	left := m.peers[host.ID] != pc
 	m.mu.RUnlock()
