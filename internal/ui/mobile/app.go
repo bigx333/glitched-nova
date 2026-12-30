@@ -1123,6 +1123,11 @@ func renderTopLevelShell(st *state.AppState, s *Shell) {
 	}
 	onPage := func() bool { return s.shownPage() != PageRef{} }
 
+	// What the title and the trailing controls leave of the bar.
+	bar, trailing := ui.Current().Size(), ui.NewSignal(float32(0))
+	usageRoom := func() float32 {
+		return bar.Get().Width - 2*(navPad+navGap) - navTextWidth(NavTitle, tabTitles[TabAgents]) - trailing.Get()
+	}
 	navBar("mobile-top-header", titleFn, func() {
 		showNewBtn := func() bool {
 			_ = s.track()
@@ -1143,18 +1148,21 @@ func renderTopLevelShell(st *state.AppState, s *Shell) {
 			})
 		}, func() {
 			ui.Show(onPage, func() { backButton(st, s, "mobile-page-back") }, func() {
-				ui.Row().Key("mobile-header-logo").Style(style.Width(HitMin), style.Height(HitMin), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
-					theme.AppLogo(24)
+				ui.Show(func() bool { return s.activeTabSig.Get() == TabAgents }, func() { renderUsageButton(st, usageRoom) }, func() {
+					ui.Row().Key("mobile-header-logo").Style(style.Width(HitMin), style.Height(HitMin), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+						theme.AppLogo(24)
+					})
 				})
 			})
 		})
 	}, func() {
-		ui.Row().Key("mobile-top-trailing").Style(style.Align(style.Center)).Children(func() {
+		row := ui.Row().Key("mobile-top-trailing").Style(style.Align(style.Center)).Children(func() {
 			renderCaptainAccessButton(st, s)
 			renderMobileCLIUpdateIcon(st, s)
 			// A page's title needs the room.
 			ui.Show(func() bool { return !onPage() }, func() { renderHubStatusPill(st, s) })
 		})
+		ui.Watch(func() float32 { return row.Size().Get().Width }, func(w, _ float32) { trailing.Set(w) })
 	})
 
 	ui.Box().Key("mobile-tab-content").
@@ -1195,27 +1203,32 @@ func renderTopLevelShell(st *state.AppState, s *Shell) {
 // leaves room for the title.
 const navSideMax float32 = 116
 
+// navPad is at the ends of a nav bar and navGap between its slots.
+const navPad, navGap float32 = 6, 8
+
+func navTextWidth(s TextStyle, text string) float32 {
+	spec := typeScale[s]
+	return ui.ShapeText(text, style.Of(style.FontSize(spec.Size), style.FontWeight(style.Weight(spec.Weight))), 0).Width
+}
+
 // navBar builds the bar at the top of a screen: the screen surface, a
 // single-line title between the leading and trailing slots, and one hairline
 // toward the content. A title that fits is centered on the screen; a longer
 // one takes the room between the slots.
 func navBar(key string, title func() string, leading, trailing func()) {
 	c := ui.Current()
-	const pad, gap = 6, 8
 	ui.Column().Key(key).Style(style.Width(style.Fill), style.Background(func() style.Color { return theme.Current().Panel }), style.NoShrink(true)).Role(ui.RoleGroup).Children(func() {
 		var left, right, lead, trail ui.Element
-		spec := typeScale[NavTitle]
 		sideMin := func() float32 {
-			t := title()
-			titleW := ui.ShapeText(t, style.Of(style.FontSize(spec.Size), style.FontWeight(style.Weight(spec.Weight))), 0).Width
+			titleW := navTextWidth(NavTitle, title())
 			barW := c.Size().Get().Width
 			side := max(lead.Size().Get().Width, trail.Size().Get().Width)
-			if side > 0 && 2*(side+pad+gap)+titleW <= barW {
+			if side > 0 && 2*(side+navPad+navGap)+titleW <= barW {
 				return side
 			}
 			return 0
 		}
-		ui.Row().Style(style.Width(style.Fill), style.Height(NavBarHeight), style.Align(style.Center), style.Padding(0, pad, 0, pad), style.Gap(gap)).Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Height(NavBarHeight), style.Align(style.Center), style.Padding(0, navPad), style.Gap(navGap)).Children(func() {
 			left = ui.Row().Style(style.NoShrink(true), style.MinWidth(sideMin)).Children(func() {
 				lead = ui.Row().Style(style.Align(style.Center)).Children(leading)
 			})

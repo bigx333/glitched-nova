@@ -1015,32 +1015,16 @@ const edgeFade float32 = 0.12
 // inset by inset and spaced by gap. It fades an edge only while there is
 // more to scroll that way, so a cut chip reads as "scroll for more".
 func edgeScroll(scroll ui.Element, inset, gap float32, items func()) {
-	edgeScrollUnder(scroll, inset, gap, 0, func() bool { return false }, items)
-}
-
-// edgeScrollUnder is edgeScroll for a row whose last end points something
-// covers while covered is true. The items scroll clear of it, and fade
-// before it.
-func edgeScrollUnder(scroll ui.Element, inset, gap, end float32, covered func() bool, items func()) {
 	sc := ui.NewScrollState()
 	scroll.TrackScroll(sc)
-	size := scroll.Size()
 	ui.Effect(func() {
-		under := float32(0) // the part of the width that is covered
-		if covered() {
-			under = end / max(size.Get().Width, end)
-		}
-		maxX := sc.MaxX() - end
-		if under > 0 {
-			maxX = sc.MaxX()
-		}
 		x := sc.X()
 		black := mygostyle.RGB(0, 0, 0)
 		lead, trail := black, black
 		if x > 0.5 {
 			lead = mygostyle.Transparent
 		}
-		if x < maxX-0.5 {
+		if x < sc.MaxX()-0.5 {
 			trail = mygostyle.Transparent
 		}
 		if lead == black && trail == black {
@@ -1052,13 +1036,13 @@ func edgeScrollUnder(scroll ui.Element, inset, gap, end float32, covered func() 
 			Stops: []ui.GradientStop{
 				{Color: lead, At: 0},
 				{Color: black, At: edgeFade},
-				{Color: black, At: 1 - under - edgeFade},
-				{Color: trail, At: 1 - under},
+				{Color: black, At: 1 - edgeFade},
+				{Color: trail, At: 1},
 			},
 		}})
 	})
 	scroll.Children(func() {
-		ui.Row().Style(mygostyle.Padding(0, inset+end, 0, inset), mygostyle.Gap(gap), mygostyle.Align(mygostyle.Center)).Children(items)
+		ui.Row().Style(mygostyle.Padding(0, inset, 0, inset), mygostyle.Gap(gap), mygostyle.Align(mygostyle.Center)).Children(items)
 	})
 }
 
