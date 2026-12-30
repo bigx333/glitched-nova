@@ -731,6 +731,11 @@ func threadMenuScenes() []mobileScene {
 		scene("working", galWorking, open)
 		scene("captain", galCaptain, open)
 		scene("rename", galWorking, tap("Rename…"))
+		scene("bar-captain-tab", galCaptain, func(g *mobileGallery) {
+			g.sh.ActiveThreadID, g.sh.ActiveTab, g.sh.LastThreadID = "", TabChat, galCaptain
+			g.sh.Sync()
+			g.settle()
+		})
 		for tab, name := range map[int]string{TabInbox: "inbox", TabAgents: "agents"} {
 			scene("pinned-"+name, galWorking, func(g *mobileGallery) {
 				for i := range g.st.Threads {
@@ -748,7 +753,14 @@ func threadMenuScenes() []mobileScene {
 			g.settle()
 		})
 		scene("project", galWorking, tap("Move to Project"))
-		scene("host", galWorking, tap("Move to Machine / Sandbox"))
+		scene("host-entry", galWorking, func(g *mobileGallery) {
+			g.tt.Resize(w, 900)
+			open(g)
+		})
+		scene("host", galWorking, func(g *mobileGallery) {
+			g.tt.Resize(w, 900)
+			tap("Move to Machine / Sandbox")(g)
+		})
 		scene("delete", galCaptain, tap("Delete"))
 		scene("moved", galWorking, func(g *mobileGallery) {
 			g.st.PushToastAction(state.ToastSuccess, "Thread moved", "Moved to boat-worker", "Open", func() {})

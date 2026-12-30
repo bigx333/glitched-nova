@@ -12,8 +12,10 @@ import (
 	"glitched-nova/internal/protocol"
 )
 
-// ErrBackendUnavailable is returned by BaseBackend stubs when no daemon client is wired.
-var ErrBackendUnavailable = errors.New("backend unavailable")
+// ErrBackendUnavailable is the error of a call that no hub got, because there is
+// no connection to one. Reads in the background may keep quiet about it; what
+// the user asked for has failed, as with any other error. Users read its text.
+var ErrBackendUnavailable = errors.New("Nova isn’t connected to the hub")
 
 // PinCall returns a Call function bound to the backend's currently active hub
 // client so multi-step RPC flows cannot drift onto a newly switched hub.

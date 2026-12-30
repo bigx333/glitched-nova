@@ -440,7 +440,7 @@ func renderIssueScreen(st *state.AppState, s *Shell, id string) {
 		return "Issue"
 	}, func() {
 		backButton(st, s, "mobile-issue-back")
-	}, func() {
+	}, func(func() float32) {
 		ui.Show(func() bool { return issue() != nil }, func() {
 			navIconButton("mobile-issue-edit", "Edit issue", func() {
 				theme.Icon("square.and.pencil", IconNav, style.Palette.Text)
