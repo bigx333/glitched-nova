@@ -197,6 +197,51 @@ func TestIssueDraftsAreOfOneHub(t *testing.T) {
 	}
 }
 
+// A change that is on its way to a hub is still unanswered after a look at
+// another hub: a second one could overtake it.
+func TestUnansweredChangeOutlivesAHubSwitch(t *testing.T) {
+	hub := &labelHub{answer: time.Now()}
+	st := NewAppState(hub)
+	answers := make(chan func(), 1)
+	st.asyncDispatch = func(f func()) { answers <- f }
+	show := func(id string) {
+		st.ResetForHubSwitch()
+		st.ActiveHub = HubProfileView{ID: id}
+		st.SetIssues([]protocol.Issue{{ID: "i"}}) // Both have it.
+	}
+	labels := func(when string, want ...string) {
+		t.Helper()
+		if got := st.Issues[0].LabelIDs; !slices.Equal(got, want) {
+			t.Errorf("%s the labels are %q, not %q", when, got, want)
+		}
+	}
+	show("A")
+	st.ToggleIssueLabel("i", "a")
+	show("B")
+	labels("on B")
+	if st.IssueChanging("i", IssueLabelsField) {
+		t.Error("B waits for the answer of A")
+	}
+	show("A")
+	labels("back on A", "a")
+	if st.ToggleIssueLabel("i", "b") {
+		t.Fatal("a second change went out before the answer to the first")
+	}
+	(<-answers)()
+	labels("after the answer", "a")
+	if !st.ToggleIssueLabel("i", "b") {
+		t.Fatal("still waiting after the answer")
+	}
+
+	// An answer that comes while another hub is on screen changes nothing there.
+	show("B")
+	(<-answers)()
+	labels("on B after an answer from A")
+	if len(st.issueEdits) != 0 {
+		t.Errorf("kept %v", st.issueEdits)
+	}
+}
+
 // A tap is for the hub on screen, also when the app has another one before the
 // call is made.
 func TestIssueChangesGoToTheHubOnScreen(t *testing.T) {

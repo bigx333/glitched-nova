@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"time"
 
@@ -32,7 +33,8 @@ func (f IssueField) copy(to *protocol.Issue, from protocol.Issue) {
 
 // issueEdits are the unanswered changes of an issue. They lie on top of the
 // newest value that the hub gave, in a list or as an answer. That stays when
-// they are answered, as a list that was read before can still come.
+// they are answered, as a list that was read before can still come. After a
+// switch to another hub only the unanswered ones are kept, for the way back.
 type issueEdits struct {
 	hub  protocol.Issue
 	want map[IssueField]protocol.Issue
@@ -70,13 +72,14 @@ func (s *AppState) setIssueField(id string, field IssueField, want protocol.Issu
 		s.Touch(DomainData)
 		return true
 	}
-	e := s.issueEdits[id]
+	key := issueOnHub{s.ActiveHub.ID, id}
+	e := s.issueEdits[key]
 	if e == nil {
 		e = &issueEdits{hub: *cur, want: make(map[IssueField]protocol.Issue)}
 		if s.issueEdits == nil {
-			s.issueEdits = make(map[string]*issueEdits)
+			s.issueEdits = make(map[issueOnHub]*issueEdits)
 		}
-		s.issueEdits[id] = e
+		s.issueEdits[key] = e
 	}
 	e.want[field] = want
 	e.show(cur)
@@ -88,7 +91,11 @@ func (s *AppState) setIssueField(id string, field IssueField, want protocol.Issu
 		} else if err == nil {
 			field.copy(&e.hub, want)
 		}
-		if cur := s.FindIssue(id); cur != nil {
+		if key.hub != s.ActiveHub.ID {
+			if len(e.want) == 0 {
+				delete(s.issueEdits, key)
+			}
+		} else if cur := s.FindIssue(id); cur != nil {
 			e.show(cur)
 		}
 	})
@@ -98,12 +105,16 @@ func (s *AppState) setIssueField(id string, field IssueField, want protocol.Issu
 // IssueChanging reports whether the hub has yet to answer to the last change
 // of a field of an issue.
 func (s *AppState) IssueChanging(id string, field IssueField) bool {
-	e := s.issueEdits[id]
+	e := s.issueEdits[issueOnHub{s.ActiveHub.ID, id}]
 	if e == nil {
 		return false
 	}
 	_, ok := e.want[field]
 	return ok
+}
+
+func (s *AppState) keepUnansweredIssueEdits() {
+	maps.DeleteFunc(s.issueEdits, func(_ issueOnHub, e *issueEdits) bool { return len(e.want) == 0 })
 }
 
 // SetIssues shows the hub's list of issues, without undoing changes that are
@@ -116,7 +127,7 @@ func (s *AppState) SetIssues(issues []protocol.Issue) {
 }
 
 func (s *AppState) keepIssueEdits(iss *protocol.Issue) {
-	if e := s.issueEdits[iss.ID]; e != nil {
+	if e := s.issueEdits[issueOnHub{s.ActiveHub.ID, iss.ID}]; e != nil {
 		e.take(*iss)
 		e.show(iss)
 	}

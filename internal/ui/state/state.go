@@ -294,7 +294,7 @@ type AppState struct {
 	// settingPicks has the unanswered changes per thread (see
 	// ChangeThreadSettings).
 	settingPicks map[string]*settingPicks
-	issueEdits   map[string]*issueEdits // by issue
+	issueEdits   map[issueOnHub]*issueEdits
 
 	// todoEdits has the unanswered changes of to-dos per thread and todoErrors
 	// why the last one failed (see ChangeThreadTodo).
