@@ -183,6 +183,8 @@ type Engine struct {
 	beforeHold func() // Tests only.
 	// beforeTurnSent runs between the begin of a turn and its message to the agent. Tests only.
 	beforeTurnSent func(as *activeSession)
+	// afterTurnEndSeen runs once the pump has seen which turn a result ends. Tests only.
+	afterTurnEndSeen func()
 	// carriedRuns has, by thread, the runs that ended because another one
 	// began, until that one is reported.
 	carriedRuns map[string][]string
@@ -427,6 +429,16 @@ type activeSession struct {
 	// pumpDone closes once the session event pump goroutine exits.
 	pumpDone chan struct{}
 	closed   bool
+}
+
+// turnRef is what a session works on: a run, or the follow-up that it awaits.
+type turnRef struct {
+	runID, turnID string
+	followUp      *followUpTurn
+}
+
+func (as *activeSession) turnLocked() turnRef {
+	return turnRef{as.activeRunID, as.activeTurnID, as.followUp}
 }
 
 type resumeRetryState struct {
@@ -3200,7 +3212,7 @@ func (e *Engine) dispatchTurnToSession(
 		fu.finish("settled", "", false)
 	}
 	if superseded {
-		e.settleTurn(ctx, as, "settled", "", nil, false)
+		e.settleTurn(ctx, as, nil, "settled", "", nil, false)
 		e.finishFollowUp(as, false)
 	}
 
@@ -3430,9 +3442,13 @@ func (e *Engine) attemptAfter(threadID, providerID, id string, second bool, said
 }
 
 // keepReplacement gives up the conversation that as took the place of, now
-// that as has had output, and gives the run its own.
-func (e *Engine) keepReplacement(ctx context.Context, as *activeSession) {
+// that as has had output, and gives the run its own. For ended, see settleTurn.
+func (e *Engine) keepReplacement(ctx context.Context, as *activeSession, ended *turnRef) {
 	as.mu.Lock()
+	if ended != nil && *ended != as.turnLocked() {
+		as.mu.Unlock()
+		return
+	}
 	replaced, sid, runID := as.replaces, as.providerSessionID, as.activeRunID
 	as.replaces = ""
 	as.mu.Unlock()
@@ -3485,13 +3501,15 @@ func (e *Engine) retryTurnWithSession(staleSession *activeSession, retry resumeR
 }
 
 // tryResumeFallback runs the turn again when the session that was to resume
-// the conversation failed before any output, with said for the reason.
-func (e *Engine) tryResumeFallback(as *activeSession, said string) bool {
+// the conversation failed before any output, with said for the reason. For
+// ended, see settleTurn.
+func (e *Engine) tryResumeFallback(as *activeSession, ended *turnRef, said string) bool {
 	if as == nil || e.closed.Load() {
 		return false
 	}
 	as.mu.Lock()
 	if as.activeRunID == "" ||
+		ended != nil && *ended != as.turnLocked() ||
 		as.resumedFrom == "" ||
 		as.resumeConfirmed ||
 		as.resumeRetry == nil ||
@@ -4078,7 +4096,7 @@ func (e *Engine) pumpSessionEvents(as *activeSession) {
 	stopEpoch := as.runStopEpoch
 	as.mu.Unlock()
 
-	if stillActive && e.tryResumeFallback(as, "") {
+	if stillActive && e.tryResumeFallback(as, nil, "") {
 		return
 	}
 
@@ -4473,7 +4491,7 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		if ev.TextDelta.Delta != "" {
 			e.splitAfterInterleavedItem(ctx, as, out, redactVals)
 		}
-		e.keepReplacement(ctx, as)
+		e.keepReplacement(ctx, as, nil)
 		as.mu.Lock()
 		as.resumeConfirmed = true
 		as.resumeRetry = nil
@@ -4540,7 +4558,7 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		if ev.ReasoningDelta.Delta != "" {
 			e.splitAfterInterleavedItem(ctx, as, out, redactVals)
 		}
-		e.keepReplacement(ctx, as)
+		e.keepReplacement(ctx, as, nil)
 		as.mu.Lock()
 		as.resumeConfirmed = true
 		as.resumeRetry = nil
@@ -4622,7 +4640,7 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		if !known {
 			e.splitAfterInterleavedItem(ctx, as, out, redactVals)
 		}
-		e.keepReplacement(ctx, as)
+		e.keepReplacement(ctx, as, nil)
 		as.mu.Lock()
 		as.resumeConfirmed = true
 		as.resumeRetry = nil
@@ -4869,7 +4887,7 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 			if strings.TrimSpace(said) == "" {
 				said = ev.Error.Message
 			}
-			if e.tryResumeFallback(as, said) {
+			if e.tryResumeFallback(as, nil, said) {
 				return
 			}
 			e.settleTurnTerminal(ctx, as, "error", ev.Error.Message, nil)
@@ -4880,10 +4898,13 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 			return
 		}
 		as.mu.Lock()
-		late := as.turnUnsent
+		late, ended := as.turnUnsent, as.turnLocked()
 		as.mu.Unlock()
 		if late {
 			return // Of an earlier turn, whose run has ended without it.
+		}
+		if e.afterTurnEndSeen != nil {
+			e.afterTurnEndSeen()
 		}
 		// A turn that ends properly with an error, such as a used-up plan, is
 		// no reason to give up its conversation.
@@ -4891,7 +4912,7 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		errored := outcome == "error"
 		if errored &&
 			(provider.SaysSessionGone(errMsg) || strings.Contains(strings.ToLower(errMsg), "failed to resume session")) &&
-			e.tryResumeFallback(as, errMsg) {
+			e.tryResumeFallback(as, &ended, errMsg) {
 			return
 		}
 		// The provider answers queued steers in a turn of its own after this
@@ -4903,6 +4924,10 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		queued := ev.TurnCompleted.QueuedSteerIDs
 		if len(queued) > 0 && !errored {
 			as.mu.Lock()
+			if as.turnLocked() != ended {
+				as.mu.Unlock()
+				return
+			}
 			for _, id := range queued {
 				if !slices.Contains(as.pendingSteerIDs, id) {
 					as.pendingSteerIDs = append(as.pendingSteerIDs, id)
@@ -4912,7 +4937,7 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 			as.pendingSteerID = as.pendingSteerIDs[len(as.pendingSteerIDs)-1]
 			as.mu.Unlock()
 		}
-		e.settleTurnTerminal(ctx, as, outcome, errMsg, ev.TurnCompleted.Usage)
+		e.settleTurn(ctx, as, &ended, outcome, errMsg, ev.TurnCompleted.Usage, true)
 		if len(queued) > 0 && errored {
 			e.awaitFollowUpRun(as, queued)
 		}
@@ -4984,21 +5009,26 @@ func (e *Engine) whyTurnEnded(as *activeSession, outcome, errMsg string) (string
 // UsageLedger, enqueues decoupled async checkpoint.capture, and drains the
 // next queued message.
 func (e *Engine) settleTurnTerminal(ctx context.Context, as *activeSession, outcome, errMsg string, finalUsage *protocol.TokenUsage) {
-	e.settleTurn(ctx, as, outcome, errMsg, finalUsage, true)
+	e.settleTurn(ctx, as, nil, outcome, errMsg, finalUsage, true)
 }
 
 // settleTurn is settleTurnTerminal; drain is false when the caller is about
-// to start a turn itself, so the queue must not race it.
-func (e *Engine) settleTurn(ctx context.Context, as *activeSession, outcome, errMsg string, finalUsage *protocol.TokenUsage, drain bool) {
+// to start a turn itself, so the queue must not race it. ended, if set, is the
+// turn whose result this is: if as has gone on to another one, that isn't over.
+func (e *Engine) settleTurn(ctx context.Context, as *activeSession, ended *turnRef, outcome, errMsg string, finalUsage *protocol.TokenUsage, drain bool) {
 	now := e.nowFn()
 	if outcome == "settled" || outcome == "completed" || outcome == "" {
-		e.keepReplacement(ctx, as)
+		e.keepReplacement(ctx, as, ended)
 	}
 
 	redactVals := e.redactValues(as.threadID)
 	errMsg = provider.HideSecrets(secrets.Redact(errMsg, redactVals))
 
 	as.mu.Lock()
+	if ended != nil && *ended != as.turnLocked() {
+		as.mu.Unlock()
+		return
+	}
 	runID := as.activeRunID
 	if runID == "" {
 		// A follow-up turn that ended without output finishes the run still

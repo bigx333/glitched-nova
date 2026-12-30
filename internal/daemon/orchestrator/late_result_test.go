@@ -50,3 +50,64 @@ func TestLateResultEndsNoUnsentTurn(t *testing.T) {
 		})
 	}
 }
+
+// The next turn can also begin while the result of an earlier one is being
+// handled, which was read when no turn ran.
+func TestNextTurnBeginsWhileALateResultIsHandled(t *testing.T) {
+	for _, outcome := range []string{"interrupted", "settled", "error"} {
+		t.Run(outcome, func(t *testing.T) {
+			ctx, st := context.Background(), openTestStore(t)
+			eng, err := NewEngine(Config{Store: st, Registry: provider.NewRegistry(provider.NewMockAdapter()), EffectPollInterval: 20 * time.Millisecond})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = eng.Shutdown(ctx) })
+			th, err := st.CreateThread(ctx, protocol.ThreadCreateParams{Title: "Late", ProviderID: provider.MockDriverID, ModelID: "mock-fast"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			seen, begun, handled := make(chan struct{}), make(chan struct{}), make(chan struct{})
+			turns, ends := 0, 0
+			eng.beforeTurnSent = func(*activeSession) {
+				if turns++; turns == 2 {
+					close(begun)
+					<-handled
+				}
+			}
+			eng.afterTurnEndSeen = func() {
+				if ends++; ends == 2 {
+					close(seen)
+					<-begun
+				}
+			}
+			run := func(n int) protocol.Run {
+				var runs []protocol.Run
+				waitUntil(t, 5*time.Second, func() bool {
+					runs, _ = st.ListRuns(ctx, th.ID)
+					return len(runs) == n && runs[n-1].CompletedAt != nil && !eng.threadBusy(protocol.Thread{ID: th.ID})
+				}, "the turn did not end")
+				return runs[n-1]
+			}
+			send := func() {
+				if _, err := eng.SendMessage(ctx, "", protocol.MessageSendParams{ThreadID: th.ID, Text: "go"}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			eng.StartEffectWorkers(ctx)
+			send()
+			run(1)
+			as := sessionFor(t, eng, th.ID)
+			go func() {
+				defer close(handled)
+				eng.handleProviderEvent(ctx, as, provider.AgentEvent{Kind: provider.EventTurnCompleted, TurnCompleted: &provider.TurnCompletedEvent{Outcome: outcome, QueuedSteerIDs: []string{"old"}}})
+			}()
+			<-seen
+			send()
+			second := run(2)
+			msgs := settledMessages(t, ctx, st, eng, th.ID)
+			if last := msgs[len(msgs)-1]; second.Status != protocol.RunStatusCompleted || last.Role != protocol.RoleAssistant || last.Text == "" {
+				t.Errorf("the next turn ended as %s with %q", second.Status, last.Text)
+			}
+		})
+	}
+}
