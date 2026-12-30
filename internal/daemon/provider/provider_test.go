@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/testscript"
 )
 
 // TestHelperProcess is invoked as a subprocess by unit tests to emulate
@@ -2301,9 +2302,7 @@ while IFS= read -r line; do
   esac
 done
 `
-	if err := os.WriteFile(fakeCodex, []byte(codexScript), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testscript.Write(t, fakeCodex, codexScript)
 
 	codexAdapter := NewCodexAdapter(CodexConfig{
 		BinaryPath: fakeCodex,
@@ -2356,9 +2355,7 @@ printf '%s\n' "$@" > "$ARGS_LOG"
 printf '{"type":"system","subtype":"init","session_id":"claude_sess_mcp","model":"claude-sonnet-4-6"}\n'
 cat >/dev/null
 `
-	if err := os.WriteFile(fakeClaude, []byte(claudeScript), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testscript.Write(t, fakeClaude, claudeScript)
 	mcpJSONPath := filepath.Join(tmp, "mcp.json")
 	if err := os.WriteFile(mcpJSONPath, []byte(`{"mcpServers":{"nova":{"command":"nova","args":["mcp"]}}}`), 0o600); err != nil {
 		t.Fatal(err)
@@ -2413,9 +2410,7 @@ func TestCodexClaudeAndACPSkillHarnessDelivery(t *testing.T) {
 	// 1. Claude passes --plugin-dir <skillRoot>.
 	claudeArgsLog := filepath.Join(tmp, "claude_skill_args.txt")
 	fakeClaude := filepath.Join(tmp, "fake-claude-skill")
-	if err := os.WriteFile(fakeClaude, []byte("#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$ARGS_LOG\"\nprintf '{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"claude_sess_skill\",\"model\":\"claude-sonnet-4-6\"}\\n'\ncat >/dev/null\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testscript.Write(t, fakeClaude, "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$ARGS_LOG\"\nprintf '{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"claude_sess_skill\",\"model\":\"claude-sonnet-4-6\"}\\n'\ncat >/dev/null\n")
 	claudeSess, err := NewClaudeAdapter(ClaudeConfig{
 		BinaryPath: fakeClaude,
 		Env:        map[string]string{"ARGS_LOG": claudeArgsLog},
@@ -2463,9 +2458,7 @@ while IFS= read -r line; do
   esac
 done
 `
-	if err := os.WriteFile(fakeCodex, []byte(codexScript), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testscript.Write(t, fakeCodex, codexScript)
 	codexSess, err := NewCodexAdapter(CodexConfig{
 		BinaryPath: fakeCodex,
 		Env:        map[string]string{"METHODS_LOG": codexMethodsLog},
@@ -2512,9 +2505,7 @@ while IFS= read -r line; do
   esac
 done
 `
-	if err := os.WriteFile(fakeCodexOld, []byte(codexOldScript), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testscript.Write(t, fakeCodexOld, codexOldScript)
 	codexOldSess, err := NewCodexAdapter(CodexConfig{
 		BinaryPath: fakeCodexOld,
 		Env:        map[string]string{"METHODS_LOG": codexFallbackLog},
@@ -2578,9 +2569,7 @@ while IFS= read -r line; do
   esac
 done
 `
-	if err := os.WriteFile(fakeClaude, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testscript.Write(t, fakeClaude, script)
 
 	// Verify FullAccess launches with --print, --permission-prompt-tool stdio, --permission-mode bypassPermissions, --allow-dangerously-skip-permissions.
 	adapter := NewClaudeAdapter(ClaudeConfig{
@@ -2822,9 +2811,7 @@ while IFS= read -r line; do
   esac
 done
 `
-	if err := os.WriteFile(fakeCodex, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testscript.Write(t, fakeCodex, script)
 
 	adapter := NewCodexAdapter(CodexConfig{
 		BinaryPath: fakeCodex,

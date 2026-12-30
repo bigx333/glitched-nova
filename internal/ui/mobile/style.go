@@ -45,6 +45,7 @@ package mobile
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/egoist/mygo"
 	mygostyle "github.com/egoist/mygo/style"
@@ -936,6 +937,29 @@ func EmptyState(spec theme.EmptyStateSpec) ui.Element {
 				ui.Row().Style(mygostyle.Align(mygostyle.Center), mygostyle.Margin(20, 0, 0, 0)).Children(spec.Action)
 			}
 		})
+}
+
+// searchField is a Field to search a list, with a button that clears it.
+func searchField(key string, value *ui.Signal[string], placeholder, label string) {
+	Field(key, value, FieldSpec{
+		Leading: func() {
+			theme.Icon("magnifyingglass", IconRow, mygostyle.Palette.TextMuted).Style(mygostyle.NoShrink(true))
+		},
+		Trailing: func() {
+			ui.Show(func() bool { return strings.TrimSpace(value.Get()) != "" }, func() {
+				Button(key+"-clear", ButtonSpec{Variant: ButtonGhost, Compact: true, Label: "Clear", AccessLabel: "Clear search"}).
+					OnClick(func() { value.Set("") })
+			}, func() { ui.Box().Style(mygostyle.Width(10)) })
+		},
+	}).Placeholder(placeholder).ReturnKey(ui.ReturnSearch).Label(label)
+}
+
+// loadingState stands for a list that the hub has not sent yet.
+func loadingState(text string) {
+	ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Gap(12), mygostyle.Padding(48, 0)).Children(func() {
+		theme.Spinner(IconTab, theme.Current().TextMuted)
+		Label(Body, text, mygostyle.Color{})
+	})
 }
 
 // SheetSpec describes a bottom sheet.

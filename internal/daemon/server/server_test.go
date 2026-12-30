@@ -32,6 +32,7 @@ import (
 	"glitched-nova/internal/daemon/server"
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/sandboxgithub"
+	"glitched-nova/internal/testscript"
 )
 
 func initTempGitRepo(t *testing.T) string {
@@ -551,6 +552,41 @@ func TestServer_PTYTerminalConnEchoAndResize(t *testing.T) {
 	// Explicit TerminalClose terminates the PTY.
 	if _, err := cli.TerminalClose(ctx, sess.ID); err != nil {
 		t.Fatalf("TerminalClose: %v", err)
+	}
+}
+
+// Apps read the issues again when a label is deleted. With the label still in
+// an issue, the next change of its labels would be refused.
+func TestDeletedLabelIsNewsOfIssues(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	srv := startTestServer(t, provider.NewMockAdapter(provider.MockTurnScript{}))
+	cli := newConnectedClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
+	var label protocol.IssueLabel
+	if err := cli.Call(ctx, protocol.MethodIssueLabelUpsert, protocol.IssueLabel{Name: "bug"}, &label); err != nil {
+		t.Fatal(err)
+	}
+	iss, err := cli.IssueCreate(ctx, protocol.IssueCreateParams{Title: "One", LabelIDs: []string{label.ID}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hints, err := cli.SubscribeEvents(ctx, protocol.SubscribeEventsParams{Tables: []string{protocol.TableIssues}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hints.Cancel()
+	if err := cli.Call(ctx, protocol.MethodIssueLabelDelete, protocol.IDParams{ID: label.ID}, nil); err != nil {
+		t.Fatal(err)
+	}
+	wait, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	var ev protocol.RealtimeEvent
+	if ok, err := hints.NextContext(wait, &ev); err != nil || !ok || ev.Hint == nil || ev.Hint.Table != protocol.TableIssues || ev.Hint.Op != protocol.HintUpdate {
+		t.Fatalf("got %v %+v, %v", ok, ev, err)
+	}
+	got, err := cli.IssueList(ctx, protocol.IssueListParams{})
+	if err != nil || len(got.Issues) != 1 || len(got.Issues[0].LabelIDs) != 0 || !got.Issues[0].UpdatedAt.After(iss.UpdatedAt) {
+		t.Errorf("after it: %+v, %v", got, err)
 	}
 }
 
@@ -2529,9 +2565,7 @@ fi
 echo "unexpected gh args: $*" >&2
 exit 2
 `
-	if err := os.WriteFile(fakeGH, []byte(ghScript), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testscript.Write(t, fakeGH, ghScript)
 
 	// Wrapper `git` binary that intercepts `clone -- https://github.com/acme/demo.git <dst>`
 	// and redirects it to our local alphaDir repo while delegating all other git calls directly.
@@ -2555,9 +2589,7 @@ if [ "$1" = "clone" ]; then
 fi
 exec "` + realGit + `" "$@"
 `
-	if err := os.WriteFile(wrapperGit, []byte(gitScript), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testscript.Write(t, wrapperGit, gitScript)
 
 	gitRunner := git.NewRunner(git.WithGitBinary(wrapperGit))
 	pullsClient := git.NewPullsClient(gitRunner, git.WithGHBinary(fakeGH))

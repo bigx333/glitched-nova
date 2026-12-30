@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+
+	"glitched-nova/internal/testscript"
 )
 
 // An app started from the desktop has a PATH without the user's own tools.
@@ -16,9 +18,7 @@ func TestResolveToolOutsidePATH(t *testing.T) {
 	}
 	const name = "nova-test-tool"
 	want := filepath.Join(bin, name)
-	if err := os.WriteFile(want, []byte("#!/bin/sh\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testscript.Write(t, want, "#!/bin/sh\n")
 	t.Setenv("HOME", home)
 	t.Setenv("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
 	if got, err := ResolveTool(name); err != nil || got != want {

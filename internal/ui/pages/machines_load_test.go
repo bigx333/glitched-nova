@@ -32,8 +32,8 @@ func (b *machineBackend) Call(_ context.Context, method string, _, result any) e
 func TestMachinesPageShowsNoDeletedSandboxes(t *testing.T) {
 	sb := protocol.SandboxInstance{ID: "sb"}
 	for name, load := range map[string]func(*state.AppState){
-		"open":    func(st *state.AppState) { ss := newSettingsPageState(); fetchMachinesAndSandboxes(st, &ss, false) },
-		"refresh": func(st *state.AppState) { ss := newSettingsPageState(); fetchMachinesAndSandboxes(st, &ss, true) },
+		"open":    func(st *state.AppState) { ss := newSettingsPageState(); fetchMachinesAndSandboxes(st, ss, false) },
+		"refresh": func(st *state.AppState) { ss := newSettingsPageState(); fetchMachinesAndSandboxes(st, ss, true) },
 	} {
 		be := &machineBackend{meanwhile: func() {}}
 		st := state.NewAppState(be)
