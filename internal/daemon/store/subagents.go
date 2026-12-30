@@ -163,7 +163,7 @@ func (s *Store) ReviseSubagentDraft(ctx context.Context, t protocol.Thread, prom
 		res, err = writer.Transaction(ctx, []sqlite.Statement{
 			{SQL: `UPDATE subagent_states SET prompt=?,updated_at=? WHERE thread_id=? AND started_at IS NULL`, Args: []any{prompt, now, t.ID}},
 			{SQL: `UPDATE threads SET title=?,provider_id=?,model_id=?,effort=?,permission_mode=?,access_before_plan='',updated_at=? WHERE id=? AND changes()=1`,
-				Args: []any{t.Title, t.ProviderID, t.ModelID, string(t.Effort), string(t.PermissionMode), now, t.ID}},
+				Args: []any{ThreadTitle(t.Title), t.ProviderID, t.ModelID, string(t.Effort), string(t.PermissionMode), now, t.ID}},
 		})
 		return err
 	})

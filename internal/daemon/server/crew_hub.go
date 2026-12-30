@@ -398,7 +398,7 @@ func (s *Server) captainOfCaller(ctx context.Context, hostID string, call hubCal
 		return "", held
 	}
 	// What its machine says that it may do is never recorded.
-	if call.Captain.Rules != "" || known.Thread.Title != call.Captain.Thread.Title {
+	if call.Captain.Rules != "" || known.Thread.Title != store.ThreadTitle(call.Captain.Thread.Title) {
 		card := *call.Captain
 		card.Rules = cmp.Or(card.Rules, known.Rules)
 		if err := s.store.UpdateRemoteCaptain(ctx, hostID, card); errors.Is(err, store.ErrNotFound) {
@@ -568,7 +568,7 @@ func (s *Server) answerSandbox(ctx context.Context, hostID string, call hubCall)
 		ctx = withAgentThread(withRPCScope(ctx, protocol.ScopeAgent), call.ThreadID) // No more rights than the thread has.
 		return pass(p.ThreadID, p)
 	case protocol.MethodThreadNotify:
-		p, err := decodeParams[protocol.ThreadNotifyParams](call.Params)
+		p, err := decodeNotify(call.Params)
 		if err != nil {
 			return nil, err
 		}
