@@ -174,7 +174,7 @@ func (s *Server) registerOrchestrationTools() {
 			"effort":          strSchema("Optional reasoning effort override."),
 			"permission_mode": enumSchema("string", "Optional permission mode override.", "supervised", "auto_edit", "full_access", "plan"),
 			"permissionMode":  enumSchema("string", "Alias for permission_mode.", "supervised", "auto_edit", "full_access", "plan"),
-			"worktree":        enumSchema("string", "Folder to work in. 'worktree' is a new Git worktree with a branch of its own, without a Captain the same as placement 'fresh'. 'checkout' and 'scratch' are only for a Captain's crew, as in crew_spawn.", "worktree", "checkout", "scratch"),
+			"worktree":        enumSchema("string", "Folder to work in. 'worktree' is a new Git worktree with a branch of its own; without a Captain it only counts if placement is left out. 'checkout' and 'scratch' are only for a Captain's crew, as in crew_spawn.", "worktree", "checkout", "scratch"),
 			"worktreeMode":    enumSchema("string", "Alias for worktree.", "worktree", "checkout", "scratch"),
 			"base_branch":     strSchema("Base git branch when worktree is 'worktree'."),
 			"baseBranch":      strSchema("Alias for base_branch."),
@@ -1318,12 +1318,17 @@ func (s *Server) handleSubagentCreate(ctx context.Context, raw json.RawMessage) 
 			Attachments    []string `json:"attachments"`
 			ShareWithSnake string   `json:"share_with"`
 			ShareWith      string   `json:"shareWith"`
+			Worktree       string   `json:"worktree"`
+			WorktreeMode   string   `json:"worktreeMode"`
 		}](raw)
 		if err != nil {
 			return nil, err
 		}
 		if len(args.Attachments) > 0 || firstNonEmptyStr(args.ShareWithSnake, args.ShareWith) != "" {
 			return nil, errInvalidArgs("attachments and share_with are only for a Captain's crew")
+		}
+		if worktree := firstNonEmptyStr(args.Worktree, args.WorktreeMode); worktree != "" && worktree != "worktree" {
+			return nil, errInvalidArgs("worktree %q is only for a Captain's crew, so nothing was done; use placement 'shared' (read-only) or 'fresh' (a new Git worktree with a branch of its own)", worktree)
 		}
 		return s.subagentHandler("create")(ctx, raw)
 	}

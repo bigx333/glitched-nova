@@ -600,35 +600,42 @@ func (s *Server) stopSubagentTree(ctx context.Context, p protocol.SubagentStopPa
 		if t.Subagent.Status != protocol.SubagentStatusWorking {
 			continue
 		}
-		if err := s.stopSubagent(ctx, t, p); err != nil {
+		stopped, err := s.stopSubagent(ctx, t, p)
+		if stopped {
+			result.Stopped = append(result.Stopped, t.ID)
+		}
+		if err != nil {
 			// Wrapped, a peer's error would reach the caller without this text.
 			failed := *mapRPCError(err)
 			failed.Message = fmt.Sprintf("thread %s: %s", t.ID, failed.Message)
 			if len(result.Stopped) > 0 {
-				failed.Message += fmt.Sprintf(" (stopped before it: %s)", strings.Join(result.Stopped, ", "))
+				failed.Message += fmt.Sprintf(" (already stopped: %s)", strings.Join(result.Stopped, ", "))
 			}
 			return result, &failed
 		}
-		result.Stopped = append(result.Stopped, t.ID)
 	}
 	result.Count = len(result.Stopped)
 	return result, nil
 }
 
-func (s *Server) stopSubagent(ctx context.Context, t protocol.Thread, p protocol.SubagentStopParams) error {
+// stopSubagent reports whether t is stopped. It can be despite an error: then
+// its machine stopped it, and noting that here failed.
+func (s *Server) stopSubagent(ctx context.Context, t protocol.Thread, p protocol.SubagentStopParams) (bool, error) {
 	if !s.isRemoteHost(t.HostID) {
-		return s.engine.StopThread(ctx, "", protocol.ThreadStopParams{ThreadID: t.ID, Teardown: p.Teardown})
+		err := s.engine.StopThread(ctx, "", protocol.ThreadStopParams{ThreadID: t.ID, Teardown: p.Teardown})
+		return err == nil, err
 	}
 	// A direct peer edge needs an immediate snapshot to release any
 	// locally deferred ancestors. Deeper edges belong to the peer.
 	_, err := s.store.PeerProject(ctx, t.ID)
 	if err == nil {
-		_, err = s.routePeerSubagent(ctx, t, peerSubagentRequest{Stop: &p})
+		r, err := s.routePeerSubagent(ctx, t, peerSubagentRequest{Stop: &p})
+		return r.Thread.ID == t.ID, err
 	} else if errors.Is(err, store.ErrNotFound) {
 		stop := protocol.SubagentStopParams{ParentThreadID: t.ParentThreadID, Ref: t.ID, Teardown: p.Teardown}
 		_, err = s.hosts.ProxyRPC(ctx, t.HostID, protocol.MethodSubagentStop, stop)
 	}
-	return err
+	return err == nil, err
 }
 
 func findSubagent(tree []protocol.Thread, parentPath, ref string) (protocol.Thread, bool) {

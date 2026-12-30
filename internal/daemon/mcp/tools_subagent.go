@@ -68,10 +68,6 @@ func (s *Server) subagentHandler(op string) toolHandler {
 			if op == "create" && ref != "" {
 				return nil, errInvalidArgs("revise an existing draft with subagent_draft")
 			}
-			worktree := firstNonEmptyStr(a.Worktree, a.WorktreeMode)
-			if worktree != "" && worktree != "worktree" {
-				return nil, errInvalidArgs("worktree %q is only for a Captain's crew, so nothing was done; use placement 'shared' (read-only) or 'fresh' (a new Git worktree with a branch of its own)", worktree)
-			}
 			if d.PermissionMode != "" {
 				current, err := s.client.ThreadGet(ctx, id)
 				if err != nil {
@@ -90,7 +86,7 @@ func (s *Server) subagentHandler(op string) toolHandler {
 			}
 			if start.Placement == "" {
 				start.Placement = protocol.SubagentPlacementShared
-				if worktree != "" || start.StackOn != "" || start.BaseBranch != "" {
+				if firstNonEmptyStr(a.Worktree, a.WorktreeMode) == "worktree" || start.StackOn != "" || start.BaseBranch != "" {
 					start.Placement = protocol.SubagentPlacementFresh
 				}
 			}

@@ -22,16 +22,17 @@ func TestToolsReadTheParametersTheyOffer(t *testing.T) {
 	if _, resp := h.callTool("subagent_create", map[string]any{"title": "Child", "share_with": "thr_2"}); resp.Error == nil {
 		t.Error("subagent_create ignores share_with without a Captain")
 	}
-	for _, tool := range []string{"subagent_create", "crew_spawn"} {
-		for _, args := range []map[string]any{{"worktree": "checkout"}, {"worktreeMode": "scratch"}, {"worktree": "checkout", "placement": "shared"}} {
-			args["title"] = "Child"
-			if _, resp := h.callTool(tool, args); resp.Error == nil || !strings.Contains(resp.Error.Message, "use placement 'shared' (read-only) or 'fresh'") {
-				t.Errorf("%s with %v without a Captain: %+v", tool, args, resp.Error)
-			}
+	for _, args := range []map[string]any{{"worktree": "checkout"}, {"worktreeMode": "scratch"}} {
+		args["title"] = "Child"
+		if _, resp := h.callTool("subagent_create", args); resp.Error == nil || !strings.Contains(resp.Error.Message, "use placement 'shared' (read-only) or 'fresh'") {
+			t.Errorf("subagent_create with %v without a Captain: %+v", args, resp.Error)
 		}
-		if res, resp := h.callTool(tool, map[string]any{"title": "Child", "worktree": "worktree"}); resp.Error != nil || res.IsError {
-			t.Errorf("%s refuses a worktree: %+v %+v", tool, resp.Error, res)
+		if res, resp := h.callTool("crew_spawn", args); resp.Error != nil || res.IsError {
+			t.Errorf("crew_spawn with %v: %+v %+v", args, resp.Error, res)
 		}
+	}
+	if res, resp := h.callTool("subagent_create", map[string]any{"title": "Child", "worktree": "worktree"}); resp.Error != nil || res.IsError {
+		t.Errorf("subagent_create refuses a worktree: %+v %+v", resp.Error, res)
 	}
 	list := h.call("tools/list", nil)
 	var tools struct {

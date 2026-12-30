@@ -113,8 +113,8 @@ func TestSubagentTwoDaemonReportAndCleanup(t *testing.T) {
 func TestSubagentStopNamesWhatItStopped(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	hub := startTestServer(t, provider.NewMockAdapter(provider.MockTurnScript{WaitUntilStopped: true}))
-	peer := startTestServer(t, provider.NewMockAdapter(provider.MockTurnScript{WaitUntilStopped: true}))
+	hub := startTestServer(t, provider.NewMockAdapter(provider.MockTurnScript{WaitUntilStopped: true}, provider.MockTurnScript{WaitUntilStopped: true}))
+	peer := startTestServer(t, provider.NewMockAdapter(provider.MockTurnScript{WaitUntilStopped: true}, provider.MockTurnScript{WaitUntilStopped: true}))
 	client := newConnectedClient(t, hub, hub.Tokens().Full, protocol.ScopeFull)
 	remote := newConnectedClient(t, peer, peer.Tokens().Full, protocol.ScopeFull)
 	pair, err := remote.HostPairCreate(ctx, protocol.HostPairCreateParams{Label: "peer", TTLSeconds: 300})
@@ -133,7 +133,7 @@ func TestSubagentStopNamesWhatItStopped(t *testing.T) {
 		t.Fatal(err)
 	}
 	var ids []string
-	for _, hostID := range []string{"", host.ID} {
+	for _, hostID := range []string{"", host.ID, "", host.ID} {
 		d, err := client.SubagentDraft(ctx, protocol.SubagentDraftParams{ParentThreadID: parent.ID, Title: "Child", Prompt: "wait", HostID: hostID, ModelID: "mock-sonnet", ProviderID: provider.MockDriverID})
 		if err != nil {
 			t.Fatal(err)
@@ -143,17 +143,33 @@ func TestSubagentStopNamesWhatItStopped(t *testing.T) {
 		}
 		ids = append(ids, d.Thread.ID)
 	}
+	stop := func(refs ...string) *protocol.RPCError {
+		t.Helper()
+		_, err := client.SubagentStop(ctx, protocol.SubagentStopParams{ParentThreadID: parent.ID, Refs: refs})
+		var refused *protocol.RPCError
+		if !errors.As(err, &refused) {
+			t.Fatalf("got %v, want a refusal", err)
+		}
+		return refused
+	}
 	if _, err := remote.ThreadDelete(ctx, ids[1]); err != nil {
 		t.Fatal(err)
 	}
-	_, err = client.SubagentStop(ctx, protocol.SubagentStopParams{ParentThreadID: parent.ID, Refs: ids})
-	var refused *protocol.RPCError
-	if !errors.As(err, &refused) || refused.Code != protocol.ErrCodeNotFound ||
-		!strings.HasPrefix(refused.Message, "thread "+ids[1]+": ") || !strings.HasSuffix(refused.Message, " (stopped before it: "+ids[0]+")") {
-		t.Fatalf("got %v, want the failed %s and the stopped %s", err, ids[1], ids[0])
+	gone := stop(ids[0], ids[1])
+	if gone.Code != protocol.ErrCodeNotFound || !strings.HasPrefix(gone.Message, "thread "+ids[1]+": ") || !strings.HasSuffix(gone.Message, " (already stopped: "+ids[0]+")") {
+		t.Fatalf("got %v, want the failed %s and the stopped %s", gone, ids[1], ids[0])
 	}
-	if first, err := hub.Store().GetThread(ctx, ids[0]); err != nil || first.Subagent.Status != protocol.SubagentStatusIdle {
-		t.Fatalf("the first one isn't stopped: %+v %v", first.Subagent, err)
+	eventually(t, 8*time.Second, func() bool {
+		first, err := hub.Store().GetThread(ctx, ids[0])
+		return err == nil && first.Subagent.Status == protocol.SubagentStatusIdle
+	}, "the first one isn't stopped")
+
+	// The machine stops the last one, but the hub can't note it.
+	if _, err := hub.Store().WriteTx(ctx, []sqlite.Statement{{SQL: `CREATE TRIGGER disk_full BEFORE UPDATE ON threads WHEN NEW.id='` + ids[3] + `' BEGIN SELECT RAISE(ABORT, 'disk full'); END`}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := stop(ids[2], ids[3]); !strings.Contains(err.Message, "disk full") || !strings.HasSuffix(err.Message, " (already stopped: "+ids[2]+", "+ids[3]+")") {
+		t.Fatalf("got %v, want the stopped %s and %s", err, ids[2], ids[3])
 	}
 }
 

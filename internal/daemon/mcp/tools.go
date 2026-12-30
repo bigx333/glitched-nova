@@ -396,7 +396,7 @@ func (s *Server) registerDefaultTools() {
 			"effort":          strSchema("Optional reasoning effort override."),
 			"permission_mode": enumSchema("string", "Optional permission mode override.", "supervised", "auto_edit", "full_access", "plan"),
 			"permissionMode":  enumSchema("string", "Alias for permission_mode.", "supervised", "auto_edit", "full_access", "plan"),
-			"worktree":        enumSchema("string", "Folder to work in. 'worktree' is a new Git worktree with a branch of its own, 'checkout' the clone on a new VM or the folder of the share_with thread, 'scratch' an empty folder. The default is the clone on a new VM and a worktree elsewhere. Without a Captain, kind 'subagent' takes only 'worktree'.", "worktree", "checkout", "scratch"),
+			"worktree":        enumSchema("string", "Folder to work in. 'worktree' is a new Git worktree with a branch of its own, 'checkout' the clone on a new VM or the folder of the share_with thread, 'scratch' an empty folder. The default is the clone on a new VM and a worktree elsewhere.", "worktree", "checkout", "scratch"),
 			"worktreeMode":    enumSchema("string", "Alias for worktree.", "worktree", "checkout", "scratch"),
 			"placement":       enumSchema("string", "Only without a Captain, for kind 'subagent': as in subagent_create.", "shared", "fresh"),
 			"stack_on":        strSchema("Only without a Captain, for kind 'subagent': as in subagent_create."),
