@@ -2,6 +2,7 @@ package git
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -175,11 +176,74 @@ type EnsureWorktreeParams struct {
 	// NoRift bypasses Rift workspace cloning and forces a clean native git
 	// worktree checked out at BaseBranch (required for fresh subagents).
 	NoRift bool
+	// New asks for a worktree that no thread has had, whatever the name.
+	New bool
+	// Pull has the worktree start at the head of a pull request.
+	Pull *protocol.PullHead
+}
+
+func (m *WorktreeManager) hasBranch(ctx context.Context, repo, branch string) bool {
+	_, err := m.runner.RunText(ctx, repo, PriorityInteractive, nil, "rev-parse", "--verify", "--quiet", "refs/heads/"+branch)
+	return err == nil
+}
+
+// remoteOf names the remote of dir for the GitHub repository repo.
+func (r *Runner) remoteOf(ctx context.Context, dir, repo string) (string, error) {
+	out, err := r.RunText(ctx, dir, PriorityInteractive, nil, "remote")
+	if err != nil {
+		return "", err
+	}
+	for _, name := range strings.Fields(out) {
+		if url, err := r.RunText(ctx, dir, PriorityInteractive, nil, "config", "--get", "remote."+name+".url"); err == nil && strings.EqualFold(parseRepoFullName(url), repo) {
+			return name, nil
+		}
+	}
+	return "", fmt.Errorf("%s has no remote for %s", dir, repo)
+}
+
+// fetchPull gets the head of a pull request. It returns the pull request's own
+// branch if a new worktree can have it. Otherwise, with the branch in a fork,
+// checked out elsewhere or with other commits here, branch is empty and a new
+// one starts at start.
+func (m *WorktreeManager) fetchPull(ctx context.Context, repo string, pull protocol.PullHead) (branch, start string, err error) {
+	from, err := m.runner.remoteOf(ctx, repo, pull.Repo)
+	if err != nil {
+		return "", "", err
+	}
+	start = fmt.Sprintf("refs/nova/pull/%s/%d", from, pull.Number)
+	fetch := func(ref, to string) error {
+		_, err := m.runner.RunText(ctx, repo, PriorityInteractive, nil, "fetch", "--no-tags", "--no-write-fetch-head", from, "+"+ref+":"+to)
+		return err
+	}
+	if err := fetch(fmt.Sprintf("refs/pull/%d/head", pull.Number), start); err != nil {
+		return "", "", fmt.Errorf("fetch pull request #%d: %w", pull.Number, err)
+	}
+	if branch, err = validateGitRef("branch", pull.Branch); err != nil {
+		return "", "", err
+	}
+	local, remote := "refs/heads/"+branch, "refs/remotes/"+from+"/"+branch
+	if pull.Fork || fetch(local, remote) != nil {
+		return "", start, nil
+	}
+	want, _ := m.runner.ResolveRev(ctx, repo, start)
+	if got, err := m.runner.ResolveRev(ctx, repo, remote); err != nil || got != want {
+		return "", start, nil
+	}
+	if m.hasBranch(ctx, repo, branch) {
+		at, err := m.runner.RunText(ctx, repo, PriorityInteractive, nil, "for-each-ref", "--format=%(worktreepath)", local)
+		if err == nil && strings.TrimSpace(at) == "" {
+			_, err = m.runner.RunText(ctx, repo, PriorityInteractive, nil, "fetch", "--no-tags", "--no-write-fetch-head", ".", remote+":"+local)
+		}
+		if err != nil || strings.TrimSpace(at) != "" {
+			return "", remote, nil
+		}
+	}
+	return branch, remote, nil
 }
 
 // Ensure creates a managed git worktree under `<folder>/<repo>/<slug>`, or
-// reuses the one that Nova has made. Beside anything else of that name, a new
-// one is called `<slug>-2`.
+// reuses the one that Nova has made, unless params.New is set. Beside anything
+// else of that name, a new one is called `<slug>-2`.
 func (m *WorktreeManager) Ensure(ctx context.Context, params EnsureWorktreeParams) (protocol.Worktree, error) {
 	if strings.TrimSpace(params.RepoPath) == "" {
 		return protocol.Worktree{}, errors.New("git worktree: repoPath is required")
@@ -201,15 +265,32 @@ func (m *WorktreeManager) Ensure(ctx context.Context, params EnsureWorktreeParam
 		slug = "wt-" + uuid.NewString()[:8]
 	}
 
+	if params.New {
+		slug = strings.TrimRight(slug, "-") // Where a long title was cut.
+	}
 	defer m.lockName(ident.CommonGitDir + "\x00" + slug)()
 	known, err := m.knownWorktrees(ctx, ident.Path)
 	if err != nil {
 		return protocol.Worktree{}, err
 	}
-	slug, existing, err := m.findPlace(ident, known, repoSlug, slug)
+	start := ""
+	if params.Pull != nil {
+		// Pull requests of one branch can have different titles.
+		defer m.lockName(ident.CommonGitDir + "\x00pull\x00" + params.Pull.Branch)()
+		if params.Branch, start, err = m.fetchPull(ctx, ident.Path, *params.Pull); err != nil {
+			return protocol.Worktree{}, err
+		}
+	}
+	name, existing, err := m.findPlace(ident, known, repoSlug, slug)
+	if err == nil && params.New && (existing != "" || name != slug || (params.Branch == "" && m.hasBranch(ctx, ident.Path, m.newBranch(ctx, ident.Path, slug)))) {
+		// The lock is on the name, so the new one must be nobody else's. It is
+		// short enough for sanitizePathToken to leave it whole.
+		name, existing, err = m.findPlace(ident, known, repoSlug, slug[:min(len(slug), 70)]+"-"+uuid.NewString()[:8])
+	}
 	if err != nil {
 		return protocol.Worktree{}, err
 	}
+	slug = name
 	branch, err := validateGitRefOrDefault("branch", params.Branch, m.newBranch(ctx, ident.Path, slug))
 	if err != nil {
 		return protocol.Worktree{}, err
@@ -272,7 +353,7 @@ func (m *WorktreeManager) Ensure(ctx context.Context, params EnsureWorktreeParam
 	if err != nil {
 		return protocol.Worktree{}, err
 	}
-	if m.UseRift() && !params.NoRift && private == "" {
+	if m.UseRift() && !params.NoRift && params.Pull == nil && private == "" {
 		wt, err := m.ensureRift(ctx, ident, params, parent, repoSlug, slug, branch, baseBranch)
 		if err == nil {
 			if err = markMade(ident.CommonGitDir, wt.Path); err != nil {
@@ -285,7 +366,7 @@ func (m *WorktreeManager) Ensure(ctx context.Context, params EnsureWorktreeParam
 
 	// If branch already exists locally, attach to it; otherwise create `-b <branch> <baseBranch>`.
 	_, branchExistsErr := m.runner.RunText(ctx, ident.Path, PriorityInteractive, nil, "rev-parse", "--verify", "refs/heads/"+branch)
-	start := baseBranch
+	start = cmp.Or(start, baseBranch)
 	if branchExistsErr == nil {
 		start = "refs/heads/" + branch
 	}
@@ -299,7 +380,7 @@ func (m *WorktreeManager) Ensure(ctx context.Context, params EnsureWorktreeParam
 			return protocol.Worktree{}, err
 		}
 	} else {
-		if _, _, err := m.runner.Run(ctx, ident.Path, PriorityInteractive, nil, "worktree", "add", "-b", branch, "--", targetPath, baseBranch); err != nil {
+		if _, _, err := m.runner.Run(ctx, ident.Path, PriorityInteractive, nil, "worktree", "add", "-b", branch, "--", targetPath, start); err != nil {
 			return protocol.Worktree{}, err
 		}
 	}

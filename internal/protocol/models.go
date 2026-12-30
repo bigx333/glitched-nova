@@ -1169,6 +1169,7 @@ type PullRequest struct {
 	Author         string       `json:"author"`
 	AuthorAvatar   string       `json:"authorAvatar,omitempty"`
 	HeadBranch     string       `json:"headBranch"`
+	Fork           bool         `json:"fork,omitempty"` // HeadBranch is in another repository.
 	BaseBranch     string       `json:"baseBranch"`
 	HeadSHA        string       `json:"headSha,omitempty"`
 	Mergeable      string       `json:"mergeable,omitempty"` // "MERGEABLE" | "CONFLICTING" | "UNKNOWN"
