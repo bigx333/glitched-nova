@@ -286,6 +286,14 @@ func TestFailedAddDoesNotUndoARemoval(t *testing.T) {
 	if got := f.places(t, gemini.ID); len(got) != 0 {
 		t.Errorf("the second crew before the machine agrees = %v", got)
 	}
+	// Whose news this is isn't settled yet, so it waits on the VM.
+	if err := vm.SendCrewReport(ctx, store.CrewReport{ID: "between", ThreadID: painter.ID, TargetID: f.captain.ID, Payload: json.RawMessage(`{"message":{"summary":"Between two crews"}}`)}); err != nil {
+		t.Fatal(err)
+	}
+	f.hub.CollectCrew(ctx, painter.HostID)
+	if left, err := vm.UnsentCrewReports(ctx); err != nil || !slices.ContainsFunc(left, func(r store.CrewReport) bool { return r.ID == "between" }) {
+		t.Errorf("reports on the VM = %+v, %v", left, err)
+	}
 	if c, err := vm.CrewCaptain(ctx, painter.ID); err != nil || c.CaptainID != f.captain.ID {
 		t.Fatalf("the VM has the thread with %+v, %v", c, err)
 	}
@@ -297,6 +305,7 @@ func TestFailedAddDoesNotUndoARemoval(t *testing.T) {
 		link, err := hub.CrewLink(ctx, painter.ID)
 		return err == nil && c.CaptainID == gemini.ID && link.CaptainID == gemini.ID
 	}, "the thread didn't join its new crew")
+	eventually(t, 10*time.Second, func() bool { return told(t, f.app, gemini.ID, "Between two crews") == 1 }, "the new Captain wasn't told")
 	if got := f.places(t, f.captain.ID); len(got) != 1 || got["Mate"] == "" {
 		t.Errorf("the first crew = %v", got)
 	}
@@ -525,6 +534,14 @@ func TestAddWithoutAnAnswerIsCompleted(t *testing.T) {
 				}
 				if got := f.places(t, f.captain.ID); got["Guest"] != "" {
 					t.Errorf("crew before the hub noted it = %v", got)
+				}
+				link, err := hub.LastCrewLink(ctx, guest)
+				if err != nil {
+					t.Fatal(err)
+				}
+				f.hub.CollectCrew(ctx, link.HostID) // Its own failure is no refusal.
+				if news, err := hub.UndeliveredCrewReports(ctx); err != nil || slices.ContainsFunc(news, func(r store.CrewReport) bool { return r.ThreadID == guest }) || told(t, f.app, f.captain.ID, "didn't join") != 0 {
+					t.Errorf("the Captain is told of a refusal: %+v, %v", news, err)
 				}
 				if _, err := hub.WriteTx(ctx, []sqlite.Statement{{SQL: `DROP TRIGGER lost`}}); err != nil {
 					t.Fatal(err)
