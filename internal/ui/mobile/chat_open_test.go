@@ -230,7 +230,10 @@ func TestPhoneCardOfAThreadNotYetKnown(t *testing.T) {
 	advanceFrames(tt, time.Second)
 	wantTexts(t, tt, "a.md", "/srv/work/docs/")
 	press(t, tt, "Open diff for /srv/work/docs/a.md")
-	back(tt)
+	wantTexts(t, tt, "/srv/work/docs/a.md isn’t among this thread’s changes.")
+	if sh.ActiveThreadID != "th-late" {
+		t.Fatalf("the tap led to %+v", sh.currentPlace(st))
+	}
 
 	// Without a folder of its own, it works in the project's.
 	st.Projects = append(st.Projects, protocol.Project{ID: "proj-late", Name: "Late project", RootPath: "/srv/work"})
@@ -239,4 +242,39 @@ func TestPhoneCardOfAThreadNotYetKnown(t *testing.T) {
 	advanceFrames(tt, time.Second)
 	wantTexts(t, tt, "docs/")
 	wantNoTexts(t, tt, "/srv/work")
+}
+
+// A diff from the chat is of the changes there are now, whatever Diffs showed
+// last, and of the very file: never of another with a like name.
+func TestPhoneDiffFromTheChatIsTheRightOne(t *testing.T) {
+	hub, st, sh, tt := chatWithADiff(t)
+	press(t, tt, "Thread menu")
+	press(t, tt, "Diffs")
+	press(t, tt, "Changes shown: Uncommitted")
+	press(t, tt, "Turn #1")
+	back(tt)
+	tapByLabel(t, tt, "README.md")
+	advanceFrames(tt, 300*time.Millisecond)
+	if p := hub.asked[len(hub.asked)-1]; p.Scope != protocol.DiffScopeUncommitted {
+		t.Fatalf("the hub was asked for %+v", p)
+	}
+	wantTexts(t, tt, "@@ -1,1 +1,2 @@")
+
+	// It goes, and another of that name stays.
+	hub.files = []protocol.DiffFile{{Path: "work/README.md", Patch: hub.files[0].Patch}}
+	perHub(sh, newDiffsUI).of("th-1").Outdate()
+	perHub(sh, newDiffsUI).of("th-1").Load(st, phoneRunCall(st), "th-1")
+	st.Notify()
+	advanceFrames(tt, 300*time.Millisecond)
+	wantTexts(t, tt, "This file isn't changed any more")
+	back(tt)
+
+	st.ActiveTurnItems["th-1"] = []protocol.TurnItem{{ID: "e1", ThreadID: "th-1", RunID: "r1", Kind: protocol.TurnItemFileEdit, Phase: protocol.TurnPhaseDone, TouchedPaths: []string{"/srv/README.md"}, CreatedAt: time.Unix(1, 0)}}
+	st.TouchThreadMessages("th-1")
+	advanceFrames(tt, 300*time.Millisecond)
+	press(t, tt, "Open diff for /srv/README.md")
+	wantTexts(t, tt, "/srv/README.md isn’t among this thread’s changes.")
+	if sh.Page != (PageRef{}) {
+		t.Errorf("the tap led to %+v", sh.Page)
+	}
 }

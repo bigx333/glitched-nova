@@ -4,32 +4,30 @@ import (
 	"testing"
 
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/state"
 )
 
 // An agent names a file by its whole path or from its folder, the hub from the
-// top of the repository.
-func TestChangedFileByTheNameAnAgentUses(t *testing.T) {
-	ch := NewChanges()
-	for _, p := range []string{"a.go", "web/a.go", "web/src/app/b.go", "src/app/b.go", "web/only.go"} {
-		ch.Files = append(ch.Files, protocol.DiffFile{Path: p})
-	}
+// folder. What is outside the folder isn't taken for a file in it.
+func TestChangedPathOfWhatAnAgentNames(t *testing.T) {
 	for _, tc := range []struct{ folder, name, want string }{
-		{"/r", "web/a.go", "web/a.go"},
-		{"/r", "/r/web/a.go", "web/a.go"},
-		{"/r", "/r/a.go", "a.go"},
-		{"/r", "./web/a.go", "web/a.go"},
-		{"/r/web", "/r/web/only.go", "web/only.go"}, // from inside the repository
-		{"/r/web", "./only.go", "web/only.go"},
-		{"/r/web", "/r/web/a.go", "a.go"},          // could be either
-		{"/r/web", "src/app/b.go", "src/app/b.go"}, // as in Files
-		{"/r", "/r/docs/a.go", ""},                 // another file of that name
-		{"/r", "/elsewhere/a.go", ""},
-		{"/r", "/r2/a.go", ""},
-		{"", "/r/a.go", ""},
+		{"/r/work", "web/a.go", "web/a.go"},
+		{"/r/work", "./web//a.go", "web/a.go"},
+		{"/r/work", "/r/work/web/a.go", "web/a.go"},
+		{"/r/work/", "/r/work/x/../a.go", "a.go"},
+		{"/r/work", "/r/tools/a.go", ""},
+		{"/r/work", "/r/work2/a.go", ""},
+		{"/r/work", "/r/work/../tools/a.go", ""},
+		{"/r/work", "../tools/a.go", ""},
+		{"/r/work", "/r/work", ""},
+		{"/r/work", ".", ""},
+		{"", "/r/work/a.go", ""},
+		{"", "a.go", "a.go"},
 	} {
-		f, ok := ch.File(tc.folder, tc.name)
-		if ok != (tc.want != "") || ok && f.Path != tc.want || !ok && f.Path != tc.name {
-			t.Errorf("%s from %s is %q, %v, not %q", tc.name, tc.folder, f.Path, ok, tc.want)
+		st := state.NewAppState(nil)
+		st.UpsertThread(protocol.Thread{ID: "th", WorktreePath: tc.folder})
+		if got, ok := ChangedPath(st, "th", tc.name); ok != (tc.want != "") || ok && got != tc.want {
+			t.Errorf("%s in %s is %q, %v, not %q", tc.name, tc.folder, got, ok, tc.want)
 		}
 	}
 }

@@ -23,6 +23,22 @@ func ThreadFolder(st *state.AppState, threadID string) (hostID, root string) {
 	return resolveThreadHostID(st, threadID), workspaceRootForThread(st, threadID)
 }
 
+// ChangedPath turns the name that an agent gives a file, a whole path or one
+// from its folder, into the one that the file has among the thread's changes.
+// A file outside the folder has none.
+func ChangedPath(st *state.AppState, threadID, name string) (string, bool) {
+	if path.IsAbs(name) {
+		_, root := ThreadFolder(st, threadID)
+		if !path.IsAbs(root) {
+			return "", false
+		}
+		inside, ok := strings.CutPrefix(path.Clean(name), strings.TrimSuffix(path.Clean(root), "/")+"/")
+		return inside, ok && inside != ""
+	}
+	name = path.Clean(name)
+	return name, name != "." && name != ".." && !strings.HasPrefix(name, "../")
+}
+
 // ListFolder returns a function that reads what is in the folder dir of a
 // thread's files, "" for all of them. Call it on the UI thread, and the
 // function off it.

@@ -3,23 +3,32 @@ package mobile
 import (
 	"fmt"
 	"path"
-	"strings"
+	"slices"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/panes"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
 	"glitched-nova/internal/ui/timeline"
 )
 
-// threadFolder returns where a thread works, once the app knows.
-func threadFolder(st *state.AppState, threadID string) string {
-	_ = st.Track(state.DomainThreads, state.DomainData)
-	_, root := panes.ThreadFolder(st, threadID)
-	return root
+// openDiffFromChat opens the present changes of a thread, at the file that its
+// agent calls name if that isn't "".
+func (s *Shell) openDiffFromChat(st *state.AppState, threadID, name string) {
+	file := ""
+	if name != "" {
+		var ok bool
+		if file, ok = panes.ChangedPath(st, threadID, name); !ok {
+			st.PushToast(state.ToastInfo, "No changes to show", name+" isn’t among this thread’s changes.")
+			return
+		}
+	}
+	perHub(s, newDiffsUI).of(threadID).Show(protocol.DiffScopeUncommitted, -1)
+	s.openDiffs(st, threadID, file)
 }
 
 // diffCardFiles is how many rows a card of changed files has at most.
@@ -41,7 +50,7 @@ func renderDiffCard(st *state.AppState, s *Shell, threadID string, e timeline.En
 				Style(style.Width(style.Fill), style.MinHeight(RowHeight), style.Padding(8, 12, 8, ScreenMargin), style.Gap(rowGap), style.Align(style.Center)).
 				OnClick(func() {
 					mygo.Haptics.Selection()
-					s.openDiffs(st, threadID, open)
+					s.openDiffFromChat(st, threadID, open)
 				}), theme.Palette{}).Children(func() {
 				theme.Icon("doc.on.doc", theme.IconControl, theme.Current().TextMuted).Style(style.NoShrink(true))
 				ui.Column().Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Gap(2)).Children(func() {
@@ -55,18 +64,24 @@ func renderDiffCard(st *state.AppState, s *Shell, threadID string, e timeline.En
 		})
 	}
 	ui.Column().Key("m-diffs-" + e.Key).Style(style.Width(style.Fill)).Children(func() {
-		ui.DynamicOn(func() string { return threadFolder(st, threadID) }, func(top string) {
+		ui.DynamicOnFunc(func() []string {
+			_ = st.Track(state.DomainThreads, state.DomainData) // the thread's folder
+			shown := slices.Clone(files)
 			for i, file := range files {
-				shown := file
-				if top != "" {
-					shown = strings.TrimPrefix(file, top+"/")
+				if inside, ok := panes.ChangedPath(st, threadID, file); ok {
+					shown[i] = inside
 				}
+			}
+			return shown
+		}, func(names []string) {
+			for i, file := range files {
+				shown := names[i]
 				folder, name := path.Split(shown)
 				row(i == 0, more == 0 && i == len(files)-1, "Open diff for "+shown, name, folder, file)
 			}
 			if more > 0 {
 				row(false, true, "Open all changes", fmt.Sprintf("%d more files", more), "", "")
 			}
-		})
+		}, slices.Equal)
 	})
 }

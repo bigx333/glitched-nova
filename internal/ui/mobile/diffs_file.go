@@ -3,6 +3,7 @@ package mobile
 import (
 	"fmt"
 	"path"
+	"slices"
 	"strings"
 
 	"github.com/egoist/mygo"
@@ -34,7 +35,10 @@ func renderDiffsFile(st *state.AppState, s *Shell, d *diffsUI, ch *panes.Changes
 	var view *editor.DiffState
 	file := func() (protocol.DiffFile, bool) {
 		_ = ch.Rev.Get()
-		return ch.File(threadFolder(st, threadID), name)
+		if i := slices.IndexFunc(ch.Files, func(f protocol.DiffFile) bool { return f.Path == name }); i >= 0 {
+			return ch.Files[i], true
+		}
+		return protocol.DiffFile{Path: name}, false
 	}
 	// shown reports whether to show the file, and not why it can't be.
 	shown := func() bool {
