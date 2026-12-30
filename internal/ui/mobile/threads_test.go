@@ -275,6 +275,23 @@ func TestPhoneThreadsSheetFollowsTheSelection(t *testing.T) {
 			t.Errorf("%s: the sheet stays open", name)
 		}
 	}
+
+	// Another order is the same selection.
+	st.Threads = phoneThreads(time.Now())[:3]
+	m.Search.Set("")
+	m.selecting.Set(true)
+	m.Selected.Add("t1")
+	m.Selected.Add("t2")
+	st.Touch(state.DomainThreads)
+	advanceFrames(tt, 300*time.Millisecond)
+	press(t, tt, "More for selected")
+	press(t, tt, "Move to folder")
+	st.Threads = []protocol.Thread{st.Threads[1], st.Threads[0], st.Threads[2]}
+	st.Touch(state.DomainThreads)
+	advanceFrames(tt, time.Second)
+	if !m.sheet.Peek() {
+		t.Error("the picker closes as the threads change places")
+	}
 	if len(hub.threads) != 5 {
 		t.Error("something was deleted")
 	}

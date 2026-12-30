@@ -153,7 +153,7 @@ func renderThreadsPage(st *state.AppState, s *Shell) {
 			renderThreadsBar(st, m, picked.Peek)
 		})
 	})
-	ui.Watch(func() string { return strings.Join(picked.Get(), " ") }, func(_, _ string) {
+	ui.Watch(func() string { return strings.Join(slices.Sorted(slices.Values(picked.Get())), " ") }, func(_, _ string) {
 		// What the sheet offers is for the threads selected as it opened.
 		if pg := m.page.Peek(); pg != nil && pg.acts {
 			m.sheet.Set(false)
