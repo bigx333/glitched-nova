@@ -24,6 +24,11 @@ func ProbeHealthzWithHeadersForTest(
 	return probeHealthzWithHeaders(ctx, httpClient, baseURL, tlsRequired, headers)
 }
 
+// RoundTripperForTest exposes roundTripper to hosts_test.
+func (m *SSHTunnelManager) RoundTripperForTest(base http.RoundTripper) http.RoundTripper {
+	return m.roundTripper(base)
+}
+
 // ShortConversationWaits has a move ask again right away until the test ends.
 func ShortConversationWaits(t interface{ Cleanup(func()) }) {
 	answer, pause := conversationAnswer, conversationPause
