@@ -473,6 +473,14 @@ func (s *Server) answerSandbox(ctx context.Context, hostID string, call hubCall)
 		if starting && !slices.Contains(startingAnswers, call.Method) {
 			return nil, notRunning(t.ID)
 		}
+		// Fetching files or waking its machine takes a while, and the crew can change.
+		if now, err := mayReach(t.ID); err != nil {
+			return nil, err
+		} else if now.HostID != t.HostID && (starting || now.HostID == protocol.CloudProviderHostPrefix) {
+			return nil, notRunning(t.ID)
+		} else if now.HostID != t.HostID {
+			return nil, protocol.NewRPCError(protocol.ErrCodeConflict, "This crew thread is on another machine now. Try again.", true)
+		}
 		ctx = context.WithValue(ctx, callTargetsKey{}, []callTarget{t})
 		raw, err := protocol.MarshalParams(params)
 		if err != nil {

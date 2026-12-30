@@ -40,6 +40,7 @@ type mockSandboxAdapter struct {
 	edgesMu sync.Mutex
 	edges   map[string]*httptest.Server // the proxies of edgeEndpoint, by the address behind them
 	onFile  atomic.Pointer[func()]      // runs before an attachment goes through one of them
+	onStart atomic.Pointer[func()]      // runs before a sandbox wakes
 
 	mu               sync.Mutex
 	providerID       protocol.SandboxProviderID
@@ -248,6 +249,9 @@ func (m *mockSandboxAdapter) Get(_ context.Context, _ map[string]string, id stri
 
 func (m *mockSandboxAdapter) Start(_ context.Context, _ map[string]string, id string) (protocol.SandboxInstance, error) {
 	m.startCalls.Add(1)
+	if wait := m.onStart.Load(); wait != nil {
+		(*wait)()
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	sb, ok := m.sandboxes[id]

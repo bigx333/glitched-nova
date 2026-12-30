@@ -263,6 +263,84 @@ func TestLaunchAnswersTheHubsAgentsWhileItRuns(t *testing.T) {
 	waitLaunch(t, f.app, p.ID, protocol.LaunchDone)
 }
 
+// Crew can change while the hub fetches the files of a message, which then goes nowhere.
+func TestAMessageAsksAgainAfterItsFiles(t *testing.T) {
+	for what, c := range map[string]struct {
+		change func(t *testing.T, f *vmCaptainFixture, painter protocol.Thread)
+		code   protocol.ErrorCode
+		text   string
+	}{
+		"removed": {func(t *testing.T, f *vmCaptainFixture, painter protocol.Thread) {
+			_, err := f.app.CaptainCrewRemove(t.Context(), protocol.CaptainCrewParams{CaptainID: f.kirk.ID, ThreadID: painter.ID})
+			wantOK(t, "the removal", err)
+		}, protocol.ErrCodeNotFound, "isn't crew"},
+		"moved": {func(t *testing.T, f *vmCaptainFixture, painter protocol.Thread) {
+			link, err := f.hub.Store().CrewLink(t.Context(), painter.ID)
+			if err != nil {
+				t.Error(err)
+			}
+			link.HostID = f.kirk.HostID
+			if err := f.hub.Store().SaveCrewLink(t.Context(), link); err != nil {
+				t.Error(err)
+			}
+		}, protocol.ErrCodeConflict, "another machine"},
+	} {
+		t.Run(what, func(t *testing.T) {
+			ctx := t.Context()
+			f := newVMCaptainFixture(t, 1)
+			painter := f.start(t, crewParams("Painter"))
+			message := protocol.MessageSendParams{ThreadID: painter.ID, Text: "Look", AttachmentIDs: []string{attach(t, f.agent, f.kirk.ID, "plan.txt", "the plan")}}
+			held, letGo := f.holdFile(1)
+			sent := make(chan error, 1)
+			go func() {
+				_, err := f.agent.MessageSend(ctx, message)
+				sent <- err
+			}()
+			select {
+			case <-held:
+			case err := <-sent:
+				t.Fatalf("the message didn't wait for its file: %v", err)
+			}
+			c.change(t, f, painter)
+			close(letGo)
+			wantRefusal(t, "the message", <-sent, c.code, c.text)
+			msgs, err := f.vms[1].Store().ListMessages(ctx, protocol.MessageListParams{ThreadID: painter.ID})
+			if err != nil || slices.ContainsFunc(msgs.Messages, func(m protocol.Message) bool { return m.Text == "Look" }) {
+				t.Errorf("the painter got %+v, %v", msgs, err)
+			}
+		})
+	}
+}
+
+// The same while the machine of the crew wakes.
+func TestANoticeAsksAgainAfterTheWake(t *testing.T) {
+	ctx := t.Context()
+	f := newVMCaptainFixture(t, 1)
+	painter := f.start(t, crewParams("Painter"))
+	f.waitKirkTold(t, "Painter")
+	if _, err := f.app.SandboxStop(ctx, protocol.SandboxActionParams{ProviderID: protocol.SandboxProviderBoat, SandboxID: strings.TrimPrefix(painter.HostID, "sbx_boat_")}); err != nil {
+		t.Fatal(err)
+	}
+	held, letGo := make(chan struct{}, 8), make(chan struct{})
+	wait := func() { held <- struct{}{}; <-letGo }
+	f.adapter.onStart.Store(&wait)
+	_, err := f.agent.ThreadNotify(ctx, protocol.ThreadNotifyParams{ThreadID: painter.ID, Summary: "Use more red"})
+	wantOK(t, "the notice", err)
+	select {
+	case <-held:
+	case <-time.After(20 * time.Second):
+		close(letGo)
+		t.Fatal("its machine never woke")
+	}
+	_, err = f.app.CaptainCrewRemove(ctx, protocol.CaptainCrewParams{CaptainID: f.kirk.ID, ThreadID: painter.ID})
+	close(letGo)
+	wantOK(t, "the removal", err)
+	f.waitKirkTold(t, "not delivered", "left the crew", "Use more red")
+	if n := told(t, newConnectedClient(t, f.vms[1], f.vms[1].Tokens().Full, protocol.ScopeFull), painter.ID, "Use more red"); n != 0 {
+		t.Errorf("the painter was told %d times", n)
+	}
+}
+
 // A Captain on record on a VM stays there, also when the user picks a copy of it.
 func TestACopyOfACaptainIsNoneItself(t *testing.T) {
 	ctx := t.Context()
