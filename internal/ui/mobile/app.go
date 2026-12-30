@@ -22,7 +22,6 @@ import (
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/boatauth"
 	"glitched-nova/internal/ui/markdown"
-	"glitched-nova/internal/ui/pages"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
 	"glitched-nova/internal/ui/thread"
@@ -169,8 +168,6 @@ type Shell struct {
 	trail      []visited       // the places before at, the last one last
 	replaced   *draftPicks     // by openThread, until followPlace notes them
 
-	settings    *pages.Pages // of the settings that are the desktop's code
-	settingsHub uint64       // the hub (HubEpoch) that settings is for
 
 	// Agents & Machines state.
 	AgentsScroll   *ui.ScrollState
