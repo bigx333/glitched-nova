@@ -643,7 +643,7 @@ func TestListOnItsWayDoesNotBringAMachineBack(t *testing.T) {
 		"sandboxes changed": refresh(protocol.TableSandboxes),
 	} {
 		t.Run(name, func(t *testing.T) {
-			var remove func()
+			var remove, checkSaved func()
 			var gone atomic.Bool
 			// Only one list arrives at first, or else the other could hide a mistake.
 			missing := map[string]string{"connecting, hosts": protocol.MethodSandboxList, "connecting, boxes": protocol.MethodHostList}[name]
@@ -653,6 +653,9 @@ func TestListOnItsWayDoesNotBringAMachineBack(t *testing.T) {
 				}
 				if n == 1 && method == missing {
 					return nil, &protocol.RPCError{Code: protocol.ErrCodeUnsupported, Message: "unknown method"}
+				}
+				if gone.Load() {
+					checkSaved()
 				}
 				host, sandbox := "h", "sb"
 				if gone.Load() {
@@ -678,6 +681,12 @@ func TestListOnItsWayDoesNotBringAMachineBack(t *testing.T) {
 					}
 				})
 			})
+			checkSaved = func() {
+				ws, _ := b.LoadCachedWorkspace("hub")
+				if slices.ContainsFunc(ws.Hosts, func(h protocol.Host) bool { return h.ID == "h" }) || slices.ContainsFunc(ws.Sandboxes, func(sb protocol.SandboxInstance) bool { return sb.ID == "sb" }) {
+					t.Error("the removed machine was saved for the next start")
+				}
+			}
 			remove = sync.OnceFunc(func() {
 				ui.run(func() {
 					gone.Store(true)
