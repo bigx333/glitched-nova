@@ -161,14 +161,19 @@ func renderIssuesTab(st *state.AppState, s *Shell) {
 					})
 				})
 		})
-		FloatingButton("New issue", plusIcon).
-			Key("mobile-issues-fab").
-			Style(style.Position(style.Absolute), style.Right(16), style.Bottom(16)).
-			OnClick(func() {
-				mygo.Haptics.Selection()
-				openIssueForm(st, is, "")
-			})
+		addButton("mobile-issues-fab", "New issue", func() { openIssueForm(st, is, "") })
 	})
+}
+
+// addButton is the plus over the lower corner of a list.
+func addButton(key, label string, add func()) {
+	FloatingButton(label, plusIcon).
+		Key(key).
+		Style(style.Position(style.Absolute), style.Right(16), style.Bottom(16)).
+		OnClick(func() {
+			mygo.Haptics.Selection()
+			add()
+		})
 }
 
 var plusIcon = strokeIcon(func(path *ui.Path, r ui.Rect) {
