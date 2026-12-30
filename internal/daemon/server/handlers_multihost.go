@@ -3752,7 +3752,7 @@ func isActiveRemoteRealtimeDelta(kind protocol.DeltaKind) bool {
 }
 
 func isActiveRemoteRealtimeHint(hint *protocol.HintEvent) bool {
-	if hint == nil || hint.Op == protocol.HintDelete {
+	if hint == nil || hint.Op == protocol.HintDelete || hint.HostIsBack { // The hub sends that one itself.
 		return false
 	}
 	switch hint.Table {
