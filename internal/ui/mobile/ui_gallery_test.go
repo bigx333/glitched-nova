@@ -1247,6 +1247,15 @@ func mobileGalleryScenes() []mobileScene {
 		// Machines.
 		{name: "explore-skills", setup: func(g *mobileGallery) { g.tt.Resize(320, 640); exploreScene(exploreInstalled, "", nil)(g) }},
 		{name: "explore-skill", setup: exploreScene(exploreInstalled, exploreSkill+"s1", nil)},
+		{name: "explore-skill-remove", setup: func(g *mobileGallery) {
+			g.tt.Resize(320, 640)
+			exploreScene(exploreInstalled, exploreSkill+"s1", func(g *mobileGallery) { g.st.ConfirmRemoveSkill("s1", nil) })(g)
+		}},
+		{name: "explore-skill-removed", setup: exploreScene(exploreInstalled, exploreSkill+"s1", func(g *mobileGallery) {
+			g.st.ConfirmRemoveSkill("s1", func() { g.sh.goBack(g.st) })
+			g.st.Modal.OnConfirm()
+			g.st.Modal = nil
+		})},
 		{name: "explore-directory", setup: func(g *mobileGallery) { g.tt.Resize(320, 640); exploreScene(exploreDirectory, "", nil)(g) }},
 		{name: "explore-offline", setup: exploreScene(exploreInstalled, "", func(g *mobileGallery) {
 			g.st.Connection, g.st.Skills = state.ConnReconnecting, nil

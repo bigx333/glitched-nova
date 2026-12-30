@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -25,7 +26,7 @@ type exploreHub struct {
 
 func (h *exploreHub) Call(ctx context.Context, method string, params, result any) error {
 	switch method {
-	case protocol.MethodSkillToggle, protocol.MethodSkillSave, protocol.MethodMCPUpsert, protocol.MethodMCPToggle, protocol.MethodMCPProbe, protocol.MethodMCPDelete:
+	case protocol.MethodSkillToggle, protocol.MethodSkillSave, protocol.MethodSkillDelete, protocol.MethodMCPUpsert, protocol.MethodMCPToggle, protocol.MethodMCPProbe, protocol.MethodMCPDelete:
 	default:
 		return h.mockMobileBackend.Call(ctx, method, params, result)
 	}
@@ -39,6 +40,9 @@ func (h *exploreHub) Call(ctx context.Context, method string, params, result any
 		p.ID = "made"
 		return copyJSON(p, result)
 	case protocol.IDParams:
+		if method == protocol.MethodSkillDelete {
+			return copyJSON(protocol.SkillDeleteResult{OK: true, MovedTo: "/home/user/.glitched-nova/removed-skills/20261230-110405.000000001/sol-loop"}, result)
+		}
 		if method == protocol.MethodMCPProbe {
 			return copyJSON(protocol.MCPServer{ID: p.ID, Name: "Playwright", Status: "ready", Tools: []protocol.MCPTool{{Name: "browser_click", Description: "Clicks an element."}}}, result)
 		}
@@ -66,7 +70,7 @@ func (h *exploreHub) ListSkills(context.Context, protocol.SkillListParams) (prot
 
 func phoneSkills() []protocol.Skill {
 	return []protocol.Skill{
-		{ID: "s1", Name: "sol-loop", Description: "Have a second model review the code in a loop before opening a pull request.", Scope: "global", Enabled: true, SourcePath: "/home/user/.agents/skills/sol-loop/SKILL.md", Globs: []string{"**/*.go", "internal/ui/**"}, Content: "# sol-loop\n\nMake the **smallest** change that satisfies the reviewer."},
+		{ID: "s1", Name: "sol-loop", Description: "Have a second model review the code in a loop before opening a pull request.", Scope: "global", Enabled: true, SourcePath: "/home/user/.agents/skills/sol-loop/SKILL.md", Removable: true, Folder: "/home/user/.agents/skills/sol-loop", Globs: []string{"**/*.go", "internal/ui/**"}, Content: "# sol-loop\n\nMake the **smallest** change that satisfies the reviewer."},
 		{ID: "s2", Name: "frontend-design", Description: "Build interfaces with a clear point of view.", Scope: "project", AlwaysApply: true},
 	}
 }
@@ -149,6 +153,38 @@ func TestPhoneSkills(t *testing.T) {
 	wantTexts(t, tt, "This skill is gone")
 	openExplore(tt, sh, exploreInstalled, "")
 	wantTexts(t, tt, "No local skills discovered")
+}
+
+// A skill that the hub calls removable can be removed, after a question that
+// names its folder. The page closes once it is gone (CAP-186).
+func TestPhoneRemovesASkill(t *testing.T) {
+	hub, st, sh, tt := explorePhone(t)
+	openExplore(tt, sh, exploreInstalled, exploreSkill+"s2")
+	if err := tt.Click("Remove skill"); err == nil {
+		t.Fatal("a skill that isn't Nova's has the button")
+	}
+	page := PageRef{explorePage, exploreSkill + "s1"}
+	openExplore(tt, sh, exploreInstalled, exploreSkill+"s1")
+	press(t, tt, "Remove skill")
+	if st.Modal == nil || !strings.Contains(st.Modal.Body, "/home/user/.agents/skills/sol-loop") {
+		t.Fatalf("the question is %+v", st.Modal)
+	}
+	press(t, tt, "Cancel")
+	if len(hub.calls) != 0 {
+		t.Fatalf("asked for %v", hub.calls)
+	}
+	hub.fail = errors.New("no")
+	press(t, tt, "Remove skill")
+	press(t, tt, "Remove")
+	if len(st.Skills) != 2 || sh.Page != page {
+		t.Fatalf("after a refusal: %+v on %+v", st.Skills, sh.Page)
+	}
+	hub.fail = nil
+	press(t, tt, "Remove skill")
+	press(t, tt, "Remove")
+	if len(st.Skills) != 1 || sh.Page == page || !slices.Equal(hub.calls, []string{protocol.MethodSkillDelete, protocol.MethodSkillDelete}) {
+		t.Fatalf("skills %+v on %+v after %v", st.Skills, sh.Page, hub.calls)
+	}
 }
 
 func TestPhoneSkillDirectory(t *testing.T) {

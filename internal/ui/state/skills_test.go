@@ -3,6 +3,7 @@ package state
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"glitched-nova/internal/protocol"
@@ -75,6 +76,70 @@ func TestUpdateAllLeavesOtherSkills(t *testing.T) {
 	s.UpdateAllSkills()
 	if s.Skills[0].Content != "new" || s.Skills[1].Content == "old" || s.SkillsBusy() {
 		t.Fatalf("%+v", s.Skills)
+	}
+}
+
+type skillRemover struct {
+	skillLister
+	fail  error
+	asked []string
+}
+
+func (r *skillRemover) Call(_ context.Context, method string, params, result any) error {
+	r.asked = append(r.asked, method+" "+params.(protocol.IDParams).ID)
+	if r.fail == nil {
+		*result.(*protocol.SkillDeleteResult) = protocol.SkillDeleteResult{OK: true, MovedTo: "/data/removed-skills/1/tidy"}
+	}
+	return r.fail
+}
+
+// Removing a skill asks first and names the folder. It takes the skill, its
+// update and its place in the directory, and shows one of the same name that it
+// hid. Older hubs call none removable (CAP-186).
+func TestRemoveSkill(t *testing.T) {
+	hub := &skillRemover{}
+	s := NewAppState(hub)
+	ours := protocol.Skill{ID: "a", Name: "Tidy up", Scope: "global", Removable: true, Folder: "/home/me/.agents/skills/tidy"}
+	s.Skills = []protocol.Skill{ours, {ID: "b", Name: "mine", Scope: "global", Enabled: true}}
+	s.SkillUpdates = []protocol.SkillUpdateInfo{{Name: "tidy", Scope: "global", UpdateAvailable: true}, {Name: "tidy", Scope: "drive", UpdateAvailable: true}}
+	s.SkillRegistryResults = []protocol.SkillRegistryItem{{ID: "r", SkillID: "tidy", Installed: true, InstalledScope: "global"}}
+
+	s.ConfirmRemoveSkill("b", nil)
+	if s.Modal != nil {
+		t.Fatal("asked about a skill that isn't Nova's")
+	}
+	gone := 0
+	ask := func() {
+		t.Helper()
+		s.Modal = nil
+		s.ConfirmRemoveSkill("a", func() { gone++ })
+		if s.Modal == nil || !strings.Contains(s.Modal.Title, "Tidy up") || !strings.Contains(s.Modal.Body, ours.Folder) {
+			t.Fatalf("the question is %+v", s.Modal)
+		}
+	}
+	ask()
+	if len(hub.asked) != 0 {
+		t.Fatal("removed before the answer")
+	}
+	hub.fail = errors.New("on another disk")
+	s.Modal.OnConfirm()
+	if len(s.Skills) != 2 || len(s.SkillUpdates) != 2 || gone != 0 || s.SkillsBusy() || len(s.Toasts) != 1 || s.Toasts[0].Kind != ToastError {
+		t.Fatalf("after a refusal: %+v, toasts %+v", s.Skills, s.Toasts)
+	}
+
+	hub.fail = nil
+	hub.skills = []protocol.Skill{{ID: "a", Name: "Tidy up", Scope: "drive"}, {ID: "b", Name: "mine"}}
+	ask()
+	s.Modal.OnConfirm()
+	if len(s.Skills) != 2 || s.Skills[0].ID != "b" || !s.Skills[0].Enabled || s.Skills[1].Scope != "drive" {
+		t.Errorf("skills %+v", s.Skills)
+	}
+	if len(s.SkillUpdates) != 1 || s.SkillUpdates[0].Scope != "drive" || s.SkillRegistryResults[0].Installed {
+		t.Errorf("updates %+v, directory %+v", s.SkillUpdates, s.SkillRegistryResults)
+	}
+	last := s.Toasts[len(s.Toasts)-1]
+	if gone != 1 || s.SkillsBusy() || last.Kind != ToastSuccess || !strings.Contains(last.Body, "/data/removed-skills/1/tidy") {
+		t.Errorf("gone %d, toast %+v", gone, last)
 	}
 }
 

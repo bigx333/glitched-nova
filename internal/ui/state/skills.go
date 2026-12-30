@@ -468,6 +468,66 @@ func (s *AppState) ToggleSkill(id string) {
 	})
 }
 
+// ConfirmRemoveSkill asks whether to remove a skill that the hub calls
+// removable, and removes it. Then it runs gone, if the hub didn't refuse.
+func (s *AppState) ConfirmRemoveSkill(id string, gone func()) {
+	sk, ok := s.SkillByID(id)
+	if !ok || !sk.Removable || s.SkillBusy(id) {
+		return
+	}
+	body := "It has no folder on the hub, so its text is deleted for good."
+	if sk.Folder != "" {
+		body = "Its folder on the hub moves out of the skills, with everything in it:\n" + sk.Folder + "\n\nNothing in it is deleted. Afterwards Nova says where it went."
+	}
+	s.Confirm(fmt.Sprintf("Remove skill %q?", sk.Name), body, "Remove", func() { s.removeSkill(sk, gone) })
+}
+
+func (s *AppState) removeSkill(sk protocol.Skill, gone func()) {
+	if !s.changeSkill(sk.ID) {
+		return
+	}
+	s.Touch(DomainData)
+	var res protocol.SkillDeleteResult
+	var list []protocol.Skill
+	s.askHub(func(ctx context.Context, hub Backend) error {
+		if err := hub.Call(ctx, protocol.MethodSkillDelete, protocol.IDParams{ID: sk.ID}, &res); err != nil {
+			return err
+		}
+		if lr, err := hub.ListSkills(ctx, protocol.SkillListParams{}); err == nil {
+			list = lr.Skills
+		}
+		return nil
+	}, func(err error) {
+		delete(s.SkillUpdateBusy, sk.ID)
+		s.Touch(DomainData)
+		if err != nil {
+			s.PushToast(ToastError, "Skill not removed", err.Error())
+			return
+		}
+		s.Skills = slices.DeleteFunc(slices.Clone(s.Skills), func(x protocol.Skill) bool { return x.ID == sk.ID })
+		// Another skill of this name may show now that this one is gone.
+		s.takeSkills(list, func(protocol.Skill) bool { return false })
+		// It was installed under the name of its folder, if it has one.
+		name := nonEmpty(sk.Folder[strings.LastIndexAny(sk.Folder, `/\\`)+1:], sk.Name)
+		s.SkillUpdates = slices.DeleteFunc(slices.Clone(s.SkillUpdates), func(u protocol.SkillUpdateInfo) bool {
+			return u.Name == name && sameSkillScope(u.Scope, sk.Scope)
+		})
+		for i, it := range s.SkillRegistryResults {
+			if strings.EqualFold(it.SkillID, name) && sameSkillScope(it.InstalledScope, sk.Scope) {
+				s.SkillRegistryResults[i].Installed, s.SkillRegistryResults[i].InstalledScope = false, ""
+			}
+		}
+		text := sk.Name
+		if res.MovedTo != "" {
+			text = "Its folder is on the hub in " + res.MovedTo
+		}
+		s.PushToast(ToastSuccess, "Skill removed", text)
+		if gone != nil {
+			gone()
+		}
+	})
+}
+
 // SetSkillScope moves a skill to another scope, and back if the hub refuses.
 func (s *AppState) SetSkillScope(id, scope string) {
 	cur, ok := s.SkillByID(id)

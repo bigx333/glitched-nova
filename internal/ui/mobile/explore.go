@@ -253,6 +253,18 @@ func renderSkill(st *state.AppState, s *Shell, id string) {
 					}
 				})
 			})
+			ui.Dynamic(func() {
+				if !skill().Removable {
+					return
+				}
+				Button("mobile-skill-remove", ButtonSpec{Variant: ButtonDanger, Icon: "trash", Label: "Remove", AccessLabel: "Remove skill", Disabled: busy()}).Style(style.Width(style.Fill)).OnClick(func() {
+					st.ConfirmRemoveSkill(id, func() {
+						if s.ActiveThreadID == "" && s.ActiveTab == TabMore && s.Page == (PageRef{explorePage, exploreSkill + id}) {
+							s.goBack(st)
+						}
+					})
+				})
+			})
 			ui.DynamicOn(func() string { return strings.TrimSpace(skill().Content) }, func(text string) {
 				ui.Column().Style(style.Width(style.Fill)).Children(func() {
 					SectionLabel(theme.SectionLabelSpec{Title: "SKILL.md"})

@@ -277,3 +277,48 @@ func TestMCPServerIsSwitched(t *testing.T) {
 		t.Fatalf("on, though the hub refused: %q", tt.Texts())
 	}
 }
+
+// Only a skill that the hub calls removable has a Remove button, which fits
+// beside the others in a narrow window (CAP-186).
+func TestRemovableSkillHasAButton(t *testing.T) {
+	var removed []string
+	bk := &hookBackend{call: func(method string, params, _ any) error {
+		if method == protocol.MethodSkillDelete {
+			removed = append(removed, params.(protocol.IDParams).ID)
+		}
+		return nil
+	}}
+	st, pg, tt := newHookEnv(t, bk)
+	st.Skills = []protocol.Skill{
+		{ID: "ours", Name: "tidy", Scope: "global", Enabled: true, Removable: true, Folder: "/home/me/.agents/skills/tidy"},
+		{ID: "mine", Name: "mine", Scope: "global", Enabled: true},
+	}
+	st.SkillUpdates = []protocol.SkillUpdateInfo{{Name: "tidy", Scope: "global", UpdateAvailable: true}}
+	st.Navigate(state.Route{Kind: state.RouteExplore})
+	tt.Resize(1024, 900)
+	pg.Explore.SelectedSkillID.Set("mine")
+	frames(tt)
+	if _, ok := tt.AccessNamed("Remove skill"); ok {
+		t.Fatal("a skill that isn't Nova's has the button")
+	}
+	pg.Explore.SelectedSkillID.Set("ours")
+	frames(tt)
+	a, ok := tt.AccessNamed("Remove skill")
+	r := a.Bounds
+	if !ok || r.W <= 0 || r.X+r.W > 1024-12 {
+		t.Fatalf("the button is at %+v, shown %v; texts=%q", r, ok, tt.Texts())
+	}
+	if err := tt.Click("Remove skill"); err != nil {
+		t.Fatal(err)
+	}
+	frames(tt)
+	if st.Modal == nil || len(removed) != 0 {
+		t.Fatalf("no question; removed %v", removed)
+	}
+	st.Modal.OnConfirm()
+	st.Modal = nil
+	frames(tt)
+	if len(removed) != 1 || removed[0] != "ours" || len(st.Skills) != 1 {
+		t.Fatalf("removed %v, left %+v", removed, st.Skills)
+	}
+}

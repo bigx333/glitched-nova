@@ -167,7 +167,7 @@ func seedGalleryState(st *state.AppState) {
 		{ID: "mem-5", Scope: protocol.MemoryScopeUser, File: "people.md", Title: "Reviewers", Description: "Who reviews what", Body: "maya reviews UI. devon reviews relay and auth.", Forgotten: true, ForgottenAt: agoPtr(24 * time.Hour), CreatedAt: ago(25 * 24 * time.Hour), UpdatedAt: ago(24 * time.Hour)},
 	}
 	st.Skills = []protocol.Skill{
-		{ID: "sk-1", Name: "go-testing", Description: "Write table-driven Go tests with ui.NewTester", Scope: "global", Enabled: true},
+		{ID: "sk-1", Name: "go-testing", Description: "Write table-driven Go tests with ui.NewTester", Scope: "global", Enabled: true, SourcePath: "/home/maya/.agents/skills/go-testing/SKILL.md", Removable: true, Folder: "/home/maya/.agents/skills/go-testing"},
 		{ID: "sk-2", Name: "release-notes", Description: "Draft release notes from merged PRs", Scope: "project", ProjectID: "proj-nova", Enabled: true},
 		{ID: "sk-3", Name: "sql-migrations", Description: "Plan and review SQLite migrations", Scope: "global", Enabled: false},
 	}
