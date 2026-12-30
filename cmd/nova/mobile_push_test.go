@@ -689,6 +689,13 @@ func TestAnIPhoneAsksWhatToShow(t *testing.T) {
 	if n.presents(pushedMessage{Link: notice.PushLink("t9", "h", false)}) {
 		t.Error("shown although the user turned them off")
 	}
+	n.arrived(pushedMessage{Title: "a test, on Android"}) // show tells if it is shown
+	<-n.posted
+	n.want, n.hidden, n.sh.ActiveThreadID, st.ActiveHub.ID = true, false, "", ""
+	if !n.presents(pushedMessage{}) {
+		t.Error("a test isn't shown while no hub is in use")
+	}
+	st.ActiveHub.ID = "h"
 
 	n.expect("h", false, "t")
 	n.forgetPushed(func(string) bool { return true })
