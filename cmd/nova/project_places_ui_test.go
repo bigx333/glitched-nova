@@ -69,7 +69,7 @@ func TestAProjectWithTwelveCopiesOnScreen(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	boat := &boatStub{vm: vm, creating: make(chan struct{}), gate: make(chan struct{})}
+	boat := &boatStub{vm: vm, edge: startBoatEdge(t, vm), creating: make(chan struct{}), gate: make(chan struct{})}
 	close(boat.gate)
 	hub, err := server.New(server.Config{
 		DataDir: dir, ListenAddr: "127.0.0.1:0", Version: "0.1.0-test",
