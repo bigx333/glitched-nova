@@ -772,6 +772,13 @@ func TestNewsIsAboutOneMachine(t *testing.T) {
 		t.Errorf("state = %q", got)
 	}
 
+	if err := h.hub.Store().UpsertRemoteThreadReplicaMeta(h.ctx, h.hostID, protocol.Thread{ID: "late"}); err != nil {
+		t.Fatal(err)
+	}
+	if kept, err := h.hub.Store().ListRemoteThreadReplicas(h.ctx, h.hostID); err != nil || len(kept) != 0 {
+		t.Errorf("a late copy was kept: %+v, %v", kept, err)
+	}
+
 	// An interruption after the chats are gone leaves the machine to forget.
 	if err := h.hub.Store().DeleteKeptChats(h.ctx, h.hostID); err != nil {
 		t.Fatal(err)
