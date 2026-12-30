@@ -51,6 +51,19 @@ func (s *Server) handlePushRPC(ctx context.Context, req protocol.Request) (any, 
 			wc.phoneInFront.Store(&front)
 			err = s.store.SeePushPhone(ctx, p.PhoneID)
 		}
+	case protocol.MethodPushTest:
+		err = s.push.Test(ctx, phone.PhoneID)
+	case protocol.MethodPushSignOut:
+		var p protocol.PushSignOutParams
+		if p, err = decodeParams[protocol.PushSignOutParams](req.Params); err == nil {
+			err = s.store.SignOutPushPhone(ctx, p.PhoneID, p.SignInID)
+		}
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, refuse(protocol.ErrCodePrecondition, "This phone has signed in again or left since the list was read. Look at it again.")
+		}
+		if err == nil {
+			s.endSignIn(p.SignInID)
+		}
 	}
 	if known, ok := errors.AsType[*push.Error](err); ok {
 		return nil, refuse(protocol.ErrCodePrecondition, "%s", known.Message)
@@ -186,7 +199,7 @@ func (s *Server) pushOpenRequests(hostID string) {
 	})
 }
 
-// pushText returns what a notification says. Unless the user wants to see the
+// pushText returns what a notification says. If the user hides the
 // thread's title, it is the same for all threads: it goes through Google and
 // may show on a locked phone.
 func (s *Server) pushText(ctx context.Context, ev store.PushEvent) (title, body string, tell bool, err error) {
@@ -195,13 +208,13 @@ func (s *Server) pushText(ctx context.Context, ev store.PushEvent) (title, body 
 		return "", "", false, err
 	}
 	crew := false
-	if prefs.PushThreadTitles || ev.RunStatus == protocol.RunStatusCompleted {
+	if !prefs.PushHideTitles || ev.RunStatus == protocol.RunStatusCompleted {
 		var th protocol.Thread
 		th, err = s.threadForPush(ctx, ev)
 		if errors.Is(err, store.ErrNotFound) {
 			return "", "", false, nil // deleted
 		}
-		if prefs.PushThreadTitles {
+		if !prefs.PushHideTitles {
 			body = th.Title
 		}
 		_, noLink := s.store.CrewLink(ctx, ev.ThreadID)

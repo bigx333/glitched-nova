@@ -3435,7 +3435,7 @@ func (s *Server) resolveThreadHost(ctx context.Context, threadID string) string 
 		return ""
 	}
 	// Before the cache, which holds what machines say of themselves.
-	if link, err := s.store.CrewLink(ctx, threadID); err == nil {
+	if link, err := s.store.LastCrewLink(ctx, threadID); err == nil && !link.Leaving {
 		return link.HostID
 	}
 	if captain, err := s.store.RemoteCaptain(ctx, threadID); err == nil {

@@ -1026,7 +1026,7 @@ func (r *Engine) buildCrewCompletionSummary(
 	status protocol.RunStatus,
 	errMsg string,
 ) CrewCompletionSummary {
-	title := firstNonEmpty(strings.TrimSpace(crew.Title), strings.TrimSpace(crew.Code), crew.ID)
+	title := truncateRunes(firstNonEmpty(strings.TrimSpace(crew.Title), strings.TrimSpace(crew.Code), crew.ID), maxCrewSummaryChars)
 	left := r.stillRunning(crew.ID)
 	summaryText := r.latestAssistantSnippet(ctx, crew.ID, append(r.carriedBy(crew.ID), runID), maxCrewSummaryChars-utf8.RuneCountInString(left))
 	if left != "" {

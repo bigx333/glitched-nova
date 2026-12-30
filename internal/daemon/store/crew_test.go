@@ -4,8 +4,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/egoist/mygo/plugins/sqlite"
 
 	"glitched-nova/internal/protocol"
 )
@@ -177,7 +180,7 @@ func TestCrewNewsFitTogether(t *testing.T) {
 					running = false
 				default:
 				}
-				threads, reports, err := s.CrewNews(t.Context())
+				threads, reports, _, err := s.CrewNews(t.Context())
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -196,6 +199,56 @@ func TestCrewNewsFitTogether(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// However much a machine has to tell, it does so in answers of a bounded size, and
+// says whose reports aren't in one.
+func TestCrewNewsComeInParts(t *testing.T) {
+	const senders, each, size = 60, 3, 90 << 10
+	ctx := t.Context()
+	s := openTestStore(t)
+	if _, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `WITH RECURSIVE i(n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM i WHERE n < ?1 * ?2 - 1)
+		INSERT INTO crew_outbox (id, thread_id, target_id, payload_json, created_at)
+		SELECT printf('%04d', n), 'thr_' || (n / ?2), 'thr_captain', json_quote(hex(zeroblob(?3 / 2))), n + 1 FROM i`, Args: []any{senders, each, size}}}); err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for first := true; len(seen) < senders*each; first = false {
+		_, reports, waiting, err := s.CrewNews(ctx)
+		if err != nil || len(reports) == 0 {
+			t.Fatalf("%d reports after %d, %v", len(reports), len(seen), err)
+		}
+		var ids []string
+		total, from := 0, map[string]bool{}
+		for _, r := range reports {
+			if seen[r.ID] || first && from[r.ThreadID] {
+				t.Errorf("report %s of %s came too often, or before the first of others", r.ID, r.ThreadID)
+			}
+			seen[r.ID], from[r.ThreadID] = true, true
+			total, ids = total+len(r.Payload), append(ids, r.ID)
+		}
+		if total > crewNewsSize+size+2 {
+			t.Errorf("an answer has %d bytes", total)
+		}
+		for _, id := range waiting {
+			from[id] = true
+		}
+		if first && len(from) != senders {
+			t.Errorf("the first answer names %d threads, want %d", len(from), senders)
+		}
+		if err := s.ConfirmCrewReports(ctx, ids); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// One that is larger than an answer goes alone.
+	for i := range 2 {
+		if err := s.SendCrewReport(ctx, CrewReport{ID: fmt.Sprint("large", i), ThreadID: fmt.Sprint("thr_", i), TargetID: "thr_captain", Payload: json.RawMessage(`"` + strings.Repeat("x", crewNewsSize) + `"`)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, reports, waiting, err := s.CrewNews(ctx); err != nil || len(reports) != 1 || len(waiting) != 1 {
+		t.Errorf("%d reports and %d waiting, %v; want 1 and 1", len(reports), len(waiting), err)
 	}
 }
 
@@ -238,4 +291,88 @@ func TestReturnCrewReport(t *testing.T) {
 		t.Fatal(err)
 	}
 	give("to thr_starter", true, 0) // The Captain has it.
+}
+
+func TestCrewChangesOnlyFromTheCaptainsNamed(t *testing.T) {
+	ctx := t.Context()
+	s := openTestStore(t)
+	create := func(p protocol.ThreadCreateParams) string {
+		t.Helper()
+		p.Title = "Thread"
+		th, err := s.CreateThread(ctx, p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return th.ID
+	}
+	captain, free := create(protocol.ThreadCreateParams{Kind: protocol.ThreadKindCaptain}), create(protocol.ThreadCreateParams{})
+	mate := create(protocol.ThreadCreateParams{CaptainID: captain})
+	kirk, picard := CrewCaptain{CaptainID: "thr_kirk"}, CrewCaptain{CaptainID: "thr_picard"}
+	for _, c := range []struct {
+		what string
+		err  error
+		want error
+	}{
+		{"a Captain", s.JoinCrew(ctx, captain, kirk, "", kirk.CaptainID), ErrConflict},
+		{"crew of a Captain here", s.JoinCrew(ctx, mate, kirk, "", kirk.CaptainID), ErrConflict},
+		{"a free thread", s.JoinCrew(ctx, free, kirk, "", kirk.CaptainID), nil},
+		{"its own crew", s.JoinCrew(ctx, free, kirk, "", kirk.CaptainID), nil},
+		{"crew of a Captain elsewhere", s.JoinCrew(ctx, free, picard, "", picard.CaptainID), ErrConflict},
+		{"the same for a Captain here", s.AddCaptainCrew(ctx, captain, free, "", captain), ErrConflict},
+		{"a named former Captain", s.JoinCrew(ctx, free, picard, kirk.CaptainID), nil},
+		{"removal by a former Captain", s.RemoveCaptainCrew(ctx, kirk.CaptainID, free), ErrNotFound},
+		{"a move from a former Captain", s.MoveCaptainCrew(ctx, protocol.CaptainCrewMoveParams{ThreadID: free, FromCaptainID: kirk.CaptainID, ToCaptainID: captain}), ErrNotFound},
+		{"a move from its Captain elsewhere", s.MoveCaptainCrew(ctx, protocol.CaptainCrewMoveParams{ThreadID: free, FromCaptainID: picard.CaptainID, ToCaptainID: captain}), nil},
+		{"any Captain, for the user", s.JoinCrew(ctx, mate, kirk), nil},
+		{"no thread", s.JoinCrew(ctx, "thr_none", kirk, ""), ErrNotFound},
+	} {
+		if !errors.Is(c.err, c.want) {
+			t.Errorf("%s: got %v, want %v", c.what, c.err, c.want)
+		}
+	}
+	for id, want := range map[string]string{free: captain, mate: kirk.CaptainID, captain: ""} {
+		if th, err := s.GetThread(ctx, id); err != nil || th.CaptainID != want {
+			t.Errorf("the Captain of %s = %q, %v, want %q", id, th.CaptainID, err, want)
+		}
+	}
+}
+
+// The latest wish of the hub counts, and gives no rights until the machine agrees.
+func TestCrewLinksSayWhatTheHubWants(t *testing.T) {
+	ctx := t.Context()
+	s := openTestStore(t)
+	to := func(captainID string) CrewLink {
+		return CrewLink{ThreadID: "thr_painter", HostID: "vm", CaptainID: captainID}
+	}
+	want := func(when string, err error, captainID, replaces string, leaving bool) CrewLink {
+		t.Helper()
+		l, lerr := s.LastCrewLink(ctx, "thr_painter")
+		if err != nil || lerr != nil || l.CaptainID != captainID || l.Replaces != replaces || l.Leaving != leaving {
+			t.Errorf("%s: %v; link = %+v, %v", when, err, l, lerr)
+		}
+		if active, err := s.CrewLink(ctx, "thr_painter"); (err == nil) != (replaces == "" && !leaving) || err == nil && !active.Active() {
+			t.Errorf("%s: active link = %+v, %v", when, active, err)
+		}
+		return l
+	}
+	wish := want("wanted by an agent", s.WantCrewLink(ctx, to("kirk"), true), "kirk", `["","kirk"]`, false)
+	want("wanted by the user too", s.WantCrewLink(ctx, to("kirk"), false), "kirk", "*", false)
+	want("a refusal of the agent's wish", s.DropCrewLink(ctx, wish), "kirk", "*", false)
+	want("agreed", s.AgreeCrewLink(ctx, to("kirk")), "kirk", "", false)
+	want("wanted again by an agent", s.WantCrewLink(ctx, to("kirk"), true), "kirk", "", false)
+	if err := s.WantCrewLink(ctx, to("picard"), true); !errors.Is(err, ErrConflict) {
+		t.Errorf("an agent takes it out of a crew: %v", err)
+	}
+	want("removed", s.LeaveCrewLink(ctx, "thr_painter", "kirk"), "kirk", "", true)
+	if err := s.AgreeCrewLink(ctx, to("kirk")); !errors.Is(err, ErrConflict) {
+		t.Errorf("an answer after the removal: %v", err)
+	}
+	want("wanted by another agent", s.WantCrewLink(ctx, to("picard"), true), "picard", `["","picard","kirk"]`, false)
+	if err := s.WantCrewLink(ctx, to("kirk"), true); !errors.Is(err, ErrConflict) {
+		t.Errorf("an agent takes it from a crew that it is about to join: %v", err)
+	}
+	want("removed before it joined", s.LeaveCrewLink(ctx, "thr_painter", "picard"), "picard", "", true)
+	wish = want("wanted by a third agent", s.WantCrewLink(ctx, to("scotty"), true), "scotty", `["","scotty","picard"]`, false)
+	want("a refusal of that, after the removal", s.DropCrewLink(ctx, wish), "scotty", "", true)
+	want("wanted by the user", s.WantCrewLink(ctx, to("kirk"), false), "kirk", "*", false)
 }

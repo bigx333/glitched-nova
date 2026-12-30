@@ -175,6 +175,59 @@ type signIn struct {
 	tokenID string // of the remote token, or "" for this daemon's own tokens
 }
 
+// signInConns has the open connections of each remote token, by its ID.
+type signInConns struct {
+	mu  sync.Mutex
+	end map[string]map[*context.CancelFunc]struct{}
+}
+
+// whileSignedIn lets a client in that opens a connection, unless its token is
+// revoked. That can be so since it was checked, and a ticket isn't checked
+// before. The context ends once the token is revoked, and the caller calls done
+// at the end. Whatever stays open with a client's token has to come through here,
+// before it is accepted.
+func (s *Server) whileSignedIn(ctx context.Context, who signIn) (_ context.Context, done func(), ok bool) {
+	ctx, cancel := context.WithCancel(ctx)
+	if who.tokenID == "" {
+		return ctx, cancel, true
+	}
+	c := &s.signInConns
+	c.mu.Lock()
+	if c.end == nil {
+		c.end = make(map[string]map[*context.CancelFunc]struct{})
+	}
+	if c.end[who.tokenID] == nil {
+		c.end[who.tokenID] = make(map[*context.CancelFunc]struct{})
+	}
+	c.end[who.tokenID][&cancel] = struct{}{}
+	c.mu.Unlock()
+	done = func() {
+		cancel()
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if delete(c.end[who.tokenID], &cancel); len(c.end[who.tokenID]) == 0 {
+			delete(c.end, who.tokenID)
+		}
+	}
+	// Only now: a token is revoked first, and then endSignIn ends what it finds.
+	if holds, err := s.store.RemoteTokenHolds(ctx, who.tokenID); err != nil || !holds {
+		done()
+		return ctx, func() {}, false
+	}
+	return ctx, done, true
+}
+
+// endSignIn ends the connections of a remote token that was revoked, a moment
+// later as the client may have asked for that itself and gets an answer.
+func (s *Server) endSignIn(tokenID string) {
+	c := &s.signInConns
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for cancel := range c.end[tokenID] {
+		time.AfterFunc(300*time.Millisecond, *cancel)
+	}
+}
+
 type wsTicket struct {
 	signIn
 	expiresAt time.Time
@@ -205,6 +258,7 @@ type Server struct {
 	issueSync     *githubissues.Syncer
 	push          *push.Service
 	pushFollows   sync.Once
+	signInConns   signInConns
 	fs            *workspace.FS
 	watchHub      *workspace.FsWatchHub
 	search        *workspace.SearchService
@@ -317,6 +371,7 @@ type Server struct {
 	// replyActionLocks serializes presses of one reply action.
 	replyActionLocks  *orchestrator.KeyedLock
 	subagentPeerLocks *orchestrator.KeyedLock
+	oldCrewHosts      sync.Map // Machines that the log has as too old for joinFrom.
 	moves sync.Map // threads that are being moved, to the name of the machine they go to
 	placements        *placements
 	hubManages        atomic.Bool // a hub made this machine, see onManagedSandbox
@@ -1756,6 +1811,12 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
+	signedIn, done, ok := s.whileSignedIn(context.Background(), who)
+	if !ok {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	defer done()
 
 	acceptOpts := &websocket.AcceptOptions{
 		InsecureSkipVerify: true, // Origin was explicitly validated above.
@@ -1772,6 +1833,7 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 
 	wc := newWSConn(s, conn, who.scope)
 	wc.tokenID = who.tokenID
+	defer context.AfterFunc(signedIn, func() { wc.closeWith("signed out") })()
 	if who.scope == protocol.ScopeAgent {
 		wc.agentThread = lifecycle.VerifyAgentThreadProof(r.Header.Get(lifecycle.AgentThreadHeader), s.Tokens().Full)
 	}
@@ -2132,9 +2194,11 @@ func newWSConn(s *Server, conn *websocket.Conn, scope protocol.Scope) *wsConn {
 	}
 }
 
-func (c *wsConn) closeNow() {
+func (c *wsConn) closeNow() { c.closeWith("server shutting down") }
+
+func (c *wsConn) closeWith(reason string) {
 	c.cancel()
-	_ = c.conn.Close(websocket.StatusGoingAway, "server shutting down")
+	_ = c.conn.Close(websocket.StatusGoingAway, reason)
 }
 
 func (c *wsConn) cleanup() {

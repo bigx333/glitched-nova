@@ -40,6 +40,23 @@ func TestSharedSettingsFitThePhone(t *testing.T) {
 			case "issue-states":
 				ss.EditingStateID.Set(st.IssueStates[1].ID)
 			}
+			if slug == "notifications" {
+				advanceFrames(tt, 300*time.Millisecond)
+				tt.Resize(390, 6000)
+				tt.Frame()
+				for _, l := range []string{"Send a test to Fold", "Remove Fold", "Replace key"} {
+					if _, ok := tt.Find(l); !ok {
+						t.Errorf("%q isn't there", l)
+					}
+				}
+				tapByLabel(t, tt, "Replace key")
+				tt.Frame()
+				for _, l := range []string{"google-services.json", "Key of the service account (JSON)", "Save key"} {
+					if _, ok := tt.Find(l); !ok {
+						t.Errorf("%q isn't in the form", l)
+					}
+				}
+			}
 			if slug == "accounts" {
 				open := []string{"Show advanced pool settings", "Add API key", "Remove Work"}
 				tt.Resize(390, 6000)

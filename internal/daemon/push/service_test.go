@@ -299,4 +299,19 @@ func TestKeysStayOnTheHub(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(f.dir, keysFile)); !os.IsNotExist(err) {
 		t.Fatal("the file is still there")
 	}
+
+	// Settings can replace or remove a key that the hub can't use.
+	if err := os.WriteFile(filepath.Join(f.dir, keysFile), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	broken := f.restart()
+	if status, err := broken.Status(t.Context()); err != nil || status.Firebase != nil || !strings.Contains(status.KeyProblem, "Enter it again") {
+		t.Fatalf("%+v, %v", status, err)
+	}
+	if err := broken.RemoveKeys(); err != nil {
+		t.Fatal(err)
+	}
+	if status, err := broken.Status(t.Context()); err != nil || status.KeyProblem != "" {
+		t.Fatalf("%+v, %v", status, err)
+	}
 }

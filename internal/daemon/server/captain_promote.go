@@ -54,7 +54,7 @@ func (s *Server) promoteElsewhere(ctx context.Context, known string, p protocol.
 	if th.Archived || th.Subagent != nil {
 		return protocol.Thread{}, refuse(protocol.ErrCodeInvalidRequest, "Only an active thread of its own can become a Captain.")
 	}
-	if link, err := s.store.CrewLink(ctx, p.ThreadID); err == nil {
+	if link, err := s.store.LastCrewLink(ctx, p.ThreadID); err == nil {
 		if err := s.leaveCrewElsewhere(ctx, link); err != nil {
 			return protocol.Thread{}, err
 		}

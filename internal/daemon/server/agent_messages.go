@@ -233,7 +233,7 @@ func (s *Server) tellSender(ctx context.Context, m store.WaitingMessage, reason 
 		title = strings.TrimSpace(th.Title + " (" + title + ")")
 	}
 	id, p := "notice:"+m.Params.CommandID, protocol.ThreadNotifyParams{ThreadID: m.Agent.FromThreadID, FromTitle: "Nova", State: "failed", Delivery: "auto",
-		Summary: "Your message to " + title + " was not delivered. " + strings.TrimSuffix(reason, whenOnline) + " Nova doesn't try again. The message was: " + m.Agent.Summary}
+		Summary: "Your message to " + title + " was not delivered. " + strings.TrimSuffix(reason, whenOnline) + " Nova doesn't try again. The message was: " + store.Cut(m.Agent.Summary, maxNotifyBytes/2)}
 	var err error
 	if hostID := s.resolveThreadHost(ctx, p.ThreadID); hostID != "" {
 		_, err = s.keepAgentMessage(ctx, store.WaitingMessage{HostID: hostID, Agent: &store.AgentMessage{ThreadNotifyParams: p, Notice: true},
