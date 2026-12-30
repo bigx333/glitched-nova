@@ -2,6 +2,7 @@ package chat
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/egoist/mygo/ui"
 
@@ -12,7 +13,15 @@ import (
 const (
 	ArchivedTitle = "This thread is archived"
 	Unarchive     = "Unarchive"
+	Delete        = "Delete"
 )
+
+// ConfirmDelete asks whether to delete the archived thread th, and then runs del.
+func ConfirmDelete(st *state.AppState, th *protocol.Thread, del func()) {
+	if th != nil {
+		st.Confirm(fmt.Sprintf("Delete %q?", th.Title), "Its messages are deleted too.", Delete, del)
+	}
+}
 
 // ArchivedNotice calls draw while the thread of an open chat is archived. The
 // button that it draws calls st.BringBack, and is busy while st.BringingBack.

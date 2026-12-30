@@ -16,7 +16,7 @@ func TestDeleteAndStopWithoutAHub(t *testing.T) {
 	th := protocol.Thread{ID: "th", Title: "Deploy", Status: protocol.ThreadStatusError}
 	st.UpsertThread(th)
 	st.SaveUnsentMessage("th", state.UnsentMessage{CommandID: "c", Text: "Not sent yet"})
-	deleteFailedThread(st, &th, "th")
+	deleteThread(st, &th, "th")
 	if _, there := st.FindThread("th"); !there || len(st.Unsent("th")) != 1 || len(st.Toasts) != 1 || st.Toasts[0].Title != "Delete failed" {
 		t.Fatalf("deleted: threads %+v, unsent %+v, toasts %+v", st.Threads, st.Unsent("th"), st.Toasts)
 	}
