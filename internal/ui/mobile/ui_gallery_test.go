@@ -901,6 +901,15 @@ func mobileGalleryScenes() []mobileScene {
 			g.settle()
 			g.tap("Connect")
 		}},
+		{name: "onboarding-link-320", fixture: galOnboarding, setup: func(g *mobileGallery) {
+			g.tt.Resize(320, 640)
+			g.sh.OfferHub(g.st, "Nova VPS", galHubAddr, "NOVA-1234-5678")
+			g.settle()
+		}},
+		{name: "machines-link", setup: func(g *mobileGallery) {
+			g.sh.OfferHub(g.st, "Nova VPS", galHubAddr, "NOVA-1234-5678")
+			g.settle()
+		}},
 		{name: "onboarding-token", fixture: galOnboarding, setup: func(g *mobileGallery) {
 			g.sh.HubConnectMode = 1
 			g.sh.HubURL = galHubAddr
