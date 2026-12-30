@@ -285,7 +285,7 @@ func (s *AppState) MoveThreadToProject(run RunCall, threadID, projectID, mode, w
 		return err
 	}, func(err error) {
 		if err != nil {
-			s.PushToast(ToastError, "Workspace update failed", err.Error())
+			s.PushToast(ToastError, "Failed to move thread", err.Error())
 			return
 		}
 		if updated.ID == "" {
