@@ -240,6 +240,21 @@ func serve(df daemonFlags, stdout, stderr io.Writer, started func()) error {
 	if err := lifecycle.EnsureDataDir(paths); err != nil {
 		return err
 	}
+	lock, err := lifecycle.AcquireLock(paths.DataDir)
+	if errors.Is(err, lifecycle.ErrLockAlreadyHeld) {
+		return &cliExitError{
+			code: lifecycle.ExitCodeAlreadyOwned,
+			err:  fmt.Errorf("daemon already running for %s: %w", paths.DataDir, err),
+		}
+	} else if err != nil {
+		return err
+	}
+	defer lock.Unlock()
+	if df.remoteTokenFile != "" { // The last novad to have the lock may have changed it.
+		if tokens.Full, err = lifecycle.ReadToken(df.remoteTokenFile); err != nil {
+			return fmt.Errorf("read remote token: %w", err)
+		}
+	}
 	hostID, err := lifecycle.EnsureHostID(paths.DataDir)
 	if err != nil {
 		return fmt.Errorf("ensure host-id: %w", err)
@@ -268,6 +283,7 @@ func serve(df daemonFlags, stdout, stderr io.Writer, started func()) error {
 	srv, err := server.New(server.Config{
 		SandboxGitHub:          sandboxGitHub,
 		DataDir:                paths.DataDir,
+		SkipLock:               true, // has it above
 		ListenAddr:             listenAddr,
 		Version:                appVersion,
 		BuildID:                lifecycle.ExecutableBuildID(buildID),
@@ -285,12 +301,6 @@ func serve(df daemonFlags, stdout, stderr io.Writer, started func()) error {
 	}
 
 	if err := srv.Start(ctx); err != nil {
-		if errors.Is(err, lifecycle.ErrLockAlreadyHeld) {
-			return &cliExitError{
-				code: lifecycle.ExitCodeAlreadyOwned,
-				err:  fmt.Errorf("daemon already running for %s: %w", paths.DataDir, err),
-			}
-		}
 		return err
 	}
 	started()

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -74,7 +75,12 @@ func takeOver(ctx context.Context, dataDir, listenAddr, newTokenFile, tokenFile 
 		if !runsThisVersion(p.Pid) {
 			continue
 		}
-		switch askNovad(ctx, listenAddr, token) {
+		status := 0
+		// Another program could answer at an address that isn't this novad's.
+		if df, _ := isNovadOf(p.Pid, dataDir); portOf(df.listen) == portOf(listenAddr) {
+			status = askNovad(ctx, listenAddr, token)
+		}
+		switch status {
 		case http.StatusOK:
 			return true, lock, nil
 		case http.StatusUnauthorized, http.StatusForbidden:
@@ -85,7 +91,7 @@ func takeOver(ctx context.Context, dataDir, listenAddr, newTokenFile, tokenFile 
 	for _, p := range old {
 		// p is the process that was found, not a later one with the same ID.
 		// Only where Linux has no pidfds, that could change after this check.
-		if ok, _ := isNovadOf(p.Pid, dataDir); ok {
+		if _, ok := isNovadOf(p.Pid, dataDir); ok {
 			_ = p.Signal(syscall.SIGTERM) // If that fails, the lock isn't released.
 		}
 	}
@@ -93,7 +99,7 @@ func takeOver(ctx context.Context, dataDir, listenAddr, newTokenFile, tokenFile 
 	if err != nil {
 		return false, lock, fmt.Errorf("the old novad did not stop within %v, so no new one was started: %w", oldNovadStopTimeout, err)
 	}
-	_ = data.Unlock()
+	defer data.Unlock() // Whoever has it next reads the new token.
 	if err := lifecycle.WriteRemoteToken(tokenFile, token); err != nil {
 		return false, lock, err
 	}
@@ -111,12 +117,11 @@ func lockWithin(d time.Duration, dir string) (*lifecycle.InstanceLock, error) {
 
 // askNovad asks the novad at listenAddr for a ticket, from inside the machine
 // and without a proxy: only novad itself can accept or refuse the token then.
-// It returns the status of the answer, or 0 if there is none.
+// It returns the status of the answer, or 0 if there is none or no ticket.
 func askNovad(ctx context.Context, listenAddr, token string) int {
-	_, port, _ := net.SplitHostPort(listenAddr)
 	ctx, cancel := context.WithTimeout(ctx, askNovadTimeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://127.0.0.1:"+port+"/api/ws-ticket", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://127.0.0.1:"+portOf(listenAddr)+"/api/ws-ticket", nil)
 	if err != nil {
 		return 0
 	}
@@ -125,8 +130,17 @@ func askNovad(ctx context.Context, listenAddr, token string) int {
 	if err != nil {
 		return 0
 	}
-	resp.Body.Close()
+	defer resp.Body.Close()
+	var reply struct{ Ticket string }
+	if resp.StatusCode == http.StatusOK && (json.NewDecoder(resp.Body).Decode(&reply) != nil || reply.Ticket == "") {
+		return 0
+	}
 	return resp.StatusCode
+}
+
+func portOf(listenAddr string) string {
+	_, port, _ := net.SplitHostPort(listenAddr)
+	return port
 }
 
 // novadsOf returns the other novads that serve dataDir, without the ones that
@@ -139,11 +153,11 @@ func novadsOf(dataDir string) (found []*os.Process, err error) {
 		if err != nil || pid == os.Getpid() {
 			continue
 		}
-		if ok, _ := isNovadOf(pid, dataDir); !ok {
+		if _, ok := isNovadOf(pid, dataDir); !ok {
 			continue
 		}
 		p, _ := os.FindProcess(pid)
-		if ok, takesOver := isNovadOf(pid, dataDir); ok && (!takesOver || pid == holder) { // now it is surely p
+		if df, ok := isNovadOf(pid, dataDir); ok && (df.newTokenFile == "" || pid == holder) { // now it is surely p
 			found = append(found, p)
 		}
 	}
@@ -152,18 +166,18 @@ func novadsOf(dataDir string) (found []*os.Process, err error) {
 
 // isNovadOf reads the arguments as novad does. A process that has ended, but
 // that nobody has waited for, has none.
-func isNovadOf(pid int, dataDir string) (ok, takesOver bool) {
+func isNovadOf(pid int, dataDir string) (df daemonFlags, ok bool) {
 	exe, _ := os.Readlink(fmt.Sprintf("/proc/%d/exe", pid)) // ends in " (deleted)" after an update
 	raw, _ := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))
 	args := strings.Split(strings.TrimSuffix(string(raw), "\x00"), "\x00")[1:]
 	if !strings.HasPrefix(filepath.Base(exe), "novad") || len(args) == 0 {
-		return false, false
+		return df, false
 	}
 	if args[0] == "daemon" {
 		args = args[1:]
 	}
 	df, err := parseDaemonFlags(args, io.Discard, io.Discard)
-	return err == nil && df.dataDir != "" && filepath.Clean(df.dataDir) == filepath.Clean(dataDir), df.newTokenFile != ""
+	return df, err == nil && df.dataDir != "" && filepath.Clean(df.dataDir) == filepath.Clean(dataDir)
 }
 
 func runsThisVersion(pid int) bool {

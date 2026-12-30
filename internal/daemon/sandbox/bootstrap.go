@@ -1111,10 +1111,13 @@ func waitForNovadHealth(
 			lastErr = mergeProbeErr(deadlineCtx, lastErr, err)
 		} else {
 			res, err := adapter.Exec(deadlineCtx, creds, sandboxID, protocol.SandboxExecParams{
+				// novad runs with the token in this file. "[" is no program, so
+				// no arguments show it.
 				Command: fmt.Sprintf(
-					`curl -fsS http://127.0.0.1:%d/healthz 2>/dev/null || wget -qO- http://127.0.0.1:%d/healthz`,
-					port, port,
+					`[ "$(cat %s/remote-token)" = "$%s" ] && { curl -fsS http://127.0.0.1:%d/healthz 2>/dev/null || wget -qO- http://127.0.0.1:%d/healthz; }`,
+					remoteNovadData, lifecycle.EnvRemoteToken, port, port,
 				),
+				Env:            map[string]string{lifecycle.EnvRemoteToken: remoteToken},
 				TimeoutSeconds: 5,
 			})
 			if err == nil && res.ExitCode == 0 && healthBodyReady([]byte(res.Stdout)) {

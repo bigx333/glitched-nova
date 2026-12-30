@@ -3501,6 +3501,48 @@ func TestBootstrapReportsWhyNoNovadStarted(t *testing.T) {
 	}
 }
 
+// Without an address for HTTP, the check runs on the machine: another start can
+// have replaced the novad, and its token, in the meantime.
+func TestHealthInsideTheSandboxNeedsTheToken(t *testing.T) {
+	origInterval, origTimeout := BootstrapPollInterval, BootstrapHealthTimeout
+	BootstrapPollInterval, BootstrapHealthTimeout = 10*time.Millisecond, 200*time.Millisecond
+	t.Cleanup(func() { BootstrapPollInterval, BootstrapHealthTimeout = origInterval, origTimeout })
+	home := t.TempDir()
+	testscript.Write(t, filepath.Join(home, "curl"), "#!/bin/sh\necho '{\"ok\":true}'\n")
+	if err := lifecycle.WriteRemoteToken(filepath.Join(home, ".glitched-nova", "remote-token"), "active-token"); err != nil {
+		t.Fatal(err)
+	}
+	for token, ok := range map[string]bool{"active-token": true, "replaced-token": false} {
+		shell := &localShellAdapter{home: home}
+		err := waitForNovadHealth(t.Context(), shell, nil, "bx", EndpointInfo{Transport: EndpointSSHTunnel}, 1, token)
+		if (err == nil) != ok {
+			t.Errorf("%s: %v", token, err)
+		}
+		if err != nil && strings.Contains(err.Error(), "-token") || strings.Contains(shell.commands, token) {
+			t.Errorf("the token is in the error %v or in %s", err, shell.commands)
+		}
+	}
+}
+
+type localShellAdapter struct {
+	Adapter
+	home, commands string
+}
+
+func (a *localShellAdapter) Exec(ctx context.Context, _ map[string]string, _ string, p protocol.SandboxExecParams) (protocol.SandboxExecResult, error) {
+	a.commands += p.Command + "\n"
+	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", p.Command)
+	cmd.Env = []string{"HOME=" + a.home, "PATH=" + a.home + ":/usr/bin:/bin"}
+	for k, v := range p.Env {
+		cmd.Env = append(cmd.Env, k+"="+v)
+	}
+	out, err := cmd.Output()
+	if err != nil {
+		return protocol.SandboxExecResult{ExitCode: 1}, nil
+	}
+	return protocol.SandboxExecResult{Stdout: string(out)}, nil
+}
+
 type unclearProbeAdapter struct {
 	*mockBootstrapAdapter
 	res protocol.SandboxExecResult

@@ -2,16 +2,19 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"fmt"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -51,7 +54,10 @@ func actAsNovad(as string) {
 			panic(err)
 		}
 	}
-	ln, err := net.Listen("tcp", df.listen)
+	if df.remoteTokenEnv == "NO_LISTENER" {
+		df.listen = ""
+	}
+	ln, err := net.Listen("tcp", cmp.Or(df.listen, "127.0.0.1:0"))
 	if err != nil {
 		panic(err)
 	}
@@ -66,6 +72,9 @@ func actAsNovad(as string) {
 			return
 		}
 		w.WriteHeader(status)
+		if status == http.StatusOK {
+			_, _ = w.Write([]byte(`{"ticket":"t"}`))
+		}
 	}))
 	fmt.Println("up")
 	<-stop
@@ -219,6 +228,99 @@ func TestTakeOver(t *testing.T) {
 				t.Error("the shell was stopped")
 			}
 		})
+	}
+}
+
+// Only the novad that was found can say something about itself.
+func TestTakeOverDoesNotAskAnotherProgram(t *testing.T) {
+	exe, _ := needsProc(t)
+	for _, tc := range []struct{ name, listen, reply string }{
+		{"refuses on another port", "127.0.0.1:0", "401 "},
+		{"gives a ticket on another port", "127.0.0.1:0", `200 {"ticket":"t"}`},
+		{"no address", "", "401 "},
+		{"no ticket", "same", `200 {"ok":true}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				status, body, _ := strings.Cut(tc.reply, " ")
+				n, _ := strconv.Atoi(status)
+				w.WriteHeader(n)
+				_, _ = w.Write([]byte(body))
+			}))
+			defer srv.Close()
+			dir, addr := filepath.Join(t.TempDir(), "data"), srv.Listener.Addr().String()
+			staged, active := filepath.Join(dir, "novad-starts", "1"), filepath.Join(dir, "remote-token")
+			for file, tok := range map[string]string{active: "old", staged: "new"} {
+				if err := lifecycle.WriteRemoteToken(file, tok); err != nil {
+					t.Fatal(err)
+				}
+			}
+			args := []string{"daemon", "--data-dir", dir}
+			if tc.listen == "same" {
+				// It says so, and the fake one must not take the port itself.
+				args = append(args, "--listen", addr, "--remote-token-env", "NO_LISTENER")
+			} else if tc.listen != "" {
+				args = append(args, "--listen", tc.listen)
+			}
+			old := startNovad(t, exe, "401 old", args...)
+			kept, lock, err := takeOver(t.Context(), dir, addr, staged, active)
+			_ = lock.Unlock()
+			if kept || err == nil || !strings.Contains(err.Error(), "running but doesn't answer") {
+				t.Errorf("kept %v, error %v", kept, err)
+			}
+			if err := old.Process.Signal(syscall.Signal(0)); err != nil {
+				t.Errorf("the novad was stopped: %v", err)
+			}
+			if held, pid, _ := lifecycle.IsLockHeld(dir); !held || pid != old.Process.Pid {
+				t.Error("the novad was stopped")
+			}
+			if got, _ := lifecycle.ReadToken(active); got != "old" {
+				t.Errorf("the active token is %q", got)
+			}
+		})
+	}
+}
+
+// An ordinary start can wait for the lock while a take-over changes the token.
+func TestDaemonReadsItsTokenOnceItHasTheLock(t *testing.T) {
+	exe, _ := needsProc(t)
+	dir, addr := filepath.Join(t.TempDir(), "data"), freeAddr(t)
+	active := filepath.Join(dir, "remote-token")
+	if err := lifecycle.WriteRemoteToken(active, "old"); err != nil {
+		t.Fatal(err)
+	}
+	lock, err := lifecycle.AcquireLock(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(exe, "daemon", "--data-dir", dir, "--listen", addr, "--remote-token-file", active)
+	cmd.Env = append(os.Environ(), envTestNovad+"=real")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+	until := func(what string, ok func() bool) {
+		t.Helper()
+		for deadline := time.Now().Add(30 * time.Second); !ok(); time.Sleep(5 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatal(what)
+			}
+		}
+	}
+	until("it never waited for the lock", func() bool {
+		fds, _ := filepath.Glob(fmt.Sprintf("/proc/%d/fd/*", cmd.Process.Pid))
+		return slices.ContainsFunc(fds, func(fd string) bool {
+			file, _ := os.Readlink(fd)
+			return filepath.Base(file) == lifecycle.LockFileName
+		})
+	})
+	if err := lifecycle.WriteRemoteToken(active, "new"); err != nil {
+		t.Fatal(err)
+	}
+	_ = lock.Unlock()
+	until("it doesn't listen", func() bool { return askNovad(t.Context(), addr, "any") == http.StatusUnauthorized })
+	if status := askNovad(t.Context(), addr, "new"); status != http.StatusOK {
+		t.Errorf("the token in the file gets status %d", status)
 	}
 }
 
