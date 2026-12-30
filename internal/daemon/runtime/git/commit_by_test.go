@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"glitched-nova/internal/daemon/gittest"
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/sandboxgithub"
 )
@@ -16,14 +17,7 @@ import (
 // empty.
 func bareIdentity(t *testing.T) (r *Runner, dir, home string) {
 	t.Helper()
-	home, dir = t.TempDir(), t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "xdg"))
-	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
-	for _, k := range []string{"GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL", "EMAIL"} {
-		t.Setenv(k, "")
-		os.Unsetenv(k)
-	}
+	home, dir = gittest.NoIdentity(t), t.TempDir()
 	r = NewRunner()
 	gitIn(t, dir, "init", "-b", "main")
 	return r, dir, home
