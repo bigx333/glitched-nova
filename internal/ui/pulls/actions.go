@@ -308,7 +308,7 @@ func (m *State) Create(st *state.AppState, done func(prID string)) {
 	var created protocol.PullRequest
 	var refreshed protocol.PRListResult
 	var refreshedOK bool
-	m.sending.RunOnHub(st, "create", func(ctx context.Context, hub state.Backend) error {
+	m.send(st, "create", func(ctx context.Context, hub state.Backend) error {
 		if err := hub.Call(ctx, protocol.MethodPRCreate, params, &created); err != nil {
 			return err
 		}
@@ -317,6 +317,9 @@ func (m *State) Create(st *state.AppState, done func(prID string)) {
 			refreshedOK = true
 		}
 		return nil
+	}, func() {
+		clearSent(m.NewTitle, title)
+		clearSent(m.NewBody, strings.TrimSpace(params.Body))
 	}, func(err error) {
 		if err != nil {
 			st.PushToast(state.ToastError, "Create PR failed", err.Error())
@@ -330,8 +333,6 @@ func (m *State) Create(st *state.AppState, done func(prID string)) {
 				st.Pulls = append([]protocol.PullRequest{created}, st.Pulls...)
 			}
 		}
-		m.NewTitle.Set("")
-		m.NewBody.Set("")
 		done(created.ID)
 		st.Touch(state.DomainData)
 		st.PushToast(state.ToastSuccess, "Pull request created", cmp.Or(strings.TrimSpace(created.ID), title))

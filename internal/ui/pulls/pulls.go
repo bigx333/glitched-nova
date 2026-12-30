@@ -95,6 +95,12 @@ func (m *State) OnlyDrafts() *State {
 	return next
 }
 
+// GiveForm has next go on with the form for a new pull request.
+func (m *State) GiveForm(next *State) {
+	next.NewTitle, next.NewBody, next.NewHead, next.NewBase = m.NewTitle, m.NewBody, m.NewHead, m.NewBase
+	next.NewDraft, next.NewProject, next.autoBase = m.NewDraft, m.NewProject, m.autoBase
+}
+
 // call asks the hub on screen. What comes back after a switch to another one
 // is dropped.
 func call(st *state.AppState, work func(ctx context.Context, hub state.Backend) error, done func(err error)) {

@@ -230,6 +230,37 @@ func TestDraftsOfHubsWithTheSameIDs(t *testing.T) {
 	}
 }
 
+// The form for a new pull request stays with its hub too, until it is opened.
+func TestNewPullOfAnotherHub(t *testing.T) {
+	hub, st, sh, tt := pullsPhone(t)
+	a, projects := st.ActiveHub, st.Projects
+	b := a
+	b.ID = "hub-2"
+	use := func(h state.HubProfileView) *pullsUI {
+		st.ResetForHubSwitch()
+		st.ActiveHub, st.Projects = h, projects
+		st.Touch(state.DomainData, state.DomainConnection)
+		tt.Frame()
+		return perHub(sh, newPullsUI)
+	}
+	ps := perHub(sh, newPullsUI)
+	ps.ChooseNewProject(st, projects[0].ID)
+	ps.NewTitle.Set("Work offline")
+	ps.NewBody.Set("Why")
+	if on := use(b); on.NewTitle.Peek() != "" || on.NewProject.Peek() != "" {
+		t.Errorf("b has %q of %q", on.NewTitle.Peek(), on.NewProject.Peek())
+	}
+	on := use(a)
+	if on.NewTitle.Peek() != "Work offline" || on.NewBody.Peek() != "Why" || on.NewProject.Peek() != projects[0].ID {
+		t.Fatalf("a has %q, %q of %q", on.NewTitle.Peek(), on.NewBody.Peek(), on.NewProject.Peek())
+	}
+	hub.during = func() { use(b) }
+	on.Create(st, func(string) { t.Error("b opens a's pull request") })
+	if on := use(a); on.NewTitle.Peek() != "" || on.NewBody.Peek() != "" || on.Creating()() {
+		t.Errorf("a still has %q, %q", on.NewTitle.Peek(), on.NewBody.Peek())
+	}
+}
+
 // A commit that ends while the user looks at another hub is over when they are
 // back, and its message gone. One that fails keeps it, and says why.
 func TestCommitEndsOnAnotherHub(t *testing.T) {

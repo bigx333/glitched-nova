@@ -51,6 +51,7 @@ func (ps *pullsUI) sheetOpen() bool { return ps.review.Peek() || ps.chat.Peek() 
 func (ps *pullsUI) onlyDrafts() any {
 	next := newPullsUI()
 	next.State = ps.OnlyDrafts()
+	ps.GiveForm(next.State)
 	return next
 }
 
