@@ -24,6 +24,7 @@ func TestPagesKeepNothingOfAnotherHub(t *testing.T) {
 	for _, p := range phonePages {
 		t.Run(p.Key, func(t *testing.T) {
 			st, sh, tt := navPhone(t)
+			fillSettings(st)
 			tt.Resize(390, 6000) // all of it at once
 			if p.InThread {      // it goes, as its thread does
 				sh.openPage(p.Key, "n1")
@@ -40,7 +41,10 @@ func TestPagesKeepNothingOfAnotherHub(t *testing.T) {
 			advanceFrames(tt, 300*time.Millisecond)
 			before := shown(tt)
 			useAll(tt, sh, p.Key)
-			if p.Key != settingsPage("notifications") && slices.Equal(before, shown(tt)) {
+			// The first two have nothing that only the page keeps. The last
+			// button of the projects is Cancel: see TestIssueSyncFormIsOfOneHub.
+			unchanged := p.Key == settingsPage("notifications") || p.Key == settingsPage("usage") || p.Key == settingsPage("projects")
+			if !unchanged && slices.Equal(before, shown(tt)) {
 				t.Error("nothing on the page changed, so this shows nothing")
 			}
 
@@ -72,6 +76,29 @@ func TestPagesKeepNothingOfAnotherHub(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// The terms of a sync with GitHub are of the hub that was asked.
+func TestIssueSyncFormIsOfOneHub(t *testing.T) {
+	st, sh, tt := navPhone(t)
+	st.Backend = &phoneSyncHub{mockMobileBackend: &mockMobileBackend{}}
+	projects := slices.Clone(st.Projects)
+	sh.openPage(settingsPage("projects"), "")
+	tt.Frame()
+	tapByLabel(t, tt, "Sync issues with GitHub: "+projects[0].Name)
+	advanceFrames(tt, 300*time.Millisecond)
+	if !tt.HasText("Turn on and publish") {
+		t.Fatalf("no terms: %q", tt.Texts())
+	}
+	st.ResetForHubSwitch()
+	st.Projects = projects // The next hub has the same ones.
+	st.Touch(state.DomainConnection, state.DomainData)
+	tt.Frame()
+	sh.openPage(settingsPage("projects"), "")
+	advanceFrames(tt, 300*time.Millisecond)
+	if tt.HasText("Turn on and publish") || !tt.HasText(projects[0].Name) {
+		t.Fatalf("the terms of the last hub: %q", tt.Texts())
 	}
 }
 
