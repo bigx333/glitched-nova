@@ -192,6 +192,7 @@ func TestAMessageOutlivesTheStartOfItsCrew(t *testing.T) {
 func TestCaptainOnAVMHearsThatItsCrewFailedToStart(t *testing.T) {
 	ctx := t.Context()
 	f := newVMCaptainFixture(t, 1)
+	mate := f.start(t, crewParams("Mate"))
 	f.adapter.refusal = errors.New("out of paint")
 	res, err := f.agent.CaptainCrewStart(ctx, crewParams("Painter"))
 	if err != nil {
@@ -202,8 +203,8 @@ func TestCaptainOnAVMHearsThatItsCrewFailedToStart(t *testing.T) {
 	wantRefusal(t, "a notice", err, protocol.ErrCodePrecondition, "out of paint")
 
 	// It can have made the thread before it failed, and then left the link.
-	createOn(t, f.vms[0], protocol.ThreadCreateParams{ID: res.Thread.ID})
-	if err := f.hub.Store().SaveCrewLink(ctx, store.CrewLink{ThreadID: res.Thread.ID, HostID: f.kirk.HostID, CaptainID: f.kirk.ID, Title: "Painter", ByHub: true}); err != nil {
+	createOn(t, f.vms[1], protocol.ThreadCreateParams{ID: res.Thread.ID})
+	if err := f.hub.Store().SaveCrewLink(ctx, store.CrewLink{ThreadID: res.Thread.ID, HostID: mate.HostID, CaptainID: f.kirk.ID, Title: "Painter", ByHub: true}); err != nil {
 		t.Fatal(err)
 	}
 	title := "Red"
