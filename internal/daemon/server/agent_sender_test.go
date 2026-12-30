@@ -24,7 +24,7 @@ func TestAgentCantSendAsAnotherThread(t *testing.T) {
 			}
 			create := func(srv *server.Server, p protocol.ThreadCreateParams) protocol.Thread {
 				t.Helper()
-				p.ProviderID, p.ModelID, p.PermissionMode = provider.MockDriverID, "mock-fast", protocol.PermissionSupervised
+				p.ProviderID, p.ModelID, p.PermissionMode = provider.MockDriverID, "mock-fast", protocol.PermissionFullAccess
 				th, err := srv.Store().CreateThread(ctx, p)
 				if err != nil {
 					t.Fatal(err)
