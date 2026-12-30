@@ -1,6 +1,7 @@
 package mobile
 
 import (
+	"cmp"
 	"context"
 	"slices"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"glitched-nova/internal/ui/panes"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
+	"glitched-nova/internal/ui/thread"
 )
 
 // threadMenu is the sheet with what can be done to a thread. Holding its row
@@ -222,7 +224,14 @@ func moveToProjectPage(st *state.AppState, th protocol.Thread) *threadMenuPage {
 					st.MoveThreadToProject(run, th.ID, pr.ID, key, "", pr.DefaultBranch, nil)
 				}}
 			}
-			return &threadMenuPage{title: pr.Name, rows: []threadMenuRow{mode("worktree", "New worktree"), mode("checkout", "Current checkout")}}
+			rows := []threadMenuRow{mode("worktree", "New worktree"), mode("checkout", "Current checkout")}
+			host, _ := panes.ThreadFolder(st, th.ID)
+			for _, wt := range worktreesFor(st, protocol.ThreadCreateParams{HostID: host, ProjectID: pr.ID}) {
+				rows = append(rows, threadMenuRow{key: "wt-" + cmp.Or(wt.ID, wt.Path), title: thread.WorktreeShortName(wt), subtitle: cmp.Or(wt.Branch, wt.Path), icon: "arrow.triangle.branch", checked: th.WorktreePath == wt.Path, do: func() {
+					st.MoveThreadToProject(run, th.ID, pr.ID, "existing_worktree", wt.Path, wt.Branch, nil)
+				}})
+			}
+			return &threadMenuPage{title: pr.Name, rows: rows}
 		}})
 	}
 	pg.rows = append(pg.rows, threadMenuRow{key: "scratch", title: "Scratch (no project)", icon: "folder", checked: th.ProjectID == "", do: func() {

@@ -64,6 +64,7 @@ func threadWorkPhone(t *testing.T) (*workHub, *state.AppState, *Shell, *ui.Teste
 	git, st, sh, tt := workPhone(t)
 	hub := &workHub{gitHub: git, worktrees: st.Worktrees}
 	st.Backend = hub
+	hub.branches.Current = "main"
 	messagesLoaded(st, sh, "th-1")
 	st.UpdateThreadCopies("th-1", func(th *protocol.Thread) {
 		th.ProjectID, th.WorktreeMode, th.WorktreePath, th.Branch = "proj-1", "checkout", "", "main"
@@ -88,6 +89,7 @@ func TestPhoneSwitchesTheBranchOfAThread(t *testing.T) {
 		t.Fatalf("checked out %+v, texts %q", hub.checkedOut, tt.Texts())
 	}
 
+	hub.branches.Current = "topic"
 	hub.refuses = errors.New("local changes would be overwritten")
 	openWork(t, tt)
 	press(t, tt, "glitched-nova/old")
@@ -164,5 +166,54 @@ func TestPhoneSaysWhyThereAreNoBranches(t *testing.T) {
 	advanceFrames(tt, time.Second)
 	if hasAccess(tt, "Worktree and branch ") || tt.HasText("Work in") {
 		t.Errorf("a scratch chat has nothing to switch: %q", tt.Texts())
+	}
+}
+
+// Only the answer to the last question counts.
+func TestPhoneThreadWorkAsksGitAgain(t *testing.T) {
+	hub, st, sh, tt := threadWorkPhone(t)
+	u := perHub(sh, newThreadWorkUI)
+	folder := projectFolder{"hub-vps-1", "", "/srv/repos/capy-swarm"}
+	hub.during = func() {
+		hub.branches = protocol.GitBranchesResult{Current: "newer", Branches: []string{"newer"}}
+		u.ask(st, folder)
+	}
+	hub.branches = protocol.GitBranchesResult{Current: "older", Branches: []string{"older"}}
+	u.ask(st, folder)
+	advanceFrames(tt, time.Second)
+	if got := u.git.Peek(); got.asking || got.Branches.Current != "newer" {
+		t.Errorf("Git says %+v", got)
+	}
+}
+
+func TestPhoneThreadWorkWakesWithItsMachine(t *testing.T) {
+	hub, st, _, tt := threadWorkPhone(t)
+	st.Threads[0].HostID, st.Threads[0].WorktreePath = "host-boat-1", "/w/far"
+	st.Sandboxes[0].State = "stopped"
+	st.Touch(state.DomainThreads, state.DomainData)
+	advanceFrames(tt, time.Second)
+	hub.asked = nil
+	openWork(t, tt)
+	if len(hub.asked) != 0 || !tt.HasText("The machine is asleep, so its branches can't be listed.") {
+		t.Fatalf("asked %+v, texts %q", hub.asked, tt.Texts())
+	}
+	st.Sandboxes[0].State = "running"
+	st.Touch(state.DomainData)
+	advanceFrames(tt, time.Second)
+	if len(hub.asked) != 1 || hub.asked[0].HostID != "host-boat-1" || !hasAccess(tt, "main, default, selected") {
+		t.Errorf("asked %+v, texts %q", hub.asked, tt.Texts())
+	}
+}
+
+func TestThreadMenuMovesToAWorktreeOfAnotherProject(t *testing.T) {
+	hub, st, sh, tt := threadWorkPhone(t)
+	st.Projects = append(st.Projects, protocol.Project{ID: "proj-2", Name: "second", RootPath: "/srv/second"})
+	sh.openThreadMenu(st, "th-1")
+	advanceFrames(tt, time.Second)
+	pressRow(t, tt, "Move to Project")
+	press(t, tt, "second")
+	press(t, tt, "other, /w/other")
+	if len(hub.updated) != 1 || *hub.updated[0].ProjectID != "proj-2" || *hub.updated[0].WorktreePath != "/w/other" || *hub.updated[0].WorktreeMode != "existing_worktree" {
+		t.Errorf("sent %+v", hub.updated)
 	}
 }

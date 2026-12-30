@@ -187,15 +187,47 @@ func (s *AppState) makeCaptain(hub Backend, run RunCall, threadID, hostID, title
 	})
 }
 
-// SwitchBranch checks branch out in folder, which the thread works in. The hub's
-// Git refuses when that would overwrite uncommitted changes.
+// branchSwitch is what is on its way of the branch switches of a thread.
+type branchSwitch struct {
+	waiting int
+	stands  string // the branch that the thread is on if the rest is refused
+}
+
+// SwitchBranch checks branch out in folder, which the thread works in, and shows
+// it at once. The hub's Git refuses when that would overwrite uncommitted
+// changes.
 func (s *AppState) SwitchBranch(run RunCall, threadID, folder, branch string) {
-	s.TryThreadChange(run, threadID, "Could not switch to "+branch, func(th *protocol.Thread) { th.Branch = branch }, func(cur *protocol.Thread, tried, was protocol.Thread) {
-		if cur.Branch == tried.Branch {
-			cur.Branch = was.Branch
+	cur, ok := s.KnownThread(threadID)
+	if !ok {
+		return
+	}
+	hub, run := s.OnHub(run)
+	sw := s.branchSwitches[threadID]
+	if sw == nil {
+		sw = &branchSwitch{stands: cur.Branch}
+		if s.branchSwitches == nil {
+			s.branchSwitches = make(map[string]*branchSwitch)
 		}
-	}, func(ctx context.Context, hub Backend) error {
+		s.branchSwitches[threadID] = sw
+	}
+	sw.waiting++
+	s.UpdateThreadCopies(threadID, func(th *protocol.Thread) { th.Branch = branch })
+	run(threadActionTimeout, func(ctx context.Context) error {
 		return hub.Call(ctx, protocol.MethodGitCheckout, protocol.GitCheckoutParams{WorktreePath: folder, ThreadID: threadID, Branch: branch}, nil)
+	}, func(err error) {
+		if sw.waiting--; sw.waiting == 0 {
+			delete(s.branchSwitches, threadID)
+		}
+		if err == nil {
+			sw.stands = branch
+			return
+		}
+		s.UpdateThreadCopies(threadID, func(th *protocol.Thread) {
+			if th.Branch == branch {
+				th.Branch = sw.stands
+			}
+		})
+		s.PushToast(ToastError, "Could not switch to "+branch, err.Error())
 	})
 }
 
@@ -271,6 +303,9 @@ func (s *AppState) MoveThreadToProject(run RunCall, threadID, projectID, mode, w
 			}
 			if updated.Branch == "" && bb != "" {
 				updated.Branch = bb
+			}
+			if !updated.UpdatedAt.IsZero() && prev.UpdatedAt.After(updated.UpdatedAt) {
+				updated = *prev // It has changed again since.
 			}
 		}
 		s.UpsertThread(updated)

@@ -23,6 +23,7 @@ type threadWorkUI struct {
 	search *ui.Signal[string]
 	git    *ui.Signal[*threadGit] // replaced, never changed
 	thread string                 // that it was opened for
+	asked  int                    // counts the questions to Git; the last one counts
 }
 
 // threadGit is what Git says of the folder of a thread.
@@ -80,15 +81,17 @@ func (u *threadWorkUI) ask(st *state.AppState, folder projectFolder) {
 	}
 	git.asking = true
 	u.git.Set(&git)
+	u.asked++
+	question := u.asked
 	var answer thread.ProjectGit
 	runOnHubWithTimeout(st, 5*time.Second, func(ctx context.Context, hub state.Backend) error {
 		answer = thread.LookUpProjectGit(ctx, hub, folder.host, folder.root)
 		return nil
 	}, func(error) {
-		git := *u.git.Peek()
-		if git.folder != folder {
+		if question != u.asked {
 			return
 		}
+		git := *u.git.Peek()
 		git.asking = false
 		if answer.Known || answer.OneFolder || !git.Known {
 			git.ProjectGit = answer // Otherwise the last one is better than nothing.
@@ -100,15 +103,8 @@ func (u *threadWorkUI) ask(st *state.AppState, folder projectFolder) {
 // renderThreadWorkButton opens the sheet for the chat's thread.
 func renderThreadWorkButton(st *state.AppState, s *Shell, threadID string) {
 	workButton(func() string { return threadWorkPlace(st, threadID) }, func() {
-		w, ok := threadWorkOf(st, threadID)
-		if !ok {
-			return
-		}
 		u := perHub(s, newThreadWorkUI)
 		u.thread = threadID
-		if !w.asleep {
-			u.ask(st, w.folder)
-		}
 		u.search.Set("")
 		u.sheet.Set(true)
 	})
@@ -133,26 +129,25 @@ func renderThreadWorkSheet(st *state.AppState, s *Shell) {
 		}
 		return threadWorkOf(st, u.thread)
 	}
-	// It closes when another chat opens or the thread goes. When the thread moves
-	// meanwhile, Git is asked about its new folder.
-	ui.Watch(func() projectFolder {
+	// It closes when another chat opens or the thread goes. Git is asked when it
+	// opens, and again when the thread moves or switches, or its machine wakes.
+	type at struct {
+		open, gone, asleep bool
+		folder             projectFolder
+		branch             string
+	}
+	ui.Watch(func() at {
 		if !u.sheet.Get() {
-			return projectFolder{}
-		}
-		if w, ok := shown(); ok {
-			return w.folder
-		}
-		return projectFolder{hub: "gone"}
-	}, func(now, _ projectFolder) {
-		if !u.sheet.Peek() {
-			return
+			return at{}
 		}
 		w, ok := shown()
+		return at{true, !ok, w.asleep, w.folder, w.th.Branch}
+	}, func(now, _ at) {
 		switch {
-		case !ok:
+		case now.gone:
 			u.sheet.Set(false)
-		case !w.asleep && u.git.Peek().folder != now:
-			u.ask(st, now)
+		case now.open && !now.asleep:
+			u.ask(st, now.folder)
 		}
 	})
 	Sheet(u.sheet, SheetSpec{Detents: []float32{0.78}, Title: "Worktree and branch"}, func() {
@@ -189,6 +184,9 @@ func renderThreadWorkChoices(st *state.AppState, u *threadWorkUI, w threadWork, 
 		do(phoneRunCall(st))
 	}
 	current := cmp.Or(w.th.Branch, git.Branches.Current)
+	if git.Known && !git.asking {
+		current = cmp.Or(git.Branches.Current, current) // The roster of a Captain may lag behind.
+	}
 	branches := thread.BranchChoices(current, git.Branches)
 	note := func(b string) string {
 		if w.proj != nil && b == w.proj.DefaultBranch {
