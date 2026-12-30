@@ -179,7 +179,7 @@ func seed(hub, machine, repos string) {
 	}
 	must(c.MemorySave(ctx, protocol.MemorySaveParams{Scope: "user", File: "made-up.md", Title: "Made up", Body: "A fact."}))
 	must(c.AutomationCreate(ctx, protocol.AutomationCreateParams{Name: "Nightly", Prompt: "Nothing", CronExpr: "0 3 * * *", ProjectID: alpha.ID}))
-	captain := must(c.CaptainCreate(ctx, protocol.CaptainCreateParams{Title: "Kirk", ProjectID: alpha.ID, WorktreeMode: "scratch", ProviderID: "claude", ModelID: "claude-sonnet-5-6"}))
+	captain := must(c.CaptainCreate(ctx, protocol.CaptainCreateParams{Title: "Kirk", ProjectID: alpha.ID, WorktreeMode: "checkout", ProviderID: "claude", ModelID: "claude-sonnet-5-6"}))
 	say(c, captain.ID, "Hello Captain.")
 	crew(c, captain.ID, "seed", h.ID, alpha.ID, there.ID)
 	if failed {
