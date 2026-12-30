@@ -370,6 +370,49 @@ func pullScenes() []mobileScene {
 	return out
 }
 
+// memoryScenes are the Memory page and a topic on it.
+func memoryScenes() []mobileScene {
+	var out []mobileScene
+	for _, w := range []float32{320, galWidth, 430} {
+		scene := func(name, open string, then func(*mobileGallery)) {
+			out = append(out, mobileScene{name: fmt.Sprintf("memory-%s-%.0f", name, w), setup: func(g *mobileGallery) {
+				g.st.MemoryTopics = phoneTopics(g.tt.Now(), g.st.Projects[0].ID)
+				g.st.MemoryTopics[0].SourceThreadID = galChat
+				g.tt.Resize(w, galHeight)
+				g.sh.openPage(memoryPage, open)
+				g.settle()
+				if then != nil {
+					then(g)
+				}
+			}})
+		}
+		edit := func(g *mobileGallery) {
+			perHub(g.sh, newMemoryUI).Draft(g.st, g.st.MemoryTopics[0]).Title.Set("Go and MyGo coding style, changed")
+		}
+		scene("list", "", nil)
+		scene("list-all", "", func(g *mobileGallery) { perHub(g.sh, newMemoryUI).ShowForgotten.Set(true); edit(g); g.st.Notify() })
+		scene("topic", "m1", nil)
+		scene("topic-edited", "m1", edit)
+		scene("topic-end", "m1", func(g *mobileGallery) {
+			g.sh.scroll.ScrollTo(0, math.MaxFloat32)
+			g.settle()
+			g.sh.scroll.ScrollTo(0, math.MaxFloat32)
+		})
+		scene("topic-preview", "m1", func(g *mobileGallery) { _ = g.tt.Click("Preview") })
+		scene("new", "", func(g *mobileGallery) {
+			perHub(g.sh, newMemoryUI).ScopeFilter.Set(string(protocol.MemoryScopeProject))
+			_ = g.tt.Click("New topic")
+			g.settle()
+			g.sh.scroll.ScrollTo(0, math.MaxFloat32)
+		})
+		if w == galWidth {
+			scene("empty", "", func(g *mobileGallery) { g.st.MemoryTopics = nil })
+			scene("offline", "", func(g *mobileGallery) { g.st.Connection = state.ConnReconnecting })
+		}
+	}
+	return out
+}
+
 func openGalIssue(g *mobileGallery) {
 	g.sh.issues.open.Set("i0")
 	g.settle()
@@ -568,7 +611,7 @@ func attachmentScenes() []mobileScene {
 }
 
 func mobileGalleryScenes() []mobileScene {
-	return append(append(append(append(composerScenes(), threadMenuScenes()...), pullScenes()...), fileScenes()...), []mobileScene{
+	return append(append(append(append(append(composerScenes(), threadMenuScenes()...), pullScenes()...), fileScenes()...), memoryScenes()...), []mobileScene{
 		// Onboarding (no hub).
 		{name: "onboarding", fixture: galOnboarding},
 		{name: "onboarding-pair-error", fixture: galOnboarding, setup: func(g *mobileGallery) {

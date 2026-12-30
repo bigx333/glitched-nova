@@ -2,6 +2,7 @@ package pages
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -268,8 +269,8 @@ func (p *Pages) renderHubSettingsCard(st *state.AppState, q func() string, pal *
 	crewVMSig := prefIntSignal(st, func() int {
 		return slices.Index(crewVMPresets, st.Preferences.EffectiveCrewVMLimit())
 	})
-	cloneSig := prefStringSignal(st, func() string { return st.Preferences.CloneFolder })
-	wtSig := prefStringSignal(st, func() string { return st.Preferences.WorktreeFolder })
+	clone := newPrefDraft(st, func() string { return st.Preferences.CloneFolder })
+	worktree := newPrefDraft(st, func() string { return st.Preferences.WorktreeFolder })
 
 	setCard("set-dev-card", func() {
 		awakeTitle := "Keep awake while running"
@@ -347,32 +348,43 @@ func (p *Pages) renderHubSettingsCard(st *state.AppState, q func() string, pal *
 		)
 		renderSandboxGitHubRow(st, pal)
 		settingRowItem("dev-clone", "Clone folder", "Default folder for cloned repositories.", "clone folder directory", q, pal, func() {
-			setField(cloneSig).
+			setField(clone.Signal).
 				Placeholder(clonePlaceholder).
 				Key("set-dev-clone").
 				Style(style.Width(240))
 		})
 		settingRowItem("dev-wt", "Worktree folder", wtTitle, "worktree folder directory", q, pal, func() {
-			setField(wtSig).
+			setField(worktree.Signal).
 				Placeholder(wtPlaceholder).
 				Key("set-dev-wt").
 				Style(style.Width(220))
 			setAction("set-dev-save", theme.ButtonSecondary, "checkmark", "Save", func() {
-				st.Preferences.CloneFolder = cloneSig.Peek()
-				// The hub looks at the folder first, and may refuse it. Until it
-				// has taken it, no other switch may send it along.
-				next := st.Preferences
-				next.WorktreeFolder = strings.TrimSpace(wtSig.Peek())
-				st.SavePreferencesThen(next, func(err error) {
-					if err == nil {
-						st.Preferences.WorktreeFolder = next.WorktreeFolder
-						st.Touch(state.DomainData)
-						st.PushToast(state.ToastSuccess, "Saved", savedToast)
-					}
-				})
+				saveHubFolders(st, clone, worktree, savedToast)
 			})
 		})
 	})
+}
+
+// saveHubFolders saves both folders, and says so once the hub took them.
+func saveHubFolders(st *state.AppState, clone, worktree *prefDraft, savedToast string) {
+	st.Preferences.CloneFolder = clone.Peek()
+	st.Touch(state.DomainData)
+	said := func(err error) {
+		if err == nil {
+			st.PushToast(state.ToastSuccess, "Saved", savedToast)
+		}
+	}
+	if !worktree.edited() {
+		// Sending it could undo a change made in another app.
+		if worktree.onWay > 0 {
+			said = nil // the hub may still refuse it; its answer says how it went
+		}
+		st.SavePreferencesThen(st.Preferences, said)
+		return
+	}
+	var others error // told first: they are sent first
+	st.SavePreferencesThen(st.Preferences, func(err error) { others = err })
+	worktree.send(st.SaveWorktreeFolder, func(err error) { said(errors.Join(others, err)) })
 }
 
 func (p *Pages) renderSandboxProvidersCard(st *state.AppState, q func() string, pal *ui.Memo[theme.Palette]) {
