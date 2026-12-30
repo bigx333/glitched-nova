@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -14,7 +15,6 @@ import (
 	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/daemon/sandbox"
 	"glitched-nova/internal/daemon/server"
-	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
 )
 
@@ -725,23 +725,59 @@ func TestLateNewsKeepsNoRemovedMachine(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		news := make(chan error, 1)
+		var news sync.WaitGroup
 		if i > 0 { // The first time, the news is late for sure.
-			go func() { news <- h.hub.NoteGone(h.ctx, host) }()
+			news.Go(func() { h.hub.NoteSandboxGone(h.ctx, host) })
 		}
 		if err := h.hub.DropSandbox(h.ctx, host); err != nil {
 			t.Fatal(err)
 		}
+		news.Wait()
 		if i == 0 {
-			news <- h.hub.NoteGone(h.ctx, host)
-		}
-		if err := <-news; err != nil && !errors.Is(err, store.ErrNotFound) {
-			t.Fatal(err)
+			h.hub.NoteSandboxGone(h.ctx, host)
 		}
 		left, err := st.ListDeletedMachines(h.ctx)
-		if err != nil || len(left) != 0 || h.hub.KnownAsDeleted(host.ID) {
-			t.Fatalf("round %d: the removed machine is back: %+v, known %t, %v", i, left, h.hub.KnownAsDeleted(host.ID), err)
+		if err != nil || len(left) != 0 || h.hub.DeletedName(host.ID) != "" {
+			t.Fatalf("round %d: the removed machine is back: %+v, known %q, %v", i, left, h.hub.DeletedName(host.ID), err)
 		}
+	}
+}
+
+// Late news is about the machine it was asked for, not about another one that
+// has the sandbox by now. Of two about the same machine, the first counts.
+func TestNewsIsAboutOneMachine(t *testing.T) {
+	t.Parallel()
+	h := newLoginHub(t)
+	host, err := h.hub.Store().GetHost(h.ctx, h.hostID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := host
+	before.ID = "earlier"
+	h.hub.NoteSandboxGone(h.ctx, before)
+	if now, err := h.hub.Store().GetHost(h.ctx, h.hostID); err != nil || now.Sandbox.SandboxState != host.Sandbox.SandboxState || now.Status != host.Status {
+		t.Fatalf("the host that has the sandbox changed: %+v, %v", now, err)
+	}
+	if got := h.state(); got != sandbox.StateRunning || h.hub.DeletedName("earlier")+h.hub.DeletedName(h.hostID) != "" {
+		t.Fatalf("its sandbox is %q, deleted: %q, %q", got, h.hub.DeletedName("earlier"), h.hub.DeletedName(h.hostID))
+	}
+
+	h.hub.NoteSandboxGone(h.ctx, host)
+	host.Name = "second"
+	h.hub.NoteSandboxGone(h.ctx, host)
+	if got := h.hub.DeletedName(h.hostID); got != "blue-box" {
+		t.Errorf("deleted machine = %q", got)
+	}
+	if got := h.state(); got != sandbox.StateDeleted {
+		t.Errorf("state = %q", got)
+	}
+
+	// An interruption after the chats are gone leaves the machine to forget.
+	if err := h.hub.Store().DeleteKeptChats(h.ctx, h.hostID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.cli.HostForgetDeleted(h.ctx, h.hostID); err != nil || h.hub.DeletedName(h.hostID) != "" {
+		t.Errorf("forget again: %v, still deleted: %q", err, h.hub.DeletedName(h.hostID))
 	}
 }
 

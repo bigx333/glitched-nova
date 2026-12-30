@@ -4,13 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"sort"
 	"time"
 
 	"glitched-nova/internal/daemon/hosts"
 	"glitched-nova/internal/daemon/sandbox"
-	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
 )
 
@@ -78,6 +76,12 @@ func (s *Server) reconcileBoatState(ctx context.Context, h protocol.Host, listed
 		default:
 			return
 		}
+		if live.State == sandbox.StateDeleted {
+			if s.noteSandboxGone(ctx, h) {
+				state = live.State
+			}
+			return
+		}
 		stored.State, stored.LastError = live.State, live.LastError
 		updateBoatDetails(&stored, live)
 		saved, err := s.store.UpdateSandbox(ctx, stored)
@@ -92,11 +96,6 @@ func (s *Server) reconcileBoatState(ctx context.Context, h protocol.Host, listed
 		}
 		s.syncSandboxHostRecordWithCache(ctx, saved, nil, false, 0, false, cache)
 		state = saved.State
-		if state == sandbox.StateDeleted {
-			if err := s.keepDeletedMachine(ctx, h, true); err != nil && !errors.Is(err, store.ErrNotFound) {
-				slog.Error("keep the chats of a deleted sandbox", "err", err)
-			}
-		}
 		scope := protocol.HintScopes{HostID: h.ID}
 		s.engine.EmitHint(ctx, protocol.TableSandboxes, protocol.HintUpdate, id, scope)
 		s.engine.EmitHint(ctx, protocol.TableHosts, protocol.HintUpdate, h.ID, scope)

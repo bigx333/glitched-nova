@@ -99,10 +99,9 @@ func (s *Server) errIfMachineDeleted(hostID string) error {
 }
 
 // keepDeletedMachine records that the sandbox of h is gone and keeps its chats.
-// With ifListed, for news that can be late, it returns store.ErrNotFound if the
-// machine was removed meanwhile.
-func (s *Server) keepDeletedMachine(ctx context.Context, h protocol.Host, ifListed bool) error {
-	if _, known := s.deletedMachine(h.ID); known || h.ID == "" || h.Sandbox == nil {
+// For news, see KeepDeletedMachine of the store.
+func (s *Server) keepDeletedMachine(ctx context.Context, h protocol.Host, news bool) error {
+	if _, known := s.deletedMachine(h.ID); known && !news || h.ID == "" || h.Sandbox == nil {
 		return nil
 	}
 	s.storeSeenThreads(ctx, h)
@@ -114,14 +113,16 @@ func (s *Server) keepDeletedMachine(ctx context.Context, h protocol.Host, ifList
 		DeletedAt:  time.Now().UTC(),
 	}
 	s.deletedMu.Lock() // The record and the map change together.
-	err := s.store.SaveDeletedMachine(ctx, m, ifListed)
-	if err == nil {
-		s.store.CloseReplicas(h.ID, "")
+	added, err := s.store.KeepDeletedMachine(ctx, m, news)
+	if added {
 		s.deletedMachines[h.ID] = m
 	}
 	s.deletedMu.Unlock()
 	if err != nil {
 		return fmt.Errorf("record the deleted sandbox %q: %w", m.Name, err)
+	}
+	if !added {
+		return nil // Whoever recorded it does the rest.
 	}
 	if err := s.failWaiting(ctx, h.ID, "", "The machine was deleted or removed from Nova. This message was not sent."); err != nil {
 		slog.Error("messages waiting for a deleted sandbox", "host", h.ID, "err", err)
@@ -136,24 +137,21 @@ func (s *Server) keepDeletedMachine(ctx context.Context, h protocol.Host, ifList
 }
 
 // noteSandboxGone records what the provider said: the sandbox does not exist.
-func (s *Server) noteSandboxGone(ctx context.Context, h protocol.Host) {
+// It reports false if it could not, or the machine was removed meanwhile.
+func (s *Server) noteSandboxGone(ctx context.Context, h protocol.Host) bool {
 	if h.Sandbox == nil {
-		return
+		return false
 	}
-	if sb, err := s.store.GetSandbox(ctx, h.Sandbox.SandboxID); err == nil && sb.ProviderID == h.Sandbox.ProviderID {
-		sb.State = sandbox.StateDeleted
-		if saved, err := s.store.UpdateSandbox(ctx, sb); err == nil {
-			s.syncSandboxHostRecordWithCache(ctx, saved, nil, false, 0, false, nil)
+	if err := s.keepDeletedMachine(ctx, h, true); err != nil {
+		if !errors.Is(err, store.ErrNotFound) {
+			slog.Error("keep the chats of a deleted sandbox", "err", err)
 		}
-	}
-	if err := s.keepDeletedMachine(ctx, h, true); errors.Is(err, store.ErrNotFound) {
-		return // It was removed meanwhile.
-	} else if err != nil {
-		slog.Error("keep the chats of a deleted sandbox", "err", err)
+		return false
 	}
 	scope := protocol.HintScopes{HostID: h.ID}
 	s.engine.EmitHint(ctx, protocol.TableSandboxes, protocol.HintUpdate, h.Sandbox.SandboxID, scope)
 	s.engine.EmitHint(ctx, protocol.TableHosts, protocol.HintUpdate, h.ID, scope)
+	return true
 }
 
 // checkSandboxGone asks the provider whether the sandbox of h still exists.
@@ -478,7 +476,12 @@ func (s *Server) dropEmptyDeletedMachine(ctx context.Context, hostID string) {
 	s.engine.EmitHint(ctx, protocol.TableHosts, protocol.HintUpdate, hostID, protocol.HintScopes{HostID: hostID})
 }
 
+// forgetMarker forgets a deleted machine. The chats go first: if this is
+// interrupted, the machine is still listed and can be forgotten again.
 func (s *Server) forgetMarker(ctx context.Context, hostID string) error {
+	if err := s.store.DeleteKeptChats(ctx, hostID); err != nil {
+		return err
+	}
 	s.deletedMu.Lock()
 	defer s.deletedMu.Unlock()
 	err := s.store.ForgetDeletedMachine(ctx, hostID)

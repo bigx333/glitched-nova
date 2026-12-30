@@ -11,18 +11,42 @@ import (
 	"glitched-nova/internal/protocol"
 )
 
-// SaveDeletedMachine records that a sandbox is gone. The first record stays.
-// With ifListed it returns ErrNotFound if the machine has no host any more.
-func (s *Store) SaveDeletedMachine(ctx context.Context, m protocol.DeletedMachine, ifListed bool) error {
-	var check func(*sqlite.DB) error
-	if ifListed {
-		check = hasRow(ctx, `SELECT 1 FROM hosts WHERE `+hostOfSandbox, m.SandboxID, m.HostID, string(m.ProviderID))
-	}
-	return s.writeIf(ctx, check, sqlite.Statement{
-		SQL: `INSERT INTO deleted_machines (host_id, name, provider_id, sandbox_id, deleted_at)
-			VALUES (?, ?, ?, ?, ?) ON CONFLICT(host_id) DO NOTHING`,
-		Args: []any{m.HostID, m.Name, string(m.ProviderID), m.SandboxID, timeToInt64(m.DeletedAt)},
+// KeepDeletedMachine records that a machine is gone and ends the copying of its
+// chats, in one step. The first record stays: added is false for the next ones.
+// With news, which came from its provider and can be late, the host and the
+// sandbox become deleted too, and it returns ErrNotFound if that host is gone.
+func (s *Store) KeepDeletedMachine(ctx context.Context, m protocol.DeletedMachine, news bool) (added bool, err error) {
+	err = s.WithWriteLock(ctx, func(w *sqlite.DB) error {
+		stmts := []sqlite.Statement{{
+			SQL: `INSERT INTO deleted_machines (host_id, name, provider_id, sandbox_id, deleted_at)
+				VALUES (?, ?, ?, ?, ?) ON CONFLICT(host_id) DO NOTHING`,
+			Args: []any{m.HostID, m.Name, string(m.ProviderID), m.SandboxID, timeToInt64(m.DeletedAt)},
+		}}
+		if news {
+			args := []any{m.SandboxID, m.HostID, string(m.ProviderID)}
+			if err := hasRow(ctx, `SELECT 1 FROM hosts WHERE `+hostOfSandbox, args...)(w); err != nil {
+				return err
+			}
+			args = append(args, timeToInt64(nowUTC()))
+			stmts = append(stmts, sqlite.Statement{
+				SQL: `UPDATE hosts SET sandbox_json = json_set(sandbox_json, '$.sandboxState', 'deleted'), status = 'offline', updated_at = ?4,
+					last_error = CASE last_error WHEN '' THEN 'sandbox deleted on provider' ELSE last_error END WHERE ` + hostOfSandbox,
+				Args: args,
+			}, sqlite.Statement{
+				SQL: `UPDATE sandbox_instances SET state = 'deleted', last_error = '', updated_at = ?4
+					WHERE id = ?1 AND host_id IN ('', ?2) AND provider_id = ?3`,
+				Args: args,
+			})
+		}
+		results, err := w.Transaction(ctx, stmts)
+		if err != nil {
+			return err
+		}
+		added = results[0].Changes > 0
+		s.closeReplicas(m.HostID, "")
+		return nil
 	})
+	return added, err
 }
 
 // ListDeletedMachines returns the machines that are gone, newest first, with
@@ -50,9 +74,8 @@ func (s *Store) ListDeletedMachines(ctx context.Context) ([]protocol.DeletedMach
 	return out, nil
 }
 
-// ForgetDeletedMachine removes the record of a deleted machine and every chat
-// kept from it.
-func (s *Store) ForgetDeletedMachine(ctx context.Context, hostID string) error {
+// DeleteKeptChats removes every chat kept from a deleted machine.
+func (s *Store) DeleteKeptChats(ctx context.Context, hostID string) error {
 	rows, err := s.readQuery(ctx, `SELECT thread_id FROM remote_threads_replica WHERE host_id = ?`, hostID)
 	if err != nil {
 		return err
@@ -62,7 +85,12 @@ func (s *Store) ForgetDeletedMachine(ctx context.Context, hostID string) error {
 			return err
 		}
 	}
-	_, err = s.WriteTx(ctx, []sqlite.Statement{{SQL: `DELETE FROM deleted_machines WHERE host_id = ?`, Args: []any{hostID}}})
+	return nil
+}
+
+// ForgetDeletedMachine removes the record of a deleted machine.
+func (s *Store) ForgetDeletedMachine(ctx context.Context, hostID string) error {
+	_, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `DELETE FROM deleted_machines WHERE host_id = ?`, Args: []any{hostID}}})
 	return err
 }
 
@@ -72,6 +100,10 @@ func (s *Store) ForgetDeletedMachine(ctx context.Context, hostID string) error {
 func (s *Store) CloseReplicas(hostID, threadID string) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
+	s.closeReplicas(hostID, threadID)
+}
+
+func (s *Store) closeReplicas(hostID, threadID string) {
 	if s.closedReplicas == nil {
 		s.closedReplicas = make(map[[2]string]bool)
 	}

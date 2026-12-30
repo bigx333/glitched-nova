@@ -80,7 +80,7 @@ func TestOpenReplicasLetsVisualsIn(t *testing.T) {
 	if err := save("back"); !errors.Is(err, ErrNotFound) {
 		t.Errorf("a list from before the removal opened the copies: %v", err)
 	}
-	if err := s.SaveDeletedMachine(ctx, protocol.DeletedMachine{HostID: "host", DeletedAt: time.Now()}, false); err != nil {
+	if _, err := s.KeepDeletedMachine(ctx, protocol.DeletedMachine{HostID: "host", DeletedAt: time.Now()}, false); err != nil {
 		t.Fatal(err)
 	}
 	open(s.SandboxRemovals())
