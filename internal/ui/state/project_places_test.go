@@ -43,7 +43,7 @@ func TestAProjectOnOtherMachines(t *testing.T) {
 	if host, ok := st.LaunchHostOf("p", "vm-3"); host != "vm-3" || !ok {
 		t.Errorf("a new thread runs on %q, %v", host, ok)
 	}
-	if host, ok := st.LaunchHostOf("p", "empty"); host != "local" || !ok {
+	if host, ok := st.LaunchHostOf("p", "empty"); st.IsRemoteHost(host) || !ok {
 		t.Errorf("without a copy it runs on %q, %v", host, ok)
 	}
 

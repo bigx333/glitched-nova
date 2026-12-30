@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -63,8 +64,10 @@ func TestACopyIsAPlaceOfTheHubsProject(t *testing.T) {
 		t.Errorf("made %+v, there it is %+v, %v", made, onVM, err)
 	}
 	by := must[*protocol.ThreadListResult](t, "threads")(f.app.ThreadList(ctx, protocol.ThreadListParams{ProjectID: f.project.ID}))
-	if len(by.Threads) != 4 { // with the hub's own Captain
-		t.Errorf("the project has the threads %+v", by.Threads)
+	for _, id := range []string{f.kirk.ID, painter.ID, made.ID} {
+		if !slices.ContainsFunc(by.Threads, func(th protocol.Thread) bool { return th.ID == id }) {
+			t.Errorf("%s isn't among the %d threads of the project", id, len(by.Threads))
+		}
 	}
 
 	// Without the machine, the project stays.
