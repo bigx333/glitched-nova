@@ -359,7 +359,8 @@ func TestRemovalAfterAMoveStands(t *testing.T) {
 					t.Fatalf("the hub forgot the removal: %+v, %v", l, err)
 				}
 			}
-			if _, err := vm.WriteTx(ctx, []sqlite.Statement{{SQL: `DROP TRIGGER no_leave`}, {SQL: `DROP TRIGGER no_join`}}); err != nil {
+			// It must not get into the second crew on its way out either.
+			if _, err := vm.WriteTx(ctx, []sqlite.Statement{{SQL: `DROP TRIGGER no_leave`}}); err != nil {
 				t.Fatal(err)
 			}
 			eventually(t, 10*time.Second, func() bool {
