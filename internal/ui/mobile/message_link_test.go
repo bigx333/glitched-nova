@@ -344,7 +344,7 @@ func TestPhoneLinksInWhatOpens(t *testing.T) {
 		sh := NewShell()
 		messagesLoaded(st, sh, "th-1")
 		sh.openThread(st, "th-1")
-		tt := newPhoneTester(st, sh)
+		tt := newPhoneTester(t, st, sh)
 		wantNoTexts(t, tt, "Done so far")
 		tapByLabel(t, tt, tc.row)
 		advanceFrames(tt, 300*time.Millisecond)
