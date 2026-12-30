@@ -461,6 +461,7 @@ type AppState struct {
 	RateLimits          map[string]protocol.ProviderRateLimits
 	rateLimitsFetchedAt time.Time
 	rateLimitsFailedAt  time.Time
+	rateLimitsRefused   bool // for good: only a reload or a manual refresh asks again
 	// rateLimitClock times provider.rateLimits calls; nil is time.Now.
 	rateLimitClock     func() time.Time
 	rateLimitsLoading  bool

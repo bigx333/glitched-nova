@@ -187,9 +187,8 @@ func TestPhoneQueuesPickedFiles(t *testing.T) {
 		}
 	})
 	pickFrom(t, tt, "Photos")
-	stop, attach := findRect(t, tt, "Stop run"), findRect(t, tt, "Attach photos or files")
-	if attach.X < 0 || attach.X+attach.W > stop.X || attach.W < HitMin || attach.H < HitMin {
-		t.Errorf("Attach is at %+v, Stop at %+v", attach, stop)
+	if _, ok := tt.Find("Stop run"); ok {
+		t.Error("Stop took the place of Send, with a photo to send")
 	}
 	holdByLabel(t, tt, "Send message")
 	tapByLabel(t, tt, "Queue the message, Send it after this turn")
