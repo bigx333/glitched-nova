@@ -139,6 +139,9 @@ func (s *Server) startCrew(ctx context.Context, p protocol.CrewStartParams, capt
 		},
 		Crew: &protocol.LaunchCrew{ThreadID: "thr_" + uuid.NewString(), CaptainID: captain.ID, ParentThreadID: p.ParentThreadID, ShareWith: target.share.ID, OwnProject: ownProject, Project: project},
 	}
+	if rpcScopeFromContext(ctx) == protocol.ScopeAgent {
+		params.Crew.AskedBy = p.ParentThreadID
+	}
 	noRemote := func(name string) error {
 		return refuse(protocol.ErrCodePrecondition, "Project %q has no Git remote, so a new VM can't clone it. Add a remote first, or start the thread with worktree \"scratch\".", name)
 	}
@@ -875,7 +878,7 @@ func (s *Server) createCrewElsewhere(ctx context.Context, p protocol.LaunchStart
 	}
 	var res peerCrewResponse
 	err = s.callCrewHost(ctx, hostID, methodCrewPeer, hosts.AtSend(func(ctx context.Context) (any, error) {
-		// The Captain may have fewer rights now than when it asked.
+		// The Captain and who asked may have fewer rights by now.
 		now, err := s.captain(ctx, c.CaptainID)
 		if err != nil {
 			return nil, err
@@ -883,6 +886,17 @@ func (s *Server) createCrewElsewhere(ctx context.Context, p protocol.LaunchStart
 		ceiling, err := hosts.AccessOf(ctx, now, s.store.GetPreferences)
 		if err != nil {
 			return nil, err
+		}
+		if c.AskedBy != "" {
+			asker, err := s.store.GetThread(ctx, c.AskedBy)
+			if err != nil {
+				return nil, err
+			}
+			most, err := hosts.AccessOf(ctx, asker, s.store.GetPreferences)
+			if err != nil {
+				return nil, err
+			}
+			ceiling = lowerPermissionMode(ceiling, most)
 		}
 		create.Params.PermissionMode = ceiling
 		if !isUnsetMode(t.PermissionMode) {
