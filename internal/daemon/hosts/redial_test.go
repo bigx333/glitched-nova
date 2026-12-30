@@ -34,6 +34,8 @@ type route struct {
 	asked   atomic.Int32 // for the novad's identity
 	logins  atomic.Int32
 	legacy  atomic.Bool // Its novad doesn't say who it is.
+	// front sees each request first, and reports whether it answered that.
+	front atomic.Pointer[func(http.ResponseWriter, *http.Request) bool]
 }
 
 // loginHeader is one that a machine can be set up to take its token in.
@@ -71,6 +73,9 @@ func newRoute(t *testing.T, novad *server.Server, cookie, refuses string) *route
 		return err
 	}
 	r.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if front := r.front.Load(); front != nil && (*front)(w, req) {
+			return
+		}
 		if ctx.Err() != nil || req.Header.Get("Cookie") != cookie || req.Header.Get(refuses) != "" {
 			r.refused.Add(1)
 			http.Error(w, "the route is closed, or wants another cookie or login", http.StatusForbidden)
@@ -139,7 +144,8 @@ func newMovingBox(t *testing.T, legacy bool) *movingBox {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = b.mgr.Close() })
-	if _, err := b.mgr.AddHost(t.Context(), protocol.HostAddParams{ID: "box", Name: "Box", Kind: protocol.HostKindSandbox, Transport: protocol.HostTransportDirect, HTTPURL: b.old.URL}); err != nil {
+	if _, err := b.mgr.AddHost(t.Context(), protocol.HostAddParams{ID: "box", Name: "Box", Kind: protocol.HostKindSandbox, Transport: protocol.HostTransportDirect, HTTPURL: b.old.URL,
+		Sandbox: &protocol.HostSandboxMeta{ProviderID: protocol.SandboxProviderDocker, SandboxID: "box", SandboxState: "running"}}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := b.mgr.Connect(t.Context(), "box"); err != nil {
@@ -178,11 +184,11 @@ func (b *movingBox) wait(what string, done func() bool) {
 func (b *movingBox) connected() bool { return b.peer.State() == client.StateConnected }
 
 // refused waits until the machine shows that the hub doesn't follow it.
-func (b *movingBox) refused() {
+func (b *movingBox) refused(reason string) {
 	b.t.Helper()
 	b.wait("the reason why it stays away", func() bool {
 		h, err := b.mgr.GetHost(b.t.Context(), protocol.HostGetParams{ID: "box"})
-		return err == nil && h.Status == protocol.HostStatusOffline && strings.Contains(h.LastError, "address changed")
+		return err == nil && h.Status == protocol.HostStatusOffline && strings.Contains(h.LastError, reason)
 	})
 	if n := b.other.logins.Load() + b.now.logins.Load(); n != 0 || b.connected() {
 		b.t.Fatalf("%d logins at a new address", n)
@@ -195,7 +201,7 @@ func TestPeerReconnectsWhereItsHostIsNow(t *testing.T) {
 	b := newMovingBox(t, false)
 	// Another machine has the address for a while. It must not get a login,
 	// with the question who is there neither.
-	b.moveTo(b.other, nil, loginHeader, map[string]string{"Cookie": "at=other", "x-nova-token": "made-up", "authorization": "made-up", loginHeader: "made-up"})
+	b.moveTo(b.other, nil, loginHeader, map[string]string{"Cookie": "at=other", "x-nova-token": "made-up", "authorization": "Bearer " + b.token, loginHeader: "made-up"})
 	if health, err := b.mgr.ProbeHostHealth(t.Context(), "box"); err != nil || b.other.asked.Load() != 0 {
 		t.Errorf("the health of a connected machine is that of its new address: %+v, %v", health, err)
 	}
@@ -204,9 +210,7 @@ func TestPeerReconnectsWhereItsHostIsNow(t *testing.T) {
 	if _, err := b.mgr.ProbeHostHealth(t.Context(), "box"); !errors.Is(err, hosts.ErrHostIdentityMismatch) {
 		t.Errorf("the health of another machine at the address: %v", err)
 	}
-	if n := b.other.logins.Load(); n != 0 || b.connected() {
-		t.Fatalf("another machine at the address got %d logins", n)
-	}
+	b.refused(otherMachine)
 
 	b.moveTo(b.now, nil, "X-Nova-Token", map[string]string{"Cookie": "at=now"})
 	b.wait("the connection", b.connected)
@@ -228,14 +232,122 @@ func TestPeerReconnectsWhereItsHostIsNow(t *testing.T) {
 	}
 }
 
-// The right machine answers at the new HTTP address, but the login would go to
-// a WebSocket address of its own, where nobody was asked.
-func TestPeerKeepsItsLoginFromAnotherWebSocketServer(t *testing.T) {
+const (
+	otherMachine = "identity mismatch"
+	noIdentity   = "address or headers changed"
+)
+
+// The machine answers at one of its two new addresses only, but the token would
+// go to both: to one with the connection, to the other with files.
+func TestPeerKeepsItsLoginFromAnotherServer(t *testing.T) {
+	for _, tc := range []string{"other WebSocket server", "other HTTP server", "other path of one server"} {
+		t.Run(tc, func(t *testing.T) {
+			b := newMovingBox(t, false)
+			toOther := func(w http.ResponseWriter, req *http.Request) bool {
+				req.Header.Set("Cookie", "at=other")
+				return false
+			}
+			b.other.front.Store(&toOther)
+			paths := func(w http.ResponseWriter, req *http.Request) bool {
+				path, isOther := strings.CutPrefix(req.URL.Path, "/box-b")
+				req.URL.Path = strings.TrimPrefix(path, "/box-a")
+				if isOther {
+					b.other.Config.Handler.ServeHTTP(w, req)
+				}
+				return isOther
+			}
+			b.now.front.Store(&paths)
+			at, wsAt := b.now.URL, b.other.URL
+			switch tc {
+			case "other HTTP server":
+				at, wsAt = wsAt, at
+			case "other path of one server":
+				at, wsAt = b.now.URL+"/box-a", b.now.URL+"/box-b"
+			}
+			ws := "ws" + strings.TrimPrefix(wsAt, "http") + "/ws"
+			b.set(func() { b.headers, b.tokenHeader = map[string]string{"Cookie": "at=now"}, "X-Nova-Token" })
+			if _, err := b.mgr.UpdateHost(t.Context(), protocol.HostUpdateParams{ID: "box", HTTPURL: &at, WSURL: &ws}); err != nil {
+				t.Fatal(err)
+			}
+			b.old.close()
+			b.refused(otherMachine)
+		})
+	}
+}
+
+// The new address only passes the question who is there on to the machine.
+func TestPeerDoesNotTrustARedirectedIdentity(t *testing.T) {
 	b := newMovingBox(t, false)
-	ws := "ws" + strings.TrimPrefix(b.other.URL, "http") + "/ws"
-	b.moveTo(b.now, &ws, "X-Nova-Token", map[string]string{"Cookie": "at=now"})
+	real := newRoute(t, b.novad, "at=now", "")
+	var asked atomic.Int32
+	redirect := func(w http.ResponseWriter, req *http.Request) bool {
+		if req.URL.Path != "/healthz" {
+			return false
+		}
+		asked.Add(1)
+		http.Redirect(w, req, real.URL+"/healthz", http.StatusTemporaryRedirect)
+		return true
+	}
+	b.now.front.Store(&redirect)
+	b.moveTo(b.now, nil, "X-Nova-Token", map[string]string{"Cookie": "at=now"})
 	b.old.close()
-	b.refused()
+	b.wait("the question who is there", func() bool { return asked.Load() >= 2 })
+	if n := b.now.logins.Load(); n != 0 || b.connected() {
+		t.Errorf("%d logins at an address that redirects", n)
+	}
+}
+
+// The provider's cookie alone can choose the machine behind an address.
+func TestPeerOfAMachineWithoutIdentityKeepsItsHeaders(t *testing.T) {
+	b := newMovingBox(t, true)
+	b.other.legacy.Store(true)
+	byCookie := func(w http.ResponseWriter, req *http.Request) bool {
+		isOther := req.Header.Get("Cookie") == "at=other"
+		if isOther {
+			b.other.Config.Handler.ServeHTTP(w, req)
+		}
+		return isOther
+	}
+	b.old.front.Store(&byCookie)
+	b.set(func() { b.headers = map[string]string{"Cookie": "at=other"} })
+	if _, err := b.mgr.ProbeHostHealth(t.Context(), "box"); err != nil || b.other.asked.Load() != 0 {
+		t.Errorf("the health of a connected machine was asked with its new cookie: %v", err)
+	}
+	b.old.drop()
+	b.refused(noIdentity)
+	if _, _, _, err := b.mgr.VerifiedEndpoint(t.Context(), "box"); err == nil {
+		t.Error("another machine passes for the one that was connected")
+	}
+	if _, err := b.mgr.ProbeHostHealth(t.Context(), "box"); err == nil {
+		t.Error("the health of another machine passes for that of the one that was connected")
+	}
+	b.refused(noIdentity)
+}
+
+// A machine that said who it is has to say it at its new address too.
+func TestPeerRefusesAnAnswerWithoutTheIdentityItKnows(t *testing.T) {
+	b := newMovingBox(t, false)
+	b.now.legacy.Store(true)
+	b.moveTo(b.now, nil, "X-Nova-Token", map[string]string{"Cookie": "at=now"})
+	b.old.close()
+	b.refused(otherMachine)
+}
+
+// A gateway can want a login of its own in the header that novad doesn't use.
+func TestPeerPassesAGatewayWithItsOwnLogin(t *testing.T) {
+	b := newMovingBox(t, false)
+	gateway := func(w http.ResponseWriter, req *http.Request) bool {
+		if req.Header.Get("Authorization") != "Basic made-up" {
+			http.Error(w, "the gateway wants its login", http.StatusUnauthorized)
+			return true
+		}
+		req.Header.Del("Authorization")
+		return false
+	}
+	b.now.front.Store(&gateway)
+	b.moveTo(b.now, nil, "X-Nova-Token", map[string]string{"Cookie": "at=now", "Authorization": "Basic made-up"})
+	b.old.close()
+	b.wait("the connection", func() bool { return b.now.logins.Load() > 0 && b.connected() })
 }
 
 // A machine that never said who it is can only be known by its address.
@@ -246,7 +358,7 @@ func TestPeerOfAMachineWithoutIdentityStaysAtItsAddress(t *testing.T) {
 
 	b.moveTo(b.now, nil, "X-Nova-Token", map[string]string{"Cookie": "at=now"})
 	b.old.close()
-	b.refused()
+	b.refused(noIdentity)
 	if _, err := b.mgr.Connect(t.Context(), "box"); err != nil {
 		t.Errorf("connect by hand: %v", err)
 	}
