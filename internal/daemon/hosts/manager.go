@@ -186,6 +186,8 @@ func NewManager(cfg Config) (*Manager, error) {
 		tunnels = NewSSHTunnelManager()
 		ownsTunnels = true
 	}
+	reach := *httpCli
+	reach.Transport = tunnels.roundTripper(httpCli.Transport)
 	probeTimeout := cfg.ProbeTimeout
 	if probeTimeout <= 0 {
 		probeTimeout = defaultProbeTimeout
@@ -196,7 +198,7 @@ func NewManager(cfg Config) (*Manager, error) {
 		localHostID:     localID,
 		localHostName:   localName,
 		hostname:        hostname,
-		httpClient:      httpCli,
+		httpClient:      &reach,
 		sshTunnels:      tunnels,
 		ownsTunnels:     ownsTunnels,
 		probeTimeout:    probeTimeout,
@@ -208,6 +210,10 @@ func NewManager(cfg Config) (*Manager, error) {
 		hostLocks:       make(map[string]chan struct{}),
 	}, nil
 }
+
+// HTTPClient reaches the machines, those over SSH too: no other client may get an
+// address from VerifiedEndpoint or Config.SettleToken.
+func (m *Manager) HTTPClient() *http.Client { return m.httpClient }
 
 // LocalHostID returns the configured local daemon's persistent host ID.
 func (m *Manager) LocalHostID() string {
