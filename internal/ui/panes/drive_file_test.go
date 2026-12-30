@@ -307,4 +307,7 @@ func TestDriveFileShownAnewAfterASaveWithoutAnAnswer(t *testing.T) {
 	if tt.HasText("Modified") {
 		t.Errorf("counts as unsaved: %q", tt.Texts())
 	}
+	hub.set("plan.md", "newer")
+	moveThread(st, tt, "", "/wt/two") // reads it again, unless there is unsaved text
+	waitUntil(t, tt, "the newer version", func() bool { return buffer().String() == "newer" })
 }
