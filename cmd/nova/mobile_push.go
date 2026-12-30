@@ -54,8 +54,9 @@ type phonePush struct {
 	allowed   func() bool
 	// dial calls a saved hub that may not be the one in use.
 	dial func(hub string) (call pushCall, done func(), err error)
-	// asked hears of the threads whose questions a hub sent to this phone.
-	asked func(hub string, threads []string)
+	// asked hears of the threads whose questions a hub sent to this phone. saved is
+	// closed once the app has saved that.
+	asked func(hub string, threads []string) (saved <-chan struct{})
 	// problem hears why this phone can't take part, or "".
 	problem  func(string)
 	saveHubs func(map[string]pushHub)
@@ -121,15 +122,19 @@ func (p *phonePush) serve(n *phoneNotifier, m *MobileHubManager, b *clientBacken
 			}
 		})
 	}
-	p.asked = func(hub string, threads []string) {
+	p.asked = func(hub string, threads []string) <-chan struct{} {
+		saved := make(chan struct{})
 		if len(threads) == 0 {
-			return
+			close(saved)
+			return saved
 		}
 		n.dispatch(func() {
+			defer close(saved)
 			n.expect(hub, true, threads...)
 			// Some may have an answer by now.
 			b.askFor(protocol.HintEvent{Table: protocol.TableRuntimeRequests, Op: protocol.HintUpdate})
 		})
+		return saved
 	}
 }
 
@@ -183,7 +188,11 @@ func (p *phonePush) leave(ctx context.Context, hub string, call pushCall) error 
 	if err := call(ctx, protocol.MethodPushStatus, me, &status); err != nil {
 		return err
 	}
-	p.asked(hub, status.Asked)
+	select {
+	case <-p.asked(hub, status.Asked):
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 	return call(ctx, protocol.MethodPushUnregister, me, nil)
 }
 

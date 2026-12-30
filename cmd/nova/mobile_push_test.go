@@ -465,7 +465,11 @@ func newTestPush(hubs map[string]*fakePushHub, address *string) *phonePush {
 	p.register = func(context.Context) (string, error) { return *address, nil }
 	p.allowed = func() bool { return true }
 	p.dial = func(hub string) (pushCall, func(), error) { return hubs[hub].call, func() {}, nil }
-	p.asked = func(string, []string) {}
+	p.asked = func(string, []string) <-chan struct{} {
+		saved := make(chan struct{})
+		close(saved)
+		return saved
+	}
 	p.problem = func(string) {}
 	p.saveHubs = func(map[string]pushHub) {}
 	return p
@@ -524,6 +528,29 @@ func TestTheHubSaysWhetherItSends(t *testing.T) {
 	p.problem = func(s string) { why = s }
 	if p.step(t, visit); p.sends("a") || hub.address != "" || !strings.Contains(why, "started again") {
 		t.Errorf("another project: the hub has %q, and the app says %q", hub.address, why)
+	}
+}
+
+// Once the phone has left, the hub no longer knows what it sent.
+func TestTheAppSavesTheQuestionsBeforeItLeaves(t *testing.T) {
+	address := "one"
+	hub := &fakePushHub{project: "p"}
+	p := newTestPush(map[string]*fakePushHub{"a": hub}, &address)
+	p.step(t, func(w *pushWant) { *w = pushWant{link: &pushLink{"a", hub.call}, on: true, may: true} })
+	saving, saved := make(chan struct{}), make(chan struct{})
+	p.asked = func(string, []string) <-chan struct{} { close(saving); return saved }
+	left := make(chan error)
+	go func() { left <- p.leave(t.Context(), "a", hub.call) }()
+	<-saving
+	select {
+	case <-left:
+		t.Error("the app has left before it saved them")
+		return
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(saved)
+	if err := <-left; err != nil || hub.address != "" {
+		t.Errorf("the hub still has %q, %v", hub.address, err)
 	}
 }
 
