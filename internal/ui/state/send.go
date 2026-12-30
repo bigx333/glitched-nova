@@ -98,9 +98,9 @@ func (s *AppState) RetryWaiting(threadID, itemID string) {
 	}
 	s.QueuedMessages[threadID] = queue
 	s.Touch(DomainMessages, DomainData)
-	epoch, backend := s.HubEpoch(), s.PinHub()
-	s.RunBackend(20*time.Second, func(ctx context.Context) error {
-		return backend.Call(ctx, protocol.MethodMessageQueueNow, protocol.MessageQueueItemParams{ThreadID: threadID, ItemID: itemID}, nil)
+	epoch := s.HubEpoch()
+	s.RunAfterAccessPick(threadID, 20*time.Second, func(ctx context.Context, hub Backend) error {
+		return hub.Call(ctx, protocol.MethodMessageQueueNow, protocol.MessageQueueItemParams{ThreadID: threadID, ItemID: itemID}, nil)
 	}, func(err error) {
 		if err == nil || epoch != s.HubEpoch() {
 			return
@@ -137,16 +137,15 @@ func (s *AppState) SendQueuedNow(threadID string, qm protocol.QueuedMessage) {
 	})
 	s.Touch(DomainMessages)
 	epoch := s.HubEpoch()
-	backend := s.PinHub()
 	var queue protocol.MessageQueueListResult
-	s.RunBackend(s.MessageTimeout(threadID, 20*time.Second), func(ctx context.Context) error {
-		err := backend.Call(ctx, protocol.MethodMessageQueueNow, protocol.MessageQueueItemParams{
+	s.RunAfterAccessPick(threadID, s.MessageTimeout(threadID, 20*time.Second), func(ctx context.Context, hub Backend) error {
+		err := hub.Call(ctx, protocol.MethodMessageQueueNow, protocol.MessageQueueItemParams{
 			ThreadID: threadID,
 			ItemID:   qm.ID,
 		}, nil)
 		// QueueSendNow may have removed the item before dispatch failed.
 		if err != nil {
-			_ = backend.Call(ctx, protocol.MethodMessageQueueList, protocol.IDParams{ID: threadID}, &queue)
+			_ = hub.Call(ctx, protocol.MethodMessageQueueList, protocol.IDParams{ID: threadID}, &queue)
 		}
 		return err
 	}, func(err error) {
@@ -245,6 +244,7 @@ func IsSavedMessageID(id string) bool {
 
 // PostMessage shows a message at once, as sent or as queued, and sends it.
 // params.Delivery, "steer" or "queue", says how it reaches a running turn.
+// It names no access, but waits for a change of it that is under way.
 // If the hub doesn't take it, giveBack keeps it with the thread's unsent
 // messages.
 func (s *AppState) PostMessage(params protocol.MessageSendParams, atts []protocol.Attachment, isRunning, giveBack bool) {
@@ -323,17 +323,14 @@ func (s *AppState) postMessage(params protocol.MessageSendParams, atts []protoco
 		}
 	}
 
-	if th, ok := s.FindThread(threadID); ok && th != nil && th.Kind == protocol.ThreadKindCaptain {
-		// The composer doesn't show a Captain's access, so a message must not
-		// change it: the hub goes by what the Captain has.
-		params.PermissionMode = ""
-	}
+	// The hub goes by the access the thread has: what is shown here may be old.
+	params.PermissionMode = ""
 
-	epoch, hub, hubID := s.HubEpoch(), s.PinHub(), s.ActiveHub.ID
+	epoch, hubID := s.HubEpoch(), s.ActiveHub.ID
 	// The hub answers once the thread's host has the attachments.
 	timeout := s.MessageTimeout(threadID, 20*time.Second) + attachmentSendTime(atts)
 	var res protocol.MessageSendResult
-	s.RunBackend(timeout, func(ctx context.Context) (err error) {
+	s.RunAfterAccessPick(threadID, timeout, func(ctx context.Context, hub Backend) (err error) {
 		res, err = hub.SendMessage(ctx, params)
 		return err
 	}, func(err error) {

@@ -184,3 +184,78 @@ func TestThreadSpeedIgnoresTheComposersModel(t *testing.T) {
 		t.Errorf("%d changes sent, the thread is at %s", len(be.sent), th.Speed)
 	}
 }
+
+type accessHub struct {
+	heldBackend
+	sent chan protocol.MessageSendParams
+}
+
+func (b *accessHub) SendMessage(_ context.Context, p protocol.MessageSendParams) (protocol.MessageSendResult, error) {
+	b.sent <- p
+	return protocol.MessageSendResult{}, nil
+}
+
+// A message names no access, as what is shown may be older than another app's
+// change. It goes behind the user's own change, however the hub answers that.
+func TestMessageWaitsForAnAccessChange(t *testing.T) {
+	const full, asks, plan = protocol.PermissionFullAccess, protocol.PermissionSupervised, protocol.PermissionPlan
+	for name, answer := range map[string]error{"saved": nil, "refused": errors.New("refused"), "hub left": nil} {
+		t.Run(name, func(t *testing.T) {
+			be := &accessHub{heldBackend{asked: make(chan protocol.ThreadUpdateParams, 3), answer: make(chan error)}, make(chan protocol.MessageSendParams, 1)}
+			st := state.NewAppState(be)
+			applied := make(chan func(), 3)
+			st.SetAsyncDispatchForTest(func(fn func()) { applied <- fn })
+			st.UpsertThread(protocol.Thread{ID: "t", PermissionMode: full})
+			post := func() {
+				st.PostMessage(protocol.MessageSendParams{ThreadID: "t", Text: "hi", PermissionMode: full}, nil, false, true)
+			}
+			wantSent := func(when string) {
+				t.Helper()
+				select {
+				case p := <-be.sent:
+					if p.PermissionMode != "" {
+						t.Errorf("%s the message says %q", when, p.PermissionMode)
+					}
+				default:
+					t.Fatalf("%s the message was not sent", when)
+				}
+			}
+			post()
+			wantSent("before a change")
+			pick := func(p protocol.ThreadUpdateParams) {
+				p.ID = "t"
+				st.ChangeThreadSettings(p, func(func(*protocol.Thread)) {})
+			}
+			effort := protocol.EffortHigh
+			for _, mode := range []protocol.PermissionMode{plan, asks} {
+				pick(protocol.ThreadUpdateParams{PermissionMode: &mode})
+			}
+			pick(protocol.ThreadUpdateParams{Effort: &effort})
+			post()
+			if name == "hub left" {
+				<-be.asked
+				be.answer <- nil
+				st.ResetForHubSwitch()
+				(<-applied)()
+				wantSent("on another hub")
+				return
+			}
+			for range 2 {
+				if len(be.sent) != 0 {
+					t.Fatal("the message overtook the change")
+				}
+				<-be.asked
+				be.answer <- answer
+				(<-applied)()
+			}
+			wantSent("after the change") // It doesn't wait for the effort.
+			want := map[bool]protocol.PermissionMode{true: asks, false: full}[answer == nil]
+			if th, _ := st.FindThread("t"); th.PermissionMode != want || (answer != nil) != (len(st.Toasts) == 2) {
+				t.Errorf("shown %q with %d toasts", th.PermissionMode, len(st.Toasts))
+			}
+			<-be.asked
+			be.answer <- nil
+			(<-applied)()
+		})
+	}
+}

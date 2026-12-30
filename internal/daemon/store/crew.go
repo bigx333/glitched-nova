@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"time"
@@ -70,22 +71,51 @@ func (s *Store) SaveCrewLink(ctx context.Context, l CrewLink) error {
 	return err
 }
 
-// AddCrewLink stores a link unless the thread has one, on whatever machine.
+// PlaceCrewLink stores a link unless the thread has one, on whatever machine. It
+// returns the link that stands, and whether it is this one.
+func (s *Store) PlaceCrewLink(ctx context.Context, l CrewLink) (there CrewLink, placed bool, err error) {
+	if l.ThreadID == "" || l.HostID == "" || l.CaptainID == "" {
+		return CrewLink{}, false, ErrInvalidInput
+	}
+	err = s.WithWriteLock(ctx, func(writer *sqlite.DB) error {
+		rows, err := writer.Query(ctx, selectCrewLinks+`WHERE thread_id = ?`, l.ThreadID)
+		if err != nil {
+			return err
+		}
+		if links := scanCrewLinks(rows); len(links) > 0 {
+			there = links[0]
+			return nil
+		}
+		there, placed = l, true
+		_, err = writer.Transaction(ctx, []sqlite.Statement{{
+			SQL: `INSERT INTO crew_links (thread_id, host_id, captain_id, parent_thread_id, title, starting, archived, leaving, by_hub, created_at)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			Args: []any{l.ThreadID, l.HostID, l.CaptainID, l.ParentThreadID, l.Title, boolToInt(l.Starting), boolToInt(l.Archived), boolToInt(l.Leaving), boolToInt(l.ByHub), nowUTC().UnixNano()},
+		}})
+		return err
+	})
+	return there, placed && err == nil, err
+}
+
+// AddCrewLink is PlaceCrewLink for a thread that its machine told of.
 func (s *Store) AddCrewLink(ctx context.Context, l CrewLink) error {
-	_, err := s.WriteTx(ctx, []sqlite.Statement{{
-		SQL: `INSERT OR IGNORE INTO crew_links (thread_id, host_id, captain_id, parent_thread_id, title, archived, created_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		Args: []any{l.ThreadID, l.HostID, l.CaptainID, l.ParentThreadID, l.Title, boolToInt(l.Archived), nowUTC().UnixNano()},
-	}})
+	l.Starting, l.Leaving, l.ByHub = false, false, false
+	_, _, err := s.PlaceCrewLink(ctx, l)
 	return err
 }
 
+const selectCrewLinks = `SELECT thread_id, host_id, captain_id, parent_thread_id, title, starting, archived, leaving, created_at, by_hub
+		FROM crew_links `
+
 func (s *Store) crewLinks(ctx context.Context, where string, args ...any) ([]CrewLink, error) {
-	rows, err := s.readQuery(ctx, `SELECT thread_id, host_id, captain_id, parent_thread_id, title, starting, archived, leaving, created_at, by_hub
-		FROM crew_links `+where+` ORDER BY created_at, thread_id`, args...)
+	rows, err := s.readQuery(ctx, selectCrewLinks+where+` ORDER BY created_at, thread_id`, args...)
 	if err != nil {
 		return nil, err
 	}
+	return scanCrewLinks(rows), nil
+}
+
+func scanCrewLinks(rows sqlite.Rows) []CrewLink {
 	out := make([]CrewLink, 0, len(rows.Values))
 	for _, r := range rows.Values {
 		l := CrewLink{ThreadID: asString(r[0]), HostID: asString(r[1]), CaptainID: asString(r[2]), ParentThreadID: asString(r[3]),
@@ -95,7 +125,7 @@ func (s *Store) crewLinks(ctx context.Context, where string, args ...any) ([]Cre
 		}
 		out = append(out, l)
 	}
-	return out, nil
+	return out
 }
 
 // CrewLinks returns the links of all crew that run on other machines.
@@ -349,6 +379,23 @@ func (s *Store) UpdateRemoteCaptain(ctx context.Context, hostID string, c Captai
 func (s *Store) SetRemoteCaptainMode(ctx context.Context, captainID string, mode protocol.PermissionMode) error {
 	_, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE remote_captains SET permission_mode = ? WHERE captain_id = ?`, Args: []any{string(mode), captainID}}})
 	return err
+}
+
+// LowerRemoteCaptainMode lowers what a Captain that is known may do to mode. If
+// it may do less already, that stays.
+func (s *Store) LowerRemoteCaptainMode(ctx context.Context, captainID string, mode protocol.PermissionMode) error {
+	return s.WithWriteLock(ctx, func(writer *sqlite.DB) error {
+		rows, err := writer.Query(ctx, `SELECT permission_mode FROM remote_captains WHERE captain_id = ?`, captainID)
+		if err != nil || len(rows.Values) == 0 {
+			return err
+		}
+		now := cmp.Or(protocol.PermissionMode(asString(rows.Values[0][0])), protocol.PermissionFullAccess) // As before a choice.
+		if !mode.AllowsLess(now) {
+			return nil
+		}
+		_, err = writer.Transaction(ctx, []sqlite.Statement{{SQL: `UPDATE remote_captains SET permission_mode = ? WHERE captain_id = ?`, Args: []any{string(mode), captainID}}})
+		return err
+	})
 }
 
 // RemoteCaptainMade notes that a Captain's machine has made it.

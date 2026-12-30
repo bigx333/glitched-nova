@@ -218,6 +218,11 @@ func TestRightsOutliveTheRest(t *testing.T) {
 		if r.look(2 * time.Hour) {
 			t.Fatal("its process is still there")
 		}
+		if mode != "" {
+			if _, err := r.st.UpdateThread(t.Context(), protocol.ThreadUpdateParams{ID: r.th.ID, PermissionMode: &mode}); err != nil {
+				t.Fatal(err)
+			}
+		}
 		r.say("go on", mode, 2)
 		if got := r.newest().Request().Rights; !reflect.DeepEqual(got, want) {
 			t.Errorf("in mode %q it has %+v, want %+v", mode, got, want)
