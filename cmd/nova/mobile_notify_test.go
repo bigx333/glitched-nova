@@ -149,7 +149,7 @@ func TestPhoneRemovesAnsweredRequests(t *testing.T) {
 			t.Fatalf("nothing came, want %+v", want)
 		}
 	}
-	list := func() { b.tellOfNewRequests(st, nil, false) }
+	list := func() { b.tellOfNewRequests(st, nil, nil) }
 	idA, idB := f.n.link("a"), f.n.link("b")
 
 	set("a", "1", protocol.RequestStatusPending)
@@ -161,6 +161,10 @@ func TestPhoneRemovesAnsweredRequests(t *testing.T) {
 	set("a", "1", protocol.RequestStatusResolved)
 	list()
 	next(phoneNote{id: idA})
+	if len(f.open) != 2 {
+		t.Fatalf("saved %v before it was sure to be gone", f.open)
+	}
+	f.runUI()
 	if len(f.open) != 1 || f.open[idB] != "b/1" {
 		t.Fatalf("saved %v", f.open)
 	}
@@ -174,17 +178,39 @@ func TestPhoneRemovesAnsweredRequests(t *testing.T) {
 	// The app starts again, first on another hub.
 	f.n.open = map[string]string{idA: "a/2", idB: "b/2"}
 	set("b", "2", protocol.RequestStatusPending)
+	delete(st.ActiveRequests, "a")
 	st.ActiveHub.ID = "hub-2"
-	f.n.forgetAnswered()
+	f.n.forgetAnswered(func(string) bool { return true })
 	st.ActiveHub.ID = "hub-1"
-	f.n.forgetAnswered()
+	// The hub couldn't ask the machine of a, or only one thread was listed.
+	st.Hosts = []protocol.Host{{ID: "box", Status: protocol.HostStatusOnline}}
+	st.Threads[0].HostID = "box"
+	list()
+	snapshot := func(failed ...string) {
+		f.n.forgetAnswered(func(threadID string) bool { return st.RequestsListed(threadID, failed) })
+	}
+	snapshot("box")
+	threads := st.Threads
+	st.Threads = nil // Not known yet.
+	snapshot("box")
+	st.Threads = threads
+	if <-f.n.posted; len(f.notes) != 0 {
+		t.Fatalf("removed %+v, which may still be open", <-f.notes)
+	}
+	snapshot("other")
 	next(phoneNote{id: idA})
-	if <-f.n.posted; len(f.notes) != 0 || len(f.open) != 1 {
+	// The next request comes before the removal is known to be done.
+	set("a", "3", protocol.RequestStatusPending)
+	list()
+	next(phoneNote{idA, "Nova needs your input", "A", "Allow Bash: Build"})
+	f.runUI()
+	if <-f.n.posted; len(f.notes) != 0 || len(f.open) != 2 || f.open[idA] != "a/3" {
 		t.Fatalf("%d more changes, saved %v", len(f.notes), f.open)
 	}
 }
 
 func TestRequestText(t *testing.T) {
+	const permission = protocol.RequestKindPermission
 	ask := []protocol.ClarifyQuestion{{Prompt: "Which version?"}}
 	for want, req := range map[string]protocol.RuntimeRequest{
 		"Allow Bash: Build":          {Title: "Allow Bash", Description: "Build"},
@@ -193,6 +219,15 @@ func TestRequestText(t *testing.T) {
 		"Allow Bash":                 {Title: "Allow Bash"},
 		"Same":                       {Title: "Same", Description: "Same"},
 		"Open the thread to answer.": {},
+
+		// A permission or a request for secrets says no more than its kind.
+		"Allow command execution":     {Kind: permission, Title: "Allow command execution", Command: "cat .env"},
+		"Permission requested":        {Kind: permission, Title: "`cat  .env`", Description: "cat .env", Command: "cat .env"},
+		"Allow execute":               {Kind: permission, Title: "Allow execute", Description: "curl -H 'Auth…", Command: "curl -H 'Authorization: x' example.com"},
+		"Allow edit":                  {Kind: permission, Title: "Allow edit", Description: `{"content":"x"}`},
+		"Send a message to A?":        {Kind: permission, Title: "Send a message to A?", Description: "The message", ToolName: protocol.ToolCrossThreadSend},
+		"Allow Bash: Read the config": {Kind: permission, Title: "Allow Bash", Description: "Read the config", Command: "cat .env"},
+		"Credentials requested":       {Kind: protocol.RequestKindEnvRequest, Title: "Credentials requested", Questions: ask, EnvFields: []protocol.EnvRequestField{{Key: "KEY"}}},
 	} {
 		if got := requestText(req); got != want {
 			t.Errorf("got %q, want %q", got, want)

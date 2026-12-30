@@ -238,18 +238,28 @@ func (n *phoneNotifier) post(fn func()) {
 }
 
 // forgetAnswered removes the notifications of requests that no longer wait for
-// the user. It is called once the hub has said which do.
-func (n *phoneNotifier) forgetAnswered() {
-	was := len(n.open)
+// the user. One that the app doesn't know of goes only if the hub has just
+// listed all of its thread's, which listed tells.
+func (n *phoneNotifier) forgetAnswered(listed func(threadID string) bool) {
 	for id, request := range n.open {
 		threadID, _, _ := strings.Cut(request, "/")
-		if id != n.link(threadID) || slices.ContainsFunc(n.st.PendingRequestsFor(threadID), func(req protocol.RuntimeRequest) bool { return req.Key() == request }) {
-			continue // Of another hub, or still open.
+		if id != n.link(threadID) {
+			continue // Of another hub.
 		}
-		delete(n.open, id)
-		n.post(func() { n.remove(id) })
-	}
-	if len(n.open) != was {
-		n.saveOpen(maps.Clone(n.open))
+		all := n.st.ActiveRequests[threadID]
+		i := slices.IndexFunc(all, func(req protocol.RuntimeRequest) bool { return req.Key() == request })
+		if i >= 0 && all[i].Status == protocol.RequestStatusPending || i < 0 && !listed(threadID) {
+			continue
+		}
+		n.post(func() {
+			n.remove(id)
+			// Forgotten only now: the system may end the app before it is gone.
+			n.dispatch(func() {
+				if n.open[id] == request { // No other took its place.
+					delete(n.open, id)
+					n.saveOpen(maps.Clone(n.open))
+				}
+			})
+		})
 	}
 }

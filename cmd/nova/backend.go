@@ -1862,7 +1862,7 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 			machines.Show(nil, &protocol.SandboxListResult{Sandboxes: snap.sandboxes})
 		}
 		if snap.hasReqs {
-			defer b.tellOfNewRequests(st, cli, true)
+			defer b.tellOfNewRequests(st, cli, func(threadID string) bool { return st.RequestsListed(threadID, snap.reqsFailedHosts) })
 			st.ApplyPendingRequestSnapshot(snap.pendingReqs, snap.reqsFailedHosts, snap.reqsToken, snap.reqsGen)
 		}
 		if snap.hasThreads || snap.hasCaptains || snap.hasReqs {
@@ -1982,8 +1982,10 @@ func (b *clientBackend) recordHints() (replay func()) {
 
 // tellOfNewRequests tells of the open requests in the UI state that the user
 // didn't hear of. The hub doesn't repeat them after a break of the link. The
-// first list of a client, which is a snapshot of all, is no news.
-func (b *clientBackend) tellOfNewRequests(st *state.AppState, cli *client.Client, snapshot bool) {
+// first list of a client, which is a snapshot of all, is no news. For one,
+// listed says whether it has the requests of a thread; else it is nil.
+func (b *clientBackend) tellOfNewRequests(st *state.AppState, cli *client.Client, listed func(threadID string) bool) {
+	snapshot := listed != nil
 	b.mu.Lock()
 	first := b.requestsClient != cli
 	if first && (!snapshot || b.client != cli) {
@@ -1994,7 +1996,10 @@ func (b *clientBackend) tellOfNewRequests(st *state.AppState, cli *client.Client
 	phone := b.phone
 	b.mu.Unlock()
 	if phone != nil {
-		defer phone.forgetAnswered()
+		if !snapshot {
+			listed = func(string) bool { return false }
+		}
+		defer phone.forgetAnswered(listed)
 	}
 	for tid := range st.ActiveRequests {
 		for _, req := range st.PendingRequestsFor(tid) {
@@ -2055,19 +2060,36 @@ func (b *clientBackend) tellOfRequest(st *state.AppState, req protocol.RuntimeRe
 	b.notifyUser(st, req.ThreadID, req.Key(), "Nova needs your input", requestText(req), st.CardOnScreen() == req.Key())
 }
 
-// requestText says in a notification what a request asks for.
+// requestText says in a notification what a request asks for, but not with the
+// command, input or message that it is about: anyone sees a locked phone.
 func requestText(req protocol.RuntimeRequest) string {
-	what := req.Description
-	if what == "" && len(req.Questions) > 0 {
-		what = req.Questions[0].Prompt
+	title, what := req.Title, req.Description
+	switch req.Kind {
+	case protocol.RequestKindPermission:
+		command := strings.Join(strings.Fields(req.Command), " ")
+		private := func(text string) bool { // Some agents have only that to say.
+			text = strings.TrimRight(strings.Join(strings.Fields(text), " "), ".…")
+			return text != "" && (strings.HasPrefix(text, "{") || command != "" && (strings.Contains(text, command) || strings.HasPrefix(command, text)))
+		}
+		if private(title) {
+			title = "Permission requested"
+		}
+		if private(what) || req.ToolName == protocol.ToolCrossThreadSend {
+			what = ""
+		}
+	case protocol.RequestKindEnvRequest:
+	default:
+		if what == "" && len(req.Questions) > 0 {
+			what = req.Questions[0].Prompt
+		}
 	}
 	switch {
-	case req.Title == "" && what == "":
+	case title == "" && what == "":
 		return "Open the thread to answer."
-	case req.Title == "" || what == "" || what == req.Title:
-		return cmp.Or(what, req.Title)
+	case title == "" || what == "" || what == title:
+		return cmp.Or(what, title)
 	}
-	return req.Title + ": " + what
+	return title + ": " + what
 }
 
 // turnEnd is what is known of the last turn that ended in a thread.
@@ -3677,7 +3699,7 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 						r.state.ReconcileRuntimeRequests(k, v, r.state.RequestsChangedSince(k, asked))
 					}
 				}
-				r.backend.tellOfNewRequests(r.state, cli, false)
+				r.backend.tellOfNewRequests(r.state, cli, nil)
 				r.backend.syncTray()
 			})
 		}
