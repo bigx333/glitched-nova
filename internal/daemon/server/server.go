@@ -2224,7 +2224,9 @@ func (c *wsConn) runUnary(reqCtx context.Context, req protocol.Request) {
 	var err error
 	done := false
 	if c.scope != protocol.ScopeFull {
-		if reqCtx, err = c.server.holdAgentEnd(reqCtx, req); err == nil {
+		var mayEnd func() error
+		reqCtx, mayEnd = c.server.resolveAgentEnd(reqCtx, req)
+		if err = mayEnd(); err == nil {
 			req, err = c.server.holdAgentRPC(reqCtx, req)
 		}
 		if errors.As(err, new(heldElsewhere)) {

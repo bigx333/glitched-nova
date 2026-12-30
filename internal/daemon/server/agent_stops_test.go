@@ -2,7 +2,11 @@ package server_test
 
 import (
 	"errors"
+	"slices"
+	"strings"
 	"testing"
+
+	"github.com/egoist/mygo/plugins/sqlite"
 
 	"glitched-nova/internal/client"
 	"glitched-nova/internal/daemon/provider"
@@ -146,6 +150,11 @@ func TestThreadThatLeavesACrewLosesItsRights(t *testing.T) {
 	_, err := newAgentClient(t, e.srv, "thr_low").CaptainCrewStart(ctx, crewParams("Painter"))
 	wantForbidden(t, "a start of crew by it", err)
 	wantOK(t, "a stop by one that has not", stop("thr_mate", "thr_free"))
+	create("thr_copy", protocol.PermissionFullAccess)
+	if err := st.SaveCrewLink(ctx, store.CrewLink{ThreadID: "thr_copy", HostID: "host_away", CaptainID: "thr_kirk", Title: "thr_copy", ByHub: true}); err != nil {
+		t.Fatal(err)
+	}
+	wantForbidden(t, "a stop of one whose link names another machine", stop("thr_mate", "thr_copy"))
 	if err := st.LeaveCrewLink(ctx, "thr_free", "thr_kirk"); err != nil {
 		t.Fatal(err)
 	}
@@ -182,9 +191,9 @@ func TestCrewThatLeavesWhileItStartsIsOutOfReach(t *testing.T) {
 	}
 }
 
-// The machine of a thread is found while the call is on its way. Nothing was
-// checked there, so the call doesn't reach it.
-func TestAgentStopsNothingThatTurnsUpAfterTheCheck(t *testing.T) {
+// What becomes known of a thread after it was looked up changes neither the check
+// nor where the call goes.
+func TestAgentStopsOnlyWhatWasLookedUp(t *testing.T) {
 	for method, params := range map[string]func(id string) any{
 		protocol.MethodThreadArchive: func(id string) any { return protocol.ThreadToggleParams{ID: id, Value: true} },
 		protocol.MethodThreadStop:    func(id string) any { return protocol.ThreadStopParams{ThreadID: id} },
@@ -193,33 +202,89 @@ func TestAgentStopsNothingThatTurnsUpAfterTheCheck(t *testing.T) {
 		t.Run(method, func(t *testing.T) {
 			ctx := t.Context()
 			e, peer := newAgentAccessEnv(t), startTestServer(t)
-			own := e.thread(t, protocol.PermissionSupervised)
-			free, err := peer.Store().CreateThread(ctx, protocol.ThreadCreateParams{Title: "Free", ProviderID: provider.MockDriverID, ModelID: "mock-fast", PermissionMode: protocol.PermissionFullAccess})
-			if err != nil {
-				t.Fatal(err)
+			create := func(srv *server.Server, p protocol.ThreadCreateParams) protocol.Thread {
+				t.Helper()
+				p.Title, p.ProviderID, p.ModelID = "Thread", provider.MockDriverID, "mock-fast"
+				th, err := srv.Store().CreateThread(ctx, p)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return th
 			}
+			own := create(e.srv, protocol.ThreadCreateParams{Kind: protocol.ThreadKindCaptain, PermissionMode: protocol.PermissionSupervised})
+			free := create(peer, protocol.ThreadCreateParams{PermissionMode: protocol.PermissionFullAccess})
 			raw, err := protocol.MarshalParams(params(free.ID))
 			if err != nil {
 				t.Fatal(err)
 			}
-			req := protocol.Request{Method: method, Params: raw}
-			carryOut, err := e.srv.HoldAgentEnd(ctx, own.ID, req)
-			if !errors.Is(err, store.ErrNotFound) {
-				t.Errorf("the check of an unknown thread = %v", err)
+			call := func() (check, carryOut func() error) {
+				return e.srv.ResolveAgentEnd(ctx, own.ID, protocol.Request{Method: method, Params: raw})
 			}
+
+			check, carryOut := call()
 			app := connectTo(t, e.srv, peer)
 			if _, err := app.ThreadGet(ctx, free.ID); err != nil {
 				t.Fatalf("the thread isn't found now: %v", err)
 			}
+			if err := check(); !errors.Is(err, store.ErrNotFound) {
+				t.Errorf("the check of an unknown thread = %v", err)
+			}
 			if err := carryOut(); !errors.Is(err, store.ErrNotFound) {
 				t.Errorf("the call = %v", err)
+			}
+
+			check, _ = call()
+			create(e.srv, protocol.ThreadCreateParams{ID: free.ID, Kind: protocol.ThreadKindSubagent, ParentThreadID: own.ID, CaptainID: own.ID})
+			if err := check(); err == nil || !strings.Contains(err.Error(), "may do more than you") {
+				t.Errorf("the check after a copy turned up here = %v", err)
 			}
 			if th, err := peer.Store().GetThread(ctx, free.ID); err != nil || th.Archived {
 				t.Errorf("the thread = %+v, %v", th, err)
 			}
-			if _, err := e.srv.HoldAgentEnd(ctx, own.ID, req); err == nil || errors.Is(err, store.ErrNotFound) {
-				t.Errorf("the check of a thread that may do more = %v", err)
-			}
 		})
 	}
+}
+
+// Whose child a thread on another machine is, that machine says.
+func TestAgentStopsItsChildElsewhere(t *testing.T) {
+	ctx := t.Context()
+	e, peer := newAgentAccessEnv(t), startTestServer(t)
+	app := connectTo(t, e.srv, peer)
+	hosts, err := app.HostList(ctx, protocol.HostListParams{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hostID := hosts.Hosts[slices.IndexFunc(hosts.Hosts, func(h protocol.Host) bool { return h.Name == "peer" })].ID
+	own, err := e.srv.Store().CreateThread(ctx, protocol.ThreadCreateParams{Title: "Own", ProviderID: provider.MockDriverID, ModelID: "mock-fast", PermissionMode: protocol.PermissionFullAccess})
+	if err != nil {
+		t.Fatal(err)
+	}
+	draft, err := app.SubagentDraft(ctx, protocol.SubagentDraftParams{ParentThreadID: own.ID, Title: "Child", Prompt: "Help", HostID: hostID, ProviderID: provider.MockDriverID, ModelID: "mock-fast", PermissionMode: protocol.PermissionFullAccess})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := draft.Thread.ID
+	if _, err := app.SubagentStart(ctx, protocol.SubagentStartParams{ParentThreadID: own.ID, Ref: id, Placement: protocol.SubagentPlacementShared}); err != nil {
+		t.Fatal(err)
+	}
+	low := protocol.PermissionSupervised
+	if _, err := app.ThreadUpdate(ctx, protocol.ThreadUpdateParams{ID: own.ID, PermissionMode: &low}); err != nil {
+		t.Fatal(err)
+	}
+	sql := func(srv *server.Server, text string) {
+		t.Helper()
+		if _, err := srv.Store().WriteTx(ctx, []sqlite.Statement{{SQL: text}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, srv := range []*server.Server{e.srv, peer} { // A shared workspace made it read-only.
+		sql(srv, `UPDATE threads SET permission_mode = 'full_access' WHERE id = '`+id+`'`)
+	}
+	stop := func() error {
+		_, err := newAgentClient(t, e.srv, own.ID).ThreadStop(ctx, protocol.ThreadStopParams{ThreadID: id})
+		return err
+	}
+	wantOK(t, "a stop by the parent", stop())
+	sql(peer, `UPDATE subagent_states SET parent_thread_id = 'thr_other'`)
+	wantForbidden(t, "a stop by one that only the hub calls the parent", stop())
 }
