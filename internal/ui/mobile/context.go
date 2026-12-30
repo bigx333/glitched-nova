@@ -54,7 +54,7 @@ func renderDiffStatButton(st *state.AppState, s *Shell, threadID string) {
 		btn := ui.Column().Key("mobile-diffstat-btn").
 			Style(style.MinHeight(HitMin), style.MinWidth(HitMin), style.Padding(0, 6), style.Align(style.End), style.Justify(style.Center), style.Radius(RadiusControl), style.NoShrink(true)).
 			Role(ui.RoleButton).
-			Label(fmt.Sprintf("Diffs, %d added, %d deleted", n[0], n[1])).
+			Label(fmt.Sprintf("Diff stat +%d -%d", n[0], n[1])).
 			OnClick(func() {
 				mygo.Haptics.Selection()
 				s.openDiffs(st, threadID, "")

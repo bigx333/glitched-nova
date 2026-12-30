@@ -2,37 +2,34 @@ package mobile
 
 import (
 	"fmt"
+	"image/png"
+	"os"
 	"testing"
 	"time"
+
+	"glitched-nova/internal/protocol"
 )
 
-func TestProbeHubSheet(t *testing.T) {
-	be, hubs := &mockMobileBackend{}, &mockMobileHubs{}
-	disc := &mockDiscoverMobileHubs{mockMobileHubs: hubs}
-	st := seededAppState(be, hubs)
-	st.Hubs = disc
-	sh := NewShell()
-	tt := newPhoneTester(st, sh)
-	for _, busy := range []bool{true} {
-		sh.HubDiscoverBusy = busy
-		sh.OfferHub(st, "Nova VPS", "https://vps.ts.net:3773", "NOVA-1234-5678")
-		tt.Frame()
-		advanceFrames(tt, 700*time.Millisecond)
-		a, _ := tt.TextInputActive()
-		fmt.Println("busy", busy, "active", a, tt.Texts())
-		for _, l := range []string{"Add machine", "Rescan Tailscale for hubs", "Pair with code", "Hub URL", "Pairing code", "Hub name", "Connect"} {
-			r, ok := tt.Find(l)
-			fmt.Println(l, ok, r, tt.Focused(l))
+func TestProbeChips(t *testing.T) {
+	for _, w := range []float32{320, 390} {
+		for _, perm := range []protocol.PermissionMode{protocol.PermissionPlan, protocol.PermissionSupervised} {
+			be, hubs := &mockMobileBackend{}, &mockMobileHubs{}
+			st := seededAppState(be, hubs)
+			st.Threads[0].PermissionMode = perm
+			st.Threads[0].DiffStat = &protocol.DiffStat{Additions: 1234, Deletions: 87}
+			sh := NewShell()
+			sh.ActiveThreadID, sh.LastThreadID = "th-1", "th-1"
+			messagesLoaded(st, sh, "th-1")
+			tt := newPhoneTester(st, sh)
+			tt.Resize(w, 700)
+			advanceFrames(tt, 600*time.Millisecond)
+			for _, l := range []string{"Model Claude Sonnet 4.5 · Medium", "Access Plan", "Access Ask for approval", "Attach photos or files", "Diff stat +1234 -87"} {
+				r, ok := tt.Find(l)
+				fmt.Println(w, l, ok, r)
+			}
+			f, _ := os.Create(fmt.Sprintf("/tmp/chips-%v-%v.png", w, perm))
+			png.Encode(f, tt.Image())
+			f.Close()
 		}
-		tt.SetInsets(47, 0, 336, 0)
-		advanceFrames(tt, 700*time.Millisecond)
-		for _, l := range []string{"Add machine", "Hub URL", "Connect"} {
-			r, ok := tt.Find(l)
-			fmt.Println("kb", l, ok, r)
-		}
-		sh.HubPairSheetOpen = false
-		sh.Sync()
-		tt.SetInsets(47, 0, 34, 0)
-		advanceFrames(tt, 700*time.Millisecond)
 	}
 }
