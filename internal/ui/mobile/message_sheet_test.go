@@ -140,12 +140,12 @@ func TestEditingAMessageOnThePhone(t *testing.T) {
 func TestRefusedEditKeepsItsText(t *testing.T) {
 	be, st, sh, tt := messagePhone(t)
 	be.messages = map[string][]protocol.Message{"th-1": slices.Clone(st.ActiveMessages["th-1"])}
-	save := func(edited string) (began string) {
+	save := func(shown, edited string) (began string) {
 		t.Helper()
 		st.Toasts = nil
 		st.Touch(state.DomainToasts)
 		advanceFrames(tt, time.Second)
-		holdByLabel(t, tt, "Second try")
+		holdByLabel(t, tt, shown)
 		press(t, tt, "Edit")
 		pg := sh.message.page.Peek()
 		began = pg.text.Peek()
@@ -155,12 +155,14 @@ func TestRefusedEditKeepsItsText(t *testing.T) {
 		return began
 	}
 	be.refuse = &refusal{protocol.MethodMessageEdit, errors.New("no")}
-	save("Third try")
-	if got := save("Third try!"); got != "Third try" {
+	save("Second try", "Third try")
+	if got := save("Second try", "Third try!"); got != "Third try" {
 		t.Fatalf("Edit begins with %q", got)
 	}
 	be.refuse = nil
-	if got := save("Fourth try"); got != "Third try!" || len(sh.message.edits) != 0 || !tt.HasText("Fourth try") {
+	st.ActiveMessages["th-1"][0].Text = "Elsewhere" // Another app has edited it.
+	st.Touch(state.DomainMessages)
+	if got := save("Elsewhere", "Fourth try"); got != "Third try!" || len(sh.message.edits) != 0 || !tt.HasText("Fourth try") {
 		t.Fatalf("Edit begins with %q, %d texts are kept; texts=%q", got, len(sh.message.edits), tt.Texts())
 	}
 }
