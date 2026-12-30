@@ -149,12 +149,10 @@ func renderInstalledSkills(st *state.AppState, s *Shell, es *exploreUI) {
 			}
 			kitRow("mobile-skills-updates", title, "", func() {
 				ui.Row().Style(style.Gap(4)).Children(func() {
-					checking, updating := st.SkillUpdateCheckLoading, st.SkillUpdateBusy["__all__"]
+					checking, updating := st.SkillUpdateCheckLoading, st.SkillsUpdating()
 					Button("mobile-skills-check", ButtonSpec{Variant: ButtonGhost, Compact: true, Label: "Check", AccessLabel: "Check updates", Loading: checking, Disabled: checking}).OnClick(st.CheckSkillUpdates)
 					if len(names) > 0 {
-						Button("mobile-skills-update-all", ButtonSpec{Compact: true, Label: "Update all", Loading: updating, Disabled: updating}).OnClick(func() {
-							st.UpdateSkills(names, "", "", "__all__")
-						})
+						Button("mobile-skills-update-all", ButtonSpec{Compact: true, Label: "Update all", Loading: updating, Disabled: len(st.SkillUpdateBusy) > 0}).OnClick(st.UpdateAllSkills)
 					}
 				})
 			})
@@ -212,13 +210,12 @@ func exploreRow(key, icon, title, facts, more string) ui.Element {
 }
 
 func renderSkill(st *state.AppState, s *Shell, id string) {
-	es := perHub(s, newExploreUI)
 	skill := func() protocol.Skill {
 		_ = st.Track(state.DomainData)
 		sk, _ := st.SkillByID(id)
 		return sk
 	}
-	busy := es.sending.Has(state.SkillChange(id))
+	busy := func() bool { _ = st.Track(state.DomainData); return st.SkillBusy(id) }
 	exploreScroll(st, s, "mobile-skill", func() {
 		ui.Show(func() bool { return skill().ID == "" }, func() {
 			ui.Dynamic(func() {
@@ -230,22 +227,18 @@ func renderSkill(st *state.AppState, s *Shell, id string) {
 		}, func() {
 			ui.Dynamic(func() {
 				sk := skill()
-				exploreHead(sk.Name, sk.Description)
-				u, ok := state.FindSkillUpdate(st.SkillUpdates, sk)
-				if !ok {
-					return
+				if sk.Description != "" {
+					Label(Body, sk.Description, style.Color{})
 				}
-				key := state.SkillUpdateKey(u, sk)
-				updating := st.SkillUpdateBusy[key]
-				Button("mobile-skill-update", ButtonSpec{Variant: ButtonPrimary, Label: "Update", Loading: updating, Disabled: updating}).Style(style.Width(style.Fill)).OnClick(func() {
-					st.UpdateSkills([]string{nonEmpty(u.Name, sk.Name)}, nonEmpty(u.Scope, nonEmpty(sk.Scope, "project")), sk.ProjectID, key)
-				})
+				if _, ok := state.FindSkillUpdate(st.SkillUpdates, sk); ok {
+					Button("mobile-skill-update", ButtonSpec{Variant: ButtonPrimary, Label: "Update", Loading: busy(), Disabled: busy()}).Style(style.Width(style.Fill)).OnClick(func() { st.UpdateSkill(sk) })
+				}
 			})
 			on := ui.NewSignal(skill().Enabled)
 			ui.Watch(func() bool { return skill().Enabled }, func(v, _ bool) { on.Set(v) })
 			ui.Watch(on.Get, func(v, _ bool) {
 				if skill().Enabled != v {
-					st.ToggleSkill(&es.sending, id)
+					st.ToggleSkill(id)
 				}
 			})
 			Group(func() {
@@ -257,7 +250,7 @@ func renderSkill(st *state.AppState, s *Shell, id string) {
 			ui.Column().Style(style.Width(style.Fill)).Disabled(busy).Children(func() {
 				SectionLabel(theme.SectionLabelSpec{Title: "Scope"})
 				ui.DynamicOn(func() string { return nonEmpty(skill().Scope, "project") }, func(cur string) {
-					scopePicker("mobile-skill-scope", cur, func(to string) { st.SetSkillScope(&es.sending, id, to) })
+					scopePicker("mobile-skill-scope", cur, func(to string) { st.SetSkillScope(id, to) })
 				})
 			})
 			ui.Dynamic(func() {
@@ -282,13 +275,6 @@ func renderSkill(st *state.AppState, s *Shell, id string) {
 			})
 		})
 	})
-}
-
-func exploreHead(name, about string) {
-	Label(SheetTitle, name, style.Color{}).Role(ui.RoleHeading).Level(2)
-	if about != "" {
-		Label(Body, about, style.Color{})
-	}
 }
 
 // scopePicker chooses where a skill applies.

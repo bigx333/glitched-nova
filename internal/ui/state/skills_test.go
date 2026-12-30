@@ -13,12 +13,13 @@ func TestSkillChangesOneAtATimeAndPerHub(t *testing.T) {
 	hub := newSlowHub()
 	s, _, answers := slowAutomations(hub)
 	s.Skills = []protocol.Skill{{ID: "s", Scope: "global"}}
-	var sending InFlight
-	s.ToggleSkill(&sending, "s")
+	s.ToggleSkill("s")
 	hub.wantAsked(t, protocol.MethodSkillToggle)
-	s.ToggleSkill(&sending, "s")
-	s.SetSkillScope(&sending, "s", "drive")
-	if !s.Skills[0].Enabled || s.Skills[0].Scope != "global" {
+	s.ToggleSkill("s")
+	s.SetSkillScope("s", "drive")
+	s.SkillUpdates = []protocol.SkillUpdateInfo{{Name: "x", UpdateAvailable: true}}
+	s.UpdateAllSkills()
+	if !s.Skills[0].Enabled || s.Skills[0].Scope != "global" || s.SkillsUpdating() {
 		t.Fatalf("a second change did not wait: %+v", s.Skills[0])
 	}
 

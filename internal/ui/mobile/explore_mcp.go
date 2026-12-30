@@ -41,17 +41,23 @@ func renderMCPServers(st *state.AppState, s *Shell, es *exploreUI) {
 			}
 		})
 	})
-	groupSection("mobile-mcp-templates", "Starter templates", "", func() {
-		for i, t := range state.MCPTemplates {
-			GroupRow("mcp-template-"+strconv.Itoa(i), GroupRowSpec{Title: t.Name, Subtitle: t.Description, Static: true, Trailing: func() {
-				ui.DynamicOn(es.sending.Has("template-"+t.Name), func(busy bool) {
-					Button("mcp-template-add-"+strconv.Itoa(i), ButtonSpec{Compact: true, Label: "Add", AccessLabel: "Add " + t.Name, Loading: busy, Disabled: busy}).OnClick(func() {
-						mygo.Haptics.Light()
-						st.AddMCPTemplate(&es.sending, t)
-					})
-				})
-			}})
+	ui.DynamicOn(es.search.Get, func(query string) {
+		templates := slices.DeleteFunc(slices.Clone(state.MCPTemplates), func(t state.MCPTemplate) bool { return !t.Matches(query) })
+		if len(templates) == 0 {
+			return
 		}
+		groupSection("mobile-mcp-templates", "Starter templates", "", func() {
+			for _, t := range templates {
+				GroupRow("mcp-template-"+t.Name, GroupRowSpec{Title: t.Name, Subtitle: t.Description, Static: true, Trailing: func() {
+					ui.DynamicOn(es.sending.Has(state.MCPAdding(t.Name)), func(busy bool) {
+						Button("mcp-template-add-"+t.Name, ButtonSpec{Compact: true, Label: "Add", AccessLabel: "Add " + t.Name, Loading: busy, Disabled: busy}).OnClick(func() {
+							mygo.Haptics.Light()
+							st.AddMCPTemplate(&es.sending, t)
+						})
+					})
+				}})
+			}
+		})
 	})
 }
 
@@ -80,7 +86,6 @@ func renderMCPServer(st *state.AppState, s *Shell, id string) {
 				}
 				return
 			}
-			exploreHead(srv.Name, "")
 			if srv.LastError != "" {
 				Notice(theme.ToneDanger, srv.LastError)
 			}
@@ -122,7 +127,7 @@ func renderMCPServer(st *state.AppState, s *Shell, id string) {
 // renderMCPSheet is the form of a new MCP server.
 func renderMCPSheet(st *state.AppState, s *Shell) {
 	es := perHub(s, newExploreUI)
-	busy := es.sending.Has(state.MCPAdding)
+	busy := func() bool { return es.sending.Has(state.MCPAdding(es.name.Get()))() }
 	Sheet(es.form, SheetSpec{Detents: []float32{0.92}, Label: "MCP server form"}, func() {
 		// The button is up here, so that the keyboard leaves room for the text.
 		ui.Row().Style(style.Width(style.Fill), style.Padding(0, ScreenMargin, 8, ScreenMargin), style.Align(style.Center), style.NoShrink(true)).Children(func() {

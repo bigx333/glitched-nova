@@ -36,6 +36,11 @@ func (s *AppState) MCPServerByID(id string) (protocol.MCPServer, bool) {
 	return protocol.MCPServer{}, false
 }
 
+// Matches reports whether a template has the words looked for.
+func (t MCPTemplate) Matches(query string) bool {
+	return MatchesQuery(query, t.Name, t.Description, t.Command, strings.Join(t.Args, " "))
+}
+
 // MatchesMCPServer reports whether a server has the words looked for.
 func MatchesMCPServer(query string, srv protocol.MCPServer) bool {
 	fields := []string{srv.Name, srv.Command, strings.Join(srv.Args, " "), srv.URL, string(srv.Transport)}
@@ -189,8 +194,9 @@ type MCPDraft struct {
 	Transport                int
 }
 
-// MCPAdding names AddMCPServer among the calls under way.
-const MCPAdding = "add"
+// MCPAdding names the adding of a server among the calls under way. Typed or
+// from a template, one of a name is added at a time.
+func MCPAdding(name string) string { return "add-" + strings.ToLower(strings.TrimSpace(name)) }
 
 // AddMCPServer has the hub keep a server. done is told why it did not, or nil.
 func (s *AppState) AddMCPServer(sending *InFlight, d MCPDraft, done func(err error)) {
@@ -218,7 +224,7 @@ func (s *AppState) AddMCPServer(sending *InFlight, d MCPDraft, done func(err err
 		req.URL = strings.TrimSpace(d.URL)
 	}
 	var saved protocol.MCPServer
-	sending.ask(s, MCPAdding, func(ctx context.Context, hub Backend) error {
+	sending.ask(s, MCPAdding(name), func(ctx context.Context, hub Backend) error {
 		return hub.Call(ctx, protocol.MethodMCPUpsert, req, &saved)
 	}, func(err error) {
 		if err == nil && saved.ID == "" {
@@ -250,7 +256,7 @@ func (s *AppState) AddMCPTemplate(sending *InFlight, t MCPTemplate) {
 	var saved protocol.MCPServer
 	var probed protocol.MCPServer
 	var probeErr error
-	sending.ask(s, "template-"+t.Name, func(ctx context.Context, hub Backend) error {
+	sending.ask(s, MCPAdding(t.Name), func(ctx context.Context, hub Backend) error {
 		if err := hub.Call(ctx, protocol.MethodMCPUpsert, req, &saved); err != nil {
 			return err
 		}

@@ -158,18 +158,18 @@ func (p *Pages) renderExploreSkillsTab(st *state.AppState, es *explorePageState,
 				ui.DynamicOn(func() string {
 					st.Track(state.DomainData)
 					names := outdatedNames.Get()
-					busy := st.SkillUpdateBusy["__all__"]
+					busy := st.SkillsUpdating()
 					return fmt.Sprintf("%d:%t", len(names), busy)
 				}, func(_ string) {
 					names := outdatedNames.Peek()
 					updAllLbl := fmt.Sprintf("Update all (%d)", len(names))
-					if st.SkillUpdateBusy["__all__"] {
+					if st.SkillsUpdating() {
 						updAllLbl = "Updating…"
 					}
 					updAllBtn := primaryActionButton("exp-skills-update-all", "arrow.down.circle", updAllLbl, func() {
-						st.UpdateSkills(outdatedNames.Peek(), "", "", "__all__")
+						st.UpdateAllSkills()
 					}).Label("Update all")
-					if st.SkillUpdateBusy["__all__"] {
+					if st.SkillsUpdating() {
 						updAllBtn.Disabled(true)
 					}
 				})
@@ -363,27 +363,20 @@ func (p *Pages) renderExploreSkillsTab(st *state.AppState, es *explorePageState,
 										return ""
 									}
 									updName := nonEmpty(updInfo.Name, a.Name)
-									return fmt.Sprintf("%s:%t", updName, st.SkillUpdateBusy[state.SkillUpdateKey(updInfo, a)])
+									return fmt.Sprintf("%s:%t", updName, st.SkillBusy(a.ID))
 								}, func(sig string) {
 									if sig == "" {
 										return
 									}
 									a := curActive()
-									updInfo, hasUpd := state.FindSkillUpdate(st.SkillUpdates, a)
-									if !hasUpd {
-										return
-									}
-									activeScope := nonEmpty(a.Scope, "project")
-									updName := nonEmpty(updInfo.Name, a.Name)
 									updLbl := "Update"
-									busyKey := state.SkillUpdateKey(updInfo, a)
-									if st.SkillUpdateBusy[busyKey] {
+									if st.SkillBusy(a.ID) {
 										updLbl = "Updating…"
 									}
 									updBtn := subtleActionButton("exp-sk-update-one", "arrow.down.circle", updLbl, false, func() {
-										st.UpdateSkills([]string{updName}, nonEmpty(updInfo.Scope, activeScope), a.ProjectID, busyKey)
+										st.UpdateSkill(a)
 									}).Label("Update " + a.Name)
-									if st.SkillUpdateBusy[busyKey] {
+									if st.SkillBusy(a.ID) {
 										updBtn.Disabled(true)
 									}
 								})
@@ -394,7 +387,7 @@ func (p *Pages) renderExploreSkillsTab(st *state.AppState, es *explorePageState,
 									for _, sc := range []string{"project", "global", "drive"} {
 										s := sc
 										m.Item(state.SkillScopeLabel(s)).Radio(strings.EqualFold(activeScope, s)).OnClick(func() {
-											st.SetSkillScope(&es.sending, skID, s)
+											st.SetSkillScope(skID, s)
 										})
 									}
 								}, func() string { return state.SkillScopeLabel(nonEmpty(curActive().Scope, "project")) }, pal)
@@ -405,8 +398,8 @@ func (p *Pages) renderExploreSkillsTab(st *state.AppState, es *explorePageState,
 										toggleLbl = "Enable"
 									}
 									primaryActionButton("exp-sk-toggle", "checkmark", toggleLbl, func() {
-										st.ToggleSkill(&es.sending, skID)
-									}).Disabled(es.sending.Has(state.SkillChange(skID)))
+										st.ToggleSkill(skID)
+									}).Disabled(func() bool { st.Track(state.DomainData); return st.SkillBusy(skID) })
 								})
 							})
 						})
@@ -664,7 +657,7 @@ func renderExploreMCPTab(st *state.AppState, es *explorePageState, pal *ui.Memo[
 		q := es.Search.Get()
 		out := make([]state.MCPTemplate, 0, len(state.MCPTemplates))
 		for _, tmpl := range state.MCPTemplates {
-			if matchesQuery(q, tmpl.Name, tmpl.Description, tmpl.Command, strings.Join(tmpl.Args, " ")) {
+			if tmpl.Matches(q) {
 				out = append(out, tmpl)
 			}
 		}
@@ -729,7 +722,7 @@ func renderExploreMCPTab(st *state.AppState, es *explorePageState, pal *ui.Memo[
 						es.MCPDraftArgs.Set("")
 						es.MCPDraftURL.Set("")
 					})
-				}).Disabled(es.sending.Has(state.MCPAdding))
+				}).Disabled(func() bool { return es.sending.Has(state.MCPAdding(es.MCPDraftName.Get()))() })
 			})
 		})
 
@@ -860,7 +853,7 @@ func renderExploreMCPTab(st *state.AppState, es *explorePageState, pal *ui.Memo[
 								Style(style.AlignSelf(style.Start), style.Margin(theme.Space4, 0, 0, 0)).
 								OnClick(func() {
 									st.AddMCPTemplate(&es.sending, t)
-								}).Disabled(es.sending.Has("template-" + t.Name))
+								}).Disabled(es.sending.Has(state.MCPAdding(t.Name)))
 						})
 				})
 			})

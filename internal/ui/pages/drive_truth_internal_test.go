@@ -114,14 +114,14 @@ func TestSkillUpdatesAreToldApart(t *testing.T) {
 	}}
 	st := state.NewAppState(bk)
 	st.SkillUpdates = []protocol.SkillUpdateInfo{{Name: "tidy", Scope: "global", UpdateAvailable: true}, {Name: "tidy", Scope: "project", UpdateAvailable: true}}
-	st.UpdateSkills([]string{"tidy"}, "global", "", "k")
+	st.UpdateSkill(protocol.Skill{ID: "t", Name: "tidy", Scope: "global"})
 	if !st.SkillUpdates[0].UpdateAvailable {
 		t.Fatal("a failed update counts as done")
 	}
 	bk.update = func(protocol.SkillUpdateParams) *protocol.SkillUpdateResult {
 		return &protocol.SkillUpdateResult{Updated: []string{"tidy"}}
 	}
-	st.UpdateSkills([]string{"tidy"}, "global", "", "k")
+	st.UpdateSkill(protocol.Skill{ID: "t", Name: "tidy", Scope: "global"})
 	if st.SkillUpdates[0].UpdateAvailable || !st.SkillUpdates[1].UpdateAvailable {
 		t.Fatalf("updates %+v", st.SkillUpdates)
 	}
@@ -182,7 +182,7 @@ func TestMCPTemplateIsAddedOnce(t *testing.T) {
 	tt = tester
 	st.Navigate(state.Route{Kind: state.RouteDrive, Section: "mcp"})
 	frames(tt)
-	pg.Explore.sending.Run(st, "template-"+state.MCPTemplates[0].Name, func(context.Context) error {
+	pg.Explore.sending.Run(st, state.MCPAdding(state.MCPTemplates[0].Name), func(context.Context) error {
 		frames(tt)
 		for _, a := range tt.AccessAll() {
 			if a.Name == "Add & Probe" {

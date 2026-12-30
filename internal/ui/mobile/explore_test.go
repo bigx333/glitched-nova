@@ -115,6 +115,10 @@ func TestPhoneSkills(t *testing.T) {
 	st.Touch(state.DomainData)
 	tt.Frame()
 	wantTexts(t, tt, "sol-loop", "frontend-design", "1 to update")
+	press(t, tt, "Auto-update skills")
+	if !st.Preferences.AutoUpdateSkills {
+		t.Fatal("the switch changes nothing")
+	}
 
 	openExplore(tt, sh, exploreInstalled, exploreSkill+"s1")
 	wantTexts(t, tt, "/home/user/.agents/skills/sol-loop/SKILL.md")

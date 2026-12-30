@@ -99,6 +99,9 @@ func (p *Pages) forHub(st *state.AppState) {
 	p.Threads, p.Issues, p.Pulls = newThreadsPageState(), newIssuesPageState(), newPullsPageState()
 	p.Issues.IssueTalk, p.Pulls.State = issueTalk, pullTalk
 	p.Threads.Grouping = grouping
+	tab := p.Explore.ActiveTab
+	p.Explore = newExplorePageState()
+	p.Explore.ActiveTab = tab
 	p.Issues.SetViewMode(view)
 	if !p.Automations.Modified() {
 		p.Automations = newAutomationsPageState()

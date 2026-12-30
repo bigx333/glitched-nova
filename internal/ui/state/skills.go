@@ -249,24 +249,49 @@ func (s *AppState) CheckSkillUpdates() {
 	})
 }
 
-// SkillUpdateKey names the update of one skill among those under way.
-func SkillUpdateKey(u protocol.SkillUpdateInfo, sk protocol.Skill) string {
-	return nonEmpty(u.Scope, sk.Scope) + ":" + nonEmpty(u.Name, sk.Name)
+// allSkills stands for all of them in SkillUpdateBusy.
+const allSkills = "__all__"
+
+// SkillBusy reports whether a skill is being changed or updated. Another change
+// waits until then: both write the same skill.
+func (s *AppState) SkillBusy(id string) bool {
+	return s.SkillUpdateBusy[id] || s.SkillUpdateBusy[allSkills]
 }
 
-// UpdateSkills updates the named skills, under busyKey while it
-// takes.
-func (s *AppState) UpdateSkills(names []string, scope, projectID, busyKey string) {
-	if s.Backend == nil || len(names) == 0 {
-		return
+// SkillsUpdating reports whether all skills are being updated.
+func (s *AppState) SkillsUpdating() bool { return s.SkillUpdateBusy[allSkills] }
+
+// changeSkill marks a skill as being changed. It reports false if it is already,
+// or there is no hub to ask.
+func (s *AppState) changeSkill(id string) bool {
+	if s.Backend == nil || s.SkillBusy(id) {
+		return false
 	}
 	if s.SkillUpdateBusy == nil {
 		s.SkillUpdateBusy = make(map[string]bool)
 	}
-	if s.SkillUpdateBusy[busyKey] {
+	s.SkillUpdateBusy[id] = true
+	return true
+}
+
+// UpdateAllSkills updates every skill that has a newer version.
+func (s *AppState) UpdateAllSkills() {
+	if names := OutdatedSkills(s.SkillUpdates); len(names) > 0 && len(s.SkillUpdateBusy) == 0 {
+		s.updateSkills(names, "", "", allSkills)
+	}
+}
+
+// UpdateSkill updates one skill, if there is a newer version.
+func (s *AppState) UpdateSkill(sk protocol.Skill) {
+	if u, ok := FindSkillUpdate(s.SkillUpdates, sk); ok {
+		s.updateSkills([]string{nonEmpty(u.Name, sk.Name)}, nonEmpty(u.Scope, nonEmpty(sk.Scope, "project")), sk.ProjectID, sk.ID)
+	}
+}
+
+func (s *AppState) updateSkills(names []string, scope, projectID, busyKey string) {
+	if !s.changeSkill(busyKey) {
 		return
 	}
-	s.SkillUpdateBusy[busyKey] = true
 	s.Touch(DomainData)
 	var res *protocol.SkillUpdateResult
 	var listRes protocol.SkillListResult
@@ -400,12 +425,9 @@ func OutdatedSkills(updates []protocol.SkillUpdateInfo) []string {
 	return out
 }
 
-// SkillChange names the change of a skill among the calls under way.
-func SkillChange(id string) string { return "skill-" + id }
-
 // ToggleSkill switches a skill on or off, and back if the hub refuses. It does
 // nothing while another change of the skill is under way.
-func (s *AppState) ToggleSkill(sending *InFlight, id string) {
+func (s *AppState) ToggleSkill(id string) {
 	find := func() *protocol.Skill {
 		if i := slices.IndexFunc(s.Skills, func(x protocol.Skill) bool { return x.ID == id }); i >= 0 {
 			return &s.Skills[i]
@@ -413,15 +435,17 @@ func (s *AppState) ToggleSkill(sending *InFlight, id string) {
 		return nil
 	}
 	sk := find()
-	if sk == nil || s.Backend == nil || sending.Has(SkillChange(id))() {
+	if sk == nil || !s.changeSkill(id) {
 		return
 	}
 	next := !sk.Enabled
 	sk.Enabled = next
 	s.Touch(DomainData)
-	sending.ask(s, SkillChange(id), func(ctx context.Context, hub Backend) error {
+	s.askHub(func(ctx context.Context, hub Backend) error {
 		return hub.Call(ctx, protocol.MethodSkillToggle, protocol.SkillToggleParams{ID: id, Enabled: next}, nil)
 	}, func(err error) {
+		delete(s.SkillUpdateBusy, id)
+		s.Touch(DomainData)
 		if err == nil {
 			return
 		}
@@ -434,9 +458,9 @@ func (s *AppState) ToggleSkill(sending *InFlight, id string) {
 }
 
 // SetSkillScope moves a skill to another scope, and back if the hub refuses.
-func (s *AppState) SetSkillScope(sending *InFlight, id, scope string) {
+func (s *AppState) SetSkillScope(id, scope string) {
 	cur, ok := s.SkillByID(id)
-	if !ok || s.Backend == nil || sending.Has(SkillChange(id))() {
+	if !ok || !s.changeSkill(id) {
 		return
 	}
 	set := func(tried, scope string) {
@@ -457,9 +481,11 @@ func (s *AppState) SetSkillScope(sending *InFlight, id, scope string) {
 		Content:     cur.Content,
 	}
 	var saved protocol.Skill
-	sending.ask(s, SkillChange(id), func(ctx context.Context, hub Backend) error {
+	s.askHub(func(ctx context.Context, hub Backend) error {
 		return hub.Call(ctx, protocol.MethodSkillSave, params, &saved)
 	}, func(err error) {
+		delete(s.SkillUpdateBusy, id)
+		s.Touch(DomainData)
 		if err != nil {
 			set(scope, cur.Scope)
 			s.PushToast(ToastError, "Update skill scope failed", err.Error())
