@@ -246,7 +246,7 @@ func renderWindowTab(st *state.AppState, it tabRowItem, heightFn func() float32,
 			s.Gap(theme.Space6),
 			s.Cursor(s.CursorPointer),
 			s.NoShrink(true),
-			theme.HoverFade,
+			theme.RowFade,
 			s.Dynamic(func() s.Attr {
 				p := pal.Get()
 				sh := heightFn()
@@ -385,6 +385,7 @@ func renderWindowTab(st *state.AppState, it tabRowItem, heightFn func() float32,
 		closeBtn := theme.ButtonFrame("wtab-close-"+it.id, theme.ButtonGhost, theme.SizeCompact, false).
 			Label("Close " + it.title)
 		closeBtn.Style(
+			theme.RowFade,
 			s.Width(20),
 			s.Height(20),
 			s.Padding(0),
