@@ -220,12 +220,31 @@ func TestOnlyARequestAsksForTheKeyAgain(t *testing.T) {
 	if err := background(); err == nil || started() != before+1 {
 		t.Errorf("after a request the background asks again: %v", err)
 	}
+	// Neither does the hub's own polling, also while there is no peer.
+	for _, prepare := range []func(){func() {}, func() {
+		if _, err := b.mgr.Disconnect(t.Context(), b.id); err != nil {
+			t.Fatal(err)
+		}
+	}} {
+		prepare()
+		if _, err := b.mgr.Connect(hosts.Unasked(t.Context()), b.id); err == nil || !strings.Contains(err.Error(), "Permission denied") || started() != before+1 {
+			t.Errorf("the hub's own Connect = %v, after %d new ssh processes", err, started()-before-1)
+		}
+	}
 	if err := os.Remove(filepath.Join(b.dir, "fail")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := b.mgr.Connect(t.Context(), b.id); err != nil || b.peer.State() != client.StateConnected {
+	if _, err := b.mgr.Connect(t.Context(), b.id); err != nil {
 		t.Errorf("Connect = %v", err)
 	}
+	// Now that ssh got a login, the background may use it again.
+	peer, err := b.mgr.PeerClient(t.Context(), b.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before = started()
+	b.kill(t, false)
+	eventually(t, "the connection over a new tunnel", func() bool { return started() > before && peer.State() == client.StateConnected })
 }
 
 // inRedialNow is a context that tells when Client.RedialNow waits for it.

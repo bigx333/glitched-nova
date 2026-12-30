@@ -117,8 +117,7 @@ type peerConn struct {
 	client      *client.Client
 	first       protocol.BootstrapConfig // how it connected
 	known       bool                     // the machine said who it is
-	loginErr    error                    // why ssh got no login; only for the redials
-	requested   atomic.Bool              // a request wants ssh to try again anyway
+	requested   atomic.Bool              // the next redial is not Unasked
 	cancel      context.CancelFunc
 	reconnectCh chan struct{}
 	wg          sync.WaitGroup
@@ -885,9 +884,9 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 				return m.enrichHost(host), nil
 			}
 			if !errors.Is(err, errMoved) { // It can't follow there, but a new one can.
-				// The peer itself shows that another machine answers. If only the
-				// caller or the manager went away, nothing has failed.
-				if !errors.Is(err, ErrHostIdentityMismatch) && !errors.Is(err, context.Canceled) && !errors.Is(err, ErrManagerClosed) {
+				// The peer itself shows that another machine answers, or that ssh got
+				// no login. If only the caller or the manager went away, nothing has failed.
+				if !errors.Is(err, ErrHostIdentityMismatch) && !errors.Is(err, errSSHLogin) && !errors.Is(err, context.Canceled) && !errors.Is(err, ErrManagerClosed) {
 					m.noteFailure(ctx, host, err)
 				}
 				return protocol.Host{}, err
@@ -1196,7 +1195,9 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 // redialNow has a peer that connects again by itself do so now, and returns how
 // that went. After a failure it goes on.
 func (m *Manager) redialNow(ctx context.Context, host protocol.Host, pc *peerConn) error {
-	pc.requested.Store(true)
+	if ctx.Value(unaskedKey{}) == nil {
+		pc.requested.Store(true)
+	}
 	err := pc.client.RedialNow(ctx)
 	m.mu.RLock()
 	left := m.peers[host.ID] != pc
@@ -1226,15 +1227,11 @@ func (m *Manager) reopenTunnel(ctx context.Context, pc *peerConn) error {
 	if !host.Enabled || !current { // Nobody would close a new one.
 		return nil
 	}
-	if pc.loginErr != nil && !pc.requested.Load() {
-		return pc.loginErr
+	if !pc.requested.Load() {
+		ctx = Unasked(ctx)
 	}
 	_, err = m.sshTunnels.Open(ctx, host.ID, *host.SSH)
 	pc.requested.Store(false) // One that came meanwhile gets this answer.
-	pc.loginErr = nil
-	if errors.Is(err, errSSHLogin) {
-		pc.loginErr = err
-	}
 	return err
 }
 

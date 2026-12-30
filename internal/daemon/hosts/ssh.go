@@ -154,6 +154,7 @@ type SSHTunnelManager struct {
 	cancel  context.CancelFunc
 	busy    sync.WaitGroup // Close waits for these
 	tunnels map[string]*activeTunnel
+	noLogin map[string]error // by host, until ssh gets a login there
 }
 
 // NewSSHTunnelManager creates an SSHTunnelManager with sensible defaults.
@@ -162,6 +163,7 @@ func NewSSHTunnelManager(opts ...SSHTunnelOption) *SSHTunnelManager {
 		sshBin:       "ssh",
 		readyTimeout: DefaultSSHTunnelReadyTimeout,
 		tunnels:      make(map[string]*activeTunnel),
+		noLogin:      make(map[string]error),
 	}
 	m.ctx, m.cancel = context.WithCancel(context.Background())
 	for _, opt := range opts {
@@ -173,9 +175,17 @@ func NewSSHTunnelManager(opts ...SSHTunnelOption) *SSHTunnelManager {
 }
 
 // errSSHLogin indicates a machine that answers, but where ssh got no login. It
-// may have asked the user for a key, who declined or missed it, so only a request
-// may try again. What fails before the login ends ssh by its ConnectTimeout.
+// may have asked the user for a key, who declined or missed it, so Open doesn't
+// try again for an Unasked caller. What fails before the login ends ssh by its
+// ConnectTimeout.
 var errSSHLogin = errors.New("ssh couldn't sign in")
+
+type unaskedKey struct{}
+
+// Unasked marks what the hub does by itself, again and again, with a machine.
+func Unasked(ctx context.Context) context.Context {
+	return context.WithValue(ctx, unaskedKey{}, true)
+}
 
 var ErrInvalidSSHConfig = errors.New("hosts: invalid ssh config")
 
@@ -275,6 +285,10 @@ func (m *SSHTunnelManager) Open(ctx context.Context, hostID string, cfg protocol
 		m.mu.Unlock()
 		return TunnelInfo{}, errors.New("ssh tunnel manager closed")
 	}
+	if err := m.noLogin[hostID]; err != nil && ctx.Value(unaskedKey{}) != nil {
+		m.mu.Unlock()
+		return TunnelInfo{}, err
+	}
 	m.busy.Add(1)
 	defer m.busy.Done()
 	ctx, cancel := context.WithCancel(ctx)
@@ -346,7 +360,13 @@ func (m *SSHTunnelManager) Open(ctx context.Context, hostID string, cfg protocol
 	if !m.skipTCPWait {
 		if err := waitForTunnelReady(ctx, socket, m.readyTimeout, at.doneCh, stderrBuf, &at.waitErr); err != nil {
 			_ = at.stop()
-			return TunnelInfo{}, fmt.Errorf("ssh tunnel to %s failed: %w", cfg.Target, err)
+			err = fmt.Errorf("ssh tunnel to %s failed: %w", cfg.Target, err)
+			if errors.Is(err, errSSHLogin) {
+				m.mu.Lock()
+				m.noLogin[hostID] = err
+				m.mu.Unlock()
+			}
+			return TunnelInfo{}, err
 		}
 	} else {
 		// Briefly check for immediate crash when TCP readiness is skipped in tests.
@@ -370,6 +390,7 @@ func (m *SSHTunnelManager) Open(ctx context.Context, hostID string, cfg protocol
 		_ = at.stop()
 		return TunnelInfo{}, errors.New("ssh tunnel manager closed")
 	}
+	delete(m.noLogin, hostID)
 	if prev, ok := m.tunnels[hostID]; ok {
 		delete(m.tunnels, hostID)
 		m.tunnels[hostID] = at

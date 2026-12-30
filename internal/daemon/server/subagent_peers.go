@@ -357,7 +357,8 @@ func (s *Server) watchSubagentPeers(ctx context.Context) {
 				if err != nil || t.Archived || t.Subagent == nil || !s.isRemoteHost(t.HostID) {
 					continue
 				}
-				poll, cancel := context.WithTimeout(ctx, 5*time.Second)
+				// Longer than an ssh takes to say that it got no login.
+				poll, cancel := context.WithTimeout(hosts.Unasked(ctx), hosts.DefaultSSHTunnelReadyTimeout+2*time.Second)
 				_, _ = s.routePeerSubagent(poll, t, peerSubagentRequest{})
 				cancel()
 			}
