@@ -1,10 +1,13 @@
 package mobile
 
 import (
+	"math"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
@@ -105,6 +108,15 @@ func TestMobileSlashCommands(t *testing.T) {
 	st.Modal.OnConfirm()
 	if p := be.asked(protocol.MethodThreadRollback); sh.DraftText != "" || len(p) != 1 || p[0].(protocol.ThreadRollbackParams).CheckpointID != "cp-7" {
 		t.Errorf("/rollback cp-7 asks for %+v", p)
+	}
+}
+
+func TestMobileRollbackFromTheListAsksFirst(t *testing.T) {
+	be, st, _, write, _, tap := commandsPhone(t, "th-1")
+	write("/ro")
+	tap("/rollback Rollback turn")
+	if len(be.asked(protocol.MethodThreadRollback)) != 0 || st.Modal == nil || !strings.Contains(st.Modal.Body, "the latest checkpoint") {
+		t.Fatalf("a tap on /rollback doesn't ask first: %+v", st.Modal)
 	}
 }
 
@@ -252,6 +264,43 @@ func TestMobileOffersTakeOnlyTheRoomThatIsLeft(t *testing.T) {
 	}
 	if shown[true] == 0 || shown[false] == 0 {
 		t.Errorf("the list shows at %d heights and not at %d", shown[true], shown[false])
+	}
+}
+
+// The keyboard opens, and grows, while the list is there. The composer stays
+// whole from the first frame.
+func TestMobileOffersShrinkForTheKeyboard(t *testing.T) {
+	const height float32 = 700
+	st := seededAppState(&mockMobileBackend{}, &mockMobileHubs{})
+	sh := NewShell()
+	messagesLoaded(st, sh, "th-1")
+	for _, id := range []string{"q-1", "q-2"} {
+		st.QueuedMessages["th-1"] = append(st.QueuedMessages["th-1"], protocol.QueuedMessage{ID: id, ThreadID: "th-1", Text: "A follow-up"})
+	}
+	tt := newPhoneTester(st, sh)
+	tt.Resize(320, height)
+	tt.SetInsets(20, 0, 20, 0)
+	sh.openThread(st, "th-1")
+	advanceFrames(tt, time.Second)
+	bar := func() ui.Rect { return findRect(t, tt, "Send message") }
+	below := height - 20 - bar().Y
+	typeDraft(tt, sh, "/")
+	advanceFrames(tt, time.Second)
+	var were []bool
+	for _, keyboard := range []float32{20, 253, 336, 253, 20} {
+		tt.SetInsets(20, 0, keyboard, 0)
+		for frame := range 4 {
+			tt.Frame()
+			if got := height - keyboard - bar().Y; math.Abs(float64(got-below)) > 1 {
+				t.Errorf("with %v of keyboard, Send is %v over it in frame %d, want %v", keyboard, got, frame, below)
+			}
+		}
+		advanceFrames(tt, time.Second)
+		_, there := tt.AccessNamed("/compact Compact context")
+		were = append(were, there)
+	}
+	if want := []bool{true, true, false, true, true}; !slices.Equal(were, want) {
+		t.Errorf("the list shows %v, want %v", were, want)
 	}
 }
 
