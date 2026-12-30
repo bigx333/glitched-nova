@@ -497,7 +497,6 @@ func TestReportsToUnknownCaptainsStay(t *testing.T) {
 	if err != nil || fmt.Sprint(rows.Values) != fmt.Sprintf("[[%d 0]]", waiting) {
 		t.Errorf("reports on the VM, and those of others than the guest = %v, %v", rows, err)
 	}
-
 }
 
 // addingFixture has a VM with one crew thread of Apollo, who may add any thread
