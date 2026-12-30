@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"net"
+	"strings"
 	"testing"
 	"time"
 
@@ -35,7 +36,11 @@ func TestSandboxTellsAnOldHubFromAMissingOne(t *testing.T) {
 	near, far := net.Pipe()
 	attached := make(chan struct{})
 	go func() { _ = hub.ServeRelay(ctx, near, "sbx", func() { close(attached) }) }()
-	go func() { _ = s.pool.AttachRelay(ctx, far) }()
+	go func() {
+		if adm, err := s.pool.AdmitRelay(ctx, accountpool.RelayHub{}); err == nil {
+			_ = s.pool.AttachRelay(ctx, far, adm)
+		}
+	}()
 	select {
 	case <-attached:
 	case <-time.After(5 * time.Second):
@@ -44,5 +49,8 @@ func TestSandboxTellsAnOldHubFromAMissingOne(t *testing.T) {
 	r := s.askHubGitHub(t.Context(), time.Second, sandboxgithub.RelayLoginPath)
 	if r.Access.State != protocol.GitHubAccessUnsupported || r.Access.Fix != "Update the Nova daemon on the hub." || r.Token != "" {
 		t.Errorf("old hub: %+v", r.Access)
+	}
+	if !strings.Contains(r.Access.Message, "connected as this machine's hub since ") || !strings.Contains(r.Access.Message, "another novad may be running with a copy") {
+		t.Errorf("it doesn't say who the hub is: %q", r.Access.Message)
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math/rand/v2"
 	"mime/multipart"
 	"net/http"
@@ -818,19 +819,33 @@ func (c *Client) ensureHTTPBootstrap(ctx context.Context) (protocol.BootstrapCon
 }
 
 func (c *Client) dialOnce(ctx context.Context) (*websocket.Conn, protocol.BootstrapConfig, error) {
-	return c.dialWS(ctx, "")
+	return c.dialWS(ctx, "", nil)
 }
 
 // DialPath opens a separate authenticated WebSocket to another route on the
 // same daemon. The caller owns the returned connection.
 func (c *Client) DialPath(ctx context.Context, path string) (*websocket.Conn, error) {
-	conn, _, err := c.dialWS(ctx, path)
+	return c.DialPathWith(ctx, path, nil)
+}
+
+// DialPathWith is DialPath with more headers. When the daemon refuses, the error
+// is a *DialRefusedError.
+func (c *Client) DialPathWith(ctx context.Context, path string, header http.Header) (*websocket.Conn, error) {
+	conn, _, err := c.dialWS(ctx, path, header)
 	return conn, err
 }
 
+// DialRefusedError is a dial that was answered, but not with a WebSocket.
+type DialRefusedError struct {
+	error
+	Response *http.Response // with the start of its body
+}
+
+func (e *DialRefusedError) Unwrap() error { return e.error }
+
 // dialWS dials the daemon's WebSocket endpoint, or path on the same daemon
 // when path is not empty.
-func (c *Client) dialWS(ctx context.Context, path string) (*websocket.Conn, protocol.BootstrapConfig, error) {
+func (c *Client) dialWS(ctx context.Context, path string, header http.Header) (*websocket.Conn, protocol.BootstrapConfig, error) {
 	dialCtx, cancel := context.WithTimeout(ctx, c.opts.DialTimeout)
 	defer cancel()
 
@@ -853,6 +868,7 @@ func (c *Client) dialWS(ctx context.Context, path string) (*websocket.Conn, prot
 		wsURL = u.String()
 	}
 	headers := http.Header{}
+	maps.Copy(headers, header)
 	c.applyAuthHeaders(headers, cfg)
 	if cfg.Token == "" && cfg.Ticket != "" {
 		u, err := url.Parse(wsURL)
@@ -865,12 +881,16 @@ func (c *Client) dialWS(ctx context.Context, path string) (*websocket.Conn, prot
 		wsURL = u.String()
 	}
 
-	conn, _, err := websocket.Dial(dialCtx, wsURL, &websocket.DialOptions{
+	conn, resp, err := websocket.Dial(dialCtx, wsURL, &websocket.DialOptions{
 		HTTPClient: c.opts.HTTPClient,
 		HTTPHeader: headers,
 	})
 	if err != nil {
-		return nil, protocol.BootstrapConfig{}, fmt.Errorf("dial %s: %w", shortHubURL(cfg.WSURL), HubRequestError(err))
+		err = fmt.Errorf("dial %s: %w", shortHubURL(cfg.WSURL), HubRequestError(err))
+		if resp != nil {
+			err = &DialRefusedError{err, resp}
+		}
+		return nil, protocol.BootstrapConfig{}, err
 	}
 	conn.SetReadLimit(c.opts.ReadLimit)
 	return conn, cfg, nil
