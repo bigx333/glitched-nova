@@ -3139,7 +3139,11 @@ func (e *Engine) dispatchTurnToSession(
 		e.endRefusedRun(ctx, thread, p, assistantMsgID)
 		return
 	}
-	if mode := e.cappedAccess(ctx, thread.ID, protocol.PermissionMode(p.Permission)); p.FromQueue && string(mode) != p.Permission {
+	mode := protocol.PermissionMode(p.Permission)
+	if p.FromQueue {
+		mode = e.cappedAccess(ctx, thread.ID, mode)
+	}
+	if string(mode) != p.Permission {
 		// The thread's access was lowered since the turn was stored. From here
 		// on, that is for the next turn.
 		p.Permission = string(mode)
