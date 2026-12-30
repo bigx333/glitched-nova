@@ -158,7 +158,8 @@ func renderInboxList(st *state.AppState, s *Shell) {
 	}, func(_, _ inboxView) bool { return false }) // A row shows more than its thread.
 	items := ui.NewMemoFunc(func() []inboxItem { return view.Get().items }, slices.Equal)
 
-	ui.List(items.Get, func(it inboxItem) string { return it.key }, func(it inboxItem, row ui.ListRow) {
+	// By list too, or a switch would scroll to the group that both have.
+	ui.List(items.Get, func(it inboxItem) string { return it.bucket + " " + it.key }, func(it inboxItem, row ui.ListRow) {
 		// Else a screen reader stops at it too, and reads what a row covers.
 		row.Element().Role(ui.RoleNone)
 		switch {
