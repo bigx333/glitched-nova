@@ -476,6 +476,12 @@ func TestNewsIsToldAgainIfItsTurnWasNotStored(t *testing.T) {
 		"a steer": {script: long, tell: func(w *newsWorld) {
 			send(w.t, w.eng, w.captain.ID)
 			waitUntil(w.t, 5*time.Second, func() bool { return w.eng.canSteer(w.captain.ID, nil) && len(w.turns()) == 1 }, "the Captain isn't busy")
+			// This one was told before, and its provider refused it.
+			if err := w.st.ReceiveCrewReports(w.t.Context(), []store.CrewReport{{ID: "old", ThreadID: w.crew.ID, TargetID: w.captain.ID, CreatedAt: time.Now(),
+				Payload: json.RawMessage(`{"message":{"state":"working","summary":"Look now.","delivery":"interrupt"},"shown":true}`)}}); err != nil {
+				w.t.Fatal(err)
+			}
+			w.eng.toldNews.Store("old", w.captain.ID)
 			fail(w)
 			_, _ = w.eng.DeliverAgentNotification(context.Background(), AgentNotificationParams{TargetThreadID: w.captain.ID, FromThreadID: w.crew.ID, State: "needs_you", Summary: "Which colour?"})
 		}, got: func(w *newsWorld) string {
@@ -489,7 +495,7 @@ func TestNewsIsToldAgainIfItsTurnWasNotStored(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			w := newNewsWorld(t, c.script)
 			c.tell(w)
-			if text := c.got(w); strings.Contains(text, "Which colour?") || w.unread() != 1 {
+			if text := c.got(w); strings.Contains(text, "Which colour?") || w.unread() == 0 {
 				t.Fatalf("it was stored after all: %q, %d unread", text, w.unread())
 			}
 			sql(w, `DROP TRIGGER disk_full`)
@@ -501,6 +507,9 @@ func TestNewsIsToldAgainIfItsTurnWasNotStored(t *testing.T) {
 			waitUntil(t, 5*time.Second, func() bool { return strings.Contains(c.got(w), "Which colour?") && w.unread() == 0 }, "the Captain never got it")
 			if text := c.got(w); strings.Count(text, "Which colour?") != 1 {
 				t.Errorf("the Captain got %q", text)
+			}
+			if runs, err := w.st.ListRuns(t.Context(), w.captain.ID); err != nil || slices.ContainsFunc(runs, func(r protocol.Run) bool { return r.Status == protocol.RunStatusInterrupted }) {
+				t.Errorf("a turn was interrupted: %+v, %v", runs, err)
 			}
 		})
 	}

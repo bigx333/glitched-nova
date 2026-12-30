@@ -229,6 +229,11 @@ func TestReturnCrewReport(t *testing.T) {
 	give("to nobody", false, 0)
 	give("to thr_other", false, 0)
 	give("to thr_starter", true, 1)
+	// A delivery to the starter that fails late changes nothing.
+	if err := s.RetargetCrewReport(ctx, "to thr_starter", "thr_starter", "thr_old"); err != nil {
+		t.Fatal(err)
+	}
+	give("to thr_starter", true, 1)
 	if err := s.MarkCrewReportsDelivered(ctx, "thr_captain", []string{"to thr_starter"}); err != nil {
 		t.Fatal(err)
 	}

@@ -131,7 +131,9 @@ func (e *Engine) TellCrewNews(ctx context.Context, targetID string) error {
 		}
 		text, ids := newsText(now)
 		if err = e.steerNotificationLocked(ctx, target, text, nil, true, ids...); err != nil {
-			e.tellAgain(targetID)
+			for _, id := range ids { // Not the rest: news interrupts a turn only once.
+				e.toldNews.Delete(id)
+			}
 		}
 		return err
 	} else if busy {
@@ -142,7 +144,7 @@ func (e *Engine) TellCrewNews(ctx context.Context, targetID string) error {
 }
 
 // tellAgain has the next tick signal the thread's news once more, since the turn
-// or steer that was to have it isn't stored.
+// that was to have it isn't stored.
 func (e *Engine) tellAgain(threadID string) {
 	e.toldNews.Range(func(id, target any) bool {
 		if target == threadID {
@@ -439,7 +441,7 @@ func (e *Engine) passUpNews(ctx context.Context, threadID string) {
 				err = e.store.MarkCrewReportsDelivered(ctx, threadID, []string{r.ID})
 			}
 		default:
-			err = e.store.RetargetCrewReport(ctx, r.ID, p.CaptainID)
+			err = e.store.RetargetCrewReport(ctx, r.ID, threadID, p.CaptainID)
 			e.EnableCaptainReactor().schedule(p.CaptainID)
 		}
 		if err != nil {

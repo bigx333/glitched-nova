@@ -616,7 +616,7 @@ func (s *Server) isCrewOf(ctx context.Context, captainID, threadID string) bool 
 func (s *Server) undeliverable(ctx context.Context, reports ...store.CrewReport) {
 	for _, r := range reports {
 		if id := captainInstead(r); id != "" && id != r.TargetID {
-			_ = s.store.RetargetCrewReport(ctx, r.ID, id)
+			_ = s.store.RetargetCrewReport(ctx, r.ID, r.TargetID, id)
 		} else {
 			_ = s.store.MarkCrewReportsDelivered(ctx, r.TargetID, []string{r.ID})
 		}

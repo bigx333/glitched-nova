@@ -1298,7 +1298,7 @@ func TestReportSentBackIsToldOnce(t *testing.T) {
 				t.Fatal(err)
 			}
 			if gaveUp { // As after crewStarterWait. The VM has it, but its answers were lost.
-				if err := hub.RetargetCrewReport(ctx, report[0].ID, f.captain.ID); err != nil {
+				if err := hub.RetargetCrewReport(ctx, report[0].ID, painter.ID, f.captain.ID); err != nil {
 					t.Fatal(err)
 				}
 				if err := vm.ReceiveCrewReports(ctx, report); err != nil {

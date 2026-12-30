@@ -202,9 +202,9 @@ func (s *Store) MarkCrewReportShown(ctx context.Context, id string) error {
 	return err
 }
 
-// RetargetCrewReport gives an undelivered report to another thread.
-func (s *Store) RetargetCrewReport(ctx context.Context, id, targetID string) error {
-	_, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE crew_inbox SET target_id = ?1, payload_json = json_remove(payload_json, '$.shown') WHERE id = ?2 AND target_id != ?1 AND delivered_at IS NULL`, Args: []any{targetID, id}}})
+// RetargetCrewReport gives an undelivered report for fromID to another thread.
+func (s *Store) RetargetCrewReport(ctx context.Context, id, fromID, targetID string) error {
+	_, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE crew_inbox SET target_id = ?1, payload_json = json_remove(payload_json, '$.shown') WHERE id = ?2 AND target_id = ?3 AND delivered_at IS NULL`, Args: []any{targetID, id, fromID}}})
 	return err
 }
 
