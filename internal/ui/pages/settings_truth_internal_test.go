@@ -128,7 +128,7 @@ func TestSavedThemeIsThereAgain(t *testing.T) {
 	st.CustomThemes = []protocol.CustomTheme{{ID: "custom-sea", Name: "Sea", Appearance: "light", Tokens: map[string]string{"accent": "#112233", "surface": "#445566"}}}
 	openSettings(st, "appearance")
 	frames(tt)
-	ss := &pg.Settings
+	ss := pg.Settings
 	if ss.CustomThemeName.Peek() != "Sea" || ss.CustomThemeAccent.Peek() != "#112233" || ss.CustomThemeSurface.Peek() != "#445566" || ss.CustomThemeMode.Peek() != 0 {
 		t.Fatalf("the form shows %q %s", ss.CustomThemeName.Peek(), ss.CustomThemeAccent.Peek())
 	}

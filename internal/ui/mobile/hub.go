@@ -64,12 +64,12 @@ func (s *Shell) leaveHub(st *state.AppState) {
 	s.ensureMaps()
 	s.Refreshing.Set(false)
 	s.visualSheetSig.Set(false)
-	if st.VisualRuntime != nil {
-		st.VisualRuntime.Lightbox.Close()
-	}
 	s.syncBoatSignIn(st)
 	s.threadMenu.open.Set(false)
 	s.issues.leaveHub()
+	if p := findPage(s.Page.Key); p != nil && p.InThread {
+		s.Page = PageRef{} // it is nothing without its thread
+	}
 	s.Page.ID = ""
 	s.pageSig.Set(s.Page)
 	s.setPicks(draftPicks{}) // a new chat's machine and project
@@ -87,8 +87,9 @@ func (s *Shell) leaveHub(st *state.AppState) {
 
 // hubForms is what the shell's own sheets and forms hold for one hub.
 type hubForms struct {
-	kept      map[reflect.Type]any     // see perHub
-	histories map[string]*chat.History // of the chats opened
+	kept        map[reflect.Type]any     // see perHub
+	histories   map[string]*chat.History // of the chats opened
+	openedFiles map[string]*openFile     // the Files page's, by PageRef.ID
 
 	// Bottom sheets.
 	ModelSheetOpen       bool
