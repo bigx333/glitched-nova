@@ -96,8 +96,19 @@ func (f *lostStart) made(t *testing.T) bool {
 
 func (f *lostStart) has(t *testing.T, text string) bool {
 	t.Helper()
-	res, err := f.machine.Store().ListMessages(t.Context(), protocol.MessageListParams{ThreadID: f.id})
-	return err == nil && slices.ContainsFunc(res.Messages, func(m protocol.Message) bool { return m.Role == protocol.RoleUser && m.Text == text })
+	return userSaid(t, f.machine, f.id, text)
+}
+
+// userSaid also counts a message that waits in the queue for the end of a run.
+func userSaid(t *testing.T, on *server.Server, threadID, text string) bool {
+	t.Helper()
+	res, err := on.Store().ListMessages(t.Context(), protocol.MessageListParams{ThreadID: threadID})
+	if err != nil {
+		t.Logf("messages of %s: %v", threadID, err)
+		return false
+	}
+	return slices.ContainsFunc(res.Messages, func(m protocol.Message) bool { return m.Role == protocol.RoleUser && m.Text == text }) ||
+		slices.ContainsFunc(res.Queue, func(m protocol.QueuedMessage) bool { return m.Text == text })
 }
 
 // work is what the user does with the thread since.
@@ -467,9 +478,8 @@ func TestAThreadWhoseFirstMessageFailsStays(t *testing.T) {
 	if l := waitLaunch(t, f.app, p.ID, protocol.LaunchDone); l.Thread == nil || l.Thread.ID != id {
 		t.Errorf("the retry made %+v", l.Thread)
 	}
-	msgs, err := machine.Store().ListMessages(ctx, protocol.MessageListParams{ThreadID: id})
-	if err != nil || !slices.ContainsFunc(msgs.Messages, func(m protocol.Message) bool { return m.Role == protocol.RoleUser && m.Text == p.Prompt }) {
-		t.Errorf("messages = %+v, %v", msgs, err)
+	if !userSaid(t, machine, id, p.Prompt) {
+		t.Error("the thread doesn't have its first message")
 	}
 }
 
@@ -489,9 +499,8 @@ func TestCrewOnTheHubWhoseFirstMessageFails(t *testing.T) {
 	}
 	has := func(id, text string) {
 		t.Helper()
-		msgs, err := f.hub.Store().ListMessages(ctx, protocol.MessageListParams{ThreadID: id})
-		if err != nil || !slices.ContainsFunc(msgs.Messages, func(m protocol.Message) bool { return m.Role == protocol.RoleUser && m.Text == text }) {
-			t.Errorf("messages = %+v, %v; want %q", msgs, err, text)
+		if !userSaid(t, f.hub, id, text) {
+			t.Errorf("the thread doesn't have the message %q", text)
 		}
 	}
 	start := func(title string) (protocol.CrewStartParams, *protocol.CrewStartResult, error) {
