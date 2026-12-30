@@ -872,8 +872,8 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 	m.mu.RLock()
 	existingPeer := m.peers[hostID]
 	m.mu.RUnlock()
-	if host.SSH != nil && host.Transport == protocol.HostTransportSSH && (existingPeer == nil || existingPeer.client.State() != client.StateConnected) {
-		if err := m.sshTunnels.pausing(ctx, *host.SSH); err != nil {
+	if host.SSH != nil && host.Transport == protocol.HostTransportSSH {
+		if err := m.sshTunnels.pausing(ctx, host.ID, *host.SSH); err != nil {
 			return protocol.Host{}, err // The try that failed noted it.
 		}
 	}
@@ -889,9 +889,9 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 				return m.enrichHost(host), nil
 			}
 			if !errors.Is(err, errMoved) { // It can't follow there, but a new one can.
-				// The peer itself shows that another machine answers, or that ssh got
-				// no login. If only the caller or the manager went away, nothing has failed.
-				if !errors.Is(err, ErrHostIdentityMismatch) && !errors.Is(err, errSSHLogin) && !errors.Is(err, context.Canceled) && !errors.Is(err, ErrManagerClosed) {
+				// The peer itself shows that another machine answers. If only the
+				// caller or the manager went away, nothing has failed.
+				if !errors.Is(err, ErrHostIdentityMismatch) && !errors.Is(err, context.Canceled) && !errors.Is(err, ErrManagerClosed) {
 					m.noteFailure(ctx, host, err)
 				}
 				return protocol.Host{}, err
@@ -1022,9 +1022,9 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 	}
 	pc.first, pc.known = bootstrapCfg, strings.TrimSpace(health.HostID) != ""
 
-	// stayAway shows the reason if the peer waits for a request.
-	stayAway := func(err error) error {
-		if (errors.Is(err, errMoved) || errors.Is(err, ErrHostIdentityMismatch) || errors.Is(err, errSSHLogin)) && pc.client.State() != client.StateConnected {
+	// stayAway shows why the peer isn't back, and may not be for long.
+	stayAway := func(err error) {
+		if pc.client.State() != client.StateConnected {
 			pc.mu.Lock()
 			news := pc.lastError != err.Error()
 			pc.status, pc.lastError = protocol.HostStatusOffline, err.Error()
@@ -1033,7 +1033,6 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 				m.emitHostHint(protocol.HintUpdate, hostID)
 			}
 		}
-		return err
 	}
 	var connected atomic.Bool
 	cli, err := client.New(client.Options{
@@ -1043,11 +1042,18 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 				return bootstrapCfg, nil
 			}
 			cfg, err := m.redialConfig(ctx, pc)
-			return cfg, stayAway(err)
+			if errors.Is(err, errMoved) || errors.Is(err, ErrHostIdentityMismatch) {
+				stayAway(err)
+			}
+			return cfg, err
 		},
 		BeforeRedial: func(ctx context.Context) error {
 			connected.Store(true) // It can come before Connect has returned.
-			return stayAway(m.reopenTunnel(ctx, pc))
+			err := m.reopenTunnel(ctx, pc)
+			if err != nil {
+				stayAway(err)
+			}
+			return err
 		},
 		HTTPClient:   m.httpClient,
 		Incoming:     func(b []byte) []byte { return ids.now.Load().in.swap(b) },

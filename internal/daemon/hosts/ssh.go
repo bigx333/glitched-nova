@@ -176,15 +176,13 @@ func NewSSHTunnelManager(opts ...SSHTunnelOption) *SSHTunnelManager {
 	return m
 }
 
-// errSSHLogin indicates that the machine refused the login.
-var errSSHLogin = errors.New("ssh couldn't sign in")
-
 // sshFailure has Unasked callers wait, as each ssh can ask the user for a key:
 // after a refused login until somebody asks, else for a pause that doubles.
 type sshFailure struct {
-	err   error
-	pause time.Duration
-	until time.Time
+	err     error
+	refused bool // the login
+	pause   time.Duration
+	until   time.Time
 }
 
 type unaskedKey struct{}
@@ -195,14 +193,30 @@ func Unasked(ctx context.Context) context.Context {
 }
 
 // pausing returns the last failure with cfg if the caller has to wait after it.
-func (m *SSHTunnelManager) pausing(ctx context.Context, cfg protocol.HostSSHConfig) error {
+func (m *SSHTunnelManager) pausing(ctx context.Context, hostID string, cfg protocol.HostSSHConfig) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	f := m.failed[cfg]
-	if ctx.Value(unaskedKey{}) != nil && (errors.Is(f.err, errSSHLogin) || m.now().Before(f.until)) {
+	f, at := m.failed[cfg], m.tunnels[hostID]
+	if ctx.Value(unaskedKey{}) != nil && (at == nil || !at.isAlive()) && (f.refused || m.now().Before(f.until)) {
 		return f.err
 	}
 	return nil
+}
+
+// tried notes how a try with cfg went, and what ssh said.
+func (m *SSHTunnelManager) tried(ctx context.Context, cfg protocol.HostSSHConfig, err error, said string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err == nil {
+		delete(m.failed, cfg)
+		return
+	}
+	pause := 10 * time.Second
+	if ctx.Value(unaskedKey{}) != nil {
+		pause = min(max(pause, 2*m.failed[cfg].pause), 5*time.Minute)
+	}
+	refused := strings.Contains(said, "Permission denied (") || strings.Contains(said, "Too many authentication failures")
+	m.failed[cfg] = sshFailure{err, refused, pause, m.now().Add(pause)}
 }
 
 var ErrInvalidSSHConfig = errors.New("hosts: invalid ssh config")
@@ -274,7 +288,7 @@ func BuildSSHArgs(socket string, cfg protocol.HostSSHConfig) []string {
 // Open establishes (or reuses an existing live) SSH loopback tunnel for hostID.
 // Disconnecting the tunnel kills only the local ssh process and leaves the remote
 // novad untouched (KeepRemoteAlive defaults to true).
-func (m *SSHTunnelManager) Open(ctx context.Context, hostID string, cfg protocol.HostSSHConfig) (TunnelInfo, error) {
+func (m *SSHTunnelManager) Open(ctx context.Context, hostID string, cfg protocol.HostSSHConfig) (_ TunnelInfo, err error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -285,7 +299,7 @@ func (m *SSHTunnelManager) Open(ctx context.Context, hostID string, cfg protocol
 	if err := ValidateSSHConfig(cfg); err != nil {
 		return TunnelInfo{}, err
 	}
-	if err := m.pausing(ctx, cfg); err != nil {
+	if err := m.pausing(ctx, hostID, cfg); err != nil {
 		return TunnelInfo{}, err
 	}
 	asGiven := cfg
@@ -323,6 +337,8 @@ func (m *SSHTunnelManager) Open(ctx context.Context, hostID string, cfg protocol
 		m.mu.Unlock()
 	}
 
+	stderrBuf := newCappedBuffer(maxSSHStderrBytes)
+	defer func() { m.tried(ctx, asGiven, err, stderrBuf.String()) }()
 	socket, host, err := newSocket(cfg.Target)
 	if err != nil {
 		return TunnelInfo{}, fmt.Errorf("ssh tunnel: make a local socket: %w", err)
@@ -339,7 +355,6 @@ func (m *SSHTunnelManager) Open(ctx context.Context, hostID string, cfg protocol
 	if len(m.extraEnv) > 0 {
 		cmd.Env = append(cmd.Environ(), m.extraEnv...)
 	}
-	stderrBuf := newCappedBuffer(maxSSHStderrBytes)
 	cmd.Stderr = stderrBuf
 
 	cmd.WaitDelay = time.Second // A child of ssh can hold on to stderr.
@@ -376,15 +391,7 @@ func (m *SSHTunnelManager) Open(ctx context.Context, hostID string, cfg protocol
 	if !m.skipTCPWait {
 		if err := waitForTunnelReady(ctx, socket, m.readyTimeout, at.doneCh, stderrBuf, &at.waitErr); err != nil {
 			_ = at.stop()
-			err = fmt.Errorf("ssh tunnel to %s failed: %w", cfg.Target, err)
-			pause := 10 * time.Second
-			m.mu.Lock()
-			if ctx.Value(unaskedKey{}) != nil {
-				pause = min(max(pause, 2*m.failed[asGiven].pause), 5*time.Minute)
-			}
-			m.failed[asGiven] = sshFailure{err, pause, m.now().Add(pause)}
-			m.mu.Unlock()
-			return TunnelInfo{}, err
+			return TunnelInfo{}, fmt.Errorf("ssh tunnel to %s failed: %w", cfg.Target, err)
 		}
 	} else {
 		// Briefly check for immediate crash when TCP readiness is skipped in tests.
@@ -408,7 +415,6 @@ func (m *SSHTunnelManager) Open(ctx context.Context, hostID string, cfg protocol
 		_ = at.stop()
 		return TunnelInfo{}, errors.New("ssh tunnel manager closed")
 	}
-	delete(m.failed, asGiven)
 	if prev, ok := m.tunnels[hostID]; ok {
 		delete(m.tunnels, hostID)
 		m.tunnels[hostID] = at
@@ -571,9 +577,6 @@ func waitForTunnelReady(ctx context.Context, socket string, timeout time.Duratio
 		select {
 		case <-doneCh:
 			msg := strings.ReplaceAll(strings.TrimSpace(stderrBuf.String()), socket, "the local socket")
-			if strings.Contains(msg, "Permission denied (") || strings.Contains(msg, "Too many authentication failures") {
-				return fmt.Errorf("%w: %s", errSSHLogin, msg)
-			}
 			if msg != "" {
 				return fmt.Errorf("ssh exited before forward became ready: %s", msg)
 			}

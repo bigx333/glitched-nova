@@ -195,7 +195,10 @@ func TestOnlyARequestAsksForTheKeyAgain(t *testing.T) {
 
 	fail("ssh: connect to host box.test port 22: No route to host")
 	b.kill(t, false)
-	eventually(t, "an attempt", func() bool { return started() > 1 })
+	eventually(t, "the reason of the first attempt", func() bool {
+		h, err := b.mgr.GetHost(t.Context(), protocol.HostGetParams{ID: b.id})
+		return err == nil && h.Status == protocol.HostStatusOffline && strings.Contains(h.LastError, "No route to host")
+	})
 	for range 2 { // An attempt that still runs starts its pause only later.
 		before := started()
 		eventually(t, "another attempt, as the machine is only away", func() bool {
@@ -310,6 +313,31 @@ func TestTheBackgroundsPauseDoubles(t *testing.T) {
 		if tried, err := open(background); !tried || err != nil {
 			t.Errorf("after a connection: %v, %v", tried, err)
 		}
+	}
+}
+
+// A refusal elsewhere with the same settings, as in a test of them, doesn't keep
+// the background from a tunnel that runs, and an ssh that can't start counts too.
+func TestWhatElseThePauseCovers(t *testing.T) {
+	b := newSSHBox(t, false)
+	h, err := b.mgr.GetHost(t.Context(), protocol.HostGetParams{ID: b.id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(b.dir, "fail"), []byte("Permission denied (publickey)."), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.tunnels.Open(t.Context(), "probe", *h.SSH); err == nil {
+		t.Fatal("the probe got a tunnel")
+	}
+	if _, err := b.tunnels.Open(hosts.Unasked(t.Context()), b.id, *h.SSH); err != nil {
+		t.Errorf("the tunnel that runs: %v", err)
+	}
+	none := hosts.NewSSHTunnelManager(hosts.WithSSHBinary(filepath.Join(t.TempDir(), "none")))
+	defer none.Close()
+	_, first := none.Open(hosts.Unasked(t.Context()), "box", *h.SSH)
+	if _, err := none.Open(hosts.Unasked(t.Context()), "box", *h.SSH); first == nil || err != first {
+		t.Errorf("without an ssh = %v, and then %v", first, err)
 	}
 }
 

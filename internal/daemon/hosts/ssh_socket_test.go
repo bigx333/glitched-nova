@@ -326,9 +326,14 @@ func TestRealSSHTunnelWithTheUsersConfig(t *testing.T) {
 
 // The real ssh's words for a refused login.
 func TestRealSSHIsRefused(t *testing.T) {
-	args := realSSH(t, "host.pub", "Host box\n IdentitiesOnly yes\n")
-	_, err := realTunnels(t, args).Open(t.Context(), "box", protocol.HostSSHConfig{Target: "box"})
-	if err == nil || !strings.Contains(err.Error(), "couldn't sign in: ") {
-		t.Errorf("Open = %v", err)
+	const config = "Host box\n IdentitiesOnly yes\n"
+	if out, err := exec.Command("ssh", append(realSSH(t, "id.pub", config), "-o", "BatchMode=yes", "box", "true")...).CombinedOutput(); err != nil {
+		t.Skipf("ssh to this sshd: %v %s", err, out)
+	}
+	m, box := realTunnels(t, realSSH(t, "host.pub", config)), protocol.HostSSHConfig{Target: "box"}
+	_, err := m.Open(t.Context(), "box", box)
+	m.PassTime(time.Hour)
+	if _, again := m.Open(hosts.Unasked(t.Context()), "box", box); err == nil || again != err {
+		t.Errorf("Open = %v, and then the background's = %v", err, again)
 	}
 }
