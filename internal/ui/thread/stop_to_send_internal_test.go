@@ -105,7 +105,7 @@ func TestStopTurnsToSendWhileTyping(t *testing.T) {
 			}
 			noStop()
 			// Another Send starts the time again.
-			tt.Advance(600 * time.Millisecond)
+			tt.Advance(400 * time.Millisecond)
 			if err := tt.Click("Queue a follow-up message... (/ for commands, @ for context)"); err != nil {
 				t.Fatal(err)
 			}
@@ -115,9 +115,9 @@ func TestStopTurnsToSendWhileTyping(t *testing.T) {
 				t.Fatalf("%v, sent %q", err, hub.sent)
 			}
 			tt.Frame()
-			tt.Advance(600 * time.Millisecond)
+			tt.Advance(500 * time.Millisecond)
 			noStop()
-			tt.Advance(200 * time.Millisecond)
+			tt.Advance(300 * time.Millisecond)
 			if err := tt.Click("Stop"); err != nil || hub.stops != 2 {
 				t.Fatalf("%v, %d stops", err, hub.stops)
 			}
