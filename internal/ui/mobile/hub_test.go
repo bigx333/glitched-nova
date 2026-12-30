@@ -10,6 +10,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/pulls"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/visuals"
 )
@@ -42,6 +43,7 @@ func TestPagesKeepNothingOfAnotherHub(t *testing.T) {
 			}
 
 			st.ResetForHubSwitch()
+			st.ActiveHub.ID = "next" // drafts are kept for the one it was
 			st.Toasts = nil
 			st.Touch(state.DomainConnection, state.DomainData, state.DomainThreads, state.DomainToasts)
 			sh.hubPairSheetSig.Set(false) // it is about another hub
@@ -168,6 +170,77 @@ func TestDraftsOutliveAHubSwitch(t *testing.T) {
 	}
 	if d := perHub(sh, newPullsUI).Drafts("pr1"); d.Review.Peek() != "For the review" || d.Event.Peek() != 0 {
 		t.Errorf("the review has %q and says %d", d.Review.Peek(), d.Event.Peek())
+	}
+}
+
+// Two hubs can have a thread or a pull request with the same ID. What one wrote
+// for one hub, or has sent there, doesn't show on the other.
+func TestDraftsOfHubsWithTheSameIDs(t *testing.T) {
+	hub, st, sh, tt := pullsPhone(t)
+	a, id, list, projects := st.ActiveHub, st.Pulls[0].ID, st.Pulls, st.Projects
+	b := a
+	b.ID = "hub-2"
+	use := func(h state.HubProfileView) {
+		st.ResetForHubSwitch()
+		st.ActiveHub, st.Pulls, st.Projects = h, list, projects
+		st.Touch(state.DomainData, state.DomainConnection)
+		tt.Frame()
+	}
+	drafts := func() *pulls.Drafts { return perHub(sh, newPullsUI).Drafts(id) }
+	drafts().Comment.Set("for a")
+	use(b)
+	if got := drafts().Comment.Peek(); got != "" {
+		t.Fatalf("b shows %q", got)
+	}
+	drafts().Comment.Set("for b")
+	use(a)
+	if got := drafts().Comment.Peek(); got != "for a" {
+		t.Errorf("back on a there is %q", got)
+	}
+	use(b)
+	if got := drafts().Comment.Peek(); got != "for b" {
+		t.Errorf("back on b there is %q", got)
+	}
+
+	// A comment is on its way while the user looks at the other hub.
+	use(a)
+	hub.during = func() {
+		use(b)
+		if perHub(sh, newPullsUI).Commenting(id)() {
+			t.Error("b waits for a's comment")
+		}
+		use(a)
+		if !perHub(sh, newPullsUI).Commenting(id)() {
+			t.Error("a's comment can be sent again")
+		}
+		use(b)
+	}
+	perHub(sh, newPullsUI).PostComment(st, id)
+	if len(hub.done) != 1 {
+		t.Fatalf("the hub was asked for %+v", hub.done)
+	}
+	if got := drafts().Comment.Peek(); got != "for b" {
+		t.Errorf("a's answer changed b's draft to %q", got)
+	}
+	use(a)
+	if got := drafts().Comment.Peek(); got != "" || perHub(sh, newPullsUI).Commenting(id)() {
+		t.Errorf("a has %q, which was sent", got)
+	}
+}
+
+// The hubs' IDs come after the first screen. That is no switch.
+func TestHubGetsItsIDLate(t *testing.T) {
+	_, st, sh, tt := pullsPhone(t)
+	st.ActiveHub.ID = ""
+	st.ResetForHubSwitch()
+	st.Touch(state.DomainConnection)
+	tt.Frame()
+	was := perHub(sh, newPullsUI)
+	st.ActiveHub.ID = "hub-1"
+	st.Touch(state.DomainConnection)
+	tt.Frame()
+	if perHub(sh, newPullsUI) != was {
+		t.Error("what the page had is gone")
 	}
 }
 

@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"math"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"time"
 
@@ -41,6 +42,8 @@ const (
 // shell, composer, bottom sheets, onboarding/pairing form, and takeover drafts.
 type Shell struct {
 	hubForms // what is dropped when the hub changes
+	// hubDrafts has what perHub keeps for the hubs that aren't in use, by ID.
+	hubDrafts map[string]map[reflect.Type]any
 
 	// Primary navigation state.
 	ActiveTab      int
