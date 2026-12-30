@@ -207,9 +207,13 @@ const skillMarker = ".nova-skill"
 
 // MakeSkillDir makes the folder dir of a skill, and those between base and it, but
 // never base: a project's folder that moved away doesn't come back. Links on the
-// way are followed. An empty dir is that of a skill without a copy.
+// way are followed. A skill without a copy has an empty dir, and only needs base.
 func MakeSkillDir(base, dir string) error {
-	if dir == "" || dir == base || dir == filepath.Dir(dir) {
+	if dir == "" {
+		_, err := os.ReadDir(base)
+		return err
+	}
+	if dir == base || dir == filepath.Dir(dir) {
 		return nil
 	}
 	if err := MakeSkillDir(base, filepath.Dir(dir)); err != nil {
@@ -233,6 +237,9 @@ func SaveSkill(skillsRoot string, skill protocol.Skill) (protocol.Skill, error) 
 		return protocol.Skill{}, errors.New("skills: skill name is required")
 	}
 	dir := filepath.Join(skillsRoot, slug)
+	if owner := SkillCopyOwner(dir); owner != "" && owner != skill.ID { // It came just now.
+		return protocol.Skill{}, fmt.Errorf("skills: %s is another skill's folder", dir)
+	}
 
 	fmDoc := struct {
 		Name                   string   `yaml:"name"`

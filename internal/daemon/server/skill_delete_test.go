@@ -562,7 +562,7 @@ func TestSkillSaveStaysInItsScope(t *testing.T) {
 		"a scope that isn't one":       {Scope: "team"},
 	} {
 		p.Content = "another one"
-		for _, p.Name = range []string{"tidy", "new"} { // The second has a free folder.
+		for _, p.Name = range []string{"tidy", "new", "!!!"} { // The second has a free folder, the third none.
 			if sk, err := cli.SkillSave(ctx, p); err == nil {
 				t.Errorf("%s: saved as %+v", name, sk)
 			}
@@ -580,6 +580,9 @@ func TestSkillSaveStaysInItsScope(t *testing.T) {
 	}
 	if _, err := os.Lstat(root); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the folder that moved away is back: %v", err)
+	}
+	if sk, err := cli.SkillSave(ctx, protocol.SkillSaveParams{Name: "日本語"}); err != nil || sk.Name != "日本語" {
+		t.Errorf("a name without a folder: %+v, %v", sk, err)
 	}
 	// Any other scope is still a change away.
 	if sk, err := cli.SkillSave(ctx, protocol.SkillSaveParams{ID: global.ID, Name: "tidy", Scope: " Drive "}); err != nil || sk.Scope != "drive" {
