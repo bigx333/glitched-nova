@@ -3420,6 +3420,16 @@ func (s *Server) resolveDriveVolumeHost(ctx context.Context, volumeID string) st
 	return ""
 }
 
+// crewHost is the other machine that has a crew thread, by the hub's own record, or
+// "". A row here of such a thread is a copy, which neither calls nor lists go by.
+func (s *Server) crewHost(ctx context.Context, threadID string) string {
+	link, err := s.store.LastCrewLink(ctx, threadID)
+	if err != nil {
+		return ""
+	}
+	return s.remoteID(link.HostID)
+}
+
 func (s *Server) resolveThreadHost(ctx context.Context, threadID string) string {
 	threadID = strings.TrimSpace(threadID)
 	if threadID == "" || s.hosts == nil {
@@ -3428,9 +3438,8 @@ func (s *Server) resolveThreadHost(ctx context.Context, threadID string) string 
 	if t, ok := targetIn(ctx, threadID); ok {
 		return t.HostID
 	}
-	// The hub's own record of where crew is. A row here of such a thread is a copy.
-	if link, err := s.store.LastCrewLink(ctx, threadID); err == nil && s.isRemoteHost(link.HostID) {
-		return link.HostID
+	if hostID := s.crewHost(ctx, threadID); hostID != "" {
+		return hostID
 	}
 	if t, err := s.store.GetThread(ctx, threadID); err == nil {
 		if t.Subagent != nil && t.Subagent.Status != protocol.SubagentStatusDraft && s.isRemoteHost(t.HostID) {

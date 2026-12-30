@@ -73,15 +73,49 @@ func TestArchivedCrewElsewhereIsListedAndDeleted(t *testing.T) {
 		t.Error("listing archived crew woke their VM")
 	}
 
+	if h, err := f.app.HostDisconnect(ctx, workshop.ID); err != nil || h.Status == protocol.HostStatusOnline {
+		t.Fatalf("disconnecting it: %+v, %v", h, err)
+	}
+	archived("while the machine is away", builder.ID, painter.ID, tester.ID)
+	if _, err := f.app.HostConnect(ctx, workshop.ID); err != nil {
+		t.Fatal(err)
+	}
+
 	// Its VM sleeps, and so hears of it later: only the hub knows.
 	_, err = f.app.CaptainCrewRemove(ctx, protocol.CaptainCrewParams{CaptainID: f.captain.ID, ThreadID: tester.ID})
 	wantOK(t, "taking one out of the crew", err)
 	archived("after one has left", builder.ID, painter.ID)
+	seen := map[string]bool{}
+	for i := range 3 {
+		res, err := f.app.ThreadList(ctx, protocol.ThreadListParams{CaptainID: f.captain.ID, IncludeArchived: true, IncludeSubagent: true, Limit: 1, Offset: i})
+		if err != nil || res.Total != 2 || len(res.Threads) != min(1, 2-i) {
+			t.Fatalf("page %d = %+v, %v", i, res, err)
+		}
+		for _, th := range res.Threads {
+			seen[th.ID] = true
+		}
+	}
+	if !seen[builder.ID] || !seen[painter.ID] {
+		t.Errorf("the pages have %v", seen)
+	}
 
 	// A thread here with the same ID is another one, whichever crew it says it is in.
 	createOn(t, f.hub, protocol.ThreadCreateParams{ID: painter.ID})
 	createOn(t, f.hub, protocol.ThreadCreateParams{ID: tester.ID, CaptainID: f.captain.ID, Kind: protocol.ThreadKindSubagent})
 	archived("with copies here", builder.ID, painter.ID)
+	all, err := f.app.ThreadList(ctx, protocol.ThreadListParams{IncludeArchived: true, IncludeSubagent: true})
+	wantOK(t, "listing all threads", err)
+	for _, th := range []protocol.Thread{painter, tester} {
+		var at []string
+		for _, l := range all.Threads {
+			if l.ID == th.ID {
+				at = append(at, l.HostID)
+			}
+		}
+		if !slices.Equal(at, []string{th.HostID}) {
+			t.Errorf("%s is listed on %q, want its VM %s", th.Title, at, th.HostID)
+		}
+	}
 	if th, err := f.app.ThreadGet(ctx, tester.ID); err != nil || th.Title != tester.Title {
 		t.Errorf("the thread that left is %+v, %v, want the one on its VM", th, err)
 	}
