@@ -198,17 +198,17 @@ func (s *Store) upsertRemoteHistory(ctx context.Context, hostID string, p protoc
 			return err
 		}
 		var had []protocol.QueuedMessage
-		if len(rows.Values) > 0 {
-			if err := json.Unmarshal([]byte(asString(rows.Values[0][0])), &had); err != nil {
+		for _, r := range rows.Values {
+			if err := json.Unmarshal([]byte(asString(r[0])), &had); err != nil {
 				return fmt.Errorf("read replica queue: %w", err)
 			}
 		}
 		for _, q := range had {
-			listed := slices.ContainsFunc(queue, func(o protocol.QueuedMessage) bool { return o.ID == q.ID })
-			sent := q.Text != "" && slices.ContainsFunc(res.Messages, func(m protocol.Message) bool {
+			known := slices.ContainsFunc(queue, func(o protocol.QueuedMessage) bool { return o.ID == q.ID })
+			known = known || q.Text != "" && slices.ContainsFunc(res.Messages, func(m protocol.Message) bool {
 				return m.Role == protocol.RoleUser && m.Text == q.Text && !m.CreatedAt.Before(q.CreatedAt)
 			})
-			if !listed && !sent {
+			if !known {
 				queue = append(queue, q)
 			}
 		}
@@ -291,14 +291,12 @@ func (s *Store) upsertRemoteHistory(ctx context.Context, hostID string, p protoc
 
 	// If this is a complete authoritative latest-page snapshot (BeforeID == "" and !HasMore),
 	// clear existing messages so rollbacks, compactions, and deletes never leave stale rows.
-	if onlyAdd {
-		// Nothing goes.
-	} else if p.BeforeID == "" && !res.HasMore {
+	if !onlyAdd && p.BeforeID == "" && !res.HasMore {
 		stmts = append(stmts, sqlite.Statement{
 			SQL:  `DELETE FROM remote_messages_replica WHERE thread_id = ?`,
 			Args: []any{threadID},
 		})
-	} else if p.BeforeID == "" && res.HasMore && len(res.Messages) > 0 {
+	} else if !onlyAdd && p.BeforeID == "" && res.HasMore && len(res.Messages) > 0 {
 		// Partial latest-page refresh: keep older cached messages strictly before
 		// the oldest message in this page, and replace the window from oldestIncoming onward
 		// so edits/deletions within the latest page stay exact. A message of exactly
@@ -772,17 +770,14 @@ func (s *Store) DeleteRemoteThreadHistoryCache(ctx context.Context, threadID str
 		return err
 	}
 	defer s.writeMu.Unlock()
-	host, err := s.writer.Query(ctx, `SELECT host_id FROM remote_threads_replica WHERE thread_id = ?`, threadID)
+	host, err := s.writer.Query(ctx, `SELECT COALESCE(MAX(host_id), '') FROM remote_threads_replica WHERE thread_id = ?`, threadID)
 	if err != nil {
 		return err
 	}
 	if s.deletedRemote == nil {
 		s.deletedRemote = make(map[string]string)
 	}
-	s.deletedRemote[threadID] = ""
-	if len(host.Values) > 0 {
-		s.deletedRemote[threadID] = asString(host.Values[0][0])
-	}
+	s.deletedRemote[threadID] = asString(host.Values[0][0])
 	visuals, err := s.writer.Query(ctx, `SELECT storage_path FROM remote_visuals_replica WHERE thread_id = ?`, threadID)
 	if err != nil {
 		return err
