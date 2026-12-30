@@ -8,8 +8,10 @@ package mobile
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
+	"net/url"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -22,7 +24,6 @@ import (
 
 	"glitched-nova/internal/client"
 	"glitched-nova/internal/protocol"
-	"glitched-nova/internal/ui/boatauth"
 	"glitched-nova/internal/ui/markdown"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
@@ -145,7 +146,10 @@ type Shell struct {
 
 	issues     *issuesUI
 	threadMenu *threadMenu
+	message    *messageSheet
+	tool       *toolSheet
 	clipboard  func(text string)
+	setBars    func(mygo.BarStyle) // the icons of the phone's own bars
 
 	// Where the user is and came from, see nav.go.
 	Page       PageRef // open on the More tab
@@ -174,6 +178,8 @@ type Shell struct {
 	HubTokenRevealed    bool
 	HubConnectBusy      bool
 	HubStatusMsg        string
+	hubOffers           int    // links that filled in the form
+	hubOfferMsg         string // what HubStatusMsg says for the last of them
 	HubStatusIsErr      bool
 	HubDiscoverFetched  bool
 	HubDiscoverBusy     bool
@@ -185,38 +191,26 @@ type Shell struct {
 	HubTailscaleKeyOpen bool
 	HubTailscaleAPIKey  string
 
-	// Boat sign-in sheet on the Machines tab.
-	boatAuthOpen         *ui.Signal[bool]
-	boatChallenge        *ui.Signal[*boatauth.Challenge]
-	BoatAuthEmail        string
-	BoatAuthBusy         bool
-	BoatAuthError        string
-	boatAuthFlowID       uint64
-	boatAuthServerFlowID uint64
-	boatAuthEpoch        uint64
-	boatAuthPinnedCall   func(context.Context, string, any, any) error
-
 	// Reactive signals backing Shell fields for MyGo 1.0 retained UI.
-	revSig               *ui.Signal[uint64]
-	activeTabSig         *ui.Signal[int]
-	draftTextSig         *ui.Signal[string]
-	searchQuerySig       *ui.Signal[string]
-	hubURLSig            *ui.Signal[string]
-	hubCodeSig           *ui.Signal[string]
-	hubTokenSig          *ui.Signal[string]
-	hubNameSig           *ui.Signal[string]
-	hubTSKeySig          *ui.Signal[string]
-	boatAuthEmailSig     *ui.Signal[string]
-	remotePathSig        *ui.Signal[string]
-	remoteProjNameSig    *ui.Signal[string]
-	cloneURLSig          *ui.Signal[string]
-	cloneBaseDirSig      *ui.Signal[string]
-	ghCloneBaseDirSig    *ui.Signal[string]
-	projectGHQuerySig    *ui.Signal[string]
-	newCaptainTitleSig   *ui.Signal[string]
-	clarifyOtherSigs     map[string]*ui.Signal[string]
-	envDraftSigs         map[string]*ui.Signal[string]
-	swipeOffsetSigs      map[string]*ui.Signal[ui.Point]
+	revSig             *ui.Signal[uint64]
+	activeTabSig       *ui.Signal[int]
+	draftTextSig       *ui.Signal[string]
+	searchQuerySig     *ui.Signal[string]
+	hubURLSig          *ui.Signal[string]
+	hubCodeSig         *ui.Signal[string]
+	hubTokenSig        *ui.Signal[string]
+	hubNameSig         *ui.Signal[string]
+	hubTSKeySig        *ui.Signal[string]
+	remotePathSig      *ui.Signal[string]
+	remoteProjNameSig  *ui.Signal[string]
+	cloneURLSig        *ui.Signal[string]
+	cloneBaseDirSig    *ui.Signal[string]
+	ghCloneBaseDirSig  *ui.Signal[string]
+	projectGHQuerySig  *ui.Signal[string]
+	newCaptainTitleSig *ui.Signal[string]
+	clarifyOtherSigs   map[string]*ui.Signal[string]
+	envDraftSigs       map[string]*ui.Signal[string]
+	swipeOffsetSigs    map[string]*ui.Signal[ui.Point]
 
 	modelSheetSig      *ui.Signal[bool]
 	accessSheetSig     *ui.Signal[bool]
@@ -355,9 +349,18 @@ func (s *Shell) ensureSignals(st *state.AppState) {
 	if s == nil {
 		return
 	}
+	if s.setBars == nil {
+		s.setBars = mygo.SystemBars.SetStyle
+	}
 	s.ensureMaps()
 	if s.threadMenu == nil {
 		s.threadMenu = &threadMenu{open: ui.NewSignal(false), page: ui.NewSignal[*threadMenuPage](nil)}
+	}
+	if s.message == nil {
+		s.message = &messageSheet{open: ui.NewSignal(false), page: ui.NewSignal[*messagePage](nil)}
+	}
+	if s.tool == nil {
+		s.tool = &toolSheet{open: ui.NewSignal(false), page: ui.NewSignal[*toolPage](nil)}
 	}
 	if s.issues == nil {
 		s.issues = newIssuesUI()
@@ -395,13 +398,6 @@ func (s *Shell) ensureSignals(st *state.AppState) {
 	}
 	if s.hubTSKeySig == nil {
 		s.hubTSKeySig = ui.NewSignal(s.HubTailscaleAPIKey)
-	}
-	if s.boatAuthOpen == nil {
-		s.boatAuthOpen = ui.NewSignal(false)
-		s.boatChallenge = ui.NewSignal[*boatauth.Challenge](nil)
-	}
-	if s.boatAuthEmailSig == nil {
-		s.boatAuthEmailSig = ui.NewSignal(s.BoatAuthEmail)
 	}
 	if s.remotePathSig == nil {
 		s.remotePathSig = ui.NewSignal(s.RemotePathInput)
@@ -518,7 +514,6 @@ func (s *Shell) syncSignalsFromFields(st *state.AppState) {
 	syncSig(s.hubTokenSig, s.HubToken)
 	syncSig(s.hubNameSig, s.HubName)
 	syncSig(s.hubTSKeySig, s.HubTailscaleAPIKey)
-	syncSig(s.boatAuthEmailSig, s.BoatAuthEmail)
 	syncSig(s.remotePathSig, s.RemotePathInput)
 	syncSig(s.remoteProjNameSig, s.RemoteProjectName)
 	syncSig(s.cloneURLSig, s.CloneURLInput)
@@ -615,7 +610,6 @@ func (s *Shell) bindSignalSync(st *state.AppState) {
 	watchStr(s.hubTokenSig, &s.HubToken)
 	watchStr(s.hubNameSig, &s.HubName)
 	watchStr(s.hubTSKeySig, &s.HubTailscaleAPIKey)
-	watchStr(s.boatAuthEmailSig, &s.BoatAuthEmail)
 	watchStr(s.remotePathSig, &s.RemotePathInput)
 	watchStr(s.remoteProjNameSig, &s.RemoteProjectName)
 	watchStr(s.cloneURLSig, &s.CloneURLInput)
@@ -723,6 +717,15 @@ type themeWatchKey struct {
 	ov   theme.Overrides
 }
 
+// barStyle is how the phone's own bars stand out from the app's background,
+// which need not be as light or dark as the phone's own look.
+func barStyle(p theme.Palette) mygo.BarStyle {
+	if p.Dark {
+		return mygo.BarStyleLight
+	}
+	return mygo.BarStyleDark
+}
+
 // RootView renders the complete Glitched Nova mobile experience: either the
 // first-launch Hub pairing onboarding flow or the 5-tab navigation shell with
 // pushed thread detail screens and bottom sheets.
@@ -765,6 +768,7 @@ func RootView(st *state.AppState, s *Shell) ui.Element {
 			st.VisualRuntime.SyncTheme(p)
 		}
 	})
+	ui.Effect(func() { s.setBars(barStyle(theme.Current())) })
 	ui.Effect(func() {
 		if c != nil && c.Theme() != nil {
 			st.DarkMode = c.Theme().Dark
@@ -811,7 +815,14 @@ func RootView(st *state.AppState, s *Shell) ui.Element {
 				ui.Show(pushedChat, func() {
 					renderPushedThreadScreen(st, s)
 				}, func() {
-					ui.DynamicOn(s.issues.open.Get, func(id string) {
+					ui.DynamicOn(func() string {
+						id := s.issues.open.Get()
+						_ = st.Track(state.DomainData)
+						if iss := st.IssueByRef(id); iss != nil {
+							return iss.ID // A link may have named its code.
+						}
+						return id
+					}, func(id string) {
 						if id != "" {
 							renderIssueScreen(st, s, id)
 						} else {
@@ -836,6 +847,7 @@ func RootView(st *state.AppState, s *Shell) ui.Element {
 		renderAccessSheet(st, s)
 		renderContextSheet(st, s)
 		renderWorkSheet(st, s)
+		renderThreadWorkSheet(st, s)
 		renderTodoSheet(st, s)
 		renderProjectHostSheet(st, s)
 		renderNewCaptainSheet(st, s)
@@ -849,6 +861,8 @@ func RootView(st *state.AppState, s *Shell) ui.Element {
 		renderAutomationSheet(st, s)
 		renderMCPSheet(st, s)
 		renderThreadMenu(st, s)
+		renderMessageSheet(st, s)
+		renderToolSheet(st, s)
 		renderConfirmSheet(st)
 	})
 
@@ -977,6 +991,8 @@ func renderTopLevelShell(st *state.AppState, s *Shell) {
 		})
 		ui.Watch(func() float32 { return row.Size().Get().Width }, func(w, _ float32) { trailing.Set(w) })
 	})
+
+	renderConnectionProblem(st, s)
 
 	ui.Box().Key("mobile-tab-content").
 		Style(style.Grow(1), style.Basis(0), style.Width(style.Fill)).
@@ -1161,6 +1177,63 @@ func (s *Shell) chatOnTab(st *state.AppState) bool {
 	_ = s.track()
 	_ = st.Track(state.DomainThreads)
 	return s.activeTabSig.Get() == TabChat && s.chatTabThreadID(st) != ""
+}
+
+// reconnectGrace is how long a connection may take to come back before the
+// screen says so: each return to the app starts with a reconnect.
+const reconnectGrace = 2 * time.Second
+
+// renderConnectionProblem says under the nav bar what is wrong with the
+// connection to the hub, on the screens that don't say it themselves.
+func renderConnectionProblem(st *state.AppState, s *Shell) {
+	c := ui.Current()
+	waited, stop := ui.NewSignal(false), func() {}
+	ui.OnCleanup(func() { stop() })
+	connection := func() state.ConnectionStatus {
+		_ = st.Track(state.DomainConnection)
+		return st.Connection
+	}
+	ui.Watch(connection, func(now, _ state.ConnectionStatus) {
+		stop()
+		stop = func() {}
+		waited.Set(false)
+		if now == state.ConnReconnecting {
+			stop = c.After(reconnectGrace, func() { waited.Set(true) })
+		}
+	})
+	ui.DynamicOn(func() string {
+		_ = st.Track(state.DomainData)
+		tab, page := s.activeTabSig.Get(), s.shownPage()
+		if connection() == state.ConnReconnecting && !waited.Get() || tab == TabIssues || s.chatOnTab(st) ||
+			page != (PageRef{}) && page != (PageRef{Key: machinesPage}) {
+			return ""
+		}
+		return st.ConnectionProblem()
+	}, func(text string) {
+		if text == "" {
+			return
+		}
+		tone := theme.ToneDanger
+		if st.Connection == state.ConnReconnecting {
+			tone = theme.ToneWarning
+		}
+		ui.Row().Key("mobile-connection-problem").
+			Style(style.Width(style.Fill), style.MinHeight(HitMin), style.Padding(8, ScreenMargin), style.Gap(10), style.Align(style.Center), style.NoShrink(true),
+				style.Background(func() style.Color { return theme.Current().Tone(tone).Soft })).
+			Role(ui.RoleButton).
+			Label(text).
+			OnClick(func() {
+				mygo.Haptics.Selection()
+				s.OpenMachines()
+			}).
+			Children(func() {
+				theme.Icon("exclamationmark.triangle", 16, theme.Current().Tone(tone).Ink).Style(style.NoShrink(true))
+				Label(Meta, text, style.Color{}).Style(
+					style.TextColor(func() style.Color { return theme.Current().Tone(tone).Ink }),
+					style.Grow(1), style.Basis(0), style.MinWidth(0),
+				)
+			})
+	})
 }
 
 // renderHubStatusPill builds the hub status in the nav bar: a state dot and
@@ -1589,17 +1662,32 @@ func renderHubConnectForm(st *state.AppState, s *Shell, prefix string, inSheet b
 			if s.HubStatusMsg == "" {
 				return
 			}
-			tone := theme.ToneSuccess
+			tone, msg := theme.ToneSuccess, s.HubStatusMsg
 			if s.HubStatusIsErr {
 				tone = theme.ToneDanger
+			} else if msg == s.hubOfferMsg {
+				tone, msg = theme.ToneWarning, hubOfferText(s.hubURLSig.Get())
 			}
-			Notice(tone, s.HubStatusMsg)
+			Notice(tone, msg)
 		})
 
-		ui.DynamicOn(func() bool {
+		// A tap meant for what a link covered, as another app or a website could
+		// time it, isn't one on Connect.
+		c, ready := ui.Current(), ui.NewSignal(true)
+		wait := func() {}
+		ui.OnCleanup(func() { wait() })
+		ui.Watch(func() int { _ = s.track(); return s.hubOffers }, func(n, _ int) {
+			if n > 0 {
+				wait()
+				ready.Set(false)
+				wait = c.After(stopGuard, func() { ready.Set(true) })
+			}
+		})
+		ui.DynamicOn(func() [2]bool {
 			_ = s.track()
-			return s.HubConnectBusy
-		}, func(busy bool) {
+			return [2]bool{s.HubConnectBusy, ready.Get()}
+		}, func(is [2]bool) {
+			busy := is[0]
 			btnLabel := "Connect"
 			if busy {
 				btnLabel = "Connecting…"
@@ -1608,7 +1696,7 @@ func renderHubConnectForm(st *state.AppState, s *Shell, prefix string, inSheet b
 				Variant:  ButtonPrimary,
 				Label:    btnLabel,
 				Loading:  busy,
-				Disabled: busy,
+				Disabled: busy || !is[1],
 			}).
 				Style(style.Width(style.Fill), style.Margin(4, 0, 0, 0)).
 				OnClick(func() {
@@ -1616,6 +1704,60 @@ func renderHubConnectForm(st *state.AppState, s *Shell, prefix string, inSheet b
 				})
 		})
 	})
+}
+
+// OfferHub opens the form to pair with a hub, filled in by a link that names it.
+// The user decides, and taps Connect. Any app and any website can open a link,
+// so no other way in may do more than this.
+func (s *Shell) OfferHub(st *state.AppState, name, address, code string) {
+	if s.HubConnectBusy {
+		if st != nil {
+			st.PushToast(state.ToastInfo, "Still connecting to a hub", "Open the pairing link again when that is done.")
+		}
+		return
+	}
+	s.hubOffers++
+	s.HubPairSheetOpen = true
+	defer s.Sync()
+	if err := checkOfferedHub(address); err != nil {
+		s.HubStatusMsg, s.HubStatusIsErr = err.Error(), true
+		return
+	}
+	// What was typed for another hub isn't for this one.
+	s.HubURL, s.HubName, s.HubPairingCode, s.HubToken, s.HubTokenHeader = address, name, code, "", ""
+	s.HubConnectMode = 0
+	s.hubOfferMsg = hubOfferText(address)
+	s.HubStatusMsg, s.HubStatusIsErr = s.hubOfferMsg, false
+}
+
+// checkOfferedHub refuses what a link names instead of a hub, or in a way that
+// may look like another one.
+func checkOfferedHub(address string) error {
+	if address == "" {
+		return errors.New("The link names no hub to pair with.")
+	}
+	u, err := url.Parse(address)
+	if err != nil || !strings.EqualFold(u.Scheme, "http") && !strings.EqualFold(u.Scheme, "https") {
+		return errors.New("Unsupported hub URL scheme (expected http or https).")
+	}
+	host := u.Hostname()
+	plain := !strings.ContainsFunc(host, func(r rune) bool {
+		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune(".-_:", r))
+	})
+	if _, _, err := client.NormalizeHubAddress(address); err != nil || !plain || len(host) > 253 {
+		return errors.New("The hub address in the link isn't valid.")
+	}
+	return nil
+}
+
+// hubOfferText warns about a form that a link filled in. It names the hub that
+// Connect leads to, which the user may have changed.
+func hubOfferText(address string) string {
+	at := strings.TrimSpace(address)
+	if u, err := url.Parse(at); err == nil && u.Host != "" {
+		at = u.Host
+	}
+	return "A link filled this in. Tap Connect only if you know the hub at " + at + "."
 }
 
 func submitHubConnect(st *state.AppState, s *Shell, closeSheet bool) {
@@ -1789,7 +1931,8 @@ func (s *Shell) envDraftSig(key, defaultVal string) *ui.Signal[string] {
 // the toast floats under the nav bar instead.
 func (s *Shell) toastPlace() (top bool, offset float32) {
 	onPulls := s.ActiveTab == TabMore && s.Page.Key == pullsPage
-	onFiles := s.ActiveTab == TabMore && s.Page.Key == drivePage && parseDriveAt(s.Page.ID).file == ""
+	onFiles := s.ActiveTab == TabMore && s.Page.Key == drivePage && parseDriveAt(s.Page.ID).file == "" ||
+		s.ActiveTab == TabMore && s.Page.Key == filesPage && !parseFileAt(s.Page.ID).file
 	switch {
 	case s.ActiveThreadID != "" || s.ComposingNew || s.ActiveTab == TabChat || onPulls && s.Page.ID != "" || s.ActiveTab == TabMore && s.Page.Key == diffsPage || s.issues != nil && s.issues.open.Peek() != "":
 		return true, NavBarHeight + 8
@@ -1797,6 +1940,12 @@ func (s *Shell) toastPlace() (top bool, offset float32) {
 		return false, TabBarHeight + ScreenMargin + FloatingButtonSize + 12
 	}
 	return false, TabBarHeight + 12
+}
+
+// toastCut reports whether text needs more than lines at width.
+func toastCut(as TextStyle, text string, lines int, width float32) bool {
+	spec := typeScale[as]
+	return len(ui.ShapeText(text, style.Of(style.FontSize(spec.Size), style.FontWeight(style.Weight(spec.Weight))), width).Lines) > lines
 }
 
 // renderMobileToast builds the latest toast as a Popover pill, offset points
@@ -1897,10 +2046,26 @@ func renderMobileToast(st *state.AppState, s *Shell) {
 			if top {
 				from = -from
 			}
+			// A tap shows the whole text of a toast that is cut, and it then stays
+			// until the next tap.
+			whole := func() bool {
+				_ = st.Track(state.DomainToasts)
+				return st.ToastOpen(latest.ID)
+			}
+			var room ui.Reader[ui.Size] // of the texts
+			cut := func() bool {
+				w := room.Peek().Width
+				return toastCut(Body, latest.Title, 1, w) || toastCut(Meta, latest.Body, 2, w)
+			}
 			toast := ui.Row().Key("mobile-toast-"+latest.ID).
 				Style(style.MinHeight(HitMin), style.Padding(10, 20, 10, 16), style.Gap(10), style.Align(style.Center)).
 				OnClick(func() {
-					st.DismissToast(latest.ID)
+					if st.ToastOpen(latest.ID) || !cut() {
+						st.DismissToast(latest.ID)
+						return
+					}
+					mygo.Haptics.Selection()
+					st.OpenToast(latest.ID)
 				})
 			theme.PopoverSurface(toast, p).Style(style.Radius(HitMin / 2))
 			if !theme.ReduceMotion() {
@@ -1920,13 +2085,28 @@ func renderMobileToast(st *state.AppState, s *Shell) {
 			}
 			toast.Children(func() {
 				theme.Dot(p.Tone(tone).Solid)
-				ui.Column().Style(style.Shrink(1), style.MinWidth(0), style.Gap(1)).Children(func() {
-					if latest.Title != "" {
-						Label(Body, latest.Title, p.Text).Style(style.MaxLines(1))
-					}
-					if latest.Body != "" {
-						Label(Meta, latest.Body, p.TextSecondary).Style(style.MaxLines(2))
-					}
+				texts := ui.Column().Style(style.Shrink(1), style.MinWidth(0))
+				room = texts.Size()
+				texts.Children(func() {
+					ui.DynamicOn(whole, func(whole bool) {
+						if !whole {
+							ui.Column().Style(style.Gap(1)).Children(func() {
+								if latest.Title != "" {
+									Label(Body, latest.Title, p.Text).Style(style.MaxLines(1))
+								}
+								if latest.Body != "" {
+									Label(Meta, latest.Body, p.TextSecondary).Style(style.MaxLines(2))
+								}
+							})
+							return
+						}
+						ui.ScrollView().Key("mobile-toast-whole").Style(style.Width(style.Fill), style.NoShrink(true), style.MaxHeight(0.4*c.Size().Peek().Height)).Children(func() {
+							ui.Column().Style(style.Gap(1)).Children(func() {
+								Label(Body, latest.Title, p.Text)
+								Label(Meta, latest.Body, p.TextSecondary)
+							})
+						})
+					})
 				})
 				if latest.ActionLabel != "" && latest.OnAction != nil {
 					Button("mobile-toast-action", ButtonSpec{Variant: ButtonTonal, Compact: true, Label: latest.ActionLabel}).OnClick(func() {
@@ -1946,13 +2126,17 @@ func (s *Shell) anySheetOpen() bool {
 		s.contextSheet != nil && s.contextSheet.Peek() ||
 		s.workSheet != nil && s.workSheet.Peek() ||
 		s.threadMenu != nil && s.threadMenu.open.Peek() ||
+		perHub(s, newThreadWorkUI).sheet.Peek() ||
+		s.message != nil && s.message.open.Peek() ||
+		s.tool != nil && s.tool.open.Peek() ||
 		perHub(s, newAutomationsUI).form.Peek() ||
 		perHub(s, newExploreUI).form.Peek() ||
 		perHub(s, newGroupsUI).choosing.Peek() ||
 		s.issues != nil && s.issues.sheetOpen() ||
 		perHub(s, newPullsUI).sheetOpen() || perHub(s, newDiffsUI).sheetOpen() ||
 		perHub(s, newSettingsUI).models.Peek() ||
-		perHub(s, newDriveUI).newSheet.Peek() || perHub(s, newDriveUI).fileSheet.Peek()
+		perHub(s, newDriveUI).newSheet.Peek() || perHub(s, newDriveUI).fileSheet.Peek() ||
+		perHub(s, newFilesUI).sheet.Peek()
 }
 
 func (s *Shell) ensureMarkdownLinks(st *state.AppState) {
@@ -1992,7 +2176,7 @@ func (s *Shell) ensureMarkdownLinks(st *state.AppState) {
 			s.openThread(st, targetID)
 			return
 		}
-		if s.openPullLink(st, dest) || s.openMemoryLink(dest) || s.openDriveLink(dest) || s.openFileLink(st, dest) {
+		if s.OpenLink(st, dest) || s.openFileLink(st, dest) {
 			return
 		}
 		if state.IsWebLink(dest) {
@@ -2115,7 +2299,7 @@ func refreshAll(st *state.AppState, s *Shell) {
 			st.SyncPendingThreadFlags()
 		}
 		if gotProjects {
-			st.Projects = projectsRes.Projects
+			st.Projects, st.ProjectsListed = projectsRes.Projects, true
 		}
 		if gotCaptains {
 			st.Captains = captainsRes.Captains
@@ -2345,11 +2529,11 @@ func runMobileCLIUpdate(st *state.AppState, u protocol.CLIUpdateStatus, whenIdle
 			}
 		}
 		mygo.Haptics.Success()
-		if whenIdle {
-			st.PushToast(state.ToastSuccess, "Update scheduled", theme.LabName(u.Provider)+" will update when idle.")
-		} else {
-			st.PushToast(state.ToastSuccess, "CLI updated", theme.LabName(u.Provider)+" updated.")
+		var after protocol.CLIUpdateStatus
+		if res != nil {
+			after = res.Status
 		}
+		st.PushCLIUpdated(theme.LabName(u.Provider), u, after)
 		if len(st.OutdatedCLIUpdates()) == 0 {
 			st.ShowCLIUpdatePopup = false
 		}
@@ -2374,6 +2558,16 @@ func renderCLIUpdateSheet(st *state.AppState, s *Shell) {
 							renderCLIUpdateRow(st, p, c, u)
 						}
 					})
+					if all := st.AutoUpdatableCLIs(); len(all) >= 2 {
+						Button("cli-upd-all", ButtonSpec{Variant: ButtonPrimary, Label: "Update all"}).
+							Style(style.Width(style.Fill), style.Margin(16, 0, 0, 0)).
+							OnClick(func() {
+								mygo.Haptics.Light()
+								for _, u := range all {
+									runMobileCLIUpdate(st, u, st.CLIUpdateNeedsIdle[st.CLIUpdateKey(u.HostID, u.Provider)])
+								}
+							})
+					}
 				})
 			})
 		})
@@ -2436,6 +2630,9 @@ func renderCLIUpdateRow(st *state.AppState, p theme.Palette, c *ui.Context, u pr
 			Style(style.Width(style.Fill), style.Padding(0, ScreenMargin, 14, ScreenMargin+leadingSlot+rowGap-4), style.Gap(8)).
 			Children(func() {
 				if u.Manual != "" {
+					Label(Meta, u.Manual, p.TextMuted).Style(style.Padding(0, 0, 0, 4))
+				}
+				if cmd := state.ManualCLICommand(u); u.Manual != "" && cmd != "" {
 					ui.Row().
 						Style(
 							style.Width(style.Fill),
@@ -2447,7 +2644,7 @@ func renderCLIUpdateRow(st *state.AppState, p theme.Palette, c *ui.Context, u pr
 							style.Background(func() style.Color { return theme.Current().CodeBg }),
 						).
 						Children(func() {
-							Label(Mono, u.Manual, p.TextSecondary).Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.MaxLines(2))
+							Label(Mono, cmd, p.TextSecondary).Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Padding(8, 0))
 							Button("cli-copy-"+key, ButtonSpec{
 								Variant:     ButtonGhost,
 								Compact:     true,
@@ -2455,13 +2652,13 @@ func renderCLIUpdateRow(st *state.AppState, p theme.Palette, c *ui.Context, u pr
 								AccessLabel: "Copy command",
 							}).OnClick(func() {
 								mygo.Haptics.Selection()
-								c.WriteClipboard(u.Manual)
-								st.PushToast(state.ToastSuccess, "Command copied", u.Manual)
+								c.WriteClipboard(cmd)
+								st.PushToast(state.ToastSuccess, "Command copied", cmd)
 							})
 						})
 				}
 				if needsIdle {
-					Notice(theme.ToneWarning, "Runs are active on this server. Schedule update when idle.")
+					Notice(theme.ToneWarning, "Runs are active on this server. The update can wait for them to end.")
 				}
 				if errMsg != "" {
 					Notice(theme.ToneDanger, errMsg)
@@ -2469,7 +2666,7 @@ func renderCLIUpdateRow(st *state.AppState, p theme.Palette, c *ui.Context, u pr
 				if u.Manual == "" && needsIdle {
 					lbl := "Update when idle"
 					if busy {
-						lbl = "Scheduling…"
+						lbl = "Updating…"
 					}
 					ui.Row().Children(func() {
 						Button("cli-idle-"+key, ButtonSpec{

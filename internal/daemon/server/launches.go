@@ -686,7 +686,30 @@ func (s *Server) cloneAndCreateProject(ctx context.Context, clone protocol.Proje
 	if err := s.callLocal(ctx, protocol.MethodProjectCreate, create, res.Project); err != nil {
 		return nil, fmt.Errorf("register cloned project: %w", err)
 	}
+	if clone.SetUp && res.Project.Setup == nil {
+		res.Project.Setup = s.suggestedSetup(ctx, clone.HostID, res.Path, res.Project.ID)
+	}
 	return res, nil
+}
+
+// suggestedSetup saves the scripts that are suggested for a project's folder.
+// It returns nil if there are none, or if that fails: the client then tries
+// itself, and can say why.
+func (s *Server) suggestedSetup(ctx context.Context, hostID, path, projectID string) *protocol.ProjectSetup {
+	// The project is there, so this isn't lost with the time for the clone.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	var insp protocol.ProjectInspectDirResult
+	if s.callLocal(ctx, protocol.MethodProjectInspectDir, protocol.ProjectInspectDirParams{HostID: hostID, Path: path}, &insp) != nil ||
+		insp.SuggestedInstallScript == "" && insp.SuggestedRunScript == "" {
+		return nil
+	}
+	var setup protocol.ProjectSetup
+	if s.callLocal(ctx, protocol.MethodProjectSetupUpdate, protocol.ProjectSetupUpdateParams{ProjectID: projectID,
+		InstallScript: insp.SuggestedInstallScript, RunScript: insp.SuggestedRunScript}, &setup) != nil {
+		return nil
+	}
+	return &setup
 }
 
 func isMissingRemoteBranch(err error) bool {
@@ -714,6 +737,7 @@ func outlivesConnection(method string) bool {
 		protocol.MethodProjectCreate,
 		protocol.MethodProjectDelete,
 		protocol.MethodProjectSetupUpdate,
+		protocol.MethodProjectSetupRun,
 		protocol.MethodProjectGitHubSyncStart,
 		protocol.MethodProjectGitHubSyncStop,
 		protocol.MethodWorktreeEnsure,

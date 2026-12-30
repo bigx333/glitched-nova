@@ -341,14 +341,19 @@ func renderTouchComposer(
 					ui.Column().Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0)).Children(func() {
 						ink := mygostyle.TextColor(func() mygostyle.Color { return theme.Current().TextMuted })
 						LabelBind(Meta, ctxTextFn, mygostyle.Color{}).Style(ink, mygostyle.SingleLine(true))
-						if threadID == "" {
+						if threadID != "" {
+							ui.Show(func() bool { return threadWorkPlace(st, threadID) != "" }, func() {
+								LabelBind(Meta, func() string { return threadWorkPlace(st, threadID) }, mygostyle.Color{}).Style(ink, mygostyle.SingleLine(true))
+							})
+						} else {
 							LabelBind(Meta, noteFn, mygostyle.Color{}).Style(ink, mygostyle.MaxLines(4))
 						}
 					})
 					ui.Show(func() bool {
 						_ = st.Track(state.DomainThreads)
 						_ = s.track()
-						return !fixedPlacement(st, threadID)
+						_, both := threadWorkOf(st, threadID) // leaves no room for the word
+						return !both && !fixedPlacement(st, threadID)
 					}, func() {
 						Label(Meta, "Change", mygostyle.Color{}).Style(
 							mygostyle.TextColor(func() mygostyle.Color { return theme.Current().TextSecondary }),
@@ -362,6 +367,11 @@ func renderTouchComposer(
 					_ = st.Track(state.DomainThreads)
 					return threadID != "" && st.PendingLaunch(threadID) == nil
 				}, func() { renderContextButton(st, s, threadID) })
+				ui.Show(func() bool {
+					_ = st.Track(state.DomainThreads, state.DomainData)
+					_, ok := threadWorkOf(st, threadID)
+					return ok
+				}, func() { renderThreadWorkButton(st, s, threadID) })
 				ui.Show(func() bool {
 					_ = st.Track(state.DomainThreads, state.DomainData)
 					_ = s.track()
@@ -438,7 +448,7 @@ func renderComposerChips(
 	}
 	label := name
 	if effort != "" {
-		label += " · " + effortShortLabel(effort)
+		label += " · " + thread.EffortLabel(effort)
 	}
 	hasSpeed := speed == protocol.ModelSpeedFast || speed == protocol.ModelSpeedUltrafast
 	spLabel, spFG, _ := speedModeVisuals(speed)
@@ -458,7 +468,7 @@ func renderComposerChips(
 		theme.ProviderTile(provID, 20)
 		Label(MetaStrong, name, p.Text).Style(mygostyle.SingleLine(true), mygostyle.MaxWidth(145))
 		if effort != "" {
-			Chip(theme.ChipSpec{Kind: theme.ChipTonal, Hue: theme.EffortColor(string(effort), p.Dark), Label: effortShortLabel(effort)}).Style(mygostyle.Height(22))
+			Chip(theme.ChipSpec{Kind: theme.ChipTonal, Hue: theme.EffortColor(string(effort), p.Dark), Label: thread.EffortLabel(effort)}).Style(mygostyle.Height(22))
 		}
 		if hasSpeed {
 			theme.ZapIcon("mobile-model-zap", 14, speed == protocol.ModelSpeedUltrafast, true, spFG, s.SpeedChangedAt, true).Label("Speed " + spLabel)
