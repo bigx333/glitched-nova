@@ -46,7 +46,8 @@ func (s *Server) handlePortCarry(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer there.Close()
-	opts := &websocket.AcceptOptions{InsecureSkipVerify: true} // Origin was explicitly validated above.
+	defer context.AfterFunc(ctx, func() { _ = there.Close() })() // Join may wait for a server that reads nothing.
+	opts := &websocket.AcceptOptions{InsecureSkipVerify: true}   // Origin was explicitly validated above.
 	if subprotocol != "" {
 		opts.Subprotocols = []string{subprotocol}
 	}

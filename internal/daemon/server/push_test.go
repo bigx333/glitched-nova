@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -252,6 +253,31 @@ func TestTheHubPushesToPhones(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tunnel.CloseNow()
+	// One whose server reads nothing, so that both ways are stuck.
+	deaf, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer deaf.Close()
+	stuck, err := phone.DialPath(ctx, portcarry.Path("", deaf.Addr().(*net.TCPAddr).Port))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stuck.CloseNow()
+	server, err := deaf.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close()
+	var wrote atomic.Int64
+	go func() {
+		for stuck.Write(ctx, websocket.MessageBinary, make([]byte, 32<<10)) == nil {
+			wrote.Add(1)
+		}
+	}()
+	for last := int64(-1); last != wrote.Load(); time.Sleep(time.Second) {
+		last = wrote.Load()
+	}
 	relay, err := phone.DialPathWith(ctx, accountpool.RelayPath, accountpool.RelayHub{Process: "phone"}.Header())
 	if err != nil {
 		t.Fatal(err)
@@ -280,6 +306,9 @@ func TestTheHubPushesToPhones(t *testing.T) {
 	defer cancel()
 	if _, _, err := tunnel.Read(soon); err == nil || soon.Err() != nil {
 		t.Errorf("the tunnel is still open: %v", err)
+	}
+	if _, _, err := stuck.Read(soon); soon.Err() != nil {
+		t.Errorf("the stuck tunnel is still open: %v", err)
 	}
 	for { // It may have been asked for something.
 		if _, _, err := relay.Read(soon); err != nil {

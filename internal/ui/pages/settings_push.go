@@ -66,6 +66,7 @@ func (f *pushSettings) call(st *state.AppState, method string, params any, done 
 		switch {
 		case err == nil:
 			f.status = &status
+			f.tell(status.KeyProblem)
 			if done != nil {
 				done()
 			}
