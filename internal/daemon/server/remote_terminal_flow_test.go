@@ -2,7 +2,10 @@ package server_test
 
 import (
 	"context"
+	"encoding/base64"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -166,6 +169,66 @@ func TestRemoteTerminalAttach_KeepsWhatCameBeforeTheHostWent(t *testing.T) {
 	}
 	if n <= server.PTYWindowMaxChunks+1 {
 		t.Errorf("only %d items came; what waited in the hub is lost", n)
+	}
+}
+
+// What waits for a viewer that takes nothing more is new to the next one.
+func TestTerminalAttach_AStalledViewerWasNotShownTheRest(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	srv := startTestServer(t)
+	c := newConnectedClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
+	dir := t.TempDir()
+	sess, err := c.TerminalCreate(ctx, protocol.TerminalCreateParams{Cwd: dir, Shell: "/bin/sh", Cols: 80, Rows: 24})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _, _ = c.TerminalClose(context.Background(), sess.ID) }()
+	// Each line is an event of its own, and there are more than the window takes.
+	const lines = "for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do echo LINE_$i; sleep 0.05; done; echo LAST_$((1+1)); sleep 0.2; touch done\n"
+	if _, err := c.TerminalWrite(ctx, protocol.TerminalWriteParams{TerminalID: sess.ID, DataBase64: base64.StdEncoding.EncodeToString([]byte(lines))}); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		if _, err := os.Stat(filepath.Join(dir, "done")); err == nil {
+			break
+		}
+		if ctx.Err() != nil {
+			t.Fatal("the shell doesn't finish")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	attach := func() *client.Stream {
+		t.Helper()
+		stream, err := c.TerminalAttach(ctx, protocol.TerminalAttachParams{TerminalID: sess.ID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return stream
+	}
+	stalled := attach()
+	for range server.PTYWindowMaxChunks {
+		if ok, err := stalled.NextContext(ctx, nil); !ok {
+			t.Fatal(err)
+		}
+	}
+	time.Sleep(50 * time.Millisecond) // the next one waits for room
+
+	next, items := attach(), 0
+	for {
+		var ev protocol.TerminalEvent
+		if ok, err := next.NextContext(ctx, &ev); !ok {
+			t.Fatal(err)
+		}
+		_ = next.Ack(1)
+		if want := items < server.PTYWindowMaxChunks; ev.Shown != want {
+			t.Errorf("item %d: shown before is %v", items, ev.Shown)
+		}
+		items++
+		if data, _ := base64.StdEncoding.DecodeString(ev.DataBase64); strings.Contains(string(data), "LAST_2") {
+			break
+		}
 	}
 }
 

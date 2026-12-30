@@ -1091,7 +1091,12 @@ func (s *Server) streamTerminalAttach(ctx context.Context, req protocol.Request,
 			if !ok {
 				return nil
 			}
-			if err := emit(sub.Send(ev)); err != nil {
+			// A viewer that takes nothing more isn't sent it.
+			err := emit(lateItem{ev, func() (any, bool) {
+				sent := sub.Send(ev)
+				return sent, sent.Shown != ev.Shown
+			}})
+			if err != nil {
 				return err
 			}
 			if ev.Kind == protocol.TerminalEventExit {

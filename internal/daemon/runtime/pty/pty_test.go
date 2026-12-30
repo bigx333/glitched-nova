@@ -517,7 +517,11 @@ func TestPTYResyncRepeatsNothingNew(t *testing.T) {
 	defer sub.Close()
 	filler := []byte(strings.Repeat("x", 60))
 	s.publishData(filler)
-	time.Sleep(20 * time.Millisecond) // it waits to be read
+	for waits := false; !waits; time.Sleep(time.Millisecond) { // to be read
+		sub.sub.mu.Lock()
+		waits = sub.sub.inFlight
+		sub.sub.mu.Unlock()
+	}
 	s.publishData(filler)
 	s.publishData(filler) // too much
 
