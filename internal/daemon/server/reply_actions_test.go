@@ -107,6 +107,25 @@ func firstUserText(t *testing.T, c *client.Client, threadID string) string {
 	return ""
 }
 
+func TestReplyActionOfANamedReplyKeepsItsRun(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	f := newReplyActionFixture(t, provider.MockTurnScript{TextChunks: []string{"working..."}, WaitUntilStopped: true})
+	src := f.startSource(t)
+	agent := newAgentClient(t, f.srv, src.ID)
+	older, err := f.srv.Store().CreateMessage(ctx, protocol.Message{ThreadID: src.ID, Role: protocol.RoleAssistant, Text: "Before"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	named, err := agent.ReplyActionCreate(ctx, protocol.ReplyActionCreateParams{
+		ThreadID: src.ID, MessageID: older.ID,
+		Actions: []protocol.ReplyActionInput{{Label: "Look again", Prompt: "Look again.", Target: protocol.ReplyActionTargetThread}},
+	})
+	if err != nil || named.Actions[0].MessageID != older.ID || named.Actions[0].RunID != "" {
+		t.Fatalf("mid-turn action of an older reply without a run = %+v, %v", named, err)
+	}
+}
+
 func TestReplyAction_AgentCreateBindsToReplyAndHydrates(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
