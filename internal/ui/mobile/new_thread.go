@@ -1,6 +1,7 @@
 package mobile
 
 import (
+	"cmp"
 	"context"
 	"strings"
 	"time"
@@ -16,7 +17,7 @@ import (
 // newThreadParams is what the new chat would start with now.
 func (s *Shell) newThreadParams(st *state.AppState) protocol.ThreadCreateParams {
 	p := protocol.ThreadCreateParams{
-		HostID:    launchHost(st, s.DraftHostID),
+		HostID:    cmp.Or(st.NormalizeLaunchHostID(s.DraftHostID), s.DraftHostID),
 		ProjectID: s.DraftProjectID,
 	}
 	if s.DraftSettingsOf == "" {
@@ -81,6 +82,9 @@ func folderOf(st *state.AppState, hostID, projectID string) projectFolder {
 		if st.IsCloudProviderHost(hostID) {
 			hostID = proj.HostID // The sandbox isn't there yet.
 		}
+		if st.SameHost(hostID, "") {
+			hostID = "" // which has several names
+		}
 		if !st.BoatHostStatus(hostID).DeferReads {
 			return projectFolder{st.ActiveHub.ID, hostID, proj.RootPath}
 		}
@@ -104,21 +108,26 @@ func (s *Shell) watchNewThread(st *state.AppState) {
 	}, func(folder, _ projectFolder) { s.askProjectGit(st, folder) })
 }
 
+// askProjectGit asks Git about folder, unless it is being asked already. Only
+// the answer to the last question counts.
 func (s *Shell) askProjectGit(st *state.AppState, folder projectFolder) {
-	if folder.root == "" || st.Backend == nil {
+	if folder.root == "" || folder == s.gitAsked || st.Backend == nil {
 		return
 	}
 	backend := st.PinHub()
 	var git thread.ProjectGit
 	s.gitAsked = folder
+	s.gitQuestion++
+	question := s.gitQuestion
 	s.touch()
 	runBackendWithTimeout(st, 5*time.Second, func(ctx context.Context) error {
 		git = thread.LookUpProjectGit(ctx, backend, folder.host, folder.root)
 		return nil
 	}, func(error) {
-		if s.gitAsked == folder {
-			s.gitAsked = projectFolder{}
+		if question != s.gitQuestion {
+			return
 		}
+		s.gitAsked = projectFolder{}
 		if s.gitFolder == folder && !git.Known && !git.OneFolder {
 			return // What it said before is better than nothing.
 		}

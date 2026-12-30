@@ -98,6 +98,7 @@ type Shell struct {
 	DraftProjectID          string
 	DraftWork               WorkPick
 	gitAsked                projectFolder // that Git is being asked about
+	gitQuestion             int           // counts the times it was
 	gitFolder               projectFolder // that projectGit is of
 	projectGit              thread.ProjectGit
 	ModelProviderFilter     string

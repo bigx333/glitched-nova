@@ -28,7 +28,7 @@ type WorkPick struct {
 // pickedWork adds what was picked for the project of p to it.
 func (s *Shell) pickedWork(st *state.AppState, p protocol.ThreadCreateParams) protocol.ThreadCreateParams {
 	pick := s.DraftWork
-	if s.DraftSettingsOf != "" || p.ProjectID == "" || pick.ProjectID != p.ProjectID || pick.HostID != launchHost(st, p.HostID) {
+	if s.DraftSettingsOf != "" || p.ProjectID == "" || pick.ProjectID != p.ProjectID || !st.SameHost(pick.HostID, p.HostID) {
 		return p
 	}
 	p.BaseBranch = pick.Branch
@@ -44,15 +44,23 @@ func (s *Shell) pickWork(st *state.AppState, edit func(*WorkPick)) {
 		s.forgetPicks()
 	}
 	p := s.newThreadParams(st)
-	if s.DraftWork.ProjectID != p.ProjectID || s.DraftWork.HostID != p.HostID {
+	if s.DraftWork.ProjectID != p.ProjectID || !st.SameHost(s.DraftWork.HostID, p.HostID) {
 		s.DraftWork = WorkPick{HostID: p.HostID, ProjectID: p.ProjectID}
 	}
 	edit(&s.DraftWork)
 	s.touch()
 }
 
-func launchHost(st *state.AppState, hostID string) string {
-	return cmp.Or(st.NormalizeLaunchHostID(hostID), hostID)
+// worktreesFor are the existing worktrees that the new chat p can work in.
+func worktreesFor(st *state.AppState, p protocol.ThreadCreateParams) []protocol.Worktree {
+	return slices.DeleteFunc(st.WorktreesForProject(p.ProjectID), func(wt protocol.Worktree) bool { return !st.SameHost(wt.HostID, p.HostID) })
+}
+
+// worktreeGone reports whether the worktree that was picked for the new chat p
+// was archived or deleted since. Its folder may still be there. The pick stays
+// until the user opens the sheet, so that nothing starts elsewhere unseen.
+func worktreeGone(st *state.AppState, p protocol.ThreadCreateParams) bool {
+	return p.WorktreeMode == "existing_worktree" && !slices.ContainsFunc(worktreesFor(st, p), func(wt protocol.Worktree) bool { return wt.Path == p.WorktreePath })
 }
 
 // draftProject is the project that the new chat works in, or nil.
@@ -80,12 +88,12 @@ func (s *Shell) workPlace(st *state.AppState, p protocol.ThreadCreateParams) str
 	case p.WorktreeMode == "worktree":
 		return strings.TrimSpace("New worktree " + from)
 	case p.WorktreeMode == "existing_worktree":
-		for _, wt := range st.WorktreesForProject(p.ProjectID) {
+		for _, wt := range worktreesFor(st, p) {
 			if wt.Path == p.WorktreePath {
 				return thread.WorktreeShortName(wt)
 			}
 		}
-		return p.WorktreePath
+		return "The worktree is gone"
 	}
 	return "Current checkout"
 }
@@ -103,6 +111,9 @@ func renderWorkButton(st *state.AppState, s *Shell) {
 		OnClick(func() {
 			mygo.Haptics.Selection()
 			p := s.newThreadParams(st)
+			if worktreeGone(st, p) {
+				s.pickWork(st, func(w *WorkPick) { w.Mode, w.Path = "", "" })
+			}
 			s.askProjectGit(st, folderOf(st, p.HostID, p.ProjectID)) // there may be new branches
 			s.workSearch.Set("")
 			s.workSheet.Set(true)
@@ -141,7 +152,7 @@ func renderWorkSheet(st *state.AppState, s *Shell) {
 					return false
 				}
 				primary, worktree := thread.BaseBranchMenuGroups(st, proj, s.gitOf(st, p).Branches, p.BaseBranch)
-				return len(st.WorktreesForProject(proj.ID))+len(primary)+len(worktree) > 8
+				return len(worktreesFor(st, p))+len(primary)+len(worktree) > 8
 			}, func() {
 				sheetInset().Children(func() {
 					searchField("mobile-work-search", s.workSearch, "Search worktrees and branches…", "Search worktrees and branches")
@@ -207,7 +218,7 @@ func (s *Shell) renderWorkChoices(st *state.AppState, p protocol.ThreadCreatePar
 					choice("work-"+m.mode, m.icon, m.title, m.note, p.WorktreeMode == m.mode, func(w *WorkPick) { w.Mode, w.Path = m.mode, "" })
 				})
 			}
-			wts := slices.DeleteFunc(st.WorktreesForProject(proj.ID), func(wt protocol.Worktree) bool { return !found(thread.WorktreeShortName(wt), wt.Branch, wt.Path) })
+			wts := slices.DeleteFunc(worktreesFor(st, p), func(wt protocol.Worktree) bool { return !found(thread.WorktreeShortName(wt), wt.Branch, wt.Path) })
 			section("work-worktrees", "Existing worktrees", len(wts), func(i int) {
 				wt := wts[i]
 				note := wt.Path

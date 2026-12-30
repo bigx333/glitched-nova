@@ -233,3 +233,93 @@ func TestPhoneFindsABranchAmongMany(t *testing.T) {
 		t.Errorf("the branches are gone: %q", tt.Texts())
 	}
 }
+
+// The hub's own machine has several names. A chat there is on "local", and what
+// is sent names none.
+func TestPhoneKeepsThePickAfterAThreadOnTheHub(t *testing.T) {
+	for pick, want := range map[string]protocol.ThreadCreateParams{
+		"Current checkout, Edit directly in the project's active working tree": {WorktreeMode: "checkout"},
+		"fix, glitched-nova/fix\n/w/fix":                                       {WorktreeMode: "existing_worktree", WorktreePath: "/w/fix"},
+		"topic, checked out":                                                   {WorktreeMode: "worktree", BaseBranch: "topic"},
+	} {
+		hub, st, sh, tt := workPhone(t)
+		st.Threads[0].HostID, st.Threads[0].ProjectID = "local", "proj-1"
+		sh.openThread(st, st.Threads[0].ID)
+		advanceFrames(tt, time.Second)
+		sh.startNewThread(st)
+		advanceFrames(tt, time.Second)
+		if sh.DraftHostID != "local" {
+			t.Fatalf("the new chat is on %q", sh.DraftHostID)
+		}
+		openWork(t, tt)
+		press(t, tt, pick)
+		sh.workSheet.Set(false)
+		advanceFrames(tt, time.Second)
+		sendOnPhone(t, tt, sh)
+		if p := hub.started(t); p.WorktreeMode != want.WorktreeMode || p.WorktreePath != want.WorktreePath || p.BaseBranch != want.BaseBranch {
+			t.Errorf("%q started in %s %q from %q", pick, p.WorktreeMode, p.WorktreePath, p.BaseBranch)
+		}
+	}
+}
+
+func TestPhoneAsksGitOnceAtATime(t *testing.T) {
+	hub, st, sh, tt := workPhone(t)
+	p := sh.newThreadParams(st)
+	folder := folderOf(st, p.HostID, p.ProjectID)
+	ask := func() { sh.askProjectGit(st, folder) }
+
+	n := len(hub.asked)
+	hub.during = ask
+	openWork(t, tt)
+	if got := len(hub.asked) - n; got != 1 {
+		t.Errorf("Git was asked %d times at once", got)
+	}
+
+	// The user goes to another project and back, and a branch is deleted. The
+	// answer from before comes last.
+	hub.during = func() {
+		sh.askProjectGit(st, projectFolder{hub: folder.hub, root: "/other"})
+		hub.branches = protocol.GitBranchesResult{Current: "main", Branches: []string{"main"}}
+		ask()
+	}
+	ask()
+	if got := sh.projectGit.Branches.Branches; !reflect.DeepEqual(got, []string{"main"}) || sh.gitAsked != (projectFolder{}) {
+		t.Errorf("branches %q, still asking about %+v", got, sh.gitAsked)
+	}
+
+	// The phone leaves the hub before the answer.
+	hub.during = func() { sh.leaveHub(st) }
+	hub.branches.Branches = []string{"late"}
+	ask()
+	if slices.Contains(sh.projectGit.Branches.Branches, "late") || sh.gitAsked != (projectFolder{}) {
+		t.Errorf("branches %q, still asking about %+v", sh.projectGit.Branches.Branches, sh.gitAsked)
+	}
+}
+
+// The folder of an archived worktree can still be there.
+func TestPhoneDoesNotStartInAWorktreeThatIsGone(t *testing.T) {
+	hub, st, sh, tt := workPhone(t)
+	openWork(t, tt)
+	press(t, tt, "fix, glitched-nova/fix\n/w/fix")
+	sh.workSheet.Set(false)
+	advanceFrames(tt, time.Second)
+	now := time.Now()
+	st.Worktrees[0].ArchivedAt = &now
+	st.Touch(state.DomainData)
+	for range 2 { // It doesn't start elsewhere the second time either.
+		sendOnPhone(t, tt, sh)
+		if len(hub.created) != 0 || sh.DraftText != "Audit the diff" || len(st.Toasts) == 0 || !tt.HasText("The worktree is gone · Ask for approval") {
+			t.Fatalf("%d threads started, draft %q, toasts %+v, texts %q", len(hub.created), sh.DraftText, st.Toasts, tt.Texts())
+		}
+	}
+	openWork(t, tt)
+	if !hasAccess(tt, "New worktree, Isolated git worktree on a new branch, selected") {
+		t.Errorf("the sheet doesn't show the default: %q", tt.Texts())
+	}
+	sh.workSheet.Set(false)
+	advanceFrames(tt, time.Second)
+	tapByLabel(t, tt, "Send message")
+	if p := hub.started(t); p.WorktreeMode != "worktree" || p.WorktreePath != "" {
+		t.Errorf("started in %s %q", p.WorktreeMode, p.WorktreePath)
+	}
+}
