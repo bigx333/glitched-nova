@@ -110,3 +110,33 @@ func TestReadingTheProjectsAgain(t *testing.T) {
 		t.Fatal("the end of a read on the last hub allows a second one")
 	}
 }
+
+func TestProjectsOfOneNameSayWhereTheyAre(t *testing.T) {
+	s := NewAppState(nil)
+	s.Hosts = []protocol.Host{{ID: "local", Name: "Hub", IsLocal: true}, {ID: "b", Name: "Studio", Enabled: true}}
+	s.Projects = []protocol.Project{
+		{ID: "swarm", Name: "swarm", HostID: "local", RootPath: "/home/me/dev/swarm", Places: []protocol.ProjectPlace{{HostID: "b", RootPath: "/root/swarm"}}},
+		{ID: "nova", Name: "Nova", HostID: "local", RootPath: "/home/me/dev/nova"},
+		{ID: "nova2", Name: "nova ", HostID: "local", RootPath: "/home/me/old/dev/nova"},
+		{ID: "nova3", Name: "nova", HostID: "b", RootPath: "/srv/dev/nova"},
+		{ID: "nova4", Name: "nova", RepoIdentity: "root:abc"},
+		{ID: "there", Name: "there", HostID: "b", RootPath: "/srv/there"},
+	}
+	for i, want := range []string{
+		"swarm",
+		"Nova · Hub · me/dev/nova",
+		"nova · Hub · old/dev/nova",
+		"nova · Studio · dev/nova",
+		"nova · Hub · nova4",
+		"there · Studio",
+	} {
+		if got := s.ProjectLabel(s.Projects[i]); got != want {
+			t.Errorf("%s is %q, want %q", s.Projects[i].ID, got, want)
+		}
+	}
+	for _, p := range s.ProjectsForHost("b") {
+		if p.ID == "swarm" && s.ProjectPlace(p) != "" {
+			t.Errorf("the hub's project is %q in the list of a machine with a copy", s.ProjectLabel(p))
+		}
+	}
+}

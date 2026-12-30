@@ -1,6 +1,7 @@
 package state
 
 import (
+	"cmp"
 	"context"
 	"slices"
 	"strings"
@@ -94,6 +95,60 @@ func (s *AppState) KnownProject(id string) (protocol.Project, bool) {
 		}
 	}
 	return protocol.Project{}, false
+}
+
+// ProjectMachine names the machine of a project where its name alone doesn't say
+// which project it is: another one has the same name, or the hub has none for it.
+func (s *AppState) ProjectMachine(p protocol.Project) string {
+	p, twins := s.projectTwins(p)
+	if len(twins) == 0 && !s.IsRemoteHost(p.HostID) {
+		return ""
+	}
+	return s.HostDisplayName(p.HostID)
+}
+
+// ProjectPlace is ProjectMachine, with the folder if another project has the same
+// name: as much of its end as tells it from the others on that machine.
+func (s *AppState) ProjectPlace(p protocol.Project) string {
+	machine := s.ProjectMachine(p)
+	p, twins := s.projectTwins(p)
+	if len(twins) == 0 {
+		return machine
+	}
+	parts := strings.Split(strings.Trim(p.RootPath, "/"), "/")
+	tail := ""
+	for n := min(2, len(parts)); n <= len(parts); n++ {
+		tail = strings.Join(parts[len(parts)-n:], "/")
+		if !slices.ContainsFunc(twins, func(o protocol.Project) bool {
+			return s.SameHost(o.HostID, p.HostID) && strings.HasSuffix("/"+strings.Trim(o.RootPath, "/"), "/"+tail)
+		}) {
+			break
+		}
+	}
+	return machine + " · " + cmp.Or(tail, ProjectCloneURL(p), p.ID)
+}
+
+// ProjectLabel names a project on one line, with its ProjectPlace.
+func (s *AppState) ProjectLabel(p protocol.Project) string {
+	name := cmp.Or(strings.TrimSpace(p.Name), p.RootPath, p.RepoIdentity)
+	if place := s.ProjectPlace(p); place != "" {
+		return name + " · " + place
+	}
+	return name
+}
+
+// projectTwins returns p as the list has it, which is not as it is on a machine
+// with a copy, and the others of its name.
+func (s *AppState) projectTwins(p protocol.Project) (protocol.Project, []protocol.Project) {
+	var twins []protocol.Project
+	for _, o := range s.Projects {
+		if o.ID == p.ID {
+			p = o
+		} else if strings.EqualFold(strings.TrimSpace(o.Name), strings.TrimSpace(p.Name)) {
+			twins = append(twins, o)
+		}
+	}
+	return p, twins
 }
 
 // ProjectGone reports whether a project that was chosen for something new is no

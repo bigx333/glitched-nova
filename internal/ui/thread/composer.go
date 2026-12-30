@@ -3584,7 +3584,7 @@ func renderComposerFooter(st *state.AppState, cs *composerState, threadID string
 						th := s.th
 						if st != nil && len(st.Projects) > 0 {
 							for _, pr := range st.Projects {
-								proj := pr
+								proj, place := pr, st.ProjectPlace(pr)
 								on := ""
 								if th != nil {
 									on = th.HostID
@@ -3621,7 +3621,7 @@ func renderComposerFooter(st *state.AppState, cs *composerState, threadID string
 												})
 										}
 									}
-								})
+								}).Subtitle(place)
 							}
 							m.Separator()
 						}

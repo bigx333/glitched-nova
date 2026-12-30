@@ -2064,7 +2064,7 @@ func buildThreadContextMenu(m *ui.Menu, st *state.AppState, act *sidebarActivity
 					OnClick(func() {
 						st.MoveThreadToProject(shellRunCall(st), threadID, proj.ID, "checkout", "", proj.DefaultBranch, nil)
 					})
-			})
+			}).Subtitle(st.ProjectPlace(proj))
 		}
 		if th.Kind != protocol.ThreadKindCaptain {
 			if len(st.Projects) > 0 {

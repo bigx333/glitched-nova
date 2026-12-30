@@ -56,7 +56,7 @@ func memoryRows(st *state.AppState, ms *memoryUI, c *ui.Context) []memoryRow {
 	out := make([]memoryRow, len(topics))
 	for i, t := range topics {
 		where := memory.ScopeLabel(t.Scope)
-		if name := projectNameByID(st, t.ProjectID); name != "" && t.Scope != protocol.MemoryScopeUser {
+		if name := projectLabelByID(st, t.ProjectID); name != "" && t.Scope != protocol.MemoryScopeUser {
 			where += " · " + name
 		}
 		out[i] = memoryRow{
@@ -299,7 +299,7 @@ func renderMemoryFacts(st *state.AppState, s *Shell, ms *memoryUI, d *memory.Dra
 			Label(Meta, "Project", style.Color{}).Style(style.Padding(0, 4))
 			ui.Row().Style(style.Width(style.Fill), style.Wrap(true), style.Gap(8)).Children(func() {
 				for _, pr := range st.Projects {
-					name := nonEmpty(pr.Name, pr.RootPath)
+					name := st.ProjectLabel(pr)
 					ChoiceChip("memory-project-"+pr.ID, ChoiceChipSpec{Label: name, Selected: pr.ID == d.Project.Peek(), AccessLabel: "Project " + name}).OnClick(func() {
 						mygo.Haptics.Selection()
 						d.SetProject(st, pr.ID)
@@ -314,7 +314,7 @@ func renderMemoryFacts(st *state.AppState, s *Shell, ms *memoryUI, d *memory.Dra
 		}
 		where := memory.ScopeLabel(t.Scope)
 		if ofProject {
-			where += " · " + nonEmpty(projectNameByID(st, t.ProjectID), t.ProjectID)
+			where += " · " + nonEmpty(projectLabelByID(st, t.ProjectID), t.ProjectID)
 		}
 		fact("Scope", where)
 		fact("File", t.File)

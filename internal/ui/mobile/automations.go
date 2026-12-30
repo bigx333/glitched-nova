@@ -127,7 +127,7 @@ func renderAutomationFilters(st *state.AppState, as *automationsUI) {
 			}
 			edgeScroll(ui.ScrollView().Key("mobile-automations-projects").Style(style.Direction(style.Horizontal), style.Overflow(style.ScrollX), style.Width(style.Fill)), ScreenMargin, 8, func() {
 				for _, pr := range append([]protocol.Project{{Name: "All projects"}}, st.Projects...) {
-					name := nonEmpty(pr.Name, pr.RootPath)
+					name := st.ProjectLabel(pr)
 					ChoiceChip("automations-project-"+pr.ID, ChoiceChipSpec{Label: name, Selected: pr.ID == cur, AccessLabel: "Show " + name}).OnClick(func() {
 						mygo.Haptics.Selection()
 						as.ProjectFilter.Set(pr.ID)
@@ -166,7 +166,7 @@ func renderAutomationList(st *state.AppState, s *Shell, count int) {
 	groupSection("mobile-automations", "Automations", strconv.Itoa(len(list)), func() {
 		for _, a := range list {
 			facts := automationSchedule(a)
-			if name := projectNameByID(st, a.ProjectID); name != "" {
+			if name := projectLabelByID(st, a.ProjectID); name != "" {
 				facts += " · " + name
 			}
 			when := automationTimes(now, a)
@@ -345,7 +345,7 @@ func renderAutomationFacts(st *state.AppState, now time.Time, a protocol.Automat
 			factRow("Last run", at(a.LastRunAt, "Never"))
 			project := "Scratch (no project)"
 			if a.ProjectID != "" {
-				project = nonEmpty(projectNameByID(st, a.ProjectID), "Unavailable project")
+				project = nonEmpty(projectLabelByID(st, a.ProjectID), "Unavailable project")
 			}
 			factRow("Project", project)
 			factRow("Model", nonEmpty(st.ModelControlLabel(st.ModelSelection(a.ProviderID, a.ModelID)), "Default"))

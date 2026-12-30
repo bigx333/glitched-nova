@@ -236,7 +236,7 @@ func TestSyncRefusesACopyOnAnotherMachine(t *testing.T) {
 		for _, id := range []string{there.ID, row.ID} {
 			for _, m := range []string{protocol.MethodProjectGitHubSyncOffer, protocol.MethodProjectGitHubSyncStart} {
 				err := user.Call(t.Context(), m, protocol.GitHubSyncStartParams{ProjectID: id, RepoID: 77, Private: true, Account: "hub"}, nil)
-				if err == nil || !strings.Contains(err.Error(), "This is the copy on crew-vm. ") || !strings.Contains(err.Error(), want) {
+				if err == nil || !strings.Contains(err.Error(), want) {
 					t.Errorf("%s: got %v, want %q", m, err, want)
 				}
 			}
@@ -265,11 +265,13 @@ func TestSyncRefusesACopyOnAnotherMachine(t *testing.T) {
 	if _, err := srv.Store().CreateProject(t.Context(), protocol.ProjectCreateParams{Name: "moved", RootPath: moved, RepoURL: here}); err != nil {
 		t.Fatal(err)
 	}
+	refused("This project is only on crew-vm. Only a project on ")
 	refused("Add the repository there first.")
 	dir := t.TempDir()
 	if _, err := srv.Store().CreateProject(t.Context(), protocol.ProjectCreateParams{Name: "Swarm", RootPath: dir, RepoURL: "git@github.com:o/r.git"}); err != nil {
 		t.Fatal(err)
 	}
+	refused("This is the copy on crew-vm. ")
 	refused(", the one in " + dir + ".")
 }
 

@@ -73,6 +73,7 @@ func newProjectSettingsState() projectSettingsState {
 type projectSummary struct {
 	ID            string
 	Name          string
+	Machine       string // where its name alone doesn't tell
 	RootPath      string
 	RepoIdentity  string
 	DefaultBranch string
@@ -80,8 +81,8 @@ type projectSummary struct {
 	RunScript     string
 }
 
-func summarizeProject(p protocol.Project) projectSummary {
-	ps := projectSummary{ID: p.ID, Name: p.Name, RootPath: p.RootPath, RepoIdentity: p.RepoIdentity, DefaultBranch: p.DefaultBranch}
+func summarizeProject(st *state.AppState, p protocol.Project) projectSummary {
+	ps := projectSummary{ID: p.ID, Name: p.Name, Machine: st.ProjectMachine(p), RootPath: p.RootPath, RepoIdentity: p.RepoIdentity, DefaultBranch: p.DefaultBranch}
 	if p.Setup != nil {
 		ps.InstallScript, ps.RunScript = p.Setup.InstallScript, p.Setup.RunScript
 	}
@@ -157,7 +158,7 @@ func (ss *projectSettingsState) SetupDraft(st *state.AppState, pid string) *setu
 			ss.setupDrafts = make(map[string]*setupDraft)
 		}
 		proj, _ := findProject(st, pid)
-		ps := summarizeProject(proj)
+		ps := summarizeProject(st, proj)
 		d = &setupDraft{Install: ui.NewSignal(ps.InstallScript), Run: ui.NewSignal(ps.RunScript), base: [2]string{ps.InstallScript, ps.RunScript}}
 		ss.setupDrafts[pid] = d
 	}
@@ -169,7 +170,7 @@ func (ss *projectSettingsState) resetSetupDrafts(st *state.AppState, pid string)
 	if !ok {
 		return
 	}
-	ps, d := summarizeProject(proj), ss.SetupDraft(st, pid)
+	ps, d := summarizeProject(st, proj), ss.SetupDraft(st, pid)
 	d.base = [2]string{ps.InstallScript, ps.RunScript}
 	d.Install.Set(ps.InstallScript)
 	d.Run.Set(ps.RunScript)
@@ -265,11 +266,14 @@ func (ss *projectSettingsState) setWorktree(pid, wid string, update func(*protoc
 // a faint "No local path".
 func projectPathLine(ps projectSummary, pal *ui.Memo[theme.Palette]) {
 	if line := nonEmpty(ps.RootPath, ps.RepoIdentity); line != "" {
+		if ps.Machine != "" {
+			line = ps.Machine + " · " + line
+		}
 		theme.Small.Apply(ui.Text(line)).
 			Style(style.Font("monospace"), style.TextColor(func() style.Color { return pal.Get().TextMuted }), style.SingleLine(phoneKit() == nil), style.MinWidth(0))
 		return
 	}
-	theme.Small.Apply(ui.Text("No local path")).
+	theme.Small.Apply(ui.Text(strings.TrimPrefix(ps.Machine+" · No local path", " · "))).
 		Style(style.TextColor(func() style.Color { return pal.Get().TextFaint }), style.SingleLine(true))
 }
 
@@ -282,32 +286,6 @@ func plural(n int, one, many string) string {
 		return "1 " + one
 	}
 	return strconv.Itoa(n) + " " + many
-}
-
-// projectSwitcherLabels names each project for the switcher, adding a short
-// path to names two projects share.
-func projectSwitcherLabels(projects []protocol.Project) []string {
-	counts := make(map[string]int, len(projects))
-	for _, p := range projects {
-		counts[p.Name]++
-	}
-	labels := make([]string, len(projects))
-	for i, p := range projects {
-		labels[i] = p.Name
-		if counts[p.Name] > 1 {
-			labels[i] = p.Name + " (" + nonEmpty(shortPath(p.RootPath), nonEmpty(p.RepoIdentity, p.ID)) + ")"
-		}
-	}
-	return labels
-}
-
-// shortPath keeps the last two segments of a path.
-func shortPath(path string) string {
-	parts := strings.Split(strings.Trim(path, "/"), "/")
-	if len(parts) > 2 {
-		parts = parts[len(parts)-2:]
-	}
-	return strings.Join(parts, "/")
 }
 
 func (p *Pages) renderSettingsProjectsWorktrees(st *state.AppState, q func() string, pal *ui.Memo[theme.Palette]) {
@@ -375,7 +353,7 @@ func renderProjectsList(st *state.AppState, q func() string, pal *ui.Memo[theme.
 		st.Track(state.DomainData)
 		out := make([]projectSummary, len(st.Projects))
 		for i, pr := range st.Projects {
-			out[i] = summarizeProject(pr)
+			out[i] = summarizeProject(st, pr)
 		}
 		return out
 	}
@@ -466,7 +444,7 @@ func renderProjectDetail(st *state.AppState, ss *projectSettingsState, pid strin
 	proj := ui.NewMemo(func() projectSummary {
 		st.Track(state.DomainData)
 		p, _ := findProject(st, pid)
-		return summarizeProject(p)
+		return summarizeProject(st, p)
 	})
 
 	if phoneKit() == nil {
@@ -520,16 +498,22 @@ func renderProjectDetailNav(st *state.AppState, ss *projectSettingsState, pid st
 					if i < 0 {
 						return ""
 					}
-					return projectSwitcherLabels(st.Projects)[i]
+					return st.ProjectLabel(st.Projects[i])
+				}
+				labels := func() []string {
+					out := make([]string, len(st.Projects))
+					for i, p := range st.Projects {
+						out[i] = st.ProjectLabel(p)
+					}
+					return out
 				}
 				current := ui.NewSignal(labelFor(pid))
-				ui.Select(current, func() []string { return projectSwitcherLabels(st.Projects) }).
+				ui.Select(current, labels).
 					Key("proj-switcher").
 					Label("Switch project").
 					Style(style.Width(180), style.Height(28)).
 					OnChange(func() {
-						labels := projectSwitcherLabels(st.Projects)
-						if i := slices.Index(labels, current.Peek()); i >= 0 {
+						if i := slices.Index(labels(), current.Peek()); i >= 0 {
 							ss.openProject(st, st.Projects[i].ID)
 						}
 					})

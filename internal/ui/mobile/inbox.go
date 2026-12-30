@@ -808,7 +808,7 @@ func threadMetaLine(st *state.AppState, th protocol.Thread, now time.Time) strin
 }
 
 func projectAndBranch(st *state.AppState, th protocol.Thread) string {
-	return strings.Trim(projectNameByID(st, th.ProjectID)+" · "+th.Branch, " ·")
+	return strings.Trim(projectLabelByID(st, th.ProjectID)+" · "+th.Branch, " ·")
 }
 
 // threadActivityTime is when a thread last changed.
@@ -866,6 +866,15 @@ func threadStatusColor(st *state.AppState, p theme.Palette, th protocol.Thread) 
 		return p.Red, false
 	}
 	return p.BorderStrong, false
+}
+
+// projectLabelByID is projectNameByID with what tells it from others of its name.
+func projectLabelByID(st *state.AppState, projectID string) string {
+	pr, ok := st.KnownProject(projectID)
+	if !ok {
+		return ""
+	}
+	return st.ProjectLabel(pr)
 }
 
 func projectNameByID(st *state.AppState, projectID string) string {
