@@ -206,6 +206,37 @@ func TestSidebarThreadRename(t *testing.T) {
 	}
 }
 
+// The field goes with a thread that another client deletes or archives, and the
+// rows follow the hub again.
+func TestSidebarThreadRenameEndsWithItsThread(t *testing.T) {
+	for how, drop := range map[string]func(*state.AppState){
+		"deleted": func(st *state.AppState) { st.RemoveThread("thr-1") },
+		"archived": func(st *state.AppState) {
+			st.UpdateThreadCopies("thr-1", func(th *protocol.Thread) { th.Archived = true })
+		},
+	} {
+		t.Run(how, func(t *testing.T) {
+			be := &renameBackend{}
+			tt, st := renameSidebarTester(t, be)
+			if err := tt.RightClick("Plain thread"); err != nil {
+				t.Fatal(err)
+			}
+			if err := choosePopoverMenuItem(tt, "Rename…"); err != nil {
+				t.Fatal(err)
+			}
+			tt.Frame()
+			tt.Type("New")
+			drop(st)
+			st.UpsertThread(protocol.Thread{ID: "thr-2", Title: "Newcomer", Status: protocol.ThreadStatusIdle})
+			tt.Frame()
+			tt.Frame()
+			if tt.Focused("Thread name") || st.Rename.ThreadID != "" || len(be.Calls()) != 0 || !tt.HasText("Newcomer") {
+				t.Fatalf("rename %+v, calls %+v, texts=%q", st.Rename, be.Calls(), tt.Texts())
+			}
+		})
+	}
+}
+
 func TestSidebarCaptainRenameFieldCapsLength(t *testing.T) {
 	be := &renameBackend{}
 	tt, st := renameSidebarTester(t, be)

@@ -78,6 +78,11 @@ func (s *AppState) CanStop(threadID string) bool {
 // StopThread stops the thread's agent.
 func (s *AppState) StopThread(run RunCall, threadID string) {
 	hub, run := s.OnHub(run)
+	cur, ok := s.anyThread(threadID)
+	if !ok {
+		return
+	}
+	was := *cur
 	run(threadActionTimeout, func(ctx context.Context) error {
 		return hub.StopThread(ctx, protocol.ThreadStopParams{ThreadID: threadID})
 	}, func(err error) {
@@ -85,7 +90,12 @@ func (s *AppState) StopThread(run RunCall, threadID string) {
 			s.PushToast(ToastError, "Stop failed", err.Error())
 			return
 		}
-		s.UpdateThreadCopies(threadID, func(th *protocol.Thread) { th.Status, th.ActiveRunID = protocol.ThreadStatusIdle, "" })
+		s.UpdateThreadCopies(threadID, func(th *protocol.Thread) {
+			// Another run may have started before the answer came.
+			if th.ActiveRunID == was.ActiveRunID && th.Status == was.Status {
+				th.Status, th.ActiveRunID = protocol.ThreadStatusIdle, ""
+			}
+		})
 		s.Touch(DomainThreads, DomainData)
 	})
 }

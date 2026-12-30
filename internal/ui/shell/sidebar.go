@@ -772,7 +772,7 @@ func sidebarUpdates(st *state.AppState, act *sidebarActivityState, domains ...st
 	var shown uint64
 	return ui.NewMemo(func() uint64 {
 		now := act.version.Get() + st.Track(domains...)
-		if open, pressed := c.PopoverMenuOpen(), act.pressed.Get(); !open && !pressed && !st.Rename.Editing(act.renaming, state.RenameSurfaceSidebar) {
+		if open, pressed := c.PopoverMenuOpen(), act.pressed.Get(); !open && !pressed && !act.nameFieldOpen(st) {
 			shown = now
 		}
 		return shown
@@ -973,6 +973,13 @@ func threadNameField(st *state.AppState, act *sidebarActivityState, threadID str
 	act.renaming = threadID
 	ui.OnCleanup(func() { act.renaming = "" })
 	sidebarNameField(st, threadID, "Thread name").Key("trow-rename-" + threadID)
+}
+
+// nameFieldOpen reports whether a row has the field for the name of a thread
+// that is still there. One that is gone takes its field along.
+func (act *sidebarActivityState) nameFieldOpen(st *state.AppState) bool {
+	th, ok := st.FindThread(act.renaming)
+	return ok && !th.Archived && st.Rename.Editing(th.ID, state.RenameSurfaceSidebar)
 }
 
 func retryCaptainThread(st *state.AppState, capThread protocol.Thread) {
