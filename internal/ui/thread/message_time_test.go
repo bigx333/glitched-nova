@@ -23,6 +23,7 @@ func TestAgentMessageRelativeTime(t *testing.T) {
 		thread.ChatView(st, tid)
 	}
 	tt := ui.NewTester(view, 920, 760)
+	t.Cleanup(tt.Close)
 
 	settled := tt.Now().Add(-5*time.Minute - 10*time.Second).UTC()
 	st.ActiveMessages[tid] = []protocol.Message{{
@@ -79,6 +80,7 @@ func TestUserMessageRelativeTime(t *testing.T) {
 		theme.ApplySystemTheme(theme.Overrides{})
 		thread.ChatView(st, tid)
 	}, 920, 760)
+	t.Cleanup(tt.Close)
 
 	sent := tt.Now().Add(-5*time.Minute - 10*time.Second).UTC()
 	st.ActiveMessages[tid] = []protocol.Message{{

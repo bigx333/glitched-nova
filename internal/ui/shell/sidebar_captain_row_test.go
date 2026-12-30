@@ -51,6 +51,7 @@ func captainRow(t *testing.T, capStatus protocol.ThreadStatus, roster, crewThrea
 		shell.RootView(st, shell.RouteRenderer{})
 		*pal = ui.Untrack(theme.Current)
 	}, 1280, 800)
+	t.Cleanup(tt.Close)
 	tt.SetDark(true)
 	settleFrame(tt)
 	// Every Captain-row test ends with the reactive hygiene checks clean.

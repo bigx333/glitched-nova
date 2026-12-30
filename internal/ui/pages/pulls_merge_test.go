@@ -36,6 +36,7 @@ func TestPullsRefreshReplacesOnlyRefreshedRepo(t *testing.T) {
 	pg := newTestPages()
 	routes := pg.RouteRenderer()
 	tt := ui.NewTester(func() { shell.RootView(st, routes) }, 1440, 1280)
+	t.Cleanup(tt.Close)
 
 	st.Navigate(state.Route{Kind: state.RoutePulls})
 	pg.Pulls.SelectedPullID.Set("")
@@ -83,6 +84,7 @@ func TestPullDetailAutopilotUsesLinkedThread(t *testing.T) {
 	pg := newTestPages()
 	routes := pg.RouteRenderer()
 	tt := ui.NewTester(func() { shell.RootView(st, routes) }, 1440, 1280)
+	t.Cleanup(tt.Close)
 	st.Navigate(state.Route{Kind: state.RoutePullDetail, ID: "org/nova#7"})
 	tt.Frame()
 	if err := tt.Click("Autopilot"); err != nil {

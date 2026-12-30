@@ -48,6 +48,15 @@ func hasDescription(tt *ui.Tester, want string) bool {
 	return slices.ContainsFunc(descriptions(tt), func(s string) bool { return strings.Contains(s, want) })
 }
 
+// showIdle leads to the crew of placesState, who are all idle.
+func showIdle(t *testing.T, tt *ui.Tester) {
+	t.Helper()
+	if err := tt.Click("Idle 6"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+}
+
 func TestOverviewCrewShowsWhereEachRuns(t *testing.T) {
 	for _, dark := range []bool{true, false} {
 		for _, width := range []float32{720, 280} {
@@ -59,6 +68,7 @@ func TestOverviewCrewShowsWhereEachRuns(t *testing.T) {
 				defer tt.Close()
 				tt.SetDark(dark)
 				tt.Frame()
+				showIdle(t, tt)
 
 				for _, want := range []string{"Cloud", "Docker", "Unknown host", "Machine deleted"} {
 					if !tt.HasExactText(want) {
@@ -103,6 +113,7 @@ func TestOverviewCrewPlaceFollowsHosts(t *testing.T) {
 	tt := ui.NewTester(crewView(mgr, st, tid), 720, 640)
 	defer tt.Close()
 	tt.Frame()
+	showIdle(t, tt)
 
 	st.Hosts[3].Status = protocol.HostStatusStopped
 	st.Touch(state.DomainData)

@@ -37,6 +37,7 @@ func TestNewCaptainOnCodexWithoutModelList(t *testing.T) {
 			}
 			st.Navigate(state.Route{Kind: state.RouteIssues})
 			tt := ui.NewTester(func() { shell.RootView(st, shell.RouteRenderer{}) }, 1440, 1000)
+			t.Cleanup(tt.Close)
 			click := func(label string) {
 				t.Helper()
 				if err := tt.Click(label); err != nil {

@@ -26,6 +26,7 @@ func TestClarifyHotkeysOffWhileLanguageSearchFocused(t *testing.T) {
 		theme.ApplyTheme(true, s.Color{})
 		thread.ChatView(st, tid)
 	}, 980, 900)
+	t.Cleanup(tt.Close)
 	click := func(label string) {
 		t.Helper()
 		if err := tt.Click(label); err != nil {

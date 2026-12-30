@@ -38,6 +38,7 @@ func TestPageToolbarsFitMinimumWindow(t *testing.T) {
 			st := seedPagesTestStateWithBackend(newRecordingBackend())
 			routes := newTestPages().RouteRenderer()
 			tt := ui.NewTester(func() { shell.RootView(st, routes) }, 900, 700)
+			t.Cleanup(tt.Close)
 			st.Navigate(pg.route)
 			tt.Frame()
 
@@ -87,6 +88,7 @@ func TestRowCheckShowsUnderKeyboardFocus(t *testing.T) {
 			st := seedPagesTestStateWithBackend(newRecordingBackend())
 			routes := newTestPages().RouteRenderer()
 			tt := ui.NewTester(func() { shell.RootView(st, routes) }, 1440, 900)
+			t.Cleanup(tt.Close)
 			st.Navigate(route)
 			tt.Frame()
 

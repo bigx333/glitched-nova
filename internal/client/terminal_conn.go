@@ -62,6 +62,7 @@ type TerminalConn struct {
 	readMu     sync.Mutex
 	pendingBuf []byte
 	unacked    int
+	shown      bool // see Shown
 
 	writeMu  sync.Mutex
 	inputSeq uint64
@@ -154,6 +155,10 @@ func (t *TerminalConn) ExitCode() (int, bool) {
 	return t.exitCode, t.hasExit
 }
 
+// Shown says that a viewer was sent the output of the last Read before: it is a
+// replay. Only the reader may ask.
+func (t *TerminalConn) Shown() bool { return t.shown }
+
 // Missing says that the daemon answered that it knows no such session. It
 // answers that on the stream, after the attach.
 func (t *TerminalConn) Missing() bool {
@@ -238,6 +243,7 @@ func (t *TerminalConn) Read(p []byte) (int, error) {
 			if len(decoded) == 0 {
 				continue
 			}
+			t.shown = ev.Shown
 			n := copy(p, decoded)
 			if n < len(decoded) {
 				t.pendingBuf = append(t.pendingBuf[:0], decoded[n:]...)

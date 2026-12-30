@@ -63,6 +63,7 @@ func TestNeedsYouTakeoverMinimizeRestoreAndNewRequests(t *testing.T) {
 		thread.ChatView(st, tid)
 	}
 	tt := ui.NewTester(view, 980, 900)
+	t.Cleanup(tt.Close)
 
 	// In-progress state: one option picked plus custom Other text.
 	if err := tt.Click("Redis cluster"); err != nil {
@@ -204,6 +205,7 @@ func TestPermissionAndEnvTakeoversMinimize(t *testing.T) {
 		theme.ApplyTheme(true, s.Color{})
 		thread.ChatView(st, tid)
 	}, 980, 900)
+	t.Cleanup(tt.Close)
 
 	if err := tt.Click("Minimize"); err != nil {
 		t.Fatalf("click Minimize on permission card: %v", err)

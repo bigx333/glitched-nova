@@ -249,6 +249,7 @@ func TestAddProjectModalHostTabsAndDefaults(t *testing.T) {
 	tt := ui.NewTester(func() {
 		shell.RootView(st, shell.RouteRenderer{})
 	}, 1280, 840)
+	t.Cleanup(tt.Close)
 
 	// 1. Local Mac: defaults to Folder tab and shows all 3 tabs.
 	st.OpenAddProjectModal("", "", nil)
@@ -385,6 +386,7 @@ func TestAddProjectModalGitHubTabSearchAuthDuplicateCloneAndCloudAdd(t *testing.
 	tt := ui.NewTester(func() {
 		shell.RootView(st, shell.RouteRenderer{})
 	}, 1280, 840)
+	t.Cleanup(tt.Close)
 
 	// 1. Open on Local Mac GitHub tab -> auto-loads recent repos, shows duplicate Added + Select.
 	var selectedProj protocol.Project
@@ -576,6 +578,7 @@ func TestAddProjectModalFolderLocalInspectInitGitCheckoutsAndRemoteBrowser(t *te
 	tt := ui.NewTester(func() {
 		shell.RootView(st, shell.RouteRenderer{})
 	}, 1280, 840)
+	t.Cleanup(tt.Close)
 
 	// 1. Local Mac Folder tab: Choose Folder… -> inspectDir preview (non-git + stack) -> toggle InitGit -> Add Project.
 	var createdFolderProj protocol.Project
@@ -672,6 +675,7 @@ func TestAddProjectModalURLTabCommandPaletteSidebarAndCaptainLayering(t *testing
 	tt := ui.NewTester(func() {
 		shell.RootView(st, shell.RouteRenderer{})
 	}, 1280, 840)
+	t.Cleanup(tt.Close)
 
 	// 1. Git URL tab on Local Mac: owner/repo shorthand + custom BaseDir -> Clone & Add.
 	st.OpenAddProjectModal("", "url", nil)
@@ -801,6 +805,7 @@ func TestAddProjectModalCloneErrorSurfacesCleanly(t *testing.T) {
 	tt := ui.NewTester(func() {
 		shell.RootView(st, shell.RouteRenderer{})
 	}, 1280, 840)
+	t.Cleanup(tt.Close)
 
 	st.OpenAddProjectModal("", "url", nil)
 	tt.Frame()
@@ -873,6 +878,7 @@ func TestAddProjectModalFolderAutoSuggestedSetupToggleAndApply(t *testing.T) {
 	tt := ui.NewTester(func() {
 		shell.RootView(st, shell.RouteRenderer{})
 	}, 1280, 840)
+	t.Cleanup(tt.Close)
 
 	// 1. Folder tab shows auto-configure checkbox + script previews + note, and calls setupUpdate when checked (default).
 	var addedProj protocol.Project
@@ -1041,6 +1047,7 @@ func TestAddProjectModalCloneAutoInspectsAndConfiguresSetup(t *testing.T) {
 	tt := ui.NewTester(func() {
 		shell.RootView(st, shell.RouteRenderer{})
 	}, 1280, 840)
+	t.Cleanup(tt.Close)
 
 	// 1. GitHub tab Clone & Add on Local Mac inspects cloned path and calls project.setupUpdate automatically.
 	var clonedGH protocol.Project
@@ -1134,6 +1141,7 @@ func TestLateProjectLeavesTheNextDialogAlone(t *testing.T) {
 		return protocol.ProjectCloneResult{Path: "/x", Project: &protocol.Project{ID: "late", HostID: "a", RootPath: "/x"}}, nil
 	}
 	tt := ui.NewTester(func() { shell.RootView(st, shell.RouteRenderer{}) }, 1280, 840)
+	t.Cleanup(tt.Close)
 	st.OpenAddProjectModal("a", "url", func(p protocol.Project) { got = append(got, "a: "+p.ID) })
 	tt.Frame()
 	if err := tt.Click("Git URL or owner/repo"); err != nil {
