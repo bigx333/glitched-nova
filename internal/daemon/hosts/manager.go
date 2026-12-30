@@ -1024,7 +1024,8 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 
 	// 5. Subscribe to peer's realtime event stream synchronously before returning
 	// so callers immediately observe events from Peer B without startup races.
-	initialStream, subErr := cli.SubscribeEvents(peerCtx, protocol.SubscribeEventsParams{ForHub: true})
+	// ctx only bounds the sending, and what it says of the caller's request stays out.
+	initialStream, subErr := cli.SubscribeEvents(client.WithRoute(ctx, client.Route{}), protocol.SubscribeEventsParams{ForHub: true})
 	if subErr != nil {
 		peerCancel()
 		_ = cli.Close()
