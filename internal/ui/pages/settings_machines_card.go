@@ -489,8 +489,8 @@ func (p *Pages) renderAddMachineForm(st *state.AppState, pal *ui.Memo[theme.Pale
 
 			ui.Show(func() bool { return ss.AddMachineMode.Get() == 0 }, func() {
 				row(func() {
-					setField(ss.MachineDraftAddress).Placeholder("https://vps.tailnet:28480").Key("mach-dir-addr").Label("Machine address").Style(style.Grow(1))
-					setField(ss.MachineDraftName).Placeholder("my-vps (optional)").Key("mach-dir-name").Label("Machine name").Style(style.Width(170))
+					setField(ss.MachineDraftAddress).Placeholder("https://my-machine.tailnet:28480").Key("mach-dir-addr").Label("Machine address").Style(style.Grow(1))
+					setField(ss.MachineDraftName).Placeholder("my-machine (optional)").Key("mach-dir-name").Label("Machine name").Style(style.Width(170))
 				})
 				row(func() {
 					setSegmented(ss.MachineAuthMode, "Pair with code", "Bearer token").Key("mach-auth-mode").Label("Auth mode")

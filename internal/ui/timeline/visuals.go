@@ -25,7 +25,7 @@ func analyzeVisualTurnItems(st *state.AppState, allItems []protocol.TurnItem) (m
 	for i, it := range allItems {
 		liveOut := ""
 		if st != nil {
-			liveOut = st.CommandOutputs[it.ID]
+			liveOut = st.CommandOutputs[state.ItemKey{ThreadID: it.ThreadID, ItemID: it.ID}].Text
 		}
 		vis, ok := state.ParseVisualTurnItem(it, liveOut)
 		if !ok {

@@ -151,6 +151,7 @@ var Files = []Entry{
 	e(HubOwned, "drive", "drive"),
 	e(HubOwned, "memory", "memories"),
 	e(HubOwned, "skills", "skills"),
+	e(HubOwned, "removed-skills", "skills"),
 	e(HubOwned, "secrets", "secrets"),
 	e(HubOwned, "account-pool", "provider accounts"),
 
@@ -191,6 +192,7 @@ var Files = []Entry{
 	note(Machine, "ipc-token-agent", "access to this daemon"),
 	note(Machine, "remote-token", "access to this daemon"),
 	note(Machine, "remote-token.new", "the next remote-token, until the sandbox bootstrap has stopped the old daemon"),
+	note(Machine, "novad-starts", "the token and the result of each start by the sandbox bootstrap, and a lock"),
 	note(Machine, "host-secrets.json", "how the hub signs in to its hosts"),
 	note(Machine, "sandbox-secrets.json", "the hub's sandbox provider login, which a sandbox never gets"),
 	note(Machine, "sandbox-auth", "the Antigravity login of this computer's Docker sandboxes"),

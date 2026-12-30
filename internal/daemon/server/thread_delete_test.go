@@ -45,6 +45,8 @@ func TestDeletedThreadLeavesNothingBehind(t *testing.T) {
 	// A late entry of an agent that is still ending.
 	_, _, _ = srv.Store().Journal().Append(gone.ID, store.JournalEntry{Data: "late"})
 	_ = srv.Store().Journal().FlushAll()
+	// The hint of a snapshot that was still being saved.
+	srv.Engine().EmitHint(ctx, protocol.TableCheckpoints, protocol.HintInsert, "late", protocol.HintScopes{ProjectID: project.ID, ThreadID: gone.ID})
 
 	for _, dir := range []string{"journals", "snapshots"} {
 		entries, err := os.ReadDir(filepath.Join(dataDir, dir))

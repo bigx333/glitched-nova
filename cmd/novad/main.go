@@ -122,6 +122,7 @@ Daemon flags:
   --port P                Listen port (default 28480 prod / 28481 dev; 0 for ephemeral)
   --remote-token-file F   Read static bearer token from 0600 file
   --remote-token-env E    Environment variable name for static bearer token (default NOVA_REMOTE_TOKEN)
+  --take-over F           For a hub: replace a daemon that doesn't take the token in F
   --dev                   Run in isolated development mode (~/.glitched-nova-dev, port 28481)
 `, appVersion, protocol.ProtocolVersion, runtime.GOOS, runtime.GOARCH)
 }
@@ -159,6 +160,7 @@ type daemonFlags struct {
 	port            int
 	remoteTokenFile string
 	remoteTokenEnv  string
+	newTokenFile    string
 	dev             bool
 }
 
@@ -171,6 +173,7 @@ func parseDaemonFlags(args []string, stdout, stderr io.Writer) (daemonFlags, err
 	fs.IntVar(&df.port, "port", -1, "Listen port (0 for ephemeral)")
 	fs.StringVar(&df.remoteTokenFile, "remote-token-file", "", "Path to 0600 file containing static remote bearer token")
 	fs.StringVar(&df.remoteTokenEnv, "remote-token-env", lifecycle.EnvRemoteToken, "Env var containing static remote bearer token")
+	fs.StringVar(&df.newTokenFile, "take-over", "", "Replace the running daemon, unless it takes the token in this file, which becomes the --remote-token-file")
 	fs.BoolVar(&df.dev, "dev", false, "Run in isolated development mode (~/.glitched-nova-dev, port 28481)")
 
 	if err := cliflags.Parse(fs, args, stdout, stderr, 0); err != nil {
@@ -218,8 +221,31 @@ func runDaemon(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
+	if df.newTokenFile != "" {
+		return takeOverAndServe(df, stdout, stderr)
+	}
+	return serve(df, stdout, stderr, func() {})
+}
 
-	paths, listenAddr, tokens, err := resolveDaemonStartup(df)
+// serve runs the daemon until it is stopped. It calls started once it listens.
+func serve(df daemonFlags, stdout, stderr io.Writer, started func()) error {
+	defer func() { _, _ = os.Unsetenv(df.remoteTokenEnv), os.Unsetenv(lifecycle.EnvRemoteToken) }() // if it fails before it does so below
+	paths, err := resolveCLIPaths(df.dataDir, df.port, df.dev)
+	if err != nil {
+		return err
+	}
+	if err := lifecycle.EnsureDataDir(paths); err != nil {
+		return err
+	}
+	lock, err := lifecycle.AcquireLock(paths.DataDir)
+	if errors.Is(err, lifecycle.ErrLockAlreadyHeld) {
+		return &cliExitError{code: lifecycle.ExitCodeAlreadyOwned, err: fmt.Errorf("daemon already running for %s: %w", paths.DataDir, err)}
+	} else if err != nil {
+		return err
+	}
+	defer lock.Unlock()
+	// Only now: the last one to have the lock may have changed the token.
+	_, listenAddr, tokens, err := resolveDaemonStartup(df)
 	if err != nil {
 		return err
 	}
@@ -227,9 +253,6 @@ func runDaemon(args []string, stdout, stderr io.Writer) error {
 		_ = os.Unsetenv(envName)
 	}
 	_ = os.Unsetenv(lifecycle.EnvRemoteToken)
-	if err := lifecycle.EnsureDataDir(paths); err != nil {
-		return err
-	}
 	hostID, err := lifecycle.EnsureHostID(paths.DataDir)
 	if err != nil {
 		return fmt.Errorf("ensure host-id: %w", err)
@@ -258,6 +281,7 @@ func runDaemon(args []string, stdout, stderr io.Writer) error {
 	srv, err := server.New(server.Config{
 		SandboxGitHub:          sandboxGitHub,
 		DataDir:                paths.DataDir,
+		SkipLock:               true, // has it above
 		ListenAddr:             listenAddr,
 		Version:                appVersion,
 		BuildID:                lifecycle.ExecutableBuildID(buildID),
@@ -275,14 +299,9 @@ func runDaemon(args []string, stdout, stderr io.Writer) error {
 	}
 
 	if err := srv.Start(ctx); err != nil {
-		if errors.Is(err, lifecycle.ErrLockAlreadyHeld) {
-			return &cliExitError{
-				code: lifecycle.ExitCodeAlreadyOwned,
-				err:  fmt.Errorf("daemon already running for %s: %w", paths.DataDir, err),
-			}
-		}
 		return err
 	}
+	started()
 
 	fmt.Fprintf(stdout, "novad %s listening on %s (hostId=%s, dataDir=%s, pid=%d)\n",
 		appVersion, srv.URL(), hostID, paths.DataDir, os.Getpid())

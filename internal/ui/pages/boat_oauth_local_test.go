@@ -17,7 +17,7 @@ func TestBoatDelayedClientStatusRespectsEmailEdits(t *testing.T) {
 	ss.BoatOAuthEmail.Set("previous@boat.test")
 	configured := ui.NewSignal(false)
 	tt := ui.NewTester(func() {
-		ss.renderBoatEmail(state.NewAppState(nil), nil, configured, func() {}, func() {})
+		ss.renderBoatEmail(state.NewAppState(nil), configured, func() {}, func() {})
 	}, 432, 400)
 	tt.Frame()
 	configured.Set(true)

@@ -53,15 +53,19 @@ func (f *InFlight) Has(key string) func() bool {
 	}
 }
 
-// Run makes the call named key, unless it is under way already.
-func (f *InFlight) Run(st *AppState, key string, call func(ctx context.Context) error, onDone func(err error)) {
+// Run makes the call named key, unless it is under way already. It has the names in
+// also, too: it isn't made while one of those is under way, nor the other way round.
+func (f *InFlight) Run(st *AppState, key string, call func(ctx context.Context) error, onDone func(err error), also ...string) {
 	f.ensure()
-	if f.keys[key] || st.Backend == nil {
+	names := append([]string{key}, also...)
+	if slices.ContainsFunc(names, func(name string) bool { return f.keys[name] }) || st.Backend == nil {
 		return
 	}
 	keys, rev := f.keys, f.rev // f is another one after a hub switch.
 	set := func(on bool) {
-		keys[key] = on
+		for _, name := range names {
+			keys[name] = on
+		}
 		rev.Set(rev.Peek() + 1)
 	}
 	set(true)
@@ -75,13 +79,13 @@ func (f *InFlight) Run(st *AppState, key string, call func(ctx context.Context) 
 
 // RunOnHub is Run for a change that goes to the hub on screen. What comes back
 // after a switch to another one is dropped.
-func (f *InFlight) RunOnHub(st *AppState, key string, call func(ctx context.Context, hub Backend) error, done func(err error)) {
+func (f *InFlight) RunOnHub(st *AppState, key string, call func(ctx context.Context, hub Backend) error, done func(err error), also ...string) {
 	hub, epoch := st.PinHub(), st.HubEpoch()
 	f.Run(st, key, func(ctx context.Context) error { return call(ctx, hub) }, func(err error) {
 		if epoch == st.HubEpoch() {
 			done(err)
 		}
-	})
+	}, also...)
 }
 
 // WithNewest puts what was just made in front of a list, once: the hub may
