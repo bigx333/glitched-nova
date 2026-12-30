@@ -190,6 +190,7 @@ func (g *Guarded) private(r *http.Response) error {
 	r.Header.Add("Content-Security-Policy", "default-src "+from+" data: blob: 'unsafe-inline' 'unsafe-eval'; form-action "+from)
 	r.Header.Set("Cache-Control", "no-store")
 	r.Header.Del("Expires")
+	r.Header.Del("WWW-Authenticate") // The web view would give the name and password to the next machine too.
 	set := r.Header["Set-Cookie"]
 	r.Header.Del("Set-Cookie")
 	for _, c := range set {

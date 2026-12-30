@@ -66,6 +66,7 @@ func TestGuardInABrowser(t *testing.T) {
 	_, otherPort, _ := net.SplitHostPort(other.Listener.Addr().String())
 	profile, port := t.TempDir(), 0
 
+	var last *Guarded
 	// show returns what the page of a server says once it is done, and how often
 	// the server was asked for something.
 	show := func(name string, wait time.Duration) (found []string, done bool, asked int) {
@@ -98,6 +99,7 @@ func TestGuardInABrowser(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer g.Close()
+		last = g
 		_, at, _ := net.SplitHostPort(g.host)
 		if now, _ := strconv.Atoi(at); port != 0 && now != port {
 			t.Skip("another program took the port")
@@ -136,5 +138,10 @@ func TestGuardInABrowser(t *testing.T) {
 	wipePage = strings.Replace(real, "(async () => {", `indexedDB.databases = async () => [{ name: "stuck" }]; (async () => {`, 1)
 	if _, _, asked := show("three", 5*time.Second); asked > 0 {
 		t.Error("it is shown though something is left")
+	}
+	last.mu.Lock()
+	defer last.mu.Unlock()
+	if !last.after || last.ticket == "" || last.wiped {
+		t.Error("the browser didn't get the page that deletes")
 	}
 }

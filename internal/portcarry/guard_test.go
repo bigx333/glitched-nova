@@ -32,6 +32,7 @@ func guarded(t *testing.T) (g *Guarded, asked chan *http.Request) {
 			return
 		}
 		w.Header().Set("Cache-Control", "max-age=31536000, immutable")
+		w.Header().Set("WWW-Authenticate", "Basic")
 		w.Header().Add("Set-Cookie", "app=1")
 		w.Header().Add("Set-Cookie", cookiePrefix+"x=1")
 		fmt.Fprint(w, "page "+r.URL.RequestURI())
@@ -98,7 +99,7 @@ func TestGuardLetsOnlyItsWebViewIn(t *testing.T) {
 	if code != 200 || body != "page /app?x=1" {
 		t.Fatalf("its web view gets %d %q", code, body)
 	}
-	if header.Get("Cache-Control") != "no-store" || strings.Join(header["Set-Cookie"], ";") != "app=1" {
+	if header.Get("Cache-Control") != "no-store" || header.Get("WWW-Authenticate") != "" || strings.Join(header["Set-Cookie"], ";") != "app=1" {
 		t.Errorf("the answer has %v", header)
 	}
 	<-asked
