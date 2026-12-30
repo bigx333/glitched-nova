@@ -20,6 +20,7 @@ type driveHub struct {
 	mu     sync.Mutex
 	files  map[string]string
 	writes []protocol.DriveWriteParams
+	reads  int
 	during func() // while a write is answered
 	noSHA  bool
 	noRead bool
@@ -31,6 +32,7 @@ func (h *driveHub) Call(_ context.Context, method string, params, result any) er
 	defer h.mu.Unlock()
 	switch method {
 	case protocol.MethodDriveRead:
+		h.reads++
 		if h.noRead {
 			return protocol.NewRPCError(protocol.ErrCodeUnavailable, "no answer", false)
 		}
@@ -141,10 +143,15 @@ func TestDriveFileAsksBeforeItReplacesAnother(t *testing.T) {
 		hub := &driveHub{}
 		st, tt, buffer := begin(t, hub)
 		hub.set("plan-2.md", "another")
+		reads := hub.reads
 		st.Modal.OnAlt()
 		waitUntil(t, tt, "their version", func() bool { return buffer().String() == "theirs" })
 		if hub.file("plan.md") != "theirs" || hub.file("plan-2.md") != "another" || hub.file("plan-3.md") != "mine" || buffer().Modified() {
 			t.Errorf("the files are %q", hub.files)
+		}
+		// Another read would replace what is typed until it is answered.
+		if hub.reads != reads+1 {
+			t.Errorf("read %d times", hub.reads-reads)
 		}
 		if last := st.Toasts[len(st.Toasts)-1]; last.Body != "Your text is in plan-3.md" {
 			t.Errorf("says %+v", last)
@@ -198,6 +205,18 @@ func TestDriveFileAsksBeforeItReplacesAnother(t *testing.T) {
 			waitUntil(t, tt, "the question", func() bool { return st.Modal != nil })
 		})
 	}
+	t.Run("keep both, and the other isn't read", func(t *testing.T) {
+		hub := &driveHub{}
+		st, tt, buffer := begin(t, hub)
+		hub.noRead = true
+		st.Modal.OnAlt()
+		waitUntil(t, tt, "the error", func() bool { return tt.HasText("no answer") })
+		buffer().Undo()
+		tt.Frame()
+		if hub.file("plan-2.md") != "mine" || buffer().String() != "one" || !tt.HasText("Modified") {
+			t.Errorf("shows %q: %q", buffer().String(), tt.Texts())
+		}
+	})
 	t.Run("keep both, and typed the same", func(t *testing.T) {
 		hub := &driveHub{}
 		st, tt, buffer := begin(t, hub)

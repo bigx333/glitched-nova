@@ -1193,13 +1193,18 @@ func (m *Manager) saveFileContent(c *ui.Context, st *state.AppState, threadID, l
 			}, func(string) {
 				st.PushToast(state.ToastSuccess, "Saved", "Your text is in "+name)
 				switch {
-				case textOf(buf.Snapshot()) == content:
-					m.loadFileContent(c, st, fs, threadID, tab, fs.hostID, fs.threadRoot)
-				// What was typed since is in no file yet, so it stays. It wasn't made
-				// from the other version, so fs.sha256 stays too, and Save asks again.
 				case unread != nil || other.Truncated || isBinaryContent(other):
 					fs.lastSave.Set(sent) // It can't be told what is in the file.
+					if unread != nil {
+						fs.errMsg.Set(OpenFileErrText(unread))
+					}
+				case textOf(buf.Snapshot()) == content:
+					fs.letGo()
+					fs.applyLoadedText(paneFileName(tab), other.Content, "", other.SHA256)
+					fs.path = relPath
 				default:
+					// What was typed since is in no file yet, so it stays. It wasn't made
+					// from the other version, so fs.sha256 stays too, and Save asks again.
 					inFile(editor.NewBuffer(other.Content).Snapshot())
 				}
 			}, nil)
