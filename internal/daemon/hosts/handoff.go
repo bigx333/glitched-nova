@@ -210,6 +210,11 @@ func MoveThreadToHost(
 	// Its own, not one that an earlier thread of this title left there.
 	worktreeName := uuid.NewString()[:8] + "-" + srcThread.Title
 
+	// What a move that failed left on the other machine, for the apps' lists.
+	failed := func(th protocol.Thread) protocol.ThreadMoveHostResult {
+		return protocol.ThreadMoveHostResult{TargetThread: th, TargetHostID: targetHostID}
+	}
+
 	// 6. Create destination thread, transfer todos, apply dirty patch, and transfer messages/preamble.
 	var (
 		targetThread       protocol.Thread
@@ -289,7 +294,7 @@ func MoveThreadToHost(
 			Status:   "complete",
 			Text:     preamble,
 		}); merr != nil {
-			return protocol.ThreadMoveHostResult{}, notMoved(ctx, localStore, nil, targetThread.ID, merr)
+			return failed(targetThread), notMoved(ctx, localStore, nil, targetThread, "Incomplete", merr)
 		}
 		for _, msg := range srcMessages {
 			if _, merr := localStore.CreateMessage(ctx, protocol.Message{
@@ -301,7 +306,7 @@ func MoveThreadToHost(
 				Parts:     msg.Parts,
 				ModelID:   msg.ModelID,
 			}); merr != nil {
-				return protocol.ThreadMoveHostResult{}, notMoved(ctx, localStore, nil, targetThread.ID, merr)
+				return failed(targetThread), notMoved(ctx, localStore, nil, targetThread, "Incomplete", merr)
 			}
 		}
 	} else {
@@ -320,6 +325,9 @@ func MoveThreadToHost(
 			BaseBranch:     baseBranch,
 		}
 		created, cerr := targetClient.ThreadCreate(ctx, createParams)
+		if client.IsTransportOrUnavailableError(cerr) {
+			return protocol.ThreadMoveHostResult{}, fmt.Errorf("the old thread stays active. The other machine didn't say whether it made the new one, so there may be an empty one there: %w", cerr)
+		}
 		if cerr != nil {
 			return protocol.ThreadMoveHostResult{}, fmt.Errorf("handoff: create remote target thread on %s: %w", targetHostID, cerr)
 		}
@@ -345,7 +353,7 @@ func MoveThreadToHost(
 		}
 
 		preamble := buildHandoffPreamble(srcHostID, srcThread, sourceBranch, srcMessages, params.IncludeDirtyPatch, patchApplied, warnings)
-		if targetClient, err = sendConversation(ctx, mgr, params.TargetHostID, targetClient, protocol.MessageSendParams{
+		if targetClient, err = sendConversation(ctx, mgr, params.TargetHostID, targetClient, targetThread, protocol.MessageSendParams{
 			CommandID:      uuid.NewString(),
 			ThreadID:       targetThread.ID,
 			Text:           preamble,
@@ -354,7 +362,7 @@ func MoveThreadToHost(
 			Effort:         srcThread.Effort,
 			PermissionMode: srcThread.PermissionMode,
 		}); err != nil {
-			return protocol.ThreadMoveHostResult{}, err
+			return failed(targetThread), err
 		}
 
 		if fresh, ferr := targetClient.ThreadGet(ctx, targetThread.ID); ferr == nil && fresh != nil {
@@ -368,7 +376,10 @@ func MoveThreadToHost(
 
 	// 7. Archive source thread ONLY after destination thread has the conversation.
 	if params.ArchiveSource {
-		if srcClient != nil {
+		now, lerr := loadSourceMessages(ctx, localStore, srcClient, srcThread.ID)
+		if lerr != nil || lastMessageID(now) != lastMessageID(srcMessages) {
+			warnings = append(warnings, "the old thread stays active, because it may have new messages that didn't go along")
+		} else if srcClient != nil {
 			if _, aerr := srcClient.ThreadArchive(ctx, protocol.ThreadToggleParams{
 				ID:    srcThread.ID,
 				Value: true,
@@ -400,10 +411,11 @@ var (
 	conversationPause  = time.Second
 )
 
-// sendConversation sends the first message of the new thread, which carries the
-// conversation. It returns an error unless the message is in the thread. If no
-// answer comes, it sends the message again: a machine takes a command ID once.
-func sendConversation(ctx context.Context, mgr *Manager, hostID string, cli *client.Client, p protocol.MessageSendParams) (*client.Client, error) {
+// sendConversation sends the first message of the new thread th, which carries
+// the conversation. It returns an error unless the message is in the thread. If
+// no clear answer comes, it sends the message again: a machine takes a command
+// ID once.
+func sendConversation(ctx context.Context, mgr *Manager, hostID string, cli *client.Client, th protocol.Thread, p protocol.MessageSendParams) (*client.Client, error) {
 	unclear := func(why string) error {
 		return protocol.NewRPCError(protocol.ErrCodeConflict, "the old thread stays active, but there is a new one on the other machine now too: "+why+". Look at the new one before you go on, and archive the one that you don't need", false)
 	}
@@ -412,14 +424,14 @@ func sendConversation(ctx context.Context, mgr *Manager, hostID string, cli *cli
 		res, err := cli.MessageSend(sending, p)
 		cancel()
 		switch {
-		case err == nil && res.Message != nil:
+		case err == nil && res != nil && res.Message != nil:
 			return cli, nil
 		case err == nil:
 			return cli, unclear("that machine holds the conversation back, so it isn't in the new thread yet")
-		case ctx.Err() == nil && !client.IsTransportOrUnavailableError(err):
-			return cli, notMoved(ctx, nil, cli, p.ThreadID, err)
+		case refused(err):
+			return cli, notMoved(ctx, nil, cli, th, "Empty", err)
 		case ctx.Err() != nil || try == 3:
-			return cli, unclear(fmt.Sprintf("that machine didn't say whether the conversation arrived (%v)", err))
+			return cli, unclear(fmt.Sprintf("it isn't known whether the conversation arrived (%v)", err))
 		}
 		select {
 		case <-ctx.Done():
@@ -431,25 +443,48 @@ func sendConversation(ctx context.Context, mgr *Manager, hostID string, cli *cli
 	}
 }
 
-// notMoved removes the new thread, which the conversation didn't reach, and
-// returns the error of the move.
-func notMoved(ctx context.Context, localStore *store.Store, cli *client.Client, threadID string, cause error) error {
+// refused says that a machine turned a message down before it took it. After any
+// other error the message may be there.
+func refused(err error) bool {
+	var rpcErr *protocol.RPCError
+	if !errors.As(err, &rpcErr) || rpcErr.Retryable {
+		return false
+	}
+	switch rpcErr.Code {
+	case protocol.ErrCodeInvalidRequest, protocol.ErrCodeUnauthorized, protocol.ErrCodeForbidden,
+		protocol.ErrCodeNotFound, protocol.ErrCodePrecondition, protocol.ErrCodeUnsupported:
+		return true
+	}
+	return false
+}
+
+// notMoved marks the new thread, which the conversation didn't reach, in its
+// title and returns the error of the move. It doesn't delete the thread: the
+// user may have written in it already.
+func notMoved(ctx context.Context, localStore *store.Store, cli *client.Client, th protocol.Thread, mark string, cause error) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
 	defer cancel()
+	title := mark + ": " + th.Title
+	rename := protocol.ThreadUpdateParams{ID: th.ID, Title: &title}
 	var err error
 	if cli == nil {
-		err = localStore.DeleteThread(ctx, threadID)
-	} else if has, lerr := cli.MessageList(ctx, protocol.MessageListParams{ThreadID: threadID, Limit: 1}); lerr != nil {
-		err = lerr
-	} else if len(has.Messages) > 0 {
-		err = errors.New("it has a message")
+		_, err = localStore.UpdateThread(ctx, rename)
 	} else {
-		_, err = cli.ThreadDelete(ctx, threadID)
+		_, err = cli.ThreadUpdate(ctx, rename)
 	}
+	named := fmt.Sprintf("is now called %q", title)
 	if err != nil {
-		return protocol.NewRPCError(protocol.ErrCodeConflict, fmt.Sprintf("the conversation didn't arrive, so the old thread stays active: %v. The new thread is still on the other machine (%v)", cause, err), false)
+		named = "has the same name"
 	}
-	return protocol.NewRPCError(protocol.ErrCodePrecondition, fmt.Sprintf("the conversation didn't arrive, so the old thread stays active and the new one was removed: %v", cause), false)
+	// A conflict, because a Captain made this way is still there.
+	return protocol.NewRPCError(protocol.ErrCodeConflict, fmt.Sprintf("the conversation didn't arrive, so the old thread stays active. The new one %s, and you can archive it: %v", named, cause), false)
+}
+
+func lastMessageID(msgs []protocol.Message) string {
+	if len(msgs) == 0 {
+		return ""
+	}
+	return msgs[len(msgs)-1].ID
 }
 
 // LocalRuns stops threads of this machine and tells whether they run.

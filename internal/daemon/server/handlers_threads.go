@@ -2253,7 +2253,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		} else {
 			_, err = move("")
 		}
-		if err != nil {
+		if err != nil && res.TargetThread.ID == "" {
 			return nil, err
 		}
 		if s.isRemoteHost(res.TargetHostID) && res.TargetThread.ID != "" {
@@ -2265,6 +2265,9 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			ProjectID: res.TargetThread.ProjectID,
 			ThreadID:  res.TargetThread.ID,
 		})
+		if err != nil {
+			return nil, err // The new thread is there without the conversation.
+		}
 		if p.ArchiveSource && res.SourceThreadID != "" {
 			s.engine.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, res.SourceThreadID, protocol.HintScopes{
 				HostID:   res.SourceHostID,

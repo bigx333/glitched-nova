@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -117,6 +118,10 @@ func TestMoveKeepsTheThreadUntilTheConversationArrived(t *testing.T) {
 		res := protocol.NewErrorResponse(id, protocol.NewRPCError(protocol.ErrCodeForbidden, "not today", false))
 		return &res
 	}
+	broken := func(id uint64) *protocol.Response {
+		res := protocol.NewErrorResponse(id, protocol.NewRPCError(protocol.ErrCodeInternal, "disk is full", false))
+		return &res
+	}
 	withhold := func(id uint64) *protocol.Response {
 		res, _ := protocol.NewOKResponse(id, protocol.MessageSendResult{Queued: &protocol.QueuedMessage{ID: "q"}})
 		return &res
@@ -129,13 +134,17 @@ func TestMoveKeepsTheThreadUntilTheConversationArrived(t *testing.T) {
 		arrived      int // messages with the conversation there
 	}{
 		"it arrives":           {there: 1, sends: 1, arrived: 1},
-		"refused":              {onSend: refuse, says: "the old thread stays active and the new one was removed: forbidden: not today", sends: 1},
+		"refused":              {onSend: refuse, says: `The new one is now called "Empty: Feature", and you can archive it: forbidden: not today`, there: 1, sends: 1},
+		"fails there":          {onSend: broken, says: "it isn't known whether the conversation arrived (internal: disk is full)", there: 1, sends: 3},
 		"held back":            {onSend: withhold, says: "holds the conversation back", there: 1, sends: 1},
 		"one answer is lost":   {lost: 1, there: 1, sends: 2, arrived: 1},
-		"every answer is lost": {lost: 99, says: "didn't say whether the conversation arrived", there: 1, sends: 3, arrived: 1},
+		"every answer is lost": {lost: 99, says: "it isn't known whether the conversation arrived", there: 1, sends: 3, arrived: 1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := newMoveEnv(t)
+			if _, err := e.hub.Store().CreateMessage(t.Context(), protocol.Message{ThreadID: e.thread.ID, Role: protocol.RoleUser, Status: "complete", Text: "paint it teal"}); err != nil {
+				t.Fatal(err)
+			}
 			proxy := &sendProxy{onSend: c.onSend}
 			proxy.lost.Store(c.lost)
 			edge := proxy.start(t, e.peer)
@@ -146,6 +155,10 @@ func TestMoveKeepsTheThreadUntilTheConversationArrived(t *testing.T) {
 			res, err := e.hubMove(t, protocol.ThreadMoveHostParams{ThreadID: e.thread.ID, TargetHostID: h.ID, TargetProjectID: e.target.ID, ArchiveSource: true})
 			if c.says == "" && (err != nil || len(res.Warnings) > 0) || c.says != "" && (err == nil || !strings.Contains(err.Error(), c.says) || !strings.Contains(err.Error(), "the old thread stays active")) {
 				t.Errorf("moved: %q, %v", res.Warnings, err)
+			}
+			var rpcErr *protocol.RPCError
+			if c.says != "" && (!errors.As(err, &rpcErr) || rpcErr.Code != protocol.ErrCodeConflict) {
+				t.Errorf("a Captain that is there would be forgotten: %v", err)
 			}
 			if old, err := e.hub.Store().GetThread(t.Context(), e.thread.ID); err != nil || old.Archived != (c.says == "") {
 				t.Errorf("the old thread is archived: %v, %v", old.Archived, err)
@@ -161,7 +174,7 @@ func TestMoveKeepsTheThreadUntilTheConversationArrived(t *testing.T) {
 					t.Fatal(err)
 				}
 				for _, m := range msgs.Messages {
-					if m.Role == protocol.RoleUser {
+					if m.Role == protocol.RoleUser && strings.Contains(m.Text, "paint it teal") {
 						arrived++
 					}
 				}
@@ -191,14 +204,37 @@ func TestMoveHereKeepsTheThreadIfACopyFails(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = e.hubMove(t, protocol.ThreadMoveHostParams{ThreadID: away.ID, TargetHostID: "local", WorktreeMode: "scratch", ArchiveSource: true})
-	if err == nil || !strings.Contains(err.Error(), "the old thread stays active and the new one was removed") {
+	if err == nil || !strings.Contains(err.Error(), `The new one is now called "Incomplete: Away"`) {
 		t.Errorf("moved: %v", err)
 	}
 	if old, err := e.peer.Store().GetThread(ctx, away.ID); err != nil || old.Archived {
 		t.Errorf("the old thread: %+v, %v", old, err)
 	}
 	here, err := e.hub.Store().ListThreads(ctx, protocol.ThreadListParams{})
-	if err != nil || len(here.Threads) != 1 {
+	if err != nil || len(here.Threads) != 2 {
 		t.Errorf("threads here: %+v, %v", here.Threads, err)
+	}
+}
+
+// What the user writes in the old thread during the move doesn't go along.
+func TestMoveKeepsAThreadThatGotAMessageMeanwhile(t *testing.T) {
+	e := newMoveEnv(t)
+	proxy := &sendProxy{onSend: func(uint64) *protocol.Response {
+		if _, err := e.hub.Store().CreateMessage(context.Background(), protocol.Message{ThreadID: e.thread.ID, Role: protocol.RoleUser, Status: "complete", Text: "one more thing"}); err != nil {
+			t.Error(err)
+		}
+		return nil
+	}}
+	edge := proxy.start(t, e.peer)
+	h, err := e.cli.HostAdd(t.Context(), protocol.HostAddParams{Name: "Edge", Transport: protocol.HostTransportDirect, HTTPURL: edge, WSURL: "ws" + strings.TrimPrefix(edge, "http") + "/ws", Token: e.peer.Tokens().Full})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := e.hubMove(t, protocol.ThreadMoveHostParams{ThreadID: e.thread.ID, TargetHostID: h.ID, TargetProjectID: e.target.ID, ArchiveSource: true})
+	if err != nil || len(res.Warnings) != 1 || !strings.Contains(res.Warnings[0], "the old thread stays active") {
+		t.Errorf("moved: %q, %v", res.Warnings, err)
+	}
+	if old, err := e.hub.Store().GetThread(t.Context(), e.thread.ID); err != nil || old.Archived {
+		t.Errorf("the old thread is archived: %v, %v", old.Archived, err)
 	}
 }
