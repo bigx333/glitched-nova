@@ -197,6 +197,13 @@ func (s *Server) routeRPC(ctx context.Context, req protocol.Request) (any, error
 		protocol.MethodWorktreeInstallRift:
 		return s.handleWorktreeRPC(ctx, req)
 
+	case methodProjectCloneAddress:
+		p, err := decodeParams[protocol.IDParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		proj, err := s.store.GetProject(ctx, p.ID)
+		return s.cloneAddress(ctx, proj), err
 	case methodIssueExport:
 		p, err := decodeParams[issueExportParams](req.Params)
 		if err != nil {
