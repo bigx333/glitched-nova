@@ -859,6 +859,7 @@ func RootView(st *state.AppState, s *Shell) ui.Element {
 		renderNewCaptainSheet(st, s)
 		renderSnoozeSheet(st, s)
 		renderNeedsYouSheet(st, s)
+		renderGroupingSheet(st, s)
 		renderCLIUpdateSheet(st, s)
 		renderMobileVisualSheet(st, s)
 		renderIssueSheets(st, s)
@@ -1938,6 +1939,7 @@ func (s *Shell) anySheetOpen() bool {
 		s.threadMenu != nil && s.threadMenu.open.Peek() ||
 		perHub(s, newAutomationsUI).form.Peek() ||
 		perHub(s, newExploreUI).form.Peek() ||
+		perHub(s, newGroupsUI).choosing.Peek() ||
 		s.issues != nil && s.issues.sheetOpen() ||
 		perHub(s, newPullsUI).sheetOpen() || perHub(s, newDiffsUI).sheetOpen() ||
 		perHub(s, newSettingsUI).models.Peek()
