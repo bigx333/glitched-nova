@@ -69,7 +69,7 @@ func (f *lostStart) prompts(t *testing.T) int {
 	if err != nil {
 		return 0
 	}
-	return len(slices.DeleteFunc(res.Messages, func(m protocol.Message) bool { return m.Role != protocol.MessageRoleUser }))
+	return len(slices.DeleteFunc(res.Messages, func(m protocol.Message) bool { return m.Role != protocol.RoleUser }))
 }
 
 // work is what the user does with the thread since.
