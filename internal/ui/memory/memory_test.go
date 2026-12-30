@@ -18,6 +18,8 @@ type fakeHub struct {
 	topics map[string]protocol.MemoryTopic
 	clock  time.Time
 	fail   error
+	saves  int
+	before func() // once, before a call is written
 	during func() // once, after the hub has done what a call asks and before it answers
 }
 
@@ -42,6 +44,10 @@ func (h *fakeHub) list() []protocol.MemoryTopic {
 }
 
 func (h *fakeHub) Call(_ context.Context, method string, params, result any) error {
+	if before := h.before; before != nil {
+		h.before = nil
+		before()
+	}
 	if h.fail != nil {
 		return h.fail
 	}
@@ -50,11 +56,12 @@ func (h *fakeHub) Call(_ context.Context, method string, params, result any) err
 	case protocol.MemoryListParams:
 		answer = protocol.MemoryListResult{Topics: h.list()}
 	case protocol.MemorySaveParams:
+		h.saves++
 		was, known := h.topics[p.ID]
 		if p.BaseUpdatedAt != nil && (!known || !was.UpdatedAt.Equal(*p.BaseUpdatedAt)) {
 			return protocol.NewRPCError(protocol.ErrCodeConflict, "changed", false)
 		}
-		answer = h.put(protocol.MemoryTopic{ID: p.ID, Scope: p.Scope, ProjectID: p.ProjectID, File: p.File, Title: p.Title, Description: p.Description, Body: p.Body})
+		answer = h.put(protocol.MemoryTopic{ID: p.ID, Scope: p.Scope, ProjectID: p.ProjectID, File: p.File, Title: p.Title, Description: p.Description, Body: p.Body, SourceThreadID: p.SourceThreadID})
 	case protocol.IDParams:
 		t := h.topics[p.ID]
 		t.Forgotten = method == protocol.MethodMemoryForget
@@ -197,19 +204,25 @@ func TestKeepBothHasTheLatestText(t *testing.T) {
 
 // Forgetting a topic doesn't make a change by another one's own.
 func TestForgetNoticesAnotherChange(t *testing.T) {
-	for _, other := range []bool{false, true} {
+	for name, change := range map[string]func(*protocol.MemoryTopic){
+		"nothing": nil,
+		"text":    func(t *protocol.MemoryTopic) { t.Body = "theirs" },
+		"file":    func(t *protocol.MemoryTopic) { t.File = "other.md" },
+		"source":  func(t *protocol.MemoryTopic) { t.SourceThreadID = "th-2" },
+	} {
 		st, m, a := start(t)
 		d := draftOf(t, st, m, "mem_notes")
 		d.Body.Set("mine")
+		other := change != nil
 		if other {
 			theirs := a.topics["mem_notes"]
-			theirs.Body = "theirs"
+			change(&theirs)
 			a.put(theirs)
 		}
 		m.SetForgotten(st, "mem_notes", true)
 		m.Save(st, "mem_notes", d, false)
 		if asks := st.Modal != nil; asks != other {
-			t.Errorf("changed by another %v: asks %v, the hub has %q", other, asks, a.topics["mem_notes"].Body)
+			t.Errorf("another changed %s: asks %v, the hub has %q", name, asks, a.topics["mem_notes"].Body)
 		}
 	}
 }
@@ -228,6 +241,72 @@ func TestForgetIsReportedWhenDone(t *testing.T) {
 		m.SetForgotten(st, "mem_notes", !forgotten)
 		if n := len(st.Toasts); n != 2 || st.Toasts[1].Kind != state.ToastError || Find(st, "mem_notes").Forgotten != forgotten {
 			t.Errorf("a refusal: %+v", st.Toasts)
+		}
+	}
+}
+
+// A save goes out with the version that its text was made from, also if the list
+// is read before it is written.
+func TestSaveNamesTheVersionItCameFrom(t *testing.T) {
+	st, m, a := start(t)
+	d := draftOf(t, st, m, "mem_notes")
+	a.before = func() {
+		theirs := a.topics["mem_notes"]
+		theirs.Body = "theirs"
+		a.put(theirs)
+		read(st, m, a)
+	}
+	m.Save(st, "mem_notes", d, false)
+	if got := a.topics["mem_notes"].Body; got != "theirs" || st.Modal == nil {
+		t.Errorf("the hub has %q, asks %v", got, st.Modal != nil)
+	}
+}
+
+// A save on its way counts as that also after a look at another hub.
+func TestSaveOnItsWayAcrossHubs(t *testing.T) {
+	st, m, a := start(t)
+	m.NewTopic(st)
+	id := m.SelectedID.Peek()
+	d := draftOf(t, st, m, id)
+	next := m
+	a.during = func() {
+		next = m.OnlyDrafts() // as the phone does
+		use(st, next, "b", newFakeHub())
+		next = next.OnlyDrafts()
+		st.ResetForHubSwitch()
+		st.Backend, st.ActiveHub.ID = a, "a"
+		next.Keep(st)
+		if next.Save(st, id, d, false); a.saves != 1 || !next.Busy(st, id)() {
+			t.Errorf("saved %d times at once", a.saves)
+		}
+	}
+	m.Save(st, id, d, false)
+	if next.Busy(st, id)() {
+		t.Error("it is on its way for ever")
+	}
+}
+
+// A file on the hub may not say when it was made.
+func TestTopicWithoutADateIsReal(t *testing.T) {
+	for _, keepBoth := range []bool{false, true} {
+		st, m, a := start(t)
+		undated := a.topics["mem_notes"]
+		undated.CreatedAt = time.Time{}
+		a.topics["mem_notes"] = undated
+		read(st, m, a)
+		d := draftOf(t, st, m, "mem_notes")
+		d.Body.Set("mine")
+		if keepBoth {
+			theirs := a.topics["mem_notes"]
+			theirs.UpdatedAt = theirs.UpdatedAt.Add(time.Second)
+			a.topics["mem_notes"] = theirs
+			m.Save(st, "mem_notes", d, false)
+			st.Modal.OnAlt()
+		} else {
+			m.Discard(st, "mem_notes")
+		}
+		if Find(st, "mem_notes") == nil {
+			t.Errorf("keep both %v: the hub's topic is gone from the list", keepBoth)
 		}
 	}
 }
