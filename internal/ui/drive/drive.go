@@ -116,10 +116,11 @@ func (ds *State) Listed(volID string) []protocol.DriveEntry {
 	return out
 }
 
-// Problem says why a file can't be edited, or "". One with unsaved edits that is
-// Gone can be saved, which makes it anew.
+// Problem says why a file can't be edited, or "". One with unsaved edits can be
+// saved whatever a later read said: the hub refuses to replace a version that they
+// weren't made from, and makes one that is Gone anew.
 func (ds *State) Problem(volID, relPath string) string {
-	if ds.Gone(volID, relPath) && ds.Modified(volID, relPath) != nil {
+	if of := ds.Modified(volID, relPath); of != nil && (of.Base != "" || ds.Gone(volID, relPath)) {
 		return ""
 	}
 	return ds.Problems[ReadKey(volID, relPath)]

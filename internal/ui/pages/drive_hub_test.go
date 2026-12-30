@@ -71,6 +71,9 @@ func TestDriveDraftOfAFileThatIsGone(t *testing.T) {
 		t.Fatalf("shows %q", got)
 	}
 	bk.files["b.md"] = "theirs"
+	pg.Drive.FetchVolume(st, "vol-user-1", true) // It hears of that one, too.
+	tt.Frame()
+	wantText("Not there any more", false)
 	click(t, tt, "Save Version")
 	if st.Modal == nil || bk.files["b.md"] != "theirs" {
 		t.Fatalf("replaced a new file: %q", bk.files)
@@ -79,6 +82,8 @@ func TestDriveDraftOfAFileThatIsGone(t *testing.T) {
 	st.Touch(state.DomainModal)
 	tt.Frame()
 	delete(bk.files, "b.md")
+	pg.Drive.FetchVolume(st, "vol-user-1", true)
+	tt.Frame()
 	click(t, tt, "Save Version")
 	if bk.files["b.md"] != "mine" {
 		t.Fatalf("saved %q", bk.files)
