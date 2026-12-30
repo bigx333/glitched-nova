@@ -79,26 +79,33 @@ func TestSetupLoadedBeforeARunStaysOut(t *testing.T) {
 	}
 }
 
-// A change that is announced during a run is read after it.
+// A change that is announced during a run is read after it, however it went.
 func TestSetupChangedDuringARunIsRead(t *testing.T) {
-	st := state.NewAppState(setupBackend{})
-	st.Projects = []protocol.Project{{ID: "a"}}
-	st.UpsertThread(protocol.Thread{ID: "t", ProjectID: "a"})
-	var end func()
-	s := NewSetup()
-	s.Run(st, func(_ time.Duration, work func(context.Context) error, done func(error)) {
-		err := work(t.Context())
-		end = func() { done(err) }
-	}, "t")
-	now := func(_ time.Duration, work func(context.Context) error, done func(error)) { done(work(t.Context())) }
-	s.Load(st, now, "t")
-	if s.Info.Peek().InstallScript != "" {
-		t.Fatal("read during the run")
-	}
-	ended := end
-	ended()
-	end() // of the Load
-	if got := s.Info.Peek().InstallScript; got != "of a" {
-		t.Fatalf("shows %q", got)
+	for _, refused := range []error{nil, protocol.NewRPCError(protocol.ErrCodeConflict, "already running", false)} {
+		st := state.NewAppState(setupBackend{})
+		st.Projects = []protocol.Project{{ID: "a"}}
+		st.UpsertThread(protocol.Thread{ID: "t", ProjectID: "a"})
+		var answers []func()
+		run := func(_ time.Duration, work func(context.Context) error, done func(error)) {
+			err := work(t.Context())
+			if len(answers) == 0 {
+				err = refused
+			}
+			answers = append(answers, func() { done(err) })
+		}
+		s := NewSetup()
+		s.Run(st, run, "t")
+		s.Load(st, run, "t")
+		if len(answers) != 1 {
+			t.Fatal("read during the run")
+		}
+		answers[0]()
+		if len(answers) != 2 {
+			t.Fatalf("%v: not read after it", refused)
+		}
+		answers[1]()
+		if got := s.Info.Peek().InstallScript; got != "of a" || (s.Err.Peek() != "") != (refused != nil) {
+			t.Fatalf("%v: shows %q, %q", refused, got, s.Err.Peek())
+		}
 	}
 }

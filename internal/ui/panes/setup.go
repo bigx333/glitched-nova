@@ -197,6 +197,15 @@ func (s *Setup) Run(st *state.AppState, run state.RunCall, threadID string) {
 			s.Load(st, run, threadID)
 			return
 		}
+		if s.missed { // What changed meanwhile may be newer than this answer.
+			defer func() {
+				why := s.Err.Peek()
+				s.Load(st, run, threadID)
+				if why != "" {
+					s.Err.Set(why)
+				}
+			}()
+		}
 		if err != nil {
 			s.Err.Set(err.Error())
 			var refused *protocol.RPCError
@@ -206,9 +215,6 @@ func (s *Setup) Run(st *state.AppState, run state.RunCall, threadID string) {
 			}
 			// The hub goes on when the connection ends, as on a phone that sleeps.
 			st.PushToast(state.ToastWarning, "Lost touch with the setup run", "It may still be running on the hub. Its log appears here when it ends.")
-			if s.missed { // It may have ended already.
-				s.Load(st, run, threadID)
-			}
 			return
 		}
 		if res.ProjectID == "" {
@@ -217,9 +223,6 @@ func (s *Setup) Run(st *state.AppState, run state.RunCall, threadID string) {
 			res.LastLog, res.LastStatus = got.LastLog, cmp.Or(got.LastStatus, "succeeded")
 		}
 		s.Info.Set(res)
-		if s.missed { // Someone may have changed the scripts since the hub answered.
-			s.Load(st, run, threadID)
-		}
 		if res.LastStatus == "failed" {
 			st.PushToast(state.ToastError, "Setup failed", "A setup script ended with an error. Its log says why.")
 			return
