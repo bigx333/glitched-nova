@@ -414,7 +414,9 @@ func (s *Server) answerSandbox(ctx context.Context, hostID string, call hubCall)
 		if call.ThreadID != captainID {
 			return nil, refuse(protocol.ErrCodeForbidden, notOnRecordAnswer) // The hub keeps no mode of crew.
 		}
-		if err := s.noCrewOn(ctx, hostID, ""); err != nil {
+		done, err := s.placeCaptain(ctx, hostID, "")
+		defer done()
+		if err != nil {
 			return nil, err
 		}
 		if p.PermissionMode, err = enforceServerPermissionCeiling(ceiling, cmp.Or(p.PermissionMode, ceiling)); err != nil {
