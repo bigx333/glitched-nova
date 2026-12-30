@@ -732,9 +732,6 @@ func computeComposerDefaults(cur composerDefaultsSnapshot, st *state.AppState, t
 					if th.Speed != "" {
 						cur.Speed = th.Speed
 					}
-					if th.PermissionMode != "" {
-						cur.PermissionMode = th.PermissionMode
-					}
 					if th.FolderID != "" {
 						cur.FolderID = th.FolderID
 					}
@@ -755,9 +752,7 @@ func computeComposerDefaults(cur composerDefaultsSnapshot, st *state.AppState, t
 	// is the preferences, until something is picked.
 	if st != nil && threadID != "" {
 		if th, ok := st.FindThread(threadID); ok {
-			if access := cmp.Or(th.PermissionMode, st.Preferences.DefaultPermissions); access != "" {
-				cur.PermissionMode = access
-			}
+			cur.PermissionMode = st.ThreadAccess(th)
 			cur.follow(th, func() composerDefaultsSnapshot {
 				return computeComposerDefaults(composerDefaultsSnapshot{HostID: cur.HostID}, st, threadID)
 			})
@@ -1179,7 +1174,10 @@ func (cs *composerState) changeSettings(st *state.AppState, threadID string, p p
 	st.ChangeThreadSettings(p, func(edit func(*protocol.Thread)) {
 		cs.editSettings(func(t *protocol.Thread) {
 			edit(t)
-			t.PermissionMode = cmp.Or(t.PermissionMode, st.Preferences.DefaultPermissions, protocol.PermissionSupervised)
+			if th, ok := st.FindThread(threadID); ok {
+				t.DefaultAccess = th.DefaultAccess
+			}
+			t.PermissionMode = st.ThreadAccess(t)
 		})
 	})
 }

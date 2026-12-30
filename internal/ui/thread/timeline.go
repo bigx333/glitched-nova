@@ -580,7 +580,7 @@ func renderThreadActionHeader(
 		}
 		if st != nil {
 			st.Track(state.DomainThreads)
-			if th, ok := st.FindThread(threadID); ok && th != nil && th.PermissionMode == protocol.PermissionPlan {
+			if th, ok := st.FindThread(threadID); ok && th != nil && st.ThreadAccess(th) == protocol.PermissionPlan {
 				return true
 			}
 		}

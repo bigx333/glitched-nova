@@ -97,7 +97,7 @@ func CaptainAccessMenu(m *ui.Menu, st *state.AppState, captainID string) {
 	if !ok || th.Kind != protocol.ThreadKindCaptain {
 		return
 	}
-	cur := st.CaptainAccess(th)
+	cur := st.ThreadAccess(th)
 	label := permissionModeLabel(cur)
 	if cur == protocol.PermissionPlan {
 		label = "Plan"
@@ -135,17 +135,15 @@ func TogglePlan(st *state.AppState, threadID string, now protocol.PermissionMode
 			return p, false
 		}
 		th, _ := st.KnownThread(threadID)
-		if now = cmp.Or(th.PermissionMode, st.Preferences.DefaultPermissions); th.Kind == protocol.ThreadKindCaptain {
-			// A Captain has no access picker to come back with, so plan mode can
-			// only be ended there, not begun.
-			if access := st.CaptainAccess(th); access != plan {
-				st.PushToast(state.ToastInfo, "No plan mode here", captainAccessNote(access))
-				return p, false
-			}
-			return protocol.ThreadUpdateParams{PermissionMode: &ask}, true
+		if now = st.ThreadAccess(th); now == plan {
+			entry := th.PlanEntry
+			return protocol.ThreadUpdateParams{PermissionMode: &ask, LeavePlan: &entry}, true
 		}
-		if now == plan {
-			return protocol.ThreadUpdateParams{PermissionMode: &ask, LeavePlan: true}, true
+		if th.Kind == protocol.ThreadKindCaptain {
+			// It has no access picker to come back with, so plan mode can only be
+			// ended there, not begun.
+			st.PushToast(state.ToastInfo, "No plan mode here", captainAccessNote(now))
+			return p, false
 		}
 		return protocol.ThreadUpdateParams{PermissionMode: &plan}, true
 	}

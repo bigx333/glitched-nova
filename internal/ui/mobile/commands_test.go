@@ -445,6 +445,7 @@ func TestMobilePlanInACaptain(t *testing.T) {
 	be, st, sh, write, _, tap := commandsPhone(t, "th-1")
 	th, _ := st.FindThread("th-1")
 	th.Kind, th.PermissionMode = protocol.ThreadKindCaptain, protocol.PermissionFullAccess
+	be.afterPlan = protocol.PermissionSupervised
 	const draft = protocol.PermissionAutoEdit
 	sh.DraftPermission = draft
 	for _, c := range []struct{ now, want protocol.PermissionMode }{
@@ -465,5 +466,23 @@ func TestMobilePlanInACaptain(t *testing.T) {
 	advanceFrames(tt, 600*time.Millisecond)
 	if _, ok := tt.AccessNamed("Plan mode"); ok || !tt.HasText("Full access") {
 		t.Errorf("the sheet of a Captain: switch %v, %q", ok, tt.Texts())
+	}
+}
+
+// The access of a chat on another machine is that machine's default if it has
+// none of its own, not the hub's.
+func TestMobileShowsTheDefaultOfTheMachine(t *testing.T) {
+	be, st, sh, write, _, tap := commandsPhone(t, "th-1")
+	st.Preferences.DefaultPermissions = protocol.PermissionPlan
+	th, _ := st.FindThread("th-1")
+	th.PermissionMode, th.DefaultAccess = "", protocol.PermissionFullAccess
+	st.Touch(state.DomainThreads)
+	if _, _, _, _, perm, _, _ := activeComposerConfig(st, sh, th); perm != protocol.PermissionFullAccess {
+		t.Errorf("it shows %q", perm)
+	}
+	write("/plan")
+	tap("Send message")
+	if len(be.updated) != 1 || be.updated[0].LeavePlan != nil || *be.updated[0].PermissionMode != protocol.PermissionPlan {
+		t.Errorf("the hub was asked %+v", be.updated)
 	}
 }

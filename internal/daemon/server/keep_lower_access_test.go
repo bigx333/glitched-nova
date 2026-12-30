@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/daemon/store"
@@ -72,18 +73,46 @@ func TestLeavingPlanOnAnotherMachine(t *testing.T) {
 			t.Fatal(err)
 		}
 		mode, older := plan, ask
-		if _, err := f.app.ThreadUpdate(ctx, protocol.ThreadUpdateParams{ID: painter.ID, PermissionMode: &mode}); err != nil {
+		in, err := f.app.ThreadUpdate(ctx, protocol.ThreadUpdateParams{ID: painter.ID, PermissionMode: &mode})
+		if err != nil {
 			t.Fatal(err)
 		}
+		if in.DefaultAccess != ask { // Not the hub's.
+			t.Errorf("without an access of its own it would have %q", in.DefaultAccess)
+		}
 		for _, mode := range []*protocol.PermissionMode{nil, &older} {
-			_, _ = newAgentClient(t, f.vms[0], painter.ID).ThreadUpdate(ctx, protocol.ThreadUpdateParams{ID: painter.ID, PermissionMode: mode, LeavePlan: true})
+			_, _ = newAgentClient(t, f.vms[0], painter.ID).ThreadUpdate(ctx, protocol.ThreadUpdateParams{ID: painter.ID, PermissionMode: mode, LeavePlan: &in.PlanEntry})
 		}
 		if th, err := vm.GetThread(ctx, painter.ID); err != nil || th.PermissionMode != plan {
 			t.Errorf("its agent took it from plan mode to %q, %v", th.PermissionMode, err)
 		}
-		th, err := f.app.ThreadUpdate(ctx, protocol.ThreadUpdateParams{ID: painter.ID, PermissionMode: &older, LeavePlan: true})
+		th, err := f.app.ThreadUpdate(ctx, protocol.ThreadUpdateParams{ID: painter.ID, PermissionMode: &older, LeavePlan: &in.PlanEntry})
 		if err != nil || th.PermissionMode != had {
 			t.Errorf("it had %q and got %+v, %v", had, th, err)
+		}
+	}
+}
+
+// Every thread says the default, so all of them change with it.
+func TestTheDefaultAccessChangesThreads(t *testing.T) {
+	srv := startTestServer(t, provider.NewMockAdapter())
+	app := newConnectedClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	events, err := app.SubscribeEvents(ctx, protocol.SubscribeEventsParams{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := app.Call(t.Context(), protocol.MethodSettingsUpdate, protocol.SettingsUpdateParams{Patch: []byte(`{"defaultPermissions":"plan"}`)}, nil); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		var ev protocol.RealtimeEvent
+		if ok, err := events.NextContext(ctx, &ev); !ok {
+			t.Fatalf("no hint for all threads: %v", err)
+		}
+		if ev.Hint != nil && ev.Hint.Table == protocol.TableThreads && ev.Hint.EntityID == "" {
+			return
 		}
 	}
 }

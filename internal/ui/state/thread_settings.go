@@ -207,7 +207,17 @@ func (s *AppState) sendSettingPick(threadID string, f *settingPicks) {
 		}
 		f.waiting = f.waiting[1:]
 		if err == nil {
-			if pick.params.LeavePlan && answer.ID != "" { // Its machine chose the access.
+			if pick.params.PermissionMode != nil && answer.ID != "" {
+				s.UpdateThreadCopies(threadID, func(t *protocol.Thread) {
+					t.DefaultAccess, t.PlanEntry = answer.DefaultAccess, answer.PlanEntry
+				})
+				for i := range f.waiting { // It was picked for what this change made.
+					if p := &f.waiting[i].params; p.LeavePlan != nil {
+						p.LeavePlan = &answer.PlanEntry
+					}
+				}
+			}
+			if pick.params.LeavePlan != nil && answer.ID != "" { // Its machine chose the access.
 				pick.params.PermissionMode = &answer.PermissionMode
 				for i, set := range threadSettings {
 					if v, ok := set.picked(pick.params); ok {
@@ -270,10 +280,10 @@ func (f *settingPicks) dropSpeeds() (dropped []settingPick) {
 	return dropped
 }
 
-// CaptainAccess is what a Captain may do. Without a mode of its own it goes by
-// the default.
-func (s *AppState) CaptainAccess(captain *protocol.Thread) protocol.PermissionMode {
-	return cmp.Or(captain.PermissionMode, s.Preferences.DefaultPermissions, protocol.PermissionSupervised)
+// ThreadAccess is what turns of a thread run with. Without a mode of its own it
+// goes by the default of its machine. An older machine doesn't say that.
+func (s *AppState) ThreadAccess(th *protocol.Thread) protocol.PermissionMode {
+	return cmp.Or(th.PermissionMode, th.DefaultAccess, s.Preferences.DefaultPermissions, protocol.PermissionSupervised)
 }
 
 func settingName(p protocol.ThreadUpdateParams) string {

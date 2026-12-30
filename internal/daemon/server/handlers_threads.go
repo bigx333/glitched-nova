@@ -1621,8 +1621,8 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		}
 		isAgent := rpcScopeFromContext(ctx) == protocol.ScopeAgent
 		if isAgent {
-			p.LeavePlan = false // An agent names what it wants, to be checked.
-		} else if p.LeavePlan && p.PermissionMode == nil {
+			p.LeavePlan = nil // An agent names what it wants, to be checked.
+		} else if p.LeavePlan != nil && p.PermissionMode == nil {
 			ask := protocol.PermissionSupervised
 			p.PermissionMode = &ask
 		}
@@ -1635,9 +1635,9 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			}
 		}
 		if hostID := s.resolveThreadHost(ctx, p.ID); hostID != "" {
-			if p.LeavePlan {
+			if p.LeavePlan != nil {
 				if _, err := s.store.RemoteCaptain(ctx, p.ID); !errors.Is(err, store.ErrNotFound) {
-					p.LeavePlan = false // The hub says what a Captain may do, not its machine.
+					p.LeavePlan = nil // The hub has to know what the Captain has afterwards.
 				}
 			}
 			if isAgent && (p.PermissionMode != nil || (p.WorktreePath != nil && strings.TrimSpace(*p.WorktreePath) != "")) {

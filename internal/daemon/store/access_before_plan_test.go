@@ -11,7 +11,15 @@ import (
 func TestLeavingPlanGivesBackTheAccessBefore(t *testing.T) {
 	const none, plan, ask, full = protocol.PermissionMode(""), protocol.PermissionPlan, protocol.PermissionSupervised, protocol.PermissionFullAccess
 	type modes = []protocol.PermissionMode
+	now := func(st *Store, id string) protocol.Thread {
+		th, err := st.GetThread(t.Context(), id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return th
+	}
 	for name, c := range map[string]struct {
+		kind     protocol.ThreadKind
 		created  protocol.PermissionMode
 		changes  modes
 		guarded  bool
@@ -25,6 +33,8 @@ func TestLeavingPlanGivesBackTheAccessBefore(t *testing.T) {
 		"followed the default":       {created: none, changes: modes{plan}, defaults: full, back: none},
 		"which is plan now":          {created: none, changes: modes{plan}, defaults: plan, back: ask},
 		"in plan by default":         {created: none, defaults: plan, back: ask},
+		"a Captain":                  {kind: protocol.ThreadKindCaptain, created: full, changes: modes{plan}, defaults: full, back: ask},
+		"a Captain by default":       {kind: protocol.ThreadKindCaptain, created: none, changes: modes{plan}, defaults: full, back: ask},
 		"was always in plan":         {created: plan, defaults: full, back: ask},
 		"another app in between":     {created: full, changes: modes{plan, ask, plan}, back: ask},
 		"another app ended it":       {created: full, changes: modes{plan, ask}, back: ask},
@@ -34,7 +44,11 @@ func TestLeavingPlanGivesBackTheAccessBefore(t *testing.T) {
 		if _, err := st.UpdatePreferences(t.Context(), []byte(`{"defaultPermissions":"`+string(c.defaults)+`"}`)); err != nil {
 			t.Fatal(err)
 		}
-		th, err := st.CreateThread(t.Context(), protocol.ThreadCreateParams{Title: "T", PermissionMode: c.created})
+		project, err := st.CreateProject(t.Context(), protocol.ProjectCreateParams{Name: "P", RootPath: t.TempDir()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		th, err := st.CreateThread(t.Context(), protocol.ThreadCreateParams{Title: "T", Kind: c.kind, ProjectID: project.ID, PermissionMode: c.created})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -43,11 +57,69 @@ func TestLeavingPlanGivesBackTheAccessBefore(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		older := ask  // what an older machine would take
+		older := ask // what an older machine would take
+		entry := now(st, th.ID).PlanEntry
 		for range 2 { // The second time, plan mode is over.
-			if th, err = st.UpdateThread(t.Context(), protocol.ThreadUpdateParams{ID: th.ID, PermissionMode: &older, LeavePlan: true}); err != nil || th.PermissionMode != c.back {
+			if th, err = st.UpdateThread(t.Context(), protocol.ThreadUpdateParams{ID: th.ID, PermissionMode: &older, LeavePlan: &entry}); err != nil || th.PermissionMode != c.back {
 				t.Errorf("%s: it has %q, %v, want %q", name, th.PermissionMode, err, c.back)
 			}
+		}
+	}
+}
+
+// A request that was under way while another app ended plan mode and began it
+// again is not about that.
+func TestLeavingAnEarlierPlanChangesNothing(t *testing.T) {
+	const plan, full = protocol.PermissionPlan, protocol.PermissionFullAccess
+	for _, created := range []protocol.PermissionMode{full, plan} {
+		st := openTestStore(t)
+		th, err := st.CreateThread(t.Context(), protocol.ThreadCreateParams{Title: "T", PermissionMode: created})
+		if err != nil {
+			t.Fatal(err)
+		}
+		set := func(p protocol.ThreadUpdateParams) {
+			t.Helper()
+			p.ID = th.ID
+			if th, err = st.UpdateThread(t.Context(), p); err != nil {
+				t.Fatal(err)
+			}
+		}
+		to := func(mode protocol.PermissionMode) {
+			t.Helper()
+			set(protocol.ThreadUpdateParams{PermissionMode: &mode})
+		}
+		to(plan)
+		earlier := th.PlanEntry
+		to(full)
+		to(plan)
+		latest := th.PlanEntry
+		if set(protocol.ThreadUpdateParams{LeavePlan: &earlier}); th.PermissionMode != plan || th.PlanEntry != latest {
+			t.Errorf("created in %q: a late request left %q, %q", created, th.PermissionMode, th.PlanEntry)
+		}
+		if set(protocol.ThreadUpdateParams{LeavePlan: &latest}); th.PermissionMode != full || th.PlanEntry != "" {
+			t.Errorf("created in %q: it has %q, %q", created, th.PermissionMode, th.PlanEntry)
+		}
+	}
+}
+
+// A thread says what its machine takes a blank access for, today.
+func TestThreadsSayTheDefaultAccess(t *testing.T) {
+	st := openTestStore(t)
+	th, err := st.CreateThread(t.Context(), protocol.ThreadCreateParams{Title: "T"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		patch string
+		want  protocol.PermissionMode
+	}{{"", protocol.PermissionSupervised}, {`{"defaultPermissions":"full_access"}`, protocol.PermissionFullAccess}, {`{"defaultPermissions":""}`, protocol.PermissionSupervised}} {
+		if _, err := st.UpdatePreferences(t.Context(), []byte(c.patch)); err != nil {
+			t.Fatal(err)
+		}
+		got, err := st.GetThread(t.Context(), th.ID)
+		list, lerr := st.ListThreads(t.Context(), protocol.ThreadListParams{})
+		if err != nil || lerr != nil || got.DefaultAccess != c.want || got.PermissionMode != "" || len(list.Threads) != 1 || list.Threads[0].DefaultAccess != c.want {
+			t.Errorf("%s: %q, %v; listed %+v, %v", c.patch, got.DefaultAccess, err, list.Threads, lerr)
 		}
 	}
 }

@@ -328,7 +328,7 @@ func (m *mockMobileBackend) UpdateThread(_ context.Context, p protocol.ThreadUpd
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.updated = append(m.updated, p)
-	if p.LeavePlan {
+	if p.LeavePlan != nil {
 		return protocol.Thread{ID: p.ID, PermissionMode: m.afterPlan}, nil
 	}
 	return protocol.Thread{ID: p.ID}, nil

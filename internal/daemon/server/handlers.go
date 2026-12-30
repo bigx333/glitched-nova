@@ -896,6 +896,9 @@ func (s *Server) handleSettingsRPC(ctx context.Context, req protocol.Request) (a
 			if prevPrefs.SandboxGitCredentialsEnabled() != prefs.SandboxGitCredentialsEnabled() {
 				s.github.preferenceChanged(prefs.SandboxGitCredentialsEnabled())
 			}
+			if prevPrefs.DefaultPermissions != prefs.DefaultPermissions { // It is in every thread.
+				s.engine.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, "", protocol.HintScopes{})
+			}
 		}
 		s.sandboxPrefMu.Unlock()
 		if err != nil {

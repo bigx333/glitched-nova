@@ -294,7 +294,7 @@ func (h *planHub) UpdateThread(_ context.Context, p protocol.ThreadUpdateParams)
 		return protocol.Thread{}, errRefused
 	}
 	th := protocol.Thread{ID: p.ID, PermissionMode: *p.PermissionMode}
-	if p.LeavePlan {
+	if p.LeavePlan != nil {
 		th.PermissionMode = h.back
 	}
 	return th, nil
@@ -312,7 +312,7 @@ func TestLeavingPlanShowsWhatTheMachineSays(t *testing.T) {
 		hub := &planHub{back: c.back, refuse: true}
 		st := state.NewAppState(hub)
 		st.Preferences.DefaultPermissions = full
-		st.Threads = []protocol.Thread{{ID: "t", PermissionMode: plan}}
+		st.Threads = []protocol.Thread{{ID: "t", PermissionMode: plan, PlanEntry: "entry"}}
 		cs := newComposerStateFor(st, "t")
 		more := full
 		cs.changeSettings(st, "t", protocol.ThreadUpdateParams{PermissionMode: &more})
@@ -321,7 +321,7 @@ func TestLeavingPlanShowsWhatTheMachineSays(t *testing.T) {
 		}
 		hub.refuse, hub.asked = false, nil
 		runBuiltinSlashCommand("/plan", st, cs, composerOptions{ThreadID: "t"})
-		if len(hub.asked) != 1 || !hub.asked[0].LeavePlan || *hub.asked[0].PermissionMode != ask {
+		if len(hub.asked) != 1 || hub.asked[0].LeavePlan == nil || *hub.asked[0].LeavePlan != "entry" || *hub.asked[0].PermissionMode != ask {
 			t.Errorf("%s: the hub was asked %+v", name, hub.asked)
 		}
 		if got := cs.PermissionMode.Peek(); got != c.shown || st.Threads[0].PermissionMode != c.thread {
@@ -405,11 +405,31 @@ func TestPlanStaysInTheDraftWhileLoading(t *testing.T) {
 // A Captain without an access of its own is in plan mode if the default is, and
 // /plan ends that.
 func TestPlanModeOfACaptainByDefault(t *testing.T) {
-	st := state.NewAppState(&pickyHub{refuse: func(int) bool { return false }})
+	st := state.NewAppState(&planHub{back: protocol.PermissionSupervised})
 	st.Preferences.DefaultPermissions = protocol.PermissionPlan
 	st.Captains = []protocol.Thread{{ID: "c", Kind: protocol.ThreadKindCaptain}}
 	runBuiltinSlashCommand("/plan", st, newComposerStateFor(st, "c"), composerOptions{ThreadID: "c"})
 	if got := st.Captains[0].PermissionMode; got != protocol.PermissionSupervised {
 		t.Errorf("it has %q", got)
+	}
+}
+
+// A thread without an access of its own shows the default of its machine, not
+// the hub's, and /plan goes by that.
+func TestAThreadShowsTheDefaultOfItsMachine(t *testing.T) {
+	const plan, full = protocol.PermissionPlan, protocol.PermissionFullAccess
+	for _, c := range []struct{ hub, machine protocol.PermissionMode }{{plan, full}, {full, plan}} {
+		hub := &planHub{}
+		st := state.NewAppState(hub)
+		st.Preferences.DefaultPermissions = c.hub
+		st.Threads = []protocol.Thread{{ID: "t", HostID: "vm", DefaultAccess: c.machine}}
+		cs := newComposerStateFor(st, "t")
+		if got := cs.PermissionMode.Peek(); got != c.machine {
+			t.Errorf("the hub has %q: it shows %q, want %q", c.hub, got, c.machine)
+		}
+		runBuiltinSlashCommand("/plan", st, cs, composerOptions{ThreadID: "t"})
+		if len(hub.asked) != 1 || (hub.asked[0].LeavePlan != nil) != (c.machine == plan) {
+			t.Errorf("the hub has %q: it was asked %+v", c.hub, hub.asked)
+		}
 	}
 }

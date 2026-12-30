@@ -433,6 +433,11 @@ type Thread struct {
 	Effort          ReasoningEffort   `json:"effort,omitempty"`
 	Speed           ModelSpeed        `json:"speed,omitempty"`
 	PermissionMode  PermissionMode    `json:"permissionMode,omitempty"`
+	// DefaultAccess is what the thread's machine takes a blank PermissionMode for.
+	DefaultAccess PermissionMode `json:"defaultAccess,omitempty"`
+	// PlanEntry tells one time in plan mode from the next, for LeavePlan. It is
+	// blank if the thread's machine doesn't know what it had before.
+	PlanEntry string `json:"planEntry,omitempty"`
 	// LivePermissionMode is what the running turn was started with. Only thread.get gives it.
 	LivePermissionMode PermissionMode `json:"livePermissionMode,omitempty"`
 	WorktreePath    string          `json:"worktreePath,omitempty"`

@@ -230,8 +230,8 @@ func renderAccessSheet(st *state.AppState, s *Shell) {
 	}
 	access := func() protocol.PermissionMode {
 		th := shown()
-		if th != nil && th.Kind == protocol.ThreadKindCaptain {
-			return st.CaptainAccess(th)
+		if th != nil {
+			return st.ThreadAccess(th)
 		}
 		_, _, _, _, perm, _, _ := activeComposerConfig(st, s, th)
 		return perm
@@ -323,7 +323,7 @@ func renderCaptainAccessButton(st *state.AppState, s *Shell) {
 		_ = st.Track(state.DomainThreads, state.DomainData)
 		id := s.currentChatThreadID(st)
 		if th, ok := chatThread(st, id); ok && th.Kind == protocol.ThreadKindCaptain && !state.IsPendingLaunchID(id) {
-			return st.CaptainAccess(th)
+			return st.ThreadAccess(th)
 		}
 		return ""
 	}, func(mode protocol.PermissionMode) {
@@ -416,7 +416,7 @@ func activeComposerConfig(st *state.AppState, s *Shell, th *protocol.Thread) (
 		if th.Speed != "" {
 			speed = th.Speed
 		}
-		perm = cmp.Or(th.PermissionMode, st.Preferences.DefaultPermissions)
+		perm = st.ThreadAccess(th)
 		hostID, projID = th.HostID, th.ProjectID // none is the hub, and Scratch
 	}
 	if provID == "" && st != nil && st.Preferences.DefaultProviderID != "" {

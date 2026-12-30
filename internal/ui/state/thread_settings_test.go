@@ -3,6 +3,7 @@ package state_test
 import (
 	"context"
 	"errors"
+	"strconv"
 	"testing"
 	"time"
 
@@ -257,5 +258,48 @@ func TestMessageWaitsForAnAccessChange(t *testing.T) {
 			be.answer <- nil
 			(<-applied)()
 		})
+	}
+}
+
+// planMachine gives each time in plan mode an entry, like the machine of a thread.
+type planMachine struct {
+	heldBackend
+	n int
+}
+
+func (b *planMachine) UpdateThread(ctx context.Context, p protocol.ThreadUpdateParams) (protocol.Thread, error) {
+	th, err := b.heldBackend.UpdateThread(ctx, p)
+	if th.PermissionMode, th.DefaultAccess = *p.PermissionMode, protocol.PermissionAutoEdit; p.LeavePlan != nil {
+		th.PermissionMode = ""
+	} else {
+		b.n++
+		th.PlanEntry = strconv.Itoa(b.n)
+	}
+	return th, err
+}
+
+// Plan mode ended before the hub answered its start is ended for that start,
+// which the app doesn't know when the user asks for it.
+func TestPlanModeEndedBeforeItsStartIsAnswered(t *testing.T) {
+	be := &planMachine{heldBackend: heldBackend{asked: make(chan protocol.ThreadUpdateParams, 4), answer: make(chan error, 4)}}
+	st := state.NewAppState(be)
+	applied := make(chan func(), 4)
+	st.SetAsyncDispatchForTest(func(fn func()) { applied <- fn })
+	st.UpsertThread(protocol.Thread{ID: "t"})
+	plan, ask, blank := protocol.PermissionPlan, protocol.PermissionSupervised, ""
+	for range 2 {
+		st.ChangeThreadSettings(protocol.ThreadUpdateParams{ID: "t", PermissionMode: &plan}, func(func(*protocol.Thread)) {})
+		st.ChangeThreadSettings(protocol.ThreadUpdateParams{ID: "t", PermissionMode: &ask, LeavePlan: &blank}, func(func(*protocol.Thread)) {})
+	}
+	for i, want := range []string{"", "1", "", "2"} {
+		p := <-be.asked
+		if (p.LeavePlan != nil) != (want != "") || want != "" && *p.LeavePlan != want {
+			t.Errorf("change %d is %+v, want entry %q", i, p, want)
+		}
+		be.answer <- nil
+		(<-applied)()
+	}
+	if th, _ := st.FindThread("t"); th.PermissionMode != "" || th.PlanEntry != "" || st.ThreadAccess(th) != protocol.PermissionAutoEdit {
+		t.Errorf("shown %+v", th)
 	}
 }
