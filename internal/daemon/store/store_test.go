@@ -2266,14 +2266,10 @@ func TestUpdateRunStatusDoesNotClobberSupersedingRun(t *testing.T) {
 // whose send failed waits for the user, and the count of sends with it.
 func TestWaitingMessagesFailAndWaitAgain(t *testing.T) {
 	ctx := t.Context()
-	s, err := store.Open(ctx, filepath.Join(t.TempDir(), "waiting.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
+	s := openTestStore(t)
 	add := func(id, thread string) {
 		t.Helper()
-		if err := s.AddWaitingMessage(ctx, store.WaitingMessage{HostID: "h", Params: protocol.MessageSendParams{ThreadID: thread, CommandID: id}}); err != nil {
+		if err := s.AddWaitingMessage(ctx, WaitingMessage{HostID: "h", Params: protocol.MessageSendParams{ThreadID: thread, CommandID: id}}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -2291,16 +2287,22 @@ func TestWaitingMessagesFailAndWaitAgain(t *testing.T) {
 			t.Errorf("%s: %s, want %s", when, got, want)
 		}
 	}
-	do := func(threads []string, err error) {
+	do := func(_ []string, err error) {
 		t.Helper()
 		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	count := func() {
+		t.Helper()
+		if err := s.CountWaitingSend(ctx, "a1"); err != nil {
 			t.Fatal(err)
 		}
 	}
 	add("a1", "a")
 	add("a2", "a")
 	add("b1", "b")
-	do(nil, s.CountWaitingSend(ctx, "a1"))
+	count()
 	do(s.FailWaitingMessages(ctx, "h", "a", "send"))
 	check("a send failed", "a1:send:1 a2:send:0 b1::0")
 	do(s.FailWaitingMessages(ctx, "h", "", "wake"))
@@ -2311,7 +2313,7 @@ func TestWaitingMessagesFailAndWaitAgain(t *testing.T) {
 	check("retry of the other", "a1:send:1 a2:send:0 b1::0")
 	do(s.RetryWaitingMessages(ctx, "h", "a"))
 	check("retry", "a1::0 a2::0 b1::0")
-	do(nil, s.CountWaitingSend(ctx, "a1"))
+	count()
 	do(s.FailWaitingMessages(ctx, "h", "", "wake"))
 	do(s.RetryWaitingMessages(ctx, "h", ""))
 	check("not reached after a send, then online", "a1::1 a2::0 b1::0")
