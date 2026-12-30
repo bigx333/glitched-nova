@@ -247,8 +247,7 @@ func TestInboxKeepsTheOffsetBetweenLists(t *testing.T) {
 
 // The subagents of a thread are folded away under it, and a tap shows them.
 func TestInboxNestsSubagents(t *testing.T) {
-	st, sh, tt := settledPhone(3)
-	defer tt.Close()
+	st, sh, tt := settledPhone(t, 3)
 	sub := func(id, parent string, status protocol.SubagentStatus, th protocol.ThreadStatus) {
 		st.UpsertThread(protocol.Thread{ID: id, Kind: protocol.ThreadKindSubagent, ParentThreadID: parent, Title: "Helper " + id, Status: th,
 			Subagent: &protocol.SubagentSummary{Path: id, Status: status, Placement: protocol.SubagentPlacementShared}})
@@ -284,8 +283,7 @@ func TestInboxNestsSubagents(t *testing.T) {
 
 // The card of a group is round at its last row, also below subagents.
 func TestInboxCardEndsAfterSubagents(t *testing.T) {
-	st, sh, tt := settledPhone(2)
-	defer tt.Close()
+	st, sh, tt := settledPhone(t, 2)
 	st.UpsertThread(protocol.Thread{ID: "x", Kind: protocol.ThreadKindSubagent, ParentThreadID: "s1", Title: "Helper"})
 	last := func() (out []string) {
 		for _, it := range newInboxView(st, sh, tt.Now()).items {
@@ -306,8 +304,7 @@ func TestInboxCardEndsAfterSubagents(t *testing.T) {
 
 // Subagents that come and go above the rows in view don't move those.
 func TestInboxStaysWhereSubagentsComeAbove(t *testing.T) {
-	st, sh, tt := settledPhone(100)
-	defer tt.Close()
+	st, sh, tt := settledPhone(t, 100)
 	perHub(sh, newGroupsUI).subagents["s20"] = true
 	sh.InboxScroll.ScrollTo(0, 3000)
 	advanceFrames(tt, 300*time.Millisecond)
@@ -342,8 +339,7 @@ func TestInboxStaysWhereSubagentsComeAbove(t *testing.T) {
 // A subagent that needs the user has a row of its own beside its parent's. What
 // is under it shows below both, each time as another row of the list.
 func TestInboxShowsASubagentUnderTwoRows(t *testing.T) {
-	st, sh, tt := settledPhone(1)
-	defer tt.Close()
+	st, sh, tt := settledPhone(t, 1)
 	st.Threads[0].Settled, st.Threads[0].Disposition = false, protocol.DispositionOpen
 	st.Threads[0].NeedsAttention = true
 	st.UpsertThread(protocol.Thread{ID: "sub", Kind: protocol.ThreadKindSubagent, ParentThreadID: "s0", Title: "Helper"})
@@ -370,8 +366,7 @@ func TestInboxShowsASubagentUnderTwoRows(t *testing.T) {
 // The subagents that show stay so while the phone is on another hub, which has
 // its own.
 func TestInboxKeepsOpenSubagentsPerHub(t *testing.T) {
-	st, _, tt := settledPhone(1)
-	defer tt.Close()
+	st, _, tt := settledPhone(t, 1)
 	list, first := st.Threads, st.ActiveHub
 	visit := func(hub state.HubProfileView) {
 		st.ResetForHubSwitch()
@@ -393,8 +388,7 @@ func TestInboxKeepsOpenSubagentsPerHub(t *testing.T) {
 
 // A subagent from before they had a state of their own says what its glyph shows.
 func TestOldSubagentSaysItsStatus(t *testing.T) {
-	st, sh, tt := settledPhone(1)
-	defer tt.Close()
+	st, sh, tt := settledPhone(t, 1)
 	for id, status := range map[string]protocol.ThreadStatus{"a": protocol.ThreadStatusWorking, "b": protocol.ThreadStatusError, "c": protocol.ThreadStatusIdle} {
 		st.UpsertThread(protocol.Thread{ID: id, Kind: protocol.ThreadKindSubagent, ParentThreadID: "s0", Title: "Helper " + id, Status: status})
 	}
