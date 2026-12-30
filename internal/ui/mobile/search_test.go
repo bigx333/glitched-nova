@@ -304,7 +304,13 @@ func TestSearchListsThePullRequests(t *testing.T) {
 	if hub.asked.Load() != 0 || tt.HasText("#12 Feed the wombat") {
 		t.Fatalf("asked %d times without a connection", hub.asked.Load())
 	}
-	st.Connection = state.ConnConnected
+	st.Connection, st.HubSwitching = state.ConnConnected, true
+	st.Touch(state.DomainConnection)
+	tt.Frame()
+	if hub.asked.Load() != 0 {
+		t.Fatalf("asked %d times while the hub is switched", hub.asked.Load())
+	}
+	st.HubSwitching = false
 	st.Touch(state.DomainConnection)
 	for i := 0; i < 200 && !tt.HasText("#12 Feed the wombat"); i++ {
 		time.Sleep(5 * time.Millisecond)
