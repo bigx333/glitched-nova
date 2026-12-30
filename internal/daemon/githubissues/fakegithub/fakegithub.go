@@ -298,6 +298,10 @@ func (s *Server) answer(w http.ResponseWriter, r *http.Request) (int, any) {
 			return http.StatusUnprocessableEntity, said("Validation Failed")
 		}
 		return http.StatusCreated, s.add(s.Account, *e.Title, deref(e.Body), e.Labels)
+	case len(parts) == 1 && r.URL.Query().Get("direction") == "desc": // By creation.
+		list := slices.DeleteFunc(slices.Clone(s.Issues), func(i *Issue) bool { return i.User.Login != r.URL.Query().Get("creator") })
+		slices.Reverse(list)
+		return http.StatusOK, cut(s, w, r, list)
 	case len(parts) == 1:
 		return http.StatusOK, page(s, w, r, s.Issues, func(i *Issue) time.Time { return i.UpdatedAt })
 	case parts[1] == "comments":
@@ -369,7 +373,10 @@ func derefOr(s *string, or string) string {
 
 func page[T any](s *Server, w http.ResponseWriter, r *http.Request, all []T, changed func(T) time.Time) []T {
 	since, _ := time.Parse(time.RFC3339, r.URL.Query().Get("since"))
-	list := slices.DeleteFunc(slices.Clone(all), func(x T) bool { return changed(x).Before(since) })
+	list := slices.DeleteFunc(slices.Clone(all), func(x T) bool {
+		i, isIssue := any(x).(*Issue)
+		return changed(x).Before(since) || (isIssue && r.URL.Query().Get("state") == "open" && i.State != "open")
+	})
 	if r.URL.Query().Get("sort") == "updated" {
 		slices.SortStableFunc(list, func(a, b T) int { return changed(a).Compare(changed(b)) })
 	}

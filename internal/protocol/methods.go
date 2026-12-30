@@ -30,6 +30,10 @@ const (
 	MethodProjectEnvList      = "project.envList"
 	MethodProjectEnvSet       = "project.envSet"
 	MethodProjectEnvDelete    = "project.envDelete"
+	// Only the user turns the sync with GitHub on, so agents can't call these.
+	MethodProjectGitHubSyncOffer = "project.gitHubSyncOffer"
+	MethodProjectGitHubSyncStart = "project.gitHubSyncStart"
+	MethodProjectGitHubSyncStop  = "project.gitHubSyncStop"
 
 	// worktree.*
 	MethodWorktreeList        = "worktree.list"
@@ -1669,6 +1673,7 @@ type IssueMoveParams struct {
 
 type IssueCommentsResult struct {
 	Comments []IssueComment `json:"comments"`
+	Notice   string         `json:"notice,omitempty"` // see Issue
 }
 
 type IssueAddCommentParams struct {

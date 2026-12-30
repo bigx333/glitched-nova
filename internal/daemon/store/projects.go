@@ -83,7 +83,7 @@ func (s *Store) GetProject(ctx context.Context, id string) (protocol.Project, er
 			return err
 		}
 		proj.Setup = setup
-		return nil
+		return hydrateProjectGitHub(ctx, reader, &proj)
 	})
 	return proj, err
 }
@@ -145,6 +145,9 @@ func (s *Store) ListProjectsByHost(ctx context.Context, p protocol.ProjectListPa
 			}
 			if setup, err := getProjectSetupConn(ctx, reader, proj.ID); err == nil {
 				proj.Setup = setup
+			}
+			if err := hydrateProjectGitHub(ctx, reader, &proj); err != nil {
+				return err
 			}
 			projects = append(projects, proj)
 		}
