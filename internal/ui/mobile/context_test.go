@@ -75,7 +75,7 @@ func TestMobileContextMeter(t *testing.T) {
 func TestMobileContextBarInAWideWindow(t *testing.T) {
 	st := seededAppState(&mockMobileBackend{}, &mockMobileHubs{})
 	st.UpdateThreadCopies("th-1", func(th *protocol.Thread) {
-		th.ContextUsage = &protocol.ContextUsage{UsedTokens: 50_000, LimitTokens: 200_000, PercentUsed: 25, CompactAtTokens: 200_000}
+		th.ContextUsage = &protocol.ContextUsage{UsedTokens: 50_000, LimitTokens: 200_000, PercentUsed: 25, CompactAtTokens: 196_000}
 	})
 	sh := NewShell()
 	sh.MessagesLoaded["th-1"] = true
@@ -88,8 +88,8 @@ func TestMobileContextBarInAWideWindow(t *testing.T) {
 	advanceFrames(tt, 600*time.Millisecond)
 	compact := findRect(t, tt, "Compact") // as wide as what the sheet holds
 	bar, _ := tt.AccessByRole(ui.RoleMeter, "Context used")
-	end, _ := tt.AccessByRole(ui.RoleImage, "Auto-compact threshold")
-	if compact.W < 400 || bar.Bounds.X != compact.X || bar.Bounds.W != compact.W || end.Bounds.X+end.Bounds.W > compact.X+compact.W {
+	end, ok := tt.AccessByRole(ui.RoleImage, "Auto-compact threshold")
+	if !ok || end.Bounds.X < compact.X+compact.W*0.95 || compact.W < 400 || bar.Bounds.X != compact.X || bar.Bounds.W != compact.W || end.Bounds.X+end.Bounds.W > compact.X+compact.W {
 		t.Errorf("the bar is at %+v, its threshold at %+v, the sheet's content at %+v", bar.Bounds, end.Bounds, compact)
 	}
 }
