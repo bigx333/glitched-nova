@@ -162,6 +162,22 @@ func chatAt(prefix string) func(*mobileGallery) {
 }
 
 // withSheet opens a thread chat, then raises a sheet over it.
+func galOffers(g *mobileGallery, draft string, w, h, keyboard float32) {
+	g.be.files = []string{"internal/ui/mobile/composer.go", "internal/ui/thread/composer.go", "README.md"}
+	g.st.Skills = []protocol.Skill{{ID: "s1", Name: "Release notes", Description: "Write the notes of a release from its commits", Enabled: true}}
+	openChat(galChat)(g)
+	g.tt.Resize(w, h)
+	top := float32(47)
+	if w < 375 {
+		top = 20 // The small phones have no notch.
+	}
+	g.tt.SetInsets(top, 0, keyboard, 0)
+	g.settle()
+	link := g.st.Threads[len(g.st.Threads)-1]
+	g.sh.linkThread(g.st, galChat, "", link.ID)
+	g.sh.setDraftText(draft)
+}
+
 func withSheet(id string, open func(*Shell)) func(*mobileGallery) {
 	return func(g *mobileGallery) {
 		openChat(id)(g)
@@ -364,7 +380,7 @@ func pullScenes() []mobileScene {
 			g.tt.SetInsets(47, 0, 336, 0)
 		})
 		scene("merge", first, func(g *mobileGallery) {
-			askPull(g.st, "Squash and merge?", "#41 Keep the scroll position\n\nIts commits become one on main. 1 of its checks failed.", "Merge", false, func() {})
+			askFirst(g.st, "Squash and merge?", "#41 Keep the scroll position\n\nIts commits become one on main. 1 of its checks failed.", "Merge", false, func() {})
 		})
 	}
 	return out
@@ -755,6 +771,20 @@ func mobileGalleryScenes() []mobileScene {
 			messagesAnswered(g.st, g.sh, hubAnswer{res: protocol.MessageListResult{Unchanged: true, Cached: true}}, galChat)
 			openChat(galChat)(g)
 		}},
+		// What a / or an @ in the composer offers, with the keyboard open.
+		{name: "composer-slash", setup: func(g *mobileGallery) { galOffers(g, "/", 390, 844, 336) }},
+		{name: "composer-slash-small", setup: func(g *mobileGallery) { galOffers(g, "/", 320, 640, 260) }},
+		{name: "composer-slash-crowded", setup: func(g *mobileGallery) {
+			galOffers(g, "/", 320, 700, 253)
+			id := g.sh.ActiveThreadID
+			for _, q := range []string{"q-1", "q-2"} {
+				g.st.QueuedMessages[id] = append(g.st.QueuedMessages[id], protocol.QueuedMessage{ID: q, ThreadID: id, Text: "Then run the tests"})
+			}
+			g.sh.files().Set([]DraftFile{{Attachment: protocol.Attachment{ID: "a-1", Filename: "notes.txt"}, Chat: g.sh.DraftChat, key: 1}})
+			g.st.TouchThreadMessages(id)
+		}},
+		{name: "composer-mention", setup: func(g *mobileGallery) { galOffers(g, "Look at @", 390, 844, 336) }},
+		{name: "composer-mention-small", setup: func(g *mobileGallery) { galOffers(g, "Look at @", 320, 640, 260) }},
 		{name: "chat-working", setup: openChat(galWorking)},
 		{name: "chat-background", setup: func(g *mobileGallery) {
 			seedBackground(g)
