@@ -497,7 +497,11 @@ func TestPushWaitsForTheHubInUse(t *testing.T) {
 	}
 	p.step(t, func(w *pushWant) { *w = pushWant{link: &pushLink{hub: "a"}, on: true, may: true, token: 2} })
 	p.register = register
-	<-p.wake
+	select {
+	case <-p.wake:
+	default:
+		t.Fatal("the phone didn't ask for its address")
+	}
 	calls := 0
 	p.hubs = map[string]pushHub{"b": {Project: "p", Address: "?", Sends: true}} // with an old address
 	lost := func(context.Context, string, any, any) error { calls++; return client.ErrNotConnected }
