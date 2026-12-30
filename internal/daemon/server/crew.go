@@ -982,70 +982,65 @@ func (s *Server) createCrewElsewhere(ctx context.Context, p protocol.LaunchStart
 	return *res.Thread, nil
 }
 
-// startedBefore reports whether a start of the crew thread before at may have made
-// it, by the link that this left.
-func (s *Server) startedBefore(threadID string, at time.Time) bool {
+// madeBefore returns the link of a crew thread that a start before at may have made,
+// or store.ErrNotFound. The answer to that start was lost.
+func (s *Server) madeBefore(threadID string, at time.Time) (store.CrewLink, error) {
 	link, err := s.store.LastCrewLink(context.Background(), threadID)
-	return err == nil && link.CreatedAt.Before(at) || err != nil && !errors.Is(err, store.ErrNotFound)
+	if err == nil && !link.CreatedAt.Before(at) {
+		err = store.ErrNotFound
+	}
+	return link, err
+}
+
+// madeByStart is madeBefore for th, which its launch answers for.
+func (s *Server) madeByStart(th protocol.Thread) (store.CrewLink, error) {
+	if th.LastError != "" { // Its own start counts too, now that it has ended.
+		return s.madeBefore(th.ID, time.Now())
+	}
+	return s.madeBefore(th.ID, th.CreatedAt)
 }
 
 // endStart stops or forgets the start of a crew thread for a call that ends the
-// thread. It reports false if the call has to go on to the thread itself.
-func (s *Server) endStart(ctx context.Context, threadID string) (protocol.Thread, bool) {
+// thread. Without ended, the call has to go on to the thread itself, on hostID.
+func (s *Server) endStart(ctx context.Context, threadID string) (th protocol.Thread, hostID string, ended bool) {
 	th, ok := s.launches.crewThread(threadID)
+	if ok {
+		if _, err := s.madeByStart(th); errors.Is(err, store.ErrNotFound) && s.launches.dismissCrew(threadID) {
+			return th, "", true
+		}
+	}
+	hostID = s.resolveThreadHost(ctx, threadID)
 	if !ok {
-		return th, false
+		return th, hostID, false
 	}
-	if _, only := s.unstartedCrew(ctx, threadID); !only || s.startedBefore(threadID, th.CreatedAt) {
-		err := s.proxyTypedRPC(ctx, s.resolveThreadHost(ctx, threadID), protocol.MethodThreadGet, protocol.IDParams{ID: threadID}, nil)
-		if !isPeerNotFound(err) {
-			if only {
-				s.launches.dismissCrew(threadID)
-			}
-			return th, false
+	if s.isRemoteHost(hostID) {
+		err := s.proxyTypedRPC(ctx, hostID, protocol.MethodThreadGet, protocol.IDParams{ID: threadID}, nil)
+		if isPeerNotFound(err) && s.launches.dismissCrew(threadID) {
+			return th, "", true
 		}
 	}
-	return th, s.launches.dismissCrew(threadID)
+	if th.LastError == "" {
+		s.launches.dismissCrew(threadID)
+	}
+	return th, hostID, false
 }
 
-// hasOwnWork reports whether a crew thread has more than its start gave it. An
-// error means that it can't be told.
-func (s *Server) hasOwnWork(ctx context.Context, threadID string) (bool, error) {
-	var res protocol.MessageListResult
-	err := s.callLocal(ctx, protocol.MethodMessageList, protocol.MessageListParams{ThreadID: threadID}, &res)
-	if isPeerNotFound(err) {
-		return false, nil
-	} else if err == nil && res.Cached {
-		err = errors.New("its machine didn't answer")
-	}
-	prompts, runs := 0, map[string]bool{}
-	for _, m := range res.Messages {
-		if m.Role == protocol.RoleUser {
-			prompts++
-		}
-		if m.RunID != "" {
-			runs[m.RunID] = true
-		}
-	}
-	return prompts > 1 || len(runs) > 1 || len(res.Queue) > 0 || res.HasMore, err
-}
-
-// dropStoppedCrew deletes a crew thread that was created all the same when its
-// start was stopped. One that was used since stays, as crew.
-func (s *Server) dropStoppedCrew(threadID string) {
+// archiveStoppedCrew stops and archives a crew thread that hostID made all the same
+// when its start was stopped. It may be in use, so only the user deletes it.
+func (s *Server) archiveStoppedCrew(hostID, threadID string) {
 	s.goCleanup(func() {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(s.bgCtx), time.Minute)
 		defer cancel()
-		if used, err := s.hasOwnWork(ctx, threadID); err != nil {
-			log.Printf("crew thread %s: it stays for now, as it isn't known whether it was used since its start was stopped: %v", threadID, err)
+		ctx = context.WithValue(ctx, callTargetsKey{}, []callTarget{{ID: threadID, HostID: s.remoteID(hostID), Found: true}})
+		err := s.callLocal(ctx, protocol.MethodThreadStop, protocol.ThreadStopParams{ThreadID: threadID}, nil)
+		if err == nil {
+			err = s.callLocal(ctx, protocol.MethodThreadArchive, protocol.ThreadToggleParams{ID: threadID, Value: true}, nil)
+		}
+		if err != nil && !isPeerNotFound(err) {
+			log.Printf("crew thread %s: archive it after its start was stopped: %v", threadID, err)
 			return // The next collection tries again.
-		} else if used {
-			s.launches.keepStopped(threadID)
-			return
 		}
-		if err := s.callLocal(ctx, protocol.MethodThreadDelete, protocol.ThreadDeleteParams{ID: threadID, DeleteSandbox: true, AllowHistoryLoss: true}, nil); err != nil {
-			log.Printf("crew thread %s: delete it after its start was stopped: %v", threadID, err)
-		}
+		s.launches.stopSettled(threadID)
 	})
 }
 

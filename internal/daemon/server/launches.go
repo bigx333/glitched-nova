@@ -188,10 +188,12 @@ func (m *launchManager) dismiss(id string) {
 func (m *launchManager) dismissLocked(it *launchItem) {
 	// Only what this start makes is unwanted. An earlier one, or one that failed, may
 	// have left a thread that is in use.
-	if c := it.Params.Crew; c != nil && it.Launch.Status == protocol.LaunchRunning && !m.s.startedBefore(c.ThreadID, it.Launch.StartedAt) {
-		stopped := *c
-		stopped.Stopped = true
-		it.Params.Crew = &stopped
+	if c := it.Params.Crew; c != nil && it.Launch.Status == protocol.LaunchRunning {
+		if _, err := m.s.madeBefore(c.ThreadID, it.Launch.StartedAt); errors.Is(err, store.ErrNotFound) {
+			stopped := *c
+			stopped.Stopped = true
+			it.Params.Crew = &stopped
+		}
 	}
 	if it.cancel != nil {
 		it.cancel()
@@ -297,7 +299,8 @@ func (m *launchManager) dismissCrew(threadID string) bool {
 }
 
 // stoppedCrew reports whether the start of a crew thread was stopped. A thread
-// that turns up all the same, once its machine is back, has to go.
+// that turns up all the same, once its machine is back, is
+// archived.
 func (m *launchManager) stoppedCrew(threadID string) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -309,15 +312,16 @@ func (m *launchManager) stoppedCrew(threadID string) bool {
 	return false
 }
 
-// keepStopped has a thread stay that its start was stopped for.
-func (m *launchManager) keepStopped(threadID string) {
+// stopSettled notes that the thread of a stopped start was archived, which is done
+// once: the user may bring it back.
+func (m *launchManager) stopSettled(threadID string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for _, it := range m.items {
 		if c := it.Params.Crew; c != nil && c.Stopped && c.ThreadID == threadID {
-			kept := *c
-			kept.Stopped = false
-			it.Params.Crew = &kept
+			settled := *c
+			settled.Stopped = false
+			it.Params.Crew = &settled
 			m.saveLocked(it)
 		}
 	}
@@ -465,8 +469,8 @@ func (m *launchManager) finish(it *launchItem, th protocol.Thread, err, ctxErr e
 	it.cancel, it.hostID, it.block = nil, "", nil
 	if it.Launch.Status != protocol.LaunchRunning { // dismissed
 		if c := it.Params.Crew; c != nil && c.Stopped {
-			if _, err := m.s.store.CrewLink(context.Background(), c.ThreadID); err == nil {
-				m.s.dropStoppedCrew(c.ThreadID)
+			if link, err := m.s.store.CrewLink(context.Background(), c.ThreadID); err == nil {
+				m.s.archiveStoppedCrew(link.HostID, c.ThreadID)
 			}
 		}
 		return

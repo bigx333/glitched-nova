@@ -3428,6 +3428,11 @@ func (s *Server) resolveThreadHost(ctx context.Context, threadID string) string 
 	if t, ok := targetIn(ctx, threadID); ok {
 		return t.HostID
 	}
+	if th, ok := s.launches.crewThread(threadID); ok { // A row here is a copy.
+		if link, err := s.madeByStart(th); err == nil && !link.Leaving {
+			return s.remoteID(link.HostID)
+		}
+	}
 	if t, err := s.store.GetThread(ctx, threadID); err == nil {
 		if t.Subagent != nil && t.Subagent.Status != protocol.SubagentStatusDraft && s.isRemoteHost(t.HostID) {
 			return t.HostID

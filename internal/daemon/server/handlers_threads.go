@@ -1917,10 +1917,11 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		if err != nil {
 			return nil, err
 		}
-		if _, ok := s.endStart(ctx, p.ID); ok {
+		_, hostID, ended := s.endStart(ctx, p.ID)
+		if ended {
 			return protocol.OKResult{OK: true}, nil
 		}
-		if hostID := s.resolveThreadHost(ctx, p.ID); hostID != "" {
+		if hostID != "" {
 			res, err := s.deleteRemoteThread(ctx, hostID, p)
 			if err == nil {
 				s.launches.dismissCrew(p.ID) // The failed start of it, if any.
@@ -1964,11 +1965,12 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		if err != nil {
 			return nil, err
 		}
-		if th, ok := s.endStart(ctx, p.ID); ok {
-			th.Archived = true
-			return th, nil
+		starting, hostID, ended := s.endStart(ctx, p.ID)
+		if ended {
+			starting.Archived = true
+			return starting, nil
 		}
-		if hostID := s.resolveThreadHost(ctx, p.ID); hostID != "" {
+		if hostID != "" {
 			var remote protocol.Thread
 			if err := s.proxyTypedRPC(ctx, hostID, protocol.MethodThreadArchive, p, &remote); err != nil {
 				return nil, err
@@ -2206,10 +2208,11 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		if err != nil {
 			return nil, err
 		}
-		if _, ok := s.endStart(ctx, p.ThreadID); ok {
+		_, hostID, ended := s.endStart(ctx, p.ThreadID)
+		if ended {
 			return protocol.OKResult{OK: true}, nil
 		}
-		if hostID := s.resolveThreadHost(ctx, p.ThreadID); hostID != "" {
+		if hostID != "" {
 			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodThreadStop, p)
 		}
 		if err := s.engine.StopThread(ctx, req.CommandID, p); err != nil {
