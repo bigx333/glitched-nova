@@ -1,0 +1,225 @@
+package mobile
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+
+	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/visuals"
+)
+
+// Whatever one typed, picked or opened on a page is gone on the next hub, where
+// it could be sent: the page looks as it does in an app that has just started.
+// It sees what a page shows, not what it keeps hidden.
+func TestPagesKeepNothingOfAnotherHub(t *testing.T) {
+	for _, p := range phonePages {
+		t.Run(p.Key, func(t *testing.T) {
+			st, sh, tt := navPhone(t)
+			tt.Resize(390, 6000) // all of it at once
+			sh.openPage(p.Key, "")
+			advanceFrames(tt, 300*time.Millisecond)
+			before := shown(tt)
+			useAll(tt, sh, p.Key)
+			if p.Key != settingsPage("notifications") && slices.Equal(before, shown(tt)) {
+				t.Error("nothing on the page changed, so this shows nothing")
+			}
+
+			st.ResetForHubSwitch()
+			st.Toasts = nil
+			st.Touch(state.DomainConnection, state.DomainData, state.DomainThreads, state.DomainToasts)
+			sh.hubPairSheetSig.Set(false) // it is about another hub
+			tt.Frame()
+			sh.openPage(p.Key, "")
+			advanceFrames(tt, time.Second)
+			now := shown(tt)
+
+			fresh := NewShell()
+			fresh.NotificationsOn = sh.NotificationsOn // the phone's own
+			tt = newPhoneTester(st, fresh)
+			tt.Resize(390, 6000)
+			fresh.openPage(p.Key, "")
+			advanceFrames(tt, time.Second)
+			want := shown(tt)
+			for _, line := range now {
+				if !slices.Contains(want, line) {
+					t.Errorf("left of the last hub: %s", line)
+				}
+			}
+			for _, line := range want {
+				if !slices.Contains(now, line) {
+					t.Errorf("missing on the next hub: %s", line)
+				}
+			}
+		})
+	}
+}
+
+// What was asked of one hub does nothing on the next when it answers late.
+func TestLateAnswersOfAnotherHub(t *testing.T) {
+	be := &mockMobileBackend{}
+	st := seededAppState(be, &mockMobileHubs{})
+	sh := NewShell()
+	tt := newPhoneTester(st, sh)
+	leave := func() {
+		st.ResetForHubSwitch()
+		st.Touch(state.DomainConnection)
+		tt.Frame()
+	}
+	be.cloneFunc = func(protocol.ProjectCloneParams) (protocol.ProjectCloneResult, error) {
+		leave()
+		return protocol.ProjectCloneResult{Project: &protocol.Project{ID: "of-the-last-hub"}}, nil
+	}
+	sh.startNewThread(st)
+	sh.cloneURLSig.Set("acme/site")
+	cloneRemoteRepo(st, sh, nil, "local")
+	tt.Frame()
+	if len(st.Projects) != 0 || sh.DraftProjectID != "" || sh.ProjectActionBusy {
+		t.Errorf("projects %+v, picked %q, busy %v", st.Projects, sh.DraftProjectID, sh.ProjectActionBusy)
+	}
+}
+
+// An image that is still loading full size isn't loaded on for a hub that the
+// phone has left.
+func TestLightboxStopsLoadingAtAHubSwitch(t *testing.T) {
+	st := seededAppState(&mockMobileBackend{}, &mockMobileHubs{})
+	rt := visuals.NewRuntime(visuals.RuntimeConfig{})
+	t.Cleanup(rt.Close)
+	st.VisualRuntime = rt
+	tt := newPhoneTester(st, NewShell())
+	rt.AttachFactory(nil, func(f func()) { f() })
+	begun, ended := make(chan bool, 1), make(chan bool, 1)
+	rt.OpenImages([]visuals.ImageItem{{ID: "1", Title: "1.png", Load: func() visuals.ImageLoader {
+		return func(ctx context.Context) (visuals.LoadedImage, error) {
+			begun <- true
+			<-ctx.Done()
+			ended <- true
+			return visuals.LoadedImage{}, ctx.Err()
+		}
+	}}}, 0)
+	wait := func(what string, c chan bool) {
+		for end := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+			tt.Frame()
+			select {
+			case <-c:
+				return
+			default:
+			}
+			if time.Now().After(end) {
+				t.Fatalf("the image did not %s loading", what)
+			}
+		}
+	}
+	wait("start", begun)
+	st.ResetForHubSwitch()
+	st.Touch(state.DomainConnection)
+	wait("stop", ended)
+	if rt.Lightbox.Open.Peek() || rt.Images.Len() != 0 {
+		t.Errorf("open %v, %d images kept", rt.Lightbox.Open.Peek(), rt.Images.Len())
+	}
+}
+
+// What one wrote in a chat or about an issue is still there back on its hub.
+func TestDraftsOutliveAHubSwitch(t *testing.T) {
+	_, st, sh, tt := issuePhone(t)
+	threads, issues, vps := st.Threads, st.Issues, st.ActiveHub
+	id := threads[0].ID
+	sh.openThread(st, id)
+	tt.Frame()
+	sh.draftTextSig.Set("For the chat")
+	tt.Frame()
+	sh.issues.talk.Drafts("i1").Comment.Set("For the issue")
+	perHub(sh, newPullsUI).Drafts("pr1").Review.Set("For the review")
+	perHub(sh, newPullsUI).Drafts("pr1").Event.Set(1)
+
+	other := vps
+	other.ID = "hub-2"
+	for _, hub := range []state.HubProfileView{other, vps} {
+		st.ResetForHubSwitch()
+		st.ActiveHub, st.Threads, st.Issues = hub, threads, issues
+		sh.ActiveThreadID, sh.LastThreadID, sh.ActiveTab = "", "", TabMore
+		st.Touch(state.DomainThreads, state.DomainData, state.DomainConnection)
+		tt.Frame()
+	}
+	sh.openThread(st, id)
+	tt.Frame()
+	tt.Frame()
+	if got := sh.draftTextSig.Peek(); got != "For the chat" {
+		t.Errorf("the chat has %q", got)
+	}
+	if got := sh.issues.talk.Drafts("i1").Comment.Peek(); got != "For the issue" {
+		t.Errorf("the issue has %q", got)
+	}
+	if d := perHub(sh, newPullsUI).Drafts("pr1"); d.Review.Peek() != "For the review" || d.Event.Peek() != 0 {
+		t.Errorf("the review has %q and says %d", d.Review.Peek(), d.Event.Peek())
+	}
+}
+
+// Back on the next hub leads to nothing of the last one, and a new chat doesn't
+// start with what was picked there.
+func TestBackAfterAHubSwitch(t *testing.T) {
+	st, sh, tt := navPhone(t)
+	sh.openTab(TabChat)
+	sh.DraftHostID, sh.DraftProjectID, sh.DraftModelID = "local", "proj-1", "a-model"
+	sh.touch()
+	tt.Frame()
+	sh.openThread(st, "n1")
+	tt.Frame()
+	sh.openPage(machinesPage, "")
+	tt.Frame()
+	sh.openPage(settingsPage("general"), "")
+	tt.Frame()
+	st.ResetForHubSwitch()
+	st.Touch(state.DomainConnection, state.DomainData, state.DomainThreads)
+	tt.Frame()
+	for range 5 {
+		back(tt)
+		if sh.ActiveThreadID != "" || sh.DraftProjectID != "" || sh.DraftHostID != "" || sh.DraftModelID != "" {
+			t.Fatalf("back led to chat %q with picks %+v", sh.ActiveThreadID, sh.picks())
+		}
+	}
+}
+
+// useAll types in every field of the page and taps every button, also those
+// that come with the taps.
+func useAll(tt *ui.Tester, sh *Shell, page string) {
+	used := make(map[string]bool)
+	for more := true; more; {
+		more = false
+		for _, a := range tt.AccessAll() {
+			key := fmt.Sprint(a.Role, a.Name)
+			if used[key] || a.Name == "" {
+				continue
+			}
+			switch a.Role {
+			case ui.AccessRole(ui.RoleTextField):
+				if tt.Focus(a.Name) == nil {
+					tt.Type("typed")
+				}
+			case ui.AccessRole(ui.RoleButton), ui.AccessRole(ui.RoleSwitch), ui.AccessRole(ui.RoleTab), ui.AccessRole(ui.RoleRadio):
+				_ = tt.Click(a.Name)
+			default:
+				continue
+			}
+			used[key], more = true, true
+			if sh.Page.Key != page || sh.ActiveTab != TabMore {
+				sh.openPage(page, "")
+			}
+			tt.Frame()
+			break // what shows may have changed
+		}
+	}
+}
+
+func shown(tt *ui.Tester) []string {
+	var out []string
+	for _, a := range tt.AccessAll() {
+		out = append(out, fmt.Sprintf("%v %q = %q, on %v, open %v, selected %v", a.Role, a.Name, a.Value, a.Checked, a.Expanded, a.Selected))
+	}
+	return out
+}

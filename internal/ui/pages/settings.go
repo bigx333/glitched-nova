@@ -573,9 +573,10 @@ func checkCLIUpdatesNow(st *state.AppState) {
 	st.CLIUpdatesLoading = true
 	st.Touch(state.DomainData)
 	var res *protocol.ProviderCheckUpdatesResult
-	runRPC(st, func(ctx context.Context) error {
+	hub, run := st.OnHub(runCall(st)) // a switch ends the loading
+	run(0, func(ctx context.Context) error {
 		var err error
-		res, err = st.Backend.CheckCLIUpdates(ctx, protocol.ProviderCheckUpdatesParams{Force: true})
+		res, err = hub.CheckCLIUpdates(ctx, protocol.ProviderCheckUpdatesParams{Force: true})
 		return err
 	}, func(err error) {
 		st.CLIUpdatesLoading = false
@@ -1068,8 +1069,9 @@ func (p *Pages) renderSettingsAppearance(st *state.AppState, q func() string, pa
 								ss.savedThemeShown = true
 								st.UpsertCustomTheme(ct)
 								applyThemePreset(st, preset)
-								runRPC(st, func(ctx context.Context) error {
-									return st.Backend.Call(ctx, protocol.MethodSettingsThemeUpsert, ct, nil)
+								hub, run := st.OnHub(runCall(st))
+								run(0, func(ctx context.Context) error {
+									return hub.Call(ctx, protocol.MethodSettingsThemeUpsert, ct, nil)
 								}, func(err error) {
 									if err != nil {
 										st.PushToast(state.ToastError, "Theme not saved", err.Error())
