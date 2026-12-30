@@ -155,7 +155,9 @@ func threadMenuRows(st *state.AppState, s *Shell, th protocol.Thread) []threadMe
 						chat string
 						busy bool
 					}
-					here := func() screen { return screen{s.ActiveTab, s.currentChatThreadID(st), s.ComposingNew || s.anySheetOpen()} }
+					here := func() screen {
+						return screen{s.ActiveTab, s.currentChatThreadID(st), s.ComposingNew || s.anySheetOpen()}
+					}
 					// The menu is still on its way out.
 					was := here()
 					was.busy = false
