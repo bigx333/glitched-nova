@@ -351,7 +351,8 @@ func TestLateReadDoesNotCount(t *testing.T) {
 
 // Deleting a file drops the edits that the user gave up, and no others.
 func TestDeleteKeepsWhatIsTypedMeanwhile(t *testing.T) {
-	for _, typed := range []bool{false, true} {
+	for _, text := range []string{"", "typed on", "old"} { // the last as it was saved
+		typed := text != ""
 		hub := &fakeHub{version: 1}
 		st, ds, show := follow(t, hub)
 		show()
@@ -360,7 +361,7 @@ func TestDeleteKeepsWhatIsTypedMeanwhile(t *testing.T) {
 		of.Buffer.Set("given up")
 		hub.during = func(method string) {
 			if typed && method == protocol.MethodDriveDelete {
-				of.Buffer.Set("typed on")
+				of.Buffer.Set(text)
 			}
 		}
 		left := false
@@ -370,7 +371,7 @@ func TestDeleteKeepsWhatIsTypedMeanwhile(t *testing.T) {
 		}
 		st.Modal.OnConfirm()
 		if left == typed || (ds.Modified("vol", "1.md") == of) != typed {
-			t.Errorf("typed %v: left the file %v, still open %v", typed, left, ds.Modified("vol", "1.md") == of)
+			t.Errorf("typed %q: left the file %v, still open %v", text, left, ds.Modified("vol", "1.md") == of)
 		}
 	}
 }
@@ -415,5 +416,81 @@ func TestFailedVolumeIsReadWhenShownAgain(t *testing.T) {
 	ds.check(t, st, hub)
 	if ds.Trouble["vol"] != "" {
 		t.Errorf("still %q", ds.Trouble["vol"])
+	}
+}
+
+// A copy beside a file takes no name that unsaved edits have.
+func TestKeepBothLeavesOtherDraftsAlone(t *testing.T) {
+	hub := &fakeHub{version: 1, text: "theirs"}
+	st, ds, show := follow(t, hub)
+	show()
+	draft := func(name, text string) *OpenFile {
+		of := &OpenFile{Buffer: editor.NewBuffer("old"), Base: "old"}
+		of.Buffer.Set(text)
+		ds.Open[ReadKey("vol", name)] = of
+		return of
+	}
+	draft("1.md", "mine")
+	other := draft("1-2.md", "another draft") // of a file that is gone
+	hub.fail = protocol.NewRPCError(protocol.ErrCodeConflict, "changed", false)
+	to := ""
+	ds.Save(st, "vol", "1.md", func(name string) { to = name })
+	hub.fail = nil
+	if st.Modal == nil {
+		t.Fatal("it doesn't ask")
+	}
+	st.Modal.OnAlt()
+	if to != "1-3.md" || ds.Modified("vol", "1-2.md") != other || other.Buffer.String() != "another draft" {
+		t.Errorf("the copy is %q, the other draft %q", to, other.Buffer.String())
+	}
+}
+
+// Another client's change that is told of before the answer to a save shows after it.
+func TestSaveDoesNotHideANewerChange(t *testing.T) {
+	hub := &fakeHub{version: 1, text: "old"}
+	st, ds, show := follow(t, hub)
+	show()
+	hub.during = func(method string) {
+		if method == protocol.MethodDriveWrite {
+			hub.during = nil
+			hub.text = "theirs"
+			hub.write(st)
+		}
+	}
+	ds.Write(st, "vol", "1.md", "mine", "", nil, nil, nil)
+	if got := ds.Contents["vol"]["1.md"]; got != "theirs" || ds.Loading(st, ReadKey("vol", "1.md")) {
+		t.Errorf("shows %q", got)
+	}
+}
+
+// A new file has the name that the hub gives it, however it is written.
+func TestNamesAreAsTheHubKeepsThem(t *testing.T) {
+	for _, name := range []string{`notes\plan.md`, " /notes/plan.md ", "notes//plan.md", "/ notes/plan.md/ "} {
+		hub := &fakeHub{version: 1}
+		st, ds, show := follow(t, hub)
+		show()
+		to := ""
+		ds.Add(st, "vol", name, "", func(name string) { to = name })
+		if to != "notes/plan.md" || len(hub.writes) != 1 || hub.writes[0].Path != to || !ds.ReadFetched[ReadKey("vol", to)] {
+			t.Errorf("%q opens %q; wrote %+v", name, to, hub.writes)
+		}
+	}
+}
+
+// Files of one name that are uploaded at the same time all arrive.
+func TestUploadsOfOneName(t *testing.T) {
+	hub := &fakeHub{version: 1}
+	st, ds, show := follow(t, hub)
+	show()
+	upload := func(text string) { ds.Upload(st, "vol", "a.md", []byte(text), func(string) {}) }
+	hub.during = func(method string) {
+		if method == protocol.MethodDriveWrite {
+			hub.during = nil
+			upload("second")
+		}
+	}
+	upload("first")
+	if len(hub.writes) != 2 || hub.writes[0].Path != "uploads/a.md" || hub.writes[1].Path != "uploads/a-2.md" || hub.writes[1].Content != "second" {
+		t.Errorf("wrote %+v", hub.writes)
 	}
 }

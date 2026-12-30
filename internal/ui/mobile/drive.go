@@ -72,6 +72,13 @@ func newDriveUI() *driveUI {
 		files: make(map[string]*openFile), fileSheet: ui.NewSignal(false), newPath: ui.NewSignal("")}
 }
 
+// onlyDrafts also has what is on its way of them: see drive.State.OnlyDrafts.
+func (ds *driveUI) onlyDrafts() any {
+	next := newDriveUI()
+	next.State = ds.OnlyDrafts()
+	return next
+}
+
 func (ds *driveUI) pulledOf(volume string) *ui.Signal[bool] {
 	if ds.pulled[volume] == nil {
 		ds.pulled[volume] = ui.NewSignal(false)

@@ -6,7 +6,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"strings"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/style"
@@ -48,7 +47,7 @@ func (ds *driveUI) take(st *state.AppState, f *openFile, at driveAt) {
 	}
 	f.loading.Set(ds.Loading(st, key))
 	f.failed.Set(cmp.Or(why, shown))
-	if of := ds.Open[key]; of != nil && (why == "" || of.Buffer.Modified()) {
+	if of := ds.Open[key]; of != nil && (why == "" || of.Modified()) {
 		if f.code.Buffer != of.Buffer {
 			f.code.Buffer = of.Buffer
 			f.code.Refresh()
@@ -178,7 +177,7 @@ func newFileSheet(st *state.AppState, s *Shell, ds *driveUI, at driveAt) {
 		ui.Row().Style(style.Width(style.Fill), style.Padding(0, ScreenMargin, 8, ScreenMargin), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 			Label(SheetTitle, "New file", style.Color{}).Style(style.Grow(1), style.Basis(0), style.SingleLine(true)).Role(ui.RoleHeading).Level(1)
 			ui.Dynamic(func() {
-				name := strings.Trim(strings.TrimSpace(ds.newPath.Get()), "/")
+				name := drive.CleanPath(ds.newPath.Get())
 				busy := ds.Changing(at.volume, name)()
 				Button("mobile-drive-add", ButtonSpec{Variant: ButtonPrimary, Compact: true, Label: "Create", AccessLabel: "Create file", Loading: busy, Disabled: busy || name == ""}).OnClick(func() {
 					mygo.Haptics.Light()
