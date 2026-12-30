@@ -103,14 +103,14 @@ func TestMessageActionsOnThePhone(t *testing.T) {
 }
 
 // typeEdit replaces the text that is being edited, as the user does.
-func typeEdit(t *testing.T, tt *ui.Tester, text string) {
+func typeEdit(t *testing.T, tt *ui.Tester, sh *Shell, text string) {
 	t.Helper()
-	if err := tt.Focus("Message"); err != nil {
-		t.Fatal(err)
-	}
 	tt.Key(ui.Cmd, ui.KeyA)
 	tt.Type(text)
 	advanceFrames(tt, time.Second)
+	if got := sh.message.page.Peek().text.Peek(); got != text {
+		t.Fatalf("typed %q, not %q", got, text)
+	}
 }
 
 // A text that is being edited survives the sheet; Cancel and saving end it.
@@ -123,7 +123,7 @@ func TestEditingAMessageOnThePhone(t *testing.T) {
 		return sh.message.page.Peek()
 	}
 	edit()
-	typeEdit(t, tt, "Third try")
+	typeEdit(t, tt, sh, "Third try")
 	sh.message.open.Set(false)
 	advanceFrames(tt, time.Second)
 	if got := edit().text.Peek(); got != "Third try" {
@@ -134,12 +134,12 @@ func TestEditingAMessageOnThePhone(t *testing.T) {
 	if got := pg.text.Peek(); got != "Second try" {
 		t.Fatalf("after Cancel the text is %q", got)
 	}
-	typeEdit(t, tt, "  ")
+	typeEdit(t, tt, sh, "  ")
 	_ = tt.Click("Save & Branch")
 	if !sh.anySheetOpen() || len(be.asked(protocol.MethodMessageEdit)) != 0 {
 		t.Fatal("saved nothing")
 	}
-	typeEdit(t, tt, "Third try ")
+	typeEdit(t, tt, sh, "Third try ")
 	press(t, tt, "Save & Branch")
 	if got := be.asked(protocol.MethodMessageEdit); len(got) != 1 || got[0].(protocol.MessageEditParams).Text != "Third try" || !tt.HasText("3/3") || sh.anySheetOpen() {
 		t.Fatalf("sent %+v; texts=%q", got, tt.Texts())
@@ -161,7 +161,7 @@ func TestDraftOfAnEditOutlivesChanges(t *testing.T) {
 		advanceFrames(tt, time.Second)
 	}
 	edit("Second try")
-	typeEdit(t, tt, "Mine")
+	typeEdit(t, tt, sh, "Mine")
 	dismiss()
 	st.ActiveMessages["th-1"][0].Text = "Elsewhere"
 	st.Touch(state.DomainMessages)
@@ -176,7 +176,7 @@ func TestDraftOfAnEditOutlivesChanges(t *testing.T) {
 		sh.message.open.Set(true)
 	}
 	press(t, tt, "Save & Branch")
-	typeEdit(t, tt, "Mine, and more")
+	typeEdit(t, tt, sh, "Mine, and more")
 	dismiss()
 	if got := edit("Mine").text.Peek(); got != "Mine, and more" {
 		t.Fatalf("after the save, Edit begins with %q", got)
@@ -203,7 +203,7 @@ func TestDraftBackToTheOldTextStays(t *testing.T) {
 		if got := edit("Mine"); got != "Mine" {
 			t.Errorf("during the save, Edit begins with %q", got)
 		}
-		typeEdit(t, tt, "Second try")
+		typeEdit(t, tt, sh, "Second try")
 		dismiss()
 		if got := edit("Mine"); got != "Second try" {
 			t.Errorf("during the save, the draft became %q", got)
@@ -211,7 +211,7 @@ func TestDraftBackToTheOldTextStays(t *testing.T) {
 		dismiss()
 	}
 	edit("Second try")
-	typeEdit(t, tt, "Mine")
+	typeEdit(t, tt, sh, "Mine")
 	press(t, tt, "Save & Branch")
 	if got := edit("Mine"); got != "Second try" {
 		t.Errorf("after the save, the draft became %q", got)
@@ -245,7 +245,7 @@ func TestRefusedEditKeepsItsText(t *testing.T) {
 		press(t, tt, "Edit")
 		pg := sh.message.page.Peek()
 		began = pg.text.Peek()
-		typeEdit(t, tt, edited)
+		typeEdit(t, tt, sh, edited)
 		press(t, tt, "Save & Branch")
 		return began
 	}
