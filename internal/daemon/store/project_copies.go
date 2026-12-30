@@ -20,10 +20,12 @@ type ProjectCopy struct {
 }
 
 // LinkProjectCopy records a copy. What the hub keeps of the machine's threads then
-// names the hub's project too. It fails if the machine has one of the project already.
+// names the hub's project too. It fails if the machine has another copy of the project,
+// or the copy is of another project.
 func (s *Store) LinkProjectCopy(ctx context.Context, c ProjectCopy) error {
 	stmts := []sqlite.Statement{{
-		SQL:  `INSERT INTO project_copies (host_id, copy_id, project_id, root_path, created_at) VALUES (?, ?, ?, ?, ?)`,
+		SQL: `INSERT INTO project_copies (host_id, copy_id, project_id, root_path, created_at) SELECT ?1, ?2, ?3, ?4, ?5
+			WHERE NOT EXISTS (SELECT 1 FROM project_copies WHERE host_id = ?1 AND copy_id = ?2 AND project_id = ?3)`,
 		Args: []any{c.HostID, c.CopyID, c.ProjectID, c.RootPath, timeToInt64(nowUTC())},
 	}}
 	for _, field := range []string{`"projectId":"`, `"id":"`} {

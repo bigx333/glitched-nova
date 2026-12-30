@@ -10,6 +10,7 @@ import (
 	"glitched-nova/internal/daemon/hosts"
 	"glitched-nova/internal/daemon/runtime/git"
 	"glitched-nova/internal/daemon/runtime/workspace"
+	"glitched-nova/internal/daemon/sandbox"
 	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
 )
@@ -44,9 +45,11 @@ func (s *Server) recordOldCopies(ctx context.Context, hostID string, there []pro
 	if err != nil {
 		return
 	}
+	// The hub doesn't know the home folder there.
+	clones := filepath.Join("/", sandbox.DataDirName, workspace.ClonesDirName)
 	here := s.hubProjects(ctx)
 	for i, p := range there {
-		if filepath.Base(filepath.Dir(p.RootPath)) != workspace.ClonesDirName || slices.ContainsFunc(here, func(h protocol.Project) bool { return h.ID == p.ID }) {
+		if !strings.HasSuffix(filepath.Dir(p.RootPath), clones) || slices.ContainsFunc(here, func(h protocol.Project) bool { return h.ID == p.ID }) {
 			continue
 		}
 		if !p.CreatedAt.Before(since) {
@@ -103,11 +106,11 @@ func clonedFrom(here, there protocol.Project) bool {
 }
 
 func remoteKey(p protocol.Project) string {
-	url := protocol.ProjectCloneURL(p)
-	if name, ok := git.NormalizeGitHubShorthand(url); ok {
+	if name, ok := git.NormalizeGitHubShorthand(protocol.ProjectCloneURL(p)); ok {
 		return strings.ToLower(name)
 	}
-	return strings.TrimSuffix(strings.ToLower(url), ".git")
+	p.RepoIdentity = "" // It is in lower case, and elsewhere case can matter.
+	return strings.TrimSuffix(protocol.ProjectCloneURL(p), ".git")
 }
 
 // ownProjects leaves out what is a copy of a project in here.

@@ -48,12 +48,15 @@ func (s idSwaps) swap(msg []byte) []byte {
 }
 
 func isProjectID(before, after []byte) bool {
+	if bytes.HasSuffix(before, []byte(`\`)) {
+		return false // an escaped quote, so the end of a longer string
+	}
 	if bytes.HasPrefix(after, []byte(":")) {
 		return true // the key in a map by project
 	}
 	for _, field := range projectIDFields {
-		if bytes.HasSuffix(before, field) {
-			return true
+		if name, ok := bytes.CutSuffix(before, field); ok {
+			return !bytes.HasSuffix(name, []byte(`\`))
 		}
 	}
 	return false

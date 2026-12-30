@@ -195,6 +195,22 @@ func TestOldCopiesAreRecognized(t *testing.T) {
 		"a folder of the user": {func(t *testing.T, f *vmCaptainFixture, vm *store.Store, id string) {
 			sqlOn(t, vm, `UPDATE projects SET root_path = '/home/me/app' WHERE id = ?`, id)
 		}, 2},
+		"a clones folder of the user": {func(t *testing.T, f *vmCaptainFixture, vm *store.Store, id string) {
+			sqlOn(t, vm, `UPDATE projects SET root_path = '/home/me/work/clones/app' WHERE id = ?`, id)
+		}, 2},
+		"a remote in another case": {func(t *testing.T, f *vmCaptainFixture, vm *store.Store, id string) {
+			sqlOn(t, f.hub.Store(), `UPDATE project_repos SET remote_url = 'https://example.com/team/app.git'`)
+			sqlOn(t, vm, `UPDATE project_repos SET remote_url = 'https://example.com/Team/App.git'`)
+		}, 2},
+		"a remote known only in lower case": {func(t *testing.T, f *vmCaptainFixture, vm *store.Store, id string) {
+			sqlOn(t, f.hub.Store(), `UPDATE project_repos SET remote_url = 'https://example.com/team/app.git'`)
+			sqlOn(t, vm, `DELETE FROM project_repos`)
+			sqlOn(t, vm, `UPDATE projects SET repo_identity = 'https://example.com/team/app' WHERE id = ?`, id)
+		}, 2},
+		"a GitHub remote in another case": {func(t *testing.T, f *vmCaptainFixture, vm *store.Store, id string) {
+			sqlOn(t, f.hub.Store(), `UPDATE project_repos SET remote_url = 'https://github.com/team/app.git'`)
+			sqlOn(t, vm, `UPDATE project_repos SET remote_url = 'git@github.com:Team/App.git'`)
+		}, 1},
 		"made since": {func(t *testing.T, f *vmCaptainFixture, vm *store.Store, id string) {
 			sqlOn(t, f.hub.Store(), `UPDATE schema_migrations SET applied_at = 1`)
 		}, 2},
@@ -233,6 +249,7 @@ func TestOldCopiesAreRecognized(t *testing.T) {
 			copyID := f.copyOf(t, f.kirk.HostID).CopyID
 			sqlOn(t, f.hub.Store(), `DELETE FROM project_copies`)
 			sqlOn(t, f.hub.Store(), `UPDATE schema_migrations SET applied_at = ?`, time.Now().Add(time.Hour).UnixNano())
+			sqlOn(t, vm, `UPDATE projects SET root_path = '/home/vm/.glitched-nova/clones/app' WHERE id = ?`, copyID)
 			c.change(t, f, vm, copyID)
 			f.reconnect(t, f.kirk.HostID)
 
@@ -251,6 +268,27 @@ func TestOldCopiesAreRecognized(t *testing.T) {
 				t.Errorf("the VM's own project is %+v, %v", own, err)
 			}
 		})
+	}
+}
+
+// Of two lists that a machine sent before its copy was recorded, both get the hub's ID.
+func TestTwoListsWithAnOldCopy(t *testing.T) {
+	f := newVMCaptainFixture(t, 0)
+	ctx, st := t.Context(), f.hub.Store()
+	c := f.copyOf(t, f.kirk.HostID)
+	sqlOn(t, st, `DELETE FROM project_copies`)
+	sqlOn(t, st, `UPDATE schema_migrations SET applied_at = ?`, time.Now().Add(time.Hour).UnixNano())
+	old := must[protocol.Project](t, "the VM's project")(f.vms[0].Store().GetProject(ctx, c.CopyID))
+	old.RootPath = "/home/vm/.glitched-nova/clones/app"
+	for _, list := range []string{"first", "second"} {
+		there := []protocol.Project{old}
+		if f.hub.RecordOldCopiesForTest(ctx, c.HostID, there); there[0].ID != c.ProjectID {
+			t.Errorf("the %s list names %s, want %s", list, there[0].ID, c.ProjectID)
+		}
+	}
+	second := f.second(t)
+	if err := st.LinkProjectCopy(ctx, store.ProjectCopy{HostID: c.HostID, CopyID: c.CopyID, ProjectID: second}); err == nil {
+		t.Error("a copy is of two projects")
 	}
 }
 

@@ -1422,8 +1422,12 @@ func (s *AppState) ProjectsForHost(hostID string) []protocol.Project {
 			}
 		}
 	}
-	if h, ok := s.HostByID(hostID); ok && isRemote && len(out) == 0 && h.Sandbox != nil {
-		return append(out, h.Sandbox.CachedProjects...) // It sleeps, so the list has none of its.
+	if h, ok := s.HostByID(hostID); ok && isRemote && !slices.ContainsFunc(s.Projects, func(p protocol.Project) bool { return p.HostID == hostID }) && h.Sandbox != nil {
+		for _, kept := range h.Sandbox.CachedProjects { // It sleeps, so the list has none of its own.
+			if !slices.ContainsFunc(out, func(p protocol.Project) bool { return p.ID == kept.ID }) {
+				out = append(out, kept)
+			}
+		}
 	}
 	return out
 }

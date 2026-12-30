@@ -22,6 +22,10 @@ func TestSwapChangesOnlyIDs(t *testing.T) {
 		`{"scopeId":"proj_copy","entityId":"proj_copy","x":1}`:         `{"scopeId":"proj_of_the_hub","entityId":"proj_of_the_hub","x":1}`,
 		`{"projectId":"proj_copy2","targetProjectId":"proj_copy"}`:     `{"projectId":"proj_copy2","targetProjectId":"proj_of_the_hub"}`,
 		`{"text":"proj_copy","content":"proj_copy","l":["proj_copy"]}`: `{"text":"proj_copy","content":"proj_copy","l":["proj_copy"]}`,
+		// Another ID or key that ends in a quote and an ID or a field's name.
+		`{"id":"Move \"proj_copy"}`:              `{"id":"Move \"proj_copy"}`,
+		`{"answers":{"Move \"proj_copy":"x"}}`:   `{"answers":{"Move \"proj_copy":"x"}}`,
+		`{"answers":{"Which \"id":"proj_copy"}}`: `{"answers":{"Which \"id":"proj_copy"}}`,
 	} {
 		if got := string(ids.swap([]byte(msg))); got != want {
 			t.Errorf("%s\nbecame %s", msg, got)
