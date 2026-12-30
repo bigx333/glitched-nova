@@ -251,7 +251,7 @@ func TestPhoneDoubleTapOnSendDoesNotStop(t *testing.T) {
 }
 
 // Stop becomes Send while a finger is on it: the tap does nothing. The next
-// press, as of a screen reader, counts also after a finger that slid off.
+// press without a finger, here a key, counts also after one that slid off.
 func TestPhoneStopThatBecomesSendUnderTheFinger(t *testing.T) {
 	be, st, sh, tt := busyPhone(t, true, "")
 	advanceFrames(tt, time.Second)
@@ -281,9 +281,10 @@ func TestPhoneStopThatBecomesSendUnderTheFinger(t *testing.T) {
 	tt.FingerUp(off)
 	tt.Frame()
 	draft("also run the tests")
-	if err := tt.Click("Send message"); err != nil {
+	if err := tt.Focus("Send message"); err != nil {
 		t.Fatal(err)
 	}
+	tt.Key(0, ui.KeyEnter)
 	tt.Frame()
 	if len(be.sent) != 1 || len(be.stopped) != 0 {
 		t.Fatalf("sent %d, stopped %d", len(be.sent), len(be.stopped))
