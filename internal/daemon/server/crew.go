@@ -956,6 +956,9 @@ func (s *Server) createCrewElsewhere(ctx context.Context, p protocol.LaunchStart
 			unlink()
 			return protocol.Thread{}, err
 		}
+		if !placed && (!isDefinitivePeerRejection(err) || errors.Is(err, hosts.ErrNotSent)) {
+			return protocol.Thread{}, err // Without an answer, this says nothing about the earlier try.
+		}
 		// It may run there all the same. The next collection finds out.
 	}
 	if serr := s.store.CrewLinkStarted(bg, c.ThreadID); serr != nil && err == nil {

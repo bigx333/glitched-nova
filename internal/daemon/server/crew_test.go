@@ -1290,6 +1290,14 @@ func TestAnotherStartLeavesTheCrewLink(t *testing.T) {
 	if err := try(painter.ID, painter.HostID); err == nil || link(painter.ID) != before {
 		t.Errorf("with the machine off: %v; the link was %+v and is %+v", err, before, link(painter.ID))
 	}
+	// The hub restarted during the first start, which isn't settled yet.
+	open := store.CrewLink{ThreadID: "thr_open", HostID: painter.HostID, CaptainID: f.captain.ID, Title: "Open", Starting: true, ByHub: true}
+	if err := f.hub.Store().SaveCrewLink(ctx, open); err != nil {
+		t.Fatal(err)
+	}
+	if err := try(open.ThreadID, painter.HostID); err == nil || !link(open.ThreadID).Starting {
+		t.Errorf("with the machine off: %v; a collection may drop the link of the first start: %+v", err, link(open.ThreadID))
+	}
 	if err := try("thr_never", painter.HostID); err == nil || link("thr_never").ThreadID != "" {
 		t.Errorf("a first start with the machine off: %v; it left %+v", err, link("thr_never"))
 	}
