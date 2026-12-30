@@ -154,7 +154,7 @@ func renderProjectHostPicker(st *state.AppState, s *Shell) {
 		}
 		_, _, _, _, _, curHostID, curProjID = activeComposerConfig(st, s, th)
 		if th == nil && s.DraftHostID != "" {
-			curHostID = st.NormalizeLaunchHostID(s.DraftHostID)
+			curHostID = s.newThreadParams(st).HostID
 		}
 		return curHostID, curProjID, th
 	}
@@ -242,10 +242,7 @@ func renderHostChoices(st *state.AppState, s *Shell, configOf func() (hostID, pr
 				cloudID := state.CloudProviderHostID(sp.ID)
 				renderHostChoicePill(st, curP, s, cloudID, st.HostDisplayName(cloudID), curHostID == cloudID)
 			}
-			for _, h := range st.Hosts {
-				if h.IsLocal || h.Kind == protocol.HostKindLocal || h.Kind == protocol.HostKindSandbox {
-					continue
-				}
+			for _, h := range st.LaunchMachines() {
 				renderHostChoicePill(st, curP, s, h.ID, st.HostDisplayName(h.ID), curHostID == h.ID)
 			}
 		})

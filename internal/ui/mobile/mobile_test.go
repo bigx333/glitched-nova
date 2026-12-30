@@ -536,7 +536,7 @@ func seededAppState(be *mockMobileBackend, hubs *mockMobileHubs) *state.AppState
 	}
 	st.Hosts = []protocol.Host{
 		{ID: "local", Name: "Prod VPS", Kind: protocol.HostKindLocal, Status: protocol.HostStatusOnline, IsLocal: true, Platform: "linux", Arch: "amd64"},
-		{ID: "host-boat-1", Name: "boat-worker", Kind: protocol.HostKindSandbox, Status: protocol.HostStatusOnline, Platform: "linux", Arch: "amd64"},
+		{ID: "host-boat-1", Name: "boat-worker", Kind: protocol.HostKindSandbox, Enabled: true, Status: protocol.HostStatusOnline, Platform: "linux", Arch: "amd64"},
 	}
 	st.Sandboxes = []protocol.SandboxInstance{
 		{ID: "sb-1", ProviderID: protocol.SandboxProviderBoat, HostID: "host-boat-1", Name: "boat-worker", State: "running", Size: "default"},
@@ -1762,7 +1762,7 @@ func TestMobileSandboxHideOrphanCleanupAndExtendedTimeouts(t *testing.T) {
 	hubs := &mockMobileHubs{}
 	st := seededAppState(be, hubs)
 	st.Hosts = append(st.Hosts, protocol.Host{
-		ID: "host-vps-1", Name: "dev-vps", Kind: protocol.HostKindMachine, Status: protocol.HostStatusOnline, Platform: "linux", Arch: "amd64",
+		ID: "host-vps-1", Name: "dev-vps", Kind: protocol.HostKindMachine, Enabled: true, Status: protocol.HostStatusOnline, Platform: "linux", Arch: "amd64",
 	})
 	for i := range st.Hosts {
 		if st.Hosts[i].ID == "host-boat-1" {

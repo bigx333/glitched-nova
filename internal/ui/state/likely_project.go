@@ -18,7 +18,7 @@ func (s *AppState) LaunchHostOf(projectID, hostID string) (string, bool) {
 	has := func(host string) bool {
 		return slices.ContainsFunc(s.ProjectsForHost(host), func(pr protocol.Project) bool { return pr.ID == projectID })
 	}
-	if has(hostID) {
+	if !s.HostDisabled(hostID) && has(hostID) {
 		return hostID, true
 	}
 	own := s.NormalizeLaunchHostID(s.Projects[i].HostID)

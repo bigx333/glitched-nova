@@ -1006,7 +1006,7 @@ func TestNormalizeLaunchHostID(t *testing.T) {
 	st := state.NewAppState(nil)
 	st.Hosts = []protocol.Host{
 		{ID: "local", Name: "This machine", Kind: protocol.HostKindLocal, IsLocal: true},
-		{ID: "host-vps-1", Name: "Prod VPS", Kind: protocol.HostKindMachine},
+		{ID: "host-vps-1", Name: "Prod VPS", Kind: protocol.HostKindMachine, Enabled: true},
 		{
 			ID:      "host-boat-1",
 			Name:    "boat-api",

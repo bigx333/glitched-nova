@@ -1268,7 +1268,7 @@ func TestHomeViewTakesTheProjectOfItsRoute(t *testing.T) {
 			mb := &mockBackend{}
 			st := state.NewAppState(mb)
 			st.Sound.SetMuted(true)
-			st.Hosts = append(st.Hosts, protocol.Host{ID: "box", Name: "workshop", Kind: protocol.HostKindMachine, Status: protocol.HostStatusOnline})
+			st.Hosts = append(st.Hosts, protocol.Host{ID: "box", Name: "workshop", Kind: protocol.HostKindMachine, Enabled: true, Status: protocol.HostStatusOnline})
 			st.Projects = []protocol.Project{{ID: "first", Name: "First", RootPath: "/first"}, {ID: "near", Name: "Near", RootPath: "/near"}, {ID: "far", Name: "Far", HostID: "box", RootPath: "/far"}, {ID: "nowhere", Name: "Nowhere", HostID: "box"}}
 			start := func() { st.Navigate(state.Route{Kind: state.RouteNew, Query: "CAP-42", Project: tc.project}) }
 			if !open {
@@ -3179,7 +3179,7 @@ func TestHomeCloudSandboxHostOptionsAndAutoCreate(t *testing.T) {
 		st.Sound.SetMuted(true)
 		st.Hosts = []protocol.Host{
 			{ID: "local", Name: "This machine", Kind: protocol.HostKindLocal, IsLocal: true},
-			{ID: "host-vps", Name: "Dev VPS", Kind: protocol.HostKindMachine},
+			{ID: "host-vps", Name: "Dev VPS", Kind: protocol.HostKindMachine, Enabled: true},
 		}
 		st.SandboxProviders = []protocol.SandboxProviderInfo{
 			{ID: protocol.SandboxProviderBoat, Name: "boat.dev", Credentials: protocol.SandboxCredentialStatus{Configured: false}},
@@ -3444,7 +3444,7 @@ func TestHomeCloudSandboxHostOptionsAndAutoCreate(t *testing.T) {
 		st.Sound.SetMuted(true)
 		st.Hosts = []protocol.Host{
 			{ID: "local", Name: "This machine", Kind: protocol.HostKindLocal, IsLocal: true},
-			{ID: "host-vps", Name: "Dev VPS", Kind: protocol.HostKindMachine},
+			{ID: "host-vps", Name: "Dev VPS", Kind: protocol.HostKindMachine, Enabled: true},
 			{ID: "host-sb-dead", Name: "hi", Kind: protocol.HostKindSandbox, Status: protocol.HostStatusError},
 		}
 		st.SetProviders([]protocol.ProviderInfo{

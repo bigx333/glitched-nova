@@ -408,6 +408,13 @@ func selectHomeHost(st *state.AppState, cs *composerState, hostID string) {
 	cs.initSignals()
 	norm := cs.launchHost(st, hostID)
 	cs.HostID.Set(norm)
+	if st.HostDisabled(hostID) {
+		where := "Choose where to run this."
+		if norm != "" || !cs.Captain {
+			where = "This now runs on " + st.HostDisplayName(norm) + "."
+		}
+		st.PushToast(state.ToastWarning, st.HostDisplayName(hostID)+" is disabled", where)
+	}
 	if len(cs.LinkedThreads.Peek()) > 0 {
 		cs.LinkedThreads.Update(func(prev []protocol.LinkedThreadRef) []protocol.LinkedThreadRef {
 			return slices.DeleteFunc(slices.Clone(prev), func(r protocol.LinkedThreadRef) bool {
@@ -875,11 +882,8 @@ func renderHomeControlBar(st *state.AppState, cs *composerState, keyPrefix strin
 								}
 							}
 						}
-						for _, h := range st.Hosts {
-							if cs.Captain || h.IsLocal || h.Kind == protocol.HostKindLocal || h.Kind == protocol.HostKindSandbox {
-								continue
-							}
-							machines = append(machines, h)
+						if !cs.Captain {
+							machines = st.LaunchMachines()
 						}
 
 						if len(machines) > 0 {

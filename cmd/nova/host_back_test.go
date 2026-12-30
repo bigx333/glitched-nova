@@ -188,9 +188,10 @@ func TestOpenChatCatchesUpWhenItsHostIsBack(t *testing.T) {
 func TestProjectsOfAMachineTheUserConnected(t *testing.T) {
 	st := state.NewAppState(nil)
 	r := &cdcRefresher{state: st, pending: make(map[string]protocol.HintEvent), wakeCh: make(chan struct{}, 1)}
+	enabled := true
 	list := func(status protocol.HostStatus) (asks bool) {
 		clear(r.pending)
-		r.showHosts(st.AskMachines(), &protocol.HostListResult{Hosts: []protocol.Host{{ID: "hub", IsLocal: true, Status: protocol.HostStatusOnline}, {ID: "b", Status: status}}})
+		r.showHosts(st.AskMachines(), &protocol.HostListResult{Hosts: []protocol.Host{{ID: "hub", IsLocal: true, Status: protocol.HostStatusOnline}, {ID: "b", Enabled: enabled, Status: status}}})
 		_, asks = r.pending[protocol.TableProjects]
 		return asks
 	}
@@ -203,5 +204,10 @@ func TestProjectsOfAMachineTheUserConnected(t *testing.T) {
 	}
 	if list(protocol.HostStatusOnline) {
 		t.Error("asks again without a change")
+	}
+	// The hub no longer lists the projects of a disabled machine.
+	enabled = false
+	if !list(protocol.HostStatusOffline) || list(protocol.HostStatusOffline) {
+		t.Error("doesn't ask once after the user disabled it")
 	}
 }

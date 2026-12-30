@@ -832,7 +832,8 @@ func (s *AppState) IsSandboxProviderConfigured(providerID protocol.SandboxProvid
 // NormalizeLaunchHostID resolves a host selection for thread and captain
 // creation pickers. Individual sandbox instances are never selectable as
 // standalone launch targets (they map to their configured cloud provider or
-// fall back to local), and deleted/unknown host IDs fall back to local ("").
+// fall back to local), and deleted/disabled/unknown host IDs fall back to
+// local ("").
 func (s *AppState) NormalizeLaunchHostID(hostID string) string {
 	trimmed := strings.TrimSpace(hostID)
 	if trimmed == "" || trimmed == "local" {
@@ -851,13 +852,24 @@ func (s *AppState) NormalizeLaunchHostID(hostID string) string {
 	if !ok || h == nil || h.IsLocal || h.Kind == protocol.HostKindLocal {
 		return ""
 	}
-	if h.Kind == protocol.HostKindSandbox {
+	if h.Kind == protocol.HostKindSandbox { // It gets a new one, so the state of this one doesn't count.
 		if h.Sandbox != nil && s.IsSandboxProviderConfigured(h.Sandbox.ProviderID) {
 			return CloudProviderHostID(h.Sandbox.ProviderID)
 		}
 		return ""
 	}
+	if s.HostDisabled(h.ID) {
+		return ""
+	}
 	return h.ID
+}
+
+// LaunchMachines are the user's other machines that new work can run on. The
+// hub's own machine and the sandboxes aren't among them.
+func (s *AppState) LaunchMachines() []protocol.Host {
+	return slices.DeleteFunc(slices.Clone(s.Hosts), func(h protocol.Host) bool {
+		return h.IsLocal || h.Kind == protocol.HostKindLocal || h.Kind == protocol.HostKindSandbox || s.NormalizeLaunchHostID(h.ID) == ""
+	})
 }
 
 // ProjectCloneURL returns a cloneable Git URL of proj, or "".

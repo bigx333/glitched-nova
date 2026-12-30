@@ -3272,6 +3272,8 @@ type cdcRefresher struct {
 	// online has the other machines that were online in the last list of hosts, for
 	// showHosts. The app's state may know of one sooner, as from connecting it.
 	online map[string]bool
+	// disabled has those that the user turned off, whose projects are gone too.
+	disabled map[string]bool
 }
 
 // hintRecord collects the hints that arrive during a hydration.
@@ -3515,19 +3517,26 @@ func (r *cdcRefresher) askAll() {
 }
 
 // showHosts shows the hosts, and asks one again that the hub couldn't reach until
-// now. It may have answered some requests meanwhile.
+// now. It may have answered some requests meanwhile. The projects of one that was
+// just disabled go.
 func (r *cdcRefresher) showHosts(machines state.MachineAsk, res *protocol.HostListResult) {
-	online, back := make(map[string]bool), false
+	online, disabled, back, off := make(map[string]bool), make(map[string]bool), false, false
 	for _, h := range res.Hosts {
 		if !h.IsLocal && h.Status == protocol.HostStatusOnline {
 			online[h.ID] = true
 			back = back || !r.online[h.ID]
 		}
+		if !h.IsLocal && !h.Enabled {
+			disabled[h.ID] = true
+			off = off || !r.disabled[h.ID]
+		}
 	}
-	r.online = online
+	r.online, r.disabled = online, disabled
 	machines.Show(res, nil)
 	if back {
 		r.askAll()
+	} else if off {
+		r.enqueue(protocol.HintEvent{Table: protocol.TableProjects, Op: protocol.HintUpdate})
 	}
 }
 
