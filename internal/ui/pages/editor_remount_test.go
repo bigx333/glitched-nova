@@ -147,3 +147,68 @@ func TestDriveModifiedIndicatorAfterPreviewRoundTrip(t *testing.T) {
 		t.Fatal("Modified indicator missing after Preview -> Edit remount")
 	}
 }
+
+// A comment is about the file one chose, wherever a refresh puts it. If the
+// refresh removes it, the comment isn't sent and stays written.
+func TestPullCommentKeepsItsFile(t *testing.T) {
+	const id, first = "org/nova#7", "internal/ui/pages/pulls.go"
+	file := func(path string) protocol.PullDiffFile {
+		return protocol.PullDiffFile{DiffFile: protocol.DiffFile{Path: path, Status: "modified", Patch: "--- a/" + path + "\n+++ b/" + path + "\n@@ -1,1 +1,2 @@\n package x\n+var y = 1\n"}}
+	}
+	for name, choose := range map[string]string{"the first file": "", "another": "b.go"} {
+		t.Run(name, func(t *testing.T) {
+			bk := newRecordingBackend()
+			st := seedPagesTestStateWithBackend(bk)
+			bk.prDiffFiles = append(bk.prDiffFiles, file("b.go"))
+			pg := newTestPages()
+			tt := ui.NewTester(func() { shell.RootView(st, pg.RouteRenderer()) }, 1440, 1280)
+			click := func(label string) {
+				t.Helper()
+				if err := tt.Click(label); err != nil {
+					t.Fatalf("click %s: %v", label, err)
+				}
+				tt.Frame()
+			}
+			st.Navigate(state.Route{Kind: state.RoutePullDetail, ID: id})
+			tt.Frame()
+			click("Diff (2)")
+			chosen := first
+			if choose != "" {
+				click(choose)
+				chosen = choose
+			}
+			draft := pg.Pulls.Drafts(id).Review
+			refresh := func(files ...protocol.PullDiffFile) {
+				bk.prDiffFiles = files
+				pg.Pulls.FetchDiff(st, st.Pulls[0], true)
+				tt.Frame()
+			}
+
+			draft.Set("Why?")
+			refresh(file("a.go"), file("b.go"), file(first))
+			click("Submit Review")
+			calls := bk.callsFor(protocol.MethodPRComment)
+			if len(calls) != 1 || calls[0].Params.(protocol.PRCommentParams).Path != chosen {
+				t.Fatalf("after a refresh the hub was asked for %+v, want one about %s", calls, chosen)
+			}
+
+			draft.Set("And this?")
+			refresh(file("a.go"))
+			if !tt.HasText("File not changed any more") {
+				t.Errorf("nothing says that the file is gone; texts=%q", tt.Texts())
+			}
+			click("Submit Review")
+			if calls := bk.callsFor(protocol.MethodPRComment); len(calls) != 1 {
+				t.Errorf("a comment about a file that is gone was sent: %+v", calls[1:])
+			}
+			if len(st.Toasts) == 0 || st.Toasts[len(st.Toasts)-1].Title != "Comment not sent" || draft.Peek() != "And this?" {
+				t.Errorf("toasts %+v, draft %q", st.Toasts, draft.Peek())
+			}
+			click("a.go")
+			click("Submit Review")
+			if calls := bk.callsFor(protocol.MethodPRComment); len(calls) != 2 || calls[1].Params.(protocol.PRCommentParams).Path != "a.go" {
+				t.Errorf("about the next file the hub was asked for %+v", calls)
+			}
+		})
+	}
+}
