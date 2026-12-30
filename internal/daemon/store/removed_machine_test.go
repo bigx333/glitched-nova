@@ -68,15 +68,15 @@ func TestOpenReplicasLetsVisualsIn(t *testing.T) {
 	}
 	sb := protocol.SandboxInstance{ID: "sbx", ProviderID: protocol.SandboxProviderBoat, HostID: "host"}
 	machine := protocol.Host{ID: "host", Sandbox: &protocol.HostSandboxMeta{ProviderID: sb.ProviderID, SandboxID: sb.ID}}
-	open := func(since uint64) {
+	open := func(since uint64, want error) {
 		t.Helper()
-		if err := s.OpenReplicas(ctx, sb, since); err != nil {
-			t.Fatal(err)
+		if err := s.OpenReplicas(ctx, sb, since); !errors.Is(err, want) {
+			t.Fatalf("open the copies: %v, want %v", err, want)
 		}
 	}
 	before := s.SandboxRemovals()
 	_ = s.DeleteSandbox(ctx, machine) // It has no record, but is remembered.
-	open(before)
+	open(before, ErrNotFound)
 	if err := save("back"); !errors.Is(err, ErrNotFound) {
 		t.Errorf("a list from before the removal opened the copies: %v", err)
 	}
@@ -84,14 +84,14 @@ func TestOpenReplicasLetsVisualsIn(t *testing.T) {
 	if _, err := s.KeepDeletedMachine(ctx, kept, nil, false); err != nil {
 		t.Fatal(err)
 	}
-	open(s.SandboxRemovals())
+	open(s.SandboxRemovals(), ErrNotFound)
 	if err := save("back"); !errors.Is(err, ErrNotFound) {
 		t.Errorf("the copies of a deleted machine were opened: %v", err)
 	}
 	if err := s.ForgetDeletedMachine(ctx, kept); err != nil {
 		t.Fatal(err)
 	}
-	open(s.SandboxRemovals())
+	open(s.SandboxRemovals(), nil)
 	if err := save("back"); err != nil {
 		t.Error(err)
 	}

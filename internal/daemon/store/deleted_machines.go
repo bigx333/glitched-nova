@@ -91,11 +91,6 @@ func stillKept(ctx context.Context, m protocol.DeletedMachine) func(*sqlite.DB) 
 		m.HostID, m.SandboxID, timeToInt64(m.DeletedAt))
 }
 
-// notKept checks that no deleted machine has its record under hostID.
-func notKept(ctx context.Context, hostID string) func(*sqlite.DB) error {
-	return hasRow(ctx, `SELECT 1 WHERE ? NOT IN (SELECT host_id FROM deleted_machines)`, hostID)
-}
-
 // DeleteKeptChats removes every chat kept from a deleted machine. This and the
 // next return ErrNotFound if m was forgotten meanwhile.
 func (s *Store) DeleteKeptChats(ctx context.Context, m protocol.DeletedMachine) error {
@@ -136,12 +131,9 @@ func (s *Store) closeReplicas(hostID, threadID string) {
 }
 
 // OpenReplicas lets the threads of a sandbox that is back, and their visuals, be
-// copied again. It leaves them closed if the sandbox went after since (see AddSandbox).
+// copied again. Like AddSandbox, it returns ErrNotFound if the sandbox is gone.
 func (s *Store) OpenReplicas(ctx context.Context, sb protocol.SandboxInstance, since uint64) error {
-	return s.WithWriteLock(ctx, func(w *sqlite.DB) error {
-		if err := notKept(ctx, sb.HostID)(w); err != nil || s.removedAfter(sb, since) {
-			return err
-		}
+	return s.lockedIf(ctx, s.notGone(ctx, sb, since), func(*sqlite.DB) error {
 		maps.DeleteFunc(s.closedReplicas, func(k [2]string, _ bool) bool { return k[0] == sb.HostID })
 		maps.DeleteFunc(s.deletedRemote, func(_, host string) bool { return host == sb.HostID })
 		return nil

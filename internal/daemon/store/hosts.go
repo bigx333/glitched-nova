@@ -672,17 +672,17 @@ func (s *Store) SandboxRemovals() uint64 { return s.sandboxRemovals.Load() }
 // since. It returns ErrNotFound if the sandbox was removed after that, or deleted
 // by its provider. With 0, it must never have been removed.
 func (s *Store) AddSandbox(ctx context.Context, sb protocol.SandboxInstance, since uint64) (protocol.SandboxInstance, error) {
-	return s.saveSandbox(ctx, sb, func(w *sqlite.DB) error {
-		if s.removedAfter(sb, since) {
-			return ErrNotFound
-		}
-		return notKept(ctx, sb.HostID)(w)
-	})
+	return s.saveSandbox(ctx, sb, s.notGone(ctx, sb, since))
 }
 
-// removedAfter reports whether sb was removed after since. The caller holds writeMu.
-func (s *Store) removedAfter(sb protocol.SandboxInstance, since uint64) bool {
-	return s.removedSandboxes[[2]string{string(sb.ProviderID), strings.TrimSpace(sb.ID)}] > since
+// notGone checks that sb wasn't removed after since, or deleted by its provider.
+func (s *Store) notGone(ctx context.Context, sb protocol.SandboxInstance, since uint64) func(*sqlite.DB) error {
+	return func(w *sqlite.DB) error {
+		if s.removedSandboxes[[2]string{string(sb.ProviderID), strings.TrimSpace(sb.ID)}] > since {
+			return ErrNotFound
+		}
+		return hasRow(ctx, `SELECT 1 WHERE ? NOT IN (SELECT host_id FROM deleted_machines)`, sb.HostID)(w)
+	}
 }
 
 func (s *Store) saveSandbox(ctx context.Context, sb protocol.SandboxInstance, check func(*sqlite.DB) error) (protocol.SandboxInstance, error) {
