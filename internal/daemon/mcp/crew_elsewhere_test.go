@@ -44,8 +44,8 @@ func TestMessageAgentReachesCaptainElsewhere(t *testing.T) {
 		!strings.Contains(string(waiting[1].Payload), `"reportId":"`+id+`"`) || !strings.Contains(string(waiting[2].Payload), `"settles":["`+id+`"]`) {
 		t.Fatalf("waiting for the hub = %+v, %v", waiting, err)
 	}
-	if res, _ = h.callTool("message_agent", map[string]any{"text": "Red it is", "settles": []string{"msg:1"}}); !res.IsError {
-		t.Error("an ID that isn't a question's was taken")
+	if _, rpc = h.callTool("message_agent", map[string]any{"text": "Red it is", "settles": []string{"msg:1"}}); rpc.Error == nil || !strings.Contains(rpc.Error.Message, "reportId") {
+		t.Errorf("an ID that isn't a question's gives %+v", rpc.Error)
 	}
 	res, _ = h.callTool("message_agent", map[string]any{"to": "thr_other", "text": "Psst"})
 	if !res.IsError {
