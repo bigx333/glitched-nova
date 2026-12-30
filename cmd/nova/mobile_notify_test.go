@@ -128,7 +128,7 @@ func TestPhoneNotificationOpensItsThread(t *testing.T) {
 		t.Fatalf("%s opened %q", id, sh.ActiveThreadID)
 	}
 	st.ActiveHub.ID = "hub-2"
-	if applyMobileDeepLink(id, st, sh); sh.ActiveThreadID != "" || sh.ActiveTab != mobile.TabMachines || len(st.Toasts) != 1 {
+	if applyMobileDeepLink(id, st, sh); sh.ActiveThreadID != "" || sh.ActiveTab != mobile.TabMore || sh.Page != (mobile.PageRef{Key: "settings/devices"}) || len(st.Toasts) != 1 {
 		t.Fatalf("on another hub: thread %q, tab %d, toasts %+v", sh.ActiveThreadID, sh.ActiveTab, st.Toasts)
 	}
 }

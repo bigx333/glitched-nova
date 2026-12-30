@@ -344,7 +344,7 @@ func (s *Server) registerDefaultTools() {
 
 	s.registerTool(
 		"crew_read",
-		"Read recent messages and current live status of a crew/child thread owned by the current Captain/thread.",
+		"Read recent messages and current live status of a crew/child thread owned by the current Captain/thread. `unreadNews` has its reports and results that you haven't read yet; they won't come to you again.",
 		objSchema(map[string]any{
 			"thread_id": strSchema("Target crew thread ID."),
 			"threadId":  strSchema("Alias for thread_id."),
@@ -357,7 +357,7 @@ func (s *Server) registerDefaultTools() {
 
 	s.registerTool(
 		"crew_wait",
-		"Wait until specified crew thread(s) (or all crew threads if omitted) settle or need attention, returning final status and latest assistant message.",
+		"Wait until specified crew thread(s) (or all crew threads if omitted) settle, report or need attention, returning final status, latest assistant message and, in `unreadNews`, their reports and results that you haven't read yet; those won't come to you again.",
 		objSchema(map[string]any{
 			"thread_ids":      strArraySchema("Crew thread IDs to wait on. Omit to wait on all crew/child threads under the current Captain/thread."),
 			"threadIds":       strArraySchema("Alias for thread_ids."),
@@ -1684,6 +1684,8 @@ func (s *Server) handleCrewMessage(ctx context.Context, raw json.RawMessage) (an
 }
 
 type crewReadResponse struct {
+	News []protocol.CrewNews `json:"unreadNews,omitempty"` // First, so that a long chat doesn't cut it off.
+
 	Thread   crewThreadSummary         `json:"thread"`
 	Messages []protocol.Message        `json:"messages"`
 	Requests []protocol.RuntimeRequest `json:"requests,omitempty"`
@@ -1742,6 +1744,7 @@ func (s *Server) handleCrewRead(ctx context.Context, raw json.RawMessage) (any, 
 		highSeq = msgRes.HighSeq
 	}
 	return crewReadResponse{
+		News:     s.unreadNews(ctx, time.Time{}, targetID),
 		Thread:   summarizeCrewThread(*target),
 		Messages: msgs,
 		Requests: reqs,
@@ -1761,6 +1764,8 @@ type crewWaitEntry struct {
 }
 
 type crewWaitResponse struct {
+	News []protocol.CrewNews `json:"unreadNews,omitempty"`
+
 	TimedOut  bool            `json:"timedOut"`
 	ElapsedMs int64           `json:"elapsedMs"`
 	Threads   []crewWaitEntry `json:"threads"`
@@ -1845,24 +1850,40 @@ func (s *Server) handleCrewWait(ctx context.Context, raw json.RawMessage) (any, 
 	deadline := startedAt.Add(time.Duration(timeoutSec) * time.Second)
 	timedOut := false
 	snapshots := make([]*protocol.Thread, len(targetIDs))
+	waited := map[string]bool{}
+	polls := 0 // for news alone, which the hub gets from other machines each second
+	var news []protocol.CrewNews
 
 	for {
 		allDone := true
 		anyDone := false
+		// A thread that has reported or asked is done, even if its run goes on.
+		told := map[string]bool{}
+		urgent := false // Then the others can wait.
+		news = s.unreadNews(ctx, deadline, targetIDs...)
+		for _, n := range news {
+			urgent = urgent || n.State == "needs_you" || n.State == "failed"
+			told[n.ThreadID] = told[n.ThreadID] || n.State == "final"
+		}
+		silent := false // One has ended just now, and its news may still be on its way.
 		for i, id := range targetIDs {
 			th, err := s.client.ThreadGet(ctx, id)
 			if err != nil {
 				return nil, err
 			}
 			snapshots[i] = th
-			if isCrewThreadRunning(th) {
+			if isCrewThreadRunning(th) && !told[id] {
 				allDone = false
+				waited[id] = true
 			} else {
 				anyDone = true
+				silent = silent || waited[id] && !told[id]
 			}
 		}
-		if (waitAll && allDone) || (!waitAll && anyDone) {
-			break
+		if urgent || (waitAll && allDone) || (!waitAll && anyDone) {
+			if polls++; urgent || !silent || polls > 20 {
+				break
+			}
 		}
 		remaining := time.Until(deadline)
 		if remaining <= 0 {
@@ -1912,6 +1933,7 @@ func (s *Server) handleCrewWait(ctx context.Context, raw json.RawMessage) (any, 
 	}
 
 	return crewWaitResponse{
+		News:      news,
 		TimedOut:  timedOut,
 		ElapsedMs: time.Since(startedAt).Milliseconds(),
 		Threads:   entries,

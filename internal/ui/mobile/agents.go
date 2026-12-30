@@ -544,9 +544,7 @@ func renderNewCaptainSheet(st *state.AppState, s *Shell) {
 							Button("mobile-cap-setup-btn", ButtonSpec{Variant: ButtonSecondary, Label: "Set up a sandbox"}).OnClick(func() {
 								s.NewCaptainSheetOpen = false
 								s.newCaptainSheetSig.Set(false)
-								s.ActiveTab = TabMachines
-								s.activeTabSig.Set(TabMachines)
-								s.touch()
+								s.OpenMachines()
 							})
 						})
 					})

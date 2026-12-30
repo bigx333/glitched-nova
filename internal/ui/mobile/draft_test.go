@@ -76,7 +76,7 @@ func TestPhoneKeepsDraftsPerHub(t *testing.T) {
 	visit := func(hub state.HubProfileView) {
 		st.ResetForHubSwitch()
 		st.ActiveHub, st.Threads = hub, threads
-		sh.ActiveThreadID, sh.LastThreadID, sh.ComposingNew, sh.ActiveTab = "", "", false, TabMachines
+		sh.ActiveThreadID, sh.LastThreadID, sh.ComposingNew, sh.ActiveTab = "", "", false, TabMore
 		st.Touch(state.DomainThreads, state.DomainData, state.DomainConnection)
 	}
 	typeDraft(tt, sh, "For the VPS")

@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"glitched-nova/internal/sandboxgithub"
 )
 
 // Person is who a commit is by.
@@ -65,7 +67,10 @@ func (r *Runner) identityArgs(ctx context.Context, dir string, by Person) []stri
 func (r *Runner) signingArgs(ctx context.Context, dir string) (settings []string, flag string, err error) {
 	own := func(key string) string {
 		for _, scope := range []string{"--global", "--system"} {
-			if v, err := r.RunText(ctx, dir, PriorityInteractive, nil, "config", scope, "--includes", "--get", key); err == nil && strings.TrimSpace(v) != "" {
+			out, err := r.RunText(ctx, dir, PriorityInteractive, nil, "config", scope, "--includes", "--show-origin", "--get", key)
+			origin, v, _ := strings.Cut(out, "\t")
+			// The hub's address in a sandbox says nothing of a key there.
+			if err == nil && strings.TrimSpace(v) != "" && !sandboxgithub.IsIdentity(origin) {
 				return strings.TrimSpace(v)
 			}
 		}

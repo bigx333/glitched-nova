@@ -114,15 +114,7 @@ func threadMenuRows(st *state.AppState, s *Shell, th protocol.Thread) []threadMe
 	id, run := th.ID, phoneRunCall(st)
 	captain := th.Kind == protocol.ThreadKindCaptain
 	// gone leaves the chat of a thread that went away.
-	gone := func() {
-		if s.ActiveThreadID == id {
-			s.ActiveThreadID = ""
-		}
-		if s.LastThreadID == id {
-			s.LastThreadID = ""
-		}
-		s.touch()
-	}
+	gone := func() { s.leaveThread(st, id, captain) }
 	pl := st.PendingLaunch(id)
 	var rows []threadMenuRow
 	if pl != nil || state.IsPendingLaunchID(id) {
