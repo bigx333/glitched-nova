@@ -51,6 +51,8 @@ type GitHubAgreed struct {
 	Body   string   `json:"body"`
 	State  string   `json:"state"` // open, completed or not_planned
 	Labels []string `json:"labels,omitempty"`
+	// Trying is what a change that wasn't answered would have made of it.
+	Trying *GitHubAgreed `json:"trying,omitempty"`
 }
 
 // GitHubIssueLink ties an issue to the one in a repository on GitHub.
@@ -59,12 +61,14 @@ type GitHubIssueLink struct {
 	RepoID  int64
 	Number  int // 0 until GitHub has answered
 	URL     string
-	Author  string // the GitHub login, for an issue that was made there
+	Author  string // the GitHub login that made it, or tried to
 	Marker  string // in the text of an issue that was made here
 	TriedAt time.Time
 	Agreed  GitHubAgreed
 	Gone    bool // deleted or moved away on GitHub, so it is left alone
-	Problem string
+	// CommentsDue means that the comments from before the link aren't read yet.
+	CommentsDue bool
+	Problem     string
 }
 
 // GitHubCommentLink ties a comment to the one on GitHub.
@@ -74,6 +78,7 @@ type GitHubCommentLink struct {
 	RepoID    int64
 	GitHubID  int64 // 0 until GitHub has answered
 	URL       string
+	Author    string // the GitHub login that wrote it, or tried to
 	Marker    string
 	TriedAt   time.Time
 	Agreed    string // the text on GitHub
@@ -191,12 +196,12 @@ func (s *Store) SaveGitHubProgress(ctx context.Context, g GitHubSync) error {
 	return err
 }
 
-const githubIssueLinkCols = `issue_id, repo_id, number, url, author, marker, tried_at, agreed_json, gone, problem`
+const githubIssueLinkCols = `issue_id, repo_id, number, url, author, marker, tried_at, agreed_json, gone, comments_due, problem`
 
 func scanGitHubIssueLink(r []any) (GitHubIssueLink, error) {
 	l := GitHubIssueLink{
 		IssueID: asString(r[0]), RepoID: asInt64(r[1]), Number: asInt(r[2]), URL: asString(r[3]), Author: asString(r[4]),
-		Marker: asString(r[5]), TriedAt: asTime(r[6]), Gone: asBool(r[8]), Problem: asString(r[9]),
+		Marker: asString(r[5]), TriedAt: asTime(r[6]), Gone: asBool(r[8]), CommentsDue: asBool(r[9]), Problem: asString(r[10]),
 	}
 	return l, json.Unmarshal([]byte(asString(r[7])), &l.Agreed)
 }
@@ -225,10 +230,10 @@ func saveGitHubIssueLink(l GitHubIssueLink) (sqlite.Statement, error) {
 	}
 	agreed, err := json.Marshal(l.Agreed)
 	return sqlite.Statement{
-		SQL: `INSERT INTO github_issue_links (` + githubIssueLinkCols + `) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		SQL: `INSERT INTO github_issue_links (` + githubIssueLinkCols + `) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT(issue_id, repo_id) DO UPDATE SET number = excluded.number, url = excluded.url, author = excluded.author,
-				marker = excluded.marker, tried_at = excluded.tried_at, agreed_json = excluded.agreed_json, gone = excluded.gone, problem = excluded.problem`,
-		Args: []any{l.IssueID, l.RepoID, l.Number, l.URL, l.Author, l.Marker, timeToInt64(l.TriedAt), string(agreed), boolToInt(l.Gone), l.Problem},
+				marker = excluded.marker, tried_at = excluded.tried_at, agreed_json = excluded.agreed_json, gone = excluded.gone, comments_due = excluded.comments_due, problem = excluded.problem`,
+		Args: []any{l.IssueID, l.RepoID, l.Number, l.URL, l.Author, l.Marker, timeToInt64(l.TriedAt), string(agreed), boolToInt(l.Gone), boolToInt(l.CommentsDue), l.Problem},
 	}, err
 }
 
@@ -243,12 +248,12 @@ func (s *Store) SaveGitHubIssueLink(ctx context.Context, l GitHubIssueLink) erro
 	return err
 }
 
-const githubCommentLinkCols = `comment_id, issue_id, repo_id, github_id, url, marker, tried_at, agreed_body, only_here, problem`
+const githubCommentLinkCols = `comment_id, issue_id, repo_id, github_id, url, author, marker, tried_at, agreed_body, only_here, problem`
 
 // GitHubCommentLinks returns the links of an issue's comments to those in a
-// repository.
+// repository, and those of comments that never go out.
 func (s *Store) GitHubCommentLinks(ctx context.Context, repoID int64, issueID string) ([]GitHubCommentLink, error) {
-	rows, err := s.readQuery(ctx, `SELECT `+githubCommentLinkCols+` FROM github_comment_links WHERE issue_id = ? AND repo_id = ? ORDER BY github_id, comment_id`, issueID, repoID)
+	rows, err := s.readQuery(ctx, `SELECT `+githubCommentLinkCols+` FROM github_comment_links WHERE issue_id = ? AND (repo_id = ? OR only_here = 1) ORDER BY github_id, comment_id`, issueID, repoID)
 	if err != nil {
 		return nil, err
 	}
@@ -256,7 +261,7 @@ func (s *Store) GitHubCommentLinks(ctx context.Context, repoID int64, issueID st
 	for _, r := range rows.Values {
 		out = append(out, GitHubCommentLink{
 			CommentID: asString(r[0]), IssueID: asString(r[1]), RepoID: asInt64(r[2]), GitHubID: asInt64(r[3]), URL: asString(r[4]),
-			Marker: asString(r[5]), TriedAt: asTime(r[6]), Agreed: asString(r[7]), OnlyHere: asBool(r[8]), Problem: asString(r[9]),
+			Author: asString(r[5]), Marker: asString(r[6]), TriedAt: asTime(r[7]), Agreed: asString(r[8]), OnlyHere: asBool(r[9]), Problem: asString(r[10]),
 		})
 	}
 	return out, nil
@@ -267,10 +272,10 @@ func saveGitHubCommentLink(l GitHubCommentLink) (sqlite.Statement, error) {
 		return sqlite.Statement{}, errors.New("a GitHub comment link needs a comment, an issue and a repository")
 	}
 	return sqlite.Statement{
-		SQL: `INSERT INTO github_comment_links (` + githubCommentLinkCols + `) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-			ON CONFLICT(comment_id, repo_id) DO UPDATE SET github_id = excluded.github_id, url = excluded.url,
+		SQL: `INSERT INTO github_comment_links (` + githubCommentLinkCols + `) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT(comment_id, repo_id) DO UPDATE SET github_id = excluded.github_id, url = excluded.url, author = excluded.author,
 				marker = excluded.marker, tried_at = excluded.tried_at, agreed_body = excluded.agreed_body, only_here = excluded.only_here, problem = excluded.problem`,
-		Args: []any{l.CommentID, l.IssueID, l.RepoID, l.GitHubID, l.URL, l.Marker, timeToInt64(l.TriedAt), l.Agreed, boolToInt(l.OnlyHere), l.Problem},
+		Args: []any{l.CommentID, l.IssueID, l.RepoID, l.GitHubID, l.URL, l.Author, l.Marker, timeToInt64(l.TriedAt), l.Agreed, boolToInt(l.OnlyHere), l.Problem},
 	}, nil
 }
 

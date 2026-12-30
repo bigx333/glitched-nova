@@ -1292,6 +1292,7 @@ var schemaMigrations = []Migration{
 				tried_at INTEGER NOT NULL DEFAULT 0,
 				agreed_json TEXT NOT NULL DEFAULT '{}',
 				gone INTEGER NOT NULL DEFAULT 0,
+				comments_due INTEGER NOT NULL DEFAULT 0,
 				problem TEXT NOT NULL DEFAULT '',
 				PRIMARY KEY (issue_id, repo_id)
 			)`,
@@ -1302,6 +1303,7 @@ var schemaMigrations = []Migration{
 				repo_id INTEGER NOT NULL,
 				github_id INTEGER NOT NULL DEFAULT 0,
 				url TEXT NOT NULL DEFAULT '',
+				author TEXT NOT NULL DEFAULT '',
 				marker TEXT NOT NULL DEFAULT '',
 				tried_at INTEGER NOT NULL DEFAULT 0,
 				agreed_body TEXT NOT NULL DEFAULT '',

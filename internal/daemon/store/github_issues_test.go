@@ -100,7 +100,7 @@ func TestGitHubLinksOutliveTheirIssue(t *testing.T) {
 	if err := s.SaveGitHubIssueLink(ctx, GitHubIssueLink{IssueID: ids[1], RepoID: 7}); err != nil {
 		t.Fatal(err)
 	}
-	link.Number, link.URL, link.Problem = 3, "u", "p"
+	link.Number, link.URL, link.Problem, link.CommentsDue = 3, "u", "p", true
 	link.Agreed = GitHubAgreed{Title: "t", Body: "@a", State: "open", Labels: []string{"bug"}}
 	if err := s.SaveGitHubIssueLink(ctx, link); err != nil {
 		t.Fatal(err)
