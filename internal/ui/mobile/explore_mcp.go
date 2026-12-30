@@ -11,6 +11,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/redact"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
 )
@@ -68,13 +69,6 @@ func mcpServerRow(srv protocol.MCPServer) ui.Element {
 
 func mcpStatus(srv protocol.MCPServer) string { return nonEmpty(srv.Status, "disconnected") }
 
-func mcpAddress(srv protocol.MCPServer) string {
-	if srv.Command != "" {
-		return strings.TrimSpace(srv.Command + " " + strings.Join(srv.Args, " "))
-	}
-	return srv.URL
-}
-
 func renderMCPServer(st *state.AppState, s *Shell, id string) {
 	exploreScroll(st, s, "mobile-mcp-server", func() {
 		ui.Dynamic(func() {
@@ -97,7 +91,7 @@ func renderMCPServer(st *state.AppState, s *Shell, id string) {
 			Group(func() {
 				factRow("Status", mcpStatus(srv))
 				factRow("Transport", string(srv.Transport))
-				if at := mcpAddress(srv); at != "" {
+				if at := redact.MCPAddress(srv); at != "" {
 					title := "URL"
 					if srv.Command != "" {
 						title = "Command"

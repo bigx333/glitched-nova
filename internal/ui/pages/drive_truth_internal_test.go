@@ -236,3 +236,14 @@ func TestMCPDraftIsKeptWhileItIsTyped(t *testing.T) {
 		t.Fatalf("another hub's form has %q", got)
 	}
 }
+
+// A server's command is shown without its keys, and keeps them.
+func TestMCPServerIsShownWithoutKeys(t *testing.T) {
+	st, _, tt := newHookEnv(t, &hookBackend{})
+	st.MCPServers = []protocol.MCPServer{{ID: "s", Name: "Docs", Command: "npx", Args: []string{"docs-mcp", "--api-key", "fake-secret-key"}}}
+	st.Navigate(state.Route{Kind: state.RouteDrive, Section: "mcp"})
+	frames(tt)
+	if !tt.HasText("npx docs-mcp --api-key [api-key]") || st.MCPServers[0].Args[2] != "fake-secret-key" {
+		t.Fatalf("%q; the server has %q", tt.Texts(), st.MCPServers[0].Args)
+	}
+}
