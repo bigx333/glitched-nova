@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
@@ -209,14 +210,17 @@ func TestPhoneLinkedPageSaysWhatItLacks(t *testing.T) {
 	st.Pulls, st.Issues, st.IssueStates = nil, nil, nil
 	*st.ProjectPullsSync("proj-1") = state.ProjectPullsSync{}
 	const none, noIssue = "No pull requests linked to this thread.", "No issues linked to this thread."
+	st.AttachWindow(&mygo.Window{}) // load in the background, where it stays
 	sh.openPage(linkedPage, "th-1")
 	advanceFrames(tt, 300*time.Millisecond)
 	wantTexts(t, tt, "Loading pull requests…", "The issues aren't here yet. Pull down to load them.")
 	wantNoTexts(t, tt, none, noIssue)
-	close(hub.gate)
 	hub.mu.Lock()
 	hub.gate = nil
 	hub.mu.Unlock()
+	st.AttachWindow(nil) // from here on, answers apply at once
+	*st.ProjectPullsSync("proj-1") = state.ProjectPullsSync{}
+	st.Touch(state.DomainData)
 	advanceFrames(tt, 500*time.Millisecond)
 	wantTexts(t, tt, "Paste an image")
 
