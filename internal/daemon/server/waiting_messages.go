@@ -296,7 +296,7 @@ const (
 // its machine not be reached, and whether that may pass.
 func (s *Server) whyNotDelivered(ctx context.Context, err error, sent bool) (reason string, temporary bool) {
 	var refused *protocol.RPCError
-	if errors.Is(err, errMayNoLonger) {
+	if errors.Is(err, errSenderGone) {
 		return err.Error(), false
 	}
 	if sent {
@@ -383,10 +383,8 @@ func (s *Server) waitingSent(hostID string) {
 
 // failSend is failWaiting for a send. An agent's message fails alone.
 func (s *Server) failSend(ctx context.Context, m *store.WaitingMessage, reason string) error {
-	if m.Agent != nil && m.Agent.Notice && reason != notAnswered {
+	if m.Agent != nil {
 		defer s.waitingChanged(ctx, m.HostID, m.Params.ThreadID)
-		return s.store.DeleteWaitingMessage(ctx, m.Params.CommandID) // The sender is archived, or gone.
-	} else if m.Agent != nil {
 		return s.store.FailAgentMessage(ctx, m.Params.CommandID, reason)
 	}
 	return s.failWaiting(ctx, m.HostID, m.Params.ThreadID, reason)

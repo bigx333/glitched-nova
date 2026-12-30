@@ -23,7 +23,8 @@ type WaitingMessage struct {
 // sender is told and it waits no longer.
 type AgentMessage struct {
 	protocol.ThreadNotifyParams
-	Notice bool `json:"notice,omitempty"` // Nova's own to a sender, which stays if it fails
+	Crew   string `json:"crew,omitempty"`   // the Captain, if both are its crew or itself
+	Notice bool   `json:"notice,omitempty"` // Nova's own to a sender, which stays if it fails
 }
 
 type waitingParams struct {
@@ -44,8 +45,8 @@ func retryWaiting(hostID, threadID string) sqlite.Statement {
 	}
 }
 
-// AddWaitingMessage keeps m, unless it is kept already, and retries its thread.
-// An agent's message doesn't retry what the machine refused of the user.
+// AddWaitingMessage keeps m, unless it is kept already. One of the user has
+// those that failed before it wait again.
 func (s *Store) AddWaitingMessage(ctx context.Context, m WaitingMessage) error {
 	params, err := json.Marshal(waitingParams{m.Params, m.Agent})
 	if err != nil {
@@ -55,15 +56,14 @@ func (s *Store) AddWaitingMessage(ctx context.Context, m WaitingMessage) error {
 	if err != nil {
 		return err
 	}
-	retried := m.Params.ThreadID
-	if m.Agent != nil {
-		retried = ""
-	}
-	_, err = s.WriteTx(ctx, []sqlite.Statement{
+	stmts := []sqlite.Statement{
 		{SQL: `INSERT OR IGNORE INTO waiting_messages (id, thread_id, host_id, params_json, shown_json) VALUES (?, ?, ?, ?, ?)`,
 			Args: []any{m.Params.CommandID, m.Params.ThreadID, m.HostID, string(params), string(shown)}},
-		retryWaiting(m.HostID, retried),
-	})
+	}
+	if m.Agent == nil {
+		stmts = append(stmts, retryWaiting(m.HostID, m.Params.ThreadID))
+	}
+	_, err = s.WriteTx(ctx, stmts)
 	return err
 }
 

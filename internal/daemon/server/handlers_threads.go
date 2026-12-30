@@ -1940,9 +1940,6 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 				return nil, err
 			}
 			s.takeRemoteThread(&remote, hostID)
-			if err := s.store.UpsertRemoteThreadReplicaMeta(ctx, hostID, remote); err != nil {
-				return nil, err
-			}
 			if link, err := s.store.CrewLink(ctx, p.ID); err == nil {
 				if err := s.store.DescribeCrewLink(ctx, p.ID, link.Title, p.Value); err != nil {
 					return nil, err

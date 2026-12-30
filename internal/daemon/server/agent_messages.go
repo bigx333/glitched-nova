@@ -20,7 +20,7 @@ import (
 // messages. Its sender may be asleep itself by the time it is delivered. So one
 // that can't be doesn't stay for the user to look at: the sender is told.
 
-var errMayNoLonger = errors.New("The sender may no longer write to this thread.")
+var errSenderGone = errors.New("The sender was deleted, or the thread left the crew.")
 
 // notifyOrKeep sends an agent's message to a thread on hostID, or keeps it if
 // that is a sandbox that sleeps or can't be reached.
@@ -68,6 +68,7 @@ func (s *Server) sendAgentMessage(ctx context.Context, m *store.WaitingMessage) 
 // keepAgentMessage keeps m, unless the same one from the same sender waits.
 func (s *Server) keepAgentMessage(ctx context.Context, m store.WaitingMessage) (res protocol.ThreadNotifyResult, err error) {
 	ctx = context.WithoutCancel(ctx)
+	m.Agent.Crew = s.sharedCrew(ctx, m.Agent.FromThreadID, m.Params.ThreadID)
 	m.Shown = protocol.QueuedMessage{ID: m.Params.CommandID, ThreadID: m.Params.ThreadID, Mode: protocol.QueuedMessageModeWaiting, CreatedAt: time.Now().UTC(),
 		Text: "From " + cmp.Or(m.Agent.FromTitle, m.Agent.FromThreadID, "an agent") + ": " + m.Agent.Summary}
 	unlock, err := s.engine.LockThread(ctx, m.Params.ThreadID)
@@ -80,25 +81,24 @@ func (s *Server) keepAgentMessage(ctx context.Context, m store.WaitingMessage) (
 	}); i >= 0 {
 		m = waiting[i]
 	} else if err == nil {
-		if err = s.store.AddWaitingMessage(ctx, m); err == nil {
-			s.waiting.mu.Lock()
-			s.waiting.wakes[m.HostID] = 0
-			s.waiting.mu.Unlock()
-		}
+		s.waiting.mu.Lock()
+		s.waiting.wakes[m.HostID] = 0
+		s.waiting.mu.Unlock()
+		err = s.store.AddWaitingMessage(ctx, m)
 	}
 	unlock()
 	if err != nil {
 		return res, err
 	}
-	_ = s.retryWaiting(ctx, m.HostID, "")
+	s.waitingChanged(ctx, m.HostID, m.Params.ThreadID)
+	s.deliverWaiting(m.HostID)
 	res.Item = protocol.TurnItem{ID: m.Shown.ID, ThreadID: m.Shown.ThreadID, Kind: protocol.TurnItemKindNotification, CreatedAt: m.Shown.CreatedAt,
 		Title: "Kept until " + s.machineName(ctx, m.HostID) + " is awake. Don't send it again: you are told if it can't be delivered."}
 	res.Result.Queued = &m.Shown
 	return res, nil
 }
 
-// placeForWaiting holds a place for the machine of an agent's message, which
-// the limit on crew VMs applies to, until done is called.
+// placeForWaiting holds an agent's message to the limit on crew VMs until done.
 func (s *Server) placeForWaiting(ctx context.Context, m *store.WaitingMessage) (done func(), limited bool, err error) {
 	if m.Agent == nil {
 		return func() {}, false, nil
@@ -110,36 +110,38 @@ func (s *Server) placeForWaiting(ctx context.Context, m *store.WaitingMessage) (
 	s.waiting.mu.Lock()
 	s.waiting.wakes[m.HostID]-- // That was no try.
 	s.waiting.mu.Unlock()
-	defer s.waitingChanged(ctx, m.HostID, m.Params.ThreadID)
-	return nil, true, s.store.FailAgentMessage(ctx, m.Params.CommandID, refused.Message+whenOnline)
+	return nil, true, s.failSend(ctx, m, refused.Message+whenOnline)
 }
 
-// sendKeptAgentMessage sends m if its sender still may.
+// sendKeptAgentMessage sends m, unless its sender or the crew is gone.
 func (s *Server) sendKeptAgentMessage(ctx context.Context, m *store.WaitingMessage) error {
-	if !m.Agent.Notice && !s.mayStillSend(ctx, m.Agent.FromThreadID, m.Params.ThreadID) {
-		return errMayNoLonger
+	if !m.Agent.Notice && !s.mayStillSend(ctx, m.Agent) {
+		return errSenderGone
 	}
 	_, err := s.sendAgentMessage(ctx, m)
 	return err
 }
 
-func (s *Server) mayStillSend(ctx context.Context, from, to string) bool {
-	if from == "" {
-		return true // The user's own tools. Agents have a thread.
+// mayStillSend reports whether the hub's own records have the sender of m, and
+// the thread in the crew that it was in. The right to send was checked before.
+func (s *Server) mayStillSend(ctx context.Context, m *store.AgentMessage) bool {
+	if _, err := s.store.GetThread(ctx, m.FromThreadID); m.FromThreadID != "" && errors.Is(err, store.ErrNotFound) {
+		if hostID, err := s.threadOnRecord(ctx, m.FromThreadID); err == nil && hostID == "" {
+			return false
+		}
 	}
-	if own, err := s.store.GetThread(ctx, from); err == nil && !s.isRemoteHost(own.HostID) {
-		return s.mayReport(withAgentThread(withRPCScope(ctx, protocol.ScopeAgent), from), to) == nil
+	link, err := s.store.CrewLink(ctx, m.ThreadID)
+	return m.Crew == "" || err != nil && !errors.Is(err, store.ErrNotFound) || link.CaptainID == m.Crew && !link.Leaving
+}
+
+// sharedCrew returns the Captain that both threads work for, if there is one.
+func (s *Server) sharedCrew(ctx context.Context, from, to string) string {
+	link, _ := s.store.CrewLink(ctx, to)
+	own, _ := s.store.GetThread(ctx, from)
+	if other, _ := s.store.CrewLink(ctx, from); slices.Contains([]string{from, own.CaptainID, other.CaptainID}, link.CaptainID) {
+		return link.CaptainID
 	}
-	captainID := from // As in answerSandbox: only a Captain on record, and its crew.
-	if link, err := s.store.CrewLink(ctx, from); err == nil && !link.Leaving {
-		captainID = link.CaptainID
-	} else if _, err := s.store.RemoteCaptain(ctx, from); err != nil {
-		return false
-	} else if th, ok, err := s.store.GetRemoteThreadReplica(ctx, from); err != nil || ok && th.Archived {
-		return false
-	}
-	link, err := s.store.CrewLink(ctx, to)
-	return err == nil && link.CaptainID == captainID && !link.Leaving
+	return ""
 }
 
 // tellSenders tells the senders of the messages to hostID that failed. Each is

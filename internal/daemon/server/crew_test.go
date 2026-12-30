@@ -509,17 +509,23 @@ func TestCrewVMLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.waitTold(t, "not delivered", "may run 2", "wake up later")
-	// What Nova has to say to its thread waits until the VM runs again.
+	// What Nova has to say to its thread waits until the VM runs again. An older
+	// message of the user that failed doesn't take it there.
+	if err := f.hub.Store().AddWaitingMessage(t.Context(), store.WaitingMessage{HostID: sleeper.HostID, Params: protocol.MessageSendParams{ThreadID: sleeper.ID, CommandID: "mine", Text: "mine"},
+		Shown: protocol.QueuedMessage{ID: "mine", ThreadID: sleeper.ID, Text: "mine"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.hub.Store().FailWaitingMessages(t.Context(), sleeper.HostID, "", "not reached"); err != nil {
+		t.Fatal(err)
+	}
 	if err := f.hub.Store().AddWaitingMessage(t.Context(), store.WaitingMessage{HostID: sleeper.HostID, Params: protocol.MessageSendParams{ThreadID: sleeper.ID, CommandID: "notice:x"},
 		Agent: &store.AgentMessage{ThreadNotifyParams: protocol.ThreadNotifyParams{ThreadID: sleeper.ID, FromTitle: "Nova", Summary: "It was not delivered"}, Notice: true}, Shown: protocol.QueuedMessage{ID: "notice:x", ThreadID: sleeper.ID}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.app.Call(t.Context(), protocol.MethodMessageQueueNow, protocol.MessageQueueItemParams{ThreadID: sleeper.ID, ItemID: "notice:x"}, nil); err != nil {
-		t.Fatal(err)
-	}
+	f.hub.DeliverWaiting(sleeper.HostID)
 	eventually(t, 10*time.Second, func() bool {
 		waiting, err := f.hub.Store().WaitingMessages(t.Context(), sleeper.ID)
-		return err == nil && len(waiting) == 1 && strings.Contains(waiting[0].Shown.Error, "may run 2")
+		return err == nil && len(waiting) == 2 && waiting[0].Shown.Error == "not reached" && strings.Contains(waiting[1].Shown.Error, "may run 2")
 	}, "the notice woke a third VM, or is lost")
 	if _, err := f.app.MessageSend(t.Context(), protocol.MessageSendParams{ThreadID: sleeper.ID, Text: "wake up"}); err != nil {
 		t.Errorf("the user's own message: %v", err)

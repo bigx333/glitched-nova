@@ -107,9 +107,10 @@ func (e *Engine) DeliverAgentNotification(ctx context.Context, params AgentNotif
 			return AgentNotificationResult{}, err
 		}
 		params.CommandID, params.once = "", id
+		ctx = context.WithoutCancel(ctx) // Not half of it if the caller's connection ends.
 		res, err := e.DeliverAgentNotification(ctx, params)
 		if err == nil {
-			err = e.RecordCommand(context.WithoutCancel(ctx), id, protocol.MethodThreadNotify, target)
+			err = e.RecordCommand(ctx, id, protocol.MethodThreadNotify, target)
 		}
 		return res, err
 	}

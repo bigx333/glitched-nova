@@ -83,13 +83,6 @@ func TestAgentIsToldWhatIsNotDelivered(t *testing.T) {
 		"it can't be woken": {func(h *sleepyHub, _, _ string) {
 			h.box.finish <- &sandbox.APIError{Provider: h.provider, StatusCode: http.StatusPaymentRequired, Message: "no"}
 		}, "out of credits"},
-		"the sender lost its access": {func(h *sleepyHub, from, _ string) {
-			less := protocol.PermissionPlan
-			if _, err := h.hub.Store().UpdateThread(h.t.Context(), protocol.ThreadUpdateParams{ID: from, PermissionMode: &less}); err != nil {
-				h.t.Fatal(err)
-			}
-			h.box.finish <- nil
-		}, "may no longer write"},
 		"the thread is archived": {func(h *sleepyHub, _, _ string) {
 			if _, err := h.peer.Store().SetThreadArchived(h.t.Context(), h.thread, true); err != nil {
 				h.t.Fatal(err)
@@ -293,14 +286,14 @@ func TestCaptainOnAVMTellsSleepingCrew(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := protocol.ThreadNotifyParams{ThreadID: painter.ID, FromThreadID: f.kirk.ID, Summary: "Use less blue"}
-	if err := f.hub.Store().AddWaitingMessage(ctx, store.WaitingMessage{HostID: painter.HostID, Agent: &store.AgentMessage{ThreadNotifyParams: p},
+	if err := f.hub.Store().AddWaitingMessage(ctx, store.WaitingMessage{HostID: painter.HostID, Agent: &store.AgentMessage{ThreadNotifyParams: p, Crew: f.kirk.ID},
 		Params: protocol.MessageSendParams{ThreadID: painter.ID, CommandID: "late"}, Shown: protocol.QueuedMessage{ID: "late", ThreadID: painter.ID}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.app.Call(ctx, protocol.MethodMessageQueueNow, protocol.MessageQueueItemParams{ThreadID: painter.ID, ItemID: "late"}, nil); err != nil {
 		t.Fatal(err)
 	}
-	f.waitKirkTold(t, "not delivered", "may no longer write", "Use less blue")
+	f.waitKirkTold(t, "not delivered", "left the crew", "Use less blue")
 	if n := told(t, f.app, painter.ID, "Use less blue"); n != 0 {
 		t.Errorf("the painter was told %d times", n)
 	}
@@ -380,36 +373,23 @@ func TestAgentQueueIsNoWayAroundTheCheck(t *testing.T) {
 	}
 }
 
-func TestKeptMessageOfAnArchivedCaptainOnAVM(t *testing.T) {
-	f := newVMCaptainFixture(t, 1)
-	ctx := t.Context()
-	painter := f.start(t, crewParams("Painter"))
-	f.waitKirkTold(t, "Painter")
-	// Its machine goes on for another thread.
-	if _, err := f.app.ThreadCreate(ctx, protocol.ThreadCreateParams{HostID: f.kirk.HostID, Title: "Other", WorktreeMode: "scratch", ProviderID: "mock", ModelID: "mock-sonnet"}); err != nil {
+// The right counts when the message is kept, as when it goes at once.
+func TestKeptMessageGoesThoughItsSenderMayDoLessNow(t *testing.T) {
+	t.Parallel()
+	h := newSleepyHub(t, protocol.SandboxProviderBoat)
+	from, kirk := h.sender()
+	h.sleep()
+	h.tell(kirk, "Use more red", "")
+	h.awaitWake()
+	less := protocol.PermissionPlan
+	if _, err := h.hub.Store().UpdateThread(t.Context(), protocol.ThreadUpdateParams{ID: from, PermissionMode: &less}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.app.ThreadGet(ctx, f.kirk.ID); err != nil {
+	if _, err := h.hub.Store().SetThreadArchived(t.Context(), from, true); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.app.ThreadArchive(ctx, protocol.ThreadToggleParams{ID: f.kirk.ID, Value: true}); err != nil {
-		t.Fatal(err)
-	}
-	p := protocol.ThreadNotifyParams{ThreadID: painter.ID, FromThreadID: f.kirk.ID, Summary: "Use less blue"}
-	if err := f.hub.Store().AddWaitingMessage(ctx, store.WaitingMessage{HostID: painter.HostID, Agent: &store.AgentMessage{ThreadNotifyParams: p},
-		Params: protocol.MessageSendParams{ThreadID: painter.ID, CommandID: "late"}, Shown: protocol.QueuedMessage{ID: "late", ThreadID: painter.ID}}); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.app.Call(ctx, protocol.MethodMessageQueueNow, protocol.MessageQueueItemParams{ThreadID: painter.ID, ItemID: "late"}, nil); err != nil {
-		t.Fatal(err)
-	}
-	eventually(t, 20*time.Second, func() bool {
-		waiting, err := f.hub.Store().WaitingMessages(ctx, painter.ID)
-		return err == nil && len(waiting) == 0
-	}, "it still waits")
-	if n := told(t, f.app, painter.ID, "Use less blue"); n != 0 {
-		t.Errorf("the painter was told %d times", n)
-	}
+	h.box.finish <- nil
+	waitUntil(t, "the message", func() bool { return len(h.waiting()) == 0 && told(t, h.cli, h.thread, "Use more red") == 1 })
 }
 
 func TestCaptainOnAVMReachesOnlyItsCrewAsleep(t *testing.T) {
@@ -483,4 +463,26 @@ func TestNoticesStayForASenderThatSleeps(t *testing.T) {
 	waitUntil(t, "the notices", func() bool {
 		return len(h.waiting()) == 0 && told(t, h.cli, h.thread, "not delivered", "It was lost.", "Use more red") == 2
 	})
+}
+
+// A sender's machine that can't take a notice now gets it when it can.
+func TestNoticeStaysWhenItsMachineFails(t *testing.T) {
+	t.Parallel()
+	h := newSleepyHub(t, protocol.SandboxProviderBoat)
+	ctx := t.Context()
+	if _, err := h.peer.Store().WriteTx(ctx, []sqlite.Statement{{SQL: `CREATE TRIGGER disk_full BEFORE INSERT ON turn_items BEGIN SELECT RAISE(ABORT, 'disk full'); END`}}); err != nil {
+		t.Fatal(err)
+	}
+	p := protocol.ThreadNotifyParams{ThreadID: h.thread, FromTitle: "Nova", Summary: "It was lost."}
+	if err := h.hub.Store().AddWaitingMessage(ctx, store.WaitingMessage{HostID: h.hostID, Agent: &store.AgentMessage{ThreadNotifyParams: p, Notice: true},
+		Params: protocol.MessageSendParams{ThreadID: h.thread, CommandID: "notice:a"}, Shown: protocol.QueuedMessage{ID: "notice:a", ThreadID: h.thread}}); err != nil {
+		t.Fatal(err)
+	}
+	h.hub.DeliverWaiting(h.hostID)
+	waitUntil(t, "the failure", func() bool { q := h.waiting(); return len(q) == 1 && q[0].Error != "" })
+	if _, err := h.peer.Store().WriteTx(ctx, []sqlite.Statement{{SQL: `DROP TRIGGER disk_full`}}); err != nil {
+		t.Fatal(err)
+	}
+	h.retry("notice:a")
+	waitUntil(t, "the notice", func() bool { return len(h.waiting()) == 0 && told(t, h.cli, h.thread, "It was lost.") == 1 })
 }
