@@ -16,6 +16,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"glitched-nova/internal/testscript"
 )
 
 // --- Helpers ---
@@ -25,9 +27,7 @@ func writeExec(t *testing.T, path string) string {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(path, []byte("#!/bin/sh\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testscript.Write(t, path, "#!/bin/sh\n")
 	return path
 }
 
