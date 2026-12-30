@@ -24,7 +24,9 @@ func LookUpProjectGit(ctx context.Context, backend state.Backend, hostID, root s
 	var g ProjectGit
 	err := backend.Call(ctx, protocol.MethodGitBranches, protocol.GitStatusParams{HostID: hostID, WorktreePath: root}, &g.Branches)
 	if err != nil {
-		g.OneFolder = strings.Contains(strings.ToLower(err.Error()), "not a git repository")
+		text := strings.ToLower(err.Error())
+		// Since 2.56, git says the second of a .git file that leads nowhere.
+		g.OneFolder = strings.Contains(text, "not a git repository") || strings.Contains(text, "gitfile does not point to a valid repository")
 		return g
 	}
 	g.Known = true
