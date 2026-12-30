@@ -496,7 +496,7 @@ func (s *Store) UpdateThreadRuntimeState(ctx context.Context, threadID string, s
 // UpdateThreadRuntimeStateIfRun updates execution status, active run ID, and
 // attention flag only when the thread's active_run_id matches expectedRunID or
 // is empty. With no activeRunID, the answers that expectedRunID's tool calls
-// haven't collected are owed from then on.
+// haven't collected are owed from then on, and no call waits for its cards.
 func (s *Store) UpdateThreadRuntimeStateIfRun(ctx context.Context, threadID, expectedRunID string, status protocol.ThreadStatus, activeRunID string, needsAttention bool) error {
 	nowNS := timeToInt64(nowUTC())
 	stmts := []sqlite.Statement{
@@ -507,7 +507,8 @@ func (s *Store) UpdateThreadRuntimeStateIfRun(ctx context.Context, threadID, exp
 	}
 	if activeRunID == "" {
 		stmts = append(stmts, sqlite.Statement{
-			SQL:  `UPDATE runtime_requests SET answer_state = 'owed' WHERE thread_id = ? AND run_id = ? AND run_id != '' AND answer_state = 'awaited' AND status != 'pending'`,
+			SQL: `UPDATE runtime_requests SET answer_state = CASE status WHEN 'pending' THEN '' ELSE 'owed' END
+				WHERE thread_id = ? AND run_id = ? AND run_id != '' AND answer_state = 'awaited'`,
 			Args: []any{threadID, expectedRunID},
 		})
 	}

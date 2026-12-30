@@ -609,6 +609,26 @@ func TestCardAnswer_AwaitedWhenItsTurnEnds(t *testing.T) {
 	})
 }
 
+// A follow-up turn goes on with the run of the turn before, whose tool calls are
+// over all the same.
+func TestCardAnswer_AwaitedByTheTurnBefore(t *testing.T) {
+	ctx := context.Background()
+	r := newCardRig(t, true, heldTurn())
+	r.eng.answerCollectGrace = time.Hour
+	r.start()
+	r.waitHeld()
+	card := r.card(protocol.RequestKindClarify, true)
+	r.release()
+	r.waitIdle()
+	if err := r.st.UpdateThreadRuntimeStateIfRun(ctx, r.th.ID, card.RunID, protocol.ThreadStatusWorking, card.RunID, false); err != nil {
+		t.Fatal(err)
+	}
+	r.answer(card.ID)
+	if got, err := r.st.RequestAnswerState(ctx, card.ID); err != nil || got == store.AnswerAwaited {
+		t.Fatalf("the answer is %q, %v: it waits for a call that is over", got, err)
+	}
+}
+
 // Credentials come as names, never as values.
 func TestCardAnswer_CredentialsAfterToolCallGaveUp(t *testing.T) {
 	r := newCardRig(t, true, provider.MockTurnScript{WaitUntilStopped: true})
