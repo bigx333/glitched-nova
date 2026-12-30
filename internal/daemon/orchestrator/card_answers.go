@@ -85,8 +85,8 @@ func (e *Engine) answerStateFor(ctx context.Context, thread protocol.Thread, req
 	if err != nil {
 		return "", err
 	}
-	// A tool call doesn't outlive the run that made it.
-	if state == store.AnswerAwaited && (req.RunID == "" || req.RunID == thread.ActiveRunID) {
+	// A tool call doesn't outlive the run that made it, nor a stop.
+	if state == store.AnswerAwaited && (req.RunID == "" || req.RunID == thread.ActiveRunID && !e.stoppedTurnEnds(thread)) {
 		return store.AnswerAwaited, nil
 	}
 	return store.AnswerOwed, nil
@@ -96,6 +96,12 @@ func (e *Engine) answerStateFor(ctx context.Context, thread protocol.Thread, req
 func (e *Engine) cardAnsweredLocked(ctx context.Context, req protocol.RuntimeRequest, state store.AnswerState) {
 	switch state {
 	case store.AnswerAwaited:
+		// The run's end releases the answers it finds. This one may have been
+		// stored right after that.
+		if th, err := e.store.GetThread(ctx, req.ThreadID); err == nil && req.RunID != "" && th.ActiveRunID != req.RunID {
+			e.releaseAnswerLocked(req)
+			return
+		}
 		time.AfterFunc(e.answerCollectGrace, func() { e.releaseAnswer(req) })
 	case store.AnswerOwed:
 		_, _ = e.deliverAnswersLocked(context.WithoutCancel(ctx), req.ThreadID, answerSteers)
@@ -104,12 +110,17 @@ func (e *Engine) cardAnsweredLocked(ctx context.Context, req protocol.RuntimeReq
 
 // releaseAnswer delivers an answer that no tool call has collected.
 func (e *Engine) releaseAnswer(req protocol.RuntimeRequest) {
+	defer e.threadLocks.Lock(req.ThreadID)()
+	e.releaseAnswerLocked(req)
+}
+
+func (e *Engine) releaseAnswerLocked(req protocol.RuntimeRequest) {
 	if e.closed.Load() {
 		return // The next start delivers it.
 	}
 	ctx := context.Background()
-	defer e.threadLocks.Lock(req.ThreadID)()
-	if moved, err := e.store.MoveRequestAnswer(ctx, req.ID, store.AnswerAwaited, store.AnswerOwed); err == nil && moved {
+	// The run's end may have moved it, but not every end delivers.
+	if _, err := e.store.MoveRequestAnswer(ctx, req.ID, store.AnswerAwaited, store.AnswerOwed); err == nil {
 		_, _ = e.deliverAnswersLocked(ctx, req.ThreadID, answerSteers)
 	}
 }

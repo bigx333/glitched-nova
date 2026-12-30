@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -34,7 +35,12 @@ func heldTurn() provider.MockTurnScript {
 
 func newCardEngine(t *testing.T, st *store.Store, mock *provider.MockAdapter) *Engine {
 	t.Helper()
-	eng, err := NewEngine(Config{Store: st, Registry: provider.NewRegistry(mock), EffectPollInterval: 20 * time.Millisecond})
+	return newCardEngineAt(t, st, mock, nil)
+}
+
+func newCardEngineAt(t *testing.T, st *store.Store, mock *provider.MockAdapter, now func() time.Time) *Engine {
+	t.Helper()
+	eng, err := NewEngine(Config{Store: st, Registry: provider.NewRegistry(mock), EffectPollInterval: 20 * time.Millisecond, Now: now})
 	if err != nil {
 		t.Fatalf("NewEngine: %v", err)
 	}
@@ -536,6 +542,71 @@ func TestCardAnswer_AwaitedPastTheEndOfItsTurn(t *testing.T) {
 			r.wantOnce(cardAnswer, 1)
 		})
 	}
+}
+
+// An answer that is still to be collected when its turn ends goes out then, and
+// doesn't wait for the call any longer.
+func TestCardAnswer_AwaitedWhenItsTurnEnds(t *testing.T) {
+	ctx := context.Background()
+	check := func(r *cardRig, card protocol.RuntimeRequest) {
+		r.t.Helper()
+		r.waitState(card.ID, store.AnswerDelivered)
+		if res, err := r.eng.CollectRequest(ctx, protocol.RequestCollectParams{ID: card.ID}); err != nil || res.Collected {
+			r.t.Errorf("delivered and collected: %+v, %v", res, err)
+		}
+		r.wantOnce(cardAnswer, 1)
+	}
+	t.Run("stored before the end", func(t *testing.T) {
+		r := newCardRig(t, true, heldTurn())
+		r.eng.answerCollectGrace = time.Hour
+		r.start()
+		r.waitHeld()
+		card := r.card(protocol.RequestKindClarify, true)
+		r.answer(card.ID)
+		r.waitState(card.ID, store.AnswerAwaited)
+		r.release()
+		check(r, card)
+	})
+	t.Run("stored right after the end", func(t *testing.T) {
+		r := newCardRig(t, true, heldTurn())
+		_ = r.eng.Shutdown(ctx)
+		var beforeStore atomic.Pointer[func()]
+		r.eng = newCardEngineAt(t, r.st, r.mock, func() time.Time {
+			if f := beforeStore.Swap(nil); f != nil {
+				(*f)()
+			}
+			return time.Now()
+		})
+		r.eng.answerCollectGrace = time.Hour
+		r.eng.StartEffectWorkers(ctx)
+		r.start()
+		r.waitHeld()
+		card := r.card(protocol.RequestKindClarify, true)
+		// The answer takes its time once it is to be left for the call.
+		end := func() {
+			if err := r.mock.Sessions()[0].RespondRequest(ctx, "hold", map[string]any{"decision": "allow"}); err != nil {
+				t.Errorf("end the turn: %v", err)
+			}
+			r.waitIdle()
+		}
+		beforeStore.Store(&end)
+		r.answer(card.ID)
+		check(r, card)
+	})
+	t.Run("while a stopped turn ends", func(t *testing.T) {
+		r := newCardRig(t, true, provider.MockTurnScript{WaitUntilStopped: true, StopDelay: 200 * time.Millisecond})
+		r.eng.answerCollectGrace = time.Hour
+		r.start()
+		card := r.card(protocol.RequestKindClarify, true)
+		if err := r.eng.StopThread(ctx, "", protocol.ThreadStopParams{ThreadID: r.th.ID}); err != nil {
+			t.Fatal(err)
+		}
+		if !r.eng.hasActiveRun(r.th.ID) {
+			t.Fatal("the turn ended at once")
+		}
+		r.answer(card.ID)
+		check(r, card)
+	})
 }
 
 // Credentials come as names, never as values.
