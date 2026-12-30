@@ -19,6 +19,7 @@ import (
 	"github.com/google/uuid"
 
 	"glitched-nova/internal/client"
+	"glitched-nova/internal/notice"
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
@@ -2047,7 +2048,7 @@ func (b *clientBackend) tellOfRequest(st *state.AppState, req protocol.RuntimeRe
 	if player != nil && st.Preferences.CompletionSound != "" {
 		player.Play("knock")
 	}
-	b.notifyUser(st, req.ThreadID, req.Key(), "Nova needs your input", requestText(req), st.CardOnScreen() == req.Key())
+	b.notifyUser(st, req.ThreadID, req.Key(), notice.NeedsInput, requestText(req), st.CardOnScreen() == req.Key())
 }
 
 // requestText says in a notification what a request asks for, but not with the
@@ -2236,20 +2237,13 @@ func howRunEnded(ctx context.Context, cli *client.Client, threadID string, end t
 }
 
 func (b *clientBackend) tellOfRunEnd(st *state.AppState, threadID string, status protocol.RunStatus, errText string) {
-	title := "Turn completed"
-	body := "Your agent finished its run."
-	if st.QuietRunEnd(threadID, status) {
+	title, ok := st.TellsRunEnd(threadID, status)
+	if !ok {
 		return
 	}
-	switch status {
-	case protocol.RunStatusCompleted:
-	case protocol.RunStatusFailed:
-		title = "Run failed"
-		if errText != "" {
-			body = errText
-		}
-	default:
-		return
+	body := "Your agent finished its run."
+	if status == protocol.RunStatusFailed && errText != "" {
+		body = errText
 	}
 	b.mu.RLock()
 	phone := b.phone
@@ -2652,8 +2646,8 @@ type uiEventBatcher struct {
 	nextGen             uint64
 	appliedGen          uint64
 	coalesce            map[eventCoalesceKey]int
-	evictedCmdItems     map[state.ItemKey]struct{}   // to clear stale partial output on next drain
-	invalidatedCmdItems map[state.ItemKey]struct{}   // those whose live tail was evicted; ignore append-only chunks until replace
+	evictedCmdItems     map[state.ItemKey]struct{}    // to clear stale partial output on next drain
+	invalidatedCmdItems map[state.ItemKey]struct{}    // those whose live tail was evicted; ignore append-only chunks until replace
 	evictedHints        map[string]protocol.HintEvent // latest evicted hint per table so TableRev/DirtyTables never misses an invalidation
 	notFull             chan struct{}
 	scheduled           bool
