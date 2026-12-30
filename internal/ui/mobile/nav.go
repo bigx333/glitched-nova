@@ -29,7 +29,11 @@ func (p place) root() bool {
 type visited struct {
 	place
 	scroll *ui.ScrollState
+	picks  draftPicks // of a new chat
 }
+
+// newChat says that the place is the screen of a new chat.
+func (p place) newChat() bool { return p.composing || p.tab == TabChat && p.root() && p.last == "" }
 
 func (s *Shell) currentPlace(st *state.AppState) place {
 	p := place{tab: s.ActiveTab, issue: s.issues.open.Get(), thread: s.ActiveThreadID}
@@ -63,7 +67,11 @@ func (s *Shell) followPlace(st *state.AppState) {
 		if (was.thread != "" || was.last != "") && scroll != nil && scroll.Y() >= scroll.MaxY()-1 {
 			scroll = nil // a chat left at its end opens there, with what is new
 		}
-		s.trail = append(s.trail, visited{was, scroll})
+		picks := s.picks()
+		if now.thread != "" {
+			picks = s.newChat // the chat's settings took their place
+		}
+		s.trail = append(s.trail, visited{was, scroll, picks})
 	}
 }
 
@@ -75,7 +83,10 @@ func (s *Shell) openSent(st *state.AppState, id string) {
 		s.at.composing, s.at.thread, s.scroll, s.returned = false, id, nil, false
 	}
 	s.openThread(st, id)
-	s.newChat = s.picks()
+	s.followPlace(st)
+	if n := len(s.trail); n > 0 {
+		s.trail[n-1].picks = s.picks()
+	}
 }
 
 // screenScroll is the scroll state of the place that is shown: where it was
@@ -93,7 +104,7 @@ func (s *Shell) goBack(st *state.AppState) { s.goBackOr(st, s.ActiveTab) }
 
 func (s *Shell) goBackOr(st *state.AppState, tab int) {
 	s.followPlace(st)
-	to := visited{place: place{tab: tab}}
+	to, known := visited{place: place{tab: tab}}, false
 	if s.at.issue != "" && s.at.thread != "" {
 		to.issue = s.at.issue // still open under the chat
 	}
@@ -113,7 +124,7 @@ func (s *Shell) goBackOr(st *state.AppState, tab int) {
 		if last.tab == TabChat && last.root() {
 			s.LastThreadID = last.last // none for a new thread
 		}
-		to = last
+		to, known = last, true
 		break
 	}
 	s.ActiveTab, s.Page, s.ActiveThreadID, s.ComposingNew = to.tab, to.page, to.thread, to.composing
@@ -122,8 +133,8 @@ func (s *Shell) goBackOr(st *state.AppState, tab int) {
 	}
 	if chat := s.currentChatThreadID(st); chat != "" {
 		s.takeSettings(st, chat)
-	} else if to.composing || to.tab == TabChat {
-		s.setPicks(s.newChat)
+	} else if known && to.newChat() {
+		s.setPicks(to.picks)
 	}
 	s.at, s.scroll, s.returned = to.place, to.scroll, to.scroll != nil
 	s.issues.open.Set(to.issue)

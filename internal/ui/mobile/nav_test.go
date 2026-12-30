@@ -206,7 +206,14 @@ func TestBackKeepsNewThreadsPicks(t *testing.T) {
 		sh.openThread(st, other)
 		tt.Frame()
 		back(tt)
-		if sh.currentPlace(st) != want || sh.DraftProjectID != "proj-1" || sh.DraftHostID != "local" || sh.DraftModelID != "picked" || sh.DraftSettingsOf != "" {
+		if sh.DraftModelID != "picked" {
+			t.Errorf("on tab %d the new thread has model %q", sh.ActiveTab, sh.DraftModelID)
+		}
+		sh.DraftModelID = "another"
+		sh.OpenMachines() // as the hub pill and links do
+		tt.Frame()
+		back(tt)
+		if sh.currentPlace(st) != want || sh.DraftProjectID != "proj-1" || sh.DraftHostID != "local" || sh.DraftModelID != "another" || sh.DraftSettingsOf != "" {
 			t.Errorf("on tab %d the new thread has project %q, host %q, model %q of %q", sh.ActiveTab, sh.DraftProjectID, sh.DraftHostID, sh.DraftModelID, sh.DraftSettingsOf)
 		}
 	}

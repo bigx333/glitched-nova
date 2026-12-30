@@ -210,7 +210,7 @@ type Shell struct {
 	scroll     *ui.ScrollState // of at, see screenScroll
 	returned   bool            // back led to at, and scroll is where it was left
 	trail      []visited        // the places before at, the last one last
-	newChat    draftPicks       // of the new chat, before another was opened over it
+	newChat    draftPicks       // the composer's before the open chat replaced them
 
 	// Agents & Machines state.
 	AgentsScroll    *ui.ScrollState
