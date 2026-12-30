@@ -382,17 +382,20 @@ func TestCrewListShortAndEmpty(t *testing.T) {
 	if !l.tt.HasText("Couldn't load archived crew") {
 		t.Errorf("a failed fetch is not shown; texts=%q", l.tt.Texts())
 	}
+	be.fail.Store(false)
+	be.archived = []protocol.Thread{archived(crewMember("a-1", idle, 3))}
+	l.click("Retry")
+	l.wantRows("after a retry", "a-1")
+
 	// One that needs the user stays in sight, and then nothing says there is none.
+	l = openCrewList(t, 720, &archiveBackend{}, crew...)
+	l.click("Done 0")
+	l.wantTexts("No done crew.")
 	l.set("c3", func(t *protocol.Thread) { t.NeedsAttention = true })
 	l.wantRows("needs you in an empty group", "c3")
 	if l.tt.HasText("No done crew.") {
 		t.Error("the row above it is there")
 	}
-	l.set("c3", func(t *protocol.Thread) { t.NeedsAttention = false })
-	be.fail.Store(false)
-	be.archived = []protocol.Thread{archived(crewMember("a-1", idle, 3))}
-	l.click("Retry")
-	l.wantRows("after a retry", "a-1")
 }
 
 func TestCrewListKeyboardAndNames(t *testing.T) {
