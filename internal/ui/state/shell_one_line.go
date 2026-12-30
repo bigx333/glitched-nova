@@ -5,7 +5,7 @@ import "strings"
 // The titles of what the user sees when a command isn't sent to a terminal.
 const (
 	CommandNotSentTitle = "The command wasn't sent"
-	CommandNotSentBody  = "It doesn't fit on one line without changing what it does. Copy it and paste it into the terminal instead."
+	CommandNotSentBody  = "It can't be put on one line safely. Copy it and paste it into the terminal."
 )
 
 // CommandToSend returns what "Send to terminal" types for a code block: always

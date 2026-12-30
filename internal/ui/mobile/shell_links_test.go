@@ -189,9 +189,11 @@ func TestPhoneSendsNoHereDocument(t *testing.T) {
 	if p.sh.Page.Key == shellsPage || len(p.st.Toasts) != 1 || p.st.Toasts[0].Title != state.CommandNotSentTitle {
 		t.Errorf("page %+v, toasts %+v", p.sh.Page, p.st.Toasts)
 	}
-	if got := p.typed("term_a"); got != "" {
-		t.Errorf("typed %q", got)
-	}
+	p.hub.see(func() {
+		if len(p.hub.conns) != 0 {
+			t.Errorf("%d shells were opened", len(p.hub.conns))
+		}
+	})
 }
 
 func TestPhoneOpensOnlyWhatItReaches(t *testing.T) {
