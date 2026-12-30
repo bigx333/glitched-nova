@@ -129,19 +129,31 @@ func renderTodoSheet(st *state.AppState, s *Shell) {
 	})
 }
 
+// renderTodoAdd is a button until it is tapped: a sheet focuses its first
+// field, and the keyboard would cover the list each time it opens.
 func renderTodoAdd(st *state.AppState, threadID string) {
-	title := ui.NewSignal("")
+	title, writing := ui.NewSignal(""), ui.NewSignal(false)
 	add := func() {
 		if _, ok := chatThread(st, threadID); ok && st.AddThreadTodo(threadID, title.Peek()) {
 			mygo.Haptics.Light()
 			title.Set("")
 		}
 	}
-	Field("mobile-todo-add", title, FieldSpec{Trailing: func() {
-		ui.DynamicOn(func() bool { return strings.TrimSpace(title.Get()) == "" }, func(empty bool) {
-			Button("mobile-todo-add-go", ButtonSpec{Variant: ButtonGhost, Compact: true, Label: "Add", AccessLabel: "Add to-do", Disabled: empty}).OnClick(add)
+	ui.Show(writing.Get, func() {
+		in := Field("mobile-todo-add", title, FieldSpec{Trailing: func() {
+			ui.DynamicOn(func() bool { return strings.TrimSpace(title.Get()) == "" }, func(empty bool) {
+				Button("mobile-todo-add-go", ButtonSpec{Variant: ButtonGhost, Compact: true, Label: "Add", AccessLabel: "Save to-do", Disabled: empty}).OnClick(add)
+			})
+		}}).Placeholder("Add a to-do…").ReturnKey(ui.ReturnDone).OnSubmit(add)
+		in.Label("New to-do")
+		in.AutoFocus()
+	}, func() {
+		Button("mobile-todo-new", ButtonSpec{Variant: ButtonSecondary, Icon: "plus", Label: "Add a to-do"}).
+			Style(mygostyle.Width(mygostyle.Fill)).OnClick(func() {
+			mygo.Haptics.Selection()
+			writing.Set(true)
 		})
-	}}).Placeholder("Add a to-do…").ReturnKey(ui.ReturnDone).OnSubmit(add).Label("New to-do")
+	})
 }
 
 func renderTodoList(st *state.AppState, threadID string) {

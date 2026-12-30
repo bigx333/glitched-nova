@@ -200,9 +200,13 @@ func TestPhoneTodoAddAndDelete(t *testing.T) {
 		tapByLabel(t, tt, "New to-do")
 		tt.Type(title)
 		advanceFrames(tt, 100*time.Millisecond)
-		tapByLabel(t, tt, "Add to-do")
+		tapByLabel(t, tt, "Save to-do")
 		advanceFrames(tt, 200*time.Millisecond)
 	}
+	if _, ok := tt.Find("New to-do"); ok {
+		t.Error("the sheet opens with the keyboard")
+	}
+	press(t, tt, "Add a to-do")
 	add("  ")
 	add("Ship it")
 	add("Tell the others")

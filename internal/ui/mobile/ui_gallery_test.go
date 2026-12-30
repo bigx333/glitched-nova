@@ -410,7 +410,9 @@ func pullScenes() []mobileScene {
 			g.settle()
 			g.sh.openPage(pullsPage, first)
 			g.settle()
-			g.sh.scroll.ScrollTo(0, 500)
+			g.sh.scroll.ScrollTo(0, 1000)
+			g.settle()
+			g.sh.scroll.ScrollTo(0, 1000)
 		})
 		linked := func(closed bool) func(*mobileGallery) {
 			return func(g *mobileGallery) {
@@ -753,9 +755,19 @@ func threadMenuScenes() []mobileScene {
 				then(g)
 			}
 		}
-		scene("folder", galWorking, folders(tap("Move to Folder")))
+		scene("folder", galWorking, folders(func(g *mobileGallery) {
+			open(g)
+			g.settle()
+			pressRow(g.t, g.tt, "Move to Folder")
+		}))
 		scene("todos", galWorking, func(g *mobileGallery) { g.showTodos(galWorking, galTodos(4), true) })
 		scene("todos-first", galWorking, func(g *mobileGallery) { g.showTodos(galWorking, nil, true) })
+		scene("todos-writing", galWorking, func(g *mobileGallery) {
+			g.showTodos(galWorking, galTodos(4), true)
+			g.settle()
+			g.tap("Add a to-do")
+			g.tt.SetInsets(47, 0, 336, 0)
+		})
 		scene("asleep", galWorking, func(g *mobileGallery) {
 			seedGalPlaces(g.st)
 			for i := range g.st.Hosts {
