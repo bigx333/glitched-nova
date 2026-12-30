@@ -1,7 +1,11 @@
 package state
 
 import (
+	"cmp"
+	"context"
 	"errors"
+	"slices"
+	"strings"
 	"time"
 
 	"glitched-nova/internal/protocol"
@@ -90,9 +94,70 @@ func (s *AppState) AnswerParams(threadID, reqID string, res protocol.RuntimeRequ
 	return protocol.RequestResolveParams{ID: reqID, ThreadID: threadID, HostID: s.threadHostID(threadID), Resolution: res}
 }
 
+// ResolveRequest shows the answer to a request and sends it. The card comes
+// back if the hub doesn't get it. "later" and "dismiss" close a card without
+// an answer.
+func (s *AppState) ResolveRequest(req protocol.RuntimeRequest, res protocol.RuntimeRequestResolution) {
+	if s == nil || req.ID == "" {
+		return
+	}
+	status := protocol.RequestStatusResolved
+	if res.Decision == "later" || res.Decision == "dismiss" {
+		status = protocol.RequestStatusDismissed
+	}
+	answer := s.AnswerParams(req.ThreadID, req.ID, res)
+	takeBack := s.AnswerRequest(req.ThreadID, req.ID, status, res)
+	hub, run := s.OnHub(s.RunBackend) // Another hub must not get it: it can hold a secret.
+	run(0, func(ctx context.Context) error {
+		return hub.ResolveRequest(ctx, answer)
+	}, func(err error) { s.AnswerDone(err, takeBack) })
+}
+
+// AnswerPermission answers a permission card: "allow", "always", "deny" or
+// "later".
+func (s *AppState) AnswerPermission(req protocol.RuntimeRequest, decision string) {
+	res := protocol.RuntimeRequestResolution{Decision: decision}
+	if decision == "always" {
+		res.RulePattern = cmp.Or(req.ToolName, req.Command)
+	}
+	s.ResolveRequest(req, res)
+}
+
+// SecretMissing reports whether a value that req needs is empty. The hub
+// refuses such an answer, after the card has shown it as given.
+func SecretMissing(req protocol.RuntimeRequest, value func(protocol.EnvRequestField) string) bool {
+	return slices.ContainsFunc(req.EnvFields, func(f protocol.EnvRequestField) bool {
+		return f.Required && strings.TrimSpace(value(f)) == ""
+	})
+}
+
+// AnswerSecrets saves the values that req asks for, for its thread or project.
+// An empty one is left out: it would replace a value saved before.
+func (s *AppState) AnswerSecrets(req protocol.RuntimeRequest, scope protocol.EnvVarScope, value func(protocol.EnvRequestField) string) {
+	vals := make(map[string]string, len(req.EnvFields))
+	for _, f := range req.EnvFields {
+		if v := value(f); v != "" {
+			vals[f.Key] = v
+		}
+	}
+	s.ResolveRequest(req, protocol.RuntimeRequestResolution{Decision: "submit", EnvValues: vals, EnvScope: scope})
+}
+
 // CrewSecretNote says on a crew thread's card in its Captain's chat where a
 // secret goes.
 const CrewSecretNote = "The value goes to this crew thread only."
+
+// SecretNote says where the values that req asks for go, besides the thread or
+// the project that its button names. crew is set in the chat of its Captain.
+func SecretNote(req protocol.RuntimeRequest, crew bool) string {
+	switch {
+	case req.EnvFile != "":
+		return "Also written to the git-ignored file " + req.EnvFile + " in the thread's folder. Other threads that work in that folder can read it."
+	case crew:
+		return CrewSecretNote
+	}
+	return ""
+}
 
 // RequestReason is the line of a permission card that says why the agent
 // program asks.

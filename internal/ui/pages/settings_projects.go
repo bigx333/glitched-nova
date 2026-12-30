@@ -189,8 +189,8 @@ func (ss *projectSettingsState) fetchEnvVars(st *state.AppState, pid string, ref
 	}
 	ss.EnvVarsLoading[pid] = true
 	var res protocol.ProjectEnvListResult
-	runRPC(st, func(ctx context.Context) error {
-		return st.Backend.Call(ctx, protocol.MethodProjectEnvList, protocol.ProjectEnvListParams{
+	hubRPC(st, 0, func(ctx context.Context, hub state.Backend) error {
+		return hub.Call(ctx, protocol.MethodProjectEnvList, protocol.ProjectEnvListParams{
 			Scope:   protocol.EnvScopeProject,
 			ScopeID: pid,
 		}, &res)
@@ -225,8 +225,8 @@ func (ss *projectSettingsState) fetchWorktrees(st *state.AppState, pid string, r
 	}
 	ss.WorktreesLoading[pid] = true
 	var res protocol.WorktreeListResult
-	runRPC(st, func(ctx context.Context) error {
-		return st.Backend.Call(ctx, protocol.MethodWorktreeList, protocol.WorktreeListParams{
+	hubRPC(st, 0, func(ctx context.Context, hub state.Backend) error {
+		return hub.Call(ctx, protocol.MethodWorktreeList, protocol.WorktreeListParams{
 			ProjectID:       pid,
 			IncludeArchived: true,
 		}, &res)
@@ -572,8 +572,8 @@ func renderProjectSetupScripts(st *state.AppState, ss *projectSettingsState, pid
 		}
 		install, run := draft.Install.Peek(), draft.Run.Peek()
 		ss.SetupSaving.Set(true)
-		runRPC(st, func(ctx context.Context) error {
-			return st.Backend.Call(ctx, protocol.MethodProjectSetupUpdate, protocol.ProjectSetupUpdateParams{
+		hubRPC(st, 0, func(ctx context.Context, hub state.Backend) error {
+			return hub.Call(ctx, protocol.MethodProjectSetupUpdate, protocol.ProjectSetupUpdateParams{
 				ProjectID:     pid,
 				InstallScript: install,
 				RunScript:     run,
@@ -650,8 +650,8 @@ func renderProjectEnvVars(st *state.AppState, ss *projectSettingsState, pid stri
 		}
 		val, sec := ss.NewEnvVal.Peek(), ss.NewEnvSecret.Peek()
 		var saved protocol.EnvVar
-		runRPC(st, func(ctx context.Context) error {
-			return st.Backend.Call(ctx, protocol.MethodProjectEnvSet, protocol.ProjectEnvSetParams{
+		hubRPC(st, 0, func(ctx context.Context, hub state.Backend) error {
+			return hub.Call(ctx, protocol.MethodProjectEnvSet, protocol.ProjectEnvSetParams{
 				Scope: protocol.EnvScopeProject, ScopeID: pid, Key: k, Value: val, Secret: sec,
 			}, &saved)
 		}, func(err error) {
@@ -677,8 +677,8 @@ func renderProjectEnvVars(st *state.AppState, ss *projectSettingsState, pid stri
 		})
 	}
 	del := func(key string) {
-		runRPC(st, func(ctx context.Context) error {
-			return st.Backend.Call(ctx, protocol.MethodProjectEnvDelete, protocol.ProjectEnvDeleteParams{
+		hubRPC(st, 0, func(ctx context.Context, hub state.Backend) error {
+			return hub.Call(ctx, protocol.MethodProjectEnvDelete, protocol.ProjectEnvDeleteParams{
 				Scope: protocol.EnvScopeProject, ScopeID: pid, Key: key,
 			}, nil)
 		}, func(err error) {
@@ -790,8 +790,8 @@ func renderWorktreeRow(st *state.AppState, ss *projectSettingsState, pid string,
 			if w.ArchivedAt != nil {
 				setButton("wt-rest-"+wid, "arrow.clockwise", "Restore", false, func() {
 					var updated protocol.Worktree
-					runRPC(st, func(ctx context.Context) error {
-						return st.Backend.Call(ctx, protocol.MethodWorktreeRestore, protocol.IDParams{ID: wid}, &updated)
+					hubRPC(st, 0, func(ctx context.Context, hub state.Backend) error {
+						return hub.Call(ctx, protocol.MethodWorktreeRestore, protocol.IDParams{ID: wid}, &updated)
 					}, func(err error) {
 						if err != nil {
 							st.PushToast(state.ToastError, "Restore worktree failed", err.Error())
@@ -810,8 +810,8 @@ func renderWorktreeRow(st *state.AppState, ss *projectSettingsState, pid string,
 			} else {
 				setButton("wt-arch-"+wid, "tray.full", "Archive", false, func() {
 					var updated protocol.Worktree
-					runRPC(st, func(ctx context.Context) error {
-						return st.Backend.Call(ctx, protocol.MethodWorktreeArchive, protocol.IDParams{ID: wid}, &updated)
+					hubRPC(st, 0, func(ctx context.Context, hub state.Backend) error {
+						return hub.Call(ctx, protocol.MethodWorktreeArchive, protocol.IDParams{ID: wid}, &updated)
 					}, func(err error) {
 						if err != nil {
 							st.PushToast(state.ToastError, "Archive worktree failed", err.Error())
@@ -846,8 +846,8 @@ func confirmDeleteWorktree(st *state.AppState, ss *projectSettingsState, pid str
 		Danger:       true,
 		TargetID:     w.ID,
 		OnConfirm: func() {
-			runRPC(st, func(ctx context.Context) error {
-				return st.Backend.Call(ctx, protocol.MethodWorktreeDelete, protocol.WorktreeDeleteParams{ID: w.ID}, nil)
+			hubRPC(st, 0, func(ctx context.Context, hub state.Backend) error {
+				return hub.Call(ctx, protocol.MethodWorktreeDelete, protocol.WorktreeDeleteParams{ID: w.ID}, nil)
 			}, func(err error) {
 				if err != nil {
 					st.PushToast(state.ToastError, "Delete worktree failed", err.Error())

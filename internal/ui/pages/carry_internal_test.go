@@ -402,6 +402,146 @@ func TestReviewVerdictStaysOnItsHub(t *testing.T) {
 	}
 }
 
+// What was typed in the settings for one hub can't be saved on the next, also
+// when the page stays open during the switch.
+func TestSettingsDraftsGoWithTheHub(t *testing.T) {
+	for _, open := range []bool{true, false} {
+		t.Run(fmt.Sprintf("open=%t", open), func(t *testing.T) {
+			st, pg := state.NewAppState(&hookBackend{}), NewPages()
+			shown := ui.NewSignal(true)
+			tt := ui.NewTester(func() {
+				ui.Show(shown.Get, func() { pg.RenderSettings(st, "appearance") })
+			}, 1000, 1400)
+			frames(tt)
+			old := pg.Settings
+			old.CustomThemeOpen.Set(true)
+			old.CustomThemeName.Set("Half a theme")
+			old.CaptainPromptDraft.Set("Half a prompt")
+			st.Sidebar.SettingsSearch = "theme"
+			frames(tt)
+			if pg.Settings != old || !tt.HasText("Custom Theme") {
+				t.Fatalf("the form is not open: %q", tt.Texts())
+			}
+			shown.Set(open)
+			frames(tt)
+
+			st.ResetForHubSwitch()
+			frames(tt)
+			shown.Set(true)
+			frames(tt)
+			if st.Sidebar.SettingsSearch != "" {
+				t.Fatal("the search of the last hub filters the settings of the next")
+			}
+			ss := pg.Settings
+			if name := ss.CustomThemeName.Peek(); name == "Half a theme" || ss.CustomThemeOpen.Peek() || ss.CaptainPromptDraft.Peek() != "" {
+				t.Fatalf("the next hub has the drafts of the last one: theme %q", name)
+			}
+			ss.CustomThemeOpen.Set(true)
+			frames(tt)
+			if !tt.HasText("Custom Theme") {
+				t.Fatal("the page shows the settings of the last hub")
+			}
+			if n := len(tt.Untracked()) + len(tt.StaticEffects()) + len(tt.OwnedWrites()); n != 0 {
+				t.Fatalf("reactive warnings: %v %v %v", tt.Untracked(), tt.StaticEffects(), tt.OwnedWrites())
+			}
+		})
+	}
+}
+
+// switchingBackend is of a hub that the user leaves while it answers. Only calls
+// bound to it when they were made count: others can reach the next hub.
+type switchingBackend struct {
+	state.BaseBackend
+	st             *state.AppState
+	pinned         bool
+	bound, unbound *[]string
+}
+
+func (b switchingBackend) PinHub(state.HubProfileView) state.Backend {
+	b.pinned = true
+	return b
+}
+
+func (b switchingBackend) note(method string) {
+	to := b.unbound
+	if b.pinned {
+		to = b.bound
+	}
+	if *to = append(*to, method); len(*b.bound)+len(*b.unbound) == 1 {
+		b.st.ResetForHubSwitch()
+	}
+}
+
+func (b switchingBackend) Call(_ context.Context, method string, _, result any) error {
+	b.note(method)
+	switch r := result.(type) {
+	case *protocol.PoolStatus:
+		r.Accounts = []protocol.PoolAccountSummary{{ID: "old"}}
+	case *protocol.ProviderListResult:
+		r.Providers = []protocol.ProviderInfo{{ID: "old"}}
+	case *protocol.SandboxProvidersResult:
+		r.Providers = []protocol.SandboxProviderInfo{{ID: "old"}}
+	}
+	return nil
+}
+
+func (b switchingBackend) GetUsageSummary(context.Context, protocol.UsageSummaryParams) (protocol.UsageSummary, error) {
+	b.note("usage")
+	return protocol.UsageSummary{}, nil
+}
+
+// What the settings ask of a hub never goes to the next one, and an answer that
+// comes after the switch changes nothing there.
+func TestSettingsCallsStayWithTheirHub(t *testing.T) {
+	for name, ask := range map[string]func(*state.AppState, *settingsPageState){
+		"key": func(st *state.AppState, ss *settingsPageState) {
+			ss.Pool.APIKey.Set("secret")
+			poolSaveAPIKey(st, &ss.Pool)
+		},
+		"pool":      func(st *state.AppState, _ *settingsPageState) { refreshPoolStatus(st, nil) },
+		"providers": func(st *state.AppState, _ *settingsPageState) { refreshProvidersAndModels(st, nil) },
+		"usage":     func(st *state.AppState, ss *settingsPageState) { fetchUsageSummary(st, ss, true) },
+		"machines":  func(st *state.AppState, ss *settingsPageState) { fetchMachinesAndSandboxes(st, ss, true) },
+		"import":    func(st *state.AppState, ss *settingsPageState) { scanImportCandidates(st, ss, true) },
+		"rift":      func(st *state.AppState, ss *settingsPageState) { recheckRiftCLI(st, ss) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			var bound, unbound []string
+			st := state.NewAppState(nil)
+			st.Backend = switchingBackend{st: st, bound: &bound, unbound: &unbound}
+			ask(st, newSettingsPageState())
+			if len(bound) != 1 || len(unbound) != 0 {
+				t.Errorf("calls bound to the hub: %v, others: %v", bound, unbound)
+			}
+			if st.PoolStatus != nil || st.Usage != nil || len(st.Providers)+len(st.SandboxProviders)+len(st.Toasts) != 0 {
+				t.Errorf("the next hub shows what came late: pool %v, usage %v, providers %v %v, toasts %v",
+					st.PoolStatus, st.Usage, st.Providers, st.SandboxProviders, st.Toasts)
+			}
+		})
+	}
+}
+
+// A Boat sign-in ends with a switch of the hub, though no page is open.
+func TestBoatSignInEndsWithTheHub(t *testing.T) {
+	st := state.NewAppState(&hookBackend{call: func(_ string, _, result any) error {
+		if r, ok := result.(*protocol.SandboxOAuthStatusResult); ok {
+			r.FlowID, r.AuthURL, r.UserCode = 1, "https://boat.dev/sign-in", "012345"
+		}
+		return nil
+	}})
+	ss := newSettingsPageState()
+	ss.boatOAuthEpoch = st.HubEpoch()
+	ss.startBoatSignIn(st, &sandboxCredDraft{BaseURL: ui.NewSignal(""), Org: ui.NewSignal("")}, true)
+	if ss.BoatChallenge.Peek() == nil {
+		t.Fatalf("no sign-in: %q", ss.BoatOAuthStatusErr.Peek())
+	}
+	ss.boatOAuthLocalListener = &boatLocalOAuthListener{}
+	st.ResetForHubSwitch()
+	if ss.boatOAuthLocalListener != nil || ss.BoatChallenge.Peek() != nil {
+		t.Fatal("the sign-in goes on")
+	}
+}
+
 // A diff that can't be refreshed says so, and stays (172).
 func TestDiffThatCannotBeRefreshedSaysSo(t *testing.T) {
 	st := state.NewAppState(&hookBackend{})
