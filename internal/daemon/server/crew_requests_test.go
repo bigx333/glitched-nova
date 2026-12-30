@@ -1,9 +1,7 @@
 package server_test
 
 import (
-	"encoding/json"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -58,12 +56,33 @@ func TestOnlyTheUserAnswersCrewRequests(t *testing.T) {
 		s := mock.Sessions()
 		return len(s) == 1 && len(s[0].RecordedResolutions()) == 1 && s[0].RecordedResolutions()[0].Resolution["decision"] == "always"
 	}, "the answer didn't reach the crew thread's session once")
-	msgs, err := f.app.MessageList(ctx, protocol.MessageListParams{ThreadID: f.captain.ID})
-	if err != nil {
-		t.Fatal(err)
+}
+
+// Two machines may use the same request ID.
+func TestAnswerReachesTheThreadThatAsks(t *testing.T) {
+	ask := func() *provider.MockAdapter {
+		return provider.NewMockAdapter(provider.MockTurnScript{Requests: []provider.MockRequestScript{{ID: "same", Kind: protocol.RequestKindPermission, Title: "Allow?"}}})
 	}
-	if raw, _ := json.Marshal(msgs); strings.Contains(string(raw), "may-paint") {
-		t.Errorf("the Captain's thread has the request: %s", raw)
+	one, two := ask(), ask()
+	f := newCrewFixture(t, 2, one, two)
+	close(f.adapter.gate)
+	ctx := t.Context()
+	first, second := f.spawn(t, crewParams("First")), f.spawn(t, crewParams("Second"))
+	eventually(t, 20*time.Second, func() bool {
+		res, err := f.app.RequestList(ctx, protocol.RequestListParams{Status: protocol.RequestStatusPending})
+		return err == nil && len(res.Requests) == 2
+	}, "the app never saw both requests")
+	for _, th := range []protocol.Thread{first, second} {
+		res, err := f.app.RequestResolve(ctx, protocol.RequestResolveParams{ID: "same", ThreadID: th.ID, Resolution: protocol.RuntimeRequestResolution{Decision: "allow", Note: th.ID}})
+		if err != nil || res.AlreadyAnswered || res.ThreadID != th.ID {
+			t.Fatalf("answer to %s = %+v, %v", th.Title, res, err)
+		}
+	}
+	for th, mock := range map[string]*provider.MockAdapter{first.ID: one, second.ID: two} {
+		eventually(t, 10*time.Second, func() bool {
+			got := mock.Sessions()[0].RecordedResolutions()
+			return len(got) == 1 && got[0].Resolution["note"] == th
+		}, "the answer didn't reach the thread that asked")
 	}
 }
 

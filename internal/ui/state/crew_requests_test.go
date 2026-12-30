@@ -113,8 +113,9 @@ func TestCrewRequestStaysListedWithoutItsCaptain(t *testing.T) {
 			st := crewState()
 			change(st)
 			ask(st, "crew", "r1", time.Now())
-			if got := attentionIDs(st); got != "crew" {
-				t.Errorf("Needs you lists %q, want the crew thread", got)
+			ask(st, "reviewer", "r2", time.Now()) // only in Subagents
+			if got := attentionIDs(st); got != "crew reviewer" {
+				t.Errorf("Needs you lists %q, want the threads that ask", got)
 			}
 			if got := shownIDs(st, "cap"); got != "" {
 				t.Errorf("the Captain shows %q", got)

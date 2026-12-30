@@ -1939,7 +1939,11 @@ func renderEnvTakeover(st *state.AppState, s *Shell, p theme.Palette, threadID s
 						delete(s.EnvRevealed, dKey)
 					}
 					scope := s.EnvScopes[reqID]
-					if scope == "" {
+					switch {
+					case scope != "":
+					case req.ThreadID != threadID: // a crew thread's alone
+						scope = protocol.EnvScopeThread
+					default:
 						scope = protocol.EnvScopeProject
 					}
 					resolveMobileRequest(st, req.ThreadID, reqID, protocol.RequestStatusResolved, protocol.RuntimeRequestResolution{
@@ -1978,7 +1982,7 @@ func resolveMobileRequest(
 	}
 	takeBack := st.AnswerRequest(threadID, reqID, newStatus, res)
 	runBackend(st, func(ctx context.Context) error {
-		return st.Backend.ResolveRequest(ctx, protocol.RequestResolveParams{ID: reqID, Resolution: res})
+		return st.Backend.ResolveRequest(ctx, protocol.RequestResolveParams{ID: reqID, ThreadID: threadID, Resolution: res})
 	}, func(err error) { st.AnswerDone(err, takeBack) })
 }
 

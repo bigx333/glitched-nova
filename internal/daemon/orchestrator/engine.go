@@ -1947,6 +1947,9 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 		return protocol.RuntimeRequest{}, false, err
 	}
 	defer unlock()
+	if p.ThreadID != "" && p.ThreadID != existing.ThreadID {
+		return protocol.RuntimeRequest{}, false, fmt.Errorf("%w: request %s is not of thread %s", store.ErrNotFound, p.ID, p.ThreadID)
+	}
 	if existing.Status != protocol.RequestStatusPending {
 		return existing, false, nil
 	}

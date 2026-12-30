@@ -1131,6 +1131,6 @@ func resolveRuntimeRequest(
 	}
 	takeBack := st.AnswerRequest(threadID, reqID, newStatus, res)
 	runBackend(st, func(ctx context.Context) error {
-		return st.Backend.ResolveRequest(ctx, protocol.RequestResolveParams{ID: reqID, Resolution: res})
+		return st.Backend.ResolveRequest(ctx, protocol.RequestResolveParams{ID: reqID, ThreadID: threadID, Resolution: res})
 	}, func(err error) { st.AnswerDone(err, takeBack) })
 }

@@ -104,7 +104,10 @@ func (p *Pages) RenderThreads(st *state.AppState) ui.Element {
 
 	filtered := ui.NewMemoFunc(func() []protocol.Thread {
 		st.Track(state.DomainThreads, state.DomainData)
-		return filterThreads(st.Threads, needsYouIDs(st), ts)
+		if ts.ViewTab.Get() == threadsTabNeedsYou {
+			return filterThreads(st.AttentionThreads(), ts)
+		}
+		return filterThreads(st.Threads, ts)
 	}, nil)
 
 	root := pageShell("page-threads", pal)
@@ -215,7 +218,9 @@ func (p *Pages) RenderThreads(st *state.AppState) ui.Element {
 		// Saved views as quiet text tabs.
 		counts := ui.NewMemo(func() threadTabCounts {
 			st.Track(state.DomainThreads)
-			return countThreadsByTab(st.Threads, needsYouIDs(st))
+			c := countThreadsByTab(st.Threads)
+			c.needsYou = len(st.AttentionThreads())
+			return c
 		})
 		pageTabRow("threads-tabs", pal, func() {
 			for _, t := range []struct {
@@ -346,16 +351,7 @@ type threadTabCounts struct {
 	all, active, needsYou, pinned, archived int
 }
 
-// needsYouIDs are the threads of the Needs you list.
-func needsYouIDs(st *state.AppState) map[string]bool {
-	ids := make(map[string]bool)
-	for _, th := range st.AttentionThreads() {
-		ids[th.ID] = true
-	}
-	return ids
-}
-
-func countThreadsByTab(threads []protocol.Thread, needsYou map[string]bool) threadTabCounts {
+func countThreadsByTab(threads []protocol.Thread) threadTabCounts {
 	var c threadTabCounts
 	for _, th := range threads {
 		if th.Archived {
@@ -366,9 +362,6 @@ func countThreadsByTab(threads []protocol.Thread, needsYou map[string]bool) thre
 		if !th.Settled {
 			c.active++
 		}
-		if needsYou[th.ID] {
-			c.needsYou++
-		}
 		if th.Pinned {
 			c.pinned++
 		}
@@ -376,7 +369,7 @@ func countThreadsByTab(threads []protocol.Thread, needsYou map[string]bool) thre
 	return c
 }
 
-func filterThreads(threads []protocol.Thread, needsYou map[string]bool, ts *threadsPageState) []protocol.Thread {
+func filterThreads(threads []protocol.Thread, ts *threadsPageState) []protocol.Thread {
 	viewTab := ts.ViewTab.Get()
 	projectFilter := ts.ProjectFilter.Get()
 	provider := ts.Provider.Get()
@@ -395,10 +388,7 @@ func filterThreads(threads []protocol.Thread, needsYou map[string]bool, ts *thre
 			if th.Archived || th.Settled {
 				continue
 			}
-		case threadsTabNeedsYou:
-			if !needsYou[th.ID] {
-				continue
-			}
+		case threadsTabNeedsYou: // already just those
 		case threadsTabPinned:
 			if th.Archived || !th.Pinned {
 				continue

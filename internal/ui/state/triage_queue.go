@@ -47,7 +47,8 @@ func (s *AppState) ClassifyActivityThread(th protocol.Thread, now time.Time) Act
 // AttentionThreads returns the non-archived threads, Captains included, that
 // need the user: Captains first, then the rest, each by UpdatedAt descending
 // and then ID ascending. A request is in it once: a crew thread whose requests
-// its Captain's chat shows is left out, and the Captain stands for it.
+// its Captain's chat shows is left out, and the Captain stands for it. Without
+// such a Captain it is in, even if only Subagents or a crew roster has it.
 func (s *AppState) AttentionThreads() []protocol.Thread {
 	if s == nil {
 		return nil
@@ -71,6 +72,14 @@ func (s *AppState) AttentionThreads() []protocol.Thread {
 			continue
 		}
 		if s.NeedsYou(th) {
+			out = append(out, th)
+		}
+	}
+	for id := range s.ActiveRequests {
+		if seen[id] || len(s.PendingRequestsFor(id)) == 0 || s.requestCaptain(id) != "" {
+			continue
+		}
+		if th, ok := s.CrewThread(id); ok && !th.Archived {
 			out = append(out, th)
 		}
 	}

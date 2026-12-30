@@ -2627,7 +2627,13 @@ func (s *Server) handleRequestRPC(ctx context.Context, req protocol.Request) (an
 		if err != nil {
 			return nil, err
 		}
-		if hostID := s.resolveRequestHost(ctx, p.ID); hostID != "" {
+		hostID := ""
+		if p.ThreadID != "" {
+			hostID = s.resolveThreadHost(ctx, p.ThreadID)
+		} else {
+			hostID = s.resolveRequestHost(ctx, p.ID)
+		}
+		if hostID != "" {
 			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodRequestResolve, p)
 		}
 		resolved, answered, err := s.engine.AnswerRequest(ctx, req.CommandID, p)

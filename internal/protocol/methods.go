@@ -1004,7 +1004,10 @@ type RequestCollectResult struct {
 }
 
 type RequestResolveParams struct {
-	ID         string                   `json:"id"`
+	ID string `json:"id"`
+	// ThreadID is the thread that asks. Machines may use the same ID, so with it
+	// the answer reaches no other thread.
+	ThreadID   string                   `json:"threadId,omitempty"`
 	Resolution RuntimeRequestResolution `json:"resolution"`
 }
 
