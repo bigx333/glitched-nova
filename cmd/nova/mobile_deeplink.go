@@ -242,7 +242,7 @@ func triggerMobileAutoPair(ctx context.Context, st *state.AppState, sh *mobile.S
 				added.Address = params.Address
 			}
 			added.Active = true
-			st.ActiveHub = added
+			st.SetActiveHub(added)
 			st.Connection = state.ConnConnected
 			st.ConnectionError = ""
 			sh.HubURL = ""

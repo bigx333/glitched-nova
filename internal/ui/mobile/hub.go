@@ -51,8 +51,6 @@ func (s *Shell) watchHub(st *state.AppState) func(build func()) {
 		_ = st.TrackAll()
 		return inUse()
 	}, func(now, _ hub) {
-		// A switch begins the epoch and then sets the ID, so this can run for
-		// each: first with the old ID, which gives the old hub its drafts back.
 		if now.epoch != at.epoch || at.id != "" && now.id != at.id {
 			s.leaveHub(st, at.id)
 			left.Set(left.Peek() + 1) // after it is empty

@@ -215,3 +215,42 @@ func TestSettingsGoToTheHubTheyWereChangedOn(t *testing.T) {
 		t.Errorf("on B: got %v, told %v", hubs.got, told)
 	}
 }
+
+// Whoever sees the next hub's ID sees its epoch too, and the other way round.
+func TestHubIDAndEpochChangeTogether(t *testing.T) {
+	s := NewAppState(&twoHubs{})
+	s.ActiveHub = HubProfileView{}
+	list := []HubProfileView{{ID: "A"}, {ID: "B"}}
+	s.ApplyHubProfiles(list, "A")
+	first := s.HubEpoch()
+	if s.ActiveHub.ID != "A" || first != 0 {
+		t.Fatalf("the first hub: %q in epoch %d", s.ActiveHub.ID, first)
+	}
+
+	// The list is read while the switch to B is on its way.
+	s.applyHubList(list, "B", first)
+	if s.ActiveHub.ID != "A" || s.HubEpoch() != first {
+		t.Fatalf("a list alone changed the hub: %q in epoch %d", s.ActiveHub.ID, s.HubEpoch())
+	}
+	inBetween := false
+	s.OnThreadGone = func(string) { // called while the switch runs
+		inBetween = true
+		if s.ActiveHub.ID != "B" || s.HubEpoch() != first+1 {
+			t.Errorf("in between: %q in epoch %d", s.ActiveHub.ID, s.HubEpoch())
+		}
+	}
+	s.SwitchToHub(list[1])
+	if !inBetween {
+		t.Fatal("nothing looked in between")
+	}
+	s.ApplyHubProfiles(list, "B")
+	if s.HubEpoch() != first+1 {
+		t.Errorf("one switch, %d epochs", s.HubEpoch()-first)
+	}
+
+	// Whoever sets another ID without a switch begins an epoch as well.
+	s.ApplyHubProfiles(list, "A")
+	if s.ActiveHub.ID != "A" || s.HubEpoch() != first+2 {
+		t.Errorf("%q in epoch %d", s.ActiveHub.ID, s.HubEpoch())
+	}
+}

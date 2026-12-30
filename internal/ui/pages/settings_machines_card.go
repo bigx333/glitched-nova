@@ -676,7 +676,7 @@ func (p *Pages) addDirectMachine(st *state.AppState, activate bool) {
 		name := nonEmpty(added.Name, nonEmpty(added.Hostname, params.Address))
 		if activate && added.ID != "" {
 			added.Active = true
-			st.ActiveHub = added
+			st.SetActiveHub(added)
 			ss.DevicesFetched = false
 		}
 		ss.resetMachineDraft()

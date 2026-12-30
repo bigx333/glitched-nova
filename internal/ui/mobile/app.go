@@ -1660,7 +1660,7 @@ func submitHubConnect(st *state.AppState, s *Shell, closeSheet bool) {
 			added.Address = params.Address
 		}
 		added.Active = true
-		st.ActiveHub = added
+		st.SetActiveHub(added)
 		st.Connection = state.ConnConnected
 		st.ConnectionError = ""
 		s.HubURL = ""
@@ -1710,7 +1710,7 @@ func switchHub(st *state.AppState, s *Shell, hubID string) {
 		for i := range st.SavedHubs {
 			st.SavedHubs[i].Active = st.SavedHubs[i].ID == hubID
 			if st.SavedHubs[i].Active {
-				st.ActiveHub = st.SavedHubs[i]
+				st.SetActiveHub(st.SavedHubs[i])
 			}
 		}
 		s.ActiveThreadID = ""
