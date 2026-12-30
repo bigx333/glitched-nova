@@ -52,7 +52,7 @@ func (s *Shell) followPlace(st *state.AppState) {
 		return
 	}
 	first := !s.placed
-	s.at, s.placed, s.scroll = now, true, nil
+	s.at, s.placed, s.scroll, s.returned = now, true, nil, false
 	switch {
 	case first:
 	case now.root():
@@ -92,24 +92,33 @@ func (s *Shell) goBackOr(st *state.AppState, tab int) {
 	for len(s.trail) > 0 {
 		last := s.trail[len(s.trail)-1]
 		s.trail = s.trail[:len(s.trail)-1]
-		if id := st.LaunchedThread(last.thread); last.thread != "" {
-			if _, ok := chatThread(st, id); !ok && st.PendingLaunch(id) == nil {
-				continue // deleted in the meantime
+		if last.thread != "" {
+			id := st.LaunchedThread(last.thread)
+			if id == "" || state.IsPendingLaunchID(id) && st.PendingLaunch(id) == nil {
+				continue // the launch was dismissed
 			}
 			last.thread = id
+		}
+		if last.tab == TabChat && last.root() {
+			s.LastThreadID = last.last // none for a new thread
 		}
 		to = last
 		break
 	}
 	s.ActiveTab, s.Page, s.ActiveThreadID, s.ComposingNew = to.tab, to.page, to.thread, to.composing
-	if chat := nonEmpty(to.thread, to.last); chat != "" {
-		s.LastThreadID = chat
+	if to.thread != "" {
+		s.LastThreadID = to.thread
 	}
-	s.at, s.scroll = to.place, to.scroll
+	s.at, s.scroll, s.returned = to.place, to.scroll, to.scroll != nil
 	s.issues.open.Set(to.issue)
 	s.activeTabSig.Set(to.tab)
 	s.pageSig.Set(to.page)
 	s.touch()
+}
+
+// forgetThread drops a deleted chat from the way back.
+func (s *Shell) forgetThread(id string) {
+	s.trail = slices.DeleteFunc(s.trail, func(v visited) bool { return id != "" && v.thread == id })
 }
 
 // forgetHub drops the chats, issues and page details of the hub one has left.

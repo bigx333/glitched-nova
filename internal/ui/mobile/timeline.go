@@ -220,7 +220,7 @@ func renderChatTimeline(st *state.AppState, s *Shell, threadID string) {
 			}).
 				FollowEnd()
 			s.chatHold = list.HoldPlace
-			if ui.Untrack(s.ChatScroll.Y) > 0 {
+			if s.returned || ui.Untrack(s.ChatScroll.Y) > 0 {
 				list.HoldPlace() // back where it was left, not at its end
 			}
 			list.Key("mobile-chat-scroll-"+threadID).

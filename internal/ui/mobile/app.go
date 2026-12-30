@@ -199,6 +199,7 @@ type Shell struct {
 	at         place
 	placed     bool             // at is known
 	scroll     *ui.ScrollState // of at, see screenScroll
+	returned   bool            // back led to at, and scroll is where it was left
 	trail      []visited        // the places before at, the last one last
 
 	// Agents & Machines state.
@@ -912,6 +913,7 @@ func RootView(st *state.AppState, s *Shell) ui.Element {
 		_ = s.track()
 		return s.currentPlace(st)
 	}, func(_, _ place) { s.followPlace(st) })
+	st.OnThreadGone = s.forgetThread
 
 	ui.Watch(func() themeWatchKey {
 		_ = st.Track(state.DomainTheme)

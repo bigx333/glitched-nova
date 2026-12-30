@@ -2,8 +2,8 @@ package mobile
 
 import (
 	"fmt"
-	"reflect"
-	"strings"
+	"os"
+	"regexp"
 	"testing"
 	"time"
 
@@ -69,6 +69,16 @@ func TestBackReturnsToWhereTheUserWas(t *testing.T) {
 		t.Fatalf("back led to tab %d with chat %q", sh.ActiveTab, sh.LastThreadID)
 	}
 
+	// A chat sent from its New thread screen leads back to that screen.
+	sh.LastThreadID = ""
+	sh.openTab(TabChat)
+	tt.Frame()
+	open("n1")
+	back(tt)
+	if sh.ActiveTab != TabChat || sh.LastThreadID != "" {
+		t.Fatalf("back led to tab %d with chat %q", sh.ActiveTab, sh.LastThreadID)
+	}
+
 	// The hub's name leads to the machines from anywhere.
 	sh.openTab(TabAgents)
 	tt.Frame()
@@ -100,6 +110,15 @@ func TestBackKeepsScrollPosition(t *testing.T) {
 	if y := sh.ChatScroll.Y(); y < chat-2 || y > chat+2 {
 		t.Errorf("the chat is at %v, was left at %v", y, chat)
 	}
+	// Its start is a place like any other.
+	sh.ChatScroll.ScrollTo(0, 0)
+	advanceFrames(tt, 300*time.Millisecond)
+	sh.openThread(st, "n2")
+	advanceFrames(tt, 300*time.Millisecond)
+	back(tt)
+	if y := sh.ChatScroll.Y(); y > 2 {
+		t.Errorf("the chat is at %v, was left at its start", y)
+	}
 	back(tt)
 	if y := sh.InboxScroll.Y(); y < inbox-2 || y > inbox+2 {
 		t.Errorf("the inbox is at %v, was left at %v", y, inbox)
@@ -125,15 +144,14 @@ func TestBackSkipsWhatIsGone(t *testing.T) {
 	if sh.ActiveThreadID != "n1" {
 		t.Fatalf("back led to %q", sh.ActiveThreadID)
 	}
-	// The chats of a hub one has left are not on the way back.
+	// A chat that the list doesn't have, as an old one of an issue, is not gone.
+	sh.openThread(st, "old")
+	tt.Frame()
 	sh.openThread(st, "n3")
 	tt.Frame()
-	sh.OpenMachines()
-	tt.Frame()
-	sh.forgetHub()
 	back(tt)
-	if sh.ActiveThreadID != "" || sh.ActiveTab != TabAgents {
-		t.Fatalf("back led to chat %q on tab %d", sh.ActiveThreadID, sh.ActiveTab)
+	if sh.ActiveThreadID != "old" {
+		t.Fatalf("back led to %q", sh.ActiveThreadID)
 	}
 }
 
@@ -143,8 +161,15 @@ func TestBackFromNewThreadsChat(t *testing.T) {
 	tt.Frame()
 	sh.startNewThread(st)
 	tt.Frame()
-	sh.openThread(st, "n1") // as sending does
+	sh.openThread(st, "pending-1") // as sending does
 	tt.Frame()
+	st.ApplyLaunches([]protocol.Launch{{ID: "pending-1", Rev: 9, Status: protocol.LaunchDone, Thread: &protocol.Thread{ID: "n1"}}}, time.Now())
+	st.Notify()
+	tt.Frame()
+	tt.Frame()
+	if sh.ActiveThreadID != "n1" {
+		t.Fatalf("the launch became %q", sh.ActiveThreadID)
+	}
 	back(tt)
 	if sh.ComposingNew || sh.ActiveThreadID != "" || sh.ActiveTab != TabAgents {
 		t.Fatalf("back led to composing %v, chat %q, tab %d", sh.ComposingNew, sh.ActiveThreadID, sh.ActiveTab)
@@ -230,16 +255,18 @@ func TestMorePageTitlesFit(t *testing.T) {
 	_ = st
 }
 
-// notOnPhone are the desktop's pages and settings sections that the phone
+// notOnPhone are the desktop's routes and settings sections that the phone
 // lacks, each with the reason. A new one on the desktop fails the test below
 // until it is on the phone or here.
 var notOnPhone = map[string]string{
-	"RenderPulls":       "not built yet",
-	"RenderThreads":     "not built yet",
-	"RenderAutomations": "not built yet",
-	"RenderDrive":       "not built yet; has Artifacts, MCP and Skills too",
-	"RenderMemory":      "not built yet",
-	"RenderExplore":     "not built yet",
+	"pulls":             "not built yet",
+	"pull_detail":       "not built yet",
+	"threads":           "not built yet",
+	"automations":       "not built yet",
+	"automation_detail": "not built yet",
+	"drive":             "not built yet; has Artifacts, MCP and Skills too",
+	"memory":            "not built yet",
+	"explore":           "not built yet",
 
 	"settings/general":       "its phone settings are under the machines until the next change",
 	"settings/appearance":    "its phone settings are under the machines until the next change",
@@ -257,35 +284,39 @@ var notOnPhone = map[string]string{
 	"settings/usage":         "not built yet",
 }
 
-// onPhone are the pages of the desktop that are no page of More on the phone.
+// onPhone are the routes of the desktop that are no page of More on the phone.
 var onPhone = map[string]string{
-	"RenderHome":     "a new chat",
-	"RenderThread":   "a chat",
-	"RenderIssues":   "the Issues tab",
-	"RenderSettings": "More itself",
-	"RenderPane":     "no page: the panes beside a chat",
-	"RenderFloating": "no page: what floats over the window",
+	"new":          "a new chat",
+	"thread":       "a chat",
+	"issues":       "the Issues tab",
+	"issue_detail": "the Issues tab",
+	"settings":     "More itself",
 }
 
 func TestDesktopPagesAreOnPhoneOrExplained(t *testing.T) {
-	want := map[string]string{} // desktop's name: the phone's key
-	r := reflect.TypeFor[shell.RouteRenderer]()
-	for i := range r.NumField() {
-		name := r.Field(i).Name
-		want[name] = strings.ToLower(strings.TrimPrefix(name, "Render"))
+	src, err := os.ReadFile("../state/routes.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]bool{}
+	for _, m := range regexp.MustCompile(`RouteKind += "(\w+)"`).FindAllStringSubmatch(string(src), -1) {
+		want[m[1]] = true
+	}
+	if !want[string(state.RouteExplore)] {
+		t.Fatalf("no routes found: %v", want)
 	}
 	for _, sec := range shell.SettingsCatalog() {
-		want[settingsPage(sec.Slug)] = settingsPage(sec.Slug)
+		want[settingsPage(sec.Slug)] = true
 	}
-	for name, key := range want {
-		built := findPage(key) != nil || onPhone[name] != ""
-		if why := notOnPhone[name]; built == (why != "") {
-			t.Errorf("%s: on the phone %v, but the reason it is missing is %q", name, built, why)
+	for key := range want {
+		built := findPage(key) != nil || onPhone[key] != ""
+		if why := notOnPhone[key]; built == (why != "") {
+			t.Errorf("%s: on the phone %v, but the reason it is missing is %q", key, built, why)
 		}
 	}
-	for name := range notOnPhone {
-		if want[name] == "" {
-			t.Errorf("%s is no page of the desktop", name)
+	for key := range notOnPhone {
+		if !want[key] {
+			t.Errorf("%s is no page of the desktop", key)
 		}
 	}
 }
