@@ -62,6 +62,7 @@ type phonePush struct {
 	problem  func(string)
 	saveHubs func(map[string]pushHub)
 	overlap  time.Duration
+	pause    time.Duration // before it calls again after an error
 
 	wake chan struct{}
 
@@ -71,6 +72,7 @@ type phonePush struct {
 	through map[string]int64 // PushStatus.ToldTo by hub, to be saved
 	covered string           // the hub in use, if it sends
 	away    time.Time        // since when it knows that the app isn't in front
+	left    int              // the pushWant.visit after which that is
 	heard   pushWant         // the last one that told was called for
 	renews  func()           // stops renew, as there is something to do
 
@@ -118,7 +120,7 @@ type forgottenHub struct {
 }
 
 func newPhonePush(id string, hubs map[string]pushHub) *phonePush {
-	p := &phonePush{id: id, name: "Phone", overlap: pushOverlap, hubs: make(map[string]pushHub), through: make(map[string]int64), wake: make(chan struct{}, 1)}
+	p := &phonePush{id: id, name: "Phone", overlap: pushOverlap, pause: 10 * time.Second, hubs: make(map[string]pushHub), through: make(map[string]int64), wake: make(chan struct{}, 1)}
 	maps.Copy(p.hubs, hubs)
 	return p
 }
@@ -195,6 +197,9 @@ func (p *phonePush) covers(hub string) bool {
 
 // sender reports whether a hub may have sent something to this phone.
 func (p *phonePush) sender(hub string) bool {
+	if p == nil {
+		return false
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	_, ok := p.hubs[hub]
@@ -204,7 +209,7 @@ func (p *phonePush) sender(hub string) bool {
 // knows reports whether the app knows what a hub has it show: that hub sends
 // nothing, or has told all since the app is in front.
 func (p *phonePush) knows(hub string) bool {
-	if p == nil || !p.sender(hub) {
+	if !p.sender(hub) {
 		return true
 	}
 	p.mu.Lock()
@@ -220,20 +225,20 @@ func (p *phonePush) sends(hub string) bool {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return !p.away.IsZero() && time.Since(p.away) >= p.overlap
+	return !p.away.IsZero() && p.left == p.want.visit && time.Since(p.away) >= p.overlap
 }
 
 // cover notes whether the hub in use sends, or "" for none, and what it knows of
 // the app.
-func (p *phonePush) cover(hub string, front bool) {
+func (p *phonePush) cover(hub string, want pushWant) {
 	p.mu.Lock()
 	was := p.covered
 	p.covered = hub
-	if hub == "" || front || was != hub {
+	if hub == "" || want.front || was != hub || p.left != want.visit {
 		p.away = time.Time{}
 	}
-	if hub != "" && !front && p.away.IsZero() {
-		p.away = time.Now()
+	if hub != "" && !want.front && p.away.IsZero() {
+		p.away, p.left = time.Now(), want.visit
 		time.AfterFunc(p.overlap, p.changed)
 	}
 	p.mu.Unlock()
@@ -312,7 +317,7 @@ func (p *phonePush) run(ctx context.Context) {
 func (p *phonePush) settle(ctx context.Context, want pushWant) {
 	switch {
 	case !want.on:
-		p.cover("", false)
+		p.cover("", want)
 		p.done = pushWant{}
 		p.leaveAll(ctx, want.link)
 	case want.link == nil || !want.may || want == p.done:
@@ -324,8 +329,11 @@ func (p *phonePush) settle(ctx context.Context, want pushWant) {
 			p.problem("")
 		}
 		if err != nil {
-			p.cover("", false)
-			p.done = pushWant{} // The next change tries again.
+			p.cover("", want)
+			p.done = pushWant{}
+			if _, ok := errors.AsType[phoneError](err); !ok { // That takes a change.
+				time.AfterFunc(p.pause, func() { p.change(func(*pushWant) {}) })
+			}
 			log.Printf("nova mobile: the hub's notifications: %v", err)
 			return
 		}
@@ -369,16 +377,11 @@ func (p *phonePush) leaveAll(ctx context.Context, link *pushLink) {
 // join tells the hub in use about this phone.
 func (p *phonePush) join(ctx context.Context, want pushWant) error {
 	hub, call := want.link.hub, want.link.call
-	if want.front {
-		p.mu.Lock()
-		p.away = time.Time{} // The hub may know it before it answers.
-		p.mu.Unlock()
-	}
 	// First what the user sees, so that the hub sends nothing for that.
 	var status protocol.PushStatus
 	err := call(ctx, protocol.MethodPushPresence, protocol.PushPresenceParams{PhoneID: p.id, InFront: want.front, ToldTo: p.hubs[hub].ToldTo}, &status)
 	if err != nil && !worthAskingAgain(err) {
-		p.cover("", false) // It is older, or doesn't let this phone.
+		p.cover("", want) // It is older, or doesn't let this phone.
 		if want.front {
 			p.told(want, status)
 		}
@@ -391,11 +394,11 @@ func (p *phonePush) join(ctx context.Context, want pushWant) error {
 		p.told(want, status)
 	}
 	if status.Firebase == nil {
-		p.cover("", false)
+		p.cover("", want)
 		return nil
 	}
-	if _, listed := p.listed(status); listed && want.link == p.done.link && want.token == p.done.token && p.firebase != nil && *p.firebase == *status.Firebase {
-		p.judge(hub, status, want.front)
+	if _, listed := p.listed(status); listed && want.link == p.done.link && want.token == p.done.token && p.fits(status) {
+		p.judge(status, want)
 		return nil
 	}
 
@@ -413,7 +416,7 @@ func (p *phonePush) join(ctx context.Context, want pushWant) error {
 	if status, err = p.enroll(ctx, hub, call, want.link); err != nil {
 		return err
 	}
-	p.judge(hub, status, want.front)
+	p.judge(status, want)
 	return nil
 }
 
@@ -505,13 +508,19 @@ func (p *phonePush) listed(status protocol.PushStatus) (me protocol.PushPhone, o
 	return status.Phones[i], true
 }
 
+// fits reports whether the phone's address is of the hub's Firebase project.
+func (p *phonePush) fits(status protocol.PushStatus) bool {
+	return p.firebase != nil && status.Firebase != nil && *p.firebase == *status.Firebase
+}
+
 // judge notes whether the hub sends. While Google refuses, the app does what it
 // can by itself.
-func (p *phonePush) judge(hub string, status protocol.PushStatus, front bool) {
-	if me, listed := p.listed(status); !listed || me.Problem != "" || status.Firebase == nil {
+func (p *phonePush) judge(status protocol.PushStatus, want pushWant) {
+	hub := want.link.hub
+	if me, listed := p.listed(status); !listed || me.Problem != "" || !p.fits(status) {
 		hub = ""
 	}
-	p.cover(hub, front)
+	p.cover(hub, want)
 }
 
 // pushedMessage is what comes with a notification of a hub.

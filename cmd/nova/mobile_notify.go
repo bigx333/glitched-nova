@@ -274,9 +274,11 @@ func (n *phoneNotifier) post(fn func()) {
 // forgetAnswered removes the notifications of requests that no longer wait for
 // the user. One that the app doesn't know of goes only if the hub has just
 // listed all of its thread's, which listed tells. None goes while the hub may
-// have put another in its place.
+// have put another in its place, or while the thread asks something else, whose
+// notification that may be by now.
 func (n *phoneNotifier) forgetAnswered(listed func(threadID string) bool) {
-	if n.active() && !n.push.knows(n.st.ActiveHub.ID) {
+	hub := n.st.ActiveHub.ID
+	if n.active() && !n.push.knows(hub) {
 		return
 	}
 	for id, request := range n.open {
@@ -285,8 +287,11 @@ func (n *phoneNotifier) forgetAnswered(listed func(threadID string) bool) {
 			continue // Of another hub.
 		}
 		all := n.st.ActiveRequests[threadID]
-		i := slices.IndexFunc(all, func(req protocol.RuntimeRequest) bool { return req.Key() == request })
-		if i >= 0 && all[i].Status == protocol.RequestStatusPending || i < 0 && !listed(threadID) {
+		known := slices.ContainsFunc(all, func(req protocol.RuntimeRequest) bool { return req.Key() == request })
+		asks := slices.ContainsFunc(all, func(req protocol.RuntimeRequest) bool {
+			return req.Status == protocol.RequestStatusPending && (req.Key() == request || n.push.sender(hub))
+		})
+		if asks || !known && !listed(threadID) {
 			continue
 		}
 		n.post(func() {

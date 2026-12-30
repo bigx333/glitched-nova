@@ -70,6 +70,7 @@ func newPushedPhone(t *testing.T, hubs map[string]*server.Server, active string)
 	p.address.Store(new("address"))
 	push := newPhonePush("phone-1", nil)
 	push.overlap = 100 * time.Millisecond
+	push.pause = 50 * time.Millisecond
 	push.configure = func(_ context.Context, f protocol.PushFirebase) error {
 		if f.ProjectID == "" {
 			t.Error("Firebase without its values")
@@ -199,7 +200,7 @@ func TestHubSendsWhatThePhoneCannotShow(t *testing.T) {
 	if p.held.Load() != 1 {
 		t.Error("without a key the app doesn't stay for the agent")
 	}
-	ask()
+	oldest := ask()
 	if n := p.note(t, "without a key"); n.id != link || n.title != "Nova needs your input" || !strings.Contains(n.body, "Ship it?") {
 		t.Fatalf("without a key: %+v", n)
 	}
@@ -286,6 +287,9 @@ func TestHubSendsWhatThePhoneCannotShow(t *testing.T) {
 		<-p.notes
 	}
 	answer(last)
+	p.quiet(t, "while the thread asks something else")
+	answer(oldest)
+	answer(refused)
 	if n := p.note(t, "after the answer"); n != (phoneNote{id: link}) {
 		t.Errorf("after the answer: %+v", n)
 	}
@@ -413,6 +417,7 @@ type fakePushHub struct {
 	away     bool
 	address  string
 	register int
+	during   func() // runs while the phone registers
 }
 
 func (h *fakePushHub) call(_ context.Context, method string, params, result any) error {
@@ -421,6 +426,9 @@ func (h *fakePushHub) call(_ context.Context, method string, params, result any)
 	}
 	if method == protocol.MethodPushRegister {
 		h.register++
+		if h.during != nil {
+			h.during()
+		}
 		h.address = params.(protocol.PushRegisterParams).Token
 	}
 	status := result.(*protocol.PushStatus)
@@ -466,11 +474,57 @@ func TestPushFollowsTheHubsProject(t *testing.T) {
 		t.Fatal("the hub doesn't send")
 	}
 	hub.project = "another"
+	p.step(t, func(w *pushWant) { w.link = &pushLink{"a", hub.call} })
+	if p.covers("a") {
+		t.Error("the app relies on an address of the project before, on a new link")
+	}
+	hub.project = "p"
+	hub.during = func() { hub.project = "another" }
+	p.step(t, func(w *pushWant) { w.token++ })
+	if hub.register != 2 || p.covers("a") {
+		t.Errorf("after %d registrations, the last while the project changed, the app relies on the hub: %v", hub.register, p.covers("a"))
+	}
 	var why string
 	p.problem = func(s string) { why = s }
 	p.step(t, func(w *pushWant) { w.front = false })
 	if p.covers("a") || !strings.Contains(why, "started again") {
 		t.Errorf("the app relies on an address of the project before; it says %q", why)
+	}
+}
+
+// What the hub knew of the last time that the app was away says nothing of this
+// time.
+func TestEachTimeAwayCountsAnew(t *testing.T) {
+	address := "one"
+	hub := &fakePushHub{project: "p"}
+	p := newTestPush(map[string]*fakePushHub{"a": hub}, &address)
+	p.overlap = 0
+	p.step(t, func(w *pushWant) { *w = pushWant{link: &pushLink{"a", hub.call}, on: true, may: true, front: true} })
+	p.step(t, func(w *pushWant) { w.front = false })
+	if !p.sends("a") {
+		t.Fatal("the hub doesn't send")
+	}
+	p.change(func(w *pushWant) { w.front = true })
+	p.change(func(w *pushWant) { w.front = false })
+	if p.sends("a") {
+		t.Error("the app relies on the hub before it knows")
+	}
+	p.step(t, func(*pushWant) {})
+	if !p.sends("a") {
+		t.Error("the hub doesn't send again")
+	}
+}
+
+func TestPushTriesAgain(t *testing.T) {
+	address := "one"
+	hub := &fakePushHub{project: "p", away: true}
+	p := newTestPush(map[string]*fakePushHub{"a": hub}, &address)
+	p.pause = time.Millisecond
+	p.step(t, func(w *pushWant) { *w = pushWant{link: &pushLink{"a", hub.call}, on: true, may: true, front: true} })
+	select {
+	case <-p.wake:
+	case <-time.After(10 * time.Second):
+		t.Error("the app doesn't call the hub again after an error")
 	}
 }
 
