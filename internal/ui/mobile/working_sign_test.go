@@ -20,7 +20,7 @@ func TestBothAppsSayWhatTheAgentDoes(t *testing.T) {
 	card := func(tool string, phase protocol.TurnItemPhase) func(*state.AppState, time.Time) {
 		return func(st *state.AppState, at time.Time) {
 			addItem(protocol.TurnItem{Kind: protocol.TurnItemMCPTool, ToolName: "mcp__nova__" + tool, Phase: phase, RunID: "run-1"})(st, at)
-			st.ReconcileRuntimeRequests(kindsThread, []protocol.RuntimeRequest{{ID: "r", ThreadID: kindsThread, Kind: protocol.RequestKindClarify, Status: protocol.RequestStatusPending, ToolName: tool, Title: "Which one?", CreatedAt: at.Add(time.Millisecond)}}, false)
+			st.ReconcileRuntimeRequests(kindsThread, []protocol.RuntimeRequest{{ID: "r", ThreadID: kindsThread, Kind: protocol.RequestKindClarify, Status: protocol.RequestStatusPending, ToolName: tool, Title: "Which one?"}}, false)
 		}
 	}
 	inRun := protocol.Thread{Status: protocol.ThreadStatusWorking, ActiveRunID: "run-1"}

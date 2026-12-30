@@ -17,7 +17,8 @@ func TestWaitsForUserInTheCallThatAsks(t *testing.T) {
 		{"its call", protocol.TurnItem{ToolName: "mcp__nova__clarify_questions", CreatedAt: at.Add(-time.Second)}, true},
 		{"its call through tool_call", protocol.TurnItem{ToolName: "mcp__nova__tool_call", InputSummary: `{"name":"clarify_questions","arguments":{}}`, CreatedAt: at.Add(-time.Second)}, true},
 		{"another call through tool_call", protocol.TurnItem{ToolName: "mcp__nova__tool_call", InputSummary: `{"name":"thread_list"}`, CreatedAt: at.Add(-time.Second)}, false},
-		{"the call of a later card", protocol.TurnItem{ToolName: "clarify_questions", CreatedAt: at.Add(time.Second)}, false},
+		{"tool_call on Codex", protocol.TurnItem{ToolName: "mcp__nova__tool_call", InputSummary: "mcp__nova__tool_call", CreatedAt: at.Add(-time.Second)}, true},
+		{"its call, heard of after the card", protocol.TurnItem{ToolName: "clarify_questions", CreatedAt: at.Add(time.Second)}, true},
 		{"another tool", protocol.TurnItem{ToolName: "Bash", CreatedAt: at.Add(-time.Second)}, false},
 	} {
 		st := NewAppState(nil)
