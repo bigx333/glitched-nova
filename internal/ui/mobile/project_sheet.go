@@ -1127,7 +1127,7 @@ func normalizeRepoURLForProject(raw string) string {
 }
 
 func deriveRepoNameFromInput(raw string) string {
-	trimmed := strings.TrimRight(strings.TrimSpace(raw), "/")
+	trimmed := strings.TrimRight(protocol.WithoutLogin(strings.TrimSpace(raw)), "/")
 	if idx := strings.LastIndexAny(trimmed, "/:"); idx >= 0 {
 		trimmed = trimmed[idx+1:]
 	}

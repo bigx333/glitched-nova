@@ -2223,7 +2223,7 @@ func deriveModalRepoName(repoRef, path string) string {
 			return base
 		}
 	}
-	u := strings.TrimSpace(repoRef)
+	u := protocol.WithoutLogin(strings.TrimSpace(repoRef))
 	u = strings.TrimSuffix(u, ".git")
 	u = strings.TrimRight(u, "/")
 	if idx := strings.LastIndexAny(u, "/:"); idx >= 0 && idx+1 < len(u) {

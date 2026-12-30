@@ -15,12 +15,13 @@ import (
 const (
 	plainAddress = "https://example.com/acme/app.git"
 	loginAddress = "https://ann:fakelogin@example.com/acme/app.git"
+	queryAddress = plainAddress + "?private_token=fakelogin"
 )
 
 // needLogin makes the project's remote one that only opens with the login.
 func (f *launchFixture) needLogin(t *testing.T) {
 	t.Helper()
-	cfg := "[url \"" + f.remote + "\"]\n\tinsteadOf = " + loginAddress + "\n[url \"/nowhere/app.git\"]\n\tinsteadOf = " + plainAddress + "\n"
+	cfg := "[url \"" + f.remote + "\"]\n\tinsteadOf = " + loginAddress + "\n\tinsteadOf = " + queryAddress + "\n[url \"/nowhere/app.git\"]\n\tinsteadOf = " + plainAddress + "\n"
 	if err := os.WriteFile(os.Getenv("GIT_CONFIG_GLOBAL"), []byte(cfg), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -53,6 +54,9 @@ func TestOnlyACloneGetsTheLoginOfAnAddress(t *testing.T) {
 	for name, make := range map[string]func(t *testing.T, f *launchFixture, cli *client.Client) *protocol.Project{
 		"no folder": func(t *testing.T, _ *launchFixture, cli *client.Client) *protocol.Project {
 			return must[*protocol.Project](t, "create")(cli.ProjectCreate(t.Context(), protocol.ProjectCreateParams{Name: "app", RepoURL: loginAddress}))
+		},
+		"no folder, token in the query": func(t *testing.T, _ *launchFixture, cli *client.Client) *protocol.Project {
+			return must[*protocol.Project](t, "create")(cli.ProjectCreate(t.Context(), protocol.ProjectCreateParams{Name: "app", RepoURL: queryAddress}))
 		},
 		"folder": func(t *testing.T, f *launchFixture, cli *client.Client) *protocol.Project {
 			if out, err := exec.Command("git", "-C", f.repo, "remote", "set-url", "origin", loginAddress).CombinedOutput(); err != nil {

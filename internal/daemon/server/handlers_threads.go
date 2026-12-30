@@ -319,7 +319,7 @@ func (s *Server) handleProjectRPC(ctx context.Context, req protocol.Request) (an
 				expandHomePath(prefs.CloneFolder, homePath),
 				filepath.Join(s.cfg.DataDir, workspace.ClonesDirName),
 			)
-			trimmed := strings.TrimRight(remoteURL, "/")
+			trimmed := strings.TrimRight(protocol.WithoutLogin(remoteURL), "/")
 			if idx := strings.LastIndexAny(trimmed, "/:"); idx >= 0 {
 				trimmed = trimmed[idx+1:]
 			}

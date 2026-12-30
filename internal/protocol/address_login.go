@@ -11,17 +11,19 @@ import (
 var addressLogin = regexp.MustCompile(`^((?:(?i:remote):\s*)?([A-Za-z][A-Za-z0-9+.-]*)://)([^/?#:@\[]*)(?:[^/?#]*|:\d*[^\d/?#@].*?)@`)
 
 // WithoutLogin returns the address of a repository without the user name and
-// password or token in it. The user of an ssh address stays: git needs it, and
-// it is no secret.
+// password or token in it, and without a query and fragment, which can hold one
+// too. The user of an ssh address stays: git needs it, and it is no secret.
 func WithoutLogin(address string) string {
-	m := addressLogin.FindStringSubmatch(address)
-	if m == nil {
-		return address
+	if m := addressLogin.FindStringSubmatch(address); m != nil {
+		if strings.Contains(strings.ToLower(m[2]), "ssh") {
+			m[1] += m[3] + "@"
+		}
+		address = m[1] + address[len(m[0]):]
 	}
-	if strings.Contains(strings.ToLower(m[2]), "ssh") {
-		m[1] += m[3] + "@"
+	if i := strings.IndexAny(address, "?#"); i >= 0 && strings.Contains(address[:i], "://") {
+		return address[:i]
 	}
-	return m[1] + address[len(m[0]):]
+	return address
 }
 
 // What is decoded may come from an older novad, or be saved by one, with a login.
