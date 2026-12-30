@@ -77,7 +77,7 @@ func renderRequestOrigin(st *state.AppState, s *Shell, threadID string, req prot
 			ButtonFrame("m-req-origin-open-"+req.Key(), ButtonSpec{Variant: ButtonGhost, Compact: true, AccessLabel: "Open thread " + title}, func(mygostyle.Color) {
 				Label(Meta, "Crew thread", p.TextMuted).Style(mygostyle.SingleLine(true), mygostyle.NoShrink(true))
 				Label(MetaStrong, title, p.TextLink).Style(mygostyle.SingleLine(true), mygostyle.MinWidth(0))
-			}).Role(ui.RoleLink).Style(mygostyle.Margin(-10, 0, -10, -12), mygostyle.Shrink(1)).OnClick(func() { s.openThread(st, req.ThreadID) })
+			}).Role(ui.RoleLink).Style(mygostyle.Margin(-10, 0, -10, -12), mygostyle.AlignSelf(mygostyle.Start), mygostyle.MaxWidth(mygostyle.Fill)).OnClick(func() { s.openThread(st, req.ThreadID) })
 			Label(Meta, "Runs on "+place.NamedLabel(), p.TextSecondary)
 		})
 	})
@@ -515,7 +515,7 @@ func renderClarifyTakeover(st *state.AppState, s *Shell, p theme.Palette, thread
 						}
 					})
 					if meta != "" {
-						Label(Meta, meta, p.TextMuted).Style(mygostyle.MaxLines(2))
+						Label(Meta, meta, p.TextMuted)
 					}
 				})
 			})

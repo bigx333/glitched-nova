@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
+	"glitched-nova/internal/ui/thread"
 )
 
 func ensurePromptSuggestion(st *state.AppState, s *Shell, threadID string, th *protocol.Thread, isWorking bool) {
@@ -114,6 +116,7 @@ func renderTouchComposer(
 	s *Shell,
 	threadID string,
 	bottomBarVisible bool,
+	chatHeight func() float32,
 ) {
 	_ = bottomBarVisible
 
@@ -151,22 +154,26 @@ func renderTouchComposer(
 		if isPending {
 			return
 		}
-		msg, ok := st.TakeUnsentMessage(threadID, commandID)
-		if !ok {
+		unsent := st.Unsent(threadID)
+		i := slices.IndexFunc(unsent, func(m state.UnsentMessage) bool { return m.CommandID == commandID })
+		if i < 0 {
 			return
 		}
-		s.postMessage(st, protocol.MessageSendParams{
-			CommandID:      msg.CommandID,
+		linked, _ := protocol.SplitMessageLinkedThreads(unsent[i].Text)
+		if _, ok := checkLinks(st, threadID, hostID, linked, "The message stays here."); !ok {
+			return
+		}
+		if st.SendUnsentAgain(protocol.MessageSendParams{
 			ThreadID:       threadID,
-			Text:           msg.Text,
-			AttachmentIDs:  msg.AttachmentIDs(),
 			Delivery:       st.BusyDelivery(st.CanSteer(threadID, provID, hostID)),
 			ProviderID:     provID,
 			ModelID:        modelID,
 			Effort:         effort,
 			Speed:          speed,
 			PermissionMode: perm,
-		}, msg.Attachments, isWorking)
+		}, commandID, isWorking) {
+			s.showLastMessage()
+		}
 	}
 	workingFn := func() bool {
 		_ = st.Track(state.DomainThreads, state.DomainData)
@@ -190,8 +197,8 @@ func renderTouchComposer(
 		return "steer"
 	}
 
-	ui.Column().Key("mobile-composer-dock").
-		Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(6, 12, 4, 12), mygostyle.Gap(8), mygostyle.NoShrink(true)).
+	ui.Column().Key("mobile-composer-notes").
+		Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(6, 12, 0, 12), mygostyle.Gap(8), mygostyle.NoShrink(true)).
 		Children(func() {
 			// 1-tap prompt suggestion pill directly above the composer card.
 			ui.Dynamic(func() {
@@ -208,7 +215,17 @@ func renderTouchComposer(
 
 			renderMobileUnsent(st, threadID, sendAgain)
 			s.renderMobileQueue(st, threadID)
+			ui.Box() // for the gap below the last one, if there is one
+		})
 
+	renderDraftOffers(st, s, threadID, chatHeight, func() (hostID, projID string) {
+		_, _, _, _, _, hostID, projID, _, _, _, _ = configOf()
+		return hostID, projID
+	})
+
+	ui.Column().Key("mobile-composer-dock").
+		Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(0, 12, 4, 12), mygostyle.Gap(8), mygostyle.NoShrink(true)).
+		Children(func() {
 			// The composer card: Card surface, accent ring and glow on focus,
 			// the working glow while an agent runs. It steps in around the
 			// send button at its corner.
@@ -241,9 +258,11 @@ func renderTouchComposer(
 					}
 					return "Message Glitched Nova…"
 				}
+				clip := ui.Current().Clipboard()
 				input := ui.TextArea(s.draftTextSig).
 					Lines(1, 5).
 					Placeholder(placeholderFn).
+					OnPaste(func(text string) bool { return s.attachPasted(st, threadID, clip, text) }).
 					Key("mobile-composer-input").
 					Ref(&s.ComposerEl)
 				RowTitle.Apply(input).Style(
@@ -324,14 +343,19 @@ func renderTouchComposer(
 					ui.Column().Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0)).Children(func() {
 						ink := mygostyle.TextColor(func() mygostyle.Color { return theme.Current().TextMuted })
 						LabelBind(Meta, ctxTextFn, mygostyle.Color{}).Style(ink, mygostyle.SingleLine(true))
-						if threadID == "" {
-							LabelBind(Meta, noteFn, mygostyle.Color{}).Style(ink, mygostyle.SingleLine(true))
+						if threadID != "" {
+							ui.Show(func() bool { return threadWorkPlace(st, threadID) != "" }, func() {
+								LabelBind(Meta, func() string { return threadWorkPlace(st, threadID) }, mygostyle.Color{}).Style(ink, mygostyle.SingleLine(true))
+							})
+						} else {
+							LabelBind(Meta, noteFn, mygostyle.Color{}).Style(ink, mygostyle.MaxLines(4))
 						}
 					})
 					ui.Show(func() bool {
 						_ = st.Track(state.DomainThreads)
 						_ = s.track()
-						return !fixedPlacement(st, threadID)
+						_, both := threadWorkOf(st, threadID) // leaves no room for the word
+						return !both && !fixedPlacement(st, threadID)
 					}, func() {
 						Label(Meta, "Change", mygostyle.Color{}).Style(
 							mygostyle.TextColor(func() mygostyle.Color { return theme.Current().TextSecondary }),
@@ -345,6 +369,16 @@ func renderTouchComposer(
 					_ = st.Track(state.DomainThreads)
 					return threadID != "" && st.PendingLaunch(threadID) == nil
 				}, func() { renderContextButton(st, s, threadID) })
+				ui.Show(func() bool {
+					_ = st.Track(state.DomainThreads, state.DomainData)
+					_, ok := threadWorkOf(st, threadID)
+					return ok
+				}, func() { renderThreadWorkButton(st, s, threadID) })
+				ui.Show(func() bool {
+					_ = st.Track(state.DomainThreads, state.DomainData)
+					_ = s.track()
+					return threadID == "" && s.draftProject(st, s.newThreadParams(st)) != nil
+				}, func() { renderWorkButton(st, s) })
 			})
 		})
 }
@@ -416,7 +450,7 @@ func renderComposerChips(
 	}
 	label := name
 	if effort != "" {
-		label += " · " + effortShortLabel(effort)
+		label += " · " + thread.EffortLabel(effort)
 	}
 	hasSpeed := speed == protocol.ModelSpeedFast || speed == protocol.ModelSpeedUltrafast
 	spLabel, spFG, _ := speedModeVisuals(speed)
@@ -436,7 +470,7 @@ func renderComposerChips(
 		theme.ProviderTile(provID, 20)
 		Label(MetaStrong, name, p.Text).Style(mygostyle.SingleLine(true), mygostyle.MaxWidth(145))
 		if effort != "" {
-			Chip(theme.ChipSpec{Kind: theme.ChipTonal, Hue: theme.EffortColor(string(effort), p.Dark), Label: effortShortLabel(effort)}).Style(mygostyle.Height(22))
+			Chip(theme.ChipSpec{Kind: theme.ChipTonal, Hue: theme.EffortColor(string(effort), p.Dark), Label: thread.EffortLabel(effort)}).Style(mygostyle.Height(22))
 		}
 		if hasSpeed {
 			theme.ZapIcon("mobile-model-zap", 14, speed == protocol.ModelSpeedUltrafast, true, spFG, s.SpeedChangedAt, true).Label("Speed " + spLabel)
@@ -477,25 +511,25 @@ func (s *Shell) renderMobileQueue(st *state.AppState, threadID string) {
 		st.TrackThreadMessages(threadID)
 		return st.WaitingMessages(threadID)
 	}
-	renderWaitingMessages("mobile-waiting", waiting, func() string {
+	renderWaitingMessages(st, threadID, "mobile-waiting", waiting, func() string {
 		title, _ := state.WaitingTitle(waiting())
 		return title
 	}, func() string {
 		_, reason := state.WaitingTitle(waiting())
 		return reason
 	}, func(qm protocol.QueuedMessage) waitingMessage {
-		m := waitingMessage{id: qm.ID, text: qm.Text, icon: "moon.zzz", drop: "Cancel message", onDrop: func() { st.CancelQueued(threadID, qm.ID) }}
+		m := waitingMessage{id: qm.ID, text: qm.Text, files: qm.Attachments, icon: "moon.zzz", drop: "Cancel message", onDrop: func() { st.CancelQueued(threadID, qm.ID) }}
 		if qm.Error != "" {
-			m.icon, m.drop = "exclamationmark.triangle", "Discard"
+			m.icon, m.warn, m.drop = "exclamationmark.triangle", true, "Discard"
 			m.send, m.onSend = "Retry", func() { st.RetryWaiting(threadID, qm.ID) }
 		}
 		return m
 	})
-	renderWaitingMessages("mobile-queue", queued, func() string {
+	renderWaitingMessages(st, threadID, "mobile-queue", queued, func() string {
 		return fmt.Sprintf("Queued for after this turn (%d)", len(queued()))
 	}, nil, func(qm protocol.QueuedMessage) waitingMessage {
 		return waitingMessage{
-			id: qm.ID, text: qm.Text, icon: "clock",
+			id: qm.ID, text: qm.Text, files: qm.Attachments, icon: "clock",
 			send: "Send now", onSend: func() {
 				st.SendQueuedNow(threadID, qm)
 				s.ChatScroll.ScrollTo(0, math.MaxFloat32)
@@ -512,12 +546,12 @@ func renderMobileUnsent(st *state.AppState, threadID string, sendAgain func(comm
 		st.TrackThreadMessages(threadID)
 		return st.Unsent(threadID)
 	}
-	renderWaitingMessages("mobile-unsent", unsent, func() string {
+	renderWaitingMessages(st, threadID, "mobile-unsent", unsent, func() string {
 		msgs := unsent()
 		return fmt.Sprintf("%s (%d)", state.UnsentTitle(msgs), len(msgs))
 	}, nil, func(m state.UnsentMessage) waitingMessage {
 		return waitingMessage{
-			id: m.CommandID, text: m.Text, icon: "exclamationmark.triangle",
+			id: m.CommandID, text: m.Text, files: m.Attachments, icon: "exclamationmark.triangle", warn: true,
 			send: "Send again", onSend: func() { sendAgain(m.CommandID) },
 			drop: "Discard", onDrop: func() { st.TakeUnsentMessage(threadID, m.CommandID) },
 		}
@@ -527,13 +561,15 @@ func renderMobileUnsent(st *state.AppState, threadID string, sendAgain func(comm
 // waitingMessage is a message above the composer with its two actions.
 type waitingMessage struct {
 	id, text, icon string
+	warn           bool // the icon says more than the title of the list, so a picture doesn't take its place
+	files          []protocol.Attachment
 	send, drop     string // what the buttons are called; without send, there is only drop
 	onSend, onDrop func()
 }
 
 // renderWaitingMessages lists messages above the composer under a title and an
 // optional note. More than two scroll, with the third showing in part.
-func renderWaitingMessages[T any](key string, items func() []T, title, note func() string, row func(T) waitingMessage) {
+func renderWaitingMessages[T any](st *state.AppState, threadID, key string, items func() []T, title, note func() string, row func(T) waitingMessage) {
 	ui.Show(func() bool { return len(items()) > 0 }, func() {
 		ui.Column().Key(key).
 			Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(0, 10), mygostyle.Gap(4), mygostyle.NoShrink(true)).
@@ -547,12 +583,18 @@ func renderWaitingMessages[T any](key string, items func() []T, title, note func
 				ui.ScrollView().Key(key+"-scroll").Style(mygostyle.Width(mygostyle.Fill), mygostyle.MaxHeight(2.5*HitMin), mygostyle.NoShrink(true)).Children(func() {
 					ui.For(items, func(it T) string { return row(it).id + row(it).send }, func(it T) {
 						m := row(it)
-						_, text := protocol.SplitMessageLinkedThreads(m.text)
-						text = cmp.Or(strings.TrimSpace(text), "Attachments")
+						text := thread.MessagePreview(m.text, m.files)
 						ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(6), mygostyle.Align(mygostyle.Center), mygostyle.NoShrink(true)).Children(func() {
-							theme.Icon(m.icon, 14, mygostyle.Palette.TextMuted).Style(mygostyle.NoShrink(true))
+							lines := 1
+							if images := imagesOf(m.files); len(images) > 0 {
+								lines = 2 // beside the picture there is little width, and room for them
+								renderWaitingImages(st, threadID, m.id, images)
+							}
+							if lines == 1 || m.warn {
+								theme.Icon(m.icon, 14, mygostyle.Palette.TextMuted).Style(mygostyle.NoShrink(true))
+							}
 							Label(Meta, text, mygostyle.Color{}).
-								Style(mygostyle.TextColor(func() mygostyle.Color { return theme.Current().TextSecondary }), mygostyle.SingleLine(true), mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0))
+								Style(mygostyle.TextColor(func() mygostyle.Color { return theme.Current().TextSecondary }), mygostyle.MaxLines(lines), mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0))
 							if m.send != "" {
 								Button("qsend-"+m.id, ButtonSpec{Variant: ButtonGhost, Compact: true, Label: m.send, AccessLabel: m.send + ": " + text}).OnClick(func() {
 									mygo.Haptics.Light()
@@ -800,12 +842,7 @@ func renderMobilePromptSuggestionPill(
 			Label("Use suggested prompt: " + suggestedText).
 			OnClick(func() {
 				mygo.Haptics.Selection()
-				s.DraftText = suggestedText
-				s.draftTextSig.Set(suggestedText)
-				s.touch()
-				if s.ComposerEl != (ui.Element{}) {
-					s.ComposerEl.Focus()
-				}
+				s.setDraftText(suggestedText)
 			})
 		PressFill(accept, p).Children(func() {
 			theme.Icon("sparkles", 16, p.AccentInk).Style(mygostyle.NoShrink(true))
@@ -841,6 +878,11 @@ func sendMobileMessage(
 	if text == "" && len(s.shownFiles()) == 0 || st == nil || st.Backend == nil || state.IsPendingLaunchID(threadID) {
 		return
 	}
+	// It sends nothing, so the files can't be in its way.
+	if s.runCommand(st, threadID, text) {
+		s.setDraftText("")
+		return
+	}
 	launchHostID := st.NormalizeLaunchHostID(hostID)
 	if threadID == "" && launchHostID == "" && st.IsRemoteHost(hostID) {
 		// The chosen sandbox or machine is gone or signed out. Its work must
@@ -848,8 +890,16 @@ func sendMobileMessage(
 		st.PushToast(state.ToastError, "Host unavailable", "Nothing was sent. Choose where to run this under Project & host.")
 		return
 	}
-	if s.sendBlocked(st, providerID, hostID) {
+	if threadID == "" && s.worktreeGone(st, s.newThreadParams(st)) {
+		st.PushToast(state.ToastWarning, "Not sent", "The worktree you chose is gone. Choose again with the branch button.")
 		return
+	}
+	links, ok := s.draftLinks(st, threadID, hostID)
+	if !ok || s.sendBlocked(st, providerID, hostID) {
+		return
+	}
+	if prompt, ok := thread.CommandPrompt(text, thread.SlashCommands(st, threadID)); ok {
+		text = prompt
 	}
 	atts := s.draftAttachments()
 	s.clearDraft()
@@ -864,6 +914,7 @@ func sendMobileMessage(
 		if title == "" {
 			title = "New thread"
 		}
+		text = protocol.ComposeMessageWithLinkedThreads(text, links)
 		// It has no title: another thread of that title would share its worktree.
 		params := s.completeNewThread(st, protocol.ThreadCreateParams{
 			HostID:         launchHostID,
@@ -882,7 +933,7 @@ func sendMobileMessage(
 	th, ok := chatThread(st, threadID)
 	s.postMessage(st, protocol.MessageSendParams{
 		ThreadID:       threadID,
-		Text:           text,
+		Text:           protocol.ComposeMessageWithLinkedThreads(text, links),
 		AttachmentIDs:  attachmentIDs(atts),
 		Delivery:       cmp.Or(busyDelivery, st.BusyDelivery(st.CanSteer(threadID, providerID, hostID))),
 		ProviderID:     providerID,
@@ -893,9 +944,13 @@ func sendMobileMessage(
 	}, atts, ok && (th.Status == protocol.ThreadStatusWorking || th.ActiveRunID != ""))
 }
 
-// postMessage sends a message and goes to the end of the chat, as the desktop
-// does, so that it also shows to a user who scrolled up.
 func (s *Shell) postMessage(st *state.AppState, params protocol.MessageSendParams, atts []protocol.Attachment, isRunning bool) {
 	st.PostMessage(params, atts, isRunning, true)
+	s.showLastMessage()
+}
+
+// showLastMessage goes to the end of the chat, as the desktop does, so that a
+// message just sent also shows to a user who scrolled up.
+func (s *Shell) showLastMessage() {
 	s.ChatScroll.ScrollTo(0, math.MaxFloat32)
 }

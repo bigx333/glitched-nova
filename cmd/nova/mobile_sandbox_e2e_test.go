@@ -51,7 +51,10 @@ func (b *boatStub) Get(context.Context, map[string]string, string) (protocol.San
 	return b.instance(""), nil
 }
 func (b *boatStub) Delete(context.Context, map[string]string, string) error { return nil }
-func (b *boatStub) Exec(context.Context, map[string]string, string, protocol.SandboxExecParams) (protocol.SandboxExecResult, error) {
+func (b *boatStub) Exec(_ context.Context, _ map[string]string, _ string, p protocol.SandboxExecParams) (protocol.SandboxExecResult, error) {
+	if strings.Contains(p.Command, ".result") {
+		return protocol.SandboxExecResult{Stdout: "replaced"}, nil
+	}
 	return protocol.SandboxExecResult{Stdout: "nova-token-staged"}, nil // confirms the token's write
 }
 func (b *boatStub) Endpoint(context.Context, map[string]string, string, int) (sandbox.EndpointInfo, error) {

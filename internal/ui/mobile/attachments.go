@@ -9,11 +9,13 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/imagepicker"
 	mygostyle "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
@@ -29,21 +31,34 @@ type attachmentUploader interface {
 	UploadAttachment(ctx context.Context, threadID, filename, mimeType string, data []byte) (protocol.Attachment, error)
 }
 
-// DraftFile is a file picked for the next message. It is sent once its upload
-// has given it an ID.
+// DraftFile is a file picked for the next message, or a thread that it links. A
+// file is sent once its upload has given it an ID.
 type DraftFile struct {
 	Attachment protocol.Attachment
-	Path       string // the picker's copy, "" while the user picks; there until the file leaves the draft
-	HubID      string // the hub it is for
-	Chat       string // whose draft has it, as Shell.DraftChat
-	Err        string // why it isn't uploaded
+	Thread     protocol.LinkedThreadRef // the thread, for which only Chat is set too
+	Path       string                   // the picker's copy, "" while the user picks; there until the file leaves the draft
+	HubID      string                   // the hub it is for
+	Chat       string                   // whose draft has it, as Shell.DraftChat
+	Err        string                   // why it isn't uploaded
 
 	key       int
 	thumb     *ui.Bitmap
 	uploading bool
 }
 
-func (f DraftFile) uploaded() bool { return f.Attachment.ID != "" }
+// attachment is the file as one to open, also before the hub has it.
+func (f DraftFile) attachment() protocol.Attachment {
+	a := f.Attachment
+	a.ID, a.LocalPath = cmp.Or(a.ID, fmt.Sprintf("draft-%d", f.key)), f.Path
+	return a
+}
+
+// opens says that the file is an image, and there to be opened.
+func (f DraftFile) opens() bool {
+	return (f.Path != "" || f.Attachment.ID != "") && thread.IsImageAttachment(f.Attachment)
+}
+
+func (f DraftFile) uploaded() bool { return f.Attachment.ID != "" || f.Thread.ThreadID != "" }
 func (f DraftFile) waiting() bool  { return !f.uploaded() && f.Err == "" }
 
 // pickFiles shows the system's picker of photos or of any files, which needs
@@ -134,12 +149,7 @@ func (s *Shell) changeDraftFile(key int, change func(*DraftFile)) (found bool) {
 // Until the system has copied them, a tile holds their place, so that no
 // message goes without them. Removing it leaves them out.
 func (s *Shell) attachPicked(st *state.AppState, threadID string, photos bool) {
-	s.draftFileKey++
-	place := DraftFile{
-		Attachment: protocol.Attachment{ThreadID: threadID, Filename: "Preparing…"},
-		HubID:      st.ActiveHub.ID, Chat: s.DraftChat, key: s.draftFileKey,
-	}
-	s.files().Set(append(slices.Clone(s.files().Peek()), place))
+	place := s.addDraftFile(st, threadID, "Preparing…", "")
 	pick := func() {
 		paths, err := s.pickFiles(photos)
 		st.Dispatch(func() {
@@ -168,6 +178,44 @@ func (s *Shell) attachPicked(st *state.AppState, threadID string, photos bool) {
 		return
 	}
 	go pick()
+}
+
+func (s *Shell) addDraftFile(st *state.AppState, threadID, name, path string) DraftFile {
+	s.draftFileKey++
+	f := DraftFile{
+		Attachment: protocol.Attachment{ThreadID: threadID, Filename: name}, Path: path,
+		HubID: st.ActiveHub.ID, Chat: s.DraftChat, key: s.draftFileKey,
+	}
+	s.files().Set(append(slices.Clone(s.files().Peek()), f))
+	return f
+}
+
+// attachPasted attaches the image on the clipboard to the next message, and
+// reports whether it took the paste of text.
+func (s *Shell) attachPasted(st *state.AppState, threadID string, clip ui.Clipboard, text string) bool {
+	var drafts []string // one that isn't uploaded yet is only there
+	for _, f := range s.files().Peek() {
+		drafts = append(drafts, f.Path)
+	}
+	if isContentURI(text) {
+		text = ""
+	}
+	paths, took, err := thread.PastedFiles(clip.Data(transfer.PNG), text, drafts...)
+	if err != nil {
+		st.PushToast(state.ToastError, "Paste failed", err.Error())
+	}
+	for _, path := range paths {
+		s.addDraftFile(st, threadID, filepath.Base(path), path)
+	}
+	s.uploadNext(st)
+	return took
+}
+
+// isContentURI reports whether text is only the address of an app's data on
+// Android, which its clipboard gives as the text of a copied image.
+func isContentURI(text string) bool {
+	text = strings.TrimSpace(text)
+	return strings.HasPrefix(text, "content://") && !strings.ContainsAny(text, " \t\r\n")
 }
 
 // uploadNext uploads the first file that waits for it and is for this hub. One
@@ -262,7 +310,9 @@ func (s *Shell) sendBlocked(st *state.AppState, providerID, hostID string) bool 
 func (s *Shell) draftAttachments() []protocol.Attachment {
 	var atts []protocol.Attachment
 	for _, f := range s.shownFiles() {
-		atts = append(atts, f.Attachment)
+		if f.Thread.ThreadID == "" {
+			atts = append(atts, f.Attachment)
+		}
 	}
 	return atts
 }
@@ -306,8 +356,8 @@ func renderAttachButton(st *state.AppState, s *Shell, threadID string) {
 	})
 }
 
-// draftFileSize is the side of a picked file's tile, which holds a remove
-// button of HitMin.
+// draftFileSize is the height of a picked file's tile, which holds a remove
+// button of HitMin. An image's is wider by that, to leave room to open it.
 const draftFileSize float32 = 64
 
 // renderDraftFiles shows the picked files above the text, each to remove, and
@@ -361,8 +411,12 @@ func renderDraftFiles(st *state.AppState, s *Shell) {
 
 func renderDraftFile(c *ui.Context, st *state.AppState, s *Shell, f DraftFile) {
 	a := f.Attachment
+	icon := "doc.text"
+	if f.Thread.ThreadID != "" {
+		a.Filename, icon = thread.LinkedThreadTitle(f.Thread), thread.LinkedThreadIcon(f.Thread)
+	}
 	thumb := f.thumb
-	if thumb == nil && f.uploaded() {
+	if thumb == nil && a.ID != "" {
 		thumb, _ = thread.AttachmentThumb(c, st, a) // after the app was closed
 	}
 	label := a.Filename
@@ -372,7 +426,8 @@ func renderDraftFile(c *ui.Context, st *state.AppState, s *Shell, f DraftFile) {
 	case f.waiting():
 		label += ", uploading"
 	}
-	attachmentTile(ui.Box().Role(ui.RoleImage).Label(label), a.Filename, thumb, draftFileSize, HitMin-12, func() {
+	// An image has nothing in it for a screen reader, which needs the button.
+	attachmentTile(ui.Box().Role(ui.RoleGroup).Label(label), icon, a.Filename, thumb, draftFileSize+HitMin, draftFileSize, HitMin-12, func() {
 		cover := func(content func()) {
 			ui.Row().Style(
 				mygostyle.Position(mygostyle.Absolute), mygostyle.Left(0), mygostyle.Top(0), mygostyle.Width(mygostyle.Fill), mygostyle.Height(mygostyle.Fill),
@@ -385,6 +440,21 @@ func renderDraftFile(c *ui.Context, st *state.AppState, s *Shell, f DraftFile) {
 			cover(func() { theme.Icon("exclamationmark.triangle", 16, mygostyle.Palette.Danger) })
 		case f.waiting():
 			cover(func() { theme.Spinner(16, ui.Untrack(theme.Current).Accent) })
+		}
+		if f.opens() {
+			ui.ButtonBase().Key("mobile-open-file").
+				Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Left(0), mygostyle.Top(0), mygostyle.Width(mygostyle.Fill), mygostyle.Height(mygostyle.Fill), mygostyle.Radius(RadiusChip)).
+				Label("Open " + a.Filename).
+				OnClick(func() {
+					var images []protocol.Attachment
+					for _, f := range s.shownFiles() {
+						if f.opens() {
+							images = append(images, f.attachment())
+						}
+					}
+					c.Blur() // the keyboard would cover it
+					thread.OpenImageAttachments(st, f.Attachment.ThreadID, images, f.attachment().ID, true)
+				})
 		}
 		ui.ButtonBase().Key("mobile-remove-file").
 			Style(
@@ -406,19 +476,20 @@ func renderDraftFile(c *ui.Context, st *state.AppState, s *Shell, f DraftFile) {
 	})
 }
 
-// attachmentTile draws a file into el: its preview, as a square of size, or
-// its name beside an icon. clear is the room that the name leaves at the end.
-func attachmentTile(el ui.Element, name string, thumb *ui.Bitmap, size, clear float32, over func()) ui.Element {
+// attachmentTile draws a file into el, size high: its preview, of the given
+// width, or its name beside icon. clear is the room that the name leaves at the
+// end.
+func attachmentTile(el ui.Element, icon, name string, thumb *ui.Bitmap, width, size, clear float32, over func()) ui.Element {
 	el.Style(
 		mygostyle.Height(size), mygostyle.NoShrink(true), mygostyle.Radius(RadiusChip), mygostyle.Overflow(mygostyle.Clip),
 		mygostyle.Background(func() mygostyle.Color { return theme.Current().Hover }),
 	)
 	return el.Children(func() {
 		if thumb != nil {
-			ui.Image(thumb).Fit(ui.Cover).Style(mygostyle.Width(size), mygostyle.Height(size)).Label(name)
+			ui.Image(thumb).Fit(ui.Cover).Style(mygostyle.Width(width), mygostyle.Height(size)).Label(name)
 		} else {
 			ui.Row().Style(mygostyle.Height(size), mygostyle.MaxWidth(200), mygostyle.Padding(0, 10+clear, 0, 10), mygostyle.Gap(8), mygostyle.Align(mygostyle.Center)).Children(func() {
-				theme.Icon("doc.text", 18, mygostyle.Palette.TextMuted).Style(mygostyle.NoShrink(true))
+				theme.Icon(icon, 18, mygostyle.Palette.TextMuted).Style(mygostyle.NoShrink(true))
 				Label(Meta, name, mygostyle.Color{}).Style(
 					mygostyle.TextColor(func() mygostyle.Color { return theme.Current().TextSecondary }),
 					mygostyle.MaxLines(2), mygostyle.MinWidth(0),
@@ -431,9 +502,8 @@ func attachmentTile(el ui.Element, name string, thumb *ui.Bitmap, size, clear fl
 	})
 }
 
-// renderSentAttachments shows a message's files above its text. An image
-// opens in full.
-func renderSentAttachments(st *state.AppState, threadID, key string, atts func() []protocol.Attachment) {
+// renderSentAttachments shows a message's files above its text, each to open.
+func renderSentAttachments(st *state.AppState, s *Shell, threadID, key string, atts func() []protocol.Attachment) {
 	c := ui.Current()
 	ui.Show(func() bool { return len(atts()) > 0 }, func() {
 		ui.Row().Key("u-files-"+key).
@@ -444,23 +514,62 @@ func renderSentAttachments(st *state.AppState, threadID, key string, atts func()
 						const size float32 = 72
 						thumb, loading := thread.AttachmentThumb(c, st, a)
 						if !thread.IsImageAttachment(a) {
-							attachmentTile(ui.Box().Label(a.Filename), a.Filename, nil, HitMin, 0, nil)
+							attachmentTile(ui.ButtonBase().Label("Open "+a.Filename), panes.FileIcon(a.Filename, false), a.Filename, nil, 0, HitMin, 0, nil).
+								OnClick(func() {
+									mygo.Haptics.Selection()
+									s.openAttachment(threadID, a)
+								})
 							return
 						}
 						tile := ui.ButtonBase().Label("Open " + a.Filename)
-						tile.OnClick(func() {
-							images := slices.DeleteFunc(slices.Clone(atts()), func(a protocol.Attachment) bool { return !thread.IsImageAttachment(a) })
-							at := slices.IndexFunc(images, func(x protocol.Attachment) bool { return x.ID == a.ID })
-							if st.VisualRuntime != nil && at >= 0 {
-								panes.OpenAttachmentImages(st, threadID, images, at, false)
-							}
-						})
+						tile.OnClick(func() { thread.OpenImageAttachments(st, threadID, atts(), a.ID, false) })
 						if loading {
 							tile.Style(mygostyle.Width(size))
 						}
-						attachmentTile(tile, a.Filename, thumb, size, 0, nil)
+						attachmentTile(tile, "doc.text", a.Filename, thumb, size, size, 0, nil)
 					})
 				})
 			})
 	})
+}
+
+func imagesOf(files []protocol.Attachment) []protocol.Attachment {
+	return slices.DeleteFunc(slices.Clone(files), func(a protocol.Attachment) bool { return !thread.IsImageAttachment(a) })
+}
+
+// renderWaitingImages shows the first of the images of a message that waits,
+// and how many more there are. It opens them all.
+func renderWaitingImages(st *state.AppState, threadID, id string, images []protocol.Attachment) {
+	c, first := ui.Current(), images[0]
+	label := "Open " + first.Filename
+	if len(images) > 1 {
+		label = fmt.Sprintf("Open %d images", len(images))
+	}
+	const size = HitMin - 8
+	ui.ButtonBase().Key("qimg-"+id).Label(label).
+		Style(mygostyle.Width(HitMin), mygostyle.Height(HitMin), mygostyle.Align(mygostyle.Center), mygostyle.Justify(mygostyle.Center), mygostyle.NoShrink(true)).
+		OnClick(func() { thread.OpenImageAttachments(st, threadID, images, first.ID, false) }).
+		Children(func() {
+			ui.Row().Style(
+				mygostyle.Width(size), mygostyle.Height(size), mygostyle.Radius(RadiusChip), mygostyle.Overflow(mygostyle.Clip),
+				mygostyle.Align(mygostyle.Center), mygostyle.Justify(mygostyle.Center),
+				mygostyle.Background(func() mygostyle.Color { return theme.Current().Hover }),
+			).Children(func() {
+				ui.Dynamic(func() {
+					if thumb, _ := thread.AttachmentThumb(c, st, first); thumb != nil {
+						ui.Image(thumb).Fit(ui.Cover).Style(mygostyle.Width(size), mygostyle.Height(size)).Label(first.Filename)
+						return
+					}
+					theme.Icon("photo", 16, mygostyle.Palette.TextMuted)
+				})
+				if more := len(images) - 1; more > 0 {
+					ui.Row().Style(
+						mygostyle.Position(mygostyle.Absolute), mygostyle.Right(2), mygostyle.Bottom(2), mygostyle.Padding(0, 4),
+						mygostyle.Radius(theme.PillRadius), mygostyle.Background(mygostyle.RGBA(0, 0, 0, 0.6)),
+					).Children(func() {
+						Label(Meta, fmt.Sprintf("+%d", more), mygostyle.RGB(255, 255, 255)).Style(mygostyle.SingleLine(true))
+					})
+				}
+			})
+		})
 }

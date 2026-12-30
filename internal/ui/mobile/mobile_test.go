@@ -8,6 +8,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -17,10 +18,17 @@ import (
 
 	"glitched-nova/internal/client"
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/pages"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/state/launchtest"
 	"glitched-nova/internal/ui/theme"
 )
+
+// refusal is how the hub answers calls of method.
+type refusal struct {
+	method string
+	err    error
+}
 
 type mockMobileBackend struct {
 	state.BaseBackend
@@ -31,10 +39,14 @@ type mockMobileBackend struct {
 	created           []protocol.ThreadCreateParams
 	updated           []protocol.ThreadUpdateParams
 	resolved          []protocol.RequestResolveParams
+	refuse            *refusal
 	archived          []string
+	archiveErr        error
 	pinned            []string
 	pinErr            error
+	hostTest          protocol.HostTestResult
 	moveHost          func() protocol.ThreadMoveHostResult
+	moveHostErr       error
 	stopped           []string
 	rpcCalls          []rpcCallRecord
 	prefsUpdated      []protocol.AppPreferences
@@ -61,6 +73,8 @@ type mockMobileBackend struct {
 	listMessagesCalls int
 	listMessagesErr   error
 	messages          map[string][]protocol.Message // what ListMessages returns
+	files             []string                      // what a search for files finds
+	githubAccess      protocol.SandboxGitHubAccess
 }
 
 type rpcCallRecord struct {
@@ -77,9 +91,16 @@ func (m *mockMobileBackend) Call(ctx context.Context, method string, params any,
 		remaining = time.Until(dl)
 	}
 	m.rpcCalls = append(m.rpcCalls, rpcCallRecord{Method: method, Params: params, TimeoutRemaining: remaining})
+	if m.refuse != nil && method == m.refuse.method {
+		return m.refuse.err
+	}
 	switch method {
 	case protocol.MethodHostList:
 		return copyJSON(protocol.HostListResult{Hosts: m.hosts}, result)
+	case protocol.MethodSandboxGitHubAccess:
+		return copyJSON(m.githubAccess, result)
+	case protocol.MethodSearchFiles:
+		return copyJSON(protocol.SearchResult{Files: m.files}, result)
 	case protocol.MethodSandboxList:
 		return copyJSON(protocol.SandboxListResult{Sandboxes: m.sandboxes}, result)
 	case protocol.MethodSandboxProviders:
@@ -94,6 +115,8 @@ func (m *mockMobileBackend) Call(ctx context.Context, method string, params any,
 		}, result)
 	case protocol.MethodSandboxOAuthDisconnect:
 		return copyJSON(protocol.OKResult{OK: true}, result)
+	case protocol.MethodHostTest:
+		return copyJSON(m.hostTest, result)
 	case protocol.MethodSandboxStop:
 		p, _ := params.(protocol.SandboxActionParams)
 		return copyJSON(protocol.SandboxInstance{
@@ -111,6 +134,9 @@ func (m *mockMobileBackend) Call(ctx context.Context, method string, params any,
 			State:      "running",
 		}, result)
 	case protocol.MethodThreadMoveHost:
+		if m.moveHostErr != nil {
+			return m.moveHostErr
+		}
 		if m.moveHost != nil {
 			return copyJSON(m.moveHost(), result)
 		}
@@ -315,7 +341,7 @@ func (m *mockMobileBackend) ArchiveThread(_ context.Context, id string, _ bool) 
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.archived = append(m.archived, id)
-	return nil
+	return m.archiveErr
 }
 
 func (m *mockMobileBackend) StopThread(_ context.Context, p protocol.ThreadStopParams) error {
@@ -329,6 +355,9 @@ func (m *mockMobileBackend) SendMessage(_ context.Context, p protocol.MessageSen
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.sent = append(m.sent, p)
+	if m.refuse != nil && m.refuse.method == protocol.MethodMessageSend {
+		return protocol.MessageSendResult{}, m.refuse.err
+	}
 	if m.sendRes != nil {
 		return *m.sendRes, nil
 	}
@@ -388,6 +417,15 @@ type mockMobileHubs struct {
 	switched []string
 	saved    []state.HubProfileView
 	activeID string
+	st       *state.AppState // the app that it switches, as the real one does
+}
+
+func (h *mockMobileHubs) use(hub state.HubProfileView) {
+	h.activeID = hub.ID
+	if h.st != nil {
+		h.st.SwitchToHub(hub)
+		h.st.Connection, h.st.HubSwitching = state.ConnConnected, false
+	}
 }
 
 func (h *mockMobileHubs) ListHubs(_ context.Context) ([]state.HubProfileView, string, error) {
@@ -400,7 +438,13 @@ func (h *mockMobileHubs) SwitchHub(_ context.Context, hubID string) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.switched = append(h.switched, hubID)
-	h.activeID = hubID
+	to := state.HubProfileView{ID: hubID}
+	for _, hub := range h.saved {
+		if hub.ID == hubID {
+			to = hub
+		}
+	}
+	h.use(to)
 	return nil
 }
 
@@ -420,7 +464,7 @@ func (h *mockMobileHubs) AddAndConnectHub(_ context.Context, params state.HubCon
 		Active:   true,
 	}
 	h.saved = append(h.saved, prof)
-	h.activeID = prof.ID
+	h.use(prof)
 	return prof, nil
 }
 
@@ -471,7 +515,7 @@ func newPhoneTester(st *state.AppState, s *Shell) *ui.Tester {
 
 func seededAppState(be *mockMobileBackend, hubs *mockMobileHubs) *state.AppState {
 	st := state.NewAppState(be)
-	st.Hubs = hubs
+	st.Hubs, hubs.st = hubs, st
 	st.Connection = state.ConnConnected
 	st.ActiveHub = state.HubProfileView{
 		ID:       "hub-vps-1",
@@ -492,7 +536,7 @@ func seededAppState(be *mockMobileBackend, hubs *mockMobileHubs) *state.AppState
 	}
 	st.Hosts = []protocol.Host{
 		{ID: "local", Name: "Prod VPS", Kind: protocol.HostKindLocal, Status: protocol.HostStatusOnline, IsLocal: true, Platform: "linux", Arch: "amd64"},
-		{ID: "host-boat-1", Name: "boat-worker", Kind: protocol.HostKindSandbox, Status: protocol.HostStatusOnline, Platform: "linux", Arch: "amd64"},
+		{ID: "host-boat-1", Name: "boat-worker", Kind: protocol.HostKindSandbox, Enabled: true, Status: protocol.HostStatusOnline, Platform: "linux", Arch: "amd64"},
 	}
 	st.Sandboxes = []protocol.SandboxInstance{
 		{ID: "sb-1", ProviderID: protocol.SandboxProviderBoat, HostID: "host-boat-1", Name: "boat-worker", State: "running", Size: "default"},
@@ -554,7 +598,7 @@ func TestOnboardingHubPairingFlow(t *testing.T) {
 	be := &mockMobileBackend{}
 	hubs := &mockMobileHubs{}
 	st := state.NewAppState(be)
-	st.Hubs = hubs
+	st.Hubs, hubs.st = hubs, st
 	st.ActiveHub = state.DefaultLocalHubProfile()
 	st.Connection = state.ConnDisconnected
 
@@ -703,9 +747,17 @@ func TestOpenThreadSendMessageAndBottomSheets(t *testing.T) {
 		t.Fatalf("expected 1 SendMessage call, got %d", len(sent))
 	}
 	if sent[0].ThreadID != "th-1" || sent[0].Text != "Ship Android APK build" ||
-		sent[0].ModelID != "gpt-5-codex" || sent[0].Effort != protocol.EffortHigh ||
-		sent[0].PermissionMode != protocol.PermissionFullAccess {
+		sent[0].ModelID != "gpt-5-codex" || sent[0].Effort != protocol.EffortHigh {
 		t.Fatalf("unexpected SendMessage params: %+v", sent[0])
+	}
+	// The hub has the access from the picker, so the message doesn't name it.
+	be.mu.Lock()
+	picked := slices.ContainsFunc(be.updated, func(p protocol.ThreadUpdateParams) bool {
+		return p.ID == "th-1" && p.PermissionMode != nil && *p.PermissionMode == protocol.PermissionFullAccess
+	})
+	be.mu.Unlock()
+	if !picked || sent[0].PermissionMode != "" {
+		t.Fatalf("access: the hub was told %v, the message says %q", picked, sent[0].PermissionMode)
 	}
 
 	// Tap Back button to return cleanly to Inbox.
@@ -1021,19 +1073,34 @@ func TestClarifyTakeoverAndProjectSheet(t *testing.T) {
 	tapByLabel(t, tt, "Attach project")
 	advanceFrames(tt, 500*time.Millisecond)
 
-	if sh.DraftProjectID != "proj-remote-1" {
-		t.Fatalf("expected DraftProjectID=proj-remote-1, got %q", sh.DraftProjectID)
-	}
 	if sh.ProjectSheetOpen {
 		t.Fatalf("expected ProjectSheetOpen=false after attaching path")
 	}
+	// The thread moves once its folder there is chosen.
+	tapByLabel(t, tt, "New worktree")
+	advanceFrames(tt, 500*time.Millisecond)
+	be.mu.Lock()
+	updated := slices.Clone(be.updated)
+	be.mu.Unlock()
+	if len(updated) != 1 || updated[0].ID != "th-1" || updated[0].ProjectID == nil || *updated[0].ProjectID != "proj-remote-1" {
+		t.Fatalf("expected th-1 to move to proj-remote-1, got %+v", updated)
+	}
+}
+
+func countText(tt *ui.Tester, text string) (n int) {
+	for _, got := range tt.Texts() {
+		if got == text {
+			n++
+		}
+	}
+	return n
 }
 
 func TestMobileThreeModeAccessPickerNoPlanOnly(t *testing.T) {
 	be := &mockMobileBackend{}
 	hubs := &mockMobileHubs{}
 	st := seededAppState(be, hubs)
-	// Seed legacy PermissionPlan to ensure it maps cleanly to Ask for approval.
+	// The sheet has no Plan, but a thread that has it says so.
 	st.Threads[0].PermissionMode = protocol.PermissionPlan
 
 	sh := NewShell()
@@ -1043,12 +1110,12 @@ func TestMobileThreeModeAccessPickerNoPlanOnly(t *testing.T) {
 
 	tt := newPhoneTester(st, sh)
 
-	// Composer pill shows Ask for approval (never Plan / Plan only).
-	if _, ok := tt.Find("Access Ask for approval"); !ok {
-		t.Fatalf("expected legacy Plan thread normalized to 'Access Ask for approval'; texts=%q", tt.Texts())
+	if _, ok := tt.Find("Access Plan"); !ok {
+		t.Fatalf("expected the Plan thread to show 'Access Plan'; texts=%q", tt.Texts())
 	}
 
-	tapByLabel(t, tt, "Access Ask for approval")
+	onPill := countText(tt, "Plan")
+	tapByLabel(t, tt, "Access Plan")
 	advanceFrames(tt, 600*time.Millisecond)
 
 	for _, want := range []string{"Ask for approval", "Approve for me", "Full access"} {
@@ -1056,7 +1123,7 @@ func TestMobileThreeModeAccessPickerNoPlanOnly(t *testing.T) {
 			t.Fatalf("expected access option %q; texts=%q", want, tt.Texts())
 		}
 	}
-	if tt.HasText("Plan") || tt.HasText("Plan only") {
+	if countText(tt, "Plan") != onPill || tt.HasText("Plan only") {
 		t.Fatalf("expected no Plan / Plan only option in mobile access picker; texts=%q", tt.Texts())
 	}
 
@@ -1354,7 +1421,7 @@ func TestMobileSettingsWindCompactCLIUpdatesAndUpdateSheet(t *testing.T) {
 	be.cliUpdates = []protocol.CLIUpdateStatus{
 		{HostID: "local", HostName: "Prod VPS", Provider: "claude", Installed: "1.4.0", Latest: "1.5.0", Available: true},
 		{HostID: "host-vps", HostName: "GPU Node", Provider: "codex", Installed: "0.40.0", Latest: "0.42.0", Available: true},
-		{HostID: "host-mac", HostName: "Mac Studio", Provider: "antigravity", Installed: "0.8.0", Latest: "0.9.0", Available: true, Manual: "brew upgrade antigravity"},
+		{HostID: "host-mac", HostName: "Mac Studio", Provider: "antigravity", Installed: "0.8.0", Latest: "0.9.0", Available: true, Manual: "Its Homebrew is another user's.", Command: []string{"brew", "upgrade", "antigravity"}},
 	}
 	tapByLabel(t, tt, "Check now")
 	advanceFrames(tt, 300*time.Millisecond)
@@ -1379,7 +1446,7 @@ func TestMobileSettingsWindCompactCLIUpdatesAndUpdateSheet(t *testing.T) {
 	if !st.ShowCLIUpdatePopup || !sh.CLIUpdateSheetOpen {
 		t.Fatalf("expected mobile CLI update sheet open after tapping header icon, popup=%v sheet=%v", st.ShowCLIUpdatePopup, sh.CLIUpdateSheetOpen)
 	}
-	for _, want := range []string{"CLI updates available", "Anthropic", "Prod VPS", "v1.4.0 → v1.5.0", "OpenAI", "GPU Node", "v0.40.0 → v0.42.0", "Antigravity", "Mac Studio", "Copy command"} {
+	for _, want := range []string{"CLI updates available", "Anthropic", "Prod VPS", "v1.4.0 → v1.5.0", "OpenAI", "GPU Node", "v0.40.0 → v0.42.0", "Antigravity", "Mac Studio", "Its Homebrew is another user's.", "brew upgrade antigravity", "Copy command", "Update all"} {
 		if !tt.HasText(want) {
 			t.Fatalf("expected %q in mobile CLI update sheet; texts=%q", want, tt.Texts())
 		}
@@ -1705,6 +1772,16 @@ func TestMobileNewCaptainRequiresProject(t *testing.T) {
 	if callCount != 0 {
 		t.Fatalf("expected 0 RPC calls when launching mobile cloud Captain without Git remote URL, got %d", callCount)
 	}
+
+	// 4. A sandbox that is disabled after it was chosen can't be used.
+	st.Hosts = append(st.Hosts, protocol.Host{ID: "box", Name: "Box", Kind: protocol.HostKindSandbox})
+	sh.NewCaptainHostID = "box"
+	st.Notify()
+	sh.touch()
+	tt.Frame()
+	if launchInfo, _ = tt.AccessByRole(ui.RoleButton, "Launch Captain"); !launchInfo.Disabled || !tt.HasText("Box is disabled. Choose another host.") {
+		t.Fatalf("launch %+v; texts=%q", launchInfo, tt.Texts())
+	}
 }
 
 func TestMobileSandboxHideOrphanCleanupAndExtendedTimeouts(t *testing.T) {
@@ -1712,7 +1789,7 @@ func TestMobileSandboxHideOrphanCleanupAndExtendedTimeouts(t *testing.T) {
 	hubs := &mockMobileHubs{}
 	st := seededAppState(be, hubs)
 	st.Hosts = append(st.Hosts, protocol.Host{
-		ID: "host-vps-1", Name: "dev-vps", Kind: protocol.HostKindMachine, Status: protocol.HostStatusOnline, Platform: "linux", Arch: "amd64",
+		ID: "host-vps-1", Name: "dev-vps", Kind: protocol.HostKindMachine, Enabled: true, Status: protocol.HostStatusOnline, Platform: "linux", Arch: "amd64",
 	})
 	for i := range st.Hosts {
 		if st.Hosts[i].ID == "host-boat-1" {
@@ -1779,7 +1856,14 @@ func TestMobileSandboxHideOrphanCleanupAndExtendedTimeouts(t *testing.T) {
 	be.mu.Lock()
 	be.rpcCalls = nil
 	be.mu.Unlock()
-	createMobileSandbox(st, sh)
+	sh.projectSheetSig.Set(false)
+	sh.OpenMachines()
+	tt.Resize(390, 3000)
+	advanceFrames(tt, 600*time.Millisecond)
+	tapByLabel(t, tt, "New sandbox")
+	advanceFrames(tt, 600*time.Millisecond)
+	tapByLabel(t, tt, "Create sandbox")
+	advanceFrames(tt, 600*time.Millisecond)
 	toggleSandboxState(st, sh, protocol.SandboxInstance{
 		ID: "sb-1", ProviderID: protocol.SandboxProviderBoat, HostID: "host-boat-1", Name: "boat-worker", State: "stopped",
 	}, true)
@@ -3895,20 +3979,23 @@ func TestMobileMachinesBoatClientlessSignIn(t *testing.T) {
 	sh.MachinesFetched = true
 	sh.HubsFetched = true
 	tt := newPhoneTester(st, sh)
+	tt.Resize(390, 3000) // the providers are at the end of the page
 	tt.Frame()
 
-	if !tt.HasText("Connect boat.dev") {
-		t.Fatalf("expected Connect boat.dev row on Machines tab; texts=%q", tt.Texts())
+	if !tt.HasText("boat.dev") {
+		t.Fatalf("expected boat.dev row on Machines tab; texts=%q", tt.Texts())
 	}
+	settings := func() *pages.Pages { return perHub(sh, pages.NewPages) }
+	open := func() bool { return sh.Page == (PageRef{machinesPage, boatItem}) }
 	code := func() string {
-		if ch := sh.boatChallenge.Peek(); ch != nil {
+		if ch := settings().Settings.BoatChallenge.Peek(); ch != nil {
 			return ch.Code
 		}
 		return ""
 	}
-	tapByLabel(t, tt, "Connect boat.dev")
+	tapByLabel(t, tt, "Sign in to boat.dev")
 	tt.Advance(400 * time.Millisecond)
-	if !sh.boatAuthOpen.Peek() {
+	if !open() {
 		t.Fatal("expected Boat auth form expanded")
 	}
 
@@ -3916,13 +4003,13 @@ func TestMobileMachinesBoatClientlessSignIn(t *testing.T) {
 	st.SandboxProviders[0].Credentials.Configured = true
 	st.Touch(state.DomainData)
 	tt.Advance(400 * time.Millisecond)
-	if sh.boatAuthOpen.Peek() {
-		t.Fatal("an existing connection should dismiss the email sheet")
+	if open() {
+		t.Fatal("an existing connection should dismiss the email form")
 	}
 	st.SandboxProviders[0].Credentials.Configured = false
 	st.Touch(state.DomainData)
 	tt.Frame()
-	tapByLabel(t, tt, "Connect boat.dev")
+	tapByLabel(t, tt, "Sign in to boat.dev")
 	tt.Advance(400 * time.Millisecond)
 
 	emailNode, ok := tt.AccessByRole(ui.RoleTextField, "Boat.dev email")
@@ -3932,8 +4019,8 @@ func TestMobileMachinesBoatClientlessSignIn(t *testing.T) {
 	tt.ClickAt(ui.Point{X: emailNode.Bounds.X + emailNode.Bounds.W/2, Y: emailNode.Bounds.Y + emailNode.Bounds.H/2})
 	tt.Type("user@boat.test")
 	tt.Frame()
-	if sh.BoatAuthEmail != "user@boat.test" {
-		t.Fatalf("expected BoatAuthEmail typed without focus drop, got %q", sh.BoatAuthEmail)
+	if got := settings().Settings.BoatOAuthEmail.Peek(); got != "user@boat.test" {
+		t.Fatalf("expected the email typed without focus drop, got %q", got)
 	}
 
 	tapByLabel(t, tt, "Get code")
@@ -3977,7 +4064,7 @@ func TestMobileMachinesBoatClientlessSignIn(t *testing.T) {
 	}
 	st.Touch(state.DomainData)
 	tt.Frame()
-	if code() != "482910" || !tt.HasText("Waiting for approval…") {
+	if code() != "482910" || !tt.HasText("Waiting for approval on boat.dev…") {
 		t.Fatalf("stale OAuthError from earlier flow must not discard mobile code; code=%q", code())
 	}
 
@@ -3990,8 +4077,8 @@ func TestMobileMachinesBoatClientlessSignIn(t *testing.T) {
 	}
 	st.Touch(state.DomainData)
 	tt.Frame()
-	if code() != "" || !strings.Contains(sh.BoatAuthError, "newer Boat sign-in") {
-		t.Fatalf("expected newer flow ID to supersede code; code=%q err=%q", code(), sh.BoatAuthError)
+	if code() != "" || !strings.Contains(settings().Settings.BoatOAuthStatusErr.Peek(), "newer Boat sign-in") {
+		t.Fatalf("expected newer flow ID to supersede code; code=%q err=%q", code(), settings().Settings.BoatOAuthStatusErr.Peek())
 	}
 
 	// Restart on epoch 0, then verify hub switch from initial epoch 0 clears pending claim state.
@@ -4004,21 +4091,22 @@ func TestMobileMachinesBoatClientlessSignIn(t *testing.T) {
 	}
 
 	// S4: Switching hubs from initial epoch 0 must clear pending claim state.
+	last := settings().Settings
 	st.ResetForHubSwitch()
 	tt.Frame()
-	if code() != "" {
+	if code() != "" || last.BoatChallenge.Peek() != nil {
 		t.Fatalf("expected hub switch from epoch 0 to clear pending mobile Boat code, got %q", code())
 	}
 
-	if sh.boatAuthOpen.Peek() || sh.BoatAuthEmail != "" {
-		t.Fatal("hub switch should dismiss the old sheet and clear its email")
+	if open() || settings().Settings.BoatOAuthEmail.Peek() != "" {
+		t.Fatal("hub switch should dismiss the old form and clear its email")
 	}
 	tt.Advance(400 * time.Millisecond)
 	// Start again on new hub epoch and complete connection.
 	st.SandboxProviders = []protocol.SandboxProviderInfo{{ID: protocol.SandboxProviderBoat, Name: "boat.dev", Available: true}}
 	st.Touch(state.DomainData)
 	tt.Frame()
-	tapByLabel(t, tt, "Connect boat.dev")
+	tapByLabel(t, tt, "Sign in to boat.dev")
 	tt.Advance(400 * time.Millisecond)
 	emailNode, ok = tt.AccessByRole(ui.RoleTextField, "Boat.dev email")
 	if !ok {
@@ -4041,15 +4129,17 @@ func TestMobileMachinesBoatClientlessSignIn(t *testing.T) {
 	}
 	st.Touch(state.DomainData)
 	tt.Frame()
-	if code() != "" || sh.boatAuthOpen.Peek() {
-		t.Fatalf("expected pending Boat state to clear on connect, code=%q open=%v", code(), sh.boatAuthOpen.Peek())
+	if code() != "" || open() {
+		t.Fatalf("expected pending Boat state to clear on connect, code=%q open=%v", code(), open())
 	}
 	tt.Advance(400 * time.Millisecond)
-	if !tt.HasText("Connected as user@boat.test") {
+	if !tt.HasText("Connected") || !tt.HasText("user@boat.test") {
 		t.Fatalf("expected connected boat.dev row; texts=%q", tt.Texts())
 	}
 
-	tapByLabel(t, tt, "Disconnect boat.dev")
+	tapByLabel(t, tt, "Manage boat.dev")
+	tt.Advance(400 * time.Millisecond)
+	tapByLabel(t, tt, "Disconnect Boat")
 	be.mu.Lock()
 	disconnected := false
 	for _, rc := range be.rpcCalls {

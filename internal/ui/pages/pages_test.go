@@ -38,6 +38,10 @@ type recordingBackend struct {
 	createThreads  []protocol.ThreadCreateParams
 	updateThreads  []protocol.ThreadUpdateParams
 	updateSettings []protocol.AppPreferences
+
+	worktreeFolders   []string
+	worktreeFolderErr error
+
 	listPulls      []protocol.PRListParams
 	pullsResult    []protocol.PullRequest
 	pullsOf        map[string][]protocol.PullRequest // by project, before pullsResult
@@ -709,6 +713,12 @@ func (b *recordingBackend) Call(ctx context.Context, method string, params any, 
 				Branch: "main",
 			},
 		}, result)
+	case protocol.MethodSandboxOAuthStatus: // a hub that was given a client has one
+		configured := slices.ContainsFunc(b.calls, func(c recordedCall) bool {
+			p, _ := c.Params.(protocol.SandboxSetCredentialsParams)
+			return p.Extra["oauth_client_id"] != ""
+		})
+		return decodeInto(protocol.SandboxOAuthStatusResult{ProviderID: protocol.SandboxProviderBoat, ClientConfigured: configured}, result)
 	case protocol.MethodSandboxOAuthStart:
 		if b.boatOAuthStartRes != nil {
 			return decodeInto(b.boatOAuthStartRes, result)
@@ -871,6 +881,13 @@ func (b *recordingBackend) UpdateSettings(_ context.Context, prefs protocol.AppP
 		return protocol.AppPreferences{}, b.updateSettingsErr
 	}
 	return prefs, nil
+}
+
+func (b *recordingBackend) SetWorktreeFolder(_ context.Context, folder string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.worktreeFolders = append(b.worktreeFolders, folder)
+	return b.worktreeFolderErr
 }
 
 func (b *recordingBackend) GetUsageSummary(_ context.Context, _ protocol.UsageSummaryParams) (protocol.UsageSummary, error) {
@@ -1316,7 +1333,8 @@ func TestSettingsKeepAwakeHasSingleToggle(t *testing.T) {
 }
 
 func TestSettingsWorktreeFolderHasSingleField(t *testing.T) {
-	st := seedPagesTestStateWithBackend(newRecordingBackend())
+	hub := newRecordingBackend()
+	st := seedPagesTestStateWithBackend(hub)
 	routes := newTestPages().RouteRenderer()
 	tt := ui.NewTester(func() {
 		shell.RootView(st, routes)
@@ -1380,6 +1398,49 @@ func TestSettingsWorktreeFolderHasSingleField(t *testing.T) {
 	}
 	if got := st.Preferences.CloneFolder; !strings.Contains(got, "/tmp/src") {
 		t.Fatalf("Preferences.CloneFolder = %q after Save", got)
+	}
+
+	// A folder that the hub refuses is not called saved.
+	saved := func() (n int) {
+		for _, toast := range st.Toasts {
+			if toast.Title == "Saved" {
+				n++
+			}
+		}
+		return n
+	}
+	if n := saved(); n != 1 {
+		t.Fatalf("said %d times that it is saved, want once", n)
+	}
+	hub.worktreeFolderErr = errors.New("not a folder")
+	tt.ClickAt(fields[0].Bounds.Center())
+	tt.Type("/bad")
+	tt.Frame()
+	tt.ClickAt(save.Bounds.Center())
+	tt.Frame()
+	if n := len(hub.worktreeFolders); n != 2 || saved() != 1 || st.Preferences.WorktreeFolder != "/tmp/nova-wt" {
+		t.Fatalf("after a refusal: sent %q, saved said %d times, folder %q", hub.worktreeFolders, saved(), st.Preferences.WorktreeFolder)
+	}
+
+	// What is typed stays when the hub's folder changes, and is sent as typed.
+	hub.worktreeFolderErr = nil
+	st.Preferences.WorktreeFolder = "/from-the-phone"
+	st.Touch(state.DomainData)
+	tt.Frame()
+	tt.ClickAt(save.Bounds.Center())
+	tt.Frame()
+	if n := len(hub.worktreeFolders); n != 3 || !strings.Contains(hub.worktreeFolders[2], "/bad") {
+		t.Fatalf("sent %q, want what was typed last", hub.worktreeFolders)
+	}
+
+	// A folder that wasn't edited isn't sent, and the field follows the hub's.
+	st.Preferences.WorktreeFolder = "/from-the-phone"
+	st.Touch(state.DomainData)
+	tt.Frame()
+	tt.ClickAt(save.Bounds.Center())
+	tt.Frame()
+	if len(hub.worktreeFolders) != 3 || saved() != 3 {
+		t.Fatalf("sent %q, saved said %d times", hub.worktreeFolders, saved())
 	}
 	assertReactiveHygiene(t, tt)
 }
@@ -1916,8 +1977,8 @@ func TestIssuesRealRPCWiring(t *testing.T) {
 	}
 
 	// Add relation -> calls issue.relationAdd
-	pg.Issues.NewRelationTargetID.Set("iss-2")
-	pg.Issues.NewRelationKind.Set(protocol.IssueRelationRelated)
+	pg.Issues.Drafts(st, "iss-1").Target.Set("iss-2")
+	pg.Issues.Drafts(st, "iss-1").Kind.Set(protocol.IssueRelationRelated)
 	tt.Frame()
 	if err := tt.Click("Add Relation"); err != nil {
 		t.Fatalf("click Add Relation: %v", err)
@@ -2517,6 +2578,7 @@ type mockPageHubController struct {
 	switched     []string
 	removed      []string
 	peerJoinCall int
+	st           *state.AppState // the app that it switches, as the real one does
 }
 
 func (m *mockPageHubController) ListHubs(context.Context) ([]state.HubProfileView, string, error) {
@@ -2533,7 +2595,10 @@ func (m *mockPageHubController) SwitchHub(_ context.Context, hubID string) error
 	m.switched = append(m.switched, hubID)
 	m.activeID = hubID
 	for i := range m.hubs {
-		m.hubs[i].Active = m.hubs[i].ID == hubID
+		if m.hubs[i].Active = m.hubs[i].ID == hubID; m.hubs[i].Active {
+			m.st.SetActiveHub(m.hubs[i])
+			m.st.HubSwitching = false
+		}
 	}
 	return nil
 }
@@ -2563,6 +2628,8 @@ func (m *mockPageHubController) AddAndConnectHub(_ context.Context, params state
 		for i := range m.hubs {
 			m.hubs[i].Active = m.hubs[i].ID == prof.ID
 		}
+		m.st.SetActiveHub(prof)
+		m.st.HubSwitching = false
 	}
 	return prof, nil
 }
@@ -2617,7 +2684,7 @@ func newHubSettingsTester(t *testing.T) (*recordingBackend, *state.AppState, *mo
 	localHub := state.DefaultLocalHubProfile()
 	localHub.HostID = "host-macbook-peer"
 	hubCtrl := &mockPageHubController{activeID: "local", hubs: []state.HubProfileView{localHub}}
-	st.Hubs = hubCtrl
+	st.Hubs, hubCtrl.st = hubCtrl, st
 
 	pg := pages.NewPages()
 	pg.Settings.DevicesFetched = true
@@ -2702,7 +2769,7 @@ func TestSettingsActiveHubVPSPairingSwitchingAndRemoteProjects(t *testing.T) {
 	if !st.IsRemoteHub() || st.ActiveHubLabel() != "prod-vps" {
 		t.Fatalf("expected active remote hub prod-vps, got %+v", st.ActiveHub)
 	}
-	if !tt.HasText("Hub server (vps-01)") || !tt.HasText("Threads created on this host run directly on your connected VPS hub.") {
+	if !tt.HasText("Hub server (vps-01)") || !tt.HasText("The machine that the hub runs on.") {
 		t.Fatalf("expected Hub server heading & subtitle on remote hub; texts=%q", tt.Texts())
 	}
 	if tt.HasText("Enable pairing mode") || tt.HasText("Pairing mode") {
@@ -2977,10 +3044,14 @@ func TestThemePresetAndCustomThemeBackgroundPropagation(t *testing.T) {
 	if tt.HasText("Apply & Save") {
 		t.Fatalf("expected Custom theme controls folded until Custom card is clicked; texts=%q", tt.Texts())
 	}
+	active := strings.Count(strings.Join(tt.Texts(), "\n"), "Active")
 	if err := tt.Click("Custom"); err != nil {
 		t.Fatalf("click Custom theme card: %v", err)
 	}
 	tt.Frame()
+	if got := strings.Count(strings.Join(tt.Texts(), "\n"), "Active"); got != active {
+		t.Fatalf("opening the editor changes the themes marked Active from %d to %d", active, got)
+	}
 	for _, wellLabel := range []string{"Accent color", "Background color", "Surface color"} {
 		if _, ok := tt.Find(wellLabel); !ok {
 			t.Fatalf("expected native ColorWell %q inside folded Custom theme panel; texts=%q", wellLabel, tt.Texts())
@@ -3817,7 +3888,7 @@ func TestUnifiedDriveTabsLegacyRoutesAndSettingsThemes(t *testing.T) {
 		t.Fatalf("click Memory New Topic: %v", err)
 	}
 	tt.Frame()
-	draft := pg.Memory.Draft(st.MemoryTopics[0])
+	draft := pg.Memory.Draft(st, st.MemoryTopics[0])
 	draft.Title.Set("Drive Memory Topic")
 	draft.Body.Set("## Synced Notes\n\n- Stored in Drive")
 	tt.Frame()
@@ -4692,6 +4763,21 @@ func TestSettingsProjectsEmptyState(t *testing.T) {
 	tt.Frame()
 	if !st.AddProjectModal.Open {
 		t.Fatalf("expected AddProjectModal opened from empty state")
+	}
+}
+
+// Without the projects of a machine that is away, nobody knows that there are none.
+func TestSettingsProjectsOfAMachineThatIsAway(t *testing.T) {
+	_, st, _, tt := newProjectSettingsTest(t, nil)
+	st.Hosts = append(st.Hosts, protocol.Host{ID: "attic", Name: "Attic", Enabled: true})
+	st.ShowProjects(st.StartProjectRead(), protocol.ProjectListResult{Answered: []string{}})
+	st.Touch(state.DomainData)
+	tt.Frame()
+	if tt.HasText("No projects linked") || !tt.HasText("Attic didn't answer") || !tt.HasText("Add Project") {
+		t.Fatalf("texts=%q", tt.Texts())
+	}
+	if err := tt.Click("Try Again"); err != nil {
+		t.Fatal(err)
 	}
 }
 

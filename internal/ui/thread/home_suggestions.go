@@ -16,23 +16,23 @@ import (
 	"glitched-nova/internal/ui/theme"
 )
 
-// homeStarter is one prompt shortcut under the Home composer. Clicking it only
-// fills the composer with Prompt.
-type homeStarter struct {
+// HomeStarter is one prompt shortcut of a new chat, on the desktop and the
+// phone. Clicking it only fills the composer with Prompt.
+type HomeStarter struct {
 	Key, Icon, Title, Hint, Prompt string
 }
 
-// homeStarters derives up to four starters from real state. A starter whose
+// HomeStarters derives up to four starters from real state. A starter whose
 // data does not exist is left out.
-func homeStarters(st *state.AppState, proj *protocol.Project) []homeStarter {
-	var out []homeStarter
-	if recent := homeRecentThreads(st, 1); len(recent) > 0 {
+func HomeStarters(st *state.AppState, proj *protocol.Project) []HomeStarter {
+	var out []HomeStarter
+	if recent := HomeRecentThreads(st, 1); len(recent) > 0 {
 		th := recent[0]
 		where := ""
 		if b := strings.TrimSpace(th.Branch); b != "" {
 			where = " on " + b
 		}
-		out = append(out, homeStarter{
+		out = append(out, HomeStarter{
 			Key:    "continue",
 			Icon:   "arrow.uturn.forward",
 			Title:  "Continue last thread",
@@ -52,7 +52,7 @@ func homeStarters(st *state.AppState, proj *protocol.Project) []homeStarter {
 		if len(pulls) > 1 {
 			hint = fmt.Sprintf("%d open in %s", len(pulls), proj.Name)
 		}
-		out = append(out, homeStarter{
+		out = append(out, HomeStarter{
 			Key:    "review-pulls",
 			Icon:   "arrow.triangle.pull",
 			Title:  "Review pull requests",
@@ -62,7 +62,7 @@ func homeStarters(st *state.AppState, proj *protocol.Project) []homeStarter {
 	}
 	if is, ok := homeTopIssue(st, proj.ID); ok {
 		ref := cmp.Or(is.Code, fmt.Sprintf("#%d", is.Number))
-		out = append(out, homeStarter{
+		out = append(out, HomeStarter{
 			Key:    "top-issue",
 			Icon:   "circle.dashed",
 			Title:  "Pick up " + ref,
@@ -70,7 +70,7 @@ func homeStarters(st *state.AppState, proj *protocol.Project) []homeStarter {
 			Prompt: fmt.Sprintf("Pick up %s: %s. Read the issue, propose a plan, then implement it.", ref, is.Title),
 		})
 	}
-	out = append(out, homeStarter{
+	out = append(out, HomeStarter{
 		Key:    "explain",
 		Icon:   "book",
 		Title:  "Explain this codebase",
@@ -91,8 +91,11 @@ func homeThreadActivity(th protocol.Thread) time.Time {
 	return th.UpdatedAt
 }
 
-// homeRecentThreads returns up to n live threads, most recent activity first.
-func homeRecentThreads(st *state.AppState, n int) []protocol.Thread {
+// HomeRecentShown is how many threads "Jump back in" shows.
+const HomeRecentShown = 3
+
+// HomeRecentThreads returns up to n live threads, most recent activity first.
+func HomeRecentThreads(st *state.AppState, n int) []protocol.Thread {
 	if st == nil {
 		return nil
 	}
@@ -147,7 +150,7 @@ func homeTopIssue(st *state.AppState, projectID string) (protocol.Issue, bool) {
 	return best, found
 }
 
-func renderHomeStarters(cs *composerState, starters []homeStarter) {
+func renderHomeStarters(cs *composerState, starters []HomeStarter) {
 	if len(starters) == 0 {
 		return
 	}
@@ -280,58 +283,70 @@ func homeStatusGlyph(th protocol.Thread) {
 	})
 }
 
-// homeSetupStep is one row of the first-run checklist.
-type homeSetupStep struct {
+// HomeSetupStep is one row of the first-run checklist.
+type HomeSetupStep struct {
 	Key, Icon, Title, Hint string
 	Done                   bool
 	Do                     func()
 }
 
-func homeSetupSteps(st *state.AppState, cs *composerState) []homeSetupStep {
-	hostID := cs.HostID.Get()
+// UnansweredStep stands in place of the setup and the projects of a machine that
+// didn't tell the hub what projects it has. It asks again.
+func UnansweredStep(st *state.AppState, hostID string, run state.RunCall) (step HomeSetupStep, ok bool) {
+	return HomeSetupStep{
+		Key: "unanswered", Icon: "arrow.clockwise",
+		Title: "No answer", Hint: "Projects on " + st.HostDisplayName(hostID) + " don't show. Try again",
+		Do: func() { st.ReadProjects(run) },
+	}, st.ProjectsUnanswered(hostID)
+}
+
+// HomeSetupSteps are the steps that the machine hostID still needs, and those
+// that are done. The functions do what the steps say.
+func HomeSetupSteps(st *state.AppState, hostID string, addProject, connectProvider, write func()) []HomeSetupStep {
 	providerReady := slices.ContainsFunc(groupedProvidersForHost(st, hostID), func(g providerModelGroup) bool {
 		return g.Available && g.Authenticated
 	})
-	return []homeSetupStep{
+	return []HomeSetupStep{
 		{
 			Key: "project", Icon: "folder.badge.plus",
 			Title: "Add a project", Hint: "Point Nova at a folder or a git repository",
-			Done: len(st.ProjectsForHost(hostID)) > 0,
-			Do: func() {
-				st.OpenAddProjectModal(cs.HostID.Peek(), "", func(proj protocol.Project) {
-					if proj.ID == "" {
-						return
-					}
-					cs.ProjectID.Set(proj.ID)
-					cs.SkipProjectSetup.Set(false)
-					cs.UserPickedBranch = false
-					cs.WorktreePath.Set("")
-					if r := cs.RunOn.Peek(); r == "" || r == "scratch" || r == "existing_worktree" {
-						cs.RunOn.Set("worktree")
-					}
-				})
-			},
+			Done: len(st.ProjectsForHost(hostID)) > 0, Do: addProject,
 		},
 		{
 			Key: "provider", Icon: "cpu",
 			Title: "Connect a provider", Hint: "Sign in to a coding agent CLI",
-			Done: providerReady,
-			Do:   func() { st.Navigate(state.Route{Kind: state.RouteSettings, Section: "models"}) },
+			Done: providerReady, Do: connectProvider,
 		},
 		{
 			Key: "thread", Icon: "bubble.left.and.bubble.right",
-			Title: "Start a thread", Hint: "Describe a task in the composer above",
-			Done: len(st.Threads) > 0,
-			Do: func() {
-				if cs.Editor.Valid() {
-					cs.Editor.Focus()
-				}
-			},
+			Title: "Start a thread", Hint: "Describe a task in the composer",
+			Done: len(st.Threads) > 0, Do: write,
 		},
 	}
 }
 
-func renderHomeSetup(steps []homeSetupStep) {
+func homeSetupSteps(st *state.AppState, cs *composerState) []HomeSetupStep {
+	return HomeSetupSteps(st, cs.HostID.Get(), func() {
+		st.OpenAddProjectModal(cs.HostID.Peek(), "", func(proj protocol.Project) {
+			if proj.ID == "" {
+				return
+			}
+			cs.ProjectID.Set(proj.ID)
+			cs.SkipProjectSetup.Set(false)
+			cs.UserPickedBranch = false
+			cs.WorktreePath.Set("")
+			if r := cs.RunOn.Peek(); r == "" || r == "scratch" || r == "existing_worktree" {
+				cs.RunOn.Set("worktree")
+			}
+		})
+	}, func() { st.Navigate(state.Route{Kind: state.RouteSettings, Section: "models"}) }, func() {
+		if cs.Editor.Valid() {
+			cs.Editor.Focus()
+		}
+	})
+}
+
+func renderHomeSetup(steps []HomeSetupStep) {
 	ui.Column().Key("home-setup").Style(style.Width(style.Fill), style.Gap(theme.Space2)).Children(func() {
 		homeSection("Get started", func() {
 			done := 0
@@ -352,37 +367,41 @@ func renderHomeSetup(steps []homeSetupStep) {
 			})
 		})
 		for _, step := range steps {
-			row := theme.ListRow("home-setup-"+step.Key, theme.ListRowSpec{Height: theme.RowHeightTwoLine}).
-				Style(style.Padding(0, theme.Space8), style.Gap(theme.Space12)).
-				Label(step.Title)
-			if step.Do != nil {
-				row.OnClick(step.Do)
-			}
-			row.Children(func() {
-				icon, tone := step.Icon, theme.ToneAccent
-				titleCol := style.Palette.Text
-				if step.Key == "project" {
-					tone = theme.ToneInfo
-				}
-				if step.Done {
-					icon, tone, titleCol = "checkmark", theme.ToneSuccess, style.Palette.TextMuted
-				}
-				ui.Dynamic(func() {
-					tint := theme.Current().Tone(tone)
-					ui.Box().Style(
-						style.Width(theme.SizeDefault.Height()), style.Height(theme.SizeDefault.Height()),
-						style.Radius(theme.ControlRadius), style.Align(style.Center), style.Justify(style.Center),
-						style.NoShrink(true), style.Background(tint.Soft),
-					).Children(func() { theme.Icon(icon, theme.IconRow, tint.Ink) })
-				})
-				theme.Label(theme.BodyStrong, step.Title, titleCol).Style(style.Width(148), style.SingleLine(true), style.NoShrink(true))
-				theme.Label(theme.Small, step.Hint, style.Palette.TextMuted).Style(style.SingleLine(true), style.Grow(1), style.MinWidth(0), style.Shrink(1))
-				if step.Done {
-					theme.Label(theme.Readout, "Done", style.Palette.TextMuted).Style(style.SingleLine(true), style.NoShrink(true))
-				} else {
-					theme.Icon("chevron.right", 12, style.Palette.TextMuted)
-				}
-			})
+			renderHomeStep(step)
+		}
+	})
+}
+
+func renderHomeStep(step HomeSetupStep) {
+	row := theme.ListRow("home-setup-"+step.Key, theme.ListRowSpec{Height: theme.RowHeightTwoLine}).
+		Style(style.Padding(0, theme.Space8), style.Gap(theme.Space12)).
+		Label(step.Title)
+	if step.Do != nil {
+		row.OnClick(step.Do)
+	}
+	row.Children(func() {
+		icon, tone := step.Icon, theme.ToneAccent
+		titleCol := style.Palette.Text
+		if step.Key == "project" {
+			tone = theme.ToneInfo
+		}
+		if step.Done {
+			icon, tone, titleCol = "checkmark", theme.ToneSuccess, style.Palette.TextMuted
+		}
+		ui.Dynamic(func() {
+			tint := theme.Current().Tone(tone)
+			ui.Box().Style(
+				style.Width(theme.SizeDefault.Height()), style.Height(theme.SizeDefault.Height()),
+				style.Radius(theme.ControlRadius), style.Align(style.Center), style.Justify(style.Center),
+				style.NoShrink(true), style.Background(tint.Soft),
+			).Children(func() { theme.Icon(icon, theme.IconRow, tint.Ink) })
+		})
+		theme.Label(theme.BodyStrong, step.Title, titleCol).Style(style.Width(148), style.SingleLine(true), style.NoShrink(true))
+		theme.Label(theme.Small, step.Hint, style.Palette.TextMuted).Style(style.SingleLine(true), style.Grow(1), style.MinWidth(0), style.Shrink(1))
+		if step.Done {
+			theme.Label(theme.Readout, "Done", style.Palette.TextMuted).Style(style.SingleLine(true), style.NoShrink(true))
+		} else {
+			theme.Icon("chevron.right", 12, style.Palette.TextMuted)
 		}
 	})
 }

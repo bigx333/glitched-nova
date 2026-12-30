@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/url"
 	"os"
 	"os/exec"
@@ -14,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"glitched-nova/internal/protocol"
@@ -27,6 +29,8 @@ var (
 	// ErrGHNoGitHubRepo is returned when the directory is not a git repository
 	// or has no git remote for gh to use.
 	ErrGHNoGitHubRepo = errors.New("gh: no GitHub repository here")
+	// ErrRepoFolderMissing is returned when the repository's folder is gone.
+	ErrRepoFolderMissing = errors.New(protocol.RepoFolderMissing)
 )
 
 // GHError captures a failed `gh` CLI invocation with normalized error kind.
@@ -112,6 +116,11 @@ func (c *PullsClient) runGHWithEnv(ctx context.Context, repoPath string, extraEn
 func (c *PullsClient) runGHInput(ctx context.Context, repoPath string, extraEnv map[string]string, input []byte, args ...string) ([]byte, error) {
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	if repoPath != "" {
+		if fi, err := os.Stat(repoPath); errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) || err == nil && !fi.IsDir() {
+			return nil, ErrRepoFolderMissing
+		}
 	}
 	binPath, toolPath, err := c.findGH()
 	if err != nil {

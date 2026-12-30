@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -27,6 +28,8 @@ func TestFakeClaudeCLI(t *testing.T) {
 		runFakeClaudeLateResult(scenario)
 	case "background":
 		runFakeClaudeBackground(os.Getenv("NOVA_FAKE_CLAUDE_CUES"))
+	case "canceling":
+		runFakeClaudeCanceling(os.Getenv("NOVA_FAKE_CLAUDE_DIR"))
 	default:
 		runFakeClaudeCLI(scenario)
 	}
@@ -125,6 +128,16 @@ func runFakeClaudeCLI(scenario string) {
 			}
 			if scenario == "interrupted" {
 				lifecycle(cmdID, "started")
+				if dir := os.Getenv("NOVA_FAKE_CLAUDE_DIR"); dir != "" { // It cancels that turn by itself.
+					for {
+						if _, err := os.Stat(filepath.Join(dir, "cancel")); err == nil {
+							break
+						}
+						time.Sleep(10 * time.Millisecond)
+					}
+					write(map[string]any{"type": "result", "subtype": "interrupted", "session_id": "fake_sess", "is_error": false})
+					continue
+				}
 				startedCmd = cmdID
 				continue
 			}

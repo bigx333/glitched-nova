@@ -42,6 +42,9 @@ func (s *AppState) ProjectPullsSync(projectID string) *ProjectPullsSync {
 // at all is left alone.
 const PullsStoppedMinAge = time.Minute
 
+// PullsRefreshInterval is how old a project's list gets while it is looked at.
+const PullsRefreshInterval = time.Minute
+
 // PullsRetryDelay is 5s doubling per consecutive failure, capped at 2m.
 func PullsRetryDelay(failures int) time.Duration {
 	d := 5 * time.Second

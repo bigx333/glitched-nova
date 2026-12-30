@@ -2,8 +2,11 @@ package state
 
 import (
 	"cmp"
+	"context"
 	"fmt"
+	"maps"
 	"slices"
+	"time"
 
 	"glitched-nova/internal/protocol"
 )
@@ -30,7 +33,8 @@ func (f IssueField) copy(to *protocol.Issue, from protocol.Issue) {
 
 // issueEdits are the unanswered changes of an issue. They lie on top of the
 // newest value that the hub gave, in a list or as an answer. That stays when
-// they are answered, as a list that was read before can still come.
+// they are answered, as a list that was read before can still come. After a
+// switch to another hub only the unanswered ones are kept, for the way back.
 type issueEdits struct {
 	hub  protocol.Issue
 	want map[IssueField]protocol.Issue
@@ -68,13 +72,14 @@ func (s *AppState) setIssueField(id string, field IssueField, want protocol.Issu
 		s.Touch(DomainData)
 		return true
 	}
-	e := s.issueEdits[id]
+	key := issueOnHub{s.ActiveHub.ID, id}
+	e := s.issueEdits[key]
 	if e == nil {
 		e = &issueEdits{hub: *cur, want: make(map[IssueField]protocol.Issue)}
 		if s.issueEdits == nil {
-			s.issueEdits = make(map[string]*issueEdits)
+			s.issueEdits = make(map[issueOnHub]*issueEdits)
 		}
-		s.issueEdits[id] = e
+		s.issueEdits[key] = e
 	}
 	e.want[field] = want
 	e.show(cur)
@@ -86,7 +91,11 @@ func (s *AppState) setIssueField(id string, field IssueField, want protocol.Issu
 		} else if err == nil {
 			field.copy(&e.hub, want)
 		}
-		if cur := s.FindIssue(id); cur != nil {
+		if key.hub != s.ActiveHub.ID {
+			if len(e.want) == 0 {
+				delete(s.issueEdits, key)
+			}
+		} else if cur := s.FindIssue(id); cur != nil {
 			e.show(cur)
 		}
 	})
@@ -96,12 +105,16 @@ func (s *AppState) setIssueField(id string, field IssueField, want protocol.Issu
 // IssueChanging reports whether the hub has yet to answer to the last change
 // of a field of an issue.
 func (s *AppState) IssueChanging(id string, field IssueField) bool {
-	e := s.issueEdits[id]
+	e := s.issueEdits[issueOnHub{s.ActiveHub.ID, id}]
 	if e == nil {
 		return false
 	}
 	_, ok := e.want[field]
 	return ok
+}
+
+func (s *AppState) keepUnansweredIssueEdits() {
+	maps.DeleteFunc(s.issueEdits, func(_ issueOnHub, e *issueEdits) bool { return len(e.want) == 0 })
 }
 
 // SetIssues shows the hub's list of issues, without undoing changes that are
@@ -110,11 +123,83 @@ func (s *AppState) SetIssues(issues []protocol.Issue) {
 	for i := range issues {
 		s.keepIssueEdits(&issues[i])
 	}
-	s.Issues = issues
+	s.Issues, s.issuesListed, s.issuesProblem = issues, true, ""
+	s.issuesApplied.Issues++
+}
+
+// SetIssueStates shows the hub's list of issue states.
+func (s *AppState) SetIssueStates(states []protocol.IssueState) {
+	s.IssueStates = states
+	s.issuesApplied.States++
+}
+
+// SetIssueLabels shows the hub's list of issue labels.
+func (s *AppState) SetIssueLabels(labels []protocol.IssueLabel) {
+	s.IssueLabels = labels
+	s.issuesApplied.Labels++
+}
+
+// IssuesApplied counts the hub's answers shown so far, empty ones too. A read
+// that began at a lower count is older than what is shown.
+type IssuesApplied struct{ Issues, States, Labels uint64 }
+
+func (s *AppState) IssuesApplied() IssuesApplied { return s.issuesApplied }
+
+// IssuesListed says that the hub has sent its list of issues, which may be
+// empty. The issue states come on their own.
+func (s *AppState) IssuesListed() bool { return s.issuesListed }
+
+// IssuesProblem says why the last read of the issues, or of their states,
+// failed. It is "" while the first one is still to come.
+func (s *AppState) IssuesProblem() string { return s.issuesProblem }
+
+// IssuesMissing is what a page says instead of issues that aren't there.
+type IssuesMissing struct {
+	Title, Body string
+	Failed      bool // Body is why, and trying again may help.
+	Loading     bool
+}
+
+// WhyNoIssues says why the hub's issues aren't there. Ask it only while
+// IssuesListed is false or their states are missing.
+func (s *AppState) WhyNoIssues() IssuesMissing {
+	_ = s.Track(DomainData, DomainConnection)
+	switch {
+	case s.Connection != ConnConnected:
+		return IssuesMissing{Title: "Not connected to the hub", Body: "The issues appear once the app reaches the hub again."}
+	case s.issuesProblem != "":
+		return IssuesMissing{Title: "Couldn't load the issues", Body: s.issuesProblem, Failed: true}
+	}
+	return IssuesMissing{Title: "Loading issues…", Loading: true}
+}
+
+// IssuesAsked notes that the issues are read (again).
+func (s *AppState) IssuesAsked() {
+	if s.issuesProblem != "" {
+		s.issuesProblem = ""
+		s.Touch(DomainData)
+	}
+}
+
+// ShowIssueList shows the hub's answer about its issues. It also has their
+// states and labels, for when reading those failed.
+func (s *AppState) ShowIssueList(res *protocol.IssueListResult) {
+	s.SetIssues(res.Issues)
+	if len(s.IssueStates) == 0 {
+		s.SetIssueStates(res.States)
+		s.SetIssueLabels(res.Labels)
+	}
+}
+
+// IssuesFailed notes that a read of the issues failed.
+func (s *AppState) IssuesFailed(err error) {
+	if s.issuesProblem = err.Error(); protocol.UnknownMethod(err) {
+		s.issuesProblem = "The Nova on the hub is too old to list issues. Update it, then try again."
+	}
 }
 
 func (s *AppState) keepIssueEdits(iss *protocol.Issue) {
-	if e := s.issueEdits[iss.ID]; e != nil {
+	if e := s.issueEdits[issueOnHub{s.ActiveHub.ID, iss.ID}]; e != nil {
 		e.take(*iss)
 		e.show(iss)
 	}
@@ -235,3 +320,58 @@ func (s *AppState) IssueLabelsOf(ids []string) []protocol.IssueLabel {
 
 // IssuePrompt is what a new thread about an issue begins with.
 func IssuePrompt(iss *protocol.Issue) string { return iss.Code + ": " + iss.Title }
+
+// AskDeleteIssues deletes the selected issues once the user agrees, and then
+// runs agreed. One that isn't selected any more by then stays, as after a
+// change that takes it out of the filtered list. So do those that the hub
+// doesn't delete.
+func (s *AppState) AskDeleteIssues(selected func() []string, agreed func()) {
+	ids := slices.Clone(selected())
+	if len(ids) == 0 || s.Backend == nil {
+		return
+	}
+	epoch := s.HubEpoch()
+	hub, run := s.OnHub(s.runAsync)
+	s.Modal = &ModalState{
+		Kind:         "confirm",
+		Title:        "Delete " + issueCount(len(ids)) + "?",
+		Body:         "This removes the selected issues permanently.",
+		ConfirmLabel: "Delete",
+		Danger:       true,
+		OnConfirm: func() {
+			if epoch != s.HubEpoch() {
+				return
+			}
+			asked, still := len(ids), selected()
+			ids = slices.DeleteFunc(ids, func(id string) bool { return !slices.Contains(still, id) })
+			agreed()
+			if left := asked - len(ids); left > 0 {
+				s.PushToast(ToastWarning, "Not deleted: "+issueCount(left), "Changed in the meantime and no longer in the list you selected from.")
+			}
+			if len(ids) == 0 {
+				return
+			}
+			var gone []string
+			run(time.Minute, func(ctx context.Context) (problem error) {
+				for _, id := range ids {
+					if err := hub.Call(ctx, protocol.MethodIssueDelete, protocol.IDParams{ID: id}, nil); err != nil {
+						problem = err
+					} else {
+						gone = append(gone, id)
+					}
+				}
+				return problem
+			}, func(err error) {
+				s.Issues = slices.DeleteFunc(slices.Clone(s.Issues), func(iss protocol.Issue) bool { return slices.Contains(gone, iss.ID) })
+				s.issuesApplied.Issues++
+				s.Touch(DomainData)
+				if err != nil {
+					s.PushToast(ToastError, fmt.Sprintf("Not deleted: %d of %s", len(ids)-len(gone), issueCount(len(ids))), err.Error())
+					return
+				}
+				s.PushToast(ToastInfo, "Deleted issues", "Removed "+issueCount(len(gone)))
+			})
+		},
+	}
+	s.Touch(DomainModal)
+}

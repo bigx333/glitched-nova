@@ -135,15 +135,19 @@ type settingsPageState struct {
 	SandboxCredBusy         protocol.SandboxProviderID
 	BoatOAuthBusy           *ui.Signal[bool]
 	BoatOAuthEmail          *ui.Signal[string]
-	BoatOAuthClientID       *ui.Signal[string]
 	BoatChallenge           *ui.Signal[*boatauth.Challenge]
-	BoatOAuthStatusErr     *ui.Signal[string]
-	boatOAuthLocalListener *boatLocalOAuthListener
-	boatOAuthFlowID        uint64
-	boatOAuthServerFlowID  uint64
-	boatOAuthEpoch         uint64
-	boatOAuthPinnedCall    func(context.Context, string, any, any) error
+	ShowBoat                *ui.Signal[bool] // its account
+	boatClient              *ui.Signal[bool] // the hub can sign in without a code
+	boatClientSaves         int              // an older answer about boatClient doesn't count
+	boatShown               bool
+	BoatOAuthStatusErr      *ui.Signal[string]
+	boatOAuthLocalListener  *boatLocalOAuthListener
+	boatOAuthFlowID         uint64
+	boatOAuthServerFlowID   uint64
+	boatOAuthEpoch          uint64
+	boatOAuthPinnedCall     func(context.Context, string, any, any) error
 	SandboxStreamBusy       *ui.Signal[string]
+	branchTyped             *string // a branch prefix that isn't saved
 	ShowNewSandbox          *ui.Signal[bool]
 	ShowStoppedSandboxes    *ui.Signal[bool]
 	NewSandboxProviderIdx   *ui.Signal[int]
@@ -271,9 +275,10 @@ func newSettingsPageState() *settingsPageState {
 		SandboxDrafts:           make(map[protocol.SandboxProviderID]*sandboxCredDraft),
 		BoatOAuthBusy:           ui.NewSignal(false),
 		BoatOAuthEmail:          ui.NewSignal(""),
-		BoatOAuthClientID:       ui.NewSignal(""),
 		BoatChallenge:           ui.NewSignal[*boatauth.Challenge](nil),
 		BoatOAuthStatusErr:      ui.NewSignal(""),
+		ShowBoat:                ui.NewSignal(false),
+		boatClient:              ui.NewSignal(false),
 		SandboxStreamBusy:       ui.NewSignal(""),
 		ShowNewSandbox:          ui.NewSignal(false),
 		ShowStoppedSandboxes:    ui.NewSignal(false),
@@ -320,6 +325,49 @@ func prefStringSignal(st *state.AppState, get func() string) *ui.Signal[string] 
 		}
 	})
 	return sig
+}
+
+// prefDraft is the text of a preference that a Save button saves. It follows
+// the preference, but keeps what is typed and not saved yet.
+type prefDraft struct {
+	*ui.Signal[string]
+	pref   func() string
+	synced string // last taken from the preference, or sent
+	onWay  int    // saves without an answer yet
+}
+
+func newPrefDraft(st *state.AppState, get func() string) *prefDraft {
+	d := &prefDraft{Signal: ui.NewSignal(get()), pref: get, synced: get()}
+	ui.Watch(func() string {
+		st.Track(state.DomainData)
+		return get()
+	}, func(v, _ string) {
+		if d.onWay > 0 {
+			return // the last answer brings the preference again, or a refusal
+		}
+		if d.Peek() == d.synced {
+			d.Set(v)
+		}
+		d.synced = v
+	})
+	return d
+}
+
+// edited reports whether the text is neither the preference nor sent already.
+func (d *prefDraft) edited() bool { return strings.TrimSpace(d.Peek()) != strings.TrimSpace(d.synced) }
+
+// send hands the text to save, and tells done how that went.
+func (d *prefDraft) send(save func(string, func(error)), done func(error)) {
+	d.synced = strings.TrimSpace(d.Peek())
+	d.Set(d.synced)
+	d.onWay++
+	save(d.synced, func(err error) {
+		d.onWay--
+		if err != nil && d.onWay == 0 {
+			d.synced = d.pref() // so the text can be sent again
+		}
+		done(err)
+	})
 }
 
 func prefIntSignal(st *state.AppState, get func() int) *ui.Signal[int] {
@@ -547,10 +595,12 @@ func settingRowCard(key, title, desc, keywords string, searchQuery func() string
 	})
 }
 
+// persistPrefs saves what the user has changed in the settings. Unlike a change
+// of the window's layout, it says so if there is no hub to save it.
 func persistPrefs(st *state.AppState) {
 	st.ApplyPreferences(st.Preferences)
 	st.Touch(state.DomainData)
-	st.SavePreferences(st.Preferences)
+	st.SavePreferencesThen(st.Preferences, func(error) {})
 }
 
 // savePrefsSaying saves the preferences, and says so once they are.
@@ -1004,7 +1054,7 @@ func (p *Pages) renderSettingsAppearance(st *state.AppState, q func() string, pa
 				return st.Track(state.DomainTheme, state.DomainData)
 			}, func(_, _ uint64) { ss.showSavedTheme(st) })
 			isCustomActive := func() bool {
-				return strings.HasPrefix(strings.ToLower(activePresetID()), "custom-") || ss.CustomThemeOpen.Get()
+				return strings.HasPrefix(strings.ToLower(activePresetID()), "custom-")
 			}
 			customMode := func() string {
 				if ss.CustomThemeMode.Get() == 0 {
@@ -1730,6 +1780,7 @@ func effectiveShortcutsCatalog(saved []protocol.ShortcutBinding) []protocol.Shor
 func (p *Pages) renderSettingsShortcuts(st *state.AppState, q func() string, pal *ui.Memo[theme.Palette]) {
 	ss := p.Settings
 
+	setBoxGap()
 	settingRowCard("sc-opt-meta", "Terminal Option-as-Meta", "Treat macOS Option key as Meta/Esc inside embedded PTY shell panes.", "option meta alt terminal", q, pal, func() {
 		prefSwitch(st, "set-opt-meta", "Terminal Option-as-Meta", func() bool {
 			return st.Preferences.OptionAsMeta
@@ -1738,7 +1789,10 @@ func (p *Pages) renderSettingsShortcuts(st *state.AppState, q func() string, pal
 		})
 	})
 
-	ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(theme.Space8)).Children(func() {
+	if phoneKit() != nil {
+		setGroupTitle("Keys of the desktop app", nil)
+	}
+	setLine(theme.Space8).Style(style.Justify(style.SpaceBetween)).Children(func() {
 		setField(ss.ShortcutSearch).
 			Placeholder("Search shortcuts...").
 			Key("sc-search").
@@ -1778,21 +1832,23 @@ func (p *Pages) renderSettingsShortcuts(st *state.AppState, q func() string, pal
 		return true
 	})
 
+	setBoxGap()
 	setCard("sc-list-card", func() {
 		ui.For(filteredShortcuts.Get, func(sc protocol.ShortcutBinding) string { return sc.Action }, func(sc protocol.ShortcutBinding) {
 			act := sc.Action
 			setListItem("sc-row-" + act).
 				Style(style.Padding(theme.Space6, theme.Space16)).
 				Children(func() {
-					ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space12), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
-						theme.Label(theme.BodyStrong, sc.Label, style.Color{}).Style(style.SingleLine(true))
+					ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space12), style.Grow(1), style.Shrink(1), setBeside(180), style.Wrap(phoneKit() != nil)).Children(func() {
+						theme.Label(theme.BodyStrong, sc.Label, style.Color{}).Style(style.SingleLine(phoneKit() == nil))
 						theme.Small.Apply(ui.Text(sc.Category)).Style(style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
 					})
-					ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space6)).Children(func() {
+					ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space6), style.Wrap(phoneKit() != nil)).Children(func() {
 						ui.Show(func() bool { return ss.RebindingAction.Get() == act }, func() {
 							setField(ss.RebindDraftKeys).
-								Key("sc-rebind-input-"+act).
-								Label("Keys for "+sc.Label).
+								Key("sc-rebind-input-" + act).
+								Label("Keys for " + sc.Label).
+								Placeholder(phoneText("", "Such as Cmd+Shift+K")).
 								Style(style.Width(120))
 							setPrimaryButton("sc-rebind-save-"+act, "checkmark", "Set", func() {
 								if len(st.Preferences.Shortcuts) == 0 {
@@ -1845,7 +1901,7 @@ func (p *Pages) renderSettingsShortcuts(st *state.AppState, q func() string, pal
 							ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space6)).Label(label).Children(func() {
 								shortcutKeycaps(keys)
 								if ignored != "" {
-									theme.Small.Apply(ui.Text(ignored + " ignored")).Style(style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
+									theme.Small.Apply(ui.Text(ignored+" ignored")).Style(style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
 								}
 							})
 							setAction("sc-rebind-"+act, theme.ButtonGhost, "", "Rebind", func() {
@@ -2073,7 +2129,7 @@ func (p *Pages) renderSettingsProvidersModels(st *state.AppState, q func() strin
 							labSub := theme.LabSubtitle(prov.ID)
 							versionStr := nonEmpty(prov.Version, updInfo.Installed)
 
-							ui.Row().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Align(style.Center), style.Gap(theme.Space12)).Children(func() {
+							ui.Row().Style(style.Grow(1), style.Shrink(1), setBeside(260), style.Align(style.Center), style.Gap(theme.Space12)).Children(func() {
 								theme.ProviderTile(prov.ID, 28)
 								ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(theme.Space4)).Children(func() {
 									ui.Row().Style(style.Align(style.Center), style.Wrap(true), style.Gap(theme.Space6)).Children(func() {
@@ -2089,16 +2145,21 @@ func (p *Pages) renderSettingsProvidersModels(st *state.AppState, q func() strin
 											if updInfo.Latest != "" {
 												updText = "Update " + formatVersionTag(updInfo.Latest)
 											}
-											updBtn := ui.ButtonBase().Key("prov-upd-" + prov.ID).
-												Label(updText).
-												Style(style.Cursor(style.CursorPointer)).
-												OnClick(func() {
-													st.ShowCLIUpdatePopup = true
-													st.Touch(state.DomainModal, state.DomainData)
-												})
-											updBtn.Children(func() {
-												theme.Chip(theme.ChipSpec{Kind: theme.ChipTonal, Tone: theme.ToneWarning, Icon: "arrow.down.circle", Label: updText})
-											})
+											openUpdates := func() {
+												st.ShowCLIUpdatePopup = true
+												st.Touch(state.DomainModal, state.DomainData)
+											}
+											if phoneKit() != nil {
+												setButton("prov-upd-"+prov.ID, "arrow.down.circle", updText, false, openUpdates)
+											} else {
+												ui.ButtonBase().Key("prov-upd-" + prov.ID).
+													Label(updText).
+													Style(style.Cursor(style.CursorPointer)).
+													OnClick(openUpdates).
+													Children(func() {
+														theme.Chip(theme.ChipSpec{Kind: theme.ChipTonal, Tone: theme.ToneWarning, Icon: "arrow.down.circle", Label: updText})
+													})
+											}
 										} else if hasUpdInfo && (!updInfo.Checked.IsZero() || updInfo.Latest != "") {
 											theme.TonalChip(theme.ToneSuccess, "Up to date")
 										}
@@ -2138,17 +2199,22 @@ func (p *Pages) renderSettingsProvidersModels(st *state.AppState, q func() strin
 	setGroupTitle("Defaults", nil)
 	setCard("set-mod-defaults-card", func() {
 		settingRowItem("mod-def-model", "Default model", "Provider and model selected for new local threads.", "model default provider anthropic openai google claude codex antigravity", q, pal, func() {
+			choose := func(provID, modelID string) {
+				st.Preferences.DefaultProviderID = provID
+				st.Preferences.DefaultModelID = modelID
+				persistPrefs(st)
+			}
+			if k := phoneKit(); k != nil {
+				k.Model(func() (string, string) { return resolveEffectiveDefaultSelection(st) }, choose)
+				return
+			}
 			ui.DynamicOn(func() string {
 				ep, em := resolveEffectiveDefaultSelection(st)
 				return st.ModelControlLabel(ep, em)
 			}, func(disp string) {
 				ui.PopoverMenuButton(disp, func(m *ui.Menu) {
 					ep, em := resolveEffectiveDefaultSelection(st)
-					buildGroupedModelMenu(m, st, ep, em, "", func(provID, modelID string) {
-						st.Preferences.DefaultProviderID = provID
-						st.Preferences.DefaultModelID = modelID
-						persistPrefs(st)
-					})
+					buildGroupedModelMenu(m, st, ep, em, "", choose)
 				}, ui.PopoverMenuButtonOptions{}).Key("set-def-model").
 					Style(style.Justify(style.SpaceBetween))
 			})
@@ -2159,9 +2225,9 @@ func (p *Pages) renderSettingsProvidersModels(st *state.AppState, q func() strin
 			return nonEmpty(string(st.Preferences.DefaultEffort), "medium")
 		})
 		settingRowItem("mod-def-effort", "Default reasoning effort", "Controls default reasoning depth for new conversations.", "effort reasoning model", q, pal, func() {
-			ui.Select(curEffSig, effortOpts).
+			setSelect(curEffSig, effortOpts, 130).
 				Key("set-def-effort").
-				Style(style.Width(130)).
+				Style(style.Height(style.Auto)).
 				OnChange(func() {
 					st.Preferences.DefaultEffort = protocol.ReasoningEffort(curEffSig.Peek())
 					persistPrefs(st)
@@ -2175,7 +2241,7 @@ func (p *Pages) renderSettingsProvidersModels(st *state.AppState, q func() strin
 			return 0
 		})
 		settingRowItem("mod-busy-delivery", "Messages sent while the agent is working", "Steer adds your message to the running turn (providers that can't steer queue it instead). Queue holds it until the turn finishes.", "steer queue busy running follow-up message interrupt", q, pal, func() {
-			theme.Segmented(busySig, "Steer", "Queue").
+			setSegmented(busySig, "Steer", "Queue").
 				Key("set-busy-delivery").
 				Label("Messages sent while the agent is working").
 				OnChange(func() {
@@ -2234,7 +2300,7 @@ func (p *Pages) renderSettingsProvidersModels(st *state.AppState, q func() strin
 							theme.Label(theme.BodyStrong, nonEmpty(mod.Name, mid), style.Color{})
 							theme.Small.Apply(ui.Text(theme.LabName(provID))).Style(style.TextColor(style.Palette.TextMuted))
 						})
-						renderCheckToggle("mod-fav-chk-"+provID+"-"+mid, isFav, func() {
+						setCheck("mod-fav-chk-"+provID+"-"+mid, "Favorite "+nonEmpty(mod.Name, mid), isFav, func() {
 							var fav bool
 							for i := range st.Models {
 								if st.Models[i].ID == mid && st.Models[i].ProviderID == provID {
@@ -2351,8 +2417,9 @@ func (p *Pages) renderSettingsImport(st *state.AppState, q func() string, pal *u
 		}
 	})
 
+	setBoxGap()
 	setBox("imp-header-card").Children(func() {
-		setBoxHeader("Import Local CLI Sessions", "Scan ~/.claude and ~/.codex transcripts and import them into local Nova threads.", func() {
+		setBoxHeader(phoneText("Import Local CLI Sessions", "Claude Code and Codex sessions"), phoneText("Scan ~/.claude and ~/.codex transcripts and import them into local Nova threads.", "Looks through ~/.claude and ~/.codex on the hub and makes threads of what it finds there."), func() {
 			setButton("imp-scan", "magnifyingglass", "Scan Disk", false, func() {
 				scanImportCandidates(st, ss, true)
 			})
@@ -2367,8 +2434,15 @@ func (p *Pages) renderSettingsImport(st *state.AppState, q func() string, pal *u
 				}
 				return n
 			}
-			ui.DynamicOn(selectedCount, func(cnt int) {
-				setPrimaryButton("imp-run", "square.and.arrow.down", fmt.Sprintf("Import Selected (%d)", cnt), func() {
+			type importKey struct {
+				count   int
+				running bool
+			}
+			ui.DynamicOn(func() importKey { return importKey{selectedCount(), ss.ImportRunning.Get()} }, func(k importKey) {
+				setSpecButton("imp-run", theme.ButtonSpec{Variant: theme.ButtonPrimary, Icon: "square.and.arrow.down", Label: fmt.Sprintf("Import Selected (%d)", k.count), Loading: k.running, Disabled: k.running}).OnClick(func() {
+					if ss.ImportRunning.Peek() {
+						return
+					}
 					selIDs := make([]string, 0)
 					for _, cand := range ss.ImportCandidates {
 						if ss.ImportSelected.PeekHas(cand.ID) {
@@ -2455,7 +2529,7 @@ func (p *Pages) renderSettingsImport(st *state.AppState, q func() string, pal *u
 						ui.DynamicOn(func() style.Color { return pal.Get().Tone(theme.ToneSuccess).Solid }, func(c style.Color) {
 							theme.Icon("checkmark", theme.IconControl, c)
 						})
-						theme.Small.Apply(ui.Text(fmt.Sprintf("Imported %d session(s) into local Nova threads (%d skipped).", ss.ImportSummary.ImportedCount, ss.ImportSummary.SkippedCount))).
+						theme.Small.Apply(ui.Text(fmt.Sprintf(phoneText("Imported %d session(s) into local Nova threads (%d skipped).", "Imported %d session(s) (%d skipped)."), ss.ImportSummary.ImportedCount, ss.ImportSummary.SkippedCount))).
 							Style(style.TextColor(func() style.Color { return pal.Get().Tone(theme.ToneSuccess).Ink }))
 					})
 			})
@@ -2467,13 +2541,13 @@ func (p *Pages) renderSettingsImport(st *state.AppState, q func() string, pal *u
 		}, func() {
 			ui.Text(func() string {
 				if ss.ImportScanning.Get() {
-					return "Scanning local Claude Code and Codex session transcripts..."
+					return phoneText("Scanning local Claude Code and Codex session transcripts...", "Looking for Claude Code and Codex sessions on the hub…")
 				}
 				_ = ss.importRev.Get()
 				if ss.importProblem != "" {
 					return "Couldn't look for sessions: " + ss.importProblem
 				}
-				return "No local Claude Code or Codex sessions discovered yet. Click Scan Disk to rescan."
+				return phoneText("No local Claude Code or Codex sessions discovered yet. Click Scan Disk to rescan.", "The hub has no Claude Code or Codex sessions of its own. Tap Scan Disk to look again.")
 			}).Style(style.TextColor(func() style.Color {
 				if ss.ImportScanning.Get() {
 					return pal.Get().TextMuted
@@ -2489,12 +2563,12 @@ func (p *Pages) renderSettingsImport(st *state.AppState, q func() string, pal *u
 					cid := item.ID
 					setListItem("imp-row-" + cid).
 						Children(func() {
-							ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space8), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
-								renderCheckToggle("imp-chk-"+cid, func() bool { return ss.ImportSelected.Has(cid) }, func() {
+							ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space8), style.Grow(1), style.Shrink(1), setBeside(260)).Children(func() {
+								setCheck("imp-chk-"+cid, "Import "+item.Title, func() bool { return ss.ImportSelected.Has(cid) }, func() {
 									ss.ImportSelected.Toggle(cid)
 								}, pal)
 								ui.Column().Style(style.Grow(1), style.Gap(theme.Space2)).Children(func() {
-									ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space6)).Children(func() {
+									ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space6), style.Wrap(phoneKit() != nil)).Children(func() {
 										theme.BodyStrong.Apply(ui.Text(item.Title)).Style(style.TextColor(style.Palette.Text))
 										theme.NeutralChip(item.Source)
 										if item.AlreadyImport {
@@ -2502,7 +2576,7 @@ func (p *Pages) renderSettingsImport(st *state.AppState, q func() string, pal *u
 										}
 									})
 									theme.Small.Apply(ui.Text(item.SourcePath)).
-										Style(style.TextColor(style.Palette.TextMuted), style.Font("monospace"), style.SingleLine(true))
+										Style(style.TextColor(style.Palette.TextMuted), style.Font("monospace"), style.SingleLine(phoneKit() == nil))
 								})
 							})
 							theme.Tabular(theme.Small.Apply(ui.Text(fmt.Sprintf("%d msgs · %s", item.MessageCount, formatRelTime(item.UpdatedAt))))).
@@ -2522,6 +2596,9 @@ func (p *Pages) renderSettingsInstructions(st *state.AppState, q func() string, 
 	ui.Watch(func() uint64 {
 		return st.Track(state.DomainData)
 	}, func(_, _ uint64) {
+		if st.HubPreferencesAwaited() {
+			return
+		}
 		if !ss.CaptainPromptLoaded {
 			if strings.TrimSpace(st.Preferences.CaptainPrompt) != "" {
 				ss.CaptainPromptDraft.Set(st.Preferences.CaptainPrompt)
@@ -2542,6 +2619,7 @@ func (p *Pages) renderSettingsInstructions(st *state.AppState, q func() string, 
 
 	globalInstSig := prefStringSignal(st, func() string { return st.Preferences.GlobalInstructions })
 
+	setBoxGap()
 	setBox("inst-editor-card").Children(func() {
 		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween)).Children(func() {
 			theme.BodyStrong.Apply(ui.Text("Global Instructions (AGENTS.md / CLAUDE.md)")).Style(style.TextColor(style.Palette.Text))
@@ -2550,11 +2628,11 @@ func (p *Pages) renderSettingsInstructions(st *state.AppState, q func() string, 
 				savePrefsSaying(st, state.ToastSuccess, "Instructions saved", "Loaded before first message in every thread")
 			})
 		})
-		ui.TextArea(globalInstSig).
+		setTextArea(globalInstSig, 150).
 			Placeholder("Write global workspace instructions...").
 			OnChange(func() { st.Preferences.GlobalInstructions = globalInstSig.Peek() }).
 			Key("inst-body").
-			Style(style.Width(style.Fill), style.Height(150))
+			Label("Global instructions")
 		theme.Divider()
 		setFieldLabel("Live Context Preview")
 		markdown.View(func() string {
@@ -2609,42 +2687,44 @@ func (p *Pages) renderSettingsInstructions(st *state.AppState, q func() string, 
 				theme.Small.Apply(ui.Text("System prompt injected for persistent Captain orchestration threads.")).
 					Style(style.TextColor(func() style.Color { return pal.Get().TextSecondary }))
 			})
-			ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space6), style.NoShrink(true)).Children(func() {
-				theme.Segmented(ss.CaptainPromptMode, "Preview", "Edit").
+			setLineEnd(theme.Space6).Style(style.NoShrink(true)).Children(func() {
+				setSegmented(ss.CaptainPromptMode, "Preview", "Edit").
 					Key("inst-captain-mode").
 					Label("Captain prompt view mode")
-				setButton("inst-captain-reset", "arrow.counterclockwise", "Reset to default", false, func() {
-					st.Preferences.CaptainPrompt = ""
-					ss.CaptainPromptDraft.Set(protocol.DefaultCaptainRolePrompt)
-					savePrefsSaying(st, state.ToastInfo, "Captain prompt reset", "Restored built-in Captain orchestration prompt")
-				}).Label("Reset Captain prompt to default")
-				setAction("inst-captain-save", theme.ButtonSecondary, "checkmark", "Save", func() {
-					trimmed := strings.TrimSpace(ss.CaptainPromptDraft.Peek())
-					if trimmed == "" || trimmed == strings.TrimSpace(protocol.DefaultCaptainRolePrompt) {
+				ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space6)).Children(func() {
+					setButton("inst-captain-reset", "arrow.counterclockwise", "Reset to default", false, func() {
 						st.Preferences.CaptainPrompt = ""
 						ss.CaptainPromptDraft.Set(protocol.DefaultCaptainRolePrompt)
-					} else {
-						st.Preferences.CaptainPrompt = trimmed
-					}
-					savePrefsSaying(st, state.ToastSuccess, "Captain prompt saved", "Applied to Captain threads")
-				}).Label("Save Captain prompt")
+						savePrefsSaying(st, state.ToastInfo, "Captain prompt reset", "Restored built-in Captain orchestration prompt")
+					}).Label("Reset Captain prompt to default")
+					setAction("inst-captain-save", theme.ButtonSecondary, "checkmark", "Save", func() {
+						trimmed := strings.TrimSpace(ss.CaptainPromptDraft.Peek())
+						if trimmed == "" || trimmed == strings.TrimSpace(protocol.DefaultCaptainRolePrompt) {
+							st.Preferences.CaptainPrompt = ""
+							ss.CaptainPromptDraft.Set(protocol.DefaultCaptainRolePrompt)
+						} else {
+							st.Preferences.CaptainPrompt = trimmed
+						}
+						savePrefsSaying(st, state.ToastSuccess, "Captain prompt saved", "Applied to Captain threads")
+					}).Label("Save Captain prompt")
+				})
 			})
 		})
 		const captainEmptyNote = "_No custom Captain prompt set. Leave blank to restore the built-in Captain orchestration prompt._"
 		ui.Show(func() bool { return ss.CaptainPromptMode.Get() == 0 }, func() {
 			renderPromptPreviewBox("inst-captain-preview-box", "inst-captain-preview-md", ss.CaptainPromptDraft.Get, captainEmptyNote)
 		}, func() {
-			ui.TextArea(ss.CaptainPromptDraft).
+			setTextArea(ss.CaptainPromptDraft, 180).
 				Placeholder("Captain orchestration prompt...").
 				Key("inst-captain-body").
-				Label("Captain prompt").
-				Style(style.Width(style.Fill), style.Height(180))
+				Label("Captain prompt")
 			theme.Divider()
 			setFieldLabel("Live Preview")
 			renderPromptPreviewBox("inst-captain-live-preview-box", "inst-captain-live-preview-md", ss.CaptainPromptDraft.Get, captainEmptyNote)
 		})
 	})
 
+	setBoxGap()
 	// Crew prompt editor
 	setBox("inst-crew-prompt-card").Children(func() {
 		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(theme.Space8), style.Wrap(true)).Children(func() {
@@ -2665,36 +2745,37 @@ func (p *Pages) renderSettingsInstructions(st *state.AppState, q func() string, 
 				theme.Small.Apply(ui.Text("System prompt injected for Crew worker threads spawned by a Captain.")).
 					Style(style.TextColor(func() style.Color { return pal.Get().TextSecondary }))
 			})
-			ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space6), style.NoShrink(true)).Children(func() {
-				theme.Segmented(ss.CrewPromptMode, "Preview", "Edit").
+			setLineEnd(theme.Space6).Style(style.NoShrink(true)).Children(func() {
+				setSegmented(ss.CrewPromptMode, "Preview", "Edit").
 					Key("inst-crew-mode").
 					Label("Crew prompt view mode")
-				setButton("inst-crew-reset", "arrow.counterclockwise", "Reset to default", false, func() {
-					st.Preferences.CrewPrompt = ""
-					ss.CrewPromptDraft.Set(protocol.DefaultCrewRolePrompt)
-					savePrefsSaying(st, state.ToastInfo, "Crew prompt reset", "Restored built-in Crew worker prompt")
-				}).Label("Reset Crew prompt to default")
-				setAction("inst-crew-save", theme.ButtonSecondary, "checkmark", "Save", func() {
-					trimmed := strings.TrimSpace(ss.CrewPromptDraft.Peek())
-					if trimmed == "" || trimmed == strings.TrimSpace(protocol.DefaultCrewRolePrompt) {
+				ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space6)).Children(func() {
+					setButton("inst-crew-reset", "arrow.counterclockwise", "Reset to default", false, func() {
 						st.Preferences.CrewPrompt = ""
 						ss.CrewPromptDraft.Set(protocol.DefaultCrewRolePrompt)
-					} else {
-						st.Preferences.CrewPrompt = trimmed
-					}
-					savePrefsSaying(st, state.ToastSuccess, "Crew prompt saved", "Applied to Crew threads")
-				}).Label("Save Crew prompt")
+						savePrefsSaying(st, state.ToastInfo, "Crew prompt reset", "Restored built-in Crew worker prompt")
+					}).Label("Reset Crew prompt to default")
+					setAction("inst-crew-save", theme.ButtonSecondary, "checkmark", "Save", func() {
+						trimmed := strings.TrimSpace(ss.CrewPromptDraft.Peek())
+						if trimmed == "" || trimmed == strings.TrimSpace(protocol.DefaultCrewRolePrompt) {
+							st.Preferences.CrewPrompt = ""
+							ss.CrewPromptDraft.Set(protocol.DefaultCrewRolePrompt)
+						} else {
+							st.Preferences.CrewPrompt = trimmed
+						}
+						savePrefsSaying(st, state.ToastSuccess, "Crew prompt saved", "Applied to Crew threads")
+					}).Label("Save Crew prompt")
+				})
 			})
 		})
 		const crewEmptyNote = "_No custom Crew prompt set. Leave blank to restore the built-in Crew worker prompt._"
 		ui.Show(func() bool { return ss.CrewPromptMode.Get() == 0 }, func() {
 			renderPromptPreviewBox("inst-crew-preview-box", "inst-crew-preview-md", ss.CrewPromptDraft.Get, crewEmptyNote)
 		}, func() {
-			ui.TextArea(ss.CrewPromptDraft).
+			setTextArea(ss.CrewPromptDraft, 140).
 				Placeholder("Crew worker prompt...").
 				Key("inst-crew-body").
-				Label("Crew prompt").
-				Style(style.Width(style.Fill), style.Height(140))
+				Label("Crew prompt")
 			theme.Divider()
 			setFieldLabel("Live Preview")
 			renderPromptPreviewBox("inst-crew-live-preview-box", "inst-crew-live-preview-md", ss.CrewPromptDraft.Get, crewEmptyNote)
@@ -2716,13 +2797,23 @@ func (p *Pages) renderSettingsThreads(st *state.AppState, q func() string, pal *
 }
 
 func (p *Pages) renderSettingsGit(st *state.AppState, q func() string, pal *ui.Memo[theme.Palette]) {
-	branchSig := prefStringSignal(st, func() string { return st.Preferences.BranchPref })
+	ss := p.Settings
+	branchSig := prefStringSignal(st, func() string {
+		if ss.branchTyped != nil {
+			return *ss.branchTyped
+		}
+		return st.Preferences.BranchPref
+	})
 
 	setGroupTitle("Commit & branch defaults", nil)
 	setCard("set-git-card", func() {
 		settingRowItem("git-branch-pref", "Branch prefix", "Begins the branches of new worktrees that nobody has named, in place of glitched-nova/.", "git branch prefix", q, pal, func() {
 			setField(branchSig).
 				Placeholder("glitched-nova/").
+				OnChange(func() {
+					typed := branchSig.Peek()
+					ss.branchTyped = &typed
+				}).
 				Key("set-git-branch-pref").
 				Style(style.Width(160))
 		})
@@ -2734,6 +2825,7 @@ func (p *Pages) renderSettingsGit(st *state.AppState, q func() string, pal *ui.M
 			})
 		})
 	})
+	setBoxGap()
 	ui.Row().Style(style.Width(style.Fill), style.Justify(style.End)).Children(func() {
 		setPrimaryButton("set-git-save", "checkmark", "Save Git Settings", func() {
 			prefix := strings.TrimSpace(branchSig.Peek())
@@ -2741,7 +2833,7 @@ func (p *Pages) renderSettingsGit(st *state.AppState, q func() string, pal *ui.M
 				st.PushToast(state.ToastWarning, "Branch prefix not saved", err.Error())
 				return
 			}
-			st.Preferences.BranchPref = prefix
+			st.Preferences.BranchPref, ss.branchTyped = prefix, nil
 			savePrefsSaying(st, state.ToastSuccess, "Saved", "Git & PR settings updated")
 		})
 	})
@@ -2753,6 +2845,7 @@ func (p *Pages) renderSettingsIssueStates(st *state.AppState, q func() string, p
 	ss := p.Settings
 	prefixSig := prefStringSignal(st, func() string { return st.Preferences.IssuePrefix })
 
+	setBoxGap()
 	settingRowCard("iss-prefix", "Issue code prefix", "Short uppercase code prefix for local issues (e.g. CAP -> CAP-12).", "issue prefix code kanban", q, pal, func() {
 		setField(prefixSig).
 			Placeholder("CAP").
@@ -2767,6 +2860,7 @@ func (p *Pages) renderSettingsIssueStates(st *state.AppState, q func() string, p
 		})
 	})
 
+	setBoxGap()
 	setBox("iss-states-crud").Children(func() {
 		setBoxHeader("Kanban Workflow States", "", nil)
 		ui.Show(func() bool {
@@ -2786,11 +2880,11 @@ func (p *Pages) renderSettingsIssueStates(st *state.AppState, q func() string, p
 						col := state.IssueStateColor(pal.Get(), stDef)
 						setListItem("set-ist-" + sid).
 							Children(func() {
-								ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space8)).Children(func() {
+								ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space8), style.Wrap(phoneKit() != nil)).Children(func() {
 									theme.Dot(col)
 									ui.Show(func() bool { return ss.EditingStateID.Get() == sid }, func() {
 										setField(ss.EditingStateName).
-											Key("ist-edit-in-"+sid).
+											Key("ist-edit-in-" + sid).
 											Style(style.Width(160))
 										setAction("ist-edit-save-"+sid, theme.ButtonSecondary, "checkmark", "Save", func() {
 											newName := strings.TrimSpace(ss.EditingStateName.Peek())
@@ -2838,17 +2932,16 @@ func (p *Pages) renderSettingsIssueStates(st *state.AppState, q func() string, p
 									if idx > 0 {
 										setAction("ist-up-"+sid, theme.ButtonGhost, "", "↑", func() {
 											swapIssueStates(st, idx, idx-1)
-										})
+										}).Label("Move " + stDef.Name + " up")
 									}
 									if idx < n-1 {
 										setAction("ist-dn-"+sid, theme.ButtonGhost, "", "↓", func() {
 											swapIssueStates(st, idx, idx+1)
-										})
+										}).Label("Move " + stDef.Name + " down")
 									}
 									if n > 1 {
 										delID := sid
-										theme.IconButton("xmark", "Delete state", false).
-											Key("ist-del-" + delID).
+										setIconButton("ist-del-"+delID, "xmark", "Delete state").
 											OnClick(func() {
 												hubRPC(st, 0, func(ctx context.Context, hub state.Backend) error {
 													return hub.Call(ctx, protocol.MethodIssueStateDelete, protocol.IDParams{ID: delID}, nil)
@@ -2870,12 +2963,12 @@ func (p *Pages) renderSettingsIssueStates(st *state.AppState, q func() string, p
 			})
 
 			// Add new state row
-			ui.Row().Style(style.Width(style.Fill), style.Gap(theme.Space8), style.Align(style.Center)).Children(func() {
+			setLine(theme.Space8).Children(func() {
 				setField(ss.NewStateName).
 					Placeholder("New state name (e.g. In Review)").
 					Key("ist-new-name").
 					Style(style.Grow(1))
-				theme.Segmented(ss.NewStateCat, "Backlog", "Unstarted", "Started", "Done", "Canceled").
+				setSegmented(ss.NewStateCat, "Backlog", "Unstarted", "Started", "Done", "Canceled").
 					Key("ist-new-cat").
 					Label("Category")
 				setPrimaryButton("ist-new-add", "plus", "Add State", func() {
@@ -3056,9 +3149,9 @@ func (p *Pages) renderSettingsUsage(st *state.AppState, _ func() string, pal *ui
 
 		// Summary KPI cards
 		setGroupTitle("Activity", nil)
-		ui.Row().Key("usage-kpis").Style(style.Width(style.Fill), style.Gap(theme.Space12)).Children(func() {
+		ui.Row().Key("usage-kpis").Style(style.Width(style.Fill), style.Gap(theme.Space12), style.Wrap(phoneKit() != nil)).Children(func() {
 			renderUsageKPI("kpi-runs", "Total Runs", fmt.Sprintf("%d", usage.TotalRuns), "Local CLI turns", pal)
-			renderUsageKPI("kpi-tokens", "Total Tokens", formatCompactNumber(usage.TotalTokens), fmt.Sprintf("In %s · Out %s", formatCompactNumber(usage.InputTokens), formatCompactNumber(usage.OutputTokens)), pal)
+			renderUsageKPI("kpi-tokens", "Total Tokens", FormatCompactNumber(usage.TotalTokens), fmt.Sprintf("In %s · Out %s", FormatCompactNumber(usage.InputTokens), FormatCompactNumber(usage.OutputTokens)), pal)
 			costSub := "Local BYOK / CLI estimate"
 			if usage.UnpricedRuns > 0 {
 				costSub = fmt.Sprintf("Excludes %d unpriced runs (e.g. Codex)", usage.UnpricedRuns)
@@ -3089,19 +3182,20 @@ func (p *Pages) renderSettingsUsage(st *state.AppState, _ func() string, pal *ui
 			}
 
 			// Chart 1: daily tokens as bars.
+			setBoxGap()
 			setBox("usage-tokens-chart-card").Children(func() {
 				setBoxHeader("Daily Token Consumption", "", func() {
 					ui.DynamicOn(ss.SelectedDayIdx.Get, func(idx int) {
 						if idx >= 0 && idx < len(days) {
 							sel := days[idx]
-							theme.NeutralChip(fmt.Sprintf("%s: %s tokens (%s)", nonEmpty(sel.Label, sel.Key), formatCompactNumber(sel.TotalTokens), formatUsageCost(sel.EstimatedCostUSD, sel.Runs, sel.UnpricedRuns)))
+							theme.NeutralChip(fmt.Sprintf("%s: %s tokens (%s)", nonEmpty(sel.Label, sel.Key), FormatCompactNumber(sel.TotalTokens), formatUsageCost(sel.EstimatedCostUSD, sel.Runs, sel.UnpricedRuns)))
 						}
 					})
 				})
 
 				xBand := chart.NewBand(labels...).Padding(0.30, 0.15)
 				yLinear := chart.NewLinear(0, maxTokens).Nice(4)
-				yLinear.Format = func(v float64) string { return formatCompactNumber(int64(v)) }
+				yLinear.Format = func(v float64) string { return FormatCompactNumber(int64(v)) }
 
 				xs := make([]float32, len(days))
 				for i := range days {
@@ -3110,7 +3204,7 @@ func (p *Pages) renderSettingsUsage(st *state.AppState, _ func() string, pal *ui
 
 				chart.Plot(chart.Axes{
 					Left:   yLinear.Ticks(4),
-					Bottom: xBand.Ticks(),
+					Bottom: setTicks(xBand),
 					Label:  tickLabel,
 					Gap:    theme.Space8,
 				}, func(area ui.Element) {
@@ -3126,10 +3220,10 @@ func (p *Pages) renderSettingsUsage(st *state.AppState, _ func() string, pal *ui
 						}
 					})
 					chart.Select(area, chart.Selection{
-						Index: ss.SelectedDayIdx,
+						Index: setChartChoice(ss.SelectedDayIdx),
 						Xs:    func() []float32 { return xs },
 						Describe: func(i int) string {
-							return fmt.Sprintf("%s: %s tokens", labels[i], formatCompactNumber(int64(tokenVals[i])))
+							return fmt.Sprintf("%s: %s tokens", labels[i], FormatCompactNumber(int64(tokenVals[i])))
 						},
 					})
 					for i, v := range tokenVals {
@@ -3155,6 +3249,7 @@ func (p *Pages) renderSettingsUsage(st *state.AppState, _ func() string, pal *ui
 			})
 
 			// Chart 2: daily runs as a line over a soft area.
+			setBoxGap()
 			setBox("usage-runs-chart-card").Children(func() {
 				setBoxHeader("Agent Run Activity Trend", "", nil)
 
@@ -3169,7 +3264,7 @@ func (p *Pages) renderSettingsUsage(st *state.AppState, _ func() string, pal *ui
 
 				chart.Plot(chart.Axes{
 					Left:   yRuns.Ticks(4),
-					Bottom: xBand.Ticks(),
+					Bottom: setTicks(xBand),
 					Label:  tickLabel,
 					Gap:    theme.Space8,
 				}, func(area ui.Element) {
@@ -3203,16 +3298,17 @@ func (p *Pages) renderSettingsUsage(st *state.AppState, _ func() string, pal *ui
 
 		// Breakdown by model, in fixed right-aligned columns.
 		if len(usage.ByModel) > 0 {
+			setBoxGap()
 			setBox("usage-by-model").Children(func() {
 				setBoxHeader("Breakdown by Model", "", nil)
 				setRows("usage-by-model-rows", func() {
 					for _, bm := range usage.ByModel {
 						setListItem("umod-"+bm.Key).Style(style.MinHeight(theme.RowHeight), style.Padding(theme.Space4, 0)).Children(func() {
 							theme.Label(theme.BodyStrong, nonEmpty(bm.Label, bm.Key), style.Color{}).
-								Style(style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0))
+								Style(style.SingleLine(phoneKit() == nil), style.Grow(1), style.Shrink(1), setBeside(180))
 							ui.Row().Style(style.Gap(theme.Space16), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 								usageCell(fmt.Sprintf("%d runs", bm.Runs), func() style.Color { return pal.Get().TextMuted }, 72)
-								usageCell(formatCompactNumber(bm.TotalTokens)+" tok", func() style.Color { return pal.Get().TextSecondary }, 88)
+								usageCell(FormatCompactNumber(bm.TotalTokens)+" tok", func() style.Color { return pal.Get().TextSecondary }, 88)
 								usageCell(formatUsageCost(bm.EstimatedCostUSD, bm.Runs, bm.UnpricedRuns), func() style.Color { return pal.Get().Text }, 72)
 							})
 						})
@@ -3243,16 +3339,20 @@ func formatUsageCost(cost float64, runs, unpricedRuns int) string {
 }
 
 func renderUsageKPI(key, title, value, sub string, pal *ui.Memo[theme.Palette]) {
-	theme.CardSurface(ui.Column().Key(key), theme.Palette{}).
+	var basis float32
+	if phoneKit() != nil {
+		basis = 130 // two to a line
+	}
+	setSurface(ui.Column().Key(key)).
 		Style(
 			style.Grow(1),
-			style.Basis(0),
+			style.Basis(basis),
 			style.Padding(theme.Space16),
 			style.Gap(theme.Space4),
 		).
 		Children(func() {
 			theme.Caption.Apply(ui.Text(title)).Style(style.TextColor(style.Palette.TextMuted))
 			theme.Tabular(theme.Label(theme.Heading, value, style.Color{})).Style(style.SingleLine(true))
-			theme.Small.Apply(ui.Text(sub)).Style(style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
+			theme.Small.Apply(ui.Text(sub)).Style(style.TextColor(style.Palette.TextMuted), style.SingleLine(phoneKit() == nil))
 		})
 }

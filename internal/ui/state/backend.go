@@ -12,8 +12,10 @@ import (
 	"glitched-nova/internal/protocol"
 )
 
-// ErrBackendUnavailable is returned by BaseBackend stubs when no daemon client is wired.
-var ErrBackendUnavailable = errors.New("backend unavailable")
+// ErrBackendUnavailable is the error of a call that no hub got, because there is
+// no connection to one. Reads in the background may keep quiet about it; what
+// the user asked for has failed, as with any other error. Users read its text.
+var ErrBackendUnavailable = errors.New("Nova isn’t connected to the hub")
 
 // PinCall returns a Call function bound to the backend's currently active hub
 // client so multi-step RPC flows cannot drift onto a newly switched hub.
@@ -102,7 +104,10 @@ type Backend interface {
 
 	// Settings, Usage, Notifications & Search
 	GetSettings(ctx context.Context) (protocol.AppPreferences, error)
+	// UpdateSettings saves every preference but WorktreeFolder.
 	UpdateSettings(ctx context.Context, prefs protocol.AppPreferences) (protocol.AppPreferences, error)
+	// SetWorktreeFolder saves WorktreeFolder alone. The hub may refuse it.
+	SetWorktreeFolder(ctx context.Context, folder string) error
 	GetUsageSummary(ctx context.Context, p protocol.UsageSummaryParams) (protocol.UsageSummary, error)
 	ListNotifications(ctx context.Context, p protocol.SettingsNotifListParams) (protocol.SettingsNotifListResult, error)
 	SearchGlobal(ctx context.Context, p protocol.SearchGlobalParams) (protocol.SearchGlobalResult, error)
@@ -222,6 +227,8 @@ func (BaseBackend) GetSettings(context.Context) (protocol.AppPreferences, error)
 func (BaseBackend) UpdateSettings(context.Context, protocol.AppPreferences) (protocol.AppPreferences, error) {
 	return protocol.AppPreferences{}, ErrBackendUnavailable
 }
+
+func (BaseBackend) SetWorktreeFolder(context.Context, string) error { return ErrBackendUnavailable }
 func (BaseBackend) GetUsageSummary(context.Context, protocol.UsageSummaryParams) (protocol.UsageSummary, error) {
 	return protocol.UsageSummary{}, ErrBackendUnavailable
 }
