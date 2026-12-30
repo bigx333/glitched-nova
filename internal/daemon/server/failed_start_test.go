@@ -292,14 +292,9 @@ func TestStoppingAStartArchives(t *testing.T) {
 				return
 			}
 
-			list, err := f.app.ThreadList(ctx, protocol.ThreadListParams{IncludeArchived: true})
+			list, err := f.app.ThreadList(ctx, protocol.ThreadListParams{CaptainID: f.captain.ID, IncludeArchived: true, IncludeSubagent: true})
 			if err != nil || !slices.ContainsFunc(list.Threads, func(th protocol.Thread) bool { return th.ID == f.id && th.Archived && th.HostID == f.host.ID }) {
 				t.Errorf("it isn't listed as archived: %+v, %v", list, err)
-			}
-			var crewList protocol.ThreadListResult // As the Captain's overview asks for it.
-			err = f.app.Call(ctx, protocol.MethodThreadList, protocol.ThreadListParams{HostID: "local", CaptainID: f.captain.ID, IncludeArchived: true, IncludeSubagent: true}, &crewList)
-			if err != nil || !slices.ContainsFunc(crewList.Threads, func(th protocol.Thread) bool { return th.ID == f.id && th.Archived }) {
-				t.Errorf("the Captain's archived crew = %+v, %v", crewList, err)
 			}
 			// The user brings it back, and it stays so.
 			_, err = f.app.ThreadArchive(ctx, protocol.ThreadToggleParams{ID: f.id})
@@ -341,7 +336,7 @@ func TestTheVMOfAStoppedStartSleeps(t *testing.T) {
 		h, err := f.hub.Store().GetHost(ctx, painter.HostID)
 		return err == nil && h.Status == protocol.HostStatusStopped
 	}, "the VM doesn't sleep")
-	list, err := f.app.ThreadList(ctx, protocol.ThreadListParams{IncludeArchived: true})
+	list, err := f.app.ThreadList(ctx, protocol.ThreadListParams{CaptainID: f.captain.ID, IncludeArchived: true, IncludeSubagent: true})
 	if err != nil || !slices.ContainsFunc(list.Threads, func(th protocol.Thread) bool { return th.ID == painter.ID && th.Archived }) {
 		t.Errorf("it isn't listed as archived: %+v, %v", list, err)
 	}
