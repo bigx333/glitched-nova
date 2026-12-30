@@ -128,9 +128,8 @@ func BootstrapNovad(
 }
 
 // BootstrapNovadWithEnv is BootstrapNovad plus launchEnv, passed via
-// SandboxExecParams.Env so adapters with native env support (Docker) keep
-// secrets out of command argv and Docker exec events, while shell-exec
-// adapters (Boat) export them into the novad shell.
+// SandboxExecParams.Env, which adapters hand to the provider apart from the
+// command: its text stays readable on the machine and in the provider's logs.
 // launchEnv never reaches the installed bundle, so snapshots stay
 // credential-free, and launchEnv["GH_TOKEN"] is scrubbed from errors.
 func BootstrapNovadWithEnv(
@@ -256,29 +255,38 @@ func bootstrapNovad(
 	// 5. Export PATH and IS_SANDBOX=1 (so Claude Code permits bypassPermissions when
 	// running as root inside isolated containers/VMs), write 0600 remote-token file,
 	// copy any read-only host auth credential files into $HOME (0600), and launch
-	// novad detached with NOVA_REMOTE_TOKEN and MYGO_NATIVE_SQLITECORE pointing to
+	// novad detached with the launch environment and MYGO_NATIVE_SQLITECORE pointing to
 	// the sibling libSqlitecore.so.
 	ReportProgress(ctx, "bootstrap_novad", "Setting up sandbox daemon", "Starting novad daemon…", "running")
+	// The token's file is written first, by a command that is waited for: a
+	// detached one can't say that it failed, and a novad that still runs would
+	// then pass the health check with a token that isn't the hub's.
+	tokenRes, err := adapter.Exec(ctx, creds, inst.ID, protocol.SandboxExecParams{
+		Command: fmt.Sprintf(`[ -n "$%[1]s" ] || { echo "%[1]s did not reach the sandbox" >&2; exit 1; }; `+
+			`umask 077 && mkdir -p %[2]s && chmod 700 %[2]s && printf '%%s' "$%[1]s" > %[2]s/remote-token && chmod 600 %[2]s/remote-token`,
+			lifecycle.EnvRemoteToken, remoteNovadData),
+		Env:            map[string]string{lifecycle.EnvRemoteToken: remoteToken},
+		TimeoutSeconds: 15,
+	})
+	if err == nil && tokenRes.ExitCode != 0 {
+		err = fmt.Errorf("exit %d: %s", tokenRes.ExitCode, strings.TrimSpace(tokenRes.Stderr))
+	}
+	if err != nil {
+		err = fmt.Errorf("write novad's token inside sandbox: %w", err)
+		ReportProgress(ctx, "bootstrap_novad", "Setting up sandbox daemon", err.Error(), "error")
+		return EndpointInfo{}, err
+	}
 	launchCmd := fmt.Sprintf(
 		`export PATH="%s" IS_SANDBOX=1 && `+
 			// 077 is for the files with secrets only: novad and every program
 			// that it starts inherit the mask of this shell.
-			`umask 022 && mkdir -p %s && chmod 700 %s && `+
-			// The token comes from the environment only: other programs can read
-			// the text of a command. Without it, novad's log says so.
-			`{ [ -n "$NOVA_REMOTE_TOKEN" ] || { echo "NOVA_REMOTE_TOKEN did not reach the sandbox" >%s/novad.log; exit 1; }; } && `+
-			`(umask 077 && printf '%%s' "$NOVA_REMOTE_TOKEN" > %s/remote-token && chmod 600 %s/remote-token) && `+
+			`umask 022 && `+
 			`{ (umask 077; %s); NOVAD_BIN=%s; [ -x "$NOVAD_BIN" ] || NOVAD_BIN="$(command -v novad 2>/dev/null || echo %s)"; `+
 			`NOVAD_DIR="$(dirname "$NOVAD_BIN")"; `+
 			`if [ -f "$NOVAD_DIR/libSqlitecore.so" ]; then export MYGO_NATIVE_SQLITECORE="$NOVAD_DIR/libSqlitecore.so" LD_LIBRARY_PATH="$NOVAD_DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"; fi; `+
 			`(pkill -f '[n]ovad daemon' 2>/dev/null || true); `+
 			`nohup "$NOVAD_BIN" daemon --data-dir %s --listen %s --remote-token-file %s/remote-token >%s/novad.log 2>&1 </dev/null & }`,
 		remoteNovadLaunchPath,
-		remoteNovadData,
-		remoteNovadData,
-		remoteNovadData,
-		remoteNovadData,
-		remoteNovadData,
 		hostAuthSyncShellSnippet,
 		remoteNovadPath,
 		remoteNovadPath,

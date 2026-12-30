@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -3088,9 +3089,10 @@ func sandboxGitLaunchEnv(token string) map[string]string {
 	}
 }
 
-// The variables that Boat gets for a command reach it as they are.
-func TestBoatExecEnvRoundTripUnderShell(t *testing.T) {
+// Boat gets the variables as they are, and the command without them.
+func TestBoatExecSendsEnvApartFromTheCommand(t *testing.T) {
 	env := sandboxGitLaunchEnv("gho_tok'quoted")
+	want := maps.Clone(env)
 	env["bad-key"] = "dropped"
 	var sent boatCommandRequest
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -3099,41 +3101,11 @@ func TestBoatExecEnvRoundTripUnderShell(t *testing.T) {
 	}))
 	defer srv.Close()
 	boat := &BoatAdapter{BaseURL: srv.URL, HTTPClient: srv.Client()}
-	if _, err := boat.Exec(context.Background(), map[string]string{CredAccessToken: "made-up"}, "bx_1", protocol.SandboxExecParams{
-		Command: "{ nohup env -0 & }; wait",
-		Env:     env,
-	}); err != nil {
+	if _, err := boat.Exec(context.Background(), map[string]string{CredAccessToken: "made-up"}, "bx_1", protocol.SandboxExecParams{Command: "env -0", Env: env}); err != nil {
 		t.Fatal(err)
 	}
-	if sent.Command != "{ nohup env -0 & }; wait" {
-		t.Errorf("the command changed: %q", sent.Command)
-	}
-	cmd := exec.Command("/bin/sh", "-c", sent.Command)
-	cmd.Env = []string{"PATH=/usr/bin:/bin"}
-	for k, v := range sent.Env {
-		cmd.Env = append(cmd.Env, k+"="+v)
-	}
-	out, err := cmd.Output()
-	if err != nil {
-		t.Fatalf("launch subshell: %v", err)
-	}
-	got := map[string]string{}
-	for _, kv := range strings.Split(string(out), "\x00") {
-		if k, v, ok := strings.Cut(kv, "="); ok {
-			got[k] = v
-		}
-	}
-	delete(env, "bad-key")
-	for k, want := range env {
-		if got[k] != want {
-			t.Errorf("subshell %s = %q, want %q", k, got[k], want)
-		}
-	}
-	if _, ok := got["bad-key"]; ok {
-		t.Error("invalid env key was exported")
-	}
-	if got["GIT_CONFIG_VALUE_1"] != launchHelper {
-		t.Errorf("credential helper did not survive quoting: %q", got["GIT_CONFIG_VALUE_1"])
+	if sent.Command != "env -0" || !maps.Equal(sent.Env, want) {
+		t.Errorf("sent %q with %v, want %v", sent.Command, sent.Env, want)
 	}
 }
 
@@ -3197,6 +3169,31 @@ func TestBootstrapNovadWithEnvPassesEnvOutOfCommand(t *testing.T) {
 	}
 }
 
+// A novad that still runs must not pass for the new one.
+func TestBootstrapStopsWhenTheTokenIsNotWritten(t *testing.T) {
+	health := newReadyHealthServer(t)
+	mock := &mockBootstrapAdapter{endpoint: EndpointInfo{Transport: EndpointHTTPSProxy, HTTPURL: health.URL, WSURL: httpToWSURL(health.URL)}}
+	inst := protocol.SandboxInstance{ID: "bx_token", ProviderID: protocol.SandboxProviderBoat, Arch: "amd64"}
+	_, err := BootstrapNovad(context.Background(), &failingTokenAdapter{mock}, nil, inst, writeFakeNovad(t), "remote_tok", DefaultNovadPort)
+	if err == nil || !strings.Contains(err.Error(), "disk full") {
+		t.Errorf("err = %v", err)
+	}
+	for _, call := range mock.execCalls {
+		if call.Detached {
+			t.Error("novad was launched without its token")
+		}
+	}
+}
+
+type failingTokenAdapter struct{ *mockBootstrapAdapter }
+
+func (a *failingTokenAdapter) Exec(ctx context.Context, creds map[string]string, id string, params protocol.SandboxExecParams) (protocol.SandboxExecResult, error) {
+	if !params.Detached && params.Env[lifecycle.EnvRemoteToken] != "" {
+		return protocol.SandboxExecResult{ExitCode: 1, Stderr: "disk full"}, nil
+	}
+	return a.mockBootstrapAdapter.Exec(ctx, creds, id, params)
+}
+
 type failingLaunchAdapter struct {
 	*mockBootstrapAdapter
 }
@@ -3248,14 +3245,16 @@ func TestLaunchCommandLeavesAUsualUmask(t *testing.T) {
 	}
 	inst := protocol.SandboxInstance{ID: "bx_umask", ProviderID: protocol.SandboxProviderBoat, Arch: "amd64"}
 	_, _ = BootstrapNovad(context.Background(), mock, nil, inst, bin, "tok", DefaultNovadPort)
-	command, token := "", ""
+	command, writeToken := "", protocol.SandboxExecParams{}
 	for _, call := range mock.execCalls {
 		if strings.Contains(call.Command, "nohup") {
-			command, token = call.Command, call.Env[lifecycle.EnvRemoteToken]
+			command = call.Command
+		} else if call.Env[lifecycle.EnvRemoteToken] != "" {
+			writeToken = call
 		}
 	}
-	if command == "" {
-		t.Fatalf("no launch command in %+v", mock.execCalls)
+	if command == "" || writeToken.Command == "" || writeToken.Detached {
+		t.Fatalf("no launch command, or none before it that writes the token, in %+v", mock.execCalls)
 	}
 	dir := t.TempDir()
 	novad := filepath.Join(dir, ".local", "bin", "novad") // every path in it is below $HOME
@@ -3270,18 +3269,19 @@ func TestLaunchCommandLeavesAUsualUmask(t *testing.T) {
 	if strings.Contains(command, "kill") || strings.Contains(command, "/root") {
 		t.Fatalf("not safe to run here: %s", command)
 	}
-	// Without the token, novad must not start.
-	cmd := exec.Command("/bin/sh", "-c", command)
-	cmd.Env = []string{"HOME=" + dir}
-	if err := cmd.Run(); err == nil {
-		t.Error("the launch goes on without a token")
+	run := func(command string, env ...string) (string, error) {
+		cmd := exec.Command("/bin/sh", "-c", command)
+		cmd.Env = append([]string{"HOME=" + dir}, env...)
+		out, err := cmd.CombinedOutput()
+		return string(out), err
 	}
-	if log, _ := os.ReadFile(filepath.Join(dir, ".glitched-nova", "novad.log")); !strings.Contains(string(log), lifecycle.EnvRemoteToken) {
-		t.Errorf("novad.log does not say what is missing: %q", log)
+	if out, err := run(writeToken.Command); err == nil || !strings.Contains(out, lifecycle.EnvRemoteToken) {
+		t.Errorf("without a token: %v, %q", err, out)
 	}
-	cmd = exec.Command("/bin/sh", "-c", command)
-	cmd.Env = []string{"HOME=" + dir, lifecycle.EnvRemoteToken + "=" + token}
-	if out, err := cmd.CombinedOutput(); err != nil {
+	if out, err := run(writeToken.Command, lifecycle.EnvRemoteToken+"="+writeToken.Env[lifecycle.EnvRemoteToken]); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	if out, err := run(command); err != nil {
 		t.Fatalf("%v: %s", err, out)
 	}
 	var mask []byte
