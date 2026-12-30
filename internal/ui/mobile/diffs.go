@@ -182,8 +182,10 @@ func renderDiffsHead(ch *panes.Changes, d *diffsUI) {
 			if why == "" {
 				return
 			}
-			Notice(theme.ToneDanger, why)
-			Button("mobile-diffs-dismiss", ButtonSpec{Variant: ButtonGhost, Compact: true, Label: "Dismiss", AccessLabel: "Dismiss error"}).OnClick(func() { ch.ActionErr.Set("") })
+			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center)).Children(func() {
+				ui.Column().Style(style.Grow(1), style.Basis(0), style.MinWidth(0)).Children(func() { Notice(theme.ToneDanger, why) })
+				Button("mobile-diffs-dismiss", ButtonSpec{Variant: ButtonGhost, Compact: true, Label: "Dismiss", AccessLabel: "Dismiss error"}).Style(style.NoShrink(true)).OnClick(func() { ch.ActionErr.Set("") })
+			})
 		})
 		ui.DynamicOn(func() string {
 			_ = ch.Rev.Get()
@@ -229,7 +231,7 @@ func renderDiffsBar(st *state.AppState, d *diffsUI, ch *panes.Changes, threadID 
 			off := busy || asleep()
 			ui.Row().Style(style.Width(style.Fill), style.Padding(8, ScreenMargin), style.Gap(8)).Children(func() {
 				button := func(key, title string, v ButtonVariant, loading bool, do func()) {
-					Button("mobile-diffs-"+key, ButtonSpec{Variant: v, Label: title, Loading: loading, Disabled: off}).Style(style.Grow(1), style.Basis(0)).OnClick(func() {
+					Button("mobile-diffs-"+key, ButtonSpec{Variant: v, Compact: true, Label: title, Loading: loading, Disabled: off}).Style(style.Grow(1)).OnClick(func() {
 						mygo.Haptics.Light()
 						do()
 					})
@@ -286,7 +288,7 @@ func diffsSheetHead(title string, buttons func()) {
 }
 
 func renderDiffsCommitSheet(st *state.AppState, open *ui.Signal[bool], ch *panes.Changes, threadID string) {
-	Sheet(open, SheetSpec{Detents: []float32{0.6}, Label: "Commit"}, func() {
+	Sheet(open, SheetSpec{Detents: []float32{0.7}, Label: "Commit"}, func() {
 		diffsSheetHead("Commit", func() {
 			off := ch.Busy.Get() || strings.TrimSpace(ch.CommitMsg.Get()) == ""
 			button := func(key, title, access string, v ButtonVariant, push bool) {
