@@ -8,7 +8,6 @@ import (
 	mygostyle "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
-	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
 	"glitched-nova/internal/ui/thread"
@@ -24,17 +23,20 @@ func renderSuggestions(st *state.AppState, s *Shell) {
 		_ = s.track()
 		p := s.newThreadParams(st)
 		projects := st.ProjectsForHost(p.HostID)
-		if len(projects) == 0 {
-			h, known := st.HostByID(p.HostID)
-			answers := !st.IsRemoteHost(p.HostID) || known && h.Status == protocol.HostStatusOnline // else its projects aren't listed
-			if st.ProjectsListed && answers {
+		proj := s.draftProject(st, p)
+		switch scratch := s.DraftWork.Mode == "scratch" && st.SameHost(s.DraftWork.HostID, p.HostID); {
+		case len(projects) > 0:
+			if proj == nil && !scratch {
+				proj = &projects[0] // which the desktop starts with
+			}
+		case st.IsRemoteHost(p.HostID) && !st.IsCloudProviderHost(p.HostID):
+			// The hub leaves out the projects of a machine that didn't answer, and
+			// doesn't say so. Nobody knows what this one lacks.
+		default:
+			if st.ProjectsListed {
 				renderSetup(st, s, p.HostID)
 			}
 			return
-		}
-		proj := s.draftProject(st, p)
-		if scratch := s.DraftWork.Mode == "scratch" && st.SameHost(s.DraftWork.HostID, p.HostID); proj == nil && !scratch {
-			proj = &projects[0] // which the desktop starts with
 		}
 		ui.Column().Key("mobile-suggestions").Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(20)).Children(func() {
 			// Only for an empty composer, as they fill it.

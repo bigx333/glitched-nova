@@ -116,21 +116,22 @@ func TestPhoneJumpsBackIn(t *testing.T) {
 func TestPhoneGetsStarted(t *testing.T) {
 	_, st, sh, tt := newChatPhone(t)
 	st.Projects, st.Threads = nil, nil
-	sh.DraftHostID, sh.DraftProjectID = "host-boat-1", ""
+	sh.DraftProjectID = ""
 	st.Touch(state.DomainData, state.DomainThreads)
 	advanceFrames(tt, time.Second)
 	if tt.HasText("Get started") {
 		t.Error("says what is missing before the hub has answered")
 	}
 	st.ProjectsListed = true
-	st.Hosts[1].Status = protocol.HostStatusOffline
+	sh.DraftHostID = "host-boat-1"
+	sh.touch()
 	st.Touch(state.DomainData)
 	advanceFrames(tt, time.Second)
 	if tt.HasText("Get started") {
-		t.Error("says what a machine lacks that doesn't answer")
+		t.Error("says what a machine lacks that may not have answered")
 	}
-	st.Hosts[1].Status = protocol.HostStatusOnline
-	st.Touch(state.DomainData)
+	sh.DraftHostID = state.CloudProviderHostID(protocol.SandboxProviderBoat)
+	sh.touch()
 	advanceFrames(tt, time.Second)
 	if !tt.HasText("Get started") || !tt.HasText("0 of 3") || tt.HasText("Explain this codebase") {
 		t.Fatalf("texts %q", tt.Texts())
@@ -140,8 +141,8 @@ func TestPhoneGetsStarted(t *testing.T) {
 		t.Error("the composer has no focus")
 	}
 	pressRow(t, tt, "Add a project, Point Nova at a folder or a git repository")
-	if !sh.ProjectSheetOpen || sh.addingProject || sh.DraftHostID != "host-boat-1" {
-		t.Errorf("no sheet to add a project to the chat's machine, %q", sh.DraftHostID)
+	if !sh.ProjectSheetOpen || sh.addingProject || sh.DraftHostID != state.CloudProviderHostID(protocol.SandboxProviderBoat) {
+		t.Errorf("no sheet to add a project for the chat, %q", sh.DraftHostID)
 	}
 	sh.ProjectSheetOpen = false
 	sh.projectSheetSig.Set(false)
