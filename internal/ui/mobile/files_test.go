@@ -125,7 +125,12 @@ func filesPhone(t *testing.T) (*filesHub, *state.AppState, *Shell, *ui.Tester) {
 	st.VisualRuntime = rt
 	sh := NewShell()
 	sh.MessagesLoaded["th-1"] = true
-	tt := newPhoneTester(st, sh)
+	tt := ui.NewTester(func() {
+		rt.AttachFactory(nil, ui.Current().Post) // images load on goroutines
+		RootView(st, sh)
+	}, 390, 844)
+	tt.SetInsets(47, 0, 34, 0)
+	tt.Frame()
 	sh.openThread(st, "th-1")
 	advanceFrames(tt, time.Second)
 	return hub, st, sh, tt
