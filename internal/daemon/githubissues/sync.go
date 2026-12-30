@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -20,10 +21,25 @@ const (
 	pollEvery = time.Minute
 	// settle is the wait after a change here, so that several go out as one.
 	settle = 5 * time.Second
+	// GitHub asks for a second between writes and allows about 500 new texts an
+	// hour, so a big first export goes slower after a while.
+	writePause     = time.Second
+	slowWritePause = 8 * time.Second
+	quickWrites    = 30
+	// batch is how many writes go out before the repository is looked at again.
+	batch = 10
+	// listedBy is when GitHub surely lists an issue that it made.
+	listedBy = 2 * time.Minute
+
+	maxTitle = 256
+	maxBody  = 65536
 )
 
 // errAgain means that there is more to do right away.
 var errAgain = errors.New("more to sync")
+
+// errStopped means that pass.stop says why the sync ends.
+var errStopped = errors.New("the sync has to stop")
 
 // Syncer keeps issues here and on GitHub the same, for the projects where the
 // user turned that on.
@@ -33,6 +49,8 @@ type Syncer struct {
 	hooks Hooks
 
 	kick    chan struct{}
+	writes  []time.Time     // of the last hour
+	colored map[string]bool // labels that need not be sent, by repository and name
 	mu      sync.Mutex
 	project string // that is syncing now
 	cancel  context.CancelFunc
@@ -60,7 +78,7 @@ func NewSyncer(st *store.Store, gh *Client, hooks Hooks) *Syncer {
 			}
 		}
 	}
-	return &Syncer{store: st, gh: gh, hooks: hooks, kick: make(chan struct{}, 1)}
+	return &Syncer{store: st, gh: gh, hooks: hooks, kick: make(chan struct{}, 1), colored: map[string]bool{}}
 }
 
 // Kick has changes here go out soon.
@@ -122,6 +140,7 @@ func (y *Syncer) SyncAll(ctx context.Context) (more bool) {
 }
 
 func (y *Syncer) syncProject(ctx context.Context, g store.GitHubSync) (more bool) {
+	daemon := ctx
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	ended := make(chan struct{})
@@ -139,7 +158,7 @@ func (y *Syncer) syncProject(ctx context.Context, g store.GitHubSync) (more bool
 		return false
 	}
 	before := g.Progress
-	p := &pass{Syncer: y, sync: &g, gh: y.gh.As(g.Account)}
+	p := &pass{Syncer: y, sync: &g, gh: y.gh.As(g.Account), daemon: daemon}
 	err := p.run(ctx)
 	if ctx.Err() != nil {
 		return false
@@ -174,15 +193,20 @@ func (y *Syncer) syncProject(ctx context.Context, g store.GitHubSync) (more bool
 // pass is one run over a project.
 type pass struct {
 	*Syncer
-	gh      *Client // only as the account that the user agreed to
+	gh *Client // only as the account that the user agreed to
+	// daemon ends with the daemon. Writes use it, as Stop waits for the answer.
+	daemon  context.Context
 	sync    *store.GitHubSync
 	stop    string // why the user has to agree again
+	writes  int
 	account string
 
 	board
 	issues map[string]protocol.Issue
 	links  map[string]*store.GitHubIssueLink // by issue ID
 	number map[int]*store.GitHubIssueLink
+	// elsewhere are the issues that are in another repository.
+	elsewhere map[string]bool
 }
 
 func (p *pass) run(ctx context.Context) error {
@@ -209,7 +233,7 @@ func (p *pass) run(ctx context.Context) error {
 			return err
 		}
 	}
-	return nil
+	return p.push(ctx)
 }
 
 // mayRun checks that everything is still as the user agreed to it.
@@ -277,6 +301,9 @@ func (p *pass) load(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if p.elsewhere, err = p.store.GitHubIssuesElsewhere(ctx, p.sync.RepoID); err != nil {
+		return err
+	}
 	p.states, p.labels = list.States, list.Labels
 	p.issues, p.links, p.number = map[string]protocol.Issue{}, map[string]*store.GitHubIssueLink{}, map[int]*store.GitHubIssueLink{}
 	for _, i := range list.Issues {
@@ -296,18 +323,22 @@ func (p *pass) pull(ctx context.Context, there Issue) error {
 	if there.IsPull() {
 		return nil
 	}
-	link := p.number[there.Number]
+	link, found := p.number[there.Number], false
 	if link == nil {
 		link = p.unanswered(there)
+		found = link != nil
 	}
 	if link != nil {
 		if _, here := p.issues[link.IssueID]; !here {
 			return nil // It was deleted here.
 		}
 		_, _, err := p.merge(ctx, link, there)
+		if found && err == nil {
+			p.hooks.Changed(p.sync.ProjectID, link.IssueID)
+		}
 		return err
 	}
-	if there.CreatedAt.Before(p.sync.StartedAt) && !(p.sync.Existing && there.State == open) {
+	if p.mayBeOurs(there) || (there.CreatedAt.Before(p.sync.StartedAt) && !(p.sync.Existing && there.State == open)) {
 		return nil
 	}
 	agreed := p.agreedOf(there)
@@ -348,6 +379,10 @@ func (p *pass) apply(ctx context.Context, c store.GitHubIssueChange) error {
 	if err != nil {
 		return err
 	}
+	// What goes out was worked out from this, so nobody may have changed it since.
+	if !c.New && (iss.Title != c.Title || iss.Description != c.Description || iss.StateID != c.StateID || !sameLabels(iss.LabelIDs, c.LabelIDs)) {
+		return errAgain
+	}
 	link := c.Link
 	p.issues[iss.ID], p.links[iss.ID], p.number[link.Number] = iss, &link, &link
 	p.hooks.Changed(p.sync.ProjectID, iss.ID)
@@ -367,9 +402,17 @@ func (p *pass) merge(ctx context.Context, link *store.GitHubIssueLink, there Iss
 				*f[0] = *f[2]
 			}
 		}
-		if sameLabels(try.Labels, gh.Labels) {
-			base.Labels = gh.Labels
+		var labels []string
+		for _, n := range slices.Concat(base.Labels, try.Labels, gh.Labels) {
+			is := hasLabel(gh.Labels, n)
+			if is != hasLabel(try.Labels, n) {
+				is = hasLabel(base.Labels, n)
+			}
+			if is && !hasLabel(labels, n) {
+				labels = append(labels, n)
+			}
 		}
+		base.Labels = labels
 		base.Trying = nil
 	}
 	want := base // when all is done

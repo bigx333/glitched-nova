@@ -298,6 +298,10 @@ func (s *Server) answer(w http.ResponseWriter, r *http.Request) (int, any) {
 			return http.StatusUnprocessableEntity, said("Validation Failed")
 		}
 		return http.StatusCreated, s.add(s.Account, *e.Title, deref(e.Body), e.Labels)
+	case len(parts) == 1 && r.URL.Query().Get("direction") == "desc": // By creation.
+		list := slices.DeleteFunc(slices.Clone(s.Issues), func(i *Issue) bool { return i.User.Login != r.URL.Query().Get("creator") })
+		slices.Reverse(list)
+		return http.StatusOK, cut(s, w, r, list)
 	case len(parts) == 1:
 		return http.StatusOK, page(s, w, r, s.Issues, func(i *Issue) time.Time { return i.UpdatedAt })
 	case parts[1] == "comments":
