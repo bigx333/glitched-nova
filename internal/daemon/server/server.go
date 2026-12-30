@@ -806,6 +806,7 @@ func New(cfg Config) (*Server, error) {
 		return nil, fmt.Errorf("init account pool: %w", err)
 	}
 	engine.SetAccountPoolRouter(poolRouter{s})
+	engine.SetCrewOnly(s.instaBoxCaptain)
 	s.wireGitHubAccess()
 	if s.registry != nil {
 		s.registry.RateLimits().SetPooledAccounts(s.pool.ServedAccountKey)

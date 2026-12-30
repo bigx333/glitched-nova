@@ -36,7 +36,7 @@ type Registry struct {
 }
 
 // NewRegistry creates a Registry backed by secrets. When adapters are omitted,
-// the built-in adapters (boat, docker) are registered.
+// the built-in adapters are registered.
 func NewRegistry(secrets *SecretStore, adapters ...Adapter) *Registry {
 	if secrets == nil {
 		secrets = NewSecretStore("")
@@ -50,6 +50,7 @@ func NewRegistry(secrets *SecretStore, adapters ...Adapter) *Registry {
 		adapters = []Adapter{
 			NewBoatAdapter(),
 			NewDockerAdapter(),
+			NewInstaBoxAdapter(),
 		}
 	}
 	for _, a := range adapters {
@@ -61,7 +62,7 @@ func NewRegistry(secrets *SecretStore, adapters ...Adapter) *Registry {
 }
 
 // NewDefaultRegistry creates a Registry with a default SecretStore for dataDir
-// and the built-in sandbox adapters (boat, docker) registered.
+// and the built-in sandbox adapters registered.
 func NewDefaultRegistry(dataDir string) *Registry {
 	return NewRegistry(NewSecretStore(dataDir))
 }
@@ -161,6 +162,12 @@ func (r *Registry) SetCredentials(_ context.Context, params protocol.SandboxSetC
 		return protocol.SandboxCredentialStatus{}, err
 	}
 	creds := CredsFromSetParams(params)
+	if params.ProviderID == protocol.SandboxProviderInstaBox {
+		if strings.TrimSpace(params.APIKey) == "" {
+			return protocol.SandboxCredentialStatus{}, ErrMissingCredentials
+		}
+		creds = map[string]string{CredAPIKey: strings.TrimSpace(params.APIKey)}
+	}
 	if params.ProviderID == protocol.SandboxProviderBoat {
 		// Boat uses OAuth/claim auth exclusively; never persist static API keys.
 		// Serialize against token rotation and flow registration so origin

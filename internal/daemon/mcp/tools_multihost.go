@@ -16,6 +16,7 @@ import (
 // ScopeAgent-allowed daemon RPCs and strictly redacts credentials, tokens,
 // network addresses, and internal URLs from responses.
 func (s *Server) registerMultiHostTools() {
+	providerIDs := []string{"boat", "docker", "instabox"}
 	s.registerTool(
 		"host_list",
 		"List available Nova hosts (local machine, paired remote machines, and managed sandboxes) with redacted status, platform, and capability summaries. `crewMachines` are the machines that a Captain and its crew can start crew on with crew_spawn and host_id; on a VM, other tools can't use them. One marked `notMadeForCrew` is a VM with a purpose of its own: name it only when the task calls for that VM.",
@@ -36,8 +37,8 @@ func (s *Server) registerMultiHostTools() {
 		"sandbox_list",
 		"List existing managed sandboxes with provider, status, and linked host ID.",
 		objSchema(map[string]any{
-			"provider_id": enumSchema("string", "Optional sandbox provider ID filter.", "boat", "docker"),
-			"providerId":  enumSchema("string", "Alias for provider_id.", "boat", "docker"),
+			"provider_id": enumSchema("string", "Optional sandbox provider ID filter.", providerIDs...),
+			"providerId":  enumSchema("string", "Alias for provider_id.", providerIDs...),
 			"refresh":     boolSchema("Refresh live state from sandbox providers when true."),
 		}),
 		s.handleSandboxList,
@@ -47,8 +48,8 @@ func (s *Server) registerMultiHostTools() {
 		"sandbox_create",
 		"Provision a new managed sandbox host on demand using a configured BYOA/K sandbox provider.",
 		objSchema(map[string]any{
-			"provider_id": enumSchema("string", "Sandbox provider ID.", "boat", "docker"),
-			"providerId":  enumSchema("string", "Alias for provider_id.", "boat", "docker"),
+			"provider_id": enumSchema("string", "Sandbox provider ID.", providerIDs...),
+			"providerId":  enumSchema("string", "Alias for provider_id.", providerIDs...),
 			"name":        strSchema("Optional human-readable name for the sandbox."),
 			"size":        strSchema("Optional compute size tier ID (e.g. 'small', 'default', 'large', 'xlarge')."),
 			"image":       strSchema("Optional base container/VM image identifier."),
@@ -70,8 +71,8 @@ func (s *Server) registerMultiHostTools() {
 			"id":          strSchema("Alias for sandbox_id."),
 			"host_id":     strSchema("Optional linked host ID for the sandbox."),
 			"hostId":      strSchema("Alias for host_id."),
-			"provider_id": enumSchema("string", "Optional sandbox provider ID.", "boat", "docker"),
-			"providerId":  enumSchema("string", "Alias for provider_id.", "boat", "docker"),
+			"provider_id": enumSchema("string", "Optional sandbox provider ID.", providerIDs...),
+			"providerId":  enumSchema("string", "Alias for provider_id.", providerIDs...),
 		}),
 		s.handleSandboxStart,
 	)
@@ -85,8 +86,8 @@ func (s *Server) registerMultiHostTools() {
 			"id":          strSchema("Alias for sandbox_id."),
 			"host_id":     strSchema("Optional linked host ID for the sandbox."),
 			"hostId":      strSchema("Alias for host_id."),
-			"provider_id": enumSchema("string", "Optional sandbox provider ID.", "boat", "docker"),
-			"providerId":  enumSchema("string", "Alias for provider_id.", "boat", "docker"),
+			"provider_id": enumSchema("string", "Optional sandbox provider ID.", providerIDs...),
+			"providerId":  enumSchema("string", "Alias for provider_id.", providerIDs...),
 		}),
 		s.handleSandboxStop,
 	)
@@ -297,10 +298,10 @@ func parseSandboxProviderID(raw string, allowEmpty bool) (protocol.SandboxProvid
 	}
 	switch protocol.SandboxProviderID(p) {
 	case protocol.SandboxProviderBoat,
-		protocol.SandboxProviderDocker:
+		protocol.SandboxProviderDocker, protocol.SandboxProviderInstaBox:
 		return protocol.SandboxProviderID(p), nil
 	default:
-		return "", errInvalidArgs("provider_id %q must be one of boat, docker", p)
+		return "", errInvalidArgs("provider_id %q must be one of boat, docker, instabox", p)
 	}
 }
 

@@ -898,6 +898,10 @@ func (a *CodexAdapter) StartSession(ctx context.Context, req SessionRequest, ctr
 	args = append(args, codexSkillArgs(req.Skills.Off)...)
 	args = append(args, "app-server")
 	args = append(args, req.ExtraArgs...)
+	if req.CrewOnly {
+		args = append(args, "-c", "agents.enabled=false", "-c", "features.multi_agent_v2=false",
+			"-c", "features.multi_agent=false", "-c", "features.shell_tool=false", "-c", "features.unified_exec=false")
+	}
 
 	cmd := exec.Command(bin, args...)
 	ConfigureProcessGroup(cmd)
@@ -1308,6 +1312,9 @@ func (s *codexSession) handshake(ctx context.Context) error {
 	}
 
 	approvalPolicy, sandbox := codexApprovalAndSandbox(s.req.PermissionMode)
+	if s.req.CrewOnly {
+		sandbox = "read-only"
+	}
 	model := normalizeWireModel(s.req.Model)
 
 	sp := strings.TrimSpace(s.req.SystemPrompt)

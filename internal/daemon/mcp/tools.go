@@ -376,7 +376,7 @@ func (s *Server) registerDefaultTools() {
 
 	s.registerTool(
 		"crew_spawn",
-		"Start a crew thread. By default it gets a new VM of its own, cloned from the project's Git remote, so push the branch it needs first. Without a sandbox account on the hub it runs on your machine, in its own worktree. Crew never run on the Captain's own VM. The reply says where the thread runs (`place`). A thread on another machine may still be `starting`: the reply has its final ID, you are told if the start fails, and its reports arrive as usual. Its results come to the thread that starts it; the Captain gets them if that thread is gone or stopped, and always for `kind` `thread` or `side_thread`. `thread.link` (`nova://thread/<thread_id>`) is for clickable Markdown references.",
+		"Start a crew thread. InstaBox queues tasks on one VM per Captain with separate worktrees. A starting task may be queued. Do not retry it locally. Boat and Docker give each crew a new VM, cloned from the project's Git remote, so push the branch it needs first. Without a sandbox account on the hub it runs on your machine, in its own worktree. Crew never run on the Captain's own VM. The reply says where the thread runs (`place`). A thread on another machine may still be `starting`: the reply has its final ID, you are told if the start fails, and its reports arrive as usual. Its results come to the thread that starts it; the Captain gets them if that thread is gone or stopped, and always for `kind` `thread` or `side_thread`. `thread.link` (`nova://thread/<thread_id>`) is for clickable Markdown references.",
 		objSchema(map[string]any{
 			"title":           strSchema("Title for the spawned crew/child thread."),
 			"prompt":          strSchema("Optional initial prompt to immediately send to the spawned thread via message.send."),
@@ -387,7 +387,7 @@ func (s *Server) registerDefaultTools() {
 			"projectId":       strSchema("Alias for project_id."),
 			"share_with":      strSchema("ID of a crew thread of the same Captain, to run on its machine instead of a new VM. With worktree 'checkout' the new thread works in that thread's folder, for example to review uncommitted files. Crew may name themselves."),
 			"shareWith":       strSchema("Alias for share_with."),
-			"host_id":         strSchema("ID or unique name of a machine connected to the hub, from host_list ('local' is the hub's own). A machine that wasn't made for crew needs the project there already, unless worktree is 'scratch'. Or 'cloud:boat' / 'cloud:docker' for a new VM of that provider. Not together with share_with."),
+			"host_id":         strSchema("ID or unique name of a machine connected to the hub, from host_list ('local' is the hub's own). A machine that wasn't made for crew needs the project there already, unless worktree is 'scratch'. Or 'cloud:boat', 'cloud:docker' or 'cloud:instabox' for a new VM of that provider. Not together with share_with."),
 			"hostId":          strSchema("Alias for host_id."),
 			"provider_id":     strSchema("Optional provider ID override (e.g. 'claude', 'codex')."),
 			"providerId":      strSchema("Alias for provider_id."),

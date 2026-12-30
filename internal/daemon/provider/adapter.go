@@ -195,6 +195,7 @@ type SessionRequest struct {
 	// Hub is what the user chose on the hub, on a sandbox of it.
 	Hub AgentSettings `json:"hub,omitzero"`
 	PromptSuggestions bool                     `json:"promptSuggestions,omitempty"`
+	CrewOnly          bool          `json:"crewOnly,omitempty"`
 	IsCaptain         bool                     `json:"isCaptain,omitempty"`
 	DisableTools      bool                     `json:"disableTools,omitempty"`
 	// OneQuestion is for a session that Nova asks something itself: SystemPrompt is

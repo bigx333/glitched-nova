@@ -32,10 +32,11 @@ const (
 // Keys of the steps a launch is planned with. The hub inserts finer sandbox
 // steps as they happen.
 const (
-	LaunchStepSandbox  = "sandbox"
-	LaunchStepClone    = "clone_repo"
-	LaunchStepWorktree = "create_worktree"
-	LaunchStepThread   = "create_thread"
+	LaunchStepCrewQueue = "crew_queue"
+	LaunchStepSandbox   = "sandbox"
+	LaunchStepClone     = "clone_repo"
+	LaunchStepWorktree  = "create_worktree"
+	LaunchStepThread    = "create_thread"
 )
 
 // LaunchStep is one visible step of a launch.
@@ -111,6 +112,9 @@ func NewLaunch(p LaunchStartParams, now time.Time) Launch {
 	}
 	if p.Crew != nil {
 		l.CaptainID = p.Crew.CaptainID
+		if p.Crew.InstaBoxQueue {
+			l.Steps = append(l.Steps, LaunchStep{Key: LaunchStepCrewQueue, Label: "Queued for InstaBox"})
+		}
 	}
 	if l.Title == "" {
 		l.Title = "New thread"
@@ -217,7 +221,7 @@ func (s *LaunchStep) finish(now time.Time) {
 }
 
 func isPlannedLaunchStep(key string) bool {
-	return key == LaunchStepSandbox || key == LaunchStepClone || key == LaunchStepWorktree || key == LaunchStepThread
+	return key == LaunchStepCrewQueue || key == LaunchStepSandbox || key == LaunchStepClone || key == LaunchStepWorktree || key == LaunchStepThread
 }
 
 // CloudProviderHostPrefix prefixes virtual host IDs that stand for a new
@@ -236,6 +240,8 @@ func SandboxProviderShortName(id SandboxProviderID) string {
 	switch id {
 	case SandboxProviderBoat:
 		return "boat.dev"
+	case SandboxProviderInstaBox:
+		return "InstaBox"
 	case SandboxProviderDocker:
 		return "Docker"
 	case "":

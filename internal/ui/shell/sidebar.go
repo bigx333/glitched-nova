@@ -204,8 +204,8 @@ func SettingsCatalog() []SettingsSectionDef {
 				{Group: "Personal", Section: "devices", RowID: "keep-awake", Title: "Keep awake while running", Keywords: "machines hosts remote ssh tailscale sandbox boat docker keep awake sleep caffeinate worktree"},
 				{Group: "Personal", Section: "devices", RowID: "worktree-dir", Title: "Clone & worktree folders", Keywords: "machines worktree clone directory"},
 				{Group: "Personal", Section: "devices", RowID: "sandbox-github", Title: "GitHub access for sandboxes", Keywords: "github gh login account credentials token sandbox push pull request"},
-				{Group: "Personal", Section: "devices", RowID: "sandbox-providers", Title: "Sandbox providers", Keywords: "sandbox boat.dev login sign in connect docker api key oauth byok"},
-				{Group: "Personal", Section: "devices", RowID: "managed-sandboxes", Title: "Managed sandboxes", Keywords: "sandbox boat docker vm container fork snapshot desktop browser"},
+				{Group: "Personal", Section: "devices", RowID: "sandbox-providers", Title: "Sandbox providers", Keywords: "sandbox boat.dev instabox login sign in connect docker api key oauth byok"},
+				{Group: "Personal", Section: "devices", RowID: "managed-sandboxes", Title: "Managed sandboxes", Keywords: "sandbox boat instabox docker vm container fork snapshot desktop browser"},
 			},
 		},
 		{

@@ -1717,7 +1717,7 @@ func sandboxCreateStepLabel(providerID protocol.SandboxProviderID) string {
 	switch providerID {
 	case protocol.SandboxProviderDocker:
 		return "Starting Docker container"
-	case protocol.SandboxProviderBoat:
+	case protocol.SandboxProviderBoat, protocol.SandboxProviderInstaBox:
 		return "Creating cloud VM"
 	default:
 		return "Creating sandbox"
@@ -2158,13 +2158,15 @@ func applySandboxEndpointToHost(h *protocol.Host, ep sandbox.EndpointInfo) {
 	if ep.TokenHeader != "" {
 		h.TokenHeader = ep.TokenHeader
 	}
-	if len(ep.Headers) > 0 {
+	for k, v := range ep.Headers {
+		// The private port cookie belongs only in hostSecrets, never in host.list.
+		if strings.EqualFold(k, "Cookie") {
+			continue
+		}
 		if h.ExtraHeaders == nil {
 			h.ExtraHeaders = make(map[string]string, len(ep.Headers))
 		}
-		for k, v := range ep.Headers {
-			h.ExtraHeaders[k] = v
-		}
+		h.ExtraHeaders[k] = v
 	}
 	if ep.Transport == sandbox.EndpointSSHTunnel && ep.SSH != nil {
 		h.Transport = protocol.HostTransportSSH
@@ -2927,7 +2929,7 @@ func effectiveSandboxAutoStop(meta *protocol.HostSandboxMeta, prefs protocol.App
 		}
 		return 0, false, true
 	}
-	if (meta.ProviderID == protocol.SandboxProviderDocker || meta.ProviderID == protocol.SandboxProviderBoat) && prefsOK {
+	if (meta.ProviderID == protocol.SandboxProviderDocker || meta.ProviderID == protocol.SandboxProviderBoat || meta.ProviderID == protocol.SandboxProviderInstaBox) && prefsOK {
 		ms := prefs.EffectiveSandboxAutoSleepIdleMs()
 		if ms <= 0 {
 			return 0, true, false
@@ -3240,6 +3242,9 @@ func (s *Server) reapIdleSandboxesOnce(ctx context.Context, now time.Time) {
 			}
 		}
 		probeCancel()
+		if !snapped && h.Sandbox.ProviderID == protocol.SandboxProviderInstaBox {
+			continue // Never stop a cloud VM whose activity we could not verify.
+		}
 		if !snapped && h.Sandbox.ProviderID == protocol.SandboxProviderBoat {
 			cachedThreads = s.knownBoatThreads(h.ID)
 		}

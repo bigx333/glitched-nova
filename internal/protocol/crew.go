@@ -79,6 +79,7 @@ type LaunchProject struct {
 
 // LaunchCrew makes a launch one of a crew thread on another machine.
 type LaunchCrew struct {
+	InstaBoxQueue  bool   `json:"instaBoxQueue,omitempty"`
 	ThreadID       string `json:"threadId"` // the ID the thread will have
 	CaptainID      string `json:"captainId"`
 	ParentThreadID string `json:"parentThreadId,omitempty"`

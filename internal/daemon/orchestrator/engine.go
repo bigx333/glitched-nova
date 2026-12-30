@@ -169,6 +169,8 @@ type Engine struct {
 	memory     *workspace.MemoryStore
 	skills     *workspace.SkillStore
 
+	crewOnly func(context.Context, string) bool
+
 	poolRouterMu sync.RWMutex
 	poolRouter   AccountPoolRouter
 
@@ -318,7 +320,7 @@ type Engine struct {
 	answerSteers       sync.Map // Steers that carry one, until the provider takes them.
 
 	// Crew news, see crew_news.go.
-	toldNews     sync.Map // IDs of unread news that was signalled: whom to, or "" if it has to be again.
+	toldNews           sync.Map // IDs of unread news that was signalled: whom to, or "" if it has to be again.
 	newsRuns     sync.Map // Runs with news, until the provider has it: their IDs.
 	steeredNews  sync.Map // Steers with news, until the provider has it: their IDs.
 	newsWaits    sync.Map // By thread, what its running crew_wait asks (protocol.CrewNewsParams).
@@ -350,6 +352,7 @@ type activeSession struct {
 	poolSignature     string
 	poolNotices       poolNotices
 	hubSignature      string
+	crewOnly          bool
 	session           provider.Session
 	ctrl              *provider.TurnControl
 
@@ -634,6 +637,9 @@ type AccountPoolRouter interface {
 	// WaitForAccounts returns once a session can start, or with why it can't.
 	WaitForAccounts(ctx context.Context, adapter provider.ProviderAdapter, threadID string) error
 }
+
+// SetCrewOnly installs the hub's Captain execution policy before startup.
+func (e *Engine) SetCrewOnly(f func(context.Context, string) bool) { e.crewOnly = f }
 
 // SetAccountPoolRouter installs r; nil turns pool routing off.
 func (e *Engine) SetAccountPoolRouter(r AccountPoolRouter) {
@@ -3928,7 +3934,7 @@ func (e *Engine) instructionsTold(ctx context.Context, threadID, sessionID strin
 // server pinned to thread + all enabled global and project user MCP servers),
 // writes Claude Code's `--mcp-config` JSON file to {dataDir}/mcp-configs/{threadID}.json,
 // and returns (claudeConfigPath, codexCLIArgs, configHash).
-func (e *Engine) prepareMCPConfig(ctx context.Context, thread protocol.Thread) (string, []string, string) {
+func (e *Engine) prepareMCPConfig(ctx context.Context, thread protocol.Thread, approveCrew bool) (string, []string, string) {
 	dataDir := strings.TrimSpace(e.store.DataDir())
 	if dataDir == "" {
 		return "", nil, ""
@@ -3983,6 +3989,9 @@ func (e *Engine) prepareMCPConfig(ctx context.Context, thread protocol.Thread) (
 		novaBin = "nova"
 	}
 	specs["nova"] = mcp.BuiltinNovaServerSpec(novaBin, dataDir, thread.ID, thread.ProjectID)
+	if approveCrew {
+		specs["nova"] = specs["nova"].WithCrewCoordination()
+	}
 	specs[browsermcp.ServerName] = mcp.BuiltinBrowserServerSpec(novaBin, dataDir, thread.ID)
 
 	raw, err := mcp.ClaudeMCPConfigJSON(specs)
@@ -4052,7 +4061,8 @@ func (e *Engine) ensureSessionAttempt(
 	if !isolated {
 		_, _ = e.ScanThreadArtifacts(ctx, thread)
 	}
-	mcpPath, codexMCPArgs, mcpHash := e.prepareMCPConfig(ctx, thread)
+	crewOnly := thread.Kind == protocol.ThreadKindCaptain && e.crewOnly != nil && e.crewOnly(ctx, thread.ID)
+	mcpPath, codexMCPArgs, mcpHash := e.prepareMCPConfig(ctx, thread, crewOnly && perm == protocol.PermissionFullAccess)
 	runSkills := e.prepareRunSkills(ctx, thread, cwd)
 	if err := e.waitForAccounts(ctx, adapter, thread.ID); err != nil {
 		return nil, err
@@ -4101,6 +4111,7 @@ func (e *Engine) ensureSessionAttempt(
 			slices.Equal(existing.skillsOff, runSkills.Off) &&
 			speedMatches &&
 			effortMatches &&
+			existing.crewOnly == crewOnly &&
 			existing.hubSignature == hubSignature &&
 			existing.poolSignature == poolSignature &&
 			existing.limits.login == login // Its process may keep the one it has.
@@ -4192,6 +4203,10 @@ func (e *Engine) ensureSessionAttempt(
 		Env:               envVars,
 		PromptSuggestions: e.promptSuggestionsEnabled.Load() && isPromptSuggestionEligible(thread),
 		IsCaptain:         thread.Kind == protocol.ThreadKindCaptain,
+		CrewOnly:          crewOnly,
+	}
+	if crewOnly {
+		req.SystemPrompt += "\n\nYou coordinate only. Use Nova crew_spawn with no host or worktree override for each implementation, investigation or verification. The hub queues these on one InstaBox VM in separate worktrees. Check crew_list before dispatch. Starting includes queued work. Never duplicate, use native subagents, run local commands or move work elsewhere on failure. Report blockers and wait. Only the user can explicitly select local execution. " + captainTodoCheck
 	}
 	req.Rights = e.takeRights(thread.ID, adapter.DriverID(), resumeID, perm)
 	applyPoolRouting(&req, poolEnv, poolArgs)
@@ -4249,6 +4264,7 @@ func (e *Engine) ensureSessionAttempt(
 		poolSignature:     poolSignature,
 		hubSignature:      hubSignature,
 		limits:            sessionLimits{login: login},
+		crewOnly:          crewOnly,
 		resumedFrom:       resumeID,
 		instructions:      provider.FingerprintInstructions(instructions),
 		secondResume:      attempt.resume != "",
@@ -7711,7 +7727,7 @@ func formatNovaBasePromptOptions(thread protocol.Thread, isolated bool) string {
 	b.WriteString("- **Linked Threads:** A user message that starts with `[Title](thread:<id>)` links another Glitched Nova thread; read it with `thread_get` and `include_messages: true`.\n")
 	switch {
 	case isCaptain:
-		b.WriteString("- **Multi-Host & Sandboxes:** `host_list`, `sandbox_providers`, `sandbox_list`, `sandbox_create`, `sandbox_start`, `sandbox_stop`. `crew_spawn` makes a new VM for each crew thread by default, so don't create one for it. Let threads share a VM with `share_with`, or name a machine connected to the hub with `host_id`; `host_list` shows those as `crewMachines`. Use one marked `notMadeForCrew` only when the task calls for that VM.")
+		b.WriteString("- **Multi-Host & Sandboxes:** `host_list`, `sandbox_providers`, `sandbox_list`, `sandbox_create`, `sandbox_start`, `sandbox_stop`. `crew_spawn` queues separate worktrees on the Captain’s InstaBox VM or provisions a new VM per crew on Boat and Docker. Do not provision a replacement yourself. Let threads share a VM with `share_with`, or name a machine connected to the hub with `host_id`; `host_list` shows those as `crewMachines`. Use one marked `notMadeForCrew` only when the task calls for that VM.")
 	case canSpawnSubagents:
 		b.WriteString("- **Multi-Host & Sandboxes:** `host_list`, `sandbox_providers`, `sandbox_list`, `sandbox_create`, `sandbox_start`, `sandbox_stop` (pass optional `host_id` on `subagent_draft` or `subagent_create` to delegate work across machines or cloud/Docker sandboxes).")
 	case isCrew:
@@ -7721,6 +7737,8 @@ func formatNovaBasePromptOptions(thread protocol.Thread, isolated bool) string {
 	}
 	return b.String()
 }
+
+const captainTodoCheck = "After crew_read or crew_wait and before reporting progress, read your current list with todos_get. Use todos_set to update only the items supported by the evidence, preserving all other items and IDs. A stopped or failed run does not complete a task."
 
 func formatCaptainRolePrompt(thread protocol.Thread, prefs protocol.AppPreferences) string {
 	name := strings.TrimSpace(thread.Title)

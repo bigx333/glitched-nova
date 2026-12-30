@@ -73,6 +73,10 @@ func (m *launchManager) load() {
 			}
 		}
 		if rec.Launch.Status == protocol.LaunchRunning {
+			if it.queuedForInstaBox() {
+				m.runLocked(it)
+				continue
+			}
 			it.Launch.Fail("The hub restarted during setup. Retry to start again.", now)
 			it.Launch.Rev++
 			_ = m.s.store.SaveLaunch(context.Background(), it.LaunchRecord)
@@ -109,7 +113,7 @@ func (m *launchManager) acceptLocked(p protocol.LaunchStartParams, rev int64) (p
 	it := &launchItem{LaunchRecord: store.LaunchRecord{Launch: protocol.NewLaunch(p, time.Now().UTC()), Params: p}}
 	it.Launch.Rev = rev
 	m.listFiles(it)
-	if p.Crew != nil {
+	if p.Crew != nil && !it.queuedForInstaBox() {
 		if err := m.checkCrewLimitLocked(m.s.bgCtx, p.Thread.HostID); err != nil {
 			return protocol.Launch{}, err
 		}
@@ -381,7 +385,7 @@ func (m *launchManager) checkCrewLimitLocked(ctx context.Context, hostID string)
 	counted := map[string]bool{}
 	for _, it := range m.items {
 		c := it.Params.Crew
-		if c == nil || it.cancel == nil {
+		if c == nil || it.cancel == nil || it.queuedForInstaBox() {
 			continue
 		}
 		_, isNew := protocol.ParseCloudProviderHostID(it.Params.Thread.HostID)
@@ -469,11 +473,27 @@ func (m *launchManager) runLocked(it *launchItem) {
 	if _, ok := protocol.ParseCloudProviderHostID(it.Launch.HostID); ok {
 		timeout = sandboxLaunchTimeout
 	}
-	ctx, cancel := context.WithTimeout(context.WithValue(m.s.bgCtx, launchContextKey{}, it.Launch.ID), timeout)
+	ctx, cancel := context.WithCancel(context.WithValue(m.s.bgCtx, launchContextKey{}, it.Launch.ID))
 	it.cancel, it.until = cancel, time.Now().Add(timeout+sandboxCleanupLimit)
 	params := it.Params
 	m.s.goCleanup(func() {
 		defer cancel()
+		if params.Crew != nil && params.Crew.InstaBoxQueue {
+			thread := *params.Thread
+			params.Thread = &thread
+			err := m.waitInstaBox(ctx, &params)
+			if err == nil {
+				err = m.admitInstaBox(ctx, it, params.Thread.HostID, timeout)
+			}
+			if err != nil {
+				if !m.s.shutting.Load() {
+					m.finish(it, protocol.Thread{}, err, ctx.Err())
+				}
+				return
+			}
+		}
+		ctx, stop := context.WithTimeout(ctx, timeout)
+		defer stop()
 		th, err := m.s.runLaunch(ctx, params)
 		m.finish(it, th, err, ctx.Err())
 	})

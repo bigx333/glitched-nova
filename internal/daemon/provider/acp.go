@@ -1002,6 +1002,9 @@ func sortedACPNameValues(m map[string]string) []acpNameValue {
 // resumes a session (`session/load` with fallback to `session/new`), injects
 // MCP servers, and applies requested model, permission mode, and effort.
 func (a *ACPAdapter) StartSession(ctx context.Context, req SessionRequest, ctrl *TurnControl) (Session, error) {
+	if req.CrewOnly {
+		return nil, fmt.Errorf("%w: ACP cannot restrict this Captain to crew coordination. Choose Codex or Claude for the Captain.", ErrUnsupported)
+	}
 	if req.DisableTools || req.OneQuestion {
 		return nil, fmt.Errorf("%w: acp provider cannot enforce a tool-free read-only review boundary", ErrUnsupported)
 	}

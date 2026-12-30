@@ -287,3 +287,21 @@ func TestProfileKeepsRetypedFieldsThroughQueuedSaveAndRefresh(t *testing.T) {
 		}
 	}
 }
+
+func TestInstaBoxSettingsUseHubCapabilities(t *testing.T) {
+	st, pg, tt := newHookEnv(t, &hookBackend{})
+	tt.Resize(1440, 1800)
+	st.SandboxProviders = []protocol.SandboxProviderInfo{{
+		ID: protocol.SandboxProviderInstaBox, Name: "InstaBox", Available: true,
+		Capabilities: protocol.SandboxCapabilities{RequiresAPIKey: true},
+	}}
+	openSettings(st, "devices")
+	pg.Settings.ExpandedSandboxProvider.Set(protocol.SandboxProviderInstaBox)
+	frames(tt)
+	if !slices.Contains(tt.Texts(), "InstaBox") || !slices.Contains(tt.Texts(), "Save Key") {
+		t.Fatalf("missing InstaBox credential controls: %q", tt.Texts())
+	}
+	if !showSandboxByDefault(st, protocol.SandboxInstance{ProviderID: protocol.SandboxProviderInstaBox, State: "stopped"}) {
+		t.Fatal("stopped InstaBox machine hidden")
+	}
+}

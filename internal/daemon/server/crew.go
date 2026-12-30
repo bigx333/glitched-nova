@@ -117,6 +117,16 @@ func (s *Server) startCrew(ctx context.Context, p protocol.CrewStartParams, capt
 	if err != nil {
 		return nil, err
 	}
+	queued, err := s.crewQueue(ctx, captain, target)
+	if err != nil {
+		return nil, err
+	}
+	if queued {
+		if p.WorktreeMode != "" && p.WorktreeMode != "worktree" {
+			return nil, refuse(protocol.ErrCodeInvalidRequest, "InstaBox crew require a separate Git worktree. Leave the worktree option unset.")
+		}
+		p.WorktreeMode = "worktree"
+	}
 	if err := s.haveAttachments(ctx, p.AttachmentIDs); err != nil {
 		return nil, err
 	}
@@ -153,6 +163,7 @@ func (s *Server) startCrew(ctx context.Context, p protocol.CrewStartParams, capt
 		},
 		Crew: newLaunchCrew(ctx, captain.ID, p.ParentThreadID),
 	}
+	params.Crew.InstaBoxQueue = queued
 	params.Crew.ShareWith, params.Crew.OwnProject, params.Crew.Project = target.share.ID, ownProject, project
 	noRemote := func(name string) error {
 		return refuse(protocol.ErrCodePrecondition, "Project %q has no Git remote, so a new VM can't clone it. Add a remote first, or start the thread with worktree \"scratch\".", name)
@@ -243,6 +254,15 @@ func (s *Server) placeCrew(ctx context.Context, p protocol.CrewStartParams, capt
 	if shareWith != "" && hostID != "" {
 		return crewTarget{}, refuse(protocol.ErrCodeInvalidRequest, "Give share_with or host_id, not both.")
 	}
+	if shareWith == "" && (hostID == "" || hostID == "cloud:instabox") {
+		existing, err := s.instaBoxCrewHost(ctx, captain.ID)
+		if err != nil {
+			return crewTarget{}, err
+		}
+		if existing != "" {
+			hostID = existing
+		}
+	}
 	if shareWith != "" {
 		share, err := s.shareWith(ctx, shareWith, captain.ID)
 		if err != nil {
@@ -296,7 +316,7 @@ func (s *Server) placeCrew(ctx context.Context, p protocol.CrewStartParams, capt
 	if err := s.mayHostCrew(ctx, hostID, captain); err != nil {
 		return crewTarget{}, err
 	}
-	if s.sandboxGate.settingUp(hostID) {
+	if s.sandboxGate.settingUp(hostID) && (host.Sandbox == nil || host.Sandbox.ProviderID != protocol.SandboxProviderInstaBox) {
 		return crewTarget{}, protocol.NewRPCError(protocol.ErrCodeUnavailable, fmt.Sprintf("VM %s is still being set up for something else. %s", s.machineName(ctx, hostID), useShareWith), true)
 	}
 	links, err := s.store.CrewLinksOn(ctx, hostID)
@@ -397,7 +417,7 @@ func (s *Server) crewSandboxProvider() (protocol.SandboxProviderID, bool) {
 	if s.sandboxes == nil || s.sandboxes.Secrets() == nil {
 		return "", false
 	}
-	for _, id := range []protocol.SandboxProviderID{protocol.SandboxProviderBoat, protocol.SandboxProviderDocker} {
+	for _, id := range []protocol.SandboxProviderID{protocol.SandboxProviderBoat, protocol.SandboxProviderDocker, protocol.SandboxProviderInstaBox} {
 		if _, err := s.sandboxes.Adapter(id); err == nil && s.sandboxes.Secrets().Status(id).Configured {
 			return id, true
 		}

@@ -25,6 +25,7 @@ type sandboxCredDraft struct {
 var canonicalSandboxOrder = []protocol.SandboxProviderID{
 	protocol.SandboxProviderBoat,
 	protocol.SandboxProviderDocker,
+	protocol.SandboxProviderInstaBox,
 }
 
 // Keep the choices short enough for a phone. The provider's label gives the
@@ -145,7 +146,7 @@ func mergedSandboxProviders(st *state.AppState) []protocol.SandboxProviderInfo {
 			}
 			live.Name = sandboxProviderDisplayName(id, live.Name)
 			out = append(out, live)
-		} else {
+		} else if id != protocol.SandboxProviderInstaBox {
 			out = append(out, def)
 		}
 	}
@@ -328,8 +329,8 @@ func (p *Pages) renderHubSettingsCard(st *state.AppState, q func() string, pal *
 		settingRowItem(
 			"dev-sandbox-auto-sleep",
 			"Sandbox auto-sleep",
-			"Sleep idle Docker and Boat sandboxes (including Captains) when no runs or terminals are active. They wake automatically when messaged.",
-			"sandbox docker boat auto sleep idle vm container captain wake",
+			"Sleep idle Docker, Boat and InstaBox sandboxes (including Captains) when no runs or terminals are active. They wake automatically when messaged.",
+			"sandbox docker boat instabox auto sleep idle vm container captain wake",
 			q,
 			pal,
 			func() {
@@ -542,7 +543,7 @@ func (p *Pages) renderSandboxProvidersCard(st *state.AppState, q func() string, 
 								if sp.Capabilities.RequiresAPIKey {
 									setField(draft.APIKey).
 										Password(true).
-										Placeholder("API key (stored in 0600 secrets file)").
+										Placeholder("API key").
 										Key("sb-key-" + string(pid)).
 										Label(dispName + " API key").
 										Style(style.Width(style.Fill))
@@ -738,10 +739,10 @@ func linkedCaptainsForSandbox(st *state.AppState, sb protocol.SandboxInstance) [
 	return linkedCaptainsForHost(st, sb.HostID)
 }
 
-// Keep sleeping Boat machines visible so their state and Wake action remain
+// Keep sleeping cloud machines visible so their state and Wake action remain
 // discoverable even when the stopped-container filter is collapsed.
 func showSandboxByDefault(st *state.AppState, sb protocol.SandboxInstance) bool {
-	if sb.ProviderID == protocol.SandboxProviderBoat && sb.State != "deleted" {
+	if (sb.ProviderID == protocol.SandboxProviderBoat || sb.ProviderID == protocol.SandboxProviderInstaBox) && sb.State != "deleted" {
 		return true
 	}
 	if st != nil && st.SandboxInstanceStatus(sb).Label == "Waking" {
@@ -1043,7 +1044,7 @@ func (p *Pages) renderSandboxRow(st *state.AppState, item protocol.SandboxInstan
 
 				ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space6), style.Wrap(true)).Children(func() {
 					wakeKey := nonEmpty(sbHostID, sbID)
-					tracksWake := sbProv == protocol.SandboxProviderBoat || sbProv == protocol.SandboxProviderDocker
+					tracksWake := sbProv == protocol.SandboxProviderBoat || sbProv == protocol.SandboxProviderDocker || sbProv == protocol.SandboxProviderInstaBox
 					transitioning := (tracksWake && st.IsBoatWaking(wakeKey)) ||
 						sbStatus.Label == "Waking" || sbStatus.Label == "Connecting" || sbStatus.Label == "Going to sleep"
 					start := sbStatus.CanWake || sb.State == "stopped" || sb.State == "error"
@@ -1293,9 +1294,9 @@ func (p *Pages) renderNewSandboxForm(st *state.AppState, pal *ui.Memo[theme.Pale
 				})
 				setLine(theme.Space8).Children(func() {
 					setField(ss.NewSandboxImage).
-						Placeholder("Snapshot or image (optional)").
+						Placeholder("Snapshot, image or template").
 						Key("sb-new-image").
-						Label("Snapshot or image").
+						Label("Snapshot, image or template").
 						Style(style.Width(220))
 					setField(ss.NewSandboxRepoURL).
 						Placeholder("Git repo URL to clone (optional)").
@@ -1332,7 +1333,7 @@ func (p *Pages) renderNewSandboxForm(st *state.AppState, pal *ui.Memo[theme.Pale
 
 							ss.SandboxCreating.Set(true)
 							var res protocol.SandboxCreateResult
-							hubRPC(st, state.SandboxProvisionTimeout, func(ctx context.Context, hub state.Backend) error {
+							hubRPC(st, state.ProvisionTimeoutFor(provID), func(ctx context.Context, hub state.Backend) error {
 								return hub.Call(ctx, protocol.MethodSandboxCreate, params, &res)
 							}, func(err error) {
 								ss.SandboxCreating.Set(false)
