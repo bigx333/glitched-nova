@@ -648,17 +648,26 @@ func (b *clientBackend) hasCustomDispatcher() bool {
 }
 
 // notifyUser shows a wanted system notification, unless the page has it shown.
-func (b *clientBackend) notifyUser(st *state.AppState, threadID, title, subtitle, body, group string, shown bool) {
+// request is the key of the one it is about, or "" for the end of a run.
+func (b *clientBackend) notifyUser(st *state.AppState, threadID, request, title, body string, shown bool) {
+	subtitle := ""
+	if th, ok := st.FindThread(threadID); ok {
+		subtitle = th.Title
+	}
 	b.mu.RLock()
 	fn, phone := b.notify, b.phone
 	b.mu.RUnlock()
 	if phone != nil {
 		if phone.active() && (phone.hidden || !shown) {
-			phone.tell(threadID, title, subtitle, body)
+			phone.tell(threadID, request, title, subtitle, body)
 		}
 		return
 	}
 	if fn != nil && !shown && st.Preferences.SystemNotifications {
+		group := "nova.run." + threadID
+		if request != "" {
+			group = "nova.req." + request
+		}
 		fn(title, subtitle, body, group)
 	}
 }
@@ -1982,7 +1991,11 @@ func (b *clientBackend) tellOfNewRequests(st *state.AppState, cli *client.Client
 		return
 	}
 	b.requestsClient = cli
+	phone := b.phone
 	b.mu.Unlock()
+	if phone != nil {
+		defer phone.forgetAnswered()
+	}
 	for tid := range st.ActiveRequests {
 		for _, req := range st.PendingRequestsFor(tid) {
 			if first {
@@ -2039,15 +2052,22 @@ func (b *clientBackend) tellOfRequest(st *state.AppState, req protocol.RuntimeRe
 	if player != nil && st.Preferences.CompletionSound != "" {
 		player.Play("knock")
 	}
-	subtitle := req.Title
-	if subtitle == "" {
-		subtitle = "Action required"
+	b.notifyUser(st, req.ThreadID, req.Key(), "Nova needs your input", requestText(req), st.CardOnScreen() == req.Key())
+}
+
+// requestText says in a notification what a request asks for.
+func requestText(req protocol.RuntimeRequest) string {
+	what := req.Description
+	if what == "" && len(req.Questions) > 0 {
+		what = req.Questions[0].Prompt
 	}
-	body := req.Description
-	if body == "" {
-		body = fmt.Sprintf("Thread needs your %s response.", req.Kind)
+	switch {
+	case req.Title == "" && what == "":
+		return "Open the thread to answer."
+	case req.Title == "" || what == "" || what == req.Title:
+		return cmp.Or(what, req.Title)
 	}
-	b.notifyUser(st, req.ThreadID, "Nova needs your input", subtitle, body, "nova.req."+req.Key(), st.CardOnScreen() == req.Key())
+	return req.Title + ": " + what
 }
 
 // turnEnd is what is known of the last turn that ended in a thread.
@@ -2223,14 +2243,10 @@ func (b *clientBackend) tellOfRunEnd(st *state.AppState, threadID string, status
 	default:
 		return
 	}
-	subtitle := ""
-	if th, ok := st.FindThread(threadID); ok && th.Title != "" {
-		subtitle = th.Title
-	}
 	b.mu.RLock()
 	phone := b.phone
 	b.mu.RUnlock()
-	b.notifyUser(st, threadID, title, subtitle, body, "nova.run."+threadID, phone != nil && phone.sh.OnScreenThreadID(st) == threadID)
+	b.notifyUser(st, threadID, "", title, body, phone != nil && phone.sh.OnScreenThreadID(st) == threadID)
 }
 
 // listCrew loads one Captain's crew roster (captain.crewList), which carries

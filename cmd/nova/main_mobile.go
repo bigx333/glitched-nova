@@ -112,6 +112,7 @@ func main() {
 		})
 		st.AttachWindow(win)
 
+		shown := make(map[string]*mygo.Notification) // The notifier shows and removes one at a time.
 		notifier := &phoneNotifier{
 			st: st,
 			sh: sh,
@@ -124,7 +125,21 @@ func main() {
 				return err == nil && status == permissionflow.Granted
 			},
 			show: func(id, title, subtitle, body string) error {
-				return mygo.NewNotification(mygo.NotificationOptions{ID: id, Title: title, Subtitle: subtitle, Body: body}).Show()
+				shown[id] = mygo.NewNotification(mygo.NotificationOptions{ID: id, Title: title, Subtitle: subtitle, Body: body})
+				return shown[id].Show()
+			},
+			remove: func(id string) {
+				note := shown[id]
+				if note == nil { // An earlier run showed it.
+					note = mygo.NewNotification(mygo.NotificationOptions{ID: id})
+				}
+				note.Close()
+				delete(shown, id)
+			},
+			saveAsking: func(asking map[string]string) {
+				if err := preferences.Set(phoneAskingPrefKey, asking); err != nil {
+					log.Printf("nova mobile: save the open notifications: %v", err)
+				}
 			},
 			save: func(on bool) {
 				if err := preferences.Set(phoneNotifyPrefKey, on); err != nil {
@@ -134,6 +149,7 @@ func main() {
 			keepRunning: mygo.Power.KeepRunning,
 			dispatch:    st.Dispatch,
 		}
+		preferences.Get(phoneAskingPrefKey, &notifier.asking)
 		wantNotifications := false
 		chosen := preferences.Get(phoneNotifyPrefKey, &wantNotifications)
 		notifier.start(wantNotifications, chosen)

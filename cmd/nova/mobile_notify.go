@@ -2,8 +2,10 @@ package main
 
 import (
 	"log"
+	"maps"
 	"net/url"
 	"slices"
+	"strings"
 	"time"
 
 	"glitched-nova/internal/protocol"
@@ -13,6 +15,7 @@ import (
 
 const (
 	phoneNotifyPrefKey = "phone.notifications"
+	phoneAskingPrefKey = "phone.notifications.asking"
 	phoneNotifyRefused = "Allow them for Glitched Nova in the phone's settings, then turn the switch on again."
 )
 
@@ -37,9 +40,16 @@ type phoneNotifier struct {
 	allowed     func() bool // Not on the UI thread, as ask and show.
 	ask         func() bool
 	show        func(id, title, subtitle, body string) error
+	remove      func(id string)
 	save        func(on bool)
 	keepRunning func(reason string) (release func())
 	dispatch    func(func()) // Onto the UI thread.
+
+	// asking has the notifications that ask for an answer, with the keys of
+	// their requests. It is saved, as they stay when the system ends the app.
+	asking     map[string]string
+	saveAsking func(map[string]string)
+	posted     chan struct{} // Closed once the last one is shown or removed.
 
 	want     bool // What the user chose.
 	chosen   bool // The user used the switch, or was asked.
@@ -186,14 +196,60 @@ func (n *phoneNotifier) resume() {
 
 // tell shows a notification about a thread. Its ID is the link that a tap opens,
 // so a thread has one notification at most.
-func (n *phoneNotifier) tell(threadID, title, subtitle, body string) {
+// request is the key of the one that it is about, or "".
+func (n *phoneNotifier) tell(threadID, request, title, subtitle, body string) {
+	id := n.link(threadID)
+	if n.asking[id] != request {
+		if n.asking == nil {
+			n.asking = make(map[string]string)
+		}
+		if n.asking[id] = request; request == "" {
+			delete(n.asking, id)
+		}
+		n.saveAsking(maps.Clone(n.asking))
+	}
+	n.post(func() {
+		if err := n.show(id, title, subtitle, body); err != nil {
+			log.Printf("nova mobile: notification: %v", err)
+		}
+	})
+}
+
+// link is the ID of the notification about a thread of the hub on screen.
+func (n *phoneNotifier) link(threadID string) string {
 	link := url.URL{Scheme: "nova", Host: "thread", Path: "/" + threadID}
 	if hub := n.st.ActiveHub.ID; hub != "" {
 		link.RawQuery = url.Values{"hub": {hub}}.Encode()
 	}
+	return link.String()
+}
+
+// post runs fn off the UI thread, after those before it.
+func (n *phoneNotifier) post(fn func()) {
+	before, done := n.posted, make(chan struct{})
+	n.posted = done
 	go func() {
-		if err := n.show(link.String(), title, subtitle, body); err != nil {
-			log.Printf("nova mobile: notification: %v", err)
+		defer close(done)
+		if before != nil {
+			<-before
 		}
+		fn()
 	}()
+}
+
+// forgetAnswered removes the notifications of requests that no longer wait for
+// the user. It is called once the hub has said which do.
+func (n *phoneNotifier) forgetAnswered() {
+	was := len(n.asking)
+	for id, request := range n.asking {
+		threadID, _, _ := strings.Cut(request, "/")
+		if id != n.link(threadID) || slices.ContainsFunc(n.st.PendingRequestsFor(threadID), func(req protocol.RuntimeRequest) bool { return req.Key() == request }) {
+			continue // Of another hub, or still open.
+		}
+		delete(n.asking, id)
+		n.post(func() { n.remove(id) })
+	}
+	if len(n.asking) != was {
+		n.saveAsking(maps.Clone(n.asking))
+	}
 }
