@@ -182,16 +182,16 @@ func TestMCPTemplateIsAddedOnce(t *testing.T) {
 	tt = tester
 	st.Navigate(state.Route{Kind: state.RouteDrive, Section: "mcp"})
 	frames(tt)
-	pg.Explore.sending.ensure()
-	pg.Explore.sending.keys["template-"+starterMCPTemplates[0].Name] = true
-	pg.Explore.sending.rev.Set(1)
-	frames(tt)
-	for _, a := range tt.AccessAll() {
-		if a.Name == "Add & Probe" {
-			busy = a.Disabled
-			break
+	pg.Explore.sending.Run(st, "template-"+starterMCPTemplates[0].Name, func(context.Context) error {
+		frames(tt)
+		for _, a := range tt.AccessAll() {
+			if a.Name == "Add & Probe" {
+				busy = a.Disabled
+				break
+			}
 		}
-	}
+		return nil
+	}, nil)
 	if !busy {
 		t.Fatal("a template on its way can be pressed again")
 	}
