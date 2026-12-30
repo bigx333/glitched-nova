@@ -410,3 +410,43 @@ func TestCorrectingCrewOnlyFromTheCaptainItSaw(t *testing.T) {
 		}
 	}
 }
+
+// The user takes a thread out of a crew and adds it to another one, but its
+// machine does neither. It must not end up in the first crew again.
+func TestFailedAddDoesNotUndoARemoval(t *testing.T) {
+	ctx := t.Context()
+	f := newCrewFixture(t, 1)
+	close(f.adapter.gate)
+	hub, vm := f.hub.Store(), f.vms[0].Store()
+	painter := f.spawn(t, crewParams("Painter"))
+	mate := crewParams("Mate") // Apollo keeps crew there.
+	mate.ShareWith, mate.WorktreeMode = painter.ID, "scratch"
+	f.spawn(t, mate)
+	gemini := f.newCaptain(t, "Gemini")
+	if _, err := vm.WriteTx(ctx, []sqlite.Statement{
+		{SQL: `CREATE TRIGGER no_leave BEFORE DELETE ON crew_captains BEGIN SELECT RAISE(ABORT, 'away'); END`},
+		{SQL: `CREATE TRIGGER no_join BEFORE UPDATE ON crew_captains WHEN NEW.captain_id <> OLD.captain_id BEGIN SELECT RAISE(ABORT, 'away'); END`},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.app.CaptainCrewRemove(ctx, protocol.CaptainCrewParams{CaptainID: f.captain.ID, ThreadID: painter.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.app.CaptainCrewAdd(ctx, protocol.CaptainCrewParams{CaptainID: gemini.ID, ThreadID: painter.ID}); err == nil {
+		t.Fatal("the add worked")
+	}
+	if c, err := vm.CrewCaptain(ctx, painter.ID); err != nil || c.CaptainID != f.captain.ID {
+		t.Fatalf("the VM has the thread with %+v, %v", c, err)
+	}
+	if _, err := vm.WriteTx(ctx, []sqlite.Statement{{SQL: `DROP TRIGGER no_leave`}, {SQL: `DROP TRIGGER no_join`}}); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, 10*time.Second, func() bool {
+		_, err := vm.CrewCaptain(ctx, painter.ID)
+		_, lerr := hub.LastCrewLink(ctx, painter.ID)
+		return errors.Is(err, store.ErrNotFound) && errors.Is(lerr, store.ErrNotFound)
+	}, "the thread didn't leave")
+	if got := f.places(t, f.captain.ID); len(got) != 1 || got["Mate"] == "" {
+		t.Errorf("the first crew = %v", got)
+	}
+}
