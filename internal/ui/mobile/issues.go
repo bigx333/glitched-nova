@@ -649,9 +649,9 @@ func commentBar(key string, draft *ui.Signal[string], posting func() bool, post 
 }
 
 // textBox is a Field of several lines that grows with its text.
-func textBox(key string, value *ui.Signal[string], placeholder, label string, minLines, maxLines int) {
+func textBox(key string, value *ui.Signal[string], placeholder, label string, minLines, maxLines int) ui.Element {
 	in := ui.TextArea(value).Lines(minLines, maxLines).Placeholder(placeholder).Key(key)
-	RowTitle.Apply(in).Style(
+	return RowTitle.Apply(in).Style(
 		style.Width(style.Fill),
 		style.MinHeight(FieldHeight),
 		style.Padding(13, 14),

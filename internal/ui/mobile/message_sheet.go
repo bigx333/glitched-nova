@@ -202,5 +202,5 @@ func renderMessageEdit(st *state.AppState, s *Shell, pg *messagePage) {
 			})
 		})
 	})
-	messageBody(func() { textBox("mobile-message-text", pg.text, "", "Message", 3, 8) })
+	messageBody(func() { textBox("mobile-message-text", pg.text, "", "Message", 3, 8).AutoFocus() })
 }
