@@ -181,7 +181,8 @@ func TestNotificationAndItsReceiptAreOne(t *testing.T) {
 	for name, busy := range map[string]string{"starts a turn": "", "waits for the turn": "queue", "steers": "steer", "interrupts": "interrupt"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			agent := provider.NewMockAdapter(provider.MockTurnScript{TextChunks: []string{"working"}, WaitUntilStopped: true})
+			works := provider.MockTurnScript{TextChunks: []string{"working"}, WaitUntilStopped: true}
+			agent := provider.NewMockAdapter(works, works) // The turn after an interrupt goes on, too, so that it is seen.
 			srv := startTestServer(t, agent)
 			ctx, cli := t.Context(), newConnectedClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
 			th, err := srv.Store().CreateThread(ctx, protocol.ThreadCreateParams{Title: "Painter", WorktreeMode: "scratch", ProviderID: "mock", ModelID: "mock-sonnet"})

@@ -2533,7 +2533,7 @@ func TestApplyMessageListKeepsTurnEndStatusDespiteStaleThreadStatus(t *testing.T
 
 			// Removing the thread forgets which of its messages TurnEnd settled.
 			s.RemoveThread(tid)
-			s.UpsertThread(working)
+			s.ShowThreads([]protocol.Thread{working})
 			s.ActiveMessages[tid] = []protocol.Message{
 				{ID: "a1", ThreadID: tid, Role: protocol.RoleAssistant, Status: "complete", Text: text},
 			}

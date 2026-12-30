@@ -12,7 +12,7 @@ import (
 // a late one can't bring back what is known to have changed since.
 type readThreads struct {
 	byID    map[string]*protocol.Thread
-	deleted map[string]bool
+	deleted map[string]bool    // has each deleted thread, as false once a list had it since
 	crew    map[string]crewIDs // by the thread that ReadCrew was asked about
 }
 
@@ -29,7 +29,7 @@ func (s *AppState) noteRead(threads ...protocol.Thread) []string {
 		if !slices.Contains(ids, t.ID) {
 			ids = append(ids, t.ID)
 		}
-		if s.read.deleted[t.ID] {
+		if _, was := s.read.deleted[t.ID]; was {
 			continue
 		}
 		if s.read.byID[t.ID] == nil { // A list may have got a newer one meanwhile.
@@ -65,6 +65,9 @@ func (s *AppState) latest(t protocol.Thread) protocol.Thread {
 // calls it, as the lists may leave a thread out again.
 func (s *AppState) noteListed(threads []protocol.Thread) {
 	for i := range threads {
+		if s.read.deleted[threads[i].ID] {
+			s.read.deleted[threads[i].ID] = false
+		}
 		threads[i] = s.latest(threads[i])
 	}
 }
@@ -102,6 +105,10 @@ func (s *AppState) ForgetThread(id string) {
 	s.Archived.removed++
 	s.forgetRead(id)
 }
+
+// ThreadDeleted reports whether the thread was deleted and no list had it since,
+// so that a late answer about it alone doesn't count.
+func (s *AppState) ThreadDeleted(id string) bool { return s.read.deleted[id] }
 
 // readOf returns the records of ids.
 func (s *AppState) readOf(ids []string) []protocol.Thread {

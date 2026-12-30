@@ -152,6 +152,15 @@ func (s *Store) CrewLink(ctx context.Context, threadID string) (CrewLink, error)
 	return links[0], nil
 }
 
+// LastCrewLink is CrewLink that also returns the link of a thread that is leaving.
+func (s *Store) LastCrewLink(ctx context.Context, threadID string) (CrewLink, error) {
+	links, err := s.crewLinks(ctx, "WHERE thread_id = ?", threadID)
+	if err != nil || len(links) == 0 {
+		return CrewLink{}, cmp.Or(err, ErrNotFound)
+	}
+	return links[0], nil
+}
+
 // AllCrewLinks also returns the links of threads that are leaving.
 func (s *Store) AllCrewLinks(ctx context.Context) ([]CrewLink, error) { return s.crewLinks(ctx, "") }
 

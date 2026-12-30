@@ -33,6 +33,7 @@ type phoneShellHub struct {
 	lists  int           // how often it was asked for the shells
 	during func()        // runs while one machine is asked for its shells
 	asked  func()        // the same for all machines
+	ending func()        // runs while a shell is being ended
 	noLink error         // why a shell can't be attached to, once it is there
 	gate   chan struct{} // holds back the answer to a new shell, if set
 }
@@ -143,6 +144,11 @@ func (h *phoneShellHub) Call(ctx context.Context, method string, params, result 
 	case protocol.MethodTerminalClose:
 		id := params.(protocol.IDParams).ID
 		h.ended = append(h.ended, id)
+		if ending := h.ending; ending != nil {
+			h.mu.Unlock()
+			ending()
+			h.mu.Lock()
+		}
 		if h.fail != nil {
 			return h.fail
 		}
