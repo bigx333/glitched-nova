@@ -46,18 +46,20 @@ func (s *Shell) watchHub(st *state.AppState) func(build func()) {
 		epoch uint64
 	}
 	inUse := func() hub { return hub{st.ActiveHub.ID, st.HubEpoch()} }
-	at, epoch := inUse(), ui.NewSignal(st.HubEpoch())
+	at, left := inUse(), ui.NewSignal(0)
 	ui.Watch(func() hub {
 		_ = st.TrackAll()
 		return inUse()
 	}, func(now, _ hub) {
-		if now.epoch != at.epoch {
+		// A switch begins the epoch and then sets the ID, so this can run for
+		// each: first with the old ID, which gives the old hub its drafts back.
+		if now.epoch != at.epoch || at.id != "" && now.id != at.id {
 			s.leaveHub(st, at.id)
-			epoch.Set(now.epoch) // after it is empty
+			left.Set(left.Peek() + 1) // after it is empty
 		}
 		at = now
 	})
-	return func(build func()) { ui.DynamicOn(epoch.Get, func(uint64) { build() }) }
+	return func(build func()) { ui.DynamicOn(left.Get, func(int) { build() }) }
 }
 
 // leaveHub drops what belongs to the hub with the ID was, except its drafts, and
