@@ -1261,14 +1261,14 @@ func TestHomeViewConsumesRouteNewQueryAndComposeDraft(t *testing.T) {
 // whether the New thread page is open already or not.
 func TestHomeViewTakesTheProjectOfItsRoute(t *testing.T) {
 	for _, tc := range []struct{ project, wantHost, wantProject string }{
-		{"near", "", "near"}, {"far", "box", "far"}, {"gone", "", "first"}, {"", "", "first"},
+		{"near", "", "near"}, {"far", "box", "far"}, {"gone", "", "first"}, {"nowhere", "", "first"}, {"", "", "first"},
 	} {
 		for _, open := range []bool{false, true} {
 			mb := &mockBackend{}
 			st := state.NewAppState(mb)
 			st.Sound.SetMuted(true)
 			st.Hosts = append(st.Hosts, protocol.Host{ID: "box", Name: "workshop", Kind: protocol.HostKindMachine, Status: protocol.HostStatusOnline})
-			st.Projects = []protocol.Project{{ID: "first", Name: "First", RootPath: "/first"}, {ID: "near", Name: "Near", RootPath: "/near"}, {ID: "far", Name: "Far", HostID: "box", RootPath: "/far"}}
+			st.Projects = []protocol.Project{{ID: "first", Name: "First", RootPath: "/first"}, {ID: "near", Name: "Near", RootPath: "/near"}, {ID: "far", Name: "Far", HostID: "box", RootPath: "/far"}, {ID: "nowhere", Name: "Nowhere", HostID: "box"}}
 			start := func() { st.Navigate(state.Route{Kind: state.RouteNew, Query: "CAP-42", Project: tc.project}) }
 			if !open {
 				start()

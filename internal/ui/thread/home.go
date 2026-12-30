@@ -142,12 +142,7 @@ func HomeView(st *state.AppState) ui.Element {
 		}
 		if hydrated, projID := consumeHomeComposeDraft(st); hydrated != "" {
 			cs.resetDraft(hydrated)
-			if host, ok := st.LaunchHostOf(projID, cs.HostID.Peek()); ok {
-				if host != cs.HostID.Peek() {
-					selectHomeHost(st, cs, host)
-				}
-				cs.pickProject(projID)
-			}
+			cs.goToProject(st, projID)
 			ui.Flush()
 			if cs.Editor.Valid() {
 				cs.Editor.Focus()
@@ -307,6 +302,24 @@ func consumeHomeComposeDraft(st *state.AppState) (draft, projectID string) {
 		}
 	}
 	return draft, projectID
+}
+
+// goToProject chooses a project, and its machine if the chosen one doesn't have
+// it. It does nothing if the hub can't run a thread there.
+func (cs *composerState) goToProject(st *state.AppState, id string) {
+	host, ok := st.LaunchHostOf(id, cs.HostID.Peek())
+	if !ok {
+		return
+	}
+	if host != cs.HostID.Peek() {
+		selectHomeHost(st, cs, host)
+		if len(st.ProvidersForHost(host)) == 0 {
+			// The hub's models stand in for the machine's. Once those are known,
+			// the choice is checked again.
+			cs.UserPickedModel = false
+		}
+	}
+	cs.pickProject(id)
 }
 
 // pickProject chooses a project of the chosen machine.
