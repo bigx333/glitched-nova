@@ -117,6 +117,54 @@ func TestGlowStandsStillWithoutGPU(t *testing.T) {
 	}
 }
 
+// A window that lost its GPU keeps painting now and then, for MyGo to find the
+// GPU again, and stops once it is back. One that never had a GPU stays quiet.
+func TestLostGPUIsLookedFor(t *testing.T) {
+	was := gpuAccelerated.Load()
+	t.Cleanup(func() { gpuAccelerated.Store(was) })
+	var root ui.Element
+	gpu, painted := false, 0
+	tt := ui.NewTester(func() {
+		root = ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill))
+		noteGPU(root, func(*ui.Painter) bool {
+			painted++
+			return gpu
+		})
+	}, 320, 110)
+	t.Cleanup(tt.Close)
+	tt.Frame()
+	// MyGo paints the whole window as the GPU goes or comes back.
+	change := func(on bool) {
+		gpu = on
+		root.Repaint()
+		tt.Frame()
+		if gpuAccelerated.Load() != on {
+			t.Fatalf("the change to %v isn't noted", on)
+		}
+	}
+	paints := func(d time.Duration) int {
+		before := painted
+		tt.Advance(d)
+		return painted - before
+	}
+	if n := paints(time.Minute); n != 0 {
+		t.Errorf("without a GPU ever: painted %d times in a minute", n)
+	}
+	change(true)
+	if n := paints(time.Minute); n != 0 {
+		t.Errorf("with a GPU: painted %d times in a minute", n)
+	}
+	change(false)
+	if n, want := paints(time.Minute), int(time.Minute/gpuRetry); n < want-1 || n > want {
+		t.Errorf("after losing the GPU: painted %d times in a minute, want about %d", n, want)
+	}
+	change(true)
+	paints(gpuRetry) // the frame asked for before
+	if n := paints(time.Minute); n != 0 {
+		t.Errorf("with the GPU back: painted %d times in a minute", n)
+	}
+}
+
 func TestWaveReducedMotion(t *testing.T) {
 	t.Cleanup(MoveLightOnCPUForTest())
 	seq := ui.NewSignal("")
