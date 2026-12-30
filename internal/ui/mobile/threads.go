@@ -160,7 +160,7 @@ func renderThreadsPage(st *state.AppState, s *Shell) {
 			m.sheet.Set(false)
 		}
 	})
-	renderPickSheet(st, m)
+	renderPickSheet(st, s, m)
 }
 
 func renderThreadsHeader(st *state.AppState, m *threadsUI, items *ui.Memo[[]listedItem], picked *ui.Memo[[]string]) {

@@ -385,6 +385,13 @@ func TestSubagentPeerDeactivationAndColdCacheOwnerFailClosed(t *testing.T) {
 	}
 	_, err = newAgentClient(t, hub, root.ID).SubagentStart(ctx, protocol.SubagentStartParams{ParentThreadID: localChild.Thread.ID, Ref: nested.Thread.ID, Placement: protocol.SubagentPlacementShared})
 	wantRefusal(t, "a subagent below one elsewhere", err, protocol.ErrCodeForbidden, "may do more than you")
+	for _, mode := range []string{"plan", "supervised"} { // The default here says nothing of a draft there.
+		if _, err := hub.Store().UpdatePreferences(ctx, []byte(`{"defaultPermissions":"`+mode+`"}`)); err != nil {
+			t.Fatal(err)
+		}
+		_, err = newAgentClient(t, hub, root.ID).SubagentDraft(ctx, protocol.SubagentDraftParams{ParentThreadID: localChild.Thread.ID, Ref: nested.Thread.ID, Prompt: "Mine"})
+		wantForbidden(t, "a new prompt for a draft below one elsewhere, with the default "+mode+" here", err)
+	}
 
 	// S20: create nested subagent 1.1.1 on peer1 and 1.1.2 on peer2 directly on peer1 so hub's cache is cold.
 	nestedLocal, err := p1Client.SubagentDraft(ctx, protocol.SubagentDraftParams{ParentThreadID: remoteDraft.Thread.ID, Title: "NestedLocal", Prompt: "local", ProviderID: provider.MockDriverID})

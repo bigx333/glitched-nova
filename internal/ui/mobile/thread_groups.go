@@ -171,7 +171,7 @@ func (gu *groupsUI) onlyDrafts() any {
 func renderGroupingSheet(st *state.AppState, s *Shell) {
 	gu := perHub(s, newGroupsUI)
 	saving := gu.saving.Has("grouping")
-	Sheet(gu.choosing, SheetSpec{Detents: []float32{0.4}, Title: "Group threads by"}, func() {
+	Sheet(s, gu.choosing, SheetSpec{Detents: []float32{0.4}, Title: "Group threads by"}, func() {
 		sheetInset().Children(func() {
 			ui.Dynamic(func() {
 				_ = st.Track(state.DomainSidebar)

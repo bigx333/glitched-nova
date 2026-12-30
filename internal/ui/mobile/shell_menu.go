@@ -43,7 +43,7 @@ func renderShellMenu(st *state.AppState, s *Shell, u *shellsUI, item string, sh 
 			u.menu.Set(false)
 		}
 	})
-	Sheet(u.menu, SheetSpec{Label: "Shell menu", DetentsFunc: func() []float32 {
+	Sheet(s, u.menu, SheetSpec{Label: "Shell menu", DetentsFunc: func() []float32 {
 		height := sheetGrabberHeight + RowHeight + sheetScrollBottom + safe.Get().Bottom
 		if u.menu.Get() && placed() {
 			height += RowHeightTwoLine

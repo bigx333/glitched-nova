@@ -134,6 +134,18 @@ func decodeParams[T any](raw json.RawMessage) (T, error) {
 	return out, nil
 }
 
+// maxNotifyBytes is the most text that thread.notify takes. The hub collects it
+// from other machines in answers that have room for much more.
+const maxNotifyBytes = 1 << 20
+
+func decodeNotify(raw json.RawMessage) (protocol.ThreadNotifyParams, error) {
+	p, err := decodeParams[protocol.ThreadNotifyParams](raw)
+	if n := len(p.FromTitle) + len(p.State) + len(p.Status) + len(p.Summary) + len(p.Delivery); err == nil && n > maxNotifyBytes {
+		err = refuse(protocol.ErrCodeInvalidRequest, "The message is too long: it has %d bytes, and the limit is %d (1 MiB). Shorten it, or put the text in a file and say where that is.", n, maxNotifyBytes)
+	}
+	return p, err
+}
+
 // dispatchRPC routes every unary RPC method across all 26 namespaces.
 func (s *Server) dispatchRPC(ctx context.Context, req protocol.Request) (any, error) {
 	if err := s.refuseDisputed(ctx, req, true); err != nil {
@@ -149,6 +161,13 @@ func (s *Server) dispatchRPC(ctx context.Context, req protocol.Request) (any, er
 func (s *Server) routeRPC(ctx context.Context, req protocol.Request) (any, error) {
 	if res, ok, err := s.viaHub(ctx, req); ok {
 		return res, err
+	}
+	if req.Method == protocol.MethodMessageSend {
+		var p protocol.MessageSendParams
+		_ = protocol.UnmarshalParams(req.Params, &p)
+		if t, ok := targetIn(ctx, p.ThreadID); ok && !t.Found { // Only the hub may know it.
+			return nil, fmt.Errorf("%w: thread %s", store.ErrNotFound, t.ID)
+		}
 	}
 	switch req.Method {
 	// --- 1. daemon.* ---

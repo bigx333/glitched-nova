@@ -179,7 +179,7 @@ func newFileSheet(st *state.AppState, s *Shell, ds *driveUI, at driveAt) {
 			s.openPage(drivePage, driveAt{volume: at.volume, file: name}.id())
 		}
 	}
-	nameSheet("mobile-drive", ds.fileSheet, ds.newPath, func(name string) bool { return ds.Changing(at.volume, name)() }, func(name string) {
+	nameSheet(s, "mobile-drive", ds.fileSheet, ds.newPath, func(name string) bool { return ds.Changing(at.volume, name)() }, func(name string) {
 		ds.Add(st, at.volume, name, "", open)
 	}, func() {
 		Button("mobile-drive-upload", ButtonSpec{Variant: ButtonTonal, Icon: "square.and.arrow.down", Label: "Upload a text file"}).Style(style.Width(style.Fill)).OnClick(func() {
@@ -190,9 +190,9 @@ func newFileSheet(st *state.AppState, s *Shell, ds *driveUI, at driveAt) {
 }
 
 // nameSheet asks for the name of a new file. more is below the name.
-func nameSheet(key string, open *ui.Signal[bool], typed *ui.Signal[string], busy func(name string) bool, create func(name string), more func()) {
+func nameSheet(s *Shell, key string, open *ui.Signal[bool], typed *ui.Signal[string], busy func(name string) bool, create func(name string), more func()) {
 	ui.OnCleanup(func() { open.Set(false) })
-	Sheet(open, SheetSpec{Detents: []float32{0.6}, Label: "New file"}, func() {
+	Sheet(s, open, SheetSpec{Detents: []float32{0.6}, Label: "New file"}, func() {
 		// The button is up here, so that the keyboard doesn't cover it.
 		ui.Row().Style(style.Width(style.Fill), style.Padding(0, ScreenMargin, 8, ScreenMargin), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 			Label(SheetTitle, "New file", style.Color{}).Style(style.Grow(1), style.Basis(0), style.SingleLine(true)).Role(ui.RoleHeading).Level(1)

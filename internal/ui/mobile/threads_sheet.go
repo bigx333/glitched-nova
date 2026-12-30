@@ -171,10 +171,10 @@ func actionsPage(st *state.AppState, m *threadsUI, ids []string) *pickPage {
 	return pg
 }
 
-func renderPickSheet(st *state.AppState, m *threadsUI) {
+func renderPickSheet(st *state.AppState, s *Shell, m *threadsUI) {
 	c := ui.Current()
 	safe, window := c.SafeArea(), c.Size()
-	Sheet(m.sheet, SheetSpec{
+	Sheet(s, m.sheet, SheetSpec{
 		DetentsFunc: func() []float32 {
 			_ = st.Track(state.DomainThreads, state.DomainData)
 			height := 20 + HitMin + 16 + sheetScrollBottom

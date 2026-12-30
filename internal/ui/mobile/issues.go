@@ -218,7 +218,7 @@ func renderIssuesTab(st *state.AppState, s *Shell) {
 			})
 			ui.Show(is.picking.on.Get, func() { renderIssuePickBar(s, view, picked) })
 		})
-		renderIssuePickSheet(st, is, picked)
+		renderIssuePickSheet(st, s, is, picked)
 		ui.Show(func() bool { return !is.picking.on.Get() }, func() {
 			addButton("mobile-issues-fab", "New issue", func() { openIssueForm(st, is, "") })
 		})
@@ -818,7 +818,7 @@ func openIssueForm(st *state.AppState, is *issuesUI, id string) {
 
 func renderIssueFormSheet(st *state.AppState, s *Shell) {
 	is := s.issues
-	Sheet(is.formSheet, SheetSpec{Detents: []float32{0.92}, Label: "Issue form"}, func() {
+	Sheet(s, is.formSheet, SheetSpec{Detents: []float32{0.92}, Label: "Issue form"}, func() {
 		ui.DynamicOn(is.formFor.Get, func(key string) {
 			if f := is.forms[key]; f != nil {
 				renderIssueForm(st, is, key, f)
@@ -852,11 +852,7 @@ func renderIssueForm(st *state.AppState, is *issuesUI, key string, f *issueForm)
 			})
 		})
 	})
-	ui.Show(func() bool { return f.problem.Get() != "" }, func() {
-		sheetInset().Style(style.Padding(0, ScreenMargin, 8, ScreenMargin)).Children(func() {
-			ui.DynamicOn(f.problem.Get, func(why string) { Notice(theme.ToneDanger, "Not saved. "+why) })
-		})
-	})
+	sheetNotice(0, notSaved(f.problem))
 	ui.ScrollView().Key("mobile-issue-form-scroll").Style(style.Grow(1), style.Basis(0), style.Width(style.Fill)).Disabled(f.busy.Get).Children(func() {
 		ui.Column().Style(style.Width(style.Fill), style.Gap(16), style.Padding(4, 0, 16, 0)).Children(func() {
 			sheetInset().Style(style.Gap(16)).Children(func() {

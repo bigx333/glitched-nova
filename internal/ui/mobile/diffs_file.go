@@ -87,13 +87,13 @@ func renderDiffsFile(st *state.AppState, s *Shell, d *diffsUI, ch *panes.Changes
 		renderDiffsFileBar(st, s, d, ch, threadID, file, byAgent, chosen, func() *editor.DiffState { return view })
 	})
 	ui.OnCleanup(func() { d.sheets[diffsNote].Set(false); d.sheets[diffsRead].Set(false) })
-	renderDiffsCommentSheet(st, d.sheets[diffsNote], review, threadID, func() {
+	renderDiffsCommentSheet(st, s, d.sheets[diffsNote], review, threadID, func() {
 		if view != nil {
 			view.SetSelectedLines(editor.DiffLineRange{}, false)
 		}
 		chosen.Set(diffsLines{})
 	})
-	Sheet(d.sheets[diffsRead], SheetSpec{Detents: []float32{0.6}, Label: "Review comment"}, func() {
+	Sheet(s, d.sheets[diffsRead], SheetSpec{Detents: []float32{0.6}, Label: "Review comment"}, func() {
 		diffsSheetHead("Review comment", func() {})
 		ui.ScrollView().Key("mobile-diffs-read").Style(style.Grow(1), style.Basis(0), style.Width(style.Fill)).Children(func() {
 			ui.Dynamic(func() {
@@ -266,8 +266,8 @@ func renderQueuedReview(st *state.AppState, d *diffsUI, threadID string) {
 
 // renderDiffsCommentSheet is where a comment on lines is written. done runs
 // once it is queued or sent.
-func renderDiffsCommentSheet(st *state.AppState, open *ui.Signal[bool], review *panes.DiffReview, threadID string, done func()) {
-	Sheet(open, SheetSpec{Detents: []float32{0.6}, Label: "Comment"}, func() {
+func renderDiffsCommentSheet(st *state.AppState, s *Shell, open *ui.Signal[bool], review *panes.DiffReview, threadID string, done func()) {
+	Sheet(s, open, SheetSpec{Detents: []float32{0.6}, Label: "Comment"}, func() {
 		diffsSheetHead("Comment", func() {
 			empty := strings.TrimSpace(review.Draft().Get()) == ""
 			button := func(key, title, access string, v ButtonVariant, off bool, do func()) {

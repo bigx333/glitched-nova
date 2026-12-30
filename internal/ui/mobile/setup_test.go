@@ -230,7 +230,7 @@ func TestFolderAttachedAtOnceGetsSuggestedSetup(t *testing.T) {
 	sh.Sync()
 	tt.Resize(390, 2600)
 	advanceFrames(tt, 600*time.Millisecond)
-	sh.startProjectAction()
+	sh.startProjectAction(st, "acme/new")
 	sh.remotePathSig.Set("/srv/app")
 	advanceFrames(tt, 600*time.Millisecond)
 	_ = tt.Click("Toggle Auto-configure worktree setup")
@@ -259,7 +259,7 @@ func TestCloneOfADismissedSheetChoosesNothing(t *testing.T) {
 	sh.ProjectSheetOpen = true
 	sh.Sync()
 	advanceFrames(tt, 600*time.Millisecond)
-	session := sh.startProjectAction()
+	session := sh.startProjectAction(st, "acme/new")
 	sh.projectSheetSig.Set(false)
 	advanceFrames(tt, 600*time.Millisecond)
 	was := sh.DraftProjectID
@@ -270,6 +270,81 @@ func TestCloneOfADismissedSheetChoosesNothing(t *testing.T) {
 	if sh.DraftProjectID != was || !slices.Contains(toastTitles(st), "Repository cloned") {
 		t.Fatalf("project %q, toasts %q", sh.DraftProjectID, toastTitles(st))
 	}
+}
+
+// A project that is there once the user has gone on to another tab or machine
+// leaves alone what they do there, and a toast says that it was added.
+func TestProjectAddedAfterTheUserWentOn(t *testing.T) {
+	const typed = "https://github.com/acme/next.git"
+	for name, leave := range map[string]func(sh *Shell){
+		"tab":     func(sh *Shell) { sh.ProjectSheetMode = 0 },
+		"machine": func(sh *Shell) { sh.DraftHostID = "gpu" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			hub, st, _, _ := setupPhone(t)
+			st.Hosts = append(st.Hosts, protocol.Host{ID: "gpu", Name: "GPU box", Kind: protocol.HostKindMachine, Status: protocol.HostStatusOnline, Enabled: true})
+			sh, tt := openProjectSheet(t, st, "")
+			sh.ProjectSheetMode = 3
+			was := sh.DraftProjectID
+			hub.cloneFunc = func(protocol.ProjectCloneParams) (protocol.ProjectCloneResult, error) {
+				leave(sh)
+				sh.cloneURLSig.Set(typed)
+				return protocol.ProjectCloneResult{Path: "/srv/app", Project: &protocol.Project{ID: "new", Name: "app", RootPath: "/srv/app"}}, nil
+			}
+			sh.cloneURLSig.Set("https://github.com/acme/app.git")
+			cloneRemoteRepo(st, sh, nil, "")
+			advanceFrames(tt, 600*time.Millisecond)
+			if sh.cloneURLSig.Peek() != typed || !sh.projectSheetSig.Peek() || sh.DraftProjectID != was {
+				t.Errorf("the address is %q, the sheet %v, the project %q", sh.cloneURLSig.Peek(), sh.projectSheetSig.Peek(), sh.DraftProjectID)
+			}
+			there := slices.ContainsFunc(st.Projects, func(pr protocol.Project) bool { return pr.ID == "new" })
+			if sh.ProjectActionBusy || !there || !slices.Equal(toastTitles(st), []string{"Project cloned · Setup configured"}) {
+				t.Errorf("busy %v, the project %v, toasts %q", sh.ProjectActionBusy, there, toastTitles(st))
+			}
+		})
+	}
+}
+
+// While a project is added, the tab that it was asked for on takes no input, which
+// would go away with the form. The other tabs and the machines can be chosen.
+func TestProjectFormWaitsForItsAction(t *testing.T) {
+	const address = "https://github.com/acme/app.git"
+	_, st, _, _ := setupPhone(t)
+	sh, tt := openProjectSheet(t, st, "")
+	sh.ProjectSheetMode = 3
+	sh.cloneURLSig.Set(address)
+	sh.touch()
+	advanceFrames(tt, 600*time.Millisecond)
+	takes := func(name string, want bool) {
+		t.Helper()
+		if f, ok := tt.AccessByRole(ui.RoleTextField, name); !ok || f.Disabled == want {
+			t.Errorf("%s: there %v, takes input %v, want %v", name, ok, !f.Disabled, want)
+		}
+	}
+	field, _ := tt.AccessByRole(ui.RoleTextField, "Git repository URL")
+	tapRect(tt, field.Bounds)
+	tt.Type("y")
+	if got := sh.cloneURLSig.Peek(); got == address {
+		t.Fatal("the field doesn't take what is typed")
+	}
+	sh.cloneURLSig.Set(address)
+	session := sh.startProjectAction(st, "acme/app")
+	advanceFrames(tt, 600*time.Millisecond)
+	takes("Git repository URL", false)
+	takes("Clone destination folder", false)
+	tt.Type("x")
+	if got := sh.cloneURLSig.Peek(); got != address {
+		t.Errorf("the address is %q", got)
+	}
+	tapByLabel(t, tt, "Browse")
+	advanceFrames(tt, 600*time.Millisecond)
+	takes("Remote path", true)
+	tapByLabel(t, tt, "Clone URL")
+	advanceFrames(tt, 600*time.Millisecond)
+	takes("Git repository URL", false)
+	sh.endProjectAction(st, session, errors.New("no such repository"))
+	advanceFrames(tt, 600*time.Millisecond)
+	takes("Git repository URL", true)
 }
 
 // A project that a chat adds gets its scripts, and the chat is asked for the

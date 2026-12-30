@@ -45,6 +45,7 @@ package mobile
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/egoist/mygo"
@@ -938,7 +939,7 @@ func Notice(tone theme.Tone, text string) ui.Element {
 	if tone == theme.ToneSuccess {
 		name = "checkmark"
 	}
-	return ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(6), mygostyle.Padding(0, 4)).Children(func() {
+	return ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(6), mygostyle.Align(mygostyle.Start), mygostyle.Padding(0, 4)).Children(func() {
 		theme.Icon(name, 14, theme.ToneInk(tone)).Style(mygostyle.NoShrink(true), mygostyle.Margin(2, 0, 0, 0))
 		Label(Meta, text, mygostyle.Color{}).Style(
 			mygostyle.TextColor(func() mygostyle.Color { return theme.Current().Tone(tone).Ink }),
@@ -946,6 +947,46 @@ func Notice(tone theme.Tone, text string) ui.Element {
 			mygostyle.Basis(0),
 		)
 	})
+}
+
+// sheetNotice says in a sheet what came of its button, such as why nothing was
+// saved. It goes beside the part that scrolls, never in it: there the user may
+// have scrolled past it, and the button would seem to do nothing. top is the room
+// above it. A long text scrolls in it, so that it leaves the form its room and
+// its button, also above a keyboard.
+func sheetNotice(top float32, says func() (tone theme.Tone, text string)) {
+	type said struct {
+		tone theme.Tone
+		text string
+	}
+	c := ui.Current()
+	safe, window := c.SafeArea(), c.Size()
+	ui.DynamicOn(func() said {
+		tone, text := says()
+		return said{tone, text}
+	}, func(now said) {
+		if now.text != "" {
+			sheetInset().Style(mygostyle.Padding(top, ScreenMargin, 8, ScreenMargin)).Children(func() {
+				line := ui.ShapeText("x", Meta.StyleAttr(), 0).Height
+				ui.ScrollView().Key("mobile-sheet-notice").Style(mygostyle.Dynamic(func() mygostyle.Attr {
+					// Half a line at the end shows that there is more.
+					lines := float32(int((window.Get().Height - safe.Get().Bottom) / 4 / line))
+					return mygostyle.Of(mygostyle.Width(mygostyle.Fill), mygostyle.MaxHeight(max(lines-0.5, 1.5)*line))
+				})).Children(func() { Notice(now.tone, now.text) })
+			})
+		}
+	})
+}
+
+// notSaved is the sheetNotice of a form with a problem, or "".
+func notSaved(problem *ui.Signal[string]) func() (theme.Tone, string) {
+	return func() (theme.Tone, string) {
+		why := problem.Get()
+		if why != "" {
+			why = "Not saved. " + why
+		}
+		return theme.ToneDanger, why
+	}
 }
 
 // EmptyState builds a centered empty state at phone size from the theme's
@@ -1027,18 +1068,57 @@ func detentsAbove(detents []float32, bottom, window float32) []float32 {
 // sheetGrabberHeight is the room the grabber takes, with its margins.
 const sheetGrabberHeight float32 = 20
 
-// Sheet shows the phone bottom sheet while open is true: the Popover surface with a
+// openSheet is a sheet that is open, for the toasts, which stay above it.
+type openSheet struct {
+	tall func() float32 // the part of the window that it takes at most
+}
+
+// openSheets are the sheets that are open in a Shell's window.
+type openSheets struct {
+	list   []*openSheet
+	opened int // how often one did
+}
+
+// noteSheet has s.sheets list a sheet while it is open.
+func (s *Shell) noteSheet(open *ui.Signal[bool], detents func() []float32) {
+	c := ui.Current()
+	ui.Effect(func() {
+		if !open.Get() {
+			return
+		}
+		sheet, gone := &openSheet{func() float32 { return slices.Max(detents()) }}, false
+		c.Post(func() { // once the sheet is there, for the toasts to go above it
+			if !gone {
+				was := s.sheets.Peek()
+				s.sheets.Set(openSheets{append(slices.Clone(was.list), sheet), was.opened + 1})
+			}
+		})
+		ui.OnCleanup(func() {
+			gone = true
+			was := s.sheets.Peek()
+			if i := slices.Index(was.list, sheet); i >= 0 {
+				s.sheets.Set(openSheets{slices.Delete(slices.Clone(was.list), i, i+1), was.opened})
+			}
+		})
+	})
+}
+
+// Sheet shows the phone bottom sheet of s while open is true: the Popover surface with a
 // top radius of 20, the grabber, a scrim behind, and the optional title.
 // content fills the rest; give it a side padding of ScreenMargin. A sheet
 // has at most one ButtonPrimary.
-func Sheet(open *ui.Signal[bool], spec SheetSpec, content func()) {
+func Sheet(s *Shell, open *ui.Signal[bool], spec SheetSpec, content func()) {
 	c := ui.Current()
 	safe, window := c.SafeArea(), c.Size()
 	detents := spec.DetentsFunc
 	if detents == nil && len(spec.Detents) > 0 {
 		detents = func() []float32 { return detentsAbove(spec.Detents, safe.Get().Bottom, window.Get().Height) }
 	}
+	if detents == nil {
+		detents = func() []float32 { return []float32{0.5} } // MyGo's default
+	}
 	theme.CoverWhile(open)
+	s.noteSheet(open, detents)
 	umobile.Sheet(open, umobile.SheetOptions{
 		DetentsFunc: detents,
 		NoGrabber:   true,

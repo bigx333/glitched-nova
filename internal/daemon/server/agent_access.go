@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"glitched-nova/internal/daemon/hosts"
@@ -134,13 +135,6 @@ func (s *Server) accessToSend(ctx context.Context, asked protocol.PermissionMode
 	return mode, err
 }
 
-// sameCrew reports whether own may direct target since both work in one crew, of
-// which either may be the Captain. Of a thread elsewhere only the ID is needed.
-func (s *Server) sameCrew(ctx context.Context, own, target protocol.Thread) bool {
-	mine := s.crewCaptainOf(ctx, own)
-	return mine != "" && (mine == target.ID || mine == s.crewCaptainOf(ctx, target))
-}
-
 // crewCaptainOf is the Captain in whose crew t works, or t if it is one. Only
 // here is it decided which record counts: the hub's link if there is one, which
 // gives no rights once the thread leaves. Its machine may not know of that yet,
@@ -151,7 +145,7 @@ func (s *Server) crewCaptainOf(ctx context.Context, t protocol.Thread, on ...str
 		return t.ID
 	}
 	link, err := s.store.LastCrewLink(ctx, t.ID)
-	if err == nil && !link.Leaving && (len(on) == 0 || s.remoteID(link.HostID) == on[0]) {
+	if err == nil && link.Active() && (len(on) == 0 || s.remoteID(link.HostID) == on[0]) {
 		return link.CaptainID
 	} else if !errors.Is(err, store.ErrNotFound) {
 		return ""
@@ -192,86 +186,32 @@ type heldElsewhere struct{ error }
 
 func (e heldElsewhere) Unwrap() error { return e.error }
 
-// mayDrive refuses an agent's call that would have a thread with more rights
-// work for it, unless both are in one crew. advice completes "ask the user to
-// … themselves".
-func (s *Server) mayDrive(ctx context.Context, targetID, advice string) error {
-	targetID = strings.TrimSpace(targetID)
-	own := s.agentSelf(ctx)
-	if targetID == "" || targetID == own.ID {
-		return nil
-	}
-	target, err := s.store.GetThread(ctx, targetID)
-	if th, ok := s.launches.crewThread(targetID); ok { // Not started yet.
-		target, err = th, nil
-	}
-	target.ID = targetID
-	if s.sameCrew(ctx, own, target) {
-		return nil
-	}
-	held := forbidden("thread %q may do more than you; ask the user to %s themselves", targetID, advice)
-	mode := protocol.PermissionMode("")
-	switch {
-	case err == nil && !s.isRemoteHost(target.HostID):
-		mode = s.drivenPermissionMode(ctx, target)
-	case err != nil && !errors.Is(err, store.ErrNotFound):
-		return held
-	default:
-		hostID := s.resolveThreadHost(ctx, targetID)
-		if hostID == "" {
-			if err != nil {
-				return nil // The handler reports the missing thread.
-			}
-			// A remote subagent that is still a draft lives here.
-			mode = s.effectivePermissionMode(ctx, target)
-			break
-		}
-		if _, gone := s.deletedMachine(hostID); gone {
-			return nil // It can't do anything; the handler says why.
-		}
-		held = heldElsewhere{held}
-		if mode = s.recordedMode(ctx, targetID); mode != protocol.PermissionFullAccess {
-			// A turn may still run with more. Only for that its machine's word counts.
-			_, _ = s.hosts.Connect(ctx, hostID)
-			var there protocol.Thread
-			if err := s.proxyTypedRPC(ctx, hostID, protocol.MethodThreadGet, protocol.IDParams{ID: targetID}, &there); err != nil {
-				return held
-			}
-			if mode = higherPermissionMode(higherPermissionMode(mode, there.PermissionMode), there.LivePermissionMode); isUnsetMode(there.PermissionMode) {
-				mode = protocol.PermissionFullAccess // Its default, which only that machine knows.
-			}
-		}
-	}
-	top, _, ok := serverPermissionModeRank(s.agentCeiling(ctx))
-	want, _, known := serverPermissionModeRank(mode)
-	if !ok || !known || want > top {
-		return held
-	}
-	return nil
-}
-
 // agentCaller is the agent that makes a call. ID is empty if it proved none.
 type agentCaller struct {
-	ID, CaptainID string
-	Mode          protocol.PermissionMode
+	ID, ParentID, CaptainID string
+	Mode                    protocol.PermissionMode
 }
 
-// callTarget is the thread that an agent's call is about, all found at once by
+// callTarget is a thread that an agent's call is about, all found at once by
 // resolveTarget. The check decides by nothing else, and the call goes to HostID
 // (empty for this machine) and nowhere else. CaptainID is that of the crew it is
 // in, or its own if it is a Captain. A thread whose machine is Gone does nothing.
+// Here says that this machine has a row of it. Thread is what its own machine says
+// of it, with the access it has there, and is empty if that wasn't asked.
 type callTarget struct {
 	ID, HostID, ParentID, CaptainID string
-	Found, Gone                     bool
+	Found, Gone, Here               bool
 	Mode                            protocol.PermissionMode // the most it may do
+	Thread                          protocol.Thread
 }
 
-type callTargetKey struct{}
+type callTargetsKey struct{}
 
 // resolveTarget finds the thread id. If it is on another machine, records here
 // count only if they name that one, and it has a parent only if both agree on it.
-// Without one the thread counts as having full access, and nothing is woken.
-func (s *Server) resolveTarget(ctx context.Context, id string) callTarget {
+// Without one the thread counts as having full access, and nothing is woken,
+// unless the caller needs the Thread.
+func (s *Server) resolveTarget(ctx context.Context, id string, needThread bool) callTarget {
 	id = strings.TrimSpace(id)
 	t := callTarget{ID: id, HostID: s.remoteID(s.resolveThreadHost(ctx, id)), Mode: protocol.PermissionFullAccess}
 	row, err := s.store.GetThread(ctx, id)
@@ -280,6 +220,8 @@ func (s *Server) resolveTarget(ctx context.Context, id string) callTarget {
 			row, err = th, nil
 		}
 		if t.Found = err == nil; t.Found {
+			t.Here, t.Thread = true, row
+			t.Thread.PermissionMode = s.effectivePermissionMode(ctx, row)
 			t.ParentID, t.CaptainID, t.Mode = row.ParentThreadID, s.crewCaptainOf(ctx, row, ""), s.drivenPermissionMode(ctx, row)
 		}
 		return t
@@ -288,13 +230,14 @@ func (s *Server) resolveTarget(ctx context.Context, id string) callTarget {
 	t.Found = true
 	known, recorded := protocol.Thread{ID: id}, protocol.PermissionMode("")
 	child := err == nil && row.Subagent != nil && row.HostID == t.HostID
+	t.Here = child
 	if child {
 		recorded = row.PermissionMode
 	} else if captain, err := s.store.RemoteCaptain(ctx, id); err == nil && captain.HostID == t.HostID {
 		known.Kind, recorded = protocol.ThreadKindCaptain, captain.PermissionMode
 	}
 	t.CaptainID = s.crewCaptainOf(ctx, known, t.HostID)
-	if t.Gone || !child && (isUnsetMode(recorded) || recorded == protocol.PermissionFullAccess) {
+	if t.Gone || !child && !needThread && (isUnsetMode(recorded) || recorded == protocol.PermissionFullAccess) {
 		return t
 	}
 	_, _ = s.hosts.Connect(ctx, t.HostID)
@@ -302,6 +245,7 @@ func (s *Server) resolveTarget(ctx context.Context, id string) callTarget {
 	if err := s.proxyTypedRPC(ctx, t.HostID, protocol.MethodThreadGet, protocol.IDParams{ID: id}, &there); err != nil || there.ID != id {
 		return t
 	}
+	t.Thread = there
 	if child && there.ParentThreadID == row.ParentThreadID {
 		t.ParentID = row.ParentThreadID
 	}
@@ -345,44 +289,149 @@ func (by agentCaller) mayEnd(t callTarget, advice string) error {
 	return by.mayDrive(t, advice)
 }
 
-// resolveAgentEnd returns the check of an agent's call that stops or archives a
-// thread, and the context to carry the call out with: in it the thread stays
-// where it was found, whatever becomes known of it meanwhile.
-func (s *Server) resolveAgentEnd(ctx context.Context, req protocol.Request) (context.Context, func() error) {
-	p, err := decodeParams[struct{ ID, ThreadID, ParentThreadID string }](req.Params)
-	var id, advice string
-	switch req.Method {
-	case protocol.MethodThreadArchive:
-		id, advice = p.ID, "archive it"
-	case protocol.MethodThreadStop:
-		id, advice = p.ThreadID, "stop it"
-	case protocol.MethodSubagentStop:
-		id, advice = p.ParentThreadID, "stop its subagents"
-	default:
+// mayReport is mayDrive for messages, which a thread may also send up to the one
+// that started it: its result goes there anyway. That one can be elsewhere, where
+// only the hub can bring it, and then t isn't found.
+func (by agentCaller) mayReport(t callTarget, advice string) error {
+	if t.ID != "" && (t.ID == by.ParentID || !t.Found && t.ID == by.CaptainID) {
+		return nil
+	}
+	return by.mayDrive(t, advice)
+}
+
+// mayStart is mayDrive for starting a thread for t. The caller's own Captain can be
+// elsewhere, and t then isn't found.
+func (by agentCaller) mayStart(t callTarget, advice string) error {
+	if t.ID != "" && !t.Found && t.ID == by.CaptainID {
+		return nil
+	} else if t.ID != "" && !t.Found {
+		return forbidden("parent thread %q not found", t.ID)
+	}
+	return by.mayDrive(t, advice)
+}
+
+// mayStartCrew is the rule for the parent of a new thread in the crew of captain. The
+// hub reports to that by its ID, so it is the caller or found in the crew, as the
+// Captain is too.
+func (by agentCaller) mayStartCrew(parent, captain callTarget) error {
+	if captain.ID == "" || parent.ID == "" || parent.ID == by.ID || parent.CaptainID == captain.ID {
+		return nil
+	}
+	return fmt.Errorf("%w: thread %s in the crew of %s", store.ErrNotFound, parent.ID, captain.ID)
+}
+
+// mayManage is mayDrive for the parent of a subagent. An agent works on the host
+// of its own thread, so one elsewhere isn't its.
+func (by agentCaller) mayManage(t callTarget, advice string) error {
+	if t.HostID != "" {
+		return forbidden("an agent can't direct subagents of a thread on another host")
+	}
+	return by.mayDrive(t, advice)
+}
+
+// mayAdd is mayDrive for adding t to the agent's crew. Sharing a crew is what lets
+// threads direct each other. An agent takes none out of another crew, which the
+// write itself makes sure of as well.
+func (by agentCaller) mayAdd(t callTarget, advice string) error {
+	if t.CaptainID != "" && t.CaptainID != by.CaptainID {
+		return fmt.Errorf("%w: the thread is in another crew", store.ErrConflict)
+	}
+	return by.mayDrive(t, advice)
+}
+
+// actsOn are the methods in which an agent has another thread do something, with
+// the parameters that name it and the rule for that.
+var actsOn = map[string]struct {
+	params []string
+	rule   func(agentCaller, callTarget, string) error
+	advice string
+}{
+	protocol.MethodThreadArchive:  {[]string{"id"}, agentCaller.mayEnd, "archive it"},
+	protocol.MethodThreadStop:     {[]string{"threadId"}, agentCaller.mayEnd, "stop it"},
+	protocol.MethodSubagentStop:   {[]string{"parentThreadId"}, agentCaller.mayEnd, "stop its subagents"},
+	protocol.MethodMessageSend:    {[]string{"threadId"}, agentCaller.mayReport, "send it there"},
+	protocol.MethodThreadNotify:   {[]string{"threadId"}, agentCaller.mayReport, "send it there"},
+	protocol.MethodThreadUpdate:   {[]string{"id"}, agentCaller.mayDrive, "change it"},
+	protocol.MethodCaptainCrewAdd: {[]string{"threadId"}, agentCaller.mayAdd, "add it to the crew"},
+	// A child reports to its parent and shares its Captain's crew, so naming a
+	// thread with more rights would be a way to have that one work.
+	protocol.MethodThreadCreate:    {[]string{"parentThreadId", "captainId"}, agentCaller.mayStart, "start it there"},
+	protocol.MethodSubagentDraft:   {[]string{"parentThreadId"}, agentCaller.mayManage, "start it there"},
+	protocol.MethodSubagentStart:   {[]string{"parentThreadId"}, agentCaller.mayManage, "start it there"},
+	protocol.MethodSubagentMessage: {[]string{"parentThreadId"}, agentCaller.mayManage, "start it there"},
+}
+
+// resolveTargets finds the threads that an agent's call acts on. It returns the
+// check of the call, and the context to carry it out with: in it they stay where
+// they were found, whatever becomes known of them meanwhile.
+func (s *Server) resolveTargets(ctx context.Context, req protocol.Request) (context.Context, func() error) {
+	call, ok := actsOn[req.Method]
+	if !ok {
 		return ctx, func() error { return nil }
 	}
+	p, err := decodeParams[struct{ ID, ThreadID, ParentThreadID, CaptainID string }](req.Params)
 	if err != nil {
 		return ctx, func() error { return err }
 	}
-	own, t := s.agentSelf(ctx), s.resolveTarget(ctx, id)
-	by := agentCaller{ID: own.ID, CaptainID: s.crewCaptainOf(ctx, own), Mode: s.agentCeiling(ctx)}
-	return context.WithValue(ctx, callTargetKey{}, t), func() error { return by.mayEnd(t, advice) }
-}
-
-// mayReport is mayDrive for messages, which a thread may also send up to the
-// parent that started it: its result goes there anyway.
-func (s *Server) mayReport(ctx context.Context, targetID string) error {
-	if own := s.agentSelf(ctx); own.ParentThreadID != "" && own.ParentThreadID == strings.TrimSpace(targetID) {
+	ids := map[string]string{"id": p.ID, "threadId": p.ThreadID, "parentThreadId": p.ParentThreadID, "captainId": p.CaptainID}
+	own := s.agentSelf(ctx)
+	by := agentCaller{ID: own.ID, ParentID: own.ParentThreadID, CaptainID: s.crewCaptainOf(ctx, own), Mode: s.agentCeiling(ctx)}
+	crew, _ := s.store.CrewCaptain(ctx, own.ID)
+	var found []callTarget
+	for _, name := range call.params {
+		// The new thread gets no more access than the first of these has now.
+		first := req.Method == protocol.MethodThreadCreate && len(found) == slices.IndexFunc(call.params, func(name string) bool { return strings.TrimSpace(ids[name]) != "" })
+		t := s.resolveTarget(ctx, ids[name], first)
+		if t.ID != "" && t.HostID == "" && (t.ID == crew.CaptainID || t.ID == crew.ParentThreadID) && t.CaptainID != crew.CaptainID {
+			t = callTarget{ID: t.ID, Mode: protocol.PermissionFullAccess} // Elsewhere. One here outside the crew is a copy.
+		}
+		found = append(found, t)
+	}
+	return context.WithValue(ctx, callTargetsKey{}, found), func() error {
+		// All that a crew may do comes with being in it.
+		joins := req.Method == protocol.MethodCaptainCrewAdd || req.Method == protocol.MethodThreadCreate && p.CaptainID != ""
+		if joins && (by.CaptainID == "" || p.CaptainID != by.CaptainID) {
+			return errNotOwnCrew
+		}
+		for _, t := range found {
+			if err := call.rule(by, t, call.advice); err != nil {
+				return err
+			}
+		}
+		if req.Method == protocol.MethodThreadCreate {
+			return by.mayStartCrew(found[0], found[1])
+		}
 		return nil
 	}
-	return s.mayDrive(ctx, targetID, "send it there")
+}
+
+// targetIn returns what resolveTargets found for the thread id, if ctx is that of
+// a call that acts on it.
+func targetIn(ctx context.Context, id string) (callTarget, bool) {
+	found, _ := ctx.Value(callTargetsKey{}).([]callTarget)
+	i := slices.IndexFunc(found, func(t callTarget) bool { return t.ID == strings.TrimSpace(id) })
+	if i < 0 {
+		return callTarget{}, false
+	}
+	return found[i], true
+}
+
+// linkOn refuses to link a new thread on hostID to one of ids that wasn't found on
+// that machine: it could only have a copy, which nobody checked.
+func linkOn(ctx context.Context, hostID string, ids ...string) error {
+	for _, id := range ids {
+		if t, _ := targetIn(ctx, id); t.ID != "" && (!t.Found || t.HostID != hostID && (hostID != "" || !t.Here)) {
+			return fmt.Errorf("%w: thread %s isn't on the machine of the new one", store.ErrNotFound, t.ID)
+		}
+	}
+	return nil
 }
 
 // askToSend has the user asked about a message that the agent may not send by
 // itself, for held, if the agent will wait for the answer.
 func (s *Server) askToSend(ctx context.Context, p protocol.MessageSendParams, held error) error {
 	own := s.agentSelf(ctx)
-	if !p.MayAskUser || own.ID == "" {
+	if !p.MayAskUser || own.ID == "" || errors.Is(held, store.ErrNotFound) { // Only the hub can know such a thread.
 		return held
 	}
 	card, err := s.engine.AskToSend(ctx, own.ID, p, func(ctx context.Context, t protocol.Thread) (int, protocol.PermissionMode, bool) {
@@ -419,8 +468,9 @@ var ownThreadOnly = map[string]bool{
 
 // holdAgentRPC holds a call made with an agent's token to the rights of that
 // agent's thread. It returns the call to carry out, written again from what
-// was checked, so a field given twice can't slip past the check.
-func (s *Server) holdAgentRPC(ctx context.Context, req protocol.Request) (protocol.Request, error) {
+// was checked, so a field given twice can't slip past the check. mayAct is the
+// check of resolveTargets.
+func (s *Server) holdAgentRPC(ctx context.Context, req protocol.Request, mayAct func() error) (protocol.Request, error) {
 	var (
 		held any
 		err  error
@@ -436,6 +486,29 @@ func (s *Server) holdAgentRPC(ctx context.Context, req protocol.Request) (protoc
 			return req, forbidden("an agent can call %s only for its own thread", req.Method)
 		}
 	}
+	if req.Method == protocol.MethodThreadNotify {
+		p, err := decodeNotify(req.Params)
+		if err != nil {
+			return req, err
+		}
+		// First, and not by the recipient: another machine and the hub, which may
+		// get a call that is refused here, see only this machine.
+		own := s.agentSelf(ctx)
+		p.FromThreadID, p.FromTitle = own.ID, firstString(own.Title, own.Code, own.ID)
+		if req.Params, err = json.Marshal(p); err != nil {
+			return req, err
+		}
+	}
+	if refused := mayAct(); refused != nil {
+		if req.Method == protocol.MethodMessageSend {
+			p, err := decodeParams[protocol.MessageSendParams](req.Params)
+			if err != nil {
+				return req, err
+			}
+			return req, s.askToSend(ctx, p, refused)
+		}
+		return req, refused
+	}
 	switch req.Method {
 	case protocol.MethodAutomationCreate:
 		held, err = s.holdAutomationCreate(ctx, req)
@@ -448,29 +521,16 @@ func (s *Server) holdAgentRPC(ctx context.Context, req protocol.Request) (protoc
 	case protocol.MethodSubagentDraft:
 		held, err = s.holdSubagentDraft(ctx, req)
 	case protocol.MethodSubagentStart, protocol.MethodSubagentMessage:
-		return req, s.holdSubagentTurn(ctx, req)
+		held, err = s.holdSubagentTurn(ctx, req)
 	case protocol.MethodMessageSend:
 		p, err := decodeParams[protocol.MessageSendParams](req.Params)
 		if err != nil {
 			return req, err
 		}
-		if err := s.mayReport(ctx, p.ThreadID); err != nil {
-			return req, s.askToSend(ctx, p, err)
-		}
 		return req, s.beforeAgentSend(ctx, p.ThreadID, p.Text)
 	case protocol.MethodThreadNotify:
-		p, err := decodeParams[protocol.ThreadNotifyParams](req.Params)
+		p, err := decodeNotify(req.Params)
 		if err != nil {
-			return req, err
-		}
-		// First, and not by the recipient: another machine and the hub, which may
-		// get a call that is refused here, see only this machine.
-		own := s.agentSelf(ctx)
-		p.FromThreadID, p.FromTitle = own.ID, firstString(own.Title, own.Code, own.ID)
-		if req.Params, err = json.Marshal(p); err != nil {
-			return req, err
-		}
-		if err := s.mayReport(ctx, p.ThreadID); err != nil {
 			return req, err
 		}
 		return req, s.beforeAgentSend(ctx, p.ThreadID, p.Summary)
@@ -496,12 +556,6 @@ func (s *Server) holdAgentRPC(ctx context.Context, req protocol.Request) (protoc
 		}
 		p.SourceThreadID = agentThreadFromContext(ctx)
 		held = p
-	case protocol.MethodThreadUpdate:
-		p, err := decodeParams[protocol.ThreadUpdateParams](req.Params)
-		if err != nil {
-			return req, err
-		}
-		return req, s.mayDrive(ctx, p.ID, "change it")
 	case protocol.MethodReplyActionCreate:
 		p, err := decodeParams[protocol.ReplyActionCreateParams](req.Params)
 		if err != nil {
@@ -516,8 +570,12 @@ func (s *Server) holdAgentRPC(ctx context.Context, req protocol.Request) (protoc
 			p.RunID = msg.RunID
 		}
 		held = p
-	case protocol.MethodCaptainCrewAdd:
-		return req, s.holdCrewAdd(ctx, req)
+	case protocol.MethodCaptainCrewRemove:
+		p, err := decodeParams[protocol.CaptainCrewParams](req.Params)
+		if err != nil {
+			return req, err
+		}
+		return req, s.isOwnCrew(ctx, p.CaptainID)
 	default:
 		return req, nil
 	}
@@ -532,22 +590,15 @@ func (s *Server) holdAgentRPC(ctx context.Context, req protocol.Request) (protoc
 	return req, nil
 }
 
-// holdCrewAdd lets an agent add threads to its own Captain's crew only, and
-// none with more rights: sharing a crew is what lets threads direct each other.
-func (s *Server) holdCrewAdd(ctx context.Context, req protocol.Request) error {
-	p, err := decodeParams[protocol.CaptainCrewParams](req.Params)
-	if err != nil {
-		return err
+var errNotOwnCrew = forbidden("an agent may only change its own Captain's crew")
+
+// isOwnCrew refuses an agent's call that would change the crew of another Captain
+// than its own, or itself.
+func (s *Server) isOwnCrew(ctx context.Context, captainID string) error {
+	if mine := s.crewCaptainOf(ctx, s.agentSelf(ctx)); mine == "" || captainID != mine {
+		return errNotOwnCrew
 	}
-	own := s.agentSelf(ctx)
-	mine := own.CaptainID
-	if own.Kind == protocol.ThreadKindCaptain {
-		mine = own.ID
-	}
-	if mine == "" || p.CaptainID != mine {
-		return forbidden("an agent may only add a thread to its own Captain's crew")
-	}
-	return s.mayDrive(ctx, p.ThreadID, "add it to the crew")
+	return nil
 }
 
 // --- Automations ---
@@ -619,13 +670,6 @@ func (s *Server) holdThreadCreate(ctx context.Context, req protocol.Request) (an
 		return nil, err
 	}
 	p.ID = ""
-	// A child reports to its parent and shares its Captain's crew, so naming a
-	// thread with more rights would be a way to have that one work.
-	for _, id := range []string{p.ParentThreadID, p.CaptainID} {
-		if err := s.mayDrive(ctx, id, "start it there"); err != nil {
-			return nil, err
-		}
-	}
 	ceiling := s.agentCeiling(ctx)
 	if !isUnsetMode(p.PermissionMode) {
 		p.PermissionMode, err = enforceServerPermissionCeiling(ceiling, p.PermissionMode)
@@ -634,27 +678,13 @@ func (s *Server) holdThreadCreate(ctx context.Context, req protocol.Request) (an
 	upID := strings.TrimSpace(firstString(p.ParentThreadID, p.CaptainID))
 	up := protocol.Thread{PermissionMode: protocol.PermissionSupervised}
 	if upID != "" {
-		if hostID := s.resolveThreadHost(ctx, upID); hostID != "" {
-			_, _ = s.hosts.Connect(ctx, hostID)
-			err = s.proxyTypedRPC(ctx, hostID, protocol.MethodThreadGet, protocol.IDParams{ID: upID}, &up)
-		} else {
-			up, err = s.store.GetThread(ctx, upID)
-			up.PermissionMode = s.effectivePermissionMode(ctx, up)
-		}
-		if err != nil {
+		t, _ := targetIn(ctx, upID)
+		if up = t.Thread; up.ID == "" {
 			return nil, forbidden("parent thread %q not found", upID)
 		}
 	}
 	p.PermissionMode = lowerPermissionMode(ceiling, up.PermissionMode)
 	return p, nil
-}
-
-func (s *Server) holdSubagentParent(ctx context.Context, parentID string) error {
-	if s.resolveThreadHost(ctx, parentID) != "" {
-		// An agent works on the host of its own thread, so this isn't its.
-		return forbidden("an agent can't direct subagents of a thread on another host")
-	}
-	return s.mayDrive(ctx, parentID, "start it there")
 }
 
 func (s *Server) holdSubagentDraft(ctx context.Context, req protocol.Request) (any, error) {
@@ -669,9 +699,11 @@ func (s *Server) holdSubagentDraft(ctx context.Context, req protocol.Request) (a
 		return nil, err
 	}
 	p.Ref = firstString(p.Ref, alias.ThreadID)
-	if err := s.holdSubagentParent(ctx, p.ParentThreadID); err != nil {
+	parent, target, err := s.resolveSubagent(ctx, p.ParentThreadID, p.Ref)
+	if err != nil {
 		return nil, err
 	}
+	p.Ref = target.ID // The handler looks it up again.
 	ceiling := s.agentCeiling(ctx)
 	if !isUnsetMode(p.PermissionMode) {
 		p.PermissionMode, err = enforceServerPermissionCeiling(ceiling, p.PermissionMode)
@@ -681,71 +713,82 @@ func (s *Server) holdSubagentDraft(ctx context.Context, req protocol.Request) (a
 	if p.Ref != "" {
 		// The draft keeps its mode, so its prompt isn't the agent's to change
 		// if that is more than the agent has.
-		if draft, derr := s.engine.ResolveSubagent(ctx, p.ParentThreadID, p.Ref); derr == nil {
-			if _, err := enforceServerPermissionCeiling(ceiling, s.effectivePermissionMode(ctx, draft)); err != nil {
-				return nil, err
-			}
-		}
-		return p, nil
+		_, err := enforceServerPermissionCeiling(ceiling, s.subagentMode(ctx, target))
+		return p, err
 	}
-	if parent, perr := s.store.GetThread(ctx, p.ParentThreadID); perr == nil {
-		p.PermissionMode = lowerPermissionMode(ceiling, s.effectivePermissionMode(ctx, parent))
-	}
+	p.PermissionMode = lowerPermissionMode(ceiling, s.effectivePermissionMode(ctx, parent))
 	return p, nil
+}
+
+// resolveSubagent returns the parent and its subagent ref, which can also be one
+// below a subagent on another host. Of that only the ID and the host count.
+func (s *Server) resolveSubagent(ctx context.Context, parentID, ref string) (parent, target protocol.Thread, err error) {
+	parent, err = s.engine.SubagentParent(ctx, parentID)
+	if err != nil || ref == "" {
+		return parent, target, err
+	}
+	if target, err = s.engine.ResolveSubagent(ctx, parent.ID, ref); err == nil {
+		return parent, target, nil
+	}
+	base := ""
+	if parent.Subagent != nil {
+		base = parent.Subagent.Path
+	}
+	tree, terr := s.listSubagentTree(ctx, protocol.SubagentListParams{ParentThreadID: parent.ID, Tree: true})
+	if terr != nil {
+		return parent, target, terr
+	}
+	target, ok := findSubagent(tree.Subagents, base, ref)
+	if !ok {
+		return parent, target, err // Not to the handler, which would look again.
+	}
+	if s.isRemoteHost(target.HostID) {
+		target = protocol.Thread{ID: target.ID, HostID: target.HostID} // The rest is what its machine says.
+	}
+	return parent, target, nil
+}
+
+// subagentMode is the most that a subagent may do. Elsewhere the default is one
+// that only its machine knows, except for what still goes there with that of here.
+func (s *Server) subagentMode(ctx context.Context, t protocol.Thread) protocol.PermissionMode {
+	mode := s.drivenPermissionMode(ctx, t)
+	known := t.Subagent != nil && (t.Subagent.Placement == protocol.SubagentPlacementShared || t.Subagent.Status == protocol.SubagentStatusDraft)
+	if s.isRemoteHost(t.HostID) && isUnsetMode(t.PermissionMode) && (!known || mode != protocol.PermissionPlan) {
+		return protocol.PermissionFullAccess
+	}
+	return mode
 }
 
 // holdSubagentTurn refuses to start or message a subagent that has more
 // rights than the agent.
-func (s *Server) holdSubagentTurn(ctx context.Context, req protocol.Request) error {
+func (s *Server) holdSubagentTurn(ctx context.Context, req protocol.Request) (any, error) {
 	p, err := decodeParams[struct {
-		ParentThreadID string `json:"parentThreadId"`
-		Ref            string `json:"ref"`
-		ThreadID       string `json:"threadId"`
+		protocol.SubagentStartParams
+		ThreadID string `json:"threadId"`
 	}](req.Params)
 	if err != nil {
-		return err
-	}
-	if err := s.holdSubagentParent(ctx, p.ParentThreadID); err != nil {
-		return err
+		return nil, err
 	}
 	ref := firstString(p.Ref, p.ThreadID)
-	parent, err := s.engine.SubagentParent(ctx, p.ParentThreadID)
-	if err != nil || ref == "" {
-		return err
-	}
-	target, err := s.engine.ResolveSubagent(ctx, parent.ID, ref)
+	_, target, err := s.resolveSubagent(ctx, p.ParentThreadID, ref)
 	if err != nil {
-		// Perhaps one below a subagent on another host.
-		base := ""
-		if parent.Subagent != nil {
-			base = parent.Subagent.Path
-		}
-		tree, terr := s.listSubagentTree(ctx, protocol.SubagentListParams{ParentThreadID: parent.ID, Tree: true})
-		if terr != nil {
-			return terr
-		}
-		var ok bool
-		if target, ok = findSubagent(tree.Subagents, base, ref); !ok {
-			return err // Not to the handler, which would look again.
-		}
-		if s.isRemoteHost(target.HostID) {
-			target = protocol.Thread{HostID: target.HostID} // The rest is what its machine says.
-		}
+		return nil, err
 	}
+	// Starting a draft in the parent's workspace makes it read-only, but the
+	// mode it was given still counts: placement is the caller's to choose.
 	advice := "start it"
 	if req.Method == protocol.MethodSubagentMessage {
 		advice = "send it there"
 	}
-	// Starting a draft in the parent's workspace makes it read-only, but the
-	// mode it was given still counts: placement is the caller's to choose.
-	mode := s.drivenPermissionMode(ctx, target)
-	if s.isRemoteHost(target.HostID) && isUnsetMode(target.PermissionMode) && mode != protocol.PermissionPlan {
-		mode = protocol.PermissionFullAccess
+	if _, err := enforceServerPermissionCeiling(s.agentCeiling(ctx), s.subagentMode(ctx, target)); ref != "" && err != nil {
+		return nil, forbidden("subagent %q may do more than you; ask the user to %s themselves", ref, advice)
 	}
-	if _, err := enforceServerPermissionCeiling(s.agentCeiling(ctx), mode); err != nil {
-		return forbidden("subagent %q may do more than you; ask the user to %s themselves", ref, advice)
+	if p.Ref = target.ID; req.Method == protocol.MethodSubagentStart {
+		return p.SubagentStartParams, nil
 	}
-	return nil
+	m, err := decodeParams[protocol.SubagentMessageParams](req.Params)
+	m.Ref = target.ID
+	return m, err
 }
 
 // --- Files ---

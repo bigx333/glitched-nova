@@ -93,7 +93,7 @@ func (s *Shell) openNeedsYou(st *state.AppState, threadID string) {
 
 func renderNeedsYouSheet(st *state.AppState, s *Shell) {
 	c := ui.Current()
-	Sheet(s.needsYouSheetSig, SheetSpec{
+	Sheet(s, s.needsYouSheetSig, SheetSpec{
 		DetentsFunc: func() []float32 {
 			if len(attentionThreads(st)) > 4 {
 				return []float32{0.85}
