@@ -30,9 +30,9 @@ func (s *AppState) OnHub(run RunCall) (Backend, RunCall) {
 	}
 }
 
-// AnyThread is FindThread that finds crew known only from a Captain's roster
+// KnownThread is FindThread that finds crew known only from a Captain's roster
 // as well.
-func (s *AppState) AnyThread(id string) (*protocol.Thread, bool) {
+func (s *AppState) KnownThread(id string) (*protocol.Thread, bool) {
 	if th, ok := s.FindThread(id); ok {
 		return th, true
 	}
@@ -51,7 +51,7 @@ func (s *AppState) AnyThread(id string) (*protocol.Thread, bool) {
 // the reason shows under failed.
 func (s *AppState) TryThreadChange(run RunCall, threadID, failed string, change func(*protocol.Thread), undo func(cur *protocol.Thread, tried, was protocol.Thread), call func(ctx context.Context, hub Backend) error) {
 	hub, run := s.OnHub(run)
-	cur, ok := s.AnyThread(threadID)
+	cur, ok := s.KnownThread(threadID)
 	if !ok {
 		return
 	}
@@ -70,7 +70,7 @@ func (s *AppState) TryThreadChange(run RunCall, threadID, failed string, change 
 
 // CanStop reports whether the thread's agent works on something that Stop ends.
 func (s *AppState) CanStop(threadID string) bool {
-	th, ok := s.AnyThread(threadID)
+	th, ok := s.KnownThread(threadID)
 	return ok && (th.Status == protocol.ThreadStatusWorking || th.ActiveRunID != "") &&
 		s.PendingLaunch(threadID) == nil && !s.StartingTurn(threadID)
 }
@@ -78,7 +78,7 @@ func (s *AppState) CanStop(threadID string) bool {
 // StopThread stops the thread's agent.
 func (s *AppState) StopThread(run RunCall, threadID string) {
 	hub, run := s.OnHub(run)
-	cur, ok := s.AnyThread(threadID)
+	cur, ok := s.KnownThread(threadID)
 	if !ok {
 		return
 	}
@@ -143,7 +143,7 @@ func (s *AppState) DemoteCaptain(run RunCall, captainID string) {
 
 // ConfirmMakeCaptain asks whether a thread becomes a Captain, and makes it one.
 func (s *AppState) ConfirmMakeCaptain(run RunCall, threadID string) {
-	cur, ok := s.AnyThread(threadID)
+	cur, ok := s.KnownThread(threadID)
 	if !ok || !s.CanMakeCaptain(*cur) {
 		return
 	}
@@ -396,7 +396,7 @@ func (s *AppState) MoveThreadToHost(run RunCall, threadID, targetHostID string, 
 // stillCaptain says that nothing was done if another client has made the
 // Captain a thread, or archived it, while the user was asked about it.
 func (s *AppState) stillCaptain(id string) bool {
-	if th, ok := s.AnyThread(id); ok && th.Kind == protocol.ThreadKindCaptain && !th.Archived {
+	if th, ok := s.KnownThread(id); ok && th.Kind == protocol.ThreadKindCaptain && !th.Archived {
 		return true
 	}
 	s.PushToast(ToastInfo, "The thread has changed", "Nothing was done.")

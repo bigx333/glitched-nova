@@ -13,7 +13,6 @@ import (
 	"github.com/google/uuid"
 
 	"glitched-nova/internal/protocol"
-	"glitched-nova/internal/ui/changes"
 	"glitched-nova/internal/ui/diffpatch"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
@@ -141,7 +140,7 @@ func normalizeDiffRange(start, end int) (int, int) {
 }
 
 type diffsPaneState struct {
-	*changes.State
+	*Changes
 	selectedPath *ui.Signal[string]
 
 	layout      *ui.Signal[editor.DiffLayout]
@@ -194,7 +193,7 @@ func (m *Manager) diffsStateFor(key string) *diffsPaneState {
 		return s
 	}
 	s := &diffsPaneState{
-		State:          changes.New(),
+		Changes:        NewChanges(),
 		selectedPath:   ui.NewSignal(""),
 		layout:         ui.NewSignal(editor.DiffSplit),
 		layoutSeg:      ui.NewSignal(0),
@@ -766,7 +765,7 @@ func (m *Manager) renderDiffs(st *state.AppState, threadID string, tab state.Pan
 			})
 
 			ui.DynamicOn(func() bool {
-				return ds.Busy.Get() && ds.BusyLabel.Get() == changes.Pushing
+				return ds.Busy.Get() && ds.BusyLabel.Get() == GitPushing
 			}, func(pushing bool) {
 				pushLabel := "Push"
 				if pushing {
@@ -973,7 +972,7 @@ func renderGitCommitStrip(c *ui.Context, m *Manager, st *state.AppState, ds *dif
 					Style(style.Grow(1))
 
 				ui.DynamicOn(func() string {
-					if ds.Busy.Get() && ds.BusyLabel.Get() == changes.Committing {
+					if ds.Busy.Get() && ds.BusyLabel.Get() == GitCommitting {
 						return "Committing…"
 					}
 					return "Commit"
@@ -984,7 +983,7 @@ func renderGitCommitStrip(c *ui.Context, m *Manager, st *state.AppState, ds *dif
 				})
 
 				ui.DynamicOn(func() string {
-					if ds.Busy.Get() && ds.BusyLabel.Get() == changes.CommittingPushing {
+					if ds.Busy.Get() && ds.BusyLabel.Get() == GitCommitPushing {
 						return "Pushing…"
 					}
 					return "Commit & Push"
@@ -1039,7 +1038,7 @@ func renderGitPRStrip(c *ui.Context, m *Manager, st *state.AppState, ds *diffsPa
 					Key("diff-pr-draft-" + key)
 
 				ui.DynamicOn(func() string {
-					if ds.Busy.Get() && ds.BusyLabel.Get() == changes.CreatingPR {
+					if ds.Busy.Get() && ds.BusyLabel.Get() == GitCreatingPR {
 						return "Creating PR…"
 					}
 					return "Create PR"
