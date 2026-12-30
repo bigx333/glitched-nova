@@ -35,19 +35,6 @@ func messagePhone(t *testing.T) (*mockMobileBackend, *state.AppState, *Shell, *u
 	return be, st, sh, tt
 }
 
-// asked returns the params of the calls of method.
-func (m *mockMobileBackend) asked(method string) []any {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	var out []any
-	for _, c := range m.rpcCalls {
-		if c.Method == method {
-			out = append(out, c.Params)
-		}
-	}
-	return out
-}
-
 // Holding a message, also right on its text, opens what the desktop offers
 // for it.
 func TestHoldingAMessageOffersItsActions(t *testing.T) {
@@ -224,6 +211,82 @@ func TestDraftBackToTheOldTextStays(t *testing.T) {
 	advanceFrames(tt, time.Second)
 	if got := edit("Mine"); got != "Second try" {
 		t.Errorf("after the save, the draft became %q", got)
+	}
+}
+
+// One save of a message is under way at a time, which its sheet shows also when
+// it is opened again. The user can type on meanwhile, and that draft stays.
+func TestOneSaveOfAMessageAtATime(t *testing.T) {
+	be, st, sh, tt := messagePhone(t)
+	edit := func(shown string) string {
+		t.Helper()
+		holdByLabel(t, tt, shown)
+		press(t, tt, "Edit")
+		return sh.message.page.Peek().text.Peek()
+	}
+	settle := func() {
+		st.Notify()
+		advanceFrames(tt, time.Second)
+	}
+	var answers []func(err error)
+	save := func() {
+		sh.message.page.Peek().save(st, func(_ time.Duration, work func(context.Context) error, done func(error)) {
+			answers = append(answers, func(err error) {
+				if err == nil {
+					err = work(context.Background())
+				}
+				done(err)
+			})
+		}, "u1")
+		sh.message.open.Set(false)
+		settle()
+	}
+	busy := func(want bool) {
+		t.Helper()
+		n, ok := tt.AccessNamed("Save & Branch")
+		if !ok || n.Disabled != want {
+			t.Fatalf("Save is there %v, busy %v, want %v", ok, n.Disabled, want)
+		}
+	}
+	edit("Second try")
+	typeEdit(t, tt, sh, "B")
+	busy(false)
+	save()
+
+	edit("B")
+	busy(true)
+	typeEdit(t, tt, sh, "C")
+	_ = tt.Click("Save & Branch")
+	save()
+	if len(answers) != 1 || len(be.asked(protocol.MethodMessageEdit)) != 0 {
+		t.Fatalf("%d saves at once", len(answers))
+	}
+	if got := edit("B"); got != "C" {
+		t.Fatalf("during the save, the draft became %q", got)
+	}
+	press(t, tt, "Cancel")
+	if got := edit("B"); got != "B" {
+		t.Fatalf("after Cancel, Edit begins with %q", got)
+	}
+	busy(true)
+	typeEdit(t, tt, sh, "D")
+	answers[0](nil)
+	settle()
+	busy(false)
+
+	save() // D, which the hub refuses.
+	edit("D")
+	busy(true)
+	answers[1](errors.New("no"))
+	settle()
+	busy(false)
+	if got := sh.message.page.Peek().text.Peek(); got != "D" {
+		t.Fatalf("after the refusal, the draft is %q", got)
+	}
+	sh.message.open.Set(false)
+	settle()
+	if got := edit("B"); got != "D" {
+		t.Fatalf("after the refusal, Edit begins with %q", got)
 	}
 }
 

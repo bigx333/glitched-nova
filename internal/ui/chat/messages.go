@@ -86,20 +86,20 @@ func stillSending(st *state.AppState) {
 	st.PushToast(state.ToastInfo, "The message is still being sent", "Try again in a moment.")
 }
 
-// change calls the hub for what the app shows of a message already, and then
-// saved, if given. If the call fails, the message is again as it was, unless
+// change calls the hub for what the app shows of a message already. Then it
+// tells done, if given, whether the hub took it. If the call fails, the message is again as it was, unless
 // something else has changed it since. As was may not be what the hub has
 // either, the messages are read again.
-func change(st *state.AppState, run state.RunCall, timeout time.Duration, threadID string, was, shown protocol.Message, method string, params any, failed string, saved func()) {
+func change(st *state.AppState, run state.RunCall, timeout time.Duration, threadID string, was, shown protocol.Message, method string, params any, failed string, done func(ok bool)) {
 	st.Touch(state.DomainMessages)
 	hub, run := st.OnHub(run)
 	run(timeout, func(ctx context.Context) error {
 		return hub.Call(ctx, method, params, nil)
 	}, func(err error) {
+		if done != nil {
+			defer done(err == nil)
+		}
 		if err == nil {
-			if saved != nil {
-				saved()
-			}
 			return
 		}
 		if m := message(st, threadID, was.ID); m != nil && m.UpdatedAt.Equal(shown.UpdatedAt) && m.ActiveVersion == shown.ActiveVersion {
@@ -134,11 +134,15 @@ func SwitchVersion(st *state.AppState, run state.RunCall, threadID, messageID st
 }
 
 // EditMessage makes text a new version of a message, which the agent answers.
-// Without text it does nothing. Once the hub has the text, saved runs, if given.
-func EditMessage(st *state.AppState, run state.RunCall, threadID, messageID, text string, saved func()) {
+// Without text it does nothing. In the end done, if given, gets to know whether
+// the hub took the text.
+func EditMessage(st *state.AppState, run state.RunCall, threadID, messageID, text string, done func(ok bool)) {
 	text = strings.TrimSpace(text)
 	m := message(st, threadID, messageID)
 	if m == nil || text == "" {
+		if done != nil {
+			done(false)
+		}
 		return
 	}
 	was := *m
@@ -152,7 +156,7 @@ func EditMessage(st *state.AppState, run state.RunCall, threadID, messageID, tex
 	m.Text, m.UpdatedAt = text, now
 	change(st, run, st.MessageTimeout(threadID, messageTimeout), threadID, was, *m, protocol.MethodMessageEdit, protocol.MessageEditParams{
 		ThreadID: threadID, MessageID: messageID, Text: text,
-	}, "Failed to edit message", saved)
+	}, "Failed to edit message", done)
 }
 
 // RetryMessage has the agent answer a message again.
