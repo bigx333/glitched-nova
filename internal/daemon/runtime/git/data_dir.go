@@ -478,6 +478,49 @@ func (r *Runner) pushSubmodules(ctx context.Context, dir string) ([]string, erro
 	return nil, nil
 }
 
+// lookedUp returns ref with the object that its source stands for, if that is an
+// expression such as HEAD~1. Replacements and grafts can change what it stands
+// for, so the check and the push must not each look it up. A name stays: git
+// goes by it to choose the remote branch and the upstream.
+func (r *Runner) lookedUp(ctx context.Context, dir, ref string) string {
+	src, to, hasTo := strings.Cut(strings.TrimPrefix(ref, "+"), ":")
+	if !strings.ContainsAny(src, "~^") && !strings.Contains(src, "@{") {
+		return ref
+	}
+	sha, err := r.ResolveRev(ctx, dir, src)
+	if err != nil {
+		return ref // git says what is wrong with it.
+	}
+	if hasTo {
+		sha += ":" + to
+	}
+	if strings.HasPrefix(ref, "+") {
+		return "+" + sha
+	}
+	return sha
+}
+
+// refuseTwoMeanings refuses a source that git push takes for another object than
+// the rest of git does: it prefers a branch that is called HEAD, or like the ID
+// of a commit.
+func (r *Runner) refuseTwoMeanings(ctx context.Context, dir, src string) error {
+	sha, err := r.ResolveRev(ctx, dir, src)
+	if err != nil {
+		return nil // RefusePush says so.
+	}
+	names := []string{"refs/" + src, "refs/tags/" + src, "refs/heads/" + src, "refs/remotes/" + src, "refs/remotes/" + src + "/HEAD"}
+	out, err := r.RunText(ctx, dir, PriorityInteractive, nil, append([]string{"for-each-ref", "--format=%(objectname) %(refname)", "--"}, names...)...)
+	if err != nil {
+		return err
+	}
+	for _, line := range strings.Split(out, "\n") {
+		if id, name, _ := strings.Cut(line, " "); id != sha && slices.Contains(names, name) {
+			return fmt.Errorf("%w: %s can also mean %s, so nothing was pushed", ErrDataDir, src, name)
+		}
+	}
+	return nil
+}
+
 // RefusePush refuses to push ref from dir, or what git would push if it is "",
 // if that takes along commits with files of the data folder.
 func (r *Runner) RefusePush(ctx context.Context, dir, remote, ref string) error {
@@ -489,6 +532,9 @@ func (r *Runner) RefusePush(ctx context.Context, dir, remote, ref string) error 
 	src, _, _ := strings.Cut(ref, ":")
 	switch {
 	case src != "":
+		if err := r.refuseTwoMeanings(ctx, dir, src); err != nil {
+			return err
+		}
 	case strings.HasPrefix(ref, ":") && ref != ":":
 		return nil // It deletes a branch.
 	default:

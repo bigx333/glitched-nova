@@ -444,8 +444,11 @@ func TestDataDirIsNotPushed(t *testing.T) {
 	remote := t.TempDir()
 	d.git("init", "-q", "--bare", remote)
 	d.git("remote", "add", "origin", remote)
-	if err := d.run.Push(ctx, d.top, "", "", true); err != nil {
+	if err := d.run.Push(ctx, d.top, "", "main", true); err != nil {
 		t.Fatal(err)
+	}
+	if got := d.git("rev-parse", "--abbrev-ref", "main@{upstream}"); got != "origin/main" {
+		t.Errorf("upstream = %q", got)
 	}
 	d.git("add", "-A")
 	d.git("commit", "-q", "-m", "all")
@@ -484,6 +487,72 @@ func TestDataDirIsNotPushed(t *testing.T) {
 	d.git("init", "-q", "--bare", second)
 	d.git("config", "remote.origin.pushurl", second)
 	d.wantRefused("push to a place that hasn't got it", d.run.Push(ctx, d.top, "", "main", false))
+}
+
+// A replacement or a graft can give a commit other parents. What HEAD~1 is then
+// for git push is also what is checked.
+func TestDataDirIsNotPushedByAnExpression(t *testing.T) {
+	ctx := context.Background()
+	for _, how := range []string{"replacement", "graft"} {
+		t.Run(how, func(t *testing.T) {
+			d := newDataDirRepo(t)
+			remote := t.TempDir()
+			d.git("init", "-q", "--bare", remote)
+			d.git("remote", "add", "origin", remote)
+			clean := d.git("rev-parse", "HEAD")
+			d.git("add", "-A")
+			d.git("commit", "-q", "-m", "all")
+			secret := d.git("rev-parse", "HEAD")
+			d.git("rm", "-r", "-q", "--cached", "nova/data")
+			tip := func(parent, shown string) {
+				d.git("update-ref", "HEAD", d.git("commit-tree", "-p", parent, "-m", "tip on "+parent, clean+"^{tree}"))
+				if how == "graft" {
+					d.write(".git/info/grafts", d.git("rev-parse", "HEAD")+" "+shown+"\n")
+				} else {
+					d.git("replace", "--graft", "HEAD", shown)
+				}
+			}
+			tip(clean, secret)
+			for _, ref := range []string{"HEAD~1:refs/heads/out", "+main^:refs/heads/out"} {
+				d.wantRefused("push of "+ref, d.run.Push(ctx, d.top, "", ref, false))
+			}
+			if got := d.git("ls-remote", "origin"); got != "" {
+				t.Errorf("sent %q", got)
+			}
+			tip(secret, clean)
+			if err := d.run.Push(ctx, d.top, "", "HEAD~1:refs/heads/out", false); err != nil {
+				t.Error(err)
+			}
+			if got := d.git("ls-remote", "origin"); got != clean+"\trefs/heads/out" {
+				t.Errorf("sent %q, want %s", got, clean)
+			}
+		})
+	}
+}
+
+// git push prefers a branch where the rest of git takes HEAD or an ID.
+func TestDataDirIsNotPushedByAnotherMeaning(t *testing.T) {
+	ctx := context.Background()
+	d := newDataDirRepo(t)
+	remote := t.TempDir()
+	d.git("init", "-q", "--bare", remote)
+	d.git("remote", "add", "origin", remote)
+	clean := d.git("rev-parse", "HEAD")
+	d.git("add", "-A")
+	d.git("commit", "-q", "-m", "all")
+	secret := d.git("rev-parse", "HEAD")
+	d.git("reset", "-q", clean) // Leaves the files.
+	for _, src := range []string{"HEAD", clean} {
+		if err := d.run.Push(ctx, d.top, "", src+":refs/heads/fine", false); err != nil {
+			t.Error(err)
+		}
+		d.git("update-ref", "refs/heads/"+src, secret)
+		d.wantRefused("push of "+src, d.run.Push(ctx, d.top, "", src+":refs/heads/out", false))
+		d.git("update-ref", "-d", "refs/heads/"+src)
+	}
+	if got := d.git("ls-remote", "origin"); got != clean+"\trefs/heads/fine" {
+		t.Errorf("sent %q", got)
+	}
 }
 
 // Where the remote has the commits, Git LFS could still send the files.
