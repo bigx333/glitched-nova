@@ -39,6 +39,7 @@ func TestEditingAMessageInTwoPanes(t *testing.T) {
 	hub := &editHub{answer: errors.New("no")}
 	st := state.NewAppState(hub)
 	st.Sound.SetMuted(true)
+	st.ActiveHub.ID = "a"
 	st.UpsertThread(protocol.Thread{ID: tid, Title: "Edits", Status: protocol.ThreadStatusIdle})
 	st.ActiveMessages[tid] = []protocol.Message{{ID: "u1", ThreadID: tid, Role: protocol.RoleUser, Status: "complete", Text: "First"}}
 	st.Navigate(state.Route{Kind: state.RouteThread, ID: tid})
@@ -138,4 +139,14 @@ func TestEditingAMessageInTwoPanes(t *testing.T) {
 	if save := named("Save & Branch"); len(save) != 1 || !save[0].Disabled {
 		t.Fatalf("an empty message can be saved: %+v", save)
 	}
+
+	// The app may learn only now which hub it is on, with the thread on screen.
+	write("Of hub a")
+	st.ApplyHubProfiles([]state.HubProfileView{{ID: "b"}}, "b")
+	settle()
+	if n := len(named("Edit message")); n != 0 {
+		t.Fatalf("%d editors are still open on another hub", n)
+	}
+	click("Edit", 0)
+	shows("on another hub", "Third", 1)
 }

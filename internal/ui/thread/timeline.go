@@ -195,10 +195,11 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 
 	ts := newChatViewState()
 	ts.History = chat.NewHistory(st, threadID)
+	editor := st.MessageEdits(threadID).Open
 	ui.OnCleanup(func() {
 		ts.History.Close()
-		if open := st.MessageEdits(threadID).Open; open.Peek().Pane == ts {
-			open.Set(state.MessageEditor{})
+		if editor.Peek().Pane == ts {
+			editor.Set(state.MessageEditor{})
 		}
 		if ts.VisualImages != nil {
 			ts.VisualImages.Close()

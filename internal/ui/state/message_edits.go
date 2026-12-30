@@ -35,6 +35,11 @@ func (s *AppState) MessageEdits(threadID string) *MessageEdits {
 	return e
 }
 
+func (e *MessageEdits) drop() {
+	clear(e.drafts)
+	e.Open.Set(MessageEditor{})
+}
+
 // Draft returns the draft of a message.
 func (e *MessageEdits) Draft(messageID string) *MessageDraft {
 	d := e.drafts[messageID]

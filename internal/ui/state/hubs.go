@@ -138,7 +138,9 @@ func (s *AppState) SetActiveHub(hub HubProfileView) {
 // compared with and the edits that saves would have ended.
 func (s *AppState) beginHubEpoch() {
 	s.hubEpoch.Add(1)
-	s.messageEdits = nil
+	for _, e := range s.messageEdits { // Views on screen keep theirs.
+		e.drop()
+	}
 	s.messageSourcesMu.Lock()
 	s.messageSources = nil
 	s.messageSourcesMu.Unlock()
