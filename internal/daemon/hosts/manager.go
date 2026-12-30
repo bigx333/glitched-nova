@@ -740,7 +740,7 @@ func (m *Manager) TestHost(ctx context.Context, params protocol.HostTestParams) 
 	}
 	probeClient, err := client.New(client.Options{
 		StaticConfig: &cfg,
-		HTTPClient:   m.httpClient,
+		HTTPClient:   m.loginClient(),
 		DialTimeout:  m.probeTimeout,
 		TokenHeader:  tokenHeader,
 		ExtraHeaders: extraHeaders,
@@ -993,7 +993,7 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 			}
 			return cfg, err
 		},
-		HTTPClient: m.httpClient,
+		HTTPClient: m.loginClient(),
 		OnStateChange: func(st client.State) {
 			var mapped protocol.HostStatus
 			switch st {
@@ -1172,7 +1172,10 @@ func (m *Manager) verifyRoute(ctx context.Context, pc *peerConn, host protocol.H
 		_, _, err := m.verifyRemoteIdentity(ctx, m.httpClient, host, cfg)
 		return err
 	}
-	socket, _, err := resolveAddressEndpoints(cfg.WSURL, host.TLSRequired)
+	socket, dialed, err := resolveAddressEndpoints(cfg.WSURL, host.TLSRequired)
+	if err == nil && dialed != cfg.WSURL { // such as one with an escaped slash
+		return errMoved // The question would go to another path than the connection.
+	}
 	direct := *m.httpClient
 	direct.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	for _, cfg.HTTPURL = range slices.Compact([]string{cfg.HTTPURL, socket}) {
@@ -1915,10 +1918,8 @@ func edgeHeaders(host protocol.Host, cfg protocol.BootstrapConfig) map[string]st
 		return nil
 	}
 	headers := cloneStringMap(cfg.ExtraHeaders)
-	maps.DeleteFunc(headers, func(k, v string) bool {
-		k = strings.TrimSpace(k)
-		return strings.EqualFold(k, "X-Nova-Token") || cfg.TokenHeader != "" && strings.EqualFold(k, cfg.TokenHeader) ||
-			strings.EqualFold(k, "Authorization") && cfg.Token != "" && strings.Contains(v, cfg.Token)
+	maps.DeleteFunc(headers, func(k, _ string) bool {
+		return protocol.IsNovadLogin(k, cfg.TokenHeader)
 	})
 	return headers
 }
@@ -2479,6 +2480,26 @@ func clientWithRedirectGuard(base *http.Client, tlsRequired bool) *http.Client {
 		return nil
 	}
 	return &cp
+}
+
+// loginClient is for requests with a machine's login, which a redirect must not
+// take to another server.
+func (m *Manager) loginClient() *http.Client {
+	cp := *m.httpClient
+	cp.CheckRedirect = stayAtServer
+	return &cp
+}
+
+// stayAtServer follows a redirect at the same server, also from http to https.
+func stayAtServer(req *http.Request, via []*http.Request) error {
+	from := via[0].URL
+	if !strings.EqualFold(req.URL.Host, from.Host) || from.Scheme == "https" && req.URL.Scheme != "https" {
+		return errors.New("hosts: the machine redirects to another server")
+	}
+	if len(via) >= 10 {
+		return errors.New("stopped after 10 redirects")
+	}
+	return nil
 }
 
 func cloneStringMap(in map[string]string) map[string]string {

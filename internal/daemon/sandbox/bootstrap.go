@@ -1193,12 +1193,12 @@ func probeHTTPHealthz(ctx context.Context, client *http.Client, ep EndpointInfo)
 // probeRemoteToken asks for a ticket, which proves that a novad accepts the
 // token. That can be the one from before, if its token stays the same.
 func probeRemoteToken(ctx context.Context, client *http.Client, ep EndpointInfo, remoteToken string) error {
-	// novad takes a token in either header, so another one there would answer for
-	// this one. If the provider's proxy needs it, a refusal says nothing.
+	// Another login for novad would answer for this one. If the provider's proxy
+	// needs it, a refusal says nothing.
 	held := false
 	ep.Headers = maps.Clone(ep.Headers)
 	maps.DeleteFunc(ep.Headers, func(k, _ string) bool {
-		isToken := strings.EqualFold(k, "Authorization") || strings.EqualFold(k, "X-Nova-Token")
+		isToken := protocol.IsNovadLogin(k, ep.TokenHeader)
 		held = held || isToken
 		return isToken
 	})

@@ -201,7 +201,7 @@ func TestPeerReconnectsWhereItsHostIsNow(t *testing.T) {
 	b := newMovingBox(t, false)
 	// Another machine has the address for a while. It must not get a login,
 	// with the question who is there neither.
-	b.moveTo(b.other, nil, loginHeader, map[string]string{"Cookie": "at=other", "x-nova-token": "made-up", "authorization": "Bearer " + b.token, loginHeader: "made-up"})
+	b.moveTo(b.other, nil, loginHeader, map[string]string{"Cookie": "at=other", "x-nova-token": "made-up", loginHeader: "made-up"})
 	if health, err := b.mgr.ProbeHostHealth(t.Context(), "box"); err != nil || b.other.asked.Load() != 0 {
 		t.Errorf("the health of a connected machine is that of its new address: %+v, %v", health, err)
 	}
@@ -210,6 +210,11 @@ func TestPeerReconnectsWhereItsHostIsNow(t *testing.T) {
 	if _, err := b.mgr.ProbeHostHealth(t.Context(), "box"); !errors.Is(err, hosts.ErrHostIdentityMismatch) {
 		t.Errorf("the health of another machine at the address: %v", err)
 	}
+	b.refused(otherMachine)
+	// Without a header of its own for the token, any login can be one for novad.
+	b.moveTo(b.other, nil, "", map[string]string{"Cookie": "at=other", " authorization": "Bearer another-login"})
+	asked := b.other.asked.Load()
+	b.wait("the question who is there", func() bool { return b.other.asked.Load() >= asked+2 })
 	b.refused(otherMachine)
 
 	b.moveTo(b.now, nil, "X-Nova-Token", map[string]string{"Cookie": "at=now"})
@@ -240,7 +245,7 @@ const (
 // The machine answers at one of its two new addresses only, but the token would
 // go to both: to one with the connection, to the other with files.
 func TestPeerKeepsItsLoginFromAnotherServer(t *testing.T) {
-	for _, tc := range []string{"other WebSocket server", "other HTTP server", "other path of one server"} {
+	for _, tc := range []string{"other WebSocket server", "other HTTP server", "other path of one server", "other path with an escaped slash"} {
 		t.Run(tc, func(t *testing.T) {
 			b := newMovingBox(t, false)
 			toOther := func(w http.ResponseWriter, req *http.Request) bool {
@@ -250,6 +255,7 @@ func TestPeerKeepsItsLoginFromAnotherServer(t *testing.T) {
 			b.other.front.Store(&toOther)
 			paths := func(w http.ResponseWriter, req *http.Request) bool {
 				path, isOther := strings.CutPrefix(req.URL.Path, "/box-b")
+				isOther = isOther || strings.HasPrefix(req.URL.EscapedPath(), "/box%2Da%2F")
 				req.URL.Path = strings.TrimPrefix(path, "/box-a")
 				if isOther {
 					b.other.Config.Handler.ServeHTTP(w, req)
@@ -257,12 +263,14 @@ func TestPeerKeepsItsLoginFromAnotherServer(t *testing.T) {
 				return isOther
 			}
 			b.now.front.Store(&paths)
-			at, wsAt := b.now.URL, b.other.URL
+			at, wsAt, reason := b.now.URL, b.other.URL, otherMachine
 			switch tc {
 			case "other HTTP server":
 				at, wsAt = wsAt, at
 			case "other path of one server":
 				at, wsAt = b.now.URL+"/box-a", b.now.URL+"/box-b"
+			case "other path with an escaped slash":
+				at, wsAt, reason = b.now.URL+"/box-a", b.now.URL+"/box%2Da%2F", noIdentity
 			}
 			ws := "ws" + strings.TrimPrefix(wsAt, "http") + "/ws"
 			b.set(func() { b.headers, b.tokenHeader = map[string]string{"Cookie": "at=now"}, "X-Nova-Token" })
@@ -270,8 +278,57 @@ func TestPeerKeepsItsLoginFromAnotherServer(t *testing.T) {
 				t.Fatal(err)
 			}
 			b.old.close()
-			b.refused(otherMachine)
+			b.refused(reason)
 		})
+	}
+}
+
+// What a connected machine redirects to must not get its login.
+func TestPeerKeepsItsLoginFromARedirect(t *testing.T) {
+	b := newMovingBox(t, false)
+	b.moveTo(b.now, nil, "X-Nova-Token", map[string]string{"Cookie": "at=now"})
+	b.old.close()
+	b.wait("the connection", func() bool { return b.now.logins.Load() > 0 && b.connected() })
+	var elsewhere, here atomic.Int32
+	other := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { elsewhere.Add(1) }))
+	t.Cleanup(other.Close)
+	to := func(at string, count *atomic.Int32) {
+		redirect := func(w http.ResponseWriter, req *http.Request) bool {
+			if req.URL.Path == "/moved" {
+				count.Add(1)
+				return false
+			}
+			if req.URL.Path == "/healthz" {
+				return false
+			}
+			http.Redirect(w, req, at+"/moved", http.StatusTemporaryRedirect)
+			return true
+		}
+		b.now.front.Store(&redirect)
+	}
+	ask := func() {
+		if file, _, err := b.peer.DownloadAttachment(t.Context(), "made-up"); err == nil {
+			_ = file.Close()
+			t.Error("the hub took a file from another address")
+		}
+		if file, _, err := b.peer.DownloadArtifact(t.Context(), "made-up", strings.Repeat("a", 64)); err == nil {
+			_ = file.Close()
+			t.Error("the hub took an artifact from another address")
+		}
+		if conn, err := b.peer.DialPath(t.Context(), ""); err == nil {
+			_ = conn.CloseNow()
+			t.Error("the hub connected to another address")
+		}
+	}
+	to(other.URL, &elsewhere)
+	ask()
+	if n := elsewhere.Load(); n != 0 {
+		t.Errorf("another server got %d requests", n)
+	}
+	to(b.now.URL, &here)
+	ask()
+	if n := here.Load(); n != 3 {
+		t.Errorf("%d of 3 redirects at the same server were followed", n)
 	}
 }
 
