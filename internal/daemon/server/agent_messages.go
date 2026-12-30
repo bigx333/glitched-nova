@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"glitched-nova/internal/daemon/hosts"
 	"glitched-nova/internal/daemon/orchestrator"
 	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
@@ -22,7 +23,7 @@ import (
 // messages. Its sender may be asleep itself by the time it is delivered. So one
 // that can't be doesn't stay for the user to look at: the sender is told.
 
-var errSenderGone = errors.New("The sender was deleted, or the thread left the crew.")
+var errSenderGone = protocol.NewRPCError(protocol.ErrCodeNotFound, "The sender was deleted, or the thread left the crew.", false)
 
 // notifyOrKeep sends an agent's message to a thread on hostID, or keeps it if
 // that is a sandbox that sleeps or can't be reached.
@@ -89,17 +90,25 @@ func (s *Server) sendOrKeepForAgent(ctx context.Context, m store.WaitingMessage)
 }
 
 func (s *Server) sendAgentMessage(ctx context.Context, m *store.WaitingMessage) (any, error) {
+	may := func(ctx context.Context) error {
+		if !m.Agent.Notice && !s.mayStillSend(ctx, m) {
+			return errSenderGone
+		}
+		return nil
+	}
 	if m.Agent.Message {
 		p := m.Params
 		p.Delivery = m.Agent.Delivery
-		return s.sendToHostForAgent(ctx, m.HostID, p, m.Agent.Sent)
+		return s.sendToHostForAgent(ctx, m.HostID, p, m.Agent.Sent, may)
 	}
-	return s.hosts.ProxyCommand(ctx, m.HostID, protocol.MethodThreadNotify, m.Params.CommandID, m.Agent.ThreadNotifyParams)
+	return s.hosts.ProxyCommand(ctx, m.HostID, protocol.MethodThreadNotify, m.Params.CommandID, hosts.AtSend(func(ctx context.Context) (any, error) {
+		return m.Agent.ThreadNotifyParams, may(ctx)
+	}))
 }
 
 // sendToHostForAgent is sendToHost, but gives the thread no more access than it has.
 // One that goes again isn't refused for that, as it may have arrived.
-func (s *Server) sendToHostForAgent(ctx context.Context, hostID string, p protocol.MessageSendParams, again bool) (_ any, err error) {
+func (s *Server) sendToHostForAgent(ctx context.Context, hostID string, p protocol.MessageSendParams, again bool, may func(context.Context) error) (_ any, err error) {
 	if strings.TrimSpace(string(p.PermissionMode)) != "" {
 		var cur protocol.Thread
 		if err := s.proxyTypedRPC(ctx, hostID, protocol.MethodThreadGet, protocol.IDParams{ID: p.ThreadID}, &cur); err != nil {
@@ -112,7 +121,7 @@ func (s *Server) sendToHostForAgent(ctx context.Context, hostID string, p protoc
 			return nil, err
 		}
 	}
-	return s.sendToHost(ctx, hostID, p)
+	return s.sendToHost(ctx, hostID, p, may)
 }
 
 // keepAgentMessage keeps m, unless the same one from the same sender waits.
@@ -172,11 +181,8 @@ func (s *Server) placeForWaiting(ctx context.Context, m *store.WaitingMessage) (
 	return nil, true, s.failSend(ctx, m, refused.Message+whenOnline)
 }
 
-// sendKeptAgentMessage sends m, unless its sender or the crew is gone.
+// sendKeptAgentMessage sends m, which was kept.
 func (s *Server) sendKeptAgentMessage(ctx context.Context, m *store.WaitingMessage) error {
-	if !m.Agent.Notice && !s.mayStillSend(ctx, m.Agent) {
-		return errSenderGone
-	}
 	if m.Agent.Delivery == "interrupt" && m.Agent.Sent {
 		m.Agent.Delivery = "auto" // The turn that runs now may be a later one.
 	}
@@ -185,19 +191,24 @@ func (s *Server) sendKeptAgentMessage(ctx context.Context, m *store.WaitingMessa
 }
 
 // mayStillSend reports whether the hub's own records have the sender of m, and
-// the thread in the crew that it was in. The right to send was checked before.
-func (s *Server) mayStillSend(ctx context.Context, m *store.AgentMessage) bool {
-	if _, err := s.store.GetThread(ctx, m.FromThreadID); m.FromThreadID != "" && errors.Is(err, store.ErrNotFound) {
-		if hostID, err := s.threadOnRecord(ctx, m.FromThreadID); err == nil && hostID == "" {
+// the thread in the crew and on the machine that it was in. The right to send was
+// checked before, and this is asked last, as files and waking take a while.
+func (s *Server) mayStillSend(ctx context.Context, m *store.WaitingMessage) bool {
+	from, crew := m.Agent.FromThreadID, m.Agent.Crew
+	if _, err := s.store.GetThread(ctx, from); from != "" && errors.Is(err, store.ErrNotFound) {
+		if hostID, err := s.threadOnRecord(ctx, from); err == nil && hostID == "" {
 			return false
 		}
 	}
-	link, err := s.store.CrewLink(ctx, m.ThreadID)
-	return m.Crew == "" || err != nil && !errors.Is(err, store.ErrNotFound) || link.CaptainID == m.Crew && !link.Leaving
+	link, err := s.store.CrewLink(ctx, m.Agent.ThreadID)
+	return crew == "" || err != nil && !errors.Is(err, store.ErrNotFound) || link.CaptainID == crew && link.HostID == m.HostID && !link.Leaving
 }
 
 // sharedCrew returns the Captain that both threads work for, if there is one.
 func (s *Server) sharedCrew(ctx context.Context, from, to string) string {
+	if t, _ := targetIn(ctx, to); t.Crew != "" {
+		return t.Crew
+	}
 	link, _ := s.store.CrewLink(ctx, to)
 	own, _ := s.store.GetThread(ctx, from)
 	if other, _ := s.store.CrewLink(ctx, from); slices.Contains([]string{from, own.CaptainID, other.CaptainID}, link.CaptainID) {

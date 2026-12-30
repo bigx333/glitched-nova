@@ -263,34 +263,44 @@ func TestLaunchAnswersTheHubsAgentsWhileItRuns(t *testing.T) {
 	waitLaunch(t, f.app, p.ID, protocol.LaunchDone)
 }
 
-// Crew can change while the hub fetches the files of a message, which then goes nowhere.
+// Crew can change while the files of a message are on their way, first to the hub
+// and then to the machine of the crew. The message goes nowhere then.
 func TestAMessageAsksAgainAfterItsFiles(t *testing.T) {
+	remove := func(t *testing.T, f *vmCaptainFixture, painter protocol.Thread) {
+		_, err := f.app.CaptainCrewRemove(t.Context(), protocol.CaptainCrewParams{CaptainID: f.kirk.ID, ThreadID: painter.ID})
+		wantOK(t, "the removal", err)
+	}
+	move := func(t *testing.T, f *vmCaptainFixture, painter protocol.Thread) {
+		link, err := f.hub.Store().CrewLink(t.Context(), painter.ID)
+		if err != nil {
+			t.Error(err)
+		}
+		link.HostID = f.kirk.HostID
+		if err := f.hub.Store().SaveCrewLink(t.Context(), link); err != nil {
+			t.Error(err)
+		}
+	}
 	for what, c := range map[string]struct {
+		host   string
+		file   int32
 		change func(t *testing.T, f *vmCaptainFixture, painter protocol.Thread)
-		code   protocol.ErrorCode
 		text   string
 	}{
-		"removed": {func(t *testing.T, f *vmCaptainFixture, painter protocol.Thread) {
-			_, err := f.app.CaptainCrewRemove(t.Context(), protocol.CaptainCrewParams{CaptainID: f.kirk.ID, ThreadID: painter.ID})
-			wantOK(t, "the removal", err)
-		}, protocol.ErrCodeNotFound, "isn't crew"},
-		"moved": {func(t *testing.T, f *vmCaptainFixture, painter protocol.Thread) {
-			link, err := f.hub.Store().CrewLink(t.Context(), painter.ID)
-			if err != nil {
-				t.Error(err)
-			}
-			link.HostID = f.kirk.HostID
-			if err := f.hub.Store().SaveCrewLink(t.Context(), link); err != nil {
-				t.Error(err)
-			}
-		}, protocol.ErrCodeConflict, "another machine"},
+		"removed on the way to the hub":        {"", 1, remove, "left the crew"},
+		"removed on the way to the machine":    {"", 2, remove, "left the crew"},
+		"moved on the way to the machine":      {"", 2, move, "left the crew"},
+		"on the hub, removed on the way there": {"local", 1, remove, "isn't crew"},
 	} {
 		t.Run(what, func(t *testing.T) {
 			ctx := t.Context()
 			f := newVMCaptainFixture(t, 1)
-			painter := f.start(t, crewParams("Painter"))
+			p, machine := crewParams("Painter"), f.vms[1]
+			if p.HostID = c.host; c.host != "" {
+				machine = f.hub
+			}
+			painter := f.start(t, p)
 			message := protocol.MessageSendParams{ThreadID: painter.ID, Text: "Look", AttachmentIDs: []string{attach(t, f.agent, f.kirk.ID, "plan.txt", "the plan")}}
-			held, letGo := f.holdFile(1)
+			held, letGo := f.holdFile(c.file)
 			sent := make(chan error, 1)
 			go func() {
 				_, err := f.agent.MessageSend(ctx, message)
@@ -303,8 +313,8 @@ func TestAMessageAsksAgainAfterItsFiles(t *testing.T) {
 			}
 			c.change(t, f, painter)
 			close(letGo)
-			wantRefusal(t, "the message", <-sent, c.code, c.text)
-			msgs, err := f.vms[1].Store().ListMessages(ctx, protocol.MessageListParams{ThreadID: painter.ID})
+			wantRefusal(t, "the message", <-sent, protocol.ErrCodeNotFound, c.text)
+			msgs, err := machine.Store().ListMessages(ctx, protocol.MessageListParams{ThreadID: painter.ID})
 			if err != nil || slices.ContainsFunc(msgs.Messages, func(m protocol.Message) bool { return m.Text == "Look" }) {
 				t.Errorf("the painter got %+v, %v", msgs, err)
 			}
