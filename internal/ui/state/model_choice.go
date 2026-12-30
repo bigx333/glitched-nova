@@ -79,6 +79,28 @@ func (s *AppState) ModelGroups() []ModelGroup {
 	return out
 }
 
+// FavoritesFirst returns models as a picker lists them. Only a list to choose
+// from is sorted: without a default, a provider's first model is run.
+func (s *AppState) FavoritesFirst(models []protocol.ModelInfo) []protocol.ModelInfo {
+	favorite := func(m protocol.ModelInfo) bool {
+		// The settings change s.Models; a provider's own list follows later.
+		i := slices.IndexFunc(s.Models, func(x protocol.ModelInfo) bool { return x.ID == m.ID && x.ProviderID == m.ProviderID })
+		if i >= 0 {
+			return s.Models[i].Favorite
+		}
+		return m.Favorite
+	}
+	var first, rest []protocol.ModelInfo
+	for _, m := range models {
+		if favorite(m) {
+			first = append(first, m)
+		} else {
+			rest = append(rest, m)
+		}
+	}
+	return append(first, rest...)
+}
+
 func IsDefaultModel(g ModelGroup, m protocol.ModelInfo) bool {
 	if g.DefaultModel != "" {
 		return m.ID == g.DefaultModel
