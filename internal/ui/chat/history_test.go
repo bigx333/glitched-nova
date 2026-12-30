@@ -331,6 +331,7 @@ func TestErrorText(t *testing.T) {
 		"The app lost its connection to the hub.": fmt.Errorf("%w: read tcp: reset by peer", client.ErrConnectionLost),
 		"The hub didn't answer in time.":          fmt.Errorf("call: %w", context.DeadlineExceeded),
 		"no such thread":                          errors.New("no such thread"),
+		"The disk is full.":                       &protocol.RPCError{Code: "internal", Message: "The disk is full."},
 	} {
 		if got := errorText(err); got != want {
 			t.Errorf("%v: %q, want %q", err, got, want)

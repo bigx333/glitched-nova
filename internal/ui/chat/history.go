@@ -323,5 +323,8 @@ func errorText(err error) string {
 	case errors.Is(err, context.DeadlineExceeded):
 		return "The hub didn't answer in time."
 	}
+	if rpc := (*protocol.RPCError)(nil); errors.As(err, &rpc) && rpc.Message != "" {
+		return rpc.Message
+	}
 	return err.Error()
 }
