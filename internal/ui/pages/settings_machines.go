@@ -1106,8 +1106,11 @@ func (p *Pages) renderManagedSandboxesCard(st *state.AppState, q func() string, 
 										}).Label("Open Thread " + sbName)
 									}
 
+									// The hub says whether a Boat machine that is out of reach can go.
+									host, _ := st.HostByID(sbHostID)
+									captainStays := len(linkedCaps) > 0 && (sbProv != protocol.SandboxProviderBoat || host != nil && host.Status == protocol.HostStatusOnline)
 									delBtn := setButton("sb-del-"+sbID, "trash", "Delete", true, func() {
-										if len(linkedCaps) > 0 {
+										if captainStays {
 											return
 										}
 										st.PushToast(state.ToastInfo, "Copying the chats from the sandbox", sbName)
@@ -1120,10 +1123,9 @@ func (p *Pages) renderManagedSandboxesCard(st *state.AppState, q func() string, 
 											st.RemoveSandbox(sbID)
 											ss.devicesRev.Set(ss.devicesRev.Peek() + 1)
 											st.Touch(state.DomainData)
-											st.PushToast(state.ToastInfo, "Sandbox deleted", sbName)
 										})
 									}).Label("Delete " + sbName)
-									if len(linkedCaps) > 0 {
+									if captainStays {
 										delBtn.Disabled(true).Style(ui.LiveOpacity(0.45)).Tooltip("Linked to Captain " + linkedCapTitle + " — delete the Captain to remove this sandbox")
 									}
 								})

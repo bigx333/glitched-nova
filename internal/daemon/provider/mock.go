@@ -41,6 +41,8 @@ type MockRequestScript struct {
 	TargetPath  string
 	Questions   []protocol.ClarifyQuestion
 	EnvFields   []protocol.EnvRequestField
+	Reason      string
+	OnceOnly    bool
 }
 
 // MockTurnScript scripts the exact sequence of normalized events emitted when
@@ -645,6 +647,8 @@ func (s *MockSession) runTurn(runID, turnID, msgID string, script MockTurnScript
 					TargetPath:  req.TargetPath,
 					Questions:   req.Questions,
 					EnvFields:   req.EnvFields,
+					Reason:      req.Reason,
+					OnceOnly:    req.OnceOnly,
 					CreatedAt:   time.Now().UTC(),
 				},
 			},
