@@ -170,12 +170,12 @@ func (s *Store) DeleteCrewLinksOn(ctx context.Context, hostID string) error {
 }
 
 // ReceiveCrewReports stores reports for delivery. One that was received before
-// is ignored, whether or not it has been delivered.
-func (s *Store) ReceiveCrewReports(ctx context.Context, reports []CrewReport) error {
+// is ignored, whether or not it has been delivered. They tell the end of runs.
+func (s *Store) ReceiveCrewReports(ctx context.Context, reports []CrewReport, runs ...string) error {
 	if len(reports) == 0 {
 		return nil
 	}
-	stmts := []sqlite.Statement{{SQL: `DELETE FROM crew_inbox WHERE delivered_at < ?`, Args: []any{nowUTC().Add(-keepDeliveredCrewReports).UnixNano()}}}
+	stmts := append(runEndsTold(runs), sqlite.Statement{SQL: `DELETE FROM crew_inbox WHERE delivered_at < ? AND id NOT LIKE 'end:%'`, Args: []any{nowUTC().Add(-keepDeliveredCrewReports).UnixNano()}})
 	for _, r := range reports {
 		stmts = append(stmts, sqlite.Statement{
 			SQL:  `INSERT OR IGNORE INTO crew_inbox (id, thread_id, target_id, payload_json, created_at) VALUES (?, ?, ?, ?, ?)`,
@@ -219,6 +219,47 @@ func (s *Store) MarkCrewReportsDelivered(ctx context.Context, targetID string, i
 	}
 	_, err := s.WriteTx(ctx, stmts)
 	return err
+}
+
+// untoldRunEnd notes, with the end of a crew thread's run, that its news isn't
+// stored yet. The note is in crew_inbox as if delivered, so nobody gets it.
+func untoldRunEnd(threadID, runID string, now int64) sqlite.Statement {
+	return sqlite.Statement{SQL: `INSERT OR IGNORE INTO crew_inbox (id, thread_id, target_id, payload_json, created_at, delivered_at)
+		SELECT 'end:' || ?, id, '', '{}', ?, ? FROM threads WHERE id = ? AND (kind = 'subagent' OR captain_id IS NOT NULL
+			OR id IN (SELECT thread_id FROM crew_captains) OR parent_thread_id IN (SELECT id FROM threads WHERE kind = 'captain'))`,
+		Args: []any{runID, now, now, threadID}}
+}
+
+// UntoldRunEnds returns the completed and failed runs of crew whose news was
+// never stored. It is for the start: notes of other runs go.
+func (s *Store) UntoldRunEnds(ctx context.Context) ([]protocol.Run, error) {
+	if _, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `DELETE FROM crew_inbox WHERE id >= 'end:' AND id < 'end;'
+		AND substr(id, 5) NOT IN (SELECT id FROM runs WHERE status IN ('completed', 'failed'))`}}); err != nil {
+		return nil, err
+	}
+	rows, err := s.readQuery(ctx, `SELECT id, thread_id, ordinal, provider_id, provider_session_id, model_id, status, error, usage_json, started_at, completed_at
+		FROM runs WHERE id IN (SELECT substr(id, 5) FROM crew_inbox WHERE id >= 'end:' AND id < 'end;') ORDER BY completed_at, ordinal`)
+	if err != nil {
+		return nil, err
+	}
+	var out []protocol.Run
+	for _, r := range rows.Values {
+		out = append(out, scanRun(r))
+	}
+	return out, nil
+}
+
+// RunEndsTold notes that ended runs have no news to store.
+func (s *Store) RunEndsTold(ctx context.Context, runIDs ...string) error {
+	_, err := s.WriteTx(ctx, runEndsTold(runIDs))
+	return err
+}
+
+func runEndsTold(runIDs []string) (stmts []sqlite.Statement) {
+	for _, id := range runIDs {
+		stmts = append(stmts, sqlite.Statement{SQL: `DELETE FROM crew_inbox WHERE id = 'end:' || ?`, Args: []any{id}})
+	}
+	return stmts
 }
 
 func (s *Store) crewReports(ctx context.Context, sql string, args ...any) ([]CrewReport, error) {
@@ -464,12 +505,12 @@ func (s *Store) CrewNews(ctx context.Context) ([]CrewLink, []CrewReport, error) 
 
 // SendCrewReport keeps a report until the hub has stored it. If the thread got
 // another Captain in the meantime, the report is for that one.
-func (s *Store) SendCrewReport(ctx context.Context, r CrewReport) error {
-	_, err := s.WriteTx(ctx, []sqlite.Statement{{
+func (s *Store) SendCrewReport(ctx context.Context, r CrewReport, runs ...string) error {
+	_, err := s.WriteTx(ctx, append(runEndsTold(runs), sqlite.Statement{
 		SQL: `INSERT OR IGNORE INTO crew_outbox (id, thread_id, target_id, payload_json, created_at)
 			VALUES (?1, ?2, COALESCE((SELECT captain_id FROM crew_captains WHERE thread_id = ?2 AND ?3 NOT IN (captain_id, parent_thread_id)), ?3), ?4, ?5)`,
 		Args: []any{r.ID, r.ThreadID, r.TargetID, string(r.Payload), nowUTC().UnixNano()},
-	}})
+	}))
 	return err
 }
 
