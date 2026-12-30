@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -386,59 +385,29 @@ func selectedIssueIDs(visible []protocol.Issue, sel *ui.Set[string]) []string {
 }
 
 func renderIssuesBulkBar(st *state.AppState, is *issuesPageState, states *ui.Memo[[]protocol.IssueState], selectedIDs *ui.Memo[[]string], pal *ui.Memo[theme.Palette]) {
+	// keep leaves only the issues selected that a change skipped.
+	keep := func(ids []string) {
+		is.Selected.Clear()
+		for _, id := range ids {
+			is.Selected.Add(id)
+		}
+	}
 	bulkBar("issues-bulk-bar", "iss-bulk-clear", func() int { return len(selectedIDs.Get()) }, func() { is.Selected.Clear() }, func() {
 		statusBtn := subtleActionButton("iss-bulk-status", "circle.inset.filled", "Set Status", false, nil)
 		statusBtn.PopoverMenuButton(func(m *ui.Menu) {
 			for _, s := range states.Peek() {
-				sid := s.ID
-				sname := s.Name
-				m.Item(sname).OnClick(func() {
-					ids := selectedIDs.Peek()
-					for _, id := range ids {
-						moveIssueToState(st, id, sid, sname)
-					}
-					is.Selected.Clear()
-				})
+				m.Item(s.Name).OnClick(func() { keep(st.MoveIssues(selectedIDs.Peek(), s.ID)) })
 			}
 		}, ui.PopoverMenuButtonOptions{Placement: ui.Placement{Align: style.End}})
 
 		prioBtn := subtleActionButton("iss-bulk-prio", "exclamationmark.triangle", "Set Priority", false, nil)
 		prioBtn.PopoverMenuButton(func(m *ui.Menu) {
 			for _, pr := range state.IssuePriorities {
-				pv := pr
-				m.Item(state.IssuePriorityLabel(pv)).OnClick(func() {
-					ids := selectedIDs.Peek()
-					for _, id := range ids {
-						setIssuePriority(st, id, pv)
-					}
-					is.Selected.Clear()
-					st.Touch(state.DomainData)
-					st.PushToast(state.ToastInfo, "Priority updated", fmt.Sprintf("Updated %d issue(s)", len(ids)))
-				})
+				m.Item(state.IssuePriorityLabel(pr)).OnClick(func() { keep(st.SetIssuesPriority(selectedIDs.Peek(), pr)) })
 			}
 		}, ui.PopoverMenuButtonOptions{Placement: ui.Placement{Align: style.End}})
 
-		subtleActionButton("iss-bulk-archive", "tray.full", "Archive", false, func() {
-			var canceledState *protocol.IssueState
-			curStates := states.Peek()
-			for i := range curStates {
-				if curStates[i].Category == protocol.IssueCategoryCanceled {
-					canceledState = &curStates[i]
-					break
-				}
-			}
-			if canceledState == nil {
-				// Archiving moves to that state. Deleting instead would lose them.
-				st.PushToast(state.ToastWarning, "Nothing to archive to", "The workflow has no Canceled state. Add one in Settings > Issue states.")
-				return
-			}
-			toArchive := append([]string(nil), selectedIDs.Peek()...)
-			for _, id := range toArchive {
-				moveIssueToState(st, id, canceledState.ID, canceledState.Name)
-			}
-			is.Selected.Clear()
-			st.PushToast(state.ToastInfo, "Archived issues", fmt.Sprintf("Updated %d issue(s)", len(toArchive)))
-		})
+		subtleActionButton("iss-bulk-archive", "tray.full", "Archive", false, func() { keep(st.ArchiveIssues(selectedIDs.Peek())) })
 
 		subtleActionButton("iss-bulk-delete", "trash", "Delete", true, func() {
 			toDelete := append([]string(nil), selectedIDs.Peek()...)
@@ -694,11 +663,9 @@ func issueLabelChips(st *state.AppState, ids []string) {
 	fallback := ui.Untrack(theme.Current).Info
 	var names []string
 	var hues []style.Color
-	for _, lid := range ids {
-		if lb, ok := findIssueLabel(st.IssueLabels, lid); ok {
-			names = append(names, lb.Name)
-			hues = append(hues, parseColorOr(lb.Color, fallback))
-		}
+	for _, lb := range st.IssueLabelsOf(ids) {
+		names = append(names, lb.Name)
+		hues = append(hues, parseColorOr(lb.Color, fallback))
 	}
 	dotChips(names, hues)
 }
@@ -774,7 +741,7 @@ func renderIssuesBoard(st *state.AppState, is *issuesPageState, states *ui.Memo[
 					}).
 					OnDrop(func(dropped dragIssueCard, _ ui.Point) {
 						dragOver.Set(false)
-						moveIssueToState(st, dropped.IssueID, stDef.ID, stDef.Name)
+						st.MoveIssues([]string{dropped.IssueID}, stDef.ID)
 					})
 
 				// A light top wash tints each lane using the workflow state's color.
@@ -891,47 +858,17 @@ func renderKanbanCard(st *state.AppState, is *issuesPageState, iss protocol.Issu
 	})
 }
 
-func moveIssueToState(st *state.AppState, issueID, targetStateID, targetStateName string) {
-	if st.MoveIssue(issueID, targetStateID) {
-		if iss := st.FindIssue(issueID); iss != nil && iss.StateID == targetStateID {
-			st.PushToast(state.ToastInfo, "Issue moved", fmt.Sprintf("%s moved to %s", iss.Code, targetStateName))
-		}
-	}
-}
-
-func setIssuePriority(st *state.AppState, id string, priority protocol.IssuePriority) {
-	st.ChangeIssue(id, func(cur *protocol.Issue) {
-		cur.Priority, cur.UpdatedAt = priority, time.Now()
-	}, func(cur *protocol.Issue, tried, was protocol.Issue) {
-		back(&cur.Priority, tried.Priority, was.Priority)
-	}, protocol.MethodIssueUpdate, protocol.IssueUpdateParams{ID: id, Priority: &priority})
-}
-
-func toggleIssueLabel(st *state.AppState, id, labelID string) {
-	i := slices.IndexFunc(st.Issues, func(x protocol.Issue) bool { return x.ID == id })
-	if i < 0 {
-		return
-	}
-	had := slices.Contains(st.Issues[i].LabelIDs, labelID)
-	with := func(labels []string, on bool) []string {
-		out := slices.DeleteFunc(append([]string{}, labels...), func(x string) bool { return x == labelID })
-		if on {
-			out = append(out, labelID)
-		}
-		return out
-	}
-	labels := with(st.Issues[i].LabelIDs, !had)
-	st.ChangeIssue(id, func(cur *protocol.Issue) {
-		cur.LabelIDs = labels
-	}, func(cur *protocol.Issue, _, _ protocol.Issue) {
-		cur.LabelIDs = with(cur.LabelIDs, had)
-	}, protocol.MethodIssueUpdate, protocol.IssueUpdateParams{ID: id, LabelIDs: labels})
-}
-
 func (p *Pages) renderIssueDetailPanel(st *state.AppState, id string, states *ui.Memo[[]protocol.IssueState], pal *ui.Memo[theme.Palette]) {
 	is := &p.Issues
 	ensureIssuesMaps(is)
 	findIssue := func() *protocol.Issue { return st.FindIssue(id) }
+	// A menu is off until the hub has answered to its last choice.
+	changing := func(field state.IssueField) func() bool {
+		return func() bool {
+			st.Track(state.DomainData)
+			return st.IssueChanging(id, field)
+		}
+	}
 	iss := findIssue()
 	if iss == nil {
 		return
@@ -955,7 +892,7 @@ func (p *Pages) renderIssueDetailPanel(st *state.AppState, id string, states *ui
 						if cur == nil {
 							return
 						}
-						st.Navigate(state.Route{Kind: state.RouteNew, Query: cur.Code + ": " + cur.Title})
+						st.Navigate(state.Route{Kind: state.RouteNew, Query: state.IssuePrompt(cur)})
 					})
 					theme.Button("iss-det-close", theme.ButtonSpec{Variant: theme.ButtonGhost, Icon: "xmark", Tooltip: "Close panel"}).OnClick(func() {
 						is.SelectedIssueID.Set("")
@@ -997,10 +934,10 @@ func (p *Pages) renderIssueDetailPanel(st *state.AppState, id string, states *ui
 									sid := s.ID
 									sname := s.Name
 									m.Item(sname).Radio(curState == sid).OnClick(func() {
-										moveIssueToState(st, id, sid, sname)
+										st.MoveIssues([]string{id}, sid)
 									})
 								}
-							}, pal)
+							}, pal).Disabled(changing(state.IssueStateField))
 						})
 
 						propRow("Priority", func() {
@@ -1019,10 +956,10 @@ func (p *Pages) renderIssueDetailPanel(st *state.AppState, id string, states *ui
 								for _, pr := range state.IssuePriorities {
 									pv := pr
 									m.Item(state.IssuePriorityLabel(pv)).Radio(curPrio == pv).OnClick(func() {
-										setIssuePriority(st, id, pv)
+										st.SetIssuePriority(id, pv)
 									})
 								}
-							}, pal)
+							}, pal).Disabled(changing(state.IssuePriorityField))
 						})
 
 						propRow("Labels", func() {
@@ -1039,10 +976,10 @@ func (p *Pages) renderIssueDetailPanel(st *state.AppState, id string, states *ui
 											lid := lb.ID
 											has := cur != nil && slices.Contains(cur.LabelIDs, lid)
 											m.Item(lb.Name).Checked(has).OnClick(func() {
-												toggleIssueLabel(st, id, lid)
+												st.ToggleIssueLabel(id, lid)
 											})
 										}
-									}, func() string { return "" }, pal)
+									}, func() string { return "" }, pal).Disabled(changing(state.IssueLabelsField))
 								}
 							})
 						})
@@ -1068,34 +1005,34 @@ func (p *Pages) renderIssueDetailPanel(st *state.AppState, id string, states *ui
 
 					// Description (Markdown viewer + inline editor)
 					detailSection("iss-desc-card", "Description", -1, func() {
-						ui.Show(is.Drafts(id).Editing.Get, func() {
+						ui.Show(is.Drafts(st, id).Editing.Get, func() {
 							ui.Row().Style(style.Gap(theme.Space6)).Children(func() {
 								subtleActionButton("iss-desc-cancel", "", "Cancel", false, func() {
-									is.Drafts(id).Editing.Set(false)
+									is.Drafts(st, id).Editing.Set(false)
 								})
 								primaryActionButton("iss-desc-save", "checkmark", "Save", func() {
-									desc := is.Drafts(id).Desc.Peek()
-									is.Drafts(id).Editing.Set(false)
+									desc := is.Drafts(st, id).Desc.Peek()
+									is.Drafts(st, id).Editing.Set(false)
 									st.ChangeIssue(id, func(cur *protocol.Issue) {
-										cur.Description, cur.UpdatedAt = desc, time.Now()
+										cur.Description = desc
 									}, func(cur *protocol.Issue, tried, was protocol.Issue) {
 										back(&cur.Description, tried.Description, was.Description)
 										// What was written stays, to be saved again.
-										is.Drafts(id).Editing.Set(true)
+										is.Drafts(st, id).Editing.Set(true)
 									}, protocol.MethodIssueUpdate, protocol.IssueUpdateParams{ID: id, Description: &desc})
 								})
 							})
 						}, func() {
 							ghostActionButton("iss-desc-edit", "square.and.pencil", "Edit", func() {
 								if cur := findIssue(); cur != nil {
-									is.Drafts(id).Desc.Set(cur.Description)
+									is.Drafts(st, id).Desc.Set(cur.Description)
 								}
-								is.Drafts(id).Editing.Set(true)
+								is.Drafts(st, id).Editing.Set(true)
 							})
 						})
 					}, func() {
-						ui.Show(is.Drafts(id).Editing.Get, func() {
-							ui.TextArea(is.Drafts(id).Desc).
+						ui.Show(is.Drafts(st, id).Editing.Get, func() {
+							ui.TextArea(is.Drafts(st, id).Desc).
 								Placeholder("Write issue description in Markdown...").
 								Key("iss-desc-input").
 								Style(style.Width(style.Fill), style.Height(120))
@@ -1289,14 +1226,14 @@ func (p *Pages) renderIssueDetailPanel(st *state.AppState, id string, states *ui
 								})
 							}
 						})
-						ui.TextArea(is.Drafts(id).Comment).
+						ui.TextArea(is.Drafts(st, id).Comment).
 							Placeholder("Add a comment...").
 							Key("iss-cm-draft").
 							Style(style.Width(style.Fill), style.Height(64))
 						ui.Row().Style(style.Width(style.Fill), style.Justify(style.End)).Children(func() {
 							primaryActionButton("iss-cm-post", "checkmark", "Comment", func() {
 								is.Post(st, id)
-							}).Disabled(func() bool { return is.Posting(id) })
+							}).Disabled(func() bool { return is.Posting(st, id) })
 						})
 					})
 				})
@@ -1382,7 +1319,7 @@ func renderNewIssueModal(st *state.AppState, is *issuesPageState, states *ui.Mem
 					Assignee:    strings.TrimSpace(is.NewAssignee.Peek()),
 				}
 				var created protocol.Issue
-				call, epoch := state.PinCall(st.Backend), st.HubEpoch()
+				call, epoch := st.PinHub().Call, st.HubEpoch()
 				is.sending.Run(st, "create", func(ctx context.Context) (err error) {
 					created, err = state.CreateIssue(ctx, call, params)
 					return err
@@ -1431,15 +1368,6 @@ func labelNameByID(labels []protocol.IssueLabel, id string) string {
 		}
 	}
 	return id
-}
-
-func findIssueLabel(labels []protocol.IssueLabel, id string) (protocol.IssueLabel, bool) {
-	for _, lb := range labels {
-		if lb.ID == id {
-			return lb, true
-		}
-	}
-	return protocol.IssueLabel{}, false
 }
 
 func parseColorOr(hex string, fallback style.Color) style.Color {

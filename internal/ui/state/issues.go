@@ -146,10 +146,6 @@ func MatchesQuery(query string, fields ...string) bool {
 // When the hub refuses, a toast says why and undo takes back what still
 // stands as tried.
 func (s *AppState) ChangeIssue(id string, change func(*protocol.Issue), undo func(cur *protocol.Issue, tried, was protocol.Issue), method string, params any) {
-	s.changeIssue(id, change, undo, method, params, func() {})
-}
-
-func (s *AppState) changeIssue(id string, change func(*protocol.Issue), undo func(cur *protocol.Issue, tried, was protocol.Issue), method string, params any, answered func()) {
 	cur := s.FindIssue(id)
 	if cur == nil {
 		return
@@ -158,55 +154,31 @@ func (s *AppState) changeIssue(id string, change func(*protocol.Issue), undo fun
 	change(cur)
 	tried := *cur
 	s.Touch(DomainData)
+	s.askIssueChange(was.Code, method, params, func(_ protocol.Issue, err error) {
+		if cur := s.FindIssue(id); err != nil && cur != nil {
+			undo(cur, tried, was)
+		}
+	})
+}
+
+// askIssueChange has the hub on screen change an issue. done gets the issue as
+// the hub has it then, unless another hub is on screen by that time.
+func (s *AppState) askIssueChange(code, method string, params any, done func(got protocol.Issue, err error)) {
 	if s.Backend == nil {
 		return
 	}
-	call, epoch := PinCall(s.Backend), s.HubEpoch()
-	s.runAsync(issueTimeout, func(ctx context.Context) error {
-		return call(ctx, method, params, nil)
+	hub, run := s.OnHub(s.runAsync)
+	var got protocol.Issue
+	run(issueTimeout, func(ctx context.Context) error {
+		return hub.Call(ctx, method, params, &got)
 	}, func(err error) {
-		if epoch != s.HubEpoch() {
-			return
-		}
-		answered()
-		if err == nil {
-			return
-		}
-		if cur := s.FindIssue(id); cur != nil {
-			undo(cur, tried, was)
-			s.Touch(DomainData)
-		}
-		s.PushToast(ToastError, cmp.Or(was.Code, "Issue")+" was not changed", err.Error())
-	})
-}
-
-// MoveIssue gives an issue another state. It does nothing, and returns false,
-// if the issue has it, or while the hub has not answered to the last move: the
-// state to go back to is not known then.
-func (s *AppState) MoveIssue(id, stateID string) bool {
-	iss := s.FindIssue(id)
-	if iss == nil || iss.StateID == stateID || s.issueMoves[id] {
-		return false
-	}
-	if s.Backend != nil {
-		if s.issueMoves == nil {
-			s.issueMoves = make(map[string]bool)
-		}
-		s.issueMoves[id] = true
-	}
-	s.changeIssue(id, func(cur *protocol.Issue) {
-		cur.StateID, cur.UpdatedAt = stateID, time.Now()
-	}, func(cur *protocol.Issue, tried, was protocol.Issue) {
-		Back(&cur.StateID, tried.StateID, was.StateID)
-	}, protocol.MethodIssueMove, protocol.IssueMoveParams{ID: id, StateID: stateID}, func() {
-		delete(s.issueMoves, id)
+		done(got, err)
 		s.Touch(DomainData)
+		if err != nil {
+			s.PushToast(ToastError, cmp.Or(code, "Issue")+" was not changed", err.Error())
+		}
 	})
-	return true
 }
-
-// IssueMoving reports whether the hub has yet to answer to a MoveIssue.
-func (s *AppState) IssueMoving(id string) bool { return s.issueMoves[id] }
 
 // CreateIssue has the hub make an issue. Show it with ShowIssue.
 func CreateIssue(ctx context.Context, call func(context.Context, string, any, any) error, p protocol.IssueCreateParams) (protocol.Issue, error) {
@@ -223,6 +195,7 @@ func CreateIssue(ctx context.Context, call func(context.Context, string, any, an
 // ShowIssue puts what the hub answered in the list: a new issue first, one
 // that is there already in its place.
 func (s *AppState) ShowIssue(iss protocol.Issue) {
+	s.keepIssueEdits(&iss)
 	if cur := s.FindIssue(iss.ID); cur != nil {
 		*cur = iss
 	} else {
@@ -235,27 +208,30 @@ func (s *AppState) ShowIssue(iss protocol.Issue) {
 type IssueDrafts struct {
 	Editing       *ui.Signal[bool] // The description is open for editing.
 	Desc, Comment *ui.Signal[string]
+	posting       bool // The comment is on its way, also while another hub is on screen.
 }
+
+// issueOnHub names an issue. Two hubs can have the same one.
+type issueOnHub struct{ hub, id string }
 
 // IssueTalk has the comments of the issues that were opened, and what is being
 // written about them.
 type IssueTalk struct {
 	Comments map[string][]protocol.IssueComment // by issue
-	drafts   map[string]*IssueDrafts
+	drafts   map[issueOnHub]*IssueDrafts
 	loading  map[string]bool
 	again    map[string]bool   // changed while they were read
 	problem  map[string]string // why they couldn't be read
-	posting  map[string]bool
 	rev      *ui.Signal[uint64]
 }
 
 func (t *IssueTalk) ensure() {
 	if t.rev == nil {
 		t.Comments, t.loading, t.again = make(map[string][]protocol.IssueComment), make(map[string]bool), make(map[string]bool)
-		t.problem, t.posting, t.rev = make(map[string]string), make(map[string]bool), ui.NewSignal(uint64(0))
+		t.problem, t.rev = make(map[string]string), ui.NewSignal(uint64(0))
 	}
 	if t.drafts == nil {
-		t.drafts = make(map[string]*IssueDrafts)
+		t.drafts = make(map[issueOnHub]*IssueDrafts)
 	}
 }
 
@@ -264,13 +240,14 @@ func (t *IssueTalk) touch() { t.rev.Set(t.rev.Peek() + 1) }
 // OnlyDrafts returns the talk without the comments, for another hub.
 func (t *IssueTalk) OnlyDrafts() IssueTalk { return IssueTalk{drafts: t.drafts} }
 
-// Drafts returns what is being written about the issue id.
-func (t *IssueTalk) Drafts(id string) *IssueDrafts {
+// Drafts returns what is being written about the issue id of the hub on screen.
+func (t *IssueTalk) Drafts(s *AppState, id string) *IssueDrafts {
 	t.ensure()
-	d := t.drafts[id]
+	key := issueOnHub{s.ActiveHub.ID, id}
+	d := t.drafts[key]
 	if d == nil {
 		d = &IssueDrafts{Editing: ui.NewSignal(false), Desc: ui.NewSignal(""), Comment: ui.NewSignal("")}
-		t.drafts[id] = d
+		t.drafts[key] = d
 	}
 	return d
 }
@@ -278,12 +255,12 @@ func (t *IssueTalk) Drafts(id string) *IssueDrafts {
 // Unsaved names the issues whose description or comment is half written.
 func (t *IssueTalk) Unsaved(s *AppState) []string {
 	var out []string
-	for id, d := range t.drafts {
+	for key, d := range t.drafts {
 		if !d.Editing.Peek() && strings.TrimSpace(d.Comment.Peek()) == "" {
 			continue
 		}
 		name := "an issue"
-		if iss := s.FindIssue(id); iss != nil {
+		if iss := s.FindIssue(key.id); iss != nil && key.hub == s.ActiveHub.ID {
 			name = iss.Code + " " + iss.Title
 		}
 		out = append(out, name)
@@ -313,7 +290,7 @@ func (t *IssueTalk) Fetch(s *AppState, id string, changed bool) {
 	}
 	t.loading[id] = true
 	var res protocol.IssueCommentsResult
-	call, epoch, loading := PinCall(s.Backend), s.HubEpoch(), t.loading
+	call, epoch, loading := s.PinHub().Call, s.HubEpoch(), t.loading
 	s.runAsync(issueTimeout, func(ctx context.Context) error {
 		return call(ctx, protocol.MethodIssueComments, protocol.IDParams{ID: id}, &res)
 	}, func(err error) {
@@ -337,25 +314,25 @@ func (t *IssueTalk) Fetch(s *AppState, id string, changed bool) {
 
 // Posting reports whether a comment on the issue id is on its way. It is
 // reactive.
-func (t *IssueTalk) Posting(id string) bool {
+func (t *IssueTalk) Posting(s *AppState, id string) bool {
 	t.ensure()
 	_ = t.rev.Get()
-	return t.posting[id]
+	return t.Drafts(s, id).posting
 }
 
 // Post sends the comment written about the issue id. The draft goes once the
 // hub has it, and stays if it is refused.
 func (t *IssueTalk) Post(s *AppState, id string) {
-	draft := t.Drafts(id).Comment
+	d := t.Drafts(s, id)
+	draft := d.Comment
 	body := strings.TrimSpace(draft.Peek())
-	if body == "" || t.posting[id] || s.Backend == nil {
+	if body == "" || d.posting || s.Backend == nil {
 		return
 	}
-	posting := t.posting
-	posting[id] = true
+	d.posting = true
 	t.touch()
 	var made protocol.IssueComment
-	call, epoch := PinCall(s.Backend), s.HubEpoch()
+	call, epoch := s.PinHub().Call, s.HubEpoch()
 	p := protocol.IssueAddCommentParams{IssueID: id, Author: cmp.Or(s.Preferences.UserName, "local"), Body: body}
 	s.runAsync(issueTimeout, func(ctx context.Context) error {
 		if err := call(ctx, protocol.MethodIssueAddComment, p, &made); err != nil {
@@ -366,7 +343,9 @@ func (t *IssueTalk) Post(s *AppState, id string) {
 		}
 		return nil
 	}, func(err error) {
-		delete(posting, id)
+		d.posting = false
+		t.ensure()
+		t.touch() // Also for another hub: this one may be back on screen.
 		if err == nil && strings.TrimSpace(draft.Peek()) == body {
 			draft.Set("")
 		}
