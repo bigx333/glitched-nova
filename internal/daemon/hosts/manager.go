@@ -716,7 +716,7 @@ func (m *Manager) TestHost(ctx context.Context, params protocol.HostTestParams) 
 	}
 
 	// Step 1: Unauthenticated /healthz + hostId identity verification BEFORE sending any bearer token!
-	health, latencyMs, err := m.verifyRemoteIdentity(probeCtx, m.loginClient(false), host, protocol.BootstrapConfig{HTTPURL: httpURL, Token: token, TokenHeader: tokenHeader, ExtraHeaders: extraHeaders})
+	health, latencyMs, err := m.verifyRemoteIdentity(probeCtx, m.httpClient, host, protocol.BootstrapConfig{HTTPURL: httpURL, Token: token, TokenHeader: tokenHeader, ExtraHeaders: extraHeaders})
 	if err != nil {
 		return protocol.HostTestResult{
 			OK:        false,
@@ -750,7 +750,7 @@ func (m *Manager) TestHost(ctx context.Context, params protocol.HostTestParams) 
 	}
 	probeClient, err := client.New(client.Options{
 		StaticConfig: &cfg,
-		HTTPClient:   m.loginClient(false),
+		HTTPClient:   m.httpClient,
 		DialTimeout:  m.probeTimeout,
 		TokenHeader:  tokenHeader,
 		ExtraHeaders: extraHeaders,
@@ -946,7 +946,7 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 	}
 
 	// 3. Verify /healthz identity BEFORE sending bearer tokens!
-	health, latencyMs, herr := m.verifyRemoteIdentity(ctx, m.loginClient(false), host, protocol.BootstrapConfig{HTTPURL: httpURL, Token: token, TokenHeader: tokenHeader, ExtraHeaders: extraHeaders})
+	health, latencyMs, herr := m.verifyRemoteIdentity(ctx, m.httpClient, host, protocol.BootstrapConfig{HTTPURL: httpURL, Token: token, TokenHeader: tokenHeader, ExtraHeaders: extraHeaders})
 	if herr != nil {
 		return cleanupOnFailure(herr)
 	}
@@ -999,7 +999,7 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 			}
 			return cfg, err
 		},
-		HTTPClient: m.loginClient(false),
+		HTTPClient: m.httpClient,
 		OnStateChange: func(st client.State) {
 			var mapped protocol.HostStatus
 			switch st {
@@ -1186,7 +1186,7 @@ func (m *Manager) verifyRoute(ctx context.Context, pc *peerConn, host protocol.H
 		return errMoved
 	}
 	if pc == nil || sameRoute(*cfg, pc.first) {
-		_, _, err := m.verifyRemoteIdentity(ctx, m.loginClient(false), host, *cfg)
+		_, _, err := m.verifyRemoteIdentity(ctx, m.httpClient, host, *cfg)
 		return err
 	}
 	web, err := parseAddress(cfg.HTTPURL)
@@ -1199,7 +1199,7 @@ func (m *Manager) verifyRoute(ctx context.Context, pc *peerConn, host protocol.H
 	}
 	ask := func(at *address) error {
 		cfg.HTTPURL = at.url("http", "")
-		asker := m.loginClient(true)
+		asker := m.samePathClient()
 		follow := asker.CheckRedirect
 		asker.CheckRedirect = func(req *http.Request, via []*http.Request) error {
 			to := addressOf(req.URL)
@@ -1544,7 +1544,7 @@ func (m *Manager) ProbeHostHealth(ctx context.Context, hostID string) (protocol.
 		return protocol.HealthStatus{}, err
 	}
 
-	health, latencyMs, err := probeHealthzWithHeaders(probeCtx, m.loginClient(false), cfg.HTTPURL, host.TLSRequired, edgeHeaders(host, cfg))
+	health, latencyMs, err := probeHealthzWithHeaders(probeCtx, m.httpClient, cfg.HTTPURL, host.TLSRequired, edgeHeaders(host, cfg))
 	if err != nil {
 		return protocol.HealthStatus{}, err
 	}
@@ -2587,19 +2587,16 @@ func (a address) url(scheme, suffix string) string {
 	return u
 }
 
-// loginClient is for requests with a machine's login, and for the question who
-// it is. It follows a redirect only at the same server, or with samePath only
-// from http to https.
-func (m *Manager) loginClient(samePath bool) *http.Client {
+// samePathClient follows a redirect only from http to https at the same server.
+func (m *Manager) samePathClient() *http.Client {
 	cli := client.StayOnHub(m.httpClient)
-	if stay := cli.CheckRedirect; samePath {
-		cli.CheckRedirect = func(req *http.Request, via []*http.Request) error {
-			from, to := addressOf(via[len(via)-1].URL), addressOf(req.URL)
-			if from.path != to.path || from.query != to.query {
-				return errors.New("hosts: the machine redirects to another address")
-			}
-			return stay(req, via)
+	stay := cli.CheckRedirect
+	cli.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		from, to := addressOf(via[len(via)-1].URL), addressOf(req.URL)
+		if from.path != to.path || from.query != to.query {
+			return errors.New("hosts: the machine redirects to another address")
 		}
+		return stay(req, via)
 	}
 	return cli
 }

@@ -6,21 +6,21 @@ import (
 	"testing"
 )
 
-func TestLoginClientStaysAtItsServer(t *testing.T) {
+func TestSamePathClient(t *testing.T) {
 	for _, tc := range []struct {
-		hops             []string
-		login, sameRoute bool // whether each client follows the last hop
+		hops []string
+		want bool // whether it follows the last hop
 	}{
-		{[]string{"http://box/a", "http://box/b"}, true, false},
-		{[]string{"http://box/a?to=b", "http://box/a?to=c"}, true, false},
-		{[]string{"http://box/a", "https://BOX/a"}, true, true},
-		{[]string{"http://box/a", "https://box:443/a"}, true, true},
-		{[]string{"https://box:443/a", "https://box/a"}, true, true},
-		{[]string{"http://box:8080/a", "https://box:8080/a"}, false, false},
-		{[]string{"http://box:8080/a", "https://box/a"}, false, false},
-		{[]string{"http://box/a", "https://box/a", "http://box/a"}, false, false},
-		{[]string{"http://box/a", "http://box:443/a"}, false, false},
-		{[]string{"https://box/a", "https://files.box/a"}, false, false},
+		{[]string{"http://box/a", "http://box/b"}, false},
+		{[]string{"http://box/a?to=b", "http://box/a?to=c"}, false},
+		{[]string{"http://box/a", "https://BOX/a"}, true},
+		{[]string{"http://box/a", "https://box:443/a"}, true},
+		{[]string{"https://box:443/a", "https://box/a"}, true},
+		{[]string{"http://box:8080/a", "https://box:8080/a"}, false},
+		{[]string{"http://box:8080/a", "https://box/a"}, false},
+		{[]string{"http://box/a", "https://box/a", "http://box/a"}, false},
+		{[]string{"http://box/a", "http://box:443/a"}, false},
+		{[]string{"https://box/a", "https://files.box/a"}, false},
 	} {
 		var via []*http.Request
 		for _, hop := range tc.hops {
@@ -32,10 +32,8 @@ func TestLoginClientStaysAtItsServer(t *testing.T) {
 		}
 		m := &Manager{httpClient: &http.Client{}}
 		last := len(via) - 1
-		for samePath, want := range map[bool]bool{false: tc.login, true: tc.sameRoute} {
-			if err := m.loginClient(samePath).CheckRedirect(via[last], via[:last]); (err == nil) != want {
-				t.Errorf("%v, same path only %t: %v", tc.hops, samePath, err)
-			}
+		if err := m.samePathClient().CheckRedirect(via[last], via[:last]); (err == nil) != tc.want {
+			t.Errorf("%v: %v", tc.hops, err)
 		}
 	}
 }
