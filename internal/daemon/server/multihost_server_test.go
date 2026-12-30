@@ -260,15 +260,25 @@ func (m *mockSandboxAdapter) Delete(_ context.Context, _ map[string]string, id s
 	return nil
 }
 
-func (m *mockSandboxAdapter) Exec(_ context.Context, _ map[string]string, id string, params protocol.SandboxExecParams) (protocol.SandboxExecResult, error) {
+func (m *mockSandboxAdapter) Exec(ctx context.Context, _ map[string]string, id string, params protocol.SandboxExecParams) (protocol.SandboxExecResult, error) {
 	m.execCalls.Add(1)
 	m.mu.Lock()
 	_, ok := m.sandboxes[id]
+	target := m.targetForSandboxLocked(id)
 	m.mu.Unlock()
 	if !ok {
 		return protocol.SandboxExecResult{}, sandbox.ErrSandboxNotFound
 	}
-	if params.Env[lifecycle.EnvRemoteToken] != "" {
+	if token := params.Env[lifecycle.EnvRemoteToken]; token != "" {
+		if target != nil { // It takes the token from now on, as a novad that was started with it.
+			if _, known, err := target.Store().ValidateRemoteToken(ctx, token); err != nil {
+				return protocol.SandboxExecResult{}, err
+			} else if !known {
+				if _, err := target.Store().CreateRemoteToken(ctx, "bootstrap", token, protocol.ScopeFull); err != nil {
+					return protocol.SandboxExecResult{}, err
+				}
+			}
+		}
 		return protocol.SandboxExecResult{Stdout: "nova-token-staged\n"}, nil // as the command that writes it
 	}
 	if strings.Contains(params.Command, ".result") {

@@ -13,6 +13,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"glitched-nova/internal/daemon/lifecycle"
 	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/daemon/sandbox"
 	"glitched-nova/internal/daemon/server"
@@ -51,9 +52,14 @@ func (b *boatStub) Get(context.Context, map[string]string, string) (protocol.San
 	return b.instance(""), nil
 }
 func (b *boatStub) Delete(context.Context, map[string]string, string) error { return nil }
-func (b *boatStub) Exec(_ context.Context, _ map[string]string, _ string, p protocol.SandboxExecParams) (protocol.SandboxExecResult, error) {
+func (b *boatStub) Exec(ctx context.Context, _ map[string]string, _ string, p protocol.SandboxExecParams) (protocol.SandboxExecResult, error) {
 	if strings.Contains(p.Command, ".result") {
 		return protocol.SandboxExecResult{Stdout: "replaced"}, nil
+	}
+	if token := p.Env[lifecycle.EnvRemoteToken]; token != "" {
+		if _, err := b.vm.Store().CreateRemoteToken(ctx, "bootstrap", token, protocol.ScopeFull); err != nil {
+			return protocol.SandboxExecResult{}, err
+		}
 	}
 	return protocol.SandboxExecResult{Stdout: "nova-token-staged"}, nil // confirms the token's write
 }

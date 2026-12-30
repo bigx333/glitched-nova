@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -15,6 +16,7 @@ import (
 
 	"glitched-nova/internal/client"
 	"glitched-nova/internal/daemon/captaintest"
+	"glitched-nova/internal/daemon/lifecycle"
 	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/daemon/sandbox"
 	"glitched-nova/internal/daemon/server"
@@ -34,7 +36,7 @@ type sandboxVM struct {
 	info vmInfo
 
 	cmd   *exec.Cmd
-	stdin io.Closer
+	stdin io.WriteCloser
 }
 
 // vmInfo is what the daemon process tells the test that started it.
@@ -166,7 +168,12 @@ func TestSandboxVMProcess(t *testing.T) {
 	}
 	// The test kills this process. If the test itself dies, its end of the pipe
 	// closes, and the daemon must not stay behind.
-	_, _ = io.Copy(io.Discard, os.Stdin)
+	// Each line until then is a token to take, as if a bootstrap had started it.
+	for lines := bufio.NewScanner(os.Stdin); lines.Scan(); {
+		if _, err := srv.Store().CreateRemoteToken(context.Background(), "bootstrap", lines.Text(), protocol.ScopeFull); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+		}
+	}
 	os.Exit(0)
 }
 
@@ -186,6 +193,15 @@ func (p *vmProvider) Create(ctx context.Context, creds map[string]string, params
 	defer p.mu.Unlock()
 	p.sandboxes[inst.ID] = inst
 	return inst, nil
+}
+
+func (p *vmProvider) Exec(ctx context.Context, creds map[string]string, id string, params protocol.SandboxExecParams) (protocol.SandboxExecResult, error) {
+	if token := params.Env[lifecycle.EnvRemoteToken]; token != "" {
+		if _, err := fmt.Fprintln(p.vm.stdin, token); err != nil {
+			return protocol.SandboxExecResult{}, err
+		}
+	}
+	return p.mockSandboxAdapter.Exec(ctx, creds, id, params)
 }
 
 func (p *vmProvider) Endpoint(ctx context.Context, creds map[string]string, id string, _ int) (sandbox.EndpointInfo, error) {
