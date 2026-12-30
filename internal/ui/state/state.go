@@ -294,7 +294,7 @@ type AppState struct {
 	// settingPicks has the unanswered changes per thread (see
 	// ChangeThreadSettings).
 	settingPicks map[string]*settingPicks
-	issueEdits   map[string]*issueEdits // by issue
+	issueEdits   map[issueOnHub]*issueEdits
 
 	// todoEdits has the unanswered changes of to-dos per thread and todoErrors
 	// why the last one failed (see ChangeThreadTodo).
@@ -433,7 +433,7 @@ type AppState struct {
 	CustomThemes            []protocol.CustomTheme
 	Preferences             protocol.AppPreferences
 	prefsSaveMu             sync.Mutex
-	pendingPrefs            *prefsSave
+	pendingPrefs            []*prefsSave
 	prefsSeq                atomic.Uint64            // saves begun and ended
 	hubPrefs                *protocol.AppPreferences // what the hub has, as far as known
 	prefsSaving             bool

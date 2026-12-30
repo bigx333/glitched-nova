@@ -643,7 +643,7 @@ func TestServer_BackgroundCLIUpdateCheckerBroadcastsNeverAutoUpdates(t *testing.
 		CLILookup:                  lookup,
 		CLIHomeDir:                 home,
 		CLIUpdateCheckInitialDelay: 120 * time.Millisecond,
-		CLIUpdateCheckInterval:     5 * time.Second,
+		CLIUpdateCheckInterval:     500 * time.Millisecond, // The first check can be over before the test listens.
 		CLIRunUpdate: func(ctx context.Context, command, env []string) (string, error) {
 			runnerCalls.Add(1)
 			return "", nil
