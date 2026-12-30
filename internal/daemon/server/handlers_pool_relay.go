@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"time"
@@ -62,6 +63,11 @@ func (s *Server) servePoolRelayOnce(ctx context.Context, hostID string, cli *cli
 	s.issueTakeovers.Store(hostID, &issueTakeover{}) // before it can ask for issues
 	return s.pool.ServeRelay(ctx, accountpool.RelayConn(ctx, ws), hostID, func() {
 		go s.greetIssuesOf(ctx, hostID)
+		s.goCleanup(func() { // The machine is online: also try what failed before.
+			if err := s.markWaiting(s.bgCtx, hostID, "", ""); err != nil {
+				slog.Error("messages waiting for a machine", "host", hostID, "err", err)
+			}
+		})
 		attached()
 	})
 }

@@ -149,3 +149,12 @@ func (s *Server) ForgetThreadOf(ctx context.Context, hostID, id string) error {
 func (s *Server) NoCaptainOn(ctx context.Context, hostID, captainID string) error {
 	return s.noCaptainOn(ctx, hostID, captainID)
 }
+
+// SetWaitingPauses sets the pauses between the tries to deliver what waits for
+// a machine. It must come before the first message.
+func (s *Server) SetWaitingPauses(pauses ...time.Duration) {
+	s.waiting.pauses = append([]time.Duration{}, pauses...)
+}
+
+// WithoutURLSecrets is for the log.
+var WithoutURLSecrets = withoutURLSecrets
