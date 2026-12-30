@@ -189,7 +189,7 @@ func renderIssuePickSheet(st *state.AppState, is *issuesUI, picked *ui.Memo[[]st
 							row("archive", "Archive", tile("", archiveSVG), func() { p.keep(st.ArchiveIssues(ids)) })
 							row("delete", "Delete", tile("xmark", nil), func() {
 								p.sheet.Set(false)
-								st.AskDeleteIssues(ids, p.stop)
+								st.AskDeleteIssues(picked.Peek, p.stop)
 							})
 						}
 					})

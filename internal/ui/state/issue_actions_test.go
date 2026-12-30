@@ -242,6 +242,30 @@ func TestUnansweredChangeOutlivesAHubSwitch(t *testing.T) {
 	}
 }
 
+// What the hub refuses isn't taken back after a look at another hub: the same
+// text may have been saved since.
+func TestRefusedDescriptionAfterAHubSwitch(t *testing.T) {
+	st := NewAppState(&labelHub{fail: errors.New("no")})
+	answers := make(chan func(), 1)
+	st.asyncDispatch = func(f func()) { answers <- f }
+	show := func(hub, desc string) {
+		st.ResetForHubSwitch()
+		st.ActiveHub = HubProfileView{ID: hub}
+		st.SetIssues([]protocol.Issue{{ID: "i", Description: desc}})
+	}
+	show("A", "old")
+	undone := false
+	st.ChangeIssue("i", func(cur *protocol.Issue) { cur.Description = "new" }, func(cur *protocol.Issue, _, was protocol.Issue) {
+		undone, cur.Description = true, was.Description
+	}, protocol.MethodIssueUpdate, protocol.IssueUpdateParams{ID: "i"})
+	show("B", "")
+	show("A", "new")
+	(<-answers)()
+	if undone || st.Issues[0].Description != "new" {
+		t.Errorf("undone %v, the description is %q", undone, st.Issues[0].Description)
+	}
+}
+
 // A tap is for the hub on screen, also when the app has another one before the
 // call is made.
 func TestIssueChangesGoToTheHubOnScreen(t *testing.T) {

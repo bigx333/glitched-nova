@@ -249,10 +249,12 @@ func (s *AppState) IssueLabelsOf(ids []string) []protocol.IssueLabel {
 // IssuePrompt is what a new thread about an issue begins with.
 func IssuePrompt(iss *protocol.Issue) string { return iss.Code + ": " + iss.Title }
 
-// AskDeleteIssues deletes issues once the user agrees, and then runs agreed.
-// Those that the hub doesn't delete stay.
-func (s *AppState) AskDeleteIssues(ids []string, agreed func()) {
-	ids = slices.Clone(ids)
+// AskDeleteIssues deletes the selected issues once the user agrees, and then
+// runs agreed. One that isn't selected any more by then stays, as after a
+// change that takes it out of the filtered list. So do those that the hub
+// doesn't delete.
+func (s *AppState) AskDeleteIssues(selected func() []string, agreed func()) {
+	ids := slices.Clone(selected())
 	if len(ids) == 0 || s.Backend == nil {
 		return
 	}
@@ -268,7 +270,15 @@ func (s *AppState) AskDeleteIssues(ids []string, agreed func()) {
 			if epoch != s.HubEpoch() {
 				return
 			}
+			asked, still := len(ids), selected()
+			ids = slices.DeleteFunc(ids, func(id string) bool { return !slices.Contains(still, id) })
 			agreed()
+			if left := asked - len(ids); left > 0 {
+				s.PushToast(ToastWarning, "Not deleted: "+issueCount(left), "Changed in the meantime and no longer in the list you selected from.")
+			}
+			if len(ids) == 0 {
+				return
+			}
 			var gone []string
 			run(time.Minute, func(ctx context.Context) (problem error) {
 				for _, id := range ids {

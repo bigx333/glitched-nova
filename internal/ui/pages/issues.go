@@ -410,7 +410,7 @@ func renderIssuesBulkBar(st *state.AppState, is *issuesPageState, states *ui.Mem
 		subtleActionButton("iss-bulk-archive", "tray.full", "Archive", false, func() { keep(st.ArchiveIssues(selectedIDs.Peek())) })
 
 		subtleActionButton("iss-bulk-delete", "trash", "Delete", true, func() {
-			st.AskDeleteIssues(selectedIDs.Peek(), func() { is.Selected.Clear() })
+			st.AskDeleteIssues(selectedIDs.Peek, func() { is.Selected.Clear() })
 		})
 	}, pal)
 }

@@ -602,6 +602,42 @@ func TestSkippedIssuesStaySelected(t *testing.T) {
 	}
 }
 
+// An issue that leaves the filtered list while the question is open isn't
+// deleted.
+func TestDeleteLeavesIssuesThatChanged(t *testing.T) {
+	var deleted []string
+	bk := &hookBackend{call: func(method string, params, _ any) error {
+		if method == protocol.MethodIssueDelete {
+			deleted = append(deleted, params.(protocol.IDParams).ID)
+		}
+		return nil
+	}}
+	st, pg, tt := newHookEnv(t, bk)
+	st.IssueStates = []protocol.IssueState{{ID: "todo", Name: "Todo"}, {ID: "doing", Name: "Doing"}}
+	list := func(second string) []protocol.Issue {
+		return []protocol.Issue{{ID: "i", Title: "One", StateID: "todo"}, {ID: "j", Title: "Two", StateID: second}, {ID: "k", Title: "Three", StateID: "todo"}}
+	}
+	st.Issues = list("todo")
+	st.Navigate(state.Route{Kind: state.RouteIssues})
+	pg.Issues.SetViewMode(0)
+	pg.Issues.StateFilter.Set("todo")
+	pg.Issues.Selected.Add("i")
+	pg.Issues.Selected.Add("j")
+	st.Touch(state.DomainData)
+	tt.Frame()
+	if err := tt.Click("Delete"); err != nil {
+		t.Fatal(err)
+	}
+	st.SetIssues(list("doing"))
+	pg.Issues.Selected.Add("k") // It wasn't asked about.
+	st.Touch(state.DomainData)
+	tt.Frame()
+	st.Modal.OnConfirm()
+	if !slices.Equal(deleted, []string{"i"}) || !slices.ContainsFunc(st.Toasts, func(tc state.Toast) bool { return tc.Title == "Not deleted: 1 issue" }) {
+		t.Errorf("deleted %q, toasts %+v", deleted, st.Toasts)
+	}
+}
+
 func TestIssueMenusAreOffWhileSaving(t *testing.T) {
 	bk := &hookBackend{}
 	st, pg, tt := newHookEnv(t, bk)

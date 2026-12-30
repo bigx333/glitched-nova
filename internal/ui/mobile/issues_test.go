@@ -589,6 +589,23 @@ func TestPhoneIssuesSelected(t *testing.T) {
 		t.Errorf("toast %+v", got)
 	}
 
+	// One that a change takes out of the filtered list while the question is
+	// open isn't deleted.
+	st.Issues, hub.issues, hub.keep = phoneIssues(), phoneIssues(), ""
+	sh.issues.filters.state.Set("todo")
+	st.Touch(state.DomainData)
+	tt.Frame()
+	sh.issues.picking.start("i2")
+	tt.Frame()
+	change("Change selected issues", "Delete")
+	st.FindIssue("i2").StateID = "doing"
+	st.Touch(state.DomainData)
+	tt.Frame()
+	change("Delete")
+	if len(hub.issues) != 3 || st.Toasts[len(st.Toasts)-1].Title != "Not deleted: 1 issue" {
+		t.Errorf("the hub has %d, toast %+v", len(hub.issues), st.Toasts[len(st.Toasts)-1])
+	}
+
 	sh.issues.picking.start("i1")
 	st.ResetForHubSwitch()
 	st.Touch(state.DomainData)

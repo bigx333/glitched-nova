@@ -150,12 +150,12 @@ func (s *AppState) ChangeIssue(id string, change func(*protocol.Issue), undo fun
 	if cur == nil {
 		return
 	}
-	was, hub := *cur, s.ActiveHub.ID
+	was, epoch := *cur, s.HubEpoch()
 	change(cur)
 	tried := *cur
 	s.Touch(DomainData)
 	s.askIssueChange(was.Code, method, params, func(_ protocol.Issue, err error) {
-		if cur := s.FindIssue(id); err != nil && cur != nil && hub == s.ActiveHub.ID {
+		if cur := s.FindIssue(id); err != nil && cur != nil && epoch == s.HubEpoch() {
 			undo(cur, tried, was)
 		}
 	})
