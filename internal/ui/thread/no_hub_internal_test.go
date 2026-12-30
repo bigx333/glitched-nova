@@ -21,19 +21,22 @@ func TestDeleteAndStopWithoutAHub(t *testing.T) {
 		t.Fatalf("deleted: threads %+v, unsent %+v, toasts %+v", st.Threads, st.Unsent("th"), st.Toasts)
 	}
 
-	st.Toasts = nil
-	th.Status, th.ActiveRunID = protocol.ThreadStatusWorking, "run"
-	st.UpsertThread(th)
 	tt := ui.NewTester(func() {
 		theme.ApplyTheme(ui.Current().Theme().Dark, s.Color{})
 		ChatView(st, "th")
 	}, 900, 700)
-	tt.Frame()
-	if err := tt.Click("Stop"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-	if cur, _ := st.FindThread("th"); cur.Status != protocol.ThreadStatusWorking || cur.ActiveRunID != "run" || len(st.Toasts) != 1 {
-		t.Errorf("stopped: %+v, toasts %+v", cur, st.Toasts)
+	for _, run := range []string{"run", ""} { // "" until the hub has named it
+		st.Toasts = nil
+		th.Status, th.ActiveRunID = protocol.ThreadStatusWorking, run
+		st.UpsertThread(th)
+		st.Touch(state.DomainThreads)
+		tt.Frame()
+		if err := tt.Click("Stop"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+		if cur, _ := st.FindThread("th"); cur.Status != protocol.ThreadStatusWorking || cur.ActiveRunID != run || len(st.Toasts) != 1 {
+			t.Errorf("run %q: stopped: %+v, toasts %+v", run, cur, st.Toasts)
+		}
 	}
 }

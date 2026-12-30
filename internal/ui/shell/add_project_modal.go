@@ -1735,10 +1735,7 @@ func autoConfigureClonedProjectSetup(ctx context.Context, backend state.Backend,
 		HostID: rpcHostID,
 		Path:   clonedPath,
 	}, &insp); err != nil {
-		if errors.Is(err, state.ErrBackendUnavailable) {
-			return false, nil
-		}
-		return false, err
+		return false, nil // It is only a suggestion.
 	}
 	return applySuggestedProjectSetup(ctx, backend, proj, insp.SuggestedInstallScript, insp.SuggestedRunScript)
 }
@@ -1810,6 +1807,7 @@ func cloneAndAddProjectFromModal(st *state.AppState, ms *addProjectModalState, h
 		cloneRes        protocol.ProjectCloneResult
 		created         protocol.Project
 		setupConfigured bool
+		setupErr        error
 	)
 	runShellBackendResultWithTimeout(st, 3*time.Minute, func(ctx context.Context) error {
 		if err := st.Backend.Call(ctx, protocol.MethodProjectClone, protocol.ProjectCloneParams{
@@ -1830,7 +1828,7 @@ func cloneAndAddProjectFromModal(st *state.AppState, ms *addProjectModalState, h
 		}
 		if cloneRes.Project != nil {
 			created = *cloneRes.Project
-			setupConfigured, _ = autoConfigureClonedProjectSetup(ctx, st.Backend, rpcHostID, clonedPath, &created)
+			setupConfigured, setupErr = autoConfigureClonedProjectSetup(ctx, st.Backend, rpcHostID, clonedPath, &created)
 			return nil
 		}
 		// An older hub only clones.
@@ -1860,7 +1858,7 @@ func cloneAndAddProjectFromModal(st *state.AppState, ms *addProjectModalState, h
 			return err
 		}
 		created = proj
-		setupConfigured, _ = autoConfigureClonedProjectSetup(ctx, st.Backend, rpcHostID, clonedPath, &created)
+		setupConfigured, setupErr = autoConfigureClonedProjectSetup(ctx, st.Backend, rpcHostID, clonedPath, &created)
 		return nil
 	}, func(err error) {
 		if ms.OpenSeq == openSeq {
@@ -1887,6 +1885,8 @@ func cloneAndAddProjectFromModal(st *state.AppState, ms *addProjectModalState, h
 		}
 		if setupConfigured {
 			st.PushToast(state.ToastSuccess, "Project cloned · Setup configured", created.Name)
+		} else if setupErr != nil {
+			st.PushToast(state.ToastWarning, "Repository cloned", fmt.Sprintf("%s (auto-setup skipped: %v)", created.Name, setupErr))
 		} else {
 			st.PushToast(state.ToastSuccess, "Repository cloned", created.Name)
 		}
@@ -2124,6 +2124,7 @@ func submitURLProjectFromModal(st *state.AppState, ms *addProjectModalState, hos
 		cloneRes        protocol.ProjectCloneResult
 		created         protocol.Project
 		setupConfigured bool
+		setupErr        error
 	)
 	runShellBackendResultWithTimeout(st, 3*time.Minute, func(ctx context.Context) error {
 		if err := st.Backend.Call(ctx, protocol.MethodProjectClone, protocol.ProjectCloneParams{
@@ -2144,7 +2145,7 @@ func submitURLProjectFromModal(st *state.AppState, ms *addProjectModalState, hos
 		}
 		if cloneRes.Project != nil {
 			created = *cloneRes.Project
-			setupConfigured, _ = autoConfigureClonedProjectSetup(ctx, st.Backend, rpcHostID, clonedPath, &created)
+			setupConfigured, setupErr = autoConfigureClonedProjectSetup(ctx, st.Backend, rpcHostID, clonedPath, &created)
 			return nil
 		}
 		// An older hub only clones.
@@ -2174,7 +2175,7 @@ func submitURLProjectFromModal(st *state.AppState, ms *addProjectModalState, hos
 			return err
 		}
 		created = proj
-		setupConfigured, _ = autoConfigureClonedProjectSetup(ctx, st.Backend, rpcHostID, clonedPath, &created)
+		setupConfigured, setupErr = autoConfigureClonedProjectSetup(ctx, st.Backend, rpcHostID, clonedPath, &created)
 		return nil
 	}, func(err error) {
 		if ms.OpenSeq == openSeq {
@@ -2201,6 +2202,8 @@ func submitURLProjectFromModal(st *state.AppState, ms *addProjectModalState, hos
 		}
 		if setupConfigured {
 			st.PushToast(state.ToastSuccess, "Project cloned · Setup configured", created.Name)
+		} else if setupErr != nil {
+			st.PushToast(state.ToastWarning, "Repository cloned", fmt.Sprintf("%s (auto-setup skipped: %v)", created.Name, setupErr))
 		} else {
 			st.PushToast(state.ToastSuccess, "Repository cloned", created.Name)
 		}

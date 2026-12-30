@@ -71,8 +71,8 @@ func newPaneFileReader(st *state.AppState, threadID string, tab state.PaneTab, h
 				VolumeID: tab.ResourceID,
 				Path:     tab.Path,
 			}, &fc)
-			if err != nil && !errors.Is(err, state.ErrBackendUnavailable) {
-				loadErr = err
+			if err != nil {
+				loadErr = err // An empty file instead could be saved over the real one.
 			}
 		} else if backend != nil && rootPath != "" && tab.Path != "" {
 			err := backend.Call(ctx, protocol.MethodFSRead, protocol.FSReadParams{

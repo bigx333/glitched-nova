@@ -35,8 +35,29 @@ func TestNewFileWithoutAHub(t *testing.T) {
 		}
 		waitUntil(t, tt, "the answer", func() bool { return len(st.Toasts) > 0 || tt.HasText("created.go") })
 		tt.Frame()
+		if field, ok := tt.AccessNamed("New file path"); !ok || field.Value != "created.go" {
+			t.Errorf("%T: the name has to be typed again: %+v", backend, field)
+		}
+		if err := tt.Click("New"); err != nil { // closes the field
+			t.Fatal(err)
+		}
+		tt.Frame()
 		if tt.HasText("created.go") || len(st.Toasts) != 1 || st.Toasts[0].Title != "Create file failed" {
 			t.Errorf("%T: toasts %+v, texts=%q", backend, st.Toasts, tt.Texts())
 		}
 	}
+}
+
+// A Drive file that couldn't be read must not open as an empty one, which could
+// be saved over it.
+func TestDriveFileWithoutAHub(t *testing.T) {
+	st := state.NewAppState(state.BaseBackend{})
+	mgr := panes.NewManager()
+	defer mgr.Close()
+	tab := state.PaneTab{ID: "tab-drive", Kind: state.PaneDriveFile, Title: "README.md", ResourceID: "vol", Path: "README.md", Closable: true}
+	tt := ui.NewTester(func() {
+		theme.ApplySystemTheme(theme.Overrides{})
+		mgr.RenderPane(st, "th", tab, "side", true)
+	}, 900, 600)
+	waitUntil(t, tt, "the reason", func() bool { return tt.HasText("Nova isn’t connected to the hub.") })
 }

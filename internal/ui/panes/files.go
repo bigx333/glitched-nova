@@ -479,6 +479,13 @@ func (m *Manager) renderFiles(st *state.AppState, threadID string, tab state.Pan
 						}
 						fs.newFilePath.Set("")
 						fs.showNewFile.Set(false)
+						failed := func(why string) {
+							if fs.newFilePath.Peek() == "" {
+								fs.newFilePath.Set(rel) // to try again
+								fs.showNewFile.Set(true)
+							}
+							st.PushToast(state.ToastError, "Create file failed", why)
+						}
 						rootPath := workspaceRootForThread(st, threadID)
 						hostID := resolveThreadHostID(st, threadID)
 						if st.Backend != nil && rootPath != "" {
@@ -534,7 +541,7 @@ func (m *Manager) renderFiles(st *state.AppState, threadID string, tab state.Pan
 										st.PushToast(state.ToastInfo, "This file is there already", rel)
 									}
 									if err != nil {
-										st.PushToast(state.ToastError, "Create file failed", fileErrText(err))
+										failed(fileErrText(err))
 										return
 									}
 									fs.entries[rel] = protocol.FileEntry{Name: filepath.Base(rel), Path: rel}
@@ -547,9 +554,9 @@ func (m *Manager) renderFiles(st *state.AppState, threadID string, tab state.Pan
 								})
 							}()
 						} else if st.Backend != nil {
-							st.PushToast(state.ToastError, "Create file failed", "This thread has no folder.")
+							failed("This thread has no folder.")
 						} else {
-							st.PushToast(state.ToastError, "Create file failed", fileErrText(state.ErrBackendUnavailable))
+							failed(fileErrText(state.ErrBackendUnavailable))
 						}
 					}
 					inp := theme.Field(fs.newFilePath, theme.FieldSpec{Size: theme.SizeCompact, Mono: true}).
