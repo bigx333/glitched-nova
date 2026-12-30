@@ -44,7 +44,7 @@ func (s *Server) rememberRemoteThreadInfo(th protocol.Thread, hostID string) boo
 		}
 		ctx, cancel := context.WithTimeout(s.backgroundContext(), 5*time.Second)
 		defer cancel()
-		if owner, err := s.crewOnRecord(ctx, th.ID); err != nil || owner != "" && owner != hostID {
+		if owner, err := s.threadOnRecord(ctx, th.ID); err != nil || owner != "" && owner != hostID {
 			return false
 		}
 		if owner, err := s.store.RecordThreadHost(ctx, th.ID, hostID); err != nil || owner != hostID {
@@ -152,13 +152,24 @@ func (s *Server) ownThreads(ctx context.Context, l *hostThreads, on map[string][
 		if len(s.disputed(th.ID)) > 0 {
 			return false
 		}
-		if !s.rememberRemoteThreadInfo(th, l.hostID) {
+		if !s.rememberRemoteThreadInfo(th, l.hostID) && !(s.passToFork(ctx, th.ID, l.hostID) && s.rememberRemoteThreadInfo(th, l.hostID)) {
 			return true
 		}
 		_ = s.store.UpsertRemoteThreadReplicaMeta(ctx, l.hostID, th)
 		return false
 	})
 	l.Total -= listed - len(l.Threads)
+}
+
+// passToFork is only for a thread that hostID has just listed.
+func (s *Server) passToFork(ctx context.Context, threadID, hostID string) bool {
+	s.threadRecordMu.Lock()
+	defer s.threadRecordMu.Unlock()
+	if owner, err := s.crewOnRecord(ctx, threadID); err != nil || owner != "" {
+		return false
+	}
+	passed, err := s.store.PassToFork(ctx, threadID, hostID)
+	return err == nil && passed
 }
 
 // findThread asks the connected machines for a thread that isn't on record. If
@@ -210,7 +221,7 @@ func (s *Server) findThread(ctx context.Context, threadID string) string {
 		case len(has) == 1:
 			hostID := group[has[0]].ID
 			if !s.rememberRemoteThreadInfo(*found[has[0]], hostID) {
-				hostID, _ = s.threadOnRecord(ctx, threadID) // Another took over meanwhile.
+				hostID, _ = s.threadOnRecord(ctx, threadID) // Since just now.
 				return s.unlessPassed(ctx, hostID)
 			}
 			return hostID

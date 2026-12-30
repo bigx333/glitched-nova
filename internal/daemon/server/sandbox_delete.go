@@ -344,7 +344,7 @@ func (s *Server) removeSandboxOfOtherLogin(ctx context.Context, h protocol.Host,
 			return err
 		}
 	}
-	return s.dropSandboxKeepingChats(ctx, h)
+	return s.dropSandboxKeepingChats(ctx, h, false)
 }
 
 // isOfOtherLogin reports whether only another login of the provider may use the
@@ -406,22 +406,19 @@ func (s *Server) destroySandbox(ctx context.Context, h protocol.Host, leaving []
 			return err
 		}
 	}
-	meta := *h.Sandbox
-	meta.SandboxState = sandbox.StateDeleted
-	h.Sandbox = &meta
-	return s.dropSandboxKeepingChats(ctx, h)
+	return s.dropSandboxKeepingChats(ctx, h, true)
 }
 
 // dropSandboxKeepingChats removes the records of a sandbox, but not the hub's
 // copy of its chats. Without chats there is nothing to remember it by, so it can
 // come back once its owner signs in, who can then delete it.
-func (s *Server) dropSandboxKeepingChats(ctx context.Context, h protocol.Host) error {
+func (s *Server) dropSandboxKeepingChats(ctx context.Context, h protocol.Host, confirmed bool) error {
 	hostID, sandboxID := h.ID, h.Sandbox.SandboxID
 	if cur, err := s.store.GetHost(ctx, hostID); err == nil && !store.SameMachine(cur, h) {
 		hostID = "" // Another machine has that ID by now.
 	}
 	if hostID != "" {
-		if err := s.keepDeletedMachine(ctx, h, false); err != nil {
+		if err := s.keepDeletedMachine(ctx, h, false, confirmed); err != nil {
 			return err // The host stays, so that the next look at it tries again.
 		}
 	}

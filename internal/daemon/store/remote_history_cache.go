@@ -37,29 +37,32 @@ func (s *Store) RecordedThreadHost(ctx context.Context, threadID string) (string
 	return asString(rows.Values[0][0]), nil
 }
 
-// RecordThreadHost puts hostID on record for a thread if no machine is yet, or if
-// that was deleted and the hub had made hostID as a fork of it. It returns the one
-// on record. This and the two below are all that write it.
+// RecordThreadHost puts hostID on record for a thread if no machine is yet, and
+// returns the one that is. This and the two below are all that write it, and only
+// PassToFork changes it.
 func (s *Store) RecordThreadHost(ctx context.Context, threadID, hostID string) (string, error) {
 	if err := s.lockWriter(); err != nil {
 		return "", err
 	}
 	defer s.writeMu.Unlock()
 	owner, err := s.RecordedThreadHost(ctx, threadID)
-	if err != nil || owner == hostID || s.replicaClosed(hostID, threadID) {
+	if err != nil || owner != "" || s.replicaClosed(hostID, threadID) {
 		return cmp.Or(owner, hostID), err
 	}
-	if owner != "" {
-		forks, err := s.writer.Query(ctx, `SELECT 1 FROM hosts JOIN deleted_machines d ON d.host_id = ?1 AND d.confirmed
-			WHERE id = ?2 AND json_valid(sandbox_json) AND json_extract(sandbox_json, '$.forkedFrom') = ?1`, owner, hostID)
-		if err != nil || len(forks.Values) == 0 {
-			return owner, err
-		}
-	}
-	// Without high_seq, a kept chat stays until that of the fork is read in full.
 	_, err = s.writer.Execute(ctx, `INSERT INTO remote_threads_replica (thread_id, host_id, updated_at) VALUES (?, ?, ?)
-		ON CONFLICT(thread_id) DO UPDATE SET host_id = excluded.host_id, high_seq = 0`, threadID, hostID, timeToInt64(nowUTC()))
+		ON CONFLICT(thread_id) DO UPDATE SET host_id = excluded.host_id`, threadID, hostID, timeToInt64(nowUTC()))
 	return hostID, err
+}
+
+// PassToFork puts hostID on record for a thread that it has now, if the provider
+// deleted the machine on record, and the hub had made hostID as a fork of it.
+func (s *Store) PassToFork(ctx context.Context, threadID, hostID string) (bool, error) {
+	// Without high_seq, a kept chat stays until that of the fork is read in full.
+	res, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE remote_threads_replica SET host_id = ?2, high_seq = 0 WHERE thread_id = ?1
+		AND NOT EXISTS (SELECT 1 FROM deleted_machines WHERE host_id = ?2)
+		AND host_id = (SELECT d.host_id FROM hosts h JOIN deleted_machines d ON d.confirmed AND d.host_id =
+			json_extract(CASE WHEN json_valid(h.sandbox_json) THEN h.sandbox_json END, '$.forkedFrom') WHERE h.id = ?2)`, Args: []any{threadID, hostID}}})
+	return err == nil && res[0].Changes > 0, err
 }
 
 // UpsertRemoteThreadReplicaMeta persists a remote/sandbox thread's metadata

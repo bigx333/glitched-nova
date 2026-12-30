@@ -387,7 +387,26 @@ func TestOnlyForksOfDeletedMachinesTakeOver(t *testing.T) {
 	if err := h.remove(); err != nil {
 		t.Fatal(err)
 	}
-	if owner, err := st.RecordThreadHost(h.ctx, th.ID, "fork"); err != nil || owner != h.hostID {
-		t.Errorf("the thread of a machine that may still run went to %q, %v", owner, err)
+	pass := func(want bool) {
+		t.Helper()
+		if passed, err := st.PassToFork(h.ctx, th.ID, "fork"); err != nil || passed != want {
+			t.Errorf("passed = %v, %v; want %v", passed, err, want)
+		}
 	}
+	pass(false) // It may still run.
+	set := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := st.WriteTx(h.ctx, []sqlite.Statement{{SQL: sql, Args: args}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	set(`UPDATE deleted_machines SET confirmed = 1`)
+	set(`INSERT INTO deleted_machines (host_id, name, provider_id, sandbox_id, deleted_at) VALUES ('fork', 'fork', 'boat', 'fork', 1)`)
+	pass(false) // The fork is gone too.
+	set(`DELETE FROM deleted_machines WHERE host_id = 'fork'`)
+	h.hub.RememberThread(th, "fork") // From a list of before, so it changes nothing.
+	if owner, err := st.RecordedThreadHost(h.ctx, th.ID); err != nil || owner != h.hostID {
+		t.Errorf("an old list gave the thread to %q, %v", owner, err)
+	}
+	pass(true)
 }

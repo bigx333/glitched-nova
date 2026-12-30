@@ -252,7 +252,7 @@ func (s *Server) NoteSandboxGone(ctx context.Context, h protocol.Host) { s.noteS
 
 // DropSandbox removes a sandbox after its provider deleted it.
 func (s *Server) DropSandbox(ctx context.Context, h protocol.Host) error {
-	return s.dropSandboxKeepingChats(ctx, h)
+	return s.dropSandboxKeepingChats(ctx, h, true)
 }
 
 // DeletedName is the name of the deleted machine that calls to hostID are
