@@ -71,6 +71,12 @@ func NewChanges() *Changes {
 
 func (s *Changes) Bump() { s.Rev.Set(s.Rev.Peek() + 1) }
 
+// Show chooses what Load asks for: a scope, and in Turns which turn.
+func (s *Changes) Show(scope protocol.DiffScope, turn int) {
+	s.Scope, s.TurnIdx = scope, turn
+	s.Bump()
+}
+
 // ScopeLabel names what is shown.
 func (s *Changes) ScopeLabel() string {
 	switch s.Scope {
@@ -92,6 +98,11 @@ type diffGitTarget struct {
 	Branch       string
 	BaseBranch   string
 	ThreadTitle  string
+}
+
+// HasFolder says that a thread works in a folder that is known.
+func HasFolder(st *state.AppState, threadID string) bool {
+	return workspaceRootForThread(st, threadID) != ""
 }
 
 func diffGitTargetFor(st *state.AppState, threadID string) diffGitTarget {
@@ -143,7 +154,7 @@ func (s *Changes) Load(st *state.AppState, run state.RunCall, threadID string) {
 	}
 	var turns protocol.GitTurnsResult
 	var diff protocol.GitDiffResult
-	hub, epoch := st.PinHub(), st.HubEpoch()
+	hub, epoch, turn := st.PinHub(), st.HubEpoch(), s.TurnIdx
 	run(changesTimeout, func(ctx context.Context) error {
 		_ = hub.Call(ctx, protocol.MethodGitTurns, protocol.GitStatusParams{HostID: target.HostID, WorktreePath: target.WorktreePath, ThreadID: target.ThreadID}, &turns)
 		return hub.Call(ctx, protocol.MethodGitDiff, params, &diff)
@@ -153,6 +164,10 @@ func (s *Changes) Load(st *state.AppState, run state.RunCall, threadID string) {
 		s.RetryAfterLoad = false
 		if st.HubEpoch() != epoch {
 			s.Loaded.Set(false) // It is read again when its hub is back.
+			return
+		}
+		if s.Scope != params.Scope || s.TurnIdx != turn {
+			s.Load(st, run, threadID) // Something else was chosen meanwhile.
 			return
 		}
 		if err != nil && !errors.Is(err, state.ErrBackendUnavailable) {

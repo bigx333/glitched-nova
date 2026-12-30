@@ -1,0 +1,351 @@
+package mobile
+
+import (
+	"fmt"
+	"path"
+	"slices"
+	"strings"
+
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+	umobile "github.com/egoist/mygo/ui/mobile"
+
+	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/panes"
+	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/theme"
+)
+
+// diffsPage shows what a thread changed, as the desktop's Diffs pane. Its item
+// is the thread's id, or that and "?" and the path of a changed file.
+const diffsPage = "diffs"
+
+func init() {
+	registerPage(phonePage{
+		Key: diffsPage, Title: "Diffs", InThread: true, Render: renderDiffsPage,
+		ItemTitle: func(_ *state.AppState, id string) string {
+			if _, file, ok := strings.Cut(id, "?"); ok {
+				return path.Base(file)
+			}
+			return "Diffs"
+		},
+	})
+}
+
+const (
+	diffsScope  = "scope"
+	diffsCommit = "commit"
+	diffsPR     = "pr"
+)
+
+// diffsUI is what the page keeps of each thread.
+type diffsUI struct {
+	threads map[string]*panes.Changes
+	sheets  map[string]*ui.Signal[bool]
+}
+
+func newDiffsUI() *diffsUI {
+	return &diffsUI{threads: make(map[string]*panes.Changes), sheets: map[string]*ui.Signal[bool]{
+		diffsScope: ui.NewSignal(false), diffsCommit: ui.NewSignal(false), diffsPR: ui.NewSignal(false),
+	}}
+}
+
+func (d *diffsUI) of(threadID string) *panes.Changes {
+	ch := d.threads[threadID]
+	if ch == nil {
+		ch = panes.NewChanges()
+		d.threads[threadID] = ch
+	}
+	return ch
+}
+
+func (d *diffsUI) sheetOpen() bool {
+	for _, open := range d.sheets {
+		if open.Peek() {
+			return true
+		}
+	}
+	return false
+}
+
+func (d *diffsUI) onlyDrafts() any {
+	next := newDiffsUI()
+	for id, ch := range d.threads {
+		kept := next.of(id)
+		kept.CommitMsg.Set(ch.CommitMsg.Peek())
+		kept.PRTitle.Set(ch.PRTitle.Peek())
+		kept.PRBody.Set(ch.PRBody.Peek())
+		kept.PRDraft.Set(ch.PRDraft.Peek())
+	}
+	return next
+}
+
+func renderDiffsPage(st *state.AppState, s *Shell, id string) {
+	d := perHub(s, newDiffsUI)
+	threadID, file, one := strings.Cut(id, "?")
+	ch := d.of(threadID)
+	load := func() { ch.Load(st, phoneRunCall(st), threadID) }
+	asleep := func() bool {
+		_ = st.Track(state.DomainThreads, state.DomainData, state.DomainConnection)
+		return issuesOffline(st) || st.ThreadBoatStatus(threadID).DeferReads
+	}
+	// An agent changes files while the list is away.
+	if !ui.Untrack(asleep) && (!one || !ch.Loaded.Peek()) {
+		load()
+	}
+	ui.Watch(asleep, func(now, _ bool) {
+		if !now && (!ch.Loaded.Peek() || ch.Err.Peek() != "") {
+			load()
+		}
+	})
+	if one {
+		renderDiffsFile(st, ch, file)
+		return
+	}
+	files := ui.NewMemoFunc(func() []diffsRow { _ = ch.Rev.Get(); return diffsRows(ch.Files) }, slices.Equal)
+	pulling := ui.NewSignal(false)
+	ui.Watch(ch.Loading.Get, func(now, _ bool) {
+		if !now {
+			pulling.Set(false)
+		}
+	})
+	refresh := func() { load(); pulling.Set(ch.Loading.Peek()) }
+
+	ui.Column().Key("mobile-diffs").Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+		renderDiffsHead(ch, d)
+		ui.Show(func() bool { return len(files.Get()) > 0 }, func() {
+			ui.Box().Style(style.Grow(1), style.Basis(0), style.Width(style.Fill)).Children(func() {
+				ui.List(files.Get, func(r diffsRow) string { return r.path }, func(r diffsRow, _ ui.ListRow) {
+					ui.Dynamic(func() { // of the colors
+						changedFileRow(r.path, r.add, r.del, r.first, r.last, nil, func() { s.openPage(diffsPage, threadID+"?"+r.path) })
+					})
+				}).Key("mobile-diffs-files").TrackScroll(s.screenScroll(st)).PullToRefresh(pulling, refresh).
+					Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(4, ScreenMargin, 24, ScreenMargin))
+			})
+		}, func() {
+			ui.ScrollView().Key("mobile-diffs-empty").PullToRefresh(pulling, refresh).Style(style.Grow(1), style.Basis(0), style.Width(style.Fill)).Children(func() {
+				ui.Dynamic(func() { renderDiffsEmpty(st, ch, threadID, asleep(), refresh) })
+			})
+		})
+		renderDiffsBar(st, d, ch, threadID, asleep)
+	})
+	ui.OnCleanup(func() {
+		for _, open := range d.sheets {
+			open.Set(false)
+		}
+	})
+	renderDiffsScopeSheet(d.sheets[diffsScope], ch, load)
+	renderDiffsCommitSheet(st, d.sheets[diffsCommit], ch, threadID)
+	renderDiffsPRSheet(st, d.sheets[diffsPR], ch, threadID)
+}
+
+type diffsRow struct {
+	path        string
+	add, del    int
+	first, last bool
+}
+
+func diffsRows(files []protocol.DiffFile) []diffsRow {
+	out := make([]diffsRow, len(files))
+	for i, f := range files {
+		out[i] = diffsRow{f.Path, f.Additions, f.Deletions, i == 0, i == len(files)-1}
+	}
+	return out
+}
+
+// renderDiffsHead says which changes these are and how many, and what went
+// wrong.
+func renderDiffsHead(ch *panes.Changes, d *diffsUI) {
+	ui.Column().Style(style.Width(style.Fill), style.Padding(8, ScreenMargin), style.Gap(8), style.NoShrink(true)).Children(func() {
+		ui.Dynamic(func() {
+			_ = ch.Rev.Get()
+			add, del := 0, 0
+			for _, f := range ch.Files {
+				add, del = add+f.Additions, del+f.Deletions
+			}
+			ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center), style.Justify(style.SpaceBetween)).Children(func() {
+				Button("mobile-diffs-scope", ButtonSpec{Variant: ButtonSecondary, Compact: true, Icon: "chevron.down", Label: ch.ScopeLabel(), AccessLabel: "Changes shown: " + ch.ScopeLabel()}).OnClick(func() {
+					mygo.Haptics.Selection()
+					d.sheets[diffsScope].Set(true)
+				})
+				switch {
+				case len(ch.Files) == 0:
+				case ch.Loading.Get():
+					theme.Spinner(IconRow, theme.Current().TextMuted)
+				default:
+					changeStat(add, del)
+				}
+			})
+		})
+		ui.DynamicOn(ch.ActionErr.Get, func(why string) {
+			if why == "" {
+				return
+			}
+			Notice(theme.ToneDanger, why)
+			Button("mobile-diffs-dismiss", ButtonSpec{Variant: ButtonGhost, Compact: true, Label: "Dismiss", AccessLabel: "Dismiss error"}).OnClick(func() { ch.ActionErr.Set("") })
+		})
+		ui.DynamicOn(func() string {
+			_ = ch.Rev.Get()
+			if len(ch.Files) == 0 {
+				return "" // The empty state says it.
+			}
+			return ch.Err.Get()
+		}, func(why string) {
+			if why != "" {
+				Notice(theme.ToneDanger, "The changes were not refreshed. "+why)
+			}
+		})
+	})
+}
+
+func renderDiffsEmpty(st *state.AppState, ch *panes.Changes, threadID string, asleep bool, refresh func()) {
+	_ = ch.Rev.Get()
+	again := func() {
+		Button("mobile-diffs-refresh", ButtonSpec{Variant: ButtonSecondary, Icon: "arrow.clockwise", Label: "Refresh"}).OnClick(refresh)
+	}
+	why := ch.Err.Get()
+	switch {
+	case issuesOffline(st):
+		EmptyState(theme.EmptyStateSpec{Icon: "exclamationmark.triangle", Title: "Not connected to the hub", Body: "The changes appear once the app reaches the hub again."})
+	case asleep:
+		boat := st.ThreadBoatStatus(threadID)
+		EmptyState(theme.EmptyStateSpec{Icon: boat.Icon(), Title: "The thread's machine: " + boat.Label, Body: "The changes appear once it runs."})
+	case ch.Loading.Get() || !ch.Loaded.Get() && why == "":
+		phoneLoading("Loading the changes…")
+	case why != "":
+		EmptyState(theme.EmptyStateSpec{Icon: "exclamationmark.triangle", Title: "Couldn't load the changes", Body: why, Action: again})
+	default:
+		EmptyState(theme.EmptyStateSpec{Icon: "doc.on.doc", Title: "No changes", Body: "Nothing changed in what is shown here.", Action: again})
+	}
+}
+
+// renderDiffsBar has what can be done with the changes.
+func renderDiffsBar(st *state.AppState, d *diffsUI, ch *panes.Changes, threadID string, asleep func() bool) {
+	ui.Column().Style(style.Width(style.Fill), style.NoShrink(true), style.Background(func() style.Color { return theme.Current().Panel })).Children(func() {
+		theme.Divider()
+		ui.Dynamic(func() {
+			busy, label := ch.Busy.Get(), ch.BusyLabel.Get()
+			off := busy || asleep()
+			ui.Row().Style(style.Width(style.Fill), style.Padding(8, ScreenMargin), style.Gap(8)).Children(func() {
+				button := func(key, title string, v ButtonVariant, loading bool, do func()) {
+					Button("mobile-diffs-"+key, ButtonSpec{Variant: v, Label: title, Loading: loading, Disabled: off}).Style(style.Grow(1), style.Basis(0)).OnClick(func() {
+						mygo.Haptics.Light()
+						do()
+					})
+				}
+				button("commit", "Commit", ButtonPrimary, label == panes.GitCommitting || label == panes.GitCommitPushing, func() { d.sheets[diffsCommit].Set(true) })
+				button("push", "Push", ButtonSecondary, label == panes.GitPushing, func() { ch.Push(st, phoneRunCall(st), threadID) })
+				button("pr", "Open PR", ButtonSecondary, label == panes.GitCreatingPR, func() {
+					ch.SuggestPRTitle(st, threadID)
+					d.sheets[diffsPR].Set(true)
+				})
+			})
+		})
+	})
+}
+
+func renderDiffsScopeSheet(open *ui.Signal[bool], ch *panes.Changes, load func()) {
+	Sheet(open, SheetSpec{Detents: []float32{0.6}, Label: "Changes shown"}, func() {
+		sheetInset().Style(style.Padding(0, ScreenMargin, 8, ScreenMargin)).Children(func() {
+			Label(SheetTitle, "Changes shown", style.Color{}).Role(ui.RoleHeading).Level(1)
+		})
+		ui.ScrollView().Key("mobile-diffs-scope-scroll").Style(style.Grow(1), style.Basis(0), style.Width(style.Fill)).Children(func() {
+			sheetInset().Style(style.Padding(0, ScreenMargin, sheetScrollBottom, ScreenMargin)).Children(func() {
+				ui.Dynamic(func() {
+					_ = ch.Rev.Get()
+					row := func(key, title, value string, scope protocol.DiffScope, turn int) {
+						on := ch.Scope == scope && (scope != protocol.DiffScopeTurn || ch.TurnIdx == turn)
+						GroupRow("diffs-scope-"+key, GroupRowSpec{Title: title, Value: value, Checked: on}).OnClick(func() {
+							mygo.Haptics.Selection()
+							open.Set(false)
+							ch.Show(scope, turn)
+							load()
+						})
+					}
+					Group(func() {
+						row("uncommitted", "Uncommitted changes", "", protocol.DiffScopeUncommitted, -1)
+						row("pr", "PR Preview", "", protocol.DiffScopePRPreview, -1)
+						for i, t := range slices.Backward(ch.Turns) {
+							row(fmt.Sprint("turn-", i), fmt.Sprintf("Turn #%d", t.TurnIndex), fmt.Sprintf("+%d −%d", t.Stats.Additions, t.Stats.Deletions), protocol.DiffScopeTurn, i)
+						}
+					})
+				})
+			})
+		})
+	})
+}
+
+// diffsSheetHead is a sheet's title and buttons. They are up here, so that the
+// keyboard doesn't cover them.
+func diffsSheetHead(title string, buttons func()) {
+	ui.Row().Style(style.Width(style.Fill), style.Padding(0, ScreenMargin, 8, ScreenMargin), style.Gap(8), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+		Label(SheetTitle, title, style.Color{}).Style(style.Grow(1), style.Basis(0), style.SingleLine(true)).Role(ui.RoleHeading).Level(1)
+		ui.Dynamic(buttons)
+	})
+}
+
+func renderDiffsCommitSheet(st *state.AppState, open *ui.Signal[bool], ch *panes.Changes, threadID string) {
+	Sheet(open, SheetSpec{Detents: []float32{0.6}, Label: "Commit"}, func() {
+		diffsSheetHead("Commit", func() {
+			off := ch.Busy.Get() || strings.TrimSpace(ch.CommitMsg.Get()) == ""
+			button := func(key, title, access string, v ButtonVariant, push bool) {
+				Button("mobile-diffs-commit-"+key, ButtonSpec{Variant: v, Compact: true, Label: title, AccessLabel: access, Disabled: off}).OnClick(func() {
+					mygo.Haptics.Light()
+					// What git refuses stays written, and the page says why.
+					open.Set(false)
+					ch.Commit(st, phoneRunCall(st), threadID, push, func() {})
+				})
+			}
+			button("push", "Commit & Push", "", ButtonSecondary, true)
+			button("only", "Commit", "Submit commit", ButtonPrimary, false)
+		})
+		ui.ScrollView().Key("mobile-diffs-commit-scroll").Style(style.Grow(1), style.Basis(0), style.Width(style.Fill)).Children(func() {
+			sheetInset().Style(style.Gap(12)).Children(func() {
+				textBox("mobile-diffs-commit-msg", ch.CommitMsg, "Commit message", "Commit message", 3, 8)
+				Label(Meta, "All changes in the thread's folder are committed.", style.Color{})
+			})
+		})
+	})
+}
+
+func renderDiffsPRSheet(st *state.AppState, open *ui.Signal[bool], ch *panes.Changes, threadID string) {
+	Sheet(open, SheetSpec{Detents: []float32{0.8}, Label: "Open PR"}, func() {
+		diffsSheetHead("Open PR", func() {
+			Button("mobile-diffs-pr-create", ButtonSpec{Variant: ButtonPrimary, Compact: true, Label: "Create PR", Disabled: ch.Busy.Get() || strings.TrimSpace(ch.PRTitle.Get()) == ""}).OnClick(func() {
+				mygo.Haptics.Light()
+				open.Set(false)
+				ch.CreatePR(st, phoneRunCall(st), threadID, func() {})
+			})
+		})
+		ui.ScrollView().Key("mobile-diffs-pr-scroll").Style(style.Grow(1), style.Basis(0), style.Width(style.Fill)).Children(func() {
+			sheetInset().Style(style.Gap(16), style.Padding(0, ScreenMargin, 16, ScreenMargin)).Children(func() {
+				Field("mobile-diffs-pr-title", ch.PRTitle, FieldSpec{Label: "Title"}).Placeholder("What does it change?")
+				textBox("mobile-diffs-pr-body", ch.PRBody, "Description (optional)", "PR description", 3, 8)
+				Group(func() {
+					GroupRow("mobile-diffs-pr-draft", GroupRowSpec{Title: "Draft", Static: true, Trailing: func() { umobile.Switch(ch.PRDraft, "Draft") }})
+				})
+			})
+		})
+	})
+}
+
+func renderDiffsFile(st *state.AppState, ch *panes.Changes, name string) {
+	file := func() (protocol.DiffFile, bool) {
+		_ = ch.Rev.Get()
+		if i := slices.IndexFunc(ch.Files, func(f protocol.DiffFile) bool { return f.Path == name }); i >= 0 {
+			return ch.Files[i], true
+		}
+		return protocol.DiffFile{Path: name}, false
+	}
+	ui.Column().Key("mobile-diffs-file").Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+		ui.Dynamic(func() {
+			f, ok := file()
+			changedFileHead(f, ok, nil)
+		})
+		theme.Divider()
+		ui.Show(func() bool { return ch.Loaded.Get() || ch.Err.Get() != "" }, func() {
+			changedFileDiff(st, file)
+		}, func() { phoneLoading("Loading the changes…") })
+	})
+}

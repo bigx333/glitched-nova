@@ -11,6 +11,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/panes"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
 )
@@ -136,6 +137,9 @@ func threadMenuRows(st *state.AppState, s *Shell, th protocol.Thread) []threadMe
 	}
 	if captain && th.Status == protocol.ThreadStatusError {
 		rows = append(rows, threadMenuRow{key: "retry", title: "Retry", svg: theme.GlitchedSVG("undo"), do: func() { st.RetryCaptain(run, th) }})
+	}
+	if panes.HasFolder(st, id) {
+		rows = append(rows, threadMenuRow{key: "diffs", title: "Diffs", icon: "doc.on.doc", do: func() { s.openPage(diffsPage, id) }})
 	}
 	rows = append(rows, threadMenuRow{key: "rename", title: "Rename…", icon: "square.and.pencil", more: func() *threadMenuPage {
 		return &threadMenuPage{title: "Rename", rename: &th}

@@ -1855,7 +1855,7 @@ func (s *Shell) envDraftSig(key, defaultVal string) *ui.Signal[string] {
 func (s *Shell) toastPlace() (top bool, offset float32) {
 	onPulls := s.ActiveTab == TabMore && s.Page.Key == pullsPage
 	switch {
-	case s.ActiveThreadID != "" || s.ComposingNew || s.ActiveTab == TabChat || onPulls && s.Page.ID != "" || s.issues != nil && s.issues.open.Peek() != "":
+	case s.ActiveThreadID != "" || s.ComposingNew || s.ActiveTab == TabChat || onPulls && s.Page.ID != "" || s.ActiveTab == TabMore && s.Page.Key == diffsPage || s.issues != nil && s.issues.open.Peek() != "":
 		return true, NavBarHeight + 8
 	case s.ActiveTab == TabInbox || s.ActiveTab == TabIssues || onPulls:
 		return false, TabBarHeight + ScreenMargin + FloatingButtonSize + 12
@@ -2009,7 +2009,8 @@ func (s *Shell) anySheetOpen() bool {
 		s.SnoozeSheetOpen || s.NeedsYouSheetOpen || s.CLIUpdateSheetOpen || s.VisualSheetOpen ||
 		s.threadMenu != nil && s.threadMenu.open.Peek() ||
 		s.issues != nil && (s.issues.stateSheet.Peek() || s.issues.formSheet.Peek()) ||
-		perHub(s, newPullsUI).review.Peek() || perHub(s, newPullsUI).chat.Peek()
+		perHub(s, newPullsUI).review.Peek() || perHub(s, newPullsUI).chat.Peek() ||
+		perHub(s, newDiffsUI).sheetOpen()
 }
 
 func (s *Shell) ensureMarkdownLinks(st *state.AppState) {

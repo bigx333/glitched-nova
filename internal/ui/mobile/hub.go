@@ -67,6 +67,9 @@ func (s *Shell) leaveHub() {
 	s.threadMenu.open.Set(false)
 	s.issues.leaveHub()
 	s.Page.ID = ""
+	if p := findPage(s.Page.Key); p != nil && p.InThread {
+		s.Page = PageRef{}
+	}
 	s.pageSig.Set(s.Page)
 	s.setPicks(draftPicks{}) // a new chat's machine and project
 	s.replaced = nil

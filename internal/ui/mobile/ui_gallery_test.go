@@ -345,6 +345,47 @@ func pullScenes() []mobileScene {
 	return out
 }
 
+// diffsScenes are what a thread changed.
+func diffsScenes() []mobileScene {
+	var out []mobileScene
+	for _, w := range []float32{320, galWidth, 430} {
+		scene := func(name, file string, then func(*mobileGallery, *diffsHub, *diffsUI)) {
+			out = append(out, mobileScene{name: fmt.Sprintf("diffs-%s-%.0f", name, w), setup: func(g *mobileGallery) {
+				hub := &diffsHub{mockMobileBackend: g.be, files: phoneDiffFiles(), fail: make(map[string]error)}
+				g.st.Backend = hub
+				g.tt.Resize(w, galHeight)
+				g.sh.openPage(diffsPage, galChat+file)
+				g.settle()
+				if then != nil {
+					then(g, hub, perHub(g.sh, newDiffsUI))
+				}
+			}})
+		}
+		sheet := func(name string, keyboard float32) func(*mobileGallery, *diffsHub, *diffsUI) {
+			return func(g *mobileGallery, _ *diffsHub, d *diffsUI) {
+				d.sheets[name].Set(true)
+				g.tt.SetInsets(47, 0, keyboard, 0)
+			}
+		}
+		scene("list", "", nil)
+		scene("file", "?"+phoneDiffFiles()[0].Path, nil)
+		scene("commit", "", sheet(diffsCommit, 336))
+		scene("pr", "", sheet(diffsPR, 336))
+		if w != galWidth {
+			continue
+		}
+		scene("scope", "", sheet(diffsScope, 34))
+		scene("failed", "", func(_ *mobileGallery, _ *diffsHub, d *diffsUI) {
+			d.of(galChat).ActionErr.Set("Committed 0123456, push failed: remote rejected (protected branch)")
+		})
+		scene("none", "", func(g *mobileGallery, hub *diffsHub, d *diffsUI) {
+			hub.files = nil
+			d.of(galChat).Load(g.st, phoneRunCall(g.st), galChat)
+		})
+	}
+	return out
+}
+
 func openGalIssue(g *mobileGallery) {
 	g.sh.issues.open.Set("i0")
 	g.settle()
@@ -530,7 +571,7 @@ func attachmentScenes() []mobileScene {
 }
 
 func mobileGalleryScenes() []mobileScene {
-	return append(append(append(composerScenes(), threadMenuScenes()...), pullScenes()...), []mobileScene{
+	return append(append(append(composerScenes(), threadMenuScenes()...), append(pullScenes(), diffsScenes()...)...), []mobileScene{
 		// Onboarding (no hub).
 		{name: "onboarding", fixture: galOnboarding},
 		{name: "onboarding-pair-error", fixture: galOnboarding, setup: func(g *mobileGallery) {
