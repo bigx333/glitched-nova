@@ -1451,7 +1451,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			if strings.TrimSpace(proj.RootPath) == "" {
 				return nil, protocol.NewRPCError(protocol.ErrCodeInvalidRequest, fmt.Sprintf("project %q has no rootPath configured", proj.Name), false)
 			}
-			if p.WorktreeMode == "" && p.Kind != protocol.ThreadKindCaptain {
+			if p.WorktreeMode == "" {
 				p.WorktreeMode = s.separateFolder(ctx, p.ProjectID)
 			}
 			switch p.WorktreeMode {
@@ -1500,9 +1500,6 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 				p.WorktreePath = scratchDir
 			default:
 				p.WorktreePath = proj.RootPath
-				if p.WorktreeMode == "" {
-					p.WorktreeMode = "checkout"
-				}
 				p.BaseBranch = firstString(s.detectBranch(ctx, proj.RootPath), p.BaseBranch, proj.DefaultBranch)
 			}
 
@@ -3111,6 +3108,9 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 			if strings.TrimSpace(proj.RootPath) == "" {
 				return nil, protocol.NewRPCError(protocol.ErrCodeInvalidRequest, fmt.Sprintf("project %q has no rootPath configured", proj.Name), false)
 			}
+			if p.WorktreeMode == "" {
+				p.WorktreeMode = s.separateFolder(ctx, p.ProjectID)
+			}
 			switch p.WorktreeMode {
 			case "worktree":
 				if s.worktrees == nil {
@@ -3140,9 +3140,6 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 				createdWT = &wt
 			default:
 				p.WorktreePath = proj.RootPath
-				if p.WorktreeMode == "" {
-					p.WorktreeMode = "checkout"
-				}
 				p.Branch = firstString(s.detectBranch(ctx, proj.RootPath), p.Branch, proj.DefaultBranch)
 			}
 		}
