@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -132,6 +133,16 @@ func (s *Store) ListRemoteThreadChildrenReplica(ctx context.Context, parentThrea
 // items into the hub's normalized SQLite replica tables in a single transaction.
 // When res.Unchanged is true, only the sync cursor and timestamp are refreshed.
 func (s *Store) UpsertRemoteThreadHistoryCache(ctx context.Context, hostID string, p protocol.MessageListParams, res protocol.MessageListResult) error {
+	return s.upsertRemoteHistory(ctx, hostID, p, res, false)
+}
+
+// AddToRemoteThreadHistoryCache is UpsertRemoteThreadHistoryCache for the last
+// copy of a thread: what the hub has already stays, even if its host lacks it.
+func (s *Store) AddToRemoteThreadHistoryCache(ctx context.Context, hostID string, p protocol.MessageListParams, res protocol.MessageListResult) error {
+	return s.upsertRemoteHistory(ctx, hostID, p, res, true)
+}
+
+func (s *Store) upsertRemoteHistory(ctx context.Context, hostID string, p protocol.MessageListParams, res protocol.MessageListResult, onlyAdd bool) error {
 	threadID := strings.TrimSpace(p.ThreadID)
 	hostID = strings.TrimSpace(hostID)
 	if threadID == "" || hostID == "" {
@@ -181,6 +192,24 @@ func (s *Store) UpsertRemoteThreadHistoryCache(ctx context.Context, hostID strin
 	queue := res.Queue
 	if queue == nil {
 		queue = []protocol.QueuedMessage{}
+	}
+	if onlyAdd && p.BeforeID == "" {
+		rows, err := s.readQuery(ctx, `SELECT queue_json FROM remote_threads_replica WHERE thread_id = ?`, threadID)
+		if err != nil {
+			return err
+		}
+		var had []protocol.QueuedMessage
+		for _, r := range rows.Values {
+			if err := json.Unmarshal([]byte(asString(r[0])), &had); err != nil {
+				return fmt.Errorf("read replica queue: %w", err)
+			}
+		}
+		for _, q := range had {
+			// One that was sent meanwhile stays too: nothing tells it from a lost one.
+			if !slices.ContainsFunc(queue, func(o protocol.QueuedMessage) bool { return o.ID == q.ID }) {
+				queue = append(queue, q)
+			}
+		}
 	}
 	replyActions := res.ReplyActions
 	if replyActions == nil {
@@ -260,12 +289,12 @@ func (s *Store) UpsertRemoteThreadHistoryCache(ctx context.Context, hostID strin
 
 	// If this is a complete authoritative latest-page snapshot (BeforeID == "" and !HasMore),
 	// clear existing messages so rollbacks, compactions, and deletes never leave stale rows.
-	if p.BeforeID == "" && !res.HasMore {
+	if !onlyAdd && p.BeforeID == "" && !res.HasMore {
 		stmts = append(stmts, sqlite.Statement{
 			SQL:  `DELETE FROM remote_messages_replica WHERE thread_id = ?`,
 			Args: []any{threadID},
 		})
-	} else if p.BeforeID == "" && res.HasMore && len(res.Messages) > 0 {
+	} else if !onlyAdd && p.BeforeID == "" && res.HasMore && len(res.Messages) > 0 {
 		// Partial latest-page refresh: keep older cached messages strictly before
 		// the oldest message in this page, and replace the window from oldestIncoming onward
 		// so edits/deletions within the latest page stay exact. A message of exactly
@@ -322,24 +351,28 @@ func (s *Store) UpsertRemoteThreadHistoryCache(ctx context.Context, hostID strin
 	}
 
 	// Cap total replicated messages per thread to newest maxReplicatedRemoteMessages.
-	stmts = append(stmts, sqlite.Statement{
-		SQL: `DELETE FROM remote_messages_replica
+	if !onlyAdd {
+		stmts = append(stmts, sqlite.Statement{
+			SQL: `DELETE FROM remote_messages_replica
 			WHERE thread_id = ? AND id NOT IN (
 				SELECT id FROM remote_messages_replica
 				WHERE thread_id = ?
 				ORDER BY created_at DESC, id DESC
 				LIMIT ?
 			)`,
-		Args: []any{threadID, threadID, maxReplicatedRemoteMessages},
-	})
+			Args: []any{threadID, threadID, maxReplicatedRemoteMessages},
+		})
+	}
 
 	// Turn items: ListMessages always returns the complete shown turn-item list
 	// for the thread. Only the latest page, whose age is known, may replace it.
 	if p.BeforeID == "" {
-		stmts = append(stmts, sqlite.Statement{
-			SQL:  `DELETE FROM remote_turn_items_replica WHERE thread_id = ?`,
-			Args: []any{threadID},
-		})
+		if !onlyAdd {
+			stmts = append(stmts, sqlite.Statement{
+				SQL:  `DELETE FROM remote_turn_items_replica WHERE thread_id = ?`,
+				Args: []any{threadID},
+			})
+		}
 		for _, item := range res.TurnItems {
 			if strings.TrimSpace(item.ID) == "" {
 				continue
@@ -735,10 +768,14 @@ func (s *Store) DeleteRemoteThreadHistoryCache(ctx context.Context, threadID str
 		return err
 	}
 	defer s.writeMu.Unlock()
-	if s.deletedRemote == nil {
-		s.deletedRemote = make(map[string]bool)
+	host, err := s.writer.Query(ctx, `SELECT COALESCE(MAX(host_id), '') FROM remote_threads_replica WHERE thread_id = ?`, threadID)
+	if err != nil {
+		return err
 	}
-	s.deletedRemote[threadID] = true
+	if s.deletedRemote == nil {
+		s.deletedRemote = make(map[string]string)
+	}
+	s.deletedRemote[threadID] = cmp.Or(asString(host.Values[0][0]), s.deletedRemote[threadID]) // It may be deleted twice.
 	visuals, err := s.writer.Query(ctx, `SELECT storage_path FROM remote_visuals_replica WHERE thread_id = ?`, threadID)
 	if err != nil {
 		return err
