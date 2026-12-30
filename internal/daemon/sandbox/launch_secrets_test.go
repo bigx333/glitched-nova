@@ -58,11 +58,9 @@ func TestLaunchKeepsSecretsOutOfTheCommand(t *testing.T) {
 			_, _ = BootstrapNovadWithEnv(context.Background(), adapter, map[string]string{CredAccessToken: "made-up"}, inst, writeFakeNovad(t), remote, DefaultNovadPort, launchEnv)
 			launches := 0
 			for _, body := range bodies {
-				got := map[string]string{}
-				rest := body
-				if strings.Contains(body, "nohup") {
+				got, rest := splitLaunchEnv(t, body)
+				if strings.Contains(rest, "nohup") {
 					launches++
-					got, rest = splitLaunchEnv(t, body)
 					if got[lifecycle.EnvRemoteToken] != remote || got["GH_TOKEN"] != github || got["NOVA_MADE_UP"] != "made-up-setting" {
 						t.Errorf("the launch lacks a variable: %v", got)
 					}
@@ -84,11 +82,14 @@ func TestLaunchKeepsSecretsOutOfTheCommand(t *testing.T) {
 func splitLaunchEnv(t *testing.T, request string) (env map[string]string, rest string) {
 	t.Helper()
 	path, body, _ := strings.Cut(request, " ")
+	env = map[string]string{}
 	var fields map[string]any
+	if body == "" {
+		return env, path
+	}
 	if err := json.Unmarshal([]byte(body), &fields); err != nil {
 		t.Fatal(err)
 	}
-	env = map[string]string{}
 	if vars, ok := fields["env"].(map[string]any); ok { // Boat
 		for k, v := range vars {
 			env[k], _ = v.(string)
