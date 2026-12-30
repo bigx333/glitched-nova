@@ -2772,6 +2772,7 @@ func TestErrorRecoveryHintGitCloneFailures(t *testing.T) {
 		"Host key verification failed.",
 		"git clone (exit 128): fatal: could not read Username for 'https://github.com': terminal prompts disabled",
 		"clone repository: git clone https://git.example/r.git (exit 128): fatal: unable to access: Connection refused",
+		"Git could not clone the repository: unable to access 'https://git.example/r.git/': Connection refused.",
 	} {
 		hint := state.ErrorRecoveryHint(msg)
 		if containsSubstring(hint, "Sandbox or host could not be reached") {
@@ -2783,6 +2784,9 @@ func TestErrorRecoveryHintGitCloneFailures(t *testing.T) {
 		if state.ErrorNeedsModelsSettings(msg) {
 			t.Errorf("ErrorNeedsModelsSettings(%q) = true, want false", msg)
 		}
+	}
+	if hint := state.ErrorRecoveryHint("Git could not clone the repository: write error: No space left on device."); !containsSubstring(hint, "disk is full") {
+		t.Errorf("a full disk got %q", hint)
 	}
 	if hint := state.ErrorRecoveryHint("clone repository: dial tcp 127.0.0.1:28480: connection refused"); !containsSubstring(hint, "Sandbox or host could not be reached") {
 		t.Errorf("transport failure wrapped as clone repository got %q, want reachability hint", hint)

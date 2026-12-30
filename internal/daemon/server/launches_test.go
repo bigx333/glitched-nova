@@ -219,7 +219,8 @@ func TestLaunchFailureDeletesSandboxAndRetries(t *testing.T) {
 	startLaunch(t, cli, p)
 	l := waitLaunch(t, cli, p.ID, protocol.LaunchFailed)
 	i := slices.IndexFunc(l.Steps, func(s protocol.LaunchStep) bool { return s.Key == protocol.LaunchStepClone })
-	if i < 0 || l.Steps[i].Status != protocol.LaunchStepError || !strings.Contains(l.Error, "git clone") {
+	if i < 0 || l.Steps[i].Status != protocol.LaunchStepError ||
+		!strings.HasPrefix(l.Error, "Git could not clone the repository: ") || !strings.Contains(l.Error, f.remote) || strings.ContainsAny(l.Error, "\n") || l.Steps[i].Error != l.Error {
 		t.Fatalf("failed launch = %+v", l)
 	}
 	if n := f.adapter.deleteCalls.Load(); n != 1 {
@@ -401,6 +402,72 @@ func TestLaunchWithoutAPickedBranch(t *testing.T) {
 			})
 			if told != (projectDefault != want) {
 				t.Errorf("steps %+v", l.Steps)
+			}
+		})
+	}
+}
+
+// A chat does not go on without the project's files. It says why in a sentence,
+// and a retry goes on once the cause is gone.
+func TestLaunchFailsWhenTheCloneFails(t *testing.T) {
+	const address = "https://someone:s3cret@example.com/acme/app.git"
+	for name, tc := range map[string]struct{ stderr, want string }{
+		"no login":      {"Cloning into 'app'...\nfatal: could not read Username for 'https://example.com': terminal prompts disabled", "could not read Username for 'https://example.com': terminal prompts disabled"},
+		"no access":     {"remote: Repository not found.\nfatal: repository '" + address + "/' not found", "Repository not found"},
+		"ssh":           {"git@example.com: Permission denied (publickey).\nfatal: Could not read from remote repository.\n\nPlease make sure you have the correct access rights\nand the repository exists.", "git@example.com: Permission denied (publickey)"},
+		"network":       {"fatal: unable to access '" + address + "/': Could not resolve host: example.com", "unable to access 'https://example.com/acme/app.git/': Could not resolve host: example.com"},
+		"wrong address": {"fatal: repository '" + address + "/' not found", "repository 'https://example.com/acme/app.git/' not found"},
+		"full disk":     {"fatal: write error: No space left on device\nfatal: fetch-pack: invalid index-pack output", "write error: No space left on device"},
+		"nothing said":  {"Cloning into 'app'...", "git gave no reason"},
+		"stopped":       {"Cloning into 'app'...\nsignal: killed", "signal: killed"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newLaunchFixture(t)
+			close(f.adapter.gate)
+			cli := f.client(t)
+			proj := f.project(t, cli)
+			// A git that fails to clone as long as the file is there.
+			dir := t.TempDir()
+			says := filepath.Join(dir, "says")
+			if err := os.WriteFile(says, []byte(tc.stderr+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			real, err := exec.LookPath("git")
+			if err != nil {
+				t.Fatal(err)
+			}
+			script := fmt.Sprintf("#!/bin/sh\nfor a in \"$@\"; do if [ \"$a\" = clone ] && [ -f '%s' ]; then cat '%s' >&2; exit 128; fi; done\nexec '%s' \"$@\"\n", says, says, real)
+			if err := os.WriteFile(filepath.Join(dir, "git"), []byte(script), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+			p := protocol.LaunchStartParams{ID: "pending-1", Thread: boatThread(proj.ID, "")}
+			startLaunch(t, cli, p)
+			l := waitLaunch(t, cli, p.ID, protocol.LaunchFailed)
+			if want := "Git could not clone the repository: " + tc.want + "."; l.Error != want {
+				t.Errorf("the launch says %q, want %q", l.Error, want)
+			}
+			if i := slices.IndexFunc(l.Steps, func(s protocol.LaunchStep) bool { return s.Key == protocol.LaunchStepClone }); l.Steps[i].Error != l.Error {
+				t.Errorf("the step says %q", l.Steps[i].Error)
+			}
+			if said := fmt.Sprintf("%+v", l); strings.Contains(said, "s3cret") || strings.Contains(said, "someone") || strings.Contains(said, "exit 128") {
+				t.Errorf("the launch shows the login or the command: %s", said)
+			}
+			if l.Prompt != "go" {
+				t.Errorf("the message is %q", l.Prompt)
+			}
+			if left, _ := f.adapter.List(t.Context(), nil); len(left) != 0 {
+				t.Errorf("the failure left VMs: %+v", left)
+			}
+			if err := os.Remove(says); err != nil {
+				t.Fatal(err)
+			}
+			if err := cli.Call(t.Context(), protocol.MethodLaunchRetry, protocol.IDParams{ID: p.ID}, nil); err != nil {
+				t.Fatal(err)
+			}
+			if l := waitLaunch(t, cli, p.ID, protocol.LaunchDone); l.Thread.WorktreeMode != "checkout" || l.Thread.Branch != "main" {
+				t.Errorf("retried as %+v", l.Thread)
 			}
 		})
 	}
