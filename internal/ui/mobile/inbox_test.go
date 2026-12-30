@@ -452,3 +452,21 @@ func TestInboxSearchFindsSubagents(t *testing.T) {
 	wantTexts(t, tt, line+"collapsed")
 	wantNoTexts(t, tt, "Parser of")
 }
+
+// A query that finds nothing also ends the folds of the one before it.
+func TestInboxFoldsEndWithTheirQuery(t *testing.T) {
+	st, sh, tt := settledPhone(t, 2)
+	rows := func(query string) int {
+		sh.SearchQuery = query
+		return len(newInboxView(st, sh, tt.Now()).items)
+	}
+	all := rows("thread")
+	perHub(sh, newGroupsUI).foldsFor("thread")[newInboxView(st, sh, tt.Now()).items[0].group] = true
+	if folded := rows("thread"); folded != 1 || all != 3 {
+		t.Fatalf("%d rows, folded %d", all, folded)
+	}
+	rows("nothing has this")
+	if again := rows("thread"); again != all {
+		t.Errorf("%d rows after another query, want %d", again, all)
+	}
+}
