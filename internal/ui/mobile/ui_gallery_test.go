@@ -17,6 +17,7 @@ import (
 	umobile "github.com/egoist/mygo/ui/mobile"
 
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/boatauth"
 	"glitched-nova/internal/ui/pages"
 	"glitched-nova/internal/ui/pulls"
 	"glitched-nova/internal/ui/state"
@@ -72,6 +73,16 @@ func openSettings(slug string, y float32) func(*mobileGallery) {
 		g.sh.openPage(settingsPage(slug), "")
 		g.settle()
 		g.sh.scroll.ScrollTo(0, y)
+	}
+}
+
+func openProjects(slug string, item bool) func(*mobileGallery) {
+	return func(g *mobileGallery) {
+		id := fillProjects(g.st, perHub(g.sh, pages.NewPages))
+		if !item {
+			id = ""
+		}
+		g.sh.openPage(settingsPage(slug), id)
 	}
 }
 
@@ -583,12 +594,29 @@ func driveScenes() []mobileScene {
 		scene("volumes", "", nil)
 		scene("files", "one", nil)
 		scene("folder", "one/notes", nil)
+		scene("file", "one//plan.md", nil)
+		scene("file-edited", "one//plan.md", func(g *mobileGallery) {
+			f := perHub(g.sh, newDriveUI).fileAt(parseDriveAt("one//plan.md"))
+			f.raw.Set(true)
+			f.code.Buffer.Set("# Plan\n\nAsk before a **release**, and say what isn't finished by then.\n")
+		})
+		scene("gone", "one//plan.md", func(g *mobileGallery) {
+			perHub(g.sh, newDriveUI).fileAt(parseDriveAt("one//plan.md")).code.Buffer.Set("# Plan\n\nMine.\n")
+			g.st.Backend.(*phoneDriveHub).gone = []string{"plan.md"}
+			g.st.DriveVolumes[0].CurrentVersion++
+			g.st.Notify()
+			g.settle()
+			g.sh.openPage(drivePage, "one")
+		})
+		scene("file-go", "one//notes/tools/main.go", nil)
+		scene("new-file", "one/notes", func(g *mobileGallery) { _ = g.tt.Click("New file") })
 		scene("history", "one", func(g *mobileGallery) { perHub(g.sh, newDriveUI).history.Set(true) })
 		scene("new", "", func(g *mobileGallery) { _ = g.tt.Click("New volume") })
 		if w == galWidth {
 			scene("none", "", func(g *mobileGallery) { perHub(g.sh, newDriveUI).ScopeFilter.Set(protocol.DriveScopeThread) })
 			scene("empty", "two", nil)
 			scene("problem", "bad", nil)
+			scene("file-problem", "one//tool.bin", nil)
 		}
 	}
 	return out
@@ -704,6 +732,11 @@ func threadMenuScenes() []mobileScene {
 		scene("working", galWorking, open)
 		scene("captain", galCaptain, open)
 		scene("rename", galWorking, tap("Rename…"))
+		scene("bar-captain-tab", galCaptain, func(g *mobileGallery) {
+			g.sh.ActiveThreadID, g.sh.ActiveTab, g.sh.LastThreadID = "", TabChat, galCaptain
+			g.sh.Sync()
+			g.settle()
+		})
 		for tab, name := range map[int]string{TabInbox: "inbox", TabAgents: "agents"} {
 			scene("pinned-"+name, galWorking, func(g *mobileGallery) {
 				for i := range g.st.Threads {
@@ -721,10 +754,51 @@ func threadMenuScenes() []mobileScene {
 			g.settle()
 		})
 		scene("project", galWorking, tap("Move to Project"))
-		scene("host", galWorking, tap("Move to Machine / Sandbox"))
+		scene("host-entry", galWorking, func(g *mobileGallery) {
+			g.tt.Resize(w, 900)
+			open(g)
+		})
+		scene("host", galWorking, func(g *mobileGallery) {
+			g.tt.Resize(w, 900)
+			tap("Move to Machine / Sandbox")(g)
+		})
 		scene("delete", galCaptain, tap("Delete"))
 		scene("moved", galWorking, func(g *mobileGallery) {
 			g.st.PushToastAction(state.ToastSuccess, "Thread moved", "Moved to boat-worker", "Open", func() {})
+			g.settle()
+		})
+	}
+	return out
+}
+
+// messageScenes are what holding a message opens, on a small phone too.
+func messageScenes() []mobileScene {
+	var out []mobileScene
+	for _, w := range []float32{320, 390} {
+		scene := func(name, message string, then func(*mobileGallery)) {
+			out = append(out, mobileScene{name: fmt.Sprintf("message-%s-%.0f", name, w), setup: func(g *mobileGallery) {
+				g.tt.Resize(w, 640)
+				openChat(galChat)(g)
+				msgs := g.st.ActiveMessages[galChat]
+				i := slices.IndexFunc(msgs, func(m protocol.Message) bool { return string(m.Role) == message })
+				if message == string(protocol.RoleUser) {
+					msgs[i].ActiveVersion, msgs[i].VersionCount = 2, 3
+				}
+				g.sh.openMessage(g.st, galChat, msgs[i].ID)
+				if then != nil {
+					g.settle()
+					then(g)
+				}
+			}})
+		}
+		tap := func(label string) func(*mobileGallery) { return func(g *mobileGallery) { g.tap(label) } }
+		scene("user", string(protocol.RoleUser), nil)
+		scene("agent", string(protocol.RoleAssistant), nil)
+		scene("text", string(protocol.RoleAssistant), tap("Select text"))
+		scene("edit", string(protocol.RoleUser), tap("Edit"))
+		scene("edit-keyboard", string(protocol.RoleUser), func(g *mobileGallery) {
+			g.tap("Edit")
+			g.tt.SetInsets(47, 0, 336, 0)
 			g.settle()
 		})
 	}
@@ -802,7 +876,7 @@ func attachmentScenes() []mobileScene {
 }
 
 func mobileGalleryScenes() []mobileScene {
-	return append(append(append(append(append(append(composerScenes(), threadMenuScenes()...), pullScenes()...), diffsScenes()...), fileScenes()...), append(memoryScenes(), driveScenes()...)...), []mobileScene{
+	return append(append(append(append(append(append(composerScenes(), append(threadMenuScenes(), messageScenes()...)...), pullScenes()...), diffsScenes()...), fileScenes()...), append(memoryScenes(), driveScenes()...)...), []mobileScene{
 		// Onboarding (no hub).
 		{name: "onboarding", fixture: galOnboarding},
 		{name: "onboarding-pair-error", fixture: galOnboarding, setup: func(g *mobileGallery) {
@@ -895,6 +969,14 @@ func mobileGalleryScenes() []mobileScene {
 			g.sh.startNewThread(g.st)
 			g.sh.DraftProjectID = g.st.Projects[0].ID
 		}},
+		{name: "work-sheet", setup: workScene(390, 844, "")},
+		{name: "work-sheet-small", setup: workScene(320, 640, "")},
+		{name: "work-sheet-search", setup: workScene(320, 640, "dark")},
+		{name: "work-picked-small", setup: func(g *mobileGallery) {
+			workScene(320, 640, "")(g)
+			g.sh.pickWork(g.st, func(w *WorkPick) { w.Branch = "feature/a-long-name-for-a-branch" })
+			g.sh.workSheet.Set(false)
+		}},
 		{name: "chat-tab-new", setup: openTab(TabChat)},
 		{name: "chat-tab-thread", setup: func(g *mobileGallery) {
 			g.sh.LastThreadID = galChat
@@ -948,6 +1030,19 @@ func mobileGalleryScenes() []mobileScene {
 			openChat(galWorking)(g)
 			g.settle()
 			g.tap("6 tool actions · 1 failed · 1 running")
+		}},
+		{name: "chat-tool-call", setup: func(g *mobileGallery) {
+			openChat(galWorking)(g)
+			g.settle()
+			g.tap("6 tool actions · 1 failed · 1 running")
+			g.settle()
+			items := g.st.ActiveTurnItems[galWorking]
+			i := slices.IndexFunc(items, func(it protocol.TurnItem) bool { return it.ID == "gt-3" })
+			items[i].DurationMs, items[i].InputSummary = 12400, "go test -count=1 -run TestPulls ./internal/ui/pages/"
+			items[i].TouchedPaths = []string{"internal/ui/pages/pulls_test.go"}
+			items[i].OutputPreview = "--- FAIL: TestPullsQueueOrder (0.02s)\n    pulls_test.go:88: queue is [41 40], want [40 41]\nFAIL\tglitched-nova/internal/ui/pages\t3.412s"
+			g.sh.openToolCall(galWorking, "gt-3")
+			g.st.Touch(state.DomainData)
 		}},
 		{name: "chat-error", setup: openChat(galFailed)},
 		{name: "chat-setup-progress", setup: pendingLaunch(false)},
@@ -1221,10 +1316,9 @@ func mobileGalleryScenes() []mobileScene {
 		{name: "settings-appearance", setup: openSettings("appearance", 0)},
 		{name: "settings-appearance-end", setup: openSettings("appearance", 5000)},
 		{name: "settings-notifications", setup: openSettings("notifications", 0)},
-		{name: "settings-projects", setup: openSettings("projects", 0)},
 		{name: "settings-projects-github", setup: func(g *mobileGallery) {
 			g.st.Backend = &phoneSyncHub{mockMobileBackend: g.be}
-			openSettings("projects", 0)(g)
+			openProjects("projects", true)(g)
 			g.settle()
 			g.tap("Sync issues with GitHub: " + g.st.Projects[0].Name)
 			g.settle()
@@ -1296,6 +1390,23 @@ func mobileGalleryScenes() []mobileScene {
 			g.settle()
 			g.sh.HubPairSheetOpen = true
 		}},
+		{name: "settings-projects", setup: openProjects("projects", false)},
+		{name: "settings-project", setup: openProjects("projects", true)},
+		{name: "settings-project-end", setup: func(g *mobileGallery) {
+			openProjects("projects", true)(g)
+			g.settle()
+			g.sh.scroll.ScrollTo(0, 5000)
+		}},
+		{name: "settings-project-add", setup: func(g *mobileGallery) {
+			openProjects("projects", false)(g)
+			g.settle()
+			g.sh.addProject()
+		}},
+		{name: "settings-import", setup: openProjects("import", false)},
+		{name: "settings-shortcuts", setup: func(g *mobileGallery) {
+			perHub(g.sh, pages.NewPages).Settings.RebindingAction.Set("tab.new")
+			openProjects("shortcuts", false)(g)
+		}},
 		{name: "new-sandbox", setup: func(g *mobileGallery) {
 			ss := perHub(g.sh, pages.NewPages).Settings
 			ss.NewSandboxName.Set("review-runner")
@@ -1305,6 +1416,21 @@ func mobileGalleryScenes() []mobileScene {
 		{name: "machine-peer", setup: openMachineItem(machineItem + "host:peer")},
 		{name: "machine-sandbox", setup: openMachineItem(sandboxItem + "sbx")},
 		{name: "machine-add", setup: openMachineItem(addMachineItem)},
+		{name: "machine-boat", setup: openMachineItem(boatItem)},
+		{name: "machine-boat-advanced", setup: func(g *mobileGallery) {
+			openMachineItem(boatItem)(g)
+			g.settle()
+			g.tap("Advanced")
+		}},
+		{name: "machine-boat-email", setup: func(g *mobileGallery) {
+			g.st.SandboxProviders = nil
+			g.sh.openPage(machinesPage, boatItem)
+		}},
+		{name: "machine-boat-code", setup: func(g *mobileGallery) {
+			g.st.SandboxProviders = nil
+			g.sh.openPage(machinesPage, boatItem)
+			perHub(g.sh, pages.NewPages).Settings.BoatChallenge.Set(boatauth.NewChallenge(protocol.SandboxOAuthStatusResult{UserCode: "482910", VerificationURI: "https://boat.dev/claim"}))
+		}},
 		{name: "machine-add-tailscale", setup: func(g *mobileGallery) {
 			foundPeers(perHub(g.sh, pages.NewPages))
 			openMachineItem(addMachineItem)(g)

@@ -31,6 +31,7 @@ import (
 
 	"glitched-nova/internal/annotate"
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/chat"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
 )
@@ -3195,7 +3196,7 @@ func runBuiltinSlashCommand(trimmed string, st *state.AppState, cs *composerStat
 			return true
 		}
 		if st != nil && opts.ThreadID != "" {
-			ForkThread(st, opts.ThreadID, "", st.OpenOrFocusThread)
+			forkThread(st, opts.ThreadID, "")
 			return true
 		}
 		return false
@@ -3232,36 +3233,8 @@ func runSkillSlashCommand(trimmed string, st *state.AppState, cs *composerState,
 	return false
 }
 
-// ForkThread copies a thread, up to fromMessageID if there is one, and has open
-// show the copy.
-func ForkThread(st *state.AppState, threadID, fromMessageID string, open func(threadID string)) {
-	if st == nil || threadID == "" {
-		return
-	}
-	var forked protocol.Thread
-	hub, run := st.OnHub(st.RunBackend)
-	run(0, func(ctx context.Context) error {
-		return hub.Call(ctx, protocol.MethodThreadFork, protocol.ThreadForkParams{
-			ThreadID:      threadID,
-			FromMessageID: fromMessageID,
-		}, &forked)
-	}, func(err error) {
-		if err != nil {
-			st.PushToast(state.ToastError, "Fork failed", err.Error())
-			return
-		}
-		if strings.TrimSpace(forked.ID) == "" {
-			st.PushToast(state.ToastError, "Fork failed", "daemon returned empty forked thread ID")
-			return
-		}
-		st.UpsertThread(forked)
-		open(forked.ID)
-		title := forked.Title
-		if title == "" {
-			title = forked.ID
-		}
-		st.PushToast(state.ToastSuccess, "Thread forked", title)
-	})
+func forkThread(st *state.AppState, threadID, fromMessageID string) {
+	chat.ForkThread(st, threadRunCall(st), threadID, fromMessageID, st.OpenOrFocusThread, nil)
 }
 
 // RollbackThread puts the folder of a thread back to a checkpoint, the latest

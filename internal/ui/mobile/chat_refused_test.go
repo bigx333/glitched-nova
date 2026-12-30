@@ -101,7 +101,9 @@ func TestPhoneProjectChangeTheHubRefuses(t *testing.T) {
 	advanceFrames(tt, 600*time.Millisecond)
 	tapByLabel(t, tt, "other, /srv/other")
 	advanceFrames(tt, 600*time.Millisecond)
-	if st.Threads[0].ProjectID != "proj-1" || sh.DraftProjectID != "proj-1" || !hasToast(st, "The project was not changed") {
+	tapByLabel(t, tt, "New worktree")
+	advanceFrames(tt, 600*time.Millisecond)
+	if st.Threads[0].ProjectID != "proj-1" || sh.DraftProjectID != "proj-1" || !hasToast(st, "Failed to move thread") {
 		t.Errorf("project %q, draft %q, toasts %+v", st.Threads[0].ProjectID, sh.DraftProjectID, st.Toasts)
 	}
 	findRect(t, tt, "Project and host Prod VPS · capy-swarm")

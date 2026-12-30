@@ -113,7 +113,7 @@ func issueSheet(st *state.AppState, is *issuesUI, open *ui.Signal[bool], title s
 			sheetInset().Children(func() {
 				ui.Dynamic(func() {
 					_ = st.Track(state.DomainData)
-					if iss := st.FindIssue(is.open.Get()); iss != nil {
+					if iss := st.IssueByRef(is.open.Get()); iss != nil {
 						Group(func() { rows(iss) }).Disabled(st.IssueChanging(iss.ID, field))
 					}
 				})
@@ -183,9 +183,14 @@ func issueLabelNames(st *state.AppState, iss *protocol.Issue) string {
 	return strings.Join(names, ", ")
 }
 
-// startIssueThread opens a new thread that begins with the issue.
+// startIssueThread opens a new thread that begins with the issue, in its project
+// if the hub has that.
 func (s *Shell) startIssueThread(st *state.AppState, iss *protocol.Issue) {
 	s.startThreadWith(st, state.IssuePrompt(iss))
+	if host, ok := st.LaunchHostOf(iss.ProjectID, s.DraftHostID); ok {
+		s.DraftHostID, s.DraftProjectID = host, iss.ProjectID
+		s.touch()
+	}
 }
 
 // startThreadWith opens a new thread that begins with the prompt. What was

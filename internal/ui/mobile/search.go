@@ -69,12 +69,6 @@ func (s *Shell) resultOpener(st *state.AppState, it shell.PaletteItem) func() {
 	if searchOmits[it.ID] != "" {
 		return nil
 	}
-	page := func(key, id string) func() {
-		if findPage(key) == nil {
-			return nil
-		}
-		return func() { s.openPage(key, id) }
-	}
 	switch it.ID {
 	case "act-next-needs-you":
 		return func() {
@@ -111,33 +105,8 @@ func (s *Shell) resultOpener(st *state.AppState, it shell.PaletteItem) func() {
 		return func() { s.openNeedsYou(st, r.ID) }
 	case state.RouteNew:
 		return func() { s.startThreadWith(st, r.Query) }
-	case state.RouteIssues:
-		return func() { s.openTab(TabIssues) }
-	case state.RouteIssueDetail:
-		return func() {
-			s.openTab(TabIssues)
-			s.issues.open.Set(r.ID)
-		}
-	case state.RoutePullDetail:
-		return page(pullsPage, r.ID)
-	case state.RouteSettings:
-		return page(settingsPage(r.Section), "")
-	case state.RouteDrive:
-		switch r.Section {
-		case "memory":
-			return page(memoryPage, "")
-		case "skills", "mcp":
-			tab := exploreInstalled
-			if r.Section == "mcp" {
-				tab = exploreServers
-			}
-			return func() {
-				perHub(s, newExploreUI).tab.Set(tab)
-				s.openPage(explorePage, "")
-			}
-		}
 	}
-	return page(string(it.Route.Kind), "")
+	return s.routeOpener(st, it.Route)
 }
 
 func renderSearchPage(st *state.AppState, s *Shell, _ string) {

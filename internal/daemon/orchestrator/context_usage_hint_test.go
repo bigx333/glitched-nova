@@ -99,6 +99,15 @@ func waitContextCompactAt(t *testing.T, eng *Engine, threadID string, want int64
 	t.Fatalf("thread ContextUsage = %+v, want CompactAtTokens %d", th.ContextUsage, want)
 }
 
+// waitTurnOver waits until the thread's turn has ended with all its hints. The
+// store shows the thread idle before the last of them, which would pass for the
+// hint that a test waits for.
+func waitTurnOver(t *testing.T, eng *Engine, threadID string) {
+	t.Helper()
+	waitThreadIdle(t, eng.store, threadID)
+	waitUntil(t, 4*time.Second, func() bool { return !eng.turnEnding(threadID) }, "the turn is still ending")
+}
+
 // A context update after the turn settles (a get_context_usage answer after
 // /autocompact) or a mid-turn threshold change persists and reaches the UI
 // at once; a mid-turn token count alone waits for the turn's end.
@@ -146,7 +155,7 @@ func TestEngineContextUsageUpdateEmitsThreadHint(t *testing.T) {
 	sess := send("first")
 	sess.emitContext(50_000, 967_000)
 	sess.completeTurn()
-	waitThreadIdle(t, st, th.ID)
+	waitTurnOver(t, eng, th.ID)
 	waitContextCompactAt(t, eng, th.ID, 967_000)
 
 	// After the turn: /autocompact 600k answered by get_context_usage.
@@ -230,7 +239,7 @@ func TestEngineContextSegmentsUpdateEmitsThreadHint(t *testing.T) {
 	segs := []protocol.ContextSegment{{ID: "system_prompt", Label: "System prompt", Tokens: 2_000}}
 	sess.emitSegments(50_000, 967_000, segs)
 	sess.completeTurn()
-	waitThreadIdle(t, st, th.ID)
+	waitTurnOver(t, eng, th.ID)
 	waitContextCompactAt(t, eng, th.ID, 967_000)
 
 	sub := eng.Hub().Subscribe(EventFilter{})

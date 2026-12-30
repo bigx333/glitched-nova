@@ -567,7 +567,14 @@ func setDisposition(st *state.AppState, threadID, failed string, to protocol.Thr
 }
 
 func archiveThread(st *state.AppState, threadID string) {
-	st.ArchiveThread(phoneRunCall(st), threadID)
+	_, run := st.OnHub(phoneRunCall(st))
+	st.ArchiveThread(func(timeout time.Duration, work func(context.Context) error, done func(error)) {
+		run(timeout, work, func(err error) {
+			if done(err); err == nil {
+				st.PushToast(state.ToastSuccess, "Archived", "")
+			}
+		})
+	}, threadID)
 }
 
 func classifyMobileThreadBucket(st *state.AppState, th protocol.Thread, now time.Time) (string, bool) {
