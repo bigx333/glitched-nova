@@ -83,6 +83,14 @@ func TestDisabledMachineLeavesTheWindow(t *testing.T) {
 	if len(s.Projects) != 2 || s.Projects[1].ID != "p" {
 		t.Errorf("enabled again, but the projects are %+v", s.Projects)
 	}
+	// One that was archived there meanwhile doesn't come back.
+	list(false)
+	s.ShowProjects(s.StartProjectRead(), protocol.ProjectListResult{Projects: []protocol.Project{{ID: "own"}}, Answered: []string{"b"}})
+	list(true)
+	if len(s.Projects) != 1 {
+		t.Errorf("shows %+v, but the machine has none left", s.Projects)
+	}
+	s.ShowProjects(s.StartProjectRead(), read)
 	// Those of a machine that was removed stay away.
 	list(false)
 	s.SetHosts(protocol.HostListResult{})

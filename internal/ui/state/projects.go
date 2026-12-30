@@ -23,7 +23,10 @@ func (s *AppState) ShowProjects(read uint64, res protocol.ProjectListResult) {
 	s.projectsRead = read
 	s.Projects, s.projectsAnswered, s.ProjectsListed = res.Projects, res.Answered, true
 	// The hub doesn't ask a disabled machine, so these are all that is known of it.
-	s.projectsOff = slices.DeleteFunc(slices.Clone(s.projectsOff), func(p protocol.Project) bool { return !s.HostDisabled(p.HostID) })
+	// One that answered is enabled, whatever the hosts say here so far.
+	s.projectsOff = slices.DeleteFunc(slices.Clone(s.projectsOff), func(p protocol.Project) bool {
+		return !s.HostDisabled(p.HostID) || slices.Contains(res.Answered, p.HostID)
+	})
 	s.leaveDisabled()
 }
 
