@@ -32,6 +32,10 @@ func (s *AppState) noteRead(threads ...protocol.Thread) []string {
 		if s.read.deleted[t.ID] {
 			continue
 		}
+		if s.read.byID[t.ID] != nil {
+			s.noteListed(t)
+			continue
+		}
 		// A list may have got a newer one meanwhile.
 		s.updateThreadCopies(t.ID, func(have *protocol.Thread) {
 			if have.UpdatedAt.After(t.UpdatedAt) {
@@ -101,15 +105,6 @@ func (s *AppState) readOf(ids []string) []protocol.Thread {
 		}
 	}
 	return out
-}
-
-// AsRead returns threads that a page read by their records, as they are by now.
-func (s *AppState) AsRead(threads []protocol.Thread) []protocol.Thread {
-	ids := make([]string, len(threads))
-	for i := range threads {
-		ids[i] = threads[i].ID
-	}
-	return s.readOf(ids)
 }
 
 func (s *AppState) forgetRead(id string) {

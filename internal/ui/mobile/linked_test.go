@@ -562,6 +562,14 @@ func TestPhoneLinkedFollowsTheBranchOfCrew(t *testing.T) {
 	advanceFrames(tt, 500*time.Millisecond)
 	wantNoTexts(t, tt, be.pulls[0].Title)
 	threads := st.Threads
+	// A single answer is ahead of the list.
+	st.ShowThreads(append(slices.Clone(threads), protocol.Thread{ID: "kid", Branch: "old"}))
+	st.NoteCrewRead("th-1", state.CrewRead{Children: []protocol.Thread{{ID: "kid", Branch: "moved", UpdatedAt: time.Now()}}})
+	advanceFrames(tt, 300*time.Millisecond)
+	wantTexts(t, tt, be.pulls[0].Title)
+	st.NoteCrewRead("th-1", state.CrewRead{Children: []protocol.Thread{{ID: "kid", UpdatedAt: time.Now()}}})
+	advanceFrames(tt, 300*time.Millisecond)
+	wantNoTexts(t, tt, be.pulls[0].Title)
 	st.ShowThreads(append(slices.Clone(threads), protocol.Thread{ID: "kid", Branch: "moved", UpdatedAt: time.Now()}))
 	st.ShowThreads(threads)
 	st.Touch(state.DomainThreads)

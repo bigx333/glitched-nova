@@ -49,6 +49,11 @@ func (s *AppState) LinkedPulls(threadID string, more ...[]protocol.Thread) []Lin
 	if HasCrew(th) {
 		owners = append(owners, captainPullOwners(th, s.Threads, append(more, s.CaptainRosters[th.ID]))...)
 	}
+	for i, o := range owners {
+		if th := s.read.byID[o.ID]; th != nil {
+			owners[i] = th // no older than any list has it
+		}
+	}
 	owns := func(o *protocol.Thread, pr protocol.PullRequest) bool {
 		if pr.LinkedThreadID != "" {
 			return pr.LinkedThreadID == o.ID

@@ -161,6 +161,18 @@ func TestFirstReadStartsFromTheNewestCopy(t *testing.T) {
 	}
 }
 
+// An older answer to a page leaves the record as it is, whatever the lists have.
+func TestOlderReadDoesNotChangeTheRecord(t *testing.T) {
+	st, now := NewAppState(nil), time.Now()
+	st.NoteCrewRead("parent", CrewRead{Children: []protocol.Thread{{ID: "one", Title: "first"}}})
+	st.ShowThreads([]protocol.Thread{{ID: "one", Title: "a", UpdatedAt: now}})
+	st.ShowSubagents([]protocol.Thread{{ID: "one", Title: "b", UpdatedAt: now}})
+	st.NoteCrewRead("parent", CrewRead{Children: []protocol.Thread{{ID: "one", Title: "old", UpdatedAt: now.Add(-time.Minute)}}})
+	if th, _ := st.KnownThread("one"); th.Title != "b" {
+		t.Errorf("the record has %q", th.Title)
+	}
+}
+
 // Turns and runs show in the record. The app's clock, which may be ahead, dates
 // none of it, so what the hub says next counts.
 func TestTurnsReachTheRecordAndDateNothing(t *testing.T) {
