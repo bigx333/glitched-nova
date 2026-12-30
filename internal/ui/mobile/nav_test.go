@@ -221,6 +221,15 @@ func TestBackKeepsNewThreadsPicks(t *testing.T) {
 			t.Errorf("on tab %d the new thread has project %q, host %q, model %q of %q", sh.ActiveTab, sh.DraftProjectID, sh.DraftHostID, sh.DraftModelID, sh.DraftSettingsOf)
 		}
 	}
+	// Also if the composer had the settings of that very chat.
+	sh.DraftSettingsOf, sh.DraftProjectID = other, "proj-2"
+	sh.ActiveThreadID, sh.LastThreadID = other, other
+	sh.Sync()
+	tt.Frame()
+	back(tt)
+	if sh.DraftProjectID != "proj-2" {
+		t.Errorf("the new thread has project %q", sh.DraftProjectID)
+	}
 	// Back to a chat, "New" starts from that one.
 	sh.openThread(st, "n1")
 	tt.Frame()

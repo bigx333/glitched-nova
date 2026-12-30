@@ -55,7 +55,10 @@ func (s *Shell) followPlace(st *state.AppState) {
 	if s.placed && now == was {
 		return
 	}
-	first := !s.placed
+	first, picks := !s.placed, s.picks()
+	if s.replaced != nil {
+		picks, s.replaced = *s.replaced, nil
+	}
 	s.at, s.placed, s.scroll, s.returned = now, true, nil, false
 	switch {
 	case first:
@@ -66,10 +69,6 @@ func (s *Shell) followPlace(st *state.AppState) {
 	default:
 		if (was.thread != "" || was.last != "") && scroll != nil && scroll.Y() >= scroll.MaxY()-1 {
 			scroll = nil // a chat left at its end opens there, with what is new
-		}
-		picks := s.picks()
-		if now.thread != "" && s.DraftSettingsOf == now.thread {
-			picks = s.newChat // openThread put the chat's in their place
 		}
 		s.trail = append(s.trail, visited{was, scroll, picks})
 	}
