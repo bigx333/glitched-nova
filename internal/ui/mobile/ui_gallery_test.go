@@ -379,6 +379,37 @@ func memoryScenes() []mobileScene {
 	return out
 }
 
+// driveScenes are the Drive page, a volume's files and its versions.
+func driveScenes() []mobileScene {
+	var out []mobileScene
+	for _, w := range []float32{320, galWidth, 430} {
+		scene := func(name, open string, then func(*mobileGallery)) {
+			out = append(out, mobileScene{name: fmt.Sprintf("drive-%s-%.0f", name, w), setup: func(g *mobileGallery) {
+				seedPhoneDrive(g.st, g.tt.Now())
+				g.st.Backend = &phoneDriveHub{mockMobileBackend: &mockMobileBackend{}, now: g.tt.Now()}
+				g.sh.LastThreadID = galChat
+				g.tt.Resize(w, galHeight)
+				g.sh.openPage(drivePage, open)
+				g.settle()
+				if then != nil {
+					then(g)
+				}
+			}})
+		}
+		scene("volumes", "", nil)
+		scene("files", "one", nil)
+		scene("folder", "one/notes", nil)
+		scene("history", "one", func(g *mobileGallery) { g.sh.drive.history.Set(true) })
+		scene("new", "", func(g *mobileGallery) { _ = g.tt.Click("New volume") })
+		if w == galWidth {
+			scene("none", "", func(g *mobileGallery) { g.sh.drive.ScopeFilter.Set(protocol.DriveScopeThread) })
+			scene("empty", "two", nil)
+			scene("problem", "bad", nil)
+		}
+	}
+	return out
+}
+
 func openGalIssue(g *mobileGallery) {
 	g.sh.issues.open.Set("i0")
 	g.settle()
@@ -564,7 +595,7 @@ func attachmentScenes() []mobileScene {
 }
 
 func mobileGalleryScenes() []mobileScene {
-	return append(append(append(composerScenes(), threadMenuScenes()...), append(pullScenes(), memoryScenes()...)...), []mobileScene{
+	return append(append(append(composerScenes(), threadMenuScenes()...), append(append(pullScenes(), memoryScenes()...), driveScenes()...)...), []mobileScene{
 		// Onboarding (no hub).
 		{name: "onboarding", fixture: galOnboarding},
 		{name: "onboarding-pair-error", fixture: galOnboarding, setup: func(g *mobileGallery) {

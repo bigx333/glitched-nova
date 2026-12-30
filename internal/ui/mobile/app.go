@@ -208,6 +208,7 @@ type Shell struct {
 	issues     *issuesUI
 	pulls      *pullsUI
 	memory     *memoryUI
+	drive      *driveUI
 	threadMenu *threadMenu
 	clipboard  func(text string)
 
@@ -1936,7 +1937,7 @@ func (s *Shell) toastPlace() (top bool, offset float32) {
 	switch {
 	case s.ActiveThreadID != "" || s.ComposingNew || s.ActiveTab == TabChat || s.issues != nil && s.issues.open.Peek() != "":
 		return true, NavBarHeight + 8
-	case s.ActiveTab == TabInbox || s.ActiveTab == TabIssues || s.ActiveTab == TabMore && s.Page == PageRef{Key: memoryPage}:
+	case s.ActiveTab == TabInbox || s.ActiveTab == TabIssues || s.ActiveTab == TabMore && (s.Page == PageRef{Key: memoryPage} || s.Page == PageRef{Key: drivePage}):
 		return false, TabBarHeight + ScreenMargin + FloatingButtonSize + 12
 	}
 	return false, TabBarHeight + 12
@@ -2088,7 +2089,8 @@ func (s *Shell) anySheetOpen() bool {
 		s.SnoozeSheetOpen || s.NeedsYouSheetOpen || s.CLIUpdateSheetOpen || s.VisualSheetOpen ||
 		s.threadMenu != nil && s.threadMenu.open.Peek() ||
 		s.issues != nil && (s.issues.stateSheet.Peek() || s.issues.formSheet.Peek()) ||
-		s.pulls != nil && s.pulls.review.Peek()
+		s.pulls != nil && s.pulls.review.Peek() ||
+		s.drive != nil && s.drive.newSheet.Peek()
 }
 
 func (s *Shell) ensureMarkdownLinks(st *state.AppState) {
@@ -2121,7 +2123,7 @@ func (s *Shell) ensureMarkdownLinks(st *state.AppState) {
 			s.openThread(st, targetID)
 			return
 		}
-		if s.openPullLink(st, dest) || s.openMemoryLink(dest) {
+		if s.openPullLink(st, dest) || s.openMemoryLink(dest) || s.openDriveLink(dest) {
 			return
 		}
 		if state.IsWebLink(dest) {

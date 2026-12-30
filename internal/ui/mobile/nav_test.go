@@ -427,7 +427,6 @@ var notOnPhone = map[string]string{
 	"threads":           "not built yet",
 	"automations":       "not built yet",
 	"automation_detail": "not built yet",
-	"drive":             "not built yet; has Artifacts, MCP and Skills too",
 	"explore":           "not built yet",
 
 	"settings/profile":      "not built yet",
