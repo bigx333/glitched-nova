@@ -1286,7 +1286,7 @@ func upsertAndSelectProject(st *state.AppState, s *Shell, th *protocol.Thread, c
 			st.RestoreProjectAt(created, 0)
 		}
 	}
-	if session != s.projectSheetSession {
+	if session != s.projectSheetSession || st.ProjectGone(created.ID) { // its machine may be disabled by now
 		st.Touch(state.DomainData)
 		st.ToastProjectAdded(created.Name, cloned, setup)
 		return

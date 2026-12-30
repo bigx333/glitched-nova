@@ -63,7 +63,7 @@ func (s *AppState) HostDisabled(hostID string) bool {
 // ProjectGone reports whether a project that was chosen for something new is no
 // longer listed, as after its machine was disabled.
 func (s *AppState) ProjectGone(id string) bool {
-	return id != "" && s.ProjectsListed && !slices.ContainsFunc(s.Projects, func(p protocol.Project) bool { return p.ID == id })
+	return id != "" && !slices.ContainsFunc(s.Projects, func(p protocol.Project) bool { return p.ID == id })
 }
 
 // RefuseGoneProject tells the user to choose another project if that one is gone.

@@ -321,7 +321,6 @@ func TestPhoneIssueForm(t *testing.T) {
 	}
 	f.title.Set("Broken on the phone")
 	f.desc.Set("Steps:\n1. Open it")
-	st.ProjectsListed = true
 	f.project.Set("gone") // as with its machine disabled meanwhile
 	tt.Frame()
 	tapByLabel(t, tt, "Create issue")

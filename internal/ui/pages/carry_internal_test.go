@@ -246,7 +246,6 @@ func TestSomethingNewIsForAChosenProject(t *testing.T) {
 		t.Fatalf("the issue is for %q, not for none", issue.ProjectID)
 	}
 	// Its project may go while one writes, as with its machine disabled.
-	st.ProjectsListed = true
 	pg.Issues.NewProject.Set("gone")
 	frames(tt)
 	issue.Title = ""
