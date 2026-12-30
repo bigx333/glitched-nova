@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -22,8 +23,9 @@ type fakeHub struct {
 	calls   int
 	during  func(method string) // while a call is answered
 	writes  []protocol.DriveWriteParams
-	text    string // of every file, and its digest
-	made    string // a file that is there, too
+	text    string   // of every file, and its digest
+	made    []string // files that are there, too
+	full    bool     // every name is taken
 }
 
 func (h *fakeHub) Call(_ context.Context, method string, params, result any) error {
@@ -35,8 +37,8 @@ func (h *fakeHub) Call(_ context.Context, method string, params, result any) err
 		for i := range h.version {
 			res.Entries = append(res.Entries, protocol.DriveEntry{Path: fmt.Sprintf("%d.md", i+1), Size: 1})
 		}
-		if h.made != "" {
-			res.Entries = append(res.Entries, protocol.DriveEntry{Path: h.made})
+		for _, p := range h.made {
+			res.Entries = append(res.Entries, protocol.DriveEntry{Path: p})
 		}
 		answer = res
 	case protocol.MethodDriveVersions:
@@ -52,7 +54,7 @@ func (h *fakeHub) Call(_ context.Context, method string, params, result any) err
 		answer = protocol.FileContent{Content: h.text, SHA256: h.text}
 	case protocol.MethodDriveWrite:
 		p := params.(protocol.DriveWriteParams)
-		if h.made == p.Path && p.BaseSHA256 != nil && *p.BaseSHA256 == "" {
+		if (h.full || slices.Contains(h.made, p.Path)) && p.BaseSHA256 != nil && *p.BaseSHA256 == "" {
 			return protocol.NewRPCError(protocol.ErrCodeConflict, "changed", false)
 		}
 		h.writes = append(h.writes, p)
@@ -543,7 +545,7 @@ func TestKeepBothOfAFileMadeAgain(t *testing.T) {
 		if asked {
 			hub.fail = protocol.NewRPCError(protocol.ErrCodeConflict, "changed", false)
 		} else {
-			hub.made = "gone.md"
+			hub.made = []string{"gone.md", "gone-2.md"}
 		}
 		to := ""
 		ds.Save(st, "vol", "gone.md", func(name string) { to = name })
@@ -555,11 +557,64 @@ func TestKeepBothOfAFileMadeAgain(t *testing.T) {
 			if !ds.Gone("vol", "gone.md") {
 				t.Fatal("it isn't gone")
 			}
-			hub.made = "gone.md"
+			hub.made = []string{"gone.md", "gone-2.md"}
 		}
 		st.Modal.OnAlt()
-		if to != "gone-2.md" || len(ds.Open) != 1 || ds.Open[ReadKey("vol", to)] == nil {
+		if to != "gone-3.md" || len(ds.Open) != 1 || ds.Open[ReadKey("vol", to)] == nil {
 			t.Errorf("asked %v: the copy is %q; %d files are open", asked, to, len(ds.Open))
 		}
+	}
+}
+
+// conflict has the user asked about a save of 1.md, whose text is mine.
+func conflict(t *testing.T) (*fakeHub, *state.AppState, *State, *OpenFile, *string) {
+	t.Helper()
+	hub := &fakeHub{version: 1, text: "theirs"}
+	st, ds, show := follow(t, hub)
+	show()
+	of := &OpenFile{Buffer: editor.NewBuffer("old"), Base: "old"}
+	of.Buffer.Set("mine")
+	ds.Open[ReadKey("vol", "1.md")] = of
+	hub.fail = protocol.NewRPCError(protocol.ErrCodeConflict, "changed", false)
+	to := new(string)
+	ds.Save(st, "vol", "1.md", func(name string) { *to = name })
+	hub.fail = nil
+	if st.Modal == nil {
+		t.Fatal("it doesn't ask")
+	}
+	return hub, st, ds, of, to
+}
+
+// Keep Both gives up in the end if the hub refuses every name, and keeps the draft.
+func TestKeepBothGivesUp(t *testing.T) {
+	hub, st, ds, of, to := conflict(t)
+	hub.full = true
+	calls, toasts := hub.calls, len(st.Toasts)
+	st.Modal.OnAlt()
+	if n := hub.calls - calls; n != 10 || *to != "" || ds.Modified("vol", "1.md") != of || len(st.Toasts) != toasts+1 {
+		t.Errorf("%d calls, the copy is %q, toasts %+v", n, *to, st.Toasts)
+	}
+}
+
+// Edits that were discarded while their copy was written don't take along what was
+// typed since.
+func TestKeepBothLeavesWhatIsTypedAfterDiscard(t *testing.T) {
+	hub, st, ds, _, to := conflict(t)
+	key := ReadKey("vol", "1.md")
+	later := &OpenFile{Buffer: editor.NewBuffer("theirs"), Base: "theirs"}
+	hub.during = func(method string) {
+		if method == protocol.MethodDriveWrite {
+			hub.during = nil
+			delete(ds.Open, key)
+			later.Buffer.Set("typed later")
+			ds.Open[key] = later
+		}
+	}
+	st.Modal.OnAlt()
+	if ds.Modified("vol", "1.md") != later || *to != "" {
+		t.Errorf("what was typed later is open: %v; it went to %q", ds.Open[key] == later, *to)
+	}
+	if len(hub.writes) == 0 || hub.writes[len(hub.writes)-1].Path != "1-2.md" {
+		t.Errorf("wrote %+v", hub.writes)
 	}
 }

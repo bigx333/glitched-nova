@@ -183,11 +183,11 @@ func (ds *State) Problem(volID, relPath string) string {
 }
 
 // FreePath returns relPath, or a name like it that no file of volID has, nor unsaved
-// edits of one that is Gone, nor one that is on its way.
-func (ds *State) FreePath(volID, relPath string) string {
+// edits of one that is Gone, nor one that is on its way, nor what is refused.
+func (ds *State) FreePath(volID, relPath string, refused ...string) string {
 	taken := func(p string) bool {
 		same := func(other string) bool { return strings.EqualFold(other, p) }
-		return ds.Changing(volID, p)() || slices.ContainsFunc(ds.ModifiedIn(volID), same) ||
+		return ds.Changing(volID, p)() || slices.ContainsFunc(ds.ModifiedIn(volID), same) || slices.ContainsFunc(refused, same) ||
 			slices.ContainsFunc(ds.Entries[volID], func(e protocol.DriveEntry) bool { return same(strings.Trim(e.Path, "/")) })
 	}
 	ext := path.Ext(relPath)
@@ -780,15 +780,28 @@ func (ds *State) Save(st *state.AppState, volID, relPath string, moved func(to s
 	if ds.Gone(volID, relPath) {
 		base = new(string) // Only if it is still gone.
 	}
-	keepBoth := func(mine string, taken func()) {
+	var keepBoth func(refused []string)
+	keepBoth = func(refused []string) {
+		mine := relPath
+		if len(refused) > 0 || !ds.Gone(volID, relPath) {
+			mine = ds.FreePath(volID, relPath, refused...)
+		}
+		// The files known of can be old, so the hub may refuse a name that seems free.
+		var taken func()
+		if len(refused) < 9 {
+			taken = func() { keepBoth(append(refused, mine)) }
+		}
 		ds.Write(st, volID, mine, text, "Added "+mine, new(string), func() {
-			// What was typed since goes along, unsaved.
-			of.Buffer.MarkSavedAt(sent)
-			delete(ds.Open, key)
-			k := ReadKey(volID, mine)
-			ds.Open[k] = &OpenFile{Buffer: of.Buffer, Base: ds.Digests[k]}
+			// What was typed since goes along, unsaved. If the edits were discarded
+			// meanwhile, what is open now is not of this copy.
+			if ds.Open[key] == of {
+				of.Buffer.MarkSavedAt(sent)
+				delete(ds.Open, key)
+				k := ReadKey(volID, mine)
+				ds.Open[k] = &OpenFile{Buffer: of.Buffer, Base: ds.Digests[k]}
+				moved(mine)
+			}
 			ds.FetchFile(st, volID, relPath, true)
-			moved(mine)
 			st.PushToast(state.ToastSuccess, "Drive saved", "Your text is in "+mine)
 		}, taken)
 	}
@@ -804,13 +817,7 @@ func (ds *State) Save(st *state.AppState, volID, relPath string, moved func(to s
 				ds.Write(st, volID, relPath, text, "Updated "+relPath, nil, saved, nil)
 			},
 			AltLabel: "Keep Both",
-			OnAlt: func() {
-				if ds.Gone(volID, relPath) {
-					keepBoth(relPath, func() { keepBoth(ds.FreePath(volID, relPath), nil) })
-				} else {
-					keepBoth(ds.FreePath(volID, relPath), nil)
-				}
-			},
+			OnAlt:    func() { keepBoth(nil) },
 		}
 		st.Touch(state.DomainModal)
 	})
