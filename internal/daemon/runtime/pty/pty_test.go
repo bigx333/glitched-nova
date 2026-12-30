@@ -451,3 +451,179 @@ func TestPTYConcurrentWriteResizeDuringExit(t *testing.T) {
 		}
 	}
 }
+
+// A viewer hears what of the output another one was sent before, and so was
+// answered. What came before the first is still open.
+// A viewer that was too slow gets what it missed as new, and only that.
+func TestPTYResyncSaysWhatWasShown(t *testing.T) {
+	m := NewManager(WithMaxQueuedOutput(1 << 10))
+	defer m.CloseAll()
+	sess, err := m.Create(context.Background(), CreateParams{Cwd: t.TempDir(), Shell: "/bin/sh", Args: []string{"-c", "sleep 60"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.mu.RLock()
+	s := m.sessions[sess.ID]
+	m.mu.RUnlock()
+	sub, err := m.Subscribe(sess.ID, "slow", 0, 80, 24)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sub.Close()
+	s.publishData([]byte("OLD"))
+	_, evs := collectUntil(t, sub.Events(), 5*time.Second, func(out string, _ []protocol.TerminalEvent) bool { return out == "OLD" })
+	for _, ev := range evs {
+		sub.Send(ev)
+	}
+
+	filler := strings.Repeat("x", 600)
+	for range 4 {
+		s.publishData([]byte(filler))
+	}
+	s.publishData([]byte("QUESTION"))
+	_, evs = collectUntil(t, sub.Events(), 5*time.Second, func(out string, _ []protocol.TerminalEvent) bool { return strings.HasSuffix(out, "QUESTION") })
+	resync := false
+	for _, ev := range evs {
+		ev = sub.Send(ev)
+		data, _ := base64.StdEncoding.DecodeString(ev.DataBase64)
+		resync = resync || ev.Kind == protocol.TerminalEventResync
+		if strings.Contains(string(data), "QUESTION") && ev.Shown {
+			t.Error("the question looks answered")
+		}
+		if strings.Contains(string(data), "OLD") && !ev.Shown {
+			t.Error("the old output looks new")
+		}
+	}
+	if !resync {
+		t.Error("the viewer wasn't too slow")
+	}
+}
+
+// Output that comes while a resync is made reaches the viewer once.
+func TestPTYResyncRepeatsNothingNew(t *testing.T) {
+	m := NewManager(WithMaxQueuedOutput(64))
+	defer m.CloseAll()
+	sess, err := m.Create(context.Background(), CreateParams{Cwd: t.TempDir(), Shell: "/bin/sh", Args: []string{"-c", "sleep 60"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.mu.RLock()
+	s := m.sessions[sess.ID]
+	m.mu.RUnlock()
+	sub, err := m.Subscribe(sess.ID, "slow", 0, 80, 24)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sub.Close()
+	filler := []byte(strings.Repeat("x", 60))
+	s.publishData(filler)
+	for waits := false; !waits; time.Sleep(time.Millisecond) { // to be read
+		sub.sub.mu.Lock()
+		waits = sub.sub.inFlight
+		sub.sub.mu.Unlock()
+	}
+	s.publishData(filler)
+	s.publishData(filler) // too much
+
+	// More output comes: it is buffered, and queued only after the resync.
+	s.mu.Lock()
+	ev := s.ring.appendData(s.id, []byte("END"), time.Now())
+	s.mu.Unlock()
+	next := func() protocol.TerminalEvent {
+		t.Helper()
+		select {
+		case got := <-sub.Events():
+			return sub.Send(got)
+		case <-time.After(5 * time.Second):
+			t.Fatal("nothing came")
+			return protocol.TerminalEvent{}
+		}
+	}
+	next()
+	if got := next(); got.Kind != protocol.TerminalEventResync {
+		t.Fatalf("got %s, want a resync", got.Kind)
+	}
+	sub.sub.enqueue(ev, 3)
+	s.publishData([]byte("NEXT"))
+	seen := map[int64]bool{}
+	for !seen[ev.Seq+1] {
+		got := next()
+		if seen[got.Seq] {
+			t.Errorf("event %d came twice", got.Seq)
+		}
+		seen[got.Seq] = true
+	}
+	if !seen[ev.Seq] {
+		t.Error("END didn't come")
+	}
+}
+
+func TestPTYSaysWhatWasShown(t *testing.T) {
+	m := NewManager()
+	defer m.CloseAll()
+	sess, err := m.Create(context.Background(), CreateParams{Cwd: t.TempDir(), Shell: "/bin/sh"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.mu.RLock()
+	s := m.sessions[sess.ID]
+	m.mu.RUnlock()
+	s.publishData([]byte("FIRST"))
+
+	// until reads until text comes, and returns whether that was shown before.
+	until := func(sub *Subscription, text string) bool {
+		t.Helper()
+		for {
+			select {
+			case ev := <-sub.Events():
+				ev = sub.Send(ev)
+				if data, _ := base64.StdEncoding.DecodeString(ev.DataBase64); strings.Contains(string(data), text) {
+					return ev.Shown
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatalf("no %s", text)
+			}
+		}
+	}
+	early, err := m.Subscribe(sess.ID, "early", 0, 80, 24)
+	if err != nil {
+		t.Fatal(err)
+	}
+	early.Close() // before it got anything
+	a, err := m.Subscribe(sess.ID, "a", 0, 80, 24)
+	if err != nil {
+		t.Fatal(err)
+	}
+	with, err := m.Subscribe(sess.ID, "with", 0, 80, 24) // before a was sent anything
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer with.Close()
+	if until(a, "FIRST") {
+		t.Error("nobody was sent FIRST before")
+	}
+	if !until(with, "FIRST") {
+		t.Error("a was sent FIRST before")
+	}
+	s.publishData([]byte("SECOND"))
+	if until(a, "SECOND") {
+		t.Error("SECOND was new")
+	}
+	if until(with, "SECOND") {
+		t.Error("SECOND was live for both")
+	}
+	a.Close()
+	with.Close()
+	s.publishData([]byte("THIRD")) // while nobody looks
+	b, err := m.Subscribe(sess.ID, "b", 0, 80, 24)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	if !until(b, "FIRST") || !until(b, "SECOND") {
+		t.Error("the replay looks new")
+	}
+	if until(b, "THIRD") {
+		t.Error("nobody was sent THIRD before")
+	}
+}

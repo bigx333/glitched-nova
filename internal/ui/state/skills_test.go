@@ -3,6 +3,7 @@ package state
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"glitched-nova/internal/protocol"
@@ -75,6 +76,110 @@ func TestUpdateAllLeavesOtherSkills(t *testing.T) {
 	s.UpdateAllSkills()
 	if s.Skills[0].Content != "new" || s.Skills[1].Content == "old" || s.SkillsBusy() {
 		t.Fatalf("%+v", s.Skills)
+	}
+}
+
+type skillRemover struct {
+	BaseBackend
+	fail     error
+	asked    []string
+	searched []string
+	during   func() // runs while the next search is under way
+}
+
+func (r *skillRemover) Call(_ context.Context, method string, params, result any) error {
+	r.asked = append(r.asked, method+" "+params.(protocol.IDParams).ID)
+	if r.fail == nil {
+		*result.(*protocol.SkillDeleteResult) = protocol.SkillDeleteResult{OK: true, MovedTo: "/data/removed-skills/1/tidy"}
+	}
+	return r.fail
+}
+
+func (r *skillRemover) SkillSearch(_ context.Context, p protocol.SkillSearchParams) (*protocol.SkillSearchResult, error) {
+	r.searched = append(r.searched, p.Query)
+	if during := r.during; during != nil {
+		r.during = nil
+		during()
+		return &protocol.SkillSearchResult{Skills: []protocol.SkillRegistryItem{{ID: "r", SkillID: "tidy", Installed: true}}}, nil
+	}
+	return &protocol.SkillSearchResult{Skills: []protocol.SkillRegistryItem{{ID: "r", SkillID: "tidy"}}}, nil
+}
+
+// Removing a skill asks first and names the folder. Nothing is removed if the
+// skill isn't the one of the question any more. What is installed comes from
+// the hub again (CAP-186).
+func TestRemoveSkill(t *testing.T) {
+	hub := &skillRemover{}
+	s := NewAppState(hub)
+	ours := protocol.Skill{ID: "a", Name: "Tidy up", Scope: "global", Removable: true, Folder: "/home/me/.agents/skills/tidy"}
+	list := func(sk protocol.Skill) {
+		s.Skills = []protocol.Skill{sk, {ID: "b", Name: "mine", Scope: "global"}}
+	}
+	list(ours)
+	s.ConfirmRemoveSkill("b", nil)
+	if s.Modal != nil {
+		t.Fatal("asked about a skill that isn't Nova's")
+	}
+	gone := 0
+	ask := func() func() {
+		t.Helper()
+		s.Modal, s.Toasts = nil, nil
+		s.ConfirmRemoveSkill("a", func() { gone++ })
+		if s.Modal == nil || !strings.Contains(s.Modal.Title, "Tidy up") || !strings.Contains(s.Modal.Body, ours.Folder) {
+			t.Fatalf("the question is %+v", s.Modal)
+		}
+		return s.Modal.OnConfirm
+	}
+
+	for name, change := range map[string]func(){
+		"another name":    func() { sk := ours; sk.Name = "Clean up"; list(sk) },
+		"another scope":   func() { sk := ours; sk.Scope = "drive"; list(sk) },
+		"another project": func() { sk := ours; sk.ProjectID = "p"; list(sk) },
+		"another folder":  func() { sk := ours; sk.Folder = "/data/skills/tidy"; list(sk) },
+		"not removable":   func() { sk := ours; sk.Removable = false; list(sk) },
+		"gone":            func() { s.Skills = nil },
+		"being changed":   func() { s.changeSkill("a") },
+		"another hub":     func() { s.ResetForHubSwitch(); list(ours) },
+	} {
+		list(ours)
+		yes := ask()
+		change()
+		yes()
+		if len(hub.asked) != 0 || gone != 0 || len(s.Toasts) != 1 || s.Toasts[0].Kind != ToastWarning {
+			t.Errorf("%s: asked for %v, toasts %+v", name, hub.asked, s.Toasts)
+		}
+		delete(s.SkillUpdateBusy, "a")
+	}
+
+	list(ours)
+	hub.fail = errors.New("on another disk")
+	ask()()
+	if len(hub.asked) != 1 || gone != 0 || s.SkillsBusy() || len(s.Toasts) != 1 || s.Toasts[0].Kind != ToastError {
+		t.Fatalf("after a refusal: asked for %v, toasts %+v", hub.asked, s.Toasts)
+	}
+
+	hub.fail = nil
+	s.SkillRegistryQuery, s.SkillRegistryResults = "ti", []protocol.SkillRegistryItem{{ID: "r", SkillID: "tidy", Installed: true}}
+	ask()()
+	if len(hub.asked) != 2 || hub.asked[1] != protocol.MethodSkillDelete+" a" || gone != 1 || s.SkillsBusy() {
+		t.Fatalf("asked for %v, gone %d", hub.asked, gone)
+	}
+	if len(hub.searched) != 1 || hub.searched[0] != "ti" || s.SkillRegistryResults[0].Installed {
+		t.Errorf("searched for %v, directory %+v", hub.searched, s.SkillRegistryResults)
+	}
+	if len(s.Toasts) != 1 || s.Toasts[0].Kind != ToastSuccess || !strings.Contains(s.Toasts[0].Body, "/data/removed-skills/1/tidy") {
+		t.Errorf("toasts %+v", s.Toasts)
+	}
+
+	// A search that began before the removal still calls the skill installed,
+	// so it runs once more.
+	list(ours)
+	hub.searched, s.SkillRegistryResults = nil, nil
+	yes := ask()
+	hub.during = yes
+	s.SearchSkills("ti")
+	if len(hub.searched) != 2 || s.SkillSearchLoading || len(s.SkillRegistryResults) != 1 || s.SkillRegistryResults[0].Installed {
+		t.Errorf("searched for %v, directory %+v", hub.searched, s.SkillRegistryResults)
 	}
 }
 

@@ -25,6 +25,7 @@ func TestTakeoverStackUnbindsAsItGoes(t *testing.T) {
 		theme.ApplyTheme(true, s.Color{})
 		renderTakeoverStack(st, tid, func() bool { return false }, func(ts *takeoverUIState) { bound = ts })
 	}, 900, 600)
+	t.Cleanup(tt.Close)
 	tt.Frame()
 	if bound == nil {
 		t.Fatal("the stack showing bound no state")

@@ -22,6 +22,7 @@ func TestStartupShellWithHomeIsReactiveClean(t *testing.T) {
 			ui.Current().SetMenuPresentation(ui.PopoverMenus)
 			shell.RootView(st, shell.RouteRenderer{RenderHome: thread.HomeView})
 		}, 1440, 900)
+		t.Cleanup(tt.Close)
 		tt.Advance(500 * time.Millisecond)
 		tt.SetDark(true)
 		tt.Advance(500 * time.Millisecond)

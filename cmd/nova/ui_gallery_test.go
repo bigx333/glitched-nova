@@ -183,6 +183,18 @@ func galleryScenes() []galleryScene {
 		{name: "drive-mcp", setup: nav(state.Route{Kind: state.RouteDrive, Section: "mcp"})},
 		{name: "memory", setup: nav(state.Route{Kind: state.RouteMemory})},
 		{name: "explore", setup: nav(state.Route{Kind: state.RouteExplore})},
+		{name: "explore-skill-narrow", setup: func(g *gallery) {
+			g.st.SkillUpdates = []protocol.SkillUpdateInfo{{Name: "go-testing", Scope: "global", UpdateAvailable: true}}
+			g.st.Navigate(state.Route{Kind: state.RouteExplore})
+			g.pg.Explore.SelectedSkillID.Set("sk-1")
+			g.tt.Resize(1024, 700)
+		}},
+		{name: "explore-remove-skill", setup: func(g *gallery) {
+			g.st.Navigate(state.Route{Kind: state.RouteExplore})
+			g.pg.Explore.SelectedSkillID.Set("sk-1")
+			g.settle()
+			g.st.ConfirmRemoveSkill("sk-1", nil)
+		}},
 		{name: "settings-general", setup: nav(state.Route{Kind: state.RouteSettings, Section: "general"})},
 		{name: "settings-appearance", setup: nav(state.Route{Kind: state.RouteSettings, Section: "appearance"})},
 		{name: "settings-models", setup: nav(state.Route{Kind: state.RouteSettings, Section: "models"})},
@@ -267,6 +279,16 @@ func galleryScenes() []galleryScene {
 		{name: "crew-places-narrow", setup: crewPlaces(860)},
 		{name: "crew-list", setup: crewList(1440)},
 		{name: "crew-list-narrow", setup: crewList(860)},
+		{name: "crew-list-nobody-works", setup: func(g *gallery) {
+			crewList(1440)(g)
+			g.st.CaptainRosters = nil
+			for i := range g.st.Threads {
+				if th := &g.st.Threads[i]; th.CaptainID == placesCaptain {
+					th.Status, th.ActiveRunID, th.NeedsAttention = protocol.ThreadStatusIdle, "", false
+				}
+			}
+			g.st.Touch(state.DomainThreads)
+		}},
 	}
 }
 

@@ -21,6 +21,7 @@ func TestSettingsTakeBackKeepRunningInBackground(t *testing.T) {
 	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "general"})
 	routes := newTestPages().RouteRenderer()
 	tt := ui.NewTester(func() { shell.RootView(st, routes) }, 1440, 1600)
+	t.Cleanup(tt.Close)
 	click(t, tt, "Toggle Keep running in background")
 	if shell.KeepRunningAfterQuit() {
 		t.Fatal("still quits without asking")

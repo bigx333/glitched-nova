@@ -32,6 +32,7 @@ func TestPullDiffViewSurvivesFileSwitchAndLayoutToggle(t *testing.T) {
 	}})
 	pg := newTestPages()
 	tt := ui.NewTester(func() { shell.RootView(st, pg.RouteRenderer()) }, 1440, 1280)
+	t.Cleanup(tt.Close)
 	st.Navigate(state.Route{Kind: state.RoutePullDetail, ID: "org/nova#7"})
 	tt.Frame()
 	if err := tt.Click("Diff (2)"); err != nil {
@@ -88,6 +89,7 @@ func TestDriveCodeEditorSurvivesFontChange(t *testing.T) {
 		c = ui.Current()
 		shell.RootView(st, pg.RouteRenderer())
 	}, 1440, 1280)
+	t.Cleanup(tt.Close)
 	st.Navigate(state.Route{Kind: state.RouteDrive})
 	tt.Frame()
 	if err := tt.Click("Files"); err != nil {
@@ -117,6 +119,7 @@ func TestDriveModifiedIndicatorAfterPreviewRoundTrip(t *testing.T) {
 	tt := ui.NewTester(func() {
 		shell.RootView(st, pg.RouteRenderer())
 	}, 1440, 1280)
+	t.Cleanup(tt.Close)
 	st.Navigate(state.Route{Kind: state.RouteDrive})
 	tt.Frame()
 	if err := tt.Click("Files"); err != nil {
@@ -162,6 +165,7 @@ func TestPullCommentKeepsItsFile(t *testing.T) {
 			bk.prDiffFiles = append(bk.prDiffFiles, file("b.go"))
 			pg := newTestPages()
 			tt := ui.NewTester(func() { shell.RootView(st, pg.RouteRenderer()) }, 1440, 1280)
+			t.Cleanup(tt.Close)
 			click := func(label string) {
 				t.Helper()
 				if err := tt.Click(label); err != nil {

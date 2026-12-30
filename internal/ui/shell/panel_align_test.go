@@ -27,6 +27,7 @@ func TestMainPanelBottomAlignsWithSidebarFooter(t *testing.T) {
 			RenderThreads: func(*state.AppState) ui.Element { return fill() },
 		})
 	}, 1280, height)
+	t.Cleanup(tt.Close)
 	tt.Frame()
 
 	bottom := func(label string) float32 {

@@ -49,6 +49,7 @@ func testPartialOutput(t *testing.T, live, preview, want string) {
 		theme.ApplySystemTheme(theme.Overrides{})
 		thread.ChatView(st, tid)
 	}, 920, 900)
+	t.Cleanup(tt.Close)
 	if !tt.HasText("make all") {
 		if err := tt.Click("1 tool action · 1 running"); err != nil {
 			t.Fatalf("open the tool actions: %v; texts=%q", err, tt.Texts())

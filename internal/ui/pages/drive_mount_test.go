@@ -32,6 +32,7 @@ func TestDriveMountControls(t *testing.T) {
 	st.Backend = bk
 	pg := newTestPages()
 	tt := ui.NewTester(func() { shell.RootView(st, pg.RouteRenderer()) }, 900, 700)
+	t.Cleanup(tt.Close)
 	st.Navigate(state.Route{Kind: state.RouteDrive})
 	tt.Frame()
 	if tt.HasText("Sync now") {

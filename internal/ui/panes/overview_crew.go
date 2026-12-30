@@ -81,11 +81,12 @@ func crewKey(r state.CrewRow) crewRowKey {
 type crewHead struct {
 	err        string
 	pending    bool
-	counts     [4]int
+	total      int
+	counts     [3]int
 	showFilter bool
 }
 
-func (a crewView) head() crewHead { return crewHead{a.err, a.pending, a.Counts, a.ShowFilter} }
+func (a crewView) head() crewHead { return crewHead{a.err, a.pending, a.Total, a.Counts, a.ShowFilter} }
 
 type crewFoot struct {
 	pending     bool
@@ -163,7 +164,7 @@ func (m *Manager) renderOverviewCaptainCrew(st *state.AppState, threadID, leafID
 	// Bring the filter chosen into view, by the arrows too.
 	ui.Watch(list.Filter.Get, func(filter, _ int) {
 		switch state.CrewGroup(filter) {
-		case state.CrewAll:
+		case state.CrewBusy:
 			list.filterScroll.ScrollTo(0, 0)
 		case state.CrewDone:
 			list.filterScroll.ScrollTo(math.MaxFloat32, 0)
@@ -194,7 +195,7 @@ func (m *Manager) renderOverviewCaptainCrew(st *state.AppState, threadID, leafID
 func renderCrewHead(st *state.AppState, threadID, leafID string, os *overviewPaneState, key string, h crewHead) {
 	count := ""
 	if !h.pending {
-		count = fmt.Sprintf("%d", h.counts[state.CrewAll])
+		count = fmt.Sprintf("%d", h.total)
 	}
 	theme.SectionLabel(theme.SectionLabelSpec{Title: "Captain crew", Count: count, Trailing: func() {
 		// The filter counts them too.
@@ -299,8 +300,6 @@ func (m *Manager) renderCrewFoot(c *ui.Context, st *state.AppState, threadID str
 			os.crewList.archivedFor = ""
 			m.fetchArchivedCrew(c, st, threadID, os)
 		})
-	case f.noMatch && f.filter == state.CrewAll:
-		note("No current crew.")
 	case f.empty:
 		note("No crew threads assigned to this Captain yet.")
 	case f.noMatch:
