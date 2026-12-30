@@ -3085,7 +3085,7 @@ func renderSlashPopup(st *state.AppState, cs *composerState, opts composerOption
 				row := theme.ListRow(opts.KeyPrefix+"-slash-"+sc.Command, theme.ListRowSpec{}).
 					Label(sc.Command + " " + sc.Label)
 				row.OnClick(func() {
-					if text := sc.Prompt(); text != "" {
+					if text := sc.Prompt(""); text != "" {
 						cs.Draft.Set(text)
 						ui.Flush()
 						if cs.Editor.Valid() {
