@@ -37,50 +37,47 @@ func (j Jump) Watch(st *state.AppState) {
 	ui.Effect(func() {
 		st.Track(state.DomainNav, state.DomainConnection)
 		st.TrackThreadMessages(j.Thread)
-		id := st.PendingMessageJumpFor(j.Thread)
-		if id == "" {
-			return
+		if id := st.PendingMessageJumpFor(j.Thread); id != "" {
+			_, _ = j.Row(id), j.Loading()
+			c.Post(func() { j.step(st) })
 		}
-		if j.Row(id) >= 0 {
-			c.Post(func() {
-				// The chat may have been opened at its end meanwhile.
-				if row := j.Row(id); row >= 0 && st.PendingMessageJumpFor(j.Thread) == id {
-					st.ClearPendingMessageJump(j.Thread)
-					j.Show(row)
-				}
-			})
-			return
-		}
-		if j.Loading() || !j.History().Settled() {
-			return
-		}
-		more := st.HasEarlierMessages(j.Thread)
-		c.Post(func() {
-			if st.PendingMessageJumpFor(j.Thread) != id {
-				return
-			}
-			if more {
-				j.Older()
-				return
-			}
-			history := j.History()
-			loaded := history.Loaded()
-			if !loaded && st.Connection != state.ConnConnected {
-				return // the hub may have it
-			}
-			// Not kept for later: the chat would jump while something else is
-			// read.
-			st.ClearPendingMessageJump(j.Thread)
-			switch {
-			case loaded:
-				st.PushToast(state.ToastInfo, "Message not found", "It isn't in this conversation any more, or another version of it is shown.")
-			case history.copyErr != nil:
-				st.PushToast(state.ToastError, "The message couldn't be looked for", "The machine of this chat is asleep, and the hub's copy couldn't be read: "+errorText(history.copyErr))
-			default:
-				st.PushToast(state.ToastInfo, "Message not found", "It isn't in the hub's copy of this chat. The rest is on its machine.")
-			}
-		})
 	})
+}
+
+// step does what is next for the message asked for. It runs a little after what
+// called for it, and decides on nothing but how things are now.
+func (j Jump) step(st *state.AppState) {
+	id := st.PendingMessageJumpFor(j.Thread)
+	if id == "" {
+		return
+	}
+	if row := j.Row(id); row >= 0 {
+		st.ClearPendingMessageJump(j.Thread)
+		j.Show(row)
+		return
+	}
+	history := j.History()
+	if j.Loading() || !history.Settled() {
+		return
+	}
+	if st.HasEarlierMessages(j.Thread) {
+		j.Older()
+		return
+	}
+	loaded := history.Loaded()
+	if !loaded && st.Connection != state.ConnConnected {
+		return // the hub may have it
+	}
+	// Not kept for later: the chat would jump while something else is read.
+	st.ClearPendingMessageJump(j.Thread)
+	switch {
+	case loaded:
+		st.PushToast(state.ToastInfo, "Message not found", "It isn't in this conversation any more, or another version of it is shown.")
+	case history.copyErr != nil:
+		st.PushToast(state.ToastError, "The message couldn't be looked for", "The machine of this chat is asleep, and the hub's copy couldn't be read: "+errorText(history.copyErr))
+	default:
+		st.PushToast(state.ToastInfo, "Message not found", "It isn't in the hub's copy of this chat. The rest is on its machine.")
+	}
 }
 
 // OlderFailed says why earlier messages didn't load, and gives up the message
