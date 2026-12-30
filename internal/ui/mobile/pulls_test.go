@@ -397,7 +397,7 @@ func TestPhoneNewPull(t *testing.T) {
 	st.Projects = nil
 	st.Touch(state.DomainData)
 	advanceFrames(tt, 300*time.Millisecond)
-	if got := sh.pulls.NewProject.Peek(); got != "" {
+	if got := perHub(sh, newPullsUI).NewProject.Peek(); got != "" {
 		t.Errorf("without projects, %q is chosen", got)
 	}
 	st.Projects = projects
@@ -407,12 +407,12 @@ func TestPhoneNewPull(t *testing.T) {
 	if len(hub.done) != 0 {
 		t.Fatalf("one without a title was asked for: %+v", hub.done)
 	}
-	sh.pulls.NewTitle.Set("Work offline")
+	perHub(sh, newPullsUI).NewTitle.Set("Work offline")
 	tt.Frame()
 	hub.fail = errors.New("no commits")
 	press(t, tt, "Create PR")
 	wantTexts(t, tt, "Create PR failed")
-	if got := sh.pulls.NewTitle.Peek(); got != "Work offline" || sh.Page.ID != pullPlace("", pullNew) {
+	if got := perHub(sh, newPullsUI).NewTitle.Peek(); got != "Work offline" || sh.Page.ID != pullPlace("", pullNew) {
 		t.Fatalf("the title is %q on %+v", got, sh.Page)
 	}
 	hub.fail = nil
