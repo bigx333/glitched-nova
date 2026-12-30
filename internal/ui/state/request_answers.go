@@ -94,6 +94,10 @@ func (s *AppState) AnswerParams(threadID, reqID string, res protocol.RuntimeRequ
 // secret goes.
 const CrewSecretNote = "The value goes to this crew thread only."
 
+// RequestReason is the line of a permission card that says why the agent
+// program asks.
+func RequestReason(req protocol.RuntimeRequest) string { return "Why it asks: " + req.Reason }
+
 // ErrAlreadyAnswered is what Backend.ResolveRequest returns for an answer to a
 // request that was closed before.
 var ErrAlreadyAnswered = errors.New("the request was already closed")

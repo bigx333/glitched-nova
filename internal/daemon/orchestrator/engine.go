@@ -1988,6 +1988,11 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 		return protocol.RuntimeRequest{}, false, err
 	}
 
+	if existing.OnceOnly && strings.EqualFold(strings.TrimSpace(p.Resolution.Decision), "always") {
+		// An older app also offers "Always allow".
+		p.Resolution.Decision, p.Resolution.RulePattern = "allow", ""
+	}
+
 	thread, _ := e.store.GetThread(ctx, existing.ThreadID)
 	resCopy := p.Resolution
 
@@ -4127,9 +4132,10 @@ func redactRequest(req protocol.RuntimeRequest, vals map[string]string) protocol
 	var out protocol.RuntimeRequest
 	if json.Unmarshal(clean, &out) != nil {
 		out = req
-		out.Title, out.Description, out.Command, out.TargetPath, out.Questions = "", "", "", "", nil
+		out.Title, out.Description, out.Reason, out.Command, out.TargetPath, out.Questions = "", "", "", "", "", nil
 	}
 	out.ID, out.ThreadID, out.RunID, out.ToolCallID = req.ID, req.ThreadID, req.RunID, req.ToolCallID
+	out.OnceOnly = req.OnceOnly
 	return out
 }
 
