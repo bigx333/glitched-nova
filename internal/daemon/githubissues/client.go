@@ -26,7 +26,7 @@ const (
 	githubAPI      = "https://api.github.com"
 	pageSize       = 100
 	maxReply       = 32 << 20
-	requestTimeout = time.Minute
+	requestTimeout = 30 * time.Second
 	// loginAge is how long a login is reused. gh may raise a keychain prompt, so
 	// it isn't asked for every poll.
 	loginAge = 5 * time.Minute
@@ -91,7 +91,13 @@ type conn struct {
 type Option func(*Client)
 
 // WithAPI has the client ask another server, for tests.
-func WithAPI(base string) Option { return func(c *Client) { c.base = strings.TrimSuffix(base, "/") } }
+func WithAPI(base string) Option {
+	return func(c *Client) {
+		c.base = strings.TrimSuffix(base, "/")
+		// A test server that closes also cuts the connections of the default one.
+		c.http.Transport = http.DefaultTransport.(*http.Transport).Clone()
+	}
+}
 
 // WithClock replaces the clock, for tests.
 func WithClock(now func() time.Time) Option { return func(c *Client) { c.now = now } }
@@ -238,7 +244,8 @@ func (c *Client) Issues(ctx context.Context, repo string, at store.GitHubCursor)
 
 // Comments is Issues for the comments on all issues and pull requests, except
 // that a time goes on from the last entry: GitHub only counts pages here, so a
-// deleted comment would pull an unread one onto a read page.
+// deleted comment would pull an unread one onto a read page. That can still
+// lose a comment if more than 100 changed in the same second.
 func (c *Client) Comments(ctx context.Context, repo string, at store.GitHubCursor) (list []Comment, next store.GitHubCursor, more bool, err error) {
 	return changes(ctx, c, "/repos/"+repo+"/issues/comments?sort=updated&", at, func(m Comment) time.Time { return m.UpdatedAt })
 }
