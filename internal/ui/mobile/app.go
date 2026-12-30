@@ -1778,7 +1778,7 @@ func (s *Shell) envDraftSig(key, defaultVal string) *ui.Signal[string] {
 func (s *Shell) toastPlace() (top bool, offset float32) {
 	onPulls := s.ActiveTab == TabMore && s.Page.Key == pullsPage
 	switch {
-	case s.ActiveThreadID != "" || s.ComposingNew || s.ActiveTab == TabChat || onPulls && s.Page.ID != "" || s.issues != nil && s.issues.open.Peek() != "":
+	case s.ActiveThreadID != "" || s.ComposingNew || s.ActiveTab == TabChat || onPulls && s.Page.ID != "" || s.ActiveTab == TabMore && s.Page.Key == diffsPage || s.issues != nil && s.issues.open.Peek() != "":
 		return true, NavBarHeight + 8
 	case s.ActiveTab == TabInbox || s.ActiveTab == TabIssues || onPulls || s.ActiveTab == TabMore && (s.Page == PageRef{Key: automationsPage} || s.Page == PageRef{Key: memoryPage}):
 		return false, TabBarHeight + ScreenMargin + FloatingButtonSize + 12
@@ -1935,7 +1935,7 @@ func (s *Shell) anySheetOpen() bool {
 		perHub(s, newAutomationsUI).form.Peek() ||
 		perHub(s, newExploreUI).form.Peek() ||
 		s.issues != nil && s.issues.sheetOpen() ||
-		perHub(s, newPullsUI).sheetOpen()
+		perHub(s, newPullsUI).sheetOpen() || perHub(s, newDiffsUI).sheetOpen()
 }
 
 func (s *Shell) ensureMarkdownLinks(st *state.AppState) {
