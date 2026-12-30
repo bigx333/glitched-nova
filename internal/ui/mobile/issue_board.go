@@ -45,6 +45,17 @@ func (b issueBoard) leaveHub() {
 func (s *Shell) IssuesBoard() bool       { return s.issues.board.on.Peek() }
 func (s *Shell) ShowIssuesBoard(on bool) { s.issues.board.on.Set(on) }
 
+// shown is the state whose column is on the screen, or "" without a board: a hub
+// without issues has none.
+func (b issueBoard) shown(st *state.AppState) string {
+	id := b.column.Peek()
+	if !b.on.Peek() || len(state.IssueFilter{Priority: state.AnyIssuePriority}.Of(st.Issues)) == 0 ||
+		!slices.ContainsFunc(st.IssueStates, func(ws protocol.IssueState) bool { return ws.ID == id }) {
+		return ""
+	}
+	return id
+}
+
 // button switches between the list and the board.
 func (b issueBoard) button() {
 	ui.DynamicOn(b.on.Get, func(on bool) {

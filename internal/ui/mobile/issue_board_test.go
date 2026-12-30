@@ -151,6 +151,17 @@ func TestPhoneIssueBoard(t *testing.T) {
 	sh.issues.closeSheets()
 	advanceFrames(tt, 600*time.Millisecond)
 
+	// Without issues there is no board, so a new one starts as in the list.
+	st.Issues = nil
+	st.Touch(state.DomainData)
+	advanceFrames(tt, 600*time.Millisecond)
+	boardTap(t, tt, "Create an issue")
+	if f := sh.issues.forms[sh.issues.formFor.Peek()]; f == nil || f.state.Peek() != "" {
+		t.Errorf("the first issue is for a column that isn't on the screen: %+v", f)
+	}
+	sh.issues.closeSheets()
+	advanceFrames(tt, 600*time.Millisecond)
+
 	// Another hub has other states.
 	st.ResetForHubSwitch()
 	st.Issues, st.IssueStates = phoneIssues(), phoneIssueStates()
@@ -249,6 +260,14 @@ func TestPhoneIssueBoardSelected(t *testing.T) {
 	if got := p.ids.Peek(); !slices.Equal(got, []string{"i2"}) {
 		t.Fatalf("None left %q", got)
 	}
+	sh.issues.filters.state.Set("doing")
+	advanceFrames(tt, 600*time.Millisecond)
+	boardTap(t, tt, "Select all shown", "Select none")
+	if got := p.ids.Peek(); !slices.Equal(got, []string{"i2"}) {
+		t.Fatalf("None left %q of what a filter hides", got)
+	}
+	sh.issues.filters.state.Set("")
+	advanceFrames(tt, 600*time.Millisecond)
 	boardTap(t, tt, "Select all shown")
 	if got := p.ids.Peek(); !slices.Equal(got, []string{"i2", "i1"}) {
 		t.Fatalf("selected %q", got)

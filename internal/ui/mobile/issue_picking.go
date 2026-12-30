@@ -141,7 +141,11 @@ func renderIssuePickBar(s *Shell, view *ui.Memo[issuesView], picked *ui.Memo[[]s
 					Button("mobile-issues-pick-all", ButtonSpec{Variant: ButtonGhost, Compact: true, Label: label, AccessLabel: access}).OnClick(func() {
 						mygo.Haptics.Selection()
 						here := ui.Untrack(page)
-						ids := slices.DeleteFunc(slices.Clone(picked.Peek()), func(id string) bool { return slices.Contains(here, id) })
+						ids := picked.Peek()
+						if s.issues.board.on.Peek() {
+							ids = p.ids.Peek() // also those of other columns that a filter hides
+						}
+						ids = slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return slices.Contains(here, id) })
 						if !all {
 							ids = append(ids, here...)
 						}

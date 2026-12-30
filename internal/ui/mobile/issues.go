@@ -773,10 +773,7 @@ func openIssueForm(st *state.AppState, is *issuesUI, id string) {
 	key := st.ActiveHub.ID + " " + id
 	if f := is.forms[key]; f == nil || !f.written() && !f.busy.Peek() {
 		was := protocol.Issue{ProjectID: is.project.Peek(), Priority: protocol.IssuePriorityMedium}
-		column := is.board.column.Peek()
-		if is.board.on.Peek() && slices.ContainsFunc(st.IssueStates, func(ws protocol.IssueState) bool { return ws.ID == column }) {
-			was.StateID = column
-		}
+		was.StateID = is.board.shown(st)
 		if id != "" {
 			cur := st.FindIssue(id)
 			if cur == nil {
