@@ -435,6 +435,7 @@ func renderPermissionModeButton(st *state.AppState, cs *composerState, keyPrefix
 		}
 	}
 
+	theme.CoverWhile(cs.ShowAccessPop)
 	ui.PopoverBase(btn, cs.ShowAccessPop, func(panel ui.Element) {
 		p := pal()
 		panel.Key(keyPrefix+"-access-pop").Style(style.Width(420), style.Margin(0, 0, 0, -theme.Space4))

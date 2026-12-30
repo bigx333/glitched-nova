@@ -644,18 +644,18 @@ func (b *clientBackend) hasCustomDispatcher() bool {
 	return custom != nil
 }
 
-// notifyUser shows a system notification about a thread if the user wants them.
-func (b *clientBackend) notifyUser(st *state.AppState, threadID, title, subtitle, body, group string) {
+// notifyUser shows a wanted system notification, unless the page has it shown.
+func (b *clientBackend) notifyUser(st *state.AppState, threadID, title, subtitle, body, group string, shown bool) {
 	b.mu.RLock()
 	fn, phone := b.notify, b.phone
 	b.mu.RUnlock()
 	if phone != nil {
-		if phone.active() {
+		if phone.active() && (phone.hidden || !shown) {
 			phone.tell(threadID, title, subtitle, body)
 		}
 		return
 	}
-	if fn != nil && st.Preferences.SystemNotifications {
+	if fn != nil && !shown && st.Preferences.SystemNotifications {
 		fn(title, subtitle, body, group)
 	}
 }
@@ -2044,7 +2044,7 @@ func (b *clientBackend) tellOfRequest(st *state.AppState, req protocol.RuntimeRe
 	if body == "" {
 		body = fmt.Sprintf("Thread needs your %s response.", req.Kind)
 	}
-	b.notifyUser(st, req.ThreadID, "Nova needs your input", subtitle, body, "nova.req."+req.Key())
+	b.notifyUser(st, req.ThreadID, "Nova needs your input", subtitle, body, "nova.req."+req.Key(), st.CardOnScreen() == req.Key())
 }
 
 // turnEnd is what is known of the last turn that ended in a thread.
@@ -2224,7 +2224,10 @@ func (b *clientBackend) tellOfRunEnd(st *state.AppState, threadID string, status
 	if th, ok := st.FindThread(threadID); ok && th.Title != "" {
 		subtitle = th.Title
 	}
-	b.notifyUser(st, threadID, title, subtitle, body, "nova.run."+threadID)
+	b.mu.RLock()
+	phone := b.phone
+	b.mu.RUnlock()
+	b.notifyUser(st, threadID, title, subtitle, body, "nova.run."+threadID, phone != nil && phone.sh.OnScreenThreadID(st) == threadID)
 }
 
 // listCrew loads one Captain's crew roster (captain.crewList), which carries
