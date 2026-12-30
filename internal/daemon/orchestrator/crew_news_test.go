@@ -218,24 +218,24 @@ func TestReadNewsStartsNoTurn(t *testing.T) {
 	finish := w.busy()
 	w.report("final", "All green.")
 	w.end("run1", protocol.RunStatusCompleted, "")
-	other, err := w.eng.CrewNews(t.Context(), w.crew.ID, []string{w.crew.ID}, nil)
+	other, err := w.eng.CrewNews(t.Context(), w.crew.ID, protocol.CrewNewsParams{ThreadIDs: []string{w.crew.ID}})
 	if err != nil || len(other) != 0 {
 		t.Errorf("another thread reads %v, %v", other, err)
 	}
-	news, err := w.eng.CrewNews(t.Context(), w.captain.ID, []string{w.crew.ID}, nil)
+	news, err := w.eng.CrewNews(t.Context(), w.captain.ID, protocol.CrewNewsParams{ThreadIDs: []string{w.crew.ID}})
 	if err != nil || len(news) != 2 {
 		t.Fatalf("news = %+v, %v", news, err)
 	}
 	// Another thread can't mark it, and what isn't marked stays unread.
-	if _, err := w.eng.CrewNews(t.Context(), w.crew.ID, nil, []string{news[0].ID, news[1].ID}); err != nil || w.unread() != 2 {
+	if _, err := w.eng.CrewNews(t.Context(), w.crew.ID, protocol.CrewNewsParams{Read: []string{news[0].ID, news[1].ID}}); err != nil || w.unread() != 2 {
 		t.Fatalf("%d unread, %v", w.unread(), err)
 	}
 	w.end("run2", protocol.RunStatusCompleted, "") // Not in what it has read, but takes the place of run1.
-	left, err := w.eng.CrewNews(t.Context(), w.captain.ID, []string{w.crew.ID}, []string{news[0].ID, news[1].ID})
+	left, err := w.eng.CrewNews(t.Context(), w.captain.ID, protocol.CrewNewsParams{ThreadIDs: []string{w.crew.ID}, Read: []string{news[0].ID, news[1].ID}})
 	if err != nil || len(left) != 1 || w.unread() != 1 {
 		t.Fatalf("left = %+v, %v", left, err)
 	}
-	if left, err = w.eng.CrewNews(t.Context(), w.captain.ID, []string{w.crew.ID}, []string{left[0].ID}); err != nil || len(left) != 0 {
+	if left, err = w.eng.CrewNews(t.Context(), w.captain.ID, protocol.CrewNewsParams{ThreadIDs: []string{w.crew.ID}, Read: []string{left[0].ID}}); err != nil || len(left) != 0 {
 		t.Fatalf("left = %+v, %v", left, err)
 	}
 	finish()
@@ -247,7 +247,7 @@ func TestFailureOutlivesTheDaemon(t *testing.T) {
 	w := newNewsWorld(t, provider.MockTurnScript{WaitUntilStopped: true})
 	w.end("run1", protocol.RunStatusFailed, "out of memory")
 	w.waitTurns(1)
-	if news, _ := w.eng.CrewNews(t.Context(), w.captain.ID, []string{w.crew.ID}, nil); len(news) != 1 || news[0].ID != "" {
+	if news, _ := w.eng.CrewNews(t.Context(), w.captain.ID, protocol.CrewNewsParams{ThreadIDs: []string{w.crew.ID}}); len(news) != 1 || news[0].ID != "" {
 		t.Errorf("the Captain can read %+v beside the turn that has it", news)
 	}
 	if err := w.eng.Shutdown(context.Background()); err != nil {
@@ -338,7 +338,7 @@ func TestQuestionWaitsForCrewWait(t *testing.T) {
 	waitUntil(t, 5*time.Second, func() bool { return w.eng.canSteer(w.captain.ID, nil) && len(w.turns()) == 1 }, "the Captain isn't busy")
 	steers := func() int { return len(w.mock.Sessions()[0].RecordedSteers()) }
 	ask := func() []protocol.CrewNews {
-		news, err := w.eng.CrewNews(t.Context(), w.captain.ID, []string{w.crew.ID}, nil)
+		news, err := w.eng.CrewNews(t.Context(), w.captain.ID, protocol.CrewNewsParams{ThreadIDs: []string{w.crew.ID}, Until: time.Now().Add(time.Minute)})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -350,7 +350,7 @@ func TestQuestionWaitsForCrewWait(t *testing.T) {
 	if news := ask(); len(news) != 2 || news[0].ID == "" || steers() != 0 {
 		t.Errorf("crew_wait gets %+v, %d steers", news, steers())
 	}
-	if _, err := w.eng.CrewNews(t.Context(), w.captain.ID, nil, nil); err != nil { // The call is over.
+	if _, err := w.eng.CrewNews(t.Context(), w.captain.ID, protocol.CrewNewsParams{}); err != nil { // The call is over.
 		t.Fatal(err)
 	}
 	if err := w.eng.TellCrewNews(t.Context(), w.captain.ID); err != nil { // The hub does it each second.

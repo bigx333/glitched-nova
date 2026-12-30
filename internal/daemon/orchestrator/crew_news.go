@@ -36,12 +36,6 @@ type newsEntry struct {
 
 func (n newsEntry) urgent() bool { return n.state == "needs_you" || n.state == "failed" }
 
-// newsWait is the tool call in which a thread asks for news, and whose.
-type newsWait struct {
-	at   time.Time // for one that never says that it is over
-	from []string
-}
-
 func (e *Engine) noteFinalReport(from protocol.Thread, targetID, state string) {
 	if state == "final" && from.ActiveRunID != "" {
 		e.finalReports.Store(from.ID, from.ActiveRunID+" "+targetID)
@@ -108,11 +102,11 @@ func (e *Engine) TellCrewNews(ctx context.Context, targetID string) error {
 		return nil
 	}
 	w, _ := e.newsWaits.Load(targetID)
-	wait, _ := w.(newsWait)
+	wait, _ := w.(protocol.CrewNewsParams)
 	interrupt, size, canSteer := false, 0, busy && e.canSteer(targetID, nil)
 	var now []newsEntry
 	for _, n := range news {
-		awaited := time.Since(wait.at) < 30*time.Second && slices.Contains(wait.from, n.from)
+		awaited := time.Now().Before(wait.Until) && slices.Contains(wait.ThreadIDs, n.from)
 		steer := !n.steered && (n.delivery == "steer" || n.urgent() && n.delivery != "queue" && n.delivery != "interrupt")
 		if busy && (awaited || steer && (!canSteer || size > 0 && size+len(n.text) > maxNewsBytes)) {
 			continue // crew_wait returns it, or a later tick has it.
@@ -352,24 +346,24 @@ func (e *Engine) newsNotSteered(threadID, steerID string, stopEpoch uint64) {
 	e.EnableCaptainReactor().schedule(threadID) // After the queue.
 }
 
-// CrewNews returns the unread news that threadID has from the threads in from,
-// and first marks what it has read. A thread reads only its own.
-func (e *Engine) CrewNews(ctx context.Context, threadID string, from, read []string) ([]protocol.CrewNews, error) {
+// CrewNews returns the unread news that threadID has from the threads that it
+// names, and first marks what it has read. A thread reads only its own.
+func (e *Engine) CrewNews(ctx context.Context, threadID string, p protocol.CrewNewsParams) ([]protocol.CrewNews, error) {
 	defer e.threadLocks.Lock(threadID)()
 	target, err := e.store.GetThread(ctx, threadID)
 	if err != nil {
 		return nil, err
 	}
-	for _, ids := range read {
+	for _, ids := range p.Read {
 		e.markNewsRead(ctx, threadID, strings.Fields(ids))
 	}
-	if e.newsWaits.Delete(threadID); len(from) > 0 {
-		e.newsWaits.Store(threadID, newsWait{time.Now(), from})
+	if e.newsWaits.Delete(threadID); !p.Until.IsZero() {
+		e.newsWaits.Store(threadID, p)
 	}
 	news, err := e.unreadNewsLocked(ctx, target)
 	var out []protocol.CrewNews
 	for _, n := range news {
-		if !slices.Contains(from, n.from) {
+		if !slices.Contains(p.ThreadIDs, n.from) {
 			continue
 		}
 		c := protocol.CrewNews{ThreadID: n.from, State: n.state, Text: n.text, ID: strings.Join(n.ids, " ")}

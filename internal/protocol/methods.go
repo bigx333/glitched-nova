@@ -871,6 +871,8 @@ type CrewNews struct {
 type CrewNewsParams struct {
 	ThreadIDs []string `json:"threadIds,omitempty"` // whose news to return
 	Read      []string `json:"read,omitempty"`      // IDs of news that the thread has read
+
+	Until time.Time `json:"until,omitzero"` // When the crew_wait that asks ends at the latest. A call without it ends it.
 }
 
 type CrewNewsResult struct {

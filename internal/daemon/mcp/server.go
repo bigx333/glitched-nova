@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"glitched-nova/internal/client"
 	"glitched-nova/internal/daemon/lifecycle"
@@ -471,6 +472,12 @@ func (s *Server) handleToolsCall(ctx context.Context, id json.RawMessage, rawPar
 	}
 
 	var news []protocol.CrewNews
+	var read []string // What was cut off stays unread.
+	defer func() {
+		if news != nil { // Also with nothing read: it ends a crew_wait.
+			_, _ = s.client.CrewNews(context.WithoutCancel(ctx), protocol.CrewNewsParams{Read: read})
+		}
+	}()
 	ctx = context.WithValue(ctx, newsKey{}, &news)
 	result, err := tool.handler(ctx, args)
 	if err != nil {
@@ -507,15 +514,10 @@ func (s *Server) handleToolsCall(ctx context.Context, id json.RawMessage, rawPar
 	}); err != nil {
 		return err
 	}
-	// What was cut off stays unread.
-	var read []string
 	for _, n := range news {
 		if n.ID != "" && bytes.Contains(encoded, []byte(n.ID)) {
 			read = append(read, n.ID)
 		}
-	}
-	if news != nil { // Also without any, so that the hub knows that the call is over.
-		_, _ = s.client.CrewNews(ctx, protocol.CrewNewsParams{Read: read})
 	}
 	return nil
 }
@@ -524,8 +526,8 @@ type newsKey struct{}
 
 // unreadNews returns what the calling thread hasn't read yet from the given
 // threads. It counts as read once it is in the tool's output.
-func (s *Server) unreadNews(ctx context.Context, threadIDs ...string) []protocol.CrewNews {
-	res, _ := s.client.CrewNews(ctx, protocol.CrewNewsParams{ThreadIDs: threadIDs}) // An older novad has none.
+func (s *Server) unreadNews(ctx context.Context, until time.Time, threadIDs ...string) []protocol.CrewNews {
+	res, _ := s.client.CrewNews(ctx, protocol.CrewNewsParams{ThreadIDs: threadIDs, Until: until}) // An older novad has none.
 	if given, ok := ctx.Value(newsKey{}).(*[]protocol.CrewNews); ok {
 		*given = append([]protocol.CrewNews{}, res.News...) // Of crew_wait, only the last answer goes out.
 	}

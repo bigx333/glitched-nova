@@ -1538,7 +1538,7 @@ func (s *Server) handleThreadGet(ctx context.Context, raw json.RawMessage) (any,
 			Limit:    limit,
 		}); merr == nil && msgRes != nil {
 			resp.Messages = msgRes.Messages
-			resp.News = s.unreadNews(ctx, th.ID)
+			resp.News = s.unreadNews(ctx, time.Time{}, th.ID)
 		}
 	}
 	return resp, nil

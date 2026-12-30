@@ -2319,7 +2319,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		if err != nil || own == "" {
 			return protocol.CrewNewsResult{}, err // Whoever else reads a chat marks nothing.
 		}
-		news, err := s.engine.CrewNews(ctx, own, p.ThreadIDs, p.Read)
+		news, err := s.engine.CrewNews(ctx, own, p)
 		return protocol.CrewNewsResult{News: news}, err
 
 	case protocol.MethodThreadPromptSuggestion:

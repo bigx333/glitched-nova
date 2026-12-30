@@ -1744,7 +1744,7 @@ func (s *Server) handleCrewRead(ctx context.Context, raw json.RawMessage) (any, 
 		highSeq = msgRes.HighSeq
 	}
 	return crewReadResponse{
-		News:     s.unreadNews(ctx, targetID),
+		News:     s.unreadNews(ctx, time.Time{}, targetID),
 		Thread:   summarizeCrewThread(*target),
 		Messages: msgs,
 		Requests: reqs,
@@ -1860,7 +1860,7 @@ func (s *Server) handleCrewWait(ctx context.Context, raw json.RawMessage) (any, 
 		// A thread that has reported or asked is done, even if its run goes on.
 		told := map[string]bool{}
 		urgent := false // Then the others can wait.
-		news = s.unreadNews(ctx, targetIDs...)
+		news = s.unreadNews(ctx, deadline, targetIDs...)
 		for _, n := range news {
 			urgent = urgent || n.State == "needs_you" || n.State == "failed"
 			told[n.ThreadID] = told[n.ThreadID] || n.State == "final"
