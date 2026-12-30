@@ -124,6 +124,9 @@ func (s *Shell) goBackOr(st *state.AppState, tab int) {
 			}
 			last.thread = id
 		}
+		if last.page.Key == machinesPage && last.page.ID != "" && !s.hasMachinesItem(st, last.page.ID) {
+			continue // it was removed, or the form is done
+		}
 		if archived(last.last) {
 			last.last = ""
 		}
