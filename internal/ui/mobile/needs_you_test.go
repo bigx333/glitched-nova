@@ -147,7 +147,7 @@ func TestNeedsYouOpensThreadsWithTheirCard(t *testing.T) {
 	bar, ok := tt.Find("4 Needs you")
 	cardRect, found := tt.Find("Ship it")
 	if !ok || !found || bar.Y >= cardRect.Y {
-		t.Fatalf("bar at %v (%v), card at %v (%v)", bar, ok, cardRect, found)
+		t.Fatalf("bar at %v (%v), card at %v (%v); texts=%q", bar, ok, cardRect, found, tt.Texts())
 	}
 
 	// The chat of the only thread that waits has no way to a next one.
