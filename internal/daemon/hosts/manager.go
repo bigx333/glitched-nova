@@ -1164,7 +1164,7 @@ func sameRoute(a, b protocol.BootstrapConfig) bool {
 
 // verifyRoute makes sure that cfg leads to host, and to the machine that pc was
 // connected to, if any. Over a new route, that machine has to answer itself
-// wherever the token would go. Then the addresses in cfg are those it asked.
+// wherever the token would go. Then the addresses in cfg are those that answered.
 func (m *Manager) verifyRoute(ctx context.Context, pc *peerConn, host protocol.Host, cfg *protocol.BootstrapConfig) error {
 	if pc.unsure(*cfg) {
 		return errMoved
@@ -1181,11 +1181,27 @@ func (m *Manager) verifyRoute(ctx context.Context, pc *peerConn, host protocol.H
 	if err != nil {
 		return errMoved
 	}
-	for _, at := range slices.Compact([]address{web, socket}) {
+	ask := func(at *address) error {
 		cfg.HTTPURL = at.url("http", "")
-		if _, _, err := m.verifyRemoteIdentity(ctx, m.loginClient(true), host, *cfg); err != nil {
-			return err
+		asker := m.loginClient(true)
+		follow := asker.CheckRedirect
+		asker.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+			to := addressOf(req.URL)
+			to.path = at.path // without /healthz
+			*at = to
+			return follow(req, via)
 		}
+		_, _, err := m.verifyRemoteIdentity(ctx, asker, host, *cfg)
+		return err
+	}
+	saved := web
+	if err := ask(&web); err != nil {
+		return err
+	}
+	if socket == saved {
+		socket = web
+	} else if err := ask(&socket); err != nil {
+		return err
 	}
 	cfg.HTTPURL, cfg.WSURL = web.url("http", ""), socket.url("ws", "/ws")
 	return nil

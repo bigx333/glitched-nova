@@ -114,6 +114,8 @@ type movingBox struct {
 	headers     map[string]string
 	tokenHeader string
 	settle      func() // called while the token is settled
+	settledAt   string
+	plain       atomic.Int32 // requests at http://box.test with a login, or for more than the identity
 }
 
 func newMovingBox(t *testing.T, legacy bool) *movingBox {
@@ -132,9 +134,10 @@ func newMovingBox(t *testing.T, legacy bool) *movingBox {
 			defer b.mu.Unlock()
 			return b.token, maps.Clone(b.headers), b.tokenHeader, nil
 		},
-		SettleToken: func(context.Context, string, string, map[string]string, string) (string, error) {
+		SettleToken: func(_ context.Context, _, at string, _ map[string]string, _ string) (string, error) {
 			b.mu.Lock()
 			defer b.mu.Unlock()
+			b.settledAt = at
 			if b.settle != nil {
 				b.settle()
 			}
@@ -162,6 +165,9 @@ func newMovingBox(t *testing.T, legacy bool) *movingBox {
 // that only redirects there.
 func (b *movingBox) upgrading() *http.Transport {
 	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.Path != "/healthz" || req.Header.Get("Authorization") != "" || req.Header.Get("X-Nova-Token") != "" {
+			b.plain.Add(1)
+		}
 		http.Redirect(w, req, "https://box.test"+req.URL.RequestURI(), http.StatusMovedPermanently)
 	}))
 	b.t.Cleanup(plain.Close)
@@ -176,16 +182,29 @@ func (b *movingBox) upgrading() *http.Transport {
 	return &http.Transport{DialContext: dial("box.test:80", plain), DialTLSContext: dial("box.test:443", b.now.Server)}
 }
 
-// A proxy that only redirects to https is no reason to stay away.
+// A proxy that only redirects to https is no reason to stay away. The login goes
+// to the address that said who it is, not to the one that sent the hub there.
 func TestPeerFollowsItsProxyToHTTPS(t *testing.T) {
-	b := newMovingBox(t, false)
-	b.set(func() { b.headers, b.tokenHeader = map[string]string{"Cookie": "at=now"}, "X-Nova-Token" })
-	at := "http://box.test"
-	if _, err := b.mgr.UpdateHost(t.Context(), protocol.HostUpdateParams{ID: "box", HTTPURL: &at}); err != nil {
-		t.Fatal(err)
+	for _, ws := range []string{"", "ws://box.test:80/ws"} {
+		t.Run("WebSocket address "+ws, func(t *testing.T) {
+			b := newMovingBox(t, false)
+			b.set(func() { b.headers, b.tokenHeader = map[string]string{"Cookie": "at=now"}, "X-Nova-Token" })
+			at := "http://box.test"
+			if _, err := b.mgr.UpdateHost(t.Context(), protocol.HostUpdateParams{ID: "box", HTTPURL: &at, WSURL: &ws}); err != nil {
+				t.Fatal(err)
+			}
+			b.old.close()
+			b.wait("the connection", func() bool { return b.now.logins.Load() > 0 && b.connected() })
+			if file, _, err := b.peer.DownloadAttachment(t.Context(), "made-up"); err == nil {
+				_ = file.Close()
+			}
+			b.set(func() {
+				if n := b.plain.Load(); n != 0 || b.settledAt != "https://box.test" {
+					t.Errorf("%d requests at http, and the token was settled at %s", n, b.settledAt)
+				}
+			})
+		})
 	}
-	b.old.close()
-	b.wait("the connection", func() bool { return b.now.logins.Load() > 0 && b.connected() })
 }
 
 func (b *movingBox) set(f func()) {
