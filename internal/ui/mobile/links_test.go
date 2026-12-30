@@ -184,6 +184,28 @@ func TestPhoneProjectSheetMovesTheThread(t *testing.T) {
 			t.Errorf("shows %q", tt.Texts())
 		}
 	})
+	t.Run("a Captain's project", func(t *testing.T) {
+		be := &mockMobileBackend{}
+		st := seededAppState(be, &mockMobileHubs{})
+		st.Projects = append(st.Projects, protocol.Project{ID: "proj-2", Name: "other", RootPath: "/srv/other", DefaultBranch: "trunk"})
+		sh, tt := openProjectSheet(t, st, "cap-1")
+		tapByLabel(t, tt, "other, /srv/other")
+		advanceFrames(tt, 600*time.Millisecond)
+		if up := updates(be); len(up) != 0 {
+			t.Fatalf("asked the hub before the folder was chosen: %+v", up)
+		}
+		tapByLabel(t, tt, "Current checkout")
+		advanceFrames(tt, 600*time.Millisecond)
+		if up := updates(be); len(up) != 1 || up[0].ID != "cap-1" || *up[0].ProjectID != "proj-2" || *up[0].WorktreeMode != "checkout" {
+			t.Fatalf("asked the hub for %+v", up)
+		}
+		// Its menu has no such entry, as on the desktop.
+		sh.openThreadMenu(st, "cap-1")
+		advanceFrames(tt, 600*time.Millisecond)
+		if tt.HasText("Move to Project") || !tt.HasText("Rename…") {
+			t.Errorf("the menu shows %q", tt.Texts())
+		}
+	})
 }
 
 // A thread on the hub without a project shows so, whatever is picked for the
