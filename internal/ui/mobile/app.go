@@ -888,11 +888,13 @@ func renderPushedThreadScreen(st *state.AppState, s *Shell) {
 					working = th.Status == protocol.ThreadStatusWorking || th.ActiveRunID != ""
 				}
 			}
-			ui.Row().Style(style.Align(style.Center), style.Gap(6)).Children(func() {
+			row, dot := ui.Row().Style(style.Align(style.Center), style.Gap(6)), float32(0)
+			row.Children(func() {
 				if working {
 					theme.Dot(p.Accent)
+					dot = 6 + 6 // the dot and the gap
 				}
-				navName(func() string { return hostName }, spare)
+				navName(func() string { return hostName }, func() float32 { return spare() + row.Size().Get().Width }, func(name float32) float32 { return dot + name })
 			})
 		})
 		renderThreadMenuButton(st, s)
@@ -967,7 +969,7 @@ func renderTopLevelShell(st *state.AppState, s *Shell) {
 			})
 		})
 	}, func(spare func() float32) {
-		// The name of a chat's hub is under its composer too, a tab's isn't.
+		// A chat's title goes before the hub's name. The dot and the label stay.
 		always := func() float32 { return navSideMax }
 		row := ui.Row().Key("mobile-top-trailing").Style(style.Align(style.Center)).Children(func() {
 			renderCaptainAccessButton(st, s)
@@ -1028,6 +1030,9 @@ const navSideMax float32 = 116
 // navPad is at the ends of a nav bar and navGap between its slots.
 const navPad, navGap float32 = 6, 8
 
+// navDot is the size of the dot in the hub pill.
+const navDot float32 = 8
+
 func navTextWidth(s TextStyle, text string) float32 {
 	return ui.ShapeText(text, s.StyleAttr(), 0).Width
 }
@@ -1058,7 +1063,7 @@ func navBar(key string, title func() string, leading func(), trailing func(spare
 				lead = ui.Row().Style(style.Align(style.Center)).Children(leading)
 			})
 			ui.Row().Style(style.Grow(1), style.Basis(0), style.MinWidth(0)).Children(func() {
-				ui.DynamicOn(func() bool { return spare() < 0 }, func(long bool) {
+				ui.DynamicOn(func() bool { return spare() < 0 || strings.Contains(title(), "\n") }, func(long bool) {
 					l := LabelBind(NavTitle, title, style.Color{}).Style(style.Width(style.Fill), style.TextAlign(style.Center)).Role(ui.RoleHeading).Level(1)
 					if long {
 						l.Style(style.FontSize(typeScale[MetaStrong].Size), style.LineHeight(1.2), style.MaxLines(2))
@@ -1079,16 +1084,14 @@ func navBar(key string, title func() string, leading func(), trailing func(spare
 }
 
 // navName builds the name of a machine in the bar of a chat. It gives way when
-// the title doesn't fit on one line.
-func navName(name func() string, spare func() float32) {
-	shown := ui.NewSignal(false)
-	ui.Watch(func() [2]float32 {
-		return [2]float32{spare(), min(navTextWidth(Meta, name()), navSideMax) + navGap}
-	}, func(v, _ [2]float32) {
-		room, needs := v[0], v[1]
-		shown.Set(room >= needs || shown.Peek() && room >= 0) // the room without it, or with it
-	})
-	ui.Show(func() bool { return shown.Get() && name() != "" }, func() {
+// the title doesn't fit on one line. room is what the title leaves for the
+// control that the name is in, and with how wide the control is with a name of
+// that width.
+func navName(name func() string, room func() float32, with func(name float32) float32) {
+	shown := func() bool {
+		return name() != "" && room() >= with(min(navTextWidth(Meta, name()), navSideMax))
+	}
+	ui.Show(shown, func() {
 		LabelBind(Meta, name, style.Color{}).Style(style.TextColor(func() style.Color { return theme.Current().TextSecondary }), style.SingleLine(true), style.MaxWidth(navSideMax))
 	})
 }
@@ -1183,9 +1186,9 @@ func renderHubStatusPill(st *state.AppState, s *Shell, spare func() float32) {
 		})
 	PressFill(pill, theme.Palette{}).Children(func() {
 		ui.Box().Style(
-			style.Width(8),
-			style.Height(8),
-			style.Radius(4),
+			style.Width(navDot),
+			style.Height(navDot),
+			style.Radius(navDot/2),
 			style.Background(func() style.Color {
 				_ = st.Track(state.DomainConnection)
 				switch st.Connection {
@@ -1199,7 +1202,9 @@ func renderHubStatusPill(st *state.AppState, s *Shell, spare func() float32) {
 			}),
 			style.NoShrink(true),
 		)
-		navName(labelFn, spare)
+		navName(labelFn, func() float32 { return spare() + pill.Size().Get().Width }, func(name float32) float32 {
+			return max(HitMin, 2*10+navDot+6+name)
+		})
 	})
 }
 
