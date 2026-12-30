@@ -163,6 +163,9 @@ type hubForms struct {
 	ProjectBrowseRequestSeq    int
 	ProjectCheckoutsRequestSeq int
 	ProjectInspectRequestSeq   int
+	addingProject              bool // see addProject
+	picksBeforeAdding          *draftPicks
+	projectSheetSession        int // counts the times the sheet was opened
 
 	// The form of a new Captain.
 	NewCaptainInitialized bool

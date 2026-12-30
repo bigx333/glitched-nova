@@ -75,6 +75,16 @@ func openSettings(slug string, y float32) func(*mobileGallery) {
 	}
 }
 
+func openProjects(slug string, item bool) func(*mobileGallery) {
+	return func(g *mobileGallery) {
+		id := fillProjects(g.st, perHub(g.sh, pages.NewPages))
+		if !item {
+			id = ""
+		}
+		g.sh.openPage(settingsPage(slug), id)
+	}
+}
+
 func openMachineItem(id string) func(*mobileGallery) {
 	return func(g *mobileGallery) {
 		fillMachines(g.st)
@@ -1203,10 +1213,9 @@ func mobileGalleryScenes() []mobileScene {
 		{name: "settings-appearance", setup: openSettings("appearance", 0)},
 		{name: "settings-appearance-end", setup: openSettings("appearance", 5000)},
 		{name: "settings-notifications", setup: openSettings("notifications", 0)},
-		{name: "settings-projects", setup: openSettings("projects", 0)},
 		{name: "settings-projects-github", setup: func(g *mobileGallery) {
 			g.st.Backend = &phoneSyncHub{mockMobileBackend: g.be}
-			openSettings("projects", 0)(g)
+			openProjects("projects", true)(g)
 			g.settle()
 			g.tap("Sync issues with GitHub: " + g.st.Projects[0].Name)
 			g.settle()
@@ -1277,6 +1286,23 @@ func mobileGalleryScenes() []mobileScene {
 			g.sh.OpenMachines()
 			g.settle()
 			g.sh.HubPairSheetOpen = true
+		}},
+		{name: "settings-projects", setup: openProjects("projects", false)},
+		{name: "settings-project", setup: openProjects("projects", true)},
+		{name: "settings-project-end", setup: func(g *mobileGallery) {
+			openProjects("projects", true)(g)
+			g.settle()
+			g.sh.scroll.ScrollTo(0, 5000)
+		}},
+		{name: "settings-project-add", setup: func(g *mobileGallery) {
+			openProjects("projects", false)(g)
+			g.settle()
+			g.sh.addProject()
+		}},
+		{name: "settings-import", setup: openProjects("import", false)},
+		{name: "settings-shortcuts", setup: func(g *mobileGallery) {
+			perHub(g.sh, pages.NewPages).Settings.RebindingAction.Set("tab.new")
+			openProjects("shortcuts", false)(g)
 		}},
 		{name: "new-sandbox", setup: func(g *mobileGallery) {
 			ss := perHub(g.sh, pages.NewPages).Settings
