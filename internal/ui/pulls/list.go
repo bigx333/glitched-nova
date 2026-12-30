@@ -54,7 +54,7 @@ func list(st *state.AppState, projects []string, now time.Time, refresh bool, do
 			if !finish(now.Add(time.Since(started)), res, err) {
 				return
 			}
-			if err != nil {
+			if err := st.ProjectPullsSync(id).Err; err != nil {
 				failed[id] = err
 			}
 			if left--; left == 0 && done != nil {

@@ -101,14 +101,11 @@ func (s *Shell) markdownView(view func(*markdown.Options)) {
 // and those to pull requests work, not what a chat makes of the rest.
 func (s *Shell) pullMarkdown(view func(*markdown.Options)) {
 	s.markdownView(func(chat *markdown.Options) {
-		o := *chat
-		o.InlineLink, o.CodeLink = nil, nil
-		o.OnLink = func(dest string) {
+		view(&markdown.Options{Theme: chat.Theme, Code: chat.Code, CodeBlock: chat.CodeBlock, WrapCode: chat.WrapCode, OnLink: func(dest string) {
 			if state.IsWebLink(dest) {
 				chat.OnLink(dest)
 			}
-		}
-		view(&o)
+		}})
 	})
 }
 
