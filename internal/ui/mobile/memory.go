@@ -45,6 +45,17 @@ func (s *Shell) memoryFor(st *state.AppState) *memoryUI {
 	return s.memory
 }
 
+// openMemoryLink opens the page if dest links to it.
+func (s *Shell) openMemoryLink(dest string) bool {
+	route, ok := state.ParseNovaEntityRoute(dest)
+	if !ok || route.Kind != state.RouteMemory {
+		return false
+	}
+	mygo.Haptics.Selection()
+	s.openPage(memoryPage, "")
+	return true
+}
+
 func renderMemoryPage(st *state.AppState, s *Shell, id string) {
 	ui.DynamicOn(func() uint64 {
 		_ = st.Track(state.DomainConnection, state.DomainData)

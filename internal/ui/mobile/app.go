@@ -2121,7 +2121,7 @@ func (s *Shell) ensureMarkdownLinks(st *state.AppState) {
 			s.openThread(st, targetID)
 			return
 		}
-		if s.openPullLink(st, dest) {
+		if s.openPullLink(st, dest) || s.openMemoryLink(dest) {
 			return
 		}
 		if state.IsWebLink(dest) {

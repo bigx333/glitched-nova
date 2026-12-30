@@ -111,6 +111,11 @@ func TestPhoneMemoryTopicIsEdited(t *testing.T) {
 	hub, st, sh, tt := memoryPhone(t)
 	open := func(id string) { sh.openPage(memoryPage, id); advanceFrames(tt, 300*time.Millisecond) }
 	open("m1")
+	sh.MarkdownOpts.OnLink("nova://memory")
+	if sh.Page != (PageRef{Key: memoryPage}) {
+		t.Fatalf("the link led to %+v", sh.Page)
+	}
+	open("m1")
 	wantTexts(t, tt, "Memory topic", "m1.md", "User")
 	wantNoTexts(t, tt, "Discard")
 	d := sh.memory.Draft(st.MemoryTopics[0])
