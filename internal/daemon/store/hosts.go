@@ -36,7 +36,7 @@ type RemoteTokenRecord struct {
 
 const hostSelectCols = `
 	id, name, kind, transport, status, is_local, address, http_url, ws_url,
-	tls_required, token_header, extra_headers_json, ssh_json, sandbox_json,
+	tls_required, token_header, extra_headers_json, ssh_json, `+ownSandboxProjects+`,
 	enabled, has_token, platform, arch, hostname, version, build_id,
 	protocol_version, capabilities_json, latency_ms, active_runs, active_terminals,
 	last_error, last_seen_at, created_at, updated_at`
@@ -281,7 +281,8 @@ func (s *Store) SetSandboxProjects(ctx context.Context, hostID string, projects 
 		return err
 	}
 	_, err = s.WriteTx(ctx, []sqlite.Statement{{
-		SQL:  `UPDATE hosts SET sandbox_json = json_set(sandbox_json, '$.cachedProjects', json(?)) WHERE id = ? AND json_valid(sandbox_json)`,
+		SQL: `UPDATE hosts SET sandbox_json = json_set(sandbox_json, '$.cachedProjects', json(?1))
+			WHERE id = ?2 AND json_valid(sandbox_json) AND json_extract(sandbox_json, '$.cachedProjects') IS NOT json(?1)`,
 		Args: []any{string(raw), hostID},
 	}})
 	return err

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 // projectIDs are what a machine calls the hub's projects that it has copies of. The
@@ -92,8 +93,14 @@ func (m *Manager) readProjectIDs(ctx context.Context, hostID string) (*projectID
 }
 
 // ProjectCopiesChanged has the connection to a machine use the copies that are
-// recorded now, also if it is still being made.
+// recorded now, also if it is still being made or the caller gave up. If they can't be
+// read, it closes the connection: the next one reads them or fails.
 func (m *Manager) ProjectCopiesChanged(ctx context.Context, hostID string) error {
-	_, err := m.readProjectIDs(ctx, strings.TrimSpace(hostID))
+	limited, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	_, err := m.readProjectIDs(limited, strings.TrimSpace(hostID))
+	if err != nil {
+		_, _ = m.Disconnect(context.WithoutCancel(ctx), hostID)
+	}
 	return err
 }

@@ -338,6 +338,10 @@ func TestThreadsKeptOfAMachineNameTheHubsProject(t *testing.T) {
 	if err := st.LinkProjectCopy(ctx, c); err != nil {
 		t.Fatal(err)
 	}
+	// What the machine said before the link is stored after it, under either ID.
+	if err := st.SetSandboxProjects(ctx, c.HostID, []protocol.Project{{ID: c.CopyID}, {ID: c.ProjectID}, {ID: "own", Name: "Its own"}}); err != nil {
+		t.Fatal(err)
+	}
 	h, err := st.GetHost(ctx, c.HostID)
 	if err != nil {
 		t.Fatal(err)

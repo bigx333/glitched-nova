@@ -22,6 +22,7 @@ func (s *Server) recordCopy(ctx context.Context, hostID, projectID string, there
 	if projectID == "" || projectID == there.ID {
 		return false
 	}
+	ctx = context.WithoutCancel(ctx) // The link and who uses it belong together.
 	err := s.store.LinkProjectCopy(ctx, store.ProjectCopy{HostID: hostID, CopyID: there.ID, ProjectID: projectID, RootPath: there.RootPath})
 	if err == nil {
 		err = s.hosts.ProjectCopiesChanged(ctx, hostID)

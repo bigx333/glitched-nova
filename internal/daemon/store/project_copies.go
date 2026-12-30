@@ -29,12 +29,6 @@ func (s *Store) LinkProjectCopy(ctx context.Context, c ProjectCopy) error {
 			WHERE NOT EXISTS (SELECT 1 FROM project_copies WHERE host_id = ?1 AND copy_id = ?2 AND project_id = ?3)`,
 		Args: []any{c.HostID, c.CopyID, c.ProjectID, c.RootPath, timeToInt64(nowUTC())},
 	}, {
-		// Of the machine's projects, only its own are kept for when it sleeps.
-		SQL: `UPDATE hosts SET sandbox_json = json_set(sandbox_json, '$.cachedProjects',
-				(SELECT json_group_array(json(value)) FROM json_each(sandbox_json, '$.cachedProjects') WHERE json_extract(value, '$.id') <> ?2))
-			WHERE id = ?1 AND json_valid(sandbox_json) AND json_type(sandbox_json, '$.cachedProjects') = 'array'`,
-		Args: []any{c.HostID, c.CopyID},
-	}, {
 		SQL:  `UPDATE hosts SET sandbox_json = replace(sandbox_json, ?, ?) WHERE id = ?`,
 		Args: []any{was, is, c.HostID},
 	}, {
@@ -43,6 +37,13 @@ func (s *Store) LinkProjectCopy(ctx context.Context, c ProjectCopy) error {
 	}})
 	return err
 }
+
+// ownSandboxProjects reads sandbox_json of hosts without the projects that are copies.
+// The hub's list has those, and the machine's list can be older than the link.
+const ownSandboxProjects = `CASE WHEN json_valid(sandbox_json) AND json_type(sandbox_json, '$.cachedProjects') = 'array'
+	THEN json_set(sandbox_json, '$.cachedProjects', (SELECT json_group_array(json(p.value)) FROM json_each(sandbox_json, '$.cachedProjects') p
+		WHERE NOT EXISTS (SELECT 1 FROM project_copies c WHERE c.host_id = hosts.id AND json_extract(p.value, '$.id') IN (c.copy_id, c.project_id))))
+	ELSE sandbox_json END`
 
 // ProjectCopiesOn lists the copies that a machine has.
 func (s *Store) ProjectCopiesOn(ctx context.Context, hostID string) ([]ProjectCopy, error) {

@@ -1,6 +1,7 @@
 package hosts_test
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -12,6 +13,7 @@ import (
 	"github.com/egoist/mygo/plugins/sqlite"
 
 	"glitched-nova/internal/daemon/hosts"
+	"glitched-nova/internal/daemon/server"
 	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
 )
@@ -98,77 +100,134 @@ func changeWhileConnecting(t *testing.T, saved bool, stage string) {
 	}
 }
 
-// A copy that is recorded while the connection is made is known to it from the start.
-func TestConnectKnowsACopyRecordedMeanwhile(t *testing.T) {
-	ctx := t.Context()
-	novad := startTestDaemon(t, "box")
-	there, err := novad.Store().CreateProject(ctx, protocol.ProjectCreateParams{Name: "app", RootPath: t.TempDir()})
+// copyBox is a hub with a machine that it isn't connected to yet.
+type copyBox struct {
+	t      *testing.T
+	novad  *server.Server
+	db     *store.Store
+	mgr    *hosts.Manager
+	during func() // runs while a connection is made
+}
+
+func newCopyBox(t *testing.T) *copyBox {
+	b := &copyBox{t: t, novad: startTestDaemon(t, "box"), during: func() {}}
+	target, err := url.Parse(b.novad.URL())
 	if err != nil {
 		t.Fatal(err)
 	}
-	target, err := url.Parse(novad.URL())
-	if err != nil {
-		t.Fatal(err)
-	}
-	proxy, during := httputil.NewSingleHostReverseProxy(target), func() {}
+	proxy := httputil.NewSingleHostReverseProxy(target)
 	edge := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Upgrade") != "" {
-			during()
+			b.during()
 		}
 		proxy.ServeHTTP(w, r)
 	}))
 	t.Cleanup(edge.Close)
-	db, err := store.Open(ctx, store.Options{DataDir: t.TempDir()})
-	if err != nil {
+	if b.db, err = store.Open(t.Context(), store.Options{DataDir: t.TempDir()}); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = db.Close() })
-	here, err := db.CreateProject(ctx, protocol.ProjectCreateParams{Name: "app", RootPath: t.TempDir()})
-	if err != nil {
+	t.Cleanup(func() { _ = b.db.Close() })
+	if b.mgr, err = hosts.NewManager(hosts.Config{LocalHostID: "hub", LocalHostName: "Hub", Store: b.db, SecretLookup: func(string) (string, map[string]string, string, error) {
+		return b.novad.Tokens().Full, nil, "", nil
+	}}); err != nil {
 		t.Fatal(err)
 	}
-	mgr, err := hosts.NewManager(hosts.Config{LocalHostID: "hub", LocalHostName: "Hub", Store: db, SecretLookup: func(string) (string, map[string]string, string, error) {
-		return novad.Tokens().Full, nil, "", nil
-	}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = mgr.Close() })
-	if _, err := mgr.AddHost(ctx, protocol.HostAddParams{ID: "box", Name: "Box", HTTPURL: edge.URL,
+	t.Cleanup(func() { _ = b.mgr.Close() })
+	if _, err := b.mgr.AddHost(t.Context(), protocol.HostAddParams{ID: "box", Name: "Box", HTTPURL: edge.URL,
 		Sandbox: &protocol.HostSandboxMeta{ProviderID: protocol.SandboxProviderDocker, SandboxID: "box", SandboxState: "running"}}); err != nil {
 		t.Fatal(err)
 	}
-	rename := func(from, to string) {
-		if _, err := db.WriteTx(ctx, []sqlite.Statement{{SQL: "ALTER TABLE " + from + " RENAME TO " + to}}); err != nil {
-			t.Error(err)
-		}
+	return b
+}
+
+// link records a copy, and returns the ID of the hub's project.
+func (b *copyBox) link() string {
+	p := protocol.ProjectCreateParams{Name: "app", RootPath: b.t.TempDir()}
+	there, err := b.novad.Store().CreateProject(b.t.Context(), p)
+	if err != nil {
+		b.t.Error(err)
 	}
-	rename("project_copies", "unreadable")
-	if _, err := mgr.Connect(ctx, "box"); err == nil || !strings.Contains(err.Error(), "read the projects of box") {
+	here, err := b.db.CreateProject(b.t.Context(), p)
+	if err == nil {
+		err = b.db.LinkProjectCopy(b.t.Context(), store.ProjectCopy{HostID: "box", CopyID: there.ID, ProjectID: here.ID})
+	}
+	if err != nil {
+		b.t.Error(err)
+	}
+	return here.ID
+}
+
+// readable says whether the hub can read the copies.
+func (b *copyBox) readable(yes bool) {
+	from, to := "root_path", "unreadable"
+	if yes {
+		from, to = to, from
+	}
+	if _, err := b.db.WriteTx(b.t.Context(), []sqlite.Statement{{SQL: "ALTER TABLE project_copies RENAME COLUMN " + from + " TO " + to}}); err != nil {
+		b.t.Error(err)
+	}
+}
+
+// wantFound asks the machine for its copy of a project of the hub.
+func (b *copyBox) wantFound(id string) {
+	b.t.Helper()
+	cli, err := b.mgr.PeerClient(b.t.Context(), "box")
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	if got, err := cli.ProjectGet(b.t.Context(), id); err != nil || got.ID != id {
+		b.t.Errorf("the machine's copy is %+v, %v", got, err)
+	}
+}
+
+// A copy that is recorded while the connection is made is known to it from the start.
+func TestConnectKnowsACopyRecordedMeanwhile(t *testing.T) {
+	b, ctx := newCopyBox(t), t.Context()
+	b.readable(false)
+	if _, err := b.mgr.Connect(ctx, "box"); err == nil || !strings.Contains(err.Error(), "read the projects of box") {
 		t.Fatalf("connected without knowing the copies: %v", err)
 	}
-	rename("unreadable", "project_copies")
+	b.readable(true)
 	var once sync.Once
-	during = func() {
+	var id string
+	b.during = func() {
 		once.Do(func() {
-			err := db.LinkProjectCopy(ctx, store.ProjectCopy{HostID: "box", CopyID: there.ID, ProjectID: here.ID})
-			if err == nil {
-				err = mgr.ProjectCopiesChanged(ctx, "box")
-			}
-			if err != nil {
+			id = b.link()
+			if err := b.mgr.ProjectCopiesChanged(ctx, "box"); err != nil {
 				t.Error(err)
 			}
-			rename("project_copies", "unreadable") // Nothing may depend on another read.
+			b.readable(false) // Nothing may depend on another read.
 		})
 	}
-	if _, err := mgr.Connect(ctx, "box"); err != nil {
+	if _, err := b.mgr.Connect(ctx, "box"); err != nil {
 		t.Fatal(err)
 	}
-	cli, err := mgr.PeerClient(ctx, "box")
-	if err != nil {
+	b.wantFound(id)
+}
+
+// A recorded copy is used also if who recorded it gave up. If the hub can't read the
+// copies, it doesn't go on with the old ones.
+func TestARecordedCopyIsUsedOrTheConnectionCloses(t *testing.T) {
+	b, ctx := newCopyBox(t), t.Context()
+	if _, err := b.mgr.Connect(ctx, "box"); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := cli.ProjectGet(ctx, here.ID); err != nil || got.ID != here.ID {
-		t.Errorf("the machine's copy is %+v, %v", got, err)
+	gone, cancel := context.WithCancel(ctx)
+	id := b.link()
+	cancel()
+	if err := b.mgr.ProjectCopiesChanged(gone, "box"); err != nil {
+		t.Error(err)
 	}
+	b.wantFound(id)
+
+	id = b.link()
+	b.readable(false)
+	if err := b.mgr.ProjectCopiesChanged(gone, "box"); err == nil {
+		t.Error("read copies that can't be read")
+	}
+	if h, err := b.mgr.GetHost(ctx, protocol.HostGetParams{ID: "box"}); err != nil || h.Status != protocol.HostStatusOffline {
+		t.Errorf("the machine is %s, %v", h.Status, err)
+	}
+	b.readable(true)
+	b.wantFound(id)
 }

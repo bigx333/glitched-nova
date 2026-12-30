@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"errors"
-	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -165,26 +164,17 @@ func (s *Server) askForOwnThread(ctx context.Context, h protocol.Host, threadID 
 	return th, nil
 }
 
-// keepSandboxProjects stores the projects of a sandbox's own, so that they are known
+// keepSandboxProjects stores the projects of a sandbox, so that they are known
 // while it sleeps.
 func (s *Server) keepSandboxProjects(ctx context.Context, h protocol.Host, projects []protocol.Project) {
 	if h.Sandbox == nil {
 		return
 	}
-	copies, err := s.store.ProjectCopiesOn(ctx, h.ID)
-	if err != nil {
-		return
-	}
-	var kept []protocol.Project
+	kept := []protocol.Project{}
 	for _, p := range projects {
-		if slices.ContainsFunc(copies, func(c store.ProjectCopy) bool { return p.ID == c.ProjectID || p.ID == c.CopyID }) {
-			continue // The hub's list has it, with this place.
-		}
 		kept = append(kept, protocol.Project{ID: p.ID, HostID: h.ID, Name: p.Name, RootPath: p.RootPath, RepoIdentity: p.RepoIdentity, DefaultBranch: p.DefaultBranch})
 	}
-	if !reflect.DeepEqual(kept, h.Sandbox.CachedProjects) {
-		_ = s.store.SetSandboxProjects(ctx, h.ID, kept)
-	}
+	_ = s.store.SetSandboxProjects(ctx, h.ID, kept)
 }
 
 // unrecordedCaptains returns those on this hub's sandboxes that it has no
