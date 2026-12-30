@@ -410,7 +410,14 @@ func (r *Runner) Push(ctx context.Context, dir, remote, branch string, setUpstre
 // PushRef pushes ref, or what git would push if it is "", without anything of
 // the data folder. Every push of Nova goes through it.
 func (r *Runner) PushRef(ctx context.Context, dir string, prio Priority, remote, ref string, flags ...string) error {
-	ref = r.lookedUp(ctx, dir, ref)
+	_, rel, err := r.dataDirOfRepo(ctx, dir)
+	if err != nil {
+		return err
+	}
+	var env map[string]string
+	if rel != "" { // The check goes by what is stored, so the push has to, too.
+		ref, env = r.lookedUp(ctx, dir, ref), storedHistory
+	}
 	if err := r.RefusePush(ctx, dir, remote, ref); err != nil {
 		return err
 	}
@@ -423,7 +430,7 @@ func (r *Runner) PushRef(ctx context.Context, dir string, prio Priority, remote,
 	if ref != "" {
 		args = append(args, ref)
 	}
-	_, _, err = r.Run(ctx, dir, prio, nil, args...)
+	_, _, err = r.Run(ctx, dir, prio, env, args...)
 	return err
 }
 

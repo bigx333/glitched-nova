@@ -489,21 +489,28 @@ func TestDataDirIsNotPushed(t *testing.T) {
 	d.wantRefused("push to a place that hasn't got it", d.run.Push(ctx, d.top, "", "main", false))
 }
 
-// A replacement or a graft can give a commit other parents. What HEAD~1 is then
-// for git push is also what is checked.
-func TestDataDirIsNotPushedByAnExpression(t *testing.T) {
+// newPushRepo returns a repository whose branch main never had the data folder,
+// and the ID of a commit with it that no branch has.
+func newPushRepo(t *testing.T) (d *dataDirRepo, clean, secret string) {
+	t.Helper()
+	d = newDataDirRepo(t)
+	remote := t.TempDir()
+	d.git("init", "-q", "--bare", remote)
+	d.git("remote", "add", "origin", remote)
+	clean = d.git("rev-parse", "HEAD")
+	d.git("add", "-A")
+	secret = d.git("commit-tree", "-p", clean, "-m", "all", d.git("write-tree"))
+	d.git("reset", "-q")
+	return d, clean, secret
+}
+
+// A replacement or a graft can give a commit other parents. What HEAD~1 is with
+// them is what is checked and pushed.
+func TestDataDirIsNotPushedWithOtherParents(t *testing.T) {
 	ctx := context.Background()
 	for _, how := range []string{"replacement", "graft"} {
 		t.Run(how, func(t *testing.T) {
-			d := newDataDirRepo(t)
-			remote := t.TempDir()
-			d.git("init", "-q", "--bare", remote)
-			d.git("remote", "add", "origin", remote)
-			clean := d.git("rev-parse", "HEAD")
-			d.git("add", "-A")
-			d.git("commit", "-q", "-m", "all")
-			secret := d.git("rev-parse", "HEAD")
-			d.git("rm", "-r", "-q", "--cached", "nova/data")
+			d, clean, secret := newPushRepo(t)
 			tip := func(parent, shown string) {
 				d.git("update-ref", "HEAD", d.git("commit-tree", "-p", parent, "-m", "tip on "+parent, clean+"^{tree}"))
 				if how == "graft" {
@@ -516,40 +523,42 @@ func TestDataDirIsNotPushedByAnExpression(t *testing.T) {
 			for _, ref := range []string{"HEAD~1:refs/heads/out", "+main^:refs/heads/out"} {
 				d.wantRefused("push of "+ref, d.run.Push(ctx, d.top, "", ref, false))
 			}
-			if got := d.git("ls-remote", "origin"); got != "" {
-				t.Errorf("sent %q", got)
+			// The tag is on the branch only as git shows it.
+			d.git("tag", "-a", "-m", "x", "v1", secret)
+			d.git("config", "push.followTags", "true")
+			if err := d.run.Push(ctx, d.top, "", "main:refs/heads/tags", false); err != nil {
+				t.Error(err)
 			}
 			tip(secret, clean)
 			if err := d.run.Push(ctx, d.top, "", "HEAD~1:refs/heads/out", false); err != nil {
 				t.Error(err)
 			}
-			if got := d.git("ls-remote", "origin"); got != clean+"\trefs/heads/out" {
-				t.Errorf("sent %q, want %s", got, clean)
+			if got := d.git("ls-remote", "origin"); !strings.HasPrefix(got, clean+"\trefs/heads/out\n") || strings.Contains(got, "refs/tags") {
+				t.Errorf("sent %q, want %s and no tag", got, clean)
 			}
 		})
 	}
 }
 
-// git push prefers a branch where the rest of git takes HEAD or an ID.
-func TestDataDirIsNotPushedByAnotherMeaning(t *testing.T) {
+// git push takes some sources for another commit than the rest of git does.
+func TestDataDirIsNotPushedByAnotherName(t *testing.T) {
 	ctx := context.Background()
-	d := newDataDirRepo(t)
-	remote := t.TempDir()
-	d.git("init", "-q", "--bare", remote)
-	d.git("remote", "add", "origin", remote)
-	clean := d.git("rev-parse", "HEAD")
-	d.git("add", "-A")
-	d.git("commit", "-q", "-m", "all")
-	secret := d.git("rev-parse", "HEAD")
-	d.git("reset", "-q", clean) // Leaves the files.
-	for _, src := range []string{"HEAD", clean} {
+	d, clean, secret := newPushRepo(t)
+	for _, src := range []string{"HEAD", "@", clean} {
 		if err := d.run.Push(ctx, d.top, "", src+":refs/heads/fine", false); err != nil {
-			t.Error(err)
+			t.Errorf("push of %s: %v", src, err)
 		}
-		d.git("update-ref", "refs/heads/"+src, secret)
+		branch := "refs/heads/" + strings.Replace(src, "@", "HEAD", 1)
+		d.git("update-ref", branch, secret)
 		d.wantRefused("push of "+src, d.run.Push(ctx, d.top, "", src+":refs/heads/out", false))
-		d.git("update-ref", "-d", "refs/heads/"+src)
+		d.git("update-ref", "-d", branch)
 	}
+	// A submodule's commit that is in this repository.
+	d.git("update-index", "--add", "--cacheinfo", "160000,"+secret+",link")
+	d.git("commit", "-q", "-m", "link")
+	d.wantRefused("push of a link", d.run.Push(ctx, d.top, "", "HEAD:link:refs/heads/out", false))
+	d.git("config", "remote.origin.push", secret+":refs/heads/out")
+	d.wantRefused("push of what the remote's setting names", d.run.Push(ctx, d.top, "", "", false))
 	if got := d.git("ls-remote", "origin"); got != clean+"\trefs/heads/fine" {
 		t.Errorf("sent %q", got)
 	}
