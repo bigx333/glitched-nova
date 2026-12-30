@@ -68,7 +68,7 @@ func (n *phoneNotifier) start(want, chosen bool) {
 // offer asks once by itself, as the user has sent something to hear back
 // from. A refusal needs no word on it, and stays.
 func (n *phoneNotifier) offer() {
-	if !n.chosen {
+	if !n.chosen && !n.hidden { // The system can't ask in the background.
 		n.byItself = true
 		n.set(true)
 	}

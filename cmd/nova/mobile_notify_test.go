@@ -164,6 +164,11 @@ func TestPhoneAsksOnceByItself(t *testing.T) {
 	for _, answer := range []bool{true, false} {
 		f := newFakePhone(false, false)
 		f.answer = answer
+		f.n.suspend()
+		if f.n.st.OnMessageAccepted(); f.n.chosen || len(f.saved) != 0 {
+			t.Fatal("asked in the background")
+		}
+		f.n.resume()
 		f.n.st.OnMessageAccepted()
 		f.runUI()
 		if f.n.sh.NotificationsOn != answer || f.saved[len(f.saved)-1] != answer || len(f.n.st.Toasts) != 0 {
