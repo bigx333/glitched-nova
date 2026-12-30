@@ -207,6 +207,8 @@ func (h *linkedHub) Call(ctx context.Context, method string, params, result any)
 	return h.phonePullHub.Call(ctx, method, params, result)
 }
 
+func noCrew() bool { return false }
+
 // The page tells what isn't there from what it doesn't know.
 func TestPhoneLinkedPageSaysWhatItLacks(t *testing.T) {
 	be, st, sh, tt := pullsPhone(t)
@@ -238,7 +240,7 @@ func TestPhoneLinkedPageSaysWhatItLacks(t *testing.T) {
 
 	// Pulling down brings the issues too.
 	refreshing, reading := ui.NewSignal(true), ui.NewSignal(false)
-	refreshLinked(st, tt.Now(), refreshing, reading)
+	refreshLinked(st, tt.Now(), refreshing, reading, noCrew)
 	if refreshing.Peek() || reading.Peek() {
 		t.Error("still refreshing after both answers")
 	}
@@ -275,7 +277,7 @@ func TestPhoneLinkedPageSaysWhatItLacks(t *testing.T) {
 	hub.gate = second
 	hub.mu.Unlock()
 	st.AttachWindow(&mygo.Window{})
-	refreshLinked(st, tt.Now(), refreshing, reading)
+	refreshLinked(st, tt.Now(), refreshing, reading, noCrew)
 	advanceFrames(tt, 200*time.Millisecond)
 	wantTexts(t, tt, "Loading pull requests…")
 	wantNoTexts(t, tt, none)
@@ -322,6 +324,164 @@ func TestPhonePullAsksForArtifactsOfItsProjectOnceKnown(t *testing.T) {
 	}
 }
 
+// A Captain moves to a project or a folder as on the desktop, but not to no
+// project.
+func TestPhoneCaptainsMove(t *testing.T) {
+	be, st, _, _ := menuPhone(t)
+	st.Folders = []protocol.Folder{{ID: "f1", Name: "Release"}}
+	captain := st.Captains[0]
+	rows := func() []threadMenuRow {
+		th, _ := chatThread(st, captain.ID)
+		return threadMenuRows(st, NewShell(), *th)
+	}
+	entry := func(key string) *threadMenuPage {
+		t.Helper()
+		all := rows()
+		i := slices.IndexFunc(all, func(r threadMenuRow) bool { return r.key == key })
+		if i < 0 {
+			t.Fatalf("no %s in %q", key, menuKeys(all))
+		}
+		return all[i].more()
+	}
+	if got := menuKeys(entry("project").rows); got != "project-proj-1" {
+		t.Errorf("a Captain can go to %q", got)
+	}
+	entry("project").rows[0].more().rows[0].do()
+	if len(be.updated) != 1 || be.updated[0].ID != captain.ID || *be.updated[0].ProjectID != "proj-1" {
+		t.Errorf("sent %+v", be.updated)
+	}
+	entry("folder").rows[0].do()
+	if th, _ := chatThread(st, captain.ID); th.FolderID != "f1" {
+		t.Errorf("the Captain is in %q", th.FolderID)
+	}
+	st.Projects = nil
+	if strings.Contains(menuKeys(rows()), "project") {
+		t.Error("a Captain is offered projects that there are none of")
+	}
+	// Machines that didn't answer may have some: the menu can ask again.
+	st.Hosts = []protocol.Host{{ID: "attic", Name: "Attic", Kind: protocol.HostKindMachine, Enabled: true}}
+	st.ShowProjects(st.StartProjectRead(), protocol.ProjectListResult{Answered: []string{"other"}})
+	if got := menuKeys(entry("project").rows); got != "unanswered" {
+		t.Errorf("without an answer a Captain is offered %q", got)
+	}
+}
+
+type crewHub struct {
+	*phonePullHub
+	asked       []string
+	childrenErr error
+	children    []protocol.Thread // else the one named kid
+	onChildren  func()            // runs once, before the children are answered
+}
+
+func (h *crewHub) Call(ctx context.Context, method string, params, result any) error {
+	h.mu.Lock()
+	h.asked = append(h.asked, method)
+	fail, children := h.childrenErr, h.children
+	h.mu.Unlock()
+	switch method {
+	case protocol.MethodThreadChildren:
+		if fail != nil {
+			return fail
+		}
+		if children == nil {
+			children = []protocol.Thread{{ID: "kid", Title: "Subagent"}}
+		}
+		if do := h.onChildren; do != nil {
+			h.onChildren = nil
+			do()
+		}
+		return copyJSON(protocol.ThreadChildrenResult{Children: children}, result)
+	case protocol.MethodCaptainCrewList:
+		return copyJSON(protocol.ThreadListResult{Threads: []protocol.Thread{{ID: "far", Title: "Far crew"}}}, result)
+	}
+	return h.phonePullHub.Call(ctx, method, params, result)
+}
+
+func (h *crewHub) times(method string) (n int) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, m := range h.asked {
+		if m == method {
+			n++
+		}
+	}
+	return n
+}
+
+// Crew that is in neither the cache nor a roster is read from the hub.
+func TestPhoneCaptainSeesPullRequestsOfAllItsCrew(t *testing.T) {
+	be, st, sh, tt := pullsPhone(t)
+	be.pulls[0].LinkedThreadID, be.pulls[1].LinkedThreadID = "kid", "far"
+	st.Pulls, st.CaptainRosters = be.pulls, nil
+	hub := &crewHub{phonePullHub: be}
+	st.Backend = hub
+	captain := st.Captains[0].ID
+	open := func(id string) {
+		sh.openPage(pullsPage, "")
+		advanceFrames(tt, 300*time.Millisecond)
+		sh.openPage(linkedPage, id)
+		advanceFrames(tt, 500*time.Millisecond)
+	}
+	open(captain)
+	wantTexts(t, tt, be.pulls[0].Title, be.pulls[1].Title)
+	st.Touch(state.DomainThreads)
+	st.Touch(state.DomainData)
+	advanceFrames(tt, 300*time.Millisecond)
+	if n := hub.times(protocol.MethodThreadChildren); n != 1 {
+		t.Errorf("the children were read %d times", n)
+	}
+
+	st.CaptainRosters = map[string][]protocol.Thread{captain: {{ID: "far"}}}
+	hub.mu.Lock()
+	hub.childrenErr = errNoCrew
+	hub.mu.Unlock()
+	open(captain)
+	wantTexts(t, tt, be.pulls[1].Title, "Couldn't load the whole crew, so some pull requests may be missing.")
+	if n := hub.times(protocol.MethodCaptainCrewList); n != 1 {
+		t.Errorf("the crew was read %d times, though its roster is known", n)
+	}
+
+	before := hub.times(protocol.MethodThreadChildren)
+	open("th-1")
+	if hub.times(protocol.MethodThreadChildren) != before {
+		t.Error("a thread that is no Captain asks for crew")
+	}
+	host := st.Captains[0].HostID
+	st.UpdateThreadCopies(captain, func(th *protocol.Thread) { th.HostID = "host-boat-1" })
+	st.Sandboxes = slices.Clone(st.Sandboxes)
+	st.Sandboxes[0].State = "stopped"
+	open(captain)
+	if hub.times(protocol.MethodThreadChildren) != before {
+		t.Error("woke a machine that sleeps")
+	}
+	st.Hosts = append(slices.Clone(st.Hosts), protocol.Host{
+		ID: "h-docker", Kind: protocol.HostKindSandbox, Status: protocol.HostStatusStopped,
+		Sandbox: &protocol.HostSandboxMeta{ProviderID: protocol.SandboxProviderDocker, SandboxState: "stopped"},
+	})
+	st.UpdateThreadCopies(captain, func(th *protocol.Thread) { th.HostID = "h-docker" })
+	open(captain)
+	if hub.times(protocol.MethodThreadChildren) != before {
+		t.Error("woke a Docker sandbox that sleeps")
+	}
+	st.Connection = state.ConnReconnecting // first, or the open page asks the machine that is awake again
+	st.Touch(state.DomainConnection)
+	st.UpdateThreadCopies(captain, func(th *protocol.Thread) { th.HostID = host })
+	open(captain)
+	if hub.times(protocol.MethodThreadChildren) != before {
+		t.Error("asked without a connection")
+	}
+	hub.mu.Lock()
+	hub.childrenErr = nil
+	hub.mu.Unlock()
+	st.Connection = state.ConnConnected
+	st.Touch(state.DomainConnection)
+	advanceFrames(tt, 500*time.Millisecond)
+	wantTexts(t, tt, be.pulls[0].Title)
+}
+
+var errNoCrew = errors.New("the machine is off")
+
 // On a short phone the notices scroll with the rows.
 func TestPhoneLinkedNoticesLeaveRoomForTheRows(t *testing.T) {
 	be, st, sh, tt := pullsPhone(t)
@@ -355,4 +515,69 @@ func TestPhoneIssuesTabWaitsForTheIssues(t *testing.T) {
 	st.Touch(state.DomainData)
 	advanceFrames(tt, 200*time.Millisecond)
 	wantTexts(t, tt, "No issues yet")
+}
+
+// A read belongs to the machine that the Captain was on, and to the page.
+func TestPhoneCrewReadEndsWithItsPlace(t *testing.T) {
+	be, st, _, _ := pullsPhone(t)
+	st.CaptainRosters = nil
+	hub := &crewHub{phonePullHub: be}
+	st.Backend = hub
+	captain := st.Captains[0].ID
+	var crew *ui.Signal[linkedCrew]
+	var again func() bool
+	open := ui.NewSignal(true)
+	tt := ui.NewTester(func() {
+		ui.Show(open.Get, func() { crew, again = readLinkedCrew(st, captain) })
+	}, 100, 100)
+	tt.Frame()
+	if n := len(crew.Peek().read.Children); n != 1 {
+		t.Fatalf("%d children at first", n)
+	}
+
+	lists := hub.times(protocol.MethodCaptainCrewList)
+	hub.children = []protocol.Thread{{ID: "old"}}
+	hub.onChildren = func() {
+		hub.children = []protocol.Thread{{ID: "new"}}
+		st.UpdateThreadCopies(captain, func(th *protocol.Thread) { th.HostID = "elsewhere" })
+		st.Touch(state.DomainThreads)
+		tt.Frame()
+	}
+	again()
+	if got := crew.Peek(); got.asking || len(got.read.Children) != 1 || got.read.Children[0].ID != "new" {
+		t.Errorf("after a move: %+v", got)
+	}
+	if n := hub.times(protocol.MethodCaptainCrewList) - lists; n != 1 {
+		t.Errorf("the crew was listed %d times, want only on the new machine", n)
+	}
+
+	// What the last machine said doesn't stay when the new one doesn't answer.
+	hub.childrenErr = errNoCrew
+	st.UpdateThreadCopies(captain, func(th *protocol.Thread) { th.HostID = "third" })
+	st.Touch(state.DomainThreads)
+	tt.Frame()
+	if got := crew.Peek(); len(got.read.Children) != 0 || got.read.ChildrenErr == nil {
+		t.Errorf("after a move to a machine that doesn't answer: %+v", got)
+	}
+	hub.childrenErr = nil
+
+	lists = hub.times(protocol.MethodCaptainCrewList)
+	hub.onChildren = func() {
+		open.Set(false)
+		tt.Frame()
+	}
+	again()
+	if hub.times(protocol.MethodCaptainCrewList) != lists {
+		t.Error("read on after the page was closed")
+	}
+}
+
+// The spinner of a pull stays while only the crew is still to come.
+func TestPhonePullWaitsForTheCrew(t *testing.T) {
+	_, st, _, tt := linkedPhone(t)
+	refreshing, reading := ui.NewSignal(true), ui.NewSignal(false)
+	refreshLinked(st, tt.Now(), refreshing, reading, func() bool { return true })
+	if !refreshing.Peek() {
+		t.Error("the spinner is gone before the crew came")
+	}
 }

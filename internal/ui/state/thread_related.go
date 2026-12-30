@@ -3,6 +3,7 @@ package state
 import (
 	"context"
 	"slices"
+	"time"
 
 	"glitched-nova/internal/protocol"
 )
@@ -30,6 +31,11 @@ func (s *AppState) OpenPullsCount() int {
 	return n
 }
 
+// HasCrew says that other threads work for th: it is a Captain.
+func HasCrew(th *protocol.Thread) bool {
+	return th != nil && (th.Kind == protocol.ThreadKindCaptain || th.CaptainMeta != nil)
+}
+
 // LinkedPulls returns the pull requests of a thread and, for a Captain, those
 // of its crew and children: more holds the ones that the caller read itself.
 // A pull request is a thread's when the hub linked it there or its head branch
@@ -40,7 +46,7 @@ func (s *AppState) LinkedPulls(threadID string, more ...[]protocol.Thread) []Lin
 		th = &protocol.Thread{ID: threadID}
 	}
 	owners := []*protocol.Thread{th}
-	if th.Kind == protocol.ThreadKindCaptain || th.CaptainMeta != nil {
+	if HasCrew(th) {
 		owners = append(owners, captainPullOwners(th, s.Threads, append(more, s.CaptainRosters[th.ID]))...)
 	}
 	owns := func(o *protocol.Thread, pr protocol.PullRequest) bool {
@@ -100,6 +106,38 @@ func captainPullOwners(captain *protocol.Thread, cached []protocol.Thread, fetch
 	}
 	return out
 }
+
+// CrewRead is what the hub says about the threads that work for one. Subagents
+// and crew on other machines can be in neither the cache nor the rosters.
+type CrewRead struct {
+	Children, Crew       []protocol.Thread
+	ChildrenErr, CrewErr error
+}
+
+// ReadCrew asks the hub for a thread's children and, withCrew, for a Captain's
+// crew. Each has its own deadline, so that a slow one can't starve the other.
+func ReadCrew(ctx context.Context, hub Backend, threadID string, withCrew bool) CrewRead {
+	var r CrewRead
+	ask := func(method string, out any) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		ctx, cancel := context.WithTimeout(ctx, crewReadTimeout)
+		defer cancel()
+		return hub.Call(ctx, method, protocol.IDParams{ID: threadID}, out)
+	}
+	var children protocol.ThreadChildrenResult
+	r.ChildrenErr = ask(protocol.MethodThreadChildren, &children)
+	r.Children = children.Children
+	if withCrew {
+		var crew protocol.ThreadListResult
+		r.CrewErr = ask(protocol.MethodCaptainCrewList, &crew)
+		r.Crew = crew.Threads
+	}
+	return r
+}
+
+const crewReadTimeout = 15 * time.Second
 
 // LinkedIssues returns the issues that a thread is linked to.
 func (s *AppState) LinkedIssues(threadID string) []protocol.Issue {

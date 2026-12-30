@@ -452,6 +452,13 @@ func pullScenes() []mobileScene {
 			}
 			g.sh.openPage(linkedPage, galWorking)
 		})
+		scene("linked-captain", "", func(g *mobileGallery) {
+			g.st.Pulls[1].LinkedThreadID = "far"
+			g.st.CaptainRosters = map[string][]protocol.Thread{galCaptain: {{ID: "far", Title: "Fix the relay benchmark"}}}
+			g.st.Backend = &crewHub{phonePullHub: g.st.Backend.(*phonePullHub), childrenErr: errNoCrew}
+			g.st.SetIssues(nil)
+			g.sh.openPage(linkedPage, galCaptain)
+		})
 		scene("linked-none", "", func(g *mobileGallery) {
 			g.st.SetIssues(nil)
 			g.sh.openPage(linkedPage, galWorking)
@@ -808,6 +815,11 @@ func threadMenuScenes() []mobileScene {
 		})
 		scene("working", galWorking, open)
 		scene("captain", galCaptain, open)
+		scene("captain-project", galCaptain, func(g *mobileGallery) {
+			open(g)
+			g.settle()
+			pressRow(g.t, g.tt, "Move to Project")
+		})
 		scene("rename", galWorking, tap("Rename…"))
 		scene("bar-captain-tab", galCaptain, func(g *mobileGallery) {
 			g.sh.ActiveThreadID, g.sh.ActiveTab, g.sh.LastThreadID = "", TabChat, galCaptain
