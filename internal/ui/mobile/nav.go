@@ -169,6 +169,11 @@ func (s *Shell) forgetThread(st *state.AppState, id string) {
 		s.LastThreadID = ""
 	}
 	s.followPlace(st)
+	for i := range s.trail {
+		if s.trail[i].last == id {
+			s.trail[i].last = "" // The Chat tab has a new chat.
+		}
+	}
 	shown := s.at.shows(id)
 	s.trail = slices.DeleteFunc(s.trail, func(v visited) bool { return st.LaunchedThread(v.thread) == id || v.shows(id) })
 	if shown {

@@ -110,3 +110,18 @@ func TestPhoneChatTabOfAnArchivedThread(t *testing.T) {
 	}
 	wantNoTexts(t, tt, chat.ArchivedTitle)
 }
+
+// Nor does back lead to it there, from a page of the deleted thread.
+func TestPhoneChatTabForgetsADeletedThread(t *testing.T) {
+	st, sh, tt := toolsChat(t, 390, 1, false)
+	sh.ActiveThreadID = ""
+	sh.openTab(TabChat)
+	advanceFrames(tt, 200*time.Millisecond)
+	sh.openPage(artifactsPage, toolsThread)
+	advanceFrames(tt, 200*time.Millisecond)
+	changeChat(st, tt, func() { st.RemoveThread(toolsThread) })
+	advanceFrames(tt, 200*time.Millisecond)
+	if id := sh.currentChatThreadID(st); id != "" || sh.LastThreadID != "" || sh.Page.Key == artifactsPage {
+		t.Errorf("on chat %q, page %+v", id, sh.Page)
+	}
+}
