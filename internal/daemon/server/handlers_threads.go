@@ -1141,18 +1141,16 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			}
 			rp := p
 			rp.HostID = hosts.LocalHostIDAlias
-			var remote protocol.ThreadListResult
-			if err := s.proxyTypedRPC(ctx, targetHost, protocol.MethodThreadList, rp, &remote); err != nil {
+			remote := hostThreads{hostID: targetHost}
+			if err := s.proxyTypedRPC(ctx, targetHost, protocol.MethodThreadList, rp, &remote.ThreadListResult); err != nil {
 				return nil, err
 			}
 			for i := range remote.Threads {
 				remote.Threads[i].HostID = targetHost
 			}
-			listed := len(remote.Threads)
-			remote.Threads = s.ownThreads(ctx, targetHost, remote.Threads, nil)
-			remote.Total -= listed - len(remote.Threads)
+			s.ownThreads(ctx, &remote, nil)
 			s.scheduleRemoteHistoryWarm(targetHost, remote.Threads)
-			return remote, nil
+			return remote.ThreadListResult, nil
 		}
 		res, err := s.store.ListThreads(ctx, p)
 		if err != nil {
@@ -1171,36 +1169,17 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 					seen[th.ID] = struct{}{}
 				}
 			}
-			online := s.onlineRemoteHosts(ctx)
-			lists := make([]protocol.ThreadListResult, len(online))
-			on := map[string][]string{}
-			for n, h := range online {
-				rp := p
-				rp.HostID = hosts.LocalHostIDAlias
-				if perr := s.proxyTypedRPC(ctx, h.ID, protocol.MethodThreadList, rp, &lists[n]); perr != nil {
-					lists[n] = protocol.ThreadListResult{}
-				}
-				for i := range lists[n].Threads {
-					lists[n].Threads[i].HostID = h.ID
-					on[lists[n].Threads[i].ID] = append(on[lists[n].Threads[i].ID], h.ID)
-				}
-			}
-			for n, h := range online {
-				remote := lists[n]
-				if listed := len(remote.Threads); listed > 0 {
-					remote.Threads = s.ownThreads(ctx, h.ID, remote.Threads, on)
-					remote.Total -= listed - len(remote.Threads)
-					for i := range remote.Threads {
-						if _, duplicate := seen[remote.Threads[i].ID]; duplicate {
-							remote.Total--
-							continue
-						}
-						seen[remote.Threads[i].ID] = struct{}{}
-						res.Threads = append(res.Threads, remote.Threads[i])
+			for _, remote := range s.threadsElsewhere(ctx, p) {
+				for i := range remote.Threads {
+					if _, duplicate := seen[remote.Threads[i].ID]; duplicate {
+						remote.Total--
+						continue
 					}
-					s.scheduleRemoteHistoryWarm(h.ID, remote.Threads)
-					res.Total += remote.Total
+					seen[remote.Threads[i].ID] = struct{}{}
+					res.Threads = append(res.Threads, remote.Threads[i])
 				}
+				s.scheduleRemoteHistoryWarm(remote.hostID, remote.Threads)
+				res.Total += remote.Total
 			}
 			for _, th := range s.cachedThreadsForStoppedSandboxes(ctx) {
 				if th.ID == "" {
@@ -1248,9 +1227,9 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 					remote.Subagent.ReportAt = local.ReportAt
 				}
 			}
-			remote.HostID = hostID
-			s.rememberRemoteThreadInfo(remote, hostID)
-			_ = s.store.UpsertRemoteThreadReplicaMeta(ctx, hostID, remote)
+			if s.takeRemoteThread(&remote, hostID) {
+				_ = s.store.UpsertRemoteThreadReplicaMeta(ctx, hostID, remote)
+			}
 			return remote, nil
 		}
 		th, err := s.store.GetThread(ctx, p.ID)
@@ -1921,8 +1900,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			if err := s.proxyTypedRPC(ctx, hostID, protocol.MethodThreadArchive, p, &remote); err != nil {
 				return nil, err
 			}
-			remote.HostID = hostID
-			s.rememberRemoteThreadInfo(remote, hostID)
+			s.takeRemoteThread(&remote, hostID)
 			if link, err := s.store.CrewLink(ctx, p.ID); err == nil {
 				if err := s.store.DescribeCrewLink(ctx, p.ID, link.Title, p.Value); err != nil {
 					return nil, err
@@ -2033,8 +2011,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			if err := s.proxyTypedRPC(ctx, hostID, protocol.MethodThreadFork, p, &remote); err != nil {
 				return nil, err
 			}
-			remote.HostID = hostID
-			s.rememberRemoteThreadInfo(remote, hostID)
+			s.takeRemoteThread(&remote, hostID)
 			return remote, nil
 		}
 		if from, err := s.store.GetThread(ctx, p.ThreadID); err == nil {
@@ -2062,8 +2039,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			if err := s.proxyTypedRPC(ctx, hostID, protocol.MethodThreadCreateSide, p, &remote); err != nil {
 				return nil, err
 			}
-			remote.HostID = hostID
-			s.rememberRemoteThreadInfo(remote, hostID)
+			s.takeRemoteThread(&remote, hostID)
 			if err := s.engine.RecordCommand(ctx, req.CommandID, req.Method, remote.ID); err != nil {
 				return nil, err
 			}
@@ -2126,9 +2102,9 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 				return nil, err
 			}
 			for i := range remote.Children {
-				remote.Children[i].HostID = hostID
-				s.rememberRemoteThreadInfo(remote.Children[i], hostID)
-				_ = s.store.UpsertRemoteThreadReplicaMeta(ctx, hostID, remote.Children[i])
+				if s.takeRemoteThread(&remote.Children[i], hostID) {
+					_ = s.store.UpsertRemoteThreadReplicaMeta(ctx, hostID, remote.Children[i])
+				}
 			}
 			return remote, nil
 		}
@@ -2435,7 +2411,7 @@ func (s *Server) handleThreadMessageRPC(ctx context.Context, req protocol.Reques
 			if short := p.BeforeID == "" && p.Limit > 0 && p.Limit < remoteHistoryCacheDefaultLimit; short && remote.HasMore {
 				// It would leave a gap in the copy more often than a whole page.
 				s.scheduleRemoteHistorySync(hostID, p.ThreadID)
-			} else if !remote.Unchanged || s.store.GetRemoteThreadReplicaHighSeq(ctx, p.ThreadID) > 0 {
+			} else if owner, _ := s.threadOnRecord(ctx, p.ThreadID); owner == hostID && (!remote.Unchanged || s.store.GetRemoteThreadReplicaHighSeq(ctx, p.ThreadID) > 0) {
 				_ = s.store.UpsertRemoteThreadHistoryCache(ctx, hostID, remoteParams, remote)
 			} else {
 				s.scheduleRemoteHistorySync(hostID, p.ThreadID)
@@ -2969,28 +2945,13 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 			}
 		}
 		s.hydrateThreadsAttention(ctx, captains)
-		for _, h := range s.onlineRemoteHosts(ctx) {
-			var remote protocol.ThreadListResult
-			if perr := s.proxyTypedRPC(ctx, h.ID, protocol.MethodThreadList, protocol.ThreadListParams{
-				HostID: hosts.LocalHostIDAlias,
-				Kind:   protocol.ThreadKindCaptain,
-			}, &remote); perr == nil {
-				for i := range remote.Threads {
-					remote.Threads[i].HostID = h.ID
-					if remote.Threads[i].Kind == "" {
-						remote.Threads[i].Kind = protocol.ThreadKindCaptain
-					}
-					if !s.rememberRemoteThreadInfo(remote.Threads[i], h.ID) {
-						continue
-					}
-					if remote.Threads[i].ID != "" {
-						if _, exists := seen[remote.Threads[i].ID]; exists {
-							continue
-						}
-						seen[remote.Threads[i].ID] = struct{}{}
-					}
-					captains = append(captains, remote.Threads[i])
+		for _, remote := range s.threadsElsewhere(ctx, protocol.ThreadListParams{Kind: protocol.ThreadKindCaptain}) {
+			for _, th := range remote.Threads {
+				if _, exists := seen[th.ID]; exists && th.ID != "" {
+					continue
 				}
+				seen[th.ID] = struct{}{}
+				captains = append(captains, th)
 			}
 		}
 		for _, th := range s.cachedThreadsForStoppedSandboxes(ctx) {
@@ -3252,11 +3213,10 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 			if err := s.proxyTypedRPC(ctx, hostID, protocol.MethodCaptainUpdate, p, &remote); err != nil {
 				return nil, err
 			}
-			remote.HostID = hostID
 			if remote.Kind == "" {
 				remote.Kind = protocol.ThreadKindCaptain
 			}
-			s.rememberRemoteThreadInfo(remote, hostID)
+			s.takeRemoteThread(&remote, hostID)
 			return remote, nil
 		}
 		c, err := s.store.UpdateCaptain(ctx, p)
@@ -3307,11 +3267,10 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 				return nil, err
 			}
 			s.forgetCaptain(ctx, p.ID)
-			remote.HostID = hostID
 			if remote.Kind == "" {
 				remote.Kind = protocol.ThreadKindThread
 			}
-			s.rememberRemoteThreadInfo(remote, hostID)
+			s.takeRemoteThread(&remote, hostID)
 			return remote, nil
 		}
 		c, err := s.store.DemoteCaptain(ctx, p.ID)
@@ -3335,8 +3294,7 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 				return nil, err
 			}
 			for i := range remote.Threads {
-				remote.Threads[i].HostID = hostID
-				s.rememberRemoteThreadInfo(remote.Threads[i], hostID)
+				s.takeRemoteThread(&remote.Threads[i], hostID)
 				remote.Threads[i].CrewPlace = &protocol.CrewPlace{HostID: hostID, Machine: s.machineName(ctx, hostID), VM: s.isSandboxHost(ctx, hostID), SharedWith: []string{"the Captain"}}
 			}
 			if kerr == nil {
@@ -3364,7 +3322,11 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 			return nil, err
 		}
 		hostID := s.resolveThreadHost(ctx, p.CaptainID)
-		if threadHost := s.resolveThreadHost(ctx, p.ThreadID); threadHost != "" && (hostID == "" || s.managesSandbox(ctx, hostID)) {
+		threadHost := s.resolveThreadHost(ctx, p.ThreadID)
+		if err := s.refuseDisputed(ctx, req, false); err != nil {
+			return nil, err // Before another hub adds a copy of its own.
+		}
+		if threadHost != "" && (hostID == "" || s.managesSandbox(ctx, hostID)) {
 			if err := s.joinCrewElsewhere(ctx, p.CaptainID, p.ThreadID, threadHost); err != nil {
 				return nil, err
 			}

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -126,7 +127,7 @@ func (s *Server) threadHostBesides(ctx context.Context, threadID, gone string) (
 		}
 	}
 	s.remoteIndexMu.RLock()
-	hostID = s.remoteThreads[threadID]
+	hostID = cmp.Or(s.remoteThreads[threadID], s.threadRoutes[threadID])
 	s.remoteIndexMu.RUnlock()
 	if hostID == gone || hostID == "" {
 		hostID, _, _ = s.store.LookupRemoteThreadHistoryCacheHost(ctx, threadID)

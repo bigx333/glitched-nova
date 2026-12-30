@@ -19,8 +19,8 @@ import (
 // The first machine that the hub saw a thread on, or made it on, is on record for
 // it. What another one says about the same thread later changes nothing: machines
 // are trusted only with their own threads. A thread that really moves gets a new
-// ID. s.remoteThreads is a copy of the record, and also has the hosts that only
-// know the way to a thread.
+// ID. s.remoteThreads is a copy of the record. s.threadRoutes has the hosts that
+// only know the way to a thread that isn't on record.
 
 // rememberRemoteThread puts hostID on record for a thread that it says it has. It
 // reports false if another machine is.
@@ -70,9 +70,31 @@ func (s *Server) rememberRemoteThreadInfo(th protocol.Thread, hostID string) boo
 	return true
 }
 
+// ownThread reports whether a host that answered with th runs it itself.
+func ownThread(th protocol.Thread, hostID string) bool {
+	at := cmp.Or(th.HostID, hosts.LocalHostIDAlias)
+	return at == hosts.LocalHostIDAlias || at == hostID
+}
+
+// takeRemoteThread is for a thread as hostID answered it. It is put on record if
+// it runs there.
+func (s *Server) takeRemoteThread(th *protocol.Thread, hostID string) bool {
+	own := ownThread(*th, hostID)
+	th.HostID = hostID
+	return own && s.rememberRemoteThreadInfo(*th, hostID)
+}
+
 // threadOnRecord returns the machine that the hub's own records have a thread of
 // another machine on, or "".
 func (s *Server) threadOnRecord(ctx context.Context, threadID string) (string, error) {
+	if hostID, err := s.crewOnRecord(ctx, threadID); err != nil || hostID != "" {
+		return hostID, err
+	}
+	return s.store.RecordedThreadHost(ctx, threadID)
+}
+
+// crewOnRecord is threadOnRecord for Captains and their crew only.
+func (s *Server) crewOnRecord(ctx context.Context, threadID string) (string, error) {
 	if link, err := s.store.CrewLink(ctx, threadID); err == nil {
 		return link.HostID, nil
 	} else if !errors.Is(err, store.ErrNotFound) {
@@ -83,27 +105,56 @@ func (s *Server) threadOnRecord(ctx context.Context, threadID string) (string, e
 	} else if !errors.Is(err, store.ErrNotFound) {
 		return "", err
 	}
-	return s.store.RecordedThreadHost(ctx, threadID)
+	return "", nil
 }
 
-// ownThreads drops the threads that hostID lists but another machine is on record
-// for, and stores the others. on has the machines that list each thread now: if several
+type hostThreads struct {
+	hostID string
+	protocol.ThreadListResult
+}
+
+// threadsElsewhere asks the connected machines for the threads that they run.
+func (s *Server) threadsElsewhere(ctx context.Context, p protocol.ThreadListParams) []hostThreads {
+	p.HostID = hosts.LocalHostIDAlias
+	var lists []hostThreads
+	on := map[string][]string{}
+	for _, h := range s.onlineRemoteHosts(ctx) {
+		l := hostThreads{hostID: h.ID}
+		if s.proxyTypedRPC(ctx, h.ID, protocol.MethodThreadList, p, &l.ThreadListResult) != nil {
+			continue
+		}
+		for i := range l.Threads {
+			th := &l.Threads[i]
+			th.HostID, th.Kind = h.ID, cmp.Or(th.Kind, p.Kind)
+			on[th.ID] = append(on[th.ID], h.ID)
+		}
+		lists = append(lists, l)
+	}
+	for i := range lists {
+		s.ownThreads(ctx, &lists[i], on)
+	}
+	return lists
+}
+
+// ownThreads drops the threads that a machine lists but another is on record for, and stores the others. on has the machines that list each thread now: if several
 // do and none is on record, none gets there by being first. Such a thread stays
 // in the list, and opening it says why it can't be used.
-func (s *Server) ownThreads(ctx context.Context, hostID string, threads []protocol.Thread, on map[string][]string) []protocol.Thread {
-	return slices.DeleteFunc(threads, func(th protocol.Thread) bool {
+func (s *Server) ownThreads(ctx context.Context, l *hostThreads, on map[string][]string) {
+	listed := len(l.Threads)
+	l.Threads = slices.DeleteFunc(l.Threads, func(th protocol.Thread) bool {
 		if len(on[th.ID]) > 1 {
 			s.dispute(ctx, th.ID, on[th.ID])
 		}
 		if len(s.disputed(th.ID)) > 0 {
 			return false
 		}
-		if !s.rememberRemoteThreadInfo(th, hostID) {
+		if !s.rememberRemoteThreadInfo(th, l.hostID) {
 			return true
 		}
-		_ = s.store.UpsertRemoteThreadReplicaMeta(ctx, hostID, th)
+		_ = s.store.UpsertRemoteThreadReplicaMeta(ctx, l.hostID, th)
 		return false
 	})
+	l.Total -= listed - len(l.Threads)
 }
 
 // findThread asks the connected machines for a thread that isn't on record. If
@@ -145,7 +196,7 @@ func (s *Server) findThread(ctx context.Context, threadID string) string {
 			if th == nil {
 				continue
 			}
-			if at := cmp.Or(th.HostID, hosts.LocalHostIDAlias); at == hosts.LocalHostIDAlias || at == group[i].ID {
+			if ownThread(*th, group[i].ID) {
 				has = append(has, i)
 			} else {
 				way = cmp.Or(way, group[i].ID)
@@ -154,7 +205,9 @@ func (s *Server) findThread(ctx context.Context, threadID string) string {
 		switch {
 		case len(has) == 1:
 			hostID := group[has[0]].ID
-			s.rememberRemoteThreadInfo(*found[has[0]], hostID)
+			if !s.rememberRemoteThreadInfo(*found[has[0]], hostID) {
+				hostID, _ = s.threadOnRecord(ctx, threadID) // Since just now.
+			}
 			return hostID
 		case len(has) > 1:
 			var on []string
@@ -164,7 +217,7 @@ func (s *Server) findThread(ctx context.Context, threadID string) string {
 			return s.dispute(ctx, threadID, on)
 		case way != "":
 			s.remoteIndexMu.Lock()
-			s.remoteThreads[threadID] = way
+			s.threadRoutes[threadID] = way
 			s.remoteIndexMu.Unlock()
 			return way
 		}
@@ -194,8 +247,8 @@ func (s *Server) disputed(threadID string) []string {
 }
 
 // refuseDisputed is the answer to a request about a thread that several machines
-// say they have.
-func (s *Server) refuseDisputed(ctx context.Context, req protocol.Request) error {
+// say they have. With again, it asks whether they still do.
+func (s *Server) refuseDisputed(ctx context.Context, req protocol.Request, again bool) error {
 	s.remoteIndexMu.RLock()
 	none := len(s.disputedThreads) == 0
 	s.remoteIndexMu.RUnlock()
@@ -207,7 +260,11 @@ func (s *Server) refuseDisputed(ctx context.Context, req protocol.Request) error
 		return nil
 	}
 	for _, id := range []string{ref.ID, ref.ThreadID, ref.CaptainID, ref.ParentThreadID} {
-		if on := s.disputed(strings.TrimSpace(id)); len(on) > 0 {
+		id = strings.TrimSpace(id)
+		if again && len(s.disputed(id)) > 0 {
+			s.findThread(ctx, id)
+		}
+		if on := s.disputed(id); len(on) > 0 {
 			names := make([]string, len(on))
 			for i, hostID := range on {
 				names[i] = s.machineName(ctx, hostID)

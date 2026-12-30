@@ -145,6 +145,13 @@ func (s *Server) RememberRemoteThread(threadID, hostID string) {
 	s.rememberRemoteThread(threadID, hostID)
 }
 
+// RememberRoute caches a host that knows the way to a thread.
+func (s *Server) RememberRoute(threadID, hostID string) {
+	s.remoteIndexMu.Lock()
+	defer s.remoteIndexMu.Unlock()
+	s.threadRoutes[threadID] = hostID
+}
+
 // PublishRemoteHint relays a hint of another machine to the clients.
 func (s *Server) PublishRemoteHint(h protocol.HintEvent) {
 	s.publishRemoteRealtime(protocol.RealtimeEvent{Type: protocol.RealtimeHint, Hint: &h})

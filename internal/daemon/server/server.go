@@ -208,6 +208,7 @@ type Server struct {
 	remoteIndexMu      sync.RWMutex
 	remoteThreads      map[string]string
 	remoteThreadMeta   map[string]protocol.Thread
+	threadRoutes       map[string]string
 	disputedThreads    map[string][]string // the machines that have one, see findThread
 	threadRecordMu     sync.Mutex          // no thread is put on record and disputed at once
 	remoteProjects     map[string]string
@@ -548,6 +549,7 @@ func New(cfg Config) (*Server, error) {
 		lookups:                  make(map[string]int),
 		remoteThreads:            make(map[string]string),
 		remoteThreadMeta:         make(map[string]protocol.Thread),
+		threadRoutes:             make(map[string]string),
 		disputedThreads:          make(map[string][]string),
 		remoteProjects:           make(map[string]string),
 		remoteTerms:              make(map[string]string),

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -3115,6 +3116,7 @@ func (s *Server) forgetRemoteThread(hostID, threadID string) {
 		delete(s.remoteThreadMeta, threadID)
 	}
 	delete(s.disputedThreads, threadID)
+	delete(s.threadRoutes, threadID)
 	for id, owner := range s.remoteVisuals {
 		if owner.threadID == threadID && owner.hostID == hostID {
 			delete(s.remoteVisuals, id)
@@ -3142,6 +3144,7 @@ func (s *Server) forgetRemoteHost(hostID string) {
 			delete(s.remoteThreads, id)
 		}
 	}
+	maps.DeleteFunc(s.threadRoutes, func(_, way string) bool { return way == hostID })
 	for id, meta := range s.remoteThreadMeta {
 		if meta.HostID == hostID {
 			delete(s.remoteThreadMeta, id)
@@ -3293,22 +3296,25 @@ func (s *Server) resolveThreadHost(ctx context.Context, threadID string) string 
 		return captain.HostID
 	}
 	s.remoteIndexMu.RLock()
-	_, loaded := s.remoteThreads[threadID]
+	owner := s.remoteThreads[threadID]
 	s.remoteIndexMu.RUnlock()
-	if !loaded {
-		hostID, err := s.store.RecordedThreadHost(ctx, threadID)
-		if err != nil {
+	if owner == "" {
+		var err error
+		if owner, err = s.store.RecordedThreadHost(ctx, threadID); err != nil {
 			return ""
 		}
-		if hostID != "" {
-			s.rememberRemoteThread(threadID, hostID)
+		if owner != "" {
+			s.rememberRemoteThread(threadID, owner)
 		}
 	}
-	if cached := s.knownRoute(ctx, s.remoteThreads, threadID); cached != "" {
-		return cached
+	if owner != "" {
+		if r := client.RouteOf(ctx); r.Search && slices.Contains(r.Passed, owner) {
+			return "" // It asked, so it doesn't have it.
+		}
+		return owner
 	}
-	if hostID := s.deletedThreadHost(ctx, threadID); hostID != "" {
-		return hostID
+	if way := s.knownRoute(ctx, s.threadRoutes, threadID); way != "" {
+		return way
 	}
 	if hostID := s.findThread(ctx, threadID); hostID != "" {
 		return hostID

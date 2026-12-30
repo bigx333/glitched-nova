@@ -630,11 +630,11 @@ func (s *Server) deliverCrewReports(ctx context.Context) {
 		byTarget[r.TargetID] = append(byTarget[r.TargetID], r)
 	}
 	for _, target := range order {
-		// Machines aren't asked who has a Captain that is no longer on record.
+		// Nobody gets those for a Captain that is no longer on record.
 		hostID := ""
 		if _, err := s.store.GetThread(ctx, target); err == nil {
 			hostID = s.resolveThreadHost(ctx, target)
-		} else if hostID, err = s.threadOnRecord(ctx, target); err != nil {
+		} else if hostID, err = s.crewOnRecord(ctx, target); err != nil {
 			continue
 		}
 		if hostID != "" {

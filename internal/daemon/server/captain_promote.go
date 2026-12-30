@@ -159,7 +159,7 @@ func (s *Server) askForOwnThread(ctx context.Context, h protocol.Host, threadID 
 	if err := cli.Call(ctx, protocol.MethodThreadGet, protocol.IDParams{ID: threadID}, &th); err != nil {
 		return th, err
 	}
-	if at := cmp.Or(th.HostID, hosts.LocalHostIDAlias); at != hosts.LocalHostIDAlias && at != h.ID {
+	if !ownThread(th, h.ID) {
 		return protocol.Thread{}, nil
 	}
 	return th, nil

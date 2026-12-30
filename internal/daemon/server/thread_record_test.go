@@ -9,6 +9,7 @@ import (
 
 	"github.com/egoist/mygo/plugins/sqlite"
 
+	"glitched-nova/internal/daemon/server"
 	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
 )
@@ -103,37 +104,62 @@ func TestClaimedThreadStaysOnItsMachine(t *testing.T) {
 	}
 }
 
-// Late reports for a Captain that is no longer on record go to no machine that
-// only says it has it.
+// Late reports for a Captain that was deleted go to no machine that says it has it
+// since, though that one is on record for the thread by then.
 func TestLateReportsGoToNoClaimer(t *testing.T) {
 	f := newVMCaptainFixture(t, 2)
 	ctx := t.Context()
-	real, _, th := f.twoBoxes(t)
-	f.listed(t, th.ID, "")
+	_, claimer, th := f.twoBoxes(t)
+	th.Kind = protocol.ThreadKindCaptain
 	f.claim(t, th)
-	unseen := protocol.Thread{ID: "thr_unseen"}
-	f.claim(t, unseen)
-	var reports []store.CrewReport
-	for _, id := range []string{th.ID, unseen.ID} {
-		reports = append(reports, store.CrewReport{ID: "r_" + id, ThreadID: "thr_crew", TargetID: id, Payload: json.RawMessage(`{"message":{"summary":"Hi"}}`)})
-	}
-	if err := f.hub.Store().ReceiveCrewReports(ctx, reports); err != nil {
+	if err := f.vms[1].Store().DeleteThread(ctx, th.ID); err != nil {
 		t.Fatal(err)
 	}
-	got := func(vm int) int64 {
-		rows, err := f.vms[vm].Store().WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE crew_inbox SET target_id = target_id WHERE id LIKE 'r_thr_%'`}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return rows[0].Changes
+	eventually(t, 15*time.Second, func() bool {
+		f.listed(t, th.ID, "")
+		host, err := f.hub.Store().RecordedThreadHost(ctx, th.ID)
+		return err == nil && host == claimer
+	}, "the hub never saw the claimer's thread")
+	if err := f.hub.Store().ReceiveCrewReports(ctx, []store.CrewReport{{ID: "r_late", ThreadID: "thr_crew", TargetID: th.ID, Payload: json.RawMessage(`{"message":{"summary":"Hi"}}`)}}); err != nil {
+		t.Fatal(err)
 	}
-	eventually(t, 15*time.Second, func() bool { return got(1) == 1 }, "the report never went to "+real)
 	eventually(t, 15*time.Second, func() bool {
 		left, err := f.hub.Store().UndeliveredCrewReports(ctx)
 		return err == nil && len(left) == 0
-	}, "the report for the unknown Captain is still kept")
-	if n := got(2); n != 0 {
-		t.Errorf("the claimer got %d reports", n)
+	}, "the report is still kept")
+	rows, err := f.vms[2].Store().WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE crew_inbox SET target_id = target_id WHERE id = 'r_late'`}})
+	if err != nil || rows[0].Changes != 0 {
+		t.Errorf("the claimer got %+v, %v", rows, err)
+	}
+}
+
+// A hub that only knows the way to a thread isn't put on record for it.
+func TestHubInBetweenIsNotOnRecord(t *testing.T) {
+	ctx := t.Context()
+	hubs := connectedHubs(t, ctx, 3, [][2]int{{0, 1}, {1, 2}}, (*server.Server).WSURL)
+	th, err := newConnectedClient(t, hubs[2], hubs[2].Tokens().Full, protocol.ScopeFull).ThreadCreate(ctx, protocol.ThreadCreateParams{Title: "There", ProviderID: "mock"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cli := newConnectedClient(t, hubs[0], hubs[0].Tokens().Full, protocol.ScopeFull)
+	for range 2 {
+		if got, err := cli.ThreadGet(ctx, th.ID); err != nil || got.Title != "There" {
+			t.Fatalf("%+v, %v", got, err)
+		}
+		if _, err := cli.MessageList(ctx, protocol.MessageListParams{ThreadID: th.ID}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	title := "Renamed"
+	if _, err := newConnectedClient(t, hubs[1], hubs[1].Tokens().Full, protocol.ScopeFull).ThreadUpdate(ctx, protocol.ThreadUpdateParams{ID: th.ID, Title: &title}); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(500 * time.Millisecond) // The copy of a chat follows a hint after 150 ms.
+	if host, err := hubs[0].Store().RecordedThreadHost(ctx, th.ID); err != nil || host != "" {
+		t.Errorf("on record: %q, %v", host, err)
+	}
+	if host, err := hubs[1].Store().RecordedThreadHost(ctx, th.ID); err != nil || host != hubs[2].HostID() {
+		t.Errorf("on record in between: %q, %v", host, err)
 	}
 }
 
@@ -144,7 +170,7 @@ func TestUnknownThreadOnTwoMachines(t *testing.T) {
 	real, claimer, th := f.twoBoxes(t)
 	eventually(t, 15*time.Second, func() bool {
 		// The hub may be looking at one of the machines just then, and see it first.
-		one, err := f.vms[1].Store().CreateThread(ctx, protocol.ThreadCreateParams{Title: "Mine", WorktreeMode: "scratch", ProviderID: "mock", ModelID: "mock-sonnet"})
+		one, err := f.vms[1].Store().CreateThread(ctx, protocol.ThreadCreateParams{Kind: protocol.ThreadKindCaptain, Title: "Mine", WorktreeMode: "scratch", ProviderID: "mock", ModelID: "mock-sonnet"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -168,6 +194,10 @@ func TestUnknownThreadOnTwoMachines(t *testing.T) {
 		t.Errorf("listed %q", got)
 	}
 	refused("listed by both")
+	if _, err := f.app.CaptainList(ctx); err != nil {
+		t.Fatal(err)
+	}
+	refused("after the list of Captains")
 
 	if err := f.vms[2].Store().DeleteThread(ctx, th.ID); err != nil {
 		t.Fatal(err)
