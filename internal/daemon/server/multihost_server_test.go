@@ -309,7 +309,13 @@ func (m *mockSandboxAdapter) Endpoint(_ context.Context, _ map[string]string, id
 	if target == nil {
 		return sandbox.EndpointInfo{}, errors.New("no target server configured")
 	}
-	return edgeEndpoint(target.URL()), nil
+	ep := edgeEndpoint(target.URL())
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.stagedTokens[id] == "" { // No bootstrap gave novad a token, so the provider has to log in.
+		ep.Headers["X-Nova-Token"] = target.Tokens().Full
+	}
+	return ep, nil
 }
 
 // startWithStagedToken makes the sandbox's novad take its staged token instead

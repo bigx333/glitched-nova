@@ -55,7 +55,7 @@ func newSleepyHubVia(t *testing.T, providerID protocol.SandboxProviderID, link *
 		starting:           make(chan struct{}, 8), finish: make(chan error, 8),
 	}
 	if link != nil {
-		go link.serve(h.peer.Addr())
+		go link.serve(strings.TrimPrefix(edgeEndpoint(h.peer.URL()).HTTPURL, "http://"))
 		h.box.via = link.Addr().String()
 	}
 	h.creds = sandbox.NewSecretStoreWithOptions(sandbox.SecretStoreOptions{DataDir: h.dir, DisableKeychain: true, DisableEnv: true})
