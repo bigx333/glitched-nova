@@ -1,8 +1,8 @@
 package orchestrator
 
 import (
-	"cmp"
 	"bytes"
+	"cmp"
 	"container/list"
 	"context"
 	"crypto/sha256"
