@@ -26,7 +26,7 @@ func TestMobileCaptainShowsCrewRequests(t *testing.T) {
 	}
 
 	sh := NewShell()
-	sh.MessagesLoaded["m-cap"], sh.MessagesLoaded["m-crew"] = true, true
+	messagesLoaded(st, sh, "m-cap", "m-crew")
 	tt := newPhoneTester(st, sh)
 	sh.openThread(st, "m-cap")
 	tt.Frame()
@@ -48,6 +48,7 @@ func TestMobileCaptainShowsCrewRequests(t *testing.T) {
 	if !tt.HasText("rm paint") {
 		t.Fatalf("Next doesn't turn to the other card; texts=%q", tt.Texts())
 	}
+	advanceFrames(tt, stopGuard+50*time.Millisecond)
 	tapByLabel(t, tt, "Deny")
 	tt.Frame()
 	be.mu.Lock()
@@ -65,7 +66,7 @@ func TestMobilePermissionCardForOnceOnly(t *testing.T) {
 	st.Threads = append(st.Threads, protocol.Thread{ID: "m-once", Title: "Painter"})
 	st.ActiveRequests["m-once"] = []protocol.RuntimeRequest{{ID: "r1", ThreadID: "m-once", Kind: protocol.RequestKindPermission, Status: protocol.RequestStatusPending, Title: "Allow Bash", ToolName: "Bash", Command: "x", Reason: "Can't read this command.", OnceOnly: true}}
 	sh := NewShell()
-	sh.MessagesLoaded["m-once"] = true
+	messagesLoaded(st, sh, "m-once")
 	tt := newPhoneTester(st, sh)
 	sh.openThread(st, "m-once")
 	tt.Frame()
@@ -88,7 +89,7 @@ func TestMobileTellsRequestsWithTheSameIDApart(t *testing.T) {
 			EnvFields: []protocol.EnvRequestField{{Key: "API_KEY", Required: true}}, CreatedAt: now.Add(time.Duration(i) * time.Second)}}
 	}
 	sh := NewShell()
-	sh.MessagesLoaded["m-cap"] = true
+	messagesLoaded(st, sh, "m-cap")
 	tt := newPhoneTester(st, sh)
 	sh.openThread(st, "m-cap")
 	tt.Frame()
@@ -100,7 +101,8 @@ func TestMobileTellsRequestsWithTheSameIDApart(t *testing.T) {
 	}
 	sh.envDraftSig("Builder/codex_req_0:API_KEY", "").Set("for-builder")
 	tt.Frame()
-	tapByLabel(t, tt, "Save secrets")
+	advanceFrames(tt, stopGuard+50*time.Millisecond)
+	tapByLabel(t, tt, "Save to Thread")
 	be.mu.Lock()
 	defer be.mu.Unlock()
 	if len(be.resolved) != 1 || be.resolved[0].ThreadID != "Builder" || be.resolved[0].Resolution.EnvValues["API_KEY"] != "for-builder" || be.resolved[0].Resolution.EnvScope != protocol.EnvScopeThread {

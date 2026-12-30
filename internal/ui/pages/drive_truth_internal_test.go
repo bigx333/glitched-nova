@@ -81,9 +81,9 @@ func TestProjectTopicHasAProject(t *testing.T) {
 	if topic.ProjectID != "two" || !tt.HasText("Project: Two") {
 		t.Fatalf("the topic is for %q; %q", topic.ProjectID, tt.Texts())
 	}
-	draft := pg.Memory.Draft(topic)
-	draft.setProject(st, "one")
-	saveMemoryDraft(st, &pg.Memory, topic.ID, draft, false)
+	draft := pg.Memory.Draft(st, topic)
+	draft.SetProject(st, "one")
+	pg.Memory.Save(st, topic.ID, draft, false)
 	if saved.ProjectID != "one" {
 		t.Fatalf("saved for %q", saved.ProjectID)
 	}
@@ -96,11 +96,11 @@ func TestSkillSearchFindsTheLastWords(t *testing.T) {
 	st := state.NewAppState(bk)
 	bk.search = func(q string) *protocol.SkillSearchResult {
 		if q == "" {
-			searchSkillsRegistry(st, "charts") // typed meanwhile
+			st.SearchSkills("charts") // typed meanwhile
 		}
 		return &protocol.SkillSearchResult{Skills: []protocol.SkillRegistryItem{{Name: "for " + q}}}
 	}
-	searchSkillsRegistry(st, "")
+	st.SearchSkills("")
 	if len(st.SkillRegistryResults) != 1 || st.SkillRegistryResults[0].Name != "for charts" || st.SkillSearchLoading {
 		t.Fatalf("results %+v, loading %v", st.SkillRegistryResults, st.SkillSearchLoading)
 	}
@@ -114,18 +114,18 @@ func TestSkillUpdatesAreToldApart(t *testing.T) {
 	}}
 	st := state.NewAppState(bk)
 	st.SkillUpdates = []protocol.SkillUpdateInfo{{Name: "tidy", Scope: "global", UpdateAvailable: true}, {Name: "tidy", Scope: "project", UpdateAvailable: true}}
-	updateInstalledSkills(st, []string{"tidy"}, "global", "", "k")
+	st.UpdateSkill(protocol.Skill{ID: "t", Name: "tidy", Scope: "global"})
 	if !st.SkillUpdates[0].UpdateAvailable {
 		t.Fatal("a failed update counts as done")
 	}
 	bk.update = func(protocol.SkillUpdateParams) *protocol.SkillUpdateResult {
 		return &protocol.SkillUpdateResult{Updated: []string{"tidy"}}
 	}
-	updateInstalledSkills(st, []string{"tidy"}, "global", "", "k")
+	st.UpdateSkill(protocol.Skill{ID: "t", Name: "tidy", Scope: "global"})
 	if st.SkillUpdates[0].UpdateAvailable || !st.SkillUpdates[1].UpdateAvailable {
 		t.Fatalf("updates %+v", st.SkillUpdates)
 	}
-	if _, ok := findSkillUpdate(st.SkillUpdates, protocol.Skill{Name: "tidy", Scope: "global"}); ok {
+	if _, ok := state.FindSkillUpdate(st.SkillUpdates, protocol.Skill{Name: "tidy", Scope: "global"}); ok {
 		t.Fatal("the global skill shows the project's update")
 	}
 }
@@ -138,11 +138,11 @@ func TestMCPServerArguments(t *testing.T) {
 		`"C:\dir" plain`: {`C:\dir`, "plain"},
 		``:               nil,
 	} {
-		if got, err := splitArguments(line); err != nil || !slices.Equal(got, want) {
+		if got, err := state.SplitArguments(line); err != nil || !slices.Equal(got, want) {
 			t.Errorf("%s: %q, %v", line, got, err)
 		}
 	}
-	if _, err := splitArguments(`"open`); err == nil {
+	if _, err := state.SplitArguments(`"open`); err == nil {
 		t.Error("a quote that isn't closed is taken")
 	}
 
@@ -182,7 +182,7 @@ func TestMCPTemplateIsAddedOnce(t *testing.T) {
 	tt = tester
 	st.Navigate(state.Route{Kind: state.RouteDrive, Section: "mcp"})
 	frames(tt)
-	pg.Explore.sending.Run(st, "template-"+starterMCPTemplates[0].Name, func(context.Context) error {
+	pg.Explore.sending.Run(st, state.MCPAdding(state.MCPTemplates[0].Name), func(context.Context) error {
 		frames(tt)
 		for _, a := range tt.AccessAll() {
 			if a.Name == "Add & Probe" {
@@ -197,5 +197,83 @@ func TestMCPTemplateIsAddedOnce(t *testing.T) {
 	}
 	if added != 0 {
 		t.Fatalf("added %d", added)
+	}
+}
+
+// A saved server clears the form, but not the next one typed meanwhile, and a
+// draft doesn't go along to another hub.
+func TestMCPDraftIsKeptWhileItIsTyped(t *testing.T) {
+	var pg *Pages
+	next := ""
+	st, pages, tt := newHookEnv(t, &hookBackend{call: func(method string, _, result any) error {
+		if method == protocol.MethodMCPUpsert {
+			result.(*protocol.MCPServer).ID = "s"
+			if next != "" {
+				pg.Explore.MCPDraftName.Set(next)
+			}
+		}
+		return nil
+	}})
+	pg = pages
+	drive := state.Route{Kind: state.RouteDrive, Section: "mcp"}
+	st.Navigate(drive)
+	frames(tt)
+	for _, next = range []string{"", "second"} {
+		pg.Explore.MCPDraftName.Set("first")
+		pg.Explore.MCPDraftCommand.Set("npx")
+		frames(tt)
+		if err := tt.Click("Add MCP Server"); err != nil {
+			t.Fatal(err)
+		}
+		if got := pg.Explore.MCPDraftName.Peek(); got != next {
+			t.Fatalf("the form has %q, want %q", got, next)
+		}
+	}
+	st.ResetForHubSwitch()
+	st.Navigate(drive)
+	frames(tt)
+	if got := pg.Explore.MCPDraftName.Peek(); got != "" {
+		t.Fatalf("another hub's form has %q", got)
+	}
+}
+
+// A server's command is shown without its keys, and keeps them.
+func TestMCPServerIsShownWithoutKeys(t *testing.T) {
+	st, _, tt := newHookEnv(t, &hookBackend{})
+	st.MCPServers = []protocol.MCPServer{{ID: "s", Name: "Docs", Command: "npx", Args: []string{"docs-mcp", "--api-key", "fake-secret-key"}}}
+	st.Navigate(state.Route{Kind: state.RouteDrive, Section: "mcp"})
+	frames(tt)
+	if !tt.HasText("npx docs-mcp --api-key [api-key]") || st.MCPServers[0].Args[2] != "fake-secret-key" {
+		t.Fatalf("%q; the server has %q", tt.Texts(), st.MCPServers[0].Args)
+	}
+}
+
+// An MCP server is switched off and on from its row, and stays as it was if
+// the hub refuses.
+func TestMCPServerIsSwitched(t *testing.T) {
+	var refuse error
+	st, _, tt := newHookEnv(t, &hookBackend{call: func(method string, params, _ any) error {
+		if method != protocol.MethodMCPToggle || params.(protocol.MCPToggleParams).ID != "s" {
+			return errNo
+		}
+		return refuse
+	}})
+	st.MCPServers = []protocol.MCPServer{{ID: "s", Name: "Docs", Command: "npx", Status: "ready", Enabled: true}}
+	st.Navigate(state.Route{Kind: state.RouteDrive, Section: "mcp"})
+	frames(tt)
+	if err := tt.Click("Disable"); err != nil {
+		t.Fatal(err)
+	}
+	frames(tt)
+	if st.MCPServers[0].Enabled || !tt.HasText("off") {
+		t.Fatalf("still on: %q", tt.Texts())
+	}
+	refuse = errNo
+	if err := tt.Click("Enable"); err != nil {
+		t.Fatal(err)
+	}
+	frames(tt)
+	if st.MCPServers[0].Enabled || !tt.HasText("Enable") {
+		t.Fatalf("on, though the hub refused: %q", tt.Texts())
 	}
 }

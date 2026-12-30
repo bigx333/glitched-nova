@@ -198,6 +198,10 @@ func (s *Server) handleProjectRPC(ctx context.Context, req protocol.Request) (an
 		if err := s.store.DeleteProject(ctx, p.ID, false); err != nil {
 			return nil, err
 		}
+		// The store has turned the sync with GitHub off. This ends a run of it.
+		if err := s.issueSync.Stop(ctx, p.ID); err != nil {
+			return nil, err
+		}
 		s.engine.EmitHint(ctx, protocol.TableProjects, protocol.HintDelete, p.ID, protocol.HintScopes{ProjectID: p.ID})
 		return protocol.OKResult{OK: true}, nil
 
@@ -1387,7 +1391,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 					dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 					defer cancel()
 					if derr := s.proxyTypedRPC(dctx, targetHost, protocol.MethodThreadDelete, protocol.IDParams{ID: remote.ID}, nil); derr == nil {
-						s.forgetRemoteThread(remote.ID)
+						s.forgetRemoteThread(targetHost, remote.ID)
 					}
 					return nil, fmt.Errorf("send the first message: %w", err)
 				}
@@ -1467,20 +1471,24 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 				}
 				s.emitSetupProgress(p.LaunchID, "create_worktree", "Creating git worktree", wtDetail, "running", "")
 				name, isNew := worktreeName(ctx, p)
-				for _, r := range proj.Repos {
-					if p.Pull != nil && r.LocalPath != "" && strings.EqualFold(r.RepoFullName, p.Pull.Repo) {
-						proj.RootPath = r.LocalPath
-					}
+				var wt protocol.Worktree
+				var remote string
+				var werr error
+				if p.Pull != nil {
+					proj.RootPath, remote, werr = s.folderOfPull(ctx, proj, p.Pull.Repo)
 				}
-				wt, werr := s.worktrees.Ensure(ctx, git.EnsureWorktreeParams{
-					RepoPath:   proj.RootPath,
-					ProjectID:  proj.ID,
-					Name:       name,
-					New:        isNew,
-					Pull:       p.Pull,
-					BaseBranch: branch,
-					NoRift:     p.WorktreeName != "", // A thread moved here brings its own changes.
-				})
+				if werr == nil {
+					wt, werr = s.worktrees.Ensure(ctx, git.EnsureWorktreeParams{
+						RepoPath:   proj.RootPath,
+						ProjectID:  proj.ID,
+						Name:       name,
+						New:        isNew,
+						Pull:       p.Pull,
+						PullRemote: remote,
+						BaseBranch: branch,
+						NoRift:     p.WorktreeName != "", // A thread moved here brings its own changes.
+					})
+				}
 				if werr != nil {
 					s.emitSetupProgress(p.LaunchID, "create_worktree", "Creating git worktree", "", "error", werr.Error())
 					return nil, protocol.NewRPCError(protocol.ErrCodeGitError, fmt.Sprintf("failed to create worktree: %v", werr), false)

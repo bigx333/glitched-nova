@@ -596,6 +596,23 @@ func (s *Server) separateFolder(ctx context.Context, projectID string) string {
 	return "worktree"
 }
 
+// folderOfPull returns the folder of proj that has the repository repo, also if
+// that was renamed, and its remote there.
+func (s *Server) folderOfPull(ctx context.Context, proj protocol.Project, repo string) (dir, remote string, err error) {
+	folders := []string{proj.RootPath}
+	for _, r := range proj.Repos {
+		if r.LocalPath == "" {
+			continue
+		}
+		if strings.EqualFold(r.RepoFullName, repo) {
+			folders = slices.Insert(folders, 0, r.LocalPath)
+		} else {
+			folders = append(folders, r.LocalPath)
+		}
+	}
+	return s.worktrees.RemoteOf(ctx, repo, folders...)
+}
+
 type crewFolderContextKey struct{}
 
 // worktreeName is what the worktree of a new thread is called, and whether it

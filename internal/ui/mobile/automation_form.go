@@ -1,8 +1,6 @@
 package mobile
 
 import (
-	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/egoist/mygo"
@@ -46,18 +44,7 @@ func (as *automationsUI) show(fill func()) {
 }
 
 func renderAutomationSheet(st *state.AppState, s *Shell) {
-	as := s.automations
-	ui.Watch(func() uint64 {
-		_ = st.TrackAll()
-		return st.HubEpoch()
-	}, func(epoch, before uint64) {
-		if epoch == before {
-			return
-		}
-		as.form.Set(false)
-		as.busy.Set(false)
-		as.Reset()
-	})
+	as := perHub(s, newAutomationsUI)
 	Sheet(as.form, SheetSpec{Detents: []float32{0.92}, Label: "Automation form"}, func() {
 		ui.DynamicOn(as.models.Get, func(models bool) {
 			if models {
@@ -70,7 +57,7 @@ func renderAutomationSheet(st *state.AppState, s *Shell) {
 }
 
 func (s *Shell) saveAutomation(st *state.AppState) {
-	as := s.automations
+	as := perHub(s, newAutomationsUI)
 	if as.busy.Peek() {
 		return
 	}
@@ -93,7 +80,7 @@ func (s *Shell) saveAutomation(st *state.AppState) {
 }
 
 func renderAutomationForm(st *state.AppState, s *Shell) {
-	as := s.automations
+	as := perHub(s, newAutomationsUI)
 	// The buttons are up here, so that the keyboard leaves room for the text.
 	ui.DynamicOn(func() bool { return as.EditingID.Get() == "new" }, func(isNew bool) {
 		title, action := "Edit automation", "Save"
@@ -182,43 +169,11 @@ func renderAutomationModels(st *state.AppState, as *automationsUI) {
 		}).OnClick(func() { as.models.Set(false) })
 		Label(SheetTitle, "Model", style.Color{}).Role(ui.RoleHeading).Level(1)
 	})
-	ui.ScrollView().Key("mobile-automation-models").Style(style.Grow(1), style.Basis(0), style.Width(style.Fill)).Children(func() {
-		sheetInset().Style(style.Padding(0, ScreenMargin, sheetScrollBottom, ScreenMargin), style.Gap(GroupGap)).Children(func() {
-			ui.Dynamic(func() {
-				_ = st.Track(state.DomainData)
-				groups := slices.DeleteFunc(st.ModelGroups(), func(g state.ModelGroup) bool {
-					return len(g.Models) == 0 && !(g.Available && g.Authenticated)
-				})
-				if len(groups) == 0 {
-					EmptyState(theme.EmptyStateSpec{Icon: "sparkles", Title: "No models found", Body: "The hub has no agent that is signed in."})
-				}
-				curProv, curModel := st.ModelSelection(as.DraftProvID.Get(), as.DraftModel.Get())
-				for gi, g := range groups {
-					row := func(m protocol.ModelInfo, subtitle string) {
-						GroupRow("automation-model-"+strconv.Itoa(gi)+"-"+m.ID, GroupRowSpec{
-							Leading: func() { theme.ProviderTile(g.ProviderID, leadingSlot) }, Title: nonEmpty(m.Name, m.ID), Subtitle: subtitle,
-							Checked: curProv == g.ProviderID && curModel == m.ID,
-						}).OnClick(func() {
-							mygo.Haptics.Selection()
-							as.DraftProvID.Set(g.ProviderID)
-							as.DraftModel.Set(m.ID)
-							as.models.Set(false)
-						})
-					}
-					groupSection("automation-models-"+strconv.Itoa(gi), nonEmpty(g.ProviderName, g.ProviderID), "", func() {
-						if len(g.Models) == 0 {
-							row(protocol.ModelInfo{Name: g.ProviderName + " Default"}, "Use "+g.ProviderName+"'s default model")
-						}
-						for _, m := range g.Models {
-							subtitle := ""
-							if state.IsDefaultModel(g, m) {
-								subtitle = "Default"
-							}
-							row(m, subtitle)
-						}
-					})
-				}
-			})
-		})
+	renderModelList(st, func() (string, string) {
+		return st.ModelSelection(as.DraftProvID.Get(), as.DraftModel.Get())
+	}, func(provID, modelID string) {
+		as.DraftProvID.Set(provID)
+		as.DraftModel.Set(modelID)
+		as.models.Set(false)
 	})
 }

@@ -18,7 +18,7 @@ func menuPhone(t *testing.T) (*mockMobileBackend, *state.AppState, *Shell, *ui.T
 	be := &mockMobileBackend{}
 	st := seededAppState(be, &mockMobileHubs{})
 	sh := NewShell()
-	sh.MessagesLoaded["th-1"] = true
+	messagesLoaded(st, sh, "th-1")
 	tt := newPhoneTester(st, sh)
 	tt.Resize(320, 640)
 	tt.Frame()
@@ -29,6 +29,19 @@ func press(t *testing.T, tt *ui.Tester, label string) {
 	t.Helper()
 	if err := tt.Click(label); err != nil {
 		t.Fatalf("%v; texts=%q", err, tt.Texts())
+	}
+	advanceFrames(tt, time.Second)
+}
+
+// pressRow taps a row of the thread menu, which scrolls once it has more rows
+// than fit.
+func pressRow(t *testing.T, tt *ui.Tester, label string) {
+	t.Helper()
+	if err := tt.Click(label); err != nil {
+		tt.Scroll(ui.Point{X: 195, Y: 600}, 0, 2000)
+		advanceFrames(tt, 300*time.Millisecond)
+		press(t, tt, label)
+		return
 	}
 	advanceFrames(tt, time.Second)
 }
@@ -54,12 +67,12 @@ func TestThreadMenuEntries(t *testing.T) {
 		th   protocol.Thread
 		want string
 	}{
-		"idle":    {th, "rename pin copy snooze settle project host archive"},
-		"working": {with(th, func(t *protocol.Thread) { t.Status = protocol.ThreadStatusWorking }), "stop rename pin copy snooze settle project host archive"},
-		"settled": {with(th, func(t *protocol.Thread) { t.Settled = true }), "rename pin copy snooze reopen project host archive"},
-		"captain": {captain, "stop rename copy demote archive delete"},
+		"idle":    {th, "diffs files artifacts rename pin copy snooze settle project host archive"},
+		"working": {with(th, func(t *protocol.Thread) { t.Status = protocol.ThreadStatusWorking }), "stop diffs files artifacts rename pin copy snooze settle project host archive"},
+		"settled": {with(th, func(t *protocol.Thread) { t.Settled = true }), "diffs files artifacts rename pin copy snooze reopen project host archive"},
+		"captain": {captain, "stop artifacts rename copy demote archive delete"},
 		"failed captain": {with(captain, func(t *protocol.Thread) { t.Status = protocol.ThreadStatusError }),
-			"retry rename copy demote archive delete"},
+			"retry artifacts rename copy demote archive delete"},
 	} {
 		st.UpsertThread(c.th)
 		if got := menuKeys(threadMenuRows(st, NewShell(), c.th)); got != c.want {
@@ -178,7 +191,7 @@ func TestThreadMenuMovesCopiesAndArchives(t *testing.T) {
 // Delete asks first.
 func TestThreadMenuDeletesACaptain(t *testing.T) {
 	_, st, sh, tt := menuPhone(t)
-	sh.MessagesLoaded["cap-1"] = true
+	messagesLoaded(st, sh, "cap-1")
 	sh.openThread(st, "cap-1")
 	advanceFrames(tt, time.Second)
 	press(t, tt, "Thread menu")
@@ -239,7 +252,7 @@ func TestThreadMenuEndsWithItsHub(t *testing.T) {
 		sh.openThreadMenu(st, "th-1")
 		advanceFrames(tt, time.Second)
 		for _, l := range taps {
-			press(t, tt, l)
+			pressRow(t, tt, l)
 		}
 		if !sh.anySheetOpen() {
 			t.Fatalf("%q: nothing opened", taps)
@@ -284,7 +297,7 @@ func TestThreadMenuFollowsAMoveOnlyFromTheSamePlace(t *testing.T) {
 		}
 		sh.openThreadMenu(st, "th-1")
 		advanceFrames(tt, time.Second)
-		press(t, tt, "Move to Machine / Sandbox")
+		pressRow(t, tt, "Move to Machine / Sandbox")
 		tapByLabel(t, tt, "boat-worker")
 		if got := sh.ActiveThreadID; (got == "th-2") != c.follows {
 			t.Fatalf("%s: on %q", name, got)
@@ -324,7 +337,7 @@ func TestThreadMenuChecksTheChoice(t *testing.T) {
 		sh.openThreadMenu(st, "th-1")
 		advanceFrames(tt, time.Second)
 		for _, l := range taps {
-			press(t, tt, l)
+			pressRow(t, tt, l)
 		}
 		return be, st, sh, tt
 	}

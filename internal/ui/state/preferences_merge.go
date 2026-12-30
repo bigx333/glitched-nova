@@ -15,6 +15,9 @@ func (s *AppState) PreferencesSeq() uint64 { return s.prefsSeq.Load() }
 // then Preferences are the defaults, or those of the hub shown before.
 func (s *AppState) AwaitHubPreferences() { s.prefsAwaited = true }
 
+// HubPreferencesAwaited tells that Preferences aren't those of the hub yet.
+func (s *AppState) HubPreferencesAwaited() bool { return s.prefsAwaited }
+
 // ApplyHubPreferences takes over the hub's preferences, but keeps every field
 // that was changed here since the hub was last known: what is typed and not
 // saved yet, or on its way. asked is PreferencesSeq from before the hub was

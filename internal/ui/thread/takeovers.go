@@ -1,7 +1,6 @@
 package thread
 
 import (
-	"context"
 	"fmt"
 	"slices"
 	"strings"
@@ -416,15 +415,15 @@ func renderRequestOrigin(st *state.AppState, threadID string, req protocol.Runti
 
 // takeoverBody holds what a card says between its title and its buttons. It
 // scrolls once it is higher than the window has room for, so the buttons stay
-// in view.
-func takeoverBody(st *state.AppState, threadID, key string, body func()) {
+// in view. below is the height of what the card has between it and the buttons.
+func takeoverBody(st *state.AppState, threadID, key string, below float32, body func()) {
 	size := ui.Current().Size()
 	ui.ScrollView().Key(key).
 		Style(s.Width(s.Fill), s.Gap(theme.Space8), s.MaxHeight(func() s.Length {
 			st.TrackThreadMessages(threadID)
 			// Below the tabs and the header, and above the composer, with
 			// a line of the chat; each queued message takes a row.
-			room := size.Get().Height - 420 - 32*float32(min(len(st.QueuedMessages[threadID]), 3))
+			room := size.Get().Height - 420 - below - 32*float32(min(len(st.QueuedMessages[threadID]), 3))
 			return s.Px(min(max(room, 80), 460))
 		})).
 		Children(body)
@@ -538,7 +537,7 @@ func renderClarifyTakeover(
 		}
 		dismissClarify := func() {
 			clearActionFocus()
-			resolveRuntimeRequest(st, req.ThreadID, req.ID, protocol.RequestStatusDismissed, protocol.RuntimeRequestResolution{
+			st.ResolveRequest(req, protocol.RuntimeRequestResolution{
 				Decision: "dismiss",
 			})
 		}
@@ -560,7 +559,7 @@ func renderClarifyTakeover(
 				}
 				answers[qID] = vals
 			}
-			resolveRuntimeRequest(st, req.ThreadID, req.ID, protocol.RequestStatusResolved, protocol.RuntimeRequestResolution{
+			st.ResolveRequest(req, protocol.RuntimeRequestResolution{
 				Decision: "confirm",
 				Answers:  answers,
 			})
@@ -742,7 +741,7 @@ func renderClarifyTakeover(
 					})
 				})
 
-			takeoverBody(st, threadID, "clarify-scroll-"+req.Key(), func() {
+			takeoverBody(st, threadID, "clarify-scroll-"+req.Key(), 0, func() {
 				// 2. Title and its age.
 				ui.Column().Key("clarify-title-blk-"+req.Key()).Style(s.Width(s.Fill), s.Gap(theme.Space2)).Children(func() {
 					theme.Label(theme.Title, cardTitle, p.Text)
@@ -871,31 +870,8 @@ func renderClarifyTakeover(
 func renderPermissionTakeover(st *state.AppState, ts *takeoverUIState, threadID string, req protocol.RuntimeRequest) {
 	p := ui.Untrack(theme.Current)
 
-	allowNow := func() {
-		resolveRuntimeRequest(st, req.ThreadID, req.ID, protocol.RequestStatusResolved, protocol.RuntimeRequestResolution{
-			Decision: "allow",
-		})
-	}
-	alwaysAllow := func() {
-		pattern := req.ToolName
-		if pattern == "" {
-			pattern = req.Command
-		}
-		resolveRuntimeRequest(st, req.ThreadID, req.ID, protocol.RequestStatusResolved, protocol.RuntimeRequestResolution{
-			Decision:    "always",
-			RulePattern: pattern,
-		})
-	}
-	denyNow := func() {
-		resolveRuntimeRequest(st, req.ThreadID, req.ID, protocol.RequestStatusResolved, protocol.RuntimeRequestResolution{
-			Decision: "deny",
-		})
-	}
-	deferLater := func() {
-		resolveRuntimeRequest(st, req.ThreadID, req.ID, protocol.RequestStatusDismissed, protocol.RuntimeRequestResolution{
-			Decision: "later",
-		})
-	}
+	answer := func(decision string) func() { return func() { st.AnswerPermission(req, decision) } }
+	allowNow := answer("allow")
 
 	// A message to another thread is allowed that once, and by its button only:
 	// a key could allow a long text that nobody has read.
@@ -917,7 +893,7 @@ func renderPermissionTakeover(st *state.AppState, ts *takeoverUIState, threadID 
 			}
 		})
 
-		takeoverBody(st, threadID, "perm-scroll-"+req.Key(), func() {
+		takeoverBody(st, threadID, "perm-scroll-"+req.Key(), 0, func() {
 			if req.Description != "" {
 				theme.Label(theme.Body, req.Description, p.TextSecondary)
 			}
@@ -952,9 +928,9 @@ func renderPermissionTakeover(st *state.AppState, ts *takeoverUIState, threadID 
 			Children(func() {
 				ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space4)).Children(func() {
 					theme.Button("perm-deny-"+req.Key(), theme.ButtonSpec{Variant: theme.ButtonDanger, Label: "Deny"}).
-						OnClick(denyNow)
+						OnClick(answer("deny"))
 					theme.Button("perm-later-"+req.Key(), theme.ButtonSpec{Variant: theme.ButtonGhost, Label: "Later"}).
-						OnClick(deferLater)
+						OnClick(answer("later"))
 				})
 				ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space6)).Children(func() {
 					if send {
@@ -964,7 +940,7 @@ func renderPermissionTakeover(st *state.AppState, ts *takeoverUIState, threadID 
 					}
 					if !req.OnceOnly {
 						theme.Button("perm-always-"+req.Key(), theme.ButtonSpec{Variant: theme.ButtonSecondary, Label: "Always allow"}).
-							OnClick(alwaysAllow)
+							OnClick(answer("always"))
 					}
 					theme.Button("perm-allow-"+req.Key(), theme.ButtonSpec{Variant: theme.ButtonPrimary, Label: "Allow", Keys: []string{"⌘", "↵"}}).
 						OnClick(allowNow)
@@ -998,29 +974,12 @@ func renderEnvRequestTakeover(st *state.AppState, ts *takeoverUIState, threadID 
 
 	crew := req.ThreadID != threadID // the value is for that thread alone
 
-	// missing says whether a required field still has no value. The daemon
-	// refuses such an answer, after the card has shown it as given.
-	missing := func() bool {
-		for _, f := range req.EnvFields {
-			if f.Required && strings.TrimSpace(ts.envValue(req.Key(), f.Key, f.DefaultVal).Get()) == "" {
-				return true
-			}
-		}
-		return false
-	}
+	value := func(f protocol.EnvRequestField) string { return ts.envValue(req.Key(), f.Key, f.DefaultVal).Get() }
+	missing := func() bool { return state.SecretMissing(req, value) }
 	saveEnv := func(scope protocol.EnvVarScope) {
-		if ui.Untrack(missing) {
-			return
+		if !ui.Untrack(missing) {
+			st.AnswerSecrets(req, scope, value)
 		}
-		vals := make(map[string]string, len(req.EnvFields))
-		for _, f := range req.EnvFields {
-			vals[f.Key] = ts.envValue(req.Key(), f.Key, f.DefaultVal).Peek()
-		}
-		resolveRuntimeRequest(st, req.ThreadID, req.ID, protocol.RequestStatusResolved, protocol.RuntimeRequestResolution{
-			Decision:  "submit",
-			EnvValues: vals,
-			EnvScope:  scope,
-		})
 	}
 
 	takeoverCard(st, "env-card-"+req.Key(), threadID, req, func() {
@@ -1032,27 +991,13 @@ func renderEnvRequestTakeover(st *state.AppState, ts *takeoverUIState, threadID 
 			theme.NeutralChip(fmt.Sprintf("%d vars", len(req.EnvFields)))
 		})
 
-		takeoverBody(st, threadID, "env-scroll-"+req.Key(), func() {
+		note, noteHeight := state.SecretNote(req, crew), float32(0)
+		if note != "" {
+			noteHeight = 52 // of two lines, with the gap
+		}
+		takeoverBody(st, threadID, "env-scroll-"+req.Key(), noteHeight, func() {
 			if req.Description != "" {
 				theme.Label(theme.Body, req.Description, p.TextSecondary)
-			}
-			if crew {
-				theme.Label(theme.Small, state.CrewSecretNote, p.TextMuted)
-			}
-			if req.EnvFile != "" {
-				ui.Row().Key("env-file-note-"+req.Key()).
-					Style(
-						s.Width(s.Fill),
-						s.Padding(theme.Space6, theme.Space8),
-						s.Radius(theme.ControlRadius),
-						s.Background(func() s.Color { return theme.Current().InfoSoft }),
-						s.Align(s.Center),
-						s.Gap(theme.Space6),
-					).
-					Children(func() {
-						theme.Icon("doc.text", 12, p.InfoInk)
-						theme.Label(theme.Small, fmt.Sprintf("Also writes to git-ignored %s", req.EnvFile), p.InfoInk)
-					})
 			}
 
 			for _, field := range req.EnvFields {
@@ -1120,14 +1065,31 @@ func renderEnvRequestTakeover(st *state.AppState, ts *takeoverUIState, threadID 
 			}
 		})
 
+		// Beside the buttons, where scrolling the fields can't hide it.
+		if req.EnvFile != "" {
+			ui.Row().Key("env-file-note-"+req.Key()).
+				Style(
+					s.Width(s.Fill),
+					s.Padding(theme.Space6, theme.Space8),
+					s.Radius(theme.ControlRadius),
+					s.Background(func() s.Color { return theme.Current().InfoSoft }),
+					s.Align(s.Center),
+					s.Gap(theme.Space6),
+				).
+				Children(func() {
+					theme.Icon("doc.text", 12, p.InfoInk)
+					theme.Label(theme.Small, note, p.InfoInk).Style(s.Grow(1), s.Basis(0))
+				})
+		} else if note != "" {
+			theme.Label(theme.Small, note, p.TextMuted)
+		}
+
 		ui.Row().Key("env-actions-"+req.Key()).
 			Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Wrap(true), s.Gap(theme.Space8)).
 			Children(func() {
 				theme.Button("env-later-"+req.Key(), theme.ButtonSpec{Variant: theme.ButtonGhost, Label: "Later"}).
 					OnClick(func() {
-						resolveRuntimeRequest(st, req.ThreadID, req.ID, protocol.RequestStatusDismissed, protocol.RuntimeRequestResolution{
-							Decision: "later",
-						})
+						st.ResolveRequest(req, protocol.RuntimeRequestResolution{Decision: "later"})
 					})
 				ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space6)).Children(func() {
 					if !crew {
@@ -1141,20 +1103,4 @@ func renderEnvRequestTakeover(st *state.AppState, ts *takeoverUIState, threadID 
 				})
 			})
 	})
-}
-
-func resolveRuntimeRequest(
-	st *state.AppState,
-	threadID, reqID string,
-	newStatus protocol.RuntimeRequestStatus,
-	res protocol.RuntimeRequestResolution,
-) {
-	if st == nil {
-		return
-	}
-	answer := st.AnswerParams(threadID, reqID, res)
-	takeBack := st.AnswerRequest(threadID, reqID, newStatus, res)
-	runBackend(st, func(ctx context.Context) error {
-		return st.Backend.ResolveRequest(ctx, answer)
-	}, func(err error) { st.AnswerDone(err, takeBack) })
 }

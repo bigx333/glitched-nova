@@ -39,7 +39,7 @@ func (m *State) Merge(st *state.AppState, prID string) {
 	if !ok {
 		return
 	}
-	m.send(st, "pr-"+prID, func(ctx context.Context, hub state.Backend) error {
+	m.sending.RunOnHub(st, "pr-"+prID, func(ctx context.Context, hub state.Backend) error {
 		return hub.Call(ctx, protocol.MethodPRMerge, protocol.PRMergeParams{
 			RepoPath: repoPath,
 			Number:   num,
@@ -89,7 +89,7 @@ func (m *State) Do(st *state.AppState, prID string, action Action) {
 		failed = "Reopen failed"
 	}
 	var updated protocol.PullRequest
-	m.send(st, "pr-"+prID, func(ctx context.Context, hub state.Backend) error {
+	m.sending.RunOnHub(st, "pr-"+prID, func(ctx context.Context, hub state.Backend) error {
 		return hub.Call(ctx, protocol.MethodPRAction, protocol.PRActionParams{
 			RepoPath: repoPath,
 			Number:   num,
@@ -146,6 +146,10 @@ func (m *State) comment(st *state.AppState, prID, key, body, path string, sent f
 	if pr == nil {
 		return
 	}
+	if path != "" && m.DiffFile(prID, path) == nil {
+		st.PushToast(state.ToastWarning, "Comment not sent", path+" is no longer part of this pull request. Your text is still there.")
+		return
+	}
 	num := pr.Number
 	repoPath, ok := repoFor(st, pr)
 	if !ok {
@@ -159,7 +163,7 @@ func (m *State) comment(st *state.AppState, prID, key, body, path string, sent f
 			Body:     body,
 			Path:     path,
 		}, &created)
-	}, func(err error) {
+	}, sent, func(err error) {
 		if err != nil {
 			st.PushToast(state.ToastError, "Comment failed", err.Error())
 			return
@@ -176,7 +180,6 @@ func (m *State) comment(st *state.AppState, prID, key, body, path string, sent f
 		}
 		m.Comments[prID] = append(m.Comments[prID], created)
 		m.CommentsRev.Set(m.CommentsRev.Peek() + 1)
-		sent()
 		where := fmt.Sprintf("#%d", num)
 		if path != "" {
 			where = path + " on " + where
@@ -215,7 +218,7 @@ func (m *State) SubmitReview(st *state.AppState, prID, path string) {
 			Event:    ev,
 			Body:     body,
 		}, &rev)
-	}, func(err error) {
+	}, func() { clearSent(drafts.Review, body) }, func(err error) {
 		if err != nil {
 			st.PushToast(state.ToastError, "Review failed", err.Error())
 			return
@@ -224,7 +227,6 @@ func (m *State) SubmitReview(st *state.AppState, prID, path string) {
 			pr.Reviews = append(pr.Reviews, rev)
 			st.Touch(state.DomainData)
 		}
-		clearSent(drafts.Review, body)
 		drafts.Event.Set(0)
 		st.PushToast(state.ToastSuccess, "Review submitted", fmt.Sprintf("%s on #%d", ev, num))
 	})
@@ -237,7 +239,8 @@ func (m *State) StartThread(st *state.AppState, prID string, open func(threadID 
 	if cur == nil {
 		return
 	}
-	written := strings.TrimSpace(m.Drafts(prID).Chat.Peek())
+	draft := m.Drafts(prID).Chat
+	written := strings.TrimSpace(draft.Peek())
 	prompt := written
 	if prompt == "" {
 		prompt = fmt.Sprintf("Review PR #%d: %s", cur.Number, cur.Title)
@@ -254,6 +257,10 @@ func (m *State) StartThread(st *state.AppState, prID string, open func(threadID 
 		var err error
 		created, err = hub.CreateThread(ctx, params)
 		return err
+	}, func() {
+		if created.ID != "" {
+			clearSent(draft, written)
+		}
 	}, func(err error) {
 		if err != nil {
 			st.PushToast(state.ToastError, "Failed to start thread", err.Error())
@@ -269,7 +276,6 @@ func (m *State) StartThread(st *state.AppState, prID string, open func(threadID 
 			pr.LinkedThreadID = created.ID
 			st.Touch(state.DomainData)
 		}
-		clearSent(m.Drafts(prID).Chat, written)
 		open(created.ID)
 	})
 }
@@ -311,6 +317,9 @@ func (m *State) Create(st *state.AppState, done func(prID string)) {
 			refreshedOK = true
 		}
 		return nil
+	}, func() {
+		clearSent(m.NewTitle, title)
+		clearSent(m.NewBody, strings.TrimSpace(params.Body))
 	}, func(err error) {
 		if err != nil {
 			st.PushToast(state.ToastError, "Create PR failed", err.Error())
@@ -324,8 +333,6 @@ func (m *State) Create(st *state.AppState, done func(prID string)) {
 				st.Pulls = append([]protocol.PullRequest{created}, st.Pulls...)
 			}
 		}
-		m.NewTitle.Set("")
-		m.NewBody.Set("")
 		done(created.ID)
 		st.Touch(state.DomainData)
 		st.PushToast(state.ToastSuccess, "Pull request created", cmp.Or(strings.TrimSpace(created.ID), title))

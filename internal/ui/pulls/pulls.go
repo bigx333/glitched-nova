@@ -56,7 +56,8 @@ type State struct {
 	NewProject *ui.Signal[string]
 	autoBase   string // the base the project gave
 
-	sending state.InFlight
+	sending *state.InFlight
+	waits   bool // for its hub to be back: see ForReturn
 }
 
 func New() *State {
@@ -80,13 +81,29 @@ func New() *State {
 		NewBase:       ui.NewSignal("main"),
 		NewDraft:      ui.NewSignal(false),
 		NewProject:    ui.NewSignal(""),
+		sending:       &state.InFlight{},
 	}
 }
 
-// OnlyDrafts returns the state without what is known, for another hub.
+// OnlyDrafts returns the state without what is known, for another hub. A review
+// keeps its text, but nobody approves there what they approved here.
 func (m *State) OnlyDrafts() *State {
 	next := New()
 	next.drafts = m.drafts
+	for _, d := range next.drafts {
+		d.Event.Set(0)
+	}
+	return next
+}
+
+// ForReturn is OnlyDrafts for when the same hub is in use again. It also has the
+// form for a new pull request and what is on its way.
+func (m *State) ForReturn() *State {
+	m.waits = true
+	next := m.OnlyDrafts()
+	next.sending = m.sending
+	next.NewTitle, next.NewBody, next.NewHead, next.NewBase = m.NewTitle, m.NewBody, m.NewHead, m.NewBase
+	next.NewDraft, next.NewProject, next.autoBase = m.NewDraft, m.NewProject, m.autoBase
 	return next
 }
 
@@ -97,10 +114,14 @@ func call(st *state.AppState, work func(ctx context.Context, hub state.Backend) 
 	run(0, func(ctx context.Context) error { return work(ctx, hub) }, done)
 }
 
-// send is call for a change, unless the one named key is under way.
-func (m *State) send(st *state.AppState, key string, work func(ctx context.Context, hub state.Backend) error, done func(err error)) {
+// send is InFlight.RunOnHub for something written. arrived runs once the hub has
+// it, also while the drafts wait for that hub: it must not be there to send again.
+func (m *State) send(st *state.AppState, key string, work func(ctx context.Context, hub state.Backend) error, arrived func(), done func(err error)) {
 	hub, epoch := st.PinHub(), st.HubEpoch()
 	m.sending.Run(st, key, func(ctx context.Context) error { return work(ctx, hub) }, func(err error) {
+		if err == nil && (m.waits || epoch == st.HubEpoch()) {
+			arrived()
+		}
 		if epoch == st.HubEpoch() {
 			done(err)
 		}
@@ -118,7 +139,8 @@ func Find(st *state.AppState, id string) *protocol.PullRequest {
 // Drafts is what is being written about one pull request.
 type Drafts struct {
 	Chat, Comment, Review *ui.Signal[string]
-	Event                 *ui.Signal[int] // 0=Comment, 1=Approve, 2=Request Changes
+	Event                 *ui.Signal[int]    // 0=Comment, 1=Approve, 2=Request Changes
+	File                  *ui.Signal[string] // the path of the file that Review is about, on the desktop
 }
 
 // Drafts returns what is being written about the pull request prID.
@@ -128,7 +150,7 @@ func (m *State) Drafts(prID string) *Drafts {
 	}
 	d := m.drafts[prID]
 	if d == nil {
-		d = &Drafts{Chat: ui.NewSignal(""), Comment: ui.NewSignal(""), Review: ui.NewSignal(""), Event: ui.NewSignal(0)}
+		d = &Drafts{Chat: ui.NewSignal(""), Comment: ui.NewSignal(""), Review: ui.NewSignal(""), Event: ui.NewSignal(0), File: ui.NewSignal("")}
 		m.drafts[prID] = d
 	}
 	return d
@@ -359,16 +381,20 @@ func (m *State) FetchDiff(st *state.AppState, pr protocol.PullRequest, refresh b
 	})
 }
 
+// DiffFile returns the file path as the pull request changes it, or nil if it
+// doesn't.
+func (m *State) DiffFile(prID, path string) *protocol.PullDiffFile {
+	files := m.DiffFiles[prID]
+	if i := slices.IndexFunc(files, func(f protocol.PullDiffFile) bool { return f.Path == path }); i >= 0 {
+		return &files[i]
+	}
+	return nil
+}
+
 // togglePullFileViewed marks a file as viewed or not, and back if the hub
 // refuses.
 func (m *State) ToggleViewed(st *state.AppState, prID, path string) {
-	find := func() *protocol.PullDiffFile {
-		files := m.DiffFiles[prID]
-		if i := slices.IndexFunc(files, func(f protocol.PullDiffFile) bool { return f.Path == path }); i >= 0 {
-			return &files[i]
-		}
-		return nil
-	}
+	find := func() *protocol.PullDiffFile { return m.DiffFile(prID, path) }
 	file := find()
 	if file == nil {
 		return

@@ -37,23 +37,21 @@ func init() {
 // pullsUI is what the Pull requests page holds.
 type pullsUI struct {
 	*pulls.State
-	hubEpoch   uint64
 	refreshing *ui.Signal[bool]
 	review     *ui.Signal[bool] // the sheet a review is written in
 	chat       *ui.Signal[bool] // the sheet a thread is started in
 }
 
-// pullsFor returns the page's state for the hub in use. What is being written
-// outlives a switch to another one.
-func (s *Shell) pullsFor(st *state.AppState) *pullsUI {
-	epoch := st.HubEpoch()
-	if s.pulls == nil {
-		s.pulls = &pullsUI{State: pulls.New(), hubEpoch: epoch, refreshing: ui.NewSignal(false), review: ui.NewSignal(false), chat: ui.NewSignal(false)}
-	}
-	if s.pulls.hubEpoch != epoch {
-		s.pulls = &pullsUI{State: s.pulls.OnlyDrafts(), hubEpoch: epoch, refreshing: ui.NewSignal(false), review: ui.NewSignal(false), chat: ui.NewSignal(false)}
-	}
-	return s.pulls
+func newPullsUI() *pullsUI {
+	return &pullsUI{State: pulls.New(), refreshing: ui.NewSignal(false), review: ui.NewSignal(false), chat: ui.NewSignal(false)}
+}
+
+func (ps *pullsUI) sheetOpen() bool { return ps.review.Peek() || ps.chat.Peek() }
+
+func (ps *pullsUI) onlyDrafts() any {
+	next := newPullsUI()
+	next.State = ps.ForReturn()
+	return next
 }
 
 // openPullLink opens the pull request that dest links to, or the page of all.
@@ -72,20 +70,15 @@ func (s *Shell) openPullLink(st *state.AppState, dest string) bool {
 }
 
 func renderPullsPage(st *state.AppState, s *Shell, id string) {
-	ui.DynamicOn(func() uint64 {
-		_ = st.Track(state.DomainConnection, state.DomainData)
-		return st.HubEpoch()
-	}, func(uint64) {
-		ps := s.pullsFor(st)
-		pulls.KeepListed(st)
-		if id, part, ok := strings.Cut(id, "?"); ok {
-			renderPullPlace(st, s, ps, id, part)
-		} else if id != "" {
-			renderPull(st, s, ps, id)
-		} else {
-			renderPullList(st, s, ps)
-		}
-	})
+	ps := perHub(s, newPullsUI)
+	pulls.KeepListed(st)
+	if id, part, ok := strings.Cut(id, "?"); ok {
+		renderPullPlace(st, s, ps, id, part)
+	} else if id != "" {
+		renderPull(st, s, ps, id)
+	} else {
+		renderPullList(st, s, ps)
+	}
 }
 
 // pullItem is a row of the list: a state's heading, or a pull request.
@@ -198,7 +191,7 @@ func renderPullList(st *state.AppState, s *Shell, ps *pullsUI) {
 					renderPullRow(it, func() { s.openPage(pullsPage, it.id) })
 				}).Key("mobile-pulls-scroll").TrackScroll(s.screenScroll(st)).
 					PullToRefresh(ps.refreshing, refresh).
-					Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(0, ScreenMargin, 24, ScreenMargin))
+					Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(0, ScreenMargin, 96, ScreenMargin))
 			})
 		}, func() {
 			ui.ScrollView().Key("mobile-pulls-empty").PullToRefresh(ps.refreshing, refresh).
@@ -210,6 +203,7 @@ func renderPullList(st *state.AppState, s *Shell, ps *pullsUI) {
 					})
 				})
 		})
+		addButton("mobile-pulls-add", "New pull request", func() { s.openPage(pullsPage, pullPlace("", pullNew)) })
 	})
 }
 

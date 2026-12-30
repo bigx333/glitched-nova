@@ -30,6 +30,10 @@ const (
 	MethodProjectEnvList      = "project.envList"
 	MethodProjectEnvSet       = "project.envSet"
 	MethodProjectEnvDelete    = "project.envDelete"
+	// Only the user turns the sync with GitHub on, so agents can't call these.
+	MethodProjectGitHubSyncOffer = "project.gitHubSyncOffer"
+	MethodProjectGitHubSyncStart = "project.gitHubSyncStart"
+	MethodProjectGitHubSyncStop  = "project.gitHubSyncStop"
 
 	// worktree.*
 	MethodWorktreeList        = "worktree.list"
@@ -457,10 +461,13 @@ type OKResult struct {
 
 // ThreadDeleteParams deletes a thread. When that would also destroy the
 // sandbox it ran on, the call is refused with SandboxDeleteNeedsConfirm unless
-// DeleteSandbox is set.
+// DeleteSandbox is set. RemoveSandboxes has the IDs of those that Nova may only
+// remove from its own list (SandboxDeletePreview.OnlyRemove). DeleteSandbox
+// doesn't count for them.
 type ThreadDeleteParams struct {
-	ID            string `json:"id"`
-	DeleteSandbox bool   `json:"deleteSandbox,omitempty"`
+	ID              string   `json:"id"`
+	DeleteSandbox   bool     `json:"deleteSandbox,omitempty"`
+	RemoveSandboxes []string `json:"removeSandboxes,omitempty"`
 	// AllowHistoryLoss goes with DeleteSandbox; see SandboxDeleteParams.
 	AllowHistoryLoss bool `json:"allowHistoryLoss,omitempty"`
 }
@@ -1666,6 +1673,7 @@ type IssueMoveParams struct {
 
 type IssueCommentsResult struct {
 	Comments []IssueComment `json:"comments"`
+	Notice   string         `json:"notice,omitempty"` // see Issue
 }
 
 type IssueAddCommentParams struct {
