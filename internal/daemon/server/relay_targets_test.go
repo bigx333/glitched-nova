@@ -328,18 +328,32 @@ func TestAMessageAsksAgainAfterItsFiles(t *testing.T) {
 }
 
 // An agent of the hub that may write to crew only as it is in the crew too can't any
-// more if that ends after the check.
-func TestCrewThatLeftAfterTheCheckHearsNothing(t *testing.T) {
+// more if that ends after the check. One with full access never needed the crew.
+func TestCrewThatLeftAfterTheCheck(t *testing.T) {
+	for _, mode := range []protocol.PermissionMode{protocol.PermissionAutoEdit, protocol.PermissionFullAccess} {
+		t.Run(string(mode), func(t *testing.T) { testCrewThatLeftAfterTheCheck(t, mode) })
+	}
+}
+
+func testCrewThatLeftAfterTheCheck(t *testing.T, mode protocol.PermissionMode) {
 	ctx := t.Context()
 	f := newCrewFixture(t, 1)
 	close(f.adapter.gate)
 	painter := f.spawn(t, crewParams("Painter"))
+	if _, err := f.app.ThreadUpdate(ctx, protocol.ThreadUpdateParams{ID: f.captain.ID, PermissionMode: &mode}); err != nil {
+		t.Fatal(err)
+	}
 	message, sendMessage := agentCall(t, f.hub, f.captain.ID, protocol.MethodMessageSend, protocol.MessageSendParams{ThreadID: painter.ID, Text: "Look"})
 	notice, sendNotice := agentCall(t, f.hub, f.captain.ID, protocol.MethodThreadNotify, protocol.ThreadNotifyParams{ThreadID: painter.ID, Summary: "Look"})
 	wantOK(t, "the check of the message", message())
 	wantOK(t, "the check of the notice", notice())
 	_, err := f.app.CaptainCrewRemove(ctx, protocol.CaptainCrewParams{CaptainID: f.captain.ID, ThreadID: painter.ID})
 	wantOK(t, "the removal", err)
+	if mode == protocol.PermissionFullAccess {
+		wantOK(t, "the message", sendMessage())
+		wantOK(t, "the notice", sendNotice())
+		return
+	}
 	wantRefusal(t, "the message", sendMessage(), protocol.ErrCodeNotFound, "left the crew")
 	wantRefusal(t, "the notice", sendNotice(), protocol.ErrCodeNotFound, "left the crew")
 }
