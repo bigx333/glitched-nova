@@ -142,7 +142,15 @@ func TestPhoneDriveVersions(t *testing.T) {
 }
 
 func TestPhoneDriveProblem(t *testing.T) {
-	_, st, sh, tt := drivePhone(t)
+	hub, st, sh, tt := drivePhone(t)
+	st.Connection, hub.fail = state.ConnReconnecting, errors.New("away")
+	sh.openPage(drivePage, "one")
+	advanceFrames(tt, 300*time.Millisecond)
+	wantTexts(t, tt, "Not connected to the hub")
+	st.Connection, hub.fail = state.ConnConnected, nil
+	st.Touch(state.DomainConnection)
+	advanceFrames(tt, 300*time.Millisecond)
+	wantTexts(t, tt, "plan.md")
 	sh.openPage(drivePage, "bad")
 	advanceFrames(tt, 300*time.Millisecond)
 	wantTexts(t, tt, "This volume couldn't be read", "the volume's folder can't be opened", "Try again")

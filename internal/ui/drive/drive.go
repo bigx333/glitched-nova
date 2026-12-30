@@ -491,6 +491,14 @@ func (ds *State) Create(st *state.AppState, name string, done func(volID string)
 // a view that shows the volume.
 func (ds *State) Follow(st *state.AppState, active func() string) {
 	ui.Watch(active, func(vid, _ string) { ds.FetchVolume(st, vid, false) })
+	ui.Watch(func() bool {
+		st.Track(state.DomainConnection)
+		return st.Connection == state.ConnConnected
+	}, func(connected, was bool) {
+		if vid := active(); connected && !was && ds.Trouble[vid] != "" {
+			ds.FetchVolume(st, vid, true)
+		}
+	})
 	type revision struct {
 		id      string
 		version int
