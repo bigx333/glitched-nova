@@ -2,8 +2,6 @@ package panes
 
 import (
 	"cmp"
-	"context"
-	"errors"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -15,6 +13,7 @@ import (
 	"github.com/google/uuid"
 
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/changes"
 	"glitched-nova/internal/ui/diffpatch"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
@@ -141,54 +140,8 @@ func normalizeDiffRange(start, end int) (int, int) {
 	return start, end
 }
 
-type diffGitTarget struct {
-	HostID       string
-	WorktreePath string
-	ThreadID     string
-	Branch       string
-	BaseBranch   string
-	ThreadTitle  string
-}
-
-func diffGitTargetFor(st *state.AppState, threadID string) diffGitTarget {
-	t := diffGitTarget{
-		WorktreePath: workspaceRootForThread(st, threadID),
-		ThreadID:     threadID,
-	}
-	if st == nil {
-		return t
-	}
-	if th, ok := st.FindThread(threadID); ok && th != nil {
-		t.HostID = strings.TrimSpace(th.HostID)
-		t.Branch = strings.TrimSpace(th.Branch)
-		t.ThreadTitle = strings.TrimSpace(th.Title)
-	}
-	if proj := projectForThread(st, threadID); proj != nil {
-		if t.HostID == "" {
-			t.HostID = strings.TrimSpace(proj.HostID)
-		}
-		if t.BaseBranch == "" {
-			t.BaseBranch = strings.TrimSpace(proj.DefaultBranch)
-		}
-	}
-	// What isn't known stays empty: the daemon then goes by the thread, or
-	// refuses. Another project's machine or branch would be a wrong guess.
-	return t
-}
-
-func shortCommitSHA(sha string) string {
-	sha = strings.TrimSpace(sha)
-	if len(sha) > 7 {
-		return sha[:7]
-	}
-	return sha
-}
-
 type diffsPaneState struct {
-	scope        protocol.DiffScope
-	turnIdx      int // -1 for uncommitted/pr_preview, 0..N-1 for turns
-	turns        []protocol.TurnDiff
-	files        []protocol.DiffFile
+	*changes.State
 	selectedPath *ui.Signal[string]
 
 	layout      *ui.Signal[editor.DiffLayout]
@@ -197,12 +150,6 @@ type diffsPaneState struct {
 	collapsed   *ui.Signal[bool]
 	showSidebar *ui.Signal[bool]
 	sidebarW    *ui.Signal[float32]
-
-	retryAfterLoad bool
-	loading        *ui.Signal[bool]
-	loaded         *ui.Signal[bool]
-	errMsg         *ui.Signal[string]
-	dataRev        *ui.Signal[uint64]
 
 	// One persistent *editor.DiffState per file path (non-transient).
 	fileDiffs map[string]*editor.DiffState
@@ -226,8 +173,8 @@ type diffsPaneState struct {
 	// outbox has the messages of a review still to send, and sending the hub
 	// epoch of the run that sends them, or nil. Its end never comes when the
 	// user changes hubs.
-	outbox  [][]diffCommentItem
-	sending *uint64
+	outbox         [][]diffCommentItem
+	sending        *uint64
 	postedComments []diffCommentItem
 	commentsRev    *ui.Signal[uint64]
 	nextCommentSeq int
@@ -235,16 +182,7 @@ type diffsPaneState struct {
 
 	// Quick Git Commit / Push / Open PR toolbar state.
 	gitPanel     *ui.Signal[string] // "" | "commit" | "pr"
-	gitBusy      *ui.Signal[bool]
-	gitBusyLabel *ui.Signal[string]
-	gitActionErr *ui.Signal[string]
-
-	commitMsg   *ui.Signal[string]
-	commitInput ui.Element
-
-	prTitle      *ui.Signal[string]
-	prBody       *ui.Signal[string]
-	prDraft      *ui.Signal[bool]
+	commitInput  ui.Element
 	prTitleInput ui.Element
 	prBodyInput  ui.Element
 }
@@ -256,8 +194,7 @@ func (m *Manager) diffsStateFor(key string) *diffsPaneState {
 		return s
 	}
 	s := &diffsPaneState{
-		scope:          protocol.DiffScopeUncommitted,
-		turnIdx:        -1,
+		State:          changes.New(),
 		selectedPath:   ui.NewSignal(""),
 		layout:         ui.NewSignal(editor.DiffSplit),
 		layoutSeg:      ui.NewSignal(0),
@@ -265,10 +202,6 @@ func (m *Manager) diffsStateFor(key string) *diffsPaneState {
 		collapsed:      ui.NewSignal(false),
 		showSidebar:    ui.NewSignal(true),
 		sidebarW:       ui.NewSignal[float32](220),
-		loading:        ui.NewSignal(false),
-		loaded:         ui.NewSignal(false),
-		errMsg:         ui.NewSignal(""),
-		dataRev:        ui.NewSignal(uint64(0)),
 		fileDiffs:      make(map[string]*editor.DiffState),
 		diffFactories:  make(map[string]func(editor.DiffLayout) *editor.DiffState),
 		commenting:     ui.NewSignal(false),
@@ -279,20 +212,10 @@ func (m *Manager) diffsStateFor(key string) *diffsPaneState {
 		commentsRev:    ui.NewSignal(uint64(0)),
 		fileListScroll: ui.NewScrollState(),
 		gitPanel:       ui.NewSignal(""),
-		gitBusy:        ui.NewSignal(false),
-		gitBusyLabel:   ui.NewSignal(""),
-		gitActionErr:   ui.NewSignal(""),
-		commitMsg:      ui.NewSignal(""),
-		prTitle:        ui.NewSignal(""),
-		prBody:         ui.NewSignal(""),
-		prDraft:        ui.NewSignal(false),
 	}
+	s.OnFiles = func() { s.applyFiles(s.Files) }
 	m.diffs[key] = s
 	return s
-}
-
-func (ds *diffsPaneState) bumpData() {
-	ds.dataRev.Set(ds.dataRev.Peek() + 1)
 }
 
 func (ds *diffsPaneState) bumpComments() {
@@ -443,10 +366,10 @@ func (m *Manager) SetDiffPatch(threadID, tabID, unifiedPatch string) error {
 		return err
 	}
 	ds := m.diffsStateFor(paneKey(threadID, tabID))
-	ds.loaded.Set(true)
-	ds.loading.Set(false)
-	ds.errMsg.Set("")
-	ds.files = ds.files[:0]
+	ds.Loaded.Set(true)
+	ds.Loading.Set(false)
+	ds.Err.Set("")
+	ds.Files = ds.Files[:0]
 	ds.fileDiffs = make(map[string]*editor.DiffState, len(patches))
 	ds.diffFactories = make(map[string]func(editor.DiffLayout) *editor.DiffState, len(patches))
 	ds.filePatches = make(map[string]*editor.FilePatch, len(patches))
@@ -468,7 +391,7 @@ func (m *Manager) SetDiffPatch(threadID, tabID, unifiedPatch string) error {
 		}
 
 		add, del := countPatchStats(fp)
-		ds.files = append(ds.files, protocol.DiffFile{
+		ds.Files = append(ds.Files, protocol.DiffFile{
 			Path:      name,
 			OldPath:   fp.OldName,
 			Status:    status,
@@ -489,12 +412,12 @@ func (m *Manager) SetDiffPatch(threadID, tabID, unifiedPatch string) error {
 	}
 	ds.placeDraft()
 
-	if len(ds.files) > 0 {
-		ds.selectedPath.Set(ds.files[0].Path)
+	if len(ds.Files) > 0 {
+		ds.selectedPath.Set(ds.Files[0].Path)
 	} else {
 		ds.selectedPath.Set("")
 	}
-	ds.bumpData()
+	ds.Bump()
 	return nil
 }
 
@@ -502,18 +425,18 @@ func (m *Manager) SetDiffPatch(threadID, tabID, unifiedPatch string) error {
 // (using SetPatchFiles when full OldContent/NewContent and Patch are present).
 func (m *Manager) SetDiffFiles(threadID, tabID string, files []protocol.DiffFile, turns []protocol.TurnDiff) {
 	ds := m.diffsStateFor(paneKey(threadID, tabID))
-	ds.loaded.Set(true)
-	ds.loading.Set(false)
-	ds.errMsg.Set("")
+	ds.Loaded.Set(true)
+	ds.Loading.Set(false)
+	ds.Err.Set("")
 	if turns != nil {
-		ds.turns = turns
+		ds.Turns = turns
 	}
 	ds.applyFiles(files)
-	ds.bumpData()
+	ds.Bump()
 }
 
 func (ds *diffsPaneState) applyFiles(files []protocol.DiffFile) {
-	ds.files = files
+	ds.Files = files
 	ds.fileDiffs = make(map[string]*editor.DiffState, len(files))
 	ds.diffFactories = make(map[string]func(editor.DiffLayout) *editor.DiffState, len(files))
 	ds.filePatches = make(map[string]*editor.FilePatch, len(files))
@@ -686,275 +609,6 @@ func formatBatchReviewComments(comments []diffCommentItem) string {
 	return strings.TrimRight(b.String(), "\n")
 }
 
-func (m *Manager) loadDiffs(c *ui.Context, st *state.AppState, ds *diffsPaneState, threadID string) {
-	if ds.loading.Peek() {
-		return
-	}
-	ds.loading.Set(true)
-	ds.retryAfterLoad = false
-	ds.errMsg.Set("")
-	backend := st.Backend
-	target := diffGitTargetFor(st, threadID)
-	scope := ds.scope
-	var fromSHA, toSHA string
-	if scope == protocol.DiffScopeTurn && ds.turnIdx >= 0 && ds.turnIdx < len(ds.turns) {
-		fromSHA = ds.turns[ds.turnIdx].FromSHA
-		toSHA = ds.turns[ds.turnIdx].ToSHA
-	}
-
-	go func() {
-		var turnsRes protocol.GitTurnsResult
-		var diffRes protocol.GitDiffResult
-		var loadErr error
-		var diffOK bool
-
-		if backend != nil {
-			_ = backend.Call(context.Background(), protocol.MethodGitTurns, protocol.GitStatusParams{
-				HostID:       target.HostID,
-				WorktreePath: target.WorktreePath,
-				ThreadID:     target.ThreadID,
-			}, &turnsRes)
-
-			err := backend.Call(context.Background(), protocol.MethodGitDiff, protocol.GitDiffParams{
-				HostID:       target.HostID,
-				WorktreePath: target.WorktreePath,
-				ThreadID:     target.ThreadID,
-				Scope:        scope,
-				FromSHA:      fromSHA,
-				ToSHA:        toSHA,
-			}, &diffRes)
-			if err == nil {
-				diffOK = true
-			} else if !errors.Is(err, state.ErrBackendUnavailable) {
-				loadErr = err
-			}
-		}
-
-		m.postUICtx(c, st, func() {
-			ds.loading.Set(false)
-			retry := ds.retryAfterLoad
-			ds.retryAfterLoad = false
-			if loadErr != nil {
-				if retry {
-					m.loadDiffs(c, st, ds, threadID)
-					return
-				}
-				if st == nil || !st.ThreadBoatStatus(threadID).DeferReads {
-					ds.loaded.Set(true)
-				}
-				ds.errMsg.Set(loadErr.Error())
-				return
-			}
-			ds.loaded.Set(true)
-			if len(turnsRes.Turns) > 0 {
-				ds.turns = turnsRes.Turns
-			}
-			if diffOK || len(ds.files) == 0 {
-				ds.applyFiles(diffRes.Files)
-			}
-			ds.bumpData()
-		})
-	}()
-}
-
-func (m *Manager) runGitCommit(c *ui.Context, st *state.AppState, ds *diffsPaneState, threadID string, andPush bool) {
-	if ds.gitBusy.Peek() {
-		return
-	}
-	msg := strings.TrimSpace(ds.commitMsg.Peek())
-	if msg == "" {
-		ds.gitActionErr.Set("Commit message is required.")
-		return
-	}
-	backend := st.Backend
-	if backend == nil {
-		ds.gitActionErr.Set("Backend unavailable.")
-		st.PushToast(state.ToastError, "Commit failed", "Backend unavailable.")
-		return
-	}
-	target := diffGitTargetFor(st, threadID)
-	ds.gitBusy.Set(true)
-	if andPush {
-		ds.gitBusyLabel.Set("Committing & pushing…")
-	} else {
-		ds.gitBusyLabel.Set("Committing…")
-	}
-	ds.gitActionErr.Set("")
-
-	go func() {
-		var commitRes protocol.GitCommitResult
-		commitErr := backend.Call(context.Background(), protocol.MethodGitCommit, protocol.GitCommitParams{
-			HostID:       target.HostID,
-			WorktreePath: target.WorktreePath,
-			ThreadID:     target.ThreadID,
-			Message:      msg,
-		}, &commitRes)
-		if commitErr != nil {
-			m.postUICtx(c, st, func() {
-				ds.gitBusy.Set(false)
-				ds.gitBusyLabel.Set("")
-				ds.gitActionErr.Set(commitErr.Error())
-				st.PushToast(state.ToastError, "Commit failed", commitErr.Error())
-			})
-			return
-		}
-
-		shortSHA := shortCommitSHA(commitRes.SHA)
-		if andPush {
-			var pushRes protocol.OKResult
-			pushErr := backend.Call(context.Background(), protocol.MethodGitPush, protocol.GitPushParams{
-				HostID:       target.HostID,
-				WorktreePath: target.WorktreePath,
-				ThreadID:     target.ThreadID,
-				Branch:       target.Branch,
-				SetUpstream:  true,
-			}, &pushRes)
-			if pushErr != nil {
-				m.postUICtx(c, st, func() {
-					ds.gitBusy.Set(false)
-					ds.gitBusyLabel.Set("")
-					ds.commitMsg.Set("")
-					if shortSHA != "" {
-						ds.gitActionErr.Set(fmt.Sprintf("Committed %s, push failed: %v", shortSHA, pushErr))
-					} else {
-						ds.gitActionErr.Set(fmt.Sprintf("Commit succeeded, push failed: %v", pushErr))
-					}
-					st.PushToast(state.ToastError, "Push failed", pushErr.Error())
-					m.loadDiffs(c, st, ds, threadID)
-				})
-				return
-			}
-		}
-
-		m.postUICtx(c, st, func() {
-			ds.gitBusy.Set(false)
-			ds.gitBusyLabel.Set("")
-			ds.gitActionErr.Set("")
-			ds.commitMsg.Set("")
-			ds.gitPanel.Set("")
-			body := msg
-			if shortSHA != "" {
-				body = fmt.Sprintf("%s — %s", shortSHA, msg)
-			}
-			if commitRes.Unsigned {
-				st.PushToast(state.ToastWarning, "This commit isn't signed", "The Nova on that machine can't sign commits yet. Update it there.")
-			}
-			if andPush {
-				st.PushToast(state.ToastSuccess, "Committed & pushed", body)
-			} else {
-				st.PushToast(state.ToastSuccess, "Committed", body)
-			}
-			m.loadDiffs(c, st, ds, threadID)
-		})
-	}()
-}
-
-func (m *Manager) runGitPush(c *ui.Context, st *state.AppState, ds *diffsPaneState, threadID string) {
-	if ds.gitBusy.Peek() {
-		return
-	}
-	backend := st.Backend
-	if backend == nil {
-		ds.gitActionErr.Set("Backend unavailable.")
-		st.PushToast(state.ToastError, "Push failed", "Backend unavailable.")
-		return
-	}
-	target := diffGitTargetFor(st, threadID)
-	ds.gitBusy.Set(true)
-	ds.gitBusyLabel.Set("Pushing…")
-	ds.gitActionErr.Set("")
-
-	go func() {
-		var pushRes protocol.OKResult
-		err := backend.Call(context.Background(), protocol.MethodGitPush, protocol.GitPushParams{
-			HostID:       target.HostID,
-			WorktreePath: target.WorktreePath,
-			ThreadID:     target.ThreadID,
-			Branch:       target.Branch,
-			SetUpstream:  true,
-		}, &pushRes)
-		m.postUICtx(c, st, func() {
-			ds.gitBusy.Set(false)
-			ds.gitBusyLabel.Set("")
-			if err != nil {
-				ds.gitActionErr.Set(err.Error())
-				st.PushToast(state.ToastError, "Push failed", err.Error())
-				return
-			}
-			ds.gitActionErr.Set("")
-			body := "Pushed current branch to origin"
-			if target.Branch != "" {
-				body = fmt.Sprintf("Pushed %s to origin", target.Branch)
-			}
-			st.PushToast(state.ToastSuccess, "Pushed", body)
-		})
-	}()
-}
-
-func (m *Manager) runCreatePR(c *ui.Context, st *state.AppState, ds *diffsPaneState, threadID string) {
-	if ds.gitBusy.Peek() {
-		return
-	}
-	title := strings.TrimSpace(ds.prTitle.Peek())
-	if title == "" {
-		ds.gitActionErr.Set("Pull request title is required.")
-		return
-	}
-	body := strings.TrimSpace(ds.prBody.Peek())
-	draft := ds.prDraft.Peek()
-	backend := st.Backend
-	if backend == nil {
-		ds.gitActionErr.Set("Backend unavailable.")
-		st.PushToast(state.ToastError, "Create PR failed", "Backend unavailable.")
-		return
-	}
-	target := diffGitTargetFor(st, threadID)
-	ds.gitBusy.Set(true)
-	ds.gitBusyLabel.Set("Creating PR…")
-	ds.gitActionErr.Set("")
-
-	go func() {
-		var created protocol.PullRequest
-		err := backend.Call(context.Background(), protocol.MethodPRCreate, protocol.PRCreateParams{
-			RepoPath:   target.WorktreePath,
-			Title:      title,
-			Body:       body,
-			BaseBranch: target.BaseBranch,
-			HeadBranch: target.Branch,
-			Draft:      draft,
-			ThreadID:   target.ThreadID,
-		}, &created)
-		m.postUICtx(c, st, func() {
-			ds.gitBusy.Set(false)
-			ds.gitBusyLabel.Set("")
-			if err != nil {
-				ds.gitActionErr.Set(err.Error())
-				st.PushToast(state.ToastError, "Create PR failed", err.Error())
-				return
-			}
-			ds.gitActionErr.Set("")
-			ds.prTitle.Set("")
-			ds.prBody.Set("")
-			ds.gitPanel.Set("")
-			if created.ID != "" {
-				st.AddCreatedPull(created)
-			}
-			toastTitle := "PR created"
-			if created.Number > 0 {
-				toastTitle = fmt.Sprintf("PR #%d created", created.Number)
-			}
-			toastBody := strings.TrimSpace(created.Title)
-			if toastBody == "" {
-				toastBody = title
-			}
-			if u := strings.TrimSpace(created.URL); u != "" {
-				toastBody = toastBody + " — " + u
-			}
-			st.PushToast(state.ToastSuccess, toastTitle, toastBody)
-		})
-	}()
-}
-
 func diffPrimaryButton(key, iconName, text, accessLabel string, disabled bool) ui.Element {
 	btn := theme.Button(key, theme.ButtonSpec{Variant: theme.ButtonPrimary, Size: theme.SizeCompact, Icon: iconName, Label: text, Disabled: disabled})
 	if accessLabel != "" {
@@ -988,7 +642,7 @@ func (m *Manager) renderDiffs(st *state.AppState, threadID string, tab state.Pan
 	key := paneKey(threadID, tab.ID)
 	ds := m.diffsStateFor(key)
 
-	if !ds.loaded.Peek() && !ds.loading.Peek() && st.Preferences.DiffLayout == "unified" {
+	if !ds.Loaded.Peek() && !ds.Loading.Peek() && st.Preferences.DiffLayout == "unified" {
 		ds.layout.Set(editor.DiffUnified)
 		ds.layoutSeg.Set(1)
 	}
@@ -1004,21 +658,21 @@ func (m *Manager) renderDiffs(st *state.AppState, threadID string, tab state.Pan
 		}
 	}, func(cur, prev diffsLoadKey) {
 		if cur.deferred {
-			if ds.errMsg.Peek() != "" {
-				ds.errMsg.Set("")
-				ds.loaded.Set(false)
+			if ds.Err.Peek() != "" {
+				ds.Err.Set("")
+				ds.Loaded.Set(false)
 			}
 			return
 		}
-		wokeFromError := prev.deferred && ds.errMsg.Peek() != ""
-		if ds.loading.Peek() {
+		wokeFromError := prev.deferred && ds.Err.Peek() != ""
+		if ds.Loading.Peek() {
 			if prev.deferred {
-				ds.retryAfterLoad = true
+				ds.RetryAfterLoad = true
 			}
 			return
 		}
-		if !ds.loaded.Peek() || wokeFromError {
-			m.loadDiffs(c, st, ds, threadID)
+		if !ds.Loaded.Peek() || wokeFromError {
+			ds.Load(st, m.runCall(c, st), threadID)
 		}
 	})
 
@@ -1087,7 +741,7 @@ func (m *Manager) renderDiffs(st *state.AppState, threadID string, tab state.Pan
 
 			paneIconButton("diff-refresh-"+key, "arrow.clockwise", "Refresh diffs", false).
 				OnClick(func() {
-					m.loadDiffs(c, st, ds, threadID)
+					ds.Load(st, m.runCall(c, st), threadID)
 				})
 
 			ui.Box().Style(
@@ -1100,9 +754,9 @@ func (m *Manager) renderDiffs(st *state.AppState, threadID string, tab state.Pan
 
 			ui.DynamicOn(func() bool { return ds.gitPanel.Get() == "commit" }, func(active bool) {
 				paneIconButton("diff-git-commit-"+key, "checkmark.circle", "Commit", active).
-					Disabled(ds.gitBusy).
+					Disabled(ds.Busy).
 					OnClick(func() {
-						ds.gitActionErr.Set("")
+						ds.ActionErr.Set("")
 						if ds.gitPanel.Peek() == "commit" {
 							ds.gitPanel.Set("")
 						} else {
@@ -1112,37 +766,30 @@ func (m *Manager) renderDiffs(st *state.AppState, threadID string, tab state.Pan
 			})
 
 			ui.DynamicOn(func() bool {
-				return ds.gitBusy.Get() && ds.gitBusyLabel.Get() == "Pushing…"
+				return ds.Busy.Get() && ds.BusyLabel.Get() == changes.Pushing
 			}, func(pushing bool) {
 				pushLabel := "Push"
 				if pushing {
 					pushLabel = "Pushing…"
 				}
 				theme.Button("diff-git-push-"+key, theme.ButtonSpec{Variant: theme.ButtonGhost, Size: theme.SizeCompact, Icon: "arrow.up.circle", Tooltip: pushLabel, Loading: pushing}).
-					Disabled(ds.gitBusy).
+					Disabled(ds.Busy).
 					OnClick(func() {
-						m.runGitPush(c, st, ds, threadID)
+						ds.Push(st, m.runCall(c, st), threadID)
 					})
 			})
 
 			ui.DynamicOn(func() bool { return ds.gitPanel.Get() == "pr" }, func(active bool) {
 				paneIconButton("diff-git-pr-"+key, "arrow.triangle.pull", "Open PR", active).
-					Disabled(ds.gitBusy).
+					Disabled(ds.Busy).
 					OnClick(func() {
-						ds.gitActionErr.Set("")
+						ds.ActionErr.Set("")
 						if ds.gitPanel.Peek() == "pr" {
 							ds.gitPanel.Set("")
 							return
 						}
 						ds.gitPanel.Set("pr")
-						if strings.TrimSpace(ds.prTitle.Peek()) == "" {
-							target := diffGitTargetFor(st, threadID)
-							if target.ThreadTitle != "" {
-								ds.prTitle.Set(target.ThreadTitle)
-							} else if target.Branch != "" {
-								ds.prTitle.Set(target.Branch)
-							}
-						}
+						ds.SuggestPRTitle(st, threadID)
 					})
 			})
 		})
@@ -1161,7 +808,7 @@ func (m *Manager) renderDiffs(st *state.AppState, threadID string, tab state.Pan
 		// Inline Commit or Open PR strip (mutually exclusive)
 		ui.DynamicOn(func() string {
 			panel := ds.gitPanel.Get()
-			if panel == "" && ds.gitActionErr.Get() != "" {
+			if panel == "" && ds.ActionErr.Get() != "" {
 				return "err"
 			}
 			return panel
@@ -1176,24 +823,24 @@ func (m *Manager) renderDiffs(st *state.AppState, threadID string, tab state.Pan
 					Style(style.Width(style.Fill), style.Padding(6, 12), style.Align(style.Center), style.Gap(8), dangerSoftBg(), style.NoShrink(true)).
 					Children(func() {
 						theme.Icon("exclamationmark.triangle", theme.IconControl, style.Palette.Danger)
-						dynLabel(theme.Small, ds.gitActionErr, dangerTextColor).Style(style.Grow(1))
+						dynLabel(theme.Small, ds.ActionErr, dangerTextColor).Style(style.Grow(1))
 						paneIconButton("diff-git-err-dismiss-"+key, "xmark", "Dismiss error", false).
 							OnClick(func() {
-								ds.gitActionErr.Set("")
+								ds.ActionErr.Set("")
 							})
 					})
 				theme.Divider()
 			}
 		})
 
-		ui.Show(func() bool { return ds.errMsg.Get() != "" }, func() {
-			paneErrorBanner(ds.errMsg)
+		ui.Show(func() bool { return ds.Err.Get() != "" }, func() {
+			paneErrorBanner(ds.Err)
 		})
 
 		ui.DynamicOn(func() string {
-			_ = ds.dataRev.Get()
-			if len(ds.files) == 0 {
-				if ds.loading.Get() {
+			_ = ds.Rev.Get()
+			if len(ds.Files) == 0 {
+				if ds.Loading.Get() {
 					return "loading"
 				}
 				return "empty"
@@ -1212,7 +859,7 @@ func (m *Manager) renderDiffs(st *state.AppState, threadID string, tab state.Pan
 			case "empty":
 				theme.EmptyState("doc.on.doc", "No changes", "Working tree is clean for the selected scope.", func() {
 					paneButton("diff-empty-ref-"+key, theme.ButtonSecondary, "arrow.clockwise", "Refresh", false).OnClick(func() {
-						m.loadDiffs(c, st, ds, threadID)
+						ds.Load(st, m.runCall(c, st), threadID)
 					})
 				})
 			case "split":
@@ -1302,31 +949,31 @@ func renderQueuedReviewStrip(m *Manager, st *state.AppState, ds *diffsPaneState,
 
 func renderGitCommitStrip(c *ui.Context, m *Manager, st *state.AppState, ds *diffsPaneState, threadID, key string) {
 	canCommit := ui.NewMemo(func() bool {
-		return !ds.gitBusy.Get() && strings.TrimSpace(ds.commitMsg.Get()) != ""
+		return !ds.Busy.Get() && strings.TrimSpace(ds.CommitMsg.Get()) != ""
 	})
 
 	commitOnly := func() {
-		m.runGitCommit(c, st, ds, threadID, false)
+		ds.Commit(st, m.runCall(c, st), threadID, false, func() { ds.gitPanel.Set("") })
 	}
 	commitAndPush := func() {
-		m.runGitCommit(c, st, ds, threadID, true)
+		ds.Commit(st, m.runCall(c, st), threadID, true, func() { ds.gitPanel.Set("") })
 	}
 
 	ui.Column().Key("diff-commit-strip-"+key).
 		Style(style.Width(style.Fill), style.Padding(theme.Space8, theme.Space8), style.Gap(theme.Space6), style.NoShrink(true)).
 		Children(func() {
 			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space6)).Children(func() {
-				inp := theme.Field(ds.commitMsg, theme.FieldSpec{Size: theme.SizeCompact}).
+				inp := theme.Field(ds.CommitMsg, theme.FieldSpec{Size: theme.SizeCompact}).
 					Placeholder("Commit message (e.g. feat: add diff review bar)").
 					OnSubmit(commitOnly)
-				inp.Disabled(ds.gitBusy).
-					Key("diff-commit-msg-"+key).
+				inp.Disabled(ds.Busy).
+					Key("diff-commit-msg-" + key).
 					Ref(&ds.commitInput).
 					Label("Commit message").
 					Style(style.Grow(1))
 
 				ui.DynamicOn(func() string {
-					if ds.gitBusy.Get() && ds.gitBusyLabel.Get() == "Committing…" {
+					if ds.Busy.Get() && ds.BusyLabel.Get() == changes.Committing {
 						return "Committing…"
 					}
 					return "Commit"
@@ -1337,7 +984,7 @@ func renderGitCommitStrip(c *ui.Context, m *Manager, st *state.AppState, ds *dif
 				})
 
 				ui.DynamicOn(func() string {
-					if ds.gitBusy.Get() && ds.gitBusyLabel.Get() == "Committing & pushing…" {
+					if ds.Busy.Get() && ds.BusyLabel.Get() == changes.CommittingPushing {
 						return "Pushing…"
 					}
 					return "Commit & Push"
@@ -1349,16 +996,16 @@ func renderGitCommitStrip(c *ui.Context, m *Manager, st *state.AppState, ds *dif
 
 				compactButton("diff-commit-cancel-"+key, "xmark", "Cancel", false).
 					Label("Cancel commit").
-					Disabled(ds.gitBusy).
+					Disabled(ds.Busy).
 					OnClick(func() {
 						ds.gitPanel.Set("")
-						ds.gitActionErr.Set("")
+						ds.ActionErr.Set("")
 					})
 			})
-			ui.Show(func() bool { return ds.gitActionErr.Get() != "" }, func() {
+			ui.Show(func() bool { return ds.ActionErr.Get() != "" }, func() {
 				ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space6), style.Padding(theme.Space4, theme.Space8), style.Radius(theme.ControlRadius), dangerSoftBg()).Children(func() {
 					theme.Icon("exclamationmark.triangle", theme.IconControl, style.Palette.Danger)
-					dynLabel(theme.Small, ds.gitActionErr, dangerTextColor).Style(style.Grow(1))
+					dynLabel(theme.Small, ds.ActionErr, dangerTextColor).Style(style.Grow(1))
 				})
 			})
 		})
@@ -1367,32 +1014,32 @@ func renderGitCommitStrip(c *ui.Context, m *Manager, st *state.AppState, ds *dif
 
 func renderGitPRStrip(c *ui.Context, m *Manager, st *state.AppState, ds *diffsPaneState, threadID, key string) {
 	canCreate := ui.NewMemo(func() bool {
-		return !ds.gitBusy.Get() && strings.TrimSpace(ds.prTitle.Get()) != ""
+		return !ds.Busy.Get() && strings.TrimSpace(ds.PRTitle.Get()) != ""
 	})
 
 	createPR := func() {
-		m.runCreatePR(c, st, ds, threadID)
+		ds.CreatePR(st, m.runCall(c, st), threadID, func() { ds.gitPanel.Set("") })
 	}
 
 	ui.Column().Key("diff-pr-strip-"+key).
 		Style(style.Width(style.Fill), style.Padding(theme.Space8, theme.Space8), style.Gap(theme.Space6), style.NoShrink(true)).
 		Children(func() {
 			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space6)).Children(func() {
-				titleInp := theme.Field(ds.prTitle, theme.FieldSpec{Size: theme.SizeCompact}).
+				titleInp := theme.Field(ds.PRTitle, theme.FieldSpec{Size: theme.SizeCompact}).
 					Placeholder("Pull request title...").
 					OnSubmit(createPR)
-				titleInp.Disabled(ds.gitBusy).
-					Key("diff-pr-title-"+key).
+				titleInp.Disabled(ds.Busy).
+					Key("diff-pr-title-" + key).
 					Ref(&ds.prTitleInput).
 					Label("PR title").
 					Style(style.Grow(1))
 
-				ui.Checkbox(ds.prDraft, "Draft").
-					Disabled(ds.gitBusy).
+				ui.Checkbox(ds.PRDraft, "Draft").
+					Disabled(ds.Busy).
 					Key("diff-pr-draft-" + key)
 
 				ui.DynamicOn(func() string {
-					if ds.gitBusy.Get() && ds.gitBusyLabel.Get() == "Creating PR…" {
+					if ds.Busy.Get() && ds.BusyLabel.Get() == changes.CreatingPR {
 						return "Creating PR…"
 					}
 					return "Create PR"
@@ -1404,24 +1051,24 @@ func renderGitPRStrip(c *ui.Context, m *Manager, st *state.AppState, ds *diffsPa
 
 				compactButton("diff-pr-cancel-"+key, "xmark", "Cancel", false).
 					Label("Cancel PR").
-					Disabled(ds.gitBusy).
+					Disabled(ds.Busy).
 					OnClick(func() {
 						ds.gitPanel.Set("")
-						ds.gitActionErr.Set("")
+						ds.ActionErr.Set("")
 					})
 			})
-			bodyInp := theme.Field(ds.prBody, theme.FieldSpec{Size: theme.SizeCompact}).
+			bodyInp := theme.Field(ds.PRBody, theme.FieldSpec{Size: theme.SizeCompact}).
 				Placeholder("Optional description / summary...")
-			bodyInp.Disabled(ds.gitBusy).
-				Key("diff-pr-body-"+key).
+			bodyInp.Disabled(ds.Busy).
+				Key("diff-pr-body-" + key).
 				Ref(&ds.prBodyInput).
 				Label("PR description").
 				Style(style.Width(style.Fill))
 
-			ui.Show(func() bool { return ds.gitActionErr.Get() != "" }, func() {
+			ui.Show(func() bool { return ds.ActionErr.Get() != "" }, func() {
 				ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space6), style.Padding(theme.Space4, theme.Space8), style.Radius(theme.ControlRadius), dangerSoftBg()).Children(func() {
 					theme.Icon("exclamationmark.triangle", theme.IconControl, style.Palette.Danger)
-					dynLabel(theme.Small, ds.gitActionErr, dangerTextColor).Style(style.Grow(1))
+					dynLabel(theme.Small, ds.ActionErr, dangerTextColor).Style(style.Grow(1))
 				})
 			})
 		})
@@ -1430,70 +1077,58 @@ func renderGitPRStrip(c *ui.Context, m *Manager, st *state.AppState, ds *diffsPa
 
 func renderTurnPicker(c *ui.Context, m *Manager, st *state.AppState, ds *diffsPaneState, threadID, key string) {
 	ui.Dynamic(func() {
-		_ = ds.dataRev.Get()
+		_ = ds.Rev.Get()
 
-		scopeLabel := "Uncommitted"
-		switch ds.scope {
-		case protocol.DiffScopePRPreview:
-			scopeLabel = "PR Preview"
-		case protocol.DiffScopeTurn:
-			if ds.turnIdx >= 0 && ds.turnIdx < len(ds.turns) {
-				scopeLabel = fmt.Sprintf("Turn #%d", ds.turns[ds.turnIdx].TurnIndex)
-			} else {
-				scopeLabel = "Turn"
-			}
-		}
-
-		canPrev := len(ds.turns) > 0 && (ds.scope != protocol.DiffScopeTurn || ds.turnIdx > 0)
-		canNext := len(ds.turns) > 0 && ds.scope == protocol.DiffScopeTurn
+		canPrev := len(ds.Turns) > 0 && (ds.Scope != protocol.DiffScopeTurn || ds.TurnIdx > 0)
+		canNext := len(ds.Turns) > 0 && ds.Scope == protocol.DiffScopeTurn
 
 		// Previous turn button
 		paneIconButton("diff-turn-prev-"+key, "chevron.left", "Previous turn", false).
 			Disabled(!canPrev).
 			OnClick(func() {
-				if len(ds.turns) == 0 {
+				if len(ds.Turns) == 0 {
 					return
 				}
-				if ds.scope != protocol.DiffScopeTurn {
-					ds.scope = protocol.DiffScopeTurn
-					ds.turnIdx = len(ds.turns) - 1
-				} else if ds.turnIdx > 0 {
-					ds.turnIdx--
+				if ds.Scope != protocol.DiffScopeTurn {
+					ds.Scope = protocol.DiffScopeTurn
+					ds.TurnIdx = len(ds.Turns) - 1
+				} else if ds.TurnIdx > 0 {
+					ds.TurnIdx--
 				}
-				m.loadDiffs(c, st, ds, threadID)
+				ds.Load(st, m.runCall(c, st), threadID)
 			})
 
 		// Scope & Turn dropdown button
-		picker := compactButton("diff-turn-menu-"+key, "clock.arrow.circlepath", scopeLabel, false)
+		picker := compactButton("diff-turn-menu-"+key, "clock.arrow.circlepath", ds.ScopeLabel(), false)
 		picker.Children(func() {
 			theme.Icon("chevron.down", 10, style.Palette.TextMuted)
 		})
 		picker.PopoverMenuButton(func(menu *ui.Menu) {
 			menu.Item("Uncommitted changes").
-				Checked(ds.scope == protocol.DiffScopeUncommitted).
+				Checked(ds.Scope == protocol.DiffScopeUncommitted).
 				OnClick(func() {
-					ds.scope = protocol.DiffScopeUncommitted
-					ds.turnIdx = -1
-					m.loadDiffs(c, st, ds, threadID)
+					ds.Scope = protocol.DiffScopeUncommitted
+					ds.TurnIdx = -1
+					ds.Load(st, m.runCall(c, st), threadID)
 				})
 			menu.Item("PR Preview").
-				Checked(ds.scope == protocol.DiffScopePRPreview).
+				Checked(ds.Scope == protocol.DiffScopePRPreview).
 				OnClick(func() {
-					ds.scope = protocol.DiffScopePRPreview
-					ds.turnIdx = -1
-					m.loadDiffs(c, st, ds, threadID)
+					ds.Scope = protocol.DiffScopePRPreview
+					ds.TurnIdx = -1
+					ds.Load(st, m.runCall(c, st), threadID)
 				})
-			if len(ds.turns) > 0 {
+			if len(ds.Turns) > 0 {
 				menu.Separator()
-				for i, tr := range ds.turns {
+				for i, tr := range ds.Turns {
 					idx := i
 					lbl := fmt.Sprintf("Turn #%d (+%d -%d)", tr.TurnIndex, tr.Stats.Additions, tr.Stats.Deletions)
 					menu.Item(lbl).
-						Checked(ds.scope == protocol.DiffScopeTurn && ds.turnIdx == idx).
+						Checked(ds.Scope == protocol.DiffScopeTurn && ds.TurnIdx == idx).
 						OnClick(func() {
-							ds.scope = protocol.DiffScopeTurn
-							ds.turnIdx = idx
-							m.loadDiffs(c, st, ds, threadID)
+							ds.Scope = protocol.DiffScopeTurn
+							ds.TurnIdx = idx
+							ds.Load(st, m.runCall(c, st), threadID)
 						})
 				}
 			}
@@ -1505,16 +1140,16 @@ func renderTurnPicker(c *ui.Context, m *Manager, st *state.AppState, ds *diffsPa
 		paneIconButton("diff-turn-next-"+key, "chevron.right", "Next turn", false).
 			Disabled(!canNext).
 			OnClick(func() {
-				if ds.scope != protocol.DiffScopeTurn {
+				if ds.Scope != protocol.DiffScopeTurn {
 					return
 				}
-				if ds.turnIdx+1 < len(ds.turns) {
-					ds.turnIdx++
+				if ds.TurnIdx+1 < len(ds.Turns) {
+					ds.TurnIdx++
 				} else {
-					ds.scope = protocol.DiffScopeUncommitted
-					ds.turnIdx = -1
+					ds.Scope = protocol.DiffScopeUncommitted
+					ds.TurnIdx = -1
 				}
-				m.loadDiffs(c, st, ds, threadID)
+				ds.Load(st, m.runCall(c, st), threadID)
 			})
 	})
 }
@@ -1525,13 +1160,13 @@ func renderDiffFileSidebar(ds *diffsPaneState, key string) {
 		Children(func() {
 			ui.Box().Style(style.Padding(theme.Space4, theme.Space4, 0, theme.Space4), style.Width(style.Fill), style.NoShrink(true)).Children(func() {
 				ui.Dynamic(func() {
-					_ = ds.dataRev.Get()
+					_ = ds.Rev.Get()
 					totalAdd, totalDel := 0, 0
-					for _, f := range ds.files {
+					for _, f := range ds.Files {
 						totalAdd += f.Additions
 						totalDel += f.Deletions
 					}
-					theme.SectionLabel(theme.SectionLabelSpec{Title: "Changed files", Count: fmt.Sprintf("%d", len(ds.files)), Trailing: func() {
+					theme.SectionLabel(theme.SectionLabelSpec{Title: "Changed files", Count: fmt.Sprintf("%d", len(ds.Files)), Trailing: func() {
 						diffStat(totalAdd, totalDel)
 					}})
 				})
@@ -1541,10 +1176,10 @@ func renderDiffFileSidebar(ds *diffsPaneState, key string) {
 				Style(style.Grow(1), style.Width(style.Fill), style.Padding(0, theme.Space4, theme.Space4, theme.Space4), style.Gap(1)).
 				Children(func() {
 					ui.Dynamic(func() {
-						_ = ds.dataRev.Get()
+						_ = ds.Rev.Get()
 						_ = ds.commentsRev.Get()
 						sel := ds.selectedPath.Get()
-						for _, f := range ds.files {
+						for _, f := range ds.Files {
 							file := f
 							row := theme.ListRow("df-"+key+"-"+file.Path, theme.ListRowSpec{Height: theme.RowHeightTwoLine, Selected: file.Path == sel})
 							row.OnClick(func() {
@@ -1576,13 +1211,13 @@ func renderActiveDiffSurface(m *Manager, st *state.AppState, ds *diffsPaneState,
 	ui.DynamicOn(func() activeDiffKey {
 		return activeDiffKey{
 			path:    ds.selectedPath.Get(),
-			dataRev: ds.dataRev.Get(),
+			dataRev: ds.Rev.Get(),
 		}
 	}, func(ak activeDiffKey) {
 		var activeFile *protocol.DiffFile
-		for i := range ds.files {
-			if ds.files[i].Path == ak.path {
-				activeFile = &ds.files[i]
+		for i := range ds.Files {
+			if ds.Files[i].Path == ak.path {
+				activeFile = &ds.Files[i]
 				break
 			}
 		}

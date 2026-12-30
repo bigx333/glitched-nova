@@ -74,6 +74,7 @@ type sidebarActivityState struct {
 	snoozeFor   *ui.Signal[string]
 	version     *ui.Signal[uint64]
 	pressed     *ui.Signal[bool] // See holdRowsForPress.
+	renaming    string           // The thread whose name field is in a row, see threadNameField.
 	timerCancel func()
 }
 

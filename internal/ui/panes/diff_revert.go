@@ -14,6 +14,7 @@ import (
 	"github.com/egoist/mygo/ui/editor"
 
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/changes"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
 )
@@ -21,7 +22,7 @@ import (
 // offerRevert shows Revert on the changes of a file's diff that can be taken
 // back in the file: uncommitted ones, whose lines are in the folder.
 func (m *Manager) offerRevert(ds *diffsPaneState, st *state.AppState, cur *editor.DiffState, threadID string, f protocol.DiffFile) {
-	cur.HunkActions = st != nil && ds.scope == protocol.DiffScopeUncommitted && f.Patch != "" && !f.Binary && !f.Truncated
+	cur.HunkActions = st != nil && ds.Scope == protocol.DiffScopeUncommitted && f.Patch != "" && !f.Binary && !f.Truncated
 	cur.RenderHunkActions = func(bar ui.Element, a *editor.DiffHunkActions) {
 		theme.PopoverSurface(bar, theme.Current())
 		n, gone, back := a.Index, a.Hunk.NewEnd-a.Hunk.NewStart, a.Hunk.OldEnd-a.Hunk.OldStart
@@ -60,7 +61,7 @@ func (m *Manager) askToRevert(ds *diffsPaneState, st *state.AppState, threadID s
 	if th, ok := st.FindThread(threadID); ok && th != nil && th.AtWork() {
 		body += "\n\nThe agent is still working and may be changing this file."
 	}
-	target := diffGitTargetFor(st, threadID)
+	target := changes.TargetOf(st, threadID)
 	sum := sha256.Sum256([]byte(f.Patch))
 	params := protocol.GitRevertParams{
 		HostID: target.HostID, WorktreePath: target.WorktreePath, ThreadID: threadID,
@@ -103,7 +104,7 @@ func (m *Manager) revertChange(ds *diffsPaneState, st *state.AppState, backend s
 				back := protocol.GitRevertParams{HostID: p.HostID, WorktreePath: p.WorktreePath, ThreadID: p.ThreadID, Path: p.Path, Undo: res.Undo}
 				st.PushToastAction(state.ToastSuccess, "Change reverted", body, "Undo", func() { m.revertChange(ds, st, backend, back) })
 			}
-			m.loadDiffs(nil, st, ds, p.ThreadID)
+			ds.Load(st, m.runCall(nil, st), p.ThreadID)
 		})
 	}()
 }

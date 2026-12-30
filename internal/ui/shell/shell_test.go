@@ -1931,13 +1931,13 @@ func TestSidebarErroredCaptainShowsDetailMenuRetryAndDelete(t *testing.T) {
 		t.Fatalf("expected Retry to open Broken Captain thread, got %+v", st.ActiveRoute())
 	}
 
-	// 3. Inline 1-click Delete icon button on errored Captain removes it and invokes MethodThreadDelete.
+	// 3. Inline Delete icon button on errored Captain asks, removes it and invokes MethodThreadDelete.
 	st.OpenOrFocusThread(capEmpty.ID)
 	tt.Frame()
 	if err := tt.Click("Delete Silent Captain"); err != nil {
 		t.Fatalf("click inline Delete Silent Captain button: %v", err)
 	}
-	tt.Frame()
+	confirmDelete(t, tt, st, capEmpty.ID)
 
 	var deletedSilent bool
 	for _, call := range rec.calls {
@@ -1964,7 +1964,7 @@ func TestSidebarErroredCaptainShowsDetailMenuRetryAndDelete(t *testing.T) {
 	if err := choosePopoverMenuItem(tt, "Delete"); err != nil {
 		t.Fatalf("choose Delete menu item: %v", err)
 	}
-	tt.Frame()
+	confirmDelete(t, tt, st, capErr.ID)
 
 	var deletedBroken bool
 	for _, call := range rec.calls {
@@ -2256,7 +2256,7 @@ func TestSidebarDeleteCaptainPrunesLinkedSandbox(t *testing.T) {
 	if err := choosePopoverMenuItem(tt, "Delete"); err != nil {
 		t.Fatalf("choose Delete in Captain context menu: %v", err)
 	}
-	tt.Frame()
+	confirmDelete(t, tt, st, capTh.ID)
 
 	if _, ok := st.FindThread(capTh.ID); ok {
 		t.Fatalf("expected Captain %s removed from AppState", capTh.ID)
