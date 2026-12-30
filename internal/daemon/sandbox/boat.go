@@ -463,6 +463,16 @@ func (a *BoatAdapter) Exec(ctx context.Context, creds map[string]string, id stri
 		Cwd:      strings.TrimSpace(params.Cwd),
 		Detached: params.Detached,
 	}
+	// Never in the command: Boat keeps its text in the command history, in the
+	// description of a systemd unit and in a file on the machine.
+	for k, v := range params.Env {
+		if isValidEnvKey(k) {
+			if reqBody.Env == nil {
+				reqBody.Env = make(map[string]string, len(params.Env))
+			}
+			reqBody.Env[k] = v
+		}
+	}
 	if params.TimeoutSeconds > 0 {
 		t := params.TimeoutSeconds
 		if t > boatMaxCommandTimeout {
@@ -1525,11 +1535,12 @@ type boatSandboxActionResponse struct {
 }
 
 type boatCommandRequest struct {
-	Command        string `json:"command"`
-	Cwd            string `json:"cwd,omitempty"`
-	TimeoutSeconds int    `json:"timeoutSeconds,omitempty"`
-	Detached       bool   `json:"detached,omitempty"`
-	Stream         bool   `json:"stream,omitempty"`
+	Command        string            `json:"command"`
+	Cwd            string            `json:"cwd,omitempty"`
+	Env            map[string]string `json:"env,omitempty"`
+	TimeoutSeconds int               `json:"timeoutSeconds,omitempty"`
+	Detached       bool              `json:"detached,omitempty"`
+	Stream         bool              `json:"stream,omitempty"`
 }
 
 type boatCommandUnionResponse struct {
