@@ -219,6 +219,7 @@ func (s *Server) handleIssueRPC(ctx context.Context, req protocol.Request) (any,
 			return nil, err
 		}
 		s.engine.EmitHint(ctx, protocol.TableIssueLabels, protocol.HintDelete, p.ID, protocol.HintScopes{})
+		s.engine.EmitHint(ctx, protocol.TableIssues, protocol.HintUpdate, "", protocol.HintScopes{}) // those that had it
 		return protocol.OKResult{OK: true}, nil
 	}
 	return nil, protocol.NewRPCError(protocol.ErrCodeNotFound, req.Method, false)
