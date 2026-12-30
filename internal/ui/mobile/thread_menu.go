@@ -183,11 +183,7 @@ func threadMenuRows(st *state.AppState, s *Shell, th protocol.Thread) []threadMe
 					// The menu is still on its way out.
 					was := here()
 					was.busy = false
-					st.MoveThreadToHost(run, id, h.ID, func(moved string) {
-						s.openThread(st, moved)
-						s.followPlace(st)
-						s.forgetThread(st, id) // archived
-					}, func() bool { return here() == was })
+					st.MoveThreadToHost(run, id, h.ID, func(moved string) { s.openThread(st, moved) }, func() bool { return here() == was })
 				}})
 			}
 			return pg

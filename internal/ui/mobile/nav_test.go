@@ -183,13 +183,12 @@ func TestThreadMenuLeadsBack(t *testing.T) {
 			do(st, sh, "n2", "delete")
 			advanceFrames(tt, time.Second)
 			back(tt) // of the question alone
-			if sh.ActiveThreadID != "n2" {
-				t.Fatal("back left the chat under the question")
+			if st.Modal != nil || sh.ActiveThreadID != "n2" {
+				t.Fatalf("back left the question open (%v), or the chat under it: on %q", st.Modal != nil, sh.ActiveThreadID)
 			}
-			if st.Modal == nil {
-				do(st, sh, "n2", "delete")
-				advanceFrames(tt, time.Second)
-			}
+			advanceFrames(tt, time.Second)
+			do(st, sh, "n2", "delete")
+			advanceFrames(tt, time.Second)
 			press(t, tt, "Delete")
 		},
 	} {
@@ -222,6 +221,18 @@ func TestThreadMenuLeadsBack(t *testing.T) {
 	do(st, sh, "n2", "archive")
 	if back(tt); sh.currentChatThreadID(st) != "" {
 		t.Fatalf("the Chat tab shows %q", sh.currentChatThreadID(st))
+	}
+
+	// Another client archives one on the way back.
+	sh.openTab(TabAgents)
+	tt.Frame()
+	sh.openThread(st, "n3")
+	tt.Frame()
+	sh.openThread(st, "n1")
+	tt.Frame()
+	st.UpdateThreadCopies("n3", func(th *protocol.Thread) { th.Archived = true })
+	if back(tt); sh.ActiveThreadID != "" || sh.ActiveTab != TabAgents {
+		t.Fatalf("back led to chat %q on tab %d", sh.ActiveThreadID, sh.ActiveTab)
 	}
 
 	// A moved thread leaves its old self archived.

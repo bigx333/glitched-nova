@@ -110,15 +110,22 @@ func (s *Shell) goBackOr(st *state.AppState, tab int) {
 	if tab == TabChat && s.at.thread != "" {
 		to.tab = TabInbox // the Chat tab shows the same chat
 	}
+	archived := func(id string) bool {
+		th, ok := chatThread(st, id)
+		return ok && th.Archived
+	}
 	for len(s.trail) > 0 {
 		last := s.trail[len(s.trail)-1]
 		s.trail = s.trail[:len(s.trail)-1]
 		if last.thread != "" {
 			id := st.LaunchedThread(last.thread)
-			if id == "" || state.IsPendingLaunchID(id) && st.PendingLaunch(id) == nil {
-				continue // the launch was dismissed
+			if id == "" || state.IsPendingLaunchID(id) && st.PendingLaunch(id) == nil || archived(id) {
+				continue // the launch was dismissed, or the chat put away
 			}
 			last.thread = id
+		}
+		if archived(last.last) {
+			last.last = ""
 		}
 		if last.tab == TabChat && last.root() {
 			s.LastThreadID = last.last // none for a new thread
@@ -142,23 +149,13 @@ func (s *Shell) goBackOr(st *state.AppState, tab int) {
 	s.touch()
 }
 
-// forgetThread drops a chat that went away from the way back.
+// forgetThread drops a deleted chat from the way back.
 func (s *Shell) forgetThread(st *state.AppState, id string) {
-	if id == "" {
-		return
-	}
-	s.trail = slices.DeleteFunc(s.trail, func(v visited) bool { return st.LaunchedThread(v.thread) == id })
-	for i := range s.trail {
-		if s.trail[i].last == id {
-			s.trail[i].last = ""
-		}
-	}
+	s.trail = slices.DeleteFunc(s.trail, func(v visited) bool { return id != "" && st.LaunchedThread(v.thread) == id })
 }
 
-// leaveThread leaves a chat that was archived or deleted, if it is shown, and
-// drops it from the way back.
+// leaveThread leaves a chat that was archived or deleted, if it is shown.
 func (s *Shell) leaveThread(st *state.AppState, id string, captain bool) {
-	s.forgetThread(st, id)
 	if s.LastThreadID == id {
 		s.LastThreadID = ""
 	}
