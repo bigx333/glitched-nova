@@ -19,6 +19,7 @@ type pushHub struct {
 	*projectSettingsBackend
 	status protocol.PushStatus
 	refuse string
+	away   bool // The app isn't connected to it.
 	calls  []string
 	keys   protocol.PushSetKeysParams
 	apple  protocol.PushAppleKey
@@ -27,6 +28,9 @@ type pushHub struct {
 func (h *pushHub) Call(ctx context.Context, method string, params, result any) error {
 	if !strings.HasPrefix(method, "push.") {
 		return h.projectSettingsBackend.Call(ctx, method, params, result)
+	}
+	if h.away {
+		return state.ErrBackendUnavailable
 	}
 	if p, ok := params.(protocol.PushPhoneParams); ok {
 		h.calls = append(h.calls, method+" "+p.PhoneID)
@@ -231,5 +235,36 @@ func TestAppleKeySettings(t *testing.T) {
 	frames()
 	if shows("ABC123DEFG") {
 		t.Error("the key is still there")
+	}
+}
+
+// The card asks when the app has connected, not only when it opens.
+func TestPushSettingsFollowTheConnection(t *testing.T) {
+	bk, st, _, _ := newProjectSettingsTest(t, nil)
+	hub := &pushHub{projectSettingsBackend: bk, away: true, status: protocol.PushStatus{Phones: []protocol.PushPhone{{ID: "p1", Name: "Pixel"}}}}
+	st.Backend = hub
+	pg := pages.NewPages()
+	tt := ui.NewTester(func() {
+		theme.ApplyTheme(true, theme.AccentByName(theme.DefaultAccentName))
+		pg.RenderSettings(st, "notifications")
+	}, 1024, 1600)
+	t.Cleanup(tt.Close)
+	shows := func(part string) bool {
+		tt.Frame()
+		tt.Frame()
+		return slices.ContainsFunc(tt.Texts(), func(s string) bool { return strings.Contains(s, part) })
+	}
+	if !shows("connected to the hub") || shows("Pixel") {
+		t.Fatalf("without a connection: %q", tt.Texts())
+	}
+	hub.away = false
+	st.NoteEventStreamStarted()
+	if shows("connected to the hub") || !shows("Pixel") {
+		t.Errorf("once it is connected: %q", tt.Texts())
+	}
+	hub.status.Phones[0].Name = "Fold"
+	st.NoteEventStreamStarted()
+	if !shows("Fold") {
+		t.Errorf("connected again: %q", tt.Texts())
 	}
 }

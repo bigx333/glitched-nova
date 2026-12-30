@@ -2,6 +2,7 @@ package pages
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"time"
 
@@ -20,6 +21,7 @@ type pushSettings struct {
 	status  *protocol.PushStatus // nil until it is known
 	problem string
 	busy    bool // one call at a time, as every answer replaces the status
+	again   bool // ask once more after it, as the app has connected meanwhile
 	gone    bool // the card
 	tell    func(string)
 
@@ -68,23 +70,46 @@ func (f *pushSettings) call(st *state.AppState, method string, params any, done 
 			return
 		}
 		f.busy = false
+		asks := method == protocol.MethodPushStatus
+		again := f.again
+		f.again = false
 		switch {
+		case again && asks: // This answer may be of the connection before.
+			f.load(st)
+			return
 		case err == nil:
 			f.status = &status
 			f.tell(status.KeyProblem)
 			if done != nil {
 				done()
 			}
+			if again {
+				f.load(st)
+			}
 		case strings.Contains(err.Error(), "unknown RPC method"):
 			f.fail("The hub runs an older version of Nova, which can't send notifications to phones. Update it first.")
 		default:
-			if method != protocol.MethodPushStatus {
+			if !asks {
 				f.load(st) // It may have changed the list nevertheless.
+			}
+			if _, answered := errors.AsType[*protocol.RPCError](err); again && !answered {
+				f.fail("The connection to the hub was lost meanwhile. If it didn't work, try again.")
+				break
 			}
 			f.fail(hubSays(err))
 		}
 		f.bump()
 	})
+}
+
+// connected is called for each hub, and each time that the app is connected to it.
+func (f *pushSettings) connected(st *state.AppState, another bool) {
+	if another { // No answer of the last one comes any more, and what was typed was for that.
+		f.busy, f.again, f.status = false, false, nil
+		f.close()
+	}
+	f.again = f.busy
+	f.load(st)
 }
 
 func (f *pushSettings) load(st *state.AppState) {
@@ -143,10 +168,11 @@ func (f *pushSettings) remove(st *state.AppState, phone protocol.PushPhone) {
 func renderPushCard(st *state.AppState, q func() string, pal *ui.Memo[theme.Palette]) {
 	f := newPushSettings()
 	f.tell = ui.Current().Announce
-	ui.Watch(func() uint64 {
+	type connection struct{ hub, stream uint64 }
+	ui.Watch(func() connection {
 		st.Track(state.DomainConnection)
-		return st.HubEpoch()
-	}, func(uint64, uint64) { f.load(st) })
+		return connection{st.HubEpoch(), st.EventStreamSeq}
+	}, func(now, before connection) { f.connected(st, now.hub != before.hub) })
 	ui.OnCleanup(func() {
 		f.close()
 		f.gone = true

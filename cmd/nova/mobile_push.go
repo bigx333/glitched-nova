@@ -31,11 +31,14 @@ const (
 // pushCall calls a hub.
 type pushCall func(ctx context.Context, method string, params, result any) error
 
-// pushLink is one connection to the hub in use.
+// pushLink is one connection to the hub in use. There is one also before the
+// app has connected, so that nothing calls that hub by another way.
 type pushLink struct {
 	hub  string
-	call pushCall
+	call pushCall // nil while the app isn't connected
 }
+
+func (l *pushLink) up() bool { return l != nil && l.call != nil }
 
 // phonePush has the hubs send this phone's notifications, so that they come
 // also while the app is closed. Of a hub that sends, the app shows none by
@@ -114,6 +117,9 @@ func newPhonePush(id string, hubs map[string]pushHub) *phonePush {
 func (p *phonePush) serve(n *phoneNotifier, m *MobileHubManager, b *clientBackend) {
 	n.push, m.push = p, p
 	p.allowed, p.dial = n.allowed, m.dialForPush
+	if hub, err := m.store.Active(); err == nil {
+		p.want.link = &pushLink{hub: hub.ID}
+	}
 	p.problem = func(why string) {
 		n.dispatch(func() {
 			if n.st.PhonePushProblem != why {
@@ -238,13 +244,13 @@ func (p *phonePush) settle(ctx context.Context) {
 	}
 	if !want.on {
 		p.done = pushWant{}
-		p.leaveAll(ctx, want.link)
+		p.leaveAll(ctx)
 		return
 	}
 	if !want.may {
 		return
 	}
-	if want.link != nil && want != p.done {
+	if want.link.up() && want != p.done {
 		err := p.within(ctx, func(ctx context.Context) error { return p.join(ctx, want) })
 		phone, here := errors.AsType[phoneError](err)
 		switch {
@@ -253,6 +259,8 @@ func (p *phonePush) settle(ctx context.Context) {
 			p.problem("")
 		case here:
 			p.problem(phone.Error())
+		case errors.Is(err, client.ErrNotConnected):
+			return // The next connection asks, for all hubs.
 		default:
 			time.AfterFunc(p.pause, func() { p.change(func(*pushWant) {}) })
 		}
@@ -269,10 +277,17 @@ func (p *phonePush) within(ctx context.Context, fn func(context.Context) error) 
 	return fn(ctx)
 }
 
-// callSaved calls a saved hub.
-func (p *phonePush) callSaved(ctx context.Context, hub string, link *pushLink, fn func(ctx context.Context, call pushCall) error) error {
+// callSaved calls a saved hub: the one in use only by the app's connection, or not
+// at all while that is down. Which one that is may have changed since settle began.
+func (p *phonePush) callSaved(ctx context.Context, hub string, fn func(ctx context.Context, call pushCall) error) error {
+	p.mu.Lock()
+	link := p.want.link
+	p.mu.Unlock()
 	return p.within(ctx, func(ctx context.Context) error {
 		if link != nil && link.hub == hub {
+			if !link.up() {
+				return client.ErrNotConnected
+			}
 			return fn(ctx, link.call)
 		}
 		call, done, err := p.dial(hub)
@@ -286,10 +301,13 @@ func (p *phonePush) callSaved(ctx context.Context, hub string, link *pushLink, f
 
 // leaveAll has no hub send any more. One that doesn't answer is asked again at the
 // next change, also after the app was started again.
-func (p *phonePush) leaveAll(ctx context.Context, link *pushLink) {
+func (p *phonePush) leaveAll(ctx context.Context) {
 	for hub := range maps.Clone(p.hubs) {
-		if err := p.callSaved(ctx, hub, link, func(ctx context.Context, call pushCall) error { return p.leave(ctx, hub, call) }); err != nil && !errors.Is(err, client.ErrHubNotFound) {
-			log.Printf("nova mobile: a hub still sends notifications: %v", err)
+		err := p.callSaved(ctx, hub, func(ctx context.Context, call pushCall) error { return p.leave(ctx, hub, call) })
+		if err != nil && !errors.Is(err, client.ErrHubNotFound) {
+			if !errors.Is(err, client.ErrNotConnected) {
+				log.Printf("nova mobile: a hub still sends notifications: %v", err)
+			}
 			continue
 		}
 		p.dropHub(hub)
@@ -372,7 +390,7 @@ func (p *phonePush) renew(ctx context.Context, want pushWant) {
 		if h.Project != p.firebase.ProjectID || h.Address == hashOf(p.address) {
 			continue
 		}
-		if err := p.callSaved(ctx, hub, want.link, func(ctx context.Context, call pushCall) error { return p.enroll(ctx, hub, call) }); err != nil {
+		if err := p.callSaved(ctx, hub, func(ctx context.Context, call pushCall) error { return p.enroll(ctx, hub, call) }); err != nil && !errors.Is(err, client.ErrNotConnected) {
 			log.Printf("nova mobile: a hub has an old address of this phone: %v", err)
 		}
 	}

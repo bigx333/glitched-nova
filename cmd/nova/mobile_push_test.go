@@ -7,9 +7,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
+	"os"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -404,6 +407,133 @@ func TestPhoneLeavesAllHubs(t *testing.T) {
 
 	p.ui.run(func() { p.n.set(false) })
 	within(t, "neither knows it", func() bool { return len(phonesOf(t, a))+len(phonesOf(t, b)) == 0 })
+}
+
+// While the app isn't connected it doesn't ask the hub, and it does once it is.
+func TestPushFollowsTheConnection(t *testing.T) {
+	hub, google := startPushHub(t)
+	if err := dialDaemon(t, hub, hostOf(hub)).Call(t.Context(), protocol.MethodPushSetKeys, google.Keys(), nil); err != nil {
+		t.Fatal(err)
+	}
+	proxy := newDroppableProxy(t, hostOf(hub))
+	id := proxy.ln.Addr().String()
+	var logged logText
+	log.SetOutput(&logged)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	p := newPushedPhone(t, map[string]*server.Server{id: hub}, id)
+	within(t, "the hub sends", func() bool { return p.n.push.sends(id) })
+
+	proxy.down.Store(true)
+	proxy.drop()
+	within(t, "the connection is lost", func() bool {
+		p.n.push.mu.Lock()
+		defer p.n.push.mu.Unlock()
+		return p.n.push.want.link.downTo(id)
+	})
+	p.address.Store(new("address 2"))
+	p.n.push.change(func(w *pushWant) { w.token++ })
+	p.ui.run(p.n.resume)
+	time.Sleep(300 * time.Millisecond) // It would ask again every 50.
+	if text := logged.String(); strings.Contains(text, "the hub's notifications") || strings.Contains(text, "an old address") {
+		t.Errorf("without a connection the app asks: %s", text)
+	}
+	if !p.n.push.sends(id) {
+		t.Error("the hub may still send, but the app shows them too")
+	}
+	proxy.down.Store(false)
+	if err := p.becomeActive(t); err != nil {
+		t.Fatal(err)
+	}
+	within(t, "the hub has the new address", func() bool {
+		phones, err := hub.Store().PushPhones(t.Context())
+		return err == nil && len(phones) == 1 && phones[0].Token == "address 2"
+	})
+}
+
+// Nor does it reach the hub in use by another way while it can't connect to it,
+// and a call that comes just as the connection is lost isn't repeated by itself.
+func TestPushWaitsForTheHubInUse(t *testing.T) {
+	hub := startMockDaemon(t)
+	proxy := newDroppableProxy(t, hostOf(hub))
+	proxy.down.Store(true)
+	id := proxy.ln.Addr().String()
+	app := newPhoneApp(t, func(*http.Request) {}, map[string]*server.Server{id: hub}, id)
+	push := newPhonePush("phone-1", nil)
+	push.serve(&phoneNotifier{}, app.MobileHubManager, app.backend)
+	if !push.want.link.downTo(id) {
+		t.Errorf("before the start the link is %+v", push.want.link)
+	}
+	app.push = push
+	if err := app.start(t); err == nil {
+		t.Fatal("connected to a hub that is down")
+	}
+	if link := app.push.want.link; !link.downTo(id) {
+		t.Errorf("after a failed start the link is %+v", link)
+	}
+	// So from the start of an attempt on, as this one ends before it connects.
+	if _, err := app.store.Save(client.HubProfile{ID: "no token", Kind: client.HubKindRemote, Address: "http://127.0.0.1:1"}, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.SwitchHub(t.Context(), "no token"); err == nil || !app.push.want.link.downTo("no token") {
+		t.Errorf("without a token: %v, and the link is %+v", err, app.push.want.link)
+	}
+
+	p := newTestPush(nil, new("one"))
+	p.pause = time.Millisecond
+	p.dial = func(hub string) (pushCall, func(), error) {
+		t.Errorf("the app calls %q by another way", hub)
+		return nil, nil, errors.New("no")
+	}
+	p.hubs["a"] = pushHub{Project: "p", Address: "?", Sends: true}
+	p.firebase = &protocol.PushFirebase{ProjectID: "p"}
+	p.step(t, func(w *pushWant) { *w = pushWant{link: &pushLink{hub: "a"}, on: true, may: true, token: 1} })
+	p.step(t, func(w *pushWant) { w.on = false })
+	// The user changes to another hub while the phone gets its address.
+	p.hubs = map[string]pushHub{"c": {Project: "p", Address: "?", Sends: true}}
+	register := p.register
+	p.register = func(ctx context.Context) (string, error) {
+		p.change(func(w *pushWant) { w.link = &pushLink{hub: "c"} })
+		return register(ctx)
+	}
+	p.step(t, func(w *pushWant) { *w = pushWant{link: &pushLink{hub: "a"}, on: true, may: true, token: 2} })
+	p.register = register
+	select {
+	case <-p.wake:
+	default:
+		t.Fatal("the phone didn't ask for its address")
+	}
+	calls := 0
+	p.hubs = map[string]pushHub{"b": {Project: "p", Address: "?", Sends: true}} // with an old address
+	lost := func(context.Context, string, any, any) error { calls++; return client.ErrNotConnected }
+	p.step(t, func(w *pushWant) { *w = pushWant{link: &pushLink{"b", lost}, on: true, may: true, token: 2} })
+	select {
+	case <-p.wake:
+		t.Error("it asks again before the next connection")
+	case <-time.After(100 * time.Millisecond):
+	}
+	if calls != 1 {
+		t.Errorf("%d calls", calls)
+	}
+}
+
+// downTo reports whether hub is the one in use and the app isn't connected to it.
+func (l *pushLink) downTo(hub string) bool { return l != nil && l.hub == hub && !l.up() }
+
+type logText struct {
+	mu sync.Mutex
+	strings.Builder
+}
+
+func (l *logText) Write(b []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.Builder.Write(b)
+}
+
+func (l *logText) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.Builder.String()
 }
 
 // The permission is asked for in one place only, which the user's answer ends.
