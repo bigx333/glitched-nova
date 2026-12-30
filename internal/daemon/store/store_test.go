@@ -2335,7 +2335,7 @@ func TestOldWaitingErrorsAreReplaced(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := s.SaveDeletedMachine(ctx, protocol.DeletedMachine{HostID: "gone", Name: "sbx-1", DeletedAt: time.Now()}); err != nil {
+	if _, err := s.KeepDeletedMachine(ctx, protocol.DeletedMachine{HostID: "gone", Name: "sbx-1", DeletedAt: time.Now()}, nil, false); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `ALTER TABLE waiting_messages DROP COLUMN sends`}, {SQL: `ALTER TABLE waiting_messages DROP COLUMN send_failed`}, {SQL: `DROP TABLE github_issue_sync`}, {SQL: `DROP TABLE github_issue_links`}, {SQL: `DROP TABLE github_comment_links`}, {SQL: `DELETE FROM schema_migrations WHERE version >= 29`}}); err != nil {

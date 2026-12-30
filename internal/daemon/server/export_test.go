@@ -145,6 +145,17 @@ func (s *Server) RememberRemoteThread(threadID, hostID string) {
 	s.rememberRemoteThread(threadID, hostID)
 }
 
+// RemoteThreadHost is the machine that calls about a thread go to.
+func (s *Server) RemoteThreadHost(threadID string) string {
+	s.remoteIndexMu.RLock()
+	defer s.remoteIndexMu.RUnlock()
+	return s.remoteThreads[threadID]
+}
+
+func (s *Server) DropEmptyDeletedMachine(ctx context.Context, hostID string) {
+	s.dropEmptyDeletedMachine(ctx, hostID)
+}
+
 // ForgetThreadOf removes what the hub has of a thread on a machine.
 func (s *Server) ForgetThreadOf(ctx context.Context, hostID, id string) error {
 	return s.forgetThreadOf(ctx, hostID, id)
@@ -218,3 +229,22 @@ func (s *Server) DisownSandboxes() {
 
 // NoteSandboxGone records that the provider of a sandbox no longer has it.
 func (s *Server) NoteSandboxGone(ctx context.Context, h protocol.Host) { s.noteSandboxGone(ctx, h) }
+
+// DropSandbox removes a sandbox after its provider deleted it.
+func (s *Server) DropSandbox(ctx context.Context, h protocol.Host) error {
+	return s.dropSandboxKeepingChats(ctx, h)
+}
+
+// DeletedName is the name of the deleted machine that calls to hostID are
+// refused for, or "".
+func (s *Server) DeletedName(hostID string) string { return s.Deleted(hostID).Name }
+
+func (s *Server) Deleted(hostID string) protocol.DeletedMachine {
+	m, _ := s.deletedMachine(hostID)
+	return m
+}
+
+// ForgetKept is a request to forget m that waited for another one.
+func (s *Server) ForgetKept(ctx context.Context, m protocol.DeletedMachine) error {
+	return s.whileKept(m, func() error { return s.forgetKept(ctx, m) })
+}

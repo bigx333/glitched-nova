@@ -25,7 +25,7 @@ func TestIssueMovesOneAtATime(t *testing.T) {
 	if s.MoveIssue("i", "done") {
 		t.Error("a second move did not wait")
 	}
-	if !s.IssueMoving("i") {
+	if !s.IssueChanging("i", IssueStateField) {
 		t.Error("not said to be moving")
 	}
 	(<-answers)()

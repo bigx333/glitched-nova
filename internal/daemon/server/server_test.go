@@ -555,6 +555,41 @@ func TestServer_PTYTerminalConnEchoAndResize(t *testing.T) {
 	}
 }
 
+// Apps read the issues again when a label is deleted. With the label still in
+// an issue, the next change of its labels would be refused.
+func TestDeletedLabelIsNewsOfIssues(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	srv := startTestServer(t, provider.NewMockAdapter(provider.MockTurnScript{}))
+	cli := newConnectedClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
+	var label protocol.IssueLabel
+	if err := cli.Call(ctx, protocol.MethodIssueLabelUpsert, protocol.IssueLabel{Name: "bug"}, &label); err != nil {
+		t.Fatal(err)
+	}
+	iss, err := cli.IssueCreate(ctx, protocol.IssueCreateParams{Title: "One", LabelIDs: []string{label.ID}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hints, err := cli.SubscribeEvents(ctx, protocol.SubscribeEventsParams{Tables: []string{protocol.TableIssues}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hints.Cancel()
+	if err := cli.Call(ctx, protocol.MethodIssueLabelDelete, protocol.IDParams{ID: label.ID}, nil); err != nil {
+		t.Fatal(err)
+	}
+	wait, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	var ev protocol.RealtimeEvent
+	if ok, err := hints.NextContext(wait, &ev); err != nil || !ok || ev.Hint == nil || ev.Hint.Table != protocol.TableIssues || ev.Hint.Op != protocol.HintUpdate {
+		t.Fatalf("got %v %+v, %v", ok, ev, err)
+	}
+	got, err := cli.IssueList(ctx, protocol.IssueListParams{})
+	if err != nil || len(got.Issues) != 1 || len(got.Issues[0].LabelIDs) != 0 || !got.Issues[0].UpdatedAt.After(iss.UpdatedAt) {
+		t.Errorf("after it: %+v, %v", got, err)
+	}
+}
+
 func TestServer_FeaturesDomainsAttachmentsMCPAndCDC(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

@@ -55,7 +55,7 @@ func renderMachinesPage(st *state.AppState, s *Shell, _ string) {
 					renderMachinesSection(st, s)
 					renderSandboxesSection(st, s)
 					ui.Column().Style(style.Width(style.Fill), style.NoShrink(true)).Children(func() {
-						s.sharedSettings(st, func(p *pages.Pages) { p.RenderPhoneHubSettings(st, s.settingsKit()) })
+						perHub(s, pages.NewPages).RenderPhoneHubSettings(st, s.settingsKit())
 					})
 				})
 		})
@@ -63,15 +63,17 @@ func renderMachinesPage(st *state.AppState, s *Shell, _ string) {
 
 func fetchMobileMachines(st *state.AppState, s *Shell) {
 	var sbProvRes protocol.SandboxProvidersResult
-	runBackend(st, func(ctx context.Context) error {
-		return st.Backend.Call(ctx, protocol.MethodSandboxProviders, nil, &sbProvRes)
+	runOnHub(st, func(ctx context.Context, hub state.Backend) error {
+		return hub.Call(ctx, protocol.MethodSandboxProviders, nil, &sbProvRes)
 	}, func(err error) {
 		if err == nil && len(sbProvRes.Providers) > 0 {
 			st.SandboxProviders = sbProvRes.Providers
 		}
+		epoch := st.HubEpoch()
 		st.LoadMachines(false, func() {
-			s.MachinesLoading = false
-			s.MachinesFetched = true
+			if st.HubEpoch() == epoch {
+				s.MachinesLoading, s.MachinesFetched = false, true
+			}
 		})
 	})
 }
@@ -431,16 +433,12 @@ func toggleSandboxState(st *state.AppState, s *Shell, sb protocol.SandboxInstanc
 	}
 	s.SandboxBusy[sb.ID] = true
 	s.touch()
-	epoch := st.HubEpoch()
 	action := state.SandboxAction{Sandbox: sb, Start: start}
-	runBackendWithTimeout(st, action.Timeout(), func(ctx context.Context) error {
-		return action.Run(ctx, st.Backend)
+	runOnHubWithTimeout(st, action.Timeout(), func(ctx context.Context, hub state.Backend) error {
+		return action.RunCall(ctx, hub.Call)
 	}, func(err error) {
 		s.SandboxBusy[sb.ID] = false
 		s.touch()
-		if st.HubEpoch() != epoch {
-			return
-		}
 		if err != nil {
 			st.PushToast(state.ToastError, "Sandbox action failed", err.Error())
 			return
@@ -942,8 +940,8 @@ func createMobileSandbox(st *state.AppState, s *Shell) {
 		RepoURL:    strings.TrimSpace(s.NewSandboxRepoURL),
 	}
 	var res protocol.SandboxCreateResult
-	runBackendWithTimeout(st, state.SandboxProvisionTimeout, func(ctx context.Context) error {
-		return st.Backend.Call(ctx, protocol.MethodSandboxCreate, params, &res)
+	runOnHubWithTimeout(st, state.SandboxProvisionTimeout, func(ctx context.Context, hub state.Backend) error {
+		return hub.Call(ctx, protocol.MethodSandboxCreate, params, &res)
 	}, func(err error) {
 		s.NewSandboxBusy = false
 		if err != nil {

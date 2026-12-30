@@ -78,11 +78,11 @@ func automationPhone(t *testing.T) (*automationHub, *state.AppState, *Shell, *ui
 func TestPhoneAutomationsList(t *testing.T) {
 	_, st, sh, tt := automationPhone(t)
 	wantTexts(t, tt, "Daily PR Digest", "0 9 * * 1-5 · Nova", "Last run failed 2h ago · next in 3h", "Dependency Audit", "Never run · paused")
-	sh.automations.StatusFilter.Set(2)
+	perHub(sh, newAutomationsUI).StatusFilter.Set(2)
 	advanceFrames(tt, 100*time.Millisecond)
 	wantTexts(t, tt, "0 10 * * 1 · Site")
 	wantNoTexts(t, tt, "0 9 * * 1-5 · Nova")
-	sh.automations.Search.Set("zebra")
+	perHub(sh, newAutomationsUI).Search.Set("zebra")
 	advanceFrames(tt, 100*time.Millisecond)
 	press(t, tt, "Show all automations")
 	wantTexts(t, tt, "0 9 * * 1-5 · Nova")
@@ -120,7 +120,7 @@ func TestPhoneAutomationAndItsRuns(t *testing.T) {
 	if st.Automations[0].Enabled {
 		t.Fatal("on, though the hub refused")
 	}
-	sh.automations.FetchRuns(st, "a1", true)
+	perHub(sh, newAutomationsUI).FetchRuns(st, "a1", true)
 	tt.Frame()
 	wantTexts(t, tt, "Couldn't load the runs. the hub says no")
 	hub.fail = nil
@@ -137,7 +137,7 @@ func TestPhoneAutomationAndItsRuns(t *testing.T) {
 
 func TestPhoneAutomationForm(t *testing.T) {
 	hub, st, sh, tt := automationPhone(t)
-	as := sh.automations
+	as := perHub(sh, newAutomationsUI)
 	press(t, tt, "New automation")
 	as.DraftName.Set("Nightly")
 	tt.Frame()
@@ -194,7 +194,7 @@ func TestPhoneAutomationForm(t *testing.T) {
 // What was half written for one hub is neither shown on nor sent to the next.
 func TestPhoneAutomationsOnAnotherHub(t *testing.T) {
 	hub, st, sh, tt := automationPhone(t)
-	as := sh.automations
+	as := perHub(sh, newAutomationsUI)
 	press(t, tt, "New automation")
 	as.DraftName.Set("Nightly")
 	as.DraftPrompt.Set("Only for the first hub")
@@ -204,6 +204,7 @@ func TestPhoneAutomationsOnAnotherHub(t *testing.T) {
 	st.Automations = []protocol.Automation{}
 	st.Touch(state.DomainData)
 	advanceFrames(tt, time.Second)
+	as = perHub(sh, newAutomationsUI)
 	if as.form.Peek() || as.Search.Peek() != "" {
 		t.Fatalf("the form is open: %v, the search is %q", as.form.Peek(), as.Search.Peek())
 	}
@@ -222,7 +223,7 @@ func TestPhoneAutomationsFit(t *testing.T) {
 	for _, w := range []float32{320, 390, 430} {
 		tt.Resize(w, 844)
 		for id, buttons := range map[string][]string{"": {"Clear search", "New automation", "Paused"}, "a1": {"Run now", "Edit", "Refresh runs", "Cancel run"}} {
-			sh.automations.Search.Set("d")
+			perHub(sh, newAutomationsUI).Search.Set("d")
 			sh.openPage(automationsPage, id)
 			advanceFrames(tt, 200*time.Millisecond)
 			for _, text := range tt.Texts() {
