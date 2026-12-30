@@ -113,7 +113,7 @@ func issueSheet(st *state.AppState, is *issuesUI, open *ui.Signal[bool], title s
 			sheetInset().Children(func() {
 				ui.Dynamic(func() {
 					_ = st.Track(state.DomainData)
-					if iss := st.FindIssue(is.open.Get()); iss != nil {
+					if iss := st.IssueByRef(is.open.Get()); iss != nil {
 						Group(func() { rows(iss) }).Disabled(st.IssueChanging(iss.ID, field))
 					}
 				})
