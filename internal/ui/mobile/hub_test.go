@@ -42,6 +42,7 @@ func TestPagesKeepNothingOfAnotherHub(t *testing.T) {
 			}
 
 			st.ResetForHubSwitch()
+			st.ActiveHub.ID = "next" // drafts are kept for the one it was
 			st.Toasts = nil
 			st.Touch(state.DomainConnection, state.DomainData, state.DomainThreads, state.DomainToasts)
 			sh.hubPairSheetSig.Set(false) // it is about another hub

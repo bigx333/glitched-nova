@@ -73,6 +73,17 @@ func (f *InFlight) Run(st *AppState, key string, call func(ctx context.Context) 
 	})
 }
 
+// RunOnHub is Run for a change that goes to the hub on screen. What comes back
+// after a switch to another one is dropped.
+func (f *InFlight) RunOnHub(st *AppState, key string, call func(ctx context.Context, hub Backend) error, done func(err error)) {
+	hub, epoch := st.PinHub(), st.HubEpoch()
+	f.Run(st, key, func(ctx context.Context) error { return call(ctx, hub) }, func(err error) {
+		if epoch == st.HubEpoch() {
+			done(err)
+		}
+	})
+}
+
 // WithNewest puts what was just made in front of a list, once: the hub may
 // have told of it before it answered.
 func WithNewest[T any](list []T, made T, id func(T) string) []T {
