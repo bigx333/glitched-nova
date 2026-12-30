@@ -116,9 +116,15 @@ func TestToastLeavesTheDialogAlone(t *testing.T) {
 	still("before", "a")
 	at := refuse(t, st, tt)
 	still("as the toast came", "b")
-	tt.ClickAt(ui.Point{X: float32(at.Min.X + 60), Y: float32(at.Max.Y - 8)})
-	tt.Frame()
-	still("after a press on the toast", "c")
+	title, _ := tt.Find("Captain not started")
+	for _, p := range []ui.Point{
+		{X: float32(at.Min.X + 60), Y: float32(at.Max.Y - 4)}, // its edge
+		{X: title.X + 5, Y: title.Y + title.H/2},              // its text
+	} {
+		tt.ClickAt(p)
+		tt.Frame()
+		still("after a press on the toast", "c")
+	}
 	if len(st.Toasts) == 0 {
 		t.Fatal("a press on the toast closed it")
 	}
@@ -189,6 +195,79 @@ func TestToastsGoWithTheirView(t *testing.T) {
 		settleToast(tt)
 		if tt.HasText("Still here") {
 			t.Fatal("the toast stayed without its view")
+		}
+	}
+}
+
+// With a dialog open, Tab goes round in it and never to a toast, whichever of
+// them came first. Without one, a toast's buttons are in Tab's way.
+func TestTabStaysInTheDialogUnderAToast(t *testing.T) {
+	// tabbed returns the names of what Tab, or Shift+Tab, stops at.
+	tabbed := func(tt *ui.Tester, mods ui.Modifiers) map[string]bool {
+		names := map[string]bool{}
+		for range 60 {
+			tt.Key(mods, ui.KeyTab)
+			tt.Frame()
+			for _, a := range tt.AccessAll() {
+				if a.Focused {
+					names[a.Name] = true
+				}
+			}
+		}
+		return names
+	}
+	for name, open := range toastDialogs {
+		for _, toastFirst := range []bool{true, false} {
+			st, tt := toastTester(t, true, 1440, 900)
+			acted := 0
+			push := func() {
+				st.PushStickyToastAction(state.ToastError, "Captain not started", "", "Try again", func() { acted++ })
+				settleToast(tt)
+			}
+			if toastFirst {
+				push()
+			}
+			open(st)
+			settleToast(tt)
+			if !toastFirst {
+				push()
+			}
+			for _, mods := range []ui.Modifiers{0, ui.Shift} {
+				got := tabbed(tt, mods)
+				if len(got) == 0 || got["Try again"] || got["Dismiss"] {
+					t.Errorf("%s, toast first %t: Tab stops at %v", name, toastFirst, got)
+				}
+			}
+			if acted != 0 {
+				t.Errorf("%s: Tab ran the toast's action", name)
+			}
+			for range 2 { // the first can close the tooltip of what has the focus
+				tt.Key(0, ui.KeyEscape)
+				settleToast(tt)
+			}
+			for _, mods := range []ui.Modifiers{0, ui.Shift} {
+				if got := tabbed(tt, mods); !got["Try again"] || !got["Dismiss"] {
+					t.Errorf("%s, toast first %t: with the dialog closed, Tab stops only at %v", name, toastFirst, got)
+				}
+			}
+			if name != "new captain" {
+				continue
+			}
+			// The action still takes a press, without the focus.
+			open(st)
+			settleToast(tt)
+			if err := tt.Click("Captain name"); err != nil {
+				t.Fatal(err)
+			}
+			if err := tt.Click("Try again"); err != nil {
+				t.Fatal(err)
+			}
+			settleToast(tt)
+			tt.Type("x")
+			tt.Frame()
+			if acted != 1 || tt.HasText("Try again") || !st.ShowNewCaptainModal || tt.TextInputState().Text != "x" {
+				t.Errorf("a press on the action: ran %d times, dialog open %t, the field has %q", acted, st.ShowNewCaptainModal, tt.TextInputState().Text)
+			}
 		}
 	}
 }
