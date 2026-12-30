@@ -55,6 +55,7 @@ type CrewCompletionSummary struct {
 type AgentNotificationParams struct {
 	// Set only by the engine. Read and consume the durable batch under the target lock.
 	subagentWake   bool
+	CommandID      string                  `json:"-"` // Delivered once under this ID, if any.
 	TargetThreadID string                  `json:"targetThreadId"`
 	FromThreadID   string                  `json:"fromThreadId,omitempty"`
 	FromTitle      string                  `json:"fromTitle,omitempty"`
@@ -98,6 +99,19 @@ type agentNotificationInput struct {
 // queues the recipient without polluting the timeline with raw
 // `[agent report from ...]` user bubbles.
 func (e *Engine) DeliverAgentNotification(ctx context.Context, params AgentNotificationParams) (AgentNotificationResult, error) {
+	if id := params.CommandID; id != "" {
+		defer e.commandLocks.Lock(id)()
+		target := strings.TrimSpace(params.TargetThreadID)
+		if rec, err := e.receiptOf(ctx, id, target, protocol.MethodThreadNotify); err != nil || rec != nil {
+			return AgentNotificationResult{}, err
+		}
+		params.CommandID = ""
+		res, err := e.DeliverAgentNotification(ctx, params)
+		if err == nil {
+			err = e.RecordCommand(context.WithoutCancel(ctx), id, protocol.MethodThreadNotify, target)
+		}
+		return res, err
+	}
 	targetID := strings.TrimSpace(params.TargetThreadID)
 	if targetID == "" {
 		return AgentNotificationResult{}, fmt.Errorf("%w: targetThreadId is required", store.ErrInvalidInput)

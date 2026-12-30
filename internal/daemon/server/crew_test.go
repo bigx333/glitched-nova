@@ -496,6 +496,18 @@ func TestCrewVMLimit(t *testing.T) {
 	f.spawn(t, extra)
 	_, err = agent.MessageSend(t.Context(), protocol.MessageSendParams{ThreadID: sleeper.ID, Text: "wake up"})
 	wantRefusal(t, "waking a third VM", err, protocol.ErrCodeRateLimited)
+	late := protocol.ThreadNotifyParams{ThreadID: sleeper.ID, FromThreadID: f.captain.ID, Summary: "wake up later"}
+	_, err = agent.ThreadNotify(t.Context(), late)
+	wantRefusal(t, "a message to a third VM", err, protocol.ErrCodeRateLimited)
+	// One that was kept before the others took the places.
+	if err := f.hub.Store().AddWaitingMessage(t.Context(), store.WaitingMessage{HostID: sleeper.HostID, Agent: &store.AgentMessage{ThreadNotifyParams: late},
+		Params: protocol.MessageSendParams{ThreadID: sleeper.ID, CommandID: "late"}, Shown: protocol.QueuedMessage{ID: "late", ThreadID: sleeper.ID}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.app.Call(t.Context(), protocol.MethodMessageQueueNow, protocol.MessageQueueItemParams{ThreadID: sleeper.ID, ItemID: "late"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	f.waitTold(t, "not delivered", "may run 2", "wake up later")
 	if _, err := f.app.MessageSend(t.Context(), protocol.MessageSendParams{ThreadID: sleeper.ID, Text: "wake up"}); err != nil {
 		t.Errorf("the user's own message: %v", err)
 	}

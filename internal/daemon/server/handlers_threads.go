@@ -2361,13 +2361,19 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 					return nil, err
 				}
 				defer awake()
+				own := agentThreadFromContext(ctx)
+				if own == "" { // Nobody to check again later, or to tell.
+					return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodThreadNotify, p)
+				}
+				p.FromThreadID = own
 			}
-			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodThreadNotify, p)
+			return s.notifyOrKeep(ctx, hostID, req.CommandID, p)
 		}
 		if own := agentThreadFromContext(ctx); own != "" {
 			p.FromThreadID = own
 		}
 		res, err := s.engine.DeliverAgentNotification(ctx, orchestrator.AgentNotificationParams{
+			CommandID:      req.CommandID,
 			TargetThreadID: p.ThreadID,
 			FromThreadID:   p.FromThreadID,
 			FromTitle:      p.FromTitle,

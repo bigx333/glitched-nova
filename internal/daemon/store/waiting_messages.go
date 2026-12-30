@@ -16,21 +16,37 @@ type WaitingMessage struct {
 	Params protocol.MessageSendParams // CommandID is the ID of the message, too.
 	Shown  protocol.QueuedMessage     // Error says why it could not be delivered.
 	Sends  int                        // since the user last asked for it
+	Agent  *AgentMessage              // set if an agent sent it; Params then has only the IDs
 }
+
+// AgentMessage is what an agent tells a thread. If it can't be delivered, the
+// sender is told and it waits no longer.
+type AgentMessage struct {
+	protocol.ThreadNotifyParams
+	Notice bool `json:"notice,omitempty"` // Nova's own, which nobody is told about
+}
+
+type waitingParams struct {
+	protocol.MessageSendParams
+	Agent *AgentMessage `json:"agent,omitempty"`
+}
+
+const ofUser = `json_extract(params_json, '$.agent') IS NULL`
 
 // retryWaiting has the messages for a machine wait again. If a send failed, all
 // of its thread stay until the user asks for threadID, which resets the count.
 func retryWaiting(hostID, threadID string) sqlite.Statement {
 	return sqlite.Statement{
 		SQL: `UPDATE waiting_messages SET error = '', send_failed = 0, sends = CASE thread_id WHEN ?1 THEN 0 ELSE sends END
-			WHERE host_id = ?2 AND (send_failed = 0 OR thread_id = ?1)`,
+			WHERE host_id = ?2 AND (send_failed = 0 OR thread_id = ?1) AND (error = '' OR ` + ofUser + `)`,
 		Args: []any{threadID, hostID},
 	}
 }
 
 // AddWaitingMessage keeps m, unless it is kept already, and retries its thread.
+// An agent's message doesn't retry what the machine refused of the user.
 func (s *Store) AddWaitingMessage(ctx context.Context, m WaitingMessage) error {
-	params, err := json.Marshal(m.Params)
+	params, err := json.Marshal(waitingParams{m.Params, m.Agent})
 	if err != nil {
 		return err
 	}
@@ -38,10 +54,14 @@ func (s *Store) AddWaitingMessage(ctx context.Context, m WaitingMessage) error {
 	if err != nil {
 		return err
 	}
+	retried := m.Params.ThreadID
+	if m.Agent != nil {
+		retried = ""
+	}
 	_, err = s.WriteTx(ctx, []sqlite.Statement{
 		{SQL: `INSERT OR IGNORE INTO waiting_messages (id, thread_id, host_id, params_json, shown_json) VALUES (?, ?, ?, ?, ?)`,
 			Args: []any{m.Params.CommandID, m.Params.ThreadID, m.HostID, string(params), string(shown)}},
-		retryWaiting(m.HostID, m.Params.ThreadID),
+		retryWaiting(m.HostID, retried),
 	})
 	return err
 }
@@ -78,9 +98,11 @@ func (s *Store) waitingMessages(ctx context.Context, where string, args ...any) 
 	out := make([]WaitingMessage, 0, len(rows.Values))
 	for _, r := range rows.Values {
 		m := WaitingMessage{HostID: asString(r[1]), Sends: asInt(r[5])}
-		if err := json.Unmarshal([]byte(asString(r[2])), &m.Params); err != nil {
+		var p waitingParams
+		if err := json.Unmarshal([]byte(asString(r[2])), &p); err != nil {
 			return nil, err
 		}
+		m.Params, m.Agent = p.MessageSendParams, p.Agent
 		if err := json.Unmarshal([]byte(asString(r[3])), &m.Shown); err != nil {
 			return nil, err
 		}
@@ -90,9 +112,21 @@ func (s *Store) waitingMessages(ctx context.Context, where string, args ...any) 
 	return out, nil
 }
 
-// WaitingMessageHosts returns the machines with messages that haven't failed.
+// FailedAgentMessages returns those for a machine whose senders have to be told.
+func (s *Store) FailedAgentMessages(ctx context.Context, hostID string) ([]WaitingMessage, error) {
+	return s.waitingMessages(ctx, `host_id = ? AND error <> '' AND NOT (`+ofUser+`) ORDER BY seq`, hostID)
+}
+
+// FailAgentMessage notes why an agent's message could not be delivered.
+func (s *Store) FailAgentMessage(ctx context.Context, id, reason string) error {
+	_, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE waiting_messages SET error = ? WHERE id = ?`, Args: []any{reason, id}}})
+	return err
+}
+
+// WaitingMessageHosts returns the machines with messages that haven't failed, or
+// whose senders have to be told.
 func (s *Store) WaitingMessageHosts(ctx context.Context) ([]string, error) {
-	return s.waitingIDs(ctx, `SELECT DISTINCT host_id FROM waiting_messages WHERE error = ''`)
+	return s.waitingIDs(ctx, `SELECT DISTINCT host_id FROM waiting_messages WHERE error = '' OR NOT (`+ofUser+`)`)
 }
 
 func (s *Store) waitingIDs(ctx context.Context, query string, args ...any) ([]string, error) {
@@ -107,12 +141,12 @@ func (s *Store) waitingIDs(ctx context.Context, query string, args ...any) ([]st
 	return out, nil
 }
 
-// FailWaitingMessages notes why the messages for a machine, or those of the
+// FailWaitingMessages notes why the messages for a machine, or the user's to the
 // thread whose send failed, could not be delivered. It returns the threads.
 func (s *Store) FailWaitingMessages(ctx context.Context, hostID, threadID, reason string) ([]string, error) {
 	return s.updateWaiting(ctx, hostID, true, sqlite.Statement{
 		SQL: `UPDATE waiting_messages SET error = ?1, send_failed = ?2 <> ''
-			WHERE host_id = ?3 AND send_failed = 0 AND ?2 IN ('', thread_id)`,
+			WHERE host_id = ?3 AND send_failed = 0 AND (?2 = '' OR ?2 = thread_id AND ` + ofUser + `)`,
 		Args: []any{reason, threadID, hostID},
 	})
 }

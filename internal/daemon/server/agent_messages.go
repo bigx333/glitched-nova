@@ -1,0 +1,178 @@
+package server
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"log/slog"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+
+	"glitched-nova/internal/daemon/orchestrator"
+	"glitched-nova/internal/daemon/store"
+	"glitched-nova/internal/protocol"
+)
+
+// What an agent tells a thread on a sandbox that sleeps waits with the user's
+// messages. Its sender may be asleep itself by the time it is delivered. So one
+// that can't be doesn't stay for the user to look at: the sender is told.
+
+var errMayNoLonger = errors.New("The sender may no longer write to this thread.")
+
+// notifyOrKeep sends an agent's message to a thread on hostID, or keeps it if
+// that is a sandbox that sleeps or can't be reached.
+func (s *Server) notifyOrKeep(ctx context.Context, hostID, commandID string, p protocol.ThreadNotifyParams) (any, error) {
+	m := store.WaitingMessage{HostID: hostID, Agent: &store.AgentMessage{ThreadNotifyParams: p},
+		Params: protocol.MessageSendParams{ThreadID: p.ThreadID, CommandID: cmp.Or(commandID, "agt_"+uuid.NewString())}}
+	if h, err := s.hosts.GetHost(ctx, protocol.HostGetParams{ID: hostID}); err != nil {
+		return nil, err
+	} else if h.Kind != protocol.HostKindSandbox {
+		return s.sendAgentMessage(ctx, &m)
+	}
+	if s.hasWaiting(ctx, p.ThreadID) {
+		return s.keepAgentMessage(ctx, m)
+	}
+	sendCtx, cancel := context.WithTimeout(ctx, waitingAnswerTimeout)
+	defer cancel()
+	err := s.prepareAwakeHost(sendCtx, hostID)
+	if err == nil {
+		_, err = s.hosts.Connect(sendCtx, hostID)
+	}
+	if err != nil {
+		var refused *protocol.RPCError
+		if errors.As(err, &refused) || ctx.Err() != nil {
+			return nil, err
+		}
+		if reason, temporary := whyNotReached(err); !temporary {
+			return nil, refuse(protocol.ErrCodePrecondition, "%s The message was not sent.", reason)
+		}
+		return s.keepAgentMessage(ctx, m)
+	}
+	res, err := s.sendAgentMessage(sendCtx, &m)
+	if s.unreachable(ctx, err) {
+		return s.keepAgentMessage(ctx, m) // Its ID keeps the machine from taking it twice.
+	}
+	if err == nil {
+		_ = s.retryWaiting(ctx, hostID, "")
+	}
+	return res, err
+}
+
+func (s *Server) sendAgentMessage(ctx context.Context, m *store.WaitingMessage) (any, error) {
+	return s.hosts.ProxyCommand(ctx, m.HostID, protocol.MethodThreadNotify, m.Params.CommandID, m.Agent.ThreadNotifyParams)
+}
+
+// keepAgentMessage keeps m, unless the same one from the same sender waits.
+func (s *Server) keepAgentMessage(ctx context.Context, m store.WaitingMessage) (res protocol.ThreadNotifyResult, err error) {
+	ctx = context.WithoutCancel(ctx)
+	m.Shown = protocol.QueuedMessage{ID: m.Params.CommandID, ThreadID: m.Params.ThreadID, Mode: protocol.QueuedMessageModeWaiting, CreatedAt: time.Now().UTC(),
+		Text: "From " + cmp.Or(m.Agent.FromTitle, m.Agent.FromThreadID, "an agent") + ": " + m.Agent.Summary}
+	unlock, err := s.engine.LockThread(ctx, m.Params.ThreadID)
+	if err != nil {
+		return res, err
+	}
+	waiting, err := s.store.WaitingMessages(ctx, m.Params.ThreadID)
+	if i := slices.IndexFunc(waiting, func(w store.WaitingMessage) bool { return w.Agent != nil && *w.Agent == *m.Agent }); i >= 0 {
+		m = waiting[i]
+	} else if err == nil {
+		err = s.store.AddWaitingMessage(ctx, m)
+	}
+	unlock()
+	if err != nil {
+		return res, err
+	}
+	s.waiting.mu.Lock()
+	s.waiting.wakes[m.HostID] = 0
+	s.waiting.mu.Unlock()
+	_ = s.retryWaiting(ctx, m.HostID, "")
+	res.Item = protocol.TurnItem{ID: m.Shown.ID, ThreadID: m.Shown.ThreadID, Kind: protocol.TurnItemKindNotification, CreatedAt: m.Shown.CreatedAt,
+		Title: "Kept until " + s.machineName(ctx, m.HostID) + " is awake. Don't send it again: you are told if it can't be delivered."}
+	res.Result.Queued = &m.Shown
+	return res, nil
+}
+
+// placeForWaiting holds a place for the machine of an agent's message, which
+// the limit on crew VMs applies to, until done is called.
+func (s *Server) placeForWaiting(ctx context.Context, m *store.WaitingMessage) (done func(), limited bool, err error) {
+	if m.Agent == nil || m.Agent.Notice {
+		return func() {}, false, nil
+	}
+	var refused *protocol.RPCError
+	if done, err = s.wakeCrewVM(ctx, m.HostID); !errors.As(err, &refused) {
+		return done, false, err
+	}
+	s.waiting.mu.Lock()
+	s.waiting.wakes[m.HostID]-- // That was no try.
+	s.waiting.mu.Unlock()
+	return nil, true, s.failSend(ctx, m, refused.Message)
+}
+
+// sendKeptAgentMessage sends m if its sender still may.
+func (s *Server) sendKeptAgentMessage(ctx context.Context, m *store.WaitingMessage) error {
+	if !m.Agent.Notice && !s.mayStillSend(ctx, m.Agent.FromThreadID, m.Params.ThreadID) {
+		return errMayNoLonger
+	}
+	_, err := s.sendAgentMessage(ctx, m)
+	return err
+}
+
+func (s *Server) mayStillSend(ctx context.Context, from, to string) bool {
+	if from == "" {
+		return true // The user's own tools. Agents have a thread.
+	}
+	if own, err := s.store.GetThread(ctx, from); err == nil && !s.isRemoteHost(own.HostID) {
+		return s.mayReport(withAgentThread(withRPCScope(ctx, protocol.ScopeAgent), from), to) == nil
+	}
+	captainID := from // As in answerSandbox: only a Captain on record, and its crew.
+	if link, err := s.store.CrewLink(ctx, from); err == nil && !link.Leaving {
+		captainID = link.CaptainID
+	} else if _, err := s.store.RemoteCaptain(ctx, from); err != nil {
+		return false
+	}
+	link, err := s.store.CrewLink(ctx, to)
+	return err == nil && link.CaptainID == captainID && !link.Leaving
+}
+
+// tellSenders tells the senders of the messages to hostID that failed. Each is
+// kept until then, so that a restart loses none.
+func (s *Server) tellSenders(ctx context.Context, hostID string) {
+	failed, err := s.store.FailedAgentMessages(ctx, hostID)
+	if err != nil {
+		slog.Error("messages waiting for a machine", "host", hostID, "err", err)
+	}
+	for _, m := range failed {
+		s.tellSender(ctx, m, m.Shown.Error)
+		if ctx.Err() != nil {
+			return
+		}
+		_ = s.store.DeleteWaitingMessage(ctx, m.Params.CommandID)
+		s.waitingChanged(ctx, hostID, m.Params.ThreadID)
+	}
+}
+
+// tellSender tells the agent that sent m why it isn't delivered.
+func (s *Server) tellSender(ctx context.Context, m store.WaitingMessage, reason string) {
+	if m.Agent == nil || m.Agent.Notice || m.Agent.FromThreadID == "" {
+		return
+	}
+	title := m.Params.ThreadID
+	if th, ok, _ := s.store.GetRemoteThreadReplica(ctx, title); ok {
+		title = cmp.Or(th.Title, title)
+	}
+	id, p := "notice:"+m.Params.CommandID, protocol.ThreadNotifyParams{ThreadID: m.Agent.FromThreadID, FromTitle: "Nova", State: "failed", Delivery: "auto",
+		Summary: "Your message to " + title + " was not delivered. " + strings.TrimSuffix(reason, whenOnline) + " Nova doesn't try again. The message was: " + m.Agent.Summary}
+	var err error
+	if hostID := s.resolveThreadHost(ctx, p.ThreadID); hostID != "" {
+		_, err = s.keepAgentMessage(ctx, store.WaitingMessage{HostID: hostID, Agent: &store.AgentMessage{ThreadNotifyParams: p, Notice: true},
+			Params: protocol.MessageSendParams{ThreadID: p.ThreadID, CommandID: id}})
+	} else {
+		_, err = s.engine.DeliverAgentNotification(ctx, orchestrator.AgentNotificationParams{CommandID: id, TargetThreadID: p.ThreadID,
+			FromTitle: p.FromTitle, State: p.State, Summary: p.Summary, Delivery: p.Delivery})
+	}
+	if err != nil {
+		slog.Warn("tell the sender of a message", "thread", p.ThreadID, "err", err)
+	}
+}

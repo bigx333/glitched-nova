@@ -176,23 +176,37 @@ func (s *Server) deliverWaiting(hostID string) {
 // deliverWaitingTo ends when no message is left to try, or with an error of the
 // store. The messages wait on then.
 func (s *Server) deliverWaitingTo(ctx context.Context, hostID string) error {
+	defer s.tellSenders(ctx, hostID)
 	defer s.waitingSent(hostID)
 	for {
 		m, err := s.nextTry(ctx, hostID)
 		if m == nil {
 			return err
 		}
+		done, limited, err := s.placeForWaiting(ctx, m)
+		if err != nil {
+			return err
+		} else if limited {
+			continue
+		}
 		sent, cause := false, s.wakeForWaiting(ctx, hostID)
 		if cause == nil {
-			if sent, err = s.takeWaiting(ctx, m); err != nil {
-				return err
-			} else if !sent {
+			if sent, err = s.takeWaiting(ctx, m); err != nil || !sent {
+				done()
+				if err != nil {
+					return err
+				}
 				continue // The user cancelled it meanwhile.
 			}
 			sendCtx, cancel := context.WithTimeout(ctx, waitingDeliverTimeout)
-			_, cause = s.sendToHost(sendCtx, hostID, m.Params)
+			if m.Agent != nil {
+				cause = s.sendKeptAgentMessage(sendCtx, m)
+			} else {
+				_, cause = s.sendToHost(sendCtx, hostID, m.Params)
+			}
 			cancel()
 		}
+		done()
 		if ctx.Err() != nil {
 			return nil // The hub stops. It goes on after the restart.
 		}
@@ -207,6 +221,7 @@ func (s *Server) deliverWaitingTo(ctx context.Context, hostID string) error {
 		if err != nil {
 			return err
 		}
+		s.tellSenders(ctx, hostID)
 		select {
 		case <-ctx.Done():
 		case <-news:
@@ -227,7 +242,7 @@ func (s *Server) nextTry(ctx context.Context, hostID string) (*store.WaitingMess
 		case m == nil:
 			return nil, err
 		case m.Sends >= tries:
-			err = s.failWaiting(ctx, hostID, m.Params.ThreadID, notAnswered)
+			err = s.failSend(ctx, m, notAnswered)
 		case w.wakes[hostID] >= tries+len(w.news[hostID]): // One more if it came online during the last.
 			w.wakes[hostID] = tries - 1 // From now on, one for each connection.
 			err = s.failWaiting(ctx, hostID, "", notReached+whenOnline)
@@ -250,9 +265,8 @@ func (s *Server) waitingFailed(ctx context.Context, m *store.WaitingMessage, sen
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	delete(w.sending, m.HostID)
-	tries, threadID := w.wakes[m.HostID], ""
+	tries := w.wakes[m.HostID]
 	if sent {
-		threadID = m.Params.ThreadID
 		if m, err = s.store.WaitingMessage(ctx, m.Params.CommandID); m == nil {
 			return 0, nil, err // The user cancelled it.
 		}
@@ -261,11 +275,11 @@ func (s *Server) waitingFailed(ctx context.Context, m *store.WaitingMessage, sen
 	slog.Warn("messages waiting for a machine", "host", m.HostID, "sent", sent, "tries", tries, "temporary", temporary, "err", withoutURLSecrets(cause.Error()))
 	switch {
 	case tries == 0: // The user asked for it meanwhile.
+	case !temporary && sent:
+		err = s.failSend(ctx, m, reason)
 	case !temporary:
-		if !sent {
-			w.wakes[m.HostID] = len(w.pauses) // as in nextTry
-		}
-		err = s.failWaiting(ctx, m.HostID, threadID, reason)
+		w.wakes[m.HostID] = len(w.pauses) // as in nextTry
+		err = s.failWaiting(ctx, m.HostID, "", reason)
 	case tries <= len(w.pauses):
 		pause, news = w.pauses[tries-1], w.news[m.HostID]
 	}
@@ -282,6 +296,9 @@ const (
 // its machine not be reached, and whether that may pass.
 func (s *Server) whyNotDelivered(ctx context.Context, err error, sent bool) (reason string, temporary bool) {
 	var refused *protocol.RPCError
+	if errors.Is(err, errMayNoLonger) {
+		return err.Error(), false
+	}
 	if sent {
 		if s.unreachable(ctx, err) || errors.As(err, &refused) && refused.Retryable {
 			return notAnswered, true
@@ -364,6 +381,14 @@ func (s *Server) waitingSent(hostID string) {
 	delete(s.waiting.sending, hostID)
 }
 
+// failSend is failWaiting for a send. An agent's message fails alone.
+func (s *Server) failSend(ctx context.Context, m *store.WaitingMessage, reason string) error {
+	if m.Agent != nil {
+		return s.store.FailAgentMessage(ctx, m.Params.CommandID, reason)
+	}
+	return s.failWaiting(ctx, m.HostID, m.Params.ThreadID, reason)
+}
+
 // failWaiting notes why the messages for a machine could not be delivered. They
 // stay until retryWaiting, or the user discards them. With a threadID, sending
 // to that thread failed.
@@ -425,6 +450,9 @@ func (s *Server) handleWaitingMessageRPC(ctx context.Context, req protocol.Reque
 	if req.Method == protocol.MethodMessageQueueCancel {
 		if sending {
 			return nil, true, refuse(protocol.ErrCodeConflict, "This message is being delivered now.")
+		}
+		if err == nil {
+			s.tellSender(ctx, m, "The user cancelled it.")
 		}
 		s.waitingChanged(ctx, m.HostID, p.ThreadID)
 		return protocol.OKResult{OK: true}, true, err
