@@ -20,6 +20,7 @@ type restRig struct {
 	mock  *provider.MockAdapter
 	th    protocol.Thread
 	later atomic.Int64 // How far the engine's clock is ahead.
+	ended atomic.Int64 // How many turns are over, with the queue looked at.
 }
 
 // newRestRig has a thread whose agent has ended a turn.
@@ -31,11 +32,12 @@ func newRestRig(t *testing.T) *restRig {
 	if err != nil {
 		t.Fatal(err)
 	}
+	eng.afterRunFinish = func() { r.ended.Add(1) }
 	eng.StartEffectWorkers(context.Background())
 	t.Cleanup(func() { _ = eng.Shutdown(context.Background()) })
 	r.eng = eng
 	r.th = compactThreadAfterATurn(t, eng, r.st)
-	r.settled()
+	r.settled(1)
 	return r
 }
 
@@ -45,15 +47,21 @@ func (r *restRig) session() *activeSession {
 	return r.eng.sessions[r.th.ID]
 }
 
-func (r *restRig) settled() {
+// settled waits until runs turns are over and the engine has looked in the
+// queue after each. It does that a moment after the agent is idle, and would
+// send a message that a test queues before.
+func (r *restRig) settled(runs int) {
 	r.Helper()
-	waitUntil(r.T, 5*time.Second, func() bool { as := r.session(); return as != nil && as.idleFor(time.Now().Add(48*time.Hour)) > 0 }, "the turn isn't over")
+	waitUntil(r.T, 5*time.Second, func() bool {
+		as := r.session()
+		return r.ended.Load() >= int64(runs) && as != nil && as.idleFor(time.Now().Add(48*time.Hour)) > 0
+	}, "the turn isn't over")
 }
 
 func (r *restRig) say(text string, mode protocol.PermissionMode, runs int) {
 	r.Helper()
 	runMockTurn(r.T, r.eng, r.st, protocol.MessageSendParams{ThreadID: r.th.ID, Text: text, PermissionMode: mode}, runs)
-	r.settled()
+	r.settled(runs)
 }
 
 // look lets the time pass and has idle agents looked at; it reports whether

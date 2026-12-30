@@ -12,6 +12,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/pulls"
 	"glitched-nova/internal/ui/shell"
 	"glitched-nova/internal/ui/state"
 )
@@ -83,7 +84,7 @@ func TestWhatTheHubRefusesGoesBack(t *testing.T) {
 		"issue label off": {func() { toggleIssueLabel(st, "i", "a") }, func() bool { return slices.Equal(st.Issues[0].LabelIDs, []string{"a"}) }},
 		"issue label on":  {func() { toggleIssueLabel(st, "i", "b") }, func() bool { return slices.Equal(st.Issues[0].LabelIDs, []string{"a"}) }},
 		"skill":           {func() { toggleSkill(st, "sk") }, func() bool { return st.Skills[0].Enabled }},
-		"viewed file":     {func() { togglePullFileViewed(st, &ps, "pr", "a.go") }, func() bool { return !ps.DiffFiles["pr"][0].Viewed }},
+		"viewed file":     {func() { ps.ToggleViewed(st, "pr", "a.go") }, func() bool { return !ps.DiffFiles["pr"][0].Viewed }},
 		"order of states": {func() { swapIssueStates(st, 0, 1) }, func() bool { return st.IssueStates[0].ID == "x" }},
 	} {
 		st.Toasts = nil
@@ -276,16 +277,16 @@ func TestSomethingNewIsForAChosenProject(t *testing.T) {
 	if pull.RepoPath != "/two" || pull.BaseBranch != "trunk" {
 		t.Fatalf("the pull request is from %q onto %q", pull.RepoPath, pull.BaseBranch)
 	}
-	pg.Pulls.chooseNewPullProject(st, "one")
+	pg.Pulls.ChooseNewProject(st, "one")
 	if got := pg.Pulls.NewBase.Peek(); got != "main" {
 		t.Fatalf("base %q", got)
 	}
 	pg.Pulls.NewBase.Set("release")
-	pg.Pulls.chooseNewPullProject(st, "two")
+	pg.Pulls.ChooseNewProject(st, "two")
 	if got := pg.Pulls.NewBase.Peek(); got != "release" {
 		t.Fatalf("what was typed became %q", got)
 	}
-	if noPullsFrom(st, st.Projects[2]) == "" {
+	if pulls.NoPullsFrom(st, st.Projects[2]) == "" {
 		t.Fatal("a project on another machine can be chosen")
 	}
 }
@@ -418,7 +419,7 @@ func TestDiffThatCannotBeRefreshedSaysSo(t *testing.T) {
 	st := state.NewAppState(&hookBackend{})
 	ps := newPullsPageState()
 	ps.DiffFiles["pr"] = []protocol.PullDiffFile{{Path: "a.go"}}
-	fetchPullDiff(st, &ps, protocol.PullRequest{ID: "pr", Number: 1}, true)
+	ps.FetchDiff(st, protocol.PullRequest{ID: "pr", Number: 1}, true)
 	if len(ps.DiffFiles["pr"]) != 1 || lastToast(st).Title != "The diff was not refreshed" {
 		t.Fatalf("files %+v, toast %+v", ps.DiffFiles, lastToast(st))
 	}

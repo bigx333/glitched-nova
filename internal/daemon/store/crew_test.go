@@ -39,7 +39,7 @@ func TestCrewReportsAreStoredOnce(t *testing.T) {
 	if got := ids(); len(got) != 2 || got[0] != "vm/1" {
 		t.Fatalf("undelivered = %v, want both, oldest first", got)
 	}
-	if err := s.MarkCrewReportsDelivered(ctx, []string{"vm/1"}); err != nil {
+	if err := s.MarkCrewReportsDelivered(ctx, "thr_captain", []string{"vm/1"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.ReceiveCrewReports(ctx, []CrewReport{first}); err != nil {

@@ -69,9 +69,9 @@ func TestEngine_AutoDeliveryToWaitingIdleThreadStartsTrackedTurn(t *testing.T) {
 	waitUntil(t, 3*time.Second, completedRuns(2), "second turn did not settle")
 
 	markWaiting()
-	nres, err := eng.sendNotificationWake(ctx, th.ID, "Crew completed: review", "auto")
+	nres, err := eng.sendWithoutUserMessage(ctx, th.ID, "Crew completed: review", nil, "auto", queuedMessageModeNotification)
 	if err != nil {
-		t.Fatalf("sendNotificationWake: %v", err)
+		t.Fatalf("sendWithoutUserMessage: %v", err)
 	}
 	if nres.Run == nil || nres.Queued != nil {
 		t.Fatalf("notification to a waiting idle thread must start a tracked run, got run=%v queued=%v", nres.Run, nres.Queued)
