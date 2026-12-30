@@ -39,7 +39,7 @@ func renderNewPull(st *state.AppState, s *Shell, ps *pullsUI) {
 						var out []issueChoice
 						for _, pr := range st.Projects {
 							if can(pr) {
-								out = append(out, issueChoice{id: pr.ID, name: nonEmpty(pr.Name, pr.RootPath)})
+								out = append(out, issueChoice{id: pr.ID, name: st.ProjectLabel(pr)})
 							}
 						}
 						return out

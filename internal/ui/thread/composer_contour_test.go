@@ -56,7 +56,7 @@ func testComposerContour(t *testing.T, width float32, running bool, draft string
 	room := composerContour(box, 2)
 
 	action := "Send"
-	if running {
+	if running && draft == "" {
 		action = "Stop"
 	}
 	btn, ok := tt.AccessByRole(ui.RoleButton, action)

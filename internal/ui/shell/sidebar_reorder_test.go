@@ -302,3 +302,32 @@ func TestSidebarDragInActivityKeepsTheRestOfTheProject(t *testing.T) {
 		t.Fatalf("order = %v, want busy, b, a first", got)
 	}
 }
+
+// The order can name threads that the app doesn't know now, as of a machine that
+// is off. They and the other groups keep their places.
+func TestSidebarDragKeepsThreadsThatAreNotKnown(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		grouping     state.ThreadGrouping
+		drag, target string
+		order, want  []string
+	}{
+		{"project", state.GroupProjects, "Bravo task", "Alpha task", []string{"?", "a", "??", "b", "c"}, []string{"?", "b", "a", "??", "c"}},
+		{"second project", state.GroupProjects, "Delta task", "Charlie task", []string{"a", "?", "b", "c", "??", "d"}, []string{"a", "?", "b", "d", "c", "??"}},
+		{"folder", state.GroupFolders, "Bravo task", "Alpha task", []string{"?", "a", "b"}, []string{"?", "b", "a"}},
+		{"into a folder", state.GroupFolders, "Delta task", "Charlie task", []string{"d", "?", "c", "??"}, []string{"?", "d", "c", "??"}},
+		{"flat", state.GroupFlat, "Delta task", "Alpha task", []string{"?", "a", "b", "c", "d"}, []string{"?", "d", "a", "b", "c"}},
+		{"Captains", state.GroupFlat, "Docs Captain", "Release Captain", []string{"?", "cap-1", "cap-2"}, []string{"?", "cap-2", "cap-1"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st, be, tt := newReorderTester(t, state.SidebarHybrid, tc.grouping)
+			st.Preferences.SidebarThreadOrder = tc.order
+			st.Touch(state.DomainThreads, state.DomainSidebar)
+			tt.Frame()
+			dragRow(t, tt, tc.drag, tc.target, state.DropBefore)
+			if order, n := be.lastSaved(); n != 1 || !slices.Equal(order, tc.want) {
+				t.Errorf("saved %d times, last %v, want %v", n, order, tc.want)
+			}
+		})
+	}
+}

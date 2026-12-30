@@ -8,6 +8,7 @@ import (
 	"github.com/google/uuid"
 
 	"glitched-nova/internal/daemon/provider"
+	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
 )
 
@@ -81,6 +82,15 @@ func (e *Engine) refuseAgentRequest(ctx context.Context, as *activeSession, req 
 	})
 }
 
+// closeUnanswered closes a question whose turn has ended or takes no answer. If
+// that is because the daemon ends, the user can still answer it.
+func (e *Engine) closeUnanswered(ctx context.Context, id string) error {
+	if e.closed.Load() {
+		return e.store.DismissRuntimeRequestAs(ctx, id, store.AnswerLost)
+	}
+	return e.store.DismissRuntimeRequest(ctx, id)
+}
+
 // closeAgentRequest closes a question that the agent no longer waits for, and
 // lets the thread go back to work if no other is open.
 func (e *Engine) closeAgentRequest(ctx context.Context, as *activeSession, name string, req protocol.RuntimeRequest, now time.Time) {
@@ -102,7 +112,7 @@ func (e *Engine) closeAgentRequest(ctx context.Context, as *activeSession, name 
 	if err != nil || current.Status != protocol.RequestStatusPending {
 		return // answered
 	}
-	_ = e.store.DismissRuntimeRequest(ctx, req.ID)
+	_ = e.closeUnanswered(ctx, req.ID)
 	open, err := e.store.ListRuntimeRequests(ctx, protocol.RequestListParams{ThreadID: as.threadID, Status: protocol.RequestStatusPending})
 	if err == nil && len(open) == 0 && runID != "" {
 		_ = e.store.UpdateThreadRuntimeStateIfRun(ctx, as.threadID, runID, protocol.ThreadStatusWorking, runID, false)

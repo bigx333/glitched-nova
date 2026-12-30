@@ -179,8 +179,12 @@ func (s *AppState) AnswerDone(err error, takeBack func()) {
 	}
 }
 
-// TellAnswerLost shows that an answer didn't reach the hub.
-func (s *AppState) TellAnswerLost() { s.PushToast(ToastError, AnswerLostTitle, AnswerLostBody) }
+// TellAnswerLost shows that an answer didn't reach the hub. It replaces the
+// notice of an earlier try that still shows.
+func (s *AppState) TellAnswerLost() {
+	s.Toasts = slices.DeleteFunc(s.Toasts, func(t Toast) bool { return t.Title == AnswerLostTitle })
+	s.PushToast(ToastError, AnswerLostTitle, AnswerLostBody)
+}
 
 // Back returns a value to what it was, unless it has changed again since it
 // was tried.

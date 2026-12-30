@@ -76,6 +76,25 @@ func TestStreamedTextIsStoredInOrder(t *testing.T) {
 	}
 }
 
+// A session that ended just before the daemon stops still stores its run's end.
+func TestShutdownWaitsForARunThatIsEnding(t *testing.T) {
+	ctx, eng, as, _, runID := startUnackedSteerThread(t)
+	holdTextWrite(t, eng, as, func() {
+		eng.sessionsMu.Lock()
+		delete(eng.sessions, as.threadID) // As its pump does before that.
+		eng.sessionsMu.Unlock()
+		_ = as.session.Close()
+		<-as.pumpDone
+	}, func() {
+		if err := eng.Shutdown(ctx); err != nil {
+			t.Error(err)
+		}
+		if run, err := eng.store.GetRun(ctx, runID); err != nil || run.CompletedAt == nil {
+			t.Errorf("Shutdown left the run %s, %v", run.Status, err)
+		}
+	})
+}
+
 // A fork made while the reply is being stored gets all of it.
 func TestForkHasTheWholeReply(t *testing.T) {
 	for _, tc := range []struct {

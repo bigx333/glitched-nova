@@ -393,6 +393,9 @@ func (p *Pages) renderExploreSkillsTab(st *state.AppState, es *explorePageState,
 									activeScope := nonEmpty(a.Scope, "project")
 									for _, sc := range []string{"project", "global", "drive"} {
 										s := sc
+										if !state.OffersSkillScope(a, s) {
+											continue
+										}
 										m.Item(state.SkillScopeLabel(s)).Radio(strings.EqualFold(activeScope, s)).OnClick(func() {
 											st.SetSkillScope(skID, s)
 										})
