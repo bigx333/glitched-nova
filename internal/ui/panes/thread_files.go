@@ -90,6 +90,20 @@ func readFile(st *state.AppState, threadID, hostID, root, path string) func(cont
 	}
 }
 
+// ReadAttachment returns a function that reads a file sent with a message. It
+// is used as ListFolder is.
+func ReadAttachment(st *state.AppState, threadID, id, name string) func(context.Context) (ThreadFile, error) {
+	hostID, root := ThreadFolder(st, threadID)
+	read := newPaneFileReader(st, threadID, state.PaneTab{Kind: state.PaneAttachment, Title: name, ResourceID: id}, hostID, root)
+	return func(ctx context.Context) (ThreadFile, error) {
+		res := read(ctx)
+		if errors.Is(res.err, protocol.ErrAttachmentUnavailable) {
+			return ThreadFile{}, errors.New(attachmentGone)
+		}
+		return ThreadFile{FileContent: res.fc}, res.err
+	}
+}
+
 // WrittenFile is how writing a file went.
 type WrittenFile struct {
 	Path   string
@@ -168,6 +182,9 @@ func CreateFile(st *state.AppState, threadID, hostID, rootPath, content string, 
 // IsMissing says that a file or folder couldn't be read as it isn't there.
 func IsMissing(err error) bool { return isNotFoundErr(err) }
 
+// LeftBehindText says that a file is open where its thread has moved away from.
+const LeftBehindText = "This thread has moved. This file is still in its old folder."
+
 // IsFolderMissing says that not even the folder of the thread is there.
 func IsFolderMissing(err error) bool {
 	return isNotFoundErr(err) && strings.Contains(err.Error(), "workspace fs: resolve root")
@@ -175,6 +192,14 @@ func IsFolderMissing(err error) bool {
 
 // FileErrText says in the user's words why a file or folder can't be read.
 func FileErrText(err error) string { return fileErrText(err) }
+
+// OpenFileErrText is FileErrText for a file that was read before from its folder.
+func OpenFileErrText(err error) string {
+	if IsFolderMissing(err) {
+		return "The folder that this file was in isn't there any more."
+	}
+	return fileErrText(err)
+}
 
 // FileIcon is the icon of a file or folder.
 func FileIcon(path string, isDir bool) string { return fileIconName(path, isDir) }

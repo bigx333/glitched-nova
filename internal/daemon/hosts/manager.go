@@ -41,7 +41,7 @@ var (
 	// than the pinned host identity; credentials are withheld to prevent token leakage.
 	ErrHostIdentityMismatch = errors.New("hosts: remote host identity mismatch")
 	// ErrTLSDowngrade indicates an https/wss-pinned host attempted to connect over plaintext http/ws.
-	ErrTLSDowngrade = errors.New("hosts: refusing TLS downgrade to plaintext HTTP/WS")
+	ErrTLSDowngrade = client.ErrHubTLSDowngrade
 	// ErrLocalHost indicates an operation requires a remote host rather than the local daemon.
 	ErrLocalHost = errors.New("hosts: target is the local host")
 	// ErrHostDisabled indicates a remote host is disabled and cannot be connected.
@@ -1588,10 +1588,10 @@ func (m *Manager) PairRedeem(ctx context.Context, address, code, name string) (p
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 
-	cli := clientWithRedirectGuard(m.httpClient, tlsRequired)
+	cli := client.StayOnHub(m.httpClient)
 	resp, err := cli.Do(httpReq)
 	if err != nil {
-		return protocol.Host{}, "", fmt.Errorf("hosts: pair redeem request: %w", err)
+		return protocol.Host{}, "", fmt.Errorf("hosts: pair redeem request: %w", client.HubRequestError(err))
 	}
 	defer resp.Body.Close()
 
@@ -1617,16 +1617,7 @@ func (m *Manager) PairRedeem(ctx context.Context, address, code, name string) (p
 	hostID := firstNonEmpty(redeemRes.HostID, health.HostID, "host_"+uuid.NewString())
 	displayName := firstNonEmpty(strings.TrimSpace(name), strings.TrimSpace(redeemRes.Name), hostID)
 
-	if redeemRes.HTTPURL != "" {
-		resolvedHTTP, resolvedWS, rerr := resolveAddressEndpoints(redeemRes.HTTPURL, tlsRequired)
-		if rerr == nil {
-			httpURL = resolvedHTTP
-			wsURL = firstNonEmpty(strings.TrimSpace(redeemRes.WSURL), resolvedWS)
-		}
-	} else if strings.TrimSpace(redeemRes.WSURL) != "" {
-		wsURL = strings.TrimSpace(redeemRes.WSURL)
-	}
-
+	// The token goes to the address that was paired, whatever the reply names.
 	now := time.Now().UTC()
 	h := protocol.Host{
 		ID:              hostID,
@@ -2368,12 +2359,12 @@ func probeHealthzWithHeaders(ctx context.Context, httpClient *http.Client, baseU
 		}
 	}
 
-	cli := clientWithRedirectGuard(httpClient, tlsRequired)
+	cli := client.StayOnHub(httpClient)
 	start := time.Now()
 	resp, err := cli.Do(req)
 	latencyMs := time.Since(start).Milliseconds()
 	if err != nil {
-		return protocol.HealthStatus{}, latencyMs, err
+		return protocol.HealthStatus{}, latencyMs, client.HubRequestError(err)
 	}
 	defer resp.Body.Close()
 
@@ -2387,30 +2378,6 @@ func probeHealthzWithHeaders(ctx context.Context, httpClient *http.Client, baseU
 		return protocol.HealthStatus{}, latencyMs, fmt.Errorf("decode /healthz: %w", err)
 	}
 	return status, latencyMs, nil
-}
-
-func clientWithRedirectGuard(base *http.Client, tlsRequired bool) *http.Client {
-	if base == nil {
-		base = &http.Client{Timeout: 15 * time.Second}
-	}
-	cp := *base
-	origCheck := base.CheckRedirect
-	cp.CheckRedirect = func(req *http.Request, via []*http.Request) error {
-		if tlsRequired && !strings.EqualFold(req.URL.Scheme, "https") {
-			return ErrTLSDowngrade
-		}
-		if len(via) > 0 && strings.EqualFold(via[0].URL.Scheme, "https") && !strings.EqualFold(req.URL.Scheme, "https") {
-			return ErrTLSDowngrade
-		}
-		if origCheck != nil {
-			return origCheck(req, via)
-		}
-		if len(via) >= 10 {
-			return errors.New("stopped after 10 redirects")
-		}
-		return nil
-	}
-	return &cp
 }
 
 func cloneStringMap(in map[string]string) map[string]string {
