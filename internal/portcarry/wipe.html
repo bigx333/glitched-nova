@@ -1,0 +1,25 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<meta name="color-scheme" content="light dark">
+<title>Preview</title>
+<body></body>
+<script nonce="{{nonce}}">
+(async () => {
+  const done = (r) => new Promise((ok, no) => { r.onsuccess = ok; r.onerror = r.onblocked = () => no(new Error("a database is in use")); });
+  try {
+    localStorage.clear();
+    sessionStorage.clear();
+    for (const r of await navigator.serviceWorker?.getRegistrations() ?? []) await r.unregister();
+    for (const d of await indexedDB.databases()) await done(indexedDB.deleteDatabase(d.name));
+    if (window.caches) for (const k of await caches.keys()) await caches.delete(k);
+    const files = await navigator.storage?.getDirectory?.();
+    if (files) for await (const name of files.keys()) await files.removeEntry(name, { recursive: true });
+    const left = localStorage.length + (await indexedDB.databases()).length + (window.caches ? (await caches.keys()).length : 0);
+    if (left) throw new Error("something is left");
+    location.replace("{{next}}");
+  } catch (e) {
+    document.body.textContent = "Can't show this: the data of the page shown before couldn't be deleted (" + e.message + "). Restart Nova, then try again.";
+  }
+})();
+</script>

@@ -16,6 +16,7 @@ import (
 
 	"glitched-nova/internal/browse"
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/preview"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
 	"glitched-nova/internal/ui/visuals"
@@ -511,7 +512,7 @@ func (m *Manager) ensureBrowserPage(st *state.AppState, bt *browserTab) browse.P
 				return
 			}
 			// The page names the address, and WebKit lets it name a file.
-			if u = normalizeBrowserURL(u); !isWebURL(u) && !strings.EqualFold(u, "about:blank") {
+			if u = normalizeBrowserURL(u); !preview.IsWeb(u) && !strings.EqualFold(u, "about:blank") {
 				return
 			}
 			opened := m.openBrowserTab(st, bt.threadID, u)
@@ -710,20 +711,17 @@ type servicePreviewState struct {
 	openedURL     string // What webView was last sent to.
 	openedOn      string // Whose servers webView was made for, see machine.
 
-	ports       *ui.Signal[[]protocol.ListeningPort]
-	activePort  *ui.Signal[int]
-	activeURL   *ui.Signal[string]
-	portURL     string // The address activePort was chosen by, or "".
+	ports      *ui.Signal[[]protocol.ListeningPort]
+	activePort *ui.Signal[int]
+	activeURL  *ui.Signal[string]
+	portURL    string // The address activePort was chosen by, or "".
 	// elsewhere names the machine that the thread's servers run on, if it
 	// isn't this one. Their address means this machine here, so their ports
 	// are carried over first.
-	elsewhere *ui.Signal[string]
-	hostID    string          // of that machine
-	machine   string          // It, apart from all others whatever they are named, or "" for this one.
-	carried   map[int]carried // by the port there
-	carryErr  *ui.Signal[string]
-	post      func(*state.AppState, func()) // on the UI thread
-	closed    bool
+	elsewhere   *ui.Signal[string]
+	machine     string           // It, apart from all others whatever they are named, or "" for this one.
+	servers     *preview.Machine // Its servers that are carried over; nil for this one.
+	carryErr    *ui.Signal[string]
 	lastTabPath string
 	manualPort  *ui.Signal[string]
 	portInput   ui.Element
@@ -746,7 +744,6 @@ func (m *Manager) previewStateFor(key string) *servicePreviewState {
 		activeURL:    ui.NewSignal(""),
 		elsewhere:    ui.NewSignal(""),
 		carryErr:     ui.NewSignal(""),
-		post:         func(st *state.AppState, fn func()) { m.postUICtx(nil, st, fn) },
 		manualPort:   ui.NewSignal(""),
 		errMsg:       ui.NewSignal(""),
 	}
@@ -801,7 +798,7 @@ func (ps *servicePreviewState) setDirectURL(st *state.AppState, u string) {
 	if u == "" || u == ps.activeURL.Peek() {
 		return
 	}
-	if port := loopbackPort(u); port > 0 && ps.elsewhere.Peek() != "" {
+	if port := preview.LoopbackPort(u); port > 0 && ps.elsewhere.Peek() != "" {
 		ps.selectPort(st, port, u)
 		return
 	}
@@ -854,7 +851,7 @@ func (ps *servicePreviewState) selectPort(st *state.AppState, port int, customUR
 		return
 	}
 	var u string
-	if isWebURL(customURL) {
+	if preview.IsWeb(customURL) {
 		u = strings.TrimSpace(customURL)
 	} else {
 		u = fmt.Sprintf("http://127.0.0.1:%d", port)
@@ -989,11 +986,11 @@ func (m *Manager) renderServicePreview(st *state.AppState, threadID string, tab 
 		return cmp.Or(st.HostDisplayName(hostID), st.ActiveHubLabel(), "another machine")
 	}
 	setMachine := func(name string) {
-		ps.hostID = resolveThreadHostID(st, threadID)
+		hostID := resolveThreadHostID(st, threadID)
 		ps.elsewhere.Set(name)
 		on := ""
 		if name != "" {
-			on = "preview " + st.ActiveHub.ID + " " + ps.hostID
+			on = "preview " + st.ActiveHub.ID + " " + hostID
 		}
 		if on == ps.machine {
 			return
@@ -1005,7 +1002,11 @@ func (m *Manager) renderServicePreview(st *state.AppState, threadID string, tab 
 			// here may be taken again at once.
 			ps.dropView()
 		}
-		ps.dropCarried()
+		ps.servers.Close()
+		ps.servers = nil
+		if on != "" {
+			ps.servers = &preview.Machine{HostID: hostID, Post: func(fn func()) { m.postUICtx(nil, st, fn) }}
+		}
 		if port > 0 {
 			ps.selectPort(st, port, ps.portURL)
 		}
@@ -1243,11 +1244,6 @@ func isSupportedPreviewURL(raw string) bool {
 		strings.HasPrefix(lower, "https://") ||
 		strings.HasPrefix(lower, "file://") ||
 		strings.HasPrefix(lower, visuals.Scheme+"://")
-}
-
-func isWebURL(raw string) bool {
-	lower := strings.ToLower(strings.TrimSpace(raw))
-	return strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://")
 }
 
 func normalizeBrowserURL(raw string) string {

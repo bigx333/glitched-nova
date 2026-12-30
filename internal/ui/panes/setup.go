@@ -66,7 +66,10 @@ func hasScripts(in protocol.ProjectSetup) bool {
 // on the project's machine, where a folder of the thread's machine isn't.
 func SetupElsewhere(st *state.AppState, threadID string) string {
 	pr := projectForThread(st, threadID)
-	if pr == nil || st.SameHost(resolveThreadHostID(st, threadID), pr.HostID) {
+	if pr == nil {
+		return ""
+	}
+	if own, _ := st.KnownProject(pr.ID); st.SameHost(resolveThreadHostID(st, threadID), own.HostID) {
 		return ""
 	}
 	return "This thread works on another machine than its project. Setup only runs on the project’s machine."

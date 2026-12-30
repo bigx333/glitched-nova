@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"errors"
-	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -171,13 +170,11 @@ func (s *Server) keepSandboxProjects(ctx context.Context, h protocol.Host, proje
 	if h.Sandbox == nil {
 		return
 	}
-	var kept []protocol.Project
+	kept := []protocol.Project{}
 	for _, p := range projects {
 		kept = append(kept, protocol.Project{ID: p.ID, HostID: h.ID, Name: p.Name, RootPath: p.RootPath, RepoIdentity: p.RepoIdentity, DefaultBranch: p.DefaultBranch})
 	}
-	if !reflect.DeepEqual(kept, h.Sandbox.CachedProjects) {
-		_ = s.store.SetSandboxProjects(ctx, h.ID, kept)
-	}
+	_ = s.store.SetSandboxProjects(ctx, h.ID, kept)
 }
 
 // unrecordedCaptains returns those on this hub's sandboxes that it has no

@@ -180,6 +180,7 @@ func threadMenuRows(st *state.AppState, s *Shell, th protocol.Thread) []threadMe
 	if captain {
 		rows = append(rows, threadMenuRow{key: "issues", title: "Issues", icon: "circle.inset.filled", do: func() { s.openPage(captainIssuesPage, id) }})
 	}
+	rows = append(rows, threadMenuRow{key: "crew", title: crewPageTitle(st, id), icon: "person.2", do: func() { s.openPage(crewPage, id) }})
 	rows = append(rows, threadMenuRow{key: "artifacts", title: "Artifacts", icon: "photo", do: func() { s.openPage(artifactsPage, id) }})
 	rows = append(rows, threadMenuRow{key: "shells", title: "Shells", icon: "terminal", do: func() { s.openPage(shellsPage, threadShells+id) }})
 	rows = append(rows, threadMenuRow{key: "todos", title: "To-dos", icon: "checklist", do: func() { s.openTodos(st, id) }})
