@@ -200,6 +200,16 @@ func TestAgentPutsThreadsOnlyIntoItsOwnCrew(t *testing.T) {
 	wantForbidden(t, "adding to a crew that isn't its own", add(stranger, alone, captain.ID))
 	wantRefusal(t, "taking a thread out of another crew", add(captain, theirs, captain.ID), protocol.ErrCodeConflict, "in another crew")
 	wantOK(t, "adding a thread without a crew", add(captain, alone, captain.ID))
+
+	// Only the hub's link says that this one is in a crew.
+	linked := create("Linked", protocol.ThreadCreateParams{})
+	if err := st.SaveCrewLink(ctx, store.CrewLink{ThreadID: linked.ID, HostID: "local", CaptainID: other.ID, Title: "Linked"}); err != nil {
+		t.Fatal(err)
+	}
+	wantRefusal(t, "adding a thread that the hub has in another crew", add(captain, linked, captain.ID), protocol.ErrCodeConflict, "in another crew")
+	if th, err := st.GetThread(ctx, linked.ID); err != nil || th.CaptainID != "" {
+		t.Errorf("the thread is crew of %q, %v", th.CaptainID, err)
+	}
 }
 
 // The hub may know nothing of a crew on another machine but the way there. That
@@ -314,6 +324,22 @@ func TestAgentTakesNoThreadOutOfACrewBesideItsCaptain(t *testing.T) {
 	crewOf(free, captain)
 	wantOK(t, "the user taking a thread", add(e.user, theirs))
 	crewOf(theirs, captain)
+
+	// Only the hub's link says that this one is in a crew.
+	linked := create("Linked", protocol.ThreadCreateParams{})
+	list, err := e.user.HostList(ctx, protocol.HostListParams{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := slices.IndexFunc(list.Hosts, func(h protocol.Host) bool { return !h.IsLocal })
+	if i < 0 {
+		t.Fatalf("hosts = %+v", list.Hosts)
+	}
+	if err := e.srv.Store().SaveCrewLink(ctx, store.CrewLink{ThreadID: linked, HostID: list.Hosts[i].ID, CaptainID: other, Title: "Linked"}); err != nil {
+		t.Fatal(err)
+	}
+	wantRefusal(t, "adding a thread that the hub has in another crew", add(agent, linked), protocol.ErrCodeConflict, "in another crew")
+	crewOf(linked, "")
 }
 
 // Two Captains add the same threads at the same time. Each gets what it is told.
