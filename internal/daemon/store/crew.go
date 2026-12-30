@@ -221,6 +221,43 @@ func (s *Store) MarkCrewReportsDelivered(ctx context.Context, targetID string, i
 	return err
 }
 
+// AnswerCrewQuestions is done with the unread questions of a crew thread.
+func (s *Store) AnswerCrewQuestions(ctx context.Context, threadID string) error {
+	_, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE crew_inbox SET delivered_at = ? WHERE thread_id = ? AND delivered_at IS NULL
+		AND json_extract(payload_json, '$.message.state') = 'needs_you'`, Args: []any{nowUTC().UnixNano(), threadID}}})
+	return err
+}
+
+// untoldRunEnd notes, with the end of a crew thread's run, that its news isn't
+// stored yet. The note is in crew_inbox as if delivered, so nobody gets it.
+func untoldRunEnd(threadID, runID string, now int64) sqlite.Statement {
+	return sqlite.Statement{SQL: `INSERT OR IGNORE INTO crew_inbox (id, thread_id, target_id, payload_json, created_at, delivered_at)
+		SELECT 'end:' || ?, id, '', '{}', ?, ? FROM threads WHERE id = ? AND (kind = 'subagent' OR captain_id IS NOT NULL OR id IN (SELECT thread_id FROM crew_captains))`,
+		Args: []any{runID, now, now, threadID}}
+}
+
+// UntoldRunEnds returns the ended runs of crew whose news was never stored.
+func (s *Store) UntoldRunEnds(ctx context.Context) ([]protocol.Run, error) {
+	rows, err := s.readQuery(ctx, `SELECT id, thread_id, ordinal, provider_id, provider_session_id, model_id, status, error, usage_json, started_at, completed_at
+		FROM runs WHERE id IN (SELECT substr(id, 5) FROM crew_inbox WHERE id >= 'end:' AND id < 'end;') ORDER BY completed_at, ordinal`)
+	if err != nil {
+		return nil, err
+	}
+	var out []protocol.Run
+	for _, r := range rows.Values {
+		out = append(out, scanRun(r))
+	}
+	return out, nil
+}
+
+// RunEndTold notes that the news of a run's end is stored, or that it has none.
+// It is also about the runs before it that it took over.
+func (s *Store) RunEndTold(ctx context.Context, runID string) error {
+	_, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `DELETE FROM crew_inbox WHERE id IN (SELECT 'end:' || old.id FROM runs old
+		JOIN runs new ON new.thread_id = old.thread_id AND old.ordinal <= new.ordinal WHERE new.id = ?)`, Args: []any{runID}}})
+	return err
+}
+
 func (s *Store) crewReports(ctx context.Context, sql string, args ...any) ([]CrewReport, error) {
 	rows, err := s.readQuery(ctx, sql, args...)
 	if err != nil {

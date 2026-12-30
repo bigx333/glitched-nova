@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"glitched-nova/internal/client"
 	"glitched-nova/internal/daemon/mcp"
 	"glitched-nova/internal/protocol"
 )
@@ -106,5 +107,44 @@ func TestMCP_CrewNewsIsReadOnce(t *testing.T) {
 	began = time.Now()
 	if out := call("crew_wait", map[string]any{"timeout_seconds": 20}); !strings.Contains(out, "Which colour?") || time.Since(began) > 5*time.Second {
 		t.Errorf("after %s crew_wait gave %s", time.Since(began), out)
+	}
+}
+
+// The user's answer settles a question that the Captain hasn't read. A message
+// of the Captain doesn't: it may be from before.
+func TestMCP_AnsweredQuestionIsNoNews(t *testing.T) {
+	ctx := t.Context()
+	srv, _ := startTestDaemon(t)
+	user := connectDaemonClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
+	captain, err := srv.Store().CreateThread(ctx, protocol.ThreadCreateParams{Kind: protocol.ThreadKindCaptain, Title: "Captain"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	crew, err := srv.Store().CreateThread(ctx, protocol.ThreadCreateParams{Kind: protocol.ThreadKindSubagent, Title: "Worker", CaptainID: captain.ID, ParentThreadID: captain.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, th := range []protocol.Thread{captain, crew} { // Busy, so that messages wait in the queue.
+		if err := srv.Store().UpdateThreadRuntimeState(ctx, th.ID, protocol.ThreadStatusWorking, "run_"+th.ID, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	worker := connectAgentClient(t, srv, crew.ID)
+	for state, text := range map[string]string{"needs_you": "Which colour?", "working": "Halfway."} {
+		if _, err := worker.ThreadNotify(ctx, protocol.ThreadNotifyParams{ThreadID: captain.ID, State: state, Summary: text}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, c := range []struct {
+		from   string
+		client *client.Client
+		unread int
+	}{{"the Captain", connectAgentClient(t, srv, captain.ID), 2}, {"the user", user, 1}} {
+		if _, err := c.client.MessageSend(ctx, protocol.MessageSendParams{ThreadID: crew.ID, Text: "Blue.", Delivery: "queue"}); err != nil {
+			t.Fatal(err)
+		}
+		if rows, err := srv.Store().UnreadCrewReports(ctx, captain.ID); err != nil || len(rows) != c.unread {
+			t.Errorf("%d unread after a message from %s, want %d (%v)", len(rows), c.from, c.unread, err)
+		}
 	}
 }

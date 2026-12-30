@@ -896,11 +896,17 @@ func (r *CaptainReactor) handleThreadRunEnd(threadID, runID string, status proto
 	if r != nil && r.engine != nil && status != protocol.RunStatusCompleted {
 		go r.engine.passUpNewsOfEnded(threadID)
 	}
-	// Only react to completed or failed runs — NEVER wake on aborted/interrupted.
-	if status != protocol.RunStatusCompleted && status != protocol.RunStatusFailed {
+	if r == nil || r.engine == nil || r.store == nil || r.engine.closed.Load() {
 		return
 	}
-	if r == nil || r.engine == nil || r.store == nil || r.engine.closed.Load() {
+	told := func() {
+		if err := r.store.RunEndTold(context.Background(), runID); err != nil {
+			log.Printf("crew thread %s: note the end of run %s: %v", threadID, runID, err)
+		}
+	}
+	// Only react to completed or failed runs — NEVER wake on aborted/interrupted.
+	if status != protocol.RunStatusCompleted && status != protocol.RunStatusFailed {
+		told()
 		return
 	}
 	threadID = strings.TrimSpace(threadID)
@@ -943,6 +949,7 @@ func (r *CaptainReactor) handleThreadRunEnd(threadID, runID string, status proto
 	if !elsewhere && parent.ID == "" {
 		var ok bool
 		if parent, ok = r.resolveCaptainThread(ctx, crew); !ok {
+			told()
 			return
 		}
 	}
@@ -950,6 +957,7 @@ func (r *CaptainReactor) handleThreadRunEnd(threadID, runID string, status proto
 	// Its own final report has the news already.
 	target := firstNonEmpty(parent.ID, captain.ParentThreadID, captain.CaptainID)
 	if v, ok := r.engine.finalReports.Load(threadID); ok && status == protocol.RunStatusCompleted && v == runID+" "+target {
+		told()
 		return
 	}
 	// The ID is the same whenever this end is told again. A run a steer's
@@ -967,7 +975,9 @@ func (r *CaptainReactor) handleThreadRunEnd(threadID, runID string, status proto
 	}
 	if err != nil {
 		log.Printf("crew thread %s: report to its Captain: %v", crew.ID, err)
+		return
 	}
+	told()
 }
 
 func (r *CaptainReactor) resolveCaptainThread(ctx context.Context, crew protocol.Thread) (protocol.Thread, bool) {

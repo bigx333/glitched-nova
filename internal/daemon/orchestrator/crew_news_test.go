@@ -395,3 +395,41 @@ func TestNewsPassedUpToAnotherMachineIsFromOneOfItsOwn(t *testing.T) {
 		}
 	}
 }
+
+func TestFinalReportSettlesTheQuestion(t *testing.T) {
+	w := newNewsWorld(t, gated)
+	finish := w.busy()
+	if _, err := w.eng.DeliverAgentNotification(t.Context(), AgentNotificationParams{TargetThreadID: w.captain.ID, FromThreadID: w.crew.ID, FromTitle: "Worker", State: "needs_you", Summary: "Which colour?", Delivery: "queue"}); err != nil {
+		t.Fatal(err)
+	}
+	w.report("final", "Found it: blue.")
+	finish()
+	if turn := w.waitTurns(2)[1]; strings.Contains(turn, "Which colour?") || !strings.Contains(turn, "Found it") {
+		t.Errorf("the Captain got %q", turn)
+	}
+	waitUntil(t, 5*time.Second, func() bool { return w.unread() == 0 }, "the question stays unread")
+}
+
+// The daemon stops after it stored a run's end, and before it stored its news.
+func TestRunEndOutlivesTheDaemon(t *testing.T) {
+	w := newNewsWorld(t)
+	w.eng.CaptainReactor().Stop() // So nothing comes after the end.
+	send(t, w.eng, w.crew.ID)
+	waitUntil(t, 5*time.Second, func() bool {
+		runs, err := w.st.ListRuns(t.Context(), w.crew.ID)
+		return err == nil && len(runs) == 1 && runs[0].Status == protocol.RunStatusCompleted
+	}, "the run never ended")
+	for _, turns := range []int{1, 0} { // Once.
+		if err := w.eng.Shutdown(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if w.unread() != 0 {
+			t.Fatal("the news is there without a restart")
+		}
+		w.start()
+		if turns == 1 && !strings.Contains(w.waitTurns(1)[0], "Worker") {
+			t.Errorf("the Captain got %q", w.turns())
+		}
+		w.quiet(turns)
+	}
+}

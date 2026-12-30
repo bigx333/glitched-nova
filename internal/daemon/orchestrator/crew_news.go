@@ -190,7 +190,8 @@ func messageParams(targetID, from string, p CrewReportPayload) AgentNotification
 }
 
 // unreadNewsLocked returns what target hasn't read, oldest first. A completed run
-// replaces the one before of the same thread, and a report one with the same text.
+// replaces the one before of the same thread, a report one with the same text,
+// and a final report the questions.
 func (e *Engine) unreadNewsLocked(ctx context.Context, target protocol.Thread) ([]newsEntry, error) {
 	// Before the rows: what the agent has by now leaves both, the rows first.
 	steered := map[string]bool{}
@@ -240,6 +241,13 @@ func (e *Engine) unreadNewsLocked(ctx context.Context, target protocol.Thread) (
 		default:
 			e.markNewsRead(ctx, target.ID, n.ids)
 			continue
+		}
+		if p.Message != nil && n.state == "final" { // What it asked before is settled.
+			for i := range out {
+				if out[i].from == n.from && out[i].state == "needs_you" && !out[i].steered {
+					n.ids, out[i].ids = append(out[i].ids, n.ids...), nil
+				}
+			}
 		}
 		key = r.ThreadID + "\n" + key
 		if i, ok := last[key]; ok && !out[i].steered {

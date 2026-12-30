@@ -813,6 +813,13 @@ func (e *Engine) RecoverOnBoot(ctx context.Context) (RecoveryReport, error) {
 			}
 		}
 	}
+	ends, err := e.store.UntoldRunEnds(ctx)
+	if err != nil {
+		return report, err
+	}
+	for _, run := range ends {
+		e.EnableCaptainReactor().handleThreadRunEnd(run.ThreadID, run.ID, run.Status, run.Error)
+	}
 	parents, err := e.store.RecoverSubagentReports(ctx)
 	if err != nil {
 		return report, err

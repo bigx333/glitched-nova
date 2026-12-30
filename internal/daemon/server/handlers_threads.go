@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"io"
 	"os"
 	"os/exec"
@@ -2443,7 +2444,7 @@ func (s *Server) handleThreadMessageRPC(ctx context.Context, req protocol.Reques
 		}
 		if hostID := s.resolveThreadHost(ctx, p.ThreadID); hostID != "" {
 			if !isAgent {
-				return s.sendOrKeep(ctx, hostID, req.CommandID, p)
+				return s.answered(ctx, p.ThreadID)(s.sendOrKeep(ctx, hostID, req.CommandID, p))
 			}
 			awake, err := s.wakeCrewVM(ctx, hostID)
 			if err != nil {
@@ -2482,7 +2483,8 @@ func (s *Server) handleThreadMessageRPC(ctx context.Context, req protocol.Reques
 				p.PermissionMode = protocol.PermissionSupervised
 			}
 		}
-		return s.engine.SendMessage(ctx, req.CommandID, p)
+		res, err := s.engine.SendMessage(ctx, req.CommandID, p)
+		return s.answered(ctx, p.ThreadID)(res, err)
 
 	case protocol.MethodMessageSteer:
 		p, err := decodeParams[protocol.MessageSendParams](req.Params)
@@ -2491,9 +2493,10 @@ func (s *Server) handleThreadMessageRPC(ctx context.Context, req protocol.Reques
 		}
 		if hostID := s.resolveThreadHost(ctx, p.ThreadID); hostID != "" {
 			p.Delivery = "steer"
-			return s.sendOrKeep(ctx, hostID, req.CommandID, p)
+			return s.answered(ctx, p.ThreadID)(s.sendOrKeep(ctx, hostID, req.CommandID, p))
 		}
-		return s.engine.SteerMessage(ctx, req.CommandID, p)
+		res, err := s.engine.SteerMessage(ctx, req.CommandID, p)
+		return s.answered(ctx, p.ThreadID)(res, err)
 
 	case protocol.MethodMessageEdit:
 		p, err := decodeParams[protocol.MessageEditParams](req.Params)
@@ -2582,6 +2585,20 @@ func (s *Server) handleThreadMessageRPC(ctx context.Context, req protocol.Reques
 		return s.engine.InterruptSteer(ctx, p.ThreadID, p.MessageID)
 	}
 	return nil, protocol.NewRPCError(protocol.ErrCodeNotFound, req.Method, false)
+}
+
+// answered takes what the user wrote to a crew thread as the answer to what it
+// asked: whoever hasn't read the question doesn't need to. What another agent
+// sends may be from before it knew of the question.
+func (s *Server) answered(ctx context.Context, threadID string) func(any, error) (any, error) {
+	return func(res any, err error) (any, error) {
+		if err == nil && rpcScopeFromContext(ctx) != protocol.ScopeAgent {
+			if err := s.store.AnswerCrewQuestions(context.WithoutCancel(ctx), threadID); err != nil {
+				log.Printf("crew thread %s: note its questions as answered: %v", threadID, err)
+			}
+		}
+		return res, err
+	}
 }
 
 // --- 6. request.* ---
