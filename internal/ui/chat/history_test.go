@@ -652,6 +652,9 @@ func TestRemovedWhileLoading(t *testing.T) {
 			remove := func() { st.RemoveThread(tid) }
 			h.during, h.whileCopying = remove, remove
 			hist.Ensure()
+			if hist.Loading() || hist.failures != 0 || hist.failed != "" {
+				t.Errorf("after the read: loading %v, %d failures, %q", hist.Loading(), hist.failures, hist.failed)
+			}
 			hist.Ensure()
 			hist.Reload()
 			wantShown(t, st)
