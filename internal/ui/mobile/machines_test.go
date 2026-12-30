@@ -196,3 +196,24 @@ func TestBranchPrefixDraftSurvivesBack(t *testing.T) {
 		t.Errorf("the draft is %q", v)
 	}
 }
+
+// Without its code used, a machine answers the hub but refuses it.
+func TestMachineThatWaitsForItsCodeIsReachable(t *testing.T) {
+	st, sh, tt := machinesPhone(t, addMachineItem)
+	st.Backend.(*mockMobileBackend).hostTest = protocol.HostTestResult{ProtocolVersion: protocol.ProtocolVersion, Version: "v0.9.1", Error: "authentication failed"}
+	ss := perHub(sh, pages.NewPages).Settings
+	ss.MachineDraftAddress.Set("https://new.tailnet:28480")
+	tapByLabel(t, tt, "Test machine")
+	tt.Frame()
+	if got := ss.HubStatusMessage.Peek(); !strings.HasPrefix(got, "Reachable") {
+		t.Errorf("with a code: %q", got)
+	}
+	ss.MachineAuthMode.Set(1)
+	ss.MachineDraftToken.Set("wrong")
+	tt.Frame()
+	tapByLabel(t, tt, "Test machine")
+	tt.Frame()
+	if got := ss.HubStatusMessage.Peek(); got != "authentication failed" {
+		t.Errorf("with a wrong token: %q", got)
+	}
+}

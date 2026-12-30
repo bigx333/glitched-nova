@@ -622,7 +622,9 @@ func (p *Pages) testMachineDraft(st *state.AppState) {
 			TokenHeader: params.TokenHeader,
 		}, &res)
 	}, func(err error) {
-		if err == nil && !res.OK {
+		// A machine that answers lets nobody in before its code is redeemed.
+		waitsForCode := params.Token == "" && res.ProtocolVersion > 0
+		if err == nil && !res.OK && !waitsForCode {
 			err = fmt.Errorf("%s", nonEmpty(res.Error, "machine unreachable"))
 		}
 		finish(err, describe(res.Name, res.Platform, res.Arch, res.Version))
@@ -899,6 +901,8 @@ func (p *Pages) renderTailscalePeer(st *state.AppState, pal *ui.Memo[theme.Palet
 	isPairingOpen := func() bool {
 		return pr.PairingMode && ss.TailscalePairTargetID.Get() == peerKey
 	}
+	shown := true
+	ui.OnCleanup(func() { shown = false })
 	addPeerHost := func(params protocol.HostAddParams, onDone func(err error, added protocol.Host)) {
 		var added protocol.Host
 		hubRPC(st, 0, func(ctx context.Context, hub state.Backend) error {
@@ -912,7 +916,7 @@ func (p *Pages) renderTailscalePeer(st *state.AppState, pal *ui.Memo[theme.Palet
 					}
 				}
 				st.UpsertHost(added)
-				if p.phone != nil {
+				if p.phone != nil && shown {
 					ss.ShowAddMachine.Set(false) // its screen is done
 				}
 				ss.devicesRev.Set(ss.devicesRev.Peek() + 1)

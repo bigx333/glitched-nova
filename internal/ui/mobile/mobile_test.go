@@ -34,6 +34,7 @@ type mockMobileBackend struct {
 	archived          []string
 	pinned            []string
 	pinErr            error
+	hostTest          protocol.HostTestResult
 	moveHost          func() protocol.ThreadMoveHostResult
 	stopped           []string
 	rpcCalls          []rpcCallRecord
@@ -94,6 +95,8 @@ func (m *mockMobileBackend) Call(ctx context.Context, method string, params any,
 		}, result)
 	case protocol.MethodSandboxOAuthDisconnect:
 		return copyJSON(protocol.OKResult{OK: true}, result)
+	case protocol.MethodHostTest:
+		return copyJSON(m.hostTest, result)
 	case protocol.MethodSandboxStop:
 		p, _ := params.(protocol.SandboxActionParams)
 		return copyJSON(protocol.SandboxInstance{
