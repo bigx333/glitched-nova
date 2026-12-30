@@ -1462,7 +1462,7 @@ func leftBehind(messages []protocol.Message, earlier, shortened bool) string {
 		left = append(left, "earlier messages")
 	}
 	if shortened {
-		left = append(left, "part of a long message")
+		left = append(left, "text of long messages")
 	}
 	if slices.ContainsFunc(messages, func(m protocol.Message) bool { return len(m.Attachments) > 0 }) {
 		left = append(left, "attachments")

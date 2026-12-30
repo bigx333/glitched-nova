@@ -47,11 +47,11 @@ func TestMoveTakesTheNewestMessagesAlong(t *testing.T) {
 		"a long chat": {write: long, has: []string{"message 299 ", "message 298 ", "message 250 "}, hasNot: []string{"message 0 "}, left: "earlier messages"},
 		"a huge first message": {
 			write: func(t *testing.T, st *store.Store, id string) { say(t, st, id, huge); say(t, st, id, "and now?") },
-			has:   []string{"the start ", " the end", "and now?", "The middle of this message is left out here"}, left: "part of a long message",
+			has:   []string{"the start ", " the end", "and now?", "The middle of this message is left out here"}, left: "text of long messages",
 		},
 		"a huge last message": {
 			write: func(t *testing.T, st *store.Store, id string) { long(t, st, id); say(t, st, id, huge) },
-			has:   []string{"message 299 ", "the start ", " the end"}, hasNot: []string{"message 0 "}, left: "earlier messages, part of a long message",
+			has:   []string{"message 299 ", "the start ", " the end"}, hasNot: []string{"message 0 "}, left: "earlier messages, text of long messages",
 		},
 		"a huge message with code": {
 			write: func(t *testing.T, st *store.Store, id string) {
@@ -62,7 +62,7 @@ func TestMoveTakesTheNewestMessagesAlong(t *testing.T) {
 				"**user:**\n\n~~~~go\n```\ncode\n", "\n~~~~\n\n_(The middle of", "in the old thread.)_\n\n~~~~\n",
 				"code\n~~~~\nIt has ```three``` ticks.\nprose\n", "prose\n\n**user:**\n\nIs it done?",
 			},
-			left: "part of a long message",
+			left: "text of long messages",
 		},
 		"code without an end": {
 			write: func(t *testing.T, st *store.Store, id string) {
@@ -85,7 +85,7 @@ func TestMoveTakesTheNewestMessagesAlong(t *testing.T) {
 				say(t, st, id, "Is it done?")
 			},
 			has:    []string{"**user:**\n\n_(This message is left out here. All of it is in the old thread.)_\n\n**user:**\n\nIs it done?"},
-			hasNot: []string{"~~~", "prose"}, left: "part of a long message",
+			hasNot: []string{"~~~", "prose"}, left: "text of long messages",
 		},
 		"only a picture": {
 			write: func(t *testing.T, st *store.Store, id string) { say(t, st, id, "", "plan.png") },

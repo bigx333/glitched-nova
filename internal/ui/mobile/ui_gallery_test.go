@@ -764,7 +764,7 @@ func threadMenuScenes() []mobileScene {
 		})
 		scene("delete", galCaptain, tap("Delete"))
 		scene("moved", galWorking, func(g *mobileGallery) {
-			g.st.PushToastAction(state.ToastSuccess, "Thread moved", "Moved to boat-worker · Only in the old thread: earlier messages, part of a long message, attachments", "Open", func() {})
+			g.st.PushToastAction(state.ToastSuccess, "Thread moved", "Moved to boat-worker · Only in the old thread: earlier messages, text of long messages, attachments", "Open", func() {})
 			g.settle()
 		})
 		scene("not-moved", galWorking, func(g *mobileGallery) {
