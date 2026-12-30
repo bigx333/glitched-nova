@@ -49,14 +49,7 @@ func (s *Shell) runCommand(st *state.AppState, threadID, text string) bool {
 		return true
 	}
 	if cmd == "/plan" {
-		var th *protocol.Thread
-		if found, ok := chatThread(st, threadID); ok {
-			th = found
-		}
-		_, _, _, _, now, _, _ := activeComposerConfig(st, s, th)
-		if next, ok := thread.TogglePlan(st, threadID, now); ok {
-			changeThreadSettings(st, s, th, protocol.ThreadUpdateParams{PermissionMode: &next})
-		}
+		s.togglePlan(st, threadID)
 		return true
 	}
 	if threadID == "" {
@@ -90,6 +83,19 @@ func (s *Shell) runCommand(st *state.AppState, threadID, text string) bool {
 		return false
 	}
 	return true
+}
+
+// togglePlan begins or ends the plan mode of a chat, or of the new one if
+// threadID is "".
+func (s *Shell) togglePlan(st *state.AppState, threadID string) {
+	draft := protocol.Thread{PermissionMode: s.newThreadParams(st).PermissionMode}
+	if s.DraftSettingsOf == "" { // Else they are of the thread that was open.
+		draft.AccessBeforePlan = s.draftBeforePlan
+	}
+	if next, ok := thread.TogglePlan(st, threadID, draft); ok {
+		th, _ := chatThread(st, threadID)
+		changeThreadSettings(st, s, th, protocol.ThreadUpdateParams{PermissionMode: &next})
+	}
 }
 
 // draftLinks are the threads that the draft links. ok is false, and the user

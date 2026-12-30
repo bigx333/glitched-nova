@@ -25,7 +25,7 @@ const threadSelectCols = `
 	t.effort, t.permission_mode, t.worktree_path, t.worktree_mode, t.branch,
 	t.diff_stat_json, t.context_usage_json, t.todos_json, t.pane_layout_json,
 	t.last_message_at, t.archived_at, t.created_at, t.updated_at, t.host_id,
-	t.speed, t.disposition, t.snoozed_until, t.cache_expires, t.last_turn_ended_at`
+	t.speed, t.disposition, t.snoozed_until, t.cache_expires, t.last_turn_ended_at, t.access_before_plan`
 
 // --- Threads ---
 
@@ -391,7 +391,7 @@ func (s *Store) UpdateThread(ctx context.Context, p protocol.ThreadUpdateParams)
 				return err
 			}
 			if !p.KeepLowerAccess || !now.AllowsLess(*p.PermissionMode) {
-				thr.PermissionMode = *p.PermissionMode
+				thr.SetAccess(*p.PermissionMode)
 			}
 		}
 		if p.Disposition != nil {
@@ -453,14 +453,14 @@ func (s *Store) UpdateThread(ctx context.Context, p protocol.ThreadUpdateParams)
 				SQL: `UPDATE threads
 				      SET title = ?, title_custom = ?, folder_id = ?, project_id = ?,
 				          worktree_path = ?, worktree_mode = ?, branch = ?,
-				          provider_id = ?, model_id = ?, effort = ?, speed = ?, permission_mode = ?,
+				          provider_id = ?, model_id = ?, effort = ?, speed = ?, permission_mode = ?, access_before_plan = ?,
 				          settled = ?, disposition = ?, snoozed_until = ?,
 				          context_usage_json = ?, todos_json = ?, pane_layout_json = ?, updated_at = ?
 				      WHERE id = ?`,
 				Args: []any{
 					thr.Title, boolToInt(thr.TitleCustom), nullString(thr.FolderID), nullString(thr.ProjectID),
 					thr.WorktreePath, thr.WorktreeMode, thr.Branch,
-					thr.ProviderID, thr.ModelID, string(thr.Effort), string(thr.Speed), string(thr.PermissionMode),
+					thr.ProviderID, thr.ModelID, string(thr.Effort), string(thr.Speed), string(thr.PermissionMode), string(thr.AccessBeforePlan),
 					boolToInt(thr.Settled), string(thr.Disposition), nullTimeText(thr.SnoozedUntil),
 					ctxUsageJSON, todosJSON, paneJSON, nowNS, thr.ID,
 				},
@@ -3338,6 +3338,9 @@ func scanThread(r []any) protocol.Thread {
 	}
 	if len(r) > 38 {
 		thr.LastTurnEndedAt = asTimeTextPtr(r[38])
+	}
+	if len(r) > 39 {
+		thr.AccessBeforePlan = protocol.PermissionMode(asString(r[39]))
 	}
 	return thr
 }

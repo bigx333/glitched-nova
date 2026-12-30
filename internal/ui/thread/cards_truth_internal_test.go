@@ -279,3 +279,52 @@ func TestNoResumeIsPromisedForAFarLimit(t *testing.T) {
 		}
 	}
 }
+
+// Plan mode gives back what a chat had, not a default that allows more.
+func TestPlanModeGivesBackTheAccessBefore(t *testing.T) {
+	const plan, ask, full = protocol.PermissionPlan, protocol.PermissionSupervised, protocol.PermissionFullAccess
+	for name, c := range map[string]struct {
+		id             string
+		had, byDefault protocol.PermissionMode
+		thread, shown  protocol.PermissionMode // after plan mode
+	}{
+		"a thread of its own":          {id: "t", had: ask, byDefault: full, thread: ask, shown: ask},
+		"a thread with the default":    {id: "t", byDefault: full, shown: full},
+		"a new chat with its own":      {had: ask, byDefault: full, shown: ask},
+		"a new chat with the default":  {byDefault: full, shown: full},
+		"a new chat in plan already":   {byDefault: plan, shown: ask},
+		"an older thread in plan mode": {id: "t", had: plan, byDefault: full, thread: ask, shown: ask},
+	} {
+		st := state.NewAppState(&pickyHub{refuse: func(int) bool { return false }})
+		st.Preferences.DefaultPermissions = c.byDefault
+		st.Threads = []protocol.Thread{{ID: "t", PermissionMode: c.had}}
+		cs := newComposerStateFor(st, c.id)
+		if c.id == "" && c.had != "" {
+			cs.UserPickedPerm = true
+			cs.changeSettings(st, "", protocol.ThreadUpdateParams{PermissionMode: &c.had})
+		}
+		opts := composerOptions{ThreadID: c.id, IsHome: c.id == ""}
+		if cs.PermissionMode.Peek() != plan {
+			runBuiltinSlashCommand("/plan", st, cs, opts)
+			if got := cs.PermissionMode.Peek(); got != plan {
+				t.Fatalf("%s: /plan gives %q", name, got)
+			}
+		}
+		runBuiltinSlashCommand("/plan", st, cs, opts)
+		if got := cs.PermissionMode.Peek(); got != c.shown || c.id != "" && st.Threads[0].PermissionMode != c.thread {
+			t.Errorf("%s: after plan mode the composer has %q, the thread %q", name, got, st.Threads[0].PermissionMode)
+		}
+	}
+}
+
+// A Captain without an access of its own is in plan mode if the default is, and
+// /plan ends that.
+func TestPlanModeOfACaptainByDefault(t *testing.T) {
+	st := state.NewAppState(&pickyHub{refuse: func(int) bool { return false }})
+	st.Preferences.DefaultPermissions = protocol.PermissionPlan
+	st.Captains = []protocol.Thread{{ID: "c", Kind: protocol.ThreadKindCaptain}}
+	runBuiltinSlashCommand("/plan", st, newComposerStateFor(st, "c"), composerOptions{ThreadID: "c"})
+	if got := st.Captains[0].PermissionMode; got != protocol.PermissionSupervised {
+		t.Errorf("it has %q", got)
+	}
+}

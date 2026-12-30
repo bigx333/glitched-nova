@@ -75,6 +75,7 @@ type composerState struct {
 	Initialized            bool
 	UserPickedModel        bool
 	UserPickedPerm         bool
+	beforePlan             protocol.PermissionMode // of a new chat, while UserPickedPerm
 	UserPickedSpeed        bool
 	threadSeen             threadRunsWith // what the thread ran with when last looked at
 	SkipPersistDefaultPerm bool
@@ -1175,16 +1176,30 @@ func (cs *composerState) changeSettings(st *state.AppState, threadID string, p p
 		return
 	}
 	p.ID = threadID
-	st.ChangeThreadSettings(p, cs.editSettings)
+	st.ChangeThreadSettings(p, func(edit func(*protocol.Thread)) {
+		cs.editSettings(func(t *protocol.Thread) {
+			edit(t)
+			t.PermissionMode = cmp.Or(t.PermissionMode, st.Preferences.DefaultPermissions, protocol.PermissionSupervised)
+		})
+	})
 }
 
-// editSettings edits the composer's settings as those of a thread.
-func (cs *composerState) editSettings(edit func(*protocol.Thread)) {
+func (cs *composerState) settings() protocol.Thread {
 	t := protocol.Thread{
 		ProviderID: cs.ProviderID.Peek(), ModelID: cs.ModelID.Peek(), Effort: cs.Effort.Peek(),
 		Speed: cs.Speed.Peek(), PermissionMode: cs.PermissionMode.Peek(),
 	}
+	if cs.UserPickedPerm {
+		t.AccessBeforePlan = cs.beforePlan
+	}
+	return t
+}
+
+// editSettings edits the composer's settings as those of a thread.
+func (cs *composerState) editSettings(edit func(*protocol.Thread)) {
+	t := cs.settings()
 	edit(&t)
+	cs.beforePlan = t.AccessBeforePlan
 	// The speed goes last: a model without it clears it.
 	cs.ProviderID.Set(t.ProviderID)
 	cs.ModelID.Set(t.ModelID)
@@ -3151,7 +3166,7 @@ func runBuiltinSlashCommand(trimmed string, st *state.AppState, cs *composerStat
 		}
 		return false
 	case "/plan":
-		if next, ok := TogglePlan(st, opts.ThreadID, cs.PermissionMode.Peek()); ok {
+		if next, ok := TogglePlan(st, opts.ThreadID, cs.settings()); ok {
 			cs.UserPickedPerm = true
 			cs.changeSettings(st, opts.ThreadID, protocol.ThreadUpdateParams{PermissionMode: &next})
 		}

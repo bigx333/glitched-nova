@@ -26,7 +26,13 @@ var threadSettings = []threadSetting{
 	newThreadSetting("model", func(t *protocol.Thread) *string { return &t.ModelID }, func(p protocol.ThreadUpdateParams) *string { return p.ModelID }),
 	newThreadSetting("effort", func(t *protocol.Thread) *protocol.ReasoningEffort { return &t.Effort }, func(p protocol.ThreadUpdateParams) *protocol.ReasoningEffort { return p.Effort }),
 	newThreadSetting("speed", func(t *protocol.Thread) *protocol.ModelSpeed { return &t.Speed }, func(p protocol.ThreadUpdateParams) *protocol.ModelSpeed { return p.Speed }),
-	newThreadSetting("access", func(t *protocol.Thread) *protocol.PermissionMode { return &t.PermissionMode }, func(p protocol.ThreadUpdateParams) *protocol.PermissionMode { return p.PermissionMode }),
+	accessSetting(),
+}
+
+func accessSetting() threadSetting {
+	set := newThreadSetting("access", func(t *protocol.Thread) *protocol.PermissionMode { return &t.PermissionMode }, func(p protocol.ThreadUpdateParams) *protocol.PermissionMode { return p.PermissionMode })
+	set.set = func(t *protocol.Thread, v string) { t.SetAccess(protocol.PermissionMode(v)) } // As the hub does.
+	return set
 }
 
 func newThreadSetting[T ~string](name string, of func(*protocol.Thread) *T, in func(protocol.ThreadUpdateParams) *T) threadSetting {

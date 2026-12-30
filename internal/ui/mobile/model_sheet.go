@@ -240,7 +240,7 @@ func renderAccessSheet(st *state.AppState, s *Shell) {
 		_ = st.Track(state.DomainThreads, state.DomainData)
 		_ = s.track()
 		th := shown() // A Captain can't begin plan mode. Another access ends it.
-		return th == nil || th.Kind != protocol.ThreadKindCaptain
+		return th == nil && s.currentChatThreadID(st) == "" || th != nil && th.Kind != protocol.ThreadKindCaptain
 	}
 	c := ui.Current()
 	safe, window := c.SafeArea(), c.Size()
@@ -305,11 +305,7 @@ func renderAccessSheet(st *state.AppState, s *Shell) {
 								return access() == protocol.PermissionPlan
 							}, func() {
 								mygo.Haptics.Selection()
-								next := protocol.PermissionPlan
-								if access() == next {
-									next = thread.AccessAfterPlan(st)
-								}
-								changeThreadSettings(st, s, shown(), protocol.ThreadUpdateParams{PermissionMode: &next})
+								s.togglePlan(st, s.currentChatThreadID(st))
 							})
 						})
 					}).Style(mygostyle.Margin(accessPlanGap, 0, 0, 0))
@@ -349,6 +345,10 @@ func renderCaptainAccessButton(st *state.AppState, s *Shell) {
 // changeThreadSettings changes settings of th, or those of the new chat when th
 // is nil, which the hub gets with its first message.
 func changeThreadSettings(st *state.AppState, s *Shell, th *protocol.Thread, p protocol.ThreadUpdateParams) {
+	if th == nil && st != nil && s.currentChatThreadID(st) != "" {
+		st.PushToast(state.ToastInfo, "This chat is still loading", "Nothing was changed. Try again in a moment.")
+		return
+	}
 	if st == nil || th == nil {
 		if s.DraftSettingsOf != "" && s.ActiveThreadID == "" {
 			s.forgetPicks()
@@ -373,11 +373,11 @@ func changeThreadSettings(st *state.AppState, s *Shell, th *protocol.Thread, p p
 func (s *Shell) editDraftSettings(edit func(*protocol.Thread)) {
 	t := protocol.Thread{
 		ProviderID: s.DraftProviderID, ModelID: s.DraftModelID, Effort: s.DraftEffort,
-		Speed: s.DraftSpeed, PermissionMode: s.DraftPermission, ProjectID: s.DraftProjectID,
+		Speed: s.DraftSpeed, PermissionMode: s.DraftPermission, AccessBeforePlan: s.draftBeforePlan, ProjectID: s.DraftProjectID,
 	}
 	edit(&t)
 	s.DraftProviderID, s.DraftModelID, s.DraftEffort = t.ProviderID, t.ModelID, t.Effort
-	s.DraftSpeed, s.DraftPermission, s.DraftProjectID = t.Speed, t.PermissionMode, t.ProjectID
+	s.DraftSpeed, s.DraftPermission, s.draftBeforePlan, s.DraftProjectID = t.Speed, t.PermissionMode, t.AccessBeforePlan, t.ProjectID
 	s.touch()
 }
 

@@ -880,6 +880,9 @@ func sendMobileMessage(
 	}
 	// It sends nothing, so the files can't be in its way.
 	if s.runCommand(st, threadID, text) {
+		if _, ok := chatThread(st, threadID); !ok && threadID != "" && strings.HasPrefix(strings.ToLower(text), "/plan") {
+			return // It could do nothing yet, and said so.
+		}
 		s.setDraftText("")
 		return
 	}
