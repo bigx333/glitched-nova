@@ -3,7 +3,6 @@ package pages
 import (
 	"cmp"
 	"context"
-	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -19,6 +18,7 @@ import (
 
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/markdown"
+	"glitched-nova/internal/ui/memory"
 	"glitched-nova/internal/ui/mermaid"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
@@ -163,11 +163,6 @@ func (ds *drivePageState) openNewFile(volID, relPath, body string) {
 	ds.NewFileModal.Set(true)
 }
 
-func isConflict(err error) bool {
-	var rpcErr *protocol.RPCError
-	return errors.As(err, &rpcErr) && rpcErr.Code == protocol.ErrCodeConflict
-}
-
 func driveReadKey(volID, relPath string) string {
 	return volID + "\x00" + relPath
 }
@@ -300,7 +295,7 @@ func writeDriveFile(st *state.AppState, ds *drivePageState, volID, cleanPath, co
 			BaseSHA256: base,
 		}, &entry)
 	}, func(err error) {
-		if isConflict(err) && onConflict != nil {
+		if state.IsConflict(err) && onConflict != nil {
 			onConflict()
 			return
 		}
@@ -349,7 +344,7 @@ func (p *Pages) RenderDrive(st *state.AppState, route state.Route) ui.Element {
 	ds := &p.Drive
 	ensureDriveMaps(ds)
 	pal := pagePalette(st)
-	st.TrackUnsaved("drive", func() []string { return append(ds.modifiedIn(""), p.Memory.unsaved()...) })
+	st.TrackUnsaved("drive", func() []string { return append(ds.modifiedIn(""), p.Memory.Unsaved()...) })
 
 	syncDriveRoute := func(r state.Route) {
 		normSection := normalizeDriveSection(r.Section)
@@ -431,7 +426,7 @@ func (p *Pages) RenderDrive(st *state.AppState, route state.Route) ui.Element {
 						st.Track(state.DomainData)
 						switch tab {
 						case "memory":
-							return countMemory(st.MemoryTopics, "", p.Memory.ShowForgotten.Get())
+							return memory.Count(st.MemoryTopics, "", p.Memory.ShowForgotten.Get())
 						case "skills":
 							return len(st.Skills)
 						case "mcp":

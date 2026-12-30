@@ -81,9 +81,9 @@ func TestProjectTopicHasAProject(t *testing.T) {
 	if topic.ProjectID != "two" || !tt.HasText("Project: Two") {
 		t.Fatalf("the topic is for %q; %q", topic.ProjectID, tt.Texts())
 	}
-	draft := pg.Memory.Draft(topic)
-	draft.setProject(st, "one")
-	saveMemoryDraft(st, &pg.Memory, topic.ID, draft, false)
+	draft := pg.Memory.Draft(st, topic)
+	draft.SetProject(st, "one")
+	pg.Memory.Save(st, topic.ID, draft, false)
 	if saved.ProjectID != "one" {
 		t.Fatalf("saved for %q", saved.ProjectID)
 	}
