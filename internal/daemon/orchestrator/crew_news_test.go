@@ -480,7 +480,13 @@ func TestNewsOfAnArchivedStarterGoesToTheCaptain(t *testing.T) {
 	if strings.Contains(cards(captain.ID), "run1") || w.unread() != 1 {
 		t.Errorf("the Captain got what the starter's agent is getting: %s", cards(captain.ID))
 	}
-	w.eng.steeredNews.Delete("steer") // It didn't take it.
+	w.eng.newsRuns.Store("run at its end", []string{rows[0].ID})
+	w.eng.steeredNews.Delete("steer")
+	tick()
+	if w.unread() != 1 {
+		t.Error("the Captain got the news of a run that isn't settled")
+	}
+	w.eng.newsRuns.Delete("run at its end") // It didn't take it.
 	tick()
 	waitUntil(t, 5*time.Second, func() bool { return strings.Contains(cards(captain.ID), "run1") }, "the Captain never got what the starter's agent didn't take")
 	if w.unread() != 0 {

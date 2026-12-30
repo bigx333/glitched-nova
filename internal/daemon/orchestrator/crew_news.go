@@ -93,13 +93,16 @@ func (e *Engine) TellCrewNews(ctx context.Context, targetID string) error {
 	}
 	defer e.threadLocks.Lock(targetID)()
 	target, err := e.store.GetThread(ctx, targetID)
-	if err == nil && gone(target) {
-		e.passUpNews(ctx, targetID, e.newsOnItsWay(target))
-		return nil
-	}
 	var news []newsEntry
-	if err == nil {
-		news, err = e.unreadNewsLocked(ctx, target)
+	if err == nil && !gone(target) {
+		if news, err = e.unreadNewsLocked(ctx, target); errors.Is(err, store.ErrInvalidInput) {
+			target, _ = e.store.GetThread(ctx, targetID) // Archived just now, or stopped.
+		}
+	}
+	if gone(target) {
+		// Also of a run that has ended, until it is settled whether its agent had it.
+		e.passUpNews(ctx, targetID, e.newsOnItsWay(func(string) bool { return true }))
+		return nil
 	}
 	if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrInvalidInput) {
 		e.passUpNews(ctx, targetID, nil)
@@ -200,8 +203,9 @@ func messageParams(targetID, from string, p CrewReportPayload) AgentNotification
 		State: p.Message.State, Status: p.Message.Status, Summary: p.Message.Summary, WakePrompt: p.WakePrompt}
 }
 
-// newsOnItsWay returns the IDs of news that the agent of target is being given.
-func (e *Engine) newsOnItsWay(target protocol.Thread) map[string]bool {
+// newsOnItsWay returns the IDs of news that agents are being given, with a
+// steer or in one of the runs that inRun picks.
+func (e *Engine) newsOnItsWay(inRun func(runID string) bool) map[string]bool {
 	out := map[string]bool{}
 	add := func(_, ids any) bool {
 		for _, id := range ids.([]string) {
@@ -210,9 +214,7 @@ func (e *Engine) newsOnItsWay(target protocol.Thread) map[string]bool {
 		return true
 	}
 	e.steeredNews.Range(add)
-	if ids, ok := e.newsRuns.Load(target.ActiveRunID); ok {
-		add(nil, ids)
-	}
+	e.newsRuns.Range(func(run, ids any) bool { return !inRun(run.(string)) || add(run, ids) })
 	return out
 }
 
@@ -220,7 +222,7 @@ func (e *Engine) newsOnItsWay(target protocol.Thread) map[string]bool {
 // replaces the one before of the same thread, and a report one with the same text.
 func (e *Engine) unreadNewsLocked(ctx context.Context, target protocol.Thread) ([]newsEntry, error) {
 	// Before the rows: what the agent has by now leaves both, the rows first.
-	steered := e.newsOnItsWay(target)
+	steered := e.newsOnItsWay(func(runID string) bool { return runID == target.ActiveRunID })
 	rows, err := e.store.UnreadCrewReports(ctx, target.ID)
 	if err == nil {
 		err = e.showNewsLocked(ctx, target, rows)
