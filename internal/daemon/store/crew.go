@@ -59,17 +59,25 @@ const keepDeliveredCrewReports = 30 * 24 * time.Hour
 
 // --- On the hub ---
 
-func (s *Store) SaveCrewLink(ctx context.Context, l CrewLink) error {
+// SaveCrewLink stores a link in place of any other. With from, it returns
+// ErrConflict unless the thread is with one of these Captains now. There "" stands
+// for no link, or one that is leaving.
+func (s *Store) SaveCrewLink(ctx context.Context, l CrewLink, from ...string) error {
 	if l.ThreadID == "" || l.HostID == "" || l.CaptainID == "" {
 		return ErrInvalidInput
 	}
-	_, err := s.WriteTx(ctx, []sqlite.Statement{{
+	names, _ := json.Marshal(from)
+	res, err := s.WriteTx(ctx, []sqlite.Statement{{
 		SQL: `INSERT INTO crew_links (thread_id, host_id, captain_id, parent_thread_id, title, starting, archived, leaving, by_hub, created_at)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT(thread_id) DO UPDATE SET by_hub = by_hub AND host_id = excluded.host_id, host_id = excluded.host_id, captain_id = excluded.captain_id,
-			parent_thread_id = excluded.parent_thread_id, title = excluded.title, starting = excluded.starting, archived = excluded.archived, leaving = excluded.leaving`,
-		Args: []any{l.ThreadID, l.HostID, l.CaptainID, l.ParentThreadID, l.Title, boolToInt(l.Starting), boolToInt(l.Archived), boolToInt(l.Leaving), boolToInt(l.ByHub), nowUTC().UnixNano()},
+			parent_thread_id = excluded.parent_thread_id, title = excluded.title, starting = excluded.starting, archived = excluded.archived, leaving = excluded.leaving
+			WHERE ? = 0 OR CASE WHEN crew_links.leaving THEN '' ELSE crew_links.captain_id END IN (SELECT value FROM json_each(?))`,
+		Args: []any{l.ThreadID, l.HostID, l.CaptainID, l.ParentThreadID, l.Title, boolToInt(l.Starting), boolToInt(l.Archived), boolToInt(l.Leaving), boolToInt(l.ByHub), nowUTC().UnixNano(), len(from), string(names)},
 	}})
+	if err == nil && res[0].Changes == 0 {
+		err = fmt.Errorf("%w: the thread is in another crew", ErrConflict)
+	}
 	return err
 }
 
@@ -587,6 +595,9 @@ func (s *Store) UpdateCrewCaptain(ctx context.Context, c CrewCaptain) error {
 	return err
 }
 
+// CrewNewsLimit is how many reports a machine hands over at once.
+const CrewNewsLimit = 100
+
 // CrewNews returns the threads here whose Captain is on another machine, and the
 // reports that the hub doesn't have yet. It is one statement, so a thread that
 // joins, moves or leaves meanwhile can't have its report in one and not fit the
@@ -597,8 +608,8 @@ func (s *Store) CrewNews(ctx context.Context) ([]CrewLink, []CrewReport, error) 
 			FROM crew_captains c JOIN threads t ON t.id = c.thread_id
 		UNION ALL
 		SELECT 1, id, thread_id, target_id, payload_json, 0, created_at
-			FROM (SELECT * FROM crew_outbox ORDER BY created_at, id LIMIT 100)
-		ORDER BY 1, at, 2`)
+			FROM (SELECT * FROM crew_outbox ORDER BY created_at, id LIMIT ?)
+		ORDER BY 1, at, 2`, CrewNewsLimit)
 	if err != nil {
 		return nil, nil, err
 	}

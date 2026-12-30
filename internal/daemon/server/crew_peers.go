@@ -365,7 +365,10 @@ func (s *Server) joinCrewElsewhere(ctx context.Context, captainID, threadID, hos
 		return err
 	}
 	link.Leaving = false
-	if err := s.store.SaveCrewLink(ctx, link); err != nil {
+	if err := s.store.SaveCrewLink(ctx, link, from...); err != nil {
+		if errors.Is(err, store.ErrConflict) { // It got another Captain meanwhile.
+			s.tellCrewToLeave(context.WithoutCancel(joinCtx), hostID, link)
+		}
 		return err
 	}
 	s.engine.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, captainID, protocol.HintScopes{ThreadID: captainID})
@@ -562,8 +565,8 @@ func (s *Server) collectCrewLocked(ctx context.Context, hostID string) (found, s
 			allowed = append(allowed, r)
 		} else if slices.ContainsFunc(res.Threads, func(t store.CrewLink) bool {
 			return t.ThreadID == r.ThreadID && (!has || is.CaptainID != t.CaptainID)
-		}) {
-			continue // The next collection settles whose crew it is.
+		}) || !s.knowsTarget(ctx, r.TargetID) {
+			continue // The next collection settles whose crew it is, or another hub does.
 		}
 		ids = append(ids, id)
 	}
@@ -571,6 +574,16 @@ func (s *Server) collectCrewLocked(ctx context.Context, hostID string) (found, s
 		return len(res.Reports), 0, err
 	}
 	return len(res.Reports), len(ids), call(crewCollectRequest{Confirm: ids}, nil)
+}
+
+// knowsTarget reports whether a refused report is for a thread that the hub knows,
+// if only as deleted. Of others it can't tell that nobody waits for the report.
+func (s *Server) knowsTarget(ctx context.Context, threadID string) bool {
+	if _, err := s.captain(ctx, threadID); err == nil {
+		return true
+	}
+	_, err := s.store.LastCrewLink(ctx, threadID)
+	return err == nil || s.store.ThreadDeleted(threadID)
 }
 
 func (s *Server) crewLinksByThread(ctx context.Context, hostID string) (map[string]store.CrewLink, error) {
@@ -656,8 +669,8 @@ func (s *Server) syncCrewLinks(ctx context.Context, hostID string, res crewColle
 		}
 	}
 	for id, l := range links {
-		if len(res.Reports) > 0 {
-			break // Its last reports have to be stored first.
+		if len(res.Reports) >= store.CrewNewsLimit || slices.ContainsFunc(res.Reports, func(r store.CrewReport) bool { return r.ThreadID == id }) {
+			continue // Its last reports have to be stored first.
 		}
 		// Its machine may still be making it for a hub that is gone. A link from
 		// the future is from a clock that was wrong, so it says nothing.

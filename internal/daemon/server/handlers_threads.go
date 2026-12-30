@@ -3404,6 +3404,11 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 		var from []string // An agent takes no thread out of another crew.
 		if rpcScopeFromContext(ctx) == protocol.ScopeAgent {
 			from = []string{"", p.CaptainID}
+			if link, err := s.store.CrewLink(ctx, p.ThreadID); err == nil && link.CaptainID != p.CaptainID {
+				return nil, fmt.Errorf("%w: the thread is in another crew", store.ErrConflict)
+			} else if err != nil && !errors.Is(err, store.ErrNotFound) {
+				return nil, err
+			}
 		}
 		hostID := s.resolveThreadHost(ctx, p.CaptainID)
 		threadHost := s.resolveThreadHost(ctx, p.ThreadID)

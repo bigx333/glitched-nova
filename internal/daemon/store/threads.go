@@ -877,6 +877,13 @@ func (s *Store) deleteThreads(ctx context.Context, ids []string) (int64, error) 
 	return int64(len(gone)), nil
 }
 
+// ThreadDeleted reports whether a thread here was deleted since the start.
+func (s *Store) ThreadDeleted(id string) bool {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	return s.deletedThreads[[2]string{"", id}]
+}
+
 // BulkArchiveThreads archives or unarchives multiple threads in one transaction.
 func (s *Store) BulkArchiveThreads(ctx context.Context, ids []string, archived bool) (int64, error) {
 	if len(ids) == 0 {

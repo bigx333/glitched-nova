@@ -450,3 +450,91 @@ func TestFailedAddDoesNotUndoARemoval(t *testing.T) {
 		t.Errorf("the first crew = %v", got)
 	}
 }
+
+// The hub has a thread with another Captain, and its machine has it with none.
+func TestAgentTakesNoThreadThatTheHubHasInAnotherCrew(t *testing.T) {
+	ctx := t.Context()
+	f := newCrewFixture(t, 1)
+	close(f.adapter.gate)
+	hub, vm := f.hub.Store(), f.vms[0].Store()
+	painter := f.spawn(t, crewParams("Painter"))
+	full := protocol.PermissionFullAccess
+	gemini := f.newCaptain(t, "Gemini")
+	if _, err := f.app.ThreadUpdate(ctx, protocol.ThreadUpdateParams{ID: gemini.ID, PermissionMode: &full}); err != nil {
+		t.Fatal(err)
+	}
+	agent := f.agent(t, gemini.ID)
+	add := func(id string) error {
+		_, err := agent.CaptainCrewAdd(ctx, protocol.CaptainCrewParams{CaptainID: gemini.ID, ThreadID: id})
+		return err
+	}
+	want := func(id, linked, there string) {
+		t.Helper()
+		link, err := hub.LastCrewLink(ctx, id)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			t.Error(err)
+		}
+		if c, _ := vm.CrewCaptain(ctx, id); link.CaptainID != linked || c.CaptainID != there {
+			t.Errorf("the hub has it with %q, the VM with %q; want %q, %q", link.CaptainID, c.CaptainID, linked, there)
+		}
+	}
+	if err := vm.RemoveCaptainCrew(ctx, f.captain.ID, painter.ID); err != nil {
+		t.Fatal(err)
+	}
+	wantRefusal(t, "an add", add(painter.ID), protocol.ErrCodeConflict, "in another crew")
+	want(painter.ID, f.captain.ID, "")
+
+	// The hub's link changes while the machine is asked.
+	guest, err := f.app.ThreadCreate(ctx, protocol.ThreadCreateParams{HostID: painter.HostID, Title: "Guest", WorktreeMode: "scratch", ProviderID: "mock", ModelID: "mock-sonnet"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := hub.WriteTx(ctx, []sqlite.Statement{{SQL: `CREATE TRIGGER sooner BEFORE INSERT ON crew_links WHEN NEW.captain_id = '` + gemini.ID + `' BEGIN
+		INSERT INTO crew_links (thread_id, host_id, captain_id, created_at) VALUES (NEW.thread_id, NEW.host_id, '` + f.captain.ID + `', NEW.created_at); END`}}); err != nil {
+		t.Fatal(err)
+	}
+	wantRefusal(t, "an add that comes too late", add(guest.ID), protocol.ErrCodeConflict, "in another crew")
+	want(guest.ID, f.captain.ID, "")
+}
+
+// A report for a Captain of another hub stays, also once its thread is gone. It
+// doesn't hold up what the hub has to do there.
+func TestReportsToUnknownCaptainsStay(t *testing.T) {
+	ctx := t.Context()
+	f := newCrewFixture(t, 1)
+	close(f.adapter.gate)
+	vm := f.vms[0].Store()
+	painter := f.spawn(t, crewParams("Painter"))
+	f.waitTold(t, "Painter")
+	report := func(id, from, to string) {
+		t.Helper()
+		if err := vm.SendCrewReport(ctx, store.CrewReport{ID: id, ThreadID: from, TargetID: to, Payload: json.RawMessage(`{"message":{"summary":"` + id + `"}}`)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	unlock := f.hub.LockCrewOn(painter.HostID)
+	if err := f.hub.Store().SaveCrewLink(ctx, store.CrewLink{ThreadID: "thr_guest", HostID: painter.HostID, CaptainID: f.captain.ID, Title: "Guest", Leaving: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := vm.CreateCrewThread(ctx, "thr_guest", protocol.ThreadCreateParams{Title: "Guest", ProviderID: "mock"}, store.CrewCaptain{CaptainID: "thr_of_another_hub"}); err != nil {
+		t.Fatal(err)
+	}
+	report("for another hub", "thr_guest", "thr_of_another_hub")
+	unlock()
+	f.hub.CollectCrew(ctx, painter.HostID)
+	if err := vm.DeleteThread(ctx, "thr_guest"); err != nil {
+		t.Fatal(err)
+	}
+	report("after it", painter.ID, f.captain.ID)
+	f.waitTold(t, "after it")
+	if _, err := f.app.CaptainCrewRemove(ctx, protocol.CaptainCrewParams{CaptainID: f.captain.ID, ThreadID: painter.ID}); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, 10*time.Second, func() bool {
+		_, err := f.hub.Store().LastCrewLink(ctx, painter.ID)
+		return errors.Is(err, store.ErrNotFound)
+	}, "the link of the thread that left stayed")
+	if left, err := vm.UnsentCrewReports(ctx); err != nil || len(left) != 1 || left[0].ID != "for another hub" {
+		t.Errorf("reports on the VM = %+v, %v", left, err)
+	}
+}
