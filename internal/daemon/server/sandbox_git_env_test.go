@@ -230,6 +230,24 @@ func TestSandboxStartKeepsTheToken(t *testing.T) {
 			if len(tokens) != 2 || tokens[0] != tokens[1] {
 				t.Errorf("novad got %d tokens, want the same one twice", len(tokens))
 			}
+
+			// If the hub can't read its tokens, the sandbox keeps its own.
+			if _, err := cli.SandboxStop(ctx, protocol.SandboxActionParams{SandboxID: sb.Sandbox.ID}); err != nil {
+				t.Fatal(err)
+			}
+			saved := filepath.Join(dir, "host-secrets.json")
+			if err := os.WriteFile(saved, []byte("{broken"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := cli.SandboxStart(ctx, protocol.SandboxActionParams{SandboxID: sb.Sandbox.ID}); err == nil {
+				t.Error("the sandbox started although the hub can't read its tokens")
+			}
+			if n := len(adapter.launchCalls()); n != 2 {
+				t.Errorf("%d launches of novad, want 2", n)
+			}
+			if raw, err := os.ReadFile(saved); err != nil || string(raw) != "{broken" {
+				t.Errorf("the saved tokens were overwritten: %v", err)
+			}
 		})
 	}
 }

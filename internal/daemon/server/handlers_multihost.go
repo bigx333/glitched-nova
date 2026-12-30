@@ -913,7 +913,11 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 				}
 				ep = &bootEP
 				hasToken = true
-				_ = s.hostSecrets.Save(inst.HostID, remoteTok, bootEP.Headers, bootEP.TokenHeader)
+				if serr := s.hostSecrets.Save(inst.HostID, remoteTok, bootEP.Headers, bootEP.TokenHeader); serr != nil {
+					inst.LastError = serr.Error()
+					_, _ = persistStartAndHint(context.WithoutCancel(ctx), inst, nil, false)
+					return nil, protocol.NewRPCError(protocol.ErrCodeUnavailable, fmt.Sprintf("sandbox %s started, but failed to save its token: %v", inst.ID, serr), true)
+				}
 			}
 		}
 		if ep == nil && !alreadyHealthy {
@@ -1399,11 +1403,16 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 }
 
 // sandboxToken is the token for a sandbox's novad: the one that the hub has, as
-// a start that fails halfway could leave the two with different ones.
+// a start that fails halfway could leave the two with different ones. If the
+// hub can't read its tokens, that is an error, as it couldn't save a new one.
 func (s *Server) sandboxToken(hostID string) (string, error) {
 	if s.hostSecrets != nil {
-		if tok, _, _, err := s.hostSecrets.Lookup(hostID); err == nil && strings.TrimSpace(tok) != "" {
-			return strings.TrimSpace(tok), nil
+		tok, _, _, err := s.hostSecrets.Lookup(hostID)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return "", fmt.Errorf("read the hub's saved tokens: %w", err)
+		}
+		if tok = strings.TrimSpace(tok); tok != "" {
+			return tok, nil
 		}
 	}
 	return lifecycle.GenerateToken()
@@ -1899,7 +1908,9 @@ func (s *Server) wakeSandboxHost(ctx context.Context, host protocol.Host) (proto
 		hasEP = true
 		host.HasToken = true
 		if s.hostSecrets != nil {
-			_ = s.hostSecrets.Save(host.ID, remoteTok, bootEP.Headers, bootEP.TokenHeader)
+			if serr := s.hostSecrets.Save(host.ID, remoteTok, bootEP.Headers, bootEP.TokenHeader); serr != nil {
+				return protocol.Host{}, fmt.Errorf("sandbox %s started, but failed to save its token: %w", inst.ID, serr)
+			}
 		}
 	}
 	if !hasEP {

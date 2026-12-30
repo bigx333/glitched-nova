@@ -1162,8 +1162,8 @@ func probeHTTPHealthz(ctx context.Context, client *http.Client, ep EndpointInfo)
 	return nil
 }
 
-// probeRemoteToken asks for a ticket, which only a novad that accepts the token
-// gives: not the old one, nor a page of the provider's proxy.
+// probeRemoteToken asks for a ticket, which proves that a novad accepts the
+// token. That can be the one from before, if its token stays the same.
 func probeRemoteToken(ctx context.Context, client *http.Client, ep EndpointInfo, remoteToken string) error {
 	direct := *client
 	direct.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
