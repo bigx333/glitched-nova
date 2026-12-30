@@ -36,8 +36,7 @@ func lookChat(t *testing.T, mode string, asks bool) (*state.AppState, *mockMobil
 	}
 	sh := NewShell()
 	messagesLoaded(st, sh, lookThread)
-	tt := newPhoneTester(st, sh)
-	t.Cleanup(tt.Close)
+	tt := newPhoneTester(t, st, sh)
 	tt.SetReduceMotion(true)
 	sh.openThread(st, lookThread)
 	tt.Frame()
