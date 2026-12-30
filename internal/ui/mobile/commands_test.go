@@ -62,7 +62,7 @@ func TestMobileSlashCommands(t *testing.T) {
 	write("/")
 	for label, want := range map[string]bool{
 		"/compact Compact context": true, "/clear Clear draft": true, "/review Code review": true, "/fork Fork thread": true, "/rollback Rollback turn": true, "/release-notes Release notes": true,
-		"/diff Open diffs": true, "/files Open files": true, "/shell Open terminal": false, "/plan Plan mode": false, "/off Off": false,
+		"/diff Open diffs": true, "/files Open files": true, "/shell Open terminal": false, "/plan Plan mode": true, "/off Off": false,
 	} {
 		if offers(label) != want {
 			t.Errorf("%s is offered: %v", label, !want)
@@ -332,5 +332,92 @@ func TestMobileFilesOfAnotherHubAreNotOffered(t *testing.T) {
 	write("@")
 	if offers("Mention README.md") || !offers("Mention other.txt") {
 		t.Error("the files are those of the hub before")
+	}
+}
+
+// /plan and the switch in the access sheet do the same, in a chat and in a new
+// one.
+func TestMobilePlanMode(t *testing.T) {
+	const plan, full = protocol.PermissionPlan, protocol.PermissionFullAccess
+	for _, id := range []string{"th-1", ""} {
+		be, st, sh, write, _, tap := commandsPhone(t, id)
+		st.Preferences.DefaultPermissions = full
+		now := func() protocol.PermissionMode {
+			if id == "" {
+				return sh.newThreadParams(st).PermissionMode
+			}
+			th, _ := st.FindThread(id)
+			return th.PermissionMode
+		}
+		for _, want := range []protocol.PermissionMode{plan, full} {
+			write("/plan")
+			tap("Send message")
+			if now() != want || sh.DraftText != "" || len(be.sent) != 0 {
+				t.Errorf("chat %q: /plan gives %q, draft %q, sent %+v", id, now(), sh.DraftText, be.sent)
+			}
+		}
+		tt := newPhoneTester(st, sh) // For the sheet, which needs time to open.
+		tt.Resize(600, 844)          // The chips under the draft all fit.
+		tt.Frame()
+		tapNow := func(label string) {
+			t.Helper()
+			tapByLabel(t, tt, label)
+			advanceFrames(tt, 600*time.Millisecond)
+		}
+		tapNow("Access Full access")
+		for _, want := range []protocol.PermissionMode{plan, full, plan} {
+			sw, ok := tt.AccessByRole(ui.AccessRole(ui.RoleSwitch), "Plan mode")
+			if !ok || sw.Checked == (want == plan) {
+				t.Fatalf("chat %q: before %q the switch is %+v, %v", id, want, sw, ok)
+			}
+			tapRect(tt, sw.Bounds)
+			advanceFrames(tt, 600*time.Millisecond)
+			if now() != want || !sh.AccessSheetOpen {
+				t.Errorf("chat %q: the switch gives %q, sheet open %v", id, now(), sh.AccessSheetOpen)
+			}
+		}
+		tapNow("Approve for me, Edit files automatically; ask before shell commands")
+		if now() != protocol.PermissionAutoEdit || sh.AccessSheetOpen {
+			t.Errorf("chat %q: a pick after Plan gives %q, sheet open %v", id, now(), sh.AccessSheetOpen)
+		}
+	}
+}
+
+// A new chat starts in Plan if that is the user's default, as on the desktop.
+func TestMobileNewChatWithPlanAsTheDefault(t *testing.T) {
+	_, st, sh, _, _, _ := commandsPhone(t, "")
+	st.Preferences.DefaultPermissions = protocol.PermissionPlan
+	st.Touch(state.DomainThreads, state.DomainData)
+	sh.touch()
+	if _, _, _, _, perm, _, _ := activeComposerConfig(st, sh, nil); perm != protocol.PermissionPlan || sh.newThreadParams(st).PermissionMode != perm {
+		t.Errorf("it shows %q and starts with %q", perm, sh.newThreadParams(st).PermissionMode)
+	}
+}
+
+// A Captain can only end plan mode, and the next new chat doesn't get its access.
+func TestMobilePlanInACaptain(t *testing.T) {
+	be, st, sh, write, _, tap := commandsPhone(t, "th-1")
+	th, _ := st.FindThread("th-1")
+	th.Kind, th.PermissionMode = protocol.ThreadKindCaptain, protocol.PermissionFullAccess
+	const draft = protocol.PermissionAutoEdit
+	sh.DraftPermission = draft
+	for _, c := range []struct{ now, want protocol.PermissionMode }{
+		{protocol.PermissionFullAccess, protocol.PermissionFullAccess},
+		{protocol.PermissionPlan, protocol.PermissionSupervised},
+	} {
+		th, _ = st.FindThread("th-1")
+		th.PermissionMode = c.now
+		write("/plan")
+		tap("Send message")
+		if th, _ = st.FindThread("th-1"); th.PermissionMode != c.want || sh.DraftPermission != draft || len(be.sent) != 0 {
+			t.Errorf("from %q: it has %q, the draft %q, sent %+v", c.now, th.PermissionMode, sh.DraftPermission, be.sent)
+		}
+	}
+	tt := newPhoneTester(st, sh)
+	sh.AccessSheetOpen = true
+	sh.touch()
+	advanceFrames(tt, 600*time.Millisecond)
+	if _, ok := tt.AccessNamed("Plan mode"); ok || !tt.HasText("Full access") {
+		t.Errorf("the sheet of a Captain: switch %v, %q", ok, tt.Texts())
 	}
 }

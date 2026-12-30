@@ -3151,34 +3151,10 @@ func runBuiltinSlashCommand(trimmed string, st *state.AppState, cs *composerStat
 		}
 		return false
 	case "/plan":
-		var captain *protocol.Thread
-		if st != nil {
-			if th, ok := st.FindThread(opts.ThreadID); ok && th != nil && th.Kind == protocol.ThreadKindCaptain {
-				captain = th
-			}
+		if next, ok := TogglePlan(st, opts.ThreadID, cs.PermissionMode.Peek()); ok {
+			cs.UserPickedPerm = true
+			cs.changeSettings(st, opts.ThreadID, protocol.ThreadUpdateParams{PermissionMode: &next})
 		}
-		// A Captain has no access picker to come back with, so plan mode can
-		// only be ended there, not begun.
-		if captain != nil && captain.PermissionMode != protocol.PermissionPlan {
-			st.PushToast(state.ToastInfo, "No plan mode here", captainAccessNote(captain.PermissionMode))
-			return true
-		}
-		nextMode := protocol.PermissionPlan
-		toastTitle := "Plan mode enabled"
-		toastBody := "Agent will operate read-only until switched back."
-		if captain != nil || cs.PermissionMode.Peek() == protocol.PermissionPlan {
-			nextMode = protocol.PermissionSupervised
-			if captain == nil && st != nil && st.Preferences.DefaultPermissions != "" && st.Preferences.DefaultPermissions != protocol.PermissionPlan {
-				nextMode = st.Preferences.DefaultPermissions
-			}
-			toastTitle = "Plan mode disabled"
-			toastBody = fmt.Sprintf("Switched thread permissions back to %s.", nextMode)
-		}
-		if st != nil && opts.ThreadID == "" { // The hub can still refuse it for a thread.
-			st.PushToast(state.ToastInfo, toastTitle, toastBody)
-		}
-		cs.UserPickedPerm = true
-		cs.changeSettings(st, opts.ThreadID, protocol.ThreadUpdateParams{PermissionMode: &nextMode})
 		return true
 	case "/fork":
 		if opts.OnFork != nil {

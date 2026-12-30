@@ -1096,11 +1096,11 @@ func countText(tt *ui.Tester, text string) (n int) {
 	return n
 }
 
+// Plan is a switch beside the three modes, not a fourth one.
 func TestMobileThreeModeAccessPickerNoPlanOnly(t *testing.T) {
 	be := &mockMobileBackend{}
 	hubs := &mockMobileHubs{}
 	st := seededAppState(be, hubs)
-	// The sheet has no Plan, but a thread that has it says so.
 	st.Threads[0].PermissionMode = protocol.PermissionPlan
 
 	sh := NewShell()

@@ -29,7 +29,7 @@ func (s *Shell) setDraftText(text string) {
 
 // phoneCommands are the slash commands that do something on the phone. /shell
 // opens what it doesn't have.
-var phoneCommands = []string{"/compact", "/clear", "/diff", "/files", "/review", "/fork", "/rollback"}
+var phoneCommands = []string{"/compact", "/clear", "/plan", "/diff", "/files", "/review", "/fork", "/rollback"}
 
 // slashMatches are the commands and skills that start with prefix.
 func slashMatches(st *state.AppState, threadID, prefix string) []thread.SlashCommand {
@@ -46,6 +46,17 @@ func (s *Shell) runCommand(st *state.AppState, threadID, text string) bool {
 	}
 	cmd := strings.ToLower(fields[0])
 	if cmd == "/clear" {
+		return true
+	}
+	if cmd == "/plan" {
+		var th *protocol.Thread
+		if found, ok := chatThread(st, threadID); ok {
+			th = found
+		}
+		_, _, _, _, now, _, _ := activeComposerConfig(st, s, th)
+		if next, ok := thread.TogglePlan(st, threadID, now); ok {
+			changeThreadSettings(st, s, th, protocol.ThreadUpdateParams{PermissionMode: &next})
+		}
 		return true
 	}
 	if threadID == "" {
