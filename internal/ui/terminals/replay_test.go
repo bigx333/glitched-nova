@@ -3,6 +3,7 @@ package terminals
 import (
 	"io"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -20,9 +21,11 @@ type replayConn struct {
 	in    chan asked
 	typed chan string
 	shown bool
+	reads atomic.Int32 // how often the terminal asked for output
 }
 
 func (c *replayConn) Read(p []byte) (int, error) {
+	c.reads.Add(1)
 	a, ok := <-c.in
 	if !ok {
 		return 0, io.EOF
@@ -64,13 +67,17 @@ func TestReplayedQuestionsAreNotAnsweredAgain(t *testing.T) {
 		t.Errorf("the shell got %q first", got)
 	}
 
-	conn.in <- asked{"again\x1b[c", true}
-	for end := time.Now().Add(5 * time.Second); !strings.Contains(term.Text(), "again"); time.Sleep(time.Millisecond) {
+	conn.in <- asked{"\x1b[cagain", true}
+	for end := time.Now().Add(5 * time.Second); conn.reads.Load() < 5; time.Sleep(time.Millisecond) {
 		if time.Now().After(end) {
-			t.Fatal("the replay isn't shown")
+			t.Fatal("the terminal reads no more")
 		}
 	}
-	for _, key := range []string{"l", "\x1b[A", "\x1b[97;5u", "\x1b[15~", "\x1b[I", "\x1b"} {
+	if !strings.Contains(term.Text(), "again") {
+		t.Error("the replay isn't shown")
+	}
+	// Nor does it hold back what the terminal says of itself later.
+	for _, key := range []string{"\x1b[?997;1n", "\x1b[48;24;80;384;640t", "\x1b[1;2R", "l", "\x1b[A", "\x1b[97;5u", "\x1b[15~", "\x1b[I", "\x1b"} {
 		term.Send([]byte(key))
 		if got := next("key"); got != key {
 			t.Errorf("after a replay the shell got %q for %q", got, key)

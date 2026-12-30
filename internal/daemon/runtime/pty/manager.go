@@ -684,8 +684,9 @@ func (s *session) subscribe(viewerID string, afterSeq int64, cols, rows int) (*s
 	// Build initial replay queue while holding s.mu so no live event is missed or duplicated.
 	events, gap := s.ring.replayAfter(afterSeq)
 	if gap {
-		resyncEv := s.buildResyncEventLocked()
-		sub.enqueue(resyncEv, 0)
+		for _, ev := range s.resyncLocked() {
+			sub.enqueue(ev, 0)
+		}
 		if !s.running && s.exitCode != nil {
 			code := *s.exitCode
 			sub.enqueue(protocol.TerminalEvent{
@@ -708,7 +709,6 @@ func (s *session) subscribe(viewerID string, afterSeq int64, cols, rows int) (*s
 	}
 
 	s.viewers[viewerID] = vs
-	s.shownSeq = s.ring.lastSeq()
 	s.recomputeSizeLocked()
 	snap := s.snapshotLocked()
 	s.mu.Unlock()
@@ -1071,9 +1071,6 @@ func (s *session) publishData(data []byte) {
 		s.mirror.Feed(data)
 	}
 	ev := s.ring.appendData(s.id, data, now)
-	if len(s.viewers) > 0 {
-		s.shownSeq = ev.Seq
-	}
 	subs := make([]*subscriber, 0, len(s.viewers))
 	for _, vs := range s.viewers {
 		subs = append(subs, vs.sub)
@@ -1089,31 +1086,40 @@ func (s *session) publishData(data []byte) {
 	}
 }
 
-func (s *session) buildResyncEvent() protocol.TerminalEvent {
+// sent notes that ev is on its way to a viewer.
+func (s *session) sent(ev protocol.TerminalEvent) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.buildResyncEventLocked()
+	s.shownSeq = max(s.shownSeq, ev.Seq)
 }
 
-func (s *session) buildResyncEventLocked() protocol.TerminalEvent {
-	var data []byte
-	seq := s.ring.lastSeq()
+func (s *session) resync() []protocol.TerminalEvent {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.resyncLocked()
+}
+
+// resyncLocked returns what brings a viewer up to date that missed output: a
+// resync with what a viewer was sent before, and then the rest, which may ask
+// the terminal something that is still open.
+func (s *session) resyncLocked() []protocol.TerminalEvent {
+	ev := protocol.TerminalEvent{
+		TerminalID: s.id,
+		Seq:        s.ring.lastSeq(),
+		Kind:       protocol.TerminalEventResync,
+		Timestamp:  time.Now().UTC(),
+		Shown:      true,
+	}
 	if s.mirror != nil {
 		if frame, err := s.mirror.SnapshotFrame(); err == nil && len(frame) > 0 {
-			data = frame
+			ev.DataBase64 = base64.StdEncoding.EncodeToString(frame)
+			return []protocol.TerminalEvent{ev}
 		}
 	}
-	if len(data) == 0 {
-		data, seq = s.ring.snapshotBytes()
-	}
-	return protocol.TerminalEvent{
-		TerminalID: s.id,
-		Seq:        seq,
-		Kind:       protocol.TerminalEventResync,
-		DataBase64: base64.StdEncoding.EncodeToString(data),
-		Timestamp:  time.Now().UTC(),
-		Shown:      s.shownSeq > 0,
-	}
+	data, rest := s.ring.snapshot(s.shownSeq)
+	ev.Seq = min(ev.Seq, s.shownSeq)
+	ev.DataBase64 = base64.StdEncoding.EncodeToString(data)
+	return append([]protocol.TerminalEvent{ev}, rest...)
 }
 
 func (s *session) kill() {
@@ -1254,15 +1260,17 @@ func (sub *subscriber) pump() {
 			sub.inFlight = true
 			sub.inFlightBytes = 0
 			sub.mu.Unlock()
-			resyncEv := sub.session.buildResyncEvent()
-			select {
-			case sub.out <- resyncEv:
-				sub.mu.Lock()
-				sub.inFlight = false
-				sub.mu.Unlock()
-			case <-sub.done:
-				return
+			for _, ev := range sub.session.resync() {
+				select {
+				case sub.out <- ev:
+					sub.session.sent(ev)
+				case <-sub.done:
+					return
+				}
 			}
+			sub.mu.Lock()
+			sub.inFlight = false
+			sub.mu.Unlock()
 			continue
 		}
 		if len(sub.queue) == 0 {
@@ -1288,6 +1296,7 @@ func (sub *subscriber) pump() {
 
 		select {
 		case sub.out <- item.ev:
+			sub.session.sent(item.ev)
 			sub.mu.Lock()
 			sub.inFlight = false
 			sub.inFlightBytes = 0

@@ -156,6 +156,9 @@ func (w *shellReadinessConn) Read(p []byte) (int, error) {
 			w.onApplied(w.sawOutput, w.scanner.bracketedPaste)
 		}
 	}
+	if w.replay != nil {
+		w.replay.reads(false) // the terminal is done with the last output
+	}
 	n, err := w.conn.Read(p)
 	if n > 0 && w.replay != nil {
 		if c, ok := w.conn.(interface{ Shown() bool }); ok {

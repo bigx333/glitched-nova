@@ -454,6 +454,64 @@ func TestPTYConcurrentWriteResizeDuringExit(t *testing.T) {
 
 // A viewer hears what of the output another one was sent before, and so was
 // answered. What came before the first is still open.
+// waitSent waits until all output counts as sent to a viewer.
+func waitSent(t *testing.T, s *session) {
+	t.Helper()
+	for end := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+		s.mu.Lock()
+		done := s.shownSeq == s.ring.lastSeq()
+		s.mu.Unlock()
+		if done {
+			return
+		}
+		if time.Now().After(end) {
+			t.Fatal("not all output was sent")
+		}
+	}
+}
+
+// A viewer that was too slow gets what it missed as new, and only that.
+func TestPTYResyncSaysWhatWasShown(t *testing.T) {
+	m := NewManager(WithMaxQueuedOutput(1 << 10))
+	defer m.CloseAll()
+	sess, err := m.Create(context.Background(), CreateParams{Cwd: t.TempDir(), Shell: "/bin/sh", Args: []string{"-c", "sleep 60"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.mu.RLock()
+	s := m.sessions[sess.ID]
+	m.mu.RUnlock()
+	sub, err := m.Subscribe(sess.ID, "slow", 0, 80, 24)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sub.Close()
+	s.publishData([]byte("OLD"))
+	collectUntil(t, sub.Events(), 5*time.Second, func(out string, _ []protocol.TerminalEvent) bool { return out == "OLD" })
+	waitSent(t, s)
+
+	filler := strings.Repeat("x", 600)
+	for range 4 {
+		s.publishData([]byte(filler))
+	}
+	s.publishData([]byte("QUESTION"))
+	_, evs := collectUntil(t, sub.Events(), 5*time.Second, func(out string, _ []protocol.TerminalEvent) bool { return strings.HasSuffix(out, "QUESTION") })
+	resync := false
+	for _, ev := range evs {
+		data, _ := base64.StdEncoding.DecodeString(ev.DataBase64)
+		resync = resync || ev.Kind == protocol.TerminalEventResync
+		if strings.Contains(string(data), "QUESTION") && ev.Shown {
+			t.Error("the question looks answered")
+		}
+		if strings.Contains(string(data), "OLD") && !ev.Shown {
+			t.Error("the old output looks new")
+		}
+	}
+	if !resync {
+		t.Error("the viewer wasn't too slow")
+	}
+}
+
 func TestPTYSaysWhatWasShown(t *testing.T) {
 	m := NewManager()
 	defer m.CloseAll()
@@ -480,6 +538,11 @@ func TestPTYSaysWhatWasShown(t *testing.T) {
 			}
 		}
 	}
+	early, err := m.Subscribe(sess.ID, "early", 0, 80, 24)
+	if err != nil {
+		t.Fatal(err)
+	}
+	early.Close() // before it got anything
 	a, err := m.Subscribe(sess.ID, "a", 0, 80, 24)
 	if err != nil {
 		t.Fatal(err)
@@ -491,6 +554,7 @@ func TestPTYSaysWhatWasShown(t *testing.T) {
 	if until(a, "SECOND") {
 		t.Error("SECOND was new")
 	}
+	waitSent(t, s)
 	a.Close()
 	s.publishData([]byte("THIRD")) // while nobody looks
 	b, err := m.Subscribe(sess.ID, "b", 0, 80, 24)

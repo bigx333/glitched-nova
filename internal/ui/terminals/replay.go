@@ -29,8 +29,9 @@ func (f *replayFilter) use(send func(typed []byte)) {
 	f.once.Do(func() { f.send = send; close(f.set) })
 }
 
-// reads hears whether the output that the terminal gets next is a replay. The
-// answers wait in the terminal's queue of typed input, so a mark goes there.
+// reads hears whether what the terminal draws from now on is a replay. It has
+// put its answers in its queue of typed input before it reads on, so a mark in
+// that queue tells which are to a replay.
 func (f *replayFilter) reads(shown bool) {
 	if f.shown == shown {
 		return
