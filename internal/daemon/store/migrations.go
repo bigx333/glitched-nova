@@ -1327,6 +1327,22 @@ var schemaMigrations = []Migration{
 		Name:       "deleted_machines_confirmed",
 		Statements: []string{`ALTER TABLE deleted_machines ADD COLUMN confirmed INTEGER NOT NULL DEFAULT 0`},
 	},
+	{
+		Version: projectCopiesVersion,
+		Name:    "project_copies",
+		Statements: []string{
+			`CREATE TABLE project_copies (
+				host_id TEXT NOT NULL REFERENCES hosts(id) ON DELETE CASCADE,
+				copy_id TEXT NOT NULL,
+				project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+				root_path TEXT NOT NULL DEFAULT '',
+				created_at INTEGER NOT NULL,
+				PRIMARY KEY (host_id, copy_id),
+				UNIQUE (host_id, project_id)
+			)`,
+			`CREATE INDEX idx_project_copies_project ON project_copies(project_id)`,
+		},
+	},
 }
 
 func (s *Store) migrate(ctx context.Context) error {

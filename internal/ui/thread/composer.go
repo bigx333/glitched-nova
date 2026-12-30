@@ -2359,12 +2359,8 @@ func composerWorkspaceRoot(st *state.AppState, cs *composerState, threadID strin
 			if strings.TrimSpace(th.WorktreePath) != "" {
 				return strings.TrimSpace(th.WorktreePath)
 			}
-			if th.ProjectID != "" {
-				for _, pr := range st.Projects {
-					if pr.ID == th.ProjectID && strings.TrimSpace(pr.RootPath) != "" {
-						return strings.TrimSpace(pr.RootPath)
-					}
-				}
+			if pr, ok := st.ProjectOfThread(th); ok && strings.TrimSpace(pr.RootPath) != "" {
+				return strings.TrimSpace(pr.RootPath)
 			}
 		}
 	}
@@ -2374,6 +2370,9 @@ func composerWorkspaceRoot(st *state.AppState, cs *composerState, threadID strin
 	if st != nil && cs != nil && cs.ProjectID.Get() != "" {
 		pid := cs.ProjectID.Get()
 		for _, pr := range st.Projects {
+			if there, ok := pr.At(cs.HostID.Get()); ok {
+				pr = there
+			}
 			if pr.ID == pid {
 				if root := strings.TrimSpace(pr.RootPath); root != "" {
 					return root
@@ -2408,9 +2407,12 @@ func ChatFolder(st *state.AppState, threadID, projectID, hostID string) (host, r
 	if threadID != "" {
 		return composerWorkspaceHost(st, nil, threadID), composerWorkspaceRoot(st, nil, threadID)
 	}
-	for i := range st.Projects {
-		if pr := &st.Projects[i]; projectID != "" && pr.ID == projectID {
-			return projectLookupHost(st, hostID, pr), strings.TrimSpace(pr.RootPath)
+	for _, pr := range st.Projects {
+		if projectID != "" && pr.ID == projectID {
+			if there, ok := pr.At(hostID); ok {
+				pr = there
+			}
+			return projectLookupHost(st, hostID, &pr), strings.TrimSpace(pr.RootPath)
 		}
 	}
 	return hostID, ""
@@ -3597,7 +3599,14 @@ func renderComposerFooter(st *state.AppState, cs *composerState, threadID string
 						if st != nil && len(st.Projects) > 0 {
 							for _, pr := range st.Projects {
 								proj := pr
-								wts := st.WorktreesForProject(proj.ID)
+								on := ""
+								if th != nil {
+									on = th.HostID
+								}
+								if there, ok := proj.At(on); ok {
+									proj = there
+								}
+								wts := st.WorktreesOn(proj.ID, on)
 								m.Submenu(proj.Name, func(sub *ui.Menu) {
 									isNewWT := th != nil && th.ProjectID == proj.ID && th.WorktreeMode == "worktree"
 									sub.Item("New worktree in " + proj.Name).

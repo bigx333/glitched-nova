@@ -593,12 +593,8 @@ func workspaceRootForThread(st *state.AppState, threadID string) string {
 		if strings.TrimSpace(th.WorktreePath) != "" {
 			return th.WorktreePath
 		}
-		if th.ProjectID != "" {
-			for _, pr := range st.Projects {
-				if pr.ID == th.ProjectID && pr.RootPath != "" {
-					return pr.RootPath
-				}
-			}
+		if pr, ok := st.ProjectOfThread(th); ok {
+			return pr.RootPath
 		}
 	}
 	// Never another project's folder: what is written, committed or deleted
@@ -608,11 +604,9 @@ func workspaceRootForThread(st *state.AppState, threadID string) string {
 
 // projectForThread returns the Project associated with threadID, if any.
 func projectForThread(st *state.AppState, threadID string) *protocol.Project {
-	if th, ok := st.KnownThread(threadID); ok && th != nil && th.ProjectID != "" {
-		for i := range st.Projects {
-			if st.Projects[i].ID == th.ProjectID {
-				return &st.Projects[i]
-			}
+	if th, ok := st.KnownThread(threadID); ok && th != nil {
+		if pr, ok := st.ProjectOfThread(th); ok {
+			return &pr
 		}
 	}
 	return nil

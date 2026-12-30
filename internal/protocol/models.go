@@ -87,6 +87,25 @@ type Project struct {
 	LastTouchedAt *time.Time    `json:"lastTouchedAt,omitempty"`
 	CreatedAt     time.Time     `json:"createdAt"`
 	UpdatedAt     time.Time     `json:"updatedAt"`
+	// Places are the other machines that have a copy of it, which the hub made.
+	Places []ProjectPlace `json:"places,omitempty"`
+}
+
+// ProjectPlace is a machine's copy of a project.
+type ProjectPlace struct {
+	HostID   string `json:"hostId"`
+	RootPath string `json:"rootPath"`
+}
+
+// At is the project as it is on another machine that has a copy.
+func (p Project) At(hostID string) (Project, bool) {
+	for _, place := range p.Places {
+		if place.HostID == hostID {
+			p.HostID, p.RootPath = hostID, place.RootPath
+			return p, true
+		}
+	}
+	return p, false
 }
 
 // ProjectRepo links a git repository checkout to a Project.

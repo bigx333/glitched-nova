@@ -1372,6 +1372,9 @@ func (s *AppState) FindExistingProject(hostID, rootPath, repoRef string) (protoc
 	var fallback *protocol.Project
 	for i := range s.Projects {
 		pr := s.Projects[i]
+		if there, ok := pr.At(trimmedHost); ok {
+			pr = there
+		}
 		if !matchesHost(pr) || !matchesProject(pr) {
 			continue
 		}
@@ -1410,6 +1413,8 @@ func (s *AppState) ProjectsForHost(hostID string) []protocol.Project {
 		case isRemote:
 			if pr.HostID == hostID {
 				out = append(out, pr)
+			} else if there, ok := pr.At(hostID); ok && !s.HostDisabled(hostID) {
+				out = append(out, there)
 			}
 		default:
 			if !s.IsRemoteHost(pr.HostID) && strings.TrimSpace(pr.RootPath) != "" {
@@ -1639,6 +1644,28 @@ func (s *AppState) PruneExpiredToasts(now time.Time) {
 	if len(s.Toasts) != before {
 		s.Touch(DomainToasts)
 	}
+}
+
+// ProjectOfThread is the project of a thread, as it is on the thread's machine.
+func (s *AppState) ProjectOfThread(th *protocol.Thread) (protocol.Project, bool) {
+	i := slices.IndexFunc(s.Projects, func(p protocol.Project) bool { return p.ID == th.ProjectID })
+	if i < 0 || th.ProjectID == "" {
+		return protocol.Project{}, false
+	}
+	pr := s.Projects[i]
+	there, ok := pr.At(strings.TrimSpace(th.HostID))
+	if !ok && th.HostID != "" && !s.SameHost(th.HostID, pr.HostID) {
+		there.RootPath = "" // The folder is another machine's.
+	}
+	return there, true
+}
+
+// WorktreesOn returns those of a project that a new thread on hostID can use.
+func (s *AppState) WorktreesOn(projectID, hostID string) []protocol.Worktree {
+	if s.IsCloudProviderHost(hostID) {
+		hostID = "" // It isn't there yet.
+	}
+	return slices.DeleteFunc(s.WorktreesForProject(projectID), func(wt protocol.Worktree) bool { return !s.SameHost(wt.HostID, hostID) })
 }
 
 // WorktreesForProject returns all cached non-archived worktrees belonging to projectID.

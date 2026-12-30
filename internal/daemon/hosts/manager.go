@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -117,6 +118,8 @@ type peerConn struct {
 	lastSeenAt      *time.Time
 	activeRuns      int
 	activeTerminals int
+
+	projectIDs atomic.Pointer[projectIDs]
 }
 
 // Manager coordinates multi-host peer connections, SSH tunnels, sandbox auto-wake,
@@ -938,7 +941,13 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 		ProtocolVersion: protocol.ProtocolVersion,
 	}
 
+	if err := m.readProjectIDs(ctx, pc); err != nil {
+		peerCancel()
+		return cleanupOnFailure(err)
+	}
 	cli, err := client.New(client.Options{
+		Incoming:     func(b []byte) []byte { return pc.projectIDs.Load().in.swap(b) },
+		Outgoing:     func(b []byte) []byte { return pc.projectIDs.Load().out.swap(b) },
 		StaticConfig: &bootstrapCfg,
 		HTTPClient:   m.httpClient,
 		TokenHeader:  tokenHeader,
