@@ -21,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -139,12 +140,7 @@ type composerState struct {
 	AccessChangedMode *ui.Signal[protocol.PermissionMode]
 
 	// Real @ file mention RPC cache & debounce state
-	MentionCache       map[string][]string
-	MentionInFlightKey string
-	MentionBackendErr  bool
-	MentionSeq         uint64
-	MentionLastReqAt   time.Time
-	MentionRev         *ui.Signal[uint64]
+	Mentions MentionSearch
 
 	// Real git.branches RPC cache per workspace root / thread
 	BranchCache       map[string]protocol.GitBranchesResult
@@ -287,9 +283,6 @@ func (cs *composerState) initSignals() {
 	if cs.AccessChangedMode == nil {
 		cs.AccessChangedMode = ui.NewSignal(protocol.PermissionMode(""))
 	}
-	if cs.MentionRev == nil {
-		cs.MentionRev = ui.NewSignal(uint64(0))
-	}
 	if cs.BranchRev == nil {
 		cs.BranchRev = ui.NewSignal(uint64(0))
 	}
@@ -368,7 +361,9 @@ type providerModelGroup struct {
 	Models        []protocol.ModelInfo
 }
 
-type slashCommandSpec struct {
+// SlashCommand is a command that a composer offers for a draft that starts
+// with /.
+type SlashCommand struct {
 	Command      string
 	Label        string
 	Description  string
@@ -380,7 +375,7 @@ type slashCommandSpec struct {
 	SkillText    string // the skill's own description, empty when it has none
 }
 
-var builtinSlashCommands = []slashCommandSpec{
+var builtinSlashCommands = []SlashCommand{
 	{Command: "/compact", Label: "Compact context", Description: "Summarize earlier turns to free context window", Icon: "arrow.down.right.and.arrow.up.left", ThreadOnly: true},
 	{Command: "/clear", Label: "Clear draft", Description: "Reset the current composer input", Icon: "xmark"},
 	{Command: "/plan", Label: "Plan mode", Description: "Toggle read-only planning mode for this thread", Icon: "doc.text"},
@@ -392,11 +387,41 @@ var builtinSlashCommands = []slashCommandSpec{
 	{Command: "/rollback", Label: "Rollback turn", Description: "Restore workspace to latest turn checkpoint", Icon: "arrow.uturn.backward", ThreadOnly: true},
 }
 
-type mentionCandidate struct {
+// Mention is what a composer offers for an @ at the end of a draft.
+type Mention struct {
 	Label string
 	Value string
 	Kind  string // "file" | "symbol" | "thread"
 	Icon  string
+}
+
+// Insert puts m into draft, in place of the @ query at its end. A thread isn't
+// written: its ID is returned, to link it as a chip.
+func (m Mention) Insert(draft string) (text, threadID string) {
+	if id, ok := strings.CutPrefix(m.Value, "thread:"); ok && (m.Kind == "thread" || m.Kind == "captain") {
+		replaceTrailingToken(&draft, "")
+		return draft, id
+	}
+	replaceTrailingToken(&draft, "@"+m.Value+" ")
+	return draft, ""
+}
+
+// MentionSearch finds the files that an @ query may mean, on the machine of
+// the composer's folder.
+type MentionSearch struct {
+	files     map[string][]string
+	inFlight  string
+	offline   bool
+	lastReqAt time.Time
+	rev       *ui.Signal[uint64]
+}
+
+// Rev changes when there are new files.
+func (m *MentionSearch) Rev() uint64 {
+	if m.rev == nil {
+		m.rev = ui.NewSignal(uint64(0))
+	}
+	return m.rev.Get()
 }
 
 // runBackend executes an RPC call off the UI thread when attached to a live
@@ -1257,7 +1282,7 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 		if st != nil {
 			st.Track(state.DomainData, state.DomainThreads)
 		}
-		q, active := activeMentionQuery(cs.Draft.Get())
+		q, active := MentionQuery(cs.Draft.Get())
 		if !active {
 			return mentionWatchKey{}
 		}
@@ -1269,12 +1294,12 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 		}
 	}, func(cur, _ mentionWatchKey) {
 		if cur.active {
-			ensureMentionSearch(st, cs, cur.host, cur.root, cur.query)
+			cs.Mentions.Find(st, cur.host, cur.root, cur.query)
 		}
 	})
-	if q, active := activeMentionQuery(cs.Draft.Peek()); active {
+	if q, active := MentionQuery(cs.Draft.Peek()); active {
 		c.Post(func() {
-			ensureMentionSearch(st, cs, composerWorkspaceHost(st, cs, opts.ThreadID), composerWorkspaceRoot(st, cs, opts.ThreadID), q)
+			cs.Mentions.Find(st, composerWorkspaceHost(st, cs, opts.ThreadID), composerWorkspaceRoot(st, cs, opts.ThreadID), q)
 		})
 	}
 
@@ -1378,7 +1403,7 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 
 		// Inline @ mention suggestion popup above composer
 		ui.Show(func() bool {
-			_, active := activeMentionQuery(cs.Draft.Get())
+			_, active := MentionQuery(cs.Draft.Get())
 			return active
 		}, func() {
 			type mentionKey struct {
@@ -1393,12 +1418,12 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 				if st != nil {
 					dv = st.Track(state.DomainData, state.DomainThreads)
 				}
-				q, _ := activeMentionQuery(cs.Draft.Get())
+				q, _ := MentionQuery(cs.Draft.Get())
 				return mentionKey{
 					query: q,
 					host:  composerWorkspaceHost(st, cs, opts.ThreadID),
 					root:  composerWorkspaceRoot(st, cs, opts.ThreadID),
-					rev:   cs.MentionRev.Get(),
+					rev:   cs.Mentions.Rev(),
 					data:  dv,
 				}
 			}, func(k mentionKey) {
@@ -1408,7 +1433,7 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 
 		// Inline / slash command picker above composer
 		ui.Show(func() bool {
-			_, active := activeSlashPrefix(cs.Draft.Get())
+			_, active := SlashPrefix(cs.Draft.Get())
 			return active
 		}, func() {
 			type slashKey struct {
@@ -1420,7 +1445,7 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 				if st != nil {
 					dv = st.Track(state.DomainData)
 				}
-				p, _ := activeSlashPrefix(cs.Draft.Get())
+				p, _ := SlashPrefix(cs.Draft.Get())
 				return slashKey{prefix: p, data: dv}
 			}, func(k slashKey) {
 				renderSlashPopup(st, cs, opts, k.prefix)
@@ -2386,6 +2411,21 @@ func composerWorkspaceHost(st *state.AppState, cs *composerState, threadID strin
 	return homeBranchLookupHostID(st, cs, homeActiveProject(st, cs))
 }
 
+// ChatFolder is the folder that the files of threadID's chat are in, and its
+// machine. Without a threadID it is that of a new chat about projectID, to run
+// on hostID.
+func ChatFolder(st *state.AppState, threadID, projectID, hostID string) (host, root string) {
+	if threadID != "" {
+		return composerWorkspaceHost(st, nil, threadID), composerWorkspaceRoot(st, nil, threadID)
+	}
+	for i := range st.Projects {
+		if pr := &st.Projects[i]; projectID != "" && pr.ID == projectID {
+			return projectLookupHost(st, hostID, pr), strings.TrimSpace(pr.RootPath)
+		}
+	}
+	return hostID, ""
+}
+
 func detectAttachmentMIME(filename string, data []byte) string {
 	if strings.HasSuffix(filename, protocol.AnnotationFileSuffix) {
 		return protocol.AnnotationMIME
@@ -2744,7 +2784,8 @@ func renderEnvDraftPanel(st *state.AppState, cs *composerState, keyPrefix, threa
 		})
 }
 
-func activeMentionQuery(draft string) (string, bool) {
+// MentionQuery is what follows an @ at the end of draft.
+func MentionQuery(draft string) (string, bool) {
 	if draft == "" {
 		return "", false
 	}
@@ -2759,7 +2800,8 @@ func activeMentionQuery(draft string) (string, bool) {
 	return strings.TrimPrefix(token, "@"), true
 }
 
-func activeSlashPrefix(draft string) (string, bool) {
+// SlashPrefix is the start of a slash command that draft has so far.
+func SlashPrefix(draft string) (string, bool) {
 	trimmed := strings.TrimLeft(draft, " \t")
 	if !strings.HasPrefix(trimmed, "/") || strings.ContainsAny(trimmed, " \t\n") {
 		return "", false
@@ -2767,37 +2809,32 @@ func activeSlashPrefix(draft string) (string, bool) {
 	return strings.ToLower(trimmed), true
 }
 
-func mentionCacheKey(hostID, root, query string) string {
-	return hostID + "\x00" + root + "\x00" + strings.ToLower(strings.TrimSpace(query))
+func mentionCacheKey(st *state.AppState, hostID, root, query string) string {
+	return strconv.FormatUint(st.HubEpoch(), 10) + "\x00" + hostID + "\x00" + root + "\x00" + strings.ToLower(strings.TrimSpace(query))
 }
 
-func ensureMentionSearch(st *state.AppState, cs *composerState, hostID, root, query string) {
-	if st == nil || st.Backend == nil || cs == nil || strings.TrimSpace(root) == "" {
+// Find asks the hub for the files, unless it has or is being asked.
+func (m *MentionSearch) Find(st *state.AppState, hostID, root, query string) {
+	if st == nil || st.Backend == nil || strings.TrimSpace(root) == "" {
 		return
 	}
 	// A machine that sleeps isn't woken for a list of files.
 	if st.IsCloudProviderHost(hostID) || st.BoatHostStatus(hostID).DeferReads {
 		return
 	}
-	if cs.MentionCache == nil {
-		cs.MentionCache = make(map[string][]string)
-	}
-	cacheKey := mentionCacheKey(hostID, root, query)
-	if _, ok := cs.MentionCache[cacheKey]; ok {
-		return
-	}
-	if cs.MentionInFlightKey == cacheKey {
+	cacheKey := mentionCacheKey(st, hostID, root, query)
+	if _, ok := m.files[cacheKey]; ok || m.inFlight == cacheKey {
 		return
 	}
 
-	cs.MentionInFlightKey = cacheKey
-	cs.MentionSeq++
+	m.inFlight = cacheKey
 	now := time.Now()
-	needDebounce := st.Window() != nil && !cs.MentionLastReqAt.IsZero() && now.Sub(cs.MentionLastReqAt) < 120*time.Millisecond
-	cs.MentionLastReqAt = now
+	needDebounce := st.Window() != nil && !m.lastReqAt.IsZero() && now.Sub(m.lastReqAt) < 120*time.Millisecond
+	m.lastReqAt = now
 	q := strings.TrimSpace(query)
 
 	var res protocol.SearchResult
+	hub := st.PinHub()
 	runBackend(st, func(ctx context.Context) error {
 		if needDebounce {
 			select {
@@ -2806,39 +2843,41 @@ func ensureMentionSearch(st *state.AppState, cs *composerState, hostID, root, qu
 				return ctx.Err()
 			}
 		}
-		return st.Backend.Call(ctx, protocol.MethodSearchFiles, protocol.SearchFilesParams{
+		return hub.Call(ctx, protocol.MethodSearchFiles, protocol.SearchFilesParams{
 			HostID:   hostID,
 			RootPath: root,
 			Query:    q,
 			Limit:    12,
 		}, &res)
 	}, func(err error) {
-		if cs.MentionInFlightKey == cacheKey {
-			cs.MentionInFlightKey = ""
+		if m.inFlight == cacheKey {
+			m.inFlight = ""
+		}
+		if cacheKey != mentionCacheKey(st, hostID, root, query) {
+			return // The hub has changed.
 		}
 		if err != nil {
 			if errors.Is(err, state.ErrBackendUnavailable) {
-				cs.MentionBackendErr = true
+				m.offline = true
 			}
 			return
 		}
-		cs.MentionBackendErr = false
-		if cs.MentionCache == nil {
-			cs.MentionCache = make(map[string][]string)
-		}
+		m.offline = false
 		// Keep cache bounded cleanly.
-		if len(cs.MentionCache) > 64 {
-			clear(cs.MentionCache)
+		if m.files == nil || len(m.files) > 64 {
+			m.files = make(map[string][]string)
 		}
-		cs.MentionCache[cacheKey] = slices.Clone(res.Files)
-		cs.MentionRev.Set(cs.MentionRev.Peek() + 1)
+		m.files[cacheKey] = slices.Clone(res.Files)
+		m.rev.Set(ui.Untrack(m.Rev) + 1)
 	})
 }
 
-func mentionCandidates(st *state.AppState, cs *composerState, threadID, hostID, root, query string) []mentionCandidate {
+// Candidates are what query may mean in the composer of threadID, whose folder
+// is root on hostID. A new chat, without a threadID, is to run on newHostID.
+func (m *MentionSearch) Candidates(st *state.AppState, threadID, newHostID, hostID, root, query string) []Mention {
 	q := strings.ToLower(strings.TrimSpace(query))
 	seen := make(map[string]bool)
-	out := make([]mentionCandidate, 0, 12)
+	out := make([]Mention, 0, 12)
 	add := func(label, value, kind, icon string, filter bool) {
 		if value == "" || seen[value] {
 			return
@@ -2847,12 +2886,12 @@ func mentionCandidates(st *state.AppState, cs *composerState, threadID, hostID, 
 			return
 		}
 		seen[value] = true
-		out = append(out, mentionCandidate{Label: label, Value: value, Kind: kind, Icon: icon})
+		out = append(out, Mention{Label: label, Value: value, Kind: kind, Icon: icon})
 	}
 
 	usedBackendFiles := false
-	if cs != nil && cs.MentionCache != nil && root != "" && !cs.MentionBackendErr {
-		if files, ok := cs.MentionCache[mentionCacheKey(hostID, root, query)]; ok {
+	if root != "" && !m.offline {
+		if files, ok := m.files[mentionCacheKey(st, hostID, root, query)]; ok {
 			usedBackendFiles = true
 			for _, f := range files {
 				add(f, f, "file", "doc.text", false)
@@ -2862,7 +2901,7 @@ func mentionCandidates(st *state.AppState, cs *composerState, threadID, hostID, 
 
 	if st != nil {
 		// Fall back to TouchedPaths only when backend search is unavailable or no root exists.
-		if !usedBackendFiles && (st.Backend == nil || root == "" || (cs != nil && cs.MentionBackendErr)) && threadID != "" {
+		if !usedBackendFiles && (st.Backend == nil || root == "" || m.offline) && threadID != "" {
 			for _, it := range st.TurnItemsFor(threadID) {
 				for _, path := range it.TouchedPaths {
 					add(path, path, "file", "doc.text", true)
@@ -2876,7 +2915,7 @@ func mentionCandidates(st *state.AppState, cs *composerState, threadID, hostID, 
 			if th.Title == "" {
 				continue
 			}
-			if _, ok := linkableThread(st, cs, threadID, th.ID); !ok {
+			if _, ok := LinkableThread(st, newHostID, threadID, th.ID); !ok {
 				continue
 			}
 			if th.Kind == protocol.ThreadKindCaptain {
@@ -2895,7 +2934,7 @@ func mentionCandidates(st *state.AppState, cs *composerState, threadID, hostID, 
 
 func renderMentionPopup(st *state.AppState, cs *composerState, keyPrefix, threadID, query string) {
 	root := composerWorkspaceRoot(st, cs, threadID)
-	items := mentionCandidates(st, cs, threadID, composerWorkspaceHost(st, cs, threadID), root, query)
+	items := cs.Mentions.Candidates(st, threadID, cs.HostID.Peek(), composerWorkspaceHost(st, cs, threadID), root, query)
 	if len(items) == 0 {
 		return
 	}
@@ -2911,18 +2950,13 @@ func renderMentionPopup(st *state.AppState, cs *composerState, keyPrefix, thread
 				row := theme.ListRow(fmt.Sprintf("%s-ment-%d", keyPrefix, i), theme.ListRowSpec{}).
 					Label("Mention " + cand.Label)
 				row.OnClick(func() {
-					d := cs.Draft.Peek()
-					if id, isThread := strings.CutPrefix(cand.Value, "thread:"); isThread && (cand.Kind == "thread" || cand.Kind == "captain") {
-						// Threads link as chips, as when dragged from the sidebar.
-						replaceTrailingToken(&d, "")
-						cs.Draft.Set(d)
-						ui.Flush()
-						stageLinkedThread(st, cs, threadID, id)
-						return
-					}
-					replaceTrailingToken(&d, "@"+cand.Value+" ")
+					d, linked := cand.Insert(cs.Draft.Peek())
 					cs.Draft.Set(d)
 					ui.Flush()
+					if linked != "" { // as when dragged from the sidebar
+						stageLinkedThread(st, cs, threadID, linked)
+						return
+					}
 					if cs.Editor.Valid() {
 						cs.editor.caretToEnd()
 						cs.Editor.Focus()
@@ -2937,11 +2971,20 @@ func renderMentionPopup(st *state.AppState, cs *composerState, keyPrefix, thread
 		})
 }
 
-func availableSlashCommands(st *state.AppState, opts composerOptions) []slashCommandSpec {
-	out := make([]slashCommandSpec, 0, len(builtinSlashCommands)+8)
+func availableSlashCommands(st *state.AppState, opts composerOptions) []SlashCommand {
+	if opts.IsHome {
+		return SlashCommands(st, "")
+	}
+	return SlashCommands(st, opts.ThreadID)
+}
+
+// SlashCommands are the commands and skills for the composer of threadID, or
+// of a new chat without one.
+func SlashCommands(st *state.AppState, threadID string) []SlashCommand {
+	out := make([]SlashCommand, 0, len(builtinSlashCommands)+8)
 	seen := make(map[string]bool, len(builtinSlashCommands)+8)
 	for _, cmd := range builtinSlashCommands {
-		if cmd.ThreadOnly && (opts.IsHome || opts.ThreadID == "") {
+		if cmd.ThreadOnly && threadID == "" {
 			continue
 		}
 		seen[cmd.Command] = true
@@ -2965,7 +3008,7 @@ func availableSlashCommands(st *state.AppState, opts composerOptions) []slashCom
 			if desc == "" {
 				desc = "Apply skill " + name
 			}
-			out = append(out, slashCommandSpec{
+			out = append(out, SlashCommand{
 				Command:      slug,
 				Label:        name,
 				Description:  desc,
@@ -2978,6 +3021,33 @@ func availableSlashCommands(st *state.AppState, opts composerOptions) []slashCom
 		}
 	}
 	return out
+}
+
+// Prompt is the text that c stands for, with args behind it, or "" if c does
+// something.
+func (c SlashCommand) Prompt(args string) string {
+	switch {
+	case c.IsSkill:
+		return formatSkillPrompt(c.SkillName, c.SkillText, c.SkillContent, args)
+	case c.Command == "/review":
+		return strings.TrimSpace("Please review the current git diff for bugs, edge cases, and regressions.\n\n" + strings.TrimSpace(args))
+	}
+	return ""
+}
+
+// CommandPrompt is the prompt that text means when it is the command of a skill
+// or another prompt, which may have more text behind it.
+func CommandPrompt(text string, commands []SlashCommand) (prompt string, ok bool) {
+	cmd, _, rest, ok := slashCommandFields(text)
+	if !ok {
+		return "", false
+	}
+	for _, sc := range commands {
+		if prompt := sc.Prompt(rest); sc.Command == cmd && prompt != "" {
+			return prompt, true
+		}
+	}
+	return "", false
 }
 
 func formatSkillPrompt(name, desc, content, extraArgs string) string {
@@ -2997,7 +3067,7 @@ func formatSkillPrompt(name, desc, content, extraArgs string) string {
 
 func renderSlashPopup(st *state.AppState, cs *composerState, opts composerOptions, prefix string) {
 	all := availableSlashCommands(st, opts)
-	matches := make([]slashCommandSpec, 0, len(all))
+	matches := make([]SlashCommand, 0, len(all))
 	for _, cmd := range all {
 		if strings.HasPrefix(cmd.Command, prefix) {
 			matches = append(matches, cmd)
@@ -3016,19 +3086,8 @@ func renderSlashPopup(st *state.AppState, cs *composerState, opts composerOption
 				row := theme.ListRow(opts.KeyPrefix+"-slash-"+sc.Command, theme.ListRowSpec{}).
 					Label(sc.Command + " " + sc.Label)
 				row.OnClick(func() {
-					if sc.Command == "/review" {
-						rev := "Please review the current git diff for bugs, edge cases, and regressions."
-						cs.Draft.Set(rev)
-						ui.Flush()
-						if cs.Editor.Valid() {
-							cs.editor.caretToEnd()
-							cs.Editor.Focus()
-						}
-						return
-					}
-					if sc.IsSkill {
-						sp := formatSkillPrompt(sc.SkillName, sc.SkillText, sc.SkillContent, "")
-						cs.Draft.Set(sp)
+					if text := sc.Prompt(""); text != "" {
+						cs.Draft.Set(text)
 						ui.Flush()
 						if cs.Editor.Valid() {
 							cs.editor.caretToEnd()
@@ -3151,7 +3210,7 @@ func runBuiltinSlashCommand(trimmed string, st *state.AppState, cs *composerStat
 			return true
 		}
 		if st != nil && opts.ThreadID != "" {
-			rollbackThread(st, opts.ThreadID, cpID, nil)
+			RollbackThread(st, opts.ThreadID, cpID, nil)
 			return true
 		}
 		return false
@@ -3162,21 +3221,15 @@ func runBuiltinSlashCommand(trimmed string, st *state.AppState, cs *composerStat
 // runSkillSlashCommand expands a typed /<skill> command and submits it as a
 // prompt. It reports whether it submitted.
 func runSkillSlashCommand(trimmed string, st *state.AppState, cs *composerState, opts composerOptions) bool {
-	cmd, _, rest, ok := slashCommandFields(trimmed)
+	expanded, ok := CommandPrompt(trimmed, availableSlashCommands(st, opts))
 	if !ok {
 		return false
 	}
-	for _, sc := range availableSlashCommands(st, opts) {
-		if sc.IsSkill && sc.Command == cmd {
-			expanded := formatSkillPrompt(sc.SkillName, sc.SkillText, sc.SkillContent, rest)
-			if opts.OnSubmit != nil {
-				opts.OnSubmit(protocol.ComposeMessageWithLinkedThreads(expanded, cs.LinkedThreads.Peek()))
-				return true
-			}
-			cs.Draft.Set(expanded)
-			return false
-		}
+	if opts.OnSubmit != nil {
+		opts.OnSubmit(protocol.ComposeMessageWithLinkedThreads(expanded, cs.LinkedThreads.Peek()))
+		return true
 	}
+	cs.Draft.Set(expanded)
 	return false
 }
 
@@ -3184,7 +3237,9 @@ func forkThread(st *state.AppState, threadID, fromMessageID string) {
 	chat.ForkThread(st, threadRunCall(st), threadID, fromMessageID, st.OpenOrFocusThread, nil)
 }
 
-func rollbackThread(st *state.AppState, threadID, checkpointID string, onRolledBack func()) {
+// RollbackThread puts the folder of a thread back to a checkpoint, the latest
+// one without an ID.
+func RollbackThread(st *state.AppState, threadID, checkpointID string, onRolledBack func()) {
 	if st == nil || threadID == "" {
 		return
 	}

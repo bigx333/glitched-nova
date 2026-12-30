@@ -54,7 +54,6 @@ type CrewCompletionSummary struct {
 type AgentNotificationParams struct {
 	// Set only by the engine. Read and consume the durable batch under the target lock.
 	subagentWake   bool
-	unlessStopped  bool                    // Refuse a target that was stopped.
 	TargetThreadID string                  `json:"targetThreadId"`
 	FromThreadID   string                  `json:"fromThreadId,omitempty"`
 	FromTitle      string                  `json:"fromTitle,omitempty"`
@@ -131,11 +130,6 @@ func (e *Engine) deliverAgentNotificationLocked(ctx context.Context, targetID, d
 	}
 	if target.Archived || target.ArchivedAt != nil {
 		return AgentNotificationResult{}, fmt.Errorf("%w: target thread %s is archived", store.ErrInvalidInput, target.ID)
-	}
-	if params.unlessStopped && target.ActiveRunID == "" {
-		if runs, err := e.store.ListRuns(ctx, target.ID); err == nil && len(runs) > 0 && runs[len(runs)-1].Status == protocol.RunStatusInterrupted {
-			return AgentNotificationResult{}, fmt.Errorf("%w: target thread %s was stopped", store.ErrInvalidInput, target.ID)
-		}
 	}
 
 	var projections []sqlite.Statement

@@ -3,7 +3,6 @@ package mobile
 import (
 	"cmp"
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -872,7 +871,7 @@ func deleteMobileThread(st *state.AppState, s *Shell, th *protocol.Thread, threa
 		runBackendWithTimeout(st, timeout, work, done)
 	}
 	st.DeleteThread(run, threadID, func(err error) {
-		if err != nil && !errors.Is(err, state.ErrBackendUnavailable) {
+		if err != nil {
 			st.PushToast(state.ToastError, "Delete failed", err.Error())
 			return
 		}

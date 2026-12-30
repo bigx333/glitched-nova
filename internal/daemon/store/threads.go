@@ -495,15 +495,24 @@ func (s *Store) UpdateThreadRuntimeState(ctx context.Context, threadID string, s
 
 // UpdateThreadRuntimeStateIfRun updates execution status, active run ID, and
 // attention flag only when the thread's active_run_id matches expectedRunID or
-// is empty.
+// is empty. With no activeRunID, the answers that expectedRunID's tool calls
+// haven't collected are owed from then on, and no call waits for its cards.
 func (s *Store) UpdateThreadRuntimeStateIfRun(ctx context.Context, threadID, expectedRunID string, status protocol.ThreadStatus, activeRunID string, needsAttention bool) error {
 	nowNS := timeToInt64(nowUTC())
-	_, err := s.WriteTx(ctx, []sqlite.Statement{
+	stmts := []sqlite.Statement{
 		{
 			SQL:  `UPDATE threads SET status = ?, active_run_id = ?, needs_attention = ?, updated_at = ? WHERE id = ? AND (active_run_id = ? OR active_run_id = '')`,
 			Args: []any{string(status), activeRunID, boolToInt(needsAttention), nowNS, threadID, expectedRunID},
 		},
-	})
+	}
+	if activeRunID == "" {
+		stmts = append(stmts, sqlite.Statement{
+			SQL: `UPDATE runtime_requests SET answer_state = CASE status WHEN 'pending' THEN '' ELSE 'owed' END
+				WHERE thread_id = ? AND run_id = ? AND run_id != '' AND answer_state = 'awaited'`,
+			Args: []any{threadID, expectedRunID},
+		})
+	}
+	_, err := s.WriteTx(ctx, stmts)
 	return err
 }
 
@@ -2689,12 +2698,12 @@ func (s *Store) CreateRuntimeRequestAs(ctx context.Context, req protocol.Runtime
 			SQL: `INSERT INTO runtime_requests (
 				id, thread_id, run_id, tool_call_id, kind, status, title, description,
 				tool_name, command, target_path, env_file, questions_json, env_fields_json, resolution_json,
-				created_at, resolved_at, answer_state, reason, once_only
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				created_at, resolved_at, answer_state, reason, once_only, raw_input
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			Args: []any{
 				req.ID, req.ThreadID, req.RunID, req.ToolCallID, string(req.Kind), string(req.Status),
 				req.Title, req.Description, req.ToolName, req.Command, req.TargetPath, req.EnvFile,
-				qJSON, envJSON, resJSON, timeToInt64(req.CreatedAt), nullTime(req.ResolvedAt), string(answer), req.Reason, boolToInt(req.OnceOnly),
+				qJSON, envJSON, resJSON, timeToInt64(req.CreatedAt), nullTime(req.ResolvedAt), string(answer), req.Reason, boolToInt(req.OnceOnly), boolToInt(req.RawInput),
 			},
 		},
 		{
@@ -2789,11 +2798,11 @@ func (s *Store) DismissRuntimeRequest(ctx context.Context, id string) error {
 }
 
 // DismissRuntimeRequestAs marks a runtime request dismissed, and says how the
-// agent is to hear of it.
+// agent is to hear of it, as AnswerProjection does.
 func (s *Store) DismissRuntimeRequestAs(ctx context.Context, id string, answer AnswerState) error {
 	nowNS := timeToInt64(nowUTC())
 	results, err := s.WriteTx(ctx, []sqlite.Statement{
-		{SQL: `UPDATE runtime_requests SET status = ?, resolved_at = ?, answer_state = ? WHERE id = ?`, Args: []any{string(protocol.RequestStatusDismissed), nowNS, string(answer), id}},
+		{SQL: `UPDATE runtime_requests SET status = ?, resolved_at = ?, answer_state = ` + answerStateValue + ` WHERE id = ?`, Args: []any{string(protocol.RequestStatusDismissed), nowNS, string(answer), string(answer), id}},
 	})
 	if err != nil {
 		return err
@@ -2853,6 +2862,7 @@ func scanRuntimeRequest(r []any) protocol.RuntimeRequest {
 		ResolvedAt:  asTimePtr(r[16]),
 		Reason:      asString(r[17]),
 		OnceOnly:    asBool(r[18]),
+		RawInput:    asBool(r[19]),
 	}
 	if q := asString(r[12]); q != "" {
 		_ = unmarshalJSONString(q, &req.Questions)

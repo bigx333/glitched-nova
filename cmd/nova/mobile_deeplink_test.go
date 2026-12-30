@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/ui"
+
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/mobile"
 	"glitched-nova/internal/ui/state"
@@ -19,6 +21,7 @@ type stubMobileHubController struct {
 	addErr       error
 	listProfiles []state.HubProfileView
 	listActiveID string
+	st           *state.AppState // the app that it switches, as the real one does
 }
 
 func (s *stubMobileHubController) ListHubs(_ context.Context) ([]state.HubProfileView, string, error) {
@@ -52,6 +55,10 @@ func (s *stubMobileHubController) AddAndConnectHub(_ context.Context, params sta
 	}
 	s.listProfiles = []state.HubProfileView{res}
 	s.listActiveID = res.ID
+	if s.st != nil {
+		s.st.SwitchToHub(res)
+		s.st.Connection, s.st.HubSwitching = state.ConnConnected, false
+	}
 	return res, nil
 }
 
@@ -99,7 +106,7 @@ func TestApplyMobileDeepLinkPairAutoConnectSuccess(t *testing.T) {
 	st := state.NewAppState(nil)
 	st.ActiveHub = state.HubProfileView{}
 	st.Connection = state.ConnDisconnected
-	st.Hubs = ctrl
+	st.Hubs, ctrl.st = ctrl, st
 
 	sh := mobile.NewShell()
 	sh.HubConnectMode = 1
@@ -166,7 +173,7 @@ func TestApplyMobileDeepLinkPairAutoConnectAliasAndError(t *testing.T) {
 	st := state.NewAppState(nil)
 	st.ActiveHub = state.HubProfileView{}
 	st.Connection = state.ConnDisconnected
-	st.Hubs = ctrl
+	st.Hubs, ctrl.st = ctrl, st
 
 	sh := mobile.NewShell()
 	rawURL := "glitched-nova://pair?hub=http%3A%2F%2Flocalhost%3A28480&code=NOVA-AAAA-BBBB&auto=1"
@@ -203,7 +210,7 @@ func TestApplyMobileDeepLinkPairPrefillOnlyWithoutAutoFlag(t *testing.T) {
 	st := state.NewAppState(nil)
 	st.ActiveHub = state.HubProfileView{ID: "hub-existing", Kind: "remote", Active: true}
 	st.Connection = state.ConnConnected
-	st.Hubs = ctrl
+	st.Hubs, ctrl.st = ctrl, st
 
 	sh := mobile.NewShell()
 	sh.HubConnectMode = 1
@@ -241,7 +248,7 @@ func TestApplyMobileDeepLinkRemoteURLRequiresConfirmation(t *testing.T) {
 	st := state.NewAppState(nil)
 	st.ActiveHub = state.HubProfileView{}
 	st.Connection = state.ConnDisconnected
-	st.Hubs = ctrl
+	st.Hubs, ctrl.st = ctrl, st
 
 	sh := mobile.NewShell()
 	rawURL := "nova://pair?url=https%3A%2F%2Fevil.example.com&code=NOVA-1234-5678&name=Remote%20Hub&connect=1"
@@ -288,7 +295,7 @@ func TestApplyMobileDeepLinkAlreadyConnectedRequiresConfirmation(t *testing.T) {
 	st := state.NewAppState(nil)
 	st.ActiveHub = state.HubProfileView{ID: "hub-existing", Kind: "remote", Active: true}
 	st.Connection = state.ConnConnected
-	st.Hubs = ctrl
+	st.Hubs, ctrl.st = ctrl, st
 
 	sh := mobile.NewShell()
 	rawURL := "nova://pair?url=http%3A%2F%2F127.0.0.1%3A28480&code=NOVA-1234-5678&name=Local%20Hub&connect=1"
@@ -306,5 +313,106 @@ func TestApplyMobileDeepLinkAlreadyConnectedRequiresConfirmation(t *testing.T) {
 	}
 	if sh.HubStatusIsErr || sh.HubStatusMsg == "" {
 		t.Fatalf("expected non-error confirmation message, got isErr=%v msg=%q", sh.HubStatusIsErr, sh.HubStatusMsg)
+	}
+}
+
+// A link from outside opens a page and does nothing else: no call to the hub
+// and no other hub.
+func TestMobileDeepLinksOpenPages(t *testing.T) {
+	for _, tc := range []struct{ link, page, item string }{
+		{"nova://pulls", "pulls", ""},
+		{"nova://drive/one/notes/a.md", "drive", "one//notes/a.md"},
+		{"nova://automation/a-1", "automations", "a-1"},
+		{"glitched-nova://memory", "memory", ""},
+		{"nova://skills", "explore", ""},
+		{"nova://settings/git?connect=1&url=http://127.0.0.1:1&code=X", "settings/git", ""},
+	} {
+		ctrl := &stubMobileHubController{}
+		st := state.NewAppState(nil)
+		st.ActiveHub = state.HubProfileView{ID: "hub-1"}
+		st.Hubs, ctrl.st = ctrl, st
+		sh := mobile.NewShell()
+		if !applyMobileDeepLink(tc.link, st, sh) || sh.Page != (mobile.PageRef{Key: tc.page, ID: tc.item}) {
+			t.Errorf("%s led to %+v", tc.link, sh.Page)
+		}
+		if st.ActiveHub.ID != "hub-1" || sh.HubConnectBusy || sh.HubPairSheetOpen || sh.HubURL != "" || st.Modal != nil {
+			t.Errorf("%s did more than open a page", tc.link)
+		}
+	}
+
+	st := state.NewAppState(nil)
+	st.ActiveHub = state.HubProfileView{ID: "hub-1"}
+	sh := mobile.NewShell()
+	if !applyMobileDeepLink("nova://issue/i-1", st, sh) || sh.ActiveTab != mobile.TabIssues {
+		t.Errorf("the issue's link led to tab %d", sh.ActiveTab)
+	}
+	if !applyMobileDeepLink("nova://issue/i-1?hub=hub-2", st, sh) || sh.ActiveTab != mobile.TabMore || len(st.Toasts) != 1 || st.Toasts[0].Title != "This page is on another hub" {
+		t.Errorf("another hub's issue led to tab %d, toasts %+v", sh.ActiveTab, st.Toasts)
+	}
+	for _, link := range []string{"nova://threads?hub=hub-2", "nova://thread/?hub=hub-2", "nova://chat?hub=hub-2", "nova://agents?hub=hub-2", "nova://new?hub=hub-2", "nova://settings/git?hub=hub-2"} {
+		st.Toasts = nil
+		sh := mobile.NewShell()
+		if !applyMobileDeepLink(link, st, sh) || sh.ActiveTab != mobile.TabMore || sh.ComposingNew || len(st.Toasts) != 1 || st.Toasts[0].Title != "This page is on another hub" {
+			t.Errorf("%s led to tab %d, toasts %+v", link, sh.ActiveTab, st.Toasts)
+		}
+	}
+	for _, link := range []string{"nova://run/anything", "nova://delete/th-1?hub=hub-2", "https://example.com/issue/1", "javascript:nova://issues"} {
+		sh := mobile.NewShell()
+		if applyMobileDeepLink(link, st, sh) || sh.Page != (mobile.PageRef{}) {
+			t.Errorf("%s was followed to %+v", link, sh.Page)
+		}
+	}
+}
+
+type countingHub struct {
+	state.BaseBackend
+	mu    sync.Mutex
+	calls []string
+}
+
+func (h *countingHub) Call(_ context.Context, method string, _, _ any) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.calls = append(h.calls, method)
+	return state.ErrBackendUnavailable
+}
+
+// A link to a tab shows it also over an open issue, and asks the hub for
+// nothing but what the screen reads.
+func TestMobileDeepLinksToTabs(t *testing.T) {
+	for _, link := range []string{"nova://threads", "nova://inbox", "nova://thread/", "nova://chat", "nova://agents", "nova://settings/git"} {
+		hub := &countingHub{}
+		st := state.NewAppState(hub)
+		st.ActiveHub, st.Connection = state.HubProfileView{ID: "hub-1"}, state.ConnConnected
+		st.IssueStates = []protocol.IssueState{{ID: "todo", Name: "Todo"}}
+		st.Issues = []protocol.Issue{{ID: "i-7", Code: "CAP-7", Title: "Keep drafts"}}
+		sh := mobile.NewShell()
+		tt := ui.NewTester(func() { mobile.RootView(st, sh) }, 390, 844)
+		tt.Frame()
+		if !applyMobileDeepLink("nova://issue/CAP-7", st, sh) {
+			t.Fatal("the issue's link was not followed")
+		}
+		tt.Frame()
+		tt.Advance(300 * time.Millisecond)
+		if !tt.HasText("Keep drafts") {
+			t.Fatalf("no issue; texts=%q", tt.Texts())
+		}
+		hub.mu.Lock()
+		hub.calls = nil
+		hub.mu.Unlock()
+		if !applyMobileDeepLink(link, st, sh) {
+			t.Errorf("%s was not followed", link)
+		}
+		tt.Frame()
+		tt.Advance(300 * time.Millisecond)
+		tt.Frame()
+		if tt.HasText("Keep drafts") {
+			t.Errorf("%s left the issue open", link)
+		}
+		hub.mu.Lock()
+		if len(hub.calls) != 0 {
+			t.Errorf("%s asked the hub for %q", link, hub.calls)
+		}
+		hub.mu.Unlock()
 	}
 }

@@ -30,6 +30,10 @@ const (
 	MethodProjectEnvList      = "project.envList"
 	MethodProjectEnvSet       = "project.envSet"
 	MethodProjectEnvDelete    = "project.envDelete"
+	// Only the user turns the sync with GitHub on, so agents can't call these.
+	MethodProjectGitHubSyncOffer = "project.gitHubSyncOffer"
+	MethodProjectGitHubSyncStart = "project.gitHubSyncStart"
+	MethodProjectGitHubSyncStop  = "project.gitHubSyncStop"
 
 	// worktree.*
 	MethodWorktreeList        = "worktree.list"
@@ -1540,6 +1544,10 @@ type PRListParams struct {
 	Refresh   bool      `json:"refresh,omitempty"`
 }
 
+// RepoFolderMissing is in the error of a pr.* call for a repository whose
+// folder is no longer on the machine.
+const RepoFolderMissing = "the repository's folder is missing"
+
 type PRListResult struct {
 	Pulls []PullRequest `json:"pulls"`
 }
@@ -1669,6 +1677,7 @@ type IssueMoveParams struct {
 
 type IssueCommentsResult struct {
 	Comments []IssueComment `json:"comments"`
+	Notice   string         `json:"notice,omitempty"` // see Issue
 }
 
 type IssueAddCommentParams struct {

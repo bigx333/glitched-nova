@@ -119,13 +119,16 @@ func renderPullPart(st *state.AppState, s *Shell, ps *pullsUI, pr *protocol.Pull
 			renderPullAutopilot(st, pr)
 		})
 	case "body":
-		section("Description", 0)
+		// Its text has no card, so the heading starts where the text does.
+		ui.Row().Style(style.Width(style.Fill), style.Padding(GroupGap, 0, 0, 0)).Children(func() {
+			SectionLabel(theme.SectionLabelSpec{Title: "Description"}).Style(style.Padding(0, 0, LabelGap, 0))
+		})
 		if text := strings.TrimSpace(pr.Body); text != "" {
 			s.markdownView(func(o *markdown.Options) {
 				markdown.View(text, o).Key("mobile-pull-body").Style(style.Width(style.Fill))
 			})
 		} else {
-			Label(Body, "No description.", theme.Current().TextMuted).Style(style.Padding(0, 4))
+			Label(Body, "No description.", theme.Current().TextMuted)
 		}
 	case "checks":
 		section("CI checks", len(pr.Checks))
@@ -145,9 +148,16 @@ func renderPullPart(st *state.AppState, s *Shell, ps *pullsUI, pr *protocol.Pull
 		if p.i < len(pr.Reviews) {
 			rev := pr.Reviews[p.i]
 			pullCardRow(p, func() {
-				pullTextRow(nonEmpty(rev.Author, "reviewer"), strings.TrimSpace(rev.Body), func() {
+				pullTextRow(nonEmpty(rev.Author, "reviewer"), func() {
 					Label(Meta, pullWord(rev.State), style.Color{}).Style(style.SingleLine(true), style.NoShrink(true))
 				})
+				if strings.TrimSpace(rev.Body) != "" {
+					ui.Box().Style(style.Width(style.Fill), style.Padding(0, ScreenMargin, 12, ScreenMargin)).Children(func() {
+						s.markdownView(func(o *markdown.Options) {
+							markdown.View(rev.Body, o).Key("pull-review-md-" + rev.ID).Style(style.Width(style.Fill))
+						})
+					})
+				}
 			})
 		}
 	case "comments":
@@ -211,7 +221,7 @@ func renderPullFacts(st *state.AppState, s *Shell, pr *protocol.PullRequest) {
 			fact("Reviewers", "@"+strings.Join(pr.Reviewers, ", @"), true)
 		}
 		fact("Review", pullWord(pr.ReviewDecision), false)
-		fact("Mergeable", pullWord(pr.Mergeable), false)
+		fact("Mergeable", pulls.Mergeable(pr), false)
 		fact("Labels", strings.Join(pr.Labels, ", "), true)
 		if id := pr.LinkedThreadID; id != "" {
 			title := "Open its thread"
@@ -223,6 +233,10 @@ func renderPullFacts(st *state.AppState, s *Shell, pr *protocol.PullRequest) {
 				mygo.Haptics.Selection()
 				s.openThread(st, id)
 			})
+		}
+		if link := pr.URL; state.IsWebLink(link) && !strings.HasPrefix(strings.ToLower(strings.TrimSpace(link)), "mailto:") {
+			c := ui.Current()
+			GroupRow("pull-github", GroupRowSpec{Title: "Open on GitHub", Chevron: true}).OnClick(func() { c.OpenURL(link) })
 		}
 	})
 }
@@ -273,16 +287,11 @@ func pullCardRow(p pullPart, content func()) {
 	})
 }
 
-// pullTextRow lays out a title that may take two lines, a text under it and
-// what stands at its end.
-func pullTextRow(title, text string, trailing func()) {
+// pullTextRow lays out a title that may take two lines and what stands at its
+// end.
+func pullTextRow(title string, trailing func()) {
 	ui.Row().Style(style.Width(style.Fill), style.MinHeight(RowHeight), style.Padding(10, ScreenMargin), style.Gap(rowGap), style.Align(style.Center)).Children(func() {
-		ui.Column().Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Gap(2)).Children(func() {
-			Label(Body, title, theme.Current().Text).Style(style.MaxLines(2))
-			if text != "" {
-				Label(Meta, text, style.Color{})
-			}
-		})
+		Label(Body, title, theme.Current().Text).Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.MaxLines(2))
 		trailing()
 	})
 }
@@ -291,7 +300,7 @@ func renderPullCheck(chk protocol.PullCheck, p pullPart) {
 	pullCardRow(p, func() {
 		tone, icon := pulls.CheckTone(chk)
 		word := pullWord(cmp.Or(chk.Conclusion, chk.Status))
-		pullTextRow(chk.Name, "", func() {
+		pullTextRow(chk.Name, func() {
 			if tone == theme.ToneDanger {
 				Chip(theme.ChipSpec{Kind: theme.ChipTonal, Tone: tone, Icon: icon, Label: word})
 				return
@@ -322,11 +331,11 @@ func renderPullComment(s *Shell, cm protocol.PullComment) {
 	})
 }
 
-// askPull asks before what a tap by mistake can't take back. The desktop,
+// askFirst asks before what a tap by mistake can't take back. The desktop,
 // where a scroll presses nothing, doesn't.
 // The yes counts for the hub it was asked on: another one can have the same
-// pull request.
-func askPull(st *state.AppState, title, body, yes string, danger bool, do func()) {
+// pull request or thread.
+func askFirst(st *state.AppState, title, body, yes string, danger bool, do func()) {
 	epoch := st.HubEpoch()
 	st.Modal = &state.ModalState{Kind: "confirm", Title: title, Body: body, ConfirmLabel: yes, Danger: danger, OnConfirm: func() {
 		if st.HubEpoch() != epoch {
@@ -357,10 +366,10 @@ func renderPullActions(st *state.AppState, ps *pullsUI, pr *protocol.PullRequest
 			button("review", "Write a review", "square.and.pencil", ButtonSecondary, reviewing, func() { ps.review.Set(true) })
 			button("merge", "Squash & Merge", "checkmark", ButtonPrimary, busy, func() {
 				body := name + "\n\nIts commits become one on " + pr.BaseBranch + "."
-				if _, failed := pulls.SummarizeChecks(pr.Checks); failed > 0 {
+				if failed := pulls.SummarizeChecks(pr.Checks).Failed; failed > 0 {
 					body += fmt.Sprintf(" %d of its checks failed.", failed)
 				}
-				askPull(st, "Squash and merge?", body, "Merge", false, func() { ps.Merge(st, id) })
+				askFirst(st, "Squash and merge?", body, "Merge", false, func() { ps.Merge(st, id) })
 			})
 			if pr.Draft {
 				button("ready", "Mark Ready for Review", "checkmark", ButtonSecondary, busy, func() { ps.Do(st, id, pulls.Ready) })
@@ -368,7 +377,7 @@ func renderPullActions(st *state.AppState, ps *pullsUI, pr *protocol.PullRequest
 				button("draft", "Convert to Draft", "doc.text", ButtonSecondary, busy, func() { ps.Do(st, id, pulls.Draft) })
 			}
 			button("close", "Close PR", "xmark", ButtonDanger, busy, func() {
-				askPull(st, "Close this pull request?", name+"\n\nIt isn't merged. You can reopen it later.", "Close PR", true, func() { ps.Do(st, id, pulls.Close) })
+				askFirst(st, "Close this pull request?", name+"\n\nIt isn't merged. You can reopen it later.", "Close PR", true, func() { ps.Do(st, id, pulls.Close) })
 			})
 		case pr.State == protocol.PullStateClosed:
 			button("reopen", "Reopen PR", "arrow.clockwise", ButtonPrimary, busy, func() { ps.Do(st, id, pulls.Reopen) })

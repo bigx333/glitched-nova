@@ -523,6 +523,7 @@ func TestAppStateRemoteHubAndResetForHubSwitch(t *testing.T) {
 		},
 	}
 	st.Hubs = ctrl
+	st.SwitchToHub(state.HubProfileView{ID: ctrl.activeID}) // a list doesn't choose the hub
 	st.RefreshHubs()
 
 	if !st.IsRemoteHub() {
