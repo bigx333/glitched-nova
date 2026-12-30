@@ -1261,6 +1261,7 @@ func (e *Engine) sendMessageWithExistingUserLocked(ctx context.Context, commandI
 			speed = thread.Speed
 		}
 	}
+	upd := settingsNamedIn(p, providerID, modelID)
 	if p.ProviderID != "" || p.ModelID != "" || p.Effort != "" || p.Speed != "" {
 		p.ProviderID, p.ModelID, p.Effort, p.Speed = providerID, modelID, effort, speed // For the queue.
 	}
@@ -1270,38 +1271,11 @@ func (e *Engine) sendMessageWithExistingUserLocked(ctx context.Context, commandI
 		permMode = p.PermissionMode
 	}
 
-	reopenDisposition := thread.Disposition == protocol.DispositionSnoozed ||
-		thread.Disposition == protocol.DispositionSettled ||
-		thread.Settled ||
-		thread.SnoozedUntil != nil
-
-	// Persist provider/model/speed changes and auto-reopen snoozed/settled threads.
-	if p.FromQueue == "" && (providerID != thread.ProviderID || modelID != thread.ModelID || effort != thread.Effort || speed != thread.Speed || lowers || reopenDisposition) {
-		upd := protocol.ThreadUpdateParams{
-			ID:         thread.ID,
-			ProviderID: &providerID,
-			ModelID:    &modelID,
-			Effort:     &effort,
-			Speed:      &speed,
-		}
+	if p.FromQueue == "" {
 		if lowers { // A thread without an access of its own goes on following the default.
 			upd.PermissionMode, upd.KeepLowerAccess = &permMode, true
 		}
-		if reopenDisposition {
-			open := protocol.DispositionOpen
-			upd.Disposition = &open
-			upd.ClearSnooze = true
-		}
-		if updated, uerr := e.store.UpdateThread(ctx, upd); uerr == nil {
-			thread = updated
-			permMode = e.cappedAccess(ctx, thread.ID, permMode) // The user may have lowered it just now.
-		}
-		if reopenDisposition {
-			e.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, thread.ID, protocol.HintScopes{
-				ProjectID: thread.ProjectID,
-				ThreadID:  thread.ID,
-			})
-		}
+		thread, permMode = e.storeForTurnLocked(ctx, thread, upd, providerID, modelID, effort, permMode)
 	}
 
 	delivery := strings.ToLower(strings.TrimSpace(p.Delivery))
@@ -1363,6 +1337,21 @@ func (e *Engine) sendMessageWithExistingUserLocked(ctx context.Context, commandI
 	}
 
 	return e.startTurnLocked(ctx, commandID, thread, p, providerID, modelID, effort, speed, permMode, existingUserMsg)
+}
+
+// settingsNamedIn is what p asks to change in its thread, where it runs with modelID
+// of providerID.
+func settingsNamedIn(p protocol.MessageSendParams, providerID, modelID string) (upd protocol.ThreadUpdateParams) {
+	if p.ProviderID != "" || p.ModelID != "" {
+		upd.ProviderID, upd.ModelID = &providerID, &modelID // A model is one of its provider's.
+	}
+	if p.Effort != "" {
+		upd.Effort = &p.Effort
+	}
+	if p.Speed != "" {
+		upd.Speed = &p.Speed
+	}
+	return upd
 }
 
 // turnHasSettingsOf reports whether the turn that runs has the settings that
@@ -1688,15 +1677,8 @@ func (e *Engine) startTurnLocked(
 		StartedAt:  now,
 	}
 
-	// The access isn't among them: it was stored if it was chosen, and the user
-	// may have changed it since.
-	if p.FromQueue == "" { // The settings of a queued message are for its turn only.
-		projections = append(projections, sqlite.Statement{
-			SQL:  `UPDATE threads SET provider_id = ?, model_id = ?, effort = ?, speed = ? WHERE id = ?`,
-			Args: []any{providerID, modelID, string(effort), string(speed), thread.ID},
-		})
-	}
-
+	// The thread's settings aren't among them: they were stored if they were
+	// chosen, and the user may have changed them since.
 	projections = append(projections, dequeue(p))
 
 	e.turnModes.Store(run.ID, permMode)
