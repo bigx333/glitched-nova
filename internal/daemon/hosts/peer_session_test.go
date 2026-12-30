@@ -18,7 +18,7 @@ func TestPeerClientWaitsForPeerSession(t *testing.T) {
 	peer := startTestDaemon(t, "peer")
 	started, release := make(chan struct{}), make(chan struct{})
 	mgr, err := hosts.NewManager(hosts.Config{
-		PeerSession: func(ctx context.Context, _ protocol.Host, _ *client.Client, ready func(), _ func(error)) {
+		PeerSession: func(ctx context.Context, _ protocol.Host, _ *client.Client, ready func(), _ func(string)) {
 			close(started)
 			select {
 			case <-release:

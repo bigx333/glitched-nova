@@ -130,7 +130,7 @@ func TestOldHubGivesWay(t *testing.T) {
 		t.Errorf("the new hub: %v after %s", err, took)
 	}
 	r.holds(real)
-	if logs := r.logged(); !strings.Contains(logs[len(logs)-1], "gave way (an older version") {
+	if logs := r.logged(); !strings.Contains(logs[len(logs)-1], "in place of the one of ") {
 		t.Errorf("logged %q", logs)
 	}
 }

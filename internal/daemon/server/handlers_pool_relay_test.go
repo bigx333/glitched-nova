@@ -404,7 +404,7 @@ func TestSecondHubIsRefusedAndSaysWhy(t *testing.T) {
 			t.Errorf("connecting took %s", took)
 		}
 		return hub, func() string {
-			h, err := hub.Hosts().GetHost(ctx, host.ID)
+			h, err := hub.Hosts().GetHost(ctx, protocol.HostGetParams{ID: host.ID})
 			if err != nil || h.Status != protocol.HostStatusOnline {
 				t.Fatalf("host %+v, %v", h, err)
 			}

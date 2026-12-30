@@ -102,8 +102,8 @@ type Config struct {
 	// PeerSession runs alongside each peer connection until ctx ends. Connect
 	// waits, up to peerSessionReadyTimeout, for it to call ready or return, so
 	// that work started on the peer right after Connect can rely on it. What it
-	// gives to problem is the host's LastError until it gives nil.
-	PeerSession func(ctx context.Context, host protocol.Host, cli *client.Client, ready func(), problem func(error))
+	// gives to problem is the host's LastError until it gives "".
+	PeerSession func(ctx context.Context, host protocol.Host, cli *client.Client, ready func(), problem func(string))
 }
 
 type storedSecret struct {
@@ -1854,11 +1854,7 @@ func (m *Manager) startPeerSession(ctx, peerCtx context.Context, pc *peerConn, h
 	readyCh := make(chan struct{})
 	var once sync.Once
 	ready := func() { once.Do(func() { close(readyCh) }) }
-	problem := func(err error) {
-		text := ""
-		if err != nil {
-			text = err.Error()
-		}
+	problem := func(text string) {
 		pc.mu.Lock()
 		news := pc.problem != text
 		pc.problem = text

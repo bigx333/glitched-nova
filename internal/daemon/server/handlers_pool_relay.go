@@ -27,7 +27,7 @@ const (
 // servePoolRelay lends this daemon's account pool to a connected sandbox.
 // Sandboxes have no provider login of their own and cannot dial back here, so
 // the pool is served over a connection this side opens and keeps open.
-func (s *Server) servePoolRelay(ctx context.Context, host protocol.Host, cli *client.Client, ready func(), problem func(error)) {
+func (s *Server) servePoolRelay(ctx context.Context, host protocol.Host, cli *client.Client, ready func(), problem func(string)) {
 	if host.Kind != protocol.HostKindSandbox {
 		return
 	}
@@ -36,7 +36,7 @@ func (s *Server) servePoolRelay(ctx context.Context, host protocol.Host, cli *cl
 	for ctx.Err() == nil {
 		started := time.Now()
 		err := s.servePoolRelayOnce(ctx, host.ID, cli, func() {
-			problem(nil)
+			problem("")
 			ready()
 		})
 		if ctx.Err() != nil {
@@ -46,7 +46,7 @@ func (s *Server) servePoolRelay(ctx context.Context, host protocol.Host, cli *cl
 			backoff, logged = poolRelayMinBackoff, false
 		}
 		if refused, ok := errors.AsType[*accountpool.RelayRefusedError](err); ok {
-			problem(refused)
+			problem(refused.Error())
 			ready() // Waiting longer won't help.
 			if refusal != refused.Error() {
 				refusal = refused.Error()

@@ -284,8 +284,7 @@ func (r *relayParent) attach(conn *http.ClientConn, adm RelayAdmission) error {
 		return errRelayDetached
 	}
 	prev, was := r.conn, r.hub
-	alive := prev != nil && prev.Err() == nil
-	if alive && prev != adm.over && !hub.replaces(was) { // It connected since the admission.
+	if prev != nil && prev.Err() == nil && prev != adm.over && !hub.replaces(was) { // It connected since the admission.
 		r.mu.Unlock()
 		return r.refuse(hub, was)
 	}
@@ -294,17 +293,10 @@ func (r *relayParent) attach(conn *http.ClientConn, adm RelayAdmission) error {
 	close(r.attached)
 	r.attached = make(chan struct{})
 	r.mu.Unlock()
-	switch {
-	case first:
+	if first {
 		r.log(fmt.Sprintf("hub connected (%s)", hub))
-	case hub.Process != was.Process:
-		how := "had disconnected"
-		if alive && hub.replaces(was) {
-			how = "gave way"
-		} else if alive {
-			how = "didn't answer"
-		}
-		r.log(fmt.Sprintf("another hub connected (%s). The one before it, connected since %s, %s (%s)", hub, was.SinceText(), how, was))
+	} else if hub.Process != was.Process {
+		r.log(fmt.Sprintf("another hub connected (%s) in place of the one of %s (%s)", hub, was.SinceText(), was))
 	}
 	if prev != nil {
 		_ = prev.Close()
