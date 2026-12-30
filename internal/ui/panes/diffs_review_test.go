@@ -40,6 +40,8 @@ type diffReviewMockBackend struct {
 	diffFiles []protocol.DiffFile
 
 	diffTop, diffFolder string
+	diffGate chan struct{} // holds an answer back until it is closed
+	diffErr error
 }
 
 func (b *diffReviewMockBackend) SendMessage(_ context.Context, params protocol.MessageSendParams) (protocol.MessageSendResult, error) {
@@ -128,7 +130,14 @@ func (b *diffReviewMockBackend) Call(_ context.Context, method string, params an
 		p, _ := params.(protocol.GitDiffParams)
 		b.diffCalls = append(b.diffCalls, p)
 		files, top, folder := append([]protocol.DiffFile(nil), b.diffFiles...), b.diffTop, b.diffFolder
+		gate, err := b.diffGate, b.diffErr
 		b.mu.Unlock()
+		if gate != nil {
+			<-gate
+		}
+		if err != nil {
+			return err
+		}
 		if res, ok := result.(*protocol.GitDiffResult); ok {
 			res.Scope = p.Scope
 			res.Files, res.Top, res.Folder = files, top, folder

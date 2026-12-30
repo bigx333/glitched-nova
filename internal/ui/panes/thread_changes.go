@@ -254,7 +254,7 @@ func (s *Changes) Load(st *state.AppState, run state.RunCall, threadID string) {
 		if len(turns.Turns) > 0 {
 			s.Turns = turns.Turns
 		}
-		if err == nil || len(s.Files) == 0 {
+		if err == nil {
 			s.Files, s.top, s.folder = diff.Files, diff.Top, diff.Folder
 			if s.OnFiles != nil {
 				s.OnFiles()
