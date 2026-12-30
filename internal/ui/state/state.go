@@ -2234,6 +2234,9 @@ func (s *AppState) AttentionLabel(th protocol.Thread) string {
 		if title := s.PendingRequestTitle(th.ID); title != "" {
 			return title
 		}
+		if label := s.crewRequestLabel(th); label != "" {
+			return label
+		}
 	}
 	if reason := strings.TrimSpace(th.AttentionReason); reason != "" {
 		return reason
@@ -2256,6 +2259,9 @@ func (s *AppState) AttentionTooltip(th protocol.Thread) string {
 			if title != "" {
 				return title
 			}
+		}
+		if label := s.crewRequestLabel(th); label != "" {
+			return label
 		}
 	}
 	if reason := strings.TrimSpace(th.AttentionReason); reason != "" {
@@ -2870,9 +2876,15 @@ func (s *AppState) RequestsSeq() uint64 { return s.requestsSeq.Load() }
 // any goroutine; take it with RequestsSeq before fetching.
 func (s *AppState) NextRequestSnapshotGen() uint64 { return s.requestSnapshotGen.Add(1) }
 
-// NeedsYou reports whether th is waiting on the user: flagged by the hub,
-// waiting, or holding a pending card or permission request.
+// NeedsYou reports whether th is waiting on the user, itself or, as a Captain,
+// with an open request of its crew, which its chat shows too.
 func (s *AppState) NeedsYou(th protocol.Thread) bool {
+	return s.NeedsYouItself(th) || s != nil && len(s.crewRequests(th.ID)) > 0
+}
+
+// NeedsYouItself reports whether th is waiting on the user: flagged by the hub,
+// waiting, or holding a pending card or permission request.
+func (s *AppState) NeedsYouItself(th protocol.Thread) bool {
 	if th.NeedsAttention || th.Status == protocol.ThreadStatusWaiting {
 		return true
 	}

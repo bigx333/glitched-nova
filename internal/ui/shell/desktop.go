@@ -259,13 +259,7 @@ func ActiveRunCount(st *state.AppState) int {
 // AttentionThreadCount returns the number of non-archived threads currently
 // waiting on user input, approval, or another pending request.
 func AttentionThreadCount(st *state.AppState) int {
-	count := 0
-	for _, th := range collectNonArchivedThreads(st) {
-		if threadNeedsAttention(st, th) {
-			count++
-		}
-	}
-	return count
+	return len(st.AttentionThreads())
 }
 
 // TrayBadgeForState determines the menu bar badge state for the current AppState:

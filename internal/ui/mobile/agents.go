@@ -764,7 +764,7 @@ func agentStatus(st *state.AppState, th protocol.Thread) (Status, string) {
 		}
 		return StatusRunning, "Setting up"
 	}
-	if th.NeedsAttention || th.Status == protocol.ThreadStatusWaiting || len(st.PendingRequestsFor(th.ID)) > 0 {
+	if st.NeedsYou(th) {
 		return StatusNeedsYou, "Waiting"
 	}
 	if th.Status == protocol.ThreadStatusWorking || th.ActiveRunID != "" {

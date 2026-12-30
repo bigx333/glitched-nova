@@ -2631,7 +2631,8 @@ func (s *Server) handleRequestRPC(ctx context.Context, req protocol.Request) (an
 			return nil, err
 		}
 		if !answered {
-			return resolved, nil // the thread has the first answer already
+			// The thread has the first answer already.
+			return protocol.RequestResolveResult{RuntimeRequest: resolved, AlreadyAnswered: true}, nil
 		}
 
 		// Ensure thread attention clears cleanly when no pending requests remain.
@@ -2653,7 +2654,7 @@ func (s *Server) handleRequestRPC(ctx context.Context, req protocol.Request) (an
 			}
 		}
 
-		return resolved, nil
+		return protocol.RequestResolveResult{RuntimeRequest: resolved}, nil
 
 	case protocol.MethodRequestDismiss:
 		p, err := decodeParams[protocol.IDParams](req.Params)

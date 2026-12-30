@@ -186,7 +186,8 @@ var clarifyDigitKeys = [9]ui.Key{
 }
 
 // renderTakeoverStack renders inline takeover cards above the composer when
-// st.PendingRequestsFor(threadID) has one or more pending RuntimeRequests.
+// st.RequestsShownIn(threadID) has one or more: the thread's own requests, and
+// in a Captain's chat those of its crew.
 // composerFocused reports a composer text input focused, whose typing the
 // cards' letter, digit and Enter hotkeys leave to it. bind gets the
 // stack's state as it shows, for the composer to ask which card shows
@@ -198,7 +199,7 @@ func renderTakeoverStack(st *state.AppState, threadID string, composerFocused fu
 	pendingFn := func() []protocol.RuntimeRequest {
 		st.Track(state.DomainThreads, state.DomainData)
 		st.TrackThreadMessages(threadID)
-		return st.PendingRequestsFor(threadID)
+		return st.RequestsShownIn(threadID)
 	}
 
 	ui.Show(func() bool { return len(pendingFn()) > 0 }, func() {
@@ -243,7 +244,7 @@ func renderTakeoverStack(st *state.AppState, threadID string, composerFocused fu
 				ts.shownID, ts.shownAt = activeReq.ID, idx
 
 				if k.minimized {
-					renderTakeoverBar(ts, threadID, activeReq, idx, len(pending))
+					renderTakeoverBar(st, ts, threadID, activeReq, idx, len(pending))
 					return
 				}
 
@@ -289,7 +290,7 @@ func renderTakeoverStack(st *state.AppState, threadID string, composerFocused fu
 
 // renderTakeoverBar renders the minimized stack: one line reading
 // "● Needs you i/N · <title>". Clicking it or Expand restores the card.
-func renderTakeoverBar(ts *takeoverUIState, threadID string, req protocol.RuntimeRequest, idx, total int) {
+func renderTakeoverBar(st *state.AppState, ts *takeoverUIState, threadID string, req protocol.RuntimeRequest, idx, total int) {
 	p := ui.Untrack(theme.Current)
 	expand := func() { ts.Minimized.Set(false) }
 
@@ -299,6 +300,9 @@ func renderTakeoverBar(ts *takeoverUIState, threadID string, req protocol.Runtim
 
 	bar.Children(func() {
 		title := takeoverBarTitle(req, idx)
+		if who, _, crew := st.RequestOrigin(threadID, req); crew {
+			title = who + " · " + title
+		}
 		body := ui.ButtonBase().Key("takeover-bar-open-"+threadID).
 			Style(s.Grow(1), s.Shrink(1), s.MinWidth(0), s.Height(theme.SizeDefault.Height()), s.Align(s.Center), s.Gap(theme.Space6), s.Cursor(s.CursorPointer)).
 			Label("Needs you: " + title)
@@ -356,15 +360,46 @@ func takeoverHeaderButton(key, label, tooltip string, icon func(fg func() s.Colo
 const takeoverAccentWidth float32 = 3
 
 // takeoverCard builds a request card: the popover surface with an amber edge
-// along its start, and body padded inside it.
-func takeoverCard(key string, body func()) ui.Element {
+// along its start, and body padded inside it. In another chat than that of the
+// thread that asks, it first says which thread that is and where it runs.
+func takeoverCard(st *state.AppState, key, threadID string, req protocol.RuntimeRequest, body func()) ui.Element {
 	card := ui.Row().Key(key).Style(s.Width(s.Fill), s.Align(s.Stretch), s.Overflow(s.Clip))
 	theme.PopoverSurface(card, theme.Palette{})
 	return card.Children(func() {
 		ui.Box().Style(s.Width(takeoverAccentWidth), s.Background(func() s.Color { return theme.Current().Warning }), s.NoShrink(true))
 		ui.Column().
 			Style(s.Grow(1), s.MinWidth(0), s.Padding(theme.Space12, theme.Space16, theme.Space12, theme.Space12+theme.Space2), s.Gap(theme.Space8)).
-			Children(body)
+			Children(func() {
+				renderRequestOrigin(st, threadID, req)
+				body()
+			})
+	})
+}
+
+// renderRequestOrigin names the crew thread that asks, as a link to it, and its
+// machine.
+func renderRequestOrigin(st *state.AppState, threadID string, req protocol.RuntimeRequest) {
+	if req.ThreadID == threadID {
+		return
+	}
+	ui.Dynamic(func() {
+		st.Track(state.DomainThreads, state.DomainData)
+		title, place, _ := st.RequestOrigin(threadID, req)
+		p := theme.Current()
+		ui.Row().Key("req-origin-"+req.ID).Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(theme.Space6)).Children(func() {
+			theme.Label(theme.Small, "Crew thread", p.TextMuted).Style(s.SingleLine(true), s.NoShrink(true))
+			link := theme.ButtonFrame("req-origin-open-"+req.ID, theme.ButtonGhost, theme.SizeCompact, false).
+				Style(s.Shrink(1), s.MinWidth(0)).
+				Label("Open thread " + title).
+				Tooltip(title)
+			link.OnClick(func() { st.OpenOrFocusThread(req.ThreadID) })
+			link.Children(func() {
+				theme.Label(theme.SmallStrong, title, p.TextLink).Style(s.SingleLine(true), s.Shrink(1), s.MinWidth(0))
+			})
+			theme.Label(theme.Small, "runs on "+place.NamedLabel(), p.TextSecondary).
+				Style(s.SingleLine(true), s.NoShrink(true), s.MaxWidth(280)).
+				Tooltip(place.Description())
+		})
 	})
 }
 
@@ -492,7 +527,7 @@ func renderClarifyTakeover(
 		}
 		dismissClarify := func() {
 			clearActionFocus()
-			resolveRuntimeRequest(st, threadID, req.ID, protocol.RequestStatusDismissed, protocol.RuntimeRequestResolution{
+			resolveRuntimeRequest(st, req.ThreadID, req.ID, protocol.RequestStatusDismissed, protocol.RuntimeRequestResolution{
 				Decision: "dismiss",
 			})
 		}
@@ -514,7 +549,7 @@ func renderClarifyTakeover(
 				}
 				answers[qID] = vals
 			}
-			resolveRuntimeRequest(st, threadID, req.ID, protocol.RequestStatusResolved, protocol.RuntimeRequestResolution{
+			resolveRuntimeRequest(st, req.ThreadID, req.ID, protocol.RequestStatusResolved, protocol.RuntimeRequestResolution{
 				Decision: "confirm",
 				Answers:  answers,
 			})
@@ -531,7 +566,7 @@ func renderClarifyTakeover(
 				if step > 0 {
 					stepSig.Set(step - 1)
 				} else if pendingCount > 1 {
-					ts.step(st.PendingRequestsFor(threadID), req.ID, -1)
+					ts.step(st.RequestsShownIn(threadID), req.ID, -1)
 				} else {
 					stepSig.Set(len(questions) - 1)
 				}
@@ -540,7 +575,7 @@ func renderClarifyTakeover(
 				if step < len(questions)-1 {
 					stepSig.Set(step + 1)
 				} else if pendingCount > 1 {
-					ts.step(st.PendingRequestsFor(threadID), req.ID, 1)
+					ts.step(st.RequestsShownIn(threadID), req.ID, 1)
 				} else {
 					stepSig.Set(0)
 				}
@@ -549,10 +584,10 @@ func renderClarifyTakeover(
 			counterIdx = pendingIdx + 1
 			counterTotal = pendingCount
 			onPrev = func() {
-				ts.step(st.PendingRequestsFor(threadID), req.ID, -1)
+				ts.step(st.RequestsShownIn(threadID), req.ID, -1)
 			}
 			onNext = func() {
-				ts.step(st.PendingRequestsFor(threadID), req.ID, 1)
+				ts.step(st.RequestsShownIn(threadID), req.ID, 1)
 			}
 		}
 
@@ -624,7 +659,7 @@ func renderClarifyTakeover(
 			})
 		}
 
-		takeoverCard("clarify-card-"+req.ID, func() {
+		takeoverCard(st, "clarify-card-"+req.ID, threadID, req, func() {
 			otherFocusedFn := func() bool {
 				return ts.OtherInput.Valid() && ts.OtherInput.Focused()
 			}
@@ -826,7 +861,7 @@ func renderPermissionTakeover(st *state.AppState, ts *takeoverUIState, threadID 
 	p := ui.Untrack(theme.Current)
 
 	allowNow := func() {
-		resolveRuntimeRequest(st, threadID, req.ID, protocol.RequestStatusResolved, protocol.RuntimeRequestResolution{
+		resolveRuntimeRequest(st, req.ThreadID, req.ID, protocol.RequestStatusResolved, protocol.RuntimeRequestResolution{
 			Decision: "allow",
 		})
 	}
@@ -835,18 +870,18 @@ func renderPermissionTakeover(st *state.AppState, ts *takeoverUIState, threadID 
 		if pattern == "" {
 			pattern = req.Command
 		}
-		resolveRuntimeRequest(st, threadID, req.ID, protocol.RequestStatusResolved, protocol.RuntimeRequestResolution{
+		resolveRuntimeRequest(st, req.ThreadID, req.ID, protocol.RequestStatusResolved, protocol.RuntimeRequestResolution{
 			Decision:    "always",
 			RulePattern: pattern,
 		})
 	}
 	denyNow := func() {
-		resolveRuntimeRequest(st, threadID, req.ID, protocol.RequestStatusResolved, protocol.RuntimeRequestResolution{
+		resolveRuntimeRequest(st, req.ThreadID, req.ID, protocol.RequestStatusResolved, protocol.RuntimeRequestResolution{
 			Decision: "deny",
 		})
 	}
 	deferLater := func() {
-		resolveRuntimeRequest(st, threadID, req.ID, protocol.RequestStatusDismissed, protocol.RuntimeRequestResolution{
+		resolveRuntimeRequest(st, req.ThreadID, req.ID, protocol.RequestStatusDismissed, protocol.RuntimeRequestResolution{
 			Decision: "later",
 		})
 	}
@@ -854,7 +889,7 @@ func renderPermissionTakeover(st *state.AppState, ts *takeoverUIState, threadID 
 	// A message to another thread is allowed that once, and by its button only:
 	// a key could allow a long text that nobody has read.
 	send := req.ToolName == protocol.ToolCrossThreadSend
-	takeoverCard("perm-card-"+req.ID, func() {
+	takeoverCard(st, "perm-card-"+req.ID, threadID, req, func() {
 		// The request.allow binding (Cmd+Enter by default) approves the
 		// active permission request; the composer yields that key to it.
 		if mods, key, ok := state.ResolveShortcut(st, state.ActionRequestAllow); ok && !send {
@@ -963,14 +998,14 @@ func renderEnvRequestTakeover(st *state.AppState, ts *takeoverUIState, threadID 
 		for _, f := range req.EnvFields {
 			vals[f.Key] = ts.envValue(req.ID, f.Key, f.DefaultVal).Peek()
 		}
-		resolveRuntimeRequest(st, threadID, req.ID, protocol.RequestStatusResolved, protocol.RuntimeRequestResolution{
+		resolveRuntimeRequest(st, req.ThreadID, req.ID, protocol.RequestStatusResolved, protocol.RuntimeRequestResolution{
 			Decision:  "submit",
 			EnvValues: vals,
 			EnvScope:  scope,
 		})
 	}
 
-	takeoverCard("env-card-"+req.ID, func() {
+	takeoverCard(st, "env-card-"+req.ID, threadID, req, func() {
 		title := req.Title
 		if title == "" {
 			title = "Environment variables required"
@@ -1069,7 +1104,7 @@ func renderEnvRequestTakeover(st *state.AppState, ts *takeoverUIState, threadID 
 			Children(func() {
 				theme.Button("env-later-"+req.ID, theme.ButtonSpec{Variant: theme.ButtonGhost, Label: "Later"}).
 					OnClick(func() {
-						resolveRuntimeRequest(st, threadID, req.ID, protocol.RequestStatusDismissed, protocol.RuntimeRequestResolution{
+						resolveRuntimeRequest(st, req.ThreadID, req.ID, protocol.RequestStatusDismissed, protocol.RuntimeRequestResolution{
 							Decision: "later",
 						})
 					})
@@ -1097,10 +1132,5 @@ func resolveRuntimeRequest(
 	takeBack := st.AnswerRequest(threadID, reqID, newStatus, res)
 	runBackend(st, func(ctx context.Context) error {
 		return st.Backend.ResolveRequest(ctx, protocol.RequestResolveParams{ID: reqID, Resolution: res})
-	}, func(err error) {
-		if err != nil {
-			takeBack()
-			st.TellAnswerLost()
-		}
-	})
+	}, func(err error) { st.AnswerDone(err, takeBack) })
 }

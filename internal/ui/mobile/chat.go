@@ -308,14 +308,13 @@ func renderChatView(st *state.AppState, s *Shell, threadID string, bottomBarVisi
 			ui.DynamicOn(func() takeoverKey {
 				_ = st.Track(state.DomainThreads, state.DomainData)
 				_ = s.track()
-				pendingReqs := st.PendingRequestsFor(threadID)
+				pendingReqs := st.RequestsShownIn(threadID)
 				if len(pendingReqs) == 0 {
+					delete(s.TakeoverShown, threadID)
 					return takeoverKey{}
 				}
-				activeIdx := s.ClarifyActiveIdx[threadID]
-				if activeIdx < 0 || activeIdx >= len(pendingReqs) {
-					activeIdx = 0
-				}
+				activeIdx := max(slices.IndexFunc(pendingReqs, func(r protocol.RuntimeRequest) bool { return r.ID == s.TakeoverShown[threadID] }), 0)
+				s.TakeoverShown[threadID] = pendingReqs[activeIdx].ID
 				return takeoverKey{
 					reqID:     pendingReqs[activeIdx].ID,
 					kind:      pendingReqs[activeIdx].Kind,
@@ -327,7 +326,7 @@ func renderChatView(st *state.AppState, s *Shell, threadID string, bottomBarVisi
 				if tk.reqID == "" {
 					return
 				}
-				pendingReqs := st.PendingRequestsFor(threadID)
+				pendingReqs := st.RequestsShownIn(threadID)
 				if tk.activeIdx < 0 || tk.activeIdx >= len(pendingReqs) {
 					return
 				}
@@ -342,7 +341,7 @@ func renderChatView(st *state.AppState, s *Shell, threadID string, bottomBarVisi
 						Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(4, 12, 30, 12), mygostyle.Gap(10)).
 						Children(func() {
 							if tk.minimized {
-								renderMobileTakeoverBar(s, p, threadID, req, tk.activeIdx, tk.total)
+								renderMobileTakeoverBar(st, s, p, threadID, req, tk.activeIdx, tk.total)
 								return
 							}
 							renderTakeoverCard(st, s, p, threadID, req, tk.activeIdx, tk.total)
@@ -1269,6 +1268,20 @@ func renderBackgroundRow(stop func()) {
 // --- Touch-Native Interactive Takeover Cards ---
 
 func renderTakeoverCard(st *state.AppState, s *Shell, p theme.Palette, threadID string, req protocol.RuntimeRequest, pendingIdx, pendingCount int) {
+	if pendingCount > 1 && req.Kind != protocol.RequestKindClarify { // whose card has its own
+		turn := func(by int) func() {
+			return func() {
+				mygo.Haptics.Selection()
+				s.turnTakeover(st, threadID, req.ID, by)
+				s.touch()
+			}
+		}
+		ui.Row().Key("m-takeover-turn-"+req.ID).Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Padding(0, 4, 0, 16)).Children(func() {
+			Label(MetaStrong, fmt.Sprintf("Needs you %d/%d", pendingIdx+1, pendingCount), p.TextSecondary).Style(mygostyle.SingleLine(true), mygostyle.Grow(1))
+			mobileTakeoverIconButton("m-takeover-prev-"+req.ID, "Previous", mobileChevronUpSVG, turn(-1))
+			mobileTakeoverIconButton("m-takeover-next-"+req.ID, "Next", mobileChevronDnSVG, turn(1))
+		})
+	}
 	switch req.Kind {
 	case protocol.RequestKindPermission:
 		renderPermissionTakeover(st, s, p, threadID, req)
@@ -1281,7 +1294,10 @@ func renderTakeoverCard(st *state.AppState, s *Shell, p theme.Palette, threadID 
 
 // takeoverCard draws the frame of a takeover: the Popover surface, radius 16,
 // its shadow, and the amber bar on the left edge that says it needs you.
-func takeoverCard(key string, p theme.Palette, content func()) {
+//
+// In another chat than that of the thread that asks, it first says which thread
+// that is and where it runs.
+func takeoverCard(st *state.AppState, s *Shell, key string, p theme.Palette, threadID string, req protocol.RuntimeRequest, content func()) {
 	card := ui.Column().Key(key).Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(12, 12, 14, 16), mygostyle.Gap(12))
 	theme.PopoverSurface(card, p).Style(mygostyle.Radius(takeoverRadius), mygostyle.Overflow(mygostyle.Clip)).Children(func() {
 		ui.Box().Style(
@@ -1292,8 +1308,38 @@ func takeoverCard(key string, p theme.Palette, content func()) {
 			mygostyle.Width(3),
 			mygostyle.Background(func() mygostyle.Color { return theme.Current().Warning }),
 		).PassThrough(true)
+		renderRequestOrigin(st, s, threadID, req)
 		content()
 	})
+}
+
+// renderRequestOrigin names the crew thread that asks, as a link to it, and its
+// machine.
+func renderRequestOrigin(st *state.AppState, s *Shell, threadID string, req protocol.RuntimeRequest) {
+	if req.ThreadID == threadID {
+		return
+	}
+	ui.Dynamic(func() {
+		_ = st.Track(state.DomainThreads, state.DomainData)
+		title, place, _ := st.RequestOrigin(threadID, req)
+		p := theme.Current()
+		ui.Column().Key("m-req-origin-" + req.ID).Style(mygostyle.Width(mygostyle.Fill)).Children(func() {
+			ButtonFrame("m-req-origin-open-"+req.ID, ButtonSpec{Variant: ButtonGhost, Compact: true, AccessLabel: "Open thread " + title}, func(mygostyle.Color) {
+				Label(Meta, "Crew thread", p.TextMuted).Style(mygostyle.SingleLine(true), mygostyle.NoShrink(true))
+				Label(MetaStrong, title, p.TextLink).Style(mygostyle.SingleLine(true), mygostyle.MinWidth(0))
+			}).Role(ui.RoleLink).Style(mygostyle.Margin(-10, 0, -10, -8), mygostyle.Shrink(1)).OnClick(func() { s.openThread(st, req.ThreadID) })
+			Label(Meta, "Runs on "+place.NamedLabel(), p.TextSecondary)
+		})
+	})
+}
+
+// turnTakeover shows the card by places after the one of reqID.
+func (s *Shell) turnTakeover(st *state.AppState, threadID, reqID string, by int) {
+	reqs := st.RequestsShownIn(threadID)
+	if n := len(reqs); n > 0 {
+		i := slices.IndexFunc(reqs, func(r protocol.RuntimeRequest) bool { return r.ID == reqID })
+		s.TakeoverShown[threadID] = reqs[((i+by)%n+n)%n].ID
+	}
 }
 
 const takeoverRadius float32 = 16
@@ -1305,13 +1351,16 @@ func takeoverTitle(text string) ui.Element {
 
 // renderMobileTakeoverBar is the minimized takeover: "● Needs you i/N · <title>".
 // Tapping it or Expand restores the card with its drafts intact.
-func renderMobileTakeoverBar(s *Shell, p theme.Palette, threadID string, req protocol.RuntimeRequest, idx, total int) {
+func renderMobileTakeoverBar(st *state.AppState, s *Shell, p theme.Palette, threadID string, req protocol.RuntimeRequest, idx, total int) {
 	expand := func() {
 		mygo.Haptics.Selection()
 		delete(s.TakeoverMinimized, threadID)
 		s.touch()
 	}
 	title := mobileTakeoverTitle(req)
+	if who, _, crew := st.RequestOrigin(threadID, req); crew {
+		title = who + " · " + title
+	}
 	bar := ui.Row().Key("m-takeover-bar-"+threadID).
 		Style(mygostyle.Width(mygostyle.Fill), mygostyle.MinHeight(ButtonHeight), mygostyle.Padding(0, 4, 0, 16), mygostyle.Align(mygostyle.Center), mygostyle.Gap(6))
 	theme.PopoverSurface(bar, p).Style(mygostyle.Radius(theme.PillRadius)).Children(func() {
@@ -1374,12 +1423,12 @@ func renderPermissionTakeover(st *state.AppState, s *Shell, p theme.Palette, thr
 	summary := nonEmpty(req.Command, nonEmpty(req.Description, req.TargetPath))
 	reqID := req.ID
 	resolve := func(decision string) {
-		resolveMobileRequest(st, threadID, reqID, protocol.RequestStatusResolved, protocol.RuntimeRequestResolution{
+		resolveMobileRequest(st, req.ThreadID, reqID, protocol.RequestStatusResolved, protocol.RuntimeRequestResolution{
 			Decision: decision,
 		})
 	}
 
-	takeoverCard("perm-card-"+req.ID, p, func() {
+	takeoverCard(st, s, "perm-card-"+req.ID, p, threadID, req, func() {
 		ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Gap(8)).Children(func() {
 			takeoverTitle(title).Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0))
 			if req.ToolName != "" && req.ToolName != protocol.ToolCrossThreadSend {
@@ -1499,7 +1548,7 @@ func renderClarifyTakeover(st *state.AppState, s *Shell, p theme.Palette, thread
 				if step > 0 {
 					s.ClarifyStep[reqID] = step - 1
 				} else if pendingCount > 1 {
-					s.ClarifyActiveIdx[threadID] = (pendingIdx - 1 + pendingCount) % pendingCount
+					s.turnTakeover(st, threadID, reqID, -1)
 				} else {
 					s.ClarifyStep[reqID] = len(questions) - 1
 				}
@@ -1509,7 +1558,7 @@ func renderClarifyTakeover(st *state.AppState, s *Shell, p theme.Palette, thread
 				if step < len(questions)-1 {
 					s.ClarifyStep[reqID] = step + 1
 				} else if pendingCount > 1 {
-					s.ClarifyActiveIdx[threadID] = (pendingIdx + 1) % pendingCount
+					s.turnTakeover(st, threadID, reqID, 1)
 				} else {
 					s.ClarifyStep[reqID] = 0
 				}
@@ -1519,11 +1568,11 @@ func renderClarifyTakeover(st *state.AppState, s *Shell, p theme.Palette, thread
 			counterIdx = pendingIdx + 1
 			counterTotal = pendingCount
 			onPrev = func() {
-				s.ClarifyActiveIdx[threadID] = (pendingIdx - 1 + pendingCount) % pendingCount
+				s.turnTakeover(st, threadID, reqID, -1)
 				s.touch()
 			}
 			onNext = func() {
-				s.ClarifyActiveIdx[threadID] = (pendingIdx + 1) % pendingCount
+				s.turnTakeover(st, threadID, reqID, 1)
 				s.touch()
 			}
 		}
@@ -1533,7 +1582,7 @@ func renderClarifyTakeover(st *state.AppState, s *Shell, p theme.Palette, thread
 
 		dismissClarify := func() {
 			mygo.Haptics.Selection()
-			resolveMobileRequest(st, threadID, reqID, protocol.RequestStatusDismissed, protocol.RuntimeRequestResolution{
+			resolveMobileRequest(st, req.ThreadID, reqID, protocol.RequestStatusDismissed, protocol.RuntimeRequestResolution{
 				Decision: "dismiss",
 			})
 		}
@@ -1580,7 +1629,7 @@ func renderClarifyTakeover(st *state.AppState, s *Shell, p theme.Palette, thread
 				delete(s.ClarifyUseOther, dk)
 			}
 			delete(s.ClarifyStep, reqID)
-			resolveMobileRequest(st, threadID, reqID, protocol.RequestStatusResolved, protocol.RuntimeRequestResolution{
+			resolveMobileRequest(st, req.ThreadID, reqID, protocol.RequestStatusResolved, protocol.RuntimeRequestResolution{
 				Decision: "confirm",
 				Answers:  answers,
 			})
@@ -1640,7 +1689,7 @@ func renderClarifyTakeover(st *state.AppState, s *Shell, p theme.Palette, thread
 			})
 		}
 
-		takeoverCard("clarify-card-"+req.ID, p, func() {
+		takeoverCard(st, s, "clarify-card-"+req.ID, p, threadID, req, func() {
 			// 1. Header: "Needs you" + "1/N" | ^ / v cyclers, minimize, close
 			ui.Row().Key("m-clarify-hdr-"+req.ID).
 				Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Gap(4), mygostyle.Margin(-4, 0, -4, 0)).
@@ -1772,7 +1821,7 @@ func renderEnvTakeover(st *state.AppState, s *Shell, p theme.Palette, threadID s
 	title := nonEmpty(req.Title, "Credentials needed")
 	envFile := nonEmpty(req.EnvFile, ".env")
 
-	takeoverCard("env-card-"+req.ID, p, func() {
+	takeoverCard(st, s, "env-card-"+req.ID, p, threadID, req, func() {
 		ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(4)).Children(func() {
 			ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Gap(8)).Children(func() {
 				takeoverTitle(title).Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0))
@@ -1893,7 +1942,7 @@ func renderEnvTakeover(st *state.AppState, s *Shell, p theme.Palette, threadID s
 					if scope == "" {
 						scope = protocol.EnvScopeProject
 					}
-					resolveMobileRequest(st, threadID, reqID, protocol.RequestStatusResolved, protocol.RuntimeRequestResolution{
+					resolveMobileRequest(st, req.ThreadID, reqID, protocol.RequestStatusResolved, protocol.RuntimeRequestResolution{
 						Decision:    "submit",
 						EnvValues:   vals,
 						EnvScope:    scope,
@@ -1910,7 +1959,7 @@ func renderEnvTakeover(st *state.AppState, s *Shell, p theme.Palette, threadID s
 						delete(s.envDraftSigs, dKey)
 						delete(s.EnvRevealed, dKey)
 					}
-					resolveMobileRequest(st, threadID, reqID, protocol.RequestStatusDismissed, protocol.RuntimeRequestResolution{
+					resolveMobileRequest(st, req.ThreadID, reqID, protocol.RequestStatusDismissed, protocol.RuntimeRequestResolution{
 						Decision: "later",
 					})
 				})
@@ -1930,12 +1979,7 @@ func resolveMobileRequest(
 	takeBack := st.AnswerRequest(threadID, reqID, newStatus, res)
 	runBackend(st, func(ctx context.Context) error {
 		return st.Backend.ResolveRequest(ctx, protocol.RequestResolveParams{ID: reqID, Resolution: res})
-	}, func(err error) {
-		if err != nil {
-			takeBack()
-			st.TellAnswerLost()
-		}
-	})
+	}, func(err error) { st.AnswerDone(err, takeBack) })
 }
 
 // --- Glitched Touch Composer ---

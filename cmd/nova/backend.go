@@ -884,7 +884,10 @@ func (b *clientBackend) ResolveRequest(ctx context.Context, p protocol.RequestRe
 	if err != nil {
 		return err
 	}
-	_, err = cli.RequestResolve(ctx, p)
+	res, err := cli.RequestResolve(ctx, p)
+	if err == nil && res.AlreadyAnswered {
+		return state.ErrAlreadyAnswered
+	}
 	return err
 }
 

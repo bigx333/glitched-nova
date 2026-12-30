@@ -143,3 +143,10 @@ func (s *Server) ForgetThreadOf(ctx context.Context, hostID, id string) error {
 func (s *Server) NoCaptainOn(ctx context.Context, hostID, captainID string) error {
 	return s.noCaptainOn(ctx, hostID, captainID)
 }
+
+// CallHubAs passes an agent's call on to the hub without the checks here.
+func (s *Server) CallHubAs(ctx context.Context, captain protocol.Thread, method string, params any) error {
+	raw, _ := json.Marshal(params)
+	_, err := s.callHub(ctx, hubCall{Method: method, Params: raw, ThreadID: captain.ID, Mode: protocol.PermissionFullAccess, Captain: &store.CaptainCard{Thread: captain}})
+	return err
+}

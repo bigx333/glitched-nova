@@ -1004,6 +1004,14 @@ type RequestResolveParams struct {
 	Resolution RuntimeRequestResolution `json:"resolution"`
 }
 
+// RequestResolveResult is the request as it is now.
+type RequestResolveResult struct {
+	RuntimeRequest
+	// AlreadyAnswered is set when the request was closed before this answer came,
+	// which then does nothing.
+	AlreadyAnswered bool `json:"alreadyAnswered,omitempty"`
+}
+
 // --- folder.* ---
 
 type FolderListResult struct {
