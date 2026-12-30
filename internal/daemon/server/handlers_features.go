@@ -743,6 +743,11 @@ func (s *Server) handleSkillRPC(ctx context.Context, req protocol.Request) (any,
 		if err != nil {
 			return nil, err
 		}
+		switch p.Scope = strings.ToLower(strings.TrimSpace(p.Scope)); p.Scope {
+		case "", "global", "project", "drive":
+		default:
+			return nil, protocol.NewRPCError(protocol.ErrCodeInvalidRequest, "unsupported scope "+p.Scope, false)
+		}
 		s.skillsMu.Lock()
 		defer s.skillsMu.Unlock()
 		// Without a place for its copy, nothing is saved.
@@ -1040,7 +1045,7 @@ func (s *Server) resolveSkillScopeTargets(ctx context.Context, scope, projectID 
 
 // skillCopyRoot returns the folder where skill.save writes a skill's copy, and
 // the project or data directory that it is in. A project that can't be found, or
-// has no folder, is an error: another scope's folder isn't this skill's.
+// whose folder can't, is an error: another scope's folder isn't this skill's.
 func (s *Server) skillCopyRoot(ctx context.Context, sk protocol.Skill) (base, root string, err error) {
 	if sk.ProjectID == "" && sk.Scope != "project" {
 		base = filepath.Clean(s.cfg.DataDir)
@@ -1057,6 +1062,9 @@ func (s *Server) skillCopyRoot(ctx context.Context, sk protocol.Skill) (base, ro
 		return "", "", protocol.NewRPCError(protocol.ErrCodePrecondition, "the skill's project has no folder on the hub", false)
 	}
 	base = filepath.Clean(proj.RootPath)
+	if info, err := os.Stat(base); err != nil || !info.IsDir() {
+		return "", "", protocol.NewRPCError(protocol.ErrCodePrecondition, fmt.Sprintf("the folder of the skill's project, %s, isn't there", base), false)
+	}
 	return base, filepath.Join(base, ".agents", "skills"), nil
 }
 

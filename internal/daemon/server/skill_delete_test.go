@@ -2,6 +2,7 @@ package server_test
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -523,6 +524,18 @@ func TestSkillSaveStaysInItsScope(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Its checkout has moved away.
+	root := filepath.Join(t.TempDir(), "checkout")
+	if err := os.Mkdir(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	moved, err := cli.ProjectCreate(ctx, protocol.ProjectCreateParams{Name: "Moved", RootPath: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(root, root+"-2"); err != nil {
+		t.Fatal(err)
+	}
 	global, err := cli.SkillSave(ctx, protocol.SkillSaveParams{Name: "tidy", Scope: "global", Content: "the global one"})
 	if err != nil {
 		t.Fatal(err)
@@ -540,10 +553,19 @@ func TestSkillSaveStaysInItsScope(t *testing.T) {
 		"a project without a folder":   {Scope: "project", ProjectID: bare.ID},
 		"a project that isn't there":   {Scope: "project", ProjectID: "gone"},
 		"no scope, but such a project": {ProjectID: bare.ID},
+		"a project that moved away":    {Scope: "project", ProjectID: moved.ID},
+		"no project, spelled Project":  {Scope: "Project"},
+		"no project, with spaces":      {Scope: " project "},
+		"a scope that isn't one":       {Scope: "team"},
 	} {
-		p.Name, p.Content = "tidy", "another one"
-		if sk, err := cli.SkillSave(ctx, p); err == nil {
-			t.Errorf("%s: saved as %+v", name, sk)
+		p.Content = "another one"
+		for _, p.Name = range []string{"tidy", "new"} { // The second has a free folder.
+			if sk, err := cli.SkillSave(ctx, p); err == nil {
+				t.Errorf("%s: saved as %+v", name, sk)
+			}
+		}
+		if _, err := os.Lstat(filepath.Join(data, "skills", "new")); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s: it has a folder among the global ones: %v", name, err)
 		}
 		if now, err := os.ReadFile(file); err != nil || string(now) != string(before) {
 			t.Errorf("%s: the global copy has %q, %v", name, now, err)
@@ -553,8 +575,11 @@ func TestSkillSaveStaysInItsScope(t *testing.T) {
 			t.Errorf("%s: the database has %+v, %v", name, rows, err)
 		}
 	}
+	if _, err := os.Lstat(root); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the folder that moved away is back: %v", err)
+	}
 	// Any other scope is still a change away.
-	if sk, err := cli.SkillSave(ctx, protocol.SkillSaveParams{ID: global.ID, Name: "tidy", Scope: "drive"}); err != nil || sk.Scope != "drive" {
+	if sk, err := cli.SkillSave(ctx, protocol.SkillSaveParams{ID: global.ID, Name: "tidy", Scope: " Drive "}); err != nil || sk.Scope != "drive" {
 		t.Errorf("to drive: %+v, %v", sk, err)
 	}
 }
