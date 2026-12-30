@@ -893,5 +893,3 @@ func (s *Shell) postMessage(st *state.AppState, params protocol.MessageSendParam
 	st.PostMessage(params, atts, isRunning, true)
 	s.ChatScroll.ScrollTo(0, math.MaxFloat32)
 }
-
-// canStop reports whether threadID has a run to stop.
