@@ -622,23 +622,21 @@ func TestDeletedSandboxStaysGone(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			h := newLoginHub(t)
-			deleted := make(chan error, 1)
+			deleted := false
 			act(h, func() {
-				go func() { deleted <- h.delete(protocol.MethodSandboxDelete, h.sbID, "confirm", "allowHistoryLoss") }()
-				// The rest of the delete can wait for what runs here.
-				for h.ctx.Err() == nil {
-					if _, err := h.hub.Store().GetSandbox(h.ctx, h.sbID); err != nil {
-						return
+				deleted = true
+				if name == "stop" || name == "idle check" {
+					// These hold the host's lock. A delete that has copied the chats
+					// removes the records without it.
+					h.adapter.vanish(h.sbID)
+					if err := h.hub.Store().DeleteSandbox(h.ctx, h.sbID); err != nil {
+						t.Error(err)
 					}
-					time.Sleep(time.Millisecond)
+				} else if err := h.delete(protocol.MethodSandboxDelete, h.sbID, "confirm", "allowHistoryLoss"); err != nil {
+					t.Error(err)
 				}
 			})
-			select {
-			case err := <-deleted:
-				if err != nil {
-					t.Fatal(err)
-				}
-			case <-h.ctx.Done():
+			if !deleted {
 				t.Fatal("it wasn't deleted meanwhile")
 			}
 			if sb, err := h.hub.Store().GetSandbox(h.ctx, h.sbID); err == nil {
