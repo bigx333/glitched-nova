@@ -220,7 +220,8 @@ type Shell struct {
 	trail      []visited        // the places before at, the last one last
 	replaced   *draftPicks      // by openThread, until followPlace notes them
 
-	settings *pages.Pages // of the settings that are the desktop's code
+	settings    *pages.Pages // of the settings that are the desktop's code
+	settingsHub uint64       // the hub (HubEpoch) that settings is for
 
 	// Agents & Machines state.
 	AgentsScroll    *ui.ScrollState
@@ -2334,17 +2335,6 @@ func runHub(st *state.AppState, call func(ctx context.Context) error, onDone fun
 			})
 		}
 	}()
-}
-
-func persistPreferences(st *state.AppState) {
-	if st == nil || st.Backend == nil {
-		return
-	}
-	prefs := st.Preferences
-	runBackend(st, func(ctx context.Context) error {
-		_, err := st.Backend.UpdateSettings(ctx, prefs)
-		return err
-	}, nil)
 }
 
 func nonEmpty(a, b string) string {

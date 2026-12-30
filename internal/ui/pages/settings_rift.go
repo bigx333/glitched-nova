@@ -75,7 +75,7 @@ func renderRiftInstallWell(st *state.AppState, ss *settingsPageState, c *ui.Cont
 							Style(secondary, style.MaxWidth(settingsDescWidth))
 						ui.Text(cmd).Style(theme.Mono.StyleAttr(), style.SingleLine(true), secondary)
 					})
-					ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space8), style.Wrap(true)).Children(func() {
+					ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space8), style.Wrap(phoneKit() != nil)).Children(func() {
 						label := "Install Rift"
 						switch ri.Phase {
 						case riftInstallRunning:

@@ -95,7 +95,13 @@ func (p *Pages) RenderPhoneHubSettings(st *state.AppState, kit *PhoneKit) {
 }
 
 func (p *Pages) phoneScreen(st *state.AppState, kit *PhoneKit, build func(q func() string, pal *ui.Memo[theme.Palette])) {
-	phoneKits[ui.Current().SafeArea()] = kit
+	window := ui.Current().SafeArea()
+	phoneKits[window] = kit
+	ui.OnCleanup(func() {
+		if phoneKits[window] == kit { // and not that of a screen after this one
+			delete(phoneKits, window)
+		}
+	})
 	p.ensureMarkdownLinks(st)
 	build(func() string { return "" }, pagePalette(st))
 }

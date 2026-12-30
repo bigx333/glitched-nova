@@ -1,11 +1,14 @@
 package mobile
 
 import (
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/egoist/mygo/ui"
 
+	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
 )
 
@@ -70,4 +73,49 @@ func TestKeyboardLeavesTheSettingsField(t *testing.T) {
 	if !ok || b.Y < 47 || b.Y+b.H/2+halfLine > 844-keyboard {
 		t.Fatalf("the field is at %+v, the keyboard from %v", b, 844-keyboard)
 	}
+}
+
+// What one typed in a setting for one hub is gone on the next, where Save
+// would write it.
+func TestSettingsFormsAreOfOneHub(t *testing.T) {
+	st, sh, tt := navPhone(t)
+	st.CustomThemes = []protocol.CustomTheme{{ID: "custom-sea", Name: "Sea", Appearance: "dark", Tokens: map[string]string{"accent": "#112233"}}}
+	for _, tc := range []struct{ page, field, tap string }{
+		{machinesPage, "/var/lib/nova/worktrees", ""},
+		{settingsPage("appearance"), "Custom theme name", "Custom"},
+	} {
+		sh.openPage(tc.page, "")
+		tt.Resize(390, 6000)
+		tt.Frame()
+		if tc.tap != "" {
+			tapByLabel(t, tt, tc.tap)
+			tt.Frame()
+		}
+		if err := tt.Focus(tc.field); err != nil {
+			t.Fatal(err)
+		}
+		tt.Type("typed-for-A")
+		if !strings.Contains(fieldValue(tt, tc.field), "typed-for-A") {
+			t.Fatalf("%s: typed text not found", tc.field)
+		}
+		st.ResetForHubSwitch()
+		st.Touch(state.DomainConnection, state.DomainData)
+		tt.Frame()
+		if tc.tap != "" {
+			tapByLabel(t, tt, tc.tap)
+			tt.Frame()
+		}
+		if v := fieldValue(tt, tc.field); strings.Contains(v, "typed-for-A") || strings.Contains(v, "Sea") {
+			t.Errorf("%s still has %q of the hub before", tc.field, v)
+		}
+	}
+}
+
+func fieldValue(tt *ui.Tester, name string) string {
+	for _, a := range tt.AccessAll() {
+		if a.Name == name && a.Role == ui.AccessRole(ui.RoleTextField) {
+			return a.Value
+		}
+	}
+	return "no field " + name
 }

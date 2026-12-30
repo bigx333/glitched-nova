@@ -12,6 +12,7 @@ import (
 
 	"glitched-nova/internal/client"
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/pages"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
 )
@@ -54,7 +55,7 @@ func renderMachinesPage(st *state.AppState, s *Shell, _ string) {
 					renderMachinesSection(st, s)
 					renderSandboxesSection(st, s)
 					ui.Column().Style(style.Width(style.Fill), style.NoShrink(true)).Children(func() {
-						s.settingsPages().RenderPhoneHubSettings(st, s.settingsKit())
+						s.sharedSettings(st, func(p *pages.Pages) { p.RenderPhoneHubSettings(st, s.settingsKit()) })
 					})
 				})
 		})
