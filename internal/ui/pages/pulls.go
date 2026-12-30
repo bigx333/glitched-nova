@@ -941,7 +941,7 @@ func renderNewPRModal(st *state.AppState, ps *pullsPageState, pal *ui.Memo[theme
 				beside = pr.ProjectID
 			}
 		}
-		ps.ChooseNewProject(st, likelyProject(st, can, beside, ps.NewProject.Peek()))
+		ps.ChooseNewProject(st, st.LikelyProject(can, beside, ps.NewProject.Peek()))
 	})
 	ui.DialogBase(ps.NewModalOpen, func(backdrop, panel ui.Element) {
 		backdrop.Style(s.Background(func() s.Color { return pal.Get().Scrim }), s.Align(s.Center), s.Justify(s.Center), s.Padding(theme.Space24))

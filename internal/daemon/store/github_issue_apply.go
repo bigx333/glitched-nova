@@ -48,8 +48,8 @@ func (s *Store) ApplyGitHubIssue(ctx context.Context, c GitHubIssueChange) error
 		})
 		return err
 	}
-	now := timeToInt64(nowUTC())
 	return s.WithWriteLock(ctx, func(w *sqlite.DB) error {
+		now := timeToInt64(nowUTC())
 		rows, err := w.Query(ctx, `SELECT updated_at FROM issues WHERE id = ?`, c.Link.IssueID)
 		if err != nil {
 			return err
@@ -58,7 +58,7 @@ func (s *Store) ApplyGitHubIssue(ctx context.Context, c GitHubIssueChange) error
 			return ErrConflict
 		}
 		stmts := []sqlite.Statement{
-			{SQL: `UPDATE issues SET title = ?, description = ?, state_id = ?, updated_at = ? WHERE id = ?`, Args: []any{c.Title, c.Description, c.StateID, now, c.Link.IssueID}},
+			{SQL: `UPDATE issues SET title = ?, description = ?, state_id = ?, ` + issueUpdatedAt + ` WHERE id = ?`, Args: []any{c.Title, c.Description, c.StateID, now, c.Link.IssueID}},
 			{SQL: `DELETE FROM issue_label_assignments WHERE issue_id = ?`, Args: []any{c.Link.IssueID}},
 		}
 		if c.Lost != "" {

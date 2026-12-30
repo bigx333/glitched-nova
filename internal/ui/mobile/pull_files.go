@@ -25,6 +25,7 @@ const (
 	pullGuide = "guide"
 	pullFiles = "files"
 	pullFile  = "file="
+	pullNew   = "new" // of no pull request
 )
 
 func pullPlace(id, part string) string { return id + "?" + part }
@@ -33,6 +34,8 @@ func pullPlaceTitle(part string) string {
 	switch {
 	case part == pullGuide:
 		return "Guide"
+	case part == pullNew:
+		return "New pull request"
 	case strings.HasPrefix(part, pullFile):
 		return path.Base(strings.TrimPrefix(part, pullFile))
 	}
@@ -43,6 +46,8 @@ func renderPullPlace(st *state.AppState, s *Shell, ps *pullsUI, id, part string)
 	switch {
 	case part == pullGuide:
 		renderPullGuide(st, s, id)
+	case part == pullNew:
+		renderNewPull(st, s, ps)
 	case strings.HasPrefix(part, pullFile):
 		renderPullFile(st, ps, id, strings.TrimPrefix(part, pullFile))
 	default:

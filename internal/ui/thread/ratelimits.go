@@ -45,9 +45,10 @@ func threadLimitsTarget(st *state.AppState, threadID string) (limitsTarget, bool
 	return t, usage.SupportsLimits(t.providerID)
 }
 
-// renderRateLimitBanner renders an inline banner above the composer while the
-// thread's provider refuses requests to its model for a usage limit.
-func renderRateLimitBanner(st *state.AppState, threadID string) {
+// LimitNotice calls draw while the thread's provider refuses requests to its
+// model for a usage limit, with a text that says so. The desktop and the phone
+// both show it above the composer.
+func LimitNotice(st *state.AppState, threadID string, draw func(text string)) {
 	c := ui.Current()
 	rev := ui.NewSignal(0)
 	ui.Dynamic(func() {
@@ -76,12 +77,17 @@ func renderRateLimitBanner(st *state.AppState, threadID string) {
 			})
 			ui.OnCleanup(cancel)
 		}
-		p := threadPalette(st)
 		text := usage.ProviderName(target.providerID) + ": " + usage.LimitHitText(w, now)
 		if willAutoResume(st, target.thread, w, now) {
 			text += " · will resume automatically"
 		}
-		danger := p.Tone(theme.ToneDanger)
+		draw(text)
+	})
+}
+
+func renderRateLimitBanner(st *state.AppState, threadID string) {
+	LimitNotice(st, threadID, func(text string) {
+		danger := threadPalette(st).Tone(theme.ToneDanger)
 		ui.Row().Key("limit-banner-"+threadID).
 			Style(s.Width(s.Fill), s.Padding(theme.Space8, theme.Space12), s.Gap(theme.Space8), s.Radius(theme.CardRadius), s.Align(s.Center), s.Background(danger.Soft)).
 			Label(text).
