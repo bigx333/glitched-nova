@@ -224,15 +224,19 @@ func (j *lineJoiner) endWord() {
 	}
 	j.inWord = false
 	j.last = lastWord
+	word := ""
+	if j.plain {
+		word = j.out.String()[j.wordStart:]
+	}
+	switch word {
+	case "alias", "unalias", "shopt", "setopt", "unsetopt", "emulate": // anywhere, for "command -p alias"
+		j.perLine = true
+	}
 	f := j.top()
 	if !j.cmdPos || f.kind == frameArray {
 		return
 	}
 	j.cmdPos = false
-	word := ""
-	if j.plain {
-		word = j.out.String()[j.wordStart:]
-	}
 	next := func(ok bool, stage frameStage) {
 		j.unsure = j.unsure || !ok
 		f.stage = stage
@@ -283,12 +287,11 @@ func (j *lineJoiner) endWord() {
 		j.last, j.cmdPos = lastOpen, true
 	case "time":
 		j.cmdPos = true
+		j.compound = true // "time && a" is an error
 	case "set":
 		j.sets = true
 	case "builtin", "command":
-		j.cmdPos = true // for "builtin alias"
-	case "alias", "shopt", "setopt", "unsetopt", "emulate":
-		j.perLine = true
+		j.cmdPos = true // for "builtin set"
 	case "case", "select", "function", "coproc", "repeat", "foreach", "switch", "begin", "end", "endif", "endsw",
 		"$": // the prompt of a session with its output
 		j.unsure = true
