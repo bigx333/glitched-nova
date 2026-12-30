@@ -1467,10 +1467,8 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 				}
 				s.emitSetupProgress(p.LaunchID, "create_worktree", "Creating git worktree", wtDetail, "running", "")
 				name, isNew := worktreeName(ctx, p)
-				for _, r := range proj.Repos {
-					if p.Pull != nil && r.LocalPath != "" && strings.EqualFold(r.RepoFullName, p.Pull.Repo) {
-						proj.RootPath = r.LocalPath
-					}
+				if p.Pull != nil {
+					proj.RootPath = s.folderOfPull(ctx, proj, p.Pull.Repo)
 				}
 				wt, werr := s.worktrees.Ensure(ctx, git.EnsureWorktreeParams{
 					RepoPath:   proj.RootPath,

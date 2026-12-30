@@ -2,11 +2,14 @@ package git
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/testscript"
 )
 
 func (f *folderRig) ensureNew(p EnsureWorktreeParams) protocol.Worktree {
@@ -136,4 +139,46 @@ func TestWorktreeOfAPullRequest(t *testing.T) {
 	p.RepoPath, p.New = f.repo, true
 	_, err = f.m.Ensure(context.Background(), p)
 	f.refused(err, "pull request #9")
+}
+
+// After a repository was renamed on GitHub, its remote still has the old name.
+func TestRemoteOfARenamedRepository(t *testing.T) {
+	f := newFolderRig(t)
+	bin, log := filepath.Join(t.TempDir(), "gh"), filepath.Join(t.TempDir(), "log")
+	testscript.Write(t, bin, `#!/bin/sh
+echo "$*" >> '`+log+`'
+case "$*" in
+*" repos/org/old "*) echo Org/New ;;
+*" repos/org/offline "*) echo "error connecting to api.github.com" >&2; exit 1 ;;
+*" repos/"*) echo "$4" | sed 's|repos/||' ;;
+esac
+`)
+	f.m.SetGitHub(NewPullsClient(f.r, WithGHBinary(bin)))
+	asked := func() string {
+		raw, _ := os.ReadFile(log)
+		_ = os.Remove(log)
+		return string(raw)
+	}
+	remote := func(repo string) (string, error) { return f.m.RemoteOf(context.Background(), f.repo, repo) }
+
+	f.git(f.repo, "remote", "add", "elsewhere", "https://gitlab.com/org/old.git")
+	f.git(f.repo, "remote", "add", "mine", "git@github.com:ada/other.git")
+	_, err := remote("org/new")
+	f.refused(err, "no remote for org/new")
+	if got := asked(); strings.Contains(got, "org/old") {
+		t.Errorf("GitHub was asked about a repository on another host: %s", got)
+	}
+	f.git(f.repo, "remote", "add", "origin", "https://github.com/org/old.git")
+	if name, err := remote("org/new"); err != nil || name != "origin" {
+		t.Errorf("the renamed repository is at %q (%v)", name, err)
+	}
+	asked()
+	if name, err := remote("Ada/Other"); err != nil || name != "mine" || asked() != "" {
+		t.Errorf("a remote with the right name is at %q (%v), or GitHub was asked", name, err)
+	}
+	_, err = remote("org/unrelated")
+	f.refused(err, "no remote for org/unrelated")
+	f.git(f.repo, "remote", "set-url", "origin", "https://github.com/org/offline.git")
+	_, err = remote("org/new")
+	f.refused(err, "error connecting")
 }

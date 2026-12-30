@@ -411,6 +411,7 @@ func New(cfg Config) (*Server, error) {
 	if pullsClient == nil {
 		pullsClient = git.NewPullsClient(gitRunner, git.WithToolLookup(provider.ResolveTool, provider.ToolPATH))
 	}
+	wtMgr.SetGitHub(pullsClient)
 	fsSvc := cfg.FS
 	if fsSvc == nil {
 		fsSvc = workspace.NewFS(workspace.WithDataDir(cfg.DataDir))
