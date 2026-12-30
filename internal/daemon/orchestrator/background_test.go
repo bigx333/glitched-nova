@@ -525,6 +525,26 @@ func TestStopWhileBackgroundWorkEnds(t *testing.T) {
 	}
 }
 
+// Nor is a run held once the agent's process has ended.
+func TestNoRunIsHeldForAnEndedAgent(t *testing.T) {
+	c := newBackgroundCrew(t, nil)
+	run := c.send("start suite")
+	c.awaitStatus(protocol.ThreadStatusBackground)
+	as := c.eng.session(c.id)
+	var w *waitingRun
+	waitUntil(t, 5*time.Second, func() bool {
+		as.mu.Lock()
+		defer as.mu.Unlock()
+		w = takeWaitLocked(as)
+		as.closed = w != nil
+		return w != nil
+	}, "the run is not held")
+	c.eng.holdRun(as, w)
+	if s, n := c.run(run).Status, c.eng.ActiveRunCount(); s != protocol.RunStatusFailed || n != 0 {
+		t.Errorf("the run is %q with %d active, want failed and 0", s, n)
+	}
+}
+
 // A turn that ended before the stop reached the agent doesn't hold its run,
 // whatever its work does.
 func TestTurnEndsAsItIsStopped(t *testing.T) {

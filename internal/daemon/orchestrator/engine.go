@@ -3881,7 +3881,7 @@ func (e *Engine) pumpSessionEvents(as *activeSession) {
 	w, held := takeWaitLocked(as), as.held
 	as.mu.Unlock()
 	if w != nil {
-		e.endWait(as, w, protocol.RunStatusFailed, "the agent's process ended while its background work was running", true)
+		e.endWait(as, w, protocol.RunStatusFailed, agentGone, true)
 	} else {
 		as.awaitRelease(held)
 	}

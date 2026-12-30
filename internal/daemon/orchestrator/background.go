@@ -24,6 +24,8 @@ const backgroundWorkLimit = 2 * time.Hour
 // stopWaitLimit is how long a stop waits for a run that is just being held.
 const stopWaitLimit = 5 * time.Second
 
+const agentGone = "the agent's process ended while its background work was running"
+
 // waitingRun is a run whose turn has ended while work of it still runs.
 type waitingRun struct {
 	runID           string
@@ -74,6 +76,10 @@ func (e *Engine) holdRun(as *activeSession, w *waitingRun) {
 	case as.stoppedAt.After(w.since):
 		as.mu.Unlock()
 		e.endWait(as, w, protocol.RunStatusInterrupted, "", false)
+		return
+	case as.closed:
+		as.mu.Unlock()
+		e.endWait(as, w, protocol.RunStatusFailed, agentGone, true)
 		return
 	case as.activeRunID != "":
 		as.mu.Unlock()
