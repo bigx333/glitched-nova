@@ -67,7 +67,7 @@ func TestNeedsYouIsTheSameOnPhoneAndDesktop(t *testing.T) {
 				out = append(out, text)
 			}
 		}
-		return out
+		return slices.Compact(out) // a row's label and its text are the same
 	}
 
 	desktop := ui.NewTester(func() { shell.NeedsYouPill(st) }, 600, 600)
@@ -130,7 +130,7 @@ func TestNeedsYouOpensThreadsWithTheirCard(t *testing.T) {
 
 	// Next goes round in the order of the list.
 	for _, want := range []string{"snoozed", "crew", "failed", "cap-card"} {
-		tapByLabel(t, tt, "Jump to next")
+		tapByLabel(t, tt, "Jump to next thread")
 		advanceFrames(tt, 300*time.Millisecond)
 		if sh.ActiveThreadID != want {
 			t.Fatalf("next opened %q, want %q", sh.ActiveThreadID, want)
@@ -143,7 +143,7 @@ func TestNeedsYouOpensThreadsWithTheirCard(t *testing.T) {
 	st.ActiveRequests["cap-card"] = card
 	st.Notify()
 	tt.Frame()
-	if _, ok := tt.Find("Jump to next"); ok || tt.HasText("1 Needs you") || !tt.HasText("Ship it") {
+	if _, ok := tt.Find("Jump to next thread"); ok || tt.HasText("1 Needs you") || !tt.HasText("Ship it") {
 		t.Fatalf("want only the card; texts=%q", tt.Texts())
 	}
 }

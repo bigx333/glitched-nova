@@ -66,10 +66,10 @@ func needsYouBar(st *state.AppState, s *Shell, exceptOpen bool) {
 					Children(func() {
 						StatusGlyph(StatusNeedsYou)
 						theme.Tabular(LabelBind(MetaStrong, label, style.Color{})).Style(style.TextColor(ink), style.SingleLine(true))
-						ui.DynamicOn(ink, func(c style.Color) { theme.Icon("chevron.up", 12, c) })
+						ui.DynamicOn(ink, func(c style.Color) { theme.Icon("chevron.right", 12, c) })
 					})
 				ui.Show(func() bool { return next() != "" }, func() {
-					Button("mobile-needs-you-next", ButtonSpec{Variant: ButtonGhost, Compact: true, Label: "Next", AccessLabel: "Jump to next"}).
+					Button("mobile-needs-you-next", ButtonSpec{Variant: ButtonGhost, Compact: true, Label: "Next thread", AccessLabel: "Jump to next thread"}).
 						OnClick(func() {
 							if id := next(); id != "" {
 								s.openNeedsYou(st, id)
