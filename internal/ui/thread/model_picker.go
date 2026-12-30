@@ -336,6 +336,7 @@ func renderModelPickerButton(st *state.AppState, cs *composerState, keyPrefix, t
 		cs.changeSettings(st, threadID, protocol.ThreadUpdateParams{Speed: &next})
 	}
 
+	theme.CoverWhile(cs.ShowModelPop)
 	ui.PopoverBase(btn, cs.ShowModelPop, func(panel ui.Element) {
 		activeFamilyIdxFn := func(groups []providerModelGroup, activeProv string) int {
 			fam := cs.ActiveModelFamily.Get()

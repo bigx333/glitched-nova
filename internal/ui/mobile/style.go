@@ -782,6 +782,9 @@ type FieldSpec struct {
 	// ghost Button reading "Show" or "Clear".
 	Trailing func()
 	Mono     bool
+	// OnCard is for a field inside a card, which has the same color: it shows
+	// its edge in dark mode too.
+	OnCard bool
 }
 
 // Field builds a single-line text field 48 high on the Card surface, with
@@ -804,7 +807,7 @@ func Field(key any, value *ui.Signal[string], spec FieldSpec) *ui.TextInputEleme
 				mygostyle.Radius(RadiusControl),
 				mygostyle.Background(func() mygostyle.Color { return theme.Current().Card }),
 				mygostyle.BorderWidth(func() float32 {
-					if !theme.Current().Dark {
+					if spec.OnCard || !theme.Current().Dark {
 						return theme.HairlineWidth
 					}
 					return 0
@@ -983,6 +986,7 @@ const sheetGrabberHeight float32 = 20
 func Sheet(open *ui.Signal[bool], spec SheetSpec, content func()) {
 	c := ui.Current()
 	safe := c.SafeArea()
+	theme.CoverWhile(open)
 	umobile.Sheet(open, umobile.SheetOptions{
 		Detents:     spec.Detents,
 		DetentsFunc: spec.DetentsFunc,

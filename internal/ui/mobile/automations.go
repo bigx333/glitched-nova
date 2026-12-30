@@ -271,7 +271,8 @@ func renderAutomation(st *state.AppState, s *Shell, id string) {
 					}
 				})
 				Group(func() {
-					prefRow("mobile-automation-enabled", "Schedule enabled", "Run now works while it is off too.", func() {
+					RowSeparator(ScreenMargin)
+					kitRow("mobile-automation-enabled", "Schedule enabled", "Run now works while it is off too.", func() {
 						umobile.Switch(on, "Schedule enabled").Key("mobile-automation-switch").Disabled(as.Sending.Has("toggle-" + id))
 					})
 				})

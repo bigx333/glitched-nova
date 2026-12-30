@@ -17,6 +17,7 @@ import (
 	umobile "github.com/egoist/mygo/ui/mobile"
 
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/pulls"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
 	"glitched-nova/internal/ui/thread"
@@ -64,6 +65,14 @@ func openTab(tab int) func(*mobileGallery) {
 }
 
 func openMachines(g *mobileGallery) { g.sh.OpenMachines() }
+
+func openSettings(slug string, y float32) func(*mobileGallery) {
+	return func(g *mobileGallery) {
+		g.sh.openPage(settingsPage(slug), "")
+		g.settle()
+		g.sh.scroll.ScrollTo(0, y)
+	}
+}
 
 // needsYouScene adds a Captain with a question to the waiting threads, and
 // opens the Needs you list.
@@ -293,6 +302,50 @@ func automationsScene(id string, then func(*mobileGallery)) func(*mobileGallery)
 	}
 }
 
+// pullScenes are the Pull requests page and one pull request.
+func pullScenes() []mobileScene {
+	var out []mobileScene
+	for _, w := range []float32{320, galWidth, 430} {
+		scene := func(name, open string, then func(*mobileGallery)) {
+			out = append(out, mobileScene{name: fmt.Sprintf("pulls-%s-%.0f", name, w), setup: func(g *mobileGallery) {
+				now := g.tt.Now()
+				hub := &phonePullHub{mockMobileBackend: g.be, pulls: phonePulls(now, "acme/glitched-nova"), comments: phonePullComments(now)}
+				hub.pulls[0].LinkedThreadID = galChat
+				g.st.Backend, g.st.Pulls = hub, hub.pulls
+				for i := range g.st.Projects {
+					g.st.Projects[i].Repos = []protocol.ProjectRepo{{RepoFullName: "acme/glitched-nova", LocalPath: "/srv/nova"}}
+				}
+				g.tt.Resize(w, galHeight)
+				g.sh.openPage(pullsPage, open)
+				g.settle()
+				if then != nil {
+					then(g)
+				}
+			}})
+		}
+		const first = "acme/glitched-nova#41"
+		scroll := func(y float32) func(*mobileGallery) {
+			return func(g *mobileGallery) { g.sh.scroll.ScrollTo(0, y); g.settle(); g.sh.scroll.ScrollTo(0, y) }
+		}
+		scene("list", "", nil)
+		scene("list-all", "", func(g *mobileGallery) { g.sh.pulls.Filter.Set(pulls.FilterAll) })
+		scene("one", first, nil)
+		scene("one-checks", first, scroll(700))
+		scene("one-end", first, scroll(math.MaxFloat32))
+		if w != galWidth {
+			continue
+		}
+		scene("offline", "", func(g *mobileGallery) { g.st.Connection = state.ConnReconnecting })
+		scene("empty", "", func(g *mobileGallery) { g.st.Pulls = nil })
+		scene("problem", "", func(g *mobileGallery) {
+			g.st.Pulls = nil
+			g.st.Backend.(*phonePullHub).fail = errors.New("gh: could not connect to api.github.com")
+			pulls.Refresh(g.st, g.tt.Now())
+		})
+	}
+	return out
+}
+
 func openGalIssue(g *mobileGallery) {
 	g.sh.issues.open.Set("i0")
 	g.settle()
@@ -478,7 +531,7 @@ func attachmentScenes() []mobileScene {
 }
 
 func mobileGalleryScenes() []mobileScene {
-	return append(append(composerScenes(), threadMenuScenes()...), []mobileScene{
+	return append(append(append(composerScenes(), threadMenuScenes()...), pullScenes()...), []mobileScene{
 		// Onboarding (no hub).
 		{name: "onboarding", fixture: galOnboarding},
 		{name: "onboarding-pair-error", fixture: galOnboarding, setup: func(g *mobileGallery) {
@@ -729,13 +782,29 @@ func mobileGalleryScenes() []mobileScene {
 		})},
 		{name: "more", setup: openTab(TabMore)},
 		{name: "machines", setup: openMachines},
-		{name: "machines-appearance", setup: func(g *mobileGallery) {
-			g.sh.OpenMachines()
-			g.scrollTo(g.sh.MachinesScroll, "Appearance")
+		{name: "settings-general", setup: openSettings("general", 0)},
+		{name: "settings-general-end", setup: openSettings("general", 5000)},
+		{name: "settings-appearance", setup: openSettings("appearance", 0)},
+		{name: "settings-appearance-end", setup: openSettings("appearance", 5000)},
+		{name: "settings-notifications", setup: openSettings("notifications", 0)},
+		{name: "settings-appearance-narrow", setup: func(g *mobileGallery) {
+			g.tt.Resize(320, 844)
+			openSettings("appearance", 5000)(g)
 		}},
-		{name: "machines-preferences", setup: func(g *mobileGallery) {
+		{name: "settings-custom-theme", setup: func(g *mobileGallery) {
+			openSettings("appearance", 0)(g)
+			_ = g.tt.Click("Custom")
+			g.settle()
+			g.sh.scroll.ScrollTo(0, 420)
+		}},
+		{name: "settings-background-image", setup: func(g *mobileGallery) {
+			g.st.Preferences.BackgroundMode = theme.BgEffectImage
+			openSettings("appearance", 5000)(g)
+		}},
+		{name: "machines-hub", setup: func(g *mobileGallery) {
 			g.sh.OpenMachines()
-			g.scrollTo(g.sh.MachinesScroll, "Preferences")
+			g.settle()
+			g.sh.MachinesScroll.ScrollTo(0, 5000)
 		}},
 		{name: "machines-empty", fixture: galEmpty, setup: openMachines},
 		{name: "hub-pair-sheet", setup: func(g *mobileGallery) {

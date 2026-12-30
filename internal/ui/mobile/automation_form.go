@@ -163,7 +163,8 @@ func renderAutomationForm(st *state.AppState, s *Shell) {
 							mygo.Haptics.Selection()
 							as.models.Set(true)
 						})
-						prefRow("mobile-automation-form-enabled", "Schedule enabled", "Off, it only runs when you start it.", func() {
+						RowSeparator(ScreenMargin)
+						kitRow("mobile-automation-form-enabled", "Schedule enabled", "Off, it only runs when you start it.", func() {
 							umobile.Switch(as.DraftEnable, "Schedule enabled").Key("mobile-automation-form-switch")
 						})
 					})
