@@ -864,7 +864,7 @@ func (p *Pages) renderPullDiffTab(st *state.AppState, prID string, pal *ui.Memo[
 
 				theme.Divider()
 				// Review comment composer
-				ui.Column().Key("pr-review-composer").Style(s.Width(s.Fill), s.Padding(theme.Space12, theme.Space16), s.Gap(theme.Space8), s.Background(func() s.Color { return pal.Get().Panel }), s.NoShrink(true)).Children(func() {
+				composer := ui.Column().Key("pr-review-composer").Style(s.Width(s.Fill), s.Padding(theme.Space12, theme.Space16), s.Gap(theme.Space8), s.Background(func() s.Color { return pal.Get().Panel }), s.NoShrink(true)).Children(func() {
 					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
 						theme.Caption.Apply(ui.Text("Review & Comment")).Style(s.TextColor(s.Palette.TextMuted))
 						theme.Segmented(ps.Drafts(prID).Event, "Comment", "Approve", "Request Changes").Key("pr-rev-event").Label("Review action")
@@ -882,6 +882,10 @@ func (p *Pages) renderPullDiffTab(st *state.AppState, prID string, pal *ui.Memo[
 						}).Disabled(ps.Reviewing(prID))
 					})
 				})
+				// The answer to a review is a toast, which would cover Submit Review.
+				size := composer.Size()
+				ui.Watch(func() float32 { return size.Get().Height }, func(h, _ float32) { st.SetToastInset(h) })
+				ui.OnCleanup(func() { st.SetToastInset(0) })
 			})
 		})
 	})
