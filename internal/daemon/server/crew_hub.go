@@ -223,7 +223,12 @@ func (s *Server) viaHub(ctx context.Context, req protocol.Request) (any, bool, e
 			return nil, false, nil
 		}
 	default:
-		if _, err := s.store.GetThread(ctx, target); err == nil || target == "" {
+		_, err := s.store.GetThread(ctx, target)
+		here := err == nil
+		if t, ok := targetIn(ctx, target); ok {
+			here = t.Here
+		}
+		if here || target == "" {
 			return nil, false, nil
 		}
 		if p, err := s.store.CrewCaptain(ctx, own.ID); err == nil && req.Method == protocol.MethodThreadNotify && (target == p.CaptainID || target == p.ParentThreadID) {

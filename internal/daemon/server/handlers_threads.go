@@ -1297,22 +1297,15 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		if isAgent {
 			ceiling := protocol.PermissionSupervised
 			if parentID := strings.TrimSpace(firstString(p.ParentThreadID, p.CaptainID)); parentID != "" {
-				parent, perr := s.store.GetThread(ctx, parentID)
-				if perr != nil {
-					if parentHost := s.resolveThreadHost(ctx, parentID); parentHost != "" {
-						perr = s.proxyTypedRPC(ctx, parentHost, protocol.MethodThreadGet, protocol.IDParams{ID: parentID}, &parent)
-					}
-					if perr != nil {
-						return nil, protocol.NewRPCError(protocol.ErrCodeForbidden, fmt.Sprintf("parent thread %q not found", parentID), false)
-					}
-				} else {
-					parentWorktreePath = parent.WorktreePath
-					if !s.isRemoteHost(parent.HostID) {
-						parent.PermissionMode = s.effectivePermissionMode(ctx, parent)
-					}
+				up, _ := targetIn(ctx, parentID) // What was checked.
+				if up.Thread.ID == "" {
+					return nil, forbidden("parent thread %q not found", parentID)
 				}
-				if strings.TrimSpace(string(parent.PermissionMode)) != "" {
-					ceiling = parent.PermissionMode
+				if up.HostID == "" {
+					parentWorktreePath = up.Thread.WorktreePath
+				}
+				if !isUnsetMode(up.Thread.PermissionMode) {
+					ceiling = up.Thread.PermissionMode
 				}
 			}
 			if strings.TrimSpace(string(p.PermissionMode)) == "" {
@@ -1326,7 +1319,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		}
 		if p.Kind == protocol.ThreadKindSubagent && p.CaptainID == "" && p.ParentThreadID != "" {
 			parent, err := s.store.GetThread(ctx, p.ParentThreadID)
-			if err == nil && parent.CaptainID == "" {
+			if up, _ := targetIn(ctx, p.ParentThreadID); err == nil && parent.CaptainID == "" && (!isAgent || up.Here) {
 				p.WorktreePath = strings.TrimSpace(p.WorktreePath)
 				if p.WorktreePath != "" {
 					if s.isRemoteHost(p.HostID) {
@@ -1390,6 +1383,9 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 				}
 				return th, s.engine.RecordCommand(ctx, req.CommandID, req.Method, th.ID)
 			}
+			if err := linkOn(ctx, targetHost, p.ParentThreadID, p.CaptainID); err != nil {
+				return nil, err
+			}
 			rp := p
 			rp.HostID = ""
 			if rp.AttachmentIDs, err = s.forwardAttachments(ctx, targetHost, "", req.Method, p.AttachmentIDs); err != nil {
@@ -1439,6 +1435,18 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 				return nil, err
 			}
 			return remote, nil
+		}
+		if err := linkOn(ctx, "", p.ParentThreadID); err != nil {
+			return nil, err
+		}
+		if err := linkOn(ctx, "", p.CaptainID); err != nil {
+			// The agent's own can be, and is linked by its record alone.
+			elsewhere, _ := s.store.CrewCaptain(ctx, agentThreadFromContext(ctx))
+			if elsewhere.CaptainID != strings.TrimSpace(p.CaptainID) {
+				return nil, err
+			}
+			p.CaptainID, elsewhere.ParentThreadID = "", ""
+			ctx = context.WithValue(ctx, newCrewContextKey{}, newCrewThread{id: "thr_" + uuid.NewString(), captain: elsewhere})
 		}
 		if err := s.refuseCrewHere(ctx, p.CaptainID); err != nil {
 			return nil, err
@@ -2380,6 +2388,8 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		// Before its route: crew on the hub may have their Captain on a VM.
 		if res, ok, err := s.notifyElsewhere(ctx, p); ok {
 			return res, err
+		} else if t, ok := targetIn(ctx, p.ThreadID); ok && !t.Found {
+			return nil, fmt.Errorf("%w: thread %s", store.ErrNotFound, t.ID)
 		}
 		if hostID := s.resolveThreadHost(ctx, p.ThreadID); hostID != "" {
 			if rpcScopeFromContext(ctx) == protocol.ScopeAgent {

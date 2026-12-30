@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"glitched-nova/internal/daemon/provider"
+	"glitched-nova/internal/daemon/server"
 	"glitched-nova/internal/protocol"
 )
 
@@ -61,6 +62,15 @@ func TestAgentMethodsAreClassified(t *testing.T) {
 	for m := range times {
 		if !slices.Contains(all, m) {
 			t.Errorf("agents can't call %s", m)
+		}
+	}
+
+	// What acts on another thread is held to the rule for it by actsOn. The crew
+	// has rules of its own (holdCrewAdd), and an issue only links to its threads.
+	apart := []string{protocol.MethodCaptainCrewAdd, protocol.MethodCaptainCrewRemove, protocol.MethodIssueCreate, protocol.MethodIssueUpdate}
+	for _, m := range all {
+		if want := m == protocol.MethodThreadNotify || slices.Contains(agentMethods["another"], m) && !slices.Contains(apart, m); server.ActsOn(m) != want {
+			t.Errorf("%s is in actsOn: %v, want %v", m, !want, want)
 		}
 	}
 

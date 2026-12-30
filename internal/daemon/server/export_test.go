@@ -321,14 +321,23 @@ func (s *Server) WaitingForCollection(hostID string) int {
 	return s.subagentPeerLocks.Waiting("crew:" + hostID)
 }
 
-// ResolveAgentEnd finds the thread of an agent's call as if it had just come in.
-// It returns the check, and the function that carries the call out.
-func (s *Server) ResolveAgentEnd(ctx context.Context, agentThreadID string, req protocol.Request) (check, carryOut func() error) {
-	ctx, check = s.resolveAgentEnd(withAgentThread(withRPCScope(ctx, protocol.ScopeAgent), agentThreadID), req)
+// ResolveTargets finds the threads of an agent's call as if it had just come in.
+// It returns the check, and the function that carries out what that let through.
+func (s *Server) ResolveTargets(ctx context.Context, agentThreadID string, req protocol.Request) (check, carryOut func() error) {
+	ctx, mayAct := s.resolveTargets(withAgentThread(withRPCScope(ctx, protocol.ScopeAgent), agentThreadID), req)
+	check = func() (err error) {
+		req, err = s.holdAgentRPC(ctx, req, mayAct)
+		return err
+	}
 	return check, func() error {
 		_, err := s.dispatchRPC(ctx, req)
 		return err
 	}
+}
+
+func ActsOn(method string) bool {
+	_, ok := actsOn[method]
+	return ok
 }
 
 // ForgetAnswer is what follows the delivery of the answer commandID.
