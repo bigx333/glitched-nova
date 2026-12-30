@@ -15,7 +15,7 @@ func TestMoveTargetNamesRemoteHub(t *testing.T) {
 		{ID: "h-box", Name: "build-box", Kind: protocol.HostKindMachine, Status: protocol.HostStatusOnline},
 	}
 	label := func() string {
-		name, subtitle := sidebarMoveTargetLabel(st, sidebarMoveTargetHosts(st, "h-box")[0])
+		name, subtitle := st.MoveTargetLabel(st.MoveTargetHosts(protocol.Thread{HostID: "h-box"})[0])
 		return name + ", " + subtitle
 	}
 	if got := label(); got != "This Machine, This computer" {
