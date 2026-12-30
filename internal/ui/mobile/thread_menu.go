@@ -169,6 +169,9 @@ func threadMenuRows(st *state.AppState, s *Shell, th protocol.Thread) []threadMe
 		rows = append(rows, threadMenuRow{key: "diffs", title: "Diffs", icon: "doc.on.doc", do: func() { s.openPage(diffsPage, id) }})
 		rows = append(rows, threadMenuRow{key: "files", title: "Files", icon: "folder", do: func() { s.openFiles(id) }})
 	}
+	if captain {
+		rows = append(rows, threadMenuRow{key: "issues", title: "Issues", icon: "circle.inset.filled", do: func() { s.openPage(captainIssuesPage, id) }})
+	}
 	rows = append(rows, threadMenuRow{key: "artifacts", title: "Artifacts", icon: "photo", do: func() { s.openPage(artifactsPage, id) }})
 	rows = append(rows, threadMenuRow{key: "rename", title: "Rename…", icon: "square.and.pencil", more: func() *threadMenuPage {
 		return &threadMenuPage{title: "Rename", rename: &th}

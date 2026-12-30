@@ -457,6 +457,25 @@ func pullScenes() []mobileScene {
 	return out
 }
 
+// captainIssuesScenes are the issues of a Captain, and none.
+func captainIssuesScenes() []mobileScene {
+	var out []mobileScene
+	for _, w := range []float32{320, galWidth} {
+		for name, n := range map[string]int{"list": 9, "none": 0} {
+			out = append(out, mobileScene{name: fmt.Sprintf("captain-issues-%s-%.0f", name, w), setup: func(g *mobileGallery) {
+				g.st.Issues, g.st.IssueStates = galIssues(n), phoneIssueStates()
+				for i := range g.st.Issues {
+					g.st.Issues[i].CaptainID = galCaptain
+				}
+				g.tt.Resize(w, galHeight)
+				g.sh.openPage(captainIssuesPage, galCaptain)
+				g.settle()
+			}})
+		}
+	}
+	return out
+}
+
 // diffsScenes are what a thread changed.
 func diffsScenes() []mobileScene {
 	var out []mobileScene
@@ -841,7 +860,7 @@ func attachmentScenes() []mobileScene {
 }
 
 func mobileGalleryScenes() []mobileScene {
-	return append(append(append(append(append(append(composerScenes(), threadMenuScenes()...), pullScenes()...), diffsScenes()...), fileScenes()...), append(memoryScenes(), driveScenes()...)...), []mobileScene{
+	return append(append(append(append(append(append(composerScenes(), threadMenuScenes()...), pullScenes()...), diffsScenes()...), fileScenes()...), append(append(captainIssuesScenes(), memoryScenes()...), driveScenes()...)...), []mobileScene{
 		// Onboarding (no hub).
 		{name: "onboarding", fixture: galOnboarding},
 		{name: "onboarding-pair-error", fixture: galOnboarding, setup: func(g *mobileGallery) {
