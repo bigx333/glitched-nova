@@ -764,7 +764,7 @@ func (ds *State) Save(st *state.AppState, volID, relPath string, moved func(to s
 		return
 	}
 	// What is typed while the file is being saved isn't in it.
-	sent := of.Buffer.Snapshot()
+	sent, was := of.Buffer.Snapshot(), of.Buffer.String()
 	var lines strings.Builder // each with its own end
 	_, _ = sent.WriteTo(&lines)
 	text := lines.String()
@@ -794,11 +794,20 @@ func (ds *State) Save(st *state.AppState, volID, relPath string, moved func(to s
 		ds.Write(st, volID, mine, text, "Added "+mine, new(string), func() {
 			// What was typed since goes along, unsaved. If the edits were discarded
 			// meanwhile, what is open now is not of this copy.
-			if ds.Open[key] == of {
+			k, now := ReadKey(volID, mine), of.Buffer.String()
+			c := ds.Open[k] // The copy can be open already, with edits of its own.
+			switch {
+			case ds.Open[key] != of:
+			case c == nil || c == of:
 				of.Buffer.MarkSavedAt(sent)
 				delete(ds.Open, key)
-				k := ReadKey(volID, mine)
 				ds.Open[k] = &OpenFile{Buffer: of.Buffer, Base: ds.Digests[k]}
+				moved(mine)
+			case now == was || c.Buffer.String() == was:
+				if now != was {
+					c.Buffer.Set(now)
+				}
+				delete(ds.Open, key)
 				moved(mine)
 			}
 			ds.FetchFile(st, volID, relPath, true)
