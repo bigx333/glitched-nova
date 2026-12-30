@@ -23,6 +23,7 @@ func TestAPastedAddressIsSearchedByItsRepository(t *testing.T) {
 		for query, want := range map[string]string{
 			"https://ann:fakelogin@github.com/acme/app.git?key=fakelogin": "-- acme/app\n",
 			"https://ann:fakelogin@example.com/acme/app.git":              "",
+			"see https://ann:fakelogin@example.com/app":                   "",
 			"cool tool": "-- cool tool\n",
 		} {
 			if err := os.WriteFile(log, nil, 0o600); err != nil {

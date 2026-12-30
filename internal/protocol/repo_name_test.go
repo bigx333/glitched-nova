@@ -19,6 +19,7 @@ func TestRepoName(t *testing.T) {
 		"git@example.com:app.git":                                  "app",
 		"https://example.com?next=ann@example.org/fakelogin":       "",
 		"https://ann:fake/login@example.com/acme/app":              "app",
+		"github.com/acme/app?next=https://example.net/fakelogin":   "app",
 		"acme/app?token=a:fakelogin":                               "app",
 		"./worktrees/c#.git":                                       "c#",
 		"github.com/acme/app#fakelogin":                            "app",

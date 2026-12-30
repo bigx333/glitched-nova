@@ -10,7 +10,7 @@ func RepoName(address string) string {
 	// Elsewhere, as in an ssh address or "./app#1", "?" and "#" are part of the path.
 	path, _, _ := strings.Cut(strings.ReplaceAll(s, "#", "?"), "?")
 	web := !strings.Contains(path, ":") && strings.IndexAny(s, "/.~") != 0 // "owner/repo"
-	if scheme, rest, isURL := strings.Cut(s, "://"); isURL {
+	if scheme, rest, isURL := strings.Cut(s, "://"); isURL && !strings.ContainsAny(scheme, "/?#") {
 		web = strings.HasSuffix(strings.TrimSuffix(strings.ToLower(scheme), "s"), "http")
 		s = ""
 		if end := strings.IndexAny(rest, "/?#"); end >= 0 {

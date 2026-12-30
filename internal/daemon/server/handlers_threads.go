@@ -375,6 +375,7 @@ func (s *Server) handleProjectRPC(ctx context.Context, req protocol.Request) (an
 		}
 		var search bool
 		if p.Query, search = git.GitHubSearchText(p.Query); !search {
+			p.Query = ""
 			var res protocol.ProjectSearchGitHubResult // How gh is there, but no repository.
 			err := s.callLocal(ctx, req.Method, p, &res)
 			res.Repos = []protocol.GitHubRepo{}
