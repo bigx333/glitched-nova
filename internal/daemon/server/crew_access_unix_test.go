@@ -14,18 +14,24 @@ import (
 // The user lowers the Captain, or the crew that asks for more crew, while the
 // files of the new thread are on their way to its machine.
 func TestCrewGetsTheAccessAfterItsFiles(t *testing.T) {
-	for _, asker := range []string{"the Captain", "crew"} {
-		t.Run(asker, func(t *testing.T) { lowerWhileFilesAreSent(t, asker == "crew") })
+	for _, asker := range []string{"the Captain", "crew", "crew with thread.create"} {
+		t.Run(asker, func(t *testing.T) {
+			lowerWhileFilesAreSent(t, asker != "the Captain", asker == "crew with thread.create")
+		})
 	}
 }
 
-func lowerWhileFilesAreSent(t *testing.T, byCrew bool) {
+func lowerWhileFilesAreSent(t *testing.T, byCrew, asThread bool) {
 	f := newCrewFixture(t, 1)
 	close(f.adapter.gate)
 	ctx := t.Context()
 	full := protocol.PermissionFullAccess
 	if _, err := f.app.ThreadUpdate(ctx, protocol.ThreadUpdateParams{ID: f.captain.ID, PermissionMode: &full}); err != nil {
 		t.Fatal(err)
+	}
+	hostID := ""
+	if asThread {
+		hostID = f.spawn(t, crewParams("Neighbor")).HostID
 	}
 	asker := f.captain.ID
 	if byCrew {
@@ -69,6 +75,20 @@ func lowerWhileFilesAreSent(t *testing.T, byCrew bool) {
 			return err
 		}()
 	}()
+	if asThread {
+		th, err := newAgentClient(t, f.hub, asker).ThreadCreate(ctx, protocol.ThreadCreateParams{HostID: hostID, CaptainID: f.captain.ID, Title: "Painter", WorktreeMode: "scratch",
+			ProviderID: "mock", ModelID: "mock-sonnet", InitialPrompt: "Paint", AttachmentIDs: []string{file.ID}, PermissionMode: full})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := <-lowered; err != nil {
+			t.Fatal(err)
+		}
+		if th.PermissionMode != protocol.PermissionPlan {
+			t.Errorf("it started with %q", th.PermissionMode)
+		}
+		return
+	}
 	p := crewParams("Painter")
 	p.AttachmentIDs, p.PermissionMode = []string{file.ID}, full
 	res, err := newAgentClient(t, f.hub, asker).CaptainCrewStart(ctx, p)

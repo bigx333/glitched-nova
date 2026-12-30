@@ -1229,3 +1229,26 @@ func TestLostJoinOfALeavingThreadKeepsItsReports(t *testing.T) {
 		return errors.Is(err, store.ErrNotFound)
 	}, "the thread never left")
 }
+
+// A start is tried again because the answer to the first was lost. The thread
+// may run, so the hub keeps its link when the second can't even be sent.
+func TestAStartThatFailsAgainKeepsTheCrewLink(t *testing.T) {
+	f := newCrewFixture(t, 1)
+	close(f.adapter.gate)
+	painter := f.spawn(t, crewParams("Painter"))
+	down, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	_ = f.vms[0].Shutdown(down)
+	for _, id := range []string{painter.ID, "thr_never"} {
+		err := f.hub.CreateCrewElsewhere(down, protocol.LaunchStartParams{ID: "again", Title: "Painter",
+			Thread: &protocol.ThreadCreateParams{HostID: painter.HostID, Title: "Painter", ProviderID: "mock", ModelID: "mock-sonnet"},
+			Crew:   &protocol.LaunchCrew{ThreadID: id, CaptainID: f.captain.ID, ParentThreadID: f.captain.ID}})
+		if err == nil {
+			t.Fatal("it started on a machine that is off")
+		}
+	}
+	links, err := f.hub.Store().CrewLinksOn(t.Context(), painter.HostID)
+	if err != nil || len(links) != 1 || links[0].ThreadID != painter.ID || links[0].Starting {
+		t.Errorf("the hub has the links %+v, %v; want only that of the thread that runs", links, err)
+	}
+}

@@ -137,11 +137,9 @@ func (s *Server) startCrew(ctx context.Context, p protocol.CrewStartParams, capt
 			HostID: target.hostID, Kind: p.Kind, ProjectID: p.ProjectID, Title: p.Title, ProviderID: p.ProviderID, ModelID: p.ModelID,
 			Effort: p.Effort, PermissionMode: p.PermissionMode, WorktreeMode: p.WorktreeMode, BaseBranch: p.BaseBranch, InitialPrompt: p.Prompt, AttachmentIDs: p.AttachmentIDs,
 		},
-		Crew: &protocol.LaunchCrew{ThreadID: "thr_" + uuid.NewString(), CaptainID: captain.ID, ParentThreadID: p.ParentThreadID, ShareWith: target.share.ID, OwnProject: ownProject, Project: project},
+		Crew: newLaunchCrew(ctx, captain.ID, p.ParentThreadID),
 	}
-	if rpcScopeFromContext(ctx) == protocol.ScopeAgent {
-		params.Crew.AskedBy = p.ParentThreadID
-	}
+	params.Crew.ShareWith, params.Crew.OwnProject, params.Crew.Project = target.share.ID, ownProject, project
 	noRemote := func(name string) error {
 		return refuse(protocol.ErrCodePrecondition, "Project %q has no Git remote, so a new VM can't clone it. Add a remote first, or start the thread with worktree \"scratch\".", name)
 	}
@@ -828,6 +826,16 @@ func (s *Server) otherCrewOn(ctx context.Context, hostID, threadID string, archi
 
 // --- Launches of crew ---
 
+// newLaunchCrew is where every start of crew on another machine begins. It notes
+// the agent that asks, as the launch may go on without its request.
+func newLaunchCrew(ctx context.Context, captainID, parentID string) *protocol.LaunchCrew {
+	c := &protocol.LaunchCrew{ThreadID: "thr_" + uuid.NewString(), CaptainID: captainID, ParentThreadID: parentID}
+	if rpcScopeFromContext(ctx) == protocol.ScopeAgent {
+		c.AskedBy = agentThreadFromContext(ctx)
+	}
+	return c
+}
+
 // createCrewElsewhere creates the thread of a crew launch on another machine
 // that is ready for it.
 func (s *Server) createCrewElsewhere(ctx context.Context, p protocol.LaunchStartParams) (_ protocol.Thread, err error) {
@@ -858,7 +866,20 @@ func (s *Server) createCrewElsewhere(ctx context.Context, p protocol.LaunchStart
 		share, err := s.store.CrewLink(ctx, c.ShareWith)
 		link.ByHub = err == nil && share.ByHub
 	}
+	// An earlier try may have made the thread, though its answer was lost. Then
+	// this one only undoes what it did itself, and leaves the link.
+	linked := false
+	unlink := func() {
+		if !linked {
+			_ = s.store.DeleteCrewLink(context.WithoutCancel(ctx), c.ThreadID)
+		}
+	}
 	done, err := s.placements.place(hostID, true, func() error {
+		if before, err := s.store.CrewLink(ctx, c.ThreadID); err == nil {
+			linked = before.HostID == hostID
+		} else if !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
 		if s.isRemoteHost(hostID) { // A Captain or other crew may have come since.
 			if err := s.mayHostCrew(ctx, hostID, captain); err != nil {
 				return err
@@ -872,7 +893,7 @@ func (s *Server) createCrewElsewhere(ctx context.Context, p protocol.LaunchStart
 	}
 	if s.isRemoteHost(hostID) { // Now that the machine is taken, and the lock is free again.
 		if create.Params.AttachmentIDs, err = s.forwardAttachments(ctx, hostID, "", methodCrewPeer, t.AttachmentIDs); err != nil {
-			_ = s.store.DeleteCrewLink(context.WithoutCancel(ctx), c.ThreadID)
+			unlink()
 			return protocol.Thread{}, err
 		}
 	}
@@ -912,8 +933,8 @@ func (s *Server) createCrewElsewhere(ctx context.Context, p protocol.LaunchStart
 		if unknownMethod(err) {
 			err = refuse(protocol.ErrCodeUnsupported, "%s runs an older version of Nova that can't run crew for another machine. Update it first.", s.machineName(ctx, hostID))
 		}
-		if isDefinitivePeerRejection(err) {
-			_ = s.store.DeleteCrewLink(bg, c.ThreadID)
+		if isDefinitivePeerRejection(err) && !linked {
+			unlink()
 			return protocol.Thread{}, err
 		}
 		// It may run there all the same. The next collection finds out.

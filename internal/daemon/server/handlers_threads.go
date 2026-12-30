@@ -1354,7 +1354,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 				}
 				p.HostID = targetHost
 				th, err := s.createCrewElsewhere(ctx, protocol.LaunchStartParams{ID: p.LaunchID, Title: p.Title, Thread: &p,
-					Crew: &protocol.LaunchCrew{ThreadID: "thr_" + uuid.NewString(), CaptainID: captain.ID, ParentThreadID: firstString(p.ParentThreadID, captain.ID)}})
+					Crew: newLaunchCrew(ctx, captain.ID, firstString(p.ParentThreadID, captain.ID))})
 				if err != nil {
 					return nil, err
 				}
