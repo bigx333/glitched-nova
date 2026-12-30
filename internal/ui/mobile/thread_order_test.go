@@ -105,6 +105,7 @@ func TestPhoneChangesTheOrderOfCaptains(t *testing.T) {
 // One alone has no order, and those that need the user come as they ask.
 func TestChangeOrderOnlyWhereThereIsOne(t *testing.T) {
 	_, st, _, _ := orderPhone(t)
+	st.Threads = append(st.Threads, protocol.Thread{ID: "asks too", Title: "Asks too", NeedsAttention: true})
 	for id, want := range map[string]bool{"first": true, "c1": true, "pin": false, "auto": false, "asks": false} {
 		th, _ := st.FindThread(id)
 		if _, ok := groupToOrder(st, *th); ok != want {
