@@ -242,6 +242,10 @@ func (s *AppState) ResetForHubSwitch() {
 	s.ShowCLIUpdatePopup = false
 	s.ShowNewCaptainModal = false
 	s.CloseAddProjectModal()
+	if s.Modal != nil && s.Modal.Kind == "confirm" {
+		s.Modal = nil // It asked about something on the other hub.
+		s.Touch(DomainModal)
+	}
 	s.CLIUpdateDismissed = make(map[string]bool)
 	s.CLIUpdateBusy = make(map[string]bool)
 	s.CLIUpdateNeedsIdle = make(map[string]bool)
