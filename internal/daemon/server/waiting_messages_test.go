@@ -541,7 +541,7 @@ func testOutOfReach(t *testing.T, providerID protocol.SandboxProviderID) {
 		}
 	}
 	// Nor does it take a copy of the chat to see the message.
-	if err := h.hub.Store().DeleteRemoteThreadHistoryCache(t.Context(), h.thread); err != nil {
+	if err := h.hub.Store().DeleteRemoteThreadHistoryCache(t.Context(), h.hostID, h.thread); err != nil {
 		t.Fatal(err)
 	}
 	if q := h.list().Queue; len(q) != 1 {

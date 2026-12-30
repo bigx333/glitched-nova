@@ -1206,7 +1206,7 @@ func renderFolderInspectPreview(st *state.AppState, ms *addProjectModalState, ho
 				})
 			}
 
-			if hasSuggestedSetup(insp) {
+			if state.HasSuggestedSetup(insp) {
 				ui.Column().Key("add-proj-insp-setup").
 					Style(s.Width(s.Fill), s.Padding(8, 10), s.Radius(theme.ControlRadius), s.Background(pal.Card), s.BorderWidth(theme.HairlineWidth), s.BorderColor(pal.Border), s.Gap(4)).
 					Children(func() {
@@ -1233,13 +1233,6 @@ func renderFolderInspectPreview(st *state.AppState, ms *addProjectModalState, ho
 					})
 			}
 		})
-}
-
-func hasSuggestedSetup(insp *protocol.ProjectInspectDirResult) bool {
-	if insp == nil {
-		return false
-	}
-	return strings.TrimSpace(insp.SuggestedInstallScript) != "" || strings.TrimSpace(insp.SuggestedRunScript) != ""
 }
 
 func renderDiscoveredCheckoutsSection(st *state.AppState, ms *addProjectModalState, hostID string, isLocalMac bool) {
@@ -1617,8 +1610,8 @@ func inspectFolderForModal(st *state.AppState, ms *addProjectModalState, hostID,
 			ms.FolderInitGit.Set(false)
 		}
 		if isFreshPath {
-			ms.ApplySuggestedSetup.Set(hasSuggestedSetup(&copyRes))
-		} else if !hasSuggestedSetup(&copyRes) {
+			ms.ApplySuggestedSetup.Set(state.HasSuggestedSetup(&copyRes))
+		} else if !state.HasSuggestedSetup(&copyRes) {
 			ms.ApplySuggestedSetup.Set(false)
 		}
 		ms.touch()
@@ -1700,52 +1693,6 @@ func callCreateProjectWithFallback(ctx context.Context, backend state.Backend, p
 	return proj, err
 }
 
-func applySuggestedProjectSetup(ctx context.Context, backend state.Backend, proj *protocol.Project, installScript, runScript string) (bool, error) {
-	if backend == nil || proj == nil || proj.ID == "" {
-		return false, nil
-	}
-	installScript = strings.TrimSpace(installScript)
-	runScript = strings.TrimSpace(runScript)
-	if installScript == "" && runScript == "" {
-		return false, nil
-	}
-	var setupRes protocol.ProjectSetup
-	if err := backend.Call(ctx, protocol.MethodProjectSetupUpdate, protocol.ProjectSetupUpdateParams{
-		ProjectID:     proj.ID,
-		InstallScript: installScript,
-		RunScript:     runScript,
-	}, &setupRes); err != nil {
-		if errors.Is(err, state.ErrBackendUnavailable) {
-			return false, nil
-		}
-		return false, err
-	}
-	if setupRes.ProjectID == "" {
-		setupRes.ProjectID = proj.ID
-		setupRes.InstallScript = installScript
-		setupRes.RunScript = runScript
-	}
-	proj.Setup = &setupRes
-	return true, nil
-}
-
-func autoConfigureClonedProjectSetup(ctx context.Context, backend state.Backend, rpcHostID, clonedPath string, proj *protocol.Project) (bool, error) {
-	if backend == nil || proj == nil || proj.ID == "" || strings.TrimSpace(clonedPath) == "" {
-		return false, nil
-	}
-	var insp protocol.ProjectInspectDirResult
-	if err := backend.Call(ctx, protocol.MethodProjectInspectDir, protocol.ProjectInspectDirParams{
-		HostID: rpcHostID,
-		Path:   clonedPath,
-	}, &insp); err != nil {
-		if errors.Is(err, state.ErrBackendUnavailable) {
-			return false, nil
-		}
-		return false, err
-	}
-	return applySuggestedProjectSetup(ctx, backend, proj, insp.SuggestedInstallScript, insp.SuggestedRunScript)
-}
-
 func addCloudProjectFromModal(st *state.AppState, ms *addProjectModalState, busyKey, name, repoURL, branch string) {
 	if st == nil || st.Backend == nil || ms == nil {
 		return
@@ -1810,9 +1757,9 @@ func cloneAndAddProjectFromModal(st *state.AppState, ms *addProjectModalState, h
 	rpcHostID := addProjectRPCHostID(st, hostID)
 
 	var (
-		cloneRes        protocol.ProjectCloneResult
-		created         protocol.Project
-		setupConfigured bool
+		cloneRes protocol.ProjectCloneResult
+		created  protocol.Project
+		setup    state.ProjectSetupOutcome
 	)
 	runShellBackendResultWithTimeout(st, 3*time.Minute, func(ctx context.Context) error {
 		if err := st.Backend.Call(ctx, protocol.MethodProjectClone, protocol.ProjectCloneParams{
@@ -1824,6 +1771,7 @@ func cloneAndAddProjectFromModal(st *state.AppState, ms *addProjectModalState, h
 				Name:          strings.TrimSpace(name),
 				DefaultBranch: strings.TrimSpace(branch),
 			},
+			SetUp: true,
 		}, &cloneRes); err != nil {
 			return err
 		}
@@ -1833,7 +1781,7 @@ func cloneAndAddProjectFromModal(st *state.AppState, ms *addProjectModalState, h
 		}
 		if cloneRes.Project != nil {
 			created = *cloneRes.Project
-			setupConfigured, _ = autoConfigureClonedProjectSetup(ctx, st.Backend, rpcHostID, clonedPath, &created)
+			setup = state.SetUpFolder(ctx, st.Backend, rpcHostID, clonedPath, &created)
 			return nil
 		}
 		// An older hub only clones.
@@ -1863,7 +1811,7 @@ func cloneAndAddProjectFromModal(st *state.AppState, ms *addProjectModalState, h
 			return err
 		}
 		created = proj
-		setupConfigured, _ = autoConfigureClonedProjectSetup(ctx, st.Backend, rpcHostID, clonedPath, &created)
+		setup = state.SetUpFolder(ctx, st.Backend, rpcHostID, clonedPath, &created)
 		return nil
 	}, func(err error) {
 		if ms.OpenSeq == openSeq {
@@ -1888,11 +1836,7 @@ func cloneAndAddProjectFromModal(st *state.AppState, ms *addProjectModalState, h
 		if created.HostID == "" && rpcHostID != "" {
 			created.HostID = rpcHostID
 		}
-		if setupConfigured {
-			st.PushToast(state.ToastSuccess, "Project cloned · Setup configured", created.Name)
-		} else {
-			st.PushToast(state.ToastSuccess, "Repository cloned", created.Name)
-		}
+		st.ToastProjectAdded(created.Name, true, setup)
 		finishAddProjectSelection(st, created)
 	})
 }
@@ -1952,9 +1896,8 @@ func submitFolderProjectFromModal(st *state.AppState, ms *addProjectModalState, 
 	}
 
 	var (
-		created         protocol.Project
-		setupConfigured bool
-		setupErr        error
+		created protocol.Project
+		setup   state.ProjectSetupOutcome
 	)
 	runShellBackendResult(st, func(ctx context.Context) error {
 		proj, err := callCreateProjectWithFallback(ctx, st.Backend, params)
@@ -1962,7 +1905,7 @@ func submitFolderProjectFromModal(st *state.AppState, ms *addProjectModalState, 
 			return err
 		}
 		created = proj
-		setupConfigured, setupErr = applySuggestedProjectSetup(ctx, st.Backend, &created, setupInstall, setupRun)
+		setup = state.ApplyProjectSetup(ctx, st.Backend, &created, setupInstall, setupRun)
 		return nil
 	}, func(err error) {
 		if ms.OpenSeq == openSeq {
@@ -1987,13 +1930,7 @@ func submitFolderProjectFromModal(st *state.AppState, ms *addProjectModalState, 
 		if created.HostID == "" && rpcHostID != "" {
 			created.HostID = rpcHostID
 		}
-		if setupConfigured {
-			st.PushToast(state.ToastSuccess, "Project added · Setup configured", created.Name)
-		} else if setupErr != nil {
-			st.PushToast(state.ToastWarning, "Project added", fmt.Sprintf("%s (auto-setup skipped: %v)", created.Name, setupErr))
-		} else {
-			st.PushToast(state.ToastSuccess, "Project added", created.Name)
-		}
+		st.ToastProjectAdded(created.Name, false, setup)
 		finishAddProjectSelection(st, created)
 	})
 }
@@ -2124,9 +2061,9 @@ func submitURLProjectFromModal(st *state.AppState, ms *addProjectModalState, hos
 	rpcHostID := addProjectRPCHostID(st, hostID)
 	baseDir := strings.TrimSpace(ms.CloneBaseDir.Peek())
 	var (
-		cloneRes        protocol.ProjectCloneResult
-		created         protocol.Project
-		setupConfigured bool
+		cloneRes protocol.ProjectCloneResult
+		created  protocol.Project
+		setup    state.ProjectSetupOutcome
 	)
 	runShellBackendResultWithTimeout(st, 3*time.Minute, func(ctx context.Context) error {
 		if err := st.Backend.Call(ctx, protocol.MethodProjectClone, protocol.ProjectCloneParams{
@@ -2138,6 +2075,7 @@ func submitURLProjectFromModal(st *state.AppState, ms *addProjectModalState, hos
 				Name:          name,
 				DefaultBranch: branch,
 			},
+			SetUp: true,
 		}, &cloneRes); err != nil {
 			return err
 		}
@@ -2147,7 +2085,7 @@ func submitURLProjectFromModal(st *state.AppState, ms *addProjectModalState, hos
 		}
 		if cloneRes.Project != nil {
 			created = *cloneRes.Project
-			setupConfigured, _ = autoConfigureClonedProjectSetup(ctx, st.Backend, rpcHostID, clonedPath, &created)
+			setup = state.SetUpFolder(ctx, st.Backend, rpcHostID, clonedPath, &created)
 			return nil
 		}
 		// An older hub only clones.
@@ -2177,7 +2115,7 @@ func submitURLProjectFromModal(st *state.AppState, ms *addProjectModalState, hos
 			return err
 		}
 		created = proj
-		setupConfigured, _ = autoConfigureClonedProjectSetup(ctx, st.Backend, rpcHostID, clonedPath, &created)
+		setup = state.SetUpFolder(ctx, st.Backend, rpcHostID, clonedPath, &created)
 		return nil
 	}, func(err error) {
 		if ms.OpenSeq == openSeq {
@@ -2202,11 +2140,7 @@ func submitURLProjectFromModal(st *state.AppState, ms *addProjectModalState, hos
 		if created.HostID == "" && rpcHostID != "" {
 			created.HostID = rpcHostID
 		}
-		if setupConfigured {
-			st.PushToast(state.ToastSuccess, "Project cloned · Setup configured", created.Name)
-		} else {
-			st.PushToast(state.ToastSuccess, "Repository cloned", created.Name)
-		}
+		st.ToastProjectAdded(created.Name, true, setup)
 		finishAddProjectSelection(st, created)
 	})
 }

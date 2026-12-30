@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -91,6 +92,8 @@ type Project struct {
 	LogoPath      string        `json:"logoPath,omitempty"`
 	Repos         []ProjectRepo `json:"repos,omitempty"`
 	Setup         *ProjectSetup `json:"setup,omitempty"`
+	// GitHubIssues is nil if the sync was never on.
+	GitHubIssues  *GitHubIssueSync `json:"githubIssues,omitempty"`
 	ArchivedAt    *time.Time    `json:"archivedAt,omitempty"`
 	LastTouchedAt *time.Time    `json:"lastTouchedAt,omitempty"`
 	CreatedAt     time.Time     `json:"createdAt"`
@@ -675,6 +678,9 @@ type RuntimeRequest struct {
 	// that it takes a yes for this one call only, not "always".
 	Reason     string                    `json:"reason,omitempty"`
 	OnceOnly   bool                      `json:"onceOnly,omitempty"`
+	// RawInput says that Title and Description may have the tool's input as
+	// it is, such as a command or a file's content.
+	RawInput   bool                      `json:"rawInput,omitempty"`
 	Resolution *RuntimeRequestResolution `json:"resolution,omitempty"`
 	CreatedAt   time.Time                 `json:"createdAt"`
 	ResolvedAt  *time.Time                `json:"resolvedAt,omitempty"`
@@ -1108,9 +1114,27 @@ type Issue struct {
 	ArchivedAt      *time.Time      `json:"archivedAt,omitempty"`
 	CreatedAt       time.Time       `json:"createdAt"`
 	UpdatedAt       time.Time       `json:"updatedAt"`
+	// GitHub is set for an issue that syncs with GitHub, or should.
+	GitHub *IssueGitHub `json:"github,omitempty"`
 	// Notice says that a change still waits on a sandbox for the hub. The rest
-	// is then only what was asked for.
+	// is then only what was asked for. It also warns agents of GitHub's texts.
 	Notice string `json:"notice,omitempty"`
+}
+
+// IssueGitHub is what an issue is on GitHub.
+type IssueGitHub struct {
+	Number  int    `json:"number,omitempty"` // 0 if it isn't there yet
+	URL     string `json:"url,omitempty"`
+	Author  string `json:"author,omitempty"`  // the GitHub login, if it was made there
+	Problem string `json:"problem,omitempty"` // why it or a comment doesn't sync, in plain words
+}
+
+// Label is how the issue is called on GitHub, as "#12".
+func (g *IssueGitHub) Label() string {
+	if g == nil || g.Number == 0 {
+		return ""
+	}
+	return "#" + strconv.Itoa(g.Number)
 }
 
 // --- Pull Requests (`gh` CLI Backed) ---
@@ -1360,6 +1384,10 @@ type MemoryTopic struct {
 	ForgottenAt    *time.Time  `json:"forgottenAt,omitempty"`
 	CreatedAt      time.Time   `json:"createdAt"`
 	UpdatedAt      time.Time   `json:"updatedAt"`
+
+	// OnlyHere marks a topic that an app lists for its unsaved text alone, as the
+	// hub doesn't have it.
+	OnlyHere bool `json:"-"`
 }
 
 // Skill describes a discovered or installed agent skill (SKILL.md).
@@ -1375,6 +1403,11 @@ type Skill struct {
 	DisableModelInvocation bool     `json:"disableModelInvocation,omitempty"`
 	Enabled                bool     `json:"enabled"`
 	Content                string   `json:"content,omitempty"`
+
+	// Removable is set by the hub for a skill that skill.delete takes. Folder is
+	// the one on the hub's machine that moves away with it, if any.
+	Removable bool   `json:"removable,omitempty"`
+	Folder    string `json:"folder,omitempty"`
 }
 
 // SkillLockEntry records one installed skill entry in skills-lock.json (version 2).

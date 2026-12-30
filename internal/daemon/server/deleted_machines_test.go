@@ -705,7 +705,7 @@ func TestCleanupLeavesASandboxWithANewChat(t *testing.T) {
 		t.Errorf("threads of the sandbox = %+v, %v", left, err)
 	}
 
-	if err := h.hub.Store().DeleteRemoteThreadHistoryCache(h.ctx, th.ID); err != nil {
+	if err := h.hub.Store().DeleteRemoteThreadHistoryCache(h.ctx, h.hostID, th.ID); err != nil {
 		t.Fatal(err)
 	}
 	h.hub.CleanUpAfterFailedCaptain(h.hostID, "captain")

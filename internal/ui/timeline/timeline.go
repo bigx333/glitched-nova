@@ -43,6 +43,7 @@ const (
 	KindErrorRow
 	KindSetupProgress
 	KindReplyActions
+	KindCount // how many there are
 )
 
 // Entry is one row of a chat.
@@ -493,15 +494,39 @@ func (s ClusterStats) Label() string {
 	if s.Total != 1 {
 		label += "s"
 	}
+	// Failures come first: a narrow line may be cut at its end.
+	if s.Failed > 0 {
+		label += fmt.Sprintf(" · %d failed", s.Failed)
+	}
 	if s.Running > 0 {
 		label += fmt.Sprintf(" · %d running", s.Running)
-	} else if s.Failed > 0 {
-		label += fmt.Sprintf(" · %d failed", s.Failed)
 	}
 	if s.Ms > 0 {
 		label += " · " + FormatDuration(s.Ms)
 	}
 	return label
+}
+
+// ToolTitle names a tool call.
+func ToolTitle(it protocol.TurnItem) string {
+	if state.IsVisualPreviewTool(it.ToolName) {
+		if it.Phase == protocol.TurnPhaseForming || it.Phase == protocol.TurnPhaseRunning {
+			return "Previewing visual"
+		}
+		return "Previewed visual"
+	}
+	return cmp.Or(it.Title, it.ToolName, string(it.Kind), "Tool")
+}
+
+// ToolFailure says how a tool call failed: "exit 1", "failed", or "".
+func ToolFailure(it protocol.TurnItem) string {
+	if it.ExitCode != nil && *it.ExitCode != 0 {
+		return fmt.Sprintf("exit %d", *it.ExitCode)
+	}
+	if it.ExitCode == nil && it.Phase == protocol.TurnPhaseFailed {
+		return string(it.Phase)
+	}
+	return ""
 }
 
 // FormatDuration writes ms as a chat shows how long a step took.

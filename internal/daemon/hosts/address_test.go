@@ -16,7 +16,7 @@ func TestLoginClientStaysAtItsServer(t *testing.T) {
 		{[]string{"http://box/a", "https://BOX/a"}, true, true},
 		{[]string{"http://box/a", "https://box:443/a"}, true, true},
 		{[]string{"https://box:443/a", "https://box/a"}, true, true},
-		{[]string{"http://box:8080/a", "https://box:8080/a"}, true, true},
+		{[]string{"http://box:8080/a", "https://box:8080/a"}, false, false},
 		{[]string{"http://box:8080/a", "https://box/a"}, false, false},
 		{[]string{"http://box/a", "https://box/a", "http://box/a"}, false, false},
 		{[]string{"http://box/a", "http://box:443/a"}, false, false},

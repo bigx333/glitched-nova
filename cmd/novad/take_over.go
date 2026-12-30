@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -9,172 +11,203 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
 	"glitched-nova/internal/daemon/lifecycle"
+	"glitched-nova/internal/protocol"
 )
 
+// The hub waits for the result longer than for all three.
 var (
-	oldNovadStopTimeout = 15 * time.Second // novad gives its own shutdown 10
-	otherStartTimeout   = 20 * time.Second // the hub waits for the result longer than for all three
+	otherStartTimeout   = 20 * time.Second
 	askNovadTimeout     = 10 * time.Second
+	oldNovadStopTimeout = 15 * time.Second // novad gives its own shutdown 10
 )
 
-// A start that takes longer than this hangs. A long one updates the database.
-const novadStartTime = 5 * time.Minute
+// takeOverAndServe tells the hub how it went: "kept", "replaced" or "failed: "
+// and why. Until this novad listens, the lock makes other starts wait.
+func takeOverAndServe(df daemonFlags, stdout, stderr io.Writer) error {
+	reported := false
+	report := func(result string) {
+		reported = true
+		_ = os.Remove(df.newTokenFile)
+		_ = lifecycle.WriteFileAtomic(df.newTokenFile+".result", []byte(result), 0o600) // None is a failure for the hub.
+	}
+	kept, lock, err := takeOver(context.Background(), df.dataDir, df.listen, df.newTokenFile, df.remoteTokenFile)
+	defer lock.Unlock()
+	if kept {
+		report("kept")
+		return nil
+	}
+	if err == nil {
+		if log, ok := stdout.(*os.File); ok {
+			_ = log.Truncate(0) // The log is that of one run.
+		}
+		err = serve(df, stdout, stderr, func() { report("replaced"); _ = lock.Unlock() })
+	}
+	if err != nil && !reported {
+		report("failed: " + err.Error())
+	}
+	return err
+}
 
 // takeOver decides what happens to the novad that already runs for dataDir when
-// a hub sets up its sandbox again. One of this version that takes the hub's
-// token is kept: takeOver returns no lock, and this novad must not start. Any
-// other one is stopped, and then the token in newTokenFile becomes that of
-// tokenFile. The lock is to be held until this novad listens: until then,
-// another start waits. The hub reads the result beside newTokenFile: "kept",
-// "replaced" or "failed: " and why.
-func takeOver(ctx context.Context, dataDir, listenAddr, newTokenFile, tokenFile string) (lock *lifecycle.InstanceLock, err error) {
-	defer func() {
-		result := "replaced"
-		if err != nil {
-			_ = lock.Unlock()
-			lock, result = nil, "failed: "+err.Error()
-		} else if lock == nil {
-			result = "kept"
-		}
-		_ = os.Remove(newTokenFile)
-		_ = lifecycle.WriteFileAtomic(newTokenFile+".result", []byte(result), 0o600) // The hub takes none for a failure.
-	}()
+// a hub sets up its sandbox again. One of this version that uses the hub's token
+// is kept, and this novad must not start. One with another token, or of another
+// version, is stopped, and then the token in newTokenFile becomes that of
+// tokenFile. If it isn't clear which it is, nothing changes: it may be busy with
+// the user's work.
+func takeOver(ctx context.Context, dataDir, listenAddr, newTokenFile, tokenFile string) (kept bool, lock *lifecycle.InstanceLock, err error) {
+	tokenFile = strings.TrimSpace(tokenFile) // as novad does
 	token, err := lifecycle.ReadToken(newTokenFile)
 	if err != nil {
-		return nil, fmt.Errorf("read the new remote token: %w", err)
+		return false, nil, fmt.Errorf("read the new remote token: %w", err)
 	}
-	lock, err = lockStarts(filepath.Dir(newTokenFile), dataDir)
+	lock, err = lockWithin(otherStartTimeout, filepath.Dir(newTokenFile))
 	if err != nil {
-		return nil, fmt.Errorf("another start of novad is under way: %w", err)
+		return false, nil, fmt.Errorf("Nova on this sandbox is still starting. Try again later, or stop and start the sandbox if that doesn't help: %w", err)
 	}
-	old, err := novadsOf(dataDir)
+	if kept, err = keepOrStop(ctx, dataDir, listenAddr, token, tokenFile); kept || err != nil {
+		return kept, lock, err
+	}
+	data, err := lockWithin(oldNovadStopTimeout, dataDir)
 	if err != nil {
-		return lock, fmt.Errorf("look for a running novad: %w", err)
+		return false, lock, fmt.Errorf("the old novad did not stop within %v, so no new one was started: %w", oldNovadStopTimeout, err)
 	}
-	for _, p := range old {
-		if runsThisVersion(p.Pid) && askNovad(ctx, listenAddr, token) {
-			return nil, lock.Unlock()
-		}
-	}
-	for _, p := range old {
-		if err := stopNovad(p, dataDir); err != nil {
-			return lock, err
-		}
-	}
-	if held, pid, err := lifecycle.IsLockHeld(dataDir); err != nil {
-		return lock, err
-	} else if held {
-		return lock, fmt.Errorf("%s is in use by process %d", dataDir, pid)
-	}
+	defer data.Unlock() // Whoever has it next reads the new token.
 	if err := lifecycle.WriteRemoteToken(tokenFile, token); err != nil {
-		return lock, err
+		return false, lock, err
 	}
 	dir, err := os.Open(filepath.Dir(tokenFile))
-	if err != nil {
-		return lock, err
+	if err == nil {
+		err = errors.Join(dir.Sync(), dir.Close()) // or a loss of power could bring the old token back
 	}
-	defer dir.Close()
-	return lock, dir.Sync() // or a loss of power could bring the old token back
+	return false, lock, err
 }
 
-// lockStarts lets one start at a time go on. It stops one that hangs.
-func lockStarts(dir, dataDir string) (*lifecycle.InstanceLock, error) {
-	lock, err := lifecycle.AcquireLockWithRetry(dir, int(otherStartTimeout/lifecycle.DefaultLockRetryInterval), lifecycle.DefaultLockRetryInterval)
-	if !errors.Is(err, lifecycle.ErrLockAlreadyHeld) {
-		return lock, err
-	}
-	info, statErr := os.Stat(filepath.Join(dir, lifecycle.LockFileName)) // written when it was locked
-	_, pid, _ := lifecycle.IsLockHeld(dir)
-	if statErr != nil || time.Since(info.ModTime()) < novadStartTime || pid <= 1 {
-		return nil, err
+// keepOrStop looks at the novad that has the lock of dataDir, if any. That one
+// read its token after it had the lock, and nothing but a take-over writes
+// tokenFile, under that lock. So the file says what the novad uses, as long as
+// it can be read. The token is never sent to the port: another program could
+// have it.
+func keepOrStop(ctx context.Context, dataDir, listenAddr, token, tokenFile string) (kept bool, err error) {
+	held, pid, err := lifecycle.IsLockHeld(dataDir)
+	if err != nil || !held {
+		return false, err
 	}
 	p, _ := os.FindProcess(pid)
-	if err := stopNovad(p, dataDir); err != nil {
-		return nil, err
+	df, ok := daemonFlagsOf(pid) // of p, which this ID is of until p has ended
+	if !ok {
+		return false, fmt.Errorf("process %d uses %s, and it isn't clear what it is. Stop and start the sandbox if this goes on", pid, dataDir)
 	}
-	return lifecycle.AcquireLock(dir)
+	same, err := runsThisVersion(pid)
+	if err != nil {
+		return false, fmt.Errorf("it isn't clear which version of Nova process %d is: %w. Stop and start the sandbox if this goes on", pid, err)
+	}
+	if same {
+		if !isReady(ctx, listenAddr, pid) {
+			return false, errors.New("Nova on this sandbox is running but doesn't answer. Stop and start the sandbox to restart it.")
+		}
+		active, err := "", error(nil)
+		if kept, err = readsFile(pid, df.remoteTokenFile, tokenFile); kept {
+			active, err = lifecycle.ReadToken(tokenFile)
+		}
+		if err != nil {
+			return false, fmt.Errorf("it isn't clear which token Nova on this sandbox uses: %w. Stop and start the sandbox if this goes on", err)
+		}
+		kept = kept && active == token
+	}
+	if _, now, _ := lifecycle.IsLockHeld(dataDir); now != pid {
+		return false, errors.New("Nova on this sandbox was stopped or started by something else meanwhile. Try again.")
+	}
+	if !kept {
+		_ = p.Signal(syscall.SIGTERM) // If that fails, the lock isn't released.
+	}
+	return kept, nil
 }
 
-// stopNovad signals the process that p was opened for, not a later one with the
-// same ID (where Linux has pidfds), if it is a novad for dataDir.
-func stopNovad(p *os.Process, dataDir string) error {
-	if ok, _ := isNovadOf(p.Pid, dataDir); ok {
-		_ = p.Signal(syscall.SIGTERM) // If that fails, it doesn't stop in time.
-	}
-	for deadline := time.Now().Add(oldNovadStopTimeout); ; time.Sleep(20 * time.Millisecond) {
-		if ok, _ := isNovadOf(p.Pid, dataDir); !ok {
-			return nil
-		}
-		if time.Now().After(deadline) {
-			return fmt.Errorf("the old novad (pid %d) did not stop within %v, so no new one was started", p.Pid, oldNovadStopTimeout)
-		}
-	}
+func lockWithin(d time.Duration, dir string) (*lifecycle.InstanceLock, error) {
+	return lifecycle.AcquireLockWithRetry(dir, int(d/lifecycle.DefaultLockRetryInterval), lifecycle.DefaultLockRetryInterval)
 }
 
-// askNovad asks the novad at listenAddr for a ticket, from inside the machine
-// and without a proxy: only novad itself can accept or refuse the token then.
-func askNovad(ctx context.Context, listenAddr, token string) bool {
-	_, port, _ := net.SplitHostPort(listenAddr)
+// isReady asks the port of listenAddr, without a proxy, whether novad is ready
+// there and is process pid.
+func isReady(ctx context.Context, listenAddr string, pid int) bool {
 	ctx, cancel := context.WithTimeout(ctx, askNovadTimeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://127.0.0.1:"+port+"/api/ws-ticket", nil)
+	_, port, _ := net.SplitHostPort(listenAddr)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://127.0.0.1:"+port+"/healthz", nil)
 	if err != nil {
 		return false
 	}
-	req.Header.Set("Authorization", "Bearer "+token)
 	resp, err := (&http.Transport{DisableKeepAlives: true}).RoundTrip(req)
 	if err != nil {
 		return false
 	}
-	resp.Body.Close()
-	return resp.StatusCode == http.StatusOK
+	defer resp.Body.Close()
+	var health protocol.HealthStatus
+	return json.NewDecoder(resp.Body).Decode(&health) == nil && health.Ready && health.PID == pid
 }
 
-// novadsOf returns the other novads that serve dataDir, without the ones that
-// wait to take over: those don't have the data directory's lock.
-func novadsOf(dataDir string) (found []*os.Process, err error) {
-	_, holder, _ := lifecycle.IsLockHeld(dataDir)
-	entries, err := os.ReadDir("/proc")
-	for _, e := range entries {
-		pid, err := strconv.Atoi(e.Name())
-		if err != nil || pid == os.Getpid() {
-			continue
-		}
-		if ok, _ := isNovadOf(pid, dataDir); !ok {
-			continue
-		}
-		p, _ := os.FindProcess(pid)
-		if ok, takesOver := isNovadOf(pid, dataDir); ok && (!takesOver || pid == holder) { // now it is surely p
-			found = append(found, p)
+// readsFile reports whether name, as process pid was given it, is file. One
+// that doesn't exist isn't.
+func readsFile(pid int, name, file string) (bool, error) {
+	if name = strings.TrimSpace(name); name != "" && !filepath.IsAbs(name) {
+		name = filepath.Join(fmt.Sprintf("/proc/%d/cwd", pid), name)
+	}
+	its, err := os.Stat(name)
+	if err == nil {
+		var mine os.FileInfo
+		if mine, err = os.Stat(file); err == nil {
+			return os.SameFile(its, mine), nil
 		}
 	}
-	return found, err
+	if errors.Is(err, os.ErrNotExist) {
+		err = nil
+	}
+	return false, err
 }
 
-// isNovadOf reads the arguments as novad does. A process that has ended, but
-// that nobody has waited for, has none.
-func isNovadOf(pid int, dataDir string) (ok, takesOver bool) {
+// daemonFlagsOf reads the arguments of a novad daemon as novad does. A process
+// that has ended has none.
+func daemonFlagsOf(pid int) (df daemonFlags, ok bool) {
 	exe, _ := os.Readlink(fmt.Sprintf("/proc/%d/exe", pid)) // ends in " (deleted)" after an update
 	raw, _ := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))
 	args := strings.Split(strings.TrimSuffix(string(raw), "\x00"), "\x00")[1:]
-	if !strings.HasPrefix(filepath.Base(exe), "novad") || len(args) == 0 {
-		return false, false
-	}
-	if args[0] == "daemon" {
+	if len(args) > 0 && args[0] == "daemon" {
 		args = args[1:]
+	} else if len(args) == 0 || !strings.HasPrefix(args[0], "-") {
+		return df, false
 	}
 	df, err := parseDaemonFlags(args, io.Discard, io.Discard)
-	return err == nil && df.dataDir != "" && filepath.Clean(df.dataDir) == filepath.Clean(dataDir), df.newTokenFile != ""
+	return df, err == nil && strings.HasPrefix(filepath.Base(exe), "novad")
 }
 
-func runsThisVersion(pid int) bool {
-	mine, _ := os.Stat("/proc/self/exe")
-	other, _ := os.Stat(fmt.Sprintf("/proc/%d/exe", pid))
-	return os.SameFile(mine, other)
+// runsThisVersion compares what the files hold: the same version can have been
+// installed again since pid started. What it runs can still be read then.
+func runsThisVersion(pid int) (bool, error) {
+	mine, size, err := hashFile("/proc/self/exe", -1)
+	if err != nil {
+		return false, err
+	}
+	other, _, err := hashFile(fmt.Sprintf("/proc/%d/exe", pid), size)
+	return err == nil && mine == other, err
+}
+
+// hashFile returns no hash for a file that hasn't the wanted size, if one is.
+func hashFile(name string, want int64) (hash string, size int64, err error) {
+	f, err := os.Open(name)
+	if err != nil {
+		return "", 0, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || want >= 0 && info.Size() != want {
+		return "", 0, err
+	}
+	h := sha256.New()
+	size, err = io.Copy(h, f)
+	return string(h.Sum(nil)), size, err
 }

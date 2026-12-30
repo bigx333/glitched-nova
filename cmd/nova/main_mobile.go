@@ -43,7 +43,6 @@ func main() {
 		appMu       sync.Mutex
 		appState    *state.AppState
 		appShell    *mobile.Shell
-		appCtx      context.Context
 		pendingURLs []string
 	)
 
@@ -51,7 +50,6 @@ func main() {
 		appMu.Lock()
 		st := appState
 		sh := appShell
-		ctx := appCtx
 		if st == nil || sh == nil {
 			pendingURLs = append(pendingURLs, rawURL)
 			appMu.Unlock()
@@ -60,7 +58,7 @@ func main() {
 		appMu.Unlock()
 
 		st.Dispatch(func() {
-			applyMobileDeepLinkWithContext(ctx, rawURL, st, sh)
+			applyMobileDeepLink(rawURL, st, sh)
 		})
 	}
 
@@ -79,6 +77,7 @@ func main() {
 
 		backend := newClientBackend(nil)
 		st := state.NewAppState(backend)
+		st.AwaitHubPreferences()
 		st.ActiveHub = state.HubProfileView{}
 		st.Connection = state.ConnDisconnected
 
@@ -111,6 +110,7 @@ func main() {
 		})
 		st.AttachWindow(win)
 
+		shown := make(map[string]*mygo.Notification) // The notifier shows and removes one at a time.
 		notifier := &phoneNotifier{
 			st: st,
 			sh: sh,
@@ -123,7 +123,21 @@ func main() {
 				return err == nil && status == permissionflow.Granted
 			},
 			show: func(id, title, subtitle, body string) error {
-				return mygo.NewNotification(mygo.NotificationOptions{ID: id, Title: title, Subtitle: subtitle, Body: body}).Show()
+				shown[id] = mygo.NewNotification(mygo.NotificationOptions{ID: id, Title: title, Subtitle: subtitle, Body: body})
+				return shown[id].Show()
+			},
+			remove: func(id string) {
+				note := shown[id]
+				if note == nil { // An earlier run showed it.
+					note = mygo.NewNotification(mygo.NotificationOptions{ID: id})
+				}
+				note.Close()
+				delete(shown, id)
+			},
+			saveOpen: func(open map[string]string) {
+				if err := preferences.Set(phoneOpenPrefKey, open); err != nil {
+					log.Printf("nova mobile: save the open notifications: %v", err)
+				}
 			},
 			save: func(on bool) {
 				if err := preferences.Set(phoneNotifyPrefKey, on); err != nil {
@@ -133,6 +147,7 @@ func main() {
 			keepRunning: mygo.Power.KeepRunning,
 			dispatch:    st.Dispatch,
 		}
+		preferences.Get(phoneOpenPrefKey, &notifier.open)
 		wantNotifications := false
 		chosen := preferences.Get(phoneNotifyPrefKey, &wantNotifications)
 		notifier.start(wantNotifications, chosen)
@@ -179,7 +194,6 @@ func main() {
 		appMu.Lock()
 		appState = st
 		appShell = sh
-		appCtx = bgCtx
 		queued := pendingURLs
 		pendingURLs = nil
 		appMu.Unlock()
@@ -201,16 +215,12 @@ func main() {
 			if envHubURL == "" || envPairCode == "" {
 				return
 			}
+			// Another app can set this too in a debug build, so it is no more than
+			// a link.
 			st.Dispatch(func() {
-				if (st.IsRemoteHub() && st.Connection == state.ConnConnected) || sh.HubConnectBusy {
-					return
+				if !st.IsRemoteHub() || st.Connection != state.ConnConnected {
+					sh.OfferHub(st, envHubName, envHubURL, envPairCode)
 				}
-				triggerMobileAutoPair(bgCtx, st, sh, state.HubConnectParams{
-					Name:        envHubName,
-					Address:     envHubURL,
-					PairingCode: envPairCode,
-					Activate:    true,
-				})
 			})
 		}()
 	})

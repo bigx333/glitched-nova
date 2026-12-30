@@ -138,6 +138,9 @@ func (b *clientBackend) markPrefsLoaded(cli *client.Client) {
 }
 
 func (b *clientBackend) prefsLoaded(cli *client.Client) bool {
+	if b.pinnedTo != nil {
+		return b.pinnedTo.prefsLoaded(cli)
+	}
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 	return cli != nil && b.prefsClient == cli
@@ -587,14 +590,14 @@ func (b *clientBackend) HydrateCachedProviders(st *state.AppState, hubKey string
 	return true
 }
 
-func (b *clientBackend) saveProviderCache(providers []protocol.ProviderInfo) {
+func (b *clientBackend) saveProviderCache(hubKey string, providers []protocol.ProviderInfo) {
 	if b == nil || len(providers) == 0 {
 		return
 	}
-	b.mu.RLock()
-	path := b.providerCachePath
-	hubKey := b.activeHubKey
-	b.mu.RUnlock()
+	if b.pinnedTo != nil {
+		b = b.pinnedTo
+	}
+	path := b.ProviderCachePath()
 	if path == "" {
 		return
 	}
@@ -645,17 +648,26 @@ func (b *clientBackend) hasCustomDispatcher() bool {
 }
 
 // notifyUser shows a wanted system notification, unless the page has it shown.
-func (b *clientBackend) notifyUser(st *state.AppState, threadID, title, subtitle, body, group string, shown bool) {
+// request is the key of the one it is about, or "" for the end of a run.
+func (b *clientBackend) notifyUser(st *state.AppState, threadID, request, title, body string, shown bool) {
+	subtitle := ""
+	if th, ok := st.FindThread(threadID); ok {
+		subtitle = th.Title
+	}
 	b.mu.RLock()
 	fn, phone := b.notify, b.phone
 	b.mu.RUnlock()
 	if phone != nil {
 		if phone.active() && (phone.hidden || !shown) {
-			phone.tell(threadID, title, subtitle, body)
+			phone.tell(threadID, request, title, subtitle, body)
 		}
 		return
 	}
 	if fn != nil && !shown && st.Preferences.SystemNotifications {
+		group := "nova.run." + threadID
+		if request != "" {
+			group = "nova.req." + request
+		}
 		fn(title, subtitle, body, group)
 	}
 }
@@ -960,7 +972,7 @@ func (b *clientBackend) ListCaptains(ctx context.Context) (protocol.CaptainListR
 }
 
 func (b *clientBackend) ListProviders(ctx context.Context) (protocol.ProviderListResult, error) {
-	cli, err := b.ready()
+	cli, hubKey, err := b.readyWithHubKey()
 	if err != nil {
 		return protocol.ProviderListResult{}, err
 	}
@@ -969,7 +981,7 @@ func (b *clientBackend) ListProviders(ctx context.Context) (protocol.ProviderLis
 		return protocol.ProviderListResult{}, err
 	}
 	if len(res.Providers) > 0 {
-		b.saveProviderCache(res.Providers)
+		b.saveProviderCache(hubKey, res.Providers)
 	}
 	return *res, nil
 }
@@ -1193,7 +1205,10 @@ func (b *clientBackend) UpdateSettings(ctx context.Context, prefs protocol.AppPr
 		log.Printf("nova: skipping settings update: hub preferences not loaded yet")
 		return protocol.AppPreferences{}, fmt.Errorf("the hub's settings are not loaded yet: %w", state.ErrBackendUnavailable)
 	}
-	raw, err := json.Marshal(prefs)
+	raw, err := json.Marshal(struct {
+		protocol.AppPreferences
+		WorktreeFolder *string `json:"worktreeFolder,omitempty"` // left out: SetWorktreeFolder
+	}{AppPreferences: prefs})
 	if err != nil {
 		return protocol.AppPreferences{}, fmt.Errorf("marshal preferences: %w", err)
 	}
@@ -1202,6 +1217,19 @@ func (b *clientBackend) UpdateSettings(ctx context.Context, prefs protocol.AppPr
 		return protocol.AppPreferences{}, err
 	}
 	return *res, nil
+}
+
+func (b *clientBackend) SetWorktreeFolder(ctx context.Context, folder string) error {
+	cli, err := b.ready()
+	if err != nil {
+		return err
+	}
+	raw, err := json.Marshal(map[string]string{"worktreeFolder": folder})
+	if err != nil {
+		return fmt.Errorf("marshal the worktree folder: %w", err)
+	}
+	_, err = cli.SettingsUpdate(ctx, protocol.SettingsUpdateParams{Patch: raw})
+	return err
 }
 
 func (b *clientBackend) GetUsageSummary(ctx context.Context, p protocol.UsageSummaryParams) (protocol.UsageSummary, error) {
@@ -1317,6 +1345,8 @@ func classifyAttachmentDownloadErr(err error) error {
 
 type hydrateSnapshot struct {
 	projects            []protocol.Project
+	projectsAnswered    []string
+	projectsRead        uint64
 	hasProjects         bool
 	worktrees           []protocol.Worktree
 	hasWorktrees        bool
@@ -1433,12 +1463,13 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 	}
 
 	fetch(true, protocol.TableProjects, func(c context.Context) error {
+		read := st.StartProjectRead()
 		res, err := cli.ProjectList(c, protocol.ProjectListParams{})
 		if err != nil {
 			return err
 		}
 		mu.Lock()
-		snap.projects = res.Projects
+		snap.projects, snap.projectsAnswered, snap.projectsRead = res.Projects, res.Answered, read
 		snap.hasProjects = true
 		mu.Unlock()
 		return nil
@@ -1754,7 +1785,7 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 	wg.Wait()
 
 	if snap.hasProviders && len(snap.providers) > 0 {
-		b.saveProviderCache(snap.providers)
+		b.saveProviderCache(b.activeHubKeySnapshot(), snap.providers)
 	}
 	cached := snap
 	cached.hasHosts, cached.hasSandboxes = false, false // Show saves these.
@@ -1763,7 +1794,7 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 
 	b.dispatchUI(st, func() {
 		if snap.hasProjects {
-			st.Projects = snap.projects
+			st.ShowProjects(snap.projectsRead, protocol.ProjectListResult{Projects: snap.projects, Answered: snap.projectsAnswered})
 		}
 		if snap.hasWorktrees {
 			st.Worktrees = snap.worktrees
@@ -1786,7 +1817,7 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 			st.Captains, st.UnrecordedCaptains = snap.captains, snap.unrecorded
 		}
 		if snap.hasIssues {
-			st.Issues = snap.issues
+			st.SetIssues(snap.issues)
 		}
 		if snap.hasStates {
 			st.IssueStates = snap.issueStates
@@ -1850,7 +1881,7 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 			machines.Show(nil, &protocol.SandboxListResult{Sandboxes: snap.sandboxes})
 		}
 		if snap.hasReqs {
-			defer b.tellOfNewRequests(st, cli, true)
+			defer b.tellOfNewRequests(st, cli, true, func(threadID string) bool { return st.RequestsListed(threadID, snap.reqsFailedHosts) })
 			st.ApplyPendingRequestSnapshot(snap.pendingReqs, snap.reqsFailedHosts, snap.reqsToken, snap.reqsGen)
 		}
 		if snap.hasThreads || snap.hasCaptains || snap.hasReqs {
@@ -1970,8 +2001,9 @@ func (b *clientBackend) recordHints() (replay func()) {
 
 // tellOfNewRequests tells of the open requests in the UI state that the user
 // didn't hear of. The hub doesn't repeat them after a break of the link. The
-// first list of a client, which is a snapshot of all, is no news.
-func (b *clientBackend) tellOfNewRequests(st *state.AppState, cli *client.Client, snapshot bool) {
+// first list of a client, which is a snapshot of all, is no news. listed says
+// whether the hub has just listed all requests of a thread.
+func (b *clientBackend) tellOfNewRequests(st *state.AppState, cli *client.Client, snapshot bool, listed func(threadID string) bool) {
 	b.mu.Lock()
 	first := b.requestsClient != cli
 	if first && (!snapshot || b.client != cli) {
@@ -1979,7 +2011,11 @@ func (b *clientBackend) tellOfNewRequests(st *state.AppState, cli *client.Client
 		return
 	}
 	b.requestsClient = cli
+	phone := b.phone
 	b.mu.Unlock()
+	if phone != nil {
+		defer phone.forgetAnswered(listed)
+	}
 	for tid := range st.ActiveRequests {
 		for _, req := range st.PendingRequestsFor(tid) {
 			if first {
@@ -2036,15 +2072,35 @@ func (b *clientBackend) tellOfRequest(st *state.AppState, req protocol.RuntimeRe
 	if player != nil && st.Preferences.CompletionSound != "" {
 		player.Play("knock")
 	}
-	subtitle := req.Title
-	if subtitle == "" {
-		subtitle = "Action required"
+	b.notifyUser(st, req.ThreadID, req.Key(), "Nova needs your input", requestText(req), st.CardOnScreen() == req.Key())
+}
+
+// requestText says in a notification what a request asks for, but not with the
+// command, input or message that it is about: anyone sees a locked phone.
+func requestText(req protocol.RuntimeRequest) string {
+	title, what := req.Title, req.Description
+	if req.Kind == protocol.RequestKindPermission {
+		command := strings.Join(strings.Fields(req.Command), " ")
+		private := func(text string) bool { // It may be cut short.
+			text = strings.TrimRight(strings.Join(strings.Fields(text), " "), ".…")
+			return text != "" && command != "" && (strings.Contains(text, command) || strings.HasPrefix(command, text))
+		}
+		if req.RawInput || private(title) {
+			title = "Permission requested"
+		}
+		if req.RawInput || private(what) || req.ToolName == protocol.ToolCrossThreadSend {
+			what = ""
+		}
+	} else if what == "" && len(req.Questions) > 0 && req.Kind != protocol.RequestKindEnvRequest {
+		what = req.Questions[0].Prompt
 	}
-	body := req.Description
-	if body == "" {
-		body = fmt.Sprintf("Thread needs your %s response.", req.Kind)
+	switch {
+	case title == "" && what == "":
+		return "Open the thread to answer."
+	case title == "" || what == "" || what == title:
+		return cmp.Or(what, title)
 	}
-	b.notifyUser(st, req.ThreadID, "Nova needs your input", subtitle, body, "nova.req."+req.Key(), st.CardOnScreen() == req.Key())
+	return title + ": " + what
 }
 
 // turnEnd is what is known of the last turn that ended in a thread.
@@ -2220,14 +2276,10 @@ func (b *clientBackend) tellOfRunEnd(st *state.AppState, threadID string, status
 	default:
 		return
 	}
-	subtitle := ""
-	if th, ok := st.FindThread(threadID); ok && th.Title != "" {
-		subtitle = th.Title
-	}
 	b.mu.RLock()
 	phone := b.phone
 	b.mu.RUnlock()
-	b.notifyUser(st, threadID, title, subtitle, body, "nova.run."+threadID, phone != nil && phone.sh.OnScreenThreadID(st) == threadID)
+	b.notifyUser(st, threadID, "", title, body, phone != nil && phone.sh.OnScreenThreadID(st) == threadID)
 }
 
 // listCrew loads one Captain's crew roster (captain.crewList), which carries
@@ -2625,8 +2677,8 @@ type uiEventBatcher struct {
 	nextGen             uint64
 	appliedGen          uint64
 	coalesce            map[eventCoalesceKey]int
-	evictedCmdItems     map[string]string            // itemID -> threadID to clear stale partial output on next drain
-	invalidatedCmdItems map[string]struct{}          // itemIDs whose live tail was evicted; ignore append-only chunks until replace
+	evictedCmdItems     map[state.ItemKey]struct{}   // to clear stale partial output on next drain
+	invalidatedCmdItems map[state.ItemKey]struct{}   // those whose live tail was evicted; ignore append-only chunks until replace
 	evictedHints        map[string]protocol.HintEvent // latest evicted hint per table so TableRev/DirtyTables never misses an invalidation
 	notFull             chan struct{}
 	scheduled           bool
@@ -2817,13 +2869,14 @@ func (eb *uiEventBatcher) tryCoalesceLocked(ev protocol.RealtimeEvent) bool {
 				return false
 			}
 			itemID := d.CommandOutput.ItemID
-			if _, invalid := eb.invalidatedCmdItems[itemID]; invalid {
+			item := state.ItemKey{ThreadID: d.ThreadID, ItemID: itemID}
+			if _, invalid := eb.invalidatedCmdItems[item]; invalid {
 				if !d.CommandOutput.Replace {
 					// Live tail was evicted; ignore append-only suffixes until a
 					// replacement arrives so partial text never masks OutputPreview.
 					return true
 				}
-				delete(eb.invalidatedCmdItems, itemID)
+				delete(eb.invalidatedCmdItems, item)
 			}
 			key := eventCoalesceKey{evType: protocol.RealtimeDelta, kind: d.Kind, threadID: d.ThreadID, id: itemID}
 			if idx, ok := eb.coalesce[key]; ok && idx < len(eb.pending) {
@@ -2987,18 +3040,18 @@ func (eb *uiEventBatcher) evictOverflowLocked(recoveryHints *[]protocol.HintEven
 			}
 		}
 		if dropped.ev.Type == protocol.RealtimeDelta && dropped.ev.Delta != nil && dropped.ev.Delta.Kind == protocol.DeltaCommandOutput && dropped.ev.Delta.CommandOutput != nil {
-			itemID := dropped.ev.Delta.CommandOutput.ItemID
+			item := state.ItemKey{ThreadID: dropped.ev.Delta.ThreadID, ItemID: dropped.ev.Delta.CommandOutput.ItemID}
 			if eb.evictedCmdItems == nil {
-				eb.evictedCmdItems = make(map[string]string)
+				eb.evictedCmdItems = make(map[state.ItemKey]struct{})
 			}
-			eb.evictedCmdItems[itemID] = dropped.ev.Delta.ThreadID
+			eb.evictedCmdItems[item] = struct{}{}
 			if eb.invalidatedCmdItems == nil {
-				eb.invalidatedCmdItems = make(map[string]struct{})
+				eb.invalidatedCmdItems = make(map[state.ItemKey]struct{})
 			}
 			if len(eb.invalidatedCmdItems) >= maxInvalidatedCmdItems {
 				clear(eb.invalidatedCmdItems)
 			}
-			eb.invalidatedCmdItems[itemID] = struct{}{}
+			eb.invalidatedCmdItems[item] = struct{}{}
 		}
 		if h, ok := overflowRecoveryHint(dropped.ev); ok {
 			*recoveryHints = append(*recoveryHints, h)
@@ -3127,11 +3180,11 @@ func (eb *uiEventBatcher) drain() {
 	eb.mu.Unlock()
 	eb.signalNotFull()
 
-	for itemID, tid := range evictedCmds {
+	for item := range evictedCmds {
 		// Drop stale partial live output so the row falls back to the hub's
 		// OutputPreview and on-demand full journal reader.
-		delete(eb.state.CommandOutputs, itemID)
-		eb.state.TouchThreadMessages(tid)
+		eb.state.DropPartialOutput(item)
+		eb.state.TouchThreadMessages(item.ThreadID)
 	}
 	for _, h := range evictedHints {
 		eb.state.ApplyHint(h)
@@ -3215,6 +3268,10 @@ type cdcRefresher struct {
 
 	// attempts counts per table how often a busy hub was asked again.
 	attempts map[string]int
+
+	// online has the other machines that were online in the last list of hosts, for
+	// showHosts. The app's state may know of one sooner, as from connecting it.
+	online map[string]bool
 }
 
 // hintRecord collects the hints that arrive during a hydration.
@@ -3445,6 +3502,33 @@ func (r *cdcRefresher) enqueue(h protocol.HintEvent) {
 	}
 	r.mu.Unlock()
 	r.wake()
+	if h.HostIsBack {
+		r.askAll()
+	}
+}
+
+// askAll reads again what a host is asked for that is back: the open requests
+// and the projects.
+func (r *cdcRefresher) askAll() {
+	r.enqueue(protocol.HintEvent{Table: protocol.TableProjects, Op: protocol.HintUpdate})
+	r.enqueue(protocol.HintEvent{Table: protocol.TableRuntimeRequests, Op: protocol.HintUpdate})
+}
+
+// showHosts shows the hosts, and asks one again that the hub couldn't reach until
+// now. It may have answered some requests meanwhile.
+func (r *cdcRefresher) showHosts(machines state.MachineAsk, res *protocol.HostListResult) {
+	online, back := make(map[string]bool), false
+	for _, h := range res.Hosts {
+		if !h.IsLocal && h.Status == protocol.HostStatusOnline {
+			online[h.ID] = true
+			back = back || !r.online[h.ID]
+		}
+	}
+	r.online = online
+	machines.Show(res, nil)
+	if back {
+		r.askAll()
+	}
 }
 
 func (r *cdcRefresher) wake() {
@@ -3512,7 +3596,7 @@ func (r *cdcRefresher) settle(key string, h protocol.HintEvent, err error) {
 // they are dispatched: from then on the UI thread owns them and changes them.
 // The machines are saved once they show (MachineAsk).
 func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
-	machines := r.state.AskMachines()
+	machines, reading := r.state.AskMachines(), r.state.StartMessageReadAsync(h.Scopes.ThreadID)
 	cli, hubKey, err := r.backend.readyWithHubKey()
 	if err != nil {
 		return err
@@ -3540,11 +3624,12 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 		}
 
 	case protocol.TableProjects, protocol.TableProjectRepos, protocol.TableProjectSetups, protocol.TableEnvVars:
+		read := r.state.StartProjectRead()
 		res, err := cli.ProjectList(ctx, protocol.ProjectListParams{})
 		if got(err) && res != nil {
 			r.backend.saveWorkspaceCacheForHub(hubKey, hydrateSnapshot{projects: res.Projects, hasProjects: true})
 			r.dispatchCDC(protocol.TableProjects, func() {
-				r.state.Projects = res.Projects
+				r.state.ShowProjects(read, *res)
 				r.state.Touch(state.DomainData)
 			})
 		}
@@ -3558,11 +3643,11 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 				r.state.Touch(state.DomainData)
 			})
 		}
+		read := r.state.StartProjectRead()
 		if pres, err := cli.ProjectList(ctx, protocol.ProjectListParams{}); got(err) && pres != nil {
 			r.backend.saveWorkspaceCacheForHub(hubKey, hydrateSnapshot{projects: pres.Projects, hasProjects: true})
-			projects := pres.Projects
 			r.dispatchCDC(protocol.TableProjects, func() {
-				r.state.Projects = projects
+				r.state.ShowProjects(read, *pres)
 				r.state.Touch(state.DomainData)
 			})
 		}
@@ -3636,29 +3721,30 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 					r.deferCDC(msgKey, applyFn)
 					return
 				}
-				r.state.ApplyMessageList(tid, snapshot)
+				if reading.Apply(snapshot) == state.PageObsolete {
+					r.enqueue(h)
+				}
 			}
 			r.dispatchCDC(msgKey, applyFn)
 		}
 
 	case protocol.TableRuntimeRequests:
 		tid := h.Scopes.ThreadID
-		asked := r.state.RequestsSeq()
-		res, err := cli.RequestList(ctx, protocol.RequestListParams{ThreadID: tid})
+		asked, gen := r.state.RequestsSeq(), r.state.NextRequestSnapshotGen()
+		params := protocol.RequestListParams{ThreadID: tid}
+		if tid == "" {
+			params.Status = protocol.RequestStatusPending
+		}
+		res, err := cli.RequestList(ctx, params)
 		if got(err) && res != nil {
 			r.dispatchCDC(protocol.TableRuntimeRequests+":"+tid, func() {
 				if tid != "" {
 					r.state.ReconcileRuntimeRequests(tid, res.Requests, r.state.RequestsChangedSince(tid, asked))
 				} else {
-					grouped := make(map[string][]protocol.RuntimeRequest)
-					for _, req := range res.Requests {
-						grouped[req.ThreadID] = append(grouped[req.ThreadID], req)
-					}
-					for k, v := range grouped {
-						r.state.ReconcileRuntimeRequests(k, v, r.state.RequestsChangedSince(k, asked))
-					}
+					r.state.ApplyPendingRequestSnapshot(res.Requests, res.FailedHostIDs, asked, gen)
 				}
-				r.backend.tellOfNewRequests(r.state, cli, false)
+				// A list of one thread may be older than its newest request.
+				r.backend.tellOfNewRequests(r.state, cli, false, func(id string) bool { return tid == "" && r.state.RequestsListed(id, res.FailedHostIDs) })
 				r.backend.syncTray()
 			})
 		}
@@ -3722,7 +3808,7 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 		res, err := cli.IssueList(ctx, protocol.IssueListParams{})
 		if got(err) && res != nil {
 			r.dispatchCDC(protocol.TableIssues, func() {
-				r.state.Issues = res.Issues
+				r.state.SetIssues(res.Issues)
 				r.state.Touch(state.DomainData)
 			})
 		}
@@ -3794,7 +3880,7 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 		res, err := cli.ProviderList(ctx)
 		if got(err) && res != nil {
 			if len(res.Providers) > 0 {
-				r.backend.saveProviderCache(res.Providers)
+				r.backend.saveProviderCache(r.backend.activeHubKeySnapshot(), res.Providers)
 			}
 			r.dispatchCDC(protocol.TableProviders, func() { r.state.SetProviders(res.Providers) })
 		}
@@ -3849,7 +3935,7 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 	case protocol.TableHosts:
 		res, err := cli.HostList(ctx, protocol.HostListParams{IncludeDisabled: true})
 		if got(err) && res != nil {
-			r.dispatchCDC(protocol.TableHosts, func() { machines.Show(res, nil) })
+			r.dispatchCDC(protocol.TableHosts, func() { r.showHosts(machines, res) })
 		}
 
 	case protocol.TableSandboxes:
@@ -3865,7 +3951,7 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 			})
 		}
 		if hres, err := cli.HostList(ctx, protocol.HostListParams{IncludeDisabled: true}); got(err) && hres != nil {
-			r.dispatchCDC(protocol.TableHosts, func() { machines.Show(hres, nil) })
+			r.dispatchCDC(protocol.TableHosts, func() { r.showHosts(machines, hres) })
 		}
 	}
 	return errors.Join(errs...)

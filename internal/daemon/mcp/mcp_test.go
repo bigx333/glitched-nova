@@ -1201,8 +1201,11 @@ func TestMCP_EndToEnd_RealServerOverPipes(t *testing.T) {
 	}
 
 	thArchRes, _ := h.callTool("thread_archive", map[string]any{"thread_id": subCreated.Thread.ID, "archived": true})
-	archTh := decodeToolJSON[protocol.Thread](t, thArchRes)
-	if !archTh.Archived {
+	archTh := decodeToolJSON[struct {
+		Done string `json:"done"`
+		protocol.Thread
+	}](t, thArchRes)
+	if !archTh.Archived || archTh.Done != `Archived the thread "Renamed Subagent" (`+subCreated.Thread.ID+`).` {
 		t.Fatalf("expected archived=true, got %+v", archTh)
 	}
 

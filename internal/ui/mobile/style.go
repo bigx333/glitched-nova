@@ -45,6 +45,7 @@ package mobile
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/egoist/mygo"
 	mygostyle "github.com/egoist/mygo/style"
@@ -683,6 +684,7 @@ type GroupRowSpec struct {
 	// a theme.ProviderTile at 28 or a StatusGlyph.
 	Leading  func()
 	Title    string
+	Wrap     bool   // a long title takes two lines instead of being cut short
 	Subtitle string // a second line in Meta
 	Value    string // trailing text in Meta, as a state or a count
 	// Trailing builds a trailing control: a switch, a compact Button, a Chip.
@@ -727,7 +729,12 @@ func GroupRow(key any, spec GroupRowSpec) ui.Element {
 			ui.Row().Style(mygostyle.Width(leadingSlot), mygostyle.Align(mygostyle.Center), mygostyle.Justify(mygostyle.Center), mygostyle.NoShrink(true)).Children(spec.Leading)
 		}
 		ui.Column().Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0), mygostyle.Gap(2)).Children(func() {
-			Label(RowTitle, spec.Title, mygostyle.Color{}).Style(mygostyle.SingleLine(true))
+			title := Label(RowTitle, spec.Title, mygostyle.Color{})
+			if spec.Wrap {
+				title.Style(mygostyle.MaxLines(2))
+			} else {
+				title.Style(mygostyle.SingleLine(true))
+			}
 			if spec.Subtitle != "" {
 				Label(Meta, spec.Subtitle, mygostyle.Color{}).Style(mygostyle.MaxLines(3))
 			}
@@ -938,9 +945,35 @@ func EmptyState(spec theme.EmptyStateSpec) ui.Element {
 		})
 }
 
+// searchField is a Field to search a list, with a button that clears it.
+func searchField(key string, value *ui.Signal[string], placeholder, label string) *ui.TextInputElement {
+	in := Field(key, value, FieldSpec{
+		Leading: func() {
+			theme.Icon("magnifyingglass", IconRow, mygostyle.Palette.TextMuted).Style(mygostyle.NoShrink(true))
+		},
+		Trailing: func() {
+			ui.Show(func() bool { return strings.TrimSpace(value.Get()) != "" }, func() {
+				Button(key+"-clear", ButtonSpec{Variant: ButtonGhost, Compact: true, Label: "Clear", AccessLabel: "Clear search"}).
+					OnClick(func() { value.Set("") })
+			}, func() { ui.Box().Style(mygostyle.Width(10)) })
+		},
+	})
+	in.Placeholder(placeholder).ReturnKey(ui.ReturnSearch).Label(label)
+	return in
+}
+
+// loadingState stands for a list that the hub has not sent yet.
+func loadingState(text string) {
+	ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Gap(12), mygostyle.Padding(48, 0)).Children(func() {
+		theme.Spinner(IconTab, theme.Current().TextMuted)
+		Label(Body, text, mygostyle.Color{})
+	})
+}
+
 // SheetSpec describes a bottom sheet.
 type SheetSpec struct {
 	// Detents are the heights it rests at, as fractions of the window's.
+	// While the keyboard is up they are as high as it takes to write.
 	Detents []float32
 	// DetentsFunc returns them instead, for a sheet that fits its content.
 	DetentsFunc func() []float32
@@ -952,6 +985,21 @@ type SheetSpec struct {
 	Label string
 }
 
+// detentsAbove returns detents, raised so that above a keyboard as high as
+// bottom there is room for a title and a field.
+func detentsAbove(detents []float32, bottom, window float32) []float32 {
+	const keyboard, room, most = 120, 280, 0.92
+	if bottom <= keyboard {
+		return detents
+	}
+	least := min((bottom+room)/max(window, 1), most)
+	out := make([]float32, len(detents))
+	for i, d := range detents {
+		out[i] = max(d, least)
+	}
+	return out
+}
+
 // sheetGrabberHeight is the room the grabber takes, with its margins.
 const sheetGrabberHeight float32 = 20
 
@@ -961,11 +1009,14 @@ const sheetGrabberHeight float32 = 20
 // has at most one ButtonPrimary.
 func Sheet(open *ui.Signal[bool], spec SheetSpec, content func()) {
 	c := ui.Current()
-	safe := c.SafeArea()
+	safe, window := c.SafeArea(), c.Size()
+	detents := spec.DetentsFunc
+	if detents == nil && len(spec.Detents) > 0 {
+		detents = func() []float32 { return detentsAbove(spec.Detents, safe.Get().Bottom, window.Get().Height) }
+	}
 	theme.CoverWhile(open)
 	umobile.Sheet(open, umobile.SheetOptions{
-		Detents:     spec.Detents,
-		DetentsFunc: spec.DetentsFunc,
+		DetentsFunc: detents,
 		NoGrabber:   true,
 		Background:  mygostyle.Transparent,
 		Label:       nonEmpty(spec.Label, spec.Title),

@@ -221,19 +221,31 @@ func runDaemon(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-
-	var startLock *lifecycle.InstanceLock
 	if df.newTokenFile != "" {
-		startLock, err = takeOver(context.Background(), df.dataDir, df.listen, df.newTokenFile, df.remoteTokenFile)
-		if err != nil || startLock == nil {
-			return err
-		}
-		if log, ok := stdout.(*os.File); ok {
-			_ = log.Truncate(0) // The log is that of one run.
-		}
+		return takeOverAndServe(df, stdout, stderr)
 	}
+	return serve(df, stdout, stderr, func() {})
+}
 
-	paths, listenAddr, tokens, err := resolveDaemonStartup(df)
+// serve runs the daemon until it is stopped. It calls started once it listens.
+func serve(df daemonFlags, stdout, stderr io.Writer, started func()) error {
+	defer func() { _, _ = os.Unsetenv(df.remoteTokenEnv), os.Unsetenv(lifecycle.EnvRemoteToken) }() // if it fails before it does so below
+	paths, err := resolveCLIPaths(df.dataDir, df.port, df.dev)
+	if err != nil {
+		return err
+	}
+	if err := lifecycle.EnsureDataDir(paths); err != nil {
+		return err
+	}
+	lock, err := lifecycle.AcquireLock(paths.DataDir)
+	if errors.Is(err, lifecycle.ErrLockAlreadyHeld) {
+		return &cliExitError{code: lifecycle.ExitCodeAlreadyOwned, err: fmt.Errorf("daemon already running for %s: %w", paths.DataDir, err)}
+	} else if err != nil {
+		return err
+	}
+	defer lock.Unlock()
+	// Only now: the last one to have the lock may have changed the token.
+	_, listenAddr, tokens, err := resolveDaemonStartup(df)
 	if err != nil {
 		return err
 	}
@@ -241,9 +253,6 @@ func runDaemon(args []string, stdout, stderr io.Writer) error {
 		_ = os.Unsetenv(envName)
 	}
 	_ = os.Unsetenv(lifecycle.EnvRemoteToken)
-	if err := lifecycle.EnsureDataDir(paths); err != nil {
-		return err
-	}
 	hostID, err := lifecycle.EnsureHostID(paths.DataDir)
 	if err != nil {
 		return fmt.Errorf("ensure host-id: %w", err)
@@ -272,6 +281,7 @@ func runDaemon(args []string, stdout, stderr io.Writer) error {
 	srv, err := server.New(server.Config{
 		SandboxGitHub:          sandboxGitHub,
 		DataDir:                paths.DataDir,
+		SkipLock:               true, // has it above
 		ListenAddr:             listenAddr,
 		Version:                appVersion,
 		BuildID:                lifecycle.ExecutableBuildID(buildID),
@@ -289,15 +299,9 @@ func runDaemon(args []string, stdout, stderr io.Writer) error {
 	}
 
 	if err := srv.Start(ctx); err != nil {
-		if errors.Is(err, lifecycle.ErrLockAlreadyHeld) {
-			return &cliExitError{
-				code: lifecycle.ExitCodeAlreadyOwned,
-				err:  fmt.Errorf("daemon already running for %s: %w", paths.DataDir, err),
-			}
-		}
 		return err
 	}
-	_ = startLock.Unlock()
+	started()
 
 	fmt.Fprintf(stdout, "novad %s listening on %s (hostId=%s, dataDir=%s, pid=%d)\n",
 		appVersion, srv.URL(), hostID, paths.DataDir, os.Getpid())
