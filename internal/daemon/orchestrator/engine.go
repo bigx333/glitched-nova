@@ -191,8 +191,8 @@ type Engine struct {
 	// beforeFollowUpReopen, when set (tests only), runs between writing a
 	// reopened follow-up's message and claiming the run.
 	beforeFollowUpReopen func()
-	// beforeTextWrite, when set (tests only), runs between reading a
-	// session's streamed text and storing it.
+	// beforeTextWrite, when set (tests only), runs between reading the
+	// text of a session's reply and storing it.
 	beforeTextWrite func()
 	// beforeFollowUpFinishSet, when set (tests only), runs after a settle
 	// armed a follow-up and before it attaches the run's finish.
@@ -356,7 +356,7 @@ type activeSession struct {
 	outputRedactHeld map[string]heldOutput // Command output that may start a secret, by item ID and stream.
 	lastFlush          time.Time
 	unsavedText        bool       // Text came since lastFlush.
-	flushMu            sync.Mutex // Held from reading the reply's text until it is stored, so nobody finds or writes an older one meanwhile. Taken before mu.
+	textMu             sync.Mutex // See lockText.
 	latestUsage        *protocol.TokenUsage
 	latestContext      *protocol.ContextUsage
 	hasLastCompactAt   bool
@@ -4020,13 +4020,21 @@ func (e *Engine) skillsOff(ctx context.Context, thread protocol.Thread, cwd stri
 	return off
 }
 
+// lockText is for everyone who stores the text of the session's reply: they
+// have it from reading that text until it is stored. So nobody writes an older
+// text after a newer one, and whoever has it finds all text stored that is no
+// longer in the session. It is taken before mu. stored may be called again.
+func (as *activeSession) lockText() (stored func()) {
+	as.textMu.Lock()
+	return sync.OnceFunc(as.textMu.Unlock)
+}
+
 // flushStreamedText stores streamed text that came since the last write. When
 // it returns, all text from before the call is stored. Its message may end
 // meanwhile: the store then keeps the final text.
 func (e *Engine) flushStreamedText(ctx context.Context, as *activeSession) {
 	vals := e.redactValues(as.threadID)
-	as.flushMu.Lock()
-	defer as.flushMu.Unlock()
+	defer as.lockText()()
 	as.mu.Lock()
 	unsaved := as.unsavedText && as.activeRunID != "" && as.activeMessageID != "" && !as.settling
 	as.unsavedText = false
@@ -4037,9 +4045,6 @@ func (e *Engine) flushStreamedText(ctx context.Context, as *activeSession) {
 	}
 	as.mu.Unlock()
 	if unsaved {
-		if e.beforeTextWrite != nil {
-			e.beforeTextWrite()
-		}
 		e.flushAssistantMessage(ctx, as.threadID, runID, msgID, "streaming", secrets.Redact(text, vals), secrets.Redact(reason, vals), as.modelID, nil)
 	}
 }
@@ -4973,14 +4978,12 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, outcome, err
 	redactVals := e.redactValues(as.threadID)
 	errMsg = provider.HideSecrets(secrets.Redact(errMsg, redactVals))
 
-	// Whoever finds the turn over also finds its reply stored.
-	as.flushMu.Lock()
-	replyStored := sync.OnceFunc(as.flushMu.Unlock)
-	defer replyStored()
+	stored := as.lockText()
+	defer stored()
 	as.mu.Lock()
 	runID := as.activeRunID
 	if runID == "" {
-		replyStored()
+		stored()
 		// A follow-up turn that ended without output finishes the run still
 		// waiting for one.
 		fu := takeFollowUpLocked(as)
@@ -5183,12 +5186,9 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, outcome, err
 		})
 	}
 	if msgID != "" && errorMsgHintOp != protocol.HintInsert {
-		if e.beforeTextWrite != nil {
-			e.beforeTextWrite()
-		}
 		e.flushAssistantMessage(ctx, as.threadID, runID, msgID, msgStatus, textSnap, reasonSnap, as.modelID, usage)
 	}
-	replyStored()
+	stored()
 
 	// 2. Settle ALL open tool items so no spinner stays stuck forever.
 	itemTerminalPhase := protocol.TurnPhaseDone
@@ -6410,6 +6410,9 @@ func (e *Engine) endUnsentRun(ctx context.Context, thread protocol.Thread, runID
 }
 
 func (e *Engine) flushAssistantMessage(ctx context.Context, threadID, runID, msgID, status, text, reasoning, modelID string, usage *protocol.TokenUsage) {
+	if e.beforeTextWrite != nil {
+		e.beforeTextWrite()
+	}
 	_, _ = e.store.UpdateMessage(ctx, protocol.Message{
 		ID:        msgID,
 		ThreadID:  threadID,

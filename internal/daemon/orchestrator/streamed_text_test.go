@@ -15,7 +15,7 @@ func holdTextWrite(t *testing.T, eng *Engine, as *activeSession, write, during f
 	t.Helper()
 	held, release, written, done := make(chan struct{}), make(chan struct{}), make(chan struct{}), make(chan struct{})
 	first := true
-	as.flushMu.Lock() // The hook is read with it.
+	stored := as.lockText() // The hook is read with it.
 	eng.beforeTextWrite = func() {
 		if first {
 			first = false
@@ -23,7 +23,7 @@ func holdTextWrite(t *testing.T, eng *Engine, as *activeSession, write, during f
 			<-release
 		}
 	}
-	as.flushMu.Unlock()
+	stored()
 	go func() { defer close(written); write() }()
 	<-held
 	go func() { defer close(done); during() }()
@@ -83,6 +83,16 @@ func TestForkHasTheWholeReply(t *testing.T) {
 		{"streaming", "Before steer. More.", func(eng *Engine, as *activeSession) { eng.flushStreamedText(t.Context(), as) }},
 		{"turn ends", "Before steer. More.", func(eng *Engine, as *activeSession) {
 			eng.handleProviderEvent(t.Context(), as, turnEndEvent(nil))
+		}},
+		{"split for a steer", "Before steer. More.", func(eng *Engine, as *activeSession) {
+			eng.handleProviderEvent(t.Context(), as, textEvent("api-msg-2", "Next."))
+		}},
+		{"split for a tool call", "Before steer. More.", func(eng *Engine, as *activeSession) {
+			as.mu.Lock()
+			clearPendingSteerLocked(as)
+			as.splitBeforeOutput, as.interleavedAt = true, time.Now()
+			as.mu.Unlock()
+			eng.handleProviderEvent(t.Context(), as, textEvent("", "Next."))
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
