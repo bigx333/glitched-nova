@@ -381,6 +381,27 @@ func TestPlanWaitsForTheThread(t *testing.T) {
 	}
 }
 
+// Enter and the menu of commands both leave the draft then.
+func TestPlanStaysInTheDraftWhileLoading(t *testing.T) {
+	for name, run := range map[string]func(*ui.Tester){
+		"enter": func(tt *ui.Tester) { tt.Key(0, ui.KeyEnter) },
+		"menu":  func(tt *ui.Tester) { tt.Click("/plan") },
+	} {
+		st, cs, tt, sent := composerOptsFixture(t, func(o *composerOptions) { o.IsHome, o.ThreadID = false, "later" })
+		had, draft := cs.PermissionMode.Peek(), "/plan "
+		if name == "menu" {
+			draft = "/pla"
+		}
+		typeDraft(t, tt, draft)
+		tt.Frame()
+		run(tt)
+		tt.Frame()
+		if got := draftValue(tt); got != draft || cs.PermissionMode.Peek() != had || len(*sent) != 0 || !hasToast(st, "This chat is still loading") {
+			t.Errorf("%s: draft %q, access %q, sent %q, toasts %+v", name, got, cs.PermissionMode.Peek(), *sent, st.Toasts)
+		}
+	}
+}
+
 // A Captain without an access of its own is in plan mode if the default is, and
 // /plan ends that.
 func TestPlanModeOfACaptainByDefault(t *testing.T) {
