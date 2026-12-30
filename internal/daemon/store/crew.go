@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"fmt"
 	"time"
 
 	"github.com/egoist/mygo/plugins/sqlite"
@@ -525,49 +526,41 @@ func dropCrewCaptain(threadID string) sqlite.Statement {
 // JoinCrew gives a thread a Captain on another machine. Its reports that the hub
 // doesn't have yet go to that one.
 func (s *Store) JoinCrew(ctx context.Context, threadID string, c CrewCaptain) error {
-	return s.joinCrew(ctx, threadID, c, false)
-}
-
-// JoinCrewIfFree is JoinCrew that returns ErrConflict for a Captain, and for a
-// thread in the crew of another one.
-func (s *Store) JoinCrewIfFree(ctx context.Context, threadID string, c CrewCaptain) error {
-	return s.joinCrew(ctx, threadID, c, true)
-}
-
-func (s *Store) joinCrew(ctx context.Context, threadID string, c CrewCaptain, ifFree bool) error {
 	if threadID == "" || c.CaptainID == "" {
 		return ErrInvalidInput
 	}
-	return s.writeCrew(ctx, threadID, c.CaptainID, ifFree, []sqlite.Statement{
+	res, err := s.WriteTx(ctx, joinCrew(threadID, c))
+	if err == nil && res[0].Changes == 0 {
+		err = ErrNotFound
+	}
+	return err
+}
+
+// JoinCrewIfFree is JoinCrew that returns ErrConflict unless the thread is in no
+// crew, or in that of c already.
+func (s *Store) JoinCrewIfFree(ctx context.Context, threadID string, c CrewCaptain) error {
+	return s.WithWriteLock(ctx, func(writer *sqlite.DB) error {
+		rows, err := writer.Query(ctx, `SELECT 1 FROM threads t WHERE id = ? AND kind <> 'captain'
+			AND COALESCE(captain_id, (SELECT c.captain_id FROM crew_captains c WHERE c.thread_id = t.id), '') IN ('', ?)`, threadID, c.CaptainID)
+		if err == nil && len(rows.Values) == 0 {
+			err = fmt.Errorf("%w: the thread is a Captain, crew of another one, or gone", ErrConflict)
+		}
+		if err == nil {
+			_, err = writer.Transaction(ctx, joinCrew(threadID, c))
+		}
+		return err
+	})
+}
+
+func joinCrew(threadID string, c CrewCaptain) []sqlite.Statement {
+	return []sqlite.Statement{
 		{SQL: `UPDATE threads SET captain_id = NULL, updated_at = ? WHERE id = ?`, Args: []any{nowUTC().UnixNano(), threadID}},
 		{
 			SQL:  `UPDATE crew_outbox SET target_id = ? WHERE thread_id = ?`,
 			Args: []any{c.CaptainID, threadID},
 		},
 		setCrewCaptain(threadID, c),
-	})
-}
-
-// writeCrew runs stmts, which put a thread into a crew. The first one changes
-// the thread's row. With ifFree, whose crew it is in is checked in the same write.
-func (s *Store) writeCrew(ctx context.Context, threadID, captainID string, ifFree bool, stmts []sqlite.Statement) error {
-	return s.WithWriteLock(ctx, func(writer *sqlite.DB) error {
-		if ifFree {
-			rows, err := writer.Query(ctx, `SELECT 1 FROM threads t WHERE id = ?1 AND (kind = 'captain'
-				OR COALESCE(NULLIF(captain_id, ''), (SELECT c.captain_id FROM crew_captains c WHERE c.thread_id = t.id), ?2) NOT IN ('', ?2))`, threadID, captainID)
-			if err != nil {
-				return err
-			}
-			if len(rows.Values) > 0 {
-				return ErrConflict
-			}
-		}
-		res, err := writer.Transaction(ctx, stmts)
-		if err == nil && res[0].Changes == 0 {
-			err = ErrNotFound
-		}
-		return err
-	})
+	}
 }
 
 // UpdateCrewCaptain stores what the hub says now about a Captain with crew here.

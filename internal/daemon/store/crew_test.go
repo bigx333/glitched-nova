@@ -265,9 +265,7 @@ func TestJoinCrewIfFree(t *testing.T) {
 		{"a free thread", s.JoinCrewIfFree(ctx, free, kirk), nil},
 		{"its own crew", s.JoinCrewIfFree(ctx, free, kirk), nil},
 		{"crew of a Captain elsewhere", s.JoinCrewIfFree(ctx, free, picard), ErrConflict},
-		{"the same for a Captain here", s.AddCaptainCrewIfFree(ctx, captain, free), ErrConflict},
-		{"the crew of the Captain here", s.AddCaptainCrewIfFree(ctx, captain, mate), nil},
-		{"no thread", s.JoinCrewIfFree(ctx, "thr_none", kirk), ErrNotFound},
+		{"no thread", s.JoinCrewIfFree(ctx, "thr_none", kirk), ErrConflict},
 	} {
 		if !errors.Is(c.err, c.want) {
 			t.Errorf("%s: got %v, want %v", c.what, c.err, c.want)

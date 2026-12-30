@@ -218,8 +218,8 @@ func TestAgentTakesNoThreadOutOfACrewElsewhere(t *testing.T) {
 		return err
 	}
 	agent := newAgentClient(t, e.srv, captain.ID)
-	wantForbidden(t, "taking a thread out of a crew elsewhere", add(agent, theirs.ID))
-	wantForbidden(t, "taking a Captain elsewhere", add(agent, other.ID))
+	wantRefusal(t, "taking a thread out of a crew elsewhere", add(agent, theirs.ID), protocol.ErrCodeConflict, "crew of another")
+	wantRefusal(t, "taking a Captain elsewhere", add(agent, other.ID), protocol.ErrCodeConflict, "crew of another")
 	if th, err := there.Store().GetThread(ctx, theirs.ID); err != nil || th.CaptainID != other.ID {
 		t.Errorf("the thread = %+v, %v", th, err)
 	}

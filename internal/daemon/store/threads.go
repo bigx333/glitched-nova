@@ -1273,15 +1273,6 @@ func (s *Store) ListCaptainCrew(ctx context.Context, captainID string) ([]protoc
 
 // AddCaptainCrew assigns a thread to a captain's crew.
 func (s *Store) AddCaptainCrew(ctx context.Context, captainID, threadID string) error {
-	return s.addCaptainCrew(ctx, captainID, threadID, false)
-}
-
-// AddCaptainCrewIfFree is AddCaptainCrew with the condition of JoinCrewIfFree.
-func (s *Store) AddCaptainCrewIfFree(ctx context.Context, captainID, threadID string) error {
-	return s.addCaptainCrew(ctx, captainID, threadID, true)
-}
-
-func (s *Store) addCaptainCrew(ctx context.Context, captainID, threadID string, ifFree bool) error {
 	if captainID == "" || threadID == "" || captainID == threadID {
 		return fmt.Errorf("%w: valid distinct captainId and threadId are required", ErrInvalidInput)
 	}
@@ -1293,15 +1284,23 @@ func (s *Store) addCaptainCrew(ctx context.Context, captainID, threadID string, 
 		return err
 	}
 	if captain != nil {
-		return s.joinCrew(ctx, threadID, *captain, ifFree)
+		return s.JoinCrew(ctx, threadID, *captain)
 	}
-	return s.writeCrew(ctx, threadID, captainID, ifFree, []sqlite.Statement{
+	nowNS := timeToInt64(nowUTC())
+	results, err := s.WriteTx(ctx, []sqlite.Statement{
 		{
 			SQL:  `UPDATE threads SET captain_id = ?, updated_at = ? WHERE id = ?`,
-			Args: []any{captainID, timeToInt64(nowUTC()), threadID},
+			Args: []any{captainID, nowNS, threadID},
 		},
 		dropCrewCaptain(threadID),
 	})
+	if err != nil {
+		return err
+	}
+	if len(results) == 0 || results[0].Changes == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 // RemoveCaptainCrew detaches a crew thread from captainID.

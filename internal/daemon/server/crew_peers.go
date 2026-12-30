@@ -111,7 +111,7 @@ func (s *Server) handleCrewPeer(ctx context.Context, req protocol.Request) (any,
 	case p.Join != nil:
 		changed, err = p.Join.ThreadID, s.store.JoinCrew(ctx, p.Join.ThreadID, p.Join.Captain)
 	case p.JoinIfFree != nil:
-		changed, err = p.JoinIfFree.ThreadID, inOtherCrew(s.store.JoinCrewIfFree(ctx, p.JoinIfFree.ThreadID, p.JoinIfFree.Captain))
+		changed, err = p.JoinIfFree.ThreadID, s.store.JoinCrewIfFree(ctx, p.JoinIfFree.ThreadID, p.JoinIfFree.Captain)
 	case p.Leave != nil:
 		changed, err = p.Leave.ThreadID, s.store.RemoveCaptainCrew(ctx, p.Leave.Captain.CaptainID, p.Leave.ThreadID)
 	case p.Captain != nil:
@@ -297,14 +297,6 @@ func (s *Server) sendCrewRules(ctx context.Context, threadID, hostID string) {
 	}
 }
 
-// inOtherCrew says what a conflict means when an agent adds a thread to a crew.
-func inOtherCrew(err error) error {
-	if errors.Is(err, store.ErrConflict) {
-		return forbidden("the thread is a Captain or in another Captain's crew; ask the user to move it")
-	}
-	return err
-}
-
 // joinCrewElsewhere makes a thread on another machine crew of a Captain here.
 // With ifFree, that machine refuses one in the crew of another Captain.
 func (s *Server) joinCrewElsewhere(ctx context.Context, captainID, threadID, hostID string, ifFree bool) error {
@@ -338,7 +330,7 @@ func (s *Server) joinCrewElsewhere(ctx context.Context, captainID, threadID, hos
 	if ifFree {
 		// No such link then: it would make a thread that was refused change crews.
 		if old, err := s.store.LastCrewLink(ctx, threadID); err == nil && old.CaptainID != captainID {
-			return inOtherCrew(store.ErrConflict) // Or it still leaves that one.
+			return fmt.Errorf("%w: the thread is in another crew, or still leaves it", store.ErrConflict)
 		} else if err != nil && !errors.Is(err, store.ErrNotFound) {
 			return err
 		}

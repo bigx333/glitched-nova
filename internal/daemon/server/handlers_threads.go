@@ -3404,14 +3404,13 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 		if err != nil {
 			return nil, err
 		}
-		isAgent := rpcScopeFromContext(ctx) == protocol.ScopeAgent
 		hostID := s.resolveThreadHost(ctx, p.CaptainID)
 		threadHost := s.resolveThreadHost(ctx, p.ThreadID)
 		if err := s.refuseDisputed(ctx, req, false); err != nil {
 			return nil, err // Before another hub adds a copy of its own.
 		}
 		if threadHost != "" && (hostID == "" || s.managesSandbox(ctx, hostID)) {
-			if err := s.joinCrewElsewhere(ctx, p.CaptainID, p.ThreadID, threadHost, isAgent); err != nil {
+			if err := s.joinCrewElsewhere(ctx, p.CaptainID, p.ThreadID, threadHost, rpcScopeFromContext(ctx) == protocol.ScopeAgent); err != nil {
 				return nil, err
 			}
 			return protocol.OKResult{OK: true}, nil
@@ -3420,19 +3419,12 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 			hostID = s.resolveThreadHost(ctx, p.ThreadID)
 		}
 		if hostID != "" {
-			if isAgent { // That machine would take it for the user's call.
-				return nil, forbidden("an agent can't add crew to a Captain on another machine; ask the user to")
-			}
 			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodCaptainCrewAdd, p)
 		}
 		if err := s.refuseCrewHere(ctx, p.CaptainID); err != nil {
 			return nil, err
 		}
-		add := s.store.AddCaptainCrew
-		if isAgent {
-			add = s.store.AddCaptainCrewIfFree
-		}
-		if err := inOtherCrew(add(ctx, p.CaptainID, p.ThreadID)); err != nil {
+		if err := s.store.AddCaptainCrew(ctx, p.CaptainID, p.ThreadID); err != nil {
 			return nil, err
 		}
 		s.engine.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, p.ThreadID, protocol.HintScopes{ThreadID: p.ThreadID, RootThreadID: p.CaptainID})
