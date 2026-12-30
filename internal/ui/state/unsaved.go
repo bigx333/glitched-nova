@@ -1,6 +1,11 @@
 package state
 
-import "slices"
+import (
+	"errors"
+	"slices"
+
+	"glitched-nova/internal/protocol"
+)
 
 // Confirm asks before something that can't be taken back, and runs do if the
 // user agrees.
@@ -45,4 +50,11 @@ func (s *AppState) UnsavedWork() []string {
 	}
 	slices.Sort(out)
 	return slices.Compact(out)
+}
+
+// IsConflict reports whether the hub refused a save because what it replaces has
+// changed since.
+func IsConflict(err error) bool {
+	var rpcErr *protocol.RPCError
+	return errors.As(err, &rpcErr) && rpcErr.Code == protocol.ErrCodeConflict
 }
