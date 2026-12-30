@@ -4,19 +4,25 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/coder/websocket"
 
+	"glitched-nova/internal/client"
+	"glitched-nova/internal/daemon/accountpool"
 	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/daemon/push/fakegoogle"
 	"glitched-nova/internal/daemon/server"
 	"glitched-nova/internal/daemon/store"
+	"glitched-nova/internal/portcarry"
 	"glitched-nova/internal/protocol"
 )
 
@@ -63,6 +69,14 @@ func TestTheHubPushesToPhones(t *testing.T) {
 	if s := call(protocol.MethodPushRegister, me); len(s.Phones) != 1 || s.Phones[0].Name != "Pixel" || s.Firebase == nil {
 		t.Fatalf("%+v", s)
 	}
+
+	hide := func(titles string) {
+		t.Helper()
+		if _, err := hub.Store().UpdatePreferences(ctx, []byte(`{"pushHideThreadTitles":`+titles+`}`)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	hide("true")
 
 	// wants waits for one notification, about a thread.
 	wants := func(when, threadID, title string) {
@@ -113,16 +127,12 @@ func TestTheHubPushesToPhones(t *testing.T) {
 	ask(crew)
 	wants("crew that asks", crew.ID, "Nova needs your input")
 
-	if _, err := hub.Store().UpdatePreferences(ctx, []byte(`{"pushThreadTitles":true}`)); err != nil {
-		t.Fatal(err)
-	}
+	hide("false")
 	other := thread("", protocol.ThreadCreateParams{})
 	ask(other)
 	eventually(t, 20*time.Second, func() bool { got := google.Take(); return len(got) == 1 && strings.Contains(got[0], "Secret plan") }, "the title")
 
-	if _, err := hub.Store().UpdatePreferences(ctx, []byte(`{"pushThreadTitles":false}`)); err != nil {
-		t.Fatal(err)
-	}
+	hide("true")
 
 	// In front, the app shows it by itself. A phone that is gone can't say so.
 	call(protocol.MethodPushPresence, protocol.PushPresenceParams{PhoneID: "pixel", InFront: true})
@@ -225,8 +235,114 @@ func TestTheHubPushesToPhones(t *testing.T) {
 	if err != nil || !strings.Contains(string(raw), "PRIVATE KEY") {
 		t.Fatalf("the key isn't where it belongs: %v", err)
 	}
-	if err := hub.Store().RevokeRemoteToken(ctx, paired.ID); err != nil {
+	// Port tunnels end with the sign-in as well, and so does the client that
+	// asks for it, once it has the answer.
+	echo, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
 		t.Fatal(err)
+	}
+	defer echo.Close()
+	go func() {
+		for {
+			c, err := echo.Accept()
+			if err != nil {
+				return
+			}
+			go func() { defer c.Close(); _, _ = io.Copy(c, c) }()
+		}
+	}()
+	phone = newConnectedClient(t, hub, "phone-login", protocol.ScopeFull)
+	tunnel, err := phone.DialPath(ctx, portcarry.Path("", echo.Addr().(*net.TCPAddr).Port))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tunnel.CloseNow()
+	// One whose server reads nothing, so that both ways are stuck.
+	deaf, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer deaf.Close()
+	stuck, err := phone.DialPath(ctx, portcarry.Path("", deaf.Addr().(*net.TCPAddr).Port))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stuck.CloseNow()
+	server, err := deaf.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close()
+	var wrote atomic.Int64
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		for stuck.Write(ctx, websocket.MessageBinary, make([]byte, 32<<10)) == nil {
+			wrote.Add(1)
+		}
+	}()
+	for last := int64(-1); last != wrote.Load(); time.Sleep(time.Second) {
+		last = wrote.Load()
+	}
+	select {
+	case <-ended:
+		t.Fatal("the tunnel ended before the sign-out")
+	default:
+	}
+	relay, err := phone.DialPathWith(ctx, accountpool.RelayPath, accountpool.RelayHub{Process: "phone"}.Header())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer relay.CloseNow()
+	if _, err := hub.Store().CreateRemoteToken(ctx, "Fold", "other-login", protocol.ScopeFull); err != nil {
+		t.Fatal(err)
+	}
+	fold := newConnectedClient(t, hub, "other-login", protocol.ScopeFull)
+	unused := ticket()
+	call(protocol.MethodPushTest, protocol.PushPhoneParams{PhoneID: "pixel"})
+	if got := google.Take(); len(got) != 1 || !strings.Contains(got[0], "Notifications from your hub work") {
+		t.Errorf("the test: %q", got)
+	}
+	// The user agreed to something else: a phone without a sign-in of its own.
+	if err := app.Call(ctx, protocol.MethodPushSignOut, protocol.PushSignOutParams{PhoneID: "pixel"}, nil); err == nil || !strings.Contains(err.Error(), "signed in again") {
+		t.Errorf("a phone that signed in another way: %v", err)
+	}
+	if holds, err := hub.Store().RemoteTokenHolds(ctx, paired.ID); err != nil || !holds {
+		t.Errorf("the token holds: %v, %v", holds, err)
+	}
+	if s := call(protocol.MethodPushSignOut, protocol.PushSignOutParams{PhoneID: "pixel", SignInID: paired.ID}); len(s.Phones) != 0 {
+		t.Errorf("after the sign-out: %+v", s)
+	}
+	soon, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if _, _, err := tunnel.Read(soon); err == nil || soon.Err() != nil {
+		t.Errorf("the tunnel is still open: %v", err)
+	}
+	if _, _, err := stuck.Read(soon); err == nil || soon.Err() != nil {
+		t.Errorf("the stuck tunnel is still open: %v", err)
+	}
+	for { // It may have been asked for something.
+		if _, _, err := relay.Read(soon); err != nil {
+			break
+		}
+	}
+	if soon.Err() != nil {
+		t.Error("the relay is still open")
+	}
+	if err := phone.Call(soon, protocol.MethodPushStatus, nil, nil); err == nil {
+		t.Error("the phone can still call the hub")
+	}
+	if conn, _, err := websocket.Dial(ctx, hub.WSURL()+"?ticket="+unused, nil); err == nil {
+		_ = conn.CloseNow()
+		t.Error("a ticket from before still works")
+	}
+	for name, other := range map[string]*client.Client{"the hub's own app": app, "another phone": fold} {
+		if err := other.Call(ctx, protocol.MethodPushStatus, nil, nil); err != nil {
+			t.Errorf("%s was signed out: %v", name, err)
+		}
+	}
+	if holds, err := hub.Store().RemoteTokenHolds(ctx, paired.ID); err != nil || holds {
+		t.Errorf("the token holds: %v, %v", holds, err)
 	}
 	if phones, err := hub.Store().PushPhones(ctx); err != nil || len(phones) > 0 {
 		t.Errorf("after the phone was unpaired: %+v, %v", phones, err)

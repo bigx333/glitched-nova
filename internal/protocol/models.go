@@ -1641,7 +1641,7 @@ type AppPreferences struct {
 	SystemNotifications bool   `json:"systemNotifications"`
 	CompletionSound     string `json:"completionSound"` // "" | "chime" | "bloom" | ...
 	ShowInMenuBar       bool   `json:"showInMenuBar"`
-	PushThreadTitles    bool   `json:"pushThreadTitles"` // what the hub pushes to phones names the thread
+	PushHideTitles      bool   `json:"pushHideThreadTitles"` // what the hub pushes to phones doesn't name the thread
 
 	// Shortcuts
 	Shortcuts []ShortcutBinding `json:"shortcuts,omitempty"`

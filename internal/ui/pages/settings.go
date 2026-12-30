@@ -1642,6 +1642,8 @@ func (p *Pages) renderSettingsNotifications(st *state.AppState, q func() string,
 		})
 	})
 
+	renderPushCard(st, q, pal)
+
 	if phoneOmits("notif-permflow-card") {
 		return
 	}

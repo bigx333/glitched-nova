@@ -49,7 +49,7 @@ func (s *Service) Status(ctx context.Context) (protocol.PushStatus, error) {
 	out := protocol.PushStatus{Phones: []protocol.PushPhone{}}
 	k, err := s.keys.get()
 	if err != nil {
-		return out, err
+		out.KeyProblem = err.Error()
 	}
 	if k != nil {
 		firebase := k.Firebase
@@ -222,4 +222,38 @@ func (s *Service) deliver(ctx context.Context, p store.Push) error {
 		return s.store.EndPush(ctx, p, false)
 	}
 	return s.store.RetryPush(ctx, p, s.now().Add(pause))
+}
+
+// Test sends a notification to a phone at once, also if the app is in front.
+func (s *Service) Test(ctx context.Context, phoneID string) error {
+	k, err := s.keys.get()
+	if err != nil {
+		return err
+	}
+	if k == nil {
+		return fail("The hub has no key for notifications yet.")
+	}
+	p, err := s.store.PushPhone(ctx, phoneID)
+	if errors.Is(err, store.ErrNotFound) {
+		return fail("This phone isn't in the list any more.")
+	}
+	if err != nil {
+		return err
+	}
+	access, err := s.fcm.login(ctx, k)
+	if err == nil {
+		err = s.fcm.send(ctx, k, access, message{to: p.Token, title: "Notifications from your hub work", ttl: time.Minute})
+	}
+	refused, _ := errors.AsType[*sendError](err)
+	switch {
+	case err == nil:
+		return s.store.SetPushProblem(ctx, p, "")
+	case refused == nil:
+		return err
+	case refused.gone:
+		err = s.store.RemovePushPhone(ctx, p.ID, p.Token)
+	default:
+		err = s.store.SetPushProblem(ctx, p, refused.text)
+	}
+	return cmp.Or(err, fail("%s", refused.text))
 }

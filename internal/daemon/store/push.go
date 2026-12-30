@@ -73,6 +73,23 @@ func (s *Store) RemovePushPhone(ctx context.Context, id, token string) error {
 	return s.pushWrite(ctx, `DELETE FROM push_devices WHERE id = ? AND ? IN ('', token)`, id, token)
 }
 
+// SignOutPushPhone forgets a phone and revokes the remote token that it signed
+// in with, or "" for none. It returns ErrNotFound, and does nothing, if the phone
+// isn't there or signed in another way since.
+func (s *Store) SignOutPushPhone(ctx context.Context, id, tokenID string) error {
+	return s.WithWriteLock(ctx, func(writer *sqlite.DB) error {
+		rows, err := writer.Query(ctx, `SELECT 1 FROM push_devices WHERE id = ? AND COALESCE(remote_token_id, '') = ?`, id, tokenID)
+		if err != nil {
+			return err
+		}
+		if len(rows.Values) == 0 {
+			return ErrNotFound
+		}
+		_, err = writer.Transaction(ctx, append(revokeRemoteToken(tokenID), sqlite.Statement{SQL: `DELETE FROM push_devices WHERE id = ?`, Args: []any{id}}))
+		return err
+	})
+}
+
 // SeePushPhone notes that a phone was here now.
 func (s *Store) SeePushPhone(ctx context.Context, id string) error {
 	return s.pushWrite(ctx, `UPDATE push_devices SET seen_at = ? WHERE id = ?`, timeToInt64(nowUTC()), id)
@@ -83,13 +100,25 @@ func (s *Store) SetPushProblem(ctx context.Context, p PushPhone, problem string)
 	return s.pushWrite(ctx, `UPDATE push_devices SET problem = ? WHERE id = ? AND token = ? AND problem != ?`, problem, p.ID, p.Token, problem)
 }
 
-const pushPhoneColumns = `d.id, d.name, d.system, d.seen_at, d.problem, d.token, d.hub_ref`
+const pushPhoneColumns = `d.id, d.name, d.system, d.seen_at, d.problem, d.token, d.hub_ref, COALESCE(d.remote_token_id, '')`
 
 func scanPushPhone(r []any) PushPhone {
 	return PushPhone{
-		PushPhone: protocol.PushPhone{ID: asString(r[0]), Name: asString(r[1]), System: asString(r[2]), SeenAt: asTime(r[3]), Problem: asString(r[4])},
+		PushPhone: protocol.PushPhone{ID: asString(r[0]), Name: asString(r[1]), System: asString(r[2]), SeenAt: asTime(r[3]), Problem: asString(r[4]), SignInID: asString(r[7])},
 		Token:     asString(r[5]), HubRef: asString(r[6]),
 	}
+}
+
+// PushPhone returns one phone, or ErrNotFound.
+func (s *Store) PushPhone(ctx context.Context, id string) (PushPhone, error) {
+	rows, err := s.readQuery(ctx, `SELECT `+pushPhoneColumns+` FROM push_devices d WHERE d.id = ?`, id)
+	if err != nil {
+		return PushPhone{}, err
+	}
+	if len(rows.Values) == 0 {
+		return PushPhone{}, ErrNotFound
+	}
+	return scanPushPhone(rows.Values[0]), nil
 }
 
 func (s *Store) PushPhones(ctx context.Context) ([]PushPhone, error) {
