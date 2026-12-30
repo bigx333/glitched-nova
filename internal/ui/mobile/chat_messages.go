@@ -97,11 +97,16 @@ func (s *Shell) markdownView(view func(*markdown.Options)) {
 }
 
 // messageMarkdown is markdownView for a message in the chat, whose text can't
-// be selected: holding it opens what the message offers.
-func (s *Shell) messageMarkdown(view func(*markdown.Options)) {
+// be selected: holding it opens what the message offers. That of the user
+// reads at Text rank, as on the desktop.
+func (s *Shell) messageMarkdown(user bool, view func(*markdown.Options)) {
 	s.markdownView(func(o *markdown.Options) {
+		th := *o.Theme
+		if user {
+			th.Text = theme.PaletteFor(s.markdownDark, s.markdownColors).Text
+		}
 		view(&markdown.Options{
-			Theme: o.Theme, WrapCode: o.WrapCode, CodeBlock: o.CodeBlock, Code: o.Code,
+			Theme: &th, WrapCode: o.WrapCode, CodeBlock: o.CodeBlock, Code: o.Code,
 			InlineLink: o.InlineLink, CodeLink: o.CodeLink, OnLink: o.OnLink, Resolve: o.Resolve, ShareSelection: true,
 		})
 	})
@@ -519,7 +524,7 @@ func renderMobileUserMessage(st *state.AppState, s *Shell, threadID, key string,
 					mygostyle.BorderWidth(theme.HairlineWidth),
 					mygostyle.BorderColor(func() mygostyle.Color { p := theme.Current(); return p.Border.Mix(p.Accent.Alpha(0.38), 0.55) }),
 				).Children(func() {
-					s.messageMarkdown(func(o *markdown.Options) {
+					s.messageMarkdown(true, func(o *markdown.Options) {
 						markdown.View(func() string { return s.UserMarkdown.Text(key, msgFn().Text) }, o).Key("u-md-" + key)
 					})
 				})
@@ -551,7 +556,7 @@ func renderMobileAgentMessage(st *state.AppState, s *Shell, threadID, key string
 				renderDisclosure(s, mygostyle.Start, "reasoning-"+key, "Thinking", func() string { return msgFn().Reasoning })
 			})
 			ui.Show(func() bool { return strings.TrimSpace(src()) != "" }, func() {
-				s.messageMarkdown(func(o *markdown.Options) {
+				s.messageMarkdown(false, func(o *markdown.Options) {
 					markdown.Stream(src, done, o).Key("md-" + key)
 				})
 			})
@@ -1068,28 +1073,13 @@ func renderMobileHTMLVisualCard(st *state.AppState, s *Shell, p theme.Palette, t
 	})
 }
 
-func renderThinkingRow() {
-	c := ui.Current()
-	ui.Row().Key("mobile-thinking").
-		Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Gap(8), mygostyle.Padding(2, 0)).
-		Children(func() {
-			theme.Activity(16, true)
-			ui.Show(func() bool { return c.Preferences().ReduceMotion }, func() {
-				Label(Meta, "Thinking…", mygostyle.Color{})
-			}, func() {
-				theme.ShimmerText("Thinking…", typeScale[Meta].Size, mygostyle.Color{}, mygostyle.Color{})
-			})
-		})
-}
-
 // renderBackgroundRow says that the agent waits for its work in the
 // background. The composer sends as in an idle thread, so the stop is here.
 func renderBackgroundRow(stop func()) {
 	ui.Row().Key("mobile-background").
 		Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Gap(8)).
 		Children(func() {
-			theme.Activity(16, false)
-			Label(Meta, state.BackgroundTitle, mygostyle.Color{}).Style(mygostyle.SingleLine(true), mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0))
+			theme.WaitingSign(state.BackgroundTitle, typeScale[Meta].Size)
 			Button("mobile-background-stop", ButtonSpec{Label: "Stop", Compact: true}).OnClick(stop)
 		})
 }

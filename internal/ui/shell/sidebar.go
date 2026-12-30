@@ -641,22 +641,6 @@ func renderTopNavPages(st *state.AppState) {
 	})
 }
 
-// captainCrewStats counts a Captain's crew, how many of them are working and
-// which of them need the user, using the same resolution as the Overview
-// "Captain crew" card.
-func captainCrewStats(st *state.AppState, capThread protocol.Thread) (crewCount, workingCrew int, needYou []protocol.Thread) {
-	crew, unresolved := st.CaptainCrew(capThread)
-	for _, th := range crew {
-		if state.CrewWorking(th) {
-			workingCrew++
-		}
-		if st.NeedsYou(th) {
-			needYou = append(needYou, th)
-		}
-	}
-	return len(crew) + unresolved, workingCrew, needYou
-}
-
 // crewNeedsYouLabel is the Captain row subtitle while crew, not the Captain
 // itself, wait on the user.
 func crewNeedsYouLabel(n int) string {
@@ -677,15 +661,6 @@ func crewNeedsYouTooltip(st *state.AppState, needYou []protocol.Thread) string {
 		lines = append(lines, title+": "+st.AttentionLabel(th))
 	}
 	return strings.Join(lines, "\n")
-}
-
-// captainCrewSubtitle is the Captain row's crew line: "3 crew", or
-// "3 crew · 1 working" while any crew member is working.
-func captainCrewSubtitle(crewCount, workingCrew int) string {
-	if workingCrew > 0 {
-		return fmt.Sprintf("%d crew · %d working", crewCount, workingCrew)
-	}
-	return fmt.Sprintf("%d crew", crewCount)
 }
 
 // sidebarGroupHeader builds a collapsible group heading in the SectionLabel
@@ -963,7 +938,7 @@ func renderCaptainRow(st *state.AppState, capThread protocol.Thread, groupIDs []
 	p := theme.Current()
 	activeRoute := st.ActiveRoute()
 	isSelected := activeRoute.Kind == state.RouteThread && activeRoute.ID == capThread.ID
-	crewCount, workingCrew, crewNeedYou := captainCrewStats(st, capThread)
+	crewCount, workingCrew, crewNeedYou := st.CaptainCrewStats(capThread)
 
 	title := capThread.Title
 	if title == "" {
@@ -1126,7 +1101,7 @@ func renderCaptainRow(st *state.AppState, capThread protocol.Thread, groupIDs []
 						// Crew-only needs-you ranks below the Captain's own error.
 						theme.Label(theme.Small, attentionLabel, p.WarningInk).Style(style.SingleLine(true))
 					case crewCount > 0:
-						theme.Label(theme.Small, captainCrewSubtitle(crewCount, workingCrew), p.TextMuted).Style(style.SingleLine(true))
+						theme.Label(theme.Small, state.CrewSummary(crewCount, workingCrew), p.TextMuted).Style(style.SingleLine(true))
 					case capThread.Status == protocol.ThreadStatusWorking:
 						theme.Label(theme.Small, "Active", p.AccentInk).Style(style.SingleLine(true))
 					case capThread.Status == protocol.ThreadStatusBackground:
@@ -1635,9 +1610,8 @@ func renderThreadRow(st *state.AppState, act *sidebarActivityState, th protocol.
 	})
 
 	if th.Kind != protocol.ThreadKindCaptain {
-		seen := map[string]bool{th.ID: true}
-		for _, sub := range st.SubagentsForParent(th.ID) {
-			renderSubagentRow(st, groupKey, sub, 0, seen)
+		for _, sub := range state.SubagentTree(th.ID, st.SubagentsForParent) {
+			renderSubagentRow(st, groupKey, sub.Thread, sub.Depth)
 		}
 	}
 }
@@ -1706,16 +1680,9 @@ func sidebarHostBadge(st *state.AppState, th protocol.Thread, captain bool) {
 	})
 }
 
-const maxSidebarSubagentDepth = protocol.MaxSubagentDepth
-
 // renderSubagentRow renders a subagent as a compact row indented under its
-// parent thread's row, with a connector rule and its live status, recursing
-// up to maxSidebarSubagentDepth levels for nested child subagents.
-func renderSubagentRow(st *state.AppState, groupKey string, sub protocol.Thread, depth int, seen map[string]bool) {
-	if sub.ID == "" || seen[sub.ID] {
-		return
-	}
-	seen[sub.ID] = true
+// parent thread's row, with a connector rule and its live status.
+func renderSubagentRow(st *state.AppState, groupKey string, sub protocol.Thread, depth int) {
 	p := theme.Current()
 	activeRoute := st.ActiveRoute()
 	isSelected := activeRoute.Kind == state.RouteThread && activeRoute.ID == sub.ID
@@ -1728,19 +1695,10 @@ func renderSubagentRow(st *state.AppState, groupKey string, sub protocol.Thread,
 	if isSelected {
 		titleColor = p.Text
 	}
-	glyph := sub
-	metadata := ""
+	metadata := state.SubagentLine(sub)
 	height := float32(26)
-	if a := sub.Subagent; a != nil {
+	if metadata != "" {
 		height = 40
-		glyph.Settled = a.Status == protocol.SubagentStatusDone
-		metadata = a.Path + " · " + string(a.Status)
-		if a.Placement != "" {
-			metadata += " · " + string(a.Placement)
-		}
-	} else if glyph.Status == protocol.ThreadStatusIdle && glyph.ActiveRunID == "" {
-		// Legacy Crew rows do not carry a lifecycle summary.
-		glyph.Settled = true
 	}
 
 	subID := sub.ID
@@ -1765,7 +1723,7 @@ func renderSubagentRow(st *state.AppState, groupKey string, sub protocol.Thread,
 			}
 			row.Children(func() {
 				ui.Box().Style(style.Width(1), style.Height(style.Fill), style.Background(p.Hairline), style.NoShrink(true))
-				sidebarStatusGlyph(glyph, needsAttention)
+				sidebarStatusGlyph(state.SubagentForGlyph(sub), needsAttention)
 				ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(theme.Space2)).Children(func() {
 					theme.Label(theme.Small, title, titleColor).Style(style.Width(style.Fill), style.SingleLine(true))
 					if metadata != "" {
@@ -1775,12 +1733,6 @@ func renderSubagentRow(st *state.AppState, groupKey string, sub protocol.Thread,
 				sidebarHostBadge(st, sub, false)
 			})
 		})
-
-	if depth+1 < maxSidebarSubagentDepth {
-		for _, child := range st.SubagentsForParent(sub.ID) {
-			renderSubagentRow(st, groupKey, child, depth+1, seen)
-		}
-	}
 }
 
 func snoozeThread(st *state.AppState, act *sidebarActivityState, threadID string, opt snoozeOption, from activityCategory, now time.Time) {

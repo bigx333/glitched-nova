@@ -75,6 +75,7 @@ type composerState struct {
 	Initialized            bool
 	UserPickedModel        bool
 	UserPickedPerm         bool
+	beforePlan             protocol.PermissionMode // of a new chat in plan mode
 	UserPickedSpeed        bool
 	threadSeen             threadRunsWith // what the thread ran with when last looked at
 	SkipPersistDefaultPerm bool
@@ -731,9 +732,6 @@ func computeComposerDefaults(cur composerDefaultsSnapshot, st *state.AppState, t
 					if th.Speed != "" {
 						cur.Speed = th.Speed
 					}
-					if th.PermissionMode != "" {
-						cur.PermissionMode = th.PermissionMode
-					}
 					if th.FolderID != "" {
 						cur.FolderID = th.FolderID
 					}
@@ -754,9 +752,7 @@ func computeComposerDefaults(cur composerDefaultsSnapshot, st *state.AppState, t
 	// is the preferences, until something is picked.
 	if st != nil && threadID != "" {
 		if th, ok := st.FindThread(threadID); ok {
-			if access := cmp.Or(th.PermissionMode, st.Preferences.DefaultPermissions); access != "" {
-				cur.PermissionMode = access
-			}
+			cur.PermissionMode = st.ThreadAccess(th)
 			cur.follow(th, func() composerDefaultsSnapshot {
 				return computeComposerDefaults(composerDefaultsSnapshot{HostID: cur.HostID}, st, threadID)
 			})
@@ -1175,7 +1171,15 @@ func (cs *composerState) changeSettings(st *state.AppState, threadID string, p p
 		return
 	}
 	p.ID = threadID
-	st.ChangeThreadSettings(p, cs.editSettings)
+	st.ChangeThreadSettings(p, func(edit func(*protocol.Thread)) {
+		cs.editSettings(func(t *protocol.Thread) {
+			edit(t)
+			if th, ok := st.FindThread(threadID); ok {
+				t.DefaultAccess = th.DefaultAccess
+			}
+			t.PermissionMode = st.ThreadAccess(t)
+		})
+	})
 }
 
 // editSettings edits the composer's settings as those of a thread.
@@ -1185,6 +1189,9 @@ func (cs *composerState) editSettings(edit func(*protocol.Thread)) {
 		Speed: cs.Speed.Peek(), PermissionMode: cs.PermissionMode.Peek(),
 	}
 	edit(&t)
+	if t.PermissionMode != protocol.PermissionPlan {
+		cs.beforePlan = ""
+	}
 	// The speed goes last: a model without it clears it.
 	cs.ProviderID.Set(t.ProviderID)
 	cs.ModelID.Set(t.ModelID)
@@ -1333,6 +1340,9 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 		}
 		trimmed := strings.TrimSpace(raw)
 		if trimmed == "" && len(cs.Attachments.Peek()) == 0 && len(cs.LinkedThreads.Peek()) == 0 {
+			return false
+		}
+		if PlanWaits(st, opts.ThreadID, trimmed) {
 			return false
 		}
 		// Built-in commands send nothing, so attachments cannot block them.
@@ -3085,7 +3095,7 @@ func renderSlashPopup(st *state.AppState, cs *composerState, opts composerOption
 						}
 						return
 					}
-					if runBuiltinSlashCommand(sc.Command, st, cs, opts) {
+					if !PlanWaits(st, opts.ThreadID, sc.Command) && runBuiltinSlashCommand(sc.Command, st, cs, opts) {
 						cs.resetDraft("")
 					}
 				})
@@ -3151,34 +3161,10 @@ func runBuiltinSlashCommand(trimmed string, st *state.AppState, cs *composerStat
 		}
 		return false
 	case "/plan":
-		var captain *protocol.Thread
-		if st != nil {
-			if th, ok := st.FindThread(opts.ThreadID); ok && th != nil && th.Kind == protocol.ThreadKindCaptain {
-				captain = th
-			}
+		if p, ok := TogglePlan(st, opts.ThreadID, cs.PermissionMode.Peek(), &cs.beforePlan); ok {
+			cs.UserPickedPerm = true
+			cs.changeSettings(st, opts.ThreadID, p)
 		}
-		// A Captain has no access picker to come back with, so plan mode can
-		// only be ended there, not begun.
-		if captain != nil && captain.PermissionMode != protocol.PermissionPlan {
-			st.PushToast(state.ToastInfo, "No plan mode here", captainAccessNote(captain.PermissionMode))
-			return true
-		}
-		nextMode := protocol.PermissionPlan
-		toastTitle := "Plan mode enabled"
-		toastBody := "Agent will operate read-only until switched back."
-		if captain != nil || cs.PermissionMode.Peek() == protocol.PermissionPlan {
-			nextMode = protocol.PermissionSupervised
-			if captain == nil && st != nil && st.Preferences.DefaultPermissions != "" && st.Preferences.DefaultPermissions != protocol.PermissionPlan {
-				nextMode = st.Preferences.DefaultPermissions
-			}
-			toastTitle = "Plan mode disabled"
-			toastBody = fmt.Sprintf("Switched thread permissions back to %s.", nextMode)
-		}
-		if st != nil && opts.ThreadID == "" { // The hub can still refuse it for a thread.
-			st.PushToast(state.ToastInfo, toastTitle, toastBody)
-		}
-		cs.UserPickedPerm = true
-		cs.changeSettings(st, opts.ThreadID, protocol.ThreadUpdateParams{PermissionMode: &nextMode})
 		return true
 	case "/fork":
 		if opts.OnFork != nil {

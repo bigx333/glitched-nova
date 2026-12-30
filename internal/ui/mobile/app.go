@@ -100,6 +100,7 @@ type Shell struct {
 	DraftSpeed              protocol.ModelSpeed
 	SpeedChangedAt          time.Time
 	DraftPermission         protocol.PermissionMode
+	draftBeforePlan         protocol.PermissionMode // of a new chat in plan mode
 	DraftHostID             string
 	DraftProjectID          string
 	DraftWork               WorkPick
