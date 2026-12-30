@@ -660,8 +660,11 @@ func TestOpenThreadSendMessageAndBottomSheets(t *testing.T) {
 		t.Fatalf("expected ModelSheetOpen=false after selecting model")
 	}
 
-	// Open Access bottom sheet, pick Full access.
-	tapByLabel(t, tt, "Access Ask for approval")
+	// Open Access bottom sheet, pick Full access. The end of its chip is under
+	// the attach button.
+	chip := findRect(t, tt, "Access Ask for approval")
+	chip.W = findRect(t, tt, "Attach photos or files").X - chip.X
+	tapRect(tt, chip)
 	if !sh.AccessSheetOpen {
 		t.Fatalf("expected AccessSheetOpen=true")
 	}
@@ -812,11 +815,11 @@ func TestTakeoverCardsPermissionAndEnvSecrets(t *testing.T) {
 
 	// 2. Toggle reveal on masked EnvRequest input, populate secret, and tap "Save secrets".
 	tapByLabel(t, tt, "Show OPENAI_API_KEY")
-	if !sh.EnvRevealed["req-env-1:OPENAI_API_KEY"] {
+	if !sh.EnvRevealed["th-1/req-env-1:OPENAI_API_KEY"] {
 		t.Fatalf("expected EnvRevealed toggled to true")
 	}
 	tapByLabel(t, tt, "Hide OPENAI_API_KEY")
-	if sh.EnvRevealed["req-env-1:OPENAI_API_KEY"] {
+	if sh.EnvRevealed["th-1/req-env-1:OPENAI_API_KEY"] {
 		t.Fatalf("expected EnvRevealed toggled back to false")
 	}
 
@@ -831,7 +834,7 @@ func TestTakeoverCardsPermissionAndEnvSecrets(t *testing.T) {
 	if n := save(); n != 1 {
 		t.Fatal("a required secret was saved without a value")
 	}
-	sh.envDraftSig("req-env-1:OPENAI_API_KEY", "").Set("sk-mobile-secret")
+	sh.envDraftSig("th-1/req-env-1:OPENAI_API_KEY", "").Set("sk-mobile-secret")
 	tt.Frame()
 	save()
 
@@ -848,7 +851,7 @@ func TestTakeoverCardsPermissionAndEnvSecrets(t *testing.T) {
 		resolved[1].Resolution.EnvValues["OPENAI_API_KEY"] != "sk-mobile-secret" {
 		t.Fatalf("unexpected env resolution: %+v", resolved[1])
 	}
-	if _, leaked := sh.EnvDrafts["req-env-1:OPENAI_API_KEY"]; leaked {
+	if _, leaked := sh.EnvDrafts["th-1/req-env-1:OPENAI_API_KEY"]; leaked {
 		t.Fatalf("expected plaintext secret draft cleared after Save secrets")
 	}
 	if len(st.PendingRequestsFor("th-1")) != 0 {

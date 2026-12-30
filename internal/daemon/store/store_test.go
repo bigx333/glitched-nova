@@ -96,8 +96,8 @@ func TestOpenPragmasMigrationsHealthAndVacuum(t *testing.T) {
 		t.Fatalf("HealthCheck: %v", err)
 	}
 	ver, err := s.SchemaVersion(ctx)
-	if err != nil || ver != 26 {
-		t.Fatalf("SchemaVersion = (%d, %v), want (26, nil)", ver, err)
+	if err != nil || ver != 28 {
+		t.Fatalf("SchemaVersion = (%d, %v), want (28, nil)", ver, err)
 	}
 
 	// Verify seeded default issue states (6 states).
@@ -657,6 +657,81 @@ func TestRunJournalBatchingTornTailShutdownAndLazyRead(t *testing.T) {
 	}
 	if err := j.ClearShutdownMarker(thread2); err != nil || j.HasShutdownMarker(thread2) {
 		t.Fatalf("ClearShutdownMarker failed: err=%v stillHas=%v", err, j.HasShutdownMarker(thread2))
+	}
+}
+
+// The last entry is found without what comes before it, whatever its length.
+func TestLastJournalEntry(t *testing.T) {
+	entry := func(seq, length int) string {
+		return fmt.Sprintf("{\"seq\":%d,\"kind\":\"done\",\"data\":%q}\n", seq, strings.Repeat("x", length))
+	}
+	big := entry(2, 300*1024)
+	for name, tc := range map[string]struct {
+		whole, torn string
+		seq         int64
+	}{
+		"empty":                   {},
+		"only a torn line":        {torn: `{"seq":1,"da`},
+		"one entry":               {whole: entry(1, 5), seq: 1},
+		"after what is not JSON":  {whole: "\x00\x00\n" + entry(3, 5), seq: 3},
+		"torn after a long entry": {whole: entry(1, 5) + big, torn: big[:200*1024], seq: 2},
+		"entry without its end":   {whole: entry(1, 5), torn: strings.TrimSuffix(entry(2, 5), "\n"), seq: 1},
+		"zeros after a crash":     {whole: entry(1, 5), torn: "\x00\x00\n\x00", seq: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "thr_1.jsonl")
+			if err := os.WriteFile(path, []byte(tc.whole+tc.torn), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			last, end, size, err := lastJournalEntry(path, true)
+			if err != nil || last.Seq != tc.seq || end != int64(len(tc.whole)) || size != int64(len(tc.whole+tc.torn)) {
+				t.Errorf("got entry %d, end %d of %d, %v; want entry %d, end %d", last.Seq, end, size, err, tc.seq, len(tc.whole))
+			}
+		})
+	}
+}
+
+// A crash can leave a line in the middle that can't be read, and an end
+// without its newline. Neither costs the entries around it.
+func TestJournalAfterACrash(t *testing.T) {
+	j := openTestStore(t).Journal()
+	write := func(threadID, text string) {
+		path, err := j.JournalPath(threadID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	output := func(seq int) string {
+		return fmt.Sprintf(`{"seq":%d,"kind":"tool_output","itemId":"item_1","data":"output %d\n"}`+"\n", seq, seq)
+	}
+	write("thr_middle", output(1)+"\x00\x00{\n"+output(2))
+	if _, _, err := j.AppendToolOutput("thr_middle", "run_1", "item_1", "combined", "output 3\n"); err != nil {
+		t.Fatal(err)
+	}
+	if entries, torn, err := j.ReadEntries("thr_middle", 0); err != nil || torn || len(entries) != 3 || entries[2].Seq != 3 {
+		t.Errorf("entries %+v, torn %v, %v; want 3", entries, torn, err)
+	}
+	var got string
+	for offset, eof := int64(0), false; !eof; {
+		page, err := j.ReadItemToolOutput("thr_middle", "item_1", offset, 1)
+		if err != nil || !page.EOF && page.NextOffset <= offset {
+			t.Fatalf("page %+v, %v", page, err)
+		}
+		got, offset, eof = got+page.Content, page.NextOffset, page.EOF
+	}
+	if got != "output 1\noutput 2\noutput 3\n" {
+		t.Errorf("output %q", got)
+	}
+
+	write("thr_end", output(1)+`{"seq":2,"kind":"done"}`)
+	if closed, err := j.CloseUnfinished("thr_end", "daemon restarted"); err != nil || closed {
+		t.Errorf("a run that was done is closed again: %v, %v", closed, err)
+	}
+	if entries, _, err := j.ReadEntries("thr_end", 0); err != nil || len(entries) != 2 || len(entries[1].Payload) != 0 {
+		t.Errorf("entries %+v, %v", entries, err)
 	}
 }
 

@@ -24,6 +24,7 @@ import (
 	"glitched-nova/internal/ui/markdown"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
+	"glitched-nova/internal/ui/thread"
 	"glitched-nova/internal/ui/visuals"
 )
 
@@ -58,6 +59,7 @@ type Shell struct {
 	NewSandboxSheetOpen bool
 	NewCaptainSheetOpen bool
 	SnoozeSheetOpen     bool
+	NeedsYouSheetOpen   bool
 	CLIUpdateSheetOpen  bool
 	VisualSheetOpen     bool
 
@@ -85,6 +87,7 @@ type Shell struct {
 	draftFileKey            int
 	cancelUpload            context.CancelFunc                  // of the upload that runs
 	pickFiles               func(photos bool) ([]string, error) // returns copies for the caller to delete
+	DraftSettingsOf         string                              // whose settings follow; without a thread they are a new chat's picks
 	DraftProviderID         string
 	DraftModelID            string
 	DraftEffort             protocol.ReasoningEffort
@@ -93,6 +96,9 @@ type Shell struct {
 	DraftPermission         protocol.PermissionMode
 	DraftHostID             string
 	DraftProjectID          string
+	gitAsked                projectFolder // that Git is being asked about
+	gitFolder               projectFolder // that projectGit is of
+	projectGit              thread.ProjectGit
 	ModelProviderFilter     string
 	MessagesLoaded          map[string]bool
 	CacheMessagesLoaded     map[string]bool
@@ -104,6 +110,8 @@ type Shell struct {
 	messageLoads            uint64
 	MessagesRetryAfter      map[string]time.Time
 	MessagesFailures        map[string]int
+	messagesError           map[string]string // why the last load of a chat failed
+	messagesCopy            map[string]bool   // the last load gave a copy, as its machine can't be reached
 	PromptSuggestionLoaded  map[string]bool
 	PromptSuggestionLoading map[string]bool
 	ChatScroll              *ui.ScrollState // the open chat's
@@ -168,11 +176,13 @@ type Shell struct {
 	ProjectInspectRequestSeq   int
 
 	// Interactive takeover card drafts & collapsible timeline items (never persisted).
-	ClarifySelected  map[string]map[string]bool
-	ClarifyOther     map[string]*string
-	ClarifyUseOther  map[string]bool
-	ClarifyStep      map[string]int
-	ClarifyActiveIdx map[string]int
+	ClarifySelected map[string]map[string]bool
+	ClarifyOther    map[string]*string
+	ClarifyUseOther map[string]bool
+	ClarifyStep     map[string]int
+	// TakeoverShown is the request whose card a chat shows (threadID -> request
+	// key), so that the card stays put when others come and go.
+	TakeoverShown map[string]string
 	// TakeoverMinimized collapses a thread's takeover card to a one-line
 	// bar (threadID -> minimized). Cleared once the thread has no pending request.
 	TakeoverMinimized map[string]bool
@@ -181,7 +191,6 @@ type Shell struct {
 	UserMarkdown      state.UserMarkdownCache
 	EnvDrafts         map[string]*string
 	EnvRevealed       map[string]bool
-	EnvScopes         map[string]protocol.EnvVarScope
 
 	// Inbox search, activity bucket, snooze target, scroll, and pull-to-refresh.
 	SearchQuery          string
@@ -287,6 +296,7 @@ type Shell struct {
 	newSandboxSheetSig *ui.Signal[bool]
 	newCaptainSheetSig *ui.Signal[bool]
 	snoozeSheetSig     *ui.Signal[bool]
+	needsYouSheetSig   *ui.Signal[bool]
 	cliUpdateSheetSig  *ui.Signal[bool]
 	visualSheetSig     *ui.Signal[bool]
 	projectInitGitSig  *ui.Signal[bool]
@@ -301,7 +311,6 @@ type Shell struct {
 func NewShell() *Shell {
 	s := &Shell{
 		ActiveTab:               TabInbox,
-		DraftPermission:         protocol.PermissionSupervised,
 		pickFiles:               pickFiles,
 		MessagesLoaded:          make(map[string]bool),
 		CacheMessagesLoaded:     make(map[string]bool),
@@ -324,12 +333,11 @@ func NewShell() *Shell {
 		ClarifyOther:            make(map[string]*string),
 		ClarifyUseOther:         make(map[string]bool),
 		ClarifyStep:             make(map[string]int),
-		ClarifyActiveIdx:        make(map[string]int),
+		TakeoverShown:           make(map[string]string),
 		TakeoverMinimized:       make(map[string]bool),
 		ExpandedItems:           make(map[string]bool),
 		EnvDrafts:               make(map[string]*string),
 		EnvRevealed:             make(map[string]bool),
-		EnvScopes:               make(map[string]protocol.EnvVarScope),
 		SandboxBusy:             make(map[string]bool),
 		NewSandboxProvider:      protocol.SandboxProviderBoat,
 		NewSandboxSize:          "default",
@@ -367,6 +375,12 @@ func (s *Shell) ensureMaps() {
 	if s.MessagesRetryAfter == nil {
 		s.MessagesRetryAfter = make(map[string]time.Time)
 	}
+	if s.messagesError == nil {
+		s.messagesError = make(map[string]string)
+	}
+	if s.messagesCopy == nil {
+		s.messagesCopy = make(map[string]bool)
+	}
 	if s.MessagesFailures == nil {
 		s.MessagesFailures = make(map[string]int)
 	}
@@ -388,8 +402,8 @@ func (s *Shell) ensureMaps() {
 	if s.ClarifyStep == nil {
 		s.ClarifyStep = make(map[string]int)
 	}
-	if s.ClarifyActiveIdx == nil {
-		s.ClarifyActiveIdx = make(map[string]int)
+	if s.TakeoverShown == nil {
+		s.TakeoverShown = make(map[string]string)
 	}
 	if s.TakeoverMinimized == nil {
 		s.TakeoverMinimized = make(map[string]bool)
@@ -403,14 +417,8 @@ func (s *Shell) ensureMaps() {
 	if s.EnvRevealed == nil {
 		s.EnvRevealed = make(map[string]bool)
 	}
-	if s.EnvScopes == nil {
-		s.EnvScopes = make(map[string]protocol.EnvVarScope)
-	}
 	if s.SandboxBusy == nil {
 		s.SandboxBusy = make(map[string]bool)
-	}
-	if s.DraftPermission == "" {
-		s.DraftPermission = protocol.PermissionSupervised
 	}
 	if s.NewSandboxProvider == "" {
 		s.NewSandboxProvider = protocol.SandboxProviderBoat
@@ -555,6 +563,9 @@ func (s *Shell) ensureSignals(st *state.AppState) {
 	if s.snoozeSheetSig == nil {
 		s.snoozeSheetSig = ui.NewSignal(s.SnoozeSheetOpen)
 	}
+	if s.needsYouSheetSig == nil {
+		s.needsYouSheetSig = ui.NewSignal(s.NeedsYouSheetOpen)
+	}
 	if s.cliUpdateSheetSig == nil {
 		s.cliUpdateSheetSig = ui.NewSignal(s.CLIUpdateSheetOpen)
 	}
@@ -655,6 +666,7 @@ func (s *Shell) syncSignalsFromFields(st *state.AppState) {
 	syncSig(s.newSandboxSheetSig, s.NewSandboxSheetOpen)
 	syncSig(s.newCaptainSheetSig, s.NewCaptainSheetOpen)
 	syncSig(s.snoozeSheetSig, s.SnoozeSheetOpen)
+	syncSig(s.needsYouSheetSig, s.NeedsYouSheetOpen)
 	syncSig(s.visualSheetSig, s.VisualSheetOpen)
 	syncSig(s.projectInitGitSig, s.ProjectInitGit)
 
@@ -718,7 +730,7 @@ func (s *Shell) bindSignalSync(st *state.AppState) {
 		return st.TrackAll() + s.track()
 	}, func(_, _ uint64) {
 		for tid := range s.TakeoverMinimized {
-			if len(st.PendingRequestsFor(tid)) == 0 {
+			if len(st.RequestsShownIn(tid)) == 0 {
 				delete(s.TakeoverMinimized, tid)
 			}
 		}
@@ -765,6 +777,7 @@ func (s *Shell) bindSignalSync(st *state.AppState) {
 	watchBool(s.newSandboxSheetSig, &s.NewSandboxSheetOpen)
 	watchBool(s.newCaptainSheetSig, &s.NewCaptainSheetOpen)
 	watchBool(s.snoozeSheetSig, &s.SnoozeSheetOpen)
+	watchBool(s.needsYouSheetSig, &s.NeedsYouSheetOpen)
 	watchBool(s.projectInitGitSig, &s.ProjectInitGit)
 
 	ui.Watch(s.visualSheetSig.Get, func(v, _ bool) {
@@ -1007,6 +1020,7 @@ func RootView(st *state.AppState, s *Shell) ui.Element {
 	renderNewSandboxSheet(st, s)
 	renderNewCaptainSheet(st, s)
 	renderSnoozeSheet(st, s)
+	renderNeedsYouSheet(st, s)
 	renderCLIUpdateSheet(st, s)
 	renderMobileVisualSheet(st, s)
 	if st.VisualRuntime != nil {
@@ -1108,6 +1122,11 @@ func renderTopLevelShell(st *state.AppState, s *Shell) {
 		return tabTitles[tab]
 	}
 
+	// What the title and the trailing controls leave of the bar.
+	bar, trailing := ui.Current().Size(), ui.NewSignal(float32(0))
+	usageRoom := func() float32 {
+		return bar.Get().Width - 2*(navPad+navGap) - navTextWidth(NavTitle, tabTitles[TabAgents]) - trailing.Get()
+	}
 	navBar("mobile-top-header", titleFn, func() {
 		showNewBtn := func() bool {
 			_ = s.track()
@@ -1127,16 +1146,19 @@ func renderTopLevelShell(st *state.AppState, s *Shell) {
 				s.touch()
 			})
 		}, func() {
-			ui.Row().Key("mobile-header-logo").Style(style.Width(HitMin), style.Height(HitMin), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
-				theme.AppLogo(24)
+			ui.Show(func() bool { return s.activeTabSig.Get() == TabAgents }, func() { renderUsageButton(st, usageRoom) }, func() {
+				ui.Row().Key("mobile-header-logo").Style(style.Width(HitMin), style.Height(HitMin), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+					theme.AppLogo(24)
+				})
 			})
 		})
 	}, func() {
-		ui.Row().Key("mobile-top-trailing").Style(style.Align(style.Center)).Children(func() {
+		row := ui.Row().Key("mobile-top-trailing").Style(style.Align(style.Center)).Children(func() {
 			renderCaptainAccessButton(st, s)
 			renderMobileCLIUpdateIcon(st, s)
 			renderHubStatusPill(st, s)
 		})
+		ui.Watch(func() float32 { return row.Size().Get().Width }, func(w, _ float32) { trailing.Set(w) })
 	})
 
 	ui.Box().Key("mobile-tab-content").
@@ -1164,6 +1186,12 @@ func renderTopLevelShell(st *state.AppState, s *Shell) {
 			})
 		})
 
+	// A chat has the bar above its card.
+	ui.Show(func() bool {
+		_ = s.track()
+		_ = st.Track(state.DomainThreads)
+		return s.activeTabSig.Get() != TabChat || s.chatTabThreadID(st) == ""
+	}, func() { needsYouBar(st, s) })
 	tabBar(st, s)
 }
 
@@ -1171,27 +1199,32 @@ func renderTopLevelShell(st *state.AppState, s *Shell) {
 // leaves room for the title.
 const navSideMax float32 = 116
 
+// navPad is at the ends of a nav bar and navGap between its slots.
+const navPad, navGap float32 = 6, 8
+
+func navTextWidth(s TextStyle, text string) float32 {
+	spec := typeScale[s]
+	return ui.ShapeText(text, style.Of(style.FontSize(spec.Size), style.FontWeight(style.Weight(spec.Weight))), 0).Width
+}
+
 // navBar builds the bar at the top of a screen: the screen surface, a
 // single-line title between the leading and trailing slots, and one hairline
 // toward the content. A title that fits is centered on the screen; a longer
 // one takes the room between the slots.
 func navBar(key string, title func() string, leading, trailing func()) {
 	c := ui.Current()
-	const pad, gap = 6, 8
 	ui.Column().Key(key).Style(style.Width(style.Fill), style.Background(func() style.Color { return theme.Current().Panel }), style.NoShrink(true)).Role(ui.RoleGroup).Children(func() {
 		var left, right, lead, trail ui.Element
-		spec := typeScale[NavTitle]
 		sideMin := func() float32 {
-			t := title()
-			titleW := ui.ShapeText(t, style.Of(style.FontSize(spec.Size), style.FontWeight(style.Weight(spec.Weight))), 0).Width
+			titleW := navTextWidth(NavTitle, title())
 			barW := c.Size().Get().Width
 			side := max(lead.Size().Get().Width, trail.Size().Get().Width)
-			if side > 0 && 2*(side+pad+gap)+titleW <= barW {
+			if side > 0 && 2*(side+navPad+navGap)+titleW <= barW {
 				return side
 			}
 			return 0
 		}
-		ui.Row().Style(style.Width(style.Fill), style.Height(NavBarHeight), style.Align(style.Center), style.Padding(0, pad, 0, pad), style.Gap(gap)).Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Height(NavBarHeight), style.Align(style.Center), style.Padding(0, navPad), style.Gap(navGap)).Children(func() {
 			left = ui.Row().Style(style.NoShrink(true), style.MinWidth(sideMin)).Children(func() {
 				lead = ui.Row().Style(style.Align(style.Center)).Children(leading)
 			})
@@ -1469,15 +1502,7 @@ func tabBadgeCount(st *state.AppState, idx int) string {
 	}
 	switch idx {
 	case TabInbox:
-		attnCount := 0
-		for _, th := range st.Threads {
-			if th.Archived || th.ArchivedAt != nil {
-				continue
-			}
-			if th.NeedsAttention || th.Status == protocol.ThreadStatusWaiting || len(st.PendingRequestsFor(th.ID)) > 0 {
-				attnCount++
-			}
-		}
+		attnCount := len(st.AttentionThreads())
 		if attnCount > 0 {
 			return fmt.Sprintf("%d", attnCount)
 		}
@@ -1496,15 +1521,7 @@ func tabBadgeCount(st *state.AppState, idx int) string {
 }
 
 func tabItems(st *state.AppState) []tabItem {
-	attnCount := 0
-	for _, th := range st.Threads {
-		if th.Archived || th.ArchivedAt != nil {
-			continue
-		}
-		if th.NeedsAttention || th.Status == protocol.ThreadStatusWaiting || len(st.PendingRequestsFor(th.ID)) > 0 {
-			attnCount++
-		}
-	}
+	attnCount := len(st.AttentionThreads())
 	inboxBadge := ""
 	if attnCount > 0 {
 		inboxBadge = fmt.Sprintf("%d", attnCount)
@@ -1881,6 +1898,8 @@ func switchHub(st *state.AppState, s *Shell, hubID string) {
 		s.CacheMessagesLoaded = make(map[string]bool)
 		s.HubCacheChecked = make(map[string]bool)
 		s.HubCacheLoading = make(map[string]bool)
+		s.messagesError = make(map[string]string)
+		s.messagesCopy = make(map[string]bool)
 		s.MessagesRetryAfter = make(map[string]time.Time)
 		s.MessagesFailures = make(map[string]int)
 		s.PromptSuggestionLoaded = make(map[string]bool)
@@ -1999,6 +2018,9 @@ func renderMobileToast(st *state.AppState, s *Shell) {
 			top, offset := false, float32(12)
 			if st.IsRemoteHub() || st.Connection == state.ConnConnected {
 				top, offset = s.toastPlace()
+				if !top && len(attentionThreads(st)) > 0 {
+					offset += needsYouBarHeight
+				}
 			}
 			attrs := []style.Attr{
 				style.Position(style.Absolute),
@@ -2090,7 +2112,7 @@ func renderMobileToast(st *state.AppState, s *Shell) {
 func (s *Shell) anySheetOpen() bool {
 	return s.ModelSheetOpen || s.AccessSheetOpen || s.TodoSheetOpen || s.ProjectSheetOpen ||
 		s.HubPairSheetOpen || s.NewSandboxSheetOpen || s.NewCaptainSheetOpen ||
-		s.SnoozeSheetOpen || s.CLIUpdateSheetOpen || s.VisualSheetOpen ||
+		s.SnoozeSheetOpen || s.NeedsYouSheetOpen || s.CLIUpdateSheetOpen || s.VisualSheetOpen ||
 		s.issues != nil && (s.issues.stateSheet.Peek() || s.issues.formSheet.Peek())
 }
 
@@ -2139,6 +2161,7 @@ func (s *Shell) openThread(st *state.AppState, threadID string) {
 	s.ActiveThreadID = threadID
 	s.LastThreadID = threadID
 	s.ComposingNew = false
+	s.DraftSettingsOf = threadID
 	if th, ok := chatThread(st, threadID); ok {
 		if th.ProviderID != "" {
 			s.DraftProviderID, s.DraftModelID = th.ProviderID, ""
@@ -2171,13 +2194,7 @@ func (s *Shell) openThread(st *state.AppState, threadID string) {
 func (s *Shell) startNewThread(st *state.AppState) {
 	s.ActiveThreadID = ""
 	s.ComposingNew = true
-	s.DraftSpeed = protocol.ModelSpeedStandard
-	if s.DraftProviderID == "" && st != nil && st.Preferences.DefaultProviderID != "" {
-		s.DraftProviderID = st.Preferences.DefaultProviderID
-	}
-	if s.DraftModelID == "" && st != nil && s.DraftProviderID == st.Preferences.DefaultProviderID {
-		s.DraftModelID = st.Preferences.DefaultModelID
-	}
+	s.forgetPicks()
 	s.touch()
 }
 

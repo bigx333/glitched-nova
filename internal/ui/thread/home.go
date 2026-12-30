@@ -482,10 +482,20 @@ func resolveHomeBranchState(st *state.AppState, cs *composerState, proj *protoco
 		}
 	}
 
+	picked := cs.Branch.Get() // Read in any case, to be told of a pick.
+	if !cs.UserPickedBranch {
+		picked = ""
+	}
+	return homeBranchState{Base: true, Branch: newWorktreeBase(st, defaultBranch, picked, fetched, hasFetched)}
+}
+
+// newWorktreeBase is the branch a new worktree starts from: the picked one, or
+// the project's default.
+func newWorktreeBase(st *state.AppState, defaultBranch, picked string, fetched protocol.GitBranchesResult, hasFetched bool) string {
+	defaultBranch, picked, current := strings.TrimSpace(defaultBranch), strings.TrimSpace(picked), strings.TrimSpace(fetched.Current)
 	known := func(b string) bool {
 		return b != "" && (!hasFetched || len(fetched.Branches) == 0 || b == current || slices.Contains(fetched.Branches, b))
 	}
-	picked := strings.TrimSpace(cs.Branch.Get())
 	firstPrimary := ""
 	for _, b := range fetched.Branches {
 		if b = strings.TrimSpace(b); b != "" && !isWorktreeBranch(st, b) {
@@ -498,7 +508,7 @@ func resolveHomeBranchState(st *state.AppState, cs *composerState, proj *protoco
 		base = firstPrimary
 	}
 	switch {
-	case cs.UserPickedBranch && known(picked):
+	case known(picked):
 		base = picked
 	case known(defaultBranch):
 		base = defaultBranch
@@ -507,7 +517,7 @@ func resolveHomeBranchState(st *state.AppState, cs *composerState, proj *protoco
 	case slices.Contains(fetched.Branches, "master"):
 		base = "master"
 	}
-	return homeBranchState{Base: true, Branch: base}
+	return base
 }
 
 // homeBranchLookupHostID returns the host that owns the checkout inspected by
@@ -1165,13 +1175,6 @@ func launchNewThread(st *state.AppState, cs *composerState, prompt string) {
 	wtPath := strings.TrimSpace(cs.WorktreePath.Peek())
 	baseBranch := currentHomeBranchState(st, cs).Branch
 	projID := cs.ProjectID.Peek()
-	if projID == "" {
-		wtMode = "scratch"
-		wtPath = ""
-		baseBranch = ""
-	} else if wtMode == "" || wtMode == "scratch" {
-		wtMode = "worktree"
-	}
 	attIDs, atts := messageAttachments("", cs.Attachments.Peek())
 	links, body := protocol.SplitMessageLinkedThreads(prompt)
 	title := strings.TrimSpace(body)
@@ -1184,9 +1187,8 @@ func launchNewThread(st *state.AppState, cs *composerState, prompt string) {
 	if title == "" {
 		title = "New thread"
 	}
-	params := protocol.ThreadCreateParams{
+	params := NewThreadParams(st, protocol.ThreadCreateParams{
 		HostID:         cs.HostID.Peek(),
-		Kind:           protocol.ThreadKindThread,
 		ProjectID:      projID,
 		FolderID:       cs.FolderID.Peek(),
 		Tags:           slices.Clone(cs.TagIDs.Peek()),
@@ -1201,7 +1203,7 @@ func launchNewThread(st *state.AppState, cs *composerState, prompt string) {
 		BaseBranch:     baseBranch,
 		InitialPrompt:  prompt,
 		AttachmentIDs:  attIDs,
-	}
+	}, ProjectGit{})
 
 	projName := ""
 	for _, pr := range st.Projects {

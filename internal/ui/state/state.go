@@ -1,6 +1,7 @@
 package state
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -460,6 +461,7 @@ type AppState struct {
 	RateLimits          map[string]protocol.ProviderRateLimits
 	rateLimitsFetchedAt time.Time
 	rateLimitsFailedAt  time.Time
+	rateLimitsRefused   bool // for good: only a reload or a manual refresh asks again
 	// rateLimitClock times provider.rateLimits calls; nil is time.Now.
 	rateLimitClock     func() time.Time
 	rateLimitsLoading  bool
@@ -2004,10 +2006,26 @@ func (s *AppState) ThreadErrorMessage(th protocol.Thread) string {
 	return ""
 }
 
+// ThreadErrorTooltip says why th failed and what to do, or "" if it didn't.
+func (s *AppState) ThreadErrorTooltip(th protocol.Thread) string {
+	if th.Status != protocol.ThreadStatusError {
+		return ""
+	}
+	msg := s.ThreadErrorMessage(th)
+	return cmp.Or(msg, "The last run failed.") + "\n" + ErrorRecoveryHint(msg)
+}
+
 // CompactErrorSummary collapses whitespace and truncates errMsg to at most
 // maxRunes runes for single-line sidebar and mobile row subtitles.
 func CompactErrorSummary(errMsg string, maxRunes int) string {
-	fields := strings.Fields(cleanThreadErrorText(errMsg))
+	errMsg = cleanThreadErrorText(errMsg)
+	// An agent that quit gave its reason after the exit status.
+	if _, quit, ok := strings.Cut(errMsg, "the agent quit with "); ok {
+		if _, why, _ := strings.Cut(quit, ": "); why != "" {
+			errMsg = why
+		}
+	}
+	fields := strings.Fields(errMsg)
 	if len(fields) == 0 {
 		return ""
 	}
@@ -2234,6 +2252,9 @@ func (s *AppState) AttentionLabel(th protocol.Thread) string {
 		if title := s.PendingRequestTitle(th.ID); title != "" {
 			return title
 		}
+		if label := s.crewRequestLabel(th); label != "" {
+			return label
+		}
 	}
 	if reason := strings.TrimSpace(th.AttentionReason); reason != "" {
 		return reason
@@ -2256,6 +2277,9 @@ func (s *AppState) AttentionTooltip(th protocol.Thread) string {
 			if title != "" {
 				return title
 			}
+		}
+		if label := s.crewRequestLabel(th); label != "" {
+			return label
 		}
 	}
 	if reason := strings.TrimSpace(th.AttentionReason); reason != "" {
@@ -2870,9 +2894,15 @@ func (s *AppState) RequestsSeq() uint64 { return s.requestsSeq.Load() }
 // any goroutine; take it with RequestsSeq before fetching.
 func (s *AppState) NextRequestSnapshotGen() uint64 { return s.requestSnapshotGen.Add(1) }
 
-// NeedsYou reports whether th is waiting on the user: flagged by the hub,
-// waiting, or holding a pending card or permission request.
+// NeedsYou reports whether th is waiting on the user, itself or, as a Captain,
+// with an open request of its crew, which its chat shows too.
 func (s *AppState) NeedsYou(th protocol.Thread) bool {
+	return s.NeedsYouItself(th) || s != nil && len(s.crewRequests(th.ID)) > 0
+}
+
+// NeedsYouItself reports whether th is waiting on the user: flagged by the hub,
+// waiting, or holding a pending card or permission request.
+func (s *AppState) NeedsYouItself(th protocol.Thread) bool {
 	if th.NeedsAttention || th.Status == protocol.ThreadStatusWaiting {
 		return true
 	}

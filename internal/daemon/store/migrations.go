@@ -1234,6 +1234,21 @@ var schemaMigrations = []Migration{
 			)`,
 		},
 	},
+	{
+		Version: 27,
+		Name:    "queued_message_settings",
+		Statements: []string{
+			`ALTER TABLE queued_messages ADD COLUMN settings_json TEXT`,
+		},
+	},
+	{
+		Version: 28,
+		Name:    "request_reasons",
+		Statements: []string{
+			`ALTER TABLE runtime_requests ADD COLUMN reason TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE runtime_requests ADD COLUMN once_only INTEGER NOT NULL DEFAULT 0`,
+		},
+	},
 }
 
 func (s *Store) migrate(ctx context.Context) error {

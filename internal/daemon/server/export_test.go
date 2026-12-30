@@ -58,6 +58,9 @@ func (s *Server) ClaimThread(ctx context.Context, threadID string) error {
 // LockPlacement stands in for a Captain or crew that is being placed on a machine.
 func (s *Server) LockPlacement(hostID string) (unlock func()) { return s.placements.locks.Lock(hostID) }
 
+// WaitingForPlacement returns how many wait for that lock.
+func (s *Server) WaitingForPlacement(hostID string) int { return s.placements.locks.Waiting(hostID) }
+
 // CaptainStartsOn reports whether a Captain is being made on a machine.
 func (s *Server) CaptainStartsOn(hostID string) bool { return s.placements.arriving(hostID, false) }
 
@@ -148,4 +151,20 @@ func (s *Server) ForgetThreadOf(ctx context.Context, hostID, id string) error {
 
 func (s *Server) NoCaptainOn(ctx context.Context, hostID, captainID string) error {
 	return s.noCaptainOn(ctx, hostID, captainID)
+}
+
+// CallHubAs passes an agent's call on to the hub without the checks here.
+func (s *Server) CallHubAs(ctx context.Context, captain protocol.Thread, method string, params any) error {
+	raw, _ := json.Marshal(params)
+	_, err := s.callHub(ctx, hubCall{Method: method, Params: raw, ThreadID: captain.ID, Mode: protocol.PermissionFullAccess, Captain: &store.CaptainCard{Thread: captain}})
+	return err
+}
+
+// SendToCrewWith has this VM ask the hub to send crew a message with an
+// attachment, whether or not it has the file or says which one it is.
+func (s *Server) SendToCrewWith(ctx context.Context, captain protocol.Thread, threadID, attachmentID string, files ...protocol.Attachment) error {
+	raw, _ := json.Marshal(protocol.MessageSendParams{ThreadID: threadID, Text: "Never", AttachmentIDs: []string{attachmentID}})
+	_, err := s.callHub(ctx, hubCall{Method: protocol.MethodMessageSend, Params: raw, ThreadID: captain.ID, Mode: protocol.PermissionFullAccess,
+		Captain: &store.CaptainCard{Thread: captain}, Files: files})
+	return err
 }

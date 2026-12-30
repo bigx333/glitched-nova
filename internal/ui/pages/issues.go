@@ -602,7 +602,7 @@ func renderIssueListRow(st *state.AppState, is *issuesPageState, iss protocol.Is
 	outer := ui.Row().Key("iss-row-wrap-"+id).
 		Style(
 			style.Width(style.Fill), style.Padding(0, theme.Space8), style.Gap(theme.Space8), style.Align(style.Center), style.NoShrink(true),
-			style.Height(recordHeight(narrow)), style.Radius(theme.RowRadius), theme.HoverFade,
+			style.Height(recordHeight(narrow)), style.Radius(theme.RowRadius), theme.RowFade,
 			style.Dynamic(func() style.Attr {
 				cp := pal.Get()
 				if selected() || checked() {

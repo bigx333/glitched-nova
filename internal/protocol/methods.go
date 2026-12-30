@@ -883,6 +883,10 @@ type MessageSendParams struct {
 	// CommandID goes with the request, not in its params. A message sent
 	// again under the same ID is stored once.
 	CommandID string `json:"-"`
+	// FromQueue is the ID that the message has in the thread's queue, which it
+	// leaves as it is sent. Its settings are for its own turn and don't become
+	// the thread's.
+	FromQueue string `json:"-"`
 
 	ThreadID       string          `json:"threadId"`
 	Text           string          `json:"text"`
@@ -1000,8 +1004,21 @@ type RequestCollectResult struct {
 }
 
 type RequestResolveParams struct {
-	ID         string                   `json:"id"`
+	ID string `json:"id"`
+	// ThreadID is the thread that asks and HostID its machine, as the app knows
+	// them. Machines may use the same ID, so the answer is refused if they don't
+	// fit it. Older apps send neither.
+	ThreadID   string                   `json:"threadId,omitempty"`
+	HostID     string                   `json:"hostId,omitempty"`
 	Resolution RuntimeRequestResolution `json:"resolution"`
+}
+
+// RequestResolveResult is the request as it is now.
+type RequestResolveResult struct {
+	RuntimeRequest
+	// AlreadyAnswered is set when the request was closed before this answer came,
+	// which then does nothing.
+	AlreadyAnswered bool `json:"alreadyAnswered,omitempty"`
 }
 
 // --- folder.* ---
@@ -2033,6 +2050,9 @@ type HostRemoveParams struct {
 	// it while the hub has copies of its chats.
 	Confirm          bool `json:"confirm,omitempty"`
 	AllowHistoryLoss bool `json:"allowHistoryLoss,omitempty"`
+	// KeepChats removes a sandbox that its provider only shows to another login
+	// from Nova alone. Nothing is deleted at the provider.
+	KeepChats bool `json:"keepChats,omitempty"`
 }
 
 type HostTestParams struct {

@@ -505,7 +505,6 @@ func (e *Engine) resolveThreadExecutionConfigLocked(
 
 func (e *Engine) enqueueNotificationLocked(ctx context.Context, thread protocol.Thread, wakePrompt string, attachmentIDs []string, mode string) (protocol.MessageSendResult, error) {
 	now := e.nowFn()
-	existingQueue, _ := e.store.ListQueuedMessages(ctx, thread.ID)
 	attachments := e.resolveAttachments(ctx, attachmentIDs)
 	attJSON, _ := json.Marshal(attachments)
 	qm := protocol.QueuedMessage{
@@ -514,7 +513,6 @@ func (e *Engine) enqueueNotificationLocked(ctx context.Context, thread protocol.
 		Text:        wakePrompt,
 		Attachments: attachments,
 		Mode:        mode,
-		Position:    len(existingQueue),
 		CreatedAt:   now,
 	}
 
@@ -533,8 +531,8 @@ func (e *Engine) enqueueNotificationLocked(ctx context.Context, thread protocol.
 		ProjectionStatements: []sqlite.Statement{
 			{
 				SQL: `INSERT INTO queued_messages (id, thread_id, text, attachments_json, mode, position, created_at)
-				        VALUES (?, ?, ?, ?, ?, ?, ?)`,
-				Args: []any{qm.ID, qm.ThreadID, qm.Text, nullableJSON(attJSON), qm.Mode, qm.Position, now.UnixNano()},
+				        VALUES (?, ?, ?, ?, ?, ` + queueEnd + `, ?)`,
+				Args: []any{qm.ID, qm.ThreadID, qm.Text, nullableJSON(attJSON), qm.Mode, qm.ThreadID, now.UnixNano()},
 			},
 		},
 		Events: []store.EventInput{
@@ -554,7 +552,7 @@ func (e *Engine) enqueueNotificationLocked(ctx context.Context, thread protocol.
 	if err != nil {
 		return protocol.MessageSendResult{}, err
 	}
-	return protocol.MessageSendResult{Queued: &qm}, nil
+	return protocol.MessageSendResult{Queued: e.withPosition(ctx, qm)}, nil
 }
 
 // steerNotificationLocked steers text without a user message: a Captain

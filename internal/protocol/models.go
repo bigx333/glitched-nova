@@ -660,10 +660,29 @@ type RuntimeRequest struct {
 	EnvFile     string                    `json:"envFile,omitempty"`
 	Questions   []ClarifyQuestion         `json:"questions,omitempty"`
 	EnvFields   []EnvRequestField         `json:"envFields,omitempty"`
-	Resolution  *RuntimeRequestResolution `json:"resolution,omitempty"`
+	// Reason is why the agent program asks, in its own words. OnceOnly says
+	// that it takes a yes for this one call only, not "always".
+	Reason     string                    `json:"reason,omitempty"`
+	OnceOnly   bool                      `json:"onceOnly,omitempty"`
+	Resolution *RuntimeRequestResolution `json:"resolution,omitempty"`
 	CreatedAt   time.Time                 `json:"createdAt"`
 	ResolvedAt  *time.Time                `json:"resolvedAt,omitempty"`
 }
+
+// CountedRequestID reports whether an agent counted up to id, as Codex and ACP
+// agents do in each process, so that others have it too.
+func CountedRequestID(id string) bool {
+	for _, prefix := range []string{"codex_req_", "acp_req_"} {
+		if n, ok := strings.CutPrefix(id, prefix); ok && len(n) < 20 { // no UUID
+			return true
+		}
+	}
+	return false
+}
+
+// Key tells a request from those of all other threads. Two machines may give
+// theirs the same ID.
+func (r RuntimeRequest) Key() string { return r.ThreadID + "/" + r.ID }
 
 // QueuedMessageModeNotification identifies internal Captain wake/completion
 // notifications queued behind an active run rather than user follow-ups.
@@ -687,6 +706,21 @@ type QueuedMessage struct {
 	Position    int          `json:"position"`
 	CreatedAt   time.Time    `json:"createdAt"`
 	Error       string       `json:"error,omitempty"` // why a waiting message could not be delivered
+
+	// Settings is nil for a message that was sent without its own.
+	Settings *QueuedSettings `json:"-"`
+}
+
+// QueuedSettings are those that a queued message was sent with. ProviderID,
+// ModelID, Effort and Speed go together: without a ProviderID the message
+// takes the thread's, and without a PermissionMode the thread's access. It
+// never gets more access than the thread has when it runs.
+type QueuedSettings struct {
+	ProviderID     string          `json:"providerId,omitempty"`
+	ModelID        string          `json:"modelId,omitempty"`
+	Effort         ReasoningEffort `json:"effort,omitempty"`
+	Speed          ModelSpeed      `json:"speed,omitempty"`
+	PermissionMode PermissionMode  `json:"permissionMode,omitempty"`
 }
 
 // --- Folders & Tags ---
