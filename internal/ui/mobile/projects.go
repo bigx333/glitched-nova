@@ -61,6 +61,6 @@ func (s *Shell) projectSheetClosed() {
 	}
 	s.setPicks(*s.picksBeforeAdding)
 	s.picksBeforeAdding, s.addingProject = nil, false
-	s.lateAddition = s.ProjectActionBusy
+	s.projectSheetSession++ // what still runs has no chat to go to
 	s.touch()
 }

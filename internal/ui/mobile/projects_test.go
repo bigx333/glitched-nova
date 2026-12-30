@@ -80,18 +80,21 @@ func TestAddProjectFromTheSettings(t *testing.T) {
 		}
 		sh.DraftHostID = "host-y" // chosen in the sheet
 		want := PageRef{projectsPage, "new"}
+		session := sh.startProjectAction()
 		if late {
-			sh.ProjectActionBusy, want.ID = true, "" // a clone goes on
+			want.ID = ""
 			sh.projectSheetSig.Set(false)
 			tt.Frame()
 			sh.ProjectSheetOpen = true // for a chat
 			sh.projectSheetSig.Set(true)
 			tt.Frame()
-			sh.ProjectActionBusy = false
 		}
-		upsertAndSelectProject(st, sh, nil, protocol.Project{ID: "new", Name: "New one"})
+		if !sh.endProjectAction(st, session, nil) {
+			t.Fatal("it failed")
+		}
+		upsertAndSelectProject(st, sh, nil, protocol.Project{ID: "new", Name: "New one"}, session)
 		advanceFrames(tt, 600*time.Millisecond)
-		if sh.Page != want || sh.ProjectSheetOpen != late || sh.addingProject || sh.lateAddition {
+		if sh.Page != want || sh.ProjectSheetOpen != late || sh.addingProject {
 			t.Errorf("late %v: on %+v, sheet %v", late, sh.Page, sh.ProjectSheetOpen)
 		}
 		if sh.DraftHostID != "host-x" || sh.DraftProjectID != "proj-1" {
