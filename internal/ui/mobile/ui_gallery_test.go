@@ -502,6 +502,19 @@ func diffsScenes() []mobileScene {
 		})
 		scene("commit", "", sheet(diffsCommit, 336))
 		scene("pr", "", sheet(diffsPR, 336))
+		out = append(out, mobileScene{name: fmt.Sprintf("diffs-card-%.0f", w), setup: func(g *mobileGallery) {
+			g.tt.Resize(w, galHeight)
+			paths := []string{"/srv/work/README.md", "/srv/work/internal/ui/mobile/a_file_with_a_really_long_name_that_wraps_test.go", "/tmp/notes.txt"}
+			for i, paths := range [][]string{paths[:1], paths, append(paths, "c.go", "d.go", "e.go")} {
+				addItem(protocol.TurnItem{Kind: protocol.TurnItemFileEdit, Title: "Edit", TouchedPaths: paths, RunID: fmt.Sprint("r", i)})(g.st, g.tt.Now())
+				items := g.st.ActiveTurnItems[kindsThread]
+				items[len(items)-1].ID = fmt.Sprint("edit-", i)
+				addMessage(protocol.Message{ID: fmt.Sprint("m-", i), Role: agent, Text: "These are done.", RunID: fmt.Sprint("r", i)})(g.st, g.tt.Now())
+			}
+			messagesLoaded(g.st, g.sh, kindsThread)
+			openChat(kindsThread)(g)
+			g.st.UpdateThreadCopies(kindsThread, func(th *protocol.Thread) { th.WorktreePath = "/srv/work" })
+		}})
 		if w != galWidth {
 			continue
 		}

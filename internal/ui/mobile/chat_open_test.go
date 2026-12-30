@@ -179,3 +179,44 @@ func TestPhoneDiffOfAReplyFails(t *testing.T) {
 		wantTexts(t, tt, patch, "Not connected to the hub. These are the changes as last seen.")
 	})
 }
+
+// A card lists what an agent changed, and each file opens its diff, also by the
+// whole path that agents use.
+func TestPhoneCardOfChangedFiles(t *testing.T) {
+	_, st, sh, tt := diffsPhone(t)
+	edit := func(id string, paths ...string) protocol.TurnItem {
+		return protocol.TurnItem{ID: id, ThreadID: "th-1", RunID: "r1", Kind: protocol.TurnItemFileEdit, Phase: protocol.TurnPhaseDone, Title: "Edit", TouchedPaths: paths, CreatedAt: time.Unix(1, 0)}
+	}
+	show := func(items ...protocol.TurnItem) {
+		st.ActiveTurnItems["th-1"] = items
+		st.Touch(state.DomainData)
+		st.TouchThreadMessages("th-1")
+		advanceFrames(tt, 300*time.Millisecond)
+	}
+	messagesLoaded(st, sh, "th-1")
+	sh.openThread(st, "th-1")
+	show(edit("e1", "/srv/work/README.md"), edit("e2", "/srv/work/docs/README.md", "/srv/work/README.md"))
+	wantTexts(t, tt, "docs/")
+	wantNoTexts(t, tt, "/srv/work")
+
+	press(t, tt, "Open diff for README.md")
+	wantTexts(t, tt, "+1", "@@ -1,1 +1,2 @@")
+	back(tt)
+	if sh.ActiveThreadID != "th-1" {
+		t.Fatalf("Back led to %+v", sh.currentPlace(st))
+	}
+	press(t, tt, "Open diff for docs/README.md")
+	wantTexts(t, tt, "This file isn't changed any more", "It was committed or undone since.")
+	back(tt)
+
+	paths := []string{"/srv/work/a1", "/srv/work/a2", "/srv/work/a3", "/srv/work/a4", "/srv/work/a5"}
+	show(edit("e1", paths...))
+	wantTexts(t, tt, "a4", "a5")
+	show(edit("e1", append(paths, "/srv/work/a6")...))
+	wantTexts(t, tt, "a4", "2 more files")
+	wantNoTexts(t, tt, "a5", "a6")
+	press(t, tt, "Open all changes")
+	if want := (PageRef{diffsPage, "th-1"}); sh.Page != want {
+		t.Errorf("the rest led to %+v", sh.Page)
+	}
+}

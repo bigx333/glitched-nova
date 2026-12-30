@@ -3,7 +3,6 @@ package mobile
 import (
 	"fmt"
 	"path"
-	"slices"
 	"strings"
 
 	"github.com/egoist/mygo"
@@ -35,10 +34,8 @@ func renderDiffsFile(st *state.AppState, s *Shell, d *diffsUI, ch *panes.Changes
 	var view *editor.DiffState
 	file := func() (protocol.DiffFile, bool) {
 		_ = ch.Rev.Get()
-		if i := slices.IndexFunc(ch.Files, func(f protocol.DiffFile) bool { return f.Path == name }); i >= 0 {
-			return ch.Files[i], true
-		}
-		return protocol.DiffFile{Path: name}, false
+		th, _ := chatThread(st, threadID)
+		return ch.File(th.WorktreePath, name)
 	}
 	// shown reports whether to show the file, and not why it can't be.
 	shown := func() bool {
@@ -58,7 +55,7 @@ func renderDiffsFile(st *state.AppState, s *Shell, d *diffsUI, ch *panes.Changes
 		})
 		theme.Divider()
 		ui.Show(shown, func() {
-			changedFileDiff(st, file, func(f protocol.DiffFile) *editor.DiffState {
+			changedFileDiff(st, file, "It was committed or undone since.", func(f protocol.DiffFile) *editor.DiffState {
 				v := review.OneColumn(f, diffsCommentHeight)
 				v.LineSelection = true
 				v.OnLineSelection = func(editor.DiffLineRange) {

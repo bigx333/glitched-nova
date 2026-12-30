@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path"
 	"strings"
 	"time"
 
@@ -69,6 +70,27 @@ func NewChanges() *Changes {
 		PRBody:    ui.NewSignal(""),
 		PRDraft:   ui.NewSignal(false),
 	}
+}
+
+// File returns the changed file that is called name: as in Files, by its whole
+// path, or, as an agent may, by the path from folder, where the thread works.
+func (s *Changes) File(folder, name string) (protocol.DiffFile, bool) {
+	found, ok := protocol.DiffFile{Path: name}, false
+	full := name
+	if !path.IsAbs(name) {
+		full = path.Join(folder, name)
+	}
+	for _, f := range s.Files {
+		if f.Path == name {
+			return f, true
+		}
+		// What is before it must be the repository: folder, or one around it.
+		root, ends := strings.CutSuffix(full, "/"+f.Path)
+		if ends && strings.HasPrefix(folder+"/", root+"/") && (!ok || len(f.Path) < len(found.Path)) {
+			found, ok = f, true
+		}
+	}
+	return found, ok
 }
 
 func (s *Changes) Bump() { s.Rev.Set(s.Rev.Peek() + 1) }
