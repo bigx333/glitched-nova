@@ -45,5 +45,5 @@ func SetHistoryRetryPauseForTest(d time.Duration) (restore func()) {
 }
 
 func ReadFullToolOutputForTest(b state.Backend, threadID, itemID string) (string, error) {
-	return readFullToolOutput(context.Background(), b, threadID, itemID)
+	return chat.ReadToolOutput(context.Background(), b, threadID, itemID)
 }

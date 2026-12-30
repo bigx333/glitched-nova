@@ -352,7 +352,7 @@ func renderVisualEntry(
 				st.Track(state.DomainData)
 				st.TrackThreadMessages(threadID)
 				if len(entry.Items) > 0 {
-					liveOut = st.CommandOutputs[entry.Items[0].ID]
+					liveOut = st.CommandOutputs[state.ItemKey{ThreadID: threadID, ItemID: entry.Items[0].ID}].Text
 				}
 			}
 			vis := entry.Visual

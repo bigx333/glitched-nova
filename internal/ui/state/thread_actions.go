@@ -542,10 +542,8 @@ func (s *AppState) RetryCaptain(run RunCall, capThread protocol.Thread) {
 			s.PushToast(ToastError, "Retry failed", err.Error())
 		}
 	}
-	timeout, send := s.MessageTimeout(captainID, 15*time.Second), run
-	run = func(timeout time.Duration, work func(ctx context.Context) error, done func(err error)) {
-		s.AfterAccessPick(captainID, func(Backend) { send(timeout, work, done) })
-	}
+	timeout := s.MessageTimeout(captainID, 15*time.Second)
+	run = s.WaitForAccessPick(captainID, run)
 	if msgID := s.LastUserMessageID(captainID); msgID != "" {
 		run(timeout, func(ctx context.Context) error {
 			return hub.Call(ctx, protocol.MethodMessageRetry, protocol.MessageRetryParams{

@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/chat"
 	"glitched-nova/internal/ui/state"
 )
 
@@ -38,7 +39,7 @@ func TestTurnsStartAfterAnAccessChange(t *testing.T) {
 		"retry": func(st *state.AppState) { retryMessage(st, "t", "m") },
 		"edit": func(st *state.AppState) {
 			st.ActiveMessages["t"] = []protocol.Message{{ID: "m", ThreadID: "t", Role: protocol.RoleUser, Text: "hi"}}
-			saveEditedMessage(st, "t", 0, "new")
+			chat.EditMessage(st, threadRunCall(st), "t", "m", "new", nil)
 		},
 		"interrupt for a steer": func(st *state.AppState) { InterruptPendingSteer(st, "t", "m") },
 		"visual":                func(st *state.AppState) { resolveVisualActions(st, nil).SendPrompt("t", "hi") },

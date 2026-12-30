@@ -114,6 +114,13 @@ func (s *AppState) RunAfterAccessPick(threadID string, timeout time.Duration, wo
 	})
 }
 
+// WaitForAccessPick is run after AfterAccessPick.
+func (s *AppState) WaitForAccessPick(threadID string, run RunCall) RunCall {
+	return func(timeout time.Duration, work func(ctx context.Context) error, done func(err error)) {
+		s.AfterAccessPick(threadID, func(Backend) { run(timeout, work, done) })
+	}
+}
+
 // ChangeThreadSettings shows the settings in p at once, in every copy of the
 // thread and in view, and sends them to the hub. Changes of a thread are sent
 // one after another, so the last one accepted is what the hub has. Each answer
