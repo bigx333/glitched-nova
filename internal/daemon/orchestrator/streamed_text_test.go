@@ -5,16 +5,18 @@ import (
 	"time"
 
 	"glitched-nova/internal/daemon/provider"
+	"glitched-nova/internal/protocol"
 )
 
-// holdStreamedWrite makes a write of streamed text wait, which has read the
-// text already. write goes on with it and returns when it is stored.
-func holdStreamedWrite(t *testing.T, eng *Engine, as *activeSession) (write func()) {
+// holdTextWrite runs write up to where it has read the reply's text but hasn't
+// stored it. during runs then, as far as it gets without the stored text, and
+// the rest of both after it.
+func holdTextWrite(t *testing.T, eng *Engine, as *activeSession, write, during func()) {
 	t.Helper()
-	held, release, stored := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	held, release, written, done := make(chan struct{}), make(chan struct{}), make(chan struct{}), make(chan struct{})
 	first := true
 	as.flushMu.Lock() // The hook is read with it.
-	eng.beforeStreamedWrite = func() {
+	eng.beforeTextWrite = func() {
 		if first {
 			first = false
 			close(held)
@@ -22,18 +24,23 @@ func holdStreamedWrite(t *testing.T, eng *Engine, as *activeSession) (write func
 		}
 	}
 	as.flushMu.Unlock()
-	as.mu.Lock()
-	as.unsavedText = true
-	as.mu.Unlock()
-	go func() {
-		defer close(stored)
-		eng.flushStreamedText(t.Context(), as)
-	}()
+	go func() { defer close(written); write() }()
 	<-held
-	return func() {
-		close(release)
-		<-stored
+	go func() { defer close(done); during() }()
+	select {
+	case <-done: // It didn't wait.
+	case <-time.After(100 * time.Millisecond):
 	}
+	close(release)
+	<-written
+	<-done
+}
+
+func addReplyText(as *activeSession, text string) {
+	as.mu.Lock()
+	defer as.mu.Unlock()
+	as.assistantText.WriteString(text)
+	as.unsavedText = true
 }
 
 // Streamed text that is written late must not replace the finished reply.
@@ -41,12 +48,11 @@ func TestLateStreamedWriteKeepsTheFinishedReply(t *testing.T) {
 	ctx, eng, as, th, _ := startUnackedSteerThread(t)
 	eng.handleProviderEvent(ctx, as, turnEndEvent(nil))
 	eng.openFollowUpTurn(ctx, as)
-	write := holdStreamedWrite(t, eng, as) // Of the follow-up, which has said nothing yet.
-	as.mu.Lock()
-	as.assistantText.WriteString("Reply.")
-	as.mu.Unlock()
-	eng.handleProviderEvent(ctx, as, turnEndEvent(nil))
-	write()
+	addReplyText(as, "Rep")
+	holdTextWrite(t, eng, as, func() { eng.flushStreamedText(ctx, as) }, func() {
+		addReplyText(as, "ly.")
+		eng.handleProviderEvent(ctx, as, turnEndEvent(nil))
+	})
 	msgs := settledMessages(t, ctx, eng.store, eng, th.ID)
 	if last := msgs[len(msgs)-1]; last.Text != "Reply." || last.Status != "complete" {
 		t.Fatalf("the finished reply was replaced:%s", describeMessages(msgs))
@@ -59,19 +65,46 @@ func TestStreamedTextIsStoredInOrder(t *testing.T) {
 	as.mu.Lock()
 	msgID := as.activeMessageID
 	as.mu.Unlock()
-	write := holdStreamedWrite(t, eng, as)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
+	addReplyText(as, " Some.")
+	holdTextWrite(t, eng, as, func() { eng.flushStreamedText(ctx, as) }, func() {
 		eng.handleProviderEvent(ctx, as, provider.AgentEvent{Kind: provider.EventTextDelta, TextDelta: &provider.TextDeltaEvent{Delta: " More.", Done: true}})
-	}()
-	select {
-	case <-done: // The newer text didn't wait.
-	case <-time.After(100 * time.Millisecond):
-	}
-	write()
-	<-done
-	if msg, err := eng.store.GetMessage(ctx, msgID); err != nil || msg.Text != "Before steer. More." {
+	})
+	if msg, err := eng.store.GetMessage(ctx, msgID); err != nil || msg.Text != "Before steer. Some. More." {
 		t.Fatalf("stored %q (%v), want the newest text", msg.Text, err)
+	}
+}
+
+// A fork made while the reply is being stored gets all of it.
+func TestForkHasTheWholeReply(t *testing.T) {
+	for _, tc := range []struct {
+		name, want string
+		write      func(*Engine, *activeSession)
+	}{
+		{"streaming", "Before steer. More.", func(eng *Engine, as *activeSession) { eng.flushStreamedText(t.Context(), as) }},
+		{"turn ends", "Before steer. More.", func(eng *Engine, as *activeSession) {
+			eng.handleProviderEvent(t.Context(), as, turnEndEvent(nil))
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, eng, as, th, _ := startUnackedSteerThread(t)
+			addReplyText(as, " More.")
+			var fork protocol.Thread
+			holdTextWrite(t, eng, as, func() { tc.write(eng, as) }, func() {
+				var err error
+				if fork, err = eng.ForkThread(ctx, "fork", protocol.ThreadForkParams{ThreadID: th.ID}); err != nil {
+					t.Error(err)
+				}
+			})
+			list, err := eng.store.ListMessages(ctx, protocol.MessageListParams{ThreadID: fork.ID, Limit: 50})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, m := range list.Messages {
+				if m.Role == protocol.RoleAssistant && m.Text == tc.want {
+					return
+				}
+			}
+			t.Errorf("the fork has:%s", describeMessages(list.Messages))
+		})
 	}
 }

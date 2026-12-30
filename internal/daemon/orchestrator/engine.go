@@ -191,9 +191,9 @@ type Engine struct {
 	// beforeFollowUpReopen, when set (tests only), runs between writing a
 	// reopened follow-up's message and claiming the run.
 	beforeFollowUpReopen func()
-	// beforeStreamedWrite, when set (tests only), runs between reading a
+	// beforeTextWrite, when set (tests only), runs between reading a
 	// session's streamed text and storing it.
-	beforeStreamedWrite func()
+	beforeTextWrite func()
 	// beforeFollowUpFinishSet, when set (tests only), runs after a settle
 	// armed a follow-up and before it attaches the run's finish.
 	beforeFollowUpFinishSet func()
@@ -356,7 +356,7 @@ type activeSession struct {
 	outputRedactHeld map[string]heldOutput // Command output that may start a secret, by item ID and stream.
 	lastFlush          time.Time
 	unsavedText        bool       // Text came since lastFlush.
-	flushMu            sync.Mutex // Held from reading the streamed text until it is stored, so an older text never follows a newer one. Taken before mu.
+	flushMu            sync.Mutex // Held from reading the reply's text until it is stored, so nobody finds or writes an older one meanwhile. Taken before mu.
 	latestUsage        *protocol.TokenUsage
 	latestContext      *protocol.ContextUsage
 	hasLastCompactAt   bool
@@ -4037,8 +4037,8 @@ func (e *Engine) flushStreamedText(ctx context.Context, as *activeSession) {
 	}
 	as.mu.Unlock()
 	if unsaved {
-		if e.beforeStreamedWrite != nil {
-			e.beforeStreamedWrite()
+		if e.beforeTextWrite != nil {
+			e.beforeTextWrite()
 		}
 		e.flushAssistantMessage(ctx, as.threadID, runID, msgID, "streaming", secrets.Redact(text, vals), secrets.Redact(reason, vals), as.modelID, nil)
 	}
@@ -4973,9 +4973,14 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, outcome, err
 	redactVals := e.redactValues(as.threadID)
 	errMsg = provider.HideSecrets(secrets.Redact(errMsg, redactVals))
 
+	// Whoever finds the turn over also finds its reply stored.
+	as.flushMu.Lock()
+	replyStored := sync.OnceFunc(as.flushMu.Unlock)
+	defer replyStored()
 	as.mu.Lock()
 	runID := as.activeRunID
 	if runID == "" {
+		replyStored()
 		// A follow-up turn that ended without output finishes the run still
 		// waiting for one.
 		fu := takeFollowUpLocked(as)
@@ -5178,8 +5183,12 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, outcome, err
 		})
 	}
 	if msgID != "" && errorMsgHintOp != protocol.HintInsert {
+		if e.beforeTextWrite != nil {
+			e.beforeTextWrite()
+		}
 		e.flushAssistantMessage(ctx, as.threadID, runID, msgID, msgStatus, textSnap, reasonSnap, as.modelID, usage)
 	}
+	replyStored()
 
 	// 2. Settle ALL open tool items so no spinner stays stuck forever.
 	itemTerminalPhase := protocol.TurnPhaseDone
