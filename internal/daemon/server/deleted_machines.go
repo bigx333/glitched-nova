@@ -505,7 +505,7 @@ func (s *Server) forgetDeletedMachine(ctx context.Context, hostID string) error 
 		if err := s.hosts.RemoveHost(ctx, m.HostID); err != nil {
 			return err
 		}
-		_ = s.store.DeleteSandbox(ctx, m.SandboxID)
+		_ = s.store.DeleteSandboxOf(ctx, h)
 		s.engine.EmitHint(ctx, protocol.TableSandboxes, protocol.HintDelete, m.SandboxID, protocol.HintScopes{HostID: m.HostID})
 	}
 	if err := s.store.ForgetDeletedMachine(ctx, m.HostID); err != nil {

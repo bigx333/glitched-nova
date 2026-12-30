@@ -390,7 +390,7 @@ func (s *Server) dropSandboxKeepingChats(ctx context.Context, h protocol.Host) e
 			return err // The host stays, so that the next look at it tries again.
 		}
 	}
-	if err := s.store.DeleteSandbox(ctx, sandboxID); err != nil && !errors.Is(err, store.ErrNotFound) {
+	if err := s.store.DeleteSandboxOf(ctx, h); err != nil && !errors.Is(err, store.ErrNotFound) {
 		return err
 	}
 	if hostID != "" {

@@ -83,7 +83,7 @@ func TestLateSavesDontBringASandboxBack(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = s.Close() })
 	sb := protocol.SandboxInstance{ID: "sb", ProviderID: protocol.SandboxProviderBoat, HostID: "h", Name: "blue-box", State: "running"}
-	host := protocol.Host{ID: "h", Name: "blue-box", Kind: protocol.HostKindSandbox, Sandbox: &protocol.HostSandboxMeta{SandboxID: "sb"}}
+	host := protocol.Host{ID: "h", Name: "blue-box", Kind: protocol.HostKindSandbox, Sandbox: &protocol.HostSandboxMeta{ProviderID: protocol.SandboxProviderBoat, SandboxID: "sb"}}
 	before := s.SandboxRemovals()
 	add := func(since uint64) error {
 		_, err := s.AddSandbox(ctx, sb, since)
@@ -131,10 +131,39 @@ func TestLateSavesDontBringASandboxBack(t *testing.T) {
 	if _, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `DELETE FROM sandbox_instances WHERE id = 'sb2'`}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.DeleteSandbox(ctx, "sb2"); !errors.Is(err, ErrNotFound) {
+	// Another machine has a host of the same sandbox. It has nothing to do with this one.
+	twin := host
+	twin.ID = "h3"
+	if _, err := s.UpsertHost(ctx, twin); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteSandboxOf(ctx, host); !errors.Is(err, ErrNotFound) {
 		t.Errorf("deleting one that only has a host: %v", err)
 	}
 	if err := saves["UpdateSandbox"](); !errors.Is(err, ErrNotFound) {
 		t.Errorf("UpdateSandbox after that: %v", err)
+	}
+	if _, err := s.GetHost(ctx, "h2"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("its host stays: %v", err)
+	}
+	if _, err := s.GetHost(ctx, "h3"); err != nil {
+		t.Errorf("the other host of that sandbox: %v", err)
+	}
+	other := sb
+	other.HostID, other.ProviderID = "h3", protocol.SandboxProviderDocker
+	if _, err := s.UpdateSandbox(ctx, other); !errors.Is(err, ErrNotFound) {
+		t.Errorf("UpdateSandbox for a sandbox of another provider: %v", err)
+	}
+	// With a record, the host on it stays too when another one is removed.
+	other = sb
+	other.HostID = "h3"
+	if _, err := s.UpsertSandbox(ctx, other); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteSandboxOf(ctx, host); err != nil {
+		t.Error(err)
+	}
+	if _, err := s.GetHost(ctx, "h3"); err != nil {
+		t.Errorf("the host on the record: %v", err)
 	}
 }

@@ -86,7 +86,7 @@ func TestConnectToASandboxThatIsDeletedMeanwhile(t *testing.T) {
 		Store: db,
 		// Connect calls this after reading the host and before saving it.
 		SecretLookup: func(string) (string, map[string]string, string, error) {
-			_ = db.DeleteSandbox(ctx, "sb")
+			_ = db.DeleteSandboxOf(ctx, protocol.Host{ID: peer.HostID(), Sandbox: &protocol.HostSandboxMeta{ProviderID: protocol.SandboxProviderDocker, SandboxID: "sb"}})
 			return peer.Tokens().Full, nil, "", nil
 		},
 	})
@@ -96,7 +96,7 @@ func TestConnectToASandboxThatIsDeletedMeanwhile(t *testing.T) {
 	t.Cleanup(func() { _ = mgr.Close() })
 	host, err := db.UpsertHost(ctx, protocol.Host{
 		ID: peer.HostID(), Name: "peer", Kind: protocol.HostKindSandbox, Transport: protocol.HostTransportSandbox, Enabled: true,
-		HTTPURL: peer.URL(), WSURL: peer.WSURL(), Sandbox: &protocol.HostSandboxMeta{SandboxID: "sb", SandboxState: "running"},
+		HTTPURL: peer.URL(), WSURL: peer.WSURL(), Sandbox: &protocol.HostSandboxMeta{ProviderID: protocol.SandboxProviderDocker, SandboxID: "sb", SandboxState: "running"},
 	})
 	if err != nil {
 		t.Fatal(err)

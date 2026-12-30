@@ -59,9 +59,13 @@ func (s *Store) SaveSandboxHost(ctx context.Context, h protocol.Host, sandboxID 
 	return s.saveHost(ctx, h, hasRow(ctx, `SELECT 1 FROM sandbox_instances WHERE id = ?`, sandboxID))
 }
 
-func hasRow(ctx context.Context, query, id string) func(*sqlite.DB) error {
+func hasRow(ctx context.Context, query string, args ...string) func(*sqlite.DB) error {
 	return func(w *sqlite.DB) error {
-		rows, err := w.Query(ctx, query, strings.TrimSpace(id))
+		trimmed := make([]any, len(args))
+		for i, a := range args {
+			trimmed[i] = strings.TrimSpace(a)
+		}
+		rows, err := w.Query(ctx, query, trimmed...)
 		if err == nil && len(rows.Values) == 0 {
 			err = ErrNotFound
 		}
@@ -639,14 +643,16 @@ func (s *Store) UpsertSandbox(ctx context.Context, sb protocol.SandboxInstance) 
 	return s.saveSandbox(ctx, sb, nil)
 }
 
-// hostOfSandbox finds the host of a sandbox. host.add makes one without a record
-// of the sandbox itself.
-const hostOfSandbox = `kind = 'sandbox' AND json_valid(sandbox_json) AND json_extract(sandbox_json, '$.sandboxId') = ?1`
+// hostOfSandbox matches the host ?2 if it is one of the sandbox ?1 of the
+// provider ?3. host.add makes one without a record of the sandbox itself.
+const hostOfSandbox = `(id = ?2 AND kind = 'sandbox' AND json_valid(sandbox_json)
+	AND json_extract(sandbox_json, '$.sandboxId') = ?1 AND json_extract(sandbox_json, '$.providerId') = ?3)`
 
 // UpdateSandbox changes a sandbox that has a record or a host. It returns
 // ErrNotFound if it was removed.
 func (s *Store) UpdateSandbox(ctx context.Context, sb protocol.SandboxInstance) (protocol.SandboxInstance, error) {
-	return s.saveSandbox(ctx, sb, hasRow(ctx, `SELECT 1 FROM sandbox_instances WHERE id = ?1 UNION SELECT 1 FROM hosts WHERE `+hostOfSandbox, sb.ID))
+	return s.saveSandbox(ctx, sb, hasRow(ctx, `SELECT 1 FROM sandbox_instances WHERE id = ?1 UNION SELECT 1 FROM hosts WHERE `+hostOfSandbox,
+		sb.ID, sb.HostID, string(sb.ProviderID)))
 }
 
 // SandboxRemovals counts the sandboxes removed so far, for AddSandbox.
@@ -771,11 +777,17 @@ func (s *Store) ListSandboxes(ctx context.Context, providerID protocol.SandboxPr
 
 // DeleteSandbox permanently removes the records of a sandbox and of its host.
 func (s *Store) DeleteSandbox(ctx context.Context, id string) error {
-	id = strings.TrimSpace(id)
+	return s.DeleteSandboxOf(ctx, protocol.Host{Sandbox: &protocol.HostSandboxMeta{SandboxID: id}})
+}
+
+// DeleteSandboxOf is DeleteSandbox for the sandbox of h. It removes no other
+// host, also if that is of the same sandbox.
+func (s *Store) DeleteSandboxOf(ctx context.Context, h protocol.Host) error {
+	id := strings.TrimSpace(h.Sandbox.SandboxID)
 	return s.WithWriteLock(ctx, func(w *sqlite.DB) error {
 		results, err := w.Transaction(ctx, []sqlite.Statement{
-			{SQL: `DELETE FROM hosts WHERE kind = 'sandbox' AND id = (SELECT host_id FROM sandbox_instances WHERE id = ?)`, Args: []any{id}},
-			{SQL: `DELETE FROM hosts WHERE ` + hostOfSandbox, Args: []any{id}},
+			{SQL: `DELETE FROM hosts WHERE ` + hostOfSandbox + ` OR (kind = 'sandbox' AND ?2 IN (id, '')
+				AND id = (SELECT host_id FROM sandbox_instances WHERE id = ?1))`, Args: []any{id, h.ID, string(h.Sandbox.ProviderID)}},
 			{SQL: `DELETE FROM sandbox_instances WHERE id = ?`, Args: []any{id}},
 			{SQL: `DELETE FROM settings WHERE key = ?`, Args: []any{sandboxLoginKey + id}},
 		})
@@ -786,7 +798,7 @@ func (s *Store) DeleteSandbox(ctx context.Context, id string) error {
 			s.removedSandboxes = make(map[string]uint64)
 		}
 		s.removedSandboxes[id] = s.sandboxRemovals.Add(1)
-		if results[2].Changes == 0 {
+		if results[1].Changes == 0 {
 			return ErrNotFound
 		}
 		return nil
