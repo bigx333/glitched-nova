@@ -28,6 +28,10 @@ import (
 // crewConnectTimeout is how long a Captain waits to hear that a machine is away.
 const crewConnectTimeout = 10 * time.Second
 
+// crewCreateLimit is more than it takes from the link of a crew thread to the
+// thread on another machine. Until then, that it isn't there says nothing.
+const crewCreateLimit = sandboxLaunchTimeout + time.Minute
+
 const (
 	useShareWith   = "Leave out the machine for a new VM, or use share_with with a crew thread."
 	onCaptainsVM   = "Crew can't run on the Captain's own VM. " + useShareWith
@@ -905,6 +909,8 @@ func (s *Server) createCrewElsewhere(ctx context.Context, p protocol.LaunchStart
 			return protocol.Thread{}, err
 		}
 	}
+	ctx, cancel := context.WithTimeout(ctx, sandboxLaunchTimeout)
+	defer cancel()
 	unlink := func() {
 		if placed {
 			_ = s.store.DeleteCrewLink(context.WithoutCancel(ctx), c.ThreadID)

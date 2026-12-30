@@ -592,6 +592,9 @@ func (s *Server) syncCrewLinks(ctx context.Context, hostID string, res crewColle
 		if len(res.Reports) > 0 {
 			break // Its last reports have to be stored first.
 		}
+		if !l.Leaving && time.Since(l.CreatedAt) < crewCreateLimit {
+			continue // Its machine may still be making it for a hub that is gone.
+		}
 		if old, ok := before[id]; ok && !there[id] && !old.Starting && old.Leaving == l.Leaving && old.CaptainID == l.CaptainID {
 			if err := s.store.DropCrewLink(ctx, l); err != nil {
 				return nil, err

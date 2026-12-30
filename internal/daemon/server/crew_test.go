@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -1305,16 +1306,19 @@ func TestAnotherStartLeavesTheCrewLink(t *testing.T) {
 
 // The hub died while it started crew without a launch, as thread.create does.
 // Then nothing says that the start is over, so the hub says it when it starts.
+// The machine may still be at it: only an old link goes with the thread missing.
 func TestAStartThatTheHubDidNotSurviveIsSettled(t *testing.T) {
 	f := newCrewFixture(t, 1)
 	close(f.adapter.gate)
 	ctx := t.Context()
 	painter := f.spawn(t, crewParams("Painter"))
-	for id, title := range map[string]string{painter.ID: "Before it had a name", "thr_never": "Never"} {
+	const late, never = "thr_late", "thr_never"
+	for id, title := range map[string]string{painter.ID: "Before it had a name", late: "Late", never: "Never"} {
 		if err := f.hub.Store().SaveCrewLink(ctx, store.CrewLink{ThreadID: id, HostID: painter.HostID, CaptainID: f.captain.ID, Title: title, Starting: true, ByHub: true}); err != nil {
 			t.Fatal(err)
 		}
 	}
+	ageCrewLink(t, f.hub, never)
 	if err := f.hub.Shutdown(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -1323,9 +1327,55 @@ func TestAStartThatTheHubDidNotSurviveIsSettled(t *testing.T) {
 	if _, err := f.app.HostConnect(ctx, painter.HostID); err != nil {
 		t.Fatal(err)
 	}
-	var links []store.CrewLink
+	links := func() map[string]string {
+		all, err := f.hub.Store().CrewLinksOn(ctx, painter.HostID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := map[string]string{}
+		for _, l := range all {
+			if out[l.ThreadID] = l.Title; l.Starting {
+				t.Errorf("%s is still starting", l.Title)
+			}
+		}
+		return out
+	}
 	eventually(t, 20*time.Second, func() bool {
-		links, _ = f.hub.Store().CrewLinksOn(ctx, painter.HostID)
-		return len(links) == 1 && links[0].ThreadID == painter.ID && links[0].Title == "Painter" && !links[0].Starting
+		return maps.Equal(links(), map[string]string{painter.ID: "Painter", late: "Late"})
 	}, "no collection settled the starts from before the restart")
+
+	// Now the machine is done.
+	if _, err := f.vms[0].Store().CreateCrewThread(ctx, late, protocol.ThreadCreateParams{Title: "Here at last", ProviderID: "mock"}, store.CrewCaptain{CaptainID: f.captain.ID}); err != nil {
+		t.Fatal(err)
+	}
+	f.hub.CollectCrew(ctx, painter.HostID)
+	eventually(t, 20*time.Second, func() bool { return links()[late] == "Here at last" }, "the late thread isn't crew")
+}
+
+// A hub that can't settle them doesn't start: it would show them as starting for
+// good.
+func TestTheHubNeedsToSettleStarts(t *testing.T) {
+	ctx := t.Context()
+	hub, err := server.New(server.Config{DataDir: t.TempDir(), ListenAddr: "127.0.0.1:0", Version: "hub", Registry: provider.NewRegistry(provider.NewMockAdapter())})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = hub.Shutdown(context.Background()) })
+	if err := hub.Store().SaveCrewLink(ctx, store.CrewLink{ThreadID: "thr_a", HostID: "vm", CaptainID: "thr_c", Starting: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := hub.Store().WriteTx(ctx, []sqlite.Statement{{SQL: `CREATE TRIGGER broken BEFORE UPDATE ON crew_links BEGIN SELECT RAISE(ABORT, 'broken'); END`}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := hub.Start(ctx); err == nil || !strings.Contains(err.Error(), "settle the starts of crew") {
+		t.Errorf("the hub started: %v", err)
+	}
+}
+
+// ageCrewLink has the start of a crew thread be longer ago than one takes.
+func ageCrewLink(t *testing.T, hub *server.Server, threadID string) {
+	t.Helper()
+	if _, err := hub.Store().WriteTx(t.Context(), []sqlite.Statement{{SQL: `UPDATE crew_links SET created_at = created_at - ? WHERE thread_id = ?`, Args: []any{time.Hour.Nanoseconds(), threadID}}}); err != nil {
+		t.Fatal(err)
+	}
 }

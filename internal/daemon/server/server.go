@@ -763,6 +763,14 @@ func (s *Server) Start(ctx context.Context) error {
 		s.mu.Unlock()
 		return fmt.Errorf("crash recovery: %w", err)
 	}
+	if err := s.store.SettleCrewLinks(ctx); err != nil {
+		if s.lock != nil {
+			_ = s.lock.Unlock()
+			s.lock = nil
+		}
+		s.mu.Unlock()
+		return fmt.Errorf("settle the starts of crew from before: %w", err)
+	}
 
 	// Rotate or install dual IPC tokens.
 	var pair lifecycle.TokenPair

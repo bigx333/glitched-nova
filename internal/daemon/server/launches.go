@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -56,9 +55,6 @@ func newLaunchManager(s *Server) *launchManager {
 // load reads the stored launches at startup. Whatever was running then was
 // cut off with the previous process.
 func (m *launchManager) load() {
-	if err := m.s.store.SettleCrewLinks(context.Background()); err != nil {
-		log.Printf("settle the starts of crew from before: %v", err)
-	}
 	recs, err := m.s.store.ListLaunches(context.Background())
 	if err != nil {
 		return
