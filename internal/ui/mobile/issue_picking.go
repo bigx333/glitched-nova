@@ -165,11 +165,11 @@ func renderIssuePickSheet(st *state.AppState, is *issuesUI, picked *ui.Memo[[]st
 			sheetInset().Children(func() {
 				ui.Dynamic(func() {
 					_ = st.Track(state.DomainData)
-					ids := picked.Get()
-					title := map[string]string{"status": "Set status", "priority": "Set priority"}[p.step.Get()]
+					ids, step := picked.Get(), p.step.Get()
+					title := map[string]string{"status": "Set status", "priority": "Set priority"}[step]
 					Label(SheetTitle, nonEmpty(title, issuesSelected(len(ids))), style.Color{}).Role(ui.RoleHeading).Level(1).Style(style.Padding(4, 0, 16, 0))
 					Group(func() {
-						switch p.step.Get() {
+						switch step {
 						case "status":
 							for _, ws := range st.OrderedIssueStates() {
 								row("to-"+ws.ID, ws.Name, func() { theme.Dot(state.IssueStateColor(theme.Current(), ws)) }, func() {
