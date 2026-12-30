@@ -102,7 +102,10 @@ type Backend interface {
 
 	// Settings, Usage, Notifications & Search
 	GetSettings(ctx context.Context) (protocol.AppPreferences, error)
+	// UpdateSettings saves every preference but WorktreeFolder.
 	UpdateSettings(ctx context.Context, prefs protocol.AppPreferences) (protocol.AppPreferences, error)
+	// SetWorktreeFolder saves WorktreeFolder alone. The hub may refuse it.
+	SetWorktreeFolder(ctx context.Context, folder string) error
 	GetUsageSummary(ctx context.Context, p protocol.UsageSummaryParams) (protocol.UsageSummary, error)
 	ListNotifications(ctx context.Context, p protocol.SettingsNotifListParams) (protocol.SettingsNotifListResult, error)
 	SearchGlobal(ctx context.Context, p protocol.SearchGlobalParams) (protocol.SearchGlobalResult, error)
@@ -222,6 +225,8 @@ func (BaseBackend) GetSettings(context.Context) (protocol.AppPreferences, error)
 func (BaseBackend) UpdateSettings(context.Context, protocol.AppPreferences) (protocol.AppPreferences, error) {
 	return protocol.AppPreferences{}, ErrBackendUnavailable
 }
+
+func (BaseBackend) SetWorktreeFolder(context.Context, string) error { return ErrBackendUnavailable }
 func (BaseBackend) GetUsageSummary(context.Context, protocol.UsageSummaryParams) (protocol.UsageSummary, error) {
 	return protocol.UsageSummary{}, ErrBackendUnavailable
 }
