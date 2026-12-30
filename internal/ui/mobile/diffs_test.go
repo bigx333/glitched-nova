@@ -39,7 +39,7 @@ func (h *diffsHub) Call(ctx context.Context, method string, params, result any) 
 		h.done = append(h.done, p)
 		return nil
 	}
-	if method == protocol.MethodGitTurns {
+	if p, ok := params.(protocol.IDParams); ok && method == protocol.MethodGitTurns && p.ID == "th-1" { // as the hub reads it
 		turns := []protocol.TurnDiff{{TurnIndex: 1, FromSHA: "a", ToSHA: "b"}, {TurnIndex: 2, FromSHA: "b", ToSHA: "c"}}
 		for i := 3; i <= h.turns; i++ {
 			turns = append(turns, protocol.TurnDiff{TurnIndex: i, FromSHA: "c", ToSHA: "d"})
@@ -210,6 +210,12 @@ func TestPhoneDiffsOffline(t *testing.T) {
 	advanceFrames(tt, 300*time.Millisecond)
 	if len(hub.done) != 0 || len(hub.asked) != asked {
 		t.Fatalf("the hub was asked for %+v and %d diffs", hub.done, len(hub.asked)-asked)
+	}
+	st.Connection = state.ConnConnected
+	st.Notify()
+	advanceFrames(tt, 300*time.Millisecond)
+	if len(hub.asked) != asked+1 {
+		t.Errorf("back online it asked for %d diffs", len(hub.asked)-asked)
 	}
 }
 

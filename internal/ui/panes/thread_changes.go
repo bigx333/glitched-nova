@@ -176,7 +176,7 @@ func (s *Changes) Load(st *state.AppState, run state.RunCall, threadID string) {
 	var diff protocol.GitDiffResult
 	hub, epoch, turn := st.PinHub(), st.HubEpoch(), s.TurnIdx
 	run(changesTimeout, func(ctx context.Context) error {
-		_ = hub.Call(ctx, protocol.MethodGitTurns, protocol.GitStatusParams{HostID: target.HostID, WorktreePath: target.WorktreePath, ThreadID: target.ThreadID}, &turns)
+		_ = hub.Call(ctx, protocol.MethodGitTurns, protocol.IDParams{ID: target.ThreadID}, &turns)
 		return hub.Call(ctx, protocol.MethodGitDiff, params, &diff)
 	}, func(err error) {
 		s.Loading.Set(false)

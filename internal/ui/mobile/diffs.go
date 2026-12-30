@@ -95,8 +95,8 @@ func renderDiffsPage(st *state.AppState, s *Shell, id string) {
 		load()
 	}
 	ui.Watch(asleep, func(now, _ bool) {
-		if !now && (!ch.Loaded.Peek() || ch.Err.Peek() != "") {
-			load()
+		if !now {
+			load() // It may have changed meanwhile, or not have loaded.
 		}
 	})
 	if one {
@@ -285,13 +285,13 @@ func renderDiffsScopeSheet(open *ui.Signal[bool], ch *panes.Changes, load func()
 			Label(SheetTitle, "Changes shown", style.Color{}).Role(ui.RoleHeading).Level(1)
 		})
 		choices := ui.NewMemoFunc(func() []diffsChoice { _ = ch.Rev.Get(); return diffsChoices(ch) }, slices.Equal)
-		ui.List(choices.Get, func(c diffsChoice) string { return c.title }, func(c diffsChoice, _ ui.ListRow) {
+		ui.List(choices.Get, func(c diffsChoice) string { return fmt.Sprint(c.scope, c.turn) }, func(c diffsChoice, _ ui.ListRow) {
 			ui.Dynamic(func() { // of the colors
 				cardRow(ui.Column(), c.first, c.last).Children(func() {
 					if !c.first {
 						theme.Divider().Style(style.Margin(0, 0, 0, ScreenMargin))
 					}
-					GroupRow("diffs-scope-"+c.title, GroupRowSpec{Title: c.title, Value: c.value, Checked: c.on}).OnClick(func() {
+					GroupRow(fmt.Sprint("diffs-scope-", c.scope, c.turn), GroupRowSpec{Title: c.title, Value: c.value, Checked: c.on}).OnClick(func() {
 						mygo.Haptics.Selection()
 						open.Set(false)
 						ch.Show(c.scope, c.turn)
