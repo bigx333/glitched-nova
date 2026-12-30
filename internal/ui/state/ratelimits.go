@@ -118,7 +118,7 @@ func (s *AppState) PollRateLimits(now time.Time, active, force bool) {
 	}
 	never := s.rateLimitsFetchedAt.IsZero()
 	due := active && now.Sub(s.rateLimitsFetchedAt) >= RateLimitPollInterval
-	if !force && ((!never && !due) || now.Sub(s.rateLimitsFailedAt) < RateLimitRetryInterval) {
+	if !force && (s.rateLimitsRefused || (!never && !due) || now.Sub(s.rateLimitsFailedAt) < RateLimitRetryInterval) {
 		return
 	}
 	// The first fetch answers from the store immediately; later ones ask the
@@ -176,13 +176,13 @@ func (s *AppState) fetchRateLimits(now time.Time, refresh bool) {
 		switch {
 		case errors.Is(err, ErrBackendUnavailable) || IsPermanentRPCError(err):
 			// No client or permanent RPC error: nothing to retry until reconnect or manual refresh.
-			s.rateLimitsFailedAt = time.Time{}
+			s.rateLimitsFailedAt, s.rateLimitsRefused = time.Time{}, true
 		case err != nil:
 			// Not fetched: the next reload retries, polls after a back-off.
 			s.rateLimitsFailedAt = applied
 		default:
 			s.rateLimitsFetchedAt = applied
-			s.rateLimitsFailedAt = time.Time{}
+			s.rateLimitsFailedAt, s.rateLimitsRefused = time.Time{}, false
 			s.SetRateLimits(res.Providers)
 		}
 		s.Touch(DomainData)
@@ -260,7 +260,7 @@ func (s *AppState) resetRateLimits() {
 	s.RateLimits = make(map[string]protocol.ProviderRateLimits)
 	s.rateLimitsFetchedAt = time.Time{}
 	s.rateLimitsFailedAt = time.Time{}
-	s.rateLimitsLoading = false
+	s.rateLimitsLoading, s.rateLimitsRefused = false, false
 	s.resetThreadUsage()
 }
 

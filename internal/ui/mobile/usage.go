@@ -3,6 +3,7 @@ package mobile
 import (
 	"cmp"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -19,16 +20,12 @@ import (
 
 var usageNow = time.Now
 
-const (
-	usageRingSize float32 = 28
-	// usageBarRest is what the rest of the Agents tab's nav bar can take up.
-	usageBarRest float32 = 290
-)
+const usageRingSize, usageRingGap, usageBtnPad float32 = 28, 2, 4
 
 // renderUsageButton shows the desktop sidebar's usage rings, one per account,
-// in the nav bar. A tap opens the details of all accounts.
-func renderUsageButton(st *state.AppState) {
-	c := ui.Current()
+// in the nav bar, where room is how wide it can be. A tap opens the details of
+// all accounts.
+func renderUsageButton(st *state.AppState, room func() float32) {
 	open := ui.NewSignal(false)
 	tick := usage.KeepCurrent(st, usageNow, open.Get)
 	accounts := func() []protocol.ProviderRateLimits {
@@ -37,7 +34,7 @@ func renderUsageButton(st *state.AppState) {
 		return usage.Reporting(st)
 	}
 	btn := ui.Row().Key("mobile-usage-btn").
-		Style(style.MinHeight(HitMin), style.MinWidth(HitMin), style.Padding(0, 4), style.Gap(2), style.Align(style.Center), style.Justify(style.Center), style.Radius(RadiusChip)).
+		Style(style.MinHeight(HitMin), style.MinWidth(HitMin), style.Padding(0, usageBtnPad), style.Gap(usageRingGap), style.Align(style.Center), style.Justify(style.Center), style.Radius(RadiusChip)).
 		Role(ui.RoleButton).
 		Label("Usage limits").
 		Description(func() string {
@@ -53,7 +50,7 @@ func renderUsageButton(st *state.AppState) {
 		})
 	PressFill(btn, theme.Palette{}).Children(func() {
 		ui.Dynamic(func() {
-			shown, more := usageInBar(st, accounts(), c.Size().Get().Width)
+			shown, more := usageInBar(accounts(), room())
 			for _, rl := range shown {
 				ui.Box().Style(style.Width(usageRingSize), style.Height(usageRingSize), style.NoShrink(true)).Draw(func(pt *ui.Painter, r ui.Rect) {
 					usage.PaintProviderRingIcon(pt, r, rl.ProviderID, usage.ProviderRings(rl, usageNow()), theme.Current(), false)
@@ -61,7 +58,7 @@ func renderUsageButton(st *state.AppState) {
 			}
 			switch {
 			case more > 0:
-				Label(Meta, fmt.Sprintf("+%d", more), theme.Current().TextSecondary).Style(style.SingleLine(true))
+				Label(Meta, moreAccounts(more), theme.Current().TextSecondary).Style(style.SingleLine(true))
 			case len(shown) == 0 && st.RateLimitsLoading():
 				theme.Spinner(16, theme.Current().TextSecondary)
 			case len(shown) == 0:
@@ -72,22 +69,34 @@ func renderUsageButton(st *state.AppState) {
 	renderUsageSheet(st, open, accounts)
 }
 
-// usageInBar picks the accounts whose rings fit in a nav bar of this width, those
-// closest to a limit if not all do, and counts the others.
-func usageInBar(st *state.AppState, all []protocol.ProviderRateLimits, width float32) (shown []protocol.ProviderRateLimits, more int) {
-	fit := max(int((width-usageBarRest)/(usageRingSize+2)), 1)
+func moreAccounts(n int) string { return fmt.Sprintf("+%d", n) }
+
+// usageInBar picks the accounts whose rings fit in room, those closest to a
+// limit if not all do, and counts the others. One ring always shows.
+func usageInBar(all []protocol.ProviderRateLimits, room float32) (shown []protocol.ProviderRateLimits, more int) {
+	fit := max(int((room-2*usageBtnPad+usageRingGap)/(usageRingSize+usageRingGap)), 1)
 	if len(all) <= fit {
 		return all, 0
 	}
-	level := func(rl protocol.ProviderRateLimits) int {
-		l, _ := usage.Highest(st, []protocol.ProviderRateLimits{rl}, usageNow())
-		return l
+	now := usageNow()
+	used := func(rl protocol.ProviderRateLimits) (most float64) {
+		if _, rejected := rl.RejectedWindow(now, ""); rejected {
+			return math.MaxFloat64
+		}
+		for _, w := range state.RateLimitAccountWindows(rl) {
+			pct, _ := state.RateLimitWindowPercent(rl, w, now)
+			most = max(most, pct)
+		}
+		return most
 	}
-	slices.SortStableFunc(all, func(a, b protocol.ProviderRateLimits) int { return cmp.Compare(level(b), level(a)) })
-	if fit == 1 { // No room for a count.
-		return all[:1], 0
+	slices.SortStableFunc(all, func(a, b protocol.ProviderRateLimits) int { return cmp.Compare(used(b), used(a)) })
+	for n := fit; n > 0; n-- {
+		label := navTextWidth(Meta, moreAccounts(len(all)-n))
+		if 2*usageBtnPad+float32(n)*(usageRingSize+usageRingGap)+label <= room {
+			return all[:n], len(all) - n
+		}
 	}
-	return all[:fit-1], len(all) - fit + 1
+	return all[:1], 0 // No room for the count.
 }
 
 func renderUsageSheet(st *state.AppState, open *ui.Signal[bool], accounts func() []protocol.ProviderRateLimits) {

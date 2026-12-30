@@ -217,13 +217,45 @@ func TestPhoneUsageFitsNarrowScreens(t *testing.T) {
 			t.Errorf("at %v: name %+v, plan %+v", width, name, plan)
 		}
 	}
-	all := usageOnAll()
-	st := state.NewAppState(nil)
-	shown, more := usageInBar(st, slices.Clone(all), 390)
-	if len(shown) != 2 || more != 6 || shown[0].HostID != "vm-1" || shown[0].ProviderID != "claude" {
-		t.Errorf("shows %+v and %d more, want those closest to their limits", shown, more)
+	all := []protocol.ProviderRateLimits{usageOf("claude", "local", 20, 5), usageOf("codex", "local", 79, 5), usageOf("claude", "vm-1", 97, 5), usageOf("codex", "vm-1", 1, 1)}
+	all[3].Windows[0].Status = protocol.RateLimitStatusRejected
+	for _, c := range []struct {
+		room  float32
+		hosts []string
+		more  int
+	}{
+		{44, []string{"vm-1 codex"}, 0},
+		{100, []string{"vm-1 codex", "vm-1 claude"}, 2},
+		{126, []string{"local claude", "local codex", "vm-1 claude", "vm-1 codex"}, 0},
+	} {
+		shown, more := usageInBar(slices.Clone(all), c.room)
+		var hosts []string
+		for _, rl := range shown {
+			hosts = append(hosts, rl.HostID+" "+rl.ProviderID)
+		}
+		if !slices.Equal(hosts, c.hosts) || more != c.more {
+			t.Errorf("in %v: %q and %d more, want %q and %d", c.room, hosts, more, c.hosts, c.more)
+		}
 	}
-	if shown, more = usageInBar(st, all[:2], 390); len(shown) != 2 || more != 0 || shown[0].ProviderID != "claude" {
-		t.Errorf("shows %+v and %d more of two", shown, more)
+}
+
+// A hub that can't say isn't asked again by each reply that says so.
+func TestPhoneUsageAcceptsARefusal(t *testing.T) {
+	be, st, _, tt, wait := usagePhone(t)
+	be.err = protocol.NewRPCError(protocol.ErrCodeUnsupported, "no usage here", false)
+	tapUsage(t, tt)
+	for range 5 {
+		st.Notify() // As after a reply in the app.
+		tt.Frame()
 	}
+	wait(5 * time.Minute)
+	if be.calls != 1 {
+		t.Errorf("asked %d times", be.calls)
+	}
+	wantUsage(t, tt, "refused", "Couldn't load usage limits")
+	be.err, be.list = nil, usageOnAll()[:1]
+	r, _ := tt.Find("Refresh usage limits")
+	tapRect(tt, r)
+	tt.Frame()
+	wantUsage(t, tt, "refreshed", "42%")
 }

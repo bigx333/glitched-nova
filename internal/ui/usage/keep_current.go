@@ -33,7 +33,8 @@ func KeepCurrent(st *state.AppState, now func() time.Time, open func() bool) *ui
 	type pollState struct {
 		open      bool
 		winActive bool
-		connGen   uint64
+		connected bool
+		hub       uint64
 		dataGen   uint64
 		tick      uint64
 	}
@@ -41,8 +42,9 @@ func KeepCurrent(st *state.AppState, now func() time.Time, open func() bool) *ui
 		return pollState{
 			open:      open(),
 			winActive: c.WindowActive().Get(),
-			connGen:   st.Track(state.DomainConnection),
-			dataGen:   st.Track(state.DomainData),
+			dataGen:   st.Track(state.DomainData, state.DomainConnection),
+			connected: !st.HubSwitching && (st.Connection == "" || st.Connection == state.ConnConnected),
+			hub:       st.HubEpoch(),
 			tick:      tick.Get(),
 		}
 	}, func(cur, prev pollState) {
@@ -65,7 +67,7 @@ func KeepCurrent(st *state.AppState, now func() time.Time, open func() bool) *ui
 			// Only poll on open, timer tick, activation, or reconnect, so that
 			// synchronous PollRateLimits completions on DomainData do not
 			// re-trigger themselves.
-			if !prev.open || cur.tick != prev.tick || (cur.winActive && !prev.winActive) || cur.connGen != prev.connGen {
+			if !prev.open || cur.tick != prev.tick || (cur.winActive && !prev.winActive) || (cur.connected && !prev.connected) || cur.hub != prev.hub {
 				st.PollRateLimits(now, cur.winActive, false)
 			}
 			schedule(st.RateLimitRefreshIn(now, accounts...))
