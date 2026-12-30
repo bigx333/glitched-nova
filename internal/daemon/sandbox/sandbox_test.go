@@ -3502,26 +3502,45 @@ func TestBootstrapReportsWhyNoNovadStarted(t *testing.T) {
 }
 
 // Without an address for HTTP, the check runs on the machine: another start can
-// have replaced the novad, and its token, in the meantime. This curl takes the
-// token as novad does, and notes its arguments.
+// have replaced the novad, and its token, in the meantime. Providers can keep
+// what a command prints, and a ticket is a login, as the token is.
 func TestHealthInsideTheSandboxNeedsTheToken(t *testing.T) {
+	curl, err := exec.LookPath("curl")
+	if err != nil {
+		t.Skip(err)
+	}
 	origInterval, origTimeout := BootstrapPollInterval, BootstrapHealthTimeout
-	BootstrapPollInterval, BootstrapHealthTimeout = 10*time.Millisecond, 200*time.Millisecond
+	BootstrapPollInterval, BootstrapHealthTimeout = 10*time.Millisecond, time.Second
 	t.Cleanup(func() { BootstrapPollInterval, BootstrapHealthTimeout = origInterval, origTimeout })
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/api/ws-ticket" || r.Header.Get("Authorization") != "Bearer active-token" {
+			w.WriteHeader(http.StatusUnauthorized)
+		}
+		_, _ = w.Write([]byte(`{"ticket":"made-up-ticket"}`))
+	}))
+	defer srv.Close()
+	port := srv.Listener.Addr().(*net.TCPAddr).Port
 	home := t.TempDir()
-	testscript.Write(t, filepath.Join(home, "curl"), "#!/bin/sh\necho \"$@\" >>"+home+"/args\nread -r line\n[ \"$line\" = 'header = \"Authorization: Bearer active-token\"' ] || exit 22\necho '{\"ticket\":\"t\"}'\n")
-	for token, ok := range map[string]bool{"active-token": true, "replaced-token": false} {
+	testscript.Write(t, filepath.Join(home, "curl"), "#!/bin/sh\necho \"$@\" >>"+home+"/args\nexec "+curl+" \"$@\"\n")
+	// The settings of a user, which would show both.
+	if err := os.WriteFile(filepath.Join(home, ".curlrc"), []byte("include\ntrace-ascii = \"-\"\nproxy = \"http://127.0.0.1:1\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for token, status := range map[string]string{"active-token": "200", "replaced-token": "401"} {
 		shell := &localShellAdapter{home: home}
-		err := waitForNovadHealth(t.Context(), shell, nil, "bx", EndpointInfo{Transport: EndpointSSHTunnel}, 1, token)
-		if (err == nil) != ok {
+		err := waitForNovadHealth(t.Context(), shell, nil, "bx", EndpointInfo{Transport: EndpointSSHTunnel}, port, token)
+		if (err == nil) != (status == "200") {
 			t.Errorf("%s: %v", token, err)
 		}
+		if len(shell.printed) == 0 || slices.ContainsFunc(shell.printed, func(out string) bool { return out != status && out != "" }) {
+			t.Errorf("%s: the commands print %q, want only %s", token, shell.printed, status)
+		}
 		args, _ := os.ReadFile(filepath.Join(home, "args"))
-		if !strings.Contains(string(args), "--noproxy * ") || !strings.Contains(string(args), "http://127.0.0.1:1/api/ws-ticket") {
+		if !strings.HasPrefix(string(args), "-q ") {
 			t.Errorf("curl got %q", args)
 		}
-		if all := fmt.Sprint(err, shell.commands, string(args)); strings.Contains(all, token) {
-			t.Errorf("the token is in %s", all)
+		if all := fmt.Sprint(err, shell.commands, string(args)); strings.Contains(all, token) || strings.Contains(all, "made-up-ticket") {
+			t.Errorf("a login is in %s", all)
 		}
 	}
 }
@@ -3529,6 +3548,7 @@ func TestHealthInsideTheSandboxNeedsTheToken(t *testing.T) {
 type localShellAdapter struct {
 	Adapter
 	home, commands string
+	printed        []string
 }
 
 func (a *localShellAdapter) Exec(ctx context.Context, _ map[string]string, _ string, p protocol.SandboxExecParams) (protocol.SandboxExecResult, error) {
@@ -3538,7 +3558,8 @@ func (a *localShellAdapter) Exec(ctx context.Context, _ map[string]string, _ str
 	for k, v := range p.Env {
 		cmd.Env = append(cmd.Env, k+"="+v)
 	}
-	out, err := cmd.Output()
+	out, err := cmd.CombinedOutput()
+	a.printed = append(a.printed, string(out))
 	if err != nil {
 		return protocol.SandboxExecResult{ExitCode: 1}, nil
 	}

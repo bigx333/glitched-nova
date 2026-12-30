@@ -138,7 +138,7 @@ func askNovad(ctx context.Context, port, token string) int {
 // answersAt reports whether listenAddr surely includes port of 127.0.0.1.
 func answersAt(listenAddr, port string) bool {
 	host, itsPort, _ := net.SplitHostPort(listenAddr)
-	return itsPort == port && slices.Contains([]string{"127.0.0.1", "localhost", "0.0.0.0", ""}, host)
+	return port != "" && itsPort == port && slices.Contains([]string{"127.0.0.1", "0.0.0.0", ""}, host)
 }
 
 // novadsOf returns the other novads that serve dataDir, without the ones that

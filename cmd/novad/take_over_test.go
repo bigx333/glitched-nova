@@ -456,11 +456,16 @@ func TestStartThatFailsAfterTheOldNovadStoppedIsReported(t *testing.T) {
 
 func TestAnswersAt(t *testing.T) {
 	for addr, want := range map[string]bool{
-		"127.0.0.1:1": true, "localhost:1": true, "0.0.0.0:1": true, ":1": true,
-		"127.0.0.1:2": false, "10.0.0.1:1": false, "[::1]:1": false, "[::]:1": false, "": false,
+		"127.0.0.1:1": true, "0.0.0.0:1": true, ":1": true,
+		"127.0.0.1:2": false, "localhost:1": false, "10.0.0.1:1": false, "[::1]:1": false, "[::]:1": false, "": false,
 	} {
 		if got := answersAt(addr, "1"); got != want {
 			t.Errorf("%q: %v", addr, got)
+		}
+	}
+	for _, addr := range []string{"", "127.0.0.1:", "0.0.0.0"} {
+		if answersAt(addr, "") {
+			t.Errorf("%q answers at no port", addr)
 		}
 	}
 }
