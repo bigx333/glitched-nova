@@ -333,6 +333,20 @@ func (r *Runner) Checkout(ctx context.Context, dir, branch string, create bool) 
 	return err
 }
 
+// InCheckout reports whether dir is in the checkout whose top folder is top.
+func (r *Runner) InCheckout(ctx context.Context, dir, top string) bool {
+	got, err := r.topLevel(ctx, dir)
+	if err != nil {
+		return false
+	}
+	x, err := os.Stat(got)
+	if err != nil {
+		return false
+	}
+	y, err := os.Stat(top)
+	return err == nil && os.SameFile(x, y)
+}
+
 // Log returns up to limit recent commits from HEAD.
 func (r *Runner) Log(ctx context.Context, dir string, limit int) ([]protocol.GitCommitSummary, error) {
 	if limit <= 0 {

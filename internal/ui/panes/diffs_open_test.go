@@ -27,7 +27,7 @@ func TestDiffFromTheChatOpensItsFile(t *testing.T) {
 	mgr := panes.NewManager()
 	defer mgr.Close()
 
-	panes.OpenDiffFromChat(st, tid, "/srv/work/web/b.go")
+	st.OpenDiffs(tid, "/srv/work/web/b.go")
 	tabs := func() (out []state.PaneTab) {
 		var walk func(n *state.TileNode)
 		walk = func(n *state.TileNode) {
@@ -53,7 +53,7 @@ func TestDiffFromTheChatOpensItsFile(t *testing.T) {
 		return ui.NewTester(func() {
 			theme.ApplySystemTheme(theme.Overrides{})
 			mgr.RenderPane(st, tid, tab, "side", true)
-			ui.Button("Card of b.go").OnClick(func() { panes.OpenDiffFromChat(st, tid, "web/b.go") })
+			ui.Button("Card of b.go").OnClick(func() { st.OpenDiffs(tid, "web/b.go") })
 		}, 1200, 760)
 	}
 	tt := mount()
@@ -85,7 +85,7 @@ func TestDiffFromTheChatOpensItsFile(t *testing.T) {
 		asked := bk.snapshotDiffs()
 		return asked[len(asked)-1].Scope == protocol.DiffScopePRPreview
 	})
-	panes.OpenDiffFromChat(st, tid, "web/b.go") // the same file again
+	st.OpenDiffs(tid, "web/b.go") // the same file again
 	st.Notify()
 	shows("the file again", "web/b.go", "web/a.go")
 	if asked := bk.snapshotDiffs(); asked[len(asked)-1].Scope != protocol.DiffScopeUncommitted {
@@ -98,21 +98,24 @@ func TestDiffFromTheChatOpensItsFile(t *testing.T) {
 	bk.mu.Lock()
 	bk.diffFiles = []protocol.DiffFile{a}
 	bk.mu.Unlock()
-	panes.OpenDiffFromChat(st, tid, "web/b.go")
+	st.OpenDiffs(tid, "web/b.go")
 	st.Notify()
 	shows("a file that is gone", gone, "web/a.go")
 	click("a.go")
 	shows("the user's choice", "web/a.go", gone)
 
-	panes.OpenDiffFromChat(st, tid, "/srv/other/a.go")
+	st.OpenDiffs(tid, "/srv/other/a.go")
 	st.Notify()
 	shows("a file outside the repository", "This file isn’t among this thread’s changes.", gone)
+	st.OpenDiffs(tid, "web/../b.go")
+	st.Notify()
+	shows("a name with .. in it", "This file isn’t among this thread’s changes.", gone)
 
 	// The thread's folder is one of the repository.
 	bk.mu.Lock()
 	bk.diffTop, bk.diffFolder, bk.diffFiles = "/srv", "web", []protocol.DiffFile{file("b.go"), b}
 	bk.mu.Unlock()
-	panes.OpenDiffFromChat(st, tid, "/srv/work/b.go")
+	st.OpenDiffs(tid, "/srv/work/b.go")
 	st.Notify()
 	shows("a file below the top", "web/b.go", gone)
 
@@ -154,7 +157,7 @@ func TestDiffFromTheChatRevertsOnlyWhatIsSure(t *testing.T) {
 		bk.diffTop = top
 		n := len(bk.diffCalls)
 		bk.mu.Unlock()
-		panes.OpenDiffFromChat(st, tid, "a.txt")
+		st.OpenDiffs(tid, "a.txt")
 		if tt == nil {
 			tt = ui.NewTester(func() {
 				theme.ApplySystemTheme(theme.Overrides{})

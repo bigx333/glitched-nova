@@ -81,24 +81,30 @@ func (s *Changes) File(name string) (protocol.DiffFile, bool) {
 	return s.find(name, func(f protocol.DiffFile) bool { return f.Path == name })
 }
 
-// AgentFile returns the changed file that an agent calls name, by its whole path
-// or from the thread's folder. Without such a file, its Path is what the hub
-// would call it, or still name if it is outside the repository.
-func (s *Changes) AgentFile(st *state.AppState, threadID, name string) (protocol.DiffFile, bool) {
+// AgentPath returns what the hub would call the file that an agent calls name, by
+// its whole path or from the thread's folder. It returns name and false for one
+// outside the repository.
+func (s *Changes) AgentPath(st *state.AppState, threadID, name string) (string, bool) {
 	_, root := ThreadFolder(st, threadID)
 	whole := name
 	if !path.IsAbs(name) {
 		root, whole = "/", "/"+name
 	}
 	if rest, ok := Below(root, whole); ok {
-		name = path.Join(s.folder, rest)
-	} else if rest, ok := Below(s.top, name); ok {
-		name = rest
-	} else {
-		return protocol.DiffFile{Path: name}, false
+		return path.Join(s.folder, rest), true
 	}
-	if f, ok := s.File(name); ok {
-		return f, true
+	if rest, ok := Below(s.top, name); ok {
+		return rest, true
+	}
+	return name, false
+}
+
+// AgentFile returns the changed file that an agent calls name. Without such a
+// file, its Path is that of AgentPath.
+func (s *Changes) AgentFile(st *state.AppState, threadID, name string) (protocol.DiffFile, bool) {
+	name, inside := s.AgentPath(st, threadID, name)
+	if f, ok := s.File(name); ok || !inside {
+		return f, ok && inside
 	}
 	return s.find(name, func(f protocol.DiffFile) bool { return f.Status == "renamed" && f.OldPath == name })
 }

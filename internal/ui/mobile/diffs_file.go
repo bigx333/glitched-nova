@@ -3,7 +3,6 @@ package mobile
 import (
 	"fmt"
 	"path"
-	"path/filepath"
 	"strings"
 
 	"github.com/egoist/mygo"
@@ -59,7 +58,7 @@ func renderDiffsFile(st *state.AppState, s *Shell, d *diffsUI, ch *panes.Changes
 		theme.Divider()
 		ui.Show(shown, func() {
 			changedFileDiff(st, file, func() (string, string) {
-				if f, _ := file(); !filepath.IsLocal(f.Path) {
+				if _, inside := ch.AgentPath(st, threadID, name); byAgent && !inside {
 					return "No changes to show", "This file isn’t among this thread’s changes."
 				}
 				return changedNoMore, "It was committed or undone since."

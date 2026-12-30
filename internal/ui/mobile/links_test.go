@@ -173,7 +173,7 @@ func TestPhoneProjectSheetMovesTheThread(t *testing.T) {
 				advanceFrames(tt, 600*time.Millisecond)
 			}
 			sh.endProjectAction(st, session, nil)
-			upsertAndSelectProject(st, sh, &st.Threads[0], protocol.Project{ID: "new", Name: "New one", RootPath: "/srv/new"}, session)
+			upsertAndSelectProject(st, sh, &st.Threads[0], protocol.Project{ID: "new", Name: "New one", RootPath: "/srv/new"}, session, false, state.ProjectSetupOutcome{})
 			advanceFrames(tt, 600*time.Millisecond)
 			if up := updates(be); len(up) != 0 || tt.HasText("New worktree") == closed {
 				t.Errorf("closed %v: asked the hub for %+v; shows %q", closed, up, tt.Texts())
@@ -187,7 +187,7 @@ func TestPhoneProjectSheetMovesTheThread(t *testing.T) {
 		sh.projectSheetSig.Set(false)
 		advanceFrames(tt, 600*time.Millisecond)
 		sh.endProjectAction(st, session, nil)
-		upsertAndSelectProject(st, sh, nil, protocol.Project{ID: "new", Name: "New one"}, session)
+		upsertAndSelectProject(st, sh, nil, protocol.Project{ID: "new", Name: "New one"}, session, false, state.ProjectSetupOutcome{})
 		if sh.DraftProjectID != was {
 			t.Errorf("the closed sheet put the next chat in %q", sh.DraftProjectID)
 		}
@@ -212,6 +212,28 @@ func TestPhoneProjectSheetMovesTheThread(t *testing.T) {
 		_, tt := openProjectSheet(t, st, "cap-1")
 		if tt.HasText("Scratch workspace") || tt.HasText("Move to Machine / Sandbox") || !tt.HasText("capy-swarm") {
 			t.Errorf("shows %q", tt.Texts())
+		}
+	})
+	t.Run("a Captain's project", func(t *testing.T) {
+		be := &mockMobileBackend{}
+		st := seededAppState(be, &mockMobileHubs{})
+		st.Projects = append(st.Projects, protocol.Project{ID: "proj-2", Name: "other", RootPath: "/srv/other", DefaultBranch: "trunk"})
+		sh, tt := openProjectSheet(t, st, "cap-1")
+		tapByLabel(t, tt, "other, /srv/other")
+		advanceFrames(tt, 600*time.Millisecond)
+		if up := updates(be); len(up) != 0 {
+			t.Fatalf("asked the hub before the folder was chosen: %+v", up)
+		}
+		tapByLabel(t, tt, "Current checkout")
+		advanceFrames(tt, 600*time.Millisecond)
+		if up := updates(be); len(up) != 1 || up[0].ID != "cap-1" || *up[0].ProjectID != "proj-2" || *up[0].WorktreeMode != "checkout" {
+			t.Fatalf("asked the hub for %+v", up)
+		}
+		// Its menu has no such entry, as on the desktop.
+		sh.openThreadMenu(st, "cap-1")
+		advanceFrames(tt, 600*time.Millisecond)
+		if tt.HasText("Move to Project") || !tt.HasText("Rename…") {
+			t.Errorf("the menu shows %q", tt.Texts())
 		}
 	})
 }

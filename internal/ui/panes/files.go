@@ -489,47 +489,11 @@ func (m *Manager) renderFiles(st *state.AppState, threadID string, tab state.Pan
 						rootPath := workspaceRootForThread(st, threadID)
 						hostID := resolveThreadHostID(st, threadID)
 						if st.Backend != nil && rootPath != "" {
-							call := state.PinCall(st.Backend)
-							isBoat := hostID != "" && st.BoatHostStatus(hostID).Label != ""
-							needsWake := isBoat && st.BoatHostStatus(hostID).DeferReads
-							wakeTimeout := st.MessageTimeout(threadID, 20*time.Second)
+							create := CreateFile(st, threadID, hostID, rootPath, "", rel)
 							epoch := st.HubEpoch()
 							go func() {
-								var connected protocol.Host
-								var err error
-								wakeHost := func() error {
-									ctx, cancel := context.WithTimeout(context.Background(), wakeTimeout)
-									defer cancel()
-									return call(ctx, protocol.MethodHostConnect, protocol.IDParams{ID: hostID}, &connected)
-								}
-								if needsWake {
-									err = wakeHost()
-								}
-								// The tree shows a few levels only, so the name may be
-								// taken without the user seeing it. Ask first, as an
-								// older daemon doesn't know CreateOnly.
-								exists := true
-								if err == nil {
-									err = call(context.Background(), protocol.MethodFSStat, protocol.FSPathParams{
-										HostID: hostID, RootPath: rootPath, RelPath: rel,
-									}, nil)
-									if err != nil && isBoat && !needsWake && strings.Contains(err.Error(), "Boat machine is asleep") {
-										if err = wakeHost(); err == nil {
-											err = call(context.Background(), protocol.MethodFSStat, protocol.FSPathParams{
-												HostID: hostID, RootPath: rootPath, RelPath: rel,
-											}, nil)
-										}
-									}
-									if isNotFoundErr(err) {
-										exists = false
-										err = call(context.Background(), protocol.MethodFSWrite, protocol.FSWriteParams{
-											HostID:     hostID,
-											RootPath:   rootPath,
-											RelPath:    rel,
-											CreateOnly: true,
-										}, nil)
-									}
-								}
+								made := create(context.Background())
+								connected, exists, err := made.Host, made.Exists, made.Err
 								m.postUICtx(c, st, func() {
 									if st.HubEpoch() != epoch {
 										return
@@ -790,12 +754,25 @@ type csvTableRow struct {
 	cells []string
 }
 
+// fileSave is a save whose outcome isn't known: it is on its way, or failed and
+// may have been written nevertheless.
+type fileSave struct {
+	hub  string // the ID of the hub it went to
+	buf  *editor.Buffer
+	text editor.Snapshot
+}
+
 type filePaneState struct {
 	path     string
 	rootPath string // root the file was actually read from (and is saved to)
 	// threadRoot is the thread's own workspace root the tab was loaded for;
 	// reloads key off it, since rootPath may point at a crew worktree.
 	threadRoot string
+	// leftBehind is set while the thread has moved away from a file that had
+	// unsaved text. The file stays the one it was until it is read again.
+	leftBehind *ui.Signal[bool]
+	// lastSave is nil once it succeeded, or if the pane has let go of that text.
+	lastSave *ui.Signal[*fileSave]
 	cutOff *ui.Signal[bool] // only the beginning of a long file is here
 	// fromCrew names the crew thread whose worktree the file came from when it
 	// wasn't found in the thread's own workspace.
@@ -838,6 +815,8 @@ func (m *Manager) fileStateFor(key string) *filePaneState {
 	}
 	buf := editor.NewBuffer("")
 	s := &filePaneState{
+		leftBehind: ui.NewSignal(false),
+		lastSave: ui.NewSignal[*fileSave](nil),
 		cutOff:   ui.NewSignal(false),
 		fromCrew:   ui.NewSignal(""),
 		loading:    ui.NewSignal(false),
@@ -858,6 +837,33 @@ func (m *Manager) fileStateFor(key string) *filePaneState {
 	}
 	m.files[key] = s
 	return s
+}
+
+// unsaved reports whether the pane has text that may be in no file. Undone to what
+// was read, it still is if a save can have replaced that.
+func (fs *filePaneState) unsaved() bool {
+	return fs.lastSave.Peek() != nil || fs.editorState.Buffer.Modified()
+}
+
+// letGo makes the pane forget its save, so that the reply changes nothing.
+func (fs *filePaneState) letGo() {
+	fs.lastSave.Set(nil)
+	fs.saving.Set(false)
+}
+
+// refused reports whether a save was answered with a no, so that it wrote nothing.
+// After any other error it may have.
+func refused(err error) bool {
+	var rpcErr *protocol.RPCError
+	if !errors.As(err, &rpcErr) {
+		return false
+	}
+	switch rpcErr.Code {
+	case protocol.ErrCodeConflict, protocol.ErrCodeAlreadyExists, protocol.ErrCodeNotFound, protocol.ErrCodeForbidden,
+		protocol.ErrCodeUnauthorized, protocol.ErrCodeInvalidRequest, protocol.ErrCodePrecondition, protocol.ErrCodeUnsupported:
+		return true
+	}
+	return false
 }
 
 // SetFileContent pre-populates a PaneFile tab with text (and optional diffBase
@@ -1008,6 +1014,7 @@ func (m *Manager) loadFileContent(c *ui.Context, st *state.AppState, fs *filePan
 		return
 	}
 	fs.loading.Set(true)
+	fs.letGo()
 	fs.retryAfterLoad = false
 	fs.loadSeq++
 	seq := fs.loadSeq
@@ -1015,6 +1022,7 @@ func (m *Manager) loadFileContent(c *ui.Context, st *state.AppState, fs *filePan
 	fs.path = tab.Path
 	fs.rootPath = rootPath
 	fs.threadRoot = rootPath
+	fs.leftBehind.Set(false)
 	fs.fromCrew.Set("")
 	fs.hostID = hostID
 	fs.volumeID = tab.ResourceID
@@ -1089,19 +1097,18 @@ func (m *Manager) saveFileContent(c *ui.Context, st *state.AppState, threadID, l
 	}
 	// What is typed while the file is being saved isn't in it.
 	buf := fs.editorState.Buffer
-	sent := buf.Snapshot()
+	sent := &fileSave{hub: st.ActiveHub.ID, buf: buf, text: buf.Snapshot()}
 	// Each line with its own end, which String() writes as "\n" for all.
 	var text strings.Builder
-	_, _ = buf.WriteTo(&text)
+	_, _ = sent.text.WriteTo(&text)
 	content := text.String()
+	before := fs.lastSave.Peek()
+	fs.lastSave.Set(sent)
 	fs.saving.Set(true)
 	fs.errMsg.Set("")
-	backend := st.Backend
+	backend := st.PinHub()
 	rootPath := fs.rootPath
-	hostID := fs.hostID
-	if hostID == "" {
-		hostID = resolveThreadHostID(st, threadID)
-	}
+	hostID := fs.hostID // where it was read, "" for the hub's own machine
 	relPath := fs.path
 	expectedSHA := fs.sha256
 	kind := fs.kind
@@ -1111,41 +1118,48 @@ func (m *Manager) saveFileContent(c *ui.Context, st *state.AppState, threadID, l
 		var saveErr error
 		var newSHA string
 
-		if kind == state.PaneDriveFile && backend != nil && volID != "" {
+		if kind == state.PaneDriveFile && volID != "" {
 			var ok protocol.OKResult
 			saveErr = backend.Call(context.Background(), protocol.MethodDriveWrite, protocol.DriveWriteParams{
 				VolumeID: volID,
 				Path:     relPath,
 				Content:  content,
 			}, &ok)
-		} else if backend != nil && rootPath != "" && relPath != "" {
-			var res protocol.FSWriteResult
-			saveErr = backend.Call(context.Background(), protocol.MethodFSWrite, protocol.FSWriteParams{
+		} else if rootPath != "" && relPath != "" {
+			res := WriteFile(context.Background(), backend, protocol.FSWriteParams{
 				HostID:      hostID,
 				RootPath:    rootPath,
 				RelPath:     relPath,
 				Content:     content,
 				ExpectedSHA: expectedSHA,
-			}, &res)
-			if saveErr == nil {
-				newSHA = res.SHA256
-			}
+			})
+			newSHA, saveErr = res.SHA256, res.Err
 		} else {
 			saveErr = state.ErrBackendUnavailable
 		}
 
 		m.postUICtx(c, st, func() {
+			if fs.lastSave.Peek() != sent || fs.editorState.Buffer != sent.buf {
+				return // The pane shows another text by now.
+			}
 			fs.saving.Set(false)
+			if sent.hub != "" && sent.hub != st.ActiveHub.ID { // "" until the hubs are loaded
+				return
+			}
 			if saveErr != nil {
-				fs.errMsg.Set(fileErrText(saveErr))
-				st.PushToast(state.ToastError, "Save failed", fileErrText(saveErr))
+				if refused(saveErr) {
+					fs.lastSave.Set(before)
+				}
+				fs.errMsg.Set(OpenFileErrText(saveErr))
+				st.PushToast(state.ToastError, "Save failed", OpenFileErrText(saveErr))
 				return
 			}
 			if newSHA != "" {
 				fs.sha256 = newSHA
 			}
-			buf.MarkSavedAt(sent)
-			dirty := fs.editorState.Buffer.Modified()
+			fs.lastSave.Set(nil)
+			buf.MarkSavedAt(sent.text)
+			dirty := fs.unsaved()
 			fs.editorState.Refresh()
 			fs.dirty.Set(dirty)
 			setPaneTabDirty(st, threadID, leafID, tabID, dirty)
@@ -1202,10 +1216,14 @@ func (m *Manager) renderFile(st *state.AppState, threadID string, tab state.Pane
 		pathChanged := tab.Path != "" && fs.path != "" && fs.path != tab.Path
 		rootChanged := cur.rootPath != "" && fs.threadRoot != "" && fs.threadRoot != cur.rootPath
 		hostChanged := cur.hostID != fs.hostID && (cur.hostID != "" || fs.hostID != "")
-		if pathChanged || rootChanged || hostChanged {
+		// Nothing is read over unsaved text.
+		stays := !pathChanged && fs.loaded.Peek() && (fs.leftBehind.Peek() || fs.unsaved())
+		fs.leftBehind.Set(stays && tab.Kind == state.PaneFile && (rootChanged || hostChanged))
+		if !stays && (pathChanged || rootChanged || hostChanged) {
 			fs.hostID = cur.hostID
 			fs.threadRoot = cur.rootPath
 			fs.sha256 = ""
+			fs.letGo()
 			fs.loadSeq++
 			fs.retryAfterLoad = false
 			fs.loading.Set(false)
@@ -1229,6 +1247,9 @@ func (m *Manager) renderFile(st *state.AppState, threadID string, tab state.Pane
 			fs.editorState.Font = editor.Font{Family: "monospace", Size: cur.fontSize}
 			fs.editorState.ReadOnly = !fs.loaded.Peek() || fs.cutOff.Peek() || tab.Kind == state.PaneAttachment
 			fs.editorState.Refresh()
+		}
+		if stays {
+			return
 		}
 		if cur.deferred {
 			if fs.errMsg.Peek() != "" {
@@ -1274,8 +1295,8 @@ func (m *Manager) renderFile(st *state.AppState, threadID string, tab state.Pane
 		if fs.editorState == nil || fs.editorState.Buffer == nil {
 			return false
 		}
-		_ = fs.editorState.Version()
-		return fs.editorState.Buffer.Modified()
+		_, _ = fs.editorState.Version(), fs.lastSave.Get()
+		return fs.unsaved()
 	}, func(dirty, _ bool) {
 		fs.dirty.Set(dirty)
 		setPaneTabDirty(st, threadID, leafID, tab.ID, dirty)
@@ -1389,6 +1410,9 @@ func (m *Manager) renderFile(st *state.AppState, threadID string, tab state.Pane
 			if fc := fs.fromCrew.Get(); fc != "" {
 				return "crew:" + fc
 			}
+			if fs.leftBehind.Get() {
+				return "moved"
+			}
 			return ""
 		}, func(banner string) {
 			if strings.HasPrefix(banner, "err:") {
@@ -1396,6 +1420,10 @@ func (m *Manager) renderFile(st *state.AppState, threadID string, tab state.Pane
 			} else if banner == "cut" {
 				ui.Row().Key("file-cut-"+key).Style(style.Width(style.Fill), style.Padding(theme.Space6, theme.Space12)).Children(func() {
 					theme.Label(theme.Small, "This file is too long to show whole. This is its beginning, and it can't be edited here.", style.Color{})
+				})
+			} else if banner == "moved" {
+				ui.Row().Key("file-moved-"+key).Style(style.Width(style.Fill), style.Padding(theme.Space6, theme.Space12)).Children(func() {
+					theme.Label(theme.Small, LeftBehindText, style.Color{})
 				})
 			} else if strings.HasPrefix(banner, "crew:") {
 				ui.Row().Style(style.Width(style.Fill), style.Padding(theme.Space6, theme.Space12)).Children(func() {

@@ -1345,6 +1345,8 @@ func classifyAttachmentDownloadErr(err error) error {
 
 type hydrateSnapshot struct {
 	projects            []protocol.Project
+	projectsAnswered    []string
+	projectsRead        uint64
 	hasProjects         bool
 	worktrees           []protocol.Worktree
 	hasWorktrees        bool
@@ -1461,12 +1463,13 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 	}
 
 	fetch(true, protocol.TableProjects, func(c context.Context) error {
+		read := st.StartProjectRead()
 		res, err := cli.ProjectList(c, protocol.ProjectListParams{})
 		if err != nil {
 			return err
 		}
 		mu.Lock()
-		snap.projects = res.Projects
+		snap.projects, snap.projectsAnswered, snap.projectsRead = res.Projects, res.Answered, read
 		snap.hasProjects = true
 		mu.Unlock()
 		return nil
@@ -1791,7 +1794,7 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 
 	b.dispatchUI(st, func() {
 		if snap.hasProjects {
-			st.Projects = snap.projects
+			st.ShowProjects(snap.projectsRead, protocol.ProjectListResult{Projects: snap.projects, Answered: snap.projectsAnswered})
 		}
 		if snap.hasWorktrees {
 			st.Worktrees = snap.worktrees
@@ -3265,6 +3268,10 @@ type cdcRefresher struct {
 
 	// attempts counts per table how often a busy hub was asked again.
 	attempts map[string]int
+
+	// online has the other machines that were online in the last list of hosts, for
+	// showHosts. The app's state may know of one sooner, as from connecting it.
+	online map[string]bool
 }
 
 // hintRecord collects the hints that arrive during a hydration.
@@ -3496,25 +3503,32 @@ func (r *cdcRefresher) enqueue(h protocol.HintEvent) {
 	r.mu.Unlock()
 	r.wake()
 	if h.HostIsBack {
-		r.askRequests()
+		r.askAll()
 	}
 }
 
-// askRequests has the open requests of all hosts read again.
-func (r *cdcRefresher) askRequests() {
+// askAll reads again what a host is asked for that is back: the open requests
+// and the projects.
+func (r *cdcRefresher) askAll() {
+	r.enqueue(protocol.HintEvent{Table: protocol.TableProjects, Op: protocol.HintUpdate})
 	r.enqueue(protocol.HintEvent{Table: protocol.TableRuntimeRequests, Op: protocol.HintUpdate})
 }
 
-// showHosts shows the hosts, and asks for the requests of one that the hub
-// couldn't reach until now. It may have answered some meanwhile.
+// showHosts shows the hosts, and asks one again that the hub couldn't reach until
+// now. It may have answered some requests meanwhile.
 func (r *cdcRefresher) showHosts(machines state.MachineAsk, res *protocol.HostListResult) {
+	online, back := make(map[string]bool), false
 	for _, h := range res.Hosts {
-		if was, ok := r.state.HostByID(h.ID); ok && was.Status != protocol.HostStatusOnline && h.Status == protocol.HostStatusOnline {
-			defer r.askRequests()
-			break
+		if !h.IsLocal && h.Status == protocol.HostStatusOnline {
+			online[h.ID] = true
+			back = back || !r.online[h.ID]
 		}
 	}
+	r.online = online
 	machines.Show(res, nil)
+	if back {
+		r.askAll()
+	}
 }
 
 func (r *cdcRefresher) wake() {
@@ -3610,11 +3624,12 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 		}
 
 	case protocol.TableProjects, protocol.TableProjectRepos, protocol.TableProjectSetups, protocol.TableEnvVars:
+		read := r.state.StartProjectRead()
 		res, err := cli.ProjectList(ctx, protocol.ProjectListParams{})
 		if got(err) && res != nil {
 			r.backend.saveWorkspaceCacheForHub(hubKey, hydrateSnapshot{projects: res.Projects, hasProjects: true})
 			r.dispatchCDC(protocol.TableProjects, func() {
-				r.state.Projects = res.Projects
+				r.state.ShowProjects(read, *res)
 				r.state.Touch(state.DomainData)
 			})
 		}
@@ -3628,11 +3643,11 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 				r.state.Touch(state.DomainData)
 			})
 		}
+		read := r.state.StartProjectRead()
 		if pres, err := cli.ProjectList(ctx, protocol.ProjectListParams{}); got(err) && pres != nil {
 			r.backend.saveWorkspaceCacheForHub(hubKey, hydrateSnapshot{projects: pres.Projects, hasProjects: true})
-			projects := pres.Projects
 			r.dispatchCDC(protocol.TableProjects, func() {
-				r.state.Projects = projects
+				r.state.ShowProjects(read, *pres)
 				r.state.Touch(state.DomainData)
 			})
 		}

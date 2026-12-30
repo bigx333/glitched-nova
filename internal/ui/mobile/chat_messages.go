@@ -102,7 +102,7 @@ func (s *Shell) messageMarkdown(view func(*markdown.Options)) {
 	s.markdownView(func(o *markdown.Options) {
 		view(&markdown.Options{
 			Theme: o.Theme, WrapCode: o.WrapCode, CodeBlock: o.CodeBlock, Code: o.Code,
-			InlineLink: o.InlineLink, CodeLink: o.CodeLink, OnLink: o.OnLink, ShareSelection: true,
+			InlineLink: o.InlineLink, CodeLink: o.CodeLink, OnLink: o.OnLink, Resolve: o.Resolve, ShareSelection: true,
 		})
 	})
 }
@@ -452,13 +452,27 @@ func renderChatEmpty(st *state.AppState, s *Shell, threadID string) {
 		}
 		return "Running on " + hostLabel
 	}
+	window := ui.Current().Size()
+	// On a short phone the suggestions would start below the fold.
+	short := func() bool { return threadID == "" && window.Get().Height < 700 }
+	size := func(tall, small float32) func() float32 {
+		return func() float32 {
+			if short() {
+				return small
+			}
+			return tall
+		}
+	}
 	ui.Column().Key("mobile-chat-empty").
-		Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Padding(38, 0, 24, 0), mygostyle.Gap(8)).
+		Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.PaddingTop(size(38, 0)), mygostyle.PaddingBottom(size(24, 16)), mygostyle.Gap(8)).
 		Children(func() {
-			theme.Wave("mobile-new-wave", s.draftTextSig.Get, nil).Style(mygostyle.Width(mygostyle.Fill), mygostyle.MaxWidth(528), mygostyle.Height(136), mygostyle.NoShrink(true))
+			theme.Wave("mobile-new-wave", s.draftTextSig.Get, nil).Style(mygostyle.Width(mygostyle.Fill), mygostyle.MaxWidth(528), mygostyle.Height(size(136, 64)), mygostyle.NoShrink(true))
 			Label(LargeTitle, "What should we build?", mygostyle.Color{}).Style(mygostyle.TextAlign(mygostyle.Center), mygostyle.Balance(true))
 			LabelBind(Body, subtitleFn, mygostyle.Palette.TextMuted).Style(mygostyle.TextAlign(mygostyle.Center), mygostyle.MaxLines(2))
 		})
+	if threadID == "" {
+		renderSuggestions(st, s)
+	}
 }
 
 func renderMessageItem(st *state.AppState, s *Shell, threadID, key string) {
@@ -493,7 +507,7 @@ func renderMobileUserMessage(st *state.AppState, s *Shell, threadID, key string,
 		OnLongPress(func() { s.openMessage(st, threadID, key) }).
 		Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(6), mygostyle.Align(mygostyle.End)).
 		Children(func() {
-			renderSentAttachments(st, threadID, key, func() []protocol.Attachment { return msgFn().Attachments })
+			renderSentAttachments(st, s, threadID, key, func() []protocol.Attachment { return msgFn().Attachments })
 			ui.Show(func() bool {
 				m := msgFn()
 				return strings.TrimSpace(m.Text) != "" || len(m.Attachments) == 0
@@ -790,6 +804,14 @@ func renderMobileErrorBanner(
 						Label(Meta, hint, p.TextMuted)
 					})
 
+					if state.ErrorNeedsModelsSettings(errMsg) {
+						Button("mobile-err-models-"+threadID, ButtonSpec{Variant: ButtonTonal, Icon: "gearshape", Label: "Models & Providers"}).
+							Style(mygostyle.Width(mygostyle.Fill)).
+							OnClick(func() {
+								mygo.Haptics.Selection()
+								s.openPage(settingsPage("models"), "")
+							})
+					}
 					ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(8)).Children(func() {
 						Button("mobile-err-retry-"+threadID, ButtonSpec{Label: "Retry"}).
 							Style(mygostyle.Grow(1), mygostyle.Basis(0)).
@@ -798,7 +820,7 @@ func renderMobileErrorBanner(
 								retryMobileThread(st, s, th, threadID)
 							})
 						Button("mobile-err-delete-"+threadID, ButtonSpec{Variant: ButtonDanger, Label: deleteLabel}).
-							Style(mygostyle.Grow(1), mygostyle.Basis(0)).
+							Style(mygostyle.NoShrink(true)).
 							OnClick(func() {
 								mygo.Haptics.Warning()
 								deleteMobileThread(st, s, th, threadID)
@@ -1042,15 +1064,6 @@ func renderMobileHTMLVisualCard(st *state.AppState, s *Shell, p theme.Palette, t
 			}
 			mygo.Haptics.Selection()
 			s.openVisualSheet(st, threadID, vis)
-			artifactURL := vis.FileURL
-			if artifactURL == "" && s != nil {
-				artifactURL = s.VisualSheetURL
-			}
-			// A file of the hub's machine isn't here; the sheet shows its page.
-			isHubFile := strings.HasPrefix(strings.ToLower(artifactURL), "file:") && st.IsRemoteHub()
-			if st != nil && artifactURL != "" && !isHubFile {
-				st.OpenVisualArtifact(threadID, artifactURL, vis.Title)
-			}
 		})
 	})
 }

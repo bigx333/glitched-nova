@@ -16,6 +16,7 @@ import (
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
+	"glitched-nova/internal/ui/thread"
 )
 
 // --- Project & Host Bottom Sheet ---
@@ -68,6 +69,7 @@ func renderProjectHostSheet(st *state.AppState, s *Shell) {
 		if open && !was {
 			s.projectSheetSession++
 		} else if was && !open {
+			s.projectSheetSession++ // What it still does is for no chat any more.
 			s.projectSheetClosed()
 		}
 	})
@@ -300,9 +302,9 @@ func (s *Shell) moveFromSheet(st *state.AppState, threadID string, path ...strin
 }
 
 // pickProject puts the thread th in a project, or the next new one if th is
-// nil. As in its menu, a thread first asks for the folder to work in.
+// nil. As on the desktop, a thread first asks for the folder to work in.
 func (s *Shell) pickProject(st *state.AppState, th *protocol.Thread, proj protocol.Project) {
-	if th == nil || th.Kind == protocol.ThreadKindCaptain { // whose menu has no projects, but the desktop's composer
+	if th == nil {
 		selectProjectFromSheet(st, s, th, proj)
 		return
 	}
@@ -331,9 +333,13 @@ func renderProjectListTab(st *state.AppState, s *Shell, th *protocol.Thread, cur
 								return
 							}
 							s.DraftProjectID = ""
+							s.DraftWork = WorkPick{HostID: curHostID, Mode: "scratch"}
 							s.closeProjectSheet()
 							st.Touch(state.DomainThreads, state.DomainData)
 						})
+					}
+					if step, ok := thread.UnansweredStep(st, curHostID, phoneRunCall(st)); ok && len(projects) == 0 {
+						renderStep(step)
 					}
 					for _, proj := range projects {
 						pr := proj
@@ -615,6 +621,7 @@ func renderProjectBrowseTab(st *state.AppState, s *Shell, th *protocol.Thread, c
 	}
 
 	rpcHostID := projectRPCHostID(st, curHostID)
+	inspectTypedPath(st, s, rpcHostID)
 	ui.Watch(func() bool {
 		_ = s.track()
 		return s.projectSheetSig.Get() && (!s.ProjectCheckoutsLoaded || s.ProjectCheckoutsHostID != rpcHostID) && !s.ProjectCheckoutsLoading
@@ -756,10 +763,7 @@ func renderProjectBrowseTab(st *state.AppState, s *Shell, th *protocol.Thread, c
 					ui.Dynamic(func() {
 						_ = s.track()
 						curPath := s.remotePathSig.Get()
-						inspected := s.ProjectInspectResult != nil &&
-							cleanProjectPath(s.ProjectInspectResult.Path) == cleanProjectPath(curPath)
-						if inspected && cleanProjectPath(s.ProjectInspectResult.Path) != "" {
-							insp := s.ProjectInspectResult
+						if insp := s.inspection(rpcHostID, curPath); insp != nil {
 							ui.Row().Key("mobile-inspect-badges").Style(mygostyle.Width(mygostyle.Fill), mygostyle.Wrap(true), mygostyle.Gap(6), mygostyle.Padding(0, 4)).Children(func() {
 								if insp.IsGitRepo {
 									lbl := "Git repo"
@@ -774,6 +778,7 @@ func renderProjectBrowseTab(st *state.AppState, s *Shell, th *protocol.Thread, c
 									Chip(theme.ChipSpec{Kind: theme.ChipNeutral, Label: tech})
 								}
 							})
+							renderSuggestedSetup(s, insp)
 						}
 					})
 
@@ -781,10 +786,8 @@ func renderProjectBrowseTab(st *state.AppState, s *Shell, th *protocol.Thread, c
 						Placeholder(func() string {
 							_ = s.track()
 							curPath := s.remotePathSig.Get()
-							inspected := s.ProjectInspectResult != nil &&
-								cleanProjectPath(s.ProjectInspectResult.Path) == cleanProjectPath(curPath)
-							if inspected && s.ProjectInspectResult.SuggestedName != "" {
-								return "Project name (default: " + s.ProjectInspectResult.SuggestedName + ")"
+							if insp := s.inspection(rpcHostID, curPath); insp != nil && insp.SuggestedName != "" {
+								return "Project name (default: " + insp.SuggestedName + ")"
 							}
 							return "Project name (optional)"
 						}).
@@ -1265,7 +1268,7 @@ func selectProjectFromSheet(st *state.AppState, s *Shell, th *protocol.Thread, p
 	changeThreadSettings(st, s, th, protocol.ThreadUpdateParams{ProjectID: &proj.ID})
 }
 
-func upsertAndSelectProject(st *state.AppState, s *Shell, th *protocol.Thread, created protocol.Project, session int) {
+func upsertAndSelectProject(st *state.AppState, s *Shell, th *protocol.Thread, created protocol.Project, session int, cloned bool, setup state.ProjectSetupOutcome) {
 	if st != nil && created.ID != "" {
 		if idx := slices.IndexFunc(st.Projects, func(pr protocol.Project) bool { return pr.ID == created.ID }); idx >= 0 {
 			st.Projects[idx] = created
@@ -1275,8 +1278,11 @@ func upsertAndSelectProject(st *state.AppState, s *Shell, th *protocol.Thread, c
 	}
 	if session != s.projectSheetSession {
 		st.Touch(state.DomainData)
-		st.PushToast(state.ToastSuccess, "Project added", created.Name)
+		st.ToastProjectAdded(created.Name, cloned, setup)
 		return
+	}
+	if setup.Configured || setup.Err != nil {
+		st.ToastProjectAdded(created.Name, cloned, setup)
 	}
 	s.pickProject(st, th, created)
 }
@@ -1417,12 +1423,43 @@ func browseProjectDirs(st *state.AppState, s *Shell, rpcHostID, dirPath string) 
 	})
 }
 
+// inspection is what is known of a folder on a machine, or nil.
+func (s *Shell) inspection(rpcHostID, dirPath string) *protocol.ProjectInspectDirResult {
+	insp, want := s.ProjectInspectResult, cleanProjectPath(dirPath)
+	if insp == nil || want == "" || s.ProjectInspectHostID != rpcHostID || want != cleanProjectPath(insp.Path) && want != cleanProjectPath(s.ProjectInspectPath) {
+		return nil
+	}
+	return insp
+}
+
+// inspectTypedPath looks at the folder in the path field once the user pauses.
+func inspectTypedPath(st *state.AppState, s *Shell, rpcHostID string) {
+	c, stop := ui.Current(), func() {}
+	ui.OnCleanup(func() { stop() })
+	ui.Watch(s.remotePathSig.Get, func(typed, _ string) {
+		stop()
+		typed = strings.TrimSpace(typed)
+		if typed == "" || s.ProjectInspectHostID == rpcHostID && s.ProjectInspectPath == typed {
+			return
+		}
+		stop = c.After(350*time.Millisecond, func() {
+			if s.ProjectInspectHostID != rpcHostID || s.ProjectInspectPath != typed {
+				inspectProjectDir(st, s, rpcHostID, typed)
+			}
+		})
+	})
+}
+
 func inspectProjectDir(st *state.AppState, s *Shell, rpcHostID, dirPath string) {
 	if s == nil || strings.TrimSpace(dirPath) == "" || st == nil || st.Backend == nil {
 		return
 	}
 	s.ProjectInspectRequestSeq++
 	seq := s.ProjectInspectRequestSeq
+	if s.ProjectInspectHostID != rpcHostID || s.ProjectInspectPath != dirPath {
+		s.ProjectInspectResult = nil
+		perHub(s, newSetupUI).apply.Set(true)
+	}
 	s.ProjectInspectHostID = rpcHostID
 	s.ProjectInspectPath = dirPath
 	s.ProjectInspectLoading = true
@@ -1487,7 +1524,7 @@ func addCloudGitHubRepo(st *state.AppState, s *Shell, th *protocol.Thread, repo 
 		if strings.TrimSpace(created.RepoIdentity) == "" {
 			created.RepoIdentity = nonEmpty(repo.FullName, repoURL)
 		}
-		upsertAndSelectProject(st, s, th, created, session)
+		upsertAndSelectProject(st, s, th, created, session, false, state.ProjectSetupOutcome{})
 	})
 }
 
@@ -1511,6 +1548,7 @@ func cloneGitHubRepo(st *state.AppState, s *Shell, th *protocol.Thread, hostID s
 
 	var cloned protocol.ProjectCloneResult
 	var created protocol.Project
+	var setup state.ProjectSetupOutcome
 	runOnHubWithTimeout(st, 2*time.Minute, func(ctx context.Context, hub state.Backend) error {
 		if err := hub.Call(ctx, protocol.MethodProjectClone, protocol.ProjectCloneParams{
 			HostID:    rpcHostID,
@@ -1522,11 +1560,13 @@ func cloneGitHubRepo(st *state.AppState, s *Shell, th *protocol.Thread, hostID s
 				RepoURL:       nonEmpty(repo.CloneURL, repo.URL),
 				DefaultBranch: repo.DefaultBranch,
 			},
+			SetUp: true,
 		}, &cloned); err != nil {
 			return err
 		}
 		if cloned.Project != nil {
 			created = *cloned.Project
+			setup = state.SetUpFolder(ctx, hub, rpcHostID, cloned.Path, &created)
 			return nil
 		}
 		// An older hub only clones.
@@ -1538,6 +1578,9 @@ func cloneGitHubRepo(st *state.AppState, s *Shell, th *protocol.Thread, hostID s
 			RepoURL:       nonEmpty(repo.CloneURL, repo.URL),
 			DefaultBranch: nonEmpty(repo.DefaultBranch, cloned.Checkout.DefaultBranch),
 		})
+		if err == nil {
+			setup = state.SetUpFolder(ctx, hub, rpcHostID, cloned.Path, &created)
+		}
 		return err
 	}, func(err error) {
 		if !s.endProjectAction(st, session, err) {
@@ -1546,7 +1589,7 @@ func cloneGitHubRepo(st *state.AppState, s *Shell, th *protocol.Thread, hostID s
 		if strings.TrimSpace(created.RepoIdentity) == "" {
 			created.RepoIdentity = firstNonEmptyStr(repo.FullName, cloned.Checkout.RepoIdentity, repo.CloneURL)
 		}
-		upsertAndSelectProject(st, s, th, created, session)
+		upsertAndSelectProject(st, s, th, created, session, true, setup)
 	})
 }
 
@@ -1577,7 +1620,7 @@ func attachDiscoveredCheckout(st *state.AppState, s *Shell, th *protocol.Thread,
 		if !s.endProjectAction(st, session, err) {
 			return
 		}
-		upsertAndSelectProject(st, s, th, created, session)
+		upsertAndSelectProject(st, s, th, created, session, false, state.ProjectSetupOutcome{})
 	})
 }
 
@@ -1604,17 +1647,20 @@ func attachRemotePath(st *state.AppState, s *Shell, th *protocol.Thread, hostID 
 		name = strings.TrimSpace(s.RemoteProjectName)
 	}
 	if name == "" {
-		if s.ProjectInspectResult != nil && cleanProjectPath(s.ProjectInspectResult.Path) == cleanProjectPath(rootPath) && s.ProjectInspectResult.SuggestedName != "" {
-			name = s.ProjectInspectResult.SuggestedName
+		if insp := s.inspection(projectRPCHostID(st, hostID), rootPath); insp != nil && insp.SuggestedName != "" {
+			name = insp.SuggestedName
 		} else {
 			name = path.Base(strings.TrimRight(rootPath, "/"))
 		}
 	}
 	rpcHostID := projectRPCHostID(st, hostID)
 	initGit := s.projectInitGitSig.Peek() || s.ProjectInitGit
+	install, run := s.suggestedScripts(rpcHostID, rootPath)
+	unseen := s.inspection(rpcHostID, rootPath) == nil // The user was faster.
 	session := s.startProjectAction()
 
 	var created protocol.Project
+	var setup state.ProjectSetupOutcome
 	runOnHub(st, func(ctx context.Context, hub state.Backend) error {
 		var err error
 		created, err = hub.CreateProject(ctx, protocol.ProjectCreateParams{
@@ -1623,6 +1669,11 @@ func attachRemotePath(st *state.AppState, s *Shell, th *protocol.Thread, hostID 
 			RootPath: rootPath,
 			InitGit:  initGit,
 		})
+		if err == nil && unseen {
+			setup = state.SetUpFolder(ctx, hub, rpcHostID, rootPath, &created)
+		} else if err == nil {
+			setup = state.ApplyProjectSetup(ctx, hub, &created, install, run)
+		}
 		return err
 	}, func(err error) {
 		if !s.endProjectAction(st, session, err) {
@@ -1637,7 +1688,7 @@ func attachRemotePath(st *state.AppState, s *Shell, th *protocol.Thread, hostID 
 			s.projectInitGitSig.Set(false)
 			s.ProjectInspectResult = nil
 		}
-		upsertAndSelectProject(st, s, th, created, session)
+		upsertAndSelectProject(st, s, th, created, session, false, setup)
 	})
 }
 
@@ -1679,7 +1730,7 @@ func addCloudRepoURL(st *state.AppState, s *Shell, th *protocol.Thread, hostID, 
 			s.CloneURLInput = ""
 			s.cloneURLSig.Set("")
 		}
-		upsertAndSelectProject(st, s, th, created, session)
+		upsertAndSelectProject(st, s, th, created, session, false, state.ProjectSetupOutcome{})
 	})
 }
 
@@ -1710,6 +1761,7 @@ func cloneRemoteRepo(st *state.AppState, s *Shell, th *protocol.Thread, hostID s
 
 	var cloned protocol.ProjectCloneResult
 	var created protocol.Project
+	var setup state.ProjectSetupOutcome
 	runOnHubWithTimeout(st, 2*time.Minute, func(ctx context.Context, hub state.Backend) error {
 		if err := hub.Call(ctx, protocol.MethodProjectClone, protocol.ProjectCloneParams{
 			HostID:    rpcHostID,
@@ -1718,11 +1770,13 @@ func cloneRemoteRepo(st *state.AppState, s *Shell, th *protocol.Thread, hostID s
 			CreateProject: &protocol.ProjectCreateParams{
 				RepoURL: normalizeRepoURLForProject(repoURL),
 			},
+			SetUp: true,
 		}, &cloned); err != nil {
 			return err
 		}
 		if cloned.Project != nil {
 			created = *cloned.Project
+			setup = state.SetUpFolder(ctx, hub, rpcHostID, cloned.Path, &created)
 			return nil
 		}
 		// An older hub only clones.
@@ -1738,6 +1792,9 @@ func cloneRemoteRepo(st *state.AppState, s *Shell, th *protocol.Thread, hostID s
 			RepoURL:       normalizeRepoURLForProject(repoURL),
 			DefaultBranch: cloned.Checkout.DefaultBranch,
 		})
+		if err == nil {
+			setup = state.SetUpFolder(ctx, hub, rpcHostID, cloned.Path, &created)
+		}
 		return err
 	}, func(err error) {
 		if !s.endProjectAction(st, session, err) {
@@ -1752,6 +1809,6 @@ func cloneRemoteRepo(st *state.AppState, s *Shell, th *protocol.Thread, hostID s
 			s.cloneURLSig.Set("")
 			s.cloneBaseDirSig.Set("")
 		}
-		upsertAndSelectProject(st, s, th, created, session)
+		upsertAndSelectProject(st, s, th, created, session, true, setup)
 	})
 }
