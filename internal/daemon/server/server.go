@@ -226,6 +226,10 @@ type Server struct {
 	remoteThreads      map[string]string
 	remoteThreadMeta   map[string]protocol.Thread
 	threadRoutes       map[string]string
+	listedThreads      map[string]listedThread
+	wholeLists         map[protocol.ThreadListParams]uint64 // see listedThread
+	threadAsks         uint64
+	noteListedMu       sync.Mutex // one answer at a time
 	disputedThreads    map[string][]string // the machines that have one, see findThread
 	threadRecordMu          sync.Mutex    // no thread is put on record and disputed at once
 	threadsElsewhereTimeout time.Duration // optional test override; defaults to defaultThreadsElsewhereTimeout
@@ -581,6 +585,8 @@ func New(cfg Config) (*Server, error) {
 		lookups:                  make(map[string]int),
 		remoteThreads:            make(map[string]string),
 		remoteThreadMeta:         make(map[string]protocol.Thread),
+		listedThreads:            make(map[string]listedThread),
+		wholeLists:               make(map[protocol.ThreadListParams]uint64),
 		threadRoutes:             make(map[string]string),
 		disputedThreads:          make(map[string][]string),
 		remoteProjects:           make(map[string]string),

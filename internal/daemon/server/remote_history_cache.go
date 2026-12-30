@@ -37,6 +37,7 @@ type remoteHistoryHostState struct {
 	sem          chan struct{}
 	warming      bool
 	backoffUntil time.Time
+	back         chan struct{} // closed when the host is back, which ends the backoff
 }
 
 type remoteHistoryFetchOptions struct {
@@ -52,10 +53,31 @@ func (s *Server) remoteHistoryHostLocked(hostID string) *remoteHistoryHostState 
 	}
 	hs, ok := s.remoteHistoryHosts[hostID]
 	if !ok {
-		hs = &remoteHistoryHostState{sem: make(chan struct{}, 1)}
+		hs = &remoteHistoryHostState{sem: make(chan struct{}, 1), back: make(chan struct{})}
 		s.remoteHistoryHosts[hostID] = hs
 	}
 	return hs
+}
+
+// endRemoteHistoryBackoff has the copies of a host that is back go on at once.
+func (s *Server) endRemoteHistoryBackoff(hostID string) {
+	s.remoteHistorySyncMu.Lock()
+	defer s.remoteHistorySyncMu.Unlock()
+	if hs := s.remoteHistoryHosts[hostID]; hs != nil {
+		hs.backoffUntil = time.Time{}
+		close(hs.back)
+		hs.back = make(chan struct{})
+	}
+}
+
+// pauseRemoteHistory is for a copy that failed. back is hs.back from when it
+// started: if the host came back since, the failure says nothing about it now.
+func (s *Server) pauseRemoteHistory(hs *remoteHistoryHostState, back chan struct{}) {
+	s.remoteHistorySyncMu.Lock()
+	defer s.remoteHistorySyncMu.Unlock()
+	if hs.back == back {
+		hs.backoffUntil = time.Now().Add(remoteHistoryBackoff)
+	}
 }
 
 func (s *Server) remoteHistoryPageTimeoutOrDefault() time.Duration {
@@ -250,6 +272,7 @@ func (s *Server) scheduleRemoteHistorySync(hostID, threadID string) {
 			if rem := time.Until(hs.backoffUntil); rem > wait {
 				wait = rem
 			}
+			back := hs.back
 			s.remoteHistorySyncMu.Unlock()
 
 			timer := time.NewTimer(wait)
@@ -260,6 +283,8 @@ func (s *Server) scheduleRemoteHistorySync(hostID, threadID string) {
 				delete(s.remoteHistorySync, key)
 				s.remoteHistorySyncMu.Unlock()
 				return
+			case <-back:
+				timer.Stop()
 			case <-timer.C:
 			}
 
@@ -276,6 +301,7 @@ func (s *Server) scheduleRemoteHistorySync(hostID, threadID string) {
 
 			s.remoteHistorySyncMu.Lock()
 			inBackoff := time.Now().Before(hs.backoffUntil)
+			back = hs.back
 			if !inBackoff {
 				st.dirty = false
 			}
@@ -327,9 +353,7 @@ func (s *Server) scheduleRemoteHistorySync(hostID, threadID string) {
 			if backoffErr {
 				// Publish backoff before releasing hostSem so queued warm/sync
 				// workers immediately see it on admission.
-				s.remoteHistorySyncMu.Lock()
-				hs.backoffUntil = time.Now().Add(remoteHistoryBackoff)
-				s.remoteHistorySyncMu.Unlock()
+				s.pauseRemoteHistory(hs, back)
 			}
 			<-hostSem
 
@@ -460,6 +484,9 @@ func (s *Server) scheduleRemoteHistoryWarm(hostID string, threads []protocol.Thr
 			if warmCtx.Err() != nil {
 				break
 			}
+			s.remoteHistorySyncMu.Lock()
+			back := hs.back
+			s.remoteHistorySyncMu.Unlock()
 			cliNow := s.hosts.ConnectedPeerClient(hostID)
 			if cliNow == nil {
 				break
@@ -495,9 +522,7 @@ func (s *Server) scheduleRemoteHistoryWarm(hostID string, threads []protocol.Thr
 			if backoffErr {
 				// Publish backoff before releasing hostSem so waiting sync/warm
 				// workers immediately see it on admission.
-				s.remoteHistorySyncMu.Lock()
-				hs.backoffUntil = time.Now().Add(remoteHistoryBackoff)
-				s.remoteHistorySyncMu.Unlock()
+				s.pauseRemoteHistory(hs, back)
 			}
 			<-hostSem
 			if backoffErr {

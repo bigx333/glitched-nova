@@ -406,6 +406,7 @@ func (c *Client) ThreadPromptSuggestion(ctx context.Context, threadID string) (*
 
 func (c *Client) MessageList(ctx context.Context, p protocol.MessageListParams) (*protocol.MessageListResult, error) {
 	var out protocol.MessageListResult
+	p.ItemsByPage = true
 	if err := c.Call(ctx, protocol.MethodMessageList, p, &out); err != nil {
 		return nil, err
 	}
