@@ -149,6 +149,9 @@ type SSHTunnelManager struct {
 
 	mu      sync.Mutex
 	closed  bool
+	ctx     context.Context // until Close
+	cancel  context.CancelFunc
+	opening sync.WaitGroup
 	dir     string // of the sockets, once there was one
 	tunnels map[string]*activeTunnel
 }
@@ -160,6 +163,7 @@ func NewSSHTunnelManager(opts ...SSHTunnelOption) *SSHTunnelManager {
 		readyTimeout: DefaultSSHTunnelReadyTimeout,
 		tunnels:      make(map[string]*activeTunnel),
 	}
+	m.ctx, m.cancel = context.WithCancel(context.Background())
 	for _, opt := range opts {
 		if opt != nil {
 			opt(m)
@@ -264,8 +268,13 @@ func (m *SSHTunnelManager) Open(ctx context.Context, hostID string, cfg protocol
 		m.mu.Unlock()
 		return TunnelInfo{}, errors.New("ssh tunnel manager closed")
 	}
+	m.opening.Add(1)
+	defer m.opening.Done()
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	defer context.AfterFunc(m.ctx, cancel)()
 	if existing, ok := m.tunnels[hostID]; ok {
-		if existing.isAlive() && sameSSHConfig(existing.cfg, cfg) {
+		if _, gone := os.Stat(existing.info.Socket); gone == nil && existing.isAlive() && sameSSHConfig(existing.cfg, cfg) {
 			info := existing.info
 			m.mu.Unlock()
 			return info, nil
@@ -410,6 +419,7 @@ func (m *SSHTunnelManager) Disconnect(hostID string) error {
 func (m *SSHTunnelManager) Close() error {
 	m.mu.Lock()
 	m.closed = true
+	m.cancel()
 	list := make([]*activeTunnel, 0, len(m.tunnels))
 	for id, at := range m.tunnels {
 		list = append(list, at)
@@ -423,8 +433,7 @@ func (m *SSHTunnelManager) Close() error {
 			firstErr = err
 		}
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m.opening.Wait()
 	if m.dir != "" {
 		_ = os.RemoveAll(m.dir)
 	}
@@ -449,12 +458,9 @@ func (m *SSHTunnelManager) newSocket(target string) (path, host string, err erro
 	}
 	// Chmod fails if the folder was cleaned up, or if it isn't ours.
 	if m.dir == "" || os.Chmod(m.dir, 0o700) != nil {
-		base := os.TempDir()
-		// A socket's path has at most 103 bytes on macOS, and ssh reads some characters in it.
-		if !filepath.IsAbs(base) || len(base) > 60 || strings.ContainsAny(base, `:%$\[]`) {
-			base = "/tmp"
-		}
-		if m.dir, err = os.MkdirTemp(base, "nova-ssh-"); err != nil {
+		// Not in $TMPDIR: a socket's path has at most 103 bytes on macOS, ssh reads
+		// some characters in it, and nobody else can replace a folder in /tmp.
+		if m.dir, err = os.MkdirTemp("/tmp", "nova-ssh-"); err != nil {
 			return "", "", err
 		}
 	}
@@ -471,15 +477,21 @@ func (m *SSHTunnelManager) roundTripper(base http.RoundTripper) http.RoundTrippe
 	return tunnelRoundTripper{base: base, tunnels: &http.Transport{
 		IdleConnTimeout: 90 * time.Second,
 		DialContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
-			id, _, _ := strings.Cut(addr, ".")
+			host, _, _ := net.SplitHostPort(addr)
+			socket := ""
 			m.mu.Lock()
-			path := filepath.Join(m.dir, id)
-			m.mu.Unlock()
-			conn, err := new(net.Dialer).DialContext(ctx, "unix", path)
-			if err != nil && ctx.Err() == nil {
-				err = errors.New("the ssh tunnel has ended")
+			for _, at := range m.tunnels {
+				if strings.EqualFold(at.info.HTTPURL, "http://"+host) && at.isAlive() {
+					socket = at.info.Socket
+				}
 			}
-			return conn, err
+			m.mu.Unlock()
+			if socket != "" {
+				if conn, err := new(net.Dialer).DialContext(ctx, "unix", socket); err == nil || ctx.Err() != nil {
+					return conn, err
+				}
+			}
+			return nil, errors.New("the ssh tunnel has ended")
 		},
 	}}
 }
@@ -510,7 +522,7 @@ func waitForTunnelReady(ctx context.Context, socket string, timeout time.Duratio
 	for {
 		select {
 		case <-doneCh:
-			msg := strings.TrimSpace(stderrBuf.String())
+			msg := strings.ReplaceAll(strings.TrimSpace(stderrBuf.String()), socket, "the local socket")
 			if msg != "" {
 				return fmt.Errorf("ssh exited before forward became ready: %s", msg)
 			}
@@ -519,7 +531,7 @@ func waitForTunnelReady(ctx context.Context, socket string, timeout time.Duratio
 			}
 			return errors.New("ssh exited before forward became ready")
 		case <-waitCtx.Done():
-			msg := strings.TrimSpace(stderrBuf.String())
+			msg := strings.ReplaceAll(strings.TrimSpace(stderrBuf.String()), socket, "the local socket")
 			if msg != "" {
 				return fmt.Errorf("timed out waiting for the local socket (%s): %w", msg, waitCtx.Err())
 			}

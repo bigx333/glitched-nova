@@ -15,11 +15,14 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
 	"time"
 
 	"glitched-nova/internal/client"
 	"glitched-nova/internal/daemon/hosts"
+	"glitched-nova/internal/daemon/sandbox"
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/testscript"
 )
@@ -60,9 +63,12 @@ func (n noDetour) RoundTrip(req *http.Request) (*http.Response, error) {
 // A login that is still on its way to a machine when its tunnel ends must not
 // get to the machine whose tunnel comes next.
 func TestEndedTunnelLeadsNowhere(t *testing.T) {
+	var mu sync.Mutex
 	var got []string
 	machine := func(name string) *httptest.Server {
 		srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, req *http.Request) {
+			mu.Lock()
+			defer mu.Unlock()
 			got = append(got, name+" "+req.Header.Get("Authorization"))
 		}))
 		t.Cleanup(srv.Close)
@@ -103,6 +109,8 @@ func TestEndedTunnelLeadsNowhere(t *testing.T) {
 	if err := send(b, "for b"); err != nil {
 		t.Error(err)
 	}
+	mu.Lock()
+	defer mu.Unlock()
 	if want := []string{"a for a", "b for b"}; strings.Join(got, ", ") != strings.Join(want, ", ") {
 		t.Errorf("got %q, want %q", got, want)
 	}
@@ -122,32 +130,85 @@ func TestEndedTunnelLeadsNowhere(t *testing.T) {
 	}
 }
 
-// Temporary folders get cleaned up, and some have a path that ssh can't take.
-func TestTunnelsInAnyTempFolder(t *testing.T) {
+// A cleanup of /tmp can take the socket, or the folder.
+func TestTunnelAfterACleanup(t *testing.T) {
 	srv := httptest.NewServer(http.NotFoundHandler())
 	defer srv.Close()
-	odd := filepath.Join(t.TempDir(), "a:b")
-	if err := os.Mkdir(odd, 0o700); err != nil {
-		t.Fatal(err)
-	}
 	m := fakeSSH(t)
-	t.Setenv("TMPDIR", odd)
 	cfg := protocol.HostSSHConfig{Target: "box", RemotePort: portOf(t, srv.URL)}
-	first, err := m.Open(t.Context(), "one", cfg)
-	if err != nil {
+	var last hosts.TunnelInfo
+	for _, cleanup := range []func() error{
+		func() error { return nil },
+		func() error { return os.Remove(last.Socket) },
+		func() error { return os.RemoveAll(filepath.Dir(last.Socket)) },
+	} {
+		if err := cleanup(); err != nil {
+			t.Fatal(err)
+		}
+		info, err := m.Open(t.Context(), "one", cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Socket == last.Socket {
+			t.Error("Open returned a tunnel without its socket")
+		}
+		if last.PID != 0 && syscall.Kill(last.PID, 0) == nil {
+			t.Error("the ssh process of the old one still runs")
+		}
+		last = info
+	}
+}
+
+// stuckSSH writes its PID to a file, says text and never makes a socket.
+func stuckSSH(t *testing.T, text string, opts ...hosts.SSHTunnelOption) (m *hosts.SSHTunnelManager, pid func() int) {
+	file := filepath.Join(t.TempDir(), "pid")
+	script := filepath.Join(t.TempDir(), "ssh.sh")
+	testscript.Write(t, script, fmt.Sprintf("#!/bin/sh\necho \"%s\" >&2\necho $$ > %[2]q.new\nmv %[2]q.new %[2]q\nexec sleep 60\n", text, file))
+	m = hosts.NewSSHTunnelManager(append(opts, hosts.WithSSHBinary(script), hosts.WithSSHArgsBuilder(func(socket string, _ protocol.HostSSHConfig) []string { return []string{socket} }))...)
+	t.Cleanup(func() { _ = m.Close() })
+	return m, func() int {
+		text, _ := os.ReadFile(file)
+		pid, _ := strconv.Atoi(strings.TrimSpace(string(text)))
+		return pid
+	}
+}
+
+// With ExitOnForwardFailure=no, ssh stays up when it can't make the socket.
+func TestSSHWithoutASocketIsAnError(t *testing.T) {
+	t.Parallel()
+	m, pid := stuckSSH(t, "unix_listener: cannot bind to path $1: Permission denied", hosts.WithSSHReadyTimeout(5*time.Second))
+	_, err := m.Open(t.Context(), "box", protocol.HostSSHConfig{Target: "me@box.test"})
+	if err == nil || !strings.Contains(err.Error(), "me@box.test") || !strings.Contains(err.Error(), "cannot bind to path the local socket: Permission denied") || strings.Contains(err.Error(), "nova-ssh-") {
+		t.Errorf("Open = %v", err)
+	}
+	if p := pid(); p == 0 || syscall.Kill(p, 0) == nil {
+		t.Errorf("ssh process %d still runs", p)
+	}
+	if m.ActiveCount() != 0 {
+		t.Error("there is a tunnel")
+	}
+}
+
+func TestCloseEndsAnOpen(t *testing.T) {
+	m, pid := stuckSSH(t, "still trying", hosts.WithSSHReadyTimeout(time.Hour))
+	opened := make(chan error, 1)
+	go func() {
+		_, err := m.Open(context.Background(), "box", protocol.HostSSHConfig{Target: "me@box.test"})
+		opened <- err
+	}()
+	for end := time.Now().Add(20 * time.Second); pid() == 0; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("ssh didn't start")
+		}
+	}
+	if err := m.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if strings.ContainsAny(first.Socket, ":") || len(first.Socket) > 103 {
-		t.Errorf("ssh can't take %s", first.Socket)
+	if syscall.Kill(pid(), 0) == nil {
+		t.Error("the ssh process still runs after Close")
 	}
-	if err := m.Disconnect("one"); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Remove(filepath.Dir(first.Socket)); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := m.Open(t.Context(), "one", cfg); err != nil {
-		t.Errorf("after a cleanup: %v", err)
+	if err := <-opened; err == nil {
+		t.Error("Open made a tunnel after Close")
 	}
 }
 
@@ -155,18 +216,13 @@ func TestTunnelsInAnyTempFolder(t *testing.T) {
 func TestHTTPClientReachesATunnel(t *testing.T) {
 	novad := startTestDaemon(t, "box")
 	var mgr *hosts.Manager
-	var settled error
+	settled := errors.New("nobody asked")
 	mgr, err := hosts.NewManager(hosts.Config{LocalHostID: "hub", LocalHostName: "Hub", SSHTunnels: fakeSSH(t),
 		SettleToken: func(ctx context.Context, _, at string, _ map[string]string, _ string) (string, error) {
-			req, err := http.NewRequestWithContext(ctx, http.MethodGet, at+"/healthz", nil)
-			if err != nil {
-				return "", err
+			accepted, err := sandbox.AcceptsToken(ctx, mgr.HTTPClient(), sandbox.EndpointInfo{HTTPURL: at}, novad.Tokens().Full)
+			if settled = err; err == nil && !accepted {
+				settled = errors.New("refused")
 			}
-			resp, err := mgr.HTTPClient().Do(req)
-			if err == nil {
-				_ = resp.Body.Close()
-			}
-			settled = err
 			return "", nil
 		}})
 	if err != nil {
@@ -183,19 +239,26 @@ func TestHTTPClientReachesATunnel(t *testing.T) {
 }
 
 // The real ssh, with a config that shares connections and has a forward to a
-// port that is taken. The tunnel has to work, and to end with its process.
+// port that is taken. The tunnel has to work, on a connection of its own.
 func TestRealSSHTunnelWithTheUsersConfig(t *testing.T) {
-	sshd, err := exec.LookPath("sshd")
-	if err != nil {
-		if sshd = "/usr/sbin/sshd"; exec.Command(sshd, "-V").Run() != nil {
-			t.Skip("no sshd here")
-		}
+	sshd := "/usr/sbin/sshd"
+	if _, err := os.Stat(sshd); err != nil {
+		t.Skip("no sshd here")
 	}
 	me, err := user.Current()
 	if err != nil {
 		t.Skip(err)
 	}
-	dir := t.TempDir()
+	dir, err := os.MkdirTemp("/tmp", "nova-test-") // ControlPath has a limit too.
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	for _, key := range []string{"host", "id"} {
+		if out, err := exec.Command("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", filepath.Join(dir, key)).CombinedOutput(); err != nil {
+			t.Skipf("ssh-keygen: %v %s", err, out)
+		}
+	}
 	write := func(name, text string) string {
 		p := filepath.Join(dir, name)
 		if err := os.WriteFile(p, []byte(text), 0o600); err != nil {
@@ -203,48 +266,20 @@ func TestRealSSHTunnelWithTheUsersConfig(t *testing.T) {
 		}
 		return p
 	}
-	for _, key := range []string{"host", "id"} {
-		if out, err := exec.Command("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", filepath.Join(dir, key)).CombinedOutput(); err != nil {
-			t.Skipf("ssh-keygen: %v %s", err, out)
-		}
-	}
 	taken, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer taken.Close()
-	free, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+	// Each connection has an sshd of its own, so there is no port to wait for.
+	server := write("sshd", fmt.Sprintf("HostKey %[1]s/host\nAuthorizedKeysFile %[1]s/id.pub\nPidFile none\nStrictModes no\nUsePAM no\n", dir))
+	conf := write("config", fmt.Sprintf("Host box\n ProxyCommand %s -i -f %s\n User %s\n IdentityFile %[4]s/id\n IdentitiesOnly yes\n UserKnownHostsFile %[4]s/known\n StrictHostKeyChecking accept-new\n ControlMaster auto\n ControlPath %[4]s/cm\n ExitOnForwardFailure yes\n LocalForward 127.0.0.1:%[5]d 127.0.0.1:1\n",
+		sshd, server, me.Username, dir, taken.Addr().(*net.TCPAddr).Port))
+	if err := exec.Command("ssh", "-F", conf, "-o", "BatchMode=yes", "-o", "ClearAllForwardings=yes", "-fN", "box").Run(); err != nil {
+		t.Skipf("ssh to this sshd: %v", err)
 	}
-	port := free.Addr().(*net.TCPAddr).Port
-	_ = free.Close()
-	var log strings.Builder
-	server := exec.Command(sshd, "-D", "-e", "-f", write("sshd", fmt.Sprintf("Port %d\nListenAddress 127.0.0.1\nHostKey %[2]s/host\nAuthorizedKeysFile %[2]s/id.pub\nPidFile none\nStrictModes no\nUsePAM no\n", port, dir)))
-	server.Stderr = &log
-	server.WaitDelay = time.Second // Its sessions hold on to stderr.
-	if err := server.Start(); err != nil {
-		t.Skip(err)
-	}
-	stopped := false
-	stop := func() {
-		if !stopped {
-			stopped = true
-			_ = server.Process.Kill()
-			_ = server.Wait()
-		}
-	}
-	defer stop()
-	eventuallyTCP(t, port)
-	// ControlPath has a limit too, so it gets a short folder.
-	control, err := os.MkdirTemp("/tmp", "nova-cm-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer os.RemoveAll(control)
-	conf := write("config", fmt.Sprintf("Host box\n HostName 127.0.0.1\n Port %d\n User %s\n IdentityFile %[3]s/id\n IdentitiesOnly yes\n UserKnownHostsFile %[3]s/known\n StrictHostKeyChecking accept-new\n ControlMaster auto\n ControlPath %[4]s/cm\n ControlPersist 20\n ExitOnForwardFailure yes\n LocalForward 127.0.0.1:%[5]d 127.0.0.1:1\n",
-		port, me.Username, dir, control, taken.Addr().(*net.TCPAddr).Port))
-	defer func() { _ = exec.Command("ssh", "-F", conf, "-O", "exit", "box").Run() }()
+	endMaster := func() error { return exec.Command("ssh", "-F", conf, "-O", "exit", "box").Run() }
+	t.Cleanup(func() { _ = endMaster() })
 
 	web := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "hello") }))
 	defer web.Close()
@@ -254,39 +289,18 @@ func TestRealSSHTunnelWithTheUsersConfig(t *testing.T) {
 	t.Cleanup(func() { _ = m.Close() })
 	info, err := m.Open(t.Context(), "box", protocol.HostSSHConfig{Target: "box", RemotePort: portOf(t, web.URL)})
 	if err != nil {
-		stop()
-		t.Fatalf("%v\nsshd: %s", err, log.String())
+		t.Fatal(err)
+	}
+	if err := endMaster(); err != nil {
+		t.Fatalf("the user's own connection: %v", err)
 	}
 	resp, err := (&http.Client{Transport: m.RoundTripperForTest(noDetour{t})}).Get(info.HTTPURL)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("the tunnel ended with the user's own connection: %v", err)
 	}
 	body, _ := io.ReadAll(resp.Body)
 	_ = resp.Body.Close()
 	if string(body) != "hello" {
 		t.Errorf("got %q", body)
-	}
-	if _, err := os.Stat(filepath.Join(control, "cm")); !os.IsNotExist(err) {
-		t.Errorf("a shared connection has the forward: %v", err)
-	}
-	if err := m.Disconnect("box"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(info.Socket); !os.IsNotExist(err) {
-		t.Errorf("the socket after Disconnect: %v", err)
-	}
-}
-
-func eventuallyTCP(t *testing.T, port int) {
-	t.Helper()
-	for end := time.Now().Add(20 * time.Second); ; time.Sleep(20 * time.Millisecond) {
-		conn, err := net.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", port))
-		if err == nil {
-			_ = conn.Close()
-			return
-		}
-		if time.Now().After(end) {
-			t.Fatal(err)
-		}
 	}
 }

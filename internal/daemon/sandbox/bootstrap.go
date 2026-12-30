@@ -1233,6 +1233,8 @@ var errTokenRefused = errors.New("novad refused the token")
 // AcceptsToken asks the novad at ep whether it takes the token. It is false only
 // if novad refused it; any other failure is an error. client has to reach ep.
 func AcceptsToken(ctx context.Context, client *http.Client, ep EndpointInfo, remoteToken string) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
 	err := probeRemoteToken(ctx, client, ep, remoteToken)
 	if errors.Is(err, errTokenRefused) {
 		return false, nil
