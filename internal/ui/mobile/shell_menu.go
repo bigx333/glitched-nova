@@ -31,6 +31,8 @@ func (sh *phoneShell) attached() bool { return sh.Term.Get() != nil && !sh.Exite
 func renderShellMenu(st *state.AppState, s *Shell, u *shellsUI, item string, sh *phoneShell) {
 	c := ui.Current()
 	safe, window := c.SafeArea(), c.Size()
+	// Where a new shell belongs isn't known at first of one that is listed.
+	placed := func() bool { return sh.found || strings.HasPrefix(item, startedShell) }
 	left := false
 	ui.OnCleanup(func() {
 		left = true
@@ -42,7 +44,10 @@ func renderShellMenu(st *state.AppState, s *Shell, u *shellsUI, item string, sh 
 		}
 	})
 	Sheet(u.menu, SheetSpec{Label: "Shell menu", DetentsFunc: func() []float32 {
-		height := sheetGrabberHeight + RowHeight + RowHeightTwoLine + sheetScrollBottom + safe.Get().Bottom
+		height := sheetGrabberHeight + RowHeight + sheetScrollBottom + safe.Get().Bottom
+		if u.menu.Get() && placed() {
+			height += RowHeightTwoLine
+		}
 		return []float32{min(height/max(window.Get().Height, 1), 0.9)}
 	}}, func() {
 		sheetInset().Children(func() {
@@ -59,8 +64,8 @@ func renderShellMenu(st *state.AppState, s *Shell, u *shellsUI, item string, sh 
 						t.ClearScreen()
 					}
 				})
-				if _, started := strings.CutPrefix(item, startedShell); !started && !sh.found {
-					return // where a new one belongs isn't known yet
+				if !placed() {
+					return
 				}
 				row("restart", "arrow.clockwise", "Restart", "Ends this shell, starts a new one", func() {
 					s.restartShell(c, st, u, item, sh, func() bool { return left })
@@ -74,12 +79,17 @@ func renderShellMenu(st *state.AppState, s *Shell, u *shellsUI, item string, sh 
 // shows a new one at the same place. It does nothing if the shell isn't there to
 // restart any more, or was asked for again, once the hub has said what runs.
 func (s *Shell) restartShell(c *ui.Context, st *state.AppState, u *shellsUI, item string, sh *phoneShell, left func() bool) {
+	id := sh.ID.Peek()
+	if u.ending[id] {
+		return
+	}
 	sh.restarts++
-	id, ask := sh.ID.Peek(), sh.restarts
+	ask := sh.restarts
+	same := func() bool { return !left() && sh.ID.Peek() == id }
 	onUI, answered := post(c, st), false
 	terminals.AskAndEnd(st, id, sh.machine(), true, func(fn func()) {
 		onUI(func() {
-			if !answered && (left() || ask != sh.restarts || !ui.Untrack(sh.attached) || noShellAt(st, sh.place)) {
+			if !answered && (!same() || ask != sh.restarts || !ui.Untrack(sh.attached) || noShellAt(st, sh.place)) {
 				return
 			}
 			answered = true
@@ -90,7 +100,7 @@ func (s *Shell) restartShell(c *ui.Context, st *state.AppState, u *shellsUI, ite
 	}, func(ok bool) {
 		if !ok {
 			delete(u.ending, id) // it is still there
-		} else if !left() && s.startShell(st, u, sh.place) != nil {
+		} else if same() && s.startShell(st, u, sh.place) != nil {
 			sh.Detach()
 			delete(u.open, item)
 		}

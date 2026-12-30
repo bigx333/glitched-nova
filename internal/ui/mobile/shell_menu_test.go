@@ -113,6 +113,36 @@ func TestPhoneRestartsNothingTooLate(t *testing.T) {
 	}
 }
 
+// While the hub ends a shell, another Restart does nothing, and a new shell
+// that the user starts in its place isn't replaced.
+func TestPhoneRestartsOnceWhileAShellEnds(t *testing.T) {
+	for _, newShell := range []bool{false, true} {
+		p, sh := openShellPhone(t)
+		end := make(chan struct{})
+		p.hub.see(func() { p.hub.ending = func() { <-end } })
+		p.pick("Restart")
+		p.wait("the request", func() bool { return len(p.endedShells()) == 1 })
+		if newShell {
+			p.hub.see(func() { code := 0; p.hub.conns["term_a"].exit = &code; _ = p.hub.conns["term_a"].Close() })
+			p.wait("its exit", func() bool { return sh.Exited.Peek() })
+			p.newInItsPlace()
+			p.restarted("term_a")
+		} else {
+			p.pick("Restart")
+			advanceFrames(p.tt, 500*time.Millisecond)
+		}
+		close(end)
+		p.restarted("term_a")
+		advanceFrames(p.tt, 500*time.Millisecond)
+		p.hub.see(func() {
+			made := slices.DeleteFunc(slices.Clone(p.hub.opened), func(id string) bool { return id != "" })
+			if len(p.hub.ended) != 1 || len(made) != 1 {
+				t.Errorf("new shell %v: ended %q, opened %q", newShell, p.hub.ended, p.hub.opened)
+			}
+		})
+	}
+}
+
 func TestPhoneKeepsAShellThatCouldNotEnd(t *testing.T) {
 	p, sh := openShellPhone(t)
 	p.hub.see(func() { p.hub.fail = errors.New("the machine is away") })
