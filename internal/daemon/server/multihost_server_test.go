@@ -36,6 +36,9 @@ import (
 // mockSandboxAdapter implements sandbox.Adapter, sandbox.Forker, and sandbox.Snapshotter
 // for deterministic E2E server tests without external network or Docker dependencies.
 type mockSandboxAdapter struct {
+	edgesMu sync.Mutex
+	edges   map[string]*httptest.Server // the proxies of edgeEndpoint, by the address behind them
+
 	mu               sync.Mutex
 	providerID       protocol.SandboxProviderID
 	targetServer     *server.Server
@@ -67,8 +70,10 @@ func stubNovadBinary(t *testing.T) string {
 	return path
 }
 
-func newMockSandboxAdapter(providerID protocol.SandboxProviderID, target *server.Server) *mockSandboxAdapter {
-	return &mockSandboxAdapter{
+func newMockSandboxAdapter(t *testing.T, providerID protocol.SandboxProviderID, target *server.Server) *mockSandboxAdapter {
+	t.Helper()
+	m := &mockSandboxAdapter{
+		edges:          make(map[string]*httptest.Server),
 		providerID:     providerID,
 		targetServer:   target,
 		sandboxTargets: make(map[string]*server.Server),
@@ -76,6 +81,14 @@ func newMockSandboxAdapter(providerID protocol.SandboxProviderID, target *server
 		stagedTokens:   make(map[string]string),
 		activeTokens:   make(map[string]string),
 	}
+	t.Cleanup(func() {
+		m.edgesMu.Lock()
+		defer m.edgesMu.Unlock()
+		for _, edge := range m.edges {
+			edge.Close()
+		}
+	})
+	return m
 }
 
 func (m *mockSandboxAdapter) targetForSandboxLocked(id string) *server.Server {
@@ -196,7 +209,7 @@ func (m *mockSandboxAdapter) Create(_ context.Context, _ map[string]string, para
 		UpdatedAt:  now,
 	}
 	if target != nil {
-		ep := edgeEndpoint(target.URL())
+		ep := m.edgeEndpoint(target.URL())
 		inst.HTTPURL, inst.WSURL = ep.HTTPURL, ep.WSURL
 	}
 	m.sandboxes[id] = inst
@@ -309,7 +322,7 @@ func (m *mockSandboxAdapter) Endpoint(_ context.Context, _ map[string]string, id
 	if target == nil {
 		return sandbox.EndpointInfo{}, errors.New("no target server configured")
 	}
-	ep := edgeEndpoint(target.URL())
+	ep := m.edgeEndpoint(target.URL())
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.stagedTokens[id] == "" { // No bootstrap gave novad a token, so the provider has to log in.
@@ -336,32 +349,31 @@ func (m *mockSandboxAdapter) startWithStagedToken(ctx context.Context, id string
 	return err
 }
 
-// edges are the running proxies of edgeEndpoint, by the address behind them.
-var edges sync.Map
-
 // edgeEndpoint is the address of novad behind the provider's proxy. That lets
 // only requests with its own cookie through, which is no login for novad.
-func edgeEndpoint(novadURL string) sandbox.EndpointInfo {
+func (m *mockSandboxAdapter) edgeEndpoint(novadURL string) sandbox.EndpointInfo {
 	const cookie = "_port_auth=made-up"
-	start := sync.OnceValue(func() string {
+	m.edgesMu.Lock()
+	defer m.edgesMu.Unlock()
+	edge := m.edges[novadURL]
+	if edge == nil {
 		target, err := url.Parse(novadURL)
 		if err != nil {
 			panic(err)
 		}
 		proxy := httputil.NewSingleHostReverseProxy(target)
 		proxy.ErrorLog = log.New(io.Discard, "", 0)
-		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		edge = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.Header.Get("Cookie") != cookie {
 				http.Error(w, "the provider wants its cookie", http.StatusUnauthorized)
 				return
 			}
 			proxy.ServeHTTP(w, r)
-		})).URL
-	})
-	running, _ := edges.LoadOrStore(novadURL, start)
-	edge := running.(func() string)()
+		}))
+		m.edges[novadURL] = edge
+	}
 	return sandbox.EndpointInfo{
-		Transport: sandbox.EndpointDirect, HTTPURL: edge, WSURL: "ws" + strings.TrimPrefix(edge, "http") + "/ws",
+		Transport: sandbox.EndpointDirect, HTTPURL: edge.URL, WSURL: "ws" + strings.TrimPrefix(edge.URL, "http") + "/ws",
 		Headers: map[string]string{"Cookie": cookie},
 	}
 }
@@ -569,7 +581,7 @@ func TestMultiHost_TwoDaemonE2E_PairingProxySandboxAndMoveHost(t *testing.T) {
 
 	// Start Hub A with a mock sandbox adapter backed by Peer C and isolated SecretStore.
 	hubDir := t.TempDir()
-	mockAdapter := newMockSandboxAdapter(protocol.SandboxProviderBoat, peerC)
+	mockAdapter := newMockSandboxAdapter(t, protocol.SandboxProviderBoat, peerC)
 	sbSecrets := sandbox.NewSecretStoreWithOptions(sandbox.SecretStoreOptions{
 		DataDir:         hubDir,
 		DisableKeychain: true,
@@ -1178,7 +1190,7 @@ func TestSandboxCreateWaitsForRunningAndSurfacesBootstrapFailure(t *testing.T) {
 	// 1. Sandbox starts in StateStarting, transitions to StateRunning after 2 Get() polls,
 	//    and then BootstrapNovad succeeds.
 	okAdapter := &startingSandboxAdapter{
-		mockSandboxAdapter: newMockSandboxAdapter(protocol.SandboxProviderBoat, peer),
+		mockSandboxAdapter: newMockSandboxAdapter(t, protocol.SandboxProviderBoat, peer),
 		pollsBeforeReady:   2,
 	}
 	hubDir := t.TempDir()
@@ -1272,7 +1284,7 @@ func TestSandboxCreateEphemeralFailureCleansUpRemoteAndStore(t *testing.T) {
 
 	peer := startTestServer(t)
 	adapter := &startingSandboxAdapter{
-		mockSandboxAdapter: newMockSandboxAdapter(protocol.SandboxProviderBoat, peer),
+		mockSandboxAdapter: newMockSandboxAdapter(t, protocol.SandboxProviderBoat, peer),
 		pollsBeforeReady:   1,
 		failExec:           true,
 	}
@@ -1360,7 +1372,7 @@ func TestSandboxCreateEphemeralFailureCleansUpRemoteAndStore(t *testing.T) {
 	}
 
 	// 3. Server SkipSandboxBootstrap forwards SkipBootstrap: true on params passed to adapter.Create.
-	skipAdapter := newMockSandboxAdapter(protocol.SandboxProviderBoat, peer)
+	skipAdapter := newMockSandboxAdapter(t, protocol.SandboxProviderBoat, peer)
 	skipHubDir := t.TempDir()
 	skipSecrets := sandbox.NewSecretStoreWithOptions(sandbox.SecretStoreOptions{
 		DataDir:         skipHubDir,
@@ -1411,7 +1423,7 @@ func TestEphemeralSandbox_ThreadDeleteTeardownAndNonEphemeralPreservation(t *tes
 	peerManual := startTestServer(t)
 	peerDead := startTestServer(t)
 
-	adapter := newMockSandboxAdapter(protocol.SandboxProviderBoat, nil)
+	adapter := newMockSandboxAdapter(t, protocol.SandboxProviderBoat, nil)
 	adapter.targetServers = []*server.Server{peerEph, peerManual, peerDead}
 
 	hubDir := t.TempDir()
@@ -1566,7 +1578,7 @@ func TestEphemeralSandbox_ThreadArchiveStopsAndWakeReBootstraps(t *testing.T) {
 	peerEph := startTestServer(t)
 	peerManual := startTestServer(t)
 
-	adapter := newMockSandboxAdapter(protocol.SandboxProviderBoat, nil)
+	adapter := newMockSandboxAdapter(t, protocol.SandboxProviderBoat, nil)
 	adapter.targetServers = []*server.Server{peerEph, peerManual}
 
 	hubDir := t.TempDir()
@@ -1722,7 +1734,7 @@ func TestMultiHost_SandboxCreateEagerConnectAndCaptainFullProxy(t *testing.T) {
 
 	// Spin up a backing peer novad server representing a freshly bootstrapped sandbox.
 	peer := startTestSandbox(t)
-	adapter := newMockSandboxAdapter(protocol.SandboxProviderBoat, peer)
+	adapter := newMockSandboxAdapter(t, protocol.SandboxProviderBoat, peer)
 
 	hubDir := t.TempDir()
 	sbSecrets := sandbox.NewSecretStoreWithOptions(sandbox.SecretStoreOptions{
@@ -1993,7 +2005,7 @@ func TestEphemeralSandbox_NewbornCaptainAutoStartFailureTeardown(t *testing.T) {
 	peerEph := startTestSandbox(t)
 	peerManual := startTestSandbox(t)
 
-	adapter := newMockSandboxAdapter(protocol.SandboxProviderBoat, nil)
+	adapter := newMockSandboxAdapter(t, protocol.SandboxProviderBoat, nil)
 	adapter.targetServers = []*server.Server{peerEph, peerManual}
 
 	hubDir := t.TempDir()
@@ -2186,7 +2198,7 @@ func TestSandboxCreateStreamsSetupProgress(t *testing.T) {
 
 	peer := startTestServer(t)
 	adapter := &startingSandboxAdapter{
-		mockSandboxAdapter: newMockSandboxAdapter(protocol.SandboxProviderBoat, peer),
+		mockSandboxAdapter: newMockSandboxAdapter(t, protocol.SandboxProviderBoat, peer),
 		pollsBeforeReady:   2,
 	}
 
@@ -2326,7 +2338,7 @@ func TestCaptainSandboxLinkedLifecycle(t *testing.T) {
 	defer cancel()
 
 	peer := startTestSandbox(t)
-	adapter := newMockSandboxAdapter(protocol.SandboxProviderBoat, peer)
+	adapter := newMockSandboxAdapter(t, protocol.SandboxProviderBoat, peer)
 
 	hubDir := t.TempDir()
 	sbSecrets := sandbox.NewSecretStoreWithOptions(sandbox.SecretStoreOptions{
@@ -2564,7 +2576,7 @@ func TestDockerAutoSleep_CaptainCachedVisibilityAndTransparentWake(t *testing.T)
 	defer cancel()
 
 	peer := startTestSandbox(t)
-	adapter := newMockSandboxAdapter(protocol.SandboxProviderDocker, peer)
+	adapter := newMockSandboxAdapter(t, protocol.SandboxProviderDocker, peer)
 
 	hubDir := t.TempDir()
 	sbSecrets := sandbox.NewSecretStoreWithOptions(sandbox.SecretStoreOptions{
@@ -2794,7 +2806,7 @@ func TestDockerAutoSleep_ActiveRunAndActiveTerminalPreventSleep(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = peer.Shutdown(context.Background()) })
 
-	adapter := newMockSandboxAdapter(protocol.SandboxProviderDocker, peer)
+	adapter := newMockSandboxAdapter(t, protocol.SandboxProviderDocker, peer)
 	hubDir := t.TempDir()
 	sbSecrets := sandbox.NewSecretStoreWithOptions(sandbox.SecretStoreOptions{
 		DataDir:         hubDir,
@@ -2934,7 +2946,7 @@ func TestDockerAutoSleep_DisabledWhenZeroAndDefaultFromPrefs(t *testing.T) {
 	defer cancel()
 
 	peer := startTestServer(t)
-	adapter := newMockSandboxAdapter(protocol.SandboxProviderDocker, peer)
+	adapter := newMockSandboxAdapter(t, protocol.SandboxProviderDocker, peer)
 
 	hubDir := t.TempDir()
 	sbSecrets := sandbox.NewSecretStoreWithOptions(sandbox.SecretStoreOptions{
@@ -3202,7 +3214,7 @@ func TestSandboxWhoseStopFailedStaysConnected(t *testing.T) {
 	defer cancel()
 	for _, providerID := range []protocol.SandboxProviderID{protocol.SandboxProviderDocker, protocol.SandboxProviderBoat} {
 		t.Run(string(providerID), func(t *testing.T) {
-			adapter := newMockSandboxAdapter(providerID, startTestServer(t))
+			adapter := newMockSandboxAdapter(t, providerID, startTestServer(t))
 			hubDir := t.TempDir()
 			secrets := sandbox.NewSecretStoreWithOptions(sandbox.SecretStoreOptions{DataDir: hubDir, DisableKeychain: true, DisableEnv: true})
 			hub, err := server.New(server.Config{DataDir: hubDir, ListenAddr: "127.0.0.1:0", Version: "0.2.0-hub",

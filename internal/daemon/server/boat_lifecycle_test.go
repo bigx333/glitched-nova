@@ -102,7 +102,7 @@ func TestBoatMessageWake(t *testing.T) {
 	defer cancel()
 	peer := startTestServer(t)
 	boat := &gatedBoat{
-		mockSandboxAdapter: newMockSandboxAdapter(protocol.SandboxProviderBoat, peer),
+		mockSandboxAdapter: newMockSandboxAdapter(t, protocol.SandboxProviderBoat, peer),
 		starting:           make(chan struct{}, 4),
 		finish:             make(chan error, 4),
 	}
@@ -330,7 +330,7 @@ func TestBoatIdleKeepAliveRenewsOncePerExplicitActivity(t *testing.T) {
 	defer cancel()
 	peer := startTestServer(t)
 	boat := &gatedBoat{
-		mockSandboxAdapter: newMockSandboxAdapter(protocol.SandboxProviderBoat, peer),
+		mockSandboxAdapter: newMockSandboxAdapter(t, protocol.SandboxProviderBoat, peer),
 		starting:           make(chan struct{}, 4),
 		finish:             make(chan error, 4),
 	}
@@ -632,7 +632,7 @@ func TestBoatStaysAwakeForBackgroundWork(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = peer.Shutdown(context.Background()) })
 	boat := &gatedBoat{
-		mockSandboxAdapter: newMockSandboxAdapter(protocol.SandboxProviderBoat, peer),
+		mockSandboxAdapter: newMockSandboxAdapter(t, protocol.SandboxProviderBoat, peer),
 		starting:           make(chan struct{}, 4),
 		finish:             make(chan error, 4),
 	}

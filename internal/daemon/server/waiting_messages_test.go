@@ -51,11 +51,11 @@ func newSleepyHubVia(t *testing.T, providerID protocol.SandboxProviderID, link *
 	h.agent = provider.NewMockAdapter(turns...)
 	h.peer = startTestServer(t, h.agent)
 	h.box = &gatedBoat{
-		mockSandboxAdapter: newMockSandboxAdapter(providerID, h.peer),
+		mockSandboxAdapter: newMockSandboxAdapter(t, providerID, h.peer),
 		starting:           make(chan struct{}, 8), finish: make(chan error, 8),
 	}
 	if link != nil {
-		go link.serve(strings.TrimPrefix(edgeEndpoint(h.peer.URL()).HTTPURL, "http://"))
+		go link.serve(strings.TrimPrefix(h.box.edgeEndpoint(h.peer.URL()).HTTPURL, "http://"))
 		h.box.via = link.Addr().String()
 	}
 	h.creds = sandbox.NewSecretStoreWithOptions(sandbox.SecretStoreOptions{DataDir: h.dir, DisableKeychain: true, DisableEnv: true})

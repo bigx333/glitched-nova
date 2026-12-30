@@ -171,7 +171,7 @@ func TestSandboxVMProcess(t *testing.T) {
 	// closes, and the daemon must not stay behind.
 	// Each line until then is a launch by the hub's bootstrap, with a token. The
 	// answer, once novad takes it, is a line too: what went wrong, if anything.
-	launches := newMockSandboxAdapter("", nil)
+	launches := newMockSandboxAdapter(t, "", nil)
 	for lines := bufio.NewScanner(os.Stdin); lines.Scan(); {
 		launches.stagedTokens["vm"] = lines.Text()
 		if err := launches.startWithStagedToken(context.Background(), "vm", srv.Store()); err != nil {
@@ -193,7 +193,7 @@ func (p *vmProvider) Create(ctx context.Context, creds map[string]string, params
 	if err != nil {
 		return inst, err
 	}
-	ep := edgeEndpoint(p.vm.info.HTTPURL)
+	ep := p.edgeEndpoint(p.vm.info.HTTPURL)
 	inst.HTTPURL, inst.WSURL = ep.HTTPURL, ep.WSURL
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -220,7 +220,7 @@ func (p *vmProvider) Endpoint(ctx context.Context, creds map[string]string, id s
 	if _, err := p.Get(ctx, creds, id); err != nil {
 		return sandbox.EndpointInfo{}, err
 	}
-	return edgeEndpoint(p.vm.info.HTTPURL), nil
+	return p.edgeEndpoint(p.vm.info.HTTPURL), nil
 }
 
 // hubWithVM is a hub in the test's own process, connected to one sandbox.
@@ -237,7 +237,7 @@ type hubWithVM struct {
 func startHubWithVM(t *testing.T, providers vmProviders) *hubWithVM {
 	t.Helper()
 	h := &hubWithVM{hubDir: t.TempDir()}
-	h.cloud = &vmProvider{mockSandboxAdapter: newMockSandboxAdapter(protocol.SandboxProviderBoat, nil)}
+	h.cloud = &vmProvider{mockSandboxAdapter: newMockSandboxAdapter(t, protocol.SandboxProviderBoat, nil)}
 	creds := sandbox.NewSecretStoreWithOptions(sandbox.SecretStoreOptions{DataDir: h.hubDir, DisableKeychain: true, DisableEnv: true})
 	seedMockBoatOAuth(t, creds, "boat_vm")
 	hub, err := server.New(server.Config{

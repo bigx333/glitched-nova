@@ -95,7 +95,7 @@ exit 1
 	secrets := sandbox.NewSecretStoreWithOptions(sandbox.SecretStoreOptions{DataDir: g.hubDir, DisableKeychain: true, DisableEnv: true})
 	g.hub = startGitEnvServer(t, server.Config{
 		DataDir:         g.hubDir,
-		Sandboxes:       sandbox.NewRegistry(secrets, newMockSandboxAdapter(protocol.SandboxProviderBoat, g.box)),
+		Sandboxes:       sandbox.NewRegistry(secrets, newMockSandboxAdapter(t, protocol.SandboxProviderBoat, g.box)),
 		NovadBinaryPath: stubNovadBinary(t),
 		Pulls:           git.NewPullsClient(nil, git.WithGHBinary(hubGH)),
 	})

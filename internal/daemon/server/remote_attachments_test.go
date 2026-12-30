@@ -39,7 +39,7 @@ func newRemoteAttachmentEnv(t *testing.T, scripts ...provider.MockTurnScript) *r
 	seedMockBoatOAuth(t, creds, "boat_attachments")
 	hub, err := server.New(server.Config{
 		DataDir: t.TempDir(), ListenAddr: "127.0.0.1:0", Registry: provider.NewRegistry(provider.NewMockAdapter()),
-		Sandboxes:       sandbox.NewRegistry(creds, newMockSandboxAdapter(protocol.SandboxProviderBoat, e.peer)),
+		Sandboxes:       sandbox.NewRegistry(creds, newMockSandboxAdapter(t, protocol.SandboxProviderBoat, e.peer)),
 		NovadBinaryPath: stubNovadBinary(t), SandboxIdleCheckInterval: time.Hour, DisableCLIUpdateChecker: true,
 	})
 	if err != nil {

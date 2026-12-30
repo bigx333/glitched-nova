@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -33,6 +34,7 @@ type boatStub struct {
 	vm       *server.Server
 	edge     *httptest.Server // the provider's proxy before vm
 	staged   atomic.Value
+	launched atomic.Bool
 	creating chan struct{}
 	gate     chan struct{} // holds Create until closed
 }
@@ -64,6 +66,9 @@ func (b *boatStub) Exec(ctx context.Context, _ map[string]string, _ string, p pr
 	case token != "":
 		b.staged.Store(token)
 	case strings.Contains(p.Command, `nohup "$NOVAD_BIN" daemon`): // From now on, the VM's daemon takes the token.
+		if b.launched.Swap(true) {
+			return protocol.SandboxExecResult{}, errors.New("this stub never drops a token, so it can launch only once")
+		}
 		_, err := b.vm.Store().CreateRemoteToken(ctx, "bootstrap", b.staged.Load().(string), protocol.ScopeFull)
 		return protocol.SandboxExecResult{}, err
 	case strings.Contains(p.Command, ".result"):
