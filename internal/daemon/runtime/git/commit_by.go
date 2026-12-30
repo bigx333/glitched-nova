@@ -123,7 +123,7 @@ func (r *Runner) CommitWith(ctx context.Context, dir, message string, o CommitOp
 		return r.commitStaging(ctx, dir, message, o, withoutDataDir("", o.Paths...), nil)
 	}
 	for _, p := range o.Paths {
-		if in, err := filepath.Rel(top, canonicalPath(resolveRelative(dir, p))); err == nil {
+		if in, err := filepath.Rel(top, canonicalPathOfGone(resolveRelative(dir, p))); err == nil {
 			if inside, _ := placeOf(place, rel, in); inside {
 				return "", ErrDataDir
 			}
