@@ -1270,7 +1270,7 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 		if req.Method == protocol.MethodSandboxDeletePreview {
 			gone := s.checkSandboxGone(ctx, host)
 			onlyRemove := gone || s.isOfOtherLogin(ctx, host)
-			preview := s.copySandboxChats(ctx, host, nil, true) // It may yet turn out to be gone.
+			preview := s.copySandboxChats(ctx, host, nil, true)   // It may yet turn out to be gone.
 			if gone || preview.Copy == protocol.SandboxCopyGone { // The copy may find out first.
 				preview.OnlyRemove, preview.Copy = true, protocol.SandboxCopyGone
 			} else if preview.OnlyRemove = onlyRemove; onlyRemove {
@@ -1449,7 +1449,28 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 		}
 		return protocol.OKResult{OK: true}, nil
 
+	case protocol.MethodSandboxSSHCommand:
+		if rpcScopeFromContext(ctx) != protocol.ScopeFull {
+			return nil, forbidden("SSH commands require full access")
+		}
+		p, err := decodeParams[protocol.SandboxActionParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		providerID, id, _, err := s.resolveSandboxTarget(ctx, p.ProviderID, p.SandboxID, p.HostID)
+		if err != nil {
+			return nil, err
+		}
+		command, err := s.sandboxes.SSHCommand(ctx, providerID, id)
+		if err != nil {
+			return nil, err
+		}
+		return protocol.SandboxSSHCommandResult{Command: command}, nil
+
 	case protocol.MethodSandboxStreamURL:
+		if rpcScopeFromContext(ctx) != protocol.ScopeFull {
+			return nil, forbidden("Desktop links require full access")
+		}
 		p, err := decodeParams[protocol.SandboxStreamURLParams](req.Params)
 		if err != nil {
 			return nil, err
@@ -1477,20 +1498,24 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 					hostMeta = h.Sandbox
 				}
 			}
-			if started, boatTTL, ttlApplied, serr := s.startSandbox(ctx, providerID, sandboxID, hostMeta); serr == nil {
-				_, _ = s.waitForSandboxRunning(ctx, providerID, started, 90*time.Second)
-				if providerID == protocol.SandboxProviderBoat && boatTTL > 0 {
-					renewed := ttlApplied
-					if !renewed {
-						kaCtx, kaCancel := context.WithTimeout(ctx, 5*time.Second)
-						if kerr := s.sandboxes.KeepAlive(kaCtx, protocol.SandboxProviderBoat, started.ID, boatTTL); kerr == nil {
-							renewed = true
-						}
-						kaCancel()
+			started, boatTTL, ttlApplied, serr := s.startSandbox(ctx, providerID, sandboxID, hostMeta)
+			if serr != nil {
+				return nil, serr
+			}
+			if _, err := s.waitForSandboxRunning(ctx, providerID, started, 90*time.Second); err != nil {
+				return nil, err
+			}
+			if providerID == protocol.SandboxProviderBoat && boatTTL > 0 {
+				renewed := ttlApplied
+				if !renewed {
+					kaCtx, kaCancel := context.WithTimeout(ctx, 5*time.Second)
+					if kerr := s.sandboxes.KeepAlive(kaCtx, protocol.SandboxProviderBoat, started.ID, boatTTL); kerr == nil {
+						renewed = true
 					}
-					if renewed && existing.HostID != "" {
-						s.markSandboxActivityRenewed(existing.HostID, time.Now().UTC(), boatTTL)
-					}
+					kaCancel()
+				}
+				if renewed && existing.HostID != "" {
+					s.markSandboxActivityRenewed(existing.HostID, time.Now().UTC(), boatTTL)
 				}
 			}
 		}

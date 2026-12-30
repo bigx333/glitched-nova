@@ -51,6 +51,7 @@ func (a *InstaBoxAdapter) Info() protocol.SandboxProviderInfo {
 		DocsURL:     "https://instabox.sh/docs",
 		Capabilities: protocol.SandboxCapabilities{
 			RequiresAPIKey: true, SupportsStopResume: true, SupportsPortProxy: true,
+			SupportsSnapshots: true, SupportsFork: true, SupportsDesktopURL: true, SupportsBrowserURL: true, SupportsSSH: true,
 			Sizes: instaBoxSizes(),
 		},
 		CredentialFields: []protocol.SandboxCredentialField{
@@ -220,6 +221,9 @@ func (a *InstaBoxAdapter) Create(ctx context.Context, creds map[string]string, p
 	labels := mergeLabels(p.Labels)
 	body := map[string]any{"name": name, "metadata": labels}
 	if p.SnapshotID != "" {
+		if !ibSnapshotID.MatchString(p.SnapshotID) {
+			return protocol.SandboxInstance{}, errors.New("invalid InstaBox snapshot ID")
+		}
 		if p.Image != "" {
 			return protocol.SandboxInstance{}, errors.New("choose an InstaBox template or snapshot")
 		}
@@ -244,8 +248,14 @@ func (a *InstaBoxAdapter) Create(ctx context.Context, creds map[string]string, p
 			return protocol.SandboxInstance{}, errors.New("invalid InstaBox size")
 		}
 	}
+	inst, err := a.createMachine(ctx, creds, "/machines", requestID, body)
+	inst.Name, inst.Labels, inst.Size, inst.SnapshotID = name, labels, p.Size, p.SnapshotID
+	return inst, err
+}
+
+func (a *InstaBoxAdapter) createMachine(ctx context.Context, creds map[string]string, path, requestID string, body map[string]any) (protocol.SandboxInstance, error) {
 	var op instaBoxOperation
-	if err := a.request(ctx, creds, http.MethodPost, "/machines", map[string]string{"Idempotency-Key": requestID}, body, &op); err != nil {
+	if err := a.request(ctx, creds, http.MethodPost, path, map[string]string{"Idempotency-Key": requestID}, body, &op); err != nil {
 		return protocol.SandboxInstance{}, err
 	}
 	if !instaBoxID.MatchString(op.MachineID) {
@@ -256,7 +266,7 @@ func (a *InstaBoxAdapter) Create(ctx context.Context, creds map[string]string, p
 	if op.State == "failed" {
 		return protocol.SandboxInstance{}, fmt.Errorf("InstaBox create failed (%s)", op.Error.Code)
 	}
-	return protocol.SandboxInstance{ID: op.MachineID, ProviderID: a.ID(), Name: name, State: StateStarting, Labels: labels, Size: p.Size}, nil
+	return protocol.SandboxInstance{ID: op.MachineID, ProviderID: a.ID(), State: StateStarting}, nil
 }
 
 func (a *InstaBoxAdapter) action(ctx context.Context, creds map[string]string, id, action string) (protocol.SandboxInstance, error) {

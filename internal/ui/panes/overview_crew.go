@@ -305,6 +305,12 @@ func renderCrewRow(st *state.AppState, threadID, leafID, key string, r state.Cre
 		}
 		dynLabel(theme.Body, title, func(p theme.Palette) style.Color { return p.Text }).Style(style.Grow(1), style.Shrink(1), style.MinWidth(crewTitleMin), style.SingleLine(true))
 		hostplace.Mark(st, mb)
+		if h, ok := st.HostByID(mb.HostID); ok && h != nil && h.Sandbox != nil && h.Sandbox.ProviderID == protocol.SandboxProviderInstaBox && !mb.Archived {
+			id := h.Sandbox.SandboxID
+			theme.IconButton("macwindow", "Watch desktop", false).Key("ov-desktop-" + key + "-" + mb.ID).Label("Watch desktop for " + title).OnClick(func() {
+				hostplace.OpenDesktop(st, mb.HostID, id, "watch", nil)
+			})
+		}
 		switch {
 		case mb.Archived:
 			theme.NeutralChip("archived")

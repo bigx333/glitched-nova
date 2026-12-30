@@ -12,6 +12,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/hostplace"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
 )
@@ -851,6 +852,7 @@ func (p *Pages) renderManagedSandboxesCard(st *state.AppState, q func() string, 
 	})
 
 	setCard("set-sandboxes-card", func() {
+		renderInstaBoxSnapshots(st, ss)
 		ui.Show(ss.ShowNewSandbox.Get, func() {
 			p.renderNewSandboxForm(st, pal)
 		})
@@ -1013,12 +1015,20 @@ func (p *Pages) renderSandboxRow(st *state.AppState, item protocol.SandboxInstan
 				sbStatus := st.SandboxInstanceStatus(sb)
 				isSleepingDocker := sb.ProviderID == protocol.SandboxProviderDocker && sbStatus.Label == "Sleeping"
 				streamBusyKey := ss.SandboxStreamBusy.Get()
-				openBoatStream := func(surface, label string) {
+				openStream := func(surface, label string) {
 					busyKey := sbID + ":" + surface
 					if ss.SandboxStreamBusy.Peek() == busyKey {
 						return
 					}
 					ss.SandboxStreamBusy.Set(busyKey)
+					if sbProv == protocol.SandboxProviderInstaBox {
+						hostplace.OpenDesktop(st, sbHostID, sbID, surface, func() {
+							if ss.SandboxStreamBusy.Peek() == busyKey {
+								ss.SandboxStreamBusy.Set("")
+							}
+						})
+						return
+					}
 					var res protocol.SandboxStreamURLResult
 					hubRPC(st, state.SandboxProvisionTimeout, func(ctx context.Context, hub state.Backend) error {
 						return hub.Call(ctx, protocol.MethodSandboxStreamURL, protocol.SandboxStreamURLParams{
@@ -1099,25 +1109,51 @@ func (p *Pages) renderSandboxRow(st *state.AppState, item protocol.SandboxInstan
 						}).Label(access + " " + sbName)
 					}
 
-					if sbProv == protocol.SandboxProviderBoat {
+					caps := sandboxCapabilities(st, sbProv)
+					if caps.SupportsDesktopURL {
+						if sbProv == protocol.SandboxProviderInstaBox {
+							setButton("sb-watch-"+sbID, "eye", "Watch", false, func() { openStream("watch", "Watch") }).Label("Watch " + sbName)
+						}
 						deskLbl := "Desktop"
 						if streamBusyKey == sbID+":desktop" {
 							deskLbl = "Opening…"
 						}
 						setButton("sb-desktop-"+sbID, "macwindow", deskLbl, false, func() {
-							openBoatStream("desktop", "Desktop")
+							openStream("desktop", "Desktop")
 						}).Label("Desktop " + sbName)
-
+					}
+					if caps.SupportsBrowserURL {
 						browserLbl := "Browser"
 						if streamBusyKey == sbID+":browser" {
 							browserLbl = "Opening…"
 						}
 						setButton("sb-browser-"+sbID, "globe", browserLbl, false, func() {
-							openBoatStream("browser", "Browser")
+							openStream("browser", "Browser")
 						}).Label("Browser " + sbName)
 					}
 
-					caps := sandboxCapabilities(st, sbProv)
+					if sbProv == protocol.SandboxProviderInstaBox && caps.SupportsSSH {
+						setButton("sb-ssh-"+sbID, "terminal", "Copy SSH", false, func() {
+							st.Confirm("Copy SSH command?", "The command includes a credential valid for five minutes. Anyone with the command can access this machine.", "Copy command", func() {
+								var res protocol.SandboxSSHCommandResult
+								hubRPC(st, 0, func(ctx context.Context, hub state.Backend) error {
+									return hub.Call(ctx, protocol.MethodSandboxSSHCommand, protocol.SandboxActionParams{ProviderID: sbProv, SandboxID: sbID, HostID: sbHostID}, &res)
+								}, func(err error) {
+									if err != nil {
+										st.PushToast(state.ToastError, "SSH unavailable", err.Error())
+										return
+									}
+									c.WriteClipboardThen(res.Command, func(err error) {
+										if err != nil {
+											st.PushToast(state.ToastError, "Copy failed", err.Error())
+											return
+										}
+										st.PushToast(state.ToastSuccess, "SSH command copied", "Use it within five minutes.")
+									})
+								})
+							})
+						}).Label("Copy SSH command for " + sbName)
+					}
 					if caps.SupportsFork {
 						setButton("sb-fork-"+sbID, "arrow.triangle.branch", "Fork", false, func() {
 							var res protocol.SandboxCreateResult
@@ -1160,6 +1196,10 @@ func (p *Pages) renderSandboxRow(st *state.AppState, item protocol.SandboxInstan
 							}, func(err error) {
 								if err != nil {
 									st.PushToast(state.ToastError, "Snapshot failed", err.Error())
+									return
+								}
+								if snap.Status == "pending" {
+									st.PushToast(state.ToastInfo, "Saving snapshot", "Keep the machine running until the snapshot is ready.")
 									return
 								}
 								st.PushToast(state.ToastSuccess, "Snapshot created", nonEmpty(snap.Name, snapName))
@@ -1325,7 +1365,7 @@ func (p *Pages) renderNewSandboxForm(st *state.AppState, pal *ui.Memo[theme.Pale
 								Size:       pickedSize,
 								RepoURL:    strings.TrimSpace(ss.NewSandboxRepoURL.Peek()),
 							}
-							if sp.ID == protocol.SandboxProviderBoat {
+							if sp.ID == protocol.SandboxProviderBoat || sp.ID == protocol.SandboxProviderInstaBox && (strings.HasPrefix(imgOrSnap, "sn_") || strings.HasPrefix(imgOrSnap, "im_")) {
 								params.SnapshotID = imgOrSnap
 							} else {
 								params.Image = imgOrSnap
