@@ -489,6 +489,93 @@ func TestQuestionAskedWhileTheLinkWasDownIsToldOf(t *testing.T) {
 	}
 }
 
+// A request can come as an event, in a list of the thread's requests and in the
+// list after a break of the link, in any order. The user hears of it once, but
+// not of one that was there before the app and that the hub repeats later.
+func TestQuestionIsToldOfOnce(t *testing.T) {
+	event := func(b *clientBackend, st *state.AppState, req protocol.RuntimeRequest) {
+		ev := protocol.RealtimeEvent{Type: protocol.RealtimeDelta, Delta: &protocol.DeltaEvent{
+			Kind: protocol.DeltaRuntimeRequest, ThreadID: "th", RuntimeRequest: &protocol.RuntimeRequestDelta{Request: req},
+		}}
+		st.ApplyRealtimeEvent(ev)
+		b.handleSideEffectsOnUI(st, ev, nil)
+	}
+	for order, want := range map[string]int{
+		"hydrate ask event list hydrate": 1,
+		"hydrate ask list event hydrate": 1,
+		"hydrate ask hydrate event list": 1,
+		"hydrate ask list hydrate":       1,
+		"ask hydrate event event list":   1, // Asked while the app read its first list.
+		"ask hydrate list hydrate":       0,
+		"ask hydrate linkback event":     0,
+	} {
+		t.Run(order, func(t *testing.T) {
+			req := protocol.RuntimeRequest{ID: "new", ThreadID: "th", Kind: protocol.RequestKindClarify, Status: protocol.RequestStatusPending, Title: "new"}
+			var mu sync.Mutex
+			var open []protocol.RuntimeRequest
+			hub := newScriptedHub(t, func(method string, _ int) (any, *protocol.RPCError) {
+				mu.Lock()
+				defer mu.Unlock()
+				switch method {
+				case protocol.MethodRequestList:
+					return protocol.RequestListResult{Requests: open}, nil
+				case protocol.MethodSettingsGet:
+					return protocol.AppPreferences{SystemNotifications: true}, nil
+				}
+				return nil, nil
+			})
+			b, st, ui := hub.dial(t)
+			told := 0
+			b.SetNotifyFunc(func(_, _, _, _ string) { told++ })
+			r := newCDCRefresher(t.Context(), b, st)
+			defer r.stop()
+			for _, way := range strings.Fields(order) {
+				var err error
+				switch way {
+				case "ask":
+					mu.Lock()
+					open = []protocol.RuntimeRequest{req}
+					mu.Unlock()
+				case "linkback":
+					b.linkIsBack()
+				case "event":
+					ui.run(func() { event(b, st, req) })
+				case "list":
+					err = r.refreshTable(protocol.HintEvent{Table: protocol.TableRuntimeRequests, Scopes: protocol.HintScopes{ThreadID: "th"}})
+				case "hydrate":
+					err = b.Hydrate(t.Context(), st)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				if way == "list" { // It reaches the UI a little later.
+					ui.eventually(t, "the list", func() bool { return len(st.PendingRequestsFor("th")) == 1 })
+				}
+			}
+			ui.run(func() {
+				if told != want {
+					t.Errorf("told of it %d times, want %d", told, want)
+				}
+			})
+		})
+	}
+}
+
+func TestQuestionsOfTwoThreadsWithOneIDAreBothToldOf(t *testing.T) {
+	b, st, told := newClientBackend(nil), state.NewAppState(nil), 0
+	st.Preferences.SystemNotifications = true
+	b.SetNotifyFunc(func(_, _, _, _ string) { told++ })
+	for _, tid := range []string{"one", "two", "one"} {
+		b.handleSideEffectsOnUI(st, protocol.RealtimeEvent{Type: protocol.RealtimeDelta, Delta: &protocol.DeltaEvent{
+			Kind: protocol.DeltaRuntimeRequest, ThreadID: tid, RuntimeRequest: &protocol.RuntimeRequestDelta{
+				Request: protocol.RuntimeRequest{ID: "same", ThreadID: tid, Kind: protocol.RequestKindClarify, Status: protocol.RequestStatusPending}},
+		}}, nil)
+	}
+	if told != 2 {
+		t.Errorf("told %d times of the questions of two threads, want 2", told)
+	}
+}
+
 func TestClosingTheWindowAsksWhileItIsStillThere(t *testing.T) {
 	shell.SetKeepRunningAfterQuit(false)
 	st := state.NewAppState(nil)
