@@ -475,7 +475,9 @@ func (s *Server) handleToolsCall(ctx context.Context, id json.RawMessage, rawPar
 	var read []string // What was cut off stays unread.
 	defer func() {
 		if news != nil { // Also with nothing read: it ends a crew_wait.
-			_, _ = s.client.CrewNews(context.WithoutCancel(ctx), protocol.CrewNewsParams{Read: read})
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			_, _ = s.client.CrewNews(ctx, protocol.CrewNewsParams{Read: read})
 		}
 	}()
 	ctx = context.WithValue(ctx, newsKey{}, &news)
