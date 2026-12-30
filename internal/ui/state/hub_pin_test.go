@@ -103,6 +103,54 @@ func TestRestoredUnsentMessageGetsItsHub(t *testing.T) {
 	}
 }
 
+// watchingBackend looks at the state while the hub is asked.
+type watchingBackend struct {
+	BaseBackend
+	look func()
+}
+
+func (b watchingBackend) Call(context.Context, string, any, any) error { b.look(); return nil }
+
+func (b watchingBackend) SendMessage(context.Context, protocol.MessageSendParams) (protocol.MessageSendResult, error) {
+	b.look()
+	return protocol.MessageSendResult{}, nil
+}
+
+// The hub knows none of the messages that show before it has saved them.
+func TestMessagesThatWaitForTheHubAreUnsaved(t *testing.T) {
+	qm := protocol.QueuedMessage{ID: "q1", ThreadID: "th", Text: "Later"}
+	for name, act := range map[string]func(*AppState){
+		"send":     func(s *AppState) { s.PostMessage(protocol.MessageSendParams{ThreadID: "th", Text: "a"}, nil, false, false) },
+		"queue":    func(s *AppState) { s.PostMessage(protocol.MessageSendParams{ThreadID: "th", Text: "a"}, nil, true, false) },
+		"send now": func(s *AppState) { s.SendQueuedNow("th", qm) },
+	} {
+		asked := false
+		s := NewAppState(nil)
+		s.Backend = watchingBackend{look: func() {
+			asked = true
+			if len(s.ActiveMessages["th"])+len(s.QueuedMessages["th"]) != 1 {
+				t.Errorf("%s: nothing shows", name)
+			}
+			for _, m := range s.ActiveMessages["th"] {
+				if IsSavedMessageID(m.ID) {
+					t.Errorf("%s: %q counts as saved", name, m.ID)
+				}
+			}
+			for _, m := range s.QueuedMessages["th"] {
+				if IsSavedMessageID(m.ID) {
+					t.Errorf("%s: %q counts as saved", name, m.ID)
+				}
+			}
+		}}
+		if act(s); !asked {
+			t.Errorf("%s: the hub isn't asked", name)
+		}
+	}
+	if IsSavedMessageID("") || !IsSavedMessageID("msg_1") {
+		t.Error("wrong about plain IDs")
+	}
+}
+
 func TestQueuedMessageActionsStayOnTheHubOfTheTap(t *testing.T) {
 	qm := protocol.QueuedMessage{ID: "q1", ThreadID: "th", Text: "Later"}
 	for name, act := range map[string]func(*AppState){

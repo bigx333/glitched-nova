@@ -16,6 +16,9 @@ type deaf struct{ state.BaseBackend }
 
 func (deaf) Call(context.Context, string, any, any) error { return errors.New("no") }
 
+// away is the backend while the app has no hub.
+type away struct{ state.BaseBackend }
+
 func withID(m protocol.Message, id string) protocol.Message {
 	m.ID, m.VersionCount = id, 3
 	return m
@@ -23,7 +26,7 @@ func withID(m protocol.Message, id string) protocol.Message {
 
 func TestActions(t *testing.T) {
 	user := protocol.Message{ID: "m", Role: protocol.RoleUser, Text: "x"}
-	sending := withID(user, "msg-user-1")
+	sending := withID(user, "unsaved-user-1")
 	versions := func(active, count int) protocol.Message {
 		m := user
 		m.ActiveVersion, m.VersionCount = active, count
@@ -54,11 +57,16 @@ func TestActions(t *testing.T) {
 
 // What the hub refuses is undone, also after the messages have moved.
 func TestRefusedChangesAreUndone(t *testing.T) {
-	for name, do := range map[string]func(*state.AppState, state.RunCall){
-		"version": func(st *state.AppState, run state.RunCall) { SwitchVersion(st, run, tid, "m", 1) },
-		"edit":    func(st *state.AppState, run state.RunCall) { EditMessage(st, run, tid, "m", " c ", nil) },
+	version := func(st *state.AppState, run state.RunCall) { SwitchVersion(st, run, tid, "m", 1) }
+	edit := func(st *state.AppState, run state.RunCall) { EditMessage(st, run, tid, "m", " c ", nil) }
+	for name, c := range map[string]struct {
+		do  func(*state.AppState, state.RunCall)
+		hub state.Backend
+	}{
+		"version": {version, deaf{}}, "version without a hub": {version, away{}},
+		"edit": {edit, deaf{}}, "edit without a hub": {edit, away{}},
 	} {
-		st := state.NewAppState(deaf{})
+		st, do := state.NewAppState(c.hub), c.do
 		m := protocol.Message{ID: "m", Role: protocol.RoleUser, Text: "b", ActiveVersion: 2, VersionCount: 2,
 			Versions: []protocol.MessageVersion{{Index: 1, Text: "a"}, {Index: 2, Text: "b"}}}
 		was := m
@@ -103,7 +111,7 @@ func TestRefusedChangeLeavesNewerOnes(t *testing.T) {
 // The hub doesn't know a message that is being sent.
 func TestNothingIsAskedOfAMessageBeingSent(t *testing.T) {
 	st := state.NewAppState(deaf{})
-	id := "msg-user-1"
+	id := "unsaved-user-1"
 	st.ActiveMessages[tid] = []protocol.Message{{ID: id, Role: protocol.RoleUser, Text: "a", VersionCount: 2}}
 	run := func(time.Duration, func(context.Context) error, func(error)) { t.Error("the hub is asked") }
 	EditMessage(st, run, tid, id, "b", nil)

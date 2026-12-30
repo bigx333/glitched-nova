@@ -96,10 +96,10 @@ func change(st *state.AppState, run state.RunCall, timeout time.Duration, thread
 	run(timeout, func(ctx context.Context) error {
 		return hub.Call(ctx, method, params, nil)
 	}, func(err error) {
-		if err == nil && saved != nil {
-			saved()
-		}
-		if err == nil || errors.Is(err, state.ErrBackendUnavailable) {
+		if err == nil {
+			if saved != nil {
+				saved()
+			}
 			return
 		}
 		if m := message(st, threadID, was.ID); m != nil && m.UpdatedAt.Equal(shown.UpdatedAt) && m.ActiveVersion == shown.ActiveVersion {
@@ -173,7 +173,7 @@ func RetryMessage(st *state.AppState, run state.RunCall, threadID, messageID str
 	run(st.MessageTimeout(threadID, messageTimeout), func(ctx context.Context) error {
 		return hub.Call(ctx, protocol.MethodMessageRetry, protocol.MessageRetryParams{ThreadID: threadID, MessageID: messageID}, nil)
 	}, func(err error) {
-		if err == nil || errors.Is(err, state.ErrBackendUnavailable) {
+		if err == nil {
 			return
 		}
 		if th, ok := st.FindThread(threadID); ok && th.Status == protocol.ThreadStatusWorking && th.ActiveRunID == "" {
