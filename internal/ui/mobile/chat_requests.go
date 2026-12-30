@@ -615,7 +615,7 @@ func renderEnvTakeover(st *state.AppState, s *Shell, p theme.Palette, threadID s
 				note = state.CrewSecretNote
 			}
 			if req.EnvFile != "" {
-				note += " Also written to git-ignored " + req.EnvFile + "."
+				note += " Also written to git-ignored " + req.EnvFile + " in the thread's folder."
 			}
 			Label(Meta, note, p.TextMuted)
 		})

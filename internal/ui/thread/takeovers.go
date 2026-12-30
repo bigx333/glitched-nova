@@ -809,7 +809,7 @@ func renderClarifyTakeover(
 												}
 											}
 										})
-									inpEl := inp.Key("clarify-other-input-"+req.Key()+"-"+q.ID).
+									inpEl := inp.Key("clarify-other-input-" + req.Key() + "-" + q.ID).
 										Ref(&ts.OtherInput).
 										Style(s.Grow(1), s.PlaceholderColor(p.TextMuted)).
 										Label("Type a custom answer...").
@@ -1057,7 +1057,7 @@ func renderEnvRequestTakeover(st *state.AppState, ts *takeoverUIState, threadID 
 						if f.Secret {
 							inp.Password(func() bool { return !revealSig.Get() })
 						}
-						inpEl := inp.Key("env-in-"+req.Key()+"-"+f.Key).
+						inpEl := inp.Key("env-in-" + req.Key() + "-" + f.Key).
 							Style(s.Grow(1), s.PlaceholderColor(p.TextMuted))
 
 						theme.Mono.Apply(inpEl).Style(s.TextColor(p.Text))
