@@ -545,10 +545,14 @@ func (s *Server) handleProjectRPC(ctx context.Context, req protocol.Request) (an
 			}
 		}
 		// An app that lost its connection doesn't know that its run goes on.
-		if _, busy := s.setupRuns.LoadOrStore(cwd, true); busy {
+		folder := filepath.Clean(cwd)
+		if real, err := filepath.EvalSymlinks(folder); err == nil {
+			folder = real
+		}
+		if _, busy := s.setupRuns.LoadOrStore(folder, true); busy {
 			return nil, protocol.NewRPCError(protocol.ErrCodeConflict, "setup is already running in this folder", false)
 		}
-		defer s.setupRuns.Delete(cwd)
+		defer s.setupRuns.Delete(folder)
 		now := time.Now().UTC()
 		_ = s.store.UpdateProjectSetupRunStatus(ctx, p.ProjectID, "running", "", now)
 

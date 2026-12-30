@@ -36,7 +36,11 @@ func TestSetupRunOutlivesTheConnection(t *testing.T) {
 	waitFor(t, func() bool { _, err := os.Stat(filepath.Join(dir, "started")); return err == nil }, "the script")
 	_ = phone.Close()
 	<-answered
-	_, err = cli.ProjectSetupRun(t.Context(), protocol.ProjectSetupRunParams{ProjectID: proj.ID})
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(dir, link); err != nil {
+		t.Fatal(err)
+	}
+	_, err = cli.ProjectSetupRun(t.Context(), protocol.ProjectSetupRunParams{ProjectID: proj.ID, WorktreePath: link + "/"})
 	if refused := (*protocol.RPCError)(nil); !errors.As(err, &refused) || refused.Code != protocol.ErrCodeConflict {
 		t.Fatalf("a second run beside it: %v", err)
 	}

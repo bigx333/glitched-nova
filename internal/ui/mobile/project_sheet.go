@@ -1491,7 +1491,7 @@ func cloneGitHubRepo(st *state.AppState, s *Shell, th *protocol.Thread, hostID s
 		}
 		if cloned.Project != nil {
 			created = *cloned.Project
-			setup = state.SetUpClone(ctx, hub, rpcHostID, cloned.Path, &created)
+			setup = state.SetUpFolder(ctx, hub, rpcHostID, cloned.Path, &created)
 			return nil
 		}
 		// An older hub only clones.
@@ -1504,7 +1504,7 @@ func cloneGitHubRepo(st *state.AppState, s *Shell, th *protocol.Thread, hostID s
 			DefaultBranch: nonEmpty(repo.DefaultBranch, cloned.Checkout.DefaultBranch),
 		})
 		if err == nil {
-			setup = state.SetUpClone(ctx, hub, rpcHostID, cloned.Path, &created)
+			setup = state.SetUpFolder(ctx, hub, rpcHostID, cloned.Path, &created)
 		}
 		return err
 	}, func(err error) {
@@ -1581,6 +1581,7 @@ func attachRemotePath(st *state.AppState, s *Shell, th *protocol.Thread, hostID 
 	rpcHostID := projectRPCHostID(st, hostID)
 	initGit := s.projectInitGitSig.Peek() || s.ProjectInitGit
 	install, run := s.suggestedScripts(rpcHostID, rootPath)
+	unseen := s.inspection(rpcHostID, rootPath) == nil // The user was faster.
 	session := s.startProjectAction()
 
 	var created protocol.Project
@@ -1593,7 +1594,9 @@ func attachRemotePath(st *state.AppState, s *Shell, th *protocol.Thread, hostID 
 			RootPath: rootPath,
 			InitGit:  initGit,
 		})
-		if err == nil {
+		if err == nil && unseen {
+			setup = state.SetUpFolder(ctx, hub, rpcHostID, rootPath, &created)
+		} else if err == nil {
 			setup = state.ApplyProjectSetup(ctx, hub, &created, install, run)
 		}
 		return err
@@ -1698,7 +1701,7 @@ func cloneRemoteRepo(st *state.AppState, s *Shell, th *protocol.Thread, hostID s
 		}
 		if cloned.Project != nil {
 			created = *cloned.Project
-			setup = state.SetUpClone(ctx, hub, rpcHostID, cloned.Path, &created)
+			setup = state.SetUpFolder(ctx, hub, rpcHostID, cloned.Path, &created)
 			return nil
 		}
 		// An older hub only clones.
@@ -1715,7 +1718,7 @@ func cloneRemoteRepo(st *state.AppState, s *Shell, th *protocol.Thread, hostID s
 			DefaultBranch: cloned.Checkout.DefaultBranch,
 		})
 		if err == nil {
-			setup = state.SetUpClone(ctx, hub, rpcHostID, cloned.Path, &created)
+			setup = state.SetUpFolder(ctx, hub, rpcHostID, cloned.Path, &created)
 		}
 		return err
 	}, func(err error) {

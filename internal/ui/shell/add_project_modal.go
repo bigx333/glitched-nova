@@ -1781,7 +1781,7 @@ func cloneAndAddProjectFromModal(st *state.AppState, ms *addProjectModalState, h
 		}
 		if cloneRes.Project != nil {
 			created = *cloneRes.Project
-			setup = state.SetUpClone(ctx, st.Backend, rpcHostID, clonedPath, &created)
+			setup = state.SetUpFolder(ctx, st.Backend, rpcHostID, clonedPath, &created)
 			return nil
 		}
 		// An older hub only clones.
@@ -1811,7 +1811,7 @@ func cloneAndAddProjectFromModal(st *state.AppState, ms *addProjectModalState, h
 			return err
 		}
 		created = proj
-		setup = state.SetUpClone(ctx, st.Backend, rpcHostID, clonedPath, &created)
+		setup = state.SetUpFolder(ctx, st.Backend, rpcHostID, clonedPath, &created)
 		return nil
 	}, func(err error) {
 		if ms.OpenSeq == openSeq {
@@ -2085,7 +2085,7 @@ func submitURLProjectFromModal(st *state.AppState, ms *addProjectModalState, hos
 		}
 		if cloneRes.Project != nil {
 			created = *cloneRes.Project
-			setup = state.SetUpClone(ctx, st.Backend, rpcHostID, clonedPath, &created)
+			setup = state.SetUpFolder(ctx, st.Backend, rpcHostID, clonedPath, &created)
 			return nil
 		}
 		// An older hub only clones.
@@ -2115,7 +2115,7 @@ func submitURLProjectFromModal(st *state.AppState, ms *addProjectModalState, hos
 			return err
 		}
 		created = proj
-		setup = state.SetUpClone(ctx, st.Backend, rpcHostID, clonedPath, &created)
+		setup = state.SetUpFolder(ctx, st.Backend, rpcHostID, clonedPath, &created)
 		return nil
 	}, func(err error) {
 		if ms.OpenSeq == openSeq {

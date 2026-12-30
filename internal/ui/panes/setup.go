@@ -29,7 +29,8 @@ type Setup struct {
 	Err     *ui.Signal[string]
 
 	project string // that Info is of: a thread can move to another
-	asked   int    // counts Loads
+	asked   int    // counts Loads and Runs, for late answers
+	missed  bool   // a Load during a Run
 }
 
 func NewSetup() *Setup {
@@ -121,6 +122,7 @@ func (s *Setup) Load(st *state.AppState, run state.RunCall, threadID string) {
 	}
 	s.of(pr.ID)
 	if s.Running.Peek() {
+		s.missed = true
 		return
 	}
 	if pr.Setup != nil {
@@ -145,7 +147,7 @@ func (s *Setup) Load(st *state.AppState, run state.RunCall, threadID string) {
 		s.Loaded.Set(true)
 		var refused *protocol.RPCError
 		switch {
-		case s.Running.Peek() || errors.Is(err, state.ErrBackendUnavailable):
+		case errors.Is(err, state.ErrBackendUnavailable):
 		case errors.As(err, &refused) && refused.Code == protocol.ErrCodeNotFound:
 			s.Info.Set(protocol.ProjectSetup{}) // The project has no scripts.
 		case err != nil:
@@ -174,6 +176,9 @@ func (s *Setup) Run(st *state.AppState, run state.RunCall, threadID string) {
 	}
 	params := protocol.ProjectSetupRunParams{ProjectID: id, WorktreePath: workspaceRootForThread(st, threadID)}
 	hub, epoch := st.PinHub(), st.HubEpoch()
+	s.asked++ // A Load that is on its way knows less than this will.
+	s.Loading.Set(false)
+	s.missed = false
 	s.Running.Set(true)
 	s.Err.Set("")
 	var res protocol.ProjectSetup
@@ -201,6 +206,9 @@ func (s *Setup) Run(st *state.AppState, run state.RunCall, threadID string) {
 			}
 			// The hub goes on when the connection ends, as on a phone that sleeps.
 			st.PushToast(state.ToastWarning, "Lost touch with the setup run", "It may still be running on the hub. Its log appears here when it ends.")
+			if s.missed { // It may have ended already.
+				s.Load(st, run, threadID)
+			}
 			return
 		}
 		if res.ProjectID == "" {

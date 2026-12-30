@@ -696,6 +696,9 @@ func (s *Server) cloneAndCreateProject(ctx context.Context, clone protocol.Proje
 // It returns nil if there are none, or if that fails: the client then tries
 // itself, and can say why.
 func (s *Server) suggestedSetup(ctx context.Context, hostID, path, projectID string) *protocol.ProjectSetup {
+	// The project is there, so this isn't lost with the time for the clone.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
 	var insp protocol.ProjectInspectDirResult
 	if s.callLocal(ctx, protocol.MethodProjectInspectDir, protocol.ProjectInspectDirParams{HostID: hostID, Path: path}, &insp) != nil ||
 		insp.SuggestedInstallScript == "" && insp.SuggestedRunScript == "" {

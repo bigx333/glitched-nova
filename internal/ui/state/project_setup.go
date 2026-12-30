@@ -48,10 +48,10 @@ func ApplyProjectSetup(ctx context.Context, hub Backend, proj *protocol.Project,
 	return ProjectSetupOutcome{Configured: true}
 }
 
-// SetUpClone saves the scripts that the hub suggests for a repository it has
-// just cloned, unless the hub did it with the clone.
-func SetUpClone(ctx context.Context, hub Backend, hostID, clonedPath string, proj *protocol.Project) ProjectSetupOutcome {
-	if hub == nil || proj == nil || proj.ID == "" || strings.TrimSpace(clonedPath) == "" {
+// SetUpFolder saves the scripts that the hub suggests for the folder of a
+// project that was just cloned or attached, unless the hub did it already.
+func SetUpFolder(ctx context.Context, hub Backend, hostID, folder string, proj *protocol.Project) ProjectSetupOutcome {
+	if hub == nil || proj == nil || proj.ID == "" || strings.TrimSpace(folder) == "" {
 		return ProjectSetupOutcome{}
 	}
 	if proj.Setup != nil {
@@ -60,7 +60,7 @@ func SetUpClone(ctx context.Context, hub Backend, hostID, clonedPath string, pro
 	askCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), setupCallTimeout)
 	defer cancel()
 	var insp protocol.ProjectInspectDirResult
-	if hub.Call(askCtx, protocol.MethodProjectInspectDir, protocol.ProjectInspectDirParams{HostID: hostID, Path: clonedPath}, &insp) != nil {
+	if hub.Call(askCtx, protocol.MethodProjectInspectDir, protocol.ProjectInspectDirParams{HostID: hostID, Path: folder}, &insp) != nil {
 		return ProjectSetupOutcome{} // It is only a suggestion.
 	}
 	return ApplyProjectSetup(ctx, hub, proj, insp.SuggestedInstallScript, insp.SuggestedRunScript)

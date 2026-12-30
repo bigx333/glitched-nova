@@ -12,6 +12,10 @@ import (
 type setupBackend struct{ state.BaseBackend }
 
 func (setupBackend) Call(_ context.Context, method string, params, result any) error {
+	if p, ok := params.(protocol.ProjectSetupRunParams); ok {
+		*result.(*protocol.ProjectSetup) = protocol.ProjectSetup{ProjectID: p.ProjectID, LastLog: "of the run"}
+		return nil
+	}
 	id := params.(protocol.IDParams).ID
 	if method != protocol.MethodProjectSetupGet || id == "none" {
 		return protocol.NewRPCError(protocol.ErrCodeNotFound, "not found", false)
@@ -49,5 +53,25 @@ func TestSetupIsOfTheThreadsProject(t *testing.T) {
 	answers[2]()
 	if s.Info.Peek().InstallScript != "" || !s.Loaded.Peek() || s.Err.Peek() != "" {
 		t.Fatalf("a project without scripts: %+v, %q", s.Info.Peek(), s.Err.Peek())
+	}
+}
+
+// What was asked before a run and answered after it is older than its log.
+func TestSetupLoadedBeforeARunStaysOut(t *testing.T) {
+	st := state.NewAppState(setupBackend{})
+	st.Projects = []protocol.Project{{ID: "a"}}
+	st.UpsertThread(protocol.Thread{ID: "t", ProjectID: "a"})
+	var answers []func()
+	run := func(_ time.Duration, work func(context.Context) error, done func(error)) {
+		err := work(t.Context())
+		answers = append(answers, func() { done(err) })
+	}
+	s := NewSetup()
+	s.Load(st, run, "t")
+	s.Run(st, run, "t")
+	answers[1]()
+	answers[0]()
+	if got := s.Info.Peek().LastLog; got != "of the run" || s.Loading.Peek() || s.Running.Peek() {
+		t.Fatalf("log %q, loading %v, running %v", got, s.Loading.Peek(), s.Running.Peek())
 	}
 }

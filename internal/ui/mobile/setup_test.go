@@ -211,6 +211,16 @@ func TestAttachedFolderGetsSuggestedSetupIfWanted(t *testing.T) {
 	}
 }
 
+// Attaching is possible before the hub has answered about the folder.
+func TestFolderAttachedAtOnceGetsSuggestedSetup(t *testing.T) {
+	hub, st, sh, _ := setupPhone(t)
+	sh.remotePathSig.Set("/srv/app")
+	attachRemotePath(st, sh, nil, "")
+	if len(hub.saved) != 1 || hub.saved[0].InstallScript != "npm ci" {
+		t.Fatalf("saved %+v", hub.saved)
+	}
+}
+
 // What is known of a folder is of one machine: the same path on another one is
 // another folder.
 func TestSuggestedSetupIsOfOneMachine(t *testing.T) {
