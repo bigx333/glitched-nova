@@ -294,6 +294,10 @@ func (as *Automations) Save(s *AppState, done func(id string, err error)) {
 			done("", errors.New("Not connected to the hub."))
 			return
 		}
+		if s.RefuseGoneProject(as.DraftProjID.Peek()) {
+			done("", errors.New("The chosen project is no longer available."))
+			return
+		}
 		params := protocol.AutomationCreateParams{
 			Name:           name,
 			Description:    as.DraftDesc.Peek(),

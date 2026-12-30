@@ -236,7 +236,7 @@ func TestPhoneRemovesAnAnsweredRequestOnceItsHostIsBack(t *testing.T) {
 					}
 					return protocol.RequestListResult{FailedHostIDs: failed}, nil
 				case protocol.MethodHostList:
-					return protocol.HostListResult{Hosts: []protocol.Host{{ID: "box", Kind: protocol.HostKindMachine, Status: status}}}, nil
+					return protocol.HostListResult{Hosts: []protocol.Host{{ID: "box", Enabled: true, Kind: protocol.HostKindMachine, Status: status}}}, nil
 				}
 				return nil, nil
 			})

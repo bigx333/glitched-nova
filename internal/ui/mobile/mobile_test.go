@@ -536,7 +536,7 @@ func seededAppState(be *mockMobileBackend, hubs *mockMobileHubs) *state.AppState
 	}
 	st.Hosts = []protocol.Host{
 		{ID: "local", Name: "Prod VPS", Kind: protocol.HostKindLocal, Status: protocol.HostStatusOnline, IsLocal: true, Platform: "linux", Arch: "amd64"},
-		{ID: "host-boat-1", Name: "boat-worker", Kind: protocol.HostKindSandbox, Status: protocol.HostStatusOnline, Platform: "linux", Arch: "amd64"},
+		{ID: "host-boat-1", Name: "boat-worker", Kind: protocol.HostKindSandbox, Enabled: true, Status: protocol.HostStatusOnline, Platform: "linux", Arch: "amd64"},
 	}
 	st.Sandboxes = []protocol.SandboxInstance{
 		{ID: "sb-1", ProviderID: protocol.SandboxProviderBoat, HostID: "host-boat-1", Name: "boat-worker", State: "running", Size: "default"},
@@ -1772,6 +1772,16 @@ func TestMobileNewCaptainRequiresProject(t *testing.T) {
 	if callCount != 0 {
 		t.Fatalf("expected 0 RPC calls when launching mobile cloud Captain without Git remote URL, got %d", callCount)
 	}
+
+	// 4. A sandbox that is disabled after it was chosen can't be used.
+	st.Hosts = append(st.Hosts, protocol.Host{ID: "box", Name: "Box", Kind: protocol.HostKindSandbox})
+	sh.NewCaptainHostID = "box"
+	st.Notify()
+	sh.touch()
+	tt.Frame()
+	if launchInfo, _ = tt.AccessByRole(ui.RoleButton, "Launch Captain"); !launchInfo.Disabled || !tt.HasText("Box is disabled. Choose another host.") {
+		t.Fatalf("launch %+v; texts=%q", launchInfo, tt.Texts())
+	}
 }
 
 func TestMobileSandboxHideOrphanCleanupAndExtendedTimeouts(t *testing.T) {
@@ -1779,7 +1789,7 @@ func TestMobileSandboxHideOrphanCleanupAndExtendedTimeouts(t *testing.T) {
 	hubs := &mockMobileHubs{}
 	st := seededAppState(be, hubs)
 	st.Hosts = append(st.Hosts, protocol.Host{
-		ID: "host-vps-1", Name: "dev-vps", Kind: protocol.HostKindMachine, Status: protocol.HostStatusOnline, Platform: "linux", Arch: "amd64",
+		ID: "host-vps-1", Name: "dev-vps", Kind: protocol.HostKindMachine, Enabled: true, Status: protocol.HostStatusOnline, Platform: "linux", Arch: "amd64",
 	})
 	for i := range st.Hosts {
 		if st.Hosts[i].ID == "host-boat-1" {

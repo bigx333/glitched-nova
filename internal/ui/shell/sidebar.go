@@ -1374,12 +1374,8 @@ func sidebarProjectName(st *state.AppState, projectID string) string {
 	if projectID == "" {
 		return ""
 	}
-	for _, pr := range st.Projects {
-		if pr.ID == projectID {
-			return pr.Name
-		}
-	}
-	return ""
+	pr, _ := st.KnownProject(projectID)
+	return pr.Name
 }
 
 func formatRelativeTime(now, ts time.Time) string {

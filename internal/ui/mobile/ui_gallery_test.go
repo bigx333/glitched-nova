@@ -1148,6 +1148,9 @@ func mobileGalleryScenes() []mobileScene {
 		{name: "chat-new-unanswered-small", setup: unansweredScene(320, 640, false)},
 		{name: "chat-new-unanswered-large", setup: unansweredScene(430, 932, false)},
 		{name: "projects-unanswered-small", setup: unansweredScene(320, 640, true)},
+		{name: "projects-disabled", setup: disabledScene(390, 844)},
+		{name: "projects-disabled-small", setup: disabledScene(320, 640)},
+		{name: "projects-disabled-large", setup: disabledScene(430, 932)},
 		{name: "work-sheet", setup: workScene(390, 844, "")},
 		{name: "work-sheet-small", setup: workScene(320, 640, "")},
 		{name: "work-sheet-search", setup: workScene(320, 640, "dark")},
@@ -2043,8 +2046,6 @@ func unansweredScene(w, h float32, sheet bool) func(g *mobileGallery) {
 	return func(g *mobileGallery) {
 		newChatScene(w, h)(g)
 		id := "host-gal-gpu"
-		h, _ := g.st.HostByID(id)
-		h.Enabled = true
 		g.st.ShowProjects(g.st.StartProjectRead(), protocol.ProjectListResult{Projects: g.st.ProjectsForHost(""), Answered: []string{}})
 		g.sh.DraftHostID, g.sh.DraftProjectID = id, ""
 		if sheet {
@@ -2052,6 +2053,16 @@ func unansweredScene(w, h float32, sheet bool) func(g *mobileGallery) {
 			g.sh.projectSheetSig.Set(true)
 		}
 		g.st.Touch(state.DomainData)
+	}
+}
+
+// disabledScene is that sheet once the picked machine was disabled.
+func disabledScene(w, h float32) func(g *mobileGallery) {
+	return func(g *mobileGallery) {
+		unansweredScene(w, h, true)(g)
+		h, _ := g.st.HostByID("host-gal-gpu")
+		h.Enabled = false
+		g.st.UpsertHost(*h)
 	}
 }
 
