@@ -66,6 +66,14 @@ func openTab(tab int) func(*mobileGallery) {
 
 func openMachines(g *mobileGallery) { g.sh.OpenMachines() }
 
+func openSettings(slug string, y float32) func(*mobileGallery) {
+	return func(g *mobileGallery) {
+		g.sh.openPage(settingsPage(slug), "")
+		g.settle()
+		g.sh.scroll.ScrollTo(0, y)
+	}
+}
+
 // needsYouScene adds a Captain with a question to the waiting threads, and
 // opens the Needs you list.
 func needsYouScene(open bool) func(*mobileGallery) {
@@ -755,13 +763,29 @@ func mobileGalleryScenes() []mobileScene {
 		})},
 		{name: "more", setup: openTab(TabMore)},
 		{name: "machines", setup: openMachines},
-		{name: "machines-appearance", setup: func(g *mobileGallery) {
-			g.sh.OpenMachines()
-			g.scrollTo(g.sh.MachinesScroll, "Appearance")
+		{name: "settings-general", setup: openSettings("general", 0)},
+		{name: "settings-general-end", setup: openSettings("general", 5000)},
+		{name: "settings-appearance", setup: openSettings("appearance", 0)},
+		{name: "settings-appearance-end", setup: openSettings("appearance", 5000)},
+		{name: "settings-notifications", setup: openSettings("notifications", 0)},
+		{name: "settings-appearance-narrow", setup: func(g *mobileGallery) {
+			g.tt.Resize(320, 844)
+			openSettings("appearance", 5000)(g)
 		}},
-		{name: "machines-preferences", setup: func(g *mobileGallery) {
+		{name: "settings-custom-theme", setup: func(g *mobileGallery) {
+			openSettings("appearance", 0)(g)
+			_ = g.tt.Click("Custom")
+			g.settle()
+			g.sh.scroll.ScrollTo(0, 420)
+		}},
+		{name: "settings-background-image", setup: func(g *mobileGallery) {
+			g.st.Preferences.BackgroundMode = theme.BgEffectImage
+			openSettings("appearance", 5000)(g)
+		}},
+		{name: "machines-hub", setup: func(g *mobileGallery) {
 			g.sh.OpenMachines()
-			g.scrollTo(g.sh.MachinesScroll, "Preferences")
+			g.settle()
+			g.sh.MachinesScroll.ScrollTo(0, 5000)
 		}},
 		{name: "machines-empty", fixture: galEmpty, setup: openMachines},
 		{name: "hub-pair-sheet", setup: func(g *mobileGallery) {
