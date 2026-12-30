@@ -17,6 +17,7 @@ import (
 	umobile "github.com/egoist/mygo/ui/mobile"
 
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/boatauth"
 	"glitched-nova/internal/ui/pages"
 	"glitched-nova/internal/ui/pulls"
 	"glitched-nova/internal/ui/state"
@@ -1380,6 +1381,21 @@ func mobileGalleryScenes() []mobileScene {
 		{name: "machine-peer", setup: openMachineItem(machineItem + "host:peer")},
 		{name: "machine-sandbox", setup: openMachineItem(sandboxItem + "sbx")},
 		{name: "machine-add", setup: openMachineItem(addMachineItem)},
+		{name: "machine-boat", setup: openMachineItem(boatItem)},
+		{name: "machine-boat-advanced", setup: func(g *mobileGallery) {
+			openMachineItem(boatItem)(g)
+			g.settle()
+			g.tap("Advanced")
+		}},
+		{name: "machine-boat-email", setup: func(g *mobileGallery) {
+			g.st.SandboxProviders = nil
+			g.sh.openPage(machinesPage, boatItem)
+		}},
+		{name: "machine-boat-code", setup: func(g *mobileGallery) {
+			g.st.SandboxProviders = nil
+			g.sh.openPage(machinesPage, boatItem)
+			perHub(g.sh, pages.NewPages).Settings.BoatChallenge.Set(boatauth.NewChallenge(protocol.SandboxOAuthStatusResult{UserCode: "482910", VerificationURI: "https://boat.dev/claim"}))
+		}},
 		{name: "machine-add-tailscale", setup: func(g *mobileGallery) {
 			foundPeers(perHub(g.sh, pages.NewPages))
 			openMachineItem(addMachineItem)(g)

@@ -135,14 +135,17 @@ type settingsPageState struct {
 	SandboxCredBusy         protocol.SandboxProviderID
 	BoatOAuthBusy           *ui.Signal[bool]
 	BoatOAuthEmail          *ui.Signal[string]
-	BoatOAuthClientID       *ui.Signal[string]
 	BoatChallenge           *ui.Signal[*boatauth.Challenge]
-	BoatOAuthStatusErr     *ui.Signal[string]
-	boatOAuthLocalListener *boatLocalOAuthListener
-	boatOAuthFlowID        uint64
-	boatOAuthServerFlowID  uint64
-	boatOAuthEpoch         uint64
-	boatOAuthPinnedCall    func(context.Context, string, any, any) error
+	ShowBoat                *ui.Signal[bool] // its account
+	boatClient              *ui.Signal[bool] // the hub can sign in without a code
+	boatClientSaves         int              // an older answer about boatClient doesn't count
+	boatShown               bool
+	BoatOAuthStatusErr      *ui.Signal[string]
+	boatOAuthLocalListener  *boatLocalOAuthListener
+	boatOAuthFlowID         uint64
+	boatOAuthServerFlowID   uint64
+	boatOAuthEpoch          uint64
+	boatOAuthPinnedCall     func(context.Context, string, any, any) error
 	SandboxStreamBusy       *ui.Signal[string]
 	branchTyped             *string // a branch prefix that isn't saved
 	ShowNewSandbox          *ui.Signal[bool]
@@ -272,9 +275,10 @@ func newSettingsPageState() *settingsPageState {
 		SandboxDrafts:           make(map[protocol.SandboxProviderID]*sandboxCredDraft),
 		BoatOAuthBusy:           ui.NewSignal(false),
 		BoatOAuthEmail:          ui.NewSignal(""),
-		BoatOAuthClientID:       ui.NewSignal(""),
 		BoatChallenge:           ui.NewSignal[*boatauth.Challenge](nil),
 		BoatOAuthStatusErr:      ui.NewSignal(""),
+		ShowBoat:                ui.NewSignal(false),
+		boatClient:              ui.NewSignal(false),
 		SandboxStreamBusy:       ui.NewSignal(""),
 		ShowNewSandbox:          ui.NewSignal(false),
 		ShowStoppedSandboxes:    ui.NewSignal(false),

@@ -82,7 +82,6 @@ func (s *Shell) leaveHub(st *state.AppState, was string) {
 	s.workSheet.Set(false)
 	s.gitQuestion++ // The answer is of this hub.
 	s.gitAsked = projectFolder{}
-	s.syncBoatSignIn(st)
 	s.threadMenu.open.Set(false)
 	s.message.leaveHub()
 	s.tool.leaveHub()

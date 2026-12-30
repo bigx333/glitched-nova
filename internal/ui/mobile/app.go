@@ -22,7 +22,6 @@ import (
 
 	"glitched-nova/internal/client"
 	"glitched-nova/internal/protocol"
-	"glitched-nova/internal/ui/boatauth"
 	"glitched-nova/internal/ui/markdown"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
@@ -188,38 +187,26 @@ type Shell struct {
 	HubTailscaleKeyOpen bool
 	HubTailscaleAPIKey  string
 
-	// Boat sign-in sheet on the Machines tab.
-	boatAuthOpen         *ui.Signal[bool]
-	boatChallenge        *ui.Signal[*boatauth.Challenge]
-	BoatAuthEmail        string
-	BoatAuthBusy         bool
-	BoatAuthError        string
-	boatAuthFlowID       uint64
-	boatAuthServerFlowID uint64
-	boatAuthEpoch        uint64
-	boatAuthPinnedCall   func(context.Context, string, any, any) error
-
 	// Reactive signals backing Shell fields for MyGo 1.0 retained UI.
-	revSig               *ui.Signal[uint64]
-	activeTabSig         *ui.Signal[int]
-	draftTextSig         *ui.Signal[string]
-	searchQuerySig       *ui.Signal[string]
-	hubURLSig            *ui.Signal[string]
-	hubCodeSig           *ui.Signal[string]
-	hubTokenSig          *ui.Signal[string]
-	hubNameSig           *ui.Signal[string]
-	hubTSKeySig          *ui.Signal[string]
-	boatAuthEmailSig     *ui.Signal[string]
-	remotePathSig        *ui.Signal[string]
-	remoteProjNameSig    *ui.Signal[string]
-	cloneURLSig          *ui.Signal[string]
-	cloneBaseDirSig      *ui.Signal[string]
-	ghCloneBaseDirSig    *ui.Signal[string]
-	projectGHQuerySig    *ui.Signal[string]
-	newCaptainTitleSig   *ui.Signal[string]
-	clarifyOtherSigs     map[string]*ui.Signal[string]
-	envDraftSigs         map[string]*ui.Signal[string]
-	swipeOffsetSigs      map[string]*ui.Signal[ui.Point]
+	revSig             *ui.Signal[uint64]
+	activeTabSig       *ui.Signal[int]
+	draftTextSig       *ui.Signal[string]
+	searchQuerySig     *ui.Signal[string]
+	hubURLSig          *ui.Signal[string]
+	hubCodeSig         *ui.Signal[string]
+	hubTokenSig        *ui.Signal[string]
+	hubNameSig         *ui.Signal[string]
+	hubTSKeySig        *ui.Signal[string]
+	remotePathSig      *ui.Signal[string]
+	remoteProjNameSig  *ui.Signal[string]
+	cloneURLSig        *ui.Signal[string]
+	cloneBaseDirSig    *ui.Signal[string]
+	ghCloneBaseDirSig  *ui.Signal[string]
+	projectGHQuerySig  *ui.Signal[string]
+	newCaptainTitleSig *ui.Signal[string]
+	clarifyOtherSigs   map[string]*ui.Signal[string]
+	envDraftSigs       map[string]*ui.Signal[string]
+	swipeOffsetSigs    map[string]*ui.Signal[ui.Point]
 
 	modelSheetSig      *ui.Signal[bool]
 	accessSheetSig     *ui.Signal[bool]
@@ -408,13 +395,6 @@ func (s *Shell) ensureSignals(st *state.AppState) {
 	if s.hubTSKeySig == nil {
 		s.hubTSKeySig = ui.NewSignal(s.HubTailscaleAPIKey)
 	}
-	if s.boatAuthOpen == nil {
-		s.boatAuthOpen = ui.NewSignal(false)
-		s.boatChallenge = ui.NewSignal[*boatauth.Challenge](nil)
-	}
-	if s.boatAuthEmailSig == nil {
-		s.boatAuthEmailSig = ui.NewSignal(s.BoatAuthEmail)
-	}
 	if s.remotePathSig == nil {
 		s.remotePathSig = ui.NewSignal(s.RemotePathInput)
 	}
@@ -530,7 +510,6 @@ func (s *Shell) syncSignalsFromFields(st *state.AppState) {
 	syncSig(s.hubTokenSig, s.HubToken)
 	syncSig(s.hubNameSig, s.HubName)
 	syncSig(s.hubTSKeySig, s.HubTailscaleAPIKey)
-	syncSig(s.boatAuthEmailSig, s.BoatAuthEmail)
 	syncSig(s.remotePathSig, s.RemotePathInput)
 	syncSig(s.remoteProjNameSig, s.RemoteProjectName)
 	syncSig(s.cloneURLSig, s.CloneURLInput)
@@ -627,7 +606,6 @@ func (s *Shell) bindSignalSync(st *state.AppState) {
 	watchStr(s.hubTokenSig, &s.HubToken)
 	watchStr(s.hubNameSig, &s.HubName)
 	watchStr(s.hubTSKeySig, &s.HubTailscaleAPIKey)
-	watchStr(s.boatAuthEmailSig, &s.BoatAuthEmail)
 	watchStr(s.remotePathSig, &s.RemotePathInput)
 	watchStr(s.remoteProjNameSig, &s.RemoteProjectName)
 	watchStr(s.cloneURLSig, &s.CloneURLInput)
