@@ -649,7 +649,7 @@ func renderPendingSteer(st *state.AppState, threadID, msgID string) {
 func renderMobileSummary(s *Shell, key string, msgFn func() protocol.Message) {
 	ui.Column().Key("sum-"+key).Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center)).Children(func() {
 		renderDisclosure(s, mygostyle.Center, "summary-"+key, timeline.SummaryTitle(ui.Untrack(msgFn)), func() {
-			s.messageMarkdown(func(o *markdown.Options) {
+			s.messageMarkdown(false, func(o *markdown.Options) {
 				markdown.View(func() string { return msgFn().Text }, o).Key("sum-md-" + key)
 			})
 		})
@@ -742,7 +742,7 @@ func renderMobileCaptainBootstrap(s *Shell, key string, msg protocol.Message) {
 					well := ui.Column().Key("mob-cap-boot-body-"+key).
 						Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(12, 14), mygostyle.Radius(RadiusGroup))
 					CardFill(well, theme.Current()).Children(func() {
-						s.messageMarkdown(func(o *markdown.Options) {
+						s.messageMarkdown(false, func(o *markdown.Options) {
 							markdown.View(s.UserMarkdown.Text(key, body), o).Key("mob-cap-boot-md-" + key)
 						})
 					})
