@@ -31,6 +31,9 @@ const (
 	AnswerSent AnswerState = "sent"
 	// AnswerDelivered is an answer that the agent has.
 	AnswerDelivered AnswerState = "delivered"
+	// AnswerLost is a card that closed because the daemon ended while its turn
+	// waited. The user may not have seen that, so it still takes an answer.
+	AnswerLost AnswerState = "lost"
 )
 
 const requestColumns = `id, thread_id, run_id, tool_call_id, kind, status, title, description,
@@ -60,6 +63,16 @@ func (s *Store) RequestAnswerState(ctx context.Context, id string) (AnswerState,
 		return "", ErrNotFound
 	}
 	return AnswerState(asString(rows.Values[0][0])), nil
+}
+
+// TakesLateAnswer reports whether a closed card is AnswerLost and its thread
+// has not gone on since, other than with answers to cards of the same run.
+func (s *Store) TakesLateAnswer(ctx context.Context, id string) (bool, error) {
+	rows, err := s.readQuery(ctx, `SELECT 1 FROM runtime_requests card WHERE id = ? AND answer_state = 'lost' AND NOT EXISTS (
+		SELECT 1 FROM runs WHERE thread_id = card.thread_id
+			AND ordinal > (SELECT ordinal FROM runs WHERE id = card.run_id)
+			AND id NOT IN (SELECT m.run_id FROM messages m JOIN runtime_requests r ON m.id = 'ans_' || r.id WHERE r.run_id = card.run_id))`, id)
+	return len(rows.Values) > 0, err
 }
 
 // MoveRequestAnswer changes the state of a card's answer, if it is still from.

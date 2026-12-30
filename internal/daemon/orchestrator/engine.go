@@ -800,7 +800,11 @@ func (e *Engine) RecoverOnBoot(ctx context.Context) (RecoveryReport, error) {
 				clarifyThreads[r.ThreadID] = true
 				continue
 			}
-			_ = e.store.DismissRuntimeRequest(ctx, r.ID)
+			state := store.AnswerLost
+			if r.ToolName == protocol.ToolCrossThreadSend {
+				state = store.AnswerNone
+			}
+			_ = e.store.DismissRuntimeRequestAs(ctx, r.ID, state)
 		}
 		for tid := range clarifyThreads {
 			_ = e.store.UpdateThreadRuntimeState(ctx, tid, protocol.ThreadStatusWaiting, "", true)
@@ -2021,8 +2025,14 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 	if p.ThreadID != "" && p.ThreadID != existing.ThreadID {
 		return protocol.RuntimeRequest{}, false, fmt.Errorf("%w: request %s is not of thread %s", store.ErrNotFound, p.ID, p.ThreadID)
 	}
+	late := false
 	if existing.Status != protocol.RequestStatusPending {
-		return existing, false, nil
+		if rec, err := e.receiptOf(ctx, commandID, existing.ThreadID, "request.resolve"); err != nil || rec != nil {
+			return existing, rec != nil, err // This very answer, sent again.
+		}
+		if late, err = e.store.TakesLateAnswer(ctx, existing.ID); err != nil || !late {
+			return existing, false, err
+		}
 	}
 	if err := checkRequiredEnv(existing, p.Resolution); err != nil {
 		return protocol.RuntimeRequest{}, false, err
@@ -2135,6 +2145,9 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 	answerState, err := e.answerStateFor(ctx, thread, existing)
 	if err != nil {
 		return protocol.RuntimeRequest{}, false, err
+	}
+	if late {
+		answerState = store.AnswerOwed // The turn that asked is gone.
 	}
 	now := e.nowFn()
 	resJSON, _ := json.Marshal(resCopy)
@@ -5273,7 +5286,7 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, ended *turnR
 	for _, rq := range openReqs {
 		current, err := e.store.GetRuntimeRequest(ctx, rq.ID)
 		if err == nil && current.Status == protocol.RequestStatusPending {
-			_ = e.store.DismissRuntimeRequest(ctx, rq.ID)
+			_ = e.closeUnanswered(ctx, rq.ID)
 			current.Status = protocol.RequestStatusDismissed
 			current.ResolvedAt = &now
 			e.hub.PublishDelta(protocol.DeltaEvent{

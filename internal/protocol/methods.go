@@ -1085,6 +1085,8 @@ type RequestResolveResult struct {
 	// AlreadyAnswered is set when the request was closed before this answer came,
 	// which then does nothing.
 	AlreadyAnswered bool `json:"alreadyAnswered,omitempty"`
+	// Answered is set when this answer counts. An older novad sets neither.
+	Answered bool `json:"answered,omitempty"`
 }
 
 // --- folder.* ---
