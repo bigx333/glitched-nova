@@ -644,7 +644,8 @@ func TestListOnItsWayDoesNotBringAMachineBack(t *testing.T) {
 			hub := newScriptedHub(t, func(method string, n int) (any, *protocol.RPCError) {
 				hosts := protocol.HostListResult{Hosts: []protocol.Host{{ID: "local"}, {ID: "new"}}}
 				sandboxes := protocol.SandboxListResult{Sandboxes: []protocol.SandboxInstance{{ID: "new", HostID: "new"}}}
-				if n == 1 {
+				// A change of the hosts asks for the sandboxes only when it asks again.
+				if n == 1 && (method == protocol.MethodHostList || name != "hosts changed") {
 					hosts.Hosts[1].ID = "h"
 					sandboxes.Sandboxes[0] = protocol.SandboxInstance{ID: "sb", HostID: "h"}
 				}
