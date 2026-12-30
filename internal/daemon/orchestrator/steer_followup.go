@@ -37,9 +37,11 @@ type followUpTurn struct {
 	// may answer them inside the follow-up or as turns of their own.
 	extraSteers []string
 	// finish publishes the run's end (RunEnd, run-end hooks and, with drain,
-	// the queue drain) if the follow-up never comes. Nil when the run had
-	// already finished before the steer was written.
-	finish func(drain bool)
+	// the queue drain) if the follow-up never comes. If it came and ended
+	// without output, outcome and errMsg are its own: after an "error" the run
+	// has failed. Nil when the run had already finished before the steer was
+	// written.
+	finish func(outcome, errMsg string, drain bool)
 	// wait is the run held for background work that this turn goes on with.
 	wait  *waitingRun
 	timer *time.Timer
@@ -125,7 +127,7 @@ func (e *Engine) disarmSteer(as *activeSession, steerID string) <-chan struct{} 
 	}
 	fu.dequeued = dequeued
 	as.mu.Unlock()
-	fu.finish(true)
+	fu.finish("settled", "", true)
 	return dequeued
 }
 
@@ -193,7 +195,7 @@ func (e *Engine) armProviderTurnLocked(as *activeSession, now time.Time) {
 		takeFollowUpLocked(as)
 		as.mu.Unlock()
 		if fu.finish != nil {
-			fu.finish(true)
+			fu.finish("settled", "", true)
 			return
 		}
 		e.drainAfterProviderTurn(as, fu.stopEpoch)
@@ -221,7 +223,7 @@ func (e *Engine) finishFollowUp(as *activeSession, drain bool) {
 	fu := takeFollowUpLocked(as)
 	as.mu.Unlock()
 	if fu != nil && fu.finish != nil {
-		fu.finish(drain)
+		fu.finish("settled", "", drain)
 	}
 }
 
@@ -246,7 +248,7 @@ func (e *Engine) expireFollowUp(as *activeSession, fu *followUpTurn) {
 	drain := !as.closed && !e.closed.Load()
 	as.mu.Unlock()
 	if fu.finish != nil {
-		fu.finish(drain)
+		fu.finish("settled", "", drain)
 	}
 }
 
@@ -589,7 +591,7 @@ func (e *Engine) finishFollowUpIfArmed(as *activeSession, fu *followUpTurn, drai
 	}
 	as.mu.Unlock()
 	if armed && fu.finish != nil {
-		fu.finish(drain)
+		fu.finish("settled", "", drain)
 	}
 }
 

@@ -97,10 +97,10 @@ while read -r line; do
 done
 `
 
-func cancelingAgent(t *testing.T, driverID, dir string) provider.ProviderAdapter {
+func cancelingAgent(t *testing.T, driverID, scenario, dir string) provider.ProviderAdapter {
 	if driverID == provider.ClaudeDriverID {
 		return provider.NewClaudeAdapter(provider.ClaudeConfig{BinaryPath: os.Args[0], ExtraArgs: []string{"-test.run=^TestFakeClaudeCLI$", "--"}, ProbeTimeout: 3 * time.Second,
-			Env: map[string]string{"NOVA_FAKE_CLAUDE": "1", "NOVA_FAKE_CLAUDE_SCENARIO": "canceling", "NOVA_FAKE_CLAUDE_DIR": dir, "CLAUDE_CONFIG_DIR": dir}})
+			Env: map[string]string{"NOVA_FAKE_CLAUDE": "1", "NOVA_FAKE_CLAUDE_SCENARIO": scenario, "NOVA_FAKE_CLAUDE_DIR": dir, "CLAUDE_CONFIG_DIR": dir}})
 	}
 	bin := filepath.Join(dir, "codex")
 	testscript.Write(t, bin, fakeCodexCanceling)
@@ -111,12 +111,12 @@ func cancelingAgent(t *testing.T, driverID, dir string) provider.ProviderAdapter
 // of it. Only the user's own stop keeps news from starting the thread (CAP-198).
 func TestProvidersCancelIsNoStopByTheUser(t *testing.T) {
 	for _, driverID := range []string{provider.ClaudeDriverID, "codex"} {
-		for _, end := range []string{"canceled by the provider", "stopped by the user", "torn down by the user"} {
+		for _, end := range []string{"canceled by the provider", "stopped by the user", "torn down by the user", "torn down as its run reopens"} {
 			t.Run(driverID+" "+end, func(t *testing.T) {
 				t.Parallel()
 				ctx, dir := t.Context(), t.TempDir()
 				w := newNewsWorld(t)
-				w.eng.registry.Register(cancelingAgent(t, driverID, dir))
+				w.eng.registry.Register(cancelingAgent(t, driverID, "canceling", dir))
 				create := func(title, parentID, driverID string) protocol.Thread {
 					th, err := w.st.CreateThread(ctx, protocol.ThreadCreateParams{Kind: protocol.ThreadKindSubagent, Title: title, CaptainID: w.captain.ID, ParentThreadID: parentID,
 						ProviderID: driverID, ModelID: driverID + "-model"})
@@ -167,8 +167,15 @@ func TestProvidersCancelIsNoStopByTheUser(t *testing.T) {
 					if err := os.WriteFile(filepath.Join(dir, "cancel"), nil, 0o600); err != nil {
 						t.Fatal(err)
 					}
-				} else if err := w.eng.StopThread(ctx, "", protocol.ThreadStopParams{ThreadID: starter.ID, Teardown: end == "torn down by the user"}); err != nil {
-					t.Fatal(err)
+				} else {
+					if end == "torn down as its run reopens" { // The session has the run before the store does.
+						if err := w.st.UpdateThreadRuntimeState(ctx, starter.ID, protocol.ThreadStatusIdle, "", false); err != nil {
+							t.Fatal(err)
+						}
+					}
+					if err := w.eng.StopThread(ctx, "", protocol.ThreadStopParams{ThreadID: starter.ID, Teardown: end != "stopped by the user"}); err != nil {
+						t.Fatal(err)
+					}
 				}
 				// As after any turn that didn't complete.
 				waitUntil(t, 10*time.Second, captainHas("mate-run"), "the Captain didn't get the news that waited")
@@ -193,5 +200,45 @@ func TestProvidersCancelIsNoStopByTheUser(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// The turn for a steer ends the run of the one before. If the provider cancels
+// it before any output, that run has failed, and the queue waits.
+func TestProviderCancelsTheTurnForASteer(t *testing.T) {
+	ctx, dir := t.Context(), t.TempDir()
+	w := newNewsWorld(t)
+	w.eng.registry.Register(cancelingAgent(t, provider.ClaudeDriverID, "interrupted", dir))
+	th, err := w.st.CreateThread(ctx, protocol.ThreadCreateParams{Kind: protocol.ThreadKindSubagent, Title: "Worker", CaptainID: w.captain.ID, ParentThreadID: w.captain.ID,
+		ProviderID: provider.ClaudeDriverID, ModelID: "claude-sonnet-4-6"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	send(t, w.eng, th.ID)
+	waitUntil(t, 10*time.Second, func() bool { return w.eng.hasLiveSession(th.ID) && w.eng.hasActiveRun(th.ID) }, "the run did not start")
+	if _, err := w.eng.SteerMessage(ctx, "", protocol.MessageSendParams{ThreadID: th.ID, Text: redispatchSteerText}); err != nil {
+		t.Fatal(err)
+	}
+	as := sessionFor(t, w.eng, th.ID)
+	waitUntil(t, 10*time.Second, func() bool {
+		as.mu.Lock()
+		defer as.mu.Unlock()
+		return as.followUp != nil && as.followUp.started
+	}, "the turn for the steer did not start")
+	if _, err := w.eng.SendMessage(ctx, "", protocol.MessageSendParams{ThreadID: th.ID, Text: "Next", Delivery: "queue"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "cancel"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, 10*time.Second, func() bool {
+		items, _ := w.st.ListTurnItems(context.Background(), w.captain.ID, "")
+		raw, _ := json.Marshal(items)
+		return strings.Contains(string(raw), "canceled the turn")
+	}, "the Captain never heard of the canceled turn")
+	runs, _ := w.st.ListRuns(ctx, th.ID)
+	queue, _ := w.st.ListQueuedMessages(ctx, th.ID)
+	if len(runs) != 1 || runs[0].Status != protocol.RunStatusFailed || len(queue) != 1 {
+		t.Errorf("%d queued, runs %+v", len(queue), runs)
 	}
 }

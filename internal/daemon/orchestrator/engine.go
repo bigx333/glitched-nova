@@ -407,6 +407,9 @@ type activeSession struct {
 	waiting   *waitingRun
 	stoppedAt time.Time
 	stoppedRunID string
+	// tornDown is set when a stop by the user ends the session with its process.
+	// Whatever run it has then was stopped, also one that began just now.
+	tornDown bool
 	// idleSince is when its last run ended, and toolsSince when its first
 	// tool began, see rest.go.
 	idleSince  time.Time
@@ -1876,6 +1879,11 @@ func (e *Engine) StopThread(ctx context.Context, commandID string, p protocol.Th
 	// Execute stop immediately as well so StopTurn is responsive even if an effect
 	// lane is waiting on a blocking TurnControl hook.
 	e.noteStoppedRun(p.ThreadID, target.ActiveRunID)
+	if as := e.session(p.ThreadID); as != nil && p.Teardown {
+		as.mu.Lock()
+		as.tornDown = true
+		as.mu.Unlock()
+	}
 	e.stopActiveSessionLocked(ctx, p.ThreadID, p.Teardown)
 	if target.Subagent != nil && target.ActiveRunID != "" && (p.Teardown || !e.hasActiveRun(target.ID)) {
 		// A cold start may have no session to emit an interrupted event.
@@ -3189,7 +3197,7 @@ func (e *Engine) dispatchTurnToSession(
 	as.mu.Unlock()
 	unlockThread()
 	if fu != nil && fu.finish != nil {
-		fu.finish(false)
+		fu.finish("settled", "", false)
 	}
 	if superseded {
 		e.settleTurn(ctx, as, "settled", "", nil, false)
@@ -3301,7 +3309,7 @@ func (e *Engine) dispatchTurnToSession(
 	as.mu.Unlock()
 	unlockThread()
 	if lateFU != nil && lateFU.finish != nil {
-		lateFU.finish(false)
+		lateFU.finish("settled", "", false)
 	}
 	e.carryWait(as)
 
@@ -4908,13 +4916,12 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 // like any other, and "aborted" if the user's stop ended their process too.
 func (e *Engine) whyTurnEnded(as *activeSession, outcome, errMsg string) (string, string) {
 	as.mu.Lock()
-	stopped := e.wasStopped(as.threadID, as.activeRunID)
-	ctrl := as.ctrl
+	tornDown, ctrl := as.tornDown, as.ctrl
 	as.mu.Unlock()
 	switch {
-	case outcome == "aborted" && stopped:
+	case outcome == "aborted" && tornDown:
 		return "interrupted", ""
-	case outcome == "interrupted" && !stopped && ctrl != nil && !ctrl.StopRequested():
+	case outcome == "interrupted" && ctrl != nil && !ctrl.StopRequested():
 		return "error", cmp.Or(errMsg, "The provider canceled the turn.")
 	}
 	return outcome, errMsg
@@ -4964,12 +4971,9 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, outcome, err
 		as.settling = true
 		defer e.endTurn(as.threadID)()
 		as.mu.Unlock()
-		if fu.wait != nil && outcome == "error" {
-			fu.finish = func(bool) { e.endWait(as, fu.wait, protocol.RunStatusFailed, errMsg, true) }
-		}
 		// An interrupted follow-up turn was stopped for input that starts a
 		// turn of its own: draining the queue would steer into that turn.
-		fu.finish(drain && outcome != "interrupted")
+		fu.finish(outcome, errMsg, drain && outcome != "interrupted")
 		as.mu.Lock()
 		as.settling = false
 		as.mu.Unlock()
@@ -5412,8 +5416,15 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, outcome, err
 		return
 	}
 	if fu != nil {
-		finish := func(drain bool) {
+		finish := func(outcome, said string, drain bool) {
 			ctx := context.Background()
+			if outcome == "error" { // The run was stored as completed.
+				now, runStatus, errMsg = e.nowFn(), protocol.RunStatusFailed, said
+				_ = e.store.UpdateRunStatus(ctx, runID, runStatus, "", errMsg, nil, &now)
+				runEndDelta.Timestamp, runEndDelta.RunEnd.Status, runEndDelta.RunEnd.Error = now, runStatus, errMsg
+				runEndRaw, _ = json.Marshal(runEndDelta)
+				defer e.EmitHint(ctx, threadHint.Table, threadHint.Op, threadHint.EntityID, threadHint.Scopes)
+			}
 			_, _ = e.commitAndPublish(ctx, store.CommitRequest{
 				ThreadID: as.threadID,
 				Events: []store.EventInput{
@@ -5448,7 +5459,7 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, outcome, err
 			// A taker (dispatch, stop, exit, or a rejected steer) took the
 			// follow-up before it could finish. Only a rejected steer asks for
 			// the queue drain.
-			finish(fu.drainOnFinish)
+			finish("settled", "", fu.drainOnFinish)
 		}
 		return
 	}

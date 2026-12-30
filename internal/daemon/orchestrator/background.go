@@ -157,13 +157,17 @@ func (e *Engine) followWaitLocked(as *activeSession, fu *followUpTurn) {
 // doesn't come, leaves w to wait for the work.
 func (e *Engine) waitBehind(as *activeSession, fu *followUpTurn, w *waitingRun) {
 	fu.wait = w
-	fu.finish = func(drain bool) { // It ended without output.
+	fu.finish = func(outcome, errMsg string, drain bool) { // It ended without output.
 		as.mu.Lock()
 		more := as.stoppedAt.After(w.since) || time.Now().Before(as.wakeBy) || e.workLeftLocked(as) > 0
 		if dequeued := fu.dequeued; dequeued != nil {
 			w.dequeued = func() { close(dequeued) }
 		}
 		as.mu.Unlock()
+		if outcome == "error" {
+			e.endWait(as, w, protocol.RunStatusFailed, errMsg, drain)
+			return
+		}
 		if drain && more {
 			e.holdRun(as, w)
 			return
