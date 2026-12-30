@@ -28,7 +28,7 @@ func TestGitHubSyncStartsAndStops(t *testing.T) {
 	start := time.Date(2026, 12, 30, 10, 0, 0, 0, time.UTC)
 	want := GitHubSync{
 		ProjectID: a, Enabled: true, RepoID: 7, RepoName: "o/r", AgreedPrivate: true, Account: "me", Existing: true, StartedAt: start,
-		Progress: GitHubProgress{Issues: GitHubCursor{Since: start, Page: 2, ETag: `"x"`}, Problem: "no", RetryAt: start},
+		Progress: GitHubProgress{Issues: GitHubCursor{Since: start, Next: "/n", Began: start, ETag: `"x"`}, Problem: "no", RetryAt: start},
 	}
 	if err := s.StartGitHubSync(ctx, want); err != nil {
 		t.Fatal(err)
@@ -45,7 +45,7 @@ func TestGitHubSyncStartsAndStops(t *testing.T) {
 	// A run that began before the user turned it off can't change it any more.
 	late := want
 	late.RepoName, late.Progress.Problem = "o/renamed", ""
-	if err := s.StopGitHubSync(ctx, a, ""); err != nil {
+	if err := s.StopGitHubSync(ctx, a); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.SaveGitHubProgress(ctx, late); err != nil {
@@ -75,7 +75,8 @@ func TestGitHubSyncStartsAndStops(t *testing.T) {
 	}
 	other.RepoName = "o/old"
 	_ = s.SaveGitHubProgress(ctx, other)
-	if got, _ := s.GitHubSync(ctx, b); got.RepoName != "o/renamed" || !got.StartedAt.Equal(again.StartedAt) {
+	_ = s.EndGitHubSync(ctx, other, "why")
+	if got, _ := s.GitHubSync(ctx, b); !got.Enabled || got.RepoName != "o/renamed" || !got.StartedAt.Equal(again.StartedAt) {
 		t.Fatalf("a run from before the new start changed it: %+v", got)
 	}
 }
@@ -100,12 +101,16 @@ func TestGitHubLinksOutliveTheirIssue(t *testing.T) {
 		t.Fatal(err)
 	}
 	link.Number, link.URL, link.Problem = 3, "u", "p"
-	link.Agreed = GitHubAgreed{Here: GitHubText{"t", "@a"}, There: GitHubText{"t", "a"}, State: "open", Labels: []string{"bug"}}
+	link.Agreed = GitHubAgreed{Title: "t", Body: "@a", State: "open", Labels: []string{"bug"}}
 	if err := s.SaveGitHubIssueLink(ctx, link); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.SaveGitHubIssueLink(ctx, GitHubIssueLink{IssueID: ids[1], RepoID: 7, Number: 3}); !errors.Is(err, ErrAlreadyExists) {
 		t.Fatalf("a second issue with the same number: %v", err)
+	}
+	// The project had another repository for a while.
+	if err := s.SaveGitHubIssueLink(ctx, GitHubIssueLink{IssueID: ids[0], RepoID: 8, Number: 1}); err != nil {
+		t.Fatal(err)
 	}
 	c, err := s.AddIssueComment(ctx, protocol.IssueAddCommentParams{IssueID: ids[0], Body: "c"})
 	if err != nil {
@@ -125,7 +130,7 @@ func TestGitHubLinksOutliveTheirIssue(t *testing.T) {
 	if err != nil || len(links) != 2 || !reflect.DeepEqual(links[1], link) {
 		t.Fatalf("links: %+v, %v\nwant %+v", links, err, link)
 	}
-	comments, err := s.GitHubCommentLinks(ctx, ids[0])
+	comments, err := s.GitHubCommentLinks(ctx, 7, ids[0])
 	if err != nil || len(comments) != 1 || comments[0] != comment {
 		t.Fatalf("comment links: %+v, %v", comments, err)
 	}
@@ -150,6 +155,9 @@ func TestGitHubSyncEndsWithItsProject(t *testing.T) {
 		}
 		if hard {
 			continue
+		}
+		if err := s.StartGitHubSync(ctx, GitHubSync{ProjectID: p, RepoID: 9, StartedAt: time.Now()}); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("an archived project started to sync: %v", err)
 		}
 		if _, err := s.RestoreProject(ctx, p); err != nil {
 			t.Fatal(err)

@@ -1283,7 +1283,7 @@ var schemaMigrations = []Migration{
 			// from GitHub otherwise. number and github_id are 0 until GitHub has
 			// answered; marker finds what was made without an answer.
 			`CREATE TABLE github_issue_links (
-				issue_id TEXT PRIMARY KEY,
+				issue_id TEXT NOT NULL,
 				repo_id INTEGER NOT NULL,
 				number INTEGER NOT NULL DEFAULT 0,
 				url TEXT NOT NULL DEFAULT '',
@@ -1292,11 +1292,12 @@ var schemaMigrations = []Migration{
 				tried_at INTEGER NOT NULL DEFAULT 0,
 				agreed_json TEXT NOT NULL DEFAULT '{}',
 				gone INTEGER NOT NULL DEFAULT 0,
-				problem TEXT NOT NULL DEFAULT ''
+				problem TEXT NOT NULL DEFAULT '',
+				PRIMARY KEY (issue_id, repo_id)
 			)`,
 			`CREATE UNIQUE INDEX idx_github_issue_links_number ON github_issue_links(repo_id, number) WHERE number > 0`,
 			`CREATE TABLE github_comment_links (
-				comment_id TEXT PRIMARY KEY,
+				comment_id TEXT NOT NULL,
 				issue_id TEXT NOT NULL,
 				repo_id INTEGER NOT NULL,
 				github_id INTEGER NOT NULL DEFAULT 0,
@@ -1305,7 +1306,8 @@ var schemaMigrations = []Migration{
 				tried_at INTEGER NOT NULL DEFAULT 0,
 				agreed_body TEXT NOT NULL DEFAULT '',
 				only_here INTEGER NOT NULL DEFAULT 0,
-				problem TEXT NOT NULL DEFAULT ''
+				problem TEXT NOT NULL DEFAULT '',
+				PRIMARY KEY (comment_id, repo_id)
 			)`,
 			`CREATE UNIQUE INDEX idx_github_comment_links_github ON github_comment_links(repo_id, github_id) WHERE github_id > 0`,
 			`CREATE INDEX idx_github_comment_links_issue ON github_comment_links(issue_id)`,

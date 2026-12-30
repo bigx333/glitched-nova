@@ -35,31 +35,25 @@ type GitHubProgress struct {
 	RetryAt  time.Time    `json:"retryAt,omitzero"`
 }
 
-// GitHubCursor is a place in a list that GitHub sorts by the time of the last
-// change.
+// GitHubCursor is a place in the list of what changed on GitHub.
 type GitHubCursor struct {
 	Since time.Time `json:"since,omitzero"`
-	Page  int       `json:"page,omitempty"` // 0 is the first
-	ETag  string    `json:"etag,omitempty"` // of the first page
+	ETag  string    `json:"etag,omitempty"` // of an empty list
+	// Next is the next page of a list that Began to be read then.
+	Next  string    `json:"next,omitempty"`
+	Began time.Time `json:"began,omitzero"`
 }
 
-// GitHubText is the title and text of an issue on one side.
-type GitHubText struct {
-	Title string `json:"title"`
-	Body  string `json:"body"`
-}
-
-// GitHubAgreed is what both sides had when they were last the same. A side that
-// differs from it has changed since. The texts of the two sides can differ, as
-// mentions are disarmed on the way out.
+// GitHubAgreed is what both sides had when they were last the same, as the app
+// shows it. A side that differs from it has changed since.
 type GitHubAgreed struct {
-	Here   GitHubText `json:"here"`
-	There  GitHubText `json:"there"`
-	State  string     `json:"state"`
-	Labels []string   `json:"labels"`
+	Title  string   `json:"title"`
+	Body   string   `json:"body"`
+	State  string   `json:"state"` // open, completed or not_planned
+	Labels []string `json:"labels,omitempty"`
 }
 
-// GitHubIssueLink ties an issue to the one on GitHub.
+// GitHubIssueLink ties an issue to the one in a repository on GitHub.
 type GitHubIssueLink struct {
 	IssueID string
 	RepoID  int64
@@ -127,14 +121,22 @@ func (s *Store) EnabledGitHubSyncs(ctx context.Context) ([]GitHubSync, error) {
 }
 
 // StartGitHubSync turns the sync of a project on, as the user agreed to it now.
-// It is ErrConflict if another project syncs with the same repository.
+// It is ErrConflict if another project syncs with the same repository, and
+// ErrNotFound if this one was archived.
 func (s *Store) StartGitHubSync(ctx context.Context, g GitHubSync) error {
 	progress, err := json.Marshal(g.Progress)
 	if err != nil {
 		return err
 	}
 	return s.WithWriteLock(ctx, func(w *sqlite.DB) error {
-		rows, err := w.Query(ctx, `SELECT 1 FROM github_issue_sync WHERE repo_id = ? AND enabled = 1 AND project_id <> ?`, g.RepoID, g.ProjectID)
+		rows, err := w.Query(ctx, `SELECT 1 FROM projects WHERE id = ? AND archived_at IS NULL`, g.ProjectID)
+		if err != nil {
+			return err
+		}
+		if len(rows.Values) == 0 {
+			return ErrNotFound
+		}
+		rows, err = w.Query(ctx, `SELECT 1 FROM github_issue_sync WHERE repo_id = ? AND enabled = 1 AND project_id <> ?`, g.RepoID, g.ProjectID)
 		if err != nil {
 			return err
 		}
@@ -151,10 +153,20 @@ func (s *Store) StartGitHubSync(ctx context.Context, g GitHubSync) error {
 	})
 }
 
-// StopGitHubSync turns the sync of a project off. why is for the user, and empty
-// if they did it. Links stay, so that turning it on again makes no duplicates.
-func (s *Store) StopGitHubSync(ctx context.Context, projectID, why string) error {
-	_, err := s.WriteTx(ctx, []sqlite.Statement{stopGitHubSync(projectID, why)})
+// StopGitHubSync turns the sync of a project off, as the user asked. Links stay,
+// so that turning it on again makes no duplicates.
+func (s *Store) StopGitHubSync(ctx context.Context, projectID string) error {
+	_, err := s.WriteTx(ctx, []sqlite.Statement{stopGitHubSync(projectID, "")})
+	return err
+}
+
+// EndGitHubSync turns g off by itself and tells the user why. It does nothing if
+// they have turned the sync off or started it anew.
+func (s *Store) EndGitHubSync(ctx context.Context, g GitHubSync, why string) error {
+	stmt := stopGitHubSync(g.ProjectID, why)
+	stmt.SQL += ` AND started_at = ?`
+	stmt.Args = append(stmt.Args, timeToInt64(g.StartedAt))
+	_, err := s.WriteTx(ctx, []sqlite.Statement{stmt})
 	return err
 }
 
@@ -214,7 +226,7 @@ func saveGitHubIssueLink(l GitHubIssueLink) (sqlite.Statement, error) {
 	agreed, err := json.Marshal(l.Agreed)
 	return sqlite.Statement{
 		SQL: `INSERT INTO github_issue_links (` + githubIssueLinkCols + `) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-			ON CONFLICT(issue_id) DO UPDATE SET repo_id = excluded.repo_id, number = excluded.number, url = excluded.url, author = excluded.author,
+			ON CONFLICT(issue_id, repo_id) DO UPDATE SET number = excluded.number, url = excluded.url, author = excluded.author,
 				marker = excluded.marker, tried_at = excluded.tried_at, agreed_json = excluded.agreed_json, gone = excluded.gone, problem = excluded.problem`,
 		Args: []any{l.IssueID, l.RepoID, l.Number, l.URL, l.Author, l.Marker, timeToInt64(l.TriedAt), string(agreed), boolToInt(l.Gone), l.Problem},
 	}, err
@@ -233,10 +245,10 @@ func (s *Store) SaveGitHubIssueLink(ctx context.Context, l GitHubIssueLink) erro
 
 const githubCommentLinkCols = `comment_id, issue_id, repo_id, github_id, url, marker, tried_at, agreed_body, only_here, problem`
 
-// GitHubCommentLinks returns the links of an issue's comments, also those of
-// comments that were deleted here.
-func (s *Store) GitHubCommentLinks(ctx context.Context, issueID string) ([]GitHubCommentLink, error) {
-	rows, err := s.readQuery(ctx, `SELECT `+githubCommentLinkCols+` FROM github_comment_links WHERE issue_id = ? ORDER BY github_id, comment_id`, issueID)
+// GitHubCommentLinks returns the links of an issue's comments to those in a
+// repository.
+func (s *Store) GitHubCommentLinks(ctx context.Context, repoID int64, issueID string) ([]GitHubCommentLink, error) {
+	rows, err := s.readQuery(ctx, `SELECT `+githubCommentLinkCols+` FROM github_comment_links WHERE issue_id = ? AND repo_id = ? ORDER BY github_id, comment_id`, issueID, repoID)
 	if err != nil {
 		return nil, err
 	}
@@ -256,7 +268,7 @@ func saveGitHubCommentLink(l GitHubCommentLink) (sqlite.Statement, error) {
 	}
 	return sqlite.Statement{
 		SQL: `INSERT INTO github_comment_links (` + githubCommentLinkCols + `) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-			ON CONFLICT(comment_id) DO UPDATE SET issue_id = excluded.issue_id, repo_id = excluded.repo_id, github_id = excluded.github_id, url = excluded.url,
+			ON CONFLICT(comment_id, repo_id) DO UPDATE SET github_id = excluded.github_id, url = excluded.url,
 				marker = excluded.marker, tried_at = excluded.tried_at, agreed_body = excluded.agreed_body, only_here = excluded.only_here, problem = excluded.problem`,
 		Args: []any{l.CommentID, l.IssueID, l.RepoID, l.GitHubID, l.URL, l.Marker, timeToInt64(l.TriedAt), l.Agreed, boolToInt(l.OnlyHere), l.Problem},
 	}, nil
