@@ -2199,10 +2199,16 @@ func (c *wsConn) runUnary(reqCtx context.Context, req protocol.Request) {
 	reqCtx, looked := c.server.withRequestVia(reqCtx, req)
 	var res any
 	var err error
+	done := false
 	if c.scope != protocol.ScopeFull {
 		req, err = c.server.holdAgentRPC(reqCtx, req)
+		if errors.As(err, new(heldElsewhere)) {
+			if r, ok, herr := c.server.viaHub(reqCtx, req); ok {
+				res, err, done = r, herr, true
+			}
+		}
 	}
-	if err == nil {
+	if err == nil && !done {
 		res, err = c.server.dispatchRPC(reqCtx, req)
 	}
 	looked()

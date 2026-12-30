@@ -312,6 +312,14 @@ func TestSubagentPeerDeactivationAndColdCacheOwnerFailClosed(t *testing.T) {
 		t.Fatalf("unchanged terminal peer poll did not release deferred ancestor: %+v %v", st, err)
 	}
 
+	// Only its machine says what a nested subagent may do, so the hub takes it to be everything.
+	nested, err := p1Client.SubagentDraft(ctx, protocol.SubagentDraftParams{ParentThreadID: remoteDraft.Thread.ID, Title: "Nested", Prompt: "local", ProviderID: provider.MockDriverID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = newAgentClient(t, hub, root.ID).SubagentStart(ctx, protocol.SubagentStartParams{ParentThreadID: localChild.Thread.ID, Ref: nested.Thread.ID, Placement: protocol.SubagentPlacementShared})
+	wantRefusal(t, "a subagent below one elsewhere", err, protocol.ErrCodeForbidden, "may do more than you")
+
 	// S20: create nested subagent 1.1.1 on peer1 and 1.1.2 on peer2 directly on peer1 so hub's cache is cold.
 	nestedLocal, err := p1Client.SubagentDraft(ctx, protocol.SubagentDraftParams{ParentThreadID: remoteDraft.Thread.ID, Title: "NestedLocal", Prompt: "local", ProviderID: provider.MockDriverID})
 	if err != nil {
