@@ -47,7 +47,7 @@ type tokenBox struct {
 }
 
 func newTokenBox(t *testing.T) *tokenBox {
-	b := &tokenBox{mockSandboxAdapter: newMockSandboxAdapter(protocol.SandboxProviderBoat, nil), t: t, dir: t.TempDir()}
+	b := &tokenBox{mockSandboxAdapter: newMockSandboxAdapter(t, protocol.SandboxProviderBoat, nil), t: t, dir: t.TempDir()}
 	b.proxy = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b.mu.Lock()
 		novad := b.novad
@@ -58,6 +58,10 @@ func newTokenBox(t *testing.T) *tokenBox {
 				return
 			}
 			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		if r.URL.Path == "/api/ws-ticket" && r.Header.Get("Authorization") == "" {
+			http.Error(w, "Sign in to the provider", http.StatusUnauthorized)
 			return
 		}
 		target, _ := url.Parse(novad.URL())
@@ -430,8 +434,8 @@ func (h *tokenHub) resumeOutside() {
 // novad answers its health check, but it has neither token of the hub.
 func TestStartAndWakeHealALockedOutHub(t *testing.T) {
 	for _, way := range []string{"start", "wake"} {
-		for _, saved := range []savedToken{{Token: "made-up-old"}, {Token: "made-up-old", Next: "made-up-next"}, {Token: "made-up-kept", Renewed: true}} {
-			t.Run(fmt.Sprintf("%s, pending %v, renewed %v", way, saved.Next != "", saved.Renewed), func(t *testing.T) {
+		for _, saved := range []savedToken{{Token: "made-up-old"}, {Next: "made-up-next"}, {Token: "made-up-old", Next: "made-up-next"}, {Token: "made-up-kept", Renewed: true}} {
+			t.Run(fmt.Sprintf("%s, saved %v, pending %v, renewed %v", way, saved.Token != "", saved.Next != "", saved.Renewed), func(t *testing.T) {
 				h := newTokenHub(t)
 				h.save(saved)
 				var err error

@@ -1500,6 +1500,9 @@ func (s *Server) lockedOut(ctx context.Context, hostID string) bool {
 	ep := sandbox.EndpointInfo{HTTPURL: httpURL, Headers: headers, TokenHeader: tokenHeader}
 	// The saved one first: a late start can replace it with next, but not back.
 	for _, token := range []string{saved, next} {
+		if token == "" {
+			continue // Asking without a login says nothing about the other token.
+		}
 		if accepted, err := sandbox.AcceptsToken(ctx, ep, token); err != nil || accepted {
 			return false
 		}
