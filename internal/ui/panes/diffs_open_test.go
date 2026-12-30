@@ -286,6 +286,21 @@ func TestDiffFromTheChatWaitsForTheAnswer(t *testing.T) {
 		}
 		waitUntil(t, tt, "the file after all", func() bool { return tt.HasText("web/a.txt") })
 	}
+
+	// A sleeping machine is asked once it is awake.
+	n := len(bk.snapshotDiffs())
+	st.Threads[0].HostID = "box"
+	st.Hosts = []protocol.Host{{ID: "box", Status: protocol.HostStatusStopped,
+		Sandbox: &protocol.HostSandboxMeta{ProviderID: protocol.SandboxProviderBoat, SandboxState: "stopped"}}}
+	st.Touch(state.DomainData)
+	open()
+	if !tt.HasText("Sleeping") || tt.HasText("New text") || len(bk.snapshotDiffs()) != n {
+		t.Fatalf("on a sleeping machine: %q", tt.Texts())
+	}
+	st.Hosts[0].Status, st.Hosts[0].Sandbox.SandboxState = protocol.HostStatusOnline, "running"
+	st.Touch(state.DomainData)
+	st.Notify()
+	waitUntil(t, tt, "the file on the woken machine", func() bool { return tt.HasText("web/a.txt") && tt.HasText("New text") })
 }
 
 // The file that the chat opened stays the one asked for, also when it was the
@@ -343,7 +358,7 @@ func TestDiffFromTheChatOfTheLastChange(t *testing.T) {
 	if err := tt.Click("PR Preview"); err != nil {
 		t.Fatal(err)
 	}
-	waitUntil(t, tt, "the other scope", func() bool { return tt.HasText("No changes") })
+	waitUntil(t, tt, "the other scope", func() bool { return tt.HasText("Working tree is clean for the selected scope.") })
 }
 
 func advance(tt *ui.Tester) {

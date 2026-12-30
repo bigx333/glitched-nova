@@ -890,21 +890,19 @@ func renderAskedDiff(m *Manager, st *state.AppState, ds *diffsPaneState, ask dif
 	case ask.answered:
 		theme.EmptyState("doc.text", "No changes to show", "This file isn’t among this thread’s changes.", nil)
 	default:
-		ui.DynamicOn(func() string {
+		type wait struct {
+			loading bool
+			machine state.BoatStatus
+		}
+		ui.DynamicOn(func() wait {
 			_ = st.Track(state.DomainThreads, state.DomainData)
+			return wait{ds.Loading.Get(), st.ThreadBoatStatus(threadID)}
+		}, func(w wait) {
 			switch {
-			case ds.Loading.Get():
-				return "loading"
-			case st.ThreadBoatStatus(threadID).DeferReads:
-				return "asleep"
-			}
-			return "failed"
-		}, func(mode string) {
-			switch mode {
-			case "loading":
+			case w.loading:
 				renderDiffsLoading()
-			case "asleep":
-				theme.EmptyState("doc.text", "Not loaded yet", "The diff loads once the thread’s machine is awake.", nil)
+			case w.machine.DeferReads: // It is loaded once the machine is there.
+				theme.EmptyState("doc.text", w.machine.Label, w.machine.Detail, nil)
 			default:
 				theme.EmptyState("doc.text", "Couldn’t load the diff", ask.name, func() {
 					paneButton("diff-asked-ref-"+key, theme.ButtonSecondary, "arrow.clockwise", "Refresh", false).OnClick(func() {

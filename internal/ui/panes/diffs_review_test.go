@@ -40,8 +40,8 @@ type diffReviewMockBackend struct {
 	diffFiles []protocol.DiffFile
 
 	diffTop, diffFolder string
-	diffGate chan struct{} // holds an answer back until it is closed
-	diffErr error
+	diffGate            chan struct{} // holds an answer back until it is closed
+	diffErr             error
 }
 
 func (b *diffReviewMockBackend) SendMessage(_ context.Context, params protocol.MessageSendParams) (protocol.MessageSendResult, error) {
