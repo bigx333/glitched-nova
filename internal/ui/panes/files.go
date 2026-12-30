@@ -479,9 +479,15 @@ func (m *Manager) renderFiles(st *state.AppState, threadID string, tab state.Pan
 						}
 						fs.newFilePath.Set("")
 						fs.showNewFile.Set(false)
+						failed := func(why string) {
+							if fs.newFilePath.Peek() == "" {
+								fs.newFilePath.Set(rel) // to try again
+								fs.showNewFile.Set(true)
+							}
+							st.PushToast(state.ToastError, "Create file failed", why)
+						}
 						rootPath := workspaceRootForThread(st, threadID)
 						hostID := resolveThreadHostID(st, threadID)
-						isRemote := st != nil && (st.IsRemoteHost(hostID) || st.IsRemoteHub())
 						if st.Backend != nil && rootPath != "" {
 							create := CreateFile(st, threadID, hostID, rootPath, "", rel)
 							epoch := st.HubEpoch()
@@ -498,8 +504,8 @@ func (m *Manager) renderFiles(st *state.AppState, threadID string, tab state.Pan
 									if exists && err == nil {
 										st.PushToast(state.ToastInfo, "This file is there already", rel)
 									}
-									if err != nil && (isRemote || !errors.Is(err, state.ErrBackendUnavailable)) {
-										st.PushToast(state.ToastError, "Create file failed", fileErrText(err))
+									if err != nil {
+										failed(fileErrText(err))
 										return
 									}
 									fs.entries[rel] = protocol.FileEntry{Name: filepath.Base(rel), Path: rel}
@@ -511,16 +517,10 @@ func (m *Manager) renderFiles(st *state.AppState, threadID string, tab state.Pan
 									m.openFileTab(st, threadID, leafID, rel, 0)
 								})
 							}()
-						} else if !isRemote {
-							fs.entries[rel] = protocol.FileEntry{Name: filepath.Base(rel), Path: rel}
-							all := make([]protocol.FileEntry, 0, len(fs.entries))
-							for _, e := range fs.entries {
-								all = append(all, e)
-							}
-							fs.rebuildTree(all)
-							m.openFileTab(st, threadID, leafID, rel, 0)
+						} else if st.Backend != nil {
+							failed("This thread has no folder.")
 						} else {
-							st.PushToast(state.ToastError, "Create file failed", "Remote workspace backend unavailable.")
+							failed(fileErrText(state.ErrBackendUnavailable))
 						}
 					}
 					inp := theme.Field(fs.newFilePath, theme.FieldSpec{Size: theme.SizeCompact, Mono: true}).

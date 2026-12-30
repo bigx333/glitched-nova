@@ -234,6 +234,10 @@ func renderPullFacts(st *state.AppState, s *Shell, pr *protocol.PullRequest) {
 				s.openThread(st, id)
 			})
 		}
+		if link := pr.URL; state.IsWebLink(link) && !strings.HasPrefix(strings.ToLower(strings.TrimSpace(link)), "mailto:") {
+			c := ui.Current()
+			GroupRow("pull-github", GroupRowSpec{Title: "Open on GitHub", Chevron: true}).OnClick(func() { c.OpenURL(link) })
+		}
 	})
 }
 

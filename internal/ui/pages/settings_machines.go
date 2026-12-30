@@ -251,8 +251,8 @@ func (p *Pages) renderHubSettingsCard(st *state.AppState, q func() string, pal *
 	})
 
 	ui.Show(isRemote, func() {
-		theme.Small.Apply(ui.Text("Threads created on this host run directly on your connected VPS hub.")).
-			Style(style.TextColor(func() style.Color { return pal.Get().TextSecondary }), style.Padding(0, 0, theme.Space4, 0))
+		theme.Small.Apply(ui.Text("The machine that the hub runs on. Threads can run on it directly.")).
+			Style(style.TextColor(func() style.Color { return pal.Get().TextSecondary }), style.Padding(0, theme.Space4, theme.Space4, theme.Space4))
 	})
 
 	sandboxSleepPresets := []int{0, 5, 15, 30, 60}

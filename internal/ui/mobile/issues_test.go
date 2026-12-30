@@ -525,6 +525,26 @@ func TestPhoneIssueStartsThread(t *testing.T) {
 	}
 }
 
+// The new thread is for the issue's project, on a machine that has it.
+func TestPhoneIssueStartsThreadInItsProject(t *testing.T) {
+	_, st, sh, tt := issuePhone(t)
+	st.Hosts = append(st.Hosts, protocol.Host{ID: "box", Name: "workshop", Kind: protocol.HostKindMachine})
+	st.Projects = []protocol.Project{{ID: "p2", Name: "Site", RootPath: "/site"}, {ID: "p1", Name: "Nova", RootPath: "/nova"}}
+	for _, host := range []string{"", "box"} {
+		st.Projects[1].HostID = host
+		sh.DraftHostID, sh.DraftProjectID = "", "p2"
+		sh.issues.open.Set("i1")
+		sh.touch()
+		advanceFrames(tt, 100*time.Millisecond)
+		tapByLabel(t, tt, "Start thread")
+		if got := sh.newThreadParams(st); got.HostID != host || got.ProjectID != "p1" {
+			t.Errorf("starts on %q in project %q, want %q and p1", got.HostID, got.ProjectID, host)
+		}
+		sh.goBack(st)
+		advanceFrames(tt, 100*time.Millisecond)
+	}
+}
+
 func TestPhoneIssuesSelected(t *testing.T) {
 	hub, st, sh, tt := issuePhone(t)
 	p := sh.issues.picking
