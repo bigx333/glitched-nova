@@ -695,6 +695,7 @@ func TestWakesThatFailWhileTheMachineConnects(t *testing.T) {
 func TestStoreFailsBeforeTheSend(t *testing.T) {
 	t.Parallel()
 	h := newSleepyHub(t, protocol.SandboxProviderBoat)
+	h.hub.SetWaitingPauses() // The first wake is the last.
 	h.sleep()
 	sql := func(query string) {
 		t.Helper()
@@ -710,7 +711,10 @@ func TestStoreFailsBeforeTheSend(t *testing.T) {
 		host, err := h.cli.HostGet(t.Context(), protocol.HostGetParams{ID: h.hostID})
 		return err == nil && host.Status == protocol.HostStatusOnline
 	})
-	time.Sleep(500 * time.Millisecond)
+	for range 3 {
+		h.hub.MachineOnline(h.hostID)
+		time.Sleep(200 * time.Millisecond)
+	}
 	sql(`DROP TRIGGER no_send`)
 	time.Sleep(300 * time.Millisecond)
 	if q := h.waiting(); len(h.arrived()) != 0 || len(q) != 1 || q[0].Error != "" {

@@ -340,11 +340,11 @@ func (s *Server) takeWaiting(ctx context.Context, m *store.WaitingMessage) (bool
 	w := &s.waiting
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	w.wakes[m.HostID], w.news[m.HostID] = 0, make(chan struct{}, 1) // The connection itself is no news.
 	now, err := s.store.CountWaitingSend(ctx, m.Params.CommandID)
 	if err != nil {
 		return false, err
 	}
-	w.wakes[m.HostID], w.news[m.HostID] = 0, make(chan struct{}, 1) // The connection itself is no news.
 	if now == nil || now.Shown.Error != "" {
 		return false, nil
 	}
