@@ -532,9 +532,10 @@ func anyLeft(threads []protocol.Thread, leaving map[string]bool) bool {
 // previewWithThreads is what deleting threads says about the sandbox h that goes
 // with them.
 func (s *Server) previewWithThreads(ctx context.Context, h protocol.Host, leaving []string) protocol.SandboxDeletePreview {
-	p := s.copySandboxChats(ctx, h, leaving, s.isOfOtherLogin(ctx, h))
+	other := s.isOfOtherLogin(ctx, h)
+	p := s.copySandboxChats(ctx, h, leaving, other)
 	// The copy can take a while, and what is confirmed now is deleted right after.
-	if p.OnlyRemove = s.isOfOtherLogin(ctx, h); p.OnlyRemove {
+	if p.OnlyRemove = other || s.isOfOtherLogin(ctx, h); p.OnlyRemove {
 		_, p.MadeWith, _ = s.store.SandboxLogin(ctx, p.SandboxID)
 	}
 	return p
