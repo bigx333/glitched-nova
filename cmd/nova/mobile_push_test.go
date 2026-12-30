@@ -428,6 +428,8 @@ func TestPushAsksForNoPermission(t *testing.T) {
 // fakePushHub answers as a hub that keeps the phone's address.
 type fakePushHub struct {
 	project  string
+	apple    *protocol.PushApple
+	system   string // the phone's
 	away     bool
 	address  string
 	register int
@@ -444,7 +446,8 @@ func (h *fakePushHub) call(_ context.Context, method string, params, result any)
 		return nil
 	case protocol.MethodPushRegister:
 		h.register++
-		h.address = params.(protocol.PushRegisterParams).Token
+		p := params.(protocol.PushRegisterParams)
+		h.address, h.system = p.Token, p.System
 		if h.during != nil {
 			h.during()
 		}
@@ -453,6 +456,7 @@ func (h *fakePushHub) call(_ context.Context, method string, params, result any)
 	if h.project != "" {
 		status.Firebase = &protocol.PushFirebase{ProjectID: h.project}
 	}
+	status.Apple = h.apple
 	if h.address != "" {
 		status.Phones = []protocol.PushPhone{{ID: "phone-1"}}
 	}
@@ -588,6 +592,109 @@ func TestEachHubGetsTheNewAddress(t *testing.T) {
 	p.step(t, func(w *pushWant) { w.visit++ })
 	if a.address != "two" || b.register != was {
 		t.Errorf("once it is back, the hub has %q; the other was told %d times more", a.address, b.register-was)
+	}
+}
+
+// An iPhone has the same address for each hub that can send through Apple.
+func TestAnIPhoneNeedsAppleKeys(t *testing.T) {
+	address := "one"
+	a, b := &fakePushHub{apple: &protocol.PushApple{KeyID: "A"}}, &fakePushHub{apple: &protocol.PushApple{KeyID: "B"}, project: "p"}
+	google, broken := &fakePushHub{project: "p"}, &fakePushHub{apple: &protocol.PushApple{KeyID: "A", Problem: "broken"}}
+	p := newTestPush(map[string]*fakePushHub{"a": a, "b": b, "google": google, "broken": broken}, &address)
+	p.system = protocol.PushSystemIOS
+	p.problem = func(why string) {
+		if why != "" {
+			t.Errorf("the app says %q", why)
+		}
+	}
+	use := func(id string, hub *fakePushHub) {
+		p.step(t, func(w *pushWant) {
+			*w = pushWant{link: &pushLink{id, hub.call}, on: true, may: true, token: w.token, visit: w.visit + 1}
+		})
+	}
+	use("google", google)
+	use("broken", broken)
+	if p.address != "" || google.register+broken.register != 0 || p.sends("google") || p.sends("broken") {
+		t.Error("the phone takes part without a key that the hub can use")
+	}
+	use("a", a)
+	use("b", b)
+	for id, hub := range map[string]*fakePushHub{"a": a, "b": b} {
+		if !p.sends(id) || hub.address != "one" || hub.system != protocol.PushSystemIOS {
+			t.Errorf("%s: sends %v, to %q of %q", id, p.sends(id), hub.address, hub.system)
+		}
+	}
+	address = "two"
+	p.step(t, func(w *pushWant) { w.token++ })
+	if a.address != "two" || b.address != "two" {
+		t.Errorf("the hubs have %q and %q", a.address, b.address)
+	}
+	b.apple = nil
+	if use("b", b); p.sends("b") || b.address != "" || !p.sends("a") {
+		t.Errorf("after the key is gone the hub has %q", b.address)
+	}
+	p.register = func(context.Context) (string, error) { return "", context.DeadlineExceeded }
+	var why string
+	p.problem = func(s string) { why = s }
+	if use("a", a); !strings.Contains(why, "no address in time") {
+		t.Errorf("without an answer of Apple: %q", why)
+	}
+}
+
+// An iPhone shows a hub's notification by itself, and asks the app only whether
+// to do that in front.
+func TestAnIPhoneAsksWhatToShow(t *testing.T) {
+	st := state.NewAppState(nil)
+	st.ActiveHub.ID = "h"
+	var removed []string
+	p := newTestPush(nil, new(""))
+	p.system = protocol.PushSystemIOS
+	asked := make(chan string, 8)
+	p.asked = func(hub string, threads []string) <-chan struct{} { asked <- hub + " " + threads[0]; return nil }
+	n := &phoneNotifier{st: st, sh: mobile.NewShell(), push: p, want: true, allows: true, dispatch: func(fn func()) { fn() },
+		show:       func(id, _, _, _ string) error { t.Errorf("the app shows %q itself", id); return nil },
+		remove:     func(id string) { removed = append(removed, id) },
+		savePushed: func(map[string]pushedQuestion) {}}
+	n.sh.ActiveThreadID = "t"
+	ui.NewTester(func() { st.ShowCards(func() string { return "t2/1" }) }, 100, 100)
+	for _, c := range []struct {
+		what, link  string
+		shows, asks bool
+	}{
+		{"the app's own, or a test", "", true, false},
+		{"about the thread on screen", notice.PushLink("t", "h", false), false, false},
+		{"about the question on screen", notice.PushLink("t2", "h", true), false, false},
+		{"about another thread", notice.PushLink("t2", "h", false), true, false},
+		{"another question", notice.PushLink("t", "h", true), true, true},
+		{"another hub", notice.PushLink("t", "h2", false), true, false},
+		{"no link", "%", false, false},
+	} {
+		if got := n.presents(pushedMessage{Link: c.link}); got != c.shows {
+			t.Errorf("%s: shows %v", c.what, got)
+		}
+		if n.posted != nil {
+			<-n.posted
+		}
+		if got := len(asked) == 1; got != c.asks {
+			t.Errorf("%s: %d questions noted", c.what, len(asked))
+		} else if got {
+			<-asked
+		}
+	}
+	n.hidden = true
+	if !n.presents(pushedMessage{Link: notice.PushLink("t", "h", false)}) {
+		t.Error("the app isn't on screen, but it keeps one back")
+	}
+	n.want = false
+	if n.presents(pushedMessage{Link: notice.PushLink("t9", "h", false)}) {
+		t.Error("shown although the user turned them off")
+	}
+
+	n.expect("h", false, "t")
+	n.forgetPushed(func(string) bool { return true })
+	<-n.posted
+	if want := []string{notice.AppleID(notice.PushLink("t", "h", true))}; !slices.Equal(removed, want) {
+		t.Errorf("removed %q, want %q", removed, want)
 	}
 }
 

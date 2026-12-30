@@ -265,7 +265,7 @@ func renderPushCard(st *state.AppState, q func() string, pal *ui.Memo[theme.Pale
 		}, func(why string) {
 			if why != "" {
 				inset(func() {
-					line("Google can't reach this phone, so only the app itself can notify you: "+strings.TrimSuffix(why, ".")+".", warning)
+					line("The hub's notifications can't reach this phone, so only the app itself can notify you: "+strings.TrimSuffix(why, ".")+".", warning)
 				})
 			}
 		})

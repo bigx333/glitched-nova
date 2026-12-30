@@ -170,7 +170,7 @@ func main() {
 			}
 			preferences.Get(phonePushedKey, &notifier.pushed)
 			pusher.serve(notifier, hubMgr, backend)
-			onPushArrived(notifier.arrived)
+			onPushArrived(notifier)
 			go pusher.run(bgCtx)
 		}
 		preferences.Get(phoneOpenPrefKey, &notifier.open)

@@ -40,13 +40,13 @@ type pushLink struct {
 // phonePush has the hubs send this phone's notifications, so that they come
 // also while the app is closed. Of a hub that sends, the app shows none by
 // itself, in front or not. Of any other, it shows them all, as before: one
-// without a key for that, or if Google can't reach this phone. Which of the two
+// without a key for that, or if Google or Apple can't reach this phone. Which of the two
 // it is, only the hub's answer changes.
 //
 // Changes only say what is wanted now. run alone calls the hubs, one call after
 // the other.
 type phonePush struct {
-	id, name string
+	id, name, system string
 	// The system's part. Neither runs on the UI thread. register is called only
 	// while notifications are allowed, as it would ask for that.
 	configure func(ctx context.Context, f protocol.PushFirebase) error
@@ -72,10 +72,10 @@ type phonePush struct {
 	hubs map[string]pushHub
 
 	// Only run uses these.
-	firebase *protocol.PushFirebase // the app can have only one until it ends
-	address  string                 // what the hubs send to
-	token    int                    // the pushWant.token that it is of
-	done     pushWant               // what the hub in use knows
+	project *protocol.PushFirebase // the app can have only one until it ends
+	address string                 // what the hubs send to
+	token   int                    // the pushWant.token that it is of
+	done    pushWant               // what the hub in use knows
 }
 
 // pushHub is a hub that may send to this phone, as it is saved.
@@ -105,7 +105,7 @@ type forgottenHub struct {
 }
 
 func newPhonePush(id string, hubs map[string]pushHub) *phonePush {
-	p := &phonePush{id: id, name: "Phone", pause: 10 * time.Second, hubs: make(map[string]pushHub), wake: make(chan struct{}, 1)}
+	p := &phonePush{id: id, name: "Phone", system: protocol.PushSystemAndroid, pause: 10 * time.Second, hubs: make(map[string]pushHub), wake: make(chan struct{}, 1)}
 	maps.Copy(p.hubs, hubs)
 	return p
 }
@@ -309,11 +309,11 @@ func (p *phonePush) join(ctx context.Context, want pushWant) error {
 		p.dropHub(hub)
 		return nil
 	}
-	if status.Firebase != nil && p.firebase == nil {
-		if err := p.configure(ctx, *status.Firebase); err != nil {
+	if project := p.projectOf(status); project != nil && p.project == nil {
+		if err := p.configure(ctx, *project); err != nil {
 			return phoneError{err}
 		}
-		p.firebase = status.Firebase
+		p.project = project
 	}
 	if !p.fits(status) {
 		return p.quit(ctx, hub, call, status)
@@ -332,15 +332,37 @@ func (p *phonePush) quit(ctx context.Context, hub string, call pushCall, status 
 		}
 		p.dropHub(hub)
 	}
-	if status.Firebase != nil {
+	if p.projectOf(status) != nil {
 		return phoneError{errors.New("another Firebase project is in use until the app is started again")}
 	}
 	return nil
 }
 
-// fits reports whether the phone's address is of the hub's Firebase project.
+// projectOf returns what the phone's address has to be of for the hub to send to
+// it, or nil if the hub has no key for that. An iPhone has one address for all
+// hubs with a key for Apple.
+func (p *phonePush) projectOf(status protocol.PushStatus) *protocol.PushFirebase {
+	if p.system != protocol.PushSystemIOS {
+		return status.Firebase
+	}
+	if status.Apple == nil || status.Apple.Problem != "" {
+		return nil
+	}
+	return &protocol.PushFirebase{ProjectID: "Apple"}
+}
+
+// fits reports whether the hub can send to the phone's address.
 func (p *phonePush) fits(status protocol.PushStatus) bool {
-	return p.firebase != nil && status.Firebase != nil && *p.firebase == *status.Firebase
+	project := p.projectOf(status)
+	return p.project != nil && project != nil && *p.project == *project
+}
+
+// noteID is the system's ID of a notification that a hub sent.
+func (p *phonePush) noteID(link string) string {
+	if p != nil && p.system == protocol.PushSystemIOS {
+		return notice.AppleID(link)
+	}
+	return link
 }
 
 // locate gets the phone's address.
@@ -349,6 +371,9 @@ func (p *phonePush) locate(ctx context.Context, want pushWant) error {
 		return errors.New("the system no longer allows them")
 	}
 	address, err := p.register(ctx)
+	if errors.Is(err, context.DeadlineExceeded) {
+		err = errors.New("it got no address in time")
+	}
 	if err != nil {
 		return phoneError{err}
 	}
@@ -359,7 +384,7 @@ func (p *phonePush) locate(ctx context.Context, want pushWant) error {
 // renew gives the phone's address to the hubs that have an old one. One that
 // can't be reached gets it after a later change.
 func (p *phonePush) renew(ctx context.Context, want pushWant) {
-	if p.firebase == nil {
+	if p.project == nil {
 		return // The app has no address yet.
 	}
 	if p.token != want.token {
@@ -369,7 +394,7 @@ func (p *phonePush) renew(ctx context.Context, want pushWant) {
 		}
 	}
 	for hub, h := range maps.Clone(p.hubs) {
-		if h.Project != p.firebase.ProjectID || h.Address == hashOf(p.address) {
+		if h.Project != p.project.ProjectID || h.Address == hashOf(p.address) {
 			continue
 		}
 		if err := p.callSaved(ctx, hub, want.link, func(ctx context.Context, call pushCall) error { return p.enroll(ctx, hub, call) }); err != nil {
@@ -379,12 +404,12 @@ func (p *phonePush) renew(ctx context.Context, want pushWant) {
 }
 
 // enroll gives a hub the phone's address. What the hub answers says whether it
-// sends. While Google refuses, the app does what it can by itself.
+// sends. While Google or Apple refuses, the app does what it can by itself.
 func (p *phonePush) enroll(ctx context.Context, hub string, call pushCall) error {
 	// It is saved first, as the answer may get lost, but not yet with the address.
 	// If the user turns notifications off from here on, leaveAll finds it, also
 	// after the app was started again.
-	p.setHub(hub, pushHub{Project: p.firebase.ProjectID, Address: "?", Sends: p.hubs[hub].Sends})
+	p.setHub(hub, pushHub{Project: p.project.ProjectID, Address: "?", Sends: p.hubs[hub].Sends})
 	p.mu.Lock()
 	on := p.want.on
 	p.mu.Unlock()
@@ -393,7 +418,7 @@ func (p *phonePush) enroll(ctx context.Context, hub string, call pushCall) error
 	}
 	var status protocol.PushStatus
 	if err := call(ctx, protocol.MethodPushRegister, protocol.PushRegisterParams{
-		PhoneID: p.id, Name: p.name, System: protocol.PushSystemAndroid, Token: p.address, HubRef: hub,
+		PhoneID: p.id, Name: p.name, System: p.system, Token: p.address, HubRef: hub,
 	}, &status); err != nil {
 		return err
 	}
@@ -401,7 +426,7 @@ func (p *phonePush) enroll(ctx context.Context, hub string, call pushCall) error
 		return p.quit(ctx, hub, call, status)
 	}
 	sends := slices.ContainsFunc(status.Phones, func(ph protocol.PushPhone) bool { return ph.ID == p.id && ph.Problem == "" })
-	p.setHub(hub, pushHub{Project: p.firebase.ProjectID, Address: hashOf(p.address), Sends: sends})
+	p.setHub(hub, pushHub{Project: p.project.ProjectID, Address: hashOf(p.address), Sends: sends})
 	p.asked(hub, status.Asked)
 	return nil
 }
@@ -423,32 +448,45 @@ func readPushed(data []byte) (m pushedMessage) {
 	return m
 }
 
-// arrived is called for one that arrives while the app is in front, where the
-// system leaves it to the app. It isn't shown if the page shows what it is
-// about.
+// arrived is called on Android for one that arrives while the app is in front, as
+// the system leaves it to the app.
 func (n *phoneNotifier) arrived(m pushedMessage) {
 	n.dispatch(func() {
-		u, err := url.Parse(m.Link)
-		if err != nil || m.Title == "" || !n.active() {
+		if m.Title == "" || !n.active() || !n.presents(m) {
 			return
 		}
-		hub, thread := u.Query().Get("hub"), strings.TrimPrefix(u.Path, "/")
-		asks := m.Link == notice.PushLink(thread, hub, true)
 		if m.Link == "" {
 			m.Link = phonePushTestLink
-		} else if hub == n.st.ActiveHub.ID && !n.hidden &&
-			(asks && strings.HasPrefix(n.st.CardOnScreen(), thread+"/") || !asks && n.sh.OnScreenThreadID(n.st) == thread) {
-			return
 		}
 		n.post(func() {
 			if err := n.show(m.Link, m.Title, "", m.Body); err != nil {
 				log.Printf("nova mobile: notification: %v", err)
 			}
-			if asks { // It may have an answer by now.
-				n.push.asked(hub, []string{thread})
-			}
 		})
 	})
+}
+
+// presents reports whether to show a notification of a hub while the app is in
+// front: not if the page shows what it is about. An iPhone asks this also about
+// the app's own, which have no link in them.
+func (n *phoneNotifier) presents(m pushedMessage) bool {
+	u, err := url.Parse(m.Link)
+	if err != nil {
+		return false
+	}
+	if m.Link == "" {
+		return true
+	}
+	hub, thread := u.Query().Get("hub"), strings.TrimPrefix(u.Path, "/")
+	asks := m.Link == notice.PushLink(thread, hub, true)
+	if !n.active() || hub == n.st.ActiveHub.ID && !n.hidden &&
+		(asks && strings.HasPrefix(n.st.CardOnScreen(), thread+"/") || !asks && n.sh.OnScreenThreadID(n.st) == thread) {
+		return false
+	}
+	if asks { // It may have an answer by now.
+		n.post(func() { n.push.asked(hub, []string{thread}) })
+	}
+	return true
 }
 
 // pushedQuestion is a thread whose question a hub has sent to this phone.
@@ -498,7 +536,7 @@ func (n *phoneNotifier) forgetPushed(listed func(threadID string) bool) {
 	}
 	n.post(func() {
 		for _, id := range over {
-			n.remove(id)
+			n.remove(n.push.noteID(id))
 		}
 		// Forgotten only now: the system may end the app before they are gone.
 		n.dispatch(func() {
