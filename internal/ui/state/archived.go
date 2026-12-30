@@ -19,6 +19,8 @@ type ArchivedThreads struct {
 	seq uint64 // ThreadsSeq as the load that List is from began
 	// failedAt is ThreadsSeq as the load that failed last began.
 	failedAt uint64
+
+	back InFlight // threads that are brought back
 }
 
 // ArchivedStale reports whether threads have changed since the hub was asked
@@ -66,5 +68,65 @@ func (s *AppState) loadArchivedThreads(askAgain bool) {
 			s.Archived.List = slices.DeleteFunc(res.Threads, func(th protocol.Thread) bool { return !th.Archived })
 		}
 		s.Touch(DomainThreads)
+	})
+}
+
+// ThreadListed reports whether the lists that the hub keeps sending have the
+// thread. They leave out archived ones.
+func (s *AppState) ThreadListed(id string) bool {
+	th, ok := s.KnownThread(id)
+	if !ok {
+		return false
+	}
+	for i := range s.Archived.List {
+		if &s.Archived.List[i] == th {
+			return false
+		}
+	}
+	return true
+}
+
+// NoteArchived keeps what the hub said of a thread that its lists leave out, or
+// forgets the thread if it isn't archived any more.
+func (s *AppState) NoteArchived(th protocol.Thread) {
+	at := slices.IndexFunc(s.Archived.List, func(a protocol.Thread) bool { return a.ID == th.ID })
+	switch {
+	case at >= 0 && th.Archived:
+		s.Archived.List[at] = th
+	case at >= 0:
+		s.Archived.List = slices.Delete(slices.Clone(s.Archived.List), at, at+1)
+	case th.Archived:
+		s.Archived.List = append(slices.Clone(s.Archived.List), th)
+	default:
+		return
+	}
+	s.Touch(DomainThreads)
+}
+
+// BringingBack reports whether the thread is on its way out of the archive.
+func (s *AppState) BringingBack(id string) bool { return s.Archived.back.Has(id)() }
+
+// BringBack takes a thread out of the archive. It is there again once the hub has
+// done it.
+func (s *AppState) BringBack(id string) {
+	known, ok := s.KnownThread(id)
+	if !ok {
+		return
+	}
+	th := *known
+	s.Archived.back.RunOnHub(s, id, func(ctx context.Context, hub Backend) error {
+		return hub.ArchiveThread(ctx, id, false)
+	}, func(err error) {
+		if err != nil {
+			s.PushToast(ToastError, "Not unarchived", err.Error())
+			return
+		}
+		if now, ok := s.KnownThread(id); ok {
+			th = *now // It can have changed since.
+		}
+		th.Archived, th.ArchivedAt = false, nil
+		s.UpdateThreadCopies(id, func(cur *protocol.Thread) { cur.Archived, cur.ArchivedAt = false, nil })
+		s.NoteArchived(th)
+		s.UpsertThread(th)
 	})
 }

@@ -164,6 +164,14 @@ func inboxSearch(q string) func(*mobileGallery) {
 }
 
 // openChat pushes a thread's chat screen and scrolls it to the latest message.
+func archivedScene(width float32) func(g *mobileGallery) {
+	return func(g *mobileGallery) {
+		g.tt.Resize(width, galHeight)
+		g.st.UpdateThreadCopies(galChat, func(th *protocol.Thread) { th.Archived = true })
+		openChat(galChat)(g)
+	}
+}
+
 func openChat(id string) func(*mobileGallery) {
 	return func(g *mobileGallery) {
 		g.sh.openThread(g.st, id)
@@ -1066,6 +1074,8 @@ func mobileGalleryScenes() []mobileScene {
 			g.sh.ChatScroll.ScrollTo(0, math.MaxFloat32)
 		}},
 		{name: "chat", setup: openChat(galChat)},
+		{name: "chat-archived", setup: archivedScene(galWidth)},
+		{name: "chat-archived-small", setup: archivedScene(320)},
 		{name: "chat-top", setup: chatAt("Tables in long chats")},
 		{name: "chat-code", setup: chatAt("Code")},
 		{name: "chat-table", setup: chatAt("Results")},
