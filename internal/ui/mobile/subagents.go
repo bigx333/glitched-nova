@@ -2,6 +2,7 @@ package mobile
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/style"
@@ -13,8 +14,9 @@ import (
 )
 
 // addSubagents adds the subagents of th below its row: a line that counts them
-// and, once a tap on it has unfolded them, a row for each.
-func (v *inboxView) addSubagents(st *state.AppState, s *Shell, bucket string, th protocol.Thread, childrenOf func(string) []protocol.Thread) {
+// and, once a tap on it has unfolded them, a row for each. They start unfolded
+// if the search found one of them.
+func (v *inboxView) addSubagents(st *state.AppState, s *Shell, bucket string, th protocol.Thread, childrenOf func(string) []protocol.Thread, found bool) {
 	if st.IsCaptain(th) {
 		return
 	}
@@ -36,8 +38,16 @@ func (v *inboxView) addSubagents(st *state.AppState, s *Shell, bucket string, th
 	if working > 0 {
 		count += fmt.Sprintf(" · %d working", working)
 	}
-	open := perHub(s, newGroupsUI).subagents[th.ID]
-	v.items = append(v.items, inboxItem{key: "subagents-" + th.ID, bucket: bucket, under: th.ID, title: threadDisplayTitle(th), count: count, open: open, needsYou: needYou > 0})
+	key, gu := "subagents-"+th.ID, perHub(s, newGroupsUI)
+	open := gu.subagents[th.ID]
+	if strings.TrimSpace(s.SearchQuery) != "" {
+		if folded, set := gu.foldsFor(s.SearchQuery)[key]; set {
+			open = !folded
+		} else {
+			open = open || found
+		}
+	}
+	v.items = append(v.items, inboxItem{key: key, bucket: bucket, under: th.ID, title: threadDisplayTitle(th), count: count, open: open, needsYou: needYou > 0})
 	if !open {
 		return
 	}
@@ -60,7 +70,11 @@ func renderSubagentsLine(s *Shell, it inboxItem) {
 		Role(ui.RoleButton).Label(fmt.Sprintf("%s, %s, %s", it.title, it.count, says)).
 		OnClick(func() {
 			mygo.Haptics.Selection()
-			perHub(s, newGroupsUI).subagents[it.under] = !it.open
+			if gu := perHub(s, newGroupsUI); strings.TrimSpace(s.SearchQuery) != "" {
+				gu.foldsFor(s.SearchQuery)[it.key] = it.open
+			} else {
+				gu.subagents[it.under] = !it.open
+			}
 			s.touch()
 		})
 	PressFill(row, theme.Current()).Children(func() {

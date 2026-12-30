@@ -164,7 +164,10 @@ func renderAgentSections(st *state.AppState, s *Shell) {
 		key, fold := "agents-sec-active-"+g.key, "run-"+g.key
 		ui.Column().Key(key).Style(style.Width(style.Fill), style.NoShrink(true)).Children(func() {
 			count := ui.NewMemo(func() string { return fmt.Sprint(len(runs())) })
-			ui.Dynamic(func() { foldHeading(s, key+"-head", fold, "Active runs · "+g.title, count.Get()) })
+			ui.Dynamic(func() {
+				_ = s.track()
+				foldHeading(s, key+"-head", fold, "Active runs · "+g.title, count.Get(), perHub(s, newGroupsUI).folded)
+			})
 			ui.Show(func() bool { return !s.groupFolded(fold) }, func() { rows("run", runs) })
 		})
 	})
