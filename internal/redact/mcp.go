@@ -11,7 +11,7 @@ import (
 )
 
 // keyArgument matches the name of an argument whose value is a secret.
-var keyArgument = regexp.MustCompile(`(?i)key|token|secret|password|authorization`)
+var keyArgument = regexp.MustCompile(`(?i)key|token|secret|password`)
 
 // The parts of an address that may be secret, as it is written: it may be only
 // a part of an argument, or no valid address.
@@ -25,9 +25,9 @@ var (
 func MCPAddress(server protocol.MCPServer) string {
 	address := server.URL
 	if server.Command != "" {
-		address = strings.TrimSpace(server.Command + " " + strings.Join(server.Args, " "))
+		address = server.Command + " " + strings.Join(server.Args, " ")
 	}
-	return Text(address, MCPKeys(server))
+	return strings.TrimSpace(Text(address, MCPKeys(server)))
 }
 
 // MCPKeys returns what may be secret in the configuration of server, by name,
@@ -82,8 +82,10 @@ func MCPKeys(server protocol.MCPServer) map[string]string {
 		if strings.Contains(arg, "://") {
 			addURL(arg)
 		}
-		if name, v, ok := strings.Cut(arg, ": "); ok && keyArgument.MatchString(name) { // --header "Authorization: …"
-			addHeader(name[strings.LastIndex(name, "=")+1:], strings.TrimSpace(v))
+		header, isHeader := strings.CutPrefix(arg, "--header=")
+		if isHeader || i > 0 && (server.Args[i-1] == "--header" || server.Args[i-1] == "-H") {
+			name, v, _ := strings.Cut(header, ":")
+			addHeader(strings.TrimSpace(name), strings.TrimSpace(v))
 			continue
 		}
 		name, v, ok := strings.Cut(arg, "=")
