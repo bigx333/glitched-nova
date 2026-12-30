@@ -205,6 +205,7 @@ type Shell struct {
 	Refreshing           *ui.Signal[bool]
 
 	issues     *issuesUI
+	pulls      *pullsUI
 	threadMenu *threadMenu
 	clipboard  func(text string)
 
@@ -2169,6 +2170,9 @@ func (s *Shell) ensureMarkdownLinks(st *state.AppState) {
 			}
 			mygo.Haptics.Selection()
 			s.openThread(st, targetID)
+			return
+		}
+		if s.openPullLink(st, dest) {
 			return
 		}
 		if state.IsWebLink(dest) {
