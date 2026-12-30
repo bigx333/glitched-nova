@@ -269,7 +269,13 @@ func newsText(news []newsEntry) (string, []string) {
 // thread is free, or its turn was interrupted for this.
 func (e *Engine) startNewsTurnLocked(ctx context.Context, threadID string, interrupted bool) bool {
 	target, err := e.store.GetThread(ctx, threadID)
-	if err != nil || target.Archived || target.ArchivedAt != nil || !interrupted && e.threadBusy(target) {
+	if err != nil || !interrupted && e.threadBusy(target) {
+		return false
+	}
+	if target.Archived || target.ArchivedAt != nil {
+		if startedCrew(target) { // Archived after it was signalled: nothing else would tell the Captain.
+			e.passUpNews(ctx, threadID)
+		}
 		return false
 	}
 	text, ids := newsText(e.waitingNewsLocked(ctx, target))
