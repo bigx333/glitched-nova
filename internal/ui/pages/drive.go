@@ -119,6 +119,7 @@ func (p *Pages) driveForHub(st *state.AppState) {
 // skills.sh directory), and MCP Servers (custom local servers + starter templates).
 func (p *Pages) RenderDrive(st *state.AppState, route state.Route) ui.Element {
 	p.ensureMarkdownLinks(st)
+	p.forHub(st)
 	p.driveForHub(st)
 	ds := &p.Drive
 	pal := pagePalette(st)

@@ -1,7 +1,6 @@
 package panes
 
 import (
-	"cmp"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -10,7 +9,6 @@ import (
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
-	"github.com/google/uuid"
 
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/diffpatch"
@@ -18,129 +16,9 @@ import (
 	"glitched-nova/internal/ui/theme"
 )
 
-type diffCommentItem struct {
-	ID        string
-	Path      string
-	Side      editor.DiffSide
-	StartLine int // 0-based inclusive start line in the diff view
-	EndLine   int // 0-based inclusive end line in the diff view
-	// FileLines are the file lines the view lines show, one range per hunk.
-	FileLines []fileLineRange
-	Body      string
-	// Sent is the message it went out with, if the hub didn't take that.
-	Sent *sentReview
-}
-
-// sentReview is a message of review comments. They are sent again as the same
-// message, in case the hub has it.
-type sentReview struct {
-	commandID, text string
-	comments        int
-}
-
-// sendReview sends comments as one message with text, and queues them again
-// if the hub doesn't take it. sent and done are as
-// in Manager.sendMessage.
-func (ds *diffsPaneState) sendReview(m *Manager, st *state.AppState, threadID, text string, comments []diffCommentItem, sent, done func()) {
-	review := comments[0].Sent
-	if review == nil {
-		review = &sentReview{commandID: uuid.NewString(), text: text, comments: len(comments)}
-	}
-	comments = slices.Clone(comments)
-	for i := range comments {
-		comments[i].Sent = review
-	}
-	m.sendMessage(st, threadID, state.UnsentMessage{CommandID: review.commandID, Text: review.text}, func() { ds.requeue(comments) }, sent, done)
-}
-
-// reviewMessages splits queued comments into messages: those that were sent
-// together again as they were, and the others in one.
-func reviewMessages(queued []diffCommentItem) [][]diffCommentItem {
-	var messages [][]diffCommentItem
-	var fresh []diffCommentItem
-	again := make(map[*sentReview][]diffCommentItem)
-	for _, cm := range queued {
-		if cm.Sent != nil {
-			again[cm.Sent] = append(again[cm.Sent], cm)
-		}
-	}
-	for _, cm := range queued {
-		together := again[cm.Sent]
-		switch {
-		case cm.Sent == nil || len(together) != cm.Sent.comments:
-			cm.Sent = nil // Without the removed ones it is another message.
-			fresh = append(fresh, cm)
-		case together[0].ID == cm.ID:
-			messages = append(messages, together)
-		}
-	}
-	if len(fresh) > 0 {
-		messages = append(messages, fresh)
-	}
-	return messages
-}
-
-// fileLines is FileLines, or the view lines for an item made without them.
-func (cm diffCommentItem) fileLines() []fileLineRange {
-	if len(cm.FileLines) > 0 {
-		return cm.FileLines
-	}
-	start, end := normalizeDiffRange(cm.StartLine, cm.EndLine)
-	return []fileLineRange{{start, end}}
-}
-
-func (cm diffCommentItem) anchorLine() int {
-	if cm.EndLine >= cm.StartLine {
-		return cm.EndLine
-	}
-	return cm.StartLine
-}
-
-func (cm diffCommentItem) lineBadge() string {
-	return "L" + formatLineRanges(cm.fileLines())
-}
-
-func (cm diffCommentItem) lineRef() string {
-	return cm.Path + ":" + formatLineRanges(cm.fileLines())
-}
-
-// compareDiffComments orders comments of one file by the file lines they
-// cover, then old side before new.
-func compareDiffComments(a, b diffCommentItem) int {
-	al, bl := a.fileLines(), b.fileLines()
-	aStart, aEnd := normalizeDiffRange(al[0].start, al[len(al)-1].end)
-	bStart, bEnd := normalizeDiffRange(bl[0].start, bl[len(bl)-1].end)
-	if c := cmp.Compare(aStart, bStart); c != 0 {
-		return c
-	}
-	if c := cmp.Compare(aEnd, bEnd); c != 0 {
-		return c
-	}
-	return cmp.Compare(diffSideOrder(a.Side), diffSideOrder(b.Side))
-}
-
-func diffSideOrder(side editor.DiffSide) int {
-	if side == editor.DiffOld {
-		return 0
-	}
-	return 1
-}
-
-func normalizeDiffRange(start, end int) (int, int) {
-	if start < 0 {
-		start = 0
-	}
-	if end < 0 {
-		end = 0
-	}
-	if end < start {
-		return end, start
-	}
-	return start, end
-}
-
 type diffsPaneState struct {
 	*Changes
+	*DiffReview
 	selectedPath *ui.Signal[string]
 
 	layout      *ui.Signal[editor.DiffLayout]
@@ -150,33 +28,12 @@ type diffsPaneState struct {
 	showSidebar *ui.Signal[bool]
 	sidebarW    *ui.Signal[float32]
 
-	// One persistent *editor.DiffState per file path (non-transient).
-	fileDiffs map[string]*editor.DiffState
 	// diffFactories rebuilds a fresh DiffState when layout switches Split<->Unified
 	// so old and new DiffView mounts never overlap on the same DiffState during DynamicOn.
 	diffFactories map[string]func(editor.DiffLayout) *editor.DiffState
-	// filePatches holds the patch of each file whose view was made with
-	// SetPatch (hunks only), to map view lines to file lines.
-	filePatches map[string]*editor.FilePatch
 
-	// Inline selection-to-comment draft, queued batch review, and submitted annotations.
-	commenting     *ui.Signal[bool]
-	commentPath    *ui.Signal[string]
-	commentRange   *ui.Signal[editor.DiffLineRange]
-	commentSpans   []diffLineSpan // the file's lines that the draft is about
-	commentDraft   *ui.Signal[string]
-	commentFocus   bool // the draft's field takes the keyboard as it shows
 	bodyWidth      *ui.Signal[float32]
 	commentInput   ui.Element
-	queuedComments []diffCommentItem
-	// outbox has the messages of a review still to send, and sending the hub
-	// epoch of the run that sends them, or nil. Its end never comes when the
-	// user changes hubs.
-	outbox         [][]diffCommentItem
-	sending        *uint64
-	postedComments []diffCommentItem
-	commentsRev    *ui.Signal[uint64]
-	nextCommentSeq int
 	fileListScroll *ui.ScrollState
 
 	// Quick Git Commit / Push / Open PR toolbar state.
@@ -194,6 +51,7 @@ func (m *Manager) diffsStateFor(key string) *diffsPaneState {
 	}
 	s := &diffsPaneState{
 		Changes:        NewChanges(),
+		DiffReview:     NewDiffReview(),
 		selectedPath:   ui.NewSignal(""),
 		layout:         ui.NewSignal(editor.DiffSplit),
 		layoutSeg:      ui.NewSignal(0),
@@ -201,24 +59,15 @@ func (m *Manager) diffsStateFor(key string) *diffsPaneState {
 		collapsed:      ui.NewSignal(false),
 		showSidebar:    ui.NewSignal(true),
 		sidebarW:       ui.NewSignal[float32](220),
-		fileDiffs:      make(map[string]*editor.DiffState),
 		diffFactories:  make(map[string]func(editor.DiffLayout) *editor.DiffState),
-		commenting:     ui.NewSignal(false),
-		commentPath:    ui.NewSignal(""),
-		commentRange:   ui.NewSignal(editor.DiffLineRange{}),
-		commentDraft:   ui.NewSignal(""),
 		bodyWidth:      ui.NewSignal[float32](0),
-		commentsRev:    ui.NewSignal(uint64(0)),
 		fileListScroll: ui.NewScrollState(),
 		gitPanel:       ui.NewSignal(""),
 	}
 	s.OnFiles = func() { s.applyFiles(s.Files) }
+	s.shown, s.draftHeight = s.selectedPath.Peek, draftAnnotationHeight
 	m.diffs[key] = s
 	return s
-}
-
-func (ds *diffsPaneState) bumpComments() {
-	ds.commentsRev.Set(ds.commentsRev.Peek() + 1)
 }
 
 const (
@@ -233,76 +82,6 @@ const (
 func (ds *diffsPaneState) narrow() bool {
 	w := ds.bodyWidth.Get()
 	return w > 0 && w < narrowDiffPane
-}
-
-// draftComment opens the comment on lines r of path's diff view.
-func (ds *diffsPaneState) draftComment(path string, r editor.DiffLineRange) {
-	ds.commentSpans = ds.selectionSpans(path, r)
-	ds.commentFocus = true
-	ds.commentPath.Set(path)
-	ds.commentRange.Set(r)
-	ds.commenting.Set(true)
-}
-
-// placeDraft puts the draft back at its lines of the file in a diff that was
-// loaded again: the view may have others around them now.
-func (ds *diffsPaneState) placeDraft() {
-	if !ds.commenting.Peek() || len(ds.commentSpans) == 0 {
-		return
-	}
-	path, r := ds.commentPath.Peek(), ds.commentRange.Peek()
-	last := ds.commentSpans[len(ds.commentSpans)-1]
-	r.Start = ds.viewLineOf(path, r.Side, ds.commentSpans[0].start)
-	r.End = max(r.Start, ds.viewLineOf(path, r.Side, last.end))
-	ds.commentRange.Set(r)
-}
-
-// anchorOf is the view line a comment shows below now.
-func (ds *diffsPaneState) anchorOf(cm diffCommentItem) int {
-	if len(cm.FileLines) == 0 {
-		return cm.anchorLine()
-	}
-	return ds.viewLineOf(cm.Path, cm.Side, cm.FileLines[len(cm.FileLines)-1].end)
-}
-
-func (ds *diffsPaneState) syncAnnotations(filePath string) {
-	diffSt := ds.fileDiffs[filePath]
-	if diffSt == nil {
-		return
-	}
-	var anns []editor.DiffAnnotation
-	for _, cm := range ds.postedComments {
-		if cm.Path == filePath {
-			anns = append(anns, editor.DiffAnnotation{
-				Side:   cm.Side,
-				Line:   ds.anchorOf(cm),
-				Height: 54,
-				Key:    "posted:" + cm.ID,
-			})
-		}
-	}
-	for _, cm := range ds.queuedComments {
-		if cm.Path == filePath {
-			anns = append(anns, editor.DiffAnnotation{
-				Side:   cm.Side,
-				Line:   ds.anchorOf(cm),
-				Height: 54,
-				Key:    "queued:" + cm.ID,
-			})
-		}
-	}
-	if ds.commenting.Peek() && ds.commentPath.Peek() == filePath {
-		r := ds.commentRange.Peek()
-		_, endLine := normalizeDiffRange(r.Start, r.End)
-		anns = append(anns, editor.DiffAnnotation{
-			Side:   r.Side,
-			Line:   endLine,
-			Height: draftAnnotationHeight,
-			Key:    "draft:" + filePath,
-		})
-	}
-	diffSt.Annotations = anns
-	diffSt.Refresh()
 }
 
 // The viewer's own Revert and Keep change only the picture, so the pane gives
@@ -496,116 +275,10 @@ func (m *Manager) SetDiffLayout(threadID, tabID string, layout editor.DiffLayout
 // Useful for keyboard/programmatic triggers and deterministic headless UI tests.
 func (m *Manager) StartDiffComment(threadID, tabID, path string, r editor.DiffLineRange) {
 	ds := m.diffsStateFor(paneKey(threadID, tabID))
-	start, end := normalizeDiffRange(r.Start, r.End)
-	r.Start, r.End = start, end
 	if path != "" {
 		ds.selectedPath.Set(path)
 	}
-	sel := ds.selectedPath.Peek()
-	ds.draftComment(sel, r)
-	ds.syncAnnotations(sel)
-	ds.bumpComments()
-}
-
-// requeue puts comments that the hub didn't take back in the review, to be
-// sent again.
-func (ds *diffsPaneState) requeue(comments []diffCommentItem) {
-	ds.postedComments = slices.DeleteFunc(ds.postedComments, func(p diffCommentItem) bool {
-		return slices.ContainsFunc(comments, func(c diffCommentItem) bool { return c.ID == p.ID })
-	})
-	ds.queuedComments = append(slices.Clone(comments), ds.queuedComments...)
-	ds.syncAnnotations(ds.selectedPath.Peek())
-	ds.bumpComments()
-}
-
-// takeQueued moves the comments of a message from the queue to the posted
-// ones. The user may have removed some of them: the rest is a new message.
-func (ds *diffsPaneState) takeQueued(message []diffCommentItem) []diffCommentItem {
-	in := func(items []diffCommentItem) func(diffCommentItem) bool {
-		return func(c diffCommentItem) bool {
-			return slices.ContainsFunc(items, func(i diffCommentItem) bool { return i.ID == c.ID })
-		}
-	}
-	queued := in(ds.queuedComments)
-	taken := slices.DeleteFunc(slices.Clone(message), func(c diffCommentItem) bool { return !queued(c) })
-	if len(taken) != len(message) {
-		for i := range taken {
-			taken[i].Sent = nil
-		}
-	}
-	ds.queuedComments = slices.DeleteFunc(slices.Clone(ds.queuedComments), in(taken))
-	ds.postedComments = append(ds.postedComments, taken...)
-	ds.syncAnnotations(ds.selectedPath.Peek())
-	ds.bumpComments()
-	return taken
-}
-
-func (ds *diffsPaneState) nextCommentID(prefix string) string {
-	ds.nextCommentSeq++
-	return fmt.Sprintf("%s-%d", prefix, ds.nextCommentSeq)
-}
-
-func (ds *diffsPaneState) removeQueuedComment(id string) {
-	for i, cm := range ds.queuedComments {
-		if cm.ID == id {
-			ds.queuedComments = append(ds.queuedComments[:i], ds.queuedComments[i+1:]...)
-			return
-		}
-	}
-}
-
-func (ds *diffsPaneState) queuedCountForFile(path string) int {
-	n := 0
-	for _, cm := range ds.queuedComments {
-		if cm.Path == path {
-			n++
-		}
-	}
-	return n
-}
-
-func formatBatchReviewComments(comments []diffCommentItem) string {
-	if len(comments) == 0 {
-		return ""
-	}
-	var fileOrder []string
-	byFile := make(map[string][]diffCommentItem, len(comments))
-	for _, cm := range comments {
-		if _, seen := byFile[cm.Path]; !seen {
-			fileOrder = append(fileOrder, cm.Path)
-		}
-		byFile[cm.Path] = append(byFile[cm.Path], cm)
-	}
-
-	var b strings.Builder
-	if len(comments) == 1 {
-		b.WriteString("Review feedback (1 inline comment):\n")
-	} else {
-		fmt.Fprintf(&b, "Review feedback (%d inline comments):\n", len(comments))
-	}
-
-	for _, path := range fileOrder {
-		items := slices.Clone(byFile[path])
-		slices.SortStableFunc(items, compareDiffComments)
-
-		lastRef := ""
-		for _, item := range items {
-			ref := item.lineRef()
-			if ref != lastRef {
-				fmt.Fprintf(&b, "\n### `%s`\n", ref)
-				lastRef = ref
-			}
-			lines := strings.Split(strings.TrimSpace(item.Body), "\n")
-			for i, line := range lines {
-				if i == 0 {
-					fmt.Fprintf(&b, "- %s\n", line)
-				} else {
-					fmt.Fprintf(&b, "  %s\n", line)
-				}
-			}
-		}
-	}
-	return strings.TrimRight(b.String(), "\n")
+	ds.Start(ds.selectedPath.Peek(), r)
 }
 
 func diffPrimaryButton(key, iconName, text, accessLabel string, disabled bool) ui.Element {
@@ -883,18 +556,7 @@ func (m *Manager) renderDiffs(st *state.AppState, threadID string, tab state.Pan
 }
 
 func renderQueuedReviewStrip(m *Manager, st *state.AppState, ds *diffsPaneState, threadID, key string) {
-	n := len(ds.queuedComments)
-	files := make(map[string]struct{}, n)
-	for _, cm := range ds.queuedComments {
-		files[cm.Path] = struct{}{}
-	}
-	summary := fmt.Sprintf("%d queued inline comments", n)
-	if n == 1 {
-		summary = "1 queued inline comment"
-	}
-	if len(files) > 1 {
-		summary = fmt.Sprintf("%s across %d files", summary, len(files))
-	}
+	n, summary := ds.Queued()
 
 	ui.Row().Key("diff-review-strip-"+key).
 		Style(style.Width(style.Fill), style.Padding(theme.Space6, theme.Space8), style.Align(style.Center), style.Gap(theme.Space8), style.NoShrink(true)).
@@ -904,43 +566,11 @@ func renderQueuedReviewStrip(m *Manager, st *state.AppState, ds *diffsPaneState,
 			ui.Spacer()
 			compactButton("diff-review-clear-"+key, "xmark", "Clear", false).
 				OnClick(func() {
-					ds.queuedComments = nil
-					ds.syncAnnotations(ds.selectedPath.Peek())
-					ds.bumpComments()
+					ds.Clear()
 				})
 			diffPrimaryButton("diff-review-send-"+key, "paperplane", fmt.Sprintf("Send Review (%d)", n), "", false).
 				OnClick(func() {
-					if len(ds.queuedComments) == 0 {
-						return
-					}
-					// One after another, so they arrive in this order. Each stays
-					// queued until its turn, in case that never comes.
-					ds.outbox = reviewMessages(ds.queuedComments)
-					epoch := st.HubEpoch()
-					if ds.sending != nil && *ds.sending == epoch {
-						return // The run that sends them goes on with these.
-					}
-					ds.sending = &epoch
-					var next func()
-					next = func() {
-						var sent []diffCommentItem
-						for len(sent) == 0 {
-							if len(ds.outbox) == 0 {
-								ds.sending = nil
-								return
-							}
-							sent = ds.takeQueued(ds.outbox[0])
-							ds.outbox = ds.outbox[1:]
-						}
-						ds.sendReview(m, st, threadID, formatBatchReviewComments(sent), sent, func() {
-							toastBody := fmt.Sprintf("%d inline comments sent to agent", len(sent))
-							if len(sent) == 1 {
-								toastBody = "1 inline comment sent to agent"
-							}
-							st.PushToast(state.ToastSuccess, "Review sent", toastBody)
-						}, next)
-					}
-					next()
+					ds.SendAll(st, m.sender(st, threadID))
 				})
 		})
 	theme.Divider()
@@ -1191,7 +821,7 @@ func renderDiffFileSidebar(ds *diffsPaneState, key string) {
 										theme.Label(theme.Small, dir, style.Color{}).Style(style.SingleLine(true))
 									}
 								})
-								if qCount := ds.queuedCountForFile(file.Path); qCount > 0 {
+								if qCount := ds.QueuedIn(file.Path); qCount > 0 {
 									theme.TonalChip(theme.ToneWarning, fmt.Sprintf("%d", qCount))
 								}
 								diffStat(file.Additions, file.Deletions)
@@ -1233,11 +863,7 @@ func renderActiveDiffSurface(m *Manager, st *state.AppState, ds *diffsPaneState,
 
 		filePath := activeFile.Path
 		startComment := func(r editor.DiffLineRange) {
-			start, end := normalizeDiffRange(r.Start, r.End)
-			r.Start, r.End = start, end
-			ds.draftComment(filePath, r)
-			ds.syncAnnotations(filePath)
-			ds.bumpComments()
+			ds.Start(filePath, r)
 		}
 		renderAnnotation := func(a editor.DiffAnnotation) {
 			ap := theme.Current()
@@ -1275,9 +901,7 @@ func renderActiveDiffSurface(m *Manager, st *state.AppState, ds *diffsPaneState,
 									fmt.Sprintf("Remove queued comment %s", item.lineBadge()),
 									false,
 								).OnClick(func() {
-									ds.removeQueuedComment(item.ID)
-									ds.syncAnnotations(filePath)
-									ds.bumpComments()
+									ds.Remove(item.ID)
 								})
 							})
 						return
@@ -1298,53 +922,8 @@ func renderActiveDiffSurface(m *Manager, st *state.AppState, ds *diffsPaneState,
 							}, func(p theme.Palette) style.Color { return p.TextSecondary }).Style(style.Grow(1), style.SingleLine(true))
 						})
 						func() {
-							queueFn := func() {
-								body := strings.TrimSpace(ds.commentDraft.Peek())
-								if body == "" {
-									return
-								}
-								r := ds.commentRange.Peek()
-								startLine, endLine := normalizeDiffRange(r.Start, r.End)
-								fileLines := spanRanges(ds.commentSpans, r)
-								ds.queuedComments = append(ds.queuedComments, diffCommentItem{
-									ID:        ds.nextCommentID("q"),
-									Path:      filePath,
-									Side:      r.Side,
-									StartLine: startLine,
-									EndLine:   endLine,
-									FileLines: fileLines,
-									Body:      body,
-								})
-								ds.commentDraft.Set("")
-								ds.commenting.Set(false)
-								ds.syncAnnotations(filePath)
-								ds.bumpComments()
-							}
-							sendFn := func() {
-								body := strings.TrimSpace(ds.commentDraft.Peek())
-								if body == "" {
-									return
-								}
-								r := ds.commentRange.Peek()
-								startLine, endLine := normalizeDiffRange(r.Start, r.End)
-								fileLines := spanRanges(ds.commentSpans, r)
-								item := diffCommentItem{
-									ID:        ds.nextCommentID("c"),
-									Path:      filePath,
-									Side:      r.Side,
-									StartLine: startLine,
-									EndLine:   endLine,
-									FileLines: fileLines,
-									Body:      body,
-								}
-								formatted := fmt.Sprintf("Review comment on `%s`:\n%s", item.lineRef(), body)
-								ds.postedComments = append(ds.postedComments, item)
-								ds.commentDraft.Set("")
-								ds.commenting.Set(false)
-								ds.syncAnnotations(filePath)
-								ds.bumpComments()
-								ds.sendReview(m, st, threadID, formatted, []diffCommentItem{item}, nil, nil)
-							}
+							queueFn := ds.Queue
+							sendFn := func() { ds.SendDraft(m.sender(st, threadID)) }
 							inp := theme.Field(ds.commentDraft, theme.FieldSpec{Size: theme.SizeCompact}).
 								Placeholder("Write a review comment for the agent...").
 								OnSubmit(sendFn)
@@ -1384,10 +963,7 @@ func renderActiveDiffSurface(m *Manager, st *state.AppState, ds *diffsPaneState,
 									})
 								})
 								paneIconButton("ann-cancel-"+key, "xmark", "Cancel", false).OnClick(func() {
-									ds.commenting.Set(false)
-									ds.commentDraft.Set("")
-									ds.syncAnnotations(filePath)
-									ds.bumpComments()
+									ds.Cancel()
 								})
 							})
 						}()
