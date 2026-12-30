@@ -665,15 +665,17 @@ func (s *Server) handleSkillRPC(ctx context.Context, req protocol.Request) (any,
 		for _, sk := range dbSkills {
 			seen[sk.Scope+":"+sk.Name] = true
 		}
-		// The copy of a saved skill is no skill of its own, whatever its scope.
+		// The folder of a saved skill is no skill of its own, whatever its scope.
 		copies := make(map[string]bool)
 		saved, err := s.store.ListSkills(ctx, protocol.SkillListParams{})
 		if err != nil {
 			return nil, err
 		}
 		for _, sk := range saved {
-			if _, root, rerr := s.skillCopyRoot(ctx, sk); rerr == nil {
-				copies[workspace.SkillCopyDir(root, sk.Name)] = true
+			if _, dir, derr := s.savedSkillFolder(ctx, sk); derr == nil && dir != "" {
+				if dir, derr = filepath.EvalSymlinks(dir); derr == nil { // As in SourcePath.
+					copies[dir] = true
+				}
 			}
 		}
 		if discovered, derr := s.skills.Discover(projectRoot, p.ProjectID); derr == nil {
@@ -741,15 +743,12 @@ func (s *Server) handleSkillRPC(ctx context.Context, req protocol.Request) (any,
 		}
 		s.skillsMu.Lock()
 		defer s.skillsMu.Unlock()
-		target := protocol.Skill{ID: p.ID, Name: p.Name, Scope: p.Scope, ProjectID: p.ProjectID}
-		_, skillsRoot, err := s.skillCopyRoot(ctx, target)
+		_, skillsRoot, err := s.skillCopyRoot(ctx, protocol.Skill{Scope: p.Scope, ProjectID: p.ProjectID})
 		if err != nil {
 			skillsRoot = filepath.Join(s.cfg.DataDir, "skills")
 		}
-		if other, err := s.otherSkillInFolder(ctx, skillsRoot, target); err != nil {
+		if err := s.skillFolderFree(ctx, workspace.SkillCopyDir(skillsRoot, p.Name), p.ID); err != nil {
 			return nil, err
-		} else if other != "" {
-			return nil, protocol.NewRPCError(protocol.ErrCodePrecondition, fmt.Sprintf("the skill %q already uses the folder that %q would get; choose another name", other, strings.TrimSpace(p.Name)), false)
 		}
 		sk, err := s.store.SaveSkill(ctx, p)
 		if err != nil {
@@ -1055,55 +1054,66 @@ func (s *Server) skillCopyRoot(ctx context.Context, sk protocol.Skill) (base, ro
 	return base, filepath.Join(base, ".agents", "skills"), nil
 }
 
-// savedSkillFolder returns the folder that belongs to a saved skill, and the
-// project or data directory that it is in. The folder is "" if there is none, or
-// if another saved skill has the same one: older hubs let two share it.
+// savedSkillFolder returns the folder that skill.save made for a saved skill, and
+// the project or data directory that it is in. The folder is "" if there is none,
+// or if it isn't certain whose it is.
 func (s *Server) savedSkillFolder(ctx context.Context, sk protocol.Skill) (base, dir string, err error) {
 	base, root, err := s.skillCopyRoot(ctx, sk)
 	if err != nil {
 		return "", "", err
 	}
-	other, err := s.otherSkillInFolder(ctx, root, sk)
+	dir = workspace.SkillCopyDir(root, sk.Name)
+	if info, serr := os.Lstat(dir); serr != nil || !info.IsDir() {
+		return base, "", nil // A link leads to what isn't this skill's.
+	}
+	if owner := workspace.SkillCopyOwner(dir); owner != "" || !workspace.UnmarkedCopyOf(dir, sk) {
+		if owner != sk.ID {
+			dir = ""
+		}
+		return base, dir, nil
+	}
+	// Older hubs didn't mark it. It could be that of an equal skill as well.
+	saved, err := s.store.ListSkills(ctx, protocol.SkillListParams{})
 	if err != nil {
 		return "", "", err
 	}
-	dir = workspace.SkillCopyDir(root, sk.Name)
-	if _, serr := os.Lstat(filepath.Join(dir, "SKILL.md")); serr != nil || other != "" {
-		dir = ""
+	for _, o := range saved {
+		if o.ID != sk.ID && workspace.UnmarkedCopyOf(dir, o) {
+			return base, "", nil
+		}
 	}
 	return base, dir, nil
 }
 
-// otherSkillInFolder returns the name of another saved skill whose copy goes to
-// the folder that sk gets in root, or "".
-func (s *Server) otherSkillInFolder(ctx context.Context, root string, sk protocol.Skill) (string, error) {
-	dir := workspace.SkillCopyDir(root, sk.Name)
+// skillFolderFree returns an error if skill.save can't write the skill with this
+// ID, "" for a new one, to dir, because something else is there.
+func (s *Server) skillFolderFree(ctx context.Context, dir, id string) error {
 	if dir == "" {
-		return "", nil
+		return nil // It gets no copy.
 	}
-	saved, err := s.store.ListSkills(ctx, protocol.SkillListParams{})
-	if err != nil {
-		return "", err
+	info, err := os.Lstat(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
 	}
-	for _, o := range saved {
-		if o.ID == sk.ID || workspace.SkillCopyDir(root, o.Name) != dir {
-			continue
+	owner := workspace.SkillCopyOwner(dir)
+	if info.IsDir() {
+		if owner != "" && owner == id {
+			return nil
 		}
-		if _, oroot, oerr := s.skillCopyRoot(ctx, o); oerr == nil && sameFolder(oroot, root) {
-			return o.Name, nil
+		if files, rerr := os.ReadDir(dir); rerr == nil && len(files) == 0 {
+			return nil
+		}
+		if old, gerr := s.store.GetSkill(ctx, id); gerr == nil && workspace.UnmarkedCopyOf(dir, old) {
+			return nil // An older hub made it.
 		}
 	}
-	return "", nil
-}
-
-// sameFolder reports whether two paths lead to one folder, also over a link.
-func sameFolder(a, b string) bool {
-	if filepath.Clean(a) == filepath.Clean(b) {
-		return true
+	whose := "something else"
+	if other, gerr := s.store.GetSkill(ctx, owner); gerr == nil {
+		whose = fmt.Sprintf("the skill %q", other.Name)
 	}
-	ai, aerr := os.Stat(a)
-	bi, berr := os.Stat(b)
-	return aerr == nil && berr == nil && os.SameFile(ai, bi)
+	return protocol.NewRPCError(protocol.ErrCodePrecondition, fmt.Sprintf("the folder for this skill, %s, already belongs to %s; choose another name", dir, whose), false)
 }
 
 // skillOnDisk finds a skill by the ID that skill.list gives one on disk.
