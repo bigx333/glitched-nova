@@ -317,15 +317,7 @@ func (s *Server) handleProjectRPC(ctx context.Context, req protocol.Request) (an
 				expandHomePath(prefs.CloneFolder, homePath),
 				filepath.Join(s.cfg.DataDir, workspace.ClonesDirName),
 			)
-			trimmed := strings.TrimRight(remoteURL, "/")
-			if idx := strings.LastIndexAny(trimmed, "/:"); idx >= 0 {
-				trimmed = trimmed[idx+1:]
-			}
-			repoName := strings.TrimSuffix(trimmed, ".git")
-			if repoName == "" || repoName == "." || repoName == ".." {
-				repoName = "repo"
-			}
-			target = filepath.Join(base, repoName)
+			target = filepath.Join(base, firstNonEmpty(protocol.RepoName(remoteURL), "repo"))
 		}
 		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 			return nil, protocol.NewRPCError(protocol.ErrCodeFSError, fmt.Sprintf("create destination parent %s: %v", filepath.Dir(target), err), false)
@@ -378,6 +370,14 @@ func (s *Server) handleProjectRPC(ctx context.Context, req protocol.Request) (an
 		p, err := decodeParams[protocol.ProjectSearchGitHubParams](req.Params)
 		if err != nil {
 			return nil, err
+		}
+		var search bool
+		if p.Query, search = git.GitHubSearchText(p.Query); !search {
+			p.Query = ""
+			var res protocol.ProjectSearchGitHubResult // How gh is there, but no repository.
+			err := s.callLocal(ctx, req.Method, p, &res)
+			res.Repos = []protocol.GitHubRepo{}
+			return res, err
 		}
 		if s.isRemoteHost(p.HostID) {
 			hostID := p.HostID
