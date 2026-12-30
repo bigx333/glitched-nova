@@ -217,7 +217,7 @@ func (p *Pages) renderMachineRow(st *state.AppState, e state.MachineEntry, q fun
 					}
 				})
 				if detail != "" {
-					theme.Mono.Apply(ui.Text(detail)).Style(style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
+					theme.Mono.Apply(ui.Text(detail)).Style(style.TextColor(style.Palette.TextMuted), style.SingleLine(phoneKit() == nil))
 				}
 				if e.LastError != "" {
 					theme.Small.Apply(ui.Text(e.LastError)).Style(style.TextColor(func() style.Color { return pal.Get().Danger }))

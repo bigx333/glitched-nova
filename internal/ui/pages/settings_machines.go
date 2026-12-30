@@ -530,7 +530,7 @@ func (p *Pages) renderSandboxProvidersCard(st *state.AppState, q func() string, 
 									}
 								})
 
-								ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.End), style.Gap(theme.Space6)).Children(func() {
+								ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.End), style.Gap(theme.Space6), style.Wrap(phoneKit() != nil)).Children(func() {
 									buildExtra := func() map[string]string {
 										if org := strings.TrimSpace(draft.Org.Peek()); org != "" {
 											return map[string]string{"org": org}
@@ -925,7 +925,7 @@ func (p *Pages) renderSandboxRow(st *state.AppState, item protocol.SandboxInstan
 					}
 					if len(metaParts) > 0 {
 						theme.Small.Apply(ui.Text(strings.Join(metaParts, " · "))).
-							Style(style.TextColor(style.Palette.TextMuted), style.Font("monospace"), style.SingleLine(true))
+							Style(style.TextColor(style.Palette.TextMuted), style.Font("monospace"), style.SingleLine(phoneKit() == nil))
 					}
 					if sb.LastError != "" {
 						theme.Small.Apply(ui.Text(sb.LastError)).Style(style.TextColor(func() style.Color { return pal.Get().Danger }))

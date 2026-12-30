@@ -74,6 +74,9 @@ func fillMachines(st *state.AppState) {
 	st.Hosts = append(st.Hosts, protocol.Host{
 		ID: "peer", Name: "Workstation under the desk", Kind: protocol.HostKindMachine, Transport: protocol.HostTransportTailscale, Status: protocol.HostStatusError,
 		HTTPURL: "https://workstation-under-the-desk.tailnet-1234.ts.net:28480", Platform: "linux", Arch: "amd64", Version: "v0.9.1", LastError: "dial tcp: i/o timeout", Enabled: true,
+	}, protocol.Host{
+		ID: "sbx-host", Name: "review-runner-for-the-phone", Kind: protocol.HostKindSandbox, Status: protocol.HostStatusOnline, Enabled: true,
+		Sandbox: &protocol.HostSandboxMeta{ProviderID: protocol.SandboxProviderBoat, SandboxID: "sbx"},
 	})
 	st.Sandboxes = append(st.Sandboxes, protocol.SandboxInstance{ID: "sbx", ProviderID: protocol.SandboxProviderBoat, HostID: "sbx-host", Name: "review-runner-for-the-phone", Size: "large", State: "running", Platform: "linux", Arch: "amd64"})
 	st.DeletedMachines = []protocol.DeletedMachine{{HostID: "gone", Name: "old-runner", ProviderID: protocol.SandboxProviderBoat, Threads: 12, DeletedAt: time.Now().Add(-72 * time.Hour)}}

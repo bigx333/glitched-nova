@@ -1779,7 +1779,14 @@ func TestMobileSandboxHideOrphanCleanupAndExtendedTimeouts(t *testing.T) {
 	be.mu.Lock()
 	be.rpcCalls = nil
 	be.mu.Unlock()
-	createMobileSandbox(st, sh)
+	sh.projectSheetSig.Set(false)
+	sh.OpenMachines()
+	tt.Resize(390, 3000)
+	advanceFrames(tt, 600*time.Millisecond)
+	tapByLabel(t, tt, "New sandbox")
+	advanceFrames(tt, 600*time.Millisecond)
+	tapByLabel(t, tt, "Create sandbox")
+	advanceFrames(tt, 600*time.Millisecond)
 	toggleSandboxState(st, sh, protocol.SandboxInstance{
 		ID: "sb-1", ProviderID: protocol.SandboxProviderBoat, HostID: "host-boat-1", Name: "boat-worker", State: "stopped",
 	}, true)
