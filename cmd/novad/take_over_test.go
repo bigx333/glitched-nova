@@ -3,7 +3,7 @@ package main
 import (
 	"bytes"
 	"cmp"
-	"context"
+	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
@@ -16,19 +16,20 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
 
 	"glitched-nova/internal/daemon/lifecycle"
+	"glitched-nova/internal/protocol"
 )
 
-// envTestNovad makes the test binary a novad: "real", or one that answers a
-// request for a ticket with the status before the token that it takes. After the
-// status, "?" is for one without the data directory's lock, and "!" for one that
-// doesn't stop. With "starts" as its token, it is one that is still starting,
-// and with "without" it gives no ticket.
+// envTestNovad makes the test binary a novad: "real", or one that answers
+// /healthz as it says: "ready", "busy" (not ready), "silent" (no answer), "nobody"
+// (without its PID), or "leaves" (ready, but it gives up its lock first) and
+// "passes" (and waits until another process has it). After that, "?" is for one
+// without the data directory's lock, "!" for one that doesn't stop, and "+" for
+// one that is still starting.
 const envTestNovad = "NOVAD_TEST_RUN_AS"
 
 func TestMain(m *testing.M) {
@@ -45,14 +46,16 @@ func TestMain(m *testing.M) {
 func actAsNovad(as string) {
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, syscall.SIGTERM)
-	other, token, _ := strings.Cut(as, " ")
 	df, _ := parseDaemonFlags(os.Args[2:], os.Stderr, os.Stderr)
+	answer := strings.TrimRight(as, "?!+")
 	locked := df.dataDir
-	if strings.HasPrefix(token, "starts") {
+	if strings.HasSuffix(as, "+") {
 		locked = filepath.Join(df.dataDir, "novad-starts")
 	}
-	if !strings.HasSuffix(other, "?") { // hasn't locked anything yet
-		if _, err := lifecycle.AcquireLock(locked); err != nil {
+	var lock *lifecycle.InstanceLock
+	if !strings.HasSuffix(as, "?") { // hasn't locked anything yet
+		var err error
+		if lock, err = lifecycle.AcquireLock(locked); err != nil {
 			panic(err)
 		}
 	}
@@ -64,30 +67,36 @@ func actAsNovad(as string) {
 		panic(err)
 	}
 	go http.Serve(ln, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var status int
-		_, _ = fmt.Sscan(other, &status)
-		if r.Method == http.MethodPost && r.URL.Path == "/api/ws-ticket" && r.Header.Get("Authorization") == "Bearer "+token {
-			status = http.StatusOK
+		if r.Method != http.MethodGet || r.URL.Path != "/healthz" || r.Header.Get("Authorization") != "" {
+			panic("asked for more than its health")
 		}
-		if status == 1 { // no answer
+		pid := os.Getpid()
+		switch answer {
+		case "silent":
 			<-r.Context().Done()
 			return
+		case "nobody":
+			pid = 0
+		case "leaves", "passes":
+			_ = lock.Unlock()
+			for held := answer == "leaves"; !held; time.Sleep(time.Millisecond) {
+				_, holder, _ := lifecycle.IsLockHeld(df.dataDir)
+				held = holder != 0 && holder != pid
+			}
 		}
-		w.WriteHeader(status)
-		if status == http.StatusOK && token != "without" {
-			_, _ = w.Write([]byte(`{"ticket":"t"}`))
-		}
+		_ = json.NewEncoder(w).Encode(protocol.HealthStatus{Ready: answer != "busy", PID: pid})
 	}))
 	fmt.Println("up")
 	<-stop
-	if strings.HasSuffix(other, "!") { // doesn't stop
+	if strings.HasSuffix(as, "!") { // doesn't stop
 		select {}
 	}
 }
 
-func startNovad(t *testing.T, exe, as string, args ...string) *exec.Cmd {
+func startNovad(t *testing.T, cwd, exe, as string, args ...string) *exec.Cmd {
 	t.Helper()
 	cmd := exec.Command(exe, args...)
+	cmd.Dir = cwd
 	cmd.Env = append(os.Environ(), envTestNovad+"="+as, "GORACE=atexit_sleep_ms=0")
 	cmd.Stderr = os.Stderr
 	out, err := cmd.StdoutPipe()
@@ -151,41 +160,49 @@ func TestTakeOver(t *testing.T) {
 	oldNovadStopTimeout, otherStartTimeout, askNovadTimeout = time.Second, 100*time.Millisecond, 500*time.Millisecond
 	t.Cleanup(func() { oldNovadStopTimeout, otherStartTimeout, askNovadTimeout = origStop, origStart, origAsk })
 	t.Setenv("HTTP_PROXY", "http://127.0.0.1:1") // is never asked
-	const token = "the-hubs-token"
-	takingOver := []string{"daemon", "--data-dir", "{dir}", "--listen", "{addr}", "--take-over", "x"}
+	const (
+		token   = "the-hubs-token"
+		unclear = "running but doesn't answer. Stop and start the sandbox"
+	)
+	usual := []string{"daemon", "--data-dir", "{dir}", "--listen", "{addr}", "--remote-token-file", "{dir}/remote-token"}
+	takingOver := append(slices.Clone(usual), "--take-over", "x")
 
 	for _, tc := range []struct {
 		name, exe, as string
-		args          []string // {dir} and {addr} are replaced
+		active        string   // the token in the file; "old" if empty
+		args          []string // {dir}, {addr} and {port} are replaced
 		kept          bool
 		fails         string // the error
 		leave         bool   // the process goes on, and isn't kept as the novad
 	}{
-		{name: "takes the token", as: "200 " + token, kept: true},
-		{name: "written differently", as: "401 " + token, args: []string{"daemon", "--listen={addr}", "--data-dir={dir}/"}, kept: true},
-		{name: "itself took over", as: "401 " + token, args: takingOver, kept: true},
-		{name: "on every address", as: "200 " + token, args: []string{"daemon", "--data-dir", "{dir}", "--listen", "0.0.0.0:{port}"}, kept: true},
-		{name: "on every address, also IPv6", as: "200 " + token, args: []string{"daemon", "--data-dir", "{dir}", "--listen", ":{port}"}, kept: true},
-		{name: "refuses the token", as: "401 old"},
-		{name: "itself took over and refuses it", as: "401 old", args: takingOver},
-		{name: "refuses it with 403", as: "403 old"},
-		{name: "has no lock yet", as: "401? old"},
-		{name: "another version", exe: otherVersion, as: "401 " + token},
-		{name: "answers with an error", as: "503 x", fails: "running but doesn't answer. Stop and start the sandbox", leave: true},
-		{name: "gives no ticket", as: "200 without", fails: "running but doesn't answer. Stop and start the sandbox", leave: true},
-		{name: "is too slow", as: "1 x", fails: "running but doesn't answer. Stop and start the sandbox", leave: true},
-		{name: "waits to take over", as: "401? old", args: takingOver, leave: true},
-		{name: "another data directory", as: "401 " + token, args: []string{"daemon", "--data-dir", "{dir}2", "--listen", "{addr}"}, leave: true},
-		{name: "not a daemon", as: "401? " + token, args: []string{"status", "--listen", "{addr}", "--data-dir", "{dir}"}, leave: true},
-		{name: "doesn't stop", as: "401! old", fails: "did not stop within 1s, so no new one was started: daemon lock already held (pid {pid})", leave: true},
-		{name: "is starting", as: "503 starts", args: takingOver, fails: "still starting. Try again later, or stop and start the sandbox if that doesn't help: daemon lock already held (pid {pid})", leave: true},
-		{name: "under another program", as: "401 old", args: []string{"serve", "--listen", "{addr}", "--data-dir", "{dir}"}, fails: "process {pid} uses", leave: true},
+		{name: "uses the token", as: "ready", active: token, kept: true},
+		{name: "written differently", as: "ready", active: token, args: []string{"daemon", "--listen={addr}", "--data-dir=data/", "--remote-token-file= data/../data/remote-token "}, kept: true},
+		{name: "without the subcommand", as: "ready", active: token, args: append([]string{"--dev=false"}, usual[1:]...), kept: true},
+		{name: "itself took over", as: "ready", active: token, args: takingOver, kept: true},
+		{name: "on every address", as: "ready", active: token, args: []string{"daemon", "--data-dir", "{dir}", "--listen", ":{port}", "--remote-token-file", "{dir}/remote-token"}, kept: true},
+		{name: "has another token", as: "ready"},
+		{name: "itself took over and has another token", as: "ready", args: takingOver},
+		{name: "reads its token elsewhere", as: "ready", active: token, args: []string{"daemon", "--data-dir", "{dir}", "--listen", "{addr}", "--remote-token-file", "{dir}/another"}},
+		{name: "reads no token", as: "ready", active: token, args: []string{"daemon", "--data-dir", "{dir}", "--listen", "{addr}"}},
+		{name: "another version", exe: otherVersion, as: "silent", active: token},
+		{name: "has no lock", as: "ready?", active: token, leave: true},
+		{name: "has no lock and another token", as: "ready?", leave: true},
+		{name: "isn't ready", as: "busy", active: token, fails: unclear, leave: true},
+		{name: "isn't ready and has another token", as: "busy", fails: unclear, leave: true},
+		{name: "is too slow", as: "silent", fails: unclear, leave: true},
+		{name: "doesn't say who it is", as: "nobody", active: token, fails: unclear, leave: true},
+		{name: "gives up its lock", as: "leaves", active: token, fails: "by something else meanwhile. Try again", leave: true},
+		{name: "gives up its lock and has another token", as: "leaves", fails: "by something else meanwhile. Try again", leave: true},
+		{name: "another data directory", as: "ready", active: token, args: []string{"daemon", "--data-dir", "{dir}2", "--listen", "{addr}", "--remote-token-file", "{dir}/remote-token"}, leave: true},
+		{name: "doesn't stop", as: "ready!", fails: "did not stop within 1s, so no new one was started: daemon lock already held (pid {pid})", leave: true},
+		{name: "is starting", as: "busy+", args: takingOver, fails: "still starting. Try again later, or stop and start the sandbox if that doesn't help: daemon lock already held (pid {pid})", leave: true},
+		{name: "under another program", as: "ready", active: token, args: []string{"serve", "--listen", "{addr}", "--data-dir", "{dir}", "--remote-token-file", "{dir}/remote-token"}, fails: "process {pid} uses", leave: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir, addr := filepath.Join(t.TempDir(), "data"), freeAddr(t)
 			active, starts := filepath.Join(dir, "remote-token"), filepath.Join(dir, "novad-starts")
-			staged := filepath.Join(starts, "1")
-			for file, tok := range map[string]string{active: "old", staged: token} {
+			staged, before := filepath.Join(starts, "1"), cmp.Or(tc.active, "old")
+			for file, tok := range map[string]string{active: before, staged: token, filepath.Join(dir, "another"): token} {
 				if err := lifecycle.WriteRemoteToken(file, tok); err != nil {
 					t.Fatal(err)
 				}
@@ -194,24 +211,15 @@ func TestTakeOver(t *testing.T) {
 				tc.exe = exe
 			}
 			if tc.args == nil {
-				tc.args = []string{"daemon", "--data-dir", "{dir}", "--listen", "{addr}"}
+				tc.args = usual
 			}
 			var args []string
 			for _, arg := range tc.args {
 				args = append(args, strings.NewReplacer("{dir}", dir, "{addr}", addr, "{port}", portOf(addr)).Replace(arg))
 			}
-			old := startNovad(t, tc.exe, tc.as, args...)
-			// A shell that has the command in its arguments is no novad.
-			shell := exec.Command("/bin/sh", "-c", "read x; : novad daemon --data-dir "+dir)
-			if _, err := shell.StdinPipe(); err != nil {
-				t.Fatal(err)
-			}
-			if err := shell.Start(); err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { _ = shell.Process.Kill(); _ = shell.Wait() })
+			old := startNovad(t, filepath.Dir(dir), tc.exe, tc.as, args...)
 
-			kept, lock, err := takeOver(context.Background(), dir, addr, staged, active)
+			kept, lock, err := takeOver(t.Context(), dir, addr, staged, " "+active)
 			fails := strings.ReplaceAll(tc.fails, "{pid}", fmt.Sprint(old.Process.Pid))
 			if kept != tc.kept || (err != nil) != (fails != "") || err != nil && !strings.Contains(err.Error(), fails) {
 				t.Errorf("kept %v, error %v", kept, err)
@@ -221,81 +229,124 @@ func TestTakeOver(t *testing.T) {
 			}
 			_ = lock.Unlock()
 			want := token
-			if tc.kept || tc.fails != "" {
-				want = "old"
+			if tc.fails != "" {
+				want = before
 			}
 			if got, _ := lifecycle.ReadToken(active); got != want {
 				t.Errorf("the active token is %q, want %q", got, want)
 			}
-			alive := func(cmd *exec.Cmd) bool {
-				exe, err := os.Readlink(fmt.Sprintf("/proc/%d/exe", cmd.Process.Pid))
-				return err == nil && exe != ""
-			}
-			if alive(old) != (tc.leave || tc.kept) {
-				t.Errorf("the old one runs: %v", alive(old))
-			}
-			if !alive(shell) {
-				t.Error("the shell was stopped")
+			exe, err := os.Readlink(fmt.Sprintf("/proc/%d/exe", old.Process.Pid))
+			if alive := err == nil && exe != ""; alive != (tc.leave || tc.kept) {
+				t.Errorf("the old one runs: %v", alive)
 			}
 		})
 	}
 }
 
-// Only the novad that was found can say something about itself.
-func TestTakeOverDoesNotAskAnotherProgram(t *testing.T) {
+// The lock can go to another process between the look at its holder and the
+// decision. Neither is stopped then.
+func TestTakeOverLeavesANewHolderAlone(t *testing.T) {
 	exe, _ := needsProc(t)
-	for _, tc := range []struct{ name, listen, reply string }{
-		{"refuses on another port", "127.0.0.1:0", "401 "},
-		{"gives a ticket on another port", "127.0.0.1:0", `200 {"ticket":"t"}`},
-		{"refuses where novad listens on another address", "127.0.0.2:{port}", "401 "},
-		{"no address", "", "401 "},
-		{"refuses at the address of a novad that is still starting", "same", "401 "},
-		{"gives a ticket there", "same", `200 {"ticket":"t"}`},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			var asked atomic.Bool
+	for _, before := range []string{"old", "new"} {
+		dir, addr := filepath.Join(t.TempDir(), "data"), freeAddr(t)
+		active, staged := filepath.Join(dir, "remote-token"), filepath.Join(dir, "novad-starts", "1")
+		for file, tok := range map[string]string{active: before, staged: "new"} {
+			if err := lifecycle.WriteRemoteToken(file, tok); err != nil {
+				t.Fatal(err)
+			}
+		}
+		args := []string{"daemon", "--data-dir", dir, "--listen", addr, "--remote-token-file", active}
+		old := startNovad(t, dir, exe, "passes", args...)
+		next := exec.Command(exe, "daemon", "--data-dir", dir, "--remote-token-file", active)
+		next.Env = append(os.Environ(), envTestNovad+"=ready", "GORACE=atexit_sleep_ms=0")
+		if err := next.Start(); err != nil { // it waits for the lock
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = next.Process.Kill(); _ = next.Wait() })
+		kept, lock, err := takeOver(t.Context(), dir, addr, staged, active)
+		_ = lock.Unlock()
+		if kept || err == nil || !strings.Contains(err.Error(), "by something else meanwhile") {
+			t.Errorf("%s: kept %v, error %v", before, kept, err)
+		}
+		if held, pid, _ := lifecycle.IsLockHeld(dir); !held || pid != next.Process.Pid {
+			t.Errorf("%s: the lock is held %v by %d, want by %d", before, held, pid, next.Process.Pid)
+		}
+		if exe, _ := os.Readlink(fmt.Sprintf("/proc/%d/exe", old.Process.Pid)); exe == "" {
+			t.Errorf("%s: the first one was stopped", before)
+		}
+		if got, _ := lifecycle.ReadToken(active); got != before {
+			t.Errorf("the active token is %q, want %q", got, before)
+		}
+	}
+}
+
+// Another program can have the port, also one that says it is novad. It learns
+// nothing, and the novad that has the lock is left alone.
+func TestTakeOverDoesNotTrustAnotherProgram(t *testing.T) {
+	exe, _ := needsProc(t)
+	for _, reply := range []string{`401 `, `200 {"ready":true}`, `200 {"ready":true,"pid":1}`, `200 {"ticket":"t"}`} {
+		for _, before := range []string{"old", "new"} {
+			var asked []string
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				asked.Store(true)
-				status, body, _ := strings.Cut(tc.reply, " ")
+				asked = append(asked, fmt.Sprint(r.Method, " ", r.URL, " ", r.Header["Authorization"]))
+				status, body, _ := strings.Cut(reply, " ")
 				n, _ := strconv.Atoi(status)
 				w.WriteHeader(n)
 				_, _ = w.Write([]byte(body))
 			}))
-			defer srv.Close()
 			dir, addr := filepath.Join(t.TempDir(), "data"), srv.Listener.Addr().String()
 			staged, active := filepath.Join(dir, "novad-starts", "1"), filepath.Join(dir, "remote-token")
-			for file, tok := range map[string]string{active: "old", staged: "new"} {
+			for file, tok := range map[string]string{active: before, staged: "new"} {
 				if err := lifecycle.WriteRemoteToken(file, tok); err != nil {
 					t.Fatal(err)
 				}
 			}
-			args := []string{"daemon", "--data-dir", dir}
-			if tc.listen == "same" {
-				// It says so, and the fake one must not take the port itself.
-				args = append(args, "--listen", addr, "--remote-token-env", "NO_LISTENER")
-			} else if tc.listen != "" {
-				args = append(args, "--listen", strings.ReplaceAll(tc.listen, "{port}", portOf(addr)))
-			}
-			old := startNovad(t, exe, "401 old", args...)
+			// It is told to listen there, but doesn't yet.
+			old := startNovad(t, dir, exe, "ready", "daemon", "--data-dir", dir, "--listen", addr, "--remote-token-file", active, "--remote-token-env", "NO_LISTENER")
 			kept, lock, err := takeOver(t.Context(), dir, addr, staged, active)
 			_ = lock.Unlock()
+			srv.Close()
 			if kept || err == nil || !strings.Contains(err.Error(), "running but doesn't answer") {
-				t.Errorf("kept %v, error %v", kept, err)
+				t.Errorf("%s, %s: kept %v, error %v", reply, before, kept, err)
 			}
-			if asked.Load() {
-				t.Error("the other program got the token")
-			}
-			if err := old.Process.Signal(syscall.Signal(0)); err != nil {
-				t.Errorf("the novad was stopped: %v", err)
+			if !slices.Equal(asked, []string{"GET /healthz []"}) {
+				t.Errorf("%s, %s: the other program was asked %q", reply, before, asked)
 			}
 			if held, pid, _ := lifecycle.IsLockHeld(dir); !held || pid != old.Process.Pid {
-				t.Error("the novad was stopped")
+				t.Errorf("%s, %s: the novad was stopped", reply, before)
 			}
-			if got, _ := lifecycle.ReadToken(active); got != "old" {
-				t.Errorf("the active token is %q", got)
+			if got, _ := lifecycle.ReadToken(active); got != before {
+				t.Errorf("%s: the active token is %q, want %q", reply, got, before)
 			}
-		})
+		}
 	}
+}
+
+// ticketStatus asks the novad at addr for a ticket.
+func ticketStatus(t *testing.T, addr, token string) int {
+	req, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://"+addr+"/api/ws-ticket", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := (&http.Transport{DisableKeepAlives: true}).RoundTrip(req)
+	if err != nil {
+		return 0
+	}
+	defer resp.Body.Close()
+	return resp.StatusCode
+}
+
+// novadsOf returns the novads that were started for dataDir.
+func novadsOf(dataDir string) (pids []int) {
+	entries, _ := os.ReadDir("/proc")
+	for _, e := range entries {
+		pid, err := strconv.Atoi(e.Name())
+		if err != nil || pid == os.Getpid() {
+			continue
+		}
+		if df, ok := daemonFlagsOf(pid); ok && df.dataDir == dataDir {
+			pids = append(pids, pid)
+		}
+	}
+	return pids
 }
 
 // An ordinary start can wait for the lock while a take-over writes the token,
@@ -333,8 +384,8 @@ func TestDaemonReadsItsTokenOnceItHasTheLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = lock.Unlock()
-	until("it doesn't listen", func() bool { return askNovad(t.Context(), portOf(addr), "any", always) == http.StatusUnauthorized })
-	if status := askNovad(t.Context(), portOf(addr), "new", always); status != http.StatusOK {
+	until("it doesn't listen", func() bool { return ticketStatus(t, addr, "any") == http.StatusUnauthorized })
+	if status := ticketStatus(t, addr, "new"); status != http.StatusOK {
 		t.Errorf("the token in the file gets status %d", status)
 	}
 }
@@ -345,9 +396,8 @@ func TestStartsOfASandboxLeaveOneNovad(t *testing.T) {
 	dir, addr := filepath.Join(t.TempDir(), "data"), freeAddr(t)
 	active := filepath.Join(dir, "remote-token")
 	t.Cleanup(func() {
-		pids, _ := novadsOf(dir)
-		for _, pid := range pids {
-			_ = pid.Kill()
+		for _, pid := range novadsOf(dir) {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
 		}
 	})
 	n := 0
@@ -384,7 +434,7 @@ func TestStartsOfASandboxLeaveOneNovad(t *testing.T) {
 					t.Fatalf("no result of the start with %s", token)
 				}
 			}
-			if status := askNovad(t.Context(), portOf(addr), token, always); status != http.StatusOK {
+			if status := ticketStatus(t, addr, token); status != http.StatusOK {
 				t.Errorf("after the result, %s gets status %d", token, status)
 			}
 		}
@@ -392,12 +442,12 @@ func TestStartsOfASandboxLeaveOneNovad(t *testing.T) {
 	one := func() int {
 		t.Helper()
 		for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(20 * time.Millisecond) {
-			pids, err := novadsOf(dir)
-			if err == nil && len(pids) == 1 {
-				return pids[0].Pid
+			pids := novadsOf(dir)
+			if _, holder, _ := lifecycle.IsLockHeld(dir); len(pids) == 1 && pids[0] == holder {
+				return holder
 			}
 			if time.Now().After(deadline) {
-				t.Fatalf("novads %v, %v", pids, err)
+				t.Fatalf("novads %v", pids)
 			}
 		}
 	}
@@ -413,7 +463,7 @@ func TestStartsOfASandboxLeaveOneNovad(t *testing.T) {
 	if second == first {
 		t.Error("a start with another token kept the old novad")
 	}
-	if askNovad(t.Context(), portOf(addr), "first", always) != http.StatusUnauthorized {
+	if ticketStatus(t, addr, "first") != http.StatusUnauthorized {
 		t.Error("the old token still works")
 	}
 	// Two starts at the same time, with a token that the running one doesn't take.
@@ -462,58 +512,5 @@ func TestStartThatFailsAfterTheOldNovadStoppedIsReported(t *testing.T) {
 	}
 	if _, err := os.Stat(staged); !os.IsNotExist(err) {
 		t.Errorf("the token of this attempt is still there: %v", err)
-	}
-}
-
-func always() bool { return true }
-
-// Another program can take the port between the check and the connection.
-func TestAskNovadSendsNothingOnceItIsUnsure(t *testing.T) {
-	var asked atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		asked.Add(1)
-		w.WriteHeader(http.StatusUnauthorized)
-	}))
-	defer srv.Close()
-	for sure, want := range []int32{0, 0, 1} {
-		checks := 0
-		askNovad(t.Context(), portOf(srv.Listener.Addr().String()), "token", func() bool { checks++; return checks <= sure })
-		if got := asked.Load(); got != want {
-			t.Errorf("sure %d times: it was asked %d times, want %d", sure, got, want)
-		}
-	}
-}
-
-func TestListensAt(t *testing.T) {
-	needsProc(t)
-	other := exec.Command("sleep", "60")
-	if err := other.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = other.Process.Kill(); _ = other.Wait() })
-	for addr, want := range map[string]bool{
-		"127.0.0.1:0": true, "0.0.0.0:0": true, ":0": true, "127.0.0.2:0": false, "[::1]:0": false,
-	} {
-		ln, err := net.Listen("tcp", addr)
-		if err != nil {
-			t.Logf("%s: %v", addr, err) // without IPv6
-			continue
-		}
-		port := portOf(ln.Addr().String())
-		if got := listensAt(os.Getpid(), port); got != want {
-			t.Errorf("%s: %v", addr, got)
-		}
-		if listensAt(other.Process.Pid, port) {
-			t.Errorf("%s: a process without it has it", addr)
-		}
-		_ = ln.Close()
-		if listensAt(os.Getpid(), port) {
-			t.Errorf("%s: still listens", addr)
-		}
-	}
-	for _, port := range []string{"", "0", "x"} {
-		if listensAt(os.Getpid(), port) {
-			t.Errorf("listens at port %q", port)
-		}
 	}
 }
