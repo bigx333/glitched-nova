@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"time"
 
 	"glitched-nova/internal/daemon/store"
@@ -182,6 +183,37 @@ func (s *Server) SendToCrewWith(ctx context.Context, captain protocol.Thread, th
 	_, err := s.callHub(ctx, hubCall{Method: protocol.MethodMessageSend, Params: raw, ThreadID: captain.ID, Mode: protocol.PermissionFullAccess,
 		Captain: &store.CaptainCard{Thread: captain}, Files: files})
 	return err
+}
+
+// AskForCaptain asks the hub for a Captain on record, for an agent whose thread is
+// own. placed is the ID of a captainAsk; an older novad has none.
+func (s *Server) AskForCaptain(ctx context.Context, own protocol.Thread, placed string) error {
+	raw, err := json.Marshal(protocol.CaptainCreateParams{Title: "Spock"})
+	if err != nil {
+		return err
+	}
+	_, err = s.callHub(ctx, hubCall{Method: protocol.MethodCaptainCreate, Params: raw, ThreadID: own.ID, Mode: protocol.PermissionSupervised, Captain: &store.CaptainCard{Thread: own}, Placed: placed})
+	return err
+}
+
+// ForgetCaptainPath makes this an older hub, which sandboxes that connect from now
+// on can't ask whether an agent may make a Captain.
+func (s *Server) ForgetCaptainPath() {
+	s.pool.SetRelayHandler(hubRPCPrefix, func(w http.ResponseWriter, r *http.Request, hostID string) {
+		if r.URL.Path == hubCaptainPath {
+			http.NotFound(w, r)
+			return
+		}
+		s.serveHubRPC(w, r, hostID)
+	})
+}
+
+// DisownSandboxes answers sandboxes that connect from now on as a hub that doesn't
+// manage them.
+func (s *Server) DisownSandboxes() {
+	s.pool.SetRelayHandler(hubRPCPrefix, func(w http.ResponseWriter, _ *http.Request, _ string) {
+		http.Error(w, "not a managed sandbox", http.StatusForbidden)
+	})
 }
 
 // NoteSandboxGone records that the provider of a sandbox no longer has it.

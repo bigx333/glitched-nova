@@ -128,6 +128,18 @@ func (m *State) PostComment(st *state.AppState, prID string) {
 	}
 }
 
+// FileDraft names what is being written about one file, for Drafts and
+// Commenting.
+func FileDraft(prID, path string) string { return prID + "?" + path }
+
+// PostFileComment sends what is written about the file path.
+func (m *State) PostFileComment(st *state.AppState, prID, path string) {
+	draft := m.Drafts(FileDraft(prID, path)).Comment
+	if body := strings.TrimSpace(draft.Peek()); body != "" {
+		m.comment(st, prID, "comment-"+FileDraft(prID, path), body, path, func() { clearSent(draft, body) })
+	}
+}
+
 // comment posts body about a pull request, or about its file path.
 func (m *State) comment(st *state.AppState, prID, key, body, path string, sent func()) {
 	pr := Find(st, prID)
