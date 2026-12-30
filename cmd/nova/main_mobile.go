@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/plugins/permissionflow"
+	"github.com/egoist/mygo/plugins/preferences"
 	mygoprotocol "github.com/egoist/mygo/protocol"
 	"github.com/egoist/mygo/ui"
 
@@ -66,6 +68,9 @@ func main() {
 		handleURL(rawURL)
 	})
 
+	// A notification's ID is the link to its thread.
+	mygo.App.OnNotificationClick(handleURL)
+
 	mygo.App.WhenReady(func() {
 		dataDir := resolveMobileDataDir()
 		if err := os.MkdirAll(dataDir, 0o700); err != nil {
@@ -97,6 +102,7 @@ func main() {
 		}
 		st.VisualRuntime = visualRT
 
+		bgCtx, bgCancel := context.WithCancel(context.Background())
 		win := mygo.NewWindow(mygo.WindowOptions{
 			Title: "Glitched Nova",
 			Content: ui.View(func() {
@@ -104,9 +110,37 @@ func main() {
 			}),
 		})
 		st.AttachWindow(win)
+
+		notifier := &phoneNotifier{
+			st: st,
+			sh: sh,
+			allowed: func() bool {
+				status, err := permissionflow.Check(permissionflow.Notifications)
+				return err == nil && status == permissionflow.Granted
+			},
+			ask: func() bool {
+				status, err := permissionflow.Request(bgCtx, permissionflow.Notifications)
+				return err == nil && status == permissionflow.Granted
+			},
+			show: func(id, title, subtitle, body string) error {
+				return mygo.NewNotification(mygo.NotificationOptions{ID: id, Title: title, Subtitle: subtitle, Body: body}).Show()
+			},
+			save: func(on bool) {
+				if err := preferences.Set(phoneNotifyPrefKey, on); err != nil {
+					log.Printf("nova mobile: save the notification switch: %v", err)
+				}
+			},
+			keepRunning: mygo.Power.KeepRunning,
+			dispatch:    st.Dispatch,
+		}
+		wantNotifications := false
+		preferences.Get(phoneNotifyPrefKey, &wantNotifications)
+		notifier.start(wantNotifications)
+		backend.setPhoneNotifier(notifier)
+		mygo.Power.OnSuspend(notifier.suspend)
+		mygo.Power.OnResume(notifier.resume)
 		visualRT.AttachWindow(win)
 
-		bgCtx, bgCancel := context.WithCancel(context.Background())
 		var closeOnce sync.Once
 		cleanup := func() {
 			closeOnce.Do(func() {

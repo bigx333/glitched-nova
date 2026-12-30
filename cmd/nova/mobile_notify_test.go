@@ -1,0 +1,157 @@
+package main
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/mobile"
+	"glitched-nova/internal/ui/state"
+)
+
+type phoneNote struct{ id, title, subtitle string }
+
+// fakePhone stands in for the system. The test runs what is sent to the UI.
+type fakePhone struct {
+	n       *phoneNotifier
+	ui      chan func()
+	notes   chan phoneNote
+	allowed bool // Changed only while no check runs.
+	answer  bool // What the user says when asked.
+	saved   []bool
+	held    int
+}
+
+func newFakePhone(want, allowed bool) *fakePhone {
+	st := state.NewAppState(nil)
+	st.Sound.SetMuted(true)
+	st.ActiveHub.ID = "hub-1"
+	st.Preferences.SystemNotifications = false // The desktops' switch.
+	f := &fakePhone{ui: make(chan func(), 8), notes: make(chan phoneNote, 8), allowed: allowed}
+	f.n = &phoneNotifier{
+		st: st, sh: mobile.NewShell(),
+		allowed: func() bool { return f.allowed },
+		ask:     func() bool { f.allowed = f.answer; return f.answer },
+		show: func(id, title, subtitle, _ string) error {
+			f.notes <- phoneNote{id, title, subtitle}
+			return nil
+		},
+		save:        func(on bool) { f.saved = append(f.saved, on) },
+		keepRunning: func(string) func() { f.held++; return func() { f.held-- } },
+		dispatch:    func(fn func()) { f.ui <- fn },
+	}
+	f.n.start(want)
+	if want {
+		f.runUI()
+	}
+	return f
+}
+
+func (f *fakePhone) runUI() { (<-f.ui)() }
+
+func TestPhoneTellsOfWhatTheDesktopTellsOf(t *testing.T) {
+	f := newFakePhone(true, true)
+	st, sh := f.n.st, f.n.sh
+	st.Threads = []protocol.Thread{{ID: "th", Title: "Deploy"}}
+	b := newClientBackend(nil)
+	b.setPhoneNotifier(f.n)
+	ask := func() {
+		b.tellOfRequest(st, protocol.RuntimeRequest{ID: "r", ThreadID: "th", Title: "Ship it?"}, nil)
+	}
+	want := func(when, title, subtitle string) {
+		t.Helper()
+		select {
+		case got := <-f.notes:
+			if got.title != title || got.subtitle != subtitle {
+				t.Fatalf("%s: %+v", when, got)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatalf("%s: no notification", when)
+		}
+	}
+
+	ask()
+	want("a question", "Nova needs your input", "Ship it?")
+	b.tellOfRunEnd(st, "th", protocol.RunStatusCompleted, "")
+	want("the end of a run", "Turn completed", "Deploy")
+
+	// None for the chat on the screen, but again once the app is out of sight.
+	sh.ActiveThreadID = "th"
+	ask()
+	f.n.suspend()
+	b.tellOfRunEnd(st, "th", protocol.RunStatusFailed, "boom")
+	want("in the background", "Run failed", "Deploy")
+	f.n.resume()
+	f.runUI()
+
+	// None with the switch off.
+	sh.ActiveThreadID = ""
+	sh.NotificationsOn = false
+	f.n.set(false)
+	ask()
+	sh.NotificationsOn = true
+	b.tellOfRunEnd(st, "th", protocol.RunStatusCompleted, "")
+	want("only the last one", "Turn completed", "Deploy")
+	if len(f.notes) != 0 {
+		t.Fatalf("%d more notifications", len(f.notes))
+	}
+}
+
+func TestPhoneNotificationOpensItsThread(t *testing.T) {
+	f := newFakePhone(true, true)
+	st, sh := f.n.st, f.n.sh
+	f.n.tell("th", "Turn completed", "", "")
+	id := (<-f.notes).id
+	if applyMobileDeepLink(id, st, sh); sh.ActiveThreadID != "th" {
+		t.Fatalf("%s opened %q", id, sh.ActiveThreadID)
+	}
+	st.ActiveHub.ID = "hub-2"
+	if applyMobileDeepLink(id, st, sh); sh.ActiveThreadID != "" || sh.ActiveTab != mobile.TabMachines || len(st.Toasts) != 1 {
+		t.Fatalf("on another hub: thread %q, tab %d, toasts %+v", sh.ActiveThreadID, sh.ActiveTab, st.Toasts)
+	}
+}
+
+func TestPhoneNotificationSwitchShowsWhatTheSystemAllows(t *testing.T) {
+	f := newFakePhone(false, false)
+	turnOn := func() {
+		f.n.sh.NotificationsOn = true // As the switch does.
+		f.n.set(true)
+		f.runUI()
+	}
+	turnOn() // The user refuses.
+	if f.n.sh.NotificationsOn || f.saved[len(f.saved)-1] || len(f.n.st.Toasts) != 1 || !strings.Contains(f.n.st.Toasts[0].Body, "settings") {
+		t.Fatalf("refused: on %v, saved %v, toasts %+v", f.n.sh.NotificationsOn, f.saved, f.n.st.Toasts)
+	}
+	f.answer = true
+	turnOn()
+	if !f.n.sh.NotificationsOn || !f.saved[len(f.saved)-1] {
+		t.Fatalf("allowed: on %v, saved %v", f.n.sh.NotificationsOn, f.saved)
+	}
+	for _, allowed := range []bool{false, true} { // Changed in the phone's settings.
+		f.n.suspend()
+		f.allowed = allowed
+		f.n.resume()
+		f.runUI()
+		if f.n.sh.NotificationsOn != allowed {
+			t.Fatalf("allowed %v in the settings, the switch shows %v", allowed, f.n.sh.NotificationsOn)
+		}
+	}
+}
+
+func TestPhoneKeepsRunningOnlyWhileAnAgentWorks(t *testing.T) {
+	f := newFakePhone(true, true)
+	f.n.suspend()
+	if f.held != 0 {
+		t.Fatal("runs on with nothing to wait for")
+	}
+	f.n.st.Threads = []protocol.Thread{{ID: "th", Status: protocol.ThreadStatusWorking, ActiveRunID: "r"}}
+	f.n.suspend()
+	if f.held != 1 {
+		t.Fatal("doesn't run on while an agent works")
+	}
+	if f.n.resume(); f.held != 0 {
+		t.Fatal("still held when the app is back")
+	}
+	f.runUI()
+}

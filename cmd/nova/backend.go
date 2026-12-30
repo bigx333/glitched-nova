@@ -33,6 +33,7 @@ type clientBackend struct {
 	mu                    sync.RWMutex
 	client                *client.Client
 	notify                NotifyFunc
+	phone                 *phoneNotifier // On a phone, instead of notify.
 	onTraySync            func()
 	dispatch              func(func())
 	cliUpdateInitialDelay time.Duration
@@ -177,6 +178,13 @@ func (b *clientBackend) Client() *client.Client {
 func (b *clientBackend) SetNotifyFunc(fn NotifyFunc) {
 	b.mu.Lock()
 	b.notify = fn
+	b.mu.Unlock()
+}
+
+// setPhoneNotifier has a phone's notifier tell what notify tells on a desktop.
+func (b *clientBackend) setPhoneNotifier(n *phoneNotifier) {
+	b.mu.Lock()
+	b.phone = n
 	b.mu.Unlock()
 }
 
@@ -612,11 +620,18 @@ func (b *clientBackend) hasCustomDispatcher() bool {
 	return custom != nil
 }
 
-func (b *clientBackend) notifyUser(title, subtitle, body, group string) {
+// notifyUser shows a system notification about a thread if the user wants them.
+func (b *clientBackend) notifyUser(st *state.AppState, threadID, title, subtitle, body, group string) {
 	b.mu.RLock()
-	fn := b.notify
+	fn, phone := b.notify, b.phone
 	b.mu.RUnlock()
-	if fn != nil {
+	if phone != nil {
+		if phone.sh.NotificationsOn {
+			phone.tell(threadID, title, subtitle, body)
+		}
+		return
+	}
+	if fn != nil && st.Preferences.SystemNotifications {
 		fn(title, subtitle, body, group)
 	}
 }
@@ -1969,9 +1984,6 @@ func (b *clientBackend) tellOfRequest(st *state.AppState, req protocol.RuntimeRe
 	if player != nil && st.Preferences.CompletionSound != "" {
 		player.Play("knock")
 	}
-	if !st.Preferences.SystemNotifications {
-		return
-	}
 	subtitle := req.Title
 	if subtitle == "" {
 		subtitle = "Action required"
@@ -1980,7 +1992,7 @@ func (b *clientBackend) tellOfRequest(st *state.AppState, req protocol.RuntimeRe
 	if body == "" {
 		body = fmt.Sprintf("Thread needs your %s response.", req.Kind)
 	}
-	b.notifyUser("Nova needs your input", subtitle, body, "nova.req."+req.ID)
+	b.notifyUser(st, req.ThreadID, "Nova needs your input", subtitle, body, "nova.req."+req.ID)
 }
 
 // turnEnd is what is known of the last turn that ended in a thread.
@@ -2141,9 +2153,6 @@ func howRunEnded(ctx context.Context, cli *client.Client, threadID string, end t
 }
 
 func (b *clientBackend) tellOfRunEnd(st *state.AppState, threadID string, status protocol.RunStatus, errText string) {
-	if !st.Preferences.SystemNotifications {
-		return
-	}
 	title := "Turn completed"
 	body := "Your agent finished its run."
 	switch status {
@@ -2160,7 +2169,7 @@ func (b *clientBackend) tellOfRunEnd(st *state.AppState, threadID string, status
 	if th, ok := st.FindThread(threadID); ok && th.Title != "" {
 		subtitle = th.Title
 	}
-	b.notifyUser(title, subtitle, body, "nova.run."+threadID)
+	b.notifyUser(st, threadID, title, subtitle, body, "nova.run."+threadID)
 }
 
 // listCrew loads one Captain's crew roster (captain.crewList), which carries
