@@ -372,11 +372,13 @@ func (s *Server) askForCrew(ctx context.Context, l store.CrewLink, wake bool) (r
 		}
 	}
 	err = ask(ctx, l.HostID, joinCrewRequest(l.ThreadID, s.crewCaptain(ctx, captain, l.ParentThreadID), l.From()))
-	after, code := context.WithoutCancel(ctx), "" // The machine may use up the time.
+	after := context.WithoutCancel(ctx) // The machine may use up the time.
 	if err == nil {
 		return false, s.store.AgreeCrewLink(after, l)
-	} else if !errors.Is(err, hosts.ErrNotSent) {
-		code = mapRPCError(err).Code
+	}
+	code := mapRPCError(err).Code
+	if errors.Is(err, hosts.ErrNotSent) {
+		code = protocol.ErrCodeUnavailable
 	}
 	switch code {
 	case protocol.ErrCodeInvalidRequest:
