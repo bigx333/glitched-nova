@@ -594,6 +594,7 @@ func runGUI(args []string) error {
 	mygo.App.WhenReady(func() {
 		backend := newClientBackend(nil)
 		st := state.NewAppState(backend)
+		st.AwaitHubPreferences()
 		st.Connection = state.ConnReconnecting
 		shell.LoadShellPrefs(st)
 
