@@ -1,0 +1,220 @@
+package mobile
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+
+	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/state"
+)
+
+// usageHub answers what the hub knows about usage limits.
+type usageHub struct {
+	*mockMobileBackend
+	list  []protocol.ProviderRateLimits
+	err   error
+	calls int
+}
+
+func (h *usageHub) Call(ctx context.Context, method string, params, result any) error {
+	if method != protocol.MethodProviderRateLimits {
+		return h.mockMobileBackend.Call(ctx, method, params, result)
+	}
+	h.calls++
+	if h.err != nil {
+		return h.err
+	}
+	return copyJSON(protocol.ProviderRateLimitsResult{Providers: h.list}, result)
+}
+
+func usageOf(provider, hostID string, session, weekly float64) protocol.ProviderRateLimits {
+	now := usageNow()
+	short, long, seen := now.Add(2*time.Hour+13*time.Minute), now.Add(4*24*time.Hour), now.Add(-time.Minute)
+	return protocol.ProviderRateLimits{
+		ProviderID: provider, HostID: hostID, PlanLabel: "Max 20x", UpdatedAt: &seen,
+		Windows: []protocol.RateLimitWindow{
+			{ID: "five_hour", Kind: protocol.RateLimitSession, Label: "Session (5h)", WindowDurationMins: 300, UsedPercent: &session, ResetsAt: &short},
+			{ID: "seven_day", Kind: protocol.RateLimitWeekly, Label: "Weekly", WindowDurationMins: 10080, UsedPercent: &weekly, ResetsAt: &long},
+		},
+	}
+}
+
+// usageHosts are machines whose accounts usageOnAll reports with those of the hub.
+var usageHosts = []protocol.Host{
+	{ID: "vm-1", Name: "build-server-in-the-basement-of-the-office"}, {ID: "vm-2", Name: "gpu-node"}, {ID: "vm-3", Name: "laptop"},
+}
+
+func usageOnAll() []protocol.ProviderRateLimits {
+	list := []protocol.ProviderRateLimits{usageOf("claude", "local", 42, 54), usageOf("codex", "local", 12, 30)}
+	for _, h := range usageHosts {
+		list = append(list, usageOf("claude", h.ID, 20, 97), usageOf("codex", h.ID, 5, 83))
+	}
+	return list
+}
+
+// usagePhone shows the Agents tab. wait lets time go by.
+func usagePhone(t *testing.T, list ...protocol.ProviderRateLimits) (be *usageHub, st *state.AppState, sh *Shell, tt *ui.Tester, wait func(time.Duration)) {
+	t.Helper()
+	now := time.Now()
+	usageNow = func() time.Time { return now }
+	t.Cleanup(func() { usageNow = time.Now })
+	st = seededAppState(&mockMobileBackend{}, &mockMobileHubs{})
+	be = &usageHub{mockMobileBackend: st.Backend.(*mockMobileBackend), list: list}
+	st.Backend = be
+	for i := range st.Threads { // A spinner would redraw all the time.
+		st.Threads[i].Status = protocol.ThreadStatusIdle
+	}
+	st.Hosts = append(st.Hosts, usageHosts...)
+	sh = NewShell()
+	sh.ActiveTab = TabAgents
+	tt = newPhoneTester(st, sh)
+	return be, st, sh, tt, func(d time.Duration) {
+		now = now.Add(d)
+		tt.Advance(d)
+		tt.Frame()
+	}
+}
+
+func tapUsage(t *testing.T, tt *ui.Tester) {
+	t.Helper()
+	r, ok := tt.Find("Usage limits")
+	if !ok {
+		t.Fatalf("no usage button; texts %q", tt.Texts())
+	}
+	tapRect(tt, r)
+	tt.Advance(time.Second)
+	tt.Frame()
+}
+
+func wantUsage(t *testing.T, tt *ui.Tester, when string, want ...string) {
+	t.Helper()
+	for _, w := range want {
+		if !slices.ContainsFunc(tt.Texts(), func(s string) bool { return strings.Contains(s, w) }) {
+			t.Errorf("%s: no %q in %q", when, w, tt.Texts())
+		}
+	}
+}
+
+func TestPhoneShowsUsageOfEachAccount(t *testing.T) {
+	be, st, sh, tt, wait := usagePhone(t)
+	st.SetRateLimits([]protocol.ProviderRateLimits{usageOf("claude", "local", 42, 54), usageOf("codex", "local", 12, 30)})
+	be.list = st.RateLimitsForHost("local")
+	st.ReloadRateLimits(usageNow())
+	tt.Frame()
+	before := be.calls
+	wait(5 * time.Minute)
+	if be.calls != before {
+		t.Errorf("asked the hub %d times while the details don't show", be.calls-before)
+	}
+	if a, _ := tt.AccessByRole(ui.RoleButton, "Usage limits"); !strings.Contains(a.Description, "Claude Code") || !strings.Contains(a.Description, "Codex") {
+		t.Errorf("the button says %q", a.Description)
+	}
+
+	tapUsage(t, tt)
+	if be.calls != before+1 {
+		t.Errorf("asked %d times as the details open", be.calls-before)
+	}
+	wantUsage(t, tt, "open", "Claude Code usage", "Codex usage", "42%", "54%", "12%", "30%", "Resets in 2 hr 8 min")
+	wait(61 * time.Second)
+	if be.calls != before+2 {
+		t.Errorf("asked %d times after a minute", be.calls-before)
+	}
+	wantUsage(t, tt, "a minute later", "Resets in 2 hr 7 min")
+
+	// Another hub has other accounts.
+	st.ResetForHubSwitch()
+	st.Connection = state.ConnReconnecting
+	st.Touch(state.DomainConnection, state.DomainData)
+	tt.Frame()
+	wantUsage(t, tt, "between hubs", "The hub can't be reached")
+	be.list = []protocol.ProviderRateLimits{usageOf("codex", "local", 77, 8)}
+	st.Connection = state.ConnConnected
+	st.Touch(state.DomainConnection)
+	tt.Frame()
+	tt.Frame()
+	wantUsage(t, tt, "on the other hub", "Codex usage", "77%")
+	if slices.Contains(tt.Texts(), "42%") {
+		t.Error("the other hub shows the usage of the first")
+	}
+
+	tt.Key(0, ui.KeyEscape)
+	tt.Advance(time.Second)
+	before = be.calls
+	wait(5 * time.Minute)
+	if be.calls != before {
+		t.Errorf("asked the hub %d times after the details closed", be.calls-before)
+	}
+	sh.ActiveTab = TabInbox
+	sh.Sync()
+	tt.Frame()
+	if _, ok := tt.AccessByRole(ui.RoleButton, "Usage limits"); ok {
+		t.Error("the usage button is on another tab")
+	}
+}
+
+func TestPhoneUsageStates(t *testing.T) {
+	be, st, _, tt, wait := usagePhone(t)
+	be.err = errors.New("the hub is busy")
+	tapUsage(t, tt)
+	wantUsage(t, tt, "failed", "Couldn't load usage limits")
+	be.err = nil
+	wait(state.RateLimitRetryInterval + time.Second)
+	wantUsage(t, tt, "without an account", "No usage limits yet")
+
+	be.list = usageOnAll()[:1]
+	r, ok := tt.Find("Refresh usage limits")
+	if !ok {
+		t.Fatal("no refresh button")
+	}
+	tapRect(tt, r)
+	tt.Frame()
+	wantUsage(t, tt, "refreshed", "Claude Code usage", "42%")
+	be.err = errors.New("the hub is busy")
+	r, _ = tt.Find("Refresh usage limits")
+	tapRect(tt, r)
+	tt.Frame()
+	wantUsage(t, tt, "refresh failed", "The last refresh failed", "42%")
+	st.Connection = state.ConnReconnecting
+	st.Touch(state.DomainConnection)
+	tt.Frame()
+	wantUsage(t, tt, "offline", "These numbers may be old", "42%")
+}
+
+func TestPhoneUsageFitsNarrowScreens(t *testing.T) {
+	for _, width := range []float32{320, 360, 390, 430} {
+		_, st, _, tt, _ := usagePhone(t)
+		st.ActiveHub.Name = "a-hub-with-a-rather-long-name"
+		st.ApplyCLIUpdates(galCLIUpdates(), false)
+		st.SetRateLimits(usageOnAll())
+		tt.Resize(width, 640)
+		tt.Frame()
+		tt.Frame()
+		btn, _ := tt.Find("Usage limits")
+		title, _ := tt.Find("Agents")
+		icon, ok := tt.Find("CLI updates icon")
+		if !ok || btn.W < HitMin || btn.H < HitMin || btn.X < 0 || btn.X+btn.W > title.X || title.X+title.W > icon.X || title.W < 40 {
+			t.Errorf("at %v: button %+v, title %+v, next %+v", width, btn, title, icon)
+		}
+		tapUsage(t, tt)
+		for _, s := range []string{"Claude Code usage", "42%", "Codex usage"} {
+			if r, ok := tt.Find(s); !ok || r.X < ScreenMargin || r.X+r.W > width-ScreenMargin {
+				t.Errorf("at %v: %q is at %+v", width, s, r)
+			}
+		}
+	}
+	all := usageOnAll()
+	st := state.NewAppState(nil)
+	shown, more := usageInBar(st, slices.Clone(all), 390)
+	if len(shown) != 2 || more != 6 || shown[0].HostID != "vm-1" || shown[0].ProviderID != "claude" {
+		t.Errorf("shows %+v and %d more, want those closest to their limits", shown, more)
+	}
+	if shown, more = usageInBar(st, all[:2], 390); len(shown) != 2 || more != 0 || shown[0].ProviderID != "claude" {
+		t.Errorf("shows %+v and %d more of two", shown, more)
+	}
+}

@@ -101,6 +101,13 @@ func (s *AppState) RateLimitsFetchedAt() time.Time {
 	return s.rateLimitsFetchedAt
 }
 
+// RateLimitsLoading reports whether a provider.rateLimits call is in flight.
+func (s *AppState) RateLimitsLoading() bool { return s != nil && s.rateLimitsLoading }
+
+// RateLimitsFailed reports whether the last provider.rateLimits call failed in
+// a way that a retry may fix.
+func (s *AppState) RateLimitsFailed() bool { return s != nil && !s.rateLimitsFailedAt.IsZero() }
+
 // PollRateLimits fetches usage from the hub when it was never fetched, or
 // (with active set, meaning the window is in front) when the last fetch is
 // older than RateLimitPollInterval. force always fetches. After a failed

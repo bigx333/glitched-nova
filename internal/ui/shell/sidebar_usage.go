@@ -53,79 +53,13 @@ func renderSidebarUsageFooterRow(st *state.AppState) {
 }
 
 func renderSidebarUsage(st *state.AppState, wrap func(icons func())) {
-	c := ui.Current()
 	openKey := ui.NewSignal("")
-	tick := ui.NewSignal(uint64(0))
-	var timerCancel func()
-	schedule := func(wait time.Duration) {
-		if timerCancel != nil {
-			timerCancel()
-			timerCancel = nil
-		}
-		if wait <= 0 {
-			return
-		}
-		timerCancel = c.After(wait, func() {
-			timerCancel = nil
-			tick.Update(func(v uint64) uint64 { return v + 1 })
-		})
-	}
-	ui.OnCleanup(func() {
-		if timerCancel != nil {
-			timerCancel()
-			timerCancel = nil
-		}
-	})
-
-	type usagePollState struct {
-		open      bool
-		winActive bool
-		connGen   uint64
-		dataGen   uint64
-		tick      uint64
-	}
-	ui.Watch(func() usagePollState {
-		return usagePollState{
-			open:      openKey.Get() != "",
-			winActive: c.WindowActive().Get(),
-			connGen:   st.Track(state.DomainConnection),
-			dataGen:   st.Track(state.DomainData),
-			tick:      tick.Get(),
-		}
-	}, func(cur, prev usagePollState) {
-		now := usageNow()
-		if timerCancel != nil {
-			timerCancel()
-			timerCancel = nil
-		}
-		// Hydration loads usage. If that load failed and none has succeeded,
-		// nothing else may fetch until a reconnect: retry here (polls back off
-		// failures) and wake for the next attempt.
-		if _, failed := st.RateLimitRetryIn(now); failed && cur.winActive {
-			st.PollRateLimits(now, false, false)
-			if wait, failed := st.RateLimitRetryIn(now); failed {
-				schedule(wait)
-				return
-			}
-		}
-		accounts := usage.Reporting(st)
+	tick := usage.KeepCurrent(st, func() time.Time { return usageNow() }, func() bool { return openKey.Get() != "" })
+	ui.Watch(func() uint64 { return st.Track(state.DomainData) }, func(_, _ uint64) {
 		if key := openKey.Peek(); key != "" {
-			if _, ok := sidebarUsageAccount(accounts, key); !ok {
+			if _, ok := sidebarUsageAccount(usage.Reporting(st), key); !ok {
 				openKey.Set("")
 			}
-		}
-		if cur.open && len(accounts) > 0 {
-			// Hydration loads usage and streamed deltas keep it current; the
-			// open popover also polls, as Settings → Usage does, and redraws for
-			// its countdowns. Only trigger a poll on open, timer tick, activation,
-			// or reconnect so synchronous PollRateLimits completions on DomainData
-			// do not re-trigger themselves.
-			if !prev.open || cur.tick != prev.tick || (cur.winActive && !prev.winActive) || cur.connGen != prev.connGen {
-				st.PollRateLimits(now, cur.winActive, false)
-			}
-			schedule(st.RateLimitRefreshIn(now, accounts...))
-		} else if wait, ok := state.RateLimitNextChange(now, accounts...); ok {
-			schedule(max(wait, time.Second))
 		}
 	})
 

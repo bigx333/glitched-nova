@@ -1127,8 +1127,10 @@ func renderTopLevelShell(st *state.AppState, s *Shell) {
 				s.touch()
 			})
 		}, func() {
-			ui.Row().Key("mobile-header-logo").Style(style.Width(HitMin), style.Height(HitMin), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
-				theme.AppLogo(24)
+			ui.Show(func() bool { return s.activeTabSig.Get() == TabAgents }, func() { renderUsageButton(st) }, func() {
+				ui.Row().Key("mobile-header-logo").Style(style.Width(HitMin), style.Height(HitMin), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+					theme.AppLogo(24)
+				})
 			})
 		})
 	}, func() {
