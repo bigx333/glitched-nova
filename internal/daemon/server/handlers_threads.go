@@ -3316,8 +3316,12 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 		}
 		p.ThreadID = strings.TrimSpace(p.ThreadID)
 		existing, gerr := s.store.GetThread(ctx, p.ThreadID)
+		recorded, err := s.threadOnRecord(ctx, p.ThreadID) // Before the search, which records what it finds.
+		if err != nil {
+			return nil, err
+		}
 		if known := s.resolveThreadHost(ctx, p.ThreadID); gerr != nil && (s.isRemoteHost(known) || s.isRemoteHost(p.HostID)) {
-			return s.promoteElsewhere(ctx, known, p)
+			return s.promoteElsewhere(ctx, known, recorded != "", p)
 		}
 		if s.isRemoteHost(p.HostID) {
 			return nil, refuse(protocol.ErrCodeConflict, "This thread is on %s, but also on %s. The hub can't tell whose it is, so it can't become a Captain.", s.machineName(ctx, p.HostID), s.machineName(ctx, ""))

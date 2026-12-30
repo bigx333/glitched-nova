@@ -17,18 +17,13 @@ import (
 
 // promoteElsewhere makes a thread on another machine a Captain with full access,
 // and puts it on record. One that already is a Captain there, but isn't on
-// record, gets there the same way. known is where the hub thinks that it is. The
-// caller has the user's full access.
-func (s *Server) promoteElsewhere(ctx context.Context, known string, p protocol.CaptainPromoteThreadParams) (protocol.Thread, error) {
+// record, gets there the same way. known is where the hub thinks that it is, and
+// recorded says that this was on record before. The caller has the user's full
+// access.
+func (s *Server) promoteElsewhere(ctx context.Context, known string, recorded bool, p protocol.CaptainPromoteThreadParams) (protocol.Thread, error) {
 	hostID := cmp.Or(p.HostID, known)
-	if hostID != known {
-		// Without a record of its own, the hub only has what machines claim, which
-		// onlyOwner checks.
-		_, crewErr := s.store.CrewLink(ctx, p.ThreadID)
-		_, captainErr := s.store.RemoteCaptain(ctx, p.ThreadID)
-		if crewErr == nil || captainErr == nil || !s.isRemoteHost(hostID) {
-			return protocol.Thread{}, refuse(protocol.ErrCodeConflict, "This thread is on %s now. Look at it again before you make it a Captain.", s.machineName(ctx, known))
-		}
+	if hostID != known && (recorded || !s.isRemoteHost(hostID)) {
+		return protocol.Thread{}, refuse(protocol.ErrCodeConflict, "This thread is on %s now. Look at it again before you make it a Captain.", s.machineName(ctx, known))
 	}
 	if _, err := s.store.RemoteCaptain(ctx, p.ThreadID); err == nil {
 		th, err := s.threadAnywhere(ctx, p.ThreadID)
@@ -48,7 +43,7 @@ func (s *Server) promoteElsewhere(ctx context.Context, known string, p protocol.
 		return protocol.Thread{}, err
 	}
 	defer s.accessLocks.Lock(p.ThreadID)()
-	th, err := s.onlyOwner(ctx, hostID, known, p.ThreadID)
+	th, err := s.onlyOwner(ctx, hostID, known, recorded, p.ThreadID)
 	if err != nil {
 		return protocol.Thread{}, err
 	}
@@ -85,11 +80,11 @@ func (s *Server) promoteElsewhere(ctx context.Context, known string, p protocol.
 	return made, nil
 }
 
-// onlyOwner returns the thread from hostID, if that is the only machine that has
-// it. Every machine that can be reached is asked, so that none gets away with
-// claiming the thread of another. One that is away has a thread if it was seen
-// there before, or if it is the known one.
-func (s *Server) onlyOwner(ctx context.Context, hostID, known, threadID string) (protocol.Thread, error) {
+// onlyOwner returns the thread from hostID, if that is on record for it or the
+// only machine that has it. Without a record, every machine that can be reached is
+// asked, so that none gets away with claiming the thread of another. One that is
+// away has a thread if it was seen there before, or if it is the known one.
+func (s *Server) onlyOwner(ctx context.Context, hostID, known string, recorded bool, threadID string) (protocol.Thread, error) {
 	all, err := s.hosts.ListHosts(ctx, protocol.HostListParams{IncludeDisabled: true})
 	if err != nil {
 		return protocol.Thread{}, err
@@ -107,11 +102,11 @@ func (s *Server) onlyOwner(ctx context.Context, hostID, known, threadID string) 
 		ownErr = errors.New("unknown machine")
 		others []string
 	)
-	if seenOn != "" && seenOn != hostID && !slices.ContainsFunc(all, func(h protocol.Host) bool { return h.ID == seenOn }) {
+	if !recorded && seenOn != "" && seenOn != hostID && !slices.ContainsFunc(all, func(h protocol.Host) bool { return h.ID == seenOn }) {
 		others = append(others, "a deleted machine")
 	}
 	for _, h := range all {
-		if h.IsLocal {
+		if h.IsLocal || recorded && h.ID != hostID {
 			continue
 		}
 		wg.Go(func() {

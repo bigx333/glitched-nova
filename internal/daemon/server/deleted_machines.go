@@ -53,7 +53,8 @@ func (s *Server) storeSeenThreads(ctx context.Context, h protocol.Host) {
 }
 
 // uncopiedThreads lists the threads of h that the hub knows of but has no copy of
-// yet: one that was only just made, say.
+// yet: one that was only just made, say. Those that another machine says it has too
+// aren't in it, as storing one puts h on record for it.
 func (s *Server) uncopiedThreads(ctx context.Context, h protocol.Host) []protocol.Thread {
 	stored, err := s.store.ListRemoteThreadReplicas(ctx, h.ID)
 	if err != nil {
@@ -65,7 +66,7 @@ func (s *Server) uncopiedThreads(ctx context.Context, h protocol.Host) []protoco
 		seen = h.Sandbox.CachedThreads
 	}
 	return slices.DeleteFunc(slices.Clone(seen), func(th protocol.Thread) bool {
-		return th.ID == "" || slices.ContainsFunc(stored, func(have protocol.Thread) bool { return have.ID == th.ID })
+		return th.ID == "" || len(s.disputed(th.ID)) > 0 || slices.ContainsFunc(stored, func(have protocol.Thread) bool { return have.ID == th.ID })
 	})
 }
 

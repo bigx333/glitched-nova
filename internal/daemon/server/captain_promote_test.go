@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
@@ -106,56 +107,141 @@ func TestMakeCaptain(t *testing.T) {
 	}
 }
 
-// A thread becomes a Captain only if the hub finds it on one machine, and that is
-// the one that the user saw.
-func TestMakeCaptainChecksWhoHasTheThread(t *testing.T) {
+// promotion is a thread that is made a Captain, or not, on a hub with two
+// machines: that of Kirk, and other.
+type promotion struct {
+	*vmCaptainFixture
+	th    protocol.Thread
+	other string
+}
+
+// box adds a sandbox. No crew runs there, so nothing wakes it once it is stopped.
+func (f *vmCaptainFixture) box(t *testing.T, name string) string {
+	t.Helper()
+	res, err := f.app.SandboxCreate(t.Context(), protocol.SandboxCreateParams{ProviderID: protocol.SandboxProviderBoat, Name: name})
+	if err != nil || res.Host == nil {
+		t.Fatalf("SandboxCreate: %+v, %v", res, err)
+	}
+	return res.Host.ID
+}
+
+func (f *promotion) name(t *testing.T, hostID string) string {
+	t.Helper()
+	h, err := f.hub.Store().GetHost(t.Context(), hostID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return h.Name
+}
+
+func (f *promotion) refused(t *testing.T, what, hostID string, code protocol.ErrorCode, says ...string) {
+	t.Helper()
+	ctx := t.Context()
+	_, err := f.app.CaptainPromoteThread(ctx, protocol.CaptainPromoteThreadParams{ThreadID: f.th.ID, HostID: hostID})
+	wantRefusal(t, what, err, code, says...)
+	if _, err := f.hub.Store().RemoteCaptain(ctx, f.th.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("%s: on record: %v", what, err)
+	}
+	if th, err := f.vms[0].Store().GetThread(ctx, f.th.ID); err != nil || th.Kind == protocol.ThreadKindCaptain || th.PermissionMode != protocol.PermissionSupervised {
+		t.Errorf("%s: its machine has %+v, %v", what, th, err)
+	}
+}
+
+// The hub's record says whose a thread is. Another machine that says it has it too
+// doesn't keep the user from making it a Captain, and never gets it (CAP-201).
+func TestMakeCaptainGoesByTheRecord(t *testing.T) {
+	f := newVMCaptainFixture(t, 3)
+	ctx := t.Context()
+	p := &promotion{f, *f.plain(t, f.kirk.HostID, f.kirk.ProjectID), f.box(t, "claimer")}
+	own := p.th.HostID
+
+	_, err := f.app.CaptainPromoteThread(ctx, protocol.CaptainPromoteThreadParams{ThreadID: f.captain.ID, HostID: own})
+	wantRefusal(t, "one that the hub has too", err, protocol.ErrCodeConflict, "also on "+hostname(t))
+
+	f.claimOnOther(t, p.th, "mine")
+	p.refused(t, "seen on the machine that claims it", p.other, protocol.ErrCodeConflict, "is on "+p.name(t, own)+" now")
+	f.stopVM(t, own)
+	p.refused(t, "on a sleeping machine", own, protocol.ErrCodeUnavailable, "can't reach "+p.name(t, own), "try again")
+	p.refused(t, "on a sleeping machine, for an older app", "", protocol.ErrCodeUnavailable, "can't reach "+p.name(t, own))
+	if _, err := f.app.SandboxStart(ctx, protocol.SandboxActionParams{ProviderID: protocol.SandboxProviderBoat, SandboxID: strings.TrimPrefix(own, "sbx_boat_")}); err != nil {
+		t.Fatal(err)
+	}
+
+	eventually(t, 15*time.Second, func() bool {
+		th, err := f.app.CaptainPromoteThread(ctx, protocol.CaptainPromoteThreadParams{ThreadID: p.th.ID, HostID: own})
+		return err == nil && th.HostID == own && th.Kind == protocol.ThreadKindCaptain
+	}, "the claim blocks it")
+	if c, err := f.hub.Store().RemoteCaptain(ctx, p.th.ID); err != nil || c.HostID != own {
+		t.Errorf("on record = %+v, %v", c, err)
+	}
+	if th, err := f.vms[1].Store().GetThread(ctx, p.th.ID); err != nil || th.Kind == protocol.ThreadKindCaptain {
+		t.Errorf("the one that claims it has %+v, %v", th, err)
+	}
+
+	painter := f.start(t, crewParams("Painter"))
+	_, err = f.app.CaptainPromoteThread(ctx, protocol.CaptainPromoteThreadParams{ThreadID: painter.ID, HostID: own})
+	wantRefusal(t, "crew seen on another machine", err, protocol.ErrCodeConflict, "is on "+p.name(t, painter.HostID)+" now")
+}
+
+// Without a record, a thread becomes a Captain only if the hub finds it on one
+// machine, and that is the one that the user saw.
+func TestMakeCaptainWithoutARecord(t *testing.T) {
 	f := newVMCaptainFixture(t, 2)
 	ctx := t.Context()
-	painter := f.start(t, crewParams("Painter"))
-	plain := f.plain(t, f.kirk.HostID, f.kirk.ProjectID)
-	bridge, err := f.app.SandboxCreate(ctx, protocol.SandboxCreateParams{ProviderID: protocol.SandboxProviderBoat, Name: "bridge"})
-	if err != nil || bridge.Host == nil {
-		t.Fatalf("SandboxCreate: %+v, %v", bridge, err)
-	}
-	refused := func(what, hostID string, code protocol.ErrorCode, says ...string) {
+	other := f.box(t, "claimer")
+	unknown := func() *promotion {
 		t.Helper()
-		_, err := f.app.CaptainPromoteThread(ctx, protocol.CaptainPromoteThreadParams{ThreadID: plain.ID, HostID: hostID})
-		wantRefusal(t, what, err, code, says...)
-		if _, err := f.hub.Store().RemoteCaptain(ctx, plain.ID); !errors.Is(err, store.ErrNotFound) {
-			t.Errorf("%s: on record: %v", what, err)
-		}
-		if th, err := f.vms[0].Store().GetThread(ctx, plain.ID); err != nil || th.Kind == protocol.ThreadKindCaptain || th.PermissionMode != protocol.PermissionSupervised {
-			t.Errorf("%s: its machine has %+v, %v", what, th, err)
-		}
-	}
-	name := func(hostID string) string {
-		h, err := f.hub.Store().GetHost(ctx, hostID)
+		th, err := f.vms[0].Store().CreateThread(ctx, protocol.ThreadCreateParams{ProjectID: f.kirk.ProjectID, Title: "Plain", WorktreeMode: "scratch", ProviderID: "mock", ModelID: "mock-sonnet", PermissionMode: protocol.PermissionSupervised})
 		if err != nil {
 			t.Fatal(err)
 		}
-		return h.Name
+		return &promotion{f, th, other}
 	}
-	refused("seen on another machine", bridge.Host.ID, protocol.ErrCodeNotFound, "bridge doesn't have this thread")
-	_, err = f.app.CaptainPromoteThread(ctx, protocol.CaptainPromoteThreadParams{ThreadID: painter.ID, HostID: plain.HostID})
-	wantRefusal(t, "crew seen on another machine", err, protocol.ErrCodeConflict, "is on "+name(painter.HostID)+" now")
+	own := f.kirk.HostID
 
-	f.claimOnOther(t, *plain, "mine")
-	refused("on two machines", plain.HostID, protocol.ErrCodeConflict, "is on "+name(plain.HostID), "also on "+name(painter.HostID))
-	refused("on two machines, for an older app", "", protocol.ErrCodeConflict, name(painter.HostID))
+	one := unknown()
+	one.refused(t, "seen on another machine", other, protocol.ErrCodeNotFound, "claimer doesn't have this thread")
+
+	two, three := unknown(), unknown()
+	f.claimOnOther(t, two.th, "mine")
+	f.claimOnOther(t, three.th, "mine")
+	two.refused(t, "on two machines", own, protocol.ErrCodeConflict, "but also on")
+	two.refused(t, "on two machines, for an older app", "", protocol.ErrCodeConflict, "but also on")
 	if _, err := f.app.ThreadList(ctx, protocol.ThreadListParams{}); err != nil {
 		t.Fatal(err)
 	}
-	f.stopVM(t, painter.HostID)
-	if h, err := f.hub.Store().GetHost(ctx, painter.HostID); err != nil || h.Sandbox == nil || !slices.ContainsFunc(h.Sandbox.CachedThreads, func(th protocol.Thread) bool { return th.ID == plain.ID }) {
+	if host, err := f.hub.Store().RecordedThreadHost(ctx, two.th.ID); err != nil || host != "" {
+		t.Fatalf("on record: %q, %v", host, err)
+	}
+	f.stopVM(t, two.other)
+	if h, err := f.hub.Store().GetHost(ctx, two.other); err != nil || h.Sandbox == nil || !slices.ContainsFunc(h.Sandbox.CachedThreads, func(th protocol.Thread) bool { return th.ID == two.th.ID }) {
 		t.Fatalf("the hub forgot what the sleeping machine has: %+v, %v", h.Sandbox, err)
 	}
-	refused("also on a sleeping machine", plain.HostID, protocol.ErrCodeConflict, "also on "+name(painter.HostID))
+	two.refused(t, "also on a sleeping machine", own, protocol.ErrCodeConflict, "also on "+two.name(t, two.other))
+	if _, err := f.app.ThreadGet(ctx, two.th.ID); err == nil {
+		t.Error("the one that is awake got the thread")
+	}
+	two.refused(t, "also on a sleeping machine, opened before", own, protocol.ErrCodeConflict, "also on "+two.name(t, two.other))
 
-	_, err = f.app.CaptainPromoteThread(ctx, protocol.CaptainPromoteThreadParams{ThreadID: f.captain.ID, HostID: plain.HostID})
-	wantRefusal(t, "one that the hub has too", err, protocol.ErrCodeConflict, "also on "+hostname(t))
+	if _, err := f.app.SandboxStart(ctx, protocol.SandboxActionParams{ProviderID: protocol.SandboxProviderBoat, SandboxID: strings.TrimPrefix(two.other, "sbx_boat_")}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.vms[1].Store().DeleteThread(ctx, two.th.ID); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, 15*time.Second, func() bool {
+		th, err := f.app.CaptainPromoteThread(ctx, protocol.CaptainPromoteThreadParams{ThreadID: two.th.ID, HostID: own})
+		return err == nil && th.HostID == own
+	}, "it stays blocked after the other machine gave the thread up")
 
-	f.stopVM(t, plain.HostID)
-	refused("on a sleeping machine", plain.HostID, protocol.ErrCodeUnavailable, "can't reach "+name(plain.HostID), "try again")
+	f.stopVM(t, three.other)
+	three.refused(t, "before the other machine is deleted", own, protocol.ErrCodeConflict, "also on "+three.name(t, three.other))
+	if _, err := f.app.SandboxDelete(ctx, protocol.SandboxDeleteParams{ProviderID: protocol.SandboxProviderBoat, SandboxID: strings.TrimPrefix(three.other, "sbx_boat_"), Confirm: true, AllowHistoryLoss: true}); err != nil {
+		t.Fatal(err)
+	}
+	if th, err := f.app.CaptainPromoteThread(ctx, protocol.CaptainPromoteThreadParams{ThreadID: three.th.ID, HostID: own}); err != nil || th.HostID != own {
+		t.Errorf("with the other machine deleted: %+v, %v", th, err)
+	}
 }
 
 // The projects of a sleeping sandbox are known, also after the hub restarts, and

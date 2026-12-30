@@ -174,9 +174,10 @@ func (s *Server) passToFork(ctx context.Context, threadID, hostID string) bool {
 
 // findThread asks the connected machines for a thread that isn't on record. If
 // two have it, the hub can't tell whose it is: it returns "", and refuseDisputed
-// says why.
+// says why. One of the two that is away now still counts until it is removed.
 func (s *Server) findThread(ctx context.Context, threadID string) string {
 	var asked, passed []protocol.Host
+	away := slices.Clone(s.disputed(threadID))
 	route := client.RouteOf(ctx)
 	for _, h := range s.onlineRemoteHosts(ctx) {
 		if slices.Contains(route.Passed, h.ID) {
@@ -187,6 +188,7 @@ func (s *Server) findThread(ctx context.Context, threadID string) string {
 	}
 	for _, group := range [][]protocol.Host{asked, passed} {
 		found := make([]*protocol.Thread, len(group))
+		answered := make([]bool, len(group))
 		var wg sync.WaitGroup
 		for i, h := range group {
 			wg.Go(func() {
@@ -196,7 +198,9 @@ func (s *Server) findThread(ctx context.Context, threadID string) string {
 				}
 				asking, cancel := context.WithTimeout(ctx, 10*time.Second)
 				defer cancel()
-				if th, err := cli.ThreadGet(asking, threadID); err == nil && th != nil && th.ID == threadID {
+				th, err := cli.ThreadGet(asking, threadID)
+				answered[i] = err == nil || isNotFound(err)
+				if err == nil && th != nil && th.ID == threadID {
 					found[i] = th
 				}
 			})
@@ -205,6 +209,11 @@ func (s *Server) findThread(ctx context.Context, threadID string) string {
 		s.remoteIndexMu.Lock()
 		delete(s.disputedThreads, threadID)
 		s.remoteIndexMu.Unlock()
+		away = slices.DeleteFunc(away, func(id string) bool {
+			i := slices.IndexFunc(group, func(h protocol.Host) bool { return h.ID == id })
+			_, err := s.store.GetHost(ctx, id)
+			return i >= 0 && answered[i] || errors.Is(err, store.ErrNotFound)
+		})
 		var has []int
 		way := ""
 		for i, th := range found {
@@ -218,19 +227,19 @@ func (s *Server) findThread(ctx context.Context, threadID string) string {
 			}
 		}
 		switch {
-		case len(has) == 1:
+		case len(has) == 1 && len(away) == 0:
 			hostID := group[has[0]].ID
 			if !s.rememberRemoteThreadInfo(*found[has[0]], hostID) {
 				hostID, _ = s.threadOnRecord(ctx, threadID) // Since just now.
 				return s.unlessPassed(ctx, hostID)
 			}
 			return hostID
-		case len(has) > 1:
+		case len(has) > 0:
 			var on []string
 			for _, i := range has {
 				on = append(on, group[i].ID)
 			}
-			return s.dispute(ctx, threadID, on)
+			return s.dispute(ctx, threadID, append(on, away...))
 		case way != "":
 			if owner, err := s.threadOnRecord(ctx, threadID); err != nil || owner != "" {
 				return s.unlessPassed(ctx, owner)
