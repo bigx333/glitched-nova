@@ -134,6 +134,10 @@ func TestProjectsOfOneNameSayWhereTheyAre(t *testing.T) {
 			t.Errorf("%s is %q, want %q", s.Projects[i].ID, got, want)
 		}
 	}
+	groups := s.projectThreadGroups([]protocol.Thread{{ID: "t", ProjectID: "nova3"}, {ID: "u", ProjectID: "swarm"}})
+	if len(groups) != 2 || groups[0].Title != "swarm" || groups[1].Title != "nova · Studio · dev/nova" {
+		t.Errorf("the sidebar has %+v", groups)
+	}
 	for _, p := range s.ProjectsForHost("b") {
 		if p.ID == "swarm" && s.ProjectPlace(p) != "" {
 			t.Errorf("the hub's project is %q in the list of a machine with a copy", s.ProjectLabel(p))
