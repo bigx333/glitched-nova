@@ -216,6 +216,7 @@ func renderThreadsHeader(st *state.AppState, m *threadsUI, items *ui.Memo[[]list
 		ui.Dynamic(func() {
 			n, sel := shown.Get(), len(picked.Get())
 			what, selecting := countOf(n, "thread"), m.selecting.Get()
+			filters := filtersOn(m.ProjectFilter.Get(), m.Provider.Get(), m.TagFilter.Get(), m.FolderFilter.Get())
 			if selecting {
 				what = strconv.Itoa(sel) + " selected"
 			}
@@ -237,8 +238,8 @@ func renderThreadsHeader(st *state.AppState, m *threadsUI, items *ui.Memo[[]list
 					})
 				case !selecting:
 					filter := "Filter"
-					if on := m.filtersOn(); on > 0 {
-						filter += " · " + strconv.Itoa(on)
+					if filters > 0 {
+						filter += " · " + strconv.Itoa(filters)
 					}
 					button("mobile-threads-filter", filter, func() { m.show(filterPage(st, m)) })
 				}
