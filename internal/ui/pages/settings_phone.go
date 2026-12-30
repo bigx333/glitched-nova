@@ -3,6 +3,7 @@ package pages
 import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/chart"
 
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
@@ -22,10 +23,16 @@ type PhoneKit struct {
 	Row    func(key, title, desc string, control func())
 	Button func(key any, spec theme.ButtonSpec) ui.Element
 	Field  func(value *ui.Signal[string], spec theme.FieldSpec) *ui.TextInputElement
+	Area   func(value *ui.Signal[string]) *ui.TextAreaElement // grows with its text
 	Switch func(on *ui.Signal[bool]) ui.Element
 	// Choice is one of labels, all visible. It calls SetChanged on its
 	// element after pick.
 	Choice func(labels []string, selected func() int, pick func(int)) ui.Element
+	// Model shows the model that current returns, and has one choose another.
+	Model func(current func() (provID, modelID string), choose func(provID, modelID string))
+	// CodeLink and OnLink follow the links in Markdown.
+	CodeLink func(code string) (dest string, ok bool)
+	OnLink   func(dest string)
 	// Notifications builds the switch of the phone's own notifications. The
 	// hub's preference is that of the desktop apps.
 	Notifications func()
@@ -51,6 +58,8 @@ var phoneNotes = map[string]string{
 	"gen-prompt-suggestions": "On the phone, tap the suggestion to fill it in.",
 	"app-code-font":          desktopOnly,
 	"app-diff-layout":        desktopOnly,
+	"th-subagents":           "Only for the desktop app; the phone has no tabs.",
+	"git-sign":               "Only for the desktop app; the phone doesn't commit.",
 	"notif-sys":              "This switch is for this phone alone.",
 	"app-bg":                 "The phone shows only Aurora; the others are for the desktop app.",
 }
@@ -103,6 +112,7 @@ func (p *Pages) phoneScreen(st *state.AppState, kit *PhoneKit, build func(q func
 		}
 	})
 	p.ensureMarkdownLinks(st)
+	p.MarkdownOpts.CodeLink, p.MarkdownOpts.OnLink = kit.CodeLink, kit.OnLink
 	build(func() string { return "" }, pagePalette(st))
 }
 
@@ -127,11 +137,74 @@ func setFieldOf(value *ui.Signal[string], spec theme.FieldSpec) *ui.TextInputEle
 	return theme.Field(value, spec)
 }
 
+// setTextArea builds a text field of several lines, height high on the desktop.
+func setTextArea(value *ui.Signal[string], height float32) *ui.TextAreaElement {
+	if k := phoneKit(); k != nil {
+		return k.Area(value)
+	}
+	in := ui.TextArea(value)
+	in.Style(s.Width(s.Fill), s.Height(height))
+	return in
+}
+
+func setIconButton(key, icon, label string) ui.Element {
+	if k := phoneKit(); k != nil {
+		return k.Button(key, theme.ButtonSpec{Variant: theme.ButtonGhost, Icon: icon, Tooltip: label})
+	}
+	return theme.IconButton(icon, label, false).Key(key)
+}
+
 func setSwitch(on *ui.Signal[bool]) ui.Element {
 	if k := phoneKit(); k != nil {
 		return k.Switch(on)
 	}
 	return ui.Switch(on, "")
+}
+
+// setCheck builds a check box in a list, and on the phone a switch.
+func setCheck(key, name string, checked func() bool, toggle func(), pal *ui.Memo[theme.Palette]) {
+	k := phoneKit()
+	if k == nil {
+		renderCheckToggle(key, checked, toggle, pal)
+		return
+	}
+	on := ui.NewSignal(checked())
+	ui.Watch(checked, func(v, _ bool) { on.Set(v) })
+	k.Switch(on).Key(key).Label(name).OnChange(toggle)
+}
+
+// setBeside is on the phone the width that a row's content needs beside its
+// controls: with less room they go under it.
+func setBeside(width float32) s.Attr {
+	if phoneKit() == nil {
+		return s.MinWidth(0)
+	}
+	return s.Of(s.Basis(width), s.MinWidth(0))
+}
+
+// setBoxGap parts two boxes in a row, which the desktop's column does itself.
+func setBoxGap() {
+	if phoneKit() != nil {
+		ui.Column().Style(s.Height(theme.Space12), s.NoShrink(true))
+	}
+}
+
+// setTicks are the labels under a chart's bands: on the phone only as many as
+// fit, away from the edges.
+func setTicks(b chart.Band) []chart.Tick {
+	ticks := b.Ticks()
+	const fit = 5
+	if phoneKit() == nil || len(ticks) <= fit {
+		return ticks
+	}
+	every := (len(ticks) + fit - 1) / fit
+	var out []chart.Tick
+	for i, t := range ticks {
+		if i%every == every/2 {
+			out = append(out, t)
+		}
+	}
+	return out
 }
 
 // setColorWell builds a color, which a phone needs as high as its fields.
@@ -165,6 +238,30 @@ func setSelect(selected *ui.Signal[string], options []string, width float32) ui.
 		}, func(i int) { selected.Set(options[i]) })
 	}
 	return ui.Select(selected, options).Style(s.Width(width), s.Height(28))
+}
+
+// setChartChoice is what a chart chooses a point in, for chosen. A finger's
+// choice ends as it leaves, before its day can be read, so the phone keeps
+// the last one in chosen; the chart's own must end, or it takes Back.
+func setChartChoice(chosen *ui.Signal[int]) *ui.Signal[int] {
+	if phoneKit() == nil {
+		return chosen
+	}
+	choice := ui.NewSignal(-1)
+	ui.Watch(choice.Get, func(i, _ int) {
+		if i >= 0 {
+			chosen.Set(i)
+		}
+	})
+	return choice
+}
+
+// setForget clears what was typed as its form goes away, by Back too: the
+// phone keeps the state of its pages, and a secret must not wait in it.
+func setForget(typed *ui.Signal[string]) {
+	if phoneKit() != nil {
+		ui.OnCleanup(func() { typed.Set("") })
+	}
 }
 
 // setLine builds a line of a form: a row across the card, and on the phone

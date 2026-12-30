@@ -160,7 +160,7 @@ func (p *Pages) renderSettingsAccountPool(st *state.AppState, q func() string, p
 	setGroupTitle("Routing policy", func() {
 		ui.Dynamic(func() {
 			busy := ps.Busy.Get() == "refresh-all"
-			theme.Button("pool-refresh-all", theme.ButtonSpec{Variant: theme.ButtonGhost, Icon: "arrow.clockwise", Label: "Refresh all", Loading: busy}).
+			setSpecButton("pool-refresh-all", theme.ButtonSpec{Variant: theme.ButtonGhost, Icon: "arrow.clockwise", Label: "Refresh all", Loading: busy}).
 				OnClick(func() { poolRefreshAll(st, ps) })
 		})
 	})
@@ -230,7 +230,7 @@ func (p *Pages) renderPoolPolicyCard(st *state.AppState, ps *accountPoolState, p
 			busy := ps.Busy.Get()
 			setInset("pool-parent-banner").Children(func() {
 				ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(theme.Space12), style.Wrap(true)).Children(func() {
-					ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(theme.Space2)).Children(func() {
+					ui.Column().Style(style.Grow(1), style.Shrink(1), setBeside(220), style.Gap(theme.Space2)).Children(func() {
 						theme.Label(theme.BodyStrong, "Parent pool detected", style.Color{})
 						theme.Label(theme.Small, poolParentSummary(parent), style.Color{}).
 							Style(style.TextColor(func() style.Color { return pal.Get().TextSecondary }))
@@ -246,7 +246,7 @@ func (p *Pages) renderPoolPolicyCard(st *state.AppState, ps *accountPoolState, p
 							if parent.Mode == mode {
 								v = theme.ButtonPrimary
 							}
-							theme.Button(key, theme.ButtonSpec{Variant: v, Size: theme.SizeCompact, Label: label, Loading: busy == key}).
+							setSpecButton(key, theme.ButtonSpec{Variant: v, Size: theme.SizeCompact, Label: label, Loading: busy == key}).
 								OnClick(func() {
 									m := mode
 									poolSetConfig(st, ps, key, protocol.PoolConfigUpdate{ParentMode: &m}, nil)
@@ -345,7 +345,7 @@ func (p *Pages) renderPoolProviderCard(st *state.AppState, ps *accountPoolState,
 						Style(style.TextColor(func() style.Color { return pal.Get().TextSecondary }), style.MaxWidth(settingsDescWidth))
 				})
 			})
-			ui.Switch(routing, "").
+			setSwitch(routing).
 				Key("pool-routing-" + pid).
 				Label(name + " pool routing").
 				OnChange(func() {
@@ -359,11 +359,11 @@ func (p *Pages) renderPoolProviderCard(st *state.AppState, ps *accountPoolState,
 		ui.Row().Key("pool-add-row-"+pid).Style(style.Align(style.Center), style.Gap(theme.Space8), style.Wrap(true)).Children(func() {
 			ui.Dynamic(func() {
 				busy := ps.Busy.Get()
-				theme.Button("pool-add-login-"+pid, theme.ButtonSpec{Variant: theme.ButtonSecondary, Icon: "person.crop.circle.badge.plus", Label: "Sign in", Loading: busy == "login-"+pid}).
+				setSpecButton("pool-add-login-"+pid, theme.ButtonSpec{Variant: theme.ButtonSecondary, Icon: "person.crop.circle.badge.plus", Label: "Sign in", Loading: busy == "login-"+pid}).
 					Label("Sign in to " + name).
 					OnClick(func() { poolStartLogin(st, ps, prov) })
 				if prov == protocol.PoolProviderClaude {
-					theme.Button("pool-add-apikey-claude", theme.ButtonSpec{Variant: theme.ButtonSecondary, Icon: "key", Label: "Add API key"}).
+					setSpecButton("pool-add-apikey-claude", theme.ButtonSpec{Variant: theme.ButtonSecondary, Icon: "key", Label: "Add API key"}).
 						OnClick(func() {
 							ps.ClaudePanel.Set(poolPanelClaudeAPIKey)
 						})
@@ -442,6 +442,7 @@ func poolStartLogin(st *state.AppState, ps *accountPoolState, prov protocol.Pool
 
 func poolClaudePanels(st *state.AppState, ps *accountPoolState, c *ui.Context, pal *ui.Memo[theme.Palette]) {
 	ui.Show(func() bool { return ps.ClaudePanel.Get() == poolPanelClaudeOAuth }, func() {
+		setForget(ps.ClaudeCode)
 		setInset("pool-claude-oauth").Children(func() {
 			theme.Label(theme.BodyStrong, "Sign in to Claude", style.Color{})
 			theme.Label(theme.Small, "Open the link, approve access, then paste the code the final page shows.", style.Color{}).
@@ -457,11 +458,11 @@ func poolClaudePanels(st *state.AppState, ps *accountPoolState, c *ui.Context, p
 					st.PushToast(state.ToastSuccess, "Sign-in link copied", "")
 				})
 			})
-			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space8)).Children(func() {
+			setLine(theme.Space8).Children(func() {
 				setMonoField(ps.ClaudeCode).Placeholder("Paste the code").Key("pool-claude-code-input").Label("Claude authorization code").Style(style.Grow(1))
 				ui.Dynamic(func() {
 					busy := ps.Busy.Get() == "claude-complete"
-					theme.Button("pool-claude-code-submit", theme.ButtonSpec{Variant: theme.ButtonPrimary, Label: "Complete", Loading: busy}).
+					setSpecButton("pool-claude-code-submit", theme.ButtonSpec{Variant: theme.ButtonPrimary, Label: "Complete", Loading: busy}).
 						OnClick(func() { poolCompleteClaudeLogin(st, ps) })
 				})
 				setAction("pool-claude-login-cancel", theme.ButtonGhost, "", "Cancel", func() {
@@ -474,6 +475,7 @@ func poolClaudePanels(st *state.AppState, ps *accountPoolState, c *ui.Context, p
 	})
 
 	ui.Show(func() bool { return ps.ClaudePanel.Get() == poolPanelClaudeAPIKey }, func() {
+		setForget(ps.APIKey)
 		setInset("pool-claude-apikey").Children(func() {
 			theme.Label(theme.BodyStrong, "Add an Anthropic API key", style.Color{})
 			theme.Label(theme.Small, "The key is stored by the daemon and never shown again.", style.Color{}).
@@ -485,7 +487,7 @@ func poolClaudePanels(st *state.AppState, ps *accountPoolState, c *ui.Context, p
 			ui.Row().Style(style.Gap(theme.Space8)).Children(func() {
 				ui.Dynamic(func() {
 					busy := ps.Busy.Get() == "apikey"
-					theme.Button("pool-apikey-submit", theme.ButtonSpec{Variant: theme.ButtonPrimary, Label: "Save", Loading: busy}).
+					setSpecButton("pool-apikey-submit", theme.ButtonSpec{Variant: theme.ButtonPrimary, Label: "Save", Loading: busy}).
 						Label("Save API key").
 						OnClick(func() { poolSaveAPIKey(st, ps) })
 				})
@@ -667,12 +669,13 @@ func poolAccountRow(st *state.AppState, ps *accountPoolState, prov protocol.Pool
 			a := accts[idx]
 			now := time.Now()
 
-			ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(theme.Space8)).Children(func() {
+			phone := phoneKit() != nil
+			ui.Column().Style(style.Grow(1), style.Shrink(1), setBeside(260), style.Gap(theme.Space8)).Children(func() {
 				ui.Row().Style(style.Align(style.Center), style.Wrap(true), style.Gap(theme.Space6)).Children(func() {
-					theme.Label(theme.BodyStrong, a.Label, style.Color{}).Style(style.SingleLine(true))
+					theme.Label(theme.BodyStrong, a.Label, style.Color{}).Style(style.SingleLine(!phone))
 					if a.Email != "" && !strings.EqualFold(a.Email, a.Label) {
 						theme.Label(theme.Small, a.Email, style.Color{}).
-							Style(style.SingleLine(true), style.TextColor(func() style.Color { return pal.Get().TextMuted }))
+							Style(style.SingleLine(!phone), style.TextColor(func() style.Color { return pal.Get().TextMuted }))
 					}
 					theme.NeutralChip(poolTierLabel(a))
 					tone, label := poolStatusChip(a, now)
@@ -686,10 +689,14 @@ func poolAccountRow(st *state.AppState, ps *accountPoolState, prov protocol.Pool
 					theme.Label(theme.Small, a.Error, style.Color{}).
 						Style(style.TextColor(func() style.Color { return pal.Get().Tone(theme.ToneDanger).Ink }))
 				}
+				var quotaWidth float32 = 140
+				if phone {
+					quotaWidth = 240 // for when it resets
+				}
 				if windows := poolQuotaWindows(a); len(windows) > 0 {
 					ui.Row().Style(style.Width(style.Fill), style.Gap(theme.Space12), style.Wrap(true)).Children(func() {
 						for _, w := range windows {
-							ui.Column().Style(style.Grow(1), style.Basis(140), style.MinWidth(120)).Children(func() {
+							ui.Column().Style(style.Grow(1), style.Basis(quotaWidth), style.MinWidth(120)).Children(func() {
 								usage.WindowRows("pool-q-"+id, theme.Palette{}, protocol.ProviderRateLimits{Windows: []protocol.RateLimitWindow{w}}, now)
 							})
 						}
@@ -697,7 +704,7 @@ func poolAccountRow(st *state.AppState, ps *accountPoolState, prov protocol.Pool
 				}
 			})
 
-			ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space4), style.NoShrink(true)).Children(func() {
+			ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space4), style.NoShrink(!phone), style.Wrap(phone)).Children(func() {
 				poolIconButton("pool-up-"+id, "chevron.up", "Move up", "Move "+a.Label+" up", idx == 0, false, func() {
 					poolMove(st, ps, prov, id, -1)
 				})
@@ -713,7 +720,7 @@ func poolAccountRow(st *state.AppState, ps *accountPoolState, prov protocol.Pool
 				if !a.Enabled {
 					toggleLabel, method = "Enable", protocol.MethodPoolAccountEnable
 				}
-				theme.Button("pool-toggle-"+id, theme.ButtonSpec{Variant: theme.ButtonSecondary, Size: theme.SizeCompact, Label: toggleLabel, Loading: busy == "toggle-"+id}).
+				setSpecButton("pool-toggle-"+id, theme.ButtonSpec{Variant: theme.ButtonSecondary, Size: theme.SizeCompact, Label: toggleLabel, Loading: busy == "toggle-"+id}).
 					Label(toggleLabel + " " + a.Label).
 					OnClick(func() {
 						poolAction(st, ps, "toggle-"+id, "Could not "+strings.ToLower(toggleLabel)+" the account", func(ctx context.Context, hub state.Backend) error {
@@ -721,7 +728,7 @@ func poolAccountRow(st *state.AppState, ps *accountPoolState, prov protocol.Pool
 						}, nil)
 					})
 				if confirm {
-					theme.Button("pool-remove-confirm-"+id, theme.ButtonSpec{Variant: theme.ButtonPrimary, Size: theme.SizeCompact, Label: "Confirm remove", Loading: busy == "remove-"+id}).
+					setSpecButton("pool-remove-confirm-"+id, theme.ButtonSpec{Variant: theme.ButtonPrimary, Size: theme.SizeCompact, Label: "Confirm remove", Loading: busy == "remove-"+id}).
 						Label("Confirm remove " + a.Label).
 						OnClick(func() {
 							poolAction(st, ps, "remove-"+id, "Could not remove the account", func(ctx context.Context, hub state.Backend) error {
@@ -739,7 +746,7 @@ func poolAccountRow(st *state.AppState, ps *accountPoolState, prov protocol.Pool
 }
 
 func poolIconButton(key, icon, tooltip, name string, disabled, loading bool, onClick func()) {
-	theme.Button(key, theme.ButtonSpec{Variant: theme.ButtonGhost, Size: theme.SizeCompact, Icon: icon, Tooltip: tooltip, Disabled: disabled, Loading: loading}).
+	setSpecButton(key, theme.ButtonSpec{Variant: theme.ButtonGhost, Size: theme.SizeCompact, Icon: icon, Tooltip: tooltip, Disabled: disabled, Loading: loading}).
 		Label(name).
 		OnClick(onClick)
 }
@@ -875,7 +882,7 @@ func (p *Pages) renderPoolAdvanced(st *state.AppState, ps *accountPoolState, q f
 			if open {
 				icon, label = "chevron.up", "Hide"
 			}
-			theme.Button("pool-advanced-toggle", theme.ButtonSpec{Variant: theme.ButtonGhost, Icon: icon, Label: label}).
+			setSpecButton("pool-advanced-toggle", theme.ButtonSpec{Variant: theme.ButtonGhost, Icon: icon, Label: label}).
 				Label(label + " advanced pool settings").
 				OnClick(func() {
 					if !ps.AdvancedOpen.Peek() && st.PoolStatus != nil {
@@ -928,8 +935,8 @@ func (p *Pages) renderPoolAdvanced(st *state.AppState, ps *accountPoolState, q f
 					}, func(h protocol.PoolHubTokenSummary) string { return h.HostID }, func(h protocol.PoolHubTokenSummary) {
 						name := nonEmpty(h.HostName, h.HostID)
 						setListItem("pool-token-" + h.HostID).Children(func() {
-							ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(theme.Space2)).Children(func() {
-								theme.Label(theme.BodyStrong, name, style.Color{}).Style(style.SingleLine(true))
+							ui.Column().Style(style.Grow(1), style.Shrink(1), setBeside(140), style.Gap(theme.Space2)).Children(func() {
+								theme.Label(theme.BodyStrong, name, style.Color{}).Style(style.SingleLine(phoneKit() == nil))
 								theme.Label(theme.Small, poolTokenMeta(h, time.Now()), style.Color{}).
 									Style(style.TextColor(func() style.Color { return pal.Get().TextMuted }))
 							})

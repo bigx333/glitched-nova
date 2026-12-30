@@ -9,6 +9,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/pages"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
 )
@@ -16,10 +17,13 @@ import (
 // The desktop's settings fit a phone: nothing is cut at its sides, and what
 // one taps is large enough.
 func TestSharedSettingsFitThePhone(t *testing.T) {
-	for _, slug := range []string{"general", "appearance", "notifications", "projects"} {
+	for _, slug := range []string{"general", "appearance", "notifications", "projects", "models", "accounts", "usage", "instructions", "profile", "threads", "git", "issue-states"} {
 		st, sh, tt := navPhone(t)
-		st.Backend = &phoneSyncHub{mockMobileBackend: &mockMobileBackend{}}
-		st.Projects = append(st.Projects, protocol.Project{ID: "proj-2", Name: "a-project-with-quite-a-long-name-for-a-phone"})
+		fillSettings(st)
+		if slug == "projects" {
+			st.Backend = &phoneSyncHub{mockMobileBackend: &mockMobileBackend{}}
+			st.Projects = append(st.Projects, protocol.Project{ID: "proj-2", Name: "a-project-with-quite-a-long-name-for-a-phone"})
+		}
 		st.Preferences.BackgroundMode = theme.BgEffectImage
 		sh.openPage(settingsPage(slug), "")
 		tt.Frame()
@@ -31,6 +35,22 @@ func TestSharedSettingsFitThePhone(t *testing.T) {
 			settle(tt)
 			if !tt.HasText("Turn on and publish") {
 				t.Fatalf("no terms: %q", tt.Texts())
+			}
+		}
+		switch ss := perHub(sh, pages.NewPages).Settings; slug {
+		case "instructions":
+			ss.CaptainPromptMode.Set(1)
+			ss.CrewPromptMode.Set(1)
+		case "issue-states":
+			ss.EditingStateID.Set(st.IssueStates[1].ID)
+		}
+		if slug == "accounts" {
+			open := []string{"Show advanced pool settings", "Add API key", "Remove Work"}
+			tt.Resize(390, 6000)
+			tt.Frame()
+			for _, l := range open {
+				tapByLabel(t, tt, l)
+				tt.Frame()
 			}
 		}
 		for _, w := range []float32{320, 390, 430} {
@@ -54,7 +74,7 @@ func TestSharedSettingsFitThePhone(t *testing.T) {
 					}
 				}
 			}
-			if seen < 5 {
+			if few := slug == "usage" || slug == "threads"; seen < 5 && !few || seen == 0 {
 				t.Fatalf("%s: only %d controls found", slug, seen)
 			}
 		}
@@ -119,6 +139,105 @@ func TestSettingsFormsAreOfOneHub(t *testing.T) {
 		if v := show(); strings.Contains(v, "typed-for-A") || strings.Contains(v, "Sea") {
 			t.Errorf("%s still has %q of the hub before", tc.field, v)
 		}
+	}
+}
+
+// The prompts of a hub are not offered to the next while its own load.
+func TestPromptsWaitForTheHub(t *testing.T) {
+	st, sh, tt := navPhone(t)
+	st.Preferences.CaptainPrompt, st.Preferences.CrewPrompt = "captain of A", "crew of A"
+	st.ResetForHubSwitch()
+	st.Touch(state.DomainConnection, state.DomainData)
+	sh.openPage(settingsPage("instructions"), "")
+	tt.Frame()
+	st.ApplyHubPreferences(protocol.AppPreferences{CaptainPrompt: "captain of B", CrewPrompt: "crew of B"}, st.PreferencesSeq())
+	st.Touch(state.DomainData)
+	tt.Frame()
+	ss := perHub(sh, pages.NewPages).Settings
+	if a, b := ss.CaptainPromptDraft.Peek(), ss.CrewPromptDraft.Peek(); a != "captain of B" || b != "crew of B" {
+		t.Fatalf("the drafts are %q and %q", a, b)
+	}
+}
+
+func TestInstructionsLinkOpensTheChat(t *testing.T) {
+	st, sh, tt := navPhone(t)
+	sh.openPage(settingsPage("instructions"), "")
+	tt.Frame()
+	perHub(sh, pages.NewPages).MarkdownOpts.OnLink("thread:n1")
+	tt.Frame()
+	if got := sh.OnScreenThreadID(st); got != "n1" {
+		t.Fatalf("on the screen: %q, page %+v", got, sh.Page)
+	}
+}
+
+func TestPhoneDefaultModel(t *testing.T) {
+	st, sh, tt := navPhone(t)
+	fillSettings(st)
+	sh.openPage(settingsPage("models"), "")
+	tt.Resize(390, 4000)
+	tt.Frame()
+	models := perHub(sh, newSettingsUI).models
+	tapByLabel(t, tt, "Default model: "+st.ModelControlLabel(st.ModelSelection("", "")))
+	advanceFrames(tt, 500*time.Millisecond)
+	if !models.Peek() || !sh.anySheetOpen() {
+		t.Fatal("the list of models is not open")
+	}
+	g := st.ModelGroups()[1]
+	m := g.Models[len(g.Models)-1]
+	tapByLabel(t, tt, m.Name)
+	advanceFrames(tt, 500*time.Millisecond)
+	if p := st.Preferences; p.DefaultProviderID != g.ProviderID || p.DefaultModelID != m.ID || models.Peek() {
+		t.Fatalf("chose %s %s, got %s %s; list open: %v", g.ProviderID, m.ID, p.DefaultProviderID, p.DefaultModelID, models.Peek())
+	}
+}
+
+func TestPhoneHidesAPIKey(t *testing.T) {
+	st, sh, tt := navPhone(t)
+	fillSettings(st)
+	sh.openPage(settingsPage("accounts"), "")
+	tt.Resize(390, 6000)
+	tt.Frame()
+	tapByLabel(t, tt, "Add API key")
+	tt.Frame()
+	if err := tt.Focus("Anthropic API key"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("sk-ant-typed")
+	tt.Frame()
+	if got := perHub(sh, pages.NewPages).Settings.Pool.APIKey.Peek(); got != "sk-ant-typed" {
+		t.Fatalf("typed %q", got)
+	}
+	if v := fieldValue(t, tt, "Anthropic API key"); strings.Contains(v, "sk-ant") || tt.HasText("sk-ant-typed") {
+		t.Fatalf("the field shows %q", v)
+	}
+
+	sh.goBack(st)
+	tt.Frame()
+	if got := perHub(sh, pages.NewPages).Settings.Pool.APIKey.Peek(); got != "" {
+		t.Fatal("the key outlived its form")
+	}
+}
+
+// The chart alone forgets the day as the finger leaves it.
+func TestPhoneChartKeepsTheChosenDay(t *testing.T) {
+	st, sh, tt := navPhone(t)
+	fillSettings(st)
+	sh.openPage(settingsPage("usage"), "")
+	tt.Resize(390, 6000)
+	tt.Frame()
+	day := perHub(sh, pages.NewPages).Settings.SelectedDayIdx
+	title, _ := tt.Find("Daily Token Consumption")
+	bar := ui.Point{X: 230, Y: title.Y + 100}
+	tt.FingerDown(bar)
+	tt.FingerUp(bar)
+	tt.Frame()
+	if i := day.Peek(); i < 0 || !tt.HasText(st.Usage.ByDay[i].Label+": ") {
+		t.Fatalf("day %d after the tap; texts %q", i, tt.Texts())
+	}
+	tt.Key(0, ui.KeyEscape) // Android's back
+	tt.Frame()
+	if tt.HasText("Daily Token Consumption") {
+		t.Fatal("the chart took Back")
 	}
 }
 
