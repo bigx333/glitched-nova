@@ -226,8 +226,9 @@ func TestOnlyARequestAsksForTheKeyAgain(t *testing.T) {
 	if _, err := b.mgr.Connect(t.Context(), b.id); err == nil || !strings.Contains(err.Error(), "Permission denied") || started() != before+1 {
 		t.Errorf("Connect = %v, after %d new ssh processes", err, started()-before)
 	}
-	if err := background(); err == nil || started() != before+1 {
-		t.Errorf("after a request the background asks again: %v", err)
+	hints := b.hints.Load()
+	if err := background(); err == nil || started() != before+1 || b.hints.Load() != hints {
+		t.Errorf("after a request the background asks again, or sends %d hints: %v", b.hints.Load()-hints, err)
 	}
 	// Neither does the hub's own polling, also while there is no peer.
 	for _, prepare := range []func(){func() {}, func() {
@@ -332,6 +333,18 @@ func TestWhatElseThePauseCovers(t *testing.T) {
 	}
 	if _, err := b.tunnels.Open(hosts.Unasked(t.Context()), b.id, *h.SSH); err != nil {
 		t.Errorf("the tunnel that runs: %v", err)
+	}
+	other := *h.SSH
+	other.IdentityFile = "/keys/other"
+	if _, err := b.tunnels.Open(t.Context(), "probe", other); err == nil {
+		t.Fatal("the second probe got a tunnel")
+	}
+	before, _ := b.ssh(t)
+	if _, err := b.tunnels.Open(hosts.Unasked(t.Context()), b.id, other); err == nil {
+		t.Error("a tunnel for other settings was used")
+	}
+	if after, _ := b.ssh(t); after != before {
+		t.Error("the tunnel for other settings let the background ask")
 	}
 	none := hosts.NewSSHTunnelManager(hosts.WithSSHBinary(filepath.Join(t.TempDir(), "none")))
 	defer none.Close()

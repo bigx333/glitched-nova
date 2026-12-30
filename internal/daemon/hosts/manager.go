@@ -1026,8 +1026,10 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 	stayAway := func(err error) {
 		if pc.client.State() != client.StateConnected {
 			pc.mu.Lock()
-			news := pc.lastError != err.Error()
-			pc.status, pc.lastError = protocol.HostStatusOffline, err.Error()
+			news := !strings.HasSuffix(pc.lastError, err.Error()) // noteFailure says more.
+			if news {
+				pc.status, pc.lastError = protocol.HostStatusOffline, err.Error()
+			}
 			pc.mu.Unlock()
 			if news {
 				m.emitHostHint(protocol.HintUpdate, hostID)
