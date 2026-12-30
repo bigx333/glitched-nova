@@ -256,9 +256,8 @@ func (s *Store) DeleteHost(ctx context.Context, id string) error {
 		// A host that was added by hand can be all there is of its sandbox. Work
 		// that began before must not bring that one back either.
 		sandboxes, err := w.Query(ctx, `SELECT provider_id, id FROM sandbox_instances WHERE host_id = ?1
-			UNION SELECT p, sb FROM (SELECT json_extract(sandbox_json, '$.providerId') p, trim(json_extract(sandbox_json, '$.sandboxId')) sb
-				FROM hosts WHERE id = ?1 AND json_valid(sandbox_json))
-			WHERE NOT EXISTS (SELECT 1 FROM sandbox_instances WHERE provider_id = p AND id = sb AND host_id NOT IN ('', ?1))`, id)
+			UNION SELECT json_extract(sandbox_json, '$.providerId'), trim(json_extract(sandbox_json, '$.sandboxId'))
+			FROM hosts WHERE id = ?1 AND json_valid(sandbox_json)`, id)
 		if err != nil {
 			return err
 		}
@@ -269,7 +268,7 @@ func (s *Store) DeleteHost(ctx context.Context, id string) error {
 			return err
 		}
 		for _, r := range sandboxes.Values {
-			s.removedSandboxes[[2]string{asString(r[0]), asString(r[1])}] = s.sandboxRemovals.Add(1)
+			s.removedSandboxes[[3]string{asString(r[0]), asString(r[1]), id}] = s.sandboxRemovals.Add(1)
 		}
 		return nil
 	})
@@ -687,8 +686,8 @@ func (s *Store) UpdateSandbox(ctx context.Context, sb protocol.SandboxInstance) 
 func (s *Store) SandboxRemovals() uint64 { return s.sandboxRemovals.Load() }
 
 // AddSandbox makes or changes a sandbox, as it was found by work that began at
-// since. It returns ErrNotFound if the sandbox was removed after that, or deleted
-// by its provider. With 0, it must never have been removed.
+// since. It returns ErrNotFound if it was removed from that host after that, or
+// deleted by its provider. With 0, it must never have been removed.
 func (s *Store) AddSandbox(ctx context.Context, sb protocol.SandboxInstance, since uint64) (protocol.SandboxInstance, error) {
 	return s.saveSandbox(ctx, sb, s.notGone(ctx, sb, since))
 }
@@ -696,7 +695,7 @@ func (s *Store) AddSandbox(ctx context.Context, sb protocol.SandboxInstance, sin
 // notGone checks that sb wasn't removed after since, or deleted by its provider.
 func (s *Store) notGone(ctx context.Context, sb protocol.SandboxInstance, since uint64) func(*sqlite.DB) error {
 	return func(w *sqlite.DB) error {
-		if s.removedSandboxes[[2]string{string(sb.ProviderID), strings.TrimSpace(sb.ID)}] > since {
+		if s.removedSandboxes[[3]string{string(sb.ProviderID), strings.TrimSpace(sb.ID), sb.HostID}] > since {
 			return ErrNotFound
 		}
 		return hasRow(ctx, `SELECT 1 WHERE `+notMarked, strings.TrimSpace(sb.ID), sb.HostID, string(sb.ProviderID))(w)
@@ -833,7 +832,7 @@ func (s *Store) deleteSandbox(ctx context.Context, h protocol.Host, check func(*
 		if err != nil {
 			return err
 		}
-		s.removedSandboxes[[2]string{string(h.Sandbox.ProviderID), id}] = s.sandboxRemovals.Add(1)
+		s.removedSandboxes[[3]string{string(h.Sandbox.ProviderID), id, h.ID}] = s.sandboxRemovals.Add(1)
 		found = results[1].Changes > 0
 		return nil
 	})

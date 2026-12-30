@@ -641,6 +641,11 @@ func TestDeleteHostTakesItsSandboxRecord(t *testing.T) {
 	if _, err := s.GetSandbox(ctx, "sb"); err != nil {
 		t.Errorf("the record went with another host: %v", err)
 	}
+	late := sb
+	late.HostID = "twin"
+	if _, err := s.AddSandbox(ctx, late, since); !errors.Is(err, ErrNotFound) {
+		t.Errorf("a late stop of the removed host took the record: %v", err)
+	}
 	if _, err := s.AddSandbox(ctx, sb, since); err != nil {
 		t.Errorf("work on the sandbox of the other host: %v", err)
 	}
