@@ -178,7 +178,7 @@ func TestTheUserIsNotAskedAboutACopy(t *testing.T) {
 		t.Fatal(err)
 	}
 	hostID := hosts.Hosts[slices.IndexFunc(hosts.Hosts, func(h protocol.Host) bool { return h.Name == "peer" })].ID
-	parent := e.thread(t, protocol.PermissionFullAccess)
+	parent := createOn(t, e.srv, protocol.ThreadCreateParams{PermissionMode: protocol.PermissionFullAccess})
 	draft, err := e.user.SubagentDraft(ctx, protocol.SubagentDraftParams{ParentThreadID: parent.ID, Title: "Child", Prompt: "Help", HostID: hostID, ProviderID: provider.MockDriverID, ModelID: "mock-fast", PermissionMode: protocol.PermissionFullAccess})
 	if err != nil {
 		t.Fatal(err)
