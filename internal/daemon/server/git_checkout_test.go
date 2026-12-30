@@ -86,10 +86,20 @@ func TestServer_CheckoutRecordsBranchOnlyWhereTheThreadIs(t *testing.T) {
 	}
 	want("after a checkout through a link", repo, "two")
 
+	sub := filepath.Join(repo, "sub")
+	if err := os.Mkdir(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkout(sub, "two-and-a-half"); err != nil {
+		t.Fatal(err)
+	}
+	want("after a checkout from a folder inside", repo, "two-and-a-half")
+
 	// The hook holds the checkout until the thread has moved.
 	flags := t.TempDir()
 	started, moved := filepath.Join(flags, "started"), filepath.Join(flags, "moved")
-	hook := "#!/bin/sh\n: > '" + started + "'\ni=0\nwhile [ ! -e '" + moved + "' ] && [ $i -lt 300 ]; do sleep 0.1; i=$((i+1)); done\n"
+	runGit(repo, "config", "core.hooksPath", filepath.Join(repo, ".git", "hooks"))
+	hook := "#!/bin/sh\n: > '" + started + "'\ni=0\nwhile [ ! -e '" + moved + "' ] && [ $i -lt 300 ]; do sleep 0.1; i=$((i+1)); done\n[ -e '" + moved + "' ]\n"
 	if err := os.WriteFile(filepath.Join(repo, ".git", "hooks", "post-checkout"), []byte(hook), 0o755); err != nil {
 		t.Fatal(err)
 	}

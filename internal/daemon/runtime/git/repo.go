@@ -333,6 +333,20 @@ func (r *Runner) Checkout(ctx context.Context, dir, branch string, create bool) 
 	return err
 }
 
+// SameCheckout reports whether two folders are in one checkout, and so share a
+// branch.
+func (r *Runner) SameCheckout(ctx context.Context, a, b string) bool {
+	if a == b {
+		return true
+	}
+	x, err := r.topLevel(ctx, a)
+	if err != nil {
+		return false
+	}
+	y, err := r.topLevel(ctx, b)
+	return err == nil && x == y
+}
+
 // Log returns up to limit recent commits from HEAD.
 func (r *Runner) Log(ctx context.Context, dir string, limit int) ([]protocol.GitCommitSummary, error) {
 	if limit <= 0 {

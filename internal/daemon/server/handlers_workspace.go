@@ -7,8 +7,6 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -228,28 +226,15 @@ func (s *Server) threadFolder(ctx context.Context, th protocol.Thread) string {
 }
 
 // recordBranch notes the branch now checked out in dir on a thread, unless the
-// thread has moved to another folder since.
+// thread has moved to another checkout since.
 func (s *Server) recordBranch(ctx context.Context, threadID, dir, branch string) {
 	th, err := s.store.GetThread(ctx, threadID)
 	if err != nil {
 		return
 	}
-	if cur := s.threadFolder(ctx, th); cur != "" && sameFolder(cur, dir) {
+	if cur := s.threadFolder(ctx, th); cur != "" && s.git.SameCheckout(ctx, cur, dir) {
 		_ = s.store.UpdateThreadBranch(ctx, th, branch)
 	}
-}
-
-// sameFolder reports whether two paths lead to one folder.
-func sameFolder(a, b string) bool {
-	if filepath.Clean(a) == filepath.Clean(b) {
-		return true
-	}
-	x, err := os.Stat(a)
-	if err != nil {
-		return false
-	}
-	y, err := os.Stat(b)
-	return err == nil && os.SameFile(x, y)
 }
 
 // clientRevs checks the two revisions of a diff that a client asks for.
