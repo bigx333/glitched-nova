@@ -618,3 +618,39 @@ func TestKeepBothLeavesWhatIsTypedAfterDiscard(t *testing.T) {
 		t.Errorf("wrote %+v", hub.writes)
 	}
 }
+
+// The copy can be opened before the hub answers that it made it. No text that was
+// typed there or in the first file is lost.
+func TestKeepBothWithTheCopyOpenAlready(t *testing.T) {
+	for _, tc := range []struct{ first, copy, wantFirst, wantCopy string }{
+		{"mine", "typed in the copy", "", "typed in the copy"},
+		{"mine, and more", "typed in the copy", "mine, and more", "typed in the copy"},
+		{"mine, and more", "mine", "", "mine, and more"},
+		{"mine", "mine", "", ""},
+	} {
+		hub, st, ds, of, to := conflict(t)
+		first, second := ReadKey("vol", "1.md"), ReadKey("vol", "1-2.md")
+		c := &OpenFile{Buffer: editor.NewBuffer("mine"), Base: "mine"}
+		hub.during = func(method string) {
+			if method == protocol.MethodDriveWrite {
+				hub.during = nil
+				of.Buffer.Set(tc.first)
+				ds.Open[second] = c
+				c.Buffer.Set(tc.copy)
+			}
+		}
+		st.Modal.OnAlt()
+		text := func(name string) string {
+			if of := ds.Modified("vol", name); of != nil {
+				return of.Buffer.String()
+			}
+			return ""
+		}
+		if text("1.md") != tc.wantFirst || text("1-2.md") != tc.wantCopy || ds.Open[second] != c {
+			t.Errorf("%+v: unsaved are %q and %q; the copy that was open still is: %v", tc, text("1.md"), text("1-2.md"), ds.Open[second] == c)
+		}
+		if moves := tc.wantFirst == ""; moves != (*to == "1-2.md") || moves != (ds.Open[first] == nil) {
+			t.Errorf("%+v: went to %q", tc, *to)
+		}
+	}
+}
