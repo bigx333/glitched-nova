@@ -347,6 +347,13 @@ func TestMobileDeepLinksOpenPages(t *testing.T) {
 	if !applyMobileDeepLink("nova://issue/i-1?hub=hub-2", st, sh) || sh.ActiveTab != mobile.TabMore || len(st.Toasts) != 1 || st.Toasts[0].Title != "This page is on another hub" {
 		t.Errorf("another hub's issue led to tab %d, toasts %+v", sh.ActiveTab, st.Toasts)
 	}
+	for _, link := range []string{"nova://threads?hub=hub-2", "nova://thread/?hub=hub-2", "nova://chat?hub=hub-2", "nova://agents?hub=hub-2", "nova://new?hub=hub-2", "nova://settings/git?hub=hub-2"} {
+		st.Toasts = nil
+		sh := mobile.NewShell()
+		if !applyMobileDeepLink(link, st, sh) || sh.ActiveTab != mobile.TabMore || sh.ComposingNew || len(st.Toasts) != 1 || st.Toasts[0].Title != "This page is on another hub" {
+			t.Errorf("%s led to tab %d, toasts %+v", link, sh.ActiveTab, st.Toasts)
+		}
+	}
 	for _, link := range []string{"nova://run/anything", "nova://delete/th-1?hub=hub-2", "https://example.com/issue/1", "javascript:nova://issues"} {
 		sh := mobile.NewShell()
 		if applyMobileDeepLink(link, st, sh) || sh.Page != (mobile.PageRef{}) {

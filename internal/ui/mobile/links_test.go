@@ -22,6 +22,7 @@ func TestPhoneLinksInAChat(t *testing.T) {
 		stays bool // the way back is the tab's own
 	}{
 		{link: "nova://issue/i-1", tab: TabIssues, issue: "i-1"},
+		{link: "nova://issue/CAP-7", tab: TabIssues, issue: "CAP-7"},
 		{link: "nova://issues", tab: TabIssues, stays: true},
 		{link: "nova://automations", tab: TabMore, page: PageRef{Key: automationsPage}},
 		{link: "nova://automation/a-1", tab: TabMore, page: PageRef{automationsPage, "a-1"}},
@@ -150,6 +151,17 @@ func TestPhoneProjectSheetMovesTheThread(t *testing.T) {
 			t.Fatalf("asked the hub for %+v", up)
 		}
 	})
+	t.Run("a project that was added before", func(t *testing.T) {
+		be := &mockMobileBackend{}
+		st := seededAppState(be, &mockMobileHubs{})
+		st.Projects = append(st.Projects, protocol.Project{ID: "proj-2", Name: "other", RootPath: "/srv/other"})
+		sh, tt := openProjectSheet(t, st, "th-1")
+		attachDiscoveredCheckout(st, sh, &st.Threads[0], "", protocol.CheckoutInfo{Path: "/srv/other"})
+		advanceFrames(tt, 600*time.Millisecond)
+		if up := updates(be); len(up) != 0 || !tt.HasText("New worktree") {
+			t.Fatalf("asked the hub for %+v; shows %q", up, tt.Texts())
+		}
+	})
 	t.Run("host", func(t *testing.T) {
 		st := seededAppState(&mockMobileBackend{}, &mockMobileHubs{})
 		st.Hosts = append(st.Hosts, protocol.Host{ID: "gpu", Name: "GPU box", Kind: protocol.HostKindMachine, Status: protocol.HostStatusOnline, Enabled: true})
@@ -198,8 +210,59 @@ func TestPhonePullOpensOnGitHub(t *testing.T) {
 	if got := tt.OpenedURLs(); !slices.Equal(got, []string{pr.URL}) {
 		t.Errorf("opened %q", got)
 	}
-	pr.URL = ""
+	pr.URL = "mailto:someone@example.com"
 	st.Touch(state.DomainData)
 	advanceFrames(tt, 300*time.Millisecond)
 	wantNoTexts(t, tt, "Open on GitHub")
+}
+
+// A link names an issue by its code too, also before the issues are read.
+func TestPhoneLinkToAnIssueByItsCode(t *testing.T) {
+	st := seededAppState(&mockMobileBackend{}, &mockMobileHubs{})
+	sh := NewShell()
+	tt := newPhoneTester(st, sh)
+	if !sh.OpenLink(st, "nova://issue/CAP-7") {
+		t.Fatal("the link was not followed")
+	}
+	advanceFrames(tt, 300*time.Millisecond)
+	st.Issues = []protocol.Issue{{ID: "i-7", Code: "CAP-7", Title: "Keep drafts"}}
+	st.Touch(state.DomainData)
+	advanceFrames(tt, 300*time.Millisecond)
+	wantTexts(t, tt, "Keep drafts")
+	wantNoTexts(t, tt, "This issue is gone")
+	back(tt)
+	wantNoTexts(t, tt, "Keep drafts", "This issue is gone")
+}
+
+// What a link opens only reads from the hub.
+func TestPhoneLinksOnlyRead(t *testing.T) {
+	reads := []string{"automation.runs", "drive.tree", "drive.versions", "host.list", "issue.comments", "pool.status", "pr.checks", "pr.comments", "pr.get", "provider.rateLimits", "sandbox.githubAccess", "sandbox.list", "sandbox.providers"}
+	for _, link := range []string{"nova://issue/i-1", "nova://issues", "nova://pulls", "nova://pull/p-1", "nova://drive", "nova://drive/one/a.md", "nova://automations", "nova://automation/a-1", "nova://memory", "nova://skills", "nova://mcp", "nova://threads",
+		"nova://settings/general", "nova://settings/appearance", "nova://settings/profile", "nova://settings/notifications", "nova://settings/models", "nova://settings/accounts", "nova://settings/devices", "nova://settings/instructions", "nova://settings/threads", "nova://settings/git", "nova://settings/issue-states", "nova://settings/usage"} {
+		be := &mockMobileBackend{}
+		st := seededAppState(be, &mockMobileHubs{})
+		st.Issues = []protocol.Issue{{ID: "i-1", Code: "CAP-1", Title: "One"}}
+		st.Pulls = []protocol.PullRequest{{ID: "p-1", Number: 1, Title: "One"}}
+		st.Automations = []protocol.Automation{{ID: "a-1", Name: "One", Enabled: true}}
+		sh := NewShell()
+		tt := newPhoneTester(st, sh)
+		hub := st.ActiveHub.ID
+		be.mu.Lock()
+		be.rpcCalls = nil
+		be.mu.Unlock()
+		if !sh.OpenLink(st, link) {
+			t.Errorf("%s was not followed", link)
+		}
+		advanceFrames(tt, 300*time.Millisecond)
+		be.mu.Lock()
+		for _, c := range be.rpcCalls {
+			if !slices.Contains(reads, c.Method) {
+				t.Errorf("%s asked the hub for %s", link, c.Method)
+			}
+		}
+		if len(be.sent)+len(be.created)+len(be.updated)+len(be.resolved)+len(be.archived)+len(be.stopped)+len(be.prefsUpdated)+len(be.createdProjects)+len(be.cliUpdateReq) != 0 || st.ActiveHub.ID != hub || st.Modal != nil {
+			t.Errorf("%s did more than open a page", link)
+		}
+		be.mu.Unlock()
+	}
 }

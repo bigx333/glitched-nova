@@ -280,7 +280,7 @@ func (s *Shell) moveFromSheet(st *state.AppState, threadID string, path ...strin
 // pickProject puts the thread th in a project, or the next new one if th is
 // nil. As in its menu, a thread first asks for the folder to work in.
 func (s *Shell) pickProject(st *state.AppState, th *protocol.Thread, proj protocol.Project) {
-	if th == nil || th.Kind == protocol.ThreadKindCaptain { // whose menu has no projects
+	if th == nil || th.Kind == protocol.ThreadKindCaptain { // whose menu has no projects, but the desktop's composer
 		selectProjectFromSheet(st, s, th, proj)
 		return
 	}
@@ -1515,7 +1515,7 @@ func attachDiscoveredCheckout(st *state.AppState, s *Shell, th *protocol.Thread,
 		return
 	}
 	if existing, ok := findDuplicateProjectByPath(st, hostID, co.Path); ok {
-		selectProjectFromSheet(st, s, th, existing)
+		s.pickProject(st, th, existing)
 		return
 	}
 	rpcHostID := projectRPCHostID(st, hostID)
@@ -1563,7 +1563,7 @@ func attachRemotePath(st *state.AppState, s *Shell, th *protocol.Thread, hostID 
 		return
 	}
 	if existing, ok := findDuplicateProjectByPath(st, hostID, rootPath); ok {
-		selectProjectFromSheet(st, s, th, existing)
+		s.pickProject(st, th, existing)
 		return
 	}
 	name := strings.TrimSpace(s.remoteProjNameSig.Peek())
@@ -1625,7 +1625,7 @@ func addCloudRepoURL(st *state.AppState, s *Shell, th *protocol.Thread, hostID, 
 		return
 	}
 	if existing, ok := findDuplicateProjectByRemoteURL(st, hostID, repoURL); ok {
-		selectProjectFromSheet(st, s, th, existing)
+		s.pickProject(st, th, existing)
 		return
 	}
 	normalized := normalizeRepoURLForProject(repoURL)
@@ -1675,7 +1675,7 @@ func cloneRemoteRepo(st *state.AppState, s *Shell, th *protocol.Thread, hostID s
 		return
 	}
 	if existing, ok := findDuplicateProjectByRemoteURL(st, hostID, repoURL); ok {
-		selectProjectFromSheet(st, s, th, existing)
+		s.pickProject(st, th, existing)
 		return
 	}
 	rpcHostID := projectRPCHostID(st, hostID)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"net"
 	"net/url"
+	"slices"
 	"strings"
 
 	"glitched-nova/internal/ui/mobile"
@@ -86,13 +87,13 @@ func applyMobileDeepLinkWithContext(ctx context.Context, rawURL string, st *stat
 		id = strings.TrimSpace(pathParts[0])
 	}
 
-	onOtherHub := func() bool {
-		hub := u.Query().Get("hub")
-		if hub == "" || st == nil || hub == st.ActiveHub.ID {
-			return false
-		}
+	// A notification's link names its hub, as another may be in use now. That of
+	// a pairing link is the one to pair with.
+	_, page := state.ParseNovaEntityRoute(rawURL)
+	page = page || slices.Contains([]string{"", "new", "home", "thread", "t", "inbox", "chat", "agents", "captains"}, host)
+	if hub := u.Query().Get("hub"); page && hub != "" && st != nil && hub != st.ActiveHub.ID {
 		what := "page"
-		if host == "thread" || host == "t" {
+		if (host == "thread" || host == "t") && id != "" {
 			what = "thread"
 		}
 		sh.OpenMachines()
@@ -112,10 +113,6 @@ func applyMobileDeepLinkWithContext(ctx context.Context, rawURL string, st *stat
 			sh.ComposingNew = false
 			sh.ActiveTab = mobile.TabInbox
 			sh.Sync()
-			return true
-		}
-		// A notification's link names its hub, as another may be in use now.
-		if onOtherHub() {
 			return true
 		}
 		sh.ActiveThreadID = id
@@ -196,9 +193,6 @@ func applyMobileDeepLinkWithContext(ctx context.Context, rawURL string, st *stat
 		sh.Sync()
 		return true
 	default:
-		if _, ok := state.ParseNovaEntityRoute(rawURL); ok && onOtherHub() {
-			return true
-		}
 		return sh.OpenLink(st, rawURL)
 	}
 }

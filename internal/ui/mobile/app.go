@@ -804,7 +804,14 @@ func RootView(st *state.AppState, s *Shell) ui.Element {
 				ui.Show(pushedChat, func() {
 					renderPushedThreadScreen(st, s)
 				}, func() {
-					ui.DynamicOn(s.issues.open.Get, func(id string) {
+					ui.DynamicOn(func() string {
+						id := s.issues.open.Get()
+						_ = st.Track(state.DomainData)
+						if iss := st.IssueByRef(id); iss != nil {
+							return iss.ID // A link may have named its code.
+						}
+						return id
+					}, func(id string) {
 						if id != "" {
 							renderIssueScreen(st, s, id)
 						} else {
