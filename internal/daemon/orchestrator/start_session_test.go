@@ -148,7 +148,12 @@ func TestStopEndsTheRetryOfAStart(t *testing.T) {
 }
 
 func TestStopEndsAStartThatHangs(t *testing.T) {
-	f := newFakeCodex(t, "9", `exec sleep 60`)
+	// It answers initialize, then reads no more, so that a long request blocks.
+	f := newFakeCodex(t, "9", `read -r line; echo '{"jsonrpc":"2.0","id":1,"result":{}}'; exec sleep 60`)
+	long := `{"globalInstructions":"` + strings.Repeat("Say it again. ", 20000) + `"}`
+	if _, err := f.st.UpdatePreferences(context.Background(), []byte(long)); err != nil {
+		t.Fatal(err)
+	}
 	f.send()
 	waitUntil(t, 5*time.Second, func() bool { return f.starts() == 1 }, "Codex was not started")
 	if err := f.eng.StopThread(context.Background(), "", protocol.ThreadStopParams{ThreadID: f.thread.ID}); err != nil {

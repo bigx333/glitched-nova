@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"glitched-nova/internal/daemon/provider"
+	"glitched-nova/internal/daemon/secrets"
 )
 
 const (
@@ -35,6 +36,9 @@ func (e *Engine) startSession(ctx, parent context.Context, adapter provider.Prov
 			cancel()
 		}()
 		ctrl := provider.NewTurnControl(parent)
+		ctrl.Redact = func(s string) string { return secrets.RedactTail(s, e.redactValues(req.ThreadID)) }
+		// Also ends a write to an agent that reads no more.
+		defer context.AfterFunc(startCtx, ctrl.Cancel)()
 		sess, err := adapter.StartSession(startCtx, req, ctrl)
 		if err != nil {
 			ctrl.Cancel()

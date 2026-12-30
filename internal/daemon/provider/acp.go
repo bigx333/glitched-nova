@@ -1287,7 +1287,7 @@ func (s *acpSession) notify(method string, params any) error {
 func (s *acpSession) handshake(ctx context.Context) error {
 	initRaw, err := s.call(ctx, "initialize", acpInitializeParams())
 	if err != nil {
-		if stderr := lastWords(HideSecrets(s.stderrBuf.String())); stderr != "" && !errors.Is(err, ErrSessionClosed) {
+		if stderr := lastWords(s.ctrl.clean(s.stderrBuf)); stderr != "" && !errors.Is(err, ErrSessionClosed) {
 			return fmt.Errorf("acp initialize: %w (%s)", err, stderr)
 		}
 		return fmt.Errorf("acp initialize: %w", err)
@@ -1369,7 +1369,7 @@ func (s *acpSession) handshake(ctx context.Context) error {
 			if errors.As(newErr, &rpcErr) && rpcErr.isAuthError() {
 				return fmt.Errorf("%w: %s", ErrNotAuthenticated, s.adapter.loginHint())
 			}
-			if stderr := lastWords(HideSecrets(s.stderrBuf.String())); stderr != "" && !errors.Is(newErr, ErrSessionClosed) {
+			if stderr := lastWords(s.ctrl.clean(s.stderrBuf)); stderr != "" && !errors.Is(newErr, ErrSessionClosed) {
 				return fmt.Errorf("acp session/new: %w (%s)", newErr, stderr)
 			}
 			return fmt.Errorf("acp session/new: %w", newErr)

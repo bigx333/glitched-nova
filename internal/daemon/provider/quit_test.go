@@ -100,6 +100,17 @@ func TestQuitByNovaIsNotTheAgentsFault(t *testing.T) {
 	}
 }
 
+// A secret that Nova knows is hidden before the line is cut in its middle.
+func TestQuitHidesKnownSecretsBeforeItCuts(t *testing.T) {
+	ctx, ctrl := context.Background(), NewTurnControl(nil)
+	ctrl.Redact = func(s string) string { return strings.ReplaceAll(s, "correct horse battery", "[PHRASE]") }
+	line := strings.Repeat("x ", 70) + "correct horse battery"
+	_, err := NewCodexAdapter(CodexConfig{BinaryPath: fakeAgent(t, `echo "`+line+`" >&2; exit 1`)}).StartSession(ctx, SessionRequest{ThreadID: "t", Cwd: t.TempDir()}, ctrl)
+	if err == nil || strings.Contains(err.Error(), "correct") || !strings.Contains(err.Error(), "[PHRASE]") {
+		t.Errorf("err = %v", err)
+	}
+}
+
 func TestLaunchErrors(t *testing.T) {
 	dir := t.TempDir()
 	for _, tc := range []struct {
@@ -133,6 +144,7 @@ func TestLastWords(t *testing.T) {
 		{"Authorization: Bearer abc.def", "Authorization: [hidden] [hidden]"},
 		{`{"access_token": "abc def", "x": 1}`, `{"access_token": [hidden], "x": 1}`},
 		{"OPENAI_API_KEY=abc123 was refused", ""},
+		{"refresh token: abcdefghijklmnopqrst", "refresh token: [hidden]"},
 		{"refresh token: expired", "refresh token: expired"},
 		{"API key: correcthorse", "API key: [hidden]"},
 		{"password: correcthorse", "password: [hidden]"},

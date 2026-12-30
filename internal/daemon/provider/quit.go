@@ -74,7 +74,7 @@ func explainQuit(err error, first bool, cmd *exec.Cmd, ctrl *TurnControl, done <
 		how, code = "quit with "+cmd.ProcessState.String(), cmd.ProcessState.ExitCode()
 	case <-time.After(quitWait):
 	}
-	all := HideSecrets(stderr.String())
+	all := ctrl.clean(stderr)
 	said := lastWords(all)
 	quit := quitError("the agent " + how + ": " + cmp.Or(said, "no reason given"))
 	if !first {
@@ -116,7 +116,7 @@ var (
 		{regexp.MustCompile(`(?i)\b(bearer|basic) +[^\s"']+`), "$1 [hidden]"},
 		{regexp.MustCompile(`(?i)((?:password|passwd|secret|cookie|authorization|api[ _-]?key)[\w-]*["']?\s*[:=]\s*)("[^"]*"?|'[^']*'?|[^\s,;&]+)`), "$1[hidden]"},
 		{regexp.MustCompile(`(?i)((?:token|key|credentials?)[\w-]*(?:["']?\s*=\s*|["']\s*:\s*))("[^"]*"?|'[^']*'?|[^\s,;&]+)`), "$1[hidden]"},
-		{regexp.MustCompile(`(?i)((?:token|key|credentials?)[\w-]*:\s*)["']?[^\s,;&]*\d[^\s,;&]*`), "$1[hidden]"},
+		{regexp.MustCompile(`(?i)((?:token|key|credentials?)[\w-]*:\s*)["']?(?:[^\s,;&]*\d[^\s,;&]*|[^\s,;&]{16,})`), "$1[hidden]"},
 		{regexp.MustCompile(`\b(sk|pk|rk|gh[a-z]|github_pat|glpat|xox[a-z]|AKIA|AIza|eyJ)[-_A-Za-z0-9][-_A-Za-z0-9.]{7,}`), "[hidden]"},
 	}
 	opaque = regexp.MustCompile(`[A-Za-z0-9+_=-]{32,}`)
@@ -136,6 +136,16 @@ func HideSecrets(s string) string {
 		}
 		return "[hidden]"
 	})
+}
+
+// clean returns what an agent wrote to stderr without its secrets, those that
+// Nova knows first: a cut could leave a part of one.
+func (tc *TurnControl) clean(stderr *tailBuffer) string {
+	said := stderr.String()
+	if tc.Redact != nil {
+		said = tc.Redact(said)
+	}
+	return HideSecrets(said)
 }
 
 // lastWords returns the last lines of stderr, which HideSecrets has cleaned, that

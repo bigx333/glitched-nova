@@ -3833,10 +3833,10 @@ func (e *Engine) ensureSessionAttempt(
 		pumpDone:          make(chan struct{}),
 	}
 
-	if retryID != "" {
+	if forRun != "" {
 		unlock := e.threadLocks.Lock(thread.ID)
 		defer unlock()
-		if !e.runMayBegin(ctx, thread.ID, retryID) {
+		if !e.runMayBegin(ctx, thread.ID, forRun) {
 			ctrl.Cancel()
 			_ = sess.Close()
 			return nil, errRunRefused
