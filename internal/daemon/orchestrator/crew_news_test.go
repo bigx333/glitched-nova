@@ -1,0 +1,397 @@
+package orchestrator
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"glitched-nova/internal/daemon/provider"
+	"glitched-nova/internal/daemon/store"
+	"glitched-nova/internal/protocol"
+)
+
+// newsWorld is a Captain with a crew thread whose runs the test makes up.
+type newsWorld struct {
+	t             *testing.T
+	st            *store.Store
+	eng           *Engine
+	mock          *provider.MockAdapter
+	captain, crew protocol.Thread
+}
+
+func newNewsWorld(t *testing.T, captainTurns ...provider.MockTurnScript) *newsWorld {
+	w := &newsWorld{t: t, st: openTestStore(t)}
+	w.start(captainTurns...)
+	create := func(p protocol.ThreadCreateParams) protocol.Thread {
+		p.ProviderID, p.ModelID = provider.MockDriverID, "mock-fast"
+		th, err := w.st.CreateThread(t.Context(), p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return th
+	}
+	w.captain = create(protocol.ThreadCreateParams{Kind: protocol.ThreadKindCaptain, Title: "Captain"})
+	w.crew = create(protocol.ThreadCreateParams{Kind: protocol.ThreadKindSubagent, Title: "Worker", CaptainID: w.captain.ID, ParentThreadID: w.captain.ID})
+	return w
+}
+
+// start starts a daemon's engine on what the last one left.
+func (w *newsWorld) start(captainTurns ...provider.MockTurnScript) {
+	w.t.Helper()
+	w.mock = provider.NewMockAdapter(captainTurns...)
+	eng, err := NewEngine(Config{Store: w.st, Registry: provider.NewRegistry(w.mock), EffectPollInterval: 5 * time.Millisecond})
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	if _, err := eng.RecoverOnBoot(w.t.Context()); err != nil {
+		w.t.Fatal(err)
+	}
+	eng.EnableCaptainReactor().SetCoalesceWindow(5 * time.Millisecond)
+	eng.StartEffectWorkers(context.Background())
+	w.t.Cleanup(func() { _ = eng.Shutdown(context.Background()) })
+	w.eng = eng
+}
+
+func (w *newsWorld) begin(runID string) {
+	w.t.Helper()
+	if err := w.st.UpdateThreadRuntimeState(w.t.Context(), w.crew.ID, protocol.ThreadStatusWorking, runID, false); err != nil {
+		w.t.Fatal(err)
+	}
+}
+
+func (w *newsWorld) end(runID string, status protocol.RunStatus, errMsg string) {
+	w.t.Helper()
+	_ = w.st.UpdateThreadRuntimeState(w.t.Context(), w.crew.ID, protocol.ThreadStatusIdle, "", false)
+	w.eng.CaptainReactor().handleThreadRunEnd(w.crew.ID, runID, status, errMsg)
+}
+
+func (w *newsWorld) report(state, text string) {
+	w.t.Helper()
+	if _, err := w.eng.DeliverAgentNotification(w.t.Context(), AgentNotificationParams{TargetThreadID: w.captain.ID, FromThreadID: w.crew.ID, FromTitle: "Worker", State: state, Summary: text}); err != nil {
+		w.t.Fatal(err)
+	}
+}
+
+func (w *newsWorld) unread() int {
+	rows, _ := w.st.UnreadCrewReports(context.Background(), w.captain.ID)
+	return len(rows)
+}
+
+// turns is what the Captain's agent was given since the engine started.
+func (w *newsWorld) turns() (out []string) {
+	for _, s := range w.mock.Sessions() {
+		for _, turn := range s.SentTurns() {
+			out = append(out, turn.Text)
+		}
+	}
+	return out
+}
+
+func (w *newsWorld) waitTurns(n int) []string {
+	w.t.Helper()
+	waitUntil(w.t, 5*time.Second, func() bool { return len(w.turns()) >= n }, fmt.Sprintf("the Captain never got turn %d", n))
+	return w.turns()
+}
+
+// busy gives the Captain a turn that lasts until the returned function.
+func (w *newsWorld) busy() (finish func()) {
+	w.t.Helper()
+	send(w.t, w.eng, w.captain.ID)
+	waitUntil(w.t, 5*time.Second, func() bool {
+		reqs, _ := w.st.ListRuntimeRequests(context.Background(), protocol.RequestListParams{ThreadID: w.captain.ID, Status: protocol.RequestStatusPending})
+		return len(reqs) == 1
+	}, "the Captain isn't busy")
+	return func() {
+		w.t.Helper()
+		if _, err := w.eng.RespondRequest(context.Background(), "", protocol.RequestResolveParams{ID: "gate", Resolution: protocol.RuntimeRequestResolution{Decision: "allow"}}); err != nil {
+			w.t.Fatal(err)
+		}
+	}
+}
+
+func (w *newsWorld) quiet(turns int) {
+	w.t.Helper()
+	time.Sleep(250 * time.Millisecond)
+	if got := w.turns(); len(got) != turns {
+		w.t.Errorf("the Captain got %d turns, want %d:\n%s", len(got), turns, strings.Join(got, "\n=====\n"))
+	}
+}
+
+var gated = provider.MockTurnScript{Requests: []provider.MockRequestScript{{ID: "gate", Kind: protocol.RequestKindPermission, Title: "Hold"}}, TextChunks: []string{"Done."}, Outcome: "settled"}
+
+func TestNewsForABusyThreadIsOneTurn(t *testing.T) {
+	w := newNewsWorld(t, gated)
+	finish := w.busy()
+	for i := range 9 {
+		w.report("working", fmt.Sprintf("Step %d.", i))
+		w.end(fmt.Sprintf("run%d", i), protocol.RunStatusCompleted, "")
+	}
+	w.report("working", "Step 8.") // Again.
+	w.end("run9", protocol.RunStatusCompleted, "")
+	if _, err := w.eng.SendMessage(t.Context(), "", protocol.MessageSendParams{ThreadID: w.captain.ID, Text: "From the user", Delivery: "queue"}); err != nil {
+		t.Fatal(err)
+	}
+	finish()
+	turns := w.waitTurns(3)
+	if turns[1] != "From the user" {
+		t.Errorf("the user's message came as %q", turns[1])
+	}
+	for i := range 9 {
+		if n := strings.Count(turns[2], fmt.Sprintf("Step %d.", i)); n != 1 {
+			t.Errorf("step %d is there %d times", i, n)
+		}
+	}
+	if strings.Index(turns[2], "Step 0.") > strings.Index(turns[2], "Step 8.") {
+		t.Error("the oldest isn't first")
+	}
+	if strings.Count(turns[2], "Status: completed") != 1 || !strings.Contains(turns[2], "Run: run9") {
+		t.Errorf("want the newest result only:\n%s", turns[2])
+	}
+	w.quiet(3)
+	if n := w.unread(); n != 0 {
+		t.Errorf("%d are unread", n)
+	}
+}
+
+func TestReportAndEndOfItsRunAreOne(t *testing.T) {
+	w := newNewsWorld(t)
+	w.begin("run1")
+	w.report("final", "All green.")
+	w.end("run1", protocol.RunStatusCompleted, "")
+	if turns := w.waitTurns(1); !strings.Contains(turns[0], "All green.") || !strings.Contains(turns[0], "State: final") {
+		t.Errorf("the Captain got %q", turns[0])
+	}
+	w.quiet(1)
+
+	// A failure after the report is news, and so is the next run.
+	w.begin("run2")
+	w.report("final", "Green again.")
+	w.waitTurns(2)
+	waitUntil(t, 5*time.Second, func() bool { // Else it is steered into the turn.
+		th, err := w.st.GetThread(t.Context(), w.captain.ID)
+		return err == nil && w.unread() == 0 && !w.eng.threadBusy(th)
+	}, "the Captain stays busy")
+	w.end("run2", protocol.RunStatusFailed, "out of memory")
+	if turns := w.waitTurns(3); !strings.Contains(turns[2], "out of memory") {
+		t.Errorf("the Captain got %q", turns[2])
+	}
+	w.end("run3", protocol.RunStatusCompleted, "")
+	w.waitTurns(4)
+}
+
+// An older novad on the crew's machine sends both, without a link between them.
+func TestNewsFromAnOlderMachine(t *testing.T) {
+	w := newNewsWorld(t)
+	var rows []store.CrewReport
+	for i, payload := range []string{
+		`{"message":{"fromTitle":"Worker","state":"final","summary":"All green."},"captainId":"` + w.captain.ID + `"}`,
+		`{"run":{"runId":"run1","title":"Worker","status":"completed","summary":"I am done."},"captainId":"` + w.captain.ID + `"}`,
+		`{"message":{"state":"final","summary":"cut"},"wakePrompt":"The whole text.","captainId":"` + w.captain.ID + `"}`,
+	} {
+		rows = append(rows, store.CrewReport{ID: fmt.Sprintf("vm/%d", i), ThreadID: w.crew.ID, TargetID: w.captain.ID, Payload: json.RawMessage(payload), CreatedAt: time.Now().Add(time.Duration(i))})
+	}
+	if err := w.st.ReceiveCrewReports(t.Context(), rows); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 { // The hub looks each second.
+		if err := w.eng.TellCrewNews(t.Context(), w.captain.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	turn := w.waitTurns(1)[0]
+	for _, want := range []string{"All green.", "I am done.", "The whole text."} {
+		if !strings.Contains(turn, want) {
+			t.Errorf("%q is missing in\n%s", want, turn)
+		}
+	}
+	w.quiet(1)
+	if items, _ := w.st.ListTurnItems(t.Context(), w.captain.ID, ""); len(items) != 3 {
+		t.Errorf("%d cards, want 3", len(items))
+	}
+}
+
+func TestReadNewsStartsNoTurn(t *testing.T) {
+	w := newNewsWorld(t, gated)
+	finish := w.busy()
+	w.report("final", "All green.")
+	w.end("run1", protocol.RunStatusCompleted, "")
+	other, err := w.eng.CrewNews(t.Context(), w.crew.ID, protocol.CrewNewsParams{ThreadIDs: []string{w.crew.ID}})
+	if err != nil || len(other) != 0 {
+		t.Errorf("another thread reads %v, %v", other, err)
+	}
+	news, err := w.eng.CrewNews(t.Context(), w.captain.ID, protocol.CrewNewsParams{ThreadIDs: []string{w.crew.ID}})
+	if err != nil || len(news) != 2 {
+		t.Fatalf("news = %+v, %v", news, err)
+	}
+	// Another thread can't mark it, and what isn't marked stays unread.
+	if _, err := w.eng.CrewNews(t.Context(), w.crew.ID, protocol.CrewNewsParams{Read: []string{news[0].ID, news[1].ID}}); err != nil || w.unread() != 2 {
+		t.Fatalf("%d unread, %v", w.unread(), err)
+	}
+	w.end("run2", protocol.RunStatusCompleted, "") // Not in what it has read, but takes the place of run1.
+	left, err := w.eng.CrewNews(t.Context(), w.captain.ID, protocol.CrewNewsParams{ThreadIDs: []string{w.crew.ID}, Read: []string{news[0].ID, news[1].ID}})
+	if err != nil || len(left) != 1 || w.unread() != 1 {
+		t.Fatalf("left = %+v, %v", left, err)
+	}
+	if left, err = w.eng.CrewNews(t.Context(), w.captain.ID, protocol.CrewNewsParams{ThreadIDs: []string{w.crew.ID}, Read: []string{left[0].ID}}); err != nil || len(left) != 0 {
+		t.Fatalf("left = %+v, %v", left, err)
+	}
+	finish()
+	w.quiet(1)
+}
+
+// The provider never says that it has the turn: the daemon stops before.
+func TestFailureOutlivesTheDaemon(t *testing.T) {
+	w := newNewsWorld(t, provider.MockTurnScript{WaitUntilStopped: true})
+	w.end("run1", protocol.RunStatusFailed, "out of memory")
+	w.waitTurns(1)
+	if news, _ := w.eng.CrewNews(t.Context(), w.captain.ID, protocol.CrewNewsParams{ThreadIDs: []string{w.crew.ID}}); len(news) != 1 || news[0].ID != "" {
+		t.Errorf("the Captain can read %+v beside the turn that has it", news)
+	}
+	if err := w.eng.Shutdown(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if w.unread() != 1 {
+		t.Fatal("it counts as read")
+	}
+	w.start()
+	if err := w.eng.TellCrewNews(t.Context(), w.captain.ID); err != nil {
+		t.Fatal(err)
+	}
+	if turn := w.waitTurns(1)[0]; !strings.Contains(turn, "out of memory") {
+		t.Errorf("the Captain got %q", turn)
+	}
+	waitUntil(t, 5*time.Second, func() bool { return w.unread() == 0 }, "it stays unread")
+	if items, _ := w.st.ListTurnItems(t.Context(), w.captain.ID, ""); len(items) != 1 {
+		t.Errorf("%d cards, want 1", len(items))
+	}
+}
+
+func TestRefusedNewsTurnIsNotRepeated(t *testing.T) {
+	refused := provider.MockTurnScript{Outcome: "error", Error: "not logged in"}
+	w := newNewsWorld(t, refused, refused)
+	w.end("run1", protocol.RunStatusFailed, "out of memory")
+	w.waitTurns(1)
+	for range 3 {
+		_ = w.eng.TellCrewNews(t.Context(), w.captain.ID)
+	}
+	w.quiet(1)
+	w.report("working", "Trying again.") // The next signal takes all of it.
+	turn := w.waitTurns(2)[1]
+	if !strings.Contains(turn, "out of memory") || !strings.Contains(turn, "Trying again.") {
+		t.Errorf("the Captain got %q", turn)
+	}
+	w.quiet(2)
+	if w.unread() != 2 {
+		t.Errorf("%d unread, want 2", w.unread())
+	}
+}
+
+func TestUrgentNewsReachesTheRunningTurn(t *testing.T) {
+	noAck := false
+	for name, c := range map[string]struct {
+		script provider.MockTurnScript
+		after  int // turns with it after the steer
+	}{
+		"taken":   {script: provider.MockTurnScript{StepDelay: 5 * time.Millisecond}},
+		"dropped": {script: provider.MockTurnScript{StepDelay: 5 * time.Millisecond, DropSteers: true}, after: 1},
+		"unsaid":  {script: provider.MockTurnScript{StepDelay: 5 * time.Millisecond, AckSteers: &noAck}, after: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			script := c.script
+			for range 80 {
+				script.TextChunks = append(script.TextChunks, "x")
+			}
+			w := newNewsWorld(t, script)
+			send(t, w.eng, w.captain.ID)
+			waitUntil(t, 5*time.Second, func() bool { return w.eng.canSteer(w.captain.ID, nil) && len(w.turns()) == 1 }, "the Captain isn't busy")
+			w.report("working", "Halfway.")
+			w.report("needs_you", "Which colour?")
+			waitUntil(t, 5*time.Second, func() bool { return len(w.mock.Sessions()[0].RecordedSteers()) == 1 }, "it wasn't steered")
+			if text := w.mock.Sessions()[0].RecordedSteers()[0].Text; !strings.Contains(text, "Which colour?") || strings.Contains(text, "Halfway.") {
+				t.Errorf("steered %q", text)
+			}
+			if name == "unsaid" { // Its session ends without a word about the steer.
+				_ = w.mock.Sessions()[0].Close()
+			}
+			turn := w.waitTurns(2)[1]
+			if !strings.Contains(turn, "Halfway.") || strings.Count(turn, "Which colour?") != c.after {
+				t.Errorf("the turn after has %q", turn)
+			}
+			waitUntil(t, 5*time.Second, func() bool { return w.unread() == 0 }, "some stays unread")
+			w.quiet(2)
+		})
+	}
+}
+
+// A question for a thread in crew_wait is for the tool's output. The provider
+// could take a steer before the tool has seen it.
+func TestQuestionWaitsForCrewWait(t *testing.T) {
+	script := provider.MockTurnScript{StepDelay: 25 * time.Millisecond}
+	for range 200 {
+		script.TextChunks = append(script.TextChunks, "x")
+	}
+	w := newNewsWorld(t, script)
+	send(t, w.eng, w.captain.ID)
+	waitUntil(t, 5*time.Second, func() bool { return w.eng.canSteer(w.captain.ID, nil) && len(w.turns()) == 1 }, "the Captain isn't busy")
+	steers := func() int { return len(w.mock.Sessions()[0].RecordedSteers()) }
+	ask := func() []protocol.CrewNews {
+		news, err := w.eng.CrewNews(t.Context(), w.captain.ID, protocol.CrewNewsParams{ThreadIDs: []string{w.crew.ID}, Until: time.Now().Add(time.Minute)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return news
+	}
+	ask()
+	w.report("needs_you", "Which colour?")
+	w.report("needs_you", "Which colour?")
+	if news := ask(); len(news) != 2 || news[0].ID == "" || steers() != 0 {
+		t.Errorf("crew_wait gets %+v, %d steers", news, steers())
+	}
+	if _, err := w.eng.CrewNews(t.Context(), w.captain.ID, protocol.CrewNewsParams{}); err != nil { // The call is over.
+		t.Fatal(err)
+	}
+	if err := w.eng.TellCrewNews(t.Context(), w.captain.ID); err != nil { // The hub does it each second.
+		t.Fatal(err)
+	}
+	waitUntil(t, 5*time.Second, func() bool { return steers() == 1 }, "what crew_wait didn't take isn't steered")
+}
+
+func TestNewsBeyondTheLimitComesInTheNextTurn(t *testing.T) {
+	w := newNewsWorld(t, gated)
+	finish := w.busy()
+	for i := range 12 {
+		w.report("working", fmt.Sprintf("Part %d. %s", i, strings.Repeat("x", 3900)))
+	}
+	finish()
+	turns := w.waitTurns(3)
+	if len(turns[1]) > maxNewsBytes+1000 || !strings.Contains(turns[1], "Part 0.") || !strings.Contains(turns[2], "Part 11.") {
+		t.Errorf("turns of %d and %d bytes", len(turns[1]), len(turns[2]))
+	}
+	w.quiet(3)
+}
+
+// The hub takes a machine's reports only from the crew that it has there.
+func TestNewsPassedUpToAnotherMachineIsFromOneOfItsOwn(t *testing.T) {
+	w := newNewsWorld(t)
+	starter, err := w.st.CreateCrewThread(t.Context(), "thr_starter", protocol.ThreadCreateParams{Title: "Starter"}, store.CrewCaptain{CaptainID: "thr_away", ParentThreadID: "thr_away"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.st.ReceiveCrewReports(t.Context(), []store.CrewReport{{ID: "vm/1", ThreadID: "thr_third", TargetID: starter.ID, CreatedAt: time.Now(),
+		Payload: json.RawMessage(`{"run":{"runId":"r","title":"Painter","status":"failed","error":"out of memory","crewThreadId":"thr_third"},"captainId":"thr_away"}`)}}); err != nil {
+		t.Fatal(err)
+	}
+	w.eng.passUpNewsOfEnded(starter.ID)
+	left, err := w.st.UnsentCrewReports(t.Context())
+	if err != nil || len(left) != 1 || left[0].ThreadID != starter.ID || left[0].TargetID != "thr_away" {
+		t.Fatalf("passed up %+v, %v", left, err)
+	}
+	for _, want := range []string{"thr_third", "out of memory", `"state":"failed"`} {
+		if !strings.Contains(string(left[0].Payload), want) {
+			t.Errorf("%s is missing in %s", want, left[0].Payload)
+		}
+	}
+}
