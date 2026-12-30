@@ -877,14 +877,15 @@ func (m *MobileHubManager) connectTargetLocked(ctx context.Context, target clien
 			if connCtx.Err() != nil || m.state == nil {
 				return
 			}
-			if cs == client.StateConnected {
-				m.connMu.Lock()
-				if connCtx.Err() == nil { // stopActiveConnectionLocked has the same lock
-					link := &pushLink{hub: hubID, call: cli.Call}
-					m.push.change(func(w *pushWant) { w.link = link })
+			m.connMu.Lock()
+			if connCtx.Err() == nil { // stopActiveConnectionLocked has the same lock
+				link := &pushLink{hub: hubID}
+				if cli.State() == client.StateConnected { // cs may be late
+					link.call = cli.Call
 				}
-				m.connMu.Unlock()
+				m.push.change(func(w *pushWant) { w.link = link })
 			}
+			m.connMu.Unlock()
 			m.dispatchUI(func() {
 				if connCtx.Err() != nil {
 					return

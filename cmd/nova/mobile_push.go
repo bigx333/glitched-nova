@@ -34,8 +34,13 @@ type pushCall func(ctx context.Context, method string, params, result any) error
 // pushLink is one connection to the hub in use.
 type pushLink struct {
 	hub  string
-	call pushCall
+	call pushCall // nil while the app isn't connected
 }
+
+func (l *pushLink) up() bool { return l != nil && l.call != nil }
+
+// down reports whether hub is the one in use and the app isn't connected to it.
+func (l *pushLink) down(hub string) bool { return l != nil && l.hub == hub && l.call == nil }
 
 // phonePush has the hubs send this phone's notifications, so that they come
 // also while the app is closed. Of a hub that sends, the app shows none by
@@ -244,7 +249,7 @@ func (p *phonePush) settle(ctx context.Context) {
 	if !want.may {
 		return
 	}
-	if want.link != nil && want != p.done {
+	if want.link.up() && want != p.done {
 		err := p.within(ctx, func(ctx context.Context) error { return p.join(ctx, want) })
 		phone, here := errors.AsType[phoneError](err)
 		switch {
@@ -271,6 +276,9 @@ func (p *phonePush) within(ctx context.Context, fn func(context.Context) error) 
 
 // callSaved calls a saved hub.
 func (p *phonePush) callSaved(ctx context.Context, hub string, link *pushLink, fn func(ctx context.Context, call pushCall) error) error {
+	if link.down(hub) {
+		return client.ErrNotConnected
+	}
 	return p.within(ctx, func(ctx context.Context) error {
 		if link != nil && link.hub == hub {
 			return fn(ctx, link.call)
@@ -369,7 +377,7 @@ func (p *phonePush) renew(ctx context.Context, want pushWant) {
 		}
 	}
 	for hub, h := range maps.Clone(p.hubs) {
-		if h.Project != p.firebase.ProjectID || h.Address == hashOf(p.address) {
+		if h.Project != p.firebase.ProjectID || h.Address == hashOf(p.address) || want.link.down(hub) {
 			continue
 		}
 		if err := p.callSaved(ctx, hub, want.link, func(ctx context.Context, call pushCall) error { return p.enroll(ctx, hub, call) }); err != nil {

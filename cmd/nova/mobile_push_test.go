@@ -7,9 +7,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
+	"os"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -404,6 +407,64 @@ func TestPhoneLeavesAllHubs(t *testing.T) {
 
 	p.ui.run(func() { p.n.set(false) })
 	within(t, "neither knows it", func() bool { return len(phonesOf(t, a))+len(phonesOf(t, b)) == 0 })
+}
+
+// While the app isn't connected it doesn't ask the hub, and it does once it is.
+func TestPushFollowsTheConnection(t *testing.T) {
+	hub, google := startPushHub(t)
+	if err := dialDaemon(t, hub, hostOf(hub)).Call(t.Context(), protocol.MethodPushSetKeys, google.Keys(), nil); err != nil {
+		t.Fatal(err)
+	}
+	proxy := newDroppableProxy(t, hostOf(hub))
+	id := proxy.ln.Addr().String()
+	var logged logText
+	log.SetOutput(&logged)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	p := newPushedPhone(t, map[string]*server.Server{id: hub}, id)
+	within(t, "the hub sends", func() bool { return p.n.push.sends(id) })
+
+	proxy.down.Store(true)
+	proxy.drop()
+	within(t, "the connection is lost", func() bool {
+		p.n.push.mu.Lock()
+		defer p.n.push.mu.Unlock()
+		return p.n.push.want.link.down(id)
+	})
+	p.address.Store(new("address 2"))
+	p.n.push.change(func(w *pushWant) { w.token++ })
+	p.ui.run(p.n.resume)
+	time.Sleep(300 * time.Millisecond) // It would ask again every 50.
+	if text := logged.String(); strings.Contains(text, "the hub's notifications") || strings.Contains(text, "an old address") {
+		t.Errorf("without a connection the app asks: %s", text)
+	}
+	if !p.n.push.sends(id) {
+		t.Error("the hub may still send, but the app shows them too")
+	}
+	proxy.down.Store(false)
+	if err := p.becomeActive(t); err != nil {
+		t.Fatal(err)
+	}
+	within(t, "the hub has the new address", func() bool {
+		phones, err := hub.Store().PushPhones(t.Context())
+		return err == nil && len(phones) == 1 && phones[0].Token == "address 2"
+	})
+}
+
+type logText struct {
+	mu sync.Mutex
+	strings.Builder
+}
+
+func (l *logText) Write(b []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.Builder.Write(b)
+}
+
+func (l *logText) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.Builder.String()
 }
 
 // The permission is asked for in one place only, which the user's answer ends.
