@@ -114,6 +114,9 @@ func TestSetupOfAThreadOnAnotherMachine(t *testing.T) {
 	hub.setup = &protocol.ProjectSetup{ProjectID: "proj-1", InstallScript: "make deps"}
 	th, _ := st.FindThread("th-1")
 	th.HostID = "host-boat-1"
+	for i := range st.Projects { // That it has a copy there changes nothing.
+		st.Projects[i].Places = []protocol.ProjectPlace{{HostID: "host-boat-1", RootPath: "/there"}}
+	}
 	sh.openPage(setupPage, "th-1")
 	advanceFrames(tt, 300*time.Millisecond)
 	_ = tt.Click("Run Setup again")

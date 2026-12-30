@@ -20,6 +20,11 @@ func SetSandboxWaitPollIntervalForTest(d time.Duration) func() {
 	}
 }
 
+// RecordOldCopiesForTest records the old copies in a list that a machine sent.
+func (s *Server) RecordOldCopiesForTest(ctx context.Context, hostID string, there []protocol.Project) {
+	s.recordOldCopies(ctx, hostID, there)
+}
+
 // ReapIdleSandboxesOnceForTest renews Boat machines and then runs a single idle
 // sandbox reap pass, both at the given timestamp.
 func (s *Server) ReapIdleSandboxesOnceForTest(ctx context.Context, now time.Time) {
@@ -196,6 +201,9 @@ func (s *Server) NoCaptainOn(ctx context.Context, hostID, captainID string) erro
 	return s.noCaptainOn(ctx, hostID, captainID)
 }
 
+// DeliverWaiting has what waits for a machine tried now.
+func (s *Server) DeliverWaiting(hostID string) { s.deliverWaiting(hostID) }
+
 // SetWaitingPauses sets the pauses between the tries to deliver what waits for
 // a machine. It must come before the first message.
 func (s *Server) SetWaitingPauses(pauses ...time.Duration) {
@@ -312,3 +320,6 @@ func (s *Server) CreateCrewElsewhere(ctx context.Context, p protocol.LaunchStart
 func (s *Server) WaitingForCollection(hostID string) int {
 	return s.subagentPeerLocks.Waiting("crew:" + hostID)
 }
+
+// ForgetAnswer is what follows the delivery of the answer commandID.
+func (s *Server) ForgetAnswer(commandID string) { s.forgetAnswer(commandID) }

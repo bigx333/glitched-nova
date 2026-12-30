@@ -2,6 +2,7 @@ package server_test
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -442,6 +443,9 @@ func TestFoldersOfOlderHubs(t *testing.T) {
 		}
 		unmarked := sk
 		unmarked.ID = ""
+		if err := workspace.MakeSkillDir(f.data, workspace.SkillCopyDir(f.global(""), name)); err != nil {
+			t.Fatal(err)
+		}
 		if _, err := workspace.SaveSkill(filepath.Join(f.data, "skills"), unmarked); err != nil {
 			t.Fatal(err)
 		}
@@ -501,5 +505,97 @@ func TestSkillsInALinkedFolder(t *testing.T) {
 	f.remove(sk.ID, "")
 	if text := f.read(filepath.Join(shared, "tidy")); !strings.Contains(text, "b") {
 		t.Errorf("the shared folder has %q", text)
+	}
+}
+
+// Saving a project's skill never writes among the global ones: without a
+// project, or a folder of it, nothing is saved at all (CAP-224).
+func TestSkillSaveStaysInItsScope(t *testing.T) {
+	ctx := context.Background()
+	t.Setenv("HOME", t.TempDir())
+	data := t.TempDir()
+	srv, err := server.New(server.Config{DataDir: data, ListenAddr: "127.0.0.1:0", SkipLock: true, SkipWriteFiles: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Shutdown(ctx)
+	cli := newConnectedClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
+	bare, err := cli.ProjectCreate(ctx, protocol.ProjectCreateParams{Name: "No folder", RepoURL: "https://github.com/acme/tools"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Its checkout has moved away.
+	root := filepath.Join(t.TempDir(), "checkout")
+	if err := os.Mkdir(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	moved, err := cli.ProjectCreate(ctx, protocol.ProjectCreateParams{Name: "Moved", RootPath: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(root, root+"-2"); err != nil {
+		t.Fatal(err)
+	}
+	global, err := cli.SkillSave(ctx, protocol.SkillSaveParams{Name: "tidy", Scope: "global", Content: "the global one"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(data, "skills", "tidy", "SKILL.md")
+	before, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for name, p := range map[string]protocol.SkillSaveParams{
+		"no project": {Scope: "project"},
+		// What the scope picker of the apps sends.
+		"no project, moved there":      {ID: global.ID, Scope: "project"},
+		"a project without a folder":   {Scope: "project", ProjectID: bare.ID},
+		"a project that isn't there":   {Scope: "project", ProjectID: "gone"},
+		"no scope, but such a project": {ProjectID: bare.ID},
+		"a project that moved away":    {Scope: "project", ProjectID: moved.ID},
+		"no project, spelled Project":  {Scope: "Project"},
+		"no project, with spaces":      {Scope: " project "},
+		"a scope that isn't one":       {Scope: "team"},
+	} {
+		p.Content = "another one"
+		for _, p.Name = range []string{"tidy", "new", "!!!"} { // The second has a free folder, the third none.
+			if sk, err := cli.SkillSave(ctx, p); err == nil {
+				t.Errorf("%s: saved as %+v", name, sk)
+			}
+		}
+		if _, err := os.Lstat(filepath.Join(data, "skills", "new")); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s: it has a folder among the global ones: %v", name, err)
+		}
+		if now, err := os.ReadFile(file); err != nil || string(now) != string(before) {
+			t.Errorf("%s: the global copy has %q, %v", name, now, err)
+		}
+		rows, err := srv.Store().ListSkills(ctx, protocol.SkillListParams{})
+		if err != nil || len(rows) != 1 || rows[0].Scope != "global" || rows[0].Content != "the global one" {
+			t.Errorf("%s: the database has %+v, %v", name, rows, err)
+		}
+	}
+	if _, err := os.Lstat(root); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the folder that moved away is back: %v", err)
+	}
+	if sk, err := cli.SkillSave(ctx, protocol.SkillSaveParams{Name: "日本語"}); err != nil || sk.Name != "日本語" {
+		t.Errorf("a name without a folder: %+v, %v", sk, err)
+	}
+	// Any other scope is still a change away.
+	if sk, err := cli.SkillSave(ctx, protocol.SkillSaveParams{ID: global.ID, Name: "tidy", Scope: " Drive "}); err != nil || sk.Scope != "drive" {
+		t.Errorf("to drive: %+v, %v", sk, err)
+	}
+	// If only the file can't be written, the error says what is saved.
+	if err := errors.Join(os.Remove(file), os.Mkdir(file, 0o755)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cli.SkillSave(ctx, protocol.SkillSaveParams{ID: global.ID, Name: "tidy", Content: "new"}); err == nil || !strings.Contains(err.Error(), "saved in Nova, but not its file") {
+		t.Errorf("without its file: %v", err)
+	}
+	if sk, err := srv.Store().GetSkill(ctx, global.ID); err != nil || sk.Content != "new" {
+		t.Errorf("without its file: %+v, %v", sk, err)
 	}
 }

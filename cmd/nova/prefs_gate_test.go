@@ -4,7 +4,9 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -111,6 +113,24 @@ func TestUpdateSettingsSkippedUntilPreferencesLoaded(t *testing.T) {
 	}
 	if got := hubPrefs(); got.WorktreeFolder != folder || got.UserName != "Ada" {
 		t.Fatalf("after the folder: worktreeFolder=%q userName=%q, want %q and Ada", got.WorktreeFolder, got.UserName, folder)
+	}
+
+	// So is the sidebar's order: other settings, saved with the order from before
+	// a move or before it was emptied, leave the hub's alone.
+	prefs.SidebarThreadOrder = []string{"a", "b"}
+	for _, order := range []string{`["b","a"]`, `[]`} {
+		patch := protocol.SettingsUpdateParams{Patch: []byte(`{"sidebarThreadOrder":` + order + `}`)}
+		if err := backend.Call(ctx, protocol.MethodSettingsUpdate, patch, nil); err != nil {
+			t.Fatalf("save the order: %v", err)
+		}
+		if _, err := backend.UpdateSettings(ctx, prefs); err != nil {
+			t.Fatalf("UpdateSettings after the order: %v", err)
+		}
+		var want []string
+		_ = json.Unmarshal([]byte(order), &want)
+		if got := hubPrefs(); !slices.Equal(got.SidebarThreadOrder, want) || got.UserName != "Ada" {
+			t.Fatalf("after the order: %v, userName=%q, want %v and Ada", got.SidebarThreadOrder, got.UserName, want)
+		}
 	}
 
 	// Switching hubs leaves the old hub's prefs in state until the new hydrate.

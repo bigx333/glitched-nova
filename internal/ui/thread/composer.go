@@ -1498,9 +1498,10 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 			return m
 		}, cs.AccessChangedAt.Get, reduceMotion, composerContour)
 
-		hasContentFn := func() bool {
-			return !opts.disabled() && !composerUploadsPending(cs) && (strings.TrimSpace(cs.Draft.Get()) != "" || len(cs.Attachments.Get()) > 0 || len(cs.LinkedThreads.Get()) > 0)
+		draftedFn := func() bool {
+			return strings.TrimSpace(cs.Draft.Get()) != "" || len(cs.Attachments.Get()) > 0 || len(cs.LinkedThreads.Get()) > 0 || composerUploadsPending(cs)
 		}
+		hasContentFn := func() bool { return !opts.disabled() && !composerUploadsPending(cs) && draftedFn() }
 		runningFn := func() bool { return opts.isRunning() && !opts.disabled() }
 
 		body := func() {
@@ -1985,11 +1986,14 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 				Style(style.Width(style.Fill), style.Grow(1), style.Padding(theme.HairlineWidth), style.Radius(composerCardRadius), style.Overflow(style.Clip)).
 				Children(body)
 
-			// The send or stop button, in the notch of the card's corner.
+			// Stop while the agent works and nothing is drafted, else Send, in
+			// the notch of the card's corner. Cmd+. stops with a draft too.
+			justSent := false // Stop takes no second click of a double click on Send.
+			endGuard := func() {}
 			ui.Box().Key(opts.KeyPrefix+"-composer-action").
 				Style(style.Position(style.Absolute), style.Right(composerSendInset), style.Bottom(composerSendInset)).
 				Children(func() {
-					ui.Show(runningFn, func() {
+					ui.Show(func() bool { return runningFn() && !draftedFn() }, func() {
 						stopHover := ui.NewSignal(false)
 						stopPress := ui.NewSignal(false)
 						stopBg := ui.AnimateColorTo(func() style.Color {
@@ -2021,7 +2025,7 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 								style.Shadow(style.BoxShadow{Y: 1, Color: style.RGBA(255, 255, 255, 0.18), Inset: true}),
 							).
 							Style(ui.LivePose(ui.AnimatedPose{Scale: stopScale})).
-							Tooltip("Stop run (⌘.)").
+							Tooltip("Stop run (" + state.FormatShortcut(ui.Cmd, ui.KeyPeriod) + ")").
 							Label("Stop").
 							OnHover(stopHover.Set).
 							OnPointer(func(ev ui.PointerEvent) {
@@ -2035,7 +2039,7 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 								}
 							})
 						stopBtn.OnClick(func() {
-							if opts.OnStop != nil {
+							if opts.OnStop != nil && !justSent {
 								opts.OnStop()
 							}
 						})
@@ -2096,7 +2100,13 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 								}),
 							).
 							Style(ui.LivePose(ui.AnimatedPose{Scale: sendScale})).
-							Tooltip(func() string { return composerSendTooltip(st, submitLabel) }).
+							Tooltip(func() string {
+								tip := composerSendTooltip(st, submitLabel)
+								if runningFn() {
+									tip += "\n" + state.FormatShortcut(ui.Cmd, ui.KeyPeriod) + " stops the run"
+								}
+								return tip
+							}).
 							Label(submitLabel).
 							Disabled(func() bool { return !hasContentFn() }).
 							OnHover(sendHover.Set).
@@ -2111,6 +2121,9 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 								}
 							})
 						sendBtn.OnClick(func() {
+							justSent = true
+							endGuard()
+							endGuard = c.After(composerStopGuard, func() { justSent = false })
 							submitNow(cs.Draft.Peek())
 						})
 						sendBtn.Children(func() {
@@ -2369,12 +2382,8 @@ func composerWorkspaceRoot(st *state.AppState, cs *composerState, threadID strin
 			if strings.TrimSpace(th.WorktreePath) != "" {
 				return strings.TrimSpace(th.WorktreePath)
 			}
-			if th.ProjectID != "" {
-				for _, pr := range st.Projects {
-					if pr.ID == th.ProjectID && strings.TrimSpace(pr.RootPath) != "" {
-						return strings.TrimSpace(pr.RootPath)
-					}
-				}
+			if pr, ok := st.ProjectOfThread(th); ok && strings.TrimSpace(pr.RootPath) != "" {
+				return strings.TrimSpace(pr.RootPath)
 			}
 		}
 	}
@@ -2384,6 +2393,9 @@ func composerWorkspaceRoot(st *state.AppState, cs *composerState, threadID strin
 	if st != nil && cs != nil && cs.ProjectID.Get() != "" {
 		pid := cs.ProjectID.Get()
 		for _, pr := range st.Projects {
+			if there, ok := pr.At(cs.HostID.Get()); ok {
+				pr = there
+			}
 			if pr.ID == pid {
 				if root := strings.TrimSpace(pr.RootPath); root != "" {
 					return root
@@ -2418,9 +2430,12 @@ func ChatFolder(st *state.AppState, threadID, projectID, hostID string) (host, r
 	if threadID != "" {
 		return composerWorkspaceHost(st, nil, threadID), composerWorkspaceRoot(st, nil, threadID)
 	}
-	for i := range st.Projects {
-		if pr := &st.Projects[i]; projectID != "" && pr.ID == projectID {
-			return projectLookupHost(st, hostID, pr), strings.TrimSpace(pr.RootPath)
+	for _, pr := range st.Projects {
+		if projectID != "" && pr.ID == projectID {
+			if there, ok := pr.At(hostID); ok {
+				pr = there
+			}
+			return projectLookupHost(st, hostID, &pr), strings.TrimSpace(pr.RootPath)
 		}
 	}
 	return hostID, ""
@@ -3583,7 +3598,14 @@ func renderComposerFooter(st *state.AppState, cs *composerState, threadID string
 						if st != nil && len(st.Projects) > 0 {
 							for _, pr := range st.Projects {
 								proj := pr
-								wts := st.WorktreesForProject(proj.ID)
+								on := ""
+								if th != nil {
+									on = th.HostID
+								}
+								if there, ok := proj.At(on); ok {
+									proj = there
+								}
+								wts := st.WorktreesOn(proj.ID, on)
 								m.Submenu(proj.Name, func(sub *ui.Menu) {
 									isNewWT := th != nil && th.ProjectID == proj.ID && th.WorktreeMode == "worktree"
 									sub.Item("New worktree in " + proj.Name).

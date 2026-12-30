@@ -106,10 +106,8 @@ type Shell struct {
 	DraftHostID             string
 	DraftProjectID          string
 	DraftWork               WorkPick
-	gitAsked                projectFolder // that Git is being asked about
-	gitQuestion             int           // counts the times it was
-	gitFolder               projectFolder // that projectGit is of
-	projectGit              thread.ProjectGit
+	gitLookup                         // of the new chat's project
+	captainGit              gitLookup // of the one in the New Captain sheet
 	ModelProviderFilter     string
 	PromptSuggestionLoaded  map[string]bool
 	PromptSuggestionLoading map[string]bool
@@ -857,14 +855,15 @@ func RootView(st *state.AppState, s *Shell) ui.Element {
 		renderAccessSheet(st, s)
 		renderContextSheet(st, s)
 		renderContentsSheet(st, s)
-		renderWorkSheet(st, s)
+		renderNewCaptainSheet(st, s)
+		renderWorkSheet(st, s) // over the New Captain sheet
 		renderThreadWorkSheet(st, s)
 		renderTodoSheet(st, s)
 		renderProjectHostSheet(st, s)
-		renderNewCaptainSheet(st, s)
 		renderSnoozeSheet(st, s)
 		renderNeedsYouSheet(st, s)
 		renderGroupingSheet(st, s)
+		renderOrderSheet(st, s)
 		renderCLIUpdateSheet(st, s)
 		renderMobileVisualSheet(st, s)
 		renderIssueSheets(st, s)
@@ -901,17 +900,22 @@ func renderPushedThreadScreen(st *state.AppState, s *Shell) {
 			_ = st.Track(state.DomainThreads, state.DomainData)
 			p := theme.Current()
 			hostName := st.HostDisplayName(s.DraftHostID)
-			working := false
+			working, needsYou := false, false
 			if s.ActiveThreadID != "" {
 				if th, ok := chatThread(st, s.ActiveThreadID); ok {
 					hostName = st.HostDisplayName(th.HostID)
 					working = th.Status == protocol.ThreadStatusWorking || th.ActiveRunID != ""
+					needsYou = threadNeedsYou(st, *th)
 				}
 			}
 			row, dot := ui.Row().Style(style.Align(style.Center), style.Gap(6)), float32(0)
 			row.Children(func() {
-				if working {
-					theme.Dot(p.Accent)
+				if working || needsYou {
+					col := p.Accent
+					if needsYou {
+						col = p.Amber
+					}
+					theme.Dot(col)
 					dot = 6 + 6 // the dot and the gap
 				}
 				navName(func() string { return hostName }, func() float32 { return spare() + row.Size().Get().Width }, func(name float32) float32 { return dot + name })
@@ -2110,18 +2114,18 @@ func renderMobileToast(st *state.AppState, s *Shell) {
 						if !whole {
 							ui.Column().Style(style.Gap(1)).Children(func() {
 								if latest.Title != "" {
-									Label(Body, latest.Title, p.Text).Style(style.MaxLines(1))
+									Label(Body, latest.Title, theme.Roles.Text).Style(style.MaxLines(1))
 								}
 								if latest.Body != "" {
-									Label(Meta, latest.Body, p.TextSecondary).Style(style.MaxLines(2))
+									Label(Meta, latest.Body, theme.Roles.TextSecondary).Style(style.MaxLines(2))
 								}
 							})
 							return
 						}
 						ui.ScrollView().Key("mobile-toast-whole").Style(style.Width(style.Fill), style.NoShrink(true), style.MaxHeight(0.4*c.Size().Peek().Height)).Children(func() {
 							ui.Column().Style(style.Gap(1)).Children(func() {
-								Label(Body, latest.Title, p.Text)
-								Label(Meta, latest.Body, p.TextSecondary)
+								Label(Body, latest.Title, theme.Roles.Text)
+								Label(Meta, latest.Body, theme.Roles.TextSecondary)
 							})
 						})
 					})
@@ -2151,6 +2155,7 @@ func (s *Shell) anySheetOpen() bool {
 		perHub(s, newAutomationsUI).form.Peek() ||
 		perHub(s, newExploreUI).form.Peek() ||
 		perHub(s, newGroupsUI).choosing.Peek() ||
+		perHub(s, newOrderUI).open.Peek() ||
 		s.issues != nil && s.issues.sheetOpen() ||
 		perHub(s, newPullsUI).sheetOpen() || perHub(s, newDiffsUI).sheetOpen() ||
 		perHub(s, newSettingsUI).models.Peek() ||
@@ -2669,7 +2674,7 @@ func renderCLIUpdateRow(st *state.AppState, p theme.Palette, c *ui.Context, u pr
 			Style(style.Width(style.Fill), style.Padding(0, ScreenMargin, 14, ScreenMargin+leadingSlot+rowGap-4), style.Gap(8)).
 			Children(func() {
 				if u.Manual != "" {
-					Label(Meta, u.Manual, p.TextMuted).Style(style.Padding(0, 0, 0, 4))
+					Label(Meta, u.Manual, theme.Roles.TextMuted).Style(style.Padding(0, 0, 0, 4))
 				}
 				if cmd := state.ManualCLICommand(u); u.Manual != "" && cmd != "" {
 					ui.Row().
@@ -2683,7 +2688,7 @@ func renderCLIUpdateRow(st *state.AppState, p theme.Palette, c *ui.Context, u pr
 							style.Background(func() style.Color { return theme.Current().CodeBg }),
 						).
 						Children(func() {
-							Label(Mono, cmd, p.TextSecondary).Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Padding(8, 0))
+							Label(Mono, cmd, theme.Roles.TextSecondary).Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Padding(8, 0))
 							Button("cli-copy-"+key, ButtonSpec{
 								Variant:     ButtonGhost,
 								Compact:     true,

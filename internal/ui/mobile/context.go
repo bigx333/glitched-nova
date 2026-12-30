@@ -124,13 +124,12 @@ func renderContextSheet(st *state.AppState, s *Shell) {
 // usage limit.
 func renderLimitNotice(st *state.AppState, threadID string) {
 	thread.LimitNotice(st, threadID, func(text string) {
-		danger := theme.Current().Tone(theme.ToneDanger)
 		ui.Column().Key("mobile-limit-"+threadID).Style(style.Width(style.Fill), style.Padding(4, 12, 2, 12), style.NoShrink(true)).Children(func() {
-			ui.Row().Style(style.Width(style.Fill), style.Padding(10, 12), style.Gap(8), style.Radius(RadiusControl), style.Align(style.Center), style.Background(danger.Soft)).
+			ui.Row().Style(style.Width(style.Fill), style.Padding(10, 12), style.Gap(8), style.Radius(RadiusControl), style.Align(style.Center), style.Background(func() style.Color { return theme.Current().Tone(theme.ToneDanger).Soft })).
 				Label(text).
 				Children(func() {
-					theme.Icon("exclamationmark.octagon", 16, danger.Solid).Style(style.NoShrink(true))
-					Label(Body, text, danger.Ink).Style(style.Grow(1), style.Basis(0))
+					theme.Icon("exclamationmark.octagon", 16, theme.ToneSolid(theme.ToneDanger)).Style(style.NoShrink(true))
+					Label(Body, text, theme.ToneInk(theme.ToneDanger)).Style(style.Grow(1), style.Basis(0))
 				})
 		})
 	})
@@ -167,15 +166,13 @@ func renderArchivedNotice(st *state.AppState, s *Shell, threadID string) {
 // thread's sandbox can't use GitHub.
 func renderSandboxGitHubNotice(st *state.AppState, threadID string) {
 	thread.SandboxGitHubNotice(st, threadID, func(message, fix string) {
-		p := theme.Current()
-		warning := p.Tone(theme.ToneWarning)
 		ui.Column().Key("mobile-github-"+threadID).Style(style.Width(style.Fill), style.Padding(4, 12, 2, 12), style.NoShrink(true)).Children(func() {
-			ui.Column().Style(style.Width(style.Fill), style.Padding(12, 12, 4, 12), style.Gap(4), style.Radius(RadiusControl), style.Background(warning.Soft)).Children(func() {
+			ui.Column().Style(style.Width(style.Fill), style.Padding(12, 12, 4, 12), style.Gap(4), style.Radius(RadiusControl), style.Background(func() style.Color { return theme.Current().Tone(theme.ToneWarning).Soft })).Children(func() {
 				ui.Row().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
-					theme.Icon("exclamationmark.triangle", 16, warning.Solid).Style(style.NoShrink(true), style.Margin(2, 0, 0, 0))
+					theme.Icon("exclamationmark.triangle", 16, theme.ToneSolid(theme.ToneWarning)).Style(style.NoShrink(true), style.Margin(2, 0, 0, 0))
 					ui.Column().Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Gap(2)).Children(func() {
-						Label(MetaStrong, thread.SandboxGitHubTitle, warning.Ink)
-						Label(Meta, message+" "+fix, p.Text)
+						Label(MetaStrong, thread.SandboxGitHubTitle, theme.ToneInk(theme.ToneWarning))
+						Label(Meta, message+" "+fix, theme.Roles.Text)
 					})
 				})
 				ui.Row().Style(style.Width(style.Fill), style.Justify(style.End), style.Gap(4)).Children(func() {
