@@ -1570,7 +1570,7 @@ func renderOnboarding(st *state.AppState, s *Shell) {
 								Label(LargeTitle, "Connect to Glitched Nova", style.Color{}).
 									Role(ui.RoleHeading).
 									Level(1)
-								Label(Body, "Pair with your remote VPS or Mac hub to run agents from your phone.", style.Color{}).
+								Label(Body, "Pair with your hub to run agents from your phone.", style.Color{}).
 									Style(style.LineHeight(1.4), style.Margin(8, 0, 0, 0))
 							})
 
@@ -1661,7 +1661,7 @@ func renderHubConnectForm(st *state.AppState, s *Shell, prefix string, inSheet b
 		})
 
 		Field(prefix+"-name", s.hubNameSig, FieldSpec{Label: "Hub name (optional)"}).
-			Placeholder("Production VPS").
+			Placeholder("My hub").
 			Label("Hub name")
 
 		ui.Dynamic(func() {
@@ -2283,6 +2283,7 @@ func refreshAll(st *state.AppState, s *Shell) {
 	var (
 		threadsRes  protocol.ThreadListResult
 		projectsRes protocol.ProjectListResult
+		projectsRead uint64
 		captainsRes protocol.CaptainListResult
 		provRes     protocol.ProviderListResult
 		sbProvRes   protocol.SandboxProvidersResult
@@ -2298,6 +2299,7 @@ func refreshAll(st *state.AppState, s *Shell) {
 		if r, err := hub.ListThreads(ctx, protocol.ThreadListParams{Limit: 500}); err == nil {
 			threadsRes, gotThreads = r, true
 		}
+		projectsRead = st.StartProjectRead()
 		if r, err := hub.ListProjects(ctx, protocol.ProjectListParams{}); err == nil {
 			projectsRes, gotProjects = r, true
 		}
@@ -2321,7 +2323,7 @@ func refreshAll(st *state.AppState, s *Shell) {
 			st.SyncPendingThreadFlags()
 		}
 		if gotProjects {
-			st.Projects, st.ProjectsListed = projectsRes.Projects, true
+			st.ShowProjects(projectsRead, projectsRes)
 		}
 		if gotCaptains {
 			st.Captains = captainsRes.Captains

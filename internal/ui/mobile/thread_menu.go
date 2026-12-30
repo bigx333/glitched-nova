@@ -273,6 +273,9 @@ func moveToProjectPage(st *state.AppState, th protocol.Thread) *threadMenuPage {
 			return &threadMenuPage{title: pr.Name, rows: rows}
 		}})
 	}
+	if names := st.UnansweredNames(); names != "" && len(st.Projects) == 0 {
+		pg.rows = append(pg.rows, threadMenuRow{key: "unanswered", title: names + " didn't answer", subtitle: "Projects there don't show. Try again", icon: "arrow.clockwise", do: func() { st.ReadProjects(run) }})
+	}
 	pg.rows = append(pg.rows, threadMenuRow{key: "scratch", title: "Scratch (no project)", icon: "folder", checked: th.ProjectID == "", do: func() {
 		st.MoveThreadToProject(run, th.ID, "", "scratch", "", "", nil)
 	}})
