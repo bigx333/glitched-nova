@@ -51,6 +51,15 @@ func (s *Server) handlePushRPC(ctx context.Context, req protocol.Request) (any, 
 			wc.phoneInFront.Store(&front)
 			err = s.store.SeePushPhone(ctx, p.PhoneID)
 		}
+	case protocol.MethodPushTest:
+		err = s.push.Test(ctx, phone.PhoneID)
+	case protocol.MethodPushSignOut:
+		var p store.PushPhone
+		if p, err = s.push.Phone(ctx, phone.PhoneID); err == nil && p.TokenID != "" {
+			err = s.signOut(ctx, p.TokenID)
+		} else if err == nil {
+			err = s.store.RemovePushPhone(ctx, p.ID, "")
+		}
 	}
 	if known, ok := errors.AsType[*push.Error](err); ok {
 		return nil, refuse(protocol.ErrCodePrecondition, "%s", known.Message)

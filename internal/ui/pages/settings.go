@@ -163,6 +163,7 @@ type settingsPageState struct {
 	devicesRev              *ui.Signal[int]
 
 	Pool accountPoolState
+	push *pushSettings
 
 	savedThemeShown bool // the custom theme's form shows the saved one
 
@@ -291,6 +292,7 @@ func newSettingsPageState() *settingsPageState {
 		SandboxCreating:         ui.NewSignal(false),
 		devicesRev:              ui.NewSignal(0),
 		Pool:                    newAccountPoolState(),
+		push:                    newPushSettings(),
 		riftRev:                 ui.NewSignal(0),
 	}
 }
@@ -1641,6 +1643,8 @@ func (p *Pages) renderSettingsNotifications(st *state.AppState, q func() string,
 			})
 		})
 	})
+
+	renderPushCard(st, ss.push, q, pal)
 
 	if phoneOmits("notif-permflow-card") {
 		return

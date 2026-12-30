@@ -114,7 +114,7 @@ func TestMethodScopes(t *testing.T) {
 		t.Fatalf("settings.update scope = %q, want %q", got, ScopeFull)
 	}
 	// They have the key for notifications, and where the user's phones are.
-	for _, m := range []string{MethodPushStatus, MethodPushSetKeys, MethodPushRemoveKeys, MethodPushRegister, MethodPushUnregister, MethodPushPresence} {
+	for _, m := range []string{MethodPushStatus, MethodPushSetKeys, MethodPushRemoveKeys, MethodPushRegister, MethodPushUnregister, MethodPushPresence, MethodPushTest, MethodPushSignOut} {
 		if got := RequiredScope(m); got != ScopeFull {
 			t.Fatalf("%s scope = %q, want %q", m, got, ScopeFull)
 		}

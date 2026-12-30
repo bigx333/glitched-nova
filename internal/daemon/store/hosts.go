@@ -510,6 +510,12 @@ func (s *Store) RevokeRemoteToken(ctx context.Context, id string) error {
 	return nil
 }
 
+// RemoteTokenHolds reports whether a remote token wasn't revoked.
+func (s *Store) RemoteTokenHolds(ctx context.Context, id string) (bool, error) {
+	rows, err := s.readQuery(ctx, `SELECT 1 FROM remote_tokens WHERE id = ? AND revoked_at IS NULL`, id)
+	return len(rows.Values) > 0, err
+}
+
 // ListRemoteTokens lists stored remote client token records (never raw secrets).
 func (s *Store) ListRemoteTokens(ctx context.Context, includeRevoked bool) ([]RemoteTokenRecord, error) {
 	query := `SELECT id, label, scope, created_at, last_used_at, revoked_at FROM remote_tokens`

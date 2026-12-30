@@ -28,6 +28,9 @@ type PushPhone struct {
 	System  string    `json:"system"`
 	SeenAt  time.Time `json:"seenAt"`
 	Problem string    `json:"problem,omitempty"` // why the last one didn't get there
+	// Paired is set if the phone has a sign-in of its own, which push.signOut
+	// ends. Otherwise it knows the hub's own token, and can come back.
+	Paired bool `json:"paired"`
 }
 
 // PushSetKeysParams has the contents of the two files that Firebase gives out.

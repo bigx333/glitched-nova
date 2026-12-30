@@ -175,6 +175,58 @@ type signIn struct {
 	tokenID string // of the remote token, or "" for this daemon's own tokens
 }
 
+// signInConns has the open connections of each remote token, by its ID.
+type signInConns struct {
+	mu  sync.Mutex
+	end map[string]map[*context.CancelFunc]struct{}
+}
+
+// whileSignedIn returns a context that ends once the token of a client is
+// revoked, which it may be already. The caller calls done at the end.
+func (s *Server) whileSignedIn(ctx context.Context, who signIn) (_ context.Context, done func()) {
+	ctx, cancel := context.WithCancel(ctx)
+	if who.tokenID == "" {
+		return ctx, cancel
+	}
+	c := &s.signInConns
+	c.mu.Lock()
+	if c.end == nil {
+		c.end = make(map[string]map[*context.CancelFunc]struct{})
+	}
+	if c.end[who.tokenID] == nil {
+		c.end[who.tokenID] = make(map[*context.CancelFunc]struct{})
+	}
+	c.end[who.tokenID][&cancel] = struct{}{}
+	c.mu.Unlock()
+	// Only now: signOut revokes first, and then ends what it finds here.
+	if holds, err := s.store.RemoteTokenHolds(ctx, who.tokenID); err != nil || !holds {
+		cancel()
+	}
+	return ctx, func() {
+		cancel()
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if delete(c.end[who.tokenID], &cancel); len(c.end[who.tokenID]) == 0 {
+			delete(c.end, who.tokenID)
+		}
+	}
+}
+
+// signOut revokes a remote token and ends its connections, a moment later as the
+// client may have asked for that itself and gets an answer.
+func (s *Server) signOut(ctx context.Context, tokenID string) error {
+	if err := s.store.RevokeRemoteToken(ctx, tokenID); err != nil {
+		return err
+	}
+	c := &s.signInConns
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for cancel := range c.end[tokenID] {
+		time.AfterFunc(300*time.Millisecond, *cancel)
+	}
+	return nil
+}
+
 type wsTicket struct {
 	signIn
 	expiresAt time.Time
@@ -205,6 +257,7 @@ type Server struct {
 	issueSync     *githubissues.Syncer
 	push          *push.Service
 	pushFollows   sync.Once
+	signInConns   signInConns
 	fs            *workspace.FS
 	watchHub      *workspace.FsWatchHub
 	search        *workspace.SearchService
@@ -1772,6 +1825,9 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 
 	wc := newWSConn(s, conn, who.scope)
 	wc.tokenID = who.tokenID
+	signedIn, done := s.whileSignedIn(context.Background(), who)
+	defer done()
+	defer context.AfterFunc(signedIn, wc.closeNow)()
 	if who.scope == protocol.ScopeAgent {
 		wc.agentThread = lifecycle.VerifyAgentThreadProof(r.Header.Get(lifecycle.AgentThreadHeader), s.Tokens().Full)
 	}

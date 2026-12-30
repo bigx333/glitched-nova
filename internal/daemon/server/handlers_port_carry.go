@@ -34,8 +34,8 @@ func (s *Server) handlePortCarry(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad port", http.StatusBadRequest)
 		return
 	}
-	ctx, cancel := context.WithCancel(context.WithoutCancel(r.Context()))
-	defer cancel()
+	ctx, done := s.whileSignedIn(context.WithoutCancel(r.Context()), who)
+	defer done()
 	there, err := s.dialPort(ctx, r.PathValue("host"), port)
 	if err != nil {
 		http.Error(w, "nothing answers at that port", http.StatusBadGateway)

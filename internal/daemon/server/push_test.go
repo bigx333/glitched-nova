@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -17,6 +19,7 @@ import (
 	"glitched-nova/internal/daemon/push/fakegoogle"
 	"glitched-nova/internal/daemon/server"
 	"glitched-nova/internal/daemon/store"
+	"glitched-nova/internal/portcarry"
 	"glitched-nova/internal/protocol"
 )
 
@@ -225,8 +228,54 @@ func TestTheHubPushesToPhones(t *testing.T) {
 	if err != nil || !strings.Contains(string(raw), "PRIVATE KEY") {
 		t.Fatalf("the key isn't where it belongs: %v", err)
 	}
-	if err := hub.Store().RevokeRemoteToken(ctx, paired.ID); err != nil {
+	// Port tunnels end with the sign-in as well, and so does the client that
+	// asks for it, once it has the answer.
+	echo, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
 		t.Fatal(err)
+	}
+	defer echo.Close()
+	go func() {
+		for {
+			c, err := echo.Accept()
+			if err != nil {
+				return
+			}
+			go func() { _, _ = io.Copy(c, c) }()
+		}
+	}()
+	phone = newConnectedClient(t, hub, "phone-login", protocol.ScopeFull)
+	tunnel, err := phone.DialPath(ctx, portcarry.Path("", echo.Addr().(*net.TCPAddr).Port))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tunnel.CloseNow()
+	unused := ticket()
+	call(protocol.MethodPushTest, protocol.PushPhoneParams{PhoneID: "pixel"})
+	if got := google.Take(); len(got) != 1 || !strings.Contains(got[0], "Notifications from your hub work") {
+		t.Errorf("the test: %q", got)
+	}
+	if s := call(protocol.MethodPushSignOut, protocol.PushPhoneParams{PhoneID: "pixel"}); len(s.Phones) != 0 {
+		t.Errorf("after the sign-out: %+v", s)
+	}
+	soon, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if _, _, err := tunnel.Read(soon); err == nil || soon.Err() != nil {
+		t.Errorf("the tunnel is still open: %v", err)
+	}
+	if err := phone.Call(soon, protocol.MethodPushStatus, nil, nil); err == nil {
+		t.Error("the phone can still call the hub")
+	}
+	if conn, _, err := websocket.Dial(ctx, hub.WSURL()+"?ticket="+unused, nil); err == nil {
+		if _, _, err := conn.Read(soon); err == nil || soon.Err() != nil {
+			t.Errorf("a ticket from before still works: %v", err)
+		}
+	}
+	if err := app.Call(ctx, protocol.MethodPushStatus, nil, nil); err != nil {
+		t.Errorf("another client was signed out: %v", err)
+	}
+	if holds, err := hub.Store().RemoteTokenHolds(ctx, paired.ID); err != nil || holds {
+		t.Errorf("the token holds: %v, %v", holds, err)
 	}
 	if phones, err := hub.Store().PushPhones(ctx); err != nil || len(phones) > 0 {
 		t.Errorf("after the phone was unpaired: %+v, %v", phones, err)

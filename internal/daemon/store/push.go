@@ -13,8 +13,9 @@ import (
 // PushPhone is a phone that this hub sends notifications to.
 type PushPhone struct {
 	protocol.PushPhone
-	Token  string
-	HubRef string
+	Token   string
+	HubRef  string
+	TokenID string // of the remote token that it signed in with, if any
 }
 
 // PushEvent is something that the user is notified of: a request, or the end of
@@ -83,12 +84,13 @@ func (s *Store) SetPushProblem(ctx context.Context, p PushPhone, problem string)
 	return s.pushWrite(ctx, `UPDATE push_devices SET problem = ? WHERE id = ? AND token = ? AND problem != ?`, problem, p.ID, p.Token, problem)
 }
 
-const pushPhoneColumns = `d.id, d.name, d.system, d.seen_at, d.problem, d.token, d.hub_ref`
+const pushPhoneColumns = `d.id, d.name, d.system, d.seen_at, d.problem, d.token, d.hub_ref, COALESCE(d.remote_token_id, '')`
 
 func scanPushPhone(r []any) PushPhone {
+	tokenID := asString(r[7])
 	return PushPhone{
-		PushPhone: protocol.PushPhone{ID: asString(r[0]), Name: asString(r[1]), System: asString(r[2]), SeenAt: asTime(r[3]), Problem: asString(r[4])},
-		Token:     asString(r[5]), HubRef: asString(r[6]),
+		PushPhone: protocol.PushPhone{ID: asString(r[0]), Name: asString(r[1]), System: asString(r[2]), SeenAt: asTime(r[3]), Problem: asString(r[4]), Paired: tokenID != ""},
+		Token:     asString(r[5]), HubRef: asString(r[6]), TokenID: tokenID,
 	}
 }
 
