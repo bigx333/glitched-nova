@@ -73,13 +73,23 @@ func (s *Changes) AskToRevert(st *state.AppState, run state.RunCall, threadID st
 		HostID: target.HostID, WorktreePath: target.WorktreePath, ThreadID: threadID,
 		Path: f.Path, PatchSHA: hex.EncodeToString(sum[:]), Change: change,
 	}
-	hub := st.PinHub()
-	st.Confirm("Revert this change in "+path.Base(f.Path)+"?", body, "Revert", func() { s.revertChange(st, run, hub, params) })
+	hub, epoch := st.PinHub(), st.HubEpoch()
+	st.Confirm("Revert this change in "+path.Base(f.Path)+"?", body, "Revert", func() { s.revertChange(st, run, hub, epoch, params) })
 }
 
 // revertChange has the hub do it, where the thread's folder is, or undo it.
-func (s *Changes) revertChange(st *state.AppState, run state.RunCall, hub state.Backend, p protocol.GitRevertParams) {
-	name, undo, epoch := path.Base(p.Path), p.Undo != "", st.HubEpoch()
+// epoch is that of the hub: once the user has changed hubs, the question or
+// Undo may still be on the screen, but does nothing.
+func (s *Changes) revertChange(st *state.AppState, run state.RunCall, hub state.Backend, epoch uint64, p protocol.GitRevertParams) {
+	name, undo := path.Base(p.Path), p.Undo != ""
+	if st.HubEpoch() != epoch {
+		title := "Revert failed"
+		if undo {
+			title = "Undo failed"
+		}
+		st.PushToast(state.ToastError, title, name+" is on the hub that you used before.")
+		return
+	}
 	var res protocol.GitRevertResult
 	run(time.Minute, func(ctx context.Context) error {
 		return hub.Call(ctx, protocol.MethodGitRevert, p, &res)
@@ -110,7 +120,7 @@ func (s *Changes) revertChange(st *state.AppState, run state.RunCall, hub state.
 				body += " is reverted, but git still has the change staged."
 			}
 			back := protocol.GitRevertParams{HostID: p.HostID, WorktreePath: p.WorktreePath, ThreadID: p.ThreadID, Path: p.Path, Undo: res.Undo}
-			st.PushToastAction(state.ToastSuccess, "Change reverted", body, "Undo", func() { s.revertChange(st, run, hub, back) })
+			st.PushToastAction(state.ToastSuccess, "Change reverted", body, "Undo", func() { s.revertChange(st, run, hub, epoch, back) })
 		}
 		s.Load(st, run, p.ThreadID)
 	})
