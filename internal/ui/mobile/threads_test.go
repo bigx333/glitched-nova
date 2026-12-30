@@ -353,6 +353,7 @@ func TestPhoneThreadsRowsSayWhatTheDesktopsDo(t *testing.T) {
 	st.Touch(state.DomainThreads)
 	advanceFrames(tt, 300*time.Millisecond)
 	wantTexts(t, tt, "NOVA-1 · opus-9 · Release", "phone", "later", "+2", "NOVA-3")
+	wantNoTexts(t, tt, "tag_") // no ID, in sight or in a label
 	if !tt.HasText("Keep the scroll position, nova, Remote hub · Prod VPS, Pinned, NOVA-1 · opus-9 · Release, tagged phone, later, third, fourth") {
 		t.Errorf("no such label in %q", tt.Texts())
 	}
