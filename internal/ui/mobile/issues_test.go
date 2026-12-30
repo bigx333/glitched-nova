@@ -821,3 +821,21 @@ func TestPhoneLateRefreshBringsNoIssueBack(t *testing.T) {
 		t.Errorf("a late answer brought %d issues back", len(st.Issues))
 	}
 }
+
+// A hub where something changes during every read is asked twice, not forever.
+func TestPhoneIssuesOfABusyHubEndTheRefresh(t *testing.T) {
+	hub, st, _, tt := issuePhone(t)
+	st.Issues, st.DirtyTables = nil, map[string]int64{}
+	reads, ended := 0, 0
+	hub.onList = func() {
+		if reads++; reads < 10 {
+			st.DirtyTables[protocol.TableIssues]++
+		}
+	}
+	readIssues(st, func() { ended++ })
+	tt.Frame()
+	if reads != 2 || ended != 1 {
+		t.Errorf("%d reads, ended %d times", reads, ended)
+	}
+	wantTexts(t, tt, "Couldn't load the issues", "Try again")
+}

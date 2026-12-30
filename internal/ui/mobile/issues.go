@@ -2,6 +2,7 @@ package mobile
 
 import (
 	"context"
+	"errors"
 	"math"
 	"net/url"
 	"slices"
@@ -388,7 +389,9 @@ func refreshIssues(st *state.AppState, is *issuesUI) {
 
 // readIssues reads the issues of the hub on screen, and calls done unless
 // there is another one by then.
-func readIssues(st *state.AppState, done func()) {
+func readIssues(st *state.AppState, done func()) { readIssuesTries(st, 2, done) }
+
+func readIssuesTries(st *state.AppState, tries int, done func()) {
 	if st.Backend == nil {
 		done()
 		return
@@ -418,8 +421,11 @@ func readIssues(st *state.AppState, done func()) {
 		issuesNow, statesNow, labelsNow := at()
 		if err == nil && issuesNow != issues && !st.IssuesListed() {
 			// Something newer came, such as an issue just filed, but no list.
-			readIssues(st, done)
-			return
+			if tries > 1 {
+				readIssuesTries(st, tries-1, done)
+				return
+			}
+			err = errors.New("They changed while they were read.")
 		}
 		done()
 		if err != nil {
