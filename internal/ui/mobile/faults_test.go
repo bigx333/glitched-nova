@@ -17,7 +17,7 @@ func faultRig(t *testing.T) (*mockMobileBackend, *state.AppState, *Shell, *ui.Te
 	be := &mockMobileBackend{}
 	st, sh := seededAppState(be, &mockMobileHubs{}), NewShell()
 	st.Sound.SetMuted(true)
-	return be, st, sh, newPhoneTester(st, sh)
+	return be, st, sh, newPhoneTester(t, st, sh)
 }
 
 func allText(tt *ui.Tester) string { return strings.Join(tt.Texts(), "\n") }

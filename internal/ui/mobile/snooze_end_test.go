@@ -18,7 +18,7 @@ func TestSnoozesEndOnTimeOnThePhone(t *testing.T) {
 		until := start.Add(time.Duration(i+1)*10*time.Minute + 30*time.Second) // Between two looks at the clock.
 		st.Threads = append(st.Threads, protocol.Thread{ID: fmt.Sprint("th-", i), Title: fmt.Sprint("Nap ", i), Status: protocol.ThreadStatusIdle, Disposition: protocol.DispositionSnoozed, SnoozedUntil: &until, UpdatedAt: start})
 	}
-	tt := newPhoneTester(st, NewShell())
+	tt := newPhoneTester(t, st, NewShell())
 	tt.Advance(40 * time.Second)
 	for i := range 3 {
 		if tt.HasText(fmt.Sprint("Nap ", i)) {
