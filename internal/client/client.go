@@ -524,11 +524,11 @@ type Stream struct {
 // Subscribe initiates a streaming NDJSON RPC method and returns a Stream handle.
 func (c *Client) Subscribe(ctx context.Context, method string, params any) (*Stream, error) {
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, NotSent(err)
 	}
 	rawParams, err := protocol.MarshalParams(params)
 	if err != nil {
-		return nil, fmt.Errorf("marshal params for %s: %w", method, err)
+		return nil, NotSent(fmt.Errorf("marshal params for %s: %w", method, err))
 	}
 
 	id := c.nextID.Add(1)
@@ -542,7 +542,7 @@ func (c *Client) Subscribe(ctx context.Context, method string, params any) (*Str
 	c.pendingMu.Lock()
 	if c.isClosed() {
 		c.pendingMu.Unlock()
-		return nil, ErrClientClosed
+		return nil, NotSent(ErrClientClosed)
 	}
 	c.pending[id] = op
 	c.pendingMu.Unlock()
