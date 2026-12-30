@@ -186,6 +186,7 @@ type Server struct {
 	ports         *workspace.PortScanner
 	skills        *workspace.SkillStore
 	skillRegistry *skills.Registry
+	skillsMu      sync.Mutex // Held while a saved skill's row and copy change.
 	drive         *workspace.VersionedDrive
 	memory        *workspace.MemoryStore
 	mcp           *workspace.MCPHost

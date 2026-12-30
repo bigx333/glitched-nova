@@ -1535,8 +1535,8 @@ func (c *Client) SkillSave(ctx context.Context, p protocol.SkillSaveParams) (*pr
 	return &out, nil
 }
 
-func (c *Client) SkillDelete(ctx context.Context, id string) (*protocol.OKResult, error) {
-	var out protocol.OKResult
+func (c *Client) SkillDelete(ctx context.Context, id string) (*protocol.SkillDeleteResult, error) {
+	var out protocol.SkillDeleteResult
 	if err := c.Call(ctx, protocol.MethodSkillDelete, protocol.IDParams{ID: id}, &out); err != nil {
 		return nil, err
 	}

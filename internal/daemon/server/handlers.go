@@ -67,6 +67,7 @@ func mapRPCError(err error) *protocol.RPCError {
 		errors.Is(err, hosts.ErrLocalHost) ||
 		errors.Is(err, sandbox.ErrBoatOAuthNotConfigured) ||
 		errors.Is(err, skills.ErrInvalidSource) ||
+		errors.Is(err, skills.ErrNotInstalled) ||
 		errors.Is(err, skills.ErrPathTraversal) ||
 		errors.Is(err, skills.ErrAmbiguous) {
 		return protocol.NewRPCError(protocol.ErrCodeInvalidRequest, err.Error(), false)
