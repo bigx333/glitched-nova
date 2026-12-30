@@ -203,3 +203,43 @@ func TestInboxRowsReadOnce(t *testing.T) {
 		t.Errorf("a thread is read %d times", n)
 	}
 }
+
+// Another list opens as far down as this one, whatever groups they share.
+func TestInboxKeepsTheOffsetBetweenLists(t *testing.T) {
+	st, sh, tt := settledPhone(200)
+	defer tt.Close()
+	// Of nova 60 are settled and 15 work, of site 60 are settled and 65 work.
+	of := [2]int{}
+	for i := range st.Threads {
+		th := &st.Threads[i]
+		p := i % 2
+		of[p]++
+		th.ProjectID = []string{"p0", "p1"}[p]
+		if of[p] > 60 {
+			th.Settled, th.Disposition, th.Status = false, protocol.DispositionOpen, protocol.ThreadStatusWorking
+			if p == 0 && of[p] > 75 {
+				th.ProjectID = "p1"
+			}
+		}
+	}
+	st.Sidebar.ThreadGrouping = state.GroupProjects
+	st.Touch(state.DomainThreads, state.DomainSidebar)
+	advanceFrames(tt, 300*time.Millisecond)
+	// To where the second group starts, its heading the first row in view.
+	top, _ := tt.Find("nova, 60, expanded")
+	for range 400 {
+		if r, ok := tt.Find("site, 60, expanded"); ok && r.Y < top.Y {
+			break
+		}
+		sh.InboxScroll.ScrollTo(0, sh.InboxScroll.Y()+20)
+		advanceFrames(tt, 20*time.Millisecond)
+	}
+	was := sh.InboxScroll.Y()
+	if was < 3000 {
+		t.Fatalf("the second group is at %v", was)
+	}
+	press(t, tt, "Filter Working")
+	if y := sh.InboxScroll.Y(); y < was*0.8 || y > was*1.2 {
+		t.Errorf("the other list is at %v, this one was at %v", y, was)
+	}
+}
