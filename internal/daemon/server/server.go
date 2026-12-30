@@ -288,6 +288,7 @@ type Server struct {
 	sandboxLifecycleLocks *orchestrator.KeyedLock
 
 	sandboxDeleteLocks *orchestrator.KeyedLock
+	forgetLocks        *orchestrator.KeyedLock // by host ID, for what is kept from deleted machines
 	// accessLocks are held by thread ID while its permission mode changes.
 	accessLocks *orchestrator.KeyedLock
 	// freshSandboxes holds the hosts of sandboxes made for a launch since this
@@ -568,6 +569,7 @@ func New(cfg Config) (*Server, error) {
 		placements:               newPlacements(),
 		sandboxLifecycleLocks:    orchestrator.NewKeyedLock(),
 		sandboxDeleteLocks:       orchestrator.NewKeyedLock(),
+		forgetLocks:              orchestrator.NewKeyedLock(),
 		accessLocks:              orchestrator.NewKeyedLock(),
 		deletedMachines:          make(map[string]protocol.DeletedMachine),
 		sandboxSleeps:            make(map[string]*sandboxSleepInFlight),
