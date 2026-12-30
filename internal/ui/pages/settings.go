@@ -1774,6 +1774,7 @@ func effectiveShortcutsCatalog(saved []protocol.ShortcutBinding) []protocol.Shor
 func (p *Pages) renderSettingsShortcuts(st *state.AppState, q func() string, pal *ui.Memo[theme.Palette]) {
 	ss := p.Settings
 
+	setBoxGap()
 	settingRowCard("sc-opt-meta", "Terminal Option-as-Meta", "Treat macOS Option key as Meta/Esc inside embedded PTY shell panes.", "option meta alt terminal", q, pal, func() {
 		prefSwitch(st, "set-opt-meta", "Terminal Option-as-Meta", func() bool {
 			return st.Preferences.OptionAsMeta
@@ -1782,7 +1783,9 @@ func (p *Pages) renderSettingsShortcuts(st *state.AppState, q func() string, pal
 		})
 	})
 
-	setBoxGap()
+	if phoneKit() != nil {
+		setGroupTitle("Keys of the desktop app", nil)
+	}
 	setLine(theme.Space8).Style(style.Justify(style.SpaceBetween)).Children(func() {
 		setField(ss.ShortcutSearch).
 			Placeholder("Search shortcuts...").
@@ -1834,11 +1837,12 @@ func (p *Pages) renderSettingsShortcuts(st *state.AppState, q func() string, pal
 						theme.Label(theme.BodyStrong, sc.Label, style.Color{}).Style(style.SingleLine(phoneKit() == nil))
 						theme.Small.Apply(ui.Text(sc.Category)).Style(style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
 					})
-					setLineEnd(theme.Space6).Children(func() {
+					ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space6), style.Wrap(phoneKit() != nil)).Children(func() {
 						ui.Show(func() bool { return ss.RebindingAction.Get() == act }, func() {
 							setField(ss.RebindDraftKeys).
 								Key("sc-rebind-input-" + act).
 								Label("Keys for " + sc.Label).
+								Placeholder(phoneText("", "Such as Cmd+Shift+K")).
 								Style(style.Width(120))
 							setPrimaryButton("sc-rebind-save-"+act, "checkmark", "Set", func() {
 								if len(st.Preferences.Shortcuts) == 0 {
@@ -2407,8 +2411,9 @@ func (p *Pages) renderSettingsImport(st *state.AppState, q func() string, pal *u
 		}
 	})
 
+	setBoxGap()
 	setBox("imp-header-card").Children(func() {
-		setBoxHeader("Import Local CLI Sessions", phoneText("Scan ~/.claude and ~/.codex transcripts and import them into local Nova threads.", "Looks through ~/.claude and ~/.codex on the hub and makes threads of what it finds there."), func() {
+		setBoxHeader(phoneText("Import Local CLI Sessions", "Claude Code and Codex sessions"), phoneText("Scan ~/.claude and ~/.codex transcripts and import them into local Nova threads.", "Looks through ~/.claude and ~/.codex on the hub and makes threads of what it finds there."), func() {
 			setButton("imp-scan", "magnifyingglass", "Scan Disk", false, func() {
 				scanImportCandidates(st, ss, true)
 			})
@@ -2511,7 +2516,7 @@ func (p *Pages) renderSettingsImport(st *state.AppState, q func() string, pal *u
 						ui.DynamicOn(func() style.Color { return pal.Get().Tone(theme.ToneSuccess).Solid }, func(c style.Color) {
 							theme.Icon("checkmark", theme.IconControl, c)
 						})
-						theme.Small.Apply(ui.Text(fmt.Sprintf("Imported %d session(s) into local Nova threads (%d skipped).", ss.ImportSummary.ImportedCount, ss.ImportSummary.SkippedCount))).
+						theme.Small.Apply(ui.Text(fmt.Sprintf(phoneText("Imported %d session(s) into local Nova threads (%d skipped).", "Imported %d session(s) (%d skipped)."), ss.ImportSummary.ImportedCount, ss.ImportSummary.SkippedCount))).
 							Style(style.TextColor(func() style.Color { return pal.Get().Tone(theme.ToneSuccess).Ink }))
 					})
 			})
@@ -2545,7 +2550,7 @@ func (p *Pages) renderSettingsImport(st *state.AppState, q func() string, pal *u
 					cid := item.ID
 					setListItem("imp-row-" + cid).
 						Children(func() {
-							ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space8), style.Grow(1), style.Shrink(1), style.MinWidth(0)).Children(func() {
+							ui.Row().Style(style.Align(style.Center), style.Gap(theme.Space8), style.Grow(1), style.Shrink(1), setBeside(260)).Children(func() {
 								setCheck("imp-chk-"+cid, "Import "+item.Title, func() bool { return ss.ImportSelected.Has(cid) }, func() {
 									ss.ImportSelected.Toggle(cid)
 								}, pal)
@@ -2558,7 +2563,7 @@ func (p *Pages) renderSettingsImport(st *state.AppState, q func() string, pal *u
 										}
 									})
 									theme.Small.Apply(ui.Text(item.SourcePath)).
-										Style(style.TextColor(style.Palette.TextMuted), style.Font("monospace"), style.SingleLine(true))
+										Style(style.TextColor(style.Palette.TextMuted), style.Font("monospace"), style.SingleLine(phoneKit() == nil))
 								})
 							})
 							theme.Tabular(theme.Small.Apply(ui.Text(fmt.Sprintf("%d msgs · %s", item.MessageCount, formatRelTime(item.UpdatedAt))))).

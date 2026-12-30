@@ -9,6 +9,7 @@ import (
 
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/pages"
+	"glitched-nova/internal/ui/shell"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
 )
@@ -253,4 +254,14 @@ func fieldValue(t *testing.T, tt *ui.Tester, name string) string {
 	}
 	t.Fatalf("no field %q", name)
 	return ""
+}
+
+// A section that is new on the desktop comes to the phone, or is named here.
+func TestPhoneHasTheDesktopsSections(t *testing.T) {
+	for _, d := range shell.SettingsCatalog() {
+		inExplore := d.Slug == "mcp" || d.Slug == "skills"
+		if has := findPage(settingsPage(d.Slug)) != nil; has == inExplore {
+			t.Errorf("%s: on the phone %v", d.Slug, has)
+		}
+	}
 }

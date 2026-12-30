@@ -354,7 +354,7 @@ func renderProjectsList(st *state.AppState, q func() string, pal *ui.Memo[theme.
 		st.Track(state.DomainData, state.DomainConnection)
 		title := "Linked Local Repositories"
 		if st.IsRemoteHub() {
-			title = "Linked Hub Repositories (" + st.ActiveHubLabel() + ")"
+			title = phoneText("Linked Hub Repositories ("+st.ActiveHubLabel()+")", "On this hub")
 		}
 		return headerKey{title, len(st.Projects)}
 	}, func(k headerKey) {
