@@ -1938,13 +1938,9 @@ func renderEnvTakeover(st *state.AppState, s *Shell, p theme.Palette, threadID s
 						delete(s.envDraftSigs, dKey)
 						delete(s.EnvRevealed, dKey)
 					}
-					scope := s.EnvScopes[reqID]
-					switch {
-					case scope != "":
-					case req.ThreadID != threadID: // a crew thread's alone
+					scope := protocol.EnvScopeProject
+					if req.ThreadID != threadID { // a crew thread's alone
 						scope = protocol.EnvScopeThread
-					default:
-						scope = protocol.EnvScopeProject
 					}
 					resolveMobileRequest(st, req.ThreadID, reqID, protocol.RequestStatusResolved, protocol.RuntimeRequestResolution{
 						Decision:    "submit",

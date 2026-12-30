@@ -178,7 +178,7 @@ func (s *AppState) AdvanceToNextTriageThread(nextID string) bool {
 	if s == nil || nextID == "" {
 		return false
 	}
-	if _, ok := s.FindThread(nextID); !ok {
+	if _, ok := s.CrewThread(nextID); !ok {
 		return false
 	}
 	if len(s.RequestsShownIn(nextID)) == 0 {

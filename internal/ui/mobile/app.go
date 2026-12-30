@@ -183,7 +183,6 @@ type Shell struct {
 	UserMarkdown      state.UserMarkdownCache
 	EnvDrafts         map[string]*string
 	EnvRevealed       map[string]bool
-	EnvScopes         map[string]protocol.EnvVarScope
 
 	// Inbox search, activity bucket, snooze target, scroll, and pull-to-refresh.
 	SearchQuery          string
@@ -331,7 +330,6 @@ func NewShell() *Shell {
 		ExpandedItems:           make(map[string]bool),
 		EnvDrafts:               make(map[string]*string),
 		EnvRevealed:             make(map[string]bool),
-		EnvScopes:               make(map[string]protocol.EnvVarScope),
 		SandboxBusy:             make(map[string]bool),
 		NewSandboxProvider:      protocol.SandboxProviderBoat,
 		NewSandboxSize:          "default",
@@ -404,9 +402,6 @@ func (s *Shell) ensureMaps() {
 	}
 	if s.EnvRevealed == nil {
 		s.EnvRevealed = make(map[string]bool)
-	}
-	if s.EnvScopes == nil {
-		s.EnvScopes = make(map[string]protocol.EnvVarScope)
 	}
 	if s.SandboxBusy == nil {
 		s.SandboxBusy = make(map[string]bool)
