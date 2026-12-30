@@ -189,6 +189,7 @@ func TestMobileBoatLaunchEndToEnd(t *testing.T) {
 
 	waitText("Allow once")
 	waitText("Awake · say-hello")
+	tt.Advance(time.Second) // A new card takes no tap at first.
 	if err := tt.Click("Allow once"); err != nil {
 		t.Fatal(err)
 	}
