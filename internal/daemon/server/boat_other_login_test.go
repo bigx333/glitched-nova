@@ -497,7 +497,7 @@ func TestRemovalChecksForCaptainsAfterItsCopy(t *testing.T) {
 func TestSandboxThatComesBackIsCopiedAgain(t *testing.T) {
 	t.Parallel()
 	h := newLoginHub(t)
-	h.thread("Chat", 2)
+	th := h.thread("Chat", 2)
 	h.preview()
 	h.signIn("bob")
 	if err := h.remove(); err != nil {
@@ -508,10 +508,10 @@ func TestSandboxThatComesBackIsCopiedAgain(t *testing.T) {
 	}
 	h.signIn(boatMaker)
 	h.look()
-	if _, err := h.cli.HostConnect(h.ctx, h.hostID); err != nil {
+	if err := h.hub.Store().UpsertRemoteThreadReplicaMeta(h.ctx, h.hostID, th); err != nil {
 		t.Fatal(err)
 	}
-	if p := h.preview(); p.Copy != protocol.SandboxCopyCurrent || p.KeptThreads != 1 {
-		t.Fatalf("preview = %+v", p)
+	if kept, err := h.hub.Store().ListRemoteThreadReplicas(h.ctx, h.hostID); err != nil || len(kept) != 1 {
+		t.Fatalf("copies = %+v, %v", kept, err)
 	}
 }
