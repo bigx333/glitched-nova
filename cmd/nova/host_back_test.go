@@ -24,7 +24,11 @@ import (
 // countingBackend counts how often messages were read.
 type countingBackend struct {
 	*clientBackend
-	n atomic.Int32
+	n *atomic.Int32
+}
+
+func (b *countingBackend) PinHub(shown state.HubProfileView) state.Backend {
+	return &countingBackend{b.clientBackend.PinHub(shown).(*clientBackend), b.n}
 }
 
 func (b *countingBackend) ListMessages(ctx context.Context, p protocol.MessageListParams) (protocol.MessageListResult, error) {
@@ -113,7 +117,7 @@ func TestOpenChatCatchesUpWhenItsHostIsBack(t *testing.T) {
 			backend.cliUpdateInitialDelay = -1
 			var queue uiQueue
 			backend.SetDispatcher(queue.Post)
-			loads := &countingBackend{clientBackend: backend}
+			loads := &countingBackend{backend, new(atomic.Int32)}
 			st := state.NewAppState(loads)
 			st.Sound.SetMuted(true)
 			st.ActiveHub = state.HubProfileView{ID: "hub", Name: "My VPS", Kind: "remote", Active: true}

@@ -37,6 +37,7 @@ type History struct {
 	OnLoaded func()
 
 	st       *state.AppState
+	run      state.RunCall
 	threadID string
 	after    func(time.Duration, func()) // of the view that shows the chat
 
@@ -45,25 +46,40 @@ type History struct {
 	connected bool
 	due       bool // a load follows after storePause
 
-	ownCopy   bool // the app's own copy was read
-	hubCopy   bool // the hub's copy was read
-	loads     uint64
-	copying   uint64 // the load of the hub's copy that is under way, or 0
-	loading   uint64 // the load under way, or 0
-	loaded    bool
-	failures  int
-	retryAt   time.Time
-	failed    string // why the last load failed
-	hubAway   bool   // that was because the app has no hub
-	copyShown bool   // the last load gave a copy, as the machine can't be reached
+	ownCopy  bool  // the app's own copy was read
+	hubCopy  bool  // the hub's copy was read
+	current  *load // the one under way, or nil
+	loaded   bool
+	failures int
+	retryAt  time.Time
+	failed   string // why the last load failed
+	hubAway  bool   // that was because the app has no hub
+	copied   copied // what the last load gave
 }
+
+// load is one read of a chat. It has all that it needs, as the History may
+// change meanwhile. Only the result of the current one counts.
+type load struct {
+	hub    state.Backend // the one on screen when it began
+	params protocol.MessageListParams
+	copy   bool // it reads the hub's copy, as the machine sleeps
+}
+
+// copied says whose copy of the chat an answer is.
+type copied int
+
+const (
+	notCopied copied = iota
+	byHub            // the hub can't reach the machine
+	byApp            // the hub didn't answer
+)
 
 // missed changes when messages that were loaded before may be missing some.
 type missed struct{ stream, gaps uint64 }
 
 // NewHistory returns the history of a thread. It loads nothing yet.
 func NewHistory(st *state.AppState, threadID string) *History {
-	return &History{st: st, threadID: threadID, epoch: st.HubEpoch(), seen: missedOf(st, threadID)}
+	return &History{st: st, run: st.RunBackend, threadID: threadID, epoch: st.HubEpoch(), seen: missedOf(st, threadID)}
 }
 
 func missedOf(st *state.AppState, threadID string) missed {
@@ -85,8 +101,9 @@ func (h *History) Watch() {
 	}, func(_, _ uint64) { h.Ensure() })
 }
 
-// Close drops what is still to come.
-func (h *History) Close() { h.loading, h.copying, h.after = 0, 0, nil }
+// Close ends the history for good: without a thread it loads nothing, and drops
+// what is still to come.
+func (h *History) Close() { h.threadID, h.current = "", nil }
 
 // Reload loads the messages again, in place of a load under way.
 func (h *History) Reload() {
@@ -97,14 +114,16 @@ func (h *History) Reload() {
 // TryAgain is Reload for the user, who may tap while messages load: another
 // load would discard what that one brings.
 func (h *History) TryAgain() {
-	if h.loading == 0 {
+	if !h.reading() {
 		h.Reload()
-		h.touch()
 	}
 }
 
+// reading reports whether more than a copy is being read.
+func (h *History) reading() bool { return h.current != nil && !h.current.copy }
+
 func (h *History) stale() {
-	h.loaded, h.loading, h.failures, h.retryAt = false, 0, 0, time.Time{}
+	h.loaded, h.current, h.failures, h.retryAt = false, nil, 0, time.Time{}
 }
 
 func (h *History) touch() {
@@ -119,7 +138,7 @@ func (h *History) Ensure() {
 		return
 	}
 	if epoch := st.HubEpoch(); epoch != h.epoch {
-		*h = History{OnLoaded: h.OnLoaded, st: st, threadID: h.threadID, after: h.after, epoch: epoch, seen: missedOf(st, h.threadID), due: h.due, loads: h.loads}
+		*h = History{OnLoaded: h.OnLoaded, st: st, run: h.run, threadID: h.threadID, after: h.after, epoch: epoch, seen: missedOf(st, h.threadID), due: h.due}
 	}
 	connected := st.Connection == state.ConnConnected
 	if connected && !h.connected {
@@ -138,55 +157,80 @@ func (h *History) Ensure() {
 		}
 	}
 
-	cache, hasCache := st.Backend.(state.LocalHistoryCache)
+	hub := st.PinHub()
+	cache, hasCache := hub.(state.LocalHistoryCache)
+	latest := protocol.MessageListParams{ThreadID: h.threadID, Limit: latestPage}
 	var since int64
 	if hasCache && !h.loaded && !h.ownCopy && len(st.ActiveMessages[h.threadID]) == 0 {
 		h.ownCopy = true
-		if res, ok := cache.LoadCachedMessages(protocol.MessageListParams{ThreadID: h.threadID, Limit: latestPage}); ok {
+		if res, ok := cache.LoadCachedMessages(latest); ok {
 			since = res.HighSeq
 			h.apply(res)
 		}
 	}
-	if !connected {
+	if !connected || h.loaded {
 		return
 	}
 	if st.ThreadBoatStatus(h.threadID).DeferReads {
-		if hasCache && !h.loaded && !h.hubCopy && h.copying == 0 {
-			h.loadHubCopy(cache, since)
+		if hasCache && !h.hubCopy && (h.current == nil || !h.current.copy) {
+			latest.CacheOnly, latest.SinceSeq = true, since
+			h.start(&load{hub: hub, params: latest, copy: true})
 		}
 		return
 	}
-	if !h.loaded && h.loading == 0 && h.failures < maxFailures && !time.Now().Before(h.retryAt) {
-		h.load()
+	if !h.reading() && h.failures < maxFailures && !time.Now().Before(h.retryAt) {
+		h.start(&load{hub: hub, params: latest})
 	}
 }
 
-func (h *History) load() {
-	h.loads++
-	load := h.loads
-	h.loading = load
-	backend := h.st.Backend
+// start runs l in place of a load under way.
+func (h *History) start(l *load) {
+	h.current = l
+	if h.failed != "" || h.copied != notCopied {
+		h.touch() // the notice's button is busy now
+	}
+	epoch := h.epoch
 	var res protocol.MessageListResult
-	h.st.RunBackend(loadTimeout, func(ctx context.Context) error {
-		var err error
-		res, err = backend.ListMessages(ctx, protocol.MessageListParams{ThreadID: h.threadID, Limit: latestPage})
+	h.run(loadTimeout, func(ctx context.Context) (err error) {
+		if l.copy {
+			res, err = l.hub.(state.LocalHistoryCache).FetchHubCachedMessages(ctx, l.params)
+		} else {
+			res, err = l.hub.ListMessages(ctx, l.params)
+		}
 		return err
 	}, func(err error) {
-		if h.loading != load || h.st.HubEpoch() != h.epoch {
+		if h.current != l || h.st.HubEpoch() != epoch {
 			return // a newer load has newer messages, or this is from another hub
 		}
-		h.loading = 0
-		if err != nil {
+		h.current = nil
+		switch {
+		case l.copy:
+			h.hubCopy = true
+			if err == nil {
+				h.apply(res)
+			}
+		case err != nil:
 			h.fail(err)
 			return
-		}
-		h.loaded, h.failures, h.failed, h.copyShown = true, 0, "", res.Cached
-		h.apply(res)
-		if h.OnLoaded != nil {
-			h.OnLoaded()
+		default:
+			h.loaded, h.failures, h.failed, h.copied = true, 0, "", copyOf(res)
+			h.apply(res)
+			if h.OnLoaded != nil {
+				h.OnLoaded()
+			}
 		}
 		h.touch()
 	})
+}
+
+func copyOf(res protocol.MessageListResult) copied {
+	switch {
+	case res.OwnCopy:
+		return byApp
+	case res.Cached:
+		return byHub
+	}
+	return notCopied
 }
 
 func (h *History) fail(err error) {
@@ -206,36 +250,16 @@ func (h *History) fail(err error) {
 	h.touch()
 }
 
-func (h *History) loadHubCopy(cache state.LocalHistoryCache, since int64) {
-	h.loads++
-	load := h.loads
-	h.copying = load
-	var res protocol.MessageListResult
-	h.st.RunBackend(loadTimeout, func(ctx context.Context) error {
-		var err error
-		res, err = cache.FetchHubCachedMessages(ctx, protocol.MessageListParams{
-			ThreadID: h.threadID, Limit: latestPage, CacheOnly: true, SinceSeq: since,
-		})
-		return err
-	}, func(err error) {
-		if h.copying != load || h.st.HubEpoch() != h.epoch {
-			return
-		}
-		h.copying, h.hubCopy = 0, true
-		if err == nil && !h.loaded {
-			h.apply(res)
-		}
-		h.touch()
-	})
-}
-
 // apply takes a latest page. A copy without anything in it says nothing about
 // the chat.
 func (h *History) apply(res protocol.MessageListResult) {
 	st, id := h.st, h.threadID
 	switch {
 	case st.UpToDate(id, res):
-		if res.HasMore && len(st.ActiveMessages[id]) <= latestPage {
+		switch {
+		case !res.HasMore && !res.Cached:
+			st.NoEarlierMessages(id)
+		case res.HasMore && len(st.ActiveMessages[id]) <= latestPage:
 			st.NoteEarlierMessages(id) // else older pages are here, and know better
 		}
 	case !res.Cached || len(res.Messages) > 0 || len(res.TurnItems) > 0 || len(res.Requests) > 0 || len(res.Queue) > 0 || len(res.ReplyActions) > 0:
@@ -253,9 +277,9 @@ func (h *History) Loading() bool {
 		return false
 	}
 	if h.st.ThreadBoatStatus(h.threadID).DeferReads {
-		return h.copying != 0
+		return h.current != nil && h.current.copy
 	}
-	return h.loading != 0 || !h.loaded && h.failures == 0 && h.st.Connection != state.ConnDisconnected
+	return h.current != nil || !h.loaded && h.failures == 0 && h.st.Connection != state.ConnDisconnected
 }
 
 // Notice says why a chat lacks messages, or only has saved ones.
@@ -290,7 +314,7 @@ func (h *History) Notice() Notice {
 		}
 		return n
 	}
-	n := Notice{Icon: "exclamationmark.triangle", Title: "The messages couldn't be loaded", Detail: h.failed, Tone: theme.ToneWarning, Action: "Try again", Busy: h.loading != 0}
+	n := Notice{Icon: "exclamationmark.triangle", Title: "The messages couldn't be loaded", Detail: h.failed, Tone: theme.ToneWarning, Action: "Try again", Busy: h.reading()}
 	if saved {
 		n.Title = "Newer messages couldn't be loaded"
 	}
@@ -302,10 +326,16 @@ func (h *History) Notice() Notice {
 		}
 		n.Detail, n.Action = errorText(state.ErrBackendUnavailable), ""
 	case h.failed != "":
-	case h.copyShown:
+	case h.copied != notCopied:
 		n.Detail = host + " can't be reached right now."
+		if h.copied == byApp {
+			n.Detail = "The hub didn't answer."
+		}
 		if saved {
 			n.Icon, n.Title, n.Tone = "cloud", "Showing saved messages", theme.ToneNeutral
+			if h.copied == byApp {
+				n.Detail = ""
+			}
 		}
 	default:
 		return Notice{}

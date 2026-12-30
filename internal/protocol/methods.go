@@ -884,6 +884,7 @@ type MessageListResult struct {
 	HighSeq      int64         `json:"highSeq"`
 	Cached       bool          `json:"cached,omitempty"`
 	Unchanged    bool          `json:"unchanged,omitempty"`
+	OwnCopy      bool          `json:"-"` // The app read it from its own copy.
 }
 
 // MayHaveArrived ends the error of a send that got no answer.

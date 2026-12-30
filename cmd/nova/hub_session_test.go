@@ -618,8 +618,12 @@ func TestCopyOfTheHubStaysACopy(t *testing.T) {
 	defer b.CloseClientCache()
 	for i, want := range []bool{false, true, false} {
 		res, err := b.ListMessages(t.Context(), protocol.MessageListParams{ThreadID: "t", Limit: 200})
-		if err != nil || len(res.Messages) != 1 || res.Cached != want {
-			t.Fatalf("answer %d: %d messages, cached %v, %v; want 1, %v", i+1, len(res.Messages), res.Cached, err, want)
+		if err != nil || len(res.Messages) != 1 || res.Cached != want || res.OwnCopy {
+			t.Fatalf("answer %d: %d messages, cached %v, own copy %v, %v; want 1, %v", i+1, len(res.Messages), res.Cached, res.OwnCopy, err, want)
 		}
+	}
+	b.SetClient(nil)
+	if res, err := b.ListMessages(t.Context(), protocol.MessageListParams{ThreadID: "t", Limit: 200}); err != nil || !res.Cached || !res.OwnCopy {
+		t.Fatalf("without the hub: cached %v, own copy %v, %v; want the app's own", res.Cached, res.OwnCopy, err)
 	}
 }

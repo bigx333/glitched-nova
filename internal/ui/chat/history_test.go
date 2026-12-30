@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -17,12 +19,13 @@ const tid = "t"
 // hub answers message.list with the next of answers, and the last one again.
 type hub struct {
 	state.BaseBackend
-	answers []answer
-	during  func() // runs once while messages load
-	asked   int
-	own     *protocol.MessageListResult // the app's own copy
-	copy    protocol.MessageListResult  // the hub's
-	copies  int                         // how often that was asked for
+	answers      []answer
+	during       func() // runs once while messages load
+	asked        int
+	own          *protocol.MessageListResult // the app's own copy
+	copy         protocol.MessageListResult  // the hub's
+	copies       int                         // how often that was asked for
+	whileCopying func()                      // runs once while the hub's copy loads
 }
 
 type answer struct {
@@ -49,7 +52,12 @@ func (h *hub) LoadCachedMessages(protocol.MessageListParams) (protocol.MessageLi
 
 func (h *hub) FetchHubCachedMessages(_ context.Context, p protocol.MessageListParams) (protocol.MessageListResult, error) {
 	h.copies++
-	return h.copy, nil
+	res := h.copy
+	if f := h.whileCopying; f != nil {
+		h.whileCopying = nil
+		f()
+	}
+	return res, nil
 }
 
 func page(cached bool, texts ...string) protocol.MessageListResult {
@@ -199,6 +207,74 @@ func TestClosedChatTakesNothing(t *testing.T) {
 	h.during = hist.Close
 	hist.Ensure()
 	wantShown(t, st)
+	// As a compaction that ends once the chat is closed does.
+	hist.Reload()
+	hist.TryAgain()
+	wantShown(t, st)
+	if h.asked != 1 {
+		t.Errorf("asked %d times, want 1", h.asked)
+	}
+}
+
+// twoHubs moves to the hub "B" before the app shows that.
+type twoHubs struct {
+	state.BaseBackend
+	pinned string
+	active *atomic.Value
+}
+
+func (h *twoHubs) PinHub(shown state.HubProfileView) state.Backend {
+	return &twoHubs{pinned: shown.ID, active: h.active}
+}
+
+func (h *twoHubs) ListMessages(_ context.Context, p protocol.MessageListParams) (protocol.MessageListResult, error) {
+	if active := h.active.Load(); h.pinned != active {
+		return page(false, "of "+active.(string)), state.ErrBackendUnavailable
+	}
+	return page(false, p.ThreadID+" of "+h.pinned), nil
+}
+
+func (h *twoHubs) LoadCachedMessages(protocol.MessageListParams) (protocol.MessageListResult, bool) {
+	return page(true, "copy of "+h.pinned), true
+}
+
+func (h *twoHubs) FetchHubCachedMessages(ctx context.Context, p protocol.MessageListParams) (protocol.MessageListResult, error) {
+	return h.ListMessages(ctx, p)
+}
+
+// A load that waits while the app moves to another hub stays on its own. It
+// shares nothing with the chat, which goes on meanwhile.
+func TestLoadStaysOnItsHub(t *testing.T) {
+	for _, asleep := range []bool{false, true} {
+		hubs := &twoHubs{active: &atomic.Value{}}
+		hubs.active.Store("A")
+		st, hist := newChat(t, &hub{})
+		st.Backend, st.ActiveHub = hubs, state.HubProfileView{ID: "A"}
+		if asleep {
+			setBox(st, "stopped", protocol.HostStatusStopped, "")
+		}
+		begin, done := make(chan struct{}), make(chan func(), 2)
+		hist.run = func(_ time.Duration, work func(context.Context) error, apply func(error)) {
+			go func() {
+				<-begin
+				err := work(t.Context())
+				done <- func() { apply(err) }
+			}()
+		}
+		hist.Ensure()
+		wantShown(t, st, "copy of A")
+		hubs.active.Store("B")
+		close(begin)
+		st.ResetForHubSwitch()
+		st.ActiveHub = state.HubProfileView{ID: "B"}
+		st.Connection = state.ConnConnected
+		hist.Ensure()
+		wantShown(t, st, "copy of B")
+		for range 2 {
+			(<-done)()
+		}
+		wantShown(t, st, "t of B")
+	}
 }
 
 // A failed load is tried again, three times in all, and says why it failed from
@@ -211,6 +287,12 @@ func TestFailedLoad(t *testing.T) {
 	hist.Ensure()
 	if n := hist.Notice(); hist.Loading() || n.Title != "The messages couldn't be loaded" || n.Detail != "no answer from Box" || n.Action != "Try again" || n.HostID != "" {
 		t.Errorf("after a failure: loading %v, %+v", hist.Loading(), n)
+	}
+	before := st.Track(state.DomainMessages)
+	h.during = func() {
+		if !hist.Notice().Busy || st.Track(state.DomainMessages) == before {
+			t.Error("the button doesn't show that the chat is tried again")
+		}
 	}
 	for range 5 {
 		hist.Ensure()
@@ -272,6 +354,35 @@ func TestEmptyCopyTakesNothingAway(t *testing.T) {
 	hist.Ensure()
 	hist.Reload()
 	wantShown(t, st, "hello")
+}
+
+// The app's own copy says nothing about the machine.
+func TestAnswerIsTheAppsCopy(t *testing.T) {
+	for title, texts := range map[string][]string{"Showing saved messages": {"hello"}, "The messages couldn't be loaded": nil} {
+		res := page(true, texts...)
+		res.OwnCopy = true
+		_, hist := newChat(t, &hub{answers: []answer{{res: res}}})
+		hist.Ensure()
+		if n := hist.Notice(); n.Title != title || strings.Contains(n.Detail, "Box") || n.Action != "Try again" {
+			t.Errorf("%+v", n)
+		}
+	}
+}
+
+// The hub's copy may come after the machine woke and gave more.
+func TestOldCopyDoesNotWin(t *testing.T) {
+	h := &hub{copy: page(true, "saved"), answers: []answer{{res: page(false, "saved", "new")}}}
+	st, hist := newChat(t, h)
+	setBox(st, "stopped", protocol.HostStatusStopped, "")
+	h.whileCopying = func() {
+		setBox(st, "running", protocol.HostStatusOnline, "")
+		hist.Ensure()
+		setBox(st, "stopped", protocol.HostStatusStopped, "")
+		h.copy = page(true, "saved", "new")
+		hist.Reload()
+	}
+	hist.Ensure()
+	wantShown(t, st, "saved", "new")
 }
 
 // While the machine sleeps only the hub's copy is read. Once it is awake the
