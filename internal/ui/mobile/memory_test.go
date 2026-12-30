@@ -211,7 +211,7 @@ func TestPhoneMemoryOfAnotherHub(t *testing.T) {
 	advanceFrames(tt, 300*time.Millisecond)
 	sh.memory.Draft(st, st.MemoryTopics[slices.IndexFunc(st.MemoryTopics, func(x protocol.MemoryTopic) bool { return x.ID == "m1" })]).Body.Set("mine")
 	advanceFrames(tt, 300*time.Millisecond)
-	was := sh.memory
+	was, first := sh.memory, st.ActiveHub.ID
 	toNext := func() {
 		st.ResetForHubSwitch()
 		st.ActiveHub.ID = "next"
@@ -233,6 +233,10 @@ func TestPhoneMemoryOfAnotherHub(t *testing.T) {
 	if sh.memory == was || slices.ContainsFunc(st.MemoryTopics, func(x protocol.MemoryTopic) bool { return x.ID == made }) {
 		t.Error("the next hub has a topic that was being made on the last one")
 	}
+	if sh.memory.Edited(st, "m1") {
+		t.Error("the next hub has an edit of the last one")
+	}
+	st.ActiveHub.ID = first
 	if !sh.memory.Edited(st, "m1") || !sh.memory.Edited(st, made) {
 		t.Error("what was typed is gone")
 	}

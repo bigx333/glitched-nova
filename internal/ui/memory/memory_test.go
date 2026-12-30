@@ -139,7 +139,12 @@ func TestNewTopicArrivedUnheard(t *testing.T) {
 				id := m.SelectedID.Peek()
 				d := draftOf(t, st, m, id)
 				d.Body.Set("first\n")
-				a.during = func() { use(st, m, "b", newFakeHub()) }
+				a.during = func() {
+					if tc.typed != "" {
+						d.Body.Set(tc.typed)
+					}
+					use(st, m, "b", newFakeHub())
+				}
 				m.Save(st, id, d, false)
 				if tc.theirs != "" {
 					theirs := a.topics[id]
@@ -155,9 +160,6 @@ func TestNewTopicArrivedUnheard(t *testing.T) {
 				}
 				if d != draftOf(t, st, m, id) {
 					t.Fatal("the draft is gone")
-				}
-				if tc.typed != "" {
-					d.Body.Set(tc.typed)
 				}
 				if listed && d.IsNew {
 					t.Error("it still counts as new")
