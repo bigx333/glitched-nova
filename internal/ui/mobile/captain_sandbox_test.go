@@ -25,7 +25,7 @@ func TestMobileNewCaptainLeadsToSandboxSetup(t *testing.T) {
 	}
 	tapByLabel(t, tt, "Set up a sandbox")
 	advanceFrames(tt, 600*time.Millisecond)
-	if sh.NewCaptainSheetOpen || sh.ActiveTab != TabMachines {
+	if sh.NewCaptainSheetOpen || sh.shownPage().Key != machinesPage {
 		t.Fatalf("open = %v, tab = %v", sh.NewCaptainSheetOpen, sh.ActiveTab)
 	}
 }

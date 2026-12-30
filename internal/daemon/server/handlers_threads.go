@@ -1451,7 +1451,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			if strings.TrimSpace(proj.RootPath) == "" {
 				return nil, protocol.NewRPCError(protocol.ErrCodeInvalidRequest, fmt.Sprintf("project %q has no rootPath configured", proj.Name), false)
 			}
-			if p.WorktreeMode == "" && p.Kind != protocol.ThreadKindCaptain {
+			if p.WorktreeMode == "" {
 				p.WorktreeMode = s.separateFolder(ctx, p.ProjectID)
 			}
 			switch p.WorktreeMode {
@@ -1500,9 +1500,6 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 				p.WorktreePath = scratchDir
 			default:
 				p.WorktreePath = proj.RootPath
-				if p.WorktreeMode == "" {
-					p.WorktreeMode = "checkout"
-				}
 				p.BaseBranch = firstString(s.detectBranch(ctx, proj.RootPath), p.BaseBranch, proj.DefaultBranch)
 			}
 
@@ -2293,6 +2290,9 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			}
 			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodThreadNotify, p)
 		}
+		if own := agentThreadFromContext(ctx); own != "" {
+			p.FromThreadID = own
+		}
 		res, err := s.engine.DeliverAgentNotification(ctx, orchestrator.AgentNotificationParams{
 			TargetThreadID: p.ThreadID,
 			FromThreadID:   p.FromThreadID,
@@ -2309,6 +2309,15 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			Item:   res.Item,
 			Result: res.Result,
 		}, nil
+
+	case protocol.MethodCrewNews:
+		p, err := decodeParams[protocol.CrewNewsParams](req.Params)
+		own := agentThreadFromContext(ctx)
+		if err != nil || own == "" {
+			return protocol.CrewNewsResult{}, err // Whoever else reads a chat marks nothing.
+		}
+		news, err := s.engine.CrewNews(ctx, own, p)
+		return protocol.CrewNewsResult{News: news}, err
 
 	case protocol.MethodThreadPromptSuggestion:
 		p, err := decodeParams[protocol.IDParams](req.Params)
@@ -3111,6 +3120,9 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 			if strings.TrimSpace(proj.RootPath) == "" {
 				return nil, protocol.NewRPCError(protocol.ErrCodeInvalidRequest, fmt.Sprintf("project %q has no rootPath configured", proj.Name), false)
 			}
+			if p.WorktreeMode == "" {
+				p.WorktreeMode = s.separateFolder(ctx, p.ProjectID)
+			}
 			switch p.WorktreeMode {
 			case "worktree":
 				if s.worktrees == nil {
@@ -3140,9 +3152,6 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 				createdWT = &wt
 			default:
 				p.WorktreePath = proj.RootPath
-				if p.WorktreeMode == "" {
-					p.WorktreeMode = "checkout"
-				}
 				p.Branch = firstString(s.detectBranch(ctx, proj.RootPath), p.Branch, proj.DefaultBranch)
 			}
 		}

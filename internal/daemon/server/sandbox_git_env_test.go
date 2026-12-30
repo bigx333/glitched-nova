@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"glitched-nova/internal/client"
+	"glitched-nova/internal/daemon/lifecycle"
 	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/daemon/runtime/git"
 	"glitched-nova/internal/daemon/sandbox"
@@ -188,6 +189,67 @@ func TestSandboxStart_BootstrapExportsGitHubGitEnv(t *testing.T) {
 		t.Fatalf("expected novad launches on create and start, got %d", len(launches))
 	}
 	assertLaunchExportsGitHubEnv(t, launches[1])
+}
+
+// A start gives novad the token that the hub has. With another one, a start that
+// fails halfway would lock the hub out.
+func TestSandboxStartKeepsTheToken(t *testing.T) {
+	restorePoll := server.SetSandboxWaitPollIntervalForTest(10 * time.Millisecond)
+	t.Cleanup(restorePoll)
+	for _, provider := range []protocol.SandboxProviderID{protocol.SandboxProviderBoat, protocol.SandboxProviderDocker} {
+		t.Run(string(provider), func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			dir := t.TempDir()
+			adapter := &execRecordingAdapter{mockSandboxAdapter: newMockSandboxAdapter(provider, startGitEnvServer(t, server.Config{}))}
+			secrets := sandbox.NewSecretStoreWithOptions(sandbox.SecretStoreOptions{DataDir: dir, DisableKeychain: true, DisableEnv: true})
+			hub := startGitEnvServer(t, server.Config{DataDir: dir, Sandboxes: sandbox.NewRegistry(secrets, adapter), NovadBinaryPath: stubNovadBinary(t)})
+			cli := newConnectedClient(t, hub, hub.Tokens().Full, protocol.ScopeFull)
+			seedMockBoatOAuth(t, secrets, "boat_keeps_token")
+			if err := secrets.Set(protocol.SandboxProviderDocker, map[string]string{sandbox.CredAPIKey: "made-up"}); err != nil {
+				t.Fatal(err)
+			}
+			sb, err := cli.SandboxCreate(ctx, protocol.SandboxCreateParams{ProviderID: provider, Name: "box"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := cli.SandboxStop(ctx, protocol.SandboxActionParams{SandboxID: sb.Sandbox.ID}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := cli.SandboxStart(ctx, protocol.SandboxActionParams{SandboxID: sb.Sandbox.ID}); err != nil {
+				t.Fatal(err)
+			}
+			var tokens []string
+			adapter.mu.Lock()
+			for _, call := range adapter.calls {
+				if tok := call.Env[lifecycle.EnvRemoteToken]; tok != "" {
+					tokens = append(tokens, tok)
+				}
+			}
+			adapter.mu.Unlock()
+			if len(tokens) != 2 || tokens[0] != tokens[1] {
+				t.Errorf("novad got %d tokens, want the same one twice", len(tokens))
+			}
+
+			// If the hub can't read its tokens, the sandbox keeps its own.
+			if _, err := cli.SandboxStop(ctx, protocol.SandboxActionParams{SandboxID: sb.Sandbox.ID}); err != nil {
+				t.Fatal(err)
+			}
+			saved := filepath.Join(dir, "host-secrets.json")
+			if err := os.WriteFile(saved, []byte("{broken"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := cli.SandboxStart(ctx, protocol.SandboxActionParams{SandboxID: sb.Sandbox.ID}); err == nil {
+				t.Error("the sandbox started although the hub can't read its tokens")
+			}
+			if n := len(adapter.launchCalls()); n != 2 {
+				t.Errorf("%d launches of novad, want 2", n)
+			}
+			if raw, err := os.ReadFile(saved); err != nil || string(raw) != "{broken" {
+				t.Errorf("the saved tokens were overwritten: %v", err)
+			}
+		})
+	}
 }
 
 // collectSetupProgress records setup progress events from srv until the test ends.

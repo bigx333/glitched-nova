@@ -68,7 +68,7 @@ func newFakeNovad(t *testing.T, r Reply) *fakeNovad {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := &fakeNovad{Setup: Setup{DataDir: filepath.Join(t.TempDir(), "it's data"), Novad: exe}}
+	f := &fakeNovad{Setup: Setup{DataDir: filepath.Join(t.TempDir(), "it's data"), Novad: exe, Machine: filepath.Join(t.TempDir(), "machine")}}
 	if err := f.Prepare(); err != nil {
 		t.Fatal(err)
 	}
@@ -96,7 +96,11 @@ func newFakeNovad(t *testing.T, r Reply) *fakeNovad {
 
 func (f *fakeNovad) environ(t *testing.T, extra map[string]string) []string {
 	t.Helper()
-	base := isolatedGitEnv(t, extra)
+	base := slices.DeleteFunc(isolatedGitEnv(t, nil), func(e string) bool { return strings.HasPrefix(e, "GIT_CONFIG_NOSYSTEM=") })
+	for k, v := range extra {
+		base = append(base, k+"="+v)
+	}
+	base = lastWins(base)
 	get := IO{Environ: base}.getenv
 	for k, v := range f.Env(get) {
 		base = append(base, k+"="+v)

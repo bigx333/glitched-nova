@@ -350,7 +350,8 @@ func (e *Engine) awaitRunConfirmation(threadID, runID string) {
 // with or a tool call collected: it has said something since.
 func (e *Engine) confirmRunAnswers(ctx context.Context, as *activeSession) {
 	as.mu.Lock()
-	runID := as.unconfirmedAnswers
+	active, runID := as.activeRunID, as.unconfirmedAnswers
+	defer e.newsRead(ctx, as.threadID, &e.newsRuns, active)
 	if runID == "" || runID != as.activeRunID {
 		as.mu.Unlock()
 		return
