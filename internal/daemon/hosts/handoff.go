@@ -269,7 +269,7 @@ func MoveThreadToHost(
 		}
 
 		// Only now: the user may have lowered it during the work above.
-		if createParams.PermissionMode, err = accessThere(ctx, localStore, srcClient, params); err != nil {
+		if createParams.PermissionMode, err = accessThere(ctx, localStore, mgr, params); err != nil {
 			return protocol.ThreadMoveHostResult{}, err
 		}
 		created, cerr := localStore.CreateThread(ctx, createParams)
@@ -337,7 +337,7 @@ func MoveThreadToHost(
 		// The user may lower it at any time during the move. What the hub has on
 		// record for a Captain follows, before the other machine hears of it.
 		access := func() (protocol.PermissionMode, error) {
-			now, err := accessThere(ctx, localStore, srcClient, params)
+			now, err := accessThere(ctx, localStore, mgr, params)
 			if err == nil && params.CaptainID != "" {
 				err = localStore.LowerRemoteCaptainMode(ctx, params.CaptainID, now)
 			}
@@ -744,7 +744,7 @@ func resolveSourceThread(ctx context.Context, localStore *store.Store, mgr *Mana
 }
 
 // accessThere is what the thread that is moved runs with now, on its machine.
-func accessThere(ctx context.Context, localStore *store.Store, srcClient *client.Client, p protocol.ThreadMoveHostParams) (mode protocol.PermissionMode, err error) {
+func accessThere(ctx context.Context, localStore *store.Store, mgr *Manager, p protocol.ThreadMoveHostParams) (mode protocol.PermissionMode, err error) {
 	defer func() {
 		if err != nil {
 			err = fmt.Errorf("handoff: read the access that the thread has: %w", err)
@@ -753,18 +753,14 @@ func accessThere(ctx context.Context, localStore *store.Store, srcClient *client
 	if p.CaptainAccess != nil {
 		return p.CaptainAccess(ctx)
 	}
-	if srcClient == nil {
-		t, err := localStore.GetThread(ctx, p.ThreadID)
-		if err != nil {
-			return "", err
-		}
-		return AccessOf(ctx, t, localStore.GetPreferences)
-	}
-	t, err := srcClient.ThreadGet(ctx, p.ThreadID)
+	t, _, srcClient, err := resolveSourceThread(ctx, localStore, mgr, p.ThreadID, p.SourceHostID, p.SourceRunsIt)
 	if err != nil {
 		return "", err
 	}
-	return AccessOf(ctx, *t, func(ctx context.Context) (protocol.AppPreferences, error) {
+	if srcClient == nil {
+		return AccessOf(ctx, t, localStore.GetPreferences)
+	}
+	return AccessOf(ctx, t, func(ctx context.Context) (protocol.AppPreferences, error) {
 		prefs, err := srcClient.SettingsGet(ctx)
 		if err != nil {
 			return protocol.AppPreferences{}, err
