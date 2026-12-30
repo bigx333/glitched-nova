@@ -359,26 +359,32 @@ func (p *Pages) renderHubSettingsCard(st *state.AppState, q func() string, pal *
 				Key("set-dev-wt").
 				Style(style.Width(220))
 			setAction("set-dev-save", theme.ButtonSecondary, "checkmark", "Save", func() {
-				st.Preferences.CloneFolder = clone.Peek()
-				st.Touch(state.DomainData)
-				said := func(err error) {
-					if err == nil {
-						st.PushToast(state.ToastSuccess, "Saved", savedToast)
-					}
-				}
-				if !worktree.edited() {
-					// Sending it could undo a change made in another app.
-					st.SavePreferencesThen(st.Preferences, said)
-					return
-				}
-				var others error // told first: they are sent first
-				st.SavePreferencesThen(st.Preferences, func(err error) { others = err })
-				worktree.send(st.SaveWorktreeFolder, func(err error) {
-					said(errors.Join(others, err))
-				})
+				saveHubFolders(st, clone, worktree, savedToast)
 			})
 		})
 	})
+}
+
+// saveHubFolders saves both folders, and says so once the hub took them.
+func saveHubFolders(st *state.AppState, clone, worktree *prefDraft, savedToast string) {
+	st.Preferences.CloneFolder = clone.Peek()
+	st.Touch(state.DomainData)
+	said := func(err error) {
+		if err == nil {
+			st.PushToast(state.ToastSuccess, "Saved", savedToast)
+		}
+	}
+	if !worktree.edited() {
+		// Sending it could undo a change made in another app.
+		if worktree.onWay > 0 {
+			said = nil // the hub may still refuse it; its answer says how it went
+		}
+		st.SavePreferencesThen(st.Preferences, said)
+		return
+	}
+	var others error // told first: they are sent first
+	st.SavePreferencesThen(st.Preferences, func(err error) { others = err })
+	worktree.send(st.SaveWorktreeFolder, func(err error) { said(errors.Join(others, err)) })
 }
 
 func (p *Pages) renderSandboxProvidersCard(st *state.AppState, q func() string, pal *ui.Memo[theme.Palette]) {
