@@ -415,8 +415,6 @@ var notOnPhone = map[string]string{
 	"pulls":             "not built yet",
 	"pull_detail":       "not built yet",
 	"threads":           "not built yet",
-	"automations":       "not built yet",
-	"automation_detail": "not built yet",
 	"drive":             "not built yet; has Artifacts, MCP and Skills too",
 	"memory":            "not built yet",
 	"explore":           "not built yet",
@@ -444,6 +442,7 @@ var onPhone = map[string]string{
 	"issues":       "the Issues tab",
 	"issue_detail": "the Issues tab",
 	"settings":     "More itself",
+	"automation_detail": "an item of the automations page",
 }
 
 func TestDesktopPagesAreOnPhoneOrExplained(t *testing.T) {

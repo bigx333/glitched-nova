@@ -378,15 +378,9 @@ func renderAutomationEditorPanel(st *state.AppState, as *automationsPageState, p
 						Key("auto-ed-cron").
 						Style(style.Width(style.Fill))
 					ui.Row().Style(style.Width(style.Fill), style.Wrap(true), style.Gap(theme.Space4)).Children(func() {
-						presets := []struct{ label, expr string }{
-							{"Hourly", "0 * * * *"},
-							{"Daily 9am", "0 9 * * *"},
-							{"Weekdays 9am", "0 9 * * 1-5"},
-							{"Weekly Mon", "0 10 * * 1"},
-						}
-						for _, pr := range presets {
-							expr := pr.expr
-							filterChip("cron-preset-"+pr.label, pr.label, nil, func() bool {
+						for _, pr := range state.CronPresets {
+							expr := pr.Expr
+							filterChip("cron-preset-"+pr.Label, pr.Label, nil, func() bool {
 								return as.DraftCron.Get() == expr
 							}, func() {
 								as.DraftCron.Set(expr)
@@ -470,7 +464,7 @@ func renderAutomationEditorPanel(st *state.AppState, as *automationsPageState, p
 								}).Disabled(func() bool { return as.Sending.Has("run-" + as.EditingID.Get())() })
 							})
 							primaryActionButton("auto-ed-save", "checkmark", "Save Automation", func() {
-								as.Save(st)
+								as.Save(st, nil)
 							}).Disabled(as.Sending.Has("create"))
 						})
 					})

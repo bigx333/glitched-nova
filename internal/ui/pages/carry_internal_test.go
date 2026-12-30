@@ -149,7 +149,7 @@ func TestWhatIsOnItsWayIsNotSentAgain(t *testing.T) {
 	st = state.NewAppState(&hookBackend{call: func(method string, _, result any) error {
 		if method == protocol.MethodAutomationCreate {
 			if creates++; creates < 3 {
-				as.Save(st) // the second press
+				as.Save(st, nil) // the second press
 			}
 			*result.(*protocol.Automation) = protocol.Automation{ID: "new"}
 		}
@@ -158,14 +158,14 @@ func TestWhatIsOnItsWayIsNotSentAgain(t *testing.T) {
 	as = newAutomationsPageState()
 	as.EditingID.Set("new")
 	as.DraftName.Set("Nightly")
-	as.Save(st)
+	as.Save(st, nil)
 	if creates != 1 || len(st.Automations) != 1 {
 		t.Fatalf("created %d times, %d in the list", creates, len(st.Automations))
 	}
 	// It can be sent once it has come back.
 	as.EditingID.Set("new")
 	as.DraftName.Set("Weekly")
-	as.Save(st)
+	as.Save(st, nil)
 	if creates != 2 {
 		t.Fatalf("created %d times", creates)
 	}

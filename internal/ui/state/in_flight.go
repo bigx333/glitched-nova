@@ -29,11 +29,11 @@ func (f *InFlight) Has(key string) func() bool {
 	}
 }
 
-// Run makes the call named key, unless it is under way already.
-func (f *InFlight) Run(s *AppState, key string, call func(ctx context.Context) error, onDone func(err error)) {
+// Run makes the call named key and returns true, unless it is under way already.
+func (f *InFlight) Run(s *AppState, key string, call func(ctx context.Context) error, onDone func(err error)) bool {
 	f.ensure()
 	if f.keys[key] || s.Backend == nil {
-		return
+		return false
 	}
 	keys, rev := f.keys, f.rev // f is another one after a hub switch.
 	set := func(on bool) {
@@ -47,6 +47,7 @@ func (f *InFlight) Run(s *AppState, key string, call func(ctx context.Context) e
 			onDone(err)
 		}
 	})
+	return true
 }
 
 // WithNewest puts what was just made in front of a list, once: the hub may

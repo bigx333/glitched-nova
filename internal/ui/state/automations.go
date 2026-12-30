@@ -2,6 +2,7 @@ package state
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"reflect"
 	"slices"
@@ -69,9 +70,18 @@ type Automations struct {
 
 	RunsFetched map[string]bool
 	RunsLoading map[string]bool
+	RunsProblem map[string]string // why they couldn't be read
 
 	runsAgain string // changed while its runs were read
 	Sending   InFlight
+}
+
+// CronPresets are schedules to pick from.
+var CronPresets = []struct{ Label, Expr string }{
+	{"Hourly", "0 * * * *"},
+	{"Daily 9am", "0 9 * * *"},
+	{"Weekdays 9am", "0 9 * * 1-5"},
+	{"Weekly Mon", "0 10 * * 1"},
 }
 
 var AutomationPermissions = []struct {
@@ -91,10 +101,19 @@ func NewAutomations() Automations {
 		DraftName: ui.NewSignal(""), DraftDesc: ui.NewSignal(""), DraftPrompt: ui.NewSignal(""), DraftCron: ui.NewSignal("0 9 * * 1-5"),
 		DraftProjID: ui.NewSignal(""), DraftProvID: ui.NewSignal(""), DraftModel: ui.NewSignal(""),
 		DraftPerm: ui.NewSignal(protocol.PermissionMode("")), DraftEnable: ui.NewSignal(true),
-		RunsFetched: make(map[string]bool), RunsLoading: make(map[string]bool),
+		RunsFetched: make(map[string]bool), RunsLoading: make(map[string]bool), RunsProblem: make(map[string]string),
 	}
 }
 
+// hubNow binds what is asked for now to the hub on screen. here says whether
+// that is still the one shown.
+func (s *AppState) hubNow() (hub Backend, here func() bool) {
+	epoch := s.HubEpoch()
+	return s.PinHub(), func() bool { return s.HubEpoch() == epoch }
+}
+
+// FetchRuns reads the last runs of an automation. While they are being read it
+// does nothing, unless refresh is set: then they are read once more.
 func (as *Automations) FetchRuns(s *AppState, autoID string, refresh bool) {
 	if autoID == "" || autoID == "new" {
 		return
@@ -107,8 +126,9 @@ func (as *Automations) FetchRuns(s *AppState, autoID string, refresh bool) {
 	}
 	as.RunsLoading[autoID] = true
 	var res protocol.AutomationRunsResult
+	hub, here := s.hubNow()
 	s.runAsync(issueTimeout, func(ctx context.Context) error {
-		return s.Backend.Call(ctx, protocol.MethodAutomationRuns, protocol.AutomationRunsParams{
+		return hub.Call(ctx, protocol.MethodAutomationRuns, protocol.AutomationRunsParams{
 			AutomationID: autoID,
 			Limit:        50,
 		}, &res)
@@ -119,7 +139,13 @@ func (as *Automations) FetchRuns(s *AppState, autoID string, refresh bool) {
 			as.runsAgain = ""
 			defer as.FetchRuns(s, autoID, false)
 		}
+		if !here() {
+			return
+		}
+		delete(as.RunsProblem, autoID)
 		if err != nil {
+			as.RunsProblem[autoID] = err.Error()
+			s.Touch(DomainData)
 			return
 		}
 		if s.AutomationRuns == nil {
@@ -176,6 +202,7 @@ func (as *Automations) Leave(s *AppState, next func()) {
 	s.Confirm(fmt.Sprintf("Discard the changes to %q?", nonEmpty(as.DraftName.Peek(), "this automation")), "They aren't saved yet.", "Discard", next)
 }
 
+// StartNew puts a new automation made from t in the editor.
 func (as *Automations) StartNew(s *AppState, t AutomationTemplate) {
 	as.EditingID.Set("new")
 	as.DraftName.Set(t.Name)
@@ -187,12 +214,14 @@ func (as *Automations) StartNew(s *AppState, t AutomationTemplate) {
 	provID, modelID := s.ModelSelection(s.Preferences.DefaultProviderID, s.Preferences.DefaultModelID)
 	as.DraftProvID.Set(provID)
 	as.DraftModel.Set(modelID)
+	as.DraftProjID.Set("")
 	if len(s.Projects) > 0 {
 		as.DraftProjID.Set(s.Projects[0].ID)
 	}
 	as.loaded = as.draft()
 }
 
+// Load puts an automation in the editor.
 func (as *Automations) Load(a protocol.Automation) {
 	as.EditingID.Set(a.ID)
 	as.DraftName.Set(a.Name)
@@ -216,10 +245,16 @@ func AutomationPermissionLabel(mode protocol.PermissionMode) string {
 	return string(mode)
 }
 
-func (as *Automations) Save(s *AppState) {
+// Save sends what is in the editor. done, if set, is told the ID of what was
+// saved or why it wasn't, or neither if another hub is shown by then.
+func (as *Automations) Save(s *AppState, done func(id string, err error)) {
+	if done == nil {
+		done = func(string, error) {}
+	}
 	name := strings.TrimSpace(as.DraftName.Peek())
 	if name == "" {
 		s.PushToast(ToastWarning, "Name required", "Enter a name for this automation.")
+		done("", errors.New("Enter a name for this automation."))
 		return
 	}
 	now := time.Now()
@@ -230,6 +265,7 @@ func (as *Automations) Save(s *AppState) {
 		as.DraftModel.Set(model)
 	}
 	sent := as.draft()
+	hub, here := s.hubNow()
 	if edID == "new" {
 		params := protocol.AutomationCreateParams{
 			Name:           name,
@@ -243,15 +279,19 @@ func (as *Automations) Save(s *AppState) {
 			PermissionMode: as.DraftPerm.Peek(),
 		}
 		var created protocol.Automation
-		as.Sending.Run(s, "create", func(ctx context.Context) error {
-			return s.Backend.Call(ctx, protocol.MethodAutomationCreate, params, &created)
+		sending := as.Sending.Run(s, "create", func(ctx context.Context) error {
+			return hub.Call(ctx, protocol.MethodAutomationCreate, params, &created)
 		}, func(err error) {
-			if err != nil {
-				s.PushToast(ToastError, "Create automation failed", err.Error())
+			if !here() {
+				done("", nil)
 				return
 			}
-			if created.ID == "" {
-				s.PushToast(ToastError, "Create automation failed", "daemon returned empty automation ID")
+			if err == nil && created.ID == "" {
+				err = errors.New("daemon returned empty automation ID")
+			}
+			if err != nil {
+				s.PushToast(ToastError, "Create automation failed", err.Error())
+				done("", err)
 				return
 			}
 			s.Automations = WithNewest(s.Automations, created, func(a protocol.Automation) string { return a.ID })
@@ -261,12 +301,17 @@ func (as *Automations) Save(s *AppState) {
 			}
 			s.Touch(DomainData)
 			s.PushToast(ToastSuccess, "Automation created", created.Name)
+			done(created.ID, nil)
 		})
+		if !sending {
+			done("", nil)
+		}
 		return
 	}
 
 	for i := range s.Automations {
 		if s.Automations[i].ID == edID {
+			was := s.Automations[i]
 			s.Automations[i].Name = name
 			s.Automations[i].Description = as.DraftDesc.Peek()
 			s.Automations[i].ProjectID = as.DraftProjID.Peek()
@@ -280,7 +325,7 @@ func (as *Automations) Save(s *AppState) {
 			a := s.Automations[i]
 			as.loaded = sent
 			s.runAsync(issueTimeout, func(ctx context.Context) error {
-				return s.Backend.Call(ctx, protocol.MethodAutomationUpdate, protocol.AutomationUpdateParams{
+				return hub.Call(ctx, protocol.MethodAutomationUpdate, protocol.AutomationUpdateParams{
 					ID:             a.ID,
 					Name:           &a.Name,
 					Description:    &a.Description,
@@ -293,14 +338,24 @@ func (as *Automations) Save(s *AppState) {
 					PermissionMode: &a.PermissionMode,
 				}, nil)
 			}, func(err error) {
+				if !here() {
+					done("", nil)
+					return
+				}
 				if err != nil {
 					if as.EditingID.Peek() == a.ID {
 						as.loaded = protocol.Automation{} // Still to be saved.
 					}
+					if i := slices.IndexFunc(s.Automations, func(cur protocol.Automation) bool { return reflect.DeepEqual(cur, a) }); i >= 0 {
+						s.Automations[i] = was
+						s.Touch(DomainData)
+					}
 					s.PushToast(ToastError, "Automation not saved", err.Error())
+					done("", err)
 					return
 				}
 				s.PushToast(ToastSuccess, "Automation saved", a.Name)
+				done(a.ID, nil)
 			})
 			s.Touch(DomainData)
 			return
@@ -309,8 +364,10 @@ func (as *Automations) Save(s *AppState) {
 	// It was deleted meanwhile. What is written can still be saved as a new one.
 	as.EditingID.Set("new")
 	s.PushToast(ToastWarning, "This automation is gone", "Save again to make a new one of what is written.")
+	done("", errors.New("This automation is gone. Save again to make a new one of what is written."))
 }
 
+// Toggle switches the schedule on or off, and back if the hub refuses.
 func (as *Automations) Toggle(s *AppState, id string, enabled bool) {
 	set := func(on bool) {
 		if i := slices.IndexFunc(s.Automations, func(a protocol.Automation) bool { return a.ID == id }); i >= 0 {
@@ -329,10 +386,11 @@ func (as *Automations) Toggle(s *AppState, id string, enabled bool) {
 	}
 	was := s.Automations[i].Enabled
 	set(enabled)
+	hub, here := s.hubNow()
 	s.runAsync(issueTimeout, func(ctx context.Context) error {
-		return s.Backend.Call(ctx, protocol.MethodAutomationToggle, protocol.AutomationToggleParams{ID: id, Enabled: enabled}, nil)
+		return hub.Call(ctx, protocol.MethodAutomationToggle, protocol.AutomationToggleParams{ID: id, Enabled: enabled}, nil)
 	}, func(err error) {
-		if err == nil {
+		if err == nil || !here() {
 			return
 		}
 		if i := slices.IndexFunc(s.Automations, func(a protocol.Automation) bool { return a.ID == id }); i >= 0 && s.Automations[i].Enabled == enabled {
@@ -352,12 +410,15 @@ func (as *Automations) Delete(s *AppState, id string) {
 	}
 	removed := s.Automations[at]
 	s.Automations = slices.DeleteFunc(slices.Clone(s.Automations), isIt)
-	as.EditingID.Set("")
+	if as.EditingID.Peek() == id {
+		as.EditingID.Set("")
+	}
+	hub, here := s.hubNow()
 	s.Touch(DomainData)
 	s.runAsync(issueTimeout, func(ctx context.Context) error {
-		return s.Backend.Call(ctx, protocol.MethodAutomationDelete, protocol.IDParams{ID: id}, nil)
+		return hub.Call(ctx, protocol.MethodAutomationDelete, protocol.IDParams{ID: id}, nil)
 	}, func(err error) {
-		if err == nil {
+		if err == nil || !here() {
 			return
 		}
 		if !slices.ContainsFunc(s.Automations, isIt) {
@@ -368,22 +429,27 @@ func (as *Automations) Delete(s *AppState, id string) {
 	})
 }
 
+// RunNow starts a run and shows it.
 func (as *Automations) RunNow(s *AppState, a protocol.Automation) {
+	hub, here := s.hubNow()
 	var run protocol.AutomationRun
 	var spawnedThread protocol.Thread
 	var hasThread bool
 	as.Sending.Run(s, "run-"+a.ID, func(ctx context.Context) error {
-		if err := s.Backend.Call(ctx, protocol.MethodAutomationTrigger, protocol.IDParams{ID: a.ID}, &run); err != nil {
+		if err := hub.Call(ctx, protocol.MethodAutomationTrigger, protocol.IDParams{ID: a.ID}, &run); err != nil {
 			return err
 		}
 		if run.ThreadID != "" {
-			if th, err := s.Backend.GetThread(ctx, run.ThreadID); err == nil && th.ID != "" {
+			if th, err := hub.GetThread(ctx, run.ThreadID); err == nil && th.ID != "" {
 				spawnedThread = th
 				hasThread = true
 			}
 		}
 		return nil
 	}, func(err error) {
+		if !here() {
+			return
+		}
 		if err != nil {
 			s.PushToast(ToastError, "Trigger failed", err.Error())
 			return
@@ -423,10 +489,15 @@ func (as *Automations) RunNow(s *AppState, a protocol.Automation) {
 	})
 }
 
+// CancelRun stops a run and its thread.
 func (as *Automations) CancelRun(s *AppState, autoID, runID string) {
+	hub, here := s.hubNow()
 	s.runAsync(issueTimeout, func(ctx context.Context) error {
-		return s.Backend.Call(ctx, protocol.MethodAutomationCancelRun, protocol.IDParams{ID: runID}, nil)
+		return hub.Call(ctx, protocol.MethodAutomationCancelRun, protocol.IDParams{ID: runID}, nil)
 	}, func(err error) {
+		if !here() {
+			return
+		}
 		if err != nil {
 			s.PushToast(ToastError, "Cancel failed", err.Error())
 			return
