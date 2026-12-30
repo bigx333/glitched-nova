@@ -551,6 +551,36 @@ func TestPhoneIssuesTabWaitsForTheIssues(t *testing.T) {
 	wantTexts(t, tt, "No issues yet")
 }
 
+// Crew that switches its branch shows the new one's pull request, also when no
+// list has the crew any more.
+func TestPhoneLinkedFollowsTheBranchOfCrew(t *testing.T) {
+	be, st, sh, tt := pullsPhone(t)
+	be.pulls[0].LinkedThreadID, be.pulls[0].HeadBranch = "", "moved"
+	st.Pulls, st.CaptainRosters = be.pulls, nil
+	st.Backend = &crewHub{phonePullHub: be}
+	sh.openPage(linkedPage, st.Captains[0].ID)
+	advanceFrames(tt, 500*time.Millisecond)
+	wantNoTexts(t, tt, be.pulls[0].Title)
+	threads := st.Threads
+	// A single answer is ahead of the list.
+	st.ShowThreads(append(slices.Clone(threads), protocol.Thread{ID: "kid", Branch: "old"}))
+	st.NoteCrewRead("th-1", state.CrewRead{Children: []protocol.Thread{{ID: "kid", Branch: "moved", UpdatedAt: time.Now()}}})
+	advanceFrames(tt, 300*time.Millisecond)
+	wantTexts(t, tt, be.pulls[0].Title)
+	st.NoteCrewRead("th-1", state.CrewRead{Children: []protocol.Thread{{ID: "kid", UpdatedAt: time.Now()}}})
+	advanceFrames(tt, 300*time.Millisecond)
+	wantNoTexts(t, tt, be.pulls[0].Title)
+	st.ShowThreads(append(slices.Clone(threads), protocol.Thread{ID: "kid", Branch: "moved", UpdatedAt: time.Now()}))
+	st.ShowThreads(threads)
+	st.Touch(state.DomainThreads)
+	advanceFrames(tt, 300*time.Millisecond)
+	wantTexts(t, tt, be.pulls[0].Title)
+	st.RemoveThread("kid")
+	st.Touch(state.DomainThreads)
+	advanceFrames(tt, 300*time.Millisecond)
+	wantNoTexts(t, tt, be.pulls[0].Title)
+}
+
 // A read belongs to the machine that the Captain was on, and to the page.
 func TestPhoneCrewReadEndsWithItsPlace(t *testing.T) {
 	be, st, _, _ := pullsPhone(t)
