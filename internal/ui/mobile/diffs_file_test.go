@@ -193,7 +193,7 @@ func TestPhoneChangeAt(t *testing.T) {
 }
 
 func TestPhoneReviewOffline(t *testing.T) {
-	_, st, sh, tt := diffsPhone(t)
+	hub, st, sh, tt := diffsPhone(t)
 	openDiffsFile(st, sh, tt)
 	press(t, tt, "Comment")
 	perHub(sh, newDiffsUI).review("th-1").Draft().Set("Later")
@@ -205,4 +205,19 @@ func TestPhoneReviewOffline(t *testing.T) {
 	_ = tt.Click("Send Review (1)")
 	advanceFrames(tt, 300*time.Millisecond)
 	wantTexts(t, tt, "1 queued inline comment", "Later")
+
+	// Nor does a message go whose turn comes only then.
+	perHub(sh, newDiffsUI).review("th-1").SendAll(st, diffsSender(st, "th-1"))
+	advanceFrames(tt, 300*time.Millisecond)
+	wantTexts(t, tt, "1 queued inline comment", "Later")
+	if len(hub.sent) != 0 {
+		t.Errorf("sent %+v", hub.sent)
+	}
+	st.Connection = state.ConnConnected
+	st.Notify()
+	advanceFrames(tt, 300*time.Millisecond)
+	press(t, tt, "Send Review (1)")
+	if len(hub.sent) != 1 {
+		t.Errorf("sent %+v once it is back", hub.sent)
+	}
 }
