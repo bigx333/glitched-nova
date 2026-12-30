@@ -59,6 +59,7 @@ func note(class Class, name, why string) Entry {
 var Tables = []Entry{
 	e(HubOwned, "projects", "projects"),
 	e(HubOwned, "project_repos", "projects"),
+	e(HubOwned, "project_copies", "projects"),
 	e(HubOwned, "project_setups", "project setup"),
 	e(HubOwned, "env_vars", "environment variables"),
 	e(HubOwned, "folders", "folders"),

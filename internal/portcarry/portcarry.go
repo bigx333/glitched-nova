@@ -65,17 +65,9 @@ type Carrier struct {
 // Listen carries port over: dial connects to it. It takes the same number
 // here if that is free, as pages often name their own address.
 func Listen(ctx context.Context, port int, dial func(context.Context) (net.Conn, error)) (*Carrier, error) {
-	// Nothing is shown for a server that can't be reached.
-	first, err := dial(ctx)
+	ln, err := listenFor(ctx, port, dial)
 	if err != nil {
 		return nil, err
-	}
-	_ = first.Close()
-	ln, err := listenAt(port)
-	if err != nil {
-		if ln, err = net.Listen("tcp", "127.0.0.1:0"); err != nil {
-			return nil, fmt.Errorf("carry port %d over: %w", port, err)
-		}
 	}
 	run, cancel := context.WithCancel(context.Background())
 	c := &Carrier{ln: ln, cancel: cancel}
@@ -101,6 +93,23 @@ func Listen(ctx context.Context, port int, dial func(context.Context) (net.Conn,
 		}
 	}()
 	return c, nil
+}
+
+// listenFor takes a port here for the one that dial connects to.
+func listenFor(ctx context.Context, port int, dial func(context.Context) (net.Conn, error)) (net.Listener, error) {
+	// Nothing is shown for a server that can't be reached.
+	first, err := dial(ctx)
+	if err != nil {
+		return nil, err
+	}
+	_ = first.Close()
+	ln, err := listenAt(port)
+	if err != nil {
+		if ln, err = net.Listen("tcp", "127.0.0.1:0"); err != nil {
+			return nil, fmt.Errorf("carry port %d over: %w", port, err)
+		}
+	}
+	return ln, nil
 }
 
 // listenAt takes the port, unless a server of this machine has it: one that

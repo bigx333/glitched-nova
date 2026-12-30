@@ -1756,7 +1756,7 @@ func (s *Server) handleCrewMessage(ctx context.Context, raw json.RawMessage) (an
 		return nil, err
 	}
 	s.flushCaptainDrive(ctx, current)
-	return s.client.MessageSend(ctx, protocol.MessageSendParams{
+	res, err := s.client.MessageSend(ctx, protocol.MessageSendParams{
 		ThreadID:       targetID,
 		Text:           args.Text,
 		AttachmentIDs:  attachments,
@@ -1766,6 +1766,19 @@ func (s *Server) handleCrewMessage(ctx context.Context, raw json.RawMessage) (an
 		Effort:         protocol.ReasoningEffort(strings.TrimSpace(args.Effort)),
 		PermissionMode: permMode,
 	})
+	if err != nil {
+		return nil, err
+	}
+	out := crewMessageResponse{MessageSendResult: *res}
+	if res.Queued != nil && res.Queued.Mode == protocol.QueuedMessageModeWaiting {
+		out.Note = "Kept until the thread's machine is awake. Don't send it again: you are told if it can't be delivered."
+	}
+	return out, nil
+}
+
+type crewMessageResponse struct {
+	Note string `json:"note,omitempty"`
+	protocol.MessageSendResult
 }
 
 type crewReadResponse struct {
