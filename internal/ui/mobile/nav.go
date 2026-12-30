@@ -68,8 +68,8 @@ func (s *Shell) followPlace(st *state.AppState) {
 			scroll = nil // a chat left at its end opens there, with what is new
 		}
 		picks := s.picks()
-		if now.thread != "" {
-			picks = s.newChat // the chat's settings took their place
+		if now.thread != "" && s.DraftSettingsOf == now.thread {
+			picks = s.newChat // openThread put the chat's in their place
 		}
 		s.trail = append(s.trail, visited{was, scroll, picks})
 	}
