@@ -3290,7 +3290,8 @@ func (s *Server) forgetRemoteHost(hostID string) {
 		}
 	}
 	maps.DeleteFunc(s.threadRoutes, func(_, way string) bool { return way == hostID })
-	maps.DeleteFunc(s.listedThreads, func(_, on string) bool { return on == hostID })
+	maps.DeleteFunc(s.listedThreads, func(_ string, l listedThread) bool { return l.hostID == hostID })
+	maps.DeleteFunc(s.wholeLists, func(p protocol.ThreadListParams, _ uint64) bool { return p.HostID == hostID })
 	for id, meta := range s.remoteThreadMeta {
 		if meta.HostID == hostID {
 			delete(s.remoteThreadMeta, id)

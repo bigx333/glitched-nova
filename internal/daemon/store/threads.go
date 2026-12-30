@@ -238,7 +238,7 @@ func threadListQuery(p protocol.ThreadListParams) (clause string, args []any, pa
 		clause = " WHERE " + strings.Join(where, " AND ")
 	}
 
-	page = ` ORDER BY t.pinned DESC, COALESCE(t.last_message_at, t.updated_at) DESC, t.created_at DESC`
+	page = ` ORDER BY t.pinned DESC, COALESCE(t.last_message_at, t.updated_at) DESC, t.created_at DESC, t.id`
 
 	if p.Limit > 0 {
 		page += ` LIMIT ?`

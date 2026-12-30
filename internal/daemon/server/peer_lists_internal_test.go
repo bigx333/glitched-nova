@@ -174,11 +174,42 @@ func TestSlowMachineListsWhatItsLastAnswersHad(t *testing.T) {
 		t.Errorf("the hub's copy went with the place in the lists: %v, %v", kept, err)
 	}
 
-	// An answer from before the deletion comes last.
-	late := hub.askedForThreads(host, everything)
-	late.Threads, late.Total = []protocol.Thread{thread("deleted", protocol.ThreadKindCaptain, 0), all[0], all[1], all[2]}, 4
-	hub.ownThreads(t.Context(), &late, nil)
+	// Answers can come in another order than their requests started. The one that
+	// started last counts, for threads that it has and for those that it doesn't.
+	byID := map[string]protocol.Thread{"gone": thread("gone", protocol.ThreadKindThread, 0), "deleted": thread("deleted", protocol.ThreadKindCaptain, 0)}
+	for _, th := range left {
+		byID[th.ID] = th
+	}
+	answer := func(l hostThreads, ids ...string) (got []string) {
+		for _, id := range ids {
+			l.Threads = append(l.Threads, byID[id])
+		}
+		l.Total = len(ids)
+		hub.ownThreads(t.Context(), &l, nil)
+		for _, th := range l.Threads {
+			got = append(got, th.ID)
+		}
+		return got
+	}
+	older, newer := hub.askedForThreads(host, everything), hub.askedForThreads(host, everything)
+	answer(newer, "new", "pinned", "captain")
+	if got := answer(older, "new", "gone", "deleted"); !slices.Equal(got, []string{"new", "gone"}) {
+		t.Errorf("the older answer has %v; only the deleted thread goes", got)
+	}
 	list(everything, "new", "pinned", "captain")
+
+	// A newer list of Captains alone doesn't keep an older one from its threads.
+	older, newer = hub.askedForThreads(host, everything), hub.askedForThreads(host, protocol.ThreadListParams{Kind: protocol.ThreadKindCaptain})
+	answer(newer, "captain")
+	answer(older, "new", "pinned", "captain", "gone")
+	list(everything, "new", "pinned", "captain", "gone")
+
+	// A thread made meanwhile isn't in the answer, and stays.
+	older = hub.askedForThreads(host, everything)
+	made := thread("made", protocol.ThreadKindThread, 0)
+	hub.takeRemoteThread(&made, host)
+	answer(older, "new", "pinned", "captain")
+	list(everything, "new", "pinned", "captain", "made")
 }
 
 // An app from before ItemsByPage takes no turn items from older pages, so every
