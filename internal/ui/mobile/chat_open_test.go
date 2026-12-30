@@ -33,7 +33,7 @@ func TestPhoneFilesOfAReplyOpen(t *testing.T) {
 		page  PageRef
 	}{
 		{"README.md", PageRef{filesPage, fileAt{thread: "th-1", path: "README.md", file: true}.id()}},
-		{"src/a.go", PageRef{diffsPage, "th-1?src/a.go"}},
+		{"src/a.go", PageRef{diffsPage, "th-1?./src/a.go"}},
 		{"Diffs", PageRef{diffsPage, "th-1"}},
 		{"notes/2026/plan.md", PageRef{drivePage, "vol-1//notes/2026/plan.md"}},
 	} {
