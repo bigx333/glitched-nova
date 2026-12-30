@@ -74,6 +74,8 @@ func renderChatView(st *state.AppState, s *Shell, threadID string, bottomBarVisi
 				needsYouBar(st, s)
 			}
 
+			renderLimitNotice(st, threadID)
+
 			// Actionable error banner docked above the composer when a thread/Captain errored.
 			ui.Dynamic(func() {
 				_ = st.Track(state.DomainThreads, state.DomainData)
