@@ -13,7 +13,7 @@ import (
 	"glitched-nova/internal/ui/state"
 )
 
-// phonePage is a screen that the More tab lists. A page adds itself with
+// phonePage is a screen that the More tab lists, or that a thread opens. A page adds itself with
 // registerPage from the init of its own file; the list, the header and the way
 // back need nothing else.
 type phonePage struct {
@@ -23,6 +23,9 @@ type phonePage struct {
 	Title string
 	Icon  string // SF Symbol name
 	Order int    // pages with a lower one come first
+	// InThread says that the page is about the thread named by its id. The
+	// menu of the thread opens it, and the More tab doesn't list it.
+	InThread bool
 	// Render builds the screen under the header. id is what openPage was
 	// given: "" for the page itself, or the item of it that is open.
 	// Give the scroll view s.screenScroll(st) to come back to its place.
@@ -109,7 +112,7 @@ func renderMoreList(s *Shell) {
 			s.openPage(key, "")
 		})
 	}
-	main := slices.DeleteFunc(slices.Clone(phonePages), func(p phonePage) bool { return strings.HasPrefix(p.Key, settingsPrefix) })
+	main := slices.DeleteFunc(slices.Clone(phonePages), func(p phonePage) bool { return p.InThread || strings.HasPrefix(p.Key, settingsPrefix) })
 	if len(main) > 0 {
 		Group(func() {
 			for _, p := range main {
