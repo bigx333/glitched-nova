@@ -81,17 +81,28 @@ func (e *Engine) keepNews(ctx context.Context, id, threadID, targetID string, p 
 // One that is gone, or crew that was stopped, leaves it to the Captain.
 func (e *Engine) TellCrewNews(ctx context.Context, targetID string) error {
 	rows, err := e.store.UnreadCrewReports(ctx, targetID)
-	if err != nil || e.closed.Load() || !slices.ContainsFunc(rows, func(r store.CrewReport) bool { _, told := e.toldNews.Load(r.ID); return !told }) {
-		return err // Without waiting for the lock.
+	if err != nil || e.closed.Load() || len(rows) == 0 {
+		return err
+	}
+	// It may be archived after the signal, and never get to read it.
+	gone := func(th protocol.Thread) bool { return startedCrew(th) && (th.Archived || th.ArchivedAt != nil) }
+	if !slices.ContainsFunc(rows, func(r store.CrewReport) bool { _, told := e.toldNews.Load(r.ID); return !told }) {
+		if th, err := e.store.GetThread(ctx, targetID); err != nil || !gone(th) {
+			return err // Without waiting for the lock.
+		}
 	}
 	defer e.threadLocks.Lock(targetID)()
 	target, err := e.store.GetThread(ctx, targetID)
+	if err == nil && gone(target) {
+		e.passUpNews(ctx, targetID, e.newsOnItsWay(target))
+		return nil
+	}
 	var news []newsEntry
 	if err == nil {
 		news, err = e.unreadNewsLocked(ctx, target)
 	}
 	if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrInvalidInput) {
-		e.passUpNews(ctx, targetID)
+		e.passUpNews(ctx, targetID, nil)
 		return nil
 	} else if err != nil {
 		return err
@@ -189,21 +200,27 @@ func messageParams(targetID, from string, p CrewReportPayload) AgentNotification
 		State: p.Message.State, Status: p.Message.Status, Summary: p.Message.Summary, WakePrompt: p.WakePrompt}
 }
 
+// newsOnItsWay returns the IDs of news that the agent of target is being given.
+func (e *Engine) newsOnItsWay(target protocol.Thread) map[string]bool {
+	out := map[string]bool{}
+	add := func(_, ids any) bool {
+		for _, id := range ids.([]string) {
+			out[id] = true
+		}
+		return true
+	}
+	e.steeredNews.Range(add)
+	if ids, ok := e.newsRuns.Load(target.ActiveRunID); ok {
+		add(nil, ids)
+	}
+	return out
+}
+
 // unreadNewsLocked returns what target hasn't read, oldest first. A completed run
 // replaces the one before of the same thread, and a report one with the same text.
 func (e *Engine) unreadNewsLocked(ctx context.Context, target protocol.Thread) ([]newsEntry, error) {
 	// Before the rows: what the agent has by now leaves both, the rows first.
-	steered := map[string]bool{}
-	onItsWay := func(_, ids any) bool {
-		for _, id := range ids.([]string) {
-			steered[id] = true
-		}
-		return true
-	}
-	e.steeredNews.Range(onItsWay)
-	if ids, ok := e.newsRuns.Load(target.ActiveRunID); ok {
-		onItsWay(nil, ids)
-	}
+	steered := e.newsOnItsWay(target)
 	rows, err := e.store.UnreadCrewReports(ctx, target.ID)
 	if err == nil {
 		err = e.showNewsLocked(ctx, target, rows)
@@ -269,13 +286,7 @@ func newsText(news []newsEntry) (string, []string) {
 // thread is free, or its turn was interrupted for this.
 func (e *Engine) startNewsTurnLocked(ctx context.Context, threadID string, interrupted bool) bool {
 	target, err := e.store.GetThread(ctx, threadID)
-	if err != nil || !interrupted && e.threadBusy(target) {
-		return false
-	}
-	if target.Archived || target.ArchivedAt != nil {
-		if startedCrew(target) { // Archived after it was signalled: nothing else would tell the Captain.
-			e.passUpNews(ctx, threadID)
-		}
+	if err != nil || target.Archived || target.ArchivedAt != nil || !interrupted && e.threadBusy(target) {
 		return false
 	}
 	text, ids := newsText(e.waitingNewsLocked(ctx, target))
@@ -381,12 +392,15 @@ func (e *Engine) CrewNews(ctx context.Context, threadID string, p protocol.CrewN
 	return out, err
 }
 
-// passUpNews gives the news of a thread that can't take it to its Captain.
-// What was for the Captain itself is done with.
-func (e *Engine) passUpNews(ctx context.Context, threadID string) {
+// passUpNews gives the news of a thread that can't take it to its Captain, but
+// for what is in keep. What was for the Captain itself is done with.
+func (e *Engine) passUpNews(ctx context.Context, threadID string, keep map[string]bool) {
 	rows, err := e.store.UnreadCrewReports(ctx, threadID)
 	_, notElsewhere := e.store.CrewCaptain(ctx, threadID)
 	for _, r := range rows {
+		if keep[r.ID] {
+			continue
+		}
 		var p CrewReportPayload
 		_ = json.Unmarshal(r.Payload, &p)
 		switch {
@@ -426,7 +440,7 @@ func (e *Engine) passUpNewsOfEnded(threadID string) {
 	if err != nil || e.closed.Load() || !startedCrew(th) || th.ActiveRunID != "" {
 		return
 	}
-	e.passUpNews(ctx, threadID)
+	e.passUpNews(ctx, threadID, nil)
 }
 
 // hearsOfCrew tells threads with crew from those with subagents.
