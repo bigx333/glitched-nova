@@ -230,7 +230,16 @@ func renderChatTimeline(st *state.AppState, s *Shell, threadID string) {
 			Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.Width(mygostyle.Fill)).
 			Children(func() {
 				ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(ScreenMargin)).Children(func() {
-					renderChatEmpty(st, s, threadID)
+					ui.Show(func() bool {
+						_ = st.Track(state.DomainThreads, state.DomainData)
+						_ = st.TrackThreadMessages(threadID)
+						return s.loadingChat(st, threadID)
+					}, func() {
+						ui.Column().Key("mobile-chat-loading").Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Gap(12), mygostyle.Padding(48, 0)).Children(func() {
+							theme.Spinner(IconTab, theme.Current().TextMuted)
+							Label(Body, "Loading messages…", mygostyle.Color{})
+						})
+					}, func() { renderChatEmpty(st, s, threadID) })
 				})
 			})
 	})

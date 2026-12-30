@@ -22,7 +22,7 @@ func TestQuietReportsDoNotSplitStreamingReply(t *testing.T) {
 		return text != ""
 	}, "reply did not start")
 
-	params := buildCrewBatchNotificationParams(th.ID, true, []CrewCompletionSummary{{CrewThreadID: "t-ok", Title: "Docs", Status: "completed", Summary: "done"}})
+	params := buildCrewBatchNotificationParams(th, true, []CrewCompletionSummary{{CrewThreadID: "t-ok", Title: "Docs", Status: "completed", Summary: "done"}})
 	params.SkipWake = true
 	if _, err := eng.DeliverAgentNotification(ctx, params); err != nil {
 		t.Fatalf("DeliverAgentNotification: %v", err)

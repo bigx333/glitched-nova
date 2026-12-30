@@ -111,6 +111,7 @@ func TestCaptainOnAVMRunsCrewElsewhere(t *testing.T) {
 	if err != nil || link.HostID == painter.HostID || link.HostID == f.kirk.HostID || link.CaptainID != f.kirk.ID || link.ParentThreadID != painter.ID {
 		t.Errorf("crew of crew = %+v, %v", link, err)
 	}
+	eventually(t, 20*time.Second, func() bool { return told(t, f.app, painter.ID, "Crew completed: Mate") == 1 }, "the painter wasn't told of the crew it started on another VM")
 	p := crewParams("Reviewer")
 	p.ShareWith, p.WorktreeMode = painter.ID, "checkout"
 	if reviewer := f.start(t, p); reviewer.HostID != painter.HostID || reviewer.WorktreePath != painter.WorktreePath {
@@ -126,6 +127,11 @@ func TestCaptainOnAVMRunsCrewElsewhere(t *testing.T) {
 	if _, err := f.agent.ThreadGet(ctx, painter.ID); err == nil {
 		t.Error("the Captain still reaches a thread that left its crew")
 	}
+	// The painter isn't there for its crew any more.
+	if _, err := f.agent.MessageSend(ctx, protocol.MessageSendParams{ThreadID: mate.Thread.ID, Text: "Finish it"}); err != nil {
+		t.Fatal(err)
+	}
+	f.waitKirkTold(t, "Crew completed: Mate")
 }
 
 func TestCrewStayOffTheirCaptainsVM(t *testing.T) {
@@ -166,7 +172,6 @@ func TestCrewStayOffTheirCaptainsVM(t *testing.T) {
 		wantRefusal(t, what, err, protocol.ErrCodeForbidden, "Captain's own VM")
 	}
 	wantRefusal(t, "sharing with the Captain", start(func(p *protocol.CrewStartParams) { p.ShareWith = f.kirk.ID }), protocol.ErrCodeInvalidRequest, "not the Captain")
-	wantRefusal(t, "the hub's machine", start(func(p *protocol.CrewStartParams) { p.HostID = "local" }), protocol.ErrCodeUnsupported, "only on VMs")
 	if crew, err := f.app.CaptainCrewList(ctx, f.kirk.ID); err != nil || len(crew.Threads) != 1 || crew.Threads[0].ID != painter.ID {
 		t.Errorf("crew after the refusals = %+v, %v", crew, err)
 	}
@@ -1045,6 +1050,11 @@ func TestMachinesThatWereOnlyLookedUp(t *testing.T) {
 	_, err = f.app.ThreadCreate(ctx, crew)
 	wantRefusal(t, "crew on a machine that was looked up", err, protocol.ErrCodeInvalidRequest, "pass host_id")
 	crew.HostID = painter.HostID
+	_, err = f.app.ThreadCreate(ctx, crew)
+	wantRefusal(t, "crew beside those of another Captain", err, protocol.ErrCodeForbidden, "another Captain")
+	if _, err := f.app.CaptainCrewMove(ctx, protocol.CaptainCrewMoveParams{ThreadID: painter.ID, FromCaptainID: f.kirk.ID, ToCaptainID: f.captain.ID}); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := f.app.ThreadCreate(ctx, crew); err != nil {
 		t.Errorf("on a machine that was named: %v", err)
 	}

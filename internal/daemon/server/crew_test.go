@@ -240,11 +240,11 @@ func TestCrewPlacementRules(t *testing.T) {
 		code   protocol.ErrorCode
 		says   []string
 	}{
-		"both places":           {func(p *protocol.CrewStartParams) { p.ShareWith, p.HostID = crew.ID, crew.HostID }, protocol.ErrCodeInvalidRequest, []string{"not both"}},
-		"share with Captain":    {func(p *protocol.CrewStartParams) { p.ShareWith = f.captain.ID }, protocol.ErrCodeInvalidRequest, []string{"not the Captain"}},
-		"share with a stranger": {func(p *protocol.CrewStartParams) { p.ShareWith = other.ID }, protocol.ErrCodeInvalidRequest, []string{"isn't crew of this Captain"}},
-		"a VM of the user":      {func(p *protocol.CrewStartParams) { p.HostID = users }, protocol.ErrCodeForbidden, []string{"isn't a crew VM", "share_with"}},
-		"a Captain's VM":        {func(p *protocol.CrewStartParams) { p.HostID = captains }, protocol.ErrCodeForbidden, []string{"Kirk"}},
+		"both places":                      {func(p *protocol.CrewStartParams) { p.ShareWith, p.HostID = crew.ID, crew.HostID }, protocol.ErrCodeInvalidRequest, []string{"not both"}},
+		"share with Captain":               {func(p *protocol.CrewStartParams) { p.ShareWith = f.captain.ID }, protocol.ErrCodeInvalidRequest, []string{"not the Captain"}},
+		"share with a stranger":            {func(p *protocol.CrewStartParams) { p.ShareWith = other.ID }, protocol.ErrCodeInvalidRequest, []string{"isn't crew of this Captain"}},
+		"the checkout on a VM of the user": {func(p *protocol.CrewStartParams) { p.HostID, p.WorktreeMode = users, "checkout" }, protocol.ErrCodeInvalidRequest, []string{"worktree of their own"}},
+		"a Captain's VM":                   {func(p *protocol.CrewStartParams) { p.HostID = captains }, protocol.ErrCodeForbidden, []string{"Kirk"}},
 		"the hub's checkout": {func(p *protocol.CrewStartParams) { p.HostID, p.WorktreeMode = "local", "checkout" }, protocol.ErrCodeInvalidRequest,
 			[]string{"worktree of their own", hostname(t)}},
 		"more rights": {func(p *protocol.CrewStartParams) { p.PermissionMode = protocol.PermissionFullAccess }, protocol.ErrCodeForbidden, nil},
@@ -257,6 +257,10 @@ func TestCrewPlacementRules(t *testing.T) {
 		_, err := agent.CaptainCrewStart(ctx, p)
 		wantRefusal(t, what, err, c.code, c.says...)
 	}
+	p := crewParams("Refused")
+	p.HostID = crew.HostID
+	_, err = f.agent(t, other.ID).CaptainCrewStart(ctx, p)
+	wantRefusal(t, "a VM with crew of another Captain", err, protocol.ErrCodeForbidden, "another Captain", "share_with")
 	_, err = f.agent(t, startedThread(t, f).ID).CaptainCrewStart(ctx, crewParams("Refused"))
 	wantRefusal(t, "a thread without a Captain", err, protocol.ErrCodeForbidden)
 	_, err = f.app.CaptainCreate(ctx, protocol.CaptainCreateParams{HostID: crew.HostID, ProjectID: crew.ProjectID, Title: "Intruder", WorktreeMode: "checkout", ProviderID: "mock", ModelID: "mock-sonnet"})
@@ -318,13 +322,25 @@ func TestCrewShareAVM(t *testing.T) {
 		t.Fatal(err)
 	}
 	eventually(t, 10*time.Second, func() bool { return f.places(t, f.captain.ID)["Mate"] != "" }, "the hub never learned of crew that crew started")
-	f.waitTold(t, "Mate")
+	eventually(t, 10*time.Second, func() bool { return told(t, f.app, painter.ID, "Crew completed: Mate") == 1 }, "the painter wasn't told of the crew it started")
+	if n := told(t, f.app, f.captain.ID, "Crew completed: Mate"); n != 0 {
+		t.Errorf("the Captain was told %d times of crew that its crew started", n)
+	}
 	if th, err := f.app.ThreadGet(t.Context(), res.Thread.ID); err != nil || th.CaptainID != f.captain.ID || th.ParentThreadID != painter.ID {
 		t.Errorf("crew of crew = %+v, %v", th, err)
 	}
 	if n := f.adapter.nextSeq; n != 1 {
 		t.Errorf("%d VMs were made, want 1", n)
 	}
+
+	// Once the painter is archived, the Captain hears of its crew.
+	if _, err := f.app.ThreadArchive(t.Context(), protocol.ThreadToggleParams{ID: painter.ID, Value: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.app.MessageSend(t.Context(), protocol.MessageSendParams{ThreadID: res.Thread.ID, Text: "Finish it"}); err != nil {
+		t.Fatal(err)
+	}
+	f.waitTold(t, "A crew thread finished its run", "Mate")
 }
 
 // Without a sandbox account on the hub, crew run on the Captain's machine. For a

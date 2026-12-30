@@ -291,7 +291,7 @@ func (s *Server) registerDefaultTools() {
 
 	s.registerTool(
 		"crew_spawn",
-		"Start a crew thread. By default it gets a new VM of its own, cloned from the project's Git remote, so push the branch it needs first. Without a sandbox account on the hub it runs on your machine, in its own worktree. Crew never run on the Captain's own VM. The reply says where the thread runs (`place`). A thread on another machine may still be `starting`: the reply has its final ID, you are told if the start fails, and its reports arrive as usual. `thread.link` (`nova://thread/<thread_id>`) is for clickable Markdown references.",
+		"Start a crew thread. By default it gets a new VM of its own, cloned from the project's Git remote, so push the branch it needs first. Without a sandbox account on the hub it runs on your machine, in its own worktree. Crew never run on the Captain's own VM. The reply says where the thread runs (`place`). A thread on another machine may still be `starting`: the reply has its final ID, you are told if the start fails, and its reports arrive as usual. Its results come to the thread that starts it; the Captain gets them if that thread is gone or stopped, and always for `kind` `thread` or `side_thread`. `thread.link` (`nova://thread/<thread_id>`) is for clickable Markdown references.",
 		objSchema(map[string]any{
 			"title":           strSchema("Title for the spawned crew/child thread."),
 			"prompt":          strSchema("Optional initial prompt to immediately send to the spawned thread via message.send."),
@@ -301,7 +301,7 @@ func (s *Server) registerDefaultTools() {
 			"projectId":       strSchema("Alias for project_id."),
 			"share_with":      strSchema("ID of a crew thread of the same Captain, to run on its machine instead of a new VM. With worktree 'checkout' the new thread works in that thread's folder, for example to review uncommitted files. Crew may name themselves."),
 			"shareWith":       strSchema("Alias for share_with."),
-			"host_id":         strSchema("ID or unique name of a machine connected to the hub ('local' is the hub's own), or 'cloud:boat' / 'cloud:docker' for a new VM of that provider. Not together with share_with."),
+			"host_id":         strSchema("ID or unique name of a machine connected to the hub, from host_list ('local' is the hub's own). A machine that wasn't made for crew needs the project there already, unless worktree is 'scratch'. Or 'cloud:boat' / 'cloud:docker' for a new VM of that provider. Not together with share_with."),
 			"hostId":          strSchema("Alias for host_id."),
 			"provider_id":     strSchema("Optional provider ID override (e.g. 'claude', 'codex')."),
 			"providerId":      strSchema("Alias for provider_id."),
@@ -1246,31 +1246,6 @@ func (s *Server) crewChildren(ctx context.Context, current *protocol.Thread) (he
 	return here, elsewhere, nil
 }
 
-// crewMachine finds a machine by the ID or the name that the crew list gives
-// it. A Captain on a VM knows the machines of its crew only from there.
-func (s *Server) crewMachine(ctx context.Context, current *protocol.Thread, ref string) string {
-	captainID := s.currentCaptainID(current)
-	if captainID == "" {
-		return ""
-	}
-	crew, err := s.client.CaptainCrewList(ctx, captainID)
-	if err != nil || crew == nil {
-		return ""
-	}
-	found := ""
-	for _, th := range crew.Threads {
-		p := th.CrewPlace
-		if p == nil || p.HostID == "" || p.New || (p.HostID != ref && !strings.EqualFold(p.Machine, ref)) {
-			continue
-		}
-		if found != "" && found != p.HostID {
-			return "" // Two machines have that name.
-		}
-		found = p.HostID
-	}
-	return found
-}
-
 func (s *Server) collectOwnedCrew(ctx context.Context) (*protocol.Thread, string, []protocol.Thread, error) {
 	threadID, err := s.requireThreadID()
 	if err != nil {
@@ -1408,6 +1383,12 @@ type crewSpawnResponse struct {
 }
 
 func (s *Server) handleCrewSpawn(ctx context.Context, raw json.RawMessage) (any, error) {
+	return s.spawnCrew(ctx, raw, false)
+}
+
+// spawnCrew starts a thread. With needOnline it refuses a machine that is
+// away. Otherwise the hub tries to connect to it when it is for crew.
+func (s *Server) spawnCrew(ctx context.Context, raw json.RawMessage, needOnline bool) (any, error) {
 	args, err := decodeToolArgs[struct {
 		Title          string `json:"title"`
 		Prompt         string `json:"prompt"`
@@ -1482,12 +1463,18 @@ func (s *Server) handleCrewSpawn(ctx context.Context, raw json.RawMessage) (any,
 	}
 
 	requestedHost := firstNonEmptyStr(args.HostIDSnake, args.HostID)
+	captainID := s.currentCaptainID(current)
 	if _, isNew := protocol.ParseCloudProviderHostID(requestedHost); requestedHost != "" && !isNew {
-		if resolvedHost, err := s.resolveTargetHost(ctx, requestedHost); err == nil {
-			requestedHost = resolvedHost.ID
-		} else if requestedHost = s.crewMachine(ctx, current, requestedHost); requestedHost == "" {
+		machine, err := s.findHost(ctx, requestedHost, captainID != "")
+		if err != nil {
 			return nil, err
 		}
+		if needOnline || captainID == "" {
+			if err := checkReachable(*machine); err != nil {
+				return nil, err
+			}
+		}
+		requestedHost = machine.ID
 	}
 	prompt := firstNonEmptyStr(args.Prompt, args.InitialPrompt)
 	providerID := firstNonEmptyStr(args.ProviderSnake, args.ProviderID, current.ProviderID)
@@ -1496,7 +1483,6 @@ func (s *Server) handleCrewSpawn(ctx context.Context, raw json.RawMessage) (any,
 		modelID = current.ModelID
 	}
 
-	captainID := s.currentCaptainID(current)
 	if captainID != "" {
 		s.flushCaptainDrive(ctx, current)
 		res, err := s.client.CaptainCrewStart(ctx, protocol.CrewStartParams{

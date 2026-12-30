@@ -78,6 +78,8 @@ type Shell struct {
 
 	// Composer & thread chat state.
 	DraftText               string
+	DraftChat               string            // whose draft it is, see syncDraft
+	Drafts                  map[string]string // the text of the other chats' drafts
 	ComposerEl              ui.Element
 	draftFiles              *ui.Signal[[]DraftFile] // read through files
 	draftFileKey            int
@@ -627,6 +629,7 @@ func (s *Shell) syncSignalsFromFields(st *state.AppState) {
 	}
 	s.ensureSignals(st)
 	syncSig(s.activeTabSig, s.ActiveTab)
+	s.syncDraft(st)
 	syncSig(s.draftTextSig, s.DraftText)
 	syncSig(s.searchQuerySig, s.SearchQuery)
 	syncSig(s.hubURLSig, s.HubURL)
@@ -725,8 +728,8 @@ func (s *Shell) bindSignalSync(st *state.AppState) {
 				s.HydrateCachedProviders(st)
 			}
 		}
-		s.dropOtherHubsFiles(st)
 		s.syncSignalsFromFields(st)
+		s.uploadNext(st) // What waited for this hub to be back.
 	})
 
 	ui.Watch(s.activeTabSig.Get, func(v, _ int) {
@@ -1121,7 +1124,6 @@ func renderTopLevelShell(st *state.AppState, s *Shell) {
 			}).OnClick(func() {
 				mygo.Haptics.Selection()
 				s.LastThreadID = ""
-				s.clearDraft()
 				s.touch()
 			})
 		}, func() {
@@ -2169,7 +2171,6 @@ func (s *Shell) openThread(st *state.AppState, threadID string) {
 func (s *Shell) startNewThread(st *state.AppState) {
 	s.ActiveThreadID = ""
 	s.ComposingNew = true
-	s.clearDraft()
 	s.DraftSpeed = protocol.ModelSpeedStandard
 	if s.DraftProviderID == "" && st != nil && st.Preferences.DefaultProviderID != "" {
 		s.DraftProviderID = st.Preferences.DefaultProviderID

@@ -1583,7 +1583,9 @@ type IssueListResult struct {
 }
 
 type IssueCreateParams struct {
-	FromHostID string `json:"-"` // set by the hub for an issue made on a sandbox
+	// Set by the hub for an issue made on a sandbox.
+	ID         string `json:"-"`
+	FromHostID string `json:"-"`
 
 	ProjectID   string        `json:"projectId,omitempty"`
 	CaptainID   string        `json:"captainId,omitempty"`
@@ -1979,6 +1981,9 @@ type SubscribeFSParams struct {
 type HostListParams struct {
 	Kind            HostKind `json:"kind,omitempty"`
 	IncludeDisabled bool     `json:"includeDisabled,omitempty"`
+	// ForCrew asks an agent's hub for the machines that its Captain can start crew
+	// on. The list is empty for an agent without a Captain.
+	ForCrew bool `json:"forCrew,omitempty"`
 }
 
 type HostListResult struct {

@@ -1300,6 +1300,9 @@ func (a *BoatAdapter) toInstance(sb boatSandbox) protocol.SandboxInstance {
 	if sb.Visibility != "" {
 		meta["visibility"] = sb.Visibility
 	}
+	if sb.Access != "" {
+		meta["access"] = sb.Access
+	}
 	if sb.Team != nil && sb.Team.ID != "" {
 		meta["teamId"] = sb.Team.ID
 	}
@@ -1453,6 +1456,7 @@ type boatSandbox struct {
 	SnapshotCompletedAt string            `json:"snapshotCompletedAt"`
 	SnapshotVerifiedAt  string            `json:"snapshotVerifiedAt"`
 	Visibility          string            `json:"visibility"`
+	Access              string            `json:"access"` // owner | use | view
 	Team                *boatTeam         `json:"team"`
 }
 

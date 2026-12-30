@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"strings"
@@ -193,7 +194,7 @@ func (s *Store) CreateIssue(ctx context.Context, p protocol.IssueCreateParams) (
 	}
 	now := nowUTC()
 	nowNS := timeToInt64(now)
-	id := "iss_" + uuid.NewString()
+	id := cmp.Or(p.ID, "iss_"+uuid.NewString())
 
 	err := s.WithWriteLock(ctx, func(writer *sqlite.DB) error {
 		stateID := p.StateID
@@ -271,7 +272,7 @@ func (s *Store) CreateIssue(ctx context.Context, p protocol.IssueCreateParams) (
 			})
 		}
 
-		_, err = writer.Transaction(ctx, stmts)
+		_, err = writer.Transaction(ctx, append(stmts, issueReceipt(ctx)...))
 		return err
 	})
 	if err != nil {
@@ -474,7 +475,7 @@ func (s *Store) UpdateIssue(ctx context.Context, p protocol.IssueUpdateParams) (
 			}
 		}
 
-		_, err = writer.Transaction(ctx, stmts)
+		_, err = writer.Transaction(ctx, append(stmts, issueReceipt(ctx)...))
 		return err
 	})
 	if err != nil {
@@ -615,7 +616,7 @@ func (s *Store) AddIssueComment(ctx context.Context, p protocol.IssueAddCommentP
 		CreatedAt: now,
 		UpdatedAt: now,
 	}
-	_, err := s.WriteTx(ctx, []sqlite.Statement{
+	_, err := s.WriteTx(ctx, append([]sqlite.Statement{
 		{
 			SQL:  `INSERT INTO issue_comments (id, issue_id, author, body, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
 			Args: []any{c.ID, c.IssueID, c.Author, c.Body, nowNS, nowNS},
@@ -624,7 +625,7 @@ func (s *Store) AddIssueComment(ctx context.Context, p protocol.IssueAddCommentP
 			SQL:  `UPDATE issues SET updated_at = ? WHERE id = ?`,
 			Args: []any{nowNS, c.IssueID},
 		},
-	})
+	}, issueReceipt(ctx)...))
 	if err != nil {
 		return protocol.IssueComment{}, err
 	}

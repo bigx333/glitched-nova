@@ -42,7 +42,7 @@ func TestCaptainsOnVMsAreTakenOverOnce(t *testing.T) {
 	if err := s.SaveCrewLink(ctx, CrewLink{ThreadID: "thr_crew", HostID: "vm", CaptainID: "thr_kirk"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `ALTER TABLE queued_messages DROP COLUMN settings_json`}, {SQL: `ALTER TABLE issues DROP COLUMN remote_captain_id`}, {SQL: `ALTER TABLE issues DROP COLUMN from_host_id`}, {SQL: `DROP TABLE issue_takeovers`}, {SQL: `DROP TABLE waiting_messages`}, {SQL: `DROP TABLE remote_captains`}, {SQL: `ALTER TABLE crew_links DROP COLUMN by_hub`}, {SQL: `DELETE FROM schema_migrations WHERE version >= 22`}}); err != nil {
+	if _, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `ALTER TABLE queued_messages DROP COLUMN settings_json`}, {SQL: `ALTER TABLE issues DROP COLUMN remote_captain_id`}, {SQL: `ALTER TABLE issues DROP COLUMN from_host_id`}, {SQL: `DROP TABLE issue_takeovers`}, {SQL: `DROP TABLE waiting_messages`}, {SQL: `DROP TABLE issue_outbox`}, {SQL: `DROP TABLE remote_captains`}, {SQL: `ALTER TABLE crew_links DROP COLUMN by_hub`}, {SQL: `DELETE FROM schema_migrations WHERE version >= 22`}}); err != nil {
 		t.Fatal(err)
 	}
 	check := func(s *Store) {
