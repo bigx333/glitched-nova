@@ -33,7 +33,7 @@ func TestPhoneFilesOfAReplyOpen(t *testing.T) {
 		page  PageRef
 	}{
 		{"README.md", PageRef{filesPage, fileAt{thread: "th-1", path: "README.md", file: true}.id()}},
-		{"src/a.go", PageRef{diffsPage, "th-1?./src/a.go"}},
+		{"src/a.go", PageRef{diffsPage, "th-1?/srv/repos/capy-swarm/src/a.go"}},
 		{"Diffs", PageRef{diffsPage, "th-1"}},
 		{"notes/2026/plan.md", PageRef{drivePage, "vol-1//notes/2026/plan.md"}},
 	} {
@@ -230,13 +230,9 @@ func TestPhoneCardOfAThreadNotYetKnown(t *testing.T) {
 	advanceFrames(tt, time.Second)
 	wantTexts(t, tt, "a.md", "/srv/work/docs/")
 	press(t, tt, "Open diff for /srv/work/docs/a.md")
-	wantTexts(t, tt, "/srv/work/docs/a.md isn’t among this thread’s changes.")
-	if sh.ActiveThreadID != "th-late" {
-		t.Fatalf("the tap led to %+v", sh.currentPlace(st))
-	}
+	wantTexts(t, tt, "This file isn’t among this thread’s changes.")
+	back(tt)
 
-	st.Toasts = nil
-	st.Touch(state.DomainToasts)
 	// Without a folder of its own, it works in the project's.
 	st.Projects = append(st.Projects, protocol.Project{ID: "proj-late", Name: "Late project", RootPath: "/srv/work"})
 	st.UpsertThread(protocol.Thread{ID: "th-late", Title: "Late", ProjectID: "proj-late"})
@@ -284,7 +280,7 @@ func TestPhoneDiffFromTheChatIsTheRightOne(t *testing.T) {
 func TestPhoneDiffOfAFileBelowTheTop(t *testing.T) {
 	hub, st, _, tt := chatWithADiff(t)
 	patch := func(line string) string { return "@@ -1,1 +1,2 @@\n old\n+" + line + "\n" }
-	hub.in, hub.files = "work", []protocol.DiffFile{{Path: "a.go", Additions: 7, Patch: patch("top")}, {Path: "work/a.go", Additions: 5, Patch: patch("work")}}
+	hub.top, hub.in, hub.files = "/srv", "work", []protocol.DiffFile{{Path: "a.go", Additions: 7, Patch: patch("top")}, {Path: "work/a.go", Additions: 5, Patch: patch("work")}}
 	st.ActiveTurnItems["th-1"] = []protocol.TurnItem{{ID: "e1", ThreadID: "th-1", RunID: "r1", Kind: protocol.TurnItemFileEdit, Phase: protocol.TurnPhaseDone, TouchedPaths: []string{"/srv/work/a.go", "/srv/a.go"}, CreatedAt: time.Unix(1, 0)}}
 	st.TouchThreadMessages("th-1")
 	advanceFrames(tt, 300*time.Millisecond)

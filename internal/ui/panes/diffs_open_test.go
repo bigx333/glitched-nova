@@ -48,10 +48,13 @@ func TestDiffFromTheChatOpensItsFile(t *testing.T) {
 		t.Fatalf("Diffs tabs: %+v", got)
 	}
 	tab := tabs()[0]
-	tt := ui.NewTester(func() {
-		theme.ApplySystemTheme(theme.Overrides{})
-		mgr.RenderPane(st, tid, tab, "side", true)
-	}, 1200, 760)
+	mount := func() *ui.Tester {
+		return ui.NewTester(func() {
+			theme.ApplySystemTheme(theme.Overrides{})
+			mgr.RenderPane(st, tid, tab, "side", true)
+		}, 1200, 760)
+	}
+	tt := mount()
 	shows := func(desc, text, not string) {
 		t.Helper()
 		waitUntil(t, tt, desc, func() bool { return tt.HasText(text) })
@@ -102,9 +105,17 @@ func TestDiffFromTheChatOpensItsFile(t *testing.T) {
 
 	// The thread's folder is one of the repository.
 	bk.mu.Lock()
-	bk.diffFolder, bk.diffFiles = "web", []protocol.DiffFile{file("b.go"), b}
+	bk.diffTop, bk.diffFolder, bk.diffFiles = "/srv", "web", []protocol.DiffFile{file("b.go"), b}
 	bk.mu.Unlock()
 	panes.OpenDiffFromChat(st, tid, "/srv/work/b.go")
 	st.Notify()
 	shows("a file below the top", "web/b.go", gone)
+
+	// The pane mounted anew keeps the user's choice.
+	click("b.go")
+	tt = mount()
+	shows("mounted anew", "b.go", gone)
+	if tt.HasText("web/b.go") {
+		t.Fatalf("the chat's file is back; texts=%q", tt.Texts())
+	}
 }

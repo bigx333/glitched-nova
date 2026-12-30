@@ -39,7 +39,7 @@ type diffReviewMockBackend struct {
 	prResult  protocol.PullRequest
 	diffFiles []protocol.DiffFile
 
-	diffFolder string
+	diffTop, diffFolder string
 }
 
 func (b *diffReviewMockBackend) SendMessage(_ context.Context, params protocol.MessageSendParams) (protocol.MessageSendResult, error) {
@@ -127,11 +127,11 @@ func (b *diffReviewMockBackend) Call(_ context.Context, method string, params an
 		b.mu.Lock()
 		p, _ := params.(protocol.GitDiffParams)
 		b.diffCalls = append(b.diffCalls, p)
-		files, folder := append([]protocol.DiffFile(nil), b.diffFiles...), b.diffFolder
+		files, top, folder := append([]protocol.DiffFile(nil), b.diffFiles...), b.diffTop, b.diffFolder
 		b.mu.Unlock()
 		if res, ok := result.(*protocol.GitDiffResult); ok {
 			res.Scope = p.Scope
-			res.Files, res.Folder = files, folder
+			res.Files, res.Top, res.Folder = files, top, folder
 		}
 		return nil
 

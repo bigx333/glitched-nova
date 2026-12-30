@@ -1,6 +1,7 @@
 package panes
 
 import (
+	"strings"
 	"testing"
 
 	"glitched-nova/internal/protocol"
@@ -9,37 +10,58 @@ import (
 
 // An agent names a file by its whole path or from its folder, the hub from the
 // top of the repository. What is outside it isn't taken for a file in it.
-func TestChangedPathOfWhatAnAgentNames(t *testing.T) {
-	for _, tc := range []struct{ folder, in, name, want string }{
-		{"/r", "", "web/a.go", "web/a.go"},
-		{"/r", "", "./web//a.go", "web/a.go"},
-		{"/r", "", "/r/web/a.go", "web/a.go"},
-		{"/r/", "", "/r/x/../a.go", "a.go"},
-		{"/r", "", "/tools/a.go", "../tools/a.go"},
-		{"/r", "", "/r2/a.go", "../r2/a.go"},
-		{"/r", "", "../tools/a.go", "../tools/a.go"},
+func TestChangedFileThatAnAgentNames(t *testing.T) {
+	for _, tc := range []struct{ folder, top, in, name, want string }{
+		{"/r", "/r", "", "web/a.go", "web/a.go"},
+		{"/r", "/r", "", "./web//a.go", "web/a.go"},
+		{"/r/", "/r", "", "/r/web/a.go", "web/a.go"},
+		{"/r", "/r", "", "/tools/a.go", ""},
+		{"/r", "/r", "", "/r2/a.go", ""},
+		{"/r", "/r", "", "../tools/a.go", ""},
 		// in a folder of the repository
-		{"/r/web", "web", "a.go", "web/a.go"},
-		{"/r/web", "web", "/r/web/a.go", "web/a.go"},
-		{"/r/web", "web", "/r/a.go", "a.go"},
-		{"/r/web", "web", "/r/tools/a.go", "tools/a.go"},
-		{"/r/web", "web", "/tools/a.go", "../tools/a.go"},
-		{"/r/a/b", "a/b", "../../c.go", "c.go"},
-		// under another name of the folder, which the hub doesn't have to know
-		{"/link/web", "web", "/link/web/a.go", "web/a.go"},
-		{"", "", "a.go", "a.go"},
-		{"", "", "/r/a.go", ""},
+		{"/r/web", "/r", "web", "a.go", "web/a.go"},
+		{"/r/web", "/r", "web", "/r/web/a.go", "web/a.go"},
+		{"/r/web", "/r", "web", "/r/a.go", "a.go"},
+		{"/r/web", "/r", "web", "/r/tools/a.go", "tools/a.go"},
+		{"/r/web", "/r", "web", "/tools/a.go", ""},
+		// by a link
+		{"/r/jump", "/r", "web/app", "/r/jump/a.go", "web/app/a.go"},
+		{"/r/jump", "/r", "web/app", "/r/web/app/a.go", "web/app/a.go"},
+		{"/r/jump", "/r", "web/app", "../a.go", ""},
+		{"/link", "/r", "", "/link/web/a.go", "web/a.go"},
+		{"/link", "/r", "", "/r/web/a.go", "web/a.go"},
+		// an older hub
+		{"/r", "", "", "/r/web/a.go", "web/a.go"},
+		{"/r", "", "", "/tools/a.go", ""},
+		// a thread that the app doesn't have yet
+		{"", "/r", "", "/r/a.go", "a.go"},
+		{"", "", "", "/r/a.go", ""},
 	} {
 		st := state.NewAppState(nil)
 		st.UpsertThread(protocol.Thread{ID: "th", WorktreePath: tc.folder})
 		ch := NewChanges()
-		ch.folder = tc.in
-		name, ok := ChangedPath(st, "th", tc.name)
-		if ok != (tc.want != "") || ok && ch.Path(name) != tc.want {
-			t.Errorf("%s in %s is %q, %v, not %q", tc.name, tc.folder, ch.Path(name), ok, tc.want)
+		ch.top, ch.folder = tc.top, tc.in
+		for _, p := range []string{"a.go", "web/a.go", "web/web/app/a.go", "web/app/a.go", "tools/a.go"} {
+			ch.Files = append(ch.Files, protocol.DiffFile{Path: p})
+		}
+		f, ok := ch.File(st, "th", WholePath(st, "th", tc.name))
+		if ok != (tc.want != "") || ok && f.Path != tc.want || !ok && !strings.HasPrefix(f.Path, "/") {
+			t.Errorf("%s in %s is %q, %v, not %q", tc.name, tc.folder, f.Path, ok, tc.want)
 		}
 	}
-	if got := (&Changes{folder: "web"}).Path("a.go"); got != "a.go" {
-		t.Errorf("the hub's a.go became %q", got)
+}
+
+// A renamed file is found by its old path too, unless there is a new file.
+func TestChangedFileByItsOldPath(t *testing.T) {
+	st, ch := state.NewAppState(nil), NewChanges()
+	st.UpsertThread(protocol.Thread{ID: "th", WorktreePath: "/r"})
+	ch.Files = []protocol.DiffFile{
+		{Path: "copy.go", OldPath: "a.go", Status: "copied"}, {Path: "b.go", OldPath: "a.go", Status: "renamed"},
+		{Path: "d.go", OldPath: "c.go", Status: "renamed"}, {Path: "c.go", Status: "added"},
+	}
+	for name, want := range map[string]string{"/r/a.go": "b.go", "a.go": "b.go", "/r/c.go": "c.go"} {
+		if f, ok := ch.File(st, "th", name); !ok || f.Path != want {
+			t.Errorf("%s is %q, %v, not %q", name, f.Path, ok, want)
+		}
 	}
 }

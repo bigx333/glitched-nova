@@ -115,9 +115,7 @@ func OpenFileFromChat(st *state.AppState, threadID, path string, line int) {
 
 // OpenDiffFromChat opens the Diffs pane at the file that an agent calls name.
 func OpenDiffFromChat(st *state.AppState, threadID, name string) {
-	if file, ok := FindChanged(st, threadID, name); ok {
-		st.OpenDiffs(threadID, file)
-	}
+	st.OpenDiffs(threadID, WholePath(st, threadID, name))
 }
 
 const imageTooLarge = "The file is too large to show here."

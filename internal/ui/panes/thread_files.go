@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"io"
 	"path"
-	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/egoist/mygo/style"
@@ -25,37 +25,23 @@ func ThreadFolder(st *state.AppState, threadID string) (hostID, root string) {
 	return resolveThreadHostID(st, threadID), workspaceRootForThread(st, threadID)
 }
 
-// ChangedPath turns the name that an agent gives a file, a whole path or one
-// from its folder, into its path from there, which begins with "./" or "../".
-// Changes.Path makes it the hub's, once the hub has said where the folder is in
-// the repository. It returns false if the app doesn't know the folder.
-func ChangedPath(st *state.AppState, threadID, name string) (string, bool) {
-	if path.IsAbs(name) {
-		_, root := ThreadFolder(st, threadID)
-		rel, err := filepath.Rel(root, name)
-		if err != nil {
-			return "", false
-		}
-		name = filepath.ToSlash(rel)
+// WholePath returns the whole path of a file that an agent names, which it may
+// name from its folder.
+func WholePath(st *state.AppState, threadID, name string) string {
+	_, root := ThreadFolder(st, threadID)
+	if name == "" || path.IsAbs(name) || root == "" {
+		return name
 	}
-	name = path.Clean(name)
-	if name == ".." || strings.HasPrefix(name, "../") {
-		return name, true
-	}
-	return "./" + name, true
+	return strings.TrimSuffix(root, "/") + "/" + name
 }
 
-// FindChanged is ChangedPath for what the user chose in the chat, "" for all
-// changes. It tells the user if there is nothing to show.
-func FindChanged(st *state.AppState, threadID, name string) (string, bool) {
-	if name == "" {
-		return "", true
+// Below returns the path of a file from the folder that it is in, as both are
+// spelled. A ".." may lead elsewhere than it seems, so it is in none.
+func Below(folder, file string) (string, bool) {
+	if folder == "" || slices.Contains(strings.Split(file, "/"), "..") {
+		return "", false
 	}
-	file, ok := ChangedPath(st, threadID, name)
-	if !ok {
-		st.PushToast(state.ToastInfo, "No changes to show", name+" isn’t among this thread’s changes.")
-	}
-	return file, ok
+	return strings.CutPrefix(path.Clean(file), strings.TrimSuffix(path.Clean(folder), "/")+"/")
 }
 
 // ListFolder returns a function that reads what is in the folder dir of a

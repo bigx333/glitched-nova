@@ -295,14 +295,7 @@ func (s *AppState) TakePendingFileLine(threadID, tabID string) int {
 	return line
 }
 
-// DiffRequest asks a Diffs pane to show a file. Each has its own number, as the
-// same file may be asked for again.
-type DiffRequest struct {
-	File string
-	n    int
-}
-
-// OpenDiffs opens the Diffs pane of a thread at file, as Changes.Path takes it,
+// OpenDiffs opens the Diffs pane of a thread at file, as Changes.File takes it,
 // or where it is if file is "".
 func (s *AppState) OpenDiffs(threadID, file string) {
 	tabID := s.OpenPaneTab(threadID, "", PaneTab{Kind: PaneDiffs, Title: "Diffs", Closable: true})
@@ -310,22 +303,22 @@ func (s *AppState) OpenDiffs(threadID, file string) {
 		return
 	}
 	if s.pendingDiffFiles == nil {
-		s.pendingDiffFiles = make(map[string]DiffRequest)
+		s.pendingDiffFiles = make(map[string]string)
 	}
-	s.diffRequests++
-	s.pendingDiffFiles[threadID+":"+tabID] = DiffRequest{file, s.diffRequests}
+	s.pendingDiffFiles[threadID+":"+tabID] = file
 	s.Touch(DomainTiles)
 }
 
-// PendingDiffFile returns what a Diffs pane is asked to show, until
+// PendingDiffFile returns the file that a Diffs pane is asked to show, until
 // DropPendingDiffFile.
-func (s *AppState) PendingDiffFile(threadID, tabID string) DiffRequest {
+func (s *AppState) PendingDiffFile(threadID, tabID string) string {
 	_ = s.Track(DomainTiles)
 	return s.pendingDiffFiles[threadID+":"+tabID]
 }
 
 func (s *AppState) DropPendingDiffFile(threadID, tabID string) {
 	delete(s.pendingDiffFiles, threadID+":"+tabID)
+	s.Touch(DomainTiles) // so that the same file can be asked for again
 }
 
 func findVisualPreviewTab(n *TileNode, byTab map[string]string, visualID string) (*TileNode, *PaneTab) {
