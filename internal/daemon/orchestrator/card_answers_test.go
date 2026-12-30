@@ -803,6 +803,88 @@ func TestCardAnswer_StopBeforeSteer(t *testing.T) {
 	}
 }
 
+// A stop also holds after the daemon has gone down, for an answer that the
+// provider hasn't confirmed. The daemon goes down here before the steer with it
+// is sent, or before the end of the run that began with it is stored.
+func TestCardAnswer_StopOutlivesTheDaemon(t *testing.T) {
+	for _, via := range []string{"steer", "run"} {
+		for _, confirmed := range []string{"never", "before the stop", "after the stop"} {
+			t.Run(via+" confirmed "+confirmed, func(t *testing.T) {
+				ctx := context.Background()
+				r := newCardRig(t, true)
+				r.start()
+				r.waitIdle()
+				card := r.card(protocol.RequestKindClarify, false)
+				id := "steer_late"
+				if via == "run" {
+					run, err := r.st.CreateRun(ctx, protocol.Run{ThreadID: r.th.ID, Ordinal: 2, ProviderID: provider.MockDriverID, ModelID: "mock-fast", Status: protocol.RunStatusRunning, StartedAt: time.Now()})
+					if err != nil {
+						t.Fatal(err)
+					}
+					id = run.ID
+				}
+				if _, err := r.st.WriteTx(ctx, []sqlite.Statement{
+					store.AnswerProjection(card.ID, protocol.RequestStatusResolved, `{"decision":"confirm","answers":{"q-1":["approve"]}}`, time.Now(), store.AnswerOwed),
+					store.AnswerSentProjection(card.ID, id),
+				}); err != nil {
+					t.Fatal(err)
+				}
+				confirm := func(when string) {
+					if when == confirmed {
+						r.eng.settleAnswer(ctx, id, store.AnswerDelivered)
+					}
+				}
+				confirm("before the stop")
+				if err := r.eng.StopThread(ctx, "", protocol.ThreadStopParams{ThreadID: r.th.ID}); err != nil {
+					t.Fatal(err)
+				}
+				confirm("after the stop")
+
+				if err := r.eng.Shutdown(ctx); err != nil {
+					t.Fatal(err)
+				}
+				r.mock = provider.NewMockAdapter()
+				r.eng = newCardEngine(t, r.st, r.mock)
+				if _, err := r.eng.RecoverOnBoot(ctx); err != nil {
+					t.Fatal(err)
+				}
+				if owed, err := r.st.ThreadsOwedAnswers(ctx); err != nil || len(owed) != 0 {
+					t.Fatalf("the restart sends answers to %q, %v", owed, err)
+				}
+				r.eng.StartEffectWorkers(ctx)
+				if _, err := r.eng.SendMessage(ctx, "", protocol.MessageSendParams{ThreadID: r.th.ID, Text: "go on"}); err != nil {
+					t.Fatal(err)
+				}
+				want := "go on"
+				if confirmed == "never" {
+					want = cardAnswer + "\n\n---\n\ngo on"
+				}
+				if turns := r.waitTurns(1); turns[0] != want {
+					t.Errorf("next turn = %q, want %q", turns[0], want)
+				}
+				r.waitState(card.ID, store.AnswerDelivered)
+			})
+		}
+	}
+}
+
+// If the stop itself can't be stored, an answer on its way isn't held back.
+func TestCardAnswer_StopThatFailedHoldsNothing(t *testing.T) {
+	r := newCardRig(t, true)
+	r.start()
+	r.waitIdle()
+	card := r.card(protocol.RequestKindClarify, false)
+	if _, err := r.st.WriteTx(context.Background(), []sqlite.Statement{store.AnswerSentProjection(card.ID, "steer_late")}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, giveUp := context.WithCancel(context.Background())
+	r.eng.AddOnThreadStop(func(string) string { giveUp(); return "" })
+	if err := r.eng.StopThread(ctx, "", protocol.ThreadStopParams{ThreadID: r.th.ID}); err == nil {
+		t.Fatal("the stop didn't fail")
+	}
+	r.waitState(card.ID, store.AnswerSent)
+}
+
 // A run that ends without a word after a tool call collected the answer, as
 // when the daemon goes down, may not have got it.
 func TestCardAnswer_CollectedButUnconfirmed(t *testing.T) {

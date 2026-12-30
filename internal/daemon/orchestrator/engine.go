@@ -1831,9 +1831,6 @@ func (e *Engine) StopThread(ctx context.Context, commandID string, p protocol.Th
 		return err
 	}
 	e.withdrawAsksOf(ctx, p.ThreadID, "")
-	if err := e.store.HoldOwedAnswers(ctx, p.ThreadID); err != nil {
-		return err
-	}
 	// After it, as a thread that waits no more may hear from its subagents.
 	e.cancelSubagentWake(p.ThreadID)
 
@@ -1852,7 +1849,7 @@ func (e *Engine) StopThread(ctx context.Context, commandID string, p protocol.Th
 	_, err = e.commitAndPublish(ctx, store.CommitRequest{
 		CommandID:            commandID,
 		CommandType:          "thread.stop",
-		ProjectionStatements: []sqlite.Statement{store.StopPRAutopilot(p.ThreadID, stoppedPrepRunID, now)},
+		ProjectionStatements: []sqlite.Statement{store.StopPRAutopilot(p.ThreadID, stoppedPrepRunID, now), store.HoldAnswers(p.ThreadID)},
 		ThreadID:             p.ThreadID,
 		Effects: []store.EffectInput{
 			{
