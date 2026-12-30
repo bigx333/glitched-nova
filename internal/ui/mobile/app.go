@@ -190,7 +190,9 @@ type Shell struct {
 	InboxScroll          *ui.ScrollState
 	Refreshing           *ui.Signal[bool]
 
-	issues *issuesUI
+	issues     *issuesUI
+	threadMenu *threadMenu
+	clipboard  func(text string)
 
 	// Agents & Machines state.
 	AgentsScroll    *ui.ScrollState
@@ -464,6 +466,9 @@ func (s *Shell) ensureSignals(st *state.AppState) {
 		return
 	}
 	s.ensureMaps()
+	if s.threadMenu == nil {
+		s.threadMenu = &threadMenu{open: ui.NewSignal(false), page: ui.NewSignal[*threadMenuPage](nil)}
+	}
 	if s.issues == nil {
 		s.issues = newIssuesUI()
 	}
@@ -1014,6 +1019,7 @@ func RootView(st *state.AppState, s *Shell) ui.Element {
 	}
 	renderIssueStateSheet(st, s)
 	renderIssueFormSheet(st, s)
+	renderThreadMenu(st, s)
 	renderConfirmSheet(st)
 
 	return root
@@ -1065,7 +1071,7 @@ func renderPushedThreadScreen(st *state.AppState, s *Shell) {
 					working = th.Status == protocol.ThreadStatusWorking || th.ActiveRunID != ""
 				}
 			}
-			ui.Row().Style(style.Align(style.Center), style.Gap(6), style.Padding(0, 10, 0, 0)).Children(func() {
+			ui.Row().Style(style.Align(style.Center), style.Gap(6)).Children(func() {
 				if working {
 					theme.Dot(p.Accent)
 				}
@@ -1074,6 +1080,7 @@ func renderPushedThreadScreen(st *state.AppState, s *Shell) {
 				}
 			})
 		})
+		renderThreadMenuButton(st, s)
 	})
 
 	ui.Box().Key("mobile-pushed-body").
@@ -1136,6 +1143,7 @@ func renderTopLevelShell(st *state.AppState, s *Shell) {
 			renderCaptainAccessButton(st, s)
 			renderMobileCLIUpdateIcon(st, s)
 			renderHubStatusPill(st, s)
+			renderThreadMenuButton(st, s)
 		})
 	})
 
@@ -2091,6 +2099,7 @@ func (s *Shell) anySheetOpen() bool {
 	return s.ModelSheetOpen || s.AccessSheetOpen || s.TodoSheetOpen || s.ProjectSheetOpen ||
 		s.HubPairSheetOpen || s.NewSandboxSheetOpen || s.NewCaptainSheetOpen ||
 		s.SnoozeSheetOpen || s.CLIUpdateSheetOpen || s.VisualSheetOpen ||
+		s.threadMenu != nil && s.threadMenu.open.Peek() ||
 		s.issues != nil && (s.issues.stateSheet.Peek() || s.issues.formSheet.Peek())
 }
 

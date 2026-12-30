@@ -32,6 +32,8 @@ type mockMobileBackend struct {
 	updated           []protocol.ThreadUpdateParams
 	resolved          []protocol.RequestResolveParams
 	archived          []string
+	pinned            []string
+	pinErr            error
 	stopped           []string
 	rpcCalls          []rpcCallRecord
 	prefsUpdated      []protocol.AppPreferences
@@ -295,6 +297,13 @@ func (m *mockMobileBackend) UpdateThread(_ context.Context, p protocol.ThreadUpd
 	defer m.mu.Unlock()
 	m.updated = append(m.updated, p)
 	return protocol.Thread{ID: p.ID}, nil
+}
+
+func (m *mockMobileBackend) PinThread(_ context.Context, id string, pinned bool) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.pinned = append(m.pinned, fmt.Sprint(id, " ", pinned))
+	return m.pinErr
 }
 
 func (m *mockMobileBackend) ArchiveThread(_ context.Context, id string, _ bool) error {

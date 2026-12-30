@@ -128,7 +128,8 @@ func renderAgentSections(st *state.AppState, s *Shell) {
 				return ""
 			})
 			ui.For(items, func(it agentItem) string { return it.id }, func(it agentItem) {
-				agentRow(prefix+"-"+it.id, it, func() bool { return first.Get() == it.id }, func() { s.openThread(st, it.id) })
+				agentRow(prefix+"-"+it.id, it, func() bool { return first.Get() == it.id }, func() { s.openThread(st, it.id) }).
+					OnLongPress(func() { s.openThreadMenu(st, it.id) })
 			})
 		})
 	}
@@ -202,7 +203,7 @@ type agentItem struct {
 // one meta line ending in where the thread runs, and the status glyph with a
 // short status. The accessible name is "Title, Meta, Place". first tells
 // whether the row is the group's first, which has no line above.
-func agentRow(key string, it agentItem, first func() bool, onClick func()) {
+func agentRow(key string, it agentItem, first func() bool, onClick func()) ui.Element {
 	theme.Divider().Style(style.Margin(0, 0, 0, ScreenMargin+leadingSlot+rowGap), style.Height(func() float32 {
 		if first() {
 			return 0
@@ -234,7 +235,7 @@ func agentRow(key string, it agentItem, first func() bool, onClick func()) {
 			mygo.Haptics.Selection()
 			onClick()
 		})
-	PressFill(row, theme.Palette{}).Children(func() {
+	return PressFill(row, theme.Palette{}).Children(func() {
 		ui.Row().Style(style.Width(leadingSlot), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).Children(it.leading)
 		ui.Column().Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Gap(2)).Children(func() {
 			Label(RowTitle, it.title, style.Color{}).Style(style.MaxLines(2))

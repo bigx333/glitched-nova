@@ -416,7 +416,7 @@ func renderThreadRow(st *state.AppState, s *Shell, p theme.Palette, th protocol.
 	row.OnClick(func() {
 		mygo.Haptics.Selection()
 		s.openThread(st, threadID)
-	})
+	}).OnLongPress(func() { s.openThreadMenu(st, threadID) })
 }
 
 func renderSnoozeSheet(st *state.AppState, s *Shell) {
@@ -594,22 +594,7 @@ func reopenMobileThread(st *state.AppState, threadID string) {
 }
 
 func archiveThread(st *state.AppState, threadID string) {
-	if st == nil || threadID == "" {
-		return
-	}
-	if th, ok := st.FindThread(threadID); ok {
-		th.Archived = true
-	}
-	runBackend(st, func(ctx context.Context) error {
-		return st.Backend.ArchiveThread(ctx, threadID, true)
-	}, func(err error) {
-		if err != nil {
-			if th, ok := st.FindThread(threadID); ok {
-				th.Archived = false
-			}
-			st.PushToast(state.ToastError, "Archive failed", err.Error())
-		}
-	})
+	st.ArchiveThread(phoneRunCall(st), threadID)
 }
 
 func classifyMobileThreadBucket(st *state.AppState, th protocol.Thread, now time.Time) (string, bool) {

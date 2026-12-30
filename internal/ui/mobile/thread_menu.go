@@ -1,0 +1,285 @@
+package mobile
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+
+	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/theme"
+)
+
+// threadMenu is the sheet with what can be done to a thread. Holding its row
+// in a list opens it, or the button in the top bar of its chat.
+type threadMenu struct {
+	open *ui.Signal[bool]
+	page *ui.Signal[*threadMenuPage]
+}
+
+// threadMenuPage is the menu, or one that an entry of it opened. Its entries
+// stay as they are while it shows, so that none moves under the finger.
+type threadMenuPage struct {
+	title  string
+	rows   []threadMenuRow
+	back   *threadMenuPage
+	rename *protocol.Thread // shows the field for its name instead of rows
+}
+
+type threadMenuRow struct {
+	key, title, subtitle string
+
+	icon    string  // of theme.Icon, or
+	svg     *ui.SVG // a drawing
+	checked bool
+	do      func()                 // closes the menu first
+	more    func() *threadMenuPage // or shows another page
+}
+
+func phoneRunCall(st *state.AppState) state.RunCall {
+	return func(timeout time.Duration, work func(ctx context.Context) error, done func(err error)) {
+		runBackendWithTimeout(st, timeout, work, done)
+	}
+}
+
+func (s *Shell) openThreadMenu(st *state.AppState, threadID string) {
+	th, ok := chatThread(st, threadID)
+	if !ok || th.Archived {
+		return
+	}
+	s.threadMenu.page.Set(&threadMenuPage{title: threadDisplayTitle(*th), rows: threadMenuRows(st, s, *th)})
+	s.threadMenu.open.Set(true)
+}
+
+// renderThreadMenuButton shows the menu's button for the chat on screen.
+func renderThreadMenuButton(st *state.AppState, s *Shell) {
+	current := func() string {
+		_ = s.track()
+		_ = st.Track(state.DomainThreads)
+		_ = s.activeTabSig.Get()
+		if th, ok := chatThread(st, s.currentChatThreadID(st)); ok && !th.Archived {
+			return th.ID
+		}
+		return ""
+	}
+	ui.Show(func() bool { return current() != "" }, func() {
+		navIconButton("mobile-thread-menu", "Thread menu", func() {
+			theme.Icon("ellipsis", IconNav, style.Palette.Text)
+		}).OnClick(func() {
+			mygo.Haptics.Selection()
+			s.openThreadMenu(st, ui.Untrack(current))
+		})
+	})
+}
+
+// threadMenuRows are the entries for th, named as in the desktop's menu.
+func threadMenuRows(st *state.AppState, s *Shell, th protocol.Thread) []threadMenuRow {
+	id, run := th.ID, phoneRunCall(st)
+	captain := th.Kind == protocol.ThreadKindCaptain
+	// gone leaves the chat of a thread that went away.
+	gone := func() {
+		if s.ActiveThreadID == id {
+			s.ActiveThreadID = ""
+		}
+		if s.LastThreadID == id {
+			s.LastThreadID = ""
+		}
+		s.touch()
+	}
+	pl := st.PendingLaunch(id)
+	var rows []threadMenuRow
+	if pl != nil || state.IsPendingLaunchID(id) {
+		if pl != nil && pl.Failed && pl.RetryFn != nil {
+			rows = append(rows, threadMenuRow{key: "retry", title: "Retry", svg: theme.GlitchedSVG("undo"), do: pl.RetryFn})
+		}
+		return append(rows, threadMenuRow{key: "delete", title: "Delete", icon: "xmark", do: func() {
+			st.DismissPendingLaunch(id)
+			gone()
+		}})
+	}
+
+	if canStop(st, id) {
+		rows = append(rows, threadMenuRow{key: "stop", title: "Stop run", icon: "stop.fill", do: func() {
+			if canStop(st, id) {
+				stopMobileThread(st, id)
+			}
+		}})
+	}
+	if captain && th.Status == protocol.ThreadStatusError {
+		rows = append(rows, threadMenuRow{key: "retry", title: "Retry", svg: theme.GlitchedSVG("undo"), do: func() { st.RetryCaptain(run, th) }})
+	}
+	rows = append(rows, threadMenuRow{key: "rename", title: "Rename…", icon: "square.and.pencil", more: func() *threadMenuPage {
+		return &threadMenuPage{title: "Rename", rename: &th}
+	}})
+	if !captain {
+		pin := "Pin Thread"
+		if th.Pinned {
+			pin = "Unpin Thread"
+		}
+		rows = append(rows, threadMenuRow{key: "pin", title: pin, icon: "pin", do: func() { st.PinThread(run, id, !th.Pinned) }})
+	}
+	rows = append(rows, threadMenuRow{key: "copy", title: "Copy link", icon: "doc.on.doc", do: func() {
+		s.clipboard("nova://thread/" + id)
+		st.PushToast(state.ToastInfo, "Link copied", "")
+	}})
+	if !captain {
+		rows = append(rows, threadMenuRow{key: "snooze", title: "Snooze", svg: theme.GlitchedSVG("clock"), do: func() {
+			s.SnoozeTargetThreadID = id
+			s.SnoozeSheetOpen = true
+			s.snoozeSheetSig.Set(true)
+			s.touch()
+		}})
+		if state.Snoozed(th, time.Now()) || th.Disposition == protocol.DispositionSettled || th.Settled {
+			rows = append(rows, threadMenuRow{key: "reopen", title: "Back to inbox", svg: theme.GlitchedSVG("undo"), do: func() { reopenMobileThread(st, id) }})
+		} else {
+			rows = append(rows, threadMenuRow{key: "settle", title: "Mark settled", svg: theme.GlitchedSVG("check-circle"), do: func() { settleMobileThread(st, id) }})
+		}
+		rows = append(rows, threadMenuRow{key: "project", title: "Move to Project", icon: "folder", more: func() *threadMenuPage { return moveToProjectPage(st, th) }})
+	}
+	if st.CanMakeCaptain(th) {
+		rows = append(rows, threadMenuRow{key: "make-captain", title: "Make Captain", icon: "sparkles", do: func() { st.ConfirmMakeCaptain(run, id) }})
+	}
+	if targets := st.MoveTargetHosts(th); !captain && len(targets) > 0 {
+		rows = append(rows, threadMenuRow{key: "host", title: "Move to Machine / Sandbox", icon: "server.rack", more: func() *threadMenuPage {
+			pg := &threadMenuPage{title: "Move to Machine / Sandbox"}
+			for _, h := range targets {
+				name, subtitle := st.MoveTargetLabel(h)
+				pg.rows = append(pg.rows, threadMenuRow{key: "host-" + h.ID, title: name, subtitle: subtitle, icon: "server.rack", do: func() {
+					st.MoveThreadToHost(run, id, h.ID, func(moved string) { s.openThread(st, moved) })
+				}})
+			}
+			return pg
+		}})
+	}
+	if captain {
+		rows = append(rows, threadMenuRow{key: "demote", title: "Demote to Thread", icon: "chevron.down", do: func() { st.DemoteCaptain(run, id) }})
+	}
+	rows = append(rows, threadMenuRow{key: "archive", title: "Archive", svg: archiveSVG, do: func() {
+		archiveThread(st, id)
+		gone()
+	}})
+	if captain {
+		title := threadDisplayTitle(th)
+		rows = append(rows, threadMenuRow{key: "delete", title: "Delete", icon: "xmark", do: func() {
+			st.Confirm(fmt.Sprintf("Delete %q?", title), "Its messages are deleted too.", "Delete", func() { st.DeleteCaptain(run, id, title) })
+		}})
+	}
+	return rows
+}
+
+func moveToProjectPage(st *state.AppState, th protocol.Thread) *threadMenuPage {
+	run := phoneRunCall(st)
+	pg := &threadMenuPage{title: "Move to Project"}
+	for _, pr := range st.Projects {
+		in := th.ProjectID == pr.ID
+		pg.rows = append(pg.rows, threadMenuRow{key: "project-" + pr.ID, title: pr.Name, icon: "folder", checked: in, more: func() *threadMenuPage {
+			mode := func(key, title string) threadMenuRow {
+				return threadMenuRow{key: "mode-" + key, title: title, icon: "folder", checked: in && th.WorktreeMode == key, do: func() {
+					st.MoveThreadToProject(run, th.ID, pr.ID, key, pr.DefaultBranch)
+				}}
+			}
+			return &threadMenuPage{title: pr.Name, rows: []threadMenuRow{mode("worktree", "New worktree"), mode("checkout", "Current checkout")}}
+		}})
+	}
+	pg.rows = append(pg.rows, threadMenuRow{key: "scratch", title: "Scratch (no project)", icon: "folder", checked: th.ProjectID == "", do: func() {
+		st.MoveThreadToProject(run, th.ID, "", "scratch", "")
+	}})
+	return pg
+}
+
+func renderThreadMenu(st *state.AppState, s *Shell) {
+	c := ui.Current()
+	safe, window := c.SafeArea(), c.Size()
+	m := s.threadMenu
+	s.clipboard = func(text string) { c.Clipboard().SetText(text) }
+	Sheet(m.open, SheetSpec{
+		DetentsFunc: func() []float32 {
+			height := 20 + HitMin + 16 + sheetScrollBottom
+			if pg := m.page.Get(); pg != nil {
+				if pg.rename != nil {
+					height += 90
+				}
+				for _, r := range pg.rows {
+					if height += RowHeight; r.subtitle != "" {
+						height += RowHeightTwoLine - RowHeight
+					}
+				}
+			}
+			return []float32{min((height+safe.Get().Bottom)/max(window.Get().Height, 1), 0.9)}
+		},
+		Label: "Thread menu",
+	}, func() {
+		ui.DynamicOn(m.page.Get, func(pg *threadMenuPage) {
+			switch {
+			case pg == nil:
+			case pg.rename != nil:
+				renderThreadRename(st, m, *pg.rename)
+			default:
+				renderThreadMenuPage(m, pg)
+			}
+		})
+	})
+}
+
+func renderThreadMenuPage(m *threadMenu, pg *threadMenuPage) {
+	ui.Row().Style(style.Width(style.Fill), style.MinHeight(HitMin), style.Padding(0, ScreenMargin, 8, ScreenMargin), style.Gap(4), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+		if pg.back != nil {
+			navIconButton("mobile-menu-back", "Back to the menu", func() {
+				theme.Icon("chevron.left", IconNav, style.Palette.Text)
+			}).OnClick(func() { m.page.Set(pg.back) })
+		}
+		Label(SheetTitle, pg.title, style.Color{}).Style(style.Grow(1), style.Basis(0), style.SingleLine(true)).Role(ui.RoleHeading).Level(1)
+	})
+	ui.ScrollView().Key("mobile-thread-menu-scroll").Style(style.Grow(1), style.Basis(0), style.Width(style.Fill)).Children(func() {
+		sheetInset().Style(style.Padding(0, ScreenMargin, sheetScrollBottom, ScreenMargin)).Children(func() {
+			Group(func() {
+				for _, r := range pg.rows {
+					GroupRow("mobile-menu-"+r.key, GroupRowSpec{
+						Leading: func() { IconTile(r.icon, r.svg) }, Title: r.title, Subtitle: r.subtitle, Checked: r.checked, Chevron: r.more != nil,
+					}).OnClick(func() {
+						mygo.Haptics.Selection()
+						if r.more != nil {
+							next := r.more()
+							next.back = pg
+							m.page.Set(next)
+							return
+						}
+						m.open.Set(false)
+						r.do()
+					})
+				}
+			})
+		})
+	})
+}
+
+func renderThreadRename(st *state.AppState, m *threadMenu, th protocol.Thread) {
+	title := ui.NewSignal(th.Title)
+	save := func() {
+		if strings.TrimSpace(title.Peek()) == "" {
+			return
+		}
+		m.open.Set(false)
+		if title.Peek() != th.Title {
+			st.RenameThread(th.ID, title.Peek())
+		}
+	}
+	// The buttons are up here, so that the keyboard leaves room for the text.
+	ui.Row().Style(style.Width(style.Fill), style.Padding(0, ScreenMargin, 8, ScreenMargin), style.Gap(4), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+		Label(SheetTitle, "Rename", style.Color{}).Style(style.Grow(1), style.Basis(0), style.SingleLine(true)).Role(ui.RoleHeading).Level(1)
+		Button("mobile-rename-cancel", ButtonSpec{Variant: ButtonGhost, Compact: true, Label: "Cancel"}).OnClick(func() { m.open.Set(false) })
+		ui.DynamicOn(func() bool { return strings.TrimSpace(title.Get()) == "" }, func(empty bool) {
+			Button("mobile-rename-save", ButtonSpec{Variant: ButtonPrimary, Compact: true, Label: "Save", AccessLabel: "Save name", Disabled: empty}).OnClick(save)
+		})
+	})
+	sheetInset().Children(func() {
+		in := Field("mobile-rename-in", title, FieldSpec{Label: "Name"}).
+			MaxLength(state.MaxThreadTitleLen).ReturnKey(ui.ReturnDone).OnSubmit(save)
+		in.AutoFocus()
+	})
+}
