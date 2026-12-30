@@ -36,7 +36,7 @@ type RemoteTokenRecord struct {
 
 const hostSelectCols = `
 	id, name, kind, transport, status, is_local, address, http_url, ws_url,
-	tls_required, token_header, extra_headers_json, ssh_json, `+ownSandboxProjects+`,
+	tls_required, token_header, extra_headers_json, ssh_json, ` + ownSandboxProjects + `,
 	enabled, has_token, platform, arch, hostname, version, build_id,
 	protocol_version, capabilities_json, latency_ms, active_runs, active_terminals,
 	last_error, last_seen_at, created_at, updated_at`
