@@ -44,7 +44,8 @@ func toolsChat(t *testing.T, width float32, turns int, working bool) (*state.App
 			protocol.Message{ID: "a-" + run, ThreadID: toolsThread, RunID: run, Role: protocol.RoleAssistant, Status: "complete", Text: fmt.Sprintf("Answer %d", k), CreatedAt: at.Add(10 * time.Second)})
 	}
 	sh := NewShell()
-	sh.MessagesLoaded[toolsThread], sh.MachinesFetched, sh.HubsFetched = true, true, true
+	sh.MachinesFetched, sh.HubsFetched = true, true
+	messagesLoaded(st, sh, toolsThread)
 	sh.openThread(st, toolsThread)
 	tt := ui.NewTester(func() { RootView(st, sh) }, width, 844)
 	t.Cleanup(tt.Close)
@@ -597,7 +598,7 @@ func TestPhoneChatOpenedAfterManyMessages(t *testing.T) {
 	}
 	st.Backend = b
 	load := func() {
-		ensureThreadMessages(st, sh, toolsThread, true)
+		sh.history(st, toolsThread).Reload()
 		tt.Frame()
 		tt.Frame()
 	}

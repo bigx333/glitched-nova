@@ -820,7 +820,7 @@ func TestTakeoverCardsPermissionAndEnvSecrets(t *testing.T) {
 	sh := NewShell()
 	sh.ActiveThreadID = "th-1"
 	sh.LastThreadID = "th-1"
-	sh.MessagesLoaded["th-1"] = true
+	messagesLoaded(st, sh, "th-1")
 
 	tt := newPhoneTester(st, sh)
 
@@ -988,7 +988,7 @@ func TestClarifyTakeoverAndProjectSheet(t *testing.T) {
 	sh := NewShell()
 	sh.ActiveThreadID = "th-1"
 	sh.LastThreadID = "th-1"
-	sh.MessagesLoaded["th-1"] = true
+	messagesLoaded(st, sh, "th-1")
 
 	tt := newPhoneTester(st, sh)
 
@@ -1037,7 +1037,7 @@ func TestMobileThreeModeAccessPickerNoPlanOnly(t *testing.T) {
 	sh := NewShell()
 	sh.ActiveThreadID = "th-1"
 	sh.LastThreadID = "th-1"
-	sh.MessagesLoaded["th-1"] = true
+	messagesLoaded(st, sh, "th-1")
 
 	tt := newPhoneTester(st, sh)
 
@@ -1116,7 +1116,7 @@ func TestMobileLabNamesAndFastSuperfastSpeedModes(t *testing.T) {
 	sh := NewShell()
 	sh.ActiveThreadID = "th-1"
 	sh.LastThreadID = "th-1"
-	sh.MessagesLoaded["th-1"] = true
+	messagesLoaded(st, sh, "th-1")
 
 	tt := newPhoneTester(st, sh)
 
@@ -2316,7 +2316,7 @@ func TestMobileNeedsYouNotificationVisualAndCaptainAskTitle(t *testing.T) {
 
 	sh := NewShell()
 	sh.ActiveTab = TabAgents
-	sh.MessagesLoaded[capThread.ID] = true
+	messagesLoaded(st, sh, capThread.ID)
 	tt := newPhoneTester(st, sh)
 
 	// 1. Mobile Agents tab Captain row displays the active pending request title.
@@ -2422,7 +2422,7 @@ func TestMobileNotificationCardRendersMarkdownSummary(t *testing.T) {
 
 	sh := NewShell()
 	sh.ActiveTab = TabAgents
-	sh.MessagesLoaded[capThread.ID] = true
+	messagesLoaded(st, sh, capThread.ID)
 	tt := newPhoneTester(st, sh)
 	sh.openThread(st, capThread.ID)
 	tt.Frame()
@@ -2913,8 +2913,8 @@ func TestMobilePromptSuggestionPillRegularThreadAndCaptain(t *testing.T) {
 
 	sh := NewShell()
 	sh.ActiveThreadID = "th-1"
-	sh.MessagesLoaded["th-1"] = true
-	sh.MessagesLoaded["cap-1"] = true
+	messagesLoaded(st, sh, "th-1")
+	messagesLoaded(st, sh, "cap-1")
 	tt := newPhoneTester(st, sh)
 
 	// 1. Regular idle thread shows 1-tap suggestion pill with >=44px touch targets.
@@ -3018,7 +3018,7 @@ func TestMobilePromptSuggestionPillGuards(t *testing.T) {
 
 	sh := NewShell()
 	sh.ActiveThreadID = "th-1"
-	sh.MessagesLoaded["th-1"] = true
+	messagesLoaded(st, sh, "th-1")
 	tt := newPhoneTester(st, sh)
 
 	pillLabel := "Use suggested prompt: Check CI logs"
@@ -3125,8 +3125,8 @@ func TestMobilePromptSuggestionLazyHydrationOnOpen(t *testing.T) {
 	st.Captains[0].ActiveRunID = ""
 
 	sh := NewShell()
-	sh.MessagesLoaded["th-1"] = true
-	sh.MessagesLoaded["cap-1"] = true
+	messagesLoaded(st, sh, "th-1")
+	messagesLoaded(st, sh, "cap-1")
 	sh.ActiveThreadID = "th-1"
 	tt := newPhoneTester(st, sh)
 	tt.Frame()
@@ -3171,7 +3171,7 @@ func TestMobilePromptSuggestionLazyHydrationOnOpen(t *testing.T) {
 		Title:  "Pref off thread",
 		Status: protocol.ThreadStatusIdle,
 	})
-	sh.MessagesLoaded["th-pref-off"] = true
+	messagesLoaded(st, sh, "th-pref-off")
 	off := false
 	st.Preferences.PromptSuggestions = &off
 	sh.ActiveThreadID = "th-pref-off"
@@ -3190,7 +3190,7 @@ func TestMobilePromptSuggestionLazyHydrationOnOpen(t *testing.T) {
 		Title:  "Unavailable thread",
 		Status: protocol.ThreadStatusIdle,
 	})
-	sh.MessagesLoaded["th-unavail"] = true
+	messagesLoaded(st, sh, "th-unavail")
 	be.mu.Lock()
 	be.promptSugErr = state.ErrBackendUnavailable
 	be.mu.Unlock()
@@ -3247,7 +3247,7 @@ func TestMobileCaptainTimelineCollapsesBootstrapPrompt(t *testing.T) {
 	sh := NewShell()
 	sh.ActiveTab = TabChat
 	sh.ActiveThreadID = capID
-	sh.MessagesLoaded[capID] = true
+	messagesLoaded(st, sh, capID)
 	tt := newPhoneTester(st, sh)
 	tt.Frame()
 
@@ -3371,9 +3371,9 @@ func TestMobileChatMarkdownThreadLinks(t *testing.T) {
 	}
 
 	sh := NewShell()
-	sh.MessagesLoaded["th-1"] = true
-	sh.MessagesLoaded["th-2"] = true
-	sh.MessagesLoaded[capID] = true
+	messagesLoaded(st, sh, "th-1")
+	messagesLoaded(st, sh, "th-2")
+	messagesLoaded(st, sh, capID)
 	sh.openThread(st, "th-1")
 
 	tt := newPhoneTester(st, sh)
@@ -3441,7 +3441,7 @@ func TestMobileUserMessageRendersMarkdown(t *testing.T) {
 
 	sh := NewShell()
 	sh.ActiveTab = TabAgents
-	sh.MessagesLoaded[th.ID] = true
+	messagesLoaded(st, sh, th.ID)
 	tt := newPhoneTester(st, sh)
 	sh.openThread(st, th.ID)
 	tt.Frame()
@@ -3501,7 +3501,7 @@ func TestMobileEnsureThreadMessagesErrorBackoff(t *testing.T) {
 	}
 
 	// Explicit force=true resets backoff and invokes ListMessages once more.
-	ensureThreadMessages(st, sh, tid, true)
+	sh.history(st, tid).Reload()
 	for range 5 {
 		tt.Frame()
 	}
@@ -3538,8 +3538,8 @@ func TestMobileEnsureThreadMessagesErrorBackoff(t *testing.T) {
 	if unavailCalls != 1 {
 		t.Fatalf("expected ErrBackendUnavailable to call ListMessages 1 time, got %d", unavailCalls)
 	}
-	if !sh.MessagesLoaded[tidUnavail] {
-		t.Fatalf("expected MessagesLoaded[%q] = true on ErrBackendUnavailable", tidUnavail)
+	if sh.history(st, tidUnavail).Loading() {
+		t.Fatalf("the chat %q still loads after ErrBackendUnavailable", tidUnavail)
 	}
 }
 
@@ -3576,7 +3576,7 @@ func TestMobileReactiveHygieneAndComposerScrollPreservation(t *testing.T) {
 	st.ActiveMessages["th-1"] = msgs
 
 	sh := NewShell()
-	sh.MessagesLoaded["th-1"] = true
+	messagesLoaded(st, sh, "th-1")
 	sh.MachinesFetched = true
 	sh.HubsFetched = true
 	tt := newPhoneTester(st, sh)

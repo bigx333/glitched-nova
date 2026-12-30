@@ -296,8 +296,8 @@ type Notice struct {
 }
 
 // Notice returns why messages may be missing. Its zero value means that none
-// are. It goes with DomainThreads, DomainData, DomainMessages and
-// DomainConnection.
+// are. It goes with DomainThreads, DomainData, DomainMessages,
+// DomainConnection and the thread's messages.
 func (h *History) Notice() Notice {
 	st, id := h.st, h.threadID
 	if id == "" || state.IsPendingLaunchID(id) {
@@ -328,7 +328,10 @@ func (h *History) Notice() Notice {
 		if saved || st.Connection == state.ConnReconnecting {
 			return Notice{}
 		}
-		n.Detail, n.Action = errorText(state.ErrBackendUnavailable), ""
+		n.Detail = errorText(state.ErrBackendUnavailable)
+		if st.Connection != state.ConnConnected {
+			n.Action = ""
+		}
 	case h.failed != "":
 	case h.copied != notCopied:
 		n.Detail = host + " can't be reached right now."
