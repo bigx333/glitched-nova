@@ -291,7 +291,7 @@ func (s *Server) registerDefaultTools() {
 
 	s.registerTool(
 		"crew_spawn",
-		"Start a crew thread. By default it gets a new VM of its own, cloned from the project's Git remote, so push the branch it needs first. Without a sandbox account on the hub it runs on your machine, in its own worktree. Crew never run on the Captain's own VM. The reply says where the thread runs (`place`). A thread on another machine may still be `starting`: the reply has its final ID, you are told if the start fails, and its reports arrive as usual. `thread.link` (`nova://thread/<thread_id>`) is for clickable Markdown references.",
+		"Start a crew thread. By default it gets a new VM of its own, cloned from the project's Git remote, so push the branch it needs first. Without a sandbox account on the hub it runs on your machine, in its own worktree. Crew never run on the Captain's own VM. The reply says where the thread runs (`place`). A thread on another machine may still be `starting`: the reply has its final ID, you are told if the start fails, and its reports arrive as usual. Its results come to the thread that starts it; the Captain gets them if that thread is gone or stopped, and always for `kind` `thread` or `side_thread`. `thread.link` (`nova://thread/<thread_id>`) is for clickable Markdown references.",
 		objSchema(map[string]any{
 			"title":           strSchema("Title for the spawned crew/child thread."),
 			"prompt":          strSchema("Optional initial prompt to immediately send to the spawned thread via message.send."),

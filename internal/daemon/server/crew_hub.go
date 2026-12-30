@@ -31,6 +31,7 @@ const (
 	hubCallWait      = 5 * time.Second
 	hubCallLimit     = 16 << 20
 	crewDeliverRetry = 10 * time.Second
+	crewStarterWait  = 10 * time.Minute // then the Captain gets its report; a Captain is tried for good
 	captainCheckWait = 15 * time.Second
 	captainMakeLimit = 10 * time.Minute
 )
@@ -625,7 +626,11 @@ func (s *Server) deliverElsewhere(target, hostID string, reports []store.CrewRep
 		defer s.crewDelivering.Delete(target)
 		ctx, cancel := context.WithTimeout(s.bgCtx, 2*time.Minute)
 		defer cancel()
+		starter := captainInstead(reports[0]) != "" && captainInstead(reports[0]) != target
 		err := s.prepareMessageHost(ctx, hostID)
+		if err == nil && starter {
+			err = s.proxyTypedRPC(ctx, hostID, protocol.MethodThreadGet, protocol.IDParams{ID: target}, nil)
+		}
 		if err == nil {
 			err = s.proxyTypedRPC(ctx, hostID, methodCrewPeer, peerCrewRequest{Deliver: reports}, nil)
 		}
@@ -633,8 +638,12 @@ func (s *Server) deliverElsewhere(target, hostID string, reports []store.CrewRep
 		for _, r := range reports {
 			ids = append(ids, r.ID)
 		}
-		if err == nil || errors.Is(err, store.ErrNotFound) || isNotFound(err) {
+		if err == nil {
 			_ = s.store.MarkCrewReportsDelivered(context.WithoutCancel(ctx), ids)
+			return
+		}
+		if errors.Is(err, store.ErrNotFound) || isNotFound(err) || (starter && time.Since(reports[0].CreatedAt) > crewStarterWait) {
+			s.undeliverable(context.WithoutCancel(ctx), reports...)
 			return
 		}
 		log.Printf("crew reports to %s on %s: %v", target, hostID, err)

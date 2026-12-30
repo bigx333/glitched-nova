@@ -191,6 +191,12 @@ func (s *Store) UndeliveredCrewReports(ctx context.Context) ([]CrewReport, error
 	return s.crewReports(ctx, `SELECT id, thread_id, target_id, payload_json, created_at FROM crew_inbox WHERE delivered_at IS NULL ORDER BY created_at, id`)
 }
 
+// RetargetCrewReport gives an undelivered report to another thread.
+func (s *Store) RetargetCrewReport(ctx context.Context, id, targetID string) error {
+	_, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE crew_inbox SET target_id = ? WHERE id = ? AND delivered_at IS NULL`, Args: []any{targetID, id}}})
+	return err
+}
+
 func (s *Store) MarkCrewReportsDelivered(ctx context.Context, ids []string) error {
 	stmts := make([]sqlite.Statement, 0, len(ids))
 	for _, id := range ids {

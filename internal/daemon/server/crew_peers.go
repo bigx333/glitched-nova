@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -476,6 +477,13 @@ func (s *Server) collectCrewLocked(ctx context.Context, hostID string) (found, s
 		if mayReport(was, had, r.TargetID) || mayReport(is, has, r.TargetID) {
 			// Machines can't answer for each other's reports either.
 			r.ID = hostID + "/" + id
+			if !mayReport(is, has, r.TargetID) {
+				is = was
+			}
+			var p orchestrator.CrewReportPayload
+			_ = json.Unmarshal(r.Payload, &p)
+			p.CaptainID = is.CaptainID // not what the machine says
+			r.Payload, _ = json.Marshal(p)
 			allowed = append(allowed, r)
 		} else if slices.ContainsFunc(res.Threads, func(t store.CrewLink) bool {
 			return t.ThreadID == r.ThreadID && (!has || is.CaptainID != t.CaptainID)
@@ -574,6 +582,32 @@ func (s *Server) syncCrewLinks(ctx context.Context, hostID string, res crewColle
 	return links, nil
 }
 
+// captainInstead returns the Captain to tell if the crew thread that r is for can't be.
+func captainInstead(r store.CrewReport) string {
+	var p orchestrator.CrewReportPayload
+	_ = json.Unmarshal(r.Payload, &p)
+	return p.CaptainID
+}
+
+func (s *Server) isCrewOf(ctx context.Context, captainID, threadID string) bool {
+	if l, err := s.store.CrewLink(ctx, threadID); err == nil {
+		return l.CaptainID == captainID
+	}
+	t, err := s.store.GetThread(ctx, threadID)
+	return err == nil && t.CaptainID == captainID
+}
+
+// undeliverable gives reports to the Captain, or is done with those for the Captain.
+func (s *Server) undeliverable(ctx context.Context, reports ...store.CrewReport) {
+	for _, r := range reports {
+		if id := captainInstead(r); id != "" && id != r.TargetID {
+			_ = s.store.RetargetCrewReport(ctx, r.ID, id)
+		} else {
+			_ = s.store.MarkCrewReportsDelivered(ctx, []string{r.ID})
+		}
+	}
+}
+
 func (s *Server) deliverCrewReports(ctx context.Context) {
 	reports, err := s.store.UndeliveredCrewReports(ctx)
 	if err != nil || len(reports) == 0 {
@@ -582,6 +616,10 @@ func (s *Server) deliverCrewReports(ctx context.Context) {
 	var order []string
 	byTarget := map[string][]store.CrewReport{}
 	for _, r := range reports {
+		if id := captainInstead(r); id != "" && id != r.TargetID && !s.isCrewOf(ctx, id, r.TargetID) {
+			s.undeliverable(ctx, r) // The Captain gets it with the next delivery.
+			continue
+		}
 		if byTarget[r.TargetID] == nil {
 			order = append(order, r.TargetID)
 		}
