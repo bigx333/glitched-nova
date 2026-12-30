@@ -3532,7 +3532,7 @@ func TestHealthInsideTheSandboxComparesTheToken(t *testing.T) {
 		fails  string
 	}{
 		{"hub-token", true, ""},
-		{"hub-token", false, "in-sandbox /healthz exit="},
+		{"hub-token", false, "in-sandbox /healthz exit=0"},
 		{"another-token", true, "novad has another token"},
 		{"", true, "novad has another token"},
 	} {
@@ -3571,6 +3571,9 @@ func (a *localShellAdapter) Exec(ctx context.Context, _ map[string]string, _ str
 	}
 	out, err := cmd.CombinedOutput()
 	a.printed = append(a.printed, string(out))
+	if ctx.Err() != nil {
+		return protocol.SandboxExecResult{}, ctx.Err()
+	}
 	if err != nil {
 		return protocol.SandboxExecResult{ExitCode: 1, Stderr: string(out)}, nil
 	}
