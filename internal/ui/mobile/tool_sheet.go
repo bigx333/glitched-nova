@@ -89,8 +89,12 @@ func renderToolPage(st *state.AppState, sh *toolSheet, pg *toolPage) {
 						}
 					})
 				}
-				if call.detail != "" && !slices.Contains(ui.Untrack(item).TouchedPaths, call.detail) {
-					codeWell(func() { Label(Mono, call.detail, p.Text).Selectable() })
+				it, arg := ui.Untrack(item), call.detail
+				if arg == "" && it.Kind == protocol.TurnItemCommand {
+					arg = call.title // the command, which the top may cut
+				}
+				if arg != "" && !slices.Contains(it.TouchedPaths, arg) {
+					codeWell(func() { Label(Mono, arg, p.Text).Selectable() })
 				}
 			})
 			ui.DynamicOnFunc(func() []string { return item().TouchedPaths }, func(paths []string) {
