@@ -55,6 +55,8 @@ func (galleryBackend) Call(_ context.Context, _ string, _ any, result any) error
 		out.Kind = "text"
 		out.Content = galleryRoadmapMarkdown
 		out.TotalLines = strings.Count(galleryRoadmapMarkdown, "\n") + 1
+	case *protocol.GitHubSyncOffer:
+		*out = protocol.GitHubSyncOffer{Repo: "acme/hub-relay", RepoID: 5, Account: "maya", IssuesHere: 12, CommentsHere: 31, IssuesThere: 100, CommentsThere: 64, MoreThere: true}
 	case *protocol.IssueCommentsResult:
 		out.Comments = []protocol.IssueComment{
 			{ID: "ic-1", IssueID: galleryIssueID, Author: "maya", Body: "Repro: open a thread with 400+ messages and scroll fast. The list jumps by one row every few frames.", CreatedAt: ago(30 * time.Hour)},

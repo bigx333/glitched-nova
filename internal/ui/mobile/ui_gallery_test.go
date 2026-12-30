@@ -881,6 +881,15 @@ func mobileGalleryScenes() []mobileScene {
 		{name: "settings-appearance", setup: openSettings("appearance", 0)},
 		{name: "settings-appearance-end", setup: openSettings("appearance", 5000)},
 		{name: "settings-notifications", setup: openSettings("notifications", 0)},
+		{name: "settings-projects", setup: openSettings("projects", 0)},
+		{name: "settings-projects-github", setup: func(g *mobileGallery) {
+			g.st.Backend = &phoneSyncHub{mockMobileBackend: g.be}
+			openSettings("projects", 0)(g)
+			g.settle()
+			g.tap("Sync issues with GitHub: " + g.st.Projects[0].Name)
+			g.settle()
+			g.tap("Existing ones too")
+		}},
 		{name: "settings-appearance-narrow", setup: func(g *mobileGallery) {
 			g.tt.Resize(320, 844)
 			openSettings("appearance", 5000)(g)

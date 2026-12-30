@@ -433,7 +433,6 @@ var notOnPhone = map[string]string{
 	"settings/shortcuts":    "not built yet",
 	"settings/models":       "not built yet",
 	"settings/accounts":     "not built yet",
-	"settings/projects":     "not built yet",
 	"settings/import":       "not built yet",
 	"settings/instructions": "not built yet",
 	"settings/threads":      "not built yet",
