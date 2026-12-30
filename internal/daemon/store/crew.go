@@ -59,9 +59,8 @@ const keepDeliveredCrewReports = 30 * 24 * time.Hour
 
 // --- On the hub ---
 
-// SaveCrewLink stores a link in place of any other. With from, it returns
-// ErrConflict unless the thread is with one of these Captains now. There "" stands
-// for no link, or one that is leaving.
+// SaveCrewLink stores a link. With from, it returns ErrConflict unless the thread
+// is with one of these Captains now, or none ("") if its link is leaving or absent.
 func (s *Store) SaveCrewLink(ctx context.Context, l CrewLink, from ...string) error {
 	if l.ThreadID == "" || l.HostID == "" || l.CaptainID == "" {
 		return ErrInvalidInput

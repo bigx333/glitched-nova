@@ -579,11 +579,9 @@ func (s *Server) collectCrewLocked(ctx context.Context, hostID string) (found, s
 // knowsTarget reports whether a refused report is for a thread that the hub knows,
 // if only as deleted. Of others it can't tell that nobody waits for the report.
 func (s *Server) knowsTarget(ctx context.Context, threadID string) bool {
-	if _, err := s.captain(ctx, threadID); err == nil {
-		return true
-	}
-	_, err := s.store.LastCrewLink(ctx, threadID)
-	return err == nil || s.store.ThreadDeleted(threadID)
+	_, noThread := s.captain(ctx, threadID)
+	_, noLink := s.store.LastCrewLink(ctx, threadID)
+	return noThread == nil || noLink == nil || s.store.ThreadDeleted(threadID)
 }
 
 func (s *Server) crewLinksByThread(ctx context.Context, hostID string) (map[string]store.CrewLink, error) {
