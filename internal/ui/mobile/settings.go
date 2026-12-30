@@ -27,23 +27,9 @@ func renderSharedSettings(st *state.AppState, s *Shell, slug string) {
 		Children(func() {
 			// The gap before a group is its title's.
 			ui.Column().Style(style.Width(style.Fill), style.Padding(0, ScreenMargin, 36, ScreenMargin)).Children(func() {
-				s.sharedSettings(st, func(p *pages.Pages) { p.RenderPhoneSettings(st, slug, s.settingsKit()) })
+				perHub(s, pages.NewPages).RenderPhoneSettings(st, slug, s.settingsKit())
 			})
 		})
-}
-
-// sharedSettings builds a part of the desktop's settings, and builds it anew
-// for another hub: what was typed for one hub is not saved on the next.
-func (s *Shell) sharedSettings(st *state.AppState, build func(p *pages.Pages)) {
-	ui.DynamicOn(func() uint64 {
-		_ = st.TrackAll()
-		return st.HubEpoch()
-	}, func(epoch uint64) {
-		if s.settings == nil || s.settingsHub != epoch {
-			s.settings, s.settingsHub = pages.NewPages(), epoch
-		}
-		build(s.settings)
-	})
 }
 
 // settingsKit is how the desktop's settings look on the phone.

@@ -20,9 +20,8 @@ import (
 
 // issuesUI is what the Issues tab and the screen of one issue hold.
 type issuesUI struct {
-	hubEpoch uint64
-	open     *ui.Signal[string] // the issue whose screen is shown, or ""
-	talk     state.IssueTalk
+	open *ui.Signal[string] // the issue whose screen is shown, or ""
+	talk state.IssueTalk
 
 	search, project *ui.Signal[string]
 	more            map[string]int // rows shown beyond the first ones, by state
@@ -62,26 +61,16 @@ func (is *issuesUI) sheetOpen() bool {
 	return slices.ContainsFunc(is.sheets(), func(open *ui.Signal[bool]) bool { return open.Peek() })
 }
 
-// watchIssuesHub closes what belongs to the last hub once another is used.
-func (s *Shell) watchIssuesHub(st *state.AppState) {
-	is := s.issues
-	ui.Watch(func() uint64 {
-		_ = st.TrackAll()
-		return st.HubEpoch()
-	}, func(epoch, _ uint64) {
-		if is.hubEpoch == epoch {
-			return
-		}
-		is.hubEpoch = epoch
-		is.open.Set("")
-		s.forgetHub()
-		is.project.Set("")
-		is.filters.state.Set("")
-		is.filters.label.Set("")
-		is.closeSheets()
-		is.refreshing.Set(false)
-		is.talk = is.talk.OnlyDrafts()
-	})
+// leaveHub closes what is open of the last hub. What is written about its
+// issues stays, by hub and issue.
+func (is *issuesUI) leaveHub() {
+	is.open.Set("")
+	is.project.Set("")
+	is.filters.state.Set("")
+	is.filters.label.Set("")
+	is.closeSheets()
+	is.refreshing.Set(false)
+	is.talk = is.talk.OnlyDrafts()
 }
 
 const (
