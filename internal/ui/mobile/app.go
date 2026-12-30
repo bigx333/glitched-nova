@@ -874,7 +874,7 @@ func renderPushedThreadScreen(st *state.AppState, s *Shell) {
 
 	navBar("mobile-pushed-header", titleFn, func() {
 		backButton(st, s, "mobile-back-btn")
-	}, func() {
+	}, func(spare func() float32) {
 		renderCaptainAccessButton(st, s)
 		ui.Dynamic(func() {
 			_ = s.track()
@@ -892,9 +892,7 @@ func renderPushedThreadScreen(st *state.AppState, s *Shell) {
 				if working {
 					theme.Dot(p.Accent)
 				}
-				if hostName != "" {
-					Label(Meta, hostName, p.TextSecondary).Style(style.SingleLine(true), style.MaxWidth(navSideMax))
-				}
+				navName(func() string { return hostName }, spare)
 			})
 		})
 		renderThreadMenuButton(st, s)
@@ -968,12 +966,22 @@ func renderTopLevelShell(st *state.AppState, s *Shell) {
 				})
 			})
 		})
-	}, func() {
+	}, func(spare func() float32) {
+		// The name of a chat's hub is under its composer too, a tab's isn't.
+		always := func() float32 { return navSideMax }
 		row := ui.Row().Key("mobile-top-trailing").Style(style.Align(style.Center)).Children(func() {
 			renderCaptainAccessButton(st, s)
 			renderMobileCLIUpdateIcon(st, s)
 			// A page's title needs the room.
-			ui.Show(func() bool { return !onPage() }, func() { renderHubStatusPill(st, s) })
+			ui.Show(func() bool { return !onPage() }, func() {
+				ui.DynamicOn(func() bool { return s.activeTabSig.Get() == TabChat }, func(chat bool) {
+					if chat {
+						renderHubStatusPill(st, s, spare)
+					} else {
+						renderHubStatusPill(st, s, always)
+					}
+				})
+			})
 			renderThreadMenuButton(st, s)
 		})
 		ui.Watch(func() float32 { return row.Size().Get().Width }, func(w, _ float32) { trailing.Set(w) })
@@ -1021,18 +1029,21 @@ const navSideMax float32 = 116
 const navPad, navGap float32 = 6, 8
 
 func navTextWidth(s TextStyle, text string) float32 {
-	spec := typeScale[s]
-	return ui.ShapeText(text, style.Of(style.FontSize(spec.Size), style.FontWeight(style.Weight(spec.Weight))), 0).Width
+	return ui.ShapeText(text, s.StyleAttr(), 0).Width
 }
 
 // navBar builds the bar at the top of a screen: the screen surface, a
 // single-line title between the leading and trailing slots, and one hairline
 // toward the content. A title that fits is centered on the screen; a longer
-// one takes the room between the slots.
-func navBar(key string, title func() string, leading, trailing func()) {
+// one takes the room between the slots, on two smaller lines. trailing gets how much room the title
+// leaves over, which is negative if it doesn't fit on one line.
+func navBar(key string, title func() string, leading func(), trailing func(spare func() float32)) {
 	c := ui.Current()
 	ui.Column().Key(key).Style(style.Width(style.Fill), style.Background(func() style.Color { return theme.Current().Panel }), style.NoShrink(true)).Role(ui.RoleGroup).Children(func() {
 		var left, right, lead, trail ui.Element
+		spare := func() float32 {
+			return c.Size().Get().Width - 2*(navPad+navGap) - navTextWidth(NavTitle, title()) - lead.Size().Get().Width - trail.Size().Get().Width
+		}
 		sideMin := func() float32 {
 			titleW := navTextWidth(NavTitle, title())
 			barW := c.Size().Get().Width
@@ -1046,17 +1057,39 @@ func navBar(key string, title func() string, leading, trailing func()) {
 			left = ui.Row().Style(style.NoShrink(true), style.MinWidth(sideMin)).Children(func() {
 				lead = ui.Row().Style(style.Align(style.Center)).Children(leading)
 			})
-			LabelBind(NavTitle, title, style.Color{}).
-				Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.TextAlign(style.Center), style.SingleLine(true)).
-				Role(ui.RoleHeading).
-				Level(1)
+			ui.Row().Style(style.Grow(1), style.Basis(0), style.MinWidth(0)).Children(func() {
+				ui.DynamicOn(func() bool { return spare() < 0 }, func(long bool) {
+					l := LabelBind(NavTitle, title, style.Color{}).Style(style.Width(style.Fill), style.TextAlign(style.Center)).Role(ui.RoleHeading).Level(1)
+					if long {
+						l.Style(style.FontSize(typeScale[MetaStrong].Size), style.LineHeight(1.2), style.MaxLines(2))
+					} else {
+						l.Style(style.SingleLine(true))
+					}
+				})
+			})
 			right = ui.Row().Style(style.NoShrink(true), style.Justify(style.End), style.MinWidth(sideMin)).Children(func() {
-				trail = ui.Row().Style(style.Align(style.Center)).Children(trailing)
+				trail = ui.Row().Style(style.Align(style.Center))
+				trail.Children(func() { trailing(spare) })
 			})
 		})
 		_ = left
 		_ = right
 		theme.Divider()
+	})
+}
+
+// navName builds the name of a machine in the bar of a chat. It gives way when
+// the title doesn't fit on one line.
+func navName(name func() string, spare func() float32) {
+	shown := ui.NewSignal(false)
+	ui.Watch(func() [2]float32 {
+		return [2]float32{spare(), min(navTextWidth(Meta, name()), navSideMax) + navGap}
+	}, func(v, _ [2]float32) {
+		room, needs := v[0], v[1]
+		shown.Set(room >= needs || shown.Peek() && room >= 0) // the room without it, or with it
+	})
+	ui.Show(func() bool { return shown.Get() && name() != "" }, func() {
+		LabelBind(Meta, name, style.Color{}).Style(style.TextColor(func() style.Color { return theme.Current().TextSecondary }), style.SingleLine(true), style.MaxWidth(navSideMax))
 	})
 }
 
@@ -1084,7 +1117,7 @@ func renderMobileCLIUpdateIcon(st *state.AppState, s *Shell) {
 		}
 		lines := make([]string, 0, len(items))
 		for _, u := range items {
-			hostName := nonEmpty(u.HostName, st.HostDisplayName(u.HostID))
+			hostName := cliUpdateHostName(st, u)
 			lines = append(lines, fmt.Sprintf("%s · %s · %s", theme.LabName(u.Provider), formatCLIVersionDiff(u.Installed, u.Latest), hostName))
 		}
 		desc := "CLI updates available"
@@ -1134,8 +1167,8 @@ func renderMobileCLIUpdateIcon(st *state.AppState, s *Shell) {
 }
 
 // renderHubStatusPill builds the hub status in the nav bar: a state dot and
-// the hub name, with no outline and no fill.
-func renderHubStatusPill(st *state.AppState, s *Shell) {
+// the hub name if there is room, with no outline and no fill.
+func renderHubStatusPill(st *state.AppState, s *Shell, spare func() float32) {
 	labelFn := func() string {
 		_ = st.Track(state.DomainConnection, state.DomainData)
 		return st.ActiveHubLabel()
@@ -1166,11 +1199,7 @@ func renderHubStatusPill(st *state.AppState, s *Shell) {
 			}),
 			style.NoShrink(true),
 		)
-		LabelBind(Meta, labelFn, style.Color{}).Style(
-			style.TextColor(func() style.Color { return theme.Current().TextSecondary }),
-			style.SingleLine(true),
-			style.MaxWidth(navSideMax),
-		)
+		navName(labelFn, spare)
 	})
 }
 
@@ -2347,6 +2376,15 @@ func renderCLIUpdateSheet(st *state.AppState, s *Shell) {
 	})
 }
 
+// cliUpdateHostName names the machine of a CLI as the rest of the app does. The
+// update's own name for it is what the machine calls itself.
+func cliUpdateHostName(st *state.AppState, u protocol.CLIUpdateStatus) string {
+	if _, ok := st.HostByID(u.HostID); ok || u.HostName == "" || !st.IsRemoteHost(u.HostID) {
+		return st.HostDisplayName(u.HostID)
+	}
+	return u.HostName
+}
+
 // renderCLIUpdateRow builds one outdated CLI in the update sheet: what and
 // where it is, the version step, and its one action.
 func renderCLIUpdateRow(st *state.AppState, p theme.Palette, c *ui.Context, u protocol.CLIUpdateStatus) {
@@ -2355,7 +2393,7 @@ func renderCLIUpdateRow(st *state.AppState, p theme.Palette, c *ui.Context, u pr
 	needsIdle := st.CLIUpdateNeedsIdle[key]
 	errMsg := st.CLIUpdateError[key]
 
-	where := nonEmpty(u.HostName, st.HostDisplayName(u.HostID))
+	where := cliUpdateHostName(st, u)
 	if verDiff := formatCLIVersionDiff(u.Installed, u.Latest); verDiff != "" {
 		where += " · " + verDiff
 	}

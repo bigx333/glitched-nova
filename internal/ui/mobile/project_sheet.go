@@ -152,7 +152,7 @@ func renderProjectHostPicker(st *state.AppState, s *Shell) {
 				_ = s.track()
 				curP := theme.Current()
 				curHostID, _, th := configOf()
-				renderHostChoicePill(st, curP, s, "", st.ActiveHubLabel(), curHostID == "" || curHostID == "local")
+				renderHostChoicePill(st, curP, s, "", st.HostDisplayName(""), curHostID == "" || curHostID == "local")
 				if th == nil {
 					for _, sp := range st.ConfiguredSandboxProviders() {
 						cloudID := state.CloudProviderHostID(sp.ID)
@@ -163,7 +163,7 @@ func renderProjectHostPicker(st *state.AppState, s *Shell) {
 					if h.IsLocal || h.Kind == protocol.HostKindLocal || h.Kind == protocol.HostKindSandbox {
 						continue
 					}
-					renderHostChoicePill(st, curP, s, h.ID, nonEmpty(h.Name, h.ID), curHostID == h.ID)
+					renderHostChoicePill(st, curP, s, h.ID, st.HostDisplayName(h.ID), curHostID == h.ID)
 				}
 			})
 		})
