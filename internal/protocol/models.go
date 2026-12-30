@@ -290,6 +290,24 @@ const (
 	PermissionPlan       PermissionMode = "plan"
 )
 
+// OrPlan is m by its usual name, or Plan if it is no known mode: an agent would
+// take that for one that allows more.
+func (m PermissionMode) OrPlan() PermissionMode {
+	switch {
+	case m == "ask":
+		return PermissionSupervised
+	case !m.Valid():
+		return PermissionPlan
+	}
+	return m
+}
+
+// AllowsLess reports whether m allows less than other. None allows least.
+func (m PermissionMode) AllowsLess(other PermissionMode) bool {
+	order := []PermissionMode{PermissionPlan, PermissionSupervised, PermissionAutoEdit, PermissionFullAccess}
+	return slices.Index(order, m.OrPlan()) < slices.Index(order, other.OrPlan())
+}
+
 // Valid reports whether m is empty (inherit the default) or a known mode.
 func (m PermissionMode) Valid() bool {
 	switch m {
@@ -1870,6 +1888,7 @@ type HostSandboxMeta struct {
 	Size           string            `json:"size,omitempty"`
 	Image          string            `json:"image,omitempty"`
 	SnapshotID     string            `json:"snapshotId,omitempty"`
+	ForkedFrom     string            `json:"forkedFrom,omitempty"` // the host that the hub made it from
 	DesktopURL     string            `json:"desktopUrl,omitempty"`
 	AutoStopIdleMs       int64             `json:"autoStopIdleMs,omitempty"`
 	AutoStopIdleExplicit bool              `json:"autoStopIdleExplicit,omitempty"`
@@ -2030,6 +2049,7 @@ type SandboxInstance struct {
 	Size         string            `json:"size,omitempty"`
 	Image        string            `json:"image,omitempty"`
 	SnapshotID   string            `json:"snapshotId,omitempty"`
+	ForkedFrom   string            `json:"-"` // kept in HostSandboxMeta
 	Platform     string            `json:"platform,omitempty"`
 	Arch         string            `json:"arch,omitempty"`
 	WorkDir      string            `json:"workDir,omitempty"`

@@ -3,7 +3,9 @@ package state
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"glitched-nova/internal/protocol"
@@ -70,6 +72,22 @@ func (s *AppState) SetThreadTodoDone(threadID string, i int, td protocol.TodoIte
 		td.Status = todoCompleted
 	}
 	s.ChangeThreadTodo(threadID, protocol.TodoChange{Op: protocol.TodoChangeSet, Index: i, Item: td})
+}
+
+// AddThreadTodo adds a to-do at the end of the thread's, unless title is blank.
+func (s *AppState) AddThreadTodo(threadID, title string) bool {
+	title = strings.TrimSpace(title)
+	if title == "" {
+		return false
+	}
+	td := protocol.TodoItem{ID: fmt.Sprintf("todo-%d", time.Now().UnixNano()), Title: title, Status: todoPending}
+	s.ChangeThreadTodo(threadID, protocol.TodoChange{Op: protocol.TodoChangeAdd, Index: -1, Item: td})
+	return true
+}
+
+// RemoveThreadTodo deletes td, item i of the thread's to-dos as shown.
+func (s *AppState) RemoveThreadTodo(threadID string, i int, td protocol.TodoItem) {
+	s.ChangeThreadTodo(threadID, protocol.TodoChange{Op: protocol.TodoChangeRemove, Index: i, Item: td})
 }
 
 // ChangeThreadTodo shows the thread's to-dos with the change (see ThreadTodos)

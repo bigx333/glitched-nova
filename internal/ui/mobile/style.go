@@ -686,7 +686,7 @@ type GroupRowSpec struct {
 	Title    string
 	Wrap     bool   // a long title takes two lines instead of being cut short
 	Subtitle string // a second line in Meta
-	Value    string // trailing text in Meta, as a state or a count
+	Value    string // trailing text in Meta, as a state or a count; a long one is cut
 	// Trailing builds a trailing control: a switch, a compact Button, a Chip.
 	Trailing func()
 	Chevron  bool // the row goes somewhere
@@ -740,7 +740,7 @@ func GroupRow(key any, spec GroupRowSpec) ui.Element {
 			}
 		})
 		if spec.Value != "" {
-			theme.Tabular(Label(Meta, spec.Value, mygostyle.Color{})).Style(mygostyle.SingleLine(true), mygostyle.NoShrink(true))
+			theme.Tabular(Label(Meta, spec.Value, mygostyle.Color{})).Style(mygostyle.SingleLine(true), mygostyle.NoShrink(true), mygostyle.MaxWidth(mygostyle.Percent(40)))
 		}
 		if spec.Trailing != nil {
 			spec.Trailing()

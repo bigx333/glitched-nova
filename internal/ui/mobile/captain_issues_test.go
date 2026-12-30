@@ -1,6 +1,7 @@
 package mobile
 
 import (
+	"errors"
 	"slices"
 	"testing"
 	"time"
@@ -12,13 +13,23 @@ import (
 // A Captain's menu leads to its issues, an issue opens over them, and Back goes
 // the same way.
 func TestPhoneCaptainIssues(t *testing.T) {
-	_, st, sh, tt := issuePhone(t)
+	hub, st, sh, tt := issuePhone(t)
 	tt.Resize(390, 844)
 	st.UpsertThread(protocol.Thread{ID: "cap", Kind: protocol.ThreadKindCaptain, Title: "Kirk", Status: protocol.ThreadStatusIdle})
 	sh.openThread(st, "cap")
 	advanceFrames(tt, 300*time.Millisecond)
 	press(t, tt, "Thread menu")
 	pressRow(t, tt, "Issues")
+	// Issues of others don't mean that the hub's list is there.
+	wantTexts(t, tt, "Captain Issues", "Loading issues…")
+	wantNoTexts(t, tt, "No Captain issues")
+	hub.fail = errors.New("the database is locked")
+	refreshIssues(st, sh.issues)
+	advanceFrames(tt, 100*time.Millisecond)
+	wantTexts(t, tt, "Couldn't load the issues", "the database is locked")
+	hub.fail = nil
+	tapByLabel(t, tt, "Try again")
+	advanceFrames(tt, 100*time.Millisecond)
 	wantTexts(t, tt, "Captain Issues", "No Captain issues", "Issues assigned to this Captain appear here.")
 
 	// It is live, and has those of this Captain only.
@@ -85,7 +96,7 @@ func TestCaptainIssuesAreNotSelected(t *testing.T) {
 
 // The pages of a thread go with it, also from the way back.
 func TestPagesOfADeletedThreadGo(t *testing.T) {
-	for _, page := range []PageRef{{captainIssuesPage, "cap"}, {diffsPage, "cap"}, {diffsPage, "cap?a/b.go"}, {filesPage, fileAt{thread: "cap", path: "a:b?.go", file: true}.id()}, {artifactsPage, "cap"}} {
+	for _, page := range []PageRef{{captainIssuesPage, "cap"}, {diffsPage, "cap"}, {diffsPage, "cap?a/b.go"}, {filesPage, fileAt{thread: "cap", path: "a:b?.go", file: true}.id()}, {artifactsPage, "cap"}, {linkedPage, "cap"}} {
 		for _, covered := range []bool{false, true} {
 			_, st, sh, tt := issuePhone(t)
 			st.UpsertThread(protocol.Thread{ID: "cap", Kind: protocol.ThreadKindCaptain, Title: "Kirk", Status: protocol.ThreadStatusIdle})

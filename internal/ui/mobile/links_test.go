@@ -229,10 +229,10 @@ func TestPhoneProjectSheetMovesTheThread(t *testing.T) {
 		if up := updates(be); len(up) != 1 || up[0].ID != "cap-1" || *up[0].ProjectID != "proj-2" || *up[0].WorktreeMode != "checkout" {
 			t.Fatalf("asked the hub for %+v", up)
 		}
-		// Its menu has no such entry, as on the desktop.
+		// Its menu offers it too, as on the desktop.
 		sh.openThreadMenu(st, "cap-1")
 		advanceFrames(tt, 600*time.Millisecond)
-		if tt.HasText("Move to Project") || !tt.HasText("Rename…") {
+		if !tt.HasText("Move to Project") || !tt.HasText("Rename…") {
 			t.Errorf("the menu shows %q", tt.Texts())
 		}
 	})
@@ -279,7 +279,10 @@ func TestPhoneLinkToAnIssueByItsCode(t *testing.T) {
 	}
 	advanceFrames(tt, 300*time.Millisecond)
 	wantTexts(t, tt, "Loading issues…")
-	st.IssueStates = []protocol.IssueState{{ID: "todo", Name: "Todo"}}
+	st.IssueStates = []protocol.IssueState{{ID: "todo", Name: "Todo"}} // they come on their own
+	st.Touch(state.DomainData)
+	advanceFrames(tt, 300*time.Millisecond)
+	wantTexts(t, tt, "Loading issues…")
 	st.Issues = []protocol.Issue{{ID: "i-7", Code: "CAP-7", Title: "Keep drafts"}}
 	st.Touch(state.DomainData)
 	advanceFrames(tt, 300*time.Millisecond)

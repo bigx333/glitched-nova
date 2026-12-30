@@ -26,7 +26,7 @@ func projectOfNew(st *state.AppState, open *ui.Signal[bool], choose func()) {
 func renderProjectChoice(st *state.AppState, key string, cur *ui.Signal[string], why func(protocol.Project) string, none string, choose func(id string), pal *ui.Memo[theme.Palette]) {
 	ui.Show(func() bool {
 		st.Track(state.DomainData)
-		return len(st.Projects) > 1 || (none != "" && len(st.Projects) > 0)
+		return len(st.Projects) > 1 || (none != "" && (len(st.Projects) > 0 || st.ProjectGone(cur.Get())))
 	}, func() {
 		ui.Row().Children(func() {
 			renderThreadFilterMenu(key, "Project", cur, func(m *ui.Menu) {
@@ -46,6 +46,9 @@ func renderProjectChoice(st *state.AppState, key string, cur *ui.Signal[string],
 					if pr.ID == cur.Get() {
 						return pr.Name
 					}
+				}
+				if st.ProjectGone(cur.Get()) {
+					return "Unavailable project"
 				}
 				return none
 			}, pal)

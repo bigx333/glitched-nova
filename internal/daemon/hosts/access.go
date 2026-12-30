@@ -1,0 +1,47 @@
+package hosts
+
+import (
+	"cmp"
+	"context"
+	"strings"
+
+	"glitched-nova/internal/client"
+	"glitched-nova/internal/protocol"
+)
+
+// AccessOf is what t runs with on its machine, whose preferences prefs reads.
+// Only that machine knows what a blank access means, so whatever sends a thread
+// or a draft to another one sends this with it.
+func AccessOf(ctx context.Context, t protocol.Thread, prefs func(context.Context) (protocol.AppPreferences, error)) (protocol.PermissionMode, error) {
+	if t.Subagent != nil && t.Subagent.Placement == protocol.SubagentPlacementShared {
+		return protocol.PermissionPlan, nil
+	}
+	if strings.TrimSpace(string(t.PermissionMode)) != "" {
+		return t.PermissionMode, nil
+	}
+	p, err := prefs(ctx)
+	if err != nil {
+		return "", err
+	}
+	return cmp.Or(p.DefaultPermissions, protocol.PermissionSupervised), nil
+}
+
+// AtSend makes the parameters of a call to another machine once that is
+// connected, directly before the call. What creates or starts something reads
+// the access here: getting there can take a while, and the user may lower it
+// meanwhile. What counts is the moment when the finished request is handed to
+// the connection: a wait in its queue can't be told from one on the network.
+// If it fails, nothing is sent and the error is ErrNotSent.
+type AtSend func(context.Context) (any, error)
+
+// ErrNotSent says that a call never went out.
+var ErrNotSent = client.ErrNotSent
+
+// Params makes them, for a call that stays here.
+func (at AtSend) Params(ctx context.Context) (any, error) {
+	p, err := at(ctx)
+	if err != nil {
+		return nil, client.NotSent(err)
+	}
+	return p, nil
+}

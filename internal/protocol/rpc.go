@@ -6,7 +6,9 @@ package protocol
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"strings"
 )
 
 // ProtocolVersion is the wire protocol version negotiated between clients and novad.
@@ -62,6 +64,13 @@ func (e *RPCError) Error() string {
 		return "<nil>"
 	}
 	return fmt.Sprintf("%s: %s", e.Code, e.Message)
+}
+
+// UnknownMethod reports the answer of a hub, or of a machine behind it, that
+// is too old for an RPC method.
+func UnknownMethod(err error) bool {
+	var rpcErr *RPCError
+	return errors.As(err, &rpcErr) && rpcErr.Code == ErrCodeNotFound && strings.Contains(rpcErr.Message, "unknown RPC method")
 }
 
 // NewRPCError constructs a structured RPCError.

@@ -929,7 +929,7 @@ func seedPagesTestStateWithBackend(bk *recordingBackend) *state.AppState {
 		{ID: "gpt-5-codex", ProviderID: "codex", Name: "GPT-5 Codex", Enabled: true},
 	}
 	st.Threads = []protocol.Thread{
-		{ID: "th-1", Code: "CAP-1", ProjectID: "proj-1", FolderID: "fld-1", Title: "Native shell foundation", Status: protocol.ThreadStatusWorking, ProviderID: "claude", ModelID: "claude-sonnet-4-5", Pinned: true, Tags: []string{"ui"}, Branch: "feat/shell", DiffStat: &protocol.DiffStat{Additions: 42, Deletions: 5}, UpdatedAt: now},
+		{ID: "th-1", Code: "CAP-1", ProjectID: "proj-1", FolderID: "fld-1", Title: "Native shell foundation", Status: protocol.ThreadStatusWorking, ProviderID: "claude", ModelID: "claude-sonnet-4-5", Pinned: true, Tags: []string{"tag-1"}, Branch: "feat/shell", DiffStat: &protocol.DiffStat{Additions: 42, Deletions: 5}, UpdatedAt: now},
 		{ID: "th-2", Code: "CAP-2", ProjectID: "proj-1", CaptainID: "cap-1", Title: "Approve database migration", Status: protocol.ThreadStatusWaiting, ProviderID: "codex", ModelID: "gpt-5-codex", NeedsAttention: true, UnreadCount: 2, UpdatedAt: now},
 		{ID: "th-3", Code: "CAP-3", ProjectID: "proj-2", FolderID: "fld-2", Title: "Refactor diff parser", Status: protocol.ThreadStatusIdle, Settled: true, UpdatedAt: now},
 		{ID: "th-4", Code: "CAP-4", ProjectID: "proj-1", Title: "Archived cleanup", Status: protocol.ThreadStatusIdle, Archived: true, UpdatedAt: now},
@@ -3684,6 +3684,9 @@ func TestSettingsPromptSuggestionsToggleAndSearch(t *testing.T) {
 
 	if !tt.HasText("Suggest next prompt") {
 		t.Fatalf("expected 'Suggest next prompt' setting row in General; texts=%q", tt.Texts())
+	}
+	if !strings.Contains(strings.Join(tt.Texts(), " "), "Press Tab to fill, Esc to dismiss.") {
+		t.Error("the desktop's setting doesn't name the keys")
 	}
 	if !st.Preferences.PromptSuggestionsEnabled() {
 		t.Fatalf("expected PromptSuggestionsEnabled default true")

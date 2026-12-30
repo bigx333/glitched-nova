@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -371,7 +372,8 @@ func (s *Session) Attach(t Target) {
 		}
 
 		wrappedConn := &shellReadinessConn{
-			conn: conn,
+			conn:  conn,
+			ready: make(chan struct{}),
 			onApplied: func(sawOut, bracketed bool) {
 				t.Post(func() {
 					s.mu.Lock()
@@ -487,18 +489,18 @@ func AskAndEnd(st *state.AppState, id, hostID string, unsure bool, post func(fn 
 			return // the question was still open
 		}
 		ending()
-		End(st, id, post, done)
+		endShell(st, id, hostID, unsure, post, done)
 	}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
 		var res protocol.TerminalListResult
 		err := hub.Call(ctx, protocol.MethodTerminalList, protocol.TerminalListParams{HostID: hostID}, &res)
-		running, told := "", false
+		running, answered := "", err == nil && hostID != ""
 		if err == nil {
 			for _, s := range res.Sessions {
 				if s.ID == id {
-					running, told = s.Foreground, true
+					running, answered = s.Foreground, true
 				}
 			}
 		}
@@ -507,7 +509,7 @@ func AskAndEnd(st *state.AppState, id, hostID string, unsure bool, post func(fn 
 			case st.HubEpoch() != epoch:
 			case running != "":
 				st.Confirm(fmt.Sprintf("End %s?", running), "It runs in this shell and ends with it.", "End Shell", end)
-			case unsure && !told:
+			case unsure && !answered:
 				st.Confirm("End this shell?", "Its machine didn't say whether a program runs in it. It would end with the shell.", "End Shell", end)
 			default:
 				end()
@@ -520,6 +522,12 @@ func AskAndEnd(st *state.AppState, id, hostID string, unsure bool, post func(fn 
 // running, out of reach and holding its ports. done hears whether it worked,
 // unless another hub is used by then; it may be nil.
 func End(st *state.AppState, id string, post func(fn func()), done func(ok bool)) {
+	endShell(st, id, "", false, post, done)
+}
+
+// endShell is End. With unsure, a hub that doesn't find the shell may only not
+// reach its machine: the shell has ended if the machine itself doesn't list it.
+func endShell(st *state.AppState, id, hostID string, unsure bool, post func(fn func()), done func(ok bool)) {
 	if st.Backend == nil {
 		return
 	}
@@ -530,6 +538,10 @@ func End(st *state.AppState, id string, post func(fn func()), done func(ok bool)
 		err := hub.Call(ctx, protocol.MethodTerminalClose, protocol.IDParams{ID: id}, nil)
 		var rpcErr *protocol.RPCError
 		ok := err == nil || errors.As(err, &rpcErr) && rpcErr.Code == protocol.ErrCodeNotFound
+		if ok && err != nil && unsure {
+			var res protocol.TerminalListResult
+			ok = hostID != "" && hub.Call(ctx, protocol.MethodTerminalList, protocol.TerminalListParams{HostID: hostID}, &res) == nil && !slices.ContainsFunc(res.Sessions, func(s protocol.TerminalSession) bool { return s.ID == id && s.Running })
+		}
 		if ok && done == nil {
 			return
 		}

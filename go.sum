@@ -2,8 +2,8 @@ github.com/Broderick-Westrope/pele-go v0.2.0 h1:+3jpTS571UJzldewer5Wp5OhOPxLtpfC
 github.com/Broderick-Westrope/pele-go v0.2.0/go.mod h1:3p965gnQ/FvxoAef4Tmmn18mSFxA3Ui0/Bbo450IEGw=
 github.com/ProtonMail/go-crypto v1.5.2 h1:cucYnvqcY7UOXVD//mSyjeaPY0SSN3v5cDkYPxumINk=
 github.com/ProtonMail/go-crypto v1.5.2/go.mod h1:/RaSu30DaKO4RY+XdV/ACcCcZkGr7AhUIduq5sjzzCo=
-github.com/bigx333/mygo v0.10.1-0.20261229001939-dff763b06a70 h1:yNIz8GWjbo2amTRUkYS77wq32VGUeFmwuyU7Jjvi/wU=
-github.com/bigx333/mygo v0.10.1-0.20261229001939-dff763b06a70/go.mod h1:caWCQxEGkin28tUqc515hTKY7sRpXbkVDRs9/kBNCGc=
+github.com/bigx333/mygo v0.10.1-glitched.1 h1:3JbkqPLWl3oZtAlPNrkjfULpu7XFKQAslfYaYwtHsOw=
+github.com/bigx333/mygo v0.10.1-glitched.1/go.mod h1:caWCQxEGkin28tUqc515hTKY7sRpXbkVDRs9/kBNCGc=
 github.com/bmatcuk/doublestar/v4 v4.10.9 h1:bVvNN2pnJG17f0/Zn0kYmyPVYxzJFbCpv3w7BM8wyL0=
 github.com/bmatcuk/doublestar/v4 v4.10.9/go.mod h1:xBQ8jztBU6kakFMg+8WGxn0c6z1fTSPVIjEY1Wr7jzc=
 github.com/cloudflare/circl v1.6.5 h1:O64F26HEqNhznd/hrC5KZXVKYuKM2rx4deZDTc4ihQA=

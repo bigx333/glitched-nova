@@ -437,7 +437,12 @@ func TestBoatIdleKeepAliveRenewsOncePerExplicitActivity(t *testing.T) {
 
 	// Agent-scoped ThreadUpdate permission check on a sleeping Boat VM must wake it first
 	// and pass the effective TTL (300s for 5-min global pref) into resume.
-	agentCli := newConnectedClient(t, hub, hub.Tokens().Agent, protocol.ScopeAgent)
+	// The agent may do as much as any thread, so it isn't refused for what the VM's may do.
+	own, err := cli.ThreadCreate(ctx, protocol.ThreadCreateParams{Title: "asks", WorktreeMode: "scratch", ProviderID: "mock", ModelID: "mock-model", PermissionMode: protocol.PermissionFullAccess})
+	if err != nil {
+		t.Fatal(err)
+	}
+	agentCli := newAgentClient(t, hub, own.ID)
 	mode := protocol.PermissionSupervised
 	boat.finish <- nil
 	if _, err := agentCli.ThreadUpdate(ctx, protocol.ThreadUpdateParams{ID: th.ID, PermissionMode: &mode}); err != nil {

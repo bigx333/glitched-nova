@@ -20,10 +20,11 @@ const (
 	remoteHistoryFetchConcurrency  = 4
 )
 
-type remoteHistorySyncState struct {
-	hostID string
-	dirty  bool
-}
+// remoteHistorySyncKey has the host, so that one that only says it has a thread
+// doesn't take the place of the one that does.
+type remoteHistorySyncKey struct{ hostID, threadID string }
+
+type remoteHistorySyncState struct{ dirty bool }
 
 func (s *Server) backgroundContext() context.Context {
 	s.mu.RLock()
@@ -52,6 +53,9 @@ func (s *Server) cacheRemoteThreadHistories(ctx context.Context, hostID string, 
 	candidates := make([]protocol.Thread, 0, len(threads))
 	for _, th := range threads {
 		if strings.TrimSpace(th.ID) == "" {
+			continue
+		}
+		if !s.rememberRemoteThreadInfo(th, hostID) {
 			continue
 		}
 		_ = s.store.UpsertRemoteThreadReplicaMeta(ctx, hostID, th)
@@ -151,15 +155,15 @@ func (s *Server) scheduleRemoteHistorySync(hostID, threadID string) {
 		return
 	}
 
+	key := remoteHistorySyncKey{hostID, threadID}
 	s.remoteHistorySyncMu.Lock()
-	if existing, ok := s.remoteHistorySync[threadID]; ok {
-		existing.hostID = hostID
+	if existing, ok := s.remoteHistorySync[key]; ok {
 		existing.dirty = true
 		s.remoteHistorySyncMu.Unlock()
 		return
 	}
-	st := &remoteHistorySyncState{hostID: hostID}
-	s.remoteHistorySync[threadID] = st
+	st := &remoteHistorySyncState{}
+	s.remoteHistorySync[key] = st
 	s.remoteHistorySyncMu.Unlock()
 
 	s.goCleanup(func() {
@@ -170,31 +174,36 @@ func (s *Server) scheduleRemoteHistorySync(hostID, threadID string) {
 			case <-bg.Done():
 				timer.Stop()
 				s.remoteHistorySyncMu.Lock()
-				delete(s.remoteHistorySync, threadID)
+				delete(s.remoteHistorySync, key)
 				s.remoteHistorySyncMu.Unlock()
 				return
 			case <-timer.C:
 			}
 
 			s.remoteHistorySyncMu.Lock()
-			curHost := st.hostID
 			st.dirty = false
 			s.remoteHistorySyncMu.Unlock()
 
-			if cli := s.hosts.ConnectedPeerClient(curHost); cli != nil {
+			if cli := s.hosts.ConnectedPeerClient(hostID); cli != nil {
 				syncCtx, cancel := context.WithTimeout(bg, 5*time.Second)
 				// The thread itself too: nobody can ask for its title or todos
 				// once the sandbox is gone.
-				if th, err := cli.ThreadGet(syncCtx, threadID); err == nil && th != nil {
-					_ = s.store.UpsertRemoteThreadReplicaMeta(syncCtx, curHost, *th)
+				owner := ""
+				if th, err := cli.ThreadGet(syncCtx, threadID); err != nil || th == nil {
+					owner, _ = s.threadOnRecord(syncCtx, threadID)
+				} else if s.takeRemoteThread(th, hostID) {
+					owner = hostID
+					_ = s.store.UpsertRemoteThreadReplicaMeta(syncCtx, hostID, *th)
 				}
-				s.fetchAndCacheRemoteThreadHistory(syncCtx, curHost, cli, threadID, false)
+				if owner == hostID {
+					s.fetchAndCacheRemoteThreadHistory(syncCtx, hostID, cli, threadID, false)
+				}
 				cancel()
 			}
 
 			s.remoteHistorySyncMu.Lock()
 			if !st.dirty {
-				delete(s.remoteHistorySync, threadID)
+				delete(s.remoteHistorySync, key)
 				s.remoteHistorySyncMu.Unlock()
 				return
 			}
@@ -245,7 +254,7 @@ func (s *Server) scheduleRemoteHistoryWarm(hostID string, threads []protocol.Thr
 		var todo []string
 		for _, th := range snapshot {
 			tid := strings.TrimSpace(th.ID)
-			if tid == "" || th.AtWork() {
+			if tid == "" || th.AtWork() || !s.rememberRemoteThread(tid, hostID) {
 				continue
 			}
 			if prev, ok := statusByID[tid]; ok {
@@ -254,9 +263,9 @@ func (s *Server) scheduleRemoteHistoryWarm(hostID string, threads []protocol.Thr
 				}
 			}
 			s.remoteHistorySyncMu.Lock()
-			_, inFlight := s.remoteHistorySync[tid]
+			_, inFlight := s.remoteHistorySync[remoteHistorySyncKey{hostID, tid}]
 			if !inFlight {
-				s.remoteHistorySync[tid] = &remoteHistorySyncState{hostID: hostID}
+				s.remoteHistorySync[remoteHistorySyncKey{hostID, tid}] = &remoteHistorySyncState{}
 			}
 			s.remoteHistorySyncMu.Unlock()
 			if inFlight {
@@ -272,9 +281,9 @@ func (s *Server) scheduleRemoteHistoryWarm(hostID string, threads []protocol.Thr
 			var resync []string
 			s.remoteHistorySyncMu.Lock()
 			for _, tid := range todo {
-				if st, ok := s.remoteHistorySync[tid]; ok {
+				if st, ok := s.remoteHistorySync[remoteHistorySyncKey{hostID, tid}]; ok {
 					dirty := st.dirty
-					delete(s.remoteHistorySync, tid)
+					delete(s.remoteHistorySync, remoteHistorySyncKey{hostID, tid})
 					if dirty {
 						resync = append(resync, tid)
 					}

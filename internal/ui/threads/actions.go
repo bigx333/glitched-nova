@@ -162,13 +162,13 @@ func Archive(st *state.AppState, ids []string, archived bool) {
 func AddTag(st *state.AppState, ids []string, tag protocol.Tag) {
 	bulk{
 		change: func(th *protocol.Thread) {
-			if !slices.Contains(th.Tags, tag.Name) {
-				th.Tags = append(slices.Clone(th.Tags), tag.Name)
+			if !slices.Contains(th.Tags, tag.ID) {
+				th.Tags = append(slices.Clone(th.Tags), tag.ID)
 			}
 		},
 		undo: func(cur *protocol.Thread, _, was protocol.Thread) {
-			if !slices.Contains(was.Tags, tag.Name) {
-				cur.Tags = slices.DeleteFunc(slices.Clone(cur.Tags), func(name string) bool { return name == tag.Name })
+			if !slices.Contains(was.Tags, tag.ID) {
+				cur.Tags = slices.DeleteFunc(slices.Clone(cur.Tags), func(id string) bool { return id == tag.ID })
 			}
 		},
 		call: func(ctx context.Context, hub state.Backend, id string) error {

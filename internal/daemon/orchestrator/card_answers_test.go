@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -572,8 +573,12 @@ func TestCardAnswer_AwaitedWhenItsTurnEnds(t *testing.T) {
 		_ = r.eng.Shutdown(ctx)
 		var beforeStore atomic.Pointer[func()]
 		r.eng = newCardEngineAt(t, r.st, r.mock, func() time.Time {
-			if f := beforeStore.Swap(nil); f != nil {
-				(*f)()
+			// Only as the answer is stored: the session's own goroutine may still be
+			// at the request before, and would wait here for an end that it handles.
+			if beforeStore.Load() != nil && strings.Contains(string(debug.Stack()), ".AnswerRequest(") {
+				if f := beforeStore.Swap(nil); f != nil {
+					(*f)()
+				}
 			}
 			return time.Now()
 		})

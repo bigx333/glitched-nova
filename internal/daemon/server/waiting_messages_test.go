@@ -219,7 +219,7 @@ func TestMessagesWaitForASleepingMachine(t *testing.T) {
 			att := upload(t, h.cli, h.thread, "shot.png", "image/png", img)
 			h.sleep()
 
-			res := h.send(protocol.MessageSendParams{Text: "first", AttachmentIDs: []string{att.ID}, ModelID: "mock-opus", Effort: protocol.EffortHigh, PermissionMode: protocol.PermissionAutoEdit, CommandID: "c1"})
+			res := h.send(protocol.MessageSendParams{Text: "first", AttachmentIDs: []string{att.ID}, ModelID: "mock-opus", Effort: protocol.EffortHigh, PermissionMode: protocol.PermissionPlan, CommandID: "c1"})
 			if res.Queued == nil || res.Queued.Mode != protocol.QueuedMessageModeWaiting || len(res.Queued.Attachments) != 1 {
 				t.Fatalf("answer %+v", res)
 			}
@@ -244,7 +244,7 @@ func TestMessagesWaitForASleepingMachine(t *testing.T) {
 			if turn := h.agent.Sessions()[0].SentTurns()[0]; turn.Model != "mock-opus" || turn.Effort != protocol.EffortHigh {
 				t.Errorf("delivered with %q, %q", turn.Model, turn.Effort)
 			}
-			if th, err := h.peer.Store().GetThread(t.Context(), h.thread); err != nil || th.PermissionMode != protocol.PermissionAutoEdit {
+			if th, err := h.peer.Store().GetThread(t.Context(), h.thread); err != nil || th.PermissionMode != protocol.PermissionPlan {
 				t.Errorf("delivered with the access %q %v", th.PermissionMode, err)
 			}
 			if got := h.userMessages(t, h.thread); len(got) != 2 {
@@ -269,8 +269,9 @@ func TestWaitingMessagesKeepSteerAndQueue(t *testing.T) {
 	}
 	h.box.finish <- nil
 	waitUntil(t, "the messages", func() bool { return len(h.waiting()) == 0 })
-	steers := h.agent.Sessions()[0].RecordedSteers()
-	if len(steers) != 1 || !strings.Contains(steers[0].Text, "in red") {
+	// The machine has it by then, and passes it on to the agent on its own.
+	waitUntil(t, "the steer", func() bool { return len(h.agent.Sessions()[0].RecordedSteers()) > 0 })
+	if steers := h.agent.Sessions()[0].RecordedSteers(); len(steers) != 1 || !strings.Contains(steers[0].Text, "in red") {
 		t.Errorf("steered %+v", steers)
 	}
 	if q := h.list().Queue; len(q) != 1 || q[0].Text != "later" {
