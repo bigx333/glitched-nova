@@ -219,6 +219,7 @@ func (s *AppState) SwitchToHub(hub HubProfileView) {
 	s.Captains = nil
 	s.UnrecordedCaptains = nil
 	s.CaptainRosters = nil
+	s.archivedCrew = nil
 	s.rosterApplied = nil
 	s.rosterListed = nil
 	s.rosterFloor = s.rosterGen.Load()

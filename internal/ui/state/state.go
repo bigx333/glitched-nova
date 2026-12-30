@@ -354,6 +354,7 @@ type AppState struct {
 	// CaptainRosters holds each Captain's captain.crewList result, refetched
 	// alongside Captains on every thread hint. Read it via CaptainCrew.
 	CaptainRosters  map[string][]protocol.Thread
+	archivedCrew    map[string]*ArchivedCrew // by Captain, see LoadArchivedCrew
 	PendingLaunches map[string]*PendingLaunch
 	launchRevs      map[string]int64  // newest Launch.Rev seen, by launch
 	launchedThreads map[string]string // launch ID -> the thread it made

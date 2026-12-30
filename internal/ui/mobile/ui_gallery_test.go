@@ -599,6 +599,32 @@ func openGalIssue(g *mobileGallery) {
 	g.settle()
 }
 
+// openCrew shows the crew page of a thread, with threads of every kind on it.
+func openCrew(width float32, threadID, tap string) func(*mobileGallery) {
+	return func(g *mobileGallery) {
+		g.tt.Resize(width, 844)
+		now := time.Now()
+		sub := func(id, title, parent string, kind protocol.ThreadKind, status protocol.ThreadStatus) protocol.Thread {
+			return protocol.Thread{ID: id, Title: title, ParentThreadID: parent, Kind: kind, Status: status, ProviderID: "codex", ModelID: "gpt-5-codex", HostID: "local", ProjectID: "proj-nova", UpdatedAt: now}
+		}
+		gone := sub("th-gal-gone", "Compare the two signing services", galCaptain, protocol.ThreadKindSubagent, protocol.ThreadStatusIdle)
+		gone.CaptainID, gone.Archived = galCaptain, true
+		g.be.archivedCrew = []protocol.Thread{gone}
+		for _, root := range []string{galCaptain, galWorking} {
+			g.st.UpsertThread(sub("sub1"+root, "Review the change to the release script", root, protocol.ThreadKindSubagent, protocol.ThreadStatusWorking))
+			g.st.UpsertThread(sub("sub2"+root, "Run the slow tests", "sub1"+root, protocol.ThreadKindSubagent, protocol.ThreadStatusIdle))
+			g.st.UpsertThread(sub("sub3"+root, "Read the logs of the last three runs on the small machine", "sub2"+root, protocol.ThreadKindSubagent, protocol.ThreadStatusWaiting))
+			g.st.UpsertThread(sub("side"+root, "Why is the build slow?", root, protocol.ThreadKindSideThread, protocol.ThreadStatusIdle))
+		}
+		g.st.CaptainRosters = map[string][]protocol.Thread{galCaptain: slices.DeleteFunc(slices.Clone(g.st.Threads), func(t protocol.Thread) bool { return t.CaptainID != galCaptain }), "cap-gal-docs": {}}
+		g.sh.openPage(crewPage, threadID)
+		g.settle()
+		if tap != "" {
+			g.tap(tap)
+		}
+	}
+}
+
 func galIssues(n int) []protocol.Issue {
 	titles := []string{"The thread list stutters while a Captain's crew is running on many machines at once", "Paste an image into the composer", "Say why a sandbox could not start", "Rename a project"}
 	states := []string{"doing", "todo", "todo", "done"}
@@ -1031,6 +1057,24 @@ func mobileGalleryScenes() []mobileScene {
 			seedGalPlaces(g.st)
 			g.sh.ActivityBucket = bucketWorking
 		}},
+		{name: "agents-320", setup: func(g *mobileGallery) {
+			g.tt.Resize(320, 844)
+			g.sh.ActiveTab = TabAgents
+			g.settle()
+			g.sh.AgentsScroll.ScrollTo(0, 800)
+		}},
+		{name: "agents-390", setup: func(g *mobileGallery) {
+			g.sh.ActiveTab = TabAgents
+			g.settle()
+			g.sh.AgentsScroll.ScrollTo(0, 800)
+		}},
+		{name: "crew-390", setup: openCrew(galWidth, galCaptain, "")},
+		{name: "crew-320", setup: openCrew(320, galCaptain, "")},
+		{name: "crew-done-390", setup: openCrew(galWidth, galCaptain, "Done crew, 2")},
+		{name: "crew-done-320", setup: openCrew(320, galCaptain, "Done crew, 2")},
+		{name: "crew-thread-390", setup: openCrew(galWidth, galWorking, "")},
+		{name: "crew-thread-320", setup: openCrew(320, galWorking, "")},
+		{name: "crew-empty", setup: openCrew(320, "cap-gal-docs", "")},
 		{name: "agents-empty", fixture: galEmpty, setup: openTab(TabAgents)},
 		{name: "agents-setup-progress", setup: func(g *mobileGallery) {
 			pendingLaunch(false)(g)

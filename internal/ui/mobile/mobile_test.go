@@ -63,6 +63,9 @@ type mockMobileBackend struct {
 	listMessagesErr   error
 	messages          map[string][]protocol.Message // what ListMessages returns
 	files             []string                      // what a search for files finds
+	archivedCrew      []protocol.Thread
+	children          []protocol.Thread
+	crewErr           error // of the two above
 }
 
 type rpcCallRecord struct {
@@ -84,6 +87,17 @@ func (m *mockMobileBackend) Call(ctx context.Context, method string, params any,
 		return copyJSON(protocol.HostListResult{Hosts: m.hosts}, result)
 	case protocol.MethodSearchFiles:
 		return copyJSON(protocol.SearchResult{Files: m.files}, result)
+	case protocol.MethodThreadList:
+		p, _ := params.(protocol.ThreadListParams)
+		var res protocol.ThreadListResult
+		for _, t := range m.archivedCrew {
+			if t.CaptainID == p.CaptainID && p.IncludeArchived && p.IncludeSubagent && t.HostID == p.HostID {
+				res.Threads = append(res.Threads, t)
+			}
+		}
+		return errors.Join(m.crewErr, copyJSON(res, result))
+	case protocol.MethodThreadChildren:
+		return errors.Join(m.crewErr, copyJSON(protocol.ThreadChildrenResult{Children: m.children}, result))
 	case protocol.MethodSandboxList:
 		return copyJSON(protocol.SandboxListResult{Sandboxes: m.sandboxes}, result)
 	case protocol.MethodSandboxProviders:
@@ -631,7 +645,7 @@ func TestFourTabNavigation(t *testing.T) {
 	if sh.ActiveTab != TabAgents {
 		t.Fatalf("expected TabAgents after tapping Agents, got %d", sh.ActiveTab)
 	}
-	if _, ok := tt.Find("Release Captain, Coordinates nightly builds · 1 crew, Remote hub · Prod VPS"); !ok {
+	if _, ok := tt.Find("Release Captain, 1 crew · Coordinates nightly builds, Remote hub · Prod VPS"); !ok {
 		t.Fatalf("expected Captain row visible in Agents tab")
 	}
 

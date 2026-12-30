@@ -1,6 +1,7 @@
 package state
 
 import (
+	"fmt"
 	"slices"
 
 	"glitched-nova/internal/protocol"
@@ -121,6 +122,40 @@ func ResolveCaptainCrew(captain protocol.Thread, roster, cached []protocol.Threa
 // roster (see ResolveCaptainCrew).
 func (s *AppState) CaptainCrew(captain protocol.Thread) (crew []protocol.Thread, unresolved int) {
 	return ResolveCaptainCrew(captain, s.CaptainRosters[captain.ID], s.Threads)
+}
+
+// CaptainCrewStats counts a Captain's crew, how many of them are working and
+// which of them need the user, using the same resolution as the Overview
+// "Captain crew" card.
+func (s *AppState) CaptainCrewStats(captain protocol.Thread) (crewCount, workingCrew int, needYou []protocol.Thread) {
+	crew, unresolved := s.CaptainCrew(captain)
+	for _, th := range crew {
+		if CrewWorking(th) {
+			workingCrew++
+		}
+		if s.NeedsYou(th) {
+			needYou = append(needYou, th)
+		}
+	}
+	return len(crew) + unresolved, workingCrew, needYou
+}
+
+// CrewNeedsYouLabel is the Captain row subtitle while crew, not the Captain
+// itself, wait on the user.
+func CrewNeedsYouLabel(n int) string {
+	if n == 1 {
+		return "Crew needs you"
+	}
+	return fmt.Sprintf("%d crew need you", n)
+}
+
+// CrewSubtitle is the Captain row's crew line: "3 crew", or
+// "3 crew · 1 working" while any crew member is working.
+func CrewSubtitle(crewCount, workingCrew int) string {
+	if workingCrew > 0 {
+		return fmt.Sprintf("%d crew · %d working", crewCount, workingCrew)
+	}
+	return fmt.Sprintf("%d crew", crewCount)
 }
 
 // AllCrew returns the crew of every Captain and all other threads that work
