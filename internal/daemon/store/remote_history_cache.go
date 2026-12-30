@@ -66,6 +66,7 @@ func (s *Store) PassToFork(ctx context.Context, threadID, hostID string) (bool, 
 	}
 	// Without high_seq, a kept chat stays until that of the fork is read in full.
 	res, err := s.writer.Execute(ctx, `UPDATE remote_threads_replica SET host_id = ?2, high_seq = 0 WHERE thread_id = ?1
+		AND NOT EXISTS (SELECT 1 FROM deleted_machines WHERE host_id = ?2)
 		AND host_id = (SELECT d.host_id FROM hosts h JOIN deleted_machines d ON d.confirmed AND d.host_id =
 			json_extract(CASE WHEN json_valid(h.sandbox_json) THEN h.sandbox_json END, '$.forkedFrom') WHERE h.id = ?2)`, threadID, hostID)
 	return err == nil && res.Changes > 0, err
