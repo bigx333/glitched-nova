@@ -98,6 +98,7 @@ func (h *MCPHost) Probe(ctx context.Context, server protocol.MCPServer) (protoco
 	res := server
 	entry, err := h.ensureConnected(ctx, server, true)
 	if err != nil {
+		err = withoutKeys(server, err)
 		res.Status = "error"
 		res.LastError = err.Error()
 		res.UpdatedAt = time.Now().UTC()
@@ -112,7 +113,8 @@ func (h *MCPHost) Probe(ctx context.Context, server protocol.MCPServer) (protoco
 }
 
 // ListTools ensures server is connected and fetches its current tools list.
-func (h *MCPHost) ListTools(ctx context.Context, server protocol.MCPServer) ([]protocol.MCPTool, error) {
+func (h *MCPHost) ListTools(ctx context.Context, server protocol.MCPServer) (_ []protocol.MCPTool, err error) {
+	defer func() { err = withoutKeys(server, err) }()
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -138,7 +140,8 @@ func (h *MCPHost) ListTools(ctx context.Context, server protocol.MCPServer) ([]p
 }
 
 // CallTool invokes a tool on server via JSON-RPC 2.0 `tools/call`.
-func (h *MCPHost) CallTool(ctx context.Context, server protocol.MCPServer, toolName string, args json.RawMessage) (protocol.MCPCallResult, error) {
+func (h *MCPHost) CallTool(ctx context.Context, server protocol.MCPServer, toolName string, args json.RawMessage) (_ protocol.MCPCallResult, err error) {
+	defer func() { err = withoutKeys(server, err) }()
 	if strings.TrimSpace(toolName) == "" {
 		return protocol.MCPCallResult{}, errors.New("mcp: toolName is required")
 	}
