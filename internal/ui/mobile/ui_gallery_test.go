@@ -280,6 +280,28 @@ func issuesScene(issues []protocol.Issue, then func(*mobileGallery)) func(*mobil
 	}
 }
 
+// automationsScene opens the Automations page, or one of them.
+func automationsScene(id string, then func(*mobileGallery)) func(*mobileGallery) {
+	return func(g *mobileGallery) {
+		now := g.tt.Now()
+		g.st.Backend = &automationHub{mockMobileBackend: g.be, runs: []protocol.AutomationRun{
+			{ID: "r3", ThreadID: galChat, Trigger: "manual", Status: protocol.AutomationRunRunning, StartedAt: now.Add(-3 * time.Minute)},
+			{ID: "r2", ThreadID: galChat, Trigger: "schedule", Status: protocol.AutomationRunSucceeded, StartedAt: now.Add(-26 * time.Hour)},
+			{ID: "r1", Trigger: "schedule", Status: protocol.AutomationRunFailed, Error: "The model claude-sonnet-4-5 is not available: sign in to Claude Code on the hub again.", StartedAt: now.Add(-50 * time.Hour)},
+		}}
+		g.st.Automations = phoneAutomations(now)
+		for i, t := range state.AutomationTemplates[:2] {
+			g.st.Automations[i].Name, g.st.Automations[i].Description, g.st.Automations[i].Prompt = t.Name, t.Description, t.Prompt
+			g.st.Automations[i].ProjectID = "proj-nova"
+		}
+		g.sh.openPage(automationsPage, id)
+		g.settle()
+		if then != nil {
+			then(g)
+		}
+	}
+}
+
 // pullScenes are the Pull requests page and one pull request.
 func pullScenes() []mobileScene {
 	var out []mobileScene
@@ -287,7 +309,7 @@ func pullScenes() []mobileScene {
 		scene := func(name, open string, then func(*mobileGallery)) {
 			out = append(out, mobileScene{name: fmt.Sprintf("pulls-%s-%.0f", name, w), setup: func(g *mobileGallery) {
 				now := g.tt.Now()
-				hub := &phonePullHub{mockMobileBackend: g.be, pulls: phonePulls(now, "acme/glitched-nova"), comments: phonePullComments(now)}
+				hub := &phonePullHub{mockMobileBackend: g.be, pulls: phonePulls(now, "acme/glitched-nova"), comments: phonePullComments(now), files: phonePullFiles()}
 				hub.pulls[0].LinkedThreadID = galChat
 				g.st.Backend, g.st.Pulls = hub, hub.pulls
 				for i := range g.st.Projects {
@@ -310,6 +332,8 @@ func pullScenes() []mobileScene {
 		scene("one", first, nil)
 		scene("one-checks", first, scroll(700))
 		scene("one-end", first, scroll(math.MaxFloat32))
+		scene("files", pullPlace(first, pullFiles), nil)
+		scene("file", pullPlace(first, pullFile+phonePullFiles()[0].Path), nil)
 		if w != galWidth {
 			continue
 		}
@@ -319,6 +343,11 @@ func pullScenes() []mobileScene {
 			g.st.Pulls = nil
 			g.st.Backend.(*phonePullHub).fail = errors.New("gh: could not connect to api.github.com")
 			pulls.Refresh(g.st, g.tt.Now())
+		})
+		scene("guide", pullPlace(first, pullGuide), nil)
+		scene("chat-keyboard", first, func(g *mobileGallery) {
+			g.sh.pulls.chat.Set(true)
+			g.tt.SetInsets(47, 0, 336, 0)
 		})
 		scene("review", first, func(g *mobileGallery) { g.sh.pulls.review.Set(true) })
 		scene("review-keyboard", first, func(g *mobileGallery) {
@@ -714,6 +743,22 @@ func mobileGalleryScenes() []mobileScene {
 		}},
 
 		// Machines.
+		{name: "automations", setup: automationsScene("", nil)},
+		{name: "automations-320", setup: func(g *mobileGallery) { g.tt.Resize(320, 640); automationsScene("", nil)(g) }},
+		{name: "automations-empty", setup: automationsScene("", func(g *mobileGallery) { g.st.Automations = []protocol.Automation{} })},
+		{name: "automations-offline", setup: automationsScene("", func(g *mobileGallery) { g.st.Connection = state.ConnReconnecting })},
+		{name: "automation-one", setup: automationsScene("a1", nil)},
+		{name: "automation-runs", setup: automationsScene("a1", func(g *mobileGallery) { g.sh.scroll.ScrollTo(0, 9999) })},
+		{name: "automation-new", setup: automationsScene("", func(g *mobileGallery) { g.sh.automations.openForm(g.st, "new") })},
+		{name: "automation-form-keyboard", setup: automationsScene("a1", func(g *mobileGallery) {
+			g.tt.SetInsets(47, 0, 336, 0)
+			g.sh.automations.openForm(g.st, "a1")
+			g.sh.automations.problem.Set("The hub refused the schedule.")
+		})},
+		{name: "automation-models", setup: automationsScene("a1", func(g *mobileGallery) {
+			g.sh.automations.openForm(g.st, "a1")
+			g.sh.automations.models.Set(true)
+		})},
 		{name: "issues", setup: issuesScene(galIssues(4), nil)},
 		{name: "issues-long", setup: issuesScene(galIssues(40), func(g *mobileGallery) {
 			g.sh.issues.project.Set("proj-nova")
