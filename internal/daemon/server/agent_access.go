@@ -200,7 +200,9 @@ func (s *Server) mayDrive(ctx context.Context, targetID, advice string) error {
 			if err := s.proxyTypedRPC(ctx, hostID, protocol.MethodThreadGet, protocol.IDParams{ID: targetID}, &there); err != nil {
 				return held
 			}
-			mode = higherPermissionMode(higherPermissionMode(mode, there.PermissionMode), there.LivePermissionMode)
+			if mode = higherPermissionMode(higherPermissionMode(mode, there.PermissionMode), there.LivePermissionMode); isUnsetMode(there.PermissionMode) {
+				mode = protocol.PermissionFullAccess // Its default, which only that machine knows.
+			}
 		}
 	}
 	if own.ID != "" && sameCrew(own, target) {
