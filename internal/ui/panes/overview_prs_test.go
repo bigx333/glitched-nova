@@ -91,6 +91,7 @@ func renderOverviewFor(t *testing.T, st *state.AppState, threadID string) (*ui.T
 		theme.ApplySystemTheme(theme.Overrides{})
 		mgr.RenderPane(st, threadID, tab, "side", true)
 	}, 1100, 1400)
+	t.Cleanup(tt.Close)
 	tt.Frame()
 	return tt, mgr
 }

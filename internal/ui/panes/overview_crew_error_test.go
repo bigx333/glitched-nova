@@ -21,6 +21,7 @@ func TestOverviewCrewRowTellsWhyItFailed(t *testing.T) {
 	mgr := panes.NewManager()
 	defer mgr.Close()
 	tt := ui.NewTester(crewView(mgr, st, tid), 720, 640)
+	t.Cleanup(tt.Close)
 	pump(tt, func() bool { return tt.HasText("Review the change") })
 	if tt.HasText(why) {
 		t.Fatal("the reason shows before the pointer is over the row")

@@ -38,6 +38,7 @@ func composerOptsFixture(t *testing.T, edit func(*composerOptions)) (*state.AppS
 		theme.ApplyTheme(c.Theme().Dark, s.Color{})
 		renderComposer(st, cs, opts)
 	}, 900, 500)
+	t.Cleanup(tt.Close)
 	return st, cs, tt, &sent
 }
 
@@ -270,6 +271,7 @@ func TestComposerIdleAsksNoFrames(t *testing.T) {
 		theme.ApplyTheme(c.Theme().Dark, s.Color{})
 		renderComposer(st, cs, composerOptions{KeyPrefix: "idle", IsHome: true})
 	}, 900, 500)
+	t.Cleanup(tt.Close)
 	typeCode(t, tt, "x", "```go", "y")
 	tt.Advance(time.Minute)
 	renders = 0
@@ -373,6 +375,7 @@ func TestComposerPendingCaretEnd(t *testing.T) {
 		theme.ApplyTheme(c.Theme().Dark, s.Color{})
 		renderComposer(st, cs, composerOptions{KeyPrefix: "t2", IsHome: true, OnSubmit: func(text string) { *sent = append(*sent, text) }})
 	}, 900, 500)
+	t.Cleanup(tt.Close)
 	tt.Frame()
 	typeDraft(t, tt, "d")
 	tt.Frame()
@@ -393,6 +396,7 @@ func TestComposerTakesDraftWrittenAway(t *testing.T) {
 		theme.ApplyTheme(c.Theme().Dark, s.Color{})
 		renderComposer(st, cs, composerOptions{KeyPrefix: "t2", IsHome: true, OnSubmit: func(text string) { *sent = append(*sent, text) }})
 	}, 900, 500)
+	t.Cleanup(tt.Close)
 	tt.Frame()
 	if got := cs.editor.doc.Markdown(); got != "> quoted\n\n" {
 		t.Fatalf("editor %q after the draft written away", got)
@@ -457,6 +461,7 @@ func TestComposerKeysBeatWindowShortcuts(t *testing.T) {
 		ui.Shortcut(0, ui.KeyEnter, func() { shortcuts++ })
 		renderComposer(st, cs, composerOptions{KeyPrefix: "sc", IsHome: true, OnSubmit: func(s string) { sent = append(sent, s) }})
 	}), 900, 500)
+	t.Cleanup(tt.Close)
 	typeDraft(t, tt, "hello")
 	typeKey(tt, 0, ui.KeyA, "a")
 	typeKey(tt, ui.Shift, ui.KeyB, "B")
@@ -547,6 +552,7 @@ func TestComposerMentionPickKeepsEditsSinceBuild(t *testing.T) {
 		theme.ApplyTheme(c.Theme().Dark, s.Color{})
 		renderComposer(st, cs, composerOptions{KeyPrefix: "men", IsHome: true})
 	}, 900, 500)
+	t.Cleanup(tt.Close)
 	typeDraft(t, tt, "see @al")
 	tt.Frame()
 	cs.editor.doc.Document().Edit(func(e *richtext.Edit) { e.ReplaceString(0, 0, "X", richtext.Attributes{}) })
@@ -649,6 +655,7 @@ func testScrolledCodeStaysInView(t *testing.T, home bool) {
 			renderComposer(st, cs, composerOptions{KeyPrefix: "ov", IsHome: home, Placeholder: submitTestPlaceholder, OnSubmit: func(string) {}})
 		})
 	}, 700, 600)
+	t.Cleanup(tt.Close)
 	tt.Frame()
 	if err := tt.Click(submitTestPlaceholder); err != nil {
 		t.Fatal(err)
@@ -755,6 +762,7 @@ func TestComposerEditorKeptAsPlaceholderChangesUnderDraft(t *testing.T) {
 		theme.ApplyTheme(c.Theme().Dark, s.Color{})
 		renderComposer(st, cs, composerOptions{KeyPrefix: "ph", ThreadID: "th-ph", IsRunningFn: running.Get, OnSubmit: func(string) {}})
 	}, 900, 500)
+	t.Cleanup(tt.Close)
 	idle := submitTestPlaceholder
 	if err := tt.Click(idle); err != nil {
 		t.Fatalf("focus composer: %v", err)

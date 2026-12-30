@@ -128,3 +128,32 @@ func TestNothingIsAskedOfAMessageBeingSent(t *testing.T) {
 		t.Errorf("%+v, toasts %+v", st.ActiveMessages[tid], st.Toasts)
 	}
 }
+
+// A second retry would stop the first.
+func TestOneRetryAtATime(t *testing.T) {
+	st := state.NewAppState(deaf{})
+	var answer func(error)
+	asked := 0
+	run := func(_ time.Duration, _ func(context.Context) error, done func(error)) { asked++; answer = done }
+	RetryMessage(st, run, tid, "m1")
+	RetryMessage(st, run, tid, "m1")
+	RetryMessage(st, run, tid, "m2")
+	if asked != 1 || st.CanRetry(tid) {
+		t.Errorf("asked %d times, another one is offered: %v", asked, st.CanRetry(tid))
+	}
+	answer(errors.New("no"))
+	if RetryMessage(st, run, tid, "m1"); asked != 2 {
+		t.Error("it can't be tried again")
+	}
+	st.ResetForHubSwitch()
+	if RetryMessage(st, run, tid, "m1"); asked != 3 {
+		t.Error("the retry of another hub is in the way")
+	}
+	st.SetActiveHub(state.HubProfileView{ID: "one"})
+	RetryMessage(st, run, tid, "m1")
+	was := asked
+	st.SetActiveHub(state.HubProfileView{ID: "two"}) // As the list of hubs arrives.
+	if RetryMessage(st, run, tid, "m1"); asked != was+1 {
+		t.Error("the retry of the hub before is in the way")
+	}
+}

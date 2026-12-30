@@ -101,7 +101,7 @@ func pickCircle(on func() bool) {
 	).Children(func() {
 		ui.Dynamic(func() {
 			if on() {
-				theme.Icon("checkmark", 12, theme.Current().AccentText)
+				theme.Icon("checkmark", 12, theme.Roles.AccentText)
 			}
 		})
 	})

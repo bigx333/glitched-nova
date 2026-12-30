@@ -369,6 +369,8 @@ type AppState struct {
 	launchedThreads map[string]string // launch ID -> the thread it made
 	launchesListed  bool              // the hub's launches have been read
 	ThreadErrors    map[string]string
+	// Retries are the threads whose retry is on its way to the hub.
+	Retries InFlight
 	UnsentMessages  map[string][]UnsentMessage // failed sends, by thread, on any hub
 	boatWaking      map[string]bool            // Boat host IDs with an in-flight manual wake/connect
 	ActiveMessages  map[string][]protocol.Message
@@ -418,6 +420,7 @@ type AppState struct {
 	Skills                  []protocol.Skill
 	SkillRegistryResults    []protocol.SkillRegistryItem
 	SkillRegistryQuery      string
+	skillSearchAgain        bool // What is installed changed during the search.
 	SkillSearchLoading      bool
 	SkillInstallBusy        map[string]bool
 	SkillUpdates            []protocol.SkillUpdateInfo
@@ -1373,6 +1376,9 @@ func (s *AppState) FindExistingProject(hostID, rootPath, repoRef string) (protoc
 	var fallback *protocol.Project
 	for i := range s.Projects {
 		pr := s.Projects[i]
+		if there, ok := pr.At(trimmedHost); ok {
+			pr = there
+		}
 		if !matchesHost(pr) || !matchesProject(pr) {
 			continue
 		}
@@ -1411,6 +1417,8 @@ func (s *AppState) ProjectsForHost(hostID string) []protocol.Project {
 		case isRemote:
 			if pr.HostID == hostID {
 				out = append(out, pr)
+			} else if there, ok := pr.At(hostID); ok && !s.HostDisabled(hostID) {
+				out = append(out, there)
 			}
 		default:
 			if !s.IsRemoteHost(pr.HostID) && strings.TrimSpace(pr.RootPath) != "" {
@@ -1418,8 +1426,8 @@ func (s *AppState) ProjectsForHost(hostID string) []protocol.Project {
 			}
 		}
 	}
-	if h, ok := s.HostByID(hostID); ok && isRemote && len(out) == 0 && h.Sandbox != nil {
-		return append(out, h.Sandbox.CachedProjects...) // It sleeps, so the list has none of its.
+	if h, ok := s.HostByID(hostID); ok && isRemote && !slices.ContainsFunc(s.Projects, func(p protocol.Project) bool { return p.HostID == hostID }) && h.Sandbox != nil {
+		return append(out, h.Sandbox.CachedProjects...) // It sleeps, so the list has none of its own.
 	}
 	return out
 }
@@ -1640,6 +1648,24 @@ func (s *AppState) PruneExpiredToasts(now time.Time) {
 	if len(s.Toasts) != before {
 		s.Touch(DomainToasts)
 	}
+}
+
+// ProjectOfThread is the project of a thread, as it is on the thread's machine.
+func (s *AppState) ProjectOfThread(th *protocol.Thread) (protocol.Project, bool) {
+	i := slices.IndexFunc(s.Projects, func(p protocol.Project) bool { return p.ID == th.ProjectID })
+	if i < 0 || th.ProjectID == "" {
+		return protocol.Project{}, false
+	}
+	there, _ := s.Projects[i].At(strings.TrimSpace(th.HostID))
+	return there, true
+}
+
+// WorktreesOn returns those of a project that a new thread on hostID can use.
+func (s *AppState) WorktreesOn(projectID, hostID string) []protocol.Worktree {
+	if s.IsCloudProviderHost(hostID) {
+		hostID = "" // It isn't there yet.
+	}
+	return slices.DeleteFunc(s.WorktreesForProject(projectID), func(wt protocol.Worktree) bool { return !s.SameHost(wt.HostID, hostID) })
 }
 
 // WorktreesForProject returns all cached non-archived worktrees belonging to projectID.

@@ -321,6 +321,7 @@ type Server struct {
 	sandboxLastBusy       map[string]time.Time
 	sandboxActivityVer    map[string]uint64
 	sandboxLastRenewed    map[string]sandboxRenewal
+	metSandboxes          sync.Map // host IDs, see meetSandboxes
 	sandboxPrefRaisedAt   time.Time
 	sandboxPrefRaisedVer  uint64
 	beforeIdleStopForTest func(hostID string)
@@ -987,9 +988,11 @@ func (s *Server) Start(ctx context.Context) error {
 		}
 	}
 
-	// Background idle sandbox auto-sleep reaper (default 30s tick).
-	s.serveWG.Add(1)
-	go s.sandboxIdleReaperLoop(bgCtx)
+	// Sandboxes get their time, their connection, and their stop when idle
+	// (default 30s tick).
+	for _, pass := range []func(context.Context, time.Time){s.renewBoats, s.meetSandboxes, s.reapIdleSandboxesOnce} {
+		s.serveWG.Go(func() { s.sandboxLoop(bgCtx, pass) })
+	}
 	s.serveWG.Go(func() { s.github.watch(bgCtx) })
 	s.serveWG.Go(func() { s.issueSync.Run(bgCtx) })
 	if s.cfg.SandboxGitHub != nil {
@@ -1960,6 +1963,13 @@ func (s *Server) closeTerminalLanes() {
 // acknowledge every item.
 func hasOutputWindow(method string) bool { return method == protocol.MethodTerminalAttach }
 
+// lateItem is an item of a stream with an output window. Once the viewer has room
+// for it, sending may replace it; ok is false if it stays.
+type lateItem struct {
+	item    any
+	sending func() (item any, ok bool)
+}
+
 type outputWindow struct {
 	maxChunks int
 	maxBytes  int
@@ -2284,6 +2294,10 @@ func (c *wsConn) startStream(req protocol.Request) {
 		}()
 
 		err := c.server.dispatchStream(streamCtx, req, func(item any) error {
+			late, _ := item.(lateItem)
+			if late.sending != nil {
+				item = late.item
+			}
 			frame, merr := protocol.NewStreamItem(req.ID, item)
 			if merr != nil {
 				return merr
@@ -2291,6 +2305,13 @@ func (c *wsConn) startStream(req protocol.Request) {
 			if win != nil {
 				if aerr := win.acquire(streamCtx, len(frame.Item)); aerr != nil {
 					return aerr
+				}
+			}
+			if late.sending != nil {
+				if item, ok := late.sending(); ok {
+					if frame, merr = protocol.NewStreamItem(req.ID, item); merr != nil {
+						return merr
+					}
 				}
 			}
 			return c.sendResponse(frame)

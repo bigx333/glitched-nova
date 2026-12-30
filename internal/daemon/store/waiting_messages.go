@@ -17,7 +17,7 @@ type WaitingMessage struct {
 	Params protocol.MessageSendParams // CommandID is the ID of the message, too.
 	Shown  protocol.QueuedMessage     // Error says why it could not be delivered.
 	Sends  int                        // since the user last asked for it
-	Agent  *AgentMessage              // set if an agent sent it; Params then has only the IDs
+	Agent  *AgentMessage              // set if an agent sent it; Params then has only the IDs, unless it is a Message
 	Answer *WaitingAnswer             // set for the user's answer to a card; Params then has only the IDs
 }
 
@@ -32,9 +32,10 @@ type WaitingAnswer struct {
 // sender is told and it waits no longer.
 type AgentMessage struct {
 	protocol.ThreadNotifyParams
-	Crew   string `json:"crew,omitempty"`   // the Captain, if both are its crew or itself
-	Sent   bool   `json:"sent"`             // the machine may have had it before
-	Notice bool   `json:"notice,omitempty"` // Nova's own to a sender, which stays if it fails
+	Crew    string `json:"crew,omitempty"`    // the Captain, if both are its crew or itself
+	Sent    bool   `json:"sent"`              // the machine may have had it before
+	Message bool   `json:"message,omitempty"` // sent as the user would, with Params
+	Notice  bool   `json:"notice,omitempty"`  // Nova's own to a sender, which stays if it fails
 }
 
 type waitingParams struct {

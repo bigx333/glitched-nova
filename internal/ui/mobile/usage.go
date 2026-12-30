@@ -58,11 +58,11 @@ func renderUsageButton(st *state.AppState, room func() float32) {
 			}
 			switch {
 			case more > 0:
-				Label(Meta, moreAccounts(more), theme.Current().TextSecondary).Style(style.SingleLine(true))
+				Label(Meta, moreAccounts(more), theme.Roles.TextSecondary).Style(style.SingleLine(true))
 			case len(shown) == 0 && st.RateLimitsLoading():
 				theme.Spinner(16, theme.Current().TextSecondary)
 			case len(shown) == 0:
-				theme.Icon("clock", IconNav, theme.Current().TextSecondary)
+				theme.Icon("clock", IconNav, theme.Roles.TextSecondary)
 			}
 		})
 	})

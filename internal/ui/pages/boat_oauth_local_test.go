@@ -19,6 +19,7 @@ func TestBoatDelayedClientStatusRespectsEmailEdits(t *testing.T) {
 	tt := ui.NewTester(func() {
 		ss.renderBoatEmail(state.NewAppState(nil), configured, func() {}, func() {})
 	}, 432, 400)
+	t.Cleanup(tt.Close)
 	tt.Frame()
 	configured.Set(true)
 	tt.Frame()

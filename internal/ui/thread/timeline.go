@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -453,6 +454,7 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 								}),
 								theme.Enter(theme.EnterPop),
 							)
+							pill.OnScroll(func(ev ui.ScrollEvent) bool { return list.ScrollBy(ev.DY) })
 							pill.OnClick(func() {
 								toEnd()
 							})
@@ -807,7 +809,8 @@ func renderThreadHeaderTitle(st *state.AppState, threadID string, titleFn func()
 }
 
 // chatMarkdown makes a Markdown view with ts's options, the user bubble's
-// when user is set, anew whenever new custom colors remake the options.
+// when user is set, which offer no code to the terminal, anew whenever
+// new custom colors remake the options.
 func chatMarkdown(ts *chatViewState, user bool, view func(*markdown.Options)) {
 	if ts == nil {
 		view(nil)
@@ -1313,10 +1316,9 @@ func renderCaptainBootstrapMessage(st *state.AppState, ts *chatViewState, thread
 					theme.CardSurface(ui.Column().Key("cap-boot-body-"+key), theme.Palette{}).
 						Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(theme.Space12)).
 						Children(func() {
-							theme.Small.Apply(ui.Text(bodyFn)).Style(
-								mygostyle.TextColor(func() mygostyle.Color { return pFn().TextSecondary }),
-								mygostyle.LineHeight(1.5),
-							)
+							chatMarkdown(ts, true, func(o *markdown.Options) {
+								markdown.View(func() string { return ts.UserMarkdown.Text(key, bodyFn()) }, o).Key("cap-boot-md-" + key)
+							})
 						})
 				})
 			})
@@ -2538,7 +2540,10 @@ func renderDiffCard(st *state.AppState, threadID, key string, paths []string) {
 	if len(paths) > 0 {
 		primary = paths[0]
 	}
-	title := primary
+	shown := func(file string) string {
+		_ = st.Track(state.DomainThreads, state.DomainData)
+		return panes.ShownPath(st, threadID, file)
+	}
 
 	hovered := ui.NewSignal(false)
 	card := theme.CardButton(key).
@@ -2547,7 +2552,7 @@ func renderDiffCard(st *state.AppState, threadID, key string, paths []string) {
 			mygostyle.Padding(theme.Space6, theme.Space6, theme.Space6, theme.Space12),
 			mygostyle.Gap(theme.Space4),
 		).
-		Label("Open diff for " + title).
+		Label(func() string { return "Open diff for " + shown(primary) }).
 		OnHover(hovered.Set)
 	viewFgFn := func() mygostyle.Color {
 		p := pFn()
@@ -2563,7 +2568,7 @@ func renderDiffCard(st *state.AppState, threadID, key string, paths []string) {
 		ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(theme.Space2)).Children(func() {
 			ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space8)).Children(func() {
 				theme.Icon("doc.on.doc", theme.IconControl, p.TextMuted).Style(mygostyle.NoShrink(true))
-				theme.Label(theme.Mono, title, p.Text).Style(mygostyle.SingleLine(true), mygostyle.Grow(1), mygostyle.MinWidth(0))
+				renderShownPath(func() string { return shown(primary) }, p.Text, p.TextMuted)
 				ui.Row().
 					Style(
 						mygostyle.Height(theme.SizeCompact.Height()),
@@ -2583,11 +2588,22 @@ func renderDiffCard(st *state.AppState, threadID, key string, paths []string) {
 			})
 			if len(paths) > 1 {
 				ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(theme.Space2), mygostyle.Padding(0, 0, theme.Space6, theme.IconControl+theme.Space8)).Children(func() {
-					for _, path := range paths[1:] {
-						theme.Label(theme.Mono, path, p.TextMuted).Style(mygostyle.SingleLine(true))
+					for _, file := range paths[1:] {
+						renderShownPath(func() string { return shown(file) }, p.TextSecondary, p.TextMuted)
 					}
 				})
 			}
+		})
+	})
+}
+
+// renderShownPath shows a file's name, and then its folder as far as it fits.
+func renderShownPath(file func() string, name, folder mygostyle.Color) {
+	ui.Row().Style(mygostyle.Grow(1), mygostyle.MinWidth(0), mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space8)).Children(func() {
+		theme.Mono.Apply(ui.Text(func() string { return path.Base(file()) })).Style(mygostyle.TextColor(name), mygostyle.SingleLine(true), mygostyle.MinWidth(0))
+		ui.Show(func() bool { return strings.Contains(file(), "/") }, func() {
+			theme.Mono.Apply(ui.Text(func() string { dir, _ := path.Split(file()); return dir })).
+				Style(mygostyle.TextColor(folder), mygostyle.SingleLine(true), mygostyle.Basis(0), mygostyle.Grow(1), mygostyle.MinWidth(0))
 		})
 	})
 }
@@ -2701,7 +2717,9 @@ func renderSummaryCard(st *state.AppState, ts *chatViewState, key, title, detail
 						mygostyle.BorderWidth(mygostyle.Pad(0, 0, 0, theme.HairlineWidth).Logical()),
 					).
 					Children(func() {
-						theme.Body.Apply(ui.Text(detail)).Style(mygostyle.TextColor(func() mygostyle.Color { return pFn().TextSecondary }))
+						chatMarkdown(ts, true, func(o *markdown.Options) {
+							markdown.View(detail, o).Key(key + "-md")
+						})
 					})
 			})
 		})
@@ -2748,6 +2766,7 @@ func renderErrorRow(st *state.AppState, threadID, key string, msgIdx int, detail
 			})
 			ui.Show(func() bool { return msgIDFn() != "" }, func() {
 				theme.Button(key+"-retry", theme.ButtonSpec{Variant: theme.ButtonGhost, Size: theme.SizeCompact, Label: "Retry"}).
+					Disabled(func() bool { return !st.CanRetry(threadID) }).
 					OnClick(func() {
 						if mid := ui.Untrack(msgIDFn); mid != "" {
 							retryMessage(st, threadID, mid)

@@ -144,9 +144,12 @@ func (s TextStyle) Apply(el ui.Element) ui.Element {
 	return el.Style(s.StyleAttr())
 }
 
-func labelColorAttr(s TextStyle, col mygostyle.Color) mygostyle.Attr {
-	if col != (mygostyle.Color{}) {
-		return mygostyle.TextColor(col)
+func labelColorAttr[C theme.ColorOrRole](s TextStyle, col C) mygostyle.Attr {
+	switch ink, color := theme.Follow(col); {
+	case ink != nil:
+		return mygostyle.TextColor(ink)
+	case color != (mygostyle.Color{}):
+		return mygostyle.TextColor(color)
 	}
 	return mygostyle.TextColor(func() mygostyle.Color {
 		p := theme.Current()
@@ -161,15 +164,16 @@ func labelColorAttr(s TextStyle, col mygostyle.Color) mygostyle.Attr {
 	})
 }
 
-// Label builds a text in style s and color col. A zero col takes the rank
+// Label builds a text in style s and color col, one of theme.Roles to keep to
+// the theme. A zero col takes the rank
 // the style reads at: Text for titles, TextSecondary for running text,
 // TextMuted for meta, caption and mono.
-func Label(s TextStyle, text string, col mygostyle.Color) ui.Element {
+func Label[C theme.ColorOrRole](s TextStyle, text string, col C) ui.Element {
 	return s.Apply(ui.Text(text)).Style(labelColorAttr(s, col))
 }
 
 // LabelBind builds a reactive text in style s and color col.
-func LabelBind[V ui.StringValue](s TextStyle, text V, col mygostyle.Color) ui.Element {
+func LabelBind[V ui.StringValue, C theme.ColorOrRole](s TextStyle, text V, col C) ui.Element {
 	return s.Apply(ui.Text(text)).Style(labelColorAttr(s, col))
 }
 
@@ -930,13 +934,12 @@ func StatusGlyph(s Status) ui.Element {
 // ink of tone. Danger and warning show a warning triangle, success a check.
 // Use it for a form error, a row warning, a result. It is never pure red.
 func Notice(tone theme.Tone, text string) ui.Element {
-	t := ui.Untrack(theme.Current).Tone(tone)
 	name := "exclamationmark.triangle"
 	if tone == theme.ToneSuccess {
 		name = "checkmark"
 	}
 	return ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(6), mygostyle.Padding(0, 4)).Children(func() {
-		theme.Icon(name, 14, t.Ink).Style(mygostyle.NoShrink(true), mygostyle.Margin(2, 0, 0, 0))
+		theme.Icon(name, 14, theme.ToneInk(tone)).Style(mygostyle.NoShrink(true), mygostyle.Margin(2, 0, 0, 0))
 		Label(Meta, text, mygostyle.Color{}).Style(
 			mygostyle.TextColor(func() mygostyle.Color { return theme.Current().Tone(tone).Ink }),
 			mygostyle.Grow(1),
@@ -1072,7 +1075,9 @@ func Sheet(open *ui.Signal[bool], spec SheetSpec, content func()) {
 				)
 			if spec.Title != "" {
 				ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(4, ScreenMargin, 16, ScreenMargin), mygostyle.Gap(4), mygostyle.NoShrink(true)).Children(func() {
-					Label(SheetTitle, spec.Title, mygostyle.Color{}).Role(ui.RoleHeading).Level(1)
+					// It has the focus first. A field would open the keyboard
+					// over the sheet; one that should asks for it (AutoFocus).
+					Label(SheetTitle, spec.Title, mygostyle.Color{}).Role(ui.RoleHeading).Level(1).TabStop(false)
 					if spec.Subtitle != "" {
 						Label(Body, spec.Subtitle, mygostyle.Color{})
 					}

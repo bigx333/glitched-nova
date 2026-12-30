@@ -48,6 +48,7 @@ func TestHomeStartsCodexWithoutModelList(t *testing.T) {
 				theme.ApplySystemTheme(theme.Overrides{})
 				thread.HomeView(st)
 			}, 1280, 840)
+			t.Cleanup(tt.Close)
 			if tc.pick {
 				for _, label := range []string{"Opus 5.6", "OpenAI", "OpenAI Default"} {
 					if err := tt.Click(label); err != nil {

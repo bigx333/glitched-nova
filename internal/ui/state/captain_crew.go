@@ -65,17 +65,17 @@ func CrewWorking(t protocol.Thread) bool {
 type CrewGroup int
 
 const (
-	CrewAll  CrewGroup = iota // every member but the archived
-	CrewBusy                  // CrewWorking
-	CrewIdle                  // neither working nor done, as waiting or failed
+	CrewBusy CrewGroup = iota // CrewWorking
+	CrewIdle                  // neither working nor done, as failed
 	CrewDone                  // settled or archived
 )
 
 func (g CrewGroup) String() string {
-	return [...]string{"All", "Working", "Idle", "Done"}[g]
+	return [...]string{"Working", "Idle", "Done"}[g]
 }
 
-// CrewGroupOf returns the group t is in. New work on a settled thread reopens
+// CrewGroupOf returns the group that t is in by its state. A CrewList has those
+// that need the user in CrewBusy as well. New work on a settled thread reopens
 // it; a flag left behind on one that is working does not make it done.
 func CrewGroupOf(t protocol.Thread) CrewGroup {
 	switch {

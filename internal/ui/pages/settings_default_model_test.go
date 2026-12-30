@@ -20,6 +20,7 @@ func openDefaultModelSettings(t *testing.T) (*recordingBackend, *state.AppState,
 	st.Preferences.DefaultModelID = "claude-sonnet-4-5"
 	routes := newTestPages().RouteRenderer()
 	tt := ui.NewTester(func() { shell.RootView(st, routes) }, 1440, 1600)
+	t.Cleanup(tt.Close)
 	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "models"})
 	tt.Frame()
 	return bk, st, tt

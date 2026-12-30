@@ -73,6 +73,7 @@ func advanceApp(t *testing.T, start string, threads ...protocol.Thread) (*state.
 			ChatView(st, id)
 		})
 	}, 980, 900)
+	t.Cleanup(tt.Close)
 	return st, b, tt
 }
 
@@ -261,6 +262,7 @@ func advanceComposerFixture(t *testing.T) (*state.AppState, *composerState, *ui.
 			OnSubmit:  func(text string) { sent = append(sent, text) },
 		})
 	}, 900, 500)
+	t.Cleanup(tt.Close)
 	return st, cs, tt, &sent
 }
 

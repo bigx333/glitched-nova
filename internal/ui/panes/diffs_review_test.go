@@ -246,6 +246,7 @@ func TestDiffBatchReviewQueueRemoveAndSend(t *testing.T) {
 		mgr.RenderPane(st, tid, diffTab, "side", true)
 	}
 	tt := ui.NewTester(view, 1200, 760)
+	t.Cleanup(tt.Close)
 
 	// 1. Queue comment #1 on greeter.go lines 3-5 (0-based 2..4 -> L3-5)
 	mgr.StartDiffComment(tid, diffTab.ID, "internal/app/greeter.go", editor.DiffLineRange{
@@ -441,6 +442,7 @@ func TestDiffImmediateSendReviewCommentStillWorks(t *testing.T) {
 		mgr.RenderPane(st, tid, diffTab, "side", true)
 	}
 	tt := ui.NewTester(view, 1200, 760)
+	t.Cleanup(tt.Close)
 
 	if err := tt.Click("Comment"); err != nil {
 		t.Fatalf("click Comment failed: %v", err)
@@ -488,6 +490,7 @@ func TestReviewCommentDeliveryFollowsBusySetting(t *testing.T) {
 			theme.ApplySystemTheme(theme.Overrides{})
 			mgr.RenderPane(st, tid, diffTab, "side", true)
 		}, 1200, 760)
+		t.Cleanup(tt.Close)
 
 		if err := tt.Click("Comment"); err != nil {
 			t.Fatalf("click Comment failed: %v", err)
@@ -551,6 +554,7 @@ func TestDiffGitCommitAndCommitAndPush(t *testing.T) {
 		mgr.RenderPane(st, tid, diffTab, "side", true)
 	}
 	tt := ui.NewTester(view, 1200, 760)
+	t.Cleanup(tt.Close)
 
 	// 1. Open inline Commit strip, enter message, click Submit commit ("Commit")
 	if err := tt.Click("Commit"); err != nil {
@@ -662,6 +666,7 @@ func TestDiffGitPushBusyAndError(t *testing.T) {
 		mgr.RenderPane(st, tid, diffTab, "side", true)
 	}
 	tt := ui.NewTester(view, 1200, 760)
+	t.Cleanup(tt.Close)
 
 	// 1. Click Push -> enters busy "Pushing…" state
 	if err := tt.Click("Push"); err != nil {
@@ -762,6 +767,7 @@ func TestDiffOpenPRPrefillDraftCreateAndError(t *testing.T) {
 		mgr.RenderPane(st, tid, diffTab, "side", true)
 	}
 	tt := ui.NewTester(view, 1200, 760)
+	t.Cleanup(tt.Close)
 
 	// Open Commit first, then click Open PR -> mutually exclusive switch to PR strip
 	if err := tt.Click("Commit"); err != nil {
@@ -889,6 +895,7 @@ func TestReviewThatTheHubRefusesWaitsToBeSentAgain(t *testing.T) {
 						theme.ApplySystemTheme(theme.Overrides{})
 						mgr.RenderPane(st, tid, diffTab, "side", true)
 					}, 1200, 760)
+					t.Cleanup(tt.Close)
 					click := func(label string) {
 						t.Helper()
 						if err := tt.Click(label); err != nil {
@@ -950,6 +957,7 @@ func TestReviewSentAgainStaysTheSameMessage(t *testing.T) {
 		theme.ApplySystemTheme(theme.Overrides{})
 		mgr.RenderPane(st, tid, diffTab, "side", true)
 	}, 1200, 760)
+	t.Cleanup(tt.Close)
 	click := func(label string) {
 		t.Helper()
 		if err := tt.Click(label); err != nil {
@@ -1019,6 +1027,7 @@ func TestNestedChatKeepsUnsentMessagesOutOfTheBox(t *testing.T) {
 		theme.ApplySystemTheme(theme.Overrides{})
 		mgr.RenderPane(st, "main", state.PaneTab{ID: "tab-side", Kind: state.PaneSideThread, Title: "Explore", ResourceID: "side-1"}, "side", true)
 	}, 420, 700)
+	t.Cleanup(tt.Close)
 	tt.Frame()
 	if err := tt.Click("Message Explore..."); err != nil {
 		t.Fatal(err)

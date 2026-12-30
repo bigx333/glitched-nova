@@ -540,6 +540,7 @@ func TestAgentBrowser_AllToolsAndTabLeasing(t *testing.T) {
 		theme.ApplyTheme(true, s.Color{})
 		mgr.RenderPane(st, "thread-beta-2222", bTab, "side", true)
 	}, 1024, 720)
+	t.Cleanup(tt.Close)
 	tt.Frame()
 	if !tt.HasText("FakePage: https://example.org") {
 		t.Fatalf("expected PaneBrowser to render browse.Page.Show(c), texts=%q", tt.Texts())

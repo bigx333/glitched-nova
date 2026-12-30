@@ -362,7 +362,7 @@ func (p *Pages) renderExploreSkillsTab(st *state.AppState, es *explorePageState,
 										Style(style.TextColor(style.Palette.TextMuted), style.SingleLine(true))
 								})
 							})
-							ui.Row().Key("exp-sk-detail-actions").Style(style.Align(style.Center), style.Gap(theme.Space8), style.NoShrink(true), style.Wrap(true)).Children(func() {
+							ui.Row().Key("exp-sk-detail-actions").Style(style.Align(style.Center), style.Gap(theme.Space8), style.Shrink(1), style.MinWidth(0), style.Wrap(true)).Children(func() {
 								ui.DynamicOn(func() string {
 									a := curActive()
 									updInfo, hasUpd := state.FindSkillUpdate(st.SkillUpdates, a)
@@ -407,6 +407,12 @@ func (p *Pages) renderExploreSkillsTab(st *state.AppState, es *explorePageState,
 									primaryActionButton("exp-sk-toggle", "checkmark", toggleLbl, func() {
 										st.ToggleSkill(skID)
 									}).Disabled(func() bool { st.Track(state.DomainData); return st.SkillBusy(skID) })
+								})
+
+								ui.Show(func() bool { return curActive().Removable }, func() {
+									subtleActionButton("exp-sk-remove", "trash", "Remove", true, func() {
+										st.ConfirmRemoveSkill(skID, nil)
+									}).Label("Remove skill").Disabled(func() bool { st.Track(state.DomainData); return st.SkillBusy(skID) })
 								})
 							})
 						})

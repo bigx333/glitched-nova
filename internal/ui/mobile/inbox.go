@@ -132,7 +132,8 @@ type inboxView struct {
 }
 
 func newInboxView(st *state.AppState, s *Shell, now time.Time) inboxView {
-	bucket := activeMobileBucket(s)
+	_ = s.track()
+	bucket, folds := activeMobileBucket(s), perHub(s, newGroupsUI).foldsFor(s.SearchQuery) // also if it finds nothing
 	shown := filterBucketThreads(st, s.SearchQuery, bucket, now)
 	if len(shown) == 0 {
 		return inboxView{items: []inboxItem{{key: "empty-" + bucket, bucket: bucket}}}
@@ -140,15 +141,16 @@ func newInboxView(st *state.AppState, s *Shell, now time.Time) inboxView {
 	v := inboxView{threads: make(map[string]protocol.Thread, len(shown))}
 	subagents := st.SubagentsByParent()
 	childrenOf := func(id string) []protocol.Thread { return subagents[id] }
+	found := st.SubagentSearch(s.SearchQuery, "")
 	for i, g := range inboxGroups(st, bucket, shown) {
 		v.items = append(v.items, inboxItem{key: "group-" + g.Key, bucket: bucket, group: g.Key, title: g.Title, count: fmt.Sprint(len(g.Threads)), first: i == 0})
-		if g.Key != needsYouGroup && s.groupFolded(g.Key) {
+		if g.Key != needsYouGroup && folds[g.Key] {
 			continue
 		}
 		for i, th := range g.Threads {
 			v.threads[th.ID] = th
 			v.items = append(v.items, inboxItem{key: "thread-" + th.ID, bucket: bucket, id: th.ID, first: i == 0})
-			v.addSubagents(st, s, bucket, th, childrenOf)
+			v.addSubagents(st, s, bucket, th, childrenOf, len(found(th)) > 0)
 		}
 		v.items[len(v.items)-1].last = true
 	}
@@ -202,7 +204,11 @@ func renderInboxList(st *state.AppState, s *Shell) {
 					SectionLabel(theme.SectionLabelSpec{Title: it.title, Count: it.count})
 					return
 				}
-				ui.Dynamic(func() { foldHeading(s, "inbox-sec-"+it.group+"-head", it.group, it.title, it.count) })
+				ui.Dynamic(func() {
+					_ = s.track()
+					_ = s.searchQuerySig.Get()
+					foldHeading(s, "inbox-sec-"+it.group+"-head", it.group, it.title, it.count, perHub(s, newGroupsUI).foldsFor(s.SearchQuery))
+				})
 			})
 		default:
 			ui.Column().Style(style.Width(style.Fill), style.Padding(12, 0, 0, 0)).Children(func() {
@@ -456,18 +462,18 @@ type rowParts struct {
 // threadRow is renderThreadRow without what a tap does.
 func threadRow(st *state.AppState, p theme.Palette, th protocol.Thread, title string, needsYou bool, actions []rowAction, parts rowParts) ui.Element {
 	c := ui.Current()
-	meta, metaCol := threadMetaLine(st, th, c.Now()), p.TextMuted
+	meta, metaCol := threadMetaLine(st, th, c.Now()), theme.Roles.TextMuted
 	if needsYou {
-		meta, metaCol = st.AttentionLabel(th), p.WarningInk
+		meta, metaCol = st.AttentionLabel(th), theme.ToneInk(theme.ToneWarning)
 	} else if th.Status == protocol.ThreadStatusBackground {
-		meta, metaCol = state.BackgroundLabel, p.InfoInk
+		meta, metaCol = state.BackgroundLabel, theme.ToneInk(theme.ToneInfo)
 	} else if threadStatus(st, th) == StatusFailed && st.PendingLaunch(th.ID) == nil && !state.Snoozed(th, c.Now()) {
 		// A snoozed thread says until when.
-		meta, metaCol = errorLine(st, th), p.DangerInk
+		meta, metaCol = errorLine(st, th), theme.Roles.DangerInk
 	}
-	titleCol := p.TextSecondary
+	titleCol := theme.Roles.TextSecondary
 	if needsYou || th.UnreadCount > 0 {
-		titleCol = p.Text
+		titleCol = theme.Roles.Text
 	}
 	label := title
 	if meta != "" {
@@ -548,7 +554,6 @@ func renderSnoozeSheet(st *state.AppState, s *Shell) {
 			ui.Dynamic(func() {
 				_ = s.track()
 				_ = st.Track(state.DomainThreads)
-				p := theme.Current()
 				tid := s.SnoozeTargetThreadID
 				var th *protocol.Thread
 				if tid != "" {
@@ -574,14 +579,14 @@ func renderSnoozeSheet(st *state.AppState, s *Shell) {
 				ui.Column().Style(style.Width(style.Fill), style.Padding(0, ScreenMargin, ScreenMargin, ScreenMargin), style.Gap(GroupGap)).Children(func() {
 					if th != nil {
 						if subtitle := threadDisplayTitle(*th); subtitle != "" {
-							Label(Body, subtitle, p.TextSecondary)
+							Label(Body, subtitle, theme.Roles.TextSecondary)
 						}
 					}
 					Group(func() {
 						for _, pr := range presets {
 							preset := pr
 							when := preset.at.Format(preset.format)
-							GroupRow(preset.key, GroupRowSpec{Leading: func() { theme.Icon(preset.icon, 18, p.AccentInk) }, Title: preset.title, Value: when, AccessLabel: preset.title + ", " + when}).
+							GroupRow(preset.key, GroupRowSpec{Leading: func() { theme.Icon(preset.icon, 18, theme.Roles.AccentInk) }, Title: preset.title, Value: when, AccessLabel: preset.title + ", " + when}).
 								OnClick(func() {
 									mygo.Haptics.Selection()
 									if menuHasSnooze() {
@@ -716,9 +721,9 @@ func countActivityBuckets(st *state.AppState, query string, now time.Time) activ
 	if st == nil {
 		return counts
 	}
-	q := strings.ToLower(strings.TrimSpace(query))
+	found := threadFinder(st, query)
 	for _, th := range inboxThreads(st) {
-		if q != "" && !threadMatchesQuery(st, th, q) {
+		if !found(th) {
 			continue
 		}
 		b, ok := classifyMobileThreadBucket(st, th, now)
@@ -743,10 +748,10 @@ func filterBucketThreads(st *state.AppState, query, bucket string, now time.Time
 	if st == nil {
 		return nil
 	}
-	q := strings.ToLower(strings.TrimSpace(query))
+	found := threadFinder(st, query)
 	var out []protocol.Thread
 	for _, th := range inboxThreads(st) {
-		if q != "" && !threadMatchesQuery(st, th, q) {
+		if !found(th) {
 			continue
 		}
 		b, ok := classifyMobileThreadBucket(st, th, now)
@@ -756,6 +761,15 @@ func filterBucketThreads(st *state.AppState, query, bucket string, now time.Time
 		out = append(out, th)
 	}
 	return state.ApplySidebarThreadOrder(out, st.Preferences.SidebarThreadOrder)
+}
+
+// threadFinder returns what says whether the query finds a thread, by itself or
+// by one of its subagents.
+func threadFinder(st *state.AppState, query string) func(protocol.Thread) bool {
+	q, subagents := strings.ToLower(strings.TrimSpace(query)), st.SubagentSearch(query, "")
+	return func(th protocol.Thread) bool {
+		return q == "" || threadMatchesQuery(st, th, q) || len(subagents(th)) > 0
+	}
 }
 
 func threadMatchesQuery(st *state.AppState, th protocol.Thread, q string) bool {

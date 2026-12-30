@@ -55,6 +55,7 @@ func TestMakeCaptainInTheMenu(t *testing.T) {
 				theme.ApplyTheme(true, style.Color{})
 				shell.RootView(st, shell.RouteRenderer{})
 			}, 1280, 820)
+			t.Cleanup(tt.Close)
 			menu := func(title string) bool {
 				t.Helper()
 				if err := tt.RightClick(title); err != nil {

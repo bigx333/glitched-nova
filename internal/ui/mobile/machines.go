@@ -263,7 +263,7 @@ func renderMachinesSection(st *state.AppState, s *Shell) {
 				Chevron:  true,
 			}).OnClick(func() {
 				mygo.Haptics.Selection()
-				s.HubStatusMsg = ""
+				s.HubStatusMsg, s.hubOfferMsg = "", ""
 				s.HubStatusIsErr = false
 				s.HubPairSheetOpen = true
 				s.hubPairSheetSig.Set(true)
@@ -307,7 +307,7 @@ func (s *Shell) useHub(st *state.AppState, e state.MachineEntry) {
 	if s.hubTokenSig != nil {
 		s.hubTokenSig.Set("")
 	}
-	s.HubStatusMsg = "Enter a pairing code or token to use this machine as your Hub."
+	s.HubStatusMsg, s.hubOfferMsg = "Enter a pairing code or token to use this machine as your Hub.", ""
 	s.HubStatusIsErr = false
 	s.HubPairSheetOpen = true
 	s.hubPairSheetSig.Set(true)
@@ -485,8 +485,15 @@ func renderHubPairSheet(st *state.AppState, s *Shell) {
 	}, func() {
 		ui.ScrollView().Key("mobile-hub-sheet-scroll").Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
 			ui.Column().Style(style.Width(style.Fill), style.Padding(0, ScreenMargin, 24, ScreenMargin), style.Gap(GroupGap)).Children(func() {
-				renderDiscoveredHubsSection(st, s, "sheet", true)
-				renderHubConnectForm(st, s, "sheet", true)
+				ui.DynamicOn(func() bool { _ = s.track(); return s.hubOfferMsg != "" }, func(offered bool) {
+					if offered { // Connect is what is left to tap.
+						renderHubConnectForm(st, s, "sheet", true)
+						renderDiscoveredHubsSection(st, s, "sheet", true)
+						return
+					}
+					renderDiscoveredHubsSection(st, s, "sheet", true)
+					renderHubConnectForm(st, s, "sheet", true)
+				})
 			})
 		})
 	})
