@@ -266,20 +266,26 @@ func renderIssueProjects(st *state.AppState, is *issuesUI) {
 	})
 }
 
+// renderIssuesWaiting says why the hub's issues aren't there.
+func renderIssuesWaiting(st *state.AppState, is *issuesUI, why state.IssuesMissing) {
+	if why.Loading {
+		loadingState(why.Title)
+		return
+	}
+	spec := theme.EmptyStateSpec{Icon: "exclamationmark.triangle", Title: why.Title, Body: why.Body}
+	if why.Failed {
+		spec.Action = func() {
+			Button("mobile-issues-again", ButtonSpec{Variant: ButtonSecondary, Icon: "arrow.clockwise", Label: "Try again"}).OnClick(func() { refreshIssues(st, is) })
+		}
+	}
+	EmptyState(spec)
+}
+
 func renderIssueGroups(st *state.AppState, s *Shell, v issuesView) {
 	is := s.issues
 	switch {
-	case v.waiting && v.why.Loading:
-		loadingState(v.why.Title)
-		return
 	case v.waiting:
-		spec := theme.EmptyStateSpec{Icon: "exclamationmark.triangle", Title: v.why.Title, Body: v.why.Body}
-		if v.why.Failed {
-			spec.Action = func() {
-				Button("mobile-issues-again", ButtonSpec{Variant: ButtonSecondary, Icon: "arrow.clockwise", Label: "Try again"}).OnClick(func() { refreshIssues(st, is) })
-			}
-		}
-		EmptyState(spec)
+		renderIssuesWaiting(st, is, v.why)
 		return
 	case !v.any:
 		EmptyState(theme.EmptyStateSpec{Icon: "circle.inset.filled", Title: "No issues yet", Body: "Create one to track work, or ask an agent to.", Action: func() {
@@ -458,7 +464,7 @@ func renderIssueScreen(st *state.AppState, s *Shell, id string) {
 		return "Issue"
 	}, func() {
 		backButton(st, s, "mobile-issue-back")
-	}, func() {
+	}, func(func() float32) {
 		ui.Show(func() bool { return issue() != nil }, func() {
 			navIconButton("mobile-issue-edit", "Edit issue", func() {
 				theme.Icon("square.and.pencil", IconNav, style.Palette.Text)
@@ -522,7 +528,14 @@ func renderIssueScreen(st *state.AppState, s *Shell, id string) {
 			})
 		renderCommentBox(st, is, id)
 	}, func() {
-		EmptyState(theme.EmptyStateSpec{Icon: "circle.inset.filled", Title: "This issue is gone", Body: "It was deleted or archived."})
+		ui.Dynamic(func() { // A link can come before the issues.
+			_ = st.Track(state.DomainData)
+			if !st.IssuesListed() {
+				renderIssuesWaiting(st, is, st.WhyNoIssues())
+				return
+			}
+			EmptyState(theme.EmptyStateSpec{Icon: "circle.inset.filled", Title: "This issue is gone", Body: "It was deleted or archived."})
+		})
 	})
 }
 

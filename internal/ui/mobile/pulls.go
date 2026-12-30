@@ -54,21 +54,6 @@ func (ps *pullsUI) onlyDrafts() any {
 	return next
 }
 
-// openPullLink opens the pull request that dest links to, or the page of all.
-func (s *Shell) openPullLink(st *state.AppState, dest string) bool {
-	route, ok := state.ParseNovaEntityRoute(dest)
-	if !ok || route.Kind != state.RoutePulls && route.Kind != state.RoutePullDetail {
-		return false
-	}
-	mygo.Haptics.Selection()
-	id := route.ID
-	if pulls.Find(st, id) == nil {
-		id = "" // The list, as on the desktop.
-	}
-	s.openPage(pullsPage, id)
-	return true
-}
-
 func renderPullsPage(st *state.AppState, s *Shell, id string) {
 	ps := perHub(s, newPullsUI)
 	pulls.KeepListed(st)

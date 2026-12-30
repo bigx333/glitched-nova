@@ -3,7 +3,11 @@ package mobile
 import (
 	"context"
 	"errors"
+	"os"
+	"path"
+	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -27,6 +31,8 @@ type phoneDriveHub struct {
 	now   time.Time
 	calls []string
 	fail  error
+	files map[string]string // what was written, by path
+	gone  []string
 	hold  func(method string) // while a call is on its way
 }
 
@@ -42,6 +48,7 @@ func (h *phoneDriveHub) Call(ctx context.Context, method string, params, result 
 				{Path: "notes/2026/december.md", Size: 5000, UpdatedAt: h.now.Add(-time.Hour)},
 				{Path: "plan.md", Size: 3800, UpdatedAt: h.now.Add(-3 * time.Minute)},
 			}}
+			out = protocol.DriveTreeResult{Entries: h.entries(out.(protocol.DriveTreeResult).Entries)}
 		}
 		if p.VolumeID == "bad" && h.fail == nil {
 			return errors.New("the volume's folder can't be opened")
@@ -58,6 +65,34 @@ func (h *phoneDriveHub) Call(ctx context.Context, method string, params, result 
 				{Version: 3, Message: "Updated plan.md", FileCount: 4, CreatedAt: h.now.Add(-3 * time.Minute)},
 			}}
 		}
+	case protocol.DriveReadParams:
+		method += " " + p.Path
+		text, ok := h.files[p.Path]
+		if slices.Contains(h.gone, p.Path) {
+			return errors.New("not found")
+		}
+		if !ok {
+			text = "# " + path.Base(p.Path) + "\n\nAsk before a **release**.\n"
+		}
+		out = protocol.FileContent{Kind: "text", Content: text, SHA256: text}
+		if strings.HasSuffix(p.Path, ".bin") {
+			out = protocol.FileContent{Kind: "binary"}
+		}
+	case protocol.DriveWriteParams:
+		if was, ok := h.files[p.Path]; p.BaseSHA256 != nil && ok && *p.BaseSHA256 != was {
+			return protocol.NewRPCError(protocol.ErrCodeConflict, "changed", false)
+		}
+		if h.files == nil {
+			h.files = map[string]string{}
+		}
+		method += " " + p.Path
+		h.files[p.Path] = p.Content
+		out = protocol.DriveEntry{Path: p.Path, Size: int64(len(p.Content)), SHA256: p.Content, UpdatedAt: h.now}
+	case protocol.DriveDeleteParams:
+		method += " " + p.Path
+		h.gone = append(h.gone, p.Path)
+		delete(h.files, p.Path)
+		out = struct{}{}
 	case protocol.DriveRestoreParams:
 		out = protocol.DriveVolume{ID: p.VolumeID, Scope: protocol.DriveScopeUser, Name: "User Drive", CurrentVersion: 4}
 	case protocol.DriveVolumeCreateParams:
@@ -75,7 +110,20 @@ func (h *phoneDriveHub) Call(ctx context.Context, method string, params, result 
 	if h.fail != nil {
 		return h.fail
 	}
+	if result == nil {
+		return nil
+	}
 	return copyJSON(out, result)
+}
+
+// entries are those of the volume with what was written and without what is gone.
+func (h *phoneDriveHub) entries(first []protocol.DriveEntry) []protocol.DriveEntry {
+	for name, text := range h.files {
+		if !slices.ContainsFunc(first, func(e protocol.DriveEntry) bool { return e.Path == name }) {
+			first = append(first, protocol.DriveEntry{Path: name, Size: int64(len(text)), UpdatedAt: h.now})
+		}
+	}
+	return slices.DeleteFunc(first, func(e protocol.DriveEntry) bool { return slices.Contains(h.gone, e.Path) })
 }
 
 func drivePhone(t *testing.T) (*phoneDriveHub, *state.AppState, *Shell, *ui.Tester) {
@@ -95,7 +143,7 @@ func drivePhone(t *testing.T) (*phoneDriveHub, *state.AppState, *Shell, *ui.Test
 }
 
 func TestPhoneDriveIsBrowsed(t *testing.T) {
-	_, _, sh, tt := drivePhone(t)
+	_, st, sh, tt := drivePhone(t)
 	wantTexts(t, tt, "Drive", "User 2", "User Drive", "4 files · 39.1 KB · v3 · 3m")
 	wantNoTexts(t, tt, "Project Drive")
 	press(t, tt, "User Drive, 4 files · 39.1 KB · v3 · 3m")
@@ -113,10 +161,10 @@ func TestPhoneDriveIsBrowsed(t *testing.T) {
 	wantTexts(t, tt, "Project Drive")
 
 	perHub(sh, newDriveUI).history.Set(true)
-	if !sh.openDriveLink("nova://drive/one/notes/2026/december.md") || sh.Page.ID != "one/notes/2026" || perHub(sh, newDriveUI).history.Peek() {
+	if !sh.OpenLink(st, "nova://drive/one/notes/2026/december.md") || sh.Page.ID != "one//notes/2026/december.md" || perHub(sh, newDriveUI).history.Peek() {
 		t.Errorf("the link led to %+v", sh.Page)
 	}
-	if sh.openDriveLink("nova://skills") {
+	if sh.OpenLink(st, "nova://skills"); sh.Page.Key == drivePage {
 		t.Error("a link to the skills led to Drive")
 	}
 }
@@ -219,8 +267,7 @@ func TestPhoneDriveOfAnotherHub(t *testing.T) {
 		was, toasts := perHub(sh, newDriveUI), len(st.Toasts)
 		hub.hold = func(method string) {
 			if method == tc.method {
-				st.ResetForHubSwitch()
-				st.ActiveHub.ID = "next"
+				st.SwitchToHub(state.HubProfileView{ID: "next"})
 				st.Connection = state.ConnConnected
 				st.DriveVolumes = []protocol.DriveVolume{{ID: "other", Scope: protocol.DriveScopeUser, Name: "Of the next hub"}}
 				st.Notify()
@@ -255,5 +302,222 @@ func TestPhoneDriveRefreshEnds(t *testing.T) {
 	}
 	if ds.pulledOf("one").Set(true); ds.pulledOf("two").Peek() {
 		t.Error("another volume says that it is read, too")
+	}
+}
+
+func openDriveFile(tt *ui.Tester, sh *Shell, name string) *openFile {
+	at := driveAt{volume: "one", file: name}
+	sh.openPage(drivePage, at.id())
+	advanceFrames(tt, 300*time.Millisecond)
+	return perHub(sh, newDriveUI).fileAt(at)
+}
+
+func TestPhoneDriveFileIsEdited(t *testing.T) {
+	hub, st, sh, tt := drivePhone(t)
+	sh.openPage(drivePage, "one")
+	advanceFrames(tt, 300*time.Millisecond)
+	press(t, tt, "plan.md, 3.7 KB · 3m")
+	if sh.Page.ID != "one//plan.md" {
+		t.Fatalf("the row led to %+v", sh.Page)
+	}
+	wantTexts(t, tt, "plan.md", "User Drive", "Preview", "Edit")
+	wantNoTexts(t, tt, "Discard")
+	f := openDriveFile(tt, sh, "plan.md")
+	press(t, tt, "Edit")
+	f.code.Buffer.Set("# Mine")
+	advanceFrames(tt, 300*time.Millisecond)
+	press(t, tt, "Preview")
+	wantTexts(t, tt, "Mine")
+
+	// It is still there after a look elsewhere, and after the hub has another one.
+	back(tt)
+	wantTexts(t, tt, "Not saved")
+	hub.files = map[string]string{"plan.md": "theirs"}
+	st.DriveVolumes[0].CurrentVersion++
+	st.Notify()
+	if f = openDriveFile(tt, sh, "plan.md"); f.code.Buffer.String() != "# Mine" || f.code.ReadOnly {
+		t.Fatalf("shows %q", f.code.Buffer.String())
+	}
+	press(t, tt, "Save")
+	press(t, tt, "Replace")
+	if hub.files["plan.md"] != "# Mine" {
+		t.Fatalf("saved %q", hub.files)
+	}
+	wantNoTexts(t, tt, "Discard")
+
+	press(t, tt, "Edit")
+	f.code.Buffer.Set("# Mine again")
+	advanceFrames(tt, 300*time.Millisecond)
+	press(t, tt, "Discard")
+	st.Modal.OnConfirm()
+	st.Modal = nil
+	st.Notify()
+	advanceFrames(tt, 300*time.Millisecond)
+	if f.code.Buffer.String() != "# Mine" || f.code.ReadOnly || f.code.Buffer.Modified() {
+		t.Errorf("after Discard it shows %q", f.code.Buffer.String())
+	}
+
+	f.code.Buffer.Set("# Both")
+	hub.files["plan.md"] = "theirs"
+	advanceFrames(tt, 300*time.Millisecond)
+	press(t, tt, "Save")
+	press(t, tt, "Keep Both")
+	mine := parseDriveAt(sh.Page.ID).file
+	if mine == "plan.md" || hub.files[mine] != "# Both" || hub.files["plan.md"] != "theirs" {
+		t.Errorf("on %q: %q", mine, hub.files)
+	}
+	// Each has its own text, even if the texts are the same.
+	hub.files["plan.md"] = "# Both"
+	st.DriveVolumes[0].CurrentVersion++
+	st.Notify()
+	if first := openDriveFile(tt, sh, "plan.md"); first.code.Buffer.String() != "# Both" || first.code.Buffer == openDriveFile(tt, sh, mine).code.Buffer {
+		t.Error("the copy and the first file are edited as one")
+	}
+
+	press(t, tt, "Delete file")
+	if slices.Contains(hub.calls, protocol.MethodDriveDelete+" "+mine) {
+		t.Fatal("deleted without a question")
+	}
+	press(t, tt, "Delete")
+	if !slices.Contains(hub.calls, protocol.MethodDriveDelete+" "+mine) || parseDriveAt(sh.Page.ID).file == mine {
+		t.Errorf("still on %q; %q", sh.Page.ID, hub.calls)
+	}
+}
+
+// What the hub changes shows in a file that isn't edited, and where one is stays.
+func TestPhoneDriveFileFollows(t *testing.T) {
+	hub, st, sh, tt := drivePhone(t)
+	f := openDriveFile(tt, sh, "plan.md")
+	hub.files = map[string]string{"plan.md": "theirs"}
+	st.DriveVolumes[0].CurrentVersion++
+	st.Notify()
+	advanceFrames(tt, 300*time.Millisecond)
+	if f.code.Buffer.String() != "theirs" || f.loading.Peek() {
+		t.Errorf("shows %q, loading %v", f.code.Buffer.String(), f.loading.Peek())
+	}
+	was := f.code.Buffer
+	press(t, tt, "Reload file")
+	if f.code.Buffer != was {
+		t.Error("the same text is built anew, and the caret is gone")
+	}
+}
+
+// A file that is gone while it is edited stays in the list, and can be made anew.
+func TestPhoneDriveFileIsGone(t *testing.T) {
+	hub, st, sh, tt := drivePhone(t)
+	f := openDriveFile(tt, sh, "plan.md")
+	press(t, tt, "Edit")
+	f.code.Buffer.Set("mine")
+	hub.gone = []string{"plan.md"}
+	st.DriveVolumes[0].CurrentVersion++
+	st.Notify()
+	advanceFrames(tt, 300*time.Millisecond)
+	wantTexts(t, tt, "This file isn't in the volume any more. Save makes it anew.")
+	back(tt)
+	sh.openPage(drivePage, "one")
+	advanceFrames(tt, 300*time.Millisecond)
+	press(t, tt, "plan.md, No longer there")
+	hub.gone = nil // as Save makes it
+	press(t, tt, "Save")
+	if hub.files["plan.md"] != "mine" {
+		t.Fatalf("saved %q", hub.files)
+	}
+	wantNoTexts(t, tt, "This file isn't in the volume any more. Save makes it anew.")
+}
+
+func TestPhoneDriveFileProblem(t *testing.T) {
+	hub, st, sh, tt := drivePhone(t)
+	openDriveFile(tt, sh, "tool.bin")
+	wantTexts(t, tt, "This file can't be shown here", "It isn't a text file.")
+	hub.fail = errors.New("away")
+	openDriveFile(tt, sh, "plan.md")
+	wantTexts(t, tt, "It couldn't be read: away")
+	hub.fail = nil
+	st.NoteEventStreamStarted()
+	st.Notify()
+	advanceFrames(tt, 300*time.Millisecond)
+	wantTexts(t, tt, "Preview")
+}
+
+func TestPhoneDriveNewFile(t *testing.T) {
+	hub, st, sh, tt := drivePhone(t)
+	sh.openPage(drivePage, "one/notes")
+	advanceFrames(tt, 300*time.Millisecond)
+	press(t, tt, "New file")
+	ds := perHub(sh, newDriveUI)
+	if got := ds.newPath.Peek(); got != "notes/untitled.md" {
+		t.Errorf("suggests %q", got)
+	}
+	press(t, tt, "Create file")
+	if text, ok := hub.files["notes/untitled.md"]; !ok || text != "" || sh.Page.ID != "one//notes/untitled.md" {
+		t.Fatalf("on %+v; %q", sh.Page, hub.files)
+	}
+	if f := ds.fileAt(parseDriveAt(sh.Page.ID)); f.code.ReadOnly || !f.raw.Peek() {
+		t.Error("it doesn't open to write in")
+	}
+
+	picked := func() []string {
+		name := filepath.Join(t.TempDir(), "spec.txt")
+		if err := os.WriteFile(name, []byte("text"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return []string{name}
+	}
+	upload := func() {
+		sh.openPage(drivePage, "one")
+		advanceFrames(tt, 300*time.Millisecond)
+		press(t, tt, "New file")
+		press(t, tt, "Upload a text file")
+	}
+	sh.pickFiles = func(bool) ([]string, error) { return picked(), nil }
+	upload()
+	if hub.files["uploads/spec.txt"] != "text" || sh.Page.ID != "one//uploads/spec.txt" {
+		t.Errorf("on %+v; %q", sh.Page, hub.files)
+	}
+	// Picked for one hub, a file doesn't go to another.
+	delete(hub.files, "uploads/spec.txt")
+	sh.pickFiles = func(bool) ([]string, error) {
+		st.ResetForHubSwitch()
+		return picked(), nil
+	}
+	upload()
+	if len(hub.files) != 1 {
+		t.Errorf("uploaded to the other hub: %q", hub.files)
+	}
+}
+
+// Unsaved edits are there again back on their hub, with what was typed while they
+// were being saved, and another hub's file of the same name has none of them.
+func TestPhoneDriveKeepsDraftsOfItsHub(t *testing.T) {
+	hub, st, sh, tt := drivePhone(t)
+	st.ActiveHub.ID = "a"
+	st.Notify()
+	advanceFrames(tt, 300*time.Millisecond)
+	volumes := st.DriveVolumes
+	use := func(id string) {
+		st.SwitchToHub(state.HubProfileView{ID: id})
+		st.DriveVolumes = volumes
+		st.Notify()
+	}
+	f := openDriveFile(tt, sh, "plan.md")
+	press(t, tt, "Edit")
+	f.code.Buffer.Set("sent")
+	advanceFrames(tt, 300*time.Millisecond)
+	hub.hold = func(method string) {
+		if strings.HasPrefix(method, protocol.MethodDriveWrite) {
+			hub.hold = nil
+			f.code.Buffer.Set("sent, and typed on")
+			use("b")
+		}
+	}
+	press(t, tt, "Save")
+	advanceFrames(tt, 300*time.Millisecond)
+	if got := openDriveFile(tt, sh, "plan.md").code.Buffer.String(); got != "sent" || len(perHub(sh, newDriveUI).ModifiedIn("")) != 0 {
+		t.Errorf("the other hub's file shows %q", got)
+	}
+	use("a")
+	advanceFrames(tt, 300*time.Millisecond)
+	if got := openDriveFile(tt, sh, "plan.md"); got.code.Buffer.String() != "sent, and typed on" || got.code.ReadOnly || perHub(sh, newDriveUI).Modified("one", "plan.md") == nil {
+		t.Errorf("back on its hub it shows %q", got.code.Buffer.String())
 	}
 }

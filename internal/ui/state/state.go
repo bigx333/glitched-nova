@@ -240,6 +240,9 @@ type AppState struct {
 	rosterGen atomic.Uint64
 	// hubEpoch counts hub switches (HubEpoch).
 	hubEpoch atomic.Uint64
+	// messageSources has the one of each thread that was read (MessageRead).
+	messageSourcesMu sync.Mutex
+	messageSources   map[string]*messageSource
 	// See MachineAsk. The last two are the newest answers that show.
 	machineAsks, machineChanges atomic.Uint64
 	hostsShown, sandboxesShown  uint64
@@ -374,8 +377,8 @@ type AppState struct {
 	QueuedMessages             map[string][]protocol.QueuedMessage
 	PromptSuggestions          map[string]protocol.PromptSuggestionDelta
 	DismissedPromptSuggestions map[string]string // threadID -> dismissed runID (or "__any__" when runID empty)
-	CommandOutputs             map[string]string
-	commandOrder               []commandOf // of CommandOutputs, the latest last
+	CommandOutputs             map[ItemKey]CommandOutput
+	commandOrder               []ItemKey   // of CommandOutputs, the latest last
 	// ActiveReplyActions holds each thread's reply actions, merged
 	// monotonically so a stale snapshot never regresses a started one.
 	ActiveReplyActions map[string][]protocol.ReplyAction
@@ -550,7 +553,7 @@ func NewAppState(backend Backend) *AppState {
 		QueuedMessages:             make(map[string][]protocol.QueuedMessage),
 		PromptSuggestions:          make(map[string]protocol.PromptSuggestionDelta),
 		DismissedPromptSuggestions: make(map[string]string),
-		CommandOutputs:             make(map[string]string),
+		CommandOutputs:             make(map[ItemKey]CommandOutput),
 		ActiveReplyActions:         make(map[string][]protocol.ReplyAction),
 		PressingReplyActions:       make(map[string]bool),
 		PreviewURLs:                make(map[string]string),
@@ -741,9 +744,9 @@ func (s *AppState) HostByID(id string) (*protocol.Host, bool) {
 	return nil, false
 }
 
-// sameHost reports whether two host IDs mean the same machine. The hub's own
+// SameHost reports whether two host IDs mean the same machine. The hub's own
 // has several.
-func (s *AppState) sameHost(a, b string) bool {
+func (s *AppState) SameHost(a, b string) bool {
 	if !s.IsRemoteHost(a) || !s.IsRemoteHost(b) {
 		return s.IsRemoteHost(a) == s.IsRemoteHost(b)
 	}
@@ -873,6 +876,9 @@ func (s *AppState) HostDisplayName(hostID string) string {
 	}
 	if !s.IsRemoteHost(trimmed) {
 		if s != nil {
+			if !s.hubIsHere() {
+				return s.ActiveHubLabel() // as in HostPlace: the hub may call itself "This Machine"
+			}
 			if h, ok := s.HostByID("local"); ok && strings.TrimSpace(h.Name) != "" {
 				return strings.TrimSpace(h.Name)
 			}
@@ -1678,6 +1684,7 @@ func (s *AppState) RemoveThread(id string) {
 		delete(s.heldText, m.ID)
 	}
 	delete(s.textGaps, id)
+	s.endMessageReads(id)
 	delete(s.ActiveMessages, id)
 	delete(s.turnEndedMessages, id)
 	delete(s.ActiveTurnItems, id)
@@ -3839,8 +3846,7 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 			return
 		}
 		co := d.CommandOutput
-		s.CommandOutputs[co.ItemID] = appendLiveCommandOutput(s.CommandOutputs[co.ItemID], co.Chunk, co.Replace)
-		s.noteCommandOutput(tid, co.ItemID)
+		s.addCommandOutput(ItemKey{tid, co.ItemID}, co.Chunk, co.Replace)
 
 	case protocol.DeltaRuntimeRequest:
 		if d.RuntimeRequest == nil {
@@ -3890,7 +3896,7 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 		}
 		gc := d.GitChange
 		for i := range s.Threads {
-			if s.Threads[i].WorktreePath != "" && s.Threads[i].WorktreePath == gc.WorktreePath && s.sameHost(s.Threads[i].HostID, d.HostID) {
+			if s.Threads[i].WorktreePath != "" && s.Threads[i].WorktreePath == gc.WorktreePath && s.SameHost(s.Threads[i].HostID, d.HostID) {
 				if gc.Branch != "" {
 					s.Threads[i].Branch = gc.Branch
 				}
@@ -4088,7 +4094,7 @@ func (s *AppState) ensureAssistantMessage(threadID, runID, messageID string, at 
 				return m
 			}
 		}
-		messageID = s.nextID("msg")
+		messageID = unsavedMessageID("reply", s.nextID("msg"))
 	}
 	for i := range msgs {
 		if msgs[i].ID == messageID {

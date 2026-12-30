@@ -460,7 +460,7 @@ func seedGalleryChat(st *state.AppState) {
 		item("ti-7", "run-chat-2", "m4", 3, protocol.TurnItemCommand, "bash", "go test ./internal/ui/markdown", "go test ./internal/ui/markdown", "ok  \tglitched-nova/internal/ui/markdown\t0.412s", &exit0, 1980),
 		item("ti-8", "run-chat-3", "m7", 1, protocol.TurnItemCommand, "bash", "go test ./...", "go test ./...", "ok  \tglitched-nova/...\t(41 packages)", &exit0, 38200),
 	}
-	st.CommandOutputs["ti-7"] = "ok  \tglitched-nova/internal/ui/markdown\t0.412s"
+	st.CommandOutputs[state.ItemKey{ThreadID: tid, ItemID: "ti-7"}] = state.CommandOutput{Text: "ok  \tglitched-nova/internal/ui/markdown\t0.412s"}
 	st.ActiveRequests[tid] = []protocol.RuntimeRequest{{
 		ID: "req-push", ThreadID: tid, RunID: "run-chat-3", Kind: protocol.RequestKindPermission, Status: protocol.RequestStatusPending,
 		Title: "Allow shell command", ToolName: "bash", Command: "git push -u origin feat/markdown-polish", Description: "Push the branch so the draft PR can be opened", CreatedAt: ago(4 * time.Minute),

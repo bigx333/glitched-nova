@@ -2,8 +2,8 @@ package shell
 
 import (
 	"context"
-	"errors"
 	"fmt"
+	"time"
 
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
@@ -47,33 +47,55 @@ func ConfirmRemoveProject(st *state.AppState, projectID string) {
 
 func removeProject(st *state.AppState, projectID, name string) {
 	removed, idx, ok := st.RemoveProject(projectID)
-	runShellBackendResult(st, func(ctx context.Context) error {
-		return st.Backend.Call(ctx, protocol.MethodProjectDelete, protocol.IDParams{ID: projectID}, nil)
+	hub, run := onShellHub(st)
+	run(0, func(ctx context.Context) error {
+		return hub.Call(ctx, protocol.MethodProjectDelete, protocol.IDParams{ID: projectID}, nil)
 	}, func(err error) {
-		if err != nil && !errors.Is(err, state.ErrBackendUnavailable) {
+		if err != nil {
 			if ok {
 				st.RestoreProjectAt(removed, idx)
 			}
 			st.PushToast(state.ToastError, "Failed to remove project", err.Error())
 			return
 		}
-		st.PushToastAction(state.ToastInfo, "Project removed", name, "Undo", func() {
+		st.PushToastAction(state.ToastInfo, "Project removed", name, "Undo", restoreOnThisHub(st, func() {
 			restoreProject(st, projectID, removed, idx, ok)
-		})
+		}))
 	})
+}
+
+// onShellHub is st.OnHub for the calls of this package.
+func onShellHub(st *state.AppState) (state.Backend, state.RunCall) {
+	return st.OnHub(func(timeout time.Duration, work func(context.Context) error, done func(error)) {
+		runShellBackendResultWithTimeout(st, timeout, work, done)
+	})
+}
+
+// restoreOnThisHub is restore for a toast, which outlives a switch to another
+// hub: there it only says so.
+func restoreOnThisHub(st *state.AppState, restore func()) func() {
+	epoch := st.HubEpoch()
+	return func() {
+		if st.HubEpoch() != epoch {
+			st.PushToast(state.ToastWarning, "Project not restored", "It belongs to the hub you switched from.")
+			return
+		}
+		restore()
+	}
 }
 
 func restoreProject(st *state.AppState, projectID string, prev protocol.Project, idx int, havePrev bool) {
 	var restored protocol.Project
-	runShellBackendResult(st, func(ctx context.Context) error {
-		return st.Backend.Call(ctx, protocol.MethodProjectRestore, protocol.IDParams{ID: projectID}, &restored)
+	hub, run := onShellHub(st)
+	run(0, func(ctx context.Context) error {
+		return hub.Call(ctx, protocol.MethodProjectRestore, protocol.IDParams{ID: projectID}, &restored)
 	}, func(err error) {
-		if err != nil && !errors.Is(err, state.ErrBackendUnavailable) {
+		if err != nil {
 			// The Undo toast is gone and archived projects aren't listed, so
 			// keep a way back: a Retry that doesn't expire until the restore succeeds.
-			st.PushStickyToastAction(state.ToastError, "Failed to restore project", err.Error(), "Retry", func() {
+			st.PushStickyToastAction(state.ToastError, "Failed to restore project", err.Error(), "Retry", restoreOnThisHub(st, func() {
 				restoreProject(st, projectID, prev, idx, havePrev)
-			})
+			}))
 			return
 		}
 		if restored.ID == "" {

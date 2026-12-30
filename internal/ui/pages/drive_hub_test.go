@@ -1,6 +1,8 @@
 package pages_test
 
 import (
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 
@@ -20,8 +22,8 @@ func TestDrivePageIsOfItsHub(t *testing.T) {
 	was := pg.Drive.State
 
 	use := func(id string) {
-		st.ResetForHubSwitch()
-		st.ActiveHub.ID, st.DriveVolumes = id, volumes
+		st.SwitchToHub(state.HubProfileView{ID: id})
+		st.DriveVolumes = volumes
 		st.Navigate(state.Route{Kind: state.RouteDrive})
 		tt.Frame()
 		tt.Frame()
@@ -42,6 +44,29 @@ func TestDrivePageIsOfItsHub(t *testing.T) {
 	use("a")
 	if pg.Drive.State != was || pg.Drive.NewVolModal.Peek() || !slices.Equal(pg.Drive.ModifiedIn(""), []string{"a.md"}) {
 		t.Errorf("back on a: dialog %v, unsaved %q", pg.Drive.NewVolModal.Peek(), pg.Drive.ModifiedIn(""))
+	}
+}
+
+// A file that was picked for one hub isn't uploaded to another.
+func TestDriveChangesStayOnTheirHub(t *testing.T) {
+	bk, st, pg, tt := newUnsavedEnv(t)
+	openDriveFile(tt, st, pg, "a.md")
+	file := filepath.Join(t.TempDir(), "spec.txt")
+	if err := os.WriteFile(file, []byte("text"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var pick func(string)
+	pg.OnBrowseFile = func(cb func(string)) { pick = cb }
+	click(t, tt, "Upload")
+	volumes := st.DriveVolumes
+	st.SwitchToHub(state.HubProfileView{ID: "b"})
+	st.DriveVolumes = volumes
+	pick(file)
+	if n := len(bk.callsFor(protocol.MethodDriveWrite)); n != 0 {
+		t.Errorf("%d files uploaded to the other hub", n)
+	}
+	if n := len(st.Toasts); n == 0 || st.Toasts[n-1].Title != "Upload failed" {
+		t.Errorf("it doesn't say so: %+v", st.Toasts)
 	}
 }
 
