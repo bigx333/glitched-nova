@@ -374,10 +374,13 @@ type activeSession struct {
 	// armProviderTurnLocked.
 	turnEnded bool
 	// work runs in the background. If some of it ended and the agent may not
-	// know yet, it goes on by wakeBy. waiting is the run held for it, see
-	// background.go. Work from before stoppedAt holds no run.
+	// know yet, it goes on by wakeBy. held is the run held for it, from the end
+	// of its turn until its own end is stored, and waiting is the same run while
+	// only the work can end it, see background.go. Work from before stoppedAt
+	// holds no run.
 	work      []provider.BackgroundWork
 	wakeBy    time.Time
+	held      *waitingRun
 	waiting   *waitingRun
 	stoppedAt time.Time
 	// idleSince is when its last run ended, and toolsSince when its first
@@ -4806,6 +4809,7 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, outcome, err
 	var held *waitingRun
 	if drain && as.lastSettledRunID != "" && !as.closed && !isolatedWorktree && (!as.wakeBy.IsZero() || e.workLeftLocked(as) > 0) {
 		held = &waitingRun{runID: runID, stopEpoch: runStopEpoch, managedSubagent: managedSubagent, since: time.Now()}
+		as.held = held
 	}
 	as.wakeBy = time.Time{}
 	if held != nil {
@@ -5145,7 +5149,7 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, outcome, err
 	if held != nil {
 		held.thread = thread
 		as.mu.Lock()
-		if fu != nil && as.followUp == fu { // First for the answer to the steer.
+		if fu != nil && as.followUp == fu && !as.stoppedAt.After(held.since) { // First for the answer to the steer.
 			e.waitBehind(as, fu, held)
 			e.armFollowUpLocked(as, fu)
 			as.mu.Unlock()

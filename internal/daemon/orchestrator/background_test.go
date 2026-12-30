@@ -469,6 +469,89 @@ func TestStopWhileBackgroundWorkRuns(t *testing.T) {
 	}
 }
 
+// A stop that comes just before the run is held ends it before it returns.
+func TestStopWhileTheRunIsBeingHeld(t *testing.T) {
+	c := newBackgroundCrew(t, nil)
+	reached := make(chan struct{})
+	c.eng.beforeHold = func() {
+		close(reached)
+		as := c.eng.session(c.id)
+		for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(time.Millisecond) {
+			as.mu.Lock()
+			stopped := !as.stoppedAt.IsZero()
+			as.mu.Unlock()
+			if stopped {
+				return
+			}
+		}
+		t.Error("the stop did not come")
+	}
+	run := c.send("start suite")
+	<-reached
+	if s, n := c.thread().Status, c.eng.ActiveRunCount(); s != protocol.ThreadStatusBackground || n != 1 {
+		t.Errorf("before the stop, the thread is %q with %d active runs, want background and 1", s, n)
+	}
+	if err := c.eng.StopThread(context.Background(), "", protocol.ThreadStopParams{ThreadID: c.id}); err != nil {
+		t.Fatal(err)
+	}
+	if s, th, n := c.run(run).Status, c.thread().Status, c.eng.ActiveRunCount(); s != protocol.RunStatusInterrupted || th != protocol.ThreadStatusIdle || n != 0 {
+		t.Errorf("after the stop, the run is %q, the thread %q and %d runs are active; want interrupted, idle and 0", s, th, n)
+	}
+}
+
+// Nor does a thread wait after a stop that comes while the work ends or while
+// the agent goes on after it.
+func TestStopWhileBackgroundWorkEnds(t *testing.T) {
+	for _, cue := range []string{"finish suite", "drop suite"} {
+		for delay := range 8 {
+			t.Run(cue, func(t *testing.T) {
+				c := newBackgroundCrew(t, func(e *Engine) { e.followUpWindow = time.Millisecond })
+				run := c.send("start suite")
+				c.awaitStatus(protocol.ThreadStatusBackground)
+				c.cue(cue)
+				as := c.eng.session(c.id)
+				waitUntil(t, 5*time.Second, func() bool {
+					as.mu.Lock()
+					defer as.mu.Unlock()
+					return len(as.work) == 0
+				}, "the work did not end")
+				for range delay { // Reads of the store, to stop at another moment each time.
+					c.thread()
+				}
+				if err := c.eng.StopThread(context.Background(), "", protocol.ThreadStopParams{ThreadID: c.id}); err != nil {
+					t.Fatal(err)
+				}
+				if s, th := c.run(run).Status, c.thread().Status; s == protocol.RunStatusWaiting || th == protocol.ThreadStatusBackground {
+					t.Errorf("after the stop, the run is %q and the thread %q", s, th)
+				}
+				c.awaitNoActivity()
+			})
+		}
+	}
+}
+
+// A turn that ended before the stop reached the agent doesn't hold its run,
+// also if work ended in it.
+func TestTurnEndsAsItIsStopped(t *testing.T) {
+	c := newBackgroundCrew(t, nil)
+	run := c.send("start suite and stay")
+	var as *activeSession
+	waitUntil(t, 5*time.Second, func() bool {
+		if as = c.eng.session(c.id); as == nil {
+			return false
+		}
+		as.mu.Lock()
+		defer as.mu.Unlock()
+		return len(as.work) == 1
+	}, "the suite did not start")
+	c.eng.backgroundWorkChanged(as, nil)
+	c.eng.stopWait(as)
+	c.eng.settleTurnTerminal(context.Background(), as, "settled", "", nil)
+	if s, th := c.run(run).Status, c.thread().Status; s != protocol.RunStatusCompleted || th != protocol.ThreadStatusIdle {
+		t.Errorf("the run is %q and the thread %q, want completed and idle", s, th)
+	}
+}
+
 // Work that may never end holds the run up to a limit, and a server not at all.
 func TestBackgroundWorkThatNeverEnds(t *testing.T) {
 	for work, name := range map[string]string{"server": "dev server", "suite": "full suite"} {

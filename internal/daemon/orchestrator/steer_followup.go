@@ -503,8 +503,9 @@ func (e *Engine) openFollowUpTurn(ctx context.Context, as *activeSession) {
 		return
 	}
 	takeFollowUpLocked(as)
-	if as.waiting != nil && as.waiting.runID == runID {
-		takeWaitLocked(as) // It goes on, and is settled again.
+	if as.held != nil && as.held.runID == runID { // It goes on, and is settled again.
+		takeWaitLocked(as)
+		as.held = nil
 	}
 	if newRunOrdinal > 0 {
 		as.turnOrdinal = newRunOrdinal

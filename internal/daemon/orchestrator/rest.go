@@ -89,7 +89,7 @@ func (as *activeSession) idleFor(now time.Time) time.Duration {
 }
 
 func (as *activeSession) idleLocked() bool {
-	return !as.closed && as.activeRunID == "" && !as.settling && as.followUp == nil && as.waiting == nil &&
+	return !as.closed && as.activeRunID == "" && !as.settling && as.followUp == nil && as.held == nil &&
 		as.pendingSteerID == "" && len(as.openItems) == 0 && len(as.openRequests) == 0 && len(as.ledgerNotifications) == 0 &&
 		(as.ctrl == nil || len(as.ctrl.PendingSteers()) == 0)
 }

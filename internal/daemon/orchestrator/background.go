@@ -21,6 +21,9 @@ import (
 // from the start of that work. What runs longer may never end.
 const backgroundWorkLimit = 2 * time.Hour
 
+// stopWaitLimit is how long a stop waits for a run that is just being held.
+const stopWaitLimit = 5 * time.Second
+
 // waitingRun is a run whose turn has ended while work of it still runs.
 type waitingRun struct {
 	runID           string
@@ -150,7 +153,7 @@ func (e *Engine) waitBehind(as *activeSession, fu *followUpTurn, w *waitingRun) 
 	fu.wait = w
 	fu.finish = func(drain bool) { // It ended without output.
 		as.mu.Lock()
-		more := time.Now().Before(as.wakeBy) || e.workLeftLocked(as) > 0
+		more := as.stoppedAt.After(w.since) || time.Now().Before(as.wakeBy) || e.workLeftLocked(as) > 0
 		if dequeued := fu.dequeued; dequeued != nil {
 			w.dequeued = func() { close(dequeued) }
 		}
@@ -188,18 +191,51 @@ func (e *Engine) stopWait(as *activeSession) {
 	}
 	as.mu.Lock()
 	as.stoppedAt = time.Now()
-	w := takeWaitLocked(as)
+	as.wakeBy = time.Time{}
+	w, held := takeWaitLocked(as), as.held
 	as.mu.Unlock()
 	if w != nil {
 		e.endWait(as, w, protocol.RunStatusInterrupted, "", false)
+		return
 	}
+	// Another goroutine may be about to hold the run or to end its wait. It sees
+	// stoppedAt and needs no thread lock before the run's end is stored. The
+	// limit is for a store that hangs.
+	if held == nil {
+		return
+	}
+	limit := time.NewTimer(stopWaitLimit)
+	defer limit.Stop()
+	tick := time.NewTicker(time.Millisecond)
+	defer tick.Stop()
+	for as.isHeld(held) {
+		select {
+		case <-tick.C:
+		case <-limit.C:
+			return
+		}
+	}
+}
+
+func (as *activeSession) isHeld(w *waitingRun) bool {
+	as.mu.Lock()
+	defer as.mu.Unlock()
+	return as.held == w
 }
 
 // endWait ends a held run and, with drain, sends what is queued. If another run
 // has the thread by now, that one reports for both. It is told so before the
 // look at the thread: should they meet, the Captain gets two reports, not none.
 func (e *Engine) endWait(as *activeSession, w *waitingRun, status protocol.RunStatus, errMsg string, drain bool) {
+	release := func() {
+		as.mu.Lock()
+		if as.held == w {
+			as.held = nil
+		}
+		as.mu.Unlock()
+	}
 	if e.closed.Load() { // The next start aborts the run.
+		release()
 		if w.dequeued != nil {
 			w.dequeued()
 		}
@@ -214,12 +250,13 @@ func (e *Engine) endWait(as *activeSession, w *waitingRun, status protocol.RunSt
 			e.dropCarried(as.threadID, w.runID)
 		}
 	}
-	e.syncKeepAwake()
 	_ = e.store.UpdateRunStatus(ctx, w.runID, status, "", errMsg, nil, &now)
 	pending, _ := e.store.ListRuntimeRequests(ctx, protocol.RequestListParams{ThreadID: as.threadID, Status: protocol.RequestStatusPending})
 	if len(pending) > 0 {
 		_ = e.store.UpdateThreadRuntimeStateIfRun(ctx, as.threadID, w.runID, protocol.ThreadStatusWaiting, "", true)
 	}
+	release()
+	e.syncKeepAwake()
 	end := protocol.DeltaEvent{Kind: protocol.DeltaRunEnd, ThreadID: as.threadID, RunID: w.runID, Timestamp: now,
 		RunEnd: &protocol.RunEndDelta{RunID: w.runID, Status: status, Error: errMsg}}
 	if run, err := e.store.GetRun(ctx, w.runID); err == nil {
@@ -279,7 +316,7 @@ func (e *Engine) RestingStatus(threadID string) protocol.ThreadStatus {
 }
 
 func (as *activeSession) heldLocked() bool {
-	return as.waiting != nil || as.followUp != nil && as.followUp.wait != nil
+	return as.held != nil
 }
 
 func (e *Engine) session(threadID string) *activeSession {
