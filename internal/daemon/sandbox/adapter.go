@@ -12,7 +12,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"sort"
 	"strings"
 	"time"
 
@@ -378,27 +377,6 @@ func commandStringFromExecParams(params protocol.SandboxExecParams) string {
 			parts[i] = shellQuote(arg)
 		}
 		cmd = strings.Join(parts, " ")
-	}
-	if len(params.Env) > 0 && cmd != "" {
-		keys := make([]string, 0, len(params.Env))
-		for k := range params.Env {
-			if isValidEnvKey(k) {
-				keys = append(keys, k)
-			}
-		}
-		if len(keys) > 0 {
-			sort.Strings(keys)
-			var prefix strings.Builder
-			prefix.WriteString("export")
-			for _, k := range keys {
-				prefix.WriteByte(' ')
-				prefix.WriteString(k)
-				prefix.WriteByte('=')
-				prefix.WriteString(shellQuote(params.Env[k]))
-			}
-			prefix.WriteString("; ")
-			cmd = prefix.String() + cmd
-		}
 	}
 	return cmd
 }

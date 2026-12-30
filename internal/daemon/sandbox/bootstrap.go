@@ -259,13 +259,15 @@ func bootstrapNovad(
 	// novad detached with NOVA_REMOTE_TOKEN and MYGO_NATIVE_SQLITECORE pointing to
 	// the sibling libSqlitecore.so.
 	ReportProgress(ctx, "bootstrap_novad", "Setting up sandbox daemon", "Starting novad daemon…", "running")
-	tokenB64 := base64.StdEncoding.EncodeToString([]byte(remoteToken))
 	launchCmd := fmt.Sprintf(
 		`export PATH="%s" IS_SANDBOX=1 && `+
 			// 077 is for the files with secrets only: novad and every program
 			// that it starts inherit the mask of this shell.
 			`umask 022 && mkdir -p %s && chmod 700 %s && `+
-			`(umask 077 && printf '%%s' %s | base64 -d > %s/remote-token && chmod 600 %s/remote-token) && `+
+			// The token comes from the environment only: other programs can read
+			// the text of a command. Without it, novad's log says so.
+			`{ [ -n "$NOVA_REMOTE_TOKEN" ] || { echo "NOVA_REMOTE_TOKEN did not reach the sandbox" >%s/novad.log; exit 1; }; } && `+
+			`(umask 077 && printf '%%s' "$NOVA_REMOTE_TOKEN" > %s/remote-token && chmod 600 %s/remote-token) && `+
 			`{ (umask 077; %s); NOVAD_BIN=%s; [ -x "$NOVAD_BIN" ] || NOVAD_BIN="$(command -v novad 2>/dev/null || echo %s)"; `+
 			`NOVAD_DIR="$(dirname "$NOVAD_BIN")"; `+
 			`if [ -f "$NOVAD_DIR/libSqlitecore.so" ]; then export MYGO_NATIVE_SQLITECORE="$NOVAD_DIR/libSqlitecore.so" LD_LIBRARY_PATH="$NOVAD_DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"; fi; `+
@@ -274,7 +276,7 @@ func bootstrapNovad(
 		remoteNovadLaunchPath,
 		remoteNovadData,
 		remoteNovadData,
-		shellQuote(tokenB64),
+		remoteNovadData,
 		remoteNovadData,
 		remoteNovadData,
 		hostAuthSyncShellSnippet,

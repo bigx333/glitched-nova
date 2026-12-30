@@ -3090,18 +3090,31 @@ func sandboxGitLaunchEnv(token string) map[string]string {
 	}
 }
 
-func TestCommandStringFromExecParamsExportsRoundTripUnderShell(t *testing.T) {
+// The variables that Boat gets for a command reach it as they are.
+func TestBoatExecEnvRoundTripUnderShell(t *testing.T) {
 	env := sandboxGitLaunchEnv("gho_tok'quoted")
 	env["bad-key"] = "dropped"
-	cmdStr := commandStringFromExecParams(protocol.SandboxExecParams{
+	var sent boatCommandRequest
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&sent)
+		_, _ = w.Write([]byte(`{"ok":true,"type":"command.finished","success":true,"exitCode":0}`))
+	}))
+	defer srv.Close()
+	boat := &BoatAdapter{BaseURL: srv.URL, HTTPClient: srv.Client()}
+	if _, err := boat.Exec(context.Background(), map[string]string{CredAPIKey: "made-up"}, "bx_1", protocol.SandboxExecParams{
 		Command: "{ nohup env -0 & }; wait",
 		Env:     env,
-	})
-	if cmdStr != commandStringFromExecParams(protocol.SandboxExecParams{Command: "{ nohup env -0 & }; wait", Env: env}) {
-		t.Fatal("commandStringFromExecParams is not deterministic")
+	}); err != nil {
+		t.Fatal(err)
 	}
-	cmd := exec.Command("/bin/sh", "-c", cmdStr)
+	if sent.Command != "{ nohup env -0 & }; wait" {
+		t.Errorf("the command changed: %q", sent.Command)
+	}
+	cmd := exec.Command("/bin/sh", "-c", sent.Command)
 	cmd.Env = []string{"PATH=/usr/bin:/bin"}
+	for k, v := range sent.Env {
+		cmd.Env = append(cmd.Env, k+"="+v)
+	}
 	out, err := cmd.Output()
 	if err != nil {
 		t.Fatalf("launch subshell: %v", err)
@@ -3192,7 +3205,7 @@ type failingLaunchAdapter struct {
 
 func (a *failingLaunchAdapter) Exec(ctx context.Context, creds map[string]string, id string, params protocol.SandboxExecParams) (protocol.SandboxExecResult, error) {
 	if strings.Contains(params.Command, `nohup "$NOVAD_BIN"`) {
-		return protocol.SandboxExecResult{}, fmt.Errorf("exec %q: connection reset", commandStringFromExecParams(params))
+		return protocol.SandboxExecResult{}, fmt.Errorf("exec %q with %q: connection reset", params.Command, params.Env)
 	}
 	return a.mockBootstrapAdapter.Exec(ctx, creds, id, params)
 }
@@ -3237,10 +3250,10 @@ func TestLaunchCommandLeavesAUsualUmask(t *testing.T) {
 	}
 	inst := protocol.SandboxInstance{ID: "bx_umask", ProviderID: protocol.SandboxProviderBoat, Arch: "amd64"}
 	_, _ = BootstrapNovad(context.Background(), mock, nil, inst, bin, "tok", DefaultNovadPort)
-	command := ""
+	command, token := "", ""
 	for _, call := range mock.execCalls {
 		if strings.Contains(call.Command, "nohup") {
-			command = call.Command
+			command, token = call.Command, call.Env[lifecycle.EnvRemoteToken]
 		}
 	}
 	if command == "" {
@@ -3259,8 +3272,17 @@ func TestLaunchCommandLeavesAUsualUmask(t *testing.T) {
 	if strings.Contains(command, "kill") || strings.Contains(command, "/root") {
 		t.Fatalf("not safe to run here: %s", command)
 	}
+	// Without the token, novad must not start.
 	cmd := exec.Command("/bin/sh", "-c", command)
 	cmd.Env = []string{"HOME=" + dir}
+	if err := cmd.Run(); err == nil {
+		t.Error("the launch goes on without a token")
+	}
+	if log, _ := os.ReadFile(filepath.Join(dir, ".glitched-nova", "novad.log")); !strings.Contains(string(log), lifecycle.EnvRemoteToken) {
+		t.Errorf("novad.log does not say what is missing: %q", log)
+	}
+	cmd = exec.Command("/bin/sh", "-c", command)
+	cmd.Env = []string{"HOME=" + dir, lifecycle.EnvRemoteToken + "=" + token}
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("%v: %s", err, out)
 	}
@@ -3273,6 +3295,9 @@ func TestLaunchCommandLeavesAUsualUmask(t *testing.T) {
 	}
 	if info, err := os.Stat(filepath.Join(dir, ".glitched-nova", "remote-token")); err != nil || info.Mode().Perm() != 0o600 {
 		t.Errorf("the token's file: %v, %v", info, err)
+	}
+	if got, _ := os.ReadFile(filepath.Join(dir, ".glitched-nova", "remote-token")); string(got) != "tok" {
+		t.Errorf("the token's file holds %q", got)
 	}
 }
 
