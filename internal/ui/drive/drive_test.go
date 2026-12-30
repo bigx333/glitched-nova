@@ -569,11 +569,16 @@ func TestKeepBothOfAFileMadeAgain(t *testing.T) {
 // conflict has the user asked about a save of 1.md, whose text is mine.
 func conflict(t *testing.T) (*fakeHub, *state.AppState, *State, *OpenFile, *string) {
 	t.Helper()
+	return conflictOf(t, "mine")
+}
+
+func conflictOf(t *testing.T, mine string) (*fakeHub, *state.AppState, *State, *OpenFile, *string) {
+	t.Helper()
 	hub := &fakeHub{version: 1, text: "theirs"}
 	st, ds, show := follow(t, hub)
 	show()
 	of := &OpenFile{Buffer: editor.NewBuffer("old"), Base: "old"}
-	of.Buffer.Set("mine")
+	of.Buffer.Set(mine)
 	ds.Open[ReadKey("vol", "1.md")] = of
 	hub.fail = protocol.NewRPCError(protocol.ErrCodeConflict, "changed", false)
 	to := new(string)
@@ -674,5 +679,52 @@ func TestKeepBothOfAFileThatIsGone(t *testing.T) {
 	}
 	if of.Buffer.Set("mine"); ds.Modified("vol", "1.md") != nil {
 		t.Error("the saved text is unsaved")
+	}
+}
+
+// Other line ends are another text.
+func TestKeepBothKeepsNewLineEnds(t *testing.T) {
+	hub, st, ds, of, to := conflictOf(t, "one\ntwo\n")
+	hub.during = func(method string) {
+		if method == protocol.MethodDriveWrite {
+			hub.during = nil
+			ds.Open[ReadKey("vol", "1-2.md")] = &OpenFile{Buffer: editor.NewBuffer("one\ntwo\n"), Base: "one\ntwo\n"}
+			of.Buffer = editor.NewBuffer("one\r\ntwo\r\n")
+		}
+	}
+	st.Modal.OnAlt()
+	if ds.Open[ReadKey("vol", "1.md")] != of || *to != "" {
+		t.Errorf("the text with new line ends is gone, and it went to %q", *to)
+	}
+}
+
+// What is open under the name of a file that was written keeps the version that it
+// began from, unless it is what was written.
+func TestWriteLeavesTheBaseOfOthers(t *testing.T) {
+	for _, began := range []string{"a newer copy", "a file that was gone"} {
+		hub, st, ds, _, _ := conflict(t)
+		c := &OpenFile{Buffer: editor.NewBuffer(began), Base: began}
+		open := func() { ds.Open[ReadKey("vol", "1-2.md")] = c }
+		if began != "a newer copy" {
+			open() // without edits, so its name is free
+		}
+		hub.during = func(method string) {
+			if method == protocol.MethodDriveWrite {
+				hub.during = nil
+				open()
+				c.Buffer.Set("edited")
+			}
+		}
+		st.Modal.OnAlt()
+		if n := len(hub.writes); hub.writes[n-1].Path != "1-2.md" {
+			t.Fatalf("wrote %+v", hub.writes)
+		}
+		ds.Save(st, "vol", "1-2.md", func(string) {})
+		if w := hub.writes[len(hub.writes)-1]; w.Content != "edited" || w.BaseSHA256 == nil || *w.BaseSHA256 != began {
+			t.Errorf("%s: saved %q over %v", began, w.Content, w.BaseSHA256)
+		}
+		if ds.Modified("vol", "1-2.md") != nil || c.Base != "edited" {
+			t.Errorf("%s: after the save it is of %q", began, c.Base)
+		}
 	}
 }
