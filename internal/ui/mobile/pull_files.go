@@ -165,7 +165,8 @@ func renderPullFiles(st *state.AppState, s *Shell, ps *pullsUI, id string) {
 		ui.Watch(func() bool { _ = ps.DiffRev.Get(); return ps.DiffLoading[id] }, func(now, _ bool) { loading.Set(now) })
 		ui.List(rows.Get, func(r fileRow) string { return r.f.Path }, func(r fileRow, _ ui.ListRow) {
 			ui.Dynamic(func() { // of the colors
-				renderPullFileRow(r.f, r.first, r.last, func() { ps.ToggleViewed(st, id, r.f.Path) }, func() {
+				view := func() { viewedButton(r.f, func() { ps.ToggleViewed(st, id, r.f.Path) }) }
+				changedFileRow(r.f.Path, r.f.Additions, r.f.Deletions, "", r.first, r.last, view, func() {
 					s.openPage(pullsPage, pullPlace(id, pullFile+r.f.Path))
 				})
 			})
@@ -174,38 +175,53 @@ func renderPullFiles(st *state.AppState, s *Shell, ps *pullsUI, id string) {
 	})
 }
 
-func renderPullFileRow(f protocol.PullDiffFile, first, last bool, view, open func()) {
+// changedFileRow is a row of a card of changed files. lead, if any, builds
+// what stands before its name, HitMin wide. note, if any, is under it.
+func changedFileRow(name string, add, del int, note string, first, last bool, lead, open func()) {
 	cardRow(ui.Column(), first, last).Children(func() {
-		if !first {
-			theme.Divider().Style(style.Margin(0, 0, 0, HitMin+4))
+		left := ScreenMargin
+		if lead != nil {
+			left = 4
 		}
-		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Padding(0, 0, 0, 4)).Children(func() {
-			viewedButton(f, view)
-			dir, name := path.Split(f.Path)
+		if !first {
+			inset := left
+			if lead != nil {
+				inset += HitMin
+			}
+			theme.Divider().Style(style.Margin(0, 0, 0, inset))
+		}
+		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center)).Children(func() {
+			if lead != nil {
+				lead()
+			}
+			dir, base := path.Split(name)
 			row := ui.Row().
-				Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.MinHeight(RowHeightTwoLine), style.Padding(10, ScreenMargin, 10, 4), style.Gap(rowGap), style.Align(style.Center)).
-				Role(ui.RoleButton).Label(fmt.Sprintf("%s, %d added, %d deleted", f.Path, f.Additions, f.Deletions)).
+				Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.MinHeight(RowHeightTwoLine), style.Padding(10, ScreenMargin, 10, left), style.Gap(rowGap), style.Align(style.Center)).
+				Role(ui.RoleButton).Label(fmt.Sprintf("%s, %d added, %d deleted", name, add, del)).
 				OnClick(func() {
 					mygo.Haptics.Selection()
 					open()
 				})
 			PressFill(row, theme.Palette{}).Children(func() {
 				ui.Column().Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Gap(2)).Children(func() {
-					Label(RowTitle, name, style.Color{}).Style(style.MaxLines(2))
+					Label(RowTitle, base, style.Color{}).Style(style.MaxLines(2))
 					if dir != "" {
 						Label(Meta, dir, style.Color{}).Style(style.MaxLines(2))
 					}
+					if note != "" {
+						Label(Meta, note, theme.Current().Tone(theme.ToneWarning).Ink)
+					}
 				})
-				pullFileStat(f)
+				changeStat(add, del)
 			})
 		})
 	})
 }
 
-func pullFileStat(f protocol.PullDiffFile) {
+func changeStat(add, del int) {
 	ui.Row().Style(style.Gap(6), style.NoShrink(true)).Children(func() {
-		theme.Tabular(Label(MetaStrong, fmt.Sprintf("+%d", f.Additions), theme.Current().DiffAdd))
-		theme.Tabular(Label(MetaStrong, fmt.Sprintf("−%d", f.Deletions), theme.Current().DiffDel))
+		theme.Tabular(Label(MetaStrong, fmt.Sprintf("+%d", add), theme.Current().DiffAdd))
+		theme.Tabular(Label(MetaStrong, fmt.Sprintf("−%d", del), theme.Current().DiffDel))
 	})
 }
 
@@ -237,42 +253,17 @@ func renderPullFile(st *state.AppState, ps *pullsUI, id, name string) {
 		if i := slices.IndexFunc(files, func(f protocol.PullDiffFile) bool { return f.Path == name }); i >= 0 {
 			return files[i], true
 		}
-		return f, false
+		return protocol.PullDiffFile{DiffFile: protocol.DiffFile{Path: name}}, false
 	}
 	withPullDiff(st, ps, id, func(func()) {
 		ui.Column().Key("mobile-pull-file").Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
-			ui.Row().Style(style.Width(style.Fill), style.Padding(4, ScreenMargin, 4, 4), style.Gap(4), style.Align(style.Center), style.NoShrink(true)).Children(func() {
-				ui.Dynamic(func() {
-					f, ok := file()
-					if ok {
-						viewedButton(f, func() { ps.ToggleViewed(st, id, name) })
-					}
-					Label(Mono, name, style.Color{}).Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.MaxLines(3))
-					if ok {
-						pullFileStat(f)
-					}
-				})
+			ui.Dynamic(func() {
+				f, ok := file()
+				changedFileHead(f.DiffFile, ok, func() { viewedButton(f, func() { ps.ToggleViewed(st, id, name) }) })
 			})
 			theme.Divider()
-			ui.Box().Style(style.Grow(1), style.Basis(0), style.Width(style.Fill), style.Overflow(style.Clip)).Children(func() {
-				// A mark as viewed must not build the diff again.
-				ui.DynamicOn(func() pullText {
-					f, ok := file()
-					return pullText{f.OldContent, f.NewContent, f.Patch, f.Binary, ok}
-				}, func(t pullText) {
-					if !t.ok {
-						EmptyState(theme.EmptyStateSpec{Icon: "doc.text", Title: "This file isn't changed any more", Body: "The pull request was updated since."})
-						return
-					}
-					if t.binary || t.old+t.new+t.patch == "" {
-						EmptyState(theme.EmptyStateSpec{Icon: "doc.text", Title: "No text to show", Body: "It is empty, binary or too large."})
-						return
-					}
-					f := protocol.PullDiffFile{DiffFile: protocol.DiffFile{Path: name, OldContent: t.old, NewContent: t.new, Patch: t.patch}}
-					d := pulls.DiffOf(f, max(st.Preferences.CodeFontSize, 12))
-					d.Layout = editor.DiffUnified // Two columns don't fit.
-					editor.DiffView(d).Key("mobile-pull-diff").Style(style.Width(style.Fill), style.Height(style.Fill))
-				})
+			changedFileDiff(st, func() (protocol.DiffFile, bool) { f, ok := file(); return f.DiffFile, ok }, func(f protocol.DiffFile) *editor.DiffState {
+				return pulls.DiffOf(protocol.PullDiffFile{DiffFile: f}, 0)
 			})
 			key := pulls.FileDraft(id, name)
 			commentBar("mobile-pull-file-comment", ps.Drafts(key).Comment, ps.Commenting(key), func() { ps.PostFileComment(st, id, name) })
@@ -280,9 +271,51 @@ func renderPullFile(st *state.AppState, ps *pullsUI, id, name string) {
 	})
 }
 
-type pullText struct {
-	old, new, patch string
-	binary, ok      bool
+// changedFileHead has the whole path of a file, and how much changed if it is
+// still among the changed ones. lead is as in changedFileRow.
+func changedFileHead(f protocol.DiffFile, changed bool, lead func()) {
+	left := ScreenMargin
+	if lead != nil && changed {
+		left = 4
+	}
+	ui.Row().Style(style.Width(style.Fill), style.MinHeight(HitMin), style.Padding(4, ScreenMargin, 4, left), style.Gap(4), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+		if lead != nil && changed {
+			lead()
+		}
+		Label(Mono, f.Path, style.Color{}).Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.MaxLines(3))
+		if changed {
+			changeStat(f.Additions, f.Deletions)
+		}
+	})
+}
+
+// changedFileDiff shows the diff of a file, as view makes it, in one column:
+// two don't fit.
+func changedFileDiff(st *state.AppState, file func() (protocol.DiffFile, bool), view func(protocol.DiffFile) *editor.DiffState) {
+	type shown struct {
+		path, old, new, patch string
+		binary, ok            bool
+	}
+	ui.Box().Style(style.Grow(1), style.Basis(0), style.Width(style.Fill), style.Overflow(style.Clip)).Children(func() {
+		// A mark as viewed must not build the diff again.
+		ui.DynamicOn(func() shown {
+			f, ok := file()
+			return shown{f.Path, f.OldContent, f.NewContent, f.Patch, f.Binary, ok}
+		}, func(t shown) {
+			if !t.ok {
+				EmptyState(theme.EmptyStateSpec{Icon: "doc.text", Title: "This file isn't changed any more", Body: "The changes were updated since."})
+				return
+			}
+			if t.binary || t.old+t.new+t.patch == "" {
+				EmptyState(theme.EmptyStateSpec{Icon: "doc.text", Title: "No text to show", Body: "It is empty, binary or too large."})
+				return
+			}
+			d := view(protocol.DiffFile{Path: t.path, OldContent: t.old, NewContent: t.new, Patch: t.patch})
+			d.Font, d.LineHeight = editor.Font{Family: "monospace", Size: max(st.Preferences.CodeFontSize, 12)}, 1.45
+			d.Layout, d.Wrap = editor.DiffUnified, true
+			editor.DiffView(d).Key("mobile-file-diff").Style(style.Width(style.Fill), style.Height(style.Fill))
+		})
+	})
 }
 
 // renderPullChatSheet starts a thread on the pull request.
