@@ -320,6 +320,18 @@ func pullScenes() []mobileScene {
 			g.st.Backend.(*phonePullHub).fail = errors.New("gh: could not connect to api.github.com")
 			pulls.Refresh(g.st, g.tt.Now())
 		})
+		scene("review", first, func(g *mobileGallery) { g.sh.pulls.review.Set(true) })
+		scene("review-keyboard", first, func(g *mobileGallery) {
+			g.sh.pulls.review.Set(true)
+			g.tt.SetInsets(47, 0, 336, 0)
+		})
+		scene("comment-keyboard", first, func(g *mobileGallery) {
+			g.sh.pulls.Drafts(first).Comment.Set("One more thing")
+			g.tt.SetInsets(47, 0, 336, 0)
+		})
+		scene("merge", first, func(g *mobileGallery) {
+			askPull(g.st, "Squash and merge?", "#41 Keep the scroll position\n\nIts commits become one on main. 1 of its checks failed.", "Merge", false, func() {})
+		})
 	}
 	return out
 }

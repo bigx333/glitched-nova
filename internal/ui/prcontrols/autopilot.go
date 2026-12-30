@@ -12,7 +12,8 @@ import (
 	"glitched-nova/internal/ui/theme"
 )
 
-func status(a protocol.PRAutopilot) (string, theme.Tone) {
+// Status names how a pull request stands with its Autopilot.
+func Status(a protocol.PRAutopilot) (string, theme.Tone) {
 	switch {
 	case a.ReadinessStatus == protocol.PRReviewFailed:
 		return "Review failed", theme.ToneDanger
@@ -39,22 +40,54 @@ func status(a protocol.PRAutopilot) (string, theme.Tone) {
 	}
 }
 
-// Render is called in the owner's DomainData binding. Keep the PR link and
-// its controls as siblings so a toggle cannot also open the PR.
-func Render(st *state.AppState, key, id string, pr protocol.PullRequest) {
-	if id == "" || pr.Number <= 0 || pr.RepoFullName == "" {
-		return
-	}
+// Of returns the Autopilot of thread id as it stands for pr, and whether its
+// controls are off for now. It is called in a DomainData binding, and has the
+// Autopilot read if it isn't known yet.
+func Of(st *state.AppState, id string, pr protocol.PullRequest) (a protocol.PRAutopilot, disabled bool) {
 	ap := st.PRAutopilot(id)
 	if !ap.Loaded {
 		ui.Current().Post(func() { st.LoadPRAutopilot(id, ap) })
 	}
-	a := ap.Value
+	a = ap.Value
 	other := a.PRNumber != 0 && (a.PRNumber != pr.Number || !strings.EqualFold(a.RepoFullName, pr.RepoFullName))
-	disabled := !ap.Loaded || ap.Busy || other && a.Enabled
+	disabled = !ap.Loaded || ap.Busy || other && a.Enabled
 	if other {
 		a = protocol.PRAutopilot{}
 	}
+	return a, disabled
+}
+
+// Has says that pr can have an Autopilot: one that thread id works on.
+func Has(id string, pr protocol.PullRequest) bool {
+	return id != "" && pr.Number > 0 && pr.RepoFullName != ""
+}
+
+// Set turns the Autopilot of thread id on or off for pr, or its Auto-Review.
+func Set(st *state.AppState, id string, pr protocol.PullRequest, review, on bool) {
+	params := protocol.PRAutopilotSetParams{ThreadID: id, RepoFullName: pr.RepoFullName, PRNumber: pr.Number}
+	if review {
+		params.AutoReviewEnabled = &on
+	} else {
+		params.Enabled = &on
+	}
+	st.ConfigurePRAutopilot(params)
+}
+
+// The names and hints of the controls.
+const (
+	AutopilotLabel = "Autopilot"
+	AutopilotHint  = "Automatically fix, commit and push changes to this PR branch"
+	ReviewLabel    = "Auto-Review"
+	ReviewHint     = "While Autopilot is on, review each head in isolation and post a GitHub comment"
+)
+
+// Render is called in the owner's DomainData binding. Keep the PR link and
+// its controls as siblings so a toggle cannot also open the PR.
+func Render(st *state.AppState, key, id string, pr protocol.PullRequest) {
+	if !Has(id, pr) {
+		return
+	}
+	a, disabled := Of(st, id, pr)
 	toggle := func(label, suffix, hint string, on bool, review bool) {
 		icon := "circle"
 		if on {
@@ -62,21 +95,14 @@ func Render(st *state.AppState, key, id string, pr protocol.PullRequest) {
 		}
 		theme.Button(key+suffix, theme.ButtonSpec{Variant: theme.ButtonGhost, Size: theme.SizeCompact, Icon: icon, Label: label,
 			Tooltip: hint, Active: on, Disabled: disabled}).OnClick(func() {
-			next := !on
-			params := protocol.PRAutopilotSetParams{ThreadID: id, RepoFullName: pr.RepoFullName, PRNumber: pr.Number}
-			if review {
-				params.AutoReviewEnabled = &next
-			} else {
-				params.Enabled = &next
-			}
-			st.ConfigurePRAutopilot(params)
+			Set(st, id, pr, review, !on)
 		})
 	}
 	ui.Row().Key(key).Style(s.Width(s.Fill), s.Wrap(true), s.Gap(theme.Space4), s.Align(s.Center), s.NoShrink(true)).Children(func() {
-		toggle("Autopilot", "-toggle", "Automatically fix, commit and push changes to this PR branch", a.Enabled, false)
-		toggle("Auto-Review", "-review", "While Autopilot is on, review each head in isolation and post a GitHub comment", a.AutoReviewEnabled, true)
+		toggle(AutopilotLabel, "-toggle", AutopilotHint, a.Enabled, false)
+		toggle(ReviewLabel, "-review", ReviewHint, a.AutoReviewEnabled, true)
 		if a.Enabled || a.NeedsUser {
-			label, tone := status(a)
+			label, tone := Status(a)
 			theme.TonalChip(tone, label).Key(key + "-status")
 		}
 		theme.Button(key+"-recheck", theme.ButtonSpec{Variant: theme.ButtonGhost, Size: theme.SizeCompact, Icon: "arrow.clockwise", Tooltip: "Recheck pull request", Disabled: disabled || !a.Enabled}).OnClick(func() { st.RecheckPRAutopilot(id) })
