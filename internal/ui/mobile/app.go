@@ -34,7 +34,7 @@ const (
 	TabChat     = 1
 	TabAgents   = 2
 	TabIssues   = 3
-	TabMachines = 4
+	TabMore     = 4
 )
 
 // Shell holds persistent, mygo-vet-safe UI state for the mobile navigation
@@ -204,7 +204,20 @@ type Shell struct {
 	InboxScroll          *ui.ScrollState
 	Refreshing           *ui.Signal[bool]
 
-	issues *issuesUI
+	issues     *issuesUI
+	threadMenu *threadMenu
+	clipboard  func(text string)
+
+	// Where the user is and came from, see nav.go.
+	Page       PageRef // open on the More tab
+	pageSig    *ui.Signal[PageRef]
+	MoreScroll *ui.ScrollState
+	at         place
+	placed     bool             // at is known
+	scroll     *ui.ScrollState // of at, see screenScroll
+	returned   bool            // back led to at, and scroll is where it was left
+	trail      []visited        // the places before at, the last one last
+	replaced   *draftPicks      // by openThread, until followPlace notes them
 
 	// Agents & Machines state.
 	AgentsScroll    *ui.ScrollState
@@ -477,6 +490,9 @@ func (s *Shell) ensureSignals(st *state.AppState) {
 		return
 	}
 	s.ensureMaps()
+	if s.threadMenu == nil {
+		s.threadMenu = &threadMenu{open: ui.NewSignal(false), page: ui.NewSignal[*threadMenuPage](nil)}
+	}
 	if s.issues == nil {
 		s.issues = newIssuesUI()
 	}
@@ -488,6 +504,10 @@ func (s *Shell) ensureSignals(st *state.AppState) {
 	}
 	if s.activeTabSig == nil {
 		s.activeTabSig = ui.NewSignal(s.ActiveTab)
+	}
+	if s.pageSig == nil {
+		s.pageSig = ui.NewSignal(s.Page)
+		s.MoreScroll = ui.NewScrollState()
 	}
 	if s.draftTextSig == nil {
 		s.draftTextSig = ui.NewSignal(s.DraftText)
@@ -644,6 +664,7 @@ func (s *Shell) syncSignalsFromFields(st *state.AppState) {
 	}
 	s.ensureSignals(st)
 	syncSig(s.activeTabSig, s.ActiveTab)
+	syncSig(s.pageSig, s.Page)
 	s.syncDraft(st)
 	syncSig(s.draftTextSig, s.DraftText)
 	syncSig(s.searchQuerySig, s.SearchQuery)
@@ -911,6 +932,12 @@ func RootView(st *state.AppState, s *Shell) ui.Element {
 	s.ensureMarkdownLinks(st)
 	s.bindSignalSync(st)
 	s.watchIssuesHub(st)
+	ui.Watch(func() place {
+		_ = st.Track(state.DomainThreads)
+		_ = s.track()
+		return s.currentPlace(st)
+	}, func(_, _ place) { s.followPlace(st) })
+	st.OnThreadGone = func(id string) { s.forgetThread(st, id) }
 
 	ui.Watch(func() themeWatchKey {
 		_ = st.Track(state.DomainTheme)
@@ -1033,28 +1060,13 @@ func RootView(st *state.AppState, s *Shell) ui.Element {
 	}
 	renderIssueStateSheet(st, s)
 	renderIssueFormSheet(st, s)
+	renderThreadMenu(st, s)
 	renderConfirmSheet(st)
 
 	return root
 }
 
 func renderPushedThreadScreen(st *state.AppState, s *Shell) {
-	goBack := func() {
-		mygo.Haptics.Selection()
-		s.ActiveThreadID = ""
-		s.ComposingNew = false
-		s.ActiveTab = TabInbox
-		s.activeTabSig.Set(TabInbox)
-		s.touch()
-	}
-
-	// Bind Escape / Android system back when no bottom sheet is intercepting it.
-	ui.Shortcut(0, ui.KeyEscape, func() {
-		if !s.anySheetOpen() {
-			goBack()
-		}
-	})
-
 	titleFn := func() string {
 		_ = s.track()
 		_ = st.Track(state.DomainThreads)
@@ -1067,9 +1079,7 @@ func renderPushedThreadScreen(st *state.AppState, s *Shell) {
 	}
 
 	navBar("mobile-pushed-header", titleFn, func() {
-		navIconButton("mobile-back-btn", "Back", func() {
-			theme.Icon("chevron.left", IconNav, style.Palette.Text)
-		}).OnClick(goBack)
+		backButton(st, s, "mobile-back-btn")
 	}, func() {
 		renderCaptainAccessButton(st, s)
 		ui.Dynamic(func() {
@@ -1084,7 +1094,7 @@ func renderPushedThreadScreen(st *state.AppState, s *Shell) {
 					working = th.Status == protocol.ThreadStatusWorking || th.ActiveRunID != ""
 				}
 			}
-			ui.Row().Style(style.Align(style.Center), style.Gap(6), style.Padding(0, 10, 0, 0)).Children(func() {
+			ui.Row().Style(style.Align(style.Center), style.Gap(6)).Children(func() {
 				if working {
 					theme.Dot(p.Accent)
 				}
@@ -1093,6 +1103,7 @@ func renderPushedThreadScreen(st *state.AppState, s *Shell) {
 				}
 			})
 		})
+		renderThreadMenuButton(st, s)
 	})
 
 	ui.Box().Key("mobile-pushed-body").
@@ -1108,7 +1119,7 @@ func renderPushedThreadScreen(st *state.AppState, s *Shell) {
 }
 
 func renderTopLevelShell(st *state.AppState, s *Shell) {
-	tabTitles := []string{"Inbox", "Chat", "Agents", "Issues", "Machines"}
+	tabTitles := []string{"Inbox", "Chat", "Agents", "Issues", "More"}
 	titleFn := func() string {
 		tab := s.activeTabSig.Get()
 		if tab < 0 || tab >= len(tabTitles) {
@@ -1124,8 +1135,12 @@ func renderTopLevelShell(st *state.AppState, s *Shell) {
 			}
 			return "New thread"
 		}
+		if ref := s.shownPage(); ref != (PageRef{}) {
+			return s.pageTitle(st, ref)
+		}
 		return tabTitles[tab]
 	}
+	onPage := func() bool { return s.shownPage() != PageRef{} }
 
 	// What the title and the trailing controls leave of the bar.
 	bar, trailing := ui.Current().Size(), ui.NewSignal(float32(0))
@@ -1151,9 +1166,11 @@ func renderTopLevelShell(st *state.AppState, s *Shell) {
 				s.touch()
 			})
 		}, func() {
-			ui.Show(func() bool { return s.activeTabSig.Get() == TabAgents }, func() { renderUsageButton(st, usageRoom) }, func() {
-				ui.Row().Key("mobile-header-logo").Style(style.Width(HitMin), style.Height(HitMin), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
-					theme.AppLogo(24)
+			ui.Show(onPage, func() { backButton(st, s, "mobile-page-back") }, func() {
+				ui.Show(func() bool { return s.activeTabSig.Get() == TabAgents }, func() { renderUsageButton(st, usageRoom) }, func() {
+					ui.Row().Key("mobile-header-logo").Style(style.Width(HitMin), style.Height(HitMin), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+						theme.AppLogo(24)
+					})
 				})
 			})
 		})
@@ -1161,7 +1178,9 @@ func renderTopLevelShell(st *state.AppState, s *Shell) {
 		row := ui.Row().Key("mobile-top-trailing").Style(style.Align(style.Center)).Children(func() {
 			renderCaptainAccessButton(st, s)
 			renderMobileCLIUpdateIcon(st, s)
-			renderHubStatusPill(st, s)
+			// A page's title needs the room.
+			ui.Show(func() bool { return !onPage() }, func() { renderHubStatusPill(st, s) })
+			renderThreadMenuButton(st, s)
 		})
 		ui.Watch(func() float32 { return row.Size().Get().Width }, func(w, _ float32) { trailing.Set(w) })
 	})
@@ -1183,8 +1202,8 @@ func renderTopLevelShell(st *state.AppState, s *Shell) {
 					renderAgentsTab(st, s)
 				case TabIssues:
 					renderIssuesTab(st, s)
-				case TabMachines:
-					renderMachinesTab(st, s)
+				case TabMore:
+					renderMoreTab(st, s)
 				default:
 					renderInboxTab(st, s)
 				}
@@ -1333,9 +1352,7 @@ func renderHubStatusPill(st *state.AppState, s *Shell) {
 		Label(func() string { return "Hub " + labelFn() }).
 		OnClick(func() {
 			mygo.Haptics.Selection()
-			s.ActiveTab = TabMachines
-			s.activeTabSig.Set(TabMachines)
-			s.touch()
+			s.OpenMachines()
 		})
 	PressFill(pill, theme.Palette{}).Children(func() {
 		ui.Box().Style(
@@ -1417,11 +1434,9 @@ func tabBar(st *state.AppState, s *Shell) {
 				Label(it.label).
 				Checked(on).
 				OnClick(func() {
-					if s.activeTabSig.Peek() != idx {
+					if s.activeTabSig.Peek() != idx || s.pageSig.Peek() != (PageRef{}) {
 						mygo.Haptics.Selection()
-						s.ActiveTab = idx
-						s.activeTabSig.Set(idx)
-						s.touch()
+						s.openTab(idx)
 					}
 				})
 			item.Children(func() {
@@ -1593,13 +1608,11 @@ func tabItems(st *state.AppState) []tabItem {
 			}),
 		},
 		{
-			label: "Machines",
+			label: "More",
 			icon: strokeIcon(func(path *ui.Path, r ui.Rect) {
-				// Stacked server rack
-				path.MoveTo(r.X+4, r.Y+5).LineTo(r.X+20, r.Y+5).
-					LineTo(r.X+20, r.Y+11).LineTo(r.X+4, r.Y+11).Close()
-				path.MoveTo(r.X+4, r.Y+13).LineTo(r.X+20, r.Y+13).
-					LineTo(r.X+20, r.Y+19).LineTo(r.X+4, r.Y+19).Close()
+				for _, x := range []float32{5, 12, 19} {
+					path.Circle(r.X+x, r.Y+12, 1.4)
+				}
 			}),
 		},
 	}
@@ -2109,6 +2122,12 @@ func renderMobileToast(st *state.AppState, s *Shell) {
 						Label(Meta, latest.Body, p.TextSecondary).Style(style.MaxLines(2))
 					}
 				})
+				if latest.ActionLabel != "" && latest.OnAction != nil {
+					Button("mobile-toast-action", ButtonSpec{Variant: ButtonTonal, Compact: true, Label: latest.ActionLabel}).OnClick(func() {
+						st.DismissToast(latest.ID)
+						latest.OnAction()
+					})
+				}
 			})
 		})
 	})
@@ -2118,6 +2137,7 @@ func (s *Shell) anySheetOpen() bool {
 	return s.ModelSheetOpen || s.AccessSheetOpen || s.TodoSheetOpen || s.ProjectSheetOpen ||
 		s.HubPairSheetOpen || s.NewSandboxSheetOpen || s.NewCaptainSheetOpen ||
 		s.SnoozeSheetOpen || s.NeedsYouSheetOpen || s.CLIUpdateSheetOpen || s.VisualSheetOpen ||
+		s.threadMenu != nil && s.threadMenu.open.Peek() ||
 		s.issues != nil && (s.issues.stateSheet.Peek() || s.issues.formSheet.Peek())
 }
 
@@ -2166,9 +2186,20 @@ func (s *Shell) openThread(st *state.AppState, threadID string) {
 		// its newest message.
 		s.ChatScroll.ScrollTo(0, math.MaxFloat32)
 	}
+	if s.currentChatThreadID(st) == "" {
+		picks := s.picks()
+		s.replaced = &picks
+	}
 	s.ActiveThreadID = threadID
 	s.LastThreadID = threadID
 	s.ComposingNew = false
+	s.takeSettings(st, threadID)
+	ensureThreadMessages(st, s, threadID, false)
+	s.touch()
+}
+
+// takeSettings gives the composer the settings of a chat.
+func (s *Shell) takeSettings(st *state.AppState, threadID string) {
 	s.DraftSettingsOf = threadID
 	if th, ok := chatThread(st, threadID); ok {
 		if th.ProviderID != "" {
@@ -2195,8 +2226,6 @@ func (s *Shell) openThread(st *state.AppState, threadID string) {
 			s.DraftProjectID = th.ProjectID
 		}
 	}
-	ensureThreadMessages(st, s, threadID, false)
-	s.touch()
 }
 
 func (s *Shell) startNewThread(st *state.AppState) {

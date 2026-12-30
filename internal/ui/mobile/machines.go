@@ -25,7 +25,13 @@ var mobileSandboxProviders = []struct {
 	{protocol.SandboxProviderDocker, "Docker"},
 }
 
-func renderMachinesTab(st *state.AppState, s *Shell) {
+var machinesPage = settingsPage("devices")
+
+func init() {
+	registerPage(phonePage{Key: machinesPage, Title: state.SettingsSectionTitle("devices"), Render: renderMachinesPage})
+}
+
+func renderMachinesPage(st *state.AppState, s *Shell, _ string) {
 	ui.Watch(func() uint64 {
 		return st.Track(state.DomainConnection, state.DomainData) + s.track()
 	}, func(_, _ uint64) {

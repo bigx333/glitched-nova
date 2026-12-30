@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"glitched-nova/internal/client"
 	"glitched-nova/internal/daemon/lifecycle"
@@ -470,6 +471,16 @@ func (s *Server) handleToolsCall(ctx context.Context, id json.RawMessage, rawPar
 		return s.writeError(id, JSONRPCInvalidParams, "invalid JSON in tool arguments")
 	}
 
+	var news []protocol.CrewNews
+	var read []string // What was cut off stays unread.
+	defer func() {
+		if news != nil { // Also with nothing read: it ends a crew_wait.
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			_, _ = s.client.CrewNews(ctx, protocol.CrewNewsParams{Read: read})
+		}
+	}()
+	ctx = context.WithValue(ctx, newsKey{}, &news)
 	result, err := tool.handler(ctx, args)
 	if err != nil {
 		var argErr *invalidArgsError
@@ -496,13 +507,33 @@ func (s *Server) handleToolsCall(ctx context.Context, id json.RawMessage, rawPar
 	if err != nil {
 		return s.writeError(id, JSONRPCInternalError, fmt.Sprintf("encode tool result: %v", err))
 	}
-	return s.writeResult(id, CallToolResult{
+	if err := s.writeResult(id, CallToolResult{
 		Content: []ContentBlock{{
 			Type: "text",
 			Text: string(encoded),
 		}},
 		IsError: false,
-	})
+	}); err != nil {
+		return err
+	}
+	for _, n := range news {
+		if n.ID != "" && bytes.Contains(encoded, []byte(n.ID)) {
+			read = append(read, n.ID)
+		}
+	}
+	return nil
+}
+
+type newsKey struct{}
+
+// unreadNews returns what the calling thread hasn't read yet from the given
+// threads. It counts as read once it is in the tool's output.
+func (s *Server) unreadNews(ctx context.Context, until time.Time, threadIDs ...string) []protocol.CrewNews {
+	res, _ := s.client.CrewNews(ctx, protocol.CrewNewsParams{ThreadIDs: threadIDs, Until: until}) // An older novad has none.
+	if given, ok := ctx.Value(newsKey{}).(*[]protocol.CrewNews); ok {
+		*given = append([]protocol.CrewNews{}, res.News...) // Of crew_wait, only the last answer goes out.
+	}
+	return res.News
 }
 
 func (s *Server) writeResult(id json.RawMessage, result any) error {

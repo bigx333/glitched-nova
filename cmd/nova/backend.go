@@ -280,6 +280,9 @@ func (b *clientBackend) ensureClientCacheForHub(hubKey string) *client.ClientCac
 	if b == nil || !client.ShouldUseClientCache(hubKey) {
 		return nil
 	}
+	if b.pinnedTo != nil {
+		return b.pinnedTo.ensureClientCacheForHub(hubKey)
+	}
 	b.mu.RLock()
 	cache := b.clientCache
 	path := b.clientCachePath
@@ -316,6 +319,14 @@ func (b *clientBackend) activeHubKeySnapshot() string {
 func (b *clientBackend) readyWithHubKey() (*client.Client, string, error) {
 	if b == nil {
 		return nil, "", state.ErrBackendUnavailable
+	}
+	if b.pinnedTo != nil {
+		cli, hubKey, err := b.pinnedTo.readyWithHubKey()
+		if hubKey != "" && hubKey != b.activeHubKey { // "" without a hub manager
+			// No key: what is cached under it is the other hub's.
+			return nil, "", fmt.Errorf("the hub was switched: %w", state.ErrBackendUnavailable)
+		}
+		return cli, hubKey, err
 	}
 	b.mu.RLock()
 	cli := b.client
@@ -650,23 +661,8 @@ func (b *clientBackend) notifyUser(st *state.AppState, threadID, title, subtitle
 }
 
 func (b *clientBackend) ready() (*client.Client, error) {
-	if b == nil {
-		return nil, state.ErrBackendUnavailable
-	}
-	if b.pinnedTo != nil {
-		cli, hubKey, err := b.pinnedTo.readyWithHubKey()
-		if hubKey != "" && hubKey != b.activeHubKey { // "" without a hub manager
-			return nil, fmt.Errorf("the hub was switched: %w", state.ErrBackendUnavailable)
-		}
-		return cli, err
-	}
-	b.mu.RLock()
-	cli := b.client
-	b.mu.RUnlock()
-	if cli == nil {
-		return nil, state.ErrBackendUnavailable
-	}
-	return cli, nil
+	cli, _, err := b.readyWithHubKey()
+	return cli, err
 }
 
 // --- state.Backend implementation ---

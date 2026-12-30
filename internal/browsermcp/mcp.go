@@ -17,6 +17,8 @@ import (
 	"io"
 	"slices"
 	"sync"
+
+	"glitched-nova/internal/browsertool"
 )
 
 // Tool is a tool's definition, as tools/list gives it.
@@ -140,33 +142,26 @@ var Tools = []Tool{
 	},
 }
 
-// Reply is what a tool call answers with: Text, optionally accompanied by
-// a PNG Image (encoded as an MCP image content block).
-type Reply struct {
-	Text     string `json:"text,omitempty"`
-	Image    []byte `json:"image,omitempty"`
-	MimeType string `json:"mimeType,omitempty"`
-}
+// What a tool call takes and answers with. The app's browser pane has these
+// from browsertool alone, as the phone app has the pane but not the bridge.
+type (
+	Reply                = browsertool.Reply
+	Call                 = browsertool.Call
+	VisualPreviewRequest = browsertool.VisualPreviewRequest
+	VisualPreviewResult  = browsertool.VisualPreviewResult
+)
 
-// Text constructs a plain-text Reply.
-func Text(s string) Reply { return Reply{Text: s} }
+const InternalVisualPreviewTool = browsertool.InternalVisualPreviewTool
 
-type threadKey struct{}
+var ErrNoApp = browsertool.ErrNoApp
 
-// WithThread attaches the calling agent's Nova thread id to ctx.
+func Text(s string) Reply { return browsertool.Text(s) }
+
 func WithThread(ctx context.Context, thread string) context.Context {
-	return context.WithValue(ctx, threadKey{}, thread)
+	return browsertool.WithThread(ctx, thread)
 }
 
-// ThreadFromContext returns the calling thread id from ctx, or "" if unset.
-func ThreadFromContext(ctx context.Context) string {
-	v, _ := ctx.Value(threadKey{}).(string)
-	return v
-}
-
-// Call runs a tool: it answers the agent with a Reply, or says why the
-// tool failed.
-type Call func(ctx context.Context, tool string, args json.RawMessage) (Reply, error)
+func ThreadFromContext(ctx context.Context) string { return browsertool.ThreadFromContext(ctx) }
 
 // Versions are the protocol versions the server speaks, the latest first.
 var Versions = []string{"2025-06-18", "2025-03-26", "2024-11-05"}

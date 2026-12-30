@@ -509,8 +509,8 @@ func TestNotificationWakeGatesOnLiveSessionProvider(t *testing.T) {
 		t.Fatalf("UpdateThread: %v", err)
 	}
 
-	if _, err := eng.sendNotificationWake(ctx, th.ID, "crew update", "auto"); err != nil {
-		t.Fatalf("sendNotificationWake: %v", err)
+	if _, err := eng.sendWithoutUserMessage(ctx, th.ID, "crew update", nil, "auto", queuedMessageModeNotification); err != nil {
+		t.Fatalf("sendWithoutUserMessage: %v", err)
 	}
 	if queued, err := st.ListQueuedMessages(ctx, th.ID); err != nil || len(queued) != 1 {
 		t.Fatalf("ListQueuedMessages = (%+v, %v), want the wake queued", queued, err)

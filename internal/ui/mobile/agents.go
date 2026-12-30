@@ -128,7 +128,8 @@ func renderAgentSections(st *state.AppState, s *Shell) {
 				return ""
 			})
 			ui.For(items, func(it agentItem) string { return it.id }, func(it agentItem) {
-				agentRow(prefix+"-"+it.id, it, func() bool { return first.Get() == it.id }, func() { s.openThread(st, it.id) })
+				agentRow(prefix+"-"+it.id, it, func() bool { return first.Get() == it.id }, func() { s.openThread(st, it.id) }).
+					OnLongPress(func() { s.openThreadMenu(st, it.id) })
 			})
 		})
 	}
@@ -190,6 +191,7 @@ type agentItem struct {
 	// metaTone colors the meta line when it carries a state, as an error.
 	metaTone   theme.Tone
 	place      state.HostPlace // where the thread runs, after the meta text
+	pinned     bool
 	status     Status
 	statusText string // "" shows the glyph alone
 
@@ -202,7 +204,7 @@ type agentItem struct {
 // one meta line ending in where the thread runs, and the status glyph with a
 // short status. The accessible name is "Title, Meta, Place". first tells
 // whether the row is the group's first, which has no line above.
-func agentRow(key string, it agentItem, first func() bool, onClick func()) {
+func agentRow(key string, it agentItem, first func() bool, onClick func()) ui.Element {
 	theme.Divider().Style(style.Margin(0, 0, 0, ScreenMargin+leadingSlot+rowGap), style.Height(func() float32 {
 		if first() {
 			return 0
@@ -226,19 +228,24 @@ func agentRow(key string, it agentItem, first func() bool, onClick func()) {
 	if it.meta != "" {
 		label += ", " + it.meta
 	}
+	place := it.place.Description()
+	if it.pinned {
+		place += ", Pinned"
+	}
 	row := ui.Row().Key(key).
 		Style(style.Width(style.Fill), style.MinHeight(RowHeightTwoLine), style.Padding(10, ScreenMargin), style.Gap(rowGap), style.Align(style.Center)).
 		Role(ui.RoleButton).
-		Label(label + ", " + it.place.Description()).
+		Label(label + ", " + place).
 		OnClick(func() {
 			mygo.Haptics.Selection()
 			onClick()
 		})
-	PressFill(row, theme.Palette{}).Children(func() {
+	return PressFill(row, theme.Palette{}).Children(func() {
 		ui.Row().Style(style.Width(leadingSlot), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).Children(it.leading)
 		ui.Column().Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Gap(2)).Children(func() {
 			Label(RowTitle, it.title, style.Color{}).Style(style.MaxLines(2))
 			ui.Row().Style(style.Width(style.Fill)).Children(func() {
+				pinMark(it.pinned)
 				metaWithPlace(it.meta, ink(it.metaTone), it.place)
 			})
 		})
@@ -333,7 +340,7 @@ func threadItem(st *state.AppState, th protocol.Thread) agentItem {
 	if th.Kind == protocol.ThreadKindSubagent {
 		parts = append(parts, "Subagent")
 	}
-	it := agentItem{id: th.ID, title: threadDisplayTitle(th), providerID: th.ProviderID, place: st.HostPlace(th.HostID)}
+	it := agentItem{id: th.ID, title: threadDisplayTitle(th), providerID: th.ProviderID, place: st.HostPlace(th.HostID), pinned: th.Pinned}
 	it.meta = launchStepOr(st, th.ID, strings.Join(parts, " · "))
 	it.status, it.statusText = agentStatus(st, th)
 	return it
@@ -537,9 +544,7 @@ func renderNewCaptainSheet(st *state.AppState, s *Shell) {
 							Button("mobile-cap-setup-btn", ButtonSpec{Variant: ButtonSecondary, Label: "Set up a sandbox"}).OnClick(func() {
 								s.NewCaptainSheetOpen = false
 								s.newCaptainSheetSig.Set(false)
-								s.ActiveTab = TabMachines
-								s.activeTabSig.Set(TabMachines)
-								s.touch()
+								s.OpenMachines()
 							})
 						})
 					})

@@ -60,7 +60,7 @@ func TestServer_BoatOAuthStreamSnapshotDeleteAndKeepAlive(t *testing.T) {
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/sandboxes/bx_rpc1/host":
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"ok": true, "success": true, "port": 27480,
-				"url": "https://bx-rpc1-27480.on.boat.dev?_token=tok1",
+				"url": "http://" + r.Host + "?_token=tok1",
 			})
 		case r.Method == http.MethodPatch && r.URL.Path == "/api/v1/sandboxes/bx_rpc1":
 			patchCalls.Add(1)

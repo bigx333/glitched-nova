@@ -30,5 +30,6 @@ Most of the app's visual identity lives in these files:
 - Run one slow UI package: `scripts/test-shards.sh ./cmd/nova`
 - Before opening a PR or pushing to one, run the full suite as CI does: `CGO_ENABLED=0 go test -race -count=1 ./...`
 - Run MyGo static checks: `go tool mygo vet .`
+- Type-check the phone app for Android and iOS, without an NDK or Xcode: `go run ./scripts/phonetypes`
 - Load MyGo version-matched guidance: `go tool mygo skills`
 - Verify the real desktop app, daemon, CLI, and MCP server in an isolated sandbox: read `.agents/skills/verify-nova/SKILL.md`.

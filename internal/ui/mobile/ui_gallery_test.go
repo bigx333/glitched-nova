@@ -63,6 +63,8 @@ func openTab(tab int) func(*mobileGallery) {
 	return func(g *mobileGallery) { g.sh.ActiveTab = tab }
 }
 
+func openMachines(g *mobileGallery) { g.sh.OpenMachines() }
+
 // needsYouScene adds a Captain with a question to the waiting threads, and
 // opens the Needs you list.
 func needsYouScene(open bool) func(*mobileGallery) {
@@ -319,14 +321,68 @@ func composerScenes() []mobileScene {
 				}
 			}})
 		}
-		out = append(out, mobileScene{name: fmt.Sprintf("composer-working-project-%.0f", w), setup: func(g *mobileGallery) {
-			g.tt.Resize(w, 640)
-			openChat(galWorking)(g)
-			g.sh.projectSheetSig.Set(true)
-			g.settle()
-		}})
 	}
 	return append(out, attachmentScenes()...)
+}
+
+// threadMenuScenes are the menu of a thread, on a small phone too.
+func threadMenuScenes() []mobileScene {
+	var out []mobileScene
+	for _, w := range []float32{320, 390} {
+		scene := func(name, id string, then func(*mobileGallery)) {
+			out = append(out, mobileScene{name: fmt.Sprintf("menu-%s-%.0f", name, w), setup: func(g *mobileGallery) {
+				g.tt.Resize(w, 640)
+				openChat(id)(g)
+				if then != nil {
+					then(g)
+				}
+			}})
+		}
+		open := func(g *mobileGallery) { g.tap("Thread menu") }
+		tap := func(labels ...string) func(*mobileGallery) {
+			return func(g *mobileGallery) {
+				open(g)
+				for _, l := range labels {
+					g.settle() // the sheet slides up
+					g.tap(l)
+				}
+			}
+		}
+		scene("bar", galWorking, nil)
+		scene("bar-captain", galCaptain, nil)
+		scene("bar-tab", galWorking, func(g *mobileGallery) {
+			g.sh.ActiveThreadID, g.sh.ActiveTab = "", TabChat
+			g.sh.Sync()
+			g.settle()
+		})
+		scene("working", galWorking, open)
+		scene("captain", galCaptain, open)
+		scene("rename", galWorking, tap("Rename…"))
+		for tab, name := range map[int]string{TabInbox: "inbox", TabAgents: "agents"} {
+			scene("pinned-"+name, galWorking, func(g *mobileGallery) {
+				for i := range g.st.Threads {
+					g.st.Threads[i].Pinned = i%2 == 0
+				}
+				g.sh.ActiveThreadID, g.sh.ActiveTab = "", tab
+				g.st.Touch(state.DomainThreads)
+				g.sh.Sync()
+				g.settle()
+			})
+		}
+		scene("rename-keyboard", galWorking, func(g *mobileGallery) {
+			tap("Rename…")(g)
+			g.tt.SetInsets(47, 0, 336, 0)
+			g.settle()
+		})
+		scene("project", galWorking, tap("Move to Project"))
+		scene("host", galWorking, tap("Move to Machine / Sandbox"))
+		scene("delete", galCaptain, tap("Delete"))
+		scene("moved", galWorking, func(g *mobileGallery) {
+			g.st.PushToastAction(state.ToastSuccess, "Thread moved", "Moved to boat-worker", "Open", func() {})
+			g.settle()
+		})
+	}
+	return out
 }
 
 // attachmentScenes show picked files in the composer, on a phone whose
@@ -400,7 +456,7 @@ func attachmentScenes() []mobileScene {
 }
 
 func mobileGalleryScenes() []mobileScene {
-	return append(composerScenes(), []mobileScene{
+	return append(append(composerScenes(), threadMenuScenes()...), []mobileScene{
 		// Onboarding (no hub).
 		{name: "onboarding", fixture: galOnboarding},
 		{name: "onboarding-pair-error", fixture: galOnboarding, setup: func(g *mobileGallery) {
@@ -435,7 +491,7 @@ func mobileGalleryScenes() []mobileScene {
 		}},
 		{name: "needs-you-list", setup: needsYouScene(true)},
 		{name: "needs-you-bar", setup: needsYouScene(false)},
-		{name: "needs-you-bar-machines", setup: openTab(TabMachines)},
+		{name: "needs-you-bar-machines", setup: openMachines},
 		{name: "needs-you-list-empty", fixture: galEmpty, setup: func(g *mobileGallery) { g.sh.NeedsYouSheetOpen = true }},
 		{name: "needs-you-chat", setup: openChat(galClarify)},
 		{name: "toast", setup: func(g *mobileGallery) {
@@ -633,23 +689,24 @@ func mobileGalleryScenes() []mobileScene {
 			openIssueForm(g.st, g.sh.issues, "i0")
 			g.sh.issues.forms["i0"].problem.Set("The hub refused the change.")
 		})},
-		{name: "machines", setup: openTab(TabMachines)},
+		{name: "more", setup: openTab(TabMore)},
+		{name: "machines", setup: openMachines},
 		{name: "machines-appearance", setup: func(g *mobileGallery) {
-			g.sh.ActiveTab = TabMachines
+			g.sh.OpenMachines()
 			g.scrollTo(g.sh.MachinesScroll, "Appearance")
 		}},
 		{name: "machines-preferences", setup: func(g *mobileGallery) {
-			g.sh.ActiveTab = TabMachines
+			g.sh.OpenMachines()
 			g.scrollTo(g.sh.MachinesScroll, "Preferences")
 		}},
-		{name: "machines-empty", fixture: galEmpty, setup: openTab(TabMachines)},
+		{name: "machines-empty", fixture: galEmpty, setup: openMachines},
 		{name: "hub-pair-sheet", setup: func(g *mobileGallery) {
-			g.sh.ActiveTab = TabMachines
+			g.sh.OpenMachines()
 			g.settle()
 			g.sh.HubPairSheetOpen = true
 		}},
 		{name: "new-sandbox-sheet", setup: func(g *mobileGallery) {
-			g.sh.ActiveTab = TabMachines
+			g.sh.OpenMachines()
 			g.settle()
 			g.sh.NewSandboxName = "review-runner"
 			g.sh.NewSandboxRepoURL = "https://github.com/acme/glitched-nova"

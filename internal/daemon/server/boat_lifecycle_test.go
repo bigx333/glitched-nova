@@ -27,6 +27,15 @@ type gatedBoat struct {
 	lastStartTTL  atomic.Int32
 	keepAliveErr  atomic.Pointer[error]
 	via           string // the address to reach its machines at, if not their own
+	// look is what the provider says of a machine that starts.
+	look func() (protocol.SandboxInstance, error)
+}
+
+func (a *gatedBoat) Get(ctx context.Context, creds map[string]string, id string) (protocol.SandboxInstance, error) {
+	if a.look != nil {
+		return a.look()
+	}
+	return a.mockSandboxAdapter.Get(ctx, creds, id)
 }
 
 func (a *gatedBoat) Create(ctx context.Context, creds map[string]string, params protocol.SandboxCreateParams) (protocol.SandboxInstance, error) {
@@ -72,7 +81,11 @@ func (a *gatedBoat) Start(ctx context.Context, creds map[string]string, id strin
 	case <-ctx.Done():
 		return protocol.SandboxInstance{}, ctx.Err()
 	}
-	return a.mockSandboxAdapter.Start(ctx, creds, id)
+	inst, err := a.mockSandboxAdapter.Start(ctx, creds, id)
+	if a.look != nil {
+		inst.State = sandbox.StateStarting
+	}
+	return inst, err
 }
 
 func (a *gatedBoat) setState(id, state string) {
@@ -172,6 +185,7 @@ func TestBoatMessageWake(t *testing.T) {
 
 	// Boat started archiving before our next status check. Even an apparently
 	// live socket must not be used to send into the disappearing machine.
+	hub.SetWaitingPauses()
 	boat.setState(id, sandbox.StateStopping)
 	send(one)
 	awaitWake()
@@ -180,15 +194,15 @@ func TestBoatMessageWake(t *testing.T) {
 	}
 	assertVisible()
 	boat.finish <- errors.New("resume refused")
-	waitUntil(t, "the provider error", func() bool { return waiting(one)[0].Error != "" })
-	if q := waiting(one); len(q) != 1 || !strings.Contains(q[0].Error, "resume refused") {
-		t.Fatalf("expected provider error, got %+v", q)
+	waitUntil(t, "the reason", func() bool { return waiting(one)[0].Error != "" })
+	if q := waiting(one); len(q) != 1 || !strings.Contains(q[0].Error, "could not be reached") {
+		t.Fatalf("expected a plain reason, got %+v", q)
 	}
 	if err := cli.Call(ctx, protocol.MethodMessageQueueCancel, protocol.MessageQueueItemParams{ThreadID: one, ItemID: waiting(one)[0].ID}, nil); err != nil {
 		t.Fatal(err)
 	}
-	if h := host(); h.Status != protocol.HostStatusError || !strings.Contains(h.LastError, "resume refused") {
-		t.Fatalf("wake error was lost: %+v", h)
+	if h := host(); h.Status != protocol.HostStatusError || h.LastError != "The machine could not be reached." {
+		t.Fatalf("expected a plain reason, got %+v", h)
 	}
 	assertVisible()
 
