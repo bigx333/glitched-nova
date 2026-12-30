@@ -37,6 +37,7 @@ type sleepyHub struct {
 	box      *gatedBoat
 	boxID    string
 	thread   string
+	asleep   bool // for open
 }
 
 func newSleepyHub(t *testing.T, providerID protocol.SandboxProviderID, turns ...provider.MockTurnScript) *sleepyHub {

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"glitched-nova/internal/daemon/hosts"
 	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
 )
@@ -166,6 +167,29 @@ func (s *Server) withAnswers(ctx context.Context, cards []protocol.RuntimeReques
 		}
 	}
 	return slices.DeleteFunc(cards, func(r protocol.RuntimeRequest) bool { return status != "" && r.Status != status })
+}
+
+// remoteCards returns the cards of a thread on hostID. Like remoteQueue, it
+// leaves a machine that sleeps asleep and doesn't wait for one that wakes.
+func (s *Server) remoteCards(ctx context.Context, hostID string, p protocol.RequestListParams) (res protocol.RequestListResult, err error) {
+	h, err := s.hosts.GetHost(ctx, protocol.HostGetParams{ID: hostID})
+	if err != nil {
+		return res, err
+	}
+	if !hosts.NeedsWake(h) && (h.Status == protocol.HostStatusOnline || !s.hasWaiting(ctx, p.ThreadID)) {
+		err = s.proxyTypedRPC(ctx, hostID, protocol.MethodRequestList, p, &res)
+	} else {
+		err = errMachineAsleep
+	}
+	if errors.Is(err, errMachineAsleep) || shouldFallbackToRemoteHistoryCache(err) {
+		copied, ok, cerr := s.store.GetRemoteThreadHistoryCache(ctx, protocol.MessageListParams{ThreadID: p.ThreadID, Limit: 1})
+		if cerr != nil || !ok {
+			return res, err
+		}
+		res.Requests, err = copied.Requests, nil
+	}
+	res.Requests = s.withAnswers(ctx, res.Requests, p.Status)
+	return res, err
 }
 
 // noteAnswers corrects the hub's copies of threads: one whose cards all have

@@ -1001,8 +1001,11 @@ func TestCardAnswer_LateForPermission(t *testing.T) {
 	answer("c3", sibling.ID, "deny", true) // Its turn is the same, which only went on with an answer.
 	r.waitTurns(2)
 	r.waitIdle()
-	r.wantOnce("has allowed that request", 1)
-	r.wantOnce("has denied that request", 1)
+	r.wantOnce("has allowed that request", 0) // the whole text, which the chat shows
+	r.wantOnce("has denied that request", 0)
+	if msg, err := r.st.GetMessage(ctx, "ans_"+held); err != nil || msg.Role != protocol.RoleUser {
+		t.Errorf("the chat has %+v %v", msg, err)
+	}
 
 	late := r.card(protocol.RequestKindPermission, false)
 	if _, err := r.st.WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE runtime_requests SET run_id = ? WHERE id = ?`, Args: []any{func() string {

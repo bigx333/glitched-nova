@@ -2686,15 +2686,10 @@ func (s *Server) handleRequestRPC(ctx context.Context, req protocol.Request) (an
 		}
 		if p.ThreadID != "" {
 			if hostID := s.resolveThreadHost(ctx, p.ThreadID); hostID != "" {
-				var remote protocol.RequestListResult
-				if err := s.proxyTypedRPC(ctx, hostID, protocol.MethodRequestList, p, &remote); err != nil {
-					cached, ok, cerr := s.store.GetRemoteThreadHistoryCache(ctx, protocol.MessageListParams{ThreadID: p.ThreadID, Limit: 1})
-					if _, gone := s.deletedMachine(hostID); gone || cerr != nil || !ok || !shouldFallbackToRemoteHistoryCache(err) && !s.hasWaiting(ctx, p.ThreadID) {
-						return nil, err
-					}
-					remote.Requests = cached.Requests
+				remote, err := s.remoteCards(ctx, hostID, p)
+				if err != nil {
+					return nil, err
 				}
-				remote.Requests = s.withAnswers(ctx, remote.Requests, p.Status)
 				for _, r := range remote.Requests {
 					s.rememberRemoteRequest(r.ID, hostID)
 				}

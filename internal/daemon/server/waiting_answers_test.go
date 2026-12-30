@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"io/fs"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"glitched-nova/internal/daemon/provider"
+	"glitched-nova/internal/daemon/sandbox"
 	"glitched-nova/internal/daemon/server"
 	"glitched-nova/internal/protocol"
 )
@@ -28,6 +30,7 @@ func (h *sleepyHub) askAndSleep() protocol.RuntimeRequest {
 	waitUntil(h.t, "the card", func() bool { return len(h.open()) == 1 })
 	card := h.open()[0]
 	h.sleep()
+	h.asleep = true
 	return card
 }
 
@@ -35,7 +38,11 @@ func (h *sleepyHub) askAndSleep() protocol.RuntimeRequest {
 // list of the cards alone has to agree.
 func (h *sleepyHub) open() (out []protocol.RuntimeRequest) {
 	h.t.Helper()
-	for _, r := range h.list().Requests {
+	chat := h.cached(0)
+	if !h.asleep {
+		chat = h.list()
+	}
+	for _, r := range chat.Requests {
 		if r.Status == protocol.RequestStatusPending {
 			out = append(out, r)
 		}
@@ -60,10 +67,11 @@ func (h *sleepyHub) checkOpen(want int) {
 			h.t.Errorf("the thread in the list: %q, needs attention %v, with %d open cards", th.Status, th.NeedsAttention, want)
 		}
 	}
-	th, err := h.cli.ThreadGet(h.t.Context(), h.thread)
-	if err != nil || (th.NeedsAttention || th.Status == protocol.ThreadStatusWaiting) != (want > 0) {
-		h.t.Errorf("the thread: %+v %v, with %d open cards", th, err, want)
-	}
+}
+
+func (h *sleepyHub) wake() {
+	h.box.finish <- nil
+	h.asleep = false
 }
 
 func (h *sleepyHub) resolve(id string, res protocol.RuntimeRequestResolution) *protocol.RequestResolveResult {
@@ -137,7 +145,7 @@ func TestAnswerWakesItsMachine(t *testing.T) {
 			h.start()
 			h.awaitWake()
 			h.checkOpen(0)
-			h.box.finish <- nil
+			h.wake()
 			waitUntil(t, "the answer", func() bool { return len(h.resolutions()) == 1 && len(h.waiting()) == 0 })
 			if got := h.resolutions()[0].Resolution["decision"]; got != "allow" {
 				t.Errorf("the agent got %v", got)
@@ -155,13 +163,21 @@ func TestCancelledAnswerOpensItsCardAgain(t *testing.T) {
 	card := h.askAndSleep()
 	h.resolve(card.ID, protocol.RuntimeRequestResolution{Decision: "allow"})
 	h.awaitWake()
+	h.box.finish <- &sandbox.APIError{Provider: h.provider, StatusCode: http.StatusPaymentRequired, Message: "no"}
+	waitUntil(t, "the reason", func() bool { return strings.Contains(h.waiting()[0].Error, "out of credits") })
+	h.checkOpen(0)
+	if th, err := h.cli.ThreadGet(t.Context(), h.thread); err != nil || th.NeedsAttention || th.Status == protocol.ThreadStatusWaiting {
+		t.Errorf("the thread: %+v %v", th, err)
+	}
 	q := h.waiting()
 	if err := h.cli.Call(t.Context(), protocol.MethodMessageQueueCancel, protocol.MessageQueueItemParams{ThreadID: h.thread, ItemID: q[0].ID}, nil); err != nil {
 		t.Fatal(err)
 	}
 	h.checkOpen(1)
+	h.checkAsleep()
 	h.resolve(card.ID, protocol.RuntimeRequestResolution{Decision: "deny"})
-	h.box.finish <- nil
+	h.awaitWake()
+	h.wake()
 	waitUntil(t, "the answer", func() bool { return len(h.resolutions()) == 1 })
 	if got := h.resolutions()[0].Resolution["decision"]; got != "deny" {
 		t.Errorf("the agent got %v", got)
@@ -189,7 +205,7 @@ func TestAnswerAfterTheMachineRestarted(t *testing.T) {
 			h.restartPeer(c.killed, asksToRun("rm -r build"))
 			h.resolve(card.ID, protocol.RuntimeRequestResolution{Decision: c.decision})
 			h.awaitWake()
-			h.box.finish <- nil
+			h.wake()
 			h.awaitArrived(c.want)
 			if got := h.arrived()[0]; !strings.Contains(got, `"rm -r build"`) {
 				t.Errorf("the agent was told %q", got)
@@ -218,7 +234,7 @@ func TestAnswerThatComesTooLate(t *testing.T) {
 	if _, err := there.RequestResolve(t.Context(), protocol.RequestResolveParams{ID: card.ID, Resolution: protocol.RuntimeRequestResolution{Decision: "deny"}}); err != nil {
 		t.Fatal(err)
 	}
-	h.box.finish <- nil
+	h.wake()
 	waitUntil(t, "the message", func() bool { return len(h.arrived()) == 2 })
 	waitUntil(t, "the notice", func() bool { q := h.waiting(); return len(q) == 1 && strings.Contains(q[0].Error, "was not used") })
 	if got := h.resolutions(); len(got) != 1 || got[0].Resolution["decision"] != "deny" {
@@ -239,6 +255,7 @@ func TestCredentialsWaitInMemoryOnly(t *testing.T) {
 	}
 	h.checkOpen(1)
 	h.sleep()
+	h.asleep = true
 	answer := protocol.RuntimeRequestResolution{Decision: "submit", EnvValues: map[string]string{"API_KEY": secret}}
 	if res := h.resolve(created.ID, answer); len(res.Resolution.EnvValues) != 0 {
 		t.Error("the answer has the value")
@@ -259,7 +276,7 @@ func TestCredentialsWaitInMemoryOnly(t *testing.T) {
 	h.restartPeer(true)
 	h.resolve(created.ID, answer)
 	h.awaitWake()
-	h.box.finish <- nil
+	h.wake()
 	h.awaitArrived("API_KEY")
 	if strings.Contains(h.arrived()[0], secret) {
 		t.Error("the agent was told the value")
