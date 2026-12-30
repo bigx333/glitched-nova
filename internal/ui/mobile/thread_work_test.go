@@ -44,16 +44,12 @@ type workHub struct {
 	*gitHub
 	checkedOut []protocol.GitCheckoutParams
 	refuses    error
-	worktrees  []protocol.Worktree
 }
 
 func (b *workHub) Call(ctx context.Context, method string, params, result any) error {
 	if method == protocol.MethodGitCheckout {
 		b.checkedOut = append(b.checkedOut, params.(protocol.GitCheckoutParams))
 		return b.refuses
-	}
-	if method == protocol.MethodWorktreeList {
-		return copyJSON(protocol.WorktreeListResult{Worktrees: b.worktrees}, result)
 	}
 	return b.gitHub.Call(ctx, method, params, result)
 }
@@ -62,7 +58,7 @@ func (b *workHub) Call(ctx context.Context, method string, params, result any) e
 func threadWorkPhone(t *testing.T) (*workHub, *state.AppState, *Shell, *ui.Tester) {
 	t.Helper()
 	git, st, sh, tt := workPhone(t)
-	hub := &workHub{gitHub: git, worktrees: st.Worktrees}
+	hub := &workHub{gitHub: git}
 	st.Backend = hub
 	hub.branches.Current = "main"
 	messagesLoaded(st, sh, "th-1")

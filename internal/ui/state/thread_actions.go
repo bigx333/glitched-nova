@@ -187,56 +187,64 @@ func (s *AppState) makeCaptain(hub Backend, run RunCall, threadID, hostID, title
 	})
 }
 
-// branchSwitch is what is on its way of the branch switches of a thread.
+// branchSwitch is a switch of a thread's branch that the hub hasn't answered yet.
 type branchSwitch struct {
-	waiting int
-	shown   string // the branch that was asked for last
-	stands  string // the branch that the thread is on if the rest is refused
+	next   func() // sends the one that was asked for since, if any
+	stands string // the branch that the thread is on
 }
 
 // SwitchBranch checks branch out in folder, which the thread works in, and shows
 // it at once. The hub's Git refuses when that would overwrite uncommitted
-// changes.
+// changes. The hub gets one switch of a thread at a time, and of those asked for
+// meanwhile only the last, so that the answers come in the order of the
+// checkouts.
 func (s *AppState) SwitchBranch(run RunCall, threadID, folder, branch string) {
 	cur, ok := s.KnownThread(threadID)
 	if !ok {
 		return
 	}
 	hub, run := s.OnHub(run)
-	sw := s.branchSwitches[threadID]
-	if sw == nil {
-		sw = &branchSwitch{stands: cur.Branch}
-		if s.branchSwitches == nil {
-			s.branchSwitches = make(map[string]*branchSwitch)
-		}
-		s.branchSwitches[threadID] = sw
-	}
-	sw.waiting++
-	sw.shown = branch
+	was := cur.Branch
 	s.UpdateThreadCopies(threadID, func(th *protocol.Thread) { th.Branch = branch })
-	run(threadActionTimeout, func(ctx context.Context) error {
-		return hub.Call(ctx, protocol.MethodGitCheckout, protocol.GitCheckoutParams{WorktreePath: folder, ThreadID: threadID, Branch: branch}, nil)
-	}, func(err error) {
-		if err == nil {
-			sw.stands = branch
-		} else {
-			s.PushToast(ToastError, "Could not switch to "+branch, err.Error())
-		}
-		if sw.waiting--; sw.waiting > 0 {
-			return // The answers can come in any order.
-		}
-		delete(s.branchSwitches, threadID)
-		s.UpdateThreadCopies(threadID, func(th *protocol.Thread) {
-			if th.Branch == sw.shown {
-				th.Branch = sw.stands
+	sw := s.branchSwitches[threadID]
+	send := func() {
+		sw.next = nil
+		run(threadActionTimeout, func(ctx context.Context) error {
+			return hub.Call(ctx, protocol.MethodGitCheckout, protocol.GitCheckoutParams{WorktreePath: folder, ThreadID: threadID, Branch: branch}, nil)
+		}, func(err error) {
+			if err == nil {
+				sw.stands = branch
+			} else {
+				s.PushToast(ToastError, "Could not switch to "+branch, err.Error())
 			}
+			if sw.next != nil {
+				sw.next()
+				return
+			}
+			delete(s.branchSwitches, threadID)
+			s.UpdateThreadCopies(threadID, func(th *protocol.Thread) {
+				if th.Branch == branch {
+					th.Branch = sw.stands
+				}
+			})
 		})
-	})
+	}
+	if sw != nil {
+		sw.next = send
+		return
+	}
+	sw = &branchSwitch{stands: was}
+	if s.branchSwitches == nil {
+		s.branchSwitches = make(map[string]*branchSwitch)
+	}
+	s.branchSwitches[threadID] = sw
+	send()
 }
 
 // MoveThreadToProject has the thread work in a project, or in none if projectID
 // is "". The mode is that of ThreadUpdateParams, and worktreePath the folder of
-// an existing worktree. The function moved, if any, is told of the success.
+// an existing worktree. The function moved, if any, is told of the success. A new
+// worktree gets into the list with the hint that the hub sends of it.
 func (s *AppState) MoveThreadToProject(run RunCall, threadID, projectID, mode, worktreePath, baseBranch string, moved func()) {
 	if s == nil || threadID == "" {
 		return
@@ -299,17 +307,6 @@ func (s *AppState) MoveThreadToProject(run RunCall, threadID, projectID, mode, w
 			}
 		}
 		s.UpsertThread(updated)
-		s.worktreeQuestion++
-		question := s.worktreeQuestion
-		var list protocol.WorktreeListResult
-		run(threadActionTimeout, func(ctx context.Context) error {
-			return hub.Call(ctx, protocol.MethodWorktreeList, protocol.WorktreeListParams{}, &list)
-		}, func(err error) {
-			if err == nil && question == s.worktreeQuestion {
-				s.Worktrees = list.Worktrees
-				s.Touch(DomainData)
-			}
-		})
 		if moved != nil {
 			moved()
 		}

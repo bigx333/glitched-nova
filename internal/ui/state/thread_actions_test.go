@@ -3,6 +3,8 @@ package state
 import (
 	"context"
 	"errors"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -150,40 +152,45 @@ func TestStopLeavesALaterRun(t *testing.T) {
 	}
 }
 
-// A branch that Git refuses doesn't stay on screen, also when another switch
-// was asked for meanwhile.
+type checkoutHub struct {
+	BaseBackend
+	refuses string
+	sent    *[]string
+}
+
+func (h checkoutHub) Call(_ context.Context, _ string, params, _ any) error {
+	b := params.(protocol.GitCheckoutParams).Branch
+	*h.sent = append(*h.sent, b)
+	if strings.Contains(h.refuses, b) {
+		return errors.New("local changes")
+	}
+	return nil
+}
+
+// The hub gets one switch at a time, and the last one asked for meanwhile. What
+// Git refuses doesn't stay on screen.
 func TestSwitchBranchShowsTheBranchThatStands(t *testing.T) {
-	for _, tc := range []struct {
-		first, second error
-		late          bool // the first answer comes last
-		want          string
-	}{
-		{nil, nil, false, "b"},
-		{errors.New("no"), errors.New("no"), false, "main"},
-		{nil, errors.New("no"), false, "a"},
-		{errors.New("no"), nil, false, "b"},
-		{errors.New("no"), errors.New("no"), true, "main"},
-		{nil, errors.New("no"), true, "a"},
-		{errors.New("no"), nil, true, "b"},
-	} {
-		s := NewAppState(BaseBackend{})
+	for refuses, want := range map[string]string{"": "c", "a": "c", "c": "a", "a c": "main"} {
+		var sent []string
+		s := NewAppState(checkoutHub{refuses: refuses, sent: &sent})
 		s.UpsertThread(protocol.Thread{ID: "t", Branch: "main"})
-		var done []func(error)
-		run := func(_ time.Duration, _ func(context.Context) error, end func(error)) { done = append(done, end) }
-		s.SwitchBranch(run, "t", "/w", "a")
-		s.SwitchBranch(run, "t", "/w", "b")
-		if s.Threads[0].Branch != "b" {
-			t.Errorf("shows %q at first", s.Threads[0].Branch)
+		var answer []func()
+		run := func(_ time.Duration, work func(context.Context) error, done func(error)) {
+			answer = append(answer, func() { done(work(context.Background())) })
 		}
-		if tc.late {
-			done[1](tc.second)
-			done[0](tc.first)
-		} else {
-			done[0](tc.first)
-			done[1](tc.second)
+		for _, b := range []string{"a", "b", "c"} {
+			s.SwitchBranch(run, "t", "/w", b)
+			if s.Threads[0].Branch != b || len(answer) != 1 {
+				t.Errorf("shows %q for %q, %d sent", s.Threads[0].Branch, b, len(answer))
+			}
 		}
-		if got := s.Threads[0].Branch; got != tc.want || len(s.branchSwitches) != 0 {
-			t.Errorf("%+v: shows %q; left %v", tc, got, s.branchSwitches)
+		answer[0]()
+		if s.Threads[0].Branch != "c" {
+			t.Errorf("shows %q while the hub works on c", s.Threads[0].Branch)
+		}
+		answer[1]()
+		if got := s.Threads[0].Branch; got != want || !slices.Equal(sent, []string{"a", "c"}) || len(s.branchSwitches) != 0 {
+			t.Errorf("refused %q: shows %q, want %q; sent %q, left %v", refuses, got, want, sent, s.branchSwitches)
 		}
 	}
 }
@@ -205,41 +212,5 @@ func TestLateMoveKeepsTheNewerPlace(t *testing.T) {
 	}, "t", "p", "existing_worktree", "/first", "", nil)
 	if got := s.Threads[0].WorktreePath; got != "/later" {
 		t.Errorf("shows %q", got)
-	}
-}
-
-type worktreeHub struct {
-	BaseBackend
-	list *[]protocol.Worktree
-}
-
-func (worktreeHub) UpdateThread(_ context.Context, p protocol.ThreadUpdateParams) (protocol.Thread, error) {
-	return protocol.Thread{ID: p.ID}, nil
-}
-
-func (h worktreeHub) Call(_ context.Context, _ string, _, result any) error {
-	result.(*protocol.WorktreeListResult).Worktrees = *h.list
-	return nil
-}
-
-// Of the worktree lists after two moves, the one that was asked for last counts.
-func TestMovesKeepTheNewestWorktrees(t *testing.T) {
-	list := []protocol.Worktree{{ID: "one"}}
-	s := NewAppState(worktreeHub{list: &list})
-	s.UpsertThread(protocol.Thread{ID: "t"})
-	var done []func()
-	run := func(_ time.Duration, work func(context.Context) error, end func(error)) {
-		err := work(context.Background())
-		done = append(done, func() { end(err) })
-	}
-	s.MoveThreadToProject(run, "t", "p", "worktree", "", "", nil)
-	done[0]()
-	list = []protocol.Worktree{{ID: "one"}, {ID: "two"}}
-	s.MoveThreadToProject(run, "t", "p", "worktree", "", "", nil)
-	done[2]()
-	done[3]()
-	done[1]()
-	if len(s.Worktrees) != 2 {
-		t.Errorf("has %+v", s.Worktrees)
 	}
 }
