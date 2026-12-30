@@ -1113,7 +1113,7 @@ func (r *CaptainReactor) flushCaptain(key string, timer **time.Timer) {
 	defer func() {
 		r.mu.Lock()
 		r.inflight--
-		if r.inflight == 0 && r.stopped {
+		if r.inflight == 0 { // Stop may wait for it even if Start came since.
 			r.cond.Broadcast()
 		}
 		r.mu.Unlock()

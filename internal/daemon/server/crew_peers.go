@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"glitched-nova/internal/client"
 	"glitched-nova/internal/daemon/hosts"
 	"glitched-nova/internal/daemon/orchestrator"
 	"glitched-nova/internal/daemon/store"
@@ -245,6 +246,8 @@ func (s *Server) withoutAddress(ctx context.Context, hostID string, err error) e
 	text := s.machineName(ctx, hostID) + " can't be reached from the hub."
 	if errors.Is(err, hosts.ErrTLSDowngrade) {
 		text += " It redirects to an unencrypted connection, which the hub refuses."
+	} else if _, ok := errors.AsType[*client.HubRedirectError](err); ok {
+		text += " It redirects to another address, which the hub refuses."
 	}
 	if strings.Contains(err.Error(), protocol.MayHaveArrived) {
 		text += " " + protocol.MayHaveArrived

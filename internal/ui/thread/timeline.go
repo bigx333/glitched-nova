@@ -3,18 +3,15 @@ package thread
 import (
 	"cmp"
 	"context"
-	"errors"
 	"fmt"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/egoist/mygo/plugins/glass"
 	mygostyle "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
-	"github.com/egoist/mygo/ui/markdown/parser"
 
 	"glitched-nova/internal/annotate"
 	"glitched-nova/internal/protocol"
@@ -61,10 +58,7 @@ type chatViewState struct {
 	ExpandedReason    map[string]*ui.Signal[bool]
 	ExpandedSummary   map[string]*ui.Signal[bool]
 	ExpandedBootstrap map[string]*ui.Signal[bool]
-	LoadedFullOut     map[string]*ui.Signal[bool]
 	LoadingFullOut    map[string]*ui.Signal[bool]
-	EditingMsgID      *ui.Signal[string]
-	EditDraft         *ui.Signal[string]
 	CopiedMsgID       *ui.Signal[string]
 	OpenAnnotation    *ui.Signal[string] // the sent annotation card opened to its detail, by message and attachment ID
 	MarkdownOpts      *markdown.Options
@@ -98,11 +92,8 @@ func newChatViewState() *chatViewState {
 		ExpandedReason:     make(map[string]*ui.Signal[bool]),
 		ExpandedSummary:    make(map[string]*ui.Signal[bool]),
 		ExpandedBootstrap:  make(map[string]*ui.Signal[bool]),
-		LoadedFullOut:      make(map[string]*ui.Signal[bool]),
 		LoadingFullOut:     make(map[string]*ui.Signal[bool]),
-		EditingMsgID:       ui.NewSignal(""),
 		MarkdownRev:        ui.NewSignal(0),
-		EditDraft:          ui.NewSignal(""),
 		CopiedMsgID:        ui.NewSignal(""),
 		OpenAnnotation:     ui.NewSignal(""),
 		OlderLoading:       ui.NewSignal(false),
@@ -145,10 +136,6 @@ func (ts *chatViewState) summaryOpen(key string) *ui.Signal[bool] {
 
 func (ts *chatViewState) bootstrapOpen(key string) *ui.Signal[bool] {
 	return boolSignalFromMap(&ts.ExpandedBootstrap, key)
-}
-
-func (ts *chatViewState) loadedFullOut(key string) *ui.Signal[bool] {
-	return boolSignalFromMap(&ts.LoadedFullOut, key)
 }
 
 func (ts *chatViewState) loadingFullOut(key string) *ui.Signal[bool] {
@@ -207,8 +194,12 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 
 	ts := newChatViewState()
 	ts.History = chat.NewHistory(st, threadID)
+	editor := st.MessageEdits(threadID).Open
 	ui.OnCleanup(func() {
 		ts.History.Close()
+		if editor.Peek().Pane == ts {
+			editor.Set(state.MessageEditor{})
+		}
 		if ts.VisualImages != nil {
 			ts.VisualImages.Close()
 		}
@@ -326,11 +317,20 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 	compactThread := func() { st.CompactThread(threadID, ts.History.Reload) }
 
 	forkCurrentThread := func() {
-		ForkThread(st, threadID, "", st.OpenOrFocusThread)
+		forkThread(st, threadID, "")
 	}
 
 	rollbackCurrentThread := func(checkpointID string) {
 		RollbackThread(st, threadID, checkpointID, ts.History.Reload)
+	}
+
+	// The user goes to the end, and not to a message that is still looked for.
+	toEnd := func() {
+		st.ClearPendingMessageJump(threadID)
+		ts.FollowEnd.Set(true)
+		if l := ts.ListEl.Peek(); l != nil {
+			l.ScrollToEnd()
+		}
 	}
 
 	root.Children(func() {
@@ -353,6 +353,30 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 				Style(mygostyle.Grow(1), mygostyle.Height(mygostyle.Fill), mygostyle.Overflow(mygostyle.Clip))
 
 			listBox.Children(func() {
+				chat.Jump{
+					Thread:  threadID,
+					History: func() *chat.History { return ts.History },
+					Row: func(messageID string) int {
+						msgs := st.MessagesFor(threadID)
+						return slices.IndexFunc(entriesFn(), func(e timelineEntry) bool {
+							return e.MessageIdx >= 0 && e.MessageIdx < len(msgs) && msgs[e.MessageIdx].ID == messageID
+						})
+					},
+					List: func() *chat.JumpList {
+						list := ts.ListEl.Get()
+						if list == nil {
+							return nil
+						}
+						return &chat.JumpList{
+							Show: func(row int) {
+								ts.FollowEnd.Set(false)
+								list.ScrollTo(row, mygostyle.Start)
+							},
+							Loading: ts.OlderLoading.Get,
+							Older:   func() { loadOlderThreadHistory(st, ts, threadID) },
+						}
+					},
+				}.Watch(st)
 				ui.Show(func() bool { return len(entriesFn()) == 0 }, func() {
 					ui.Dynamic(func() {
 						st.Track(state.DomainThreads)
@@ -389,46 +413,6 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 						TrackScroll(ts.Scroll).
 						Style(mygostyle.Grow(1), mygostyle.Width(mygostyle.Fill), mygostyle.Padding(theme.Space16, theme.Space24, 48, theme.Space24), mygostyle.Gap(theme.Space16))
 					ts.ListEl.Set(list)
-					ui.Effect(func() {
-						st.Track(state.DomainNav)
-						st.TrackThreadMessages(threadID)
-						jumpID := st.PendingMessageJumpFor(threadID)
-						if jumpID == "" {
-							return
-						}
-						entries := entriesFn()
-						msgs := st.MessagesFor(threadID)
-						for idx, entry := range entries {
-							if entry.MessageIdx >= 0 && entry.MessageIdx < len(msgs) && msgs[entry.MessageIdx].ID == jumpID {
-								st.ClearPendingMessageJump(threadID)
-								targetIdx := idx
-								c.Post(func() {
-									ts.FollowEnd.Set(false)
-									if l := ts.ListEl.Peek(); l != nil {
-										l.ScrollTo(targetIdx, mygostyle.Start)
-									}
-								})
-								return
-							}
-						}
-						if ts.OlderLoading.Get() || !ts.History.Loaded() {
-							return
-						}
-						more := ts.hasMore(st, threadID)
-						c.Post(func() {
-							if st.PendingMessageJumpFor(threadID) != jumpID {
-								return
-							}
-							if more {
-								loadOlderThreadHistory(st, ts, threadID)
-								return
-							}
-							// Not kept for later: the chat would jump while
-							// something else is read.
-							st.ClearPendingMessageJump(threadID)
-							st.PushToast(state.ToastInfo, "Message not found", "It isn't in this conversation any more, or another version of it is shown.")
-						})
-					})
 					ui.OnCleanup(func() {
 						if ts.ListEl.Peek() == list {
 							ts.ListEl.Set(nil)
@@ -475,10 +459,7 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 								theme.Enter(theme.EnterPop),
 							)
 							pill.OnClick(func() {
-								ts.FollowEnd.Set(true)
-								if l := ts.ListEl.Peek(); l != nil {
-									l.ScrollToEnd()
-								}
+								toEnd()
 							})
 							pill.Children(func() {
 								theme.Icon("arrow.down", 12, ui.Untrack(pFn).TextSecondary)
@@ -535,10 +516,7 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 							return
 						}
 						sendThreadMessage(st, cs, threadID, text, cs.Attachments.Peek(), ui.Untrack(isRunningFn), delivery)
-						ts.FollowEnd.Set(true)
-						if l := ts.ListEl.Peek(); l != nil {
-							l.ScrollToEnd()
-						}
+						toEnd()
 					}
 					renderComposer(st, cs, composerOptions{
 						KeyPrefix: "chat-" + threadID,
@@ -896,33 +874,21 @@ func buildMarkdownOptions(
 		InlineLink: inlineReplyActions(st, threadID),
 		SelectionMenu: func(m *ui.Menu, selection func() (string, string)) {
 			m.Separator()
-			m.Item("Add to chat").OnClick(func() {
+			m.Item(string(chat.AddToChat)).OnClick(func() {
 				md, _ := selection()
 				st.AddToChat(threadID, md)
 			})
 		},
 		CodeLink: func(code string) (string, bool) {
-			if ref, ok := state.ParseThreadLink(code); ok {
-				return "thread:" + ref, true
-			}
-			if id, ok := st.ResolveKnownThreadRef(code); ok {
-				return "thread:" + id, true
+			if dest, ok := st.ThreadCodeLink(code); ok {
+				return dest, true
 			}
 			if state.LooksLikeFilePath(code) {
 				return "file:" + code, true
 			}
 			return "", false
 		},
-		Resolve: func(in parser.Inline) (string, bool) {
-			if repo, num := in.Ref(); num > 0 {
-				if repo != "" {
-					return fmt.Sprintf("pr:%s#%d", repo, num), true
-				}
-				return fmt.Sprintf("pr:#%d", num), true
-			}
-			// Somebody named leads nowhere here, so the name is only text.
-			return "", false
-		},
+		Resolve: state.PullLink,
 		OnLink: func(dest string) {
 			if ref, msgID, ok := state.ParseThreadLinkTarget(dest); ok {
 				targetID := ref
@@ -944,16 +910,16 @@ func buildMarkdownOptions(
 				panes.OpenFileFromChat(st, threadID, path, line)
 				return
 			}
-			switch {
-			case strings.HasPrefix(dest, "pr:"):
-				ref := strings.TrimPrefix(dest, "pr:")
+			if id, ok := st.ParsePullLink(threadID, dest); ok {
 				st.OpenPaneTab(threadID, "", state.PaneTab{
 					Kind:       state.PanePR,
-					Title:      "PR " + ref,
-					ResourceID: ref,
+					Title:      "PR " + strings.TrimPrefix(dest, "pr:"),
+					ResourceID: id,
 					Closable:   true,
 				})
-			case state.IsWebLink(dest):
+				return
+			}
+			if state.IsWebLink(dest) {
 				c.OpenURL(dest)
 			}
 		},
@@ -1394,22 +1360,11 @@ func renderUserMessage(st *state.AppState, ts *chatViewState, threadID string, m
 	}
 	tkFn := func() novaTokens { return novaStyle(pFn()) }
 
-	versionInfo := func() (activeVer, totalVersions int) {
-		m := msgFn()
-		if m == nil {
-			return 0, 0
+	offers := func(a chat.Action) func() bool {
+		return func() bool {
+			m := msgFn()
+			return m != nil && slices.Contains(chat.Actions(threadID, *m), a)
 		}
-		totalVersions = max(m.VersionCount, len(m.Versions))
-		activeVer = m.ActiveVersion
-		if totalVersions > 1 {
-			if activeVer < 1 {
-				activeVer = 1
-			}
-			if activeVer > totalVersions {
-				activeVer = totalVersions
-			}
-		}
-		return activeVer, totalVersions
 	}
 
 	// Right-aligned card bubble, its actions below. The time stays; the
@@ -1421,41 +1376,32 @@ func renderUserMessage(st *state.AppState, ts *chatViewState, threadID string, m
 	msgCol.
 		Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.End), mygostyle.Gap(theme.Space4)).
 		Children(func() {
-			isEditingFn := func() bool { return ts != nil && ts.EditingMsgID.Get() == msgID }
+			editor := state.MessageEditor{Pane: ts, MessageID: msgID}
+			isEditingFn := func() bool { return st.MessageEdits(threadID).Open.Get() == editor }
 			ui.Show(isEditingFn, func() {
 				theme.CardSurface(
 					ui.Column().Key("umsg-edit-card-"+msgID).
 						Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(theme.Space12), mygostyle.Gap(theme.Space8)),
 					theme.Palette{},
 				).Style(mygostyle.Radius(theme.ModalRadius)).Children(func() {
-					var draftSig *ui.Signal[string]
-					if ts != nil {
-						draftSig = ts.EditDraft
-					} else {
-						draftSig = ui.NewSignal("")
-					}
-					ta := ui.TextArea(draftSig).Lines(2, 6)
+					edits := st.MessageEdits(threadID)
+					draft := edits.Draft(msgID)
+					ta := ui.TextArea(draft.Text).Lines(2, 6).Label("Edit message").OnChange(func() { draft.Edited = true })
 					theme.Prose.Apply(ta.Key("umsg-editor-" + msgID).Style(mygostyle.Width(mygostyle.Fill)))
 					ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Justify(mygostyle.End), mygostyle.Gap(theme.Space6)).Children(func() {
 						theme.Button("umsg-edit-cancel-"+msgID, theme.ButtonSpec{Variant: theme.ButtonGhost, Label: "Cancel"}).
 							OnClick(func() {
-								if ts != nil {
-									ts.EditingMsgID.Set("")
-									ts.EditDraft.Set("")
-								}
+								chat.CancelEdit(draft)
+								edits.Open.Set(state.MessageEditor{})
 							})
-						theme.Button("umsg-edit-save-"+msgID, theme.ButtonSpec{Variant: theme.ButtonPrimary, Label: "Save & Branch"}).
-							OnClick(func() {
-								draft := ""
-								if ts != nil {
-									draft = ts.EditDraft.Peek()
-								}
-								saveEditedMessage(st, threadID, msgIdx, strings.TrimSpace(draft))
-								if ts != nil {
-									ts.EditingMsgID.Set("")
-									ts.EditDraft.Set("")
-								}
-							})
+						type saveState struct{ can, saving bool }
+						ui.DynamicOn(func() saveState { return saveState{chat.CanSave(draft), draft.Saving.Get()} }, func(now saveState) {
+							theme.Button("umsg-edit-save-"+msgID, theme.ButtonSpec{Variant: theme.ButtonPrimary, Label: chat.SaveEdit, Loading: now.saving, Disabled: !now.can}).
+								OnClick(func() {
+									chat.SaveDraft(st, threadRunCall(st), threadID, msgID)
+									edits.Open.Set(state.MessageEditor{})
+								})
+						})
 					})
 				})
 			}, func() {
@@ -1619,10 +1565,7 @@ func renderUserMessage(st *state.AppState, ts *chatViewState, threadID string, m
 				ui.Row().Key("umsg-actions-"+msgID).
 					Style(mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space2)).
 					Children(func() {
-						ui.Show(func() bool {
-							m := msgFn()
-							return m != nil && strings.TrimSpace(m.Text) != ""
-						}, func() {
+						ui.Show(offers(chat.Copy), func() {
 							hoverReveal(ghostAction(
 								"umsg-copy-"+msgID,
 								"Copy your message",
@@ -1630,7 +1573,7 @@ func renderUserMessage(st *state.AppState, ts *chatViewState, threadID string, m
 									if ts != nil && ts.CopiedMsgID.Get() == msgID {
 										return "Copied"
 									}
-									return "Copy"
+									return string(chat.Copy)
 								},
 								"",
 								func() mygostyle.Color {
@@ -1653,41 +1596,46 @@ func renderUserMessage(st *state.AppState, ts *chatViewState, threadID string, m
 							), revealFn)
 						})
 
-						if !state.IsPendingLaunchID(threadID) {
-							hoverReveal(ghostAction("umsg-edit-"+msgID, "Edit", "Edit", "", nil, func() {
+						if ui.Untrack(offers(chat.Edit)) {
+							hoverReveal(ghostAction("umsg-edit-"+msgID, "Edit", string(chat.Edit), "", nil, func() {
 								m := ui.Untrack(msgFn)
-								if m == nil || ts == nil {
+								if m == nil {
 									return
 								}
-								ts.EditingMsgID.Set(msgID)
-								ts.EditDraft.Set(m.Text)
+								chat.BeginEdit(st, threadID, *m)
+								st.MessageEdits(threadID).Open.Set(state.MessageEditor{Pane: ts, MessageID: msgID})
 							}), revealFn)
-							hoverReveal(ghostAction("umsg-retry-"+msgID, "Retry", "Retry", "", nil, func() {
+							hoverReveal(ghostAction("umsg-retry-"+msgID, "Retry", string(chat.Retry), "", nil, func() {
 								retryMessage(st, threadID, msgID)
 							}), revealFn)
-							hoverReveal(ghostAction("umsg-fork-"+msgID, "Fork from "+msgID, "Fork here", "", nil, func() {
-								ForkThread(st, threadID, msgID, st.OpenOrFocusThread)
+							hoverReveal(ghostAction("umsg-fork-"+msgID, "Fork from "+msgID, string(chat.Fork), "", nil, func() {
+								forkThread(st, threadID, msgID)
 							}), revealFn).Tooltip("Fork thread from this message")
 						}
 
 						// Branch version switcher < 1/2 >
 						ui.Dynamic(func() {
-							activeVer, totalVersions := versionInfo()
+							m := msgFn()
+							if m == nil {
+								return
+							}
+							activeVer, totalVersions := chat.Version(*m)
 							if totalVersions <= 1 {
 								return
 							}
 							p := pFn()
-							versionStep := func(key, label, icon string, enabled bool, to int) {
-								b := theme.Button(key+msgID, theme.ButtonSpec{Variant: theme.ButtonGhost, Size: theme.SizeCompact, Icon: icon, Tooltip: label, Disabled: !enabled})
+							versionStep := func(key string, action chat.Action, icon string, to int) {
+								enabled := offers(action)()
+								b := theme.Button(key+msgID, theme.ButtonSpec{Variant: theme.ButtonGhost, Size: theme.SizeCompact, Icon: icon, Tooltip: string(action), Disabled: !enabled})
 								if enabled {
 									b.OnClick(func() {
-										switchMessageVersion(st, threadID, msgIdx, to)
+										chat.SwitchVersion(st, threadRunCall(st), threadID, msgID, to)
 									})
 								}
 							}
-							versionStep("ver-prev-", "Previous version", "chevron.left", activeVer > 1, activeVer-1)
+							versionStep("ver-prev-", chat.PreviousVersion, "chevron.left", activeVer-1)
 							theme.Tabular(theme.Label(theme.Small, fmt.Sprintf("%d/%d", activeVer, totalVersions), p.TextMuted)).Style(mygostyle.SingleLine(true))
-							versionStep("ver-next-", "Next version", "chevron.right", activeVer < totalVersions, activeVer+1)
+							versionStep("ver-next-", chat.NextVersion, "chevron.right", activeVer+1)
 						})
 
 						ui.Row().Style(mygostyle.Padding(0, 0, 0, theme.Space6)).Children(func() {
@@ -1703,145 +1651,8 @@ func renderUserMessage(st *state.AppState, ts *chatViewState, threadID string, m
 		})
 }
 
-func switchMessageVersion(st *state.AppState, threadID string, msgIdx, newVersion int) {
-	msgs := st.ActiveMessages[threadID]
-	if msgIdx < 0 || msgIdx >= len(msgs) {
-		return
-	}
-	msg := &msgs[msgIdx]
-	total := max(msg.VersionCount, len(msg.Versions))
-	if newVersion < 1 || newVersion > total {
-		return
-	}
-	prevMsg := *msg
-	msg.ActiveVersion = newVersion
-	for _, v := range msg.Versions {
-		if v.Index == newVersion || v.Index == newVersion-1 {
-			if v.Index == newVersion {
-				msg.Text = v.Text
-				break
-			}
-		}
-	}
-	// Fallback index lookup when Versions are 0-based or ordered cleanly.
-	if len(msg.Versions) >= newVersion {
-		matched := false
-		for _, v := range msg.Versions {
-			if v.Index == newVersion {
-				msg.Text = v.Text
-				matched = true
-				break
-			}
-		}
-		if !matched {
-			msg.Text = msg.Versions[newVersion-1].Text
-		}
-	}
-	msg.UpdatedAt = time.Now()
-	st.ActiveMessages[threadID] = msgs
-	st.Touch(state.DomainMessages)
-
-	msgID := msg.ID
-	runBackend(st, func(ctx context.Context) error {
-		return st.Backend.Call(ctx, protocol.MethodMessageSwitchVer, protocol.MessageSwitchVersionParams{
-			ThreadID:  threadID,
-			MessageID: msgID,
-			Version:   newVersion,
-		}, nil)
-	}, func(err error) {
-		if err == nil || errors.Is(err, state.ErrBackendUnavailable) {
-			return
-		}
-		cur := st.ActiveMessages[threadID]
-		if msgIdx < len(cur) && cur[msgIdx].ID == msgID {
-			cur[msgIdx] = prevMsg
-			st.ActiveMessages[threadID] = cur
-			st.Touch(state.DomainMessages)
-		}
-		st.PushToast(state.ToastError, "Failed to switch version", err.Error())
-	})
-}
-
-func saveEditedMessage(st *state.AppState, threadID string, msgIdx int, newText string) {
-	if newText == "" {
-		return
-	}
-	msgs := st.ActiveMessages[threadID]
-	if msgIdx < 0 || msgIdx >= len(msgs) {
-		return
-	}
-	msg := &msgs[msgIdx]
-	prevMsg := *msg
-	prevMsg.Versions = slices.Clone(msg.Versions)
-	now := time.Now()
-	if len(msg.Versions) == 0 {
-		msg.Versions = []protocol.MessageVersion{
-			{VersionID: "v1", Index: 1, Text: msg.Text, CreatedAt: msg.CreatedAt},
-		}
-	}
-	nextVer := len(msg.Versions) + 1
-	msg.Versions = append(msg.Versions, protocol.MessageVersion{
-		VersionID: fmt.Sprintf("v%d", nextVer),
-		Index:     nextVer,
-		Text:      newText,
-		CreatedAt: now,
-	})
-	msg.VersionCount = len(msg.Versions)
-	msg.ActiveVersion = nextVer
-	msg.Text = newText
-	msg.UpdatedAt = now
-	st.ActiveMessages[threadID] = msgs
-	st.Touch(state.DomainMessages)
-
-	msgID := msg.ID
-	runBackendWithTimeout(st, st.MessageTimeout(threadID, 20*time.Second), func(ctx context.Context) error {
-		return st.Backend.Call(ctx, protocol.MethodMessageEdit, protocol.MessageEditParams{
-			ThreadID:  threadID,
-			MessageID: msgID,
-			Text:      newText,
-		}, nil)
-	}, func(err error) {
-		if err == nil || errors.Is(err, state.ErrBackendUnavailable) {
-			return
-		}
-		cur := st.ActiveMessages[threadID]
-		if msgIdx < len(cur) && cur[msgIdx].ID == msgID {
-			cur[msgIdx] = prevMsg
-			st.ActiveMessages[threadID] = cur
-			st.Touch(state.DomainMessages)
-		}
-		st.PushToast(state.ToastError, "Failed to edit message", err.Error())
-	})
-}
-
 func retryMessage(st *state.AppState, threadID, msgID string) {
-	prevStatus := protocol.ThreadStatusIdle
-	if th, ok := st.FindThread(threadID); ok && th != nil {
-		prevStatus = th.Status
-	}
-	delete(st.ThreadErrors, threadID)
-	st.Touch(state.DomainData)
-	st.SetThreadStatus(threadID, protocol.ThreadStatusWorking)
-	st.PushToast(state.ToastInfo, "Retrying turn", "Regenerating assistant response.")
-	runBackendWithTimeout(st, st.MessageTimeout(threadID, 20*time.Second), func(ctx context.Context) error {
-		return st.Backend.Call(ctx, protocol.MethodMessageRetry, protocol.MessageRetryParams{
-			ThreadID:  threadID,
-			MessageID: msgID,
-		}, nil)
-	}, func(err error) {
-		if err == nil || errors.Is(err, state.ErrBackendUnavailable) {
-			return
-		}
-		if cur, ok := st.FindThread(threadID); ok && cur.Status == protocol.ThreadStatusWorking && cur.ActiveRunID == "" {
-			st.SetThreadStatus(threadID, prevStatus)
-		}
-		if st.ThreadErrors == nil {
-			st.ThreadErrors = make(map[string]string)
-		}
-		st.ThreadErrors[threadID] = err.Error()
-		st.Touch(state.DomainData)
-		st.PushToast(state.ToastError, "Retry failed", err.Error())
-	})
+	chat.RetryMessage(st, threadRunCall(st), threadID, msgID)
 }
 
 func retryFailedThread(st *state.AppState, cs *composerState, th *protocol.Thread, threadID string) {
@@ -2124,7 +1935,7 @@ func renderAgentMessage(
 
 				ui.Show(func() bool {
 					m := msgFn()
-					return m != nil && strings.TrimSpace(m.Text) != ""
+					return m != nil && slices.Contains(chat.Actions(threadID, *m), chat.Copy)
 				}, func() {
 					copyFn := func() {
 						m := ui.Untrack(msgFn)
@@ -2140,9 +1951,9 @@ func renderAgentMessage(
 					ui.Show(func() bool { return ts != nil && ts.CopiedMsgID.Get() == msgID }, func() {
 						hoverReveal(ghostAction("amsg-copy-"+msgID, "Copy message", "Copied", "checkmark", func() mygostyle.Color { return pFn().SuccessInk }, copyFn), revealFn)
 					}, func() {
-						hoverReveal(ghostAction("amsg-copy-"+msgID, "Copy message", "Copy", "doc.on.doc", nil, copyFn), revealFn)
+						hoverReveal(ghostAction("amsg-copy-"+msgID, "Copy message", string(chat.Copy), "doc.on.doc", nil, copyFn), revealFn)
 					})
-					hoverReveal(ghostAction("amsg-quote-"+msgID, "Add message to chat", "Add to chat", "text.quote", nil, func() {
+					hoverReveal(ghostAction("amsg-quote-"+msgID, "Add message to chat", string(chat.AddToChat), "text.quote", nil, func() {
 						m := ui.Untrack(msgFn)
 						if m == nil {
 							return
@@ -2363,41 +2174,17 @@ func renderToolRow(st *state.AppState, ts *chatViewState, threadID string, item 
 	}
 	p := ui.Untrack(pFn)
 
-	title := item.Title
-	if state.IsVisualPreviewTool(item.ToolName) {
-		if item.Phase == protocol.TurnPhaseForming || item.Phase == protocol.TurnPhaseRunning {
-			title = "Previewing visual"
-		} else {
-			title = "Previewed visual"
-		}
-	}
-	if title == "" {
-		title = item.ToolName
-	}
-	if title == "" {
-		title = string(item.Kind)
-	}
+	title := timeline.ToolTitle(item)
 
 	liveOutFn := func() string {
-		if st != nil {
-			st.Track(state.DomainData)
-			st.TrackThreadMessages(threadID)
-			// An app that wasn't connected all the time a command ran has only
-			// a part of its output. The hub's preview shows more if it starts or
-			// ends with that part; it may also be cut and lack the last lines.
-			s := st.CommandOutputs[item.ID]
-			part, preview := strings.TrimSpace(s), item.OutputPreview
-			loaded := ts != nil && ts.loadedFullOut(item.ID).Get()
-			showsMore := !loaded && part != "" && len(preview) > len(s) &&
-				(strings.HasPrefix(preview, part) || strings.HasSuffix(preview, part))
-			if s != "" && !showsMore {
-				return s
-			}
-		}
-		return item.OutputPreview
+		st.Track(state.DomainData)
+		st.TrackThreadMessages(threadID)
+		return chat.ToolOutput(st, threadID, item)
 	}
 	hasOutputFn := func() bool {
-		return liveOutFn() != "" || item.Error != "" || item.JournalLength > 0
+		st.Track(state.DomainData)
+		st.TrackThreadMessages(threadID)
+		return chat.HasToolOutput(st, threadID, item)
 	}
 	var showOutSig *ui.Signal[bool]
 	if ts != nil {
@@ -2492,10 +2279,8 @@ func renderToolRow(st *state.AppState, ts *chatViewState, threadID string, item 
 						}
 					})
 					ui.Row().Style(mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space6), mygostyle.NoShrink(true)).Children(func() {
-						if item.ExitCode != nil && *item.ExitCode != 0 {
-							theme.TonalChip(theme.ToneDanger, "exit "+strconv.Itoa(*item.ExitCode))
-						} else if item.ExitCode == nil && item.Phase == protocol.TurnPhaseFailed {
-							theme.TonalChip(theme.ToneDanger, string(item.Phase))
+						if failure := timeline.ToolFailure(item); failure != "" {
+							theme.TonalChip(theme.ToneDanger, failure)
 						}
 						if item.DurationMs > 0 {
 							theme.Tabular(theme.Label(theme.Small, timeline.FormatDuration(item.DurationMs), p.TextMuted)).
@@ -2558,7 +2343,7 @@ func renderToolRow(st *state.AppState, ts *chatViewState, threadID string, item 
 									displayOut = item.Error
 								}
 								if displayOut == "" {
-									displayOut = "(no preview captured yet)"
+									displayOut = chat.NoOutputYet
 								}
 								outCol := p.TextSecondary
 								if liveOut == "" && item.Error != "" {
@@ -2570,10 +2355,9 @@ func renderToolRow(st *state.AppState, ts *chatViewState, threadID string, item 
 									theme.Label(theme.Mono, "Error: "+item.Error, p.DangerInk)
 								}
 
-								loaded := ts != nil && ts.loadedFullOut(item.ID).Get()
 								loading := ts != nil && ts.loadingFullOut(item.ID).Get()
-								if !loaded {
-									loadLbl := "Load full output"
+								if chat.OffersFullOutput(st, threadID, item) {
+									loadLbl := chat.LoadFullOutput
 									if loading {
 										loadLbl = "Loading..."
 									}
@@ -2587,7 +2371,9 @@ func renderToolRow(st *state.AppState, ts *chatViewState, threadID string, item 
 										})
 										if !loading {
 											b.OnClick(func() {
-												loadFullToolOutput(st, ts, threadID, item.ID)
+												if ts != nil {
+													chat.LoadToolOutput(st, threadRunCall(st), state.ItemKey{ThreadID: threadID, ItemID: item.ID}, ts.loadingFullOut(item.ID))
+												}
 											})
 										}
 									})
@@ -2597,78 +2383,6 @@ func renderToolRow(st *state.AppState, ts *chatViewState, threadID string, item 
 				})
 			})
 		})
-}
-
-func loadFullToolOutput(st *state.AppState, ts *chatViewState, threadID, itemID string) {
-	if ts != nil {
-		ts.loadingFullOut(itemID).Set(true)
-	}
-	var out string
-	runBackendWithTimeout(st, 2*time.Minute, func(ctx context.Context) error {
-		var err error
-		out, err = readFullToolOutput(ctx, st.Backend, threadID, itemID)
-		return err
-	}, func(err error) {
-		if ts != nil {
-			ts.loadingFullOut(itemID).Set(false)
-		}
-		if err != nil {
-			st.PushToast(state.ToastError, "The output couldn't be loaded", err.Error())
-			return
-		}
-		if out != "" {
-			if st.CommandOutputs == nil {
-				st.CommandOutputs = make(map[string]string)
-			}
-			st.CommandOutputs[itemID] = out
-			st.Touch(state.DomainData)
-		}
-		if ts != nil {
-			ts.loadedFullOut(itemID).Set(true)
-		}
-	})
-}
-
-// A very long output shows its start and its end, where the result is.
-const (
-	fullOutputStart = 32 << 10
-	fullOutputEnd   = 96 << 10
-)
-
-// readFullToolOutput reads all that a command has printed, which the hub gives
-// a part at a time.
-func readFullToolOutput(ctx context.Context, backend state.Backend, threadID, itemID string) (string, error) {
-	var start, end strings.Builder
-	left := 0 // bytes between the two
-	for offset := int64(0); ; {
-		var res protocol.ThreadReadToolOutputResult
-		if err := backend.Call(ctx, protocol.MethodThreadReadToolOutput, protocol.ThreadReadToolOutputParams{
-			ThreadID: threadID, ItemID: itemID, Offset: offset,
-		}, &res); err != nil {
-			return "", err
-		}
-		part := res.Content
-		if room := fullOutputStart - start.Len(); left == 0 && end.Len() == 0 && room > 0 {
-			n := min(room, len(part))
-			start.WriteString(part[:n])
-			part = part[n:]
-		}
-		end.WriteString(part)
-		if over := end.Len() - fullOutputEnd; over > fullOutputEnd || res.EOF && over > 0 {
-			tail := end.String()[over:]
-			end.Reset()
-			end.WriteString(tail)
-			left += over
-		}
-		if res.EOF || res.NextOffset <= offset {
-			break
-		}
-		offset = res.NextOffset
-	}
-	if left == 0 {
-		return start.String() + end.String(), nil
-	}
-	return strings.ToValidUTF8(fmt.Sprintf("%s\n\n… %d KB left out …\n\n%s", start.String(), (left+1023)/1024, end.String()), ""), nil
 }
 
 func toolKindMeta(kind protocol.TurnItemKind, phase protocol.TurnItemPhase, p theme.Palette) (string, mygostyle.Color) {

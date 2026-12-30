@@ -569,11 +569,16 @@ func TestKeepBothOfAFileMadeAgain(t *testing.T) {
 // conflict has the user asked about a save of 1.md, whose text is mine.
 func conflict(t *testing.T) (*fakeHub, *state.AppState, *State, *OpenFile, *string) {
 	t.Helper()
+	return conflictOf(t, "mine")
+}
+
+func conflictOf(t *testing.T, mine string) (*fakeHub, *state.AppState, *State, *OpenFile, *string) {
+	t.Helper()
 	hub := &fakeHub{version: 1, text: "theirs"}
 	st, ds, show := follow(t, hub)
 	show()
 	of := &OpenFile{Buffer: editor.NewBuffer("old"), Base: "old"}
-	of.Buffer.Set("mine")
+	of.Buffer.Set(mine)
 	ds.Open[ReadKey("vol", "1.md")] = of
 	hub.fail = protocol.NewRPCError(protocol.ErrCodeConflict, "changed", false)
 	to := new(string)
@@ -616,5 +621,152 @@ func TestKeepBothLeavesWhatIsTypedAfterDiscard(t *testing.T) {
 	}
 	if len(hub.writes) == 0 || hub.writes[len(hub.writes)-1].Path != "1-2.md" {
 		t.Errorf("wrote %+v", hub.writes)
+	}
+}
+
+// The copy can be opened before the hub answers that it made it. No text that was
+// typed there or in the first file is lost.
+func TestKeepBothWithTheCopyOpenAlready(t *testing.T) {
+	for _, tc := range []struct{ first, copy, wantFirst, wantCopy string }{
+		{"mine", "typed in the copy", "", "typed in the copy"},
+		{"mine, and more", "typed in the copy", "mine, and more", "typed in the copy"},
+		{"mine, and more", "mine", "mine, and more", ""},
+		{"mine", "mine", "", ""},
+		{"mine, and more", "", "", "mine, and more"}, // it isn't open
+	} {
+		hub, st, ds, of, to := conflict(t)
+		first, second := ReadKey("vol", "1.md"), ReadKey("vol", "1-2.md")
+		c := &OpenFile{Buffer: editor.NewBuffer("mine"), Base: "mine"}
+		hub.during = func(method string) {
+			if method == protocol.MethodDriveWrite {
+				hub.during = nil
+				of.Buffer.Set(tc.first)
+				if tc.copy != "" {
+					ds.Open[second] = c
+					c.Buffer.Set(tc.copy)
+				}
+			}
+		}
+		st.Modal.OnAlt()
+		text := func(name string) string {
+			if of := ds.Modified("vol", name); of != nil {
+				return of.Buffer.String()
+			}
+			return ""
+		}
+		if text("1.md") != tc.wantFirst || text("1-2.md") != tc.wantCopy || (ds.Open[second] == c) != (tc.copy != "") {
+			t.Errorf("%+v: unsaved are %q and %q; the copy that was open still is: %v", tc, text("1.md"), text("1-2.md"), ds.Open[second] == c)
+		}
+		if moves := tc.wantFirst == ""; moves != (*to == "1-2.md") || moves != (ds.Open[first] == nil) {
+			t.Errorf("%+v: went to %q", tc, *to)
+		}
+	}
+}
+
+// A file that is gone by the time of Keep Both is made anew, and is edited on.
+func TestKeepBothOfAFileThatIsGone(t *testing.T) {
+	hub, st, ds, of, to := conflict(t)
+	ds.Entries["vol"] = nil
+	hub.during = func(method string) {
+		if method == protocol.MethodDriveWrite {
+			hub.during = nil
+			of.Buffer.Set("mine, and more")
+		}
+	}
+	st.Modal.OnAlt()
+	if hub.writes[len(hub.writes)-1].Path != "1.md" || *to != "1.md" || ds.Modified("vol", "1.md") == nil || of.Buffer.String() != "mine, and more" {
+		t.Errorf("wrote %+v, went to %q", hub.writes, *to)
+	}
+	if of.Buffer.Set("mine"); ds.Modified("vol", "1.md") != nil {
+		t.Error("the saved text is unsaved")
+	}
+}
+
+// Other line ends are another text.
+func TestKeepBothKeepsNewLineEnds(t *testing.T) {
+	hub, st, ds, of, to := conflictOf(t, "one\ntwo\n")
+	hub.during = func(method string) {
+		if method == protocol.MethodDriveWrite {
+			hub.during = nil
+			ds.Open[ReadKey("vol", "1-2.md")] = &OpenFile{Buffer: editor.NewBuffer("one\ntwo\n"), Base: "one\ntwo\n"}
+			of.Buffer = editor.NewBuffer("one\r\ntwo\r\n")
+		}
+	}
+	st.Modal.OnAlt()
+	if ds.Open[ReadKey("vol", "1.md")] != of || *to != "" {
+		t.Errorf("the text with new line ends is gone, and it went to %q", *to)
+	}
+}
+
+// What is open under the name of a file that was written keeps the version that it
+// began from, unless it is what was written.
+func TestWriteLeavesTheBaseOfOthers(t *testing.T) {
+	for _, began := range []string{"a newer copy", "a file that was gone"} {
+		hub, st, ds, _, _ := conflict(t)
+		c := &OpenFile{Buffer: editor.NewBuffer(began), Base: began}
+		open := func() { ds.Open[ReadKey("vol", "1-2.md")] = c }
+		if began != "a newer copy" {
+			open() // without edits, so its name is free
+		}
+		hub.during = func(method string) {
+			if method == protocol.MethodDriveWrite {
+				hub.during = nil
+				hub.made = []string{"1-2.md"}
+				open()
+				c.Buffer.Set("edited")
+			}
+		}
+		st.Modal.OnAlt()
+		if n := len(hub.writes); hub.writes[n-1].Path != "1-2.md" {
+			t.Fatalf("wrote %+v", hub.writes)
+		}
+		ds.Save(st, "vol", "1-2.md", func(string) {})
+		if w := hub.writes[len(hub.writes)-1]; w.Content != "edited" || w.BaseSHA256 == nil || *w.BaseSHA256 != began {
+			t.Errorf("%s: saved %+v, and its base is %q", began, w, c.Base)
+		}
+		if ds.Modified("vol", "1-2.md") != nil || c.Base != "edited" {
+			t.Errorf("%s: after the save it is of %q", began, c.Base)
+		}
+	}
+}
+
+// Until the hub has answered to Keep Both, the first file isn't saved again: the two
+// answers would be of one text. It can be typed in.
+func TestKeepBothIsTheOnlyWrite(t *testing.T) {
+	hub, st, ds, of, to := conflict(t)
+	writes := len(hub.writes)
+	hub.during = func(method string) {
+		if method == protocol.MethodDriveWrite {
+			hub.during = nil
+			of.Buffer.Set("typed since")
+			if !ds.Changing("vol", "1.md")() || !ds.Changing("vol", "1-2.md")() {
+				t.Error("one of the files can be saved")
+			}
+			ds.Save(st, "vol", "1.md", nil)
+		}
+	}
+	st.Modal.OnAlt()
+	if n := len(hub.writes) - writes; n != 1 || hub.text != "mine" {
+		t.Errorf("%d writes, the last of %q", n, hub.text)
+	}
+	if c := ds.Modified("vol", "1-2.md"); *to != "1-2.md" || c == nil || c.Buffer.String() != "typed since" {
+		t.Errorf("went to %q; unsaved is %+v", *to, c)
+	}
+	if ds.Changing("vol", "1.md")() || ds.Changing("vol", "1-2.md")() {
+		t.Error("a file is busy after the answer")
+	}
+
+	// Nor does Keep Both begin while the first file is saved.
+	hub, st, ds, _, _ = conflict(t)
+	writes = len(hub.writes)
+	hub.during = func(method string) {
+		if method == protocol.MethodDriveWrite {
+			hub.during = nil
+			st.Modal.OnAlt()
+		}
+	}
+	st.Modal.OnConfirm()
+	if n := len(hub.writes) - writes; n != 1 || hub.writes[writes].Path != "1.md" || ds.Modified("vol", "1.md") != nil {
+		t.Errorf("wrote %+v", hub.writes[writes:])
 	}
 }

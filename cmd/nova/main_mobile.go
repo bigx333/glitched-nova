@@ -43,7 +43,6 @@ func main() {
 		appMu       sync.Mutex
 		appState    *state.AppState
 		appShell    *mobile.Shell
-		appCtx      context.Context
 		pendingURLs []string
 	)
 
@@ -51,7 +50,6 @@ func main() {
 		appMu.Lock()
 		st := appState
 		sh := appShell
-		ctx := appCtx
 		if st == nil || sh == nil {
 			pendingURLs = append(pendingURLs, rawURL)
 			appMu.Unlock()
@@ -60,7 +58,7 @@ func main() {
 		appMu.Unlock()
 
 		st.Dispatch(func() {
-			applyMobileDeepLinkWithContext(ctx, rawURL, st, sh)
+			applyMobileDeepLink(rawURL, st, sh)
 		})
 	}
 
@@ -196,7 +194,6 @@ func main() {
 		appMu.Lock()
 		appState = st
 		appShell = sh
-		appCtx = bgCtx
 		queued := pendingURLs
 		pendingURLs = nil
 		appMu.Unlock()
@@ -218,16 +215,12 @@ func main() {
 			if envHubURL == "" || envPairCode == "" {
 				return
 			}
+			// Another app can set this too in a debug build, so it is no more than
+			// a link.
 			st.Dispatch(func() {
-				if (st.IsRemoteHub() && st.Connection == state.ConnConnected) || sh.HubConnectBusy {
-					return
+				if !st.IsRemoteHub() || st.Connection != state.ConnConnected {
+					sh.OfferHub(st, envHubName, envHubURL, envPairCode)
 				}
-				triggerMobileAutoPair(bgCtx, st, sh, state.HubConnectParams{
-					Name:        envHubName,
-					Address:     envHubURL,
-					PairingCode: envPairCode,
-					Activate:    true,
-				})
 			})
 		}()
 	})
