@@ -42,6 +42,7 @@ func TestHeaderBrowserToggle(t *testing.T) {
 		theme.ApplyTheme(ui.Untrack(ui.Current().Theme).Dark, s.Color{})
 		thread.ChatView(st, tid)
 	}, 920, 760)
+	t.Cleanup(tt.Close)
 
 	for _, label := range []string{"Open browser", "Show browser", "Hide browser", "Browser is in a pane"} {
 		if _, ok := tt.Find(label); ok {

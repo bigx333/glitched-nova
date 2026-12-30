@@ -56,6 +56,7 @@ func TestBoatChatWakeStatusAndDraft(t *testing.T) {
 			thread.ThreadWorkspaceView(st, "chat", mgr.RendererForThread(st, "chat", nil))
 		})
 	}, 1280, 800)
+	t.Cleanup(tt.Close)
 	tt.Frame()
 	if !tt.HasText("Sleeping") || !tt.HasText("Wake") {
 		t.Fatalf("missing sleeping status: %q", tt.Texts())
@@ -234,6 +235,7 @@ func TestBoatSleepingChatShowsLocalAndHubCachedHistory(t *testing.T) {
 		theme.ApplyTheme(ui.Current().Theme().Dark, style.Color{})
 		thread.ChatView(stA, "chat-l1")
 	}, 1200, 800)
+	t.Cleanup(ttA.Close)
 	ttA.Frame()
 	ttA.Frame()
 
@@ -278,6 +280,7 @@ func TestBoatSleepingChatShowsLocalAndHubCachedHistory(t *testing.T) {
 		theme.ApplyTheme(ui.Current().Theme().Dark, style.Color{})
 		thread.ChatView(stB, "chat-l2")
 	}, 1200, 800)
+	t.Cleanup(ttB.Close)
 	ttB.Frame()
 	ttB.Frame()
 
@@ -311,6 +314,7 @@ func TestChatOnDeletedMachineIsMarkedAndReadable(t *testing.T) {
 		theme.ApplyTheme(ui.Current().Theme().Dark, style.Color{})
 		thread.ThreadWorkspaceView(st, "chat", mgr.RendererForThread(st, "chat", nil))
 	}, 1280, 800)
+	t.Cleanup(tt.Close)
 	tt.Frame()
 	if !tt.HasText("Machine deleted") || !tt.HasText("Remember this") {
 		t.Errorf("texts = %q", tt.Texts())

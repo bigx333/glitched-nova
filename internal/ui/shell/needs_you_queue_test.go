@@ -202,6 +202,7 @@ func TestNeedsYouPillVisibilityPopoverAndClickJump(t *testing.T) {
 		shell.RootView(st, shell.RouteRenderer{})
 	}
 	tt := ui.NewTester(view, 1440, 900)
+	t.Cleanup(tt.Close)
 
 	// 1. Hidden when 0 threads need attention.
 	if tt.HasText("Needs you") {
@@ -311,6 +312,7 @@ func TestCmdShiftUShortcutCyclingOverlayGuardAndEmptyToast(t *testing.T) {
 		shell.RootView(st, shell.RouteRenderer{})
 	}
 	tt := ui.NewTester(view, 1440, 900)
+	t.Cleanup(tt.Close)
 
 	// 1. With 0 waiting threads, Cmd+Shift+U pushes quiet info toast.
 	tt.Key(ui.Cmd|ui.Shift, ui.KeyU)
@@ -383,6 +385,7 @@ func TestCommandPaletteNeedsYouSectionAndJumpAction(t *testing.T) {
 		shell.RootView(st, shell.RouteRenderer{})
 	}
 	tt := ui.NewTester(view, 1440, 900)
+	t.Cleanup(tt.Close)
 
 	// 1. Open Command Palette with empty query -> dedicated "Needs you" category + ask subtitles + action count subtitle.
 	tt.Key(ui.Cmd, ui.KeyK)

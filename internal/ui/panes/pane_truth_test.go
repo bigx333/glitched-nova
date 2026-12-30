@@ -51,6 +51,7 @@ func newPane(t *testing.T, tab state.PaneTab, thread protocol.Thread, answer fun
 		theme.ApplySystemTheme(theme.Overrides{})
 		mgr.RenderPane(st, thread.ID, tab, "leaf", true)
 	}, 900, 700)
+	t.Cleanup(tt.Close)
 	tt.Frame()
 	return st, mgr, tt
 }

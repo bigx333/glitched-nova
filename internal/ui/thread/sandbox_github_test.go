@@ -48,6 +48,7 @@ func TestSandboxGitHubBanner(t *testing.T) {
 		theme.ApplyTheme(ui.Current().Theme().Dark, style.Color{})
 		thread.ThreadWorkspaceView(st, "chat", mgr.RendererForThread(st, "chat", nil))
 	}, 1280, 800)
+	t.Cleanup(tt.Close)
 	frames := func() {
 		for range 3 {
 			tt.Frame()

@@ -79,6 +79,11 @@ func (s *AppState) SearchSkills(query string) {
 			return // Other words are looked for by now.
 		}
 		s.SkillSearchLoading = false
+		if s.skillSearchAgain {
+			s.skillSearchAgain = false
+			s.SearchSkills(q)
+			return
+		}
 		if err != nil {
 			s.Touch(DomainData)
 			s.PushToast(ToastError, "skills.sh search failed", err.Error())
@@ -465,6 +470,61 @@ func (s *AppState) ToggleSkill(id string) {
 			s.Touch(DomainData)
 		}
 		s.PushToast(ToastError, "Skill not changed", err.Error())
+	})
+}
+
+// ConfirmRemoveSkill asks whether to remove a skill that the hub calls
+// removable, and removes it if it is still the one that the question names.
+// Then it runs gone, if the hub didn't refuse.
+func (s *AppState) ConfirmRemoveSkill(id string, gone func()) {
+	sk, ok := s.SkillByID(id)
+	if !ok || !sk.Removable || s.SkillBusy(id) {
+		return
+	}
+	body := "Its entry in Nova is deleted, with its text. If it also has a file on the hub, that stays where it is."
+	if sk.Folder != "" {
+		body = "Its folder on the hub moves out of the skills, with everything in it:\n" + sk.Folder + "\n\nNothing in it is deleted. Afterwards Nova says where it went."
+	}
+	_, here := s.hubNow()
+	s.Confirm(fmt.Sprintf("Remove skill %q?", sk.Name), body, "Remove", func() {
+		now, _ := s.SkillByID(id)
+		same := now.Name == sk.Name && now.Scope == sk.Scope && now.ProjectID == sk.ProjectID && now.Folder == sk.Folder && now.Removable
+		if !here() || !same || !s.changeSkill(id) {
+			s.PushToast(ToastWarning, "Skill not removed", "It changed in the meantime. Look at it again first.")
+			return
+		}
+		s.removeSkill(sk, gone)
+	})
+}
+
+// removeSkill asks the hub to remove a skill, whose change is marked. The hub's
+// hint loads the list again, so that isn't done here.
+func (s *AppState) removeSkill(sk protocol.Skill, gone func()) {
+	s.Touch(DomainData)
+	var res protocol.SkillDeleteResult
+	s.askHub(func(ctx context.Context, hub Backend) error {
+		return hub.Call(ctx, protocol.MethodSkillDelete, protocol.IDParams{ID: sk.ID}, &res)
+	}, func(err error) {
+		delete(s.SkillUpdateBusy, sk.ID)
+		s.Touch(DomainData)
+		if err != nil {
+			s.PushToast(ToastError, "Skill not removed", err.Error())
+			return
+		}
+		// The results of a search say what is installed.
+		if s.SkillSearchLoading {
+			s.skillSearchAgain = true
+		} else if len(s.SkillRegistryResults) > 0 {
+			s.SearchSkills(s.SkillRegistryQuery)
+		}
+		text := sk.Name
+		if res.MovedTo != "" {
+			text = "Its folder is on the hub in " + res.MovedTo
+		}
+		s.PushToast(ToastSuccess, "Skill removed", text)
+		if gone != nil {
+			gone()
+		}
 	})
 }
 

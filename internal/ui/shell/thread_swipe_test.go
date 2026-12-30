@@ -423,6 +423,7 @@ func TestRootViewMacThreadSwipeGestures(t *testing.T) {
 	tt := ui.NewTester(func() {
 		shell.RootView(st, shell.RouteRenderer{})
 	}, 1440, 900)
+	t.Cleanup(tt.Close)
 
 	for _, route := range []state.Route{
 		{Kind: state.RouteNew},

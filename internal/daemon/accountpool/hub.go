@@ -504,6 +504,13 @@ func (h *Hub) forwardToParent(w http.ResponseWriter, r *http.Request, body []byt
 			writeAdapterError(w, adapter, failure{status: 499, message: "Account Pooler request was canceled."})
 			return
 		}
+		if errors.Is(err, errRelayFull) {
+			writeAdapterError(w, adapter, failure{
+				status: http.StatusServiceUnavailable, header: retryAfterHeader("30"),
+				message: "Too many requests wait for the Nova app that owns the pool. Open Nova there, then retry.",
+			})
+			return
+		}
 		message := "Account Pooler could not reach the parent pool."
 		if errors.Is(err, errRelayDetached) {
 			message = "Account Pooler lost its connection to the Nova app that owns the pool. Open Nova there, then retry."

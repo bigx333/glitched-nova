@@ -67,7 +67,9 @@ func limitsFixture(t *testing.T, providerID string, limits []protocol.ProviderRa
 		theme.ApplyTheme(c.Theme().Dark, s.Color{})
 		thread.ChatView(st, tid)
 	}
-	return st, ui.NewTester(view, 1100, 800), b, tid
+	tt := ui.NewTester(view, 1100, 800)
+	t.Cleanup(tt.Close)
+	return st, tt, b, tid
 }
 
 func claudeLimits(session, weekly float64, mutate func(*protocol.ProviderRateLimits)) []protocol.ProviderRateLimits {
@@ -258,6 +260,7 @@ func countingLimitsView(t *testing.T, providerID string, limits []protocol.Provi
 		thread.ChatView(st, tid)
 	}
 	tt := ui.NewTester(view, 1100, 800)
+	t.Cleanup(tt.Close)
 	tt.Frame()
 	return tt
 }

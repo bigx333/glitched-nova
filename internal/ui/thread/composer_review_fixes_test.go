@@ -89,6 +89,7 @@ func TestComposerTabWithProseSelectedMovesFocus(t *testing.T) {
 		renderComposer(st, cs, composerOptions{KeyPrefix: "t", IsHome: true})
 		ui.Button("Other Button")
 	}, 900, 700)
+	t.Cleanup(tt.Close)
 	typeDraft(t, tt, "prompt")
 	tt.Key(ui.Cmd, ui.KeyA)
 	tt.Key(0, ui.KeyTab)
@@ -108,6 +109,7 @@ func TestComposerModifiedEscapeReachesWindow(t *testing.T) {
 		ui.Shortcut(ui.Shift, ui.KeyEscape, func() { hits++ })
 		renderComposer(st, cs, composerOptions{KeyPrefix: "t", IsHome: true})
 	}, 900, 500)
+	t.Cleanup(tt.Close)
 	typeDraft(t, tt, "prompt")
 	tt.Key(ui.Shift, ui.KeyEscape)
 	if hits != 1 {
@@ -176,6 +178,7 @@ func TestComposerShiftEscapeWithAttachBarReachesWindow(t *testing.T) {
 		ui.Shortcut(ui.Shift, ui.KeyEscape, func() { hits++ })
 		renderComposer(st, cs, composerOptions{KeyPrefix: "t", IsHome: true})
 	}, 900, 500)
+	t.Cleanup(tt.Close)
 	typeDraft(t, tt, "prompt")
 	cs.ShowAttachBar.Set(true)
 	tt.Frame()
