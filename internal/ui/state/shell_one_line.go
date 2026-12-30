@@ -53,7 +53,7 @@ func joinSimpleCommands(s string) (string, bool) {
 	}
 	if goesOn || slices.ContainsFunc(cmds, func(cmd string) bool {
 		first, _, _ := strings.Cut(cmd, " ")
-		return slices.Contains(notSimple, first) || strings.HasPrefix(cmd, "|") || strings.HasSuffix(cmd, "|")
+		return cmd == "" || slices.Contains(notSimple, first) || strings.HasPrefix(cmd, "|") || strings.HasSuffix(cmd, "|")
 	}) {
 		return "", false
 	}

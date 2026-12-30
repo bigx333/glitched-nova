@@ -25,6 +25,7 @@ func TestSimpleCommandsAreJoined(t *testing.T) {
 
 // These aren't joined, so the shell has to read them from the line.
 var notJoined = []string{
+	"\\\n\necho a",
 	"cat <<'EOF'\nx; echo RAN; y\nEOF", // dash runs a part of it in eval $'…'
 	"echo a # one\necho b",
 	"echo a \\\n  b\\\nc \\\n  # d\necho e",
