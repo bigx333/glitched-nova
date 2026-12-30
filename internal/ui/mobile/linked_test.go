@@ -418,6 +418,15 @@ func TestPhoneCaptainSeesPullRequestsOfAllItsCrew(t *testing.T) {
 	if hub.times(protocol.MethodThreadChildren) != before {
 		t.Error("a thread that is no Captain asks for crew")
 	}
+	host := st.Captains[0].HostID
+	st.UpdateThreadCopies(captain, func(th *protocol.Thread) { th.HostID = "host-boat-1" })
+	st.Sandboxes = slices.Clone(st.Sandboxes)
+	st.Sandboxes[0].State = "stopped"
+	open(captain)
+	if hub.times(protocol.MethodThreadChildren) != before {
+		t.Error("woke a machine that sleeps")
+	}
+	st.UpdateThreadCopies(captain, func(th *protocol.Thread) { th.HostID = host })
 	st.Connection = state.ConnReconnecting
 	st.Touch(state.DomainConnection)
 	open(captain)
