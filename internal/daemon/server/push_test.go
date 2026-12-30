@@ -270,13 +270,20 @@ func TestTheHubPushesToPhones(t *testing.T) {
 	}
 	defer server.Close()
 	var wrote atomic.Int64
+	ended := make(chan struct{})
 	go func() {
+		defer close(ended)
 		for stuck.Write(ctx, websocket.MessageBinary, make([]byte, 32<<10)) == nil {
 			wrote.Add(1)
 		}
 	}()
 	for last := int64(-1); last != wrote.Load(); time.Sleep(time.Second) {
 		last = wrote.Load()
+	}
+	select {
+	case <-ended:
+		t.Fatal("the tunnel ended before the sign-out")
+	default:
 	}
 	relay, err := phone.DialPathWith(ctx, accountpool.RelayPath, accountpool.RelayHub{Process: "phone"}.Header())
 	if err != nil {
@@ -307,7 +314,7 @@ func TestTheHubPushesToPhones(t *testing.T) {
 	if _, _, err := tunnel.Read(soon); err == nil || soon.Err() != nil {
 		t.Errorf("the tunnel is still open: %v", err)
 	}
-	if _, _, err := stuck.Read(soon); soon.Err() != nil {
+	if _, _, err := stuck.Read(soon); err == nil || soon.Err() != nil {
 		t.Errorf("the stuck tunnel is still open: %v", err)
 	}
 	for { // It may have been asked for something.

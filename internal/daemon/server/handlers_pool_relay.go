@@ -114,15 +114,17 @@ func (s *Server) handlePoolRelay(w http.ResponseWriter, r *http.Request) {
 	defer stop()
 	defer context.AfterFunc(ctx, stop)()
 	admission, err := s.pool.AdmitRelay(waiting, accountpool.RelayHubFrom(r.Header))
+	if err == nil {
+		defer admission.Release()
+	}
+	if ctx.Err() != nil {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
 	if err != nil {
 		if refused, ok := errors.AsType[*accountpool.RelayRefusedError](err); ok {
 			refused.WriteTo(w)
 		}
-		return
-	}
-	defer admission.Release()
-	if ctx.Err() != nil {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(poolRelayUpgradeLimit)) // Until the upgrade is done.
