@@ -67,6 +67,18 @@ func TestAgentStartsNothingUnderACopy(t *testing.T) {
 	}
 }
 
+// An agent directs no subagents of a thread on another host, whatever it may do.
+func TestAgentDirectsNoSubagentsElsewhere(t *testing.T) {
+	e, peer := newAgentAccessEnv(t), startTestServer(t)
+	connectTo(t, e.srv, peer)
+	own := e.thread(t, protocol.PermissionFullAccess)
+	up := createOn(t, peer, protocol.ThreadCreateParams{PermissionMode: protocol.PermissionFullAccess})
+	for _, method := range []string{protocol.MethodSubagentDraft, protocol.MethodSubagentStart, protocol.MethodSubagentMessage} {
+		check, _ := agentCall(t, e.srv, own.ID, method, map[string]any{"parentThreadId": up.ID, "ref": "helper", "prompt": "Help"})
+		wantRefusal(t, method, check(), protocol.ErrCodeForbidden, "on another host")
+	}
+}
+
 // The subagent that was checked is the one that starts, whatever has its name by
 // then.
 func TestAgentStartsTheSubagentThatWasChecked(t *testing.T) {
@@ -85,9 +97,17 @@ func TestAgentStartsTheSubagentThatWasChecked(t *testing.T) {
 	path := helper.Subagent.Path
 	check, carryOut := agentCall(t, e.srv, own.ID, protocol.MethodSubagentStart, map[string]any{"parentThreadId": own.ID, "threadId": path, "placement": protocol.SubagentPlacementShared})
 	wantOK(t, "the check", check())
+	checkDraft, changeDraft := agentCall(t, e.srv, own.ID, protocol.MethodSubagentDraft, protocol.SubagentDraftParams{ParentThreadID: own.ID, Ref: path, Prompt: "Changed"})
+	wantOK(t, "the check of the change", checkDraft())
 	for _, change := range [][2]string{{helper.ID, path + "-before"}, {other.ID, path}} {
 		if _, err := e.srv.Store().WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE subagent_states SET path = ? WHERE thread_id = ?`, Args: []any{change[1], change[0]}}}); err != nil {
 			t.Fatal(err)
+		}
+	}
+	wantOK(t, "the change", changeDraft())
+	for id, prompt := range map[string]string{helper.ID: "Changed", other.ID: "Help"} {
+		if th, err := e.srv.Store().GetThread(ctx, id); err != nil || th.Subagent.Prompt != prompt {
+			t.Errorf("%s = %+v, %v", th.Title, th.Subagent, err)
 		}
 	}
 	wantOK(t, "the start", carryOut())
@@ -119,6 +139,9 @@ func TestCrewOnAVMReachesCrewElsewhere(t *testing.T) {
 	_, err = newAgentClient(t, f.vms[2], mate).ThreadNotify(ctx, protocol.ThreadNotifyParams{ThreadID: painter.ID, State: "final", Summary: "Mixed the red"})
 	wantOK(t, "a report to the one that started it", err)
 	eventually(t, 20*time.Second, func() bool { return told(t, f.app, painter.ID, "Mixed the red") == 1 }, "the painter wasn't told")
+	_, err = newAgentClient(t, f.vms[2], mate).ThreadNotify(ctx, protocol.ThreadNotifyParams{ThreadID: f.kirk.ID, State: "final", Summary: "Found a brush"})
+	wantOK(t, "a report to its Captain", err)
+	f.waitKirkTold(t, "Found a brush")
 	child, err := byPainter.ThreadCreate(ctx, protocol.ThreadCreateParams{ParentThreadID: painter.ID, CaptainID: f.kirk.ID, Title: "Child", ProviderID: "mock", ModelID: "mock-sonnet"})
 	if err != nil || child.ParentThreadID != painter.ID {
 		t.Errorf("a child of it in the crew = %+v, %v", child, err)
