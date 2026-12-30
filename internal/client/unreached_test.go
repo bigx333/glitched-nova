@@ -16,8 +16,8 @@ import (
 
 // Agents get to see the reason, so it never says where the machine is.
 func TestWhyUnreached(t *testing.T) {
-	get := func(url string) error {
-		cli := StayOnHub(&http.Client{Timeout: 200 * time.Millisecond})
+	get := func(limit time.Duration, url string) error {
+		cli := StayOnHub(&http.Client{Timeout: limit})
 		res, err := cli.Get(url)
 		if err == nil {
 			res.Body.Close()
@@ -35,15 +35,15 @@ func TestWhyUnreached(t *testing.T) {
 	wait := make(chan struct{})
 	t.Cleanup(func() { close(wait) }) // Before the servers close.
 	for want, err := range map[string]error{
-		"connection refused":          get(down.URL + "/x?token=made-up"),
-		"its certificate isn't valid": get(serve(httptest.NewTLSServer, nil)),
-		"it timed out": get(serve(httptest.NewServer, func(_ http.ResponseWriter, r *http.Request) {
+		"connection refused":          get(time.Minute, down.URL + "/x?token=made-up"),
+		"its certificate isn't valid": get(time.Minute, serve(httptest.NewTLSServer, nil)),
+		"it timed out": get(200*time.Millisecond, serve(httptest.NewServer, func(_ http.ResponseWriter, r *http.Request) {
 			select {
 			case <-wait:
 			case <-r.Context().Done():
 			}
 		})),
-		"it redirects to another address, which Nova refuses": get(serve(httptest.NewServer, func(w http.ResponseWriter, r *http.Request) {
+		"it redirects to another address, which Nova refuses": get(time.Minute, serve(httptest.NewServer, func(w http.ResponseWriter, r *http.Request) {
 			http.Redirect(w, r, "http://elsewhere.example", http.StatusFound)
 		})),
 		"it redirects to an unencrypted connection, which Nova refuses": fmt.Errorf("dial: %w", ErrHubTLSDowngrade),

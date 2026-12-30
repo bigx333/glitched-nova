@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/plugins/sqlite"
 
+	"glitched-nova/internal/daemon/sandbox"
 	"glitched-nova/internal/protocol"
 )
 
@@ -33,6 +35,9 @@ func checkSays(t *testing.T, what string, stored any, why string, addresses ...s
 // neither in the launch, nor in the news to the Captain, the thread or the crew list.
 func TestAFailedStartHidesTheAddress(t *testing.T) {
 	ctx := t.Context()
+	limit := sandbox.BootstrapHealthTimeout
+	t.Cleanup(func() { sandbox.BootstrapHealthTimeout = limit }) // After the servers of the fixture have stopped.
+	sandbox.BootstrapHealthTimeout = 3 * time.Second
 	f := newVMCaptainFixture(t, 1)
 	address := f.adapter.edgeEndpoint(f.vms[1].URL()).HTTPURL
 	f.adapter.edgesMu.Lock()
