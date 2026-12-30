@@ -140,7 +140,6 @@ func TestPhoneMemoryTopicIsEdited(t *testing.T) {
 		t.Errorf("kept %q: %+v", id, hub.topics)
 	}
 
-	d = sh.memory.Draft(st.MemoryTopics[1])
 	open("m1")
 	sh.memory.Draft(theirs).Title.Set("Gone soon")
 	advanceFrames(tt, 300*time.Millisecond)
@@ -150,7 +149,6 @@ func TestPhoneMemoryTopicIsEdited(t *testing.T) {
 	if sh.memory.Edited("m1") {
 		t.Error("the edit was not discarded")
 	}
-	_ = d
 }
 
 func TestPhoneMemoryNewTopic(t *testing.T) {
