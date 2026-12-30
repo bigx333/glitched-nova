@@ -362,8 +362,8 @@ func renderPullActions(st *state.AppState, ps *pullsUI, pr *protocol.PullRequest
 			button("review", "Write a review", "square.and.pencil", ButtonSecondary, reviewing, func() { ps.review.Set(true) })
 			button("merge", "Squash & Merge", "checkmark", ButtonPrimary, busy, func() {
 				body := name + "\n\nIts commits become one on " + pr.BaseBranch + "."
-				if _, tone, _ := pulls.ChecksBadge(pr.Checks); tone == theme.ToneDanger {
-					body += fmt.Sprintf(" %d of its checks failed.", failed)
+				if badge, tone, _ := pulls.ChecksBadge(pr.Checks); tone == theme.ToneDanger {
+					body += " " + strings.Replace(badge, " ", " of its checks ", 1) + "."
 				}
 				askPull(st, "Squash and merge?", body, "Merge", false, func() { ps.Merge(st, id) })
 			})
