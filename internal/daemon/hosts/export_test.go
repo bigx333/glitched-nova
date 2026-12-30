@@ -38,3 +38,11 @@ func ShortConversationWaits(t interface{ Cleanup(func()) }) {
 
 // AccessThereForTest exposes accessThere to hosts_test.
 var AccessThereForTest = accessThere
+
+// PassTime has the background's pauses end d earlier.
+func (m *SSHTunnelManager) PassTime(d time.Duration) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := m.now
+	m.now = func() time.Time { return now().Add(d) }
+}
