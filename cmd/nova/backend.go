@@ -192,12 +192,6 @@ func (b *clientBackend) setPhoneNotifier(n *phoneNotifier) {
 	b.mu.Unlock()
 }
 
-func (b *clientBackend) onPhone() bool {
-	b.mu.RLock()
-	defer b.mu.RUnlock()
-	return b.phone != nil
-}
-
 // SetTraySyncFunc registers a UI-thread callback invoked whenever thread list,
 // run status, or pending runtime request state changes.
 func (b *clientBackend) SetTraySyncFunc(fn func()) {
@@ -2175,7 +2169,7 @@ func (b *clientBackend) tellOfRunEnd(st *state.AppState, threadID string, status
 	body := "Your agent finished its run."
 	switch status {
 	case protocol.RunStatusCompleted:
-		if b.onPhone() && slices.ContainsFunc(st.AllCrew(), func(th protocol.Thread) bool { return th.ID == threadID }) {
+		if slices.ContainsFunc(st.AllCrew(), func(th protocol.Thread) bool { return th.ID == threadID }) {
 			return // Its Captain hears of it.
 		}
 	case protocol.RunStatusFailed:

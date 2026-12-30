@@ -85,6 +85,17 @@ func TestPhoneTellsOfWhatTheDesktopTellsOf(t *testing.T) {
 	b.tellOfRunEnd(st, "crew", protocol.RunStatusFailed, "")
 	want("a crew thread that failed", "Run failed", "Build")
 
+	// The desktop has the same rule.
+	var desktop []string
+	d := newClientBackend(nil)
+	d.SetNotifyFunc(func(title, _, _, _ string) { desktop = append(desktop, title) })
+	st.Preferences.SystemNotifications = true
+	d.tellOfRunEnd(st, "crew", protocol.RunStatusCompleted, "")
+	d.tellOfRunEnd(st, "crew", protocol.RunStatusFailed, "")
+	if len(desktop) != 1 || desktop[0] != "Run failed" {
+		t.Fatalf("the desktop tells %q of crew", desktop)
+	}
+
 	// None for the chat on the screen, but again once the app is out of sight.
 	sh.ActiveThreadID = "th"
 	ask()
