@@ -1889,6 +1889,13 @@ type SkillSaveParams struct {
 	Content     string   `json:"content"`
 }
 
+// SkillDeleteResult says where on the hub's machine the skill's folder went. It
+// is empty if the skill had none.
+type SkillDeleteResult struct {
+	OK      bool   `json:"ok"`
+	MovedTo string `json:"movedTo,omitempty"`
+}
+
 type SkillToggleParams struct {
 	ID      string `json:"id"`
 	Enabled bool   `json:"enabled"`
