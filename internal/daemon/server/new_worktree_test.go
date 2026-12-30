@@ -1,0 +1,101 @@
+package server_test
+
+import (
+	"context"
+	"os/exec"
+	"sync"
+	"testing"
+
+	"glitched-nova/internal/daemon/provider"
+	"glitched-nova/internal/protocol"
+)
+
+// Every thread that asks for a new worktree gets its own, and returns to it (CAP-141).
+func TestThreadsOfOneTitleHaveTheirOwnWorktrees(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	repo := initTempGitRepo(t)
+	srv := startTestServer(t)
+	cli := newConnectedClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
+	proj, err := cli.ProjectCreate(ctx, protocol.ProjectCreateParams{Name: "Own", Code: "OWN", RootPath: repo})
+	if err != nil {
+		t.Fatal(err)
+	}
+	made := make([]*protocol.Thread, 3)
+	errs := make([]error, len(made))
+	var wg sync.WaitGroup
+	for i := range made {
+		wg.Go(func() {
+			made[i], errs[i] = cli.ThreadCreate(ctx, protocol.ThreadCreateParams{ProjectID: proj.ID, Title: "Same", WorktreeMode: "worktree"})
+		})
+	}
+	wg.Wait()
+	seen := map[string]bool{repo: true}
+	for i, th := range made {
+		if errs[i] != nil {
+			t.Fatal(errs[i])
+		}
+		if seen[th.WorktreePath] {
+			t.Fatalf("two threads work in %s", th.WorktreePath)
+		}
+		seen[th.WorktreePath] = true
+	}
+	fork, err := cli.ThreadFork(ctx, protocol.ThreadForkParams{ThreadID: made[0].ID, Title: "Same", NewWorktree: true})
+	if err != nil || seen[fork.WorktreePath] {
+		t.Errorf("the fork works in %+v (%v)", fork, err)
+	}
+
+	// To the checkout and back, under another title.
+	for _, th := range made {
+		title, checkout, worktree := "Renamed", "checkout", "worktree"
+		if moved, err := cli.ThreadUpdate(ctx, protocol.ThreadUpdateParams{ID: th.ID, Title: &title, WorktreeMode: &checkout}); err != nil || moved.WorktreePath == th.WorktreePath {
+			t.Fatalf("to the checkout: %+v, %v", moved, err)
+		}
+		if back, err := cli.ThreadUpdate(ctx, protocol.ThreadUpdateParams{ID: th.ID, WorktreeMode: &worktree}); err != nil || back.WorktreePath != th.WorktreePath || back.Branch != th.Branch {
+			t.Errorf("back in %+v (%v), want %s", back, err, th.WorktreePath)
+		}
+	}
+}
+
+// A thread without a mode stays out of the project's checkout, unless Git can
+// make no worktree of it (CAP-141).
+func TestThreadWithoutAModeGetsAWorktree(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	srv := startTestServer(t)
+	cli := newConnectedClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
+	unborn := t.TempDir()
+	if out, err := exec.Command("git", "init", "-q", unborn).CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	for _, c := range []struct{ code, folder, mode, want string }{
+		{"REPO", initTempGitRepo(t), "", "worktree"},
+		{"PICK", initTempGitRepo(t), "checkout", "checkout"},
+		{"FOLD", t.TempDir(), "", "checkout"},
+		{"NONE", unborn, "", "checkout"},
+	} {
+		proj, err := cli.ProjectCreate(ctx, protocol.ProjectCreateParams{Name: c.code, Code: c.code, RootPath: c.folder})
+		if err != nil {
+			t.Fatal(err)
+		}
+		th, err := cli.ThreadCreate(ctx, protocol.ThreadCreateParams{ProjectID: proj.ID, Title: "T", WorktreeMode: c.mode, ProviderID: provider.MockDriverID, ModelID: "mock-fast"})
+		if err != nil {
+			t.Errorf("%s: %v", c.code, err)
+			continue
+		}
+		if th.WorktreeMode != c.want || (th.WorktreePath == proj.RootPath) != (c.want == "checkout") {
+			t.Errorf("%s works in %s (%s), want %s", c.code, th.WorktreePath, th.WorktreeMode, c.want)
+		}
+		if c.code != "REPO" {
+			continue
+		}
+		made, err := cli.ReplyActionCreate(ctx, protocol.ReplyActionCreateParams{ThreadID: th.ID, Actions: []protocol.ReplyActionInput{{Label: "Next", Prompt: "Go on.", Target: protocol.ReplyActionTargetThread}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := cli.ReplyActionPress(ctx, protocol.ReplyActionPressParams{ThreadID: th.ID, ActionID: made.Actions[0].ID})
+		if err != nil || res.Thread.WorktreeMode != "worktree" || res.Thread.WorktreePath == th.WorktreePath {
+			t.Errorf("the reply action works in %+v (%v)", res, err)
+		}
+	}
+}

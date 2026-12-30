@@ -703,13 +703,21 @@ type ThreadCreateParams struct {
 	Speed          ModelSpeed      `json:"speed,omitempty"`
 	PermissionMode PermissionMode  `json:"permissionMode,omitempty"`
 	WorktreeMode   string          `json:"worktreeMode,omitempty"` // "worktree" | "checkout" | "existing_worktree" | "scratch"
-	WorktreeName   string          `json:"worktreeName,omitempty"` // Of a new one. Empty means the title, whose worktree is used again.
+	WorktreeName   string          `json:"worktreeName,omitempty"` // Of a new one. Empty means the title.
 	WorktreePath   string          `json:"worktreePath,omitempty"`
 	BaseBranch     string          `json:"baseBranch,omitempty"`
 	InitialPrompt  string          `json:"initialPrompt,omitempty"`
 	AttachmentIDs  []string        `json:"attachmentIds,omitempty"`
 	CaptainMeta    *CaptainMeta    `json:"captainMeta,omitempty"`
 	LaunchID       string          `json:"launchId,omitempty"`
+	// Pull is the pull request that a new worktree is for. The hub fetches it.
+	Pull *PullHead `json:"pull,omitempty"`
+}
+
+// PullHead names a pull request and the branch it comes from.
+type PullHead struct {
+	Number int    `json:"number"`
+	Branch string `json:"branch"`
 }
 
 type ThreadUpdateParams struct {

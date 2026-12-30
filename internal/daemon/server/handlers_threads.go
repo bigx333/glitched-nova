@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"runtime"
 	"sort"
 	"strings"
@@ -1450,6 +1451,9 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			if strings.TrimSpace(proj.RootPath) == "" {
 				return nil, protocol.NewRPCError(protocol.ErrCodeInvalidRequest, fmt.Sprintf("project %q has no rootPath configured", proj.Name), false)
 			}
+			if p.WorktreeMode == "" && p.Kind != protocol.ThreadKindCaptain {
+				p.WorktreeMode = s.separateFolder(ctx, p.ProjectID)
+			}
 			switch p.WorktreeMode {
 			case "worktree":
 				if s.worktrees == nil {
@@ -1462,10 +1466,13 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 					wtDetail = fmt.Sprintf("Branch %s…", branch)
 				}
 				s.emitSetupProgress(p.LaunchID, "create_worktree", "Creating git worktree", wtDetail, "running", "")
+				name, isNew := worktreeName(ctx, p)
 				wt, werr := s.worktrees.Ensure(ctx, git.EnsureWorktreeParams{
 					RepoPath:   proj.RootPath,
 					ProjectID:  proj.ID,
-					Name:       worktreeName(ctx, p),
+					Name:       name,
+					New:        isNew,
+					Pull:       p.Pull,
 					BaseBranch: branch,
 					NoRift:     p.WorktreeName != "", // A thread moved here brings its own changes.
 				})
@@ -1761,11 +1768,23 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 					if s.worktrees == nil {
 						return nil, protocol.NewRPCError(protocol.ErrCodeUnavailable, "worktree manager unavailable", false)
 					}
+					own := ""
+					if !projectChanged && !modeChanged {
+						own = existing.WorktreePath
+					} else if all, lerr := s.store.ListWorktrees(ctx, protocol.WorktreeListParams{ProjectID: proj.ID, IncludeArchived: true}); lerr != nil {
+						return nil, lerr
+					} else if i := slices.IndexFunc(all, func(w protocol.Worktree) bool { return w.ThreadID == existing.ID }); i >= 0 {
+						own = all[i].Path
+					}
+					if own != "" {
+						titleForWT = filepath.Base(own)
+					}
 					wt, werr := s.worktrees.Ensure(ctx, git.EnsureWorktreeParams{
 						RepoPath:   proj.RootPath,
 						ProjectID:  proj.ID,
 						ThreadID:   existing.ID,
 						Name:       titleForWT,
+						New:        own == "",
 						Branch:     explicitBranch,
 						BaseBranch: firstString(baseBranch, proj.DefaultBranch),
 					})
@@ -3104,6 +3123,7 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 					RepoPath:   proj.RootPath,
 					ProjectID:  proj.ID,
 					Name:       firstString(p.Title, proj.Name+"-captain"),
+					New:        true,
 					BaseBranch: branch,
 				})
 				if werr != nil {
