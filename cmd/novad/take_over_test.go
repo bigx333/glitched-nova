@@ -260,12 +260,15 @@ func TestStartsOfASandboxLeaveOneNovad(t *testing.T) {
 		return func() {
 			t.Helper()
 			for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(20 * time.Millisecond) {
-				if askNovad(t.Context(), addr, token) == http.StatusOK {
-					return
+				if _, err := os.Stat(staged + ".result"); err == nil {
+					break
 				}
 				if time.Now().After(deadline) {
-					t.Fatalf("no novad takes %s", token)
+					t.Fatalf("no result of the start with %s", token)
 				}
+			}
+			if status := askNovad(t.Context(), addr, token); status != http.StatusOK {
+				t.Errorf("after the result, %s gets status %d", token, status)
 			}
 		}
 	}
@@ -305,11 +308,6 @@ func TestStartsOfASandboxLeaveOneNovad(t *testing.T) {
 		t.Errorf("%d still runs", got)
 	}
 	// Each start left its result, and no token.
-	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
-		if results, _ := filepath.Glob(filepath.Join(dir, "novad-starts", "*.result")); len(results) == n {
-			break
-		}
-	}
 	files, _ := filepath.Glob(filepath.Join(dir, "novad-starts", "*"))
 	var names []string
 	for _, f := range files {
