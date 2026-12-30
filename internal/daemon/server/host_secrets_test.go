@@ -103,9 +103,13 @@ func TestUndoOfANewTokenAfterAFailedSave(t *testing.T) {
 // The undo knows about a token's renewal: whether the old one is safe, and the
 // new one that a sandbox may have by now.
 func TestUndoOfANewTokenDuringARenewal(t *testing.T) {
-	for _, accepted := range []bool{false, true} {
+	for _, tc := range []struct {
+		old      string // "" if the sandbox had no token before
+		accepted bool
+	}{{"old", false}, {"old", true}, {"", false}} {
+		accepted := tc.accepted
 		hs := newHostSecretStore(t.TempDir())
-		if err := hs.update("box", func(e *hostSecretEntry) { e.Token = "old" }); err != nil { // from before renewals
+		if err := hs.update("box", func(e *hostSecretEntry) { e.Token = tc.old }); err != nil { // from before renewals
 			t.Fatal(err)
 		}
 		next, err := hs.bootstrapToken("box")
@@ -131,7 +135,7 @@ func TestUndoOfANewTokenDuringARenewal(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		want := hostSecretEntry{Token: "old", Next: next}
+		want := hostSecretEntry{Token: tc.old, Next: next}
 		if accepted {
 			want = hostSecretEntry{Token: next, Renewed: true}
 		}
