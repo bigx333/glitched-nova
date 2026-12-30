@@ -71,7 +71,34 @@ func TestSetupLoadedBeforeARunStaysOut(t *testing.T) {
 	s.Run(st, run, "t")
 	answers[1]()
 	answers[0]()
+	if len(answers) != 2 {
+		t.Fatalf("asked %d times", len(answers))
+	}
 	if got := s.Info.Peek().LastLog; got != "of the run" || s.Loading.Peek() || s.Running.Peek() {
 		t.Fatalf("log %q, loading %v, running %v", got, s.Loading.Peek(), s.Running.Peek())
+	}
+}
+
+// A change that is announced during a run is read after it.
+func TestSetupChangedDuringARunIsRead(t *testing.T) {
+	st := state.NewAppState(setupBackend{})
+	st.Projects = []protocol.Project{{ID: "a"}}
+	st.UpsertThread(protocol.Thread{ID: "t", ProjectID: "a"})
+	var end func()
+	s := NewSetup()
+	s.Run(st, func(_ time.Duration, work func(context.Context) error, done func(error)) {
+		err := work(t.Context())
+		end = func() { done(err) }
+	}, "t")
+	now := func(_ time.Duration, work func(context.Context) error, done func(error)) { done(work(t.Context())) }
+	s.Load(st, now, "t")
+	if s.Info.Peek().InstallScript != "" {
+		t.Fatal("read during the run")
+	}
+	ended := end
+	ended()
+	end() // of the Load
+	if got := s.Info.Peek().InstallScript; got != "of a" {
+		t.Fatalf("shows %q", got)
 	}
 }

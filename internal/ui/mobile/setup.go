@@ -175,7 +175,9 @@ func renderSuggestedSetup(s *Shell, insp *protocol.ProjectInspectDirResult) {
 			GroupRow("mobile-apply-setup-row", GroupRowSpec{
 				Title: "Auto-configure worktree setup", Subtitle: insp.SuggestedSetupNote, Static: true,
 				Trailing: func() {
-					umobile.Switch(apply, "Toggle Auto-configure worktree setup").Key("mobile-apply-setup-sw").OnChange(mygo.Haptics.Selection)
+					umobile.Switch(apply, "Toggle Auto-configure worktree setup").Key("mobile-apply-setup-sw").
+						Disabled(s.ProjectActionBusy). // It is decided by then.
+						OnChange(mygo.Haptics.Selection)
 				},
 			})
 		})

@@ -217,6 +217,9 @@ func (s *Setup) Run(st *state.AppState, run state.RunCall, threadID string) {
 			res.LastLog, res.LastStatus = got.LastLog, cmp.Or(got.LastStatus, "succeeded")
 		}
 		s.Info.Set(res)
+		if s.missed { // Someone may have changed the scripts since the hub answered.
+			s.Load(st, run, threadID)
+		}
 		if res.LastStatus == "failed" {
 			st.PushToast(state.ToastError, "Setup failed", "A setup script ended with an error. Its log says why.")
 			return

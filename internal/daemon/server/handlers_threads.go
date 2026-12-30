@@ -545,7 +545,10 @@ func (s *Server) handleProjectRPC(ctx context.Context, req protocol.Request) (an
 			}
 		}
 		// An app that lost its connection doesn't know that its run goes on.
-		folder := filepath.Clean(cwd)
+		folder, err := filepath.Abs(cwd)
+		if err != nil {
+			return nil, err
+		}
 		if real, err := filepath.EvalSymlinks(folder); err == nil {
 			folder = real
 		}

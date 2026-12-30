@@ -219,6 +219,21 @@ func TestFolderAttachedAtOnceGetsSuggestedSetup(t *testing.T) {
 	if len(hub.saved) != 1 || hub.saved[0].InstallScript != "npm ci" {
 		t.Fatalf("saved %+v", hub.saved)
 	}
+
+	// The switch that appears meanwhile can't promise otherwise.
+	_, st, sh, tt := setupPhone(t)
+	sh.ActiveTab, sh.ComposingNew = TabChat, true
+	sh.ProjectSheetOpen, sh.ProjectSheetMode = true, 2
+	sh.Sync()
+	tt.Resize(390, 2600)
+	advanceFrames(tt, 600*time.Millisecond)
+	sh.startProjectAction()
+	sh.remotePathSig.Set("/srv/app")
+	advanceFrames(tt, 600*time.Millisecond)
+	_ = tt.Click("Toggle Auto-configure worktree setup")
+	if !tt.HasText("npm ci") || !perHub(sh, newSetupUI).apply.Peek() {
+		t.Fatalf("switched off while attaching: %q", tt.Texts())
+	}
 }
 
 // What is known of a folder is of one machine: the same path on another one is
