@@ -105,6 +105,7 @@ type Shell struct {
 	MessagesRetryAfter      map[string]time.Time
 	MessagesFailures        map[string]int
 	messagesError           map[string]string // why the last load of a chat failed
+	messagesCopy            map[string]bool   // the last load gave a copy, as its machine can't be reached
 	PromptSuggestionLoaded  map[string]bool
 	PromptSuggestionLoading map[string]bool
 	ChatScroll              *ui.ScrollState // the open chat's
@@ -370,6 +371,9 @@ func (s *Shell) ensureMaps() {
 	}
 	if s.messagesError == nil {
 		s.messagesError = make(map[string]string)
+	}
+	if s.messagesCopy == nil {
+		s.messagesCopy = make(map[string]bool)
 	}
 	if s.MessagesFailures == nil {
 		s.MessagesFailures = make(map[string]int)
@@ -1886,6 +1890,7 @@ func switchHub(st *state.AppState, s *Shell, hubID string) {
 		s.HubCacheChecked = make(map[string]bool)
 		s.HubCacheLoading = make(map[string]bool)
 		s.messagesError = make(map[string]string)
+		s.messagesCopy = make(map[string]bool)
 		s.MessagesRetryAfter = make(map[string]time.Time)
 		s.MessagesFailures = make(map[string]int)
 		s.PromptSuggestionLoaded = make(map[string]bool)

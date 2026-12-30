@@ -423,6 +423,10 @@ func mobileGalleryScenes() []mobileScene {
 			g.sh.messagesError[galChat] = "the machine is not answering"
 			openChat(galChat)(g)
 		}},
+		{name: "chat-saved", setup: func(g *mobileGallery) {
+			g.sh.messagesCopy[galChat] = true
+			openChat(galChat)(g)
+		}},
 		{name: "chat-working", setup: openChat(galWorking)},
 		{name: "chat-background", setup: func(g *mobileGallery) {
 			seedBackground(g)

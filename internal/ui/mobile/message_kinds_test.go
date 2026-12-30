@@ -3,6 +3,7 @@ package mobile
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"glitched-nova/internal/client"
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
@@ -220,21 +222,29 @@ func TestPhoneOpensReasoningAndSummary(t *testing.T) {
 
 type brokenHistoryBackend struct {
 	*mockMobileBackend
-	err error
+	err    error
+	copied bool   // answers as the hub does when it can't reach the thread's machine
+	during func() // runs while messages load
 }
 
 func (b *brokenHistoryBackend) ListMessages(ctx context.Context, p protocol.MessageListParams) (protocol.MessageListResult, error) {
 	if b.err != nil {
 		return protocol.MessageListResult{}, b.err
 	}
-	return b.mockMobileBackend.ListMessages(ctx, p)
+	if f := b.during; f != nil {
+		b.during = nil
+		f()
+	}
+	res, err := b.mockMobileBackend.ListMessages(ctx, p)
+	res.Cached = b.copied
+	return res, err
 }
 
 // A chat whose messages can't be loaded doesn't look like an empty one.
 func TestPhoneSaysWhyMessagesAreMissing(t *testing.T) {
-	be := &brokenHistoryBackend{&mockMobileBackend{messages: map[string][]protocol.Message{
+	be := &brokenHistoryBackend{mockMobileBackend: &mockMobileBackend{messages: map[string][]protocol.Message{
 		"th-1": {{ID: "m", ThreadID: "th-1", Role: user, Status: "complete", Text: "It was here", CreatedAt: time.Now()}},
-	}}, errors.New("the machine is not answering")}
+	}}, err: errors.New("the machine is not answering")}
 	st := seededAppState(be.mockMobileBackend, &mockMobileHubs{})
 	st.Backend = be
 	st.Threads[0].Status, st.Threads[0].ActiveRunID = protocol.ThreadStatusIdle, ""
@@ -276,9 +286,9 @@ func TestPhoneOffersToWakeForMessages(t *testing.T) {
 // Without the hub, a chat that has no copy on the phone says so, and loads once
 // the hub is back.
 func TestPhoneSaysThatTheHubIsAway(t *testing.T) {
-	be := &brokenHistoryBackend{&mockMobileBackend{messages: map[string][]protocol.Message{
+	be := &brokenHistoryBackend{mockMobileBackend: &mockMobileBackend{messages: map[string][]protocol.Message{
 		"th-1": {{ID: "m", ThreadID: "th-1", Role: user, Status: "complete", Text: "It was here", CreatedAt: time.Now()}},
-	}}, state.ErrBackendUnavailable}
+	}}, err: state.ErrBackendUnavailable}
 	st := seededAppState(be.mockMobileBackend, &mockMobileHubs{})
 	st.Backend = be
 	st.Threads[0].Status, st.Threads[0].ActiveRunID = protocol.ThreadStatusIdle, ""
@@ -302,7 +312,7 @@ func TestPhoneSaysThatTheHubIsAway(t *testing.T) {
 
 // A chat that shows something still says why newer messages may be missing.
 func TestPhoneNoticeOverMessages(t *testing.T) {
-	be := &brokenHistoryBackend{&mockMobileBackend{messages: map[string][]protocol.Message{}}, errors.New("the machine is not answering")}
+	be := &brokenHistoryBackend{mockMobileBackend: &mockMobileBackend{messages: map[string][]protocol.Message{}}, err: errors.New("the machine is not answering")}
 	st := seededAppState(be.mockMobileBackend, &mockMobileHubs{})
 	st.Backend = be
 	st.Threads[0].Status, st.Threads[0].ActiveRunID = protocol.ThreadStatusWorking, "run"
@@ -359,5 +369,83 @@ func TestPhoneWakesCrewFromTheRoster(t *testing.T) {
 		}
 		be.mu.Unlock()
 		tt.Close()
+	}
+}
+
+// The hub answers with its copy when it can't reach a thread's machine. The
+// chat says so, with messages and without.
+func TestPhoneSaysThatMessagesAreSaved(t *testing.T) {
+	saved := []protocol.Message{{ID: "m", ThreadID: "th-1", Role: user, Status: "complete", Text: "It was here", CreatedAt: time.Now()}}
+	for title, msgs := range map[string][]protocol.Message{"Showing saved messages": saved, "The messages couldn't be loaded": nil} {
+		be := &brokenHistoryBackend{mockMobileBackend: &mockMobileBackend{messages: map[string][]protocol.Message{"th-1": msgs}}, copied: true}
+		st := seededAppState(be.mockMobileBackend, &mockMobileHubs{})
+		st.Backend = be
+		st.Threads[0].Status, st.Threads[0].ActiveRunID = protocol.ThreadStatusIdle, ""
+		sh := NewShell()
+		sh.openThread(st, "th-1")
+		tt := newPhoneTester(st, sh)
+		if !tt.HasText(title) || !slices.ContainsFunc(tt.Texts(), func(s string) bool { return strings.Contains(s, "can't be reached right now.") }) || tt.HasText("What should we build?") || tt.HasText("It was here") != (msgs != nil) {
+			t.Fatalf("%s: %q", title, tt.Texts())
+		}
+		be.copied, be.messages["th-1"] = false, append(saved, protocol.Message{ID: "m2", ThreadID: "th-1", Role: agent, Status: "complete", Text: "And this is new", CreatedAt: time.Now()})
+		tapByLabel(t, tt, "Try again")
+		tt.Frame()
+		if tt.HasText(title) || !tt.HasText("And this is new") {
+			t.Fatalf("%s, after Try again: %q", title, tt.Texts())
+		}
+		tt.Close()
+	}
+}
+
+// A machine that sleeps is no error while its messages are here.
+func TestPhoneCalmNoticeForASleepingMachine(t *testing.T) {
+	st := seededAppState(&mockMobileBackend{}, &mockMobileHubs{})
+	st.Threads[0].HostID, st.Threads[0].Status, st.Threads[0].ActiveRunID = "host-boat-1", protocol.ThreadStatusIdle, ""
+	st.Hosts[1].Status, st.Sandboxes[0].State = protocol.HostStatusStopped, "stopped"
+	st.ActiveMessages["th-1"] = []protocol.Message{{ID: "m", ThreadID: "th-1", Role: user, Status: "complete", Text: "It was here", CreatedAt: time.Now()}}
+	sh := NewShell()
+	sh.openThread(st, "th-1")
+	tt := newPhoneTester(st, sh)
+	defer tt.Close()
+	for _, want := range []string{"Asleep, showing saved messages", "Wake machine", "It was here"} {
+		if !tt.HasText(want) {
+			t.Errorf("the chat lacks %q; texts=%q", want, tt.Texts())
+		}
+	}
+}
+
+// Try again waits for the load it started.
+func TestPhoneTryAgainOnce(t *testing.T) {
+	be := &brokenHistoryBackend{mockMobileBackend: &mockMobileBackend{messages: map[string][]protocol.Message{}}, err: errors.New("the machine is not answering")}
+	st := seededAppState(be.mockMobileBackend, &mockMobileHubs{})
+	st.Backend = be
+	st.Threads[0].Status, st.Threads[0].ActiveRunID = protocol.ThreadStatusWorking, "run"
+	sh := NewShell()
+	sh.openThread(st, "th-1")
+	tt := newPhoneTester(st, sh)
+	defer tt.Close()
+	be.err = nil
+	loads := be.listMessagesCalls
+	be.during = func() {
+		st.Touch(state.DomainMessages)
+		tt.Frame()
+		tapByLabel(t, tt, "Try again")
+	}
+	tapByLabel(t, tt, "Try again")
+	if n := be.listMessagesCalls - loads; n != 1 {
+		t.Errorf("two taps loaded the messages %d times, want 1", n)
+	}
+}
+
+func TestLoadErrorText(t *testing.T) {
+	for want, err := range map[string]error{
+		"The app isn't connected to the hub.":     state.ErrBackendUnavailable,
+		"The app lost its connection to the hub.": fmt.Errorf("%w: read tcp: reset by peer", client.ErrConnectionLost),
+		"The hub didn't answer in time.":          fmt.Errorf("call: %w", context.DeadlineExceeded),
+		"no such thread":                          errors.New("no such thread"),
+	} {
+		if got := loadErrorText(err); got != want {
+			t.Errorf("%v: %q, want %q", err, got, want)
+		}
 	}
 }

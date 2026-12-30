@@ -857,7 +857,7 @@ func (b *clientBackend) ListMessages(ctx context.Context, p protocol.MessageList
 			cached.HasMore = cached.HasMore || res.HasMore
 			cached.HighSeq = res.HighSeq
 			cached.Unchanged = true
-			cached.Cached = false
+			cached.Cached = res.Cached // the hub may have only a copy too
 			return cached, nil
 		}
 	}

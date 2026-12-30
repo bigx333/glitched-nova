@@ -17,6 +17,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	umobile "github.com/egoist/mygo/ui/mobile"
 
+	"glitched-nova/internal/client"
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/markdown"
 	"glitched-nova/internal/ui/mermaid"
@@ -108,6 +109,7 @@ func ensureThreadMessages(st *state.AppState, s *Shell, threadID string, force b
 			delete(s.MessagesFailures, threadID)
 			delete(s.MessagesRetryAfter, threadID)
 			s.MessagesLoaded[threadID] = true
+			s.messagesCopy[threadID] = res.Cached
 			if st.UpToDate(threadID, res) {
 				noteEarlierMessages(st, threadID, res)
 			} else {
@@ -117,9 +119,9 @@ func ensureThreadMessages(st *state.AppState, s *Shell, threadID string, force b
 		} else if errors.Is(err, state.ErrBackendUnavailable) {
 			// It loads again by itself once the hub is back.
 			s.MessagesLoaded[threadID] = true
-			s.messagesError[threadID] = "The app isn't connected to the hub."
+			s.messagesError[threadID] = loadErrorText(err)
 		} else {
-			s.messagesError[threadID] = err.Error()
+			s.messagesError[threadID] = loadErrorText(err)
 			failures := s.MessagesFailures[threadID] + 1
 			s.MessagesFailures[threadID] = failures
 			backoff := min(2*time.Second<<min(failures-1, 4), 30*time.Second)
@@ -130,6 +132,20 @@ func ensureThreadMessages(st *state.AppState, s *Shell, threadID string, force b
 		}
 		st.Touch(state.DomainMessages, state.DomainData)
 	})
+}
+
+// loadErrorText says why messages couldn't be loaded, without the network's
+// details.
+func loadErrorText(err error) string {
+	switch {
+	case errors.Is(err, state.ErrBackendUnavailable):
+		return "The app isn't connected to the hub."
+	case errors.Is(err, client.ErrConnectionLost):
+		return "The app lost its connection to the hub."
+	case errors.Is(err, context.DeadlineExceeded):
+		return "The hub didn't answer in time."
+	}
+	return err.Error()
 }
 
 // loadingChat reports whether the messages of threadID are still to come. It is
@@ -657,6 +673,8 @@ func renderMobileSetupProgressCard(st *state.AppState, s *Shell, p theme.Palette
 type historyProblem struct {
 	boat   state.BoatStatus // of a machine that messages can't be read from now
 	failed string           // why the last load failed
+	away   string           // the machine that couldn't be reached, so that these are saved messages
+	busy   bool             // messages load
 }
 
 func (s *Shell) historyProblem(st *state.AppState, threadID string) historyProblem {
@@ -667,12 +685,22 @@ func (s *Shell) historyProblem(st *state.AppState, threadID string) historyProbl
 	if boat := st.ThreadBoatStatus(threadID); boat.DeferReads {
 		return historyProblem{boat: boat}
 	}
-	return historyProblem{failed: s.messagesError[threadID]}
+	p := historyProblem{failed: s.messagesError[threadID], busy: s.MessagesLoading[threadID] != 0}
+	if p.failed == "" && s.messagesCopy[threadID] {
+		p.away = "The machine"
+		if th, ok := chatThread(st, threadID); ok {
+			p.away = nonEmpty(st.HostDisplayName(th.HostID), p.away)
+		}
+	}
+	return p
 }
 
 // action is the button that may solve p, or nil.
 func (p historyProblem) action(st *state.AppState, s *Shell, threadID string, compact bool) func() {
 	key, label, do := "mobile-chat-reload", "Try again", func() {
+		if s.MessagesLoading[threadID] != 0 {
+			return // another load would discard what this one brings
+		}
 		ensureThreadMessages(st, s, threadID, true)
 		st.Touch(state.DomainMessages)
 	}
@@ -690,7 +718,7 @@ func (p historyProblem) action(st *state.AppState, s *Shell, threadID string, co
 		}
 	}
 	return func() {
-		Button(key, ButtonSpec{Variant: ButtonTonal, Compact: compact, Label: label}).OnClick(func() {
+		Button(key, ButtonSpec{Variant: ButtonTonal, Compact: compact, Label: label, Loading: p.busy, Disabled: p.busy}).OnClick(func() {
 			mygo.Haptics.Light()
 			do()
 		})
@@ -704,8 +732,12 @@ func renderNoMessages(st *state.AppState, s *Shell, threadID string) {
 		switch {
 		case p.boat.DeferReads:
 			EmptyState(theme.EmptyStateSpec{Icon: p.boat.Icon(), Title: p.boat.Label, Body: p.boat.Detail, Action: p.action(st, s, threadID, false)})
-		case p.failed != "":
-			EmptyState(theme.EmptyStateSpec{Icon: "exclamationmark.triangle", Title: "The messages couldn't be loaded", Body: p.failed, Action: p.action(st, s, threadID, false)})
+		case p.failed != "" || p.away != "":
+			why := p.failed
+			if why == "" {
+				why = p.away + " can't be reached right now."
+			}
+			EmptyState(theme.EmptyStateSpec{Icon: "exclamationmark.triangle", Title: "The messages couldn't be loaded", Body: why, Action: p.action(st, s, threadID, false)})
 		default:
 			renderChatEmpty(st, s, threadID)
 		}
@@ -723,17 +755,23 @@ func renderHistoryNotice(st *state.AppState, s *Shell, threadID string) {
 		}
 		return p
 	}, func(p historyProblem) {
-		icon, title, detail := "exclamationmark.triangle", "Newer messages couldn't be loaded", p.failed
-		if p.boat.DeferReads {
-			icon, title, detail = p.boat.Icon(), p.boat.Label, p.boat.Detail
-		} else if p.failed == "" {
+		icon, title, detail, tone := "exclamationmark.triangle", "Newer messages couldn't be loaded", p.failed, theme.ToneWarning
+		switch {
+		case p.boat.DeferReads && p.boat.IsSleeping() && p.boat.CanWake:
+			icon, title, detail, tone = p.boat.Icon(), "Asleep, showing saved messages", "", theme.ToneNeutral
+		case p.boat.DeferReads:
+			icon, title, detail, tone = p.boat.Icon(), p.boat.Label, p.boat.Detail, p.boat.Tone
+		case p.failed != "":
+		case p.away != "":
+			icon, title, detail, tone = "cloud", "Showing saved messages", p.away+" can't be reached right now.", theme.ToneNeutral
+		default:
 			return
 		}
 		ui.Row().Key("mobile-history-notice-"+threadID).
 			Style(
 				mygostyle.Width(mygostyle.Fill), mygostyle.MinHeight(HitMin), mygostyle.Padding(6, ScreenMargin),
 				mygostyle.Align(mygostyle.Center), mygostyle.Gap(10), mygostyle.NoShrink(true),
-				mygostyle.Background(func() mygostyle.Color { return theme.Current().Tone(theme.ToneWarning).Soft }),
+				mygostyle.Background(func() mygostyle.Color { return theme.Current().Tone(tone).Soft }),
 			).
 			Children(func() {
 				theme.Icon(icon, 16, mygostyle.Palette.TextMuted).Style(mygostyle.NoShrink(true))
