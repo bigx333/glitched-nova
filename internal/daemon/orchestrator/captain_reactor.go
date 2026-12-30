@@ -3,6 +3,7 @@ package orchestrator
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"slices"
@@ -937,6 +938,10 @@ func (r *CaptainReactor) handleThreadRunEnd(threadID, runID string, status proto
 		return
 	} // Managed completions are read from SQLite.
 	captain, err := r.store.CrewCaptain(ctx, crew.ID)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		log.Printf("crew thread %s: look up its Captain: %v", crew.ID, err)
+		return // The next start tells it.
+	}
 	elsewhere := err == nil
 	var (
 		parent protocol.Thread
@@ -951,7 +956,9 @@ func (r *CaptainReactor) handleThreadRunEnd(threadID, runID string, status proto
 	if !elsewhere && parent.ID == "" {
 		var ok bool
 		if parent, ok = r.resolveCaptainThread(ctx, crew); !ok {
-			told()
+			if _, err := r.store.GetThread(ctx, firstNonEmpty(crew.CaptainID, crew.ParentThreadID)); err == nil || errors.Is(err, store.ErrNotFound) {
+				told() // Nobody is there to tell.
+			}
 			return
 		}
 	}

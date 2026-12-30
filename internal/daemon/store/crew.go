@@ -175,7 +175,7 @@ func (s *Store) ReceiveCrewReports(ctx context.Context, reports []CrewReport, ru
 	if len(reports) == 0 {
 		return nil
 	}
-	stmts := append(runEndsTold(runs), sqlite.Statement{SQL: `DELETE FROM crew_inbox WHERE delivered_at < ?`, Args: []any{nowUTC().Add(-keepDeliveredCrewReports).UnixNano()}})
+	stmts := append(runEndsTold(runs), sqlite.Statement{SQL: `DELETE FROM crew_inbox WHERE delivered_at < ? AND id NOT LIKE 'end:%'`, Args: []any{nowUTC().Add(-keepDeliveredCrewReports).UnixNano()}})
 	for _, r := range reports {
 		stmts = append(stmts, sqlite.Statement{
 			SQL:  `INSERT OR IGNORE INTO crew_inbox (id, thread_id, target_id, payload_json, created_at) VALUES (?, ?, ?, ?, ?)`,
@@ -225,7 +225,8 @@ func (s *Store) MarkCrewReportsDelivered(ctx context.Context, targetID string, i
 // stored yet. The note is in crew_inbox as if delivered, so nobody gets it.
 func untoldRunEnd(threadID, runID string, now int64) sqlite.Statement {
 	return sqlite.Statement{SQL: `INSERT OR IGNORE INTO crew_inbox (id, thread_id, target_id, payload_json, created_at, delivered_at)
-		SELECT 'end:' || ?, id, '', '{}', ?, ? FROM threads WHERE id = ? AND (kind = 'subagent' OR captain_id IS NOT NULL OR id IN (SELECT thread_id FROM crew_captains))`,
+		SELECT 'end:' || ?, id, '', '{}', ?, ? FROM threads WHERE id = ? AND (kind = 'subagent' OR captain_id IS NOT NULL
+			OR id IN (SELECT thread_id FROM crew_captains) OR parent_thread_id IN (SELECT id FROM threads WHERE kind = 'captain'))`,
 		Args: []any{runID, now, now, threadID}}
 }
 

@@ -398,7 +398,21 @@ func TestNewsPassedUpToAnotherMachineIsFromOneOfItsOwn(t *testing.T) {
 
 // The daemon stops after it stored a run's end, and before it stored its news.
 func TestRunEndOutlivesTheDaemon(t *testing.T) {
+	for name, kind := range map[string]protocol.ThreadCreateParams{"crew": {Kind: protocol.ThreadKindSubagent}, "thread below a Captain": {}} {
+		t.Run(name, func(t *testing.T) { testRunEndOutlivesTheDaemon(t, kind) })
+	}
+}
+
+func testRunEndOutlivesTheDaemon(t *testing.T, p protocol.ThreadCreateParams) {
 	w := newNewsWorld(t)
+	if p.Kind == "" {
+		p.Title, p.ParentThreadID, p.ProviderID, p.ModelID = "Worker", w.captain.ID, provider.MockDriverID, "mock-fast"
+		th, err := w.st.CreateThread(t.Context(), p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.crew = th
+	}
 	w.eng.CaptainReactor().Stop() // So nothing comes after the end.
 	send(t, w.eng, w.crew.ID)
 	waitUntil(t, 5*time.Second, func() bool {
