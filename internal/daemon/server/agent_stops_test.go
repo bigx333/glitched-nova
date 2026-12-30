@@ -48,7 +48,9 @@ func TestAgentStopsOnlyWhatItMayDrive(t *testing.T) {
 			for what, err := range ends(e.user, free.ID) {
 				wantOK(t, what+" by the user", err)
 			}
-			for what, err := range ends(agent, create(at, "Low", protocol.PermissionPlan, protocol.ThreadCreateParams{}).ID) {
+			// On another machine a thread counts as one with full access, unless the
+			// hub has a record of it.
+			for what, err := range ends(agent, create(e.srv, "Low", protocol.PermissionPlan, protocol.ThreadCreateParams{}).ID) {
 				wantOK(t, what+" of a thread that may do less", err)
 			}
 			for what, err := range ends(agent, create(e.srv, "Child", protocol.PermissionFullAccess, protocol.ThreadCreateParams{ParentThreadID: own.ID}).ID) {
@@ -106,7 +108,11 @@ func TestAgentArchivesNoCrewOfOthersThatStarts(t *testing.T) {
 		_, err := c.ThreadArchive(ctx, protocol.ThreadToggleParams{ID: res.Thread.ID, Value: true})
 		return err
 	}
-	stranger := f.agent(t, f.newCaptain(t, "Gemini").ID)
+	gemini, low := f.newCaptain(t, "Gemini"), protocol.PermissionSupervised
+	if _, err := f.app.ThreadUpdate(ctx, protocol.ThreadUpdateParams{ID: gemini.ID, PermissionMode: &low}); err != nil {
+		t.Fatal(err)
+	}
+	stranger := f.agent(t, gemini.ID)
 	wantForbidden(t, "archive by another Captain", archive(stranger))
 	_, err = stranger.ThreadStop(ctx, protocol.ThreadStopParams{ThreadID: res.Thread.ID})
 	wantForbidden(t, "stop by another Captain", err)
