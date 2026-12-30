@@ -4,6 +4,7 @@ import (
 	"log"
 	"net/url"
 	"slices"
+	"time"
 
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/mobile"
@@ -13,6 +14,15 @@ import (
 const (
 	phoneNotifyPrefKey = "phone.notifications"
 	phoneNotifyRefused = "Allow them for Glitched Nova in the phone's settings, then turn the switch on again."
+)
+
+const (
+	// phoneHoldMax is what Android gives a short foreground service. Before
+	// Android 14 nothing else ends it.
+	phoneHoldMax = 3 * time.Minute
+	// phoneHoldIdle is how long the app stays once no agent works: a missed
+	// end of a run is told of by then, or the next run has started.
+	phoneHoldIdle = defaultRunEndGrace + 5*time.Second
 )
 
 // phoneNotifier shows the phone's own notifications, for the events that the
@@ -36,8 +46,16 @@ type phoneNotifier struct {
 	asking   bool
 	byItself bool // The app asks, not the user's tap on the switch.
 	hidden   bool // The app is in the background.
-	release  func()
+	allows   bool // The system does, as it last said.
+
+	// While the app is held in the background.
+	release   func()
+	max, idle *time.Timer
 }
+
+// active reports whether notifications come: the user wants them, and the
+// system is known to allow them.
+func (n *phoneNotifier) active() bool { return n.want && n.allows }
 
 // start connects the shell, with what the user chose before, if anything.
 func (n *phoneNotifier) start(want, chosen bool) {
@@ -57,7 +75,7 @@ func (n *phoneNotifier) offer() {
 }
 
 func (n *phoneNotifier) set(on bool) {
-	n.want, n.chosen = on, true
+	n.want, n.chosen, n.allows = on, true, false
 	n.save(on)
 	n.check(true)
 }
@@ -88,7 +106,7 @@ func (n *phoneNotifier) check(ask bool) {
 					n.st.PushToast(state.ToastWarning, "Notifications are not allowed", phoneNotifyRefused)
 				}
 			}
-			n.sh.NotificationsOn = ok
+			n.allows, n.sh.NotificationsOn = ok, ok
 			n.sh.Sync()
 		})
 	}()
@@ -98,19 +116,60 @@ func (n *phoneNotifier) check(ask bool) {
 // it there, so while an agent works it asks for the time that it can get.
 func (n *phoneNotifier) suspend() {
 	n.hidden = true
-	if n.release == nil && n.sh.NotificationsOn &&
-		slices.ContainsFunc(slices.Concat(n.st.Threads, n.st.Captains), func(th protocol.Thread) bool { return !th.Archived && th.AtWork() }) {
+	if n.release == nil && n.active() && n.waiting() {
 		n.release = n.keepRunning("Waiting for your agents")
+		n.max = n.after(phoneHoldMax, n.letGo)
 	}
+}
+
+// waiting reports whether a thread may still have something to tell. One that
+// waits for the user has told it.
+func (n *phoneNotifier) waiting() bool {
+	return slices.ContainsFunc(slices.Concat(n.st.Threads, n.st.Captains, n.st.AllCrew()), func(th protocol.Thread) bool {
+		return !th.Archived && th.AtWork() && !n.st.NeedsYou(th)
+	})
+}
+
+// workChanged is called as threads and requests change.
+func (n *phoneNotifier) workChanged() {
+	switch {
+	case n.release == nil:
+	case n.waiting():
+		if n.idle != nil {
+			n.idle.Stop()
+			n.idle = nil
+		}
+	case n.idle == nil:
+		n.idle = n.after(phoneHoldIdle, func() {
+			n.idle = nil
+			if !n.waiting() {
+				n.letGo()
+			}
+		})
+	}
+}
+
+func (n *phoneNotifier) after(d time.Duration, fn func()) *time.Timer {
+	return time.AfterFunc(d, func() { n.dispatch(fn) })
+}
+
+// letGo has the system stop the app in the background as it likes.
+func (n *phoneNotifier) letGo() {
+	if n.release == nil {
+		return
+	}
+	n.max.Stop()
+	if n.idle != nil {
+		n.idle.Stop()
+	}
+	n.release()
+	n.release, n.idle = nil, nil
 }
 
 // resume is called as the app is back. The user may have been in the settings.
 func (n *phoneNotifier) resume() {
 	n.hidden = false
-	if n.release != nil {
-		n.release()
-		n.release = nil
-	}
+	n.letGo()
 	n.check(false)
 }
 

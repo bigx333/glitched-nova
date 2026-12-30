@@ -488,6 +488,62 @@ func TestQuestionAskedWhileTheLinkWasDownIsToldOf(t *testing.T) {
 	}
 }
 
+// A request can come as an event, in a list of the thread's requests and in the
+// list after a break of the link, in any order. The user hears of it once.
+func TestQuestionIsToldOfOnce(t *testing.T) {
+	event := func(b *clientBackend, st *state.AppState, req protocol.RuntimeRequest) {
+		ev := protocol.RealtimeEvent{Type: protocol.RealtimeDelta, Delta: &protocol.DeltaEvent{
+			Kind: protocol.DeltaRuntimeRequest, ThreadID: "th", RuntimeRequest: &protocol.RuntimeRequestDelta{Request: req},
+		}}
+		st.ApplyRealtimeEvent(ev)
+		b.handleSideEffectsOnUI(st, ev, nil)
+	}
+	for _, order := range []string{"event list hydrate", "list event hydrate", "hydrate event list", "list hydrate"} {
+		t.Run(order, func(t *testing.T) {
+			req := protocol.RuntimeRequest{ID: "new", ThreadID: "th", Kind: protocol.RequestKindClarify, Status: protocol.RequestStatusPending, Title: "new"}
+			var mu sync.Mutex
+			var open []protocol.RuntimeRequest
+			hub := newScriptedHub(t, func(method string, _ int) (any, *protocol.RPCError) {
+				mu.Lock()
+				defer mu.Unlock()
+				switch method {
+				case protocol.MethodRequestList:
+					return protocol.RequestListResult{Requests: open}, nil
+				case protocol.MethodSettingsGet:
+					return protocol.AppPreferences{SystemNotifications: true}, nil
+				}
+				return nil, nil
+			})
+			b, st, ui := hub.dial(t)
+			told := 0
+			b.SetNotifyFunc(func(_, _, _, _ string) { told++ })
+			if err := b.Hydrate(t.Context(), st); err != nil {
+				t.Fatal(err)
+			}
+			mu.Lock()
+			open = []protocol.RuntimeRequest{req}
+			mu.Unlock()
+			r := newCDCRefresher(t.Context(), b, st)
+			defer r.stop()
+			for _, way := range strings.Fields(order) {
+				var err error
+				switch way {
+				case "event":
+					ui.run(func() { event(b, st, req) })
+				case "list":
+					err = r.refreshTable(protocol.HintEvent{Table: protocol.TableRuntimeRequests, Scopes: protocol.HintScopes{ThreadID: "th"}})
+				case "hydrate":
+					err = b.Hydrate(t.Context(), st)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				ui.eventually(t, "the notification", func() bool { return told == 1 })
+			}
+		})
+	}
+}
+
 func TestClosingTheWindowAsksWhileItIsStillThere(t *testing.T) {
 	shell.SetKeepRunningAfterQuit(false)
 	st := state.NewAppState(nil)

@@ -137,6 +137,7 @@ func main() {
 		chosen := preferences.Get(phoneNotifyPrefKey, &wantNotifications)
 		notifier.start(wantNotifications, chosen)
 		backend.setPhoneNotifier(notifier)
+		backend.SetTraySyncFunc(notifier.workChanged)
 		mygo.Power.OnSuspend(notifier.suspend)
 		mygo.Power.OnResume(notifier.resume)
 		visualRT.AttachWindow(win)
@@ -145,6 +146,7 @@ func main() {
 		cleanup := func() {
 			closeOnce.Do(func() {
 				bgCancel()
+				notifier.letGo()
 				visualRT.Close()
 				mygoprotocol.Unhandle(visuals.Scheme)
 				hubMgr.Close()

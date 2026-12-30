@@ -64,6 +64,9 @@ type clientBackend struct {
 	// requestsClient is the client whose open requests the UI state has. What
 	// a later hydration finds beyond them was asked while the link was down.
 	requestsClient *client.Client
+	// toldRequests are the requests that the user heard of or that were there
+	// before, by ID.
+	toldRequests map[string]bool
 	// turnEnds is what is known of each thread's last turn that ended.
 	turnEnds map[string]*turnEnd
 	// runEndGrace is how long the event of a run's end may come after the
@@ -99,6 +102,7 @@ func (b *clientBackend) SetClient(cli *client.Client) {
 	b.client = cli
 	b.prefsClient = nil
 	b.requestsClient = nil
+	b.toldRequests = nil
 	b.turnEnds = nil
 	b.missed = nil
 	b.mu.Unlock()
@@ -186,6 +190,12 @@ func (b *clientBackend) setPhoneNotifier(n *phoneNotifier) {
 	b.mu.Lock()
 	b.phone = n
 	b.mu.Unlock()
+}
+
+func (b *clientBackend) onPhone() bool {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	return b.phone != nil
 }
 
 // SetTraySyncFunc registers a UI-thread callback invoked whenever thread list,
@@ -626,7 +636,7 @@ func (b *clientBackend) notifyUser(st *state.AppState, threadID, title, subtitle
 	fn, phone := b.notify, b.phone
 	b.mu.RUnlock()
 	if phone != nil {
-		if phone.sh.NotificationsOn {
+		if phone.active() {
 			phone.tell(threadID, title, subtitle, body)
 		}
 		return
@@ -1826,8 +1836,7 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 			st.Sandboxes = snap.sandboxes
 		}
 		if snap.hasReqs {
-			known := pendingRequestIDs(st)
-			defer b.tellOfNewRequests(st, cli, known)
+			defer b.tellOfNewRequests(st, cli, true)
 			st.ApplyPendingRequestSnapshot(snap.pendingReqs, snap.reqsFailedHosts, snap.reqsToken, snap.reqsGen)
 		}
 		if snap.hasThreads || snap.hasCaptains || snap.hasReqs {
@@ -1945,39 +1954,48 @@ func (b *clientBackend) recordHints() (replay func()) {
 	}
 }
 
-func pendingRequestIDs(st *state.AppState) map[string]bool {
-	ids := make(map[string]bool)
-	for tid := range st.ActiveRequests {
-		for _, req := range st.PendingRequestsFor(tid) {
-			ids[req.ID] = true
-		}
-	}
-	return ids
-}
-
-// tellOfNewRequests tells of the open requests that aren't in known. The hub
-// doesn't repeat them after a break of the link. At the first reading they are
-// no news.
-func (b *clientBackend) tellOfNewRequests(st *state.AppState, cli *client.Client, known map[string]bool) {
+// tellOfNewRequests tells of the open requests in the UI state that the user
+// didn't hear of. The hub doesn't repeat them after a break of the link. The
+// first list of a client, which is a snapshot of all, is no news.
+func (b *clientBackend) tellOfNewRequests(st *state.AppState, cli *client.Client, snapshot bool) {
 	b.mu.Lock()
 	first := b.requestsClient != cli
-	if b.client == cli {
-		b.requestsClient = cli
-	}
-	b.mu.Unlock()
-	if first {
+	if first && (!snapshot || b.client != cli) {
+		b.mu.Unlock()
 		return
 	}
+	b.requestsClient = cli
+	b.mu.Unlock()
 	for tid := range st.ActiveRequests {
 		for _, req := range st.PendingRequestsFor(tid) {
-			if !known[req.ID] {
+			if first {
+				b.noteRequest(req.ID)
+			} else {
 				b.tellOfRequest(st, req, nil)
 			}
 		}
 	}
 }
 
+// noteRequest reports whether the request with id is news.
+func (b *clientBackend) noteRequest(id string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.toldRequests[id] {
+		return false
+	}
+	if b.toldRequests == nil {
+		b.toldRequests = make(map[string]bool)
+	}
+	b.toldRequests[id] = true
+	return true
+}
+
+// tellOfRequest tells of a request, once however often the hub sends it.
 func (b *clientBackend) tellOfRequest(st *state.AppState, req protocol.RuntimeRequest, player *theme.SoundPlayer) {
+	if !b.noteRequest(req.ID) {
+		return
+	}
 	if player == nil {
 		player = st.Sound
 	}
@@ -2157,6 +2175,9 @@ func (b *clientBackend) tellOfRunEnd(st *state.AppState, threadID string, status
 	body := "Your agent finished its run."
 	switch status {
 	case protocol.RunStatusCompleted:
+		if b.onPhone() && slices.ContainsFunc(st.AllCrew(), func(th protocol.Thread) bool { return th.ID == threadID }) {
+			return // Its Captain hears of it.
+		}
 	case protocol.RunStatusFailed:
 		title = "Run failed"
 		if errText != "" {
@@ -3594,6 +3615,7 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 						r.state.ReconcileRuntimeRequests(k, v, r.state.RequestsChangedSince(k, asked))
 					}
 				}
+				r.backend.tellOfNewRequests(r.state, cli, false)
 				r.backend.syncTray()
 			})
 		}

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -56,8 +57,10 @@ func TestPhoneTellsOfWhatTheDesktopTellsOf(t *testing.T) {
 	st.Threads = []protocol.Thread{{ID: "th", Title: "Deploy"}}
 	b := newClientBackend(nil)
 	b.setPhoneNotifier(f.n)
+	asked := 0
 	ask := func() {
-		b.tellOfRequest(st, protocol.RuntimeRequest{ID: "r", ThreadID: "th", Title: "Ship it?"}, nil)
+		asked++
+		b.tellOfRequest(st, protocol.RuntimeRequest{ID: fmt.Sprint("r", asked), ThreadID: "th", Title: "Ship it?"}, nil)
 	}
 	want := func(when, title, subtitle string) {
 		t.Helper()
@@ -76,6 +79,12 @@ func TestPhoneTellsOfWhatTheDesktopTellsOf(t *testing.T) {
 	b.tellOfRunEnd(st, "th", protocol.RunStatusCompleted, "")
 	want("the end of a run", "Turn completed", "Deploy")
 
+	// Of the crew, only what asks or failed.
+	st.Subagents = []protocol.Thread{{ID: "crew", Title: "Build", CaptainID: "cap", Kind: protocol.ThreadKindSubagent}}
+	b.tellOfRunEnd(st, "crew", protocol.RunStatusCompleted, "")
+	b.tellOfRunEnd(st, "crew", protocol.RunStatusFailed, "")
+	want("a crew thread that failed", "Run failed", "Build")
+
 	// None for the chat on the screen, but again once the app is out of sight.
 	sh.ActiveThreadID = "th"
 	ask()
@@ -87,10 +96,11 @@ func TestPhoneTellsOfWhatTheDesktopTellsOf(t *testing.T) {
 
 	// None with the switch off.
 	sh.ActiveThreadID = ""
-	sh.NotificationsOn = false
 	f.n.set(false)
 	ask()
-	sh.NotificationsOn = true
+	f.n.set(true)
+	ask() // The system hasn't answered yet.
+	f.runUI()
 	b.tellOfRunEnd(st, "th", protocol.RunStatusCompleted, "")
 	want("only the last one", "Turn completed", "Deploy")
 	if len(f.notes) != 0 {
@@ -162,15 +172,35 @@ func TestPhoneAsksOnceByItself(t *testing.T) {
 
 func TestPhoneKeepsRunningOnlyWhileAnAgentWorks(t *testing.T) {
 	f := newFakePhone(true, true)
+	st := f.n.st
 	f.n.suspend()
 	if f.held != 0 {
 		t.Fatal("runs on with nothing to wait for")
 	}
-	f.n.st.Threads = []protocol.Thread{{ID: "th", Status: protocol.ThreadStatusWorking, ActiveRunID: "r"}}
+	st.Subagents = []protocol.Thread{{ID: "crew", Kind: protocol.ThreadKindSubagent, Status: protocol.ThreadStatusWorking, ActiveRunID: "r"}}
 	f.n.suspend()
 	if f.held != 1 {
-		t.Fatal("doesn't run on while an agent works")
+		t.Fatal("doesn't run on while crew works")
 	}
+	if f.n.workChanged(); f.n.idle != nil {
+		t.Fatal("lets go while crew works")
+	}
+	st.Subagents[0].NeedsAttention = true // It asked, which the user heard of.
+	if f.n.workChanged(); f.n.idle == nil || f.held != 1 {
+		t.Fatal("must let go, but not before the notification is out")
+	}
+	f.n.idle.Reset(0)
+	if f.runUI(); f.held != 0 {
+		t.Fatal("still held with nothing to wait for")
+	}
+
+	st.Subagents[0].NeedsAttention = false
+	f.n.suspend()
+	f.n.max.Reset(0)
+	if f.runUI(); f.held != 0 {
+		t.Fatal("held longer than the system allows")
+	}
+	f.n.suspend()
 	if f.n.resume(); f.held != 0 {
 		t.Fatal("still held when the app is back")
 	}
