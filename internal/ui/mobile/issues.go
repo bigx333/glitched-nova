@@ -94,14 +94,14 @@ type issueGroup struct {
 }
 
 type issuesView struct {
-	waiting bool   // The hub has not sent its issues yet.
-	problem string // Why it couldn't, if it is known.
-	any     bool   // There are issues, also if none pass the filters.
+	waiting bool // The hub has not sent its issues yet.
+	why     state.IssuesMissing
+	any     bool // There are issues, also if none pass the filters.
 	groups  []issueGroup
 }
 
 func (v issuesView) equal(o issuesView) bool {
-	return v.waiting == o.waiting && v.problem == o.problem && v.any == o.any && slices.EqualFunc(v.groups, o.groups, func(a, b issueGroup) bool {
+	return v.waiting == o.waiting && v.why == o.why && v.any == o.any && slices.EqualFunc(v.groups, o.groups, func(a, b issueGroup) bool {
 		return a.state == b.state && a.total == b.total && slices.Equal(a.rows, b.rows)
 	})
 }
@@ -115,7 +115,7 @@ func newIssuesView(st *state.AppState, is *issuesUI) issuesView {
 	all := state.IssueFilter{Priority: state.AnyIssuePriority}
 	v := issuesView{any: len(all.Of(st.Issues)) > 0}
 	if v.waiting = states == nil || !v.any && !st.IssuesListed(); v.waiting {
-		v.problem = st.IssuesProblem()
+		v.why = st.WhyNoIssues()
 	}
 	all.Query, all.ProjectID = is.search.Get(), is.project.Get()
 	all.StateID, all.LabelID, all.Priority = is.filters.state.Get(), is.filters.label.Get(), is.filters.priority.Get()
@@ -269,16 +269,17 @@ func renderIssueProjects(st *state.AppState, is *issuesUI) {
 func renderIssueGroups(st *state.AppState, s *Shell, v issuesView) {
 	is := s.issues
 	switch {
-	case v.waiting && issuesOffline(st):
-		EmptyState(theme.EmptyStateSpec{Icon: "exclamationmark.triangle", Title: "Not connected to the hub", Body: "The issues appear once the app reaches the hub again."})
-		return
-	case v.problem != "":
-		EmptyState(theme.EmptyStateSpec{Icon: "exclamationmark.triangle", Title: "Couldn't load the issues", Body: v.problem, Action: func() {
-			Button("mobile-issues-again", ButtonSpec{Variant: ButtonSecondary, Icon: "arrow.clockwise", Label: "Try again"}).OnClick(func() { refreshIssues(st, is) })
-		}})
+	case v.waiting && v.why.Loading:
+		loadingState(v.why.Title)
 		return
 	case v.waiting:
-		loadingState("Loading issues…")
+		spec := theme.EmptyStateSpec{Icon: "exclamationmark.triangle", Title: v.why.Title, Body: v.why.Body}
+		if v.why.Failed {
+			spec.Action = func() {
+				Button("mobile-issues-again", ButtonSpec{Variant: ButtonSecondary, Icon: "arrow.clockwise", Label: "Try again"}).OnClick(func() { refreshIssues(st, is) })
+			}
+		}
+		EmptyState(spec)
 		return
 	case !v.any:
 		EmptyState(theme.EmptyStateSpec{Icon: "circle.inset.filled", Title: "No issues yet", Body: "Create one to track work, or ask an agent to.", Action: func() {
@@ -388,18 +389,25 @@ func readIssues(st *state.AppState, done func()) {
 	}
 	var res protocol.IssueListResult
 	// A live update that comes meanwhile, or is still to come, is newer.
-	type lists struct {
-		issues *protocol.Issue
-		states *protocol.IssueState
-		labels *protocol.IssueLabel
+	// The issues, their states and their labels each come on their own.
+	type issuesAt struct {
+		rev   state.TableRev
+		first *protocol.Issue
 	}
-	applied := func() lists {
-		return lists{firstOf(st.Issues), firstOf(st.IssueStates), firstOf(st.IssueLabels)}
+	type statesAt struct {
+		rev   state.TableRev
+		first *protocol.IssueState
 	}
-	rev := func() state.TableRev {
-		return st.TableRev(protocol.TableIssues, protocol.TableIssueComments, protocol.TableIssueRelations, protocol.TableIssueStates, protocol.TableIssueLabels)
+	type labelsAt struct {
+		rev   state.TableRev
+		first *protocol.IssueLabel
 	}
-	asked, had := rev(), applied()
+	at := func() (issuesAt, statesAt, labelsAt) {
+		return issuesAt{st.TableRev(protocol.TableIssues, protocol.TableIssueComments, protocol.TableIssueRelations), firstOf(st.Issues)},
+			statesAt{st.TableRev(protocol.TableIssueStates), firstOf(st.IssueStates)},
+			labelsAt{st.TableRev(protocol.TableIssueLabels), firstOf(st.IssueLabels)}
+	}
+	issues, states, labels := at()
 	call, epoch := st.PinHub().Call, st.HubEpoch()
 	st.IssuesAsked()
 	runBackend(st, func(ctx context.Context) error {
@@ -417,13 +425,19 @@ func readIssues(st *state.AppState, done func()) {
 			st.Touch(state.DomainData)
 			return
 		}
-		newer := rev() != asked || applied() != had
-		if newer && st.IssuesListed() {
-			return
+		issuesNow, statesNow, labelsNow := at()
+		if issuesNow == issues || !st.IssuesListed() {
+			st.SetIssues(res.Issues)
 		}
-		st.ShowIssueList(&res)
-		if len(res.States) > 0 && !newer {
-			st.IssueStates, st.IssueLabels = res.States, res.Labels
+		// Every hub has states: an answer without any is from one that doesn't
+		// send them along.
+		if len(res.States) > 0 {
+			if statesNow == states || len(st.IssueStates) == 0 {
+				st.IssueStates = res.States
+			}
+			if labelsNow == labels {
+				st.IssueLabels = res.Labels
+			}
 		}
 		st.Touch(state.DomainData)
 	})

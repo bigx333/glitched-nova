@@ -480,11 +480,11 @@ func renderIssuesList(st *state.AppState, is *issuesPageState, states *ui.Memo[[
 func renderIssuesEmpty(st *state.AppState, is *issuesPageState) {
 	type what struct {
 		live, listed bool
-		problem      string
+		why          state.IssuesMissing
 	}
 	ui.DynamicOn(func() what {
 		st.Track(state.DomainData)
-		return what{hasLiveIssues(st.Issues), st.IssuesListed(), st.IssuesProblem()}
+		return what{hasLiveIssues(st.Issues), st.IssuesListed(), st.WhyNoIssues()}
 	}, func(now what) {
 		newIssue := func() {
 			primaryActionButton("iss-empty-new", "plus", "New Issue", func() {
@@ -502,9 +502,9 @@ func renderIssuesEmpty(st *state.AppState, is *issuesPageState) {
 			},
 		}
 		if !now.live && !now.listed {
-			spec = theme.EmptyStateSpec{Icon: "circle.inset.filled", Title: "Loading issues…", Action: newIssue}
-			if now.problem != "" {
-				spec.Icon, spec.Title, spec.Body = "exclamationmark.triangle", "Couldn't load the issues", now.problem
+			spec = theme.EmptyStateSpec{Icon: "exclamationmark.triangle", Title: now.why.Title, Body: now.why.Body, Action: newIssue}
+			if now.why.Loading {
+				spec.Icon = "circle.inset.filled"
 			}
 		}
 		if now.live {

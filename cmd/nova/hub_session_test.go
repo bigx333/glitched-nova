@@ -806,3 +806,31 @@ func TestIssuesOfABusyHub(t *testing.T) {
 	close(release)
 	ui.eventually(t, "the issues", func() bool { return st.IssuesListed() && st.IssuesProblem() == "" })
 }
+
+// A list that still waits for the UI survives a later read that fails.
+func TestFailedReadKeepsTheIssuesThatWait(t *testing.T) {
+	hub := newScriptedHub(t, func(method string, n int) (any, *protocol.RPCError) {
+		if method == protocol.MethodIssueList && n > 1 {
+			return nil, &protocol.RPCError{Code: protocol.ErrCodeInternal, Message: "busy"}
+		}
+		return protocol.IssueListResult{Issues: []protocol.Issue{{ID: "i"}}}, nil
+	})
+	b, _, _ := hub.dial(t)
+	var queued []func()
+	b.SetDispatcher(func(fn func()) { queued = append(queued, fn) })
+	st := state.NewAppState(b)
+	r := &cdcRefresher{ctx: context.Background(), backend: b, state: st, forceCoalesceUI: true}
+	hint := protocol.HintEvent{Table: protocol.TableIssues, Op: protocol.HintUpdate}
+	if err := r.refreshTable(hint); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.refreshTable(hint); err == nil {
+		t.Fatal("the second read worked")
+	}
+	for _, fn := range queued {
+		fn()
+	}
+	if !st.IssuesListed() || len(st.Issues) != 1 || st.IssuesProblem() == "" {
+		t.Errorf("listed %v, issues %v, problem %q", st.IssuesListed(), st.Issues, st.IssuesProblem())
+	}
+}

@@ -3793,7 +3793,8 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 				r.state.Touch(state.DomainData)
 			})
 		} else if err != nil && r.ctx.Err() == nil {
-			r.dispatchCDC(protocol.TableIssues, func() {
+			// A key of its own: a list that still waits for the UI stays.
+			r.dispatchCDC(protocol.TableIssues+":failed", func() {
 				r.state.IssuesFailed(err)
 				r.state.Touch(state.DomainData)
 			})

@@ -197,23 +197,40 @@ func TestPhoneIssuesRefresh(t *testing.T) {
 		t.Fatalf("title = %q after a refresh", got)
 	}
 
-	hub.issues[0].Title = "Older"
-	for name, live := range map[string]func(){
-		"issues": func() { st.Issues = slices.Clone(st.Issues) },
-		"states": func() {
-			st.IssueStates = slices.Clone(st.IssueStates)
-			st.IssueStates[0].Name = "Shipped"
-		},
-		"labels": func() { st.IssueLabels = []protocol.IssueLabel{{ID: "l1", Name: "New"}} },
-	} {
-		hub.onList = live
+	// Each list has its own age: what came live stays, the rest is shown.
+	for _, live := range []string{"issues", "states", "labels"} {
+		hub.issues[0].Title = "Old"
+		hub.onList = nil
 		refreshIssues(st, sh.issues)
-		if got := st.Issues[0].Title; got != "Read anew" {
-			t.Errorf("%s changed meanwhile, but the older list was shown", name)
+		st.IssueStates = phoneIssueStates()
+		st.IssueStates[0].Name = "Stale"
+		st.IssueLabels = []protocol.IssueLabel{{ID: "l0", Name: "Stale"}}
+		hub.issues[0].Title = "Answer"
+		hub.onList = func() {
+			switch live {
+			case "issues":
+				st.Issues = slices.Clone(st.Issues)
+				st.Issues[0].Title = "Live"
+			case "states":
+				st.IssueStates = slices.Clone(st.IssueStates)
+				st.IssueStates[0].Name = "Live"
+			case "labels":
+				st.IssueLabels = []protocol.IssueLabel{{ID: "l1", Name: "Live"}}
+			}
 		}
-	}
-	if st.IssueStates[0].Name != "Shipped" || len(st.IssueLabels) != 1 {
-		t.Errorf("live states or labels were undone: %v, %v", st.IssueStates, st.IssueLabels)
+		refreshIssues(st, sh.issues)
+		title, stateName, labels := "Answer", phoneIssueStates()[0].Name, 0
+		switch live {
+		case "issues":
+			title = "Live"
+		case "states":
+			stateName = "Live"
+		case "labels":
+			labels = 1
+		}
+		if st.Issues[0].Title != title || st.IssueStates[0].Name != stateName || len(st.IssueLabels) != labels {
+			t.Errorf("%s came live: title %q, state %q, labels %v", live, st.Issues[0].Title, st.IssueStates[0].Name, st.IssueLabels)
+		}
 	}
 }
 

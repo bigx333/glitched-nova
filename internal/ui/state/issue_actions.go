@@ -134,6 +134,26 @@ func (s *AppState) IssuesListed() bool { return s.issuesListed }
 // failed. It is "" while the first one is still to come.
 func (s *AppState) IssuesProblem() string { return s.issuesProblem }
 
+// IssuesMissing is what a page says instead of issues that aren't there.
+type IssuesMissing struct {
+	Title, Body string
+	Failed      bool // Body is why, and trying again may help.
+	Loading     bool
+}
+
+// WhyNoIssues says why the hub's issues aren't there. Ask it only while
+// IssuesListed is false or their states are missing.
+func (s *AppState) WhyNoIssues() IssuesMissing {
+	_ = s.Track(DomainData, DomainConnection)
+	switch {
+	case s.Connection != ConnConnected:
+		return IssuesMissing{Title: "Not connected to the hub", Body: "The issues appear once the app reaches the hub again."}
+	case s.issuesProblem != "":
+		return IssuesMissing{Title: "Couldn't load the issues", Body: s.issuesProblem, Failed: true}
+	}
+	return IssuesMissing{Title: "Loading issues…", Loading: true}
+}
+
 // IssuesAsked notes that the issues are read (again).
 func (s *AppState) IssuesAsked() {
 	if s.issuesProblem != "" {
