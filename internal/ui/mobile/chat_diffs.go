@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"path"
 	"slices"
+	"strings"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/style"
@@ -68,8 +69,8 @@ func renderDiffCard(st *state.AppState, s *Shell, threadID string, e timeline.En
 			_ = st.Track(state.DomainThreads, state.DomainData) // the thread's folder
 			shown := slices.Clone(files)
 			for i, file := range files {
-				if inside, ok := panes.ChangedPath(st, threadID, file); ok {
-					shown[i] = inside
+				if inside, ok := panes.ChangedPath(st, threadID, file); ok && strings.HasPrefix(inside, "./") {
+					shown[i] = strings.TrimPrefix(inside, "./")
 				}
 			}
 			return shown

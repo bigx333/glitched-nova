@@ -18,6 +18,7 @@ import (
 type diffsHub struct {
 	*mockMobileBackend
 	files []protocol.DiffFile
+	in    string // the thread's folder in the repository
 	asked []protocol.GitDiffParams
 	done  []any
 	fail  map[string]error // by method
@@ -31,7 +32,7 @@ func (h *diffsHub) Call(ctx context.Context, method string, params, result any) 
 	switch p := params.(type) {
 	case protocol.GitDiffParams:
 		h.asked = append(h.asked, p)
-		return copyJSON(protocol.GitDiffResult{Files: h.files}, result)
+		return copyJSON(protocol.GitDiffResult{Files: h.files, Folder: h.in}, result)
 	case protocol.GitCommitParams:
 		h.done, h.files = append(h.done, p), nil
 		return copyJSON(protocol.GitCommitResult{SHA: "0123456789"}, result)

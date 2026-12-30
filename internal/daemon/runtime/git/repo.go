@@ -574,10 +574,20 @@ func (r *Runner) diffWorkingTree(ctx context.Context, dir, base, pathFilter stri
 
 	return protocol.GitDiffResult{
 		Scope:    protocol.DiffScopeUncommitted,
+		Folder:   folderIn(topLevel, dir),
 		FromSHA:  headSHA,
 		Files:    files,
 		DiffStat: stat,
 	}, nil
+}
+
+// folderIn returns where dir is below top, "" for top itself.
+func folderIn(top, dir string) string {
+	rel, err := filepath.Rel(top, canonicalPath(dir))
+	if err != nil || rel == "." {
+		return ""
+	}
+	return filepath.ToSlash(rel)
 }
 
 func buildUntrackedDiffFile(topLevel, relPath string, maxFileBytes, remainingTotalBytes int) (protocol.DiffFile, bool) {

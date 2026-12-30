@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"path"
+	"path/filepath"
 	"strings"
 
 	"github.com/egoist/mygo/style"
@@ -25,16 +26,23 @@ func ThreadFolder(st *state.AppState, threadID string) (hostID, root string) {
 }
 
 // ChangedPath turns the name that an agent gives a file, a whole path or one
-// from its folder, into the one that the file has among the thread's changes.
-// A file outside the folder has none.
+// from its folder, into its path from there, which begins with "./" or "../".
+// Changes.Path makes it the hub's, once the hub has said where the folder is in
+// the repository. It returns false if the app doesn't know the folder.
 func ChangedPath(st *state.AppState, threadID, name string) (string, bool) {
 	if path.IsAbs(name) {
 		_, root := ThreadFolder(st, threadID)
-		inside, ok := strings.CutPrefix(path.Clean(name), strings.TrimSuffix(path.Clean(root), "/")+"/")
-		return inside, ok && inside != ""
+		rel, err := filepath.Rel(root, name)
+		if !path.IsAbs(root) || err != nil {
+			return "", false
+		}
+		name = filepath.ToSlash(rel)
 	}
 	name = path.Clean(name)
-	return name, name != "." && name != ".." && !strings.HasPrefix(name, "../")
+	if name == ".." || strings.HasPrefix(name, "../") {
+		return name, true
+	}
+	return "./" + name, true
 }
 
 // ListFolder returns a function that reads what is in the folder dir of a

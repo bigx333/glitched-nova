@@ -262,7 +262,7 @@ func renderPullFile(st *state.AppState, ps *pullsUI, id, name string) {
 				changedFileHead(f.DiffFile, ok, func() { viewedButton(f, func() { ps.ToggleViewed(st, id, name) }) })
 			})
 			theme.Divider()
-			changedFileDiff(st, func() (protocol.DiffFile, bool) { f, ok := file(); return f.DiffFile, ok }, "The changes were updated since.", func(f protocol.DiffFile) *editor.DiffState {
+			changedFileDiff(st, func() (protocol.DiffFile, bool) { f, ok := file(); return f.DiffFile, ok }, func() (string, string) { return changedNoMore, "The changes were updated since." }, func(f protocol.DiffFile) *editor.DiffState {
 				return pulls.DiffOf(protocol.PullDiffFile{DiffFile: f}, 0)
 			})
 			key := pulls.FileDraft(id, name)
@@ -289,9 +289,11 @@ func changedFileHead(f protocol.DiffFile, changed bool, lead func()) {
 	})
 }
 
+const changedNoMore = "This file isn't changed any more"
+
 // changedFileDiff shows the diff of a file, as view makes it, in one column:
-// two don't fit. gone says why the file may not be there.
-func changedFileDiff(st *state.AppState, file func() (protocol.DiffFile, bool), gone string, view func(protocol.DiffFile) *editor.DiffState) {
+// two don't fit. gone says what it means if the file isn't there.
+func changedFileDiff(st *state.AppState, file func() (protocol.DiffFile, bool), gone func() (title, body string), view func(protocol.DiffFile) *editor.DiffState) {
 	type shown struct {
 		path, old, new, patch string
 		binary, ok            bool
@@ -303,7 +305,8 @@ func changedFileDiff(st *state.AppState, file func() (protocol.DiffFile, bool), 
 			return shown{f.Path, f.OldContent, f.NewContent, f.Patch, f.Binary, ok}
 		}, func(t shown) {
 			if !t.ok {
-				EmptyState(theme.EmptyStateSpec{Icon: "doc.text", Title: "This file isn't changed any more", Body: gone})
+				title, body := gone()
+				EmptyState(theme.EmptyStateSpec{Icon: "doc.text", Title: title, Body: body})
 				return
 			}
 			if t.binary || t.old+t.new+t.patch == "" {
