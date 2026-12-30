@@ -245,7 +245,8 @@ func TestAgentStopsOnlyWhatWasLookedUp(t *testing.T) {
 	}
 }
 
-// Whose child a thread on another machine is, that machine says.
+// A thread on another machine is the child of one that both the hub and that
+// machine call its parent.
 func TestAgentStopsItsChildElsewhere(t *testing.T) {
 	ctx := t.Context()
 	e, peer := newAgentAccessEnv(t), startTestServer(t)
@@ -280,11 +281,13 @@ func TestAgentStopsItsChildElsewhere(t *testing.T) {
 	for _, srv := range []*server.Server{e.srv, peer} { // A shared workspace made it read-only.
 		sql(srv, `UPDATE threads SET permission_mode = 'full_access' WHERE id = '`+id+`'`)
 	}
-	stop := func() error {
-		_, err := newAgentClient(t, e.srv, own.ID).ThreadStop(ctx, protocol.ThreadStopParams{ThreadID: id})
+	stop := func(by string) error {
+		_, err := newAgentClient(t, e.srv, by).ThreadStop(ctx, protocol.ThreadStopParams{ThreadID: id})
 		return err
 	}
-	wantOK(t, "a stop by the parent", stop())
-	sql(peer, `UPDATE subagent_states SET parent_thread_id = 'thr_other'`)
-	wantForbidden(t, "a stop by one that only the hub calls the parent", stop())
+	wantOK(t, "a stop by the parent", stop(own.ID))
+	other := e.thread(t, protocol.PermissionSupervised)
+	sql(peer, `UPDATE subagent_states SET parent_thread_id = '`+other.ID+`'`)
+	wantForbidden(t, "a stop by one that only the hub calls the parent", stop(own.ID))
+	wantForbidden(t, "a stop by one that only its machine calls the parent", stop(other.ID))
 }

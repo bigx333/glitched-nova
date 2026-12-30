@@ -268,8 +268,8 @@ type callTarget struct {
 
 type callTargetKey struct{}
 
-// resolveTarget finds the thread id. If it is on another machine, only that one
-// says who its parent is, and records here count only if they name that machine.
+// resolveTarget finds the thread id. If it is on another machine, records here
+// count only if they name that one, and it has a parent only if both agree on it.
 // Without one the thread counts as having full access, and nothing is woken.
 func (s *Server) resolveTarget(ctx context.Context, id string) callTarget {
 	id = strings.TrimSpace(id)
@@ -302,7 +302,9 @@ func (s *Server) resolveTarget(ctx context.Context, id string) callTarget {
 	if err := s.proxyTypedRPC(ctx, t.HostID, protocol.MethodThreadGet, protocol.IDParams{ID: id}, &there); err != nil || there.ID != id {
 		return t
 	}
-	t.ParentID = there.ParentThreadID
+	if child && there.ParentThreadID == row.ParentThreadID {
+		t.ParentID = row.ParentThreadID
+	}
 	if !isUnsetMode(recorded) && !isUnsetMode(there.PermissionMode) { // Else a default, which only that machine knows.
 		// The machine could say anything, so its word only counts for more.
 		t.Mode = higherPermissionMode(higherPermissionMode(recorded, there.PermissionMode), there.LivePermissionMode)
