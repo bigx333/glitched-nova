@@ -220,7 +220,7 @@ type Server struct {
 	remoteSubagentOwners map[string]string
 
 	remoteHistorySyncMu sync.Mutex
-	remoteHistorySync   map[string]*remoteHistorySyncState
+	remoteHistorySync   map[remoteHistorySyncKey]*remoteHistorySyncState
 
 	prBodyMu    sync.Mutex
 	prBodyLocks map[string]*sync.Mutex
@@ -559,7 +559,7 @@ func New(cfg Config) (*Server, error) {
 		remoteVisuals:            make(map[string]remoteVisualOwner),
 		visualCopies:             make(map[visualCopyJob]bool),
 		remoteSubagentOwners:     make(map[string]string),
-		remoteHistorySync:        make(map[string]*remoteHistorySyncState),
+		remoteHistorySync:        make(map[remoteHistorySyncKey]*remoteHistorySyncState),
 		prBodyLocks:              make(map[string]*sync.Mutex),
 		tickets:                  make(map[string]wsTicket),
 		conns:                    make(map[*wsConn]struct{}),

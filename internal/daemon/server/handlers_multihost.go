@@ -3308,10 +3308,7 @@ func (s *Server) resolveThreadHost(ctx context.Context, threadID string) string 
 		}
 	}
 	if owner != "" {
-		if r := client.RouteOf(ctx); r.Search && slices.Contains(r.Passed, owner) {
-			return "" // It asked, so it doesn't have it.
-		}
-		return owner
+		return s.unlessPassed(ctx, owner)
 	}
 	if way := s.knownRoute(ctx, s.threadRoutes, threadID); way != "" {
 		return way
