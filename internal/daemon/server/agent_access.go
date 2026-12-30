@@ -200,6 +200,7 @@ type agentCaller struct {
 // of it, with the access it has there, and is empty if that wasn't asked.
 type callTarget struct {
 	ID, HostID, ParentID, CaptainID string
+	Crew                            string // that the caller reaches it by, if by nothing else
 	Found, Gone, Here               bool
 	Mode                            protocol.PermissionMode // the most it may do
 	Thread                          protocol.Thread

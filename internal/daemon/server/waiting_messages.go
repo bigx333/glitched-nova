@@ -72,7 +72,7 @@ func (s *Server) inSendOrder(req protocol.Request, run func()) func() {
 // instead, and p only has the thread.
 func (s *Server) sendOrKeep(ctx context.Context, hostID, commandID string, p protocol.MessageSendParams, answer *protocol.RequestResolveParams) (any, error) {
 	p.CommandID = commandID
-	send := func(ctx context.Context) (any, error) { return s.sendToHost(ctx, hostID, p) }
+	send := func(ctx context.Context) (any, error) { return s.sendToHost(ctx, hostID, p, nil) }
 	keep := func() (any, error) { return s.keepMessage(ctx, hostID, p) }
 	if answer != nil {
 		send = func(ctx context.Context) (any, error) { return s.sendAnswer(ctx, hostID, commandID, *answer) }
@@ -133,13 +133,14 @@ func (s *Server) unreachable(ctx context.Context, err error) bool {
 	return ctx.Err() == nil && !errors.As(err, &refused) && client.IsTransportOrUnavailableError(err)
 }
 
-// sendToHost sends a message to a thread on hostID, which has to be awake.
-func (s *Server) sendToHost(ctx context.Context, hostID string, p protocol.MessageSendParams) (_ any, err error) {
+// sendToHost sends a message to a thread on hostID, which has to be awake. may, if
+// any, can still refuse it when all is ready to go out.
+func (s *Server) sendToHost(ctx context.Context, hostID string, p protocol.MessageSendParams, may func(context.Context) error) (_ any, err error) {
 	s.sendCrewRules(ctx, p.ThreadID, hostID)
 	if p.AttachmentIDs, err = s.forwardAttachments(ctx, hostID, p.ThreadID, protocol.MethodMessageSend, p.AttachmentIDs); err != nil {
 		return nil, err
 	}
-	return s.proxyRemoteSend(ctx, hostID, protocol.MethodMessageSend, p.CommandID, p)
+	return s.proxyRemoteSend(ctx, hostID, protocol.MethodMessageSend, p.CommandID, p, may)
 }
 
 func (s *Server) attachmentsOf(ctx context.Context, ids []string) (out []protocol.Attachment) {
@@ -319,7 +320,9 @@ const (
 // its machine not be reached, and whether that may pass.
 func (s *Server) whyNotDelivered(ctx context.Context, m *store.WaitingMessage, err error, sent bool) (reason string, temporary bool) {
 	var refused *protocol.RPCError
-	if errors.Is(err, errSenderGone) || errors.Is(err, errAnsweredBefore) || errors.Is(err, errCredentialsGone) {
+	if errors.Is(err, errSenderGone) {
+		return errSenderGone.Message, false
+	} else if errors.Is(err, errAnsweredBefore) || errors.Is(err, errCredentialsGone) {
 		return err.Error(), false
 	}
 	if sent {

@@ -448,7 +448,7 @@ func (s *Server) answerSandbox(ctx context.Context, hostID string, call hubCall)
 	// It returns where the thread is by the link that lets the Captain reach it. One
 	// that is still starting is on no machine that anything can go to.
 	mayReach := func(threadID string) (callTarget, error) {
-		t := callTarget{ID: threadID, CaptainID: captainID, Found: true}
+		t := callTarget{ID: threadID, CaptainID: captainID, Crew: captainID, Found: true}
 		th, launch := s.launches.crewThread(threadID) // First, as a start that ends leaves a link.
 		link, err := s.store.CrewLink(ctx, threadID)
 		linked := err == nil && link.CaptainID == captainID
@@ -472,14 +472,6 @@ func (s *Server) answerSandbox(ctx context.Context, hostID string, call hubCall)
 		starting := t.HostID == protocol.CloudProviderHostPrefix
 		if starting && !slices.Contains(startingAnswers, call.Method) {
 			return nil, notRunning(t.ID)
-		}
-		// Fetching files or waking its machine takes a while, and the crew can change.
-		if now, err := mayReach(t.ID); err != nil {
-			return nil, err
-		} else if now.HostID != t.HostID && (starting || now.HostID == protocol.CloudProviderHostPrefix) {
-			return nil, notRunning(t.ID)
-		} else if now.HostID != t.HostID {
-			return nil, protocol.NewRPCError(protocol.ErrCodeConflict, "This crew thread is on another machine now. Try again.", true)
 		}
 		ctx = context.WithValue(ctx, callTargetsKey{}, []callTarget{t})
 		raw, err := protocol.MarshalParams(params)
@@ -605,6 +597,12 @@ func (s *Server) answerSandbox(ctx context.Context, hostID string, call hubCall)
 		}
 		p.MayAskUser = false
 		if t.Here {
+			// The files took a while. On the way to another machine, mayStillSend asks.
+			if now, err := mayReach(p.ThreadID); err != nil {
+				return nil, err
+			} else if !now.Here {
+				return nil, notRunning(p.ThreadID)
+			}
 			s.sendCrewRules(ctx, p.ThreadID, "")
 		}
 		ctx = withAgentThread(withRPCScope(ctx, protocol.ScopeAgent), call.ThreadID) // No more rights than the thread has.

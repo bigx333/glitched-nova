@@ -2574,7 +2574,7 @@ func (s *Server) handleThreadMessageRPC(ctx context.Context, req protocol.Reques
 				return nil, err
 			}
 			p.CommandID = req.CommandID
-			return s.sendToHostForAgent(ctx, hostID, p, false)
+			return s.sendToHostForAgent(ctx, hostID, p, false, nil)
 		}
 		if isAgent {
 			th, terr := s.store.GetThread(ctx, p.ThreadID)
