@@ -38,6 +38,9 @@ func newLostStart(t *testing.T) *lostStart {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, err := f.app.HostConnect(ctx, f.host.ID); err != nil {
+		t.Fatal(err)
+	}
 	f.params = crewParams("Painter")
 	f.params.HostID, f.params.WorktreeMode = f.host.ID, "scratch"
 	f.link.hold.Lock()
