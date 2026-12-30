@@ -97,11 +97,16 @@ func (s *Shell) markdownView(view func(*markdown.Options)) {
 }
 
 // messageMarkdown is markdownView for a message in the chat, whose text can't
-// be selected: holding it opens what the message offers.
-func (s *Shell) messageMarkdown(view func(*markdown.Options)) {
+// be selected: holding it opens what the message offers. That of the user
+// reads at Text rank, as on the desktop.
+func (s *Shell) messageMarkdown(user bool, view func(*markdown.Options)) {
 	s.markdownView(func(o *markdown.Options) {
+		th := *o.Theme
+		if user {
+			th.Text = theme.PaletteFor(s.markdownDark, s.markdownColors).Text
+		}
 		view(&markdown.Options{
-			Theme: o.Theme, WrapCode: o.WrapCode, CodeBlock: o.CodeBlock, Code: o.Code,
+			Theme: &th, WrapCode: o.WrapCode, CodeBlock: o.CodeBlock, Code: o.Code,
 			InlineLink: o.InlineLink, CodeLink: o.CodeLink, OnLink: o.OnLink, Resolve: o.Resolve, ShareSelection: true,
 		})
 	})
@@ -519,7 +524,7 @@ func renderMobileUserMessage(st *state.AppState, s *Shell, threadID, key string,
 					mygostyle.BorderWidth(theme.HairlineWidth),
 					mygostyle.BorderColor(func() mygostyle.Color { p := theme.Current(); return p.Border.Mix(p.Accent.Alpha(0.38), 0.55) }),
 				).Children(func() {
-					s.messageMarkdown(func(o *markdown.Options) {
+					s.messageMarkdown(true, func(o *markdown.Options) {
 						markdown.View(func() string { return s.UserMarkdown.Text(key, msgFn().Text) }, o).Key("u-md-" + key)
 					})
 				})
@@ -548,10 +553,12 @@ func renderMobileAgentMessage(st *state.AppState, s *Shell, threadID, key string
 		Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(6)).
 		Children(func() {
 			ui.Show(func() bool { return strings.TrimSpace(msgFn().Reasoning) != "" }, func() {
-				renderDisclosure(s, mygostyle.Start, "reasoning-"+key, "Thinking", func() string { return msgFn().Reasoning })
+				renderDisclosure(s, mygostyle.Start, "reasoning-"+key, "Thinking", func() {
+					LabelBind(Body, func() string { return msgFn().Reasoning }, mygostyle.Color{})
+				})
 			})
 			ui.Show(func() bool { return strings.TrimSpace(src()) != "" }, func() {
-				s.messageMarkdown(func(o *markdown.Options) {
+				s.messageMarkdown(false, func(o *markdown.Options) {
 					markdown.Stream(src, done, o).Key("md-" + key)
 				})
 			})
@@ -641,12 +648,16 @@ func renderPendingSteer(st *state.AppState, threadID, msgID string) {
 // which a tap opens to what the agent was told.
 func renderMobileSummary(s *Shell, key string, msgFn func() protocol.Message) {
 	ui.Column().Key("sum-"+key).Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center)).Children(func() {
-		renderDisclosure(s, mygostyle.Center, "summary-"+key, timeline.SummaryTitle(ui.Untrack(msgFn)), func() string { return msgFn().Text })
+		renderDisclosure(s, mygostyle.Center, "summary-"+key, timeline.SummaryTitle(ui.Untrack(msgFn)), func() {
+			s.messageMarkdown(false, func(o *markdown.Options) {
+				markdown.View(func() string { return msgFn().Text }, o).Key("sum-md-" + key)
+			})
+		})
 	})
 }
 
-// renderDisclosure is a quiet line that a tap opens to text.
-func renderDisclosure(s *Shell, align mygostyle.Alignment, key, title string, text func() string) {
+// renderDisclosure is a quiet line that a tap opens to body.
+func renderDisclosure(s *Shell, align mygostyle.Alignment, key, title string, body func()) {
 	isOpen := func() bool {
 		_ = s.track()
 		return s.ExpandedItems[key]
@@ -676,7 +687,7 @@ func renderDisclosure(s *Shell, align mygostyle.Alignment, key, title string, te
 			mygostyle.Width(mygostyle.Fill), mygostyle.Padding(2, 0, 2, 12),
 			mygostyle.BorderColor(func() mygostyle.Color { return theme.Current().Border }),
 			mygostyle.BorderWidth(mygostyle.Pad(0, 0, 0, theme.HairlineWidth).Logical()),
-		).Children(func() { LabelBind(Body, text, mygostyle.Color{}) })
+		).Children(body)
 	})
 }
 
@@ -731,10 +742,9 @@ func renderMobileCaptainBootstrap(s *Shell, key string, msg protocol.Message) {
 					well := ui.Column().Key("mob-cap-boot-body-"+key).
 						Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(12, 14), mygostyle.Radius(RadiusGroup))
 					CardFill(well, theme.Current()).Children(func() {
-						Label(Meta, body, mygostyle.Color{}).Style(
-							mygostyle.TextColor(func() mygostyle.Color { return theme.Current().TextSecondary }),
-							mygostyle.LineHeight(1.45),
-						)
+						s.messageMarkdown(false, func(o *markdown.Options) {
+							markdown.View(s.UserMarkdown.Text(key, body), o).Key("mob-cap-boot-md-" + key)
+						})
 					})
 				}
 			})
@@ -1068,28 +1078,13 @@ func renderMobileHTMLVisualCard(st *state.AppState, s *Shell, p theme.Palette, t
 	})
 }
 
-func renderThinkingRow() {
-	c := ui.Current()
-	ui.Row().Key("mobile-thinking").
-		Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Gap(8), mygostyle.Padding(2, 0)).
-		Children(func() {
-			theme.Activity(16, true)
-			ui.Show(func() bool { return c.Preferences().ReduceMotion }, func() {
-				Label(Meta, "Thinking…", mygostyle.Color{})
-			}, func() {
-				theme.ShimmerText("Thinking…", typeScale[Meta].Size, mygostyle.Color{}, mygostyle.Color{})
-			})
-		})
-}
-
 // renderBackgroundRow says that the agent waits for its work in the
 // background. The composer sends as in an idle thread, so the stop is here.
 func renderBackgroundRow(stop func()) {
 	ui.Row().Key("mobile-background").
 		Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Gap(8)).
 		Children(func() {
-			theme.Activity(16, false)
-			Label(Meta, state.BackgroundTitle, mygostyle.Color{}).Style(mygostyle.SingleLine(true), mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0))
+			theme.WaitingSign(state.BackgroundTitle, typeScale[Meta].Size)
 			Button("mobile-background-stop", ButtonSpec{Label: "Stop", Compact: true}).OnClick(stop)
 		})
 }

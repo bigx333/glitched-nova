@@ -14,6 +14,7 @@ import (
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
+	"glitched-nova/internal/ui/threads"
 )
 
 const (
@@ -109,8 +110,8 @@ func renderInboxTab(st *state.AppState, s *Shell) {
 	})
 }
 
-// inboxItem is a row of the Inbox: a group's heading, a thread, or what an empty
-// list says.
+// inboxItem is a row of the Inbox: a group's heading, a thread, its subagents,
+// or what an empty list says.
 type inboxItem struct {
 	key    string
 	bucket string
@@ -118,6 +119,10 @@ type inboxItem struct {
 	// Of a heading.
 	group, title, count string
 	first, last         bool // thread of its group, or first heading
+	// Of the line that counts the subagents of a thread, and of each of them.
+	under          string // the thread
+	depth          int
+	open, needsYou bool
 }
 
 // inboxView is the open list of the Inbox.
@@ -133,6 +138,8 @@ func newInboxView(st *state.AppState, s *Shell, now time.Time) inboxView {
 		return inboxView{items: []inboxItem{{key: "empty-" + bucket, bucket: bucket}}}
 	}
 	v := inboxView{threads: make(map[string]protocol.Thread, len(shown))}
+	subagents := st.SubagentsByParent()
+	childrenOf := func(id string) []protocol.Thread { return subagents[id] }
 	for i, g := range inboxGroups(st, bucket, shown) {
 		v.items = append(v.items, inboxItem{key: "group-" + g.Key, bucket: bucket, group: g.Key, title: g.Title, count: fmt.Sprint(len(g.Threads)), first: i == 0})
 		if g.Key != needsYouGroup && s.groupFolded(g.Key) {
@@ -140,8 +147,10 @@ func newInboxView(st *state.AppState, s *Shell, now time.Time) inboxView {
 		}
 		for i, th := range g.Threads {
 			v.threads[th.ID] = th
-			v.items = append(v.items, inboxItem{key: "thread-" + th.ID, bucket: bucket, id: th.ID, first: i == 0, last: i == len(g.Threads)-1})
+			v.items = append(v.items, inboxItem{key: "thread-" + th.ID, bucket: bucket, id: th.ID, first: i == 0})
+			v.addSubagents(st, s, bucket, th, childrenOf)
 		}
+		v.items[len(v.items)-1].last = true
 	}
 	return v
 }
@@ -163,6 +172,18 @@ func renderInboxList(st *state.AppState, s *Shell) {
 		// Else a screen reader stops at it too, and reads what a row covers.
 		row.Element().Role(ui.RoleNone)
 		switch {
+		case it.under != "":
+			cardRow(ui.Column(), false, it.last).Children(func() {
+				if it.id == "" {
+					renderSubagentsLine(s, it)
+					return
+				}
+				ui.Dynamic(func() {
+					if sub, ok := view.Get().threads[it.id]; ok {
+						renderSubagentRow(st, s, sub, it.depth)
+					}
+				})
+			})
 		case it.id != "":
 			cardRow(ui.Column(), it.first, it.last).Children(func() {
 				ui.Dynamic(func() {
@@ -419,15 +440,21 @@ type rowAction struct {
 // the meta text has a line of its own, else a narrow phone shows little of it.
 // A tap opens the thread, and holding the row its menu.
 func renderThreadRow(st *state.AppState, s *Shell, p theme.Palette, th protocol.Thread, title string, needsYou bool, actions []rowAction) {
-	threadRow(st, p, th, title, needsYou, actions, nil).OnClick(func() {
+	threadRow(st, p, th, title, needsYou, actions, rowParts{}).OnClick(func() {
 		mygo.Haptics.Selection()
 		s.openThread(st, th.ID)
 	}).OnLongPress(func() { s.openThreadMenu(st, th.ID) })
 }
 
-// threadRow is renderThreadRow without what a tap does. lead, if set, takes the
-// place of the status.
-func threadRow(st *state.AppState, p theme.Palette, th protocol.Thread, title string, needsYou bool, actions []rowAction, lead func()) ui.Element {
+// rowParts is what some lists add to a thread's row.
+type rowParts struct {
+	lead    func() // takes the place of the status
+	details string // a line under the title
+	tags    []protocol.Tag
+}
+
+// threadRow is renderThreadRow without what a tap does.
+func threadRow(st *state.AppState, p theme.Palette, th protocol.Thread, title string, needsYou bool, actions []rowAction, parts rowParts) ui.Element {
 	c := ui.Current()
 	meta, metaCol := threadMetaLine(st, th, c.Now()), p.TextMuted
 	if needsYou {
@@ -451,6 +478,12 @@ func threadRow(st *state.AppState, p theme.Palette, th protocol.Thread, title st
 	if th.Pinned {
 		label += ", Pinned"
 	}
+	if parts.details != "" {
+		label += ", " + parts.details
+	}
+	if len(parts.tags) > 0 {
+		label += ", tagged " + strings.Join(threads.TagNames(parts.tags), ", ")
+	}
 	row := ui.Column().Key("row-"+th.ID).
 		Style(style.Width(style.Fill), style.MinHeight(RowHeightTwoLine), style.Padding(12, ScreenMargin, 12, ScreenMargin), style.Gap(2), style.Justify(style.Center)).
 		Role(ui.RoleButton).
@@ -458,8 +491,8 @@ func threadRow(st *state.AppState, p theme.Palette, th protocol.Thread, title st
 	PressFill(row, p).Children(func() {
 		ui.Row().Style(style.Width(style.Fill), style.Gap(rowGap), style.Align(style.Start)).Children(func() {
 			// The glyph centers on the title's first line.
-			if lead != nil {
-				lead()
+			if parts.lead != nil {
+				parts.lead()
 			} else {
 				StatusGlyph(threadStatus(st, th)).Style(style.Margin(1, 0, 0, 0))
 			}
@@ -468,6 +501,7 @@ func threadRow(st *state.AppState, p theme.Palette, th protocol.Thread, title st
 				theme.Tabular(theme.Label(theme.Readout, ago, p.TextMuted)).Style(style.SingleLine(true), style.NoShrink(true), style.Margin(2, 0, 0, 0))
 			}
 		})
+		renderRowDetails(parts)
 		metaAttrs := []style.Attr{
 			style.MinHeight(18),
 			style.Padding(0, 0, 0, IconRow+rowGap),
@@ -727,6 +761,7 @@ func filterBucketThreads(st *state.AppState, query, bucket string, now time.Time
 func threadMatchesQuery(st *state.AppState, th protocol.Thread, q string) bool {
 	if strings.Contains(strings.ToLower(th.Title), q) ||
 		strings.Contains(strings.ToLower(th.Code), q) ||
+		strings.Contains(strings.ToLower(th.Branch), q) ||
 		strings.Contains(strings.ToLower(st.HostDisplayName(th.HostID)), q) ||
 		strings.Contains(strings.ToLower(st.HostPlace(th.HostID).NamedLabel()), q) {
 		return true

@@ -770,6 +770,14 @@ type ThreadUpdateParams struct {
 	// KeepLowerAccess has PermissionMode not replace one that allows less. A
 	// machine without CapabilityKeepLowerAccess ignores it.
 	KeepLowerAccess bool `json:"keepLowerAccess,omitempty"`
+	// LeavePlan ends the time in plan mode with this PlanEntry, and nothing else:
+	// the thread's machine gives it back what it had before, or Supervised if it
+	// doesn't know. PermissionMode goes along as Supervised for an older machine,
+	// which ignores LeavePlan.
+	LeavePlan *string `json:"leavePlan,omitempty"`
+	// PlanEntry is the new ID that the thread gets as its PlanEntry if this
+	// change is what begins plan mode.
+	PlanEntry *string `json:"planEntry,omitempty"`
 }
 
 type ThreadToggleParams struct {

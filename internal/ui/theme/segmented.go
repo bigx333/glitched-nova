@@ -29,6 +29,16 @@ func Segmented(selected *ui.Signal[int], labels ...string) ui.Element {
 // SegmentedItems builds a segmented control of the given size from items,
 // for icon segments and compact pane toolbars.
 func SegmentedItems(selected *ui.Signal[int], size Size, items ...SegmentedItem) ui.Element {
+	return segmentedItems(selected, size, false, items)
+}
+
+// SegmentedToggle is SegmentedItems for a filter that may have nothing chosen,
+// -1: a click on the segment that is on turns it off.
+func SegmentedToggle(selected *ui.Signal[int], size Size, items ...SegmentedItem) ui.Element {
+	return segmentedItems(selected, size, true, items)
+}
+
+func segmentedItems(selected *ui.Signal[int], size Size, toggle bool, items []SegmentedItem) ui.Element {
 	sz := sizeTable[size]
 	slide := !ReduceMotion()
 	parts := ui.SegmentedBase(selected)
@@ -58,6 +68,15 @@ func SegmentedItems(selected *ui.Signal[int], size Size, items ...SegmentedItem)
 				}),
 				s.Dynamic(func() s.Attr { return s.Hover(s.TextColor(Current().TextSecondary)) }),
 			)
+			if toggle {
+				seg.OnClick(func() {
+					if selected.Peek() == idx {
+						selected.Set(-1)
+					} else {
+						selected.Set(idx)
+					}
+				})
+			}
 			if name := firstNonEmpty(it.Label, it.Tooltip); name != "" {
 				seg.Label(name)
 			}
