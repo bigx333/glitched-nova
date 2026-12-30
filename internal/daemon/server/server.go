@@ -154,8 +154,14 @@ type Config struct {
 	AccountPool accountpool.ServiceOptions
 }
 
+// signIn is who a client signed in as.
+type signIn struct {
+	scope   protocol.Scope
+	tokenID string // of the remote token, or "" for this daemon's own tokens
+}
+
 type wsTicket struct {
-	scope     protocol.Scope
+	signIn
 	expiresAt time.Time
 }
 
@@ -628,7 +634,10 @@ func New(cfg Config) (*Server, error) {
 			LocalGit:        gitRunner,
 			LocalWorktrees:  wtMgr,
 			EventSink:       s.publishRemoteRealtime,
-			EventsMissed:    engine.Hub().HostEventsMissed,
+			EventsMissed: func(hostID string) {
+				engine.Hub().HostEventsMissed(hostID)
+				s.pushOpenRequests(hostID)
+			},
 			SecretLookup:    hostSec.Lookup,
 			SecretSave:      hostSec.Save,
 			SecretSaveToken: hostSec.saveToken,
@@ -1546,7 +1555,7 @@ func (s *Server) handlePairRedeem(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleWSTicket(w http.ResponseWriter, r *http.Request) {
-	scope, ok := s.authenticateBearer(r)
+	who, ok := s.authenticateBearer(r)
 	if !ok {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
@@ -1559,24 +1568,24 @@ func (s *Server) handleWSTicket(w http.ResponseWriter, r *http.Request) {
 	exp := time.Now().UTC().Add(WSTicketTTL)
 	s.ticketsMu.Lock()
 	s.pruneExpiredTicketsLocked(time.Now().UTC())
-	s.tickets[tok] = wsTicket{scope: scope, expiresAt: exp}
+	s.tickets[tok] = wsTicket{signIn: who, expiresAt: exp}
 	s.ticketsMu.Unlock()
 
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"ticket":    tok,
-		"scope":     scope,
+		"scope":     who.scope,
 		"expiresAt": exp,
 	})
 }
 
 func (s *Server) handleHTTPShutdown(w http.ResponseWriter, r *http.Request) {
-	scope, ok := s.authenticateBearer(r)
+	who, ok := s.authenticateBearer(r)
 	if !ok {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
-	if scope != protocol.ScopeFull {
+	if who.scope != protocol.ScopeFull {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
@@ -1717,7 +1726,7 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 2. Authenticate via Authorization: Bearer, single-use ?ticket=, or Sec-WebSocket-Protocol.
-	scope, subprotocol, ok := s.authenticateWS(r)
+	who, subprotocol, ok := s.authenticateWS(r)
 	if !ok {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
@@ -1736,9 +1745,9 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	}
 	conn.SetReadLimit(DefaultReadLimit)
 
-	wc := newWSConn(s, conn, scope)
-	wc.auth = authOf(r)
-	if scope == protocol.ScopeAgent {
+	wc := newWSConn(s, conn, who.scope)
+	wc.tokenID = who.tokenID
+	if who.scope == protocol.ScopeAgent {
 		wc.agentThread = lifecycle.VerifyAgentThreadProof(r.Header.Get(lifecycle.AgentThreadHeader), s.Tokens().Full)
 	}
 	if srv, ok := r.Context().Value(tsCompanionCtxKey{}).(*http.Server); ok {
@@ -1769,18 +1778,18 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	wc.readLoop()
 }
 
-func (s *Server) validateToken(ctx context.Context, headerOrToken string) (protocol.Scope, bool) {
+func (s *Server) validateToken(ctx context.Context, headerOrToken string) (signIn, bool) {
 	headerOrToken = strings.TrimSpace(headerOrToken)
 	if headerOrToken == "" {
-		return "", false
+		return signIn{}, false
 	}
 	// 1. Local rotated ipc-token / ipc-token-agent.
 	if scope, ok := lifecycle.ValidateTokenScope(headerOrToken, s.Tokens()); ok {
-		return scope, true
+		return signIn{scope: scope}, true
 	}
 	// 2. Configured static RemoteToken.
 	if strings.TrimSpace(s.cfg.RemoteToken) != "" && lifecycle.ValidateRemoteToken(headerOrToken, s.cfg.RemoteToken) {
-		return protocol.ScopeFull, true
+		return signIn{scope: protocol.ScopeFull}, true
 	}
 	// 3. Persisted hashed remote tokens in SQLite.
 	if s.store != nil {
@@ -1791,11 +1800,11 @@ func (s *Server) validateToken(ctx context.Context, headerOrToken string) (proto
 				if scope == "" {
 					scope = protocol.ScopeFull
 				}
-				return scope, true
+				return signIn{scope, rec.ID}, true
 			}
 		}
 	}
-	return "", false
+	return signIn{}, false
 }
 
 func extractRawAuthToken(headerOrToken string) string {
@@ -1812,64 +1821,64 @@ func extractRawAuthToken(headerOrToken string) string {
 	return s
 }
 
-func (s *Server) authenticateBearer(r *http.Request) (protocol.Scope, bool) {
+func (s *Server) authenticateBearer(r *http.Request) (signIn, bool) {
 	// Accept BOTH X-Nova-Token and Authorization: Bearer <token> so Nova works
 	// seamlessly behind reverse proxies that reserve Authorization for proxy auth.
 	if xTok := strings.TrimSpace(r.Header.Get("X-Nova-Token")); xTok != "" {
-		if scope, ok := s.validateToken(r.Context(), xTok); ok {
-			return scope, true
+		if who, ok := s.validateToken(r.Context(), xTok); ok {
+			return who, true
 		}
 	}
 	if auth := strings.TrimSpace(r.Header.Get("Authorization")); auth != "" {
-		if scope, ok := s.validateToken(r.Context(), auth); ok {
-			return scope, true
+		if who, ok := s.validateToken(r.Context(), auth); ok {
+			return who, true
 		}
 	}
-	return "", false
+	return signIn{}, false
 }
 
-func (s *Server) authenticateWS(r *http.Request) (protocol.Scope, string, bool) {
-	if scope, ok := s.authenticateBearer(r); ok {
-		return scope, "", true
+func (s *Server) authenticateWS(r *http.Request) (signIn, string, bool) {
+	if who, ok := s.authenticateBearer(r); ok {
+		return who, "", true
 	}
 	if ticket := strings.TrimSpace(r.URL.Query().Get("ticket")); ticket != "" {
-		if scope, ok := s.consumeTicket(ticket); ok {
-			return scope, "", true
+		if who, ok := s.consumeTicket(ticket); ok {
+			return who, "", true
 		}
-		return "", "", false
+		return signIn{}, "", false
 	}
 	// Support browser Sec-WebSocket-Protocol ticket/bearer negotiation.
 	for _, raw := range r.Header.Values("Sec-WebSocket-Protocol") {
 		for _, part := range strings.Split(raw, ",") {
 			p := strings.TrimSpace(part)
 			if strings.HasPrefix(p, "nova-ticket.") {
-				if scope, ok := s.consumeTicket(strings.TrimPrefix(p, "nova-ticket.")); ok {
-					return scope, p, true
+				if who, ok := s.consumeTicket(strings.TrimPrefix(p, "nova-ticket.")); ok {
+					return who, p, true
 				}
 			}
 			if strings.HasPrefix(p, "nova-bearer.") {
-				if scope, ok := s.validateToken(r.Context(), strings.TrimPrefix(p, "nova-bearer.")); ok {
-					return scope, p, true
+				if who, ok := s.validateToken(r.Context(), strings.TrimPrefix(p, "nova-bearer.")); ok {
+					return who, p, true
 				}
 			}
 		}
 	}
-	return "", "", false
+	return signIn{}, "", false
 }
 
-func (s *Server) consumeTicket(ticket string) (protocol.Scope, bool) {
+func (s *Server) consumeTicket(ticket string) (signIn, bool) {
 	now := time.Now().UTC()
 	s.ticketsMu.Lock()
 	defer s.ticketsMu.Unlock()
 	t, ok := s.tickets[ticket]
 	if !ok {
-		return "", false
+		return signIn{}, false
 	}
 	delete(s.tickets, ticket) // Single-use: burn immediately.
 	if now.After(t.expiresAt) {
-		return "", false
+		return signIn{}, false
 	}
-	return t.scope, true
+	return t.signIn, true
 }
 
 func (s *Server) pruneExpiredTicketsLocked(now time.Time) {
@@ -2060,7 +2069,7 @@ type wsConn struct {
 	scope        protocol.Scope
 	agentThread  string // The thread an agent proved to work for, or "".
 	companionSrv *http.Server
-	auth         string                 // the token it came with, or "" for a ticket
+	tokenID      string                 // see signIn
 	phoneInFront atomic.Pointer[string] // the phone that this is and that shows the app now
 
 	ctx    context.Context

@@ -13,8 +13,7 @@ import (
 )
 
 const (
-	forgetPhone  = 60 * 24 * time.Hour // without a visit, as one that lost its hub can't say so
-	rememberDone = 24 * time.Hour
+	forget       = 60 * 24 * time.Hour // phones without a visit, as one that lost its hub can't say so
 	firstPause   = 10 * time.Second
 	longestPause = 10 * time.Minute
 )
@@ -73,9 +72,9 @@ func (s *Service) SetKeys(p protocol.PushSetKeysParams) error {
 
 func (s *Service) RemoveKeys() error { return s.keys.set(nil) }
 
-// Register notes where a phone gets its notifications. auth is what it
-// connected with.
-func (s *Service) Register(ctx context.Context, p protocol.PushRegisterParams, auth string) error {
+// Register notes where a phone gets its notifications. tokenID is the remote
+// token that it signed in with, if any.
+func (s *Service) Register(ctx context.Context, p protocol.PushRegisterParams, tokenID string) error {
 	switch {
 	case p.PhoneID == "" || p.Token == "":
 		return fail("The phone gave no address for notifications.")
@@ -85,7 +84,7 @@ func (s *Service) Register(ctx context.Context, p protocol.PushRegisterParams, a
 	return s.store.RegisterPushPhone(ctx, store.PushPhone{
 		PushPhone: protocol.PushPhone{ID: p.PhoneID, Name: cmp.Or(short(p.Name, 80), "Phone"), System: p.System},
 		Token:     p.Token, HubRef: p.HubRef,
-	}, auth)
+	}, tokenID)
 }
 
 // Active reports whether there is anyone to send to.
@@ -98,9 +97,11 @@ func (s *Service) Active(ctx context.Context) bool {
 	return err == nil && len(phones) > 0
 }
 
-// Asked is called for a request that waits for the user.
-func (s *Service) Asked(ctx context.Context, r protocol.RuntimeRequest, at time.Time) {
-	s.add(ctx, store.PushEvent{Key: requestKey(r), ThreadID: r.ThreadID, RequestID: r.ID, At: at})
+// Asked is called for a request on a machine that waits for the user, also if
+// the hub finds it only later. A phone gets each once, and none from before it
+// was registered.
+func (s *Service) Asked(ctx context.Context, hostID string, r protocol.RuntimeRequest, since time.Time) {
+	s.add(ctx, store.PushEvent{Key: requestKey(r), HostID: hostID, ThreadID: r.ThreadID, RequestID: r.ID}, since)
 }
 
 // Answered is called for a request that no longer waits.
@@ -112,18 +113,19 @@ func (s *Service) Answered(ctx context.Context, r protocol.RuntimeRequest) {
 
 func requestKey(r protocol.RuntimeRequest) string { return "request:" + r.Key() }
 
-// Ended is called for the end of a run.
-func (s *Service) Ended(ctx context.Context, threadID string, end protocol.RunEndDelta, at time.Time) {
+// Ended is called for the end of a run on a machine.
+func (s *Service) Ended(ctx context.Context, hostID, threadID string, end protocol.RunEndDelta) {
 	if _, ok := notice.RunEnd(end.Status, false); ok {
-		s.add(ctx, store.PushEvent{Key: "run:" + threadID + "/" + end.RunID, ThreadID: threadID, RunStatus: end.Status, At: at})
+		s.add(ctx, store.PushEvent{Key: "run:" + threadID + "/" + end.RunID, HostID: hostID, ThreadID: threadID, RunStatus: end.Status}, s.now())
 	}
 }
 
-func (s *Service) add(ctx context.Context, ev store.PushEvent) {
+func (s *Service) add(ctx context.Context, ev store.PushEvent, since time.Time) {
 	if !s.Active(ctx) {
 		return
 	}
-	if err := s.store.AddPush(ctx, ev); err != nil {
+	ev.At = s.now()
+	if err := s.store.AddPush(ctx, ev, since); err != nil {
 		slog.Error("notifications for phones", "err", err)
 		return
 	}
@@ -149,8 +151,7 @@ func (s *Service) Run(ctx context.Context) {
 
 // sendDue sends all that is due, and returns when to look again.
 func (s *Service) sendDue(ctx context.Context) time.Time {
-	now := s.now()
-	if err := s.store.SweepPushes(ctx, now.Add(-forgetPhone), now.Add(-rememberDone)); err != nil {
+	if err := s.store.SweepPushes(ctx, s.now().Add(-forget)); err != nil {
 		slog.Error("notifications for phones", "err", err)
 	}
 	for {
@@ -176,21 +177,31 @@ func (s *Service) sendDue(ctx context.Context) time.Time {
 // that the hub couldn't even write that down.
 func (s *Service) deliver(ctx context.Context, p store.Push) error {
 	k, _ := s.keys.get()
-	if s.now().Sub(p.At) >= keepFor || k == nil || s.hooks.InFront(ctx, p.Phone.ID) {
+	left := p.At.Add(keepFor).Sub(s.now())
+	if left <= 0 || k == nil || s.hooks.InFront(ctx, p.Phone.ID) {
 		return s.store.EndPush(ctx, p, false)
 	}
-	title, body, tell, err := s.hooks.Text(ctx, p.PushEvent)
+	// First what takes time, as the event may be settled meanwhile.
+	access, err := s.fcm.login(ctx, k)
+	var title, body string
 	if err == nil {
-		if !tell {
+		var tell bool
+		if title, body, tell, err = s.hooks.Text(ctx, p.PushEvent); err == nil && !tell {
 			return s.store.EndPush(ctx, p, false)
 		}
-		err = s.fcm.send(ctx, k, message{to: p.Phone.Token, title: title, body: body, link: notice.ThreadLink(p.ThreadID, p.Phone.HubRef)})
+	}
+	if err == nil {
+		now, _ := s.keys.get()
+		if stands, err := s.store.PushStands(ctx, p); err != nil || !stands || now != k {
+			return err // It is looked at again if it is still due.
+		}
+		err = s.fcm.send(ctx, k, access, message{to: p.Phone.Token, title: title, body: body, link: notice.ThreadLink(p.ThreadID, p.Phone.HubRef), ttl: left})
 	}
 	if ctx.Err() != nil {
 		return ctx.Err() // The hub stops, and tries again when it is back.
 	}
 	if err == nil {
-		return errors.Join(s.store.EndPush(ctx, p, true), s.store.SetPushProblem(ctx, p.Phone.ID, ""))
+		return errors.Join(s.store.EndPush(ctx, p, true), s.store.SetPushProblem(ctx, p.Phone, ""))
 	}
 	refused, _ := errors.AsType[*sendError](err)
 	if refused != nil && refused.gone {
@@ -198,7 +209,7 @@ func (s *Service) deliver(ctx context.Context, p store.Push) error {
 	}
 	pause := min(firstPause<<min(p.Attempts, 10), longestPause)
 	if refused != nil {
-		if err := s.store.SetPushProblem(ctx, p.Phone.ID, refused.text); err != nil {
+		if err := s.store.SetPushProblem(ctx, p.Phone, refused.text); err != nil {
 			return err
 		}
 		pause = max(pause, refused.after)

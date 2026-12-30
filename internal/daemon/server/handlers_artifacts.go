@@ -377,15 +377,15 @@ func (s *Server) createPRWithArtifacts(ctx context.Context, p protocol.PRCreateP
 
 func (s *Server) handleArtifactDownload(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	scope, ok := s.authenticateBearer(r)
+	who, ok := s.authenticateBearer(r)
 	if !ok {
-		scope, ok = s.validateToken(r.Context(), r.URL.Query().Get("token"))
+		who, ok = s.validateToken(r.Context(), r.URL.Query().Get("token"))
 	}
 	if !ok {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
-	if scope != protocol.ScopeFull {
+	if who.scope != protocol.ScopeFull {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}

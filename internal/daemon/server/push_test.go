@@ -2,6 +2,7 @@ package server_test
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -143,31 +144,77 @@ func TestTheHubPushesToPhones(t *testing.T) {
 	wants("after the phone was gone", here.ID, "Nova needs your input")
 	_ = still.CloseNow()
 
-	// Neither of these comes with an event.
-	quiet := func(th *protocol.Thread) protocol.RuntimeRequest {
+	// The machine is away as it asks, and as that is answered.
+	away := func(change func(context.Context) error) {
 		t.Helper()
-		r, err := hub.Store().CreateRuntimeRequest(ctx, protocol.RuntimeRequest{ThreadID: th.ID, Kind: protocol.RequestKindClarify, Title: "Secret?"})
-		if err != nil {
+		if _, err := app.HostDisconnect(ctx, host.ID); err != nil {
 			t.Fatal(err)
 		}
-		hub.Engine().Hub().HostEventsMissed(host.ID)
-		return r
+		if err := change(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := app.HostConnect(ctx, host.ID); err != nil {
+			t.Fatal(err)
+		}
 	}
-	quiet(here)
-	wants("a question whose event was missed", here.ID, "Nova needs your input")
+	asks := protocol.RuntimeRequest{ThreadID: there.ID, Kind: protocol.RequestKindClarify, Title: "Secret?"}
+	quiet := func(ctx context.Context) (err error) {
+		asks.ID = ""
+		asks, err = machine.Store().CreateRuntimeRequest(ctx, asks)
+		return err
+	}
+	away(quiet)
+	wants("a question while its machine was away", there.ID, "Nova needs your input")
 	google.Refuse(503, "2", "")
-	r := quiet(here)
+	away(quiet)
 	eventually(t, 20*time.Second, func() bool {
 		phones, err := hub.Store().PushPhones(ctx)
 		return err == nil && phones[0].Problem != ""
 	}, "it wasn't refused")
-	if err := hub.Store().DismissRuntimeRequest(ctx, r.ID); err != nil {
-		t.Fatal(err)
-	}
+	away(func(ctx context.Context) error { return machine.Store().DismissRuntimeRequest(ctx, asks.ID) })
 	google.Refuse(0, "", "")
 	time.Sleep(11 * time.Second)
 	if got := google.Take(); len(got) > 0 {
 		t.Errorf("an answered question: %q", got)
+	}
+
+	// However a phone signs in, unpairing it ends its notifications.
+	ticket := func() string {
+		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, hub.URL()+"/api/ws-ticket", nil)
+		req.Header.Set("Authorization", "Bearer phone-login")
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		var out struct{ Ticket string }
+		if err := json.NewDecoder(res.Body).Decode(&out); err != nil {
+			t.Fatal(err)
+		}
+		return out.Ticket
+	}
+	for id, dial := range map[string]struct {
+		query string
+		opts  websocket.DialOptions
+	}{
+		"ticket":   {"?ticket=" + ticket(), websocket.DialOptions{}},
+		"two":      {"", websocket.DialOptions{HTTPHeader: http.Header{"X-Nova-Token": {"wrong"}, "Authorization": {"Bearer phone-login"}}}},
+		"protocol": {"", websocket.DialOptions{Subprotocols: []string{"nova-bearer.phone-login"}}},
+	} {
+		conn, _, err := websocket.Dial(ctx, hub.WSURL()+dial.query, &dial.opts)
+		if err != nil {
+			t.Fatal(id, err)
+		}
+		defer conn.CloseNow()
+		if err := conn.Write(ctx, websocket.MessageText, []byte(`{"id":1,"method":"push.register","params":{"phoneId":"`+id+`","system":"android","token":"`+id+`"}}`)); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := conn.Read(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if phones, err := hub.Store().PushPhones(ctx); err != nil || len(phones) != 4 {
+		t.Fatalf("%+v, %v", phones, err)
 	}
 
 	raw, err := os.ReadFile(filepath.Join(dir, "push-secrets.json"))

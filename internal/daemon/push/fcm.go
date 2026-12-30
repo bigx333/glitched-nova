@@ -30,6 +30,7 @@ const (
 type message struct {
 	to, title, body string
 	link            string // what a tap opens, and which older one it replaces
+	ttl             time.Duration
 }
 
 // sendError says what to do after a notification wasn't taken.
@@ -49,8 +50,8 @@ type fcm struct {
 	now               func() time.Time
 
 	mu      sync.Mutex
-	access  string // of the key that forKey names
-	forKey  string
+	access  string
+	forKey  *keys
 	expires time.Time
 }
 
@@ -62,28 +63,22 @@ func newFCM() *fcm {
 	}}
 }
 
-func (f *fcm) send(ctx context.Context, k *keys, m message) error {
-	access, err := f.login(ctx, k)
-	if err != nil {
-		return err
-	}
+// send needs an access token from login.
+func (f *fcm) send(ctx context.Context, k *keys, access string, m message) error {
 	notification := map[string]string{"title": m.title}
 	if m.body != "" {
 		notification["body"] = m.body
 	}
-	msg := map[string]any{
+	body, err := json.Marshal(map[string]any{"message": map[string]any{
 		"token":        m.to,
 		"notification": notification,
 		"android": map[string]any{
 			"priority":     "HIGH", // Also while the phone sleeps.
-			"ttl":          strconv.Itoa(int(keepFor.Seconds())) + "s",
+			"ttl":          strconv.Itoa(int(m.ttl.Seconds())) + "s",
 			"notification": map[string]string{"tag": m.link},
 		},
-	}
-	if m.link != "" {
-		msg["data"] = map[string]string{"link": m.link}
-	}
-	body, err := json.Marshal(map[string]any{"message": msg})
+		"data": map[string]string{"link": m.link},
+	}})
 	if err != nil {
 		return err
 	}
@@ -157,7 +152,7 @@ func (f *fcm) login(ctx context.Context, k *keys) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	now := f.now()
-	if f.access != "" && f.forKey == k.PrivateKey && now.Before(f.expires) {
+	if f.access != "" && f.forKey == k && now.Before(f.expires) {
 		return f.access, nil
 	}
 	head, _ := json.Marshal(map[string]string{"alg": "RS256", "typ": "JWT", "kid": k.KeyID})
@@ -189,7 +184,7 @@ func (f *fcm) login(ctx context.Context, k *keys) (string, error) {
 	case res.StatusCode != http.StatusOK, json.Unmarshal(raw, &reply) != nil, reply.Access == "":
 		return "", &sendError{text: "Google didn't accept the hub's key. It may have been deleted, or the hub's clock is wrong."}
 	}
-	f.access, f.forKey, f.expires = reply.Access, k.PrivateKey, now.Add(time.Duration(reply.Seconds)*time.Second-time.Minute)
+	f.access, f.forKey, f.expires = reply.Access, k, now.Add(time.Duration(reply.Seconds)*time.Second-time.Minute)
 	return f.access, nil
 }
 

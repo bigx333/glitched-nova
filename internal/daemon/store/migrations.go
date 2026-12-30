@@ -1369,6 +1369,7 @@ var schemaMigrations = []Migration{
 				id INTEGER PRIMARY KEY AUTOINCREMENT,
 				phone_id TEXT NOT NULL REFERENCES push_devices(id) ON DELETE CASCADE,
 				event_key TEXT NOT NULL,
+				host_id TEXT NOT NULL DEFAULT '',
 				thread_id TEXT NOT NULL,
 				request_id TEXT NOT NULL DEFAULT '',
 				run_status TEXT NOT NULL DEFAULT '',

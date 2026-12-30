@@ -1,11 +1,9 @@
 package server
 
 import (
-	"cmp"
 	"context"
 	"errors"
-	"net/http"
-	"strings"
+	"log/slog"
 	"time"
 
 	"glitched-nova/internal/daemon/orchestrator"
@@ -39,7 +37,7 @@ func (s *Server) handlePushRPC(ctx context.Context, req protocol.Request) (any, 
 	case protocol.MethodPushRegister:
 		var p protocol.PushRegisterParams
 		if p, err = decodeParams[protocol.PushRegisterParams](req.Params); err == nil && wc != nil {
-			err = s.push.Register(ctx, p, wc.auth)
+			err = s.push.Register(ctx, p, wc.tokenID)
 		}
 	case protocol.MethodPushUnregister:
 		err = s.store.RemovePushPhone(ctx, phone.PhoneID, "")
@@ -69,12 +67,6 @@ func (s *Server) handlePushRPC(ctx context.Context, req protocol.Request) (any, 
 
 // wsConnContextKey holds the connection that a call came on.
 type wsConnContextKey struct{}
-
-// authOf returns the token that a client connected with, as authenticateBearer
-// finds it.
-func authOf(r *http.Request) string {
-	return extractRawAuthToken(cmp.Or(strings.TrimSpace(r.Header.Get("X-Nova-Token")), r.Header.Get("Authorization")))
-}
 
 // phoneInFront reports whether the app is in front on a phone. A phone that
 // went offline can't say that it left, so it has to answer now.
@@ -106,12 +98,13 @@ func (s *Server) phoneInFront(ctx context.Context, phoneID string) bool {
 func (s *Server) followForPush(ctx context.Context) {
 	for ctx.Err() == nil {
 		sub := s.engine.Hub().Subscribe(orchestrator.EventFilter{
-			Kinds: map[protocol.DeltaKind]bool{protocol.DeltaRuntimeRequest: true, protocol.DeltaRunEnd: true},
-			// No hints, but unlike with DeltasOnly the subscription ends when
-			// events of a machine were missed.
-			Tables: map[string]bool{"none": true},
+			Kinds:      map[protocol.DeltaKind]bool{protocol.DeltaRuntimeRequest: true, protocol.DeltaRunEnd: true},
+			DeltasOnly: true,
 		})
-		s.pushOpenRequests(ctx)
+		s.pushOpenRequests("")
+		for _, h := range s.onlineRemoteHosts(ctx) {
+			s.pushOpenRequests(h.ID)
+		}
 		s.pushEvents(ctx, sub.Events())
 		sub.Close()
 		select {
@@ -136,28 +129,40 @@ func (s *Server) pushEvents(ctx context.Context, events <-chan protocol.Realtime
 		switch d := ev.Delta; {
 		case d == nil:
 		case d.RuntimeRequest != nil && d.RuntimeRequest.Request.Status == protocol.RequestStatusPending:
-			s.push.Asked(ctx, d.RuntimeRequest.Request, time.Now())
+			s.push.Asked(ctx, d.HostID, d.RuntimeRequest.Request, time.Now())
 		case d.RuntimeRequest != nil:
 			s.push.Answered(ctx, d.RuntimeRequest.Request)
 		case d.RunEnd != nil:
-			s.push.Ended(ctx, d.ThreadID, *d.RunEnd, time.Now())
+			s.push.Ended(ctx, d.HostID, d.ThreadID, *d.RunEnd)
 		}
 	}
 }
 
-// pushOpenRequests makes up for events that the hub missed. A phone gets each
-// request once.
-func (s *Server) pushOpenRequests(ctx context.Context) {
-	if !s.push.Active(ctx) {
-		return
-	}
-	var open protocol.RequestListResult
-	if s.callLocal(ctx, protocol.MethodRequestList, protocol.RequestListParams{Status: protocol.RequestStatusPending}, &open) != nil {
-		return
-	}
-	for _, r := range open.Requests {
-		s.push.Asked(ctx, r, r.CreatedAt)
-	}
+// pushOpenRequests makes up for events of a machine, or of this one with "",
+// that the hub missed: it was away, or the machine was.
+func (s *Server) pushOpenRequests(hostID string) {
+	s.goCleanup(func() {
+		ctx, cancel := context.WithTimeout(s.bgCtx, 20*time.Second)
+		defer cancel()
+		if !s.push.Active(ctx) {
+			return
+		}
+		var open protocol.RequestListResult
+		var err error
+		pending := protocol.RequestListParams{Status: protocol.RequestStatusPending}
+		if cli := s.hosts.ConnectedPeerClient(hostID); cli != nil {
+			err = cli.Call(ctx, protocol.MethodRequestList, pending, &open)
+		} else if !s.isRemoteHost(hostID) {
+			open.Requests, err = s.store.ListRuntimeRequests(ctx, pending)
+		}
+		if err != nil {
+			slog.Warn("open requests for phones", "host", hostID, "err", err)
+			return
+		}
+		for _, r := range s.withAnswers(ctx, open.Requests, protocol.RequestStatusPending) {
+			s.push.Asked(ctx, hostID, r, r.CreatedAt)
+		}
+	})
 }
 
 // pushText returns what a notification says. Unless the user wants to see the
@@ -173,7 +178,7 @@ func (s *Server) pushText(ctx context.Context, ev store.PushEvent) (title, body 
 	crew := false
 	if prefs.PushThreadTitles || ev.RunStatus == protocol.RunStatusCompleted {
 		var th protocol.Thread
-		th, err = s.threadForPush(ctx, ev.ThreadID)
+		th, err = s.threadForPush(ctx, ev)
 		if errors.Is(err, store.ErrNotFound) {
 			return "", "", false, nil // deleted
 		}
@@ -184,9 +189,7 @@ func (s *Server) pushText(ctx context.Context, ev store.PushEvent) (title, body 
 		crew = notice.IsCrew(th, noLink == nil)
 	}
 	if ev.RequestID != "" {
-		r, gone := s.store.GetRuntimeRequest(ctx, ev.RequestID)
-		answered := gone == nil && r.ThreadID == ev.ThreadID && r.Status != protocol.RequestStatusPending
-		return notice.NeedsInput, body, !answered, nil
+		return notice.NeedsInput, body, s.stillAsks(ctx, ev), nil
 	}
 	title, tell = notice.RunEnd(ev.RunStatus, crew)
 	if ev.RunStatus != protocol.RunStatusCompleted {
@@ -195,24 +198,39 @@ func (s *Server) pushText(ctx context.Context, ev store.PushEvent) (title, body 
 	return title, body, tell, err
 }
 
-// threadForPush returns a thread here or on another machine, which it doesn't
-// wake for that.
-func (s *Server) threadForPush(ctx context.Context, id string) (protocol.Thread, error) {
-	hostID := s.resolveThreadHost(ctx, id)
-	if hostID == "" {
-		return s.store.GetThread(ctx, id)
+// stillAsks reports whether a request waits for the user, as far as the hub can
+// tell without waking its machine. An answer may itself wait here for that.
+func (s *Server) stillAsks(ctx context.Context, ev store.PushEvent) bool {
+	r := protocol.RuntimeRequest{ID: ev.RequestID, ThreadID: ev.ThreadID, Status: protocol.RequestStatusPending}
+	var now protocol.RuntimeRequest
+	err := errMachineAsleep
+	if cli := s.hosts.ConnectedPeerClient(ev.HostID); cli != nil {
+		err = cli.Call(ctx, protocol.MethodRequestGet, protocol.IDParams{ID: r.ID}, &now)
+	} else if !s.isRemoteHost(ev.HostID) {
+		now, err = s.store.GetRuntimeRequest(ctx, r.ID)
 	}
-	cli, err := s.hosts.NoWakePeerClient(ctx, hostID)
-	if err == nil && cli != nil {
-		var th protocol.Thread
-		if err = cli.Call(ctx, protocol.MethodThreadGet, protocol.IDParams{ID: id}, &th); err == nil {
-			return th, nil
+	if err == nil && now.Key() == r.Key() {
+		r.Status = now.Status
+	}
+	return !isNotFound(err) && !errors.Is(err, store.ErrNotFound) && len(s.withAnswers(ctx, []protocol.RuntimeRequest{r}, protocol.RequestStatusPending)) > 0
+}
+
+// threadForPush returns the thread of an event, without waking its machine.
+func (s *Server) threadForPush(ctx context.Context, ev store.PushEvent) (protocol.Thread, error) {
+	if !s.isRemoteHost(ev.HostID) {
+		return s.store.GetThread(ctx, ev.ThreadID)
+	}
+	err := errMachineAsleep
+	if cli := s.hosts.ConnectedPeerClient(ev.HostID); cli != nil {
+		var th *protocol.Thread
+		if th, err = cli.ThreadGet(ctx, ev.ThreadID); err == nil {
+			return *th, nil
 		}
 	}
 	s.remoteIndexMu.RLock()
 	defer s.remoteIndexMu.RUnlock()
-	if th, ok := s.remoteThreadMeta[id]; ok {
+	if th, ok := s.remoteThreadMeta[ev.ThreadID]; ok {
 		return th, nil
 	}
-	return protocol.Thread{}, cmp.Or(err, errMachineAsleep)
+	return protocol.Thread{}, err
 }

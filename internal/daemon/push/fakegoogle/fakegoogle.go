@@ -30,6 +30,8 @@ type Server struct {
 	sent   []string
 	logins int
 	refuse func(http.ResponseWriter) bool
+
+	OnSend func() // runs once, as a message arrives
 }
 
 func New(t testing.TB) *Server {
@@ -103,6 +105,10 @@ func (g *Server) serve(w http.ResponseWriter, r *http.Request) {
 	case g.refuse != nil && g.refuse(w):
 	default:
 		raw, _ := io.ReadAll(r.Body)
+		if during := g.OnSend; during != nil {
+			g.OnSend = nil
+			during()
+		}
 		g.sent = append(g.sent, string(raw))
 	}
 }

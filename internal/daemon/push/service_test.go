@@ -21,7 +21,8 @@ type fixture struct {
 	dir    string
 	clock  time.Time
 	front  string
-	lost   error // the hub can't look a thread up
+	lost   error  // the hub can't look a thread up
+	during func() // runs as the hub looks one up
 }
 
 func newFixture(t *testing.T) *fixture {
@@ -45,6 +46,10 @@ func (f *fixture) restart() *Service {
 	s := New(f.st, f.dir, Hooks{
 		InFront: func(_ context.Context, id string) bool { return id == f.front },
 		Text: func(_ context.Context, ev store.PushEvent) (string, string, bool, error) {
+			if f.during != nil {
+				f.during()
+				f.during = nil
+			}
 			if ev.RequestID != "" {
 				return notice.NeedsInput, "", true, f.lost
 			}
@@ -67,12 +72,12 @@ func (f *fixture) register(t *testing.T, id, token string) {
 
 func (f *fixture) ask(t *testing.T, id string) protocol.RuntimeRequest {
 	r := protocol.RuntimeRequest{ID: id, ThreadID: "th", Title: "secret question"}
-	f.Asked(t.Context(), r, f.clock)
+	f.Asked(t.Context(), "", r, f.clock)
 	return r
 }
 
 func (f *fixture) end(t *testing.T, run string, status protocol.RunStatus) {
-	f.Ended(t.Context(), "th", protocol.RunEndDelta{RunID: run, Status: status, Error: "secret error"}, f.clock)
+	f.Ended(t.Context(), "", "th", protocol.RunEndDelta{RunID: run, Status: status, Error: "secret error"})
 }
 
 // sent has all that is due sent, and compares what Google got with want.
@@ -134,9 +139,7 @@ func TestWhatNeedsNoPush(t *testing.T) {
 	f.sent(t, "in the background again")
 	f.Answered(t.Context(), f.ask(t, "answered"))
 	f.sent(t, "answered")
-	f.Asked(t.Context(), protocol.RuntimeRequest{ID: "old", ThreadID: "th"}, f.clock.Add(-time.Hour))
-	f.sent(t, "an old one")
-	f.Asked(t.Context(), protocol.RuntimeRequest{ID: "before", ThreadID: "th"}, f.clock.Add(-time.Minute))
+	f.Asked(t.Context(), "", protocol.RuntimeRequest{ID: "before", ThreadID: "th"}, f.clock.Add(-time.Minute))
 	f.sent(t, "from before the phone")
 	f.ask(t, "removed")
 	if err := f.RemoveKeys(); err != nil {
@@ -180,6 +183,22 @@ func TestItTriesAgain(t *testing.T) {
 	}
 	f.lost = nil
 	f.sent(t, "too late")
+}
+
+func TestChangesWhileItSends(t *testing.T) {
+	f := newFixture(t)
+	f.during = func() { f.Answered(t.Context(), protocol.RuntimeRequest{ID: "r1", ThreadID: "th"}) }
+	f.ask(t, "r1")
+	f.sent(t, "answered meanwhile")
+	f.during = func() { f.register(t, "phone", "second") }
+	f.ask(t, "r2")
+	f.sent(t, "a new address", `"token":"second"`)
+	f.google.OnSend = func() { f.register(t, "phone", "third") }
+	f.ask(t, "r3")
+	f.sent(t, "a new address, too late", `"token":"second"`, `"token":"third"`)
+	f.during = func() { _ = f.RemoveKeys() }
+	f.ask(t, "r4")
+	f.sent(t, "the key is removed")
 }
 
 func TestPhonesThatAreGone(t *testing.T) {
