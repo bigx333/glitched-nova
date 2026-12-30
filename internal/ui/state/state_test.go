@@ -2347,6 +2347,20 @@ func TestLiveMessagesUseDaemonClockAndKeepOrderOnTies(t *testing.T) {
 	}
 }
 
+// A complete page from the machine ends the offer to load earlier messages. A
+// copy may just lack them.
+func TestCompletePageHasNoEarlierMessages(t *testing.T) {
+	st := state.NewAppState(nil)
+	res := protocol.MessageListResult{Messages: []protocol.Message{{ID: "m", ThreadID: "t", Role: protocol.RoleUser}}, HasMore: true}
+	for _, c := range []struct{ more, cached, want bool }{{true, false, true}, {false, true, true}, {false, false, false}} {
+		res.HasMore, res.Cached = c.more, c.cached
+		st.ApplyMessageList("t", res)
+		if got := st.HasEarlierMessages("t"); got != c.want {
+			t.Errorf("more %v, cached %v: earlier messages %v, want %v", c.more, c.cached, got, c.want)
+		}
+	}
+}
+
 func TestApplyMessageListPreservesLoadedOlderMessagesWhenHasMore(t *testing.T) {
 	st := state.NewAppState(nil)
 	base := time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)

@@ -61,37 +61,17 @@ func renderMachinesPage(st *state.AppState, s *Shell, _ string) {
 }
 
 func fetchMobileMachines(st *state.AppState, s *Shell) {
-	var (
-		hostsRes  protocol.HostListResult
-		sbProvRes protocol.SandboxProvidersResult
-		sbListRes protocol.SandboxListResult
-		gotHosts  bool
-		gotProv   bool
-		gotSB     bool
-	)
+	var sbProvRes protocol.SandboxProvidersResult
 	runBackend(st, func(ctx context.Context) error {
-		if err := st.Backend.Call(ctx, protocol.MethodHostList, protocol.HostListParams{IncludeDisabled: true}, &hostsRes); err == nil {
-			gotHosts = true
-		}
-		if err := st.Backend.Call(ctx, protocol.MethodSandboxProviders, nil, &sbProvRes); err == nil {
-			gotProv = true
-		}
-		if err := st.Backend.Call(ctx, protocol.MethodSandboxList, protocol.SandboxListParams{}, &sbListRes); err == nil {
-			gotSB = true
-		}
-		return nil
-	}, func(_ error) {
-		s.MachinesLoading = false
-		s.MachinesFetched = true
-		if gotHosts && len(hostsRes.Hosts) > 0 {
-			st.SetHosts(hostsRes)
-		}
-		if gotProv && len(sbProvRes.Providers) > 0 {
+		return st.Backend.Call(ctx, protocol.MethodSandboxProviders, nil, &sbProvRes)
+	}, func(err error) {
+		if err == nil && len(sbProvRes.Providers) > 0 {
 			st.SandboxProviders = sbProvRes.Providers
 		}
-		if gotSB && len(sbListRes.Sandboxes) > 0 {
-			st.Sandboxes = sbListRes.Sandboxes
-		}
+		st.LoadMachines(false, func() {
+			s.MachinesLoading = false
+			s.MachinesFetched = true
+		})
 	})
 }
 
