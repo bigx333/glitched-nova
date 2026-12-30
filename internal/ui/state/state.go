@@ -295,6 +295,7 @@ type AppState struct {
 	// ChangeThreadSettings).
 	settingPicks map[string]*settingPicks
 	issueEdits   map[issueOnHub]*issueEdits
+	issueSending InFlight // of relations, by hub and issue
 
 	// todoEdits has the unanswered changes of to-dos per thread and todoErrors
 	// why the last one failed (see ChangeThreadTodo).
@@ -2893,6 +2894,16 @@ func (s *AppState) threadHostID(threadID string) string {
 func (s *AppState) ThreadHostOnline(threadID string) bool {
 	h, ok := s.HostByID(s.threadHostID(threadID))
 	return ok && h.Status == protocol.HostStatusOnline
+}
+
+// RequestsListed reports whether a hub-wide list of requests, which couldn't ask
+// the failed hosts, has those of threadID. It isn't sure for an unknown thread.
+func (s *AppState) RequestsListed(threadID string, failed []string) bool {
+	th, ok := s.KnownThread(threadID)
+	if !ok {
+		return len(failed) == 0
+	}
+	return !s.hostUnreachable(th.HostID, failed)
 }
 
 // hostUnreachable reports whether hostID is in failed or is a known remote

@@ -261,3 +261,24 @@ func (s *Server) Deleted(hostID string) protocol.DeletedMachine {
 func (s *Server) ForgetKept(ctx context.Context, m protocol.DeletedMachine) error {
 	return s.whileKept(m, func() error { return s.forgetKept(ctx, m) })
 }
+
+// CleanUpLate deletes a sandbox whose setup failed, as a cleanup does that hung
+// until its block ran out or, if inTime, until just before.
+func (s *Server) CleanUpLate(ctx context.Context, h protocol.Host, inTime bool) error {
+	block := s.sandboxGate.block(h.ID, "", time.Now().Add(time.Minute))
+	defer block.end()
+	if !inTime {
+		block.end()
+	}
+	return s.destroyFailedSetup(ctx, h, block)
+}
+
+// LockLifecycle stands in for a start, wake or stop of a sandbox.
+func (s *Server) LockLifecycle(sandboxID string) (unlock func()) {
+	return s.sandboxLifecycleLocks.Lock(sandboxID)
+}
+
+// WaitingForLifecycle counts the calls that wait for LockLifecycle.
+func (s *Server) WaitingForLifecycle(sandboxID string) int {
+	return s.sandboxLifecycleLocks.Waiting(sandboxID)
+}

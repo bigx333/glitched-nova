@@ -84,9 +84,9 @@ func reorderGroupIDs(st *state.AppState, target sidebarReorderTarget, now time.T
 		}
 		return target.groupIDs
 	}
-	for _, g := range sidebarGroupedThreads(st, all) {
-		if g.key == target.groupKey {
-			return threadIDsOf(g.threads)
+	for _, g := range st.GroupThreads(all) {
+		if g.Key == target.groupKey {
+			return threadIDsOf(g.Threads)
 		}
 	}
 	return target.groupIDs

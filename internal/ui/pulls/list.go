@@ -2,6 +2,7 @@ package pulls
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -94,20 +95,51 @@ func Refresh(st *state.AppState, now time.Time) {
 			st.PushToast(state.ToastError, "Some pull requests were not refreshed", why)
 			return
 		}
+		if gone := foldersMissing(st, failed); len(gone) == len(projects) {
+			return // The page says why there is nothing.
+		}
 		st.PushToast(state.ToastSuccess, "Pull requests synced", "Updated from gh CLI")
 	})
 }
 
 // listProblem says which projects' lists failed and why. A project that
-// isn't on GitHub has none, which is no failure.
+// isn't on GitHub has none, which is no failure, and foldersMissing has those
+// whose folder is gone.
 func listProblem(st *state.AppState, failed map[string]error) string {
 	var out []string
 	for _, pr := range st.Projects {
-		if err := failed[pr.ID]; err != nil && !strings.Contains(err.Error(), "no GitHub repository") {
+		if err := failed[pr.ID]; err != nil && !strings.Contains(err.Error(), "no GitHub repository") && !folderMissing(err) {
 			out = append(out, pr.Name+": "+err.Error())
 		}
 	}
 	return strings.Join(out, "\n")
+}
+
+func folderMissing(err error) bool {
+	return err != nil && strings.Contains(err.Error(), protocol.RepoFolderMissing)
+}
+
+// foldersMissing names the projects whose folder is gone. Asking again doesn't
+// bring it back, so the page says it and a refresh doesn't.
+func foldersMissing(st *state.AppState, failed map[string]error) []string {
+	var names []string
+	for _, pr := range st.Projects {
+		if folderMissing(failed[pr.ID]) {
+			names = append(names, pr.Name)
+		}
+	}
+	return names
+}
+
+func missingText(names []string) string {
+	switch n := len(names); n {
+	case 0:
+		return ""
+	case 1:
+		return "The folder of " + names[0] + " is missing on the hub's machine."
+	default:
+		return "The folders of " + strings.Join(names[:n-1], ", ") + " and " + names[n-1] + " are missing on the hub's machine."
+	}
 }
 
 // ListState is how the lists behind the page stand.
@@ -115,6 +147,7 @@ type ListState struct {
 	Loading bool // a project has no list yet
 	Asking  bool // a list is on its way
 	Problem string
+	Missing string // which projects' folders are gone
 }
 
 // ListStateOf sums up the lists of all projects.
@@ -128,6 +161,7 @@ func ListStateOf(st *state.AppState) ListState {
 		failed[id] = sync.Err
 	}
 	ls.Problem = listProblem(st, failed)
+	ls.Missing = missingText(foldersMissing(st, failed))
 	return ls
 }
 
@@ -208,28 +242,83 @@ func StateLabel(pr protocol.PullRequest) string {
 	return "Open"
 }
 
-// SummarizeChecks counts the checks that passed and failed.
-func SummarizeChecks(checks []protocol.PullCheck) (passed, failed int) {
-	for _, chk := range checks {
-		switch strings.ToLower(chk.Conclusion) {
-		case "success", "neutral", "skipped":
-			passed++
-		case "failure", "timed_out", "action_required":
-			failed++
-		}
+type checkState int
+
+const (
+	checkPending checkState = iota
+	checkPassed
+	checkSkipped // which holds nothing up
+	checkFailed
+)
+
+// stateOfCheck reads a check as the hub's autopilot does: what has no known
+// end isn't over yet.
+func stateOfCheck(chk protocol.PullCheck) checkState {
+	switch strings.ToLower(chk.Conclusion) {
+	case "success":
+		return checkPassed
+	case "neutral", "skipped":
+		return checkSkipped
+	case "failure", "cancel", "cancelled", "timed_out", "action_required", "startup_failure", "stale":
+		return checkFailed
 	}
-	return passed, failed
+	return checkPending
+}
+
+// ChecksSummary is what a row of the list says about the checks.
+type ChecksSummary struct {
+	Tone   theme.Tone
+	Icon   string
+	Label  string // "" without checks
+	Spoken string // the label for a screen reader
+	Failed int
+}
+
+// SummarizeChecks sums up checks: failed as soon as one did, passed only once
+// all are over.
+func SummarizeChecks(checks []protocol.PullCheck) ChecksSummary {
+	if len(checks) == 0 {
+		return ChecksSummary{}
+	}
+	var n [checkFailed + 1]int
+	for _, chk := range checks {
+		n[stateOfCheck(chk)]++
+	}
+	if failed := n[checkFailed]; failed > 0 {
+		text := fmt.Sprintf("%d failed", failed)
+		return ChecksSummary{Tone: theme.ToneDanger, Icon: "xmark", Label: text, Spoken: "checks " + text, Failed: failed}
+	}
+	label := fmt.Sprintf("%d/%d", n[checkPassed]+n[checkSkipped], len(checks))
+	if n[checkPending] > 0 {
+		return ChecksSummary{Tone: theme.ToneWarning, Icon: "clock", Label: label, Spoken: "checks " + label + ", not finished"}
+	}
+	return ChecksSummary{Tone: theme.ToneSuccess, Icon: "checkmark", Label: label, Spoken: "checks " + label}
 }
 
 // CheckTone returns the tone and icon of a CI check.
 func CheckTone(chk protocol.PullCheck) (theme.Tone, string) {
-	switch strings.ToLower(chk.Conclusion) {
-	case "success":
+	switch stateOfCheck(chk) {
+	case checkPassed:
 		return theme.ToneSuccess, "checkmark"
-	case "failure":
+	case checkSkipped:
+		return theme.ToneNeutral, "minus"
+	case checkFailed:
 		return theme.ToneDanger, "xmark"
 	}
 	return theme.ToneWarning, "clock"
+}
+
+// Mergeable says in words whether GitHub can merge pr, "" if it didn't say.
+func Mergeable(pr *protocol.PullRequest) string {
+	switch pr.Mergeable {
+	case "":
+		return ""
+	case "MERGEABLE":
+		return "Yes"
+	case "CONFLICTING":
+		return "No, conflicts"
+	}
+	return "Not known yet"
 }
 
 // Group is the pull requests of one state.

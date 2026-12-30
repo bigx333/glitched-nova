@@ -21,6 +21,7 @@ import (
 
 	"glitched-nova/internal/exteditor"
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/drive"
 	"glitched-nova/internal/ui/markdown"
 	"glitched-nova/internal/ui/mermaid"
 	"glitched-nova/internal/ui/pulls"
@@ -51,6 +52,8 @@ type Pages struct {
 	// EditorEnv detects installed external editors for Settings.
 	EditorEnv func() exteditor.Env
 
+	phone *PhoneKit // of the phone app, once it shows a page
+
 	// Shared Markdown rendering options (reused across pages).
 	MarkdownOpts         markdown.Options
 	markdownBoundState   *state.AppState
@@ -62,7 +65,9 @@ type Pages struct {
 	Issues      issuesPageState
 	Pulls       pullsPageState
 	Automations automationsPageState
-	Drive       drivePageState
+	Drive       drivePageState // of driveHub
+	driveHub    string
+	drives      map[string]drivePageState // by hub, with files that are open there
 	Memory      memoryPageState
 	Explore     explorePageState
 	Settings    *settingsPageState // replaced for another hub, so late answers go to the old one
@@ -719,18 +724,7 @@ func formatRelTime(t time.Time) string {
 	}
 }
 
-func formatBytes(n int64) string {
-	switch {
-	case n < 1024:
-		return fmt.Sprintf("%d B", n)
-	case n < 1024*1024:
-		return fmt.Sprintf("%.1f KB", float64(n)/1024)
-	case n < 1024*1024*1024:
-		return fmt.Sprintf("%.1f MB", float64(n)/(1024*1024))
-	default:
-		return fmt.Sprintf("%.2f GB", float64(n)/(1024*1024*1024))
-	}
-}
+func formatBytes(n int64) string { return drive.Size(n) }
 
 func FormatCompactNumber(n int64) string {
 	switch {

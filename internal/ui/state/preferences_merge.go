@@ -1,6 +1,7 @@
 package state
 
 import (
+	"context"
 	"encoding/json"
 	"reflect"
 
@@ -45,6 +46,33 @@ func (s *AppState) ApplyHubPreferences(prefs protocol.AppPreferences, asked uint
 	s.hubPrefs = clonePreferences(prefs)
 	s.ApplyPreferences(merged)
 	return true
+}
+
+// SaveThreadGrouping has the hub keep how threads are grouped, and none of the
+// other preferences, which another device may have changed. It takes effect
+// here once the hub has it.
+func (s *AppState) SaveThreadGrouping(f *InFlight, by ThreadGrouping, done func(error)) {
+	known := s.hubPrefs
+	f.RunOnHub(s, "grouping", func(ctx context.Context, hub Backend) error {
+		patch, err := json.Marshal(map[string]string{"sidebarGroup": string(by)})
+		if err != nil {
+			return err
+		}
+		s.prefsSeq.Add(1)
+		defer s.prefsSeq.Add(1)
+		return hub.Call(ctx, protocol.MethodSettingsUpdate, protocol.SettingsUpdateParams{Patch: patch}, nil)
+	}, func(err error) {
+		// Preferences that came meanwhile are from after this save, or else the
+		// hub's news of it is still to come. Either way they are not to be undone.
+		if err == nil && s.hubPrefs == known {
+			s.Sidebar.ThreadGrouping, s.Preferences.SidebarGroup = by, string(by)
+			if known != nil {
+				known.SidebarGroup = string(by)
+			}
+			s.Touch(DomainSidebar)
+		}
+		done(err)
+	})
 }
 
 // samePreference compares two values, an empty list or map with none.

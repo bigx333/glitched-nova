@@ -211,7 +211,9 @@ func (s *AppState) ShowIssue(iss protocol.Issue) {
 type IssueDrafts struct {
 	Editing       *ui.Signal[bool] // The description is open for editing.
 	Desc, Comment *ui.Signal[string]
-	posting       bool // The comment is on its way, also while another hub is on screen.
+	Target        *ui.Signal[string]                     // the issue to relate it to, on the desktop
+	Kind          *ui.Signal[protocol.IssueRelationKind] // how it relates to Target
+	posting       bool                                   // The comment is on its way, also while another hub is on screen.
 }
 
 // issueOnHub names an issue. Two hubs can have the same one.
@@ -249,7 +251,7 @@ func (t *IssueTalk) Drafts(s *AppState, id string) *IssueDrafts {
 	key := issueOnHub{s.ActiveHub.ID, id}
 	d := t.drafts[key]
 	if d == nil {
-		d = &IssueDrafts{Editing: ui.NewSignal(false), Desc: ui.NewSignal(""), Comment: ui.NewSignal("")}
+		d = &IssueDrafts{Editing: ui.NewSignal(false), Desc: ui.NewSignal(""), Comment: ui.NewSignal(""), Target: ui.NewSignal(""), Kind: ui.NewSignal(protocol.IssueRelationRelated)}
 		t.drafts[key] = d
 	}
 	return d
