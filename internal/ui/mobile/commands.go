@@ -10,6 +10,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/chat"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
 	"glitched-nova/internal/ui/thread"
@@ -54,7 +55,7 @@ func (s *Shell) runCommand(st *state.AppState, threadID, text string) bool {
 	case "/compact":
 		st.CompactThread(threadID, s.history(st, threadID).Reload)
 	case "/fork":
-		thread.ForkThread(st, threadID, "", func(id string) { s.openThread(st, id) })
+		chat.ForkThread(st, phoneRunCall(st), threadID, "", func(id string) { s.openThread(st, id) }, s.stays(st))
 	case "/rollback":
 		checkpoint := ""
 		if len(fields) > 1 {

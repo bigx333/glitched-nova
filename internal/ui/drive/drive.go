@@ -10,6 +10,8 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
@@ -76,11 +78,65 @@ func New() *State {
 type OpenFile struct {
 	Buffer *editor.Buffer
 	Base   string // The digest of the file that the edit began from, or "" if unknown.
+	// draft is set when the text is unsaved whatever the buffer says: the version
+	// that the buffer knows as saved was taken away, or a save may have replaced it.
+	draft bool
+}
+
+// Modified reports whether it has unsaved edits.
+func (of *OpenFile) Modified() bool { return of.draft || of.Buffer.Modified() }
+
+// OnlyDrafts returns a fresh state with nothing but the unsaved edits and what is on
+// its way, for when the hub is left and used again.
+func (ds *State) OnlyDrafts() *State {
+	next := New()
+	next.sending = ds.sending
+	for key, of := range ds.Open {
+		if of.Modified() {
+			next.Open[key] = of
+		}
+	}
+	return next
+}
+
+// Holds reports whether b is the text of an open file.
+func (ds *State) Holds(b *editor.Buffer) bool {
+	for _, of := range ds.Open {
+		if of.Buffer == b {
+			return true
+		}
+	}
+	return false
+}
+
+// GivenUp is an open file as it was when the user agreed to lose its edits.
+type GivenUp struct {
+	of   *OpenFile
+	text string
+}
+
+func (ds *State) giveUp(key string) GivenUp {
+	if of := ds.Open[key]; of != nil {
+		return GivenUp{of, of.Buffer.String()}
+	}
+	return GivenUp{}
+}
+
+// drop closes the file at key. If it was changed since it was given up, it stays as
+// an unsaved draft, even if it is as it was saved last: that version is gone.
+func (ds *State) drop(key string, was GivenUp) (dropped bool) {
+	of := ds.Open[key]
+	if of != nil && (of == was.of || of.Modified()) && of.Buffer.String() != was.text {
+		of.draft = true
+		return false
+	}
+	delete(ds.Open, key)
+	return true
 }
 
 // Modified returns the open file of volID at relPath if it has unsaved edits.
 func (ds *State) Modified(volID, relPath string) *OpenFile {
-	if of := ds.Open[ReadKey(volID, relPath)]; of != nil && of.Buffer.Modified() {
+	if of := ds.Open[ReadKey(volID, relPath)]; of != nil && of.Modified() {
 		return of
 	}
 	return nil
@@ -91,7 +147,7 @@ func (ds *State) ModifiedIn(volID string) []string {
 	var out []string
 	for key, of := range ds.Open {
 		vid, relPath, _ := strings.Cut(key, "\x00")
-		if of.Buffer.Modified() && (volID == "" || vid == volID) {
+		if of.Modified() && (volID == "" || vid == volID) {
 			out = append(out, relPath)
 		}
 	}
@@ -126,10 +182,13 @@ func (ds *State) Problem(volID, relPath string) string {
 	return ds.Problems[ReadKey(volID, relPath)]
 }
 
-// FreePath returns relPath, or a name like it that no file of volID has.
-func (ds *State) FreePath(volID, relPath string) string {
+// FreePath returns relPath, or a name like it that no file of volID has, nor unsaved
+// edits of one that is Gone, nor one that is on its way, nor what is refused.
+func (ds *State) FreePath(volID, relPath string, refused ...string) string {
 	taken := func(p string) bool {
-		return slices.ContainsFunc(ds.Entries[volID], func(e protocol.DriveEntry) bool { return strings.EqualFold(strings.Trim(e.Path, "/"), p) })
+		same := func(other string) bool { return strings.EqualFold(other, p) }
+		return ds.Changing(volID, p)() || slices.ContainsFunc(ds.ModifiedIn(volID), same) || slices.ContainsFunc(refused, same) ||
+			slices.ContainsFunc(ds.Entries[volID], func(e protocol.DriveEntry) bool { return same(strings.Trim(e.Path, "/")) })
 	}
 	ext := path.Ext(relPath)
 	name, free := strings.TrimSuffix(relPath, ext), relPath
@@ -307,12 +366,20 @@ func (ds *State) FetchFile(st *state.AppState, volID, relPath string, refresh bo
 	})
 }
 
-// Write saves content. base is the digest of the version it was made
+// Changing reports whether a file is being written or deleted. That is one thing
+// at a time, so that each begins from what the last one left.
+func (ds *State) Changing(volID, relPath string) func() bool {
+	return ds.sending.Has("file-" + ReadKey(volID, relPath))
+}
+
+// Write saves content, unless the file is Changing. base is the digest of the version it was made
 // from, or "" for a new file; the hub refuses to replace another one, and
 // onConflict runs. A nil base replaces whatever is there.
 func (ds *State) Write(st *state.AppState, volID, cleanPath, content, message string, base *string, onSuccess, onConflict func()) {
 	var entry protocol.DriveEntry
-	call(st, func(ctx context.Context, hub state.Backend) error {
+	k := ReadKey(volID, cleanPath)
+	before, _ := VolumeByID(st, volID)
+	ds.sending.RunOnHub(st, "file-"+k, func(ctx context.Context, hub state.Backend) error {
 		return hub.Call(ctx, protocol.MethodDriveWrite, protocol.DriveWriteParams{
 			VolumeID: volID,
 			Path:     cleanPath,
@@ -321,7 +388,7 @@ func (ds *State) Write(st *state.AppState, volID, cleanPath, content, message st
 
 			BaseSHA256: base,
 		}, &entry)
-	}, func() {}, func(err error) {
+	}, func(err error) {
 		if state.IsConflict(err) && onConflict != nil {
 			onConflict()
 			return
@@ -334,9 +401,10 @@ func (ds *State) Write(st *state.AppState, volID, cleanPath, content, message st
 			ds.Contents[volID] = make(map[string]string)
 		}
 		ds.Contents[volID][cleanPath] = content
-		k := ReadKey(volID, cleanPath)
 		ds.ReadFetched[k] = true
-		ds.newLoad(st, k, volID) // What was read before this doesn't count.
+		// What was read before this doesn't count. A version that was told of since
+		// can be another one's.
+		ds.newLoad(st, k, volID).version = before.CurrentVersion
 		ds.Digests[k] = entry.SHA256
 		delete(ds.Problems, k)
 		if of := ds.Open[k]; of != nil {
@@ -357,6 +425,7 @@ func (ds *State) Write(st *state.AppState, volID, cleanPath, content, message st
 		if onSuccess != nil {
 			onSuccess()
 		}
+		ds.FetchFile(st, volID, cleanPath, false)
 		ds.TreeRev.Set(ds.TreeRev.Peek() + 1)
 		ds.SaveRev.Set(ds.SaveRev.Peek() + 1)
 		ds.FetchVolume(st, volID, true)
@@ -459,10 +528,10 @@ func (ds *State) AskRestore(st *state.AppState, volID string, version int) {
 		return
 	}
 	unsaved := ds.ModifiedIn(v.ID)
-	lose := make(map[string]string, len(unsaved))
+	lose := make(map[string]GivenUp, len(unsaved))
 	for _, relPath := range unsaved {
 		key := ReadKey(v.ID, relPath)
-		lose[key] = ds.Open[key].Buffer.String()
+		lose[key] = ds.giveUp(key)
 	}
 	restore := func() { ds.Restore(st, &v, version, lose) }
 	if len(unsaved) == 0 {
@@ -474,7 +543,7 @@ func (ds *State) AskRestore(st *state.AppState, volID string, version int) {
 
 // Restore restores a version. Of the unsaved edits only lose is dropped, by
 // ReadKey: what was typed since stays, with the version it began from.
-func (ds *State) Restore(st *state.AppState, vol *protocol.DriveVolume, targetVersion int, lose map[string]string) {
+func (ds *State) Restore(st *state.AppState, vol *protocol.DriveVolume, targetVersion int, lose map[string]GivenUp) {
 	vid := vol.ID
 	vname := vol.Name
 	var restored protocol.DriveVolume
@@ -504,8 +573,9 @@ func (ds *State) Restore(st *state.AppState, vol *protocol.DriveVolume, targetVe
 			}
 		}
 		for k, of := range ds.Open {
-			text, ok := lose[k]
-			if strings.HasPrefix(k, prefix) && (!of.Buffer.Modified() || ok && text == of.Buffer.String()) {
+			if was, ok := lose[k]; ok {
+				ds.drop(k, was)
+			} else if strings.HasPrefix(k, prefix) && !of.Modified() {
 				delete(ds.Open, k)
 			}
 		}
@@ -683,4 +753,161 @@ func Size(n int64) string {
 	default:
 		return fmt.Sprintf("%.2f GB", float64(n)/(1024*1024*1024))
 	}
+}
+
+// Save writes the unsaved text of an open file. If the hub has a newer version it
+// asks; moved gets the name of a file that keeps the text beside that one.
+func (ds *State) Save(st *state.AppState, volID, relPath string, moved func(to string)) {
+	key := ReadKey(volID, relPath)
+	of := ds.Open[key]
+	if volID == "" || relPath == "" || of == nil || ds.Problem(volID, relPath) != "" {
+		return
+	}
+	// What is typed while the file is being saved isn't in it.
+	sent := of.Buffer.Snapshot()
+	var lines strings.Builder // each with its own end
+	_, _ = sent.WriteTo(&lines)
+	text := lines.String()
+	saved := func() {
+		of.Buffer.MarkSavedAt(sent)
+		of.draft = false
+		st.PushToast(state.ToastSuccess, "Drive saved", fmt.Sprintf("Saved %s", relPath))
+	}
+	var base *string
+	if from := of.Base; from != "" {
+		base = &from
+	}
+	if ds.Gone(volID, relPath) {
+		base = new(string) // Only if it is still gone.
+	}
+	var keepBoth func(refused []string)
+	keepBoth = func(refused []string) {
+		mine := relPath
+		if len(refused) > 0 || !ds.Gone(volID, relPath) {
+			mine = ds.FreePath(volID, relPath, refused...)
+		}
+		// The files known of can be old, so the hub may refuse a name that seems free.
+		var taken func()
+		if len(refused) < 9 {
+			taken = func() { keepBoth(append(refused, mine)) }
+		}
+		ds.Write(st, volID, mine, text, "Added "+mine, new(string), func() {
+			// What was typed since goes along, unsaved. If the edits were discarded
+			// meanwhile, what is open now is not of this copy.
+			if ds.Open[key] == of {
+				of.Buffer.MarkSavedAt(sent)
+				delete(ds.Open, key)
+				k := ReadKey(volID, mine)
+				ds.Open[k] = &OpenFile{Buffer: of.Buffer, Base: ds.Digests[k]}
+				moved(mine)
+			}
+			ds.FetchFile(st, volID, relPath, true)
+			st.PushToast(state.ToastSuccess, "Drive saved", "Your text is in "+mine)
+		}, taken)
+	}
+	of.draft = true // until it is known what was saved
+	ds.Write(st, volID, relPath, text, "Updated "+relPath, base, saved, func() {
+		st.Modal = &state.ModalState{
+			Kind:         "confirm",
+			Title:        fmt.Sprintf("%q has changed", path.Base(relPath)),
+			Body:         "A newer version was saved since you began to edit, by an agent or in another window. Replace it with yours, or keep both?",
+			ConfirmLabel: "Replace",
+			Danger:       true,
+			OnConfirm: func() {
+				ds.Write(st, volID, relPath, text, "Updated "+relPath, nil, saved, nil)
+			},
+			AltLabel: "Keep Both",
+			OnAlt:    func() { keepBoth(nil) },
+		}
+		st.Touch(state.DomainModal)
+	})
+}
+
+// AskDelete deletes a file, after a question if it has unsaved edits or always.
+func (ds *State) AskDelete(st *state.AppState, volID, relPath string, always bool, deleted func()) {
+	if volID == "" || relPath == "" {
+		return
+	}
+	key := ReadKey(volID, relPath)
+	lose := ds.giveUp(key)
+	remove := func() {
+		ds.sending.RunOnHub(st, "file-"+key, func(ctx context.Context, hub state.Backend) error {
+			return hub.Call(ctx, protocol.MethodDriveDelete, protocol.DriveDeleteParams{
+				VolumeID: volID,
+				Path:     relPath,
+				Message:  "Deleted " + relPath,
+			}, nil)
+		}, func(err error) {
+			if err != nil {
+				st.PushToast(state.ToastError, "Delete failed", err.Error())
+				return
+			}
+			delete(ds.Contents[volID], relPath)
+			delete(ds.ReadFetched, key)
+			delete(ds.loads, key) // What is on its way of it doesn't count.
+			ds.Entries[volID] = slices.DeleteFunc(ds.Entries[volID], func(e protocol.DriveEntry) bool {
+				return strings.Trim(e.Path, "/") == relPath
+			})
+			if ds.drop(key, lose) {
+				deleted()
+			}
+			ds.TreeRev.Set(ds.TreeRev.Peek() + 1)
+			ds.ReadRev.Set(ds.ReadRev.Peek() + 1)
+			ds.FetchVolume(st, volID, true)
+			st.PushToast(state.ToastInfo, "File deleted", relPath)
+		})
+	}
+	body := "The saved versions stay in the volume's history."
+	if ds.Modified(volID, relPath) != nil {
+		body = "Your unsaved changes are lost. " + body
+	} else if !always {
+		remove()
+		return
+	}
+	st.Confirm(fmt.Sprintf("Delete %q?", path.Base(relPath)), body, "Delete", remove)
+}
+
+// CleanPath is relPath as the hub keeps it: with /, and neither that nor spaces
+// around it.
+func CleanPath(relPath string) string {
+	return strings.TrimFunc(path.Clean("/"+strings.ReplaceAll(relPath, "\\", "/")), func(r rune) bool {
+		return r == '/' || unicode.IsSpace(r)
+	})
+}
+
+// Add makes a new file, and never replaces one.
+func (ds *State) Add(st *state.AppState, volID, relPath, body string, added func(relPath string)) {
+	clean := CleanPath(relPath)
+	if volID == "" || clean == "" {
+		return
+	}
+	ds.Write(st, volID, clean, body, "Added "+clean, new(string), func() {
+		added(clean)
+		ds.ReadRev.Set(ds.ReadRev.Peek() + 1)
+		st.PushToast(state.ToastSuccess, "File added", clean)
+	}, func() {
+		st.PushToast(state.ToastError, "Create file failed", clean+" is there already. Choose another name.")
+	})
+}
+
+// Upload puts a file named name in the volume's uploads. Drive takes only text.
+func (ds *State) Upload(st *state.AppState, volID, name string, raw []byte, uploaded func(relPath string)) {
+	base := path.Base(CleanPath(name))
+	if base == "" || base == "." || base == "/" {
+		base = "uploaded.txt"
+	}
+	if !utf8.Valid(raw) {
+		// It would travel as text, and arrive broken.
+		st.PushToast(state.ToastError, "Upload failed", base+" isn't a text file, and Drive takes only text here.")
+		return
+	}
+	relPath := ds.FreePath(volID, "uploads/"+base)
+	ds.Write(st, volID, relPath, string(raw), "Uploaded "+path.Base(relPath), new(string), func() {
+		uploaded(relPath)
+		ds.ReadRev.Set(ds.ReadRev.Peek() + 1)
+		st.PushToast(state.ToastSuccess, "File uploaded", relPath)
+	}, func() {
+		ds.FetchVolume(st, volID, true)
+		st.PushToast(state.ToastError, "Upload failed", relPath+" was made meanwhile. Upload it again to give it another name.")
+	})
 }

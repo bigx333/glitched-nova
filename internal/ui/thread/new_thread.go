@@ -53,15 +53,16 @@ func NewThreadParams(st *state.AppState, p protocol.ThreadCreateParams, git Proj
 	}
 	if p.WorktreeMode == "" || p.WorktreeMode == "scratch" {
 		p.WorktreeMode = def.RunOn
-		if git.OneFolder && !st.IsCloudProviderHost(p.HostID) {
-			p.WorktreeMode = "checkout"
-		}
 	}
-	if p.WorktreeMode == "worktree" && p.BaseBranch == "" {
+	cloud := st.IsCloudProviderHost(p.HostID)
+	if git.OneFolder && !cloud && p.WorktreeMode == "worktree" {
+		p.WorktreeMode = "checkout"
+	}
+	if cloud || p.WorktreeMode == "worktree" {
 		for _, proj := range st.ProjectsForHost(p.HostID) {
 			// Without a branch, the hub finds the default one itself.
 			if proj.ID == p.ProjectID && (git.Known || proj.DefaultBranch != "") {
-				p.BaseBranch = newWorktreeBase(st, proj.DefaultBranch, "", git.Branches, git.Known)
+				p.BaseBranch = newWorktreeBase(st, proj.DefaultBranch, p.BaseBranch, git.Branches, git.Known)
 			}
 		}
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"slices"
 	"strings"
@@ -86,17 +87,20 @@ func (e *Engine) TellCrewNews(ctx context.Context, targetID string) error {
 	}
 	// It may be archived after the signal, and never get to read it.
 	gone := func(th protocol.Thread) bool { return startedCrew(th) && (th.Archived || th.ArchivedAt != nil) }
-	if !slices.ContainsFunc(rows, func(r store.CrewReport) bool { _, told := e.toldNews.Load(r.ID); return !told }) {
+	if !slices.ContainsFunc(rows, func(r store.CrewReport) bool { told, _ := e.toldNews.Load(r.ID); return told != targetID }) {
 		if th, err := e.store.GetThread(ctx, targetID); err != nil || !gone(th) {
 			return err // Without waiting for the lock.
 		}
 	}
 	defer e.threadLocks.Lock(targetID)()
 	target, err := e.store.GetThread(ctx, targetID)
+	if err == nil {
+		err = e.refuseStopped(ctx, target)
+	}
 	var news []newsEntry
 	if err == nil && !gone(target) {
 		if news, err = e.unreadNewsLocked(ctx, target); errors.Is(err, store.ErrInvalidInput) {
-			target, _ = e.store.GetThread(ctx, targetID) // Archived just now, or stopped.
+			target, _ = e.store.GetThread(ctx, targetID) // Archived just now.
 		}
 	}
 	if gone(target) {
@@ -125,12 +129,12 @@ func (e *Engine) TellCrewNews(ctx context.Context, targetID string) error {
 		if busy && (awaited || steer && (!canSteer || size > 0 && size+len(n.text) > maxNewsBytes)) {
 			continue // crew_wait returns it, or a later tick has it.
 		}
-		isNew := false
+		isNew, first := false, false
 		for _, id := range n.ids {
-			_, told := e.toldNews.LoadOrStore(id, true)
-			isNew = isNew || !told
+			told, again := e.toldNews.Swap(id, targetID)
+			isNew, first = isNew || told != targetID, first || !again
 		}
-		interrupt = interrupt || isNew && n.delivery == "interrupt"
+		interrupt = interrupt || first && !n.steered && n.delivery == "interrupt"
 		if isNew && steer {
 			now, size = append(now, n), size+len(n.text)
 		}
@@ -140,12 +144,39 @@ func (e *Engine) TellCrewNews(ctx context.Context, targetID string) error {
 			return nil
 		}
 		text, ids := newsText(now)
-		return e.steerNotificationLocked(ctx, target, text, nil, true, ids...)
+		if err = e.steerNotificationLocked(ctx, target, text, nil, true, ids...); err != nil {
+			e.tellAgain(targetID)
+		}
+		return err
 	} else if busy {
 		e.stopActiveSessionLocked(ctx, targetID, false)
 	}
 	e.startNewsTurnLocked(ctx, targetID, busy)
 	return nil
+}
+
+// tellAgain has the next tick signal the thread's news once more, since the turn
+// or steer that was to have it isn't stored. It interrupts no turn a second time.
+func (e *Engine) tellAgain(threadID string) {
+	e.toldNews.Range(func(id, target any) bool {
+		if target == threadID {
+			e.toldNews.CompareAndSwap(id, target, "") // It may have been read just now.
+		}
+		return true
+	})
+}
+
+// refuseStopped returns an error for crew whose last run was stopped. No news
+// starts it again, whether or not its chat has the card.
+func (e *Engine) refuseStopped(ctx context.Context, target protocol.Thread) error {
+	if !startedCrew(target) || target.ActiveRunID != "" {
+		return nil
+	}
+	runs, err := e.store.ListRuns(ctx, target.ID)
+	if err == nil && len(runs) > 0 && runs[len(runs)-1].Status == protocol.RunStatusInterrupted {
+		return fmt.Errorf("%w: thread %s was stopped", store.ErrInvalidInput, target.ID)
+	}
+	return err
 }
 
 func (e *Engine) turnEnding(threadID string) bool {
@@ -180,9 +211,7 @@ func (e *Engine) showNewsLocked(ctx context.Context, target protocol.Thread, row
 		}
 	}
 	if len(runs) > 0 {
-		card := buildCrewBatchNotificationParams(target, hearsOfCrew(target), runs)
-		card.unlessStopped = startedCrew(target)
-		cards = slices.Insert(cards, 0, card)
+		cards = slices.Insert(cards, 0, buildCrewBatchNotificationParams(target, hearsOfCrew(target), runs))
 	}
 	for _, card := range cards {
 		card.SkipWake = true
@@ -285,14 +314,22 @@ func newsText(news []newsEntry) (string, []string) {
 }
 
 // startNewsTurnLocked starts a turn for what is unread, if anything is and the
-// thread is free, or its turn was interrupted for this.
+// thread is free, or its turn was interrupted for this. If it can't, the next
+// tick tries again.
 func (e *Engine) startNewsTurnLocked(ctx context.Context, threadID string, interrupted bool) bool {
 	target, err := e.store.GetThread(ctx, threadID)
+	defer func() {
+		if err != nil {
+			e.tellAgain(threadID)
+			log.Printf("orchestrator: tell thread %s its crew news: %v", threadID, err)
+		}
+	}()
 	if err != nil || target.Archived || target.ArchivedAt != nil || !interrupted && e.threadBusy(target) {
 		return false
 	}
-	text, ids := newsText(e.waitingNewsLocked(ctx, target))
-	if len(ids) == 0 {
+	news, err := e.waitingNewsLocked(ctx, target)
+	text, ids := newsText(news)
+	if err != nil || len(ids) == 0 {
 		return false
 	}
 	e.preemptIdleCompaction(threadID)
@@ -302,18 +339,14 @@ func (e *Engine) startNewsTurnLocked(ctx context.Context, threadID string, inter
 	e.newsRuns.Store(runID, ids)
 	if _, err = e.startNotificationTurnLocked(ctx, target, runID, text, nil, providerID, modelID, effort, speed, permMode, true); err != nil {
 		e.newsRuns.Delete(runID)
-		log.Printf("orchestrator: tell thread %s its crew news: %v", threadID, err)
 	}
 	return err == nil
 }
 
-func (e *Engine) waitingNewsLocked(ctx context.Context, target protocol.Thread) []newsEntry {
+func (e *Engine) waitingNewsLocked(ctx context.Context, target protocol.Thread) ([]newsEntry, error) {
 	target.ActiveRunID = "" // The run that is to have it, or was interrupted for it.
 	news, err := e.unreadNewsLocked(ctx, target)
-	if err != nil {
-		log.Printf("orchestrator: read crew news of thread %s: %v", target.ID, err)
-	}
-	return slices.DeleteFunc(news, func(n newsEntry) bool { return n.steered })
+	return slices.DeleteFunc(news, func(n newsEntry) bool { return n.steered }), err
 }
 
 // carryNews gives a turn for news what is unread by now, with its agent ready.
@@ -322,7 +355,11 @@ func (e *Engine) carryNews(ctx context.Context, thread protocol.Thread, p *turnS
 		return
 	}
 	defer e.threadLocks.Lock(thread.ID)()
-	if text, ids := newsText(e.waitingNewsLocked(ctx, thread)); len(ids) > 0 {
+	news, err := e.waitingNewsLocked(ctx, thread)
+	if err != nil {
+		log.Printf("orchestrator: read crew news of thread %s: %v", thread.ID, err)
+	}
+	if text, ids := newsText(news); len(ids) > 0 {
 		p.Text = text
 		e.newsRuns.Store(p.RunID, ids)
 	}
@@ -424,7 +461,7 @@ func (e *Engine) passUpNews(ctx context.Context, threadID string, keep map[strin
 				err = e.store.MarkCrewReportsDelivered(ctx, threadID, []string{r.ID})
 			}
 		default:
-			err = e.store.RetargetCrewReport(ctx, r.ID, p.CaptainID)
+			err = e.store.RetargetCrewReport(ctx, r.ID, threadID, p.CaptainID)
 			e.EnableCaptainReactor().schedule(p.CaptainID)
 		}
 		if err != nil {

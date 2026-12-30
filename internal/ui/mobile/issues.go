@@ -266,20 +266,26 @@ func renderIssueProjects(st *state.AppState, is *issuesUI) {
 	})
 }
 
+// renderIssuesWaiting says why the hub's issues aren't there.
+func renderIssuesWaiting(st *state.AppState, is *issuesUI, why state.IssuesMissing) {
+	if why.Loading {
+		loadingState(why.Title)
+		return
+	}
+	spec := theme.EmptyStateSpec{Icon: "exclamationmark.triangle", Title: why.Title, Body: why.Body}
+	if why.Failed {
+		spec.Action = func() {
+			Button("mobile-issues-again", ButtonSpec{Variant: ButtonSecondary, Icon: "arrow.clockwise", Label: "Try again"}).OnClick(func() { refreshIssues(st, is) })
+		}
+	}
+	EmptyState(spec)
+}
+
 func renderIssueGroups(st *state.AppState, s *Shell, v issuesView) {
 	is := s.issues
 	switch {
-	case v.waiting && v.why.Loading:
-		loadingState(v.why.Title)
-		return
 	case v.waiting:
-		spec := theme.EmptyStateSpec{Icon: "exclamationmark.triangle", Title: v.why.Title, Body: v.why.Body}
-		if v.why.Failed {
-			spec.Action = func() {
-				Button("mobile-issues-again", ButtonSpec{Variant: ButtonSecondary, Icon: "arrow.clockwise", Label: "Try again"}).OnClick(func() { refreshIssues(st, is) })
-			}
-		}
-		EmptyState(spec)
+		renderIssuesWaiting(st, is, v.why)
 		return
 	case !v.any:
 		EmptyState(theme.EmptyStateSpec{Icon: "circle.inset.filled", Title: "No issues yet", Body: "Create one to track work, or ask an agent to.", Action: func() {
@@ -390,22 +396,15 @@ func readIssues(st *state.AppState, done func()) {
 	var res protocol.IssueListResult
 	// A live update that comes meanwhile, or is still to come, is newer.
 	// The issues, their states and their labels each come on their own.
-	type issuesAt struct {
-		rev   state.TableRev
-		first *protocol.Issue
+	type age struct {
+		rev     state.TableRev
+		applied uint64
 	}
-	type statesAt struct {
-		rev   state.TableRev
-		first *protocol.IssueState
-	}
-	type labelsAt struct {
-		rev   state.TableRev
-		first *protocol.IssueLabel
-	}
-	at := func() (issuesAt, statesAt, labelsAt) {
-		return issuesAt{st.TableRev(protocol.TableIssues, protocol.TableIssueComments, protocol.TableIssueRelations), firstOf(st.Issues)},
-			statesAt{st.TableRev(protocol.TableIssueStates), firstOf(st.IssueStates)},
-			labelsAt{st.TableRev(protocol.TableIssueLabels), firstOf(st.IssueLabels)}
+	at := func() (issues, states, labels age) {
+		applied := st.IssuesApplied()
+		return age{st.TableRev(protocol.TableIssues, protocol.TableIssueComments, protocol.TableIssueRelations), applied.Issues},
+			age{st.TableRev(protocol.TableIssueStates), applied.States},
+			age{st.TableRev(protocol.TableIssueLabels), applied.Labels}
 	}
 	issues, states, labels := at()
 	call, epoch := st.PinHub().Call, st.HubEpoch()
@@ -433,23 +432,14 @@ func readIssues(st *state.AppState, done func()) {
 		// send them along.
 		if len(res.States) > 0 {
 			if statesNow == states || len(st.IssueStates) == 0 {
-				st.IssueStates = res.States
+				st.SetIssueStates(res.States)
 			}
 			if labelsNow == labels {
-				st.IssueLabels = res.Labels
+				st.SetIssueLabels(res.Labels)
 			}
 		}
 		st.Touch(state.DomainData)
 	})
-}
-
-// firstOf points at the first item, which tells one read of a list from
-// another.
-func firstOf[T any](items []T) *T {
-	if len(items) == 0 {
-		return nil
-	}
-	return &items[0]
 }
 
 // renderIssueScreen shows one issue over the tabs.
@@ -474,7 +464,7 @@ func renderIssueScreen(st *state.AppState, s *Shell, id string) {
 		return "Issue"
 	}, func() {
 		backButton(st, s, "mobile-issue-back")
-	}, func() {
+	}, func(func() float32) {
 		ui.Show(func() bool { return issue() != nil }, func() {
 			navIconButton("mobile-issue-edit", "Edit issue", func() {
 				theme.Icon("square.and.pencil", IconNav, style.Palette.Text)
@@ -538,7 +528,14 @@ func renderIssueScreen(st *state.AppState, s *Shell, id string) {
 			})
 		renderCommentBox(st, is, id)
 	}, func() {
-		EmptyState(theme.EmptyStateSpec{Icon: "circle.inset.filled", Title: "This issue is gone", Body: "It was deleted or archived."})
+		ui.Dynamic(func() { // A link can come before the issues.
+			_ = st.Track(state.DomainData)
+			if !st.IssuesListed() {
+				renderIssuesWaiting(st, is, st.WhyNoIssues())
+				return
+			}
+			EmptyState(theme.EmptyStateSpec{Icon: "circle.inset.filled", Title: "This issue is gone", Body: "It was deleted or archived."})
+		})
 	})
 }
 

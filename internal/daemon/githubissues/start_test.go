@@ -170,3 +170,37 @@ func TestStopDuringAStart(t *testing.T) {
 		t.Fatalf("it went on after it was turned off: %v", err)
 	}
 }
+
+// So does removing the project, even if it is back before the start goes on. A
+// start after that is a new one.
+func TestArchiveDuringAStart(t *testing.T) {
+	r := newRigOff(t)
+	o := r.offer()
+	repoOf := r.y.hooks.RepoOf
+	looking, looked := make(chan struct{}), make(chan struct{})
+	r.y.hooks.RepoOf = func(context.Context, protocol.Project) (string, error) {
+		close(looking)
+		<-looked
+		return "o/r", nil
+	}
+	started := make(chan error)
+	go func() { started <- r.accept(o, true) }()
+	<-looking
+	if err := r.y.Archive(t.Context(), r.project); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.y.store.RestoreProject(t.Context(), r.project); err != nil {
+		t.Fatal(err)
+	}
+	close(looked)
+	if err := <-started; err == nil || r.state().Enabled {
+		t.Fatalf("it went on after the project was removed: %v", err)
+	}
+	r.y.hooks.RepoOf = repoOf
+	if err := r.accept(o, true); err != nil || !r.state().Enabled {
+		t.Fatalf("the start after it: %v", err)
+	}
+	if err := r.y.Archive(t.Context(), "no-such-project"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("a project that isn't there: %v", err)
+	}
+}
