@@ -19,8 +19,9 @@ import (
 // The first machine that the hub saw a thread on, or made it on, is on record for
 // it. What another one says about the same thread later changes nothing: machines
 // are trusted only with their own threads. A thread that really moves gets a new
-// ID. s.remoteThreads is a copy of the record. s.threadRoutes has the hosts that
-// only know the way to a thread that isn't on record.
+// ID. Only a fork that the hub made takes over, once its original is deleted.
+// s.remoteThreads is a copy of the record. s.threadRoutes has the hosts that only
+// know the way to a thread that isn't on record.
 
 // rememberRemoteThread puts hostID on record for a thread that it says it has. It
 // reports false if another machine is.
@@ -52,6 +53,9 @@ func (s *Server) rememberRemoteThreadInfo(th protocol.Thread, hostID string) boo
 	}
 	s.remoteIndexMu.Lock()
 	defer s.remoteIndexMu.Unlock()
+	if known && s.remoteThreads[th.ID] != hostID {
+		return false // Another took over meanwhile.
+	}
 	s.remoteThreads[th.ID] = hostID
 	// Some proxy replies only include the fields changed by the RPC.
 	prev, had := s.remoteThreadMeta[th.ID]
@@ -148,13 +152,24 @@ func (s *Server) ownThreads(ctx context.Context, l *hostThreads, on map[string][
 		if len(s.disputed(th.ID)) > 0 {
 			return false
 		}
-		if !s.rememberRemoteThreadInfo(th, l.hostID) {
+		if !s.rememberRemoteThreadInfo(th, l.hostID) && !(s.passToFork(ctx, th.ID, l.hostID) && s.rememberRemoteThreadInfo(th, l.hostID)) {
 			return true
 		}
 		_ = s.store.UpsertRemoteThreadReplicaMeta(ctx, l.hostID, th)
 		return false
 	})
 	l.Total -= listed - len(l.Threads)
+}
+
+// passToFork is only for a thread that hostID has just listed.
+func (s *Server) passToFork(ctx context.Context, threadID, hostID string) bool {
+	s.threadRecordMu.Lock()
+	defer s.threadRecordMu.Unlock()
+	if owner, err := s.crewOnRecord(ctx, threadID); err != nil || owner != "" {
+		return false
+	}
+	passed, err := s.store.PassToFork(ctx, threadID, hostID)
+	return err == nil && passed
 }
 
 // findThread asks the connected machines for a thread that isn't on record. If

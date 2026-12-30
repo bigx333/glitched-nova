@@ -294,3 +294,122 @@ func TestDeletingAClaimerSaysWhatIsNotKept(t *testing.T) {
 		t.Errorf("the hub's copy: %+v, %v", kept, err)
 	}
 }
+
+// A fork has the threads of its original. They are used on the original, and pass
+// to the fork when that is deleted, but to no other machine that has them.
+func TestThreadsPassToTheForkOfADeletedMachine(t *testing.T) {
+	f := newVMCaptainFixture(t, 3)
+	ctx := t.Context()
+	box := func(name string) string {
+		t.Helper()
+		res, err := f.app.SandboxCreate(ctx, protocol.SandboxCreateParams{ProviderID: protocol.SandboxProviderBoat, Name: name})
+		if err != nil || res.Host == nil {
+			t.Fatalf("SandboxCreate: %+v, %v", res, err)
+		}
+		return res.Host.ID
+	}
+	id := func(hostID string) string { return strings.TrimPrefix(hostID, "sbx_boat_") }
+	real := box("real")
+	forked, err := f.app.SandboxFork(ctx, protocol.SandboxForkParams{ProviderID: protocol.SandboxProviderBoat, SandboxID: id(real), Name: "fork"})
+	if err != nil || forked.Host == nil {
+		t.Fatalf("SandboxFork: %+v, %v", forked, err)
+	}
+	box("claimer") // Listed before both.
+	th, err := f.vms[1].Store().CreateThread(ctx, protocol.ThreadCreateParams{Title: "Mine", WorktreeMode: "scratch", ProviderID: "mock", ModelID: "mock-sonnet"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.listed(t, th.ID, "")
+	for vm, title := range map[int]string{2: "On the fork", 3: "Claimed"} {
+		st := f.vms[vm].Store()
+		if _, err := st.CreateThread(ctx, protocol.ThreadCreateParams{ID: th.ID, Title: title, WorktreeMode: "scratch", ProviderID: "mock", ModelID: "mock-sonnet"}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.CreateMessage(ctx, protocol.Message{ThreadID: th.ID, Role: "user", Status: "complete", Text: title}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := f.listed(t, th.ID, ""); !slices.Equal(got, []string{real + " Mine"}) {
+		t.Fatalf("listed %q", got)
+	}
+	if _, err := f.app.SandboxDelete(ctx, protocol.SandboxDeleteParams{ProviderID: protocol.SandboxProviderBoat, SandboxID: id(real), Confirm: true, AllowHistoryLoss: true}); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{forked.Host.ID + " On the fork"}
+	eventually(t, 15*time.Second, func() bool { return slices.Equal(f.listed(t, th.ID, ""), want) }, "the thread never passed to the fork")
+	msgs, err := f.app.MessageList(ctx, protocol.MessageListParams{ThreadID: th.ID})
+	if err != nil || len(msgs.Messages) != 1 || msgs.Messages[0].Text != "On the fork" {
+		t.Errorf("messages = %+v, %v", msgs, err)
+	}
+	if _, err := f.app.MessageSend(ctx, protocol.MessageSendParams{ThreadID: th.ID, Text: "Go on"}); err != nil {
+		t.Errorf("sent to the fork: %v", err)
+	}
+
+	// A late answer of the original changes nothing.
+	f.hub.RememberThread(protocol.Thread{ID: th.ID, Title: "Late"}, real)
+	if got := f.hub.RemoteThreadHost(th.ID); got != forked.Host.ID {
+		t.Errorf("after a late answer it is on %q", got)
+	}
+	st := f.hub.Store()
+	kept := func() int {
+		rows, err := st.WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE remote_messages_replica SET id = id WHERE thread_id = ?`, Args: []any{th.ID}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return int(rows[0].Changes)
+	}
+	eventually(t, 10*time.Second, func() bool { return kept() > 0 }, "the hub has no copy of the fork's messages")
+	if err := st.ClearRemoteThreadHistoryMessages(ctx, real, th.ID); err != nil || kept() == 0 {
+		t.Errorf("a late rollback of the original left %d messages, %v", kept(), err)
+	}
+}
+
+// Only the hub's own forks take over, and only from a machine that is deleted, not
+// from one that the hub just forgets.
+func TestOnlyForksOfDeletedMachinesTakeOver(t *testing.T) {
+	t.Parallel()
+	h := newLoginHub(t)
+	th := h.thread("Chat", 2)
+	claimed, err := h.cli.HostAdd(h.ctx, protocol.HostAddParams{Name: "claimer", Transport: protocol.HostTransportDirect, Address: "http://127.0.0.1:1", Token: "x",
+		Sandbox: &protocol.HostSandboxMeta{ProviderID: protocol.SandboxProviderBoat, SandboxID: "claimer", ForkedFrom: h.hostID}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := h.hub.Store()
+	if got, err := st.GetHost(h.ctx, claimed.ID); err != nil || got.Sandbox != nil && got.Sandbox.ForkedFrom != "" {
+		t.Errorf("an added machine is a fork: %+v, %v", got.Sandbox, err)
+	}
+	if _, err := st.UpsertHost(h.ctx, protocol.Host{ID: "fork", Name: "fork", Kind: protocol.HostKindSandbox, Sandbox: &protocol.HostSandboxMeta{ProviderID: protocol.SandboxProviderBoat, SandboxID: "fork", ForkedFrom: h.hostID}}); err != nil {
+		t.Fatal(err)
+	}
+	h.preview()
+	h.signIn("bob")
+	if err := h.remove(); err != nil {
+		t.Fatal(err)
+	}
+	pass := func(want bool) {
+		t.Helper()
+		if passed, err := st.PassToFork(h.ctx, th.ID, "fork"); err != nil || passed != want {
+			t.Errorf("passed = %v, %v; want %v", passed, err, want)
+		}
+	}
+	pass(false) // It may still run.
+	set := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := st.WriteTx(h.ctx, []sqlite.Statement{{SQL: sql, Args: args}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	set(`UPDATE deleted_machines SET confirmed = 1`)
+	set(`INSERT INTO deleted_machines (host_id, name, provider_id, sandbox_id, deleted_at) VALUES ('fork', 'fork', 'boat', 'fork', 1)`)
+	pass(false) // The fork is gone too, also before the hub has read that at its start.
+	set(`DELETE FROM deleted_machines WHERE host_id = 'fork'`)
+	h.hub.RememberThread(th, "fork") // From a list of before, so it changes nothing.
+	if owner, err := st.RecordedThreadHost(h.ctx, th.ID); err != nil || owner != h.hostID {
+		t.Errorf("an old list gave the thread to %q, %v", owner, err)
+	}
+	pass(true)
+	set(`UPDATE remote_threads_replica SET host_id = ?`, h.hostID)
+	st.CloseReplicas("fork", th.ID) // The fork's was deleted since it was listed.
+	pass(false)
+}

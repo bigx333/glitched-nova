@@ -18,9 +18,9 @@ import (
 func (s *Store) KeepDeletedMachine(ctx context.Context, m protocol.DeletedMachine, seen []protocol.Thread, news bool) (added bool, err error) {
 	err = s.WithWriteLock(ctx, func(w *sqlite.DB) error {
 		stmts := []sqlite.Statement{{
-			SQL: `INSERT INTO deleted_machines (host_id, name, provider_id, sandbox_id, deleted_at)
-				VALUES (?, ?, ?, ?, ?) ON CONFLICT(host_id) DO NOTHING`,
-			Args: []any{m.HostID, m.Name, string(m.ProviderID), m.SandboxID, timeToInt64(m.DeletedAt)},
+			SQL: `INSERT INTO deleted_machines (host_id, name, provider_id, sandbox_id, deleted_at, confirmed)
+				VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(host_id) DO NOTHING`,
+			Args: []any{m.HostID, m.Name, string(m.ProviderID), m.SandboxID, timeToInt64(m.DeletedAt), boolToInt(m.Confirmed)},
 		}}
 		if news {
 			args := []any{m.SandboxID, m.HostID, string(m.ProviderID)}
