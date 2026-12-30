@@ -729,3 +729,30 @@ func TestWriteLeavesTheBaseOfOthers(t *testing.T) {
 		}
 	}
 }
+
+// Until the hub has answered to Keep Both, the first file isn't saved again: the two
+// answers would be of one text. It can be typed in.
+func TestKeepBothIsTheOnlyWrite(t *testing.T) {
+	hub, st, ds, of, to := conflict(t)
+	writes := len(hub.writes)
+	hub.during = func(method string) {
+		if method == protocol.MethodDriveWrite {
+			hub.during = nil
+			of.Buffer.Set("typed since")
+			if !ds.Changing("vol", "1.md")() || !ds.Changing("vol", "1-2.md")() {
+				t.Error("one of the files can be saved")
+			}
+			ds.Save(st, "vol", "1.md", nil)
+		}
+	}
+	st.Modal.OnAlt()
+	if n := len(hub.writes) - writes; n != 1 || hub.text != "mine" {
+		t.Errorf("%d writes, the last of %q", n, hub.text)
+	}
+	if c := ds.Modified("vol", "1-2.md"); *to != "1-2.md" || c == nil || c.Buffer.String() != "typed since" {
+		t.Errorf("went to %q; unsaved is %+v", *to, c)
+	}
+	if ds.Changing("vol", "1.md")() || ds.Changing("vol", "1-2.md")() {
+		t.Error("a file is busy after the answer")
+	}
+}
