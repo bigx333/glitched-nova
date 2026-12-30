@@ -876,6 +876,13 @@ func TestRecordWithoutAHost(t *testing.T) {
 			t.Errorf("asked about %q, got %q", id, p.HostID)
 		}
 	}
+	if err := h.hub.Store().DeleteHost(h.ctx, first); err != nil {
+		t.Fatal(err)
+	}
+	h.hostID = first // The ID that Nova itself gives the host of this sandbox.
+	if p := h.preview(); p.HostID != first {
+		t.Errorf("asked about the usual host, got %q", p.HostID)
+	}
 	h.hostID = "unknown"
 	if err := h.delete(protocol.MethodSandboxDelete, h.sbID, "confirm", "allowHistoryLoss"); err == nil || h.adapter.deleteCalls.Load() != 0 {
 		t.Errorf("deleted it for a host that nobody knows: %v", err)
