@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path"
+	"slices"
 	"strings"
 	"time"
 
@@ -33,7 +34,9 @@ type Changes struct {
 	TurnIdx int // -1 for uncommitted/pr_preview, 0..N-1 for turns
 	Turns   []protocol.TurnDiff
 	Files   []protocol.DiffFile
-	folder  string // where the thread works in the repository, whose top Files are named from
+	// top is the path of the repository, from which Files are named, and folder
+	// is where the thread works in it.
+	top, folder string
 	// OnFiles, if any, runs as Files were loaded.
 	OnFiles func()
 
@@ -73,13 +76,27 @@ func NewChanges() *Changes {
 	}
 }
 
-// Path returns what Files call the file name, which is from ChangedPath or
-// already so. What begins with "../" is outside the repository.
-func (s *Changes) Path(name string) string {
-	if strings.HasPrefix(name, "./") || strings.HasPrefix(name, "../") {
-		return path.Join(s.folder, name)
+// File returns the changed file with the path name: the hub's, or a whole one.
+// Without such a file, its Path is the hub's for it, or still a whole path if it
+// is outside the repository.
+func (s *Changes) File(st *state.AppState, threadID, name string) (protocol.DiffFile, bool) {
+	if path.IsAbs(name) {
+		_, root := ThreadFolder(st, threadID)
+		if rest, ok := Below(root, name); ok {
+			name = path.Join(s.folder, rest)
+		} else if rest, ok := Below(s.top, name); ok {
+			name = rest
+		}
 	}
-	return name
+	for _, is := range []func(protocol.DiffFile) bool{
+		func(f protocol.DiffFile) bool { return f.Path == name },
+		func(f protocol.DiffFile) bool { return f.Status == "renamed" && f.OldPath == name },
+	} {
+		if i := slices.IndexFunc(s.Files, is); i >= 0 {
+			return s.Files[i], true
+		}
+	}
+	return protocol.DiffFile{Path: name}, false
 }
 
 func (s *Changes) Bump() { s.Rev.Set(s.Rev.Peek() + 1) }
@@ -221,7 +238,7 @@ func (s *Changes) Load(st *state.AppState, run state.RunCall, threadID string) {
 			s.Turns = turns.Turns
 		}
 		if err == nil || len(s.Files) == 0 {
-			s.Files, s.folder = diff.Files, diff.Folder
+			s.Files, s.top, s.folder = diff.Files, diff.Top, diff.Folder
 			if s.OnFiles != nil {
 				s.OnFiles()
 			}

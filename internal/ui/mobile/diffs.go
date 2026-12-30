@@ -18,8 +18,8 @@ import (
 )
 
 // diffsPage shows what a thread changed, as the desktop's Diffs pane. Its item
-// is the thread's id, or that and "?" and a changed file, as Changes.Path takes
-// it.
+// is the thread's id, or that and "?" and the path of a changed file, for
+// Changes.File.
 const diffsPage = "diffs"
 
 func init() {

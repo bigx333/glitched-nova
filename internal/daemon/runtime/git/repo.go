@@ -574,6 +574,7 @@ func (r *Runner) diffWorkingTree(ctx context.Context, dir, base, pathFilter stri
 
 	return protocol.GitDiffResult{
 		Scope:    protocol.DiffScopeUncommitted,
+		Top:      filepath.ToSlash(topLevel),
 		Folder:   folderIn(topLevel, dir),
 		FromSHA:  headSHA,
 		Files:    files,

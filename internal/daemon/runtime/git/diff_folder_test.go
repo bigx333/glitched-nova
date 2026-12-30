@@ -29,10 +29,10 @@ func TestDiffSaysWhereItsFolderIs(t *testing.T) {
 	trees := NewSnapshotManager(r, t.TempDir())
 	for dir, want := range map[string]string{top: "", sub: "web/app", link: "", filepath.Join(link, "web"): "web"} {
 		res, err := r.DiffUncommitted(ctx, dir, "")
-		if err != nil || res.Folder != want || len(res.Files) != 1 || res.Files[0].Path != "web/app/a.go" {
+		if err != nil || res.Top != canonicalPath(top) || res.Folder != want || len(res.Files) != 1 || res.Files[0].Path != "web/app/a.go" {
 			t.Errorf("%s is %q, not %q: %+v, %v", dir, res.Folder, want, res.Files, err)
 		}
-		if b, err := trees.DiffTrees(ctx, dir, nil, "", "", ""); err != nil || b.Diff.Folder != want {
+		if b, err := trees.DiffTrees(ctx, dir, nil, "", "", ""); err != nil || b.Diff.Top != canonicalPath(top) || b.Diff.Folder != want {
 			t.Errorf("between trees, %s is %q, not %q: %v", dir, b.Diff.Folder, want, err)
 		}
 	}

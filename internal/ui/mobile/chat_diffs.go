@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"path"
 	"slices"
-	"strings"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/style"
@@ -20,16 +19,8 @@ import (
 // openDiffFromChat opens the present changes of a thread, at the file that its
 // agent calls name if that isn't "".
 func (s *Shell) openDiffFromChat(st *state.AppState, threadID, name string) {
-	file := ""
-	if name != "" {
-		var ok bool
-		if file, ok = panes.ChangedPath(st, threadID, name); !ok {
-			st.PushToast(state.ToastInfo, "No changes to show", name+" isn’t among this thread’s changes.")
-			return
-		}
-	}
 	perHub(s, newDiffsUI).of(threadID).Show(protocol.DiffScopeUncommitted, -1)
-	s.openDiffs(st, threadID, file)
+	s.openDiffs(st, threadID, panes.WholePath(st, threadID, name))
 }
 
 // diffCardFiles is how many rows a card of changed files has at most.
@@ -66,11 +57,12 @@ func renderDiffCard(st *state.AppState, s *Shell, threadID string, e timeline.En
 	}
 	ui.Column().Key("m-diffs-" + e.Key).Style(style.Width(style.Fill)).Children(func() {
 		ui.DynamicOnFunc(func() []string {
-			_ = st.Track(state.DomainThreads, state.DomainData) // the thread's folder
+			_ = st.Track(state.DomainThreads, state.DomainData)
+			_, root := panes.ThreadFolder(st, threadID)
 			shown := slices.Clone(files)
 			for i, file := range files {
-				if inside, ok := panes.ChangedPath(st, threadID, file); ok && strings.HasPrefix(inside, "./") {
-					shown[i] = strings.TrimPrefix(inside, "./")
+				if inside, ok := panes.Below(root, file); ok {
+					shown[i] = inside
 				}
 			}
 			return shown
