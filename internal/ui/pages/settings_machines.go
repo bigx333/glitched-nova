@@ -146,8 +146,8 @@ func fetchMachinesAndSandboxes(st *state.AppState, ss *settingsPageState, force 
 		provRes protocol.SandboxProvidersResult
 		hasProv bool
 	)
-	runRPC(st, func(ctx context.Context) error {
-		if err := st.Backend.Call(ctx, protocol.MethodSandboxProviders, nil, &provRes); err == nil {
+	hubRPC(st, 0, func(ctx context.Context, hub state.Backend) error {
+		if err := hub.Call(ctx, protocol.MethodSandboxProviders, nil, &provRes); err == nil {
 			hasProv = true
 		}
 		return nil
@@ -524,8 +524,8 @@ func (p *Pages) renderSandboxProvidersCard(st *state.AppState, q func() string, 
 
 									ui.Show(func() bool { return curProv().Credentials.Configured }, func() {
 										setButton("sb-del-key-"+string(pid), "trash", "Remove Key", true, func() {
-											runRPC(st, func(ctx context.Context) error {
-												return st.Backend.Call(ctx, protocol.MethodSandboxDeleteCredentials, protocol.SandboxDeleteCredentialsParams{
+											hubRPC(st, 0, func(ctx context.Context, hub state.Backend) error {
+												return hub.Call(ctx, protocol.MethodSandboxDeleteCredentials, protocol.SandboxDeleteCredentialsParams{
 													ProviderID: pid,
 												}, nil)
 											}, func(err error) {
@@ -547,8 +547,8 @@ func (p *Pages) renderSandboxProvidersCard(st *state.AppState, q func() string, 
 									setButton("sb-test-key-"+string(pid), "checkmark", "Test", false, func() {
 										var status protocol.SandboxCredentialStatus
 										key, address := strings.TrimSpace(draft.APIKey.Peek()), strings.TrimSpace(draft.BaseURL.Peek())
-										runRPC(st, func(ctx context.Context) error {
-											return st.Backend.Call(ctx, protocol.MethodSandboxTestCredentials, protocol.SandboxTestCredentialsParams{
+										hubRPC(st, 0, func(ctx context.Context, hub state.Backend) error {
+											return hub.Call(ctx, protocol.MethodSandboxTestCredentials, protocol.SandboxTestCredentialsParams{
 												ProviderID: pid,
 												APIKey:     key,
 												BaseURL:    address,
@@ -580,8 +580,8 @@ func (p *Pages) renderSandboxProvidersCard(st *state.AppState, q func() string, 
 
 									setPrimaryButton("sb-save-key-"+string(pid), "checkmark", "Save Key", func() {
 										var status protocol.SandboxCredentialStatus
-										runRPC(st, func(ctx context.Context) error {
-											return st.Backend.Call(ctx, protocol.MethodSandboxSetCredentials, protocol.SandboxSetCredentialsParams{
+										hubRPC(st, 0, func(ctx context.Context, hub state.Backend) error {
+											return hub.Call(ctx, protocol.MethodSandboxSetCredentials, protocol.SandboxSetCredentialsParams{
 												ProviderID: pid,
 												APIKey:     strings.TrimSpace(draft.APIKey.Peek()),
 												BaseURL:    strings.TrimSpace(draft.BaseURL.Peek()),
@@ -932,8 +932,8 @@ func (p *Pages) renderManagedSandboxesCard(st *state.AppState, q func() string, 
 									}
 									ss.SandboxStreamBusy.Set(busyKey)
 									var res protocol.SandboxStreamURLResult
-									runRPCWithTimeout(st, state.SandboxProvisionTimeout, func(ctx context.Context) error {
-										return st.Backend.Call(ctx, protocol.MethodSandboxStreamURL, protocol.SandboxStreamURLParams{
+									hubRPC(st, state.SandboxProvisionTimeout, func(ctx context.Context, hub state.Backend) error {
+										return hub.Call(ctx, protocol.MethodSandboxStreamURL, protocol.SandboxStreamURLParams{
 											ProviderID: sbProv,
 											SandboxID:  sbID,
 											HostID:     sbHostID,
@@ -1033,8 +1033,8 @@ func (p *Pages) renderManagedSandboxesCard(st *state.AppState, q func() string, 
 									if caps.SupportsFork {
 										setButton("sb-fork-"+sbID, "arrow.triangle.branch", "Fork", false, func() {
 											var res protocol.SandboxCreateResult
-											runRPCWithTimeout(st, state.SandboxProvisionTimeout, func(ctx context.Context) error {
-												return st.Backend.Call(ctx, protocol.MethodSandboxFork, protocol.SandboxForkParams{
+											hubRPC(st, state.SandboxProvisionTimeout, func(ctx context.Context, hub state.Backend) error {
+												return hub.Call(ctx, protocol.MethodSandboxFork, protocol.SandboxForkParams{
 													ProviderID: sbProv,
 													SandboxID:  sbID,
 													HostID:     sbHostID,
@@ -1062,8 +1062,8 @@ func (p *Pages) renderManagedSandboxesCard(st *state.AppState, q func() string, 
 										setButton("sb-snap-"+sbID, "camera", "Snapshot", false, func() {
 											snapName := sanitizeSnapshotName(sbName) + "-" + time.Now().Format("0102-1504")
 											var snap protocol.SandboxSnapshot
-											runRPCWithTimeout(st, state.SandboxProvisionTimeout, func(ctx context.Context) error {
-												return st.Backend.Call(ctx, protocol.MethodSandboxSnapshotCreate, protocol.SandboxSnapshotCreateParams{
+											hubRPC(st, state.SandboxProvisionTimeout, func(ctx context.Context, hub state.Backend) error {
+												return hub.Call(ctx, protocol.MethodSandboxSnapshotCreate, protocol.SandboxSnapshotCreateParams{
 													ProviderID: sbProv,
 													SandboxID:  sbID,
 													HostID:     sbHostID,
@@ -1258,8 +1258,8 @@ func (p *Pages) renderNewSandboxForm(st *state.AppState, pal *ui.Memo[theme.Pale
 
 							ss.SandboxCreating.Set(true)
 							var res protocol.SandboxCreateResult
-							runRPCWithTimeout(st, state.SandboxProvisionTimeout, func(ctx context.Context) error {
-								return st.Backend.Call(ctx, protocol.MethodSandboxCreate, params, &res)
+							hubRPC(st, state.SandboxProvisionTimeout, func(ctx context.Context, hub state.Backend) error {
+								return hub.Call(ctx, protocol.MethodSandboxCreate, params, &res)
 							}, func(err error) {
 								ss.SandboxCreating.Set(false)
 								if err != nil {

@@ -27,8 +27,8 @@ func (p *Pages) renderMachinesCard(st *state.AppState, q func() string, pal *ui.
 		pairingOnly := !ss.TailscaleShowAll.Peek()
 		ss.TailscaleScanning.Set(true)
 		var res protocol.HostDiscoverTailscaleResult
-		runRPC(st, func(ctx context.Context) error {
-			return st.Backend.Call(ctx, protocol.MethodHostDiscoverTailscale, protocol.HostDiscoverTailscaleParams{
+		hubRPC(st, 0, func(ctx context.Context, hub state.Backend) error {
+			return hub.Call(ctx, protocol.MethodHostDiscoverTailscale, protocol.HostDiscoverTailscaleParams{
 				ProbeNova:   true,
 				PairingOnly: pairingOnly,
 			}, &res)
@@ -390,8 +390,8 @@ func (p *Pages) removeMachineNow(st *state.AppState, e state.MachineEntry) {
 		return
 	}
 	hostID := e.HostID
-	runRPC(st, func(ctx context.Context) error {
-		return st.Backend.Call(ctx, protocol.MethodHostRemove, protocol.HostRemoveParams{ID: hostID}, nil)
+	hubRPC(st, 0, func(ctx context.Context, hub state.Backend) error {
+		return hub.Call(ctx, protocol.MethodHostRemove, protocol.HostRemoveParams{ID: hostID}, nil)
 	}, func(err error) {
 		if err != nil {
 			st.PushToast(state.ToastError, "Remove failed", err.Error())
@@ -407,8 +407,8 @@ func (p *Pages) renderPeerHostActions(st *state.AppState, e state.MachineEntry) 
 	hid, hname := e.HostID, e.Name
 	setButton("mach-test-"+hid, "checkmark", "Test", false, func() {
 		var res protocol.HostTestResult
-		runRPC(st, func(ctx context.Context) error {
-			return st.Backend.Call(ctx, protocol.MethodHostTest, protocol.HostTestParams{ID: hid}, &res)
+		hubRPC(st, 0, func(ctx context.Context, hub state.Backend) error {
+			return hub.Call(ctx, protocol.MethodHostTest, protocol.HostTestParams{ID: hid}, &res)
 		}, func(err error) {
 			if err != nil {
 				st.PushToast(state.ToastError, "Host test failed", err.Error())
@@ -448,8 +448,8 @@ func (p *Pages) renderPeerHostActions(st *state.AppState, e state.MachineEntry) 
 	}
 	setButton(key+hid, icon, lbl, false, func() {
 		var updated protocol.Host
-		runRPC(st, func(ctx context.Context) error {
-			return st.Backend.Call(ctx, method, protocol.IDParams{ID: hid}, &updated)
+		hubRPC(st, 0, func(ctx context.Context, hub state.Backend) error {
+			return hub.Call(ctx, method, protocol.IDParams{ID: hid}, &updated)
 		}, func(err error) {
 			if err != nil {
 				st.PushToast(state.ToastError, lbl+" failed", err.Error())
@@ -608,8 +608,8 @@ func (p *Pages) testMachineDraft(st *state.AppState) {
 		return
 	}
 	var res protocol.HostTestResult
-	runRPC(st, func(ctx context.Context) error {
-		return st.Backend.Call(ctx, protocol.MethodHostTest, protocol.HostTestParams{
+	hubRPC(st, 0, func(ctx context.Context, hub state.Backend) error {
+		return hub.Call(ctx, protocol.MethodHostTest, protocol.HostTestParams{
 			Transport:   inferMachineTransport(params.Address),
 			Address:     params.Address,
 			Token:       params.Token,
@@ -699,11 +699,11 @@ func (p *Pages) addDirectMachineViaHost(st *state.AppState, params state.HubConn
 	var added protocol.Host
 	var redeemed protocol.HostPairRedeemResult
 	pairOnly := params.PairingCode != "" && params.Token == "" && params.Address == ""
-	runRPC(st, func(ctx context.Context) error {
+	hubRPC(st, 0, func(ctx context.Context, hub state.Backend) error {
 		if pairOnly {
-			return st.Backend.Call(ctx, protocol.MethodHostPairRedeem, protocol.HostPairRedeemParams{Code: params.PairingCode, Label: name}, &redeemed)
+			return hub.Call(ctx, protocol.MethodHostPairRedeem, protocol.HostPairRedeemParams{Code: params.PairingCode, Label: name}, &redeemed)
 		}
-		return st.Backend.Call(ctx, protocol.MethodHostAdd, protocol.HostAddParams{
+		return hub.Call(ctx, protocol.MethodHostAdd, protocol.HostAddParams{
 			Name:        name,
 			Kind:        protocol.HostKindMachine,
 			Transport:   transport,
@@ -781,8 +781,8 @@ func (p *Pages) addSSHMachine(st *state.AppState) {
 		},
 	}
 	var added protocol.Host
-	runRPC(st, func(ctx context.Context) error {
-		return st.Backend.Call(ctx, protocol.MethodHostAdd, params, &added)
+	hubRPC(st, 0, func(ctx context.Context, hub state.Backend) error {
+		return hub.Call(ctx, protocol.MethodHostAdd, params, &added)
 	}, func(err error) {
 		if err != nil {
 			st.PushToast(state.ToastError, "Failed to add SSH machine", err.Error())
@@ -884,8 +884,8 @@ func (p *Pages) renderTailscalePeer(st *state.AppState, pal *ui.Memo[theme.Palet
 	}
 	addPeerHost := func(params protocol.HostAddParams, onDone func(err error, added protocol.Host)) {
 		var added protocol.Host
-		runRPC(st, func(ctx context.Context) error {
-			return st.Backend.Call(ctx, protocol.MethodHostAdd, params, &added)
+		hubRPC(st, 0, func(ctx context.Context, hub state.Backend) error {
+			return hub.Call(ctx, protocol.MethodHostAdd, params, &added)
 		}, func(err error) {
 			if err == nil {
 				if added.ID == "" {

@@ -127,8 +127,8 @@ func installRiftCLI(st *state.AppState, ss *settingsPageState) {
 
 	ss.setRiftInstall(riftInstallState{HubID: hubID, Phase: riftInstallRunning, ManualCommand: cur.ManualCommand})
 	var res protocol.WorktreeInstallRiftResult
-	runRPCWithTimeout(st, 2*time.Minute, func(ctx context.Context) error {
-		return backend.Call(ctx, protocol.MethodWorktreeInstallRift, protocol.WorktreeInstallRiftParams{}, &res)
+	hubRPC(st, 2*time.Minute, func(ctx context.Context, hub state.Backend) error {
+		return hub.Call(ctx, protocol.MethodWorktreeInstallRift, protocol.WorktreeInstallRiftParams{}, &res)
 	}, func(err error) {
 		if st.ActiveHub.ID != hubID || st.Backend != backend || ss.riftReqSeq != seq {
 			if ss.RiftInstall.HubID == hubID && ss.riftReqSeq == seq {
@@ -155,8 +155,8 @@ func installRiftCLI(st *state.AppState, ss *settingsPageState) {
 			return
 		}
 		var updated protocol.AppPreferences
-		runRPC(st, func(ctx context.Context) error {
-			return backend.Call(ctx, protocol.MethodSettingsUpdate, protocol.SettingsUpdateParams{Patch: enableRiftWorktreesPatch}, &updated)
+		hubRPC(st, 0, func(ctx context.Context, hub state.Backend) error {
+			return hub.Call(ctx, protocol.MethodSettingsUpdate, protocol.SettingsUpdateParams{Patch: enableRiftWorktreesPatch}, &updated)
 		}, func(enableErr error) {
 			if st.ActiveHub.ID != hubID || st.Backend != backend {
 				return
@@ -221,8 +221,8 @@ func refreshRiftDaemonInfo(st *state.AppState, ss *settingsPageState, toast bool
 	seq := ss.riftReqSeq
 
 	var info protocol.DaemonInfo
-	runRPC(st, func(ctx context.Context) error {
-		return backend.Call(ctx, protocol.MethodDaemonInfo, nil, &info)
+	hubRPC(st, 0, func(ctx context.Context, hub state.Backend) error {
+		return hub.Call(ctx, protocol.MethodDaemonInfo, nil, &info)
 	}, func(err error) {
 		if st.ActiveHub.ID != hubID || st.Backend != backend || ss.riftReqSeq != seq {
 			if ss.RiftInstall.HubID == hubID && ss.riftReqSeq == seq {
