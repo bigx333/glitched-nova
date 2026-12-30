@@ -164,6 +164,7 @@ func renderIssueSheets(st *state.AppState, s *Shell) {
 		}
 	})
 	renderIssueFilterSheet(st, s)
+	renderIssueRelateSheet(st, is)
 }
 
 func issueLabelColor(lb protocol.IssueLabel) style.Color {

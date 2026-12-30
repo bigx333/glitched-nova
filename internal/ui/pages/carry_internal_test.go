@@ -676,6 +676,56 @@ func TestDeleteLeavesIssuesThatChanged(t *testing.T) {
 	}
 }
 
+// The answer to a relation of one issue leaves alone what is picked for another.
+func TestRelationTargetIsOfOneIssue(t *testing.T) {
+	bk := &hookBackend{}
+	st, pg, tt := newHookEnv(t, bk)
+	st.IssueStates = []protocol.IssueState{{ID: "todo", Name: "Todo"}}
+	st.Issues = []protocol.Issue{{ID: "a", Title: "A", StateID: "todo"}, {ID: "b", Title: "B", StateID: "todo"}, {ID: "c", Title: "C", StateID: "todo"}}
+	st.Navigate(state.Route{Kind: state.RouteIssues})
+	pg.Issues.SelectedIssueID.Set("a")
+	st.Touch(state.DomainData)
+	tt.Frame()
+	target := func(id string) *ui.Signal[string] { return pg.Issues.Drafts(st, id).Target }
+	kind := func(id string) *ui.Signal[protocol.IssueRelationKind] { return pg.Issues.Drafts(st, id).Kind }
+	target("a").Set("b")
+	kind("a").Set(protocol.IssueRelationBlocks)
+	bk.call = func(method string, _, _ any) error {
+		if method == protocol.MethodIssueRelationAdd {
+			pg.Issues.SelectedIssueID.Set("c")
+			target("c").Set("b")
+			kind("c").Set(protocol.IssueRelationDuplicate)
+			tt.Frame()
+		}
+		return nil
+	}
+	tt.Frame()
+	if err := tt.Click("Add Relation"); err != nil {
+		t.Fatal(err)
+	}
+	if target("a").Peek() != "" || target("c").Peek() != "b" {
+		t.Errorf("picked for a: %q, for c: %q", target("a").Peek(), target("c").Peek())
+	}
+	if kind("a").Peek() != protocol.IssueRelationBlocks {
+		t.Errorf("the kind chosen for c is a's too: %q", kind("a").Peek())
+	}
+
+	// With another kind it is another relation, which isn't added yet.
+	bk.call = func(method string, _, _ any) error {
+		if method == protocol.MethodIssueRelationAdd {
+			kind("c").Set(protocol.IssueRelationBlockedBy)
+		}
+		return nil
+	}
+	tt.Frame()
+	if err := tt.Click("Add Relation"); err != nil {
+		t.Fatal(err)
+	}
+	if target("c").Peek() != "b" {
+		t.Error("the answer cleared a relation that was changed while it was on its way")
+	}
+}
+
 func TestIssueMenusAreOffWhileSaving(t *testing.T) {
 	bk := &hookBackend{}
 	st, pg, tt := newHookEnv(t, bk)
