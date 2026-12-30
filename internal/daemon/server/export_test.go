@@ -145,6 +145,19 @@ func (s *Server) RememberRemoteThread(threadID, hostID string) {
 	s.rememberRemoteThread(threadID, hostID)
 }
 
+// PublishRemoteHint relays a hint of another machine to the clients.
+func (s *Server) PublishRemoteHint(h protocol.HintEvent) {
+	s.publishRemoteRealtime(protocol.RealtimeEvent{Type: protocol.RealtimeHint, Hint: &h})
+}
+
+func (s *Server) ThreadGone(ctx context.Context, h protocol.HintEvent) protocol.HintEvent {
+	return s.threadGone(ctx, h)
+}
+
+func (s *Server) SaveVisualCopy(ctx context.Context, hostID string, a protocol.VisualArtifact, data []byte) error {
+	return s.saveVisualCopy(ctx, hostID, a, data, a.ContentType)
+}
+
 // RemoteThreadHost is the machine that calls about a thread go to.
 func (s *Server) RemoteThreadHost(threadID string) string {
 	s.remoteIndexMu.RLock()
@@ -247,4 +260,25 @@ func (s *Server) Deleted(hostID string) protocol.DeletedMachine {
 // ForgetKept is a request to forget m that waited for another one.
 func (s *Server) ForgetKept(ctx context.Context, m protocol.DeletedMachine) error {
 	return s.whileKept(m, func() error { return s.forgetKept(ctx, m) })
+}
+
+// CleanUpLate deletes a sandbox whose setup failed, as a cleanup does that hung
+// until its block ran out or, if inTime, until just before.
+func (s *Server) CleanUpLate(ctx context.Context, h protocol.Host, inTime bool) error {
+	block := s.sandboxGate.block(h.ID, "", time.Now().Add(time.Minute))
+	defer block.end()
+	if !inTime {
+		block.end()
+	}
+	return s.destroyFailedSetup(ctx, h, block)
+}
+
+// LockLifecycle stands in for a start, wake or stop of a sandbox.
+func (s *Server) LockLifecycle(sandboxID string) (unlock func()) {
+	return s.sandboxLifecycleLocks.Lock(sandboxID)
+}
+
+// WaitingForLifecycle counts the calls that wait for LockLifecycle.
+func (s *Server) WaitingForLifecycle(sandboxID string) int {
+	return s.sandboxLifecycleLocks.Waiting(sandboxID)
 }

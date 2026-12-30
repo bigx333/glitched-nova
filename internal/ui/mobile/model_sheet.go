@@ -101,7 +101,7 @@ func renderModelSheet(st *state.AppState, s *Shell) {
 						_ = st.Track(state.DomainThreads, state.DomainData)
 						_ = s.track()
 						curProv, curModel, _, _, hostID, _ := configOf()
-						models := availableModels(st, hostID, s.ModelProviderFilter)
+						models := st.FavoritesFirst(availableModels(st, hostID, s.ModelProviderFilter))
 						Group(func() {
 							for _, m := range models {
 								mod := m

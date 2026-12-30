@@ -747,6 +747,9 @@ func scanIssue(r []any) protocol.Issue {
 }
 
 func hydrateIssueConn(ctx context.Context, db *sqlite.DB, iss *protocol.Issue) error {
+	if err := hydrateIssueGitHub(ctx, db, iss); err != nil {
+		return err
+	}
 	lblRows, err := db.Query(ctx, `SELECT label_id FROM issue_label_assignments WHERE issue_id = ? ORDER BY label_id ASC`, iss.ID)
 	if err != nil {
 		return err

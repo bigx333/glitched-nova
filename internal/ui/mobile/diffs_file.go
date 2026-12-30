@@ -205,17 +205,8 @@ func renderDiffsComment(review *panes.DiffReview, a editor.DiffAnnotation, read 
 
 // diffsSender sends what is written about a thread's changes to the thread.
 func diffsSender(st *state.AppState, threadID string) panes.Sender {
-	return func(msg state.UnsentMessage, giveBack, sent, done func()) {
-		if ui.Untrack(func() bool { return issuesOffline(st) }) {
-			// The hub went away after an earlier message of the review. The
-			// rest stays queued, as Send is off now.
-			giveBack()
-			if done != nil {
-				done()
-			}
-			return
-		}
-		panes.SendToThread(st, phoneRunCall(st), threadID, msg, giveBack, sent, done)
+	return func(msg state.UnsentMessage, sent, failed func()) {
+		panes.SendToThread(st, phoneRunCall(st), threadID, msg, sent, failed)
 	}
 }
 
