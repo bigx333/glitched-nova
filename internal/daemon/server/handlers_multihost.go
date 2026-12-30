@@ -3420,7 +3420,7 @@ func (s *Server) resolveThreadHost(ctx context.Context, threadID string) string 
 	if threadID == "" || s.hosts == nil {
 		return ""
 	}
-	if t, ok := ctx.Value(callTargetKey{}).(callTarget); ok && t.ID == threadID {
+	if t, ok := targetIn(ctx, threadID); ok {
 		return t.HostID
 	}
 	if t, err := s.store.GetThread(ctx, threadID); err == nil {

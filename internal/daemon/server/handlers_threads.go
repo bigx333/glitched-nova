@@ -1287,22 +1287,15 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		if isAgent {
 			ceiling := protocol.PermissionSupervised
 			if parentID := strings.TrimSpace(firstString(p.ParentThreadID, p.CaptainID)); parentID != "" {
-				parent, perr := s.store.GetThread(ctx, parentID)
-				if perr != nil {
-					if parentHost := s.resolveThreadHost(ctx, parentID); parentHost != "" {
-						perr = s.proxyTypedRPC(ctx, parentHost, protocol.MethodThreadGet, protocol.IDParams{ID: parentID}, &parent)
-					}
-					if perr != nil {
-						return nil, protocol.NewRPCError(protocol.ErrCodeForbidden, fmt.Sprintf("parent thread %q not found", parentID), false)
-					}
-				} else {
-					parentWorktreePath = parent.WorktreePath
-					if !s.isRemoteHost(parent.HostID) {
-						parent.PermissionMode = s.effectivePermissionMode(ctx, parent)
-					}
+				up, _ := targetIn(ctx, parentID) // What was checked.
+				if up.Thread.ID == "" {
+					return nil, forbidden("parent thread %q not found", parentID)
 				}
-				if strings.TrimSpace(string(parent.PermissionMode)) != "" {
-					ceiling = parent.PermissionMode
+				if up.HostID == "" {
+					parentWorktreePath = up.Thread.WorktreePath
+				}
+				if !isUnsetMode(up.Thread.PermissionMode) {
+					ceiling = up.Thread.PermissionMode
 				}
 			}
 			if strings.TrimSpace(string(p.PermissionMode)) == "" {
@@ -1316,7 +1309,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		}
 		if p.Kind == protocol.ThreadKindSubagent && p.CaptainID == "" && p.ParentThreadID != "" {
 			parent, err := s.store.GetThread(ctx, p.ParentThreadID)
-			if err == nil && parent.CaptainID == "" {
+			if up, _ := targetIn(ctx, p.ParentThreadID); err == nil && parent.CaptainID == "" && (!isAgent || up.Here) {
 				p.WorktreePath = strings.TrimSpace(p.WorktreePath)
 				if p.WorktreePath != "" {
 					if s.isRemoteHost(p.HostID) {
@@ -1429,6 +1422,11 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 				return nil, err
 			}
 			return remote, nil
+		}
+		for _, id := range []string{p.ParentThreadID, p.CaptainID} {
+			if t, _ := targetIn(ctx, id); isAgent && id != "" && !t.Here { // One that is here by now wasn't checked.
+				return nil, fmt.Errorf("%w: thread %s isn't on this machine", store.ErrNotFound, id)
+			}
 		}
 		if err := s.refuseCrewHere(ctx, p.CaptainID); err != nil {
 			return nil, err

@@ -218,7 +218,7 @@ func TestAgentStopsOnlyWhatWasLookedUp(t *testing.T) {
 				t.Fatal(err)
 			}
 			call := func() (check, carryOut func() error) {
-				return e.srv.ResolveAgentEnd(ctx, own.ID, protocol.Request{Method: method, Params: raw})
+				return e.srv.ResolveTargets(ctx, own.ID, protocol.Request{Method: method, Params: raw})
 			}
 
 			check, carryOut := call()
