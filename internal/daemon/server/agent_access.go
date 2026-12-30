@@ -479,7 +479,7 @@ func (s *Server) holdAgentRPC(ctx context.Context, req protocol.Request) (protoc
 		}
 		return req, s.beforeAgentSend(ctx, p.ThreadID, p.Text)
 	case protocol.MethodThreadNotify:
-		p, err := decodeParams[protocol.ThreadNotifyParams](req.Params)
+		p, err := decodeNotify(req.Params)
 		if err != nil {
 			return req, err
 		}

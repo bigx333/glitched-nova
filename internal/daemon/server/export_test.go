@@ -73,6 +73,11 @@ func (s *Server) SettleCrewOn(ctx context.Context, hostID string, reports []stor
 	return err
 }
 
+// TellSender tells the agent that sent m why it isn't delivered.
+func (s *Server) TellSender(ctx context.Context, m store.WaitingMessage, reason string) error {
+	return s.tellSender(ctx, m, reason)
+}
+
 // ClaimThread asks the hub for the crew of threadID, as a machine that lies
 // about which thread asks.
 func (s *Server) ClaimThread(ctx context.Context, threadID string) error {

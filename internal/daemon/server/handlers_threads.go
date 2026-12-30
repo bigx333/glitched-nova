@@ -2366,7 +2366,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		return res, nil
 
 	case protocol.MethodThreadNotify:
-		p, err := decodeParams[protocol.ThreadNotifyParams](req.Params)
+		p, err := decodeNotify(req.Params)
 		if err != nil {
 			return nil, err
 		}

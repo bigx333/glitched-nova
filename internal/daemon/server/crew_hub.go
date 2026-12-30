@@ -563,7 +563,7 @@ func (s *Server) answerSandbox(ctx context.Context, hostID string, call hubCall)
 		ctx = withAgentThread(withRPCScope(ctx, protocol.ScopeAgent), call.ThreadID) // No more rights than the thread has.
 		return pass(p.ThreadID, p)
 	case protocol.MethodThreadNotify:
-		p, err := decodeParams[protocol.ThreadNotifyParams](call.Params)
+		p, err := decodeNotify(call.Params)
 		if err != nil {
 			return nil, err
 		}

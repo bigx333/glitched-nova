@@ -535,6 +535,51 @@ func TestLastReportsArriveInParts(t *testing.T) {
 	}
 }
 
+// A message has a largest size, wherever it goes. One of that size arrives, also
+// if it takes six times as much on the way, and so does the news that one didn't.
+func TestMessagesHaveALargestSize(t *testing.T) {
+	const limit = 1 << 20
+	ctx := t.Context()
+	f := newCrewFixture(t, 1)
+	close(f.adapter.gate)
+	painter := f.spawn(t, crewParams("Painter"))
+	f.waitTold(t, "Painter")
+	captain, crew := f.agent(t, f.captain.ID), newAgentClient(t, f.vms[0], painter.ID)
+	other := f.newCaptain(t, "Gemini")
+	for _, c := range []struct {
+		what string
+		by   *client.Client
+		p    protocol.ThreadNotifyParams
+	}{
+		{"to the Captain elsewhere", crew, protocol.ThreadNotifyParams{ThreadID: f.captain.ID}},
+		{"to another thread elsewhere", crew, protocol.ThreadNotifyParams{ThreadID: other.ID}},
+		{"to crew elsewhere", captain, protocol.ThreadNotifyParams{ThreadID: painter.ID}},
+		{"to a thread here", f.app, protocol.ThreadNotifyParams{ThreadID: other.ID}},
+		{"with a long state", crew, protocol.ThreadNotifyParams{ThreadID: f.captain.ID, State: strings.Repeat("x", limit)}},
+	} {
+		c.p.Summary = strings.Repeat("x", limit+1-len(c.p.State))
+		_, err := c.by.ThreadNotify(ctx, c.p)
+		wantRefusal(t, "a message "+c.what, err, protocol.ErrCodeInvalidRequest, "1 MiB")
+	}
+	if left, err := f.vms[0].Store().UnsentCrewReports(ctx); err != nil || len(left) != 0 {
+		t.Errorf("%d reports are kept, %v", len(left), err)
+	}
+
+	text := "The largest " + strings.Repeat("<", limit-len("The largest ")-len("final")-len(painter.Title))
+	if _, err := crew.ThreadNotify(ctx, protocol.ThreadNotifyParams{ThreadID: f.captain.ID, State: "final", Summary: text}); err != nil {
+		t.Fatal(err)
+	}
+	f.waitTold(t, "The largest")
+
+	if err := f.hub.TellSender(ctx, store.WaitingMessage{
+		Agent:  &store.AgentMessage{ThreadNotifyParams: protocol.ThreadNotifyParams{ThreadID: other.ID, FromThreadID: painter.ID, Summary: text}},
+		Params: protocol.MessageSendParams{ThreadID: other.ID, CommandID: "lost"},
+	}, "It is gone."); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, 20*time.Second, func() bool { return told(t, f.app, painter.ID, "was not delivered", "The largest") == 1 }, "the sender was never told")
+}
+
 // A thread that isn't in a machine's answer has left only if its reports would be.
 func TestLinkStaysWhileItsReportsMayWait(t *testing.T) {
 	ctx := t.Context()
