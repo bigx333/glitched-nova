@@ -445,15 +445,14 @@ func (r *Runner) PushRef(ctx context.Context, dir string, prio Priority, remote,
 		return err
 	}
 	// As git push -u does, which needs the name of a branch.
-	for key, value := range map[string]string{"remote": remote, "merge": "refs/heads/" + upstream} {
+	settings := map[string]string{"remote": remote, "merge": "refs/heads/" + upstream}
+	if auto, _ := r.RunText(ctx, dir, prio, nil, "config", "--get", "branch.autoSetupRebase"); auto == "always" || auto == "remote" {
+		settings["rebase"] = "true"
+	}
+	for key, value := range settings {
 		if _, err := r.RunText(ctx, dir, prio, nil, "config", "branch."+upstream+"."+key, value); err != nil {
 			return fmt.Errorf("the branch was pushed, but not set to follow the one of %s: %w", remote, err)
 		}
-	}
-	// Setting it once more has git go by branch.autoSetupRebase. A remote without
-	// a name has no ref for that.
-	if ref, err := r.RunText(ctx, dir, prio, nil, "rev-parse", "--symbolic-full-name", upstream+"@{upstream}"); err == nil {
-		_, _ = r.RunText(ctx, dir, prio, nil, "branch", "--quiet", "--set-upstream-to="+ref, "--", upstream)
 	}
 	return nil
 }
