@@ -315,13 +315,23 @@ func TestShellStageMultiLineBracketedPasteDoesNotRun(t *testing.T) {
 	})
 	conn := rec.get(0).conn
 
-	want := "\x1b[200~echo line1\necho line2\x1b[201~"
+	want := "\x1b[200~echo line1 && echo line2\x1b[201~"
 	waitUntil(t, tt, "multi-line bracketed paste", func() bool {
 		return conn.Written() == want
 	})
-	if strings.HasSuffix(conn.Written(), "\r") || strings.HasSuffix(conn.Written(), "\n") {
+	if strings.ContainsAny(conn.Written(), "\r\n") {
 		t.Fatalf("multi-line bracketed paste pressed Return: %q", conn.Written())
 	}
+}
+
+func TestShellStageSendsAHereDocumentAsOneLine(t *testing.T) {
+	_, _, rec, tt := newWorkspaceStageTest(t, "thr-stage-heredoc", "/tmp/nova-worktree-heredoc",
+		"```bash\ncat <<EOF\necho 'no'\nEOF\n```\n",
+		func(_ int, conn *fakePTYConn) { conn.Emit("\x1b[?2004h") },
+	)
+	tt.ClickAt(playButtonCenters(tt)[0])
+	want := "\x1b[200~" + `eval "$(printf 'cat <<EOF\necho \047no\047\nEOF')"` + "\x1b[201~"
+	waitUntil(t, tt, "the here-document", func() bool { return rec.count() == 1 && rec.get(0).conn.Written() == want })
 }
 
 func TestShellStageMultiLinePlainFallbackFlattensWithoutNewlines(t *testing.T) {
