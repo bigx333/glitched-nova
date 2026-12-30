@@ -9,12 +9,14 @@ func TestNotificationSwitchIsThePhonesOwn(t *testing.T) {
 	st.Preferences.SystemNotifications = true
 	sh := NewShell()
 	sh.ActiveTab = TabMachines
+	sh.MachinesFetched, sh.HubsFetched = true, true
 	var heard []bool
 	sh.OnNotifications = func(on bool) { heard = append(heard, on) }
 	tt := newPhoneTester(st, sh)
-	sh.MachinesScroll.ScrollTo(0, 1e6)
+	sh.MachinesScroll.ScrollTo(0, 900)
 	tt.Frame()
-	tapByLabel(t, tt, "Notifications")
+	tt.Frame()
+	tapByLabel(t, tt, "Toggle notifications")
 	if len(heard) != 1 || !heard[0] || !sh.NotificationsOn {
 		t.Fatalf("heard %v, on %v; want it turned on", heard, sh.NotificationsOn)
 	}
