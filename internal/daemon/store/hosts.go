@@ -666,11 +666,16 @@ func (s *Store) SandboxRemovals() uint64 { return s.sandboxRemovals.Load() }
 // it must never have been removed.
 func (s *Store) AddSandbox(ctx context.Context, sb protocol.SandboxInstance, since uint64) (protocol.SandboxInstance, error) {
 	return s.saveSandbox(ctx, sb, func(*sqlite.DB) error {
-		if s.removedSandboxes[[2]string{string(sb.ProviderID), strings.TrimSpace(sb.ID)}] > since {
+		if s.removedAfter(sb, since) {
 			return ErrNotFound
 		}
 		return nil
 	})
+}
+
+// removedAfter reports whether sb was removed after since. The caller holds writeMu.
+func (s *Store) removedAfter(sb protocol.SandboxInstance, since uint64) bool {
+	return s.removedSandboxes[[2]string{string(sb.ProviderID), strings.TrimSpace(sb.ID)}] > since
 }
 
 func (s *Store) saveSandbox(ctx context.Context, sb protocol.SandboxInstance, check func(*sqlite.DB) error) (protocol.SandboxInstance, error) {

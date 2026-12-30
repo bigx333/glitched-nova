@@ -186,3 +186,19 @@ func (s *Server) SendToCrewWith(ctx context.Context, captain protocol.Thread, th
 
 // NoteSandboxGone records that the provider of a sandbox no longer has it.
 func (s *Server) NoteSandboxGone(ctx context.Context, h protocol.Host) { s.noteSandboxGone(ctx, h) }
+
+// NoteGone is a provider's news that the sandbox of h is gone. It can be late.
+func (s *Server) NoteGone(ctx context.Context, h protocol.Host) error {
+	return s.keepDeletedMachine(ctx, h, true)
+}
+
+// DropSandbox removes a sandbox after its provider deleted it.
+func (s *Server) DropSandbox(ctx context.Context, h protocol.Host) error {
+	return s.dropSandboxKeepingChats(ctx, h)
+}
+
+// KnownAsDeleted reports whether calls to hostID are refused as to a deleted machine.
+func (s *Server) KnownAsDeleted(hostID string) bool {
+	_, known := s.deletedMachine(hostID)
+	return known
+}

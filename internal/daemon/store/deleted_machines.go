@@ -12,13 +12,17 @@ import (
 )
 
 // SaveDeletedMachine records that a sandbox is gone. The first record stays.
-func (s *Store) SaveDeletedMachine(ctx context.Context, m protocol.DeletedMachine) error {
-	_, err := s.WriteTx(ctx, []sqlite.Statement{{
+// With ifListed it returns ErrNotFound if the machine has no host any more.
+func (s *Store) SaveDeletedMachine(ctx context.Context, m protocol.DeletedMachine, ifListed bool) error {
+	var check func(*sqlite.DB) error
+	if ifListed {
+		check = hasRow(ctx, `SELECT 1 FROM hosts WHERE `+hostOfSandbox, m.SandboxID, m.HostID, string(m.ProviderID))
+	}
+	return s.writeIf(ctx, check, sqlite.Statement{
 		SQL: `INSERT INTO deleted_machines (host_id, name, provider_id, sandbox_id, deleted_at)
 			VALUES (?, ?, ?, ?, ?) ON CONFLICT(host_id) DO NOTHING`,
 		Args: []any{m.HostID, m.Name, string(m.ProviderID), m.SandboxID, timeToInt64(m.DeletedAt)},
-	}})
-	return err
+	})
 }
 
 // ListDeletedMachines returns the machines that are gone, newest first, with
@@ -74,12 +78,18 @@ func (s *Store) CloseReplicas(hostID, threadID string) {
 	s.closedReplicas[[2]string{hostID, threadID}] = true
 }
 
-// OpenReplicas lets the threads of a host, and their visuals, be copied again.
-func (s *Store) OpenReplicas(hostID string) {
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
-	maps.DeleteFunc(s.closedReplicas, func(k [2]string, _ bool) bool { return k[0] == hostID })
-	maps.DeleteFunc(s.deletedRemote, func(_, host string) bool { return host == hostID })
+// OpenReplicas lets the threads of a sandbox that is back, and their visuals, be
+// copied again. It does nothing if the sandbox went after since (see AddSandbox).
+func (s *Store) OpenReplicas(ctx context.Context, sb protocol.SandboxInstance, since uint64) error {
+	return s.WithWriteLock(ctx, func(w *sqlite.DB) error {
+		rows, err := w.Query(ctx, `SELECT 1 FROM deleted_machines WHERE host_id = ?`, sb.HostID)
+		if err != nil || len(rows.Values) > 0 || s.removedAfter(sb, since) {
+			return err
+		}
+		maps.DeleteFunc(s.closedReplicas, func(k [2]string, _ bool) bool { return k[0] == sb.HostID })
+		maps.DeleteFunc(s.deletedRemote, func(_, host string) bool { return host == sb.HostID })
+		return nil
+	})
 }
 
 // replicaClosed reports whether CloseReplicas covers a thread. The caller holds writeMu.

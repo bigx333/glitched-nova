@@ -579,7 +579,7 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 					// The list can be older than a delete.
 					if saved, uerr := s.store.AddSandbox(ctx, inst, since); uerr == nil {
 						if !known {
-							s.store.OpenReplicas(saved.HostID) // Its history may have been removed.
+							_ = s.store.OpenReplicas(ctx, saved, since) // Its history may have been removed.
 						}
 						s.syncSandboxHostRecord(ctx, saved, nil, false, 0, false)
 					}

@@ -10,6 +10,7 @@ import (
 
 	"glitched-nova/internal/daemon/hosts"
 	"glitched-nova/internal/daemon/sandbox"
+	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
 )
 
@@ -92,7 +93,7 @@ func (s *Server) reconcileBoatState(ctx context.Context, h protocol.Host, listed
 		s.syncSandboxHostRecordWithCache(ctx, saved, nil, false, 0, false, cache)
 		state = saved.State
 		if state == sandbox.StateDeleted {
-			if err := s.keepDeletedMachine(ctx, h); err != nil {
+			if err := s.keepDeletedMachine(ctx, h, true); err != nil && !errors.Is(err, store.ErrNotFound) {
 				slog.Error("keep the chats of a deleted sandbox", "err", err)
 			}
 		}

@@ -3,6 +3,7 @@ package server_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -13,6 +14,7 @@ import (
 	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/daemon/sandbox"
 	"glitched-nova/internal/daemon/server"
+	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
 )
 
@@ -707,6 +709,39 @@ func TestSecondDeleteDoesNotBringASandboxBack(t *testing.T) {
 	}
 	if host, err := h.hub.Store().GetHost(h.ctx, h.hostID); err == nil {
 		t.Errorf("its host is back: %+v", host)
+	}
+}
+
+// The provider's news that a sandbox is gone can come while, or after, it is
+// deleted here. One without chats leaves nothing behind, whichever is first.
+func TestLateNewsKeepsNoRemovedMachine(t *testing.T) {
+	t.Parallel()
+	h := newLoginHub(t)
+	st := h.hub.Store()
+	for i := range 60 {
+		id := fmt.Sprintf("late%d", i)
+		host, err := st.UpsertHost(h.ctx, protocol.Host{ID: "host_" + id, Name: id, Kind: protocol.HostKindSandbox,
+			Sandbox: &protocol.HostSandboxMeta{ProviderID: protocol.SandboxProviderBoat, SandboxID: id}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		news := make(chan error, 1)
+		if i > 0 { // The first time, the news is late for sure.
+			go func() { news <- h.hub.NoteGone(h.ctx, host) }()
+		}
+		if err := h.hub.DropSandbox(h.ctx, host); err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 {
+			news <- h.hub.NoteGone(h.ctx, host)
+		}
+		if err := <-news; err != nil && !errors.Is(err, store.ErrNotFound) {
+			t.Fatal(err)
+		}
+		left, err := st.ListDeletedMachines(h.ctx)
+		if err != nil || len(left) != 0 || h.hub.KnownAsDeleted(host.ID) {
+			t.Fatalf("round %d: the removed machine is back: %+v, known %t, %v", i, left, h.hub.KnownAsDeleted(host.ID), err)
+		}
 	}
 }
 

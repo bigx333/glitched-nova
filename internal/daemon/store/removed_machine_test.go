@@ -66,7 +66,31 @@ func TestOpenReplicasLetsVisualsIn(t *testing.T) {
 			t.Fatalf("a visual of a deleted thread: %v", err)
 		}
 	}
-	s.OpenReplicas("host")
+	sb := protocol.SandboxInstance{ID: "sbx", ProviderID: protocol.SandboxProviderBoat, HostID: "host"}
+	machine := protocol.Host{ID: "host", Sandbox: &protocol.HostSandboxMeta{ProviderID: sb.ProviderID, SandboxID: sb.ID}}
+	open := func(since uint64) {
+		t.Helper()
+		if err := s.OpenReplicas(ctx, sb, since); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before := s.SandboxRemovals()
+	_ = s.DeleteSandbox(ctx, machine) // It has no record, but is remembered.
+	open(before)
+	if err := save("back"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("a list from before the removal opened the copies: %v", err)
+	}
+	if err := s.SaveDeletedMachine(ctx, protocol.DeletedMachine{HostID: "host", DeletedAt: time.Now()}, false); err != nil {
+		t.Fatal(err)
+	}
+	open(s.SandboxRemovals())
+	if err := save("back"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("the copies of a deleted machine were opened: %v", err)
+	}
+	if err := s.ForgetDeletedMachine(ctx, "host"); err != nil {
+		t.Fatal(err)
+	}
+	open(s.SandboxRemovals())
 	if err := save("back"); err != nil {
 		t.Error(err)
 	}

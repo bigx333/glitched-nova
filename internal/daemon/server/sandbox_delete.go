@@ -389,7 +389,7 @@ func (s *Server) dropSandboxKeepingChats(ctx context.Context, h protocol.Host) e
 		hostID = "" // Another machine has that ID by now.
 	}
 	if hostID != "" {
-		if err := s.keepDeletedMachine(ctx, h); err != nil {
+		if err := s.keepDeletedMachine(ctx, h, false); err != nil {
 			return err // The host stays, so that the next look at it tries again.
 		}
 	}
