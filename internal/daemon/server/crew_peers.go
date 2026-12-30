@@ -344,30 +344,26 @@ func (s *Server) joinCrewElsewhere(ctx context.Context, captainID, threadID, hos
 	if err != nil {
 		return err
 	}
-	// A collection between the two would find crew that the hub doesn't know.
+	// Not at the same time as a collection there or another add.
 	defer s.subagentPeerLocks.Lock("crew:" + hostID)()
-	link := store.CrewLink{ThreadID: threadID, HostID: hostID, CaptainID: captainID, Title: th.Title, Archived: th.Archived, Leaving: true}
-	if len(from) > 0 {
-		// Such a link would make a thread that was refused change crews.
-	} else if _, err := s.store.LastCrewLink(ctx, threadID); errors.Is(err, store.ErrNotFound) {
-		// Without an answer from the machine, the thread may have joined there all the
-		// same. A link that is leaving makes it leave again, but keeps its reports.
-		if err := s.store.SaveCrewLink(ctx, link); err != nil {
-			return err
-		}
-	} else if err != nil {
+	link := store.CrewLink{ThreadID: threadID, HostID: hostID, CaptainID: captainID, Title: th.Title, Archived: th.Archived}
+	adding, err := s.store.BeginCrewJoin(ctx, link, len(from) > 0)
+	if err != nil {
 		return err
 	}
-	join := joinCrewRequest(threadID, s.crewCaptain(ctx, captain, ""), from)
 	joinCtx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
-	if err := s.callCrewHost(joinCtx, hostID, methodCrewPeer, join, nil); err != nil {
+	if err := s.callCrewHost(joinCtx, hostID, methodCrewPeer, joinCrewRequest(threadID, s.crewCaptain(ctx, captain, ""), from), nil); err != nil {
+		// Without an answer, it may have joined there all the same. A new link makes
+		// it leave again, but keeps its reports.
+		if isDefinitivePeerRejection(err) || mapRPCError(err).Code == protocol.ErrCodeConflict {
+			_ = s.store.RefuseCrewJoin(context.WithoutCancel(ctx), threadID, adding)
+		}
 		return err
 	}
-	link.Leaving = false
-	if err := s.store.SaveCrewLink(ctx, link, from...); err != nil {
-		if errors.Is(err, store.ErrConflict) { // It got another Captain meanwhile.
-			s.tellCrewToLeave(context.WithoutCancel(joinCtx), hostID, link)
+	if err := s.store.FinishCrewJoin(ctx, link, adding); err != nil {
+		if errors.Is(err, store.ErrConflict) {
+			s.tellCrewToLeave(ctx, hostID, link)
 		}
 		return err
 	}

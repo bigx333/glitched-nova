@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/plugins/sqlite"
+	"github.com/google/uuid"
 
 	"glitched-nova/internal/protocol"
 )
@@ -59,24 +60,65 @@ const keepDeliveredCrewReports = 30 * 24 * time.Hour
 
 // --- On the hub ---
 
-// SaveCrewLink stores a link. With from, it returns ErrConflict unless the thread
-// is with one of these Captains now, or none ("") if its link is leaving or absent.
-func (s *Store) SaveCrewLink(ctx context.Context, l CrewLink, from ...string) error {
+func (s *Store) SaveCrewLink(ctx context.Context, l CrewLink) error {
 	if l.ThreadID == "" || l.HostID == "" || l.CaptainID == "" {
 		return ErrInvalidInput
 	}
-	names, _ := json.Marshal(from)
-	res, err := s.WriteTx(ctx, []sqlite.Statement{{
+	_, err := s.WriteTx(ctx, []sqlite.Statement{{
 		SQL: `INSERT INTO crew_links (thread_id, host_id, captain_id, parent_thread_id, title, starting, archived, leaving, by_hub, created_at)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT(thread_id) DO UPDATE SET by_hub = by_hub AND host_id = excluded.host_id, host_id = excluded.host_id, captain_id = excluded.captain_id,
-			parent_thread_id = excluded.parent_thread_id, title = excluded.title, starting = excluded.starting, archived = excluded.archived, leaving = excluded.leaving
-			WHERE ? = 0 OR CASE WHEN crew_links.leaving THEN '' ELSE crew_links.captain_id END IN (SELECT value FROM json_each(?))`,
-		Args: []any{l.ThreadID, l.HostID, l.CaptainID, l.ParentThreadID, l.Title, boolToInt(l.Starting), boolToInt(l.Archived), boolToInt(l.Leaving), boolToInt(l.ByHub), nowUTC().UnixNano(), len(from), string(names)},
+			parent_thread_id = excluded.parent_thread_id, title = excluded.title, starting = excluded.starting, archived = excluded.archived, leaving = excluded.leaving`,
+		Args: []any{l.ThreadID, l.HostID, l.CaptainID, l.ParentThreadID, l.Title, boolToInt(l.Starting), boolToInt(l.Archived), boolToInt(l.Leaving), boolToInt(l.ByHub), nowUTC().UnixNano()},
 	}})
-	if err == nil && res[0].Changes == 0 {
+	return err
+}
+
+// CrewJoin is an add of a thread to a crew that its machine is asked for. Its ID
+// is on the thread's link meanwhile, which stays as it is otherwise.
+type CrewJoin struct {
+	id  string
+	new bool // The link was made for it. It is leaving, so nothing counts on it yet.
+}
+
+// BeginCrewJoin notes that the thread of l is about to join that crew. With
+// ifFree, it returns ErrConflict for one in the crew of another Captain.
+func (s *Store) BeginCrewJoin(ctx context.Context, l CrewLink, ifFree bool) (CrewJoin, error) {
+	id := uuid.NewString()
+	res, err := s.WriteTx(ctx, []sqlite.Statement{{
+		SQL: `INSERT INTO crew_links (thread_id, host_id, captain_id, title, archived, leaving, joining, created_at) VALUES (?, ?, ?, ?, ?, 1, ?, ?)
+			ON CONFLICT(thread_id) DO NOTHING`,
+		Args: []any{l.ThreadID, l.HostID, l.CaptainID, l.Title, boolToInt(l.Archived), id, nowUTC().UnixNano()},
+	}, {
+		SQL:  `UPDATE crew_links SET joining = ?1 WHERE thread_id = ?2 AND joining <> ?1 AND (NOT ?3 OR leaving OR captain_id = ?4)`,
+		Args: []any{id, l.ThreadID, boolToInt(ifFree), l.CaptainID},
+	}})
+	if err == nil && res[0].Changes+res[1].Changes == 0 {
 		err = fmt.Errorf("%w: the thread is in another crew", ErrConflict)
 	}
+	return CrewJoin{id, err == nil && res[0].Changes > 0}, err
+}
+
+// FinishCrewJoin makes l the thread's link once its machine has done j. It returns
+// ErrConflict if the thread was taken out of the crew or added to one meanwhile.
+func (s *Store) FinishCrewJoin(ctx context.Context, l CrewLink, j CrewJoin) error {
+	res, err := s.WriteTx(ctx, []sqlite.Statement{{
+		SQL: `UPDATE crew_links SET by_hub = by_hub AND host_id = ?1, host_id = ?1, captain_id = ?2, parent_thread_id = '', title = ?3, archived = ?4,
+			starting = 0, leaving = 0, joining = '' WHERE thread_id = ?5 AND joining = ?6`,
+		Args: []any{l.HostID, l.CaptainID, l.Title, boolToInt(l.Archived), l.ThreadID, j.id},
+	}})
+	if err == nil && res[0].Changes == 0 {
+		err = fmt.Errorf("%w: the thread was taken out of the crew meanwhile", ErrConflict)
+	}
+	return err
+}
+
+// RefuseCrewJoin forgets a link that was made for j, which its machine refused.
+func (s *Store) RefuseCrewJoin(ctx context.Context, threadID string, j CrewJoin) error {
+	if !j.new {
+		return nil
+	}
+	_, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `DELETE FROM crew_links WHERE thread_id = ? AND joining = ?`, Args: []any{threadID, j.id}}})
 	return err
 }
 
@@ -173,10 +215,10 @@ func (s *Store) LastCrewLink(ctx context.Context, threadID string) (CrewLink, er
 // AllCrewLinks also returns the links of threads that are leaving.
 func (s *Store) AllCrewLinks(ctx context.Context) ([]CrewLink, error) { return s.crewLinks(ctx, "") }
 
-// LeaveCrewLink ends a link. It is kept until the thread's machine knows. A
+// LeaveCrewLink ends a link, and an add that is under way. It is kept until the thread's machine knows. A
 // thread that has moved to another Captain meanwhile stays there.
 func (s *Store) LeaveCrewLink(ctx context.Context, threadID, captainID string) error {
-	res, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE crew_links SET leaving = 1 WHERE thread_id = ? AND captain_id = ?`, Args: []any{threadID, captainID}}})
+	res, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE crew_links SET leaving = 1, joining = '' WHERE thread_id = ? AND captain_id = ?`, Args: []any{threadID, captainID}}})
 	if err == nil && res[0].Changes == 0 {
 		err = ErrNotFound
 	}

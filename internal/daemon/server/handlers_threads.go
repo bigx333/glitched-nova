@@ -3445,7 +3445,7 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 		if err != nil {
 			return nil, err
 		}
-		if link, err := s.store.CrewLink(ctx, p.ThreadID); err == nil && link.CaptainID == p.CaptainID {
+		if link, err := s.store.LastCrewLink(ctx, p.ThreadID); err == nil && link.CaptainID == p.CaptainID {
 			if err := s.leaveCrewElsewhere(ctx, link); err != nil {
 				return nil, err
 			}

@@ -1334,6 +1334,11 @@ var schemaMigrations = []Migration{
 			`ALTER TABLE threads ADD COLUMN access_before_plan TEXT NOT NULL DEFAULT ''`,
 		},
 	},
+	{
+		Version:    35,
+		Name:       "crew_links_joining",
+		Statements: []string{`ALTER TABLE crew_links ADD COLUMN joining TEXT NOT NULL DEFAULT ''`},
+	},
 }
 
 func (s *Store) migrate(ctx context.Context) error {
