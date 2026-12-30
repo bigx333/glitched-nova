@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
-	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -212,15 +211,15 @@ func (s *Server) settleSandboxToken(ctx context.Context, hostID, httpURL string,
 	if err != nil || next == "" {
 		return "", err
 	}
-	client, ep := &http.Client{Timeout: 10 * time.Second}, sandbox.EndpointInfo{HTTPURL: httpURL, Headers: headers, TokenHeader: tokenHeader}
-	accepted, err := sandbox.AcceptsToken(ctx, client, ep, next)
+	ep := sandbox.EndpointInfo{HTTPURL: httpURL, Headers: headers, TokenHeader: tokenHeader}
+	accepted, err := sandbox.AcceptsToken(ctx, ep, next)
 	if err != nil {
 		return "", err
 	}
 	if accepted {
 		return next, s.hostSecrets.promote(hostID, next)
 	}
-	if accepted, err = sandbox.AcceptsToken(ctx, client, ep, saved); err == nil && !accepted {
+	if accepted, err = sandbox.AcceptsToken(ctx, ep, saved); err == nil && !accepted {
 		err = hosts.ErrTokenRefused
 	}
 	return saved, err

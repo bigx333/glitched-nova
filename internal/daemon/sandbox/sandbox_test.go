@@ -3335,7 +3335,7 @@ func TestLaunchCommandLeavesAUsualUmask(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Never the pkill: it would look for novad on this machine.
-	command = strings.ReplaceAll(command, `(pkill -f '[n]ovad daemon' 2>/dev/null || true); `, "")
+	command = strings.ReplaceAll(command, stopOldNovad, "")
 	if strings.Contains(command, "kill") || strings.Contains(command, "/root") {
 		t.Fatalf("not safe to run here: %s", command)
 	}

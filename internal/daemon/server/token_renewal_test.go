@@ -37,6 +37,7 @@ type tokenBox struct {
 	staged string
 	given  []string // The token of each launch.
 	novad  *server.Server
+	up     bool
 	launch func(run func()) // Replaces the launch of novad, if set.
 }
 
@@ -64,6 +65,13 @@ func (b *tokenBox) stop() {
 	if b.novad != nil {
 		_ = b.novad.Shutdown(context.Background())
 	}
+	b.up = false
+}
+
+func (b *tokenBox) running() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.up
 }
 
 func (b *tokenBox) file() string {
@@ -89,7 +97,7 @@ func (b *tokenBox) restart() {
 		return
 	}
 	b.mu.Lock()
-	b.novad = srv
+	b.novad, b.up = srv, true
 	b.mu.Unlock()
 }
 
@@ -112,7 +120,11 @@ func (b *tokenBox) Exec(ctx context.Context, creds map[string]string, id string,
 			run()
 		}
 	}
-	return b.mockSandboxAdapter.Exec(ctx, creds, id, params)
+	res, err := b.mockSandboxAdapter.Exec(ctx, creds, id, params)
+	if strings.Contains(params.Command, "echo nova-novad-ready") && b.running() {
+		res.Stdout = "nova-novad-ready\n"
+	}
+	return res, err
 }
 
 func (b *tokenBox) onLaunch(f func(run func())) {
@@ -272,6 +284,10 @@ func TestSandboxTokenIsRenewedOnceAtItsNextWake(t *testing.T) {
 	h.renewed()
 	if h.saved().Token != token {
 		t.Error("the token was renewed twice")
+	}
+	// novad was running each time. Only the one with the old token was replaced.
+	if n := len(h.box.launches()); n != 2 {
+		t.Errorf("%d launches of novad, want 2", n)
 	}
 }
 
