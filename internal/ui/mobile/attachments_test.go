@@ -3,6 +3,7 @@ package mobile
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"image"
@@ -27,6 +28,9 @@ type uploadBackend struct {
 	uploads []protocol.Attachment
 	err     error
 	during  func(ctx context.Context)
+
+	texts     map[string]string // the hub's files by ID; without it, each is a photo
+	downloads []string
 }
 
 func (b *uploadBackend) UploadAttachment(ctx context.Context, threadID, filename, mimeType string, data []byte) (protocol.Attachment, error) {
@@ -38,13 +42,21 @@ func (b *uploadBackend) UploadAttachment(ctx context.Context, threadID, filename
 	}
 	a := protocol.Attachment{
 		ID: fmt.Sprintf("att-%s-%d", filename, len(b.uploads)), ThreadID: threadID, Filename: filename, MimeType: mimeType,
-		Size: int64(len(data)), LocalPath: "/hub/blobs/" + filename,
+		Size: int64(len(data)), SHA256: fmt.Sprintf("%x", sha256.Sum256(data)), LocalPath: "/hub/blobs/" + filename,
 	}
 	b.uploads = append(b.uploads, a)
 	return a, nil
 }
 
-func (b *uploadBackend) DownloadAttachment(context.Context, string) ([]byte, error) {
+func (b *uploadBackend) DownloadAttachment(_ context.Context, id string) ([]byte, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.downloads = append(b.downloads, id)
+	if text, ok := b.texts[id]; ok {
+		return []byte(text), nil
+	} else if b.texts != nil {
+		return nil, protocol.ErrAttachmentUnavailable
+	}
 	return testPhoto(40, 30), nil
 }
 
@@ -146,6 +158,7 @@ func TestPhoneSendsPickedFiles(t *testing.T) {
 		t.Errorf("Remove is small or clipped: %+v", r)
 	}
 	sh.ComposerEl.Focus()
+	swipeDraftFiles(t, tt, "beach.png")
 	tapByLabel(t, tt, "Remove blurry.png")
 	tt.Frame()
 	if _, ok := tt.Find("blurry.png"); ok {
