@@ -3,9 +3,13 @@ package server_test
 import (
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/egoist/mygo/plugins/sqlite"
 
 	"glitched-nova/internal/daemon/sandbox"
 	"glitched-nova/internal/daemon/store"
@@ -113,5 +117,87 @@ func TestNameOfAKnownContainerMeansItsRecord(t *testing.T) {
 	}
 	if sb, err := h.hub.Store().GetSandbox(h.ctx, h.sbID); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("still listed after a delete by name: %+v, %v", sb, err)
+	}
+}
+
+// The host ID that a caller gives with a container's name or ID must be its own.
+func TestContainerIsNotTakenForAnotherHost(t *testing.T) {
+	t.Parallel()
+	const full = "c0ffee0123456789"
+	h := dockerWithNames(t, full)
+	call := func(method, id, hostID string) error {
+		return h.cli.Call(h.ctx, method, map[string]any{"providerId": protocol.SandboxProviderDocker, "sandboxId": id, "hostId": hostID, "confirm": true, "allowHistoryLoss": true}, nil)
+	}
+	// The ID that Nova would give its host can be another machine's by now.
+	taken := protocol.Host{ID: "sbx_docker_" + full, Name: "workshop", Kind: protocol.HostKindMachine}
+	if _, err := h.hub.Store().UpsertHost(h.ctx, taken); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"web", "c0ffee", full} {
+		for _, hostID := range []string{h.hostID, "unknown", taken.ID} {
+			for _, method := range []string{protocol.MethodSandboxDelete, protocol.MethodSandboxStart, protocol.MethodSandboxStop} {
+				if err := call(method, id, hostID); err == nil {
+					t.Errorf("%s of %s for the host %s was accepted", method, id, hostID)
+				}
+			}
+		}
+	}
+	if n := h.adapter.deleteCalls.Load() + h.adapter.startCalls.Load() + h.adapter.stopCalls.Load(); n != 0 {
+		t.Errorf("%d calls reached the container", n)
+	}
+	if err := h.hub.Store().DeleteHost(h.ctx, taken.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := call(protocol.MethodSandboxDelete, "web", taken.ID); err != nil || !slices.Equal(h.adapter.deletedIDs, []string{full}) {
+		t.Errorf("deleted %v for its own host: %v", h.adapter.deletedIDs, err)
+	}
+}
+
+// A container can take a name right after Docker said that nobody has it.
+func TestUnknownContainerNameIsAskedForOnce(t *testing.T) {
+	t.Parallel()
+	for _, method := range []string{protocol.MethodSandboxDelete, protocol.MethodSandboxDeletePreview, protocol.MethodSandboxStart, protocol.MethodSandboxStop} {
+		t.Run(method, func(t *testing.T) {
+			t.Parallel()
+			h := newSandboxHub(t, protocol.SandboxProviderDocker, false)
+			late := func() {
+				h.adapter.mu.Lock()
+				defer h.adapter.mu.Unlock()
+				h.adapter.sandboxes["late"] = protocol.SandboxInstance{ID: "c0ffee", ProviderID: protocol.SandboxProviderDocker, State: sandbox.StateStopped}
+			}
+			h.adapter.missed.Store(&late)
+			err := h.cli.Call(h.ctx, method, map[string]any{"providerId": protocol.SandboxProviderDocker, "sandboxId": "late", "confirm": true, "allowHistoryLoss": true}, nil)
+			if err == nil || !strings.Contains(err.Error(), "not found") {
+				t.Errorf("err = %v, want not found", err)
+			}
+			if h.adapter.missed.Load() != nil {
+				t.Error("Docker wasn't asked")
+			}
+			if n := h.adapter.deleteCalls.Load() + h.adapter.startCalls.Load() + h.adapter.stopCalls.Load(); n != 0 {
+				t.Errorf("%d calls reached the container", n)
+			}
+			if host, err := h.hub.Store().GetHost(h.ctx, "sbx_docker_late"); err == nil {
+				t.Errorf("made a host for the name: %+v", host)
+			}
+		})
+	}
+}
+
+// What the hub still has of a container that is gone can be deleted by its ID.
+func TestDeleteOfAGoneContainerWithOnlyAHost(t *testing.T) {
+	t.Parallel()
+	h := newSandboxHub(t, protocol.SandboxProviderDocker, false)
+	if _, err := h.hub.Store().WriteTx(h.ctx, []sqlite.Statement{{SQL: `DELETE FROM sandbox_instances`}}); err != nil {
+		t.Fatal(err)
+	}
+	h.adapter.vanish(h.sbID)
+	if err := h.cli.Call(h.ctx, protocol.MethodSandboxDelete, map[string]any{"providerId": protocol.SandboxProviderDocker, "sandboxId": h.sbID, "confirm": true, "allowHistoryLoss": true}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if host, err := h.hub.Store().GetHost(h.ctx, h.hostID); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("its host is still there: %+v, %v", host, err)
+	}
+	if n := h.adapter.deleteCalls.Load(); n != 0 {
+		t.Errorf("deleted a gone container %d times", n)
 	}
 }

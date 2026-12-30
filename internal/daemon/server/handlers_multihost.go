@@ -1678,12 +1678,23 @@ func (s *Server) resolveSandboxTarget(
 	if providerID == protocol.SandboxProviderDocker {
 		// Docker takes a container's name or a short ID too, but the hub's records,
 		// host IDs and locks go by the full ID.
+		usual := sandboxHostID(providerID, sandboxID)
+		h, herr := s.store.GetHost(ctx, firstString(hostID, usual))
 		inst, err := s.sandboxes.Get(ctx, providerID, sandboxID)
-		if err != nil && !isSandboxNotFound(err) {
+		switch {
+		case isSandboxNotFound(err) || (err == nil && inst.ID == ""):
+			of := protocol.Host{ID: usual, Sandbox: &protocol.HostSandboxMeta{ProviderID: providerID, SandboxID: sandboxID}}
+			if hostID == "" && herr == nil && store.SameMachine(h, of) {
+				return s.resolveSandboxTarget(ctx, providerID, sandboxID, usual) // Only its host is left.
+			}
+			// Not to be asked for again: another container can take the name.
+			return "", "", protocol.SandboxInstance{}, sandbox.ErrSandboxNotFound
+		case err != nil:
 			return "", "", protocol.SandboxInstance{}, err
-		}
-		if err == nil && inst.ID != "" && inst.ID != sandboxID {
+		case inst.ID != sandboxID:
 			return s.resolveSandboxTarget(ctx, providerID, inst.ID, hostID)
+		case hostID != "" && (hostID != usual || !errors.Is(herr, store.ErrNotFound)):
+			return "", "", protocol.SandboxInstance{}, refuse(protocol.ErrCodeNotFound, "The sandbox %s is not on the machine %q.", sandboxID, hostID)
 		}
 	}
 	// Not the caller's host ID, which could be another machine's.
