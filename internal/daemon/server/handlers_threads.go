@@ -1170,7 +1170,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			}
 			rp := p
 			rp.HostID = hosts.LocalHostIDAlias
-			remote := hostThreads{hostID: targetHost}
+			remote := s.askedForThreads(targetHost, rp)
 			if err := s.proxyTypedRPC(ctx, targetHost, protocol.MethodThreadList, rp, &remote.ThreadListResult); err != nil {
 				return nil, err
 			}

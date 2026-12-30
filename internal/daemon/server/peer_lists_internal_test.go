@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -88,6 +89,96 @@ func TestSlowMachineKeepsItsThreads(t *testing.T) {
 	is.Store(fine)
 	all = all[:1]
 	lists("fine again, with fewer", 0, []string{"chat"}, []string{})
+}
+
+// The hub keeps the chat of a thread for longer than the thread is in the lists,
+// and a slow machine's lists are picked as the machine itself would.
+func TestSlowMachineListsWhatItsLastAnswersHad(t *testing.T) {
+	t.Parallel()
+	hub, cli := startInternalHub(t)
+	hub.threadsElsewhereTimeout = 200 * time.Millisecond
+	now := time.Now().UTC()
+	thread := func(id string, kind protocol.ThreadKind, age time.Duration) protocol.Thread {
+		return protocol.Thread{ID: id, Kind: kind, Title: id, CreatedAt: now.Add(-age), UpdatedAt: now.Add(-age)}
+	}
+	all := []protocol.Thread{
+		thread("new", protocol.ThreadKindThread, 0),
+		thread("pinned", protocol.ThreadKindThread, time.Hour),
+		thread("gone", protocol.ThreadKindThread, 0),
+		thread("captain", protocol.ThreadKindCaptain, 0),
+		thread("deleted", protocol.ThreadKindCaptain, 0),
+	}
+	all[1].Pinned, all[1].Branch = true, "fix/lists"
+	var mu sync.Mutex
+	slow := false
+	url, tok := startFakePeerWS(t, "peer", func(ctx context.Context, req protocol.Request) (any, error) {
+		if req.Method != protocol.MethodThreadList {
+			return protocol.OKResult{OK: true}, nil
+		}
+		mu.Lock()
+		threads, waits := all, slow
+		mu.Unlock()
+		if waits {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		var p protocol.ThreadListParams
+		_ = json.Unmarshal(req.Params, &p)
+		return hub.store.PickThreads(ctx, threads, p)
+	})
+	host := connectFakePeer(t, cli, "peer", url, tok)
+	set := func(isSlow bool, threads []protocol.Thread) {
+		mu.Lock()
+		defer mu.Unlock()
+		slow, all = isSlow, threads
+	}
+	list := func(p protocol.ThreadListParams, want ...string) {
+		t.Helper()
+		res, err := cli.ThreadList(t.Context(), p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := []string{}
+		for _, th := range res.Threads {
+			got = append(got, th.ID)
+		}
+		slices.Sort(got)
+		slices.Sort(want)
+		if !slices.Equal(got, want) {
+			t.Errorf("%+v: %v, want %v", p, got, want)
+		}
+	}
+	everything := protocol.ThreadListParams{}
+	list(everything, "new", "pinned", "gone", "captain", "deleted")
+	set(true, all)
+	list(everything, "new", "pinned", "gone", "captain", "deleted")
+	list(protocol.ThreadListParams{Limit: 1}, "pinned")
+	list(protocol.ThreadListParams{Query: "FIX/"}, "pinned")
+
+	// One is deleted with a hint. The other's hint was lost, but it is missing in
+	// an answer; that a search doesn't have the others says nothing.
+	hub.publishRemoteRealtime(protocol.RealtimeEvent{Type: protocol.RealtimeHint, Hint: &protocol.HintEvent{
+		Table: protocol.TableThreads, Op: protocol.HintDelete, EntityID: "deleted", Scopes: protocol.HintScopes{HostID: host},
+	}})
+	list(everything, "new", "pinned", "gone", "captain")
+	left := []protocol.Thread{all[0], all[1], all[3]}
+	set(false, left)
+	list(protocol.ThreadListParams{Query: "pinned"}, "pinned")
+	set(true, left)
+	list(everything, "new", "pinned", "gone", "captain")
+	set(false, left)
+	list(everything, "new", "pinned", "captain")
+	set(true, left)
+	list(everything, "new", "pinned", "captain")
+	if _, kept, err := hub.store.GetRemoteThreadReplica(t.Context(), "gone"); err != nil || !kept {
+		t.Errorf("the hub's copy went with the place in the lists: %v, %v", kept, err)
+	}
+
+	// An answer from before the deletion comes last.
+	late := hub.askedForThreads(host, everything)
+	late.Threads, late.Total = []protocol.Thread{thread("deleted", protocol.ThreadKindCaptain, 0), all[0], all[1], all[2]}, 4
+	hub.ownThreads(t.Context(), &late, nil)
+	list(everything, "new", "pinned", "captain")
 }
 
 // An app from before ItemsByPage takes no turn items from older pages, so every
@@ -213,5 +304,62 @@ func TestCopyGoesOnWhenTheMachineIsBack(t *testing.T) {
 	case <-asked:
 	case <-time.After(5 * time.Second):
 		t.Fatal("not asked again")
+	}
+}
+
+// A copy that was under way when the machine came back says nothing about the
+// machine now.
+func TestCopyFromBeforeTheMachineIsBackDoesNotPause(t *testing.T) {
+	t.Parallel()
+	for _, warm := range []bool{false, true} {
+		hub, cli := startInternalHub(t)
+		hub.remoteHistoryPageTimeout = 400 * time.Millisecond
+		asked := make(chan struct{}, 16)
+		url, tok := startFakePeerWS(t, "peer", func(ctx context.Context, req protocol.Request) (any, error) {
+			switch req.Method {
+			case protocol.MethodThreadGet:
+				return protocol.Thread{ID: "far", Kind: protocol.ThreadKindThread}, nil
+			case protocol.MethodMessageList:
+				asked <- struct{}{}
+				<-ctx.Done()
+				return nil, errors.New("too late")
+			}
+			return protocol.OKResult{OK: true}, nil
+		})
+		host := connectFakePeer(t, cli, "peer", url, tok)
+		if warm {
+			hub.scheduleRemoteHistoryWarm(host, []protocol.Thread{{ID: "far", Kind: protocol.ThreadKindThread}})
+		} else {
+			hub.scheduleRemoteHistorySync(host, "far")
+		}
+		<-asked
+		hub.endRemoteHistoryBackoff(host)
+		paused := func() bool {
+			hub.remoteHistorySyncMu.Lock()
+			defer hub.remoteHistorySyncMu.Unlock()
+			return time.Now().Before(hub.remoteHistoryHostLocked(host).backoffUntil)
+		}
+		if warm {
+			for start := time.Now(); ; time.Sleep(5 * time.Millisecond) {
+				hub.remoteHistorySyncMu.Lock()
+				done := !hub.remoteHistoryHostLocked(host).warming
+				hub.remoteHistorySyncMu.Unlock()
+				if done {
+					break
+				}
+				if time.Since(start) > 5*time.Second {
+					t.Fatal("the copy goes on")
+				}
+			}
+			if paused() {
+				t.Error("warm copy: paused")
+			}
+			continue
+		}
+		select {
+		case <-asked:
+		case <-time.After(5 * time.Second):
+			t.Errorf("not asked again, paused: %v", paused())
+		}
 	}
 }

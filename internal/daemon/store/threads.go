@@ -187,61 +187,129 @@ func (s *Store) GetThread(ctx context.Context, id string) (protocol.Thread, erro
 	return thr, err
 }
 
+// threadListQuery is which threads t a list has, and in what order and part.
+func threadListQuery(p protocol.ThreadListParams) (clause string, args []any, page string, pageArgs []any) {
+	var where []string
+
+	if hid := strings.TrimSpace(p.HostID); hid != "" {
+		if hid == string(protocol.HostKindLocal) {
+			where = append(where, "(t.host_id = '' OR t.host_id = 'local')")
+		} else {
+			where = append(where, "t.host_id = ?")
+			args = append(args, hid)
+		}
+	}
+	if p.ProjectID != "" {
+		where = append(where, "t.project_id = ?")
+		args = append(args, p.ProjectID)
+	}
+	if p.FolderID != "" {
+		where = append(where, "t.folder_id = ?")
+		args = append(args, p.FolderID)
+	}
+	if p.TagID != "" {
+		where = append(where, "EXISTS (SELECT 1 FROM thread_tags tt WHERE tt.thread_id = t.id AND tt.tag_id = ?)")
+		args = append(args, p.TagID)
+	}
+	if p.CaptainID != "" {
+		where = append(where, "(t.captain_id = ? OR t.id IN (SELECT thread_id FROM crew_captains WHERE captain_id = ?))")
+		args = append(args, p.CaptainID, p.CaptainID)
+	}
+	if p.Kind != "" {
+		where = append(where, "t.kind = ?")
+		args = append(args, string(p.Kind))
+	} else if !p.IncludeSubagent {
+		where = append(where, "t.kind != 'subagent'")
+	}
+	if p.Status != "" {
+		where = append(where, "t.status = ?")
+		args = append(args, string(p.Status))
+	}
+	if !p.IncludeArchived {
+		where = append(where, "t.archived = 0")
+	}
+	if q := strings.TrimSpace(p.Query); q != "" {
+		like := escapeLike(q)
+		where = append(where, `(t.title LIKE ? ESCAPE '\' OR t.code LIKE ? ESCAPE '\' OR t.branch LIKE ? ESCAPE '\')`)
+		args = append(args, like, like, like)
+	}
+
+	if len(where) > 0 {
+		clause = " WHERE " + strings.Join(where, " AND ")
+	}
+
+	page = ` ORDER BY t.pinned DESC, COALESCE(t.last_message_at, t.updated_at) DESC, t.created_at DESC`
+
+	if p.Limit > 0 {
+		page += ` LIMIT ?`
+		pageArgs = append(pageArgs, p.Limit)
+		if p.Offset > 0 {
+			page += ` OFFSET ?`
+			pageArgs = append(pageArgs, p.Offset)
+		}
+	} else if p.Offset > 0 {
+		page += ` LIMIT -1 OFFSET ?`
+		pageArgs = append(pageArgs, p.Offset)
+	}
+	return clause, args, page, pageArgs
+}
+
+// pickFrom has the threads of a JSON array where the query of a list expects
+// those of this machine.
+const pickFrom = `WITH given AS (SELECT value AS v FROM json_each(?)),
+	threads AS (SELECT v->>'id' AS id, v->>'project' AS project_id, v->>'folder' AS folder_id, v->>'captain' AS captain_id,
+		v->>'kind' AS kind, v->>'status' AS status, v->>'archived' AS archived, v->>'pinned' AS pinned,
+		v->>'title' AS title, v->>'code' AS code, v->>'branch' AS branch,
+		v->>'lastMessage' AS last_message_at, v->>'updated' AS updated_at, v->>'created' AS created_at FROM given),
+	thread_tags AS (SELECT v->>'id' AS thread_id, tag.value AS tag_id FROM given, json_each(v, '$.tags') tag),
+	crew_captains AS (SELECT '' AS thread_id, '' AS captain_id WHERE 0) `
+
+// PickThreads answers a list from given threads of another machine, as that
+// machine's ListThreads would.
+func (s *Store) PickThreads(ctx context.Context, from []protocol.Thread, p protocol.ThreadListParams) (protocol.ThreadListResult, error) {
+	var res protocol.ThreadListResult
+	if len(from) == 0 {
+		return res, nil
+	}
+	p.HostID = ""
+	byID := make(map[string]protocol.Thread, len(from))
+	given := make([]map[string]any, len(from))
+	for i, th := range from {
+		byID[th.ID] = th
+		given[i] = map[string]any{"id": th.ID, "project": th.ProjectID, "folder": th.FolderID, "captain": th.CaptainID,
+			"kind": th.Kind, "status": th.Status, "archived": th.Archived, "pinned": th.Pinned,
+			"title": th.Title, "code": th.Code, "branch": th.Branch, "tags": th.Tags,
+			"updated": timeToInt64(th.UpdatedAt), "created": timeToInt64(th.CreatedAt)}
+		if th.LastMessageAt != nil {
+			given[i]["lastMessage"] = timeToInt64(*th.LastMessageAt)
+		}
+	}
+	raw, err := json.Marshal(given)
+	if err != nil {
+		return res, err
+	}
+	where, args, page, pageArgs := threadListQuery(p)
+	args = append([]any{string(raw)}, args...)
+	count, err := s.readQuery(ctx, pickFrom+`SELECT COUNT(*) FROM threads t`+where, args...)
+	if err != nil {
+		return res, err
+	}
+	rows, err := s.readQuery(ctx, pickFrom+`SELECT t.id FROM threads t`+where+page, append(args, pageArgs...)...)
+	if err != nil {
+		return res, err
+	}
+	res.Total = asInt(count.Values[0][0])
+	for _, r := range rows.Values {
+		res.Threads = append(res.Threads, byID[asString(r[0])])
+	}
+	return res, nil
+}
+
 // ListThreads queries threads with rich filtering, search, pagination, and total count.
 func (s *Store) ListThreads(ctx context.Context, p protocol.ThreadListParams) (protocol.ThreadListResult, error) {
 	var res protocol.ThreadListResult
 	err := s.withReader(ctx, func(reader *sqlite.DB) error {
-		var where []string
-		var args []any
-
-		if hid := strings.TrimSpace(p.HostID); hid != "" {
-			if hid == string(protocol.HostKindLocal) {
-				where = append(where, "(t.host_id = '' OR t.host_id = 'local')")
-			} else {
-				where = append(where, "t.host_id = ?")
-				args = append(args, hid)
-			}
-		}
-		if p.ProjectID != "" {
-			where = append(where, "t.project_id = ?")
-			args = append(args, p.ProjectID)
-		}
-		if p.FolderID != "" {
-			where = append(where, "t.folder_id = ?")
-			args = append(args, p.FolderID)
-		}
-		if p.TagID != "" {
-			where = append(where, "EXISTS (SELECT 1 FROM thread_tags tt WHERE tt.thread_id = t.id AND tt.tag_id = ?)")
-			args = append(args, p.TagID)
-		}
-		if p.CaptainID != "" {
-			where = append(where, "(t.captain_id = ? OR t.id IN (SELECT thread_id FROM crew_captains WHERE captain_id = ?))")
-			args = append(args, p.CaptainID, p.CaptainID)
-		}
-		if p.Kind != "" {
-			where = append(where, "t.kind = ?")
-			args = append(args, string(p.Kind))
-		} else if !p.IncludeSubagent {
-			where = append(where, "t.kind != 'subagent'")
-		}
-		if p.Status != "" {
-			where = append(where, "t.status = ?")
-			args = append(args, string(p.Status))
-		}
-		if !p.IncludeArchived {
-			where = append(where, "t.archived = 0")
-		}
-		if q := strings.TrimSpace(p.Query); q != "" {
-			like := escapeLike(q)
-			where = append(where, `(t.title LIKE ? ESCAPE '\' OR t.code LIKE ? ESCAPE '\' OR t.branch LIKE ? ESCAPE '\')`)
-			args = append(args, like, like, like)
-		}
-
-		whereClause := ""
-		if len(where) > 0 {
-			whereClause = " WHERE " + strings.Join(where, " AND ")
-		}
-
+		whereClause, args, page, pageArgs := threadListQuery(p)
 		countRows, err := reader.Query(ctx, `SELECT COUNT(*) FROM threads t`+whereClause, args...)
 		if err != nil {
 			return err
@@ -251,23 +319,7 @@ func (s *Store) ListThreads(ctx context.Context, p protocol.ThreadListParams) (p
 			total = asInt(countRows.Values[0][0])
 		}
 
-		query := `SELECT ` + threadSelectCols + ` FROM threads t` + whereClause +
-			` ORDER BY t.pinned DESC, COALESCE(t.last_message_at, t.updated_at) DESC, t.created_at DESC`
-
-		qArgs := append([]any(nil), args...)
-		if p.Limit > 0 {
-			query += ` LIMIT ?`
-			qArgs = append(qArgs, p.Limit)
-			if p.Offset > 0 {
-				query += ` OFFSET ?`
-				qArgs = append(qArgs, p.Offset)
-			}
-		} else if p.Offset > 0 {
-			query += ` LIMIT -1 OFFSET ?`
-			qArgs = append(qArgs, p.Offset)
-		}
-
-		rows, err := reader.Query(ctx, query, qArgs...)
+		rows, err := reader.Query(ctx, `SELECT `+threadSelectCols+` FROM threads t`+whereClause+page, append(args, pageArgs...)...)
 		if err != nil {
 			return err
 		}

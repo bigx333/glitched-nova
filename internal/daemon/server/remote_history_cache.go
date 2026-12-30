@@ -70,6 +70,16 @@ func (s *Server) endRemoteHistoryBackoff(hostID string) {
 	}
 }
 
+// pauseRemoteHistory is for a copy that failed. back is hs.back from when it
+// started: if the host came back since, the failure says nothing about it now.
+func (s *Server) pauseRemoteHistory(hs *remoteHistoryHostState, back chan struct{}) {
+	s.remoteHistorySyncMu.Lock()
+	defer s.remoteHistorySyncMu.Unlock()
+	if hs.back == back {
+		hs.backoffUntil = time.Now().Add(remoteHistoryBackoff)
+	}
+}
+
 func (s *Server) remoteHistoryPageTimeoutOrDefault() time.Duration {
 	if s.remoteHistoryPageTimeout > 0 {
 		return s.remoteHistoryPageTimeout
@@ -291,6 +301,7 @@ func (s *Server) scheduleRemoteHistorySync(hostID, threadID string) {
 
 			s.remoteHistorySyncMu.Lock()
 			inBackoff := time.Now().Before(hs.backoffUntil)
+			back = hs.back
 			if !inBackoff {
 				st.dirty = false
 			}
@@ -342,9 +353,7 @@ func (s *Server) scheduleRemoteHistorySync(hostID, threadID string) {
 			if backoffErr {
 				// Publish backoff before releasing hostSem so queued warm/sync
 				// workers immediately see it on admission.
-				s.remoteHistorySyncMu.Lock()
-				hs.backoffUntil = time.Now().Add(remoteHistoryBackoff)
-				s.remoteHistorySyncMu.Unlock()
+				s.pauseRemoteHistory(hs, back)
 			}
 			<-hostSem
 
@@ -475,6 +484,9 @@ func (s *Server) scheduleRemoteHistoryWarm(hostID string, threads []protocol.Thr
 			if warmCtx.Err() != nil {
 				break
 			}
+			s.remoteHistorySyncMu.Lock()
+			back := hs.back
+			s.remoteHistorySyncMu.Unlock()
 			cliNow := s.hosts.ConnectedPeerClient(hostID)
 			if cliNow == nil {
 				break
@@ -510,9 +522,7 @@ func (s *Server) scheduleRemoteHistoryWarm(hostID string, threads []protocol.Thr
 			if backoffErr {
 				// Publish backoff before releasing hostSem so waiting sync/warm
 				// workers immediately see it on admission.
-				s.remoteHistorySyncMu.Lock()
-				hs.backoffUntil = time.Now().Add(remoteHistoryBackoff)
-				s.remoteHistorySyncMu.Unlock()
+				s.pauseRemoteHistory(hs, back)
 			}
 			<-hostSem
 			if backoffErr {

@@ -2328,6 +2328,7 @@ func (s *Server) reconcileCachedCaptainsForHost(hostID string, active []protocol
 			if _, ok := activeIDs[id]; !ok {
 				delete(s.remoteThreadMeta, id)
 				delete(s.remoteThreads, id)
+				delete(s.listedThreads, id)
 			}
 		}
 	}
@@ -3257,6 +3258,7 @@ func (s *Server) forgetRemoteThread(hostID, threadID string) {
 	if owner := s.remoteThreads[threadID]; owner == "" || owner == hostID {
 		delete(s.remoteThreads, threadID)
 		delete(s.remoteThreadMeta, threadID)
+		delete(s.listedThreads, threadID)
 	}
 	delete(s.disputedThreads, threadID)
 	delete(s.threadRoutes, threadID)
@@ -3288,6 +3290,7 @@ func (s *Server) forgetRemoteHost(hostID string) {
 		}
 	}
 	maps.DeleteFunc(s.threadRoutes, func(_, way string) bool { return way == hostID })
+	maps.DeleteFunc(s.listedThreads, func(_, on string) bool { return on == hostID })
 	for id, meta := range s.remoteThreadMeta {
 		if meta.HostID == hostID {
 			delete(s.remoteThreadMeta, id)
