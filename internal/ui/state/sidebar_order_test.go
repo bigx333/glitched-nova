@@ -13,10 +13,10 @@ import (
 type patchHub struct {
 	*slowHub
 	patches chan string
-	has     protocol.AppPreferences // set before the answer that it is read after
+	reads   int // of the preferences, asked for on the UI thread
 }
 
-func (h *patchHub) GetSettings(context.Context) (protocol.AppPreferences, error) { return h.has, nil }
+func (h *patchHub) RefreshPreferences() { h.reads++ }
 
 func (h *patchHub) Call(ctx context.Context, method string, params, result any) error {
 	h.patches <- string(params.(protocol.SettingsUpdateParams).Patch)
@@ -28,10 +28,9 @@ func TestMoveInSidebarOrder(t *testing.T) {
 	s, _, answers := slowAutomations(hub)
 	s.Threads = []protocol.Thread{{ID: "a"}, {ID: "b"}, {ID: "c"}}
 	s.ApplyHubPreferences(protocol.AppPreferences{SidebarThreadOrder: []string{"a", "b", "c"}}, s.PreferencesSeq())
-	var f InFlight
 	var failed []error
 	move := func(id, target string) {
-		s.MoveInSidebarOrder(&f, s.Preferences.SidebarThreadOrder, id, target, DropBefore, false, func(err error) { failed = append(failed, err) })
+		s.MoveInSidebarOrder(s.Preferences.SidebarThreadOrder, id, target, DropBefore, false, func(err error) { failed = append(failed, err) })
 	}
 	shows := func(what string, want ...string) {
 		t.Helper()
@@ -51,9 +50,14 @@ func TestMoveInSidebarOrder(t *testing.T) {
 	shows("at once", "c", "a", "b")
 	move("b", "c")
 	answer(nil)
-	hub.has.SidebarThreadOrder = []string{"b", "c", "a"}
+	if hub.reads != 0 {
+		t.Error("read the preferences before the last save")
+	}
 	answer(nil)
 	shows("both saved", "b", "c", "a")
+	if hub.reads != 1 {
+		t.Errorf("read the preferences %d times after the last save", hub.reads)
+	}
 	for _, want := range []string{`{"sidebarThreadOrder":["c","a","b"]}`, `{"sidebarThreadOrder":["b","c","a"]}`} {
 		if got := <-hub.patches; got != want {
 			t.Errorf("sent %s, want %s", got, want)
@@ -81,31 +85,51 @@ func TestMoveInSidebarOrder(t *testing.T) {
 	}
 }
 
-// Another device saves its order after this one, and the app learns of both
-// before its own save is through. The hub's order wins, also from then on.
+// The hub's preferences are read while an order is saved, before and after the
+// hub has it. The order here stays until the save is through. From then on the
+// hub's is shown, also one of another device.
 func TestSidebarOrderOfAnotherDeviceDuringASave(t *testing.T) {
 	hub := &patchHub{slowHub: newSlowHub(), patches: make(chan string, 8)}
 	s, _, answers := slowAutomations(hub)
 	s.Threads = []protocol.Thread{{ID: "a"}, {ID: "b"}, {ID: "c"}}
-	prefs := func(ids ...string) protocol.AppPreferences { return protocol.AppPreferences{SidebarThreadOrder: ids} }
-	s.ApplyHubPreferences(prefs("a", "b", "c"), s.PreferencesSeq())
-	var f InFlight
-	s.MoveInSidebarOrder(&f, []string{"a", "b", "c"}, "c", "a", DropBefore, false, func(err error) { t.Error(err) })
-	hub.wantAsked(t, protocol.MethodSettingsUpdate)
-	s.ApplyHubPreferences(prefs("b", "a", "c"), s.PreferencesSeq())
-	if got := s.Preferences.SidebarThreadOrder; !slices.Equal(got, []string{"c", "a", "b"}) {
-		t.Errorf("while it is saved: %v", got)
+	read := func(what string, has, want []string) {
+		t.Helper()
+		s.ApplyHubPreferences(protocol.AppPreferences{SidebarThreadOrder: has}, s.PreferencesSeq())
+		if got := s.Preferences.SidebarThreadOrder; !slices.Equal(got, want) {
+			t.Errorf("%s: %v, want %v", what, got, want)
+		}
 	}
-	hub.has = prefs("b", "a", "c")
+	first, mine, others, last := []string{"a", "b", "c"}, []string{"c", "a", "b"}, []string{"b", "a", "c"}, []string{"a", "c", "b"}
+	read("at first", first, first)
+	s.MoveInSidebarOrder(first, "c", "a", DropBefore, false, func(err error) { t.Error(err) })
+	hub.wantAsked(t, protocol.MethodSettingsUpdate)
+	read("the hub has it", mine, mine)
+	read("another device's after it", others, mine)
 	hub.answer <- nil
 	(<-answers)()
-	if got := s.Preferences.SidebarThreadOrder; !slices.Equal(got, []string{"b", "a", "c"}) {
-		t.Errorf("after the save: %v", got)
+	if hub.reads != 1 {
+		t.Fatalf("read the preferences %d times after the save", hub.reads)
 	}
-	s.ApplyHubPreferences(prefs("a", "c", "b"), s.PreferencesSeq())
-	if got := s.Preferences.SidebarThreadOrder; !slices.Equal(got, []string{"a", "c", "b"}) {
-		t.Errorf("the next one: %v", got)
+	read("after the save", others, others)
+	read("the next one", last, last)
+}
+
+// A save that is dropped by a switch of hubs doesn't hold the order of the next.
+func TestSidebarOrderAfterASwitchDuringASave(t *testing.T) {
+	hub := &patchHub{slowHub: newSlowHub(), patches: make(chan string, 8)}
+	s, _, _ := slowAutomations(hub)
+	s.Threads = []protocol.Thread{{ID: "a"}, {ID: "b"}}
+	s.ApplyHubPreferences(protocol.AppPreferences{SidebarThreadOrder: []string{"a", "b"}}, s.PreferencesSeq())
+	s.MoveInSidebarOrder([]string{"a", "b"}, "b", "a", DropBefore, false, func(err error) { t.Error(err) })
+	hub.wantAsked(t, protocol.MethodSettingsUpdate)
+	s.SwitchToHub(HubProfileView{ID: "other"})
+	for _, want := range [][]string{{"x", "y"}, {"y", "x"}} {
+		s.ApplyHubPreferences(protocol.AppPreferences{SidebarThreadOrder: want}, s.PreferencesSeq())
+		if got := s.Preferences.SidebarThreadOrder; !slices.Equal(got, want) {
+			t.Errorf("%v, want %v", got, want)
+		}
 	}
+	hub.answer <- nil
 }
 
 // A list that shows only some threads of a group moves none of the others.
@@ -117,6 +141,10 @@ func TestSidebarOrderKeepsThreadsThatAreNotShown(t *testing.T) {
 		{"all named", []string{"a", "b", "c", "x"}, []string{"a", "c", "b", "x"}},
 		{"none named", nil, []string{"a", "c", "b"}},
 		{"between them", []string{"b", "a", "c"}, []string{"c", "b", "a"}},
+		{"unknown first", []string{"?", "a", "b", "c", "x"}, []string{"?", "a", "c", "b", "x"}},
+		{"unknown between and last", []string{"a", "?", "b", "??", "c", "x", "???"}, []string{"a", "?", "c", "b", "??", "x", "???"}},
+		{"unknown, others not named", []string{"?", "b", "c"}, []string{"a", "?", "c", "b"}},
+		{"only unknown", []string{"?"}, []string{"a", "c", "b", "?"}},
 	} {
 		hub := newSlowHub()
 		s, _, answers := slowAutomations(hub)
@@ -124,8 +152,7 @@ func TestSidebarOrderKeepsThreadsThatAreNotShown(t *testing.T) {
 		s.Projects = []protocol.Project{{ID: "p"}, {ID: "q"}}
 		s.Threads = []protocol.Thread{{ID: "a", ProjectID: "p", Status: protocol.ThreadStatusWorking}, {ID: "b", ProjectID: "p"}, {ID: "x", ProjectID: "q"}, {ID: "c", ProjectID: "p"}}
 		s.Preferences.SidebarThreadOrder = tc.order
-		var f InFlight
-		s.MoveInSidebarOrder(&f, []string{"b", "c"}, "c", "b", DropBefore, false, func(err error) { t.Error(err) })
+		s.MoveInSidebarOrder([]string{"b", "c"}, "c", "b", DropBefore, false, func(err error) { t.Error(err) })
 		hub.answer <- nil
 		(<-answers)()
 		if !slices.Equal(s.Preferences.SidebarThreadOrder, tc.want) {

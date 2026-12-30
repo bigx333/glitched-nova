@@ -17,9 +17,8 @@ import (
 // the Captains. Holding a row of the Inbox opens its menu, so the rows are
 // dragged here.
 type orderUI struct {
-	open   *ui.Signal[bool]
-	group  *ui.Signal[orderedGroup]
-	saving state.InFlight
+	open  *ui.Signal[bool]
+	group *ui.Signal[orderedGroup]
 }
 
 func newOrderUI() *orderUI {
@@ -114,7 +113,7 @@ func renderOrderSheet(st *state.AppState, s *Shell) {
 				target, edge = to, state.DropBefore
 			}
 			mygo.Haptics.Selection()
-			st.MoveInSidebarOrder(&o.saving, ids, ids[from], ids[target], edge, o.group.Peek().captains, func(err error) {
+			st.MoveInSidebarOrder(ids, ids[from], ids[target], edge, o.group.Peek().captains, func(err error) {
 				st.PushToast(state.ToastError, "Order not changed", err.Error())
 			})
 		}

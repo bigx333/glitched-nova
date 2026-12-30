@@ -115,7 +115,7 @@ func (s *AppState) ReorderSidebarThread(groupIDs []string, draggedID, targetID s
 	if len(groupIDs) > 0 {
 		baseIDs = make([]string, 0, len(groupIDs)+1)
 		for _, id := range groupIDs {
-			if liveSet[id] {
+			if liveSet[id] || !s.knowsThread(id) {
 				baseIDs = append(baseIDs, id)
 			}
 		}
@@ -150,7 +150,8 @@ func (s *AppState) ReorderSidebarThread(groupIDs []string, draggedID, targetID s
 
 // WithHiddenSiblings returns the IDs of shown, a list in display order that has
 // only some threads of its groups, with the others between them: the rest of
-// those groups, and what the order names already. So they keep their places as
+// those groups, and what the order names already, also IDs that aren't known
+// now, as of a machine that is off. So they keep their places as
 // ReorderSidebarThread moves one of shown.
 func (s *AppState) WithHiddenSiblings(shown []string, isCaptain bool) []string {
 	source := s.Threads
@@ -186,7 +187,27 @@ func (s *AppState) WithHiddenSiblings(shown []string, isCaptain bool) []string {
 			out = append(out, th.ID)
 		}
 	}
+	// Those that the order doesn't name come first, then the order's own.
+	at := slices.IndexFunc(out, func(id string) bool { return slices.Contains(s.Preferences.SidebarThreadOrder, id) })
+	if at < 0 {
+		at = len(out)
+	}
+	for _, id := range s.Preferences.SidebarThreadOrder {
+		if i := slices.Index(out, id); i >= 0 {
+			at = i + 1
+		} else if id != "" && !s.knowsThread(id) {
+			out = slices.Insert(out, at, id)
+			at++
+		}
+	}
 	return out
+}
+
+// knowsThread tells whether id is of a thread or Captain that the app has,
+// archived or not.
+func (s *AppState) knowsThread(id string) bool {
+	is := func(th protocol.Thread) bool { return th.ID == id }
+	return slices.ContainsFunc(s.Threads, is) || slices.ContainsFunc(s.Captains, is)
 }
 
 // SavePreferences persists prefs via Backend.UpdateSettings. When a window is
