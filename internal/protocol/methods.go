@@ -849,6 +849,7 @@ type ThreadMoveHostResult struct {
 	CommitsTransferred int      `json:"commitsTransferred,omitempty"`
 	PatchApplied       bool     `json:"patchApplied"`
 	AttachmentsCopied  int      `json:"attachmentsCopied,omitempty"`
+	OnlyInOldThread    string   `json:"onlyInOldThread,omitempty"` // What of the conversation didn't go along.
 	Warnings           []string `json:"warnings,omitempty"`
 }
 

@@ -2,7 +2,6 @@ package hosts_test
 
 import (
 	"fmt"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -26,11 +25,6 @@ func say(t *testing.T, st *store.Store, threadID, text string, files ...string) 
 // The first message of the new thread has the newest of the conversation, and
 // it and the notice say what is only in the old thread.
 func TestMoveTakesTheNewestMessagesAlong(t *testing.T) {
-	const (
-		earlier   = "earlier messages are only in the old thread"
-		shortened = "a long message was shortened, and all of it is only in the old thread"
-		attached  = "attachments are only in the old thread"
-	)
 	huge := "the start " + strings.Repeat("é€", 40_000) + " the end"
 	long := func(t *testing.T, st *store.Store, id string) {
 		for i := range 300 {
@@ -40,7 +34,7 @@ func TestMoveTakesTheNewestMessagesAlong(t *testing.T) {
 	for name, c := range map[string]struct {
 		write       func(*testing.T, *store.Store, string)
 		has, hasNot []string
-		left        []string
+		left        string
 	}{
 		"a short chat": {
 			write: func(t *testing.T, st *store.Store, id string) {
@@ -48,28 +42,34 @@ func TestMoveTakesTheNewestMessagesAlong(t *testing.T) {
 					say(t, st, id, fmt.Sprintf("message %d.", i))
 				}
 			},
-			has: []string{"message 0.", "message 59."}, hasNot: []string{"old thread is", "Note:"},
+			has: []string{"message 0.", "message 59."}, hasNot: []string{"Only in the old thread"},
 		},
-		"a long chat": {write: long, has: []string{"message 299 ", "message 298 ", "message 250 "}, hasNot: []string{"message 0 "}, left: []string{earlier}},
+		"a long chat": {write: long, has: []string{"message 299 ", "message 298 ", "message 250 "}, hasNot: []string{"message 0 "}, left: "earlier messages"},
 		"a huge first message": {
 			write: func(t *testing.T, st *store.Store, id string) { say(t, st, id, huge); say(t, st, id, "and now?") },
-			has:   []string{"the start ", " the end", "and now?", "The middle of this message is left out here"}, left: []string{shortened},
+			has:   []string{"the start ", " the end", "and now?", "The middle of this message is left out here"}, left: "part of a long message",
 		},
 		"a huge last message": {
 			write: func(t *testing.T, st *store.Store, id string) { long(t, st, id); say(t, st, id, huge) },
-			has:   []string{"message 299 ", "the start ", " the end"}, hasNot: []string{"message 0 "}, left: []string{earlier, shortened},
+			has:   []string{"message 299 ", "the start ", " the end"}, hasNot: []string{"message 0 "}, left: "earlier messages, part of a long message",
+		},
+		"a huge message with code": {
+			write: func(t *testing.T, st *store.Store, id string) {
+				say(t, st, id, "```\n"+strings.Repeat("code\n", 9000)+"```\n"+strings.Repeat("prose\n", 500))
+			},
+			has: []string{"\n```\n\n_(The middle", "```\ncode\n"}, left: "part of a long message",
 		},
 		"only a picture": {
 			write: func(t *testing.T, st *store.Store, id string) { say(t, st, id, "", "plan.png") },
-			has:   []string{"only in the old thread: plan.png"}, left: []string{attached},
+			has:   []string{"only in the old thread: plan.png"}, left: "attachments",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := newMoveEnv(t)
 			c.write(t, e.hub.Store(), e.thread.ID)
 			res, err := e.hubMove(t, protocol.ThreadMoveHostParams{ThreadID: e.thread.ID, TargetHostID: e.peer.HostID(), TargetProjectID: e.target.ID, ArchiveSource: true})
-			if err != nil || !slices.Equal(res.Warnings, c.left) {
-				t.Fatalf("the notice says %q, %v", res.Warnings, err)
+			if err != nil || res.OnlyInOldThread != c.left || len(res.Warnings) != 0 {
+				t.Fatalf("the notice says %q, %v", res.OnlyInOldThread, err)
 			}
 			there, err := e.peer.Store().ListMessages(t.Context(), protocol.MessageListParams{ThreadID: res.TargetThread.ID})
 			if err != nil || len(there.Messages) == 0 {
@@ -79,7 +79,7 @@ func TestMoveTakesTheNewestMessagesAlong(t *testing.T) {
 			if len(text) > 34*1024 || !utf8.ValidString(text) {
 				t.Errorf("%d bytes arrived, valid: %v", len(text), utf8.ValidString(text))
 			}
-			for _, want := range append(c.has, c.left...) {
+			for _, want := range append(c.has, c.left) {
 				if !strings.Contains(text, want) {
 					t.Errorf("%q is missing", want)
 				}
@@ -112,16 +112,16 @@ func TestMoveHereSaysWhatStays(t *testing.T) {
 	}
 	say(t, e.peer.Store(), away.ID, "", "plan.png")
 	res, err := e.hubMove(t, protocol.ThreadMoveHostParams{ThreadID: away.ID, TargetHostID: "local", WorktreeMode: "scratch", ArchiveSource: true})
-	left := []string{"earlier messages are only in the old thread", "attachments are only in the old thread"}
-	if err != nil || !slices.Equal(res.Warnings, left) {
-		t.Fatalf("the notice says %q, %v", res.Warnings, err)
+	const left = "earlier messages, attachments"
+	if err != nil || res.OnlyInOldThread != left {
+		t.Fatalf("the notice says %q, %v", res.OnlyInOldThread, err)
 	}
 	here, err := e.hub.Store().ListMessages(ctx, protocol.MessageListParams{ThreadID: res.TargetThread.ID, Limit: 1000})
 	if err != nil || len(here.Messages) != 501 {
 		t.Fatalf("messages here: %d, %v", len(here.Messages), err)
 	}
 	first, second, last := here.Messages[0].Text, here.Messages[1].Text, here.Messages[500].Text
-	if !strings.Contains(first, left[0]) || !strings.Contains(first, left[1]) || second != "message 2." || !strings.Contains(last, "plan.png") {
+	if !strings.Contains(first, "**Only in the old thread:** "+left) || second != "message 2." || !strings.Contains(last, "plan.png") {
 		t.Errorf("the new thread starts with %q, %q and ends with %q", first, second, last)
 	}
 }

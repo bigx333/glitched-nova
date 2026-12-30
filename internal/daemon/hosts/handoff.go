@@ -219,6 +219,7 @@ func MoveThreadToHost(
 		targetThread       protocol.Thread
 		targetWorktreePath string
 		patchApplied       bool
+		left               string // What stays only in the old thread.
 	)
 
 	if targetIsLocal {
@@ -286,12 +287,12 @@ func MoveThreadToHost(
 			warnings = append(warnings, pWarns...)
 		}
 
-		conversation, left := "", leftBehind(srcMessages, more, false)
+		conversation := ""
+		left = leftBehind(srcMessages, more, false)
 		if len(srcMessages) > 0 {
 			conversation = "The messages follow below."
 		}
 		preamble := buildHandoffPreamble(srcHostID, srcThread, sourceBranch, conversation, left, params.IncludeDirtyPatch, patchApplied, warnings)
-		warnings = append(warnings, left...)
 		if _, merr := localStore.CreateMessage(ctx, protocol.Message{
 			ThreadID: targetThread.ID,
 			Role:     protocol.RoleSystem,
@@ -357,9 +358,8 @@ func MoveThreadToHost(
 		}
 
 		conversation, earlier, shortened := conversationExcerpt(srcMessages)
-		left := leftBehind(srcMessages, more || earlier, shortened)
+		left = leftBehind(srcMessages, more || earlier, shortened)
 		preamble := buildHandoffPreamble(srcHostID, srcThread, sourceBranch, conversation, left, params.IncludeDirtyPatch, patchApplied, warnings)
-		warnings = append(warnings, left...)
 		if targetClient, err = sendConversation(ctx, mgr, params.TargetHostID, targetClient, targetThread, protocol.MessageSendParams{
 			CommandID:      uuid.NewString(),
 			ThreadID:       targetThread.ID,
@@ -407,6 +407,7 @@ func MoveThreadToHost(
 		TargetHostID:       targetHostID,
 		TargetWorktreePath: targetWorktreePath,
 		PatchApplied:       patchApplied,
+		OnlyInOldThread:    left,
 		Warnings:           warnings,
 	}, nil
 }
@@ -1321,7 +1322,7 @@ func buildHandoffPreamble(
 	srcThread protocol.Thread,
 	branch string,
 	conversation string,
-	left []string,
+	left string,
 	requestedPatch bool,
 	patchApplied bool,
 	warnings []string,
@@ -1353,8 +1354,8 @@ func buildHandoffPreamble(
 
 	if conversation != "" {
 		sb.WriteString("\n### Prior Conversation\n_Only what was written comes along. The steps of the agent are only in the old thread._\n\n")
-		for _, l := range left {
-			fmt.Fprintf(&sb, "_Note: %s._\n\n", l)
+		if left != "" {
+			fmt.Fprintf(&sb, "**Only in the old thread:** %s.\n\n", left)
 		}
 		sb.WriteString(conversation)
 	}
@@ -1400,23 +1401,33 @@ func movedText(m protocol.Message) string {
 	return strings.TrimSpace(m.Text + "\n\n_(Attached, only in the old thread: " + strings.Join(names, ", ") + ")_")
 }
 
+// shortenMiddle keeps the start and the end of text. The note between them isn't
+// part of a code block, though the cuts may be in one.
 func shortenMiddle(text string, limit int) string {
+	const fence = "```"
 	const cut = "\n\n_(The middle of this message is left out here. All of it is in the old thread.)_\n\n"
-	half := (limit - len(cut)) / 2
-	return strings.ToValidUTF8(text[:half], "") + cut + strings.ToValidUTF8(text[len(text)-half:], "")
+	half := (limit - len(cut) - 2*len(fence) - 2) / 2
+	start, end := strings.ToValidUTF8(text[:half], ""), strings.ToValidUTF8(text[len(text)-half:], "")
+	if strings.Count(start, fence)%2 == 1 {
+		start += "\n" + fence
+	}
+	if strings.Count(end, fence)%2 == 1 {
+		end = fence + "\n" + end
+	}
+	return start + cut + end
 }
 
 // leftBehind says what of the conversation is only in the old thread.
-func leftBehind(messages []protocol.Message, earlier, shortened bool) []string {
+func leftBehind(messages []protocol.Message, earlier, shortened bool) string {
 	var left []string
 	if earlier {
-		left = append(left, "earlier messages are only in the old thread")
+		left = append(left, "earlier messages")
 	}
 	if shortened {
-		left = append(left, "a long message was shortened, and all of it is only in the old thread")
+		left = append(left, "part of a long message")
 	}
 	if slices.ContainsFunc(messages, func(m protocol.Message) bool { return len(m.Attachments) > 0 }) {
-		left = append(left, "attachments are only in the old thread")
+		left = append(left, "attachments")
 	}
-	return left
+	return strings.Join(left, ", ")
 }

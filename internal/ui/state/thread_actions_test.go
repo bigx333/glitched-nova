@@ -122,6 +122,19 @@ func TestMoveKeepsTheOldThreadOnAWarning(t *testing.T) {
 	}
 }
 
+// What stays in the old thread is no warning: the old thread is archived.
+func TestMoveSaysWhatIsOnlyInTheOldThread(t *testing.T) {
+	s := NewAppState(movingBackend{left: "earlier messages"})
+	s.UpsertThread(protocol.Thread{ID: "t"})
+	s.MoveThreadToHost(runNow, "t", "h", func(string) {}, nil)
+	if old, _ := s.FindThread("t"); !old.Archived {
+		t.Error("the old thread isn't archived")
+	}
+	if len(s.Toasts) != 1 || !strings.HasSuffix(s.Toasts[0].Body, " · Only in the old thread: earlier messages") {
+		t.Errorf("toasts = %+v", s.Toasts)
+	}
+}
+
 // A move that the hub gives up leaves the user on the old thread, with the reason.
 func TestFailedMoveStaysOnTheOldThread(t *testing.T) {
 	s := NewAppState(movingBackend{err: errors.New("the conversation didn't arrive")})
@@ -138,6 +151,7 @@ func TestFailedMoveStaysOnTheOldThread(t *testing.T) {
 type movingBackend struct {
 	BaseBackend
 	warnings []string
+	left     string
 	err      error
 }
 
@@ -145,7 +159,7 @@ func (b movingBackend) Call(_ context.Context, _ string, _, result any) error {
 	if b.err != nil {
 		return b.err
 	}
-	*result.(*protocol.ThreadMoveHostResult) = protocol.ThreadMoveHostResult{TargetThread: protocol.Thread{ID: "new"}, Warnings: b.warnings}
+	*result.(*protocol.ThreadMoveHostResult) = protocol.ThreadMoveHostResult{TargetThread: protocol.Thread{ID: "new"}, Warnings: b.warnings, OnlyInOldThread: b.left}
 	return nil
 }
 

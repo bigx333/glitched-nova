@@ -1932,7 +1932,7 @@ func renderMobileToast(st *state.AppState, s *Shell) {
 						Label(Body, latest.Title, p.Text).Style(style.MaxLines(1))
 					}
 					if latest.Body != "" {
-						Label(Meta, latest.Body, p.TextSecondary).Style(style.MaxLines(2))
+						Label(Meta, latest.Body, p.TextSecondary).Style(style.MaxLines(6))
 					}
 				})
 				if latest.ActionLabel != "" && latest.OnAction != nil {
