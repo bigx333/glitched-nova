@@ -100,7 +100,7 @@ func TestMobileTellsRequestsWithTheSameIDApart(t *testing.T) {
 	}
 	sh.envDraftSig("Builder/codex_req_0:API_KEY", "").Set("for-builder")
 	tt.Frame()
-	tapByLabel(t, tt, "Save secrets")
+	tapByLabel(t, tt, "Save to Thread")
 	be.mu.Lock()
 	defer be.mu.Unlock()
 	if len(be.resolved) != 1 || be.resolved[0].ThreadID != "Builder" || be.resolved[0].Resolution.EnvValues["API_KEY"] != "for-builder" || be.resolved[0].Resolution.EnvScope != protocol.EnvScopeThread {

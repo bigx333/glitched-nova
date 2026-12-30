@@ -1,7 +1,6 @@
 package thread
 
 import (
-	"context"
 	"fmt"
 	"slices"
 	"strings"
@@ -538,7 +537,7 @@ func renderClarifyTakeover(
 		}
 		dismissClarify := func() {
 			clearActionFocus()
-			resolveRuntimeRequest(st, req.ThreadID, req.ID, protocol.RequestStatusDismissed, protocol.RuntimeRequestResolution{
+			st.ResolveRequest(req, protocol.RuntimeRequestResolution{
 				Decision: "dismiss",
 			})
 		}
@@ -560,7 +559,7 @@ func renderClarifyTakeover(
 				}
 				answers[qID] = vals
 			}
-			resolveRuntimeRequest(st, req.ThreadID, req.ID, protocol.RequestStatusResolved, protocol.RuntimeRequestResolution{
+			st.ResolveRequest(req, protocol.RuntimeRequestResolution{
 				Decision: "confirm",
 				Answers:  answers,
 			})
@@ -810,7 +809,7 @@ func renderClarifyTakeover(
 												}
 											}
 										})
-									inpEl := inp.Key("clarify-other-input-" + req.Key() + "-" + q.ID).
+									inpEl := inp.Key("clarify-other-input-"+req.Key()+"-"+q.ID).
 										Ref(&ts.OtherInput).
 										Style(s.Grow(1), s.PlaceholderColor(p.TextMuted)).
 										Label("Type a custom answer...").
@@ -871,31 +870,8 @@ func renderClarifyTakeover(
 func renderPermissionTakeover(st *state.AppState, ts *takeoverUIState, threadID string, req protocol.RuntimeRequest) {
 	p := ui.Untrack(theme.Current)
 
-	allowNow := func() {
-		resolveRuntimeRequest(st, req.ThreadID, req.ID, protocol.RequestStatusResolved, protocol.RuntimeRequestResolution{
-			Decision: "allow",
-		})
-	}
-	alwaysAllow := func() {
-		pattern := req.ToolName
-		if pattern == "" {
-			pattern = req.Command
-		}
-		resolveRuntimeRequest(st, req.ThreadID, req.ID, protocol.RequestStatusResolved, protocol.RuntimeRequestResolution{
-			Decision:    "always",
-			RulePattern: pattern,
-		})
-	}
-	denyNow := func() {
-		resolveRuntimeRequest(st, req.ThreadID, req.ID, protocol.RequestStatusResolved, protocol.RuntimeRequestResolution{
-			Decision: "deny",
-		})
-	}
-	deferLater := func() {
-		resolveRuntimeRequest(st, req.ThreadID, req.ID, protocol.RequestStatusDismissed, protocol.RuntimeRequestResolution{
-			Decision: "later",
-		})
-	}
+	answer := func(decision string) func() { return func() { st.AnswerPermission(req, decision) } }
+	allowNow := answer("allow")
 
 	// A message to another thread is allowed that once, and by its button only:
 	// a key could allow a long text that nobody has read.
@@ -952,9 +928,9 @@ func renderPermissionTakeover(st *state.AppState, ts *takeoverUIState, threadID 
 			Children(func() {
 				ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space4)).Children(func() {
 					theme.Button("perm-deny-"+req.Key(), theme.ButtonSpec{Variant: theme.ButtonDanger, Label: "Deny"}).
-						OnClick(denyNow)
+						OnClick(answer("deny"))
 					theme.Button("perm-later-"+req.Key(), theme.ButtonSpec{Variant: theme.ButtonGhost, Label: "Later"}).
-						OnClick(deferLater)
+						OnClick(answer("later"))
 				})
 				ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space6)).Children(func() {
 					if send {
@@ -964,7 +940,7 @@ func renderPermissionTakeover(st *state.AppState, ts *takeoverUIState, threadID 
 					}
 					if !req.OnceOnly {
 						theme.Button("perm-always-"+req.Key(), theme.ButtonSpec{Variant: theme.ButtonSecondary, Label: "Always allow"}).
-							OnClick(alwaysAllow)
+							OnClick(answer("always"))
 					}
 					theme.Button("perm-allow-"+req.Key(), theme.ButtonSpec{Variant: theme.ButtonPrimary, Label: "Allow", Keys: []string{"⌘", "↵"}}).
 						OnClick(allowNow)
@@ -998,29 +974,12 @@ func renderEnvRequestTakeover(st *state.AppState, ts *takeoverUIState, threadID 
 
 	crew := req.ThreadID != threadID // the value is for that thread alone
 
-	// missing says whether a required field still has no value. The daemon
-	// refuses such an answer, after the card has shown it as given.
-	missing := func() bool {
-		for _, f := range req.EnvFields {
-			if f.Required && strings.TrimSpace(ts.envValue(req.Key(), f.Key, f.DefaultVal).Get()) == "" {
-				return true
-			}
-		}
-		return false
-	}
+	value := func(f protocol.EnvRequestField) string { return ts.envValue(req.Key(), f.Key, f.DefaultVal).Get() }
+	missing := func() bool { return state.SecretMissing(req, value) }
 	saveEnv := func(scope protocol.EnvVarScope) {
-		if ui.Untrack(missing) {
-			return
+		if !ui.Untrack(missing) {
+			st.AnswerSecrets(req, scope, value)
 		}
-		vals := make(map[string]string, len(req.EnvFields))
-		for _, f := range req.EnvFields {
-			vals[f.Key] = ts.envValue(req.Key(), f.Key, f.DefaultVal).Peek()
-		}
-		resolveRuntimeRequest(st, req.ThreadID, req.ID, protocol.RequestStatusResolved, protocol.RuntimeRequestResolution{
-			Decision:  "submit",
-			EnvValues: vals,
-			EnvScope:  scope,
-		})
 	}
 
 	takeoverCard(st, "env-card-"+req.Key(), threadID, req, func() {
@@ -1098,7 +1057,7 @@ func renderEnvRequestTakeover(st *state.AppState, ts *takeoverUIState, threadID 
 						if f.Secret {
 							inp.Password(func() bool { return !revealSig.Get() })
 						}
-						inpEl := inp.Key("env-in-" + req.Key() + "-" + f.Key).
+						inpEl := inp.Key("env-in-"+req.Key()+"-"+f.Key).
 							Style(s.Grow(1), s.PlaceholderColor(p.TextMuted))
 
 						theme.Mono.Apply(inpEl).Style(s.TextColor(p.Text))
@@ -1125,9 +1084,7 @@ func renderEnvRequestTakeover(st *state.AppState, ts *takeoverUIState, threadID 
 			Children(func() {
 				theme.Button("env-later-"+req.Key(), theme.ButtonSpec{Variant: theme.ButtonGhost, Label: "Later"}).
 					OnClick(func() {
-						resolveRuntimeRequest(st, req.ThreadID, req.ID, protocol.RequestStatusDismissed, protocol.RuntimeRequestResolution{
-							Decision: "later",
-						})
+						st.ResolveRequest(req, protocol.RuntimeRequestResolution{Decision: "later"})
 					})
 				ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space6)).Children(func() {
 					if !crew {
@@ -1141,20 +1098,4 @@ func renderEnvRequestTakeover(st *state.AppState, ts *takeoverUIState, threadID 
 				})
 			})
 	})
-}
-
-func resolveRuntimeRequest(
-	st *state.AppState,
-	threadID, reqID string,
-	newStatus protocol.RuntimeRequestStatus,
-	res protocol.RuntimeRequestResolution,
-) {
-	if st == nil {
-		return
-	}
-	answer := st.AnswerParams(threadID, reqID, res)
-	takeBack := st.AnswerRequest(threadID, reqID, newStatus, res)
-	runBackend(st, func(ctx context.Context) error {
-		return st.Backend.ResolveRequest(ctx, answer)
-	}, func(err error) { st.AnswerDone(err, takeBack) })
 }

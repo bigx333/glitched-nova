@@ -1,7 +1,6 @@
 package mobile
 
 import (
-	"context"
 	"fmt"
 	"net/url"
 	"slices"
@@ -184,12 +183,16 @@ func mobileTakeoverMinimizeButton(s *Shell, p theme.Palette, threadID, reqID str
 
 func renderPermissionTakeover(st *state.AppState, s *Shell, p theme.Palette, threadID string, req protocol.RuntimeRequest) {
 	title := nonEmpty(req.Title, "Permission required")
-	summary := nonEmpty(req.Command, nonEmpty(req.Description, req.TargetPath))
 	reqID := req.Key()
-	resolve := func(decision string) {
-		resolveMobileRequest(st, req.ThreadID, req.ID, protocol.RequestStatusResolved, protocol.RuntimeRequestResolution{
-			Decision: decision,
-		})
+	answer := func(decision string) func() {
+		return func() {
+			if decision == "deny" {
+				mygo.Haptics.Warning()
+			} else {
+				mygo.Haptics.Selection()
+			}
+			st.AnswerPermission(req, decision)
+		}
 	}
 
 	takeoverCard(st, s, "perm-card-"+req.Key(), p, threadID, req, func() {
@@ -201,47 +204,57 @@ func renderPermissionTakeover(st *state.AppState, s *Shell, p theme.Palette, thr
 			mobileTakeoverMinimizeButton(s, p, threadID, req.Key())
 		})
 
-		if summary != "" {
+		if req.Description != "" {
+			Label(Body, req.Description, p.TextSecondary)
+		}
+		if req.Reason != "" {
+			Label(Body, state.RequestReason(req), p.Text)
+		}
+		if req.Command != "" || req.TargetPath != "" {
 			// The whole command shows: the takeover area scrolls a tall card.
-			ui.Box().
+			ui.Column().
 				Style(
 					mygostyle.Width(mygostyle.Fill),
 					mygostyle.Padding(10, 12),
+					mygostyle.Gap(4),
 					mygostyle.Radius(RadiusChip),
 					mygostyle.Background(func() mygostyle.Color { return theme.Current().CodeBg }),
 				).
 				Children(func() {
-					Label(Mono, summary, p.Text)
+					if req.Command != "" {
+						Label(Mono, req.Command, p.Text)
+					}
+					if req.TargetPath != "" {
+						Label(Mono, "Target: "+req.TargetPath, p.TextMuted)
+					}
 				})
-		}
-		if req.Reason != "" {
-			Label(Body, state.RequestReason(req), p.Text)
 		}
 
 		ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(8)).Children(func() {
 			Button("perm-allow-"+reqID, ButtonSpec{Variant: ButtonPrimary, Label: "Allow once"}).
 				Style(mygostyle.Width(mygostyle.Fill)).
-				OnClick(func() {
-					mygo.Haptics.Selection()
-					resolve("allow")
-				})
+				OnClick(answer("allow"))
+			// A message to another thread is allowed that once only.
+			always := req.ToolName != protocol.ToolCrossThreadSend && !req.OnceOnly
+			later := func() ui.Element {
+				return Button("perm-later-"+reqID, ButtonSpec{Variant: ButtonGhost, Label: "Later"}).OnClick(answer("later"))
+			}
 			ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(8)).Children(func() {
-				// A message to another thread is allowed that once only.
-				if req.ToolName != protocol.ToolCrossThreadSend && !req.OnceOnly {
+				if always {
 					Button("perm-always-"+reqID, ButtonSpec{Label: "Always allow"}).
 						Style(mygostyle.Grow(1), mygostyle.Basis(0)).
-						OnClick(func() {
-							mygo.Haptics.Selection()
-							resolve("always")
-						})
+						OnClick(answer("always"))
 				}
 				Button("perm-deny-"+reqID, ButtonSpec{Variant: ButtonDanger, Label: "Deny"}).
 					Style(mygostyle.Grow(1), mygostyle.Basis(0)).
-					OnClick(func() {
-						mygo.Haptics.Warning()
-						resolve("deny")
-					})
+					OnClick(answer("deny"))
+				if !always {
+					later().Style(mygostyle.Grow(1), mygostyle.Basis(0))
+				}
 			})
+			if always {
+				later().Style(mygostyle.Width(mygostyle.Fill))
+			}
 		})
 	})
 }
@@ -349,7 +362,7 @@ func renderClarifyTakeover(st *state.AppState, s *Shell, p theme.Palette, thread
 
 		dismissClarify := func() {
 			mygo.Haptics.Selection()
-			resolveMobileRequest(st, req.ThreadID, req.ID, protocol.RequestStatusDismissed, protocol.RuntimeRequestResolution{
+			st.ResolveRequest(req, protocol.RuntimeRequestResolution{
 				Decision: "dismiss",
 			})
 		}
@@ -396,7 +409,7 @@ func renderClarifyTakeover(st *state.AppState, s *Shell, p theme.Palette, thread
 				delete(s.ClarifyUseOther, dk)
 			}
 			delete(s.ClarifyStep, reqID)
-			resolveMobileRequest(st, req.ThreadID, req.ID, protocol.RequestStatusResolved, protocol.RuntimeRequestResolution{
+			st.ResolveRequest(req, protocol.RuntimeRequestResolution{
 				Decision: "confirm",
 				Answers:  answers,
 			})
@@ -586,7 +599,7 @@ func renderClarifyTakeover(st *state.AppState, s *Shell, p theme.Palette, thread
 func renderEnvTakeover(st *state.AppState, s *Shell, p theme.Palette, threadID string, req protocol.RuntimeRequest) {
 	c := ui.Current()
 	title := nonEmpty(req.Title, "Credentials needed")
-	envFile := nonEmpty(req.EnvFile, ".env")
+	crew := req.ThreadID != threadID // The value is for that thread alone.
 
 	takeoverCard(st, s, "env-card-"+req.Key(), p, threadID, req, func() {
 		ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(4)).Children(func() {
@@ -597,12 +610,12 @@ func renderEnvTakeover(st *state.AppState, s *Shell, p theme.Palette, threadID s
 			if req.Description != "" {
 				Label(Body, req.Description, p.TextSecondary)
 			}
-			note := fmt.Sprintf("Saved to git-ignored %s. Values are never exposed to the model.", envFile)
-			if req.ThreadID != threadID {
+			note := "Values are never exposed to the model."
+			if crew {
 				note = state.CrewSecretNote
-				if req.EnvFile != "" {
-					note += " Also written to git-ignored " + req.EnvFile + " in its folder."
-				}
+			}
+			if req.EnvFile != "" {
+				note += " Also written to git-ignored " + req.EnvFile + "."
 			}
 			Label(Meta, note, p.TextMuted)
 		})
@@ -679,80 +692,48 @@ func renderEnvTakeover(st *state.AppState, s *Shell, p theme.Palette, threadID s
 			})
 		}
 
-		ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(8)).Children(func() {
-			reqID := req.Key()
-			Button("env-save-"+reqID, ButtonSpec{Variant: ButtonPrimary, Label: "Save secrets"}).
-				Style(mygostyle.Grow(1), mygostyle.Basis(0)).
-				Disabled(func() bool {
-					for _, f := range req.EnvFields {
-						if f.Required && strings.TrimSpace(s.envDraftSig(reqID+":"+f.Key, f.DefaultVal).Get()) == "" {
-							return true
-						}
-					}
-					return false
-				}).
-				OnClick(func() {
-					mygo.Haptics.Success()
-					vals := make(map[string]string, len(req.EnvFields))
-					savedKeys := make([]string, 0, len(req.EnvFields))
-					for _, f := range req.EnvFields {
-						dKey := reqID + ":" + f.Key
-						val := ""
-						if vPtr := s.EnvDrafts[dKey]; vPtr != nil {
-							val = *vPtr
-						}
-						if sig, ok := s.envDraftSigs[dKey]; ok && sig != nil && sig.Peek() != "" {
-							val = sig.Peek()
-						}
-						if val != "" {
-							vals[f.Key] = val
-							savedKeys = append(savedKeys, f.Key)
-						}
-						delete(s.EnvDrafts, dKey)
-						delete(s.envDraftSigs, dKey)
-						delete(s.EnvRevealed, dKey)
-					}
-					scope := protocol.EnvScopeProject
-					if req.ThreadID != threadID { // a crew thread's alone
-						scope = protocol.EnvScopeThread
-					}
-					resolveMobileRequest(st, req.ThreadID, req.ID, protocol.RequestStatusResolved, protocol.RuntimeRequestResolution{
-						Decision:    "submit",
-						EnvValues:   vals,
-						EnvScope:    scope,
-						SavedKeys:   savedKeys,
-						EnvFilePath: req.EnvFile,
+		reqID := req.Key()
+		draft := func(f protocol.EnvRequestField) *ui.Signal[string] {
+			return s.envDraftSig(reqID+":"+f.Key, f.DefaultVal)
+		}
+		missing := func() bool {
+			return state.SecretMissing(req, func(f protocol.EnvRequestField) string { return draft(f).Get() })
+		}
+		forget := func() {
+			for _, f := range req.EnvFields {
+				dKey := reqID + ":" + f.Key
+				delete(s.EnvDrafts, dKey)
+				delete(s.envDraftSigs, dKey)
+				delete(s.EnvRevealed, dKey)
+			}
+		}
+		save := func(scope protocol.EnvVarScope) func() {
+			return func() {
+				mygo.Haptics.Success()
+				st.AnswerSecrets(req, scope, func(f protocol.EnvRequestField) string { return draft(f).Peek() })
+				forget()
+			}
+		}
+		ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(8)).Children(func() {
+			Button("env-save-thread-"+reqID, ButtonSpec{Variant: ButtonPrimary, Label: "Save to Thread"}).
+				Style(mygostyle.Width(mygostyle.Fill)).
+				Disabled(missing).
+				OnClick(save(protocol.EnvScopeThread))
+			ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(8)).Children(func() {
+				if !crew {
+					Button("env-save-project-"+reqID, ButtonSpec{Label: "Save to Project"}).
+						Style(mygostyle.Grow(1)).
+						Disabled(missing).
+						OnClick(save(protocol.EnvScopeProject))
+				}
+				Button("env-later-"+reqID, ButtonSpec{Variant: ButtonGhost, Label: "Later"}).
+					Style(mygostyle.Grow(1)).
+					OnClick(func() {
+						mygo.Haptics.Selection()
+						st.ResolveRequest(req, protocol.RuntimeRequestResolution{Decision: "later"})
+						forget()
 					})
-				})
-
-			Button("env-dismiss-"+reqID, ButtonSpec{Variant: ButtonGhost, Label: "Dismiss"}).
-				OnClick(func() {
-					for _, f := range req.EnvFields {
-						dKey := reqID + ":" + f.Key
-						delete(s.EnvDrafts, dKey)
-						delete(s.envDraftSigs, dKey)
-						delete(s.EnvRevealed, dKey)
-					}
-					resolveMobileRequest(st, req.ThreadID, req.ID, protocol.RequestStatusDismissed, protocol.RuntimeRequestResolution{
-						Decision: "later",
-					})
-				})
+			})
 		})
 	})
-}
-
-func resolveMobileRequest(
-	st *state.AppState,
-	threadID, reqID string,
-	newStatus protocol.RuntimeRequestStatus,
-	res protocol.RuntimeRequestResolution,
-) {
-	if st == nil || reqID == "" {
-		return
-	}
-	answer := st.AnswerParams(threadID, reqID, res)
-	takeBack := st.AnswerRequest(threadID, reqID, newStatus, res)
-	runBackend(st, func(ctx context.Context) error {
-		return st.Backend.ResolveRequest(ctx, answer)
-	}, func(err error) { st.AnswerDone(err, takeBack) })
 }
