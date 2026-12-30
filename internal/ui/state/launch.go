@@ -73,6 +73,9 @@ func (s *AppState) deliverLaunch(pl *PendingLaunch) {
 		}
 	}, func(err error) {
 		cancel()
+		if err == nil && req.Thread != nil {
+			s.messageAccepted()
+		}
 		if s.HubEpoch() != epoch {
 			if err == nil {
 				s.leftLaunches = slices.DeleteFunc(s.leftLaunches, func(left *PendingLaunch) bool { return left == pl })
