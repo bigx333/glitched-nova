@@ -9,7 +9,32 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/state"
 )
+
+// Ports lists the ports that the servers of a thread listen on, on the machine
+// of its folder.
+func Ports(ctx context.Context, hub state.Backend, threadID, folder string) ([]protocol.ListeningPort, error) {
+	var res protocol.PortsListResult
+	err := hub.Call(ctx, protocol.MethodPortsList, protocol.PortsListParams{WorktreePath: folder, ThreadID: threadID}, &res)
+	return res.Ports, err
+}
+
+// PortLabel names a port in the list.
+func PortLabel(p protocol.ListeningPort) string {
+	return strings.TrimSpace(":" + strconv.Itoa(p.Port) + " " + p.Command)
+}
+
+// TypedPort is the port that the user wrote, as 3000 or :3000, or 0.
+func TypedPort(text string) int {
+	port, err := strconv.Atoi(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(text), ":")))
+	if err != nil || port < 1 || port > 65535 {
+		return 0
+	}
+	return port
+}
 
 // Server is a port of another machine that is carried over to this one.
 type Server struct {
