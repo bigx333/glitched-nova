@@ -1,6 +1,8 @@
 package mobile
 
 import (
+	"context"
+	"errors"
 	"image/png"
 	"os"
 	"path/filepath"
@@ -189,5 +191,102 @@ func TestDrawEveryMessageKind(t *testing.T) {
 		}
 		f.Close()
 		tt.Close()
+	}
+}
+
+// A tap on a message's time shows the exact one, and another the short one.
+func TestPhoneMessageTime(t *testing.T) {
+	kinds := messageKinds()
+	at := slices.IndexFunc(kinds, func(k messageKind) bool { return k.name == "agent" })
+	tt := phoneKinds(t, 844, kinds[at])
+	defer tt.Close()
+	exact := tt.Now().Add(-5*time.Minute - 30*time.Second).Local().Format("Mon, Jan 2, 2006 at 15:04:05")
+	tapByLabel(t, tt, "5m ago")
+	if !tt.HasText(exact) || tt.HasText("5m ago") {
+		t.Fatalf("want %q after a tap; texts=%q", exact, tt.Texts())
+	}
+	r, _ := tt.Find(exact)
+	if r.X < ScreenMargin || r.X+r.W > 390-ScreenMargin {
+		t.Errorf("the exact time is at %+v", r)
+	}
+	tapByLabel(t, tt, exact)
+	tt.Advance(time.Minute)
+	if !tt.HasText("6m ago") {
+		t.Fatalf("want 6m ago a minute after another tap; texts=%q", tt.Texts())
+	}
+}
+
+// Reasoning and a summary open and close with a tap.
+func TestPhoneOpensReasoningAndSummary(t *testing.T) {
+	for name, want := range map[string][2]string{"agent with reasoning": {"Thinking", "Because"}, "compaction": {"Context compacted", "A long summary"}} {
+		kinds := messageKinds()
+		tt := phoneKinds(t, 844, kinds[slices.IndexFunc(kinds, func(k messageKind) bool { return k.name == name })])
+		if tt.HasText(want[1]) {
+			t.Errorf("%s starts open", name)
+		}
+		tapByLabel(t, tt, want[0])
+		if !tt.HasText(want[1]) {
+			t.Errorf("%s doesn't open: %q", name, tt.Texts())
+		}
+		tapByLabel(t, tt, want[0])
+		if tt.HasText(want[1]) {
+			t.Errorf("%s doesn't close", name)
+		}
+		tt.Close()
+	}
+}
+
+type brokenHistoryBackend struct {
+	*mockMobileBackend
+	err error
+}
+
+func (b *brokenHistoryBackend) ListMessages(ctx context.Context, p protocol.MessageListParams) (protocol.MessageListResult, error) {
+	if b.err != nil {
+		return protocol.MessageListResult{}, b.err
+	}
+	return b.mockMobileBackend.ListMessages(ctx, p)
+}
+
+// A chat whose messages can't be loaded doesn't look like an empty one.
+func TestPhoneSaysWhyMessagesAreMissing(t *testing.T) {
+	be := &brokenHistoryBackend{&mockMobileBackend{messages: map[string][]protocol.Message{
+		"th-1": {{ID: "m", ThreadID: "th-1", Role: user, Status: "complete", Text: "It was here", CreatedAt: time.Now()}},
+	}}, errors.New("the machine is not answering")}
+	st := seededAppState(be.mockMobileBackend, &mockMobileHubs{})
+	st.Backend = be
+	st.Threads[0].Status, st.Threads[0].ActiveRunID = protocol.ThreadStatusIdle, ""
+	sh := NewShell()
+	sh.openThread(st, "th-1")
+	tt := newPhoneTester(st, sh)
+	defer tt.Close()
+	if !tt.HasText("The messages couldn't be loaded") || !tt.HasText("the machine is not answering") || tt.HasText("What should we build?") {
+		t.Fatalf("after the load failed: %q", tt.Texts())
+	}
+	be.err = nil
+	tapByLabel(t, tt, "Try again")
+	tt.Frame()
+	if !tt.HasText("It was here") {
+		t.Fatalf("after Try again: %q", tt.Texts())
+	}
+}
+
+// So does the chat of a machine that sleeps.
+func TestPhoneOffersToWakeForMessages(t *testing.T) {
+	st := seededAppState(&mockMobileBackend{}, &mockMobileHubs{})
+	st.Threads[0].HostID, st.Threads[0].Status, st.Threads[0].ActiveRunID = "host-boat-1", protocol.ThreadStatusIdle, ""
+	st.Hosts[1].Status, st.Hosts[1].LastError = protocol.HostStatusError, "out of credits"
+	st.Sandboxes[0].State = "stopped"
+	sh := NewShell()
+	sh.openThread(st, st.Threads[0].ID)
+	tt := newPhoneTester(st, sh)
+	defer tt.Close()
+	for _, want := range []string{"Wake failed", "out of credits", "Wake machine"} {
+		if !tt.HasText(want) {
+			t.Errorf("the chat lacks %q; texts=%q", want, tt.Texts())
+		}
+	}
+	if tt.HasText("What should we build?") {
+		t.Error("the chat greets like a new one")
 	}
 }

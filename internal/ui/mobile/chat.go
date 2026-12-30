@@ -787,7 +787,7 @@ func renderMobileUserMessage(st *state.AppState, s *Shell, threadID, key string,
 				})
 			})
 			ui.Show(func() bool { return msgFn().SteerPending }, func() { renderPendingSteer(st, threadID, ui.Untrack(msgFn).ID) })
-			renderMessageFoot(st, key, func() string { return "" }, func() time.Time { return msgFn().CreatedAt })
+			renderMessageFoot(st, mygostyle.End, key, func() string { return "" }, func() time.Time { return msgFn().CreatedAt })
 		})
 }
 
@@ -804,7 +804,7 @@ func renderMobileAgentMessage(st *state.AppState, s *Shell, threadID, key string
 		Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(6)).
 		Children(func() {
 			ui.Show(func() bool { return strings.TrimSpace(msgFn().Reasoning) != "" }, func() {
-				renderDisclosure(s, "reasoning-"+key, "Thinking", func() string { return msgFn().Reasoning })
+				renderDisclosure(s, mygostyle.Start, "reasoning-"+key, "Thinking", func() string { return msgFn().Reasoning })
 			})
 			ui.Show(func() bool { return strings.TrimSpace(src()) != "" }, func() {
 				s.markdownView(func(o *markdown.Options) {
@@ -829,7 +829,7 @@ func renderMobileAgentMessage(st *state.AppState, s *Shell, threadID, key string
 			ui.Show(func() bool { return msgFn().Status == "aborted" }, func() {
 				Label(Meta, "Stopped.", mygostyle.Color{})
 			})
-			renderMessageFoot(st, key, func() string { return msgFn().ModelID }, func() time.Time {
+			renderMessageFoot(st, mygostyle.Start, key, func() string { return msgFn().ModelID }, func() time.Time {
 				m := msgFn()
 				return thread.AgentMessageTime(&m)
 			})
@@ -839,7 +839,7 @@ func renderMobileAgentMessage(st *state.AppState, s *Shell, threadID, key string
 // renderMessageFoot says under a message which model wrote it, if one did, and
 // how long ago. A tap shows the exact time instead. It shows nothing until at
 // is set.
-func renderMessageFoot(st *state.AppState, key string, modelID func() string, at func() time.Time) {
+func renderMessageFoot(st *state.AppState, align mygostyle.Alignment, key string, modelID func() string, at func() time.Time) {
 	ui.Show(func() bool { return !at().IsZero() }, func() {
 		exact := ui.NewSignal(false)
 		ago := thread.RelativeTime(at)
@@ -850,7 +850,7 @@ func renderMessageFoot(st *state.AppState, key string, modelID func() string, at
 			return ago()
 		}
 		ui.ButtonBase().Key("m-time-"+key).
-			Style(mygostyle.MaxWidth(mygostyle.Percent(100)), mygostyle.MinHeight(messageFootHeight), mygostyle.Gap(8), mygostyle.Align(mygostyle.Center)).
+			Style(mygostyle.MaxWidth(mygostyle.Percent(100)), mygostyle.AlignSelf(align), mygostyle.MinHeight(messageFootHeight), mygostyle.HitSlop((HitMin-messageFootHeight)/2, 0), mygostyle.Gap(8), mygostyle.Align(mygostyle.Center)).
 			Label(func() string { return "Sent " + when() }).
 			OnClick(func() {
 				mygo.Haptics.Selection()
@@ -869,9 +869,8 @@ func renderMessageFoot(st *state.AppState, key string, modelID func() string, at
 	})
 }
 
-// messageFootHeight is less than HitMin, as a whole one would part every
-// message from the next.
-const messageFootHeight float32 = 32
+// messageFootHeight is what the line takes; a finger has HitMin.
+const messageFootHeight float32 = 24
 
 // renderPendingSteer says that the agent hasn't taken the message yet, and
 // lets the user stop its step for that.
@@ -890,18 +889,18 @@ func renderPendingSteer(st *state.AppState, threadID, msgID string) {
 // which a tap opens to the summary.
 func renderMobileSummary(s *Shell, key string, msgFn func() protocol.Message) {
 	ui.Column().Key("sum-"+key).Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center)).Children(func() {
-		renderDisclosure(s, "summary-"+key, timeline.SummaryTitle, func() string { return msgFn().Text })
+		renderDisclosure(s, mygostyle.Center, "summary-"+key, timeline.SummaryTitle, func() string { return msgFn().Text })
 	})
 }
 
 // renderDisclosure is a quiet line that a tap opens to text.
-func renderDisclosure(s *Shell, key, title string, text func() string) {
+func renderDisclosure(s *Shell, align mygostyle.Alignment, key, title string, text func() string) {
 	isOpen := func() bool {
 		_ = s.track()
 		return s.ExpandedItems[key]
 	}
 	ui.ButtonBase().Key("m-open-"+key).
-		Style(mygostyle.MinHeight(HitMin), mygostyle.MinWidth(HitMin), mygostyle.Gap(6), mygostyle.Align(mygostyle.Center)).
+		Style(mygostyle.AlignSelf(align), mygostyle.MinHeight(HitMin), mygostyle.MinWidth(HitMin), mygostyle.Gap(6), mygostyle.Align(mygostyle.Center)).
 		Label(title).
 		Expanded(isOpen).
 		OnClick(func() {
