@@ -130,3 +130,59 @@ func TestOldStopOfTheIssueSync(t *testing.T) {
 		t.Fatal("it is on, but looks off")
 	}
 }
+
+// What was asked about the sync on one hub does nothing on the next, which can
+// have the same project.
+func TestIssueSyncAnswersOnlyItsHub(t *testing.T) {
+	on := &protocol.GitHubIssueSync{Enabled: true, Repo: "o/r"}
+	for _, stop := range []bool{false, true} {
+		bk := &hookBackend{}
+		st := state.NewAppState(bk)
+		st.Projects = []protocol.Project{{ID: "p1", GitHubIssues: on}}
+		bk.call = func(_ string, _, result any) error {
+			if out, ok := result.(*protocol.Project); ok {
+				st.ResetForHubSwitch()
+				st.Projects = []protocol.Project{{ID: "p1", GitHubIssues: on}}
+				*out = protocol.Project{ID: "p1"}
+			}
+			return nil
+		}
+		f := newIssueSyncForm()
+		if stop {
+			f.stop(st, "p1")
+		} else {
+			f.open(st, "p1")
+			f.start(st, "p1")
+		}
+		if g := st.Projects[0].GitHubIssues; g == nil || !g.Enabled {
+			t.Errorf("stop %v: the last hub's answer changed this one", stop)
+		}
+	}
+}
+
+// A project that was removed and restored asks again before its issues sync.
+func TestIssueSyncTermsGoWithTheProject(t *testing.T) {
+	st, pg, tt := newHookEnv(t, &hookBackend{})
+	projects := []protocol.Project{{ID: "p1", Name: "Alpha", RootPath: "/alpha"}}
+	st.Projects = projects
+	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "projects"})
+	pg.Settings.SelectedProjectID.Set("p1")
+	f := pg.Settings.issueSync
+	f.project.Set("p1")
+	f.offer = &protocol.GitHubSyncOffer{Repo: "o/r", RepoID: 5, Private: true, Account: "ann"}
+	f.bump()
+	frames(tt)
+	if !tt.HasText("Existing ones too") {
+		t.Fatalf("no form: %q", tt.Texts())
+	}
+	for _, list := range [][]protocol.Project{nil, projects} {
+		st.Projects = list
+		st.Touch(state.DomainData)
+		frames(tt)
+	}
+	pg.Settings.SelectedProjectID.Set("p1")
+	frames(tt)
+	if !tt.HasText("Sync issues with GitHub") || tt.HasText("Existing ones too") {
+		t.Fatalf("the old terms: %q", tt.Texts())
+	}
+}
