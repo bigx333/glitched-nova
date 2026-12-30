@@ -604,7 +604,7 @@ func (s *Server) launchInSandbox(ctx context.Context, p protocol.LaunchStartPara
 	}
 	if cloneURL != "" {
 		req := protocol.ProjectCloneParams{
-			HostID: hostID, RemoteURL: cloneURL, Branch: branch, LaunchID: p.ID,
+			HostID: hostID, RemoteURL: cloneURL, Branch: branch, NoTag: true, LaunchID: p.ID,
 			CreateProject: &protocol.ProjectCreateParams{Name: project.Name, DefaultBranch: branch},
 		}
 		cloneErr = s.callLocal(ctx, protocol.MethodProjectClone, req, &clone)

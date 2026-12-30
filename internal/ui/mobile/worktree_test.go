@@ -353,8 +353,11 @@ func TestPhoneDoesNotStartInAWorktreeThatWasReplaced(t *testing.T) {
 // The hub has to know whether a sandbox's branch was picked: one that was must
 // be on the Git remote.
 func TestPhoneSendsOnlyAPickedBranchToASandbox(t *testing.T) {
-	for _, pick := range []string{"", "main", "topic"} {
+	for _, pick := range []string{"", "main", "topic", "not-listed"} {
 		hub, st, sh, tt := workPhone(t)
+		if pick == "not-listed" { // The sheet has the project's default even so.
+			st.Projects[0].DefaultBranch = pick
+		}
 		sh.DraftHostID = state.CloudProviderHostID(protocol.SandboxProviderBoat)
 		sh.touch()
 		tt.Frame()
@@ -367,6 +370,9 @@ func TestPhoneSendsOnlyAPickedBranchToASandbox(t *testing.T) {
 			press(t, tt, tt.AccessAll()[i].Name)
 			sh.workSheet.Set(false)
 			advanceFrames(tt, time.Second)
+			if !slices.ContainsFunc(tt.Texts(), func(s string) bool { return strings.Contains(s, "from "+pick) }) {
+				t.Errorf("%q isn't shown: %q", pick, tt.Texts())
+			}
 		}
 		sendOnPhone(t, tt, sh)
 		if p := hub.started(t); !st.IsCloudProviderHost(p.HostID) || p.BaseBranch != pick {

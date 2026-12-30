@@ -2,6 +2,7 @@ package server_test
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -317,14 +318,20 @@ func TestRequestsOutliveTheirConnection(t *testing.T) {
 
 // Work never starts on another branch than the one that was picked.
 func TestLaunchNeedsThePickedBranchOnTheRemote(t *testing.T) {
-	for _, kind := range []protocol.ThreadKind{protocol.ThreadKindThread, protocol.ThreadKindCaptain} {
-		t.Run(string(kind), func(t *testing.T) {
+	for _, tc := range []struct {
+		kind protocol.ThreadKind
+		tag  bool
+	}{{protocol.ThreadKindThread, false}, {protocol.ThreadKindCaptain, false}, {protocol.ThreadKindThread, true}, {protocol.ThreadKindCaptain, true}} {
+		t.Run(fmt.Sprintf("%s, tag %t", tc.kind, tc.tag), func(t *testing.T) {
 			f := newLaunchFixture(t)
+			if tc.tag { // Of the same name.
+				f.onRemote(t, "tag", "my-work")
+			}
 			close(f.adapter.gate)
 			cli := f.client(t)
 			proj := f.project(t, cli)
 			p := protocol.LaunchStartParams{ID: "pending-1", Thread: boatThread(proj.ID, "my-work")}
-			if kind == protocol.ThreadKindCaptain {
+			if tc.kind == protocol.ThreadKindCaptain {
 				p.Thread, p.Captain = nil, &protocol.CaptainCreateParams{
 					HostID: "cloud:boat", ProjectID: proj.ID, Branch: "my-work", WorktreeMode: "worktree", ProviderID: "mock", ModelID: "mock-sonnet",
 				}
@@ -337,7 +344,7 @@ func TestLaunchNeedsThePickedBranchOnTheRemote(t *testing.T) {
 				t.Errorf("the failure left VMs: %+v", left)
 			}
 			// Once it is pushed, a retry goes on.
-			f.branchOnRemote(t, "my-work")
+			f.onRemote(t, "branch", "my-work")
 			if err := cli.Call(t.Context(), protocol.MethodLaunchRetry, protocol.IDParams{ID: p.ID}, nil); err != nil {
 				t.Fatal(err)
 			}
@@ -350,12 +357,13 @@ func TestLaunchNeedsThePickedBranchOnTheRemote(t *testing.T) {
 
 // Without a pick, the project's default branch counts if the remote has it.
 func TestLaunchWithoutAPickedBranch(t *testing.T) {
-	for projectDefault, want := range map[string]string{"develop": "develop", "only-on-the-hub": "main"} {
+	for projectDefault, want := range map[string]string{"develop": "develop", "only-on-the-hub": "main", "only-a-tag": "main"} {
 		t.Run(projectDefault, func(t *testing.T) {
 			f := newLaunchFixture(t)
 			close(f.adapter.gate)
 			cli := f.client(t)
-			f.branchOnRemote(t, "develop")
+			f.onRemote(t, "branch", "develop")
+			f.onRemote(t, "tag", "only-a-tag")
 			proj := f.project(t, cli)
 			if _, err := cli.ProjectUpdate(t.Context(), protocol.ProjectUpdateParams{ID: proj.ID, DefaultBranch: &projectDefault}); err != nil {
 				t.Fatal(err)
@@ -367,7 +375,7 @@ func TestLaunchWithoutAPickedBranch(t *testing.T) {
 				t.Errorf("started on %q", l.Thread.Branch)
 			}
 			told := slices.ContainsFunc(l.Steps, func(s protocol.LaunchStep) bool {
-				return strings.Contains(s.Detail, `"only-on-the-hub" isn't on the Git remote`)
+				return strings.Contains(s.Detail, fmt.Sprintf("%q isn't on the Git remote", projectDefault))
 			})
 			if told != (projectDefault != want) {
 				t.Errorf("steps %+v", l.Steps)
@@ -376,9 +384,9 @@ func TestLaunchWithoutAPickedBranch(t *testing.T) {
 	}
 }
 
-func (f *launchFixture) branchOnRemote(t *testing.T, name string) {
+func (f *launchFixture) onRemote(t *testing.T, kind, name string) {
 	t.Helper()
-	if out, err := exec.Command("git", "-C", f.remote, "branch", name, "main").CombinedOutput(); err != nil {
+	if out, err := exec.Command("git", "-C", f.remote, kind, name, "main").CombinedOutput(); err != nil {
 		t.Fatalf("%v: %s", err, out)
 	}
 }

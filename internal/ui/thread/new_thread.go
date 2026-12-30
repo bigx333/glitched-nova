@@ -58,7 +58,8 @@ func NewThreadParams(st *state.AppState, p protocol.ThreadCreateParams, git Proj
 	if git.OneFolder && !cloud && p.WorktreeMode == "worktree" {
 		p.WorktreeMode = "checkout"
 	}
-	if cloud || p.WorktreeMode == "worktree" {
+	// The hub looks for a sandbox's branch on the Git remote, not in this list.
+	if cloud && p.BaseBranch == "" || !cloud && p.WorktreeMode == "worktree" {
 		for _, proj := range st.ProjectsForHost(p.HostID) {
 			// Without a branch, the hub finds the default one itself.
 			if proj.ID == p.ProjectID && (git.Known || proj.DefaultBranch != "") {

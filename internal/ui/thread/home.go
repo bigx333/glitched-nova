@@ -536,6 +536,8 @@ func resolveHomeBranchState(st *state.AppState, cs *composerState, proj *protoco
 	picked := cs.Branch.Get() // Read in any case, to be told of a pick.
 	if !cs.UserPickedBranch {
 		picked = ""
+	} else if st.IsCloudProviderHost(hostID) {
+		return homeBranchState{Base: true, Branch: picked} // The hub looks for it on the Git remote.
 	}
 	return homeBranchState{Base: true, Branch: newWorktreeBase(st, defaultBranch, picked, fetched, hasFetched)}
 }
