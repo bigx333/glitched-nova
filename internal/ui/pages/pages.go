@@ -100,11 +100,11 @@ func (p *Pages) forHub(st *state.AppState) {
 	p.Threads, p.Issues, p.Pulls = newThreadsPageState(), newIssuesPageState(), newPullsPageState()
 	p.Issues.IssueTalk, p.Pulls.State = issueTalk, pullTalk
 	p.Threads.Grouping = grouping
-	p.Issues.SetViewMode(view)
+	p.Issues.ViewMode, p.Issues.viewModeSig = view, ui.NewSignal(view)
 	if !p.Automations.modified() {
 		p.Automations = newAutomationsPageState()
 	}
-	p.Settings.syncBoatSignIn(st) // ends one that still runs
+	p.Settings.stopBoatSignIn()
 	p.Settings = newSettingsPageState()
 	p.Settings.boatOAuthEpoch = epoch
 }

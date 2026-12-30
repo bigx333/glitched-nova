@@ -429,7 +429,7 @@ func TestSettingsDraftsGoWithTheHub(t *testing.T) {
 			old.CustomThemeOpen.Set(true)
 			old.CustomThemeName.Set("Half a theme")
 			old.CaptainPromptDraft.Set("Half a prompt")
-			old.BoatOAuthBusy.Set(true)
+			old.boatOAuthLocalListener = &boatLocalOAuthListener{}
 			frames(tt)
 			if pg.Settings != old || !tt.HasText("Custom Theme") {
 				t.Fatalf("the form is not open: %q", tt.Texts())
@@ -445,7 +445,7 @@ func TestSettingsDraftsGoWithTheHub(t *testing.T) {
 			if name := ss.CustomThemeName.Peek(); name == "Half a theme" || ss.CustomThemeOpen.Peek() || ss.CaptainPromptDraft.Peek() != "" {
 				t.Fatalf("the next hub has the drafts of the last one: theme %q", name)
 			}
-			if old.BoatOAuthBusy.Peek() {
+			if old.boatOAuthLocalListener != nil {
 				t.Fatal("the sign-in of the last hub still runs")
 			}
 			ss.CustomThemeOpen.Set(true)

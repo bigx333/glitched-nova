@@ -12,6 +12,15 @@ import (
 const boatID = protocol.SandboxProviderBoat
 
 func (ss *settingsPageState) endBoatSignIn(message string) {
+	ss.stopBoatSignIn()
+	ss.BoatChallenge.Set(nil)
+	ss.BoatOAuthBusy.Set(false)
+	ss.BoatOAuthStatusErr.Set(message)
+}
+
+// stopBoatSignIn ends a sign-in without changing what is shown, so a build can
+// call it.
+func (ss *settingsPageState) stopBoatSignIn() {
 	ss.boatOAuthFlowID++
 	if listener := ss.boatOAuthLocalListener; listener != nil {
 		ss.boatOAuthLocalListener = nil
@@ -19,9 +28,6 @@ func (ss *settingsPageState) endBoatSignIn(message string) {
 	}
 	ss.boatOAuthServerFlowID = 0
 	ss.boatOAuthPinnedCall = nil
-	ss.BoatChallenge.Set(nil)
-	ss.BoatOAuthBusy.Set(false)
-	ss.BoatOAuthStatusErr.Set(message)
 }
 
 func (ss *settingsPageState) syncBoatSignIn(st *state.AppState) {
