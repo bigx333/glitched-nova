@@ -520,6 +520,7 @@ func renderMessageItem(st *state.AppState, s *Shell, threadID, key string) {
 
 func renderMobileUserMessage(st *state.AppState, s *Shell, threadID, key string, msgFn func() protocol.Message) {
 	p := ui.Untrack(theme.Current)
+	waiting := func() bool { return msgFn().SteerPending }
 	ui.Column().Key("u-"+key).
 		OnLongPress(func() { s.openMessage(st, threadID, key) }).
 		Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(6), mygostyle.Align(mygostyle.End)).
@@ -532,17 +533,16 @@ func renderMobileUserMessage(st *state.AppState, s *Shell, threadID, key string,
 				bubble := ui.Column().
 					Style(mygostyle.MaxWidth(mygostyle.Percent(82)), mygostyle.Padding(10, 14), mygostyle.Radius(18, 18, 6, 18))
 				CardFill(bubble, p).Style(
-					mygostyle.Background(func() mygostyle.Color { p := theme.Current(); return p.Card.Mix(p.Accent, 0.094) }),
+					mygostyle.Background(func() mygostyle.Color { fill, _ := thread.BubbleColors(theme.Current(), waiting()); return fill }),
 					mygostyle.BorderWidth(theme.HairlineWidth),
-					mygostyle.BorderColor(func() mygostyle.Color { p := theme.Current(); return p.Border.Mix(p.Accent.Alpha(0.38), 0.55) }),
+					mygostyle.BorderColor(func() mygostyle.Color { _, border := thread.BubbleColors(theme.Current(), waiting()); return border }),
 				).Children(func() {
 					s.messageMarkdown(true, func(o *markdown.Options) {
 						markdown.View(func() string { return s.UserMarkdown.Text(key, msgFn().Text) }, o).Key("u-md-" + key)
 					})
 				})
 			})
-			ui.Show(func() bool { return msgFn().SteerPending }, func() { renderPendingSteer(st, threadID, ui.Untrack(msgFn).ID) })
-			renderMessageFoot(st, mygostyle.End, key, func() string {
+			renderMessageFoot(st, mygostyle.End, key, waiting, func() string {
 				if version, of := chat.Version(msgFn()); of > 1 {
 					return fmt.Sprintf("%d/%d", version, of)
 				}
@@ -593,21 +593,28 @@ func renderMobileAgentMessage(st *state.AppState, s *Shell, threadID, key string
 					Label(Meta, why+".", mygostyle.Color{})
 				}
 			})
-			renderMessageFoot(st, mygostyle.Start, key, func() string {
-				if id := msgFn().ModelID; id != "" {
+			// Reasoning alone, or only that it was stopped, has none.
+			answered := func() bool { return timeline.HasAnswer(st, threadID, msgFn()) }
+			renderMessageFoot(st, mygostyle.Start, key, func() bool { return false }, func() string {
+				if id := msgFn().ModelID; id != "" && answered() {
 					return thread.ModelName(st, id)
 				}
 				return ""
 			}, func() time.Time {
 				m := msgFn()
-				return thread.AgentMessageTime(&m)
+				if !answered() {
+					return time.Time{}
+				}
+				return thread.AgentMessageTime(st, threadID, &m)
 			})
 		})
 }
 
 // renderMessageFoot says under a message about, which is the model that wrote it
-// or the version that shows, and how long ago, once at is set. A tap on the time shows the exact one instead.
-func renderMessageFoot(st *state.AppState, align mygostyle.Alignment, key string, about func() string, at func() time.Time) {
+// or the version that shows, and how long ago, once at is set, with a clock
+// while the agent doesn't have it yet. A tap on the time shows the exact one
+// instead.
+func renderMessageFoot(st *state.AppState, align mygostyle.Alignment, key string, waiting func() bool, about func() string, at func() time.Time) {
 	timed := func() bool { return !at().IsZero() }
 	ui.Show(func() bool { return timed() || about() != "" }, func() {
 		ui.Row().Style(mygostyle.MaxWidth(mygostyle.Percent(100)), mygostyle.AlignSelf(align), mygostyle.MinHeight(messageFootHeight), mygostyle.Gap(8), mygostyle.Align(mygostyle.Center)).Children(func() {
@@ -618,6 +625,7 @@ func renderMessageFoot(st *state.AppState, align mygostyle.Alignment, key string
 						Style(mygostyle.TextColor(func() mygostyle.Color { return theme.Current().TextMuted }), mygostyle.SingleLine(true), mygostyle.Shrink(1), mygostyle.MinWidth(0))
 				}
 			})
+			thread.WaitingClock(waiting, 14)
 			ui.Show(timed, func() {
 				exact := ui.NewSignal(false)
 				ago := thread.RelativeTime(at)
@@ -644,19 +652,6 @@ func renderMessageFoot(st *state.AppState, align mygostyle.Alignment, key string
 
 // messageFootHeight is what the line takes; a finger has HitMin.
 const messageFootHeight float32 = 24
-
-// renderPendingSteer says that the agent hasn't taken the message yet, and
-// lets the user stop its step for that.
-func renderPendingSteer(st *state.AppState, threadID, msgID string) {
-	ui.Row().Style(mygostyle.MaxWidth(mygostyle.Percent(100)), mygostyle.Gap(6), mygostyle.Align(mygostyle.Center)).Children(func() {
-		theme.Icon("clock", 14, mygostyle.Palette.TextMuted).Style(mygostyle.NoShrink(true))
-		Label(Meta, thread.PendingSteerNote, mygostyle.Color{}).Style(mygostyle.Shrink(1), mygostyle.MinWidth(0))
-		Button("m-steer-"+msgID, ButtonSpec{Variant: ButtonDanger, Compact: true, Label: "Interrupt now"}).OnClick(func() {
-			mygo.Haptics.Warning()
-			thread.InterruptPendingSteer(st, threadID, msgID)
-		})
-	})
-}
 
 // renderMobileSummary is the line of a compaction or a move to another machine,
 // which a tap opens to what the agent was told.

@@ -17,8 +17,6 @@ import (
 	"glitched-nova/internal/ui/theme"
 )
 
-// ThreadTodosUpdateParams carries thread todo mutations over protocol.MethodThreadUpdate.
-type ThreadTodosUpdateParams = state.ThreadTodosUpdateParams
 
 type overviewPaneState struct {
 	loadedChildren bool
@@ -34,9 +32,6 @@ type overviewPaneState struct {
 	crewList     crewListState
 	pullsUIRrev  *ui.Signal[uint64]
 	pullsPollRev *ui.Signal[uint64]
-	newTodoText  *ui.Signal[string]
-	showNewTodo  *ui.Signal[bool]
-	todoInput    ui.Element
 }
 
 func (m *Manager) overviewStateFor(key string) *overviewPaneState {
@@ -51,8 +46,6 @@ func (m *Manager) overviewStateFor(key string) *overviewPaneState {
 		crewList:      newCrewListState(),
 		pullsUIRrev:   ui.NewSignal(uint64(0)),
 		pullsPollRev:  ui.NewSignal(uint64(0)),
-		newTodoText:   ui.NewSignal(""),
-		showNewTodo:   ui.NewSignal(false),
 	}
 	m.overviews[key] = s
 	return s
@@ -194,7 +187,7 @@ func (m *Manager) renderOverview(st *state.AppState, threadID string, tab state.
 						renderOverviewSummaryCard(st, th, key, open(state.PaneDiffs, "Diffs"))
 					}
 				})
-				renderOverviewTodos(st, threadID, os, key)
+				renderOverviewTodos(st, threadID, key)
 				theme.Divider()
 				renderOverviewSubagents(st, threadID, leafID, os, key)
 				ui.Show(func() bool {
@@ -309,118 +302,51 @@ func renderOverviewSummaryCard(st *state.AppState, th *protocol.Thread, key stri
 	})
 }
 
-func renderOverviewTodos(st *state.AppState, threadID string, os *overviewPaneState, key string) {
-	type progress struct{ done, total int }
-	completion := ui.NewMemo(func() progress {
-		_ = st.Track(state.DomainThreads)
-		th, _ := st.FindThread(threadID)
-		if th == nil {
-			return progress{}
-		}
-		done, total := state.TodoProgress(st.ThreadTodos(th))
-		return progress{done, total}
-	})
-
+// renderOverviewTodos shows the agent's own list. It is the agent's to change.
+func renderOverviewTodos(st *state.AppState, threadID string, key string) {
 	ui.Column().Key("ov-todos-"+key).Style(style.Width(style.Fill), style.Gap(theme.Space2)).Children(func() {
 		ui.Dynamic(func() {
-			pr := completion.Get()
-			count := ""
-			if pr.total > 0 {
-				count = fmt.Sprintf("%d/%d", pr.done, pr.total)
-			}
-			theme.SectionLabel(theme.SectionLabelSpec{
-				Title: "Todos",
-				Count: count,
-				Trailing: func() {
-					if pr.total > 0 {
-						theme.RatioMeter(pr.done, pr.total-pr.done, 12, theme.ToneAccent, theme.ToneNeutral)
-					}
-					paneIconButton("ov-add-todo-"+key, "plus", "Add", os.showNewTodo.Get()).OnClick(func() {
-						next := !os.showNewTodo.Peek()
-						os.showNewTodo.Set(next)
-						if next {
-							ui.Flush()
-							os.todoInput.Focus()
-						}
-					})
-				},
-			})
-		})
-
-		ui.Show(os.showNewTodo, func() {
-			ui.Row().Key("ov-todo-new-row-"+key).
-				Style(style.Width(style.Fill), style.Padding(theme.Space2, theme.Space8), style.Gap(theme.Space6), style.Align(style.Center)).
-				Children(func() {
-					addFn := func() {
-						if th, _ := st.FindThread(threadID); th == nil || !st.AddThreadTodo(threadID, os.newTodoText.Peek()) {
-							return
-						}
-						os.newTodoText.Set("")
-						os.showNewTodo.Set(false)
-					}
-					inp := theme.Field(os.newTodoText, theme.FieldSpec{Size: theme.SizeCompact}).
-						Placeholder("Add thread todo...").
-						OnSubmit(addFn)
-					inp.Key("ov-todo-input-" + key).
-						Ref(&os.todoInput).
-						Label("Add thread todo...").
-						Style(style.Grow(1))
-					paneButton("ov-todo-save-"+key, theme.ButtonPrimary, "checkmark", "Save", false).OnClick(addFn)
-				})
-		})
-
-		ui.Dynamic(func() {
 			_ = st.Track(state.DomainThreads)
-			th, _ := st.FindThread(threadID)
 			var todos []protocol.TodoItem
-			if th != nil {
-				todos = st.ThreadTodos(th)
+			atWork := false
+			if th, ok := st.KnownThread(threadID); ok { // Also crew known only from its Captain's roster.
+				todos, atWork = th.Todos, th.AtWork()
 			}
+			done, total := state.TodoProgress(todos)
+			spec := theme.SectionLabelSpec{Title: "To-dos"}
+			if total > 0 {
+				spec.Count = fmt.Sprintf("%d/%d", done, total)
+				spec.Trailing = func() { theme.RatioMeter(done, total-done, 12, theme.ToneAccent, theme.ToneNeutral) }
+			}
+			theme.SectionLabel(spec)
 			if len(todos) == 0 {
-				ui.Show(func() bool { return !os.showNewTodo.Get() }, func() {
-					theme.Label(theme.Small, "No todos tracked for this thread yet.", style.Color{}).Style(style.Padding(0, theme.Space8))
-				})
-				return
+				theme.Label(theme.Small, "The agent has no to-dos now.", style.Color{}).Style(style.Padding(0, theme.Space8))
 			}
-			for i := range todos {
-				idx := i
-				td := todos[i]
-				checkedSig := ui.NewSignal(td.Status == "completed")
-				firstRun := true
-				ui.Watch(checkedSig.Get, func(on, _ bool) {
-					if firstRun {
-						firstRun = false
-						return
-					}
-					st.SetThreadTodoDone(threadID, idx, td, on)
-				})
-				row := ui.Row().Key(fmt.Sprintf("ov-todo-%s-%d-%s", key, idx, td.ID)).
-					Style(
-						style.Width(style.Fill),
-						style.MinHeight(theme.RowHeight),
-						style.Padding(theme.Space4, theme.Space4, theme.Space4, theme.Space8),
-						style.Align(style.Center),
-						style.Gap(theme.Space8),
-						style.Radius(theme.RowRadius),
-						style.Hover(style.Background(style.Palette.SurfaceHover)),
-						theme.RowFade,
-					)
-				row.Children(func() {
-					ui.Checkbox(checkedSig, "").Key(fmt.Sprintf("ov-todo-cb-%s-%d", key, idx)).
-						Label("Toggle " + td.Title)
-					dynLabel(theme.Body, td.Title, func(p theme.Palette) style.Color {
-						if checkedSig.Get() {
-							return p.TextMuted
+			for i, td := range todos {
+				icon, word := state.TodoMark(td.Status, atWork)
+				ui.Row().Key(fmt.Sprintf("ov-todo-%s-%d", key, i)).Role(ui.RoleListItem).Label(td.Title+", "+word).
+					Style(style.Width(style.Fill), style.MinHeight(theme.RowHeight), style.Padding(theme.Space4, theme.Space8), style.Align(style.Center), style.Gap(theme.Space8)).
+					Children(func() {
+						tint := style.Palette.TextMuted
+						if word == "In progress" {
+							tint = style.Palette.Accent
 						}
-						return p.Text
-					}).Style(style.Grow(1), style.Shrink(1))
-					if td.Status == "in_progress" {
-						theme.TonalChip(theme.ToneAccent, "active")
-					}
-					paneIconButton(fmt.Sprintf("ov-todo-del-%s-%d-%s", key, idx, td.ID), "xmark", "Delete "+td.Title, false).OnClick(func() {
-						st.RemoveThreadTodo(threadID, idx, td)
+						theme.Icon(icon, 14, tint).Style(style.NoShrink(true))
+						dynLabel(theme.Body, td.Title, func(p theme.Palette) style.Color {
+							if word == "Done" || word == "Canceled" {
+								return p.TextMuted
+							}
+							return p.Text
+						}).Style(style.Grow(1), style.Shrink(1))
+						if word == "In progress" || word == "Canceled" {
+							dynLabel(theme.Small, word, func(p theme.Palette) style.Color {
+								if word == "In progress" {
+									return p.AccentInk
+								}
+								return p.TextMuted
+							}).Style(style.SingleLine(true), style.NoShrink(true))
+						}
 					})
-				})
 			}
 		})
 	})

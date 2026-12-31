@@ -12,8 +12,7 @@ import (
 
 // A user steer is held by the provider until its current step ends (Claude
 // takes it at the next tool boundary). Until the provider takes it, message.list
-// reports its user message as SteerPending so the UI can show that it waits and
-// offer to interrupt. The steer stops pending when the provider confirms it,
+// reports its user message as SteerPending so the UI can show that it waits. The steer stops pending when the provider confirms it,
 // drops it, or it is re-sent another way (queue, fresh turn, InterruptSteer).
 type steerMessage struct {
 	threadID      string

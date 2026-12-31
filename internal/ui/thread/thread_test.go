@@ -41,9 +41,6 @@ type mockBackend struct {
 	rollbackCalls    []protocol.ThreadRollbackParams
 	moveHostCalls    []protocol.ThreadMoveHostParams
 	moveHostResult   protocol.ThreadMoveHostResult
-	interruptSteers  []protocol.MessageInterruptSteerParams
-	interruptResult  protocol.MessageInterruptSteerResult
-	interruptErr     error
 
 	fullToolOutput    string
 	searchFiles       []string
@@ -149,16 +146,6 @@ func (m *mockBackend) Call(_ context.Context, method string, params any, result 
 	case protocol.MethodWorktreeList:
 		if out, ok := result.(*protocol.WorktreeListResult); ok {
 			out.Worktrees = slices.Clone(m.worktrees)
-		}
-	case protocol.MethodMessageInterruptSteer:
-		if p, ok := params.(protocol.MessageInterruptSteerParams); ok {
-			m.interruptSteers = append(m.interruptSteers, p)
-		}
-		if m.interruptErr != nil {
-			return m.interruptErr
-		}
-		if out, ok := result.(*protocol.MessageInterruptSteerResult); ok {
-			*out = m.interruptResult
 		}
 	case protocol.MethodThreadMoveHost:
 		if p, ok := params.(protocol.ThreadMoveHostParams); ok {
@@ -3695,9 +3682,13 @@ func TestModelPickerSandboxAntigravityUnauthenticatedHint(t *testing.T) {
 		t.Fatalf("click Antigravity family: %v", err)
 	}
 	tt.Frame()
-	const wantHint = "Set GEMINI_API_KEY or run agy acp --login in the sandbox terminal to enable Gemini models."
-	if !tt.HasText(wantHint) {
-		t.Fatalf("expected actionable sign-in hint %q; texts=%q", wantHint, tt.Texts())
+	for _, want := range []string{
+		"Antigravity isn't signed in on this sandbox",
+		"The hub's sign-in isn't shared with sandboxes. Run agy acp --login in this sandbox's terminal.",
+	} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected sign-in note %q; texts=%q", want, tt.Texts())
+		}
 	}
 }
 

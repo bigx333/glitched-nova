@@ -8,6 +8,7 @@ import (
 
 	"glitched-nova/internal/client"
 	"glitched-nova/internal/daemon/store"
+	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/protocol"
 )
 
@@ -374,3 +375,28 @@ func (s *Server) HoldCrewOn(hostID string) (letGo func()) {
 
 // ArchiveStoppedCrew is what a collection does that has the thread of a stopped start.
 func (s *Server) ArchiveStoppedCrew(threadID string) { s.archiveStoppedCrew(threadID) }
+
+// RawHubSettings is all that the hub answers this sandbox about its settings and
+// models.
+func (s *Server) RawHubSettings(ctx context.Context, models ...string) (string, error) {
+	body, _ := json.Marshal(hubSettingsAsk{models})
+	_, raw, err := s.askHub(ctx, hubCallWait, hubSettingsPath, body)
+	return string(raw), err
+}
+
+// StallHubSettings has this hub never answer sandboxes that connect from now on
+// about its settings.
+func (s *Server) StallHubSettings() {
+	s.pool.SetRelayHandler(hubRPCPrefix, func(w http.ResponseWriter, r *http.Request, hostID string) {
+		if r.URL.Path == hubSettingsPath {
+			<-r.Context().Done()
+			return
+		}
+		s.serveHubRPC(w, r, hostID)
+	})
+}
+
+// AgentSettings is what an agent that starts here gets of its hub's settings.
+func (s *Server) AgentSettings(ctx context.Context, driverID, model string) provider.AgentSettings {
+	return s.agentSettings(ctx, driverID, model)
+}
