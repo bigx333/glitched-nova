@@ -474,3 +474,38 @@ func TestPhoneNewPull(t *testing.T) {
 	back(tt)
 	wantTexts(t, tt, "Pull requests", "Paste an image")
 }
+
+// The checks that failed go to the pull request's own thread, which opens.
+func TestPhoneFailedChecksGoToTheThread(t *testing.T) {
+	hub, st, sh, tt := pullsPhone(t)
+	own := st.Threads[0].ID
+	hub.pulls[0].LinkedThreadID, st.Pulls[0].LinkedThreadID = own, own
+	st.Touch(state.DomainData)
+	sh.openPage(pullsPage, hub.pulls[0].ID)
+	advanceFrames(tt, 300*time.Millisecond)
+	showInPull(t, tt, sh, "Fix Failed Checks")
+	press(t, tt, "Fix Failed Checks")
+	if len(hub.sent) != 1 || hub.sent[0].ThreadID != own || !strings.Contains(hub.sent[0].Text, "gh pr checks 41 --repo acme/capy-swarm") {
+		t.Fatalf("sent %+v", hub.sent)
+	}
+	if sh.ActiveThreadID != own {
+		t.Errorf("the thread isn't open; texts=%q", tt.Texts())
+	}
+}
+
+// The button goes once the phone hears of the pull request's thread, if the
+// Autopilot of that is at work.
+func TestPhoneFixChecksFollowsTheThread(t *testing.T) {
+	hub, st, sh, tt := pullsPhone(t)
+	hub.pulls[0].LinkedThreadID, st.Pulls[0].LinkedThreadID = "late", "late"
+	ap := st.PRAutopilot("late")
+	ap.Loaded, ap.Value = true, protocol.PRAutopilot{Enabled: true, PRNumber: 41, RepoFullName: "acme/capy-swarm"}
+	st.Touch(state.DomainData)
+	sh.openPage(pullsPage, hub.pulls[0].ID)
+	advanceFrames(tt, 300*time.Millisecond)
+	showInPull(t, tt, sh, "Fix Failed Checks")
+	st.Subagents = append(st.Subagents, protocol.Thread{ID: "late"})
+	st.Touch(state.DomainThreads)
+	advanceFrames(tt, 300*time.Millisecond)
+	wantNoTexts(t, tt, "Fix Failed Checks")
+}

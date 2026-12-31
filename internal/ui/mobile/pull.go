@@ -380,6 +380,11 @@ func renderPullActions(st *state.AppState, s *Shell, ps *pullsUI, pr *protocol.P
 					ps.ResolveConflicts(st, id, func(threadID string) { s.openThread(st, threadID) })
 				})
 			}
+			if pulls.CanFixChecks(st, pr) {
+				button("fix-checks", "Fix Failed Checks", "sparkles", ButtonSecondary, ps.StartingThread(id)(), func() {
+					ps.FixChecks(st, id, func(threadID string) { s.openThread(st, threadID) })
+				})
+			}
 			button("merge", "Squash & Merge", "checkmark", ButtonPrimary, busy || pulls.Conflicts(pr) != "", func() { ps.AskMerge(st, id) })
 			if pr.Draft {
 				button("ready", "Mark Ready for Review", "checkmark", ButtonSecondary, busy, func() { ps.Do(st, id, pulls.Ready) })
