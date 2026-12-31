@@ -67,6 +67,9 @@ func (s *Server) deletionPreview(ctx context.Context, ids []string) (res protoco
 				queue = append(queue, child)
 			}
 		}
+		if !s.isRemoteHost(t.HostID) {
+			res.Add(protocol.ThreadDeletePreviewResult{Losses: s.snapshots.RollbackLosses(t.ID)})
+		}
 		if t.Subagent == nil || t.Subagent.Status == protocol.SubagentStatusDraft {
 			continue
 		}

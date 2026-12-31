@@ -13,6 +13,7 @@ func TestReplicaHasNoLiveFacts(t *testing.T) {
 	s, ctx := openTestStore(t), context.Background()
 	live := protocol.Thread{ID: "t", Title: "Kept",
 		Retry: &protocol.ProviderRetry{Attempt: 1}, Background: []protocol.BackgroundTask{{Name: "suite", StartedAt: time.Now()}}}
+	addHosts(t, s, "box")
 	if err := s.UpsertRemoteThreadReplicaMeta(ctx, "box", live); err != nil {
 		t.Fatal(err)
 	}

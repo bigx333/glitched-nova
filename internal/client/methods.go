@@ -357,8 +357,8 @@ func (c *Client) ThreadRegenerateTitle(ctx context.Context, threadID string) (*p
 	return &out, nil
 }
 
-func (c *Client) ThreadRollback(ctx context.Context, p protocol.ThreadRollbackParams) (*protocol.OKResult, error) {
-	var out protocol.OKResult
+func (c *Client) ThreadRollback(ctx context.Context, p protocol.ThreadRollbackParams) (*protocol.ThreadRollbackResult, error) {
+	var out protocol.ThreadRollbackResult
 	if err := c.Call(ctx, protocol.MethodThreadRollback, p, &out); err != nil {
 		return nil, err
 	}

@@ -2,7 +2,12 @@
 
 package git
 
-import "os"
+import (
+	"errors"
+	"os"
+)
+
+func linkInto(string, *os.File, string) error { return errors.ErrUnsupported }
 
 func openRegularFileNoFollow(path string) (*os.File, os.FileInfo, error) {
 	info, err := os.Lstat(path)
