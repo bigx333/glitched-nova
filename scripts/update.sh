@@ -85,8 +85,8 @@ read_options() {
     [[ "$(ps -ww -o command= -p "${pid}")" == "${BIN} daemon --data-dir ${DATA} --port ${port}" ]]
     return
   fi
-  [[ -f "${DATA}/start-options" ]] || return 1
-  while IFS= read -r line; do OPTIONS+=("${line}"); done < <(tail -n +2 "${DATA}/start-options")
+  [[ -f "${DATA}/start-options" && "$(sed -n 2p "${DATA}/start-options")" == "${DIR_OPTS[*]-}" ]] || return 1
+  while IFS= read -r line; do OPTIONS+=("${line}"); done < <(tail -n +3 "${DATA}/start-options")
 }
 
 query() { sqlite3 -readonly "${DATA}/nova.sqlite" "$1" 2>/dev/null; }
@@ -276,11 +276,13 @@ $(git -C "${REPO}" status --short --untracked-files=no)"
   [[ -n "$(git -C "${REPO}" for-each-ref --count=1 --contains "${OLD}")" ]] ||
     die "no branch has the commit that is checked out. Give it one with: git branch my-changes"
 
-  git -C "${REPO}" fetch -q origin || die "the new version couldn't be fetched"
   if [[ "${WANTED}" == stable ]]; then
-    commit="$(git -C "${REPO}" ls-remote origin refs/heads/stable | cut -f 1)" || die "the new version couldn't be fetched"
+    commit="$(git -C "${REPO}" ls-remote origin refs/heads/stable)" || die "the new version couldn't be fetched"
     [[ -n "${commit}" ]] || die "there is no released version yet"
+    git -C "${REPO}" fetch -q origin +refs/heads/stable:refs/remotes/origin/stable || die "the new version couldn't be fetched"
+    commit="$(git -C "${REPO}" rev-parse refs/remotes/origin/stable)"
   else
+    git -C "${REPO}" fetch -q origin || die "the new version couldn't be fetched"
     commit="$(git -C "${REPO}" rev-parse -q --verify "refs/remotes/origin/${WANTED}^{commit}" ||
       git -C "${REPO}" rev-parse -q --verify "${WANTED}^{commit}")" || die "there is no version \"${WANTED}\""
   fi

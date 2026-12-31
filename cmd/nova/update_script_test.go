@@ -120,7 +120,7 @@ func newUpdateTest(t *testing.T, novad string) *updateTest {
 	u.write(filepath.Join(u.origin, ".gitignore"), "/build/\n*.local\n")
 	u.git(u.origin, "init", "-q", "-b", "main")
 	u.release("good 1")
-	u.git(tmp, "clone", "-q", u.origin, u.clone)
+	u.git(tmp, "clone", "-q", "--single-branch", u.origin, u.clone)
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -401,6 +401,10 @@ func testChangesNothing(t *testing.T, novad string) {
 			u.git(u.clone, "checkout", "-q", "--detach")
 			u.git(u.clone, "commit", "-q", "--allow-empty", "-m", "mine")
 		}, nil, "no branch has the commit"},
+		"a folder that was chosen in another way": {func(u *updateTest) {
+			u.release("good 2")
+			u.write(filepath.Join(u.data, "start-options"), fmt.Sprintf("%d\n\n--remote\n", u.hub().PID))
+		}, nil, "it isn't known how this hub was started"},
 		"unknown options": {func(u *updateTest) {
 			u.release("good 2")
 			if err := os.Remove(filepath.Join(u.data, "start-options")); err != nil {
@@ -409,7 +413,7 @@ func testChangesNothing(t *testing.T, novad string) {
 		}, nil, "it isn't known how this hub was started"},
 		"options of another start": {func(u *updateTest) {
 			u.release("good 2")
-			u.write(filepath.Join(u.data, "start-options"), "1\n--remote\n")
+			u.write(filepath.Join(u.data, "start-options"), "1\n--data-dir "+u.data+"\n--remote\n")
 		}, nil, "it isn't known how this hub was started"},
 		"a program that uses the database": {func(u *updateTest) {
 			u.release("good 2")

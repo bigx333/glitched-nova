@@ -404,12 +404,15 @@ LOG_FILE="${EFFECTIVE_DATA_DIR}/daemon.log"
 DAEMON_INFO_FILE="${EFFECTIVE_DATA_DIR}/daemon.json"
 REMOTE_TOKEN_FILE="${EFFECTIVE_DATA_DIR}/remote-token"
 
-# save_options keeps the ID of the hub's process and what it was started with, one
-# word per line, so that update.sh can start the next version the same way.
+# save_options keeps the ID of the hub's process, how its folder was chosen (which
+# decides its port), and its other options, one word per line, so that update.sh can
+# start the next version the same way.
 save_options() {
-  local file="${EFFECTIVE_DATA_DIR}/start-options"
+  local file="${EFFECTIVE_DATA_DIR}/start-options" folder=()
+  if [[ "${DEV_MODE}" -eq 1 ]]; then folder+=(--dev); fi
+  if [[ -n "${CUSTOM_DATA_DIR}${NOVA_DATA_DIR:-}" ]]; then folder+=(--data-dir "${EFFECTIVE_DATA_DIR}"); fi
   {
-    printf '%s\n' "$1"
+    printf '%s\n' "$1" "${folder[*]-}"
     if [[ "${REMOTE_MODE}" -eq 1 ]]; then printf '%s\n' --remote; fi
     if [[ -n "${LISTEN_ADDR}" ]]; then printf '%s\n' --listen "${LISTEN_ADDR}"; fi
   } >"${file}.tmp.$$" && mv -f "${file}.tmp.$$" "${file}" || warn "couldn't save the start options for update.sh"
