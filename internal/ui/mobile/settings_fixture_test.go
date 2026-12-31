@@ -68,6 +68,7 @@ func fillSettings(st *state.AppState) {
 
 // fillMachines gives the hub a peer, a sandbox and one that was deleted.
 func fillMachines(st *state.AppState) {
+	st.DaemonInfo = &protocol.DaemonInfo{Capabilities: []string{protocol.CapabilitySandboxDefaultSizes}}
 	st.SandboxProviders = []protocol.SandboxProviderInfo{
 		{ID: protocol.SandboxProviderBoat, Name: "boat.dev", Capabilities: protocol.SandboxCapabilities{SupportsFork: true, SupportsSnapshots: true}, Credentials: protocol.SandboxCredentialStatus{Configured: true, AccountEmail: "dev@example.com"}},
 		{ID: protocol.SandboxProviderDocker, Name: "Docker", Description: "Containers on the hub's own Docker.", Capabilities: protocol.SandboxCapabilities{SupportsBaseURL: true}, Credentials: protocol.SandboxCredentialStatus{Configured: true, Source: "local"}},

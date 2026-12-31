@@ -661,7 +661,14 @@ func (p *Pages) renderSandboxProvidersCard(st *state.AppState, q func() string, 
 }
 
 func renderSandboxDefaultSize(st *state.AppState, provider func() protocol.SandboxProviderInfo, q func() string, pal *ui.Memo[theme.Palette]) {
-	ui.DynamicOnFunc(provider, func(sp protocol.SandboxProviderInfo) {
+	ui.DynamicOnFunc(func() protocol.SandboxProviderInfo {
+		st.Track(state.DomainData)
+		// Older hubs also list sizes for one-off choices in the form.
+		if st.DaemonInfo == nil || !slices.Contains(st.DaemonInfo.Capabilities, protocol.CapabilitySandboxDefaultSizes) {
+			return protocol.SandboxProviderInfo{}
+		}
+		return provider()
+	}, func(sp protocol.SandboxProviderInfo) {
 		sizes := sp.Capabilities.Sizes
 		if len(sizes) == 0 {
 			return
@@ -671,15 +678,15 @@ func renderSandboxDefaultSize(st *state.AppState, provider func() protocol.Sandb
 		settingRowItem(key, "Default size", "", sp.Name+" sandbox", q, pal, func() {
 			sandboxSizePicker(idx, sizes).Key(key).Label(sp.Name + " default size").
 				OnChange(func() {
-					if st.Preferences.SandboxDefaultSizes == nil {
-						st.Preferences.SandboxDefaultSizes = make(map[protocol.SandboxProviderID]string)
-					}
 					var id string
 					if size := sizes[idx.Peek()]; !size.Default {
 						id = size.ID
 					}
-					st.Preferences.SandboxDefaultSizes[sp.ID] = id
-					persistPrefs(st)
+					st.SaveSandboxDefaultSize(sp.ID, id, func(err error) {
+						if err != nil {
+							idx.Set(sandboxSizeIndex(st.Preferences, sp))
+						}
+					})
 				})
 		})
 	}, sameSandboxSizes)
@@ -1227,7 +1234,7 @@ func (p *Pages) renderNewSandboxForm(st *state.AppState, pal *ui.Memo[theme.Pale
 		}
 		return protocol.SandboxProviderInfo{}
 	}, sameSandboxSizes)
-	sizeIdx := ui.NewSignal(-1)
+	var pickedSize string
 
 	ui.Show(func() bool { return len(configuredProviders.Get()) == 0 }, func() {
 		ui.Column().Key("sb-new-form").
@@ -1268,18 +1275,19 @@ func (p *Pages) renderNewSandboxForm(st *state.AppState, pal *ui.Memo[theme.Pale
 						Style(style.Grow(1), style.MinWidth(180))
 					ui.DynamicOnFunc(provider.Get, func(sp protocol.SandboxProviderInfo) {
 						// Follow the hub until this form has a choice of its own.
-						picked := false
+						pickedSize = ""
+						sizeIdx := ui.NewSignal(-1)
 						ui.Watch(func() int {
 							st.Track(state.DomainData)
 							return sandboxSizeIndex(st.Preferences, sp)
 						}, func(i, _ int) {
-							if !picked {
+							if pickedSize == "" {
 								sizeIdx.Set(i)
 							}
 						})
 						if sizes := sp.Capabilities.Sizes; len(sizes) > 0 {
 							sandboxSizePicker(sizeIdx, sizes).Key("sb-new-size").Label("Sandbox size").
-								OnChange(func() { picked = true })
+								OnChange(func() { pickedSize = sizes[sizeIdx.Peek()].ID })
 						}
 					}, sameSandboxSizes)
 				})
@@ -1313,10 +1321,8 @@ func (p *Pages) renderNewSandboxForm(st *state.AppState, pal *ui.Memo[theme.Pale
 							params := protocol.SandboxCreateParams{
 								ProviderID: sp.ID,
 								Name:       strings.TrimSpace(ss.NewSandboxName.Peek()),
+								Size:       pickedSize,
 								RepoURL:    strings.TrimSpace(ss.NewSandboxRepoURL.Peek()),
-							}
-							if i := sizeIdx.Peek(); i >= 0 && i < len(sp.Capabilities.Sizes) {
-								params.Size = sp.Capabilities.Sizes[i].ID
 							}
 							if sp.ID == protocol.SandboxProviderBoat {
 								params.SnapshotID = imgOrSnap

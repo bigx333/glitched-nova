@@ -139,6 +139,62 @@ func TestPreferencesAreSavedOnTheirHub(t *testing.T) {
 	}
 }
 
+type sizeHub struct {
+	heldPrefsHub
+}
+
+func (h sizeHub) Call(_ context.Context, method string, params, _ any) error {
+	if method != protocol.MethodSettingsUpdate {
+		return errors.New("unexpected call")
+	}
+	h.asked <- string(params.(protocol.SettingsUpdateParams).Patch)
+	return nil
+}
+
+// While another preference is being saved, changes to two providers must
+// both reach the hub, even if an ordinary save also follows them.
+func TestSandboxDefaultSizeSaves(t *testing.T) {
+	hub := sizeHub{heldPrefsHub{asked: make(chan string, 8), free: make(chan struct{}, 2)}}
+	st := NewAppState(hub)
+	answers := make(chan func(), 4)
+	st.asyncDispatch = func(fn func()) { answers <- fn }
+	st.ApplyHubPreferences(protocol.AppPreferences{UserName: "first"}, 0)
+	st.SavePreferences(st.Preferences)
+	select {
+	case <-hub.asked:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the first save did not start")
+	}
+	st.SaveSandboxDefaultSize(protocol.SandboxProviderBoat, "large", nil)
+	st.SaveSandboxDefaultSize(protocol.SandboxProviderDocker, "small", nil)
+	st.Preferences.UserName = "last"
+	st.SavePreferences(st.Preferences)
+	close(hub.free)
+	for range 4 {
+		select {
+		case apply := <-answers:
+			apply()
+		case <-time.After(5 * time.Second):
+			t.Fatal("a size change or ordinary save was lost")
+		}
+	}
+	for _, want := range []string{`{"sandboxDefaultSizes":{"boat":"large"}}`, `{"sandboxDefaultSizes":{"docker":"small"}}`, "last"} {
+		select {
+		case got := <-hub.asked:
+			if got != want {
+				t.Fatalf("got %q, want %q", got, want)
+			}
+		default:
+			t.Fatalf("missing %q", want)
+		}
+	}
+	// The next refresh must still take sizes changed by another app.
+	st.ApplyHubPreferences(protocol.AppPreferences{SandboxDefaultSizes: map[protocol.SandboxProviderID]string{"boat": "small"}}, st.PreferencesSeq())
+	if sizes := st.Preferences.SandboxDefaultSizes; len(sizes) != 1 || sizes["boat"] != "small" {
+		t.Fatalf("stale defaults after refresh: %v", sizes)
+	}
+}
+
 // folderHub refuses the folder "/bad", and answers when the test says so.
 type folderHub struct {
 	BaseBackend

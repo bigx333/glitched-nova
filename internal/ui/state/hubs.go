@@ -298,6 +298,7 @@ func (s *AppState) SwitchToHub(hub HubProfileView) {
 	s.CLIUpdateOutput = make(map[string]string)
 	s.CLIUpdateError = make(map[string]string)
 	s.Hosts, s.DeletedMachines = nil, nil
+	s.DaemonInfo = nil
 	s.SandboxProviders = nil
 	s.Sandboxes = nil
 	s.sandboxGitHub = sandboxGitHub{}

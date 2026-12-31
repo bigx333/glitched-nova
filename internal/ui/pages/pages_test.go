@@ -2525,7 +2525,7 @@ func TestSettingsMachinesAndSandboxesLightAndDark(t *testing.T) {
 		t.Fatalf("expected ~4m timeout for sandbox.create, got %v", createCalls[0].TimeoutRemaining)
 	}
 	crParams := createCalls[0].Params.(protocol.SandboxCreateParams)
-	if crParams.ProviderID != protocol.SandboxProviderBoat || crParams.Name != "boat-api" || crParams.Size != "default" {
+	if crParams.ProviderID != protocol.SandboxProviderBoat || crParams.Name != "boat-api" || crParams.Size != "" {
 		t.Fatalf("unexpected sandbox.create params: %+v", crParams)
 	}
 	if len(st.Sandboxes) != 1 || st.Sandboxes[0].Name != "boat-api" {
@@ -3642,6 +3642,7 @@ func TestSettingsInstructionsCaptainAndCrewPromptEditing(t *testing.T) {
 func TestNewSandboxUsesProviderSizes(t *testing.T) {
 	bk := newRecordingBackend()
 	st := state.NewAppState(bk)
+	st.DaemonInfo = &protocol.DaemonInfo{Capabilities: []string{"sandbox"}}
 	st.SandboxProviders = []protocol.SandboxProviderInfo{
 		{ID: protocol.SandboxProviderBoat, Credentials: protocol.SandboxCredentialStatus{Configured: true},
 			Capabilities: protocol.SandboxCapabilities{Sizes: []protocol.SandboxSizeSpec{{ID: "regular", Default: true}, {ID: "fast"}}}},
@@ -3661,12 +3662,16 @@ func TestNewSandboxUsesProviderSizes(t *testing.T) {
 		}
 		tt.Frame()
 	}
+	if tt.HasText("Default size") {
+		t.Error("old hub offers sizes but cannot save a default")
+	}
+	st.DaemonInfo.Capabilities = append(st.DaemonInfo.Capabilities, protocol.CapabilitySandboxDefaultSizes)
+	st.Touch(state.DomainData)
+	tt.Frame()
 	click("tiny")
-	bk.mu.Lock()
-	saved := slices.Clone(bk.updateSettings)
-	bk.mu.Unlock()
-	if len(saved) == 0 || saved[len(saved)-1].SandboxDefaultSizes[protocol.SandboxProviderDocker] != "tiny" {
-		t.Fatal("Docker size wasn't saved on the hub")
+	patches := bk.callsFor(protocol.MethodSettingsUpdate)
+	if len(patches) != 1 || string(patches[0].Params.(protocol.SettingsUpdateParams).Patch) != `{"sandboxDefaultSizes":{"docker":"tiny"}}` {
+		t.Errorf("expected just the Docker size, got %+v", patches)
 	}
 	click("New sandbox")
 	checkForm := func(want string, choices ...string) {
@@ -3706,6 +3711,17 @@ func TestNewSandboxUsesProviderSizes(t *testing.T) {
 	}
 	click("New sandbox")
 	checkForm("tiny", "tiny", "normal")
+	// The shown size is a suggestion. The hub may have a newer preference.
+	click("Create sandbox")
+	calls = bk.callsFor(protocol.MethodSandboxCreate)
+	if len(calls) != 2 || calls[1].Params.(protocol.SandboxCreateParams).Size != "" {
+		t.Fatalf("untouched form sent a size: %+v", calls)
+	}
+	click("normal")
+	patches = bk.callsFor(protocol.MethodSettingsUpdate)
+	if len(patches) != 2 || string(patches[1].Params.(protocol.SettingsUpdateParams).Patch) != `{"sandboxDefaultSizes":{"docker":""}}` {
+		t.Errorf("expected only the Docker default to be cleared, got %+v", patches)
+	}
 }
 
 func TestManagedSandboxesOnlyConfiguredProvidersInNewForm(t *testing.T) {

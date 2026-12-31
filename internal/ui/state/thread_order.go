@@ -2,8 +2,10 @@ package state
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"time"
 
@@ -218,8 +220,8 @@ func (s *AppState) SavePreferences(prefs protocol.AppPreferences) { s.SavePrefer
 // SavePreferencesThen saves prefs and tells done how it went, on the UI
 // thread. A failure is always said; what was chosen stays, and goes with the
 // next save. The hub shown now gets it, or none if another one is shown before
-// it is sent; done isn't told after such a switch. The worktree folder and the
-// sidebar's order don't go along: see SaveWorktreeFolder and MoveSidebarThread.
+// it is sent; done isn't told after such a switch. The worktree folder, the
+// sidebar's order and sandbox sizes are saved separately.
 func (s *AppState) SavePreferencesThen(prefs protocol.AppPreferences, done func(error)) {
 	if s == nil || s.Backend == nil {
 		return
@@ -239,6 +241,17 @@ func (s *AppState) SaveWorktreeFolder(folder string, done func(error)) {
 	s.save(save)
 }
 
+// SaveSandboxDefaultSize saves only this provider's entry. Another app may
+// have changed the others since the last refresh.
+func (s *AppState) SaveSandboxDefaultSize(provider protocol.SandboxProviderID, size string, done func(error)) {
+	if s == nil || s.Backend == nil {
+		return
+	}
+	save := s.newPrefsSave(protocol.AppPreferences{}, done)
+	save.sizes = map[protocol.SandboxProviderID]string{provider: size}
+	s.save(save)
+}
+
 func (s *AppState) save(save *prefsSave) {
 	if s.prefsAwaited {
 		s.preferencesSaved(save, fmt.Errorf("the hub's settings are not loaded yet: %w", ErrBackendUnavailable))
@@ -255,7 +268,8 @@ func (s *AppState) save(save *prefsSave) {
 // there nor says anything.
 type prefsSave struct {
 	prefs  protocol.AppPreferences
-	folder *string // the worktree folder, saved instead of prefs
+	folder *string                               // the worktree folder, saved instead of prefs
+	sizes  map[protocol.SandboxProviderID]string // just the provider being changed
 	hub    Backend
 	epoch  uint64
 	done   []func(error)
@@ -277,6 +291,13 @@ func (s *AppState) savePreferencesNow(save *prefsSave) error {
 	if save.folder != nil {
 		return save.hub.SetWorktreeFolder(ctx, *save.folder)
 	}
+	if save.sizes != nil {
+		patch, err := json.Marshal(map[string]any{"sandboxDefaultSizes": save.sizes})
+		if err != nil {
+			return err
+		}
+		return save.hub.Call(ctx, protocol.MethodSettingsUpdate, protocol.SettingsUpdateParams{Patch: patch}, nil)
+	}
 	_, err := save.hub.UpdateSettings(ctx, save.prefs)
 	return err
 }
@@ -286,6 +307,16 @@ func (s *AppState) preferencesSaved(save *prefsSave, err error) {
 		return
 	}
 	switch {
+	case err == nil && save.sizes != nil:
+		for _, prefs := range []*protocol.AppPreferences{&s.Preferences, s.hubPrefs} {
+			if prefs != nil {
+				if prefs.SandboxDefaultSizes == nil {
+					prefs.SandboxDefaultSizes = make(map[protocol.SandboxProviderID]string)
+				}
+				maps.Copy(prefs.SandboxDefaultSizes, save.sizes)
+			}
+		}
+		s.Touch(DomainData)
 	case err == nil && save.folder != nil:
 		s.Preferences.WorktreeFolder = *save.folder
 		if s.hubPrefs != nil {
@@ -296,6 +327,7 @@ func (s *AppState) preferencesSaved(save *prefsSave, err error) {
 		if s.hubPrefs != nil {
 			save.prefs.WorktreeFolder = s.hubPrefs.WorktreeFolder // not sent, nor is the order
 			save.prefs.SidebarThreadOrder = s.hubPrefs.SidebarThreadOrder
+			save.prefs.SandboxDefaultSizes = s.hubPrefs.SandboxDefaultSizes
 		}
 		s.hubPrefs = &save.prefs
 	case len(save.done) > 0 || !errors.Is(err, ErrBackendUnavailable):
@@ -317,11 +349,11 @@ func (s *AppState) enqueuePreferencesSave(prefs protocol.AppPreferences, done fu
 }
 
 // enqueueSave has preferences replace those that still wait for the same hub.
-// Folders each keep their turn: one may be taken and the next refused.
+// Folder and size changes keep their turns, each with its own answer.
 func (s *AppState) enqueueSave(save *prefsSave) {
 	s.prefsSaveMu.Lock()
 	i := slices.IndexFunc(s.pendingPrefs, func(was *prefsSave) bool {
-		return was.epoch == save.epoch && was.folder == nil && save.folder == nil
+		return was.epoch == save.epoch && was.folder == nil && save.folder == nil && was.sizes == nil && save.sizes == nil
 	})
 	if i >= 0 {
 		save.done = append(s.pendingPrefs[i].done, save.done...)
