@@ -238,3 +238,30 @@ func TestClaudeTaskRuns(t *testing.T) {
 		t.Fatalf("still running: %+v", s.tasks)
 	}
 }
+
+func TestClaudeTaskRestartWithoutRunID(t *testing.T) {
+	s := &claudeSession{events: make(chan AgentEvent, 12), canStopTask: true}
+	send := func(frame string) { s.followTask([]byte(frame)) }
+	start := `{"subtype":"task_started","task_id":"same","description":"run"}`
+	send(start)
+	first := s.tasks["same"].StopID
+	send(start)
+	second := s.tasks["same"].StopID
+	if second == "" || first == second || taskID(s.tasks, first) != "" {
+		t.Fatalf("a new start kept the old button: %q -> %q", first, second)
+	}
+	// A snapshot can supply a missing run ID. It is not another start.
+	send(`{"subtype":"background_tasks_changed","tasks":[{"task_id":"same","run_id":"02"}]}`)
+	if got := s.tasks["same"]; got.StopID != second || got.runID != "02" {
+		t.Fatalf("snapshot changed the button or lost its run: %+v", got)
+	}
+	send(start)
+	if got := s.tasks["same"]; got.StopID == second || got.StopID == "" || got.runID != "" {
+		t.Fatalf("ignored an unnumbered start after a numbered run: %+v", got)
+	}
+	send(`{"subtype":"task_started","task_id":"same","run_id":"03"}`)
+	send(`{"subtype":"task_notification","task_id":"same","status":"completed"}`)
+	if len(s.tasks) != 0 {
+		t.Fatalf("ignored unnumbered completion: %+v", s.tasks)
+	}
+}

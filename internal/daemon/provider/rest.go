@@ -182,20 +182,27 @@ func (s *claudeSession) followTask(raw []byte) {
 	if s.tasks == nil {
 		s.tasks = make(map[string]BackgroundWork)
 	}
-	// Claude orders a task's run IDs lexically. A resume replaces the
-	// handle even when the task never left the list. Older CLIs omit run_id.
-	remember := func(id, run, name string) BackgroundWork {
-		w, known := before[id]
-		if !known || run > w.runID {
-			w = newBackgroundWork(name)
-			w.runID = run
-			if !s.canStopTask {
-				w.StopID = ""
-			}
+	// A new start always retires the old handle, even on CLIs without
+	// run_id. Claude orders run IDs lexically when both are known.
+	started := func(run, name string) BackgroundWork {
+		w := newBackgroundWork(name)
+		w.runID = run
+		if !s.canStopTask {
+			w.StopID = ""
 		}
 		return w
 	}
-	if f.Subtype != "background_tasks_changed" && f.RunID < before[f.TaskID].runID {
+	remember := func(id, run, name string) BackgroundWork {
+		w, known := before[id]
+		if !known || (w.runID != "" && run != "" && run > w.runID) {
+			return started(run, name)
+		}
+		if w.runID == "" {
+			w.runID = run
+		}
+		return w
+	}
+	if current := before[f.TaskID].runID; current != "" && f.RunID != "" && f.RunID < current {
 		s.stateMu.Unlock()
 		return
 	}
@@ -211,7 +218,7 @@ func (s *claudeSession) followTask(raw []byte) {
 		if f.TaskID == "" || f.Backgrounded != nil && !*f.Backgrounded {
 			break
 		}
-		w := remember(f.TaskID, f.RunID, f.Description)
+		w := started(f.RunID, f.Description)
 		if tool := s.openTools[f.ToolUseID]; tool != nil {
 			w.Endless = endless(tool.Command)
 		}
@@ -223,7 +230,7 @@ func (s *claudeSession) followTask(raw []byte) {
 		case "completed", "failed", "stopped", "killed", "cancelled":
 			delete(s.tasks, f.TaskID)
 		default:
-			if w, ok := before[f.TaskID]; ok && f.RunID > w.runID {
+			if w, ok := before[f.TaskID]; ok && f.RunID != "" {
 				s.tasks[f.TaskID] = remember(f.TaskID, f.RunID, w.Name)
 			}
 		}
