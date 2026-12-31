@@ -59,6 +59,8 @@ type NovaChoices struct {
 	GlobalInstructions *string `json:"globalInstructions,omitempty"`
 	CaptainPrompt      *string `json:"captainPrompt,omitempty"`
 	CrewPrompt         *string `json:"crewPrompt,omitempty"`
+	// Old is set on a sandbox while its hub is away: the user may have changed these.
+	Old bool `json:"-"`
 }
 
 // Over returns own with the hub's choices in place of its own.

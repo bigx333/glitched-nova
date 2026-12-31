@@ -2074,7 +2074,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		if p.Value && p.IfLastMessage != nil {
 			th, err = s.store.GetThread(ctx, p.ID) // Somebody may have brought it back since.
 		} else {
-			th, err = s.store.SetThreadArchived(ctx, p.ID, p.Value)
+			th, err = s.engine.SetArchived(ctx, p.ID, p.Value)
 		}
 		if err != nil {
 			return nil, err
@@ -2266,6 +2266,19 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodThreadStop, p)
 		}
 		if err := s.engine.StopThread(ctx, req.CommandID, p); err != nil {
+			return nil, err
+		}
+		return protocol.OKResult{OK: true}, nil
+
+	case protocol.MethodThreadAtLimitReset:
+		p, err := decodeParams[protocol.ThreadAtLimitResetParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		if hostID := s.resolveThreadHost(ctx, p.ThreadID); hostID != "" {
+			return s.hosts.ProxyRPC(ctx, hostID, req.Method, p)
+		}
+		if err := s.engine.ChooseAtLimitReset(ctx, p); err != nil {
 			return nil, err
 		}
 		return protocol.OKResult{OK: true}, nil

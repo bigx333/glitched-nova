@@ -262,6 +262,7 @@ const (
 	EventPromptSuggestion   AgentEventKind = "prompt_suggestion"
 	EventCompacting         AgentEventKind = "compacting" // It begins to; an EventCompacted follows.
 	EventCompacted          AgentEventKind = "compacted"
+	EventUsageLimits        AgentEventKind = "usage_limits"
 	EventBackgroundWork     AgentEventKind = "background_work"
 	EventPlanUpdated        AgentEventKind = "plan_updated"
 	EventNotice             AgentEventKind = "notice"
@@ -310,6 +311,7 @@ type AgentEvent struct {
 	PromptSuggestion   *PromptSuggestionEvent   `json:"promptSuggestion,omitempty"`
 	Compacted          *CompactedEvent          `json:"compacted,omitempty"`
 	PlanUpdated        *PlanUpdatedEvent        `json:"planUpdated,omitempty"`
+	UsageLimits        *RateLimitUpdate         `json:"-"`
 }
 
 // PartOfInput reports whether ev only tells how much of a tool call's input has

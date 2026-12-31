@@ -18,7 +18,7 @@ import (
 	"glitched-nova/internal/protocol"
 )
 
-const threadSelectCols = `
+var threadSelectCols = `
 	t.id, t.code, t.kind, t.project_id,
 	COALESCE(t.parent_thread_id, (SELECT NULLIF(c.parent_thread_id, '') FROM crew_captains c WHERE c.thread_id = t.id)),
 	COALESCE(t.captain_id, (SELECT c.captain_id FROM crew_captains c WHERE c.thread_id = t.id)), t.automation_id,
@@ -30,7 +30,8 @@ const threadSelectCols = `
 	t.speed, t.disposition, t.snoozed_until, t.cache_expires, t.last_turn_ended_at, t.access_before_plan,
 	COALESCE((SELECT NULLIF(json_extract(value_json, '$.defaultPermissions'), '') FROM settings WHERE key = '` + settingKeyPreferences + `'), 'supervised'),
 	COALESCE((SELECT r.status || ' ' || r.started_at || ' ' || CASE WHEN r.status = 'aborted' AND r.error = '` + protocol.RunErrorRestarted + `' AND r.continues NOT IN ('', 'autopilot', '` + protocol.ContinuesStopped + `') THEN r.id ELSE '' END FROM runs r WHERE r.thread_id = t.id ORDER BY r.ordinal DESC LIMIT 1), ''),
-	EXISTS (SELECT 1 FROM queued_messages q WHERE q.thread_id = t.id), t.answered_at`
+	EXISTS (SELECT 1 FROM queued_messages q WHERE q.thread_id = t.id), t.answered_at,
+	(SELECT CASE WHEN ` + limitRun + ` THEN runs.id || ' ' || COALESCE(runs.limit_resets_at, 0) || ' ' || ` + limitThen + ` END FROM runs WHERE runs.thread_id = t.id ORDER BY runs.ordinal DESC LIMIT 1)`
 
 // --- Threads ---
 
@@ -1948,8 +1949,9 @@ func (s *Store) AbortActiveRuns(ctx context.Context, reason string) (int64, erro
 	const inactiveRuns = `SELECT id FROM runs WHERE status NOT IN ('starting', 'running', 'waiting')`
 	results, err := s.WriteTx(ctx, []sqlite.Statement{
 		{
-			SQL: `UPDATE runs SET status = CASE error WHEN ?1 THEN 'interrupted' ELSE 'aborted' END,
-				error = CASE error WHEN ?1 THEN '' ELSE ?2 END, completed_at = ?3 WHERE status IN ('starting', 'running', 'waiting')`,
+			// One with a limit_login was about to be stored as failed, see NoteRunLimit.
+			SQL: `UPDATE runs SET status = CASE WHEN error = ?1 THEN 'interrupted' WHEN limit_login <> '' THEN 'failed' ELSE 'aborted' END,
+				error = CASE WHEN error = ?1 THEN '' WHEN limit_login <> '' THEN 'Usage limit reached' ELSE ?2 END, completed_at = ?3 WHERE status IN ('starting', 'running', 'waiting')`,
 			Args: []any{runStopped, reason, nowNS},
 		},
 		{
@@ -1986,8 +1988,11 @@ const runStopped = "stopped by the user"
 // before the run does. One that was cut off and has yet to go on doesn't then.
 func StopRuns(threadID string) []sqlite.Statement {
 	return []sqlite.Statement{
-		{SQL: `UPDATE runs SET error = ? WHERE thread_id = ? AND status IN ('starting', 'running', 'waiting')`, Args: []any{runStopped, threadID}},
+		{SQL: `UPDATE runs SET error = ?, limit_choice = 'waits' WHERE thread_id = ? AND status IN ('starting', 'running', 'waiting')`, Args: []any{runStopped, threadID}},
 		{SQL: `UPDATE runs SET continues = '` + protocol.ContinuesStopped + `' WHERE thread_id = ? AND ` + cutOffRun, Args: []any{threadID}},
+		{SQL: `UPDATE runs SET continues = '` + protocol.ContinuesStopped + `' WHERE thread_id = ? AND ` + limitRun + ` AND NOT ` + goneOn, Args: []any{threadID}},
+		// The provider may have yet to say that a limit ended it.
+		{SQL: `UPDATE runs SET limit_choice = 'waits' WHERE thread_id = ? AND status = 'failed' AND NOT ` + goneOn, Args: []any{threadID}},
 	}
 }
 
@@ -1999,13 +2004,34 @@ const (
 
 	ofAutopilot = `EXISTS (SELECT 1 FROM pr_autopilot a WHERE a.thread_id = runs.thread_id AND (runs.id IN (a.automatic_run_id, a.stopped_run_id) OR a.needs_user = 1))`
 
-	// Its thread is archived, works elsewhere than on ?1, has gone on or waits for an answer.
-	forUser = `(NOT EXISTS (SELECT 1 FROM threads t WHERE t.id = runs.thread_id AND t.archived = 0 AND t.host_id IN ('', 'local', ?1))
-		OR thread_id IN (SELECT thread_id FROM subagent_peers)
-		OR EXISTS (SELECT 1 FROM runs later WHERE later.thread_id = runs.thread_id AND later.ordinal > runs.ordinal)
+	goneOn = `EXISTS (SELECT 1 FROM runs later WHERE later.thread_id = runs.thread_id AND later.ordinal > runs.ordinal)`
+
+	// Its thread is archived, has gone on or waits for an answer.
+	rests = `(NOT EXISTS (SELECT 1 FROM threads t WHERE t.id = runs.thread_id AND t.archived = 0)
+		OR runs.thread_id IN (SELECT thread_id FROM subagent_peers)
+		OR ` + goneOn + `
 		OR EXISTS (SELECT 1 FROM runtime_requests q WHERE q.thread_id = runs.thread_id AND q.status = 'pending'))`
 
-	mayContinue = cutOffRun + ` AND NOT ` + ofAutopilot + ` AND NOT ` + forUser + `
+	// The same, or it works elsewhere than on ?1.
+	forUser = `(` + rests + ` OR NOT EXISTS (SELECT 1 FROM threads t WHERE t.id = runs.thread_id AND t.host_id IN ('', 'local', ?1)))`
+
+	limitRun = `(runs.status = 'failed' AND runs.limit_login <> '')`
+)
+
+var (
+	// limitThen is the protocol.LimitThen of a limitRun. Its limit_choice is the user's
+	// ("continues" or "waits"), or empty: then their setting decides, also if they
+	// change it until the limit resets. What holds then is stored, see LeaveLimited.
+	limitThen = `CASE
+		WHEN runs.limit_login = '` + protocol.LimitLoginUnknown + `' OR runs.limit_choice = 'login' THEN 'login'
+		WHEN ` + ofAutopilot + ` OR ` + rests + ` OR NOT EXISTS (SELECT 1 FROM threads t WHERE t.id = runs.thread_id AND t.provider_id = runs.provider_id AND t.model_id = runs.model_id) THEN 'user'
+		WHEN runs.limit_choice <> '' THEN runs.limit_choice
+		WHEN COALESCE((SELECT json_extract(value_json, '$.autoResumeAfterLimit') FROM settings WHERE key = '` + settingKeyPreferences + `'), ` + fmt.Sprint(protocol.AutoResumeAfterLimitDefault) + `) THEN 'continues'
+		ELSE 'waits' END`
+
+	continuesAtReset = limitRun + ` AND runs.limit_resets_at IS NOT NULL AND ` + limitThen + ` = 'continues' AND NOT ` + forUser
+
+	mayContinue = `(` + cutOffRun + ` AND NOT ` + ofAutopilot + ` AND NOT ` + forUser + ` OR ` + continuesAtReset + `)
 		AND COALESCE((SELECT NULLIF(MAX(json_extract(value_json, '$.maxConcurrentAgents'), 0), 0) FROM settings WHERE key = '` + settingKeyPreferences + `'), 1000000)
 			> (SELECT COUNT(DISTINCT thread_id) FROM runs busy WHERE busy.status IN ('starting', 'running', 'waiting'))`
 )
@@ -2078,6 +2104,65 @@ func (s *Store) RunsToContinue(ctx context.Context) ([]protocol.Run, error) {
 	return out, nil
 }
 
+// NoteRunLimit stores that a usage limit ended the last run of a thread, whose
+// login it was and when the limit resets, if the provider said so. waits has the run
+// wait for the user whatever the setting says. What was known before stays.
+func (s *Store) NoteRunLimit(ctx context.Context, runID, login string, resetsAt *time.Time, waits bool) (bool, error) {
+	choice := ""
+	if waits {
+		choice = string(protocol.LimitWaits)
+	}
+	res, err := s.WriteTx(ctx, []sqlite.Statement{{
+		SQL: `UPDATE runs SET limit_login = CASE limit_login WHEN '' THEN ? ELSE limit_login END, limit_resets_at = ?,
+			limit_choice = CASE limit_choice WHEN '' THEN ? ELSE limit_choice END
+			WHERE id = ? AND limit_resets_at IS NULL AND NOT ` + goneOn,
+		Args: []any{login, nullTime(resetsAt), choice, runID},
+	}})
+	return err == nil && len(res) > 0 && res[0].Changes > 0, err
+}
+
+// ChooseAtLimitReset stores whether the user wants a run that ended at a usage limit
+// to go on by itself when that resets. It fails if the thread has gone on.
+func (s *Store) ChooseAtLimitReset(ctx context.Context, threadID, runID string, goOn bool) error {
+	choice := protocol.LimitWaits
+	if goOn {
+		choice = protocol.LimitContinues
+	}
+	res, err := s.WriteTx(ctx, []sqlite.Statement{{
+		SQL:  `UPDATE runs SET limit_choice = ? WHERE id = ? AND thread_id = ? AND limit_choice <> 'login' AND ` + limitRun + ` AND NOT ` + goneOn,
+		Args: []any{string(choice), runID, threadID},
+	}})
+	if err == nil && (len(res) == 0 || res[0].Changes == 0) {
+		return fmt.Errorf("%w: the thread no longer waits for this usage limit", ErrConflict)
+	}
+	return err
+}
+
+// LeaveLimited leaves it to the user whether a run goes on whose usage limit has reset.
+// Nothing that changes later starts it.
+// The user's choice stays if they made it after run was read.
+func (s *Store) LeaveLimited(ctx context.Context, run protocol.Run, why protocol.LimitThen) error {
+	_, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE runs SET limit_choice = ? WHERE id = ? AND limit_choice = ? AND ` + limitRun, Args: []any{string(why), run.ID, string(run.LimitChoice)}}})
+	return err
+}
+
+// RunsAtLimitReset returns the runs for which it is open whether they go on by
+// themselves when a usage limit resets, and has the next first.
+func (s *Store) RunsAtLimitReset(ctx context.Context) ([]protocol.Run, error) {
+	rows, err := s.readQuery(ctx, `SELECT `+runColumns+` FROM runs WHERE limit_login <> '' AND `+limitRun+` AND limit_resets_at IS NOT NULL
+		AND limit_choice IN ('', 'continues') AND NOT `+goneOn+`
+		AND EXISTS (SELECT 1 FROM threads t WHERE t.id = runs.thread_id AND t.host_id IN ('', 'local', ?1))
+		ORDER BY limit_resets_at, started_at`, s.localHost)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]protocol.Run, 0, len(rows.Values))
+	for _, r := range rows.Values {
+		out = append(out, scanRun(r))
+	}
+	return out, nil
+}
+
 // ThreadsWithRuns returns the thread of each run that isn't over, also of those
 // whose agent has yet to start.
 func (s *Store) ThreadsWithRuns(ctx context.Context) ([]string, error) {
@@ -2121,7 +2206,7 @@ func (s *Store) ClearLeftAttention(ctx context.Context) error {
 	return err
 }
 
-const runColumns = `id, thread_id, ordinal, provider_id, provider_session_id, model_id, status, error, usage_json, started_at, completed_at, started_by, answer, continues`
+const runColumns = `id, thread_id, ordinal, provider_id, provider_session_id, model_id, status, error, usage_json, started_at, completed_at, started_by, answer, continues, limit_login, limit_resets_at, limit_choice`
 
 func scanRun(r []any) protocol.Run {
 	run := protocol.Run{
@@ -2138,6 +2223,9 @@ func scanRun(r []any) protocol.Run {
 		StartedBy:         protocol.RunStarter(asString(r[11])),
 		Continues:         asString(r[13]),
 		Answer:            asString(r[12]),
+		LimitLogin:        asString(r[14]),
+		LimitResetsAt:     asTimePtr(r[15]),
+		LimitChoice:       protocol.LimitThen(asString(r[16])),
 	}
 	if u := asString(r[8]); u != "" {
 		var tu protocol.TokenUsage
@@ -3829,6 +3917,14 @@ func scanThread(r []any) protocol.Thread {
 	}
 	if len(r) > 43 {
 		thr.AnsweredAt = asTimePtr(r[43])
+	}
+	if len(r) > 44 {
+		if limit := strings.Fields(asString(r[44])); len(limit) == 3 {
+			thr.LastRunLimit = &protocol.RunLimit{RunID: limit[0], Then: protocol.LimitThen(limit[2])}
+			if ns, err := strconv.ParseInt(limit[1], 10, 64); err == nil && ns != 0 {
+				thr.LastRunLimit.ResetsAt = asTimePtr(ns)
+			}
+		}
 	}
 	return thr
 }

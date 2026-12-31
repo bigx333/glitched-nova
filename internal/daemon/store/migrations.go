@@ -1440,6 +1440,16 @@ var schemaMigrations = []Migration{
 		Statements: []string{`ALTER TABLE runs ADD COLUMN instructions_told TEXT`},
 	},
 	{
+		Version: 43,
+		Name:    "run_limits",
+		Statements: []string{
+			`ALTER TABLE runs ADD COLUMN limit_login TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE runs ADD COLUMN limit_resets_at INTEGER`,
+			`ALTER TABLE runs ADD COLUMN limit_choice TEXT NOT NULL DEFAULT ''`,
+			`CREATE INDEX idx_runs_limit ON runs(limit_resets_at) WHERE limit_login <> ''`,
+		},
+	},
+	{
 		Version:    44,
 		Name:       "tool_input",
 		Statements: []string{`ALTER TABLE turn_items ADD COLUMN input_json TEXT NOT NULL DEFAULT ''`},

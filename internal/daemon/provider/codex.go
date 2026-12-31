@@ -2610,6 +2610,7 @@ func (s *codexSession) handleNotification(method string, params json.RawMessage,
 		if u, ok := parseCodexRateLimitsUpdated(params); ok && s.adapter != nil {
 			u.AccountKey, u.Pooled = s.accountKey(), s.pooled()
 			s.adapter.rateLimits.apply(u)
+			s.emit(AgentEvent{Kind: EventUsageLimits, UsageLimits: &u})
 		}
 
 	case "turn/plan/updated":
@@ -3357,6 +3358,19 @@ func (a *CodexAdapter) loginAccountKey(sessionEnv ...map[string]string) string {
 		return ""
 	}
 	return accountpool.CodexLoginKey(raw)
+}
+
+// LoginID implements LoginTeller. An API key names no account, so its file tells it
+// from others. That also holds for a login that Codex renews, which is another then.
+func (a *CodexAdapter) LoginID(env map[string]string) string {
+	if key := a.loginAccountKey(env); key != "" {
+		return key
+	}
+	raw, err := os.ReadFile(filepath.Join(a.codexHomeDir(env), "auth.json"))
+	if err != nil || len(raw) == 0 {
+		return ""
+	}
+	return loginHash(string(raw))
 }
 
 func (a *CodexAdapter) loginKey() string { return a.loginAccountKey() }
