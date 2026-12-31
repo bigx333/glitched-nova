@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"sort"
@@ -40,6 +41,7 @@ type Registry struct {
 	cacheMu     sync.Mutex
 	adapters    map[string]ProviderAdapter
 	probes      map[string]protocol.ProviderInfo
+	probedOne   map[string]int               // How often ProbeOne has stored each.
 	flags       map[string]modelFlagOverride // key: providerID + "\x00" + modelID
 	flagMu      sync.Mutex                   // one change of flags at a time, saved and applied
 	saveFlags   func(protocol.ProviderSetModelFlagsParams) ([]protocol.ProviderSetModelFlagsParams, error)
@@ -57,9 +59,10 @@ type Registry struct {
 // NewRegistry creates a Registry initialized with the given adapters.
 func NewRegistry(adapters ...ProviderAdapter) *Registry {
 	r := &Registry{
-		adapters: make(map[string]ProviderAdapter, len(adapters)),
-		probes:   make(map[string]protocol.ProviderInfo, len(adapters)),
-		flags:    make(map[string]modelFlagOverride),
+		adapters:  make(map[string]ProviderAdapter, len(adapters)),
+		probes:    make(map[string]protocol.ProviderInfo, len(adapters)),
+		probedOne: make(map[string]int),
+		flags:     make(map[string]modelFlagOverride),
 
 		rateLimits: NewRateLimitStore(),
 		rlSpawned:  make(map[string]time.Time),
@@ -279,6 +282,9 @@ func (r *Registry) runRefresh(ctx context.Context, adapters []ProviderAdapter) e
 		info protocol.ProviderInfo
 		err  error
 	}
+	r.mu.RLock()
+	probedBefore := maps.Clone(r.probedOne)
+	r.mu.RUnlock()
 	results := make([]probeResult, len(adapters))
 	var wg sync.WaitGroup
 	for i, a := range adapters {
@@ -312,7 +318,10 @@ func (r *Registry) runRefresh(ctx context.Context, adapters []ProviderAdapter) e
 
 	r.mu.Lock()
 	for _, res := range results {
-		r.probes[res.id] = res.info
+		// ProbeOne ran meanwhile, such as after an install: it knows better.
+		if r.probedOne[res.id] == probedBefore[res.id] {
+			r.probes[res.id] = res.info
+		}
 	}
 	r.cacheLoaded = false
 	r.mu.Unlock()
@@ -380,6 +389,7 @@ func (r *Registry) ProbeOne(ctx context.Context, driverID string) (protocol.Prov
 
 	r.mu.Lock()
 	r.probes[adapter.DriverID()] = info
+	r.probedOne[adapter.DriverID()]++
 	enriched := r.applyFlagsToProviderLocked(info)
 	r.mu.Unlock()
 	if probeErr == nil {

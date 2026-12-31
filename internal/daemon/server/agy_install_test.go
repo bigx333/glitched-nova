@@ -3,7 +3,6 @@ package server_test
 import (
 	"context"
 	"errors"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -42,28 +41,6 @@ func stopWithin(t *testing.T, s *server.Server, d time.Duration) {
 
 var errNoAgy = errors.New("no agy")
 
-func TestMissingAgyIsInstalledInTheBackgroundOnASandbox(t *testing.T) {
-	var there atomic.Bool
-	began, finish, installed := make(chan struct{}), make(chan struct{}), make(chan struct{})
-	s := startForAgy(t, true, func() error {
-		if there.Load() {
-			return nil
-		}
-		return errNoAgy
-	}, func(ctx context.Context) error {
-		close(began)
-		<-finish
-		there.Store(true)
-		close(installed)
-		return nil
-	})
-	defer stopWithin(t, s, 10*time.Second)
-	// novad has started while the installer still runs.
-	<-began
-	close(finish)
-	<-installed
-}
-
 func TestAgyInstallNeverHoldsUpNovad(t *testing.T) {
 	began := make(chan struct{})
 	s := startForAgy(t, true, func() error { return errNoAgy }, func(ctx context.Context) error {
@@ -71,7 +48,7 @@ func TestAgyInstallNeverHoldsUpNovad(t *testing.T) {
 		<-ctx.Done() // A network that never answers.
 		return ctx.Err()
 	})
-	<-began
+	<-began // novad has started while the installer still runs.
 	stopWithin(t, s, 10*time.Second)
 }
 

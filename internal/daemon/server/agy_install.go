@@ -36,7 +36,7 @@ func (s *Server) installMissingAgy(ctx context.Context) {
 			return
 		}
 		install = func(ctx context.Context) error {
-			return runAgyInstaller(ctx, http.DefaultClient, agyInstallerURL, s.cliUpdateRunner())
+			return runAgyInstaller(ctx, http.DefaultTransport, agyInstallerURL, s.cliUpdateRunner())
 		}
 	}
 	for wait := agyInstallFirstWait; ; wait = min(2*wait, agyInstallMaxWait) {
@@ -82,11 +82,16 @@ func (s *Server) installAgyOnce(ctx context.Context, install func(context.Contex
 }
 
 // runAgyInstaller runs Google's installer, which checks what it downloads and
-// installs to ~/.local/bin. The script is only run once all of it has come.
-func runAgyInstaller(ctx context.Context, client *http.Client, url string, run func(ctx context.Context, command, env []string) (string, error)) error {
+// installs to ~/.local/bin. The script is only run once all of it has come,
+// and only from that address: a redirect is an error.
+func runAgyInstaller(ctx context.Context, transport http.RoundTripper, url string, run func(ctx context.Context, command, env []string) (string, error)) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return err
+	}
+	client := http.Client{
+		Transport:     transport,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 	resp, err := client.Do(req)
 	if err != nil {

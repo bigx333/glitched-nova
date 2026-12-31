@@ -681,6 +681,12 @@ func (s *AppState) nextID(prefix string) string {
 // catalogs attached to each provider.
 func (s *AppState) SetProviders(providers []protocol.ProviderInfo) {
 	s.Providers = providers
+	// What was asked of one machine before is older.
+	for hostID := range s.HostProviders {
+		if fresh := providersOf(providers, hostID); len(fresh) > 0 {
+			s.HostProviders[hostID] = fresh
+		}
+	}
 	s.ProvidersLoaded = true
 	s.ProvidersLoading = false
 	models := make([]protocol.ModelInfo, 0, len(providers)*4)
@@ -1194,8 +1200,12 @@ func (s *AppState) ProvidersForHost(hostID string) []protocol.ProviderInfo {
 			return slices.Clone(cached)
 		}
 	}
-	out := make([]protocol.ProviderInfo, 0, len(s.Providers))
-	for _, pr := range s.Providers {
+	return providersOf(s.Providers, hostID)
+}
+
+func providersOf(providers []protocol.ProviderInfo, hostID string) []protocol.ProviderInfo {
+	out := make([]protocol.ProviderInfo, 0, len(providers))
+	for _, pr := range providers {
 		if pr.HostID == hostID {
 			out = append(out, pr)
 		}

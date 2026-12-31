@@ -2798,6 +2798,22 @@ func TestErrorRecoveryHintGitCloneFailures(t *testing.T) {
 	}
 }
 
+// An answer about one machine from before agy was installed there doesn't hide
+// what the list of all machines says later.
+func TestProvidersOfAMachineFollowTheWholeList(t *testing.T) {
+	st := state.NewAppState(nil)
+	st.Hosts = []protocol.Host{{ID: "sb", Kind: protocol.HostKindSandbox}, {ID: "off", Kind: protocol.HostKindMachine}}
+	st.SetHostProviders("sb", []protocol.ProviderInfo{{ID: "antigravity"}})
+	st.SetHostProviders("off", []protocol.ProviderInfo{{ID: "claude", Available: true}})
+	st.SetProviders([]protocol.ProviderInfo{{ID: "antigravity", HostID: "local"}, {ID: "antigravity", HostID: "sb", Available: true}})
+	if _, _, missing := st.AntigravitySignIn("sb"); !missing {
+		t.Error("the sandbox still counts as one without agy")
+	}
+	if got := st.ProvidersForHost("off"); len(got) != 1 || !got[0].Available {
+		t.Errorf("a machine that the list leaves out lost its providers: %+v", got)
+	}
+}
+
 func TestAntigravitySignIn(t *testing.T) {
 	st := state.NewAppState(nil)
 	st.Hosts = []protocol.Host{

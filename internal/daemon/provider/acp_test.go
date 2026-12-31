@@ -2,6 +2,7 @@ package provider
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -561,10 +562,15 @@ func runHelperACP(args []string) {
 				case strings.HasPrefix(userText, "updates:"):
 					var updates []json.RawMessage
 					_ = json.Unmarshal([]byte(strings.TrimPrefix(userText, "updates:")), &updates)
+					end := map[string]any{"stopReason": "end_turn"}
 					for _, u := range updates {
+						if bytes.Contains(u, []byte(`"stopReason"`)) {
+							_ = json.Unmarshal(u, &end)
+							continue
+						}
 						writeFrame(map[string]any{"jsonrpc": "2.0", "method": "session/update", "params": map[string]any{"sessionId": p.SessionID, "update": u}})
 					}
-					writeFrame(map[string]any{"jsonrpc": "2.0", "id": rawID, "result": map[string]any{"stopReason": "end_turn"}})
+					writeFrame(map[string]any{"jsonrpc": "2.0", "id": rawID, "result": end})
 
 				case strings.HasPrefix(userText, "ask_permission"):
 					permResp := sendClientRequest("session/request_permission", map[string]any{

@@ -1797,7 +1797,7 @@ func (s *acpSession) SendTurn(ctx context.Context, input TurnInput) error {
 	}
 	s.activeTurnID = turnID
 	s.activeMessageID = msgID
-	s.textBlock.ended, s.thoughtBlock.ended = true, true
+	s.textBlock, s.thoughtBlock = acpTextBlock{}, acpTextBlock{} // Its message IDs may start anew.
 	s.failure = agyFailure{}
 	s.activePromptRPCID = rpcID
 	s.firstTurnSent = true
@@ -2289,6 +2289,13 @@ func (s *acpSession) handleMessage(line []byte) {
 	}
 }
 
+func acpEndedNormally(result json.RawMessage) bool {
+	var p struct {
+		StopReason string `json:"stopReason"`
+	}
+	return json.Unmarshal(result, &p) == nil && p.StopReason == "end_turn"
+}
+
 func (s *acpSession) handlePromptResponse(result json.RawMessage, rpcErr *acpRPCError, rawLine []byte) {
 	s.stateMu.Lock()
 	turnID := s.activeTurnID
@@ -2297,7 +2304,7 @@ func (s *acpSession) handlePromptResponse(result json.RawMessage, rpcErr *acpRPC
 	s.activeMessageID = ""
 	s.activePromptRPCID = 0
 	failed := ""
-	if rpcErr == nil && !s.ctrl.StopRequested() {
+	if rpcErr == nil && !s.ctrl.StopRequested() && acpEndedNormally(result) {
 		failed = s.failure.takeLocked()
 	}
 	s.stateMu.Unlock()
