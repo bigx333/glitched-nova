@@ -27,6 +27,7 @@ func messagePhone(t *testing.T) (*mockMobileBackend, *state.AppState, *Shell, *u
 	}
 	st.ActiveTurnItems["th-1"], st.ActiveRequests["th-1"] = nil, nil
 	st.SetThreadStatus("th-1", protocol.ThreadStatusIdle)
+	st.UpdateThreadCopies("th-1", func(th *protocol.Thread) { th.LastRunStatus = protocol.RunStatusInterrupted })
 	sh := NewShell()
 	messagesLoaded(st, sh, "th-1")
 	tt := newPhoneTester(t, st, sh)
@@ -54,6 +55,16 @@ func TestHoldingAMessageOffersItsActions(t *testing.T) {
 				t.Errorf("%s: %q offered: %v", text, a, ok)
 			}
 		}
+	}
+}
+
+// Without a turn that ended badly there is nothing to retry.
+func TestAnAnsweredMessageOffersNoRetry(t *testing.T) {
+	_, st, _, tt := messagePhone(t)
+	st.UpdateThreadCopies("th-1", func(th *protocol.Thread) { th.LastRunStatus = protocol.RunStatusCompleted })
+	holdByLabel(t, tt, "Second try")
+	if tt.HasText("Retry") || !tt.HasText("Edit") {
+		t.Errorf("texts=%q", tt.Texts())
 	}
 }
 

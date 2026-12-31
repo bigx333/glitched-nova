@@ -6057,6 +6057,8 @@ func TestSendAndRetryFailureRollback(t *testing.T) {
 			ID:        tid,
 			Title:     "Retry rollback",
 			Status:    protocol.ThreadStatusIdle,
+
+			LastRunStatus: protocol.RunStatusInterrupted,
 			CreatedAt: now,
 			UpdatedAt: now,
 		})

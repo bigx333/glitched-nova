@@ -10,6 +10,7 @@ import (
 
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/timeline"
 )
 
 // Action is something that a message offers, by the name that it shows.
@@ -31,7 +32,7 @@ const (
 const messageTimeout = 20 * time.Second
 
 // Actions returns what a message of the user or of the agent offers.
-func Actions(threadID string, m protocol.Message) []Action {
+func Actions(st *state.AppState, threadID string, m protocol.Message) []Action {
 	var out []Action
 	text := strings.TrimSpace(m.Text) != ""
 	if text {
@@ -46,7 +47,10 @@ func Actions(threadID string, m protocol.Message) []Action {
 	if state.IsPendingLaunchID(threadID) || !state.IsSavedMessageID(m.ID) {
 		return out // The hub doesn't know it yet.
 	}
-	out = append(out, Edit, Retry, Fork)
+	if out = append(out, Edit); endedBadly(st, threadID, m.ID) {
+		out = append(out, Retry)
+	}
+	out = append(out, Fork)
 	version, of := Version(m)
 	if of > 1 && version > 1 {
 		out = append(out, PreviousVersion)
@@ -55,6 +59,33 @@ func Actions(threadID string, m protocol.Message) []Action {
 		out = append(out, NextVersion)
 	}
 	return out
+}
+
+// endedBadly reports whether the chat rests after a turn that failed or was stopped or
+// cut off, that the user's message id started it, and that nothing else in the chat
+// offers to go on: neither the error, nor the notice of a restart or of a usage limit.
+func endedBadly(st *state.AppState, threadID, id string) bool {
+	th, ok := st.KnownThread(threadID)
+	if !ok || !st.CanRetry(threadID) || th.Archived || th.Status == protocol.ThreadStatusError || th.LastRunCutOff != "" || th.ContinuesSoon || th.LastRunLimit != nil {
+		return false
+	}
+	switch th.LastRunStatus {
+	case protocol.RunStatusFailed, protocol.RunStatusInterrupted, protocol.RunStatusAborted:
+	default:
+		return false
+	}
+	starter, run := "", ""
+	for _, m := range st.MessagesFor(threadID) {
+		switch {
+		case m.Role == protocol.RoleUser:
+			if m.RunID == "" || m.RunID != run { // Others were sent into the turn.
+				starter, run = m.ID, m.RunID
+			}
+		case starter == id && timeline.IsError(m):
+			return false
+		}
+	}
+	return starter == id
 }
 
 // Version returns which version of a message shows, from 1, and how many there
