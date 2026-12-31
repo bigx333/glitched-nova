@@ -700,14 +700,19 @@ func renderThought(s *Shell, key string, text func() string, of, in string) {
 		s.find.Mark(LabelBind(Body, text, mygostyle.Color{}), of, in)
 	})
 	ui.Show(func() bool { return !isOpen() }, func() {
-		LabelBind(Meta, func() string { return chat.FirstLines(text()) }, mygostyle.Color{}).
+		open := func() {
+			mygo.Haptics.Selection()
+			s.holdChat()
+			s.ExpandedItems[key] = true
+			s.touch()
+		}
+		shown := LabelBind(Meta, func() string { return chat.FirstLines(text()) }, mygostyle.Color{}).
 			Style(mygostyle.Width(mygostyle.Fill), mygostyle.TextColor(func() mygostyle.Color { return theme.Current().TextMuted }), mygostyle.MaxLines(chat.ThoughtLines)).
-			OnClick(func() {
-				mygo.Haptics.Selection()
-				s.holdChat()
-				s.ExpandedItems[key] = true
-				s.touch()
-			})
+			OnClick(open)
+		ui.Show(chat.HidesMore(text, shown), func() {
+			Button("m-all-"+key, ButtonSpec{Variant: ButtonGhost, Compact: true, Label: chat.ShowAll}).OnClick(open).
+				Style(mygostyle.AlignSelf(mygostyle.Start), mygostyle.Margin(0, 0, 0, -12)) // its text in line with the thought
+		})
 	})
 }
 

@@ -37,7 +37,10 @@ func WritesText(st *state.AppState, threadID string) func() bool {
 }
 
 // ThoughtLines is how many lines of a closed thought show.
-const ThoughtLines = 2
+const ThoughtLines = 4
+
+// ShowAll is what the button is called that opens a thought with more.
+const ShowAll = "Show all"
 
 // SubagentSteps is what the transcript of a subagent is called.
 const SubagentSteps = "What it did"
@@ -71,16 +74,26 @@ func EarlierSteps(left int, all bool) string {
 	return fmt.Sprintf("Show %d earlier steps", left)
 }
 
-// FirstLines is a thought as it shows while it is closed, without empty lines.
+// FirstLines is a thought as it shows while it is closed, without empty lines. It
+// has a line more than there is room for, so that a longer thought ends in "…".
 func FirstLines(thought string) string {
-	lines := make([]string, 0, ThoughtLines)
+	lines := make([]string, 0, ThoughtLines+1)
 	for line := range strings.Lines(thought) {
 		if line = strings.TrimSpace(line); line == "" {
 			continue
 		}
-		if lines = append(lines, line); len(lines) == ThoughtLines {
+		if lines = append(lines, line); len(lines) > ThoughtLines {
 			break
 		}
 	}
 	return strings.Join(lines, "\n")
+}
+
+// HidesMore reports whether a closed thought is longer than what shows of it, in
+// shown. Only a frame tells how a line wraps; more lines are known before it.
+func HidesMore(thought func() string, shown ui.Element) func() bool {
+	cut := shown.Truncated()
+	return func() bool {
+		return strings.Count(FirstLines(thought()), "\n") >= ThoughtLines || cut.Get()
+	}
 }
