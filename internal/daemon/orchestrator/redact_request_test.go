@@ -19,6 +19,21 @@ func TestRedactionKeepsOnceOnly(t *testing.T) {
 
 // The card shows the change without the secrets in it, says so, and says when it
 // was cut.
+func TestHideInParts(t *testing.T) {
+	const a, b = "-----BEGIN KEY-----\naaaaaaaaaa\na=\n", "-----BEGIN KEY-----\r\nbbbbbbbbbb\r\nb=\r\n"
+	hide := hideInParts(map[string]string{"A": a, "B": b, "PIN": "1234", "WORD": "correct horse"})
+	for _, tc := range []struct{ name, in, want string }{
+		{"whole", "x\n" + a + "y\n", "x\n[A]\n[A]\n[A]\ny\n"},
+		{"whole, other line ends", strings.ReplaceAll(a, "\n", "\r\n") + strings.ReplaceAll(b, "\r\n", "\n"), "[A]\r\n[A]\r\n[A]\r\n[B]\n[B]\n[B]\n"},
+		{"a part", "bbbbbbbbbb\r\nb=\r\n", "[B]\r\nb=\r\n"},
+		{"one line", "pw = correct horse # 1234", "pw = [WORD] # 1234"},
+	} {
+		if got := hide(tc.in); got != tc.want {
+			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
 func TestRequestedFiles(t *testing.T) {
 	key := "-----BEGIN-----\nabcdef\n-----END-----"
 	long := strings.Repeat("line\n", maxRequestedPatch/5)
@@ -29,7 +44,7 @@ func TestRequestedFiles(t *testing.T) {
 		{Path: "long", Status: "added", Spans: []textdiff.Span{{OldLine: 1, NewLine: 1, New: long}}},
 		{Path: "after", Status: "added", Spans: []textdiff.Span{{OldLine: 1, NewLine: 1, New: "x\n"}}},
 	}, map[string]string{"KEY": strings.ReplaceAll(key, "\n", "\r\n")})
-	if f := got[0]; f.Patch != "@@ -1,2 +1,2 @@\n-a\n+b\n [KEY]\n" || !f.Partial || !strings.Contains(f.Note, "Secrets are hidden") {
+	if f := got[0]; f.Patch != "@@ -1,4 +1,4 @@\n-a\n+b\n [KEY]\n [KEY]\n [KEY]\n" || !f.Partial || !strings.Contains(f.Note, "Secrets are hidden") {
 		t.Errorf("with a secret: %+v", f)
 	}
 	if f := got[1]; !strings.Contains(f.Patch, "[KEY]") || strings.Contains(f.Patch, "END") || !f.Partial {

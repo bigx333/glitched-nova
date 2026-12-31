@@ -1,13 +1,12 @@
 package orchestrator
 
 import (
-	"maps"
+	"cmp"
 	"slices"
 	"strings"
 	"unicode/utf8"
 
 	"glitched-nova/internal/daemon/provider"
-	"glitched-nova/internal/daemon/secrets"
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/redact"
 	"glitched-nova/internal/textdiff"
@@ -48,26 +47,40 @@ func requestedFiles(edits []provider.FileEdit, vals map[string]string) []protoco
 	return out
 }
 
-// hideInParts returns secrets.Redact for text that can have only some lines of a
+// hideInParts is redact.Text for text that can have only some lines of a
 // secret, with other line ends than the secret has: a hunk begins and ends anywhere.
+// Each line of a secret stays a line, so those after it keep their numbers.
 func hideInParts(vals map[string]string) func(string) string {
-	var lines []string // and the names for them, in turn
-	for _, name := range slices.Sorted(maps.Keys(vals)) {
-		v := strings.ReplaceAll(vals[name], "\r\n", "\n")
-		if !strings.Contains(v, "\n") {
+	type part struct{ text, mask string }
+	var parts []part
+	for name, v := range vals {
+		v = strings.Trim(strings.ReplaceAll(v, "\r\n", "\n"), "\n")
+		if len(v) < redact.MinLength {
 			continue
 		}
-		if len(v) >= redact.MinLength {
-			lines = append(lines, v, "["+name+"]")
-		}
-		for l := range strings.Lines(v) {
+		lines := strings.Split(v, "\n")
+		masks := slices.Clone(lines)
+		for i, l := range lines {
+			if strings.TrimSpace(l) != "" {
+				masks[i] = "[" + name + "]"
+			}
 			if l = strings.TrimSpace(l); len(l) >= redact.MinLength {
-				lines = append(lines, l, "["+name+"]")
+				parts = append(parts, part{l, "[" + name + "]"})
 			}
 		}
+		for _, end := range []string{"\n", "\r\n"} {
+			parts = append(parts, part{strings.Join(lines, end), strings.Join(masks, end)})
+		}
 	}
-	byLine := strings.NewReplacer(lines...)
-	return func(s string) string { return byLine.Replace(secrets.Redact(s, vals)) }
+	// The first that fits counts: the longest.
+	slices.SortFunc(parts, func(a, b part) int {
+		return cmp.Or(cmp.Compare(len(b.text), len(a.text)), strings.Compare(a.text, b.text), strings.Compare(a.mask, b.mask))
+	})
+	pairs := make([]string, 0, 2*len(parts))
+	for _, p := range parts {
+		pairs = append(pairs, p.text, p.mask)
+	}
+	return strings.NewReplacer(pairs...).Replace
 }
 
 // cutPatch cuts patch to n bytes, after a line if there is one.
