@@ -163,20 +163,21 @@ func TestCrewListGroupsCountsAndOrder(t *testing.T) {
 	be := &archiveBackend{archived: []protocol.Thread{archived(crewMember("a-1", idle, 3)), crewMember("i-old", idle, 50)}}
 	l := openCrewList(t, 720, be, mixedCrew()...)
 
-	// It opens on those at work, with those that need the user, who count there.
-	l.wantTexts("6", "Working 3", "Idle 2", "Done 2")
+	// It opens on those at work, with those that need the user on top. These
+	// count as idle, and archived ones not at all.
+	l.wantTexts("6", "Working 2", "Idle 3", "Done 1")
 	if l.tt.HasText("All 6") {
 		t.Error("the filter still offers all")
 	}
 	l.wantRows("opened", "needs w-new w-old")
 
 	// Crew that need the user stay, whatever the filter.
-	l.click("Idle 2")
+	l.click("Idle 3")
 	l.wantRows("idle", "needs i-new i-old")
-	l.click("Done 2")
+	l.click("Done 1")
 	l.wantRows("done", "needs d-new a-1")
-	l.wantTexts("done", "archived")
-	l.click("Working 3")
+	l.wantTexts("done", "Archived", "archived")
+	l.click("Working 2")
 	l.wantRows("working again", "needs w-new w-old")
 
 	// Only a change of membership fetches archived crew again.
@@ -195,7 +196,9 @@ func TestCrewListGroupsCountsAndOrder(t *testing.T) {
 	if got := be.lists.Load(); got != n+1 {
 		t.Errorf("archiving a member fetched archived crew %d times, want once", got-n)
 	}
-	l.wantTexts("5", "Idle 1", "Done 3")
+	l.wantTexts("5", "Idle 2", "Done 1")
+	l.click("Done 1")
+	l.wantRows("archived", "needs d-new a-1 i-old")
 
 	// One added and archived while the card was away is found on return.
 	l.visible.Set(false)
@@ -203,8 +206,48 @@ func TestCrewListGroupsCountsAndOrder(t *testing.T) {
 	be.archived = append(be.archived, archived(crewMember("a-2", idle, 4)))
 	l.visible.Set(true)
 	l.settle()
-	l.wantTexts("5", "Done 4")
+	l.wantTexts("5", "Done 1")
+	l.wantRows("archived meanwhile", "needs d-new a-2 a-1 i-old")
 }
+
+// Crew whose run completed are done without anybody settling them.
+func TestCrewListOpensOnWhatIsUseful(t *testing.T) {
+	finished := func(id string, minutes int) protocol.Thread {
+		th := crewMember(id, idle, minutes)
+		th.LastRunStatus = protocol.RunStatusCompleted
+		return th
+	}
+	crew := []protocol.Thread{finished("f-old", 9), finished("f-new", 3), crewMember("i-1", idle, 1), crewMember("i-2", idle, 2), crewMember("i-3", idle, 4), crewMember("w-1", working, 5)}
+	l := openCrewList(t, 720, &archiveBackend{}, crew...)
+	l.wantRows("somebody works", "w-1")
+	l.wantTexts("Working 1", "Idle 3", "Done 2")
+	l.set("w-1", func(t *protocol.Thread) { t.Status, t.LastRunStatus = idle, protocol.RunStatusCompleted })
+	l.settle()
+	l.wantRows("the last one finished", "f-new w-1 f-old")
+	if !l.tt.Checked("Done 3") {
+		t.Error("the filter doesn't say what it shows")
+	}
+	// It stays there, and goes back when it is opened again.
+	l.set("i-1", func(t *protocol.Thread) { t.Status = working })
+	l.settle()
+	l.wantRows("one starts", "f-new w-1 f-old")
+	l.visible.Set(false)
+	l.settle()
+	l.visible.Set(true)
+	l.settle()
+	l.wantRows("opened again", "i-1")
+	// What the user chose stays.
+	l.click("Idle 2")
+	l.visible.Set(false)
+	l.settle()
+	l.visible.Set(true)
+	l.settle()
+	l.wantRows("chosen", "i-2 i-3")
+	// Somebody that needs the user is reason enough to stay on Working.
+	l = openCrewList(t, 720, &archiveBackend{}, append(crew[:2:2], settled(crewMember("d-1", idle, 1)), settled(crewMember("d-2", idle, 1)), settled(crewMember("d-3", idle, 1)), crewMember("needs", waiting, 9))...)
+	l.wantRows("needs you", "needs")
+}
+
 
 func TestCrewListKeepsStillWhileRead(t *testing.T) {
 	l := openCrewList(t, 720, &archiveBackend{}, mixedCrew()...)
@@ -222,7 +265,7 @@ func TestCrewListKeepsStillWhileRead(t *testing.T) {
 	l.set("w-new", func(t *protocol.Thread) { t.Status = idle })
 	l.set("i-old", func(t *protocol.Thread) { t.Status = working })
 	l.wantRows("hovered", "needs w-new w-old")
-	l.wantTexts("Working 3")
+	l.wantTexts("Working 2", "Idle 3")
 
 	// So does one that leaves the crew.
 	l.crew = slices.DeleteFunc(l.crew, func(t protocol.Thread) bool { return t.ID == "w-old" })
@@ -259,7 +302,7 @@ func TestArchivedCrewBroughtBackLeavesTheList(t *testing.T) {
 	gone := crewMember("a-1", idle, 5)
 	gone.Archived = true
 	l := openCrewList(t, 720, &archiveBackend{archived: []protocol.Thread{gone}}, crewMember("c-1", idle, 1))
-	l.click("Done 1")
+	l.click("Done 0")
 	l.wantRows("archived", "a-1")
 	asked := l.be.lists.Load()
 	l.be.archived = nil
@@ -283,6 +326,8 @@ func TestCrewListPaging(t *testing.T) {
 			t.Errorf("%d rows, want %d", got, want)
 		}
 	}
+	count(8) // Nobody works, so it opens on the idle ones.
+	l.click("Working 0")
 	count(0)
 	l.wantTexts("No working crew.")
 	l.click("Idle 40")
@@ -319,7 +364,7 @@ func TestCrewListPaging(t *testing.T) {
 	l.visible.Set(true)
 	l.settle()
 	count(40)
-	if !l.tt.Checked("Idle 38") {
+	if !l.tt.Checked("Idle 40") {
 		t.Error("the filter was lost")
 	}
 	l.click("Show less")
@@ -333,7 +378,7 @@ func TestCrewListPaging(t *testing.T) {
 	l.sync()
 	l.settle()
 	l.click("Show more (24 left)")
-	l.click("Working 10")
+	l.click("Working 8")
 	count(10)
 	if err := l.tt.Hover("c03"); err != nil {
 		t.Fatal(err)
@@ -360,12 +405,12 @@ func TestCrewListShortAndEmpty(t *testing.T) {
 	l.crew = append(l.crew, mixedCrew()...)
 	l.sync()
 	l.tt.Frame()
-	if l.tt.HasText("Idle 3") || l.tt.HasText("Show more") {
+	if l.tt.HasText("Idle 4") || l.tt.HasText("Show more") {
 		t.Error("the filter or paging came while the pointer was over the rows")
 	}
 	l.tt.MoveTo(ui.Point{})
 	l.settle()
-	l.click("Idle 3")
+	l.click("Idle 4")
 	l.crew = l.crew[:2]
 	l.sync()
 	l.visible.Set(false)
@@ -380,8 +425,7 @@ func TestCrewListShortAndEmpty(t *testing.T) {
 	l.wantTexts("No working crew.")
 	// However short the list, the filter leads to archived crew.
 	l = openCrewList(t, 720, &archiveBackend{archived: []protocol.Thread{archived(crewMember("a-1", idle, 3))}})
-	l.wantTexts("0", "No working crew.")
-	l.click("Done 1")
+	l.wantTexts("0", "Archived")
 	l.wantRows("archived only", "a-1")
 
 	var crew []protocol.Thread
@@ -391,8 +435,6 @@ func TestCrewListShortAndEmpty(t *testing.T) {
 	be := &archiveBackend{}
 	be.fail.Store(true)
 	l = openCrewList(t, 720, be, crew...)
-	l.wantTexts("No working crew.")
-	l.click("Idle 10")
 	if l.tt.HasText("Show more") || len(strings.Fields(l.rows())) != 10 {
 		t.Errorf("ten rows need no paging; texts=%q", l.tt.Texts())
 	}
