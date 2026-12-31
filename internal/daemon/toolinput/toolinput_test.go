@@ -128,6 +128,7 @@ func TestShortFormIsTheMainArgument(t *testing.T) {
 		{"glob", `{"pattern":"{a,b}/*.ts"}`, "{a,b}/*.ts", `{"pattern":"{a,b}/*.ts"}`},
 		{"search", `{"SearchPath":"/w","Query":"total"}`, "{", `{"pattern":"total","path":"/w"}`},
 		{"Grep", `{"path":"/w/src"}`, "/w/src", "/w/src"},
+		{"Grep", `{"pattern":"src","path":"src"}`, "src", `{"pattern":"src","path":"src"}`},
 	} {
 		if _, short := Filter(tc.tool, false, tc.input, tc.summary); short != tc.want {
 			t.Errorf("%s: %s, want %s", tc.tool, short, tc.want)

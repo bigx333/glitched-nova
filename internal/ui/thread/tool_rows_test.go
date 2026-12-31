@@ -152,7 +152,8 @@ func TestDeniedCallSaysSo(t *testing.T) {
 }
 
 // Agents give the text of a failed command as its output and as its error. It
-// shows once, as the error, and a long one only with its end.
+// shows once, as the error. The hub has only the start of a long error, so that
+// is taken from the output.
 func TestFailedCallShowsItsErrorOnce(t *testing.T) {
 	long := strings.Repeat("a line of the build\n", 400) + "the last line"
 	for name, tc := range map[string]struct {
@@ -160,7 +161,7 @@ func TestFailedCallShowsItsErrorOnce(t *testing.T) {
 		times                int
 	}{
 		"same":      {"Exit code 3\nboom", "Exit code 3\nboom", "boom", 1},
-		"cut":       {long[len(long)-4096:], long, "the last line", 1},
+		"cut":       {long, long[:497] + "...", "the last line", 1},
 		"different": {"compiling\nboom", "exit code 3", "exit code 3", 1},
 		"no output": {"", "boom", "boom", 1},
 	} {

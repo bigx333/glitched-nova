@@ -2565,15 +2565,15 @@ func renderToolResult(st *state.AppState, ts *chatViewState, threadID string, it
 		if !chat.HasToolOutput(st, threadID, item) {
 			return
 		}
-		fields, text := chat.ToolResult(st, threadID, item, names)
+		fields, text, failed := chat.ToolResult(st, threadID, item, names)
 		ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(theme.Space6), mygostyle.Padding(theme.Space4, 0, 0, 0)).Children(func() {
 			theme.Label(theme.SmallStrong, "Result", theme.Roles.Text)
 			renderToolFields(ts, item.ID, fields, true)
-			if text == "" && item.Error == "" && len(fields) > 0 {
+			if text == "" && failed == "" && len(fields) > 0 {
 				return
 			}
 			toolWell(pFn, func() {
-				long, failed := text, item.Error
+				long := text
 				if text == "" {
 					long = failed // An error by itself can be as long as an output.
 				}

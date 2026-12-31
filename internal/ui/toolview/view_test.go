@@ -27,6 +27,7 @@ func TestTitles(t *testing.T) {
 		{"Grep", `{"pattern":"total","path":"/repo/.github"}`, `Searched for "total" in .github`},
 		{"Grep", `{"pattern":"total","path":"/repo"}`, `Searched for "total"`},
 		{"Grep", `{"pattern":"total","path":"."}`, `Searched for "total"`},
+		{"Grep", `{"pattern":"src","path":"src"}`, `Searched for "src" in src`},
 		{"grep", `{"pattern":"total","path":"/usr/lib/go"}`, `Searched for "total" in go`},
 		{"Glob", `{"pattern":"{a,b}/*.ts"}`, `Looked for files "{a,b}/*.ts"`},
 		{"glob", `{"globPattern":"*.go","targetDirectory":"/repo/cmd"}`, `Looked for files "*.go" in cmd`},

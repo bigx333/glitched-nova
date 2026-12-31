@@ -40,9 +40,9 @@ var (
 	hump = regexp.MustCompile(`([a-z0-9])([A-Z])`)
 )
 
-// mainKeys are the arguments that stand for all of them in a list of calls, the
+// MainKeys are the arguments that stand for all of them in a list of calls, the
 // first that is there.
-var mainKeys = []string{"command", "cmd", "file_path", "filePath", "path", "pattern", "query", "url", "description"}
+var MainKeys = []string{"command", "cmd", "file_path", "filePath", "path", "pattern", "query", "url", "description"}
 
 var (
 	// The agents' own tools that search. What they are given a path for is only
@@ -54,13 +54,19 @@ var (
 	folderKeys = []string{"path", "directory", "target_directory", "targetDirectory", "SearchPath", "SearchDirectory"}
 )
 
-// MainKeys returns the arguments that stand for all of them in a list of calls
-// of a tool. The first that is there does.
-func MainKeys(toolName string) []string {
-	if isOneOf(strings.TrimSpace(toolName), searches) {
-		return slices.Concat(soughtKeys, mainKeys)
+// ofSearch returns the short form of a search, or "" if v isn't one: what it
+// looks for, and as a JSON object if there is a folder or it reads as JSON.
+func ofSearch(name string, v any) string {
+	sought, folder := firstText(v, soughtKeys), firstText(v, folderKeys)
+	switch {
+	case sought == "" || !isOneOf(name, searches):
+		return ""
+	case folder != "":
+		return fit(object{{"pattern", sought}, {"path", folder}}, maxSummary)
+	case beginsAsJSON(sought):
+		return fit(object{{"pattern", sought}}, maxSummary)
 	}
-	return mainKeys
+	return cut(sought, maxSummary)
 }
 
 // Filter returns what the hub may keep and show of a call's arguments, and
@@ -84,16 +90,10 @@ func Filter(toolName string, mcp bool, input, summary string) (string, string) {
 		if b, err := marshal(v); err == nil {
 			input = string(b)
 		}
-		if main := firstText(v, MainKeys(toolName)); main != "" && !mcp {
-			if isOneOf(name, searches) {
-				if folder := firstText(v, folderKeys); folder != "" && folder != main || beginsAsJSON(main) {
-					short := object{{"pattern", main}, {"path", folder}}
-					if folder == "" || folder == main {
-						short = short[:1]
-					}
-					return input, fit(short, maxSummary)
-				}
-			}
+		if short := ofSearch(name, v); short != "" && !mcp {
+			return input, short
+		}
+		if main := firstText(v, MainKeys); main != "" && !mcp {
 			return input, cut(main, maxSummary)
 		}
 		if mcp || raw {

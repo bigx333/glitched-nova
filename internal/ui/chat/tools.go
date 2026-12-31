@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -47,21 +48,28 @@ func HasToolOutput(st *state.AppState, threadID string, item protocol.TurnItem) 
 	return ToolOutput(st, threadID, item) != "" || item.Error != "" || item.JournalLength > 0
 }
 
-// ToolResult puts what a tool call gave into words, as toolview.Result does. It
-// leaves out what only is the error of the call: many agents give a failed call
-// the same text for both, and the error shows by itself.
-func ToolResult(st *state.AppState, threadID string, item protocol.TurnItem, names toolview.Names) ([]toolview.Field, string) {
+// ToolResult puts what a tool call gave into words, as toolview.Result does, and
+// returns why it failed. Many agents give a failed call one text for both: then
+// it is only the reason, all of it that there is.
+func ToolResult(st *state.AppState, threadID string, item protocol.TurnItem, names toolview.Names) (fields []toolview.Field, text, failed string) {
 	out := ToolOutput(st, threadID, item)
 	if isError(out, item.Error) {
-		return nil, ""
+		return nil, "", strings.TrimSpace(out)
 	}
-	return toolview.Result(out, names)
+	fields, text = toolview.Result(out, names)
+	return fields, text, item.Error
 }
 
+// The hub keeps this much of the start of an error, with "..." after it.
+const maxError = 500
+
 func isError(out, failed string) bool {
-	s, failed := strings.TrimSpace(strings.TrimLeft(out, "\uFFFD")), strings.TrimSpace(failed)
-	// The hub cuts the start of a long output, but not of an error.
-	return s != "" && (s == failed || len(out) >= maxPreview && strings.HasSuffix(failed, s))
+	out, failed = strings.TrimSpace(out), strings.TrimSpace(failed)
+	if failed == "" || out == failed {
+		return failed != ""
+	}
+	start, isCut := strings.CutSuffix(failed, "...")
+	return isCut && len(failed) >= maxError-utf8.UTFMax && strings.HasPrefix(out, start) // It isn't cut within a letter.
 }
 
 // OffersFullOutput reports whether the output of a tool call can be loaded. Not

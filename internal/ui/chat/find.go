@@ -559,14 +559,17 @@ func (f *Find) find(query string) *findMatches {
 				add(e, it.ID, FindFile(i), file, nil)
 			}
 		}
+		failed := it.Error
 		if HasToolOutput(f.st, f.Thread, it) {
-			fields, text := ToolResult(f.st, f.Thread, it, f.Names)
+			var fields []toolview.Field
+			var text string
+			fields, text, failed = ToolResult(f.st, f.Thread, it, f.Names)
 			for i, field := range fields {
 				add(e, it.ID, FindField(fields, i, true), field.Label+"\n"+field.Value, nil)
 			}
 			add(e, it.ID, FindOutput, text, nil)
 		}
-		add(e, it.ID, FindError, it.Error, nil)
+		add(e, it.ID, FindError, failed, nil)
 		outer := under
 		under = append(slices.Clip(under), it.ID)
 		for _, step := range toolview.MergeTodos(timeline.Work(items, it.ID)) {

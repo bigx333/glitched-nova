@@ -249,24 +249,27 @@ func renderSubagentSteps(st *state.AppState, s *Shell, pg *toolPage, names toolv
 }
 
 func renderToolOutput(st *state.AppState, pg *toolPage, item func() protocol.TurnItem, names toolview.Names, track func()) {
-	result := func() ([]toolview.Field, string) {
+	result := func() ([]toolview.Field, string, string) {
 		track()
 		return chat.ToolResult(st, pg.key.ThreadID, item(), names)
 	}
-	failed := func() string { return item().Error }
+	failed := func() string {
+		_, _, s := result()
+		return s
+	}
 	text := func() string {
-		_, s := result()
+		_, s, _ := result()
 		return s
 	}
 	hasFields := func() bool {
-		f, _ := result()
+		f, _, _ := result()
 		return len(f) > 0
 	}
 	ui.Column().Style(style.Width(style.Fill), style.Gap(8)).Children(func() {
 		Label(MetaStrong, "Result", theme.Roles.Text)
 		ui.Show(hasFields, func() {
 			ui.Dynamic(func() {
-				f, _ := result()
+				f, _, _ := result()
 				renderToolFields(f)
 			})
 		})
