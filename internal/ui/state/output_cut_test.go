@@ -16,4 +16,8 @@ func TestOutputFromTheMiddleIsCut(t *testing.T) {
 	if s.CommandOutputs[other].Cut {
 		t.Error("nothing is missing")
 	}
+	s.addCommandOutput(other, "nine\n", 32, false)
+	if !s.CommandOutputs[other].Cut {
+		t.Error("the gap isn't noticed")
+	}
 }

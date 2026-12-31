@@ -15,7 +15,7 @@ type ItemKey struct{ ThreadID, ItemID string }
 type CommandOutput struct {
 	Text string
 	Full bool // All of it was loaded.
-	Cut  bool // Its beginning was left out.
+	Cut  bool // Some of it is missing.
 }
 
 // maxCommandOutputs is how many commands' output is kept. For older ones the
@@ -47,18 +47,19 @@ func appendLiveCommandOutput(cur, chunk string, replace bool) string {
 }
 
 // addCommandOutput takes what a running command printed. Once all of its output
-// is here, that is nothing new. offset tells an app that comes in the middle that
-// it lacks the beginning.
+// is here, that is nothing new. A piece that starts after the end of what is here
+// shows that some is missing: the app joined late, or was away for a while.
 func (s *AppState) addCommandOutput(key ItemKey, chunk string, offset int64, replace bool) {
-	cur, had := s.CommandOutputs[key]
-	if !cur.Full {
-		text := appendLiveCommandOutput(cur.Text, chunk, replace)
-		all := len(chunk)
-		if !replace {
-			all += len(cur.Text)
-		}
-		s.keepCommandOutput(key, CommandOutput{Text: text, Cut: cur.Cut && !replace || !had && offset > 0 || len(text) < all})
+	cur := s.CommandOutputs[key]
+	if cur.Full {
+		return
 	}
+	if replace {
+		cur = CommandOutput{}
+	}
+	text := appendLiveCommandOutput(cur.Text, chunk, replace)
+	cut := cur.Cut || offset > int64(len(cur.Text)) || len(text) < len(cur.Text)+len(chunk)
+	s.keepCommandOutput(key, CommandOutput{Text: text, Cut: cut})
 }
 
 // SetFullOutput keeps all that a tool call which has ended has printed.

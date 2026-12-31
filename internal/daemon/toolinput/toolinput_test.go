@@ -131,10 +131,20 @@ func TestBrokenArgumentsWithinArgumentsAreHidden(t *testing.T) {
 	if strings.Contains(in, "hunter") || !strings.Contains(in, hidden) {
 		t.Error(in)
 	}
+	for _, call := range []string{
+		`{"NAME":"request_credentials","ARGUMENTS":{"reason":"hunter"}}`,
+		`{"calls":[{"name":"type","arguments":"{\"text\":\"hunter\"}"}]}`,
+		`{"arguments_json":"{\"name\":\"type_text\",\"arguments\":{\"text\":\"hunter\"}}"}`,
+	} {
+		if in, _ = Filter("mcp__nova__tool_call", true, call, ""); strings.Contains(in, "hunter") || !strings.Contains(in, hidden) {
+			t.Error(in)
+		}
+	}
 	// Other texts may well begin so, and stay as they are.
 	for _, want := range []string{
 		`{"file_path":"a.js","new_string":"{ a: 1"}`,
 		`{"input":"{ console.log(1) }"}`,
+		`{"new_string":"[{\"name\":\"type\",\"input\":\"text\"}]"}`,
 		`{"file_path":"a.json","new_string":"{\n  \"a\": [1, 2]\n}\n"}`,
 	} {
 		if in, _ = Filter("mcp__x__call", true, want, ""); in != want {

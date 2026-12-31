@@ -20,7 +20,10 @@ const (
 
 const hidden = "[hidden]"
 
-// argumentKeys hold the arguments of a tool that is called through another.
+// nameKeys hold the name of a tool that is called through another.
+var nameKeys = []string{"name", "tool", "toolName", "title"}
+
+// argumentKeys hold its arguments.
 var argumentKeys = []string{"input", "arguments", "arguments_json", "argumentsJson", "rawInput"}
 
 // jsonKeys are those that hold JSON if they are a text.
@@ -135,41 +138,62 @@ func bareName(name string) string {
 
 // hide replaces the arguments that hold a secret by their name, also in JSON
 // that is passed as a text, and all arguments of a tool that somebody types to.
-func hide(v any) any {
+func hide(v any) any { return hideIn(v, true) }
+
+// hideIn is hide for a part of a message. What looks like a call in there is
+// one only if calls: a file that is edited may have the same names.
+func hideIn(v any, calls bool) any {
 	switch v := v.(type) {
 	case object:
-		if slices.ContainsFunc(v, func(m member) bool {
+		if calls && slices.ContainsFunc(v, func(m member) bool {
 			name, _ := m.value.(string)
-			return slices.Contains([]string{"name", "tool", "toolName", "title"}, m.key) && typing.MatchString(bareName(name))
+			return isOneOf(m.key, nameKeys) && typing.MatchString(bareName(name))
 		}) {
 			for i, m := range v {
-				if slices.Contains(argumentKeys, m.key) {
+				if isOneOf(m.key, argumentKeys) {
 					v[i].value = hidden
 				}
 			}
 		}
 		for i, m := range v {
-			if secretKey.MatchString(hump.ReplaceAllString(m.key, "${1}_${2}")) && holdsText(m.value) {
+			text, isText := m.value.(string)
+			inJSON := isText && isOneOf(m.key, jsonKeys)
+			switch {
+			case secretKey.MatchString(hump.ReplaceAllString(m.key, "${1}_${2}")) && holdsText(m.value),
+				inJSON && broken(text): // Nobody can tell what is in it.
 				v[i].value = hidden
-			} else if s, _ := m.value.(string); slices.Contains(jsonKeys, m.key) && broken(s) {
-				v[i].value = hidden // Nobody can tell what is in it.
-			} else {
-				v[i].value = hide(m.value)
+			case inJSON:
+				v[i].value = hideInText(text, calls)
+			default:
+				v[i].value = hideIn(m.value, calls)
 			}
 		}
 	case []any:
 		for i := range v {
-			v[i] = hide(v[i])
+			v[i] = hideIn(v[i], calls)
 		}
 	case string:
-		if in, whole := parse(v); whole {
-			was, _ := marshal(in)
-			if raw, err := marshal(hide(in)); err == nil && !bytes.Equal(raw, was) {
-				return string(raw)
-			}
-		}
+		return hideInText(v, false)
 	}
 	return v
+}
+
+// hideInText returns s as it is unless it is JSON with something to hide.
+func hideInText(s string, calls bool) string {
+	in, whole := parse(s)
+	if !whole {
+		return s
+	}
+	was, _ := marshal(in)
+	if raw, err := marshal(hideIn(in, calls)); err == nil && !bytes.Equal(raw, was) {
+		return string(raw)
+	}
+	return s
+}
+
+// isOneOf ignores case, as the reader of the arguments does.
+func isOneOf(key string, keys []string) bool {
+	return slices.ContainsFunc(keys, func(k string) bool { return strings.EqualFold(k, key) })
 }
 
 // broken reports whether s begins like JSON arguments but can't be read.
