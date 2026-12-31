@@ -266,6 +266,10 @@ func TestALongDraftKeepsItsButtonsInView(t *testing.T) {
 		if send, ok := a.Find("Send"); !ok || send.Y+send.H > step.h {
 			t.Errorf("%s: Send is at %+v (found %v) in a view %v high", step.name, send, ok, step.h)
 		}
+		// The conversation keeps some room under the header.
+		if box, ok := a.Find(draftPrompt); !ok || box.Y < theme.HeaderHeight+40 {
+			t.Errorf("%s: the editor is at %+v (found %v), over the conversation", step.name, box, ok)
+		}
 	}
 	a.attachData("shot.png", shot.Bytes())
 	for range 4 {

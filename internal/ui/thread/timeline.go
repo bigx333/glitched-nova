@@ -519,9 +519,11 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 						toEnd()
 					}
 					view, docked := root.Size(), dock.Size()
+					// The header stays, and two lines of the conversation.
+					const above = theme.HeaderHeight + 2*composerLineHeight
 					renderComposer(st, cs, composerOptions{
 						KeyPrefix: "chat-" + threadID,
-						Room:      func() float32 { return view.Get().Height - docked.Get().Height - theme.HeaderHeight },
+						Room:      func() float32 { return view.Get().Height - docked.Get().Height - above },
 						ThreadID:  threadID,
 						IsHome:    false,
 						IsRunningFn: func() bool {
