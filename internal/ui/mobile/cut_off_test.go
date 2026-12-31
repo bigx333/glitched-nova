@@ -48,3 +48,20 @@ func TestPhoneOffersToContinueAfterARestart(t *testing.T) {
 		t.Errorf("sent %+v", be.sent)
 	}
 }
+
+func TestPhoneSaysThatAChatContinuesAfterARestart(t *testing.T) {
+	st, _, tt := toolsChat(t, 320, 1, false)
+	st.Backend, st.Connection = &mockMobileBackend{}, state.ConnConnected
+	changeChat(st, tt, func() {
+		st.UpdateThreadCopies(toolsThread, func(th *protocol.Thread) {
+			th.Status, th.ActiveRunID, th.LastRunStatus, th.ContinuesSoon = protocol.ThreadStatusIdle, "", protocol.RunStatusAborted, true
+		})
+	})
+	advanceFrames(tt, 200*time.Millisecond)
+	const text = "Nova restarted on Prod VPS while the agent was working. This chat continues soon."
+	wantTexts(t, tt, text)
+	wantNoTexts(t, tt, chat.Continue)
+	if r := findRect(t, tt, text); r.X < 0 || r.X+r.W > 320 {
+		t.Errorf("the text is at %+v", r)
+	}
+}

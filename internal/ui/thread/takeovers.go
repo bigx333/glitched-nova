@@ -32,6 +32,9 @@ type takeoverUIState struct {
 	EnvValues  map[string]map[string]*ui.Signal[string]
 	EnvReveals map[string]map[string]*ui.Signal[bool]
 
+	// SecretAnswers has the choices for secret questions, by request and question.
+	SecretAnswers map[string]map[string]*state.QuestionAnswer
+
 	// AllFiles has the requests whose card shows all of their changes.
 	AllFiles map[string]*ui.Signal[bool]
 
@@ -87,7 +90,7 @@ func (ts *takeoverUIState) takesAllowKey(st *state.AppState, pending []protocol.
 		questions := clarifyQuestions(shown)
 		draft := st.QuestionDraft(shown)
 		q := questions[min(max(draft.Step.Peek(), 0), len(questions)-1)]
-		return ui.Untrack(func() bool { return clarifyAnswered(q, draft.Answer(q.ID)) })
+		return ui.Untrack(func() bool { return clarifyAnswered(q, ts.answer(draft, shown, q)) })
 	case protocol.RequestKindEnvRequest:
 		return false
 	}
@@ -128,6 +131,35 @@ func newTakeoverUIState() *takeoverUIState {
 		EnvValues:  make(map[string]map[string]*ui.Signal[string]),
 		EnvReveals: make(map[string]map[string]*ui.Signal[bool]),
 		AllFiles:   make(map[string]*ui.Signal[bool]),
+
+		SecretAnswers: make(map[string]map[string]*state.QuestionAnswer),
+	}
+}
+
+// answer returns the choice for q, a question of req. That for a secret one goes
+// with its card.
+func (ts *takeoverUIState) answer(draft *state.QuestionDraft, req protocol.RuntimeRequest, q protocol.ClarifyQuestion) *state.QuestionAnswer {
+	if !q.Secret {
+		return draft.Answer(q.ID)
+	}
+	of := ts.SecretAnswers[req.Key()]
+	if of == nil {
+		of = make(map[string]*state.QuestionAnswer)
+		ts.SecretAnswers[req.Key()] = of
+	}
+	if of[q.ID] == nil {
+		of[q.ID] = state.NewQuestionAnswer()
+	}
+	return of[q.ID]
+}
+
+// forgetSecrets drops the choices for secret questions that are closed.
+func (ts *takeoverUIState) forgetSecrets(pending []protocol.RuntimeRequest) {
+	for key := range ts.SecretAnswers {
+		if !slices.ContainsFunc(pending, func(r protocol.RuntimeRequest) bool { return r.Key() == key }) {
+			delete(ts.SecretAnswers, key)
+			delete(ts.EnvReveals, key)
+		}
 	}
 }
 
@@ -231,6 +263,7 @@ func renderTakeoverStack(st *state.AppState, threadID string, composerFocused fu
 		container.Children(func() {
 			ui.DynamicOn(func() takeoverViewKey {
 				pending := pendingFn()
+				ts.forgetSecrets(pending)
 				if len(pending) == 0 {
 					return takeoverViewKey{}
 				}
@@ -443,6 +476,18 @@ func takeoverMinimizeButton(ts *takeoverUIState, reqID string) {
 	}, func() { ts.Minimized.Set(true) })
 }
 
+// revealButton shows and hides what a masked field has.
+func revealButton(key string, reveal *ui.Signal[bool]) {
+	theme.Button(key, theme.ButtonSpec{Variant: theme.ButtonGhost, Label: "Show"}).
+		Label(func() string {
+			if reveal.Get() {
+				return "Hide"
+			}
+			return "Show"
+		}).
+		OnClick(func() { reveal.Set(!reveal.Peek()) })
+}
+
 func takeoverShortLabel(req protocol.RuntimeRequest, idx int) string {
 	if req.Title != "" {
 		return req.Title
@@ -489,7 +534,7 @@ func renderClarifyTakeover(
 	}, func(step int) {
 		q := questions[step]
 
-		picked := draft.Answer(q.ID)
+		picked := ts.answer(draft, req, q)
 		selSig, otherSig, useOtherSig := picked.Selected, picked.Other, picked.UseOther
 
 		allowOther := q.AllowOther || len(q.Options) == 0
@@ -585,14 +630,16 @@ func renderClarifyTakeover(
 			clearActionFocus()
 			answers := make(map[string][]string, len(questions))
 			for _, qq := range questions {
-				qID := qq.ID
-				a := draft.Answer(qID)
+				a := ts.answer(draft, req, qq)
 				vals := slices.Clone(a.Selected.Peek())
-				otherTxt := strings.TrimSpace(a.Other.Peek())
-				if otherTxt != "" && (a.UseOther.Peek() || len(vals) == 0) {
+				otherTxt := a.Other.Peek()
+				if !qq.Secret { // A space can be a part of a password.
+					otherTxt = strings.TrimSpace(otherTxt)
+				}
+				if strings.TrimSpace(otherTxt) != "" && (a.UseOther.Peek() || len(vals) == 0) {
 					vals = append(vals, otherTxt)
 				}
-				answers[qID] = vals
+				answers[qq.ID] = vals
 			}
 			st.ResolveRequest(req, protocol.RuntimeRequestResolution{
 				Decision: "confirm",
@@ -884,6 +931,11 @@ func renderClarifyTakeover(
 									guard.Keys(inpEl, ui.KeyEnter)
 									theme.Body.Apply(inpEl).Style(s.TextColor(func() s.Color { return theme.Current().Text }))
 									theme.FieldFrame(inpEl, theme.Palette{}, theme.SizeLarge)
+									if q.Secret {
+										reveal := ts.envReveal(req.Key(), q.ID)
+										inp.Password(func() bool { return !reveal.Get() })
+										revealButton("clarify-rev-"+req.Key()+"-"+q.ID, reveal)
+									}
 								})
 						})
 					}
@@ -1129,16 +1181,7 @@ func renderEnvRequestTakeover(st *state.AppState, ts *takeoverUIState, threadID 
 						theme.Mono.Apply(inpEl).Style(s.TextColor(func() s.Color { return theme.Current().Text }))
 						theme.FieldFrame(inpEl, theme.Palette{}, theme.SizeDefault)
 						if f.Secret {
-							theme.Button("env-rev-"+req.Key()+"-"+f.Key, theme.ButtonSpec{Variant: theme.ButtonGhost, Label: "Show"}).
-								Label(func() string {
-									if revealSig.Get() {
-										return "Hide"
-									}
-									return "Show"
-								}).
-								OnClick(func() {
-									revealSig.Set(!revealSig.Peek())
-								})
+							revealButton("env-rev-"+req.Key()+"-"+f.Key, revealSig)
 						}
 					})
 				})
