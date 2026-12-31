@@ -117,7 +117,9 @@ func TestRetryOnlyAfterATurnThatEndedBadly(t *testing.T) {
 // What the hub refuses is undone, also after the messages have moved.
 func TestRefusedChangesAreUndone(t *testing.T) {
 	version := func(st *state.AppState, run state.RunCall) { SwitchVersion(st, run, tid, "m", 1) }
-	edit := func(st *state.AppState, run state.RunCall) { EditMessage(st, run, tid, "m", " c ", nil) }
+	edit := func(st *state.AppState, run state.RunCall) {
+		EditMessage(st, run, protocol.MessageEditParams{ThreadID: tid, MessageID: "m", Text: "c"}, nil)
+	}
 	for name, c := range map[string]struct {
 		do  func(*state.AppState, state.RunCall)
 		hub state.Backend
@@ -154,7 +156,7 @@ func TestRefusedChangeLeavesNewerOnes(t *testing.T) {
 		EditMessage(st, func(_ time.Duration, work func(context.Context) error, done func(error)) {
 			meanwhile(&st.ActiveMessages[tid][0])
 			done(work(context.Background()))
-		}, tid, "m", "b", func(ok bool) { answers = append(answers, ok) })
+		}, protocol.MessageEditParams{ThreadID: tid, MessageID: "m", Text: "b"}, func(err error) bool { answers = append(answers, err == nil); return false })
 		if st.TextGaps(tid) == gaps {
 			t.Error("the messages aren't read again")
 		}
@@ -178,7 +180,7 @@ func TestNothingIsAskedOfAMessageBeingSent(t *testing.T) {
 	st.ActiveMessages[tid] = []protocol.Message{{ID: id, Role: protocol.RoleUser, Text: "a", VersionCount: 2}}
 	run := func(time.Duration, func(context.Context) error, func(error)) { t.Error("the hub is asked") }
 	told := false
-	EditMessage(st, run, tid, id, "b", func(ok bool) { told = !ok })
+	EditMessage(st, run, protocol.MessageEditParams{ThreadID: tid, MessageID: id, Text: "b"}, func(err error) bool { told = err != nil; return told })
 	SwitchVersion(st, run, tid, id, 1)
 	RetryMessage(st, run, tid, id)
 	ForkThread(st, run, tid, id, nil, nil)

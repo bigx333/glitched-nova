@@ -457,3 +457,9 @@ func (s *Server) ResumesAfterLimit(ctx context.Context) bool {
 	prefs, err := s.store.GetPreferences(ctx)
 	return err == nil && prefs.AutoResumeAfterLimitEnabled()
 }
+
+// CopyHistoryForTest copies the chat of a thread on hostID, which cli reaches, as
+// the hub does in the background.
+func (s *Server) CopyHistoryForTest(ctx context.Context, hostID, threadID string, cli *client.Client) error {
+	return s.fetchAndCacheRemoteThreadHistory(ctx, hostID, cli, threadID, remoteHistoryFetchOptions{})
+}

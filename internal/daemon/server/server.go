@@ -750,7 +750,7 @@ func New(cfg Config) (*Server, error) {
 			NotReached:      s.novadNotReached,
 			HostDeleted:     s.errIfMachineDeleted,
 			OnProxyActivity: s.onRemoteProxyActivity,
-			EnterHost:       s.enterSandbox,
+			EnterHost:       s.enterHost,
 			LocalStatus:     s.localHostStatus,
 			PeerSession:     s.servePoolRelay,
 		})
@@ -810,6 +810,7 @@ func New(cfg Config) (*Server, error) {
 	}
 	if sbReg != nil {
 		sbReg.Logins = st
+		sbReg.GetPreferences = st.GetPreferences
 	}
 	if sbReg != nil && sbReg.BoatOAuth() != nil {
 		sbReg.BoatOAuth().SetOnChange(func() {
@@ -1441,7 +1442,7 @@ func (s *Server) Sandboxes() *sandbox.Registry { return s.sandboxes }
 func (s *Server) HostID() string { return s.hostID }
 
 func (s *Server) capabilities() []string {
-	caps := []string{"pty", "git", "fs", "search", "ports", "mcp", "hosts", "sandbox", protocol.CapabilityKeepLowerAccess}
+	caps := []string{"pty", "git", "fs", "search", "ports", "mcp", "hosts", "sandbox", protocol.CapabilityKeepLowerAccess, protocol.CapabilitySandboxDefaultSizes}
 	if s.cfg.SandboxGitHub != nil {
 		caps = append(caps, protocol.CapabilitySandboxGitHub)
 	}

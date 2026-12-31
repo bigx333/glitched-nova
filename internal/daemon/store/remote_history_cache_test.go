@@ -25,6 +25,8 @@ func TestRemoteThreadHistoryCacheCRUDAndPagination(t *testing.T) {
 	m3 := protocol.Message{ID: "m3", ThreadID: "th-remote", Role: protocol.RoleUser, Text: "third", CreatedAt: base.Add(2 * time.Second)}
 	m4 := protocol.Message{ID: "m4", ThreadID: "th-remote", Role: protocol.RoleAssistant, Text: "fourth", CreatedAt: base.Add(3 * time.Second)}
 
+	addHosts(t, st, "host-boat")
+
 	// Miss before upsert.
 	if _, ok, err := st.GetRemoteThreadHistoryCache(ctx, protocol.MessageListParams{ThreadID: "th-remote"}); err != nil || ok {
 		t.Fatalf("expected cache miss, got ok=%v err=%v", ok, err)
@@ -275,6 +277,7 @@ func TestRemoteThreadHistoryCacheKnowsItsGaps(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer st.Close()
+	addHosts(t, st, "host")
 	start := time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)
 	seq := int64(0)
 	save := func(before string, from, to int) {

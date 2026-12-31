@@ -143,6 +143,15 @@ func (m *mockBackend) Call(_ context.Context, method string, params any, result 
 		if p, ok := params.(protocol.ThreadRollbackParams); ok {
 			m.rollbackCalls = append(m.rollbackCalls, p)
 		}
+		if out, ok := result.(*protocol.ThreadRollbackResult); ok {
+			*out = protocol.ThreadRollbackResult{OK: true, Undo: &protocol.RollbackUndo{ID: "undo-1", Files: 1}}
+		}
+	case protocol.MethodThreadRollbackPreview:
+		// The machine takes the latest one if none is named.
+		if out, ok := result.(*protocol.ThreadRollbackPreview); ok && len(m.checkpoints) > 0 {
+			latest := slices.MaxFunc(m.checkpoints, func(a, b protocol.Checkpoint) int { return a.TurnIndex - b.TurnIndex })
+			*out = protocol.ThreadRollbackPreview{CheckpointID: latest.ID, State: "seen", CopyLimit: 1 << 30, Files: []protocol.RollbackFile{{Path: "main.go", Action: protocol.RollbackChanges, Uncommitted: true}}}
+		}
 	case protocol.MethodWorktreeList:
 		if out, ok := result.(*protocol.WorktreeListResult); ok {
 			out.Worktrees = slices.Clone(m.worktrees)
@@ -1387,12 +1396,32 @@ func TestSlashPlanSkillForkAndRollbackActions(t *testing.T) {
 		t.Fatalf("expected second /plan to toggle back to PermissionSupervised, got %+v", mb.updatedThreads)
 	}
 
-	// 3. Rollback button calls git.checkpoints then thread.rollback with latest checkpoint cp-2.
+	// 3. Rollback button asks first, then calls thread.rollback with latest checkpoint cp-2, and offers its undo.
 	if err := tt.Click("Rollback"); err != nil {
 		t.Fatalf("click Rollback button failed: %v", err)
 	}
-	if len(mb.rollbackCalls) != 1 || mb.rollbackCalls[0].ThreadID != tid || mb.rollbackCalls[0].CheckpointID != "cp-2" {
+	if len(mb.rollbackCalls) != 0 || st.Modal == nil || !strings.Contains(st.Modal.Body, "main.go: changes, has uncommitted edits") {
+		t.Fatalf("Rollback doesn't ask first: %+v, %+v", mb.rollbackCalls, st.Modal)
+	}
+	if tt.HasText("Undo rollback") {
+		t.Fatal("there is no rollback to undo yet")
+	}
+	yes := st.Modal.OnConfirm
+	st.Modal = nil
+	yes()
+	tt.Frame()
+	if len(mb.rollbackCalls) != 1 || mb.rollbackCalls[0].ThreadID != tid || mb.rollbackCalls[0].CheckpointID != "cp-2" || mb.rollbackCalls[0].State != "seen" {
 		t.Fatalf("expected thread.rollback for latest checkpoint cp-2, got %+v", mb.rollbackCalls)
+	}
+	if !tt.HasText("Undo rollback") {
+		t.Fatalf("the undo isn't offered; texts=%q", tt.Texts())
+	}
+	if err := tt.Click("Undo rollback"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !slices.Contains(mb.calledMethods, protocol.MethodThreadRollbackUndo) || tt.HasText("Undo rollback") {
+		t.Fatalf("after the undo, calls=%q texts=%q", mb.calledMethods, tt.Texts())
 	}
 
 	// 4. /fork command calls thread.fork and navigates to the forked thread.
@@ -5750,12 +5779,12 @@ func TestUserMessageRendersMarkdownAndCopiesRawText(t *testing.T) {
 	if err := tt.Click("Edit"); err != nil {
 		t.Fatalf("click Edit: %v", err)
 	}
-	if err := tt.Click("Save & Branch"); err != nil {
-		t.Fatalf("click Save & Branch: %v", err)
+	if err := tt.Click("Send edited message"); err != nil {
+		t.Fatalf("click Send edited message: %v", err)
 	}
 	msg := st.ActiveMessages[tid][0]
 	if msg.VersionCount != 2 || msg.Text != raw {
-		t.Fatalf("expected unchanged Edit draft to save the raw Markdown as version 2, got count=%d text=%q", msg.VersionCount, msg.Text)
+		t.Fatalf("expected unchanged Edit draft to send the raw Markdown as version 2, got count=%d text=%q", msg.VersionCount, msg.Text)
 	}
 }
 
@@ -6199,8 +6228,8 @@ func TestSendAndRetryFailureRollback(t *testing.T) {
 		if err := tt.Click("Edit"); err != nil {
 			t.Fatalf("click Edit: %v", err)
 		}
-		if err := tt.Click("Save & Branch"); err != nil {
-			t.Fatalf("click Save & Branch: %v", err)
+		if err := tt.Click("Send edited message"); err != nil {
+			t.Fatalf("click Send edited message: %v", err)
 		}
 		tt.Frame()
 		msg = st.ActiveMessages[tid][0]

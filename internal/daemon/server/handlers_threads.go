@@ -1242,7 +1242,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			for i := range remote.Threads {
 				remote.Threads[i].HostID = targetHost
 			}
-			s.dropDeleted(&remote)
+			s.dropDeleted(ctx, &remote)
 			s.ownThreads(ctx, &remote, nil)
 			listed := len(remote.Threads)
 			remote.Threads = byRecord(remote.Threads)
@@ -2316,10 +2316,16 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		}
 		return s.engine.RegenerateTitle(ctx, p.ID)
 
+	case protocol.MethodThreadRollbackUnasked:
+		return nil, errors.New("nothing was rolled back: this version of Nova can't show first which files change. Update Nova on this device")
+
 	case protocol.MethodThreadRollback:
 		p, err := decodeParams[protocol.ThreadRollbackParams](req.Params)
 		if err != nil {
 			return nil, err
+		}
+		if p.State == "" {
+			return nil, fmt.Errorf("%w: a rollback needs the state of its preview", store.ErrInvalidInput)
 		}
 		if hostID := s.resolveThreadHost(ctx, p.ThreadID); hostID != "" {
 			res, err := s.hosts.ProxyRPC(ctx, hostID, protocol.MethodThreadRollback, p)
@@ -2329,10 +2335,46 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			}
 			return res, err
 		}
-		if err := s.engine.RollbackThread(ctx, req.CommandID, p); err != nil {
+		undo, err := s.engine.RollbackThread(ctx, req.CommandID, p)
+		if err != nil {
 			return nil, err
 		}
-		return protocol.OKResult{OK: true}, nil
+		return protocol.ThreadRollbackResult{OK: true, Undo: undo}, nil
+
+	case protocol.MethodThreadRollbackPreview:
+		p, err := decodeParams[protocol.ThreadRollbackParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		if hostID := s.resolveThreadHost(ctx, p.ThreadID); hostID != "" {
+			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodThreadRollbackPreview, p)
+		}
+		return s.engine.PreviewRollback(ctx, p)
+
+	case protocol.MethodThreadRollbackState:
+		p, err := decodeParams[protocol.IDParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		if hostID := s.resolveThreadHost(ctx, p.ID); hostID != "" {
+			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodThreadRollbackState, p)
+		}
+		undo, err := s.engine.RollbackState(ctx, p.ID)
+		return protocol.ThreadRollbackStateResult{Undo: undo}, err
+
+	case protocol.MethodThreadRollbackUndo:
+		p, err := decodeParams[protocol.ThreadRollbackUndoParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		if hostID := s.resolveThreadHost(ctx, p.ThreadID); hostID != "" {
+			res, err := s.hosts.ProxyRPC(ctx, hostID, protocol.MethodThreadRollbackUndo, p)
+			if err == nil {
+				s.scheduleRemoteHistorySync(hostID, p.ThreadID)
+			}
+			return res, err
+		}
+		return protocol.OKResult{OK: true}, s.engine.UndoRollback(ctx, req.CommandID, p)
 
 	case protocol.MethodThreadReadToolOutput:
 		p, err := decodeParams[protocol.ThreadReadToolOutputParams](req.Params)
@@ -2704,7 +2746,7 @@ func (s *Server) handleThreadMessageRPC(ctx context.Context, req protocol.Reques
 			}
 			return s.proxyRemoteThreadRPC(ctx, p.ThreadID, hostID, protocol.MethodMessageEdit, p, true)
 		}
-		return s.engine.EditMessage(ctx, req.CommandID, p)
+		return s.engine.EditMessage(ctx, cmp.Or(p.CommandID, req.CommandID), p)
 
 	case protocol.MethodMessageRetry:
 		p, err := decodeParams[protocol.MessageRetryParams](req.Params)
@@ -3119,7 +3161,7 @@ func (s *Server) deleteThreadHere(ctx context.Context, p protocol.ThreadDeletePa
 	s.engine.CleanupThreadMCPConfig(p.ID)
 	s.engine.DeleteThreadSecrets(p.ID)
 	s.engine.WithdrawAsksAbout(ctx, p.ID)
-	if err := s.store.DeleteThread(ctx, p.ID); err != nil {
+	if err := s.engine.DeleteThreadRecord(ctx, p.ID, func(copies []protocol.WorkLoss) error { return errUnlessAgreed(p, copies) }); err != nil {
 		return err
 	}
 	if th.Subagent != nil {
@@ -3127,7 +3169,6 @@ func (s *Server) deleteThreadHere(ctx context.Context, p protocol.ThreadDeletePa
 	}
 	s.cleanupThreadVisualFiles(p.ID)
 	_ = s.store.DeleteThreadArtifactBlobs(p.ID)
-	_ = s.snapshots.GCThread(p.ID)
 	s.engine.NotifyThreadChanged(p.ID)
 	s.engine.EmitHint(ctx, protocol.TableThreads, protocol.HintDelete, p.ID, protocol.HintScopes{
 		ProjectID: th.ProjectID,
@@ -4108,10 +4149,11 @@ func (s *Server) cleanupFailedNewbornCaptain(watched newbornCaptainWatch, errMsg
 	s.engine.CleanupThreadMCPConfig(watched.id)
 	s.engine.DeleteThreadSecrets(watched.id)
 	s.engine.WithdrawAsksAbout(cleanCtx, watched.id)
-	if derr := s.store.DeleteThread(cleanCtx, watched.id); derr != nil {
+	if derr := s.engine.DeleteThreadRecord(cleanCtx, watched.id, func(copies []protocol.WorkLoss) error {
+		return errUnlessAgreed(protocol.ThreadDeleteParams{}, copies)
+	}); derr != nil {
 		return
 	}
-	_ = s.snapshots.GCThread(watched.id)
 	s.engine.NotifyThreadChanged(watched.id)
 	s.engine.EmitHintEvent(cleanCtx, protocol.HintEvent{
 		Table:        protocol.TableThreads,

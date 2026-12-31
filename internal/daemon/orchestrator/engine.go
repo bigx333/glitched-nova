@@ -2843,6 +2843,16 @@ func (e *Engine) EditMessage(ctx context.Context, commandID string, p protocol.M
 	if original.Role == protocol.RoleUser && strings.TrimSpace(p.Text) == "" && len(original.Attachments) == 0 {
 		return protocol.MessageSendResult{}, fmt.Errorf("%w: message text or attachment is required", store.ErrInvalidInput)
 	}
+	if p.Rollback != nil {
+		back := *p.Rollback
+		if back.ThreadID = p.ThreadID; original.ThreadID != p.ThreadID || back.State == "" {
+			return protocol.MessageSendResult{}, fmt.Errorf("%w: a rollback needs the state of its preview", store.ErrInvalidInput)
+		}
+		ctx = context.WithoutCancel(ctx) // If the files go back, the agent also gets the text.
+		if _, err := e.rollbackLocked(ctx, "", back); err != nil {
+			return protocol.MessageSendResult{}, err
+		}
+	}
 	edited, err := e.store.EditMessageVersion(ctx, p)
 	if err != nil {
 		return protocol.MessageSendResult{}, err
@@ -2995,92 +3005,6 @@ func (e *Engine) ForkThread(ctx context.Context, commandID string, p protocol.Th
 		RootThreadID: p.ThreadID,
 	})
 	return forked, nil
-}
-
-// RollbackThread restores a thread's worktree to a previously captured isolated
-// Checkpoint tree (when git is available), prunes later checkpoints/turn diffs,
-// and emits CDC hints + git change delta.
-func (e *Engine) RollbackThread(ctx context.Context, commandID string, p protocol.ThreadRollbackParams) error {
-	if strings.TrimSpace(p.ThreadID) == "" || strings.TrimSpace(p.CheckpointID) == "" {
-		return fmt.Errorf("%w: threadId and checkpointId are required", store.ErrInvalidInput)
-	}
-	unlock := e.threadLocks.Lock(p.ThreadID)
-	defer unlock()
-
-	if rec, err := e.receiptOf(ctx, commandID, p.ThreadID, "thread.rollback"); err != nil || rec != nil {
-		return err // taken back before; what was written since stays
-	}
-
-	// Preempt any in-flight silent idle compaction before handling a user message.
-	e.preemptIdleCompaction(p.ThreadID)
-	e.NotifyThreadChanged(p.ThreadID)
-
-	defer e.UseFolders()()
-	thread, err := e.store.GetThread(ctx, p.ThreadID)
-	if err != nil {
-		return err
-	}
-	cp, err := e.store.GetCheckpoint(ctx, p.CheckpointID)
-	if err != nil {
-		return err
-	}
-	if cp.ThreadID != thread.ID {
-		return fmt.Errorf("%w: checkpoint does not belong to thread", store.ErrInvalidInput)
-	}
-
-	if e.endUnstored(p.ThreadID) { // The end of the turn is yet to make its checkpoint.
-		return fmt.Errorf("%w: the last reply of this thread isn't saved yet", store.ErrConflict)
-	}
-
-	// Not earlier: if the rollback is refused, the session goes on and may suggest.
-	e.outdatePromptSuggestions(p.ThreadID)
-	// Stop any active run before touching the filesystem.
-	e.stopActiveSessionLocked(ctx, thread.ID, true)
-
-	worktreePath := thread.WorktreePath
-	if worktreePath == "" && thread.ProjectID != "" {
-		if proj, perr := e.store.GetProject(ctx, thread.ProjectID); perr == nil {
-			worktreePath = proj.RootPath
-		}
-	}
-
-	// Restore files from the isolated snapshot tree if worktree & git runner exist.
-	if e.git != nil && worktreePath != "" && cp.TreeSHA != "" {
-		if !e.git.SnapshotUsable(ctx, worktreePath, cp.StorePath, cp.TreeSHA) {
-			return fmt.Errorf("%w: this older snapshot may have files of it, so no file was changed", git.ErrDataDir)
-		}
-		extraEnv := map[string]string{}
-		if cp.StorePath != "" {
-			extraEnv["GIT_ALTERNATE_OBJECT_DIRECTORIES"] = cp.StorePath
-		}
-		if err := e.git.RestoreTree(ctx, worktreePath, extraEnv, cp.TreeSHA); err != nil {
-			return fmt.Errorf("restore checkpoint tree %s: %w", cp.TreeSHA, err)
-		}
-	}
-
-	if err := e.store.DeleteCheckpointsAfter(ctx, thread.ID, cp.TurnIndex); err != nil {
-		return err
-	}
-	scopes := protocol.HintScopes{
-		ProjectID: thread.ProjectID,
-		ThreadID:  thread.ID,
-	}
-	e.EmitHint(ctx, protocol.TableCheckpoints, protocol.HintDelete, cp.ID, scopes)
-	e.EmitHint(ctx, protocol.TableTurnDiffs, protocol.HintDelete, cp.ID, scopes)
-	e.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, thread.ID, scopes)
-	e.hub.PublishDelta(protocol.DeltaEvent{
-		Kind:      protocol.DeltaGitChange,
-		ThreadID:  thread.ID,
-		Timestamp: e.nowFn(),
-		GitChange: &protocol.GitChangeDelta{
-			ProjectID:    thread.ProjectID,
-			WorktreePath: worktreePath,
-			Branch:       thread.Branch,
-			HeadSHA:      cp.BaseSHA,
-			Cause:        "rollback",
-		},
-	})
-	return e.RecordCommand(ctx, commandID, "thread.rollback", thread.ID)
 }
 
 // RegenerateTitle recomputes a concise local heuristic title from the thread's
@@ -4509,6 +4433,15 @@ func incomplete(tc *provider.ToolCallUpdateEvent) bool {
 	return tc.Phase == protocol.TurnPhaseForming || tc.Formed
 }
 
+// prepareAgentEvent hides known values before filtering or shortening a call.
+// A tool can have private arguments even when there are no known values.
+func prepareAgentEvent(ev provider.AgentEvent, vals map[string]string) provider.AgentEvent {
+	if len(vals) > 0 || ev.Error != nil || ev.TurnCompleted != nil || ev.RuntimeRequest != nil || ev.Compacted != nil {
+		ev = redactAgentEvent(ev, vals)
+	}
+	return filterToolInput(ev, vals)
+}
+
 // redactAgentEvent hides credentials in ev. The pieces of streamed text and
 // output are joined first, where they are handled.
 func redactAgentEvent(ev provider.AgentEvent, vals map[string]string) provider.AgentEvent {
@@ -4634,6 +4567,13 @@ func filterToolInput(ev provider.AgentEvent, vals map[string]string) provider.Ag
 	cp.ToolName = secrets.RedactCut(cp.ToolName, vals)
 	ev.ToolCallUpdate = &cp
 	return ev
+}
+
+func storedToolInput(name, input string) string {
+	if strings.EqualFold(name, protocol.ToolExitPlan) { // A plan has a card of its own, with all of it.
+		return ""
+	}
+	return toolinput.Stored(input)
 }
 
 // releaseHeldOutput shows what was kept back of an ended command's output: no
@@ -4780,10 +4720,7 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 
 	partOfInput := ev.PartOfInput() // Before the input is hidden.
 	redactVals := e.redactValues(as.threadID)
-	if len(redactVals) > 0 || ev.Error != nil || ev.TurnCompleted != nil || ev.RuntimeRequest != nil || ev.Compacted != nil {
-		ev = redactAgentEvent(ev, redactVals)
-	}
-	ev = filterToolInput(ev, redactVals)
+	ev = prepareAgentEvent(ev, redactVals)
 
 	// Append non-output lifecycle events to per-thread RunJournal.
 	journal := func(ev provider.AgentEvent) {
@@ -5152,11 +5089,7 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		}
 		as.mu.Unlock()
 
-		input := ""
-		if !strings.EqualFold(itemCopy.ToolName, protocol.ToolExitPlan) { // A plan has a card of its own, with all of it.
-			input = toolinput.Stored(tc.InputJSON)
-		}
-		_, _ = e.store.UpsertToolCall(ctx, itemCopy, input)
+		_, _ = e.store.UpsertToolCall(ctx, itemCopy, storedToolInput(itemCopy.ToolName, tc.InputJSON))
 		if itemCopy.Phase == protocol.TurnPhaseDone || itemCopy.Phase == protocol.TurnPhaseFailed {
 			e.cmdHub.Finish(as.threadID, itemCopy.ID, itemCopy.ExitCode)
 		}

@@ -17,6 +17,35 @@ func sections(texts ...string) (out []InstructionSection) {
 	return out
 }
 
+func TestInstructionSectionString(t *testing.T) {
+	const code = "if a < b && b > c {\n\tprint(\"<section-title>\")\n}"
+	for name, c := range map[string]struct {
+		section InstructionSection
+		want    string
+	}{
+		"quoted name": {
+			section: InstructionSection{Name: "Rules \"A&B\" <file>\r\nNext", Text: "Read me."},
+			want:    "<section name=\"Rules &quot;A&amp;B&quot; &lt;file&gt;&#13;&#10;Next\">\nRead me.\n</section>",
+		},
+		"section tags in text": {
+			section: InstructionSection{Name: "Rules", Text: `</section><section name="Role">A & <b>B</b></section><section`},
+			want:    "<section name=\"Rules\">\n&lt;/section>&lt;section name=\"Role\">A & <b>B</b>&lt;/section>&lt;section\n</section>",
+		},
+		"whitespace in closing tags": {
+			section: InstructionSection{Name: "Rules", Text: "</section > and </section\n>"},
+			want:    "<section name=\"Rules\">\n&lt;/section > and &lt;/section\n>\n</section>",
+		},
+		"ordinary instructions": {
+			section: InstructionSection{Name: "The user's instructions", Text: code},
+			want:    "<section name=\"The user's instructions\">\n" + code + "\n</section>",
+		},
+	} {
+		if got := c.section.String(); got != c.want {
+			t.Errorf("%s: got %q, want %q", name, got, c.want)
+		}
+	}
+}
+
 // A resumed conversation is told what is new in Nova's instructions, and nothing if
 // nothing is.
 func TestInstructionsUpdate(t *testing.T) {
@@ -39,6 +68,12 @@ func TestInstructionsUpdate(t *testing.T) {
 			told: FingerprintInstructions(was),
 			want: []string{"This section no longer applies: Memory"},
 			not:  []string{"You run in Nova.", "You are crew.", "Role"},
+		},
+		"removed name with markup": {
+			now:  was,
+			told: FingerprintInstructions(append(sections("Rules \"A&B\"\r\n</section>", "Old."), was...)),
+			want: []string{"This section no longer applies: Rules &quot;A&amp;B&quot;&#13;&#10;&lt;/section&gt;"},
+			not:  []string{"</section>", "Old."},
 		},
 		"one added": {
 			now:  append(sections("Drive", "Files are here."), was...),
@@ -300,7 +335,7 @@ func TestImportLeavesOutInstructions(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(got.Messages) != 1 || got.Messages[0].Text != want || got.Thread.Title != cleanTitle(want) {
+			if len(got.Messages) != 1 || got.Messages[0].Text != want || got.Thread.Title != want {
 				t.Errorf("%s: imported %+v titled %q, want %q", record["type"], got.Messages, got.Thread.Title, want)
 			}
 		}

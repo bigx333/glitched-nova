@@ -410,6 +410,6 @@ func TestOnlyForksOfDeletedMachinesTakeOver(t *testing.T) {
 	}
 	pass(true)
 	set(`UPDATE remote_threads_replica SET host_id = ?`, h.hostID)
-	st.CloseReplicas("fork", th.ID) // The fork's was deleted since it was listed.
+	st.CloseReplica("fork", th.ID) // The fork's was deleted since it was listed.
 	pass(false)
 }
