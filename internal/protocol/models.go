@@ -764,6 +764,8 @@ type TurnItem struct {
 	CreatedAt     time.Time       `json:"createdAt"`
 	UpdatedAt     time.Time       `json:"updatedAt"`
 	ReceivedAt    time.Time       `json:"-"` // Local arrival of a live update, never a version.
+
+	borrowedCreatedAt bool // MergeSteps kept another version's CreatedAt for sorting only.
 }
 
 // RuntimeRequestKind distinguishes interactive takeover cards shown above the composer.

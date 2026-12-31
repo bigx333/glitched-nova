@@ -909,11 +909,16 @@ func (e *Engine) RecoverOnBoot(ctx context.Context) (RecoveryReport, error) {
 	if err != nil {
 		return report, fmt.Errorf("find active runs: %w", err)
 	}
-	recovered, err := e.store.RecoverActiveRuns(ctx, protocol.RunErrorRestarted)
+	// The checkpoint of a turn that was cut off is made like any other, by the lane
+	// of its thread, and so before the turn that the thread goes on with. It has the
+	// folder as it is by then, also what others changed since the daemon died.
+	recovered, aborted, err := e.store.RecoverActiveRuns(ctx, protocol.RunErrorRestarted, func(run protocol.Run, folder string) *store.EffectInput {
+		return e.checkpointRequest(checkpointCaptureEffectPayload{ThreadID: run.ThreadID, RunID: run.ID, TurnIndex: run.Ordinal, WorktreePath: folder, Folder: folder}, e.nowFn())
+	})
 	if err != nil {
 		return report, fmt.Errorf("abort active runs: %w", err)
 	}
-	report.AbortedRuns = int64(len(recovered))
+	report.AbortedRuns = aborted
 	e.publishStored(recovered)
 
 	// Cancel any pending process-bound runtime requests from dead runs.
@@ -1241,6 +1246,7 @@ type turnStartEffectPayload struct {
 	Notification  bool     `json:"notification,omitempty"`
 	CwdOverride   string   `json:"cwdOverride,omitempty"`
 
+	startID int64 // Of the effect.
 	// Set as the turn starts, see carryAnswers.
 	carried    string // Answers to cards that go along with Text.
 	hasAnswers bool   // Text or carried has any.
@@ -3366,6 +3372,7 @@ func (e *Engine) executeEffect(ctx context.Context, ef store.OutboxEffect) error
 		if err := json.Unmarshal(ef.Payload, &payload); err != nil {
 			return err
 		}
+		payload.startID = ef.ID
 		err := e.runProviderTurnStart(ctx, payload)
 		if err != nil && ctx.Err() == nil { // It isn't tried again.
 			e.failRunImmediately(ctx, protocol.Thread{ID: payload.ThreadID}, payload.RunID, "", err.Error())
@@ -3653,6 +3660,9 @@ func (e *Engine) dispatchTurnToSession(
 
 	e.syncKeepAwake()
 	e.ClearPromptSuggestion(thread.ID)
+	if p.CwdOverride == "" {
+		_ = e.store.NoteTurnFolder(ctx, p.startID, as.folder)
+	}
 	_ = e.updateRunStatus(ctx, p.RunID, protocol.RunStatusRunning, provSessionID, "", nil, nil)
 
 	if shouldBuildHandoff {
@@ -5981,22 +5991,8 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, ended *turnR
 		Timestamp: now,
 	}
 
-	if e.snapshots != nil && as.cwd != "" && !isolatedWorktree {
-		cpPayload, _ := json.Marshal(checkpointCaptureEffectPayload{
-			ThreadID:     as.threadID,
-			RunID:        runID,
-			TurnIndex:    turnOrdinal,
-			WorktreePath: as.cwd,
-			Folder:       as.folder,
-		})
-		update.Checkpoint = &store.EffectInput{
-			ThreadID:    as.threadID,
-			Kind:        EffectCheckpointCapture,
-			Payload:     cpPayload,
-			ReplaySafe:  true,
-			MaxAttempts: 3,
-			AvailableAt: now,
-		}
+	if !isolatedWorktree {
+		update.Checkpoint = e.checkpointRequest(checkpointCaptureEffectPayload{ThreadID: as.threadID, RunID: runID, TurnIndex: turnOrdinal, WorktreePath: as.cwd, Folder: as.folder}, now)
 	}
 
 	if !e.commitEnd(ctx, as, update, threadHint, turnEndDelta) {
@@ -6837,6 +6833,15 @@ func (e *Engine) deliverRequestResolution(ctx context.Context, threadID, request
 		return false
 	}
 	return true
+}
+
+// checkpointRequest has the thread's lane make a checkpoint of the folder after a turn.
+func (e *Engine) checkpointRequest(p checkpointCaptureEffectPayload, now time.Time) *store.EffectInput {
+	if e.snapshots == nil || p.WorktreePath == "" {
+		return nil
+	}
+	payload, _ := json.Marshal(p)
+	return &store.EffectInput{ThreadID: p.ThreadID, Kind: EffectCheckpointCapture, Payload: payload, ReplaySafe: true, MaxAttempts: 3, AvailableAt: now}
 }
 
 var errNoCheckpoint = errors.New("no checkpoint for this workspace")
