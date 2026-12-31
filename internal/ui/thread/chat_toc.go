@@ -183,6 +183,7 @@ func renderChatTOC(st *state.AppState, ts *chatViewState, threadID string, entri
 			st.ClearPendingMessageJump(threadID)
 			ts.FollowEnd.Set(false)
 			if list := ts.ListEl.Peek(); list != nil {
+				ts.Find.Place.Stay()
 				list.ScrollTo(it.EntryIdx, s.Start)
 			}
 		}
@@ -399,7 +400,7 @@ func renderTOCPanel(
 								}),
 							).
 							Label(labelFn)
-						more.OnClick(func() { loadOlderThreadHistory(st, ts, threadID) })
+						more.OnClick(func() { loadOlderThreadHistory(st, ts, threadID, nil) })
 						more.Children(func() {
 							theme.Small.Apply(ui.Text(labelFn)).
 								Style(s.TextColor(func() s.Color { return pFn().TextLink }), s.SingleLine(true))
@@ -461,12 +462,17 @@ func (ts *chatViewState) hasMore(st *state.AppState, threadID string) bool {
 
 // loadOlderThreadHistory fetches the page of messages before the oldest
 // loaded one and merges it into the thread.
-func loadOlderThreadHistory(st *state.AppState, ts *chatViewState, threadID string) {
+func loadOlderThreadHistory(st *state.AppState, ts *chatViewState, threadID string, done func(error)) {
 	if ts.OlderLoading.Peek() || !st.HasEarlierMessages(threadID) {
 		return
 	}
 	message := st.PendingMessageJumpFor(threadID)
 	st.LoadOlderMessages(threadID, ts.OlderLoading.Set, func(_ *protocol.MessageListResult, err error) {
+		if done != nil {
+			if done(err); message == "" {
+				return
+			}
+		}
 		chat.OlderFailed(st, threadID, message, err)
 	})
 }
