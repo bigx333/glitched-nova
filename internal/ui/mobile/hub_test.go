@@ -305,6 +305,7 @@ func TestCommitEndsOnAnotherHub(t *testing.T) {
 			return perHub(sh, newDiffsUI).of("th-1")
 		}
 		ch := perHub(sh, newDiffsUI).of("th-1")
+		ch.LoadCommitFiles(st, func(_ time.Duration, work func(context.Context) error, done func(error)) { done(work(t.Context())) }, "th-1")
 		ch.CommitMsg.Set("For a")
 		perHub(sh, newDiffsUI).review("th-1").Draft().Set("A comment for a")
 		var answer func(error)
