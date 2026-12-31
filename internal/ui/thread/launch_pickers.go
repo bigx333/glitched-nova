@@ -15,19 +15,18 @@ import (
 // LaunchConfig holds launch configuration edited by RenderLaunchPickers and
 // read directly by callers (such as New Captain) on submit.
 type LaunchConfig struct {
-	HostID               string
-	ProjectID            string
-	RunOn                string // "worktree" | "checkout" | "existing_worktree" | "scratch"
-	WorktreePath         string
-	Branch               string
-	ProviderID           string
-	ModelID              string
-	Effort               protocol.ReasoningEffort
-	Speed                protocol.ModelSpeed
-	PermissionMode       protocol.PermissionMode
-	HidePermissionPicker bool
-	RequireProject       bool
-	Captain              bool // offer only what a new Captain can run on
+	HostID         string
+	ProjectID      string
+	RunOn          string // "worktree" | "checkout" | "existing_worktree" | "scratch"
+	WorktreePath   string
+	Branch         string
+	ProviderID     string
+	ModelID        string
+	Effort         protocol.ReasoningEffort
+	Speed          protocol.ModelSpeed
+	PermissionMode protocol.PermissionMode
+	RequireProject bool
+	Captain        bool // offer only what a new Captain can run on
 }
 
 // RenderLaunchPickers renders the exact reusable New Thread launch pickers:
@@ -49,9 +48,8 @@ func RenderLaunchPickers(st *state.AppState, keyPrefix string, cfg *LaunchConfig
 
 	reduceMotion := func() bool { return c.Preferences().ReduceMotion }
 	requireProject := cfg != nil && cfg.RequireProject
-	hidePerm := cfg != nil && cfg.HidePermissionPicker
 
-	cs := newLaunchComposerState(st, cfg, defaultPerm, requireProject, hidePerm)
+	cs := newLaunchComposerState(st, cfg, defaultPerm, requireProject)
 	if hid := cs.HostID.Peek(); hid != "" {
 		c.Post(func() { ensureHostProvidersLoaded(st, cs, hid) })
 	}
@@ -80,11 +78,7 @@ func RenderLaunchPickers(st *state.AppState, keyPrefix string, cfg *LaunchConfig
 		cfg.ModelID = cs.ModelID.Peek()
 		cfg.Effort = cs.Effort.Peek()
 		cfg.Speed = cs.Speed.Peek()
-		if hidePerm {
-			cfg.PermissionMode = protocol.PermissionFullAccess
-		} else {
-			cfg.PermissionMode = normalizePermissionMode(cs.PermissionMode.Peek())
-		}
+		cfg.PermissionMode = normalizePermissionMode(cs.PermissionMode.Peek())
 	}
 	syncCfg()
 
@@ -147,10 +141,6 @@ func RenderLaunchPickers(st *state.AppState, keyPrefix string, cfg *LaunchConfig
 		} else if r := cs.RunOn.Peek(); r == "" || r == "scratch" {
 			cs.RunOn.Set("worktree")
 		}
-		if hidePerm {
-			cs.PermissionMode.Set(protocol.PermissionFullAccess)
-			cs.UserPickedPerm = true
-		}
 		syncCfg()
 	})
 
@@ -158,7 +148,7 @@ func RenderLaunchPickers(st *state.AppState, keyPrefix string, cfg *LaunchConfig
 		Style(s.Width(s.Fill), s.Gap(8))
 
 	root.Children(func() {
-		// Row 1: Exact reused Model Picker (2-pane Lab+Model + Effort Slider + Speed) | optional Access Picker
+		// Row 1: Exact reused Model Picker (2-pane Lab+Model + Effort Slider + Speed) | Access Picker
 		bar := theme.CardSurface(ui.Row().Key(keyPrefix+"-launch-bar"), theme.Palette{}).
 			Style(
 				s.Width(s.Fill),
@@ -168,21 +158,17 @@ func RenderLaunchPickers(st *state.AppState, keyPrefix string, cfg *LaunchConfig
 				s.Gap(theme.Space6),
 			)
 
-		if !hidePerm {
-			applyAccessEffects(bar, func() protocol.PermissionMode {
-				m := cs.AccessChangedMode.Get()
-				if m == "" {
-					m = cs.PermissionMode.Get()
-				}
-				return m
-			}, cs.AccessChangedAt.Get, reduceMotion, nil)
-		}
+		applyAccessEffects(bar, func() protocol.PermissionMode {
+			m := cs.AccessChangedMode.Get()
+			if m == "" {
+				m = cs.PermissionMode.Get()
+			}
+			return m
+		}, cs.AccessChangedAt.Get, reduceMotion, nil)
 
 		bar.Children(func() {
 			renderModelPickerButton(st, cs, keyPrefix, "")
-			if !hidePerm {
-				renderPermissionModeButton(st, cs, keyPrefix, "", nil)
-			}
+			renderPermissionModeButton(st, cs, keyPrefix, "", nil)
 		})
 
 		// Row 2: Exact reused Host, Project (+ Add project…), Run on, and Branch pills
@@ -202,7 +188,7 @@ func (cs *composerState) launchHost(st *state.AppState, hostID string) string {
 	return launchHost(st, hostID, cs.Captain)
 }
 
-func newLaunchComposerState(st *state.AppState, cfg *LaunchConfig, defaultPerm protocol.PermissionMode, requireProject, hidePerm bool) *composerState {
+func newLaunchComposerState(st *state.AppState, cfg *LaunchConfig, defaultPerm protocol.PermissionMode, requireProject bool) *composerState {
 	snap := computeComposerDefaults(composerDefaultsSnapshot{}, st, "")
 	userPickedPerm := snap.UserPickedPerm
 	userPickedSpeed := snap.UserPickedSpeed
@@ -294,11 +280,6 @@ func newLaunchComposerState(st *state.AppState, cfg *LaunchConfig, defaultPerm p
 		if !slices.Contains(supportedSpeedsForModel(groups, snap.ProviderID, snap.ModelID), snap.Speed) {
 			snap.Speed = protocol.ModelSpeedStandard
 		}
-	}
-
-	if hidePerm {
-		snap.PermissionMode = protocol.PermissionFullAccess
-		userPickedPerm = true
 	}
 
 	cs := &composerState{

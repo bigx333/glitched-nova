@@ -93,7 +93,7 @@ func (s *Shell) leaveHub(st *state.AppState, was string) {
 	s.Page.ID = ""
 	s.pageSig.Set(s.Page)
 	s.setPicks(draftPicks{}) // a new chat's machine and project
-	s.replaced = nil
+	s.replaced, s.LeftIn = nil, nil
 	s.trail = slices.DeleteFunc(s.trail, func(v visited) bool {
 		return v.thread != "" || v.issue != "" || v.page.ID != "" || v.last != "" || v.composing
 	})

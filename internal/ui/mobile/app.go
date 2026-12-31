@@ -170,6 +170,7 @@ type Shell struct {
 	trail      []visited       // the places before at, the last one last
 	seen       string          // the chat that said last that it is archived
 	replaced   *draftPicks     // by openThread, until followPlace notes them
+	LeftIn     *ChatPlace      // where the new chat was to run that a thread was opened over
 
 	// Agents & Machines state.
 	AgentsScroll   *ui.ScrollState
@@ -869,11 +870,11 @@ func RootView(st *state.AppState, s *Shell) ui.Element {
 		st.VisualRuntime.RenderLightbox() // a switch closes it, and it lets go of what it holds
 	}
 	hub(func() {
+		renderNewCaptainSheet(st, s) // under the sheets that its rows open
 		renderModelSheet(st, s)
 		renderAccessSheet(st, s)
 		renderContextSheet(st, s)
 		renderContentsSheet(st, s)
-		renderNewCaptainSheet(st, s)
 		renderWorkSheet(st, s) // over the New Captain sheet
 		renderThreadWorkSheet(st, s)
 		renderTodoSheet(st, s)
@@ -2258,6 +2259,7 @@ func (s *Shell) OpenThreadAt(st *state.AppState, threadID, messageID string) {
 	if s.currentChatThreadID(st) == "" {
 		picks := s.picks()
 		s.replaced = &picks
+		s.LeftIn = &ChatPlace{s.DraftHostID, s.DraftProjectID}
 	}
 	s.ActiveThreadID = threadID
 	s.LastThreadID = threadID
@@ -2297,7 +2299,15 @@ func (s *Shell) takeSettings(st *state.AppState, threadID string) {
 func (s *Shell) startNewThread(st *state.AppState) {
 	s.ActiveThreadID = ""
 	s.ComposingNew = true
+	inThread := s.DraftSettingsOf != ""
 	s.forgetPicks()
+	if left := s.LeftIn; left != nil && inThread && s.hasNewDraft() {
+		s.DraftHostID, s.DraftProjectID, s.LeftIn = left.HostID, left.ProjectID, nil
+	} else if s.LastThreadID == "" && s.DraftProjectID == "" { // else that of the chat the user is in
+		if p := st.NewThreadStart(); p != nil {
+			s.DraftHostID, s.DraftProjectID = p.HostID, p.ProjectID
+		}
+	}
 	s.touch()
 }
 

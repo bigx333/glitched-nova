@@ -99,8 +99,7 @@ func NewCaptainDialog(st *state.AppState) {
 			Key("cap-new-title").
 			Label("Captain name")
 
-		// Exact reused New Thread Model, Host, Project, Run on, and Branch pickers (Captains always run in a sandbox with Full access and require a project)
-		ms.Launch.HidePermissionPicker = true
+		// Exact reused New Thread Model, Access, Host, Project, Run on, and Branch pickers (Captains always run in a sandbox, start with Full access and require a project)
 		ms.Launch.RequireProject = true
 		ms.Launch.Captain = true
 		lastHost := ms.Launch.HostID
@@ -239,7 +238,7 @@ func submitNewCaptain(st *state.AppState, ms *captainModalState, launching *ui.S
 		ModelID:        strings.TrimSpace(cfg.ModelID),
 		Effort:         effort,
 		Speed:          cfg.Speed,
-		PermissionMode: protocol.PermissionFullAccess,
+		PermissionMode: cfg.PermissionMode,
 		AutoStart:      true,
 	}
 

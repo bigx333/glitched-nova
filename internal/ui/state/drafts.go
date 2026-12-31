@@ -95,6 +95,9 @@ type composerDrafts struct {
 	byKey   map[string]ComposerDraft
 	arrived map[string]ComposerDraft // added by others than the composer, which may be open
 	changed func()
+	// moved has where the draft of a launch that was dismissed went, for uploads
+	// that end later.
+	moved map[string]string
 }
 
 // LoadDrafts takes over the drafts kept from before the app was closed, and calls
@@ -125,10 +128,8 @@ func (s *AppState) moveDrafts() {
 		if of, id, _ := strings.Cut(key, " "); of == hub && IsPendingLaunchID(id) && s.LaunchedThread(id) == "" {
 			// The hub no longer knows which thread that was.
 			delete(s.drafts.byKey, key)
-			to := DraftKey(hub, newThreadChat)
 			d.Start = nil
-			s.drafts.byKey[to] = JoinComposerDrafts(s.drafts.byKey[to], d)
-			s.arrive(to, d)
+			s.addDraft(DraftKey(hub, newThreadChat), d)
 			moved = true
 		}
 	}
@@ -178,12 +179,21 @@ func (s *AppState) draftsChanged() {
 func (s *AppState) AddToDraft(hubID, chat string, more ComposerDraft) {
 	hubID = cmp.Or(hubID, s.ActiveHub.Key())
 	key := s.DraftKeyNow(DraftKey(hubID, chat), s.ActiveHub.Key())
-	d := JoinComposerDrafts(s.drafts.byKey[key], more)
-	s.arrive(key, more)
-	s.SetDraft(hubID, chat, d)
+	key = cmp.Or(s.drafts.moved[key], key)
+	if _, id, _ := strings.Cut(key, " "); hubID != s.ActiveHub.Key() || !s.ThreadDeleted(id) {
+		s.addDraft(key, more)
+	}
 }
 
-func (s *AppState) arrive(key string, d ComposerDraft) {
+// addDraft puts d below what is under key, also in a composer that is open.
+func (s *AppState) addDraft(key string, d ComposerDraft) {
+	if s.drafts.byKey == nil {
+		s.drafts.byKey = make(map[string]ComposerDraft)
+	}
+	to := JoinComposerDrafts(s.drafts.byKey[key], d)
+	to.At = time.Now()
+	s.drafts.byKey[key] = to
+	s.draftsChanged()
 	if s.drafts.arrived == nil {
 		s.drafts.arrived = make(map[string]ComposerDraft)
 	}

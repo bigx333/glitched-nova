@@ -153,23 +153,10 @@ func (s *AppState) NextTriageThreadID(currentThreadID string, now time.Time) str
 	return ""
 }
 
-// RequestComposerFocus asks threadID's chat view to focus its composer once.
-func (s *AppState) RequestComposerFocus(threadID string) {
-	if s == nil {
-		return
-	}
-	s.pendingComposerFocusThreadID = threadID
-	s.Touch(DomainNav)
-}
-
-// ConsumeComposerFocus reports whether threadID's composer focus was
-// requested, and clears the request.
+// ConsumeComposerFocus reports whether threadID's composer, or with "" that of
+// a new thread, is to take the focus now, and clears the request.
 func (s *AppState) ConsumeComposerFocus(threadID string) bool {
-	if s == nil || threadID == "" || s.pendingComposerFocusThreadID != threadID {
-		return false
-	}
-	s.pendingComposerFocusThreadID = ""
-	return true
+	return s != nil && s.takeKeyboard(keyboardPlace{thread: threadID})
 }
 
 // AdvanceToNextTriageThread opens nextID. Its composer takes the focus only
@@ -180,9 +167,6 @@ func (s *AppState) AdvanceToNextTriageThread(nextID string) bool {
 	}
 	if _, ok := s.CrewThread(nextID); !ok {
 		return false
-	}
-	if len(s.RequestsShownIn(nextID)) == 0 {
-		s.RequestComposerFocus(nextID)
 	}
 	s.OpenOrFocusThread(nextID)
 	return true

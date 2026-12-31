@@ -32,6 +32,7 @@ type mobileKeepState struct {
 	DraftHostID     string
 	DraftProjectID  string
 	DraftWork       mobile.WorkPick
+	LeftIn          *mobile.ChatPlace
 	Unsent          map[string][]state.UnsentMessage // by thread
 }
 
@@ -60,6 +61,7 @@ func encodeKeptMobileState(sh *mobile.Shell, st *state.AppState) []byte {
 		DraftHostID:     sh.DraftHostID,
 		DraftProjectID:  sh.DraftProjectID,
 		DraftWork:       sh.DraftWork,
+		LeftIn:          sh.LeftIn,
 		Unsent:          st.UnsentMessages,
 	})
 	if err != nil {
@@ -105,6 +107,7 @@ func applyKeptMobileState(sh *mobile.Shell, st *state.AppState, saved *mobileKee
 	sh.DraftHostID = saved.DraftHostID
 	sh.DraftProjectID = saved.DraftProjectID
 	sh.DraftWork = saved.DraftWork
+	sh.LeftIn = saved.LeftIn
 	st.UnsentMessages = saved.Unsent
 	sh.ShowIssuesBoard(saved.IssuesBoard)
 	sh.Sync()

@@ -3218,11 +3218,12 @@ func (s *Server) rehydrateCachedSandboxThreads(ctx context.Context) {
 // cachedThreadsForStoppedSandboxes lists the threads of sandboxes that can't be
 // asked now: those asleep, and those that no longer exist.
 func (s *Server) cachedThreadsForStoppedSandboxes(ctx context.Context) []protocol.Thread {
-	if s.hosts == nil {
-		return nil
-	}
-	all, err := s.hosts.ListHosts(ctx, protocol.HostListParams{})
-	if err != nil {
+	return s.threadsAsleep(ctx, s.machines(ctx))
+}
+
+// threadsAsleep is cachedThreadsForStoppedSandboxes by the state in all.
+func (s *Server) threadsAsleep(ctx context.Context, all []protocol.Host) []protocol.Thread {
+	if all == nil {
 		return nil
 	}
 	var out []protocol.Thread
@@ -3281,6 +3282,11 @@ func (s *Server) isRemoteHost(hostID string) bool {
 
 // onlineRemoteHosts returns the hosts to ask for the request of ctx.
 func (s *Server) onlineRemoteHosts(ctx context.Context) []protocol.Host {
+	return s.toAsk(ctx, s.machines(ctx))
+}
+
+// machines returns the hosts as they are now.
+func (s *Server) machines(ctx context.Context) []protocol.Host {
 	if s.hosts == nil {
 		return nil
 	}
@@ -3288,6 +3294,11 @@ func (s *Server) onlineRemoteHosts(ctx context.Context) []protocol.Host {
 	if err != nil {
 		return nil
 	}
+	return all
+}
+
+// toAsk returns those of all that are online, to ask them for the request of ctx.
+func (s *Server) toAsk(ctx context.Context, all []protocol.Host) []protocol.Host {
 	var out []protocol.Host
 	for _, h := range all {
 		if h.IsLocal || !h.Enabled || h.Status != protocol.HostStatusOnline {

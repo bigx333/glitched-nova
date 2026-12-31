@@ -355,7 +355,8 @@ func (s *AppState) LayoutForThread(threadID string) *ThreadLayout {
 // OpenPaneTab opens (or focuses an existing matching) PaneTab inside leafID.
 // When leafID is empty, non-chat tabs target the secondary leaf (opening a side
 // split if only one leaf exists).
-func (s *AppState) OpenPaneTab(threadID, leafID string, tab PaneTab) string {
+func (s *AppState) OpenPaneTab(threadID, leafID string, tab PaneTab) (opened string) {
+	defer func() { s.askKeyboardForTab(threadID, PaneTab{ID: opened, Kind: tab.Kind}) }()
 	l := s.LayoutForThread(threadID)
 	if tab.Title == "" || tab.Icon == "" {
 		defLabel, defIcon := PaneKindMeta(tab.Kind)
@@ -645,6 +646,9 @@ func (s *AppState) FocusPaneTab(threadID, leafID, tabID string) bool {
 		leaf.ActiveTabID = tabID
 	}
 	l.ActivePaneID = leafID
+	if tab := leaf.ActiveTab(); tab != nil {
+		s.askKeyboardForTab(threadID, *tab)
+	}
 	s.Touch(DomainTiles)
 	return true
 }
