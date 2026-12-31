@@ -31,6 +31,9 @@ import (
 type settingsPageState struct {
 	Scroll *ui.ScrollState
 
+	// Text awaiting its own Save survives a change of section on this hub.
+	instructions, userName, userEmail, issuePrefix, backgroundImage prefDraft
+
 	// Appearance / Custom theme editor & Background
 	CustomThemeOpen        *ui.Signal[bool]
 	CustomThemeName        *ui.Signal[string]
@@ -331,7 +334,19 @@ type prefDraft struct {
 }
 
 func newPrefDraft(st *state.AppState, get func() string) *prefDraft {
-	d := &prefDraft{Signal: ui.NewSignal(get()), pref: get, synced: get()}
+	d := &prefDraft{}
+	d.bind(st, get)
+	return d
+}
+
+// bind watches the preference for as long as the section is on screen. On
+// return the watch runs again with the latest value, keeping any local edit.
+func (d *prefDraft) bind(st *state.AppState, get func() string) *ui.Signal[string] {
+	if d.Signal == nil {
+		d.Signal = ui.NewSignal(get())
+		d.synced = get()
+	}
+	d.pref = get
 	ui.Watch(func() string {
 		st.Track(state.DomainData)
 		return get()
@@ -344,7 +359,22 @@ func newPrefDraft(st *state.AppState, get func() string) *prefDraft {
 		}
 		d.synced = v
 	})
-	return d
+	return d.Signal
+}
+
+func unsavedText(st *state.AppState, drafts ...*prefDraft) {
+	ui.Show(func() bool {
+		st.Track(state.DomainData)
+		for _, d := range drafts {
+			if d.Get() != d.pref() {
+				return true
+			}
+		}
+		return false
+	}, func() {
+		theme.Small.Apply(ui.Text("Unsaved changes")).
+			Style(style.TextColor(func() style.Color { return theme.Current().Tone(theme.ToneWarning).Ink }))
+	})
 }
 
 // edited reports whether the text is neither the preference nor sent already.
@@ -1298,7 +1328,7 @@ func (p *Pages) renderSettingsAppearance(st *state.AppState, q func() string, pa
 			query := q()
 			return query != "" && matchesQuery(query, "Background", "wind color aurora dot grid starfield image wallpaper opacity canvas", "background effect")
 		}
-		bgImgSig := prefStringSignal(st, func() string { return st.Preferences.BackgroundImage })
+		bgImgSig := ss.backgroundImage.bind(st, func() string { return st.Preferences.BackgroundImage })
 
 		ui.Column().Key("set-row-app-bg").
 			Style(
@@ -1344,7 +1374,6 @@ func (p *Pages) renderSettingsAppearance(st *state.AppState, q func() string, pa
 							setLine(theme.Space8).Children(func() {
 								setMonoField(bgImgSig).
 									Placeholder("/path/to/wallpaper.png").
-									OnChange(func() { st.Preferences.BackgroundImage = bgImgSig.Peek() }).
 									OnSubmit(func() {
 										st.Preferences.BackgroundImage = bgImgSig.Peek()
 										persistPrefs(st)
@@ -1380,6 +1409,7 @@ func (p *Pages) renderSettingsAppearance(st *state.AppState, q func() string, pa
 								})
 							})
 
+							unsavedText(st, &ss.backgroundImage)
 							ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space12)).Children(func() {
 								theme.SmallStrong.Apply(ui.Text("Opacity")).
 									Style(style.TextColor(func() style.Color { return pal.Get().TextSecondary }))
@@ -1550,22 +1580,21 @@ func themeMiniature(appearance func() string, bgCol, surfCol, accCol func() styl
 // --- 3. Profile ---
 
 func (p *Pages) renderSettingsProfile(st *state.AppState, q func() string, pal *ui.Memo[theme.Palette]) {
-	nameSig := prefStringSignal(st, func() string { return st.Preferences.UserName })
-	emailSig := prefStringSignal(st, func() string { return st.Preferences.UserEmail })
+	ss := p.Settings
+	nameSig := ss.userName.bind(st, func() string { return st.Preferences.UserName })
+	emailSig := ss.userEmail.bind(st, func() string { return st.Preferences.UserEmail })
 
 	setGroupTitle("Local author identity", nil)
 	setCard("set-prof-card", func() {
 		settingRowItem("prof-name", "Display / Git Name", "For comments on issues, and for commits Nova makes where git knows no author of its own.", "profile name author", q, pal, func() {
 			setField(nameSig).
 				Placeholder("Local Developer").
-				OnChange(func() { st.Preferences.UserName = nameSig.Peek() }).
 				Key("set-prof-name").
 				Style(style.Width(240))
 		})
 		settingRowItem("prof-email", "Git Email", "For commits Nova makes where git knows no author of its own.", "profile email author", q, pal, func() {
 			setField(emailSig).
 				Placeholder("dev@localhost").
-				OnChange(func() { st.Preferences.UserEmail = emailSig.Peek() }).
 				Key("set-prof-email").
 				Style(style.Width(240))
 			setPrimaryButton("set-prof-save", "checkmark", "Save", func() {
@@ -1575,6 +1604,7 @@ func (p *Pages) renderSettingsProfile(st *state.AppState, q func() string, pal *
 			})
 		})
 	})
+	unsavedText(st, &ss.userName, &ss.userEmail)
 }
 
 // --- 4. Notifications & macOS Permissions (plugins/permissionflow) ---
@@ -2639,7 +2669,7 @@ func (p *Pages) renderSettingsInstructions(st *state.AppState, q func() string, 
 		}
 	})
 
-	globalInstSig := prefStringSignal(st, func() string { return st.Preferences.GlobalInstructions })
+	globalInstSig := ss.instructions.bind(st, func() string { return st.Preferences.GlobalInstructions })
 
 	setBoxGap()
 	setBox("inst-editor-card").Children(func() {
@@ -2652,9 +2682,9 @@ func (p *Pages) renderSettingsInstructions(st *state.AppState, q func() string, 
 		})
 		setTextArea(globalInstSig, 150).
 			Placeholder("Write global workspace instructions...").
-			OnChange(func() { st.Preferences.GlobalInstructions = globalInstSig.Peek() }).
 			Key("inst-body").
 			Label("Global instructions")
+		unsavedText(st, &ss.instructions)
 		theme.Divider()
 		setFieldLabel("Live Context Preview")
 		markdown.View(func() string {
@@ -2899,13 +2929,12 @@ func (p *Pages) renderSettingsGit(st *state.AppState, q func() string, pal *ui.M
 
 func (p *Pages) renderSettingsIssueStates(st *state.AppState, q func() string, pal *ui.Memo[theme.Palette]) {
 	ss := p.Settings
-	prefixSig := prefStringSignal(st, func() string { return st.Preferences.IssuePrefix })
+	prefixSig := ss.issuePrefix.bind(st, func() string { return st.Preferences.IssuePrefix })
 
 	setBoxGap()
 	settingRowCard("iss-prefix", "Issue code prefix", "Short uppercase code prefix for local issues (e.g. CAP -> CAP-12).", "issue prefix code kanban", q, pal, func() {
 		setField(prefixSig).
 			Placeholder("CAP").
-			OnChange(func() { st.Preferences.IssuePrefix = prefixSig.Peek() }).
 			Key("set-iss-prefix").
 			Style(style.Width(110))
 		setButton("set-iss-pref-save", "checkmark", "Save", false, func() {
@@ -2916,6 +2945,7 @@ func (p *Pages) renderSettingsIssueStates(st *state.AppState, q func() string, p
 		})
 	})
 
+	unsavedText(st, &ss.issuePrefix)
 	setBoxGap()
 	setBox("iss-states-crud").Children(func() {
 		setBoxHeader("Kanban Workflow States", "", nil)

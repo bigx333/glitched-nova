@@ -295,3 +295,53 @@ func (h *phoneSyncHub) Call(ctx context.Context, method string, params, result a
 	}
 	return h.mockMobileBackend.Call(ctx, method, params, result)
 }
+
+func TestPhoneSettingsTextWaitsForItsOwnSave(t *testing.T) {
+	for _, tc := range []struct {
+		section, field, draft, saved string
+		value                        func(protocol.AppPreferences) string
+	}{
+		{"instructions", "Global instructions", "My instructions", "My instructions", func(p protocol.AppPreferences) string { return p.GlobalInstructions }},
+		{"profile", "Local Developer", "Ada", "Ada", func(p protocol.AppPreferences) string { return p.UserName }},
+		{"profile", "dev@localhost", "ada@example.org", "ada@example.org", func(p protocol.AppPreferences) string { return p.UserEmail }},
+		{"issue-states", "CAP", " dev ", "DEV", func(p protocol.AppPreferences) string { return p.IssuePrefix }},
+	} {
+		t.Run(tc.field, func(t *testing.T) {
+			st, sh, tt := navPhone(t)
+			hub := st.Backend.(*mockMobileBackend)
+			st.ApplyHubPreferences(protocol.AppPreferences{}, 0)
+			open := func(section string) {
+				sh.openPage(settingsPage(section), "")
+				tt.Frame()
+			}
+			open(tc.section)
+			typeIn(t, tt, tc.field, tc.draft)
+			if got := tc.value(st.Preferences); got != "" {
+				t.Errorf("typing changed the preference to %q", got)
+			}
+			open("git")
+			sign, ok := tt.AccessByRole(ui.RoleSwitch, "Sign commits (GPG / SSH)")
+			if !ok {
+				t.Fatal("no signing switch")
+			}
+			tapRect(tt, sign.Bounds)
+			if len(hub.prefsUpdated) != 1 || tc.value(hub.prefsUpdated[0]) != "" {
+				t.Fatalf("signing sent %+v", hub.prefsUpdated)
+			}
+			remote := protocol.AppPreferences{GlobalInstructions: "Remote", UserName: "Grace", UserEmail: "grace@example.org", IssuePrefix: "HUB"}
+			st.ApplyHubPreferences(remote, st.PreferencesSeq())
+			open(tc.section)
+			if got := fieldValue(t, tt, tc.field); got != tc.draft || !tt.HasText("Unsaved changes") {
+				t.Fatalf("after returning, %s shows %q, want unsaved %q", tc.field, got, tc.draft)
+			}
+			tapByLabel(t, tt, "Save")
+			tt.Frame()
+			if len(hub.prefsUpdated) != 2 || tc.value(hub.prefsUpdated[1]) != tc.saved || tt.HasText("Unsaved changes") {
+				t.Fatalf("Save sent %+v", hub.prefsUpdated)
+			}
+			if tc.field == "Local Developer" && hub.prefsUpdated[1].UserEmail != remote.UserEmail {
+				t.Error("Save overwrote the unedited email from the hub")
+			}
+		})
+	}
+}
