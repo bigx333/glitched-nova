@@ -155,6 +155,10 @@ func (e *Engine) allowPlan(ctx context.Context, as *activeSession, req protocol.
 		// its way.
 		as.markStop(false)
 		e.stopSession(ctx, as, false)
+	} else if picked != "" {
+		as.mu.Lock()
+		as.givenPlan = req.ID
+		as.mu.Unlock()
 	}
 	if err != nil {
 		return

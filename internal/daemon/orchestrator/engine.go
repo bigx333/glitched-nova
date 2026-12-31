@@ -328,6 +328,7 @@ type activeSession struct {
 	promptSugEpoch    uint64 // of the thread, as the session began
 	pickedRun         string // The run whose plan the user let begin with pickedAccess.
 	pickedAccess      protocol.PermissionMode
+	givenPlan         string // The request of the last plan that the agent took with a picked access.
 	threadID          string
 	providerID        string
 	modelID           string
@@ -2421,7 +2422,15 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 			e.publishRequest(ctx, resolved, protocol.HintUpdate, now)
 		}
 	} else if own {
+		as := e.liveSession(resolved.ThreadID)
 		e.giveOwnAnswer(ctx, resolved, resCopy)
+		if as != nil && resCopy.Access != "" {
+			as.mu.Lock()
+			if as.givenPlan == resolved.ID {
+				resolved.AccessGiven = resCopy.Access
+			}
+			as.mu.Unlock()
+		}
 	}
 	// Before the subagents' reports: the user goes first.
 	e.cardAnsweredLocked(ctx, resolved)

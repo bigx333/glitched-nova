@@ -503,8 +503,11 @@ func TestAPlanIsCarriedOutWithThePickedAccess(t *testing.T) {
 			if c.during != "" {
 				set(c.during)
 			}
-			if _, ok, err := eng.AnswerRequest(ctx, "", pickedPlan(req.ID, c.pick)); err != nil || !ok {
-				t.Fatalf("answered %v, %v", ok, err)
+			if now, ok, err := eng.AnswerRequest(ctx, "yes", pickedPlan(req.ID, c.pick)); err != nil || !ok || now.AccessGiven != c.pick {
+				t.Fatalf("answered %v, given %q, %v", ok, now.AccessGiven, err)
+			}
+			if now, ok, err := eng.AnswerRequest(ctx, "yes", pickedPlan(req.ID, c.pick)); err != nil || !ok || now.AccessGiven != "" {
+				t.Errorf("sent again: answered %v, given %q, %v", ok, now.AccessGiven, err)
 			}
 			if got := mock.Sessions()[0].RecordedResolutions(); len(got) != 1 || got[0].Resolution["afterPlan"] != string(c.pick) {
 				t.Errorf("the agent got %+v, want %s", got, c.pick)
@@ -637,8 +640,8 @@ func TestAnAgentThatDoesNotConfirmThePickedAccessIsStopped(t *testing.T) {
 	}
 	req := openPlan(t, eng, st, th.ID)
 	mock.Sessions()[0].RefuseAnswers(provider.ErrPlanAccess)
-	if _, _, err := eng.AnswerRequest(ctx, "", pickedPlan(req.ID, protocol.PermissionAutoEdit)); err != nil {
-		t.Fatal(err)
+	if now, _, err := eng.AnswerRequest(ctx, "", pickedPlan(req.ID, protocol.PermissionAutoEdit)); err != nil || now.AccessGiven != "" {
+		t.Fatalf("given %q, %v", now.AccessGiven, err)
 	}
 	waitUntil(t, 5*time.Second, func() bool {
 		now, _ := st.GetThread(ctx, th.ID)

@@ -1,7 +1,6 @@
 package server
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -55,25 +54,11 @@ func (s *Server) sendAnswer(ctx context.Context, hostID, commandID string, p pro
 	}
 	// An older novad there doesn't say that it was closed.
 	res.AlreadyAnswered = res.AlreadyAnswered || there.Status != protocol.RequestStatusPending && !res.Answered
-	if err == nil && res.Answered && captain.HostID != "" && there.Status == protocol.RequestStatusPending { // An answer sent again gives nothing.
-		err = s.notePickedAccess(context.WithoutCancel(ctx), hostID, p.ThreadID, captain.PermissionMode, p.Resolution.Access)
+	if err == nil && captain.HostID != "" && p.Resolution.Access != "" && res.AccessGiven == p.Resolution.Access {
+		// The hub has to know what a Captain there may do now.
+		err = s.store.ReplaceRemoteCaptainMode(context.WithoutCancel(ctx), p.ThreadID, captain.PermissionMode, res.AccessGiven)
 	}
 	return res, err
-}
-
-// notePickedAccess records that the Captain on hostID has the access picked, which
-// the user gave it with a plan, if the hub still has was for it. Its machine has
-// to say so too, as the agent can have refused the answer. What a machine says
-// never gives more by itself.
-func (s *Server) notePickedAccess(ctx context.Context, hostID, captainID string, was, picked protocol.PermissionMode) error {
-	var now protocol.Thread
-	if err := s.proxyTypedRPC(ctx, hostID, protocol.MethodThreadGet, protocol.IDParams{ID: captainID}, &now); err != nil {
-		return err
-	}
-	if cmp.Or(now.PermissionMode, now.DefaultAccess) != picked {
-		return nil
-	}
-	return s.store.ReplaceRemoteCaptainMode(ctx, captainID, was, picked)
 }
 
 // takesPlanAccess refuses a machine that would carry out a plan with another
