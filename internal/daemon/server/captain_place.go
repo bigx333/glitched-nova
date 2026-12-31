@@ -178,7 +178,12 @@ func (s *Server) answerCaptainAsk(ctx context.Context, hostID string, ask captai
 	since := time.Now()
 	done, err := s.placeCaptain(ctx, hostID, "")
 	if err == nil {
-		err = s.enterSandbox(ctx, hostID, "hub.captain.create")
+		var leave func()
+		leave, err = s.enterSandbox(ctx, hostID, "hub.captain.create")
+		if err == nil {
+			release := done
+			done = func() { leave(); release() }
+		}
 	}
 	if err = cmp.Or(err, ctx.Err()); err != nil { // Or nobody waits for the answer any more.
 		done()
