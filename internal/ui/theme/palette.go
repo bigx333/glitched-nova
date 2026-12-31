@@ -201,13 +201,14 @@ type Palette struct {
 	ShadowAmbient style.Color // wide soft shadow under a floating surface
 
 	// Text ranks. A row has one Text string; the rest step down.
-	Text            style.Color // the one thing a row is about
-	TextSecondary   style.Color // body copy and descriptions
-	TextMuted       style.Color // meta
-	TextFaint       style.Color // timestamps, disabled, placeholders in dense rows
-	TabInactiveText style.Color
-	TabHoverText    style.Color
-	IconMuted       style.Color
+	Text              style.Color // the one thing a row is about
+	TextSecondary     style.Color // body copy and descriptions
+	TextMuted         style.Color // meta
+	TextFaint         style.Color // timestamps, disabled, placeholders in dense rows
+	TabInactiveText   style.Color
+	TabHoverText      style.Color
+	IconMuted         style.Color
+	DisabledButtonInk style.Color // neutral label on Hover, without opacity dimming
 
 	// Accent: the primary action, the selection, live agent activity.
 	Accent        style.Color
@@ -302,7 +303,7 @@ func (p Palette) Tone(t Tone) ToneColors {
 func (p Palette) Tint(hue style.Color) ToneColors {
 	hue = opaque(hue)
 	soft := hue.Alpha(softAlpha)
-	return ToneColors{Solid: hue, Ink: ensureContrast(hue, Over(soft, p.inkSurface()), ContrastText), Soft: soft}
+	return ToneColors{Solid: hue, Ink: p.InkOn(hue, soft), Soft: soft}
 }
 
 // ContextSegmentColor returns the color of a context-window category in the
@@ -340,11 +341,17 @@ func (p Palette) ContextSegmentColor(id string) style.Color {
 	return p.TextFaint
 }
 
+// InkOn adjusts ink to meet ContrastText on a fill, including a translucent
+// fill drawn over any step of the surface ladder.
+func (p Palette) InkOn(ink, fill style.Color) style.Color {
+	return ensureContrast(ink, Over(fill, p.inkSurface()), ContrastText)
+}
+
 // inkSurface is the surface on which text contrast is hardest to reach: the
 // lightest of the ladder in dark mode, the darkest in light mode.
 func (p Palette) inkSurface() style.Color {
 	worst := p.Panel
-	for _, s := range []style.Color{p.Card, p.Chrome} {
+	for _, s := range []style.Color{p.Card, p.Chrome, p.Popover} {
 		if (Luminance(s) > Luminance(worst)) == p.Dark {
 			worst = s
 		}
@@ -530,6 +537,7 @@ func newPalette(dark bool, l ladder, accent style.Color) Palette {
 	p.TabInactiveText = p.TextMuted
 	p.TabHoverText = p.Text
 	p.IconMuted = p.TextMuted
+	p.DisabledButtonInk = p.InkOn(p.TextMuted, p.Hover)
 
 	tone := func(hue style.Color) (solid, inkCol, soft style.Color) {
 		t := p.Tint(hue)

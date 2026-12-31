@@ -297,7 +297,8 @@ func buttonFaceOf(p theme.Palette, v ButtonVariant, tone theme.Tone) buttonFace 
 			tone = theme.ToneAccent
 		}
 		t := p.Tone(tone)
-		return buttonFace{t.Solid.Alpha(tonalAlpha), t.Solid.Alpha(0.24), t.Ink}
+		pressed := t.Solid.Alpha(0.24)
+		return buttonFace{t.Solid.Alpha(tonalAlpha), pressed, p.InkOn(t.Ink, pressed)}
 	case ButtonGhost:
 		return buttonFace{mygostyle.Transparent, p.Active, p.TextSecondary}
 	case ButtonDanger:
@@ -308,11 +309,9 @@ func buttonFaceOf(p theme.Palette, v ButtonVariant, tone theme.Tone) buttonFace 
 	return buttonFace{p.Active, p.SurfacePressed, p.Text}
 }
 
-// disabledFace is the face of every disabled button: neutral, whatever the
-// variant. TextFaint alone falls under 3:1 on the Hover fill in dark, so the
-// ink leans a third toward TextMuted.
+// disabledFace is neutral for every variant, as on the desktop.
 func disabledFace(p theme.Palette) buttonFace {
-	return buttonFace{p.Hover, p.Hover, p.TextFaint.Mix(p.TextMuted, 0.35)}
+	return buttonFace{p.Hover, p.Hover, p.DisabledButtonInk}
 }
 
 // ButtonFrame builds a button of spec's variant and size around content the
