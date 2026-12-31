@@ -59,7 +59,7 @@ type outbox struct {
 	// sent its threads over the last one.
 	links    int
 	unlisted bool
-	warned   bool // that the list can't be written, until it can again
+	warned   string // why the list can't be written, as the user was told, until it can again
 }
 
 // AttachmentIDs are the IDs to send the message's attachments with.
@@ -115,7 +115,7 @@ func (s *AppState) changeUnsent(threadID string, msgs []UnsentMessage) error {
 		if err := s.outbox.save(next); err != nil {
 			return err
 		}
-		s.outbox.warned = false
+		s.outbox.warned = ""
 	}
 	s.UnsentMessages = next
 	s.Touch(DomainMessages)
@@ -197,8 +197,8 @@ func (s *AppState) RecordSend(threadID string, msg UnsentMessage, sendNow bool) 
 	i := s.unsentAt(threadID, msg.CommandID)
 	if !msg.Waiting && i < 0 {
 		// A full disk is no reason not to talk to the agent, but the user should know.
-		if err := s.saveUnsent(threadID, msg); err != nil && !s.outbox.warned {
-			s.outbox.warned = true
+		if err := s.saveUnsent(threadID, msg); err != nil && s.outbox.warned != rootCause(err) {
+			s.outbox.warned = rootCause(err)
 			s.PushToast(ToastWarning, "Messages can't be kept on this device", err.Error()+".\nIf the app is closed before the hub answers, a message can be lost.")
 		}
 		return msg, false, nil
@@ -218,6 +218,14 @@ func (s *AppState) RecordSend(threadID string, msg UnsentMessage, sendNow bool) 
 	}
 	s.wantHub()
 	return msg, msg.Waiting, nil
+}
+
+// rootCause is what err comes down to, without the names of temporary files.
+func rootCause(err error) string {
+	for next := errors.Unwrap(err); next != nil; next = errors.Unwrap(err) {
+		err = next
+	}
+	return err.Error()
 }
 
 // wantHub asks for a connection if there is none, and none on its way, and

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -555,15 +556,24 @@ func TestReconnectBeforeTheAnswerToANewerMessage(t *testing.T) {
 	}
 }
 
-func TestSendThatCannotBeKeptWarnsOnce(t *testing.T) {
+func TestSendThatCannotBeKeptWarnsOncePerCause(t *testing.T) {
 	hub, d := &onceHub{}, &device{}
 	st := d.open(t, hub)
 	connect(st)
-	d.err = errors.New("no space left")
-	post(st, "th", "one")
-	post(st, "th", "two")
-	wantTexts(t, hub.texts(), "one", "two")
-	if len(st.Toasts) != 1 || !strings.Contains(st.Toasts[0].Body, "no space left") {
-		t.Errorf("toasts %+v", st.Toasts)
+	full, locked := errors.New("no space left"), errors.New("read-only")
+	for i, tc := range []struct {
+		err    error
+		toasts int
+	}{{full, 1}, {full, 1}, {locked, 2}, {nil, 2}, {locked, 3}} {
+		if d.err = nil; tc.err != nil {
+			d.err = fmt.Errorf("write temp file %d: %w", i, tc.err)
+		}
+		post(st, "th", "text")
+		if len(hub.took) != i+1 || len(st.Toasts) != tc.toasts {
+			t.Errorf("%d: %d sent, toasts %+v", i, len(hub.took), st.Toasts)
+		}
+	}
+	if !strings.Contains(st.Toasts[0].Body, "no space left") {
+		t.Errorf("toast %+v", st.Toasts[0])
 	}
 }
