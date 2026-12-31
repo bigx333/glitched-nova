@@ -13,6 +13,9 @@ import (
 // Continue is the button of CutOffNotice.
 const Continue = "Continue"
 
+// ContinuesSoon ends a notice while a chat is about to go on by itself.
+const ContinuesSoon = " This chat continues soon."
+
 // StoppedLabel says under an answer that didn't end why, or is empty.
 func StoppedLabel(m protocol.Message) string {
 	switch {
@@ -25,22 +28,30 @@ func StoppedLabel(m protocol.Message) string {
 }
 
 // CutOffNotice calls draw with what happened while a thread rests after a run that
-// a restart of Nova ended, and that hasn't gone on by itself. The button that it
-// draws calls ContinueCutOff.
-func CutOffNotice(st *state.AppState, threadID string, draw func(text string)) {
-	ui.DynamicOn(func() string {
+// a restart of Nova ended. If it doesn't go on by itself, draw adds a button that calls
+// ContinueCutOff.
+func CutOffNotice(st *state.AppState, threadID string, draw func(text string, button bool)) {
+	type notice struct {
+		text   string
+		button bool
+	}
+	ui.DynamicOn(func() notice {
 		st.Track(state.DomainThreads, state.DomainData)
 		th, ok := st.KnownThread(threadID)
-		if !ok || !cutOff(*th) || th.Archived || !st.CanRetry(threadID) || st.PendingLaunch(threadID) != nil {
-			return ""
+		if !ok || !cutOff(*th) && !th.ContinuesSoon || th.Archived || !st.CanRetry(threadID) || st.PendingLaunch(threadID) != nil {
+			return notice{}
 		}
+		n := notice{text: "The hub restarted while the agent was working.", button: !th.ContinuesSoon}
 		if place := st.HostPlace(th.HostID); place.Elsewhere() {
-			return "Nova restarted on " + place.NamedLabel() + " while the agent was working."
+			n.text = "Nova restarted on " + place.NamedLabel() + " while the agent was working."
 		}
-		return "The hub restarted while the agent was working."
-	}, func(text string) {
-		if text != "" {
-			draw(text)
+		if th.ContinuesSoon {
+			n.text += ContinuesSoon
+		}
+		return n
+	}, func(n notice) {
+		if n.text != "" {
+			draw(n.text, n.button)
 		}
 	})
 }

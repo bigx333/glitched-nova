@@ -452,6 +452,8 @@ type Thread struct {
 	// LastRunCutOff is the ID of that run if it was cut off because Nova restarted on
 	// the thread's machine, and the user decides whether it goes on. See ContinueID.
 	LastRunCutOff string `json:"lastRunCutOff,omitempty"`
+	// ContinuesSoon says that it was cut off so, and goes on by itself.
+	ContinuesSoon bool `json:"continuesSoon,omitempty"`
 	// LastRunStartedAt is when that run began.
 	LastRunStartedAt *time.Time `json:"lastRunStartedAt,omitempty"`
 	// WaitingMessage says that the thread has a message that its agent hasn't got.

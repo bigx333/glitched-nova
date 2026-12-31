@@ -523,3 +523,137 @@ func TestAppsHearOfCutOffRunBeforeItIsSettled(t *testing.T) {
 		t.Errorf("run %s: told %d times, unsettled %v", run.ID, told, unsettled())
 	}
 }
+
+// A run that was cut off long ago waits for the user. After a crash, its end is the
+// last that it left, as nothing says when the daemon died.
+func TestRunCutOffLongAgoWaits(t *testing.T) {
+	ctx := context.Background()
+	const limit = 12 * time.Hour
+	for name, tc := range map[string]struct {
+		ended   time.Duration // ago, or 0 after a crash
+		message time.Duration // when the agent last wrote, ago
+		tool    time.Duration // when its last tool did something, ago
+		set     string        // the end, if it can't be read as it is
+		goesOn  bool
+	}{
+		"shutdown, in time":             {ended: limit - time.Minute, goesOn: true},
+		"shutdown, long ago":            {ended: limit + time.Minute},
+		"shutdown, after a quiet day":   {ended: time.Minute, message: 24 * time.Hour, goesOn: true},
+		"crash, in time":                {message: limit - time.Minute, goesOn: true},
+		"crash, long ago":               {message: limit + time.Minute},
+		"crash, a tool still worked":    {message: limit + time.Hour, tool: time.Hour, goesOn: true},
+		"crash, nothing was written":    {},
+		"nobody knows when":             {ended: time.Minute, set: "NULL"},
+		"in the future, by a bad clock": {ended: -time.Hour},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newCardRig(t, false)
+			_ = r.eng.Shutdown(ctx)
+			run, err := r.st.CreateRun(ctx, protocol.Run{ThreadID: r.th.ID, ProviderID: provider.MockDriverID, ModelID: "mock-fast", Status: protocol.RunStatusRunning, StartedAt: time.Now().Add(-48 * time.Hour)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			write := func(sql string, args ...any) {
+				t.Helper()
+				if _, err := r.st.WriteTx(ctx, []sqlite.Statement{{SQL: sql, Args: args}}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			ago := func(d time.Duration) int64 { return time.Now().Add(-d).UnixNano() }
+			if tc.message != 0 {
+				m, err := r.st.CreateMessage(ctx, protocol.Message{ThreadID: r.th.ID, RunID: run.ID, Role: protocol.RoleAssistant, Status: "streaming", Text: "half"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				write(`UPDATE messages SET created_at = ?1, updated_at = ?1 WHERE id = ?2`, ago(tc.message), m.ID)
+			}
+			if tc.tool != 0 {
+				write(`INSERT INTO turn_items (id, thread_id, run_id, kind, phase, created_at, updated_at) VALUES ('tool', ?, ?, 'tool_call', 'running', ?, ?)`, r.th.ID, run.ID, ago(limit+time.Hour), ago(tc.tool))
+			}
+			if tc.ended != 0 {
+				at := time.Now().Add(-tc.ended)
+				if err := r.st.UpdateRunStatus(ctx, run.ID, protocol.RunStatusAborted, "", protocol.RunErrorRestarted, nil, &at); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.set != "" {
+				write(`UPDATE runs SET completed_at = ` + tc.set)
+			}
+			r.mock = provider.NewMockAdapter(provider.MockTurnScript{WaitUntilStopped: true})
+			r.eng = newCardEngine(t, r.st, r.mock)
+			if _, err := r.eng.RecoverOnBoot(ctx); err != nil {
+				t.Fatal(err)
+			}
+			th, err := r.st.GetThread(ctx, r.th.ID)
+			if err != nil || th.ContinuesSoon != tc.goesOn || (th.LastRunCutOff == run.ID) == tc.goesOn {
+				t.Errorf("continues soon %v, left to the user %q, %v", th.ContinuesSoon, th.LastRunCutOff, err)
+			}
+			list, err := r.st.ListMessages(ctx, protocol.MessageListParams{ThreadID: r.th.ID})
+			if err != nil || len(list.Messages) == 0 || !list.Messages[len(list.Messages)-1].CutOff {
+				t.Errorf("the chat doesn't end with the cut: %+v, %v", list.Messages, err)
+			}
+			r.eng.StartEffectWorkers(ctx)
+			if tc.goesOn {
+				r.waitTurns(1)
+				return
+			}
+			time.Sleep(200 * time.Millisecond)
+			if turns, _ := r.received(); len(turns) != 0 {
+				t.Errorf("it went on with %q", turns)
+			}
+		})
+	}
+}
+
+// One that gets too old while it waits for others is left to the user, and the apps
+// hear of it.
+func TestRunGetsTooOldInTheQueue(t *testing.T) {
+	ctx := context.Background()
+	was := continuePause
+	continuePause = 100 * time.Millisecond
+	t.Cleanup(func() { continuePause = was })
+	r := newCardRig(t, false)
+	_ = r.eng.Shutdown(ctx)
+	if _, err := r.st.UpdatePreferences(ctx, []byte(`{"maxConcurrentAgents":1}`)); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Now()
+	run, err := r.st.CreateRun(ctx, protocol.Run{ThreadID: r.th.ID, ProviderID: provider.MockDriverID, ModelID: "mock-fast", Status: protocol.RunStatusRunning, StartedAt: at})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.mock = provider.NewMockAdapter()
+	r.eng = newCardEngine(t, r.st, r.mock)
+	if _, err := r.eng.RecoverOnBoot(ctx); err != nil {
+		t.Fatal(err)
+	}
+	other, err := r.st.CreateThread(ctx, protocol.ThreadCreateParams{Title: "Busy", ProviderID: provider.MockDriverID, ModelID: "mock-fast"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.st.CreateRun(ctx, protocol.Run{ThreadID: other.ID, Ordinal: 1, ProviderID: provider.MockDriverID, ModelID: "mock-fast", Status: protocol.RunStatusRunning, StartedAt: at}); err != nil {
+		t.Fatal(err)
+	}
+	told := make(chan struct{}, 100)
+	r.eng.SetOnHint(func(h protocol.HintEvent) {
+		if h.Table == protocol.TableThreads && h.Scopes.ThreadID == r.th.ID {
+			told <- struct{}{}
+		}
+	})
+	r.eng.StartEffectWorkers(ctx)
+	time.Sleep(3 * continuePause)
+	if th, _ := r.st.GetThread(ctx, r.th.ID); !th.ContinuesSoon {
+		t.Fatal("it doesn't wait for its turn")
+	}
+	if _, err := r.st.WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE runs SET completed_at = ? WHERE id = ?`, Args: []any{at.Add(-13 * time.Hour).UnixNano(), run.ID}}}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-told:
+	case <-time.After(5 * time.Second):
+		t.Error("the apps don't hear of it")
+	}
+	if th, _ := r.st.GetThread(ctx, r.th.ID); th.ContinuesSoon || th.LastRunCutOff != run.ID {
+		t.Errorf("continues soon %v, left to the user %q", th.ContinuesSoon, th.LastRunCutOff)
+	}
+}

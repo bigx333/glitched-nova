@@ -36,7 +36,12 @@ func TestCutOffNotice(t *testing.T) {
 	const text = "The hub restarted while the agent was working."
 	tt := ui.NewTester(func() {
 		ui.Text("chat")
-		CutOffNotice(st, tid, func(s string) { ui.Text(s) })
+		CutOffNotice(st, tid, func(s string, button bool) {
+			ui.Text(s)
+			if button {
+				ui.Text(Continue)
+			}
+		})
 	}, 400, 100)
 	defer tt.Close()
 	shows := func(want bool, when string) {
@@ -64,7 +69,21 @@ func TestCutOffNotice(t *testing.T) {
 		show(other)
 		shows(false, name)
 	}
+	soon := th
+	soon.LastRunCutOff, soon.ContinuesSoon = "", true
+	show(soon)
+	shows(true, "about to go on")
+	if !tt.HasText(text+" This chat continues soon.") || tt.HasText(Continue) {
+		t.Errorf("about to go on: %q", tt.Texts())
+	}
+	soon.LastRunStatus, soon.ContinuesSoon = protocol.RunStatusRunning, false
+	show(soon)
+	shows(false, "gone on")
 	show(th)
+	shows(true, "left to the user")
+	if !tt.HasText(Continue) {
+		t.Error("the user can't have it go on")
+	}
 
 	run := func(_ time.Duration, call func(context.Context) error, then func(error)) {
 		then(call(context.Background()))
