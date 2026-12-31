@@ -57,6 +57,29 @@ func TestMachinesFitThePhone(t *testing.T) {
 	}
 }
 
+func TestPhoneSandboxDefaultSize(t *testing.T) {
+	st, _, tt := machinesPhone(t, "")
+	wantTexts(t, tt, "Default size")
+	tapByLabel(t, tt, "xlarge")
+	tt.Frame()
+	tapByLabel(t, tt, "New sandbox")
+	advanceFrames(tt, 300*time.Millisecond)
+	tapByLabel(t, tt, "Create sandbox")
+	advanceFrames(tt, 300*time.Millisecond)
+	be := st.Backend.(*mockMobileBackend)
+	be.mu.Lock()
+	defer be.mu.Unlock()
+	for _, c := range be.rpcCalls {
+		if c.Method == protocol.MethodSandboxCreate {
+			if p := c.Params.(protocol.SandboxCreateParams); p.ProviderID != protocol.SandboxProviderBoat || p.Size != "xlarge" {
+				t.Fatalf("created with %+v", p)
+			}
+			return
+		}
+	}
+	t.Fatal("no sandbox.create call")
+}
+
 func TestMoreOpensTheMachineAndTheSandbox(t *testing.T) {
 	_, sh, tt := machinesPhone(t, "")
 	for name, id := range map[string]string{

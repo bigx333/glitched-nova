@@ -801,6 +801,17 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 		if s.cfg.SkipSandboxBootstrap {
 			createParams.SkipBootstrap = true
 		}
+		if strings.TrimSpace(p.Size) == "" {
+			adapter, err := s.sandboxes.Adapter(p.ProviderID)
+			if err != nil {
+				return nil, err
+			}
+			prefs, err := s.store.GetPreferences(ctx)
+			if err != nil {
+				return nil, err
+			}
+			createParams.Size = prefs.PreferredSandboxSize(adapter.Info())
+		}
 		if p.ProviderID == protocol.SandboxProviderBoat && createParams.TTLSeconds <= 0 {
 			createParams.TTLSeconds = s.effectiveBoatTTLSeconds(ctx, &protocol.HostSandboxMeta{
 				ProviderID:           protocol.SandboxProviderBoat,

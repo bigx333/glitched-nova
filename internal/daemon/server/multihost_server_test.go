@@ -1209,6 +1209,45 @@ func (a *startingSandboxAdapter) Exec(ctx context.Context, creds map[string]stri
 	return a.mockSandboxAdapter.Exec(ctx, creds, id, params)
 }
 
+func TestSandboxCreateDefaultSize(t *testing.T) {
+	const docker = protocol.SandboxProviderDocker
+	h := newSandboxHub(t, docker, false)
+	checkSize := func(want string) {
+		t.Helper()
+		h.adapter.mu.Lock()
+		defer h.adapter.mu.Unlock()
+		if got := h.adapter.lastCreateParams.Size; got != want {
+			t.Errorf("provider received size %q, want %q", got, want)
+		}
+	}
+	save := func(patch string) {
+		t.Helper()
+		if _, err := h.cli.SettingsUpdate(t.Context(), protocol.SettingsUpdateParams{Patch: []byte(patch)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	create := func(size, want string) {
+		t.Helper()
+		if _, err := h.cli.SandboxCreate(t.Context(), protocol.SandboxCreateParams{ProviderID: docker, Size: size}); err != nil {
+			t.Fatal(err)
+		}
+		checkSize(want)
+	}
+
+	checkSize("") // The original sandbox used the provider's own default.
+	save(`{"sandboxDefaultSizes":{"boat":"small"}}`)
+	create("", "")
+	save(`{"sandboxDefaultSizes":{"docker":"small"}}`)
+	h.restart()
+	create("", "small")
+	create("default", "default")
+	save(`{"sandboxDefaultSizes":{"docker":"retired"}}`)
+	create("", "")
+	if old, err := h.hub.Store().GetSandbox(t.Context(), h.sbID); err != nil || old.Size != "default" {
+		t.Fatalf("original sandbox size = %q, %v", old.Size, err)
+	}
+}
+
 func TestSandboxCreateWaitsForRunningAndSurfacesBootstrapFailure(t *testing.T) {
 	restorePoll := server.SetSandboxWaitPollIntervalForTest(10 * time.Millisecond)
 	t.Cleanup(restorePoll)
