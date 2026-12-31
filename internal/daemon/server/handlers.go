@@ -939,7 +939,7 @@ func (s *Server) handleSettingsRPC(ctx context.Context, req protocol.Request) (a
 			return nil, err
 		}
 		s.engine.SetKeepAwakeEnabled(prefs.KeepAwake)
-		s.engine.SetIdleCompaction(prefs.CompactBeforeExpireEnabled())
+		s.engine.SetIdleCompaction(s.compactsBeforeExpire(prefs))
 		s.engine.SetPromptSuggestionsEnabled(prefs.PromptSuggestionsEnabled())
 		if s.worktrees != nil {
 			s.worktrees.SetUseRift(prefs.UseRiftWorktrees)

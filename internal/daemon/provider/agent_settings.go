@@ -1,0 +1,376 @@
+package provider
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"maps"
+	"math"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+
+	"github.com/BurntSushi/toml"
+)
+
+// AgentSettings are the user's choices on the hub that also hold for agents on
+// its sandboxes. A sandbox asks for them whenever it starts an agent.
+//
+// They are a closed list of numbers, switches and fixed words. Nothing that can
+// hold a secret, a path or a command may be added: no environment, hooks,
+// permissions, MCP servers, providers or free text of a settings file.
+//
+// A part that is nil could not be read, or is from a hub that doesn't know it.
+// The sandbox then keeps what it has.
+type AgentSettings struct {
+	Claude *ClaudeChoices `json:"claude,omitempty"`
+	Codex  *CodexChoices  `json:"codex,omitempty"`
+	Nova   *NovaChoices   `json:"nova,omitempty"`
+}
+
+// NovaChoices are preferences of Nova itself.
+type NovaChoices struct {
+	CompactBeforeExpire *bool `json:"compactBeforeExpire,omitempty"`
+}
+
+// ClaudeChoices are settings of Claude Code, by their names there.
+type ClaudeChoices struct {
+	AutoCompactWindow           int64            `json:"autoCompactWindow,omitempty"`
+	ModelWindows                map[string]int64 `json:"modelWindows,omitempty"` // modelSettings.<model>.autoCompactWindow; 0 is "auto"
+	AutoCompactEnabled          *bool            `json:"autoCompactEnabled,omitempty"`
+	IdleCompaction              *bool            `json:"idleCompaction,omitempty"`
+	PrecomputeCompactionEnabled *bool            `json:"precomputeCompactionEnabled,omitempty"`
+	AlwaysThinkingEnabled       *bool            `json:"alwaysThinkingEnabled,omitempty"`
+	OutputStyle                 string           `json:"outputStyle,omitempty"`
+}
+
+// CodexChoices are settings of Codex, by their names there. See codexChoiceOK.
+type CodexChoices map[string]any
+
+// Those that come with Claude Code. Any other is a file on the user's machine.
+var claudeOutputStyles = []string{"default", "Proactive", "Concise", "Explanatory", "Learning"}
+
+// claudeModelName keeps other text out of the one place where a name that the
+// user wrote is passed on.
+var claudeModelName = regexp.MustCompile(`^(claude-[a-z0-9.-]{1,48}|opus|sonnet|haiku|fable)$`)
+
+var modelDate = regexp.MustCompile(`-\d{8}$`)
+
+func count(least, most int64) func(any) (any, bool) {
+	return func(v any) (any, bool) {
+		var n int64
+		switch v := v.(type) {
+		case int64: // from TOML
+			n = v
+		case float64: // from JSON
+			if v != math.Trunc(v) || math.Abs(v) > 1<<53 {
+				return nil, false
+			}
+			n = int64(v)
+		default:
+			return nil, false
+		}
+		return n, n >= least && n <= most
+	}
+}
+
+func word(words ...string) func(any) (any, bool) {
+	return func(v any) (any, bool) {
+		s, ok := v.(string)
+		return s, ok && slices.Contains(words, s)
+	}
+}
+
+// codexChoiceOK checks each setting of Codex that is passed on. Codex refuses to
+// begin a conversation over a value that it doesn't know.
+var codexChoiceOK = map[string]func(any) (any, bool){
+	"model_auto_compact_token_limit":            count(1, 1<<40),
+	"model_auto_compact_token_limit_scope":      word("total", "body_after_prefix"),
+	"model_post_turn_compact_threshold_percent": count(0, 100),
+	"model_context_window":                      count(1, 1<<40),
+	"model_reasoning_summary":                   word("auto", "concise", "detailed", "none"),
+	"model_verbosity":                           word("low", "medium", "high"),
+	"tool_output_token_limit":                   count(1, 1<<40),
+	"web_search":                                word("disabled", "cached", "indexed", "live"),
+}
+
+// checked returns what of a is on the list with a value that the CLIs accept.
+// Both sides use it: the hub so that nothing else leaves it, the sandbox because
+// one wrong value makes Claude Code drop all settings of a session.
+func (a AgentSettings) checked() AgentSettings {
+	if a.Claude != nil {
+		c := *a.Claude
+		if c.AutoCompactWindow < claudeMinAutoCompactWindow {
+			c.AutoCompactWindow = 0
+		}
+		c.ModelWindows = nil
+		for model, w := range a.Claude.ModelWindows {
+			if claudeModelName.MatchString(model) && (w == 0 || w >= claudeMinAutoCompactWindow) {
+				if c.ModelWindows == nil {
+					c.ModelWindows = make(map[string]int64)
+				}
+				c.ModelWindows[model] = w
+			}
+		}
+		if !slices.Contains(claudeOutputStyles, c.OutputStyle) {
+			c.OutputStyle = ""
+		}
+		a.Claude = &c
+	}
+	if a.Codex != nil {
+		c := make(CodexChoices)
+		for key, ok := range codexChoiceOK {
+			if v, set := (*a.Codex)[key]; set {
+				if v, valid := ok(v); valid {
+					c[key] = v
+				}
+			}
+		}
+		a.Codex = &c
+	}
+	return a
+}
+
+// Updated is a after the hub answered with news.
+func (a AgentSettings) Updated(news AgentSettings) AgentSettings {
+	news = news.checked()
+	if news.Claude != nil {
+		a.Claude = news.Claude
+	}
+	if news.Codex != nil {
+		a.Codex = news.Codex
+	}
+	if news.Nova != nil {
+		a.Nova = news.Nova
+	}
+	return a
+}
+
+// Signature tells whether an agent of driverID was started with these settings.
+func (a AgentSettings) Signature(driverID string) string {
+	var part any
+	switch {
+	case driverID == ClaudeDriverID && a.Claude != nil:
+		part = a.Claude
+	case driverID == CodexDriverID && a.Codex != nil:
+		part = a.Codex
+	default:
+		return ""
+	}
+	raw, _ := json.Marshal(part)
+	return string(raw)
+}
+
+// ReadAgentSettings reads the user's choices for Claude Code and Codex on this
+// machine. A settings file that can't be read makes its part nil.
+func ReadAgentSettings(getenv func(string) string) AgentSettings {
+	return AgentSettings{Claude: readClaudeChoices(getenv), Codex: readCodexChoices(getenv)}.checked()
+}
+
+func readClaudeChoices(getenv func(string) string) *ClaudeChoices {
+	var c ClaudeChoices
+	globalPath, dir := claudeConfigPaths(getenv)
+	window, off := any(getenv("CLAUDE_CODE_AUTO_COMPACT_WINDOW")), getenv("DISABLE_AUTO_COMPACT")
+	for i, path := range []string{globalPath, filepath.Join(dir, "settings.json")} {
+		set, err := readJSONObject(path)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil
+		}
+		choose(&c.AutoCompactEnabled, set, "autoCompactEnabled")
+		choose(&c.IdleCompaction, set, "idleCompaction")
+		if i == 0 {
+			continue // The rest is only kept in settings.json.
+		}
+		choose(&c.PrecomputeCompactionEnabled, set, "precomputeCompactionEnabled")
+		choose(&c.AlwaysThinkingEnabled, set, "alwaysThinkingEnabled")
+		c.OutputStyle, _ = set["outputStyle"].(string)
+		c.AutoCompactWindow, c.ModelWindows = claudeWindows(set)
+		env, _ := set["env"].(map[string]any)
+		if v, ok := env["CLAUDE_CODE_AUTO_COMPACT_WINDOW"]; ok {
+			window = v
+		}
+		if v, ok := env["DISABLE_AUTO_COMPACT"]; ok {
+			off = fmt.Sprint(v)
+		}
+	}
+	// Two variables say the same as a setting. Only what they mean is passed on.
+	if w, isAuto, ok := parseClaudeAutoCompactWindow(window); ok && !isAuto {
+		c.AutoCompactWindow, c.ModelWindows = w, nil
+	}
+	if envSwitchOn(off) {
+		c.AutoCompactEnabled = new(bool)
+	}
+	return &c
+}
+
+func readJSONObject(path string) (map[string]any, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var set map[string]any
+	return set, json.Unmarshal(raw, &set)
+}
+
+func choose(to **bool, set map[string]any, key string) {
+	if v, ok := set[key].(bool); ok {
+		*to = &v
+	}
+}
+
+// claudeWindows are the auto-compact windows that a settings file sets, for all
+// models and by model. One of 0 is none and "auto". Like Claude Code, it ignores
+// text such as "400k" there, and what is below the least.
+func claudeWindows(set map[string]any) (window int64, models map[string]int64) {
+	valid := count(claudeMinAutoCompactWindow, 1<<40)
+	if w, ok := valid(set["autoCompactWindow"]); ok {
+		window = w.(int64)
+	}
+	byModel, _ := set["modelSettings"].(map[string]any)
+	for model, v := range byModel {
+		one, _ := v.(map[string]any)
+		w, ok := valid(one["autoCompactWindow"])
+		if one["autoCompactWindow"] == "auto" {
+			w, ok = int64(0), true
+		}
+		if ok {
+			if models == nil {
+				models = make(map[string]int64)
+			}
+			models[canonicalClaudeModel(model)] = w.(int64)
+		}
+	}
+	return window, models
+}
+
+func readCodexChoices(getenv func(string) string) *CodexChoices {
+	home := strings.TrimSpace(getenv("HOME"))
+	if home == "" {
+		home, _ = os.UserHomeDir()
+	}
+	dir := strings.TrimSpace(getenv("CODEX_HOME"))
+	if dir == "" {
+		dir = filepath.Join(home, ".codex")
+	} else if rest, ok := strings.CutPrefix(dir, "~/"); ok {
+		dir = filepath.Join(home, rest)
+	}
+	c := make(CodexChoices)
+	raw, err := os.ReadFile(filepath.Join(dir, "config.toml"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return &c
+	}
+	if err != nil || toml.Unmarshal(raw, &c) != nil {
+		return nil
+	}
+	return &c
+}
+
+// claudeProjectFiles are the settings files that Claude Code reads for a session
+// in workspace, from lowest to highest precedence. In a worktree, the user's own
+// one is that of the main checkout.
+func claudeProjectFiles(workspace string) []string {
+	workspace = strings.TrimSpace(workspace)
+	if workspace == "" {
+		return nil
+	}
+	const local = "settings.local.json"
+	files := []string{filepath.Join(workspace, ".claude", "settings.json"), filepath.Join(workspace, ".claude", local)}
+	home, _ := os.UserHomeDir()
+	if root := mainCheckout(workspace); root != "" && root != home && root != filepath.Clean(workspace) {
+		files = append(files, filepath.Join(root, ".claude", local))
+	}
+	return files
+}
+
+func mainCheckout(dir string) string {
+	for dir = filepath.Clean(dir); ; dir = filepath.Dir(dir) {
+		at := filepath.Join(dir, ".git")
+		if info, err := os.Stat(at); err == nil {
+			if info.IsDir() {
+				return dir
+			}
+			raw, _ := os.ReadFile(at)
+			gitDir, ok := strings.CutPrefix(strings.TrimSpace(string(raw)), "gitdir: ")
+			if ok && filepath.Base(filepath.Dir(gitDir)) == "worktrees" {
+				if !filepath.IsAbs(gitDir) {
+					gitDir = filepath.Join(dir, gitDir)
+				}
+				if common := filepath.Dir(filepath.Dir(gitDir)); filepath.Base(common) == ".git" {
+					return filepath.Dir(common)
+				}
+			}
+			return dir
+		}
+		if dir == filepath.Dir(dir) {
+			return ""
+		}
+	}
+}
+
+// claudeHubSettings are the --settings that make c hold in workspace. Those beat
+// a project's own files, so what the project sets is left out.
+func claudeHubSettings(c *ClaudeChoices, workspace string) map[string]any {
+	out := make(map[string]any)
+	if c == nil {
+		return out
+	}
+	for key, v := range map[string]*bool{
+		"autoCompactEnabled": c.AutoCompactEnabled, "idleCompaction": c.IdleCompaction,
+		"precomputeCompactionEnabled": c.PrecomputeCompactionEnabled, "alwaysThinkingEnabled": c.AlwaysThinkingEnabled,
+	} {
+		if v != nil {
+			out[key] = *v
+		}
+	}
+	if c.OutputStyle != "" {
+		out["outputStyle"] = c.OutputStyle
+	}
+	window, models := c.AutoCompactWindow, maps.Clone(c.ModelWindows)
+	for _, path := range claudeProjectFiles(workspace) {
+		set, err := readJSONObject(path)
+		if err != nil {
+			continue
+		}
+		for key := range out {
+			if set[key] != nil {
+				delete(out, key)
+			}
+		}
+		projectWindow, projectModels := claudeWindows(set)
+		if projectWindow > 0 { // It is for every model.
+			window, models = 0, nil
+		}
+		for model, w := range projectModels {
+			maps.DeleteFunc(models, func(m string, _ int64) bool {
+				return modelDate.ReplaceAllString(m, "") == modelDate.ReplaceAllString(model, "")
+			})
+			if window > 0 || len(models) > 0 { // Those would beat the project's.
+				if models == nil {
+					models = make(map[string]int64)
+				}
+				models[model] = w
+			}
+		}
+	}
+	if window > 0 {
+		out["autoCompactWindow"] = window
+	}
+	if len(models) > 0 {
+		byModel := make(map[string]any, len(models))
+		for model, w := range models {
+			if w > 0 {
+				byModel[model] = map[string]any{"autoCompactWindow": w}
+			} else {
+				byModel[model] = map[string]any{"autoCompactWindow": "auto"}
+			}
+		}
+		out["modelSettings"] = byModel
+	}
+	return out
+}

@@ -101,6 +101,7 @@ func (s *Server) greetHub(ctx context.Context) {
 		status, _, err := s.askHub(ctx, hubCallWait, hubHelloPath, nil)
 		if err == nil {
 			s.hubManages.Store(status == http.StatusOK)
+			s.agentSettings(ctx)
 			s.sendIssueChanges(ctx)
 			return
 		}
@@ -344,6 +345,8 @@ func (s *Server) serveHubRPC(w http.ResponseWriter, r *http.Request, hostID stri
 		answerHubCall(w, r, func(ctx context.Context, call hubCall) (any, error) { return s.answerSandbox(ctx, hostID, call) })
 	case r.URL.Path == hubCaptainPath:
 		answerHubCall(w, r, func(ctx context.Context, ask captainAsk) (any, error) { return s.answerCaptainAsk(ctx, hostID, ask) })
+	case r.URL.Path == hubSettingsPath:
+		answerHubCall(w, r, func(ctx context.Context, _ struct{}) (any, error) { return s.agentSettingsHere(ctx), nil })
 	case r.URL.Path == hubIssueChangePath:
 		answerHubCall(w, r, func(ctx context.Context, call hubIssueCall) (any, error) { return s.answerIssueChange(ctx, hostID, call) })
 	case r.URL.Path == hubIssuesPath:

@@ -366,3 +366,21 @@ func (s *Server) HoldCrewOn(hostID string) (letGo func()) {
 
 // ArchiveStoppedCrew is what a collection does that has the thread of a stopped start.
 func (s *Server) ArchiveStoppedCrew(threadID string) { s.archiveStoppedCrew(threadID) }
+
+// RawHubSettings is all that the hub answers this sandbox about its settings.
+func (s *Server) RawHubSettings(ctx context.Context) (string, error) {
+	_, raw, err := s.askHub(ctx, hubCallWait, hubSettingsPath, []byte("{}"))
+	return string(raw), err
+}
+
+// StallHubSettings has this hub never answer sandboxes that connect from now on
+// about its settings.
+func (s *Server) StallHubSettings() {
+	s.pool.SetRelayHandler(hubRPCPrefix, func(w http.ResponseWriter, r *http.Request, hostID string) {
+		if r.URL.Path == hubSettingsPath {
+			<-r.Context().Done()
+			return
+		}
+		s.serveHubRPC(w, r, hostID)
+	})
+}

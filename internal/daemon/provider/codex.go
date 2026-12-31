@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1191,6 +1192,59 @@ func (s *codexSession) notify(method string, params any) error {
 	return s.writeFrame(frame)
 }
 
+// hubConfig are the user's settings on the hub that hold in this session. They
+// would beat the project's own .codex/config.toml, so what that sets is left out,
+// also in a project that Codex only comes to trust as the conversation begins.
+func (s *codexSession) hubConfig(ctx context.Context) map[string]any {
+	if s.req.Hub.Codex == nil || len(*s.req.Hub.Codex) == 0 {
+		return nil
+	}
+	config := maps.Clone(map[string]any(*s.req.Hub.Codex))
+	params := map[string]any{"includeLayers": true}
+	if s.req.Cwd != "" {
+		params["cwd"] = s.req.Cwd
+	}
+	res, err := s.call(ctx, "config/read", params)
+	if err != nil {
+		return config // An older Codex can't say.
+	}
+	var read struct {
+		Layers []struct {
+			Name struct {
+				Type string `json:"type"`
+			} `json:"name"`
+			Config map[string]any `json:"config"`
+		} `json:"layers"`
+	}
+	_ = json.Unmarshal(res, &read)
+	for _, layer := range read.Layers {
+		if layer.Name.Type != "project" {
+			continue
+		}
+		for key, v := range layer.Config {
+			if v != nil {
+				delete(config, key)
+			}
+		}
+	}
+	return config
+}
+
+// beginThread starts or resumes a conversation with config. A Codex that refuses
+// a value in it begins without.
+func (s *codexSession) beginThread(ctx context.Context, method string, params, config map[string]any) (json.RawMessage, error) {
+	if len(config) == 0 {
+		return s.call(ctx, method, params)
+	}
+	params["config"] = config
+	res, err := s.call(ctx, method, params)
+	if _, refused := errors.AsType[*codexRPCError](err); refused {
+		delete(params, "config")
+		return s.call(ctx, method, params)
+	}
+	return res, err
+}
+
 func (s *codexSession) handshake(ctx context.Context) error {
 	_, err := s.call(ctx, "initialize", map[string]any{
 		"clientInfo": map[string]any{
@@ -1236,6 +1290,7 @@ func (s *codexSession) handshake(ctx context.Context) error {
 
 	var res json.RawMessage
 	resumed := false
+	config := s.hubConfig(ctx)
 	if sid := strings.TrimSpace(s.req.ProviderSessionID); sid != "" {
 		resumed = true
 		params := map[string]any{
@@ -1252,7 +1307,7 @@ func (s *codexSession) handshake(ctx context.Context) error {
 		if skillsRefused && sp != "" {
 			params["developerInstructions"] = sp
 		}
-		res, err = s.call(ctx, "thread/resume", params)
+		res, err = s.beginThread(ctx, "thread/resume", params, config)
 		if err != nil {
 			return fmt.Errorf("codex thread/resume: %w", err)
 		}
@@ -1270,7 +1325,7 @@ func (s *codexSession) handshake(ctx context.Context) error {
 		if sp != "" {
 			params["developerInstructions"] = sp
 		}
-		res, err = s.call(ctx, "thread/start", params)
+		res, err = s.beginThread(ctx, "thread/start", params, config)
 		if err != nil {
 			return fmt.Errorf("codex thread/start: %w", err)
 		}

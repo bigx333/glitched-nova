@@ -170,6 +170,7 @@ type Engine struct {
 	poolRouter   AccountPoolRouter
 
 	extraRedactions atomic.Pointer[func() map[string]string] // SetExtraRedactions
+	hubSettings     atomic.Pointer[func(context.Context) provider.AgentSettings]
 
 	hub       *EventPubSub
 	cmdHub    *CommandOutputHub
@@ -326,6 +327,7 @@ type activeSession struct {
 	skillsRoot        string
 	skillsOff []provider.SkillOff
 	poolSignature     string
+	hubSignature      string
 	session           provider.Session
 	ctrl              *provider.TurnControl
 
@@ -594,6 +596,19 @@ func (e *Engine) SetAccountPoolRouter(r AccountPoolRouter) {
 	e.poolRouterMu.Lock()
 	e.poolRouter = r
 	e.poolRouterMu.Unlock()
+}
+
+// SetHubSettings has ask tell what the user chose on the hub, on a sandbox of it.
+// Every turn and compaction asks, so it must not take long.
+func (e *Engine) SetHubSettings(ask func(context.Context) provider.AgentSettings) {
+	e.hubSettings.Store(&ask)
+}
+
+func (e *Engine) askHubSettings(ctx context.Context) provider.AgentSettings {
+	if ask := e.hubSettings.Load(); ask != nil {
+		return (*ask)(ctx)
+	}
+	return provider.AgentSettings{}
 }
 
 // SetExtraRedactions adds secrets that no thread's vault holds to what is kept
@@ -3746,6 +3761,8 @@ func (e *Engine) ensureSessionAttempt(
 	mcpPath, codexMCPArgs, mcpHash := e.prepareMCPConfig(ctx, thread)
 	runSkills := e.prepareRunSkills(ctx, thread, cwd)
 	poolEnv, poolArgs, poolSignature := e.poolRouting(ctx, adapter.DriverID(), thread.ID)
+	hub := e.askHubSettings(ctx)
+	hubSignature := hub.Signature(adapter.DriverID())
 
 	perm = e.cappedAccess(ctx, thread.ID, perm)
 	// Another message may start its turn while a run tries again.
@@ -3775,6 +3792,7 @@ func (e *Engine) ensureSessionAttempt(
 			slices.Equal(existing.skillsOff, runSkills.Off) &&
 			speedMatches &&
 			effortMatches &&
+			existing.hubSignature == hubSignature &&
 			existing.poolSignature == poolSignature
 		if reusable {
 			existing.speed = speed
@@ -3866,6 +3884,7 @@ func (e *Engine) ensureSessionAttempt(
 		MCPConfigPath:     mcpPath,
 		CodexMCPArgs:      codexMCPArgs,
 		Skills:            runSkills,
+		Hub:               hub,
 		Env:               envVars,
 		PromptSuggestions: e.promptSuggestionsEnabled.Load() && isPromptSuggestionEligible(thread),
 		IsCaptain:         thread.Kind == protocol.ThreadKindCaptain,
@@ -3910,6 +3929,7 @@ func (e *Engine) ensureSessionAttempt(
 		skillsRoot:        runSkills.Root,
 		skillsOff:         runSkills.Off,
 		poolSignature:     poolSignature,
+		hubSignature:      hubSignature,
 		resumedFrom:       resumeID,
 		secondResume:      attempt.resume != "",
 		replaces:          attempt.replaces,
