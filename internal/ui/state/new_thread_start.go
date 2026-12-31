@@ -85,11 +85,14 @@ func (s *AppState) launchDraft(pl *PendingLaunch) ComposerDraft {
 // DismissLaunchToDraft dismisses a launch and puts what it was to do into the
 // composer of a new thread, which opens if the launch was on the screen.
 func (s *AppState) DismissLaunchToDraft(id string) {
+	if !s.takeLaunch(id) {
+		return
+	}
 	r := s.ActiveRoute()
 	shown := r.Kind == RouteThread && r.ID == id
 	d := s.launchDraft(s.PendingLaunch(id))
 	if d.Empty() {
-		s.DismissPendingLaunch(id)
+		s.dismissLaunch(id)
 		return
 	}
 	// The draft is there before the thread goes and a new one opens.
@@ -103,7 +106,7 @@ func (s *AppState) DismissLaunchToDraft(id string) {
 	if shown {
 		s.addedProject = d.Start.ProjectID
 	}
-	s.DismissPendingLaunch(id)
+	s.dismissLaunch(id)
 	if !shown {
 		s.PushToast(ToastInfo, "Your message is kept", "It is in the composer of a new thread.")
 	}

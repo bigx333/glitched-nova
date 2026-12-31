@@ -244,7 +244,9 @@ func renderMobileSetupProgressCard(st *state.AppState, s *Shell, p theme.Palette
 		return
 	}
 	title := "Setting up workspace…"
-	if pl.Failed {
+	if pl.Waiting {
+		title = state.WaitingForHub
+	} else if pl.Failed {
 		title = "Setup failed"
 	} else if strings.TrimSpace(pl.HostLabel) != "" {
 		title = "Setting up " + strings.TrimSpace(pl.HostLabel) + "…"
@@ -361,6 +363,20 @@ func renderMobileSetupProgressCard(st *state.AppState, s *Shell, p theme.Palette
 								mygo.Haptics.Selection()
 								retryFn()
 							})
+					}
+					if pl.CanEditPrompt() {
+						Button("mobile-setup-edit-"+pendingID, ButtonSpec{Label: "Edit"}).
+							Style(mygostyle.Grow(1), mygostyle.Basis(0)).
+							OnClick(func() { s.dismissLaunch(st, pendingID, false) })
+						Button("mobile-setup-discard-"+pendingID, ButtonSpec{Variant: ButtonDanger, Label: "Discard"}).
+							Style(mygostyle.Grow(1), mygostyle.Basis(0)).
+							OnClick(func() {
+								st.DismissPendingLaunch(pendingID)
+								if st.PendingLaunch(pendingID) == nil {
+									s.leaveThread(st, pendingID, false)
+								}
+							})
+						return
 					}
 					Button("mobile-setup-dismiss-"+pendingID, ButtonSpec{Variant: ButtonDanger, Label: "Dismiss"}).
 						Style(mygostyle.Grow(1), mygostyle.Basis(0)).

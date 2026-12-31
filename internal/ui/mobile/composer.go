@@ -249,10 +249,7 @@ func renderTouchComposer(
 				placeholderFn := func() string {
 					_ = st.Track(state.DomainThreads, state.DomainData)
 					if pl := st.PendingLaunch(threadID); pl != nil {
-						if pl.Failed {
-							return "Setup failed — retry or dismiss above"
-						}
-						return "Setting up environment…"
+						return pl.ComposerPlaceholder()
 					}
 					if st.Track(state.DomainNav); st.EditedQueued(threadID) != "" {
 						return "Message"
@@ -1116,9 +1113,6 @@ func sendMobileMessage(
 	atts := s.draftAttachments()
 
 	if threadID == "" {
-		s.clearDraft()
-		s.touch()
-		// Create new thread immediately with a live PendingLaunch chat view.
 		text = protocol.ComposeMessageWithLinkedThreads(text, links)
 		// It has no title: the hub makes one, and keeps a given one as it is.
 		params := s.completeNewThread(st, protocol.ThreadCreateParams{
@@ -1138,7 +1132,12 @@ func sendMobileMessage(
 		if st.IsCloudProviderHost(params.HostID) { // As thread.launchBranch.
 			params.BaseBranch = s.pickedWork(st, protocol.ThreadCreateParams{HostID: params.HostID, ProjectID: params.ProjectID}).BaseBranch
 		}
-		s.openSent(st, st.StartLaunch(protocol.LaunchStartParams{Title: thread.LaunchTitle(text), ProjectName: projectNameByID(st, projectID), Thread: &params}, atts...))
+		id := st.StartLaunch(protocol.LaunchStartParams{Title: thread.LaunchTitle(text), ProjectName: projectNameByID(st, projectID), Thread: &params}, atts...)
+		if id != "" {
+			s.clearDraft()
+			s.touch()
+			s.openSent(st, id)
+		}
 		return
 	}
 	th, ok := chatThread(st, threadID)

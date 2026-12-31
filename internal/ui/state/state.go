@@ -210,11 +210,12 @@ type PendingLaunch struct {
 	Steps         []LaunchStep
 	Error         string
 	Failed        bool
+	Waiting       bool // still on this device until the hub is back
 	RetryFn       func()
 
 	request        *protocol.LaunchStartParams // when this client started it
 	startedHere    bool
-	hubID          string    // the hub it is for
+	localOnly      bool      // never sent or refused, so there is no setup on the hub to stop
 	confirmedAt    time.Time // when the hub's record last arrived
 	cancelDelivery context.CancelFunc
 }
@@ -229,7 +230,6 @@ type AppState struct {
 	messageEdits map[string]*MessageEdits // by thread
 	drafts composerDrafts // unsent, of the desktop's composers
 	draftUploads  map[string]*DraftUploads   // by DraftKey
-	leftLaunches []*PendingLaunch // not confirmed by a hub that the user left
 	// LocalDataDir is Nova's data folder on this machine, or "" if unknown.
 	LocalDataDir string
 
@@ -1986,6 +1986,9 @@ func (s *AppState) ActivePendingStepLabel(id string) string {
 	if pl == nil {
 		return ""
 	}
+	if pl.Waiting {
+		return WaitingForHub
+	}
 	if pl.Failed {
 		for i := len(pl.Steps) - 1; i >= 0; i-- {
 			if pl.Steps[i].Status == LaunchStepError && strings.TrimSpace(pl.Steps[i].Label) != "" {
@@ -2126,6 +2129,7 @@ func (s *AppState) FailPendingLaunch(pendingID string, errMsg string) {
 	}
 	now := time.Now()
 	if pl := s.PendingLaunch(pendingID); pl != nil {
+		pl.Waiting = false
 		pl.Failed = true
 		pl.Error = msg
 		marked := false

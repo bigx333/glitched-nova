@@ -266,10 +266,10 @@ func submitNewCaptain(st *state.AppState, ms *captainModalState, launching *ui.S
 		}
 	}
 
-	// Close the modal immediately (0ms) and open the live pending Captain chat.
 	if launching != nil {
 		launching.Set(false)
 	}
-	st.CloseNewCaptainModal()
-	st.StartLaunch(protocol.LaunchStartParams{Title: displayTitle, ProjectName: projName, Captain: &params})
+	if st.StartLaunch(protocol.LaunchStartParams{Title: displayTitle, ProjectName: projName, Captain: &params}) != "" {
+		st.CloseNewCaptainModal()
+	}
 }

@@ -276,12 +276,11 @@ func HomeView(st *state.AppState) ui.Element {
 								})
 
 							renderComposer(st, cs, composerOptions{
-								KeyPrefix:         "home",
-								IsHome:            true,
-								KeepDraftOnSubmit: false,
-								SubmitLabel:       "Start",
-								OnSubmit: func(prompt string) {
-									launchNewThread(st, cs, prompt)
+								KeyPrefix:   "home",
+								IsHome:      true,
+								SubmitLabel: "Start",
+								OnLaunch: func(prompt string) bool {
+									return launchNewThread(st, cs, prompt)
 								},
 							})
 
@@ -1306,9 +1305,9 @@ func renderHomeBranchControl(st *state.AppState, cs *composerState, keyPrefix st
 	})
 }
 
-func launchNewThread(st *state.AppState, cs *composerState, prompt string) {
+func launchNewThread(st *state.AppState, cs *composerState, prompt string) bool {
 	if st == nil || cs == nil {
-		return
+		return false
 	}
 	wtMode := cs.RunOn.Peek()
 	wtPath := strings.TrimSpace(cs.WorktreePath.Peek())
@@ -1345,10 +1344,11 @@ func launchNewThread(st *state.AppState, cs *composerState, prompt string) {
 		}
 	}
 
-	// Clear Home draft immediately so the user can start other threads if they return.
+	if st.StartLaunch(protocol.LaunchStartParams{Title: LaunchTitle(prompt), ProjectName: projName, Thread: &params}, atts...) == "" {
+		return false
+	}
 	cs.resetDraft("")
 	cs.Attachments.Set(nil)
 	cs.LinkedThreads.Set(nil)
-
-	st.StartLaunch(protocol.LaunchStartParams{Title: LaunchTitle(prompt), ProjectName: projName, Thread: &params}, atts...)
+	return true
 }

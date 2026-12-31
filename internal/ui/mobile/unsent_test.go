@@ -171,3 +171,33 @@ func TestPhoneMessageWaitsForTheHub(t *testing.T) {
 		t.Errorf("a new chat has %q", sh.DraftText)
 	}
 }
+
+func TestPhoneKeepsTheFirstMessageUntilTheHubAcceptsIt(t *testing.T) {
+	be, st, sh, tt := newChatPhone(t)
+	st.SetConnection(state.ConnDisconnected)
+	st.LoadUnsent(nil, nil, context.Canceled)
+	sh.DraftText = "start something"
+	sh.Sync()
+	tt.Frame()
+	tapByLabel(t, tt, "Send message")
+	if sh.DraftText != "start something" || len(st.PendingLaunches) != 0 {
+		t.Fatalf("draft %q, launches %+v", sh.DraftText, st.PendingLaunches)
+	}
+	st.LoadUnsent(nil, nil, nil)
+	tapByLabel(t, tt, "Send message")
+	tt.Frame()
+	id := sh.ActiveThreadID
+	if !state.IsPendingLaunchID(id) || !tt.HasText(state.WaitingForHub) || len(be.created) != 0 || sh.DraftText != "" {
+		t.Fatalf("active %q, draft %q, texts %q", id, sh.DraftText, tt.Texts())
+	}
+	be.refuse = &refusal{protocol.MethodLaunchStart, protocol.NewRPCError(protocol.ErrCodeNotFound, "missing project", false)}
+	st.SetConnection(state.ConnConnected)
+	st.ShowThreads(nil)
+	tt.Frame()
+	wantTexts(t, tt, "Edit", "Retry", "Discard", "missing project")
+	tapByLabel(t, tt, "Edit")
+	tt.Frame()
+	if sh.DraftText != "start something" || len(st.UnsentMessages) != 0 || st.PendingLaunch(id) != nil {
+		t.Fatalf("draft %q, outbox %+v", sh.DraftText, st.UnsentMessages)
+	}
+}

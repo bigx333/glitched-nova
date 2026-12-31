@@ -620,10 +620,7 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 							if pl == nil {
 								return ""
 							}
-							if pl.Failed {
-								return "Setup failed — retry or dismiss above"
-							}
-							return "Setting up environment…"
+							return pl.ComposerPlaceholder()
 						},
 						OnSubmit:   func(text string) { submitAs(text, "") },
 						OnSubmitAs: submitAs,
@@ -1196,7 +1193,9 @@ func renderSetupProgressCard(st *state.AppState, threadID string) {
 			p := pFn()
 
 			title := "Setting up workspace…"
-			if pl.Failed {
+			if pl.Waiting {
+				title = state.WaitingForHub
+			} else if pl.Failed {
 				title = "Setup failed"
 			} else if strings.TrimSpace(pl.HostLabel) != "" {
 				title = "Setting up " + strings.TrimSpace(pl.HostLabel) + "…"
@@ -1329,10 +1328,15 @@ func renderSetupProgressCard(st *state.AppState, threadID string) {
 						theme.Button("setup-retry-"+pendingID, theme.ButtonSpec{Variant: theme.ButtonGhost, Size: theme.SizeCompact, Icon: "arrow.clockwise", Label: "Retry"}).
 							OnClick(retryFn)
 					}
-					theme.Button("setup-dismiss-"+pendingID, theme.ButtonSpec{Variant: theme.ButtonDanger, Size: theme.SizeCompact, Icon: "xmark", Label: "Dismiss"}).
-						OnClick(func() {
-							st.DismissLaunchToDraft(pendingID)
-						})
+					if pl.CanEditPrompt() {
+						theme.Button("setup-edit-"+pendingID, theme.ButtonSpec{Variant: theme.ButtonGhost, Size: theme.SizeCompact, Icon: "pencil", Label: "Edit"}).
+							OnClick(func() { st.DismissLaunchToDraft(pendingID) })
+						theme.Button("setup-discard-"+pendingID, theme.ButtonSpec{Variant: theme.ButtonDanger, Size: theme.SizeCompact, Icon: "xmark", Label: "Discard"}).
+							OnClick(func() { st.DismissPendingLaunch(pendingID) })
+					} else {
+						theme.Button("setup-dismiss-"+pendingID, theme.ButtonSpec{Variant: theme.ButtonDanger, Size: theme.SizeCompact, Icon: "xmark", Label: "Dismiss"}).
+							OnClick(func() { st.DismissLaunchToDraft(pendingID) })
+					}
 				})
 			}
 		})

@@ -351,6 +351,7 @@ type composerOptions struct {
 	Placeholder       string
 	PlaceholderFn     func() string
 	Room              func() float32 // how much taller it can get, if it isn't to outgrow its view
+	OnLaunch          func(text string) bool // keeps the draft until the launch is saved
 	OnSubmit          func(text string)
 	OnSubmitAs        func(text, delivery string) // sends as "steer" or "queue", whatever the setting
 	OnStop            func()
@@ -1410,6 +1411,12 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 		}
 		if submitBlocked() {
 			return false
+		}
+		if opts.OnLaunch != nil {
+			if prompt, ok := CommandPrompt(trimmed, availableSlashCommands(st, opts)); ok {
+				trimmed = prompt
+			}
+			return opts.OnLaunch(protocol.ComposeMessageWithLinkedThreads(trimmed, cs.LinkedThreads.Peek()))
 		}
 		if !opts.KeepDraftOnSubmit {
 			clearInput()

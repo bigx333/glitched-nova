@@ -64,8 +64,7 @@ func switchingState() (*twoHubs, *AppState) {
 
 func (h *twoHubs) moveTo(s *AppState, hub string) {
 	h.active = hub
-	s.ResetForHubSwitch()
-	s.ActiveHub = HubProfileView{ID: hub}
+	s.SwitchToHub(HubProfileView{ID: hub})
 }
 
 func TestMessageGoesToTheHubOfTheTap(t *testing.T) {
@@ -186,13 +185,14 @@ func TestNewThreadGoesToTheHubOfTheTap(t *testing.T) {
 		t.Fatal("the other hub shows it")
 	}
 
+	s.SetConnection(ConnReconnecting)
 	hubs.moveTo(s, "A")
 	s.ApplyLaunches(nil, time.Now())
 	pl := s.PendingLaunch(id)
-	if pl == nil || !pl.Failed || pl.InitialPrompt != "Ship it" || len(pl.Attachments) != 1 {
+	if pl == nil || !pl.Waiting || pl.InitialPrompt != "Ship it" || len(pl.Attachments) != 1 {
 		t.Fatalf("back on its hub, launch = %+v", pl)
 	}
-	s.RetryLaunch(id)
+	connect(s)
 	if len(hubs.got) != 1 || hubs.got[0] != "A "+protocol.MethodLaunchStart {
 		t.Fatalf("retried on %v", hubs.got)
 	}

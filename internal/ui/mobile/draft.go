@@ -166,13 +166,16 @@ func (s *Shell) dismissLaunch(st *state.AppState, id string, captain bool) {
 	hub, _, _ := strings.Cut(s.DraftChat, " ")
 	from, to := state.DraftKey(hub, id), state.DraftKey(hub, "")
 	shown := s.currentChatThreadID(st) == id
+	d := st.DismissPendingLaunch(id)
+	if st.PendingLaunch(id) != nil {
+		return // The device couldn't save the change.
+	}
 	typed := s.Drafts[from]
 	if s.DraftChat == from {
 		typed, s.DraftText = s.DraftText, ""
 	}
 	delete(s.Drafts, from)
 
-	d := st.DismissPendingLaunch(id)
 	d.Text = state.JoinDrafts(d.Text, typed)
 	if captain { // whose first message isn't one for a new chat
 		s.keepDraftFiles(func(f DraftFile) bool { return f.Chat != from })

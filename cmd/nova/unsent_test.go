@@ -137,3 +137,71 @@ func TestHubIsTriedAgainForWaitingMessages(t *testing.T) {
 		st.SetConnection(state.ConnDisconnected) // It failed.
 	}
 }
+
+func TestUnreadableEntryLeavesOtherMessagesAndLaunches(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, clientUnsentFileName)
+	data := []byte(`{
+		"th":[{"CommandID":"first","Text":"old message"},{"Text":"recover me","At":"bad"},{"CommandID":"last","Text":"also old"}],
+		"pending-1":[{"CommandID":"pending-1","HubID":"h","Waiting":true,"Launch":{"id":"pending-1","thread":{"initialPrompt":"start here"}}}],
+		"pending-2":[{"CommandID":"pending-2","HubID":"h","Waiting":true,"Launch":{"id":"wrong","thread":{"initialPrompt":"wrong ID"}}}]
+	}`)
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	st := awayApp(dir, "h")
+	msgs := st.Unsent("th")
+	if len(msgs) != 2 || msgs[0].Text != "old message" || msgs[1].Text != "also old" || st.PendingLaunch("pending-1") == nil || st.PendingLaunch("pending-2") != nil {
+		t.Fatalf("restored %+v", st.UnsentMessages)
+	}
+	st.ForgetHubUnsent("h")
+	if kept, err := readUnsent(path); err != nil || len(kept) != 1 || len(kept["th"]) != 2 || st.PendingLaunch("pending-1") != nil {
+		t.Fatalf("kept %+v, %v", kept, err)
+	}
+	aside, _ := filepath.Glob(path + ".unreadable-*")
+	if len(aside) != 1 {
+		t.Fatalf("set aside %v", aside)
+	}
+	if original, err := os.ReadFile(aside[0]); err != nil || string(original) != string(data) {
+		t.Fatalf("original %q, %v", original, err)
+	}
+}
+
+// The app reads the outbox before loading the saved hub profiles. Two hubs
+// opened directly can have the same profile ID but different addresses.
+func TestLaunchOnDiskBelongsToItsHub(t *testing.T) {
+	dir := t.TempDir()
+	a := state.HubProfileView{ID: "adhoc-remote", Address: "https://a.example"}
+	b := state.HubProfileView{ID: "adhoc-remote", Address: "https://b.example"}
+	st := awayApp(dir, "")
+	st.SetActiveHub(a)
+	id := st.StartLaunch(protocol.LaunchStartParams{Thread: &protocol.ThreadCreateParams{InitialPrompt: "only for A", AttachmentIDs: []string{"f"}}}, protocol.Attachment{ID: "f", Filename: "here.txt"})
+	data, err := os.ReadFile(filepath.Join(dir, clientUnsentFileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A new process has only the file, without the old process's lock.
+	restart := t.TempDir()
+	path := filepath.Join(restart, clientUnsentFileName)
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	st = awayApp(restart, "")
+	st.SetActiveHub(b)
+	if st.PendingLaunch(id) != nil {
+		t.Fatal("shown on B")
+	}
+	st.SetActiveHub(a)
+	if pl := st.PendingLaunch(id); pl == nil || !pl.Waiting || pl.InitialPrompt != "only for A" || len(pl.Attachments) != 1 {
+		t.Fatalf("on A: %+v", pl)
+	}
+	st.SetActiveHub(b)
+	if _, ok := st.FindThread(id); ok || st.PendingLaunch(id) != nil {
+		t.Fatal("left on B")
+	}
+	st.SetActiveHub(a)
+	st.DismissPendingLaunch(id)
+	if kept, err := readUnsent(path); err != nil || len(kept) != 0 {
+		t.Fatalf("after discard: %+v, %v", kept, err)
+	}
+}
