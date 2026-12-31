@@ -302,3 +302,24 @@ func TestADismissedSetupGivesThePromptBack(t *testing.T) {
 		a.startsIn("after Dismiss", "api")
 	}
 }
+
+// An app that was started again knows a failed launch from the hub alone.
+func TestADismissedSetupGivesItsFilesBackAfterARestart(t *testing.T) {
+	a := openTypingApp(t)
+	a.st.ApplyLaunches([]protocol.Launch{{
+		ID: "pending-1", Rev: 3, Status: protocol.LaunchFailed, Kind: protocol.ThreadKindThread, Title: "Ship it", ProjectID: "p-api",
+		Prompt: "Ship the login", Error: "no space left", Attachments: []protocol.Attachment{{ID: "f", Filename: "notes.txt", MimeType: "text/plain"}},
+	}}, time.Now())
+	a.st.Navigate(state.Route{Kind: state.RouteThread, ID: "pending-1"})
+	a.settle()
+	if !a.HasText("notes.txt") {
+		t.Errorf("the message doesn't show its file; texts %q", a.Texts())
+	}
+	a.click("Dismiss")
+	if info, _ := a.AccessNamed(composerPrompt); info.Value != "Ship the login" {
+		t.Errorf("the composer has %q", info.Value)
+	}
+	if _, ok := a.Find("Remove notes.txt"); !ok {
+		t.Errorf("the file is gone; texts %q", a.Texts())
+	}
+}

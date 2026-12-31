@@ -415,17 +415,26 @@ func (v *Vault) valuesLocked(threadID string) (map[string]string, error) {
 // reads without waiting on the vault: none, incomplete, until the vault
 // has read every thread's folder, which the first call starts.
 func (v *Vault) Held() Held {
-	v.scan.Do(func() { go v.scanAll() })
+	v.scan.Do(func() { go v.scanAll(false) })
 	if h := v.held.Load(); h != nil {
 		return *h
 	}
 	return Held{}
 }
 
-// scanAll reads every thread's folder, for Held.
-func (v *Vault) scanAll() {
+// HeldByAll is Held once the vault has read every thread's folder.
+func (v *Vault) HeldByAll() Held {
+	v.scanAll(true)
+	return v.Held()
+}
+
+// scanAll reads every thread's folder, for Held, or only if none has yet.
+func (v *Vault) scanAll(once bool) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
+	if once && v.scanned {
+		return
+	}
 	defer v.publishLocked()
 	entries, err := os.ReadDir(v.dir)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {

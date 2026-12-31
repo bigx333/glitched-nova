@@ -1,0 +1,50 @@
+package protocol
+
+import (
+	"encoding/json"
+	"strings"
+)
+
+// ToolExitPlan is the tool with which Claude Code hands in its plan and asks to
+// leave plan mode.
+const ToolExitPlan = "ExitPlanMode"
+
+// EndsPlan reports whether allowing r ends plan mode.
+func (r RuntimeRequest) EndsPlan() bool {
+	return r.Kind == RequestKindPermission && strings.EqualFold(r.ToolName, ToolExitPlan)
+}
+
+// Plan returns the plan that r asks to carry out, as Markdown, or "". An older
+// hub asks without it.
+func (r RuntimeRequest) Plan() string {
+	if !r.EndsPlan() || !r.RawInput {
+		return ""
+	}
+	return r.Description
+}
+
+// Allows reports whether decision, of an answer, is a yes.
+func Allows(decision string) bool {
+	switch strings.ToLower(strings.TrimSpace(decision)) {
+	case "allow", "always":
+		return true
+	}
+	return false
+}
+
+// PlanCall is what TurnItem.Meta keeps of the call that handed in a plan, so
+// that it can be read after the answer too.
+type PlanCall struct {
+	Plan     string `json:"plan"`
+	Decision string `json:"planDecision,omitempty"` // of the answer, "" before it
+	Note     string `json:"planNote,omitempty"`     // what the user wants changed
+}
+
+// PlanCall returns the plan that t handed in, if any.
+func (t TurnItem) PlanCall() (PlanCall, bool) {
+	var c PlanCall
+	if len(t.Meta) == 0 || !strings.EqualFold(t.ToolName, ToolExitPlan) || json.Unmarshal(t.Meta, &c) != nil {
+		return PlanCall{}, false
+	}
+	return c, c.Plan != ""
+}
