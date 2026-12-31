@@ -2344,39 +2344,44 @@ func (s *Store) GetMessage(ctx context.Context, id string) (protocol.Message, er
 	return msg, err
 }
 
+func messageUpdate(msg protocol.Message) (sqlite.Statement, error) {
+	if msg.ID == "" {
+		return sqlite.Statement{}, fmt.Errorf("%w: message id is required", ErrInvalidInput)
+	}
+	partsJSON, err := marshalOptionalJSON(msg.Parts)
+	if err != nil {
+		return sqlite.Statement{}, err
+	}
+	attJSON, err := marshalOptionalJSON(msg.Attachments)
+	if err != nil {
+		return sqlite.Statement{}, err
+	}
+	usageJSON, err := marshalOptionalJSON(msg.Usage)
+	if err != nil {
+		return sqlite.Statement{}, err
+	}
+	thoughts, err := thoughtsJSON(msg.Thoughts)
+	if err != nil {
+		return sqlite.Statement{}, err
+	}
+	return sqlite.Statement{
+		SQL: `UPDATE messages
+		      SET status = ?, text = ?, reasoning = ?, thoughts_json = ?, parts_json = ?, attachments_json = ?, model_id = ?, usage_json = ?, updated_at = ?
+		      WHERE id = ? AND (status = 'streaming' OR ? != 'streaming')`,
+		Args: []any{msg.Status, msg.Text, msg.Reasoning, thoughts, partsJSON, attJSON, msg.ModelID, usageJSON, timeToInt64(nowUTC()), msg.ID, msg.Status},
+	}, nil
+}
+
 // UpdateMessage updates mutable streaming/final fields on an existing message.
 //
 // A message that has ended stays as it is if msg is still streaming: that is
 // an older state of it, written late. The result is ErrNotFound then.
 func (s *Store) UpdateMessage(ctx context.Context, msg protocol.Message) (protocol.Message, error) {
-	if msg.ID == "" {
-		return protocol.Message{}, fmt.Errorf("%w: message id is required", ErrInvalidInput)
-	}
-	partsJSON, err := marshalOptionalJSON(msg.Parts)
+	update, err := messageUpdate(msg)
 	if err != nil {
 		return protocol.Message{}, err
 	}
-	attJSON, err := marshalOptionalJSON(msg.Attachments)
-	if err != nil {
-		return protocol.Message{}, err
-	}
-	usageJSON, err := marshalOptionalJSON(msg.Usage)
-	if err != nil {
-		return protocol.Message{}, err
-	}
-	thoughts, err := thoughtsJSON(msg.Thoughts)
-	if err != nil {
-		return protocol.Message{}, err
-	}
-	nowNS := timeToInt64(nowUTC())
-	results, err := s.WriteTx(ctx, []sqlite.Statement{
-		{
-			SQL: `UPDATE messages
-			      SET status = ?, text = ?, reasoning = ?, thoughts_json = ?, parts_json = ?, attachments_json = ?, model_id = ?, usage_json = ?, updated_at = ?
-			      WHERE id = ? AND (status = 'streaming' OR ? != 'streaming')`,
-			Args: []any{msg.Status, msg.Text, msg.Reasoning, thoughts, partsJSON, attJSON, msg.ModelID, usageJSON, nowNS, msg.ID, msg.Status},
-		},
-	})
+	results, err := s.WriteTx(ctx, []sqlite.Statement{update})
 	if err != nil {
 		return protocol.Message{}, err
 	}
@@ -2384,6 +2389,24 @@ func (s *Store) UpdateMessage(ctx context.Context, msg protocol.Message) (protoc
 		return protocol.Message{}, ErrNotFound
 	}
 	return s.GetMessage(ctx, msg.ID)
+}
+
+// StoreTexts is UpdateMessage for several messages: all of them or none. Those
+// that are deleted meanwhile are left out.
+func (s *Store) StoreTexts(ctx context.Context, msgs []protocol.Message) error {
+	if len(msgs) == 0 {
+		return nil
+	}
+	var updates []sqlite.Statement
+	for _, msg := range msgs {
+		update, err := messageUpdate(msg)
+		if err != nil {
+			return err
+		}
+		updates = append(updates, update)
+	}
+	_, err := s.WriteTx(ctx, updates)
+	return err
 }
 
 func thoughtsJSON(thoughts []protocol.Thought) (string, error) {

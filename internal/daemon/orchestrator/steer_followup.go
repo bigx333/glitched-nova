@@ -410,7 +410,7 @@ func (e *Engine) splitAssistantMessageAtSteer(ctx context.Context, as *activeSes
 		textSnap = secrets.Redact(textSnap, redactVals)
 		reasonSnap = secrets.Redact(reasonSnap, redactVals)
 	}
-	_ = e.flushAssistantMessage(ctx, as.threadID, runID, oldMsgID, "complete", textSnap, reasonSnap, thoughts, as.modelID, nil)
+	_ = e.flushAssistantMessage(ctx, as, runID, oldMsgID, "complete", textSnap, reasonSnap, thoughts, nil)
 	stored()
 	if trailingReason != "" {
 		e.hub.PublishDelta(protocol.DeltaEvent{

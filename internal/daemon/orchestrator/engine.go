@@ -371,6 +371,7 @@ type activeSession struct {
 	assistantReason  strings.Builder
 	textRedactHeld   string
 	reasonRedactHeld string
+	unstored         []protocol.Message // Finished texts that are only here, see storeText.
 	thoughts         []protocol.Thought // Of assistantReason.
 	textBlockAt      int                // Where in assistantText its last block begins.
 	textBlocks       textBlocks
@@ -4326,7 +4327,7 @@ func (e *Engine) flushStreamedText(ctx context.Context, as *activeSession, limit
 	}
 	as.mu.Unlock()
 	if unsaved {
-		if err := e.flushAssistantMessage(ctx, as.threadID, runID, msgID, "streaming", secrets.Redact(text, vals), secrets.Redact(reason, vals), thoughts, as.modelID, nil); err != nil {
+		if err := e.flushAssistantMessage(ctx, as, runID, msgID, "streaming", secrets.Redact(text, vals), secrets.Redact(reason, vals), thoughts, nil); err != nil {
 			as.mu.Lock()
 			as.unsavedText = true
 			as.mu.Unlock()
@@ -5631,10 +5632,17 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, ended *turnR
 			},
 		})
 	}
-	if msgID != "" && errorMsgHintOp != protocol.HintInsert {
-		_ = e.flushAssistantMessage(ctx, as.threadID, runID, msgID, msgStatus, textSnap, reasonSnap, thoughts, as.modelID, usage)
+	// Nothing else of the turn's end comes before its text is stored.
+	ctx = context.WithoutCancel(ctx)
+	lastID := msgID
+	if errorMsgHintOp == protocol.HintInsert {
+		lastID = "" // It is stored.
 	}
-	stored()
+	err := e.flushAssistantMessage(ctx, as, runID, lastID, msgStatus, textSnap, reasonSnap, thoughts, usage)
+	stored() // Others may go on, also if it isn't.
+	if err != nil && !e.untilStored(as, runID, func() error { return e.storeText(ctx, as, protocol.Message{}) }) {
+		return
+	}
 
 	e.dropCompactionNote(ctx, as.threadID, compaction)
 
@@ -5751,7 +5759,11 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, ended *turnR
 	if storedStatus == protocol.RunStatusFailed {
 		e.noteRunLimit(ctx, as, runID, errMsg)
 	}
-	_ = e.store.UpdateRunStatus(ctx, runID, storedStatus, providerSessionID, errMsg, runUsage, completedAt)
+	if !e.untilStored(as, runID, func() error {
+		return e.store.UpdateRunStatus(ctx, runID, storedStatus, providerSessionID, errMsg, runUsage, completedAt)
+	}) {
+		return
+	}
 	_ = e.store.UpdateThreadRuntimeStateIfRun(ctx, as.threadID, runID, threadStatus, "", needsAttention)
 
 	// 5. Record UsageLedger if token usage was reported.
@@ -6881,24 +6893,19 @@ func (e *Engine) endUnsentRun(ctx context.Context, thread protocol.Thread, runID
 	e.notifyThreadRunEnd(thread.ID, runID, protocol.RunStatusInterrupted, "")
 }
 
-func (e *Engine) flushAssistantMessage(ctx context.Context, threadID, runID, msgID, status, text, reasoning string, thoughts []protocol.Thought, modelID string, usage *protocol.TokenUsage) error {
-	if e.beforeTextWrite != nil {
-		e.beforeTextWrite()
-	}
-	_, err := e.store.UpdateMessage(ctx, protocol.Message{
+func (e *Engine) flushAssistantMessage(ctx context.Context, as *activeSession, runID, msgID, status, text, reasoning string, thoughts []protocol.Thought, usage *protocol.TokenUsage) error {
+	return e.storeText(ctx, as, protocol.Message{
 		ID:        msgID,
-		ThreadID:  threadID,
+		ThreadID:  as.threadID,
 		RunID:     runID,
 		Role:      protocol.RoleAssistant,
 		Status:    status,
 		Text:      text,
 		Reasoning: reasoning,
 		Thoughts:  thoughts,
-		ModelID:   modelID,
+		ModelID:   as.modelID,
 		Usage:     usage,
-		UpdatedAt: e.nowFn(),
 	})
-	return err
 }
 
 // HasActiveRun reports whether threadID currently has an active in-flight run.
