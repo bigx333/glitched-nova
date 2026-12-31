@@ -70,35 +70,16 @@ func Tail(s string, values map[string]string) string {
 
 type secret struct{ name, value string }
 
-// hiddenValues returns the values long enough to hide, longest first, also as
-// JSON writes them: text may hold JSON, or JSON in a string of JSON.
+// hiddenValues returns the values long enough to hide, longest first.
 func hiddenValues(values map[string]string) []secret {
 	var hidden []secret
 	for _, name := range slices.Sorted(maps.Keys(values)) {
 		if v := values[name]; len(v) >= MinLength {
 			hidden = append(hidden, secret{name, v})
-			once, onceHTML := escaped(v, false), escaped(v, true)
-			for _, form := range []string{once, onceHTML, escaped(once, false), escaped(onceHTML, true)} {
-				if form != v && !slices.Contains(hidden, secret{name, form}) {
-					hidden = append(hidden, secret{name, form})
-				}
-			}
 		}
 	}
 	slices.SortStableFunc(hidden, func(a, b secret) int { return cmp.Compare(len(b.value), len(a.value)) })
 	return hidden
-}
-
-// escaped writes s as in a string of JSON, without the quotes around it. With
-// html, <, > and & are escaped too, as some encoders do.
-func escaped(s string, html bool) string {
-	var b strings.Builder
-	enc := json.NewEncoder(&b)
-	enc.SetEscapeHTML(html)
-	if enc.Encode(s) != nil {
-		return s
-	}
-	return strings.TrimSuffix(strings.TrimPrefix(strings.TrimSuffix(b.String(), "\n"), `"`), `"`)
 }
 
 func redact(s string, values map[string]string, hold bool) (string, string) {
@@ -157,6 +138,13 @@ func JSON(raw json.RawMessage, values map[string]string) json.RawMessage {
 	walk = func(v any) any {
 		switch v := v.(type) {
 		case string:
+			// JSON in a string has its own escapes.
+			if in := strings.TrimSpace(v); strings.HasPrefix(in, "{") || strings.HasPrefix(in, "[") {
+				if s := string(JSON(json.RawMessage(v), values)); s != v {
+					changed = true
+					return s
+				}
+			}
 			s := Text(v, values)
 			changed = changed || s != v
 			return s

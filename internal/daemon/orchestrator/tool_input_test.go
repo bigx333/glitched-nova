@@ -24,7 +24,7 @@ func TestToolInputIsKeptWithoutSecrets(t *testing.T) {
 		call := provider.ToolCallUpdateEvent{ItemID: id, ToolCallID: id, Kind: protocol.TurnItemMCPTool, Phase: protocol.TurnPhaseRunning, ToolName: "mcp__x__send", InputJSON: string(raw), InputSummary: string(raw[:197]) + "..."}
 		b.eng.handleProviderEvent(b.ctx, b.as, provider.AgentEvent{Kind: provider.EventToolCallUpdate, ToolCallUpdate: &call})
 		done := call
-		done.Phase, done.InputJSON, done.OutputPreview = protocol.TurnPhaseDone, "", "sent"
+		done.Phase, done.InputJSON, done.OutputPreview = protocol.TurnPhaseDone, "", strings.Repeat("x", 494)+secret+strings.Repeat("y", 900)
 		b.eng.handleProviderEvent(b.ctx, b.as, provider.AgentEvent{Kind: provider.EventToolCallUpdate, ToolCallUpdate: &done})
 
 		item, err := b.st.GetTurnItem(b.ctx, id)
@@ -35,7 +35,7 @@ func TestToolInputIsKeptWithoutSecrets(t *testing.T) {
 		if !strings.Contains(input, `"to":"thr_1"`) || len(input) > 4<<10 || !strings.Contains(item.InputSummary, `"to":"thr_1"`) {
 			t.Errorf("%s: kept %d bytes, summary %s", id, len(input), item.InputSummary)
 		}
-		if strings.Contains(input+item.InputSummary, secret[:6]) {
+		if strings.Contains(input+item.InputSummary+item.OutputPreview, secret[:3]) || len(item.OutputPreview) != 500 {
 			t.Errorf("%s: a part of the secret is kept", id)
 		}
 	}

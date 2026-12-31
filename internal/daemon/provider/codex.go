@@ -2423,7 +2423,7 @@ func (s *codexSession) handleNotification(method string, params json.RawMessage,
 				Phase:         protocol.TurnPhaseRunning,
 				ToolName:      "fileChange",
 				Title:         "File changes",
-				OutputPreview: truncatePreview(p.Delta, 500),
+				OutputPreview: strings.TrimSpace(p.Delta),
 			},
 		})
 
@@ -2664,7 +2664,7 @@ func (s *codexSession) handleItemCompleted(params json.RawMessage, rawLine []byt
 			Title:         title,
 			InputSummary:  summary,
 			InputJSON:     it.input(),
-			OutputPreview: truncatePreview(it.output(), 500),
+			OutputPreview: strings.TrimSpace(it.output()),
 			TouchedPaths:  paths,
 			ExitCode:      it.ExitCode,
 			DurationMs:    dur,
@@ -3009,10 +3009,12 @@ func (it codexItemPayload) output() string {
 			texts = append(texts, c.Text)
 		}
 	}
-	if len(texts) == 0 && string(result.Structured) != "null" {
-		return string(result.Structured)
+	// A text that is JSON says the same as the structured answer.
+	text, structured := strings.Join(texts, "\n"), string(result.Structured)
+	if structured == "" || structured == "null" || json.Valid([]byte(text)) {
+		return text
 	}
-	return strings.Join(texts, "\n")
+	return strings.TrimSpace(text + "\n" + structured)
 }
 
 // input returns the arguments of the call as a JSON object, or "".

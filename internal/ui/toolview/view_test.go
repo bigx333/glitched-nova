@@ -190,6 +190,8 @@ func TestDiff(t *testing.T) {
 		{"gone", "", "- gone"},
 		{"a", "a\na", "  a\n+ a"},
 		{"a", "a\n", "  a\n+ "},
+		{"a", "b\n", "- a\n+ b\n+ "},
+		{"a\n", "b\n", "- a\n+ b"},
 	} {
 		var parts []string
 		for _, p := range Diff(tc.old, tc.new) {

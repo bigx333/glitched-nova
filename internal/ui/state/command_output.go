@@ -15,30 +15,31 @@ type ItemKey struct{ ThreadID, ItemID string }
 type CommandOutput struct {
 	Text string
 	Full bool // All of it was loaded.
+	Cut  bool // Its beginning was left out.
 }
 
 // maxCommandOutputs is how many commands' output is kept. For older ones the
 // hub's preview shows, and "Load full output" brings all of it back.
 const maxCommandOutputs = 200
 
-// MaxLiveCommandOutputBytes caps retained live streaming command output per
+// maxLiveCommandOutputBytes caps retained live streaming command output per
 // item; "Load full output" reads the complete journal from the hub on demand.
-const MaxLiveCommandOutputBytes = 256 << 10
+const maxLiveCommandOutputBytes = 256 << 10
 
 func appendLiveCommandOutput(cur, chunk string, replace bool) string {
-	if replace || len(chunk) >= MaxLiveCommandOutputBytes {
-		if len(chunk) > MaxLiveCommandOutputBytes {
-			return strings.Clone(chunk[len(chunk)-MaxLiveCommandOutputBytes:])
+	if replace || len(chunk) >= maxLiveCommandOutputBytes {
+		if len(chunk) > maxLiveCommandOutputBytes {
+			return strings.Clone(chunk[len(chunk)-maxLiveCommandOutputBytes:])
 		}
 		return chunk
 	}
 	if len(chunk) == 0 {
-		if len(cur) > MaxLiveCommandOutputBytes {
-			return strings.Clone(cur[len(cur)-MaxLiveCommandOutputBytes:])
+		if len(cur) > maxLiveCommandOutputBytes {
+			return strings.Clone(cur[len(cur)-maxLiveCommandOutputBytes:])
 		}
 		return cur
 	}
-	keep := MaxLiveCommandOutputBytes - len(chunk)
+	keep := maxLiveCommandOutputBytes - len(chunk)
 	if len(cur) > keep {
 		cur = cur[len(cur)-keep:]
 	}
@@ -50,7 +51,12 @@ func appendLiveCommandOutput(cur, chunk string, replace bool) string {
 func (s *AppState) addCommandOutput(key ItemKey, chunk string, replace bool) {
 	cur := s.CommandOutputs[key]
 	if !cur.Full {
-		s.keepCommandOutput(key, CommandOutput{Text: appendLiveCommandOutput(cur.Text, chunk, replace)})
+		text := appendLiveCommandOutput(cur.Text, chunk, replace)
+		all := len(chunk)
+		if !replace {
+			all += len(cur.Text)
+		}
+		s.keepCommandOutput(key, CommandOutput{Text: text, Cut: cur.Cut && !replace || len(text) < all})
 	}
 }
 

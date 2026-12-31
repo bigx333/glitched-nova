@@ -50,7 +50,8 @@ func HasToolOutput(st *state.AppState, threadID string, item protocol.TurnItem) 
 // OffersFullOutput reports whether the output of a tool call can be loaded. Not
 // while it runs: what is loaded would lack what comes meanwhile.
 func OffersFullOutput(st *state.AppState, threadID string, item protocol.TurnItem) bool {
-	return toolEnded(item) && !st.CommandOutputs[state.ItemKey{ThreadID: threadID, ItemID: item.ID}].Full && outputCut(item, ToolOutput(st, threadID, item))
+	out := st.CommandOutputs[state.ItemKey{ThreadID: threadID, ItemID: item.ID}]
+	return toolEnded(item) && !out.Full && (out.Cut || outputCut(item, ToolOutput(st, threadID, item)))
 }
 
 func toolEnded(item protocol.TurnItem) bool {
@@ -69,9 +70,6 @@ func outputCut(item protocol.TurnItem, shown string) bool {
 			return item.JournalLength > 0
 		}
 		return strings.HasSuffix(shown, "...") || len(shown) >= maxPreview
-	}
-	if len(shown) >= state.MaxLiveCommandOutputBytes {
-		return true // The app keeps the end of it.
 	}
 	// It was printed live. If it begins as the output does, nothing is missing.
 	text := strings.TrimSpace(shown)

@@ -73,9 +73,9 @@ func TestCodexTellsArguments(t *testing.T) {
 func TestCodexTellsWhatAnMCPToolAnswered(t *testing.T) {
 	s := newFrameCodexSession()
 	s.handleMessage([]byte(`{"method":"item/completed","params":{"threadId":"own","item":{"id":"1","type":"mcpToolCall","status":"completed","server":"s","tool":"t","result":{"content":[{"type":"text","text":"{\"code\":\"CAP-1\"}"}]}}}}`))
-	s.handleMessage([]byte(`{"method":"item/completed","params":{"threadId":"own","item":{"id":"2","type":"mcpToolCall","status":"completed","server":"s","tool":"t","result":{"content":[],"structuredContent":{"code":"CAP-1"}}}}}`))
+	s.handleMessage([]byte(`{"method":"item/completed","params":{"threadId":"own","item":{"id":"2","type":"mcpToolCall","status":"completed","server":"s","tool":"t","result":{"content":[{"type":"text","text":"OK"}],"structuredContent":{"code":"CAP-1"}}}}}`))
 	evs := drainEvents(s.events)
-	if len(evs) != 2 || evs[0].ToolCallUpdate.OutputPreview != `{"code":"CAP-1"}` || evs[1].ToolCallUpdate.OutputPreview != `{"code":"CAP-1"}` {
+	if len(evs) != 2 || evs[0].ToolCallUpdate.OutputPreview != `{"code":"CAP-1"}` || evs[1].ToolCallUpdate.OutputPreview != "OK\n"+`{"code":"CAP-1"}` {
 		t.Errorf("%+v", evs)
 	}
 }

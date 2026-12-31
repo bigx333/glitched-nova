@@ -24,12 +24,14 @@ func Diff(old, new string) []DiffPart {
 		if s == "" {
 			return nil
 		}
-		return strings.Split(strings.TrimSuffix(s, "\n"), "\n")
+		return strings.Split(s, "\n")
+	}
+	// A line break at the end of both is no line of its own.
+	whole := func(s string) bool { return s == "" || strings.HasSuffix(s, "\n") }
+	if whole(old) && whole(new) {
+		old, new = strings.TrimSuffix(old, "\n"), strings.TrimSuffix(new, "\n")
 	}
 	a, b := split(old), split(new)
-	if old != new && slices.Equal(a, b) { // but for the line break at the end
-		a, b = strings.Split(old, "\n"), strings.Split(new, "\n")
-	}
 	head := 0
 	for head < min(len(a), len(b)) && a[head] == b[head] {
 		head++

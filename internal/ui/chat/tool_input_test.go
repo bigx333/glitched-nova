@@ -57,7 +57,6 @@ func TestOffersFullOutputOnlyIfCut(t *testing.T) {
 		"printed live":             {command, "a lot...", "a lot of text", 9000, false},
 		"connected late":           {command, "a lot...", "of text", 9000, true},
 		"cut, not journaled":       {command, "a lot...", "", 0, false},
-		"longer than the app has":  {command, "xx...", strings.Repeat("x", state.MaxLiveCommandOutputBytes), 9000, true},
 		"an answer, not journaled": {mcp, "a lot...", "", 0, false},
 	} {
 		st := state.NewAppState(answersHub{})
@@ -67,6 +66,20 @@ func TestOffersFullOutputOnlyIfCut(t *testing.T) {
 		}
 		if got := OffersFullOutput(st, "t", item); got != tc.want {
 			t.Errorf("%s: %v", name, got)
+		}
+	}
+}
+
+// The app keeps the last 256 KB of what is printed live.
+func TestOffersFullOutputOfWhatTheAppCut(t *testing.T) {
+	for size, want := range map[int]bool{256 << 10: false, 256<<10 + 1: true} {
+		st := state.NewAppState(answersHub{})
+		for _, chunk := range []string{strings.Repeat("x", 100), strings.Repeat("x", size-100)} {
+			st.ApplyRealtimeEvent(protocol.RealtimeEvent{Type: protocol.RealtimeDelta, Delta: &protocol.DeltaEvent{Kind: protocol.DeltaCommandOutput, ThreadID: "t", CommandOutput: &protocol.CommandOutputDelta{ItemID: "i", Chunk: chunk}}})
+		}
+		item := protocol.TurnItem{ID: "i", Kind: protocol.TurnItemCommand, Phase: protocol.TurnPhaseDone, OutputPreview: "xxx...", JournalLength: 9000}
+		if got := OffersFullOutput(st, "t", item); got != want {
+			t.Errorf("%d bytes: %v", size, got)
 		}
 	}
 }

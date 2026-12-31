@@ -4247,8 +4247,8 @@ func redactAgentEvent(ev provider.AgentEvent, vals map[string]string) provider.A
 		if cp.InputJSON != "" {
 			cp.InputJSON = string(secrets.RedactJSON(json.RawMessage(cp.InputJSON), vals))
 		}
-		cp.OutputPreview = secrets.RedactCut(cp.OutputPreview, vals)
-		cp.Error = secrets.RedactCut(cp.Error, vals)
+		cp.OutputPreview = secrets.Redact(cp.OutputPreview, vals)
+		cp.Error = secrets.Redact(cp.Error, vals)
 		ev.ToolCallUpdate = &cp
 	}
 	ev.BackgroundWork = slices.Clone(ev.BackgroundWork)
@@ -4280,6 +4280,10 @@ func redactAgentEvent(ev provider.AgentEvent, vals map[string]string) provider.A
 	return ev
 }
 
+// maxAdapterText is how much is kept of an output that an agent gives in one
+// piece. Its adapter doesn't cut it: secrets have to be hidden before.
+const maxAdapterText = 500
+
 // filterToolInput leaves out arguments of tool calls that nobody may read
 // later, before anything of ev is stored or shown.
 func filterToolInput(ev provider.AgentEvent, vals map[string]string) provider.AgentEvent {
@@ -4293,11 +4297,11 @@ func filterToolInput(ev provider.AgentEvent, vals map[string]string) provider.Ag
 		return ev
 	}
 	cp := *ev.ToolCallUpdate
-	if ev.PartOfInput() {
-		// It may end within a secret, and its summary was cut before that.
-		cp.InputJSON, _ = secrets.RedactStream(ev.ToolCallUpdate.InputJSON, vals, false)
-		cp.InputSummary = truncateHead(cp.InputJSON, 200)
+	if ev.PartOfInput() && len(vals) > 0 {
+		cp.InputJSON, cp.InputSummary = "", "" // A secret in it may be half there.
 	}
+	cp.OutputPreview = truncateHead(cp.OutputPreview, maxAdapterText)
+	cp.Error = truncateHead(cp.Error, maxAdapterText)
 	cp.InputJSON, cp.InputSummary = toolinput.Filter(cp.ToolName, cp.Kind == protocol.TurnItemMCPTool, cp.InputJSON, cp.InputSummary)
 	ev.ToolCallUpdate = &cp
 	return ev
