@@ -1491,7 +1491,7 @@ func TestEngine_AttachmentBlobResolutionAndForkRollbackHints(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateCheckpoint: %v", err)
 	}
-	if err := eng.RollbackThread(ctx, "rb-1", protocol.ThreadRollbackParams{
+	if _, err := eng.RollbackThread(ctx, "rb-1", protocol.ThreadRollbackParams{
 		ThreadID:     th.ID,
 		CheckpointID: cp.ID,
 	}); err != nil {
@@ -2019,7 +2019,7 @@ func TestEngine_PromptSuggestionsLRUAndLifecycle(t *testing.T) {
 		t.Fatalf("CreateCheckpoint: %v", err)
 	}
 	eng.SetPromptSuggestion(th.ID, res1.Run.ID, "After checkpoint")
-	if err := eng.RollbackThread(ctx, "rb-1", protocol.ThreadRollbackParams{ThreadID: th.ID, CheckpointID: cp.ID}); err != nil {
+	if _, err := eng.RollbackThread(ctx, "rb-1", protocol.ThreadRollbackParams{ThreadID: th.ID, CheckpointID: cp.ID}); err != nil {
 		t.Fatalf("RollbackThread: %v", err)
 	}
 	if got := eng.GetPromptSuggestion(th.ID); got != nil {
@@ -2409,7 +2409,8 @@ func TestEngine_LateSuggestionDoesNotOutliveItsConversation(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			return eng.RollbackThread(ctx, "", protocol.ThreadRollbackParams{ThreadID: threadID, CheckpointID: cp.ID})
+			_, err = eng.RollbackThread(ctx, "", protocol.ThreadRollbackParams{ThreadID: threadID, CheckpointID: cp.ID})
+			return err
 		},
 		"compact": func(eng *Engine, _ *store.Store, threadID, _ string) error {
 			return eng.CompactThread(ctx, "", protocol.ThreadCompactParams{ThreadID: threadID})

@@ -373,7 +373,7 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 	}
 
 	rollbackCurrentThread := func(checkpointID string) {
-		RollbackThread(st, threadID, checkpointID, ts.History.Reload)
+		st.RollbackThread(threadID, checkpointID, ts.History.Reload)
 	}
 
 	// The user goes to the end, and not to a message that is still looked for.
@@ -394,7 +394,7 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 		// 0. Compact thread action header (title, Boat VM status, plan mode badge, Fork & Rollback actions)
 		renderThreadActionHeader(st, cs, threadID, forkCurrentThread, func() {
 			rollbackCurrentThread("")
-		})
+		}, ts.History.Reload)
 		renderHistoryNotice(st, ts.History, threadID, func() bool { return len(entriesFn()) > 0 })
 		messages := func() *chat.JumpList {
 			list := ts.ListEl.Get()
@@ -651,6 +651,7 @@ func renderThreadActionHeader(
 	threadID string,
 	onFork func(),
 	onRollback func(),
+	onUndone func(),
 ) {
 	titleFn := func() string {
 		if st != nil {
@@ -715,11 +716,38 @@ func renderThreadActionHeader(
 					ghostAction("chat-hdr-fork-"+threadID, "Fork thread", "Fork", "arrow.triangle.branch", nil, onFork).
 						Tooltip("Fork thread into a new conversation (/fork)")
 					ghostAction("chat-hdr-rollback-"+threadID, "Rollback", "Rollback", "arrow.uturn.backward", nil, onRollback).
-						Tooltip("Rollback workspace to latest checkpoint (/rollback)")
+						Tooltip("Rollback workspace to latest checkpoint (/rollback)").
+						Disabled(func() bool { return st.RollingBack(threadID) })
+					renderUndoRollback(st, threadID, onUndone)
 				})
 			}
 		})
 	hairlineDivider(st)
+}
+
+// renderUndoRollback offers to undo the last rollback, as long as that loses
+// nothing.
+func renderUndoRollback(st *state.AppState, threadID string, onUndone func()) {
+	// A run may have changed the files, or another app rolled back.
+	ui.Watch(func() bool {
+		st.Track(state.DomainThreads)
+		th, ok := st.FindThread(threadID)
+		return ok && th != nil && th.AtWork()
+	}, func(_, _ bool) { st.ReadRollbackUndo(threadID) })
+	ui.Untrack(func() struct{} { st.ReadRollbackUndo(threadID); return struct{}{} })
+	ui.DynamicOn(func() string {
+		if undo := st.RollbackUndo(threadID); undo != nil {
+			return undo.ID
+		}
+		return ""
+	}, func(id string) {
+		if id == "" {
+			return
+		}
+		ghostAction("chat-hdr-undo-rollback-"+threadID, "Undo rollback", "Undo rollback", "arrow.uturn.forward", nil, func() { st.UndoRollback(threadID, id, onUndone) }).
+			Tooltip("Put the files back as they were before the rollback").
+			Disabled(func() bool { return st.RollingBack(threadID) })
+	})
 }
 
 // renderBrowserToggle renders the header's browser toggle, as
