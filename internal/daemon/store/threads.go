@@ -2836,11 +2836,15 @@ func (s *Store) ListMessages(ctx context.Context, p protocol.MessageListParams) 
 				WHERE thread_id = ? AND is_active = 1 AND (created_at < ? OR (created_at = ? AND rowid < ?))
 				ORDER BY created_at DESC, rowid DESC LIMIT ?`, p.ThreadID, beforeCreated, beforeCreated, beforeRow, limit+1)
 		} else {
-			msgRows, err = reader.Query(ctx, `SELECT id, thread_id, run_id, role, status, text, reasoning, parts_json, attachments_json,
+			query := `SELECT id, thread_id, run_id, role, status, text, reasoning, parts_json, attachments_json,
 				parent_id, edit_of_message_id, version_group_id, version_index, is_active, branch_id, model_id, usage_json, created_at, updated_at, thoughts_json
-				FROM messages
-				WHERE thread_id = ? AND is_active = 1
-				ORDER BY created_at DESC, rowid DESC LIMIT ?`, p.ThreadID, limit+1)
+				FROM messages WHERE thread_id = ? AND is_active = 1`
+			args := []any{p.ThreadID}
+			if c := p.BeforeItems; c != nil && c.ThroughID != "" {
+				query += ` AND (created_at, rowid) <= (SELECT created_at, rowid FROM messages WHERE thread_id = ? AND id = ?)`
+				args = append(args, p.ThreadID, c.ThroughID)
+			}
+			msgRows, err = reader.Query(ctx, query+` ORDER BY created_at DESC, rowid DESC LIMIT ?`, append(args, limit+1)...)
 		}
 		if err != nil {
 			return err

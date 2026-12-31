@@ -13,7 +13,8 @@ type TurnItemCursor struct {
 	RunID        string `json:"runId"`
 	BeforeItemID string `json:"beforeItemId,omitempty"` // empty when no ordinary step fit
 	FirstID      string `json:"firstId"`                // oldest omitted step, also the stable disclosure key
-	BeforeID     string `json:"beforeId,omitempty"`
+	BeforeID     string `json:"beforeId,omitempty"`     // exclusive upper bound for older pages
+	ThroughID    string `json:"throughId,omitempty"`    // inclusive upper bound for the original newest page
 	Limit        int    `json:"limit,omitempty"`
 }
 
@@ -120,7 +121,10 @@ func (g *EarlierItems) joinPrefix(current *EarlierItems, messages int) {
 		if g.UnlinkedFirst == current.FirstID {
 			g.FirstID = current.FirstID
 		}
-		g.BeforeID, g.Limit = "", g.NewerMessages+messages
+		// Grow backwards from the original window's fixed upper bound.
+		// Messages appended during the read cannot move that boundary.
+		g.BeforeID, g.ThroughID = current.BeforeID, current.ThroughID
+		g.Limit = cmp.Or(current.Limit, g.NewerMessages) + messages
 		g.BeforeItemID = current.BeforeItemID
 		g.Mixed = true
 		g.Rows += current.Rows

@@ -520,6 +520,11 @@ func TestLongRunOnOlderMachine(t *testing.T) {
 			if err != nil {
 				return nil, err
 			}
+			// A machine without step paging only understands BeforeID.
+			// Another message has arrived since we loaded "m".
+			if p.BeforeItems != nil && p.BeforeID == "" {
+				return protocol.MessageListResult{Messages: []protocol.Message{{ID: "arrival", ThreadID: "far", RunID: "next"}}, HasMore: true}, nil
+			}
 			if p.BeforeID == "m" && p.Limit == 1 {
 				before := protocol.MessageListResult{Messages: []protocol.Message{{ID: "past", ThreadID: "far", RunID: "past-run", Role: protocol.RoleAssistant, Text: "Earlier"}}, HighSeq: 1}
 				for i := range 300 {

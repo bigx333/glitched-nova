@@ -2654,7 +2654,24 @@ func (s *Server) handleThreadMessageRPC(ctx context.Context, req protocol.Reques
 				return nil, err
 			}
 			if p.BeforeItems != nil {
-				if remote.Messages != nil { // An older machine answered the original message page.
+				if remote.Messages != nil {
+					// An older machine only understands BeforeID. If messages
+					// arrived, walk back to the original end of the window.
+					for end := p.BeforeItems.ThroughID; end != "" && len(remote.Messages) > 0; {
+						i := slices.IndexFunc(remote.Messages, func(m protocol.Message) bool { return m.ID == end })
+						if i == len(remote.Messages)-1 || i < 0 && !remote.HasMore {
+							break
+						}
+						before := remote.Messages[i+1].ID // first message if the entire page is newer
+						if before == remoteParams.BeforeID || before == "" {
+							break
+						}
+						remoteParams.BeforeID = before
+						remote = protocol.MessageListResult{}
+						if err := s.proxyTypedRPC(ctx, hostID, protocol.MethodMessageList, remoteParams, &remote); err != nil {
+							return nil, err
+						}
+					}
 					err = s.store.PagePeerItems(ctx, &remote, p)
 				}
 				return remote, err

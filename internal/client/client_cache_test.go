@@ -472,25 +472,30 @@ func TestCacheJoinsLatePageAtCurrentStep(t *testing.T) {
 	var start, current, older protocol.EarlierItems
 	start.Add(b)
 	start.Add(opened)
-	start.Limit, start.BeforeItemID = 1, last.ID
-	save(protocol.MessageListResult{Messages: []protocol.Message{{ID: "m2", RunID: "r", CreatedAt: time.Unix(2, 0)}},
+	start.Limit, start.BeforeItemID, start.ThroughID = 1, last.ID, "m2"
+	m2 := protocol.Message{ID: "m2", RunID: "r", CreatedAt: time.Unix(2, 0)}
+	save(protocol.MessageListResult{Messages: []protocol.Message{m2},
 		TurnItems: []protocol.TurnItem{last}, Earlier: []protocol.EarlierItems{start}, HasMore: true})
 	// The item-only reply is saved before the older message page.
 	current.Add(b)
-	current.Limit, current.BeforeItemID = 1, opened.ID
+	current.Limit, current.BeforeItemID, current.ThroughID = 1, opened.ID, "m2"
 	p.BeforeItems = &start.TurnItemCursor
 	save(protocol.MessageListResult{TurnItems: []protocol.TurnItem{opened}, Earlier: []protocol.EarlierItems{current}})
-	p.BeforeItems, p.BeforeID, p.ExtendSteps = nil, "m2", &start
+	// A refresh appends m3 while the older page is in flight.
+	p.BeforeItems, p.Limit = nil, 2
+	save(protocol.MessageListResult{Messages: []protocol.Message{m2, {ID: "m3", RunID: "next", CreatedAt: time.Unix(3, 0)}},
+		TurnItems: []protocol.TurnItem{opened, last}, Earlier: []protocol.EarlierItems{current}, HasMore: true})
+	p.BeforeID, p.Limit, p.ExtendSteps = "m2", 1, &start
 	older.Add(protocol.TurnItem{ID: "a", RunID: "r", MessageID: "m1"})
 	older.BeforeID, older.Limit, older.NewerMessages = "m2", 1, 1
 	save(protocol.MessageListResult{Messages: []protocol.Message{{ID: "m1", RunID: "r", CreatedAt: time.Unix(1, 0)}},
 		Earlier: []protocol.EarlierItems{older}})
-	p.BeforeID, p.Limit, p.ExtendSteps = "", 2, nil
+	p.BeforeID, p.Limit, p.ExtendSteps = "", 3, nil
 	got, ok := c.LoadThreadHistory(ctx, "hub", p)
 	if !ok || len(got.TurnItems) != 2 || len(got.Earlier) != 1 {
 		t.Fatalf("incomplete saved history: %+v", got)
 	}
-	if g := got.Earlier[0]; g.FirstID != "a" || g.BeforeItemID != "c" || g.Rows != 2 || g.Failed != 0 || g.NewerMessages != 0 {
+	if g := got.Earlier[0]; g.ThroughID != "m2" || g.Limit != 2 || g.FirstID != "a" || g.BeforeItemID != "c" || g.Rows != 2 || g.Failed != 0 || g.NewerMessages != 0 {
 		t.Fatalf("stale saved extension: %+v", g)
 	}
 }

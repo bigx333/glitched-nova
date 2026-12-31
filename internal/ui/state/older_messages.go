@@ -30,10 +30,10 @@ func (s *AppState) LoadOlderMessages(threadID string, loading func(bool), done f
 	params := protocol.MessageListParams{ThreadID: threadID, BeforeID: msgs[0].ID, BeforeRunID: msgs[0].RunID, Limit: olderMessagesPage, PageTurnItems: true}
 	for _, gap := range s.EarlierSteps[threadID] {
 		if gap.RunID != "" && gap.RunID == msgs[0].RunID {
-			// The step cursor must cover the combined message window, even
-			// when the first page came from a short cached read.
-			gap.Limit = len(msgs)
-			gap.BeforeID = ""
+			// Keep the original window even if the chat has grown.
+			if gap.BeforeID == "" && gap.ThroughID == "" {
+				gap.Limit = len(msgs)
+			}
 			params.ExtendSteps = &gap
 			break
 		}
@@ -90,12 +90,14 @@ func (s *AppState) LoadOlderMessages(threadID string, loading func(bool), done f
 
 func (s *AppState) stepWindow(threadID string, cursor protocol.TurnItemCursor) protocol.MessageListParams {
 	p := protocol.MessageListParams{ThreadID: threadID, PageTurnItems: true, BeforeID: cursor.BeforeID, Limit: cursor.Limit}
-	if p.BeforeID != "" {
-		for _, m := range s.ActiveMessages[threadID] {
-			if m.ID == p.BeforeID {
-				p.BeforeRunID = m.RunID
-				break
-			}
+	// A refresh is an ordinary message read. Express an inclusive
+	// step boundary as the message immediately after it, if any.
+	msgs := s.ActiveMessages[threadID]
+	for i, m := range msgs {
+		if p.BeforeID != "" && m.ID == p.BeforeID ||
+			cursor.ThroughID != "" && i > 0 && msgs[i-1].ID == cursor.ThroughID {
+			p.BeforeID, p.BeforeRunID = m.ID, m.RunID
+			break
 		}
 	}
 	return p

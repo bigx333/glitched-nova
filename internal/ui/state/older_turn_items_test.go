@@ -182,12 +182,16 @@ func TestLoadingEarlierMessagesContinuesOpenRun(t *testing.T) {
 	st := NewAppState(hub)
 	st.Connection = ConnConnected
 	st.ActiveMessages["t"] = []protocol.Message{{ID: "m2", RunID: "r"}}
-	gap := protocol.EarlierItems{TurnItemCursor: protocol.TurnItemCursor{RunID: "r", FirstID: "b", BeforeItemID: "c"}, Rows: 1, Calls: 1}
+	gap := protocol.EarlierItems{TurnItemCursor: protocol.TurnItemCursor{RunID: "r", FirstID: "b", BeforeItemID: "c", ThroughID: "m2", Limit: 1}, Rows: 1, Calls: 1}
 	st.EarlierSteps["t"] = []protocol.EarlierItems{gap}
 	st.ActiveTurnItems["t"] = []protocol.TurnItem{{ID: "c", RunID: "r"}}
 	older := protocol.EarlierItems{TurnItemCursor: protocol.TurnItemCursor{RunID: "r", FirstID: "a", BeforeID: "m2"}, Rows: 1, Calls: 1, NewerMessages: 1}
 	hub.page = protocol.MessageListResult{Messages: []protocol.Message{{ID: "m1", RunID: "r"}}, Earlier: []protocol.EarlierItems{older}}
-	st.LoadOlderMessages("t", func(bool) {}, func(_ *protocol.MessageListResult, err error) {
+	st.LoadOlderMessages("t", func(busy bool) {
+		if !busy { // after the read, before applying its reply
+			st.ActiveMessages["t"] = append(st.ActiveMessages["t"], protocol.Message{ID: "m3", RunID: "next"})
+		}
+	}, func(_ *protocol.MessageListResult, err error) {
 		if err != nil {
 			t.Error(err)
 		}
@@ -199,6 +203,9 @@ func TestLoadingEarlierMessagesContinuesOpenRun(t *testing.T) {
 	extended.FirstID, extended.Rows, extended.Calls, extended.Limit, extended.Mixed = "a", 2, 2, 2, true
 	if got := st.EarlierSteps["t"]; len(got) != 1 || got[0] != extended {
 		t.Fatalf("wrong prefix after extending: %+v", got)
+	}
+	if p := st.stepWindow("t", extended.TurnItemCursor); p.BeforeID != "m3" || p.Limit != 2 {
+		t.Fatalf("refresh no longer covers m1 and m2: %+v", p)
 	}
 }
 

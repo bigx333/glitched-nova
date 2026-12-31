@@ -87,8 +87,13 @@ func pageTurnItems(ctx context.Context, db *sqlite.DB, page *protocol.MessageLis
 	for _, m := range page.Messages {
 		onPage[m.ID] = true
 	}
+	window := protocol.TurnItemCursor{BeforeID: p.BeforeID, Limit: len(page.Messages)}
+	if window.BeforeID == "" && len(page.Messages) > 0 {
+		window.ThroughID = page.Messages[len(page.Messages)-1].ID
+	}
 	items := page.TurnItems
 	if cur := p.BeforeItems; cur != nil {
+		window.BeforeID, window.ThroughID, window.Limit = cur.BeforeID, cur.ThroughID, cur.Limit
 		*page = protocol.MessageListResult{Cached: page.Cached}
 		if cur.BeforeItemID != "" {
 			end := slices.IndexFunc(items, func(it protocol.TurnItem) bool { return it.ID == cur.BeforeItemID && it.RunID == cur.RunID })
@@ -176,7 +181,7 @@ func pageTurnItems(ctx context.Context, db *sqlite.DB, page *protocol.MessageLis
 	if prefix.Rows > 0 {
 		// The user can open more steps during this read. Leave the
 		// extension separate until the reader knows its current cursor.
-		prefix.BeforeID, prefix.Limit = p.BeforeID, p.Limit
+		prefix.BeforeID, prefix.Limit = window.BeforeID, window.Limit
 		prefix.NewerMessages = p.ExtendSteps.Limit
 		page.Earlier = append(page.Earlier, prefix)
 	}
@@ -186,7 +191,7 @@ func pageTurnItems(ctx context.Context, db *sqlite.DB, page *protocol.MessageLis
 		if !ok {
 			j = len(page.Earlier)
 			gaps[it.RunID] = j
-			page.Earlier = append(page.Earlier, protocol.EarlierItems{TurnItemCursor: protocol.TurnItemCursor{BeforeID: p.BeforeID, Limit: p.Limit}})
+			page.Earlier = append(page.Earlier, protocol.EarlierItems{TurnItemCursor: window})
 		}
 		page.Earlier[j].Add(it)
 	}

@@ -388,6 +388,11 @@ func loadHistory(ctx context.Context, db *sqlite.DB, key, threadID string, p pro
 		msgRows, err = db.Query(ctx, `SELECT payload_json FROM client_messages
 			WHERE hub_key = ? AND thread_id = ? AND (created_at < ? OR (created_at = ? AND id < ?))
 			ORDER BY created_at DESC, id DESC LIMIT ?`, key, threadID, beforeCreated, beforeCreated, p.BeforeID, limit+1)
+	} else if g := p.ExtendSteps; g != nil && g.ThroughID != "" {
+		msgRows, err = db.Query(ctx, `SELECT payload_json FROM client_messages
+			WHERE hub_key = ? AND thread_id = ? AND (created_at, id) <=
+				(SELECT created_at, id FROM client_messages WHERE hub_key = ? AND thread_id = ? AND id = ?)
+			ORDER BY created_at DESC, id DESC LIMIT ?`, key, threadID, key, threadID, g.ThroughID, limit+1)
 	} else {
 		msgRows, err = db.Query(ctx, `SELECT payload_json FROM client_messages
 			WHERE hub_key = ? AND thread_id = ?
@@ -546,7 +551,7 @@ func (c *ClientCache) SaveThreadHistory(ctx context.Context, hubKey string, p pr
 		if p.ExtendSteps != nil {
 			// An item-only read may have advanced the newer window since
 			// the older messages were requested.
-			window.BeforeID, window.Limit = "", p.ExtendSteps.Limit
+			window.BeforeID, window.Limit = p.ExtendSteps.BeforeID, p.ExtendSteps.Limit
 		}
 		if old, ok := loadHistory(ctx, db, key, threadID, window); ok {
 			// Only store the rows sent. Earlier replies already have their

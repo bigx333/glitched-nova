@@ -511,6 +511,9 @@ func (s *Store) upsertRemoteHistory(ctx context.Context, hostID string, p protoc
 // the hub's normalized SQLite tables with indexed BeforeID/Limit pagination
 // and SinceSeq fast-path.
 func (s *Store) GetRemoteThreadHistoryCache(ctx context.Context, p protocol.MessageListParams) (protocol.MessageListResult, bool, error) {
+	if c := p.BeforeItems; c != nil {
+		p.BeforeID, p.Limit, p.PageTurnItems = c.BeforeID, c.Limit, true
+	}
 	threadID := strings.TrimSpace(p.ThreadID)
 	if threadID == "" {
 		return protocol.MessageListResult{}, false, nil
@@ -583,6 +586,11 @@ func (s *Store) GetRemoteThreadHistoryCache(ctx context.Context, p protocol.Mess
 			msgRows, err = reader.Query(ctx, `SELECT payload_json FROM remote_messages_replica
 				WHERE thread_id = ? AND (created_at < ? OR (created_at = ? AND id < ?))
 				ORDER BY created_at DESC, id DESC LIMIT ?`, threadID, beforeCreated, beforeCreated, p.BeforeID, limit+1)
+		} else if c := p.BeforeItems; c != nil && c.ThroughID != "" {
+			msgRows, err = reader.Query(ctx, `SELECT payload_json FROM remote_messages_replica
+				WHERE thread_id = ? AND (created_at, id) <=
+					(SELECT created_at, id FROM remote_messages_replica WHERE thread_id = ? AND id = ?)
+				ORDER BY created_at DESC, id DESC LIMIT ?`, threadID, threadID, c.ThroughID, limit+1)
 		} else {
 			msgRows, err = reader.Query(ctx, `SELECT payload_json FROM remote_messages_replica
 				WHERE thread_id = ?

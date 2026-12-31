@@ -264,6 +264,10 @@ func TestOnePrefixWhenEarlierMessagesExtendAPartialRun(t *testing.T) {
 	latest := must(st.ListMessages(ctx, p))(t)
 	p.BeforeID, p.ExtendSteps = "new", &latest.Earlier[0]
 	older := must(st.ListMessages(ctx, p))(t)
+	// A new message arrives before the older page is applied. The
+	// original two messages are no longer the last two in the chat.
+	must(st.writer.Execute(ctx, `INSERT INTO messages(id,thread_id,run_id,role,created_at,updated_at)
+		VALUES('arrival',?,'next','assistant',2,2)`, th.ID))(t)
 	older.MergeSteps(latest.TurnItems, latest.Earlier)
 	latest.MergeSteps(older.TurnItems, older.Earlier) // a late refresh of the narrower window
 	if len(latest.Earlier) != 1 || latest.Earlier[0].Failed != 1 || latest.Earlier[0].Calls+len(latest.TurnItems) != 301 || latest.Earlier[0].BeforeItemID != latest.TurnItems[0].ID {
@@ -386,5 +390,53 @@ func TestLateMessagePageExtendsOnlyStillHiddenSteps(t *testing.T) {
 				t.Fatalf("cannot reach the remaining calls: %+v", g)
 			}
 		})
+	}
+}
+
+func TestReplicaStepCursorSurvivesNewMessages(t *testing.T) {
+	ctx, st := t.Context(), orderTestStore(t)
+	addHosts(t, st, "peer")
+	p := protocol.MessageListParams{ThreadID: "remote", ItemsByPage: true, PageTurnItems: true, Limit: 1}
+	full := protocol.MessageListResult{HighSeq: 1}
+	appendMessage := func(id string) {
+		full.Messages = append(full.Messages, protocol.Message{ID: id, RunID: "r", ThreadID: p.ThreadID, Role: protocol.RoleAssistant})
+		for i := range 150 {
+			full.TurnItems = append(full.TurnItems, protocol.TurnItem{ID: fmt.Sprintf("%s-%03d", id, i), MessageID: id,
+				RunID: "r", ThreadID: p.ThreadID, Ordinal: len(full.TurnItems), Phase: protocol.TurnPhaseDone})
+		}
+		full.HighSeq++
+		if err := st.UpsertRemoteThreadHistoryCache(ctx, "peer", protocol.MessageListParams{ThreadID: p.ThreadID, ItemsByPage: true}, full); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(params protocol.MessageListParams) protocol.MessageListResult {
+		t.Helper()
+		page, ok, err := st.GetRemoteThreadHistoryCache(ctx, params)
+		if err != nil || !ok {
+			t.Fatalf("read replica: %v, %v", ok, err)
+		}
+		return page
+	}
+	appendMessage("m1")
+	appendMessage("m2")
+	newer := read(p)
+	p.BeforeID, p.ExtendSteps = "m2", &newer.Earlier[0]
+	older := read(p)
+	appendMessage("m3")
+	older.MergeSteps(newer.TurnItems, newer.Earlier)
+	for len(older.Earlier) > 0 {
+		g := older.Earlier[0]
+		next := read(protocol.MessageListParams{ThreadID: p.ThreadID, PageTurnItems: true, BeforeItems: &g.TurnItemCursor, Limit: g.Limit, BeforeID: g.BeforeID})
+		if !g.AdvancedBy(next) {
+			t.Fatalf("new message shifted the step window: %+v", g)
+		}
+		next.MergeSteps(older.TurnItems, older.Earlier)
+		older = next
+		if len(older.Earlier) > 0 {
+			appendMessage("m4")
+		}
+	}
+	if len(older.TurnItems) != 300 || older.TurnItems[0].ID != "m1-000" || older.TurnItems[299].ID != "m2-149" {
+		t.Fatalf("expected only the 300 calls from m1 and m2, got %d", len(older.TurnItems))
 	}
 }
