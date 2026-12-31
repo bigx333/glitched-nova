@@ -66,16 +66,13 @@ func (s *Store) RequestAnswerState(ctx context.Context, id string) (AnswerState,
 }
 
 // TakesLateAnswer reports whether a closed card is AnswerLost and its thread
-// has not gone on since: each later run has only answers to cards of the same run,
-// or is the one that went on after the restart, with nothing from the user since.
+// has not gone on since: each later run has only answers to cards of the same run.
 func (s *Store) TakesLateAnswer(ctx context.Context, id string) (bool, error) {
-	rows, err := s.readQuery(ctx, `SELECT 1 FROM runtime_requests card
-		WHERE card.id = ? AND card.answer_state = 'lost' AND NOT EXISTS (
-			SELECT 1 FROM (SELECT runs.id, runs.continues, COUNT(m.id) AS texts, COALESCE(SUM(m.id NOT IN (SELECT 'ans_' || r.id FROM runtime_requests r WHERE r.run_id = card.run_id)), 0) AS others
-				FROM runs LEFT JOIN messages m ON m.run_id = runs.id AND m.role = 'user'
-				WHERE runs.thread_id = card.thread_id AND runs.ordinal > (SELECT ordinal FROM runs WHERE id = card.run_id) GROUP BY runs.id) later
-			WHERE NOT (texts > 0 AND others = 0)
-				AND NOT (later.continues = card.run_id AND others = 1 AND NOT EXISTS (SELECT 1 FROM runtime_requests r WHERE r.run_id = later.id AND r.status = 'resolved')))`, id)
+	rows, err := s.readQuery(ctx, `SELECT 1 FROM runtime_requests card WHERE id = ? AND answer_state = 'lost' AND NOT EXISTS (
+		SELECT 1 FROM runs WHERE thread_id = card.thread_id
+			AND ordinal > (SELECT ordinal FROM runs WHERE id = card.run_id)
+			AND (SELECT COALESCE(MIN(m.id IN (SELECT 'ans_' || r.id FROM runtime_requests r WHERE r.run_id = card.run_id)), 0) = 0
+				FROM messages m WHERE m.run_id = runs.id AND m.role = 'user'))`, id)
 	return len(rows.Values) > 0, err
 }
 
