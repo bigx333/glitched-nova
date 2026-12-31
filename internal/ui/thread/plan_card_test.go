@@ -95,9 +95,12 @@ func TestPlanIsReadInTheChatAndCarriedOut(t *testing.T) {
 }
 
 func TestPlanChangesAreWrittenInItsCard(t *testing.T) {
-	be, st, tt := planChat(t, nil)
-	chat.PlanChanges(st, planRequest("t")).Set("Scroll instead")
+	be, _, tt := planChat(t, nil)
 	readCard(tt)
+	if err := tt.Click(chat.PlanChangesName); err != nil {
+		t.Fatal(err)
+	}
+	tt.Compose("Scroll instead", len("Scroll instead"))
 	wantTexts(t, tt, false, chat.PlanCarryOut) // It would lose the text.
 	if err := tt.Click(chat.PlanAskChanges); err != nil {
 		t.Fatal(err)
@@ -107,6 +110,25 @@ func TestPlanChangesAreWrittenInItsCard(t *testing.T) {
 	}
 	tt.Frame()
 	wantTexts(t, tt, true, "Wrap long lines", "Changes requested", chat.PlanYouAsked, "Scroll instead")
+}
+
+func TestPlanComposingSpacesDoesNotApprove(t *testing.T) {
+	be, _, tt := planChat(t, nil)
+	readCard(tt)
+	if err := tt.Click(chat.PlanChangesName); err != nil {
+		t.Fatal(err)
+	}
+	tt.Compose(" ", 1)
+	r, ok := tt.Find(chat.PlanAskChanges)
+	if !ok {
+		t.Fatal("the plan still offers approval while composing")
+	}
+	tt.FingerDown(r.Center())
+	tt.FingerUp(r.Center())
+	if len(answersOf(be)) != 0 {
+		t.Fatal("asking for changes approved the plan")
+	}
+	wantTexts(t, tt, true, chat.PlanCarryOut)
 }
 
 // Once the app has only what the hub keeps, the plan still says what became of

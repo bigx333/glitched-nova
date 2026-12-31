@@ -78,7 +78,12 @@ func TestMobileSecretsGoToTheThreadOrTheProject(t *testing.T) {
 		if a, ok := tt.AccessNamed(button); !ok || !a.Disabled {
 			t.Errorf("%s is on without the value that is needed", button)
 		}
-		sh.envDraftSig("th-1/r1:API_KEY", "").Set("k")
+		field, ok := tt.AccessByRole(ui.RoleTextField, "API_KEY")
+		if !ok {
+			t.Fatal("missing API_KEY input")
+		}
+		tapRect(tt, field.Bounds)
+		tt.Compose("k", 1)
 		tt.Frame()
 		if at := findRect(t, tt, button); at.H < HitMin || at.X < 0 || at.X+at.W > 320 {
 			t.Errorf("%s at %+v is too small or outside", button, at)
@@ -87,7 +92,7 @@ func TestMobileSecretsGoToTheThreadOrTheProject(t *testing.T) {
 		tapByLabel(t, tt, button)
 		tt.Frame()
 		be.mu.Lock()
-		if len(be.resolved) != 1 || be.resolved[0].Resolution.EnvScope != want || len(be.resolved[0].Resolution.EnvValues) != 1 {
+		if len(be.resolved) != 1 || be.resolved[0].Resolution.EnvScope != want || len(be.resolved[0].Resolution.EnvValues) != 1 || be.resolved[0].Resolution.EnvValues["API_KEY"] != "k" {
 			t.Errorf("%s answers %+v", button, be.resolved)
 		}
 		be.mu.Unlock()
