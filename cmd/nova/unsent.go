@@ -56,8 +56,36 @@ func readUnsent(path string) (map[string][]state.UnsentMessage, error) {
 	if err != nil {
 		return nil, err
 	}
-	var kept map[string][]state.UnsentMessage
-	return kept, json.Unmarshal(data, &kept)
+	// A bad entry mustn't hide the others, even in the same conversation.
+	var groups map[string]json.RawMessage
+	if err := json.Unmarshal(data, &groups); err != nil {
+		return nil, err
+	}
+	kept := make(map[string][]state.UnsentMessage)
+	for id, group := range groups {
+		var entries []json.RawMessage
+		if e := json.Unmarshal(group, &entries); e != nil {
+			err = e
+			continue
+		}
+		for _, raw := range entries {
+			var m state.UnsentMessage
+			if e := json.Unmarshal(raw, &m); e != nil {
+				err = e
+				continue
+			}
+			// Never mistake an incomplete launch for a regular message or
+			// retry it under a different ID or on an unknown hub.
+			p := m.Launch
+			if state.IsPendingLaunchID(id) != (p != nil) || p != nil &&
+				(p.ID != id || m.CommandID != id || m.HubID == "" || (p.Thread == nil) == (p.Captain == nil)) {
+				err = errors.New("invalid saved launch")
+				continue
+			}
+			kept[id] = append(kept[id], m)
+		}
+	}
+	return kept, err
 }
 
 func writeUnsent(path string, all map[string][]state.UnsentMessage) error {
@@ -91,13 +119,14 @@ func keepUnsent(st *state.AppState, dir string) {
 	if err != nil {
 		log.Printf("nova: read unsent messages: %v", err)
 		aside := fmt.Sprintf("%s.unreadable-%s", path, time.Now().Format("20060102-150405.000"))
-		if moved := os.Rename(path, aside); moved != nil {
+		// Keep the original intact until the next successful save. A stop
+		// before then must still recover the entries we could read.
+		if linkErr := os.Link(path, aside); linkErr != nil {
 			_ = lock.Close()
 			st.LoadUnsent(nil, nil, fmt.Errorf("the messages kept before can't be read: %w", err))
 			return
 		}
 		st.PushStickyToastAction(state.ToastWarning, "Messages that weren't sent can't be read", "They are kept in "+aside, "OK", func() {})
-		kept = nil
 	}
 	st.LoadUnsent(kept, func(all map[string][]state.UnsentMessage) error {
 		_ = lock.Fd() // Held as long as the list is in use.

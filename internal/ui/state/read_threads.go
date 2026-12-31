@@ -109,6 +109,7 @@ func (s *AppState) ShowThreads(threads []protocol.Thread) {
 	s.ThreadsSeq++
 	s.ThreadsListed = true
 	s.noteListed(threads)
+	s.RestorePendingThreads()
 	s.threadsAreListed()
 }
 
@@ -123,6 +124,11 @@ func (s *AppState) ShowSubagents(subagents []protocol.Thread) {
 func (s *AppState) ShowCaptains(captains []protocol.Thread) {
 	s.Captains = captains
 	s.noteListed(captains)
+	for _, pl := range s.PendingLaunches {
+		if pl.Kind == protocol.ThreadKindCaptain {
+			s.showPendingLaunch(pl)
+		}
+	}
 }
 
 // The phone shows a chat without a window tab, and a desktop tab can be

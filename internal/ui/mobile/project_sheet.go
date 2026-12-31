@@ -75,6 +75,7 @@ func renderProjectHostSheet(st *state.AppState, s *Shell) {
 			s.projectSheetSession++
 		} else if was && !open {
 			s.projectSheetSession++ // What it still does is for no chat any more.
+			s.projectSheetHost = nil
 			s.projectSheetClosed()
 		}
 	})
@@ -145,8 +146,12 @@ func (s *Shell) projectSheetConfig(st *state.AppState) (hostID, projID string, t
 		th = found
 	}
 	_, _, _, _, _, hostID, projID = activeComposerConfig(st, s, th)
-	if th == nil && s.DraftHostID != "" {
-		hostID = s.newThreadParams(st).HostID
+	if th == nil {
+		if s.projectSheetHost != nil {
+			hostID = *s.projectSheetHost
+		} else if s.DraftHostID != "" {
+			hostID = s.newThreadParams(st).HostID
+		}
 	}
 	return hostID, projID, th
 }
@@ -283,15 +288,14 @@ func renderHostChoices(st *state.AppState, s *Shell, configOf func() (hostID, pr
 		ui.Dynamic(func() {
 			_ = st.Track(state.DomainThreads, state.DomainData)
 			_ = s.track()
-			curP := theme.Current()
 			curHostID, _, _ := configOf()
-			renderHostChoicePill(st, curP, s, "", st.HostDisplayName(""), curHostID == "" || curHostID == "local")
+			renderHostChoicePill(s, "", st.HostDisplayName(""), curHostID == "" || curHostID == "local")
 			for _, sp := range st.ConfiguredSandboxProviders() {
 				cloudID := state.CloudProviderHostID(sp.ID)
-				renderHostChoicePill(st, curP, s, cloudID, st.HostDisplayName(cloudID), curHostID == cloudID)
+				renderHostChoicePill(s, cloudID, st.HostDisplayName(cloudID), curHostID == cloudID)
 			}
 			for _, h := range st.LaunchMachines() {
-				renderHostChoicePill(st, curP, s, h.ID, st.HostDisplayName(h.ID), curHostID == h.ID)
+				renderHostChoicePill(s, h.ID, st.HostDisplayName(h.ID), curHostID == h.ID)
 			}
 		})
 	})
@@ -377,6 +381,7 @@ func renderProjectListTab(st *state.AppState, s *Shell, th *protocol.Thread, cur
 								s.moveFromSheet(st, th.ID, "project", "scratch")
 								return
 							}
+							s.chooseDraftProject(st, "")
 							s.DraftProjectID = ""
 							s.DraftWork = WorkPick{HostID: curHostID, Mode: "scratch"}
 							s.closeProjectSheet()
@@ -1037,24 +1042,30 @@ func renderProjectCloneURLTab(st *state.AppState, s *Shell, th *protocol.Thread,
 	})
 }
 
-func renderHostChoicePill(st *state.AppState, _ theme.Palette, s *Shell, hostID, label string, active bool) {
+func renderHostChoicePill(s *Shell, hostID, label string, active bool) {
 	ChoiceChip("host-choice-"+hostID, ChoiceChipSpec{
 		Label:       label,
 		Selected:    active,
 		AccessLabel: "Host " + label,
 	}).OnClick(func() {
 		mygo.Haptics.Selection()
-		s.DraftHostID = hostID
-		if !slices.ContainsFunc(st.ProjectsForHost(hostID), func(pr protocol.Project) bool { return pr.ID == s.DraftProjectID }) {
-			s.DraftProjectID = "" // The hub would run it on the project's machine.
-		}
+		s.projectSheetHost = &hostID
 		s.ProjectActionStatus = ""
 		s.ProjectActionIsErr = false
-		if s.DraftProviderID != "" || s.DraftModelID != "" {
-			s.DraftProviderID, s.DraftModelID = listedMobileModel(st, hostID, s.DraftProviderID, s.DraftModelID)
-		}
 		s.touch()
 	})
+}
+
+// A host tap only browses its projects. Keep the old picks until the draft
+// has moved with its own project and worktree.
+func (s *Shell) chooseDraftProject(st *state.AppState, project string) {
+	s.switchNewDraft(st, project, false)
+	if host := s.projectSheetHost; host != nil {
+		s.DraftHostID = *host
+		if s.DraftProviderID != "" || s.DraftModelID != "" {
+			s.DraftProviderID, s.DraftModelID = listedMobileModel(st, *host, s.DraftProviderID, s.DraftModelID)
+		}
+	}
 }
 
 func projectRPCHostID(st *state.AppState, hostID string) string {
@@ -1323,6 +1334,9 @@ func selectProjectFromSheet(st *state.AppState, s *Shell, th *protocol.Thread, p
 	s.ProjectActionStatus = ""
 	s.ProjectActionIsErr = false
 	adding := s.addingProject
+	if !adding && th == nil && s.currentChatThreadID(st) == "" {
+		s.chooseDraftProject(st, proj.ID)
+	}
 	if before := s.picksBeforeAdding; adding && before != nil { // The next new chat starts in it.
 		before.host, before.project, before.work = proj.HostID, proj.ID, WorkPick{}
 		delete(s.newStarts, state.DraftKey(st.ActiveHub.ID, ""))
