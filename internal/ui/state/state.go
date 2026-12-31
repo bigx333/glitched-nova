@@ -3126,6 +3126,7 @@ func (s *AppState) syncThreadAttention(threadID string) bool {
 func (s *AppState) UpdateThreadCopies(threadID string, fn func(*protocol.Thread)) bool {
 	found := s.updateThreadCopies(threadID, fn)
 	if found {
+		s.chatChanged(threadID)
 		s.Touch(DomainThreads)
 	}
 	return found

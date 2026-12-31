@@ -39,10 +39,57 @@ func TestOpenThreadRefreshCoalescesLists(t *testing.T) {
 		if h.gets != 1 {
 			t.Errorf("%d reads before the first one finished", h.gets)
 		}
+		h.during = func() {
+			// On a busy hub another list may arrive during every read.
+			// The first answer must already show while the next is pending.
+			if th, ok := st.KnownThread("t"); !ok || th.Title != "first" {
+				t.Fatalf("unrelated lists starved the chat: %+v", th)
+			}
+		}
 	}
 	st.RefreshOpenThreads()
 	if th, ok := st.KnownThread("t"); !ok || th.Title != "second" || h.gets != 2 {
 		t.Fatalf("got %+v after %d reads, want the second answer after one retry", th, h.gets)
+	}
+}
+
+func TestOpenThreadRefreshListedThenOmitted(t *testing.T) {
+	h := &chatRefreshHub{answer: protocol.Thread{ID: "t", Title: "old"}}
+	st := NewAppState(h)
+	st.NewTab(Route{Kind: RouteThread, ID: "t"})
+	h.during = func() {
+		st.ShowThreads([]protocol.Thread{{ID: "t", Title: "listed"}})
+		st.ShowThreads(nil)
+		h.answer.Title = "current"
+		h.during = func() {
+			if th, ok := st.KnownThread("t"); !ok || th.Title != "listed" {
+				t.Fatalf("the old answer undid the newer list: %+v", th)
+			}
+		}
+	}
+	st.RefreshOpenThreads()
+	if th, ok := st.KnownThread("t"); !ok || th.Title != "current" || h.gets != 2 {
+		t.Fatalf("got %+v after %d reads", th, h.gets)
+	}
+}
+
+func TestOpenThreadRefreshDuringAccessChange(t *testing.T) {
+	h := &chatRefreshHub{answer: protocol.Thread{ID: "t", PermissionMode: protocol.PermissionFullAccess}}
+	st := NewAppState(h)
+	st.NewTab(Route{Kind: RouteThread, ID: "t"})
+	st.NoteArchived(h.answer)
+	h.during = func() {
+		h.answer.PermissionMode = protocol.PermissionSupervised
+		st.UpdateThreadCopies("t", func(th *protocol.Thread) { th.PermissionMode = h.answer.PermissionMode })
+		h.during = func() {
+			if th, ok := st.KnownThread("t"); !ok || th.PermissionMode != protocol.PermissionSupervised {
+				t.Fatalf("the old answer undid the access change: %+v", th)
+			}
+		}
+	}
+	st.RefreshOpenThreads()
+	if th, ok := st.KnownThread("t"); !ok || th.PermissionMode != protocol.PermissionSupervised || h.gets != 2 {
+		t.Fatalf("got %+v after %d reads", th, h.gets)
 	}
 }
 

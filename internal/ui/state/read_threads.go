@@ -20,8 +20,9 @@ type readThreads struct {
 }
 
 type chatRefresh struct {
-	done  bool // Already read for these lists.
-	again bool // A list or live change arrived during the read.
+	done    bool // Already read for these lists.
+	again   bool // Another list arrived. Use the answer and ask once more.
+	changed bool // This chat changed. Discard the answer and ask again.
 }
 
 type crewIDs struct{ children, crew []string }
@@ -145,6 +146,10 @@ func (s *AppState) beforeThreadList() {
 			delete(s.read.refresh, id)
 		} else {
 			read.again = true
+			if s.ThreadListed(id) {
+				// A newer list had this chat, even if the next one drops it.
+				read.changed = true
+			}
 		}
 	}
 	s.eachOpenThread(func(id string) {
@@ -156,10 +161,10 @@ func (s *AppState) beforeThreadList() {
 	})
 }
 
-// A live event changes the thread without changing UpdatedAt.
+// A live event or a local edit can change a thread without changing UpdatedAt.
 func (s *AppState) chatChanged(id string) {
 	if read := s.read.refresh[id]; read != nil && !read.done {
-		read.again = true
+		read.changed = true
 	}
 }
 
@@ -189,29 +194,31 @@ func (s *AppState) RefreshChat(id string) {
 		if s.read.refresh[id] != read {
 			return // The thread was deleted.
 		}
-		if read.again {
-			delete(s.read.refresh, id)
+		read.done = true
+		if s.ThreadListed(id) || s.BringingBack(id) {
+			return
+		}
+		// On a busy hub another list may arrive during every read.
+		// Show the answer before asking again unless this chat changed.
+		if !read.changed && err == nil && th.ID == id {
+			s.NoteArchived(th)
+			if latest, ok := s.KnownThread(id); ok {
+				s.syncTabTitle(*latest)
+				if len(s.PendingRequestsFor(id)) > 0 {
+					s.syncThreadAttention(id)
+				}
+			}
+			if !read.again {
+				return
+			}
+		}
+		delete(s.read.refresh, id)
+		if read.again || read.changed {
 			s.eachOpenThread(func(open string) {
 				if open == id {
 					s.RefreshChat(id)
 				}
 			})
-			return
-		}
-		if err != nil || th.ID != id {
-			delete(s.read.refresh, id)
-			return
-		}
-		read.done = true
-		if s.ThreadListed(id) || s.BringingBack(id) {
-			return
-		}
-		s.NoteArchived(th)
-		if latest, ok := s.KnownThread(id); ok {
-			s.syncTabTitle(*latest)
-			if len(s.PendingRequestsFor(id)) > 0 {
-				s.syncThreadAttention(id)
-			}
 		}
 	})
 }
