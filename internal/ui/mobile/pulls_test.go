@@ -475,7 +475,7 @@ func TestPhoneNewPull(t *testing.T) {
 	wantTexts(t, tt, "Pull requests", "Paste an image")
 }
 
-// The checks that failed go to the pull request's own thread, which opens.
+// DIFF-05. The checks that failed go to the pull request's own thread, which opens.
 func TestPhoneFailedChecksGoToTheThread(t *testing.T) {
 	hub, st, sh, tt := pullsPhone(t)
 	own := st.Threads[0].ID
@@ -483,6 +483,8 @@ func TestPhoneFailedChecksGoToTheThread(t *testing.T) {
 	st.Touch(state.DomainData)
 	sh.openPage(pullsPage, hub.pulls[0].ID)
 	advanceFrames(tt, 300*time.Millisecond)
+	showInPull(t, tt, sh, "lint")
+	wantTexts(t, tt, "Failure")
 	showInPull(t, tt, sh, "Fix Failed Checks")
 	press(t, tt, "Fix Failed Checks")
 	if len(hub.sent) != 1 || hub.sent[0].ThreadID != own || !strings.Contains(hub.sent[0].Text, "gh pr checks 41 --repo acme/capy-swarm") {
