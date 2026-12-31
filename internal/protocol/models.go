@@ -2111,6 +2111,7 @@ type HostSSHConfig struct {
 
 // HostSandboxMeta links a sandbox-backed Host to its SandboxAdapter instance.
 type HostSandboxMeta struct {
+	Managed        bool              `json:"managed"` // Keep false distinct from a pre-management record.
 	ProviderID     SandboxProviderID `json:"providerId"`
 	SandboxID      string            `json:"sandboxId"`
 	SandboxState   string            `json:"sandboxState,omitempty"`
@@ -2295,6 +2296,7 @@ type SandboxInstance struct {
 	Size         string            `json:"size,omitempty"`
 	Image        string            `json:"image,omitempty"`
 	SnapshotID   string            `json:"snapshotId,omitempty"`
+	Managed      bool              `json:"-"` // kept in HostSandboxMeta
 	ForkedFrom   string            `json:"-"` // kept in HostSandboxMeta
 	Platform     string            `json:"platform,omitempty"`
 	Arch         string            `json:"arch,omitempty"`
