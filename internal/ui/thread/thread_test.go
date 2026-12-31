@@ -384,7 +384,7 @@ func TestHomeViewEmptyProjectPickerModelAndSubmit(t *testing.T) {
 			Available:     true,
 			Authenticated: true,
 			Models: []protocol.ModelInfo{
-				{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", ContextWindow: 200000, Enabled: true},
+				{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", ContextWindow: 200000, Enabled: true, SupportsEffort: true},
 				{ID: "claude-sonnet-4-6", ProviderID: "claude", Name: "Claude Sonnet 4.6", ContextWindow: 200000, Enabled: true},
 			},
 		},
@@ -394,7 +394,7 @@ func TestHomeViewEmptyProjectPickerModelAndSubmit(t *testing.T) {
 			Available:     true,
 			Authenticated: true,
 			Models: []protocol.ModelInfo{
-				{ID: "gpt-5.3-codex", ProviderID: "codex", Name: "GPT-5.3 Codex", ContextWindow: 256000, Enabled: true},
+				{ID: "gpt-5.3-codex", ProviderID: "codex", Name: "GPT-5.3 Codex", ContextWindow: 256000, Enabled: true, SupportsEffort: true},
 			},
 		},
 	}
@@ -1420,8 +1420,8 @@ func TestHomeViewHydratedModelsAutoSelectAndNoGenericCLIDefault(t *testing.T) {
 				Authenticated: true,
 				DefaultModel:  "claude-fable-5-2",
 				Models: []protocol.ModelInfo{
-					{ID: "claude-fable-5-2", ProviderID: "claude", Name: "Fable 5.2", Enabled: true, Tags: []string{"default"}},
-					{ID: "claude-opus-5-5", ProviderID: "claude", Name: "Opus 5.5", Enabled: true},
+					{ID: "claude-fable-5-2", ProviderID: "claude", Name: "Fable 5.2", Enabled: true, SupportsEffort: true, Tags: []string{"default"}},
+					{ID: "claude-opus-5-5", ProviderID: "claude", Name: "Opus 5.5", Enabled: true, SupportsEffort: true},
 				},
 			},
 			{
@@ -1431,7 +1431,7 @@ func TestHomeViewHydratedModelsAutoSelectAndNoGenericCLIDefault(t *testing.T) {
 				Authenticated: true,
 				DefaultModel:  "gpt-6.2-sol",
 				Models: []protocol.ModelInfo{
-					{ID: "gpt-6.2-sol", ProviderID: "codex", Name: "GPT-6.2-Sol", Enabled: true, Tags: []string{"default"}},
+					{ID: "gpt-6.2-sol", ProviderID: "codex", Name: "GPT-6.2-Sol", Enabled: true, SupportsEffort: true, Tags: []string{"default"}},
 				},
 			},
 		},
@@ -1558,7 +1558,7 @@ func TestHomeViewScratchHidesRunOnBranchExistingWorktreesAndCreateError(t *testi
 			Authenticated: true,
 			DefaultModel:  "claude-sonnet-4-6",
 			Models: []protocol.ModelInfo{
-				{ID: "claude-sonnet-4-6", ProviderID: "claude", Name: "Claude Sonnet 4.6", Enabled: true},
+				{ID: "claude-sonnet-4-6", ProviderID: "claude", Name: "Claude Sonnet 4.6", Enabled: true, SupportsEffort: true},
 			},
 		},
 	})
@@ -2042,7 +2042,7 @@ func TestHomeHostSelectorAndComposerMoveToHost(t *testing.T) {
 		{ID: "proj-boat", HostID: "host-boat-1", Name: "boat-repo", RootPath: "/workspace/boat-repo", DefaultBranch: "main"},
 	}
 	st.SetProviders([]protocol.ProviderInfo{
-		{ID: "claude", Name: "Claude Code", Available: true, Authenticated: true, DefaultModel: "claude-sonnet-4", Models: []protocol.ModelInfo{{ID: "claude-sonnet-4", Name: "Claude Sonnet 4", ProviderID: "claude", Enabled: true}}},
+		{ID: "claude", Name: "Claude Code", Available: true, Authenticated: true, DefaultModel: "claude-sonnet-4", Models: []protocol.ModelInfo{{ID: "claude-sonnet-4", Name: "Claude Sonnet 4", ProviderID: "claude", Enabled: true, SupportsEffort: true}}},
 	})
 	st.SetHostProviders("host-linux-1", []protocol.ProviderInfo{
 		{ID: "codex", Name: "Codex", HostID: "host-linux-1", Available: true, Authenticated: true, DefaultModel: "gpt-5-codex", Models: []protocol.ModelInfo{{ID: "gpt-5-codex", Name: "GPT-5 Codex", ProviderID: "codex", HostID: "host-linux-1", Enabled: true}}},
@@ -2267,7 +2267,7 @@ func TestGlitchedTwoPaneModelPickerHoverClickAndEffort(t *testing.T) {
 			Authenticated: true,
 			DefaultModel:  "claude-opus-4-6",
 			Models: []protocol.ModelInfo{
-				{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", ContextWindow: 200000, Enabled: true},
+				{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", ContextWindow: 200000, Enabled: true, SupportsEffort: true},
 				{ID: "claude-sonnet-4-6", ProviderID: "claude", Name: "Claude Sonnet 4.6", ContextWindow: 200000, Enabled: true},
 				{ID: "claude-haiku-4-5", ProviderID: "claude", Name: "Claude Haiku 4.5", ContextWindow: 200000, Enabled: true},
 			},
@@ -2279,7 +2279,7 @@ func TestGlitchedTwoPaneModelPickerHoverClickAndEffort(t *testing.T) {
 			Authenticated: true,
 			DefaultModel:  "gpt-5.3-codex",
 			Models: []protocol.ModelInfo{
-				{ID: "gpt-5.3-codex", ProviderID: "codex", Name: "GPT-5.3 Codex", ContextWindow: 256000, Enabled: true},
+				{ID: "gpt-5.3-codex", ProviderID: "codex", Name: "GPT-5.3 Codex", ContextWindow: 256000, Enabled: true, SupportsEffort: true},
 			},
 		},
 		{
@@ -2289,8 +2289,8 @@ func TestGlitchedTwoPaneModelPickerHoverClickAndEffort(t *testing.T) {
 			Authenticated: true,
 			DefaultModel:  "gemini-3-pro",
 			Models: []protocol.ModelInfo{
-				{ID: "gemini-3-pro", ProviderID: "antigravity", Name: "Gemini 3 Pro", ContextWindow: 1000000, Enabled: true},
-				{ID: "gemini-3-flash", ProviderID: "antigravity", Name: "Gemini 3 Flash", ContextWindow: 1000000, Enabled: true},
+				{ID: "gemini-3-pro", ProviderID: "antigravity", Name: "Gemini 3 Pro", ContextWindow: 1000000, Enabled: true, SupportsEffort: true},
+				{ID: "gemini-3-flash", ProviderID: "antigravity", Name: "Gemini 3 Flash", ContextWindow: 1000000, Enabled: true, SupportsEffort: true},
 			},
 		},
 	})
@@ -2524,7 +2524,7 @@ func TestGlitchedHeroViewShimmerThinkingQueueAndStop(t *testing.T) {
 			Authenticated: true,
 			DefaultModel:  "claude-sonnet-4-6",
 			Models: []protocol.ModelInfo{
-				{ID: "claude-sonnet-4-6", ProviderID: "claude", Name: "Claude Sonnet 4.6", Enabled: true},
+				{ID: "claude-sonnet-4-6", ProviderID: "claude", Name: "Claude Sonnet 4.6", Enabled: true, SupportsEffort: true},
 			},
 		},
 	})
@@ -2633,7 +2633,7 @@ func TestModelPickerFastAndSuperfastModesAndRPC(t *testing.T) {
 			Models: []protocol.ModelInfo{
 				{
 					ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6",
-					Enabled: true, Speeds: []protocol.ModelSpeed{protocol.ModelSpeedFast},
+					Enabled: true, SupportsEffort: true, Speeds: []protocol.ModelSpeed{protocol.ModelSpeedFast},
 				},
 			},
 		},
@@ -2646,7 +2646,7 @@ func TestModelPickerFastAndSuperfastModesAndRPC(t *testing.T) {
 			Models: []protocol.ModelInfo{
 				{
 					ID: "gpt-5.3-codex", ProviderID: "codex", Name: "GPT-5.3 Codex",
-					Enabled: true, Speeds: []protocol.ModelSpeed{protocol.ModelSpeedFast, protocol.ModelSpeedUltrafast},
+					Enabled: true, SupportsEffort: true, Speeds: []protocol.ModelSpeed{protocol.ModelSpeedFast, protocol.ModelSpeedUltrafast},
 				},
 			},
 		},
@@ -2659,7 +2659,7 @@ func TestModelPickerFastAndSuperfastModesAndRPC(t *testing.T) {
 			Models: []protocol.ModelInfo{
 				{
 					ID: "gemini-3-pro", ProviderID: "antigravity", Name: "Gemini 3 Pro",
-					Enabled: true, Speeds: nil,
+					Enabled: true, SupportsEffort: true, Speeds: nil,
 				},
 			},
 		},
@@ -2670,7 +2670,7 @@ func TestModelPickerFastAndSuperfastModesAndRPC(t *testing.T) {
 			Authenticated: true,
 			DefaultModel:  "grok-4",
 			Models: []protocol.ModelInfo{
-				{ID: "grok-4", ProviderID: "grok", Name: "Grok 4", Enabled: true},
+				{ID: "grok-4", ProviderID: "grok", Name: "Grok 4", Enabled: true, SupportsEffort: true},
 			},
 		},
 	})
@@ -2971,7 +2971,7 @@ func TestGlitchedEffortSliderClickDragKeyboardMaxBurstAndDynamicLevels(t *testin
 			Models: []protocol.ModelInfo{
 				{
 					ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6",
-					Enabled: true, Speeds: []protocol.ModelSpeed{protocol.ModelSpeedFast},
+					Enabled: true, SupportsEffort: true, Speeds: []protocol.ModelSpeed{protocol.ModelSpeedFast},
 				},
 			},
 		},
@@ -3106,7 +3106,7 @@ func TestCaptainThreadComposerHidesAccessPickerAndSendsNoAccess(t *testing.T) {
 		{
 			ID: "claude", Name: "Claude Code CLI", Available: true, Authenticated: true, DefaultModel: "claude-opus-4-6",
 			Models: []protocol.ModelInfo{
-				{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true},
+				{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true, SupportsEffort: true},
 			},
 		},
 	})
@@ -3201,7 +3201,7 @@ func TestHomeCloudSandboxHostOptionsAndAutoCreate(t *testing.T) {
 		st.SetProviders([]protocol.ProviderInfo{
 			{
 				ID: "claude", Name: "Claude Code CLI", Available: true, Authenticated: true, DefaultModel: "claude-opus-4-6",
-				Models: []protocol.ModelInfo{{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true}},
+				Models: []protocol.ModelInfo{{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true, SupportsEffort: true}},
 			},
 		})
 
@@ -3248,7 +3248,7 @@ func TestHomeCloudSandboxHostOptionsAndAutoCreate(t *testing.T) {
 		st.SetProviders([]protocol.ProviderInfo{
 			{
 				ID: "claude", Name: "Claude Code CLI", Available: true, Authenticated: true, DefaultModel: "claude-opus-4-6",
-				Models: []protocol.ModelInfo{{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true}},
+				Models: []protocol.ModelInfo{{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true, SupportsEffort: true}},
 			},
 		})
 
@@ -3361,7 +3361,7 @@ func TestHomeCloudSandboxHostOptionsAndAutoCreate(t *testing.T) {
 		st.SetProviders([]protocol.ProviderInfo{
 			{
 				ID: "claude", Name: "Claude Code CLI", Available: true, Authenticated: true, DefaultModel: "claude-opus-4-6",
-				Models: []protocol.ModelInfo{{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true}},
+				Models: []protocol.ModelInfo{{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true, SupportsEffort: true}},
 			},
 		})
 
@@ -3418,7 +3418,7 @@ func TestHomeCloudSandboxHostOptionsAndAutoCreate(t *testing.T) {
 		st.SetProviders([]protocol.ProviderInfo{
 			{
 				ID: "claude", Name: "Claude Code CLI", Available: true, Authenticated: true, DefaultModel: "claude-opus-4-6",
-				Models: []protocol.ModelInfo{{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true}},
+				Models: []protocol.ModelInfo{{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true, SupportsEffort: true}},
 			},
 		})
 
@@ -3468,7 +3468,7 @@ func TestHomeCloudSandboxHostOptionsAndAutoCreate(t *testing.T) {
 		st.SetProviders([]protocol.ProviderInfo{
 			{
 				ID: "claude", Name: "Claude Code CLI", Available: true, Authenticated: true, DefaultModel: "claude-opus-4-6",
-				Models: []protocol.ModelInfo{{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true}},
+				Models: []protocol.ModelInfo{{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true, SupportsEffort: true}},
 			},
 		})
 		st.Navigate(state.Route{Kind: state.RouteNew, ID: "host-sb-dead"})
@@ -3518,15 +3518,15 @@ func TestHomeCloudPickerSupportsGeminiClaudeAndCodex(t *testing.T) {
 	st.SetProviders([]protocol.ProviderInfo{
 		{
 			ID: "antigravity", Name: "Antigravity", Available: true, Authenticated: true, DefaultModel: "gemini-3-pro",
-			Models: []protocol.ModelInfo{{ID: "gemini-3-pro", ProviderID: "antigravity", Name: "Gemini 3 Pro", Enabled: true}},
+			Models: []protocol.ModelInfo{{ID: "gemini-3-pro", ProviderID: "antigravity", Name: "Gemini 3 Pro", Enabled: true, SupportsEffort: true}},
 		},
 		{
 			ID: "claude", Name: "Claude Code CLI", Available: true, Authenticated: true, DefaultModel: "claude-opus-4-6",
-			Models: []protocol.ModelInfo{{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true}},
+			Models: []protocol.ModelInfo{{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true, SupportsEffort: true}},
 		},
 		{
 			ID: "codex", Name: "Codex", Available: true, Authenticated: true, DefaultModel: "gpt-5.4",
-			Models: []protocol.ModelInfo{{ID: "gpt-5.4", ProviderID: "codex", Name: "GPT-5.4", Enabled: true}},
+			Models: []protocol.ModelInfo{{ID: "gpt-5.4", ProviderID: "codex", Name: "GPT-5.4", Enabled: true, SupportsEffort: true}},
 		},
 	})
 
@@ -3819,7 +3819,7 @@ func TestChatViewSetupProgressCardAndRetryDismiss(t *testing.T) {
 			Authenticated: true,
 			DefaultModel:  "claude-opus-4-6",
 			Models: []protocol.ModelInfo{
-				{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true},
+				{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true, SupportsEffort: true},
 			},
 		},
 	})
@@ -5435,7 +5435,7 @@ func TestComposerSteerOrQueueWhileBusy(t *testing.T) {
 		st.SetProviders([]protocol.ProviderInfo{{
 			ID: "claude", Name: "Claude Code", Available: true, Authenticated: true, DefaultModel: "claude-opus-4-6",
 			Capabilities: protocol.ProviderCapabilities{SteerInFlight: steer},
-			Models:       []protocol.ModelInfo{{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true}},
+			Models:       []protocol.ModelInfo{{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true, SupportsEffort: true}},
 		}})
 		const tid = "th-busy"
 		st.UpsertThread(protocol.Thread{ID: tid, Title: "Busy", Status: protocol.ThreadStatusWorking, ActiveRunID: "run-1", ProviderID: "claude", ModelID: "claude-opus-4-6"})
@@ -6191,7 +6191,7 @@ func TestReactiveHygieneHomeAndChatView(t *testing.T) {
 		st.SetProviders([]protocol.ProviderInfo{{
 			ID: "claude", Name: "Claude Code", Available: true, Authenticated: true, DefaultModel: "claude-sonnet-4-6",
 			Capabilities: protocol.ProviderCapabilities{SteerInFlight: true},
-			Models:       []protocol.ModelInfo{{ID: "claude-sonnet-4-6", ProviderID: "claude", Name: "Claude Sonnet 4.6", Enabled: true}},
+			Models:       []protocol.ModelInfo{{ID: "claude-sonnet-4-6", ProviderID: "claude", Name: "Claude Sonnet 4.6", Enabled: true, SupportsEffort: true}},
 		}})
 		tt := ui.NewTester(func() {
 			theme.ApplySystemTheme(theme.Overrides{})
@@ -6212,7 +6212,7 @@ func TestReactiveHygieneHomeAndChatView(t *testing.T) {
 		st.SetProviders([]protocol.ProviderInfo{{
 			ID: "claude", Name: "Claude Code", Available: true, Authenticated: true, DefaultModel: "claude-sonnet-4-6",
 			Capabilities: protocol.ProviderCapabilities{SteerInFlight: true},
-			Models:       []protocol.ModelInfo{{ID: "claude-sonnet-4-6", ProviderID: "claude", Name: "Claude Sonnet 4.6", Enabled: true}},
+			Models:       []protocol.ModelInfo{{ID: "claude-sonnet-4-6", ProviderID: "claude", Name: "Claude Sonnet 4.6", Enabled: true, SupportsEffort: true}},
 		}})
 		st.UpsertThread(protocol.Thread{ID: tid, Title: "Hygiene", Status: protocol.ThreadStatusWorking, ActiveRunID: "run-1", ProviderID: "claude", ModelID: "claude-sonnet-4-6", CreatedAt: now, UpdatedAt: now})
 		st.ActiveMessages[tid] = []protocol.Message{

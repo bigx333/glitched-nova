@@ -18,7 +18,7 @@ func newEmptyCodexPhone() (*mockMobileBackend, *state.AppState, *Shell) {
 	st.SetProviders([]protocol.ProviderInfo{
 		{
 			ID: "claude", Available: true, Authenticated: true, DefaultModel: "claude-opus-5-6",
-			Models: []protocol.ModelInfo{{ID: "claude-opus-5-6", ProviderID: "claude", Name: "Opus 5.6", Enabled: true}},
+			Models: []protocol.ModelInfo{{ID: "claude-opus-5-6", ProviderID: "claude", Name: "Opus 5.6", Enabled: true, SupportsEffort: true}},
 		},
 		{ID: "codex", Available: true, Authenticated: true},
 	})

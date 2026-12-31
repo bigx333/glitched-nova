@@ -240,3 +240,16 @@ func TestCodexModelSpeedsAndServiceTierTurnStart(t *testing.T) {
 		t.Fatalf("turn 3 serviceTier = %#v, want nil/omitted", v)
 	}
 }
+
+// A CLI that says of some models that they have effort levels has none for the
+// others; one that says it of no model is older than that.
+func TestClaudeModelsWithoutEffort(t *testing.T) {
+	opus, haiku := claudeWireModel{Value: "claude-opus-4-6"}, claudeWireModel{Value: "claude-haiku-4-5"}
+	for _, says := range []bool{true, false} {
+		opus.SupportsEffort = says
+		models, _, _ := parseClaudeInitializeModels([]claudeWireModel{opus, haiku})
+		if len(models) != 2 || !models[0].SupportsEffort || models[1].SupportsEffort == says {
+			t.Errorf("a CLI that says it %v: %+v", says, models)
+		}
+	}
+}

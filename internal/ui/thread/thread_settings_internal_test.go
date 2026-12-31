@@ -50,9 +50,9 @@ func settingsDesktop(t *testing.T, edit func(*protocol.Thread)) (*pickyHub, *sta
 		ID: "claude", Name: "Claude", Available: true, Authenticated: true, DefaultModel: "a",
 		Capabilities: protocol.ProviderCapabilities{EffortLevels: []string{"low", "medium", "high", "max"}},
 		Models: []protocol.ModelInfo{
-			{ID: "a", ProviderID: "claude", Enabled: true, Name: "Model A", Speeds: []protocol.ModelSpeed{protocol.ModelSpeedFast, protocol.ModelSpeedUltrafast}},
-			{ID: "b", ProviderID: "claude", Enabled: true, Name: "Model B"},
-			{ID: "c", ProviderID: "claude", Enabled: true, Name: "Model C", Speeds: []protocol.ModelSpeed{protocol.ModelSpeedUltrafast}},
+			{ID: "a", ProviderID: "claude", Enabled: true, SupportsEffort: true, Name: "Model A", Speeds: []protocol.ModelSpeed{protocol.ModelSpeedFast, protocol.ModelSpeedUltrafast}},
+			{ID: "b", ProviderID: "claude", Enabled: true, SupportsEffort: true, Name: "Model B"},
+			{ID: "c", ProviderID: "claude", Enabled: true, SupportsEffort: true, Name: "Model C", Speeds: []protocol.ModelSpeed{protocol.ModelSpeedUltrafast}},
 		},
 	}})
 	th := protocol.Thread{

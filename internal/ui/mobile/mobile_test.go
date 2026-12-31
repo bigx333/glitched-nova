@@ -592,21 +592,21 @@ func seededAppState(be *mockMobileBackend, hubs *mockMobileHubs) *state.AppState
 			ID:   "claude",
 			Name: "Claude Code",
 			Models: []protocol.ModelInfo{
-				{ID: "claude-sonnet-4-5", ProviderID: "claude", Name: "Claude Sonnet 4.5", Enabled: true},
+				{ID: "claude-sonnet-4-5", ProviderID: "claude", Name: "Claude Sonnet 4.5", Enabled: true, SupportsEffort: true},
 			},
 		},
 		{
 			ID:   "codex",
 			Name: "Codex",
 			Models: []protocol.ModelInfo{
-				{ID: "gpt-5-codex", ProviderID: "codex", Name: "GPT-5 Codex", Enabled: true},
+				{ID: "gpt-5-codex", ProviderID: "codex", Name: "GPT-5 Codex", Enabled: true, SupportsEffort: true},
 			},
 		},
 		{
 			ID:   "antigravity",
 			Name: "Antigravity",
 			Models: []protocol.ModelInfo{
-				{ID: "gemini-2.5-pro", ProviderID: "antigravity", Name: "Gemini 2.5 Pro", Enabled: true},
+				{ID: "gemini-2.5-pro", ProviderID: "antigravity", Name: "Gemini 2.5 Pro", Enabled: true, SupportsEffort: true},
 			},
 		},
 	})
@@ -1202,8 +1202,8 @@ func TestMobileLabNamesAndFastSuperfastSpeedModes(t *testing.T) {
 					ID:         "claude-opus-4-6",
 					ProviderID: "claude",
 					Name:       "Claude Opus 4.6",
-					Enabled:    true,
-					Speeds:     []protocol.ModelSpeed{protocol.ModelSpeedFast, protocol.ModelSpeedUltrafast},
+					Enabled:    true, SupportsEffort: true,
+					Speeds: []protocol.ModelSpeed{protocol.ModelSpeedFast, protocol.ModelSpeedUltrafast},
 				},
 			},
 		},
@@ -1215,7 +1215,7 @@ func TestMobileLabNamesAndFastSuperfastSpeedModes(t *testing.T) {
 					ID:         "gpt-5-codex",
 					ProviderID: "codex",
 					Name:       "GPT-5 Codex",
-					Enabled:    true,
+					Enabled:    true, SupportsEffort: true,
 					// No Speeds supported!
 				},
 			},
@@ -1228,8 +1228,8 @@ func TestMobileLabNamesAndFastSuperfastSpeedModes(t *testing.T) {
 					ID:         "gemini-2.5-pro",
 					ProviderID: "antigravity",
 					Name:       "Gemini 2.5 Pro",
-					Enabled:    true,
-					Speeds:     []protocol.ModelSpeed{protocol.ModelSpeedFast},
+					Enabled:    true, SupportsEffort: true,
+					Speeds: []protocol.ModelSpeed{protocol.ModelSpeedFast},
 				},
 			},
 		},
@@ -1693,7 +1693,7 @@ func TestMobileNewCaptainCloudAutoSandboxOptionsAndLaunch(t *testing.T) {
 	st.SetProviders([]protocol.ProviderInfo{
 		{
 			ID: "claude", Name: "Claude Code CLI", Available: true, Authenticated: true, DefaultModel: "claude-opus-4-6",
-			Models: []protocol.ModelInfo{{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true}},
+			Models: []protocol.ModelInfo{{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true, SupportsEffort: true}},
 		},
 	})
 
@@ -1764,7 +1764,7 @@ func TestMobileNewCaptainRequiresProject(t *testing.T) {
 	st.SetProviders([]protocol.ProviderInfo{
 		{
 			ID: "claude", Name: "Claude Code CLI", Available: true, Authenticated: true, DefaultModel: "claude-opus-4-6",
-			Models: []protocol.ModelInfo{{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true}},
+			Models: []protocol.ModelInfo{{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true, SupportsEffort: true}},
 		},
 	})
 
@@ -1953,7 +1953,7 @@ func TestMobileProviderCacheHydratesWithoutLoadingAndPersistsFresh(t *testing.T)
 			Available:    true,
 			DefaultModel: "claude-sonnet-4-6",
 			Models: []protocol.ModelInfo{
-				{ID: "claude-sonnet-4-6", ProviderID: "claude", Name: "Sonnet 4.6", Enabled: true},
+				{ID: "claude-sonnet-4-6", ProviderID: "claude", Name: "Sonnet 4.6", Enabled: true, SupportsEffort: true},
 			},
 		},
 	}
@@ -1964,7 +1964,7 @@ func TestMobileProviderCacheHydratesWithoutLoadingAndPersistsFresh(t *testing.T)
 			Available:    true,
 			DefaultModel: "gpt-5.4",
 			Models: []protocol.ModelInfo{
-				{ID: "gpt-5.4", ProviderID: "codex", Name: "GPT-5.4", Enabled: true},
+				{ID: "gpt-5.4", ProviderID: "codex", Name: "GPT-5.4", Enabled: true, SupportsEffort: true},
 			},
 		},
 	}
@@ -1982,7 +1982,7 @@ func TestMobileProviderCacheHydratesWithoutLoadingAndPersistsFresh(t *testing.T)
 			Available:    true,
 			DefaultModel: "claude-opus-5-0",
 			Models: []protocol.ModelInfo{
-				{ID: "claude-opus-5-0", ProviderID: "claude", Name: "Opus 5.0", Enabled: true},
+				{ID: "claude-opus-5-0", ProviderID: "claude", Name: "Opus 5.0", Enabled: true, SupportsEffort: true},
 				{ID: "claude-sonnet-4-6", ProviderID: "claude", Name: "Sonnet 4.6", Enabled: true},
 			},
 		},
@@ -2047,15 +2047,15 @@ func TestMobileCloudPickerSupportsGeminiClaudeAndCodex(t *testing.T) {
 	st.SetProviders([]protocol.ProviderInfo{
 		{
 			ID: "antigravity", Name: "Antigravity", Available: true, Authenticated: true, DefaultModel: "gemini-2.5-pro",
-			Models: []protocol.ModelInfo{{ID: "gemini-2.5-pro", ProviderID: "antigravity", Name: "Gemini 2.5 Pro", Enabled: true}},
+			Models: []protocol.ModelInfo{{ID: "gemini-2.5-pro", ProviderID: "antigravity", Name: "Gemini 2.5 Pro", Enabled: true, SupportsEffort: true}},
 		},
 		{
 			ID: "claude", Name: "Claude", Available: true, Authenticated: true, DefaultModel: "claude-opus-4-6",
-			Models: []protocol.ModelInfo{{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true}},
+			Models: []protocol.ModelInfo{{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true, SupportsEffort: true}},
 		},
 		{
 			ID: "codex", Name: "Codex", Available: true, Authenticated: true, DefaultModel: "gpt-5.4",
-			Models: []protocol.ModelInfo{{ID: "gpt-5.4", ProviderID: "codex", Name: "GPT-5.4", Enabled: true}},
+			Models: []protocol.ModelInfo{{ID: "gpt-5.4", ProviderID: "codex", Name: "GPT-5.4", Enabled: true, SupportsEffort: true}},
 		},
 	})
 
@@ -2265,7 +2265,7 @@ func TestMobileSetupProgressCardAndImmediatePendingLaunch(t *testing.T) {
 	st.SetProviders([]protocol.ProviderInfo{
 		{
 			ID: "claude", Name: "Claude Code CLI", Available: true, Authenticated: true, DefaultModel: "claude-opus-4-6",
-			Models: []protocol.ModelInfo{{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true}},
+			Models: []protocol.ModelInfo{{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true, SupportsEffort: true}},
 		},
 	})
 
@@ -3694,7 +3694,7 @@ func TestShortModelLabelFallsBackToHubModels(t *testing.T) {
 	st := state.NewAppState(nil)
 	st.Providers = []protocol.ProviderInfo{{
 		ID: "claude", Available: true,
-		Models: []protocol.ModelInfo{{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true}},
+		Models: []protocol.ModelInfo{{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true, SupportsEffort: true}},
 	}}
 	// A remote host that has not reported its models yet.
 	st.Hosts = []protocol.Host{{ID: "host-vps", Name: "Nova VPS"}}

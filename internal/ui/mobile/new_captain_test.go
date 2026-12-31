@@ -21,8 +21,8 @@ func captainScene(w float32, work bool) func(g *mobileGallery) {
 		g.st.Projects = append(g.st.Projects, protocol.Project{ID: "proj-boat", HostID: "host-gal-boat", Name: "on-the-boat", RootPath: "/workspace/app", DefaultBranch: "main"})
 		g.st.Worktrees = append(g.st.Worktrees, protocol.Worktree{ID: "wt-boat", HostID: "host-gal-boat", ProjectID: "proj-boat", Name: "dark-mode", Branch: "glitched-nova/dark-mode", Path: "/workspace/.worktrees/dark-mode"})
 		g.st.SetHostProviders("host-gal-boat", []protocol.ProviderInfo{{ID: "claude", Available: true, Authenticated: true, Models: []protocol.ModelInfo{
-			{ID: "opus", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true, Speeds: []protocol.ModelSpeed{protocol.ModelSpeedFast, protocol.ModelSpeedUltrafast}},
-			{ID: "haiku", ProviderID: "claude", Name: "Claude Haiku 4.5", Enabled: true},
+			{ID: "opus", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true, SupportsEffort: true, Speeds: []protocol.ModelSpeed{protocol.ModelSpeedFast, protocol.ModelSpeedUltrafast}},
+			{ID: "haiku", ProviderID: "claude", Name: "Claude Haiku 4.5", Enabled: true, SupportsEffort: true},
 		}}})
 		g.sh.ActiveTab = TabAgents
 		g.settle()

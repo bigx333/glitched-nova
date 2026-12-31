@@ -115,9 +115,9 @@ func settingsPhone(t *testing.T) (*pickyHub, *state.AppState, *Shell, *ui.Tester
 	hub := &pickyHub{mockMobileBackend: be, refuse: func(int) bool { return false }}
 	st.Backend = hub
 	st.Models = []protocol.ModelInfo{
-		{ID: "a", ProviderID: "claude", Enabled: true, Name: "Model A", Speeds: []protocol.ModelSpeed{protocol.ModelSpeedFast, protocol.ModelSpeedUltrafast}},
-		{ID: "b", ProviderID: "claude", Enabled: true, Name: "Model B"},
-		{ID: "c", ProviderID: "claude", Enabled: true, Name: "Model C", Speeds: []protocol.ModelSpeed{protocol.ModelSpeedUltrafast}},
+		{ID: "a", ProviderID: "claude", Enabled: true, SupportsEffort: true, Name: "Model A", Speeds: []protocol.ModelSpeed{protocol.ModelSpeedFast, protocol.ModelSpeedUltrafast}},
+		{ID: "b", ProviderID: "claude", Enabled: true, SupportsEffort: true, Name: "Model B"},
+		{ID: "c", ProviderID: "claude", Enabled: true, SupportsEffort: true, Name: "Model C", Speeds: []protocol.ModelSpeed{protocol.ModelSpeedUltrafast}},
 	}
 	th := &st.Threads[0]
 	th.ProviderID, th.ModelID, th.Speed, th.Effort = "claude", "a", protocol.ModelSpeedFast, protocol.EffortLow

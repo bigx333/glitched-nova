@@ -54,6 +54,10 @@ func renderModelSheet(st *state.AppState, s *Shell) {
 			Note:      Caption,
 			RailWidth: func() float32 { return min(window.Get().Width*0.42, 172) },
 			Tap:       mygo.Haptics.Selection,
+			Search: func(query *ui.Signal[string]) *ui.TextInputElement {
+				return searchField("mobile-model-search", query, "Search models", "Search models")
+			},
+			Typing: func() bool { return safe.Get().Bottom > 120 },
 		},
 	}
 	ui.Watch(s.modelSheetSig.Get, func(open, _ bool) {
@@ -66,7 +70,13 @@ func renderModelSheet(st *state.AppState, s *Shell) {
 			return []float32{min((sheetGrabberHeight+picker.TouchHeight(st)+safe.Get().Bottom)/max(window.Get().Height, 1), 0.9)}
 		},
 		Label: "Model and effort",
-	}, func() { picker.Render(st) })
+	}, func() {
+		// The sheet focuses this first, not the search, which would open the
+		// keyboard.
+		ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinHeight(0)).
+			Role(ui.RoleGroup).Label("Provider and model").TabStop(false).
+			Children(func() { picker.Render(st) })
+	})
 }
 
 // modelNameLook is that of the models to choose from.

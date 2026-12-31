@@ -503,6 +503,9 @@ func renderComposerChips(
 	if modelID == "" && provID != "" {
 		name = strings.TrimSpace(theme.LabName(provID) + " Default")
 	}
+	if !thread.ModelHasEffort(st, hostID, provID, modelID) {
+		effort = ""
+	}
 	label := name
 	if effort != "" {
 		label += " · " + thread.EffortLabel(effort)

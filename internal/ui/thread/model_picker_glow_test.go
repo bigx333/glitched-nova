@@ -42,7 +42,7 @@ func glowState() *state.AppState {
 	st.SetProviders([]protocol.ProviderInfo{{
 		ID: "claude", Name: "Claude", Available: true, Authenticated: true, DefaultModel: "opus",
 		Capabilities: protocol.ProviderCapabilities{EffortLevels: []string{"low", "medium", "high", "xhigh", "max"}},
-		Models:       []protocol.ModelInfo{{ID: "opus", ProviderID: "claude", Name: "Opus 5.5", Enabled: true}},
+		Models:       []protocol.ModelInfo{{ID: "opus", ProviderID: "claude", Name: "Opus 5.5", Enabled: true, SupportsEffort: true}},
 	}})
 	return st
 }

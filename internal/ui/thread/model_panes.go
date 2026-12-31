@@ -37,6 +37,10 @@ type ModelPicker struct {
 	Family  *ui.Signal[string] // the provider whose models show, "" for the one in use
 	Palette func() theme.Palette
 	Touch   *TouchLook // nil on the desktop
+
+	// While it is drawn:
+	query *ui.Signal[string]
+	mark  *ui.Signal[int] // the choice that Enter takes, -1 for none
 }
 
 // TouchLook is how a ModelPicker looks on a phone, where it fills its parent.
@@ -44,6 +48,8 @@ type TouchLook struct {
 	Name, Model, Note TextLook
 	RailWidth         func() float32
 	Tap               func() // feedback for a tap that changes no setting
+	Search            func(query *ui.Signal[string]) *ui.TextInputElement
+	Typing            func() bool // the keyboard is up, and leaves no room for the effort
 }
 
 type pickerSizes struct {
@@ -69,6 +75,12 @@ const modelPaneLabelH float32 = 28
 // pickerEffortH is what the effort takes on a phone.
 const pickerEffortH float32 = 122
 
+// effortSectionH is what the effort takes on the desktop.
+const effortSectionH float32 = 107
+
+// touchSearchH is what the search takes on a phone.
+const touchSearchH float32 = 60
+
 // TouchHeight is the height that shows the longest list of any provider whole,
 // so that it stays when another one is looked at.
 func (m ModelPicker) TouchHeight(st *state.AppState) float32 {
@@ -77,7 +89,7 @@ func (m ModelPicker) TouchHeight(st *state.AppState) float32 {
 	for _, g := range groups {
 		rows = max(rows, len(g.Models))
 	}
-	return sz.heading + 2*theme.Space6 + max(float32(len(groups))*(sz.provider+theme.Space2), float32(rows)*(sz.row+theme.Space2)) + pickerEffortH
+	return touchSearchH + sz.heading + 2*theme.Space6 + max(float32(len(groups))*(sz.provider+theme.Space2), float32(rows)*(sz.row+theme.Space2)) + pickerEffortH
 }
 
 func (m ModelPicker) groups(st *state.AppState) []providerModelGroup {
@@ -120,62 +132,94 @@ func groupLabel(g providerModelGroup) string {
 
 // Render draws the picker into a column that is as wide as the panel.
 func (m ModelPicker) Render(st *state.AppState) {
+	m.query, m.mark = ui.NewSignal(""), ui.NewSignal(-1)
+	m.renderSearch(st)
+	theme.Divider()
 	sz, touch := m.sizes(), m.Touch != nil
 	paneHeight := style.Of(style.Height(func() float32 { return twoPaneModelsHeight(m.groups(st)) + modelPaneLabelH }))
-	panes := ui.Row().Style(style.Width(style.Fill), style.Align(style.Stretch))
+	pane := style.Of()
 	if touch {
-		paneHeight = style.Of()
-		panes.Style(style.Grow(1), style.Basis(0), style.MinHeight(0))
+		paneHeight, pane = style.Of(), style.Of(style.Grow(1), style.Basis(0), style.MinHeight(0))
 	}
-	panes.Children(func() {
-		rail := ui.Column().Key(m.Key+"-model-families").Style(paneHeight, style.Padding(theme.Space6), style.NoShrink(true))
-		if touch {
-			rail.Style(style.Width(m.Touch.RailWidth))
-		} else {
-			rail.Style(style.Width(172))
-		}
-		rail.Children(func() {
-			theme.SectionLabel(theme.SectionLabelSpec{Title: "Provider"}).Style(style.Height(sz.heading))
-			ui.ScrollView().Key(m.Key+"-family-scroll").Style(style.Width(style.Fill), style.Grow(1), style.Basis(0), style.MinHeight(0)).Children(func() {
+	ui.Show(m.searching, func() {
+		// As high as the lists it stands for.
+		m.keepSearch(ui.Column()).Style(paneHeight, pane, style.Width(style.Fill), style.Padding(theme.Space6)).Children(func() {
+			ui.ScrollView().Key(m.Key+"-model-results").Role(ui.RoleListBox).Label("Models found").Style(style.Width(style.Fill), style.Grow(1), style.Basis(0), style.MinHeight(0)).Children(func() {
 				ui.Column().Style(style.Width(style.Fill), style.Gap(theme.Space2)).Children(func() {
-					ui.Dynamic(func() { m.renderProviders(st) })
+					ui.Dynamic(func() { m.renderFound(st) })
 				})
 			})
 		})
-
-		theme.VerticalDivider()
-
-		ui.Column().Style(paneHeight, style.Grow(1), style.Shrink(1), style.Basis(0), style.MinWidth(0), style.Padding(theme.Space6)).Children(func() {
-			heading := theme.SectionLabelSpec{Title: "Model"}
+	}, func() {
+		m.keepSearch(ui.Row()).Style(pane, style.Width(style.Fill), style.Align(style.Stretch)).Children(func() {
+			rail := ui.Column().Key(m.Key+"-model-families").Style(paneHeight, style.Padding(theme.Space6), style.NoShrink(true))
 			if touch {
-				// The effort's row has no room for it.
-				heading.Trailing = func() { m.renderRefresh(st) }
+				rail.Style(style.Width(m.Touch.RailWidth))
+			} else {
+				rail.Style(style.Width(172))
 			}
-			theme.SectionLabel(heading).Style(style.Height(sz.heading), style.Padding(0, 0, 0, theme.Space8))
-			place := ui.NewScrollState()
-			ui.Watch(func() int { return m.shown(m.groups(st)) }, func(_, _ int) { place.ScrollTo(0, 0) })
-			ui.ScrollView().Key(m.Key+"-model-scroll").TrackScroll(place).Style(style.Width(style.Fill), style.Grow(1), style.Basis(0), style.MinHeight(0)).Children(func() {
-				ui.Column().Style(style.Width(style.Fill), style.Gap(theme.Space2)).Children(func() {
-					ui.Dynamic(func() { m.renderModels(st) })
+			rail.Children(func() {
+				theme.SectionLabel(theme.SectionLabelSpec{Title: "Provider"}).Style(style.Height(sz.heading))
+				ui.ScrollView().Key(m.Key+"-family-scroll").Style(style.Width(style.Fill), style.Grow(1), style.Basis(0), style.MinHeight(0)).Children(func() {
+					ui.Column().Style(style.Width(style.Fill), style.Gap(theme.Space2)).Children(func() {
+						ui.Dynamic(func() { m.renderProviders(st) })
+					})
+				})
+			})
+
+			theme.VerticalDivider()
+
+			ui.Column().Style(paneHeight, style.Grow(1), style.Shrink(1), style.Basis(0), style.MinWidth(0), style.Padding(theme.Space6)).Children(func() {
+				heading := theme.SectionLabelSpec{Title: "Model"}
+				if touch {
+					// The effort's row has no room for it.
+					heading.Trailing = func() { m.renderRefresh(st) }
+				}
+				theme.SectionLabel(heading).Style(style.Height(sz.heading), style.Padding(0, 0, 0, theme.Space8))
+				place := ui.NewScrollState()
+				ui.Watch(func() int { return m.shown(m.groups(st)) }, func(_, _ int) { place.ScrollTo(0, 0) })
+				ui.ScrollView().Key(m.Key+"-model-scroll").TrackScroll(place).Style(style.Width(style.Fill), style.Grow(1), style.Basis(0), style.MinHeight(0)).Children(func() {
+					ui.Column().Style(style.Width(style.Fill), style.Gap(theme.Space2)).Children(func() {
+						ui.Dynamic(func() { m.renderModels(st) })
+					})
 				})
 			})
 		})
 	})
 
+	if touch && m.Touch.Typing != nil {
+		ui.Show(func() bool { return !m.Touch.Typing() }, func() { m.renderEffort(st) })
+	} else {
+		m.renderEffort(st)
+	}
+}
+
+// keepSearch lets a click in el leave the keys to the desktop's search.
+func (m ModelPicker) keepSearch(el ui.Element) ui.Element {
+	if m.Touch == nil {
+		el.KeepFocus()
+	}
+	return el
+}
+
+func (m ModelPicker) renderEffort(st *state.AppState) {
+	sz, touch := m.sizes(), m.Touch != nil
 	theme.Divider()
 
 	efforts := func() []effortInfo {
 		groups, now := m.groups(st), m.Now()
 		return effortsForSelection(groups, now.inUse(groups), now.ModelID, m.Palette().Dark)
 	}
-	renderEffortSlider(m.Palette, m.Key, touch, sz.note, efforts, func() protocol.ReasoningEffort { return m.Now().Effort }, func(eff protocol.ReasoningEffort) {
-		m.Change(protocol.ThreadUpdateParams{Effort: &eff})
-	}, func() {
+	has := func() bool {
+		now := m.Now()
+		return modelHasEffort(m.groups(st), now.ProviderID, now.ModelID)
+	}
+	controls := func() {
 		gap := theme.Space4
 		if touch {
 			gap = 0 // it is in what a finger can hit
 		}
-		ui.Row().Style(style.Align(style.Center), style.Gap(gap), style.NoShrink(true)).Children(func() {
+		m.keepSearch(ui.Row()).Style(style.Align(style.Center), style.Gap(gap), style.NoShrink(true)).Children(func() {
 			ui.Dynamic(func() {
 				now := m.Now()
 				speeds := supportedSpeedsForModel(m.groups(st), now.ProviderID, now.ModelID)
@@ -188,6 +232,21 @@ func (m ModelPicker) Render(st *state.AppState) {
 			if !touch {
 				m.renderRefresh(st)
 			}
+		})
+	}
+	ui.Show(has, func() {
+		renderEffortSlider(m.Palette, m.Key, touch, sz.note, efforts, func() protocol.ReasoningEffort { return m.Now().Effort }, func(eff protocol.ReasoningEffort) {
+			m.Change(protocol.ThreadUpdateParams{Effort: &eff})
+		}, controls)
+	}, func() {
+		// As high as the slider, so that the lists stay where they are.
+		height, pad := effortSectionH, theme.Space12
+		if touch {
+			height, pad = pickerEffortH-1, theme.Space16
+		}
+		ui.Column().Key(m.Key+"-no-effort").Style(style.Width(style.Fill), style.Height(height), style.Padding(theme.Space2, pad), style.NoShrink(true)).Children(func() {
+			ui.Row().Style(style.Width(style.Fill), style.MinHeight(sz.heading+theme.Space12), style.Justify(style.End), style.Align(style.Center)).Children(controls)
+			sz.note.Apply(ui.Text("This model has no effort levels.")).Style(style.TextColor(func() style.Color { return m.Palette().TextMuted }))
 		})
 	})
 }
@@ -249,8 +308,165 @@ func (m ModelPicker) renderProviders(st *state.AppState) {
 	}
 }
 
+// modelChoice is a model to take, or a provider's own default.
+type modelChoice struct {
+	providerID, modelID string
+	name, note          string
+	inUse               bool
+}
+
+// choicesOf are the models to choose from g, in the order they show.
+func (m ModelPicker) choicesOf(st *state.AppState, g providerModelGroup) []modelChoice {
+	now := m.Now()
+	if len(g.Models) == 0 {
+		if !g.Available || !g.Authenticated {
+			return nil
+		}
+		return []modelChoice{{g.ProviderID, "", groupLabel(g) + " Default", "Use " + groupLabel(g) + "'s default model", now.ProviderID == g.ProviderID && now.ModelID == ""}}
+	}
+	var out []modelChoice
+	for _, mod := range st.FavoritesFirst(g.Models) {
+		out = append(out, modelChoice{g.ProviderID, mod.ID, cmp.Or(mod.Name, mod.ID), modelRowSubtitle(g, mod),
+			now.ModelID == mod.ID && (now.ProviderID == "" || now.ProviderID == g.ProviderID)})
+	}
+	return out
+}
+
+func (m ModelPicker) searching() bool { return strings.TrimSpace(m.query.Get()) != "" }
+
+// choices are those on screen: the models of the provider that shows, or those
+// of all providers that have every word of the search in their name, their ID or
+// the provider's name.
+func (m ModelPicker) choices(st *state.AppState) []modelChoice {
+	groups := m.groups(st)
+	if !m.searching() {
+		if i := m.shown(groups); i >= 0 {
+			return m.choicesOf(st, groups[i])
+		}
+		return nil
+	}
+	words := strings.Fields(strings.ToLower(m.query.Get()))
+	var out []modelChoice
+	for _, g := range groups {
+		for _, c := range m.choicesOf(st, g) {
+			text := strings.ToLower(c.name + " " + c.modelID + " " + groupLabel(g))
+			if !slices.ContainsFunc(words, func(w string) bool { return !strings.Contains(text, w) }) {
+				note := groupLabel(g)
+				if c.note != "" && c.modelID != "" {
+					note += " · " + c.note
+				}
+				c.note = note
+				out = append(out, c)
+			}
+		}
+	}
+	return out
+}
+
+// marked is the choice in list that Enter takes: the first found, until the
+// arrows move it. Without a search there is none until then.
+func (m ModelPicker) marked(list []modelChoice) int {
+	i := m.mark.Get()
+	if i < 0 && m.searching() {
+		i = 0
+	}
+	return min(i, len(list)-1)
+}
+
+func (m ModelPicker) moveMark(st *state.AppState, by int) {
+	list := m.choices(st)
+	if len(list) == 0 {
+		return
+	}
+	i := m.marked(list)
+	if i < 0 {
+		i = slices.IndexFunc(list, func(c modelChoice) bool { return c.inUse })
+		if i < 0 && by < 0 {
+			i = 0
+		}
+	}
+	m.mark.Set((i + by + len(list)) % len(list))
+}
+
+// renderSearch draws the search. On the desktop it has the keys as the picker
+// opens; on a phone it would open the keyboard over the lists.
+func (m ModelPicker) renderSearch(st *state.AppState) {
+	const hint = "Search models"
+	ui.Watch(func() string { return m.query.Get() + "\n" + m.Family.Get() }, func(_, _ string) { m.mark.Set(-1) })
+	take := func() {
+		if list := ui.Untrack(func() []modelChoice { return m.choices(st) }); len(list) > 0 {
+			if i := ui.Untrack(func() int { return m.marked(list) }); i >= 0 {
+				m.pickModel(st, list[i].providerID, list[i].modelID)
+			}
+		}
+	}
+	if m.Touch != nil {
+		ui.Row().Style(style.Width(style.Fill), style.Height(touchSearchH), style.Padding(theme.Space4, theme.Space12, theme.Space8), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+			m.Touch.Search(m.query).OnSubmit(take)
+		})
+		return
+	}
+	ui.Row().Style(style.Width(style.Fill), style.Padding(theme.Space4, theme.Space12), style.Gap(theme.Space8), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+		theme.Icon("magnifyingglass", theme.IconControl, theme.Roles.TextMuted)
+		theme.Field(m.query, theme.FieldSpec{Bare: true}).
+			Placeholder(hint).
+			OnSubmit(take).
+			OnTextKey(func(k ui.TextKey) bool {
+				switch k.Key {
+				case ui.KeyDown:
+					ui.Untrack(func() bool { m.moveMark(st, 1); return true })
+				case ui.KeyUp:
+					ui.Untrack(func() bool { m.moveMark(st, -1); return true })
+				default:
+					return false
+				}
+				return true
+			}).
+			Key(m.Key+"-model-search").Label(hint).Style(style.Grow(1), style.Basis(0), style.MinWidth(0)).AutoFocus()
+	})
+}
+
+func (m ModelPicker) renderChoice(c modelChoice, tile, marked bool, onClick func()) {
+	sz, p := m.sizes(), m.Palette()
+	height := sz.row
+	if c.note != "" {
+		height = sz.two
+	}
+	key := cmp.Or(c.modelID, "default")
+	row := m.pickerRow(m.Key+"-mod-"+c.providerID+"-"+key, height, marked).Label(c.name).Checked(c.inUse).OnClick(onClick)
+	row.Children(func() {
+		if tile {
+			theme.ProviderTile(c.providerID, sz.tile)
+		}
+		ui.Column().Style(style.Grow(1), style.Shrink(1), style.Basis(0), style.MinWidth(0)).Children(func() {
+			m.rowText(sz.model, c.name, p.Text)
+			if c.note != "" {
+				m.rowText(sz.note, c.note, p.TextMuted)
+			}
+		})
+		if c.inUse {
+			theme.Icon("checkmark", sz.check, p.Accent)
+		}
+	})
+	if marked && m.mark.Get() >= 0 {
+		row.ScrollIntoView(ui.ScrollIntoViewOptions{NearestContainer: true})
+	}
+}
+
+func (m ModelPicker) renderFound(st *state.AppState) {
+	list := m.choices(st)
+	if len(list) == 0 {
+		m.sizes().note.Apply(ui.Text("No matching models.")).Style(style.TextColor(m.Palette().TextMuted), style.Padding(theme.Space8))
+		return
+	}
+	mark := m.marked(list)
+	for i, c := range list {
+		m.renderChoice(c, true, i == mark, func() { m.pickModel(st, c.providerID, c.modelID) })
+	}
+}
+
 func (m ModelPicker) renderModels(st *state.AppState) {
-	sz, p, groups, now := m.sizes(), m.Palette(), m.groups(st), m.Now()
+	sz, p, groups := m.sizes(), m.Palette(), m.groups(st)
 	i := m.shown(groups)
 	if i < 0 {
 		msg := "No CLI models found"
@@ -260,43 +476,24 @@ func (m ModelPicker) renderModels(st *state.AppState) {
 		sz.note.Apply(ui.Text(msg)).Style(style.TextColor(p.TextMuted), style.Padding(theme.Space8))
 		return
 	}
+	list := m.choices(st)
+	mark := m.marked(list)
+	for i, c := range list {
+		m.renderChoice(c, false, i == mark || mark < 0 && c.inUse, func() { m.pickModel(st, c.providerID, c.modelID) })
+	}
+	if len(list) > 0 {
+		return
+	}
 	g := groups[i]
-	choice := func(key, modelID, name, note string, selected bool) {
-		height := sz.row
-		if note != "" {
-			height = sz.two
-		}
-		m.pickerRow(key, height, selected).Label(name).Checked(selected).OnClick(func() { m.pickModel(st, g.ProviderID, modelID) }).Children(func() {
-			ui.Column().Style(style.Grow(1), style.Shrink(1), style.Basis(0), style.MinWidth(0)).Children(func() {
-				m.rowText(sz.model, name, p.Text)
-				if note != "" {
-					m.rowText(sz.note, note, p.TextMuted)
-				}
-			})
-			if selected {
-				theme.Icon("checkmark", sz.check, p.Accent)
+	title, why := noModelsBecause(st, m.Now().HostID, g)
+	theme.CardSurface(ui.Column().Key(m.Key+"-mod-auth-hint-"+g.ProviderID), p).
+		Style(style.Width(style.Fill), style.Padding(theme.Space12), style.Gap(theme.Space6)).
+		Children(func() {
+			sz.name.Apply(ui.Text(title)).Style(style.TextColor(p.Text))
+			if why != "" {
+				sz.note.Apply(ui.Text(why)).Style(style.TextColor(p.TextSecondary), style.LineHeight(1.45), style.MaxLines(6))
 			}
 		})
-	}
-	for _, mod := range st.FavoritesFirst(g.Models) {
-		choice(m.Key+"-mod-"+g.ProviderID+"-"+mod.ID, mod.ID, cmp.Or(mod.Name, mod.ID), modelRowSubtitle(g, mod),
-			now.ModelID == mod.ID && (now.ProviderID == "" || now.ProviderID == g.ProviderID))
-	}
-	switch {
-	case len(g.Models) > 0:
-	case g.Available && g.Authenticated:
-		choice(m.Key+"-mod-default-"+g.ProviderID, "", groupLabel(g)+" Default", "Use "+groupLabel(g)+"'s default model", now.ProviderID == g.ProviderID && now.ModelID == "")
-	default:
-		title, why := noModelsBecause(st, now.HostID, g)
-		theme.CardSurface(ui.Column().Key(m.Key+"-mod-auth-hint-"+g.ProviderID), p).
-			Style(style.Width(style.Fill), style.Padding(theme.Space12), style.Gap(theme.Space6)).
-			Children(func() {
-				sz.name.Apply(ui.Text(title)).Style(style.TextColor(p.Text))
-				if why != "" {
-					sz.note.Apply(ui.Text(why)).Style(style.TextColor(p.TextSecondary), style.LineHeight(1.45), style.MaxLines(6))
-				}
-			})
-	}
 }
 
 // noModelsBecause says why there is nothing to choose of g.
@@ -310,7 +507,13 @@ func noModelsBecause(st *state.AppState, hostID string, g providerModelGroup) (t
 	return "No models available", g.Error
 }
 
+// pickModel takes a model, and shows it among those of its provider.
 func (m ModelPicker) pickModel(st *state.AppState, providerID, modelID string) {
+	if m.query.Peek() != "" {
+		m.query.Set("")
+		m.Family.Set(providerID)
+	}
+	m.mark.Set(-1)
 	speed := m.Now().Speed
 	if !slices.Contains(supportedSpeedsForModel(m.groups(st), providerID, modelID), speed) {
 		speed = protocol.ModelSpeedStandard
@@ -387,4 +590,23 @@ func (m ModelPicker) renderSpeedToggle(now ModelPick, speed protocol.ModelSpeed)
 	if on {
 		face.Style(style.Background(p.Tint(hue).Soft))
 	}
+}
+
+// modelHasEffort is false for a model that its agent lists without effort
+// levels. One that isn't listed may have them.
+func modelHasEffort(groups []providerModelGroup, providerID, modelID string) bool {
+	for _, g := range groups {
+		if providerID != "" && g.ProviderID != providerID {
+			continue
+		}
+		if i := slices.IndexFunc(g.Models, func(m protocol.ModelInfo) bool { return m.ID == modelID }); i >= 0 {
+			return g.Models[i].SupportsEffort
+		}
+	}
+	return true
+}
+
+// ModelHasEffort says whether there is an effort to choose for a model.
+func ModelHasEffort(st *state.AppState, hostID, providerID, modelID string) bool {
+	return modelHasEffort(groupedProvidersForHost(st, hostID), providerID, modelID)
 }

@@ -41,7 +41,7 @@ func (b *gitHub) Call(ctx context.Context, method string, params, result any) er
 	}
 	if p, ok := params.(protocol.ProviderListParams); ok && p.HostID == "box" {
 		return copyJSON(protocol.ProviderListResult{Providers: []protocol.ProviderInfo{{ID: "codex", Available: true, Authenticated: true,
-			Models: []protocol.ModelInfo{{ID: "box-model", ProviderID: "codex", Enabled: true}}}}}, result)
+			Models: []protocol.ModelInfo{{ID: "box-model", ProviderID: "codex", Enabled: true, SupportsEffort: true}}}}}, result)
 	}
 	return b.mockMobileBackend.Call(ctx, method, params, result)
 }
@@ -65,10 +65,10 @@ func newGitHub() (*gitHub, *state.AppState) {
 	st.Projects[0].DefaultBranch = "main"
 	st.SetProviders([]protocol.ProviderInfo{
 		{ID: "claude", Available: true, Authenticated: true, DefaultModel: "a", Models: []protocol.ModelInfo{
-			{ID: "a", ProviderID: "claude", Name: "Model A", Enabled: true, Speeds: []protocol.ModelSpeed{protocol.ModelSpeedFast}},
-			{ID: "b", ProviderID: "claude", Name: "Model B", Enabled: true},
+			{ID: "a", ProviderID: "claude", Name: "Model A", Enabled: true, SupportsEffort: true, Speeds: []protocol.ModelSpeed{protocol.ModelSpeedFast}},
+			{ID: "b", ProviderID: "claude", Name: "Model B", Enabled: true, SupportsEffort: true},
 		}},
-		{ID: "codex", Available: true, Authenticated: true, DefaultModel: "x", Models: []protocol.ModelInfo{{ID: "x", ProviderID: "codex", Name: "Model X", Enabled: true}}},
+		{ID: "codex", Available: true, Authenticated: true, DefaultModel: "x", Models: []protocol.ModelInfo{{ID: "x", ProviderID: "codex", Name: "Model X", Enabled: true, SupportsEffort: true}}},
 	})
 	return hub, st
 }

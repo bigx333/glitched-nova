@@ -288,7 +288,7 @@ func modelScene(width, scale float32, family string) func(*mobileGallery) {
 func manyProviders() []protocol.ProviderInfo {
 	open := protocol.ProviderInfo{ID: "opencode", Name: "OpenCode", Available: true, Authenticated: true}
 	for i := range 24 {
-		open.Models = append(open.Models, protocol.ModelInfo{ID: fmt.Sprint("m", i), ProviderID: "opencode", Name: fmt.Sprintf("Model %d with a longer name", i), Enabled: true})
+		open.Models = append(open.Models, protocol.ModelInfo{ID: fmt.Sprint("m", i), ProviderID: "opencode", Name: fmt.Sprintf("Model %d with a longer name", i), Enabled: true, SupportsEffort: true})
 	}
 	return append(galProviders()[:2],
 		protocol.ProviderInfo{ID: "antigravity", Name: "Antigravity", Available: true},
@@ -1653,6 +1653,17 @@ func mobileGalleryScenes() []mobileScene {
 		{name: "model-sheet-long-320", setup: modelScene(320, 1, "opencode")},
 		{name: "model-sheet-long-text-320", setup: modelScene(320, 1.3, "opencode")},
 		{name: "model-sheet-long-360", setup: modelScene(360, 1, "opencode")},
+		{name: "model-sheet-search-360", setup: func(g *mobileGallery) {
+			modelScene(360, 1, "opencode")(g)
+			g.settle()
+			tapByLabel(g.t, g.tt, "Search models")
+			g.tt.Type("model 1")
+		}},
+		{name: "model-sheet-no-effort-360", setup: func(g *mobileGallery) {
+			modelScene(360, 1, "claude")(g)
+			g.settle()
+			tapByLabel(g.t, g.tt, "Claude Haiku 4.5")
+		}},
 		{name: "model-sheet-sign-in-360", setup: modelScene(360, 1, "antigravity")},
 		{name: "model-sheet-unavailable-360", setup: modelScene(360, 1, "grok")},
 		{name: "access-sheet", setup: withSheet(galChat, func(s *Shell) { s.AccessSheetOpen = true })},

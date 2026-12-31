@@ -200,6 +200,9 @@ func renderModelPickerButton(st *state.AppState, cs *composerState, keyPrefix, t
 		efforts := effortsForSelection(groups, activeProv, modID, p.Dark)
 		activeEffort := efforts[effortLevelIndex(efforts, eff)]
 		effPill, effColor := effortPillMeta(eff, p)
+		if !modelHasEffort(groups, activeProv, modID) {
+			effPill, activeEffort = "", effortInfo{}
+		}
 		speeds := supportedSpeeds(st, cs, hostID)
 		hasSpeed := sp == protocol.ModelSpeedFast || sp == protocol.ModelSpeedUltrafast
 		return pickerSnapshot{
@@ -328,6 +331,17 @@ func renderModelPickerButton(st *state.AppState, cs *composerState, keyPrefix, t
 	ui.PopoverBase(btn, cs.ShowModelPop, func(panel ui.Element) {
 		panel.Key(keyPrefix+"-model-pop").
 			Style(style.Width(512), style.Margin(0, 0, 0, -theme.Space4))
+		// Escape goes back to the message.
+		panel.OnKey(func(k ui.KeyEvent) bool {
+			if k.Key != ui.KeyEscape || k.Mods != 0 {
+				return false
+			}
+			cs.ShowModelPop.Set(false)
+			if cs.Editor.Valid() {
+				cs.Editor.Focus()
+			}
+			return true
+		})
 
 		popoverPanel(panel, ui.Untrack(pFn)).
 			Children(func() {
