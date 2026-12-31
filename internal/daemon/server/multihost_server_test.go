@@ -627,6 +627,9 @@ func TestMultiHost_TwoDaemonE2E_PairingProxySandboxAndMoveHost(t *testing.T) {
 	// Start Hub A with a mock sandbox adapter backed by Peer C and isolated SecretStore.
 	hubDir := t.TempDir()
 	mockAdapter := newMockSandboxAdapter(t, protocol.SandboxProviderBoat, peerC)
+	// The fork must have its own daemon. Deleting it successfully keeps
+	// that daemon closed and must leave the original available.
+	mockAdapter.targetServers = []*server.Server{peerC, startTestSandbox(t)}
 	sbSecrets := sandbox.NewSecretStoreWithOptions(sandbox.SecretStoreOptions{
 		DataDir:         hubDir,
 		DisableKeychain: true,
@@ -2701,12 +2704,19 @@ func TestCaptainSandboxLinkedLifecycle(t *testing.T) {
 		t.Fatalf("expected 0 sandboxes after Captain delete, got %+v err=%v", sbList, err)
 	}
 
-	// Verify peer daemon had both child crew threads deleted before teardown.
+	// The mock provider leaves the sandbox process around. It must stay
+	// closed, with no partial removals, while the hub forgets every chat.
 	peerCli := newConnectedClient(t, peer, peer.Tokens().Full, protocol.ScopeFull)
 	for _, id := range []string{cap1.ID, crew1.ID, crew2.ID} {
-		if _, gerr := peerCli.ThreadGet(ctx, id); gerr == nil {
-			t.Fatalf("expected thread %s deleted on sandbox daemon during Captain deletion", id)
+		if _, err := cli.ThreadGet(ctx, id); err == nil {
+			t.Fatalf("thread %s is still on the hub", id)
 		}
+		if _, err := peerCli.ThreadGet(ctx, id); err != nil {
+			t.Fatalf("removed thread %s separately from the sandbox: %v", id, err)
+		}
+	}
+	if _, err := peerCli.ThreadCreate(ctx, protocol.ThreadCreateParams{Title: "Late", WorktreeMode: "scratch"}); err == nil || !strings.Contains(err.Error(), "closed for deletion") {
+		t.Fatalf("submitted sandbox reopened: %v", err)
 	}
 
 	// Verify HintDelete emitted for TableSandboxes and TableHosts.

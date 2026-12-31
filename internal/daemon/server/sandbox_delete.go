@@ -602,6 +602,7 @@ var errSetupInterrupted = errors.New("its setup or cleanup was interrupted or to
 // A user deletion checks the copy against the answer. A failed setup
 // already excludes other work and checks that its own block still holds.
 type sandboxDeletion struct {
+	closed  *closingSandbox
 	leaving []string
 	chats   *sandboxCopy
 	yes     *protocol.ThreadDeleteParams // only when deleting the last threads
@@ -648,12 +649,27 @@ func (s *Server) destroySandbox(ctx context.Context, h protocol.Host, d sandboxD
 			return err
 		}
 	}
+	if d.chats != nil {
+		closed, err := s.closeForDelete(ctx, h)
+		if err != nil {
+			return err
+		}
+		if closed != nil {
+			d.closed = closed
+			// A streamed edit can be behind a newer message. Fetch the
+			// complete final copy even when every last message looks current.
+			*d.chats = s.copySandboxChats(ctx, h, d.leaving, false)
+		}
+	}
 	err := s.deleteAtProvider(ctx, h, d, pending, true)
 	if errors.Is(err, errCopyChanged) {
 		// Keep admission closed, but don't hold the lifecycle lock while
 		// copying. Connecting takes the host manager's outer lock.
 		*d.chats = s.copySandboxChats(ctx, h, d.leaving, false)
 		err = s.deleteAtProvider(ctx, h, d, pending, false)
+	}
+	if d.closed != nil {
+		d.closed.finish(s, err)
 	}
 	if err != nil {
 		return err
@@ -686,6 +702,14 @@ func (s *Server) deleteAtProvider(ctx context.Context, h protocol.Host, d sandbo
 		if s.checkSandboxChats(ctx, d.chats, state) && canRefresh {
 			return errCopyChanged
 		}
+		if d.closed != nil {
+			for _, th := range d.closed.work {
+				d.chats.risk("work", th.ID, []any{th.ActiveRunID, th.LastRunStartedAt, th.Background})
+			}
+			d.chats.WorkingThreads = max(d.chats.WorkingThreads, len(d.closed.work))
+			slices.Sort(d.chats.LossIDs)
+			d.chats.LossIDs = slices.Compact(d.chats.LossIDs)
+		}
 		if pending != 0 {
 			d.chats.WorkingUnknown = true
 			d.chats.risk("pending", h.ID, pending)
@@ -700,14 +724,18 @@ func (s *Server) deleteAtProvider(ctx context.Context, h protocol.Host, d sandbo
 	// Everything before this point is reversible. Don't remove even the
 	// first thread until we know the answer covers the whole machine.
 	ctx = context.WithoutCancel(ctx)
-	if d.yes != nil && state != sandbox.StateStopped {
+	if d.closed != nil {
+		if err := d.closed.submit(ctx, s); err != nil {
+			return err
+		}
+	} else if d.yes != nil && state != sandbox.StateStopped {
 		if cli := s.hosts.ConnectedPeerClient(h.ID); cli != nil {
 			if err := takeOffSandbox(ctx, cli, d.leaving, d.yes, 10*time.Second); err != nil {
 				return err
 			}
 		}
 	}
-	delCtx, cancel := context.WithTimeout(ctx, time.Minute)
+	delCtx, cancel := context.WithTimeout(ctx, providerDeleteLimit)
 	defer cancel()
 	if err := s.sandboxes.Delete(delCtx, provider, id); err != nil && !isSandboxNotFound(err) {
 		s.noteDeleteFailed(ctx, h, err)

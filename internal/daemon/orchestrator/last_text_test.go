@@ -187,6 +187,9 @@ func TestDaemonEndsWhileTheTextCantBeStored(t *testing.T) {
 	if text, status := r.chat(); text != "The start.|" || status != protocol.RunStatusRunning {
 		t.Errorf("it left %q, %s", text, status)
 	}
+	if err := r.eng.finishDeletion(t.Context()); err == nil {
+		t.Error("deletion accepted a truncated reply")
+	}
 	free()
 	next := newCardEngine(t, r.st, provider.NewMockAdapter())
 	if _, err := next.RecoverOnBoot(context.Background()); err != nil {

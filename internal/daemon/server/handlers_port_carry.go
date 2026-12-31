@@ -40,6 +40,7 @@ func (s *Server) handlePortCarry(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer done()
+	defer context.AfterFunc(s.bgCtx, done)()
 	there, err := s.dialPort(ctx, r.PathValue("host"), port)
 	if err != nil {
 		http.Error(w, "nothing answers at that port", http.StatusBadGateway)

@@ -1,0 +1,241 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"time"
+
+	"glitched-nova/internal/atomicfile"
+	"glitched-nova/internal/daemon/lifecycle"
+	"glitched-nova/internal/protocol"
+)
+
+// Private full-scope RPC. The token ties a submit or reopen to one close,
+// even across a lost connection or a restart of either daemon.
+const methodSandboxClose = "sandbox.closeForDelete"
+const closeLimit = 3 * time.Minute
+const submittedLimit = 30 * time.Minute
+
+type closureRequest struct{ Action, Token string }
+type sandboxClosure struct {
+	Token     string
+	Until     time.Time
+	Submitted bool
+}
+
+func (s *Server) closurePath() string { return filepath.Join(s.cfg.DataDir, "closed.json") }
+
+func (s *Server) readClosure() error {
+	b, err := os.ReadFile(s.closurePath())
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if err := json.Unmarshal(b, &s.closed); err != nil {
+		return err
+	}
+	if !s.closed.Until.After(time.Now()) {
+		s.closed = sandboxClosure{}
+		return os.Remove(s.closurePath())
+	}
+	return nil
+}
+
+func (s *Server) writeClosure(c sandboxClosure) error {
+	b, err := json.Marshal(c)
+	if err != nil {
+		return err
+	}
+	if err := atomicfile.Write(s.closurePath(), b, 0600); err != nil {
+		return err
+	}
+	s.closed = c
+	s.timeReopen()
+	return nil
+}
+
+func (s *Server) timeReopen() {
+	if s.reopenTimer != nil {
+		s.reopenTimer.Stop()
+	}
+	s.reopenTimer = time.AfterFunc(time.Until(s.closed.Until), func() {
+		s.closeMu.Lock()
+		defer s.closeMu.Unlock()
+		if s.shutting.Load() || s.active != nil || time.Now().Before(s.closed.Until) {
+			return
+		}
+		if err := s.reopen(); err != nil {
+			slog.Error("reopen sandbox", "error", err)
+			s.reopenTimer.Reset(5 * time.Second)
+		}
+	})
+}
+
+func (s *Server) reopen() error {
+	if s.active != nil {
+		return nil
+	}
+	cfg := s.cfg
+	cfg.Store = s.store
+	if cfg.OnShutdown == nil {
+		cfg.OnShutdown = s.triggerAsyncShutdown
+	}
+	next, err := New(cfg)
+	if err != nil {
+		return err
+	}
+	next.signInConns = s.signInConns
+	next.hubManages.Store(s.hubManages.Load())
+	next.tokens, next.addr, next.wsURL, next.httpURL = s.tokens, s.addr, s.wsURL, s.httpURL
+	next.startedAt, next.started, next.httpServer = s.startedAt, true, s.httpServer
+	next.routes = next.httpRoutes()
+	ctx := context.Background()
+	if err := next.recoverRuntime(ctx); err != nil {
+		return err
+	}
+	if err := os.Remove(s.closurePath()); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if s.reopenTimer != nil {
+		s.reopenTimer.Stop()
+	}
+	s.closed = sandboxClosure{}
+	port := 0
+	if addr, ok := s.listener.Addr().(*net.TCPAddr); ok {
+		port = addr.Port
+	}
+	next.ready.Store(true)
+	next.startRuntime(ctx, port)
+	s.active = next
+	return nil
+}
+
+func errSandboxClosed() *protocol.RPCError {
+	return protocol.NewRPCError(protocol.ErrCodePrecondition, "the sandbox is closed for deletion", true)
+}
+
+func (s *Server) changeClosure(ctx context.Context, req protocol.Request) (any, error) {
+	p, err := decodeParams[closureRequest](req.Params)
+	if err != nil {
+		return nil, err
+	}
+	s.closeMu.Lock()
+	defer s.closeMu.Unlock()
+	if s.shutting.Load() || p.Token == "" || s.closed.Token != "" && s.closed.Token != p.Token {
+		return nil, errSandboxClosed()
+	}
+	switch p.Action {
+	case "open":
+		return nil, s.reopen()
+	case "submit":
+		if s.active != nil || !s.closed.Until.After(time.Now()) {
+			return nil, errSandboxClosed()
+		}
+		return nil, s.writeClosure(sandboxClosure{Token: p.Token, Until: time.Now().Add(submittedLimit), Submitted: true})
+	case "close":
+		if s.active == nil {
+			return nil, errSandboxClosed()
+		}
+		current := s.active
+		if !current.onManagedSandbox() {
+			return nil, forbidden("only a managed sandbox can close for deletion")
+		}
+		if err := s.writeClosure(sandboxClosure{Token: p.Token, Until: time.Now().Add(closeLimit)}); err != nil {
+			return nil, err
+		}
+		s.active = nil
+		// A disconnect cannot interrupt teardown halfway through.
+		current.stopRuntime(context.Background())
+		work, err := current.engine.ShutdownForDeletion(context.Background())
+		if err != nil {
+			return nil, errors.Join(err, s.reopen())
+		}
+		return slices.DeleteFunc(work, func(th protocol.Thread) bool { return !isChat(th) }), nil
+	}
+	return nil, protocol.NewRPCError(protocol.ErrCodeInvalidRequest, "unknown close action", false)
+}
+
+// Only local reads needed for the final copy are available. In particular
+// no normal RPC dispatch, forwarding, streams or terminal lanes run here.
+func (c *wsConn) readClosed(req protocol.Request) {
+	s := c.server
+	ctx := c.ctx
+	var res any
+	var err error
+	if c.scope != protocol.ScopeFull {
+		err = errSandboxClosed()
+	} else {
+		switch req.Method {
+		case protocol.MethodDaemonInfo, protocol.MethodDaemonHealth:
+			res, err = s.routeRPC(ctx, req)
+		case protocol.MethodThreadList:
+			var p protocol.ThreadListParams
+			if err = protocol.UnmarshalParams(req.Params, &p); err == nil {
+				res, err = s.store.ListThreads(ctx, p)
+			}
+		case protocol.MethodThreadGet:
+			var p protocol.IDParams
+			if err = protocol.UnmarshalParams(req.Params, &p); err == nil {
+				res, err = s.store.GetThread(ctx, p.ID)
+			}
+		case protocol.MethodMessageList:
+			var p protocol.MessageListParams
+			if err = protocol.UnmarshalParams(req.Params, &p); err == nil {
+				p.AllTurnItems = !p.ItemsByPage
+				res, err = s.store.ListMessages(ctx, p)
+			}
+		case protocol.MethodVisualList:
+			res, err = s.handleVisualList(ctx, req)
+		case methodCrewCollect:
+			var news crewCollectResponse
+			news.Closed = true
+			news.Threads, news.Reports, news.Waiting, err = s.store.CrewNews(ctx)
+			res = news
+		default:
+			err = errSandboxClosed()
+		}
+	}
+	c.reply(ctx, req, res, err)
+}
+
+func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
+	// Keep the connection and its credentials across restarts. Each RPC
+	// separately enters the current runtime.
+	_, route := s.routes.Handler(r)
+	switch route {
+	case "GET /ws", "POST " + lifecycle.LoginProofPath:
+		s.routes.ServeHTTP(w, r)
+		return
+	}
+	if s.closeMu.TryRLock() {
+		current := s.active
+		if current == nil && (route == "GET /healthz" || route == "GET /api/visuals/{id}") {
+			defer s.closeMu.RUnlock()
+			s.routes.ServeHTTP(w, r)
+			return
+		}
+		if current != nil && !s.shutting.Load() {
+			if route == "POST /api/ws-ticket" {
+				defer s.closeMu.RUnlock()
+				s.routes.ServeHTTP(w, r)
+				return
+			}
+			current.calls.Add(1)
+			s.closeMu.RUnlock()
+			defer current.calls.Done()
+			current.routes.ServeHTTP(w, r)
+			return
+		}
+		s.closeMu.RUnlock()
+	}
+	http.Error(w, "sandbox closed for deletion", http.StatusServiceUnavailable)
+}

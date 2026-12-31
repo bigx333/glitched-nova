@@ -1797,6 +1797,12 @@ func TestHostsRemoteTokensPairingAndSandboxes(t *testing.T) {
 	if tokRec.Label != "Work MacBook" || tokRec.Scope != protocol.ScopeFull {
 		t.Fatalf("unexpected RemoteTokenRecord: %+v", tokRec)
 	}
+	for range 2 {
+		rec, ok, err := s.CheckRemoteToken(ctx, "super-secret-token-123")
+		if err != nil || !ok || rec.ID != tokRec.ID || rec.LastUsedAt != nil {
+			t.Fatalf("read-only login = (%+v, %v, %v)", rec, ok, err)
+		}
+	}
 	validated, ok, err := s.ValidateRemoteToken(ctx, "super-secret-token-123")
 	if err != nil || !ok || validated.ID != tokRec.ID || validated.LastUsedAt == nil {
 		t.Fatalf("ValidateRemoteToken valid = (%+v, %v, %v)", validated, ok, err)

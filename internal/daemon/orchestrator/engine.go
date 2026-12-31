@@ -1,8 +1,8 @@
 package orchestrator
 
 import (
-	"bytes"
 	"cmp"
+	"bytes"
 	"container/list"
 	"context"
 	"crypto/sha256"
@@ -173,11 +173,12 @@ type Engine struct {
 	poolRouter   AccountPoolRouter
 
 	extraRedactions atomic.Pointer[func() map[string]string] // SetExtraRedactions
+	shutdownFailed  atomic.Bool
 	unstoredEnds    sync.Map                                 // By thread ID, see untilStored.
 	unstoredMu      sync.Mutex
-	unstored        map[string][]protocol.Message    // By run ID: texts that are only here, see storeText.
-	secretAnswers   sync.Map                         // thread ID to a map[string]string that nobody changes, see hideAnswers
-	onTurnFiles     atomic.Pointer[func(dir string)] // SetOnTurnFiles
+	unstored        map[string][]protocol.Message // By run ID: texts that are only here, see storeText.
+	secretAnswers   sync.Map                                 // thread ID to a map[string]string that nobody changes, see hideAnswers
+	onTurnFiles     atomic.Pointer[func(dir string)]         // SetOnTurnFiles
 	hubSettings     atomic.Pointer[func(ctx context.Context, driverID, model string) provider.AgentSettings]
 	hubChoices      atomic.Pointer[func(own protocol.AppPreferences) protocol.AppPreferences]
 
@@ -278,7 +279,7 @@ type Engine struct {
 	onThreadRunEndMu    sync.RWMutex
 	onThreadRunEnd      func(threadID string, status protocol.RunStatus, errMsg string)
 	onThreadRunEndHooks []func(threadID, runID string, status protocol.RunStatus, errMsg string)
-	onHint              atomic.Pointer[func(protocol.HintEvent)]
+	onHint atomic.Pointer[func(protocol.HintEvent)]
 	onThreadStopHooks   []func(threadID string) string
 
 	// Automatic idle compaction before prompt cache expiry.
@@ -304,7 +305,7 @@ type Engine struct {
 	promptSuggestionsEnabled atomic.Bool
 	promptSugFallbackSeq     atomic.Uint64
 	promptSugMu              sync.Mutex
-	promptSugSwitch          sync.Mutex // one promptSuggestionsSwitched at a time
+	promptSugSwitch sync.Mutex // one promptSuggestionsSwitched at a time
 	promptSugOrder           *list.List
 	promptSugByThread        map[string]*list.Element
 	promptSugFallbacks       map[string]*promptSugFallback
@@ -316,15 +317,15 @@ type Engine struct {
 	steerMsgs  map[string]steerMessage
 
 	// Answers to cards, see card_answers.go.
-	answerSteers sync.Map // Steers that carry one, until the provider takes them.
+	answerSteers       sync.Map // Steers that carry one, until the provider takes them.
 
 	// Crew news, see crew_news.go.
-	toldNews           sync.Map // IDs of unread news that was signalled: whom to, or "" if it has to be again.
-	newsRuns           sync.Map // Runs with news, until the provider has it: their IDs.
-	steeredNews        sync.Map // Steers with news, until the provider has it: their IDs.
-	newsWaits          sync.Map // By thread, what its running crew_wait asks (protocol.CrewNewsParams).
-	finalReports       sync.Map // By thread, the run it last reported as final in, and to whom. A later steer ends it.
-	turnEnds           sync.Map // By thread, how many of its turns are at their end (*atomic.Int32), see endTurn.
+	toldNews     sync.Map // IDs of unread news that was signalled: whom to, or "" if it has to be again.
+	newsRuns     sync.Map // Runs with news, until the provider has it: their IDs.
+	steeredNews  sync.Map // Steers with news, until the provider has it: their IDs.
+	newsWaits    sync.Map // By thread, what its running crew_wait asks (protocol.CrewNewsParams).
+	finalReports sync.Map // By thread, the run it last reported as final in, and to whom. A later steer ends it.
+	turnEnds     sync.Map // By thread, how many of its turns are at their end (*atomic.Int32), see endTurn.
 	answerCollectGrace time.Duration
 }
 
@@ -347,7 +348,7 @@ type activeSession struct {
 	providerSessionID string
 	mcpConfigHash     string
 	skillsRoot        string
-	skillsOff         []provider.SkillOff
+	skillsOff []provider.SkillOff
 	poolSignature     string
 	poolNotices       poolNotices
 	hubSignature      string
@@ -363,7 +364,7 @@ type activeSession struct {
 	// replaces is the conversation this new one takes the place of, until it
 	// has had output. Until then its own ID isn't stored, and the next turn
 	// tries the old one first.
-	replaces        string
+	replaces string
 	resumeRetried   bool
 	resumeRetry     *resumeRetryState
 	handoffNeeded   bool
@@ -374,26 +375,26 @@ type activeSession struct {
 	unconfirmedAnswers string
 	// unconfirmedOwn are the cards of the agent's own process whose answers it
 	// took, until the provider says something in the turn.
-	unconfirmedOwn     []string
-	activeRunID        string
-	activeMessageID    string
-	activeTurnID       string
-	isolatedWorktree   bool
-	managedSubagent    bool
-	runStopEpoch       uint64
-	settling           bool
-	turnOrdinal        int
-	assistantText      strings.Builder
-	assistantReason    strings.Builder
-	textRedactHeld     string
-	reasonRedactHeld   string
-	thoughts           []protocol.Thought // Of assistantReason.
-	textBlockAt        int                // Where in assistantText its last block begins.
-	textBlocks         textBlocks
-	reasonBlocks       textBlocks
-	calls              map[string]callName   // The calls of this process, by the agent's names.
-	outputRedactHeld   map[string]heldOutput // Command output that may start a secret, by item ID and stream.
-	outputShown        map[string]int64      // Bytes of output shown, by item ID.
+	unconfirmedOwn []string
+	activeRunID      string
+	activeMessageID  string
+	activeTurnID     string
+	isolatedWorktree bool
+	managedSubagent  bool
+	runStopEpoch     uint64
+	settling         bool
+	turnOrdinal     int
+	assistantText    strings.Builder
+	assistantReason  strings.Builder
+	textRedactHeld   string
+	reasonRedactHeld string
+	thoughts         []protocol.Thought // Of assistantReason.
+	textBlockAt      int                // Where in assistantText its last block begins.
+	textBlocks       textBlocks
+	reasonBlocks     textBlocks
+	calls            map[string]callName   // The calls of this process, by the agent's names.
+	outputRedactHeld map[string]heldOutput // Command output that may start a secret, by item ID and stream.
+	outputShown      map[string]int64      // Bytes of output shown, by item ID.
 	lastFlush          time.Time
 	unsavedText        bool       // Text came since lastFlush.
 	textMu             sync.Mutex // See lockText.
@@ -452,11 +453,11 @@ type activeSession struct {
 	// of its turn until its own end is stored, and waiting is the same run while
 	// only the work can end it, see background.go. Work from before stoppedAt
 	// holds no run. stoppedRunID is the run that was active then.
-	work         []provider.BackgroundWork
-	wakeBy       time.Time
-	held         *waitingRun
-	waiting      *waitingRun
-	stoppedAt    time.Time
+	work      []provider.BackgroundWork
+	wakeBy    time.Time
+	held      *waitingRun
+	waiting   *waitingRun
+	stoppedAt time.Time
 	stoppedRunID string
 	// stop is the user's: from before it is carried out, any end of the turn is
 	// that stop's. See whyTurnEnded.
@@ -1040,6 +1041,20 @@ func (e *Engine) StartEffectWorkers(ctx context.Context) {
 // Shutdown gracefully terminates all active sessions, writes shutdown markers
 // to RunJournal, stops EffectWorkers, and closes the realtime hubs.
 func (e *Engine) Shutdown(ctx context.Context) error {
+	return e.shutdown(ctx, nil)
+}
+
+// ShutdownForDeletion also records which turns it interrupted and finishes
+// their checkpoints, since there may never be another startup.
+func (e *Engine) ShutdownForDeletion(ctx context.Context) ([]protocol.Thread, error) {
+	var interrupted []protocol.Thread
+	if err := e.shutdown(ctx, &interrupted); err != nil {
+		return nil, err
+	}
+	return interrupted, e.finishDeletion(ctx)
+}
+
+func (e *Engine) shutdown(ctx context.Context, interrupted *[]protocol.Thread) error {
 	if !e.closed.CompareAndSwap(false, true) {
 		return nil
 	}
@@ -1062,6 +1077,20 @@ func (e *Engine) Shutdown(ctx context.Context) error {
 		cancel()
 	}
 
+	// New sessions and queued starts are now disabled. Remember the work
+	// before cancelling it, while the agent still has its live facts.
+	var listErr error
+	if interrupted != nil {
+		var list protocol.ThreadListResult
+		list, listErr = e.store.ListThreads(ctx, protocol.ThreadListParams{IncludeArchived: true, IncludeSubagent: true})
+		for _, th := range list.Threads {
+			if th.AtWork() {
+				e.AddLiveFacts(&th)
+				*interrupted = append(*interrupted, th)
+			}
+		}
+	}
+
 	// Teardown active provider sessions and write graceful shutdown markers.
 	e.sessionsMu.Lock()
 	active := make([]*activeSession, 0, len(e.sessions))
@@ -1080,7 +1109,9 @@ func (e *Engine) Shutdown(ctx context.Context) error {
 			s.ctrl.Cancel()
 		}
 		if s.session != nil {
-			_ = s.session.Close()
+			if err := s.session.Close(); err != nil {
+				e.shutdownFailed.Store(true)
+			}
 		}
 	}
 
@@ -1107,6 +1138,44 @@ func (e *Engine) Shutdown(ctx context.Context) error {
 	e.cmdHub.Close()
 	if dataDir := strings.TrimSpace(e.store.DataDir()); dataDir != "" {
 		_ = skills.ClearOverlays(dataDir)
+	}
+	return listErr
+}
+
+// After shutdown has joined the session pumps, finish their checkpoints. A normal
+// restart can replay their checkpoint requests. A deletion cannot.
+func (e *Engine) finishDeletion(ctx context.Context) error {
+	e.unstoredMu.Lock()
+	unsaved := len(e.unstored) != 0
+	e.unstoredMu.Unlock()
+	if e.shutdownFailed.Load() || unsaved {
+		return errEndNotStored()
+	}
+	if runs, err := e.store.ThreadsWithRuns(ctx); err != nil {
+		return err
+	} else if len(runs) != 0 {
+		return errEndNotStored()
+	}
+	sink := e.store.EventSink()
+	for _, status := range []store.OutboxStatus{store.OutboxStatusClaimed, store.OutboxStatusPending} {
+		effects, err := sink.ListOutboxEffects(ctx, "", status)
+		if err != nil {
+			return err
+		}
+		for _, ef := range effects {
+			if ef.Kind != EffectCheckpointCapture {
+				continue
+			}
+			switch err = e.executeEffect(ctx, ef); err {
+			case errNoCheckpoint:
+				err = sink.RetireOutboxEffect(ctx, ef.ID)
+			case nil:
+				err = sink.CompleteOutboxEffect(ctx, ef.ID)
+			}
+			if err != nil {
+				return fmt.Errorf("save final checkpoint: %w", err)
+			}
+		}
 	}
 	return nil
 }
@@ -2798,8 +2867,8 @@ func (e *Engine) noteCompaction(ctx context.Context, commandID string, p protoco
 				Args: []any{msgID, thread.ID, note, string(partsJSON), msgID, now.UnixNano(), now.UnixNano()},
 			},
 			{
-				SQL:  `UPDATE threads SET context_usage_json = ?, updated_at = ? WHERE id = ?`,
-				Args: []any{string(cuJSON), now.UnixNano(), thread.ID},
+				SQL: `UPDATE threads SET context_usage_json = ?, updated_at = ? WHERE id = ?`,
+				Args:  []any{string(cuJSON), now.UnixNano(), thread.ID},
 			},
 		},
 		Events: []store.EventInput{
@@ -5951,7 +6020,7 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, ended *turnR
 		if u.TotalTokens == 0 {
 			u.TotalTokens = u.InputTokens + u.OutputTokens + u.ReasoningTokens
 		}
-		_, _ = e.store.RecordUsage(ctx, store.UsageRecord{
+		_, usageErr := e.store.RecordUsage(ctx, store.UsageRecord{
 			ThreadID:   as.threadID,
 			RunID:      runID,
 			ProjectID:  thread.ProjectID,
@@ -5960,6 +6029,9 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, ended *turnR
 			Usage:      u,
 			RecordedAt: now,
 		})
+		if usageErr != nil && e.closed.Load() {
+			e.shutdownFailed.Store(true)
+		}
 	}
 
 	// 6. Append synthetic Done entry to RunJournal (flushes immediately).
