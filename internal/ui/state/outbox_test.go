@@ -564,7 +564,7 @@ func TestSendThatCannotBeKeptWarnsOncePerCause(t *testing.T) {
 	for i, tc := range []struct {
 		err    error
 		toasts int
-	}{{full, 1}, {full, 1}, {locked, 2}, {nil, 2}, {locked, 3}} {
+	}{{full, 1}, {full, 1}, {locked, 2}, {full, 2}, {nil, 2}, {locked, 3}} {
 		if d.err = nil; tc.err != nil {
 			d.err = fmt.Errorf("write temp file %d: %w", i, tc.err)
 		}
@@ -575,5 +575,17 @@ func TestSendThatCannotBeKeptWarnsOncePerCause(t *testing.T) {
 	}
 	if !strings.Contains(st.Toasts[0].Body, "no space left") {
 		t.Errorf("toast %+v", st.Toasts[0])
+	}
+
+	// The same if there was no list from the start.
+	hub = &onceHub{}
+	st = d.open(t, hub)
+	st.LoadUnsent(nil, nil, locked)
+	connect(st)
+	post(st, "th", "one")
+	post(st, "th", "two")
+	wantTexts(t, hub.texts(), "one", "two")
+	if len(st.Toasts) != 1 || !strings.Contains(st.Toasts[0].Body, "read-only") {
+		t.Errorf("toasts %+v", st.Toasts)
 	}
 }

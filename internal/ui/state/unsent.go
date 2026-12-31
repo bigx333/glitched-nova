@@ -59,7 +59,9 @@ type outbox struct {
 	// sent its threads over the last one.
 	links    int
 	unlisted bool
-	warned   string // why the list can't be written, as the user was told, until it can again
+	// warned has the reasons why the list can't be written that the user was told,
+	// until it can again.
+	warned map[string]bool
 }
 
 // AttachmentIDs are the IDs to send the message's attachments with.
@@ -115,7 +117,7 @@ func (s *AppState) changeUnsent(threadID string, msgs []UnsentMessage) error {
 		if err := s.outbox.save(next); err != nil {
 			return err
 		}
-		s.outbox.warned = ""
+		s.outbox.warned = nil
 	}
 	s.UnsentMessages = next
 	s.Touch(DomainMessages)
@@ -197,8 +199,15 @@ func (s *AppState) RecordSend(threadID string, msg UnsentMessage, sendNow bool) 
 	i := s.unsentAt(threadID, msg.CommandID)
 	if !msg.Waiting && i < 0 {
 		// A full disk is no reason not to talk to the agent, but the user should know.
-		if err := s.saveUnsent(threadID, msg); err != nil && s.outbox.warned != rootCause(err) {
-			s.outbox.warned = rootCause(err)
+		err := s.saveUnsent(threadID, msg)
+		if err == nil {
+			err = s.outbox.closed
+		}
+		if err != nil && !s.outbox.warned[rootCause(err)] {
+			if s.outbox.warned == nil {
+				s.outbox.warned = make(map[string]bool)
+			}
+			s.outbox.warned[rootCause(err)] = true
 			s.PushToast(ToastWarning, "Messages can't be kept on this device", err.Error()+".\nIf the app is closed before the hub answers, a message can be lost.")
 		}
 		return msg, false, nil
