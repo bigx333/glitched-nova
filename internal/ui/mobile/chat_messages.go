@@ -511,7 +511,10 @@ func renderMessageItem(st *state.AppState, s *Shell, threadID, key string, entry
 	}, func(kind timeline.Kind) {
 		switch kind {
 		case timeline.KindErrorRow:
-			renderMobileErrorBubble(st, s, ui.Untrack(theme.Current), threadID, key, ui.Untrack(msgFn))
+			// The turn can end before what it says has come.
+			ui.DynamicOn(func() string { return timeline.ErrorDetail(msgFn()) }, func(string) {
+				renderMobileErrorBubble(st, s, ui.Untrack(theme.Current), threadID, key, ui.Untrack(msgFn))
+			})
 		case timeline.KindSummaryCard:
 			renderMobileSummary(s, key, msgFn)
 		case timeline.KindCaptainBootstrap:
@@ -826,6 +829,23 @@ func renderMobileErrorBubble(st *state.AppState, s *Shell, p theme.Palette, thre
 				Label(MetaStrong, "Run ended with an error.", theme.Roles.DangerInk)
 			})
 			s.find.Mark(Label(Body, detail, theme.Roles.TextSecondary), key, chat.FindError)
+			ui.DynamicOn(func() chat.TurnError { return chat.ErrorOfRow(st, threadID, msg.ID) }, func(e chat.TurnError) {
+				if e.MessageID == "" {
+					return
+				}
+				if e.Unsaid {
+					Label(Body, e.Why, theme.Roles.DangerInk)
+				}
+				Label(Meta, state.ErrorRecoveryHint(e.Why), theme.Roles.TextMuted)
+				if state.ErrorNeedsModelsSettings(e.Why) {
+					Button("err-models-"+key, ButtonSpec{Variant: ButtonTonal, Icon: "gearshape", Label: "Models & Providers"}).
+						Style(mygostyle.Width(mygostyle.Fill)).
+						OnClick(func() {
+							mygo.Haptics.Selection()
+							s.openPage(settingsPage("models"), "")
+						})
+				}
+			})
 			if msg.ID != "" {
 				ui.DynamicOn(func() bool { return st.CanRetry(threadID) }, func(can bool) {
 					Button("err-retry-"+key, ButtonSpec{Label: "Retry", Disabled: !can}).OnClick(func() {
