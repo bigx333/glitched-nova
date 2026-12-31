@@ -103,11 +103,17 @@ func cutAt(s string, values map[string]string) (at int, name string) {
 	return at, name
 }
 
-// JSONEndsIn is EndsIn for each text in a JSON document, also for those of which
-// a parser drops the first, as in {"a":"x","a":"y"}.
+// JSONEndsIn is EndsIn for each text in a JSON document.
 func JSONEndsIn(raw json.RawMessage, values map[string]string) bool {
+	return anyText(raw, func(s string) bool { return EndsIn(s, values) })
+}
+
+// anyText reports whether is holds for a key, a text or a number in a JSON
+// document, also in one of which a parser drops the first, as in
+// {"a":"x","a":"y"}. What isn't JSON is one text.
+func anyText(raw json.RawMessage, is func(string) bool) bool {
 	if !json.Valid(raw) {
-		return EndsIn(string(raw), values)
+		return is(string(raw))
 	}
 	d := json.NewDecoder(bytes.NewReader(raw))
 	d.UseNumber()
@@ -118,17 +124,21 @@ func JSONEndsIn(raw json.RawMessage, values map[string]string) bool {
 		}
 		switch v := tok.(type) {
 		case string:
-			in := json.RawMessage(strings.TrimSpace(v))
-			nested := len(in) > 0 && (in[0] == '{' || in[0] == '[') && json.Valid(in)
-			if nested && JSONEndsIn(in, values) || !nested && EndsIn(v, values) {
+			if in, ok := nested(v); ok && anyText(in, is) || !ok && is(v) {
 				return true
 			}
 		case json.Number:
-			if EndsIn(v.String(), values) {
+			if is(v.String()) {
 				return true
 			}
 		}
 	}
+}
+
+// nested returns the JSON document that s is, if it is one.
+func nested(s string) (json.RawMessage, bool) {
+	in := json.RawMessage(strings.TrimSpace(s))
+	return in, len(in) > 0 && (in[0] == '{' || in[0] == '[') && json.Valid(in)
 }
 
 // Tail is Text for text of which only the end was kept: it may begin
@@ -202,34 +212,29 @@ func redact(s string, values map[string]string, hold bool) (string, string) {
 
 // JSON is Text for a JSON document: it redacts each decoded string
 // value and object key so JSON-escaped secrets are caught too, and returns
-// raw unchanged when no secret is present.
+// raw unchanged when no secret is present. Of a key that is there twice, only
+// the last value stays if there is one.
 func JSON(raw json.RawMessage, values map[string]string) json.RawMessage {
+	if !anyText(raw, func(s string) bool { return Text(s, values) != s }) {
+		return raw
+	}
 	var v any
 	d := json.NewDecoder(bytes.NewReader(raw))
 	d.UseNumber()
 	if !json.Valid(raw) || d.Decode(&v) != nil {
-		if s := Text(string(raw), values); s != string(raw) {
-			return json.RawMessage(s)
-		}
-		return raw
+		return json.RawMessage(Text(string(raw), values))
 	}
-	changed := false
 	var walk func(any) any
 	walk = func(v any) any {
 		switch v := v.(type) {
 		case string:
 			// JSON in a string has to stay whole, for what else is hidden in it.
-			if in := strings.TrimSpace(v); (strings.HasPrefix(in, "{") || strings.HasPrefix(in, "[")) && json.Valid([]byte(in)) {
-				s := string(JSON(json.RawMessage(v), values))
-				changed = changed || s != v
-				return s
+			if _, ok := nested(v); ok {
+				return string(JSON(json.RawMessage(v), values))
 			}
-			s := Text(v, values)
-			changed = changed || s != v
-			return s
+			return Text(v, values)
 		case json.Number:
 			if s := Text(v.String(), values); s != v.String() {
-				changed = true
 				return s
 			}
 		case []any:
@@ -245,13 +250,9 @@ func JSON(raw json.RawMessage, values map[string]string) json.RawMessage {
 		}
 		return v
 	}
-	v = walk(v)
-	if !changed {
-		return raw
-	}
 	var b bytes.Buffer
 	enc := json.NewEncoder(&b)
 	enc.SetEscapeHTML(false)
-	_ = enc.Encode(v)
+	_ = enc.Encode(walk(v))
 	return json.RawMessage(bytes.TrimSpace(b.Bytes()))
 }

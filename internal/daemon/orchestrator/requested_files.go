@@ -18,8 +18,17 @@ const maxRequestedPatch = 256 << 10
 
 // requestedFiles compares the files of a permission request for its card, without
 // the secrets in vals.
-func requestedFiles(edits []provider.FileEdit, vals map[string]string) []protocol.RequestedFile {
+func requestedFiles(edits []provider.FileEdit, vals map[string]string, cut bool) []protocol.RequestedFile {
 	hide := hideInParts(vals)
+	if cut {
+		inParts := hide
+		hide = func(s string) string {
+			if redact.EndsIn(s, vals) {
+				s = redact.Part(s, vals)
+			}
+			return inParts(s)
+		}
+	}
 	var out []protocol.RequestedFile
 	room := maxRequestedPatch
 	for _, e := range edits {

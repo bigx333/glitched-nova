@@ -4480,6 +4480,9 @@ type heldOutput struct {
 // redactRequest hides credentials in a question or permission request. The
 // driver keeps its own copy, so what the user allows is what runs.
 func redactRequest(req protocol.RuntimeRequest, vals map[string]string) protocol.RuntimeRequest {
+	if req.RawInput {
+		req = redactCutRequest(req, vals)
+	}
 	raw, err := json.Marshal(req)
 	if err != nil {
 		return req
@@ -4498,6 +4501,27 @@ func redactRequest(req protocol.RuntimeRequest, vals map[string]string) protocol
 	return out
 }
 
+// redactCutRequest hides the beginnings of credentials in a request that has the
+// tool's input as the agent sent it, which may be cut anywhere.
+func redactCutRequest(req protocol.RuntimeRequest, vals map[string]string) protocol.RuntimeRequest {
+	endsIn := func(s string) bool { return secrets.EndsIn(s, vals) }
+	// Here the end of a cut text is in the middle, so all of it goes.
+	if d := strings.TrimSpace(req.Description); strings.HasPrefix(d, "{") || strings.HasPrefix(d, "[") {
+		texts := strings.FieldsFunc(d, func(r rune) bool { return r == '"' || r == '\\' })
+		if secrets.JSONEndsIn(json.RawMessage(d), vals) || slices.ContainsFunc(texts, endsIn) {
+			req.Description = ""
+		}
+	}
+	paths := strings.Split(req.TargetPath, ", ")
+	if slices.ContainsFunc(paths[:len(paths)-1], endsIn) {
+		req.TargetPath = ""
+	}
+	for _, s := range []*string{&req.Title, &req.Description, &req.Reason, &req.ToolName, &req.Command, &req.TargetPath} {
+		*s = secrets.RedactPart(*s, vals)
+	}
+	return req
+}
+
 // incomplete reports whether what tc says of a call may end anywhere.
 func incomplete(tc *provider.ToolCallUpdateEvent) bool {
 	return tc.Phase == protocol.TurnPhaseForming || tc.Formed
@@ -4508,6 +4532,9 @@ func incomplete(tc *provider.ToolCallUpdateEvent) bool {
 func redactAgentEvent(ev provider.AgentEvent, vals map[string]string) provider.AgentEvent {
 	if ev.Error != nil || ev.TurnCompleted != nil && ev.TurnCompleted.Error != "" {
 		ev.Raw = nil // The error below says it, without the logins that agents tell.
+	}
+	if ev.RuntimeRequest != nil && ev.RuntimeRequest.Request.RawInput && len(vals) > 0 {
+		ev.Raw = nil // As for an incomplete call below.
 	}
 	if len(ev.Raw) > 0 {
 		ev.Raw = secrets.RedactJSON(ev.Raw, vals)
@@ -4550,7 +4577,7 @@ func redactAgentEvent(ev provider.AgentEvent, vals map[string]string) provider.A
 	}
 	if ev.RuntimeRequest != nil {
 		cp := *ev.RuntimeRequest
-		cp.Request.Files, cp.Edits = requestedFiles(cp.Edits, vals), nil
+		cp.Request.Files, cp.Edits = requestedFiles(cp.Edits, vals, cp.Request.RawInput), nil
 		cp.Request = redactRequest(cp.Request, vals)
 		ev.RuntimeRequest = &cp
 	}
