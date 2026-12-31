@@ -34,6 +34,7 @@ func (b *draftUploads) UploadAttachment(ctx context.Context, threadID, filename,
 
 type draftApp struct {
 	*ui.Tester
+	c       *ui.Context
 	t       *testing.T
 	st      *state.AppState
 	backend *draftUploads
@@ -61,7 +62,9 @@ func openDraftApp(t *testing.T, kept map[string]state.ComposerDraft, listed bool
 		hubWithThreads(st)
 	}
 	st.Navigate(state.Route{Kind: state.RouteNew})
+	var c *ui.Context
 	tt := ui.NewTester(func() {
+		c = ui.Current()
 		theme.ApplySystemTheme(theme.Overrides{})
 		ui.DynamicOn(func() state.Route {
 			st.Track(state.DomainNav)
@@ -77,7 +80,7 @@ func openDraftApp(t *testing.T, kept map[string]state.ComposerDraft, listed bool
 		})
 	}, 1100, 760)
 	t.Cleanup(tt.Close)
-	return &draftApp{Tester: tt, t: t, st: st, backend: b}
+	return &draftApp{Tester: tt, c: c, t: t, st: st, backend: b}
 }
 
 // again quits the app and starts it: only what is on disk is left.
@@ -438,7 +441,12 @@ func TestADraftOfAForgottenLaunchReachesTheOpenComposer(t *testing.T) {
 		t.Run(listed, func(t *testing.T) {
 			a := openDraftApp(t, map[string]state.ComposerDraft{"hub-1 pending-1": {Text: "and then"}}, listed == "projects before")
 			a.write("typed")
-			a.st.ApplyLaunches(nil, time.Now())
+			a.c.Post(func() { // The views follow once it returns.
+				a.st.ApplyLaunches(nil, time.Now())
+				if listed == "projects at once" {
+					hubWithThreads(a.st)
+				}
+			})
 			if listed == "projects before" {
 				a.Frame()
 				a.holds("typed")
@@ -451,8 +459,8 @@ func TestADraftOfAForgottenLaunchReachesTheOpenComposer(t *testing.T) {
 			if listed == "projects later" {
 				a.Frame()
 				a.holds("typed\n\nand then")
+				hubWithThreads(a.st)
 			}
-			hubWithThreads(a.st)
 			a.Frame()
 			a.holds("typed\n\nand then")
 			a.open("th-1")
