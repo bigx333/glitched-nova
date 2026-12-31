@@ -316,6 +316,9 @@ func TestAFailedLaunchListsItsFiles(t *testing.T) {
 		l := waitLaunch(t, cli, "pending-files", protocol.LaunchFailed)
 		var got []string
 		for _, att := range l.Attachments {
+			if att.LocalPath != "" {
+				t.Errorf("%s: %s says where it is on the hub: %s", when, att.Filename, att.LocalPath)
+			}
 			body, _, err := cli.DownloadAttachment(ctx, att.ID)
 			if err != nil {
 				t.Fatalf("%s: %s: %v", when, att.Filename, err)
@@ -354,6 +357,9 @@ func TestAFailedLaunchListsItsFiles(t *testing.T) {
 	}
 	restart()
 	check("from an older hub")
+	if l := waitLaunch(t, cli, "pending-files", protocol.LaunchFailed); l.Rev <= recs[0].Launch.Rev {
+		t.Errorf("rev %d after the files were added, want more than %d, or apps that have the launch pass them over", l.Rev, recs[0].Launch.Rev)
+	}
 }
 
 func TestRequestsOutliveTheirConnection(t *testing.T) {
