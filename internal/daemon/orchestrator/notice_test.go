@@ -3,6 +3,7 @@ package orchestrator
 import (
 	"context"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -52,6 +53,49 @@ func TestNoticeIsSaidOnceInAThread(t *testing.T) {
 			t.Fatalf("thread %s:%s", title, describeMessages(msgs))
 		}
 	}
+}
+
+func TestConcurrentPoolSwitchesStayInOrder(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		st := openTestStore(t)
+		th, err := st.CreateThread(t.Context(), protocol.ThreadCreateParams{Title: "Chat", ProviderID: provider.MockDriverID, ModelID: "mock-fast"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		as := &activeSession{
+			threadID: th.ID, activeRunID: "run", providerID: provider.MockDriverID,
+			providerSessionID: "session", poolSignature: "pooled:mock",
+		}
+		// Pause the first writer at the message timestamp, after it has
+		// recorded the switch. Let the reply from the shared pool race it.
+		resume := make(chan struct{})
+		var ticks atomic.Int32
+		e := &Engine{
+			store: st, hub: NewEventPubSub(0), sessions: map[string]*activeSession{th.ID: as},
+			nowFn: func() time.Time {
+				if ticks.Add(1) == 2 {
+					<-resume
+				}
+				return time.Now()
+			},
+		}
+		defer e.hub.Close()
+		e.PoolServed(as.providerID, as.providerSessionID, true)
+		go e.PoolServed(as.providerID, as.providerSessionID, false)
+		synctest.Wait()
+		go e.PoolServed(as.providerID, as.providerSessionID, true)
+		synctest.Wait()
+		close(resume)
+		synctest.Wait()
+		page, err := st.ListMessages(t.Context(), protocol.MessageListParams{ThreadID: th.ID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		msgs := page.Messages
+		if len(msgs) != 2 || !strings.Contains(msgs[0].Text, "this machine's own accounts") || !strings.HasPrefix(msgs[1].Text, "Shared accounts are available") {
+			t.Fatalf("pool notices out of order: %s", describeMessages(msgs))
+		}
+	})
 }
 
 // A brief return mustn't hide a lasting switch.

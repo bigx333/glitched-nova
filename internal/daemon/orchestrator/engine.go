@@ -5467,11 +5467,10 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, ended *turnR
 
 	compaction := as.takeCompactionLocked()
 	// Don't leave the chat on the wrong side if this turn ends during a hiccup.
-	poolChanged := as.poolNotices.pending != nil && as.poolNotices.runID == runID
-	shared := !as.poolNotices.shared
-	if poolChanged {
+	var writePoolNotice func()
+	if as.poolNotices.pending != nil && as.poolNotices.runID == runID {
 		as.poolNotices.pending.Stop()
-		as.poolNotices.record(shared, now)
+		writePoolNotice = e.recordPoolSwitchLocked(as, !as.poolNotices.shared, now)
 	}
 	as.retry = nil
 	heard := as.takeUnconfirmedLocked()
@@ -5525,8 +5524,8 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, ended *turnR
 		as.mu.Unlock()
 	})
 	defer clearSettling()
-	if poolChanged {
-		e.poolNotice(as.threadID, runID, shared)
+	if writePoolNotice != nil {
+		writePoolNotice()
 	}
 	if completed { // Otherwise the next turn gets them too.
 		for _, via := range heard {

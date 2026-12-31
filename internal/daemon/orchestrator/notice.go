@@ -57,6 +57,7 @@ type poolNotices struct {
 	shared         bool // last side the chat knows about
 	previous, last time.Time
 	pending        *time.Timer
+	written        <-chan struct{} // closed once the last notice is saved and published
 }
 
 // PoolServed is called before a successful pooled response streams to the agent.
@@ -72,11 +73,10 @@ func (e *Engine) PoolServed(providerID, sessionID string, shared bool) {
 			continue
 		}
 		e.sessionsMu.Unlock()
-		runID := as.activeRunID
-		report := e.poolChangedLocked(as, shared)
+		write := e.poolChangedLocked(as, shared)
 		as.mu.Unlock()
-		if report {
-			e.poolNotice(as.threadID, runID, shared)
+		if write != nil {
+			write()
 		}
 		return
 	}
@@ -85,21 +85,21 @@ func (e *Engine) PoolServed(providerID, sessionID string, shared bool) {
 
 // Say both the switch and the return promptly. If the connection flaps
 // again within five seconds, report only where it settles.
-func (e *Engine) poolChangedLocked(as *activeSession, shared bool) bool {
+func (e *Engine) poolChangedLocked(as *activeSession, shared bool) func() {
 	p, runID := &as.poolNotices, as.activeRunID
 	if p.runID != runID {
 		*p = poolNotices{runID: runID, shared: shared}
-		return false
+		return nil
 	}
 	if p.shared == shared {
 		if p.pending != nil {
 			p.pending.Stop()
 			p.pending = nil
 		}
-		return false
+		return nil
 	}
 	if p.pending != nil {
-		return false
+		return nil
 	}
 	now := e.nowFn()
 	if wait := 5*time.Second - now.Sub(p.previous); wait > 0 {
@@ -110,20 +110,32 @@ func (e *Engine) poolChangedLocked(as *activeSession, shared bool) bool {
 				as.mu.Unlock()
 				return
 			}
-			p.record(shared, e.nowFn())
+			write := e.recordPoolSwitchLocked(as, shared, e.nowFn())
 			as.mu.Unlock()
-			e.poolNotice(as.threadID, runID, shared)
+			write()
 		})
 		p.pending = timer
-		return false
+		return nil
 	}
-	p.record(shared, now)
-	return true
+	return e.recordPoolSwitchLocked(as, shared, now)
 }
 
-func (p *poolNotices) record(shared bool, now time.Time) {
+// Reserve the write in switch order under as.mu. Wait for the preceding
+// notice and publish this one only after releasing the session lock.
+func (e *Engine) recordPoolSwitchLocked(as *activeSession, shared bool, now time.Time) func() {
+	p := &as.poolNotices
 	p.previous, p.last = p.last, now
 	p.shared, p.pending = shared, nil
+	runID, previous := p.runID, p.written
+	done := make(chan struct{})
+	p.written = done
+	return func() {
+		defer close(done)
+		if previous != nil {
+			<-previous
+		}
+		e.poolNotice(as.threadID, runID, shared)
+	}
 }
 
 func (e *Engine) poolNotice(threadID, runID string, shared bool) {
