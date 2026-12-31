@@ -139,6 +139,11 @@ func (s *AppState) AccessNotice(id string) string {
 	if prior := s.accessAtPick[id]; live == "" && prior.run == th.ActiveRunID {
 		live = prior.mode
 	}
+	// On reconnect we may never have seen the pick. An older hub or
+	// sandbox can tell us the saved mode without the running one.
+	if live == "" && th.ActiveRunID != "" {
+		return "Live access unknown until next turn."
+	}
 	if !s.ThreadAccess(th).AllowsLess(live) {
 		return ""
 	}

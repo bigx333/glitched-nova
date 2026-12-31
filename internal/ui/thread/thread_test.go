@@ -5490,7 +5490,7 @@ func TestComposerSteerOrQueueWhileBusy(t *testing.T) {
 			Models:       []protocol.ModelInfo{{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true, SupportsEffort: true}},
 		}})
 		const tid = "th-busy"
-		st.UpsertThread(protocol.Thread{ID: tid, Title: "Busy", Status: protocol.ThreadStatusWorking, ActiveRunID: "run-1", ProviderID: "claude", ModelID: "claude-opus-4-6"})
+		st.UpsertThread(protocol.Thread{ID: tid, Title: "Busy", Status: protocol.ThreadStatusWorking, ActiveRunID: "run-1", ProviderID: "claude", LivePermissionMode: protocol.PermissionSupervised, ModelID: "claude-opus-4-6"})
 		st.ActiveMessages[tid] = []protocol.Message{{ID: "m1", ThreadID: tid, Role: protocol.RoleUser, Status: "complete", Text: "Refactor composer"}}
 		tt := ui.NewTester(func() {
 			c := ui.Current()
@@ -6289,7 +6289,7 @@ func TestReactiveHygieneHomeAndChatView(t *testing.T) {
 			Capabilities: protocol.ProviderCapabilities{SteerInFlight: true},
 			Models:       []protocol.ModelInfo{{ID: "claude-sonnet-4-6", ProviderID: "claude", Name: "Claude Sonnet 4.6", Enabled: true, SupportsEffort: true}},
 		}})
-		st.UpsertThread(protocol.Thread{ID: tid, Title: "Hygiene", Status: protocol.ThreadStatusWorking, ActiveRunID: "run-1", ProviderID: "claude", ModelID: "claude-sonnet-4-6", CreatedAt: now, UpdatedAt: now})
+		st.UpsertThread(protocol.Thread{ID: tid, Title: "Hygiene", Status: protocol.ThreadStatusWorking, ActiveRunID: "run-1", ProviderID: "claude", LivePermissionMode: protocol.PermissionSupervised, ModelID: "claude-sonnet-4-6", CreatedAt: now, UpdatedAt: now})
 		st.ActiveMessages[tid] = []protocol.Message{
 			{ID: "u1", ThreadID: tid, Role: protocol.RoleUser, Status: "complete", Text: "Explain streaming", CreatedAt: now, UpdatedAt: now},
 			{ID: "a1", ThreadID: tid, Role: protocol.RoleAssistant, Status: "streaming", Text: "Chunk 1", CreatedAt: now, UpdatedAt: now},

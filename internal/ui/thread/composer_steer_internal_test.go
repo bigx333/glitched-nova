@@ -24,6 +24,7 @@ func TestComposerCanSteerUsesRunningProvider(t *testing.T) {
 	}
 
 	st.Threads[0].ActiveRunID = "run_1"
+	st.Threads[0].LivePermissionMode = protocol.PermissionSupervised
 	st.Threads[0].Status = protocol.ThreadStatusWorking
 	if composerCanSteer(st, cs, th.ID) {
 		t.Fatal("running thread: the running provider can't steer, so the composer must queue")

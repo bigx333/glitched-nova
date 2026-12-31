@@ -52,7 +52,7 @@ func TestStopTurnsToSendWhileTyping(t *testing.T) {
 			hub := &stopHub{}
 			st := state.NewAppState(hub)
 			st.Sound.SetMuted(true)
-			th := protocol.Thread{ID: "th", Title: "Deploy", Kind: kind, Status: protocol.ThreadStatusWorking, ActiveRunID: "r"}
+			th := protocol.Thread{ID: "th", Title: "Deploy", Kind: kind, Status: protocol.ThreadStatusWorking, ActiveRunID: "r", LivePermissionMode: protocol.PermissionSupervised}
 			st.UpsertThread(th)
 			tt := ui.NewTester(func() {
 				theme.ApplyTheme(true, s.Color{})

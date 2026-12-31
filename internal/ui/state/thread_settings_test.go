@@ -343,7 +343,17 @@ func TestOlderMachineDoesNotConfirmLowerAccess(t *testing.T) {
 	if got := st.AccessNotice("t"); got != "Lower access starts next turn." {
 		t.Fatalf("after refresh: %q", got)
 	}
-	th.ActiveRunID = "second"
+	phone := state.NewAppState(&queuedHub{})
+	phone.SetProviders([]protocol.ProviderInfo{{ID: "p", Capabilities: protocol.ProviderCapabilities{SteerInFlight: true}}})
+	th.ProviderID = "p"
+	for _, host := range []string{"old", ""} {
+		th.HostID = host
+		phone.ShowThreads([]protocol.Thread{th})
+		if got := phone.AccessNotice("t"); got != "Live access unknown until next turn." || phone.CanSteer("t", "p", host) {
+			t.Fatalf("reconnected to %q: %q", host, got)
+		}
+	}
+	th.ActiveRunID, th.LivePermissionMode = "second", ask
 	st.ShowThreads([]protocol.Thread{th})
 	if got := st.AccessNotice("t"); got != "" {
 		t.Fatalf("next turn: %q", got)

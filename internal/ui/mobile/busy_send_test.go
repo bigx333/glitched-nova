@@ -19,6 +19,7 @@ func busyPhone(t *testing.T, canSteer bool, setting string) (*mockMobileBackend,
 	be := &mockMobileBackend{}
 	st := seededAppState(be, &mockMobileHubs{})
 	st.Threads[0].Status, st.Threads[0].ActiveRunID = protocol.ThreadStatusWorking, "run-1"
+	st.Threads[0].LivePermissionMode = st.Threads[0].PermissionMode
 	for i := range st.Providers {
 		st.Providers[i].Capabilities.SteerInFlight = canSteer
 	}
