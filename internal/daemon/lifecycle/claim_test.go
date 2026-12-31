@@ -151,7 +151,7 @@ func TestStartFailsIfADaemonCanNotBeLookedAt(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			procDir = t.TempDir()
 			proc := filepath.Join(procDir, "7")
-			files := map[string]string{"comm": tc.comm + "\n", "status": fmt.Sprintf("Name:\t%s\nPPid:\t1\nUid:\t%d\t%d\n", tc.comm, tc.uid, tc.uid), "cmdline": tc.args}
+			files := map[string]string{"comm": tc.comm + "\n", "status": fmt.Sprintf("Name:\t%s\nPPid:\t1\nUid:\t%d\t%d\n", tc.comm, tc.uid, tc.uid), "cmdline": tc.args, "stat": "7 (" + tc.comm + ") S 1"}
 			if err := os.Mkdir(proc, 0o700); err != nil {
 				t.Fatal(err)
 			}

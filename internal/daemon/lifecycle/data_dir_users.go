@@ -1,6 +1,7 @@
 package lifecycle
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"os"
@@ -21,7 +22,8 @@ var procDir = "/proc"
 // DataDirUsers returns the other processes that use dataDir as its daemon: who
 // has its lock, and on Linux also the daemons whose lock isn't seen, whatever
 // port they have, also while they end. One that only waits for the lock is none.
-// It is an error if a daemon of this user can't be looked at.
+// It is an error if a daemon of this user can't be looked at, as for a moment while
+// one ends.
 //
 // A daemon whose lock isn't seen is found by its database, or by the lock that it
 // was started for this directory with. That does for a sandbox, where files get
@@ -55,8 +57,8 @@ func DataDirUsers(dataDir string) ([]int, error) {
 			continue
 		}
 		uses, err := usesDataDir(proc, dir, database, lock)
-		if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ESRCH) {
-			continue // It has ended.
+		if err != nil && HasEnded(pid) {
+			continue
 		} else if err != nil {
 			return nil, fmt.Errorf("process %d may be a Nova daemon that uses %s, and it can't be looked at: %w", pid, dir, err)
 		}
@@ -121,6 +123,21 @@ func usesDataDir(proc, dir string, database, lock os.FileInfo) (bool, error) {
 		return filepath.Base(target) == LockFileName && filepath.Base(filepath.Dir(target)) == filepath.Base(dir) &&
 			(lock == nil || !os.SameFile(file, lock)) && startedFor(string(args), dir)
 	}), nil
+}
+
+// HasEnded reports whether a process has closed all its files, on Linux. One that
+// nobody collects stays in the list as a zombie. Its first thread can be one
+// while others still have the files.
+func HasEnded(pid int) bool {
+	proc := fmt.Sprintf("%s/%d", procDir, pid)
+	stat, err := os.ReadFile(proc + "/stat")
+	if err != nil {
+		return errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ESRCH)
+	}
+	// The name before the state can have anything in it.
+	_, state, _ := strings.Cut(string(stat[bytes.LastIndexByte(stat, ')')+1:]), " ")
+	threads, err := os.ReadDir(proc + "/task")
+	return (strings.HasPrefix(state, "Z") || strings.HasPrefix(state, "X")) && err == nil && len(threads) <= 1
 }
 
 // ProgramName is the name of the file that pid runs, also after an update

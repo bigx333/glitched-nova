@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"errors"
@@ -156,18 +155,10 @@ func keepOrStop(ctx context.Context, dataDir, listenAddr, token, tokenFile strin
 		return false, fmt.Errorf("stop the old novad: %w", err)
 	}
 	// If it doesn't end, it still uses dataDir, and the caller finds that.
-	for deadline := time.Now().Add(oldNovadStopTimeout); running(p) && time.Now().Before(deadline); {
+	for deadline := time.Now().Add(oldNovadStopTimeout); !lifecycle.HasEnded(pid) && time.Now().Before(deadline); {
 		time.Sleep(20 * time.Millisecond)
 	}
 	return false, nil
-}
-
-// running reports whether p hasn't ended, with all its files closed. One that has
-// can stay in the list of processes as a zombie, if nothing collects it.
-func running(p *os.Process) bool {
-	stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", p.Pid))
-	_, state, _ := strings.Cut(string(stat[bytes.LastIndexByte(stat, ')')+1:]), " ")
-	return err == nil && !strings.HasPrefix(state, "Z") && !strings.HasPrefix(state, "X") && p.Signal(syscall.Signal(0)) == nil
 }
 
 // tokensReplaced reports whether a start after that of the running novad wrote

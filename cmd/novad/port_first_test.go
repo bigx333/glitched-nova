@@ -107,6 +107,18 @@ func (n *sandboxNovad) waitForToken(token string) {
 	}
 }
 
+// running is novadsOf, without the copies of novad that become the programs it
+// starts.
+func (n *sandboxNovad) running() (pids []int) {
+	for range 100 {
+		if pids = novadsOf(n.dir); len(pids) <= 1 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	return pids
+}
+
 // files is everything in the data directory but the mailbox of the setups: the
 // database with its journals, the tokens, the log and the rest.
 func (n *sandboxNovad) files() map[string]string {
@@ -247,7 +259,7 @@ func TestSetupReplacesANovadWhoseLockIsNotSeen(t *testing.T) {
 				t.Errorf("the hub reads %q", result)
 			}
 			n.waitForToken(tc.token)
-			pids := novadsOf(n.dir)
+			pids := n.running()
 			info, err := lifecycle.ReadDaemonInfo(n.dir)
 			if err != nil || len(pids) != 1 || info.PID != pids[0] || (pids[0] == old) != (tc.result == "kept") {
 				t.Errorf("novads %v, the first was %d, daemon.json has %d: %v", pids, old, info.PID, err)
@@ -273,7 +285,7 @@ func TestSetupReplacesANovadThatAFailedStartLeft(t *testing.T) {
 		t.Errorf("the hub reads %q", result)
 	}
 	n.waitForToken("old")
-	if pids := novadsOf(n.dir); len(pids) != 1 || pids[0] == n.cmd.Process.Pid {
+	if pids := n.running(); len(pids) != 1 || pids[0] == n.cmd.Process.Pid {
 		t.Errorf("novads %v, the first was %d", pids, n.cmd.Process.Pid)
 	}
 }
@@ -295,7 +307,7 @@ func TestTakeOverAsksANovadWhoseProgramCanNotBeRead(t *testing.T) {
 		if kept, err := take(t, n.dir, n.addr, staged, n.active); err != nil || kept != wantKept {
 			t.Errorf("kept %v, want %v, error %v", kept, wantKept, err)
 		}
-		if alive := len(novadsOf(n.dir)) == 1; alive != wantKept {
+		if alive := len(n.running()) == 1; alive != wantKept {
 			t.Errorf("it runs: %v, want %v", alive, wantKept)
 		}
 	}
