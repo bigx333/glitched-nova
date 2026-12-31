@@ -119,43 +119,46 @@ func (e *Engine) answerStateFor(ctx context.Context, thread protocol.Thread, req
 	return store.AnswerOwed, nil
 }
 
-// ownAnswerVia is the run whose next output shows that the agent has the stored
-// answer to its own question. It is blank if giving the answer is enough: what was
-// allowed, once it can have run, must not go out again.
-func (e *Engine) ownAnswerVia(req protocol.RuntimeRequest) string {
-	if req.Kind != protocol.RequestKindClarify || req.AsksSecret() || dismissed(req) {
-		return ""
-	}
-	return e.activeRun(req.ThreadID)
-}
-
-// giveOwnAnswer gives the answer to a question of the agent's own process there,
-// and reports whether the process took it. The answer is stored as sent by via, and
-// so goes out again if the daemon ends before this notes more.
-func (e *Engine) giveOwnAnswer(ctx context.Context, req protocol.RuntimeRequest, via string, answer protocol.RuntimeRequestResolution) bool {
-	if via != "" {
-		e.awaitRunConfirmation(req.ThreadID, via)
-	}
-	took, state := e.deliverRequestResolution(ctx, req.ThreadID, req.ID, answer), store.AnswerDelivered
+// giveOwnAnswer gives the stored answer to a question of the agent's own process
+// there, and reports whether the process took it. Until this notes how it went, the
+// answer goes out again if the daemon ends, unless it is a secret.
+func (e *Engine) giveOwnAnswer(ctx context.Context, req protocol.RuntimeRequest, answer protocol.RuntimeRequestResolution) bool {
+	took := e.deliverRequestResolution(ctx, req.ThreadID, req.ID, answer)
+	secret := req.AsksSecret() && !dismissed(req)
+	from, to := store.AnswerSent, store.AnswerDelivered
 	switch {
-	case took && via != "", !took && req.AsksSecret() && !dismissed(req): // The caller closes that one.
-		return took
-	case took:
+	case secret && !took:
+		return false // The caller closes it.
+	case secret:
+		from = store.AnswerLost
+	case took && req.Kind == protocol.RequestKindClarify && !dismissed(req) && e.confirmsOwnAnswer(ctx, req):
+		return true
+	case took: // What was allowed can have run, and must not go out again.
 	case req.Kind != protocol.RequestKindClarify:
-		state = store.AnswerNone
+		to = store.AnswerNone
 	case dismissed(req):
-		state = store.AnswerCarry
+		to = store.AnswerCarry
 	default:
-		state = store.AnswerOwed
+		to = store.AnswerOwed
 	}
-	moved, err := e.store.MoveRequestAnswer(ctx, req.ID, store.AnswerSent, state)
-	if err == nil && !moved && !took { // Something else that the agent said has confirmed it.
-		_, err = e.store.MoveRequestAnswer(ctx, req.ID, store.AnswerDelivered, state)
-	}
-	if err != nil {
-		log.Printf("orchestrator: note the answer to card %s as %s: %v", req.ID, state, err)
+	if _, err := e.store.MoveRequestAnswer(ctx, req.ID, from, to); err != nil {
+		log.Printf("orchestrator: note the answer to card %s as %s: %v", req.ID, to, err)
 	}
 	return took
+}
+
+// confirmsOwnAnswer has the run show that the agent has the answer that its process
+// took. It reports false if no run is there for that anymore.
+func (e *Engine) confirmsOwnAnswer(ctx context.Context, req protocol.RuntimeRequest) bool {
+	runID := e.activeRun(req.ThreadID)
+	if runID == "" {
+		return false
+	}
+	// Only now, as what the agent said before the answer must not confirm it.
+	if _, err := e.store.WriteTx(ctx, []sqlite.Statement{store.AnswerSentProjection(req.ID, runID)}); err != nil {
+		log.Printf("orchestrator: note the answer to card %s as sent: %v", req.ID, err)
+	}
+	return e.awaitRunConfirmation(req.ThreadID, runID)
 }
 
 // closeUnusedSecret closes a card whose secret answer the agent didn't take, and
@@ -433,19 +436,22 @@ func (e *Engine) activeRun(threadID string) string {
 	return ""
 }
 
-// awaitRunConfirmation has the run's next output confirm its answers.
-func (e *Engine) awaitRunConfirmation(threadID, runID string) {
+// awaitRunConfirmation has the run's next output, or its clean end, confirm its
+// answers. It reports false if the run has ended.
+func (e *Engine) awaitRunConfirmation(threadID, runID string) bool {
 	if as := e.liveSession(threadID); as != nil {
 		as.mu.Lock()
 		defer as.mu.Unlock()
 		if as.activeRunID == runID {
 			as.unconfirmedAnswers = runID
+			return true
 		}
 	}
+	return false
 }
 
 // confirmRunAnswers notes that the provider has the answers that its turn began
-// with or a tool call collected: it has said something since.
+// with or that came in it: it has said something since, or ended the turn properly.
 func (e *Engine) confirmRunAnswers(ctx context.Context, as *activeSession) {
 	as.mu.Lock()
 	active, runID := as.activeRunID, as.unconfirmedAnswers

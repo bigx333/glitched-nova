@@ -875,14 +875,12 @@ func (e *Engine) RecoverOnBoot(ctx context.Context) (RecoveryReport, error) {
 		return report, fmt.Errorf("recover card answers: %w", err)
 	}
 
-	undelivered, err := e.store.UndeliveredAnswers(ctx)
+	lost, err := e.store.LostSecrets(ctx)
 	if err != nil {
-		return report, fmt.Errorf("read undelivered card answers: %w", err)
+		return report, fmt.Errorf("read lost secret answers: %w", err)
 	}
-	for _, r := range undelivered {
-		if r.AsksSecret() {
-			e.closeUnusedSecret(ctx, r, e.nowFn())
-		}
+	for _, r := range lost {
+		e.closeUnusedSecret(ctx, r, e.nowFn())
 	}
 
 	cut, err := e.store.ThreadsWithRuns(ctx)
@@ -2189,7 +2187,7 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 	if rec, err := e.receiptOf(ctx, commandID, existing.ThreadID, command); err != nil || rec != nil {
 		if err == nil && existing.AsksSecret() && !isDismissDecision(p.Resolution.Decision) {
 			state, err := e.store.RequestAnswerState(ctx, existing.ID)
-			return existing, existing.Status == protocol.RequestStatusResolved && state != store.AnswerSent, err
+			return existing, existing.Status == protocol.RequestStatusResolved && state != store.AnswerLost, err
 		}
 		return existing, rec != nil, err // This very answer, sent again.
 	}
@@ -2342,19 +2340,18 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 	hintRaw, _ := json.Marshal(hint)
 	threadHintRaw, _ := json.Marshal(threadHint)
 	deltaRaw, _ := json.Marshal(delta)
-	stored := []sqlite.Statement{store.AnswerProjection(resolved.ID, newStatus, string(resJSON), now, answerState)}
-	via := ""
-	if answerState == store.AnswerSent {
-		via = e.ownAnswerVia(resolved)
-		stored = append(stored, store.AnswerSentProjection(resolved.ID, via))
+	own, secret := answerState == store.AnswerSent, existing.AsksSecret() && !isDismissDecision(p.Resolution.Decision)
+	if secret {
+		answerState = store.AnswerLost
 	}
 	commit, err := e.commitAndPublish(ctx, store.CommitRequest{
 		CommandID:   commandID,
 		CommandType: command,
 		ThreadID:    resolved.ThreadID,
-		ProjectionStatements: append(stored,
+		ProjectionStatements: []sqlite.Statement{
+			store.AnswerProjection(resolved.ID, newStatus, string(resJSON), now, answerState),
 			joins(answeredBy, resolved.RunID),
-			sqlite.Statement{
+			{
 				SQL: `UPDATE threads
 				        SET status = CASE
 				                WHEN EXISTS (SELECT 1 FROM runtime_requests WHERE thread_id = ? AND status = 'pending' AND id != ?) THEN 'waiting'
@@ -2369,7 +2366,7 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 				        WHERE id = ?`,
 				Args: []any{resolved.ThreadID, resolved.ID, resolved.ThreadID, resolved.ID, now.UnixNano(), resolved.ThreadID},
 			},
-		),
+		},
 		Events: []store.EventInput{
 			{ThreadID: resolved.ThreadID, RunID: resolved.RunID, EventType: string(protocol.RealtimeHint), Payload: hintRaw, OccurredAt: now},
 			{ThreadID: resolved.ThreadID, RunID: resolved.RunID, EventType: string(protocol.RealtimeHint), Payload: threadHintRaw, OccurredAt: now},
@@ -2396,16 +2393,16 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 
 	unused := false
 	ctx = context.WithoutCancel(ctx) // Nobody else gives the agent the answer.
-	if existing.AsksSecret() && !isDismissDecision(p.Resolution.Decision) {
+	if secret {
 		e.hideAnswers(existing, p.Resolution)
-		if unused = answerState != store.AnswerSent || !e.giveOwnAnswer(ctx, resolved, via, p.Resolution); unused {
+		if unused = !own || !e.giveOwnAnswer(ctx, resolved, p.Resolution); unused {
 			// Only the call that asked takes a secret: any other way would store it.
 			resolved = e.closeUnusedSecret(ctx, resolved, now)
 			p.Resolution = *resolved.Resolution
 			e.publishRequest(ctx, resolved, protocol.HintUpdate, now)
 		}
-	} else if answerState == store.AnswerSent {
-		e.giveOwnAnswer(ctx, resolved, via, resCopy)
+	} else if own {
+		e.giveOwnAnswer(ctx, resolved, resCopy)
 	}
 	// Before the subagents' reports: the user goes first.
 	e.cardAnsweredLocked(ctx, resolved)
@@ -2503,7 +2500,7 @@ func (e *Engine) DismissRequest(ctx context.Context, commandID, requestID string
 	// After the update above, which would undo the start of a turn.
 	e.cardAnsweredLocked(ctx, updated)
 	if answerState == store.AnswerSent {
-		e.giveOwnAnswer(context.WithoutCancel(ctx), updated, "", protocol.RuntimeRequestResolution{
+		e.giveOwnAnswer(context.WithoutCancel(ctx), updated, protocol.RuntimeRequestResolution{
 			Decision: "deny", // Without a note, which would be the user's words.
 		})
 	}
@@ -5301,6 +5298,9 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		// no reason to give up its conversation.
 		outcome, errMsg := e.whyTurnEnded(as, ev.TurnCompleted.Outcome, ev.TurnCompleted.Error)
 		errored := outcome == "error"
+		if outcome == "settled" || outcome == "completed" || outcome == "" {
+			e.confirmRunAnswers(ctx, as)
+		}
 		if errored &&
 			(provider.SaysSessionGone(errMsg) || strings.Contains(strings.ToLower(errMsg), "failed to resume session")) &&
 			e.tryResumeFallback(as, &ended, errMsg) {

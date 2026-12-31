@@ -135,9 +135,10 @@ func copyStore(t *testing.T, st *store.Store, dir string) {
 func TestAnswerThatTheAgentsProcessDidntTakeIsOwed(t *testing.T) {
 	question := provider.MockRequestScript{ID: "ask", Kind: protocol.RequestKindClarify, Title: "Approve the plan", ToolName: "AskUserQuestion",
 		Questions: []protocol.ClarifyQuestion{{ID: "q-1", Prompt: "Approve?", Options: []protocol.ClarifyOption{{ID: "approve", Label: "Approve it"}}}}}
-	for name, takenBack := range map[string]bool{"taken": false, "taken back": true} {
+	for name, says := range map[string][]string{"taken": {"Going on."}, "taken without a word": nil, "taken back": nil} {
 		t.Run(name, func(t *testing.T) {
-			r := newCardRig(t, true, provider.MockTurnScript{Requests: []provider.MockRequestScript{question}, TextChunks: []string{"Going on."}})
+			takenBack := name == "taken back"
+			r := newCardRig(t, true, provider.MockTurnScript{Requests: []provider.MockRequestScript{question}, TextChunks: says})
 			card := openPlan(t, r.eng, r.st, r.th.ID)
 			if takenBack {
 				as := r.eng.liveSession(r.th.ID)
@@ -160,6 +161,24 @@ func TestAnswerThatTheAgentsProcessDidntTakeIsOwed(t *testing.T) {
 	}
 }
 
+// What the agent said before its process got the answer doesn't confirm it.
+func TestEarlierOutputDoesntConfirmTheAgentsOwnAnswer(t *testing.T) {
+	r := newCardRig(t, false, provider.MockTurnScript{Requests: []provider.MockRequestScript{{ID: "ask", Kind: protocol.RequestKindClarify, Title: "Approve the plan"}}, WaitUntilStopped: true})
+	var state store.AnswerState
+	var card protocol.RuntimeRequest
+	r.eng.registry = provider.NewRegistry(killedAdapter{r.mock, func() {
+		as := r.eng.liveSession(r.th.ID)
+		r.eng.awaitRunConfirmation(r.th.ID, card.RunID) // For an answer before this one.
+		r.eng.handleProviderEvent(t.Context(), as, provider.AgentEvent{Kind: provider.EventReasoningDelta, ReasoningDelta: &provider.ReasoningDeltaEvent{Delta: "Hm."}})
+		state, _ = r.st.RequestAnswerState(t.Context(), card.ID)
+	}, false})
+	card = openPlan(t, r.eng, r.st, r.th.ID)
+	r.answer(card.ID)
+	if state != store.AnswerSent {
+		t.Errorf("the answer was %q before the process got it", state)
+	}
+}
+
 // Its card can't be closed, so it still looks answered.
 func TestRepeatOfASecretAnswerThatWasntTaken(t *testing.T) {
 	r := newCardRig(t, false, asksSecret())
@@ -175,5 +194,14 @@ func TestRepeatOfASecretAnswerThatWasntTaken(t *testing.T) {
 		if _, answered, err := r.eng.AnswerRequest(t.Context(), "cmd", protocol.RequestResolveParams{ID: card.ID, Resolution: secretAnswer}); err != nil || answered {
 			t.Errorf("try %d: answered %v, %v", i+1, answered, err)
 		}
+	}
+	if _, err := r.eng.RecoverOnBoot(t.Context()); err != nil { // It can't close it either.
+		t.Fatal(err)
+	}
+	if _, answered, err := r.eng.AnswerRequest(t.Context(), "cmd", protocol.RequestResolveParams{ID: card.ID, Resolution: secretAnswer}); err != nil || answered {
+		t.Errorf("after a restart: answered %v, %v", answered, err)
+	}
+	if owed, err := r.st.ThreadsOwedAnswers(t.Context()); err != nil || len(owed) != 0 {
+		t.Errorf("owed to %v, %v", owed, err)
 	}
 }

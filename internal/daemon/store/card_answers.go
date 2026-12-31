@@ -27,13 +27,15 @@ const (
 	AnswerCarry AnswerState = "carry"
 	// AnswerSent is an answer given to the run (with its start, or by a tool
 	// call that collected it) or steer in answer_via, which
-	// the provider hasn't confirmed. So is one that is on its way to the
-	// agent's own process, with or without a run.
+	// the provider hasn't confirmed. So is one on its way to the agent's own
+	// process, which has no answer_via until the process took it.
 	AnswerSent AnswerState = "sent"
 	// AnswerDelivered is an answer that the agent has.
 	AnswerDelivered AnswerState = "delivered"
 	// AnswerLost is a card that closed because the daemon ended while its turn
 	// waited. The user may not have seen that, so it still takes an answer.
+	// A secret answer has it until the agent's process took it: if the daemon
+	// ends before, nobody has the secret anymore.
 	AnswerLost AnswerState = "lost"
 )
 
@@ -135,9 +137,9 @@ func (s *Store) OwedAnswers(ctx context.Context, threadID string) ([]protocol.Ru
 	return s.queryRequests(ctx, `thread_id = ? AND answer_state = 'owed'`, threadID)
 }
 
-// UndeliveredAnswers lists the answers of all threads that the agent hasn't heard.
-func (s *Store) UndeliveredAnswers(ctx context.Context) ([]protocol.RuntimeRequest, error) {
-	return s.queryRequests(ctx, `status = 'resolved' AND answer_state IN ('owed', 'carry')`)
+// LostSecrets lists the cards of all threads whose secret answer is AnswerLost.
+func (s *Store) LostSecrets(ctx context.Context) ([]protocol.RuntimeRequest, error) {
+	return s.queryRequests(ctx, `status = 'resolved' AND answer_state = 'lost'`)
 }
 
 // ClaimAnswers gives the run runID, which is about to start the thread's next
