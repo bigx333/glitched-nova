@@ -168,6 +168,7 @@ func TestSidebarDragReordersFlatThreadsAndPersists(t *testing.T) {
 	}
 
 	// A refresh brings threads back in default order, plus a new one.
+	tt.MoveTo(ui.Point{X: 900, Y: 400})
 	st.Threads = append([]protocol.Thread{{ID: "n", Title: "New task", Status: protocol.ThreadStatusIdle, UpdatedAt: time.Now()}}, reorderThreads()...)
 	st.Touch(state.DomainThreads, state.DomainData)
 	tt.Frame()
@@ -202,6 +203,7 @@ func TestSidebarDragReordersWithinProject(t *testing.T) {
 		t.Fatalf("no-op drop saved; %d saves", n)
 	}
 	// An untouched project still follows fresh activity order from the daemon.
+	tt.MoveTo(ui.Point{X: 900, Y: 400})
 	refreshed := reorderThreads()
 	refreshed[2], refreshed[3] = refreshed[3], refreshed[2] // Delta now newer than Charlie
 	st.Threads = refreshed
@@ -330,4 +332,25 @@ func TestSidebarDragKeepsThreadsThatAreNotKnown(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A row can be held where its group no longer has it. A drop on it counts, with
+// a filter too.
+func TestSidebarDragOnAHeldRowUnderAFilter(t *testing.T) {
+	st, be, tt := newReorderTester(t, state.SidebarModeActivity, state.GroupFlat)
+	st.Sidebar.ThreadFilter = "task"
+	st.Touch(state.DomainSidebar)
+	tt.Frame()
+	tt.MoveTo(center(rowBounds(t, tt, "Charlie task")))
+	st.Threads[0].Status = protocol.ThreadStatusWorking // Alpha
+	st.Touch(state.DomainThreads)
+	tt.Frame()
+	assertShown(t, tt, "Alpha task", "Bravo task", "Charlie task")
+	dragRow(t, tt, "Charlie task", "Alpha task", state.DropBefore)
+	if saved, n := be.lastSaved(); n != 1 {
+		t.Fatalf("saved %d times: %v", n, saved)
+	}
+	tt.MoveTo(away)
+	tt.Frame()
+	assertShown(t, tt, "Charlie task", "Bravo task")
 }

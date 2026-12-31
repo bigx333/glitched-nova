@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 
@@ -156,7 +157,7 @@ func HomeView(st *state.AppState) ui.Element {
 			// What was typed stays with the hub it was typed for.
 			left, _ := st.LeftNewThread()
 			d := st.Draft(state.NewThreadChat(left))
-			cs.place = &draftPlace{hub: hub, chat: state.NewThreadChat(left)}
+			cs.goTo(st, &draftPlace{hub: hub, chat: state.NewThreadChat(left)})
 			cs.resume(d, &protocol.ThreadCreateParams{ProjectID: left})
 			cs.loadDraft(d)
 		}
@@ -298,6 +299,10 @@ func HomeView(st *state.AppState) ui.Element {
 											renderHomeJumpBackIn(st, HomeRecentThreads(st, HomeRecentShown))
 											return
 										}
+										if len(hostProjects) == 0 && (!st.ProjectsKnown(cs.HostID.Get()) || st.ThreadsUnknown() != "") {
+											renderHomeJumpBackIn(st, HomeRecentThreads(st, HomeRecentShown))
+											return
+										}
 										if len(hostProjects) == 0 {
 											renderHomeSetup(homeSetupSteps(st, cs))
 											return
@@ -325,7 +330,10 @@ func homeTargetLine(st *state.AppState, cs *composerState) string {
 			where = "in a local Docker sandbox"
 		}
 	case st.IsLocalMacHost(hostID):
-		where = "on this Mac"
+		where = "on this computer"
+		if runtime.GOOS == "darwin" {
+			where = "on this Mac"
+		}
 	}
 	proj := homeActiveProject(st, cs)
 	if proj == nil {

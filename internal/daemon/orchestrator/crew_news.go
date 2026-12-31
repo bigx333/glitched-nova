@@ -177,7 +177,7 @@ func (e *Engine) refuseStopped(ctx context.Context, target protocol.Thread) erro
 		return nil
 	}
 	runs, err := e.store.ListRuns(ctx, target.ID)
-	if err == nil && len(runs) > 0 && runs[len(runs)-1].Status == protocol.RunStatusInterrupted {
+	if err == nil && len(runs) > 0 && (runs[len(runs)-1].Status == protocol.RunStatusInterrupted || runs[len(runs)-1].Continues == protocol.ContinuesStopped) {
 		return fmt.Errorf("%w: thread %s was stopped", store.ErrInvalidInput, target.ID)
 	}
 	return err

@@ -2,6 +2,7 @@ package shell
 
 import (
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -25,6 +26,25 @@ func activitySectionCollapsed(st *state.AppState, spec activitySectionSpec) bool
 		return v
 	}
 	return spec.defaultCollapsed
+}
+
+// activityGroups divides threads as the Activity sidebar does. The key of a
+// group is its activityCategory.
+func activityGroups(st *state.AppState, act *sidebarActivityState, threads []protocol.Thread, now time.Time) []state.ThreadGroup {
+	var groups []state.ThreadGroup
+	for cat, list := range collectActivityBucketsAt(st, act, threads, now) {
+		groups = append(groups, state.ThreadGroup{Key: strconv.Itoa(cat), Threads: list})
+	}
+	return groups
+}
+
+func activityBucketsOf(groups []state.ThreadGroup) (buckets [4][]protocol.Thread) {
+	for _, g := range groups {
+		if cat, err := strconv.Atoi(g.Key); err == nil {
+			buckets[cat] = g.Threads
+		}
+	}
+	return buckets
 }
 
 func collectActivityBucketsAt(st *state.AppState, act *sidebarActivityState, threads []protocol.Thread, now time.Time) [4][]protocol.Thread {
@@ -60,7 +80,7 @@ func VisibleSidebarThreadIDs(st *state.AppState, now time.Time) []string {
 	}
 
 	appendGrouped := func() {
-		for _, g := range st.GroupThreads(st.SidebarThreads()) {
+		for _, g := range st.StillGroups(threadsList, st.SidebarView(), st.GroupThreads(st.SidebarThreads())) {
 			if st.Sidebar.CollapsedGroups[g.Key] {
 				continue
 			}
@@ -71,7 +91,7 @@ func VisibleSidebarThreadIDs(st *state.AppState, now time.Time) []string {
 	switch st.Sidebar.Mode {
 	case state.SidebarSplit:
 		if st.Sidebar.ActiveSplitTab == state.SplitTabCaptains {
-			captains, _ := st.SidebarCaptains()
+			captains := stillCaptains(st)
 			appendThreads(captains)
 			return out
 		}
@@ -79,10 +99,10 @@ func VisibleSidebarThreadIDs(st *state.AppState, now time.Time) []string {
 
 	case state.SidebarModeActivity:
 		if !st.Sidebar.CollapsedGroups[captainsGroupKey] {
-			captains, _ := st.SidebarCaptains()
+			captains := stillCaptains(st)
 			appendThreads(captains)
 		}
-		buckets := collectActivityBucketsAt(st, nil, st.SidebarThreads(), now)
+		buckets := activityBucketsOf(st.StillGroups(threadsList, st.SidebarView(), activityGroups(st, nil, st.SidebarThreads(), now)))
 		for _, spec := range activitySections {
 			if activitySectionCollapsed(st, spec) {
 				continue
@@ -95,7 +115,7 @@ func VisibleSidebarThreadIDs(st *state.AppState, now time.Time) []string {
 
 	default:
 		if !st.Sidebar.CollapsedGroups[captainsGroupKey] {
-			captains, _ := st.SidebarCaptains()
+			captains := stillCaptains(st)
 			appendThreads(captains)
 		}
 		appendGrouped()

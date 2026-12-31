@@ -495,6 +495,16 @@ func deleteQuestionScene(w, h float32, ask protocol.SandboxDeletePreview) func(*
 	}
 }
 
+// deleteWorkScene asks on a chat about the work that goes with its subagents.
+func deleteWorkScene(w, h float32) func(*mobileGallery) {
+	return func(g *mobileGallery) {
+		g.tt.Resize(w, h)
+		openChat(galChat)(g)
+		g.settle()
+		g.st.ConfirmWorkLoss("this thread", askWork, protocol.ThreadDeleteParams{}, func(protocol.ThreadDeleteParams) {})
+	}
+}
+
 // usageScene opens the Agents tab with the usage of n accounts, and their
 // details if open.
 func usageScene(width float32, n int, open bool) func(*mobileGallery) {
@@ -1277,6 +1287,12 @@ func attachmentScenes() []mobileScene {
 		})
 		scene("picked", galChat, "", files(photo("beach.png"), notes))
 		scene("uploading", galWorking, "What do you see here?", files(photo("beach.png"), uploading, waiting))
+		scene("send-waits", galWorking, "What do you see here?", func(g *mobileGallery) {
+			g.sh.cancelUpload = func() {} // harbor.png stays on its way
+			files(photo("beach.png"), uploading)(g)
+			g.settle()
+			g.sh.waitToSend(&sendWait{threadID: galWorking, text: "What do you see here?"})
+		})
 		scene("failed", galChat, "What do you see here?", files(photo("beach.png"), failed, notes))
 		scene("keyboard", galWorking, "What do you see here?\nAnd which one is the best?", func(g *mobileGallery) {
 			g.tt.Resize(w, 400)
@@ -2187,6 +2203,8 @@ func mobileGalleryScenes() []mobileScene {
 		{name: "kitchen-sink-sheet", view: kitchenSink(sinkSheet)},
 
 		// Questions.
+		{name: "confirm-work", setup: deleteWorkScene(galWidth, galHeight)},
+		{name: "confirm-work-320", setup: deleteWorkScene(320, 568)},
 		{name: "confirm-sandbox", setup: deleteQuestionScene(galWidth, galHeight, askCurrent)},
 		{name: "confirm-sandbox-320", setup: deleteQuestionScene(320, 568, askCurrent)},
 		{name: "confirm-history-loss", setup: deleteQuestionScene(galWidth, galHeight, askLoss)},

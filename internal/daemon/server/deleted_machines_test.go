@@ -947,7 +947,7 @@ func TestSandboxThatStopsReadingDoesNotHoldUpItsDelete(t *testing.T) {
 	stalled.Store(true)
 	returned := make(chan struct{})
 	go func() {
-		server.TakeOffSandbox(t.Context(), cli, []string{th.ID}, 50*time.Millisecond)
+		server.TakeOffSandbox(t.Context(), cli, []string{th.ID}, nil, 50*time.Millisecond)
 		close(returned)
 	}()
 	select {

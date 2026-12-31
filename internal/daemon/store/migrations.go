@@ -1426,6 +1426,15 @@ var schemaMigrations = []Migration{
 		Statements: []string{`ALTER TABLE runtime_requests ADD COLUMN files_json TEXT`},
 	},
 	{
+		Version: 41,
+		Name:    "run_continues",
+		Statements: []string{
+			`ALTER TABLE runs ADD COLUMN continues TEXT NOT NULL DEFAULT ''`,
+			// Those of before don't all go on now.
+			`UPDATE runs SET continues = 'earlier' WHERE status = 'aborted' AND error = 'daemon restarted before run completed'`,
+		},
+	},
+	{
 		Version:    42,
 		Name:       "instructions_told",
 		Statements: []string{`ALTER TABLE runs ADD COLUMN instructions_told TEXT`},
