@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -25,6 +26,7 @@ func TestUnsentMessagesAreKeptOnTheDevice(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, clientUnsentFileName)
 	st := awayApp(dir, "h")
+	defer runtime.KeepAlive(st) // The first app must still hold its lock when the second opens.
 	if !st.PostMessage(protocol.MessageSendParams{ThreadID: "th", Text: "hello"}, nil, false, true) {
 		t.Fatalf("not kept: %+v", st.Toasts)
 	}
