@@ -214,6 +214,105 @@ func TestMessageStartsADeadNovad(t *testing.T) {
 	}
 }
 
+// The user stops the machine right after the hub has started its novad for a
+// message. It stays stopped, and the message goes once it is started again.
+func TestMessageWakesNoMachineThatWasStoppedMeanwhile(t *testing.T) {
+	h := newTokenHub(t)
+	th, err := h.cli.ThreadCreate(t.Context(), protocol.ThreadCreateParams{HostID: h.hostID, WorktreeMode: "scratch", Title: "work", ProviderID: "mock", ModelID: "mock-model"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.disconnect()
+	h.box.stop()
+	h.box.answers.Store(askPort, "nova-port:nobody\n")
+	starts := h.box.startCalls.Load()
+	h.hub.AfterRepairForTest(h.sleep)
+	if _, err := h.cli.MessageSend(t.Context(), protocol.MessageSendParams{ThreadID: th.ID, Text: "are you there"}); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, "the message to give up", func() bool {
+		waiting, err := h.hub.Store().WaitingMessages(t.Context(), th.ID)
+		return err == nil && len(waiting) == 1 && strings.Contains(waiting[0].Shown.Error, "was stopped before")
+	})
+	if got := h.box.startCalls.Load() - starts; got != 0 {
+		t.Errorf("the machine was woken %d times", got)
+	}
+	if err := h.start(); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, "the message", func() bool {
+		waiting, err := h.hub.Store().WaitingMessages(t.Context(), th.ID)
+		return err == nil && len(waiting) == 0
+	})
+}
+
+// Messages wait for several machines when the hub starts, and the watcher may be
+// at work too.
+func TestHubStartsDeadNovadsOneAtATime(t *testing.T) {
+	for _, marked := range []bool{false, true} {
+		d := newDeadBox(t, false)
+		if marked {
+			d.passes(3)
+			if !d.sandboxMeta().NeedsBootstrap {
+				t.Fatal("not marked")
+			}
+		}
+		before := d.box.bootstraps()
+		release := d.hub.HoldRepairForTest()
+		ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+		err := d.hub.PrepareMessageHostForTest(ctx, d.hostID)
+		cancel()
+		release()
+		if !errors.Is(err, context.DeadlineExceeded) || d.box.bootstraps() != before {
+			t.Errorf("marked %v: while another one starts: %v, set up %d times", marked, err, d.box.bootstraps()-before)
+		}
+		if err := d.hub.PrepareMessageHostForTest(t.Context(), d.hostID); err != nil || d.box.bootstraps() != before+1 {
+			t.Errorf("marked %v: after that: %v, set up %d times", marked, err, d.box.bootstraps()-before)
+		}
+		if got := d.box.startCalls.Load(); got != d.starts {
+			t.Errorf("marked %v: the machine was woken %d times", marked, got-d.starts)
+		}
+	}
+}
+
+func TestHubStartsNoNovadWhereADeleteIsAtWork(t *testing.T) {
+	d := newDeadBox(t, true)
+	unlock, ok := d.hub.TryLockDeleteForTest(d.id)
+	if !ok {
+		t.Fatal("something deletes it")
+	}
+	if d.passes(4) != 0 {
+		t.Error("novad was set up on a machine that is being deleted")
+	}
+	unlock()
+	d.box.onLaunch(func(run func()) {
+		if unlock, ok := d.hub.TryLockDeleteForTest(d.id); ok {
+			unlock()
+			t.Error("a delete doesn't wait for the setup")
+		}
+		run()
+	})
+	if n := d.passes(1); n != 1 {
+		t.Errorf("set up %d times once it isn't deleted", n)
+	}
+}
+
+func TestPauseBeginsAfterTheRestart(t *testing.T) {
+	t.Cleanup(server.SetRepairTimeForTest(75 * time.Second))
+	d := newDeadBox(t, true)
+	d.box.onLaunch(func(func()) {})
+	d.box.answers.Store(".result", "failed: made up")
+	if n := d.passes(3); n != 1 {
+		t.Fatalf("set up %d times", n)
+	}
+	if n := d.passes(4); n != 0 { // 2 minutes, of which the restart took 75 seconds
+		t.Errorf("set up %d times during the pause", n)
+	}
+	if n := d.passes(1); n != 1 {
+		t.Errorf("set up %d times after the pause", n)
+	}
+}
+
 type claudeAdapter struct {
 	*provider.MockAdapter
 	login bool
@@ -288,5 +387,9 @@ func TestFirstRunWaitsForTheHubsAccounts(t *testing.T) {
 	waitUntil(t, "the hub to go", func() bool { return !box.AccountPool().RelayAttached() })
 	if err := box.WaitForAccountsForTest(ctx, claude); err != nil {
 		t.Errorf("after the hub was there: %v", err)
+	}
+	// Also for a run that looked just before the hub came.
+	if err := box.AccountPool().WaitRelaySeen(ctx); err != nil {
+		t.Errorf("a hub that came and went: %v", err)
 	}
 }

@@ -1,7 +1,6 @@
 package server
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -338,6 +337,49 @@ func (s *Server) prepareAwakeHost(ctx context.Context, hostID string) error {
 	return s.prepareHost(ctx, hostID, false)
 }
 
+// connectOrRepair is Connect. With repair, it starts novad again on a machine that
+// runs without it, and then connects without waking the machine. Nothing was sent
+// yet at that time.
+func (s *Server) connectOrRepair(ctx context.Context, hostID string, repair bool) (h protocol.Host, err error) {
+	repaired := false
+	if repair {
+		if h, err = s.store.GetHost(ctx, hostID); err != nil {
+			return h, err
+		}
+		if h.Sandbox != nil && h.Sandbox.NeedsBootstrap && h.Sandbox.SandboxState == sandbox.StateRunning {
+			var taken *portTakenError
+			repaired, err = s.repairNovad(ctx, hostID, true)
+			if err != nil && (repaired || errors.As(err, &taken) || ctx.Err() != nil) {
+				return h, err
+			}
+		}
+	}
+	if !repaired {
+		h, err = s.hosts.Connect(ctx, hostID)
+		if reason, _ := whyNotReached(err); err == nil || !repair || ctx.Err() != nil || reason != notReached {
+			return h, err
+		}
+		var rerr error
+		if repaired, rerr = s.repairNovad(ctx, hostID, true); rerr != nil {
+			return h, rerr
+		} else if !repaired {
+			return h, err
+		}
+	}
+	if s.afterRepairForTest != nil {
+		s.afterRepairForTest()
+	}
+	_, err = s.hosts.NoWakePeerClient(ctx, hostID)
+	h, gerr := s.hosts.GetHost(ctx, protocol.HostGetParams{ID: hostID})
+	if gerr != nil {
+		return h, gerr
+	}
+	if err != nil && (h.Sandbox == nil || h.Sandbox.SandboxState != sandbox.StateRunning) {
+		return h, errStoppedMeanwhile
+	}
+	return h, err
+}
+
 func (s *Server) prepareHost(ctx context.Context, hostID string, wake bool) error {
 	h, err := s.hosts.GetHost(ctx, protocol.HostGetParams{ID: hostID})
 	if err == nil && !wake && h.Enabled && hosts.NeedsWake(h) {
@@ -361,18 +403,7 @@ func (s *Server) prepareHost(ctx context.Context, hostID string, wake bool) erro
 	}
 	// Connect serializes concurrent wake requests and verifies novad identity
 	// and readiness before any permission check or message is forwarded.
-	connected, err := s.hosts.Connect(ctx, hostID)
-	if reason, _ := whyNotReached(err); err != nil && ctx.Err() == nil && reason == notReached && !s.cfg.SkipSandboxBootstrap {
-		// The machine may run without its novad. Nothing was sent yet.
-		dead, derr := s.ifNovadIsDead(ctx, hostID, false)
-		if !dead {
-			return cmp.Or(derr, err)
-		}
-		if !wake {
-			return errMachineAsleep
-		}
-		connected, err = s.hosts.Connect(ctx, hostID)
-	}
+	connected, err := s.connectOrRepair(ctx, hostID, wake && !s.cfg.SkipSandboxBootstrap)
 	if err != nil {
 		return err
 	}

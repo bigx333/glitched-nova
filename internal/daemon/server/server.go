@@ -416,6 +416,9 @@ type Server struct {
 	metSandboxes          sync.Map // host IDs, see meetSandboxes
 	setupsLookedAt        sync.Map // host IDs, see findOldNovads
 	novadWatches          sync.Map // *novadWatch by host ID
+	// novadRepair holds a value during repairNovad.
+	novadRepair        chan struct{}
+	afterRepairForTest func()
 	sandboxPrefRaisedAt   time.Time
 	sandboxPrefRaisedVer  uint64
 	beforeIdleStopForTest func(hostID string)
@@ -687,6 +690,7 @@ func New(cfg Config) (*Server, error) {
 		placements:               newPlacements(),
 		sandboxLifecycleLocks:    orchestrator.NewKeyedLock(),
 		sandboxDeleteLocks:       orchestrator.NewKeyedLock(),
+		novadRepair:              make(chan struct{}, 1),
 		forgetLocks:              orchestrator.NewKeyedLock(),
 		accessLocks:              orchestrator.NewKeyedLock(),
 		deletedMachines:          make(map[string]protocol.DeletedMachine),
@@ -830,7 +834,7 @@ func (r poolRouter) WaitForAccounts(ctx context.Context, adapter provider.Provid
 	}
 	waitCtx, cancel := context.WithTimeout(ctx, hubAccountsWait)
 	defer cancel()
-	if s.pool.WaitRelay(waitCtx) == nil {
+	if s.pool.WaitRelaySeen(waitCtx) == nil {
 		return nil
 	}
 	if ctx.Err() != nil {

@@ -381,6 +381,26 @@ func (s *Service) RelayAttached() bool {
 // RelaySeen reports whether a pool owner has connected since the start.
 func (s *Service) RelaySeen() bool { return s.relay.used() }
 
+// WaitRelaySeen blocks until RelaySeen, even if that relay is gone again by then,
+// or ctx ends.
+func (s *Service) WaitRelaySeen(ctx context.Context) error {
+	for {
+		// Taken before the look, so that no relay comes between them unseen.
+		_, attached, closed := s.relay.current()
+		switch {
+		case s.RelaySeen():
+			return nil
+		case closed:
+			return errRelayDetached
+		}
+		select {
+		case <-attached:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
 // WaitRelay blocks until a relay is attached or ctx ends.
 func (s *Service) WaitRelay(ctx context.Context) error {
 	for {

@@ -51,6 +51,33 @@ func (s *Server) RestartDeadNovadsForTest(ctx context.Context, now time.Time) {
 	s.restartDeadNovads(ctx, now)
 }
 
+// AfterRepairForTest has f run between the start of a novad for a message and the
+// connection to it.
+func (s *Server) AfterRepairForTest(f func()) { s.afterRepairForTest = f }
+
+// HoldRepairForTest keeps the hub from starting any dead novad until release.
+func (s *Server) HoldRepairForTest() (release func()) {
+	s.novadRepair <- struct{}{}
+	return func() { <-s.novadRepair }
+}
+
+// PrepareMessageHostForTest gets a machine ready for a message.
+func (s *Server) PrepareMessageHostForTest(ctx context.Context, hostID string) error {
+	return s.prepareMessageHost(ctx, hostID)
+}
+
+// TryLockDeleteForTest takes what a delete of the sandbox holds, if it is free.
+func (s *Server) TryLockDeleteForTest(sandboxID string) (unlock func(), ok bool) {
+	return s.sandboxDeleteLocks.TryLock(sandboxID)
+}
+
+// SetRepairTimeForTest has each round of restartDeadNovads take d.
+func SetRepairTimeForTest(d time.Duration) func() {
+	orig := timeSince
+	timeSince = func(time.Time) time.Duration { return d }
+	return func() { timeSince = orig }
+}
+
 // WaitForAccountsForTest is what a run does before its session starts.
 func (s *Server) WaitForAccountsForTest(ctx context.Context, adapter provider.ProviderAdapter) error {
 	return poolRouter{s}.WaitForAccounts(ctx, adapter, "thread-1")

@@ -19,7 +19,7 @@ func TestPortHolder(t *testing.T) {
 	if addr == "" {
 		t.Skip("only runs for TestWhoHasPort")
 	}
-	ln, err := net.Listen("tcp", addr)
+	ln, err := net.Listen(os.Getenv("NOVA_TEST_HOLD_NETWORK"), addr)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -47,14 +47,16 @@ func TestWhoHasPort(t *testing.T) {
 		})
 	}
 	for _, tc := range []struct {
-		name, program, addr string
-		deleted             bool
-		want                PortUser
+		name, program, network, addr string
+		deleted                      bool
+		want                         PortUser
 	}{
-		{"novad", "novad", "127.0.0.1:0", false, PortUser{Novad: true}},
-		{"novad on every address, after an update", "novad", ":0", true, PortUser{Novad: true}},
-		{"another program", "some-server", "127.0.0.1:0", false, PortUser{Program: "some-server"}},
-		{"only on another address", "proxy", "127.0.0.2:0", false, PortUser{Nobody: true}},
+		{"novad", "novad", "tcp", "127.0.0.1:0", false, PortUser{Novad: true}},
+		{"novad on every address, after an update", "novad", "tcp", ":0", true, PortUser{Novad: true}},
+		{"another program", "some-server", "tcp", "127.0.0.1:0", false, PortUser{Program: "some-server"}},
+		{"only on another address", "proxy", "tcp", "127.0.0.2:0", false, PortUser{Nobody: true}},
+		{"another program on every address", "some-server", "tcp", ":0", false, PortUser{Program: "some-server"}},
+		{"only on every IPv6 address", "some-server", "tcp6", "[::]:0", false, PortUser{Nobody: true}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			exe := filepath.Join(t.TempDir(), tc.program)
@@ -62,7 +64,7 @@ func TestWhoHasPort(t *testing.T) {
 				t.Fatal(err)
 			}
 			cmd := exec.Command(exe, "-test.run=^TestPortHolder$")
-			cmd.Env = append(os.Environ(), "NOVA_TEST_HOLD_PORT="+tc.addr)
+			cmd.Env = append(os.Environ(), "NOVA_TEST_HOLD_PORT="+tc.addr, "NOVA_TEST_HOLD_NETWORK="+tc.network)
 			out, err := cmd.StdoutPipe()
 			if err == nil {
 				err = cmd.Start()

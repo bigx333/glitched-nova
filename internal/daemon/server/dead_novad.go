@@ -22,6 +22,8 @@ var (
 	deadNovadPauses = []time.Duration{time.Minute, 5 * time.Minute, 15 * time.Minute, 30 * time.Minute}
 	// deadNovadHealthy is how long a novad has to answer for the pauses to start over.
 	deadNovadHealthy = 10 * time.Minute
+
+	timeSince = time.Since
 )
 
 // novadWatch is what the hub saw of the novad in a sandbox. Only
@@ -36,6 +38,10 @@ type novadWatch struct {
 // errNotStarted is a sandbox that runs, without a novad.
 var errNotStarted = errors.New("novad could not be started")
 
+// errStoppedMeanwhile is a sandbox that was put to sleep after the hub had started
+// its novad again for a message. That must not wake it.
+var errStoppedMeanwhile = protocol.NewRPCError(protocol.ErrCodeUnavailable, "The machine was stopped before the message could be sent. Start the machine or send the message again.", false)
+
 // portTakenError is another program where novad should listen.
 type portTakenError struct{ program string }
 
@@ -45,13 +51,12 @@ func (e *portTakenError) Error() string {
 
 // restartDeadNovads looks for the Boat machines that run without their novad. The
 // next use of such a machine sets it up again. If somebody waits for it, the hub
-// does that by itself, one machine at a time. It never wakes a machine, and gives
-// none more time.
+// does that by itself. It never wakes a machine, and gives none more time.
 func (s *Server) restartDeadNovads(ctx context.Context, now time.Time) {
 	if s.cfg.SkipSandboxBootstrap {
 		return
 	}
-	oneByOne := make(chan struct{}, 1)
+	began := time.Now()
 	s.eachRunningSandbox(ctx, func(h protocol.Host) {
 		if h.Sandbox.ProviderID != protocol.SandboxProviderBoat || h.Status == protocol.HostStatusProvisioning {
 			return
@@ -78,11 +83,10 @@ func (s *Server) restartDeadNovads(ctx context.Context, now time.Time) {
 		if restart && now.Before(w.next) || !restart && h.Sandbox.NeedsBootstrap {
 			return
 		}
-		oneByOne <- struct{}{}
-		defer func() { <-oneByOne }()
-		dead, err := s.ifNovadIsDead(ctx, h.ID, restart)
+		dead, err := s.repairNovad(ctx, h.ID, restart)
 		if dead && restart {
-			w.next = now.Add(deadNovadPauses[min(w.restarts, len(deadNovadPauses)-1)])
+			// The pause is from the end of this one, which can take long.
+			w.next = now.Add(timeSince(began)).Add(deadNovadPauses[min(w.restarts, len(deadNovadPauses)-1)])
 			w.restarts++
 		}
 		if err == nil && dead && restart {
@@ -112,11 +116,31 @@ func (s *Server) somebodyWaitsFor(ctx context.Context, hostID string) bool {
 	})
 }
 
-// ifNovadIsDead asks a machine that didn't answer whether novad runs there. If
+// repairNovad asks a machine that didn't answer whether novad runs there. If
 // nothing has its port, the next use sets novad up, or this does so with restart.
 // A novad that is only slow stays, and so does another program, which the
 // machine's row then names.
-func (s *Server) ifNovadIsDead(ctx context.Context, hostID string, restart bool) (dead bool, err error) {
+//
+// It is the only way in which the hub starts novad on a machine that already runs
+// without one, for whomever: one machine at a time, and with all the locks of a stop
+// and a delete, so that it neither wakes a machine nor works on one that is deleted.
+func (s *Server) repairNovad(ctx context.Context, hostID string, restart bool) (dead bool, err error) {
+	select {
+	case s.novadRepair <- struct{}{}:
+		defer func() { <-s.novadRepair }()
+	case <-ctx.Done():
+		return false, ctx.Err()
+	}
+	h, err := s.store.GetHost(ctx, hostID)
+	if err != nil || h.Sandbox == nil {
+		return false, err
+	}
+	// Before the locks of whileBoatRuns, as a delete does.
+	unlock, ok := s.sandboxDeleteLocks.TryLock(h.Sandbox.SandboxID)
+	if !ok {
+		return false, nil // It is being deleted.
+	}
+	defer unlock()
 	err = s.whileBoatRuns(ctx, hostID, func(h protocol.Host, disconnect func(), inst protocol.SandboxInstance, exec sandboxExec) error {
 		if h.Sandbox.NeedsBootstrap && !restart {
 			return nil
