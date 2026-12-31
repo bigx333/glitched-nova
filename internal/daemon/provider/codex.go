@@ -2013,6 +2013,7 @@ func (s *codexSession) closeInput() {
 		sampleCancel()
 	}
 
+	s.ctrl.limitRoom()
 	if !alreadyClosed {
 		_ = s.stdin.Close() // Without writeMu: it ends a write to an agent that reads no more.
 	}
@@ -2020,7 +2021,6 @@ func (s *codexSession) closeInput() {
 
 func (s *codexSession) closeInternal(killGroup bool) error {
 	s.closeInput()
-	s.ctrl.limitRoom()
 	if killGroup {
 		_ = s.ctrl.KillProcessGroup()
 	}

@@ -628,7 +628,6 @@ func NewTurnControl(parent context.Context) *TurnControl {
 		noRoom:    make(chan struct{}),
 	}
 	tc.limitRoom = sync.OnceFunc(func() { time.AfterFunc(tc.roomLimit, func() { close(tc.noRoom) }) })
-	context.AfterFunc(ctx, tc.limitRoom)
 	return tc
 }
 
@@ -771,6 +770,7 @@ func (tc *TurnControl) Cancel() {
 	}
 	tc.mu.Unlock()
 
+	tc.limitRoom()
 	tc.cancelFn()
 	_ = tc.KillProcessGroup()
 }
