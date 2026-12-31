@@ -33,7 +33,7 @@ func threadLimitsTarget(st *state.AppState, threadID string) (limitsTarget, bool
 	if st == nil || threadID == "" {
 		return limitsTarget{}, false
 	}
-	th, ok := st.FindThread(threadID)
+	th, ok := st.KnownThread(threadID)
 	if !ok || th == nil {
 		return limitsTarget{}, false
 	}

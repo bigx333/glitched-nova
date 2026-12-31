@@ -4447,7 +4447,7 @@ func (s *AppState) ActivePromptSuggestion(tid string) (text string, runID string
 	if !exists || strings.TrimSpace(sug.Text) == "" {
 		return "", "", false
 	}
-	th, found := s.FindThread(tid)
+	th, found := s.KnownThread(tid)
 	if !found || th.Archived || th.ActiveRunID != "" || th.Status == protocol.ThreadStatusWorking {
 		return "", "", false
 	}

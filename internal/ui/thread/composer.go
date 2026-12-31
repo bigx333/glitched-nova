@@ -548,7 +548,7 @@ func groupedProvidersForHost(st *state.AppState, hostID string) []providerModelG
 
 func activeHostForComposer(st *state.AppState, cs *composerState, threadID string) string {
 	if threadID != "" && st != nil {
-		if th, ok := st.FindThread(threadID); ok && th.HostID != "" {
+		if th, ok := st.KnownThread(threadID); ok && th.HostID != "" {
 			return th.HostID
 		}
 	}
@@ -719,6 +719,10 @@ type composerDefaultsSnapshot struct {
 }
 
 func computeComposerDefaults(cur composerDefaultsSnapshot, st *state.AppState, threadID string) composerDefaultsSnapshot {
+	var th *protocol.Thread
+	if st != nil && threadID != "" {
+		th, _ = st.KnownThread(threadID)
+	}
 	if !cur.Initialized {
 		cur.Initialized = true
 		cur.RunOn = "worktree"
@@ -740,7 +744,7 @@ func computeComposerDefaults(cur composerDefaultsSnapshot, st *state.AppState, t
 				cur.PermissionMode = st.Preferences.DefaultPermissions
 			}
 			if threadID != "" {
-				if th, ok := st.FindThread(threadID); ok {
+				if th != nil {
 					if th.ProviderID != "" && th.ProviderID != cur.ProviderID {
 						cur.ProviderID, cur.ModelID = th.ProviderID, ""
 					}
@@ -771,24 +775,18 @@ func computeComposerDefaults(cur composerDefaultsSnapshot, st *state.AppState, t
 
 	// A thread's own settings count, wherever they were changed. On Home it
 	// is the preferences, until something is picked.
-	if st != nil && threadID != "" {
-		if th, ok := st.FindThread(threadID); ok {
-			cur.PermissionMode = st.ThreadAccess(th)
-			cur.follow(th, func() composerDefaultsSnapshot {
-				return computeComposerDefaults(composerDefaultsSnapshot{HostID: cur.HostID}, st, threadID)
-			})
-		}
-	} else if !cur.UserPickedPerm && st != nil {
-		if st.Preferences.DefaultPermissions != "" {
-			cur.PermissionMode = st.Preferences.DefaultPermissions
-		}
+	if th != nil {
+		cur.PermissionMode = st.ThreadAccess(th)
+		cur.follow(th, func() composerDefaultsSnapshot {
+			return computeComposerDefaults(composerDefaultsSnapshot{HostID: cur.HostID}, st, threadID)
+		})
+	} else if threadID == "" && !cur.UserPickedPerm && st != nil && st.Preferences.DefaultPermissions != "" {
+		cur.PermissionMode = st.Preferences.DefaultPermissions
 	}
 
 	// Keep speed synced with thread before manual override.
-	if !cur.UserPickedSpeed && st != nil && threadID != "" && cur.Speed == protocol.ModelSpeedStandard {
-		if th, ok := st.FindThread(threadID); ok && th.Speed != "" {
-			cur.Speed = th.Speed
-		}
+	if !cur.UserPickedSpeed && th != nil && cur.Speed == protocol.ModelSpeedStandard {
+		cur.Speed = th.Speed
 	}
 
 	if st == nil {
@@ -810,7 +808,7 @@ func computeComposerDefaults(cur composerDefaultsSnapshot, st *state.AppState, t
 	// Keep model/provider synced when daemon hydration or a CLI probe completes
 	// after the initial render pass.
 	if threadID != "" {
-		if th, ok := st.FindThread(threadID); ok {
+		if th != nil {
 			if cur.ProviderID == "" && th.ProviderID != "" {
 				cur.ProviderID = th.ProviderID
 			}
@@ -828,10 +826,8 @@ func computeComposerDefaults(cur composerDefaultsSnapshot, st *state.AppState, t
 	}
 
 	hostID := cur.HostID
-	if threadID != "" {
-		if th, ok := st.FindThread(threadID); ok && th.HostID != "" {
-			hostID = th.HostID
-		}
+	if th != nil && th.HostID != "" {
+		hostID = th.HostID
 	}
 	groups := groupedProvidersForHost(st, hostID)
 	if len(groups) == 0 {
@@ -1223,7 +1219,7 @@ func (cs *composerState) changeSettings(st *state.AppState, threadID string, p p
 	st.ChangeThreadSettings(p, func(edit func(*protocol.Thread)) {
 		cs.editSettings(func(t *protocol.Thread) {
 			edit(t)
-			if th, ok := st.FindThread(threadID); ok {
+			if th, ok := st.KnownThread(threadID); ok {
 				t.DefaultAccess = th.DefaultAccess
 			}
 			t.PermissionMode = st.ThreadAccess(t)
@@ -1268,7 +1264,7 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 			return false
 		}
 		st.Track(state.DomainThreads)
-		th, ok := st.FindThread(opts.ThreadID)
+		th, ok := st.KnownThread(opts.ThreadID)
 		return ok && th.Kind == protocol.ThreadKindCaptain
 	}
 
@@ -2363,7 +2359,7 @@ func ensurePromptSuggestionLoaded(st *state.AppState, cs *composerState, opts co
 	if !st.Preferences.PromptSuggestionsEnabled() {
 		return
 	}
-	th, ok := st.FindThread(opts.ThreadID)
+	th, ok := st.KnownThread(opts.ThreadID)
 	if !ok || th == nil || th.Archived || th.ActiveRunID != "" || th.Status == protocol.ThreadStatusWorking || st.BoatHostStatus(th.HostID).DeferReads {
 		return
 	}
@@ -2409,7 +2405,7 @@ func ensurePromptSuggestionLoaded(st *state.AppState, cs *composerState, opts co
 		if res.Suggestion == nil {
 			return
 		}
-		cur, found := st.FindThread(tid)
+		cur, found := st.KnownThread(tid)
 		if !found || cur == nil || cur.Archived || cur.ActiveRunID != "" || cur.Status == protocol.ThreadStatusWorking {
 			return
 		}
@@ -2520,7 +2516,7 @@ func renderPromptSuggestionBar(
 
 func composerWorkspaceRoot(st *state.AppState, cs *composerState, threadID string) string {
 	if st != nil && threadID != "" {
-		if th, ok := st.FindThread(threadID); ok && th != nil {
+		if th, ok := st.KnownThread(threadID); ok && th != nil {
 			if strings.TrimSpace(th.WorktreePath) != "" {
 				return strings.TrimSpace(th.WorktreePath)
 			}
@@ -2555,7 +2551,7 @@ func composerWorkspaceRoot(st *state.AppState, cs *composerState, threadID strin
 // composerWorkspaceHost is the machine composerWorkspaceRoot's folder is on.
 func composerWorkspaceHost(st *state.AppState, cs *composerState, threadID string) string {
 	if st != nil && threadID != "" {
-		if th, ok := st.FindThread(threadID); ok && th != nil {
+		if th, ok := st.KnownThread(threadID); ok && th != nil {
 			return th.HostID
 		}
 	}
@@ -3347,7 +3343,7 @@ func renderComposerFooter(st *state.AppState, cs *composerState, threadID string
 		cs.BranchRev.Get()
 		var th *protocol.Thread
 		if st != nil {
-			th, _ = st.FindThread(threadID)
+			th, _ = st.KnownThread(threadID)
 		}
 		wsLabel := "Scratch workspace"
 		wsIcon := "folder"

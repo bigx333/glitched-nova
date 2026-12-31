@@ -27,7 +27,7 @@ func canonicalThreadHost(st *state.AppState, hostID string) string {
 
 func composerTargetHost(st *state.AppState, newHostID, currentThreadID string) string {
 	if currentThreadID != "" {
-		if cur, ok := st.FindThread(currentThreadID); ok && cur != nil {
+		if cur, ok := st.KnownThread(currentThreadID); ok && cur != nil {
 			return canonicalThreadHost(st, cur.HostID)
 		}
 		return ""
@@ -52,7 +52,7 @@ func LinkableThread(st *state.AppState, newHostID, currentThreadID, draggedID st
 	if st == nil || draggedID == "" || state.IsPendingLaunchID(draggedID) || draggedID == currentThreadID {
 		return protocol.LinkedThreadRef{}, false
 	}
-	th, ok := st.FindThread(draggedID)
+	th, ok := st.KnownThread(draggedID)
 	if !ok || th == nil {
 		return protocol.LinkedThreadRef{}, false
 	}

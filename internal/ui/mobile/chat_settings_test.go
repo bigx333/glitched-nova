@@ -131,6 +131,39 @@ func settingsPhone(t *testing.T) (*pickyHub, *state.AppState, *Shell, *ui.Tester
 	return hub, st, sh, tt
 }
 
+func TestPhoneComposerOutsideLists(t *testing.T) {
+	be, st, sh, tt := settingsPhone(t)
+	st.Preferences.DefaultModelID = "b"
+	st.Preferences.DefaultPermissions = protocol.PermissionSupervised
+	st.CaptainRosters = nil
+	hub := &archiveBackend{be.mockMobileBackend, protocol.Thread{ID: "th-1", ProviderID: "claude", UpdatedAt: st.Threads[0].UpdatedAt,
+		ModelID: "c", Effort: protocol.EffortHigh, Speed: protocol.ModelSpeedUltrafast, PermissionMode: protocol.PermissionFullAccess}}
+	st.Backend = hub
+	refresh := func() {
+		st.ShowThreads(nil)
+		st.RefreshOpenThreads()
+		advanceFrames(tt, 200*time.Millisecond)
+	}
+	refresh()
+	sh.takeSettings(st, hub.th.ID)
+	findRect(t, tt, "Access Full access")
+	if !tt.HasText("Model C") {
+		t.Fatalf("model missing: %q", tt.Texts())
+	}
+	hub.th.ModelID, hub.th.Speed, hub.th.PermissionMode = "a", protocol.ModelSpeedStandard, protocol.PermissionAutoEdit
+	refresh()
+	findRect(t, tt, "Access Auto-accept edits")
+	if !tt.HasText("Model A") {
+		t.Fatalf("model did not change: %q", tt.Texts())
+	}
+	typeDraft(tt, sh, "Hello")
+	tapByLabel(t, tt, "Send message")
+	// The hub uses the chat's own access. The phone sends no override.
+	if len(be.sent) != 1 || be.sent[0].ModelID != "a" || be.sent[0].Speed != protocol.ModelSpeedStandard || be.sent[0].PermissionMode != "" {
+		t.Fatalf("sent %+v", be.sent)
+	}
+}
+
 func TestPhoneSettingsTheHubRefuses(t *testing.T) {
 	for _, set := range phoneSettings() {
 		for _, tc := range []struct {

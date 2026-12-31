@@ -77,7 +77,7 @@ func composerImagesUnsupported(st *state.AppState, cs *composerState, threadID s
 	}
 	providerID := cs.ProviderID.Get()
 	if providerID == "" && threadID != "" {
-		if th, ok := st.FindThread(threadID); ok && th != nil {
+		if th, ok := st.KnownThread(threadID); ok && th != nil {
 			providerID = th.ProviderID
 		}
 	}

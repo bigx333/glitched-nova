@@ -21,7 +21,7 @@ func SandboxGitHubNotice(st *state.AppState, threadID string, draw func(message,
 	}
 	c := ui.Current()
 	hostID := func() string {
-		if th, ok := st.FindThread(threadID); ok && th != nil {
+		if th, ok := st.KnownThread(threadID); ok && th != nil {
 			return th.HostID
 		}
 		return ""

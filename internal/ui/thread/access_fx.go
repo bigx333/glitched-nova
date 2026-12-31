@@ -106,7 +106,7 @@ func AccessIcon(mode protocol.PermissionMode, size float32, col func() style.Col
 
 // CaptainAccessMenu adds the access of a Captain to m.
 func CaptainAccessMenu(m *ui.Menu, st *state.AppState, captainID string) {
-	th, ok := st.FindThread(captainID)
+	th, ok := st.KnownThread(captainID)
 	if !ok || th.Kind != protocol.ThreadKindCaptain {
 		return
 	}
@@ -536,7 +536,7 @@ func renderPermissionModeButton(st *state.AppState, cs *composerState, keyPrefix
 			return true
 		}
 		_ = st.Track(state.DomainThreads)
-		th, _ := st.FindThread(threadID)
+		th, _ := st.KnownThread(threadID)
 		return HasPlanMode(th)
 	}
 
