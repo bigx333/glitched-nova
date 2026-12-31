@@ -13,6 +13,7 @@ import (
 
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/panes"
+	"glitched-nova/internal/ui/prcontrols"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/thread"
 )
@@ -329,24 +330,43 @@ const (
 		"Don't merge the pull request itself. "
 )
 
+// ownThread returns the thread that pr belongs to, if it is there to be asked.
+func ownThread(st *state.AppState, pr *protocol.PullRequest) (id string, ok bool) {
+	if th, known := st.KnownThread(pr.LinkedThreadID); known && !th.Archived {
+		return th.ID, true
+	}
+	return "", false
+}
+
 // CanFixChecks says that an agent can be asked to fix the checks of pr that
-// failed. An Autopilot that is at work on them does it by itself.
+// failed. It is called in a DomainData binding, and has the Autopilot of its
+// thread read if it isn't known yet.
 func CanFixChecks(st *state.AppState, pr *protocol.PullRequest) bool {
+	if id, ok := ownThread(st, pr); ok && FailedChecks(pr) != "" && prcontrols.Has(id, *pr) {
+		prcontrols.Of(st, id, *pr)
+	}
+	return canFixChecks(st, pr)
+}
+
+func canFixChecks(st *state.AppState, pr *protocol.PullRequest) bool {
 	if FailedChecks(pr) == "" {
 		return false
 	}
-	if pr.LinkedThreadID == "" {
+	id, ok := ownThread(st, pr)
+	if !ok || !prcontrols.Has(id, *pr) {
 		return true
 	}
-	a := st.PRAutopilot(pr.LinkedThreadID).Value
-	return !a.Enabled || a.NeedsUser || a.PRNumber != pr.Number || !strings.EqualFold(a.RepoFullName, pr.RepoFullName)
+	// An Autopilot at work on them fixes them by itself. One that isn't known yet may be.
+	ap := st.PRAutopilot(id)
+	a := ap.Value
+	return ap.Loaded && (!a.Enabled || a.NeedsUser || a.PRNumber != pr.Number || !strings.EqualFold(a.RepoFullName, pr.RepoFullName))
 }
 
 // FixChecks has the checks of a pull request that failed fixed: by the thread
 // that it belongs to, or by a new one. It calls open with that thread.
 func (m *State) FixChecks(st *state.AppState, prID string, open func(threadID string)) {
 	pr := Find(st, prID)
-	if pr == nil || !CanFixChecks(st, pr) {
+	if pr == nil || !canFixChecks(st, pr) {
 		return
 	}
 	// Anyone can name a check and write to its log, so the prompt has neither.
@@ -360,9 +380,8 @@ func (m *State) FixChecks(st *state.AppState, prID string, open func(threadID st
 		"Run what failed here, if it can run here, and commit. "+
 		pushToItsHead+
 		"If you can't find the cause, or can't push to that branch, stop and say so.", pr.Number, pr.BaseBranch, pr.RepoFullName)
-	if th, ok := st.KnownThread(pr.LinkedThreadID); ok && !th.Archived {
+	if id, ok := ownThread(st, pr); ok {
 		// Opened at once: a message that can't go out waits there.
-		id := th.ID
 		panes.AskThread(st, id, prompt)
 		open(id)
 		return

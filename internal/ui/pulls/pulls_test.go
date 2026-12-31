@@ -209,6 +209,11 @@ func TestFailedChecksGoToTheAgent(t *testing.T) {
 			*a = auto
 			a.NeedsUser = true
 		}, 1, 0, "own"},
+		"Autopilot isn't known": {func(*protocol.PullRequest, *protocol.Thread, *protocol.PRAutopilot) {}, 0, 0, ""},
+		"archived, with Autopilot": {func(_ *protocol.PullRequest, th *protocol.Thread, a *protocol.PRAutopilot) {
+			*a, th.Archived = auto, true
+		}, 0, 1, "t"},
+		"not in the lists, with Autopilot": {func(_ *protocol.PullRequest, th *protocol.Thread, a *protocol.PRAutopilot) { *a, th.ID = auto, "other" }, 0, 1, "t"},
 		"merged": {func(pr *protocol.PullRequest, _ *protocol.Thread, _ *protocol.PRAutopilot) {
 			pr.State = protocol.PullStateMerged
 		}, 0, 0, ""},
@@ -217,7 +222,9 @@ func TestFailedChecksGoToTheAgent(t *testing.T) {
 		hub := &askedHub{}
 		st := state.NewAppState(hub)
 		pr, th := pull, protocol.Thread{ID: "own"}
-		c.change(&pr, &th, &st.PRAutopilot("own").Value)
+		ap := st.PRAutopilot("own")
+		ap.Loaded = name != "Autopilot isn't known"
+		c.change(&pr, &th, &ap.Value)
 		st.Pulls, st.Threads = []protocol.PullRequest{pr}, []protocol.Thread{th}
 		opened := ""
 		New().FixChecks(st, pr.ID, func(id string) { opened = id })
