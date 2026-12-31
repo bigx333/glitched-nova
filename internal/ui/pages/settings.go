@@ -24,6 +24,7 @@ import (
 	"glitched-nova/internal/ui/shell"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
+	"glitched-nova/internal/ui/thread"
 )
 
 type settingsPageState struct {
@@ -2215,16 +2216,24 @@ func (p *Pages) renderSettingsProvidersModels(st *state.AppState, q func() strin
 			})
 		})
 
-		effortOpts := []string{"low", "medium", "high", "xhigh", "max"}
+		efforts := []protocol.ReasoningEffort{protocol.EffortLow, protocol.EffortMedium, protocol.EffortHigh, protocol.EffortXHigh, protocol.EffortMax}
+		var effortOpts []string // as the model picker names them
+		for _, e := range efforts {
+			effortOpts = append(effortOpts, thread.EffortLabel(e))
+		}
 		curEffSig := prefStringSignal(st, func() string {
-			return nonEmpty(string(st.Preferences.DefaultEffort), "medium")
+			return thread.EffortLabel(cmp.Or(st.Preferences.DefaultEffort, protocol.EffortMedium))
 		})
 		settingRowItem("mod-def-effort", "Default reasoning effort", "Controls default reasoning depth for new conversations.", "effort reasoning model", q, pal, func() {
 			setSelect(curEffSig, effortOpts, 130).
 				Key("set-def-effort").
 				Style(style.Height(style.Auto)).
 				OnChange(func() {
-					st.Preferences.DefaultEffort = protocol.ReasoningEffort(curEffSig.Peek())
+					i := slices.Index(effortOpts, curEffSig.Peek())
+					if i < 0 {
+						return
+					}
+					st.Preferences.DefaultEffort = efforts[i]
 					persistPrefs(st)
 				})
 		})

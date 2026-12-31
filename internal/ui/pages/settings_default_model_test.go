@@ -119,3 +119,26 @@ func TestSettingsSearchProviderKeepsDefaultModelRow(t *testing.T) {
 		}
 	}
 }
+
+// The effort levels have the names of the model picker, and are saved under
+// those of the protocol.
+func TestSettingsDefaultEffortHasThePickersNames(t *testing.T) {
+	bk := newRecordingBackend()
+	st := seedPagesTestStateWithBackend(bk)
+	st.Preferences.DefaultEffort = protocol.EffortXHigh
+	tt := ui.NewTester(func() { shell.RootView(st, newTestPages().RouteRenderer()) }, 1440, 1600)
+	t.Cleanup(tt.Close)
+	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "models"})
+	tt.Frame()
+	if err := tt.Click("Extra high"); err != nil {
+		t.Fatalf("%v; texts=%q", err, tt.Texts())
+	}
+	tt.Frame()
+	if err := chooseSelectOption(tt, "Max"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if st.Preferences.DefaultEffort != protocol.EffortMax || !tt.HasText("Max") {
+		t.Errorf("the default is %q; texts=%q", st.Preferences.DefaultEffort, tt.Texts())
+	}
+}

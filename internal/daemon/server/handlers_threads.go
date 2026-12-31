@@ -1257,7 +1257,8 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 					seen[th.ID] = struct{}{}
 				}
 			}
-			for _, remote := range s.threadsElsewhere(ctx, p) {
+			lists, asleep := s.threadsElsewhere(ctx, p)
+			for _, remote := range lists {
 				listed := len(remote.Threads)
 				remote.Threads = byRecord(remote.Threads)
 				remote.Total -= listed - len(remote.Threads)
@@ -1274,7 +1275,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 				}
 				res.Total += remote.Total
 			}
-			for _, th := range byRecord(s.cachedThreadsForStoppedSandboxes(ctx)) {
+			for _, th := range byRecord(asleep) {
 				if th.ID == "" {
 					continue
 				}
@@ -3153,7 +3154,8 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 			}
 		}
 		s.hydrateThreadsAttention(ctx, captains)
-		for _, remote := range s.threadsElsewhere(ctx, protocol.ThreadListParams{Kind: protocol.ThreadKindCaptain}) {
+		lists, asleep := s.threadsElsewhere(ctx, protocol.ThreadListParams{Kind: protocol.ThreadKindCaptain})
+		for _, remote := range lists {
 			for _, th := range remote.Threads {
 				if _, exists := seen[th.ID]; exists && th.ID != "" {
 					continue
@@ -3162,7 +3164,7 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 				captains = append(captains, th)
 			}
 		}
-		for _, th := range s.cachedThreadsForStoppedSandboxes(ctx) {
+		for _, th := range asleep {
 			if th.ID == "" || th.Archived || th.Kind != protocol.ThreadKindCaptain {
 				continue
 			}
