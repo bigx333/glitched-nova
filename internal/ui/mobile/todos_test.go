@@ -1,8 +1,6 @@
 package mobile
 
 import (
-	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -15,33 +13,15 @@ import (
 	"glitched-nova/internal/ui/state"
 )
 
-type phoneTodoHub struct {
-	*mockMobileBackend
-	todos []protocol.TodoItem
-	fail  error
-}
-
-func (h *phoneTodoHub) Call(ctx context.Context, method string, params, result any) error {
-	if p, ok := params.(protocol.ThreadUpdateParams); ok && p.TodoChange != nil {
-		if h.fail != nil {
-			return h.fail
-		}
-		h.todos = p.TodoChange.Apply(h.todos)
-		return copyJSON(protocol.Thread{ID: p.ID, Todos: h.todos, TodoChangeDone: true}, result)
-	}
-	return h.mockMobileBackend.Call(ctx, method, params, result)
-}
-
-// todoPhone is a narrow phone in the chat of a thread with todos.
-func todoPhone(t *testing.T, todos ...protocol.TodoItem) (*phoneTodoHub, *state.AppState, *Shell, *ui.Tester) {
+// todoPhone is a narrow phone in the chat of a working thread with todos.
+func todoPhone(t *testing.T, todos ...protocol.TodoItem) (*state.AppState, *Shell, *ui.Tester) {
 	t.Helper()
-	be, st, sh, tt := busyPhone(t, true, "")
-	hub := &phoneTodoHub{mockMobileBackend: be, todos: todos}
-	st.Backend = hub
+	_, st, sh, tt := busyPhone(t, true, "")
 	st.Threads[0].Todos = slices.Clone(todos)
+	st.Threads[0].Status = protocol.ThreadStatusWorking
 	st.Notify()
 	advanceFrames(tt, 200*time.Millisecond)
-	return hub, st, sh, tt
+	return st, sh, tt
 }
 
 func someTodos() []protocol.TodoItem {
@@ -58,19 +38,22 @@ func openTodoSheet(t *testing.T, tt *ui.Tester, strip string) {
 	advanceFrames(tt, 600*time.Millisecond)
 }
 
-func wantChecked(t *testing.T, tt *ui.Tester, title string, want bool) {
+// wantTodo checks that title is in the list with that status, and only shown.
+func wantTodo(t *testing.T, tt *ui.Tester, title, status string) {
 	t.Helper()
-	box, ok := tt.AccessByRole(ui.RoleCheckBox, title)
-	if !ok {
-		t.Fatalf("no check box %q; texts=%q", title, tt.Texts())
+	if _, ok := tt.AccessByRole(ui.RoleListItem, title+", "+status); !ok {
+		t.Errorf("%q is not shown as %s; texts=%q", title, status, tt.Texts())
 	}
-	if box.Checked != want {
-		t.Errorf("%q checked = %v, want %v", title, box.Checked, want)
+	if _, ok := tt.AccessByRole(ui.RoleCheckBox, title); ok {
+		t.Errorf("%q is a check box", title)
+	}
+	if _, ok := tt.Find("Delete " + title); ok {
+		t.Errorf("the user can delete %q", title)
 	}
 }
 
 func TestPhoneTodosFollowTheAgent(t *testing.T) {
-	_, st, _, tt := todoPhone(t)
+	st, _, tt := todoPhone(t)
 	if tt.HasText("To-dos") {
 		t.Fatal("a thread without a list shows one")
 	}
@@ -88,15 +71,27 @@ func TestPhoneTodosFollowTheAgent(t *testing.T) {
 		t.Fatalf("the line above the chat is %v; texts=%q", strip, tt.Texts())
 	}
 	openTodoSheet(t, tt, "To-dos: 1 of 3 done. Write the fix")
-	wantChecked(t, tt, "Read the code", true)
-	wantChecked(t, tt, "Write the fix", false)
+	wantTodo(t, tt, "Read the code", "Done")
+	wantTodo(t, tt, "Write the fix", "In progress")
+	wantTodo(t, tt, "Run the tests", "Open")
+	if _, ok := tt.Find("Add a to-do"); ok {
+		t.Error("the user can add a to-do")
+	}
+
+	// The run ends and leaves items open.
+	st.Threads[0].Status, st.Threads[0].ActiveRunID = protocol.ThreadStatusIdle, ""
+	set(someTodos())
+	wantTodo(t, tt, "Write the fix", "Open")
+	if !tt.HasText("2 left") {
+		t.Errorf("the line above the chat looks like work; texts=%q", tt.Texts())
+	}
 
 	next := someTodos()
 	next[1].Status, next[2].Status = "completed", "completed"
 	set(next)
-	wantChecked(t, tt, "Run the tests", true)
-	if !tt.HasText("All done") || !tt.HasText("3/3") {
-		t.Errorf("not shown as finished; texts=%q", tt.Texts())
+	wantTodo(t, tt, "Run the tests", "Done")
+	if tt.HasText("3/3") {
+		t.Errorf("the line above the chat stays when everything is done; texts=%q", tt.Texts())
 	}
 	set(nil)
 	if tt.HasText("Run the tests") || !tt.HasText("The agent has no to-dos now.") {
@@ -104,52 +99,17 @@ func TestPhoneTodosFollowTheAgent(t *testing.T) {
 	}
 }
 
-func TestPhoneTodoTick(t *testing.T) {
-	hub, st, _, tt := todoPhone(t, someTodos()...)
-	openTodoSheet(t, tt, "To-dos: 1 of 3 done. Write the fix")
-	tapByLabel(t, tt, "Run the tests")
-	wantChecked(t, tt, "Run the tests", true)
-	tapByLabel(t, tt, "Read the code")
-	wantChecked(t, tt, "Read the code", false)
-	if hub.todos[0].Status != "pending" || hub.todos[2].Status != "completed" {
-		t.Errorf("the hub has %+v", hub.todos)
-	}
-
-	hub.fail = errors.New("the thread is read-only")
-	tapByLabel(t, tt, "Write the fix")
-	advanceFrames(tt, 100*time.Millisecond)
-	wantChecked(t, tt, "Write the fix", false)
-	if st.Threads[0].Todos[1].Status != "in_progress" || !tt.HasText("The change wasn't saved. the thread is read-only") {
-		t.Errorf("a failed change: %+v; texts=%q", st.Threads[0].Todos, tt.Texts())
-	}
-	hub.fail = nil
-	tapByLabel(t, tt, "Write the fix")
-	advanceFrames(tt, 100*time.Millisecond)
-	wantChecked(t, tt, "Write the fix", true)
-	if tt.HasText("The change wasn't saved. the thread is read-only") {
-		t.Error("the reason stays after a change that was saved")
-	}
-}
-
 // A Captain, and crew known only from its roster, show their lists too.
 func TestPhoneTodosOfCaptainAndCrew(t *testing.T) {
-	hub, st, sh, tt := todoPhone(t)
-	hub.todos = someTodos()
+	st, sh, tt := todoPhone(t)
 	st.Captains = []protocol.Thread{{ID: "cap", Kind: protocol.ThreadKindCaptain, Title: "Captain", Todos: someTodos()}}
 	st.CaptainRosters = map[string][]protocol.Thread{"cap": {{ID: "far", HostID: "host-boat-1", Title: "Far", Todos: someTodos()}}}
-	for id, get := range map[string]func() []protocol.TodoItem{
-		"cap": func() []protocol.TodoItem { return st.Captains[0].Todos },
-		"far": func() []protocol.TodoItem { return st.CaptainRosters["cap"][0].Todos },
-	} {
-		hub.todos = someTodos()
+	for _, id := range []string{"cap", "far"} {
 		messagesLoaded(st, sh, id)
 		sh.openThread(st, id)
 		advanceFrames(tt, 200*time.Millisecond)
-		openTodoSheet(t, tt, "To-dos: 1 of 3 done. Write the fix")
-		tapByLabel(t, tt, "Run the tests")
-		if get()[2].Status != "completed" || hub.todos[2].Status != "completed" {
-			t.Errorf("%s: shows %+v, the hub has %+v", id, get(), hub.todos)
-		}
+		openTodoSheet(t, tt, "To-dos: 1 of 3 done. 2 left")
+		wantTodo(t, tt, "Run the tests", "Open")
 		sh.TodoSheetOpen = false
 		sh.Sync()
 		advanceFrames(tt, 600*time.Millisecond)
@@ -163,7 +123,7 @@ func TestPhoneTodosLongList(t *testing.T) {
 	}
 	long := strings.TrimSpace(strings.Repeat("check every screen again ", 8))
 	todos[1].Title = long
-	_, _, _, tt := todoPhone(t, todos...)
+	_, _, tt := todoPhone(t, todos...)
 
 	// The keyboard is open: the line, the chat and the composer all fit.
 	tt.SetInsets(20, 0, 300, 0)
@@ -189,39 +149,13 @@ func TestPhoneTodosLongList(t *testing.T) {
 	}
 }
 
-// A thread without to-dos gets its first one from the menu.
-func TestPhoneTodoAddAndDelete(t *testing.T) {
-	hub, st, sh, tt := todoPhone(t)
+// The menu opens the list, and from a list of threads the thread's chat first.
+func TestPhoneTodosFromTheMenu(t *testing.T) {
+	st, sh, tt := todoPhone(t)
 	press(t, tt, "Thread menu")
 	pressRow(t, tt, "To-dos")
 	wantTexts(t, tt, "The agent has no to-dos now.")
-	add := func(title string) {
-		t.Helper()
-		tapByLabel(t, tt, "New to-do")
-		tt.Type(title)
-		advanceFrames(tt, 100*time.Millisecond)
-		tapByLabel(t, tt, "Save to-do")
-		advanceFrames(tt, 200*time.Millisecond)
-	}
-	if _, ok := tt.Find("New to-do"); ok {
-		t.Error("the sheet opens with the keyboard")
-	}
-	press(t, tt, "Add a to-do")
-	add("  ")
-	add("Ship it")
-	add("Tell the others")
-	if len(hub.todos) != 2 || hub.todos[0].Title != "Ship it" || hub.todos[0].Status != "pending" || hub.todos[0].ID == hub.todos[1].ID {
-		t.Fatalf("the hub has %+v", hub.todos)
-	}
-	wantChecked(t, tt, "Tell the others", false)
-	tapByLabel(t, tt, "Delete Ship it")
-	advanceFrames(tt, 200*time.Millisecond)
-	if len(hub.todos) != 1 || hub.todos[0].Title != "Tell the others" {
-		t.Fatalf("the hub has %+v", hub.todos)
-	}
-	wantNoTexts(t, tt, "Ship it")
 
-	// From a list the menu goes to the thread's chat first.
 	sh.TodoSheetOpen, sh.ActiveThreadID = false, ""
 	sh.Sync()
 	sh.openTodos(st, st.Threads[0].ID)
@@ -229,5 +163,4 @@ func TestPhoneTodoAddAndDelete(t *testing.T) {
 	if sh.ActiveThreadID != st.Threads[0].ID {
 		t.Error("the to-dos are shown over another screen")
 	}
-	wantTexts(t, tt, "Tell the others")
 }

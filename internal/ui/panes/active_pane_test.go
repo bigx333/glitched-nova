@@ -139,7 +139,6 @@ func TestFlushBeforeFocusOnShownInputs(t *testing.T) {
 	}{
 		{"shell find", state.PaneTab{ID: "tab-shell", Kind: state.PaneShell}, "Find", "Find in terminal scrollback..."},
 		{"files new", state.PaneTab{ID: "tab-files", Kind: state.PaneFiles}, "New", "New file path"},
-		{"overview todo", state.PaneTab{ID: "tab-overview", Kind: state.PaneOverview}, "Add", "Add thread todo..."},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
