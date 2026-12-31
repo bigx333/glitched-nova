@@ -543,8 +543,8 @@ func TestAnAccessChangedAsAPickedOneIsHandedOverCounts(t *testing.T) {
 		}
 		req := openPlan(t, eng, st, th.ID)
 		eng.allowPlan(ctx, eng.session(th.ID), req, edits, func(after protocol.PermissionMode) error {
-			if after != edits {
-				t.Errorf("the agent gets %s", after)
+			if picked := eng.PickedAccess(th.ID); after != edits || picked != edits {
+				t.Errorf("the agent gets %s, and its calls %s", after, picked)
 			}
 			_, err := st.UpdateThread(ctx, protocol.ThreadUpdateParams{ID: th.ID, PermissionMode: &c.later})
 			return err
@@ -623,5 +623,28 @@ func TestAPlanThatTheAgentRefusesSaysWhy(t *testing.T) {
 	}
 	if got := planOf(t, st, th.ID); got != (protocol.PlanCall{Plan: planText, Decision: "allow", Problem: "no such sandbox"}) {
 		t.Errorf("the chat keeps %+v", got)
+	}
+}
+
+// An agent that doesn't confirm the picked access is stopped, as it still waits
+// with a plan that was answered.
+func TestAnAgentThatDoesNotConfirmThePickedAccessIsStopped(t *testing.T) {
+	ctx := t.Context()
+	eng, st, mock := newMockEngine(t, planTurn())
+	th, err := st.CreateThread(ctx, protocol.ThreadCreateParams{Title: "T", ProviderID: provider.MockDriverID, ModelID: "mock-fast", PermissionMode: protocol.PermissionPlan, AccessBeforePlan: protocol.PermissionSupervised})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := openPlan(t, eng, st, th.ID)
+	mock.Sessions()[0].RefuseAnswers(provider.ErrPlanAccess)
+	if _, _, err := eng.AnswerRequest(ctx, "", pickedPlan(req.ID, protocol.PermissionAutoEdit)); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, 5*time.Second, func() bool { return !eng.HasActiveRun(th.ID) }, "the turn goes on")
+	if now, _ := st.GetThread(ctx, th.ID); now.PermissionMode != protocol.PermissionPlan {
+		t.Errorf("the thread has %q", now.PermissionMode)
+	}
+	if got := planOf(t, st, th.ID).Problem; got != provider.ErrPlanAccess.Error() {
+		t.Errorf("the card says %q", got)
 	}
 }

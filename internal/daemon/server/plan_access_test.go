@@ -6,8 +6,16 @@ import (
 	"testing"
 
 	"glitched-nova/internal/daemon/provider"
+	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
 )
+
+func planTurn() provider.MockTurnScript {
+	return provider.MockTurnScript{TextChunks: []string{"done"}, Requests: []provider.MockRequestScript{{
+		ID: "plan", ToolCallID: "call-plan", Kind: protocol.RequestKindPermission, Title: "Approve plan",
+		ToolName: protocol.ToolExitPlan, Description: "Do X", RawInput: true, OnceOnly: true,
+	}}}
+}
 
 // The access that the user picked for a plan reaches the agent on another
 // machine with the answer. A machine that is too old to know of it gets no
@@ -16,10 +24,7 @@ func TestAPlanOnAnotherMachineTakesThePickedAccess(t *testing.T) {
 	t.Parallel()
 	const plan, ask, full = protocol.PermissionPlan, protocol.PermissionSupervised, protocol.PermissionFullAccess
 	link := newSilentLink(t)
-	h := newSleepyHubVia(t, protocol.SandboxProviderBoat, link, provider.MockTurnScript{TextChunks: []string{"done"}, Requests: []provider.MockRequestScript{{
-		ID: "plan", ToolCallID: "call-plan", Kind: protocol.RequestKindPermission, Title: "Approve plan",
-		ToolName: protocol.ToolExitPlan, Description: "Do X", RawInput: true, OnceOnly: true,
-	}}})
+	h := newSleepyHubVia(t, protocol.SandboxProviderBoat, link, planTurn())
 	ctx := t.Context()
 	for _, mode := range []protocol.PermissionMode{ask, plan} {
 		if _, err := h.cli.ThreadUpdate(ctx, protocol.ThreadUpdateParams{ID: h.thread, PermissionMode: &mode}); err != nil {
@@ -61,8 +66,19 @@ func TestAPlanOnAnotherMachineTakesThePickedAccess(t *testing.T) {
 		t.Fatalf("the agent got %+v", h.resolutions())
 	}
 
-	if res, err := pick(full); err != nil || !res.Answered || res.Resolution.Access != full {
+	hub := h.hub.Store()
+	if err := hub.SaveRemoteCaptain(ctx, store.RemoteCaptain{HostID: h.hostID, CaptainCard: store.CaptainCard{Thread: protocol.Thread{ID: h.thread, Kind: protocol.ThreadKindCaptain, PermissionMode: plan}}}); err != nil {
+		t.Fatal(err)
+	}
+	answer := func() (res protocol.RequestResolveResult, err error) {
+		err = h.cli.CallWithCommandID(ctx, protocol.MethodRequestResolve, "yes", protocol.RequestResolveParams{ID: card.ID, ThreadID: h.thread, HostID: h.hostID, Resolution: protocol.RuntimeRequestResolution{Decision: "allow", Access: full}}, &res)
+		return res, err
+	}
+	if res, err := answer(); err != nil || !res.Answered || res.Resolution.Access != full {
 		t.Fatalf("answer: %+v, %v", res, err)
+	}
+	if c, err := hub.RemoteCaptain(ctx, h.thread); err != nil || c.PermissionMode != full {
+		t.Errorf("the hub has %q for the Captain, %v", c.PermissionMode, err)
 	}
 	waitUntil(t, "the answer", func() bool { return len(h.resolutions()) == 1 })
 	if got := h.resolutions()[0].Resolution["afterPlan"]; got != string(full) {
@@ -72,4 +88,71 @@ func TestAPlanOnAnotherMachineTakesThePickedAccess(t *testing.T) {
 	if th, err := h.cli.ThreadGet(ctx, h.thread); err != nil || th.PermissionMode != full || strings.TrimSpace(string(th.AccessAfterPlan)) != "" {
 		t.Errorf("the thread has %+v, %v", th, err)
 	}
+
+	// The same answer, sent again after the user has lowered the access.
+	lower := ask
+	if _, err := h.cli.ThreadUpdate(ctx, protocol.ThreadUpdateParams{ID: h.thread, PermissionMode: &lower}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := answer(); err != nil {
+		t.Fatal(err)
+	}
+	if c, err := hub.RemoteCaptain(ctx, h.thread); err != nil || c.PermissionMode != ask {
+		t.Errorf("after the old answer, the hub has %q for the Captain, %v", c.PermissionMode, err)
+	}
+}
+
+// An answer that waited for its machine and is refused there says why.
+func TestAWaitingPlanAnswerThatIsRefusedSaysWhy(t *testing.T) {
+	t.Parallel()
+	h := newSleepyHub(t, protocol.SandboxProviderBoat, planTurn())
+	card := h.askAndSleep()
+	h.resolve(card.ID, protocol.RuntimeRequestResolution{Decision: "allow", Access: protocol.PermissionFullAccess})
+	h.awaitWake()
+	h.agent.Sessions()[0].SetPlanAccessProblem(protocol.PermissionFullAccess, "Not here.")
+	h.wake()
+	waitUntil(t, "the refusal", func() bool { q := h.waiting(); return len(q) == 1 && strings.Contains(q[0].Error, "Not here.") })
+	if got := h.resolutions(); len(got) != 0 {
+		t.Errorf("the agent got %+v", got)
+	}
+}
+
+// The calls of an agent that carries out a plan are held to the access that was
+// picked for it, also once another window has given the thread more.
+func TestTheCallsOfAPlannedTurnKeepToThePickedAccess(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	turn := planTurn()
+	turn.WaitUntilStopped = true
+	srv := startTestServer(t, provider.NewMockAdapter(turn))
+	user := newConnectedClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
+	th, err := user.ThreadCreate(ctx, protocol.ThreadCreateParams{Title: "T", ProviderID: provider.MockDriverID, ModelID: "mock-fast", PermissionMode: protocol.PermissionPlan})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := user.MessageSend(ctx, protocol.MessageSendParams{ThreadID: th.ID, Text: "plan it"}); err != nil {
+		t.Fatal(err)
+	}
+	var cards *protocol.RequestListResult
+	waitUntil(t, "the plan", func() bool {
+		cards, err = user.RequestList(ctx, protocol.RequestListParams{ThreadID: th.ID, Status: protocol.RequestStatusPending})
+		return err == nil && len(cards.Requests) == 1
+	})
+	if _, err := user.RequestResolve(ctx, protocol.RequestResolveParams{ID: cards.Requests[0].ID, ThreadID: th.ID, Resolution: protocol.RuntimeRequestResolution{Decision: "allow", Access: protocol.PermissionSupervised}}); err != nil {
+		t.Fatal(err)
+	}
+	full := protocol.PermissionFullAccess
+	if _, err := user.ThreadUpdate(ctx, protocol.ThreadUpdateParams{ID: th.ID, PermissionMode: &full}); err != nil {
+		t.Fatal(err)
+	}
+	agent := newAgentClient(t, srv, th.ID)
+	more := func() error {
+		_, err := agent.ThreadCreate(ctx, protocol.ThreadCreateParams{Title: "More", ParentThreadID: th.ID, ProviderID: provider.MockDriverID, ModelID: "mock-fast", PermissionMode: full})
+		return err
+	}
+	wantForbidden(t, "a thread with more", more())
+	if _, err := user.ThreadStop(ctx, protocol.ThreadStopParams{ThreadID: th.ID}); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, "the raised access, after the turn", func() bool { return more() == nil })
 }

@@ -79,6 +79,10 @@ type Session interface {
 	ProviderSessionID() string
 }
 
+// ErrPlanAccess is the answer of RespondRequest if the agent didn't confirm the
+// access that the user picked for its plan. The plan waits on in the agent.
+var ErrPlanAccess = errors.New("Claude Code didn't confirm the access you picked, so Nova stopped it before it began the plan.")
+
 // PlanAccessSession is implemented by sessions that may not be able to carry out
 // a plan with some access.
 type PlanAccessSession interface {
@@ -289,10 +293,6 @@ const HubRulesOff = "The hub's rules don't apply here\n\nYour organisation's pol
 // FullAccessOff is the notice that Claude Code doesn't give full access. Its first
 // line has to fit on a phone.
 const FullAccessOff = "Full access is turned off\n\nThe Claude Code settings don't allow it, so Claude asks before it changes something."
-
-// PlanAccessOver is the notice that Claude Code went on from its plan with more
-// than it was told.
-const PlanAccessOver = "The agent was stopped\n\nClaude Code began the plan with more access than you allowed, so Nova stopped it."
 
 // AgentEvent is the normalized event union emitted by all provider sessions.
 type AgentEvent struct {

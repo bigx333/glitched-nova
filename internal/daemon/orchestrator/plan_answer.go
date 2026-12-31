@@ -3,6 +3,7 @@ package orchestrator
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"time"
@@ -113,10 +114,20 @@ func (e *Engine) allowPlan(ctx context.Context, as *activeSession, req protocol.
 		}
 	}
 	was := e.setAccessOfRun(as, after)
+	if picked != "" {
+		as.mu.Lock()
+		as.pickedRun, as.pickedAccess = as.activeRunID, after
+		as.mu.Unlock()
+	}
 	if terr := tell(after); terr != nil {
 		log.Printf("orchestrator: allow plan of thread %s: %v", as.threadID, terr)
 		e.setAccessOfRun(as, was)
-		e.planNotBegun(context.WithoutCancel(ctx), as, req, terr)
+		ctx = context.WithoutCancel(ctx)
+		e.planNotBegun(ctx, as, req, terr)
+		if errors.Is(terr, provider.ErrPlanAccess) { // It still waits, and may have changed its access.
+			as.markStop(false)
+			e.stopSession(ctx, as, false)
+		}
 		return
 	}
 	if after == protocol.PermissionPlan {
@@ -150,6 +161,22 @@ func (e *Engine) allowPlan(ctx context.Context, as *activeSession, req protocol.
 	}
 	e.NotifyThreadChanged(th.ID)
 	e.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, th.ID, protocol.HintScopes{ProjectID: th.ProjectID, ThreadID: th.ID})
+}
+
+// PickedAccess is what the user picked for the plan that the thread's running
+// turn carries out, or "". Its agent can't use more, also if the thread's access
+// is raised meanwhile: that is for the next turn.
+func (e *Engine) PickedAccess(threadID string) protocol.PermissionMode {
+	as := e.session(threadID)
+	if as == nil {
+		return ""
+	}
+	as.mu.Lock()
+	defer as.mu.Unlock()
+	if as.pickedRun == "" || as.pickedRun != as.activeRunID {
+		return ""
+	}
+	return as.pickedAccess
 }
 
 // setAccessOfRun sets what the agent of as runs with, and returns what it was.

@@ -326,6 +326,9 @@ func (s *Server) whyNotDelivered(ctx context.Context, m *store.WaitingMessage, e
 		return err.Error(), false
 	}
 	if sent {
+		if m.Answer != nil && errors.As(err, &refused) && (refused.Code == protocol.ErrCodePrecondition || refused.Code == protocol.ErrCodeUnsupported) {
+			return refused.Message + " Discard this answer to open the card again.", false
+		}
 		if s.unreachable(ctx, err) || errors.As(err, &refused) && (refused.Retryable || m.Agent != nil && refused.Code == protocol.ErrCodeInternal) {
 			return notAnswered, true
 		}

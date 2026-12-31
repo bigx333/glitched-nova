@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -48,10 +49,32 @@ func (s *Server) sendAnswer(ctx context.Context, hostID, commandID string, p pro
 	// An older novad there doesn't say that it was closed.
 	res.AlreadyAnswered = res.AlreadyAnswered || there.Status != protocol.RequestStatusPending && !res.Answered
 	if err == nil && res.Answered && p.Resolution.Access != "" {
-		// The hub has to know what a Captain there may do now.
-		err = s.store.SetRemoteCaptainMode(context.WithoutCancel(ctx), p.ThreadID, p.Resolution.Access)
+		err = s.noteCaptainMode(context.WithoutCancel(ctx), hostID, p.ThreadID)
 	}
 	return res, err
+}
+
+// noteCaptainMode records what a Captain on hostID may do now, by what its
+// machine says: the agent can have refused the answer, or this is an old one sent
+// again. It asks until nothing has changed while it recorded that.
+func (s *Server) noteCaptainMode(ctx context.Context, hostID, threadID string) error {
+	if _, err := s.store.RemoteCaptain(ctx, threadID); errors.Is(err, store.ErrNotFound) {
+		return nil
+	}
+	for noted := protocol.PermissionMode(""); ; {
+		var now protocol.Thread
+		if err := s.proxyTypedRPC(ctx, hostID, protocol.MethodThreadGet, protocol.IDParams{ID: threadID}, &now); err != nil {
+			return err
+		}
+		mode := cmp.Or(now.PermissionMode, now.DefaultAccess, protocol.PermissionSupervised)
+		if mode == noted {
+			return nil
+		}
+		if err := s.store.SetRemoteCaptainMode(ctx, threadID, mode); err != nil {
+			return err
+		}
+		noted = mode
+	}
 }
 
 // takesPlanAccess refuses a machine that would carry out a plan with another

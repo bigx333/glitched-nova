@@ -241,7 +241,7 @@ func (s *Server) viaHub(ctx context.Context, req protocol.Request) (any, bool, e
 		return nil, false, nil
 	}
 
-	call.ThreadID, call.Mode = own.ID, s.effectivePermissionMode(ctx, own)
+	call.ThreadID, call.Mode = own.ID, s.agentCeiling(ctx)
 	if captainHere {
 		captain.PermissionMode = s.effectivePermissionMode(ctx, captain)
 		call.Captain = &store.CaptainCard{Thread: captain}

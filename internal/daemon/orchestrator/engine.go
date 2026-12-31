@@ -326,6 +326,8 @@ type activeSession struct {
 	mu sync.Mutex
 
 	promptSugEpoch    uint64 // of the thread, as the session began
+	pickedRun         string // The run whose plan the user let begin with pickedAccess.
+	pickedAccess      protocol.PermissionMode
 	threadID          string
 	providerID        string
 	modelID           string
