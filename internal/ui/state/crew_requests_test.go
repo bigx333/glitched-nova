@@ -67,11 +67,44 @@ func TestCaptainShowsTheRequestsOfItsCrew(t *testing.T) {
 	if got := shownIDs(st, "other-cap"); got != "" {
 		t.Errorf("another Captain shows %q", got)
 	}
-	if got := shownIDs(st, "crew"); got != "crew/r1" {
+	if got := shownIDs(st, "crew"); got != "crew/r1 reviewer/r4" {
 		t.Errorf("the crew thread shows %q", got)
 	}
 	if got := attentionIDs(st); got != "cap alone" {
 		t.Errorf("Needs you lists %q, want each request once", got)
+	}
+}
+
+func TestParentShowsOnlyRequestsDownSubagentLinks(t *testing.T) {
+	st := state.NewAppState(nil)
+	st.Threads = []protocol.Thread{
+		{ID: "main"},
+		{ID: "side", Kind: protocol.ThreadKindSideThread, ParentThreadID: "main"},
+	}
+	st.Subagents = []protocol.Thread{
+		{ID: "child", Kind: protocol.ThreadKindSubagent, ParentThreadID: "main"},
+		{ID: "leaf", Kind: protocol.ThreadKindSubagent, ParentThreadID: "child"},
+		{ID: "helper", Kind: protocol.ThreadKindSubagent, ParentThreadID: "side"},
+	}
+	now := time.Now()
+	ask(st, "leaf", "r", now)
+	if got := attentionIDs(st); got != "leaf" {
+		t.Errorf("Needs you lists %q for one request", got)
+	}
+	ask(st, "child", "r", now.Add(time.Second))
+	ask(st, "main", "r", now.Add(2*time.Second))
+	ask(st, "side", "s", now)
+	ask(st, "helper", "h", now)
+
+	for id, want := range map[string]string{
+		"main":  "main/r leaf/r child/r",
+		"child": "child/r leaf/r",
+		"leaf":  "leaf/r",
+		"side":  "side/s helper/h",
+	} {
+		if got := shownIDs(st, id); got != want {
+			t.Errorf("%s shows %q, want %q", id, got, want)
+		}
 	}
 }
 
