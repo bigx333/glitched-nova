@@ -3,9 +3,11 @@ package orchestrator
 import (
 	"fmt"
 	"maps"
+	"strings"
 
 	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/daemon/secrets"
+	"glitched-nova/internal/daemon/toolinput"
 	"glitched-nova/internal/protocol"
 )
 
@@ -31,8 +33,15 @@ func (e *Engine) importRedactions() map[string]string {
 	return vals
 }
 
+// RedactImportError hides credentials in diagnostics such as file paths.
+func (e *Engine) RedactImportError(message string) string {
+	return secrets.Redact(message, e.importRedactions())
+}
+
 func redactCandidate(c *protocol.ImportCandidate, vals map[string]string) {
-	c.Title = truncateHead(secrets.Redact(c.Title, vals), 80)
+	// A credential may itself contain spaces or line breaks.
+	line, _, _ := strings.Cut(strings.TrimSpace(secrets.Redact(c.Title, vals)), "\n")
+	c.Title = truncateHead(strings.Join(strings.Fields(line), " "), 80)
 	c.ProjectPath = secrets.Redact(c.ProjectPath, vals)
 	c.SourcePath = secrets.Redact(c.SourcePath, vals)
 }
@@ -50,9 +59,15 @@ func (e *Engine) RedactImport(session *provider.ImportedSession) {
 	vals := e.importRedactions()
 	redactCandidate(&session.Candidate, vals)
 	session.Thread.Title = session.Candidate.Title
-	session.Thread.WorktreePath = session.Candidate.ProjectPath
+	session.Thread.ModelID = secrets.Redact(session.Thread.ModelID, vals)
+	if session.Thread.WorktreePath != session.Candidate.ProjectPath {
+		// A display label isn't a working directory. Leave the project to
+		// supply its root when the original directory can't be kept.
+		session.Thread.WorktreePath = ""
+	}
 	for i := range session.Messages {
 		m := &session.Messages[i]
+		m.ModelID = secrets.Redact(m.ModelID, vals)
 		m.Text = secrets.Redact(m.Text, vals)
 		m.Reasoning = secrets.Redact(m.Reasoning, vals)
 	}
@@ -60,6 +75,7 @@ func (e *Engine) RedactImport(session *provider.ImportedSession) {
 		call := &session.TurnItems[i]
 		ev := prepareAgentEvent(provider.AgentEvent{ToolCallUpdate: &call.ToolCallUpdateEvent}, vals)
 		call.ToolCallUpdateEvent = *ev.ToolCallUpdate
+		call.InputSummary = toolinput.ImportSummary(call.InputJSON, call.InputSummary)
 		call.InputJSON = storedToolInput(call.ToolName, call.InputJSON)
 	}
 }

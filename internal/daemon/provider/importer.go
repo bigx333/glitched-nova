@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -25,8 +26,18 @@ type ImporterOptions struct {
 	ClaudeRoot  string          // defaults to ~/.claude/projects
 	CodexRoot   string          // defaults to ~/.codex/sessions
 	Sources     []string        // optional filter: ["claude", "codex"]; empty scans all
-	ImportedIDs map[string]bool // candidate IDs or source paths already imported
+	ImportedIDs map[string]bool // ImportKey of each imported session and source path
 	Limit       int             // optional max candidates returned
+}
+
+// ImportKey is the opaque ID of a session or path. Older histories kept
+// "provider:sessionID" and the path verbatim. Hash those on read too, so
+// they still match and need not be written back in plain text.
+func ImportKey(value string) string {
+	if strings.HasPrefix(value, "sha256:") {
+		return value
+	}
+	return fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(value)))
 }
 
 // ImportedSession holds a local CLI session. Keep the text and arguments whole
@@ -142,11 +153,7 @@ func (imp *Importer) discoverRoot(ctx context.Context, source, root string, impo
 		if !ok {
 			return nil
 		}
-		if importedIDs != nil {
-			if importedIDs[cand.ID] || importedIDs[cand.SourcePath] {
-				cand.AlreadyImport = true
-			}
-		}
+		cand.AlreadyImport = importedIDs[cand.ID] || importedIDs[ImportKey(cand.SourcePath)]
 		out = append(out, cand)
 		return nil
 	})
@@ -200,8 +207,11 @@ func (imp *Importer) ParseSession(ctx context.Context, candidate protocol.Import
 	if err != nil {
 		return nil, err
 	}
+	if parsed == nil {
+		return nil, errors.New("session has no messages")
+	}
 	if candidate.ID != "" {
-		parsed.Candidate.ID = candidate.ID
+		parsed.Candidate.ID = ImportKey(candidate.ID)
 	}
 	parsed.Candidate.AlreadyImport = candidate.AlreadyImport
 	return parsed, nil
@@ -304,7 +314,7 @@ func parseClaudeSessionFile(ctx context.Context, path string, fallbackTime time.
 				switch rec.Type {
 				case "summary":
 					if strings.TrimSpace(rec.Summary) != "" && title == "" {
-						title = cleanTitle(rec.Summary)
+						title = rec.Summary
 					}
 				case "user":
 					nonSide++
@@ -394,7 +404,7 @@ func parseClaudeSessionFile(ctx context.Context, path string, fallbackTime time.
 		cwd = decodeClaudeProjectDir(filepath.Base(filepath.Dir(path)))
 	}
 	if title == "" {
-		title = cleanTitle(firstUser)
+		title = firstUser
 	}
 	if title == "" {
 		title = sessionID
@@ -408,7 +418,7 @@ func parseClaudeSessionFile(ctx context.Context, path string, fallbackTime time.
 
 	lastMsgAt := lastTime
 	cand := protocol.ImportCandidate{
-		ID:           ClaudeDriverID + ":" + sessionID,
+		ID:           ImportKey(ClaudeDriverID + ":" + sessionID),
 		Source:       ClaudeDriverID,
 		SourcePath:   path,
 		Title:        title,
@@ -875,7 +885,7 @@ func parseCodexSessionFile(ctx context.Context, path string, fallbackTime time.T
 	if sessionID == "" {
 		sessionID = strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
 	}
-	title := cleanTitle(firstUser)
+	title := firstUser
 	if title == "" {
 		title = sessionID
 	}
@@ -888,7 +898,7 @@ func parseCodexSessionFile(ctx context.Context, path string, fallbackTime time.T
 
 	lastMsgAt := lastTime
 	cand := protocol.ImportCandidate{
-		ID:           CodexDriverID + ":" + sessionID,
+		ID:           ImportKey(CodexDriverID + ":" + sessionID),
 		Source:       CodexDriverID,
 		SourcePath:   path,
 		Title:        title,
@@ -959,15 +969,4 @@ func parseFlexibleTimestamp(s string, fallback time.Time) time.Time {
 		}
 	}
 	return fallback
-}
-
-func cleanTitle(s string) string {
-	s = strings.TrimSpace(s)
-	if s == "" {
-		return ""
-	}
-	if idx := strings.IndexByte(s, '\n'); idx >= 0 {
-		s = strings.TrimSpace(s[:idx])
-	}
-	return strings.Join(strings.Fields(s), " ")
 }

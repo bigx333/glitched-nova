@@ -79,6 +79,7 @@ func ofSearch(name string, v any) string {
 func Filter(toolName string, mcp bool, input, summary string) (string, string) {
 	name := bareName(toolName)
 	mcp = mcp || name == "tool_call" || strings.Contains(toolName, "__")
+	raw := strings.HasPrefix(strings.TrimSpace(summary), "{")
 	if Typing(toolName) {
 		return "", ""
 	}
@@ -95,19 +96,33 @@ func Filter(toolName string, mcp bool, input, summary string) (string, string) {
 		if main := firstText(v, MainKeys); main != "" && !mcp {
 			return input, cut(main, maxSummary)
 		}
-		if mcp || beginsAsJSON(summary) {
+		if mcp || raw {
 			summary = fit(v, maxSummary)
 		}
 		return input, summary
 	case input != "" && mcp:
 		return "", "" // Not all of it is there, and it may be about to tell a secret.
-	case input == "" && strings.HasPrefix(strings.TrimSpace(summary), "{"):
+	case input == "" && raw:
 		return "", "" // The adapter cut it before its secrets were hidden.
 	}
-	if input == "" {
-		summary = cut(summary, maxSummary)
-	}
 	return input, summary
+}
+
+// ImportSummary finishes a preview after Filter. Imported custom calls can
+// supply plain text or a whole array instead of an adapter's short summary.
+func ImportSummary(input, summary string) string {
+	if input == "" {
+		return cut(summary, maxSummary)
+	}
+	if strings.HasPrefix(strings.TrimSpace(input), "[") {
+		// Use the filtered arguments, not the original array in summary.
+		v, ok := parse(input)
+		if !ok {
+			return ""
+		}
+		return fit(v, maxSummary)
+	}
+	return summary
 }
 
 // Typing reports whether nothing of a tool's arguments may be kept.

@@ -1989,7 +1989,7 @@ func TestImporterClaudeAndCodex(t *testing.T) {
 		ClaudeRoot: filepath.Join(tmp, "claude-projects"),
 		CodexRoot:  filepath.Join(tmp, "codex-sessions"),
 		ImportedIDs: map[string]bool{
-			"claude:sess-claude-1": true,
+			ImportKey("claude:sess-claude-1"): true,
 		},
 	})
 	if err != nil {
@@ -2000,10 +2000,10 @@ func TestImporterClaudeAndCodex(t *testing.T) {
 	}
 
 	// Sorted newest-first: Codex (12:00) before Claude (10:00).
-	if cands[0].Source != CodexDriverID || cands[0].ID != "codex:sess-codex-1" || cands[0].AlreadyImport {
+	if cands[0].Source != CodexDriverID || cands[0].ID != ImportKey("codex:sess-codex-1") || cands[0].AlreadyImport {
 		t.Fatalf("unexpected first candidate: %+v", cands[0])
 	}
-	if cands[1].Source != ClaudeDriverID || cands[1].ID != "claude:sess-claude-1" || !cands[1].AlreadyImport {
+	if cands[1].Source != ClaudeDriverID || cands[1].ID != ImportKey("claude:sess-claude-1") || !cands[1].AlreadyImport {
 		t.Fatalf("unexpected second candidate: %+v", cands[1])
 	}
 

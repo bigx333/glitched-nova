@@ -793,7 +793,7 @@ func (s *Server) handleImportRPC(ctx context.Context, req protocol.Request) (any
 			ImportedIDs: importedIDs,
 		})
 		if err != nil {
-			return nil, err
+			return nil, errors.New(s.engine.RedactImportError(err.Error()))
 		}
 		s.importMu.Lock()
 		for _, c := range cands {
@@ -823,7 +823,8 @@ func (s *Server) handleImportRPC(ctx context.Context, req protocol.Request) (any
 				res.Errors = append(res.Errors, fmt.Sprintf("candidate %q not found (run import.scan first)", cid))
 				continue
 			}
-			if importedIDs[cand.ID] || importedIDs[cand.SourcePath] {
+			pathKey := provider.ImportKey(cand.SourcePath)
+			if importedIDs[cand.ID] || importedIDs[pathKey] {
 				res.SkippedCount++
 				continue
 			}
@@ -866,10 +867,12 @@ func (s *Server) handleImportRPC(ctx context.Context, req protocol.Request) (any
 				}
 			}
 			for i, call := range parsed.TurnItems {
+				// The provider's call ID was only needed to match the result.
+				id := "item_" + uuid.NewString()
 				it := protocol.TurnItem{
-					ID: "item_" + uuid.NewString(), ThreadID: th.ID, MessageID: newIDs[call.MessageID],
+					ID: id, ThreadID: th.ID, MessageID: newIDs[call.MessageID],
 					RunID: call.RunID, Ordinal: i, Kind: call.Kind, Phase: call.Phase,
-					ToolCallID: call.ToolCallID, ToolName: call.ToolName, Title: call.Title,
+					ToolCallID: id, ToolName: call.ToolName, Title: call.Title,
 					InputSummary: call.InputSummary, TouchedPaths: call.TouchedPaths,
 					OutputPreview: call.OutputPreview, Error: call.Error,
 					CreatedAt: call.CreatedAt, UpdatedAt: call.UpdatedAt,
@@ -882,7 +885,7 @@ func (s *Server) handleImportRPC(ctx context.Context, req protocol.Request) (any
 				res.Errors = append(res.Errors, fmt.Sprintf("%s is missing some of its messages: %v", cid, failed))
 			}
 			importedIDs[cand.ID] = true
-			importedIDs[parsed.Candidate.SourcePath] = true
+			importedIDs[pathKey] = true
 			s.saveImportedSet(ctx, importedIDs) // one by one, in case Nova ends
 			res.ImportedCount++
 			res.ThreadIDs = append(res.ThreadIDs, th.ID)
@@ -890,6 +893,9 @@ func (s *Server) handleImportRPC(ctx context.Context, req protocol.Request) (any
 				ProjectID: th.ProjectID,
 				ThreadID:  th.ID,
 			})
+		}
+		for i, msg := range res.Errors {
+			res.Errors[i] = s.engine.RedactImportError(msg)
 		}
 		return res, nil
 	}
@@ -905,7 +911,7 @@ func (s *Server) loadImportedSet(ctx context.Context) map[string]bool {
 	var ids []string
 	if json.Unmarshal(raw, &ids) == nil {
 		for _, id := range ids {
-			out[id] = true
+			out[provider.ImportKey(id)] = true
 		}
 	}
 	return out
