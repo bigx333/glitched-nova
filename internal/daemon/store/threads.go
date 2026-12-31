@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -28,7 +29,7 @@ const threadSelectCols = `
 	t.last_message_at, t.archived_at, t.created_at, t.updated_at, t.host_id,
 	t.speed, t.disposition, t.snoozed_until, t.cache_expires, t.last_turn_ended_at, t.access_before_plan,
 	COALESCE((SELECT NULLIF(json_extract(value_json, '$.defaultPermissions'), '') FROM settings WHERE key = '` + settingKeyPreferences + `'), 'supervised'),
-	COALESCE((SELECT r.status FROM runs r WHERE r.thread_id = t.id ORDER BY r.ordinal DESC LIMIT 1), ''),
+	COALESCE((SELECT r.status || ' ' || r.started_at FROM runs r WHERE r.thread_id = t.id ORDER BY r.ordinal DESC LIMIT 1), ''),
 	EXISTS (SELECT 1 FROM queued_messages q WHERE q.thread_id = t.id)`
 
 // --- Threads ---
@@ -3558,10 +3559,15 @@ func scanThread(r []any) protocol.Thread {
 		thr.DefaultAccess = protocol.PermissionMode(asString(r[40]))
 	}
 	if len(r) > 42 {
-		thr.LastRunStatus = protocol.RunStatus(asString(r[41]))
+		status, started, _ := strings.Cut(asString(r[41]), " ")
+		thr.LastRunStatus = protocol.RunStatus(status)
+		if ns, err := strconv.ParseInt(started, 10, 64); err == nil {
+			thr.LastRunStartedAt = asTimePtr(ns)
+		}
 		if asBool(r[42]) {
 			thr.WaitingMessage = protocol.MessageHeld
-			if thr.LastRunStatus == protocol.RunStatusCompleted { // The end of any other run holds the queue.
+			switch thr.LastRunStatus { // The queue goes on when a run completed. Any other end holds it.
+			case protocol.RunStatusCompleted, protocol.RunStatusStarting, protocol.RunStatusRunning, protocol.RunStatusWaiting:
 				thr.WaitingMessage = protocol.MessageComing
 			}
 		}

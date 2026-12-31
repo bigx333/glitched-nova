@@ -5,6 +5,7 @@ import (
 	"log/slog"
 
 	"glitched-nova/internal/daemon/hosts"
+	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
 )
 
@@ -41,20 +42,24 @@ func (s *Server) threadFacts(ctx context.Context, threads []protocol.Thread) {
 	if len(threads) == 0 || s.store == nil {
 		return
 	}
-	ids := make([]string, len(threads))
-	remote := false
+	var remote []string
+	captains := map[string]string{}
 	for i := range threads {
-		ids[i] = threads[i].ID
-		remote = remote || s.isRemoteHost(threads[i].HostID)
+		if s.isRemoteHost(threads[i].HostID) {
+			remote = append(remote, threads[i].ID)
+		}
+		if threads[i].CaptainID != "" {
+			captains[threads[i].ID] = threads[i].CaptainID
+		}
 	}
 	failed := func(what string, err error) {
 		if err != nil && ctx.Err() == nil {
 			slog.Error("thread facts", "what", what, "err", err)
 		}
 	}
-	if remote {
+	if len(remote) > 0 {
 		s.remoteRunFacts(ctx, threads, failed)
-		waiting, err := s.store.MessagesWaitingHere(ctx)
+		waiting, err := s.store.MessagesWaitingHere(ctx, remote)
 		failed("messages that wait", err)
 		for i := range threads {
 			if w := waiting[threads[i].ID]; w != "" {
@@ -62,7 +67,7 @@ func (s *Server) threadFacts(ctx context.Context, threads []protocol.Thread) {
 			}
 		}
 	}
-	asking, err := s.store.AskingCrew(ctx, ids)
+	asking, err := s.store.AskingCrew(ctx, captains)
 	failed("questions of crew", err)
 	for i := range threads {
 		threads[i].AsksCaptain = asking[threads[i].ID] || threads[i].AsksCaptain && s.isRemoteHost(threads[i].HostID)
@@ -86,7 +91,7 @@ func (s *Server) remoteRunFacts(ctx context.Context, threads []protocol.Thread, 
 			resting = append(resting, threads[i].ID)
 		}
 	}
-	cut := map[string]protocol.ThreadStatus{} // what threads did when their machine went to sleep
+	cut := map[string]protocol.Thread{} // as they were at work when their machine went to sleep
 	if len(resting) > 0 {
 		copies, err := s.store.RemoteThreadCopies(ctx, resting)
 		failed("copies", err)
@@ -104,7 +109,7 @@ func (s *Server) remoteRunFacts(ctx context.Context, threads []protocol.Thread, 
 				}
 			}
 			if th.AtWork() {
-				cut[th.ID] = th.Status
+				cut[th.ID] = *th
 			}
 			stopRunState(th)
 		}
@@ -136,13 +141,16 @@ func (s *Server) remoteRunFacts(ctx context.Context, threads []protocol.Thread, 
 		}
 		m, has := last[th.ID]
 		was, wasCut := cut[th.ID]
+		if wasCut && m.RunID != was.ActiveRunID {
+			m, has = store.LastMessage{}, false // It is from a run before.
+		}
 		switch {
 		case has && m.Role == protocol.RoleAssistant && m.Status == "error":
 			th.LastRunStatus = protocol.RunStatusFailed
 		case wasCut:
 			// A message can be complete while its run goes on, but then has no usage.
 			th.LastRunStatus = protocol.RunStatusAborted
-			if has && m.Role == protocol.RoleAssistant && m.Status == "complete" && m.HasUsage && was != protocol.ThreadStatusBackground {
+			if has && m.Role == protocol.RoleAssistant && m.Status == "complete" && m.HasUsage && was.Status != protocol.ThreadStatusBackground {
 				th.LastRunStatus = protocol.RunStatusCompleted
 			}
 		case !has || m.Role != protocol.RoleAssistant || m.Status == "streaming":
@@ -158,7 +166,7 @@ func (s *Server) remoteRunFacts(ctx context.Context, threads []protocol.Thread, 
 // takeRunState gives th what a newer copy says of its runs, and leaves where it
 // is and whose crew, which the hub knows better.
 func takeRunState(th *protocol.Thread, c protocol.Thread) {
-	th.Status, th.ActiveRunID, th.LastRunStatus, th.LastError = c.Status, c.ActiveRunID, c.LastRunStatus, c.LastError
+	th.Status, th.ActiveRunID, th.LastRunStatus, th.LastRunStartedAt, th.LastError = c.Status, c.ActiveRunID, c.LastRunStatus, c.LastRunStartedAt, c.LastError
 	th.NeedsAttention, th.AttentionReason, th.UnreadCount = c.NeedsAttention, c.AttentionReason, c.UnreadCount
 	th.WaitingMessage, th.Todos = c.WaitingMessage, c.Todos
 	th.LastTurnEndedAt, th.LastMessageAt, th.UpdatedAt = c.LastTurnEndedAt, c.LastMessageAt, c.UpdatedAt

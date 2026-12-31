@@ -468,6 +468,8 @@ type Thread struct {
 	// LastRunStatus is that of the latest run, also while it goes on. It is blank
 	// for a thread that never ran, or if the hub can't tell.
 	LastRunStatus RunStatus `json:"lastRunStatus,omitempty"`
+	// LastRunStartedAt is when that run began.
+	LastRunStartedAt *time.Time `json:"lastRunStartedAt,omitempty"`
 	// WaitingMessage says that the thread has a message that its agent hasn't got.
 	WaitingMessage MessageWait `json:"waitingMessage,omitempty"`
 	// AsksCaptain is set while the last that a crew thread told its Captain is a

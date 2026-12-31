@@ -40,7 +40,7 @@ func TestNobodyWorksOnAMachineThatSleeps(t *testing.T) {
 		out["thread"] = *th
 		return out
 	}
-	eventually(t, 20*time.Second, func() bool { return lists()["crew list"].Status == protocol.ThreadStatusWorking }, "the painter never worked")
+	eventually(t, 20*time.Second, func() bool { return f.crewThread(t, painter.ID).Status == protocol.ThreadStatusWorking }, "the painter never worked")
 
 	f.sleepsByItself(t, painter.HostID)
 	if h, err := f.app.HostGet(ctx, protocol.HostGetParams{ID: painter.HostID}); err != nil || h.Status != protocol.HostStatusStopped {
@@ -121,6 +121,13 @@ func TestCrewOfAnOlderNovadIsDoneWithoutWakingIt(t *testing.T) {
 	if got := f.crewThread(t, painter.ID); got.LastRunStatus != protocol.RunStatusAborted || got.AtWork() {
 		t.Errorf("background: the last run is %q and the thread %s", got.LastRunStatus, got.Status)
 	}
+	// The machine went to sleep in a second run, of which the hub has no message.
+	forget(func(th *protocol.Thread) {
+		th.Status, th.ActiveRunID, th.LastRunStatus = protocol.ThreadStatusWorking, "second", protocol.RunStatusRunning
+	})
+	if got := f.crewThread(t, painter.ID); got.LastRunStatus != protocol.RunStatusAborted || got.AtWork() {
+		t.Errorf("a second run cut short: the last run is %q and the thread %s", got.LastRunStatus, got.Status)
+	}
 	if n := f.adapter.startCalls.Load(); n != starts {
 		t.Errorf("listing the crew woke the machine %d times", n-starts)
 	}
@@ -150,13 +157,22 @@ func TestCrewThatAsksItsCaptain(t *testing.T) {
 	if f.crewThread(t, painter.ID).AsksCaptain {
 		t.Fatal("it asks before it did")
 	}
-	if _, err := newAgentClient(t, f.vms[0], painter.ID).ThreadNotify(ctx, protocol.ThreadNotifyParams{ThreadID: f.captain.ID, Summary: "Red or blue?", State: "needs_you"}); err != nil {
-		t.Fatal(err)
+	tell := func(text, state string) {
+		t.Helper()
+		if _, err := newAgentClient(t, f.vms[0], painter.ID).ThreadNotify(ctx, protocol.ThreadNotifyParams{ThreadID: f.captain.ID, Summary: text, State: state}); err != nil {
+			t.Fatal(err)
+		}
+		f.waitTold(t, text)
 	}
-	f.waitTold(t, "Red or blue?")
+	tell("Red or blue?", "needs_you")
 	if !f.crewThread(t, painter.ID).AsksCaptain {
 		t.Error("its question isn't known")
 	}
+	tell("Never mind.", "")
+	if f.crewThread(t, painter.ID).AsksCaptain {
+		t.Error("it still asks after a later report")
+	}
+	tell("Green or blue?", "needs_you")
 	if _, err := f.app.MessageSend(ctx, protocol.MessageSendParams{ThreadID: painter.ID, Text: "Blue"}); err != nil {
 		t.Fatal(err)
 	}
