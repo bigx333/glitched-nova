@@ -2,6 +2,7 @@ package mobile
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -108,6 +109,7 @@ func messageKinds() []messageKind {
 		{"visual error", addItem(protocol.TurnItem{Kind: protocol.TurnItemMCPTool, ToolName: "html_render", Phase: protocol.TurnPhaseFailed, Error: "The page is too big"}), []string{"The page is too big"}},
 		{"html visual", addItem(protocol.TurnItem{Kind: protocol.TurnItemMCPTool, ToolName: "html_render", OutputPreview: `{"kind":"html_visual","title":"Build size","fileUrl":"file:///tmp/none.html"}`}), []string{"Build size"}},
 		{"running subagent", addItem(protocol.TurnItem{Kind: protocol.TurnItemSubagent, Title: "Looking around", Phase: protocol.TurnPhaseRunning}), []string{"Looking around"}},
+		{"plan", addItem(protocol.TurnItem{Kind: protocol.TurnItemToolCall, ToolName: protocol.ToolExitPlan, Meta: json.RawMessage(`{"plan":"Wrap long lines","planDecision":"allow"}`)}), []string{"Wrap long lines", "Approved"}},
 		{"queued", addQueued(protocol.QueuedMessage{Mode: "queue", Text: "Later text"}), []string{"Later text"}},
 		{"waiting for the machine", addQueued(protocol.QueuedMessage{Mode: protocol.QueuedMessageModeWaiting, Text: "Later text"}), []string{"Waiting for the machine to wake (1)", "Later text"}},
 		{"not delivered", addQueued(protocol.QueuedMessage{Mode: protocol.QueuedMessageModeWaiting, Text: "Later text", Error: "out of credits"}), []string{"Not delivered (1)", "out of credits", "Later text", "Retry"}},

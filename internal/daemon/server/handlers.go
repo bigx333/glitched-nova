@@ -902,7 +902,11 @@ func (s *Server) saveImportedSet(ctx context.Context, set map[string]bool) {
 func (s *Server) handleSettingsRPC(ctx context.Context, req protocol.Request) (any, error) {
 	switch req.Method {
 	case protocol.MethodSettingsGet:
-		return s.store.GetPreferences(ctx)
+		prefs, err := s.store.GetPreferences(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return s.shownPreferences(prefs), nil
 
 	case protocol.MethodSettingsUpdate:
 		p, err := decodeParams[protocol.SettingsUpdateParams](req.Params)
@@ -948,15 +952,14 @@ func (s *Server) handleSettingsRPC(ctx context.Context, req protocol.Request) (a
 			return nil, err
 		}
 		s.engine.SetKeepAwakeEnabled(prefs.KeepAwake)
-		s.setIdleCompaction(prefs)
-		s.engine.SetPromptSuggestionsEnabled(prefs.PromptSuggestionsEnabled())
+		s.setSwitches(prefs)
 		if s.worktrees != nil {
 			s.worktrees.SetUseRift(prefs.UseRiftWorktrees)
 			s.worktrees.SetBranchPrefix(prefs.BranchPref)
 			s.worktrees.SetFolder(prefs.WorktreeFolder)
 		}
 		s.engine.EmitHint(ctx, protocol.TablePreferences, protocol.HintUpdate, "preferences", protocol.HintScopes{})
-		return prefs, nil
+		return s.shownPreferences(prefs), nil
 
 	case protocol.MethodSettingsThemeList:
 		themes, err := s.store.ListCustomThemes(ctx)

@@ -85,7 +85,7 @@ func (ts *takeoverUIState) showsPermission(pending []protocol.RuntimeRequest) bo
 	case protocol.RequestKindClarify, protocol.RequestKindEnvRequest:
 		return false
 	}
-	return shown.ToolName != protocol.ToolCrossThreadSend
+	return shown.ToolName != protocol.ToolCrossThreadSend && shown.Plan() == ""
 }
 
 func newTakeoverUIState() *takeoverUIState {
@@ -199,7 +199,7 @@ var clarifyDigitKeys = [9]ui.Key{
 }
 
 // renderTakeoverStack renders inline takeover cards above the composer when
-// st.RequestsShownIn(threadID) has one or more: the thread's own requests, and
+// st.CardsAboveComposer(threadID) has one or more: the thread's own requests, and
 // in a Captain's chat those of its crew.
 // composerFocused reports a composer text input focused, whose typing the
 // cards' letter, digit and Enter hotkeys leave to it. bind gets the
@@ -212,18 +212,18 @@ func renderTakeoverStack(st *state.AppState, threadID string, composerFocused fu
 	pendingFn := func() []protocol.RuntimeRequest {
 		st.Track(state.DomainThreads, state.DomainData)
 		st.TrackThreadMessages(threadID)
-		return st.RequestsShownIn(threadID)
+		return st.CardsAboveComposer(threadID)
 	}
 
 	st.ShowChat(threadID)
 	next := newTakeoverUIState() // There before the stack is, for a card about to be drawn.
 	st.ShowCards(func() string {
-		if pending := st.RequestsShownIn(threadID); len(pending) > 0 && !next.Minimized.Peek() {
+		if pending := st.CardsAboveComposer(threadID); len(pending) > 0 && !next.Minimized.Peek() {
 			next.shownAt = next.active(pending)
 			next.shownID = pending[next.shownAt].Key()
 			return next.shownID
 		}
-		return ""
+		return st.OpenPlanKey(threadID)
 	})
 
 	ui.Show(func() bool { return len(pendingFn()) > 0 }, func() {
@@ -296,6 +296,10 @@ func renderTakeoverStack(st *state.AppState, threadID string, composerFocused fu
 						})
 				}
 
+				if activeReq.Plan() != "" {
+					renderPlanTakeover(st, ts, threadID, activeReq)
+					return
+				}
 				switch activeReq.Kind {
 				case protocol.RequestKindClarify:
 					renderClarifyTakeover(st, ts, threadID, activeReq, idx, len(pending), composerFocused)
@@ -591,7 +595,7 @@ func renderClarifyTakeover(
 				if step > 0 {
 					stepSig.Set(step - 1)
 				} else if pendingCount > 1 {
-					ts.step(st.RequestsShownIn(threadID), req.Key(), -1)
+					ts.step(st.CardsAboveComposer(threadID), req.Key(), -1)
 				} else {
 					stepSig.Set(len(questions) - 1)
 				}
@@ -600,7 +604,7 @@ func renderClarifyTakeover(
 				if step < len(questions)-1 {
 					stepSig.Set(step + 1)
 				} else if pendingCount > 1 {
-					ts.step(st.RequestsShownIn(threadID), req.Key(), 1)
+					ts.step(st.CardsAboveComposer(threadID), req.Key(), 1)
 				} else {
 					stepSig.Set(0)
 				}
@@ -609,10 +613,10 @@ func renderClarifyTakeover(
 			counterIdx = pendingIdx + 1
 			counterTotal = pendingCount
 			onPrev = func() {
-				ts.step(st.RequestsShownIn(threadID), req.Key(), -1)
+				ts.step(st.CardsAboveComposer(threadID), req.Key(), -1)
 			}
 			onNext = func() {
-				ts.step(st.RequestsShownIn(threadID), req.Key(), 1)
+				ts.step(st.CardsAboveComposer(threadID), req.Key(), 1)
 			}
 		}
 
