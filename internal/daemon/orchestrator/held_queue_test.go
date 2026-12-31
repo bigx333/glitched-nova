@@ -10,6 +10,40 @@ import (
 	"glitched-nova/internal/protocol"
 )
 
+// The button Continue is for the turn that was cut off, not for the queue.
+func TestContinueLeavesTheQueueHeld(t *testing.T) {
+	ctx := context.Background()
+	r := newCardRig(t, false)
+	if _, err := r.eng.SendMessage(ctx, "", protocol.MessageSendParams{ThreadID: r.th.ID, Text: "first"}); err != nil {
+		t.Fatal(err)
+	}
+	r.waitTurns(1)
+	var last protocol.Run
+	for i := 0; i < 100 && last.Status != protocol.RunStatusCompleted; i++ {
+		time.Sleep(20 * time.Millisecond)
+		if runs, err := r.st.ListRuns(ctx, r.th.ID); err == nil && len(runs) > 0 {
+			last = runs[len(runs)-1]
+		}
+	}
+	if _, err := r.st.EnqueueMessage(ctx, protocol.QueuedMessage{ID: "q", ThreadID: r.th.ID, Text: "one", StartedBy: protocol.RunByUser}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.eng.HoldQueues(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.eng.SendMessage(ctx, "", protocol.MessageSendParams{ThreadID: r.th.ID, Text: protocol.ContinuePrompt, AfterRun: last.ID, StartedBy: protocol.RunByUser}); err != nil {
+		t.Fatal(err)
+	}
+	r.waitTurns(2)
+	time.Sleep(300 * time.Millisecond)
+	if turns, _ := r.received(); !slices.Equal(turns, []string{"first", protocol.ContinuePrompt}) {
+		t.Errorf("turns = %q", turns)
+	}
+	if queue, err := r.st.ListQueuedMessages(ctx, r.th.ID); err != nil || len(queue) != 1 || !queue[0].Held {
+		t.Errorf("queue = %+v, %v", queue, err)
+	}
+}
+
 // After a restart the turn that was cut off goes on by itself, and what the user had
 // queued waits until they send something. What an agent queued doesn't.
 func TestRestartHoldsTheUsersQueue(t *testing.T) {

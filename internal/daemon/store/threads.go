@@ -3472,6 +3472,7 @@ func scanRuntimeRequest(r []any) protocol.RuntimeRequest {
 		Reason:      asString(r[17]),
 		OnceOnly:    asBool(r[18]),
 		RawInput:    asBool(r[19]),
+		ProviderID:  asString(r[21]),
 	}
 	if q := asString(r[12]); q != "" {
 		_ = unmarshalJSONString(q, &req.Questions)

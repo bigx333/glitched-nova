@@ -796,6 +796,8 @@ type RuntimeRequest struct {
 	// Files are the changes that a pending request asks for, as far as the
 	// agent program tells them.
 	Files      []RequestedFile           `json:"files,omitempty"`
+	// ProviderID is the agent that asks. The thread's can be another by now.
+	ProviderID string                    `json:"providerId,omitempty"`
 	Resolution *RuntimeRequestResolution `json:"resolution,omitempty"`
 	CreatedAt   time.Time                 `json:"createdAt"`
 	ResolvedAt  *time.Time                `json:"resolvedAt,omitempty"`

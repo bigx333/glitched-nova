@@ -1342,7 +1342,7 @@ func (e *Engine) sendMessageWithExistingUserLocked(ctx context.Context, commandI
 	} else if rec != nil {
 		return e.answerSendAgain(ctx, rec, p.Text)
 	}
-	if p.StartedBy != protocol.RunByItself && p.Continues == "" && p.FromQueue == "" {
+	if p.StartedBy != protocol.RunByItself && p.Continues == "" && p.AfterRun == "" && p.FromQueue == "" {
 		defer func() {
 			if err == nil {
 				e.releaseQueue(ctx, p.ThreadID)

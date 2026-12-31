@@ -42,7 +42,7 @@ func (s *AppState) TakesDenyReason(req protocol.RuntimeRequest) bool {
 		return false
 	}
 	th, ok := s.CrewThread(req.ThreadID)
-	return ok && s.capabilities(th.ProviderID, th.HostID).DenyReason
+	return ok && s.capabilities(cmp.Or(req.ProviderID, th.ProviderID), th.HostID).DenyReason
 }
 
 func (s *AppState) capabilities(providerID, hostID string) protocol.ProviderCapabilities {

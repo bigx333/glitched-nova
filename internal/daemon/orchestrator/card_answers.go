@@ -522,7 +522,11 @@ func latePermissionText(title string, req protocol.RuntimeRequest, res protocol.
 		}
 	}
 	if decision == "denied" {
-		return strings.Join(append(lines, "Go on without it."), "\n")
+		lines = append(lines, "Go on without it.")
+		if note := strings.TrimSpace(res.Note); note != "" {
+			lines = append(lines, "The user's own words:\n\n"+note)
+		}
+		return strings.Join(lines, "\n")
 	}
 	return strings.Join(append(lines, "This is for your information and grants no permission by itself. Go on with your work. You may try the action again, and the user may be asked again."), "\n")
 }

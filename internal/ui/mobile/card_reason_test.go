@@ -107,3 +107,14 @@ func TestPhoneNewThreadIsTypedInAtOnce(t *testing.T) {
 		t.Errorf("the draft is %q", got)
 	}
 }
+
+// The field goes by the agent that asks, also once the chat has another model.
+func TestReasonGoesByTheAgentThatAsks(t *testing.T) {
+	_, st, _ := phoneAsk(t, true)
+	st.SetProviders([]protocol.ProviderInfo{{ID: "agent", Capabilities: protocol.ProviderCapabilities{DenyReason: true}}, {ID: "other"}})
+	for asks, want := range map[string]bool{"agent": true, "other": false, "": true} {
+		if got := st.TakesDenyReason(protocol.RuntimeRequest{ThreadID: "t", Kind: protocol.RequestKindPermission, ProviderID: asks}); got != want {
+			t.Errorf("asked by %q: %v", asks, got)
+		}
+	}
+}
