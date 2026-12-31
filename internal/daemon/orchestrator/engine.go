@@ -6229,10 +6229,13 @@ func (e *Engine) deliverRequestResolution(ctx context.Context, threadID, request
 	raw, _ := json.Marshal(resolution)
 	var m map[string]any
 	_ = json.Unmarshal(raw, &m)
-	if req.EndsPlan() && protocol.Allows(resolution.Decision) {
+	goesOn := req.EndsPlan() && protocol.Allows(resolution.Decision)
+	if goesOn {
 		m["afterPlan"] = string(e.goOnAfterPlan(ctx, as))
 	}
-	_ = sess.RespondRequest(ctx, name, m)
+	if err := sess.RespondRequest(ctx, name, m); err != nil && goesOn {
+		e.backToPlan(as, err) // The agent took its plan back just then, or is gone.
+	}
 }
 
 func (e *Engine) runCheckpointCapture(ctx context.Context, p checkpointCaptureEffectPayload) error {

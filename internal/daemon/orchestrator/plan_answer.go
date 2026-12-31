@@ -3,6 +3,7 @@ package orchestrator
 import (
 	"context"
 	"encoding/json"
+	"log"
 	"time"
 
 	"glitched-nova/internal/daemon/provider"
@@ -47,13 +48,32 @@ func (e *Engine) goOnAfterPlan(ctx context.Context, as *activeSession) protocol.
 	if stays, err := e.staysInPlan(ctx, as.threadID); err == nil && !stays {
 		mode = e.cappedAccess(ctx, as.threadID, "")
 	}
+	e.setAccessOfRun(as, mode)
+	return mode
+}
+
+func (e *Engine) setAccessOfRun(as *activeSession, mode protocol.PermissionMode) {
 	as.mu.Lock()
 	defer as.mu.Unlock()
 	as.permissionMode = mode
 	if _, runs := e.turnModes.Load(as.activeRunID); runs {
 		e.turnModes.Store(as.activeRunID, mode)
 	}
-	return mode
+}
+
+// backToPlan has the thread of as in plan mode again, as its agent couldn't be
+// told that its plan was allowed. Plan mode still ends with what it had before.
+func (e *Engine) backToPlan(as *activeSession, cause error) {
+	log.Printf("orchestrator: allow plan of thread %s: %v", as.threadID, cause)
+	e.setAccessOfRun(as, protocol.PermissionPlan)
+	ctx, plan := context.Background(), protocol.PermissionPlan
+	th, err := e.store.UpdateThread(ctx, protocol.ThreadUpdateParams{ID: as.threadID, PermissionMode: &plan})
+	if err != nil {
+		log.Printf("orchestrator: keep thread %s in plan mode: %v", as.threadID, err)
+		return
+	}
+	e.NotifyThreadChanged(th.ID)
+	e.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, th.ID, protocol.HintScopes{ProjectID: th.ProjectID, ThreadID: th.ID})
 }
 
 // keepPlan puts the plan that req asks to carry out on the call that handed it

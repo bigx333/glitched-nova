@@ -233,6 +233,34 @@ func TestOnlyAWaitingPlanEndsPlanMode(t *testing.T) {
 	}
 }
 
+// The agent may take its plan back just before the yes reaches it.
+func TestAYesThatDoesNotArriveKeepsPlanMode(t *testing.T) {
+	ctx := t.Context()
+	eng, st, _ := newMockEngine(t, planTurn())
+	th, err := st.CreateThread(ctx, protocol.ThreadCreateParams{Title: "T", ProviderID: provider.MockDriverID, ModelID: "mock-fast", PermissionMode: protocol.PermissionPlan, AccessBeforePlan: protocol.PermissionAutoEdit})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := openPlan(t, eng, st, th.ID)
+	as := eng.session(th.ID)
+	as.mu.Lock()
+	as.requestNames[req.ID] = "gone"
+	as.mu.Unlock()
+	if _, _, err := eng.AnswerRequest(ctx, "", protocol.RequestResolveParams{ID: req.ID, Resolution: protocol.RuntimeRequestResolution{Decision: "allow"}}); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, 5*time.Second, func() bool {
+		now, _ := st.GetThread(ctx, th.ID)
+		return now.PermissionMode == protocol.PermissionPlan && now.PlanEntry != ""
+	}, "the thread isn't in plan mode")
+	as.mu.Lock()
+	mode := as.permissionMode
+	as.mu.Unlock()
+	if mode != protocol.PermissionPlan {
+		t.Errorf("the agent has %s", mode)
+	}
+}
+
 func TestPlanToChangeStaysInPlanMode(t *testing.T) {
 	ctx := t.Context()
 	eng, st, mock := newMockEngine(t, planTurn())
