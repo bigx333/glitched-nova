@@ -23,6 +23,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -485,6 +486,17 @@ func TestBoatAdapter(t *testing.T) {
 	mu.Unlock()
 }
 
+func TestDockerStopAllowsNovadToFinish(t *testing.T) {
+	// Docker takes whole seconds. Check what it actually gets.
+	grace := time.Duration(dockerStopSeconds) * time.Second
+	if grace <= lifecycle.ShutdownTimeout {
+		t.Fatalf("Docker waits %s, novad needs up to %s", grace, lifecycle.ShutdownTimeout)
+	}
+	if protocol.DockerSandboxStopTimeout <= dockerStopGrace+grace {
+		t.Fatalf("the stop request needs time for novad (%s) and Docker (%s)", dockerStopGrace, grace)
+	}
+}
+
 func TestDockerAdapterUnixSocket(t *testing.T) {
 	sockPath := filepath.Join(t.TempDir(), "docker.sock")
 	ln, err := net.Listen("unix", sockPath)
@@ -494,10 +506,11 @@ func TestDockerAdapterUnixSocket(t *testing.T) {
 	defer ln.Close()
 
 	var (
-		mu          sync.Mutex
-		state       = "running"
-		uploadedTar []byte
-		deleted     bool
+		mu           sync.Mutex
+		state        = "running"
+		uploadedTar  []byte
+		deleted      bool
+		novadStopped bool
 	)
 
 	mux := http.NewServeMux()
@@ -513,6 +526,9 @@ func TestDockerAdapterUnixSocket(t *testing.T) {
 		if body.Labels[LabelManaged] != "true" {
 			t.Errorf("missing %s label: %#v", LabelManaged, body.Labels)
 		}
+		if body.StopTimeout != dockerStopSeconds {
+			t.Errorf("Docker restart default = %ds, want %ds", body.StopTimeout, dockerStopSeconds)
+		}
 		w.WriteHeader(http.StatusCreated)
 		_ = json.NewEncoder(w).Encode(map[string]any{"Id": "ctr_abc123"})
 	})
@@ -524,6 +540,12 @@ func TestDockerAdapterUnixSocket(t *testing.T) {
 	})
 	mux.HandleFunc("/"+dockerAPIVersion+"/containers/ctr_abc123/stop", func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
+		if !novadStopped {
+			t.Error("Docker stopped the container before novad finished")
+		}
+		if got := r.URL.Query().Get("t"); got != strconv.Itoa(dockerStopSeconds) {
+			t.Errorf("Docker stop t = %q, want %d", got, dockerStopSeconds)
+		}
 		state = "exited"
 		mu.Unlock()
 		w.WriteHeader(http.StatusNoContent)
@@ -569,8 +591,27 @@ func TestDockerAdapterUnixSocket(t *testing.T) {
 		})
 	})
 	mux.HandleFunc("/"+dockerAPIVersion+"/containers/ctr_abc123/exec", func(w http.ResponseWriter, r *http.Request) {
+		var req dockerExecCreateRequest
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if strings.Contains(strings.Join(req.Cmd, " "), `novad" stop --data-dir "$HOME/.glitched-nova"`) {
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(map[string]string{"Id": "stop_novad"})
+			return
+		}
 		w.WriteHeader(http.StatusCreated)
 		_ = json.NewEncoder(w).Encode(map[string]string{"Id": "exec_1"})
+	})
+	mux.HandleFunc("/"+dockerAPIVersion+"/exec/stop_novad/start", func(w http.ResponseWriter, r *http.Request) {
+		var body struct{ Detach bool }
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Detach {
+			t.Error("novad stop must be synchronous")
+		}
+	})
+	mux.HandleFunc("/"+dockerAPIVersion+"/exec/stop_novad/json", func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		novadStopped = true
+		mu.Unlock()
+		_ = json.NewEncoder(w).Encode(map[string]any{"Running": false, "ExitCode": 0})
 	})
 	mux.HandleFunc("/"+dockerAPIVersion+"/exec/exec_1/start", func(w http.ResponseWriter, r *http.Request) {
 		// Emit multiplexed stdout (type 1) + stderr (type 2) frames.

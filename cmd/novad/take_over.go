@@ -21,7 +21,7 @@ import (
 var (
 	otherStartTimeout   = 20 * time.Second
 	askNovadTimeout     = 10 * time.Second
-	oldNovadStopTimeout = 15 * time.Second // novad gives its own shutdown 10
+	oldNovadStopTimeout = lifecycle.ShutdownTimeout + 5*time.Second
 )
 
 // takeOverAndServe tells the hub how it went: "kept", "replaced" or "failed: "

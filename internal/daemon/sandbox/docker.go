@@ -24,10 +24,15 @@ import (
 	"testing"
 	"time"
 
+	"glitched-nova/internal/daemon/lifecycle"
 	"glitched-nova/internal/protocol"
 )
 
 const (
+	// Leave time around novad's shutdown for signaling and process exit.
+	dockerStopGrace   = lifecycle.ShutdownTimeout + 10*time.Second
+	dockerStopSeconds = int(dockerStopGrace / time.Second)
+
 	dockerAPIVersion                  = "v1.47"
 	defaultDockerImage                = "ubuntu:24.04"
 	dockerBaseImageRepo               = "glitched-nova-sandbox"
@@ -311,6 +316,7 @@ func (a *DockerAdapter) Create(ctx context.Context, creds map[string]string, par
 	reqBody := dockerCreateRequest{
 		Image:        image,
 		Cmd:          []string{"sleep", "infinity"},
+		StopTimeout:  dockerStopSeconds, // Docker also uses this for restarts.
 		WorkingDir:   "/workspace",
 		Env:          envList,
 		Labels:       labels,
@@ -517,7 +523,24 @@ func (a *DockerAdapter) Stop(ctx context.Context, creds map[string]string, id st
 		return protocol.SandboxInstance{}, errors.New("container ID is required")
 	}
 
-	stopURL := fmt.Sprintf("%s/%s/containers/%s/stop?t=5", baseURL, dockerAPIVersion, url.PathEscape(id))
+	// Docker's init forwards SIGTERM to sleep, not to the novad that bootstrap
+	// starts separately. Ask that daemon to drain first. A broken sandbox
+	// must still be stoppable if novad is missing or unresponsive.
+	containerURL := fmt.Sprintf("%s/%s/containers/%s", baseURL, dockerAPIVersion, url.PathEscape(id))
+	drainCtx, cancel := context.WithTimeout(ctx, dockerStopGrace)
+	var info dockerContainerInspect
+	_, _, inspectErr := doJSONRequest(drainCtx, client, a.ID(), http.MethodGet, containerURL+"/json", nil, nil, &info)
+	if inspectErr == nil && info.Config.Labels[LabelManaged] == "true" && info.State.Status == "running" {
+		res, err := a.Exec(drainCtx, creds, info.ID, protocol.SandboxExecParams{
+			Command: `exec "` + remoteNovadPath + `" stop --data-dir "` + remoteNovadData + `"`,
+		})
+		if err != nil || res.ExitCode != 0 {
+			slog.Warn("could not confirm novad shutdown before stopping Docker container", "container", info.ID, "exit", res.ExitCode, "err", err)
+		}
+	}
+	cancel()
+
+	stopURL := fmt.Sprintf("%s/stop?t=%d", containerURL, dockerStopSeconds)
 	status, _, err := doJSONRequest(ctx, client, a.ID(), http.MethodPost, stopURL, nil, nil, nil)
 	if err != nil && status != http.StatusNotModified {
 		return protocol.SandboxInstance{}, err
@@ -1328,6 +1351,7 @@ type dockerHostConfig struct {
 type dockerCreateRequest struct {
 	Image        string              `json:"Image"`
 	Cmd          []string            `json:"Cmd,omitempty"`
+	StopTimeout  int                 `json:"StopTimeout,omitempty"`
 	WorkingDir   string              `json:"WorkingDir,omitempty"`
 	Env          []string            `json:"Env,omitempty"`
 	Labels       map[string]string   `json:"Labels,omitempty"`

@@ -2697,7 +2697,11 @@ func (s *Server) sleepSandboxHostIfIdle(
 		close(inFlight.done)
 	}()
 
-	stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	timeout := 30 * time.Second
+	if providerID == protocol.SandboxProviderDocker {
+		timeout = protocol.DockerSandboxStopTimeout
+	}
+	stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
 	defer cancel()
 
 	var cachePtr *[]protocol.Thread
