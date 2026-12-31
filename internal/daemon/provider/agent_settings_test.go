@@ -167,6 +167,7 @@ func TestCodexGetsTheHubsSettings(t *testing.T) {
 		"project first":     {&hub, `"result":` + layers, "", false, []any{map[string]any{"web_search": "disabled"}}},
 		"resumed":           {&hub, `"result":` + layers, "old", false, []any{map[string]any{"web_search": "disabled"}}},
 		"older Codex":       {&hub, `"error":{"code":-32601,"message":"no such method"}`, "", false, []any{nil}},
+		"no layers":         {&hub, `"result":{}`, "", false, []any{nil}},
 		"refuses the value": {&hub, `"result":` + layers, "", true, []any{map[string]any{"web_search": "disabled"}, nil}},
 		"nothing chosen":    {&CodexChoices{}, `"result":{}`, "", false, []any{nil}},
 		"no hub":            {nil, `"result":{}`, "", false, []any{nil}},

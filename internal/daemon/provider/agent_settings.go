@@ -54,7 +54,8 @@ type CodexChoices map[string]any
 var claudeOutputStyles = []string{"default", "Proactive", "Concise", "Explanatory", "Learning"}
 
 // claudeModelName keeps other text out of the one place where a name that the
-// user wrote is passed on: a family, with nothing but version numbers.
+// user wrote is passed on: a family, with nothing but version numbers. A list of
+// models would leave out each new one until Nova knows it.
 var claudeModelName = regexp.MustCompile(`^(claude-)?(opus|sonnet|haiku|fable)(-\d{1,2}){0,2}(-\d{8})?$`)
 
 var modelDate = regexp.MustCompile(`-\d{8}$`)
@@ -349,7 +350,7 @@ func claudeHubSettings(c *ClaudeChoices, workspace string) map[string]any {
 		for model, w := range projectModels {
 			project := map[string]bool{model: true}
 			maps.DeleteFunc(models, func(m string, _ int64) bool {
-				// "opus" may be any of them.
+				// "opus" is one of them, and only Claude Code knows which.
 				if _, same := lookupClaudeModel(project, m); same {
 					return true
 				}

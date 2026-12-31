@@ -1217,7 +1217,7 @@ func (s *codexSession) hubConfig(ctx context.Context) map[string]any {
 			Config map[string]any `json:"config"`
 		} `json:"layers"`
 	}
-	if json.Unmarshal(res, &read) != nil {
+	if json.Unmarshal(res, &read) != nil || read.Layers == nil {
 		return nil
 	}
 	for _, layer := range read.Layers {
