@@ -25,6 +25,7 @@ func TestLastCopyKeepsQueuedMessages(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = s.Close() })
+	addHosts(t, s, "host")
 	at := time.Now().UTC()
 	queued := func(id string) protocol.QueuedMessage {
 		return protocol.QueuedMessage{ID: id, ThreadID: "thr", Text: "text of " + id, CreatedAt: at}
@@ -173,6 +174,7 @@ func TestKeptChatsLeaveOtherCopiesAlone(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = s.Close() })
+	addHosts(t, s, "h", "fork")
 	copyOf := func(host, id, title string) {
 		t.Helper()
 		if err := s.UpsertRemoteThreadReplicaMeta(ctx, host, protocol.Thread{ID: id, Title: title}); err != nil {
@@ -201,6 +203,9 @@ func TestKeptChatsLeaveOtherCopiesAlone(t *testing.T) {
 	m := protocol.DeletedMachine{HostID: "h", ProviderID: protocol.SandboxProviderBoat, SandboxID: "sb", DeletedAt: time.Now()}
 	seen := []protocol.Thread{{ID: "read", Title: "Old title"}, {ID: "forked", Title: "Old title"}, {ID: "untitled", Title: "Seen"}, {ID: "moves", Title: "Seen"}}
 	if _, err := s.KeepDeletedMachine(ctx, m, seen, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteHost(ctx, "h"); err != nil {
 		t.Fatal(err)
 	}
 	check("h", map[string]string{"read": "New title", "untitled": "Seen", "moves": "Seen"})
@@ -271,6 +276,7 @@ func TestDeleteKeptChatsWhileOneMoves(t *testing.T) {
 			t.Fatal(err)
 		}
 		fork := m.HostID + "-fork"
+		addHosts(t, s, fork)
 		var moved error
 		var wg sync.WaitGroup
 		wg.Go(func() {
@@ -307,6 +313,7 @@ func TestForgetLeavesTheVisualsOfAFork(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = s.Close() })
+			addHosts(t, s, "fork")
 			save := func(host, id string) error {
 				path := filepath.Join(dir, id)
 				if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
@@ -361,6 +368,7 @@ func TestForgetLeavesTheMessagesOfTheOther(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = s.Close() })
+		addHosts(t, s, "h", "fork")
 		at := time.Now()
 		page := func(id string, at time.Time) protocol.MessageListResult {
 			return protocol.MessageListResult{
@@ -370,6 +378,7 @@ func TestForgetLeavesTheMessagesOfTheOther(t *testing.T) {
 		}
 		if err := errors.Join(
 			s.UpsertRemoteThreadHistoryCache(ctx, "h", protocol.MessageListParams{ThreadID: "th"}, page("h", at)),
+			s.moveRecord(ctx, "th", "fork"),
 			s.UpsertRemoteThreadHistoryCache(ctx, "fork", protocol.MessageListParams{ThreadID: "th", BeforeID: "h"}, page("fork", at.Add(-time.Minute))),
 			// Only the latest page has turn items.
 			s.AddToRemoteThreadHistoryCache(ctx, "fork", protocol.MessageListParams{ThreadID: "th"}, page("fork", at.Add(-time.Minute))),
@@ -398,6 +407,9 @@ func TestForgetLeavesTheMessagesOfTheOther(t *testing.T) {
 		if _, err := s.KeepDeletedMachine(ctx, m, nil, false); err != nil {
 			t.Fatal(err)
 		}
+		if err := s.DeleteHost(ctx, first); err != nil {
+			t.Fatal(err)
+		}
 		if err := s.ForgetEmptyMachine(ctx, m); !errors.Is(err, ErrNotFound) {
 			t.Errorf("forget %s as empty: %v", first, err)
 		}
@@ -420,6 +432,7 @@ func TestMachineWithOnlyMessagesIsNotEmpty(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = s.Close() })
+	addHosts(t, s, "h")
 	if err := s.UpsertRemoteThreadHistoryCache(ctx, "h", protocol.MessageListParams{ThreadID: "th"}, protocol.MessageListResult{
 		Messages: []protocol.Message{{ID: "msg", ThreadID: "th", Role: protocol.RoleUser, Text: "hi", CreatedAt: time.Now()}},
 	}); err != nil {
@@ -427,6 +440,9 @@ func TestMachineWithOnlyMessagesIsNotEmpty(t *testing.T) {
 	}
 	m := protocol.DeletedMachine{HostID: "h", DeletedAt: time.Now()}
 	if _, err := s.KeepDeletedMachine(ctx, m, nil, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteHost(ctx, "h"); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.ForgetEmptyMachine(ctx, m); !errors.Is(err, ErrNotFound) {
@@ -708,4 +724,88 @@ func TestDeleteHostWithoutARecordStaysGone(t *testing.T) {
 	if _, err := s.AddSandbox(ctx, sb, s.SandboxRemovals()); err != nil {
 		t.Errorf("a newer list: %v", err)
 	}
+}
+
+// addHosts puts machines on record. The hub copies the chats of no others.
+func addHosts(t *testing.T, s *Store, ids ...string) {
+	t.Helper()
+	for _, id := range ids {
+		if _, err := s.UpsertHost(t.Context(), protocol.Host{ID: id, Name: id, Kind: protocol.HostKindMachine}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// Nothing writes a copy for a machine that was removed or is on record as deleted,
+// also after a restart. One that is there again is copied as before.
+func TestOnlyMachinesOnRecordAreCopied(t *testing.T) {
+	ctx, dir := t.Context(), t.TempDir()
+	var s *Store
+	open := func() {
+		t.Helper()
+		var err error
+		if s, err = Open(ctx, Options{DataDir: dir}); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = s.Close() })
+	}
+	open()
+	n := 0
+	writes := func(host string, want bool) {
+		t.Helper()
+		for name, write := range map[string]func(id string) error{
+			"a list": func(id string) error { return s.UpsertRemoteThreadReplicaMeta(ctx, host, protocol.Thread{ID: id}) },
+			"a claim": func(id string) error {
+				owner, err := s.RecordThreadHost(ctx, id, host)
+				if (owner == host) != want {
+					t.Errorf("a claim of %s returned %q", host, owner)
+				}
+				return err
+			},
+			"messages": func(id string) error {
+				return s.UpsertRemoteThreadHistoryCache(ctx, host, protocol.MessageListParams{ThreadID: id}, protocol.MessageListResult{HighSeq: 1})
+			},
+			"the last messages": func(id string) error {
+				return s.AddToRemoteThreadHistoryCache(ctx, host, protocol.MessageListParams{ThreadID: id}, protocol.MessageListResult{HighSeq: 1})
+			},
+		} {
+			n++
+			before, _ := s.CountRemoteThreadReplicas(ctx, host)
+			err := write(fmt.Sprint("th", n))
+			after, _ := s.CountRemoteThreadReplicas(ctx, host)
+			if err != nil || after-before == 1 != want {
+				t.Errorf("%s: %v, and there are %d copies after %d; want a new one: %t", name, err, after, before, want)
+			}
+		}
+	}
+	addHosts(t, s, "removed", "deleted")
+	writes("removed", true)
+	writes("deleted", true)
+	page := protocol.MessageListParams{ThreadID: "th_kept"}
+	if err := s.UpsertRemoteThreadHistoryCache(ctx, "deleted", page, protocol.MessageListResult{HighSeq: 1, Messages: []protocol.Message{{ID: "msg", ThreadID: page.ThreadID, Role: protocol.RoleUser, Text: "Hi", CreatedAt: time.Now(), UpdatedAt: time.Now()}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(s.DeleteHost(ctx, "removed"), s.DeleteRemoteThreadHistoryCacheForHost(ctx, "removed")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.KeepDeletedMachine(ctx, protocol.DeletedMachine{HostID: "deleted", DeletedAt: time.Now()}, nil, false); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		writes("removed", false)
+		writes("deleted", false)
+		// A compaction or rollback that is answered late.
+		if err := s.ClearRemoteThreadHistoryMessages(ctx, "deleted", page.ThreadID); err != nil {
+			t.Fatal(err)
+		}
+		if n := s.GetRemoteThreadHistorySyncState(ctx, page.ThreadID).MessageCount; n != 1 {
+			t.Errorf("%d messages of the deleted machine's chat are left, want 1", n)
+		}
+		if err := s.Close(); err != nil {
+			t.Fatal(err)
+		}
+		open()
+	}
+	addHosts(t, s, "removed")
+	writes("removed", true)
 }

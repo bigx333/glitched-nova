@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -302,6 +301,9 @@ func copyIndex(index, own string) error {
 	if err := os.WriteFile(own, data, was.Mode().Perm()); err != nil {
 		return err
 	}
+	if err := os.Chmod(own, was.Mode().Perm()); err != nil { // Also what the umask takes.
+		return err
+	}
 	// git takes files that are older than the index for unchanged.
 	return os.Chtimes(own, was.ModTime(), was.ModTime())
 }
@@ -333,49 +335,6 @@ func (r *Runner) withIndex(ctx context.Context, dir string, do func(env map[stri
 		return errors.Join(done, err)
 	}
 	return done
-}
-
-// RestoreTree makes the index and the files of the checkout dir those of tree.
-// It refuses if that would write or delete files in the data folder.
-func (r *Runner) RestoreTree(ctx context.Context, dir string, env map[string]string, tree string) error {
-	restore := func(env map[string]string) error {
-		_, _, err := r.Run(ctx, dir, PriorityInteractive, env, "read-tree", "--reset", "-u", tree)
-		return err
-	}
-	if r.DataDir() == "" {
-		return restore(env)
-	}
-	top, err := r.topLevel(ctx, dir)
-	if err != nil {
-		return err
-	}
-	place, rel, err := r.dataDirOfRepo(ctx, dir)
-	if err != nil {
-		return err
-	}
-	if rel == "" {
-		return restore(env)
-	}
-	return r.withIndex(ctx, dir, func(index map[string]string) error {
-		all := maps.Clone(index)
-		maps.Copy(all, env)
-		// Only what is in the index or in the tree is touched.
-		staged, _, err := r.Run(ctx, top, PriorityInteractive, all, "ls-files", "-z", "--", onlyDataDir(rel))
-		if err != nil {
-			return err
-		}
-		stored, err := r.dataDirInTree(ctx, all, place, rel, tree)
-		if err != nil {
-			return err
-		}
-		if place != top {
-			staged = nil // Another worktree may lose its copies, but not get any.
-		}
-		if len(staged)+len(stored) > 0 {
-			return fmt.Errorf("%w: going back would change files in it, so no file was changed", ErrDataDir)
-		}
-		return restore(all)
-	})
 }
 
 // refuseWorktree refuses a new worktree of rev if that would put files of the
