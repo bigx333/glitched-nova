@@ -285,6 +285,11 @@ func TestProjectFolderAndThreadsOfOtherProjects(t *testing.T) {
 	guest := in(other.ID, "Guest", alias)
 	sitting := in(other.ID, "Sitting", f.old)
 	away := in(f.project.ID, "Away", other.RootPath)
+	shortcut := f.at("shortcut")
+	if err := os.Symlink(f.mkdir("old/src"), shortcut); err != nil {
+		t.Fatal(err)
+	}
+	linked := in(f.project.ID, "By a shortcut", shortcut)
 	f.agent.hold = make(chan struct{})
 	f.send(away.ID)
 	f.send(guest.ID)
@@ -301,6 +306,9 @@ func TestProjectFolderAndThreadsOfOtherProjects(t *testing.T) {
 	}
 	if got := f.get(sitting.ID).WorktreePath; got != to {
 		t.Errorf("the other project's thread is in %s", got)
+	}
+	if got := f.get(linked.ID).WorktreePath; got != filepath.Join(to, "src") {
+		t.Errorf("the thread behind a shortcut is in %s", got)
 	}
 	if got := f.get(away.ID).WorktreePath; got != other.RootPath {
 		t.Errorf("the thread elsewhere went to %s", got)

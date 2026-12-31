@@ -55,8 +55,12 @@ func (s *Server) setProjectFolder(ctx context.Context, p protocol.ProjectSetFold
 		return none, folderRefused("Git can't read %s: %v", to, err)
 	}
 	same := git.SameFolder(proj.RootPath, to)
+	syncs, err := s.syncedRepo(ctx, proj.ID)
+	if err != nil {
+		return none, err
+	}
 	if !same {
-		if err := s.sameRepository(ctx, proj, to, ident, isRepo); err != nil {
+		if err := s.sameRepository(ctx, proj, syncs, to, ident, isRepo); err != nil {
 			return none, err
 		}
 	}
@@ -64,6 +68,12 @@ func (s *Server) setProjectFolder(ctx context.Context, p protocol.ProjectSetFold
 	// Halfway is worse than late.
 	ctx = context.WithoutCancel(ctx)
 	err = s.engine.ChangeFolders(func() error {
+		// GitHub was asked outside, as that can take long.
+		if now, err := s.syncedRepo(ctx, proj.ID); err != nil {
+			return err
+		} else if !same && now.RepoID != syncs.RepoID {
+			return folderRefused("The project's sync with GitHub was just changed. Try again.")
+		}
 		freed, err := s.freeFolder(ctx, proj.ID, to)
 		if err != nil {
 			return err
@@ -81,8 +91,8 @@ func (s *Server) setProjectFolder(ctx context.Context, p protocol.ProjectSetFold
 			if t.ActiveRunID == "" && !s.engine.Working(t.ID) {
 				return true
 			}
+			_, in := inFolder.find(t.WorktreePath)
 			at := git.RealPathOfGone(t.WorktreePath)
-			_, in := inFolder.find(at)
 			return !in && !slices.ContainsFunc(all, func(wt protocol.Worktree) bool { return pathIn(at, wt.Path) })
 		})
 		if len(threads) > 0 {
@@ -137,9 +147,19 @@ func (s *Server) freeFolder(ctx context.Context, projectID, to string) (freed []
 	return freed, nil
 }
 
+// syncedRepo returns the sync of a project's issues with GitHub, without a RepoID
+// if it is off.
+func (s *Server) syncedRepo(ctx context.Context, projectID string) (store.GitHubSync, error) {
+	sync, err := s.store.GitHubSync(ctx, projectID)
+	if errors.Is(err, store.ErrNotFound) || err == nil && !sync.Enabled {
+		return store.GitHubSync{}, nil
+	}
+	return sync, err
+}
+
 // sameRepository refuses a folder that has another repository than the project,
 // if the project's is known.
-func (s *Server) sameRepository(ctx context.Context, proj protocol.Project, to string, ident protocol.CheckoutInfo, isRepo bool) error {
+func (s *Server) sameRepository(ctx context.Context, proj protocol.Project, sync store.GitHubSync, to string, ident protocol.CheckoutInfo, isRepo bool) error {
 	remote := remoteKey(proj)
 	root, hasRoot := strings.CutPrefix(proj.RepoIdentity, "root:")
 	if remote != "" || hasRoot {
@@ -151,12 +171,8 @@ func (s *Server) sameRepository(ctx context.Context, proj protocol.Project, to s
 			return folderRefused("%s has another repository than the project %s.", to, proj.Name)
 		}
 	}
-	sync, err := s.store.GitHubSync(ctx, proj.ID)
-	if errors.Is(err, store.ErrNotFound) || err == nil && !sync.Enabled {
+	if sync.RepoID == 0 {
 		return nil
-	}
-	if err != nil {
-		return err
 	}
 	name := ""
 	if isRepo {
@@ -258,6 +274,13 @@ func (m folderMove) of(path string) string {
 // find returns the part of path below the folder, if it is in it.
 func (m folderMove) find(path string) (below string, ok bool) {
 	path = filepath.Clean(path)
+	if below, ok = m.under(path); !ok { // A link elsewhere can lead into it.
+		below, ok = m.under(git.RealPathOfGone(path))
+	}
+	return below, ok
+}
+
+func (m folderMove) under(path string) (below string, ok bool) {
 	for at := path; ; at = filepath.Dir(at) {
 		if slices.ContainsFunc(m.from, func(from string) bool { return samePath(from, at) }) || m.same && git.SameFolder(at, m.to) {
 			below, err := filepath.Rel(at, path)
