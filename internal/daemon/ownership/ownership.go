@@ -174,6 +174,7 @@ var Files = []Entry{
 
 	note(Disposable, "nova.sqlite-wal", "part of nova.sqlite"),
 	note(Disposable, "nova.sqlite-shm", "part of nova.sqlite"),
+	note(Disposable, "hub-rules.json", "what the hub last said that Claude Code may not do or asks for first; it says so again before each turn"),
 	note(Disposable, "worktree-folders.json", "where checkouts are on this disk"),
 	note(Disposable, "mcp-configs", "written again for each session"),
 	note(Disposable, "run-skills", "written again for each session"),

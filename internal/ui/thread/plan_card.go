@@ -1,6 +1,8 @@
 package thread
 
 import (
+	"strings"
+
 	mygostyle "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"glitched-nova/internal/ui/markdown"
@@ -63,7 +65,20 @@ func renderPlanCard(st *state.AppState, ts *chatViewState, threadID, key, itemID
 func renderPlanAnswer(st *state.AppState, guard *chat.CardGuard, req protocol.RuntimeRequest) {
 	key, changes := req.Key(), chat.PlanChanges(st, req)
 	ui.Column().Key("plan-answer-"+key).Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(theme.Space8)).Children(func() {
-		field := ui.TextArea(changes).Lines(2, 8).Placeholder(chat.PlanChangesHint).Label(chat.PlanChangesName)
+		area := ui.TextArea(changes).Lines(2, 8).Placeholder(chat.PlanChangesHint)
+		field := area.Label(chat.PlanChangesName)
+		// The key that sends a message asks for changes. Without any it does
+		// nothing: only the button carries out the plan.
+		field.OnKey(func(k ui.KeyEvent) bool {
+			sends := k.Mods == 0 && !enterNewLine(st) || k.Mods == ui.Shift && enterNewLine(st)
+			if k.Key != ui.KeyEnter || !sends || area.Composing() {
+				return false
+			}
+			if strings.TrimSpace(changes.Peek()) != "" {
+				st.AnswerPlan(req, changes.Peek())
+			}
+			return true
+		})
 		theme.Body.Apply(theme.FieldFrame(field.Key("plan-changes-"+key), theme.Palette{}, theme.SizeDefault)).
 			Style(mygostyle.Width(mygostyle.Fill), mygostyle.Height(mygostyle.Auto), mygostyle.Padding(theme.Space8, theme.Space12))
 		ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Justify(mygostyle.End)).Children(func() {

@@ -2,6 +2,7 @@ package thread_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"testing"
 	"time"
 
@@ -134,6 +135,108 @@ func TestPlanWithoutItsCallHasACardAboveTheComposer(t *testing.T) {
 		st.ActiveRequests["t"][0].Description = "Claude wants to exit plan mode and start implementing."
 	})
 	wantTexts(t, tt, true, "Claude wants to exit plan mode and start implementing.", "Allow", "Deny")
+}
+
+// Enter asks for the changes that are written, and never carries out the plan.
+func TestEnterInTheChangesOfAPlan(t *testing.T) {
+	for name, c := range map[string]struct {
+		newLine bool // the setting
+		mods    ui.Modifiers
+		text    string
+		note    string // that is sent, if any
+	}{
+		"empty":                      {},
+		"spaces":                     {text: "  "},
+		"text":                       {text: "Skip 1", note: "Skip 1"},
+		"new line":                   {text: "Skip 1", mods: ui.Shift},
+		"Enter is a new line":        {text: "Skip 1", newLine: true},
+		"Enter is a new line, empty": {newLine: true, mods: ui.Shift},
+		"Shift+Enter sends":          {text: "Skip 1", newLine: true, mods: ui.Shift, note: "Skip 1"},
+		"Cmd+Enter allows no plan":   {mods: ui.Cmd},
+		"Cmd+Enter sends nothing":    {text: "Skip 2", mods: ui.Cmd},
+	} {
+		t.Run(name, func(t *testing.T) {
+			be, st, tt := planChat(t, func(st *state.AppState) { st.Preferences.EnterNewLine = c.newLine })
+			if err := tt.Click(chat.PlanChangesName); err != nil {
+				t.Fatal(err)
+			}
+			if c.text != "" {
+				tt.Type(c.text)
+			}
+			tt.Key(c.mods, ui.KeyEnter)
+			tt.Frame()
+			if c.note != "" {
+				if got := waitAnswer(t, be, tt); got.Decision != "deny" || got.Note != c.note {
+					t.Errorf("answer = %+v", got)
+				}
+				return
+			}
+			time.Sleep(50 * time.Millisecond)
+			tt.Frame()
+			if got := answersOf(be); len(got) != 0 {
+				t.Errorf("answers = %+v", got)
+			}
+			if got := chat.PlanChanges(st, planRequest("t")).Peek(); c.text == "Skip 1" && got != "Skip 1\n" {
+				t.Errorf("the field has %q", got)
+			}
+		})
+	}
+}
+
+// In a low window the button of a long plan is in view, or a scroll away.
+func TestLongPlanInALowWindow(t *testing.T) {
+	long := testPlan
+	for i := range 80 {
+		long += fmt.Sprintf("\n\nPart %d of the plan has a paragraph of its own.", i)
+	}
+	for name, inChat := range map[string]bool{"in the chat": true, "above the composer": false} {
+		be := &mockBackend{}
+		st := state.NewAppState(be)
+		st.Sound.SetMuted(true)
+		st.UpsertThread(protocol.Thread{ID: "t", Title: "Plan it", Status: protocol.ThreadStatusWaiting, PermissionMode: protocol.PermissionPlan, CreatedAt: time.Now(), UpdatedAt: time.Now()})
+		req := planRequest("t")
+		req.Description = long
+		st.ActiveRequests["t"] = []protocol.RuntimeRequest{req}
+		if inChat {
+			it := planItem("t", "", "", protocol.TurnPhaseRunning)
+			it.Meta, _ = json.Marshal(protocol.PlanCall{Plan: long})
+			st.ActiveTurnItems["t"] = []protocol.TurnItem{it}
+		}
+		tt := ui.NewTester(func() {
+			theme.ApplyTheme(true, s.Color{})
+			ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+				ui.Box().Style(s.Height(80), s.NoShrink(true)) // the tabs and the header
+				thread.ChatView(st, "t")
+			})
+		}, 900, 480)
+		t.Cleanup(tt.Close)
+		tt.Frame()
+		tt.Frame()
+		if inChat { // to the top and back to the end
+			for _, dy := range []float32{-100000, 100000} {
+				tt.Scroll(ui.Point{X: 450, Y: 220}, 0, dy)
+				for range 3 {
+					tt.Frame()
+				}
+				if r, _ := tt.Find(chat.PlanCarryOut); (r.Y > 480) != (dy < 0) {
+					t.Errorf("scrolled by %v, the button is at %+v", dy, r)
+				}
+			}
+		}
+		composer, _ := tt.Find("Ask anything, / for commands, @ for context")
+		r, ok := tt.Find(chat.PlanCarryOut)
+		if !ok || r.Y < 80 || r.Y+r.H > composer.Y {
+			t.Errorf("%s: the button is at %+v, %v, the composer at %+v", name, r, ok, composer)
+			continue
+		}
+		readCard(tt)
+		if err := tt.Click(chat.PlanCarryOut); err != nil {
+			t.Fatal(err)
+		}
+		if got := waitAnswer(t, be, tt); got.Decision != "allow" {
+			t.Errorf("%s: answer = %+v", name, got)
+		}
+	}
 }
 
 // A click that was on its way as the plan came doesn't carry it out unread.
