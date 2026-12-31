@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"glitched-nova/internal/client"
+	"glitched-nova/internal/daemon/lifecycle"
 	"glitched-nova/internal/protocol"
 )
 
@@ -34,7 +35,13 @@ func TestAnswersThatStopHideTheAddress(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	b.answers(func(w http.ResponseWriter, req *http.Request) bool {
+	// Before each file, the hub asks who is there. That goes well here.
+	answers := func(f func(http.ResponseWriter, *http.Request) bool) {
+		b.answers(func(w http.ResponseWriter, req *http.Request) bool {
+			return req.URL.Path != "/healthz" && req.URL.Path != lifecycle.LoginProofPath && f(w, req)
+		})
+	}
+	answers(func(w http.ResponseWriter, req *http.Request) bool {
 		if !strings.HasPrefix(req.URL.Path, "/api/") {
 			return false
 		}
@@ -72,7 +79,7 @@ func TestAnswersThatStopHideTheAddress(t *testing.T) {
 			{size: 1024, missing: 5000, stalls: true, shown: true},
 			{size: 5000, missing: 1, shown: true},
 		} {
-			b.answers(func(w http.ResponseWriter, req *http.Request) bool {
+			answers(func(w http.ResponseWriter, req *http.Request) bool {
 				w.Header().Set("Content-Length", strconv.Itoa(tc.size+tc.missing))
 				w.WriteHeader(http.StatusBadGateway)
 				_, _ = io.WriteString(w, upstream+strings.Repeat(" ", tc.size-len(upstream)))
@@ -92,7 +99,7 @@ func TestAnswersThatStopHideTheAddress(t *testing.T) {
 		}
 
 		// Whoever calls decides how long to wait for the start.
-		b.answers(func(w http.ResponseWriter, req *http.Request) bool {
+		answers(func(w http.ResponseWriter, req *http.Request) bool {
 			w.WriteHeader(http.StatusBadGateway)
 			_, _ = io.WriteString(w, upstream)
 			_ = http.NewResponseController(w).Flush()
@@ -108,7 +115,7 @@ func TestAnswersThatStopHideTheAddress(t *testing.T) {
 	}
 
 	ctx, cancel := context.WithCancel(t.Context())
-	b.answers(func(_ http.ResponseWriter, req *http.Request) bool {
+	answers(func(_ http.ResponseWriter, req *http.Request) bool {
 		cancel()
 		<-req.Context().Done()
 		return true

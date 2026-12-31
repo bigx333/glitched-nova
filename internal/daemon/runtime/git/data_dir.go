@@ -452,6 +452,9 @@ func (r *Runner) oneCommit(ctx context.Context, dir, ref string) (commit, branch
 		if branch, ok = strings.CutPrefix(to, "refs/heads/"); !ok || src == "" {
 			return "", "", "", refused(fmt.Sprintf("%q isn't that", ref))
 		}
+		if src == to {
+			local = branch
+		}
 	case ref == "" || ref == "HEAD":
 		if src, err = r.RunText(ctx, dir, PriorityInteractive, nil, "symbolic-ref", "--quiet", "HEAD"); err != nil {
 			return "", "", "", refused("no branch is checked out")

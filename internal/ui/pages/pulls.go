@@ -280,6 +280,9 @@ func renderPullRow(st *state.AppState, ps *pullsPageState, item protocol.PullReq
 			if narrow {
 				theme.Label(theme.Readout, code, s.Palette.TextMuted).Style(s.SingleLine(true), s.NoShrink(true))
 			}
+			if why := pulls.Conflicts(&item); why != "" {
+				theme.TonalChip(theme.ToneWarning, why).Style(s.NoShrink(true))
+			}
 			if !narrow || len(item.Labels) > 0 {
 				ui.Row().Style(s.Align(s.Center), s.Gap(theme.Space8), s.NoShrink(true)).Children(func() {
 					ui.DynamicOn(func() s.Color { return pal.Get().Info }, func(c s.Color) {
@@ -602,9 +605,18 @@ func (p *Pages) renderPullOverviewTab(st *state.AppState, prID string, pal *ui.M
 							theme.Small.Apply(ui.Text(pulls.RepoMissing)).Style(s.TextColor(cp.TextMuted))
 							return
 						}
+						conflicts := pulls.Conflicts(pr)
+						if conflicts != "" {
+							ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(theme.Space8), s.Align(s.Center), s.Padding(0, 0, theme.Space8, 0)).Children(func() {
+								theme.TonalChip(theme.ToneWarning, conflicts)
+								primaryActionButton("pr-ctrl-resolve", "sparkles", "Resolve Conflicts", func() {
+									ps.ResolveConflicts(st, prID, st.OpenOrFocusThread)
+								}).Disabled(ps.StartingThread(prID))
+							})
+						}
 						ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(theme.Space8), s.Align(s.Center)).Children(func() {
 							if pulls.IsOpen(pr) {
-								primaryActionButton("pr-ctrl-merge", "checkmark", "Squash & Merge", func() { ps.Merge(st, prID) }).Disabled(busy)
+								primaryActionButton("pr-ctrl-merge", "checkmark", "Squash & Merge", func() { ps.AskMerge(st, prID) }).Disabled(func() bool { return busy() || conflicts != "" })
 								if pr.Draft {
 									subtleActionButton("pr-ctrl-ready", "checkmark", "Mark Ready for Review", false, func() { ps.Do(st, prID, pulls.Ready) }).Disabled(busy)
 								} else {
@@ -987,6 +999,7 @@ func renderNewPRModal(st *state.AppState, ps *pullsPageState, pal *ui.Memo[theme
 		}
 		ps.ChooseNewProject(st, st.LikelyProject(can, beside, ps.NewProject.Peek()))
 	})
+	ps.KeepSuggesting(st, ps.NewModalOpen.Get)
 	ui.DialogBase(ps.NewModalOpen, func(backdrop, panel ui.Element) {
 		backdrop.Style(s.Background(func() s.Color { return pal.Get().Scrim }), s.Align(s.Center), s.Justify(s.Center), s.Padding(theme.Space24))
 		theme.ModalSurface(panel, theme.Palette{}).
@@ -1020,6 +1033,11 @@ func renderNewPRModal(st *state.AppState, ps *pullsPageState, pal *ui.Memo[theme
 			Placeholder("Summary & test plan...").
 			Key("new-pr-body").
 			Style(s.Width(s.Fill), s.Height(100))
+		ui.DynamicOn(ps.NewNote.Get, func(note string) {
+			if note != "" {
+				theme.Label(theme.Small, note, s.Palette.TextMuted).Style(s.Width(s.Fill))
+			}
+		})
 		ui.Checkbox(ps.NewDraft, "Open as Draft PR").Key("new-pr-draft")
 
 		ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Gap(theme.Space8)).Children(func() {

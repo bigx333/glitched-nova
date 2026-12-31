@@ -44,7 +44,7 @@ func callPatience(method string, params any) time.Duration {
 		return work
 	case protocol.MethodProjectSearchGitHub, protocol.MethodPRList, protocol.MethodPRGet, protocol.MethodPRDiff,
 		protocol.MethodPRChecks, protocol.MethodPRComments, protocol.MethodPRComment, protocol.MethodPRReview,
-		protocol.MethodPRAction, protocol.MethodPRMerge, protocol.MethodPRCreate:
+		protocol.MethodPRAction, protocol.MethodPRMerge, protocol.MethodPRMergeSeen, protocol.MethodPRCreate, protocol.MethodPRPushCreate, protocol.MethodPRDraft:
 		return github
 	}
 	return 0

@@ -85,6 +85,7 @@ type pullItem struct {
 	labels      string
 	add, del    int
 	checks      pulls.ChecksSummary
+	conflicts   string
 	first, last bool // of its state
 }
 
@@ -114,7 +115,7 @@ func newPullItem(c *ui.Context, pr protocol.PullRequest, dot style.Color) pullIt
 		key: "pr-" + pr.ID, id: pr.ID, title: pr.Title, dot: dot, meta: strings.Join(meta, " · "),
 		where:  pr.RepoFullName + " · " + pr.HeadBranch + " → " + pr.BaseBranch,
 		labels: strings.Join(pr.Labels, ", "), add: pr.Additions, del: pr.Deletions,
-		checks: pulls.SummarizeChecks(pr.Checks),
+		checks: pulls.SummarizeChecks(pr.Checks), conflicts: pulls.Conflicts(&pr),
 	}
 }
 
@@ -287,6 +288,9 @@ func renderPullRow(it pullItem, open func()) {
 		if it.checks.Label != "" {
 			label += ", " + it.checks.Spoken
 		}
+		if it.conflicts != "" {
+			label += ", " + it.conflicts
+		}
 		label += diffWords(it.add, it.del)
 		if it.labels != "" {
 			label += ", " + it.labels
@@ -312,6 +316,12 @@ func renderPullRow(it pullItem, open func()) {
 					Label(Meta, it.where, style.Color{}).Style(style.SingleLine(true), style.Grow(1), style.Basis(0), style.MinWidth(0))
 					diffMark(it.add, it.del)
 				})
+				if it.conflicts != "" {
+					// A row, so that the chip is as wide as its text.
+					ui.Row().Style(style.Width(style.Fill)).Children(func() {
+						Chip(theme.ChipSpec{Kind: theme.ChipTonal, Tone: theme.ToneWarning, Label: it.conflicts})
+					})
+				}
 				if it.labels != "" {
 					Label(Meta, it.labels, style.Color{}).Style(style.SingleLine(true))
 				}
