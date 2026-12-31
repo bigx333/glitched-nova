@@ -179,6 +179,25 @@ func (e *Engine) rollbackUndo(ctx context.Context, thread protocol.Thread) *prot
 	return e.snapshots.RollbackUndo(ctx, thread.ID, dir)
 }
 
+// DeleteThreadRecord deletes a thread with its snapshots, and with the copies of
+// its rollbacks if mayGo doesn't refuse to lose what is only in them. No rollback
+// can come in between, and none can start once the thread is gone.
+func (e *Engine) DeleteThreadRecord(ctx context.Context, threadID string, mayGo func(copies []protocol.WorkLoss) error) error {
+	defer e.threadLocks.Lock(threadID)()
+	if e.snapshots != nil {
+		if err := mayGo(e.snapshots.RollbackLosses(threadID)); err != nil {
+			return err
+		}
+	}
+	if err := e.store.DeleteThread(ctx, threadID); err != nil {
+		return err
+	}
+	if e.snapshots != nil {
+		_ = e.snapshots.GCThread(threadID)
+	}
+	return nil
+}
+
 // UndoRollback puts back what the thread's last rollback changed.
 func (e *Engine) UndoRollback(ctx context.Context, commandID string, p protocol.ThreadRollbackUndoParams) error {
 	unlock := e.threadLocks.Lock(p.ThreadID)

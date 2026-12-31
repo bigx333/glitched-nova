@@ -1021,3 +1021,51 @@ func TestRollbackAndUndoOfRandomChanges(t *testing.T) {
 		})
 	}
 }
+
+// The edits that are only in the copies are named, newest and older ones, until
+// their rollback is undone. What a commit has isn't lost with the copy.
+func TestRollbackLossesNamesWhatIsOnlyInTheCopies(t *testing.T) {
+	rig := newRollbackRig(t)
+	names := func() (out []string) {
+		for _, l := range rig.m.RollbackLosses("thr_1") {
+			if l.ID == "" || l.Path != rig.top || l.RolledBack == nil || l.ChangedCount != len(l.Changed) {
+				t.Errorf("a loss is %+v", l)
+			}
+			out = append(out, strings.Join(l.Changed, " "))
+		}
+		return out
+	}
+	rig.checkpoint()
+	rig.write("a.txt", "committed\n")
+	rig.git("commit", "-qam", "more")
+	rig.rollback("")
+	if got := names(); len(got) != 0 {
+		t.Fatalf("a commit has it, and lost would be %q", got)
+	}
+	rig.write("a.txt", "mine\n")
+	first := rig.rollback("")
+	rig.write("dir/b.txt", "mine\n")
+	second := rig.rollback("")
+	if got := names(); !slices.Equal(got, []string{"a.txt", "dir/b.txt"}) {
+		t.Fatalf("lost would be %q", got)
+	}
+	if err := rig.undo(second.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got := names(); !slices.Equal(got, []string{"a.txt"}) {
+		t.Fatalf("after the undo, lost would be %q", got)
+	}
+	// One that can't be undone any more is still the only copy.
+	rig.write("a.txt", "newer\n")
+	if got := names(); rig.offered() || !slices.Equal(got, []string{"a.txt"}) {
+		t.Fatalf("offered %v, lost would be %q", rig.offered(), got)
+	}
+	folder := rig.m.undoFolders("thr_1")
+	if err := os.WriteFile(filepath.Join(folder[len(folder)-1], rollbackRecord), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	losses := rig.m.RollbackLosses("thr_1")
+	if n := len(losses); n != 1 || losses[0].ID == "" || losses[0].Unchecked == "" {
+		t.Errorf("with a broken record, lost would be %+v, after %v", losses, first.ID)
+	}
+}

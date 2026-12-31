@@ -3154,7 +3154,7 @@ func (s *Server) deleteThreadHere(ctx context.Context, p protocol.ThreadDeletePa
 	s.engine.CleanupThreadMCPConfig(p.ID)
 	s.engine.DeleteThreadSecrets(p.ID)
 	s.engine.WithdrawAsksAbout(ctx, p.ID)
-	if err := s.store.DeleteThread(ctx, p.ID); err != nil {
+	if err := s.engine.DeleteThreadRecord(ctx, p.ID, func(copies []protocol.WorkLoss) error { return errUnlessAgreed(p, copies) }); err != nil {
 		return err
 	}
 	if th.Subagent != nil {
@@ -3162,7 +3162,6 @@ func (s *Server) deleteThreadHere(ctx context.Context, p protocol.ThreadDeletePa
 	}
 	s.cleanupThreadVisualFiles(p.ID)
 	_ = s.store.DeleteThreadArtifactBlobs(p.ID)
-	_ = s.snapshots.GCThread(p.ID)
 	s.engine.NotifyThreadChanged(p.ID)
 	s.engine.EmitHint(ctx, protocol.TableThreads, protocol.HintDelete, p.ID, protocol.HintScopes{
 		ProjectID: th.ProjectID,
@@ -4143,10 +4142,11 @@ func (s *Server) cleanupFailedNewbornCaptain(watched newbornCaptainWatch, errMsg
 	s.engine.CleanupThreadMCPConfig(watched.id)
 	s.engine.DeleteThreadSecrets(watched.id)
 	s.engine.WithdrawAsksAbout(cleanCtx, watched.id)
-	if derr := s.store.DeleteThread(cleanCtx, watched.id); derr != nil {
+	if derr := s.engine.DeleteThreadRecord(cleanCtx, watched.id, func(copies []protocol.WorkLoss) error {
+		return errUnlessAgreed(protocol.ThreadDeleteParams{}, copies)
+	}); derr != nil {
 		return
 	}
-	_ = s.snapshots.GCThread(watched.id)
 	s.engine.NotifyThreadChanged(watched.id)
 	s.engine.EmitHintEvent(cleanCtx, protocol.HintEvent{
 		Table:        protocol.TableThreads,

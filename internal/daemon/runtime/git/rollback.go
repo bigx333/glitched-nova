@@ -806,12 +806,14 @@ func (r *Runner) packInto(ctx context.Context, top, base string, env map[string]
 //	index          the index as it was
 //	staged-*.pack  the objects that only the index named
 type undoRecord struct {
-	ID    string                 `json:"id"`
-	At    time.Time              `json:"at"`
-	Top   string                 `json:"top"`
-	Head  string                 `json:"head"`
-	Files int                    `json:"files"`
-	Dirs  map[string]fs.FileMode `json:"dirs"`
+	ID    string    `json:"id"`
+	At    time.Time `json:"at"`
+	Top   string    `json:"top"`
+	Head  string    `json:"head"`
+	Files int       `json:"files"`
+	// Uncommitted are the files with edits that no commit has.
+	Uncommitted []string               `json:"uncommitted"`
+	Dirs        map[string]fs.FileMode `json:"dirs"`
 
 	Before map[string]pathState `json:"before"`
 	After  map[string]pathState `json:"after"`
@@ -1062,6 +1064,11 @@ func (m *SnapshotManager) keep(ctx context.Context, plan *rollbackPlan, p Rollba
 		ID: uuid.NewString(), At: now, Top: plan.top, Head: plan.head, Files: len(plan.files), Dirs: plan.dirs,
 		Before: plan.paths, After: plan.after, IndexWas: plan.index, Checkpoints: p.Checkpoints, TurnDiffs: p.TurnDiffs,
 	}
+	for _, f := range plan.files {
+		if f.Uncommitted {
+			u.Uncommitted = append(u.Uncommitted, f.Path)
+		}
+	}
 	draft, err := os.MkdirTemp(m.threadFolder(p.ThreadID), rollbackDraft)
 	if err != nil {
 		return nil, err
@@ -1139,12 +1146,35 @@ func (m *SnapshotManager) lastUndo(threadID string) (*undoRecord, error) {
 	if len(folders) == 0 {
 		return nil, nil
 	}
-	u := &undoRecord{folder: folders[len(folders)-1]}
-	raw, err := os.ReadFile(filepath.Join(u.folder, rollbackRecord))
+	return readUndo(folders[len(folders)-1])
+}
+
+func readUndo(folder string) (*undoRecord, error) {
+	u := &undoRecord{folder: folder}
+	raw, err := os.ReadFile(filepath.Join(folder, rollbackRecord))
 	if err != nil {
 		return nil, err
 	}
 	return u, json.Unmarshal(raw, u)
+}
+
+// RollbackLosses says which edits are only in the copies of a thread's rollbacks,
+// which go with the thread. Those that can't be undone any more count too.
+func (m *SnapshotManager) RollbackLosses(threadID string) []protocol.WorkLoss {
+	var out []protocol.WorkLoss
+	for _, folder := range m.undoFolders(threadID) {
+		loss := protocol.WorkLoss{ID: filepath.Base(folder), Path: folder}
+		if u, err := readUndo(folder); err != nil {
+			loss.Unchecked = err.Error()
+		} else if n := len(u.Uncommitted); n > 0 {
+			loss.Path, loss.RolledBack = u.Top, &u.At
+			loss.Changed, loss.ChangedCount = u.Uncommitted[:min(n, protocol.WorkLossNames)], n
+		} else {
+			continue
+		}
+		out = append(out, loss)
+	}
+	return out
 }
 
 // checkUndo says why the undo would lose something, or nil.
