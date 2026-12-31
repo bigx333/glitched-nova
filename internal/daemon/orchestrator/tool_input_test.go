@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"glitched-nova/internal/daemon/provider"
-	"glitched-nova/internal/daemon/toolinput"
 	"glitched-nova/internal/protocol"
 )
 
@@ -32,7 +31,10 @@ func TestToolInputIsKeptWithoutSecrets(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		input := toolinput.FromMeta(item.Meta)
+		input, err := b.st.ToolInput(b.ctx, b.id, id)
+		if err != nil {
+			t.Fatal(err)
+		}
 		if !strings.Contains(input, `"to":"thr_1"`) || len(input) > 4<<10 || !strings.Contains(item.InputSummary, `"to":"thr_1"`) {
 			t.Errorf("%s: kept %d bytes, summary %s", id, len(input), item.InputSummary)
 		}
@@ -44,10 +46,8 @@ func TestToolInputIsKeptWithoutSecrets(t *testing.T) {
 	if err != nil || len(items) == 0 {
 		t.Fatal(items, err)
 	}
-	for _, it := range items {
-		if len(it.Meta) > 0 {
-			t.Errorf("a list has all the arguments of %s", it.ID)
-		}
+	if raw, _ := json.Marshal(items); strings.Contains(string(raw), strings.Repeat("x", 600)) {
+		t.Error("a list has all the arguments of its calls")
 	}
 }
 

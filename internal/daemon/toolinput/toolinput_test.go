@@ -10,9 +10,9 @@ import (
 
 func TestKeepFitsAndStaysJSON(t *testing.T) {
 	long := strings.Repeat("é", 9000)
-	keep := func(input string) (json.RawMessage, string) {
+	keep := func(input string) (stored, short string) {
 		kept, short := Filter("mcp__x__y", true, input, input[:min(len(input), 190)]+"...")
-		return Meta(kept), short
+		return Stored(kept), short
 	}
 	for _, input := range []string{
 		`{"file_path":"/a/b.go","content":"` + long + `"}`,
@@ -20,8 +20,8 @@ func TestKeepFitsAndStaysJSON(t *testing.T) {
 		`{"items":[` + strings.TrimSuffix(strings.Repeat(`{"text":"`+strings.Repeat("x", 90)+`"},`, 400), ",") + `]}`,
 		`{"a":"` + strings.Repeat(`\"\\`, 4000) + `"}`,
 	} {
-		meta, short := keep(input)
-		if got := FromMeta(meta); len(got) > maxStored || got != "" && !json.Valid([]byte(got)) {
+		got, short := keep(input)
+		if len(got) > maxStored || got != "" && !json.Valid([]byte(got)) {
 			t.Errorf("stored %d bytes, valid %v: %.60s", len(got), json.Valid([]byte(got)), got)
 		}
 		if len(short) > maxSummary || short != "" && !json.Valid([]byte(short)) {
@@ -37,7 +37,7 @@ func TestKeepFitsAndStaysJSON(t *testing.T) {
 
 func TestKeepLeavesTheOrderAndSmallInputs(t *testing.T) {
 	const in = `{"z":"a < b && c","a":[1,2.50,null,true],"m":{"y":1,"b":{}}}`
-	if kept, _ := Filter("Bash", false, in, "a"); kept != in || FromMeta(Meta(kept)) != in {
+	if kept, _ := Filter("Bash", false, in, "a"); kept != in || Stored(kept) != in {
 		t.Errorf("kept %s", kept)
 	}
 }
@@ -52,7 +52,7 @@ func TestKeepNeverLeavesPartOfASecret(t *testing.T) {
 			raw, _ := json.Marshal(map[string]string{"command": text, "z": "end"})
 			for tool, mcp := range map[string]bool{"mcp__x__y": true, "Bash": false} {
 				input, short := Filter(tool, mcp, string(redact.JSON(raw, values)), redact.Cut(text[:197]+"...", values))
-				for _, kept := range []string{string(Meta(input)), short} {
+				for _, kept := range []string{Stored(input), short} {
 					if strings.Contains(kept, secret[:3]) {
 						t.Fatalf("%s: part of a secret after %d bytes is kept: %q", tool, before, kept[max(0, len(kept)-90):])
 					}
@@ -81,7 +81,7 @@ func TestKeepNothingOfWhatIsTyped(t *testing.T) {
 		// has only the adapter's summary.
 		for _, c := range [][2]string{{input, input}, {input[:len(input)-2], input[:len(input)-2]}, {"", input}} {
 			kept, short := Filter(name, false, c[0], c[1])
-			if all := kept + short + string(Meta(kept)); strings.Contains(all, typed) || strings.Contains(all, "74123") {
+			if all := kept + short + Stored(kept); strings.Contains(all, typed) || strings.Contains(all, "74123") {
 				t.Errorf("%s keeps what was typed: %s %s", name, kept, short)
 			}
 		}

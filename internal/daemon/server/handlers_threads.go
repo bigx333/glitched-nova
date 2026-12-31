@@ -24,7 +24,6 @@ import (
 	"glitched-nova/internal/daemon/runtime/git"
 	"glitched-nova/internal/daemon/runtime/workspace"
 	"glitched-nova/internal/daemon/store"
-	"glitched-nova/internal/daemon/toolinput"
 	"glitched-nova/internal/protocol"
 )
 
@@ -2346,14 +2345,8 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		if hostID := s.resolveThreadHost(ctx, p.ThreadID); hostID != "" {
 			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodThreadReadToolInput, p)
 		}
-		item, err := s.store.GetTurnItem(ctx, p.ItemID)
-		if err != nil {
-			return nil, err
-		}
-		if item.ThreadID != p.ThreadID {
-			return nil, store.ErrNotFound
-		}
-		return protocol.ThreadReadToolInputResult{Input: toolinput.FromMeta(item.Meta)}, nil
+		input, err := s.store.ToolInput(ctx, p.ThreadID, p.ItemID)
+		return protocol.ThreadReadToolInputResult{Input: input}, err
 
 	case protocol.MethodThreadContextPreview:
 		p, err := decodeParams[protocol.IDParams](req.Params)

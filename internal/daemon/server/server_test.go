@@ -431,7 +431,10 @@ func TestServer_EndToEndAgentTurnStreamingAndShadowCheckpoint(t *testing.T) {
 	}
 
 	// The arguments of a call are read of the thread that it is in.
-	if _, err := srv.Store().UpsertTurnItem(ctx, protocol.TurnItem{ID: "asked", ThreadID: thread.ID, Kind: protocol.TurnItemMCPTool, Phase: protocol.TurnPhaseDone, Meta: json.RawMessage(`{"input":{"to":"x"}}`)}); err != nil {
+	if _, err := srv.Store().UpsertTurnItem(ctx, protocol.TurnItem{ID: "asked", ThreadID: thread.ID, Kind: protocol.TurnItemMCPTool, Phase: protocol.TurnPhaseDone}); err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.Store().KeepToolInput(ctx, "asked", `{"to":"x"}`); err != nil {
 		t.Fatal(err)
 	}
 	var asked protocol.ThreadReadToolInputResult

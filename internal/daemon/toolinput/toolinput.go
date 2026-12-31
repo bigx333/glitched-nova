@@ -95,16 +95,13 @@ func Raw(message json.RawMessage) json.RawMessage {
 	return nil
 }
 
-// Meta returns what to store of arguments as their item's metadata.
-func Meta(input string) json.RawMessage {
+// Stored returns what to keep of arguments for the chat to show, or "".
+func Stored(input string) string {
 	v, whole := parse(input)
 	if !whole {
-		return nil
+		return ""
 	}
-	if stored := fit(v, maxStored); stored != "" {
-		return json.RawMessage(`{"input":` + stored + `}`)
-	}
-	return nil
+	return fit(v, maxStored)
 }
 
 func mainText(v any) string {
@@ -117,17 +114,6 @@ func mainText(v any) string {
 		}
 	}
 	return ""
-}
-
-// FromMeta returns the arguments that Keep stored, or "".
-func FromMeta(meta json.RawMessage) string {
-	var m struct {
-		Input json.RawMessage `json:"input"`
-	}
-	if len(meta) == 0 || json.Unmarshal(meta, &m) != nil {
-		return ""
-	}
-	return string(m.Input)
 }
 
 func bareName(name string) string {

@@ -4849,9 +4849,6 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		if tc.InputSummary != "" {
 			item.InputSummary = tc.InputSummary
 		}
-		if input := toolinput.Meta(tc.InputJSON); input != nil {
-			item.Meta = input
-		}
 		if tc.OutputPreview != "" {
 			item.OutputPreview = truncateTail(tc.OutputPreview, maxToolPreviewBytes)
 		}
@@ -4876,6 +4873,9 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		as.mu.Unlock()
 
 		_, _ = e.store.UpsertTurnItem(ctx, itemCopy)
+		if input := toolinput.Stored(tc.InputJSON); input != "" {
+			_ = e.store.KeepToolInput(ctx, itemCopy.ID, input)
+		}
 		if itemCopy.Phase == protocol.TurnPhaseDone || itemCopy.Phase == protocol.TurnPhaseFailed {
 			e.cmdHub.Finish(as.threadID, itemCopy.ID, itemCopy.ExitCode)
 		}

@@ -2855,12 +2855,9 @@ func (s *Store) ListTurnItems(ctx context.Context, threadID, runID string) ([]pr
 	return out, err
 }
 
-// turnItemSelectCols leaves out the arguments of calls that meta_json may have:
-// lists of calls are long, and an app reads them when a call is opened.
 const turnItemSelectCols = `id, thread_id, run_id, message_id, ordinal, kind, phase, tool_call_id, tool_name,
 	title, input_summary, output_preview, touched_paths_json, sub_thread_id, exit_code, duration_ms, error,
-	journal_offset, journal_length,
-	CASE WHEN substr(meta_json, 1, 9) = '{"input":' THEN NULL ELSE meta_json END, created_at, updated_at`
+	journal_offset, journal_length, meta_json, created_at, updated_at`
 
 func listTurnItemsConn(ctx context.Context, db *sqlite.DB, threadID, runID string) ([]protocol.TurnItem, error) {
 	var rows sqlite.Rows

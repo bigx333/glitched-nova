@@ -1434,6 +1434,11 @@ var schemaMigrations = []Migration{
 			`UPDATE runs SET continues = 'earlier' WHERE status = 'aborted' AND error = 'daemon restarted before run completed'`,
 		},
 	},
+	{
+		Version:    42,
+		Name:       "tool_input",
+		Statements: []string{`ALTER TABLE turn_items ADD COLUMN input_json TEXT NOT NULL DEFAULT ''`},
+	},
 }
 
 func (s *Store) migrate(ctx context.Context) error {
