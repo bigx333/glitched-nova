@@ -17,13 +17,15 @@ import (
 // diffsHub has the changes of a thread, and notes what it was asked to do.
 type diffsHub struct {
 	*mockMobileBackend
-	files []protocol.DiffFile
-	top   string // the repository
-	in    string // the thread's folder in it
-	asked []protocol.GitDiffParams
-	done  []any
-	fail  map[string]error // by method
-	turns int              // how many, 2 if 0
+	files  []protocol.DiffFile
+	top    string // the repository
+	in     string // the thread's folder in it
+	asked  []protocol.GitDiffParams
+	done   []any
+	fail   map[string]error // by method
+	turns  int              // how many, 2 if 0
+	status protocol.GitStatus
+	draft  protocol.PullDraft
 }
 
 func (h *diffsHub) Call(ctx context.Context, method string, params, result any) error {
@@ -37,6 +39,10 @@ func (h *diffsHub) Call(ctx context.Context, method string, params, result any) 
 		}
 		h.asked = append(h.asked, p)
 		return copyJSON(protocol.GitDiffResult{Files: h.files, Top: h.top, Folder: h.in}, result)
+	case protocol.GitStatusParams:
+		return copyJSON(h.status, result)
+	case protocol.PullDraftParams:
+		return copyJSON(h.draft, result)
 	case protocol.GitCommitParams:
 		h.done, h.files = append(h.done, p), nil
 		return copyJSON(protocol.GitCommitResult{SHA: "0123456789"}, result)
@@ -115,7 +121,7 @@ func TestPhoneDiffs(t *testing.T) {
 }
 
 func TestPhoneCommitPushAndPR(t *testing.T) {
-	hub, st, sh, tt := diffsPhone(t)
+	hub, _, sh, tt := diffsPhone(t)
 	sh.openPage(diffsPage, "th-1")
 	advanceFrames(tt, 300*time.Millisecond)
 	ch := perHub(sh, newDiffsUI).of("th-1")
@@ -146,13 +152,13 @@ func TestPhoneCommitPushAndPR(t *testing.T) {
 	if !reflect.DeepEqual(hub.done[len(hub.done)-1], want[1]) {
 		t.Fatalf("the hub was asked for %+v", hub.done)
 	}
+	hub.draft = protocol.PullDraft{Branch: "feat/place", Title: "Keep the place", Local: true, Known: true, Commits: 1}
 	press(t, tt, "Open PR")
-	th, _ := st.FindThread("th-1")
-	if got := ch.PRTitle.Peek(); got != strings.TrimSpace(th.Title) {
+	if got := ch.PRTitle.Peek(); got != "Keep the place" { // of the commit, not of the chat
 		t.Errorf("the title is %q", got)
 	}
 	press(t, tt, "Create PR")
-	if p, ok := hub.done[len(hub.done)-1].(protocol.PRCreateParams); !ok || p.ThreadID != "th-1" || p.HeadBranch != "feat/place" || p.Title != th.Title {
+	if p, ok := hub.done[len(hub.done)-1].(protocol.PRCreateParams); !ok || p.ThreadID != "th-1" || p.HeadBranch != "feat/place" || p.Title != "Keep the place" {
 		t.Fatalf("the hub was asked for %+v", hub.done)
 	}
 	wantTexts(t, tt, "PR created")
@@ -264,7 +270,7 @@ func TestPhoneDiffsLateAnswer(t *testing.T) {
 func TestPhoneDiffsDraftsAreWritten(t *testing.T) {
 	_, st, sh, _ := diffsPhone(t)
 	d := perHub(sh, newDiffsUI)
-	d.of("th-1").SuggestPRTitle(st, "th-1")
+	d.of("th-1").SuggestPR(st, st.RunAsync, "th-1")
 	if d.of("th-1").PRTitle.Peek() == "" {
 		t.Fatal("no title is suggested")
 	}

@@ -28,6 +28,7 @@ func renderNewPull(st *state.AppState, s *Shell, ps *pullsUI) {
 		_ = st.Track(state.DomainData)
 		return st.LikelyProject(can, ps.NewProject.Get(), "")
 	}, func(id, _ string) { ps.ChooseNewProject(st, id) })
+	ps.KeepSuggesting(st, func() bool { return true })
 	usable := func() bool { return ps.NewProject.Get() != "" }
 
 	ui.Column().Key("mobile-pull-new").Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
@@ -56,6 +57,11 @@ func renderNewPull(st *state.AppState, s *Shell, ps *pullsUI) {
 					ui.Column().Style(style.Width(style.Fill), style.Gap(LabelGap)).Children(func() {
 						Label(Meta, "Description", style.Color{}).Style(style.Padding(0, 4))
 						textBox("mobile-pull-new-body", ps.NewBody, "Summary & test plan…", "Description", 4, 12)
+						ui.DynamicOn(ps.NewNote.Get, func(note string) {
+							if note != "" {
+								Label(Meta, note, style.Color{}).Style(style.Padding(0, 4))
+							}
+						})
 					})
 					Group(func() {
 						GroupRow("mobile-pull-new-draft", GroupRowSpec{Title: "Open as Draft PR", Static: true, Trailing: func() {

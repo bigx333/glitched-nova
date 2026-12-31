@@ -91,6 +91,7 @@ func (a *ClaudeAdapter) Capabilities() protocol.ProviderCapabilities {
 		ForkSession:     false,
 		RollbackTurn:    false,
 		Prewarm:         true,
+		DenyReason:      true,
 		PermissionModes: []string{
 			string(protocol.PermissionSupervised),
 			string(protocol.PermissionAutoEdit),
@@ -1660,7 +1661,7 @@ func (s *claudeSession) RespondRequest(ctx context.Context, reqID string, resolu
 	default:
 		plan := strings.EqualFold(pending.ToolName, protocol.ToolExitPlan)
 		after := protocol.PermissionMode(cmp.Or(asString(resolution["afterPlan"]), string(protocol.PermissionPlan))).OrPlan()
-		if isDenyDecision(decision) || plan && !protocol.Allows(decision) {
+		if yes := protocol.Allows(decision) || !plan && (decision == "accept" || decision == "approve"); !yes && (pending.Request.Kind == protocol.RequestKindPermission || isDenyDecision(decision)) {
 			respBody["behavior"] = "deny"
 			msg := strings.TrimSpace(asString(resolution["note"]))
 			if msg == "" {
@@ -1670,9 +1671,11 @@ func (s *claudeSession) RespondRequest(ctx context.Context, reqID string, resolu
 					msg = protocol.DeniedByUser
 				}
 			}
-			if plan && strings.TrimSpace(asString(resolution["note"])) != "" {
+			if note := strings.TrimSpace(asString(resolution["note"])); note != "" {
 				// The agent takes a bare note for the error of a tool.
-				msg = planChangesText + msg
+				if msg = deniedText + note; plan {
+					msg = planChangesText + note
+				}
 			}
 			respBody["message"] = msg
 		} else if plan && after == protocol.PermissionPlan {
@@ -1749,6 +1752,7 @@ func (s *claudeSession) RespondRequest(ctx context.Context, reqID string, resolu
 }
 
 const (
+	deniedText      = protocol.DeniedWithReason + "\n\n"
 	planChangesText = "The user has read the plan and wants it changed before it is carried out. Change the plan and hand it in again. The user's own words:\n\n"
 	// planReadOnlyText answers an agent that has to stay in plan mode.
 	planReadOnlyText = "You may only read here, so this plan isn't carried out by you. Give the whole plan as your final report."

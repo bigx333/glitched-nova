@@ -704,6 +704,9 @@ const DeniedByUser = "Denied by user"
 // StoppedByUser is the Error of a tool call that ended as the user stopped the
 // agent.
 const StoppedByUser = "Stopped by user"
+// DeniedWithReason starts the Error of one that the user refused with a reason;
+// the user's words follow.
+const DeniedWithReason = DeniedByUser + ". The user's own words:"
 
 // TurnItem stores a render-only summary of a tool call, shell command, file
 // change, or subagent invocation. Full raw stdout/stderr lives in the per-thread
@@ -837,6 +840,8 @@ type RuntimeRequest struct {
 	// Files are the changes that a pending request asks for, as far as the
 	// agent program tells them.
 	Files      []RequestedFile           `json:"files,omitempty"`
+	// ProviderID is the agent that asks. The thread's can be another by now.
+	ProviderID string                    `json:"providerId,omitempty"`
 	Resolution *RuntimeRequestResolution `json:"resolution,omitempty"`
 	CreatedAt   time.Time                 `json:"createdAt"`
 	ResolvedAt  *time.Time                `json:"resolvedAt,omitempty"`
@@ -888,6 +893,9 @@ type QueuedMessage struct {
 	Position    int          `json:"position"`
 	CreatedAt   time.Time    `json:"createdAt"`
 	Error       string       `json:"error,omitempty"` // why a waiting message could not be delivered
+	// Held says that it was queued before Nova restarted, and that the user has to send
+	// it, or another message, before it goes out.
+	Held bool `json:"held,omitempty"`
 
 	// Settings is nil for a message that was sent without its own.
 	Settings *QueuedSettings `json:"-"`
@@ -976,6 +984,7 @@ type GitStatus struct {
 	HeadSHA      string   `json:"headSha,omitempty"`
 	Ahead        int      `json:"ahead"`
 	Behind       int      `json:"behind"`
+	Unpushed     int      `json:"unpushed,omitempty"` // commits that no remote branch of it has
 	Clean        bool     `json:"clean"`
 	Staged       []string `json:"staged,omitempty"`
 	Modified     []string `json:"modified,omitempty"`
@@ -1117,6 +1126,8 @@ type ProviderCapabilities struct {
 	EffortLevels      []string `json:"effortLevels,omitempty"`
 	NativePlanMode    bool     `json:"nativePlanMode"`
 	PromptSuggestions bool     `json:"promptSuggestions,omitempty"`
+	// DenyReason says that the agent gets the user's words with a denied permission.
+	DenyReason bool `json:"denyReason,omitempty"`
 }
 
 // ModelInfo describes one model exposed by a provider adapter.

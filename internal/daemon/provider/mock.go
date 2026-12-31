@@ -118,6 +118,7 @@ func NewMockAdapter(scripts ...MockTurnScript) *MockAdapter {
 			ResumeSession:   true,
 			ForkSession:     true,
 			RollbackTurn:    true,
+			DenyReason:      true,
 			Prewarm:         true,
 			PermissionModes: []string{
 				string(protocol.PermissionSupervised),

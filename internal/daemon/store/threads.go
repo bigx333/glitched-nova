@@ -2864,6 +2864,7 @@ func (s *Store) ListMessages(ctx context.Context, p protocol.MessageListParams) 
 		if err != nil {
 			return err
 		}
+		s.markHeld(queue)
 		replyActions, err := listActiveReplyActionsConn(ctx, reader, p.ThreadID)
 		if err != nil {
 			return err
@@ -3513,6 +3514,7 @@ func scanRuntimeRequest(r []any) protocol.RuntimeRequest {
 		Reason:      asString(r[17]),
 		OnceOnly:    asBool(r[18]),
 		RawInput:    asBool(r[19]),
+		ProviderID:  asString(r[21]),
 	}
 	if q := asString(r[12]); q != "" {
 		_ = unmarshalJSONString(q, &req.Questions)
@@ -3611,6 +3613,7 @@ func (s *Store) ListQueuedMessages(ctx context.Context, threadID string) ([]prot
 		out, err = listQueuedMessagesConn(ctx, reader, threadID)
 		return err
 	})
+	s.markHeld(out)
 	return out, err
 }
 

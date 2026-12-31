@@ -403,7 +403,7 @@ func renderThreadsEmpty(st *state.AppState, s *Shell, m *threadsUI) {
 		spec := theme.EmptyStateSpec{Icon: "tray.full", Title: threadViews[i].empty}
 		if view == threads.ViewAll {
 			spec.Body = "Start a thread to run an agent on your hub."
-			spec.Action = action("mobile-threads-new", "Start a thread", func() { s.startNewThread(st) })
+			spec.Action = action("mobile-threads-new", "Start a thread", func() { s.chooseNewThread(st) })
 		}
 		EmptyState(spec)
 	}

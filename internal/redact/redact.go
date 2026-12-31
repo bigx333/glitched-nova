@@ -39,19 +39,96 @@ const minCut = 6
 // for the rest: the cut may have gone through a secret, whose beginning is
 // then hidden too.
 func Cut(s string, values map[string]string) string {
-	s = Text(s, values)
 	body, cut := strings.CutSuffix(s, "...")
-	if !cut {
-		return s
+	if at, name := cutAt(body, values); cut && name != "" {
+		return Text(body[:at], values) + "[" + name + "]..."
 	}
-	for _, h := range hiddenValues(values) {
-		for i := range len(body) {
-			if _, begun := find(body[i:], h.value); begun >= minCut {
-				return body[:i] + "[" + h.name + "]..."
+	return Text(s, values)
+}
+
+// Part is Text for text that isn't complete yet, or was cut, with a mark for the
+// rest or without: the beginning of a secret at its end is hidden too.
+func Part(s string, values map[string]string) string {
+	if at, name, mark := partAt(s, values); name != "" {
+		return Text(s[:at], values) + "[" + name + "]" + mark
+	}
+	return Text(s, values)
+}
+
+// EndsIn reports whether Part hides the end of s. It needs the original: a value
+// that Text has replaced may be a part of the one that s ends in.
+func EndsIn(s string, values map[string]string) bool {
+	_, name, _ := partAt(s, values)
+	return name != ""
+}
+
+// partAt is cutAt for text that may end in a mark for the rest, or in a secret
+// that has the same characters.
+func partAt(s string, values map[string]string) (at int, name, mark string) {
+	at, name = cutAt(s, values)
+	for _, m := range []string{"...", "…"} {
+		if body, cut := strings.CutSuffix(s, m); cut {
+			if i, n := cutAt(body, values); n != "" && (name == "" || i < at) {
+				at, name, mark = i, n, m
 			}
 		}
 	}
-	return s
+	return at, name, mark
+}
+
+// cutAt finds the secret that s ends in, and where to cut s so that neither a
+// part of it is left nor one of a whole secret that overlaps it. The name is
+// blank if there is none.
+func cutAt(s string, values map[string]string) (at int, name string) {
+	hidden := hiddenValues(values)
+	for ; at < len(s) && name == ""; at++ {
+		for _, h := range hidden {
+			if _, begun := find(s[at:], h.value); begun >= minCut {
+				name = h.name
+				break
+			}
+		}
+	}
+	if name == "" {
+		return len(s), ""
+	}
+	at--
+	for i := at - 1; i >= 0; i-- {
+		for _, h := range hidden {
+			if end, _ := find(s[i:], h.value); i+end > at {
+				at = i
+			}
+		}
+	}
+	return at, name
+}
+
+// JSONEndsIn is EndsIn for each text in a JSON document, also for those of which
+// a parser drops the first, as in {"a":"x","a":"y"}.
+func JSONEndsIn(raw json.RawMessage, values map[string]string) bool {
+	if !json.Valid(raw) {
+		return EndsIn(string(raw), values)
+	}
+	d := json.NewDecoder(bytes.NewReader(raw))
+	d.UseNumber()
+	for {
+		tok, err := d.Token()
+		if err != nil {
+			return false
+		}
+		switch v := tok.(type) {
+		case string:
+			in := json.RawMessage(strings.TrimSpace(v))
+			nested := len(in) > 0 && (in[0] == '{' || in[0] == '[') && json.Valid(in)
+			if nested && JSONEndsIn(in, values) || !nested && EndsIn(v, values) {
+				return true
+			}
+		case json.Number:
+			if EndsIn(v.String(), values) {
+				return true
+			}
+		}
+	}
 }
 
 // Tail is Text for text of which only the end was kept: it may begin

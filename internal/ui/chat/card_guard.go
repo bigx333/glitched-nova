@@ -17,6 +17,9 @@ type CardGuard struct {
 	c     *ui.Context
 	card  string
 	since time.Time
+
+	// Answered, unless nil, runs after each answer.
+	Answered func(now time.Time)
 }
 
 func NewCardGuard() *CardGuard { return &CardGuard{c: ui.Current()} }
@@ -30,6 +33,14 @@ func (g *CardGuard) Show(card string) {
 }
 
 func (g *CardGuard) ready() bool { return g.c.Now().Sub(g.since) >= CardGuardTime }
+
+// Answer runs answer for what isn't a button or a shortcut, as a field's Enter.
+func (g *CardGuard) Answer(answer func()) {
+	answer()
+	if g.Answered != nil {
+		g.Answered(g.c.Now())
+	}
+}
 
 // Button sets what a press of one of the card's buttons does.
 func (g *CardGuard) Button(btn ui.Element, answer func()) ui.Element {
@@ -50,7 +61,7 @@ func (g *CardGuard) Button(btn ui.Element, answer func()) ui.Element {
 		}
 	}).OnClick(func() {
 		if g.ready() && !early {
-			answer()
+			g.Answer(answer)
 		}
 	})
 }
@@ -75,7 +86,7 @@ func (g *CardGuard) Keys(el ui.Element, keys ...ui.Key) ui.Element {
 func (g *CardGuard) Shortcut(mods ui.Modifiers, key ui.Key, answer func()) {
 	ui.Shortcut(mods, key, func() {
 		if g.ready() && !g.c.ShortcutRepeated() {
-			answer()
+			g.Answer(answer)
 		}
 	})
 }
