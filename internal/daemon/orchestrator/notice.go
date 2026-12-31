@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"strings"
+	"time"
 
 	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
@@ -25,10 +27,14 @@ func (e *Engine) notice(ctx context.Context, as *activeSession, text string) {
 	as.mu.Lock()
 	runID := as.activeRunID
 	as.mu.Unlock()
+	e.insertNotice(ctx, as.threadID, runID, id, text)
+}
+
+func (e *Engine) insertNotice(ctx context.Context, threadID, runID, id, text string) {
 	at := e.nowFn()
 	msg, err := e.store.CreateMessage(ctx, protocol.Message{
 		ID:        id,
-		ThreadID:  as.threadID,
+		ThreadID:  threadID,
 		RunID:     runID,
 		Role:      protocol.RoleSystem,
 		Status:    "complete",
@@ -37,9 +43,97 @@ func (e *Engine) notice(ctx context.Context, as *activeSession, text string) {
 		CreatedAt: at,
 	})
 	if err != nil {
-		log.Printf("orchestrator: a notice was not saved on thread %s: %v", as.threadID, err)
+		log.Printf("orchestrator: a notice was not saved on thread %s: %v", threadID, err)
 		return
 	}
-	e.markItemInterleaved(as.threadID, runID, at)
-	e.EmitHint(ctx, protocol.TableMessages, protocol.HintInsert, msg.ID, protocol.HintScopes{ThreadID: as.threadID, RunID: runID})
+	e.markItemInterleaved(threadID, runID, at)
+	e.EmitHint(ctx, protocol.TableMessages, protocol.HintInsert, msg.ID, protocol.HintScopes{ThreadID: threadID, RunID: runID})
+}
+
+// poolNotices belongs to one run, even when the next run reuses its session.
+// The first successful request establishes the starting side silently.
+type poolNotices struct {
+	runID          string
+	shared         bool // last side the chat knows about
+	previous, last time.Time
+	pending        *time.Timer
+}
+
+// PoolServed is called before a successful pooled response streams to the agent.
+func (e *Engine) PoolServed(providerID, sessionID string, shared bool) {
+	e.sessionsMu.Lock()
+	for _, as := range e.sessions {
+		if as.providerID != providerID || !strings.HasPrefix(as.poolSignature, "pooled:") {
+			continue
+		}
+		as.mu.Lock()
+		if as.closed || as.activeRunID == "" || as.providerSessionID != sessionID {
+			as.mu.Unlock()
+			continue
+		}
+		e.sessionsMu.Unlock()
+		runID := as.activeRunID
+		report := e.poolChangedLocked(as, shared)
+		as.mu.Unlock()
+		if report {
+			e.poolNotice(as.threadID, runID, shared)
+		}
+		return
+	}
+	e.sessionsMu.Unlock()
+}
+
+// Say both the switch and the return promptly. If the connection flaps
+// again within five seconds, report only where it settles.
+func (e *Engine) poolChangedLocked(as *activeSession, shared bool) bool {
+	p, runID := &as.poolNotices, as.activeRunID
+	if p.runID != runID {
+		*p = poolNotices{runID: runID, shared: shared}
+		return false
+	}
+	if p.shared == shared {
+		if p.pending != nil {
+			p.pending.Stop()
+			p.pending = nil
+		}
+		return false
+	}
+	if p.pending != nil {
+		return false
+	}
+	now := e.nowFn()
+	if wait := 5*time.Second - now.Sub(p.previous); wait > 0 {
+		var timer *time.Timer
+		timer = time.AfterFunc(wait, func() {
+			as.mu.Lock()
+			if as.closed || as.activeRunID != runID || p.pending != timer {
+				as.mu.Unlock()
+				return
+			}
+			p.record(shared, e.nowFn())
+			as.mu.Unlock()
+			e.poolNotice(as.threadID, runID, shared)
+		})
+		p.pending = timer
+		return false
+	}
+	p.record(shared, now)
+	return true
+}
+
+func (p *poolNotices) record(shared bool, now time.Time) {
+	p.previous, p.last = p.last, now
+	p.shared, p.pending = shared, nil
+}
+
+func (e *Engine) poolNotice(threadID, runID string, shared bool) {
+	ctx := context.Background()
+	text := "Shared accounts are available. This chat now uses them."
+	if !shared {
+		text = "The shared accounts are unavailable. This chat continues with this machine's own accounts."
+		if cfg, err := e.store.GetPoolConfig(ctx); err == nil && cfg.ParentMode == protocol.PoolParentIsolate {
+			text = "Account sharing is off. This chat continues with this machine's own accounts."
+		}
+	}
+	e.insertNotice(ctx, threadID, runID, "", text)
 }

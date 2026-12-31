@@ -149,6 +149,7 @@ type Hub struct {
 	drainTimeout time.Duration
 	maxAffinity  int
 	parentRoute  func(context.Context, protocol.PoolProvider) *ParentPool
+	onServed     func(providerID, sessionID string, shared bool)
 	onChange     func()
 	onUsage      func() // runs after an account's usage may have changed
 
@@ -482,13 +483,13 @@ func (h *Hub) handle(w http.ResponseWriter, r *http.Request, provider protocol.P
 		}
 	}
 	if parent := h.parentRoute(r.Context(), provider); parent != nil {
-		h.forwardToParent(w, r, body, adapter, routePath, *parent)
+		h.forwardToParent(w, r, body, adapter, hostID, routePath, *parent)
 		return
 	}
 	h.forward(w, r, body, adapter, hostID, routePath)
 }
 
-func (h *Hub) forwardToParent(w http.ResponseWriter, r *http.Request, body []byte, adapter providerAdapter, routePath string, parent ParentPool) {
+func (h *Hub) forwardToParent(w http.ResponseWriter, r *http.Request, body []byte, adapter providerAdapter, hostID, routePath string, parent ParentPool) {
 	upCtx, cancel := context.WithCancel(r.Context())
 	up := h.acquire(parentInFlightKey, cancel)
 	target := parent.BaseURL + routePath
@@ -521,6 +522,12 @@ func (h *Hub) forwardToParent(w http.ResponseWriter, r *http.Request, body []byt
 			})
 			return
 		}
+		// Only fall back if the request couldn't reach the parent. Retrying
+		// after it may have started the response could charge both pools.
+		if (hostUnreachable(err) || errors.Is(err, errRelayDetached)) && h.isAccepting() && h.canServeLocally(r.Context(), adapter.provider()) {
+			h.forward(w, r, body, adapter, hostID, routePath)
+			return
+		}
 		message := "Account Pooler could not reach the parent pool."
 		if errors.Is(err, errRelayDetached) {
 			message = "Account Pooler lost its connection to the Nova app that owns the pool. Open Nova there, then retry."
@@ -528,7 +535,7 @@ func (h *Hub) forwardToParent(w http.ResponseWriter, r *http.Request, body []byt
 		writeAdapterError(w, adapter, failure{status: http.StatusBadGateway, message: message})
 		return
 	}
-	h.noteServed(adapter.provider(), up.resp.Header)
+	h.noteServed(adapter.provider(), up.resp.Header, up.resp.StatusCode, true)
 	writeUpstream(w, up)
 }
 
@@ -880,7 +887,7 @@ func (h *Hub) forward(w http.ResponseWriter, r *http.Request, body []byte, adapt
 			if ok {
 				sel.accept()
 			}
-			h.nameAccount(resp.Header, sel.account, parsed.AffinityID)
+			h.nameAccount(resp.Header, sel.account, parsed.AffinityID, resp.StatusCode)
 			writeUpstream(w, up)
 			return
 		}
@@ -896,7 +903,7 @@ func (h *Hub) forward(w http.ResponseWriter, r *http.Request, body []byte, adapt
 	limited := h.noEligible(ctx, accounts, family)
 	if limited.window != nil {
 		// The error reports this account's usage.
-		h.nameAccount(limited.header, limited.account, parsed.AffinityID)
+		h.nameAccount(limited.header, limited.account, parsed.AffinityID, limited.status)
 	}
 	writeAdapterError(w, adapter, limited)
 }

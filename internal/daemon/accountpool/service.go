@@ -62,6 +62,8 @@ type ServiceOptions struct {
 	// OnUsage runs when what UsageLimits returns may have changed, which can
 	// be many times a second.
 	OnUsage func()
+	// OnServed reports which pool answered a provider session successfully.
+	OnServed func(providerID, sessionID string, shared bool)
 }
 
 // Service is the account pool's public surface: HTTP hub, operations for
@@ -152,6 +154,7 @@ func NewService(opts ServiceOptions) (*Service, error) {
 		s.hub.maxAffinity = opts.MaxAffinityBindings
 	}
 	s.hub.onChange = onChange
+	s.hub.onServed = opts.OnServed
 	if opts.OnUsage != nil {
 		s.hub.onUsage = opts.OnUsage
 	}
@@ -273,6 +276,11 @@ func (s *Service) relayingParent(ctx context.Context, provider protocol.PoolProv
 // serve them from this daemon's own accounts.
 func (s *Service) parentFor(ctx context.Context, provider protocol.PoolProvider) *ParentPool {
 	if parent := s.proxyingParent(ctx); parent != nil {
+		// A running session still sends requests here after the parent stops
+		// serving its provider. Keep the parent's error if neither can help.
+		if !s.parentAvail.Get(ctx).Serves(provider) && s.hub.canServeLocally(ctx, provider) {
+			return nil
+		}
 		return parent
 	}
 	return s.relayingParent(ctx, provider)
@@ -287,16 +295,17 @@ func (s *Service) CanServe(ctx context.Context, provider protocol.PoolProvider) 
 	if s.proxyingParent(ctx) != nil {
 		return s.parentAvail.Get(ctx).Serves(provider)
 	}
-	if s.relayingParent(ctx, provider) != nil {
-		return true
-	}
-	accounts, err := s.store.ListPoolAccounts(ctx)
+	return s.relayingParent(ctx, provider) != nil || s.hub.canServeLocally(ctx, provider)
+}
+
+func (h *Hub) canServeLocally(ctx context.Context, provider protocol.PoolProvider) bool {
+	accounts, err := h.store.ListPoolAccounts(ctx)
 	if err != nil {
 		return false
 	}
 	for _, a := range accounts {
 		if a.Enabled && a.Provider == provider {
-			if _, err := s.secrets.ReadAccount(a.ID); err == nil {
+			if _, err := h.secrets.ReadAccount(a.ID); err == nil {
 				return true
 			}
 		}
