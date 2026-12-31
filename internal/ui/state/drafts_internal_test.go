@@ -1,0 +1,35 @@
+package state
+
+import "testing"
+
+// What is typed while a thread is being set up goes on in the thread.
+func TestADraftFollowsItsLaunch(t *testing.T) {
+	s := NewAppState(nil)
+	s.ActiveHub.ID = "hub-1"
+	pending := pendingLaunchPrefix + "1"
+	s.PendingLaunches[pending] = &PendingLaunch{}
+	s.SetDraft("hub-1", pending, ComposerDraft{Text: "and then"})
+	if d := s.Draft(pending); d.Text != "and then" {
+		t.Fatalf("while it starts: %+v", d)
+	}
+	delete(s.PendingLaunches, pending)
+	s.launchedThreads = map[string]string{pending: "th-1"}
+	if d := s.Draft("th-1"); d.Text != "and then" {
+		t.Fatalf("the thread has %+v", d)
+	}
+	// The composer of the launch goes after that.
+	s.SetDraft("hub-1", pending, ComposerDraft{Text: "and then this"})
+	if d := s.Drafts(); len(d) != 1 || d["hub-1 th-1"].Text != "and then this" {
+		t.Errorf("drafts %+v", d)
+	}
+}
+
+func TestADraftWrittenBeforeTheHubIsKnownIsOfThatHub(t *testing.T) {
+	s := NewAppState(nil)
+	s.ActiveHub.ID = ""
+	s.SetDraft("", "th-1", ComposerDraft{Text: "early"})
+	s.ActiveHub.ID = "hub-1"
+	if d := s.Draft("th-1"); d.Text != "early" {
+		t.Errorf("it has %+v", d)
+	}
+}

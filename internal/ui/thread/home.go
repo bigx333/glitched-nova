@@ -54,14 +54,9 @@ func newHomeComposerState(st *state.AppState) *composerState {
 		snap.RunOn = "scratch"
 	}
 
-	draft, anns := quotesIntoDraft(hydrated, quotes)
-	caretEnd := len(quotes) > 0
-
 	cs := &composerState{
 		Initialized:     snap.Initialized,
 		UserPickedModel: snap.UserPickedModel,
-		PendingCaretEnd: caretEnd,
-		Draft:           ui.NewSignal(draft),
 		ProviderID:      ui.NewSignal(snap.ProviderID),
 		ModelID:         ui.NewSignal(snap.ModelID),
 		Effort:          ui.NewSignal(snap.Effort),
@@ -74,9 +69,30 @@ func newHomeComposerState(st *state.AppState) *composerState {
 		RunOn:           ui.NewSignal(snap.RunOn),
 		Branch:          ui.NewSignal(snap.Branch),
 	}
-	cs.mountAnnotations = anns
 	cs.initSignals()
+	left, ok := "", false
+	if preHost == "" && projID == "" {
+		left, ok = st.LeftNewThread()
+	}
+	if ok {
+		if cs.pendingStart = cs.takeDraft(st, state.NewThreadChat(left)).Start; cs.pendingStart == nil && left != "" {
+			cs.pendingStart = &protocol.ThreadCreateParams{ProjectID: left}
+		}
+	} else {
+		cs.takeDraft(st, state.NewThreadChat(snap.ProjectID))
+	}
+	draft, anns := quotesIntoDraft(withPrompt(hydrated, cs.Draft.Peek()), quotes)
+	cs.Draft, cs.mountAnnotations = ui.NewSignal(draft), anns
+	cs.PendingCaretEnd = cs.PendingCaretEnd || len(quotes) > 0
 	return cs
+}
+
+// withPrompt puts a prompt from elsewhere above what is typed already.
+func withPrompt(prompt, draft string) string {
+	if draft == prompt || strings.HasPrefix(draft, prompt+"\n") {
+		return draft
+	}
+	return state.JoinDrafts(prompt, draft)
 }
 
 // HomeView renders the New Thread (/new) screen:
@@ -135,14 +151,57 @@ func HomeView(st *state.AppState) ui.Element {
 			skip:   cs.SkipProjectSetup.Get(),
 		}
 	}, func(_, _ homeSyncKey) {
+		how, projectsKnown := draftPicked, len(st.Projects) > 0 || st.ProjectsListed
+		if hub := st.ActiveHub.ID; cs.place.hub == "" {
+			cs.place.hub = hub
+		} else if hub != cs.place.hub {
+			// What was typed stays with the hub it was typed for.
+			left, _ := st.LeftNewThread()
+			d := st.Draft(state.NewThreadChat(left))
+			cs.place = &draftPlace{hub: hub, chat: state.NewThreadChat(left)}
+			cs.pendingStart = d.Start
+			cs.loadDraft(d)
+		}
 		if preHost := consumeHomeHostID(st); preHost != "" {
 			selectHomeHost(st, cs, preHost)
 		} else if hid := cs.HostID.Peek(); hid != "" && st.NormalizeLaunchHostID(hid) != hid {
 			selectHomeHost(st, cs, hid)
 		}
-		if hydrated, projID := consumeHomeComposeDraft(st); hydrated != "" {
-			cs.resetDraft(hydrated)
+		hydrated, projID := consumeHomeComposeDraft(st)
+		if _, ok := st.LaunchHostOf(projID, cs.HostID.Peek()); ok && hydrated != "" {
 			cs.goToProject(st, projID)
+			cs.pendingStart, how = nil, draftStays
+		}
+		if cs.SkipProjectSetup.Peek() {
+			cs.pendingStart = nil // Work without a project was chosen meanwhile.
+		}
+		if start := cs.pendingStart; start != nil && (projectsKnown || start.ProjectID == "") {
+			cs.pendingStart = nil
+			cs.startWith(st, start)
+			if cs.ProjectID.Peek() != start.ProjectID {
+				how = draftJoins // Its project is gone.
+			}
+		}
+		hostProjects := st.ProjectsForHost(cs.HostID.Peek())
+		if pid := cs.ProjectID.Peek(); pid != "" && !slices.ContainsFunc(hostProjects, func(pr protocol.Project) bool { return pr.ID == pid }) {
+			if !projectsKnown {
+				cs.pendingStart = ui.Untrack(cs.start) // The hub lists them again.
+			}
+			how = draftJoins
+			cs.ProjectID.Set("")
+			cs.WorktreePath.Set("")
+			cs.UserPickedBranch = false
+		}
+		if cs.ProjectID.Peek() == "" && len(hostProjects) > 0 && !cs.SkipProjectSetup.Peek() {
+			cs.ProjectID.Set(hostProjects[0].ID)
+			cs.UserPickedBranch = false
+			how = draftJoins
+		}
+		if cs.pendingStart == nil {
+			cs.moveDraft(st, how)
+		}
+		if hydrated != "" {
+			cs.resetDraft(withPrompt(hydrated, cs.Draft.Peek()))
 			ui.Flush()
 			if cs.Editor.Valid() {
 				cs.Editor.Focus()
@@ -153,17 +212,8 @@ func HomeView(st *state.AppState) ui.Element {
 			cs.editor.caretToEnd()
 			cs.Editor.Focus()
 		}
-		hostProjects := st.ProjectsForHost(cs.HostID.Peek())
-		if pid := cs.ProjectID.Peek(); pid != "" && !slices.ContainsFunc(hostProjects, func(pr protocol.Project) bool { return pr.ID == pid }) {
-			cs.ProjectID.Set("")
-			cs.WorktreePath.Set("")
-			cs.UserPickedBranch = false
-		}
-		if cs.ProjectID.Peek() == "" && len(hostProjects) > 0 && !cs.SkipProjectSetup.Peek() {
-			cs.ProjectID.Set(hostProjects[0].ID)
-			cs.UserPickedBranch = false
-		}
 	})
+	cs.keepDraft(c, st)
 
 	root.Children(func() {
 		winSize := c.Size()
@@ -312,10 +362,12 @@ func consumeHomeComposeDraft(st *state.AppState) (draft, projectID string) {
 // goToProject chooses a project, and its machine if the chosen one doesn't have
 // it. It does nothing if the hub can't run a thread there.
 func (cs *composerState) goToProject(st *state.AppState, id string) {
-	host, ok := st.LaunchHostOf(id, cs.HostID.Peek())
-	if !ok {
-		return
+	if host, ok := st.LaunchHostOf(id, cs.HostID.Peek()); ok {
+		cs.goToProjectOn(st, id, host)
 	}
+}
+
+func (cs *composerState) goToProjectOn(st *state.AppState, id, host string) {
 	if host != cs.HostID.Peek() {
 		selectHomeHost(st, cs, host)
 		if len(st.ProvidersForHost(host)) == 0 {
@@ -337,6 +389,16 @@ func (cs *composerState) pickProject(id string) {
 	if r := cs.RunOn.Peek(); r == "scratch" || r == "" || r == "existing_worktree" {
 		cs.RunOn.Set("worktree")
 	}
+}
+
+// pickScratch chooses to work without a project.
+func (cs *composerState) pickScratch() {
+	cs.ProjectID.Set("")
+	cs.RunOn.Set("scratch")
+	cs.WorktreePath.Set("")
+	cs.ShowCustomWorktreeInput.Set(false)
+	cs.SkipProjectSetup.Set(true)
+	cs.UserPickedBranch = false
 }
 
 // WorktreeShortName names a worktree without its branch.
@@ -945,12 +1007,7 @@ func renderHomeControlBar(st *state.AppState, cs *composerState, keyPrefix strin
 				curHostID := sn.hostID
 				if !cs.RequireProject.Peek() {
 					m.Item("No project (Scratch)").Radio(curProjID == "").OnClick(func() {
-						cs.ProjectID.Set("")
-						cs.RunOn.Set("scratch")
-						cs.WorktreePath.Set("")
-						cs.ShowCustomWorktreeInput.Set(false)
-						cs.SkipProjectSetup.Set(true)
-						cs.UserPickedBranch = false
+						cs.pickScratch()
 					})
 					if len(sn.hostProjects) > 0 {
 						m.Separator()

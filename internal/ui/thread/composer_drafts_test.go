@@ -1,0 +1,377 @@
+package thread_test
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/egoist/mygo/ui"
+
+	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/theme"
+	"glitched-nova/internal/ui/thread"
+)
+
+const draftPrompt = "Ask anything, / for commands, @ for context"
+
+// draftUploads runs during once while a file uploads.
+type draftUploads struct {
+	mockUploadBackend
+	during func()
+}
+
+func (b *draftUploads) UploadAttachment(ctx context.Context, threadID, filename, mimeType string, data []byte) (protocol.Attachment, error) {
+	if during := b.during; during != nil {
+		b.during = nil
+		during()
+	}
+	return b.mockUploadBackend.UploadAttachment(ctx, threadID, filename, mimeType, data)
+}
+
+type draftApp struct {
+	*ui.Tester
+	t       *testing.T
+	st      *state.AppState
+	backend *draftUploads
+}
+
+func hubWithThreads(st *state.AppState) {
+	st.Projects = []protocol.Project{{ID: "p-a", Name: "Alpha", RootPath: "/alpha"}, {ID: "p-b", Name: "Beta", RootPath: "/beta"}}
+	st.ProjectsListed = true
+	for _, id := range []string{"th-1", "th-2"} {
+		st.UpsertThread(protocol.Thread{ID: id, Title: "Thread " + id, ProjectID: "p-a", Status: protocol.ThreadStatusIdle})
+	}
+	st.Notify()
+}
+
+// openDraftApp shows New thread and the threads as the shell does: each is made
+// again when it is opened. The hub answers with its projects if listed.
+func openDraftApp(t *testing.T, kept map[string]state.ComposerDraft, listed bool) *draftApp {
+	t.Helper()
+	b := &draftUploads{}
+	st := state.NewAppState(b)
+	st.Sound.SetMuted(true)
+	st.ActiveHub = state.HubProfileView{ID: "hub-1", Name: "One"}
+	st.LoadDrafts(kept, nil)
+	if listed {
+		hubWithThreads(st)
+	}
+	st.Navigate(state.Route{Kind: state.RouteNew})
+	tt := ui.NewTester(func() {
+		theme.ApplySystemTheme(theme.Overrides{})
+		ui.DynamicOn(func() state.Route {
+			st.Track(state.DomainNav)
+			r := st.ActiveRoute()
+			return state.Route{Kind: r.Kind, ID: r.ID}
+		}, func(r state.Route) {
+			switch r.Kind {
+			case state.RouteNew:
+				thread.HomeView(st)
+			case state.RouteThread:
+				thread.ChatView(st, r.ID)
+			}
+		})
+	}, 1100, 760)
+	t.Cleanup(tt.Close)
+	return &draftApp{Tester: tt, t: t, st: st, backend: b}
+}
+
+// again quits the app and starts it: only what is on disk is left.
+func (a *draftApp) again() *draftApp {
+	a.t.Helper()
+	data, err := json.Marshal(a.st.Drafts())
+	if err != nil {
+		a.t.Fatal(err)
+	}
+	var kept map[string]state.ComposerDraft
+	if err := json.Unmarshal(data, &kept); err != nil {
+		a.t.Fatal(err)
+	}
+	return openDraftApp(a.t, kept, false)
+}
+
+func (a *draftApp) open(threadID string) {
+	if threadID == "" {
+		a.st.Navigate(state.Route{Kind: state.RouteNew})
+	} else {
+		a.st.Navigate(state.Route{Kind: state.RouteThread, ID: threadID})
+	}
+	a.Frame()
+	a.Frame()
+}
+
+func (a *draftApp) write(text string) {
+	a.t.Helper()
+	if err := a.Click(draftPrompt); err != nil {
+		a.t.Fatalf("%v; texts %q", err, a.Texts())
+	}
+	a.Type(text)
+}
+
+func (a *draftApp) holds(text string) {
+	a.t.Helper()
+	info, ok := a.AccessNamed(draftPrompt)
+	if !ok || info.Value != text {
+		a.t.Fatalf("the composer of %+v holds %q (found %v), want %q", a.st.ActiveRoute(), info.Value, ok, text)
+	}
+}
+
+func (a *draftApp) pickProject(from, to string) {
+	a.t.Helper()
+	if err := a.Click("Project: " + from); err != nil {
+		a.t.Fatalf("%v; texts %q", err, a.Texts())
+	}
+	if err := a.Click(to); err != nil {
+		a.t.Fatalf("%v; texts %q", err, a.Texts())
+	}
+	a.Frame()
+}
+
+func (a *draftApp) attach(name string) {
+	a.t.Helper()
+	path := filepath.Join(a.t.TempDir(), name)
+	if err := os.WriteFile(path, []byte("notes"), 0o600); err != nil {
+		a.t.Fatal(err)
+	}
+	thread.OnPickAttachmentFiles = func(done func([]string)) { done([]string{path}) }
+	a.t.Cleanup(func() { thread.OnPickAttachmentFiles = nil })
+	if err := a.Click("Attach files"); err != nil {
+		a.t.Fatalf("%v; texts %q", err, a.Texts())
+	}
+	a.Frame()
+}
+
+func TestEachThreadKeepsItsOwnDraft(t *testing.T) {
+	a := openDraftApp(t, nil, true)
+	a.write("for a new one")
+	a.open("th-1")
+	a.holds("")
+	a.write("for the first")
+	a.open("th-2")
+	a.holds("")
+	a.write("for the second")
+	a.open("th-1")
+	a.holds("for the first")
+	a.open("")
+	a.holds("for a new one")
+
+	b := a.again()
+	hubWithThreads(b.st)
+	b.Frame()
+	b.holds("for a new one")
+	b.open("th-2")
+	b.holds("for the second")
+	b.open("th-1")
+	b.holds("for the first")
+	// Typing goes on at its end.
+	b.write("!")
+	b.open("th-2")
+	b.open("th-1")
+	b.holds("for the first!")
+}
+
+func TestASentOrDeletedDraftIsGone(t *testing.T) {
+	a := openDraftApp(t, nil, true)
+	a.open("th-1")
+	a.write("send me")
+	a.open("th-2")
+	a.open("th-1")
+	if err := a.Click("Send"); err != nil {
+		t.Fatalf("%v; texts %q", err, a.Texts())
+	}
+	a.open("th-2")
+	a.holds("")
+	a.write("x")
+	a.Key(0, ui.KeyBackspace)
+	a.open("th-1")
+	if d := a.st.Drafts(); len(d) != 0 || len(a.backend.sentMessages) != 1 {
+		t.Fatalf("drafts are left: %+v; sent %+v", d, a.backend.sentMessages)
+	}
+	a.open("th-2")
+	a.write("of a thread that goes")
+	a.st.RemoveThread("th-2")
+	a.open("")
+	a.write("start me")
+	if err := a.Click("Start"); err != nil {
+		t.Fatalf("%v; texts %q", err, a.Texts())
+	}
+	a.Frame()
+	if n := len(a.backend.createdThreads); n != 1 {
+		t.Fatalf("%d threads were started", n)
+	}
+	a.open("")
+	a.holds("")
+	if d := a.st.Drafts(); len(d) != 0 {
+		t.Errorf("drafts are left: %+v", d)
+	}
+}
+
+func TestADraftKeepsItsFiles(t *testing.T) {
+	a := openDraftApp(t, nil, true)
+	a.open("th-1")
+	a.attach("first.txt")
+	a.open("th-2")
+	if a.HasText("first.txt") {
+		t.Fatal("the file of one thread shows in another")
+	}
+	a = a.again()
+	hubWithThreads(a.st)
+	a.open("th-1")
+	if !a.HasText("first.txt") {
+		t.Fatalf("the file is gone; texts %q", a.Texts())
+	}
+	a.write("read it")
+	if err := a.Click("Send"); err != nil {
+		t.Fatal(err)
+	}
+	if sent := a.backend.sentMessages; len(sent) != 1 || len(sent[0].AttachmentIDs) != 1 || sent[0].AttachmentIDs[0] != "att-uploaded-42" {
+		t.Errorf("sent %+v", sent)
+	}
+}
+
+func TestAFileGoesToTheDraftItWasPickedFor(t *testing.T) {
+	a := openDraftApp(t, nil, true)
+	a.open("th-1")
+	a.backend.during = func() {
+		a.st.Navigate(state.Route{Kind: state.RouteThread, ID: "th-2"})
+		ui.Flush()
+	}
+	a.attach("late.txt")
+	if a.HasText("late.txt") {
+		t.Fatal("the file shows in the thread opened since")
+	}
+	a.open("th-1")
+	if !a.HasText("late.txt") {
+		t.Fatalf("the file is gone; texts %q", a.Texts())
+	}
+
+	// The thread may be open again by the time the file is there.
+	a.backend.during = func() {
+		for _, id := range []string{"th-2", "th-1"} {
+			a.st.Navigate(state.Route{Kind: state.RouteThread, ID: id})
+			ui.Flush()
+		}
+	}
+	a.attach("later.txt")
+	a.Frame()
+	if !a.HasText("late.txt") || !a.HasText("later.txt") {
+		t.Fatalf("a file is gone; texts %q", a.Texts())
+	}
+	if n := len(a.st.Draft("th-1").Files); n != 2 {
+		t.Errorf("%d files are kept, want 2", n)
+	}
+}
+
+func TestNewThreadKeepsADraftPerProject(t *testing.T) {
+	a := openDraftApp(t, nil, true)
+	// What is typed goes along to a project without a draft.
+	a.write("fix")
+	a.pickProject("Alpha", "Beta")
+	a.holds("fix")
+	a.pickProject("Beta", "Alpha")
+	a.holds("fix")
+	a.open("th-1")
+	a.st.SetDraft("hub-1", state.NewThreadChat("p-b"), state.ComposerDraft{Text: "for beta"})
+	a.open("")
+	a.holds("for beta") // The last one written.
+	a.pickProject("Beta", "Alpha")
+	a.holds("fix")
+	a.write(" it")
+	a.pickProject("Alpha", "Beta")
+	a.holds("for beta")
+
+	a.pickProject("Beta", "Alpha")
+	a.write(" now")
+	a.open("th-1")
+	a = a.again()
+	a.holds("fix it now") // Before the hub has said which projects there are.
+	hubWithThreads(a.st)
+	a.Frame()
+	a.holds("fix it now")
+	if !a.HasText("Alpha") {
+		t.Errorf("not in its project; texts %q", a.Texts())
+	}
+	a.pickProject("Alpha", "Beta")
+	a.holds("for beta")
+
+	// A project that goes leaves its text to the next.
+	a.st.Projects = a.st.Projects[:1]
+	a.st.Notify()
+	a.Frame()
+	a.holds("fix it now\n\nfor beta")
+}
+
+func TestNewThreadComesBackWhereItWasToRun(t *testing.T) {
+	a := openDraftApp(t, nil, true)
+	a.pickProject("Alpha", "No project (Scratch)")
+	a.write("just try")
+	a.open("th-1")
+	a.open("")
+	a.holds("just try")
+	if _, ok := a.Find("Project: No project (Scratch)"); !ok {
+		t.Errorf("not in a scratch workspace: %q", a.Texts())
+	}
+	if err := a.Click("Start"); err != nil {
+		t.Fatal(err)
+	}
+	if got := a.backend.createdThreads; len(got) != 1 || got[0].ProjectID != "" || got[0].WorktreeMode != "scratch" {
+		t.Errorf("started %+v", got)
+	}
+}
+
+func TestAPromptFromElsewhereLeavesWhatIsTyped(t *testing.T) {
+	a := openDraftApp(t, nil, true)
+	a.write("half written")
+	a.st.Navigate(state.Route{Kind: state.RouteNew, Query: "CAP-42", Project: "p-b"})
+	a.Frame()
+	a.holds("CAP-42")
+	a.pickProject("Beta", "Alpha")
+	a.holds("half written")
+	a.st.Navigate(state.Route{Kind: state.RouteNew, Query: "CAP-43"})
+	a.Frame()
+	a.holds("CAP-43\n\nhalf written")
+}
+
+func TestADraftStaysWithItsHub(t *testing.T) {
+	a := openDraftApp(t, nil, true)
+	a.write("on one")
+	a.open("th-1")
+	a.write("in a thread of one")
+	a.open("")
+	a.st.SwitchToHub(state.HubProfileView{ID: "hub-2", Name: "Two"})
+	hubWithThreads(a.st) // with the same IDs, as a copied hub has
+	a.Frame()
+	a.holds("")
+	a.write("on two")
+	a.open("th-1")
+	a.holds("")
+	a.open("")
+	a.st.SwitchToHub(state.HubProfileView{ID: "hub-1", Name: "One"})
+	hubWithThreads(a.st)
+	a.Frame()
+	a.holds("on one")
+	a.open("th-1")
+	a.holds("in a thread of one")
+
+	// A hub that comes back after a break shows the same draft.
+	a.open("")
+	a.pickProject("Alpha", "Beta")
+	a.st.ResetForHubSwitch()
+	a.Frame()
+	a.holds("on one")
+	hubWithThreads(a.st)
+	a.Frame()
+	a.holds("on one")
+	a.write("!")
+	if d := a.st.Draft(state.NewThreadChat("p-b")); d.Text != "on one!" {
+		t.Errorf("Beta has %+v; all %+v", d, a.st.Drafts())
+	}
+
+	a.st.ForgetHubDrafts("hub-2")
+	if d := a.st.Drafts(); len(d) != 2 {
+		t.Errorf("after the other hub was removed: %+v", d)
+	}
+}

@@ -820,6 +820,12 @@ func (m *HubManager) RemoveHub(ctx context.Context, hubID string) error {
 		log.Printf("nova: %v", err)
 	}
 
+	// Last, as a composer of the hub keeps its draft as it closes.
+	defer m.dispatchUI(func() {
+		if m.state != nil {
+			m.state.ForgetHubDrafts(hubID)
+		}
+	})
 	if wasShown {
 		return m.switchHubLocked(ctx, client.LocalHubID)
 	}
