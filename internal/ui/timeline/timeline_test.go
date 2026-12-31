@@ -204,3 +204,11 @@ func TestPageThatBeginsBetweenMessagesOfOneTime(t *testing.T) {
 		t.Errorf("got %s", got)
 	}
 }
+
+// Desktop and phone show a notice by its first line, which opens to the rest.
+func TestNoticeRow(t *testing.T) {
+	m := protocol.Message{ID: "n", Role: protocol.RoleSystem, Status: "complete", Text: "Full access is turned off\n\nThe settings say so.", Parts: []protocol.ContentPart{{Type: protocol.PartNotice}}}
+	if timeline.MessageKind(m) != timeline.KindSummaryCard || timeline.SummaryTitle(m) != "Full access is turned off" || timeline.SummaryDetail(m) != "The settings say so." {
+		t.Errorf("kind %d, %q, %q", timeline.MessageKind(m), timeline.SummaryTitle(m), timeline.SummaryDetail(m))
+	}
+}
