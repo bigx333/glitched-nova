@@ -584,6 +584,7 @@ func (e *Engine) compactConversation(ctx context.Context, adapter provider.Provi
 		MCPConfigPath:     mcpPath,
 		CodexMCPArgs:      codexMCPArgs,
 		Env:               envVars,
+		Hub:               e.askHubSettings(ctx, adapter, model),
 		ResumeOnly:        true,
 		CompactAsked:      asked,
 	}

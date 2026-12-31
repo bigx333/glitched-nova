@@ -279,10 +279,7 @@ func (e *Engine) endWait(as *activeSession, w *waitingRun, status protocol.RunSt
 	as.release(w)
 	e.syncKeepAwake()
 	end := protocol.DeltaEvent{Kind: protocol.DeltaRunEnd, ThreadID: as.threadID, RunID: w.runID, Timestamp: now,
-		RunEnd: &protocol.RunEndDelta{RunID: w.runID, Status: status, Error: errMsg}}
-	if run, err := e.store.GetRun(ctx, w.runID); err == nil {
-		end.RunEnd.Usage = run.Usage
-	}
+		RunEnd: e.runEnd(ctx, w.runID, status, errMsg, nil)}
 	raw, _ := json.Marshal(end)
 	_, _ = e.commitAndPublish(ctx, store.CommitRequest{
 		ThreadID: as.threadID,

@@ -14,7 +14,7 @@ import (
 	"glitched-nova/internal/ui/state"
 )
 
-type phoneNote struct{ id, title, subtitle, body string }
+type phoneNote struct{ id, title, body string }
 
 // fakePhone stands in for the system. The test runs what is sent to the UI.
 type fakePhone struct {
@@ -38,8 +38,8 @@ func newFakePhone(want, allowed bool) *fakePhone {
 		st: st, sh: mobile.NewShell(),
 		allowed: func() bool { return f.allowed },
 		ask:     func() bool { f.allowed = f.answer; return f.answer },
-		show: func(id, title, subtitle, body string) error {
-			f.notes <- phoneNote{id, title, subtitle, body}
+		show: func(id, title, body string) error {
+			f.notes <- phoneNote{id, title, body}
 			return nil
 		},
 		remove:      func(id string) { f.notes <- phoneNote{id: id} },
@@ -68,11 +68,11 @@ func TestPhoneTellsOfWhatTheDesktopTellsOf(t *testing.T) {
 		asked++
 		b.tellOfRequest(st, protocol.RuntimeRequest{ID: fmt.Sprint("r", asked), ThreadID: "th", Title: "Ship it?"}, nil)
 	}
-	want := func(when, title, subtitle string) {
+	want := func(when, title, body string) {
 		t.Helper()
 		select {
 		case got := <-f.notes:
-			if got.title != title || got.subtitle != subtitle || got.body == "" {
+			if got.title != title || got.body != body {
 				t.Fatalf("%s: %+v", when, got)
 			}
 		case <-time.After(10 * time.Second):
@@ -81,24 +81,24 @@ func TestPhoneTellsOfWhatTheDesktopTellsOf(t *testing.T) {
 	}
 
 	ask()
-	want("a question", "Nova needs your input", "Deploy")
-	b.tellOfRunEnd(st, "th", protocol.RunStatusCompleted, "")
-	want("the end of a run", "Turn completed", "Deploy")
+	want("a question", "Deploy", "Ship it?")
+	b.tellOfRunEnd(st, "th", protocol.RunEndDelta{Status: protocol.RunStatusCompleted})
+	want("the end of a run", "Deploy", "Finished")
 
 	// Of the crew, only what asks or failed.
 	st.Subagents = []protocol.Thread{{ID: "crew", Title: "Build", CaptainID: "cap", Kind: protocol.ThreadKindSubagent}}
-	b.tellOfRunEnd(st, "crew", protocol.RunStatusCompleted, "")
-	b.tellOfRunEnd(st, "crew", protocol.RunStatusFailed, "")
-	want("a crew thread that failed", "Run failed", "Build")
+	b.tellOfRunEnd(st, "crew", protocol.RunEndDelta{Status: protocol.RunStatusCompleted})
+	b.tellOfRunEnd(st, "crew", protocol.RunEndDelta{Status: protocol.RunStatusFailed})
+	want("a crew thread that failed", "Build", "Failed")
 
 	// The desktop has the same rule.
 	var desktop []string
 	d := newClientBackend(nil)
-	d.SetNotifyFunc(func(title, _, _, _ string) { desktop = append(desktop, title) })
+	d.SetNotifyFunc(func(_, title, _, _ string) { desktop = append(desktop, title) })
 	st.Preferences.SystemNotifications = true
-	d.tellOfRunEnd(st, "crew", protocol.RunStatusCompleted, "")
-	d.tellOfRunEnd(st, "crew", protocol.RunStatusFailed, "")
-	if len(desktop) != 1 || desktop[0] != "Run failed" {
+	d.tellOfRunEnd(st, "crew", protocol.RunEndDelta{Status: protocol.RunStatusCompleted})
+	d.tellOfRunEnd(st, "crew", protocol.RunEndDelta{Status: protocol.RunStatusFailed})
+	if len(desktop) != 1 || desktop[0] != "Build" {
 		t.Fatalf("the desktop tells %q of crew", desktop)
 	}
 
@@ -107,10 +107,10 @@ func TestPhoneTellsOfWhatTheDesktopTellsOf(t *testing.T) {
 	card := ui.NewTester(func() { st.ShowCards(func() string { return fmt.Sprint("th/r", asked) }) }, 390, 844)
 	ask()
 	card.Close()
-	b.tellOfRunEnd(st, "th", protocol.RunStatusCompleted, "")
+	b.tellOfRunEnd(st, "th", protocol.RunEndDelta{Status: protocol.RunStatusCompleted})
 	f.n.suspend()
-	b.tellOfRunEnd(st, "th", protocol.RunStatusFailed, "boom")
-	want("in the background", "Run failed", "Deploy")
+	b.tellOfRunEnd(st, "th", protocol.RunEndDelta{Status: protocol.RunStatusFailed, Error: "boom"})
+	want("in the background", "Deploy", "Failed: boom")
 	f.n.resume()
 	f.runUI()
 
@@ -121,8 +121,8 @@ func TestPhoneTellsOfWhatTheDesktopTellsOf(t *testing.T) {
 	f.n.set(true)
 	ask() // The system hasn't answered yet.
 	f.runUI()
-	b.tellOfRunEnd(st, "th", protocol.RunStatusCompleted, "")
-	want("only the last one", "Turn completed", "Deploy")
+	b.tellOfRunEnd(st, "th", protocol.RunEndDelta{Status: protocol.RunStatusCompleted})
+	want("only the last one", "Deploy", "Finished")
 	if len(f.notes) != 0 {
 		t.Fatalf("%d more notifications", len(f.notes))
 	}
@@ -155,10 +155,10 @@ func TestPhoneRemovesAnsweredRequests(t *testing.T) {
 
 	set("a", "1", protocol.RequestStatusPending)
 	list()
-	next(phoneNote{idA, "Nova needs your input", "A", "Allow Bash: Build"})
+	next(phoneNote{idA, "A", "Allow Bash: Build"})
 	set("b", "1", protocol.RequestStatusPending)
 	list()
-	next(phoneNote{idB, "Nova needs your input", "B", "Allow Bash: Build"})
+	next(phoneNote{idB, "B", "Allow Bash: Build"})
 	set("a", "1", protocol.RequestStatusResolved)
 	list()
 	next(phoneNote{id: idA})
@@ -171,8 +171,8 @@ func TestPhoneRemovesAnsweredRequests(t *testing.T) {
 	}
 
 	// The end of a run takes the place of the request, and stays.
-	b.tellOfRunEnd(st, "b", protocol.RunStatusCompleted, "")
-	next(phoneNote{idB, "Turn completed", "B", "Your agent finished its run."})
+	b.tellOfRunEnd(st, "b", protocol.RunEndDelta{Status: protocol.RunStatusCompleted})
+	next(phoneNote{idB, "B", "Finished"})
 	set("b", "1", protocol.RequestStatusResolved)
 	list()
 
@@ -204,7 +204,7 @@ func TestPhoneRemovesAnsweredRequests(t *testing.T) {
 	// The next request comes before the removal is known to be done.
 	set("a", "3", protocol.RequestStatusPending)
 	list()
-	next(phoneNote{idA, "Nova needs your input", "A", "Allow Bash: Build"})
+	next(phoneNote{idA, "A", "Allow Bash: Build"})
 	f.runUI()
 	if <-f.n.posted; len(f.notes) != 0 || len(f.open) != 2 || f.open[idA] != "a/3" {
 		t.Fatalf("%d more changes, saved %v", len(f.notes), f.open)
@@ -308,7 +308,7 @@ func TestRequestText(t *testing.T) {
 func TestPhoneNotificationOpensItsThread(t *testing.T) {
 	f := newFakePhone(true, true)
 	st, sh := f.n.st, f.n.sh
-	f.n.tell("th", "", "Turn completed", "", "")
+	f.n.tell("th", "", "T", "Finished")
 	id := (<-f.notes).id
 	if applyMobileDeepLink(id, st, sh); sh.ActiveThreadID != "th" {
 		t.Fatalf("%s opened %q", id, sh.ActiveThreadID)

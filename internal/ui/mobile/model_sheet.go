@@ -70,6 +70,19 @@ func renderModelSheet(st *state.AppState, s *Shell) {
 						_ = s.track()
 						curProv, curModel, _, _, hostID, _ := configOf()
 						models := st.FavoritesFirst(availableModels(st, hostID, s.ModelProviderFilter))
+						if s.ModelProviderFilter == "antigravity" {
+							if title, body, missing := st.AntigravitySignIn(hostID); missing {
+								Group(func() {
+									ui.Column().Key("mobile-antigravity-sign-in").Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(12, 16), mygostyle.Gap(4)).Children(func() {
+										Label(MetaStrong, title, theme.Current().Text)
+										Label(Meta, body, theme.Current().TextSecondary)
+									})
+								}).Style(mygostyle.Margin(0, 0, 12, 0))
+							}
+						}
+						if len(models) == 0 {
+							return
+						}
 						Group(func() {
 							for _, m := range models {
 								mod := m
