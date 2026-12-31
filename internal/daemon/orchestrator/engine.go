@@ -174,6 +174,9 @@ type Engine struct {
 
 	extraRedactions atomic.Pointer[func() map[string]string] // SetExtraRedactions
 	unstoredEnds    sync.Map                                 // By thread ID, see untilStored.
+	// tornDown has the sessions of subagents that were removed with a run, until
+	// their pump has ended it. By thread.
+	tornDown sync.Map
 	unstoredMu      sync.Mutex
 	unstored        map[string][]protocol.Message // By run ID: texts that are only here, see storeText.
 	secretAnswers   sync.Map                                 // thread ID to a map[string]string that nobody changes, see hideAnswers
@@ -2003,19 +2006,24 @@ func (e *Engine) StopThread(ctx context.Context, commandID string, p protocol.Th
 	}
 	unlock := e.threadLocks.Lock(p.ThreadID)
 	var finish func(context.Context)
-	var ending string // The run whose end is waited for.
+	var ending []string // The runs whose end is waited for.
 	defer func() {
 		unlock() // What ends the run may need the lock.
 		if finish != nil {
 			finish(ctx)
 		}
-		if err == nil && ending != "" {
-			err = e.awaitRunEnd(ctx, ending)
+		if err == nil && len(ending) > 0 {
+			err = e.awaitRunEnds(ctx, ending)
 		}
 	}()
 
-	if rec, err := e.receiptOf(ctx, commandID, p.ThreadID, "thread.stop"); err != nil || rec != nil {
-		return err // stopped before; what runs by now came after it
+	if rec, err := e.receiptOf(ctx, commandID, p.ThreadID, "thread.stop"); err != nil {
+		return err
+	} else if rec != nil { // stopped before; what else runs by now came after it
+		if th, err := e.store.GetThread(ctx, p.ThreadID); err == nil && p.Teardown && th.Subagent != nil && e.wasStopped(th.ID, th.ActiveRunID) {
+			ending = []string{th.ActiveRunID}
+		}
+		return nil
 	}
 
 	// Preempt any in-flight silent idle compaction before handling a user message.
@@ -2070,7 +2078,7 @@ func (e *Engine) StopThread(ctx context.Context, commandID string, p protocol.Th
 	}
 	// A cold-starting child has no provider to settle it. A failed end
 	// must also leave the Stop receipt and active run intact for retry.
-	cold := target.Subagent != nil && target.ActiveRunID != "" && as == nil && !e.retryingEnd(target.ID)
+	cold := target.Subagent != nil && target.ActiveRunID != "" && as == nil && !e.endPending(target.ID)
 	if cold {
 		req.RunUpdate = &store.RunUpdate{ID: target.ActiveRunID, Status: protocol.RunStatusInterrupted, CompletedAt: &now, ThreadStatus: protocol.ThreadStatusIdle}
 	}
@@ -2089,6 +2097,26 @@ func (e *Engine) StopThread(ctx context.Context, commandID string, p protocol.Th
 	// cannot drain queued input after Stop returns.
 	defer e.bumpThreadStopEpoch(p.ThreadID)
 
+	if p.Teardown && target.Subagent != nil && (as != nil || e.endPending(target.ID)) {
+		if as != nil {
+			e.tornDown.Store(target.ID, as)
+			go func() {
+				<-as.pumpDone
+				e.tornDown.CompareAndDelete(target.ID, as)
+			}()
+		}
+		// A run that waits for a follow-up or for background work isn't the active one.
+		runs, lerr := e.store.ListRuns(ctx, target.ID)
+		if lerr != nil && err == nil {
+			err = lerr
+		}
+		for _, run := range runs {
+			if run.CompletedAt == nil {
+				ending = append(ending, run.ID)
+			}
+		}
+	}
+
 	// Execute stop immediately as well so StopTurn is responsive even if an effect
 	// lane is waiting on a blocking TurnControl hook.
 	e.noteStoppedRun(p.ThreadID, target.ActiveRunID)
@@ -2101,29 +2129,36 @@ func (e *Engine) StopThread(ctx context.Context, commandID string, p protocol.Th
 	if cold {
 		e.subagentRunEnded(target.ID, target.ActiveRunID, protocol.RunStatusInterrupted, "")
 		e.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, target.ID, protocol.HintScopes{ThreadID: target.ID, ProjectID: target.ProjectID})
-	} else if p.Teardown && target.Subagent != nil {
-		ending = target.ActiveRunID
 	}
 	return nil
 }
 
-// awaitRunEnd waits until the end of a stopped run is stored, about as long as
+// endPending reports whether the end of the thread's run is still to be stored
+// by what is left of a session that is gone.
+func (e *Engine) endPending(threadID string) bool {
+	_, ok := e.tornDown.Load(threadID)
+	return ok || e.retryingEnd(threadID)
+}
+
+// awaitRunEnds waits until the ends of stopped runs are stored, about as long as
 // a removed session keeps trying to.
-func (e *Engine) awaitRunEnd(ctx context.Context, runID string) error {
-	limit := time.NewTimer(e.lastTextLimit)
-	defer limit.Stop()
+func (e *Engine) awaitRunEnds(ctx context.Context, runIDs []string) error {
+	ctx, cancel := context.WithTimeout(ctx, e.lastTextLimit)
+	defer cancel()
 	tick := time.NewTicker(10 * time.Millisecond)
 	defer tick.Stop()
 	for {
-		run, err := e.store.GetRun(ctx, runID)
-		if err == nil && run.CompletedAt != nil || errors.Is(err, store.ErrNotFound) {
+		runIDs = slices.DeleteFunc(runIDs, func(id string) bool {
+			run, err := e.store.GetRun(ctx, id)
+			return err == nil && run.CompletedAt != nil || errors.Is(err, store.ErrNotFound)
+		})
+		if len(runIDs) == 0 {
 			return nil
 		}
 		select {
 		case <-tick.C:
 			continue
 		case <-ctx.Done():
-		case <-limit.C:
 		}
 		return protocol.NewRPCError(protocol.ErrCodePrecondition, "the subagent was told to stop, but the end of its run isn't saved yet", true)
 	}
@@ -6529,7 +6564,7 @@ func (e *Engine) stopActiveSessionLocked(ctx context.Context, threadID string, t
 		hasTurn = as.activeRunID != "" || as.settling || as.followUp != nil
 		as.mu.Unlock()
 	}
-	if !hasTurn && !e.retryingEnd(threadID) {
+	if !hasTurn && (as != nil || !e.endPending(threadID)) {
 		// No session has the thread's run, if it has one. Taking it away
 		// tells a turn whose session still starts not to begin. An end that
 		// is still to be stored does that itself.
