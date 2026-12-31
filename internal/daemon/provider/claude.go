@@ -1178,8 +1178,9 @@ type claudeSession struct {
 	ctrl    *TurnControl
 	req     SessionRequest
 
-	settingsFile string // Removed as the process ends; "" if the settings are in its arguments.
-	began        bool   // It has said so. Only for the read loop.
+	settingsFile   string // Removed as the process ends; "" if the settings are in its arguments.
+	began          bool   // It has said so. Only for the read loop.
+	rulesRequestID string // Only the read loop asks about the rules and handles the reply.
 
 	writeMu sync.Mutex
 
@@ -2274,6 +2275,18 @@ func (s *claudeSession) handleControlResponse(line []byte) {
 		} `json:"response"`
 	}
 	parsed := json.Unmarshal(line, &envelope) == nil
+	if parsed && s.rulesRequestID != "" && envelope.Response.RequestID == s.rulesRequestID {
+		s.rulesRequestID = ""
+		var reply struct {
+			State struct {
+				ManagedOnly bool `json:"managedOnly"`
+			} `json:"state"`
+		}
+		if envelope.Response.Subtype == "success" && json.Unmarshal(envelope.Response.Response, &reply) == nil && reply.State.ManagedOnly {
+			s.emit(AgentEvent{Kind: EventNotice, Notice: HubRulesOff})
+		}
+		return
+	}
 	if parsed && strings.HasPrefix(envelope.Response.RequestID, "ctx_") {
 		if envelope.Response.Subtype != "error" {
 			s.applyContextUsageResponse(envelope.Response.Response)
@@ -2324,6 +2337,16 @@ func (s *claudeSession) noticeAtStart(raw []byte) {
 	s.began = true
 	if s.req.Hub.RulesUnknown {
 		s.emit(AgentEvent{Kind: EventNotice, Notice: HubRulesUnknown})
+	}
+	// The Agent SDK documents allowManagedPermissionRulesOnly as managedOnly
+	// in SDKControlPermissionRulesState. The policy may not be on disk here.
+	if r := s.req.Hub.Rules; r != nil && (len(r.Deny) > 0 || len(r.Ask) > 0) && s.stdin != nil {
+		s.rulesRequestID = "rules_" + uuid.NewString()
+		_ = s.writeJSON(map[string]any{
+			"type":       "control_request",
+			"request_id": s.rulesRequestID,
+			"request":    map[string]any{"subtype": "list_permission_rules"},
+		})
 	}
 	if cmp.Or(s.req.Rights.Mode, claudePermissionMode(s.req.PermissionMode)) == claudeFullAccess {
 		s.noticeFullAccess(raw)

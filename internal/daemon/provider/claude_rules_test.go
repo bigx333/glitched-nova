@@ -69,6 +69,78 @@ func TestAllowToolsKeepsTheRules(t *testing.T) {
 	}
 }
 
+func TestClaudeSaysWhenTheHubsRulesDontApply(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "claude")
+	testscript.Write(t, bin, `#!/bin/sh
+echo '{"type":"system","subtype":"init","session_id":"s"}'
+echo '{"type":"system","subtype":"init","session_id":"s"}'
+while IFS= read -r line; do
+  case "$line" in
+    *'"subtype":"list_permission_rules"'*)
+      id=$(printf '%s' "$line" | sed -n 's/.*"request_id":"\([^"]*\)".*/\1/p')
+      echo '{"type":"control_response","response":{"subtype":"success","request_id":"other","response":{"state":{"managedOnly":true}}}}'
+      printf '{"type":"control_response","response":{"request_id":"%s",%s}}\n' "$id" "$REPLY" "$id" "$REPLY"
+      ;;
+    *'"type":"user"'*)
+      echo '{"type":"result","subtype":"success","session_id":"s","result":"done"}'
+      exit ;;
+  esac
+done
+`)
+	deny := &ClaudeRules{Deny: []string{"WebFetch"}}
+	ask := &ClaudeRules{Ask: []string{"Bash(git push *)"}}
+	const on = `"subtype":"success","response":{"state":{"managedOnly":true}}`
+	for name, tc := range map[string]struct {
+		rules *ClaudeRules
+		req   SessionRequest
+		reply string
+		want  int
+	}{
+		"deny":           {deny, SessionRequest{}, on, 1},
+		"ask":            {ask, SessionRequest{}, on, 1},
+		"off":            {deny, SessionRequest{}, `"subtype":"success","response":{"state":{"managedOnly":false}}`, 0},
+		"unknown":        {deny, SessionRequest{}, `"subtype":"success","response":{"state":{}}`, 0},
+		"not a boolean":  {ask, SessionRequest{}, `"subtype":"success","response":{"state":{"managedOnly":"true"}}`, 0},
+		"older CLI":      {deny, SessionRequest{}, `"subtype":"error","error":"unsupported"`, 0},
+		"no hub":         {nil, SessionRequest{}, on, 0},
+		"no rules":       {&ClaudeRules{}, SessionRequest{}, on, 0},
+		"no full access": {&ClaudeRules{NoFullAccess: true}, SessionRequest{}, on, 0},
+		"without tools":  {deny, SessionRequest{DisableTools: true}, on, 0},
+		"one question":   {deny, SessionRequest{OneQuestion: true}, on, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tc.req.Hub.Rules = tc.rules
+			tc.req.Env = map[string]string{"REPLY": tc.reply}
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			s, err := NewClaudeAdapter(ClaudeConfig{BinaryPath: bin}).StartSession(ctx, tc.req, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// After the second init, any request made on the first goes
+			// to the CLI before this turn, even if it doesn't answer.
+			for range 2 {
+				waitEvent(t, s.Events(), EventSessionStarted, 5*time.Second)
+			}
+			if err := s.SendTurn(ctx, TurnInput{Text: "go"}); err != nil {
+				t.Fatal(err)
+			}
+			told := 0
+			for ev := range s.Events() {
+				if ev.Kind == EventNotice {
+					if ev.Notice != HubRulesOff {
+						t.Errorf("unexpected notice %q", ev.Notice)
+					}
+					told++
+				}
+			}
+			if told != tc.want {
+				t.Errorf("told %d times, want %d", told, tc.want)
+			}
+		})
+	}
+}
+
 // The user hears once in a session that Claude Code doesn't give full access.
 func TestClaudeSaysThatFullAccessIsOff(t *testing.T) {
 	for name, tc := range map[string]struct {
