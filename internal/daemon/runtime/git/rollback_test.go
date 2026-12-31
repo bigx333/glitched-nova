@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"glitched-nova/internal/protocol"
 )
@@ -676,6 +677,37 @@ func TestRollbackRefusesNamesItCantKeep(t *testing.T) {
 	before = rig.all()
 	if _, err := rig.m.Rollback(context.Background(), RollbackParams{RollbackTarget: rig.target}); err == nil || !strings.Contains(err.Error(), "UTF-8") || rig.all() != before {
 		t.Errorf("with the link in the checkpoint it says %v", err)
+	}
+}
+
+func TestGlanceSeesASave(t *testing.T) {
+	name := filepath.Join(t.TempDir(), "a.txt")
+	write := func(to string) {
+		if err := os.WriteFile(to, []byte("text\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	none := glanceAt(name)
+	write(name)
+	was := glanceAt(name)
+	if none.same() || !was.same() {
+		t.Error("a new file")
+	}
+	old := was.info.ModTime().Add(-time.Hour)
+	if err := os.Chtimes(name, old, old); err != nil {
+		t.Fatal(err)
+	}
+	was = glanceAt(name)
+	if write(name); was.same() {
+		t.Error("the same text, saved in place")
+	}
+	was = glanceAt(name)
+	write(name + ".new")
+	if err := os.Chtimes(name+".new", was.info.ModTime(), was.info.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(name+".new", name); err != nil || was.same() {
+		t.Errorf("another file of the same time and size: %v", err)
 	}
 }
 

@@ -1409,7 +1409,12 @@ func (u *undoRecord) move(to map[string]pathState, from string) error {
 		u.Moving = stopped
 		return err
 	}
+	place := func(name string) string { return filepath.Join(u.Top, filepath.FromSlash(name)) }
+	newer := func(name string) error {
+		return fmt.Errorf("%w, as it would lose newer changes: %s", ErrUndoChanged, name)
+	}
 	for _, name := range slices.Backward(names) { // What is in a folder comes before it.
+		there := glanceAt(place(name))
 		now, err := look(name)
 		if err != nil {
 			return err
@@ -1420,6 +1425,8 @@ func (u *undoRecord) move(to map[string]pathState, from string) error {
 		}
 		if now.Kind == stateDir {
 			pruneDirs(root, name)
+		} else if !there.same() {
+			return newer(name)
 		}
 		if err := root.Remove(filepath.FromSlash(name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
@@ -1431,6 +1438,16 @@ func (u *undoRecord) move(to map[string]pathState, from string) error {
 		if next.Kind == stateNone {
 			continue
 		}
+		var ready glance
+		if own[name] != "" { // It can be the file that was kept.
+			ready = glanceAt(filepath.Join(u.Top, own[name]))
+			if is, err := stateAt(u.Top, filepath.ToSlash(own[name])); err != nil {
+				return err
+			} else if is != next {
+				return fmt.Errorf("%w: %s", errKeptChanged, name)
+			}
+		}
+		there := glanceAt(place(name))
 		if now, err := look(name); err != nil {
 			return err
 		} else if now == next {
@@ -1447,11 +1464,9 @@ func (u *undoRecord) move(to map[string]pathState, from string) error {
 		var err error
 		if next.Kind == stateDir {
 			err = makeDir(root, name, next.Mode)
-		} else if own[name] == "" {
-			err = fmt.Errorf("%w, as it would lose newer changes: %s", ErrUndoChanged, name)
-		} else if is, serr := stateAt(u.Top, filepath.ToSlash(own[name])); serr != nil {
-			err = serr
-		} else if is != next { // It can be the file that was kept.
+		} else if own[name] == "" || !there.same() {
+			err = newer(name)
+		} else if !ready.same() {
 			err = fmt.Errorf("%w: %s", errKeptChanged, name)
 		} else {
 			err = root.Rename(own[name], filepath.FromSlash(name))
@@ -1461,6 +1476,26 @@ func (u *undoRecord) move(to map[string]pathState, from string) error {
 		}
 	}
 	return u.tidy(root, to, back)
+}
+
+// glance is what a file looks like without reading it. Reading takes time, so
+// it is taken before that, and compared right before the file is replaced.
+type glance struct {
+	abs  string
+	info fs.FileInfo // nil if there is none
+}
+
+func glanceAt(abs string) glance {
+	info, _ := os.Lstat(abs)
+	return glance{abs, info}
+}
+
+func (g glance) same() bool {
+	now := glanceAt(g.abs).info
+	if now == nil || g.info == nil {
+		return now == nil && g.info == nil
+	}
+	return os.SameFile(now, g.info) && now.Mode() == g.info.Mode() && now.Size() == g.info.Size() && now.ModTime().Equal(g.info.ModTime())
 }
 
 // tidy deletes the folders that move left empty, and for the undo makes those
