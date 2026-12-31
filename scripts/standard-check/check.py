@@ -179,6 +179,32 @@ def queue_rows():
     row_("COMP-15", "Steered with: steer me" in snap(), "a steer is read within the turn")
 
 
+def agent_got(text, since):
+    """What the agent process read about it after a place in its log."""
+    return [l for l in LOG.read_text()[since:].splitlines() if text in l]
+
+
+def reason_row():
+    """PERM-05: the reason is typed on the card of a permission."""
+    if not find("perm-allow"):
+        new("sc:perm reason", 2)
+    at = len(LOG.read_text()); hit("perm-reason-"); time.sleep(0.3); typ("use npm pack instead"); time.sleep(0.4); shot("card-reason")
+    key("Return"); time.sleep(1.5); l = agent_got("use npm pack instead", at); shot("card-reason-after")
+    row_("PERM-05", len(l) == 1 and '"deny"' in l[0] and '"allow"' not in l[0], f"what the agent read: {l[0][-230:] if l else None}")
+    wait_end()
+
+
+def keys_row():
+    """PERM-06: Ctrl+Enter allows, Enter alone does nothing, Escape only denies."""
+    new("sc:perm keys", 2.5); at = len(LOG.read_text()); key("Return"); time.sleep(0.6); inert = bool(find("perm-allow"))
+    key("ctrl+Return"); time.sleep(1.5); allowed = agent_got('"behavior": "allow"', at) or agent_got('"behavior":"allow"', at)
+    row_("PERM-06 (allow)", inert and allowed, f"Enter alone left the card: {inert}; Ctrl+Enter allowed: {bool(allowed)}"); wait_end()
+    new("sc:perm escape", 2.5); at, n = len(LOG.read_text()), len(got()); key("Escape"); key("Escape"); time.sleep(0.7); on, card = running(), find("perm-allow"); shot("card-escape")
+    denied = agent_got('"deny"', at); stopped = agent_got("interrupt", at)
+    row_("PERM-06", denied and not stopped and not card, f"denied: {len(denied)}; asked the agent to stop: {len(stopped)}; still at work after it: {on}"); wait_end()
+    print("   how the chat ends:", texts()[-4:])
+
+
 def cards_rows():
     new("sc:perm two cards", 2)
     s = snap()
@@ -187,10 +213,8 @@ def cards_rows():
     put("my draft"); press(find("perm-allow"))
     row_("PERM-03", "Build and pack" not in snap(), "the card is gone")
     time.sleep(1.6); row_("PERM-10", field() == "my draft", field())
-    put("use npm pack instead"); press(find("perm-deny")); time.sleep(1.2)
-    row_("PERM-05", "use npm pack" in " ".join(texts()), [t for t in texts() if "told" in t])
-    new("sc:perm keys", 2); put(""); key("Return"); time.sleep(0.6); enter = not find("perm-allow"); key("Escape"); time.sleep(0.8)
-    row_("PERM-06", enter and running(), f"Enter allowed: {enter}; Escape ended the whole turn: {not running()}")
+    reason_row()
+    keys_row()
     new("sc:perm two always", 2); press(find("perm-always")); time.sleep(2.5)
     row_("PERM-04", "Allowed (2)" in " ".join(texts()), "no second card")
     new("sc:ask three cards", 2); hit("clarify-title-blk"); key("2"); time.sleep(0.3)
@@ -318,6 +342,29 @@ def back_rows():
     n = len(notices()); new("sc:longtool back", 2); press(find('"Stop"')); time.sleep(2); stop(); start(); time.sleep(4); more = [x for x in notices()[n:] if x[1].lower() == "sc:longtool back"]; row_("BACK-06", not more, f"nothing about it after a stop and a restart: {more}")
 
 
+def grow_rows():
+    """CHAT-02 where only a little was scrolled while the reply grew."""
+    new("sc:slow n=16 grow", 7); wheel(-3); time.sleep(0.5)
+    line = [l for l in snap("--full").splitlines() if '[text] "This is paragraph' in l and "offscreen" not in l][1]; words = re.escape(re.search(r'"(This is paragraph \d+ of)', line)[1])
+    a = y(rf'\[text\] "{words}'); time.sleep(3); b = y(rf'\[text\] "{words}'); new("sc:x beside", 1.2); open_thread("sc:slow n=16 grow", 1.2); c = y(rf'\[text\] "{words}')
+    row_("CHAT-02 (small scroll)", c is not None and abs(b - c) < 3, f"y {a}, later {b}, after coming back {c}"); wait_end()
+
+
+def held_rows():
+    """CONN-04: the queue after the hub ended, and how it goes on."""
+    new("sc:slow n=20 held", 3)
+    for q in ("waits one", "waits two"):
+        put(q); press(find('"Queue"')); time.sleep(0.6)
+    said = lambda: [str(m["message"]["content"]) for m in got()]
+    waits = lambda: [w for w in ("waits one", "waits two") for m in said()[n:] if w in m]
+    n = len(got())
+    for p in hub_pids():
+        os.kill(p, signal.SIGKILL)
+    time.sleep(14); s = snap(); shot("held"); row_("CONN-04", "waits one" in s and "waits two" in s and re.search("[Pp]aused", s) and not waits(), f"sent: {waits()}; it says: {re.findall(r'\"([^\"]*[Pp]aused[^\"]*)\"', s)}")
+    wait_end(60); time.sleep(3); row_("CONN-04 (turn over)", not waits() and "waits one" in snap(), f"sent after the picked up turn: {waits()}")
+    put("sc:x go on"); key("Return"); time.sleep(9); row_("CONN-04 (goes on)", waits() == ["waits one", "waits two"], f"after a new message: {waits()}")
+
+
 def conn_rows():
     """The hub ends during a turn; then the app at a hub whose line is cut."""
     import json
@@ -329,7 +376,6 @@ def conn_rows():
         os.kill(p, signal.SIGKILL)
     time.sleep(14); s = snap(); shot("hub-ended")
     row_("CONN-03", "paragraph 1 of" in s and re.search("restart|continu", " ".join(texts()), re.I), f"the reply stays: {'paragraph 1 of' in s}; it says: {[t for t in texts() if t == 'Stopped']}")
-    row_("CONN-04", s.find("waits one") < s.find("waits two") and len(got()) == n and re.search("paused", s, re.I), f"nothing sent: {len(got()) == n}; it says: " + str(re.findall(r'"(Runs next[^"]*|[^"]*[Pp]aused[^"]*)"', s)))
     new("sc:longtool quit", 2); quit_window(); time.sleep(1.5); row_("CONN-05", "Active Agent Runs" in sh("wmctrl", "-l"), "asked before quitting with work under way")
     sh("xdotool", "search", "--name", "Active Agent Runs", "windowactivate"); key("Escape"); time.sleep(1); stop()
     with open(RUN / "daemon.log", "a") as f:
@@ -357,6 +403,8 @@ def set_rows():
     at = lambda h: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + h * 3600))
     (RUN / "usage.json").write_text(json.dumps(dict(session={}, subscription_type="max", rate_limits_available=True, rate_limits=dict(five_hour=dict(utilization=54, resets_at=at(2)), seven_day=dict(utilization=81, resets_at=at(70))))))
     stop(); start(); time.sleep(2); new("sc:x tokens=120000 meter", 3); s = snap(); b = bounds("key=ctx-meter"); move(int(b[0] + 20), int(b[1] + 8)); time.sleep(1.5); shot("meter")
+    new("sc:ask meter", 2.5); b = bounds("key=ctx-meter"); move(int(b[0] + 20), int(b[1] + 8)); time.sleep(1.5); shot("meter-first"); m = re.findall(r'"([^"]*(?:ontext|reported)[^"]*)"', snap("--full"))
+    row_("SET-01 (first)", any("not reported" in x for x in m) and not any(re.search(r"[Cc]ontext.*%", x) for x in m), f"before the agent's first report: {m[:6]}"); open_thread("sc:x tokens=120000 meter", 1)
     row_("SET-01", "(60%)" in s, "picture meter: does the hover give the numbers?")
     row_("SET-02", "Claude Code usage limits" in s, "picture meter: the ring at the foot of the sidebar")
     hit('key="?sb-usage-btn'); time.sleep(1); s = snap(); shot("usage"); row_("SET-03", "54%" in s and "81%" in s and s.count("Resets in") == 2, "each limit with its reset"); key("Escape")
@@ -410,7 +458,8 @@ def phonemore_rows():
     wheel(-6, 200, 400); time.sleep(0.8); at = lambda: next((l.split('"')[1][:24], y(re.escape(l.split('"')[1][:24]))) for l in snap("--full").splitlines() if '[text] "This is paragraph' in l and "offscreen" not in l)
     a = at(); popen("sc:code check"); popen("sc:x other", 1.2); b = at(); row_("CHAT-02", a[0] == b[0] and abs(a[1] - b[1]) < 4, f"{a} / {b}")
     popen("sc:longtool pause"); s = snap(); row_("COMP-14", re.search("paused", s, re.I), names("Queued|Runs next")); row_("COMP-11", re.search('"Edit[^"]*queue', s, re.I), "edit beside Send now and Cancel")
-    popen("sc:x second"); psend("sc:perm phone", 2.5); put("use npm pack instead"); press(find("perm-deny") or find('"Deny"')); time.sleep(2); row_("PERM-05", names("told.*npm pack"), names("told")); put("")
+    popen("sc:x second"); psend("sc:perm phone", 2.5); at = len(LOG.read_text()); hit("m-perm-reason-"); time.sleep(0.4); typ("use npm pack instead"); time.sleep(0.4); shot("phone-reason"); press(find("perm-deny") or find('"Deny"')); time.sleep(2)
+    l = agent_got("use npm pack instead", at); shot("phone-reason-after"); row_("PERM-05", len(l) == 1 and '"deny"' in l[0], l[0][-200:] if l else None); wait_end()
     psend("sc:plan phone", 3); shot("phone-plan-twice"); n = len([x for x in snap().splitlines() if '"Carry out plan"' in x]); row_("PERM-16 (once)", n == 1, f"the plan stands there {n} times")
     popen("sc:code check"); popen("sc:x second", 1.5); hit('"Carry out plan"'); time.sleep(5); row_("PERM-17", names("The work of the plan is done") and not names("Plan mode"), names("Approved|done"))
     psend("sc:longtool search", 2); press(find(r'\[button\] "Back')); time.sleep(0.6); ui("fill", "key=mobile-inbox-search", "x second"); time.sleep(0.8); row_("LIST-08", names("x second"), "a working thread, searched from the Inbox tab"); ui("fill", "key=mobile-inbox-search", "")
@@ -431,7 +480,7 @@ def phoneconn_rows():
     row_("CONN-01 (back)", not re.search("Reconnecting|[Oo]ffline", s), "the text goes once it is back")
 
 
-GROUPS = dict(chat=chat_rows, scroll=scroll_rows, composer=composer_rows, queue=queue_rows, cards=cards_rows, restart=restart_rows, more=more_rows, list=list_rows, new=new_rows, diff=diff_rows, back=back_rows, conn=conn_rows, set=set_rows, phone=phone_rows, phonemore=phonemore_rows, phoneconn=phoneconn_rows)
+GROUPS = dict(reason=reason_row, keys=keys_row, grow=grow_rows, held=held_rows, chat=chat_rows, scroll=scroll_rows, composer=composer_rows, queue=queue_rows, cards=cards_rows, restart=restart_rows, more=more_rows, list=list_rows, new=new_rows, diff=diff_rows, back=back_rows, conn=conn_rows, set=set_rows, phone=phone_rows, phonemore=phonemore_rows, phoneconn=phoneconn_rows)
 
 if __name__ == "__main__":
     fresh = not DATA.exists()
