@@ -578,6 +578,7 @@ func (m *MobileHubManager) RemoveHub(ctx context.Context, hubID string) error {
 
 	defer m.dispatchUI(func() {
 		if m.state != nil {
+			m.state.ForgetHubDrafts(hubID)
 			m.state.ForgetHubUnsent(hubID)
 		}
 	})
@@ -878,6 +879,7 @@ func (m *MobileHubManager) connectTargetLocked(ctx context.Context, target clien
 		Bootstrap:   bootstrap,
 		HTTPClient:  m.httpClient,
 		TokenHeader: tokenHeader,
+		Unreached:   explainHubError,
 		OnStateChange: func(cs client.State) {
 			if connCtx.Err() != nil || m.state == nil {
 				return

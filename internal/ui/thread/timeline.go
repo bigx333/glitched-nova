@@ -210,12 +210,8 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 		list := ts.ListEl.Peek()
 		return list == nil || list.AtEnd()
 	}
-	editor := st.MessageEdits(threadID).Open
 	ui.OnCleanup(func() {
 		ts.History.Close()
-		if editor.Peek().Pane == ts {
-			editor.Set(state.MessageEditor{})
-		}
 		if ts.VisualImages != nil {
 			ts.VisualImages.Close()
 		}
@@ -1494,277 +1490,246 @@ func renderUserMessage(st *state.AppState, ts *chatViewState, threadID string, m
 	msgCol.
 		Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.End), mygostyle.Gap(theme.Space4)).
 		Children(func() {
-			editor := state.MessageEditor{Pane: ts, MessageID: msgID}
-			isEditingFn := func() bool { return st.MessageEdits(threadID).Open.Get() == editor }
-			ui.Show(isEditingFn, func() {
-				theme.CardSurface(
-					ui.Column().Key("umsg-edit-card-"+msgID).
-						Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(theme.Space12), mygostyle.Gap(theme.Space8)),
-					theme.Palette{},
-				).Style(mygostyle.Radius(theme.ModalRadius)).Children(func() {
-					edits := st.MessageEdits(threadID)
-					draft := edits.Draft(msgID)
-					ta := ui.TextArea(draft.Text).Lines(2, 6).Label("Edit message").OnChange(func() { draft.Edited = true })
-					theme.Prose.Apply(ta.Key("umsg-editor-" + msgID).Style(mygostyle.Width(mygostyle.Fill)))
-					ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Justify(mygostyle.End), mygostyle.Gap(theme.Space6)).Children(func() {
-						theme.Button("umsg-edit-cancel-"+msgID, theme.ButtonSpec{Variant: theme.ButtonGhost, Label: "Cancel"}).
-							OnClick(func() {
-								chat.CancelEdit(draft)
-								edits.Open.Set(state.MessageEditor{})
-							})
-						type saveState struct{ can, saving bool }
-						ui.DynamicOn(func() saveState { return saveState{chat.CanSave(draft), draft.Saving.Get()} }, func(now saveState) {
-							theme.Button("umsg-edit-save-"+msgID, theme.ButtonSpec{Variant: theme.ButtonPrimary, Label: chat.SaveEdit, Loading: now.saving, Disabled: !now.can}).
-								OnClick(func() {
-									chat.SaveDraft(st, threadRunCall(st), threadID, msgID)
-									edits.Open.Set(state.MessageEditor{})
-								})
+			// Card bubble capped at 77% width, its bottom-right corner tucked
+			// toward the speaker's side.
+			ui.Column().Key("umsg-bubble-"+msgID).
+				Style(
+					mygostyle.MaxWidth(mygostyle.Percent(77)),
+					mygostyle.Padding(theme.Space8, theme.Space16),
+					mygostyle.Gap(theme.Space6),
+					mygostyle.Background(func() mygostyle.Color {
+						fill, _ := BubbleColors(pFn(), waitingFn())
+						return fill
+					}),
+					mygostyle.BorderWidth(theme.HairlineWidth),
+					mygostyle.BorderColor(func() mygostyle.Color {
+						_, border := BubbleColors(pFn(), waitingFn())
+						return border
+					}),
+					mygostyle.Radius(theme.ModalRadius, theme.ModalRadius, theme.Space6, theme.ModalRadius),
+				).
+				Children(func() {
+					// Linked threads lead the message as chips that open them.
+					ui.Dynamic(func() {
+						m := msgFn()
+						if m == nil {
+							return
+						}
+						if refs, _ := protocol.SplitMessageLinkedThreads(m.Text); len(refs) > 0 {
+							st.Track(state.DomainThreads)
+							renderSentLinkedThreads(st, "umsg-link-"+msgID+"-", refs, pFn())
+						}
+					})
+					bodyFn := func() string {
+						m := msgFn()
+						if m == nil {
+							return ""
+						}
+						_, body := protocol.SplitMessageLinkedThreads(m.Text)
+						return body
+					}
+					ui.Show(func() bool { return strings.TrimSpace(bodyFn()) != "" }, func() {
+						chatMarkdown(ts, true, func(mdOpts *markdown.Options) {
+							ts.mark(markdown.View(func() string {
+								body := bodyFn()
+								if ts != nil {
+									return ts.UserMarkdown.Text(msgID, body)
+								}
+								return body
+							}, mdOpts).Key("umsg-md-"+msgID).Style(mygostyle.Width(mygostyle.Fill)), msgID, chat.FindText)
 						})
+					})
+
+					// Annotation cards, then image thumbnails, then chips for
+					// the other attachments.
+					ui.Dynamic(func() {
+						sentThumbsRev.Get()
+						sentCardsRev.Get()
+						m := msgFn()
+						if m == nil || len(m.Attachments) == 0 {
+							return
+						}
+						p := pFn()
+						var chips []protocol.Attachment
+						thumbs := map[string]*ui.Bitmap{}
+						cards := map[string]*annotate.Card{}
+						var cardList []*annotate.Card
+						for _, att := range m.Attachments {
+							if isAnnotationAttachment(att) {
+								if card, _ := sentAnnotationCard(c, st, att); card != nil {
+									cards[att.ID] = card
+									cardList = append(cardList, card)
+								}
+							}
+						}
+						cardImages := annotationImages(cardList)
+						if len(cards) > 0 {
+							ui.Column().Style(mygostyle.Gap(theme.Space6)).Children(func() {
+								for _, att := range m.Attachments {
+									card := cards[att.ID]
+									if card == nil {
+										continue
+									}
+									var thumb *ui.Bitmap
+									var openImage func()
+									for _, img := range m.Attachments {
+										if isCardImage(*card, img.Filename) {
+											thumb = sentAttachmentThumbCtx(c, st, img)
+											openImage = func() { openSentAttachment(st, threadID, m.Attachments, img) }
+										}
+									}
+									openKey := msgID + "/" + att.ID
+									annotationCardView("umsg-ann-"+msgID+"-"+att.ID, *card,
+										func() *ui.Bitmap { return thumb },
+										openImage,
+										func() bool { return ts != nil && ts.OpenAnnotation.Get() == openKey },
+										pFn,
+										func() {
+											if ts == nil {
+												return
+											}
+											if ts.OpenAnnotation.Peek() == openKey {
+												ts.OpenAnnotation.Set("")
+											} else {
+												ts.OpenAnnotation.Set(openKey)
+											}
+										}, nil)
+								}
+							})
+						}
+						for _, att := range m.Attachments {
+							if cards[att.ID] != nil || cardImages[att.Filename] {
+								continue
+							}
+							if isAnnotationAttachment(att) {
+								if _, failed := sentAnnotationCard(c, st, att); !failed {
+									continue // still loading: no chip flashing first
+								}
+							}
+							if thumb := sentAttachmentThumbCtx(c, st, att); thumb != nil || sentThumbLoading(att) {
+								thumbs[att.ID] = thumb
+							} else {
+								chips = append(chips, att)
+							}
+						}
+						if len(thumbs) > 0 {
+							ui.Row().Style(mygostyle.Wrap(true), mygostyle.Gap(theme.Space6)).Children(func() {
+								for _, att := range m.Attachments {
+									if thumb, ok := thumbs[att.ID]; ok {
+										renderSentAttachmentThumb("umsg-thumb-"+msgID+"-"+att.ID, att, thumb, tkFn,
+											func() { openSentAttachment(st, threadID, m.Attachments, att) })
+									}
+								}
+							})
+						}
+						if len(chips) > 0 {
+							ui.Row().Style(mygostyle.Wrap(true), mygostyle.Gap(theme.Space6)).Children(func() {
+								for _, att := range chips {
+									a := att
+									chip := theme.ButtonFrame("umsg-att-"+msgID+"-"+a.ID, theme.ButtonSecondary, theme.SizeCompact, false).
+										Label(a.Filename)
+									chip.OnClick(func() { openSentAttachment(st, threadID, m.Attachments, a) })
+									chip.Children(func() {
+										theme.Icon("doc.text", 12, p.TextMuted)
+										ui.Text(a.Filename).Style(mygostyle.SingleLine(true))
+									})
+								}
+							})
+						}
 					})
 				})
-			}, func() {
-				// Card bubble capped at 77% width, its bottom-right corner tucked
-				// toward the speaker's side.
-				ui.Column().Key("umsg-bubble-"+msgID).
-					Style(
-						mygostyle.MaxWidth(mygostyle.Percent(77)),
-						mygostyle.Padding(theme.Space8, theme.Space16),
-						mygostyle.Gap(theme.Space6),
-						mygostyle.Background(func() mygostyle.Color {
-							fill, _ := BubbleColors(pFn(), waitingFn())
-							return fill
-						}),
-						mygostyle.BorderWidth(theme.HairlineWidth),
-						mygostyle.BorderColor(func() mygostyle.Color {
-							_, border := BubbleColors(pFn(), waitingFn())
-							return border
-						}),
-						mygostyle.Radius(theme.ModalRadius, theme.ModalRadius, theme.Space6, theme.ModalRadius),
-					).
-					Children(func() {
-						// Linked threads lead the message as chips that open them.
-						ui.Dynamic(func() {
-							m := msgFn()
-							if m == nil {
-								return
-							}
-							if refs, _ := protocol.SplitMessageLinkedThreads(m.Text); len(refs) > 0 {
-								st.Track(state.DomainThreads)
-								renderSentLinkedThreads(st, "umsg-link-"+msgID+"-", refs, pFn())
-							}
-						})
-						bodyFn := func() string {
-							m := msgFn()
-							if m == nil {
-								return ""
-							}
-							_, body := protocol.SplitMessageLinkedThreads(m.Text)
-							return body
-						}
-						ui.Show(func() bool { return strings.TrimSpace(bodyFn()) != "" }, func() {
-							chatMarkdown(ts, true, func(mdOpts *markdown.Options) {
-								ts.mark(markdown.View(func() string {
-									body := bodyFn()
-									if ts != nil {
-										return ts.UserMarkdown.Text(msgID, body)
-									}
-									return body
-								}, mdOpts).Key("umsg-md-"+msgID).Style(mygostyle.Width(mygostyle.Fill)), msgID, chat.FindText)
-							})
-						})
 
-						// Annotation cards, then image thumbnails, then chips for
-						// the other attachments.
-						ui.Dynamic(func() {
-							sentThumbsRev.Get()
-							sentCardsRev.Get()
-							m := msgFn()
-							if m == nil || len(m.Attachments) == 0 {
-								return
-							}
-							p := pFn()
-							var chips []protocol.Attachment
-							thumbs := map[string]*ui.Bitmap{}
-							cards := map[string]*annotate.Card{}
-							var cardList []*annotate.Card
-							for _, att := range m.Attachments {
-								if isAnnotationAttachment(att) {
-									if card, _ := sentAnnotationCard(c, st, att); card != nil {
-										cards[att.ID] = card
-										cardList = append(cardList, card)
-									}
+			// Right-aligned strip below the bubble: actions, versions, time.
+			ui.Row().Key("umsg-actions-"+msgID).
+				Style(mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space2)).
+				Children(func() {
+					ui.Show(offers(chat.Copy), func() {
+						hoverReveal(ghostAction(
+							"umsg-copy-"+msgID,
+							"Copy your message",
+							func() string {
+								if ts != nil && ts.CopiedMsgID.Get() == msgID {
+									return "Copied"
 								}
-							}
-							cardImages := annotationImages(cardList)
-							if len(cards) > 0 {
-								ui.Column().Style(mygostyle.Gap(theme.Space6)).Children(func() {
-									for _, att := range m.Attachments {
-										card := cards[att.ID]
-										if card == nil {
-											continue
-										}
-										var thumb *ui.Bitmap
-										var openImage func()
-										for _, img := range m.Attachments {
-											if isCardImage(*card, img.Filename) {
-												thumb = sentAttachmentThumbCtx(c, st, img)
-												openImage = func() { openSentAttachment(st, threadID, m.Attachments, img) }
-											}
-										}
-										openKey := msgID + "/" + att.ID
-										annotationCardView("umsg-ann-"+msgID+"-"+att.ID, *card,
-											func() *ui.Bitmap { return thumb },
-											openImage,
-											func() bool { return ts != nil && ts.OpenAnnotation.Get() == openKey },
-											pFn,
-											func() {
-												if ts == nil {
-													return
-												}
-												if ts.OpenAnnotation.Peek() == openKey {
-													ts.OpenAnnotation.Set("")
-												} else {
-													ts.OpenAnnotation.Set(openKey)
-												}
-											}, nil)
-									}
-								})
-							}
-							for _, att := range m.Attachments {
-								if cards[att.ID] != nil || cardImages[att.Filename] {
-									continue
+								return string(chat.Copy)
+							},
+							"",
+							func() mygostyle.Color {
+								if ts != nil && ts.CopiedMsgID.Get() == msgID {
+									return pFn().SuccessInk
 								}
-								if isAnnotationAttachment(att) {
-									if _, failed := sentAnnotationCard(c, st, att); !failed {
-										continue // still loading: no chip flashing first
-									}
-								}
-								if thumb := sentAttachmentThumbCtx(c, st, att); thumb != nil || sentThumbLoading(att) {
-									thumbs[att.ID] = thumb
-								} else {
-									chips = append(chips, att)
-								}
-							}
-							if len(thumbs) > 0 {
-								ui.Row().Style(mygostyle.Wrap(true), mygostyle.Gap(theme.Space6)).Children(func() {
-									for _, att := range m.Attachments {
-										if thumb, ok := thumbs[att.ID]; ok {
-											renderSentAttachmentThumb("umsg-thumb-"+msgID+"-"+att.ID, att, thumb, tkFn,
-												func() { openSentAttachment(st, threadID, m.Attachments, att) })
-										}
-									}
-								})
-							}
-							if len(chips) > 0 {
-								ui.Row().Style(mygostyle.Wrap(true), mygostyle.Gap(theme.Space6)).Children(func() {
-									for _, att := range chips {
-										a := att
-										chip := theme.ButtonFrame("umsg-att-"+msgID+"-"+a.ID, theme.ButtonSecondary, theme.SizeCompact, false).
-											Label(a.Filename)
-										chip.OnClick(func() { openSentAttachment(st, threadID, m.Attachments, a) })
-										chip.Children(func() {
-											theme.Icon("doc.text", 12, p.TextMuted)
-											ui.Text(a.Filename).Style(mygostyle.SingleLine(true))
-										})
-									}
-								})
-							}
-						})
-					})
-
-				// Right-aligned strip below the bubble: actions, versions, time.
-				ui.Row().Key("umsg-actions-"+msgID).
-					Style(mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space2)).
-					Children(func() {
-						ui.Show(offers(chat.Copy), func() {
-							hoverReveal(ghostAction(
-								"umsg-copy-"+msgID,
-								"Copy your message",
-								func() string {
-									if ts != nil && ts.CopiedMsgID.Get() == msgID {
-										return "Copied"
-									}
-									return string(chat.Copy)
-								},
-								"",
-								func() mygostyle.Color {
-									if ts != nil && ts.CopiedMsgID.Get() == msgID {
-										return pFn().SuccessInk
-									}
-									return mygostyle.Color{}
-								},
-								func() {
-									m := ui.Untrack(msgFn)
-									if m == nil {
-										return
-									}
-									c.Clipboard().SetText(m.Text)
-									if ts != nil {
-										ts.CopiedMsgID.Set(msgID)
-									}
-									st.PushToast(state.ToastSuccess, "Copied", "Message copied to clipboard.")
-								},
-							), revealFn)
-						})
-
-						if ui.Untrack(offers(chat.Edit)) {
-							hoverReveal(ghostAction("umsg-edit-"+msgID, "Edit", string(chat.Edit), "", nil, func() {
+								return mygostyle.Color{}
+							},
+							func() {
 								m := ui.Untrack(msgFn)
 								if m == nil {
 									return
 								}
-								chat.BeginEdit(st, threadID, *m)
-								st.MessageEdits(threadID).Open.Set(state.MessageEditor{Pane: ts, MessageID: msgID})
-							}), revealFn)
-							ui.Show(func() bool {
-								st.Track(state.DomainThreads)
-								return offers(chat.Retry)()
-							}, func() {
-								hoverReveal(ghostAction("umsg-retry-"+msgID, "Retry", string(chat.Retry), "", nil, func() {
-									retryMessage(st, threadID, msgID)
-								}), revealFn)
-							})
-							hoverReveal(ghostAction("umsg-fork-"+msgID, "Fork from "+msgID, string(chat.Fork), "", nil, func() {
-								forkThread(st, threadID, msgID)
-							}), revealFn).Tooltip("Fork thread from this message")
-						}
+								c.Clipboard().SetText(m.Text)
+								if ts != nil {
+									ts.CopiedMsgID.Set(msgID)
+								}
+								st.PushToast(state.ToastSuccess, "Copied", "Message copied to clipboard.")
+							},
+						), revealFn)
+					})
 
-						// Branch version switcher < 1/2 >
-						ui.Dynamic(func() {
-							m := msgFn()
+					if ui.Untrack(offers(chat.Edit)) {
+						hoverReveal(ghostAction("umsg-edit-"+msgID, "Edit", string(chat.Edit), "", nil, func() {
+							m := ui.Untrack(msgFn)
 							if m == nil {
 								return
 							}
-							activeVer, totalVersions := chat.Version(*m)
-							if totalVersions <= 1 {
-								return
-							}
-							p := pFn()
-							versionStep := func(key string, action chat.Action, icon string, to int) {
-								enabled := offers(action)()
-								b := theme.Button(key+msgID, theme.ButtonSpec{Variant: theme.ButtonGhost, Size: theme.SizeCompact, Icon: icon, Tooltip: string(action), Disabled: !enabled})
-								if enabled {
-									b.OnClick(func() {
-										chat.SwitchVersion(st, threadRunCall(st), threadID, msgID, to)
-									})
-								}
-							}
-							versionStep("ver-prev-", chat.PreviousVersion, "chevron.left", activeVer-1)
-							theme.Tabular(theme.Label(theme.Small, fmt.Sprintf("%d/%d", activeVer, totalVersions), p.TextMuted)).Style(mygostyle.SingleLine(true))
-							versionStep("ver-next-", chat.NextVersion, "chevron.right", activeVer+1)
+							st.EditSent(threadID, *m)
+						}), revealFn)
+						ui.Show(func() bool {
+							st.Track(state.DomainThreads)
+							return offers(chat.Retry)()
+						}, func() {
+							hoverReveal(ghostAction("umsg-retry-"+msgID, "Retry", string(chat.Retry), "", nil, func() {
+								retryMessage(st, threadID, msgID)
+							}), revealFn)
 						})
+						hoverReveal(ghostAction("umsg-fork-"+msgID, "Fork from "+msgID, string(chat.Fork), "", nil, func() {
+							forkThread(st, threadID, msgID)
+						}), revealFn).Tooltip("Fork thread from this message")
+					}
 
-						ui.Row().Style(mygostyle.Padding(0, 0, 0, theme.Space6), mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space4)).Children(func() {
-							WaitingClock(waitingFn, 12)
-							renderRelativeTime("umsg-time-"+msgID, func() time.Time {
-								if m := msgFn(); m != nil {
-									return m.CreatedAt
-								}
-								return time.Time{}
-							}, pFn)
-						})
+					// Branch version switcher < 1/2 >
+					ui.Dynamic(func() {
+						m := msgFn()
+						if m == nil {
+							return
+						}
+						activeVer, totalVersions := chat.Version(*m)
+						if totalVersions <= 1 {
+							return
+						}
+						p := pFn()
+						versionStep := func(key string, action chat.Action, icon string, to int) {
+							enabled := offers(action)()
+							b := theme.Button(key+msgID, theme.ButtonSpec{Variant: theme.ButtonGhost, Size: theme.SizeCompact, Icon: icon, Tooltip: string(action), Disabled: !enabled})
+							if enabled {
+								b.OnClick(func() {
+									chat.SwitchVersion(st, threadRunCall(st), threadID, msgID, to)
+								})
+							}
+						}
+						versionStep("ver-prev-", chat.PreviousVersion, "chevron.left", activeVer-1)
+						theme.Tabular(theme.Label(theme.Small, fmt.Sprintf("%d/%d", activeVer, totalVersions), p.TextMuted)).Style(mygostyle.SingleLine(true))
+						versionStep("ver-next-", chat.NextVersion, "chevron.right", activeVer+1)
 					})
-			})
+
+					ui.Row().Style(mygostyle.Padding(0, 0, 0, theme.Space6), mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space4)).Children(func() {
+						WaitingClock(waitingFn, 12)
+						renderRelativeTime("umsg-time-"+msgID, func() time.Time {
+							if m := msgFn(); m != nil {
+								return m.CreatedAt
+							}
+							return time.Time{}
+						}, pFn)
+					})
+				})
 		})
 }
 

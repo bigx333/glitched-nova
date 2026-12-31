@@ -80,7 +80,7 @@ func TestConnectToASandboxThatIsDeletedMeanwhile(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	peer := startTestDaemon(t, "peer")
-	db, err := store.Open(ctx, store.Options{DataDir: t.TempDir()})
+	db, err := store.Open(ctx, store.Options{DataDir: hosts.DataDirForTest(t)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,7 +114,7 @@ func TestConnectToASandboxThatIsDeletedMeanwhile(t *testing.T) {
 
 func TestForgetHostLeavesTheNextMachineWithThatID(t *testing.T) {
 	ctx := context.Background()
-	db, err := store.Open(ctx, store.Options{DataDir: t.TempDir()})
+	db, err := store.Open(ctx, store.Options{DataDir: hosts.DataDirForTest(t)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -152,7 +152,7 @@ func TestPairingWaitsForForgetHost(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(protocol.HostPairRedeemResult{HostID: "h", Name: "next", Token: "new", ProtocolVersion: protocol.ProtocolVersion})
 	}))
 	defer srv.Close()
-	db, err := store.Open(ctx, store.Options{DataDir: t.TempDir()})
+	db, err := store.Open(ctx, store.Options{DataDir: hosts.DataDirForTest(t)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -197,7 +197,7 @@ func TestPairingWaitsForForgetHost(t *testing.T) {
 
 func TestForgetHostDeletesNoRecord(t *testing.T) {
 	ctx := context.Background()
-	db, err := store.Open(ctx, store.Options{DataDir: t.TempDir()})
+	db, err := store.Open(ctx, store.Options{DataDir: hosts.DataDirForTest(t)})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -117,28 +117,34 @@ func codexClaimsEmail(claims map[string]any) string {
 
 // nameAccount tells the client and this hub that a, which answered with
 // header, is the account behind the session's usage.
-func (h *Hub) nameAccount(header http.Header, a protocol.PoolAccount, affinityID string) {
+func (h *Hub) nameAccount(header http.Header, a protocol.PoolAccount, affinityID string, status int) {
 	if a.Provider == protocol.PoolProviderClaude && a.Kind == protocol.PoolAccountKindOAuth {
 		h.noteOrganization(a.ID, header.Get(organizationHeader))
 	}
 	header.Set(accountKeyHeader, pooledAccountKey(a, header))
 	header.Set(accountSessionHeader, affinityID)
-	h.noteServed(a.Provider, header)
+	h.noteServed(a.Provider, header, status, false)
 }
 
 // noteServed remembers the account named in the pool's response headers for
-// the conversation they name.
-func (h *Hub) noteServed(provider protocol.PoolProvider, header http.Header) {
+// the conversation they name. A refusal can identify whose usage it reports,
+// but only an answer that lets the run continue counts as a pool switch.
+func (h *Hub) noteServed(provider protocol.PoolProvider, header http.Header, status int, shared bool) {
 	session := header.Get(accountSessionHeader)
-	if !strings.HasPrefix(session, "session:") {
+	id, ok := strings.CutPrefix(session, "session:")
+	if !ok || id == "" {
 		return
 	}
 	h.mu.Lock()
-	defer h.mu.Unlock()
 	if len(h.served) >= maxServedSessions {
 		clear(h.served)
 	}
 	h.served[string(provider)+"|"+session] = header.Get(accountKeyHeader)
+	h.mu.Unlock()
+
+	if status/100 == 2 && h.onServed != nil {
+		h.onServed(string(provider), id, shared)
+	}
 }
 
 // ServedAccountKey identifies the account that last answered the provider
