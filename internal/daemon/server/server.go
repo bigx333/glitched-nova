@@ -413,6 +413,7 @@ type Server struct {
 
 	setupRuns sync.Map // folders where the setup of a project runs now
 	sandboxGate    sandboxGate
+	deletions      sync.Map // deletion token to *deletionHold
 	issueTakeovers sync.Map // *issueTakeover by host ID
 
 	// deletedMachines holds the sandboxes that are gone but have chats kept here.
@@ -1148,6 +1149,7 @@ func (s *Server) Start(ctx context.Context) error {
 		slog.Error("load deleted sandboxes", "err", err)
 	}
 
+	s.resumeSubmittedDeletes()
 	if err := s.dropLostAnswers(ctx); err != nil {
 		slog.Error("answers waiting for a machine", "err", err)
 	}
@@ -1276,6 +1278,10 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	s.cleanupClosed = true
 	s.cleanupMu.Unlock()
 	s.ready.Store(false)
+	s.deletions.Range(func(_, value any) bool {
+		value.(*deletionHold).release()
+		return true
+	})
 
 	if ctx == nil {
 		var cancel context.CancelFunc
@@ -2248,7 +2254,6 @@ type wsQueuedWrite struct {
 }
 
 type wsConn struct {
-	deletion     atomic.Pointer[deletionHold] // owned by this connection
 	server       *Server
 	conn         *websocket.Conn
 	scope        protocol.Scope
@@ -2451,9 +2456,12 @@ func (c *wsConn) unary(req protocol.Request) func() {
 func (c *wsConn) runUnary(reqCtx context.Context, req protocol.Request) {
 	reqCtx, looked := c.server.withRequestVia(context.WithValue(reqCtx, wsConnContextKey{}, c), req)
 	var res any
-	var err error
+	leave, err := c.server.admitChatChange(reqCtx, req)
+	if leave != nil {
+		defer leave()
+	}
 	done := false
-	if c.scope != protocol.ScopeFull {
+	if err == nil && c.scope != protocol.ScopeFull {
 		var mayAct func() error
 		reqCtx, mayAct = c.server.resolveTargets(reqCtx, req)
 		req, err = c.server.holdAgentRPC(reqCtx, req, mayAct)

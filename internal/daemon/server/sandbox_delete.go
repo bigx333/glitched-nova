@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -669,15 +670,19 @@ func (s *Server) destroySandbox(ctx context.Context, h protocol.Host, d sandboxD
 		slog.Warn("collect the last reports from a sandbox", "sandbox", sandboxID, "err", err)
 	}
 	if d.chats != nil && !s.sandboxIsAsleep(h) {
-		peers := peersIn(ctx)
-		if peers == nil {
-			peers = make(deletionPeers)
-			defer peers.release()
-			ctx = peers.in(ctx)
+		plan := planIn(ctx)
+		if plan == nil {
+			plan = newDeletionPlan()
+			defer plan.release()
+			ctx = plan.in(ctx)
 		}
 		if cli := s.hosts.ConnectedPeerClient(hostID); cli != nil {
-			if _, err := peers.hold(ctx, hostID, cli, d.leaving); err != nil {
+			held, err := plan.hold(ctx, hostID, cli, d.leaving, true)
+			if err != nil {
 				return err
+			}
+			if held != nil {
+				held.whole = d.chats
 			}
 		}
 	}
@@ -744,9 +749,6 @@ func (s *Server) deleteAtProvider(ctx context.Context, h protocol.Host, d sandbo
 		if err := held.check(check); err != nil {
 			return err
 		}
-		if time.Until(held.until) < time.Minute+15*time.Second {
-			return errors.New("the deletion hold is ending, try again")
-		}
 		if d.yes != nil {
 			on, beyond := onAndBeyond(held.state.Goes)
 			if err := errUnlessAgreedToAll(*d.yes, beyond); err != nil {
@@ -770,11 +772,31 @@ func (s *Server) deleteAtProvider(ctx context.Context, h protocol.Host, d sandbo
 		}
 	}
 	ctx = context.WithoutCancel(ctx)
-	delCtx, cancel := context.WithTimeout(ctx, time.Minute)
+	var pendingDelete submittedDelete
+	if held != nil {
+		now := time.Now()
+		pendingDelete = submittedDelete{HostID: h.ID, SandboxID: id, ProviderID: provider, Token: held.token,
+			CheckAfter: now.Add(providerDeleteLimit), Until: now.Add(submittedLimit)}
+		if err := pendingDelete.save(s); err != nil {
+			return err
+		}
+		held.submitted = true
+	}
+	delCtx, cancel := context.WithTimeout(ctx, providerDeleteLimit)
 	defer cancel()
 	if err := s.sandboxes.Delete(delCtx, provider, id); err != nil && !isSandboxNotFound(err) {
 		s.noteDeleteFailed(ctx, h, err)
+		if held != nil {
+			if delCtx.Err() == nil && !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled) {
+				pendingDelete.CheckAfter = time.Now()
+				_ = pendingDelete.save(s)
+			}
+			s.watchSubmittedDelete(pendingDelete)
+		}
 		return err
+	}
+	if held != nil {
+		_ = os.Remove(pendingDelete.path(s))
 	}
 	return nil
 }
@@ -1084,7 +1106,10 @@ func (s *Server) deleteRemoteThread(ctx context.Context, hostID string, p protoc
 		p.Agreed = agreedWith(p, on.Losses)
 	}
 	if isSandbox && isCaptain {
-		// Ask about all of them before the first one goes. An older machine can't say.
+		// The Captain and its crew also go together when the sandbox stays.
+		group := newDeletionPlan()
+		defer group.release()
+		ctx = group.in(ctx)
 		goes, err := s.previewThere(ctx, hostID, goingOn{threads: []string{p.ID}})
 		if err != nil {
 			return nil, err
@@ -1092,6 +1117,13 @@ func (s *Server) deleteRemoteThread(ctx context.Context, hostID string, p protoc
 		if err := errUnlessAgreedToAll(p, goes); err != nil {
 			return nil, err
 		}
+		if held := group.peers[hostID]; held != nil {
+			if err := group.check(ctx); err != nil {
+				return nil, err
+			}
+			return s.deleteHeld(ctx, hostID, held, p)
+		}
+		// A peer without reservations still deletes one at a time.
 		for _, id := range with {
 			if _, err := s.hosts.ProxyRPC(ctx, hostID, protocol.MethodThreadDelete, protocol.ThreadDeleteParams{ID: id, Agreed: p.Agreed}); err != nil && !isPeerNotFound(err) {
 				return nil, err // It is still on the sandbox.

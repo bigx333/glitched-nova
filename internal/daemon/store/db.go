@@ -93,7 +93,6 @@ type Store struct {
 	// check-then-act (e.g. command_receipts idempotence, outbox claiming,
 	// version branching) is atomic without SELECT inside sqlite.DB.Transaction.
 	writeMu      sync.Mutex
-	hold         WriteHold
 	revisionBase int64
 	// deletedRemote are remote threads deleted since the start, with their host,
 	// guarded by writeMu, so that a copy still being made doesn't come back.
@@ -486,7 +485,7 @@ func (s *Store) WriteTx(ctx context.Context, stmts []sqlite.Statement) ([]sqlite
 	if s.closed.Load() {
 		return nil, ErrClosed
 	}
-	if err := s.lockForWrite(ctx); err != nil {
+	if err := s.lockWriter(); err != nil {
 		return nil, err
 	}
 	defer s.writeMu.Unlock()
@@ -503,7 +502,7 @@ func (s *Store) WithWriteLock(ctx context.Context, fn func(writer *sqlite.DB) er
 	if s.closed.Load() {
 		return ErrClosed
 	}
-	if err := s.lockForWrite(ctx); err != nil {
+	if err := s.lockWriter(); err != nil {
 		return err
 	}
 	defer s.writeMu.Unlock()

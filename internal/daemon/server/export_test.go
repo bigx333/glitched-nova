@@ -487,3 +487,7 @@ func (s *Server) ResumesAfterLimit(ctx context.Context) bool {
 func (s *Server) CopyHistoryForTest(ctx context.Context, hostID, threadID string, cli *client.Client) error {
 	return s.fetchAndCacheRemoteThreadHistory(ctx, hostID, cli, threadID, remoteHistoryFetchOptions{})
 }
+
+func (s *Server) CleanupFailedNewbornForTest(id string) {
+	s.cleanupFailedNewbornCaptain(newbornCaptainWatch{id: id}, "startup failed")
+}

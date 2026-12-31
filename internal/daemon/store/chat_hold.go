@@ -8,62 +8,6 @@ import (
 	"github.com/egoist/mygo/plugins/sqlite"
 )
 
-// A deletion has to leave readers (including message.list) running. Park
-// other writers before their transactions, never with a SQLite lock held.
-type writePermit struct{}
-type WriteHold chan struct{}
-
-func (s *Store) HoldWrites() (WriteHold, error) {
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
-	if s.hold != nil {
-		return nil, ErrConflict
-	}
-	s.hold = make(WriteHold)
-	return s.hold, nil
-}
-
-func (h WriteHold) Permit(ctx context.Context) context.Context {
-	return context.WithValue(ctx, writePermit{}, h)
-}
-
-// DeletingUnderHold reports that ctx belongs to the deletion itself.
-// Ordinary writers, including provider events, wait for its release.
-func DeletingUnderHold(ctx context.Context) bool {
-	return ctx.Value(writePermit{}) != nil
-}
-
-func (s *Store) ResumeWrites(h WriteHold) {
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
-	if s.hold == h {
-		s.hold = nil
-		close(h)
-	}
-}
-
-func (s *Store) lockForWrite(ctx context.Context) error {
-	permit, _ := ctx.Value(writePermit{}).(WriteHold)
-	for {
-		if err := s.lockWriter(); err != nil {
-			return err
-		}
-		hold := s.hold
-		if permit == hold {
-			return nil
-		}
-		s.writeMu.Unlock()
-		if permit != nil {
-			return fmt.Errorf("the deletion hold expired")
-		}
-		select {
-		case <-hold:
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-	}
-}
-
 // ChatRevisions starts counting before the first copy. TEMP triggers live
 // only on the sole writer. They cover edits in place (even two in one clock
 // tick) and roll back with the write. A new writer starts a new generation.

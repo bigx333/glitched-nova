@@ -116,8 +116,8 @@ func (s *Server) previewThere(ctx context.Context, hostID string, g goingOn) (re
 		d = s.planRemoteDeletion(ctx, hostID, g.threads...)
 	}
 	all := slices.Concat(d.with, g.threads)
-	if peers := peersIn(ctx); peers != nil && !(d.last && s.isOfOtherLogin(ctx, d.host)) {
-		held := peers[hostID]
+	if plan := planIn(ctx); plan != nil && !(d.last && s.isOfOtherLogin(ctx, d.host)) {
+		held := plan.peers[hostID]
 		if held == nil {
 			cli := s.hosts.ConnectedPeerClient(hostID)
 			if cli == nil && !d.last {
@@ -127,7 +127,7 @@ func (s *Server) previewThere(ctx context.Context, hostID string, g goingOn) (re
 				}
 			}
 			if cli != nil {
-				held, err = peers.hold(ctx, hostID, cli, all)
+				held, err = plan.hold(ctx, hostID, cli, all, d.last)
 				if err != nil {
 					return res, err
 				}

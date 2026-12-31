@@ -298,3 +298,68 @@ func TestEditingAMessageTakesFilesBack(t *testing.T) {
 		t.Fatalf("its repeat: %v, %q, %d versions", err, read(), messages())
 	}
 }
+
+func TestFailedCaptainKeepsSecretsWhenRollbackCopyRemains(t *testing.T) {
+	ctx := t.Context()
+	s := startTestServer(t)
+	th, err := s.Store().CreateThread(ctx, protocol.ThreadCreateParams{Kind: protocol.ThreadKindCaptain, Title: "Failed captain", WorktreeMode: "scratch"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if th.Kind != protocol.ThreadKindCaptain {
+		t.Fatal("expected a Captain")
+	}
+	if err := s.Engine().Vault().Put(th.ID, map[string]string{"TEST_KEY": "test-value"}); err != nil {
+		t.Fatal(err)
+	}
+	late := filepath.Join(filepath.Dir(s.Store().Journal().Dir()), "snapshots", th.ID, "undo_late")
+	if err := os.MkdirAll(late, 0700); err != nil {
+		t.Fatal(err)
+	}
+	s.CleanupFailedNewbornForTest(th.ID)
+	if _, err := s.Store().GetThread(ctx, th.ID); err != nil || s.Engine().Vault().Values(th.ID)["TEST_KEY"] != "test-value" {
+		t.Fatalf("cleanup damaged a retained captain: %v", err)
+	}
+}
+
+// The last sibling gets a rollback copy after preparation. Neither sibling
+// may lose its session credentials before the user agrees to that loss.
+func TestReservedDeleteChecksEveryRollbackBeforeCleanup(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s := startTestServer(t)
+	cli := newConnectedClient(t, s, s.Tokens().Full, protocol.ScopeFull)
+	var ids []string
+	for range 2 {
+		th, err := cli.ThreadCreate(ctx, protocol.ThreadCreateParams{Title: "Keep", WorktreeMode: "scratch"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Engine().Vault().Put(th.ID, map[string]string{"TEST_KEY": "test-value"}); err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, th.ID)
+	}
+	act := func(action string) error {
+		return cli.Call(ctx, "sandbox.deleteHold", map[string]any{"action": action, "token": "rollback", "ids": ids}, nil)
+	}
+	if err := act("hold"); err != nil {
+		t.Fatal(err)
+	}
+	defer act("release")
+	if err := act("check"); err != nil {
+		t.Fatal(err)
+	}
+	late := filepath.Join(filepath.Dir(s.Store().Journal().Dir()), "snapshots", ids[1], "undo_late")
+	if err := os.MkdirAll(late, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := act("delete"); len(protocol.WorkLossesToConfirm(err)) != 1 {
+		t.Fatalf("expected a rollback question: %v", err)
+	}
+	for _, id := range ids {
+		if _, err := s.Store().GetThread(ctx, id); err != nil || s.Engine().Vault().Values(id)["TEST_KEY"] != "test-value" {
+			t.Fatalf("damaged %s: %v", id, err)
+		}
+	}
+}

@@ -2,10 +2,14 @@ package server_test
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/plugins/sqlite"
+
 	"glitched-nova/internal/daemon/provider"
+	"glitched-nova/internal/daemon/server"
 	"glitched-nova/internal/protocol"
 )
 
@@ -49,36 +53,63 @@ func TestSandboxDeleteHoldsQueuedTurn(t *testing.T) {
 
 func TestSandboxDeleteHoldsStreamingWrite(t *testing.T) {
 	t.Parallel()
-	h := newSandboxHub(t, protocol.SandboxProviderBoat, false)
-	th := h.thread("Streaming", 1)
-	m := h.reply(th.ID)
-	done := make(chan error, 1)
+	finish := make(chan struct{})
+	a := &fakeCLIAdapter{id: provider.MockDriverID, available: true, holdTurnCh: finish}
+	h := newSandboxHub(t, protocol.SandboxProviderBoat, false, a)
+	th := h.thread("Streaming", 0, func(p *protocol.ThreadCreateParams) { p.ProviderID = a.id; p.ModelID = a.id + "-default" })
+	if _, err := h.cli.MessageSend(h.ctx, protocol.MessageSendParams{ThreadID: th.ID, Text: "first"}); err != nil {
+		t.Fatal(err)
+	}
+	ask, err := h.cli.SandboxDeletePreview(h.ctx, protocol.SandboxActionParams{HostID: h.hostID})
+	if err != nil || ask.WorkingThreads != 1 {
+		t.Fatalf("preview: %+v, %v", ask, err)
+	}
+	written := func() bool {
+		page, err := h.peer.Store().ListMessages(h.ctx, protocol.MessageListParams{ThreadID: th.ID})
+		if err != nil {
+			t.Error(err)
+			return false
+		}
+		for _, msg := range page.Messages {
+			if msg.Text == "done" {
+				return true
+			}
+		}
+		return false
+	}
 	check := func() {
-		go func() {
-			m.Text += " upon a time"
-			_, err := h.peer.Store().UpdateMessage(h.ctx, m)
-			done <- err
-		}()
-		select {
-		case err := <-done:
-			t.Errorf("stream wrote during provider deletion: %v", err)
-			done <- err
-		case <-time.After(200 * time.Millisecond):
+		_ = h.hub.Hosts().ConnectedPeerClient(h.hostID).Close()
+		close(finish)
+		time.Sleep(300 * time.Millisecond)
+		if written() {
+			t.Error("stream resumed on disconnect while the provider could still delete the sandbox")
 		}
 	}
 	h.adapter.onDelete.Store(&check)
 	h.adapter.failDelete.Store(true)
+	if _, err := h.cli.SandboxDelete(h.ctx, protocol.SandboxDeleteParams{HostID: h.hostID, Agreed: ask.AgreeID()}); err == nil {
+		t.Fatal("expected provider failure")
+	}
+	eventually(t, 12*time.Second, written, "reply did not resume after reconnect and confirmed provider failure")
+}
+
+func TestSandboxDeleteUnknownOutcomeAcrossHubRestart(t *testing.T) {
+	t.Parallel()
+	h := newSandboxHub(t, protocol.SandboxProviderBoat, false)
+	th := h.thread("Keep", 1)
+	h.adapter.failDelete.Store(true)
+	fail := func() { h.adapter.failGet.Store(true) }
+	h.adapter.onDelete.Store(&fail)
 	if err := h.delete(protocol.MethodSandboxDelete, h.sbID, "confirm"); err == nil {
 		t.Fatal("expected provider failure")
 	}
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatal(err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("the writer did not resume")
+	stop := func() error { return h.peer.Engine().StopThread(h.ctx, "", protocol.ThreadStopParams{ThreadID: th.ID}) }
+	h.restart()
+	if err := stop(); err == nil || !strings.Contains(err.Error(), "being deleted") {
+		t.Fatalf("reopened without a provider answer: %v", err)
 	}
+	h.adapter.failGet.Store(false)
+	eventually(t, 12*time.Second, func() bool { return stop() == nil }, "hub did not finish the reservation after restart")
 }
 
 func TestSandboxDeleteHoldEndsWithConnectionOrTimeout(t *testing.T) {
@@ -109,28 +140,17 @@ func TestSandboxDeleteHoldEndsWithConnectionOrTimeout(t *testing.T) {
 			if err := cli.Call(ctx, method, ask, &state); err != nil || len(state.Threads) != 1 || state.Revisions[th.ID] == 0 {
 				t.Fatalf("hold: %+v, %v", state, err)
 			}
-			done := make(chan error, 1)
-			go func() {
-				_, err := box.Store().CreateMessage(ctx, protocol.Message{ThreadID: th.ID, Role: protocol.RoleUser, Text: "after"})
-				done <- err
-			}()
-			select {
-			case err := <-done:
-				t.Fatalf("write passed the hold: %v", err)
-			case <-time.After(100 * time.Millisecond):
+			stop := func() error {
+				return cli.Call(ctx, protocol.MethodThreadStop, protocol.ThreadStopParams{ThreadID: th.ID}, nil)
+			}
+			if err := stop(); err == nil || !strings.Contains(err.Error(), "being deleted") {
+				t.Fatalf("stop passed the reservation: %v", err)
 			}
 			if disconnect {
 				_ = cli.Close()
 				cli = newConnectedClient(t, box, box.Tokens().Full, protocol.ScopeFull)
 			}
-			select {
-			case err := <-done:
-				if err != nil {
-					t.Fatal(err)
-				}
-			case <-time.After(5 * time.Second):
-				t.Fatal("the sandbox stayed blocked")
-			}
+			eventually(t, 5*time.Second, func() bool { return stop() == nil }, "the sandbox stayed reserved")
 			ask["action"] = "check"
 			if err := cli.Call(ctx, method, ask, nil); err == nil {
 				t.Fatal("accepted a stale hold")
@@ -194,5 +214,131 @@ func TestSandboxDeleteWithRunningSubagent(t *testing.T) {
 	}
 	if h.adapter.deleteCalls.Load() != 1 {
 		t.Fatal("the sandbox is still there")
+	}
+}
+
+func TestDeletionReservationRefusesBeforeLocking(t *testing.T) {
+	t.Parallel()
+	s := startTestServer(t)
+	cli := newConnectedClient(t, s, s.Tokens().Full, protocol.ScopeFull)
+	ctx := t.Context()
+	create := func() string {
+		th, err := cli.ThreadCreate(ctx, protocol.ThreadCreateParams{Title: "Chat", WorktreeMode: "scratch"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return th.ID
+	}
+	one, two := create(), create()
+	terminal := protocol.TerminalCreateParams{ThreadID: one, Cwd: t.TempDir(), Shell: "/bin/sh"}
+	var term protocol.TerminalSession
+	if err := cli.Call(ctx, protocol.MethodTerminalCreate, terminal, &term); err != nil {
+		t.Fatal(err)
+	}
+	ask := map[string]any{"action": "hold", "token": "one-only", "ids": []string{one}}
+	if err := cli.Call(ctx, "sandbox.deleteHold", ask, nil); err != nil {
+		t.Fatal(err)
+	}
+	defer cli.Call(ctx, "sandbox.deleteHold", map[string]string{"action": "release", "token": "one-only"}, nil)
+	short, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	if _, err := s.Store().CreateMessage(short, protocol.Message{ThreadID: two, Role: protocol.RoleUser, Text: "elsewhere"}); err != nil {
+		t.Errorf("another chat was blocked: %v", err)
+	}
+	unlock, err := s.Engine().LockThread(ctx, one)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	direct := make(chan error, 1)
+	go func() { direct <- s.Engine().StopThread(ctx, "", protocol.ThreadStopParams{ThreadID: one}) }()
+	select {
+	case err := <-direct:
+		if err == nil || !strings.Contains(err.Error(), "being deleted") {
+			t.Errorf("direct Stop: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Error("direct Stop waited for the lock")
+	}
+	for method, p := range map[string]any{
+		protocol.MethodRequestResolve:     protocol.RequestResolveParams{ID: "approval", ThreadID: one},
+		protocol.MethodThreadStop:         protocol.ThreadStopParams{ThreadID: one},
+		protocol.MethodMessageSend:        protocol.MessageSendParams{ThreadID: one, Text: "new"},
+		protocol.MethodThreadRollback:     protocol.ThreadRollbackParams{ThreadID: one, CheckpointID: "check"},
+		protocol.MethodThreadRollbackUndo: protocol.ThreadRollbackUndoParams{ThreadID: one},
+		protocol.MethodTerminalCreate:     terminal,
+		protocol.MethodTerminalWrite:      protocol.TerminalWriteParams{TerminalID: term.ID, DataBase64: "Cg=="},
+	} {
+		q, stop := context.WithTimeout(ctx, time.Second)
+		err := cli.Call(q, method, p, nil)
+		stop()
+		if err == nil || !strings.Contains(err.Error(), "being deleted") {
+			t.Errorf("%s did not refuse immediately: %v", method, err)
+		}
+	}
+}
+
+// Two branches return to the same machine through different peers. The
+// coordinator must know about all three local chats before deleting any.
+func TestDeletionReservationMachineCycle(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	hub := startTestServer(t)
+	user := newConnectedClient(t, hub, hub.Tokens().Full, protocol.ScopeFull)
+	root, err := user.ThreadCreate(ctx, protocol.ThreadCreateParams{Title: "Root", WorktreeMode: "scratch"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	child := func(from, to *server.Server, parent string) string {
+		cli := newConnectedClient(t, from, from.Tokens().Full, protocol.ScopeFull)
+		host, err := cli.HostAdd(ctx, protocol.HostAddParams{Name: to.HostID(), Transport: protocol.HostTransportDirect, HTTPURL: to.URL(), WSURL: to.WSURL(), Token: to.Tokens().Full})
+		if err != nil {
+			t.Fatal(err)
+		}
+		draft, err := from.Store().CreateSubagentDraft(ctx, protocol.ThreadCreateParams{ParentThreadID: parent, HostID: host.ID, Title: "Child", InitialPrompt: "Go"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := from.Store().WriteTx(ctx, []sqlite.Statement{{SQL: "UPDATE subagent_states SET started_at = 1, rest_state = 'done' WHERE thread_id = ?", Args: []any{draft.ID}}}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := to.Store().CreateThread(ctx, protocol.ThreadCreateParams{ID: draft.ID, Title: "Child", WorktreeMode: "scratch"}); err != nil {
+			t.Fatal(err)
+		}
+		return draft.ID
+	}
+	ids := []string{root.ID}
+	for range 2 {
+		peer := startTestServer(t)
+		ids = append(ids, child(peer, hub, child(hub, peer, root.ID)))
+	}
+	ask := map[string]any{"action": "hold", "token": "cycle", "ids": []string{root.ID}, "limit": time.Second}
+	var state struct{ Machines map[string][]string }
+	if err := user.Call(ctx, "sandbox.deleteHold", ask, &state); err != nil {
+		t.Fatal(err)
+	}
+	if len(state.Machines) != 3 || len(state.Machines[hub.HostID()]) != 3 {
+		t.Fatalf("participants: %v", state.Machines)
+	}
+	ask["action"] = "check"
+	if err := user.Call(ctx, "sandbox.deleteHold", ask, nil); err != nil {
+		t.Fatal(err)
+	}
+	_ = user.Close()
+	time.Sleep(1100 * time.Millisecond)
+	for _, id := range ids {
+		if err := hub.Engine().StopThread(ctx, "", protocol.ThreadStopParams{ThreadID: id}); err == nil || !strings.Contains(err.Error(), "being deleted") {
+			t.Fatalf("lost reservation for %s: %v", id, err)
+		}
+	}
+	user = newConnectedClient(t, hub, hub.Tokens().Full, protocol.ScopeFull)
+	ask["action"] = "release"
+	if err := user.Call(ctx, "sandbox.deleteHold", ask, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range ids {
+		if err := hub.Engine().StopThread(ctx, "", protocol.ThreadStopParams{ThreadID: id}); err != nil {
+			t.Fatalf("still reserved %s: %v", id, err)
+		}
 	}
 }

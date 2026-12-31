@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"maps"
 	"slices"
 	"sync"
 	"time"
@@ -11,6 +12,7 @@ import (
 
 	"glitched-nova/internal/client"
 	"glitched-nova/internal/daemon/hosts"
+	"glitched-nova/internal/daemon/orchestrator"
 	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
 )
@@ -18,18 +20,22 @@ import (
 // A private full-scope RPC between daemons. Only an explicit unknown method
 // means the peer needs the old check and delete sequence.
 const methodDeleteHold = "sandbox.deleteHold"
-const deleteHoldLimit = 90 * time.Second // Includes the provider's one minute.
+const deleteHoldLimit = 90 * time.Second
+const submittedLimit = 30 * time.Minute
 
 type holdRequest struct {
-	Action string                      `json:"action"`
-	Token  string                      `json:"token,omitempty"`
-	IDs    []string                    `json:"ids,omitempty"`
-	Limit  time.Duration               `json:"limit,omitempty"`
-	Yes    protocol.ThreadDeleteParams `json:"yes,omitzero"`
+	Whole    bool                        `json:"whole,omitempty"`
+	Machines map[string][]string         `json:"machines,omitempty"`
+	Action   string                      `json:"action"`
+	Token    string                      `json:"token,omitempty"`
+	IDs      []string                    `json:"ids,omitempty"`
+	Limit    time.Duration               `json:"limit,omitempty"`
+	Yes      protocol.ThreadDeleteParams `json:"yes,omitzero"`
 }
 
 type heldChats struct {
 	protocol.ThreadListResult
+	Machines  map[string][]string                `json:"machines,omitempty"`
 	Revisions map[string]int64                   `json:"revisions"`
 	Goes      protocol.ThreadDeletePreviewResult `json:"goes,omitzero"`
 }
@@ -51,16 +57,144 @@ func (s *Server) chatState(ctx context.Context) (heldChats, error) {
 	return state, err
 }
 
-// A request ends as soon as the hub gets its answer. The hold belongs to
-// the socket instead. A lost reply or a silent hub can't strand the writer.
+// One list travels along the subagent edges and back to the coordinator.
+// Host aliases are local to a hub. A machine records its own stable identity
+// and the chats already reserved there, including local descendants.
+type deletionPlan struct {
+	machines map[string][]string
+	peers    deletionPeers
+	legacy   map[string]bool
+	prepared bool
+}
+
+type deletionPeers map[string]*peerHold
+type deletionPeersKey struct{}
+
+func newDeletionPlan() *deletionPlan {
+	return &deletionPlan{machines: make(map[string][]string), peers: make(deletionPeers), legacy: make(map[string]bool)}
+}
+
+func (b *deletionPlan) in(ctx context.Context) context.Context {
+	return context.WithValue(ctx, deletionPeersKey{}, b)
+}
+
+func planIn(ctx context.Context) *deletionPlan {
+	p, _ := ctx.Value(deletionPeersKey{}).(*deletionPlan)
+	return p
+}
+
+func peersIn(ctx context.Context) deletionPeers {
+	if p := planIn(ctx); p != nil {
+		return p.peers
+	}
+	return nil
+}
+
+func (b *deletionPlan) release() {
+	for _, h := range b.peers {
+		h.release()
+	}
+}
+
+func (b *deletionPlan) check(ctx context.Context) error {
+	b.prepared = true
+	for _, h := range b.peers {
+		if err := h.check(ctx); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Preparation belongs to the socket. Once every participant is checked,
+// its reservation must survive a lost reply, reconnect or hub restart.
 type deletionHold struct {
-	token   string
-	ids     []string
-	ctx     context.Context
-	writes  store.WriteHold
-	peers   deletionPeers
-	release func()
-	mu      sync.Mutex
+	ids, local     []string
+	whole          bool
+	revisions      map[string]int64
+	reservation    *orchestrator.DeletionReservation
+	plan           *deletionPlan
+	mu             sync.Mutex
+	timer          *time.Timer
+	stopDisconnect func() bool
+	sealed, ended  bool
+	forget         func()
+}
+
+func (h *deletionHold) release() { h.end(false) }
+
+func (h *deletionHold) end(preparing bool) {
+	h.mu.Lock()
+	if h.ended || preparing && h.sealed {
+		h.mu.Unlock()
+		return
+	}
+	h.ended = true
+	h.timer.Stop()
+	h.stopDisconnect()
+	h.forget()
+	h.reservation.Release()
+	h.mu.Unlock()
+	h.plan.release()
+}
+
+func (s *Server) prepareHold(ctx context.Context, c *wsConn, p holdRequest) (heldChats, error) {
+	setup, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+	plan := newDeletionPlan()
+	if p.Machines != nil {
+		plan.machines = p.Machines
+	}
+	// A path returning to this machine may take another chat on it, but
+	// never follow an already visited chat around a cycle.
+	for _, id := range p.IDs {
+		if slices.Contains(plan.machines[s.hostID], id) {
+			return heldChats{}, errors.New("a chat occurs twice in the deletion")
+		}
+	}
+	whole := p.Whole || len(p.IDs) == 0
+	r, local, err := s.reserveDeletion(setup, p.IDs, whole)
+	if err != nil {
+		return heldChats{}, err
+	}
+	plan.machines[s.hostID] = append(plan.machines[s.hostID], local...)
+	h := &deletionHold{ids: p.IDs, local: local, whole: whole, plan: plan, reservation: r}
+	state, err := s.chatState(setup)
+	if err == nil && len(p.IDs) > 0 {
+		state.Goes, err = s.deletionPreview(plan.in(r.Context(setup)), p.IDs)
+	}
+	if err != nil || setup.Err() != nil {
+		r.Release()
+		plan.release()
+		return heldChats{}, errors.Join(err, setup.Err())
+	}
+	h.revisions = state.Revisions
+	state.Machines = plan.machines
+	limit := p.Limit
+	if limit <= 0 || limit > deleteHoldLimit {
+		limit = deleteHoldLimit
+	}
+	h.mu.Lock()
+	h.forget = func() { s.deletions.CompareAndDelete(p.Token, h) }
+	expire := func() { h.end(true) }
+	h.timer = time.AfterFunc(limit, expire)
+	h.stopDisconnect = context.AfterFunc(c.ctx, expire)
+	_, exists := s.deletions.LoadOrStore(p.Token, h)
+	h.mu.Unlock()
+	if exists || s.shutting.Load() {
+		h.release()
+		return heldChats{}, store.ErrConflict
+	}
+	return state, nil
+}
+
+func changedChats(ids []string, before, after map[string]int64) bool {
+	for _, id := range ids {
+		if before[id] != after[id] {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Server) handleDeleteHold(ctx context.Context, req protocol.Request) (any, error) {
@@ -76,66 +210,70 @@ func (s *Server) handleDeleteHold(ctx context.Context, req protocol.Request) (an
 		return nil, store.ErrInvalidInput
 	}
 	if p.Action == "hold" {
-		limit := p.Limit
-		if limit <= 0 || limit > deleteHoldLimit {
-			limit = deleteHoldLimit
-		}
-		setup, cancel := context.WithTimeout(ctx, 10*time.Second)
-		defer cancel()
-		resume, err := s.engine.HoldTurns(setup)
-		if err != nil {
-			return nil, err
-		}
-		writes, err := s.store.HoldWrites()
-		if err != nil {
-			resume()
-			return nil, err
-		}
-		life, end := context.WithTimeout(c.ctx, limit)
-		h := &deletionHold{token: p.Token, ids: p.IDs, ctx: life, writes: writes, peers: make(deletionPeers)}
-		h.release = sync.OnceFunc(func() {
-			end()
-			c.deletion.CompareAndSwap(h, nil)
-			s.store.ResumeWrites(writes)
-			resume()
-			h.peers.release()
-		})
-		state, err := s.chatState(setup)
-		if err == nil && len(p.IDs) > 0 {
-			state.Goes, err = s.deletionPreview(h.peers.in(writes.Permit(setup)), p.IDs)
-		}
-		if err != nil || life.Err() != nil || !c.deletion.CompareAndSwap(nil, h) {
-			h.release()
-			return nil, errors.Join(err, store.ErrConflict)
-		}
-		context.AfterFunc(life, h.release)
-		return state, nil
+		return s.prepareHold(ctx, c, p)
 	}
-	h := c.deletion.Load()
-	if h == nil || h.token != p.Token {
-		return nil, errors.New("the deletion hold expired")
+	v, ok := s.deletions.Load(p.Token)
+	if !ok {
+		if p.Action == "release" {
+			return protocol.OKResult{OK: true}, nil
+		}
+		return nil, errors.New("the deletion reservation expired")
 	}
+	h := v.(*deletionHold)
 	if p.Action == "release" {
 		h.release()
 		return protocol.OKResult{OK: true}, nil
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.ctx.Err() != nil {
-		return nil, h.ctx.Err()
+	if h.ended {
+		return nil, errors.New("the deletion reservation expired")
 	}
-	ctx, cancel := context.WithCancel(h.peers.in(h.writes.Permit(ctx)))
-	defer cancel()
-	defer context.AfterFunc(h.ctx, cancel)()
+	ctx = h.plan.in(h.reservation.Context(ctx))
 	switch p.Action {
 	case "check":
-		for _, peer := range h.peers {
-			if err := peer.check(ctx); err != nil {
-				return nil, err
-			}
+		if err := h.plan.check(ctx); err != nil {
+			return nil, err
 		}
-		return s.deletionPreview(ctx, h.ids)
+		// Re-read instead of handing the hub the snapshot from preparation.
+		state, err := s.chatState(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if !h.whole && changedChats(h.local, h.revisions, state.Revisions) {
+			return nil, errCopyChanged
+		}
+		state.Goes, err = s.deletionPreview(ctx, h.ids)
+		if err != nil {
+			return nil, err
+		}
+		if !h.sealed {
+			if !h.timer.Stop() || !h.stopDisconnect() {
+				return nil, errors.New("the deletion reservation expired")
+			}
+			h.sealed = true
+			h.timer = time.AfterFunc(submittedLimit, h.release)
+		}
+		h.revisions = state.Revisions
+		return state, nil
 	case "delete":
+		if !h.sealed {
+			return nil, store.ErrConflict
+		}
+		goes, err := s.deletionPreview(ctx, h.ids)
+		if err != nil {
+			return nil, err
+		}
+		if err := errUnlessAgreedToAll(p.Yes, goes); err != nil {
+			return nil, err
+		}
+		now, err := s.store.ChatRevisions(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if changedChats(h.local, h.revisions, now) {
+			return nil, errCopyChanged
+		}
 		for _, id := range h.ids {
 			if err := ctx.Err(); err != nil {
 				return nil, err
@@ -145,70 +283,75 @@ func (s *Server) handleDeleteHold(ctx context.Context, req protocol.Request) (an
 				return nil, err
 			}
 		}
+		h.plan.release()
 		return protocol.OKResult{OK: true}, nil
 	}
 	return nil, store.ErrInvalidInput
 }
 
-// A deletion walks the same edges as its preview. Prepare each destination
-// once, with all its threads, before taking the first one off any machine.
-type deletionPeers map[string]*peerHold
-type deletionPeersKey struct{}
-
-func (b deletionPeers) in(ctx context.Context) context.Context {
-	return context.WithValue(ctx, deletionPeersKey{}, b)
-}
-func peersIn(ctx context.Context) deletionPeers {
-	b, _ := ctx.Value(deletionPeersKey{}).(deletionPeers)
-	return b
-}
-func (b deletionPeers) release() {
-	for _, h := range b {
-		h.release()
-	}
-}
-
 type peerHold struct {
-	cli   *client.Client
-	token string
-	ids   []string
-	until time.Time
-	state heldChats
-	whole *sandboxCopy
-	done  bool
+	cli             *client.Client
+	token           string
+	ids             []string
+	state           heldChats
+	whole           *sandboxCopy
+	done, submitted bool
 }
 
-func (b deletionPeers) hold(ctx context.Context, id string, cli *client.Client, ids []string) (*peerHold, error) {
-	if h := b[id]; h != nil {
+func (b *deletionPlan) hold(ctx context.Context, id string, cli *client.Client, ids []string, whole bool) (*peerHold, error) {
+	if h := b.peers[id]; h != nil {
 		return h, nil
 	}
-	h := &peerHold{cli: cli, token: uuid.NewString(), ids: ids, until: time.Now().Add(deleteHoldLimit)}
-	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	if b.legacy[id] {
+		return nil, nil
+	}
+	if b.prepared {
+		return nil, errors.New("the machines involved in the deletion changed")
+	}
+	h := &peerHold{cli: cli, token: uuid.NewString(), ids: ids}
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	err := cli.Call(ctx, methodDeleteHold, holdRequest{Action: "hold", Token: h.token, IDs: ids}, &h.state)
+	err := cli.Call(ctx, methodDeleteHold, holdRequest{Action: "hold", Token: h.token, IDs: ids, Whole: whole, Machines: b.machines}, &h.state)
 	if protocol.UnknownMethod(err) {
+		b.legacy[id] = true
 		return nil, nil
 	}
 	if err != nil {
 		h.release()
 		return nil, err
 	}
-	b[id] = h
+	if h.state.Machines == nil {
+		h.release()
+		return nil, errors.New("incomplete deletion reservation")
+	}
+	b.machines = h.state.Machines
+	b.peers[id] = h
 	return h, nil
 }
 
 func (h *peerHold) release() {
+	if h.submitted {
+		return
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	_ = h.cli.Call(ctx, methodDeleteHold, holdRequest{Action: "release", Token: h.token}, nil)
+	_ = releaseHold(ctx, h.cli, h.token)
+}
+
+func releaseHold(ctx context.Context, cli *client.Client, token string) error {
+	return cli.Call(ctx, methodDeleteHold, holdRequest{Action: "release", Token: token}, nil)
 }
 
 func (h *peerHold) check(ctx context.Context) error {
-	var goes protocol.ThreadDeletePreviewResult
-	if err := h.cli.Call(ctx, methodDeleteHold, holdRequest{Action: "check", Token: h.token}, &goes); err != nil {
+	var state heldChats
+	if err := h.cli.Call(ctx, methodDeleteHold, holdRequest{Action: "check", Token: h.token}, &state); err != nil {
 		return err
 	}
-	h.state.Goes = goes
+	changed := !maps.Equal(h.state.Revisions, state.Revisions)
+	h.state = state
+	if changed && h.whole != nil {
+		return errCopyChanged
+	}
 	return nil
 }
 

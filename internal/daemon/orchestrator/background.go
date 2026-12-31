@@ -115,6 +115,7 @@ func (e *Engine) timeWaitLocked(as *activeSession, w *waitingRun) {
 		wait = time.Until(as.wakeBy)
 	}
 	w.timer = time.AfterFunc(wait, func() {
+		defer e.awaitChat(as.threadID)()
 		as.mu.Lock()
 		if as.waiting != w || w.timed != timed {
 			as.mu.Unlock()
@@ -207,6 +208,11 @@ func (e *Engine) carryWait(as *activeSession) {
 // StopBackground never interrupts the turn or ends a wait. If the task
 // already ended, its stop is a no-op, even if the agent reused its ID.
 func (e *Engine) StopBackground(ctx context.Context, p protocol.ThreadStopBackgroundParams) error {
+	leave, refused := e.AdmitChat(ctx, p.ThreadID)
+	if refused != nil {
+		return refused
+	}
+	defer leave()
 	if strings.TrimSpace(p.ThreadID) == "" || strings.TrimSpace(p.StopID) == "" {
 		return fmt.Errorf("%w: threadId and stopId are required", store.ErrInvalidInput)
 	}

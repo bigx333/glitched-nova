@@ -234,7 +234,7 @@ type Engine struct {
 
 	folderUse folderUse
 
-	turns      sync.RWMutex // paused while the hub checks a deletion
+	admission  chatAdmission
 	sessionsMu sync.Mutex
 	sessions   map[string]*activeSession
 	starting   map[string]int            // Sessions that are starting, by provider.
@@ -1357,8 +1357,11 @@ func (e *Engine) SendMessage(ctx context.Context, commandID string, p protocol.M
 }
 
 func (e *Engine) sendMessageWithExistingUser(ctx context.Context, commandID string, p protocol.MessageSendParams, existingUserMsg *protocol.Message) (protocol.MessageSendResult, error) {
-	e.turns.RLock()
-	defer e.turns.RUnlock()
+	leave, refused := e.AdmitChat(ctx, p.ThreadID)
+	if refused != nil {
+		return protocol.MessageSendResult{}, refused
+	}
+	defer leave()
 	if strings.TrimSpace(p.ThreadID) == "" {
 		return protocol.MessageSendResult{}, fmt.Errorf("%w: threadId is required", store.ErrInvalidInput)
 	}
@@ -2004,6 +2007,11 @@ func (e *Engine) SteerMessage(ctx context.Context, commandID string, p protocol.
 // or tears down the whole provider subprocess (Teardown=true -> TurnControl.Cancel).
 // Once a subagent's teardown returns without an error, the end of its run is stored.
 func (e *Engine) StopThread(ctx context.Context, commandID string, p protocol.ThreadStopParams) (err error) {
+	leave, refused := e.AdmitChat(ctx, p.ThreadID)
+	if refused != nil {
+		return refused
+	}
+	defer leave()
 	if strings.TrimSpace(p.ThreadID) == "" {
 		return fmt.Errorf("%w: threadId is required", store.ErrInvalidInput)
 	}
@@ -2115,7 +2123,7 @@ func (e *Engine) StopThread(ctx context.Context, commandID string, p protocol.Th
 	if cold {
 		e.subagentRunEnded(target.ID, target.ActiveRunID, protocol.RunStatusInterrupted, "")
 		e.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, target.ID, protocol.HintScopes{ThreadID: target.ID, ProjectID: target.ProjectID})
-	} else if p.Teardown && target.Subagent != nil && !store.DeletingUnderHold(ctx) {
+	} else if p.Teardown && target.Subagent != nil && ctx.Value(deletingKey{}) == nil {
 		// A held deletion removes the run itself before the paused
 		// provider pump can record its end.
 		ending = target.ActiveRunID
@@ -2532,7 +2540,12 @@ func (e *Engine) lockRequest(ctx context.Context, id string) (protocol.RuntimeRe
 	if err != nil {
 		return req, nil, err
 	}
-	unlock := e.threadLocks.Lock(req.ThreadID)
+	leave, err := e.AdmitChat(ctx, req.ThreadID)
+	if err != nil {
+		return req, nil, err
+	}
+	release := e.threadLocks.Lock(req.ThreadID)
+	unlock := func() { release(); leave() }
 	if req, err = e.store.GetRuntimeRequest(ctx, id); err != nil {
 		unlock()
 		return req, nil, err
@@ -2639,6 +2652,11 @@ func (e *Engine) DismissRequest(ctx context.Context, commandID, requestID string
 // once it has: the note in the chat says so only then. A message sent
 // meanwhile goes first, and calls it off.
 func (e *Engine) CompactThread(ctx context.Context, commandID string, p protocol.ThreadCompactParams) error {
+	leave, refused := e.AdmitChat(ctx, p.ThreadID)
+	if refused != nil {
+		return refused
+	}
+	defer leave()
 	if strings.TrimSpace(p.ThreadID) == "" {
 		return fmt.Errorf("%w: threadId is required", store.ErrInvalidInput)
 	}
@@ -2806,6 +2824,11 @@ func (e *Engine) noteCompaction(ctx context.Context, commandID string, p protoco
 
 // QueueCancel removes a queued follow-up message from a thread.
 func (e *Engine) QueueCancel(ctx context.Context, commandID, threadID, itemID string) error {
+	leave, err := e.AdmitChat(ctx, threadID)
+	if err != nil {
+		return err
+	}
+	defer leave()
 	unlock := e.threadLocks.Lock(threadID)
 	defer unlock()
 
@@ -2832,6 +2855,11 @@ func (e *Engine) QueueCancel(ctx context.Context, commandID, threadID, itemID st
 // QueueSendNow promotes a queued item and dispatches it immediately (interrupting
 // or steering if a run is active, or starting a turn if idle).
 func (e *Engine) QueueSendNow(ctx context.Context, commandID, threadID, itemID string) (_ protocol.MessageSendResult, err error) {
+	leave, refused := e.AdmitChat(ctx, threadID)
+	if refused != nil {
+		return protocol.MessageSendResult{}, refused
+	}
+	defer leave()
 	defer e.threadLocks.Lock(threadID)()
 	defer func() {
 		if err == nil {
@@ -2925,6 +2953,11 @@ func queuedSendParams(qm protocol.QueuedMessage, attachmentIDs []string, deliver
 
 // EditMessage creates a new edited version of a user message and dispatches a turn.
 func (e *Engine) EditMessage(ctx context.Context, commandID string, p protocol.MessageEditParams) (protocol.MessageSendResult, error) {
+	leave, refused := e.AdmitChat(ctx, p.ThreadID)
+	if refused != nil {
+		return protocol.MessageSendResult{}, refused
+	}
+	defer leave()
 	unlock := e.threadLocks.Lock(p.ThreadID)
 	defer unlock() // only once the turn is started, or a repeat could get in between
 
@@ -3309,6 +3342,9 @@ func (e *Engine) runThreadLane(ctx context.Context, threadID string, wake <-chan
 }
 
 func (e *Engine) executeEffect(ctx context.Context, ef store.OutboxEffect) error {
+	// Outbox lanes are per thread. A late checkpoint or title can change
+	// the revision just as a turn start can.
+	defer e.awaitChat(ef.ThreadID)()
 	switch ef.Kind {
 	case EffectProviderTurnStart:
 		var payload turnStartEffectPayload
@@ -3355,8 +3391,6 @@ func (e *Engine) executeEffect(ctx context.Context, ef store.OutboxEffect) error
 // --- Provider Session Execution & Streaming Pump ---
 
 func (e *Engine) runProviderTurnStart(ctx context.Context, p turnStartEffectPayload) error {
-	e.turns.RLock()
-	defer e.turns.RUnlock()
 	thread, cwd, err := e.threadFolder(ctx, p.ThreadID, p.CwdOverride)
 	if err != nil {
 		return err
@@ -4402,10 +4436,13 @@ func (e *Engine) pumpSessionEvents(as *activeSession) {
 				pause.Reset(streamMessageFlushPeriod)
 			}
 		case <-pause.C:
+			leave := e.awaitChat(as.threadID)
 			e.flushStreamedText(ctx, as, 0)
+			leave()
 		}
 	}
 
+	defer e.awaitChat(as.threadID)()
 	// Session channel closed: mark closed and settle any unfinished turn, open
 	// tool calls, or pending runtime requests.
 	as.mu.Lock()
@@ -4822,8 +4859,7 @@ func (e *Engine) nameCall(ctx context.Context, as *activeSession, ev *provider.A
 }
 
 func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev provider.AgentEvent) {
-	e.turns.RLock()
-	defer e.turns.RUnlock()
+	defer e.awaitChat(as.threadID)()
 	now := ev.Timestamp
 	if now.IsZero() {
 		now = e.nowFn()
@@ -6135,8 +6171,7 @@ func (e *Engine) releaseQueue(ctx context.Context, threadID string) {
 func (e *Engine) drainNextQueued(threadID, projectID, afterRunID string, runStopEpoch uint64, managedSubagent bool, done func(drained bool)) {
 	drained := e.endTurn(threadID)
 	go func() {
-		e.turns.RLock()
-		defer e.turns.RUnlock()
+		defer e.awaitChat(threadID)()
 		ctx := context.Background()
 		defer e.threadLocks.Lock(threadID)()
 		defer drained()
@@ -6224,8 +6259,6 @@ func (e *Engine) drainAfterProviderTurn(as *activeSession, runStopEpoch uint64) 
 }
 
 func (e *Engine) runProviderTurnSteer(ctx context.Context, p turnSteerEffectPayload) error {
-	e.turns.RLock()
-	defer e.turns.RUnlock()
 	// Past here a pending steer is in the session's ledger; otherwise it was
 	// re-sent or queued.
 	defer e.clearSteerMessageUnlessLedgered(ctx, p.ThreadID, p.SteerID)
@@ -6432,6 +6465,7 @@ func (e *Engine) consumeFollowUpSteer(as *activeSession, steerID string) {
 // queue instead: it must not start the thread again. Once a turn has begun
 // since, that may be over and have left the queue behind.
 func (e *Engine) redispatchSteer(ctx context.Context, threadID, text string, attachmentIDs []string, mode string, stopEpoch uint64) error {
+	defer e.awaitChat(threadID)()
 	defer e.threadLocks.Lock(threadID)() // Has a stop that is under way finish.
 	if e.stillStopped(threadID, stopEpoch) {
 		thread, err := e.store.GetThread(ctx, threadID)

@@ -128,6 +128,11 @@ func (e *Engine) checkpointsBefore(ctx context.Context, cps []protocol.Checkpoin
 // deletes the records of later checkpoints and turns. It returns what undoes
 // that.
 func (e *Engine) RollbackThread(ctx context.Context, commandID string, p protocol.ThreadRollbackParams) (*protocol.RollbackUndo, error) {
+	leave, refused := e.AdmitChat(ctx, p.ThreadID)
+	if refused != nil {
+		return nil, refused
+	}
+	defer leave()
 	if strings.TrimSpace(p.ThreadID) == "" || strings.TrimSpace(p.CheckpointID) == "" {
 		return nil, fmt.Errorf("%w: threadId and checkpointId are required", store.ErrInvalidInput)
 	}
@@ -237,16 +242,24 @@ func (e *Engine) rollbackUndo(ctx context.Context, thread protocol.Thread) *prot
 	return e.snapshots.RollbackUndo(ctx, thread.ID, dir)
 }
 
-// DeleteThreadRecord deletes a thread with its snapshots, and with the copies of
-// its rollbacks if mayGo doesn't refuse to lose what is only in them. No rollback
-// can come in between, and none can start once the thread is gone.
-func (e *Engine) DeleteThreadRecord(ctx context.Context, threadID string, mayGo func(copies []protocol.WorkLoss) error) error {
-	defer e.threadLocks.Lock(threadID)()
-	if e.snapshots != nil {
-		if err := mayGo(e.snapshots.RollbackLosses(threadID)); err != nil {
+// DeleteThreadRecord keeps rollback and Undo out from the last check through
+// removal. Teardown itself needs the thread lock, so take it only afterwards.
+func (e *Engine) DeleteThreadRecord(ctx context.Context, threadID string, beforeDelete func([]protocol.WorkLoss) error) error {
+	if ctx.Value(deletingKey{}) == nil {
+		r, err := e.ReserveDeletion(ctx, []string{threadID}, false)
+		if err != nil {
 			return err
 		}
+		defer r.Release()
 	}
+	var copies []protocol.WorkLoss
+	if e.snapshots != nil {
+		copies = e.snapshots.RollbackLosses(threadID)
+	}
+	if err := beforeDelete(copies); err != nil {
+		return err
+	}
+	defer e.threadLocks.Lock(threadID)()
 	if err := e.store.DeleteThread(ctx, threadID); err != nil {
 		return err
 	}
@@ -258,6 +271,11 @@ func (e *Engine) DeleteThreadRecord(ctx context.Context, threadID string, mayGo 
 
 // UndoRollback puts back what the thread's last rollback changed.
 func (e *Engine) UndoRollback(ctx context.Context, commandID string, p protocol.ThreadRollbackUndoParams) error {
+	leave, refused := e.AdmitChat(ctx, p.ThreadID)
+	if refused != nil {
+		return refused
+	}
+	defer leave()
 	unlock := e.threadLocks.Lock(p.ThreadID)
 	defer unlock()
 	if rec, err := e.receiptOf(ctx, commandID, p.ThreadID, "thread.rollbackUndo"); err != nil || rec != nil {
