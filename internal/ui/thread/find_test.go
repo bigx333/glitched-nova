@@ -371,17 +371,23 @@ func TestFindInWhatACallShows(t *testing.T) {
 
 // The arguments load as the search opens a call, and may have more matches.
 func TestFindStaysAtItsMatchAsArgumentsLoad(t *testing.T) {
-	rest := strings.Repeat("a needle ", 6)
-	p, _ := findChat(t, func(b *findBackend) {
-		b.input = `{"first":"` + rest + `","second":"the last needle"}`
-		b.msgs[5].RunID = "r"
-		b.items = []protocol.TurnItem{{ID: "call", ThreadID: "t", RunID: "r", Kind: protocol.TurnItemMCPTool, Phase: protocol.TurnPhaseDone, ToolName: "mcp__shop__order",
-			InputSummary: `{"first":"a needle...","second":"the last needle"}`, CreatedAt: b.msgs[4].CreatedAt.Add(time.Second)}}
-	})
-	p.find("needle")
-	p.says("7 of 7") // and not the second of them
-	if !p.shows("the last needle") {
-		t.Errorf("the match doesn't show; texts=%q", p.tt.Texts())
+	for name, c := range map[string]struct{ summary, input, text, status string }{
+		"more before it": {`{"first":"a needle...","second":"the last needle"}`, `{"first":"` + strings.Repeat("a needle ", 6) + `","second":"the last needle"}`, "the last needle", "7 of 7"},
+		"the same twice": {`{"first":"a needle","second":"a needle"}`, `{"first":"a needle","second":"a needle","third":"hay"}`, "a needle", "2 of 2"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p, _ := findChat(t, func(b *findBackend) {
+				b.input = c.input
+				b.msgs[5].RunID = "r"
+				b.items = []protocol.TurnItem{{ID: "call", ThreadID: "t", RunID: "r", Kind: protocol.TurnItemMCPTool, Phase: protocol.TurnPhaseDone, ToolName: "mcp__shop__order",
+					InputSummary: c.summary, CreatedAt: b.msgs[4].CreatedAt.Add(time.Second)}}
+			})
+			p.find("needle")
+			p.says(c.status)
+			if !p.shows(c.text) {
+				t.Errorf("the match doesn't show; texts=%q", p.tt.Texts())
+			}
+		})
 	}
 }
 

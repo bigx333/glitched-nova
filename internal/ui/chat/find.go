@@ -317,13 +317,22 @@ func (f *Find) again(m *findMatches) {
 	}
 	query := strings.Map(unicode.ToLower, m.query)
 	row, n := lineOfMatch(was.low, query, at.n)
-	line := strings.TrimRight(strings.Split(was.low, "\n")[row], ".…") // The hub had cut it.
+	lines := strings.Split(was.low, "\n")
+	line := strings.TrimRight(lines[row], ".…") // The hub had cut it.
+	same := 0                                  // lines before it that are like it
+	for _, l := range lines[:row] {
+		if strings.HasPrefix(l, line) {
+			same++
+		}
+	}
 	before := 0
 	for _, now := range strings.Split(is.low, "\n") {
 		k := strings.Count(now, query)
 		if n < k && strings.HasPrefix(now, line) {
 			at.n = before + n
-			break
+			if same--; same < 0 {
+				break
+			}
 		}
 		before += k
 	}
