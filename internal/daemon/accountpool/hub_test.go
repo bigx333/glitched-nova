@@ -618,6 +618,33 @@ func TestHubMarksAPIKeyAccountOnAuthFailure(t *testing.T) {
 	}
 }
 
+func TestCanceledParentCheckKeepsLastAnswerAndRetries(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	checks := 0
+	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		checks++
+		if checks == 2 {
+			cancel()
+			return nil, r.Context().Err()
+		}
+		body := fmt.Sprintf(`{"claude":true,"codex":%t}`, checks > 2)
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})}
+	parent := NewParentAvailability(ParentPool{BaseURL: "http://parent.invalid"}, client, func() int64 { return startMS })
+	first := parent.Get(t.Context())
+	if !first.Claude || first.Codex {
+		t.Fatalf("initial availability = %+v", first)
+	}
+	parent.Expire()
+	if got := parent.Get(ctx); got != first || parent.Last() != first {
+		t.Errorf("canceled check returned %+v and cached %+v, want %+v", got, parent.Last(), first)
+	}
+	if next := parent.Get(t.Context()); !next.Claude || !next.Codex || checks != 3 {
+		t.Fatalf("next chat got %+v after %d checks, want a fresh answer", next, checks)
+	}
+}
+
 func TestHubForwardsToParentPool(t *testing.T) {
 	parent := newFixture(t, func(w http.ResponseWriter, _ *http.Request, key string) {
 		writeJSON(w, 200, nil, map[string]string{"account": key})
