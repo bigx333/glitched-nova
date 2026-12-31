@@ -1562,9 +1562,9 @@ func (e *Engine) canSteer(threadID string, attachmentIDs []string) bool {
 		return false
 	}
 	as.mu.Lock()
-	// The first write of the turn's end may still be under way, before
-	// retryingEnd can say that it failed.
-	live := !as.closed && !as.settling && as.session != nil && !as.managedSubagent
+	// Even before the first write returns, only a follow-up can take
+	// input once the current turn is ending.
+	live := !as.closed && as.session != nil && !as.managedSubagent && (!as.settling || as.followUp != nil)
 	providerID := as.providerID
 	as.mu.Unlock()
 	if !live || e.retryingEnd(threadID) || e.hasMoreAccess(as) {
