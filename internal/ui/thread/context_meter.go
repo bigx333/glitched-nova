@@ -326,7 +326,7 @@ func renderContextMeter(st *state.AppState, cs *composerState, threadID string, 
 				return style.Attr{}
 			}),
 		).
-		Tooltip("Context window usage").
+		Tooltip(func() string { return "Context " + snapFn().HeaderValue }).
 		Label(func() string { return "Context " + snapFn().HeaderValue })
 	anchor.OnClick(func() {
 		cs.ShowContextPop.Set(!cs.ShowContextPop.Peek())

@@ -396,6 +396,8 @@ func renderThreadsEmpty(st *state.AppState, s *Shell, m *threadsUI) {
 			Icon: "magnifyingglass", Title: "No threads match", Body: "Nothing in this view matches the search and filters.",
 			Action: action("mobile-threads-reset", "Clear filters", m.ClearFilters),
 		})
+	case st.ThreadsUnknown() != "":
+		EmptyState(theme.EmptyStateSpec{Icon: "tray.full", Title: st.ThreadsUnknown()})
 	default:
 		i := slices.IndexFunc(threadViews, func(v threadView) bool { return v.view == view })
 		spec := theme.EmptyStateSpec{Icon: "tray.full", Title: threadViews[i].empty}

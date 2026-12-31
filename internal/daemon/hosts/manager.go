@@ -1814,6 +1814,13 @@ func (m *Manager) ProxyCommand(ctx context.Context, hostID, method, commandID st
 	}
 	var raw json.RawMessage
 	if err := cli.CallWithCommandID(ctx, method, commandID, params, &raw); err != nil {
+		if len(protocol.WorkLossesToConfirm(err)) > 0 { // Whoever gets it must know where the work is.
+			name := ""
+			if h, herr := m.GetHost(ctx, protocol.HostGetParams{ID: hostID}); herr == nil {
+				name = h.Name
+			}
+			err = protocol.WorkLossFrom(err, name)
+		}
 		return nil, err
 	}
 	if m.cfg.OnProxyActivity != nil {

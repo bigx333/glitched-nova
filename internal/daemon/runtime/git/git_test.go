@@ -629,7 +629,7 @@ func TestWorktreeLifecycleAndFindCheckouts(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(wt.Path, "user-work.txt"), []byte("keep me\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := wm.Delete(ctx, repoDir, wt.Path, false, true); err == nil {
+	if err := wm.Delete(ctx, repoDir, wt.Path, DeleteOptions{DeleteBranch: true}); err == nil {
 		t.Fatal("expected non-forced delete of dirty worktree to fail")
 	}
 	if archivedAt := wm.readArchiveTime(ctx, wt.Path); archivedAt == nil {
@@ -644,7 +644,12 @@ func TestWorktreeLifecycleAndFindCheckouts(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(wt.Path, archiveMarkerFile), legacyRaw, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := wm.Delete(ctx, repoDir, wt.Path, false, true); err != nil {
+	// The commits made here aren't pushed, so it asks about those alone.
+	loss, err := wm.WorkLoss(ctx, repoDir, wt.Path)
+	if err != nil || loss.ChangedCount != 0 || loss.CommitCount != 2 {
+		t.Fatalf("WorkLoss: %+v, %v", loss, err)
+	}
+	if err := wm.Delete(ctx, repoDir, wt.Path, DeleteOptions{DeleteBranch: true, Agreed: []string{loss.ID}}); err != nil {
 		t.Fatalf("Delete: %v", err)
 	}
 	if _, err := os.Stat(wt.Path); !os.IsNotExist(err) {
@@ -1067,7 +1072,7 @@ func TestGitArgumentInjectionRejected(t *testing.T) {
 			t.Errorf("WorktreeManager.Ensure(%+v): expected ErrInvalidGitArg, got %v", params, err)
 		}
 	}
-	if err := wm.Delete(ctx, repoDir, "--force", false, false); !errors.Is(err, ErrInvalidGitArg) {
+	if err := wm.Delete(ctx, repoDir, "--force", DeleteOptions{}); !errors.Is(err, ErrInvalidGitArg) {
 		t.Errorf("WorktreeManager.Delete(--force): expected ErrInvalidGitArg, got %v", err)
 	}
 
@@ -1080,7 +1085,7 @@ func TestGitArgumentInjectionRejected(t *testing.T) {
 	if err != nil {
 		t.Fatalf("WorktreeManager.Ensure valid: %v", err)
 	}
-	if err := wm.Delete(ctx, repoDir, wt.Path, false, true); err != nil {
+	if err := wm.Delete(ctx, repoDir, wt.Path, DeleteOptions{DeleteBranch: true}); err != nil {
 		t.Fatalf("WorktreeManager.Delete valid: %v", err)
 	}
 }
