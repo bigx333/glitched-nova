@@ -233,8 +233,7 @@ func renderAccessSheet(st *state.AppState, s *Shell) {
 	hasPlan := func() bool {
 		_ = st.Track(state.DomainThreads, state.DomainData)
 		_ = s.track()
-		th := shown() // A Captain can't begin plan mode. Another access ends it.
-		return th == nil && s.currentChatThreadID(st) == "" || th != nil && th.Kind != protocol.ThreadKindCaptain
+		return s.currentChatThreadID(st) == "" || thread.HasPlanMode(shown())
 	}
 	c := ui.Current()
 	safe, window := c.SafeArea(), c.Size()
@@ -281,8 +280,8 @@ func renderAccessSheet(st *state.AppState, s *Shell) {
 				})
 				ui.Show(hasPlan, func() {
 					Group(func() {
-						kitRow("access-plan", "Plan mode", "Read and plan only, without changing anything", func() {
-							switchOf("Plan mode", func() bool {
+						kitRow("access-plan", thread.PlanModeName, thread.PlanModeDesc, func() {
+							switchOf(thread.PlanModeName, func() bool {
 								_ = st.Track(state.DomainThreads, state.DomainData)
 								_ = s.track()
 								return access() == protocol.PermissionPlan

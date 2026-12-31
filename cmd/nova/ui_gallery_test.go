@@ -145,6 +145,12 @@ func galleryScenes() []galleryScene {
 			g.st.UpdateThreadCopies(galleryChatThread, func(th *protocol.Thread) { th.Archived = true })
 			openThread(galleryChatThread)(g)
 		}},
+		{name: "home-plan-mode", setup: func(g *gallery) {
+			nav(state.Route{Kind: state.RouteNew})(g)
+			g.settle()
+			g.clickAccessPrefix("Access: ")
+			g.clickAccessPrefix("Plan mode")
+		}},
 		{name: "chat-plan", setup: planScene("", "")},
 		{name: "chat-plan-approved", setup: planScene("allow", "")},
 		{name: "chat-plan-changes", setup: planScene("deny", "Leave the line numbers out, and scroll beyond 120 columns.")},

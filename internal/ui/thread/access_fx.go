@@ -170,6 +170,40 @@ func TogglePlan(st *state.AppState, threadID string, now protocol.PermissionMode
 	return protocol.ThreadUpdateParams{PermissionMode: &next}, true
 }
 
+// The switch of plan mode, under the levels of access.
+const (
+	PlanModeName = "Plan mode"
+	PlanModeDesc = "Read and plan only, without changing anything"
+)
+
+// HasPlanMode says whether th can begin plan mode. A Captain can't; another
+// access ends it there.
+func HasPlanMode(th *protocol.Thread) bool {
+	return th != nil && th.Kind != protocol.ThreadKindCaptain
+}
+
+// SwitchSignal is the state of a switch that shows what enabled says, also when
+// a toggle is refused.
+func SwitchSignal(enabled func() bool, toggle func()) *ui.Signal[bool] {
+	on := ui.NewSignal(enabled())
+	ui.Watch(enabled, func(v, _ bool) { on.Set(v) })
+	ui.Watch(on.Get, func(v, _ bool) {
+		if enabled() != v {
+			toggle()
+			on.Set(enabled()) // It may be refused right away.
+		}
+	})
+	return on
+}
+
+// togglePlan begins or ends plan mode, for /plan and the switch.
+func (cs *composerState) togglePlan(st *state.AppState, threadID string) {
+	if p, ok := TogglePlan(st, threadID, cs.PermissionMode.Peek(), &cs.beforePlan); ok {
+		cs.UserPickedPerm = true
+		cs.changeSettings(st, threadID, p)
+	}
+}
+
 // AccessTone returns the colors of an access mode, those of its icon in the
 // composer: blue asks, green approves, red lets everything through.
 func AccessTone(mode protocol.PermissionMode, p theme.Palette) theme.ToneColors {
@@ -393,7 +427,7 @@ func renderAccessIcon(mode func() protocol.PermissionMode, col func() style.Colo
 }
 
 // renderPermissionModeButton renders the composer's ghost access picker and
-// its three-mode popover.
+// its popover: the levels of access and the switch of plan mode.
 func renderPermissionModeButton(st *state.AppState, cs *composerState, keyPrefix, threadID string, compact func() bool) {
 	c := ui.Current()
 	cs.initSignals()
@@ -497,6 +531,15 @@ func renderPermissionModeButton(st *state.AppState, cs *composerState, keyPrefix
 		}
 	}
 
+	hasPlan := func() bool {
+		if threadID == "" || st == nil {
+			return true
+		}
+		_ = st.Track(state.DomainThreads)
+		th, _ := st.FindThread(threadID)
+		return HasPlanMode(th)
+	}
+
 	theme.CoverWhile(cs.ShowAccessPop)
 	ui.PopoverBase(btn, cs.ShowAccessPop, func(panel ui.Element) {
 		p := pal()
@@ -569,6 +612,19 @@ func renderPermissionModeButton(st *state.AppState, cs *composerState, keyPrefix
 							})
 						})
 					}
+					ui.Show(hasPlan, func() {
+						theme.Divider().Style(style.Margin(theme.Space4, 0))
+						ui.Row().Style(style.Width(style.Fill), style.MinHeight(accessRowHeight), style.Align(style.Center), style.Padding(0, theme.Space8), style.Gap(theme.Space12)).Children(func() {
+							AccessIcon(protocol.PermissionPlan, theme.IconRow, func() style.Color { return accessModeColor(protocol.PermissionPlan, pal()) })
+							ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(theme.Space2)).Children(func() {
+								theme.BodyStrong.Apply(ui.Text(PlanModeName)).Style(style.TextColor(func() style.Color { return pal().Text }), style.SingleLine(true))
+								theme.Label(theme.Small, PlanModeDesc, p.TextMuted)
+							})
+							ui.Switch(SwitchSignal(func() bool { return curMode() == protocol.PermissionPlan }, func() {
+								cs.togglePlan(st, threadID)
+							}), "").Key(keyPrefix + "-access-plan").Label(PlanModeName)
+						})
+					})
 				})
 			})
 	}, ui.Placement{Side: ui.SideTop, Align: style.Start, Offset: theme.Space8})

@@ -3178,10 +3178,7 @@ func runBuiltinSlashCommand(trimmed string, st *state.AppState, cs *composerStat
 		}
 		return false
 	case "/plan":
-		if p, ok := TogglePlan(st, opts.ThreadID, cs.PermissionMode.Peek(), &cs.beforePlan); ok {
-			cs.UserPickedPerm = true
-			cs.changeSettings(st, opts.ThreadID, p)
-		}
+		cs.togglePlan(st, opts.ThreadID)
 		return true
 	case "/fork":
 		if opts.OnFork != nil {
