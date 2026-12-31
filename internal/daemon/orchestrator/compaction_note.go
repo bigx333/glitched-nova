@@ -15,7 +15,7 @@ import (
 type compactionNote struct{ messageID, runID string }
 
 // takeCompactionLocked is for whoever ends the turn of as or the compaction in it.
-// The turn's end has to drop the note.
+// Whoever ends the turn has to drop the note.
 func (as *activeSession) takeCompactionLocked() compactionNote {
 	note := as.compaction
 	as.compaction = compactionNote{}
@@ -93,13 +93,17 @@ func (e *Engine) insertCompactionNote(ctx context.Context, as *activeSession, ru
 	return msg, true
 }
 
-// dropCompactionNote removes the message about a compaction that was still going
-// on as its turn ended.
+// dropCompactionNote hides the message about a compaction that was still going on
+// as its turn ended, as a restart does. A chat that is open keeps a message that
+// is only deleted, as long as it streams.
 func (e *Engine) dropCompactionNote(ctx context.Context, threadID string, note compactionNote) {
 	if note.messageID == "" {
 		return
 	}
-	if _, err := e.store.WriteTx(ctx, []sqlite.Statement{{SQL: `DELETE FROM messages WHERE id = ?`, Args: []any{note.messageID}}}); err == nil {
-		e.EmitHint(ctx, protocol.TableMessages, protocol.HintDelete, note.messageID, protocol.HintScopes{ThreadID: threadID, RunID: note.runID})
+	if _, err := e.store.WriteTx(ctx, []sqlite.Statement{{
+		SQL:  `UPDATE messages SET status = 'aborted', updated_at = ? WHERE id = ?`,
+		Args: []any{e.nowFn().UnixNano(), note.messageID},
+	}}); err == nil {
+		e.EmitHint(ctx, protocol.TableMessages, protocol.HintUpdate, note.messageID, protocol.HintScopes{ThreadID: threadID, RunID: note.runID})
 	}
 }

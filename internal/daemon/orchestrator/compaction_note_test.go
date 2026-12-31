@@ -50,6 +50,9 @@ func TestAgentsOwnCompactionLeavesALineWhereItHappened(t *testing.T) {
 					t.Fatal(err)
 				}
 				for _, m := range got.Messages {
+					if m.Status == "aborted" && protocol.IsCompactionNote(m) {
+						continue // No app shows it.
+					}
 					texts = append(texts, m.Text)
 					if protocol.IsCompactionNote(m) {
 						notes = append(notes, m.Status)
@@ -118,7 +121,7 @@ func TestTurnRunAgainDoesNotCompactStill(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, m := range got.Messages {
-			if protocol.IsCompactionNote(m) {
+			if m.Status == "streaming" && protocol.IsCompactionNote(m) {
 				n++
 			}
 		}
@@ -137,7 +140,7 @@ func TestTurnRunAgainDoesNotCompactStill(t *testing.T) {
 		t.Fatal("the turn isn't run again")
 	}
 	if n := count(); n != 0 {
-		t.Fatalf("%d notes are left", n)
+		t.Fatalf("%d notes still say so", n)
 	}
 }
 
