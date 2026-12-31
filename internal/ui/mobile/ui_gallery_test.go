@@ -1965,6 +1965,18 @@ func mobileGalleryScenes() []mobileScene {
 			g.settle()
 			g.sh.addProject()
 		}},
+		{name: "settings-project-folder-gone", setup: func(g *mobileGallery) {
+			g.st.Backend = &folderHub{Backend: g.st.Backend}
+			openProjects("projects", true)(g)
+		}},
+		{name: "settings-project-folder", setup: func(g *mobileGallery) {
+			g.st.Backend = &folderHub{Backend: g.st.Backend}
+			openProjects("projects", true)(g)
+			g.settle()
+			g.sh.changeFolder(g.st.Projects[0])
+			g.settle()
+			g.sh.remotePathSig.Set(newFolder)
+		}},
 		{name: "settings-import", setup: openProjects("import", false)},
 		{name: "settings-shortcuts", setup: func(g *mobileGallery) {
 			perHub(g.sh, pages.NewPages).Settings.RebindingAction.Set("tab.new")

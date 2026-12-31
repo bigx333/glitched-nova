@@ -80,6 +80,9 @@ func renderProjectHostSheet(st *state.AppState, s *Shell) {
 		ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(4, ScreenMargin, 16, ScreenMargin), mygostyle.NoShrink(true)).Children(func() {
 			LabelBind(SheetTitle, func() string {
 				_ = s.track()
+				if s.folderOf.ID != "" {
+					return "Change folder"
+				}
 				if s.addingProject {
 					return "Add project"
 				}
@@ -160,6 +163,23 @@ func renderProjectHostPicker(st *state.AppState, s *Shell) {
 
 	configOf := func() (string, string, *protocol.Thread) { return s.projectSheetConfig(st) }
 
+	notice := func() {
+		sheetNotice(0, func() (theme.Tone, string) {
+			_ = s.track()
+			if s.ProjectActionIsErr {
+				return theme.ToneDanger, s.ProjectActionStatus
+			}
+			return theme.ToneSuccess, s.ProjectActionStatus
+		})
+	}
+	if s.folderOf.ID != "" {
+		ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Height(mygostyle.Fill)).Children(func() {
+			notice()
+			renderProjectBrowseTab(st, s, nil, s.folderOf.HostID)
+		})
+		return
+	}
+
 	ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Height(mygostyle.Fill)).Children(func() {
 		sheetInset().Children(func() {
 			SectionLabel(theme.SectionLabelSpec{Title: "Target host"})
@@ -195,13 +215,7 @@ func renderProjectHostPicker(st *state.AppState, s *Shell) {
 			})
 		})
 
-		sheetNotice(0, func() (theme.Tone, string) {
-			_ = s.track()
-			if s.ProjectActionIsErr {
-				return theme.ToneDanger, s.ProjectActionStatus
-			}
-			return theme.ToneSuccess, s.ProjectActionStatus
-		})
+		notice()
 
 		type projectTabKey struct {
 			mode      int
@@ -644,7 +658,7 @@ func renderProjectBrowseTab(st *state.AppState, s *Shell, th *protocol.Thread, c
 	inspectTypedPath(st, s, rpcHostID)
 	ui.Watch(func() bool {
 		_ = s.track()
-		return s.projectSheetSig.Get() && (!s.ProjectCheckoutsLoaded || s.ProjectCheckoutsHostID != rpcHostID) && !s.ProjectCheckoutsLoading
+		return s.folderOf.ID == "" && s.projectSheetSig.Get() && (!s.ProjectCheckoutsLoaded || s.ProjectCheckoutsHostID != rpcHostID) && !s.ProjectCheckoutsLoading
 	}, func(shouldLoad, _ bool) {
 		if shouldLoad {
 			loadDiscoveredCheckouts(st, s, rpcHostID)
@@ -771,7 +785,11 @@ func renderProjectBrowseTab(st *state.AppState, s *Shell, th *protocol.Thread, c
 
 			// 2. Manual path, inspection preview, git init toggle and attach.
 			sheetInset().Key("mobile-browse-path-sec").Children(func() {
-				SectionLabel(theme.SectionLabelSpec{Title: "Path & options"})
+				title := "Path & options"
+				if s.folderOf.ID != "" {
+					title = "New folder"
+				}
+				SectionLabel(theme.SectionLabelSpec{Title: title})
 				ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(12)).Children(func() {
 					Field("mobile-remote-path-in", s.remotePathSig, FieldSpec{Mono: true}).
 						Placeholder("/srv/repos/my-app").
@@ -797,9 +815,28 @@ func renderProjectBrowseTab(st *state.AppState, s *Shell, th *protocol.Thread, c
 									Chip(theme.ChipSpec{Kind: theme.ChipNeutral, Label: tech})
 								}
 							})
-							renderSuggestedSetup(s, insp)
+							if s.folderOf.ID == "" {
+								renderSuggestedSetup(s, insp)
+							}
 						}
 					})
+					if s.folderOf.ID != "" {
+						ui.Dynamic(func() {
+							_ = s.track()
+							label := "Change folder"
+							if s.ProjectActionBusy {
+								label = "Changing…"
+							}
+							Button("mobile-change-folder", ButtonSpec{
+								Variant: ButtonTonal, Label: label, AccessLabel: "Change to this folder", Loading: s.ProjectActionBusy,
+								Disabled: s.ProjectActionBusy || strings.TrimSpace(s.remotePathSig.Get()) == "",
+							}).Style(mygostyle.Width(mygostyle.Fill)).OnClick(func() {
+								mygo.Haptics.Selection()
+								setProjectFolder(st, s)
+							})
+						})
+						return
+					}
 
 					Field("mobile-remote-name-in", s.remoteProjNameSig, FieldSpec{}).
 						Placeholder(func() string {
@@ -862,6 +899,9 @@ func renderProjectBrowseTab(st *state.AppState, s *Shell, th *protocol.Thread, c
 			// 3. Unlinked Git repositories found on the host, capped to five
 			// with Show all / Show less.
 			ui.Dynamic(func() {
+				if s.folderOf.ID != "" {
+					return
+				}
 				_ = st.Track(state.DomainData)
 				_ = s.track()
 				curP := theme.Current()

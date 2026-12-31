@@ -170,9 +170,10 @@ type hubForms struct {
 	ProjectInspectRequestSeq   int
 	addingProject              bool // see addProject
 	picksBeforeAdding          *draftPicks
-	projectSheetSession        int          // counts the times the sheet was opened, closed or left
-	projectAdding              string       // the project that ProjectActionBusy adds
-	projectAddingAt            projectPlace // where that was asked for
+	folderOf                   protocol.Project // see changeFolder
+	projectSheetSession        int              // counts the times the sheet was opened, closed or left
+	projectAdding              string           // the project that ProjectActionBusy adds
+	projectAddingAt            projectPlace     // where that was asked for
 
 	// The form of a new Captain.
 	NewCaptainInitialized bool

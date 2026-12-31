@@ -1,7 +1,9 @@
 package mobile
 
 import (
+	"context"
 	"slices"
+	"strings"
 
 	"github.com/egoist/mygo"
 
@@ -55,12 +57,43 @@ func (s *Shell) addProject() {
 	s.touch()
 }
 
+// changeFolder opens the sheet to choose another folder for a project.
+func (s *Shell) changeFolder(p protocol.Project) {
+	s.folderOf = p
+	s.RemotePathInput = ""
+	s.remotePathSig.Set("")
+	s.addProject()
+	s.ProjectSheetMode = 2
+}
+
+func setProjectFolder(st *state.AppState, s *Shell) {
+	to := strings.TrimSpace(s.remotePathSig.Peek())
+	if to == "" || s.ProjectActionBusy {
+		return
+	}
+	session := s.startProjectAction(st, to)
+	var now protocol.Project
+	runOnHub(st, func(ctx context.Context, hub state.Backend) error {
+		return hub.Call(ctx, protocol.MethodProjectSetFolder, protocol.ProjectSetFolderParams{ID: s.folderOf.ID, RootPath: to}, &now)
+	}, func(err error) {
+		if !s.endProjectAction(st, session, err) {
+			return
+		}
+		st.UpsertProject(now)
+		st.PushToast(state.ToastSuccess, "Folder changed", now.Name+" is in "+now.RootPath+" now.")
+		if session == s.projectSheetSession {
+			s.ProjectSheetOpen = false
+			s.projectSheetSig.Set(false)
+		}
+	})
+}
+
 func (s *Shell) projectSheetClosed() {
 	s.projectSheetSession++ // what still runs has no chat to go to
 	if s.picksBeforeAdding == nil {
 		return
 	}
 	s.setPicks(*s.picksBeforeAdding)
-	s.picksBeforeAdding, s.addingProject = nil, false
+	s.picksBeforeAdding, s.addingProject, s.folderOf = nil, false, protocol.Project{}
 	s.touch()
 }

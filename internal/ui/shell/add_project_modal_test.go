@@ -29,6 +29,8 @@ type addProjectMockBackend struct {
 	browseDirsFn    func(p protocol.ProjectBrowseDirsParams) (protocol.ProjectBrowseDirsResult, error)
 
 	inspectDirCalls []protocol.ProjectInspectDirParams
+	setFolderCalls  []protocol.ProjectSetFolderParams
+	setFolderErr    error
 	inspectDirFn    func(p protocol.ProjectInspectDirParams) (protocol.ProjectInspectDirResult, error)
 
 	findCheckoutCalls []protocol.ProjectFindCheckoutsParams
@@ -73,6 +75,17 @@ func (m *addProjectMockBackend) Call(_ context.Context, method string, params an
 	defer m.mu.Unlock()
 
 	switch method {
+	case protocol.MethodProjectSetFolder:
+		p, err := decodeRPCParam[protocol.ProjectSetFolderParams](params)
+		if err != nil {
+			return err
+		}
+		m.setFolderCalls = append(m.setFolderCalls, p)
+		if m.setFolderErr != nil {
+			return m.setFolderErr
+		}
+		return assignRPCResult(result, protocol.Project{ID: p.ID, HostID: "vps-1", Name: "shop", RootPath: p.RootPath})
+
 	case protocol.MethodProjectSearchGitHub:
 		p, err := decodeRPCParam[protocol.ProjectSearchGitHubParams](params)
 		if err != nil {
@@ -1158,5 +1171,41 @@ func TestLateProjectLeavesTheNextDialogAlone(t *testing.T) {
 	}
 	if _, ok := st.FindExistingProject("a", "/x", ""); ok {
 		t.Error("shows the project of the disabled machine")
+	}
+}
+
+func TestChangeFolderDialog(t *testing.T) {
+	mb := &addProjectMockBackend{setFolderErr: errors.New("The project api already uses it.")}
+	mb.browseDirsFn = func(p protocol.ProjectBrowseDirsParams) (protocol.ProjectBrowseDirsResult, error) {
+		return protocol.ProjectBrowseDirsResult{Path: "/srv/repos", ParentPath: "/srv", Entries: []protocol.ProjectDirEntry{{Name: "shop", Path: "/srv/repos/shop", IsGitRepo: true}}}, nil
+	}
+	st := newAddProjectTestState(mb)
+	st.Projects = []protocol.Project{{ID: "p1", HostID: "vps-1", Name: "shop", RootPath: "/srv/old"}}
+	tt := ui.NewTester(func() { shell.RootView(st, shell.RouteRenderer{}) }, 1280, 840)
+	t.Cleanup(tt.Close)
+	click := func(label string) {
+		t.Helper()
+		if err := tt.Click(label); err != nil {
+			t.Fatalf("%v; texts %q", err, tt.Texts())
+		}
+		tt.Frame()
+	}
+	st.OpenChangeFolderModal(st.Projects[0])
+	tt.Frame()
+	if !tt.HasText("Change Folder") || !tt.HasText("prod-vps") || tt.HasText("Add Project") || tt.HasText("Git URL") || tt.HasText("Display name (optional)") {
+		t.Fatalf("the dialog: %q", tt.Texts())
+	}
+	click("shop")
+	click("Confirm Change Folder")
+	if !st.AddProjectModal.Open || !tt.HasText("The project api already uses it.") || st.Projects[0].RootPath != "/srv/old" {
+		t.Fatalf("a refusal: %q", tt.Texts())
+	}
+	mb.setFolderErr = nil
+	click("Confirm Change Folder")
+	if want := (protocol.ProjectSetFolderParams{ID: "p1", RootPath: "/srv/repos/shop"}); len(mb.setFolderCalls) != 2 || mb.setFolderCalls[1] != want {
+		t.Fatalf("asked for %+v", mb.setFolderCalls)
+	}
+	if st.AddProjectModal.Open || len(mb.createCalls) != 0 || len(st.Projects) != 1 || st.Projects[0].RootPath != "/srv/repos/shop" {
+		t.Errorf("open %v, projects %+v", st.AddProjectModal.Open, st.Projects)
 	}
 }
