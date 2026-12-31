@@ -1268,7 +1268,7 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 			} else if preview.OnlyRemove = onlyRemove; onlyRemove {
 				_, preview.MadeWith, _ = s.store.SandboxLogin(ctx, sandboxID)
 			}
-			return preview, nil
+			return preview.SandboxDeletePreview, nil
 		}
 		if err := s.deleteSandboxKeepingChats(ctx, host, p.Agreed, p.Confirm, p.AllowHistoryLoss); err != nil {
 			return nil, err

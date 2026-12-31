@@ -377,6 +377,14 @@ func (s *Server) LockLifecycle(sandboxID string) (unlock func()) {
 	return s.sandboxLifecycleLocks.Lock(sandboxID)
 }
 
+func (s *Server) LifecycleLocked(sandboxID string) bool {
+	if unlock, ok := s.sandboxLifecycleLocks.TryLock(sandboxID); ok {
+		unlock()
+		return false
+	}
+	return true
+}
+
 // WaitingForLifecycle counts the calls that wait for LockLifecycle.
 func (s *Server) WaitingForLifecycle(sandboxID string) int {
 	return s.sandboxLifecycleLocks.Waiting(sandboxID)

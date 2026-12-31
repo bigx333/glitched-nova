@@ -634,9 +634,9 @@ func TestDeletedSandboxStaysGone(t *testing.T) {
 			deleted := false
 			act(h, func() {
 				deleted = true
-				if name == "stop" || name == "idle check" {
-					// These hold the host's lock. A delete that has copied the chats
-					// removes the records without it.
+				if name == "start" || name == "stop" || name == "idle check" {
+					// These hold the lifecycle lock. Simulate deletion outside
+					// Nova, as a delete by the hub now waits for them.
 					h.adapter.vanish(h.sbID)
 					if err := h.hub.Store().DeleteSandbox(h.ctx, protocol.Host{ID: h.hostID, Sandbox: &protocol.HostSandboxMeta{ProviderID: protocol.SandboxProviderBoat, SandboxID: h.sbID}}); err != nil {
 						t.Error(err)
@@ -1143,7 +1143,11 @@ func TestDeleteTakesTheHostThatWasNamed(t *testing.T) {
 	if _, err := h.hub.Store().UpsertHost(h.ctx, twin); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.delete(protocol.MethodSandboxDelete, h.sbID, "confirm", "allowHistoryLoss"); err != nil {
+	preview := h.preview()
+	if !preview.WorkingUnknown {
+		t.Fatalf("the disabled host can't report its work: %+v", preview)
+	}
+	if _, err := h.cli.SandboxDelete(h.ctx, protocol.SandboxDeleteParams{HostID: h.hostID, SandboxID: h.sbID, ProviderID: protocol.SandboxProviderBoat, Agreed: preview.AgreeID()}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := h.hub.Store().GetHost(h.ctx, "second"); err == nil {

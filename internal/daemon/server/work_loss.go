@@ -117,7 +117,7 @@ func (s *Server) previewThere(ctx context.Context, hostID string, g goingOn) (re
 	}
 	all := slices.Concat(d.with, g.threads)
 	if d.last {
-		res.Add(protocol.ThreadDeletePreviewResult{Sandboxes: []protocol.SandboxDeletePreview{s.previewWithThreads(ctx, d.host, all)}})
+		res.Add(protocol.ThreadDeletePreviewResult{Sandboxes: []protocol.SandboxDeletePreview{s.previewWithThreads(ctx, d.host, all).SandboxDeletePreview}})
 		if !res.Sandboxes[0].OnlyRemove {
 			res.Add(s.previewBeyond(ctx, hostID, all))
 		}

@@ -9,8 +9,7 @@ import (
 	"glitched-nova/internal/protocol"
 )
 
-// sandboxGate keeps new work off sandboxes that Nova may delete by itself with
-// all that is on them: while a launch sets one up, and while it is cleaned up.
+// sandboxGate keeps new work off sandboxes during setup and deletion.
 type sandboxGate struct {
 	mu     sync.Mutex
 	blocks map[*sandboxBlock]bool
@@ -99,7 +98,7 @@ func (s *Server) enterSandbox(ctx context.Context, hostID, method string) error 
 	if b := g.blockedLocked(hostID, launchID); b != nil && b.launchID != "" {
 		return refuse(protocol.ErrCodePrecondition, "this sandbox is still being set up, try again once its thread has started")
 	} else if b != nil {
-		return refuse(protocol.ErrCodePrecondition, "this sandbox is being deleted, because the setup of its first thread failed")
+		return refuse(protocol.ErrCodePrecondition, "this sandbox is being deleted")
 	}
 	madeFor, _ := s.freshSandboxes.Load(hostID)
 	own := madeFor == launchID

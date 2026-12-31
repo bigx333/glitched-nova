@@ -287,6 +287,23 @@ func TestDeleteLastChatWhenWorkStartsAfterPreview(t *testing.T) {
 	}
 }
 
+// changeAfterCopy holds the deletion until the sandbox has changed.
+func (h *sandboxHub) changeAfterCopy(method string, params any, change func()) error {
+	h.t.Helper()
+	unlock, ok := h.hub.TryLockDeleteForTest(h.sbID)
+	if !ok {
+		h.t.Fatal("delete lock already taken")
+	}
+	unlock = sync.OnceFunc(unlock)
+	defer unlock()
+	deleted := make(chan error, 1)
+	go func() { deleted <- h.cli.Call(h.ctx, method, params, nil) }()
+	eventually(h.t, 10*time.Second, func() bool { return h.hub.WaitingForDelete(h.sbID) > 0 }, "delete didn't reach the lock")
+	change()
+	unlock()
+	return <-deleted
+}
+
 // host.remove goes through the same check as sandbox.delete, even when the
 // second chat starts after the copy, while the deletion waits for its lock.
 func TestDeleteSandboxRechecksAfterWaiting(t *testing.T) {
@@ -298,26 +315,180 @@ func TestDeleteSandboxRechecksAfterWaiting(t *testing.T) {
 	if err != nil || preview.WorkingThreads != 1 {
 		t.Fatalf("preview = %+v, %v", preview, err)
 	}
-	unlock, ok := h.hub.TryLockDeleteForTest(h.sbID)
-	if !ok {
-		t.Fatal("delete lock already taken")
-	}
-	unlock = sync.OnceFunc(unlock)
-	defer unlock()
 	p := protocol.HostRemoveParams{ID: h.hostID, DeleteSandbox: true, Agreed: preview.AgreeID()}
-	deleted := make(chan error, 1)
-	go func() {
-		_, err := h.cli.HostRemove(h.ctx, p)
-		deleted <- err
-	}()
-	eventually(t, 10*time.Second, func() bool { return h.hub.WaitingForDelete(h.sbID) > 0 }, "delete didn't reach the lock")
-	h.startWork(two.ID)
-	unlock()
-	err = <-deleted
+	err = h.changeAfterCopy(protocol.MethodHostRemove, p, func() { h.startWork(two.ID) })
 	h.wantRefused(err, "2 chats are still working and will be stopped")
 	p.Agreed = protocol.SandboxDeletesToConfirm(err)[0].AgreeID()
 	if _, err := h.cli.HostRemove(h.ctx, p); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestDeleteHoldsLifecycleUntilProviderReturns(t *testing.T) {
+	t.Parallel()
+	h := newSandboxHub(t, protocol.SandboxProviderBoat, false)
+	check := func() {
+		if !h.hub.LifecycleLocked(h.sbID) || !h.hub.SandboxIsBlocked(h.hostID) {
+			t.Error("the hub could start work during the provider delete")
+		}
+	}
+	h.adapter.onDelete.Store(&check)
+	if err := h.delete(protocol.MethodSandboxDelete, h.sbID, "confirm"); err != nil {
+		t.Fatal(err)
+	}
+	if h.adapter.deleteCalls.Load() != 1 {
+		t.Fatal("the provider did not receive the delete")
+	}
+	if h.hub.LifecycleLocked(h.sbID) || h.hub.SandboxIsBlocked(h.hostID) {
+		t.Error("the delete left the sandbox locked")
+	}
+}
+
+// The provider may have woken the machine without telling the hub.
+func TestDeleteWokenSandboxNeedsAnAnswerAboutUnknownWork(t *testing.T) {
+	t.Parallel()
+	h := newSandboxHub(t, protocol.SandboxProviderBoat, false)
+	th := h.thread("Chat", 1)
+	box := protocol.SandboxActionParams{HostID: h.hostID}
+	if _, err := h.cli.SandboxStop(h.ctx, box); err != nil {
+		t.Fatal(err)
+	}
+	preview, err := h.cli.SandboxDeletePreview(h.ctx, box)
+	if err != nil || preview.Copy != protocol.SandboxCopyAsleep || preview.WorkingUnknown {
+		t.Fatalf("asleep: %+v, %v", preview, err)
+	}
+	p := protocol.SandboxDeleteParams{HostID: h.hostID, Agreed: preview.AgreeID()}
+	err = h.changeAfterCopy(protocol.MethodSandboxDelete, p, func() {
+		if _, err := h.adapter.Start(h.ctx, nil, h.sbID); err != nil {
+			t.Fatal(err)
+		}
+		h.startWork(th.ID)
+	})
+	h.wantRefused(err, "can't tell", "still working")
+	ask := protocol.SandboxDeletesToConfirm(err)
+	if len(ask) != 1 || !ask[0].WorkingUnknown {
+		t.Fatalf("after wake: %+v", ask)
+	}
+	p.Agreed = ask[0].AgreeID()
+	if _, err := h.cli.SandboxDelete(h.ctx, p); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDeleteWhenProviderStateBecomesUnknown(t *testing.T) {
+	t.Parallel()
+	h := newSandboxHub(t, protocol.SandboxProviderBoat, false)
+	th := h.thread("Chat", 1)
+	h.startWork(th.ID)
+	preview, err := h.cli.SandboxDeletePreview(h.ctx, protocol.SandboxActionParams{HostID: h.hostID})
+	if err != nil || preview.WorkingThreads != 1 {
+		t.Fatalf("preview = %+v, %v", preview, err)
+	}
+	p := protocol.SandboxDeleteParams{HostID: h.hostID, Agreed: preview.AgreeID()}
+	err = h.changeAfterCopy(protocol.MethodSandboxDelete, p, func() { h.adapter.failGet.Store(true) })
+	h.wantRefused(err, "can't tell", "still working")
+	ask := protocol.SandboxDeletesToConfirm(err)
+	if len(ask) != 1 || !ask[0].WorkingUnknown {
+		t.Fatalf("unknown state: %+v", ask)
+	}
+	p.Agreed = ask[0].AgreeID()
+	if _, err := h.cli.SandboxDelete(h.ctx, p); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Hold the last delete on the machine until another chat starts. Deleting the
+// first crew thread tells us that the hub has already checked for work.
+func TestDeleteChecksAgainAfterTakingThreadsOff(t *testing.T) {
+	t.Parallel()
+	h := newSandboxHub(t, protocol.SandboxProviderBoat, true)
+	old := h.thread("Old", 1)
+	if _, err := h.peer.Store().SetThreadArchived(h.ctx, old.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	last := h.thread("Last", 1)
+	crew, err := h.peer.Store().CreateThread(h.ctx, protocol.ThreadCreateParams{CaptainID: last.ID, Title: "Crew", WorktreeMode: "scratch"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ask := protocol.SandboxDeletesToConfirm(h.delete(protocol.MethodThreadDelete, last.ID))
+	if len(ask) != 1 {
+		t.Fatalf("preview = %+v", ask)
+	}
+	unlock, err := h.peer.Engine().LockThread(h.ctx, last.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unlock = sync.OnceFunc(unlock)
+	defer unlock()
+	deleted := make(chan error, 1)
+	go func() {
+		_, err := h.cli.ThreadDeleteWith(h.ctx, protocol.ThreadDeleteParams{ID: last.ID, Agreed: []string{ask[0].AgreeID()}})
+		deleted <- err
+	}()
+	eventually(t, 5*time.Second, func() bool {
+		_, err := h.peer.Store().GetThread(h.ctx, crew.ID)
+		return err != nil
+	}, "the hub didn't start taking threads off")
+	h.startWork(old.ID)
+	unlock()
+	err = <-deleted
+	h.wantRefused(err, "1 chat is still working and will be stopped")
+	if ask := protocol.SandboxDeletesToConfirm(err); len(ask) != 1 || ask[0].WorkingThreads != 1 {
+		t.Fatalf("missing new confirmation: %+v", ask)
+	}
+}
+
+func TestDeleteChecksForFinishedChatsAfterCopy(t *testing.T) {
+	t.Parallel()
+	h := newSandboxHub(t, protocol.SandboxProviderBoat, false)
+	th := h.thread("Chat", 1)
+	preview, err := h.cli.SandboxDeletePreview(h.ctx, protocol.SandboxActionParams{HostID: h.hostID})
+	if err != nil || preview.Copy != protocol.SandboxCopyCurrent {
+		t.Fatalf("preview = %+v, %v", preview, err)
+	}
+	p := protocol.SandboxDeleteParams{HostID: h.hostID, Agreed: preview.AgreeID()}
+	var newChat protocol.Thread
+	err = h.changeAfterCopy(protocol.MethodSandboxDelete, p, func() {
+		h.say(th.ID, 1, 2)
+		newChat = h.thread("New", 1)
+	})
+	h.wantRefused(err, "2 chats", "lost")
+	ask := protocol.SandboxDeletesToConfirm(err)
+	if len(ask) != 1 || !ask[0].MayLoseMessages() || ask[0].UncopiedThreads != 2 || ask[0].WorkingThreads != 0 {
+		t.Fatalf("after copy: %+v", ask)
+	}
+	// Even the original answer suffices after a fresh copy catches up.
+	if _, err := h.cli.SandboxDelete(h.ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	h.wantKept(th.ID, 2)
+	h.wantKept(newChat.ID, 1)
+}
+
+func TestOldAppGetsAnUpdateErrorOnItsSecondTry(t *testing.T) {
+	t.Parallel()
+	h := newSandboxHub(t, protocol.SandboxProviderBoat, true)
+	last := h.thread("Last", 1)
+	h.startWork(last.ID)
+	for _, call := range []struct{ method, id, flag string }{
+		{protocol.MethodSandboxDelete, h.sbID, "confirm"},
+		{protocol.MethodThreadDelete, last.ID, "deleteSandbox"},
+	} {
+		first := h.delete(call.method, call.id)
+		if len(protocol.SandboxDeletesToConfirm(first)) != 1 {
+			t.Fatalf("%s: expected a question, got %v", call.method, first)
+		}
+		second := h.delete(call.method, call.id, call.flag, "allowHistoryLoss")
+		h.wantRefused(second, "still working", "Update", "app")
+		if len(protocol.SandboxDeletesToConfirm(second)) != 0 {
+			t.Errorf("%s asked the old app again", call.method)
+		}
+	}
+	_, err := h.cli.ThreadDeleteWith(h.ctx, protocol.ThreadDeleteParams{ID: last.ID, Agreed: []string{"sandbox-delete:" + h.sbID}})
+	h.wantRefused(err, "still working", "Update", "app")
+	if len(protocol.SandboxDeletesToConfirm(err)) != 0 {
+		t.Error("the old per-sandbox answer would repeat the question")
 	}
 }
 
@@ -471,11 +642,16 @@ func TestDeleteUnreachableSandboxSaysWhatMayBeLost(t *testing.T) {
 	}
 	_ = h.peer.Shutdown(h.ctx)
 
-	err := h.delete(protocol.MethodSandboxDelete, h.sbID, "confirm", "allowHistoryLoss")
+	err := h.delete(protocol.MethodSandboxDelete, h.sbID)
 	h.wantRefused(err, "could not", "lost", "allowHistoryLoss", "still working", "stopped")
 	ask := protocol.SandboxDeletesToConfirm(err)[0]
 	if !ask.WorkingUnknown || ask.WorkingThreads != 0 {
 		t.Fatalf("preview = %+v", ask)
+	}
+	err = h.delete(protocol.MethodSandboxDelete, h.sbID, "confirm", "allowHistoryLoss")
+	h.wantRefused(err, "can't tell", "lost", "Update the app")
+	if len(protocol.SandboxDeletesToConfirm(err)) != 0 {
+		t.Fatal("the old app was asked again")
 	}
 	if _, err := h.cli.SandboxDelete(h.ctx, protocol.SandboxDeleteParams{HostID: h.hostID, Agreed: ask.AgreeID()}); err != nil {
 		t.Fatal(err)
@@ -633,9 +809,11 @@ func wantListed(t *testing.T, cli *client.Client, adapter *mockSandboxAdapter, s
 		t.Errorf("host of the sandbox: %v", err)
 	}
 	adapter.failDelete.Store(false)
-	if err := cli.Call(ctx, protocol.MethodSandboxDelete, map[string]any{
-		"providerId": adapter.providerID, "sandboxId": sandboxID, "confirm": true, "allowHistoryLoss": true,
-	}, nil); err != nil {
+	preview, err := cli.SandboxDeletePreview(ctx, protocol.SandboxActionParams{ProviderID: adapter.providerID, SandboxID: sandboxID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cli.SandboxDelete(ctx, protocol.SandboxDeleteParams{ProviderID: adapter.providerID, SandboxID: sandboxID, Agreed: preview.AgreeID()}); err != nil {
 		t.Fatalf("second try: %v", err)
 	}
 	if left, _ := adapter.List(ctx, nil); slices.ContainsFunc(left, func(sb protocol.SandboxInstance) bool { return sb.ID == sandboxID }) {
