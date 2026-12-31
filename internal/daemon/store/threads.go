@@ -3024,7 +3024,7 @@ func listRuntimeRequestsConn(ctx context.Context, db *sqlite.DB, p protocol.Requ
 		where = append(where, "status = ?")
 		args = append(args, string(p.Status))
 	}
-	query := `SELECT `+requestColumns+` FROM runtime_requests`
+	query := `SELECT ` + requestColumns + ` FROM runtime_requests`
 	if len(where) > 0 {
 		query += " WHERE " + strings.Join(where, " AND ")
 	}
