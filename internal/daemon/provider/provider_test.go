@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -2562,11 +2563,16 @@ while IFS= read -r line; do
       # 2. Bash tool call #1 (user clicks Always allow)
       printf '{"type":"control_request","request_id":"req_bash_1","request":{"subtype":"can_use_tool","tool_name":"Bash","display_name":"Bash","tool_use_id":"tu_b1","input":{"command":"echo first"},"description":"Run first command"}}\n'
       ;;
+    *'"request_id":"req_bash_1"'*'{"behavior":"allow","destination":"session","rules":[{"toolName":"Bash"}],"type":"addRules"}'*)
+      # 3. Told that Bash is allowed in this session, Claude Code only asks where a
+      # rule says so.
+      printf '{"type":"control_request","request_id":"req_bash_rule","request":{"subtype":"can_use_tool","tool_name":"Bash","tool_use_id":"tu_b3","input":{"command":"git push"},"decision_reason_type":"rule"}}\n'
+      ;;
     *'"request_id":"req_bash_1"'*)
-      # 3. Bash tool call #2 (must be auto-allowed by in-session standing allowlist!)
+      # Not told so, it asks about the next command too.
       printf '{"type":"control_request","request_id":"req_bash_2","request":{"subtype":"can_use_tool","tool_name":"Bash","tool_use_id":"tu_b2","input":{"command":"echo second"}}}\n'
       ;;
-    *'"request_id":"req_bash_2"'*)
+    *'"request_id":"req_bash_rule"'*)
       # 4. Write tool call (user clicks Later -> must be DENIED, never allowed)
       printf '{"type":"control_request","request_id":"req_write","request":{"subtype":"can_use_tool","tool_name":"Write","tool_use_id":"tu_w1","input":{"file_path":"/tmp/a.txt"}}}\n'
       ;;
@@ -2618,7 +2624,7 @@ done
 	assertArgPair(fullArgs, "--permission-mode", "bypassPermissions")
 	assertArgPair(fullArgs, "--allow-dangerously-skip-permissions", "")
 
-	// Now test Supervised interactive flow: AskUserQuestion, Always allow (+ auto-allow #2), Later -> deny, ExitPlanMode.
+	// Now test Supervised interactive flow: AskUserQuestion, Always allow (+ a rule that still asks), Later -> deny, ExitPlanMode.
 	_ = os.Remove(stdinLog)
 	sess, err := adapter.StartSession(context.Background(), SessionRequest{
 		ThreadID:       "thr_perm",
@@ -2674,7 +2680,11 @@ done
 						t.Fatalf("RespondRequest(req_bash_1): %v", err)
 					}
 				case "req_bash_2":
-					t.Fatalf("req_bash_2 must be auto-allowed by in-session standing allowlist, not re-prompted!")
+					t.Fatal("Claude Code wasn't told that Bash is allowed for the session, so the user is asked again")
+				case "req_bash_rule":
+					if err := sess.RespondRequest(context.Background(), req.ID, map[string]any{"decision": "deny"}); err != nil {
+						t.Fatalf("RespondRequest(req_bash_rule): %v", err)
+					}
 				case "req_write":
 					if req.TargetPath != "/tmp/a.txt" {
 						t.Fatalf("unexpected req_write: %+v", req)
@@ -2748,9 +2758,9 @@ done
 	if len(perms) != 1 {
 		t.Fatalf("expected 1 updatedPermissions rule on always allow, got %+v", b1)
 	}
-	// Check req_bash_2 was auto-allowed without prompting UI.
-	if b2 := resByID["req_bash_2"]; b2["behavior"] != "allow" {
-		t.Fatalf("expected req_bash_2 auto-allowed, got %+v", b2)
+	// Check that the user was asked, and denied it, where a rule asks after "Always allow".
+	if b := resByID["req_bash_rule"]; !slices.Contains(seenIDs, "req_bash_rule") || b["behavior"] != "deny" {
+		t.Fatalf("the user wasn't asked for the rule: seen %v, answered %+v", seenIDs, b)
 	}
 	// Check req_write ("later") was DENIED, never allowed.
 	if w := resByID["req_write"]; w["behavior"] != "deny" {

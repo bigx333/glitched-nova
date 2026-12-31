@@ -208,7 +208,7 @@ func (m *HubManager) Start(ctx context.Context, override *hubLaunchOverride) err
 			if len(views) > 0 {
 				m.state.ApplyHubProfiles(views, activeID)
 			}
-			m.state.Connection = state.ConnDisconnected
+			m.state.SetConnection(state.ConnDisconnected)
 			m.state.ConnectionError = err.Error()
 			m.state.HubSwitching = false
 		})
@@ -419,7 +419,7 @@ func (m *HubManager) connectTargetLocked(ctx context.Context, target client.HubP
 	if m.state != nil {
 		m.dispatchUI(func() {
 			m.state.HubSwitching = true
-			m.state.Connection = state.ConnReconnecting
+			m.state.SetConnection(state.ConnReconnecting)
 			m.state.ConnectionError = ""
 		})
 	}
@@ -532,12 +532,12 @@ func (m *HubManager) connectTargetLocked(ctx context.Context, target client.HubP
 				}
 				switch cs {
 				case client.StateConnected:
-					m.state.Connection = state.ConnConnected
+					m.state.SetConnection(state.ConnConnected)
 					m.state.ConnectionError = ""
 				case client.StateConnecting, client.StateReconnecting:
-					m.state.Connection = state.ConnReconnecting
+					m.state.SetConnection(state.ConnReconnecting)
 				default:
-					m.state.Connection = state.ConnDisconnected
+					m.state.SetConnection(state.ConnDisconnected)
 				}
 			})
 		},
@@ -604,7 +604,7 @@ func (m *HubManager) connectTargetLocked(ctx context.Context, target client.HubP
 	if m.state != nil {
 		m.dispatchUI(func() {
 			m.state.ApplyHubProfiles(refreshedViews, refreshedActiveID)
-			m.state.Connection = state.ConnConnected
+			m.state.SetConnection(state.ConnConnected)
 			m.state.ConnectionError = ""
 			m.state.HubSwitching = false
 		})
@@ -824,6 +824,7 @@ func (m *HubManager) RemoveHub(ctx context.Context, hubID string) error {
 	defer m.dispatchUI(func() {
 		if m.state != nil {
 			m.state.ForgetHubDrafts(hubID)
+			m.state.ForgetHubUnsent(hubID)
 		}
 	})
 	if wasShown {
@@ -1266,7 +1267,7 @@ func (m *HubManager) markDisconnectedOnUI(err error, views []state.HubProfileVie
 		if len(views) > 0 {
 			m.state.ApplyHubProfiles(views, activeID)
 		}
-		m.state.Connection = state.ConnDisconnected
+		m.state.SetConnection(state.ConnDisconnected)
 		m.state.ConnectionError = msg
 		m.state.HubSwitching = false
 	})

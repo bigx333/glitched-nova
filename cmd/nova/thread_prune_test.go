@@ -3,6 +3,7 @@
 package main
 
 import (
+	"path/filepath"
 	"reflect"
 	"testing"
 
@@ -71,10 +72,17 @@ func TestKeptMobileStateIsReadAtSave(t *testing.T) {
 
 	st, restoredState := state.NewAppState(nil), state.NewAppState(nil)
 	unsent := state.UnsentMessage{CommandID: "c1", Text: "the hub never answered", MayHaveArrived: true}
+	dir := t.TempDir()
+	keepUnsent(st, dir)
 	st.SaveUnsentMessage("th-42", unsent)
 
 	restored := mobile.NewShell()
 	applyKeptMobileState(restored, restoredState, decodeKeptMobileState(encodeKeptMobileState(sh, st)))
+	kept, err := readUnsent(filepath.Join(dir, clientUnsentFileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	restoredState.LoadUnsent(kept, nil, nil)
 	if got := restoredState.UnsentMessages["th-42"]; len(got) != 1 || !reflect.DeepEqual(got[0], unsent) {
 		t.Fatalf("restored unsent messages = %+v", got)
 	}

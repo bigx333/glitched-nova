@@ -173,6 +173,8 @@ type SessionRequest struct {
 	// CompactAsked says that the user asked for the compaction a ResumeOnly
 	// session is for: it runs whatever the prompt cache is worth.
 	CompactAsked bool `json:"compactAsked,omitempty"`
+	// FullAfterPlan is set in plan mode if the thread has full access after it.
+	FullAfterPlan bool `json:"fullAfterPlan,omitempty"`
 	// Rights are what the user allowed for the session that this one resumes.
 	Rights SessionRights `json:"rights,omitzero"`
 	// Hub is what the user chose on the hub, on a sandbox of it.
@@ -186,6 +188,12 @@ type SessionRequest struct {
 	OneQuestion       bool                     `json:"oneQuestion,omitempty"`
 	CacheExpires      time.Time                `json:"cacheExpires,omitempty"`
 	HeartbeatInterval time.Duration            `json:"-"`
+}
+
+// MayHaveFull reports whether the session can have full access, now or once its
+// plan is allowed. Claude Code has to know that as it starts.
+func (r SessionRequest) MayHaveFull() bool {
+	return r.PermissionMode == protocol.PermissionFullAccess || r.PermissionMode == protocol.PermissionPlan && r.FullAfterPlan
 }
 
 // TurnAttachment references a local file or inline attachment included in a turn.
@@ -256,9 +264,18 @@ const (
 	EventUsageLimits        AgentEventKind = "usage_limits"
 	EventBackgroundWork     AgentEventKind = "background_work"
 	EventPlanUpdated        AgentEventKind = "plan_updated"
+	EventNotice             AgentEventKind = "notice"
 	// The conversation has the session's Instructions.
 	EventInstructionsTold AgentEventKind = "instructions_told"
 )
+
+// HubRulesUnknown is the notice that an agent on a sandbox started without all of
+// the hub's rules for Claude Code.
+const HubRulesUnknown = "The hub's rules aren't fully known yet\n\nThis sandbox hasn't heard from the hub everything that Claude Code may not do, or has to ask for first. Until it does, some of those rules may not hold here."
+
+// FullAccessOff is the notice that Claude Code doesn't give full access. Its first
+// line has to fit on a phone.
+const FullAccessOff = "Full access is turned off\n\nThe Claude Code settings don't allow it, so Claude asks before it changes something."
 
 // AgentEvent is the normalized event union emitted by all provider sessions.
 type AgentEvent struct {
@@ -270,6 +287,9 @@ type AgentEvent struct {
 	// MidBlock tells that this output came while another block of the agent's
 	// text streams, which goes on after it, such as a background subagent's.
 	MidBlock bool `json:"midBlock,omitempty"`
+
+	// Notice is for the user, who is told once in a thread.
+	Notice string `json:"notice,omitempty"`
 
 	// BackgroundWork is all that runs in the background after such a change.
 	BackgroundWork []BackgroundWork `json:"backgroundWork,omitempty"`

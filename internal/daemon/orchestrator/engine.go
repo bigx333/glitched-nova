@@ -327,6 +327,7 @@ type activeSession struct {
 	effort            protocol.ReasoningEffort
 	speed             protocol.ModelSpeed
 	permissionMode    protocol.PermissionMode
+	mayHaveFull       bool // provider.SessionRequest.MayHaveFull, as it started
 	cwd               string
 	providerSessionID string
 	mcpConfigHash     string
@@ -3933,6 +3934,13 @@ func (e *Engine) ensureSessionAttempt(
 	hubSignature := hub.Signature(adapter.DriverID())
 
 	perm = e.cappedAccess(ctx, thread.ID, perm)
+	const full = protocol.PermissionFullAccess
+	fullAfterPlan := false
+	if perm == protocol.PermissionPlan {
+		stays, err := e.staysInPlan(ctx, thread.ID)
+		after, _, aerr := e.store.AccessAfterPlan(ctx, thread.ID)
+		fullAfterPlan = err == nil && aerr == nil && !stays && after == full
+	}
 	// Another message may start its turn while a run tries again.
 	retryID, unlockRetry := attempt.runID, func() {}
 	if retryID != "" {
@@ -3955,6 +3963,7 @@ func (e *Engine) ensureSessionAttempt(
 			existing.isolatedWorktree == isolated &&
 			existing.modelID == modelID &&
 			existing.permissionMode == perm &&
+			(perm != full || existing.mayHaveFull) && // The user may have given it while the agent planned.
 			existing.mcpConfigHash == mcpHash &&
 			existing.skillsRoot == runSkills.Root &&
 			slices.Equal(existing.skillsOff, runSkills.Off) &&
@@ -4040,6 +4049,7 @@ func (e *Engine) ensureSessionAttempt(
 		Effort:            effort,
 		Speed:             speed,
 		PermissionMode:    perm,
+		FullAfterPlan:     fullAfterPlan,
 		SystemPrompt:      provider.JoinInstructions(instructions),
 		Instructions:      instructions,
 		InstructionsTold:  e.instructionsTold(ctx, thread.ID, resumeID),
@@ -4096,6 +4106,7 @@ func (e *Engine) ensureSessionAttempt(
 		effort:            effort,
 		speed:             speed,
 		permissionMode:    req.PermissionMode,
+		mayHaveFull:       req.MayHaveFull(),
 		cwd:               cwd,
 		isolatedWorktree:  isolated,
 		managedSubagent:   thread.Subagent != nil,
@@ -4694,6 +4705,9 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 
 	case provider.EventCompacted:
 		e.noteTurnCompacted(ctx, as, ev.Compacted)
+
+	case provider.EventNotice:
+		e.notice(ctx, as, ev.Notice)
 
 	case provider.EventPlanUpdated:
 		e.showPlan(ctx, as.threadID, ev.PlanUpdated)

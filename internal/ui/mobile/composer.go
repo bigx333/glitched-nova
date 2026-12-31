@@ -213,7 +213,7 @@ func renderTouchComposer(
 				}
 			})
 
-			renderMobileUnsent(st, threadID, sendAgain)
+			renderMobileUnsent(st, s, threadID, sendAgain)
 			s.renderMobileQueue(st, threadID)
 			ui.Box() // for the gap below the last one, if there is one
 		})
@@ -635,21 +635,39 @@ func (s *Shell) renderMobileQueue(st *state.AppState, threadID string) {
 }
 
 // renderMobileUnsent lists the messages the hub didn't take, each to send
-// again or discard.
-func renderMobileUnsent(st *state.AppState, threadID string, sendAgain func(commandID string)) {
+// again, to edit or to take back.
+func renderMobileUnsent(st *state.AppState, s *Shell, threadID string, sendAgain func(commandID string)) {
 	unsent := func() []state.UnsentMessage {
 		st.TrackThreadMessages(threadID)
+		_ = st.Track(state.DomainConnection)
 		return st.Unsent(threadID)
 	}
 	renderWaitingMessages(st, threadID, "mobile-unsent", unsent, func() string {
-		msgs := unsent()
-		return fmt.Sprintf("%s (%d)", state.UnsentTitle(msgs), len(msgs))
-	}, nil, func(m state.UnsentMessage) waitingMessage {
-		return waitingMessage{
-			id: m.CommandID, text: m.Text, files: m.Attachments, icon: "exclamationmark.triangle", warn: true,
-			send: "Send again", onSend: func() { sendAgain(m.CommandID) },
-			drop: "Discard", onDrop: func() { st.TakeUnsentMessage(threadID, m.CommandID) },
+		return fmt.Sprintf("%s (%d)", st.UnsentTitle(threadID), len(unsent()))
+	}, func() string {
+		_ = unsent()
+		return st.UnsentReason(threadID)
+	}, func(m state.UnsentMessage) waitingMessage {
+		a := st.UnsentActions(threadID, m.CommandID)
+		row := waitingMessage{
+			id: m.CommandID, text: m.Text, files: m.Attachments, icon: "clock",
+			drop: a.Drop, onDrop: func() { st.TakeUnsentMessage(threadID, m.CommandID) },
 		}
+		if a.MayHaveArrived {
+			row.note = state.PerhapsArrived
+		}
+		if a.Edit {
+			row.onEdit = func() {
+				if d, ok := st.EditUnsent(threadID, m.CommandID); ok {
+					s.addToDraft(st, threadID, d)
+				}
+			}
+		}
+		if a.Again {
+			row.icon, row.warn = "exclamationmark.triangle", true
+			row.send, row.onSend = "Send again", func() { sendAgain(m.CommandID) }
+		}
+		return row
 	})
 }
 
@@ -660,6 +678,8 @@ type waitingMessage struct {
 	files          []protocol.Attachment
 	send, drop     string // what the buttons are called; without send, there is only drop
 	onSend, onDrop func()
+	note           string // beside the buttons
+	onEdit         func() // nil without Edit
 }
 
 // renderWaitingMessages lists messages above the composer under a title and an
@@ -676,7 +696,10 @@ func renderWaitingMessages[T any](st *state.AppState, threadID, key string, item
 					})
 				}
 				ui.ScrollView().Key(key+"-scroll").Style(mygostyle.Width(mygostyle.Fill), mygostyle.MaxHeight(2.5*HitMin), mygostyle.NoShrink(true)).Children(func() {
-					ui.For(items, func(it T) string { return row(it).id + row(it).send }, func(it T) {
+					ui.For(items, func(it T) string {
+						m := row(it)
+						return m.id + m.send + m.drop + m.note + fmt.Sprint(m.onEdit != nil)
+					}, func(it T) {
 						m := row(it)
 						text := thread.MessagePreview(m.text, m.files)
 						ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(6), mygostyle.Align(mygostyle.Center), mygostyle.NoShrink(true)).Children(func() {
@@ -694,6 +717,15 @@ func renderWaitingMessages[T any](st *state.AppState, threadID, key string, item
 								Button("qsend-"+m.id, ButtonSpec{Variant: ButtonGhost, Compact: true, Label: m.send, AccessLabel: m.send + ": " + text}).OnClick(func() {
 									mygo.Haptics.Light()
 									m.onSend()
+								})
+							}
+							if m.note != "" {
+								Label(Meta, m.note, mygostyle.Palette.TextMuted).Style(mygostyle.SingleLine(true), mygostyle.NoShrink(true))
+							}
+							if m.onEdit != nil {
+								Button("qedit-"+m.id, ButtonSpec{Variant: ButtonGhost, Compact: true, Label: "Edit", AccessLabel: "Edit: " + text}).OnClick(func() {
+									mygo.Haptics.Light()
+									m.onEdit()
 								})
 							}
 							Button("qcancel-"+m.id, ButtonSpec{Variant: ButtonGhost, Compact: true, Icon: "xmark", AccessLabel: m.drop + ": " + text}).OnClick(func() {
@@ -1005,10 +1037,10 @@ func sendMobileMessage(
 		text = prompt
 	}
 	atts := s.draftAttachments()
-	s.clearDraft()
-	s.touch()
 
 	if threadID == "" {
+		s.clearDraft()
+		s.touch()
 		// Create new thread immediately with a live PendingLaunch chat view.
 		text = protocol.ComposeMessageWithLinkedThreads(text, links)
 		// It has no title: the hub makes one, and keeps a given one as it is.
@@ -1033,7 +1065,7 @@ func sendMobileMessage(
 		return
 	}
 	th, ok := chatThread(st, threadID)
-	s.postMessage(st, protocol.MessageSendParams{
+	if s.postMessage(st, protocol.MessageSendParams{
 		ThreadID:       threadID,
 		Text:           protocol.ComposeMessageWithLinkedThreads(text, links),
 		AttachmentIDs:  attachmentIDs(atts),
@@ -1043,12 +1075,18 @@ func sendMobileMessage(
 		Effort:         effort,
 		Speed:          speed,
 		PermissionMode: perm,
-	}, atts, ok && (th.Status == protocol.ThreadStatusWorking || th.ActiveRunID != ""))
+	}, atts, ok && (th.Status == protocol.ThreadStatusWorking || th.ActiveRunID != "")) {
+		s.clearDraft()
+		s.touch()
+	}
 }
 
-func (s *Shell) postMessage(st *state.AppState, params protocol.MessageSendParams, atts []protocol.Attachment, isRunning bool) {
-	st.PostMessage(params, atts, isRunning, true)
+func (s *Shell) postMessage(st *state.AppState, params protocol.MessageSendParams, atts []protocol.Attachment, isRunning bool) (kept bool) {
+	if !st.PostMessage(params, atts, isRunning, true) {
+		return false
+	}
 	s.showLastMessage()
+	return true
 }
 
 // showLastMessage goes to the end of the chat, as the desktop does, so that a

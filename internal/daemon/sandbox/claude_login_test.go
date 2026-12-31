@@ -26,17 +26,17 @@ func TestCopyClaudeLogin(t *testing.T) {
 			hub:  map[string]string{settings: `{"apiKeyHelper":"/opt/team-key","customHeadersHelper":"x","awsAuthRefresh":"y","awsCredentialExport":"z","forceLoginMethod":"console","env":{"TEAM_KEY":"k"}}`},
 			want: map[string]string{".claude/settings.json": `{"apiKeyHelper":"/opt/team-key","customHeadersHelper":"x","awsAuthRefresh":"y","awsCredentialExport":"z","forceLoginMethod":"console","env":{"TEAM_KEY":"k"}}`},
 		},
-		"rules": {
+		"rules, which the hub sends itself": {
 			hub: map[string]string{
 				settings: `{"permissions":{"allow":["Bash"],"deny":["Read(.env)"],"ask":["Bash(git push:*)"],"defaultMode":"bypassPermissions"}}`,
 				local:    `{"env":{"ANTHROPIC_API_KEY":"never used"},"permissions":{"allow":["Edit"],"deny":["Read(.env)","WebFetch"]}}`},
 			want: map[string]string{
-				".claude/settings.json":       `{"permissions":{"deny":["Read(.env)","WebFetch"],"ask":["Bash(git push:*)"]}}`,
+				".claude/settings.json":       "",
 				".claude/settings.local.json": ""},
 		},
 		"rules in the local file only": {
 			hub:  map[string]string{local: `{"permissions":{"deny":["WebFetch"]}}`},
-			want: map[string]string{".claude/settings.json": `{"permissions":{"deny":["WebFetch"]}}`},
+			want: map[string]string{".claude/settings.json": ""},
 		},
 		"nothing for a sandbox": {
 			hub:  map[string]string{settings: `{"model":"opus","env":{"DISABLE_AUTO_COMPACT":"1"},"permissions":{"allow":["Bash"]}}`},
@@ -59,9 +59,8 @@ func TestCopyClaudeLogin(t *testing.T) {
 			wantErr: true,
 		},
 		"a broken local file": {
-			hub:     map[string]string{settings: `{"apiKeyHelper":"x"}`, local: `SECRET`},
-			want:    map[string]string{".claude/settings.json": `{"apiKeyHelper":"x"}`},
-			wantErr: true,
+			hub:  map[string]string{settings: `{"apiKeyHelper":"x"}`, local: `SECRET`},
+			want: map[string]string{".claude/settings.json": `{"apiKeyHelper":"x"}`}, // It isn't read.
 		},
 		"not a Docker sandbox": {want: map[string]string{".claude/settings.json": "", ".claude.json": ""}},
 	} {
