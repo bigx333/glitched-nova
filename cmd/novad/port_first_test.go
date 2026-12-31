@@ -312,7 +312,7 @@ func TestStartWaitsForANovadThatEnds(t *testing.T) {
 			claim.Release()
 			t.Errorf("%s: %v", as, err)
 		}
-		time.AfterFunc(200*time.Millisecond, func() { _ = old.Process.Kill(); _ = old.Wait() })
+		time.AfterFunc(200*time.Millisecond, func() { _ = old.Process.Kill() })
 		claim, err := lifecycle.ClaimDataDir(t.Context(), dir, addr, false, 30*time.Second)
 		if err != nil {
 			t.Errorf("%s: once it ended: %v", as, err)
