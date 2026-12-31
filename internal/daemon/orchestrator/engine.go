@@ -46,7 +46,6 @@ const (
 	EffectProviderTurnStart     = "provider_turn.start"
 	EffectProviderTurnSteer     = "provider_turn.steer"
 	EffectProviderTurnInterrupt = "provider_turn.interrupt"
-	EffectRuntimeRequestRespond = "runtime_request.respond"
 	EffectCheckpointCapture     = "checkpoint.capture"
 	EffectThreadTitleGenerate   = "thread_title.generate"
 	EffectAutomationRun         = "automation.run"
@@ -876,6 +875,16 @@ func (e *Engine) RecoverOnBoot(ctx context.Context) (RecoveryReport, error) {
 		return report, fmt.Errorf("recover card answers: %w", err)
 	}
 
+	undelivered, err := e.store.UndeliveredAnswers(ctx)
+	if err != nil {
+		return report, fmt.Errorf("read undelivered card answers: %w", err)
+	}
+	for _, r := range undelivered {
+		if r.AsksSecret() {
+			e.closeUnusedSecret(ctx, r, e.nowFn())
+		}
+	}
+
 	cut, err := e.store.ThreadsWithRuns(ctx)
 	if err != nil {
 		return report, fmt.Errorf("find active runs: %w", err)
@@ -1223,12 +1232,6 @@ type turnInterruptEffectPayload struct {
 	// StopEpoch is the thread's stop count from this stop on. A turn that
 	// began at that count or later came after it.
 	StopEpoch uint64 `json:"stopEpoch"`
-}
-
-type requestRespondEffectPayload struct {
-	ThreadID   string                            `json:"threadId"`
-	RequestID  string                            `json:"requestId"`
-	Resolution protocol.RuntimeRequestResolution `json:"resolution"`
 }
 
 type checkpointCaptureEffectPayload struct {
@@ -2184,8 +2187,11 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 	}
 	command, late := "request.resolve "+existing.ID, false
 	if rec, err := e.receiptOf(ctx, commandID, existing.ThreadID, command); err != nil || rec != nil {
-		unused := existing.AsksSecret() && existing.Status == protocol.RequestStatusDismissed && !isDismissDecision(p.Resolution.Decision)
-		return existing, rec != nil && !unused, err // This very answer, sent again.
+		if err == nil && existing.AsksSecret() && !isDismissDecision(p.Resolution.Decision) {
+			state, err := e.store.RequestAnswerState(ctx, existing.ID)
+			return existing, existing.Status == protocol.RequestStatusResolved && state != store.AnswerSent, err
+		}
+		return existing, rec != nil, err // This very answer, sent again.
 	}
 	if existing.Status != protocol.RequestStatusPending {
 		if late, err = e.store.TakesLateAnswer(ctx, existing.ID); err != nil || !late || existing.AsksSecret() {
@@ -2296,9 +2302,6 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 	if late {
 		answerState = store.AnswerOwed // The turn that asked is gone.
 	}
-	if existing.AsksSecret() {
-		answerState = store.AnswerNone
-	}
 	now := e.nowFn()
 	resJSON, _ := json.Marshal(resCopy)
 	newStatus := protocol.RequestStatusResolved
@@ -2339,32 +2342,19 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 	hintRaw, _ := json.Marshal(hint)
 	threadHintRaw, _ := json.Marshal(threadHint)
 	deltaRaw, _ := json.Marshal(delta)
-	effectRaw, _ := json.Marshal(requestRespondEffectPayload{
-		ThreadID:   resolved.ThreadID,
-		RequestID:  resolved.ID,
-		Resolution: resCopy,
-	})
-
-	secret := existing.AsksSecret() && !isDismissDecision(p.Resolution.Decision)
-	effects := []store.EffectInput{{
-		ThreadID:    resolved.ThreadID,
-		Kind:        EffectRuntimeRequestRespond,
-		Payload:     effectRaw,
-		ReplaySafe:  false,
-		MaxAttempts: 1,
-		AvailableAt: now,
-	}}
-	if secret {
-		effects = nil // It has no answer for the agent. Only the call below does.
+	stored := []sqlite.Statement{store.AnswerProjection(resolved.ID, newStatus, string(resJSON), now, answerState)}
+	via := ""
+	if answerState == store.AnswerSent {
+		via = e.ownAnswerVia(resolved)
+		stored = append(stored, store.AnswerSentProjection(resolved.ID, via))
 	}
 	commit, err := e.commitAndPublish(ctx, store.CommitRequest{
 		CommandID:   commandID,
 		CommandType: command,
 		ThreadID:    resolved.ThreadID,
-		ProjectionStatements: []sqlite.Statement{
-			store.AnswerProjection(resolved.ID, newStatus, string(resJSON), now, answerState),
+		ProjectionStatements: append(stored,
 			joins(answeredBy, resolved.RunID),
-			{
+			sqlite.Statement{
 				SQL: `UPDATE threads
 				        SET status = CASE
 				                WHEN EXISTS (SELECT 1 FROM runtime_requests WHERE thread_id = ? AND status = 'pending' AND id != ?) THEN 'waiting'
@@ -2379,13 +2369,12 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 				        WHERE id = ?`,
 				Args: []any{resolved.ThreadID, resolved.ID, resolved.ThreadID, resolved.ID, now.UnixNano(), resolved.ThreadID},
 			},
-		},
+		),
 		Events: []store.EventInput{
 			{ThreadID: resolved.ThreadID, RunID: resolved.RunID, EventType: string(protocol.RealtimeHint), Payload: hintRaw, OccurredAt: now},
 			{ThreadID: resolved.ThreadID, RunID: resolved.RunID, EventType: string(protocol.RealtimeHint), Payload: threadHintRaw, OccurredAt: now},
 			{ThreadID: resolved.ThreadID, RunID: resolved.RunID, EventType: string(protocol.RealtimeDelta), Payload: deltaRaw, OccurredAt: now},
 		},
-		Effects: effects,
 	}, func(events []store.StoredEvent) {
 		if len(events) >= 3 {
 			hint.Seq = events[0].Seq
@@ -2405,23 +2394,18 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 
 	e.answerAsk(resolved, dec == "allow")
 
-	// Deliver directly to the live session immediately as well (idempotent with effect worker).
 	unused := false
-	if secret {
-		ctx = context.WithoutCancel(ctx) // Nobody else has the answer.
+	ctx = context.WithoutCancel(ctx) // Nobody else gives the agent the answer.
+	if existing.AsksSecret() && !isDismissDecision(p.Resolution.Decision) {
 		e.hideAnswers(existing, p.Resolution)
-		if unused = !e.deliverRequestResolution(ctx, resolved.ThreadID, resolved.ID, p.Resolution); unused {
+		if unused = answerState != store.AnswerSent || !e.giveOwnAnswer(ctx, resolved, via, p.Resolution); unused {
 			// Only the call that asked takes a secret: any other way would store it.
-			p.Resolution = protocol.RuntimeRequestResolution{Decision: "dismiss"}
-			resolved.Status, resolved.Resolution = protocol.RequestStatusDismissed, &p.Resolution
-			raw, _ := json.Marshal(p.Resolution)
-			if _, err := e.store.WriteTx(ctx, []sqlite.Statement{store.AnswerProjection(resolved.ID, resolved.Status, string(raw), now, store.AnswerNone)}); err != nil {
-				log.Printf("orchestrator: close card %s, whose answer the agent didn't take: %v", resolved.ID, err)
-			}
+			resolved = e.closeUnusedSecret(ctx, resolved, now)
+			p.Resolution = *resolved.Resolution
 			e.publishRequest(ctx, resolved, protocol.HintUpdate, now)
 		}
-	} else {
-		e.deliverRequestResolution(ctx, resolved.ThreadID, resolved.ID, resCopy)
+	} else if answerState == store.AnswerSent {
+		e.giveOwnAnswer(ctx, resolved, via, resCopy)
 	}
 	// Before the subagents' reports: the user goes first.
 	e.cardAnsweredLocked(ctx, resolved)
@@ -2518,9 +2502,11 @@ func (e *Engine) DismissRequest(ctx context.Context, commandID, requestID string
 	}
 	// After the update above, which would undo the start of a turn.
 	e.cardAnsweredLocked(ctx, updated)
-	e.deliverRequestResolution(ctx, updated.ThreadID, updated.ID, protocol.RuntimeRequestResolution{
-		Decision: "deny", // Without a note, which would be the user's words.
-	})
+	if answerState == store.AnswerSent {
+		e.giveOwnAnswer(context.WithoutCancel(ctx), updated, "", protocol.RuntimeRequestResolution{
+			Decision: "deny", // Without a note, which would be the user's words.
+		})
+	}
 	e.EmitHint(ctx, protocol.TableRuntimeRequests, protocol.HintUpdate, updated.ID, protocol.HintScopes{
 		ProjectID: thread.ProjectID,
 		ThreadID:  updated.ThreadID,
@@ -3303,14 +3289,6 @@ func (e *Engine) executeEffect(ctx context.Context, ef store.OutboxEffect) error
 			return err
 		}
 		e.stopLateSession(ctx, payload)
-		return nil
-
-	case EffectRuntimeRequestRespond:
-		var payload requestRespondEffectPayload
-		if err := json.Unmarshal(ef.Payload, &payload); err != nil {
-			return err
-		}
-		e.deliverRequestResolution(ctx, payload.ThreadID, payload.RequestID, payload.Resolution)
 		return nil
 
 	case EffectCheckpointCapture:

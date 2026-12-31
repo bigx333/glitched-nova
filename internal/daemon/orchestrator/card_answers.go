@@ -34,7 +34,8 @@ import (
 // another tool of the turn reports something. See store.AnswerState.
 //
 // Questions that the agent's own process asks are answered there instead, see
-// deliverRequestResolution.
+// giveOwnAnswer. If it doesn't get that far, the answer to a question is owed as
+// any other. A secret isn't: it is nowhere but in memory, so its card closes.
 
 // defaultAnswerCollectGrace is how long a tool call may take to collect the answer it
 // waits for. It asks several times a second, so after this it is gone.
@@ -93,7 +94,7 @@ func dismissed(req protocol.RuntimeRequest) bool {
 
 // answerStateFor says how an answer to the pending card req reaches the agent.
 func (e *Engine) answerStateFor(ctx context.Context, thread protocol.Thread, req protocol.RuntimeRequest) (store.AnswerState, error) {
-	if req.ToolName == protocol.ToolCrossThreadSend || req.Kind != protocol.RequestKindClarify && req.Kind != protocol.RequestKindEnvRequest {
+	if req.ToolName == protocol.ToolCrossThreadSend {
 		return store.AnswerNone, nil
 	}
 	if as := e.liveSession(req.ThreadID); as != nil {
@@ -101,8 +102,11 @@ func (e *Engine) answerStateFor(ctx context.Context, thread protocol.Thread, req
 		_, own := as.requestNames[req.ID]
 		as.mu.Unlock()
 		if own {
-			return store.AnswerNone, nil // deliverRequestResolution answers it
+			return store.AnswerSent, nil // giveOwnAnswer does it.
 		}
+	}
+	if req.Kind != protocol.RequestKindClarify && req.Kind != protocol.RequestKindEnvRequest || req.AsksSecret() {
+		return store.AnswerNone, nil
 	}
 	state, err := e.store.RequestAnswerState(ctx, req.ID)
 	if err != nil {
@@ -113,6 +117,56 @@ func (e *Engine) answerStateFor(ctx context.Context, thread protocol.Thread, req
 		return store.AnswerAwaited, nil
 	}
 	return store.AnswerOwed, nil
+}
+
+// ownAnswerVia is the run whose next output shows that the agent has the stored
+// answer to its own question. It is blank if giving the answer is enough: what was
+// allowed, once it can have run, must not go out again.
+func (e *Engine) ownAnswerVia(req protocol.RuntimeRequest) string {
+	if req.Kind != protocol.RequestKindClarify || req.AsksSecret() || dismissed(req) {
+		return ""
+	}
+	return e.activeRun(req.ThreadID)
+}
+
+// giveOwnAnswer gives the answer to a question of the agent's own process there,
+// and reports whether the process took it. The answer is stored as sent by via, and
+// so goes out again if the daemon ends before this notes more.
+func (e *Engine) giveOwnAnswer(ctx context.Context, req protocol.RuntimeRequest, via string, answer protocol.RuntimeRequestResolution) bool {
+	if via != "" {
+		e.awaitRunConfirmation(req.ThreadID, via)
+	}
+	took, state := e.deliverRequestResolution(ctx, req.ThreadID, req.ID, answer), store.AnswerDelivered
+	switch {
+	case took && via != "", !took && req.AsksSecret() && !dismissed(req): // The caller closes that one.
+		return took
+	case took:
+	case req.Kind != protocol.RequestKindClarify:
+		state = store.AnswerNone
+	case dismissed(req):
+		state = store.AnswerCarry
+	default:
+		state = store.AnswerOwed
+	}
+	moved, err := e.store.MoveRequestAnswer(ctx, req.ID, store.AnswerSent, state)
+	if err == nil && !moved && !took { // Something else that the agent said has confirmed it.
+		_, err = e.store.MoveRequestAnswer(ctx, req.ID, store.AnswerDelivered, state)
+	}
+	if err != nil {
+		log.Printf("orchestrator: note the answer to card %s as %s: %v", req.ID, state, err)
+	}
+	return took
+}
+
+// closeUnusedSecret closes a card whose secret answer the agent didn't take, and
+// returns how it is then.
+func (e *Engine) closeUnusedSecret(ctx context.Context, req protocol.RuntimeRequest, at time.Time) protocol.RuntimeRequest {
+	req.Status, req.Resolution = protocol.RequestStatusDismissed, &protocol.RuntimeRequestResolution{Decision: "dismiss"}
+	raw, _ := json.Marshal(req.Resolution)
+	if _, err := e.store.WriteTx(ctx, []sqlite.Statement{store.AnswerProjection(req.ID, req.Status, string(raw), at, store.AnswerNone)}); err != nil {
+		log.Printf("orchestrator: close card %s, whose answer the agent didn't take: %v", req.ID, err)
+	}
+	return req
 }
 
 // cardAnsweredLocked sends the stored answer on its way, by the state that it
@@ -515,7 +569,7 @@ func latePermissionText(title string, req protocol.RuntimeRequest, res protocol.
 	if isDismissDecision(res.Decision) {
 		decision = "denied"
 	}
-	lines := []string{fmt.Sprintf("Nova restarted on this machine while you waited for permission, and your turn ended before the action ran. The user has %s that request since:", decision)}
+	lines := []string{fmt.Sprintf("Nova restarted on this machine while you waited for permission, and your turn ended, as far as Nova knows before the action ran. The user has %s that request:", decision)}
 	for _, s := range []string{title, req.Command, req.TargetPath} {
 		if s = strings.TrimSpace(s); s != "" {
 			lines = append(lines, fmt.Sprintf("- %q", s))
@@ -528,7 +582,7 @@ func latePermissionText(title string, req protocol.RuntimeRequest, res protocol.
 		}
 		return strings.Join(lines, "\n")
 	}
-	return strings.Join(append(lines, "This is for your information and grants no permission by itself. Go on with your work. You may try the action again, and the user may be asked again."), "\n")
+	return strings.Join(append(lines, "This is for your information and grants no permission by itself. Go on with your work. You may try the action again if you see that it hasn't run, and the user may be asked again."), "\n")
 }
 
 func clarifyAnswerText(title string, req protocol.RuntimeRequest, res protocol.RuntimeRequestResolution) string {

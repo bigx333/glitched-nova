@@ -27,7 +27,8 @@ const (
 	AnswerCarry AnswerState = "carry"
 	// AnswerSent is an answer given to the run (with its start, or by a tool
 	// call that collected it) or steer in answer_via, which
-	// the provider hasn't confirmed.
+	// the provider hasn't confirmed. So is one that is on its way to the
+	// agent's own process, with or without a run.
 	AnswerSent AnswerState = "sent"
 	// AnswerDelivered is an answer that the agent has.
 	AnswerDelivered AnswerState = "delivered"
@@ -132,6 +133,11 @@ func AnswerSentProjection(id, via string) sqlite.Statement {
 // oldest first.
 func (s *Store) OwedAnswers(ctx context.Context, threadID string) ([]protocol.RuntimeRequest, error) {
 	return s.queryRequests(ctx, `thread_id = ? AND answer_state = 'owed'`, threadID)
+}
+
+// UndeliveredAnswers lists the answers of all threads that the agent hasn't heard.
+func (s *Store) UndeliveredAnswers(ctx context.Context) ([]protocol.RuntimeRequest, error) {
+	return s.queryRequests(ctx, `status = 'resolved' AND answer_state IN ('owed', 'carry')`)
 }
 
 // ClaimAnswers gives the run runID, which is about to start the thread's next
