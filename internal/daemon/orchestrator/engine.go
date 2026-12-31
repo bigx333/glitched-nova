@@ -222,6 +222,8 @@ type Engine struct {
 	threadLocks  *KeyedLock
 	commandLocks *KeyedLock // by command ID, for calls that create a thread
 
+	folderUse folderUse
+
 	sessionsMu sync.Mutex
 	sessions   map[string]*activeSession
 	starting   map[string]int            // Sessions that are starting, by provider.
@@ -2737,6 +2739,7 @@ func (e *Engine) ForkThread(ctx context.Context, commandID string, p protocol.Th
 	if as != nil {
 		e.flushStreamedText(ctx, as, 0)
 	}
+	defer e.UseFolders()()
 	forked, err := e.store.ForkThread(ctx, p)
 	if err != nil {
 		return protocol.Thread{}, err
@@ -2795,6 +2798,7 @@ func (e *Engine) RollbackThread(ctx context.Context, commandID string, p protoco
 	e.preemptIdleCompaction(p.ThreadID)
 	e.NotifyThreadChanged(p.ThreadID)
 
+	defer e.UseFolders()()
 	thread, err := e.store.GetThread(ctx, p.ThreadID)
 	if err != nil {
 		return err
@@ -2903,6 +2907,7 @@ func (e *Engine) RegenerateTitle(ctx context.Context, threadID string) (protocol
 // parent thread), registers crew membership, and optionally dispatches an
 // initial prompt turn.
 func (e *Engine) SpawnCrewThread(ctx context.Context, captainID string, p protocol.ThreadCreateParams) (protocol.Thread, error) {
+	defer e.UseFolders()()
 	captain, err := e.store.GetThread(ctx, captainID)
 	if err != nil {
 		return protocol.Thread{}, err
@@ -3106,7 +3111,7 @@ func (e *Engine) executeEffect(ctx context.Context, ef store.OutboxEffect) error
 // --- Provider Session Execution & Streaming Pump ---
 
 func (e *Engine) runProviderTurnStart(ctx context.Context, p turnStartEffectPayload) error {
-	thread, err := e.store.GetThread(ctx, p.ThreadID)
+	thread, cwd, err := e.threadFolder(ctx, p.ThreadID, p.CwdOverride)
 	if err != nil {
 		return err
 	}
@@ -3121,11 +3126,6 @@ func (e *Engine) runProviderTurnStart(ctx context.Context, p turnStartEffectPayl
 	if err != nil {
 		e.failRunImmediately(ctx, thread, p.RunID, "", fmt.Sprintf("provider %q not registered: %v", p.ProviderID, err))
 		return nil
-	}
-
-	cwd := p.CwdOverride
-	if cwd == "" {
-		cwd = e.resolveThreadCwd(ctx, thread)
 	}
 
 	e.carryWait(e.session(p.ThreadID)) // Before its session may be replaced.

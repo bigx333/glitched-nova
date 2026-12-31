@@ -226,6 +226,7 @@ func MoveThreadToHost(
 	)
 
 	if targetIsLocal {
+		defer runs.UseFolders()()
 		createParams := protocol.ThreadCreateParams{
 			HostID:       LocalHostIDAlias,
 			Kind:         srcThread.Kind,
@@ -553,6 +554,7 @@ type LocalRuns interface {
 	HasActiveRun(threadID string) bool
 	CheckThreadModel(ctx context.Context, providerID, modelID string) error
 	LockThread(ctx context.Context, threadID string) (unlock func(), err error)
+	UseFolders() (done func())
 	ArchiveIfLast(ctx context.Context, threadID, lastMessageID string, subagents bool) error
 }
 
