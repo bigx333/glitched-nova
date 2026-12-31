@@ -626,9 +626,7 @@ type ProjectInspectDirResult struct {
 	RemoteURL              string   `json:"remoteUrl,omitempty"`
 	Branch                 string   `json:"branch,omitempty"`
 	DefaultBranch          string   `json:"defaultBranch,omitempty"`
-	// CutOffWorktrees counts the user's own Git worktrees that lost the repository
-	// when it moved here.
-	CutOffWorktrees        int      `json:"cutOffWorktrees,omitempty"`
+	CutOffWorktrees        int      `json:"cutOffWorktrees,omitempty"` // The user's own that lost the repository when it moved here.
 	DetectedStack          []string `json:"detectedStack,omitempty"`
 	SuggestedInstallScript string   `json:"suggestedInstallScript,omitempty"`
 	SuggestedRunScript     string   `json:"suggestedRunScript,omitempty"`
