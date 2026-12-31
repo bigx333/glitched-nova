@@ -608,10 +608,15 @@ func TestRunCutOffLongAgoWaits(t *testing.T) {
 // One that gets too old while it waits for others is left to the user, and the apps
 // hear of it.
 func TestRunGetsTooOldInTheQueue(t *testing.T) {
-	ctx := context.Background()
 	was := continuePause
 	continuePause = 100 * time.Millisecond
 	t.Cleanup(func() { continuePause = was })
+	t.Run("before the first look", func(t *testing.T) { getsTooOldInTheQueue(t, false) })
+	t.Run("after it", func(t *testing.T) { getsTooOldInTheQueue(t, true) })
+}
+
+func getsTooOldInTheQueue(t *testing.T, looked bool) {
+	ctx := context.Background()
 	r := newCardRig(t, false)
 	_ = r.eng.Shutdown(ctx)
 	if _, err := r.st.UpdatePreferences(ctx, []byte(`{"maxConcurrentAgents":1}`)); err != nil {
@@ -640,13 +645,18 @@ func TestRunGetsTooOldInTheQueue(t *testing.T) {
 			told <- struct{}{}
 		}
 	})
-	r.eng.StartEffectWorkers(ctx)
-	time.Sleep(3 * continuePause)
+	if looked {
+		r.eng.StartEffectWorkers(ctx)
+		time.Sleep(3 * continuePause)
+	}
 	if th, _ := r.st.GetThread(ctx, r.th.ID); !th.ContinuesSoon {
 		t.Fatal("it doesn't wait for its turn")
 	}
 	if _, err := r.st.WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE runs SET completed_at = ? WHERE id = ?`, Args: []any{at.Add(-13 * time.Hour).UnixNano(), run.ID}}}); err != nil {
 		t.Fatal(err)
+	}
+	if !looked {
+		r.eng.StartEffectWorkers(ctx)
 	}
 	select {
 	case <-told:

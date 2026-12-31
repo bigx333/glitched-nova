@@ -21,7 +21,7 @@ var continuePause = 10 * time.Second
 // while as many agents work as the user allows. Threads on other machines are left
 // to the daemon there, so none is woken, and one that was cut off long ago to the user.
 func (e *Engine) continueCutOff(ctx context.Context) {
-	var before []protocol.Run
+	before := e.cutOff
 	for ; ; e.wait(ctx, continuePause) {
 		runs, err := e.store.RunsToContinue(ctx)
 		for _, was := range before { // Apps showed that it goes on soon.
