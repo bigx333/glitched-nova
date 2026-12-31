@@ -106,3 +106,18 @@ func TestDraftsOfAnOlderPhoneApp(t *testing.T) {
 		t.Errorf("kept %+v, %v", kept, err)
 	}
 }
+
+// The system can suspend the app while it edits a queued message that has only files.
+func TestAnEmptyEditComesBackOnThePhone(t *testing.T) {
+	dir := t.TempDir()
+	const edit = "hub-1 th-1#q-1#e-1"
+	if err := writeDrafts(filepath.Join(dir, clientDraftsFileName), map[string]state.ComposerDraft{edit: {}}); err != nil {
+		t.Fatal(err)
+	}
+	st, sh := state.NewAppState(nil), mobile.NewShell()
+	keepPhoneDrafts(sh, dir)
+	applyKeptMobileState(sh, st, &mobileKeepState{ActiveThreadID: "th-1", DraftChat: edit})
+	if _, ok := sh.Drafts[edit]; !ok {
+		t.Errorf("drafts %q", sh.Drafts)
+	}
+}

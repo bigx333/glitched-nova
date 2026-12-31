@@ -47,6 +47,7 @@ func (s *Shell) watchHub(st *state.AppState) func(build func()) {
 	}
 	inUse := func() hub { return hub{st.ActiveHub.ID, st.HubEpoch()} }
 	at, left := inUse(), ui.NewSignal(0)
+	s.picksHub = at.id
 	ui.Watch(func() hub {
 		_ = st.TrackAll()
 		return inUse()
@@ -55,7 +56,7 @@ func (s *Shell) watchHub(st *state.AppState) func(build func()) {
 			s.leaveHub(st, at.id)
 			left.Set(left.Peek() + 1) // after it is empty
 		}
-		at = now
+		at, s.picksHub = now, now.id
 	})
 	return func(build func()) { ui.DynamicOn(left.Get, func(int) { build() }) }
 }
@@ -93,7 +94,7 @@ func (s *Shell) leaveHub(st *state.AppState, was string) {
 	s.Page.ID = ""
 	s.pageSig.Set(s.Page)
 	s.setPicks(draftPicks{}) // a new chat's machine and project
-	s.replaced, s.LeftIn = nil, nil
+	s.replaced, s.notedChat = nil, ""
 	s.trail = slices.DeleteFunc(s.trail, func(v visited) bool {
 		return v.thread != "" || v.issue != "" || v.page.ID != "" || v.last != "" || v.composing
 	})

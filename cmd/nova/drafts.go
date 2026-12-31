@@ -56,6 +56,7 @@ type draftSaver struct {
 	path  string
 	mu    sync.Mutex
 	next  map[string]state.ComposerDraft // nil once written
+	timer *time.Timer                    // that writes next
 	write sync.Mutex                     // held while writing, so that the newest are written last
 }
 
@@ -93,7 +94,7 @@ func (s *draftSaver) keep(drafts map[string]state.ComposerDraft) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.next == nil {
-		time.AfterFunc(draftSaveDelay, s.save)
+		s.timer = time.AfterFunc(draftSaveDelay, s.save)
 	}
 	s.next = drafts
 }
@@ -104,7 +105,9 @@ func (s *draftSaver) save() {
 	defer s.write.Unlock()
 	s.mu.Lock()
 	drafts := s.next
-	s.next = nil
+	if s.next = nil; s.timer != nil {
+		s.timer.Stop() // The next change has a whole second again.
+	}
 	s.mu.Unlock()
 	if drafts == nil {
 		return

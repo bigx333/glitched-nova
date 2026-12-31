@@ -75,14 +75,10 @@ func (s *Shell) shownFiles() []DraftFile {
 	return slices.DeleteFunc(slices.Clone(s.files().Get()), func(f DraftFile) bool { return f.Chat != s.DraftChat })
 }
 
-// ChatPlace is where a new chat is to run.
-type ChatPlace struct{ HostID, ProjectID string }
-
 // hasNewDraft reports whether something unsent waits in the new chat.
-func (s *Shell) hasNewDraft() bool {
-	hub, _, _ := strings.Cut(s.DraftChat, " ")
-	chat := state.DraftKey(hub, "")
-	return s.Drafts[chat] != "" || slices.ContainsFunc(s.files().Peek(), func(f DraftFile) bool { return f.Chat == chat })
+func (s *Shell) hasNewDraft(st *state.AppState) bool {
+	chat := state.DraftKey(st.ActiveHub.ID, "")
+	return s.Drafts[chat] != "" || s.DraftChat == chat && s.DraftText != "" || slices.ContainsFunc(s.files().Peek(), func(f DraftFile) bool { return f.Chat == chat })
 }
 
 func (s *Shell) addDraftFiles(st *state.AppState, to string, d state.ComposerDraft) {
@@ -243,40 +239,41 @@ func (s *Shell) allDrafts(st *state.AppState) map[string]state.ComposerDraft {
 		}
 	}
 	for key, d := range all {
-		if d.Start = s.newStarts[key]; d.Start == nil && key == state.DraftKey(hub, "") {
-			d.Start = s.newStart()
-		}
+		d.Start = s.newStarts[key]
 		all[key] = d
 	}
 	return all
 }
 
-// newStart is where the new chat of this hub is to run, as far as it was picked.
-func (s *Shell) newStart() *protocol.ThreadCreateParams {
+// noteNewStart notes where the new chat is to run while something unsent is in it.
+func (s *Shell) noteNewStart(st *state.AppState) {
+	key := state.DraftKey(st.ActiveHub.ID, "")
+	if s.DraftChat != key || s.DraftSettingsOf != "" || s.addingProject || s.picksHub != st.ActiveHub.ID {
+		return // The picks are of something else.
+	}
 	p := protocol.ThreadCreateParams{HostID: s.DraftHostID, ProjectID: s.DraftProjectID}
-	if s.DraftSettingsOf != "" {
-		if s.LeftIn == nil {
-			return nil
-		}
-		p.HostID, p.ProjectID = s.LeftIn.HostID, s.LeftIn.ProjectID
-	} else if w := s.DraftWork; w.HostID == p.HostID && w.ProjectID == p.ProjectID {
+	if w := s.DraftWork; w.HostID == p.HostID && w.ProjectID == p.ProjectID {
 		p.WorktreeMode, p.WorktreePath, p.BaseBranch = w.Mode, w.Path, w.Branch
 	}
-	if p.HostID == "" && p.ProjectID == "" {
-		return nil
+	if delete(s.newStarts, key); (strings.TrimSpace(s.DraftText) != "" || len(s.filesOf(key)) > 0) && p.HostID+p.ProjectID+p.WorktreeMode != "" {
+		s.setNewStart(key, &p)
 	}
-	return &p
 }
 
-// resumeNewStart has the new chat run where its draft was to before the app was
-// closed. It reports false if that isn't known.
+func (s *Shell) setNewStart(key string, p *protocol.ThreadCreateParams) {
+	if s.newStarts == nil {
+		s.newStarts = make(map[string]*protocol.ThreadCreateParams)
+	}
+	s.newStarts[key] = p
+}
+
+// resumeNewStart has the new chat run where what waits in it was to. It reports
+// false if nothing does.
 func (s *Shell) resumeNewStart(st *state.AppState) bool {
-	key := state.DraftKey(st.ActiveHub.ID, "")
-	p := s.newStarts[key]
-	if p == nil {
+	p := s.newStarts[state.DraftKey(st.ActiveHub.ID, "")]
+	if p == nil || !s.hasNewDraft(st) {
 		return false
 	}
-	delete(s.newStarts, key)
 	s.DraftHostID, s.DraftProjectID = p.HostID, p.ProjectID
 	s.DraftWork = WorkPick{HostID: p.HostID, ProjectID: p.ProjectID, Mode: p.WorktreeMode, Path: p.WorktreePath, Branch: p.BaseBranch}
 	return true
@@ -284,7 +281,7 @@ func (s *Shell) resumeNewStart(st *state.AppState) bool {
 
 // NoteDrafts has the drafts kept if they changed.
 func (s *Shell) NoteDrafts(st *state.AppState) {
-	if s.keepDrafts == nil {
+	if s.noteNewStart(st); s.keepDrafts == nil {
 		return
 	}
 	all := s.allDrafts(st)
@@ -303,19 +300,16 @@ func (s *Shell) NoteDrafts(st *state.AppState) {
 	s.keepDrafts(all)
 }
 
-// watchDrafts keeps the drafts as they change. It comes after watchHub, so that
-// what was picked on one hub isn't taken for a draft of the next.
+// watchDrafts keeps the drafts as they change.
 func (s *Shell) watchDrafts(st *state.AppState) {
 	ui.Effect(func() {
 		_, _, _, _ = st.TrackAll(), s.track(), s.draftTextSig.Get(), s.files().Get()
 		ui.Untrack(func() bool {
-			newKey := state.DraftKey(st.ActiveHub.ID, "")
-			if s.newStarts[newKey] != nil && s.DraftChat == newKey {
-				if s.DraftSettingsOf != "" || s.DraftProjectID != "" || !s.resumeNewStart(st) {
-					delete(s.newStarts, newKey) // The user chose another place.
-				}
+			// The new chat can show without a call of startNewThread, as after a start.
+			if s.DraftChat != s.notedChat && s.picksHub == st.ActiveHub.ID && s.DraftChat == state.DraftKey(st.ActiveHub.ID, "") && s.DraftSettingsOf+s.DraftHostID+s.DraftProjectID == "" && s.resumeNewStart(st) {
 				s.touch()
 			}
+			s.notedChat = s.DraftChat
 			s.NoteDrafts(st)
 			return true
 		})
@@ -364,7 +358,7 @@ func (s *Shell) dismissLaunch(st *state.AppState, id string, captain bool) {
 		}
 	default:
 		if d.Start != nil && s.DraftChat != to {
-			s.LeftIn = &ChatPlace{d.Start.HostID, d.Start.ProjectID}
+			s.setNewStart(to, d.Start)
 		}
 		st.PushToast(state.ToastInfo, "Your message is kept", "It is in the composer of a new thread.")
 	}

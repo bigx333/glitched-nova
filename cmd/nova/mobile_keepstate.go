@@ -31,7 +31,6 @@ type mobileKeepState struct {
 	DraftHostID     string
 	DraftProjectID  string
 	DraftWork       mobile.WorkPick
-	LeftIn          *mobile.ChatPlace
 	// An older app saved the drafts here.
 	DraftText  string             `json:",omitempty"`
 	Drafts     map[string]string  `json:",omitempty"`
@@ -62,7 +61,6 @@ func encodeKeptMobileState(sh *mobile.Shell, st *state.AppState) []byte {
 		DraftHostID:     sh.DraftHostID,
 		DraftProjectID:  sh.DraftProjectID,
 		DraftWork:       sh.DraftWork,
-		LeftIn:          sh.LeftIn,
 	})
 	if err != nil {
 		return nil
@@ -96,8 +94,8 @@ func applyKeptMobileState(sh *mobile.Shell, st *state.AppState, saved *mobileKee
 	if sh.DraftChat = saved.DraftChat; saved.DraftText != "" || len(saved.Drafts) > 0 || len(saved.DraftFiles) > 0 {
 		sh.DraftText, sh.Drafts = saved.DraftText, saved.Drafts
 		sh.RestoreDraftFiles(saved.DraftFiles)
-	} else {
-		sh.DraftText = sh.Drafts[sh.DraftChat]
+	} else if text := sh.Drafts[sh.DraftChat]; text != "" { // An edit without text stays in Drafts, which says that it goes on.
+		sh.DraftText = text
 		delete(sh.Drafts, sh.DraftChat)
 	}
 	if saved.DraftSettingsOf != nil {
@@ -112,7 +110,6 @@ func applyKeptMobileState(sh *mobile.Shell, st *state.AppState, saved *mobileKee
 	sh.DraftHostID = saved.DraftHostID
 	sh.DraftProjectID = saved.DraftProjectID
 	sh.DraftWork = saved.DraftWork
-	sh.LeftIn = saved.LeftIn
 	for threadID, msgs := range saved.Unsent {
 		for _, m := range msgs {
 			if !slices.ContainsFunc(st.UnsentMessages[threadID], func(kept state.UnsentMessage) bool { return kept.CommandID == m.CommandID }) {

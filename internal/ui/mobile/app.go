@@ -97,7 +97,9 @@ type Shell struct {
 	ComposerEl              ui.Element
 	keepDrafts              func(map[string]state.ComposerDraft)    // see LoadDrafts
 	keptDrafts              map[string]state.ComposerDraft          // that it was given last
-	newStarts               map[string]*protocol.ThreadCreateParams // of the new chats in LoadDrafts, until they show
+	newStarts               map[string]*protocol.ThreadCreateParams // where the new chat of each hub is to run, by its draft's key
+	picksHub                string                                  // the hub that the picks below are of
+	notedChat               string                                  // DraftChat as watchDrafts saw it last
 	typeNew                 bool                                    // the composer of a new thread is to get the keyboard as it shows
 	mentions                thread.MentionSearch
 	chips                   thread.MentionChips
@@ -176,7 +178,6 @@ type Shell struct {
 	trail      []visited       // the places before at, the last one last
 	seen       string          // the chat that said last that it is archived
 	replaced   *draftPicks     // by openThread, until followPlace notes them
-	LeftIn     *ChatPlace      // where the new chat was to run that a thread was opened over
 
 	// Agents & Machines state.
 	AgentsScroll   *ui.ScrollState
@@ -774,7 +775,6 @@ func RootView(st *state.AppState, s *Shell) ui.Element {
 		return s.currentChatThreadID(st)
 	})
 	hub := s.watchHub(st)
-	s.watchDrafts(st)
 	ui.Watch(func() place {
 		_ = st.Track(state.DomainThreads)
 		_ = s.track()
@@ -783,6 +783,7 @@ func RootView(st *state.AppState, s *Shell) ui.Element {
 	st.OnThreadGone = func(id string) { s.forgetThread(st, id) }
 	st.EditDrafts = s.editDrafts(st)
 	st.ResumeQueuedEdits(append(slices.Collect(maps.Keys(s.Drafts)), s.DraftChat))
+	s.watchDrafts(st)
 	st.AddToNewThread = func(d state.ComposerDraft) func() {
 		s.addToDraft(st, "", d)
 		return func() { s.startNewThread(st) }
@@ -2306,7 +2307,7 @@ func (s *Shell) OpenThreadAt(st *state.AppState, threadID, messageID string) {
 	if s.currentChatThreadID(st) == "" {
 		picks := s.picks()
 		s.replaced = &picks
-		s.LeftIn = &ChatPlace{s.DraftHostID, s.DraftProjectID}
+		s.noteNewStart(st)
 	}
 	s.ActiveThreadID = threadID
 	s.LastThreadID = threadID
@@ -2355,9 +2356,9 @@ func (s *Shell) startNewThread(st *state.AppState) {
 	s.ComposingNew = true
 	inThread := s.DraftSettingsOf != ""
 	s.forgetPicks()
-	if left := s.LeftIn; left != nil && inThread && s.hasNewDraft() {
-		s.DraftHostID, s.DraftProjectID, s.LeftIn = left.HostID, left.ProjectID, nil
-	} else if s.LastThreadID == "" && s.DraftProjectID == "" && !s.resumeNewStart(st) { // else that of the chat the user is in
+	if (inThread || s.DraftProjectID == "") && s.resumeNewStart(st) {
+		// What waits in it goes on where it was.
+	} else if s.LastThreadID == "" && s.DraftProjectID == "" { // else that of the chat the user is in
 		if p := st.NewThreadStart(); p != nil {
 			s.DraftHostID, s.DraftProjectID = p.HostID, p.ProjectID
 		}

@@ -160,3 +160,70 @@ func TestPhoneDropsTheDraftOfADeletedThread(t *testing.T) {
 		t.Errorf("kept %+v", k.last)
 	}
 }
+
+// What waits in the new thread is to run where it was picked to, whatever chats
+// and hubs the user looks at meanwhile, and also after a restart.
+func TestPhoneNewThreadStaysInItsProject(t *testing.T) {
+	_, st, sh, tt, _ := pickPhone(t, "")
+	st.Threads[0].ProjectID, st.Threads[0].HostID = "of-the-chat", "host-2"
+	k := &keptDrafts{t: t}
+	sh.LoadDrafts(nil, k.keep)
+	sh.DraftHostID, sh.DraftProjectID = "", "proj-1"
+	typeDraft(tt, sh, "For a new one")
+	in := func(where string) {
+		t.Helper()
+		wantDraft(t, tt, sh, where, "For a new one")
+		if sh.DraftProjectID != "proj-1" || sh.DraftHostID != "" {
+			t.Errorf("%s: it is in %q on %q", where, sh.DraftProjectID, sh.DraftHostID)
+		}
+	}
+	look := func() { // from a list, at two chats
+		for range 2 {
+			sh.openThread(st, "th-1")
+			tt.Frame()
+			sh.ActiveThreadID, sh.ActiveTab = "", TabInbox
+			sh.touch()
+			tt.Frame()
+		}
+	}
+	look()
+	sh.startNewThread(st)
+	in("after other chats")
+
+	vps, threads := st.ActiveHub, st.Threads
+	visit := func(hub state.HubProfileView) {
+		st.ResetForHubSwitch()
+		st.ActiveHub, st.Threads = hub, threads
+		st.Touch(state.DomainThreads, state.DomainData, state.DomainConnection)
+		tt.Frame()
+		tt.Frame()
+	}
+	visit(state.HubProfileView{ID: "hub-2", Name: "Laptop"})
+	sh.startNewThread(st)
+	wantDraft(t, tt, sh, "another hub", "")
+	visit(vps)
+	sh.startNewThread(st)
+	in("after another hub")
+
+	look()
+	sh, tt = k.open(st)
+	look()
+	sh.startNewThread(st)
+	in("after a restart and other chats")
+}
+
+// An edit of a queued message goes on after a restart, also without text.
+func TestPhoneKeepsAnEmptyEdit(t *testing.T) {
+	_, st, _, _, _ := pickPhone(t, "th-1")
+	key := st.ActiveHub.ID + " th-1#q-1#e-1"
+	k := &keptDrafts{t: t, last: map[string]state.ComposerDraft{key: {}}}
+	sh, tt := k.open(st)
+	sh.openThread(st, "th-1")
+	tt.Frame()
+	if st.EditedQueued("th-1") != "q-1" {
+		t.Error("the message box doesn't edit it")
+	}
+	if _, ok := k.last[key]; !ok {
+		t.Errorf("kept %+v", k.last)
+	}
+}
