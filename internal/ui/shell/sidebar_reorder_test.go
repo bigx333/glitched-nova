@@ -333,3 +333,24 @@ func TestSidebarDragKeepsThreadsThatAreNotKnown(t *testing.T) {
 		})
 	}
 }
+
+// A row can be held where its group no longer has it. A drop on it counts, with
+// a filter too.
+func TestSidebarDragOnAHeldRowUnderAFilter(t *testing.T) {
+	st, be, tt := newReorderTester(t, state.SidebarModeActivity, state.GroupFlat)
+	st.Sidebar.ThreadFilter = "task"
+	st.Touch(state.DomainSidebar)
+	tt.Frame()
+	tt.MoveTo(center(rowBounds(t, tt, "Charlie task")))
+	st.Threads[0].Status = protocol.ThreadStatusWorking // Alpha
+	st.Touch(state.DomainThreads)
+	tt.Frame()
+	assertShown(t, tt, "Alpha task", "Bravo task", "Charlie task")
+	dragRow(t, tt, "Charlie task", "Alpha task", state.DropBefore)
+	if saved, n := be.lastSaved(); n != 1 {
+		t.Fatalf("saved %d times: %v", n, saved)
+	}
+	tt.MoveTo(away)
+	tt.Frame()
+	assertShown(t, tt, "Charlie task", "Bravo task")
+}

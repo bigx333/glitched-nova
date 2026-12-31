@@ -299,7 +299,7 @@ func HomeView(st *state.AppState) ui.Element {
 											renderHomeJumpBackIn(st, HomeRecentThreads(st, HomeRecentShown))
 											return
 										}
-										if len(hostProjects) == 0 && !st.ProjectsKnown(cs.HostID.Get()) {
+										if len(hostProjects) == 0 && (!st.ProjectsKnown(cs.HostID.Get()) || st.ThreadsUnknown() != "") {
 											renderHomeJumpBackIn(st, HomeRecentThreads(st, HomeRecentShown))
 											return
 										}

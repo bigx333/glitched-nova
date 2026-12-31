@@ -51,12 +51,25 @@ func (s *AppState) SidebarView() string {
 func (s *AppState) ShowGroups(list, view string, groups []ThreadGroup) []ThreadGroup {
 	r := &s.still
 	shown := s.StillGroups(list, view, groups)
-	if !r.held || r.lists[list].groups == nil || r.lists[list].view != view {
-		if r.lists == nil {
-			r.lists = make(map[string]stillList)
+	if r.lists == nil {
+		r.lists = make(map[string]stillList)
+	}
+	was := r.lists[list]
+	r.lists[list] = stillList{view, shown}
+	if !r.held || was.groups == nil || was.view != view {
+		return shown
+	}
+	// What the user took away, such as an archived thread, may come back.
+	for _, g := range was.groups {
+		for _, th := range g.Threads {
+			if !slices.ContainsFunc(shown, func(g ThreadGroup) bool {
+				return slices.ContainsFunc(g.Threads, func(t protocol.Thread) bool { return t.ID == th.ID })
+			}) {
+				s.MoveRow(th.ID)
+			}
 		}
-		r.lists[list] = stillList{view, shown}
-	} else if !slices.EqualFunc(shown, groups, func(a, b ThreadGroup) bool {
+	}
+	if !slices.EqualFunc(shown, groups, func(a, b ThreadGroup) bool {
 		return a.Key == b.Key && slices.EqualFunc(a.Threads, b.Threads, func(a, b protocol.Thread) bool { return a.ID == b.ID })
 	}) {
 		r.waiting = true
@@ -113,7 +126,7 @@ func (s *AppState) StillGroups(list, view string, groups []ThreadGroup) []Thread
 	open := s.ActiveRoute()
 	for gi, g := range groups {
 		for ti, th := range g.Threads {
-			if stays[th.ID] || !known[th.ID] && (open.Kind != RouteThread || open.ID != th.ID) {
+			if stays[th.ID] || !known[th.ID] && !s.still.moved[th.ID] && (open.Kind != RouteThread || open.ID != th.ID) {
 				continue
 			}
 			at := slices.IndexFunc(out, func(p place) bool { return p.group.Key == g.Key })

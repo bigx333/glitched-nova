@@ -93,8 +93,16 @@ func TestHomeSetupChecklist(t *testing.T) {
 	if tt.HasText("Get started") {
 		t.Fatal("the checklist shows before the hub said which projects there are")
 	}
+	threads := st.Threads
+	st.Threads, st.ThreadsListed = nil, false
 	st.ShowProjects(st.StartProjectRead(), protocol.ProjectListResult{})
-	st.Touch(state.DomainData)
+	st.Touch(state.DomainData, state.DomainThreads)
+	tt.Frame()
+	if tt.HasText("Get started") {
+		t.Fatal("the checklist shows before the hub said which threads there are")
+	}
+	st.ShowThreads(threads)
+	st.Touch(state.DomainThreads)
 	tt.Frame()
 
 	if !tt.HasText("Get started") || !tt.HasText("1 of 3") || tt.HasText("Explain this codebase") {
@@ -113,6 +121,7 @@ func TestHomeOfAMachineThatDidNotAnswer(t *testing.T) {
 	st, _ := homeTestState()
 	st.Hosts = append(st.Hosts, protocol.Host{ID: "attic", Name: "Attic", Enabled: true, Kind: protocol.HostKindMachine, Status: protocol.HostStatusOnline},
 		protocol.Host{ID: "studio", Name: "Studio", Enabled: true, Kind: protocol.HostKindMachine, Status: protocol.HostStatusOnline})
+	st.ShowThreads(nil)
 	st.ShowProjects(st.StartProjectRead(), protocol.ProjectListResult{Answered: []string{"studio"}})
 	tt := homeTester(t, st)
 	click := func(name string) {

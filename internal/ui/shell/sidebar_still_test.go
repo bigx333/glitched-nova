@@ -88,11 +88,23 @@ func TestRowsTheUserMovesGoAtOnce(t *testing.T) {
 	if !tt.HasText("My new task") {
 		t.Fatal("the thread that was just started isn't there")
 	}
+	st.Navigate(state.Route{Kind: state.RouteNew})
+	st.Touch(state.DomainThreads)
+	tt.Frame()
+	if !tt.HasText("My new task") {
+		t.Fatal("the new thread went away again")
+	}
 	st.UpdateThreadCopies("Bravo", func(th *protocol.Thread) { th.Archived = true })
 	st.Touch(state.DomainThreads)
 	tt.Frame()
 	if tt.HasText("Bravo task") {
 		t.Fatal("the archived thread is still there")
+	}
+	st.UpdateThreadCopies("Bravo", func(th *protocol.Thread) { th.Archived = false })
+	st.Touch(state.DomainThreads)
+	tt.Frame()
+	if !tt.HasText("Bravo task") {
+		t.Fatal("the thread that was taken out of the archive isn't back")
 	}
 }
 

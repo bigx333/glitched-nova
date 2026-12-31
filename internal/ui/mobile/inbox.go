@@ -140,13 +140,13 @@ func newInboxView(st *state.AppState, s *Shell, now time.Time) inboxView {
 	bucket, folds := activeMobileBucket(s), perHub(s, newGroupsUI).foldsFor(s.SearchQuery) // also if it finds nothing
 	var groups []state.ThreadGroup
 	of := func(state.ThreadGroup) string { return bucket }
+	view := s.SearchQuery + "\n" + st.SidebarView()
 	if strings.TrimSpace(s.SearchQuery) == "" {
-		groups = inboxGroups(st, bucket, filterBucketThreads(st, "", bucket, now))
+		groups = tabGroups(st.ShowGroups("inbox", view, groupsOfTabs(st, now)), bucket)
 	} else {
-		groups = foundGroups(st, s.SearchQuery, now)
+		groups = st.ShowGroups("inbox", view, foundGroups(st, s.SearchQuery, now))
 		of = func(g state.ThreadGroup) string { return g.Key }
 	}
-	groups = st.ShowGroups("inbox", bucket+"\n"+s.SearchQuery+"\n"+st.SidebarView(), groups)
 	if len(groups) == 0 {
 		return inboxView{items: []inboxItem{{key: "empty-" + bucket, bucket: bucket}}}
 	}
@@ -170,10 +170,35 @@ func newInboxView(st *state.AppState, s *Shell, now time.Time) inboxView {
 	return v
 }
 
+var inboxTabs = []string{bucketInbox, bucketWorking, bucketSnoozed, bucketSettled}
+
+// groupsOfTabs are the groups of all tabs, so that a thread that changes its tab
+// can stay in its place too. Their keys start with the tab.
+func groupsOfTabs(st *state.AppState, now time.Time) (out []state.ThreadGroup) {
+	for _, bucket := range inboxTabs {
+		for _, g := range inboxGroups(st, bucket, filterBucketThreads(st, "", bucket, now)) {
+			g.Key = bucket + "\n" + g.Key
+			out = append(out, g)
+		}
+	}
+	return out
+}
+
+// tabGroups are the groups of one tab, with their own keys.
+func tabGroups(all []state.ThreadGroup, bucket string) (out []state.ThreadGroup) {
+	for _, g := range all {
+		if key, ok := strings.CutPrefix(g.Key, bucket+"\n"); ok {
+			g.Key = key
+			out = append(out, g)
+		}
+	}
+	return out
+}
+
 // foundGroups are the threads that the query finds, whatever tab they are on, by
 // tab.
 func foundGroups(st *state.AppState, query string, now time.Time) (out []state.ThreadGroup) {
-	for _, bucket := range []string{bucketInbox, bucketWorking, bucketSnoozed, bucketSettled} {
+	for _, bucket := range inboxTabs {
 		var found []protocol.Thread
 		for _, part := range inboxGroups(st, bucket, filterBucketThreads(st, query, bucket, now)) {
 			found = append(found, part.Threads...)
@@ -185,13 +210,27 @@ func foundGroups(st *state.AppState, query string, now time.Time) (out []state.T
 	return out
 }
 
+// touchRest ends the hold of a finger whose release nobody saw, as over a sheet
+// that opened under it.
+const touchRest = 10 * time.Second
+
+// releaseRows lets the rows move again that a finger held.
+func releaseRows(st *state.AppState) {
+	if st.HoldRows(false) {
+		st.Touch(state.DomainThreads)
+	}
+}
+
 // renderInboxList draws the open list. Only the rows in view are made, and each
 // follows its thread by itself.
 func renderInboxList(st *state.AppState, s *Shell) {
 	c := ui.Current()
-	touches := ui.NewSignal(0)
+	stop := func() {}
+	ui.OnCleanup(func() {
+		stop()
+		st.HoldRows(false)
+	})
 	view := ui.NewMemoFunc(func() inboxView {
-		_ = touches.Get()
 		_ = s.track()
 		_ = s.searchQuerySig.Get()
 		_ = st.Track(state.DomainThreads, state.DomainData, state.DomainSidebar)
@@ -256,15 +295,10 @@ func renderInboxList(st *state.AppState, s *Shell) {
 		Key("mobile-inbox-scroll").
 		// The rows stay where they are under a finger.
 		ObserveInput(func(ev ui.InputEvent) {
-			switch ev.Kind {
-			case ui.InputPointerDown:
+			if ev.Kind == ui.InputPointerDown {
+				stop()
 				st.HoldRows(true)
-			case ui.InputPointerUp:
-				c.Post(func() { // After the tap.
-					if st.HoldRows(false) {
-						touches.Set(touches.Peek() + 1)
-					}
-				})
+				stop = c.After(touchRest, func() { releaseRows(st) })
 			}
 		}).
 		TrackScroll(s.InboxScroll).
@@ -330,10 +364,10 @@ func renderInboxEmpty(st *state.AppState, s *Shell, bucket string) {
 				})
 		},
 	}
-	if strings.TrimSpace(s.SearchQuery) != "" {
-		spec = theme.EmptyStateSpec{Icon: "magnifyingglass", Title: "No matching threads.", Body: "Try another keyword or clear your search."}
-	} else if unknown := st.ThreadsUnknown(); unknown != "" {
+	if unknown := st.ThreadsUnknown(); unknown != "" {
 		spec = theme.EmptyStateSpec{Icon: "tray.full", Title: unknown}
+	} else if strings.TrimSpace(s.SearchQuery) != "" {
+		spec = theme.EmptyStateSpec{Icon: "magnifyingglass", Title: "No matching threads.", Body: "Try another keyword or clear your search."}
 	} else {
 		switch bucket {
 		case bucketWorking:
