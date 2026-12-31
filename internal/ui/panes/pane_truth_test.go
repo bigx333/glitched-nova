@@ -3,8 +3,6 @@ package panes_test
 import (
 	"context"
 	"encoding/json"
-	"errors"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -148,36 +146,6 @@ func TestFilesFilterFindsDeepFiles(t *testing.T) {
 	waitUntil(t, tt, "the tree", func() bool { return tt.HasText("top.txt") })
 	panes.SetFilesFilterForTest(mgr, "t", "files", "deep")
 	waitUntil(t, tt, "the deep file", func() bool { return tt.HasText("alpha/beta/gamma/delta/x/deep.go") })
-}
-
-func TestTodosAreSentOneAfterTheOther(t *testing.T) {
-	hub := protocol.Thread{ID: "t", Todos: []protocol.TodoItem{{ID: "1", Title: "First", Status: "pending"}}}
-	refuse := false
-	st, _, tt := newPane(t, state.PaneTab{ID: "o", Kind: state.PaneOverview}, protocol.Thread{ID: "t", Todos: slices.Clone(hub.Todos)},
-		func(method string, params any) (any, error) {
-			switch method {
-			case protocol.MethodThreadUpdate:
-				if refuse {
-					return nil, errors.New("refused")
-				}
-				hub.Todos = params.(panes.ThreadTodosUpdateParams).Todos
-				return hub, nil
-			case protocol.MethodThreadGet:
-				return hub, nil
-			}
-			return nil, nil
-		})
-	refuse = true
-	if err := tt.Click("Toggle First"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-	if len(st.Toasts) == 0 {
-		t.Fatal("nothing says that the change was refused")
-	}
-	if th, _ := st.FindThread("t"); th.Todos[0].Status != "pending" {
-		t.Fatalf("a refused change stays on screen: %+v", th.Todos)
-	}
 }
 
 func TestFailedSetupIsNotCalledCompleted(t *testing.T) {

@@ -196,6 +196,8 @@ func renderDraftOffers(st *state.AppState, s *Shell, threadID string, chatHeight
 				text, linked := m.Insert(s.draftTextSig.Peek())
 				if linked != "" {
 					s.linkThread(st, threadID, hostID, linked)
+				} else {
+					s.chips.Add(m.Value)
 				}
 				s.setDraftText(text)
 			}})

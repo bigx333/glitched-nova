@@ -344,6 +344,9 @@ func (s *Server) scheduleRemoteHistorySync(hostID, threadID string) {
 						pageTimeout:   pageTimeout,
 					}); ferr != nil {
 						syncErr = ferr
+					} else if th != nil && th.LastRunStatus == "" && !th.AtWork() {
+						// From an older novad. Only the chat says how its run ended, see threadFacts.
+						s.engine.EmitHint(syncCtx, protocol.TableThreads, protocol.HintUpdate, threadID, protocol.HintScopes{HostID: hostID, ThreadID: threadID})
 					}
 				}
 				cancel()

@@ -277,7 +277,6 @@ func (s *AppState) SwitchToHub(hub HubProfileView) {
 	s.resetRenames()
 	s.settingPicks = nil
 	s.keepUnansweredIssueEdits()
-	s.todoEdits, s.todoErrors = nil, nil
 	s.pendingChatQuotes = nil
 	s.ProvidersLoaded = false
 	s.ProjectsListed, s.projectsAnswered, s.readingProjects = false, nil, 0

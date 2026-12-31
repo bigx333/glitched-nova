@@ -168,7 +168,7 @@ func TestChatBanners(t *testing.T) {
 func TestRenamedCaptainInAgents(t *testing.T) {
 	st := state.NewAppState(nil)
 	th := protocol.Thread{ID: "cap", Kind: protocol.ThreadKindCaptain, Title: "Kirk", CaptainMeta: &protocol.CaptainMeta{Alias: "jim"}}
-	if got := captainItem(st, th).title; got != "Kirk" {
+	if got := captainItem(st, th, st.CrewGrouper()).title; got != "Kirk" {
 		t.Errorf("Agents shows %q", got)
 	}
 }

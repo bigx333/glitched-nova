@@ -1685,6 +1685,9 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		if err != nil {
 			return nil, err
 		}
+		if len(p.TodoChange) > 0 { // Without an error, those apps send the whole list instead.
+			return nil, protocol.NewRPCError(protocol.ErrCodeInvalidRequest, "An agent's to-dos can only be changed by the agent. Update the app.", false)
+		}
 		isAgent := rpcScopeFromContext(ctx) == protocol.ScopeAgent
 		if isAgent {
 			p.LeavePlan, p.PlanEntry = nil, nil // An agent names what it wants, to be checked.

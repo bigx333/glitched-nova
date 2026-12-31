@@ -156,7 +156,10 @@ func (s *Server) dispatchRPC(ctx context.Context, req protocol.Request) (any, er
 	if refused := s.refuseDisputed(ctx, req, false); refused != nil {
 		return nil, refused
 	}
-	return res, err
+	if err != nil {
+		return res, err
+	}
+	return s.withThreadFacts(ctx, res), nil
 }
 
 func (s *Server) routeRPC(ctx context.Context, req protocol.Request) (any, error) {
