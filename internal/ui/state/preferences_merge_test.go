@@ -139,6 +139,120 @@ func TestPreferencesAreSavedOnTheirHub(t *testing.T) {
 	}
 }
 
+// Another window changes the same provider after the hub accepted our save,
+// but before the answer reaches this window.
+func TestLateSandboxSizeSaveKeepsNewerPreferences(t *testing.T) {
+	hub := &patchHub{slowHub: newSlowHub(), patches: make(chan string, 1)}
+	st, _, answers := slowAutomations(hub)
+	const boat = protocol.SandboxProviderBoat
+	read := func(size string) {
+		t.Helper()
+		prefs := protocol.AppPreferences{SandboxDefaultSizes: map[protocol.SandboxProviderID]string{boat: size}}
+		if !st.ApplyHubPreferences(prefs, st.PreferencesSeq()) {
+			t.Fatal("hub update was not applied")
+		}
+	}
+	read("small")
+	st.SaveSandboxDefaultSize(boat, "large", nil)
+	hub.wantAsked(t, protocol.MethodSettingsUpdate)
+	read("xlarge")
+	hub.answer <- nil
+	(<-answers)()
+	if shown, known := st.Preferences.SandboxDefaultSizes[boat], st.hubPrefs.SandboxDefaultSizes[boat]; shown != "xlarge" || known != "xlarge" || hub.reads != 1 {
+		t.Fatalf("late reply left size %q on screen, %q in cache and requested %d refreshes", shown, known, hub.reads)
+	}
+	read("small")
+	if got := st.Preferences.SandboxDefaultSizes[boat]; got != "small" {
+		t.Fatalf("size after refresh = %q", got)
+	}
+}
+
+func TestPreferencesPatchAppliesOnlyAcceptedFields(t *testing.T) {
+	hub := &patchHub{slowHub: newSlowHub(), patches: make(chan string, 1)}
+	st, _, answers := slowAutomations(hub)
+	st.ApplyHubPreferences(protocol.AppPreferences{UserName: "Ada", IssuePrefix: "OLD"}, 0)
+	st.Preferences.CaptainPrompt = "unsaved"
+	check := func(name, prefix string) {
+		t.Helper()
+		if st.Preferences.UserName != name || st.hubPrefs.UserName != name || st.Preferences.IssuePrefix != prefix || st.hubPrefs.IssuePrefix != prefix {
+			t.Fatalf("shown %q/%q, known %q/%q", st.Preferences.UserName, st.Preferences.IssuePrefix, st.hubPrefs.UserName, st.hubPrefs.IssuePrefix)
+		}
+		if st.Preferences.CaptainPrompt != "unsaved" || st.hubPrefs.CaptainPrompt != "" || hub.reads != 0 {
+			t.Fatal("patch changed an unrelated preference or requested an unnecessary refresh")
+		}
+	}
+	for _, reply := range []error{errors.New("refused"), nil} {
+		st.SavePreferencesPatch(map[string]any{"userName": "Grace", "issuePrefix": "NEW"}, nil)
+		hub.wantAsked(t, protocol.MethodSettingsUpdate)
+		if got := <-hub.patches; got != `{"issuePrefix":"NEW","userName":"Grace"}` {
+			t.Fatalf("sent %s", got)
+		}
+		check("Ada", "OLD")
+		hub.answer <- reply
+		(<-answers)()
+		if reply != nil {
+			check("Ada", "OLD")
+		}
+	}
+	check("Grace", "NEW")
+}
+
+type sizeHub struct {
+	heldPrefsHub
+}
+
+func (h sizeHub) Call(_ context.Context, method string, params, _ any) error {
+	if method != protocol.MethodSettingsUpdate {
+		return errors.New("unexpected call")
+	}
+	h.asked <- string(params.(protocol.SettingsUpdateParams).Patch)
+	return nil
+}
+
+// While another preference is being saved, changes to two providers must
+// both reach the hub, even if an ordinary save also follows them.
+func TestSandboxDefaultSizeSaves(t *testing.T) {
+	hub := sizeHub{heldPrefsHub{asked: make(chan string, 8), free: make(chan struct{}, 2)}}
+	st := NewAppState(hub)
+	answers := make(chan func(), 4)
+	st.asyncDispatch = func(fn func()) { answers <- fn }
+	st.ApplyHubPreferences(protocol.AppPreferences{UserName: "first"}, 0)
+	st.SavePreferences(st.Preferences)
+	select {
+	case <-hub.asked:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the first save did not start")
+	}
+	st.SaveSandboxDefaultSize(protocol.SandboxProviderBoat, "large", nil)
+	st.SaveSandboxDefaultSize(protocol.SandboxProviderDocker, "small", nil)
+	st.Preferences.UserName = "last"
+	st.SavePreferences(st.Preferences)
+	close(hub.free)
+	for range 4 {
+		select {
+		case apply := <-answers:
+			apply()
+		case <-time.After(5 * time.Second):
+			t.Fatal("a size change or ordinary save was lost")
+		}
+	}
+	for _, want := range []string{`{"sandboxDefaultSizes":{"boat":"large"}}`, `{"sandboxDefaultSizes":{"docker":"small"}}`, "last"} {
+		select {
+		case got := <-hub.asked:
+			if got != want {
+				t.Fatalf("got %q, want %q", got, want)
+			}
+		default:
+			t.Fatalf("missing %q", want)
+		}
+	}
+	// The next refresh must still take sizes changed by another app.
+	st.ApplyHubPreferences(protocol.AppPreferences{SandboxDefaultSizes: map[protocol.SandboxProviderID]string{"boat": "small"}}, st.PreferencesSeq())
+	if sizes := st.Preferences.SandboxDefaultSizes; len(sizes) != 1 || sizes["boat"] != "small" {
+		t.Fatalf("stale defaults after refresh: %v", sizes)
+	}
+}
+
 // folderHub refuses the folder "/bad", and answers when the test says so.
 type folderHub struct {
 	BaseBackend
