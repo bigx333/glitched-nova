@@ -114,20 +114,45 @@ func (e *composerEditor) delete(start, end int) {
 	})
 }
 
-// deleteChip has Backspace and Delete take the chip beside the caret, as one
-// step of undo.
-func (e *composerEditor) deleteChip(key ui.Key) bool {
-	anchor, caret := e.doc.Document().Selection()
-	if anchor != caret || key != ui.KeyBackspace && key != ui.KeyDelete {
+// deleteChip has Backspace and Delete, of a character, a word or a selection,
+// take all of a chip that they reach into, as one step of undo.
+func (e *composerEditor) deleteChip(key ui.Key, mods ui.Modifiers) bool {
+	word := mods == ui.Ctrl || mods == ui.Alt
+	if key != ui.KeyBackspace && key != ui.KeyDelete || mods != 0 && !word {
 		return false
 	}
-	for _, r := range e.chips.Ranges(e.doc.Document().Text().String()) {
-		if key == ui.KeyBackspace && r[0] < caret && caret <= r[1] || key == ui.KeyDelete && r[0] <= caret && caret < r[1] {
-			e.delete(r[0], r[1])
-			return true
+	text := e.doc.Document().Text().String()
+	chips := e.chips.Ranges(text)
+	if len(chips) == 0 {
+		return false
+	}
+	anchor, caret := e.doc.Document().Selection()
+	start, end := min(anchor, caret), max(anchor, caret)
+	if start == end {
+		rs := []rune(text)
+		if key == ui.KeyBackspace {
+			for word && start > 0 && rs[start-1] == ' ' {
+				start--
+			}
+			start--
+		} else {
+			for word && end < len(rs) && rs[end] == ' ' {
+				end++
+			}
+			end++
 		}
 	}
-	return false
+	from, to := start, end
+	for _, r := range chips {
+		if r[0] < end && start < r[1] {
+			from, to = min(from, r[0]), max(to, r[1])
+		}
+	}
+	if from == start && to == end {
+		return false
+	}
+	e.delete(from, to)
+	return true
 }
 
 // composerLineHeight is a line of the composer's text in DIPs, of its

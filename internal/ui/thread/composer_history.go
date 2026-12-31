@@ -11,8 +11,12 @@ import (
 
 // composerRecall is the sent message that Up brought back into the composer.
 type composerRecall struct {
-	id   string
-	text string // as the draft has it, to tell if it was edited
+	id, text string
+	version  uint64 // the document's, to tell if it was edited since
+}
+
+func (cs *composerState) recalled() bool {
+	return cs.recall.id != "" && cs.recall.version == cs.editor.doc.Document().Version()
 }
 
 // sentText is what the user wrote in m, without the threads linked to it.
@@ -31,10 +35,8 @@ func (cs *composerState) recallKey(st *state.AppState, threadID string, key ui.K
 	if st == nil || threadID == "" || key != ui.KeyUp && key != ui.KeyDown {
 		return false
 	}
-	doc := cs.editor.doc
-	draft := doc.Markdown()
-	recalled := draft != "" && draft == cs.recall.text
-	if !recalled && (key == ui.KeyDown || draft != "") {
+	recalled := cs.recalled()
+	if !cs.editor.caretAtEnd() || !recalled && (key == ui.KeyDown || cs.editor.doc.Markdown() != "") {
 		return false
 	}
 	msgs := st.MessagesFor(threadID)
@@ -56,7 +58,7 @@ func (cs *composerState) recallKey(st *state.AppState, threadID string, key ui.K
 		}
 		cs.Draft.Set(text)
 		ui.Flush()
-		cs.recall = composerRecall{id: msgs[at].ID, text: doc.Markdown()}
+		cs.recall = composerRecall{id: msgs[at].ID, text: text, version: cs.editor.doc.Document().Version()}
 		cs.closeOffers() // The arrows go on here if it ends in a command or mention.
 		return true
 	}

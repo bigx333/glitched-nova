@@ -20,7 +20,7 @@ func keyboardFixture(t *testing.T, messages ...protocol.Message) (*composerState
 	st := state.NewAppState(nil)
 	st.Sound.SetMuted(true)
 	st.Projects = []protocol.Project{{ID: "p1", Name: "cart/a.go"}, {ID: "p2", Name: "cart/b.go"}}
-	st.Skills = []protocol.Skill{{Name: "Planner", Enabled: true, Content: "Plan it."}}
+	st.Skills = []protocol.Skill{{Name: "Planner", Enabled: true, Content: "Plan it."}, {Name: "Plann", Enabled: true, Content: "Short."}}
 	st.UpsertThread(protocol.Thread{ID: "th", Title: "T", Status: protocol.ThreadStatusIdle})
 	st.ActiveMessages["th"] = messages
 	cs := newComposerState()
@@ -53,6 +53,10 @@ func TestComposerListsTakeTheKeys(t *testing.T) {
 		{"a skill", "/planne", []ui.Key{enter}, SlashCommand{IsSkill: true, SkillName: "Planner", SkillContent: "Plan it."}.Prompt(""), nil},
 		{"a command", "/cle", []ui.Key{enter}, "", nil},
 		{"a command typed in full", "/planner", []ui.Key{enter}, "", []string{SlashCommand{IsSkill: true, SkillName: "Planner", SkillContent: "Plan it."}.Prompt("")}},
+		{"typed in full after a longer one", "/plann", []ui.Key{enter}, "", []string{SlashCommand{IsSkill: true, SkillName: "Plann", SkillContent: "Short."}.Prompt("")}},
+		{"the caret inside it", "/planne", []ui.Key{ui.KeyLeft, enter}, SlashCommand{IsSkill: true, SkillName: "Planner", SkillContent: "Plan it."}.Prompt(""), nil},
+		{"the caret before it", "see @cart", []ui.Key{ui.KeyHome, enter}, "", []string{"see @cart"}},
+		{"a mention typed in full", "@cart/a.go", []ui.Key{enter}, "", []string{"@cart/a.go"}},
 		{"no command", "/nothing", []ui.Key{enter}, "", []string{"/nothing"}},
 	} {
 		cs, tt, sent := keyboardFixture(t)
@@ -103,6 +107,13 @@ func TestComposerDeletesAChipAsOnePiece(t *testing.T) {
 			}
 			tt.Key(0, ui.KeyDelete)
 		}, "see  "},
+		{"a part of it selected, undone", func(tt *ui.Tester) {
+			tt.Key(0, ui.KeyLeft)
+			tt.Key(ui.Shift, ui.KeyLeft)
+			tt.Key(0, ui.KeyBackspace)
+			tt.Key(ui.Cmd, ui.KeyZ)
+		}, "see @cart/a.go "},
+		{"a word, undone", func(tt *ui.Tester) { tt.Key(ui.Ctrl, ui.KeyBackspace); tt.Key(ui.Cmd, ui.KeyZ) }, "see @cart/a.go "},
 		{"undone", func(tt *ui.Tester) {
 			tt.Key(0, ui.KeyBackspace)
 			tt.Key(0, ui.KeyBackspace)
@@ -144,6 +155,7 @@ func TestMentionChips(t *testing.T) {
 		{"@a.go or @a.go!", "@ago!", "!"},
 		{"@a.go x", "@a.go ", "@a.go "},
 		{"@a.go x", "@a.gX x", "@a.gX x"},
+		{"😀 @a.go", "ab @a.go", "ab @a.go"}, // fewer bytes, more runes
 	} {
 		got := []rune(tc.after)
 		if start, end, ok := c.Cut(tc.before, tc.after); ok {
@@ -183,4 +195,40 @@ func TestComposerArrowsRecallSentMessages(t *testing.T) {
 	tt.Type("!")
 	press(ui.KeyUp, "last!")
 	press(ui.KeyDown, "last!")
+}
+
+func TestComposerRecallEndsWithTheMessage(t *testing.T) {
+	const code = "```go\nx := 1\n```"
+	msg := func(id, text string) protocol.Message {
+		return protocol.Message{ID: id, ThreadID: "th", Role: protocol.RoleUser, Text: text, CreatedAt: time.Unix(1, 0)}
+	}
+	cs, tt, sent := keyboardFixture(t, msg("1", "hello"), msg("2", code), msg("3", "last"))
+	press := func(key ui.Key, want string) {
+		t.Helper()
+		tt.Key(0, key)
+		tt.Frame()
+		if cs.Draft.Peek() != want {
+			t.Fatalf("%q, want %q", cs.Draft.Peek(), want)
+		}
+	}
+	press(ui.KeyUp, "last")
+	press(ui.KeyUp, code)
+	press(ui.KeyDown, "last")
+	press(ui.KeyUp, code)
+	press(ui.KeyUp, "hello")
+	press(ui.KeyEnter, "")
+	if len(*sent) != 1 || (*sent)[0] != "hello" {
+		t.Fatalf("sent %q", *sent)
+	}
+	tt.Type("hello")
+	press(ui.KeyDown, "hello") // typed, not brought back
+}
+
+func TestMarkedOffer(t *testing.T) {
+	list := []composerOffer{{key: "ab"}, {key: "a", typed: true}}
+	for key, want := range map[string]int{"": 1, "ab": 0, "gone": -1} {
+		if got := markedOffer(list, key); got != want {
+			t.Errorf("%q: %d, want %d", key, got, want)
+		}
+	}
 }

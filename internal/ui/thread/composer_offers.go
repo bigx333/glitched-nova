@@ -4,10 +4,12 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"glitched-nova/internal/ui/blockedit"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
 )
@@ -32,18 +34,22 @@ func (cs *composerState) typedOfferQuery() composerOfferQuery {
 	if p, ok := SlashPrefix(draft); ok {
 		return composerOfferQuery{kind: "/", query: p, at: "/"}
 	}
-	if q, ok := cs.chips.Query(draft); ok {
+	if q, ok := MentionQuery(draft); ok {
 		return composerOfferQuery{kind: "@", query: q, at: strings.TrimSuffix(draft, q)}
 	}
 	return composerOfferQuery{}
 }
 
-// offerQuery is typedOfferQuery, or none while its list is closed.
+// offerQuery is typedOfferQuery, or none while its list is closed or the caret
+// is elsewhere.
 func (cs *composerState) offerQuery() composerOfferQuery {
-	if q := cs.typedOfferQuery(); q.at != cs.offersClosed.Get() {
-		return q
+	q := cs.typedOfferQuery()
+	doc := ui.Untrack(func() *blockedit.Doc { return cs.editor.document(cs.Draft.Peek()) }).Document()
+	anchor, caret := doc.Selection()
+	if q.at == cs.offersClosed.Get() || anchor != caret || caret < doc.Text().Len()-utf8.RuneCountInString(q.query) {
+		return composerOfferQuery{}
 	}
-	return composerOfferQuery{}
+	return q
 }
 
 // closeOffers keeps the list closed for what the draft ends in now.
@@ -61,8 +67,13 @@ func (cs *composerState) offers(st *state.AppState, opts composerOptions, q comp
 	return nil
 }
 
+// markedOffer is the offer that the arrows marked, -1 once new files pushed it
+// out. Before the arrows it is the one typed in full, else the first.
 func markedOffer(list []composerOffer, key string) int {
-	return max(0, slices.IndexFunc(list, func(o composerOffer) bool { return o.key == key }))
+	if key != "" {
+		return slices.IndexFunc(list, func(o composerOffer) bool { return o.key == key })
+	}
+	return max(0, slices.IndexFunc(list, func(o composerOffer) bool { return o.typed }))
 }
 
 // offerKey does what key does in the list, if one is open.
@@ -77,6 +88,10 @@ func (cs *composerState) offerKey(st *state.AppState, opts composerOptions, key 
 		return false
 	}
 	i := markedOffer(list, cs.offerMarked.Peek())
+	if i < 0 && key != ui.KeyEscape {
+		cs.offerMarked.Set("") // Nothing is picked that wasn't marked on screen.
+		return true
+	}
 	switch key {
 	case ui.KeyUp:
 		cs.offerMarked.Set(list[(i+len(list)-1)%len(list)].key)
@@ -166,7 +181,7 @@ func renderComposerOffers(st *state.AppState, cs *composerState, opts composerOp
 func mentionOffers(st *state.AppState, cs *composerState, opts composerOptions, query string) (out []composerOffer) {
 	root := composerWorkspaceRoot(st, cs, opts.ThreadID)
 	for _, m := range cs.Mentions.Candidates(st, opts.ThreadID, cs.HostID.Peek(), composerWorkspaceHost(st, cs, opts.ThreadID), root, query) {
-		out = append(out, composerOffer{key: m.Kind + m.Value, label: "Mention " + m.Label, pick: func() {
+		out = append(out, composerOffer{key: m.Kind + m.Value, label: "Mention " + m.Label, typed: m.Value == query, pick: func() {
 			d, linked := m.Insert(cs.Draft.Peek())
 			if linked == "" {
 				cs.chips.Add(m.Value)

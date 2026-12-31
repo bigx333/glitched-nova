@@ -1291,7 +1291,7 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 		if st != nil {
 			st.Track(state.DomainData, state.DomainThreads)
 		}
-		q, active := cs.chips.Query(cs.Draft.Get())
+		q, active := MentionQuery(cs.Draft.Get())
 		if !active {
 			return mentionWatchKey{}
 		}
@@ -1306,7 +1306,7 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 			cs.Mentions.Find(st, cur.host, cur.root, cur.query)
 		}
 	})
-	if q, active := cs.chips.Query(cs.Draft.Peek()); active {
+	if q, active := MentionQuery(cs.Draft.Peek()); active {
 		c.Post(func() {
 			cs.Mentions.Find(st, composerWorkspaceHost(st, cs, opts.ThreadID), composerWorkspaceRoot(st, cs, opts.ThreadID), q)
 		})
@@ -1631,10 +1631,8 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 			doc := cs.editor.doc
 			editorFocus := ui.NewSignal(false)
 			onKey := func(key ui.Key, mods ui.Modifiers) bool {
-				if mods == 0 && !doc.Composing() {
-					if cs.editor.deleteChip(key) || cs.editor.caretAtEnd() && (cs.offerKey(st, opts, key) || cs.recallKey(st, opts.ThreadID, key)) {
-						return true
-					}
+				if !doc.Composing() && (cs.editor.deleteChip(key, mods) || mods == 0 && (cs.offerKey(st, opts, key) || cs.recallKey(st, opts.ThreadID, key))) {
+					return true
 				}
 				empty := doc.Document().Text().Len() == 0
 				sug := ui.Untrack(offeredSuggestionFn)
@@ -1745,6 +1743,10 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 						LineHeight:  composerEditorLineHeight,
 						Theme:       composerEditorTheme(k.text, k.muted),
 						OnKey:       onKey,
+						// The arrows go through the messages sent past one that ends in code.
+						KeyFirst: func(key ui.Key, mods ui.Modifiers) bool {
+							return mods == 0 && !doc.Composing() && cs.recalled() && cs.recallKey(st, opts.ThreadID, key)
+						},
 						WindowKey: func(key ui.Key, mods ui.Modifiers) {
 							if st != nil && st.WindowShortcut != nil {
 								st.WindowShortcut(mods, key)

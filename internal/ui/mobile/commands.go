@@ -154,7 +154,7 @@ func renderDraftOffers(st *state.AppState, s *Shell, threadID string, chatHeight
 		active            bool
 	}
 	searching := func() search {
-		query, ok := s.chips.Query(s.draftTextSig.Get())
+		query, ok := thread.MentionQuery(s.draftTextSig.Get())
 		if !ok {
 			return search{}
 		}

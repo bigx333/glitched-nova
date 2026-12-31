@@ -4,7 +4,6 @@ import (
 	"slices"
 	"strings"
 	"unicode"
-	"unicode/utf8"
 )
 
 // MentionChips are the mentions picked for a draft. The draft has each as
@@ -55,26 +54,14 @@ func endsMention(rest []rune) bool {
 	return len(rest) == 0 || unicode.IsSpace(rest[0])
 }
 
-// Query is MentionQuery, but for a draft that ends in a chip.
-func (c *MentionChips) Query(draft string) (string, bool) {
-	q, ok := MentionQuery(draft)
-	if !ok {
-		return "", false
-	}
-	if chips := c.Ranges(draft); len(chips) > 0 && chips[len(chips)-1][1] == utf8.RuneCountInString(draft) {
-		return "", false
-	}
-	return q, true
-}
-
 // Cut finds what an edit from before to after left of a chip that it deleted
 // a part of: the runes of after from start up to end.
 func (c *MentionChips) Cut(before, after string) (start, end int, ok bool) {
 	chips := c.Ranges(before)
-	if len(chips) == 0 || len(after) >= len(before) {
+	a, b := []rune(before), []rune(after)
+	if len(chips) == 0 || len(b) >= len(a) {
 		return 0, 0, false
 	}
-	a, b := []rune(before), []rune(after)
 	from := 0
 	for from < len(b) && a[from] == b[from] {
 		from++
