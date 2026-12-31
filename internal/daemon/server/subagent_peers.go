@@ -112,7 +112,7 @@ func (s *Server) handleSubagentPeer(ctx context.Context, req protocol.Request) (
 	}
 	if p.Start != nil && p.Draft != nil && p.Draft.PermissionMode != "" && t.Subagent.Status == protocol.SubagentStatusDraft {
 		// It may be from a start that failed, and the user lowered it since.
-		if _, err := s.store.UpdateThread(ctx, protocol.ThreadUpdateParams{ID: t.ID, PermissionMode: &p.Draft.PermissionMode, KeepLowerAccess: true}); err != nil {
+		if _, err := s.engine.ChangeThread(ctx, protocol.ThreadUpdateParams{ID: t.ID, PermissionMode: &p.Draft.PermissionMode, KeepLowerAccess: true}); err != nil {
 			return nil, err
 		}
 		if t, err = s.store.GetThread(ctx, t.ID); err != nil {

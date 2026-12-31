@@ -148,6 +148,38 @@ func TestAllowedPlanGoesByTheAccessOfThatMoment(t *testing.T) {
 	}
 }
 
+// An access that is picked while the answer is on its way comes after it.
+func TestAccessIsNotChangedInTheMiddleOfAnAnswer(t *testing.T) {
+	ctx := t.Context()
+	eng, st, _ := newMockEngine(t, planTurn())
+	th, err := st.CreateThread(ctx, protocol.ThreadCreateParams{Title: "T", ProviderID: provider.MockDriverID, ModelID: "mock-fast", PermissionMode: protocol.PermissionPlan, AccessBeforePlan: protocol.PermissionFullAccess})
+	if err != nil {
+		t.Fatal(err)
+	}
+	openPlan(t, eng, st, th.ID)
+	ask, changed := protocol.PermissionSupervised, make(chan error, 1)
+	eng.allowPlan(ctx, eng.session(th.ID), func(after protocol.PermissionMode) error {
+		go func() {
+			_, err := eng.ChangeThread(ctx, protocol.ThreadUpdateParams{ID: th.ID, PermissionMode: &ask})
+			changed <- err
+		}()
+		time.Sleep(50 * time.Millisecond)
+		if now, _ := st.GetThread(ctx, th.ID); after != protocol.PermissionFullAccess || now.PermissionMode != protocol.PermissionPlan {
+			t.Errorf("the agent gets %s, the thread has %s", after, now.PermissionMode)
+		}
+		return nil
+	})
+	if err := <-changed; err != nil {
+		t.Fatal(err)
+	}
+	if now, _ := st.GetThread(ctx, th.ID); now.PermissionMode != ask {
+		t.Errorf("the thread has %s, not what was picked last", now.PermissionMode)
+	}
+	if !eng.hasMoreAccess(eng.session(th.ID)) {
+		t.Error("the agent still gets messages")
+	}
+}
+
 // Once the agent is gone, a yes to its plan changes nothing.
 func TestAPlanOfAnAgentThatIsGoneGivesNoAccess(t *testing.T) {
 	ctx := t.Context()
