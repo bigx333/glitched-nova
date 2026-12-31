@@ -1853,8 +1853,13 @@ func (s *Store) ReopenRun(ctx context.Context, id string) error {
 }
 
 // UpdateRunStatus updates a run's lifecycle status, optional error, usage, and completed_at.
-func (s *Store) UpdateRunStatus(ctx context.Context, id string, status protocol.RunStatus, providerSessionID, errMsg string, usage *protocol.TokenUsage, completedAt *time.Time) error {
+// With texts, which need a status that isn't running, it also stores those, or neither.
+func (s *Store) UpdateRunStatus(ctx context.Context, id string, status protocol.RunStatus, providerSessionID, errMsg string, usage *protocol.TokenUsage, completedAt *time.Time, texts ...protocol.Message) error {
 	usageJSON, err := marshalOptionalJSON(usage)
+	if err != nil {
+		return err
+	}
+	stmts, err := messageUpdates(texts)
 	if err != nil {
 		return err
 	}
@@ -1873,7 +1878,10 @@ func (s *Store) UpdateRunStatus(ctx context.Context, id string, status protocol.
 			// A late provider callback after a stop or a replayed completion
 			// must never produce a new report for an already settled run.
 			if runIsOver(protocol.RunStatus(asString(rows.Values[0][4]))) {
-				return nil
+				if len(stmts) > 0 {
+					_, err = writer.Transaction(ctx, stmts)
+				}
+				return err
 			}
 		}
 		if status == protocol.RunStatusRunning && runIsOver(protocol.RunStatus(asString(rows.Values[0][4]))) {
@@ -1899,12 +1907,10 @@ func (s *Store) UpdateRunStatus(ctx context.Context, id string, status protocol.
 			usageJSON = rows.Values[0][2]
 		}
 
-		stmts := []sqlite.Statement{
-			{
-				SQL:  `UPDATE runs SET status = ?, provider_session_id = ?, error = ?, usage_json = ?, completed_at = ? WHERE id = ?`,
-				Args: []any{string(status), providerSessionID, errMsg, usageJSON, nullTime(completedAt), id},
-			},
-		}
+		stmts = append(stmts, sqlite.Statement{
+			SQL:  `UPDATE runs SET status = ?, provider_session_id = ?, error = ?, usage_json = ?, completed_at = ? WHERE id = ?`,
+			Args: []any{string(status), providerSessionID, errMsg, usageJSON, nullTime(completedAt), id},
+		})
 
 		if status == protocol.RunStatusCompleted || status == protocol.RunStatusInterrupted || status == protocol.RunStatusAborted || status == protocol.RunStatusFailed {
 			thrStatus := protocol.ThreadStatusIdle
@@ -2344,39 +2350,44 @@ func (s *Store) GetMessage(ctx context.Context, id string) (protocol.Message, er
 	return msg, err
 }
 
+func messageUpdate(msg protocol.Message) (sqlite.Statement, error) {
+	if msg.ID == "" {
+		return sqlite.Statement{}, fmt.Errorf("%w: message id is required", ErrInvalidInput)
+	}
+	partsJSON, err := marshalOptionalJSON(msg.Parts)
+	if err != nil {
+		return sqlite.Statement{}, err
+	}
+	attJSON, err := marshalOptionalJSON(msg.Attachments)
+	if err != nil {
+		return sqlite.Statement{}, err
+	}
+	usageJSON, err := marshalOptionalJSON(msg.Usage)
+	if err != nil {
+		return sqlite.Statement{}, err
+	}
+	thoughts, err := thoughtsJSON(msg.Thoughts)
+	if err != nil {
+		return sqlite.Statement{}, err
+	}
+	return sqlite.Statement{
+		SQL: `UPDATE messages
+		      SET status = ?, text = ?, reasoning = ?, thoughts_json = ?, parts_json = ?, attachments_json = ?, model_id = ?, usage_json = ?, updated_at = ?
+		      WHERE id = ? AND (status = 'streaming' OR ? != 'streaming')`,
+		Args: []any{msg.Status, msg.Text, msg.Reasoning, thoughts, partsJSON, attJSON, msg.ModelID, usageJSON, timeToInt64(nowUTC()), msg.ID, msg.Status},
+	}, nil
+}
+
 // UpdateMessage updates mutable streaming/final fields on an existing message.
 //
 // A message that has ended stays as it is if msg is still streaming: that is
 // an older state of it, written late. The result is ErrNotFound then.
 func (s *Store) UpdateMessage(ctx context.Context, msg protocol.Message) (protocol.Message, error) {
-	if msg.ID == "" {
-		return protocol.Message{}, fmt.Errorf("%w: message id is required", ErrInvalidInput)
-	}
-	partsJSON, err := marshalOptionalJSON(msg.Parts)
+	update, err := messageUpdate(msg)
 	if err != nil {
 		return protocol.Message{}, err
 	}
-	attJSON, err := marshalOptionalJSON(msg.Attachments)
-	if err != nil {
-		return protocol.Message{}, err
-	}
-	usageJSON, err := marshalOptionalJSON(msg.Usage)
-	if err != nil {
-		return protocol.Message{}, err
-	}
-	thoughts, err := thoughtsJSON(msg.Thoughts)
-	if err != nil {
-		return protocol.Message{}, err
-	}
-	nowNS := timeToInt64(nowUTC())
-	results, err := s.WriteTx(ctx, []sqlite.Statement{
-		{
-			SQL: `UPDATE messages
-			      SET status = ?, text = ?, reasoning = ?, thoughts_json = ?, parts_json = ?, attachments_json = ?, model_id = ?, usage_json = ?, updated_at = ?
-			      WHERE id = ? AND (status = 'streaming' OR ? != 'streaming')`,
-			Args: []any{msg.Status, msg.Text, msg.Reasoning, thoughts, partsJSON, attJSON, msg.ModelID, usageJSON, nowNS, msg.ID, msg.Status},
-		},
-	})
+	results, err := s.WriteTx(ctx, []sqlite.Statement{update})
 	if err != nil {
 		return protocol.Message{}, err
 	}
@@ -2384,6 +2395,32 @@ func (s *Store) UpdateMessage(ctx context.Context, msg protocol.Message) (protoc
 		return protocol.Message{}, ErrNotFound
 	}
 	return s.GetMessage(ctx, msg.ID)
+}
+
+// StoreTexts is UpdateMessage for several messages: all of them or none. Those
+// that are deleted meanwhile are left out.
+func (s *Store) StoreTexts(ctx context.Context, msgs []protocol.Message) error {
+	if len(msgs) == 0 {
+		return nil
+	}
+	updates, err := messageUpdates(msgs)
+	if err != nil {
+		return err
+	}
+	_, err = s.WriteTx(ctx, updates)
+	return err
+}
+
+func messageUpdates(msgs []protocol.Message) ([]sqlite.Statement, error) {
+	var updates []sqlite.Statement
+	for _, msg := range msgs {
+		update, err := messageUpdate(msg)
+		if err != nil {
+			return nil, err
+		}
+		updates = append(updates, update)
+	}
+	return updates, nil
 }
 
 func thoughtsJSON(thoughts []protocol.Thought) (string, error) {

@@ -2846,3 +2846,22 @@ func TestAntigravitySignIn(t *testing.T) {
 		}
 	}
 }
+
+// A restart of the daemon can cut a reply off before all of it was stored. A chat
+// that is open still has the rest.
+func TestCutOffReplyKeepsTheTextThatTheAppHas(t *testing.T) {
+	for _, status := range []string{"streaming", "complete"} {
+		s := state.NewAppState(nil)
+		s.ActiveMessages["t"] = []protocol.Message{{ID: "a1", ThreadID: "t", Role: protocol.RoleAssistant, Status: status, Text: "The start. The end."}}
+		stored := func(text string) protocol.Message {
+			s.ApplyMessageList("t", protocol.MessageListResult{Messages: []protocol.Message{{ID: "a1", ThreadID: "t", Role: protocol.RoleAssistant, Status: "aborted", Text: text}}})
+			return s.ActiveMessages["t"][0]
+		}
+		if got := stored("The start."); got.Text != "The start. The end." || got.Status != "aborted" {
+			t.Errorf("%s: %q, %s", status, got.Text, got.Status)
+		}
+		if got := stored("Something else"); got.Text != "Something else" {
+			t.Errorf("%s: %q", status, got.Text)
+		}
+	}
+}
