@@ -15,7 +15,7 @@ import (
 func TestTitleComesBeforeTheMachine(t *testing.T) {
 	st := seededAppState(&mockMobileBackend{}, &mockMobileHubs{})
 	now := time.Now()
-	captain := protocol.Thread{ID: "cap", Kind: protocol.ThreadKindCaptain, Title: "Release Captain", CreatedAt: now, UpdatedAt: now}
+	captain := protocol.Thread{ID: "cap", Kind: protocol.ThreadKindCaptain, Title: "Release Captain of the phone app", CreatedAt: now, UpdatedAt: now}
 	st.Captains, st.Threads = append(st.Captains, captain), append(st.Threads, captain)
 	sh := NewShell()
 	messagesLoaded(st, sh, "cap")

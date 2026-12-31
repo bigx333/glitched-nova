@@ -55,6 +55,17 @@ func TestPhoneCaptainAccess(t *testing.T) {
 	}
 }
 
+// A Captain that was promoted from a chat with the default access has none of
+// its own. Its button shows what it may do.
+func TestPhoneCaptainShowsTheDefaultAccess(t *testing.T) {
+	_, st, sh, tt := settingsPhone(t)
+	st.Preferences.DefaultPermissions = protocol.PermissionFullAccess
+	st.UpsertThread(protocol.Thread{ID: "cap-1", Kind: protocol.ThreadKindCaptain, Title: "Kirk", Status: protocol.ThreadStatusIdle})
+	sh.openThread(st, "cap-1")
+	advanceFrames(tt, 600*time.Millisecond)
+	findRect(t, tt, "Access Full access")
+}
+
 // A thread without an access of its own shows the default, not the next chat's.
 func TestPhoneShowsTheDefaultAccessOfAThread(t *testing.T) {
 	st := state.NewAppState(nil)

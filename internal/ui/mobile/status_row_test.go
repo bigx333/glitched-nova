@@ -16,7 +16,10 @@ func statusPhone(t *testing.T, width float32, kind protocol.ThreadKind, vm strin
 	st := seededAppState(&mockMobileBackend{}, &mockMobileHubs{})
 	st.UpsertHost(protocol.Host{ID: "host-boat", Name: "build", Kind: protocol.HostKindSandbox, Enabled: true,
 		Sandbox: &protocol.HostSandboxMeta{SandboxID: "vm", ProviderID: protocol.SandboxProviderBoat, SandboxState: vm}})
-	st.UpsertThread(protocol.Thread{ID: "x", Kind: kind, Title: "Kirk", HostID: "host-boat", Branch: "main", ProviderID: "claude", ModelID: "a-model-with-a-long-name",
+	st.SetHostProviders("host-boat", []protocol.ProviderInfo{{ID: "claude", Name: "Claude", Available: true, Authenticated: true, Models: []protocol.ModelInfo{
+		{ID: "long", ProviderID: "claude", Name: "A model with a long name", Enabled: true, SupportsEffort: true, Speeds: []protocol.ModelSpeed{protocol.ModelSpeedFast}},
+	}}})
+	st.UpsertThread(protocol.Thread{ID: "x", Kind: kind, Title: "Kirk", HostID: "host-boat", Branch: "main", ProviderID: "claude", ModelID: "long",
 		Effort: protocol.EffortXHigh, Speed: protocol.ModelSpeedFast, PermissionMode: protocol.PermissionFullAccess, Status: protocol.ThreadStatusIdle,
 		DiffStat: &protocol.DiffStat{Additions: 12, Deletions: 3}})
 	sh := NewShell()
@@ -53,7 +56,12 @@ func TestPhoneCaptainHasNoDiffStat(t *testing.T) {
 func TestPhoneAccessButtonFits(t *testing.T) {
 	check := func(name string, width float32) {
 		tt := statusPhone(t, width, protocol.ThreadKindCaptain, "running")
-		model := findRect(t, tt, "Model a-model-with-a-lo… · Extra high")
+		model := findRect(t, tt, "Model A model with a lo… · Extra high")
+		findRect(t, tt, "Speed Fast")
+		// The name gives way before the effort is cut, as it is at 320.
+		if effort, whole := findRect(t, tt, "Extra high"), navTextWidth(MetaStrong, "Extra high"); width >= 360 && effort.W < whole-0.5 {
+			t.Errorf("%s, %v wide: the effort has %v of %v", name, width, effort.W, whole)
+		}
 		access, attach := findRect(t, tt, "Access Full access"), findRect(t, tt, "Attach photos or files")
 		if access.W < HitMin || access.H < HitMin {
 			t.Errorf("%s: the access button is %v by %v", name, access.W, access.H)

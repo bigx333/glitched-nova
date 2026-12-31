@@ -287,7 +287,10 @@ func renderTouchComposer(
 							ui.Dynamic(func() {
 								_ = st.Track(state.DomainThreads, state.DomainData)
 								_ = s.track()
-								provID, modelID, effort, speed, perm, hostID, _, _, isCaptain, _, _ := configOf()
+								provID, modelID, effort, speed, perm, hostID, _, th, isCaptain, _, _ := configOf()
+								if th != nil {
+									perm = st.ThreadAccess(th) // also a Captain's that is the default
+								}
 								// The hub can't change a Captain that it is still making.
 								access := !isCaptain || !state.IsPendingLaunchID(threadID)
 								renderComposerChips(st, s, theme.Current(), provID, modelID, hostID, effort, speed, perm, access)
