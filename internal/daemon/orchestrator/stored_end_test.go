@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/plugins/sqlite"
+
 	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/daemon/runtime/git"
 	"glitched-nova/internal/daemon/store"
@@ -35,10 +37,15 @@ func checkStoredEnd(t *testing.T, eng *Engine, as *activeSession, runID, before 
 	defer free()
 	go finish()
 	waitUntil(t, 3*time.Second, func() bool {
-		return eng.endUnstored(as.threadID) || len(hook) > 0
+		return eng.retryingEnd(as.threadID) || len(hook) > 0
 	}, "the turn didn't try to end")
 	if got := r.heard(); got != "" || len(hook) != 0 {
 		t.Errorf("before the write succeeded an app heard %q and %d hooks ran", got, len(hook))
+	}
+	// This is what crash recovery would see while the transaction fails.
+	beforeRun, err := eng.store.GetRun(t.Context(), runID)
+	if err != nil || beforeRun.CompletedAt != nil || beforeRun.Status != protocol.RunStatusRunning && beforeRun.Status != protocol.RunStatusWaiting {
+		t.Errorf("run already ended without its event: %s, %v", beforeRun.Status, err)
 	}
 	free()
 	select {
@@ -167,9 +174,8 @@ func TestForkWaitsForStoredText(t *testing.T) {
 	}
 }
 
-// A failed insert leaves the capture queued. It mustn't put the checkpoint
-// back after rollback has removed everything past the previous turn.
-func TestRollbackWaitsForCheckpoint(t *testing.T) {
+func checkpointTurn(t *testing.T) (*lastTextRig, protocol.Checkpoint) {
+	t.Helper()
 	r := newLastTextRig(t)
 	ctx := t.Context()
 	dir := t.TempDir()
@@ -186,6 +192,14 @@ func TestRollbackWaitsForCheckpoint(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return r, cp
+}
+
+// A failed insert leaves the capture queued. It mustn't put the checkpoint
+// back after rollback has removed everything past the previous turn.
+func TestRollbackWaitsForCheckpoint(t *testing.T) {
+	ctx := t.Context()
+	r, cp := checkpointTurn(t)
 	free := sync.OnceFunc(failStatement(t, r.st, "INSERT ON checkpoints"))
 	defer free()
 	r.end()
@@ -206,8 +220,11 @@ func TestRollbackWaitsForCheckpoint(t *testing.T) {
 		_, err := r.eng.RollbackThread(ctx, "", protocol.ThreadRollbackParams{ThreadID: r.th.ID, CheckpointID: cp.ID})
 		return err
 	}
-	err = rollback()
 	var rpcErr *protocol.RPCError
+	if preview, err := r.eng.PreviewRollback(ctx, protocol.ThreadRollbackParams{ThreadID: r.th.ID}); !errors.As(err, &rpcErr) || !rpcErr.Retryable || preview.CheckpointID != "" {
+		t.Errorf("offered an older checkpoint during capture: %q, %v", preview.CheckpointID, err)
+	}
+	err := rollback()
 	if !errors.As(err, &rpcErr) || rpcErr.Code != protocol.ErrCodePrecondition || !strings.Contains(err.Error(), "isn't saved yet") {
 		t.Errorf("rollback with a checkpoint pending: %v", err)
 	}
@@ -243,4 +260,185 @@ func TestInputWaitsForFirstEndWrite(t *testing.T) {
 		runs, err := r.st.ListRuns(t.Context(), r.th.ID)
 		return err == nil && len(runs) == 2
 	}, "the next turn didn't start after recovery")
+}
+
+// Fail the very last insert. Neither the run and thread projections nor
+// the events in front of it may survive without the checkpoint request.
+func TestTurnAndCheckpointCommitTogether(t *testing.T) {
+	r := newLastTextRig(t)
+	ctx := t.Context()
+	as := sessionFor(t, r.eng, r.th.ID)
+	id, _ := activeSessionState(r.eng, r.th.ID)
+	r.eng.snapshots = git.NewSnapshotManager(git.NewRunner(), t.TempDir())
+	as.cwd = t.TempDir()
+	free := sync.OnceFunc(failStatement(t, r.st, "INSERT ON effect_outbox WHEN NEW.kind = 'checkpoint.capture'"))
+	defer free()
+	r.end()
+	waitUntil(t, 3*time.Second, func() bool { return r.eng.retryingEnd(r.th.ID) }, "didn't attempt the checkpoint write")
+	th, err := r.st.GetThread(ctx, r.th.ID)
+	if err != nil || th.ActiveRunID != id || th.Status != protocol.ThreadStatusWorking || th.LastTurnEndedAt != nil {
+		t.Errorf("thread before commit: active %q, status %q, %v", th.ActiveRunID, th.Status, err)
+	}
+	if run, err := r.st.GetRun(ctx, id); err != nil || run.Status != protocol.RunStatusRunning || run.CompletedAt != nil {
+		t.Errorf("run before commit: %s, %v", run.Status, err)
+	}
+	if heard := r.heard(); heard != "" {
+		t.Errorf("heard %s before commit", heard)
+	}
+	free()
+	waitUntil(t, 5*time.Second, func() bool { return !r.eng.turnEnding(r.th.ID) }, "turn didn't commit")
+	if heard := r.heard(); heard != "turn_end, run_end" {
+		t.Errorf("heard %q", heard)
+	}
+	effects, err := r.st.EventSink().ListOutboxEffects(ctx, r.th.ID, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	captures := 0
+	for _, ef := range effects {
+		if ef.Kind == EffectCheckpointCapture {
+			captures++
+		}
+	}
+	if captures != 1 {
+		t.Errorf("got %d captures", captures)
+	}
+}
+
+func TestBackgroundFirstWriteHoldsThread(t *testing.T) {
+	r := newLastTextRig(t)
+	as := sessionFor(t, r.eng, r.th.ID)
+	r.eng.backgroundWorkChanged(as, []provider.BackgroundWork{{Started: time.Now()}})
+	r.eng.handleProviderEvent(t.Context(), as, turnEndEvent(nil))
+	// Block the first status write before SQLite, so that another input
+	// can still be stored. No attempt has returned an error yet.
+	r.eng.unstoredMu.Lock()
+	resume := sync.OnceFunc(r.eng.unstoredMu.Unlock)
+	defer resume()
+	as.mu.Lock()
+	as.work, as.wakeBy = nil, time.Time{}
+	r.eng.timeWaitLocked(as, as.waiting)
+	as.mu.Unlock()
+	waitUntil(t, 3*time.Second, func() bool {
+		as.mu.Lock()
+		defer as.mu.Unlock()
+		return as.waiting == nil
+	}, "the wait didn't expire")
+	sent, err := r.eng.SendMessage(t.Context(), "", protocol.MessageSendParams{ThreadID: r.th.ID, Text: "next"})
+	if err != nil || sent.Queued == nil {
+		t.Errorf("input during the first write: %+v, %v", sent, err)
+	}
+	resume()
+	waitUntil(t, 5*time.Second, func() bool {
+		runs, err := r.st.ListRuns(t.Context(), r.th.ID)
+		return err == nil && len(runs) == 2 && runs[0].Status == protocol.RunStatusCompleted
+	}, "next input wasn't released")
+}
+
+func TestStopDoesNotWaitForStorage(t *testing.T) {
+	for _, when := range []string{"background", "follow-up", "run event"} {
+		t.Run(when, func(t *testing.T) {
+			ctx := t.Context()
+			var eng *Engine
+			var as *activeSession
+			var id string
+			if when == "follow-up" {
+				_, eng, as, _, id = startUnackedSteerThread(t)
+				eng.followUpWindow = time.Minute
+				eng.handleProviderEvent(ctx, as, turnEndEvent(nil))
+				as.mu.Lock()
+				as.followUp.started = true
+				as.mu.Unlock()
+			} else {
+				r := newLastTextRig(t)
+				eng, as = r.eng, sessionFor(t, r.eng, r.th.ID)
+				id, _ = activeSessionState(eng, r.th.ID)
+				eng.backgroundWorkChanged(as, []provider.BackgroundWork{{Started: time.Now()}})
+				eng.handleProviderEvent(ctx, as, turnEndEvent(nil))
+			}
+			var free func()
+			if when == "run event" {
+				free = sync.OnceFunc(failStatement(t, eng.store, runEndInsert))
+			} else {
+				// Reject every write, including the Stop command itself.
+				readOnly := func(setting string) {
+					t.Helper()
+					if err := eng.store.WithWriteLock(ctx, func(db *sqlite.DB) error {
+						_, err := db.Execute(ctx, "PRAGMA query_only = "+setting)
+						return err
+					}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				readOnly("ON")
+				free = sync.OnceFunc(func() { readOnly("OFF") })
+			}
+			defer free()
+			stopped := make(chan error, 1)
+			go func() { stopped <- eng.StopThread(ctx, "", protocol.ThreadStopParams{ThreadID: as.threadID}) }()
+			select {
+			case err := <-stopped:
+				if (err == nil) != (when == "run event") {
+					t.Errorf("Stop returned %v", err)
+				}
+			case <-time.After(2 * time.Second):
+				t.Error("Stop waited for the database")
+			}
+			if as.session.(*provider.MockSession).StopCount() == 0 {
+				t.Error("Stop did not reach the agent")
+			}
+			unlocked := make(chan struct{})
+			go func() { eng.threadLocks.Lock(as.threadID)(); close(unlocked) }()
+			select {
+			case <-unlocked:
+			case <-time.After(time.Second):
+				t.Error("the retry holds the thread lock")
+			}
+			free()
+			waitUntil(t, 5*time.Second, func() bool {
+				run, err := eng.store.GetRun(ctx, id)
+				return err == nil && run.Status == protocol.RunStatusInterrupted && !eng.retryingEnd(as.threadID)
+			}, "the stopped run wasn't stored after recovery")
+		})
+	}
+}
+
+func TestLatestCheckpointFailed(t *testing.T) {
+	ctx := t.Context()
+	r, previous := checkpointTurn(t)
+	sink := r.st.EventSink()
+	free := sync.OnceFunc(failStatement(t, r.st, "INSERT ON checkpoints"))
+	defer free()
+	r.end()
+	var failed store.OutboxEffect
+	waitUntil(t, 8*time.Second, func() bool {
+		effects, err := sink.ListOutboxEffects(ctx, r.th.ID, store.OutboxStatusFailed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, ef := range effects {
+			if ef.Kind == EffectCheckpointCapture {
+				failed = ef
+				return ef.Attempts == 3
+			}
+		}
+		return false
+	}, "capture didn't exhaust its retries")
+	preview := func() (protocol.ThreadRollbackPreview, error) {
+		return r.eng.PreviewRollback(ctx, protocol.ThreadRollbackParams{ThreadID: r.th.ID})
+	}
+	var rpcErr *protocol.RPCError
+	if got, err := preview(); !errors.As(err, &rpcErr) || rpcErr.Retryable || got.CheckpointID != "" || !strings.Contains(err.Error(), "checkpoint") {
+		t.Errorf("latest preview after failure: %q, %v", got.CheckpointID, err)
+	}
+	free()
+	// A newer successful capture supersedes the failure.
+	_, err := r.eng.commitAndPublish(ctx, store.CommitRequest{ThreadID: r.th.ID, Effects: []store.EffectInput{{Kind: failed.Kind, Payload: failed.Payload, ReplaySafe: true}}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, 5*time.Second, func() bool {
+		got, err := preview()
+		return err == nil && got.CheckpointID != "" && got.CheckpointID != previous.ID
+	}, "the new checkpoint wasn't offered")
 }

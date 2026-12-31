@@ -4,9 +4,11 @@ import (
 	"context"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"glitched-nova/internal/daemon/provider"
+	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
 )
 
@@ -195,24 +197,60 @@ func (e *Engine) carryWait(as *activeSession) {
 	}
 }
 
-// stopWait ends the held run of a thread that is stopped. What still runs
-// then holds no later run either.
-func (e *Engine) stopWait(as *activeSession) {
+// A wait accepts new input until someone takes it to end the run. The
+// first write can block before untilStored knows that it needs to retry.
+func (as *activeSession) endingWaitLocked() bool {
+	return as.held != nil && as.waiting == nil && as.followUp == nil
+}
+
+func (e *Engine) endingWait(threadID string) bool {
+	as := e.session(threadID)
 	if as == nil {
-		return
+		return false
+	}
+	as.mu.Lock()
+	defer as.mu.Unlock()
+	return as.endingWaitLocked()
+}
+
+// stopWait takes the wait or follow-up before Stop reaches the provider.
+// The caller runs the returned function after releasing the thread lock.
+func (e *Engine) stopWait(as *activeSession) func() {
+	if as == nil {
+		return nil
 	}
 	as.mu.Lock()
 	as.stoppedAt = time.Now()
 	as.stoppedRunID = as.activeRunID
 	w, held := takeWaitLocked(as), as.held
+	fu := takeFollowUpLocked(as)
 	as.mu.Unlock()
-	if w != nil {
-		e.endWait(as, w, protocol.RunStatusInterrupted, "", false)
-		return
+	if w == nil && (fu == nil || fu.finish == nil) {
+		if held == nil {
+			return nil
+		}
+		return func() { as.awaitRelease(held) }
 	}
-	// Another goroutine may be about to hold the run or to end its wait. It sees
-	// stoppedAt and needs no thread lock before the run's end is stored.
-	as.awaitRelease(held)
+
+	// Normally Stop returns with the run stored. If storage fails, let
+	// Stop return on the first failure while untilStored keeps trying.
+	done := make(chan struct{})
+	release := sync.OnceFunc(func() { close(done) })
+	e.unstoredEnds.Store(as.threadID, release)
+	return func() {
+		go func() {
+			defer release()
+			defer e.unstoredEnds.Delete(as.threadID)
+			if w != nil {
+				e.endWait(as, w, protocol.RunStatusInterrupted, "", false)
+			} else if fu.started {
+				fu.finish("interrupted", "", false)
+			} else {
+				fu.finish("settled", "", false)
+			}
+		}()
+		<-done
+	}
 }
 
 // awaitRelease waits until the store no longer has w, if any, as waiting. The
@@ -275,26 +313,21 @@ func (e *Engine) endWait(as *activeSession, w *waitingRun, status protocol.RunSt
 	if status == protocol.RunStatusFailed {
 		e.noteRunLimit(ctx, as, w.runID, errMsg)
 	}
-	if !e.untilStored(as, w.runID, func() error {
-		return e.updateRunStatus(ctx, w.runID, status, "", errMsg, nil, &now)
-	}) {
-		giveUp()
-		return
-	}
 	pending, _ := e.store.ListRuntimeRequests(ctx, protocol.RequestListParams{ThreadID: as.threadID, Status: protocol.RequestStatusPending})
+	update := store.RunUpdate{ID: w.runID, Status: status, Error: errMsg, CompletedAt: &now}
 	if len(pending) > 0 {
-		_ = e.store.UpdateThreadRuntimeStateIfRun(ctx, as.threadID, w.runID, protocol.ThreadStatusWaiting, "", true)
+		update.ThreadStatus, update.NeedsAttention = protocol.ThreadStatusWaiting, true
 	}
-	as.release(w)
-	e.syncKeepAwake()
 	end := protocol.DeltaEvent{Kind: protocol.DeltaRunEnd, ThreadID: as.threadID, RunID: w.runID, Timestamp: now,
 		RunEnd: e.runEnd(ctx, w.runID, status, errMsg, nil)}
 	hint := protocol.HintEvent{Table: protocol.TableThreads, Op: protocol.HintUpdate, EntityID: as.threadID, Timestamp: now,
 		Scopes: protocol.HintScopes{ProjectID: w.thread.ProjectID, ThreadID: as.threadID, RunID: w.runID}}
-	if !e.commitEnd(ctx, as, nil, &hint, end) {
+	if !e.commitEnd(ctx, as, update, nil, hint, end) {
 		giveUp()
 		return
 	}
+	as.release(w)
+	e.syncKeepAwake()
 	e.finishSettledRun(ctx, as, w.thread, w.runID, status, errMsg, len(pending) > 0, drain, w.stopEpoch, w.managedSubagent, w.dequeued)
 }
 

@@ -122,8 +122,12 @@ func TestDeletingAThreadAsksForWhatARollbackTook(t *testing.T) {
 		t.Helper()
 		var p protocol.ThreadRollbackPreview
 		for p.CheckpointID == "" || p.Running {
+			p = protocol.ThreadRollbackPreview{} // Running is omitted when false.
 			if err := e.user.Call(ctx, protocol.MethodThreadRollbackPreview, protocol.ThreadRollbackParams{ThreadID: id}, &p); err != nil {
-				t.Fatal(err)
+				var rpc *protocol.RPCError
+				if !errors.As(err, &rpc) || rpc.Code != protocol.ErrCodePrecondition || !rpc.Retryable {
+					t.Fatal(err)
+				}
 			}
 			time.Sleep(20 * time.Millisecond)
 		}

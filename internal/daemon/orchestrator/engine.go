@@ -1186,16 +1186,20 @@ func (e *Engine) commitAndPublish(
 	if err != nil {
 		return res, err
 	}
+	e.publishCommit(req.ThreadID, res, publishAfter)
+	return res, nil
+}
+
+func (e *Engine) publishCommit(threadID string, res store.CommitResult, publishAfter func([]store.StoredEvent)) {
 	if res.Duplicate {
-		return res, nil
+		return
 	}
 	if publishAfter != nil {
 		publishAfter(res.Events)
 	}
 	if len(res.EffectIDs) > 0 {
-		e.wakeLane(req.ThreadID)
+		e.wakeLane(threadID)
 	}
-	return res, nil
 }
 
 // --- Serialized Per-Thread Orchestration Commands ---
@@ -1470,6 +1474,9 @@ func (e *Engine) sendMessageWithExistingUserLocked(ctx context.Context, commandI
 			p.PermissionMode = permMode // It gets no more later on.
 			return e.enqueueMessageLocked(ctx, commandID, thread, p)
 		}
+		if e.retryingEnd(thread.ID) || delivery == "interrupt" && e.endingWait(thread.ID) {
+			return enqueue()
+		}
 		switch delivery {
 		case "queue":
 			return enqueue()
@@ -1564,7 +1571,7 @@ func (e *Engine) canSteer(threadID string, attachmentIDs []string) bool {
 	as.mu.Lock()
 	// Even before the first write returns, only a follow-up can take
 	// input once the current turn is ending.
-	live := !as.closed && as.session != nil && !as.managedSubagent && (!as.settling || as.followUp != nil)
+	live := !as.closed && as.session != nil && !as.managedSubagent && !as.endingWaitLocked() && (!as.settling || as.followUp != nil)
 	providerID := as.providerID
 	as.mu.Unlock()
 	if !live || e.retryingEnd(threadID) || e.hasMoreAccess(as) {
@@ -1986,7 +1993,13 @@ func (e *Engine) StopThread(ctx context.Context, commandID string, p protocol.Th
 		return fmt.Errorf("%w: threadId is required", store.ErrInvalidInput)
 	}
 	unlock := e.threadLocks.Lock(p.ThreadID)
-	defer unlock()
+	var finish func()
+	defer func() {
+		unlock()
+		if finish != nil {
+			finish()
+		}
+	}()
 
 	if rec, err := e.receiptOf(ctx, commandID, p.ThreadID, "thread.stop"); err != nil || rec != nil {
 		return err // stopped before; what runs by now came after it
@@ -2006,9 +2019,18 @@ func (e *Engine) StopThread(ctx context.Context, commandID string, p protocol.Th
 	e.cancelSubagentWake(p.ThreadID)
 
 	// Before all that ends the turn, which may also end by itself meanwhile.
-	unmark := e.session(p.ThreadID).markStop(p.Teardown)
-	e.stopWait(e.session(p.ThreadID))
+	as := e.session(p.ThreadID)
+	unmark := as.markStop(p.Teardown)
 	stoppedPrepRunID := e.notifyThreadStop(p.ThreadID)
+	if err := ctx.Err(); err != nil {
+		unmark()
+		return err
+	}
+	finish = e.stopWait(as)
+	if finish != nil {
+		// Stop the agent before trying to store the end of the wait.
+		e.stopSession(ctx, as, p.Teardown)
+	}
 
 	now := e.nowFn()
 	payload, _ := json.Marshal(turnInterruptEffectPayload{
@@ -2033,12 +2055,12 @@ func (e *Engine) StopThread(ctx context.Context, commandID string, p protocol.Th
 			},
 		},
 	}, nil)
-	if err != nil {
+	if err != nil && finish == nil && ctx.Err() != nil {
+		// A canceled request never reached the agent.
 		unmark()
 		return err
 	}
-	e.finishThreadFollowUp(p.ThreadID)
-	if stoppedPrepRunID != "" {
+	if err == nil && stoppedPrepRunID != "" {
 		e.EmitHint(ctx, protocol.TablePRAutopilot, protocol.HintUpdate, p.ThreadID, protocol.HintScopes{ThreadID: p.ThreadID})
 	}
 
@@ -2050,7 +2072,12 @@ func (e *Engine) StopThread(ctx context.Context, commandID string, p protocol.Th
 	// Execute stop immediately as well so StopTurn is responsive even if an effect
 	// lane is waiting on a blocking TurnControl hook.
 	e.noteStoppedRun(p.ThreadID, target.ActiveRunID)
-	e.stopActiveSessionLocked(ctx, p.ThreadID, p.Teardown)
+	if finish == nil {
+		e.stopActiveSessionLocked(ctx, p.ThreadID, p.Teardown)
+	}
+	if err != nil {
+		return err
+	}
 	if target.Subagent != nil && target.ActiveRunID != "" && (p.Teardown || !e.hasActiveRun(target.ID)) {
 		// A cold start may have no session to emit an interrupted event.
 		if err := e.updateRunStatus(ctx, target.ActiveRunID, protocol.RunStatusInterrupted, "", "", nil, &now); err != nil {
@@ -5708,77 +5735,29 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, ended *turnR
 			thread = updated
 		}
 	}
-	// Before the thread shows as idle: an idle thread with the times of the
-	// turn before would be compacted at once for that one's cache.
+	// A follow-up, like background work, ends this turn but keeps the
+	// run recoverable until we can commit its run_end.
+	update := store.RunUpdate{ID: runID, Status: runStatus, ProviderSessionID: providerSessionID,
+		Error: errMsg, Usage: runUsage, CompletedAt: &now, ThreadStatus: threadStatus, NeedsAttention: needsAttention}
+	if fu != nil || held != nil {
+		update.Status, update.CompletedAt = protocol.RunStatusWaiting, nil
+		if held != nil && !needsAttention {
+			update.ThreadStatus = protocol.ThreadStatusBackground
+		}
+	}
+	update.Answer = answerFrom(textSnap, answerAt)
 	if !superseded {
-		_ = e.store.UpdateThreadLastTurnEndedAt(ctx, as.threadID, now)
+		update.TurnEndedAt = &now
 		if runStatus == protocol.RunStatusCompleted && !cacheExpires.IsZero() {
 			ce := cacheExpires.UTC()
-			_ = e.store.UpdateThreadCacheExpires(ctx, as.threadID, &ce)
-		} else {
-			_ = e.store.UpdateThreadCacheExpires(ctx, as.threadID, nil)
+			update.CacheExpires = &ce
 		}
 	}
-	storedStatus, completedAt := runStatus, &now
-	if held != nil {
-		as.mu.Lock()
-		stopped := as.stoppedAt.After(held.since)
-		as.mu.Unlock()
-		if stopped { // holdRun ends it.
-			storedStatus = protocol.RunStatusInterrupted
-		} else {
-			storedStatus, completedAt = protocol.RunStatusWaiting, nil
-			if !needsAttention {
-				threadStatus = protocol.ThreadStatusBackground
-			}
-		}
-	}
-	if said := answerFrom(textSnap, answerAt); said != "" {
-		_ = e.store.SetRunAnswer(ctx, runID, said)
-	}
-	if storedStatus == protocol.RunStatusFailed {
+	if runStatus == protocol.RunStatusFailed {
 		e.noteRunLimit(ctx, as, runID, errMsg)
 	}
-	if !e.untilStored(as, runID, func() error {
-		return e.updateRunStatus(ctx, runID, storedStatus, providerSessionID, errMsg, runUsage, completedAt)
-	}) {
-		return
-	}
-	_ = e.store.UpdateThreadRuntimeStateIfRun(ctx, as.threadID, runID, threadStatus, "", needsAttention)
-
-	// 5. Record UsageLedger if token usage was reported.
-	if usage != nil && (usage.TotalTokens > 0 || usage.InputTokens > 0 || usage.OutputTokens > 0) {
-		u := *usage
-		if u.TotalTokens == 0 {
-			u.TotalTokens = u.InputTokens + u.OutputTokens + u.ReasoningTokens
-		}
-		_, _ = e.store.RecordUsage(ctx, store.UsageRecord{
-			ThreadID:   as.threadID,
-			RunID:      runID,
-			ProjectID:  thread.ProjectID,
-			ProviderID: as.providerID,
-			ModelID:    as.modelID,
-			Usage:      u,
-			RecordedAt: now,
-		})
-	}
-
-	// 6. Append synthetic Done entry to RunJournal (flushes immediately).
-	journalDone := func(outcome string) {
-		if j := e.store.Journal(); j != nil {
-			donePayload, _ := json.Marshal(map[string]any{"outcome": outcome, "status": runStatus, "error": errMsg})
-			_, _, _ = j.Append(as.threadID, store.JournalEntry{
-				Kind:      store.JournalKindDone,
-				RunID:     runID,
-				Payload:   donePayload,
-				Timestamp: now,
-			})
-		}
-	}
-	journalDone(turnOutcome)
-
-	// 7. Commit TurnEnd/RunEnd events + decoupled async checkpoint.capture effect
-	// AFTER turn completion so slow git hashing never blocks turn completion!
+	// Commit the run, the end events and the asynchronous checkpoint
+	// request together. Git capture itself can take longer.
 	turnEndDelta := protocol.DeltaEvent{
 		Kind:      protocol.DeltaTurnEnd,
 		ThreadID:  as.threadID,
@@ -5797,6 +5776,9 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, ended *turnR
 		RunID:     runID,
 		Timestamp: now,
 		RunEnd:    e.runEnd(ctx, runID, runStatus, errMsg, runUsage),
+	}
+	if update.Answer != "" {
+		runEndDelta.RunEnd.Answer = update.Answer
 	}
 	threadHint := protocol.HintEvent{
 		Table:     protocol.TableThreads,
@@ -5828,9 +5810,40 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, ended *turnR
 	if fu == nil && held == nil { // Otherwise the run's end waits for the follow-up or the work.
 		ends = append(ends, runEndDelta)
 	}
-	if !e.commitEnd(ctx, as, effects, &threadHint, ends...) {
+	if !e.commitEnd(ctx, as, update, effects, threadHint, ends...) {
 		return
 	}
+
+	// 5. Record UsageLedger if token usage was reported.
+	if usage != nil && (usage.TotalTokens > 0 || usage.InputTokens > 0 || usage.OutputTokens > 0) {
+		u := *usage
+		if u.TotalTokens == 0 {
+			u.TotalTokens = u.InputTokens + u.OutputTokens + u.ReasoningTokens
+		}
+		_, _ = e.store.RecordUsage(ctx, store.UsageRecord{
+			ThreadID:   as.threadID,
+			RunID:      runID,
+			ProjectID:  thread.ProjectID,
+			ProviderID: as.providerID,
+			ModelID:    as.modelID,
+			Usage:      u,
+			RecordedAt: now,
+		})
+	}
+
+	// 6. Append synthetic Done entry to RunJournal (flushes immediately).
+	journalDone := func(outcome string) {
+		if j := e.store.Journal(); j != nil {
+			donePayload, _ := json.Marshal(map[string]any{"outcome": outcome, "status": runStatus, "error": errMsg})
+			_, _, _ = j.Append(as.threadID, store.JournalEntry{
+				Kind:      store.JournalKindDone,
+				RunID:     runID,
+				Payload:   donePayload,
+				Timestamp: now,
+			})
+		}
+	}
+	journalDone(turnOutcome)
 
 	if errorMsgHintOp != "" && msgID != "" {
 		e.EmitHint(ctx, protocol.TableMessages, errorMsgHintOp, msgID, protocol.HintScopes{
@@ -5871,8 +5884,7 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, ended *turnR
 					close(done)
 				}
 			}
-			var hint *protocol.HintEvent
-			if outcome == "error" || outcome == "interrupted" { // The run was stored as completed.
+			if outcome == "error" || outcome == "interrupted" {
 				now, runStatus, errMsg = e.nowFn(), protocol.RunStatusFailed, said
 				if outcome == "interrupted" {
 					outcome, runStatus = "aborted", protocol.RunStatusInterrupted
@@ -5880,20 +5892,19 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, ended *turnR
 				if runStatus == protocol.RunStatusFailed {
 					e.noteRunLimit(ctx, as, runID, errMsg)
 				}
-				if !e.untilStored(as, runID, func() error {
-					return e.updateRunStatus(ctx, runID, runStatus, "", errMsg, nil, &now)
-				}) {
-					dequeued()
-					return
-				}
-				journalDone(outcome)
 				runEndDelta.Timestamp, runEndDelta.RunEnd.Status, runEndDelta.RunEnd.Error = now, runStatus, errMsg
 				threadHint.Timestamp = now
-				hint = &threadHint
 			}
-			if !e.commitEnd(ctx, as, nil, hint, runEndDelta) {
+			final := store.RunUpdate{ID: runID, Status: runStatus, Error: errMsg, CompletedAt: &now}
+			if needsAttention {
+				final.ThreadStatus, final.NeedsAttention = protocol.ThreadStatusWaiting, true
+			}
+			if !e.commitEnd(ctx, as, final, nil, threadHint, runEndDelta) {
 				dequeued()
 				return
+			}
+			if outcome == "error" || outcome == "aborted" {
+				journalDone(outcome)
 			}
 			e.finishSettledRun(ctx, as, thread, runID, runStatus, errMsg, needsAttention, drain, runStopEpoch, managedSubagent, dequeued)
 		}
@@ -5918,29 +5929,36 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, ended *turnR
 	e.finishSettledRun(ctx, as, thread, runID, runStatus, errMsg, needsAttention, drain, runStopEpoch, managedSubagent, nil)
 }
 
-// commitEnd retries just the event transaction, including the checkpoint it
-// schedules. Publish the same events an app will get on replay, once committed.
-func (e *Engine) commitEnd(ctx context.Context, as *activeSession, effects []store.EffectInput, hint *protocol.HintEvent, ends ...protocol.DeltaEvent) bool {
-	runID := ends[0].RunID
-	req := store.CommitRequest{ThreadID: as.threadID, Effects: effects}
+// commitEnd retries one transaction. A restart can see either a live run
+// or its end with the same events and checkpoint request as a live app.
+func (e *Engine) commitEnd(ctx context.Context, as *activeSession, update store.RunUpdate, effects []store.EffectInput, hint protocol.HintEvent, ends ...protocol.DeltaEvent) bool {
+	runID := update.ID
+	req := store.CommitRequest{ThreadID: as.threadID, RunUpdate: &update, Effects: effects}
 	for _, end := range ends {
 		raw, _ := json.Marshal(end)
 		req.Events = append(req.Events, store.EventInput{ThreadID: as.threadID, RunID: runID, EventType: string(protocol.RealtimeDelta), Payload: raw, OccurredAt: end.Timestamp})
 	}
-	if hint != nil {
-		raw, _ := json.Marshal(hint)
-		req.Events = append(req.Events, store.EventInput{ThreadID: as.threadID, RunID: runID, EventType: string(protocol.RealtimeHint), Payload: raw, OccurredAt: hint.Timestamp})
-	}
-	return e.untilStored(as, runID, func() error {
-		_, err := e.commitAndPublish(ctx, req, func(events []store.StoredEvent) {
-			for _, event := range events {
-				if ev, ok := StoredEventToRealtime(event); ok && event.Seq != 0 {
-					e.hub.Publish(ev)
-				}
-			}
+	raw, _ := json.Marshal(hint)
+	req.Events = append(req.Events, store.EventInput{ThreadID: as.threadID, RunID: runID, EventType: string(protocol.RealtimeHint), Payload: raw, OccurredAt: hint.Timestamp})
+	var res store.CommitResult
+	if !e.untilStored(as, runID, func() error {
+		return e.withUnstored(runID, func(texts []protocol.Message) error {
+			update.Texts = texts
+			var err error
+			res, err = e.store.EventSink().Commit(ctx, req)
+			return err
 		})
-		return err
+	}) {
+		return false
+	}
+	e.publishCommit(as.threadID, res, func(events []store.StoredEvent) {
+		for _, event := range events {
+			if ev, ok := StoredEventToRealtime(event); ok && event.Seq != 0 {
+				e.hub.Publish(ev)
+			}
+		}
 	})
+	return true
 }
 
 // finishSettledRun runs the work that follows a run's end: run-end hooks, the
@@ -7002,7 +7020,7 @@ func (e *Engine) hasActiveRun(threadID string) bool {
 	}
 	as.mu.Lock()
 	defer as.mu.Unlock()
-	return as.activeRunID != ""
+	return as.activeRunID != "" || as.endingWaitLocked()
 }
 
 func (e *Engine) hasLiveSession(threadID string) bool {

@@ -118,8 +118,11 @@ func (e *Engine) untilStored(as *activeSession, runID string, save func() error)
 	if stored(err) {
 		return true
 	}
-	e.unstoredEnds.Store(as.threadID, true)
-	defer e.unstoredEnds.Delete(as.threadID)
+	if release, held := e.unstoredEnds.LoadOrStore(as.threadID, nil); !held {
+		defer e.unstoredEnds.Delete(as.threadID)
+	} else if release != nil {
+		release.(func())() // Stop is waiting for this first attempt.
+	}
 	var canceled <-chan struct{}
 	if as.ctrl != nil {
 		canceled = as.ctrl.Context().Done()
