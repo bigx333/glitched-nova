@@ -88,6 +88,8 @@ func (e *Engine) QueueEdit(ctx context.Context, p protocol.MessageQueueEditParam
 	e.EmitHint(ctx, protocol.TableQueuedMessages, protocol.HintUpdate, item.ID, protocol.HintScopes{ThreadID: p.ThreadID})
 	if due && p.Action != protocol.QueueEditBegin {
 		e.sendAfterEditLocked(context.WithoutCancel(ctx), p.ThreadID)
+	} else if item.EditID == "" {
+		e.sendAskedLocked(context.WithoutCancel(ctx), p.ThreadID)
 	}
 	return protocol.MessageQueueEditResult{Item: item}, nil
 }

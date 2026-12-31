@@ -15,10 +15,13 @@ type askedNow struct {
 	stops uint64 // The thread's stop count then. A later stop calls it off.
 }
 
-// sendsNext has a queued message start the thread's next turn. The caller holds the
-// thread's lock.
-func (e *Engine) sendsNext(threadID, itemID string) {
-	asked := askedNow{stops: e.threadStopEpoch(threadID)}
+// sendsNext has a queued message start the thread's next turn, unless the thread was
+// stopped since its stop count was stops. The caller holds the thread's lock.
+func (e *Engine) sendsNext(threadID, itemID string, stops uint64) {
+	if stops != e.threadStopEpoch(threadID) {
+		return
+	}
+	asked := askedNow{stops: stops}
 	if was, ok := e.askedNow.Load(threadID); ok && was.(askedNow).stops == asked.stops {
 		asked.ids = slices.Clone(was.(askedNow).ids)
 	}
@@ -27,16 +30,33 @@ func (e *Engine) sendsNext(threadID, itemID string) {
 }
 
 // askedNext takes the first of those messages, or returns nil. The others wait for
-// that one's turn, like the rest of the queue.
+// that one's turn, like the rest of the queue. One that is being edited goes out
+// when that is over, see QueueEdit.
 func (e *Engine) askedNext(threadID string, queue []protocol.QueuedMessage) *protocol.QueuedMessage {
-	was, ok := e.askedNow.LoadAndDelete(threadID)
-	if !ok || was.(askedNow).stops != e.threadStopEpoch(threadID) {
+	was, ok := e.askedNow.Load(threadID)
+	if !ok {
 		return nil
 	}
-	if i := slices.IndexFunc(queue, func(qm protocol.QueuedMessage) bool { return slices.Contains(was.(askedNow).ids, qm.ID) }); i >= 0 {
-		return &queue[i]
+	var next *protocol.QueuedMessage
+	if was.(askedNow).stops == e.threadStopEpoch(threadID) {
+		if i := slices.IndexFunc(queue, func(qm protocol.QueuedMessage) bool { return slices.Contains(was.(askedNow).ids, qm.ID) }); i >= 0 {
+			next = &queue[i]
+		}
 	}
-	return nil
+	if next != nil && next.EditID != "" {
+		return nil
+	}
+	e.askedNow.Delete(threadID)
+	return next
+}
+
+// sendWhatWasAsked runs after a run's end is stored, see sendAskedLocked. Its callers may
+// hold the thread's lock.
+func (e *Engine) sendWhatWasAsked(threadID string) {
+	go func() {
+		defer e.threadLocks.Lock(threadID)()
+		e.sendAskedLocked(context.Background(), threadID)
+	}()
 }
 
 // sendAskedLocked is what an interrupted turn does with the queue once its end is
@@ -49,12 +69,11 @@ func (e *Engine) sendAskedLocked(ctx context.Context, threadID string) {
 	if err != nil || thread.Archived || e.threadBusy(thread) {
 		return
 	}
-	queue, _ := e.store.ListQueuedMessages(ctx, threadID)
-	switch next := e.askedNext(threadID, queue); {
-	case next == nil:
-	case next.EditID != "":
-		e.holdForEdit(ctx, *next)
-	default:
+	queue, err := e.store.ListQueuedMessages(ctx, threadID)
+	if err != nil {
+		return
+	}
+	if next := e.askedNext(threadID, queue); next != nil {
 		e.sendQueuedLocked(ctx, thread.ProjectID, *next)
 	}
 }

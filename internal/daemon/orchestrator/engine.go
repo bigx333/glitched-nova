@@ -1507,7 +1507,7 @@ func (e *Engine) sendMessageWithExistingUserLocked(ctx context.Context, commandI
 		if e.retryingEnd(thread.ID) || delivery == "interrupt" && e.endingWait(thread.ID) {
 			res, err := enqueue()
 			if err == nil && delivery == "interrupt" {
-				e.sendsNext(thread.ID, res.Queued.ID)
+				e.sendsNext(thread.ID, res.Queued.ID, e.threadStopEpoch(thread.ID))
 			}
 			return res, err
 		}
@@ -2859,7 +2859,7 @@ func (e *Engine) QueueSendNow(ctx context.Context, commandID, threadID, itemID s
 		if err == nil {
 			e.releaseQueue(context.WithoutCancel(ctx), threadID)
 		} else if endNotStored(err) { // It is still in the queue, and the turn was told to stop.
-			e.sendsNext(threadID, itemID)
+			e.sendsNext(threadID, itemID, e.threadStopEpoch(threadID))
 		}
 	}()
 
@@ -6142,10 +6142,7 @@ func (e *Engine) finishSettledRun(ctx context.Context, as *activeSession, thread
 	if dequeued != nil {
 		dequeued()
 	}
-	go func() {
-		defer e.threadLocks.Lock(as.threadID)() // Whoever queues it has the lock until it is noted.
-		e.sendAskedLocked(context.Background(), as.threadID)
-	}()
+	e.sendWhatWasAsked(as.threadID)
 	if drain && (runStatus == protocol.RunStatusFailed || runStatus == protocol.RunStatusAborted) {
 		go e.deliverAnswers(context.Background(), as.threadID, answerSteers)
 	}
@@ -7059,6 +7056,7 @@ func (e *Engine) endBeforeDispatch(thread protocol.Thread, runID string, status 
 	}
 	e.syncKeepAwake()
 	e.notifyThreadRunEnd(thread.ID, runID, status, reason)
+	e.sendWhatWasAsked(thread.ID)
 	return true
 }
 

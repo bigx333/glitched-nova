@@ -1,8 +1,11 @@
 package orchestrator
 
 import (
+	"context"
+	"errors"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -139,29 +142,140 @@ func TestInterruptAndSendWhileTheEndIsNotStored(t *testing.T) {
 			again()
 			free()
 			waitUntil(t, 10*time.Second, func() bool { return !r.eng.retryingEnd(r.th.ID) }, "the end isn't stored")
-			var got []string
-			turns := func() []string {
-				got = nil
-				for _, s := range mockAdapter(t, r.eng).Sessions() {
-					for _, turn := range s.SentTurns() {
-						got = append(got, turn.Text)
-					}
-				}
-				return got[1:]
-			}
 			defer func() {
 				if t.Failed() {
-					t.Logf("the next turns were %q", turns())
+					t.Logf("the next turns were %q", r.sentAfter())
 				}
 			}()
 			waitUntil(t, 5*time.Second, func() bool {
 				queue, err := r.st.ListQueuedMessages(t.Context(), r.th.ID)
-				return err == nil && len(turns()) >= len(tc.want) && (len(tc.want) == 0 || len(queue) == 0)
+				return err == nil && len(r.sentAfter()) >= len(tc.want) && (len(tc.want) == 0 || len(queue) == 0)
 			}, "the message stays in the queue")
 			time.Sleep(200 * time.Millisecond) // Nothing goes out twice.
-			if !slices.Equal(turns(), tc.want) {
-				t.Errorf("the next turns are %q, want %q", turns(), tc.want)
+			if !slices.Equal(r.sentAfter(), tc.want) {
+				t.Errorf("the next turns are %q, want %q", r.sentAfter(), tc.want)
 			}
 		})
 	}
+}
+
+// sentAfter is what the agent got after the rig's first message.
+func (r *lastTextRig) sentAfter() (texts []string) {
+	for _, s := range mockAdapter(r.t, r.eng).Sessions() {
+		for _, turn := range s.SentTurns() {
+			texts = append(texts, turn.Text)
+		}
+	}
+	return texts[1:]
+}
+
+// If the user edits it when the old turn's end is stored, it goes out after the edit,
+// and not what else waits.
+func TestInterruptAndSendGoesOutAfterItsEdit(t *testing.T) {
+	r := newLastTextRig(t)
+	r.eng.settleLimit, r.eng.lastTextLimit = 300*time.Millisecond, 300*time.Millisecond
+	mockAdapter(t, r.eng).SetScripts(provider.MockTurnScript{WaitUntilStopped: true})
+	var ids []string
+	for _, p := range []protocol.MessageSendParams{{Text: "Waiting."}, {Text: "This now.", ModelID: "mock-other"}} {
+		p.ThreadID, p.Delivery = r.th.ID, "queue"
+		res, err := r.eng.SendMessage(t.Context(), "", p)
+		if err != nil || res.Queued == nil {
+			t.Fatalf("%+v, %v", res, err)
+		}
+		ids = append(ids, res.Queued.ID)
+	}
+	edit := func(action string) {
+		t.Helper()
+		if _, err := r.eng.QueueEdit(t.Context(), protocol.MessageQueueEditParams{ThreadID: r.th.ID, ItemID: ids[1], EditID: "edit", Action: action, Text: "This, edited."}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	free := sync.OnceFunc(failStatement(t, r.st, runEndInsert))
+	defer free()
+	_, err := r.eng.QueueSendNow(t.Context(), "", r.th.ID, ids[1])
+	wantNotStored(t, "send now", err)
+	edit(protocol.QueueEditBegin)
+	free()
+	waitUntil(t, 10*time.Second, func() bool {
+		th, err := r.st.GetThread(t.Context(), r.th.ID)
+		return err == nil && !r.eng.threadBusy(th)
+	}, "the end isn't stored")
+	time.Sleep(200 * time.Millisecond)
+	if got := r.sentAfter(); len(got) > 0 {
+		t.Fatalf("during the edit, %q went out", got)
+	}
+	edit(protocol.QueueEditSave)
+	waitUntil(t, 5*time.Second, func() bool { return len(r.sentAfter()) > 0 }, "the message stays in the queue")
+	if got := r.sentAfter(); !slices.Equal(got, []string{"This, edited."}) {
+		t.Errorf("the next turns are %q", got)
+	}
+}
+
+// A stop that comes while the steer is handed back calls it off.
+func TestInterruptSteerThenStop(t *testing.T) {
+	noAck := false
+	r := newLastTextRigWith(t, provider.MockTurnScript{WaitUntilStopped: true, AckSteers: &noAck})
+	res, err := r.eng.SendMessage(t.Context(), "", protocol.MessageSendParams{ThreadID: r.th.ID, Text: "This now.", Delivery: "steer"})
+	if err != nil || res.Message == nil {
+		t.Fatalf("%+v, %v", res, err)
+	}
+	waitUntil(t, 3*time.Second, func() bool { return len(r.eng.liveSession(r.th.ID).ctrl.PendingSteers()) == 1 }, "the steer didn't go out")
+	r.eng.interruptSteerSend = func(ctx context.Context, threadID, _ string, _ []string) (protocol.MessageSendResult, error) {
+		if err := r.eng.StopThread(ctx, "", protocol.ThreadStopParams{ThreadID: threadID}); err != nil {
+			t.Error(err)
+		}
+		waitUntil(t, 5*time.Second, func() bool { run, _ := activeSessionState(r.eng, threadID); return run == "" }, "the turn didn't end")
+		return protocol.MessageSendResult{}, errEndNotStored()
+	}
+	_, err = r.eng.InterruptSteer(t.Context(), r.th.ID, res.Message.ID)
+	wantNotStored(t, "the steer", err)
+	time.Sleep(200 * time.Millisecond)
+	if got := r.sentAfter(); len(got) > 0 {
+		t.Errorf("after the stop, %q went out", got)
+	}
+}
+
+// failsAtFirst can't start its first session.
+type failsAtFirst struct {
+	*provider.MockAdapter
+	failed *atomic.Bool
+}
+
+func (a failsAtFirst) StartSession(ctx context.Context, req provider.SessionRequest, ctrl *provider.TurnControl) (provider.Session, error) {
+	if !a.failed.Swap(true) {
+		return nil, errors.New("could not start")
+	}
+	return a.MockAdapter.StartSession(ctx, req, ctrl)
+}
+
+// A turn that never reached the agent has an end to store too.
+func TestInterruptAndSendAfterAFailedStart(t *testing.T) {
+	st, mock := openTestStore(t), provider.NewMockAdapter()
+	e, err := NewEngine(Config{Store: st, Registry: provider.NewRegistry(failsAtFirst{mock, new(atomic.Bool)}), EffectPollInterval: 15 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.StartEffectWorkers(context.Background())
+	t.Cleanup(func() { _ = e.Shutdown(context.Background()) })
+	th, err := st.CreateThread(t.Context(), protocol.ThreadCreateParams{Title: "T", ProviderID: provider.MockDriverID, ModelID: "mock-fast"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	free := sync.OnceFunc(failStatement(t, st, runEndInsert))
+	defer free()
+	send := func(text, delivery string) (protocol.MessageSendResult, error) {
+		return e.SendMessage(t.Context(), "", protocol.MessageSendParams{ThreadID: th.ID, Text: text, Delivery: delivery})
+	}
+	if _, err := send("go", ""); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, 5*time.Second, func() bool { return e.retryingEnd(th.ID) }, "the end was stored")
+	if res, err := send("This now.", "interrupt"); err != nil || res.Queued == nil {
+		t.Fatalf("%+v, %v", res, err)
+	}
+	free()
+	waitUntil(t, 10*time.Second, func() bool {
+		s := mock.Sessions()
+		return len(s) == 1 && len(s[0].SentTurns()) == 1 && s[0].SentTurns()[0].Text == "This now."
+	}, "the message stays in the queue")
 }
