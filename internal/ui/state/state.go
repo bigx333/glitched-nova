@@ -518,6 +518,7 @@ type AppState struct {
 	// pullsGen counts hub switches, so pr.list answers from the old hub are dropped.
 	pullsGen        uint64
 	projectPulls    map[string]*ProjectPullsSync
+	afterPulls      map[*ProjectPullsSync][]func() // run once the fetch under way has ended
 	issuesListed    bool   // see IssuesListed
 	issuesProblem   string // see IssuesProblem
 	issuesApplied   IssuesApplied

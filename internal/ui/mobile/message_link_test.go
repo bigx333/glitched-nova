@@ -292,32 +292,27 @@ func TestPhoneOpensAChatAtItsEndAgain(t *testing.T) {
 // #123 and owner/repo#5 in a chat lead to the pull request, and Back to the
 // chat.
 func TestPhonePullRequestsInText(t *testing.T) {
-	st := seededAppState(&mockMobileBackend{}, &mockMobileHubs{})
+	b := &mockMobileBackend{}
+	st := seededAppState(b, &mockMobileHubs{})
 	st.Projects[0].RepoIdentity = "remote:acme/swarm"
 	st.Pulls = []protocol.PullRequest{{ID: "Acme/Swarm#12", RepoFullName: "Acme/Swarm", Number: 12, Title: "Faster start", State: protocol.PullStateOpen, ProjectID: "proj-1"}}
+	hub := &phonePullHub{mockMobileBackend: b, pulls: st.Pulls}
+	st.Backend = hub
 	st.ActiveMessages["th-1"] = []protocol.Message{{ID: "m1", ThreadID: "th-1", Role: protocol.RoleAssistant, Status: "complete", Text: "Merged #12, #13 and other/repo#5.", CreatedAt: time.Unix(1, 0)}}
 	sh := NewShell()
 	messagesLoaded(st, sh, "th-1")
 	sh.openThread(st, "th-1")
 	tt := newPhoneTester(t, st, sh)
-	unread := func() { *st.ProjectPullsSync("proj-1") = state.ProjectPullsSync{} }
-	for name, want := range map[string]string{"#12": "Acme/Swarm#12", "#13": "acme/swarm#13"} {
-		unread()
-		clickLink(t, tt, name)
-		advanceFrames(tt, 300*time.Millisecond)
-		if sh.Page != (PageRef{pullsPage, want}) {
-			t.Fatalf("%s led to %+v", name, sh.Page)
-		}
-		if name == "#12" {
-			wantTexts(t, tt, "Faster start")
-		} else {
-			wantTexts(t, tt, "This pull request isn't here")
-		}
-		back(tt)
-		advanceFrames(tt, 300*time.Millisecond)
-		if sh.ActiveThreadID != "th-1" {
-			t.Fatalf("Back from %s led to %+v", name, sh.Page)
-		}
+	clickLink(t, tt, "#12")
+	advanceFrames(tt, 300*time.Millisecond)
+	if sh.Page != (PageRef{pullsPage, "Acme/Swarm#12"}) {
+		t.Fatalf("#12 led to %+v", sh.Page)
+	}
+	wantTexts(t, tt, "Faster start")
+	back(tt)
+	advanceFrames(tt, 300*time.Millisecond)
+	if sh.ActiveThreadID != "th-1" {
+		t.Fatalf("Back from #12 led to %+v", sh.Page)
 	}
 
 	// One of another repository opens in the browser.
@@ -335,11 +330,10 @@ func TestPhonePullRequestsInText(t *testing.T) {
 		t.Fatalf("the browser got %q", got)
 	}
 
-	// The list may come after the tap, and write the name in another case.
-	unread()
+	// Without the list, the tap loads it. It may write the name in another case.
+	*st.ProjectPullsSync("proj-1") = state.ProjectPullsSync{}
+	hub.pulls = []protocol.PullRequest{{ID: "Acme/Swarm#13", ProjectID: "proj-1", RepoFullName: "Acme/Swarm", Number: 13, Title: "Slower end", State: protocol.PullStateOpen}}
 	clickLink(t, tt, "#13")
-	st.Pulls = append(st.Pulls, protocol.PullRequest{ID: "Acme/Swarm#13", RepoFullName: "Acme/Swarm", Number: 13, Title: "Slower end", State: protocol.PullStateOpen})
-	st.Touch(state.DomainData)
 	advanceFrames(tt, 300*time.Millisecond)
 	wantTexts(t, tt, "Slower end")
 }
@@ -356,6 +350,7 @@ func TestPhoneLinksInWhatOpens(t *testing.T) {
 	} {
 		st := seededAppState(&mockMobileBackend{}, &mockMobileHubs{})
 		st.Projects[0].RepoIdentity = "remote:acme/swarm"
+		st.Pulls = []protocol.PullRequest{{ID: "acme/swarm#12", RepoFullName: "acme/swarm", Number: 12, ProjectID: "proj-1"}}
 		msg := tc.msg
 		msg.ID, msg.ThreadID, msg.Status, msg.CreatedAt = "m1", "th-1", "complete", time.Unix(1, 0)
 		st.ActiveMessages["th-1"] = []protocol.Message{msg}

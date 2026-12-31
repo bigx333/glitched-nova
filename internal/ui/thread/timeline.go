@@ -909,7 +909,7 @@ func buildMarkdownOptions(
 				panes.OpenFileFromChat(st, threadID, path, line)
 				return
 			}
-			if st.FollowPullLink(threadID, dest, false, func(id string) {
+			if st.FollowPullLink(c.Now(), threadID, dest, func() bool { return st.ThreadOnScreen(threadID) }, func(id string) {
 				st.OpenPaneTab(threadID, "", state.PaneTab{
 					Kind:       state.PanePR,
 					Title:      "PR " + strings.TrimPrefix(dest, "pr:"),
