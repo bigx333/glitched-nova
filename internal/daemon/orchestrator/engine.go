@@ -2110,7 +2110,13 @@ func (e *Engine) StopThread(ctx context.Context, commandID string, p protocol.Th
 		e.stopActiveSessionLocked(ctx, p.ThreadID, p.Teardown)
 	}
 	if res.TookStart {
-		finish = func(context.Context) { e.unsentEnded(target, req.TakeStart.Status) }
+		held := finish
+		finish = func(ctx context.Context) {
+			e.unsentEnded(target, req.TakeStart.Status)
+			if held != nil {
+				held(ctx)
+			}
+		}
 	}
 	if err != nil {
 		return err
@@ -3718,6 +3724,7 @@ func (e *Engine) retryTurnWithSession(staleSession *activeSession, retry resumeR
 	}
 	thread, err := e.store.GetThread(ctx, retry.payload.ThreadID)
 	if err != nil {
+		e.failRunImmediately(ctx, protocol.Thread{ID: retry.payload.ThreadID}, retry.payload.RunID, retry.assistantMsgID, err.Error())
 		return
 	}
 	adapter, err := e.registry.Get(retry.payload.ProviderID)
@@ -6627,13 +6634,14 @@ func (e *Engine) refuseStartLocked(ctx context.Context, threadID string) error {
 	if err != nil || thread.ActiveRunID == "" {
 		return err
 	}
-	res, err := e.commitAndPublish(ctx, store.CommitRequest{ThreadID: threadID, TakeStart: e.unsentEnd(ctx, thread)}, e.publishStored)
+	end := e.unsentEnd(ctx, thread)
+	res, err := e.commitAndPublish(ctx, store.CommitRequest{ThreadID: threadID, TakeStart: end}, e.publishStored)
 	if err != nil {
 		return err
 	}
 	e.noteStoppedRun(threadID, thread.ActiveRunID)
 	if res.TookStart {
-		go e.unsentEnded(thread, protocol.RunStatusInterrupted) // Its hooks may need the lock.
+		go e.unsentEnded(thread, end.Status) // Its hooks may need the lock.
 	}
 	return nil
 }

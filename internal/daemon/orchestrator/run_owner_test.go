@@ -212,3 +212,41 @@ func TestFailedStartEndsItsRunOnce(t *testing.T) {
 		})
 	}
 }
+
+func TestStopEndsAHeldRunAndTheOneThatWaits(t *testing.T) {
+	e, st, mock := newMockEngine(t, provider.MockTurnScript{WaitUntilStopped: true})
+	e.snapshots = git.NewSnapshotManager(git.NewRunner(), t.TempDir())
+	busy, letGo := make(chan struct{}, 4), make(chan struct{})
+	files := func(string) { busy <- struct{}{}; <-letGo }
+	e.onTurnFiles.Store(&files)
+	defer close(letGo)
+	th, err := st.CreateThread(t.Context(), protocol.ThreadCreateParams{Title: "T", WorktreePath: t.TempDir(), ProviderID: provider.MockDriverID, PermissionMode: protocol.PermissionFullAccess})
+	if err != nil {
+		t.Fatal(err)
+	}
+	send := func(text string) {
+		if res, err := e.SendMessage(t.Context(), "", protocol.MessageSendParams{ThreadID: th.ID, Text: text}); err != nil || res.Run == nil {
+			t.Fatalf("%+v, %v", res, err)
+		}
+	}
+	send("one")
+	waitUntil(t, 3*time.Second, func() bool { return len(mock.Sessions()) == 1 && len(mock.Sessions()[0].SentTurns()) == 1 }, "the turn didn't start")
+	e.backgroundWorkChanged(sessionFor(t, e, th.ID), []provider.BackgroundWork{{Started: time.Now()}})
+	mock.Sessions()[0].Emit(turnEndEvent(nil))
+	select {
+	case <-busy:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no checkpoint is made")
+	}
+	waitUntil(t, 3*time.Second, func() bool {
+		got, err := st.GetThread(t.Context(), th.ID)
+		return err == nil && got.Status == protocol.ThreadStatusBackground
+	}, "the run isn't held")
+	send("two")
+	if err := e.StopThread(t.Context(), "", protocol.ThreadStopParams{ThreadID: th.ID, Teardown: true}); err != nil {
+		t.Error(err)
+	}
+	if got := runStatuses(st, th.ID); !slices.Equal(got, []protocol.RunStatus{protocol.RunStatusInterrupted, protocol.RunStatusInterrupted}) {
+		t.Errorf("the runs are %v", got)
+	}
+}
