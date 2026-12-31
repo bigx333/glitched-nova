@@ -14,7 +14,7 @@ import (
 	"sync"
 	"time"
 
-	"glitched-nova/internal/daemon/lifecycle"
+	"glitched-nova/internal/atomicfile"
 	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/redact"
@@ -63,7 +63,7 @@ func (h *hubSettings) saveRulesLocked() {
 	}
 	raw, err := json.Marshal(rules)
 	if err == nil {
-		err = lifecycle.WriteFileAtomic(h.rulesFile, raw, 0o600)
+		err = atomicfile.Write(h.rulesFile, raw, 0o600)
 	}
 	if err != nil {
 		log.Printf("server: the hub's rules for Claude Code were not saved: %v", err)

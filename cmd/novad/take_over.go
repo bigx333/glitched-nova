@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"glitched-nova/internal/atomicfile"
 	"glitched-nova/internal/daemon/lifecycle"
 )
 
@@ -30,7 +31,7 @@ func takeOverAndServe(df daemonFlags, paths lifecycle.Paths, stdout, stderr io.W
 	report := func(result string) {
 		reported = true
 		_ = os.Remove(df.newTokenFile)
-		_ = lifecycle.WriteFileAtomic(df.newTokenFile+".result", []byte(result), 0o600) // None is a failure for the hub.
+		_ = atomicfile.Write(df.newTokenFile+".result", []byte(result), 0o600) // None is a failure for the hub.
 	}
 	claim, lock, err := takeOver(context.Background(), paths.DataDir, listenAddrOf(df, paths), df.newTokenFile, df.remoteTokenFile)
 	defer lock.Unlock()

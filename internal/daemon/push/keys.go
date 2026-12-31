@@ -18,7 +18,7 @@ import (
 	"strings"
 	"sync"
 
-	"glitched-nova/internal/daemon/lifecycle"
+	"glitched-nova/internal/atomicfile"
 	"glitched-nova/internal/protocol"
 )
 
@@ -246,7 +246,7 @@ func (f *keyFile) change(fn func(*keySet)) error {
 		}
 		var raw []byte
 		if raw, err = json.Marshal(saved); err == nil {
-			err = lifecycle.WriteFileAtomic(f.path, slices.Concat(raw, []byte("\n")), 0o600)
+			err = atomicfile.Write(f.path, slices.Concat(raw, []byte("\n")), 0o600)
 		}
 	}
 	if err == nil {

@@ -1,6 +1,7 @@
 // Command phonetypes type-checks the phone app for Android and iOS on any
 // computer, without an NDK or Xcode. It is no build: it finds code that the
-// phone app calls and its build tags leave out, as main_mobile.go's.
+// phone app calls and its build tags leave out, as main_mobile.go's. It also names
+// packages that the phone app must not contain, as those of the hub.
 //
 //	go run ./scripts/phonetypes
 package main
@@ -16,13 +17,19 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 )
+
+// notOnPhones is in the paths of the packages that belong to the hub or the desktop,
+// as in ci.yml.
+var notOnPhones = []string{"internal/daemon", "creack/pty", "internal/browse/sysweb", "internal/browsermcp"}
 
 type pkg struct {
 	Name, Dir         string
 	ImportPath        string
 	GoFiles, CgoFiles []string
+	Imports           []string
 	ImportMap         map[string]string
 }
 type imp struct {
@@ -58,11 +65,16 @@ func main() {
 	}
 }
 
+// forbidden reports whether the phone app must not contain the package path.
+func forbidden(path string) bool {
+	return slices.ContainsFunc(notOnPhones, func(p string) bool { return strings.Contains(path, p) })
+}
+
 // check returns how many errors the app's own packages have for goos.
 func check(goos, app string) (int, error) {
 	// Dependencies come before what imports them. The tags are those of a
 	// release that MyGo builds.
-	cmd := exec.Command("go", "list", "-tags=mygo_noinspector,mygo_nodownload", "-deps", "-json=Name,Dir,ImportPath,GoFiles,CgoFiles,ImportMap", app)
+	cmd := exec.Command("go", "list", "-tags=mygo_noinspector,mygo_nodownload", "-deps", "-json=Name,Dir,ImportPath,GoFiles,CgoFiles,Imports,ImportMap", app)
 	cmd.Env = append(os.Environ(), "GOOS="+goos, "GOARCH=arm64", "CGO_ENABLED=1")
 	cmd.Stderr = os.Stderr
 	out, err := cmd.StdoutPipe()
@@ -87,6 +99,14 @@ func check(goos, app string) (int, error) {
 			continue
 		}
 		own := strings.HasPrefix(p.ImportPath, "glitched-nova")
+		if !forbidden(p.ImportPath) {
+			for _, q := range p.Imports {
+				if forbidden(q) {
+					fmt.Printf("%s: %s imports %s, which must not be in the phone app\n", goos, p.ImportPath, q)
+					bad++
+				}
+			}
+		}
 		var files []*ast.File
 		for _, f := range append(p.GoFiles, p.CgoFiles...) {
 			a, err := parser.ParseFile(fs, filepath.Join(p.Dir, f), nil, parser.SkipObjectResolution)
