@@ -54,7 +54,7 @@ func renderTakeoverCard(st *state.AppState, s *Shell, guard *chat.CardGuard, p t
 // In another chat than that of the thread that asks, it first says which thread
 // that is and where it runs.
 func takeoverCard(st *state.AppState, s *Shell, key string, p theme.Palette, threadID string, req protocol.RuntimeRequest, content func()) {
-	card := ui.Column().Key(key).Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(12, 12, 14, 16), mygostyle.Gap(12))
+	card := theme.SurfaceColumn(theme.Roles.Popover).Key(key).Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(12, 12, 14, 16), mygostyle.Gap(12))
 	theme.PopoverSurface(card, p).Style(mygostyle.Radius(takeoverRadius), mygostyle.Overflow(mygostyle.Clip)).Children(func() {
 		ui.Box().Style(
 			mygostyle.Position(mygostyle.Absolute),
@@ -190,7 +190,7 @@ func renderMobileTakeoverBar(st *state.AppState, s *Shell, p theme.Palette, thre
 	if who, _, crew := st.RequestOrigin(threadID, req); crew {
 		title = who + " · " + title
 	}
-	bar := ui.Row().Key("m-takeover-bar-"+threadID).
+	bar := theme.SurfaceRow(theme.Roles.Popover).Key("m-takeover-bar-"+threadID).
 		Style(mygostyle.Width(mygostyle.Fill), mygostyle.MinHeight(ButtonHeight), mygostyle.Padding(0, 4, 0, 16), mygostyle.Align(mygostyle.Center), mygostyle.Gap(6))
 	theme.PopoverSurface(bar, p).Style(mygostyle.Radius(theme.PillRadius)).Children(func() {
 		ui.Row().Key("m-takeover-bar-open-"+threadID).

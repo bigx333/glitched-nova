@@ -917,7 +917,7 @@ func renderActionButton(st *state.AppState, s *Shell, threadID string, workingFn
 	btn.Draw(func(pt *ui.Painter, r ui.Rect) {
 		cur := theme.Current()
 		stopping, down := ui.Untrack(stopFn), pressed.Peek()
-		off := disabledFace(cur)
+		off := disabledFace(cur, cur.Card)
 		fill, ink := off.fill, off.ink
 		switch {
 		case stopping && down:

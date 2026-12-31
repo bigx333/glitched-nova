@@ -188,7 +188,7 @@ func checkpointTurn(t *testing.T) (*lastTextRig, protocol.Checkpoint) {
 	}
 	r.eng.snapshots = git.NewSnapshotManager(runner, t.TempDir())
 	as := sessionFor(t, r.eng, r.th.ID)
-	as.cwd = dir
+	as.cwd, as.folder = dir, dir
 	cp, err := r.st.CreateCheckpoint(ctx, protocol.Checkpoint{ThreadID: r.th.ID, TurnIndex: 0, TreeSHA: "base"})
 	if err != nil {
 		t.Fatal(err)
@@ -271,7 +271,7 @@ func TestTurnAndCheckpointCommitTogether(t *testing.T) {
 	as := sessionFor(t, r.eng, r.th.ID)
 	id, _ := activeSessionState(r.eng, r.th.ID)
 	r.eng.snapshots = git.NewSnapshotManager(git.NewRunner(), t.TempDir())
-	as.cwd = t.TempDir()
+	as.cwd, as.folder = t.TempDir(), ""
 	free := sync.OnceFunc(failStatement(t, r.st, "INSERT ON effect_outbox WHEN NEW.kind = 'checkpoint.capture'"))
 	defer free()
 	r.end()
@@ -584,7 +584,7 @@ func TestStopLeavesBlockedFirstWriteRunning(t *testing.T) {
 func TestSkippedCaptureDoesNotOfferOlderCheckpoint(t *testing.T) {
 	r, _ := checkpointTurn(t)
 	as := sessionFor(t, r.eng, r.th.ID)
-	as.cwd = t.TempDir()
+	as.cwd, as.folder = t.TempDir(), ""
 	r.end()
 	waitUntil(t, 5*time.Second, func() bool {
 		_, status := r.chat()

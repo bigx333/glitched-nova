@@ -257,7 +257,7 @@ func LeftSidebar(st *state.AppState) ui.Element {
 		st.Track(state.DomainNav)
 		return st.ActiveRoute().IsSettings()
 	})
-	return ui.Column().Key("nova-sidebar-panel").
+	return theme.SurfaceColumn(theme.Roles.Chrome).Key("nova-sidebar-panel").
 		Style(style.Width(style.Fill), style.Height(style.Fill)).
 		Children(func() {
 			ui.Show(isSettings.Get, func() {
