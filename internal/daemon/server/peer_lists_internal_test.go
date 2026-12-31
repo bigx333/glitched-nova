@@ -445,17 +445,19 @@ func TestMachineThatConnectsDuringAListKeepsItsThreads(t *testing.T) {
 	t.Parallel()
 	_, cli := startInternalHub(t)
 	crew := protocol.Thread{ID: "crew", Kind: protocol.ThreadKindThread, CaptainID: "captain", Title: "Crew", UpdatedAt: time.Now().UTC()}
-	peer := func(name string, list func() []protocol.Thread) string {
+	peer := func(name string, list func(protocol.ThreadListParams) []protocol.Thread) string {
 		url, tok := startFakePeerWS(t, name, func(_ context.Context, req protocol.Request) (any, error) {
 			if req.Method == protocol.MethodThreadList {
-				threads := list()
+				var p protocol.ThreadListParams
+				_ = json.Unmarshal(req.Params, &p)
+				threads := list(p)
 				return protocol.ThreadListResult{Threads: threads, Total: len(threads)}, nil
 			}
 			return protocol.OKResult{OK: true}, nil
 		})
 		return connectFakePeer(t, cli, name, url, tok)
 	}
-	away := peer("away", func() []protocol.Thread { return []protocol.Thread{crew} })
+	away := peer("away", func(protocol.ThreadListParams) []protocol.Thread { return []protocol.Thread{crew} })
 	list := func(what string) {
 		t.Helper()
 		res, err := cli.ThreadList(t.Context(), protocol.ThreadListParams{CaptainID: "captain"})
@@ -465,8 +467,9 @@ func TestMachineThatConnectsDuringAListKeepsItsThreads(t *testing.T) {
 	}
 	list("connected")
 	var reconnects atomic.Bool
-	peer("other", func() []protocol.Thread {
-		if reconnects.CompareAndSwap(true, false) {
+	peer("other", func(p protocol.ThreadListParams) []protocol.Thread {
+		// The hub also asks for lists of its own, which end with nobody waiting.
+		if p.CaptainID == "captain" && reconnects.CompareAndSwap(true, false) {
 			if _, err := cli.HostConnect(t.Context(), away); err != nil {
 				t.Error(err)
 			}

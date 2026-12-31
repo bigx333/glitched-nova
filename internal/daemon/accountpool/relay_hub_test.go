@@ -40,8 +40,9 @@ func (r *hubRig) logged() []string {
 	return append([]string(nil), r.logs...)
 }
 
-// attach connects a hub with adm and waits for that. One that is dead takes the
-// connection and never answers.
+// attach connects a hub with adm and waits for that, and for what the box logs of
+// it, which comes a moment later. One that is dead takes the connection and never
+// answers.
 func (r *hubRig) attach(adm RelayAdmission, dead bool) (drop func()) {
 	r.Helper()
 	ctx, cancel := context.WithCancel(r.Context())
@@ -52,10 +53,13 @@ func (r *hubRig) attach(adm RelayAdmission, dead bool) (drop func()) {
 	} else {
 		wg.Go(func() { _ = r.owner.svc.ServeRelay(ctx, near, relayHost, nil) })
 	}
+	_, was := r.box.svc.relay.holder()
+	logs := !r.box.svc.relay.used() || was.Process != adm.hub.Process
+	logged := len(r.logged())
 	before := time.Now()
 	wg.Go(func() { _ = r.box.svc.AttachRelay(ctx, far, adm) })
 	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
-		if hub, ok := r.box.svc.RelayHub(); ok && hub.Process == adm.hub.Process && !hub.Since.Before(before) {
+		if hub, ok := r.box.svc.RelayHub(); ok && hub.Process == adm.hub.Process && !hub.Since.Before(before) && (!logs || len(r.logged()) > logged) {
 			break
 		} else if time.Now().After(deadline) {
 			r.Fatalf("%s didn't attach", adm.hub)
