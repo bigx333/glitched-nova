@@ -2575,10 +2575,9 @@ func (e *Engine) QueueCancel(ctx context.Context, commandID, threadID, itemID st
 // QueueSendNow promotes a queued item and dispatches it immediately (interrupting
 // or steering if a run is active, or starting a turn if idle).
 func (e *Engine) QueueSendNow(ctx context.Context, commandID, threadID, itemID string) (protocol.MessageSendResult, error) {
-	unlock := e.threadLocks.Lock(threadID)
+	defer e.threadLocks.Lock(threadID)()
 
 	if rec, err := e.receiptOf(ctx, commandID, threadID, append([]string{"message.queueSendNow"}, sendReceiptTypes...)...); err != nil || rec != nil {
-		unlock()
 		if err != nil || rec.CommandType == "message.queueSendNow" {
 			return protocol.MessageSendResult{}, err
 		}
@@ -2586,7 +2585,6 @@ func (e *Engine) QueueSendNow(ctx context.Context, commandID, threadID, itemID s
 	}
 	items, err := e.store.ListQueuedMessages(ctx, threadID)
 	if err != nil {
-		unlock()
 		return protocol.MessageSendResult{}, err
 	}
 	var target *protocol.QueuedMessage
@@ -2597,40 +2595,43 @@ func (e *Engine) QueueSendNow(ctx context.Context, commandID, threadID, itemID s
 		}
 	}
 	if target == nil {
-		unlock()
 		return protocol.MessageSendResult{}, store.ErrNotFound
 	}
 	var attIDs []string
 	for _, a := range target.Attachments {
 		attIDs = append(attIDs, a.ID)
 	}
+	thread, err := e.store.GetThread(ctx, threadID)
+	if err != nil {
+		return protocol.MessageSendResult{}, err
+	}
 	// Steer the item into the running turn when the provider supports it;
-	// interrupting is only the fallback, since it tears the turn down.
+	// interrupting is only the fallback, since it tears the turn down. A turn
+	// that was stopped takes nothing more while it ends.
 	delivery := "interrupt"
-	if e.canSteer(threadID, attIDs) {
+	if e.canSteer(threadID, attIDs) && !e.stoppedTurnEnds(thread) {
 		delivery = "steer"
 	}
 	gone := func() {
 		e.EmitHint(ctx, protocol.TableQueuedMessages, protocol.HintDelete, itemID, protocol.HintScopes{ThreadID: threadID})
 	}
+	p := queuedSendParams(*target, attIDs, delivery)
 	if target.Mode != queuedMessageModeSteerRedispatch {
-		defer unlock()
-		res, err := e.sendMessageWithExistingUserLocked(context.WithoutCancel(ctx), commandID, queuedSendParams(*target, attIDs, delivery), nil)
+		res, err := e.sendMessageWithExistingUserLocked(context.WithoutCancel(ctx), commandID, p, nil)
 		if err == nil && res.Queued == nil {
 			gone()
 		}
 		return res, err
 	}
-	err = e.store.DeleteQueuedMessage(ctx, threadID, itemID)
-	unlock()
-	if err != nil {
-		return protocol.MessageSendResult{}, err
+	taken := []sqlite.Statement{dequeue(p)}
+	if commandID != "" {
+		taken = append(taken, store.ReceiptStatement(commandID, threadID, "message.queueSendNow", e.nowFn()))
 	}
-	gone()
-	if err := e.RecordCommand(ctx, commandID, "message.queueSendNow", threadID); err != nil {
-		return protocol.MessageSendResult{}, err
+	res, err := e.sendWithoutUserMessageLocked(startedFor(ctx, p.StartedBy), threadID, strings.TrimSpace(p.Text), attIDs, delivery, target.Mode, taken...)
+	if err == nil {
+		gone()
 	}
-	return e.sendWithoutUserMessage(startedFor(ctx, target.StartedBy), threadID, target.Text, attIDs, delivery, target.Mode)
+	return res, err
 }
 
 // joins has the run that a message goes into count as the user's, if the
@@ -5744,17 +5745,11 @@ func (e *Engine) drainNextQueued(threadID, projectID, afterRunID string, runStop
 			}
 		}
 		internal := next != nil && (next.Mode == queuedMessageModeNotification || next.Mode == queuedMessageModeSteerRedispatch)
-		if internal && e.store.DeleteQueuedMessage(ctx, threadID, next.ID) != nil {
-			next = nil
-		}
 		gone := func() {
 			e.EmitHint(ctx, protocol.TableQueuedMessages, protocol.HintDelete, next.ID, protocol.HintScopes{
 				ProjectID: projectID,
 				ThreadID:  threadID,
 			})
-		}
-		if internal && next != nil {
-			gone()
 		}
 		// Before the sending, which may steer: a rejected steer waits for this.
 		if done != nil {
@@ -5767,11 +5762,14 @@ func (e *Engine) drainNextQueued(threadID, projectID, afterRunID string, runStop
 		for _, a := range next.Attachments {
 			attIDs = append(attIDs, a.ID)
 		}
+		p := queuedSendParams(*next, attIDs, "auto")
 		if internal {
-			_, _ = e.sendWithoutUserMessageLocked(startedFor(ctx, next.StartedBy), threadID, next.Text, attIDs, "auto", next.Mode)
+			if _, err := e.sendWithoutUserMessageLocked(startedFor(ctx, next.StartedBy), threadID, next.Text, attIDs, "auto", next.Mode, dequeue(p)); err == nil {
+				gone()
+			}
 			return
 		}
-		if res, err := e.sendMessageWithExistingUserLocked(ctx, "", queuedSendParams(*next, attIDs, "auto"), nil); err == nil && res.Queued == nil {
+		if res, err := e.sendMessageWithExistingUserLocked(ctx, "", p, nil); err == nil && res.Queued == nil {
 			gone()
 		}
 	}()
@@ -6012,6 +6010,9 @@ func (e *Engine) redispatchSteer(ctx context.Context, threadID, text string, att
 		return err
 	}
 	_, err := e.sendWithoutUserMessageLocked(ctx, threadID, strings.TrimSpace(text), attachmentIDs, "auto", mode)
+	if errors.Is(err, errThreadArchived) {
+		return nil
+	}
 	return err
 }
 
