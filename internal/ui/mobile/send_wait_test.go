@@ -32,6 +32,11 @@ func TestPhoneMessageSentDuringAnUploadGoesOnceAfterIt(t *testing.T) {
 		}, sent: true},
 		"the upload fails": {err: errors.New("no room"), draft: text},
 		"it fails unseen":  {after: elsewhere, err: errors.New("no room"), draft: text},
+		"it can't be kept unseen": {after: func(t *testing.T, st *state.AppState, sh *Shell, tt *ui.Tester) {
+			elsewhere(t, st, sh, tt)
+			st.LoadUnsent(nil, nil, errors.New("no list"))
+			st.Backend.(*uploadBackend).during = func(context.Context) { st.Connection = state.ConnReconnecting }
+		}, draft: text},
 		"the user takes it back": {after: func(t *testing.T, _ *state.AppState, _ *Shell, tt *ui.Tester) {
 			tapByLabel(t, tt, "Don't send yet")
 		}, draft: text},

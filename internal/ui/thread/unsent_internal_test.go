@@ -110,3 +110,66 @@ func TestComposerKeepsLineBreaksOfInsertedText(t *testing.T) {
 		t.Fatalf("the box holds %q, sent %q", got, *sent)
 	}
 }
+
+// A message written while the hub is away stays above the box, to edit or take
+// back, and goes out once the hub is back.
+func TestMessageWaitsForTheHub(t *testing.T) {
+	be := &recordingSendBackend{}
+	st := state.NewAppState(be)
+	st.Sound.SetMuted(true)
+	st.UpsertThread(protocol.Thread{ID: "th", Status: protocol.ThreadStatusIdle})
+	st.Navigate(state.Route{Kind: state.RouteThread, ID: "th"})
+	tt := ui.NewTester(func() {
+		theme.ApplyTheme(ui.Current().Theme().Dark, s.Color{})
+		ChatView(st, "th")
+	}, 900, 700)
+	t.Cleanup(tt.Close)
+	st.SetConnection(state.ConnReconnecting)
+	st.Touch(state.DomainConnection)
+	tt.Frame()
+	for _, text := range []string{"first message", "second message"} {
+		typeDraft(t, tt, text)
+		tt.Key(0, ui.KeyEnter)
+		tt.Frame()
+	}
+	if got := draftValue(tt); got != "" || len(be.sent) != 0 || len(st.Toasts) != 0 || !tt.HasText("Goes out when the hub is back (2)") || tt.HasText("Send again") {
+		t.Fatalf("box %q, sent %d, texts=%q", got, len(be.sent), tt.Texts())
+	}
+	if err := tt.Click("Edit"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	tt.Frame()
+	if got := draftValue(tt); got != "first message" || !tt.HasText("Goes out when the hub is back (1)") {
+		t.Fatalf("box %q, texts=%q", got, tt.Texts())
+	}
+	st.SetConnection(state.ConnConnected)
+	st.ShowThreads(st.Threads)
+	st.Touch(state.DomainConnection, state.DomainThreads)
+	tt.Frame()
+	if len(be.sent) != 1 || be.sent[0].Text != "second message" || tt.HasText("Goes out") {
+		t.Fatalf("sent %+v, texts=%q", be.sent, tt.Texts())
+	}
+}
+
+// Text that can't be kept for later stays in the box.
+func TestMessageThatCannotWaitStaysInTheBox(t *testing.T) {
+	st := state.NewAppState(&recordingSendBackend{})
+	st.Sound.SetMuted(true)
+	st.LoadUnsent(nil, nil, context.Canceled)
+	st.UpsertThread(protocol.Thread{ID: "th", Status: protocol.ThreadStatusIdle})
+	st.SetConnection(state.ConnReconnecting)
+	tt := ui.NewTester(func() {
+		theme.ApplyTheme(ui.Current().Theme().Dark, s.Color{})
+		ChatView(st, "th")
+	}, 900, 700)
+	t.Cleanup(tt.Close)
+	tt.Frame()
+	typeDraft(t, tt, "keep me")
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	tt.Frame()
+	if got := draftValue(tt); got != "keep me" || len(st.Unsent("th")) != 0 {
+		t.Fatalf("box %q, waiting %+v", got, st.Unsent("th"))
+	}
+}
