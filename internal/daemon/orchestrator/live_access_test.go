@@ -91,3 +91,39 @@ func TestProviderModeEscapeStopsSteering(t *testing.T) {
 		t.Fatalf("follow-up lost the ceiling: %q, %q", begun, live)
 	}
 }
+
+func TestRunStartReportsLiveAccess(t *testing.T) {
+	for _, notification := range []bool{false, true} {
+		ctx, st, eng, th := newSteerSplitThread(t, provider.MockTurnScript{WaitUntilStopped: true})
+		const mode = protocol.PermissionAutoEdit
+		if _, err := st.UpdatePreferences(ctx, []byte(`{"defaultPermissions":"auto_edit"}`)); err != nil {
+			t.Fatal(err)
+		}
+		sub := eng.Hub().Subscribe(EventFilter{ThreadID: th.ID})
+		defer sub.Close()
+		var err error
+		if notification {
+			_, err = eng.sendWithoutUserMessage(ctx, th.ID, "wake", nil, "auto", queuedMessageModeNotification)
+		} else {
+			_, err = eng.SendMessage(ctx, "", protocol.MessageSendParams{ThreadID: th.ID, Text: "hello"})
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		deadline := time.After(5 * time.Second)
+		for {
+			select {
+			case event := <-sub.Events():
+				if event.Delta == nil || event.Delta.Kind != protocol.DeltaRunStart {
+					continue
+				}
+				if start := event.Delta.RunStart; start == nil || start.LivePermissionMode != mode {
+					t.Fatalf("notification %t: start %+v", notification, start)
+				}
+			case <-deadline:
+				t.Fatal("no run start")
+			}
+			break
+		}
+	}
+}

@@ -3995,10 +3995,11 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 			th.WaitingMessage, th.AsksCaptain = "", false // The hub tells if more wait.
 			th.Retry = nil
 			if d.RunStart != nil {
-				if th.ActiveRunID != d.RunStart.RunID {
-					th.LivePermissionMode = ""
+				if th.ActiveRunID != d.RunStart.RunID || th.LivePermissionMode == "" {
+					th.LivePermissionMode = d.RunStart.LivePermissionMode
 				}
 				th.ActiveRunID = d.RunStart.RunID
+				s.noteRunAccess(th)
 				if d.RunStart.ModelID != "" {
 					th.ModelID = d.RunStart.ModelID
 				}
@@ -4019,6 +4020,7 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 		if th, ok := s.KnownThread(tid); ok && endedRunID != "" && th.ActiveRunID != "" && th.ActiveRunID != endedRunID {
 			return
 		}
+		delete(s.read.access, tid)
 		nextStatus := protocol.ThreadStatusIdle
 		var runErr string
 		if d.RunEnd != nil && d.RunEnd.Status == protocol.RunStatusFailed {

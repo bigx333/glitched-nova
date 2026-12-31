@@ -349,7 +349,7 @@ func TestOlderMachineDoesNotConfirmLowerAccess(t *testing.T) {
 	for _, host := range []string{"old", ""} {
 		th.HostID = host
 		phone.ShowThreads([]protocol.Thread{th})
-		if got := phone.AccessNotice("t"); got != "Live access unknown until next turn." || phone.CanSteer("t", "p", host) {
+		if got := phone.AccessNotice("t"); got != "" || !phone.CanSteer("t", "p", host) {
 			t.Fatalf("reconnected to %q: %q", host, got)
 		}
 	}
@@ -360,8 +360,8 @@ func TestOlderMachineDoesNotConfirmLowerAccess(t *testing.T) {
 	}
 }
 
-// The saved mode on a second device tells us nothing about the old turn.
-// In particular, changing it twice cannot confirm it.
+// Once this app sees a reduction, picking the previous setting again
+// cannot confirm what access the old machine is actually using.
 func TestUnknownLiveAccessSurvivesMorePicks(t *testing.T) {
 	for _, host := range []string{"", "sandbox"} {
 		st := state.NewAppState(&queuedHub{})
@@ -381,5 +381,50 @@ func TestUnknownLiveAccessSurvivesMorePicks(t *testing.T) {
 		if st.AccessNotice(th.ID) != "" || !st.CanSteer(th.ID, "p", host) {
 			t.Fatal("a real confirmation did not lift the warning")
 		}
+	}
+}
+
+func TestOlderHubWarnsOnlyForAnObservedReduction(t *testing.T) {
+	st := state.NewAppState(&queuedHub{})
+	st.SetProviders([]protocol.ProviderInfo{{ID: "p", Capabilities: protocol.ProviderCapabilities{SteerInFlight: true}}})
+	th := protocol.Thread{ID: "t", ProviderID: "p", ActiveRunID: "one", PermissionMode: protocol.PermissionSupervised}
+	check := func(warn bool) {
+		t.Helper()
+		st.ShowThreads([]protocol.Thread{th})
+		if note := st.AccessNotice(th.ID); (note != "") != warn || st.CanSteer(th.ID, "p", "") == warn {
+			t.Fatalf("run %s, setting %s: notice %q, steer %t", th.ActiveRunID, th.PermissionMode, note, st.CanSteer(th.ID, "p", ""))
+		}
+	}
+	check(false) // Joining a turn on another device reveals no change.
+	th.PermissionMode = protocol.PermissionFullAccess
+	check(false)
+	th.PermissionMode = protocol.PermissionSupervised
+	check(true)
+	check(true)
+	th.ActiveRunID = "two"
+	check(false)
+}
+
+func TestOlderHubRefusedReductionDoesNotBlockSteering(t *testing.T) {
+	st := state.NewAppState(&queuedHub{refuse: map[int]bool{0: true}})
+	st.UpsertThread(protocol.Thread{ID: "t", ActiveRunID: "r", PermissionMode: protocol.PermissionFullAccess})
+	mode := protocol.PermissionSupervised
+	st.ChangeThreadSettings(protocol.ThreadUpdateParams{ID: "t", PermissionMode: &mode}, func(func(*protocol.Thread)) {})
+	if note := st.AccessNotice("t"); note != "" {
+		t.Fatal(note)
+	}
+}
+
+func TestOlderHubReductionWhileAnotherPickWaits(t *testing.T) {
+	hub := &queuedHub{}
+	st := state.NewAppState(hub)
+	st.UpsertThread(protocol.Thread{ID: "t", ActiveRunID: "r", PermissionMode: protocol.PermissionSupervised})
+	pick := func(mode protocol.PermissionMode) {
+		st.ChangeThreadSettings(protocol.ThreadUpdateParams{ID: "t", PermissionMode: &mode}, func(func(*protocol.Thread)) {})
+	}
+	hub.before = []func(){func() { pick(protocol.PermissionSupervised) }}
+	pick(protocol.PermissionPlan)
+	if st.AccessNotice("t") == "" {
+		t.Fatal("a later pick hid an accepted reduction")
 	}
 }

@@ -19,7 +19,6 @@ func busyPhone(t *testing.T, canSteer bool, setting string) (*mockMobileBackend,
 	be := &mockMobileBackend{}
 	st := seededAppState(be, &mockMobileHubs{})
 	st.Threads[0].Status, st.Threads[0].ActiveRunID = protocol.ThreadStatusWorking, "run-1"
-	st.Threads[0].LivePermissionMode = st.Threads[0].PermissionMode
 	for i := range st.Providers {
 		st.Providers[i].Capabilities.SteerInFlight = canSteer
 	}
@@ -357,5 +356,27 @@ func TestPhoneLowerAccessWithDraft(t *testing.T) {
 	tapByLabel(t, tt, "Stop")
 	if !slices.Equal(be.stopped, []string{"th-1"}) {
 		t.Fatalf("stopped %v", be.stopped)
+	}
+}
+
+func TestPhoneCanSteerAtRunStart(t *testing.T) {
+	be, st, sh, tt := busyPhone(t, true, "")
+	changeChat(st, tt, func() {
+		th := &st.Threads[0]
+		th.PermissionMode = protocol.PermissionSupervised
+		st.ApplyRealtimeEvent(protocol.RealtimeEvent{Type: protocol.RealtimeDelta, Delta: &protocol.DeltaEvent{
+			Kind: protocol.DeltaRunStart, ThreadID: "th-1", RunID: "run-2",
+			RunStart: &protocol.RunStartDelta{RunID: "run-2", ProviderID: th.ProviderID, LivePermissionMode: protocol.PermissionSupervised},
+		}})
+	})
+	sh.DraftText = "one more thing"
+	sh.Sync()
+	tt.Frame()
+	if th := st.Threads[0]; th.LivePermissionMode != protocol.PermissionSupervised || st.AccessNotice(th.ID) != "" || !st.CanSteer(th.ID, th.ProviderID, th.HostID) {
+		t.Fatalf("at run start: live %q, notice %q", th.LivePermissionMode, st.AccessNotice(th.ID))
+	}
+	tapByLabel(t, tt, "Send message")
+	if len(be.sent) != 1 || be.sent[0].Delivery != "auto" {
+		t.Fatalf("sent %+v", be.sent)
 	}
 }

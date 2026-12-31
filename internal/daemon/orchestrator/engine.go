@@ -1910,10 +1910,11 @@ func (e *Engine) startTurnLocked(
 		RunID:     run.ID,
 		Timestamp: now,
 		RunStart: &protocol.RunStartDelta{
-			RunID:      run.ID,
-			Ordinal:    run.Ordinal,
-			ProviderID: run.ProviderID,
-			ModelID:    run.ModelID,
+			RunID:              run.ID,
+			Ordinal:            run.Ordinal,
+			ProviderID:         run.ProviderID,
+			ModelID:            run.ModelID,
+			LivePermissionMode: permMode,
 		},
 	}
 

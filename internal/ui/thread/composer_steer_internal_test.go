@@ -24,7 +24,6 @@ func TestComposerCanSteerUsesRunningProvider(t *testing.T) {
 	}
 
 	st.Threads[0].ActiveRunID = "run_1"
-	st.Threads[0].LivePermissionMode = protocol.PermissionSupervised
 	st.Threads[0].Status = protocol.ThreadStatusWorking
 	if composerCanSteer(st, cs, th.ID) {
 		t.Fatal("running thread: the running provider can't steer, so the composer must queue")
@@ -47,5 +46,19 @@ func TestComposerCanSteerUsesRunningProvider(t *testing.T) {
 	}
 	if got := busyDeliveryFor(st, cs, th.ID); got != "queue" {
 		t.Fatalf("managed subagent busyDeliveryFor = %q, want queue", got)
+	}
+}
+
+func TestComposerCanSteerAtRunStart(t *testing.T) {
+	st := state.NewAppState(nil)
+	st.SetProviders([]protocol.ProviderInfo{{ID: "p", Capabilities: protocol.ProviderCapabilities{SteerInFlight: true}}})
+	st.UpsertThread(protocol.Thread{ID: "t", PermissionMode: protocol.PermissionSupervised})
+	st.ApplyRealtimeEvent(protocol.RealtimeEvent{Type: protocol.RealtimeDelta, Delta: &protocol.DeltaEvent{
+		Kind: protocol.DeltaRunStart, ThreadID: "t", RunID: "r",
+		RunStart: &protocol.RunStartDelta{RunID: "r", ProviderID: "p", LivePermissionMode: protocol.PermissionSupervised},
+	}})
+	th, _ := st.FindThread("t")
+	if th.LivePermissionMode != protocol.PermissionSupervised || st.AccessNotice("t") != "" || !composerCanSteer(st, newComposerState(), "t") {
+		t.Fatalf("at run start: live %q, notice %q", th.LivePermissionMode, st.AccessNotice("t"))
 	}
 }

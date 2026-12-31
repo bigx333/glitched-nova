@@ -11,6 +11,7 @@ import (
 // thread comes in, noteRead writes it. Answers only keep the IDs they named, so
 // a late one can't bring back what is known to have changed since.
 type readThreads struct {
+	access  map[string]runAccess
 	byID    map[string]*protocol.Thread
 	deleted map[string]bool    // has each deleted thread, as false once a list had it since
 	crew    map[string]crewIDs // by the thread that ReadCrew was asked about
@@ -51,13 +52,13 @@ func (s *AppState) noteRead(threads ...protocol.Thread) []string {
 // same UpdatedAt, the one applied later counts.
 func (s *AppState) latest(t protocol.Thread) protocol.Thread {
 	was := s.read.byID[t.ID]
-	if was == nil {
-		return t
-	}
-	if was.UpdatedAt.After(t.UpdatedAt) {
+	if was != nil && was.UpdatedAt.After(t.UpdatedAt) {
 		t = *was
 	}
-	s.updateThreadCopies(t.ID, func(have *protocol.Thread) { *have = t })
+	s.noteRunAccess(&t)
+	if was != nil {
+		s.updateThreadCopies(t.ID, func(have *protocol.Thread) { *have = t })
+	}
 	return t
 }
 
@@ -150,6 +151,7 @@ func (s *AppState) forgetRead(id string) {
 		s.read.deleted = make(map[string]bool)
 	}
 	delete(s.read.byID, id)
+	delete(s.read.access, id)
 	s.read.deleted[id] = true
 }
 
