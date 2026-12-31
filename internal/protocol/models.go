@@ -724,6 +724,7 @@ type ClarifyQuestion struct {
 	Prompt      string          `json:"prompt"`
 	MultiSelect bool            `json:"multiSelect,omitempty"`
 	AllowOther  bool            `json:"allowOther,omitempty"`
+	Secret      bool            `json:"secret,omitempty"` // The answer is for the agent alone, see RuntimeRequest.Shown.
 	Options     []ClarifyOption `json:"options,omitempty"`
 }
 

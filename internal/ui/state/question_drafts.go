@@ -36,11 +36,17 @@ func (s *AppState) QuestionDraft(req protocol.RuntimeRequest) *QuestionDraft {
 	return d
 }
 
+// NewQuestionAnswer returns an empty choice. That for a secret question belongs
+// to the view, which forgets it, instead of a QuestionDraft.
+func NewQuestionAnswer() *QuestionAnswer {
+	return &QuestionAnswer{Selected: ui.NewSignalFunc[[]string](nil, slices.Equal), Other: ui.NewSignal(""), UseOther: ui.NewSignal(false)}
+}
+
 // Answer returns the choice for the question with the given ID.
 func (d *QuestionDraft) Answer(questionID string) *QuestionAnswer {
 	a := d.answers[questionID]
 	if a == nil {
-		a = &QuestionAnswer{Selected: ui.NewSignalFunc[[]string](nil, slices.Equal), Other: ui.NewSignal(""), UseOther: ui.NewSignal(false)}
+		a = NewQuestionAnswer()
 		d.answers[questionID] = a
 	}
 	return a
