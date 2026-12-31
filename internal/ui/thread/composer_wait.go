@@ -148,7 +148,7 @@ func renderQueuedEdit(st *state.AppState, keyPrefix, threadID string) {
 		ui.Row().Key(keyPrefix+"-queued-edit").
 			Style(style.Width(style.Fill), style.Padding(0, theme.Space8), style.Align(style.Center), style.Gap(theme.Space8)).
 			Children(func() {
-				theme.Icon("pencil", theme.IconControl, theme.Roles.TextMuted)
+				theme.Icon("square.and.pencil", theme.IconControl, theme.Roles.TextMuted)
 				theme.Small.Apply(ui.Text(func() string {
 					st.TrackThreadMessages(threadID)
 					return st.EditingTitle(threadID)

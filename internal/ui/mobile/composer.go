@@ -254,6 +254,9 @@ func renderTouchComposer(
 						}
 						return "Setting up environment…"
 					}
+					if st.Track(state.DomainNav); st.EditedQueued(threadID) != "" {
+						return "Message"
+					}
 					if workingFn() {
 						if st.BusyDelivery(canSteerFn()) == "steer" {
 							return "Steer the agent…"
@@ -654,7 +657,7 @@ func renderQueuedEdit(st *state.AppState, threadID string) {
 		ui.Row().Key("mobile-queued-edit").
 			Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(0, 10), mygostyle.Gap(6), mygostyle.Align(mygostyle.Center), mygostyle.NoShrink(true)).
 			Children(func() {
-				theme.Icon("pencil", 14, mygostyle.Palette.TextMuted).Style(mygostyle.NoShrink(true))
+				theme.Icon("square.and.pencil", 14, mygostyle.Palette.TextMuted).Style(mygostyle.NoShrink(true))
 				LabelBind(Meta, func() string {
 					st.TrackThreadMessages(threadID)
 					return st.EditingTitle(threadID)
@@ -735,7 +738,7 @@ func renderWaitingMessages[T any](st *state.AppState, threadID, key string, item
 					}, func(it T) {
 						m := row(it)
 						text := thread.MessagePreview(m.text, m.files)
-						ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(6), mygostyle.Align(mygostyle.Center), mygostyle.NoShrink(true)).Children(func() {
+						ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.MinHeight(HitMin), mygostyle.Gap(6), mygostyle.Align(mygostyle.Center), mygostyle.NoShrink(true)).Children(func() {
 							lines := 1
 							if images := imagesOf(m.files); len(images) > 0 {
 								lines = 2 // beside the picture there is little width, and room for them
@@ -746,12 +749,6 @@ func renderWaitingMessages[T any](st *state.AppState, threadID, key string, item
 							}
 							Label(Meta, text, mygostyle.Color{}).
 								Style(mygostyle.TextColor(func() mygostyle.Color { return theme.Current().TextSecondary }), mygostyle.MaxLines(lines), mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0))
-							if m.send != "" {
-								Button("qsend-"+m.id, ButtonSpec{Variant: ButtonGhost, Compact: true, Label: m.send, AccessLabel: m.send + ": " + text}).OnClick(func() {
-									mygo.Haptics.Light()
-									m.onSend()
-								})
-							}
 							if m.note != "" {
 								Label(Meta, m.note, mygostyle.Palette.TextMuted).Style(mygostyle.SingleLine(true), mygostyle.NoShrink(true))
 							}
@@ -759,6 +756,12 @@ func renderWaitingMessages[T any](st *state.AppState, threadID, key string, item
 								Button("qedit-"+m.id, ButtonSpec{Variant: ButtonGhost, Compact: true, Label: "Edit", AccessLabel: "Edit: " + text}).OnClick(func() {
 									mygo.Haptics.Light()
 									m.onEdit()
+								})
+							}
+							if m.send != "" {
+								Button("qsend-"+m.id, ButtonSpec{Variant: ButtonGhost, Compact: true, Label: m.send, AccessLabel: m.send + ": " + text}).OnClick(func() {
+									mygo.Haptics.Light()
+									m.onSend()
 								})
 							}
 							if m.onDrop != nil {

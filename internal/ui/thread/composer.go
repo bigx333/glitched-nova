@@ -1087,7 +1087,7 @@ func renderQueueBox(st *state.AppState, threadID, key string, list func(string) 
 							return // Its actions are at the message box.
 						}
 						if st.CanEditQueued(threadID, qm) {
-							theme.Button("qedit-"+qm.ID, theme.ButtonSpec{Variant: theme.ButtonGhost, Size: theme.SizeCompact, Icon: "pencil", Label: "Edit"}).
+							theme.Button("qedit-"+qm.ID, theme.ButtonSpec{Variant: theme.ButtonGhost, Size: theme.SizeCompact, Icon: "square.and.pencil", Label: "Edit"}).
 								OnClick(func() { st.EditQueued(threadID, qm.ID) })
 						}
 						cancel, cancelLabel := "Cancel", "Cancel queued message"
@@ -1645,6 +1645,9 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 
 			// Multiline TextArea inside the card — mounted ONCE bound to cs.Draft.
 			placeholderFn := func() string {
+				if editsFn() {
+					return "Message"
+				}
 				if sug := offeredSuggestionFn(); sug != "" {
 					return sug
 				}
@@ -1987,7 +1990,7 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 						if st != nil {
 							st.Track(state.DomainData, state.DomainThreads)
 						}
-						return runningFn() && hasContentFn() && composerCanSteer(st, cs, opts.ThreadID)
+						return runningFn() && hasContentFn() && !editsFn() && composerCanSteer(st, cs, opts.ThreadID)
 					}, func() {
 						type other struct {
 							delivery string
