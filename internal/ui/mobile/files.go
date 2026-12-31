@@ -237,7 +237,7 @@ func (f *openFile) follow(st *state.AppState) {
 func (f *openFile) read(st *state.AppState) {
 	f.reads++ // what was asked before doesn't count any more, also if nothing is asked now
 	host, root := f.place(st)
-	if f.at.attachment == "" && (root == "" || st.BoatHostStatus(host).DeferReads) {
+	if f.at.attachment == "" && (root == "" || st.MachineAsleep(host)) {
 		f.loading.Set(false)
 		return
 	}
@@ -336,6 +336,16 @@ func fileBuffer(name, text string) *editor.Buffer {
 	return buf
 }
 
+func machineWakeAction(st *state.AppState, hostID string) func() {
+	label := st.SandboxStatus(hostID).WakeLabel()
+	if label == "" {
+		return nil
+	}
+	return func() {
+		Button("mobile-machine-wake", ButtonSpec{Variant: ButtonSecondary, Label: label}).OnClick(func() { st.WakeMachine(hostID) })
+	}
+}
+
 func renderFilesPage(st *state.AppState, s *Shell, id string) {
 	f := ui.Untrack(func() *openFile { return s.openFileAt(st, id) })
 	scroll := s.screenScroll(st)
@@ -351,7 +361,7 @@ func renderFilesPage(st *state.AppState, s *Shell, id string) {
 	where := func() source {
 		_ = st.Track(state.DomainThreads, state.DomainData, state.DomainConnection)
 		host, root := f.place(st)
-		return source{host, root, st.BoatHostStatus(host).DeferReads, st.EventStreamSeq}
+		return source{host, root, st.MachineAsleep(host), st.EventStreamSeq}
 	}
 	if at.file && at.attachment == "" {
 		f.edit = f.editParts(st, s)
@@ -378,9 +388,9 @@ func renderFilesPage(st *state.AppState, s *Shell, id string) {
 		if at.path != "" {
 			name = path.Base(at.path)
 		}
-		if bs := st.BoatHostStatus(host); bs.DeferReads && at.attachment == "" {
+		if bs := st.SandboxStatus(host); bs.DeferReads && at.attachment == "" {
 			icon, title, detail := panes.AsleepText(bs, name)
-			return shown{"empty", icon, title, detail}
+			return shown{"waiting", icon, title, detail}
 		}
 		if why := f.failed.Get(); why != "" && !f.loading.Get() {
 			return shown{"failed", "exclamationmark.triangle", "Could not load " + name, why}
@@ -395,7 +405,10 @@ func renderFilesPage(st *state.AppState, s *Shell, id string) {
 			})
 		case b.what != "loaded":
 			var again func()
-			if b.what == "failed" {
+			if b.what == "waiting" {
+				host, _ := f.place(st)
+				again = machineWakeAction(st, host)
+			} else if b.what == "failed" {
 				again = func() {
 					Button("mobile-files-retry", ButtonSpec{Variant: ButtonTonal, Label: "Retry", Icon: "arrow.clockwise"}).OnClick(func() { f.read(st) })
 				}
@@ -540,7 +553,7 @@ func (f *openFile) search(st *state.AppState, query string) {
 	if query == "" || f.found.Peek().query == query && f.found.Peek().failed == "" {
 		return
 	}
-	if bs := st.BoatHostStatus(host); bs.DeferReads {
+	if bs := st.SandboxStatus(host); bs.DeferReads {
 		_, title, _ := panes.AsleepText(bs, "")
 		f.found.Set(foundFiles{query: query, failed: title + "."})
 		return

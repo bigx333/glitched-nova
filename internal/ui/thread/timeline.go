@@ -705,7 +705,7 @@ func renderThreadActionHeader(
 					})
 				}
 				renderThreadHeaderTitle(st, threadID, titleFn)
-				renderBoatHeaderStatus(st, threadID)
+				renderMachineHeaderStatus(st, threadID)
 				ui.Show(inPlanModeFn, func() {
 					theme.TonalChip(theme.ToneInfo, "Plan mode")
 				})

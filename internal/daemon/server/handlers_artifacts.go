@@ -396,7 +396,7 @@ func (s *Server) handleArtifactDownload(w http.ResponseWriter, r *http.Request) 
 			http.Error(w, "remote host unavailable", http.StatusBadGateway)
 			return
 		}
-		peer, err := s.hosts.PeerClient(r.Context(), hostID)
+		peer, err := s.hosts.NoWakePeerClient(r.Context(), hostID)
 		if err != nil || peer == nil {
 			http.Error(w, "remote host unavailable", http.StatusBadGateway)
 			return

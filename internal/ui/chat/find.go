@@ -191,7 +191,7 @@ func (f *Find) Watch() {
 	}
 	ui.Watch(func() source {
 		f.st.Track(state.DomainConnection, state.DomainData)
-		return source{f.st.Connection, f.st.ThreadBoatStatus(f.Thread).DeferReads, f.Query.Get()}
+		return source{f.st.Connection, f.st.ThreadSandboxStatus(f.Thread).DeferReads, f.Query.Get()}
 	}, func(_, _ source) { f.failed.Set("") })
 	ui.Effect(func() {
 		if !f.Loading() {

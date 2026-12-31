@@ -21,7 +21,7 @@ import (
 )
 
 func ensurePromptSuggestion(st *state.AppState, s *Shell, threadID string, th *protocol.Thread, isWorking bool) {
-	if st == nil || st.Backend == nil || s == nil || threadID == "" || state.IsPendingLaunchID(threadID) || st.ThreadBoatStatus(threadID).DeferReads {
+	if st == nil || st.Backend == nil || s == nil || threadID == "" || state.IsPendingLaunchID(threadID) || st.ThreadSandboxStatus(threadID).DeferReads {
 		return
 	}
 	if !st.Preferences.PromptSuggestionsEnabled() {
@@ -350,7 +350,7 @@ func renderTouchComposer(
 				_, _, _, _, _, hostID, projID, _, _, _, _ := configOf()
 				return st.HostDisplayName(hostID), cmp.Or(projectNameByID(st, projID), "Scratch workspace")
 			}
-			machineFn := func() state.BoatStatus {
+			machineFn := func() state.MachineStatus {
 				_ = st.Track(state.DomainThreads, state.DomainData)
 				_ = s.track()
 				_, _, _, _, _, hostID, _, _, _, _, _ := configOf()
@@ -391,7 +391,7 @@ func renderTouchComposer(
 						const gap float32 = 6
 						row, chipW := ui.Row(), ui.NewSignal(float32(0))
 						row.Style(mygostyle.Width(mygostyle.Fill), mygostyle.Wrap(true), mygostyle.Align(mygostyle.Center), mygostyle.GapX(gap)).Children(func() {
-							ui.DynamicOn(machineFn, func(status state.BoatStatus) {
+							ui.DynamicOn(machineFn, func(status state.MachineStatus) {
 								if status.Label != "" {
 									chip := Chip(thread.MachineStatusChip(status)).Key("mobile-machine-status").Style(mygostyle.Height(22), mygostyle.NoShrink(false), mygostyle.Shrink(1), mygostyle.MinWidth(0))
 									ui.Watch(func() float32 { return chip.Size().Get().Width }, func(w, _ float32) { chipW.Set(w) })

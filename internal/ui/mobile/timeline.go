@@ -438,7 +438,7 @@ func renderEarlierMessages(st *state.AppState, threadID string, visible func() (
 	}
 	ui.Watch(func() origin {
 		_ = st.Track(state.DomainConnection, state.DomainData)
-		return origin{st.Connection, st.ThreadBoatStatus(threadID).DeferReads}
+		return origin{st.Connection, st.ThreadSandboxStatus(threadID).DeferReads}
 	}, func(_, _ origin) {
 		source++
 		failed.Set("")

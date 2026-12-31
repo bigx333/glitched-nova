@@ -19,7 +19,7 @@ const SandboxDeleteTimeout = 3 * time.Minute
 const machineDeletedLabel = "Machine deleted"
 
 // IsDeleted reports whether the machine no longer exists.
-func (b BoatStatus) IsDeleted() bool { return b.Label == machineDeletedLabel }
+func (b MachineStatus) IsDeleted() bool { return b.Label == machineDeletedLabel }
 
 // SetHosts takes a host list from the hub.
 func (s *AppState) SetHosts(res protocol.HostListResult) {
@@ -56,8 +56,8 @@ func (s *AppState) MachineDeleted(hostID, name string) {
 	s.Touch(DomainThreads)
 }
 
-func deletedMachineStatus(m protocol.DeletedMachine) BoatStatus {
-	return BoatStatus{
+func deletedMachineStatus(m protocol.DeletedMachine) MachineStatus {
+	return MachineStatus{
 		Label:      machineDeletedLabel,
 		Detail:     fmt.Sprintf("%q was deleted or removed from Nova. This chat is kept for reading.", m.Name),
 		Tone:       theme.ToneDanger,

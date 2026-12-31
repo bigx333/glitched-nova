@@ -52,6 +52,10 @@ func OpenImageFile(st *state.AppState, threadID string, tab state.PaneTab) bool 
 	if st == nil || st.VisualRuntime == nil || !isImagePath(tab.Path) && !strings.EqualFold(filepath.Ext(tab.Path), ".svg") {
 		return false
 	}
+	// The file pane can offer Wake. The lightbox can only show a load error.
+	if tab.Kind == state.PaneFile && st.MachineAsleep(resolveThreadHostID(st, threadID)) {
+		return false
+	}
 	st.VisualRuntime.OpenImages([]visuals.ImageItem{{
 		ID:      fmt.Sprintf("file-%s-%s-%s", threadID, tab.ResourceID, tab.Path),
 		Title:   filepath.Base(tab.Path),
@@ -80,7 +84,7 @@ func fileImageLoader(st *state.AppState, threadID string, tab state.PaneTab) vis
 	read := newPaneFileReader(st, threadID, tab, hostID, rootPath)
 	inWorkspace := tab.Kind == state.PaneFile
 	local := inWorkspace && st.IsLocalMacHost(hostID)
-	machine := st.BoatHostStatus(hostID)
+	machine := st.SandboxStatus(hostID)
 	return func(ctx context.Context) (visuals.LoadedImage, error) {
 		var res visuals.LoadedImage
 		if inWorkspace && machine.DeferReads {

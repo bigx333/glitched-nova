@@ -165,7 +165,7 @@ func (fs *filesPaneState) rebuildTree(entries []protocol.FileEntry) {
 }
 
 func (m *Manager) loadFilesTree(c *ui.Context, st *state.AppState, fs *filesPaneState, hostID, rootPath string) {
-	if fs.loading.Peek() {
+	if fs.loading.Peek() || st.MachineAsleep(hostID) {
 		return
 	}
 	fs.loading.Set(true)
@@ -211,12 +211,15 @@ func (m *Manager) loadFilesTree(c *ui.Context, st *state.AppState, fs *filesPane
 			retry := fs.retryAfterLoad
 			fs.retryAfterLoad = false
 			if retry {
-				if st == nil || !st.BoatHostStatus(fs.hostID).DeferReads {
+				if st == nil || !st.MachineAsleep(fs.hostID) {
 					m.loadFilesTree(c, st, fs, fs.hostID, fs.rootPath)
 				}
 				return
 			}
 			if loadErr != nil {
+				if st.MachineAsleep(fs.hostID) {
+					return
+				}
 				fs.errMsg.Set(fileErrText(loadErr))
 				return
 			}
@@ -235,7 +238,7 @@ func (m *Manager) loadFilesTree(c *ui.Context, st *state.AppState, fs *filesPane
 // levels that loadFilesTree reads.
 func (m *Manager) loadFolders(c *ui.Context, st *state.AppState, fs *filesPaneState) {
 	backend := st.Backend
-	if backend == nil || fs.rootPath == "" || (st != nil && st.BoatHostStatus(fs.hostID).DeferReads) {
+	if backend == nil || fs.rootPath == "" || (st != nil && st.MachineAsleep(fs.hostID)) {
 		return
 	}
 	seq := fs.loadSeq
@@ -272,7 +275,7 @@ func (m *Manager) loadFolders(c *ui.Context, st *state.AppState, fs *filesPaneSt
 // only the upper levels.
 func (m *Manager) searchFiles(c *ui.Context, st *state.AppState, fs *filesPaneState, query string) {
 	backend := st.Backend
-	if backend == nil || fs.rootPath == "" || query == "" || (st != nil && st.BoatHostStatus(fs.hostID).DeferReads) {
+	if backend == nil || fs.rootPath == "" || query == "" || (st != nil && st.MachineAsleep(fs.hostID)) {
 		return
 	}
 	seq := fs.loadSeq
@@ -357,7 +360,7 @@ func (m *Manager) renderFiles(st *state.AppState, threadID string, tab state.Pan
 		return filesTargetKey{
 			rootPath: workspaceRootForThread(st, threadID),
 			hostID:   hostID,
-			deferred: st != nil && st.BoatHostStatus(hostID).DeferReads,
+			deferred: st != nil && st.MachineAsleep(hostID),
 			rev:      rev,
 		}
 	}, func(cur, prev filesTargetKey) {
@@ -550,6 +553,10 @@ func (m *Manager) renderFiles(st *state.AppState, threadID string, tab state.Pan
 
 		// Compute filtered roots/children when a live filter is typed, else show empty state or persistent ui.Tree.
 		ui.DynamicOn(func() string {
+			_ = st.Track(state.DomainThreads, state.DomainData)
+			if !fs.loaded.Get() && st.MachineAsleep(resolveThreadHostID(st, threadID)) {
+				return "waiting"
+			}
 			q := strings.ToLower(strings.TrimSpace(fs.filter.Get()))
 			if q != "" {
 				_ = fs.treeRev.Get()
@@ -598,6 +605,16 @@ func (m *Manager) renderFiles(st *state.AppState, threadID string, tab state.Pan
 				return
 			}
 
+			if mode == "waiting" {
+				ui.Dynamic(func() {
+					_ = st.Track(state.DomainThreads, state.DomainData)
+					host := resolveThreadHostID(st, threadID)
+					machine := st.SandboxStatus(host)
+					icon, title, detail := AsleepText(machine, "the files")
+					theme.EmptyState(icon, title, detail, paneWakeAction(st, host, key, machine))
+				})
+				return
+			}
 			if mode == "empty" {
 				theme.EmptyState("folder", "Workspace files", "No files loaded for this workspace yet.", func() {
 					paneButton("files-empty-ref-"+key, theme.ButtonSecondary, "arrow.clockwise", "Refresh", false).OnClick(func() {
@@ -1057,7 +1074,7 @@ func (m *Manager) loadFileContent(c *ui.Context, st *state.AppState, fs *filePan
 			retry := fs.retryAfterLoad
 			fs.retryAfterLoad = false
 			if retry {
-				if st == nil || !st.BoatHostStatus(fs.hostID).DeferReads {
+				if st == nil || !st.MachineAsleep(fs.hostID) {
 					m.loadFileContent(c, st, fs, threadID, tab, fs.hostID, fs.threadRoot)
 				}
 				return
@@ -1271,7 +1288,7 @@ func (m *Manager) renderFile(st *state.AppState, threadID string, tab state.Pane
 		return fileTargetKey{
 			rootPath: workspaceRootForThread(st, threadID),
 			hostID:   hostID,
-			deferred: tab.Kind != state.PaneDriveFile && tab.Kind != state.PaneAttachment && st != nil && st.BoatHostStatus(hostID).DeferReads,
+			deferred: tab.Kind != state.PaneDriveFile && tab.Kind != state.PaneAttachment && st != nil && st.MachineAsleep(hostID),
 			fontSize: fontSize,
 		}
 	}, func(cur, prev fileTargetKey) {
@@ -1353,12 +1370,12 @@ func (m *Manager) renderFile(st *state.AppState, threadID string, tab state.Pane
 		hostID := resolveThreadHostID(st, threadID)
 		return st != nil && (st.IsRemoteHost(hostID) || st.IsRemoteHub())
 	})
-	boatStatusMemo := ui.NewMemo(func() state.BoatStatus {
+	machineStatusMemo := ui.NewMemo(func() state.MachineStatus {
 		if tab.Kind == state.PaneDriveFile || tab.Kind == state.PaneAttachment || st == nil {
-			return state.BoatStatus{}
+			return state.MachineStatus{}
 		}
 		_ = st.Track(state.DomainThreads, state.DomainData)
-		return st.BoatHostStatus(resolveThreadHostID(st, threadID))
+		return st.SandboxStatus(resolveThreadHostID(st, threadID))
 	})
 
 	ui.Watch(func() bool {
@@ -1456,7 +1473,7 @@ func (m *Manager) renderFile(st *state.AppState, threadID string, tab state.Pane
 			})
 			paneIconButton("file-reload-"+key, "arrow.clockwise", "Reload file", false).
 				OnClick(func() {
-					if !fs.loaded.Peek() && boatStatusMemo.Peek().DeferReads {
+					if machineStatusMemo.Peek().DeferReads {
 						return
 					}
 					reload := func() {
@@ -1505,7 +1522,7 @@ func (m *Manager) renderFile(st *state.AppState, threadID string, tab state.Pane
 
 		type fileBodyKey struct {
 			mode       string
-			label      string
+			machine    state.MachineStatus
 			detail     string
 			contentRev uint64
 		}
@@ -1514,8 +1531,8 @@ func (m *Manager) renderFile(st *state.AppState, threadID string, tab state.Pane
 				if fs.loading.Get() {
 					return fileBodyKey{mode: "loading"}
 				}
-				if bs := boatStatusMemo.Get(); bs.DeferReads {
-					return fileBodyKey{mode: "waiting", label: bs.Label, detail: bs.Detail}
+				if bs := machineStatusMemo.Get(); bs.DeferReads {
+					return fileBodyKey{mode: "waiting", machine: bs}
 				}
 				if e := fs.errMsg.Get(); e != "" {
 					return fileBodyKey{mode: "error", detail: e}
@@ -1546,8 +1563,8 @@ func (m *Manager) renderFile(st *state.AppState, threadID string, tab state.Pane
 				})
 
 			case "waiting":
-				icon, title, detail := AsleepText(state.BoatStatus{Label: bk.label, Detail: bk.detail}, filepath.Base(displayPath))
-				theme.EmptyState(icon, title, detail, nil)
+				icon, title, detail := AsleepText(bk.machine, filepath.Base(displayPath))
+				theme.EmptyState(icon, title, detail, paneWakeAction(st, fs.hostID, key, bk.machine))
 
 			case "error":
 				theme.EmptyState("exclamationmark.triangle", "Could not load "+filepath.Base(displayPath), bk.detail, func() {

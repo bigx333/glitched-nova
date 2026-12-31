@@ -839,7 +839,6 @@ type sandboxWakePolicy uint8
 
 const (
 	wakeAllSandboxes sandboxWakePolicy = iota
-	wakeNonBoatSandboxes
 	wakeNoSandboxes
 )
 
@@ -917,17 +916,14 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 	if host.Sandbox != nil && host.Sandbox.ProviderID == protocol.SandboxProviderBoat && host.Sandbox.SandboxState == "deleted" {
 		return protocol.Host{}, errors.New("hosts: Boat machine was deleted")
 	}
-	if ctx.Value(withoutWakingKey{}) == hostID && NeedsWake(host) {
+	// A stop can finish while a read waits for this host lock.
+	wake := NeedsWake(host)
+	if wake && ctx.Value(withoutWakingKey{}) == hostID {
 		return protocol.Host{}, ErrAsleep
 	}
-	// A stop can finish while a background read waits for this host lock.
-	if wakePolicy != wakeAllSandboxes && BoatNeedsWake(host) {
-		return protocol.Host{}, protocol.NewRPCError(protocol.ErrCodeUnavailable, "Boat machine is asleep or changing state. Wake it or send a message to continue.", true)
+	if wake && wakePolicy == wakeNoSandboxes {
+		return protocol.Host{}, protocol.NewRPCError(protocol.ErrCodeUnavailable, "The machine is asleep or changing state. Wake it or send a message to continue.", true)
 	}
-	if wakePolicy == wakeNoSandboxes && isStoppedSandbox(host) {
-		return protocol.Host{}, protocol.NewRPCError(protocol.ErrCodeUnavailable, "sandbox host is stopped", true)
-	}
-	wake := isStoppedSandbox(host) || BoatNeedsWake(host)
 	m.mu.RLock()
 	existingPeer := m.peers[hostID]
 	m.mu.RUnlock()
@@ -1898,8 +1894,8 @@ func (m *Manager) ProbeHostHealth(ctx context.Context, hostID string) (protocol.
 // Only the hub calls it, all the time, so it must not keep a sandbox awake.
 const MethodCrewCollect = "crew.collect"
 
-// IsPassiveRemoteMethod reports whether a background refresh should neither
-// wake a sleeping Boat machine nor extend the sandbox idle deadline.
+// IsPassiveRemoteMethod reports whether a call should neither wake a sleeping
+// sandbox nor extend its idle deadline.
 func IsPassiveRemoteMethod(method string) bool {
 	method = strings.TrimSpace(method)
 	if method == "" {
@@ -1913,6 +1909,10 @@ func IsPassiveRemoteMethod(method string) bool {
 		protocol.MethodThreadList,
 		protocol.MethodThreadGet,
 		protocol.MethodThreadChildren,
+		protocol.MethodThreadDeletePreview,
+		protocol.MethodSubagentRead,
+		protocol.MethodSubagentList,
+		protocol.MethodSubagentDiff,
 		protocol.MethodArtifactList,
 		protocol.MethodArtifactGet,
 		protocol.MethodCaptainList,
@@ -1925,6 +1925,7 @@ func IsPassiveRemoteMethod(method string) bool {
 		protocol.MethodThreadReadToolInput,
 		protocol.MethodThreadContextPreview,
 		protocol.MethodThreadRollbackState,
+		protocol.MethodThreadRollbackPreview,
 		protocol.MethodVisualList,
 		protocol.MethodVisualGet,
 		protocol.MethodGitBranches,
@@ -1944,12 +1945,20 @@ func IsPassiveRemoteMethod(method string) bool {
 		protocol.MethodPRList,
 		protocol.MethodPRGet,
 		protocol.MethodPRDiff,
+		protocol.MethodPRChecks,
+		protocol.MethodPRComments,
 		protocol.MethodDaemonInfo,
 		protocol.MethodDaemonHealth,
 		protocol.MethodProjectList,
 		protocol.MethodProjectGet,
+		protocol.MethodProjectFindCheckout,
+		protocol.MethodProjectSearchGitHub,
+		protocol.MethodProjectBrowseDirs,
+		protocol.MethodProjectInspectDir,
+		protocol.MethodProjectEnvList,
 		protocol.MethodProjectSetupGet,
 		protocol.MethodWorktreeList,
+		protocol.MethodWorktreeDeletePreview,
 		protocol.MethodDriveVolumeList,
 		protocol.MethodDriveTree,
 		protocol.MethodDriveRead,
@@ -2021,7 +2030,7 @@ func (m *Manager) prepareCall(ctx context.Context, hostID, method string, params
 	}
 	wakePolicy := wakeAllSandboxes
 	if passive {
-		wakePolicy = wakeNonBoatSandboxes
+		wakePolicy = wakeNoSandboxes
 	}
 	cli, release, err = m.acquirePeerClient(ctx, hostID, wakePolicy, !passive)
 	if err != nil {
@@ -2044,7 +2053,7 @@ func (m *Manager) prepareCall(ctx context.Context, hostID, method string, params
 func (m *Manager) ProxyStream(ctx context.Context, hostID, method string, params any) (*client.Stream, error) {
 	wakePolicy := wakeAllSandboxes
 	if IsPassiveRemoteMethod(method) {
-		wakePolicy = wakeNonBoatSandboxes
+		wakePolicy = wakeNoSandboxes
 	} else if m.cfg.EnterHost != nil {
 		if err := m.cfg.EnterHost(ctx, hostID, method); err != nil {
 			return nil, err

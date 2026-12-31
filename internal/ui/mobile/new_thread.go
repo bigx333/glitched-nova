@@ -109,7 +109,7 @@ func folderOf(st *state.AppState, hostID, projectID string) projectFolder {
 		if st.SameHost(hostID, "") {
 			hostID = "" // which has several names
 		}
-		if !st.BoatHostStatus(hostID).DeferReads {
+		if !st.MachineAsleep(hostID) {
 			return projectFolder{st.ActiveHub.ID, hostID, proj.RootPath}
 		}
 	}

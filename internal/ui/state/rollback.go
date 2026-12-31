@@ -100,8 +100,7 @@ func (s *AppState) askToRollBack(threadID, checkpointID, note string, onRolledBa
 	}
 	hub, run := s.OnHub(s.RunBackend)
 	host := s.threadHostID(threadID)
-	isBoat := host != "" && s.BoatHostStatus(host).Label != ""
-	asleep := isBoat && s.BoatHostStatus(host).DeferReads
+	asleep := s.MachineAsleep(host)
 	var connected protocol.Host
 	var p protocol.ThreadRollbackPreview
 	run(s.MessageTimeout(threadID, rollbackTimeout), func(ctx context.Context) error {
@@ -117,7 +116,7 @@ func (s *AppState) askToRollBack(threadID, checkpointID, note string, onRolledBa
 			return hub.Call(ctx, protocol.MethodThreadRollbackPreview, protocol.ThreadRollbackParams{ThreadID: threadID, CheckpointID: checkpointID}, &p)
 		}
 		err := ask()
-		if err != nil && isBoat && !asleep && strings.Contains(err.Error(), "Boat machine is asleep") {
+		if err != nil && !asleep && strings.Contains(err.Error(), "machine is asleep") {
 			if err = wake(); err == nil {
 				err = ask()
 			}

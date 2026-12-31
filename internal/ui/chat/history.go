@@ -253,7 +253,7 @@ func (h *History) Ensure() {
 	if !connected || h.loaded {
 		return
 	}
-	if st.ThreadBoatStatus(h.threadID).DeferReads {
+	if st.ThreadSandboxStatus(h.threadID).DeferReads {
 		if hasCache && !h.hubCopy && (h.current == nil || !h.current.copy) {
 			latest.CacheOnly, latest.SinceSeq = true, since
 			h.start(&load{hub: hub, params: latest, copy: true})
@@ -369,7 +369,7 @@ func (h *History) Settled() bool {
 	case h.st.Connection != state.ConnConnected:
 		return h.ownCopy || len(h.st.ActiveMessages[h.threadID]) > 0
 	}
-	return h.hubCopy && h.st.ThreadBoatStatus(h.threadID).DeferReads
+	return h.hubCopy && h.st.ThreadSandboxStatus(h.threadID).DeferReads
 }
 
 // Loading reports whether messages of a chat that shows none are still to
@@ -378,7 +378,7 @@ func (h *History) Loading() bool {
 	if h.threadID == "" || state.IsPendingLaunchID(h.threadID) {
 		return false
 	}
-	if h.st.ThreadBoatStatus(h.threadID).DeferReads {
+	if h.st.ThreadSandboxStatus(h.threadID).DeferReads {
 		return h.current != nil && h.current.copy
 	}
 	return h.current != nil || !h.loaded && h.failures == 0 && h.st.Connection != state.ConnDisconnected
@@ -403,15 +403,15 @@ func (h *History) Notice() Notice {
 	}
 	hostID, host := st.ThreadHost(id)
 	saved := len(st.ActiveMessages[id]) > 0 || len(st.ActiveTurnItems[id]) > 0
-	if boat := st.ThreadBoatStatus(id); boat.DeferReads {
-		n := Notice{Icon: boat.Icon(), Title: boat.Label, Detail: boat.Detail, Tone: boat.Tone, HostID: hostID}
+	if machine := st.ThreadSandboxStatus(id); machine.DeferReads {
+		n := Notice{Icon: machine.Icon(), Title: machine.Label, Detail: machine.Detail, Tone: machine.Tone, HostID: hostID}
 		switch {
-		case boat.CanConnect:
+		case machine.CanConnect:
 			n.Action = "Reconnect"
-		case boat.CanWake:
+		case machine.CanWake:
 			n.Action = "Wake machine"
 		}
-		if saved && boat.IsSleeping() && boat.CanWake {
+		if saved && machine.IsSleeping() && machine.CanWake {
 			n.Title, n.Detail, n.Tone = "Asleep, showing saved messages", "", theme.ToneNeutral
 		}
 		return n

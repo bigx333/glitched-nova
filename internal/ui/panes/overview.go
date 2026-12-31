@@ -72,7 +72,7 @@ func (m *Manager) renderOverview(st *state.AppState, threadID string, tab state.
 			threadsSeq: st.ThreadsSeq,
 		}
 	}, func(_, _ crewWatchKey) {
-		if st.ThreadBoatStatus(threadID).DeferReads {
+		if st.ThreadSandboxStatus(threadID).DeferReads {
 			return
 		}
 		th, _ := st.FindThread(threadID)
@@ -203,7 +203,7 @@ func (m *Manager) renderOverview(st *state.AppState, threadID string, tab state.
 				theme.Divider()
 				ui.Show(func() bool {
 					st.Track(state.DomainData, state.DomainThreads)
-					return !st.ThreadBoatStatus(threadID).DeferReads
+					return !st.ThreadSandboxStatus(threadID).DeferReads
 				}, func() {
 					artifacts.Section(st, "ov-artifacts-"+key, protocol.ArtifactListParams{ThreadID: threadID})
 					theme.Divider()

@@ -1,7 +1,7 @@
 package state
 
 import (
-	"slices"
+	"context"
 	"strings"
 	"time"
 
@@ -9,9 +9,8 @@ import (
 	"glitched-nova/internal/ui/theme"
 )
 
-// BoatStatus combines the VM lifecycle with Nova's connection to its daemon.
-// An unavailable connection alone never means that Boat has archived the VM.
-type BoatStatus struct {
+// MachineStatus combines a sandbox's lifecycle with Nova's connection to it.
+type MachineStatus struct {
 	Label      string
 	Detail     string
 	Tone       theme.Tone
@@ -20,13 +19,24 @@ type BoatStatus struct {
 	DeferReads bool
 }
 
-// IsSleeping reports whether the Boat machine is archived or currently archiving.
-func (b BoatStatus) IsSleeping() bool {
+// IsSleeping reports whether the machine is asleep or going to sleep.
+func (b MachineStatus) IsSleeping() bool {
 	return b.Label == "Sleeping" || b.Label == "Going to sleep"
 }
 
-// Icon returns the SF Symbol name representing this Boat machine state.
-func (b BoatStatus) Icon() string {
+// WakeLabel is the action that makes live reads possible, if there is one.
+func (b MachineStatus) WakeLabel() string {
+	if b.CanWake {
+		return "Wake"
+	}
+	if b.CanConnect {
+		return "Connect"
+	}
+	return ""
+}
+
+// Icon returns the SF Symbol name representing this machine state.
+func (b MachineStatus) Icon() string {
 	if b.IsSleeping() {
 		return "moon.zzz"
 	}
@@ -39,7 +49,7 @@ func (s *AppState) IsBoatWaking(hostID string) bool {
 	if s == nil || hostID == "" {
 		return false
 	}
-	return s.boatWaking[strings.TrimSpace(hostID)]
+	return s.machineWaking[strings.TrimSpace(hostID)]
 }
 
 // SetBoatWaking records whether a manual wake or reconnect request is in flight
@@ -54,41 +64,41 @@ func (s *AppState) SetBoatWaking(hostID string, waking bool) {
 		return
 	}
 	if waking {
-		if s.boatWaking[hostID] {
+		if s.machineWaking[hostID] {
 			return
 		}
-		if s.boatWaking == nil {
-			s.boatWaking = make(map[string]bool)
+		if s.machineWaking == nil {
+			s.machineWaking = make(map[string]bool)
 		}
-		s.boatWaking[hostID] = true
+		s.machineWaking[hostID] = true
 	} else {
-		if !s.boatWaking[hostID] {
+		if !s.machineWaking[hostID] {
 			return
 		}
-		delete(s.boatWaking, hostID)
+		delete(s.machineWaking, hostID)
 	}
 	s.Touch(DomainData)
 }
 
-func applyBoatWaking(status BoatStatus, waking bool) BoatStatus {
+func applyBoatWaking(status MachineStatus, waking bool) MachineStatus {
 	if !waking {
 		return status
 	}
 	if status.CanWake {
-		return BoatStatus{Label: "Waking", Detail: "Waiting for the Boat machine and Nova to be ready.", Tone: theme.ToneWarning, DeferReads: true}
+		return MachineStatus{Label: "Waking", Detail: "Waiting for the Boat machine and Nova to be ready.", Tone: theme.ToneWarning, DeferReads: true}
 	}
 	if status.CanConnect {
-		return BoatStatus{Label: "Connecting", Detail: "Connecting to Nova on Boat.", Tone: theme.ToneWarning, DeferReads: true}
+		return MachineStatus{Label: "Connecting", Detail: "Connecting to Nova on Boat.", Tone: theme.ToneWarning, DeferReads: true}
 	}
 	return status
 }
 
-func (s *AppState) BoatHostStatus(hostID string) BoatStatus {
+func (s *AppState) BoatHostStatus(hostID string) MachineStatus {
 	if m, gone := s.DeletedMachine(hostID); gone {
 		return deletedMachineStatus(m)
 	}
 	if s == nil || !s.IsRemoteHost(hostID) || s.IsCloudProviderHost(hostID) {
-		return BoatStatus{}
+		return MachineStatus{}
 	}
 	waking := s.IsBoatWaking(hostID)
 	h, _ := s.HostByID(hostID)
@@ -103,12 +113,12 @@ func (s *AppState) BoatHostStatus(hostID string) BoatStatus {
 	if h != nil && h.Sandbox != nil && h.Sandbox.ProviderID == protocol.SandboxProviderBoat {
 		return applyBoatWaking(boatStatus("", h), waking)
 	}
-	return BoatStatus{}
+	return MachineStatus{}
 }
 
-func (s *AppState) BoatSandboxStatus(sb protocol.SandboxInstance) BoatStatus {
+func (s *AppState) BoatSandboxStatus(sb protocol.SandboxInstance) MachineStatus {
 	if sb.ProviderID != protocol.SandboxProviderBoat {
-		return BoatStatus{}
+		return MachineStatus{}
 	}
 	var host *protocol.Host
 	if sb.HostID != "" {
@@ -118,7 +128,7 @@ func (s *AppState) BoatSandboxStatus(sb protocol.SandboxInstance) BoatStatus {
 	return applyBoatWaking(boatStatus(sb.State, host), waking)
 }
 
-func boatStatus(vm string, h *protocol.Host) BoatStatus {
+func boatStatus(vm string, h *protocol.Host) MachineStatus {
 	var conn protocol.HostStatus
 	var lastErr string
 	if h != nil {
@@ -128,95 +138,68 @@ func boatStatus(vm string, h *protocol.Host) BoatStatus {
 	sleeping := vm == "stopped" || vm == "stopping" || conn == protocol.HostStatusStopped
 	switch {
 	case vm == "deleted":
-		return BoatStatus{Label: "Deleted", Detail: "This machine was deleted on Boat.", Tone: theme.ToneDanger, DeferReads: true}
+		return MachineStatus{Label: "Deleted", Detail: "This machine was deleted on Boat.", Tone: theme.ToneDanger, DeferReads: true}
 	case conn == protocol.HostStatusError && (sleeping || vm == "starting"):
 		if lastErr == "" {
 			lastErr = "Boat could not wake this machine. Choose Wake to try again."
 		}
-		return BoatStatus{Label: "Wake failed", Detail: lastErr, Tone: theme.ToneDanger, CanWake: true, DeferReads: true}
+		return MachineStatus{Label: "Wake failed", Detail: lastErr, Tone: theme.ToneDanger, CanWake: true, DeferReads: true}
 	case vm == "error":
-		return BoatStatus{Label: "Error", Detail: lastErr, Tone: theme.ToneDanger, DeferReads: true}
+		return MachineStatus{Label: "Error", Detail: lastErr, Tone: theme.ToneDanger, DeferReads: true}
 	case conn == protocol.HostStatusError:
-		return BoatStatus{Label: "Connection failed", Detail: lastErr, Tone: theme.ToneDanger, CanConnect: true, DeferReads: true}
+		return MachineStatus{Label: "Connection failed", Detail: lastErr, Tone: theme.ToneDanger, CanConnect: true, DeferReads: true}
 	case (conn == protocol.HostStatusConnecting && sleeping) || vm == "starting":
-		return BoatStatus{Label: "Waking", Detail: "Waiting for the Boat machine and Nova to be ready.", Tone: theme.ToneWarning, DeferReads: true}
+		return MachineStatus{Label: "Waking", Detail: "Waiting for the Boat machine and Nova to be ready.", Tone: theme.ToneWarning, DeferReads: true}
 	case vm == "stopping":
-		return BoatStatus{Label: "Going to sleep", Detail: "Sending a message will wake this machine after it finishes archiving.", Tone: theme.ToneWarning, DeferReads: true}
+		return MachineStatus{Label: "Going to sleep", Detail: "Sending a message will wake this machine after it finishes archiving.", Tone: theme.ToneWarning, DeferReads: true}
 	case sleeping:
-		return BoatStatus{Label: "Sleeping", Detail: "Send a message to wake this machine, or choose Wake to reconnect.", Tone: theme.ToneNeutral, CanWake: true, DeferReads: true}
+		return MachineStatus{Label: "Sleeping", Detail: "Send a message to wake this machine, or choose Wake to reconnect.", Tone: theme.ToneNeutral, CanWake: true, DeferReads: true}
 	case conn == protocol.HostStatusConnecting || conn == protocol.HostStatusProvisioning:
-		return BoatStatus{Label: "Connecting", Detail: "Connecting to Nova on Boat.", Tone: theme.ToneWarning, DeferReads: true}
+		return MachineStatus{Label: "Connecting", Detail: "Connecting to Nova on Boat.", Tone: theme.ToneWarning, DeferReads: true}
 	case conn == protocol.HostStatusOffline && vm == "running":
-		return BoatStatus{Label: "Awake", Detail: "The machine is awake. Send a message or choose Connect to reconnect Nova.", Tone: theme.ToneWarning, CanConnect: true, DeferReads: true}
+		return MachineStatus{Label: "Awake", Detail: "The machine is awake. Send a message or choose Connect to reconnect Nova.", Tone: theme.ToneWarning, CanConnect: true, DeferReads: true}
 	case conn == protocol.HostStatusOffline:
-		return BoatStatus{Label: "Disconnected", Detail: "Nova is offline. Sending a message checks Boat and reconnects.", Tone: theme.ToneWarning, CanConnect: true, DeferReads: true}
+		return MachineStatus{Label: "Disconnected", Detail: "Nova is offline. Sending a message checks Boat and reconnects.", Tone: theme.ToneWarning, CanConnect: true, DeferReads: true}
 	case conn == protocol.HostStatusOnline || vm == "running":
-		return BoatStatus{Label: "Awake", Detail: "The Boat machine is running.", Tone: theme.ToneSuccess}
+		return MachineStatus{Label: "Awake", Detail: "The Boat machine is running.", Tone: theme.ToneSuccess}
 	default:
-		return BoatStatus{Label: "Unknown", Detail: "Waiting for machine status from Boat.", Tone: theme.ToneNeutral}
+		return MachineStatus{Label: "Unknown", Detail: "Waiting for machine status from Boat.", Tone: theme.ToneNeutral}
 	}
 }
 
-func (s *AppState) ThreadBoatStatus(threadID string) BoatStatus {
-	return s.BoatHostStatus(s.threadHostID(threadID))
-}
-
-// MachineAsleep reports whether a sandbox, of any provider, is known to be
-// asleep or not to answer. The hub wakes a sleeping one that isn't Boat's for
-// every call that needs it, also for a mere read: don't start one for what the
-// user didn't ask for.
+// MachineAsleep reports whether reads should wait for this machine.
 func (s *AppState) MachineAsleep(hostID string) bool {
-	if s.BoatHostStatus(hostID).DeferReads {
-		return true
-	}
-	stopped := func(vm string) bool {
-		vm = strings.ToLower(strings.TrimSpace(vm))
-		return vm == "stopped" || vm == "stopping"
-	}
-	// The sandboxes come apart from the hosts and can be newer.
-	if hostID != "" && slices.ContainsFunc(s.Sandboxes, func(sb protocol.SandboxInstance) bool {
-		return (sb.HostID == hostID || sb.ID == hostID) && stopped(sb.State)
-	}) {
-		return true
-	}
-	h, ok := s.HostByID(hostID)
-	if !ok || h.Kind != protocol.HostKindSandbox && h.Transport != protocol.HostTransportSandbox {
-		return false
-	}
-	return h.Status == protocol.HostStatusStopped || h.Sandbox != nil && stopped(h.Sandbox.SandboxState)
+	return s.SandboxStatus(hostID).DeferReads
 }
 
-// SandboxStatus returns the live lifecycle badge for any managed sandbox host
-// (Boat or Docker). For Docker sandboxes, only sleep/wake transitions return a
-// status and DeferReads stays false because Docker auto-wakes transparently.
-func (s *AppState) SandboxStatus(hostID string) BoatStatus {
-	if status := s.BoatHostStatus(hostID); status.Label != "" {
+// SandboxStatus uses both host and sandbox updates. Either can report sleep
+// before the other catches up.
+func (s *AppState) SandboxStatus(hostID string) MachineStatus {
+	status := s.BoatHostStatus(hostID)
+	if status.DeferReads || s == nil || !s.IsRemoteHost(hostID) || s.IsCloudProviderHost(hostID) {
 		return status
 	}
-	if s == nil || !s.IsRemoteHost(hostID) || s.IsCloudProviderHost(hostID) {
-		return BoatStatus{}
+	h, _ := s.HostByID(hostID)
+	if h != nil && (h.Sandbox != nil || h.Kind == protocol.HostKindSandbox || h.Transport == protocol.HostTransportSandbox) {
+		var vm string
+		if h.Sandbox != nil {
+			vm = h.Sandbox.SandboxState
+		}
+		if transition := sandboxTransition(vm, h.Status, s.IsBoatWaking(hostID)); transition.DeferReads {
+			return transition
+		}
 	}
-	h, ok := s.HostByID(hostID)
-	if !ok || h.Sandbox == nil || h.Sandbox.ProviderID != protocol.SandboxProviderDocker {
-		return BoatStatus{}
+	for _, sb := range s.Sandboxes {
+		if sb.HostID == hostID || sb.ID == hostID {
+			if instance := s.SandboxInstanceStatus(sb); instance.DeferReads {
+				return instance
+			}
+		}
 	}
-	waking := s.IsBoatWaking(hostID)
-	vm := strings.ToLower(strings.TrimSpace(h.Sandbox.SandboxState))
-	sleeping := vm == "stopped" || vm == "stopping" || h.Status == protocol.HostStatusStopped
-	startable := sleeping || vm == "starting" || vm == "error" || h.Status == protocol.HostStatusError
-	switch {
-	case vm == "starting" || ((waking || h.Status == protocol.HostStatusConnecting || h.Status == protocol.HostStatusProvisioning) && startable):
-		return BoatStatus{Label: "Waking", Detail: "Waking Docker sandbox.", Tone: theme.ToneWarning}
-	case vm == "stopping":
-		return BoatStatus{Label: "Going to sleep", Detail: "Wakes automatically on message.", Tone: theme.ToneWarning}
-	case sleeping:
-		return BoatStatus{Label: "Sleeping", Detail: "Wakes automatically on message.", Tone: theme.ToneNeutral}
-	default:
-		return BoatStatus{}
-	}
+	return status
 }
 
-func (s *AppState) ThreadSandboxStatus(threadID string) BoatStatus {
+func (s *AppState) ThreadSandboxStatus(threadID string) MachineStatus {
 	return s.SandboxStatus(s.threadHostID(threadID))
 }
 
@@ -231,12 +214,9 @@ func (s *AppState) SandboxProblem(sb protocol.SandboxInstance) string {
 
 // SandboxInstanceStatus returns the live lifecycle status for a sandbox card in
 // Machines & sandboxes (combining sandbox state with live host connection state).
-func (s *AppState) SandboxInstanceStatus(sb protocol.SandboxInstance) BoatStatus {
+func (s *AppState) SandboxInstanceStatus(sb protocol.SandboxInstance) MachineStatus {
 	if sb.ProviderID == protocol.SandboxProviderBoat {
 		return s.BoatSandboxStatus(sb)
-	}
-	if sb.ProviderID != protocol.SandboxProviderDocker {
-		return BoatStatus{}
 	}
 	var conn protocol.HostStatus
 	if s != nil && sb.HostID != "" {
@@ -245,19 +225,52 @@ func (s *AppState) SandboxInstanceStatus(sb protocol.SandboxInstance) BoatStatus
 		}
 	}
 	waking := s != nil && (s.IsBoatWaking(sb.HostID) || s.IsBoatWaking(sb.ID))
-	vm := strings.ToLower(strings.TrimSpace(sb.State))
+	return sandboxTransition(sb.State, conn, waking)
+}
+
+func sandboxTransition(vm string, conn protocol.HostStatus, waking bool) MachineStatus {
+	vm = strings.ToLower(strings.TrimSpace(vm))
 	sleeping := vm == "stopped" || vm == "stopping" || conn == protocol.HostStatusStopped
 	startable := sleeping || vm == "starting" || vm == "error" || conn == protocol.HostStatusError
 	switch {
 	case vm == "starting" || ((waking || conn == protocol.HostStatusConnecting || conn == protocol.HostStatusProvisioning) && startable):
-		return BoatStatus{Label: "Waking", Detail: "Waking Docker sandbox.", Tone: theme.ToneWarning}
+		return MachineStatus{Label: "Waking", Detail: "Waiting for the machine and Nova to be ready.", Tone: theme.ToneWarning, DeferReads: true}
 	case vm == "stopping":
-		return BoatStatus{Label: "Going to sleep", Detail: "Wakes automatically on message.", Tone: theme.ToneWarning}
+		return MachineStatus{Label: "Going to sleep", Detail: "Sending a message will wake this machine.", Tone: theme.ToneWarning, DeferReads: true}
 	case sleeping:
-		return BoatStatus{Label: "Sleeping", Detail: "Wakes automatically on message.", Tone: theme.ToneNeutral, CanWake: true}
+		return MachineStatus{Label: "Sleeping", Detail: "Send a message to wake this machine, or choose Wake to reconnect.", Tone: theme.ToneNeutral, CanWake: true, DeferReads: true}
 	default:
-		return BoatStatus{}
+		return MachineStatus{}
 	}
+}
+
+// WakeMachine connects once for all the views of this host on the current hub.
+func (s *AppState) WakeMachine(hostID string) {
+	if s == nil || s.Backend == nil || hostID == "" || s.IsBoatWaking(hostID) {
+		return
+	}
+	s.SetBoatWaking(hostID, true)
+	hub, run := s.OnHub(s.RunBackend)
+	var connected protocol.Host
+	run(BoatWakeTimeout, func(ctx context.Context) error {
+		return hub.Call(ctx, protocol.MethodHostConnect, protocol.IDParams{ID: hostID}, &connected)
+	}, func(err error) {
+		s.SetBoatWaking(hostID, false)
+		if err != nil {
+			s.PushToast(ToastError, "Could not connect to machine", err.Error())
+			return
+		}
+		s.UpsertHost(connected)
+		if connected.Sandbox != nil && connected.Sandbox.SandboxState == "running" {
+			for _, sb := range s.Sandboxes {
+				if sb.HostID == hostID || sb.ID == hostID {
+					sb.State = "running"
+					s.UpsertSandbox(sb)
+					break
+				}
+			}
+		}
+	})
 }
 
 // An archive already in progress can take two minutes before resume, boot

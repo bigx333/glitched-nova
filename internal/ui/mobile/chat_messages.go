@@ -390,7 +390,7 @@ func historyAction(st *state.AppState, s *Shell, threadID string, n chat.Notice,
 	}
 	key, do := "mobile-chat-reload", s.history(st, threadID).TryAgain
 	if n.HostID != "" {
-		key, do = "mobile-chat-wake", func() { thread.WakeBoatHost(st, n.HostID) }
+		key, do = "mobile-chat-wake", func() { st.WakeMachine(n.HostID) }
 	}
 	return func() {
 		Button(key, ButtonSpec{Variant: ButtonTonal, Compact: compact, Label: n.Action, Loading: n.Busy, Disabled: n.Busy}).OnClick(func() {
@@ -457,7 +457,7 @@ func renderChatEmpty(st *state.AppState, s *Shell, threadID string) {
 			}
 		}
 		hostLabel := st.HostDisplayName(hostID)
-		if status := st.BoatHostStatus(hostID); status.Label != "" {
+		if status := st.SandboxStatus(hostID); status.Label != "" {
 			if status.CanWake {
 				return hostLabel + " · " + status.Label + "\nSend a message to wake this machine."
 			}

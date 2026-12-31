@@ -205,7 +205,7 @@ func (s *AppState) SwitchToHub(hub HubProfileView) {
 			msgs[i].HubID = cmp.Or(msgs[i].HubID, s.ActiveHub.Key())
 		}
 	}
-	s.boatWaking = nil
+	s.machineWaking = nil
 	s.ActiveMessages = make(map[string][]protocol.Message)
 	s.chatPlaces, s.promptsBefore = nil, nil
 	s.turnEndedMessages = nil

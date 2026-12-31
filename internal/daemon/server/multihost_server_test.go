@@ -2624,7 +2624,7 @@ func TestCaptainSandboxLinkedLifecycle(t *testing.T) {
 	}
 }
 
-func TestDockerAutoSleep_CaptainCachedVisibilityAndTransparentWake(t *testing.T) {
+func TestDockerAutoSleep_CaptainPassiveReadsAndExplicitWake(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -2691,6 +2691,12 @@ func TestDockerAutoSleep_CaptainCachedVisibilityAndTransparentWake(t *testing.T)
 	})
 	if err != nil {
 		t.Fatalf("CaptainCreate: %v", err)
+	}
+
+	if _, err := peer.Store().CreateMessage(ctx, protocol.Message{
+		ID: "saved", ThreadID: capThread.ID, Role: protocol.RoleAssistant, Text: "Saved report", CreatedAt: time.Now().UTC(),
+	}); err != nil {
+		t.Fatal(err)
 	}
 
 	// Repeated passive polls (captain.list / thread.list) MUST NOT reset the idle timer.
@@ -2785,20 +2791,52 @@ func TestDockerAutoSleep_CaptainCachedVisibilityAndTransparentWake(t *testing.T)
 		t.Fatalf("expected listing and conflict check NOT to wake sleeping Docker container, got startCalls=%d", adapter.startCalls.Load())
 	}
 
-	// 3. Targeting the sleeping Captain via thread.get transparently wakes the container!
+	// 3. Opening the Captain reads the hub's snapshot. Only Wake connects.
 	gotCap, err := cli.ThreadGet(ctx, capThread.ID)
-	if err != nil {
-		t.Fatalf("ThreadGet sleeping Captain: %v", err)
+	if err != nil || gotCap.ID != capThread.ID || gotCap.HostID != sbHostID || adapter.startCalls.Load() != 0 {
+		t.Fatalf("ThreadGet while sleeping: %+v err=%v starts=%d", gotCap, err, adapter.startCalls.Load())
 	}
-	if gotCap.ID != capThread.ID || gotCap.HostID != sbHostID {
-		t.Fatalf("unexpected woken Captain: %+v", gotCap)
+	scoped, err := cli.ThreadList(ctx, protocol.ThreadListParams{HostID: sbHostID})
+	if err != nil || len(scoped.Threads) != 1 || scoped.Threads[0].ID != capThread.ID {
+		t.Fatalf("host-scoped sleeping list: %+v err=%v", scoped, err)
 	}
-	if adapter.startCalls.Load() != 1 {
-		t.Fatalf("expected transparent wake (startCalls=1) on thread.get, got %d", adapter.startCalls.Load())
+	for _, cacheOnly := range []bool{true, false} {
+		history, err := cli.MessageList(ctx, protocol.MessageListParams{ThreadID: capThread.ID, CacheOnly: cacheOnly})
+		if err != nil || !history.Cached || len(history.Messages) != 1 || history.Messages[0].Text != "Saved report" {
+			t.Fatalf("sleeping history (cacheOnly=%v): %+v err=%v", cacheOnly, history, err)
+		}
 	}
-	wokenHost, err := cli.HostGet(ctx, protocol.HostGetParams{ID: sbHostID})
-	if err != nil {
-		t.Fatalf("HostGet woken: %v", err)
+	for method, params := range map[string]any{
+		protocol.MethodFSList:                protocol.FSListParams{HostID: sbHostID, RootPath: sbProj.RootPath},
+		protocol.MethodFSRead:                protocol.FSReadParams{HostID: sbHostID, RootPath: sbProj.RootPath, RelPath: "report"},
+		protocol.MethodGitDiff:               protocol.GitDiffParams{HostID: sbHostID, ThreadID: capThread.ID},
+		protocol.MethodGitLog:                protocol.GitLogParams{HostID: sbHostID, ThreadID: capThread.ID},
+		protocol.MethodPRAutopilotGet:        protocol.PRAutopilotParams{ThreadID: capThread.ID},
+		protocol.MethodThreadRollbackPreview: protocol.ThreadRollbackParams{ThreadID: capThread.ID},
+		protocol.MethodSubagentList:          protocol.SubagentListParams{ParentThreadID: capThread.ID},
+	} {
+		err := cli.Call(ctx, method, params, nil)
+		var rpc *protocol.RPCError
+		if !errors.As(err, &rpc) || rpc.Code != protocol.ErrCodeUnavailable {
+			t.Fatalf("%s while sleeping: want unavailable, got %v", method, err)
+		}
+	}
+	// A thread subscription takes the streaming path through the host manager.
+	stream, err := cli.SubscribeThread(ctx, protocol.SubscribeThreadParams{ThreadID: capThread.ID})
+	if err == nil {
+		defer stream.Cancel()
+		_, err = stream.NextContext(ctx, nil)
+	}
+	var rpc *protocol.RPCError
+	if !errors.As(err, &rpc) || rpc.Code != protocol.ErrCodeUnavailable {
+		t.Fatalf("subscribe.thread while sleeping: want unavailable, got %v", err)
+	}
+	if starts := adapter.startCalls.Load(); starts != 0 {
+		t.Fatalf("passive reads started Docker %d times", starts)
+	}
+	wokenHost, err := cli.HostConnect(ctx, sbHostID)
+	if err != nil || adapter.startCalls.Load() != 1 {
+		t.Fatalf("Wake: err=%v starts=%d", err, adapter.startCalls.Load())
 	}
 	if wokenHost.Status != protocol.HostStatusOnline {
 		t.Fatalf("expected woken host online, got %q", wokenHost.Status)

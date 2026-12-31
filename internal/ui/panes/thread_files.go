@@ -168,8 +168,7 @@ func WriteFile(ctx context.Context, hub state.Backend, p protocol.FSWriteParams)
 // ListFolder is.
 func CreateFile(st *state.AppState, threadID, hostID, rootPath, content string, names ...string) func(context.Context) WrittenFile {
 	call := state.PinCall(st.Backend)
-	isBoat := hostID != "" && st.BoatHostStatus(hostID).Label != ""
-	needsWake := isBoat && st.BoatHostStatus(hostID).DeferReads
+	needsWake := st.MachineAsleep(hostID)
 	wakeTimeout := st.MessageTimeout(threadID, 20*time.Second)
 	create := func(ctx context.Context, rel string) (made WrittenFile) {
 		made.Path = rel
@@ -189,7 +188,7 @@ func CreateFile(st *state.AppState, threadID, hostID, rootPath, content string, 
 		// The tree shows a few levels only, so the name may be taken without the
 		// user seeing it. Ask first, as an older daemon doesn't know CreateOnly.
 		err := stat()
-		if err != nil && isBoat && !needsWake && strings.Contains(err.Error(), "Boat machine is asleep") {
+		if err != nil && !needsWake && strings.Contains(err.Error(), "machine is asleep") {
 			if err = wakeHost(); err == nil {
 				err = stat()
 			}
@@ -265,9 +264,19 @@ func CompareEntries(a, b protocol.FileEntry) int {
 	return strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
 }
 
+func paneWakeAction(st *state.AppState, hostID, key string, machine state.MachineStatus) func() {
+	label := machine.WakeLabel()
+	if label == "" {
+		return nil
+	}
+	return func() {
+		paneButton("wake-"+key, theme.ButtonSecondary, "", label, false).OnClick(func() { st.WakeMachine(hostID) })
+	}
+}
+
 // AsleepText says why the file or folder name can't be read from a machine
 // that is asleep.
-func AsleepText(bs state.BoatStatus, name string) (icon, title, detail string) {
+func AsleepText(bs state.MachineStatus, name string) (icon, title, detail string) {
 	title = "Machine is sleeping"
 	switch bs.Label {
 	case "Sleeping", "Waking", "Connecting", "Going to sleep":

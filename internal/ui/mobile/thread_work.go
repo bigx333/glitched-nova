@@ -56,7 +56,7 @@ func threadWorkOf(st *state.AppState, threadID string) (w threadWork, ok bool) {
 	if st.SameHost(host, "") {
 		host = "" // which has several names
 	}
-	w = threadWork{th: *th, folder: projectFolder{st.ActiveHub.ID, host, root}, asleep: st.BoatHostStatus(host).DeferReads}
+	w = threadWork{th: *th, folder: projectFolder{st.ActiveHub.ID, host, root}, asleep: st.MachineAsleep(host)}
 	if i := slices.IndexFunc(st.Projects, func(pr protocol.Project) bool { return pr.ID == th.ProjectID }); i >= 0 && !fixedPlacement(st, threadID) {
 		w.proj = &st.Projects[i]
 	}

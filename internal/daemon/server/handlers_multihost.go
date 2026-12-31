@@ -3631,7 +3631,7 @@ func (s *Server) resolveProjectHost(ctx context.Context, projectID string) strin
 		return cached
 	}
 	for _, h := range s.onlineRemoteHosts(ctx) {
-		cli, err := s.hosts.PeerClient(ctx, h.ID)
+		cli, err := s.hosts.NoWakePeerClient(ctx, h.ID)
 		if err != nil || cli == nil {
 			continue
 		}
@@ -3659,7 +3659,7 @@ func (s *Server) resolveTerminalHost(ctx context.Context, terminalID string) str
 		return cached
 	}
 	for _, h := range s.onlineRemoteHosts(ctx) {
-		cli, err := s.hosts.PeerClient(ctx, h.ID)
+		cli, err := s.hosts.NoWakePeerClient(ctx, h.ID)
 		if err != nil || cli == nil {
 			continue
 		}
@@ -3684,7 +3684,7 @@ func (s *Server) resolveWorktreeHost(ctx context.Context, worktreeID string) str
 		return ""
 	}
 	for _, h := range s.onlineRemoteHosts(ctx) {
-		cli, err := s.hosts.PeerClient(ctx, h.ID)
+		cli, err := s.hosts.NoWakePeerClient(ctx, h.ID)
 		if err != nil || cli == nil {
 			continue
 		}
@@ -3711,7 +3711,7 @@ func (s *Server) resolveRequestHost(ctx context.Context, requestID string) strin
 		return cached
 	}
 	for _, h := range s.onlineRemoteHosts(ctx) {
-		cli, err := s.hosts.PeerClient(ctx, h.ID)
+		cli, err := s.hosts.NoWakePeerClient(ctx, h.ID)
 		if err != nil || cli == nil {
 			continue
 		}

@@ -29,7 +29,7 @@ func (s *AppState) LoadOlderMessages(threadID string, loading func(bool), done f
 	params := protocol.MessageListParams{ThreadID: threadID, BeforeID: msgs[0].ID, Limit: olderMessagesPage}
 	epoch, stream := s.HubEpoch(), s.ThreadStreamSeq(threadID)
 	copyOnly := func() bool {
-		return s.Connection != ConnConnected || s.ThreadBoatStatus(threadID).DeferReads
+		return s.Connection != ConnConnected || s.ThreadSandboxStatus(threadID).DeferReads
 	}
 	finish := func(page protocol.MessageListResult, err error) {
 		if err == nil && page.Cached && len(page.Messages) == 0 {

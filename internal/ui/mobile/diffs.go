@@ -97,7 +97,7 @@ func (d *diffsUI) onlyDrafts() any {
 // diffsWait reports whether the changes of a thread can't be read now.
 func diffsWait(st *state.AppState, threadID string) bool {
 	_ = st.Track(state.DomainThreads, state.DomainData, state.DomainConnection)
-	return issuesOffline(st) || st.ThreadBoatStatus(threadID).DeferReads
+	return issuesOffline(st) || st.ThreadSandboxStatus(threadID).DeferReads
 }
 
 // openDiffs opens the changes of a thread, at the file that its agent calls name
@@ -250,7 +250,7 @@ func renderDiffsOld(st *state.AppState, ch *panes.Changes, threadID string, asle
 		case issuesOffline(st):
 			return "Not connected to the hub. These are the changes as last seen."
 		case asleep():
-			return "The thread's machine: " + st.ThreadBoatStatus(threadID).Label + ". These are the changes as last seen."
+			return "The thread's machine: " + st.ThreadSandboxStatus(threadID).Label + ". These are the changes as last seen."
 		case why != "":
 			return "The changes were not refreshed. " + why
 		}
@@ -272,8 +272,9 @@ func renderDiffsEmpty(st *state.AppState, ch *panes.Changes, threadID string, as
 	case issuesOffline(st):
 		EmptyState(theme.EmptyStateSpec{Icon: "exclamationmark.triangle", Title: "Not connected to the hub", Body: "The changes appear once the app reaches the hub again."})
 	case asleep:
-		boat := st.ThreadBoatStatus(threadID)
-		EmptyState(theme.EmptyStateSpec{Icon: boat.Icon(), Title: "The thread's machine: " + boat.Label, Body: "The changes appear once it runs."})
+		machine := st.ThreadSandboxStatus(threadID)
+		host, _ := st.ThreadHost(threadID)
+		EmptyState(theme.EmptyStateSpec{Icon: machine.Icon(), Title: "The thread's machine: " + machine.Label, Body: "The changes appear once it runs.", Action: machineWakeAction(st, host)})
 	case ch.Loading.Get() || !ch.Loaded.Get() && why == "":
 		phoneLoading("Loading the changes…")
 	case why != "":

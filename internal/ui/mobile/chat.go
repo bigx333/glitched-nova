@@ -27,7 +27,7 @@ func renderChatView(st *state.AppState, s *Shell, threadID string, bottomBarVisi
 	ui.Watch(func() historyState {
 		_ = st.Track(state.DomainThreads, state.DomainData)
 		th, ok := chatThread(st, threadID)
-		return historyState{working: ok && (th.Status == protocol.ThreadStatusWorking || th.ActiveRunID != ""), deferred: st.ThreadBoatStatus(threadID).DeferReads}
+		return historyState{working: ok && (th.Status == protocol.ThreadStatusWorking || th.ActiveRunID != ""), deferred: st.ThreadSandboxStatus(threadID).DeferReads}
 	}, func(cur, _ historyState) {
 		if threadID == "" {
 			return
