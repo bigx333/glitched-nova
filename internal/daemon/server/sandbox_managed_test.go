@@ -2,11 +2,14 @@ package server_test
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/egoist/mygo/plugins/sqlite"
 
 	"glitched-nova/internal/client"
 	"glitched-nova/internal/daemon/cliupdate"
@@ -124,6 +127,12 @@ func TestListedBoatFirstUse(t *testing.T) {
 				check(false)
 				boat.starting = make(chan struct{}, 1)
 				boat.finish = make(chan error, 1)
+				boat.finish <- errors.New("could not start")
+				if _, err := cli.SandboxStart(ctx, p); err == nil {
+					t.Fatal("start succeeded")
+				}
+				check(false)
+				<-boat.starting
 				boat.finish <- nil
 				if _, err := cli.SandboxStart(ctx, p); err != nil {
 					t.Fatal(err)
@@ -150,8 +159,16 @@ func TestListedBoatFirstUse(t *testing.T) {
 				check(true)
 				setLabel("")
 			case "delete":
+				remote := newConnectedClient(t, peer, peer.Tokens().Full, protocol.ScopeFull)
+				th, err := remote.ThreadCreate(ctx, protocol.ThreadCreateParams{Title: "not ours", WorktreeMode: "scratch"})
+				if err != nil {
+					t.Fatal(err)
+				}
 				if _, err := cli.SandboxDeletePreview(ctx, p); err != nil {
 					t.Fatal(err)
+				}
+				if got, err := hub.Store().RecordedThreadHost(ctx, th.ID); err != nil || got != sb.HostID {
+					t.Fatalf("preview didn't copy the chat: host %q, %v", got, err)
 				}
 				check(false)
 				if _, err := cli.SandboxDelete(ctx, protocol.SandboxDeleteParams{ProviderID: boat.ID(), SandboxID: sb.ID, Confirm: true, AllowHistoryLoss: true}); err != nil || boat.deleteCalls.Load() != 1 {
@@ -166,21 +183,21 @@ func TestListedBoatFirstUse(t *testing.T) {
 
 func TestPreviouslyUsedBoatsStayManaged(t *testing.T) {
 	h := newSandboxHub(t, protocol.SandboxProviderBoat, false)
-	for _, evidence := range []string{"listed", "cached", "replica", "label", "fork", "idle"} {
+	legacy := []string{"listed", "cached", "replica", "label", "fork", "idle"}
+	for _, evidence := range legacy {
 		sb, err := h.adapter.Create(h.ctx, nil, protocol.SandboxCreateParams{Name: evidence})
 		if err != nil {
 			t.Fatal(err)
 		}
-		sb.HostID = evidence
+		sb.HostID, sb.State = evidence, sandbox.StateStopped
 		meta := &protocol.HostSandboxMeta{ProviderID: sb.ProviderID, SandboxID: sb.ID, SandboxState: sb.State}
 		host := protocol.Host{ID: sb.HostID, Name: evidence, Kind: protocol.HostKindSandbox, Enabled: true, Sandbox: meta}
 		switch evidence {
 		case "listed":
 			now := time.Now()
-			host.LastSeenAt = &now // A passive connection for a delete preview.
+			host.HasToken, host.LastSeenAt = true, &now // Credentials and a passive connection.
 		case "cached":
 			meta.CachedThreads = []protocol.Thread{{ID: "asleep"}}
-			meta.SandboxState, sb.State = sandbox.StateStopped, sandbox.StateStopped
 		case "label":
 			sb.Labels = map[string]string{sandbox.LabelManaged: "true"}
 		case "fork":
@@ -194,6 +211,12 @@ func TestPreviouslyUsedBoatsStayManaged(t *testing.T) {
 		if _, err := h.hub.Store().UpsertHost(h.ctx, host); err != nil {
 			t.Fatal(err)
 		}
+		// Old JSON omitted the flag altogether.
+		if _, err := h.hub.Store().WriteTx(h.ctx, []sqlite.Statement{{
+			SQL: `UPDATE hosts SET sandbox_json = json_remove(sandbox_json, '$.managed') WHERE id = ?`, Args: []any{host.ID},
+		}}); err != nil {
+			t.Fatal(err)
+		}
 		if evidence == "replica" {
 			if err := h.hub.Store().UpsertRemoteThreadReplicaMeta(h.ctx, sb.HostID, protocol.Thread{ID: "chat"}); err != nil {
 				t.Fatal(err)
@@ -201,7 +224,7 @@ func TestPreviouslyUsedBoatsStayManaged(t *testing.T) {
 		}
 	}
 	h.restart()
-	for _, id := range []string{h.hostID, "listed", "cached", "replica", "label", "fork", "idle"} {
+	for _, id := range append(legacy, h.hostID) {
 		got, err := h.hub.Store().GetHost(h.ctx, id)
 		if err != nil || got.Sandbox == nil || got.Sandbox.Managed != (id != "listed") {
 			t.Errorf("%s after restart: %+v, %v", id, got.Sandbox, err)
@@ -219,6 +242,10 @@ func TestListedBoatUpdateCheck(t *testing.T) {
 	if _, err := hub.Hosts().NoWakePeerClient(ctx, sb.HostID); err != nil {
 		t.Fatal(err)
 	}
+	// The user's Check for Updates reaches this online peer, without adopting it.
+	if res, err := cli.CheckCLIUpdates(ctx, protocol.ProviderCheckUpdatesParams{Force: true}); err != nil || len(res.Updates) != 1 {
+		t.Fatalf("manual update check: %+v, %v", res, err)
+	}
 	for _, want := range []int{0, 1} {
 		if want == 1 {
 			if _, err := cli.HostConnect(ctx, sb.HostID); err != nil {
@@ -229,5 +256,92 @@ func TestListedBoatUpdateCheck(t *testing.T) {
 		if err != nil || len(res.Updates) != want {
 			t.Fatalf("want %d updates, got %+v, %v", want, res, err)
 		}
+	}
+}
+
+func TestUnmanagedSandboxStaysUnmanagedAfterRestart(t *testing.T) {
+	h := newSandboxHub(t, protocol.SandboxProviderBoat, false)
+	for _, id := range []string{"token", "preview"} {
+		_, err := h.cli.HostAdd(h.ctx, protocol.HostAddParams{
+			ID: id, Name: id, Token: "test-only",
+			Sandbox: &protocol.HostSandboxMeta{ProviderID: h.adapter.ID(), SandboxID: id, SandboxState: sandbox.StateStopped},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := h.hub.Store().RecordThreadHost(h.ctx, "copied", "preview"); err != nil {
+		t.Fatal(err)
+	}
+	h.restart()
+	for _, id := range []string{"token", "preview"} {
+		got, err := h.hub.Store().GetHost(h.ctx, id)
+		if err != nil || !got.HasToken || got.Sandbox == nil || got.Sandbox.Managed {
+			t.Errorf("%s after restart: %+v, %v", id, got.Sandbox, err)
+		}
+	}
+}
+
+func TestUnmanagedDockerReadsDoNotStartIt(t *testing.T) {
+	h := newSandboxHub(t, protocol.SandboxProviderDocker, false)
+	sb, err := h.adapter.Create(h.ctx, nil, protocol.SandboxCreateParams{Name: "other"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.adapter.Stop(h.ctx, nil, sb.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.cli.SandboxList(h.ctx, protocol.SandboxListParams{ProviderID: sb.ProviderID, Refresh: true}); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := h.hub.Store().GetSandbox(h.ctx, sb.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := h.adapter.startCalls.Load()
+	if _, err := h.cli.ThreadList(h.ctx, protocol.ThreadListParams{HostID: saved.HostID}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.hub.Hosts().ProxyRPC(h.ctx, saved.HostID, protocol.MethodThreadList, protocol.ThreadListParams{}); err == nil {
+		t.Error("a direct passive read should find the sandbox asleep")
+	}
+	host, err := h.hub.Store().GetHost(h.ctx, saved.HostID)
+	if err != nil || host.Sandbox == nil || host.Sandbox.Managed || h.adapter.startCalls.Load() != before {
+		t.Fatalf("sidebar woke or adopted the sandbox: %+v, starts %d, %v", host.Sandbox, h.adapter.startCalls.Load()-before, err)
+	}
+}
+
+func TestSandboxExecBeforeListing(t *testing.T) {
+	h := newSandboxHub(t, protocol.SandboxProviderBoat, false)
+	sb, err := h.adapter.Create(h.ctx, nil, protocol.SandboxCreateParams{Name: "other"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.cli.SandboxExec(h.ctx, protocol.SandboxExecParams{ProviderID: sb.ProviderID, SandboxID: sb.ID, Command: "pwd"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.cli.SandboxList(h.ctx, protocol.SandboxListParams{ProviderID: sb.ProviderID, Refresh: true}); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := h.hub.Store().GetSandbox(h.ctx, sb.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := h.hub.Store().GetHost(h.ctx, saved.HostID)
+	if err != nil || got.Sandbox == nil || !got.Sandbox.Managed || got.Sandbox.SandboxID != sb.ID || got.Sandbox.ProviderID != sb.ProviderID {
+		t.Fatalf("command didn't adopt the provider's machine: %+v, %v", got.Sandbox, err)
+	}
+	// The provider's machine URL for a second name mustn't replace the saved
+	// endpoint of the machine the command actually ran on.
+	h.adapter.mu.Lock()
+	sb.HTTPURL = "http://127.0.0.1:1"
+	h.adapter.sandboxes["alias"] = sb
+	h.adapter.mu.Unlock()
+	if _, err := h.cli.SandboxExec(h.ctx, protocol.SandboxExecParams{ProviderID: sb.ProviderID, SandboxID: "alias", Command: "pwd"}); err != nil {
+		t.Fatal(err)
+	}
+	after, err := h.hub.Store().GetHost(h.ctx, saved.HostID)
+	if err != nil || after.HTTPURL != got.HTTPURL {
+		t.Fatalf("alias changed the endpoint: %q, %v", after.HTTPURL, err)
 	}
 }

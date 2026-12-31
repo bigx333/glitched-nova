@@ -52,7 +52,9 @@ func (s *Server) reconcileBoatState(ctx context.Context, h protocol.Host, listed
 			return
 		}
 		if listed != nil && !h.Sandbox.Managed && listed.Labels[sandbox.LabelManaged] == "true" {
-			s.noteSandboxUse(ctx, h.ID)
+			if err := s.store.ManageSandbox(ctx, h.ID); err != nil {
+				slog.Warn("remember sandbox label", "host", h.ID, "err", err)
+			}
 		}
 		if listed != nil && listed.State == state {
 			// Refresh mutable provider details even when there was no state
@@ -139,25 +141,13 @@ func (s *Server) keepBoatWorking(ctx context.Context, sandboxID string, ttl int)
 	return got, err
 }
 
-// A provider action that succeeded must not be retried if the local save fails.
+// noteSandboxUse adopts a sandbox only after an explicit action succeeded.
+// Discovery, saving history and waking a peer are not themselves user actions.
+// A failure here must not make a caller repeat a successful remote action.
 func (s *Server) noteSandboxUse(ctx context.Context, hostID string) {
 	if err := s.store.ManageSandbox(context.WithoutCancel(ctx), hostID); err != nil {
 		slog.Warn("remember sandbox use", "host", hostID, "err", err)
 	}
-}
-
-// previouslyManaged recognizes machines saved by hubs before the Managed flag.
-// LastSeenAt alone isn't enough. Even a delete preview can connect to a peer.
-func (s *Server) previouslyManaged(ctx context.Context, h protocol.Host) bool {
-	m := h.Sandbox
-	if h.HasToken || m.Ephemeral || m.AutoStopIdleExplicit || m.ForkedFrom != "" || len(m.CachedThreads) > 0 {
-		return true
-	}
-	if n, _ := s.store.CountRemoteThreadReplicas(ctx, h.ID); n > 0 {
-		return true
-	}
-	sb, err := s.store.GetSandbox(ctx, m.SandboxID)
-	return err == nil && sb.HostID == h.ID && sb.ProviderID == m.ProviderID && sb.Labels[sandbox.LabelManaged] == "true"
 }
 
 // managedSandbox is the boundary for automatic work. Listing the provider's

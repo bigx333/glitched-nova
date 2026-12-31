@@ -2108,7 +2108,7 @@ type HostSSHConfig struct {
 
 // HostSandboxMeta links a sandbox-backed Host to its SandboxAdapter instance.
 type HostSandboxMeta struct {
-	Managed        bool              `json:"managed,omitempty"` // Nova made this sandbox or the user put it to use here.
+	Managed        bool              `json:"managed"` // Keep false distinct from a pre-management record.
 	ProviderID     SandboxProviderID `json:"providerId"`
 	SandboxID      string            `json:"sandboxId"`
 	SandboxState   string            `json:"sandboxState,omitempty"`

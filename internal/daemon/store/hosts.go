@@ -283,20 +283,37 @@ func (s *Store) ListHosts(ctx context.Context, includeDisabled bool) ([]protocol
 	return out, nil
 }
 
-// ManageSandbox records first use without moving the idle deadline or
-// overwriting a concurrent change to the machine's address or state.
-func (s *Store) ManageSandbox(ctx context.Context, hostID string) error {
-	_, err := s.WriteTx(ctx, []sqlite.Statement{manageSandbox(hostID)})
+// RestoreSandboxManagement fills only records written before managed was saved.
+// Threads are evidence on those old records. A new hub can also have copies of
+// chats from a delete preview, so never reconsider a stored false.
+func (s *Store) RestoreSandboxManagement(ctx context.Context, label string) error {
+	_, err := s.WriteTx(ctx, []sqlite.Statement{{
+		SQL: `UPDATE hosts SET sandbox_json = json_set(sandbox_json, '$.managed', json(CASE WHEN
+			json_extract(sandbox_json, '$.ephemeral') OR json_extract(sandbox_json, '$.autoStopIdleExplicit')
+			OR json_extract(sandbox_json, '$.forkedFrom') <> ''
+			OR json_array_length(sandbox_json, '$.cachedThreads') > 0
+			OR EXISTS (SELECT 1 FROM remote_threads_replica WHERE host_id = hosts.id)
+			OR EXISTS (SELECT 1 FROM sandbox_instances sb WHERE sb.host_id = hosts.id
+				AND sb.id = json_extract(sandbox_json, '$.sandboxId')
+				AND sb.provider_id = json_extract(sandbox_json, '$.providerId')
+				AND json_valid(sb.labels_json) AND json_extract(sb.labels_json, ?) = 'true')
+			THEN 'true' ELSE 'false' END))
+			WHERE kind = 'sandbox' AND json_valid(sandbox_json) AND json_type(sandbox_json, '$.managed') IS NULL`,
+		Args: []any{`$."` + label + `"`},
+	}})
 	return err
 }
 
-func manageSandbox(hostID string) sqlite.Statement {
-	return sqlite.Statement{
+// ManageSandbox records first use without moving the idle deadline or
+// overwriting a concurrent change to the machine's address or state.
+func (s *Store) ManageSandbox(ctx context.Context, hostID string) error {
+	_, err := s.WriteTx(ctx, []sqlite.Statement{{
 		SQL: `UPDATE hosts SET sandbox_json = json_set(sandbox_json, '$.managed', json('true'))
 			WHERE id = ? AND kind = 'sandbox' AND json_valid(sandbox_json)
 			AND json_extract(sandbox_json, '$.managed') IS NOT 1`,
 		Args: []any{hostID},
-	}
+	}})
+	return err
 }
 
 // SetSandboxProjects keeps the projects of a sandbox, and leaves the rest of its

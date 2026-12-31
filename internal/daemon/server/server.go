@@ -932,6 +932,9 @@ func (s *Server) Start(ctx context.Context) error {
 			slog.Warn("hold the queued messages", "error", err)
 		}
 	}
+	if err := s.store.RestoreSandboxManagement(ctx, sandbox.LabelManaged); err != nil {
+		slog.Warn("restore sandbox management", "error", err)
+	}
 	if err := s.store.SettleCrewLinks(ctx); err != nil {
 		if s.lock != nil {
 			_ = s.lock.Unlock()

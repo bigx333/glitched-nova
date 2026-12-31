@@ -510,9 +510,7 @@ func (s *Server) handleHostRPC(ctx context.Context, req protocol.Request) (any, 
 			return nil, err
 		}
 		if h.Sandbox != nil && !h.Sandbox.Managed {
-			if err := s.store.ManageSandbox(ctx, h.ID); err != nil {
-				return nil, err
-			}
+			s.noteSandboxUse(ctx, h.ID)
 			h.Sandbox.Managed = true
 		}
 		s.engine.EmitHint(ctx, protocol.TableHosts, protocol.HintUpdate, h.ID, protocol.HintScopes{HostID: h.ID})
@@ -986,6 +984,7 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 				if _, err := s.hosts.Connect(ctx, h.ID); err != nil {
 					return nil, err
 				}
+				s.noteSandboxUse(ctx, h.ID)
 				return s.store.GetSandbox(ctx, sandboxID)
 			}
 		}
@@ -1044,7 +1043,6 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 			if uerr != nil {
 				return sb, uerr
 			}
-			savedSB.Managed = true
 			emptyCache := []protocol.Thread{}
 			savedHost := s.syncSandboxHostRecordWithCache(persistCtx, savedSB, ep, false, 0, hasToken, &emptyCache)
 			s.engine.EmitHint(persistCtx, protocol.TableSandboxes, protocol.HintUpdate, savedSB.ID, protocol.HintScopes{HostID: savedSB.HostID})
@@ -1175,6 +1173,7 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 		if connectErr != nil {
 			return nil, protocol.NewRPCError(protocol.ErrCodeUnavailable, fmt.Sprintf("sandbox %s runs, but the hub can't connect to it: %v", savedSB.ID, connectErr), true)
 		}
+		s.noteSandboxUse(ctx, savedSB.HostID)
 		return savedSB, nil
 
 	case protocol.MethodSandboxStop:
@@ -1415,7 +1414,7 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 		if err != nil {
 			return nil, err
 		}
-		providerID, sandboxID, existing, err := s.resolveSandboxTarget(ctx, p.ProviderID, p.SandboxID, p.HostID)
+		providerID, sandboxID, existing, err := s.sandboxForUse(ctx, p.ProviderID, p.SandboxID, p.HostID)
 		if err != nil {
 			return nil, err
 		}
@@ -1455,7 +1454,7 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 		if err != nil {
 			return nil, err
 		}
-		providerID, sandboxID, existing, err := s.resolveSandboxTarget(ctx, p.ProviderID, p.SandboxID, p.HostID)
+		providerID, sandboxID, existing, err := s.sandboxForUse(ctx, p.ProviderID, p.SandboxID, p.HostID)
 		if err != nil {
 			return nil, err
 		}
@@ -1612,28 +1611,16 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 		if err != nil {
 			return nil, err
 		}
-		providerID, sandboxID, _, err := s.resolveSandboxTarget(ctx, p.ProviderID, p.SandboxID, p.HostID)
+		providerID, sandboxID, existing, err := s.sandboxForUse(ctx, p.ProviderID, p.SandboxID, p.HostID)
 		if err != nil {
 			return nil, err
 		}
-		if sb, err := s.store.GetSandbox(ctx, sandboxID); err != nil || sb.ProviderID != providerID {
-			// Not an ID that the hub knows there. It may be another name for a sandbox
-			// that is closed: Docker takes a container's name too.
-			inst, err := s.sandboxes.Get(ctx, providerID, sandboxID)
-			if err != nil {
-				return nil, err
-			}
-			if sandboxID = strings.TrimSpace(inst.ID); sandboxID == "" {
-				return nil, sandbox.ErrSandboxNotFound
-			}
-		}
-		hostID := sandboxHostID(providerID, sandboxID) // Of the sandbox that runs it, whatever p.HostID is.
-		if err := s.enterSandbox(ctx, hostID, req.Method); err != nil {
+		if err := s.enterSandbox(ctx, sandboxHostID(providerID, sandboxID), req.Method); err != nil {
 			return nil, err
 		}
 		result, err := s.sandboxes.Exec(ctx, providerID, sandboxID, p)
 		if err == nil {
-			s.noteSandboxUse(ctx, hostID)
+			s.noteSandboxUse(ctx, existing.HostID)
 		}
 		return result, err
 	}
@@ -1941,6 +1928,56 @@ func (s *Server) resolveSandboxTarget(
 		ProviderID: providerID,
 		HostID:     sandboxHostID(providerID, sandboxID),
 	}, nil
+}
+
+// sandboxForUse makes the same machine record as a refresh when an explicit
+// provider action arrives first. Use the provider's full ID, never the caller's
+// host ID or a Docker alias. The action itself can still fail.
+func (s *Server) sandboxForUse(ctx context.Context, provider protocol.SandboxProviderID, id, hostID string) (protocol.SandboxProviderID, string, protocol.SandboxInstance, error) {
+	since := s.store.SandboxRemovals()
+	provider, id, sb, err := s.resolveSandboxTarget(ctx, provider, id, hostID)
+	if err != nil {
+		return "", "", sb, err
+	}
+	// Without a provider record resolveSandboxTarget returns just an identity.
+	if sb.State == "" {
+		inst, err := s.sandboxes.Get(ctx, provider, id)
+		if err != nil {
+			return "", "", sb, err
+		}
+		inst.ID = strings.TrimSpace(inst.ID)
+		if inst.ID == "" {
+			return "", "", sb, sandbox.ErrSandboxNotFound
+		}
+		if inst.ID != id {
+			// A name may refer to a machine we already know by its full ID.
+			id, sb.HostID = inst.ID, ""
+			if known, ok := s.sandboxRecord(ctx, provider, id, ""); ok {
+				sb.HostID = known.HostID
+			}
+		}
+		inst.ProviderID, inst.HostID = provider, sb.HostID
+		sb = inst
+	}
+	if sb.HostID == "" {
+		sb.HostID = sandboxHostID(provider, id)
+	}
+	if h, err := s.store.GetHost(ctx, sb.HostID); err == nil {
+		if h.Sandbox == nil || h.Sandbox.ProviderID != provider || h.Sandbox.SandboxID != id {
+			return "", "", sb, store.ErrNotFound
+		}
+		return provider, id, sb, nil
+	} else if !errors.Is(err, store.ErrNotFound) {
+		return "", "", sb, err
+	}
+	saved, err := s.store.AddSandbox(ctx, sb, since)
+	if err != nil {
+		return "", "", sb, err
+	}
+	if s.syncSandboxHostRecord(ctx, saved, nil, false, 0, false) == nil {
+		return "", "", sb, store.ErrNotFound
+	}
+	return provider, id, saved, nil
 }
 
 func (s *Server) syncSandboxHostRecord(
@@ -2342,7 +2379,6 @@ func (s *Server) wakeSandboxHost(ctx context.Context, host protocol.Host) (func(
 		h.Status = protocol.HostStatusConnecting
 		if h.Sandbox != nil {
 			// Who looked at it meanwhile could not know that novad was starting.
-			h.Sandbox.Managed = true
 			h.Sandbox.SandboxState, h.Sandbox.NeedsBootstrap = inst.State, h.Sandbox.NeedsBootstrap && !hasEP
 			h.Sandbox.SetupFailed, h.Sandbox.StoppedByUser = h.Sandbox.SetupFailed && !hasEP, false
 		}
@@ -3317,9 +3353,6 @@ func (s *Server) rehydrateCachedSandboxThreads(ctx context.Context) {
 	for _, h := range all {
 		if h.IsLocal || h.Kind != protocol.HostKindSandbox || h.Sandbox == nil {
 			continue
-		}
-		if !h.Sandbox.Managed && s.previouslyManaged(ctx, h) {
-			s.noteSandboxUse(ctx, h.ID)
 		}
 		for _, th := range h.Sandbox.CachedThreads {
 			if th.ID == "" {

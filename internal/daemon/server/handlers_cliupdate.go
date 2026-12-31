@@ -252,7 +252,7 @@ func (s *Server) checkCLIUpdates(ctx context.Context, p protocol.ProviderCheckUp
 	}()
 
 	for i, h := range remotes {
-		if h.Sandbox != nil && !managedSandbox(h) {
+		if !p.Force && h.Sandbox != nil && !managedSandbox(h) {
 			continue
 		}
 		wg.Add(1)

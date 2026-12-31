@@ -165,6 +165,9 @@ func (s *Server) proxyRemoteSend(ctx context.Context, hostID, method, commandID 
 		}
 		return p, nil
 	}), true)
+	if err == nil {
+		s.noteSandboxUse(ctx, hostID)
+	}
 	var refused *protocol.RPCError
 	if err != nil && !errors.As(err, &refused) {
 		err = fmt.Errorf("%w. "+protocol.MayHaveArrived, err)
