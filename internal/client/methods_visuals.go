@@ -90,7 +90,7 @@ func (c *Client) VisualDownload(ctx context.Context, id string, version int) ([]
 
 	resp, err := c.opts.HTTPClient.Do(req)
 	if err != nil {
-		return nil, "", HubRequestError(err)
+		return nil, "", c.unreached(HubRequestError(err))
 	}
 	defer func() { _ = resp.Body.Close() }()
 

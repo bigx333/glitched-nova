@@ -117,6 +117,17 @@ type Options struct {
 	// Incoming and Outgoing may change each message, which is JSON as
 	// encoding/json writes it.
 	Incoming, Outgoing func([]byte) []byte
+	// Unreached returns the error that callers get in place of err, for a call or
+	// an HTTP request that failed on the way and not by the daemon's answer.
+	Unreached func(err error) error
+}
+
+func (c *Client) unreached(err error) error {
+	var answer *protocol.RPCError
+	if c.opts.Unreached == nil || errors.As(err, &answer) || WhyUnreached(err) == "" {
+		return err
+	}
+	return c.opts.Unreached(err)
 }
 
 type pendingOp struct {
@@ -461,7 +472,8 @@ func NotSent(err error) error { return notSentError{err} }
 
 // CallWithCommandID invokes a unary NDJSON RPC method carrying an explicit
 // idempotence commandId.
-func (c *Client) CallWithCommandID(ctx context.Context, method, commandID string, params any, result any) error {
+func (c *Client) CallWithCommandID(ctx context.Context, method, commandID string, params any, result any) (err error) {
+	defer func() { err = c.unreached(err) }()
 	if err := ctx.Err(); err != nil {
 		return NotSent(err)
 	}
@@ -531,7 +543,8 @@ type Stream struct {
 }
 
 // Subscribe initiates a streaming NDJSON RPC method and returns a Stream handle.
-func (c *Client) Subscribe(ctx context.Context, method string, params any) (*Stream, error) {
+func (c *Client) Subscribe(ctx context.Context, method string, params any) (_ *Stream, err error) {
+	defer func() { err = c.unreached(err) }()
 	if err := ctx.Err(); err != nil {
 		return nil, NotSent(err)
 	}
@@ -703,7 +716,7 @@ func (c *Client) UploadAttachment(ctx context.Context, threadID, filename, mimeT
 	}
 	resp, err := uploader.Do(req)
 	if err != nil {
-		return nil, HubRequestError(err)
+		return nil, c.unreached(HubRequestError(err))
 	}
 	defer resp.Body.Close()
 
@@ -788,7 +801,7 @@ func (c *Client) ProxyArtifactHTTP(ctx context.Context, w http.ResponseWriter, r
 	}
 	resp, err := c.streamHTTPClient().Do(req)
 	if err != nil {
-		return HubRequestError(err)
+		return c.unreached(HubRequestError(err))
 	}
 	defer resp.Body.Close()
 	for _, hdr := range []string{"Content-Type", "Content-Length", "Content-Range", "Accept-Ranges", "Content-Disposition", "Cache-Control", "ETag", "Last-Modified", "Content-Security-Policy"} {
@@ -826,7 +839,7 @@ func (c *Client) downloadBlob(ctx context.Context, httpClient *http.Client, path
 
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		return nil, "", HubRequestError(err)
+		return nil, "", c.unreached(HubRequestError(err))
 	}
 	if resp.StatusCode != http.StatusOK {
 		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))

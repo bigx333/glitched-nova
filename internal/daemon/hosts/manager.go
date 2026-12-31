@@ -877,7 +877,7 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 		err := m.sshTunnels.pausing(ctx, *host.SSH)
 		m.sshTunnels.mu.Unlock()
 		if err != nil {
-			return protocol.Host{}, err // The try that failed noted it.
+			return protocol.Host{}, unreached(host, err) // The try that failed noted it.
 		}
 	}
 	if !wake && existingPeer != nil && existingPeer.client != nil {
@@ -897,7 +897,7 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 				if !errors.Is(err, ErrHostIdentityMismatch) && !errors.Is(err, context.Canceled) && !errors.Is(err, ErrManagerClosed) {
 					m.noteFailure(ctx, host, err)
 				}
-				return protocol.Host{}, err
+				return protocol.Host{}, unreached(host, err)
 			}
 		}
 	}
@@ -958,7 +958,7 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 		tInfo, terr := m.sshTunnels.Open(ctx, host.ID, *host.SSH)
 		if terr != nil {
 			m.noteFailure(ctx, host, terr)
-			return protocol.Host{}, terr
+			return protocol.Host{}, unreached(host, terr)
 		}
 		openedTunnel = true
 		httpURL = tInfo.HTTPURL
@@ -968,7 +968,7 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 		httpURL, wsURL, rerr = resolveEndpoints(host)
 		if rerr != nil {
 			m.noteFailure(ctx, host, rerr)
-			return protocol.Host{}, rerr
+			return protocol.Host{}, unreached(host, rerr)
 		}
 	}
 
@@ -988,7 +988,8 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 	// 3. Verify /healthz identity BEFORE sending bearer tokens!
 	health, latencyMs, herr := m.verifyRemoteIdentity(ctx, m.httpClient, host, protocol.BootstrapConfig{HTTPURL: httpURL, Token: token, TokenHeader: tokenHeader, ExtraHeaders: extraHeaders})
 	if herr != nil {
-		return cleanupOnFailure(herr)
+		none, err := cleanupOnFailure(herr)
+		return none, unreached(host, err)
 	}
 	if m.cfg.SettleToken != nil {
 		settled, serr := m.cfg.SettleToken(ctx, host.ID, httpURL, extraHeaders, tokenHeader)
@@ -1063,6 +1064,13 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 		HTTPClient:   m.httpClient,
 		Incoming:     func(b []byte) []byte { return ids.now.Load().in.swap(b) },
 		Outgoing:     func(b []byte) []byte { return ids.now.Load().out.swap(b) },
+		Unreached: func(err error) error {
+			now, lerr := m.loadHost(context.Background(), host.ID)
+			if lerr != nil {
+				now = host
+			}
+			return unreached(now, err)
+		},
 		OnStateChange: func(st client.State) {
 			var mapped protocol.HostStatus
 			switch st {
@@ -1102,7 +1110,8 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 	if err := cli.Connect(ctx); err != nil {
 		peerCancel()
 		_ = cli.Close()
-		return cleanupOnFailure(fmt.Errorf("hosts: connect %s: %w", host.ID, err))
+		none, err := cleanupOnFailure(fmt.Errorf("hosts: connect %s: %w", host.ID, err))
+		return none, unreached(host, err)
 	}
 
 	connected.Store(true)
@@ -2383,6 +2392,9 @@ func (m *Manager) updatePersistedStatus(ctx context.Context, id string, status p
 }
 
 func (m *Manager) noteFailure(ctx context.Context, host protocol.Host, err error) {
+	if u, ok := errors.AsType[*unreachedError](err); ok {
+		err = u.error // The machine's settings are where the user looks for the cause.
+	}
 	reason := err.Error()
 	if host.Kind == protocol.HostKindSandbox && m.cfg.SandboxFailure != nil {
 		reason = m.cfg.SandboxFailure(host.ID, err)

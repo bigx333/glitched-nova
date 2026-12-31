@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -292,7 +291,7 @@ func (s *Server) waitingFailed(ctx context.Context, m *store.WaitingMessage, sen
 		}
 		tries = m.Sends
 	}
-	why := withoutURLSecrets(cause.Error())
+	why := client.WithoutURLSecrets(cause.Error())
 	if sent && m.Answer != nil && m.Answer.InMemory {
 		why = "not logged, as it may quote a credential"
 	}
@@ -364,22 +363,9 @@ func whyNotReached(err error) (reason string, temporary bool) {
 
 // whyHostFailed is what the apps show for a sandbox instead of err, which it logs.
 func whyHostFailed(hostID string, err error) string {
-	slog.Warn("sandbox not reached", "host", hostID, "err", withoutURLSecrets(err.Error()))
+	slog.Warn("sandbox not reached", "host", hostID, "err", client.WithoutURLSecrets(err.Error()))
 	reason, _ := whyNotReached(err)
 	return reason
-}
-
-// A login or query may have quotes in it, so only what closes the text around an
-// address stays.
-var (
-	urlLogin = regexp.MustCompile(`(\w://)[^\s/?#]*@`)
-	urlQuery = regexp.MustCompile(`(\w://[^\s?#]*)[?#]\S*?(["'<>()\[\],.:;]*(?:\s|$))`)
-)
-
-// withoutURLSecrets takes logins, queries and fragments, which can hold tokens,
-// out of the URLs in text.
-func withoutURLSecrets(text string) string {
-	return urlQuery.ReplaceAllString(urlLogin.ReplaceAllString(text, "$1"), "$1$2")
 }
 
 func (s *Server) wakeForWaiting(ctx context.Context, hostID string) error {
