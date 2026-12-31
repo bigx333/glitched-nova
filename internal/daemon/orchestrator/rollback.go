@@ -42,6 +42,16 @@ func (e *Engine) rollbackTarget(ctx context.Context, thread protocol.Thread, che
 	return t, nil
 }
 
+// turnStored refuses while the end of the last turn isn't stored: it is yet to make
+// its checkpoint of the files. That isn't a conflict, which would say that the files
+// aren't those that the user agreed to.
+func (e *Engine) turnStored(threadID string) error {
+	if e.endUnstored(threadID) {
+		return protocol.NewRPCError(protocol.ErrCodePrecondition, "the last reply of this thread isn't saved yet", false)
+	}
+	return nil
+}
+
 // PreviewRollback says what RollbackThread would do, without a checkpoint for
 // the latest one.
 func (e *Engine) PreviewRollback(ctx context.Context, p protocol.ThreadRollbackParams) (protocol.ThreadRollbackPreview, error) {
@@ -124,8 +134,8 @@ func (e *Engine) rollbackLocked(ctx context.Context, commandID string, p protoco
 	if err != nil {
 		return nil, err
 	}
-	if e.endUnstored(p.ThreadID) { // The end of the turn is yet to make its checkpoint.
-		return nil, fmt.Errorf("%w: the last reply of this thread isn't saved yet", store.ErrConflict)
+	if err := e.turnStored(p.ThreadID); err != nil {
+		return nil, err
 	}
 	if target.Dir != "" && p.State != "" { // Before a run is stopped for nothing.
 		if now, err := e.snapshots.PreviewRollback(ctx, target); err != nil {
@@ -204,7 +214,7 @@ func (e *Engine) RollbackState(ctx context.Context, threadID string) (*protocol.
 
 func (e *Engine) rollbackUndo(ctx context.Context, thread protocol.Thread) *protocol.RollbackUndo {
 	dir := e.rollbackFolder(ctx, thread)
-	if e.snapshots == nil || dir == "" || thread.ActiveRunID != "" {
+	if e.snapshots == nil || dir == "" || thread.ActiveRunID != "" || e.endUnstored(thread.ID) {
 		return nil
 	}
 	return e.snapshots.RollbackUndo(ctx, thread.ID, dir)
@@ -234,6 +244,9 @@ func (e *Engine) UndoRollback(ctx context.Context, commandID string, p protocol.
 	unlock := e.threadLocks.Lock(p.ThreadID)
 	defer unlock()
 	if rec, err := e.receiptOf(ctx, commandID, p.ThreadID, "thread.rollbackUndo"); err != nil || rec != nil {
+		return err
+	}
+	if err := e.turnStored(p.ThreadID); err != nil { // Stop can have ended the run already.
 		return err
 	}
 	defer e.UseFolders()()

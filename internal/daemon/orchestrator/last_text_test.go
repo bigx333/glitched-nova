@@ -2,6 +2,7 @@ package orchestrator
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -223,6 +224,11 @@ func TestNobodyEndsARunWithoutItsText(t *testing.T) {
 	}
 	if _, err := r.eng.RollbackThread(t.Context(), "", protocol.ThreadRollbackParams{ThreadID: r.th.ID, CheckpointID: cp.ID}); err == nil || !strings.Contains(err.Error(), "isn't saved yet") {
 		t.Errorf("a rollback: %v", err)
+	} else if errors.Is(err, store.ErrConflict) {
+		t.Error("a rollback is refused as if the files had changed")
+	}
+	if err := r.eng.UndoRollback(t.Context(), "", protocol.ThreadRollbackUndoParams{ThreadID: r.th.ID, UndoID: "u"}); err == nil || !strings.Contains(err.Error(), "isn't saved yet") {
+		t.Errorf("an undo: %v", err)
 	}
 	free()
 	if err := stop(); err != nil {
