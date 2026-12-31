@@ -179,6 +179,27 @@ func TestEarlierOutputDoesntConfirmTheAgentsOwnAnswer(t *testing.T) {
 	}
 }
 
+// The turn ends just after the process took the answer, before that is noted.
+func TestTurnThatEndsAsItsProcessTakesTheAnswer(t *testing.T) {
+	for outcome, want := range map[string]store.AnswerState{"settled": store.AnswerDelivered, "error": store.AnswerSent} {
+		t.Run(outcome, func(t *testing.T) {
+			r := newCardRig(t, false, provider.MockTurnScript{Outcome: outcome, Requests: []provider.MockRequestScript{{ID: "ask", Kind: protocol.RequestKindClarify, Title: "Approve the plan"}}})
+			r.eng.registry = provider.NewRegistry(killedAdapter{r.mock, r.waitIdle, true})
+			card := openPlan(t, r.eng, r.st, r.th.ID)
+			r.answer(card.ID)
+			if got, err := r.st.RequestAnswerState(t.Context(), card.ID); err != nil || got != want {
+				t.Fatalf("the answer is %q, want %q, %v", got, want, err)
+			}
+			if _, err := r.eng.SendMessage(t.Context(), "", protocol.MessageSendParams{ThreadID: r.th.ID, Text: "next"}); err != nil {
+				t.Fatal(err)
+			}
+			if turns := r.waitTurns(2); strings.Contains(turns[1], "Decision for") != (want == store.AnswerSent) {
+				t.Errorf("the next turn has %q", turns[1])
+			}
+		})
+	}
+}
+
 // Its card can't be closed, so it still looks answered.
 func TestRepeatOfASecretAnswerThatWasntTaken(t *testing.T) {
 	r := newCardRig(t, false, asksSecret())

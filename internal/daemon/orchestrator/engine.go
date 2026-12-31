@@ -5298,9 +5298,6 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		// no reason to give up its conversation.
 		outcome, errMsg := e.whyTurnEnded(as, ev.TurnCompleted.Outcome, ev.TurnCompleted.Error)
 		errored := outcome == "error"
-		if outcome == "settled" || outcome == "completed" || outcome == "" {
-			e.confirmRunAnswers(ctx, as)
-		}
 		if errored &&
 			(provider.SaysSessionGone(errMsg) || strings.Contains(strings.ToLower(errMsg), "failed to resume session")) &&
 			e.tryResumeFallback(as, &ended, errMsg) {
@@ -5527,6 +5524,10 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, ended *turnR
 		as.lastSettledRunID = runID
 		as.lastSettledAt = now
 	}
+	heard := completed && as.unconfirmedAnswers == runID
+	if heard {
+		as.unconfirmedAnswers = ""
+	}
 	// A steer still unanswered may be answered as a follow-up turn: hold the
 	// run's end until it comes.
 	var fu *followUpTurn
@@ -5563,6 +5564,9 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, ended *turnR
 		as.mu.Unlock()
 	})
 	defer clearSettling()
+	if heard {
+		e.settleAnswer(ctx, runID, store.AnswerDelivered)
+	}
 
 	e.syncKeepAwake()
 

@@ -123,6 +123,7 @@ func (e *Engine) answerStateFor(ctx context.Context, thread protocol.Thread, req
 // there, and reports whether the process took it. Until this notes how it went, the
 // answer goes out again if the daemon ends, unless it is a secret.
 func (e *Engine) giveOwnAnswer(ctx context.Context, req protocol.RuntimeRequest, answer protocol.RuntimeRequestResolution) bool {
+	as, runID := e.liveSession(req.ThreadID), e.activeRun(req.ThreadID)
 	took := e.deliverRequestResolution(ctx, req.ThreadID, req.ID, answer)
 	secret := req.AsksSecret() && !dismissed(req)
 	from, to := store.AnswerSent, store.AnswerDelivered
@@ -131,7 +132,7 @@ func (e *Engine) giveOwnAnswer(ctx context.Context, req protocol.RuntimeRequest,
 		return false // The caller closes it.
 	case secret:
 		from = store.AnswerLost
-	case took && req.Kind == protocol.RequestKindClarify && !dismissed(req) && e.confirmsOwnAnswer(ctx, req):
+	case took && req.Kind == protocol.RequestKindClarify && !dismissed(req) && runID != "" && !e.ownAnswerHeard(ctx, as, runID, req.ID):
 		return true
 	case took: // What was allowed can have run, and must not go out again.
 	case req.Kind != protocol.RequestKindClarify:
@@ -147,18 +148,22 @@ func (e *Engine) giveOwnAnswer(ctx context.Context, req protocol.RuntimeRequest,
 	return took
 }
 
-// confirmsOwnAnswer has the run show that the agent has the answer that its process
-// took. It reports false if no run is there for that anymore.
-func (e *Engine) confirmsOwnAnswer(ctx context.Context, req protocol.RuntimeRequest) bool {
-	runID := e.activeRun(req.ThreadID)
-	if runID == "" {
+// ownAnswerHeard reports whether the agent has shown already that it has the answer
+// to the card id, which its process took: the run runID has ended properly since.
+// Otherwise the run shows it later, or the next one gets the answer too.
+func (e *Engine) ownAnswerHeard(ctx context.Context, as *activeSession, runID, id string) bool {
+	// Only now, as what the agent said before the answer must not confirm it.
+	if _, err := e.store.WriteTx(ctx, []sqlite.Statement{store.AnswerSentProjection(id, runID)}); err != nil {
+		log.Printf("orchestrator: note the answer to card %s as sent: %v", id, err)
+		return true // Nothing could confirm it.
+	}
+	as.mu.Lock()
+	defer as.mu.Unlock()
+	if as.activeRunID == runID {
+		as.unconfirmedAnswers = runID
 		return false
 	}
-	// Only now, as what the agent said before the answer must not confirm it.
-	if _, err := e.store.WriteTx(ctx, []sqlite.Statement{store.AnswerSentProjection(req.ID, runID)}); err != nil {
-		log.Printf("orchestrator: note the answer to card %s as sent: %v", req.ID, err)
-	}
-	return e.awaitRunConfirmation(req.ThreadID, runID)
+	return as.lastSettledRunID == runID
 }
 
 // closeUnusedSecret closes a card whose secret answer the agent didn't take, and
@@ -436,22 +441,20 @@ func (e *Engine) activeRun(threadID string) string {
 	return ""
 }
 
-// awaitRunConfirmation has the run's next output, or its clean end, confirm its
-// answers. It reports false if the run has ended.
-func (e *Engine) awaitRunConfirmation(threadID, runID string) bool {
+// awaitRunConfirmation has the run's next output, or its proper end, confirm its
+// answers.
+func (e *Engine) awaitRunConfirmation(threadID, runID string) {
 	if as := e.liveSession(threadID); as != nil {
 		as.mu.Lock()
 		defer as.mu.Unlock()
 		if as.activeRunID == runID {
 			as.unconfirmedAnswers = runID
-			return true
 		}
 	}
-	return false
 }
 
 // confirmRunAnswers notes that the provider has the answers that its turn began
-// with or that came in it: it has said something since, or ended the turn properly.
+// with or that came in it: it has said something since. See also settleTurn.
 func (e *Engine) confirmRunAnswers(ctx context.Context, as *activeSession) {
 	as.mu.Lock()
 	active, runID := as.activeRunID, as.unconfirmedAnswers
