@@ -59,6 +59,7 @@ type outbox struct {
 	// sent its threads over the last one.
 	links    int
 	unlisted bool
+	warned   bool // that the list can't be written, until it can again
 }
 
 // AttachmentIDs are the IDs to send the message's attachments with.
@@ -114,6 +115,7 @@ func (s *AppState) changeUnsent(threadID string, msgs []UnsentMessage) error {
 		if err := s.outbox.save(next); err != nil {
 			return err
 		}
+		s.outbox.warned = false
 	}
 	s.UnsentMessages = next
 	s.Touch(DomainMessages)
@@ -123,14 +125,16 @@ func (s *AppState) changeUnsent(threadID string, msgs []UnsentMessage) error {
 // noteUnsent is changeUnsent for what has happened already: it shows, also if it
 // can't be kept. After a restart the hub may then get a message again that it has,
 // and takes it once.
-func (s *AppState) noteUnsent(threadID string, msgs []UnsentMessage) {
-	if err := s.changeUnsent(threadID, msgs); err != nil {
+func (s *AppState) noteUnsent(threadID string, msgs []UnsentMessage) error {
+	err := s.changeUnsent(threadID, msgs)
+	if err != nil {
 		log.Printf("nova: keep unsent messages: %v", err)
 		save := s.outbox.save
 		s.outbox.save = nil
 		_ = s.changeUnsent(threadID, msgs)
 		s.outbox.save = save
 	}
+	return err
 }
 
 func (s *AppState) unsentAt(threadID, commandID string) int {
@@ -152,13 +156,17 @@ func (s *AppState) Unsent(threadID string) []UnsentMessage {
 // SaveUnsentMessage keeps a failed message on its thread, wherever the user
 // has gone since.
 func (s *AppState) SaveUnsentMessage(threadID string, msg UnsentMessage) {
+	_ = s.saveUnsent(threadID, msg)
+}
+
+func (s *AppState) saveUnsent(threadID string, msg UnsentMessage) error {
 	msgs := slices.Clone(s.UnsentMessages[threadID])
 	if i := s.unsentAt(threadID, msg.CommandID); i >= 0 {
 		msgs[i] = msg
 	} else {
 		msgs = append(msgs, msg)
 	}
-	s.noteUnsent(threadID, msgs)
+	return s.noteUnsent(threadID, msgs)
 }
 
 // hubAway reports whether there is no connection to send anything over.
@@ -188,7 +196,11 @@ func (s *AppState) RecordSend(threadID string, msg UnsentMessage, sendNow bool) 
 	msg.Sending, msg.link = !msg.Waiting, s.outbox.links
 	i := s.unsentAt(threadID, msg.CommandID)
 	if !msg.Waiting && i < 0 {
-		s.SaveUnsentMessage(threadID, msg)
+		// A full disk is no reason not to talk to the agent, but the user should know.
+		if err := s.saveUnsent(threadID, msg); err != nil && !s.outbox.warned {
+			s.outbox.warned = true
+			s.PushToast(ToastWarning, "Messages can't be kept on this device", err.Error()+".\nIf the app is closed before the hub answers, a message can be lost.")
+		}
 		return msg, false, nil
 	}
 	if msg.Waiting && s.outbox.closed != nil {
@@ -227,7 +239,7 @@ func (s *AppState) SentUnsent(threadID, commandID string) {
 	if i := s.unsentAt(threadID, commandID); i >= 0 {
 		msgs := slices.Delete(slices.Clone(s.UnsentMessages[threadID]), i, i+1)
 		for j := range msgs[:i] {
-			if m := &msgs[j]; m.HubID == s.UnsentMessages[threadID][i].HubID && (m.Sending || m.NoAnswer) {
+			if m := &msgs[j]; m.HubID == s.UnsentMessages[threadID][i].HubID && (m.Sending || m.Waiting) {
 				m.Passed, m.NoAnswer = true, false
 				m.Waiting = m.Waiting && m.Sending
 			}

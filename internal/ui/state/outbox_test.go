@@ -534,3 +534,36 @@ func TestAQueuedMessageStaysOneThatQueues(t *testing.T) {
 		}
 	}
 }
+
+// The connection can be back before the answer to the newer message shows.
+func TestReconnectBeforeTheAnswerToANewerMessage(t *testing.T) {
+	hub := &onceHub{}
+	st := (&device{}).open(t, hub)
+	connect(st)
+	hub.before = func(protocol.MessageSendParams) error { return context.DeadlineExceeded }
+	post(st, "th", "one")
+	hub.before = func(protocol.MessageSendParams) error {
+		hub.before = nil
+		st.SetConnection(ConnReconnecting)
+		connect(st)
+		return nil
+	}
+	post(st, "th", "two")
+	wantTexts(t, hub.texts(), "two")
+	if m := st.Unsent("th"); len(m) != 1 || !st.UnsentActions("th", m[0].CommandID).Again {
+		t.Errorf("left %+v", m)
+	}
+}
+
+func TestSendThatCannotBeKeptWarnsOnce(t *testing.T) {
+	hub, d := &onceHub{}, &device{}
+	st := d.open(t, hub)
+	connect(st)
+	d.err = errors.New("no space left")
+	post(st, "th", "one")
+	post(st, "th", "two")
+	wantTexts(t, hub.texts(), "one", "two")
+	if len(st.Toasts) != 1 || !strings.Contains(st.Toasts[0].Body, "no space left") {
+		t.Errorf("toasts %+v", st.Toasts)
+	}
+}

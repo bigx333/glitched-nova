@@ -48,6 +48,21 @@ func TestUnsentMessagesAreKeptOnTheDevice(t *testing.T) {
 	}
 }
 
+// A folder that can't be opened can't be synced, after the list is in place.
+func TestAListInPlaceCountsAsKept(t *testing.T) {
+	dir := t.TempDir()
+	st := awayApp(dir, "h")
+	if err := os.Chmod(dir, 0o300); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	sent := st.PostMessage(protocol.MessageSendParams{ThreadID: "th", Text: "hello"}, nil, false, true)
+	kept, err := readUnsent(filepath.Join(dir, clientUnsentFileName))
+	if err != nil || sent != (len(kept["th"]) == 1) {
+		t.Errorf("taken: %v, but the list has %+v, %v", sent, kept, err)
+	}
+}
+
 func TestUnreadableUnsentMessagesAreSetAside(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, clientUnsentFileName)

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -64,7 +65,16 @@ func writeUnsent(path string, all map[string][]state.UnsentMessage) error {
 	if err != nil {
 		return err
 	}
-	return lifecycle.WriteFileAtomic(path, data, 0o600)
+	err = lifecycle.WriteFileAtomic(path, data, 0o600)
+	if err != nil {
+		// Its last step comes after the new file is in place. That one counts then:
+		// the message would be in the list and still in its message box.
+		if now, readErr := os.ReadFile(path); readErr == nil && bytes.Equal(now, data) {
+			log.Printf("nova: write unsent messages: %v", err)
+			return nil
+		}
+	}
+	return err
 }
 
 // keepUnsent gives st the unsent messages kept in dir, and keeps them there from
