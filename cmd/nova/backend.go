@@ -401,7 +401,7 @@ func (b *clientBackend) FetchHubCachedMessages(ctx context.Context, p protocol.M
 		return protocol.MessageListResult{}, err
 	}
 	req := p
-	req.CacheOnly = true
+	req.CacheOnly, req.Opened = true, true
 	res, err := cli.MessageList(ctx, req)
 	if err != nil || res == nil {
 		return protocol.MessageListResult{}, err
@@ -918,6 +918,7 @@ func (b *clientBackend) ListMessages(ctx context.Context, p protocol.MessageList
 		return protocol.MessageListResult{}, err
 	}
 	req := p
+	req.Opened = true
 	injectedSinceSeq := false
 	if req.BeforeID == "" && req.SinceSeq == 0 {
 		if seq := b.cachedThreadHighSeqForHub(hubKey, req.ThreadID); seq > 0 {
