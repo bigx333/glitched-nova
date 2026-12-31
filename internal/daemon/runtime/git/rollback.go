@@ -86,16 +86,23 @@ type rollbackPlan struct {
 	bytes     int64
 	tooBig    bool                 // to keep a copy
 	after     map[string]pathState // what the rollback makes of paths, nil if it is too big
+	ready     string               // the folder with those files
 
 	inIndex map[string][]treeEntry
 	inTree  map[string]treeEntry
 	inHead  map[string]treeEntry
 	changed map[string]bool // files that aren't like the ones in the index
+	skipped map[string]bool // files that a sparse checkout leaves out
 }
 
+// inputs names what the plan was made from.
+func (p *rollbackPlan) inputs() string { return digestOf(p.top, p.tree, p.head, p.index, p.paths) }
+
 // state names the plan. A rollback with it does what the user was shown.
-func (p *rollbackPlan) state() string {
-	raw, _ := json.Marshal([]any{p.top, p.tree, p.head, p.index, p.paths})
+func (p *rollbackPlan) state() string { return digestOf(p.inputs(), p.after, p.files) }
+
+func digestOf(what ...any) string {
+	raw, _ := json.Marshal(what)
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:])
 }
@@ -116,10 +123,11 @@ func (t RollbackTarget) env() map[string]string {
 // PreviewRollback says what a rollback would change.
 func (m *SnapshotManager) PreviewRollback(ctx context.Context, t RollbackTarget) (protocol.ThreadRollbackPreview, error) {
 	p, err := m.planRollback(ctx, t)
-	if err == nil {
-		err = m.foresee(ctx, p, t)
-	}
 	if err != nil {
+		return protocol.ThreadRollbackPreview{}, err
+	}
+	defer p.drop()
+	if err := m.foresee(ctx, p, t); err != nil {
 		return protocol.ThreadRollbackPreview{}, err
 	}
 	out := protocol.ThreadRollbackPreview{
@@ -163,12 +171,11 @@ func (m *SnapshotManager) planRollback(ctx context.Context, t RollbackTarget) (*
 			return nil, err
 		}
 	}
-	touched, changed, assumed, err := r.unlikeIndex(ctx, top)
+	touched, err := r.unlikeIndex(ctx, p)
 	if err != nil {
 		return nil, err
 	}
-	p.assumed = assumed
-	p.inIndex, p.inTree, p.inHead, p.changed = index, tree, head, changed
+	p.inIndex, p.inTree, p.inHead = index, tree, head
 
 	place, rel, err := r.dataDirOfRepo(ctx, top)
 	if err != nil {
@@ -307,10 +314,8 @@ func (m *SnapshotManager) foresee(ctx context.Context, p *rollbackPlan, t Rollba
 		staged := (len(entries) != 1 || entries[0] != want) && (len(entries) > 1 || len(entries) == 1 && entries[0] != committed || len(entries) == 0 && committed.oid != "")
 		f := protocol.RollbackFile{Path: name}
 		switch {
-		case st.Kind == stateDir && !inTree:
-			continue // Its files are named.
-		case st.Kind == stateNone && (!inTree || want.mode == gitlinkMode):
-			if len(entries) == 0 || !staged {
+		case (st.Kind == stateDir || st.Kind == stateNone) && (!inTree || want.mode == gitlinkMode || p.skipped[name]):
+			if len(entries) == 0 || !staged { // The files of a folder are named.
 				continue
 			}
 			f.Action = protocol.RollbackUnstages
@@ -351,8 +356,8 @@ func (m *SnapshotManager) foresee(ctx context.Context, p *rollbackPlan, t Rollba
 	return nil
 }
 
-// outcome has git write the files of the plan to an empty folder, as only git
-// knows what filters and line endings make of them.
+// outcome has git write the files of the plan to a folder of their own, as only
+// git knows what filters and line endings make of them.
 func (m *SnapshotManager) outcome(ctx context.Context, p *rollbackPlan, t RollbackTarget) (map[string]pathState, error) {
 	if err := os.MkdirAll(m.threadFolder(t.ThreadID), 0o700); err != nil {
 		return nil, err
@@ -361,9 +366,8 @@ func (m *SnapshotManager) outcome(ctx context.Context, p *rollbackPlan, t Rollba
 	if err != nil {
 		return nil, err
 	}
-	defer os.RemoveAll(tmp)
-	top := filepath.Join(tmp, "files")
-	if err := os.Mkdir(top, 0o755); err != nil {
+	p.ready = filepath.Join(tmp, "files")
+	if err := os.Mkdir(p.ready, 0o755); err != nil {
 		return nil, err
 	}
 	gitDir, _, err := m.runner.Run(ctx, p.top, PriorityInteractive, nil, "rev-parse", "--absolute-git-dir")
@@ -371,28 +375,69 @@ func (m *SnapshotManager) outcome(ctx context.Context, p *rollbackPlan, t Rollba
 		return nil, err
 	}
 	env := map[string]string{
-		"GIT_DIR": strings.TrimSuffix(string(gitDir), "\n"), "GIT_WORK_TREE": top, "GIT_INDEX_FILE": filepath.Join(tmp, "index"),
+		"GIT_DIR": strings.TrimSuffix(string(gitDir), "\n"), "GIT_WORK_TREE": p.ready, "GIT_INDEX_FILE": filepath.Join(tmp, "index"),
 	}
 	maps.Copy(env, t.env())
-	if _, _, err := m.runner.Run(ctx, top, PriorityInteractive, env, "read-tree", p.tree); err != nil {
+	if _, _, err := m.runner.Run(ctx, p.ready, PriorityInteractive, env, "read-tree", p.tree); err != nil {
 		return nil, err
+	}
+	// git reads the attributes from the index, and from files that it hasn't.
+	for dir := range p.dirsAbove() {
+		name := path.Join(dir, ".gitattributes")
+		if _, ok := p.inTree[name]; ok || p.paths[name].Kind != "" {
+			continue
+		}
+		if st, err := lookAt(p.top, name); err != nil || st.Kind != stateFile {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(p.top, filepath.FromSlash(name)))
+		if err != nil {
+			return nil, err
+		}
+		if err := os.MkdirAll(filepath.Join(p.ready, filepath.FromSlash(dir)), 0o777); err != nil {
+			return nil, err
+		}
+		if err := os.WriteFile(filepath.Join(p.ready, filepath.FromSlash(name)), data, 0o600); err != nil {
+			return nil, err
+		}
 	}
 	var names strings.Builder
 	for name := range p.paths {
-		if _, ok := p.inTree[name]; ok {
+		if _, ok := p.inTree[name]; ok && !p.skipped[name] {
 			names.WriteString(name + "\x00")
 		}
 	}
-	if _, _, err := m.runner.RunWithStdin(ctx, top, PriorityInteractive, env, strings.NewReader(names.String()), "checkout-index", "-f", "-q", "-z", "--stdin"); err != nil {
+	if _, _, err := m.runner.RunWithStdin(ctx, p.ready, PriorityInteractive, env, strings.NewReader(names.String()), "checkout-index", "-f", "-q", "-z", "--stdin"); err != nil {
 		return nil, err
 	}
 	after := make(map[string]pathState, len(p.paths))
 	for name := range p.paths {
-		if after[name], err = stateAt(top, name); err != nil {
+		if after[name], err = stateAt(p.ready, name); err != nil {
 			return nil, err
+		}
+		if _, ok := p.inTree[name]; !ok && p.paths[name].Kind == stateDir && obstacle(p.ready, name) == "" {
+			after[name] = p.paths[name] // It stays.
 		}
 	}
 	return after, nil
+}
+
+// drop deletes the files that were made for the plan.
+func (p *rollbackPlan) drop() {
+	if p.ready != "" {
+		_ = os.RemoveAll(filepath.Dir(p.ready))
+	}
+}
+
+// dirsAbove returns all folders above the paths, with "." for the top.
+func (p *rollbackPlan) dirsAbove() map[string]bool {
+	found := map[string]bool{".": true}
+	for name := range p.paths {
+		for dir := path.Dir(name); !found[dir]; dir = path.Dir(dir) {
+			found[dir] = true
+		}
+	}
+	return found
 }
 
 // obstacle returns the path above name that isn't a folder, or "".
@@ -520,33 +565,46 @@ func (r *Runner) headName(ctx context.Context, top string) (name, sha string, er
 }
 
 // unlikeIndex returns the files that git would write again, as they don't look
-// like the ones in the index, and those of them that really have changed. It
-// includes files that git was told to take for unchanged, which it returns too.
-func (r *Runner) unlikeIndex(ctx context.Context, top string) (touched, changed map[string]bool, assumed []string, err error) {
+// like the ones in the index. It tells the plan which of them really have
+// changed, and which files have a mark.
+func (r *Runner) unlikeIndex(ctx context.Context, p *rollbackPlan) (map[string]bool, error) {
 	dir, err := os.MkdirTemp("", "nova-rollback-")
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, err
 	}
 	defer os.RemoveAll(dir)
 	own := filepath.Join(dir, "index")
-	if there, err := r.copyIndex(ctx, top, own); err != nil || !there {
-		return nil, nil, nil, err
+	if there, err := r.copyIndex(ctx, p.top, own); err != nil || !there {
+		return nil, err
 	}
 	env := map[string]string{"GIT_INDEX_FILE": own}
-	out, _, err := r.Run(ctx, top, PriorityInteractive, env, "ls-files", "-v", "-z")
+	out, _, err := r.Run(ctx, p.top, PriorityInteractive, env, "ls-files", "-v", "-z")
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, err
 	}
+	p.skipped = map[string]bool{}
 	for _, rec := range strings.Split(string(out), "\x00") {
-		if len(rec) > 2 && rec[0] >= 'a' && rec[0] <= 'z' {
-			assumed = append(assumed, rec[2:])
+		if len(rec) < 3 {
+			continue
+		}
+		if name := rec[2:]; rec[0] >= 'a' && rec[0] <= 'z' {
+			p.assumed = append(p.assumed, name)
+		}
+		if name := rec[2:]; rec[0] == 'S' || rec[0] == 's' {
+			st, err := lookAt(p.top, name)
+			if err != nil {
+				return nil, err
+			}
+			if st.Kind == stateNone {
+				p.skipped[name] = true
+			}
 		}
 	}
-	if err := r.dontAssume(ctx, top, env, assumed); err != nil {
-		return nil, nil, nil, err
+	if err := r.dontAssume(ctx, p.top, env, p.assumed); err != nil {
+		return nil, err
 	}
 	list := func() (map[string]bool, error) {
-		out, _, err := r.Run(ctx, top, PriorityInteractive, env, "diff-files", "--name-only", "-z")
+		out, _, err := r.Run(ctx, p.top, PriorityInteractive, env, "diff-files", "--name-only", "-z")
 		found := map[string]bool{}
 		for _, name := range strings.Split(string(out), "\x00") {
 			if name != "" {
@@ -555,16 +613,14 @@ func (r *Runner) unlikeIndex(ctx context.Context, top string) (touched, changed 
 		}
 		return found, err
 	}
-	if touched, err = list(); err != nil {
-		return nil, nil, nil, err
-	}
-	if len(touched) == 0 {
-		return touched, touched, assumed, nil
+	touched, err := list()
+	if err != nil || len(touched) == 0 {
+		return touched, err
 	}
 	// It fails if there are changes, which are what is looked for.
-	_, _, _ = r.Run(ctx, top, PriorityInteractive, env, "update-index", "-q", "--refresh")
-	changed, err = list()
-	return touched, changed, assumed, err
+	_, _, _ = r.Run(ctx, p.top, PriorityInteractive, env, "update-index", "-q", "--refresh")
+	p.changed, err = list()
+	return touched, err
 }
 
 // dontAssume has git look at files that it was told to take for unchanged.
@@ -690,7 +746,7 @@ type undoRecord struct {
 	IndexWas   string               `json:"indexWas"`
 	IndexIs    string               `json:"indexIs,omitempty"`
 	HadIndex   bool                 `json:"hadIndex"`
-	Undoing    bool                 `json:"undoing,omitempty"` // files can be missing if it stopped
+	Moving     bool                 `json:"moving,omitempty"` // files can be missing if it stopped
 	StagedPack string               `json:"stagedPack,omitempty"`
 
 	// The records of later turns that the rollback deletes.
@@ -760,6 +816,10 @@ func (m *SnapshotManager) Rollback(ctx context.Context, p RollbackParams) (*prot
 		if err != nil {
 			return err
 		}
+		defer plan.drop()
+		if err := m.foresee(ctx, plan, p.RollbackTarget); err != nil {
+			return err
+		}
 		if p.State != "" && plan.state() != p.State {
 			return ErrRollbackChanged
 		}
@@ -771,32 +831,55 @@ func (m *SnapshotManager) Rollback(ctx context.Context, p RollbackParams) (*prot
 			return err
 		}
 		defer os.RemoveAll(tmp)
-		if err := m.runner.bringObjects(ctx, plan.top, tmp, p.env(), plan.fetch); err != nil {
+		if err := m.runner.bringObjects(ctx, top, tmp, p.env(), plan.fetch); err != nil {
 			return err
 		}
+		next := filepath.Join(tmp, "index")
 		if !plan.tooBig {
-			if err := m.foresee(ctx, plan, p.RollbackTarget); err != nil {
-				return err
-			}
 			if u, err = m.keep(ctx, plan, p); err != nil {
 				return fmt.Errorf("the files couldn't be copied first: %w", err)
+			}
+			if u.IndexIs, err = m.nextIndex(ctx, plan, p, next); err != nil {
+				return err
 			}
 		}
 		if now, err := m.planRollback(ctx, p.RollbackTarget); err != nil { // Copying takes time.
 			return err
-		} else if now.state() != plan.state() {
+		} else if now.inputs() != plan.inputs() {
 			return ErrRollbackChanged
 		}
-		// Once git began, it has to end, also if the client is gone.
+		// Once it began, it has to end, also if the client is gone.
 		ctx := context.WithoutCancel(ctx)
 		began = true
-		err = m.restore(ctx, plan, p, index)
-		if u != nil {
-			var ierr error
-			_, u.IndexIs, ierr = m.runner.listIndex(ctx, plan.top, index)
-			err = errors.Join(err, ierr, u.save())
+		if u == nil {
+			if err := m.runner.dontAssume(ctx, top, index, plan.assumed); err != nil {
+				return err
+			}
+			env := maps.Clone(index)
+			maps.Copy(env, p.env())
+			return m.runner.RestoreTree(ctx, top, env, plan.tree)
 		}
-		return err
+		if err := u.move(u.After, plan.ready); err != nil {
+			return err
+		}
+		if u.Moving = false; u.save() != nil {
+			return fmt.Errorf("can't write to %s", u.folder)
+		}
+		// So that git needn't compare the new files. It fails if others have changed.
+		_, _, _ = m.runner.Run(ctx, top, PriorityInteractive, map[string]string{"GIT_INDEX_FILE": next}, "update-index", "-q", "--refresh")
+		was, err := os.Stat(next)
+		if err != nil {
+			return err
+		}
+		data, err := os.ReadFile(next)
+		if err != nil {
+			return err
+		}
+		to := index["GIT_INDEX_FILE"]
+		if err := os.WriteFile(to, data, 0o666); err != nil {
+			return err
+		}
+		return os.Chtimes(to, was.ModTime(), was.ModTime()) // See copyIndex.
 	})
 	ctx = context.WithoutCancel(ctx)
 	switch {
@@ -832,14 +915,34 @@ func (m *SnapshotManager) Rollback(ctx context.Context, p RollbackParams) (*prot
 	return m.RollbackUndo(ctx, p.ThreadID, p.Dir), nil // None if a file was saved meanwhile.
 }
 
-func (m *SnapshotManager) restore(ctx context.Context, plan *rollbackPlan, p RollbackParams, index map[string]string) error {
-	// git would refuse to change those.
-	if err := m.runner.dontAssume(ctx, plan.top, index, plan.assumed); err != nil {
-		return err
+// nextIndex writes the index as it is after the rollback to a file, and returns
+// its digest.
+func (m *SnapshotManager) nextIndex(ctx context.Context, plan *rollbackPlan, p RollbackParams, to string) (string, error) {
+	if _, err := m.runner.copyIndex(ctx, plan.top, to); err != nil {
+		return "", err
 	}
-	env := maps.Clone(index)
+	env := map[string]string{"GIT_INDEX_FILE": to}
 	maps.Copy(env, p.env())
-	return m.runner.RestoreTree(ctx, plan.top, env, plan.tree)
+	// git would refuse to change those.
+	if err := m.runner.dontAssume(ctx, plan.top, env, plan.assumed); err != nil {
+		return "", err
+	}
+	if _, _, err := m.runner.Run(ctx, plan.top, PriorityInteractive, env, "read-tree", "--reset", plan.tree); err != nil {
+		return "", err
+	}
+	var skipped strings.Builder
+	for name := range plan.skipped {
+		if _, ok := plan.inTree[name]; ok {
+			skipped.WriteString(name + "\x00")
+		}
+	}
+	if skipped.Len() > 0 {
+		if _, _, err := m.runner.RunWithStdin(ctx, plan.top, PriorityInteractive, env, strings.NewReader(skipped.String()), "update-index", "--skip-worktree", "-z", "--stdin"); err != nil {
+			return "", err
+		}
+	}
+	_, digest, err := m.runner.listIndex(ctx, plan.top, env)
+	return digest, err
 }
 
 // keep copies what the plan changes. The copy gets its name once it is complete.
@@ -964,8 +1067,8 @@ func (m *SnapshotManager) checkUndo(ctx context.Context, dir string, u *undoReco
 				return err
 			}
 		}
-		// An undo may have stopped half way.
-		if now != after && now != before && !(u.Undoing && now.Kind == stateNone) {
+		// A rollback or an undo may have stopped half way.
+		if now != after && now != before && !(u.Moving && now.Kind == stateNone) {
 			moved = append(moved, name)
 			continue
 		}
@@ -1028,7 +1131,7 @@ func (m *SnapshotManager) UndoRollback(ctx context.Context, threadID, dir, id st
 	if u == nil || u.ID != id {
 		return fmt.Errorf("%w: it was undone already, or there was another rollback since", ErrUndoChanged)
 	}
-	if err := m.putBack(context.WithoutCancel(ctx), dir, u); errors.Is(err, ErrUndoChanged) && !u.Undoing {
+	if err := m.putBack(context.WithoutCancel(ctx), dir, u); errors.Is(err, ErrUndoChanged) && !u.Moving {
 		return err
 	} else if err != nil {
 		return fmt.Errorf("the undo didn't finish, and you can try it again: %w", err)
@@ -1040,7 +1143,7 @@ func (m *SnapshotManager) UndoRollback(ctx context.Context, threadID, dir, id st
 }
 
 // putBack makes the files and the index what they were, unless that would lose
-// something. It has all files ready before it changes the first one.
+// something.
 func (m *SnapshotManager) putBack(ctx context.Context, dir string, u *undoRecord) error {
 	index, err := m.runner.indexPath(ctx, u.Top)
 	if err != nil {
@@ -1074,120 +1177,9 @@ func (m *SnapshotManager) putBack(ctx context.Context, dir string, u *undoRecord
 		}
 	}
 
-	names := slices.Sorted(maps.Keys(u.Before))
-	place := func(name string) string { return filepath.Join(u.Top, filepath.FromSlash(name)) }
-	// Beside the files, so that they only have to be renamed.
-	ready := place(".nova-undo-" + u.ID)
-	_ = os.RemoveAll(ready) // From an undo that stopped.
-	defer os.RemoveAll(ready)
-	if err := os.Mkdir(ready, 0o700); err != nil {
+	if err := u.move(u.Before, filepath.Join(u.folder, "files")); err != nil {
 		return err
 	}
-	own := map[string]string{}
-	for i, name := range names {
-		was := u.Before[name]
-		if was.Kind != stateFile && was.Kind != stateLink {
-			continue
-		}
-		if now, err := stateAt(u.Top, name); err != nil {
-			return err
-		} else if now == was {
-			continue
-		}
-		own[name] = filepath.Join(ready, strconv.Itoa(i))
-		if was.Kind == stateLink {
-			if err := os.Symlink(was.Sum, own[name]); err != nil {
-				return err
-			}
-			continue
-		}
-		f, err := os.Open(filepath.Join(u.folder, "files", filepath.FromSlash(name)))
-		if err != nil {
-			return err
-		}
-		err = writeSynced(own[name], was.Mode, f)
-		_ = f.Close()
-		if err != nil {
-			return err
-		}
-	}
-	if u.Undoing = true; u.save() != nil {
-		return fmt.Errorf("nothing was changed, as %s can't be written", u.folder)
-	}
-	// look looks again right before a path is changed.
-	look := func(name string) (pathState, error) {
-		now, err := stateAt(u.Top, name)
-		if err == nil && now.Kind != stateNone && now != u.Before[name] && now != u.After[name] {
-			err = fmt.Errorf("%w, as it would lose newer changes: %s", ErrUndoChanged, name)
-		}
-		return now, err
-	}
-	for _, name := range slices.Backward(names) { // What is in a folder comes before it.
-		now, err := look(name)
-		if err != nil {
-			return err
-		}
-		was := u.Before[name]
-		if now.Kind == stateNone || now == was || (now.Kind == stateDir) == (was.Kind == stateDir) && was.Kind != stateNone {
-			continue
-		}
-		if now.Kind == stateDir {
-			pruneDirs(place(name))
-		}
-		if err := os.Remove(place(name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return err
-		}
-	}
-	for _, name := range names {
-		was := u.Before[name]
-		if was.Kind == stateNone {
-			continue
-		}
-		if now, err := look(name); err != nil {
-			return err
-		} else if now == was {
-			continue
-		}
-		for i, c := range name { // The folders above it, from the top.
-			if c != '/' {
-				continue
-			}
-			if err := makeDir(place(name[:i]), u.Dirs[name[:i]]); err != nil {
-				return err
-			}
-		}
-		if was.Kind == stateDir {
-			err = makeDir(place(name), was.Mode)
-		} else if own[name] == "" {
-			err = fmt.Errorf("%w, as it would lose newer changes: %s", ErrUndoChanged, name)
-		} else {
-			err = os.Rename(own[name], place(name))
-		}
-		if err != nil {
-			return err
-		}
-	}
-	// git deletes folders that it leaves empty.
-	for _, dir := range slices.Sorted(maps.Keys(u.Dirs)) {
-		if err := makeDir(place(dir), u.Dirs[dir]); err != nil {
-			return err
-		}
-	}
-	// Folders that the checkpoint brought. One that has other files stays.
-	made := map[string]bool{}
-	for _, name := range names {
-		for dir := path.Dir(name); dir != "."; dir = path.Dir(dir) {
-			if _, was := u.Dirs[dir]; !was && u.Before[dir].Kind != stateDir {
-				made[dir] = true
-			}
-		}
-	}
-	for _, dir := range slices.Backward(slices.Sorted(maps.Keys(made))) {
-		if info, err := os.Lstat(place(dir)); err == nil && info.IsDir() {
-			_ = os.Remove(place(dir))
-		}
-	}
-
 	if !u.HadIndex {
 		if err := os.Remove(index); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
@@ -1215,6 +1207,144 @@ func (m *SnapshotManager) putBack(ctx context.Context, dir string, u *undoRecord
 	return nil
 }
 
+// move makes the files of the record what "to" says: u.After for the rollback, or
+// u.Before for its undo. The files are in the folder from. It has all of them
+// ready before it changes the first one, and changes none that is neither as
+// before nor as after the rollback.
+func (u *undoRecord) move(to map[string]pathState, from string) error {
+	names := slices.Sorted(maps.Keys(to))
+	place := func(name string) string { return filepath.Join(u.Top, filepath.FromSlash(name)) }
+	// Beside the files, so that they only have to be renamed.
+	ready := place(".nova-undo-" + u.ID)
+	_ = os.RemoveAll(ready) // It may have stopped before.
+	defer os.RemoveAll(ready)
+	if err := os.Mkdir(ready, 0o700); err != nil {
+		return err
+	}
+	own := map[string]string{}
+	for i, name := range names {
+		next := to[name]
+		if next.Kind != stateFile && next.Kind != stateLink {
+			continue
+		}
+		if now, err := stateAt(u.Top, name); err != nil {
+			return err
+		} else if now == next {
+			continue
+		}
+		own[name] = filepath.Join(ready, strconv.Itoa(i))
+		if next.Kind == stateLink {
+			if err := os.Symlink(next.Sum, own[name]); err != nil {
+				return err
+			}
+			continue
+		}
+		f, err := os.Open(filepath.Join(from, filepath.FromSlash(name)))
+		if err != nil {
+			return err
+		}
+		err = writeSynced(own[name], next.Mode, f)
+		_ = f.Close()
+		if err != nil {
+			return err
+		}
+	}
+	u.Moving = true
+	if err := u.save(); err != nil {
+		return err
+	}
+	// look looks again right before a path is changed.
+	look := func(name string) (pathState, error) {
+		now, err := stateAt(u.Top, name)
+		if err == nil && now.Kind != stateNone && now != u.Before[name] && now != u.After[name] {
+			err = fmt.Errorf("%w, as it would lose newer changes: %s", ErrUndoChanged, name)
+		}
+		return now, err
+	}
+	for _, name := range slices.Backward(names) { // What is in a folder comes before it.
+		now, err := look(name)
+		if err != nil {
+			return err
+		}
+		next := to[name]
+		if now.Kind == stateNone || now == next || (now.Kind == stateDir) == (next.Kind == stateDir) && next.Kind != stateNone {
+			continue
+		}
+		if now.Kind == stateDir {
+			pruneDirs(place(name))
+		}
+		if err := os.Remove(place(name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+	}
+	for _, name := range names {
+		next := to[name]
+		if next.Kind == stateNone {
+			continue
+		}
+		if now, err := look(name); err != nil {
+			return err
+		} else if now == next {
+			continue
+		}
+		for i, c := range name { // The folders above it, from the top.
+			if c != '/' {
+				continue
+			}
+			if err := makeDir(place(name[:i]), u.Dirs[name[:i]]); err != nil {
+				return err
+			}
+		}
+		var err error
+		if next.Kind == stateDir {
+			err = makeDir(place(name), next.Mode)
+		} else if own[name] == "" {
+			err = fmt.Errorf("%w, as it would lose newer changes: %s", ErrUndoChanged, name)
+		} else {
+			err = os.Rename(own[name], place(name))
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return u.tidy(to)
+}
+
+// tidy deletes the folders that move left empty, and for the undo makes those
+// again that there were.
+func (u *undoRecord) tidy(to map[string]pathState) error {
+	place := func(name string) string { return filepath.Join(u.Top, filepath.FromSlash(name)) }
+	back := maps.Equal(to, u.Before)
+	empty := map[string]bool{}
+	for name, st := range to {
+		if st.Kind != stateNone || !back && u.Before[name].Kind == stateNone {
+			continue
+		}
+		for dir := path.Dir(name); dir != "."; dir = path.Dir(dir) {
+			if _, was := u.Dirs[dir]; (!back || !was) && to[dir].Kind != stateDir {
+				empty[dir] = true
+			}
+		}
+	}
+	for _, dir := range slices.Backward(slices.Sorted(maps.Keys(empty))) {
+		if obstacle(u.Top, dir) != "" { // A link can lead out of the checkout.
+			continue
+		}
+		if info, err := os.Lstat(place(dir)); err == nil && info.IsDir() {
+			_ = os.Remove(place(dir)) // One that has other files stays.
+		}
+	}
+	if !back {
+		return nil
+	}
+	for _, dir := range slices.Sorted(maps.Keys(u.Dirs)) {
+		if err := makeDir(place(dir), u.Dirs[dir]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // pruneDirs deletes the empty folders below dir.
 func pruneDirs(dir string) {
 	var found []string
@@ -1229,13 +1359,14 @@ func pruneDirs(dir string) {
 	}
 }
 
-// makeDir makes a folder, unless there is one.
+// makeDir makes a folder, unless there is one. Without a mode it is as git makes
+// them.
 func makeDir(abs string, mode fs.FileMode) error {
-	if mode == 0 {
-		mode = 0o755
-	}
-	if err := os.Mkdir(abs, mode); err == nil {
-		return os.Chmod(abs, mode)
+	if err := os.Mkdir(abs, 0o777); err == nil {
+		if mode != 0 {
+			return os.Chmod(abs, mode)
+		}
+		return nil
 	}
 	info, err := os.Lstat(abs)
 	if err == nil && !info.IsDir() {

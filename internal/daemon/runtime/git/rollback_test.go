@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"math/rand"
 	"net"
 	"os"
@@ -396,12 +397,16 @@ func TestRollbackShowsWhatIsOnlyStaged(t *testing.T) {
 	rig.checkpoint()
 	rig.write("a.txt", "staged\n")
 	rig.write("new.txt", "staged\n")
+	rig.write("folder", "staged\n")
 	rig.git("add", "-A")
 	rig.write("a.txt", "one\n") // As in the checkpoint.
 	os.Remove(filepath.Join(rig.top, "new.txt"))
+	os.Remove(filepath.Join(rig.top, "folder"))
+	rig.write("folder/untracked.txt", "stays\n")
 	before, p := rig.all(), rig.preview()
 	want := []protocol.RollbackFile{
 		{Path: "a.txt", Action: protocol.RollbackUnstages, Uncommitted: true},
+		{Path: "folder", Action: protocol.RollbackUnstages, Uncommitted: true},
 		{Path: "new.txt", Action: protocol.RollbackUnstages, Uncommitted: true},
 	}
 	if !slices.Equal(p.Files, want) {
@@ -432,9 +437,50 @@ func TestRollbackShowsNewLineEndings(t *testing.T) {
 	}
 }
 
+func TestRollbackWritesFilesAsGitDoes(t *testing.T) {
+	rig := newRollbackRig(t)
+	rig.checkpoint()
+	rig.write(".git/info/exclude", ".gitattributes\n")
+	rig.write("dir/.gitattributes", "*.txt text eol=crlf\n") // git doesn't have it.
+	rig.write("dir/b.txt", "mine\r\n")
+	p := rig.preview()
+	rig.git("config", "core.autocrlf", "true") // Now a.txt would change too, once it is written.
+	os.Remove(filepath.Join(rig.top, "a.txt"))
+	if rig.preview().State == p.State {
+		t.Error("another outcome has the same state")
+	}
+	u := rig.rollback("")
+	if rig.read("dir/b.txt") != "b\r\n" || rig.read("a.txt") != "one\r\n" || !rig.offered() {
+		t.Fatalf("b.txt is %q, a.txt %q", rig.read("dir/b.txt"), rig.read("a.txt"))
+	}
+	if err := rig.undo(u.ID); err != nil || rig.read("dir/b.txt") != "mine\r\n" {
+		t.Errorf("undo: %v", err)
+	}
+}
+
+func TestRollbackLeavesOutWhatASparseCheckoutDoes(t *testing.T) {
+	rig := newRollbackRig(t)
+	rig.checkpoint()
+	rig.write("dir/b.txt", "newer\n")
+	rig.git("commit", "-qam", "newer")
+	rig.git("sparse-checkout", "set", "--no-cone", "/a.txt")
+	rig.write("a.txt", "mine\n")
+	before, p := rig.all(), rig.preview()
+	if len(p.Files) != 1 || p.Files[0].Path != "a.txt" {
+		t.Fatalf("the preview has %+v", p.Files)
+	}
+	u := rig.rollback(p.State)
+	if got := rig.git("status", "--porcelain"); rig.read("a.txt") != "one\n" || rig.read("dir/b.txt") != "none" || got != "M  dir/b.txt" {
+		t.Errorf("a.txt is %q, dir/b.txt %q, and git says %q", rig.read("a.txt"), rig.read("dir/b.txt"), got)
+	}
+	if err := rig.undo(u.ID); err != nil || rig.all() != before {
+		t.Errorf("undo: %v", err)
+	}
+}
+
 // A file that is saved while git restores it is never taken for git's.
 func TestUndoKeepsWhatWasSavedDuringTheRollback(t *testing.T) {
-	for _, during := range []string{"checkout-index", "--reset"} { // As the files are compared, and as they are restored.
+	for during, is := range map[string]string{"checkout-index": "mine", "--refresh": "one"} { // As the files are compared, and once they are restored.
 		rig := newRollbackRig(t)
 		rig.checkpoint()
 		rig.write("a.txt", "mine\n")
@@ -443,7 +489,7 @@ func TestUndoKeepsWhatWasSavedDuringTheRollback(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		script := "#!/bin/sh\n" + real + ` "$@"` + "\ncode=$?\ncase \" $* \" in *\" " + during + " \"*) echo saved > '" + filepath.Join(rig.top, "a.txt") + "';; esac\nexit $code\n"
+		script := "#!/bin/sh\n" + real + ` "$@"` + "\ncode=$?\ncase \" $* \" in *\" " + during + " \"*) if [ \"$(cat '" + filepath.Join(rig.top, "a.txt") + "')\" = " + is + " ]; then echo saved > '" + filepath.Join(rig.top, "a.txt") + "'; fi;; esac\nexit $code\n"
 		rig.r.gitBin = filepath.Join(t.TempDir(), "git")
 		if err := os.WriteFile(rig.r.gitBin, []byte(script), 0o755); err != nil {
 			t.Fatal(err)
@@ -488,11 +534,9 @@ func TestUndoAfterNovaEndedInTheMiddle(t *testing.T) {
 		}
 	}
 
-	rig, before, u := start() // git had written one of the files, and not the index.
+	rig, before, u := start() // One of the files was written, one was being replaced, and the index wasn't.
 	rig.write("dir/b.txt", "mine\n")
-	if there, err := rig.r.copyIndex(context.Background(), rig.top, filepath.Join(rig.top, ".git", "index")); err != nil || !there {
-		t.Fatal(err)
-	}
+	os.Remove(filepath.Join(rig.top, "a.txt"))
 	was, err := os.ReadFile(filepath.Join(u.folder, "index"))
 	if err != nil {
 		t.Fatal(err)
@@ -500,14 +544,14 @@ func TestUndoAfterNovaEndedInTheMiddle(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(rig.top, ".git", "index"), was, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	u.IndexIs = ""
+	u.Moving = true
 	if err := u.save(); err != nil {
 		t.Fatal(err)
 	}
 	undo(rig, before, u)
 
 	rig, before, u = start() // The undo had taken a file away.
-	u.Undoing = true
+	u.Moving = true
 	if err := u.save(); err != nil {
 		t.Fatal(err)
 	}
@@ -546,25 +590,33 @@ func TestUndoIsGoneOnceAFileIsMarked(t *testing.T) {
 }
 
 func TestRollbackAndUndoStayInTheCheckout(t *testing.T) {
-	rig := newRollbackRig(t)
-	rig.write("dir/sub/c.txt", "c\n")
-	rig.checkpoint()
-	outside := t.TempDir()
-	if err := os.Mkdir(filepath.Join(outside, "sub"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	os.RemoveAll(filepath.Join(rig.top, "dir"))
-	if err := os.Symlink(outside, filepath.Join(rig.top, "dir")); err != nil {
-		t.Fatal(err)
-	}
-	before := rig.all()
-	u := rig.rollback("")
-	os.Remove(filepath.Join(outside, "sub"))
-	if err := rig.undo(u.ID); err != nil || rig.all() != before {
-		t.Fatalf("undo: %v", err)
-	}
-	if found, _ := os.ReadDir(outside); len(found) != 0 {
-		t.Errorf("there is %v outside", found)
+	for _, there := range []bool{true, false} { // the folder outside, at the undo
+		rig := newRollbackRig(t)
+		rig.write("dir/sub/c.txt", "c\n")
+		rig.checkpoint()
+		outside := t.TempDir()
+		if err := os.Mkdir(filepath.Join(outside, "sub"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		os.RemoveAll(filepath.Join(rig.top, "dir"))
+		if err := os.Symlink(outside, filepath.Join(rig.top, "dir")); err != nil {
+			t.Fatal(err)
+		}
+		before := rig.all()
+		u := rig.rollback("")
+		if there {
+			if err := rig.undo(u.ID); err != nil || rig.all() != before {
+				t.Fatalf("undo: %v", err)
+			}
+		} else {
+			os.Remove(filepath.Join(outside, "sub"))
+			if err := rig.undo(u.ID); err != nil || rig.all() != before {
+				t.Fatalf("undo: %v", err)
+			}
+		}
+		if found, _ := os.ReadDir(outside); (len(found) != 0) != there {
+			t.Errorf("there is %v outside", found)
+		}
 	}
 }
 
@@ -656,9 +708,27 @@ func TestRollbackAndUndoOfRandomChanges(t *testing.T) {
 			rig.checkpoint()
 			mess(rig, rnd)
 			before, p := rig.all(), rig.preview()
+			// What git itself makes of a copy of the checkout.
+			byGit := *rig
+			byGit.top = filepath.Join(canonicalPath(t.TempDir()), "copy")
+			if out, err := exec.Command("cp", "-a", rig.top, byGit.top).CombinedOutput(); err != nil {
+				t.Fatalf("cp: %v: %s", err, out)
+			}
+			if byGit.git("ls-files", "a.txt") != "" {
+				byGit.git("update-index", "--no-assume-unchanged", "a.txt")
+			}
+			if err := rig.r.RestoreTree(context.Background(), byGit.top, rig.target.env(), rig.target.Checkpoint.TreeSHA); err != nil {
+				t.Fatal(err)
+			}
 			u := rig.rollback(p.State)
 			after := rig.all()
 			was, is := files(before), files(after)
+			if want := files(byGit.all()); !maps.Equal(is, want) {
+				t.Errorf("there is\n%v\nand git makes\n%v", is, want)
+			}
+			if is, want := rig.git("ls-files", "-s"), byGit.git("ls-files", "-s"); is != want {
+				t.Errorf("staged is\n%s\nand git stages\n%s", is, want)
+			}
 			said := map[string]bool{}
 			for _, f := range p.Files {
 				said[f.Path] = f.Action != protocol.RollbackUnstages
