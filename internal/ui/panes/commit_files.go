@@ -30,8 +30,8 @@ func newCommitChoice() *commitChoice {
 	return &commitChoice{left: make(map[string]bool), late: make(map[string]bool), Rev: ui.NewSignal(uint64(0)), Failed: ui.NewSignal(false)}
 }
 
-// show takes the files as they are read. Those that come while a form is open aren't
-// chosen, as the user may be about to commit. What was left out stays so, also if it
+// show takes the files as they are read. Those that come while a form is open, or
+// are deleted or renamed by then, aren't chosen, as the user may be about to commit. What was left out stays so, also if it
 // comes back later.
 func (c *commitChoice) show(files []protocol.DiffFile, opened bool) {
 	if opened {
@@ -44,7 +44,11 @@ func (c *commitChoice) show(files []protocol.DiffFile, opened bool) {
 			continue
 		}
 		next = append(next, f)
-		if !opened && c.ready && !slices.ContainsFunc(c.files, func(o protocol.DiffFile) bool { return o.Path == f.Path }) {
+	}
+	for _, f := range next {
+		if !opened && c.ready && !slices.ContainsFunc(c.files, func(o protocol.DiffFile) bool {
+			return o.Path == f.Path && o.OldPath == f.OldPath && (o.Status == "deleted") == (f.Status == "deleted")
+		}) {
 			c.late[f.Path] = true
 		}
 	}

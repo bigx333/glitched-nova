@@ -1,6 +1,7 @@
 package git
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -76,18 +77,23 @@ func (r *Runner) CommitFiles(ctx context.Context, dir, message string, files, de
 		if err != nil {
 			return err
 		}
-		staged := make(map[string]bool, len(others))
+		var staged []string // and not chosen
 		for _, c := range others {
-			staged[c.name] = !chosen[c.name]
+			if chosen[c.name] {
+				continue
+			}
+			staged = append(staged, c.name)
+			if c.mode == "000000" {
+				continue
+			}
 			// The index can't have a file and one below it, so the staged one would be lost.
-			if staged[c.name] && c.mode != "000000" && !merging {
-				for _, f := range files {
-					if strings.HasPrefix(c.name, f+"/") || strings.HasPrefix(f, c.name+"/") {
-						return fmt.Errorf("nothing was committed: %s is staged, which can't be beside %s. Unstage it first", c.name, f)
-					}
+			for _, f := range files {
+				if oneBelowOther(c.name, f) {
+					return fmt.Errorf("nothing was committed: %s is staged, which can't be beside %s. Unstage it first", c.name, f)
 				}
 			}
 		}
+		branch, _ := r.RunText(ctx, top, PriorityInteractive, nil, "symbolic-ref", "-q", "HEAD")
 		made, err := r.runCommit(ctx, top, message, o, own)
 		if err != nil {
 			return err
@@ -102,11 +108,19 @@ func (r *Runner) CommitFiles(ctx context.Context, dir, message string, files, de
 			}
 			return errors.New("nothing was committed: another commit was made at the same time. Try again")
 		}
+		if sha == head {
+			return errors.New("the commit was taken back at the same time. Nothing is committed now")
+		}
+		now, _ := r.RunText(ctx, top, PriorityInteractive, nil, "symbolic-ref", "-q", "HEAD")
+		var elsewhere error
+		if now != branch { // Who asked would push the other one.
+			elsewhere = fmt.Errorf("the files are committed, but on %s: the branch was switched at the same time", cmp.Or(strings.TrimPrefix(strings.TrimSpace(now), "refs/heads/"), "no branch"))
+		}
 		if merging {
-			return copyIndex(own["GIT_INDEX_FILE"], index["GIT_INDEX_FILE"])
+			return errors.Join(elsewhere, copyIndex(own["GIT_INDEX_FILE"], index["GIT_INDEX_FILE"]))
 		}
 		// A hook can add files to the commit. What the user staged of them stays.
-		return r.takeCommitted(ctx, top, index, from, sha, staged)
+		return errors.Join(elsewhere, r.takeCommitted(ctx, top, index, from, sha, staged))
 	})
 	if err != nil {
 		return "", err
@@ -142,6 +156,10 @@ func (r *Runner) checkChosen(ctx context.Context, top string, files, deleted []s
 		}
 	}
 	return nil
+}
+
+func oneBelowOther(a, b string) bool {
+	return strings.HasPrefix(a, b+"/") || strings.HasPrefix(b, a+"/")
 }
 
 // isFileBelow reports whether git has name below top for a file: also a link, or
@@ -211,15 +229,15 @@ func (r *Runner) changesOf(ctx context.Context, top string, env map[string]strin
 }
 
 // takeCommitted makes the files that a commit changed those of the index of env, but
-// not those of except.
-func (r *Runner) takeCommitted(ctx context.Context, top string, env map[string]string, from, sha string, except map[string]bool) error {
+// not those of except, nor what would push one of them out.
+func (r *Runner) takeCommitted(ctx context.Context, top string, env map[string]string, from, sha string, except []string) error {
 	changes, err := r.changesOf(ctx, top, nil, "diff-tree", from, sha)
 	if err != nil {
 		return err
 	}
 	var gone, info strings.Builder
 	for _, c := range changes {
-		if except[c.name] {
+		if slices.ContainsFunc(except, func(o string) bool { return o == c.name || oneBelowOther(o, c.name) }) {
 			continue
 		}
 		at := &info

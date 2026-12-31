@@ -407,15 +407,49 @@ func TestCommitFilesSeesHiddenSubmodules(t *testing.T) {
 	}
 }
 
-// The index can't have a file and one below it: the one that is only staged isn't lost.
+// The index can't have a file and one below it: the one that is only staged isn't
+// lost, also in a merge, or where a hook adds the other.
 func TestCommitFilesKeepsOneStagedBelow(t *testing.T) {
-	r, dir := commitRepo(t, "a.txt")
-	writeIn(t, dir, "new/child", "staged only")
-	gitIn(t, dir, "add", "new/child")
-	removeIn(t, dir, "new")
-	writeIn(t, dir, "new", "x")
-	index := gitIn(t, dir, "ls-files", "-s")
-	if err := commitFiles(t, r, dir, []string{"new"}, nil); err == nil || !strings.Contains(err.Error(), "new/child is staged") || gitIn(t, dir, "ls-files", "-s") != index {
-		t.Errorf("%v; the index is\n%s", err, gitIn(t, dir, "ls-files", "-s"))
+	for _, how := range []string{"chosen", "merge", "hook"} {
+		r, dir := commitRepo(t, "a.txt")
+		writeIn(t, dir, "new/child", "staged only")
+		gitIn(t, dir, "add", "new/child")
+		removeIn(t, dir, "new")
+		writeIn(t, dir, "new", "x")
+		writeIn(t, dir, "a.txt", "changed")
+		child, name := gitIn(t, dir, "ls-files", "-s", "new/child"), "new"
+		switch how {
+		case "merge":
+			writeIn(t, dir, ".git/MERGE_HEAD", gitIn(t, dir, "rev-parse", "HEAD")+"\n")
+		case "hook":
+			testscript.Write(t, filepath.Join(dir, ".git/hooks/pre-commit"), "#!/bin/sh\ngit add -A\n")
+			name = "a.txt"
+		}
+		err := commitFiles(t, r, dir, []string{name}, nil)
+		if how == "hook" && (err != nil || committed(t, dir) != "M a.txt,A new") || how != "hook" && (err == nil || !strings.Contains(err.Error(), "new/child is staged")) {
+			t.Errorf("%s: %v, committed %s", how, err, committed(t, dir))
+		}
+		if now := gitIn(t, dir, "ls-files", "-s", "new/child"); now != child {
+			t.Errorf("%s: %q was staged, now %q", how, child, now)
+		}
+	}
+}
+
+// A commit that is taken back, or is on another branch than it was meant for, isn't
+// reported as made: what follows would push something else.
+func TestCommitFilesSaysWhereTheCommitIs(t *testing.T) {
+	for hook, tc := range map[string]struct{ script, want, left string }{
+		"post-commit": {"git reset -q --soft HEAD^", "was taken back", " M a.txt"},
+		"pre-commit":  {"git branch other; git symbolic-ref HEAD refs/heads/other", "on other", ""},
+	} {
+		r, dir := commitRepo(t, "a.txt")
+		writeIn(t, dir, "a.txt", "changed")
+		testscript.Write(t, filepath.Join(dir, ".git/hooks", hook), "#!/bin/sh\n"+tc.script+"\n")
+		if err := commitFiles(t, r, dir, []string{"a.txt"}, nil); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: %v", hook, err)
+		}
+		if left := gitIn(t, dir, "status", "--porcelain"); left != strings.TrimSpace(tc.left) {
+			t.Errorf("%s: left %q", hook, left)
+		}
 	}
 }

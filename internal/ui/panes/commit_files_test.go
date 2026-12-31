@@ -240,5 +240,13 @@ func TestCommitLeavesOutLateFiles(t *testing.T) {
 	commit("link", "a.go")
 
 	ch.LoadCommitFiles(st, run, "t")
-	commit("link", "a.go", "late.go")
+	bk.diffFiles = []protocol.DiffFile{a, {Path: "late.go", OldPath: "old.go", Status: "renamed"}}
+	ch.Load(st, run, "t") // It takes a deletion with it now.
+	commit("a.go")
+	bk.diffFiles = []protocol.DiffFile{a, late}
+	ch.Load(st, run, "t")
+	ch.LoadCommitFiles(st, run, "t")
+	bk.diffFiles = []protocol.DiffFile{{Path: "a.go", Status: "deleted"}, late}
+	ch.Load(st, run, "t")
+	commit("late.go")
 }
