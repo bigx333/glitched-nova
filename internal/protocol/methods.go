@@ -1091,6 +1091,9 @@ type MessageListParams struct {
 	// BeforeItems asks for the preceding steps of a single run on that page.
 	PageTurnItems bool            `json:"pageTurnItems,omitempty"`
 	BeforeItems   *TurnItemCursor `json:"beforeItems,omitempty"`
+	// A hub paging an older machine's reply may not have the message
+	// named by BeforeID in its replica yet.
+	BeforeRunID string `json:"beforeRunId,omitempty"`
 	// When scrolling across a run with a prefix still unopened, extend
 	// that prefix instead of leaving a second hole between loaded calls.
 	ExtendSteps *EarlierItems `json:"extendSteps,omitempty"`

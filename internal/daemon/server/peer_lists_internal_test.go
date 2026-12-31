@@ -563,3 +563,54 @@ func TestLongRunOnOlderMachine(t *testing.T) {
 		t.Fatalf("older peer lost the position: %+v, %v", next, err)
 	}
 }
+
+func TestOlderPeerDoesNotHideUnlinkedCallTwice(t *testing.T) {
+	ctx := t.Context()
+	hub, cli := startInternalHub(t)
+	url, tok := startFakePeerWS(t, "peer", func(_ context.Context, req protocol.Request) (any, error) {
+		switch req.Method {
+		case protocol.MethodThreadGet:
+			return protocol.Thread{ID: "far", Kind: protocol.ThreadKindThread, Title: "Far"}, nil
+		case protocol.MethodMessageList:
+			p, err := decodeParams[protocol.MessageListParams](req.Params)
+			if err != nil {
+				return nil, err
+			}
+			m := protocol.Message{ID: "m2", ThreadID: "far", RunID: "r", Role: protocol.RoleAssistant}
+			row := protocol.TurnItem{ID: "unlinked", RunID: "r", ThreadID: "far", Phase: protocol.TurnPhaseDone}
+			items := []protocol.TurnItem{row}
+			if p.BeforeID == "m2" {
+				m.ID = "m1"
+				for i := range 150 {
+					row.ID, row.MessageID, row.Ordinal = fmt.Sprintf("step%03d", i), m.ID, i+1
+					items = append(items, row)
+				}
+			}
+			return protocol.MessageListResult{Messages: []protocol.Message{m}, TurnItems: items, HighSeq: 1}, nil
+		}
+		return protocol.OKResult{OK: true}, nil
+	})
+	host := connectFakePeer(t, cli, "peer", url, tok)
+	if !hub.rememberRemoteThread("far", host) {
+		t.Fatal("thread not on record")
+	}
+	p := protocol.MessageListParams{ThreadID: "far", Limit: 1, PageTurnItems: true}
+	latest, err := cli.MessageList(ctx, p)
+	if err != nil || len(latest.TurnItems) != 1 {
+		t.Fatalf("newer page: %+v, %v", latest, err)
+	}
+	p.BeforeID = "m2"
+	older, err := cli.MessageList(ctx, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	older.MergeSteps(latest.TurnItems, latest.Earlier)
+	if len(older.Earlier) != 1 || older.Earlier[0].FirstID != "step000" || older.Earlier[0].Rows+len(older.TurnItems) != 151 {
+		t.Fatalf("missing earlier calls: %+v", older.Earlier)
+	}
+	p.BeforeItems = &older.Earlier[0].TurnItemCursor
+	next, err := cli.MessageList(ctx, p)
+	if err != nil || !older.Earlier[0].AdvancedBy(*next) {
+		t.Fatalf("earlier steps did not advance: %v", err)
+	}
+}

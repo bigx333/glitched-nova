@@ -2655,9 +2655,9 @@ func (s *Server) handleThreadMessageRPC(ctx context.Context, req protocol.Reques
 			}
 			if p.BeforeItems != nil {
 				if remote.Messages != nil { // An older machine answered the original message page.
-					store.PageCopiedItems(&remote, p)
+					err = s.store.PagePeerItems(ctx, &remote, p)
 				}
-				return remote, nil
+				return remote, err
 			}
 			for _, r := range remote.Requests {
 				s.rememberRemoteRequest(r.ID, hostID)
@@ -2677,9 +2677,9 @@ func (s *Server) handleThreadMessageRPC(ctx context.Context, req protocol.Reques
 				s.scheduleRemoteHistorySync(hostID, p.ThreadID)
 			}
 			if p.PageTurnItems {
-				store.PageCopiedItems(&remote, p)
+				err = s.store.PagePeerItems(ctx, &remote, p)
 			}
-			return remote, nil
+			return remote, err
 		}
 		res, err := s.store.ListMessages(ctx, p)
 		if err != nil {

@@ -22,11 +22,55 @@ const (
 		NULL, NULL, CASE WHEN instr(meta_json, '"askedUser"') THEN meta_json END, created_at, updated_at, text_at, thought_at, parent_item_id`
 )
 
-// PageCopiedItems also handles a peer that only understands message pages.
-// Its reply may include every call of an active run, even on other messages.
-func PageCopiedItems(page *protocol.MessageListResult, p protocol.MessageListParams) {
+// Only the newest page mentioning a run owns its message-less calls.
+// Extensions need the first unlinked ID for ordering, but never count it.
+func skipUnlinked(p protocol.MessageListParams, rows sqlite.Rows) func(string) bool {
+	newer := map[string]bool{p.BeforeRunID: true}
+	for _, row := range rows.Values {
+		newer[asString(row[0])] = true
+	}
+	return func(run string) bool {
+		return run != "" && newer[run] && (p.ExtendSteps == nil || p.ExtendSteps.RunID != run)
+	}
+}
+
+// PagePeerItems pages a reply from a machine that sends whole runs. The
+// hub's replica can identify runs seen above the requested message window.
+func (s *Store) PagePeerItems(ctx context.Context, page *protocol.MessageListResult, p protocol.MessageListParams) error {
+	if p.BeforeID == "" {
+		PageCopiedItems(page, p)
+		return nil
+	}
+	return s.withReader(ctx, func(db *sqlite.DB) error {
+		return pageReplicaItems(ctx, db, page, p)
+	})
+}
+
+func pageReplicaItems(ctx context.Context, db *sqlite.DB, page *protocol.MessageListResult, p protocol.MessageListParams) error {
+	var newer sqlite.Rows
+	if p.BeforeID != "" && db != nil {
+		var err error
+		newer, err = db.Query(ctx, `SELECT DISTINCT json_extract(payload_json, '$.runId') FROM remote_messages_replica
+			WHERE thread_id = ? AND (created_at, id) >=
+			(SELECT created_at, id FROM remote_messages_replica WHERE thread_id = ? AND id = ?)`,
+			p.ThreadID, p.ThreadID, p.BeforeID)
+		if err != nil {
+			return err
+		}
+	}
+	if p.BeforeID != "" {
+		skip := skipUnlinked(p, newer)
+		page.TurnItems = slices.DeleteFunc(page.TurnItems, func(it protocol.TurnItem) bool {
+			return it.MessageID == "" && skip(it.RunID)
+		})
+	}
 	slices.SortFunc(page.TurnItems, protocol.CompareTurnItems)
-	_ = pageTurnItems(context.Background(), nil, page, p)
+	return pageTurnItems(ctx, nil, page, p)
+}
+
+// PageCopiedItems pages a full copy without a local message index.
+func PageCopiedItems(page *protocol.MessageListResult, p protocol.MessageListParams) {
+	_ = pageReplicaItems(context.Background(), nil, page, p)
 }
 
 // pageTurnItems keeps a suffix of ordinary steps and all the calls the
@@ -61,7 +105,6 @@ func pageTurnItems(ctx context.Context, db *sqlite.DB, page *protocol.MessageLis
 	}
 	var ordinary, required []int
 	var prefix protocol.EarlierItems
-	unlinkedFirst := false
 	for i, it := range items {
 		if p.BeforeItems != nil && it.RunID != p.BeforeItems.RunID {
 			continue
@@ -71,7 +114,7 @@ func pageTurnItems(ctx context.Context, db *sqlite.DB, page *protocol.MessageLis
 			// Unlinked calls belong to the newer page and are already
 			// counted. One may precede even the older linked calls.
 			if it.ID == p.ExtendSteps.FirstID && prefix.Rows == 0 {
-				unlinkedFirst = true
+				prefix.UnlinkedFirst = it.ID
 			}
 			continue
 		}
@@ -131,20 +174,10 @@ func pageTurnItems(ctx context.Context, db *sqlite.DB, page *protocol.MessageLis
 	gaps := map[string]int{}
 	page.Earlier = nil
 	if prefix.Rows > 0 {
-		prev := p.ExtendSteps
-		if unlinkedFirst {
-			prefix.FirstID = prev.FirstID
-		}
-		prefix.BeforeItemID = prev.BeforeItemID
-		prefix.Limit = prev.Limit + len(page.Messages)
-		prefix.Mixed = true
-		prefix.Rows += prev.Rows
-		prefix.Calls += prev.Calls
-		prefix.Failed += prev.Failed
-		prefix.Denied += prev.Denied
-		prefix.Stopped += prev.Stopped
-		prefix.Ms += prev.Ms
-		prefix.LastTodo = prev.LastTodo
+		// The user can open more steps during this read. Leave the
+		// extension separate until the reader knows its current cursor.
+		prefix.BeforeID, prefix.Limit = p.BeforeID, p.Limit
+		prefix.NewerMessages = p.ExtendSteps.Limit
 		page.Earlier = append(page.Earlier, prefix)
 	}
 	add := func(i int) {

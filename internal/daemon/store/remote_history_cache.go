@@ -652,7 +652,7 @@ func (s *Store) GetRemoteThreadHistoryCache(ctx context.Context, p protocol.Mess
 			Cached:       true,
 		}
 		if p.PageTurnItems || p.BeforeItems != nil {
-			PageCopiedItems(&res, p)
+			return pageReplicaItems(ctx, reader, &res, p)
 		}
 		return nil
 	})

@@ -451,3 +451,46 @@ func TestCachedRunUsesOldestLoadedBoundary(t *testing.T) {
 		t.Fatalf("a stale count survived loading the first call: %+v", got)
 	}
 }
+
+func TestCacheJoinsLatePageAtCurrentStep(t *testing.T) {
+	ctx := t.Context()
+	c, err := OpenClientCache(ctx, filepath.Join(t.TempDir(), ClientCacheFileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	p := protocol.MessageListParams{ThreadID: "t", PageTurnItems: true, Limit: 1}
+	save := func(page protocol.MessageListResult) {
+		t.Helper()
+		if err := c.SaveThreadHistory(ctx, "hub", p, page); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b := protocol.TurnItem{ID: "b", RunID: "r", MessageID: "m2"}
+	opened := protocol.TurnItem{ID: "c", RunID: "r", MessageID: "m2", Phase: protocol.TurnPhaseFailed}
+	last := protocol.TurnItem{ID: "d", RunID: "r", MessageID: "m2"}
+	var start, current, older protocol.EarlierItems
+	start.Add(b)
+	start.Add(opened)
+	start.Limit, start.BeforeItemID = 1, last.ID
+	save(protocol.MessageListResult{Messages: []protocol.Message{{ID: "m2", RunID: "r", CreatedAt: time.Unix(2, 0)}},
+		TurnItems: []protocol.TurnItem{last}, Earlier: []protocol.EarlierItems{start}, HasMore: true})
+	// The item-only reply is saved before the older message page.
+	current.Add(b)
+	current.Limit, current.BeforeItemID = 1, opened.ID
+	p.BeforeItems = &start.TurnItemCursor
+	save(protocol.MessageListResult{TurnItems: []protocol.TurnItem{opened}, Earlier: []protocol.EarlierItems{current}})
+	p.BeforeItems, p.BeforeID, p.ExtendSteps = nil, "m2", &start
+	older.Add(protocol.TurnItem{ID: "a", RunID: "r", MessageID: "m1"})
+	older.BeforeID, older.Limit, older.NewerMessages = "m2", 1, 1
+	save(protocol.MessageListResult{Messages: []protocol.Message{{ID: "m1", RunID: "r", CreatedAt: time.Unix(1, 0)}},
+		Earlier: []protocol.EarlierItems{older}})
+	p.BeforeID, p.Limit, p.ExtendSteps = "", 2, nil
+	got, ok := c.LoadThreadHistory(ctx, "hub", p)
+	if !ok || len(got.TurnItems) != 2 || len(got.Earlier) != 1 {
+		t.Fatalf("incomplete saved history: %+v", got)
+	}
+	if g := got.Earlier[0]; g.FirstID != "a" || g.BeforeItemID != "c" || g.Rows != 2 || g.Failed != 0 || g.NewerMessages != 0 {
+		t.Fatalf("stale saved extension: %+v", g)
+	}
+}

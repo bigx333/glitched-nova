@@ -3251,15 +3251,7 @@ func listTurnItemsForPageConn(
 		if err != nil {
 			return nil, err
 		}
-		for _, row := range newer.Values {
-			delete(runSeen, asString(row[0]))
-		}
-		runIDs = slices.DeleteFunc(runIDs, func(id string) bool {
-			_, here := runSeen[id]
-			// An extension still needs the relative order of the first
-			// unlinked call and the calls on the preceding messages.
-			return !here && (p.ExtendSteps == nil || p.ExtendSteps.RunID != id)
-		})
+		runIDs = slices.DeleteFunc(runIDs, skipUnlinked(p, newer))
 	}
 	if err := queryInChunks("AND message_id = '' ", "run_id", runIDs); err != nil {
 		return nil, err

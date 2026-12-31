@@ -4117,9 +4117,16 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 		ta := d.ToolActivity
 		items := s.ActiveTurnItems[tid]
 		idx := slices.IndexFunc(items, func(it protocol.TurnItem) bool { return it.ID == ta.ItemID })
-		now := time.Now()
+		received := time.Now()
 		if idx >= 0 {
 			it := &items[idx]
+			if !d.Timestamp.IsZero() {
+				if protocol.CompareStepVersions(protocol.TurnItem{UpdatedAt: d.Timestamp, Phase: ta.Phase}, *it) < 0 {
+					return
+				}
+				it.UpdatedAt = d.Timestamp
+			}
+			it.ReceivedAt = received
 			it.Phase = ta.Phase
 			if ta.Title != "" {
 				it.Title = ta.Title
@@ -4145,7 +4152,6 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 			if len(ta.Meta) > 0 {
 				it.Meta = ta.Meta
 			}
-			it.UpdatedAt = now
 			s.ActiveTurnItems[tid] = items
 		} else {
 			// The delta has no creation position. An unseen ID in a partial
@@ -4180,8 +4186,9 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 				Place:         ta.Place,
 				ParentID:      ta.ParentID,
 				Meta:          ta.Meta,
-				CreatedAt:     now,
-				UpdatedAt:     now,
+				CreatedAt:     d.Timestamp,
+				UpdatedAt:     d.Timestamp,
+				ReceivedAt:    received,
 			})
 		}
 

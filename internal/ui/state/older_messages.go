@@ -27,7 +27,7 @@ func (s *AppState) LoadOlderMessages(threadID string, loading func(bool), done f
 	if len(msgs) == 0 || s.Backend == nil {
 		return
 	}
-	params := protocol.MessageListParams{ThreadID: threadID, BeforeID: msgs[0].ID, Limit: olderMessagesPage, PageTurnItems: true}
+	params := protocol.MessageListParams{ThreadID: threadID, BeforeID: msgs[0].ID, BeforeRunID: msgs[0].RunID, Limit: olderMessagesPage, PageTurnItems: true}
 	for _, gap := range s.EarlierSteps[threadID] {
 		if gap.RunID != "" && gap.RunID == msgs[0].RunID {
 			// The step cursor must cover the combined message window, even
@@ -88,12 +88,25 @@ func (s *AppState) LoadOlderMessages(threadID string, loading func(bool), done f
 	})
 }
 
+func (s *AppState) stepWindow(threadID string, cursor protocol.TurnItemCursor) protocol.MessageListParams {
+	p := protocol.MessageListParams{ThreadID: threadID, PageTurnItems: true, BeforeID: cursor.BeforeID, Limit: cursor.Limit}
+	if p.BeforeID != "" {
+		for _, m := range s.ActiveMessages[threadID] {
+			if m.ID == p.BeforeID {
+				p.BeforeRunID = m.RunID
+				break
+			}
+		}
+	}
+	return p
+}
+
 // LoadEarlierItems prepends the preceding steps of just this run. Neither
 // the message cursor nor the queue is part of the reply.
 func (s *AppState) LoadEarlierItems(threadID string, cursor protocol.TurnItemCursor, done func(bool)) {
 	hub, read := s.PinHub(), s.StartMessageRead(threadID)
-	p := protocol.MessageListParams{ThreadID: threadID, PageTurnItems: true, BeforeItems: &cursor,
-		BeforeID: cursor.BeforeID, Limit: cursor.Limit, CacheOnly: s.ThreadBoatStatus(threadID).DeferReads}
+	p := s.stepWindow(threadID, cursor)
+	p.BeforeItems, p.CacheOnly = &cursor, s.ThreadBoatStatus(threadID).DeferReads
 	var page protocol.MessageListResult
 	s.RunBackend(20*time.Second, func(ctx context.Context) error {
 		var err error
@@ -131,7 +144,7 @@ func (s *AppState) refreshSteps(threadID string, cursor protocol.TurnItemCursor)
 	}
 	s.refreshingSteps[cursor] = false
 	hub, read := s.PinHub(), s.StartMessageRead(threadID)
-	p := protocol.MessageListParams{ThreadID: threadID, PageTurnItems: true, BeforeID: cursor.BeforeID, Limit: cursor.Limit}
+	p := s.stepWindow(threadID, cursor)
 	var page protocol.MessageListResult
 	s.RunBackend(20*time.Second, func(ctx context.Context) error {
 		var err error

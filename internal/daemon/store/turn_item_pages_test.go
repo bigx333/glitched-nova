@@ -287,3 +287,104 @@ func TestOnePrefixWhenEarlierMessagesExtendAPartialRun(t *testing.T) {
 		}
 	}
 }
+
+func TestCopiedRunOwnsUnlinkedCallOnce(t *testing.T) {
+	ctx, st := t.Context(), orderTestStore(t)
+	addHosts(t, st, "peer")
+	p := protocol.MessageListParams{ThreadID: "remote", ItemsByPage: true}
+	full := protocol.MessageListResult{HighSeq: 1}
+	for _, id := range []string{"m1", "m2"} {
+		full.Messages = append(full.Messages, protocol.Message{ID: id, RunID: "r", ThreadID: p.ThreadID, Role: protocol.RoleAssistant})
+	}
+	first := protocol.TurnItem{ID: "unlinked", RunID: "r", ThreadID: p.ThreadID, Phase: protocol.TurnPhaseDone}
+	full.TurnItems = append(full.TurnItems, first)
+	for i := range 150 {
+		it := first
+		it.ID, it.MessageID, it.Ordinal = fmt.Sprintf("linked%03d", i), "m1", i+1
+		full.TurnItems = append(full.TurnItems, it)
+	}
+	if err := st.UpsertRemoteThreadHistoryCache(ctx, "peer", p, full); err != nil {
+		t.Fatal(err)
+	}
+	read := func() protocol.MessageListResult {
+		t.Helper()
+		got, ok, err := st.GetRemoteThreadHistoryCache(ctx, p)
+		if err != nil || !ok {
+			t.Fatalf("read replica: %v, %v", ok, err)
+		}
+		return got
+	}
+	p.Limit, p.PageTurnItems = 1, true
+	newer := read()
+	if len(newer.TurnItems) != 1 || newer.TurnItems[0].ID != first.ID {
+		t.Fatal("newest run page lost the unlinked call")
+	}
+	p.BeforeID = "m2"
+	older := read()
+	older.MergeSteps(newer.TurnItems, newer.Earlier)
+	if len(older.Earlier) != 1 || older.Earlier[0].FirstID != "linked000" || older.Earlier[0].Calls+len(older.TurnItems) != 151 {
+		t.Fatalf("the duplicate owner hid the linked calls: %+v, %d loaded", older.Earlier, len(older.TurnItems))
+	}
+	p.BeforeItems = &older.Earlier[0].TurnItemCursor
+	next := read()
+	if !older.Earlier[0].AdvancedBy(next) {
+		t.Fatal("could not open older linked steps")
+	}
+	next.MergeSteps(older.TurnItems, older.Earlier)
+	if len(next.TurnItems) != 151 || len(next.Earlier) != 0 {
+		t.Fatalf("lost calls: %d", len(next.TurnItems))
+	}
+}
+
+// The user opens steps while the read of older messages is in flight.
+func TestLateMessagePageExtendsOnlyStillHiddenSteps(t *testing.T) {
+	for _, opened := range []int{128, 172} {
+		t.Run(fmt.Sprint(opened), func(t *testing.T) {
+			var latest, past protocol.MessageListResult
+			latest.Messages = []protocol.Message{{ID: "new", RunID: "r"}}
+			past.Messages = []protocol.Message{{ID: "old", RunID: "r"}}
+			for i := range 310 {
+				it := protocol.TurnItem{ID: fmt.Sprintf("step%03d", i), RunID: "r", MessageID: "new", Ordinal: i, Phase: protocol.TurnPhaseDone, DurationMs: 1}
+				if i == 100 {
+					it.Phase = protocol.TurnPhaseFailed
+				}
+				if i < 10 {
+					it.MessageID = "old"
+					past.TurnItems = append(past.TurnItems, it)
+				} else {
+					latest.TurnItems = append(latest.TurnItems, it)
+				}
+			}
+			all := slices.Concat(past.TurnItems, latest.TurnItems)
+			p := protocol.MessageListParams{Limit: 1, PageTurnItems: true}
+			PageCopiedItems(&latest, p)
+			p.BeforeID, p.ExtendSteps = "new", &latest.Earlier[0]
+			PageCopiedItems(&past, p)
+			var current []protocol.EarlierItems
+			if opened < 172 {
+				var gap protocol.EarlierItems
+				for _, it := range all[10 : 182-opened] {
+					gap.Add(it)
+				}
+				gap.BeforeItemID, gap.Limit = all[182-opened].ID, 1
+				current = []protocol.EarlierItems{gap}
+			}
+			past.MergeSteps(all[182-opened:], current)
+			if len(past.Earlier) != 1 {
+				t.Fatalf("lost the older calls: %+v", past.Earlier)
+			}
+			g := past.Earlier[0]
+			if g.Rows != 182-opened || g.Calls != g.Rows || g.Ms != int64(g.Rows) || g.Failed != 0 || g.FirstID != "step000" {
+				t.Fatalf("counted already opened calls: %+v", g)
+			}
+			next := protocol.MessageListResult{Messages: slices.Concat(past.Messages, latest.Messages), TurnItems: all}
+			if g.BeforeID == "new" {
+				next.Messages, next.TurnItems = past.Messages, all[:10]
+			}
+			PageCopiedItems(&next, protocol.MessageListParams{BeforeItems: &g.TurnItemCursor})
+			if !g.AdvancedBy(next) {
+				t.Fatalf("cannot reach the remaining calls: %+v", g)
+			}
+		})
+	}
+}

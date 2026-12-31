@@ -542,10 +542,21 @@ func (c *ClientCache) SaveThreadHistory(ctx context.Context, hubKey string, p pr
 
 	partial := len(res.Earlier) != 0
 	if partial {
-		if old, ok := loadHistory(ctx, db, key, threadID, p); ok {
+		window := p
+		if p.ExtendSteps != nil {
+			// An item-only read may have advanced the newer window since
+			// the older messages were requested.
+			window.BeforeID, window.Limit = "", p.ExtendSteps.Limit
+		}
+		if old, ok := loadHistory(ctx, db, key, threadID, window); ok {
 			// Only store the rows sent. Earlier replies already have their
 			// own rows on disk, even when a hidden call has changed.
 			page := res
+			if p.ExtendSteps != nil {
+				old.Earlier = slices.DeleteFunc(old.Earlier, func(g protocol.EarlierItems) bool {
+					return g.RunID != p.ExtendSteps.RunID
+				})
+			}
 			page.MergeSteps(old.TurnItems, old.Earlier)
 			res.Earlier = page.Earlier
 		}

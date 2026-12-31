@@ -185,18 +185,43 @@ func TestLoadingEarlierMessagesContinuesOpenRun(t *testing.T) {
 	gap := protocol.EarlierItems{TurnItemCursor: protocol.TurnItemCursor{RunID: "r", FirstID: "b", BeforeItemID: "c"}, Rows: 1, Calls: 1}
 	st.EarlierSteps["t"] = []protocol.EarlierItems{gap}
 	st.ActiveTurnItems["t"] = []protocol.TurnItem{{ID: "c", RunID: "r"}}
-	extended := gap
-	extended.FirstID, extended.Rows, extended.Calls, extended.Limit = "a", 2, 2, 2
-	hub.page = protocol.MessageListResult{Messages: []protocol.Message{{ID: "m1", RunID: "r"}}, Earlier: []protocol.EarlierItems{extended}}
+	older := protocol.EarlierItems{TurnItemCursor: protocol.TurnItemCursor{RunID: "r", FirstID: "a", BeforeID: "m2"}, Rows: 1, Calls: 1, NewerMessages: 1}
+	hub.page = protocol.MessageListResult{Messages: []protocol.Message{{ID: "m1", RunID: "r"}}, Earlier: []protocol.EarlierItems{older}}
 	st.LoadOlderMessages("t", func(bool) {}, func(_ *protocol.MessageListResult, err error) {
 		if err != nil {
 			t.Error(err)
 		}
 	})
-	if p := hub.params; p.BeforeID != "m2" || p.ExtendSteps == nil || p.ExtendSteps.BeforeItemID != "c" || p.ExtendSteps.Limit != 1 {
+	if p := hub.params; p.BeforeID != "m2" || p.BeforeRunID != "r" || p.ExtendSteps == nil || p.ExtendSteps.BeforeItemID != "c" || p.ExtendSteps.Limit != 1 {
 		t.Fatalf("didn't extend the pending run: %+v", p)
 	}
+	extended := gap
+	extended.FirstID, extended.Rows, extended.Calls, extended.Limit, extended.Mixed = "a", 2, 2, 2, true
 	if got := st.EarlierSteps["t"]; len(got) != 1 || got[0] != extended {
 		t.Fatalf("wrong prefix after extending: %+v", got)
+	}
+}
+
+func TestTurnItemVersionsUseDaemonClock(t *testing.T) {
+	const tid = "t"
+	st := NewAppState(nil)
+	start := time.Unix(100, 0)
+	d := protocol.DeltaEvent{ThreadID: tid, RunID: "r", Kind: protocol.DeltaToolActivity, Timestamp: start,
+		ToolActivity: &protocol.ToolActivityDelta{ItemID: "x", Phase: protocol.TurnPhaseForming}}
+	st.applyDelta(&d)
+	d.Timestamp, d.ToolActivity.Phase = start.Add(time.Second), protocol.TurnPhaseRunning
+	st.applyDelta(&d)
+	running := st.ActiveTurnItems[tid][0]
+	failed := protocol.TurnItem{ID: "x", RunID: "r", ThreadID: tid, Phase: protocol.TurnPhaseFailed, CreatedAt: start, UpdatedAt: start.Add(2 * time.Second)}
+	st.MergeOlderPage(tid, protocol.MessageListResult{TurnItems: []protocol.TurnItem{failed}})
+	if got := st.ActiveTurnItems[tid][0]; got.Phase != protocol.TurnPhaseFailed {
+		t.Fatalf("the app clock beat a later failure: %+v", got)
+	}
+	if running.ReceivedAt.IsZero() || !running.CreatedAt.Equal(start) || !running.UpdatedAt.Equal(d.Timestamp) {
+		t.Fatalf("expected event times, got %v/%v", running.CreatedAt, running.UpdatedAt)
+	}
+	st.applyDelta(&d)
+	if st.ActiveTurnItems[tid][0].Phase != protocol.TurnPhaseFailed {
+		t.Fatal("a delayed running delta undid a later failure")
 	}
 }

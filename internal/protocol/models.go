@@ -756,6 +756,7 @@ type TurnItem struct {
 	Meta          json.RawMessage `json:"meta,omitempty"`
 	CreatedAt     time.Time       `json:"createdAt"`
 	UpdatedAt     time.Time       `json:"updatedAt"`
+	ReceivedAt    time.Time       `json:"-"` // Local arrival of a live update, never a version.
 }
 
 // RuntimeRequestKind distinguishes interactive takeover cards shown above the composer.

@@ -31,6 +31,11 @@ type EarlierItems struct {
 	Stopped   int    `json:"stopped,omitempty"`
 	Ms        int64  `json:"ms,omitempty"`
 	LastTodo  bool   `json:"lastTodo,omitempty"`
+
+	// Only on a reply extending an unopened run. The figures above are
+	// for the older messages alone until the reader joins the two windows.
+	NewerMessages int    `json:"newerMessages,omitempty"`
+	UnlinkedFirst string `json:"unlinkedFirst,omitempty"`
 }
 
 // IsTodos is shared by the hub's counts and the app's collapsed to-do rows.
@@ -107,6 +112,28 @@ func CompareStepVersions(a, b TurnItem) int {
 	}
 }
 
+// joinPrefix adds only the calls that are still hidden when the reply
+// arrives. If the newer prefix was opened completely, the older page
+// already has a usable cursor of its own.
+func (g *EarlierItems) joinPrefix(current *EarlierItems, messages int) {
+	if current != nil {
+		if g.UnlinkedFirst == current.FirstID {
+			g.FirstID = current.FirstID
+		}
+		g.BeforeID, g.Limit = "", g.NewerMessages+messages
+		g.BeforeItemID = current.BeforeItemID
+		g.Mixed = true
+		g.Rows += current.Rows
+		g.Calls += current.Calls
+		g.Failed += current.Failed
+		g.Denied += current.Denied
+		g.Stopped += current.Stopped
+		g.Ms += current.Ms
+		g.LastTodo = current.LastTodo
+	}
+	g.NewerMessages, g.UnlinkedFirst = 0, ""
+}
+
 // MergeSteps adds a partial reply to the rows still in scope. A summary
 // describes missing rows, never a reason to discard a row we already have.
 func (page *MessageListResult) MergeSteps(saved []TurnItem, earlier []EarlierItems) {
@@ -141,7 +168,16 @@ func (page *MessageListResult) MergeSteps(saved []TurnItem, earlier []EarlierIte
 			if _, loaded := byID[g.FirstID]; loaded {
 				continue
 			}
-			if i, ok := byRun[g.RunID]; ok {
+			i, ok := byRun[g.RunID]
+			if g.NewerMessages > 0 {
+				if ok {
+					g.joinPrefix(&gaps[i], len(page.Messages))
+					gaps[i] = g
+					continue
+				}
+				g.joinPrefix(nil, len(page.Messages))
+			}
+			if ok {
 				old, next := boundary(gaps[i]), boundary(g)
 				// A narrower refresh may end at the same step but exclude
 				// messages we already paged into this run.
