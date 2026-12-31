@@ -18,11 +18,11 @@ import (
 // under a chat that names the thread, the message and the edit, so that the
 // thread's draft stays as it is, and the edit goes on after a restart. The hub
 // doesn't send a queued message meanwhile. It knows nothing of the edit of one that
-// was sent already, which has sentEdit as its ID.
+// was sent already, whose ID begins with sentEdit.
 
 const (
 	editMark = "#"
-	sentEdit = "sent"
+	sentEdit = "sent-"
 )
 
 func editChat(threadID, itemID, editID string) string {
@@ -120,7 +120,7 @@ func (s *AppState) CanEditQueued(threadID string, qm protocol.QueuedMessage) boo
 // sent already.
 func (s *AppState) EditsSent(threadID string) bool {
 	_, _, editID, _ := splitEditChat(s.DraftChat(threadID))
-	return editID == sentEdit
+	return strings.HasPrefix(editID, sentEdit)
 }
 
 // editedFiles counts the files of the message that is edited.
@@ -292,7 +292,7 @@ func (s *AppState) endQueuedEdit(threadID, action, written, text string) {
 	saves := action == protocol.QueueEditSave
 	if saves {
 		// The same text again is the same save, whose answer may have been lost.
-		p.CommandID = fmt.Sprintf("%s:%x", editID, sha256.Sum256([]byte(text)))
+		p.CommandID = editCommand(editID, text)
 	}
 	s.markQueuedEditCall(threadID, true)
 	s.queuedEdit(threadID, action, p, func(res protocol.MessageQueueEditResult, err error) {
@@ -367,29 +367,35 @@ func (s *AppState) EditSent(threadID string, m protocol.Message) {
 		s.PushToast(ToastInfo, "Another message is being edited", "Send, save or cancel that edit first.")
 		return
 	}
-	hubID, chat := s.ActiveHub.Key(), editChat(threadID, m.ID, sentEdit)
+	hubID, chat := s.ActiveHub.Key(), editChat(threadID, m.ID, sentEdit+uuid.NewString())
 	links, text := protocol.SplitMessageLinkedThreads(m.Text)
 	s.setQueuedEdit(hubID, threadID, chat)
 	s.editDrafts().Put(hubID, chat, ComposerDraft{Text: text, Links: links})
 	s.Touch(DomainNav, DomainMessages, DomainData)
 }
 
+// editCommand identifies the sending of an edit with that text.
+func editCommand(editID, text string) string {
+	return fmt.Sprintf("%s:%x", editID, sha256.Sum256([]byte(text)))
+}
+
 // BeginSentEdit keeps the edit of a sent message from being sent twice or cancelled
-// while it is on its way. The caller calls the returned func with whether the hub
-// took written, which is what the message box held. If so, the thread's own draft
-// comes back, with what was typed since. If not, the edit goes on. end is nil if
-// the edit is over or under way.
-func (s *AppState) BeginSentEdit(threadID, messageID, written string) (end func(ok bool)) {
+// while it is on its way. The caller calls end with whether the hub took it. If so,
+// the thread's own draft comes back, with what the message box holds if that isn't
+// written any more. If not, the edit goes on, and the same text gets the same
+// commandID. end is nil if the edit is over or under way.
+func (s *AppState) BeginSentEdit(threadID, messageID, text string, written ComposerDraft) (commandID string, end func(ok bool)) {
 	if !s.EditsSent(threadID) || s.EditedMessage(threadID) != messageID || s.SavingEdit(threadID) {
-		return nil
+		return "", nil
 	}
 	if s.sentEditCalls == nil {
 		s.sentEditCalls = make(map[string]bool)
 	}
+	_, _, editID, _ := splitEditChat(s.DraftChat(threadID))
 	epoch := s.HubEpoch()
 	s.sentEditCalls[threadID] = true
 	s.Touch(DomainMessages, DomainData)
-	return func(ok bool) {
+	return editCommand(editID, text), func(ok bool) {
 		if s.HubEpoch() != epoch {
 			return // The hub switch has ended it.
 		}
@@ -400,12 +406,14 @@ func (s *AppState) BeginSentEdit(threadID, messageID, written string) (end func(
 		}
 		hubID := s.ActiveHub.Key()
 		left := s.endSentEdit(threadID)
-		if strings.TrimSpace(left.Text) != strings.TrimSpace(written) {
+		if strings.TrimSpace(left.Text) != strings.TrimSpace(written.Text) || !slices.EqualFunc(left.Links, written.Links, sameLink) {
 			s.editDrafts().AddToThread(hubID, threadID, left)
 			s.Touch(DomainNav)
 		}
 	}
 }
+
+func sameLink(a, b protocol.LinkedThreadRef) bool { return a.ThreadID == b.ThreadID }
 
 func (s *AppState) endSentEdit(threadID string) (left ComposerDraft) {
 	hubID := s.ActiveHub.Key()

@@ -134,7 +134,7 @@ func TestEditingAMessageInTwoPanes(t *testing.T) {
 	run := func(_ time.Duration, work func(context.Context) error, done func(error)) {
 		refuse = func(err error) { _ = work; done(err) }
 	}
-	chat.SendEdit(st, run, tid, "First!", "First!")
+	chat.SendEdit(st, run, tid, state.ComposerDraft{Text: "First!"}, "First!")
 	settle()
 	if send := named("Send edited message"); len(send) != 2 || !send[0].Disabled {
 		t.Fatalf("a second send is offered: %+v", send)

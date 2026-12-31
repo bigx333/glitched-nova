@@ -1083,7 +1083,7 @@ func sendMobileMessage(
 		}
 		text = protocol.ComposeMessageWithLinkedThreads(text, links)
 		if st.EditsSent(threadID) {
-			chat.SendEdit(st, phoneRunCall(st), threadID, draft, text)
+			chat.SendEdit(st, phoneRunCall(st), threadID, state.ComposerDraft{Text: draft, Links: links}, text)
 		} else {
 			st.SaveQueuedEdit(threadID, draft, text)
 		}

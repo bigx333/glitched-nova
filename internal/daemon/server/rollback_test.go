@@ -210,3 +210,71 @@ func TestDeleteThreadRecordAsksAgainForALateRollback(t *testing.T) {
 		t.Errorf("the copy is gone: %v", err)
 	}
 }
+
+// An edit that takes files back does both or nothing, and once.
+func TestEditingAMessageTakesFilesBack(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
+	defer cancel()
+	e := newAgentAccessEnv(t)
+	th := e.thread(t, protocol.PermissionFullAccess)
+	file := filepath.Join(e.repo, "note.txt")
+	write := func(text string) {
+		if err := os.WriteFile(file, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func() string { raw, _ := os.ReadFile(file); return string(raw) }
+	wait := func(n int) {
+		t.Helper()
+		for {
+			if res, err := e.user.GitCheckpoints(ctx, th.ID); err != nil {
+				t.Fatal(err)
+			} else if len(res.Checkpoints) == n {
+				return
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+	var last protocol.MessageSendResult
+	for i, text := range []string{"first turn\n", "second turn\n"} {
+		write(text)
+		if err := e.user.Call(ctx, protocol.MethodMessageSend, protocol.MessageSendParams{ThreadID: th.ID, Text: "go"}, &last); err != nil {
+			t.Fatal(err)
+		}
+		wait(i + 1)
+	}
+	var p protocol.ThreadRollbackPreview
+	if err := e.user.Call(ctx, protocol.MethodThreadRollbackPreview, protocol.ThreadRollbackParams{ThreadID: th.ID, BeforeMessageID: last.Message.ID}, &p); err != nil || len(p.Files) != 1 {
+		t.Fatalf("%+v: %v", p, err)
+	}
+	back := p.Agreed(th.ID)
+	edit := protocol.MessageEditParams{CommandID: "edit-1", ThreadID: th.ID, MessageID: last.Message.ID, Text: "go on", Rollback: &back}
+	messages := func() (n int) {
+		var said protocol.MessageListResult
+		if err := e.user.Call(ctx, protocol.MethodMessageList, protocol.MessageListParams{ThreadID: th.ID}, &said); err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range said.Messages {
+			if m.Text == "go on" {
+				n = m.VersionCount
+			}
+		}
+		return n
+	}
+	wantForbidden(t, "an agent edits", newAgentClient(t, e.srv, th.ID).Call(ctx, protocol.MethodMessageEdit, edit, nil))
+
+	write("mine\n")
+	var rpcErr *protocol.RPCError
+	if err := e.user.Call(ctx, protocol.MethodMessageEdit, edit, nil); !errors.As(err, &rpcErr) || rpcErr.Code != protocol.ErrCodeConflict || read() != "mine\n" || messages() != 0 {
+		t.Fatalf("with other files: %v, %q, %d versions", err, read(), messages())
+	}
+	write("second turn\n")
+	if err := e.user.Call(ctx, protocol.MethodMessageEdit, edit, nil); err != nil || read() != "first turn\n" || messages() != 2 {
+		t.Fatalf("the edit: %v, %q, %d versions", err, read(), messages())
+	}
+	wait(2)
+	write("third turn\n")
+	if err := e.user.Call(ctx, protocol.MethodMessageEdit, edit, nil); err != nil || read() != "third turn\n" || messages() != 2 {
+		t.Fatalf("its repeat: %v, %q, %d versions", err, read(), messages())
+	}
+}

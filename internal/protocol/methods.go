@@ -914,7 +914,7 @@ type ThreadRollbackParams struct {
 // ThreadRollbackPreview is what a rollback would do.
 type ThreadRollbackPreview struct {
 	CheckpointID string         `json:"checkpointId"` // "" if there is none to go back to
-	CheckpointAt *time.Time     `json:"checkpointAt,omitempty"` // An older Nova, which doesn't know BeforeMessageID, doesn't say it.
+	CheckpointAt *time.Time     `json:"checkpointAt,omitempty"` // only of the one before BeforeMessageID, which an older Nova doesn't know
 	Files        []RollbackFile `json:"files,omitempty"`
 	Commits      int            `json:"commits,omitempty"` // made since the checkpoint; they stay in Git
 	Running      bool           `json:"running,omitempty"` // a run would be stopped
@@ -923,6 +923,11 @@ type ThreadRollbackPreview struct {
 	// kept.
 	CopyBytes int64 `json:"copyBytes,omitempty"`
 	CopyLimit int64 `json:"copyLimit,omitempty"`
+}
+
+// Agreed is the rollback that p shows, for a user who agrees to it.
+func (p ThreadRollbackPreview) Agreed(threadID string) ThreadRollbackParams {
+	return ThreadRollbackParams{ThreadID: threadID, CheckpointID: p.CheckpointID, State: p.State, WithoutUndo: p.CopyBytes > p.CopyLimit}
 }
 
 // RollbackAction is what a rollback does to a file.
@@ -1154,9 +1159,12 @@ type MessageSendResult struct {
 }
 
 type MessageEditParams struct {
+	CommandID string `json:"commandId,omitempty"` // The same edit with it counts once.
 	ThreadID  string `json:"threadId"`
 	MessageID string `json:"messageId"`
 	Text      string `json:"text"`
+	// Rollback takes the files back before the agent gets the text, as MethodThreadRollback.
+	Rollback *ThreadRollbackParams `json:"rollback,omitempty"`
 }
 
 type MessageRetryParams struct {

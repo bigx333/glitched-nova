@@ -71,7 +71,9 @@ func (e *Engine) PreviewRollback(ctx context.Context, p protocol.ThreadRollbackP
 			return none, err
 		}
 	}
-	preview.CheckpointAt = &target.Checkpoint.CreatedAt
+	if p.BeforeMessageID != "" {
+		preview.CheckpointAt = &target.Checkpoint.CreatedAt
+	}
 	preview.Running = thread.ActiveRunID != ""
 	return preview, nil
 }
@@ -104,7 +106,10 @@ func (e *Engine) RollbackThread(ctx context.Context, commandID string, p protoco
 	}
 	unlock := e.threadLocks.Lock(p.ThreadID)
 	defer unlock()
+	return e.rollbackLocked(ctx, commandID, p)
+}
 
+func (e *Engine) rollbackLocked(ctx context.Context, commandID string, p protocol.ThreadRollbackParams) (*protocol.RollbackUndo, error) {
 	defer e.UseFolders()()
 	thread, err := e.store.GetThread(ctx, p.ThreadID)
 	if err != nil {

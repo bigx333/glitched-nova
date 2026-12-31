@@ -1392,7 +1392,7 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 			}
 			text = protocol.ComposeMessageWithLinkedThreads(text, cs.LinkedThreads.Peek())
 			if st.EditsSent(opts.ThreadID) {
-				chat.SendEdit(st, threadRunCall(st), opts.ThreadID, raw, text)
+				chat.SendEdit(st, threadRunCall(st), opts.ThreadID, state.ComposerDraft{Text: raw, Links: cs.LinkedThreads.Peek()}, text)
 			} else {
 				st.SaveQueuedEdit(opts.ThreadID, raw, text)
 			}

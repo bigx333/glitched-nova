@@ -16,6 +16,7 @@ import (
 type editHub struct {
 	state.BaseBackend
 	calls             []string
+	edits             []protocol.MessageEditParams
 	preview           protocol.ThreadRollbackPreview
 	noPreview, noEdit error
 	during            func() // while it takes the edit
@@ -31,6 +32,7 @@ func (h *editHub) Call(_ context.Context, method string, params, result any) err
 		*result.(*protocol.ThreadRollbackPreview) = h.preview
 		return h.noPreview
 	case protocol.MethodMessageEdit:
+		h.edits = append(h.edits, params.(protocol.MessageEditParams))
 		if h.during != nil {
 			h.during()
 		}
@@ -60,12 +62,11 @@ func write(st *state.AppState, text string) {
 }
 
 const (
-	asked      = protocol.MethodThreadRollbackPreview
-	rolledBack = protocol.MethodThreadRollback
-	edited     = protocol.MethodMessageEdit
+	asked  = protocol.MethodThreadRollbackPreview
+	edited = protocol.MethodMessageEdit
 )
 
-// The files go back only if the user says so, and before the agent gets the text.
+// The files go back only if the user says so, in the same call as the text.
 func TestSendingAnEditAsksAboutTheFiles(t *testing.T) {
 	at := time.Now()
 	files := protocol.ThreadRollbackPreview{CheckpointID: "cp", CheckpointAt: &at, State: "1", CopyLimit: 9,
@@ -77,7 +78,7 @@ func TestSendingAnEditAsksAboutTheFiles(t *testing.T) {
 		do   func(m *state.ModalState) // nil if nothing is asked
 		want []string
 	}{
-		"restore":           {editHub{preview: files}, func(m *state.ModalState) { m.OnConfirm() }, []string{asked, rolledBack, edited}},
+		"restore":           {editHub{preview: files}, func(m *state.ModalState) { m.OnConfirm() }, []string{asked, edited}},
 		"keep":              {editHub{preview: files}, func(m *state.ModalState) { m.OnAlt() }, []string{asked, edited}},
 		"cancel":            {editHub{preview: files}, func(*state.ModalState) {}, []string{asked}},
 		"nothing changed":   {editHub{preview: none}, nil, []string{asked, edited}},
@@ -86,12 +87,12 @@ func TestSendingAnEditAsksAboutTheFiles(t *testing.T) {
 		"much older Nova":   {editHub{noPreview: protocol.NewRPCError(protocol.ErrCodeNotFound, "unknown RPC method: "+asked, false)}, nil, []string{asked, edited}},
 		"can't tell":        {editHub{noPreview: errors.New("disk")}, func(m *state.ModalState) { m.OnConfirm() }, []string{asked, edited}},
 		"can't tell, no":    {editHub{noPreview: errors.New("disk")}, func(*state.ModalState) {}, []string{asked}},
-		"refused, restored": {editHub{preview: files, noEdit: errors.New("no")}, func(m *state.ModalState) { m.OnConfirm() }, []string{asked, rolledBack, edited}},
+		"refused, restored": {editHub{preview: files, noEdit: errors.New("no")}, func(m *state.ModalState) { m.OnConfirm() }, []string{asked, edited}},
 	} {
 		h := &c.hub
 		st := editing(h)
 		write(st, "B")
-		SendEdit(st, now, tid, "B", "B")
+		SendEdit(st, now, tid, state.ComposerDraft{Text: "B"}, "B")
 		if (st.Modal != nil) != (c.do != nil) {
 			t.Errorf("%s: it asks %+v", name, st.Modal)
 			continue
@@ -106,6 +107,9 @@ func TestSendingAnEditAsksAboutTheFiles(t *testing.T) {
 		if !slices.Equal(calls, c.want) {
 			t.Errorf("%s: the hub was asked %q, want %q", name, calls, c.want)
 		}
+		if restores := strings.Contains(name, "restore"); len(h.edits) > 0 && (h.edits[0].Rollback != nil) != restores || restores && *h.edits[0].Rollback != files.Agreed(tid) {
+			t.Errorf("%s: the hub got %+v", name, h.edits[0])
+		}
 		sent := slices.Contains(c.want, edited) && h.noEdit == nil
 		if text, shown := box(st), st.ActiveMessages[tid][0].Text; sent && (text != "my own" || shown != "B" || st.EditedMessage(tid) != "") || !sent && (text != "B" || shown != "A" || st.EditedMessage(tid) != "m") {
 			t.Errorf("%s: the message box has %q, the message is %q", name, text, shown)
@@ -116,39 +120,43 @@ func TestSendingAnEditAsksAboutTheFiles(t *testing.T) {
 	}
 }
 
-// Undo of the files doesn't send the message once more.
-func TestUndoAfterAnEditOnlyTouchesTheFiles(t *testing.T) {
+// If the files aren't those of the question any more, it asks again. A repeat of the
+// same text is the same edit to the hub, as its answer may have been lost.
+func TestSendingAnEditAgain(t *testing.T) {
 	at := time.Now()
-	h := &editHub{preview: protocol.ThreadRollbackPreview{CheckpointID: "cp", CheckpointAt: &at, CopyLimit: 9, Files: []protocol.RollbackFile{{Path: "a.go"}}}}
-	st := state.NewAppState(undoHub{h})
-	m := protocol.Message{ID: "m", ThreadID: tid, Role: protocol.RoleUser, Text: "A"}
-	st.ActiveMessages[tid] = []protocol.Message{m}
-	st.EditSent(tid, m)
-	SendEdit(st, now, tid, "A", "A")
+	h := &editHub{noEdit: protocol.NewRPCError(protocol.ErrCodeConflict, "changed", false),
+		preview: protocol.ThreadRollbackPreview{CheckpointID: "cp", CheckpointAt: &at, State: "1", CopyLimit: 9, Files: []protocol.RollbackFile{{Path: "a.go"}}}}
+	st := editing(h)
+	send := func(text string) {
+		write(st, text)
+		SendEdit(st, now, tid, state.ComposerDraft{Text: text}, text)
+		st.Modal.OnConfirm()
+	}
+	send("B")
+	if !strings.HasPrefix(st.Modal.Body, "The files changed after you were asked") || len(st.Toasts) != 0 || box(st) != "B" {
+		t.Fatalf("it shows %+v, %+v with %q", st.Modal, st.Toasts, box(st))
+	}
+	h.noEdit = errors.New("line cut")
 	st.Modal.OnConfirm()
-	i := slices.IndexFunc(st.Toasts, func(t state.Toast) bool { return t.ActionLabel == "Undo" })
-	if i < 0 {
-		t.Fatalf("no undo in %+v", st.Toasts)
-	}
-	st.Toasts[i].OnAction()
-	n := 0
-	for _, c := range h.calls {
-		if c == edited {
-			n++
-		}
-	}
-	if n != 1 || !slices.Contains(h.calls, protocol.MethodThreadRollbackUndo) {
-		t.Errorf("the hub was asked %q", h.calls)
+	send("C")
+	h.noEdit = nil
+	send("B")
+	id := func(i int) string { return h.edits[i].CommandID }
+	if len(h.edits) != 4 || id(0) == "" || id(0) != id(1) || id(0) != id(3) || id(0) == id(2) {
+		t.Errorf("the hub got %+v", h.edits)
 	}
 }
 
-type undoHub struct{ *editHub }
-
-func (h undoHub) Call(ctx context.Context, method string, params, result any) error {
-	if out, ok := result.(*protocol.ThreadRollbackResult); ok {
-		out.Undo = &protocol.RollbackUndo{ID: "u"}
+// A linked thread that is added while the edit is sent isn't lost.
+func TestLinkingWhileAnEditIsSent(t *testing.T) {
+	h := &editHub{}
+	st := editing(h)
+	link := []protocol.LinkedThreadRef{{ThreadID: "x"}}
+	h.during = func() { st.SetDraft("", st.DraftChat(tid), state.ComposerDraft{Text: "A", Links: link}) }
+	SendEdit(st, now, tid, state.ComposerDraft{Text: "A"}, "A")
+	if d := st.Draft(tid); !slices.Equal(d.Links, link) {
+		t.Errorf("the draft is %+v", d)
 	}
-	return h.editHub.Call(ctx, method, params, result)
 }
 
 // One save is under way at a time. What the user types meanwhile is kept, and what
@@ -168,12 +176,12 @@ func TestTypingWhileAnEditIsSent(t *testing.T) {
 			if !st.SavingEdit(tid) {
 				t.Errorf("%s: another save is offered", name)
 			}
-			SendEdit(st, now, tid, "B", "B")
+			SendEdit(st, now, tid, state.ComposerDraft{Text: "B"}, "B")
 			st.CancelEdit(tid)
 			write(st, c.typed)
 		}
 		write(st, "B")
-		SendEdit(st, now, tid, "B", "B")
+		SendEdit(st, now, tid, state.ComposerDraft{Text: "B"}, "B")
 		if got := box(st); got != c.want || !slices.Equal(h.calls, []string{asked, edited}) {
 			t.Errorf("%s: the message box has %q, want %q; the hub was asked %q", name, got, c.want, h.calls)
 		}
@@ -208,7 +216,7 @@ func TestSendingAnEditOfAMessageThatIsNotLoaded(t *testing.T) {
 	h := &editHub{}
 	st := editing(h)
 	st.ActiveMessages[tid] = nil
-	SendEdit(st, now, tid, "A", "A")
+	SendEdit(st, now, tid, state.ComposerDraft{Text: "A"}, "A")
 	if !slices.Equal(h.calls, []string{asked, edited}) || st.EditedMessage(tid) != "" {
 		t.Errorf("the hub was asked %q, still edits %q", h.calls, st.EditedMessage(tid))
 	}
@@ -220,7 +228,7 @@ func TestDraftsEndWithTheirHubOrThread(t *testing.T) {
 	h := &editHub{}
 	st := editing(h)
 	write(st, "B")
-	SendEdit(st, func(_ time.Duration, work func(context.Context) error, _ func(error)) { _ = work(t.Context()) }, tid, "B", "B")
+	SendEdit(st, func(_ time.Duration, work func(context.Context) error, _ func(error)) { _ = work(t.Context()) }, tid, state.ComposerDraft{Text: "B"}, "B")
 	st.ApplyHubProfiles([]state.HubProfileView{{ID: "a"}, {ID: "b"}}, "b")
 	if got := st.EditedMessage(tid); got != "" || box(st) != "" {
 		t.Errorf("another hub edits %q with %q", got, box(st))
