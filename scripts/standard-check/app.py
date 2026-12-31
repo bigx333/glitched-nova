@@ -116,7 +116,7 @@ def ui(*a):
 
 
 def snap(*a):
-    return ui("snapshot", *a)
+    return re.sub(r"\bSc:", "sc:", ui("snapshot", *a))  # titles get a capital
 
 
 def press(key):

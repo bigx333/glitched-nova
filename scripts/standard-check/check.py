@@ -234,8 +234,10 @@ def list_rows():
     key("ctrl+k"); time.sleep(0.6); typ("gap list"); time.sleep(0.8); shot("palette"); key("Return"); time.sleep(1)
     row_("LIST-08", header() == "sc:gap list", f"Enter opened {header()!r}, the message field has {field()!r}")
     new("sc:bg secs=6 move", 1.5); open_thread("sc:gap list", 0.5); ui("wheel", "key=sb-threads-scroll", "0", "-5000"); time.sleep(0.4)
-    move(110, 640); aim = row_at(642); time.sleep(10); move(112, 642); click(112, 642); time.sleep(1)
-    row_("LIST-07", header() == aim, f"aimed at {aim!r}, opened {header()!r}")
+    aim = "sc:err list"; x, y, w, h = bounds(rf'"{aim}" .*key=trow'); x, y = int(x + 60), int(y + h / 2)
+    move(x, y); time.sleep(10); move(x + 2, y); click(x + 2, y); time.sleep(1); at = bounds(rf'"{aim}" .*key=trow')
+    row_("LIST-07", header() == aim, f"aimed at {aim!r}, opened {header()!r}"); move(900, 400); time.sleep(0.6)
+    print("   the row was at", y, "stood at", at[1] + at[3] / 2, "and after the mouse left at", (bounds(rf'"{aim}" .*key=trow') or [0, 0])[1])
     print("   the times in the list tick only when something happens: compare a row with the time in its chat after two idle minutes")
 
 
