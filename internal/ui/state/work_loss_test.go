@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"glitched-nova/internal/protocol"
 )
@@ -185,5 +186,29 @@ func TestDeleteWorktreeSaysWhatGoes(t *testing.T) {
 	st.DeleteWorktree(runNow, w, func(err error) { got = err })
 	if got == nil || st.Modal != nil {
 		t.Errorf("a look that failed: %v, %+v", got, st.Modal)
+	}
+}
+
+// The one question about a deletion says what is only in the copies of rollbacks.
+func TestDeletingAsksForTheEditsOfARollback(t *testing.T) {
+	at := time.Now()
+	copied := protocol.WorkLoss{ID: "copy", Path: "/shop", Changed: []string{"b.go"}, ChangedCount: 1, RolledBack: &at}
+	for _, c := range []struct {
+		losses []protocol.WorkLoss
+		says   string
+	}{
+		{[]protocol.WorkLoss{copied}, "can't be undone any more"},
+		{[]protocol.WorkLoss{copied, oneLoss}, "This goes with this thread."},
+	} {
+		be := &lossyHub{goes: protocol.ThreadDeletePreviewResult{Losses: c.losses}}
+		st := NewAppState(be)
+		var how protocol.ThreadDeleteParams
+		st.ConfirmDeleteThreads(runNow, []string{"t"}, "Delete it?", "Its messages are deleted too.", func(h protocol.ThreadDeleteParams) { how = h })
+		if asked := confirm(t, st); !strings.Contains(asked, c.says) || !strings.Contains(asked, "1 file (b.go)") || strings.Contains(asked, "folder") {
+			t.Errorf("asked %q", asked)
+		}
+		if st.Modal != nil || len(how.Agreed) != len(c.losses) || how.Agreed[0] != "copy" {
+			t.Errorf("agreed to %q, then asks %+v", how.Agreed, st.Modal)
+		}
 	}
 }

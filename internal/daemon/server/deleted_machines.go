@@ -27,7 +27,6 @@ func (s *Server) loadDeletedMachines(ctx context.Context) error {
 	s.deletedMu.Lock()
 	for _, m := range list {
 		s.deletedMachines[m.HostID] = m
-		s.store.CloseReplicas(m.HostID, "")
 	}
 	s.deletedMu.Unlock()
 	// Hubs from before this record only marked the host itself.
@@ -425,7 +424,7 @@ func (s *Server) deleteKeptThread(ctx context.Context, id, hostID string) (any, 
 
 // forgetThreadOf removes all that the hub has of a remote thread.
 func (s *Server) forgetThreadOf(ctx context.Context, hostID, id string) error {
-	s.store.CloseReplicas(hostID, id)
+	s.store.CloseReplica(hostID, id)
 	s.freshSandboxes.Delete(hostID)
 	s.forgetRemoteThread(hostID, id)
 	waiting, err := s.store.WaitingMessages(ctx, id)
