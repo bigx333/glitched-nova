@@ -17,6 +17,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/preferences"
+	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
@@ -25,6 +26,7 @@ import (
 
 const (
 	prefsShellKey  = "nova.shell.v1"
+	prefsTabsKey   = "nova.tabs.v1"
 	maxTrayThreads = 8
 )
 
@@ -893,5 +895,27 @@ func SaveShellPrefs(st *state.AppState) error {
 		BackgroundHex:        st.BackgroundHex,
 		SurfaceHex:           st.SurfaceHex,
 		KeepRunningAfterQuit: KeepRunningAfterQuit(),
+	})
+}
+
+// ReopenTabs has the tabs of the last start open again, and KeepTabs keeps the
+// ones of this start as they change, so that a crash loses none.
+func ReopenTabs(st *state.AppState) {
+	var saved state.SavedTabs
+	if preferences.Get(prefsTabsKey, &saved) {
+		st.ReopenTabs(saved)
+	}
+}
+
+// KeepTabs belongs in the window's content.
+func KeepTabs(st *state.AppState) {
+	var last state.SavedTabs
+	ui.Watch(func() uint64 { return st.Track(state.DomainNav) }, func(_, _ uint64) {
+		tabs, ok := st.OpenTabs()
+		if !ok || tabs.Hub == last.Hub && tabs.Active == last.Active && slices.Equal(tabs.Tabs, last.Tabs) {
+			return
+		}
+		last = tabs
+		_ = preferences.Set(prefsTabsKey, tabs)
 	})
 }

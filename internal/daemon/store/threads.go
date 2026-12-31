@@ -648,6 +648,19 @@ func (s *Store) UpdateThreadWorktree(ctx context.Context, threadID, worktreePath
 	return nil
 }
 
+// RetitleThread gives a thread a title that nobody chose, if its title is still
+// from and nobody chose that one either. It reports whether it did.
+func (s *Store) RetitleThread(ctx context.Context, threadID, from, to string) (bool, error) {
+	results, err := s.WriteTx(ctx, []sqlite.Statement{{
+		SQL:  `UPDATE threads SET title = ?, title_custom = 0, updated_at = ? WHERE id = ? AND title = ? AND title_custom = 0`,
+		Args: []any{ThreadTitle(to), timeToInt64(nowUTC()), threadID, from},
+	}})
+	if err != nil {
+		return false, err
+	}
+	return len(results) > 0 && results[0].Changes > 0, nil
+}
+
 // UpdateThreadBranch records the branch of the folder that th works in. It returns
 // ErrNotFound if the thread has moved to another folder since th was read.
 func (s *Store) UpdateThreadBranch(ctx context.Context, th protocol.Thread, branch string) error {

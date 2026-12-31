@@ -466,6 +466,9 @@ func applyCachedWorkspaceOnUI(st *state.AppState, ws client.ClientWorkspaceCache
 	if len(ws.Captains) > 0 {
 		st.ShowCaptains(ws.Captains)
 	}
+	if len(ws.Threads) > 0 {
+		st.ShowReopened()
+	}
 	if len(ws.Hosts) > 0 {
 		st.SetHosts(protocol.HostListResult{Hosts: ws.Hosts, Deleted: ws.DeletedMachines})
 	}
@@ -1786,6 +1789,9 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 		if snap.hasCaptains {
 			st.ShowCaptains(snap.captains)
 			st.UnrecordedCaptains = snap.unrecorded
+		}
+		if snap.hasThreads && snap.hasCaptains && snap.hasSubagents {
+			st.ShowReopened()
 		}
 		if snap.hasStates {
 			st.SetIssueStates(snap.issueStates)

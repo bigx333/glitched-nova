@@ -494,6 +494,9 @@ func runGUI(args []string) error {
 				AllowKeychain: true,
 			})
 			st.Hubs = hubMgr
+			if !launchCfg.hubOverride().active() {
+				shell.ReopenTabs(st)
+			}
 			hubMgr.LoadInitialProfiles()
 		}
 
@@ -561,6 +564,7 @@ func runGUI(args []string) error {
 			TrafficLightPosition: &mygo.Point{X: 14, Y: 13},
 			TitleBarHeight:       40,
 			Content: ui.View(func() {
+				shell.KeepTabs(st)
 				renderGUIRoot(st, routes, paneMgr)
 			}),
 		})

@@ -1266,7 +1266,10 @@ func (s *codexSession) handshake(ctx context.Context) error {
 		if model != "" {
 			params["model"] = model
 		}
-		if sp != "" {
+		if s.req.OneQuestion {
+			params["baseInstructions"], params["ephemeral"] = sp, true
+			params["approvalPolicy"] = "never"
+		} else if sp != "" {
 			params["developerInstructions"] = sp
 		}
 		res, err = s.openThread(ctx, "thread/start", params)

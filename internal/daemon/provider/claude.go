@@ -950,8 +950,18 @@ func (a *ClaudeAdapter) StartSession(ctx context.Context, req SessionRequest, ct
 		args = append(args, "--effort", eff)
 	}
 	fastMode := req.Speed == protocol.ModelSpeedFast || req.Speed == protocol.ModelSpeedUltrafast
-	args = append(args, "--settings", claudeSessionSettings(fastMode, req.Skills.Off))
-	if req.DisableTools {
+	if req.OneQuestion {
+		args = append(args,
+			"--settings", `{"disableAllHooks":true}`,
+			"--permission-mode", "dontAsk", // In plan mode, Claude Code runs Haiku as Sonnet.
+			"--tools", "",
+			"--strict-mcp-config",
+			"--setting-sources", "user", // They can have the login.
+			"--disable-slash-commands",
+			"--no-session-persistence",
+			"--system-prompt", req.SystemPrompt,
+		)
+	} else if args = append(args, "--settings", claudeSessionSettings(fastMode, req.Skills.Off)); req.DisableTools {
 		args = append(args,
 			"--permission-mode", "plan",
 			"--tools", "",
@@ -973,7 +983,7 @@ func (a *ClaudeAdapter) StartSession(ctx context.Context, req SessionRequest, ct
 			args = append(args, "--plugin-dir", root)
 		}
 	}
-	if sp := strings.TrimSpace(req.SystemPrompt); sp != "" {
+	if sp := strings.TrimSpace(req.SystemPrompt); sp != "" && !req.OneQuestion {
 		args = append(args, "--append-system-prompt", sp)
 	}
 	args = append(args, req.ExtraArgs...)

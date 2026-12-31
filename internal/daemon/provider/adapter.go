@@ -169,6 +169,10 @@ type SessionRequest struct {
 	PromptSuggestions bool                     `json:"promptSuggestions,omitempty"`
 	IsCaptain         bool                     `json:"isCaptain,omitempty"`
 	DisableTools      bool                     `json:"disableTools,omitempty"`
+	// OneQuestion is for a session that Nova asks something itself: SystemPrompt is
+	// all that the model is told, it gets no tools where the provider allows that,
+	// and the provider keeps no record of the conversation.
+	OneQuestion       bool                     `json:"oneQuestion,omitempty"`
 	CacheExpires      time.Time                `json:"cacheExpires,omitempty"`
 	HeartbeatInterval time.Duration            `json:"-"`
 }

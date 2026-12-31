@@ -108,6 +108,11 @@ func HomeView(st *state.AppState) ui.Element {
 	cs := newHomeComposerState(st)
 	postMountAnnotations(c, st, cs, "")
 	attachThreadDropTarget(root, st, cs, "", func() bool { return false })
+	ui.Watch(func() bool { return cs.Draft.Get() != "" || len(cs.Attachments.Get()) > 0 }, func(begun, _ bool) {
+		if begun {
+			st.StayHere()
+		}
+	})
 	if cs.Draft.Peek() != "" {
 		c.Post(func() {
 			if cs.Editor.Valid() {
@@ -1244,23 +1249,12 @@ func launchNewThread(st *state.AppState, cs *composerState, prompt string) {
 	baseBranch := launchBranch(st, cs)
 	projID := cs.ProjectID.Peek()
 	attIDs, atts := messageAttachments("", cs.Attachments.Peek())
-	links, body := protocol.SplitMessageLinkedThreads(prompt)
-	title := strings.TrimSpace(body)
-	if len(title) > 56 {
-		title = title[:56] + "…"
-	}
-	if title == "" && len(links) > 0 {
-		title = "Linked: " + LinkedThreadTitle(links[0])
-	}
-	if title == "" {
-		title = "New thread"
-	}
+	// The params have no title: the hub makes one, and keeps a given one as it is.
 	params := NewThreadParams(st, protocol.ThreadCreateParams{
 		HostID:         cs.HostID.Peek(),
 		ProjectID:      projID,
 		FolderID:       cs.FolderID.Peek(),
 		Tags:           slices.Clone(cs.TagIDs.Peek()),
-		Title:          title,
 		ProviderID:     cs.ProviderID.Peek(),
 		ModelID:        cs.ModelID.Peek(),
 		Effort:         cs.Effort.Peek(),
@@ -1289,5 +1283,5 @@ func launchNewThread(st *state.AppState, cs *composerState, prompt string) {
 	cs.Attachments.Set(nil)
 	cs.LinkedThreads.Set(nil)
 
-	st.StartLaunch(protocol.LaunchStartParams{Title: title, ProjectName: projName, Thread: &params}, atts...)
+	st.StartLaunch(protocol.LaunchStartParams{Title: LaunchTitle(prompt), ProjectName: projName, Thread: &params}, atts...)
 }

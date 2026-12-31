@@ -627,7 +627,7 @@ type crewFolderContextKey struct{}
 // worktreeName is what the worktree of a new thread is called, and whether it
 // must be a new one. Crew that are started again find the one they made.
 func worktreeName(ctx context.Context, p protocol.ThreadCreateParams) (name string, isNew bool) {
-	name = firstString(p.WorktreeName, p.Title)
+	name = firstString(p.WorktreeName, p.Title, orchestrator.PromptTitle(p.InitialPrompt))
 	id, ok := ctx.Value(crewFolderContextKey{}).(string)
 	if !ok {
 		return name, true

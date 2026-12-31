@@ -939,15 +939,8 @@ func sendMobileMessage(
 
 	if threadID == "" {
 		// Create new thread immediately with a live PendingLaunch chat view.
-		title := text
-		if len(title) > 56 {
-			title = title[:56] + "…"
-		}
-		if title == "" {
-			title = "New thread"
-		}
 		text = protocol.ComposeMessageWithLinkedThreads(text, links)
-		// It has no title: another thread of that title would share its worktree.
+		// It has no title: the hub makes one, and keeps a given one as it is.
 		params := s.completeNewThread(st, protocol.ThreadCreateParams{
 			HostID:         launchHostID,
 			ProjectID:      projectID,
@@ -962,7 +955,7 @@ func sendMobileMessage(
 		if st.IsCloudProviderHost(params.HostID) { // As thread.launchBranch.
 			params.BaseBranch = s.pickedWork(st, protocol.ThreadCreateParams{HostID: params.HostID, ProjectID: params.ProjectID}).BaseBranch
 		}
-		s.openSent(st, st.StartLaunch(protocol.LaunchStartParams{Title: title, ProjectName: projectNameByID(st, projectID), Thread: &params}, atts...))
+		s.openSent(st, st.StartLaunch(protocol.LaunchStartParams{Title: thread.LaunchTitle(text), ProjectName: projectNameByID(st, projectID), Thread: &params}, atts...))
 		return
 	}
 	th, ok := chatThread(st, threadID)

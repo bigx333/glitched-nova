@@ -2787,6 +2787,13 @@ func (p *Pages) renderSettingsThreads(st *state.AppState, q func() string, pal *
 				st.Preferences.SwitchExistingTab = v
 			})
 		})
+		settingRowItem("th-titles", "Write thread titles", "A small model of the thread's own provider writes a short title from the first message of a new thread. Titles that you give are kept. When off, the title is the start of the message.", "title name rename thread automatic model haiku", q, pal, func() {
+			prefSwitch(st, "set-written-titles", "Write thread titles", func() bool {
+				return st.Preferences.WrittenTitlesEnabled()
+			}, func(v bool) {
+				st.Preferences.WrittenTitles = &v
+			})
+		})
 	})
 }
 
