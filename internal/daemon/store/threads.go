@@ -1952,8 +1952,9 @@ func (s *Store) AbortActiveRuns(ctx context.Context, reason string) (int64, erro
 	const inactiveRuns = `SELECT id FROM runs WHERE status NOT IN ('starting', 'running', 'waiting')`
 	results, err := s.WriteTx(ctx, []sqlite.Statement{
 		{
-			SQL:  `UPDATE subagent_states SET rest_state='idle',deferred_report_at=NULL,report_at=NULL,updated_at=? WHERE thread_id IN (SELECT thread_id FROM runs WHERE status IN ('starting', 'running', 'waiting'))`,
-			Args: []any{nowNS},
+			// Not of one that is stored as failed below: its report is still due.
+			SQL:  `UPDATE subagent_states SET rest_state='idle',deferred_report_at=NULL,report_at=NULL,updated_at=? WHERE thread_id IN (SELECT thread_id FROM runs WHERE status IN ('starting', 'running', 'waiting') AND (limit_login = '' OR error = ?))`,
+			Args: []any{nowNS, runStopped},
 		},
 		{
 			// One with a limit_login was about to be stored as failed, see NoteRunLimit.
