@@ -94,6 +94,7 @@ type Shell struct {
 	DraftChat               string            // whose draft it is, see syncDraft
 	Drafts                  map[string]string // the text of the other chats' drafts
 	ComposerEl              ui.Element
+	typeNew                 bool // the composer of a new thread is to get the keyboard as it shows
 	mentions                thread.MentionSearch
 	chips                   thread.MentionChips
 	sendWaits               map[string]*sendWait    // by DraftChat
@@ -2307,6 +2308,13 @@ func (s *Shell) takeSettings(st *state.AppState, threadID string) {
 		}
 		s.DraftProjectID = th.ProjectID // none, for a chat without a project
 	}
+}
+
+// chooseNewThread is startNewThread for a button that says so: the user is about to
+// type, so the keyboard comes up.
+func (s *Shell) chooseNewThread(st *state.AppState) {
+	s.typeNew = true
+	s.startNewThread(st)
 }
 
 func (s *Shell) startNewThread(st *state.AppState) {

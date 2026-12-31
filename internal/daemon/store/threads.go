@@ -2839,6 +2839,7 @@ func (s *Store) ListMessages(ctx context.Context, p protocol.MessageListParams) 
 		if err != nil {
 			return err
 		}
+		s.markHeld(queue)
 		replyActions, err := listActiveReplyActionsConn(ctx, reader, p.ThreadID)
 		if err != nil {
 			return err
@@ -3559,6 +3560,7 @@ func (s *Store) ListQueuedMessages(ctx context.Context, threadID string) ([]prot
 		out, err = listQueuedMessagesConn(ctx, reader, threadID)
 		return err
 	})
+	s.markHeld(out)
 	return out, err
 }
 

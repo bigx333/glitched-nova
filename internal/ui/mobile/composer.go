@@ -288,6 +288,10 @@ func renderTouchComposer(
 					mygostyle.TextColor(func() mygostyle.Color { return theme.Current().Text }),
 					mygostyle.PlaceholderColor(func() mygostyle.Color { return theme.Current().TextMuted }),
 				).Label("Message")
+				if s.typeNew && threadID == "" {
+					s.typeNew = false
+					ui.Current().Post(func() { input.Focus() })
+				}
 				ui.Watch(func() float32 { return input.Size().Get().Width }, func(w, _ float32) { inputW.Set(max(w-12-2, 0)) }) // its padding
 				field.TextRanges(func() (out []ui.TextRange) {
 					chip := theme.Current().Tone(theme.ToneAccent)
@@ -601,6 +605,11 @@ func (s *Shell) renderMobileQueue(st *state.AppState, threadID string) {
 		st.TrackThreadMessages(threadID)
 		return st.QueuedFollowUps(threadID)
 	}
+	paused := func() bool {
+		_ = st.Track(state.DomainThreads)
+		_ = queued()
+		return st.QueuePaused(threadID)
+	}
 	waiting := func() []protocol.QueuedMessage {
 		_ = st.Track(state.DomainData)
 		st.TrackThreadMessages(threadID)
@@ -621,8 +630,17 @@ func (s *Shell) renderMobileQueue(st *state.AppState, threadID string) {
 		return m
 	})
 	renderWaitingMessages(st, threadID, "mobile-queue", queued, func() string {
-		return fmt.Sprintf("Queued for after this turn (%d)", len(queued()))
-	}, nil, func(qm protocol.QueuedMessage) waitingMessage {
+		if n := len(queued()); paused() {
+			return fmt.Sprintf("Queued (%d)", n)
+		} else {
+			return fmt.Sprintf("Queued for after this turn (%d)", n)
+		}
+	}, func() string {
+		if paused() {
+			return state.QueuePausedNote
+		}
+		return ""
+	}, func(qm protocol.QueuedMessage) waitingMessage {
 		return waitingMessage{
 			id: qm.ID, text: qm.Text, files: qm.Attachments, icon: "clock",
 			send: "Send now", onSend: func() {

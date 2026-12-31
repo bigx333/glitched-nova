@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -92,6 +93,16 @@ func (ts *takeoverUIState) takesAllowKey(st *state.AppState, pending []protocol.
 		return false
 	}
 	return shown.ToolName != protocol.ToolCrossThreadSend && shown.Plan() == ""
+}
+
+// takesEscape reports whether the card that the stack shows of pending is one that
+// Escape denies.
+func (ts *takeoverUIState) takesEscape(pending []protocol.RuntimeRequest) bool {
+	if ts == nil || len(pending) == 0 || ts.Minimized.Peek() {
+		return false
+	}
+	shown := pending[ts.active(pending)]
+	return shown.Kind == protocol.RequestKindPermission && shown.Plan() == ""
 }
 
 // confirmKey returns the key of a permission card's Allow if it confirms a question
@@ -213,12 +224,14 @@ func renderTakeoverStack(st *state.AppState, threadID string, composerFocused fu
 	ui.Show(func() bool { return len(pendingFn()) > 0 }, func() {
 		ts := next
 		ts.Guard = chat.NewCardGuard()
+		var container ui.Element
+		ts.Guard.Answered = func(now time.Time) { st.CardAnswered(threadID, now, ui.Untrack(container.FocusWithin)) }
 		ui.OnCleanup(func() { next = newTakeoverUIState() })
 		if bind != nil {
 			bind(ts)
 			ui.OnCleanup(func() { bind(nil) })
 		}
-		container := ui.Column().Key("takeover-stack-"+threadID).
+		container = ui.Column().Key("takeover-stack-"+threadID).
 			Style(s.Width(s.Fill), s.Gap(theme.Space6), s.NoShrink(true))
 
 		type takeoverViewKey struct {
@@ -925,7 +938,10 @@ func renderClarifyTakeover(
 // (Cmd+Enter shortcut), Always allow, Deny, and Later actions.
 func renderPermissionTakeover(st *state.AppState, ts *takeoverUIState, threadID string, req protocol.RuntimeRequest) {
 
-	answer := func(decision string) func() { return func() { st.AnswerPermission(req, decision) } }
+	reason := chat.DenyReason(st, req)
+	answer := func(decision string) func() {
+		return func() { st.AnswerPermission(req, decision, reason.Peek()) }
+	}
 	allowNow := answer("allow")
 	guard := ts.Guard
 
@@ -936,8 +952,13 @@ func renderPermissionTakeover(st *state.AppState, ts *takeoverUIState, threadID 
 		// The request.allow binding (Cmd+Enter by default) approves the
 		// active permission request; the composer yields that key to it.
 		if mods, key, ok := state.ResolveShortcut(st, state.ActionRequestAllow); ok && !send {
-			guard.Shortcut(mods, key, allowNow)
+			guard.Shortcut(mods, key, func() {
+				if !chat.Denying(st, req) {
+					allowNow()
+				}
+			})
 		}
+		guard.Shortcut(0, ui.KeyEscape, answer("deny"))
 
 		title := req.Title
 		if title == "" {
@@ -1005,6 +1026,23 @@ func renderPermissionTakeover(st *state.AppState, ts *takeoverUIState, threadID 
 						OnClick(func() { all.Set(true) })
 				}
 			})
+		})
+
+		ui.Show(func() bool {
+			st.Track(state.DomainThreads, state.DomainData) // The hub may not have named its agents yet.
+			return st.TakesDenyReason(req)
+		}, func() {
+			// The key that sends a message denies with what is written, and does nothing
+			// without.
+			field := ui.TextInput(reason).Placeholder(chat.DenyReasonHint).OnSubmit(func() {
+				if strings.TrimSpace(reason.Peek()) != "" {
+					guard.Answer(answer("deny"))
+				}
+			}).Key("perm-reason-"+req.Key()).Label(chat.DenyReasonName).
+				Style(s.Width(s.Fill), s.PlaceholderColor(func() s.Color { return theme.Current().TextMuted }))
+			guard.Keys(field, ui.KeyEnter)
+			theme.Body.Apply(field).Style(s.TextColor(func() s.Color { return theme.Current().Text }))
+			theme.FieldFrame(field, theme.Palette{}, theme.SizeDefault)
 		})
 
 		// Deny and Later on the start; Always allow and Allow (Cmd+Enter) on the end.

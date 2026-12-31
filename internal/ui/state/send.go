@@ -32,12 +32,48 @@ func (s *AppState) CanSteer(threadID, providerID, hostID string) bool {
 	if providerID == "" {
 		return false
 	}
+	return s.capabilities(providerID, hostID).SteerInFlight
+}
+
+// TakesDenyReason reports whether the agent that asks req gets the user's words with a
+// denial.
+func (s *AppState) TakesDenyReason(req protocol.RuntimeRequest) bool {
+	if req.Kind != protocol.RequestKindPermission || req.ToolName == protocol.ToolCrossThreadSend {
+		return false
+	}
+	th, ok := s.CrewThread(req.ThreadID)
+	return ok && s.capabilities(th.ProviderID, th.HostID).DenyReason
+}
+
+func (s *AppState) capabilities(providerID, hostID string) protocol.ProviderCapabilities {
 	provs := s.ProvidersForHost(hostID)
 	if len(provs) == 0 && s.IsRemoteHost(hostID) {
 		provs = s.ProvidersForHost("")
 	}
-	i := slices.IndexFunc(provs, func(p protocol.ProviderInfo) bool { return p.ID == providerID })
-	return i >= 0 && provs[i].Capabilities.SteerInFlight
+	if i := slices.IndexFunc(provs, func(p protocol.ProviderInfo) bool { return p.ID == providerID }); i >= 0 {
+		return provs[i].Capabilities
+	}
+	return protocol.ProviderCapabilities{}
+}
+
+// QueuePausedNote says what has the messages of a paused queue go out.
+const QueuePausedNote = "Paused. Send now or a new message resumes it."
+
+// QueuePaused reports whether the queued messages of a thread wait for the user: Nova
+// restarted since, or the last turn was stopped or failed.
+func (s *AppState) QueuePaused(threadID string) bool {
+	if slices.ContainsFunc(s.QueuedFollowUps(threadID), func(qm protocol.QueuedMessage) bool { return qm.Held }) {
+		return true
+	}
+	th, ok := s.CrewThread(threadID)
+	if !ok || th.AtWork() || th.LastRunLimit != nil && th.LastRunLimit.Then == protocol.LimitContinues {
+		return false
+	}
+	switch th.LastRunStatus {
+	case protocol.RunStatusInterrupted, protocol.RunStatusAborted, protocol.RunStatusFailed:
+		return true
+	}
+	return false // A turn that ended well is followed by the next message at once.
 }
 
 // BusyDelivery is how a message sent while the agent works reaches it: "steer"

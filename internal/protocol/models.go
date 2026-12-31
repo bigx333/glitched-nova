@@ -843,6 +843,9 @@ type QueuedMessage struct {
 	Position    int          `json:"position"`
 	CreatedAt   time.Time    `json:"createdAt"`
 	Error       string       `json:"error,omitempty"` // why a waiting message could not be delivered
+	// Held says that it was queued before Nova restarted, and that the user has to send
+	// it, or another message, before it goes out.
+	Held bool `json:"held,omitempty"`
 
 	// Settings is nil for a message that was sent without its own.
 	Settings *QueuedSettings `json:"-"`
@@ -1072,6 +1075,8 @@ type ProviderCapabilities struct {
 	EffortLevels      []string `json:"effortLevels,omitempty"`
 	NativePlanMode    bool     `json:"nativePlanMode"`
 	PromptSuggestions bool     `json:"promptSuggestions,omitempty"`
+	// DenyReason says that the agent gets the user's words with a denied permission.
+	DenyReason bool `json:"denyReason,omitempty"`
 }
 
 // ModelInfo describes one model exposed by a provider adapter.

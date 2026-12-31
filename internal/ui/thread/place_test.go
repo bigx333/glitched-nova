@@ -178,6 +178,27 @@ func TestScrolledUpBesideAShortReplyStays(t *testing.T) {
 	}
 }
 
+// Someone who had scrolled up only a little is still where they read as the reply grows,
+// also after another chat.
+func TestChatOpensWhereItWasReadBesideAGrowingReply(t *testing.T) {
+	p := newPlaceChat(t)
+	p.send("Do this please")
+	p.message("r", protocol.RoleAssistant, "One."+strings.Repeat("\n\nSome more.", 40))
+	p.settle()
+	p.scroll(-120) // less than a quarter of the view
+	first, _ := p.tt.Find("Some more.")
+	p.message("r", protocol.RoleAssistant, "One."+strings.Repeat("\n\nSome more.", 40)+strings.Repeat("\n\nEven more.", 60))
+	p.settle()
+	if now, _ := p.tt.Find("Some more."); !near(now.Y, first.Y) {
+		t.Fatalf("the reply moved what is read from %v to %v", first.Y, now.Y)
+	}
+	p.switchTo("u")
+	p.switchTo("t")
+	if now, _ := p.tt.Find("Some more."); !near(now.Y, first.Y) {
+		t.Errorf("the chat opens with it at %v, it was at %v", now.Y, first.Y)
+	}
+}
+
 func TestChatOpensWhereItWasRead(t *testing.T) {
 	p := newPlaceChat(t)
 	if !p.shows("Question 28 of t") {
