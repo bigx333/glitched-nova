@@ -275,5 +275,8 @@ func (s *Server) saveNovadAddress(ctx context.Context, h protocol.Host, ep sandb
 		h.HasToken = true
 		return nil, nil
 	})
+	if err == nil {
+		s.hosts.ReplaceIdentity(h.ID, ep.NovadID)
+	}
 	return err
 }

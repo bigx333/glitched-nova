@@ -7,6 +7,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -463,6 +465,75 @@ func TestAnotherNovadIsNotReplaced(t *testing.T) {
 	}
 	if row := (&deadBox{tokenHub: h}).row(); row.Status != protocol.HostStatusOnline || row.Sandbox.NeedsBootstrap {
 		t.Errorf("after a stop: %s, %+v", row.Status, row.Sandbox)
+	}
+}
+
+// Until the hub has saved a setup, its last connection can dial the old address. If
+// somebody else is there by then, that one must get no login.
+func TestTheHubKnowsWhoItsSandboxIsDuringASetup(t *testing.T) {
+	const newID = "11111111-2222-4333-8444-555555555555"
+	for _, saves := range []bool{true, false} {
+		t.Run(fmt.Sprintf("the setup is saved: %v", saves), func(t *testing.T) {
+			h := newTokenHub(t)
+			if _, err := h.cli.HostConnect(t.Context(), h.hostID); err != nil {
+				t.Fatal(err)
+			}
+			h.hub.NoteSetupFailedForTest(t.Context(), h.hostID)
+			fresh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				target, _ := url.Parse(h.box.novad.URL())
+				httputil.NewSingleHostReverseProxy(target).ServeHTTP(w, r)
+			}))
+			t.Cleanup(fresh.Close)
+			var asked, logins atomic.Int32
+			other := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/healthz" {
+					asked.Add(1)
+				} else {
+					logins.Add(1)
+				}
+				_, _ = w.Write([]byte(`{"ready":true,"ticket":"x"}`))
+			})
+			h.box.onLaunch(func(run func()) {
+				h.box.address.Store(&fresh.URL)
+				h.box.other.Store(&other)
+				if err := os.WriteFile(filepath.Join(h.box.dir, "host-id"), []byte(newID), 0o600); err != nil {
+					t.Error(err)
+				}
+				run()
+			})
+			aside := h.path + ".aside"
+			window := func() {
+				before := asked.Load()
+				waitUntil(t, "a redial to the old address", func() bool { return asked.Load() >= before+2 })
+				if !saves {
+					if err := errors.Join(os.Rename(h.path, aside), os.Mkdir(h.path, 0o700)); err != nil {
+						t.Error(err)
+					}
+				}
+			}
+			h.box.afterSetup.Store(&window)
+			if err := h.start(); (err == nil) != saves {
+				t.Errorf("the start: %v", err)
+			}
+			if !saves {
+				if err := errors.Join(os.Remove(h.path), os.Rename(aside, h.path)); err != nil {
+					t.Fatal(err)
+				}
+				before := asked.Load()
+				waitUntil(t, "another redial", func() bool { return asked.Load() >= before+2 })
+			}
+			if n := logins.Load(); n != 0 {
+				t.Errorf("%d logins at the old address", n)
+			}
+			if saves {
+				if h.hub.Hosts().ConnectedPeerClient(h.hostID) == nil {
+					t.Error("not connected to the new one")
+				}
+				if health, err := h.hub.Hosts().ProbeHostHealth(t.Context(), h.hostID); err != nil || health.HostID != newID {
+					t.Errorf("the new one: %+v, %v", health, err)
+				}
+			}
+		})
 	}
 }
 

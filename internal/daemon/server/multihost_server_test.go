@@ -319,6 +319,9 @@ func (m *mockSandboxAdapter) Exec(ctx context.Context, _ map[string]string, id s
 	if strings.Contains(params.Command, ".result") {
 		return protocol.SandboxExecResult{Stdout: "replaced"}, nil // as the new novad
 	}
+	if strings.HasPrefix(params.Command, "cat ") && strings.HasSuffix(params.Command, "/host-id") && target != nil {
+		return protocol.SandboxExecResult{Stdout: target.HostID() + "\n"}, nil
+	}
 	if strings.HasPrefix(params.Command, "curl -fsS -m 4") && target != nil { // sandbox.AskNovad
 		resp, err := http.Get(target.URL() + "/healthz")
 		if err != nil {

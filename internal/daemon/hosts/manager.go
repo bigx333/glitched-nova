@@ -2175,12 +2175,10 @@ func (m *Manager) LearnIdentity(hostID, remoteID string) bool {
 	return true
 }
 
-// ForgetIdentity is for a sandbox where the hub has just set novad up.
-func (m *Manager) ForgetIdentity(hostID string) {
-	m.mu.Lock()
-	delete(m.pinnedHostIDs, hostID)
-	m.mu.Unlock()
-}
+// ReplaceIdentity is for a sandbox where the hub has set novad up, once its address
+// is saved. Until then, and if remoteID is empty, only the one from before counts: a
+// redial of the last connection could find anybody at the old address.
+func (m *Manager) ReplaceIdentity(hostID, remoteID string) { m.pinHostID(hostID, remoteID) }
 
 func (m *Manager) pinHostID(hostKey, remoteHostID string) {
 	if hostKey == "" || remoteHostID == "" {

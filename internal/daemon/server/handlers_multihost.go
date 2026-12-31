@@ -1084,7 +1084,7 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 				}
 				ep = &bootEP
 				hasToken = true
-				s.hosts.ForgetIdentity(inst.HostID)
+				ep.NovadID = s.novadIDAfterSetup(inst.HostID, s.execIn(ctx, &protocol.HostSandboxMeta{ProviderID: inst.ProviderID, SandboxID: inst.ID}))
 				if serr := s.hostSecrets.saveEndpoint(inst.HostID, bootEP.Headers, bootEP.TokenHeader); serr != nil {
 					inst.LastError = serr.Error()
 					_, _ = persistStartAndHint(context.WithoutCancel(ctx), inst, nil, false)
@@ -1104,6 +1104,9 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 		savedSB, err := persistStartAndHint(ctx, inst, ep, hasToken)
 		if err != nil {
 			return nil, err
+		}
+		if ep != nil && s.hosts != nil {
+			s.hosts.ReplaceIdentity(savedSB.HostID, ep.NovadID)
 		}
 		// Release sandboxLifecycleLocks BEFORE calling s.hosts.Connect so we never
 		// hold sandboxLifecycleLocks while acquiring hosts.Manager's outer lockHost.
@@ -2124,11 +2127,21 @@ func (s *Server) setUpNovad(ctx context.Context, hostID string, inst protocol.Sa
 		s.noteSetupFailed(ctx, hostID)
 		return sandbox.EndpointInfo{}, fmt.Errorf("failed to set up novad: %w", err)
 	}
-	s.hosts.ForgetIdentity(hostID)
+	ep.NovadID = s.novadIDAfterSetup(hostID, s.execIn(ctx, &protocol.HostSandboxMeta{ProviderID: inst.ProviderID, SandboxID: inst.ID}))
 	if err := s.hostSecrets.saveEndpoint(hostID, ep.Headers, ep.TokenHeader); err != nil {
 		return sandbox.EndpointInfo{}, fmt.Errorf("failed to save its address: %w", err)
 	}
 	return ep, nil
+}
+
+// novadIDAfterSetup returns who the novad is that the hub has just set up. If that
+// can't be read, the hub keeps to the one that it knows, which it mostly still is.
+func (s *Server) novadIDAfterSetup(hostID string, exec sandboxExec) string {
+	id, err := sandbox.NovadID(exec)
+	if err != nil {
+		slog.Warn("read who novad is after a setup", "host", hostID, "err", client.WithoutURLSecrets(err.Error()))
+	}
+	return id
 }
 
 // mayStay reports whether a novad that answers can be used as it is. After a
@@ -2262,7 +2275,9 @@ func (s *Server) wakeSandboxHost(ctx context.Context, host protocol.Host) (func(
 		}
 		return nil, nil
 	})
-	if errors.Is(err, store.ErrNotFound) {
+	if err == nil {
+		s.hosts.ReplaceIdentity(host.ID, ep.NovadID)
+	} else if errors.Is(err, store.ErrNotFound) {
 		err = nil // It was deleted meanwhile, which Connect finds out.
 	}
 	return func(*protocol.Host) {}, err

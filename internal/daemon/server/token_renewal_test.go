@@ -39,6 +39,7 @@ type tokenBox struct {
 	beforeDial   atomic.Pointer[func()] // Runs once, while the hub connects.
 	other        atomic.Pointer[http.HandlerFunc] // It has novad's port.
 	address      atomic.Pointer[string] // Where the provider says novad is now, if not at proxy.
+	afterSetup   atomic.Pointer[func()] // Runs once, before the hub saves a setup that worked.
 	works        atomic.Bool            // novad says that it has a run.
 	answers      sync.Map               // Part of a command to what it prints.
 
@@ -164,6 +165,13 @@ func (b *tokenBox) Exec(ctx context.Context, creds map[string]string, id string,
 		}
 		return answer == ""
 	})
+	if strings.HasSuffix(params.Command, "/host-id") {
+		if f := b.afterSetup.Swap(nil); f != nil {
+			(*f)()
+		}
+		id, err := os.ReadFile(filepath.Join(b.dir, "host-id"))
+		return protocol.SandboxExecResult{Stdout: string(id)}, err
+	}
 	if answer == "" && strings.Contains(params.Command, askPort) {
 		b.mu.Lock()
 		defer b.mu.Unlock()
