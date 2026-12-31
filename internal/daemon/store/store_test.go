@@ -2550,3 +2550,51 @@ func TestReceiptOfChange(t *testing.T) {
 		}
 	}
 }
+
+// Only a run at work has a turn to end, and a turn in a folder of its own no checkpoint.
+func TestRecoverActiveRunsEndsTheTurnThatWasCutOff(t *testing.T) {
+	ctx := context.Background()
+	for name, tc := range map[string]struct {
+		status protocol.RunStatus
+		cwd    string
+		ends   []string
+		asked  string
+	}{
+		"starts":              {protocol.RunStatusStarting, "", []string{"run_end"}, ""},
+		"works":               {protocol.RunStatusRunning, "", []string{"turn_end", "run_end"}, "/work/tree"},
+		"works in its folder": {protocol.RunStatusRunning, "/of/its/own", []string{"turn_end", "run_end"}, ""},
+		"waits":               {protocol.RunStatusWaiting, "", []string{"run_end"}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := openTestStore(t)
+			th, err := s.CreateThread(ctx, protocol.ThreadCreateParams{Title: "T", WorktreePath: "/work/tree"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			run, err := s.CreateRun(ctx, protocol.Run{ThreadID: th.ID, Ordinal: 1, Status: tc.status})
+			if err != nil {
+				t.Fatal(err)
+			}
+			start, _ := json.Marshal(map[string]string{"runId": run.ID, "cwdOverride": tc.cwd})
+			if _, err := s.EventSink().Commit(ctx, CommitRequest{ThreadID: th.ID, Effects: []EffectInput{{ThreadID: th.ID, Kind: EffectTurnStart, Payload: start}}}); err != nil {
+				t.Fatal(err)
+			}
+			asked := ""
+			events, n, err := s.RecoverActiveRuns(ctx, "crash", func(_ protocol.Run, folder string) *EffectInput {
+				asked = folder
+				return nil
+			})
+			var ends []string
+			for _, ev := range events {
+				var d protocol.DeltaEvent
+				if err := json.Unmarshal(ev.Payload, &d); err != nil {
+					t.Fatal(err)
+				}
+				ends = append(ends, string(d.Kind))
+			}
+			if err != nil || n != 1 || !slices.Equal(ends, tc.ends) || asked != tc.asked {
+				t.Errorf("%d runs, ends %v, a checkpoint of %q, %v", n, ends, asked, err)
+			}
+		})
+	}
+}

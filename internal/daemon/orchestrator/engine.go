@@ -907,11 +907,16 @@ func (e *Engine) RecoverOnBoot(ctx context.Context) (RecoveryReport, error) {
 	if err != nil {
 		return report, fmt.Errorf("find active runs: %w", err)
 	}
-	recovered, err := e.store.RecoverActiveRuns(ctx, protocol.RunErrorRestarted)
+	// The checkpoint of a turn that was cut off is made like any other, by the lane
+	// of its thread, and so before the turn that the thread goes on with. It has the
+	// folder as it is by then, also what others changed since the daemon died.
+	recovered, aborted, err := e.store.RecoverActiveRuns(ctx, protocol.RunErrorRestarted, func(run protocol.Run, folder string) *store.EffectInput {
+		return e.checkpointRequest(run.ThreadID, run.ID, run.Ordinal, folder, e.nowFn())
+	})
 	if err != nil {
 		return report, fmt.Errorf("abort active runs: %w", err)
 	}
-	report.AbortedRuns = int64(len(recovered))
+	report.AbortedRuns = aborted
 	e.publishStored(recovered)
 
 	// Cancel any pending process-bound runtime requests from dead runs.
@@ -5920,21 +5925,8 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, ended *turnR
 		Timestamp: now,
 	}
 
-	if e.snapshots != nil && as.cwd != "" && !isolatedWorktree {
-		cpPayload, _ := json.Marshal(checkpointCaptureEffectPayload{
-			ThreadID:     as.threadID,
-			RunID:        runID,
-			TurnIndex:    turnOrdinal,
-			WorktreePath: as.cwd,
-		})
-		update.Checkpoint = &store.EffectInput{
-			ThreadID:    as.threadID,
-			Kind:        EffectCheckpointCapture,
-			Payload:     cpPayload,
-			ReplaySafe:  true,
-			MaxAttempts: 3,
-			AvailableAt: now,
-		}
+	if !isolatedWorktree {
+		update.Checkpoint = e.checkpointRequest(as.threadID, runID, turnOrdinal, as.cwd, now)
 	}
 
 	if !e.commitEnd(ctx, as, update, threadHint, turnEndDelta) {
@@ -6770,6 +6762,15 @@ func (e *Engine) deliverRequestResolution(ctx context.Context, threadID, request
 		return false
 	}
 	return true
+}
+
+// checkpointRequest has the thread's lane make a checkpoint of the folder after a turn.
+func (e *Engine) checkpointRequest(threadID, runID string, turnIndex int, folder string, now time.Time) *store.EffectInput {
+	if e.snapshots == nil || folder == "" {
+		return nil
+	}
+	payload, _ := json.Marshal(checkpointCaptureEffectPayload{ThreadID: threadID, RunID: runID, TurnIndex: turnIndex, WorktreePath: folder})
+	return &store.EffectInput{ThreadID: threadID, Kind: EffectCheckpointCapture, Payload: payload, ReplaySafe: true, MaxAttempts: 3, AvailableAt: now}
 }
 
 var errNoCheckpoint = errors.New("no checkpoint for this workspace")

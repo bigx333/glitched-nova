@@ -1999,34 +1999,50 @@ func (u RunUpdate) statements(ctx context.Context, writer *sqlite.DB, req *Commi
 //
 // Nothing says when the process died, so such a run ended after the last that it left.
 func (s *Store) AbortActiveRuns(ctx context.Context, reason string) (int64, error) {
-	ends, err := s.RecoverActiveRuns(ctx, reason)
-	return int64(len(ends)), err
+	_, n, err := s.RecoverActiveRuns(ctx, reason, nil)
+	return n, err
 }
 
-// RecoverActiveRuns returns the committed ends for live subscribers.
-func (s *Store) RecoverActiveRuns(ctx context.Context, reason string) ([]StoredEvent, error) {
+// RecoverActiveRuns is AbortActiveRuns that also returns the committed ends, for
+// live subscribers. checkpoint makes the request for a checkpoint of the folder that
+// a turn was cut off in, or nil.
+func (s *Store) RecoverActiveRuns(ctx context.Context, reason string, checkpoint func(run protocol.Run, folder string) *EffectInput) ([]StoredEvent, int64, error) {
 	if reason == "" {
 		reason = "daemon restarted while run was active"
 	}
 	nowNS := timeToInt64(nowUTC())
 	const lastSign = `MAX(started_at, COALESCE((SELECT MAX(m.updated_at) FROM messages m WHERE m.thread_id = runs.thread_id AND m.run_id = runs.id), 0), COALESCE((SELECT MAX(i.updated_at) FROM turn_items i WHERE i.thread_id = runs.thread_id AND i.run_id = runs.id), 0))`
 	const inactiveRuns = `SELECT id FROM runs WHERE status NOT IN ('starting', 'running', 'waiting')`
+	const reply = `COALESCE((SELECT id FROM messages m WHERE m.thread_id = runs.thread_id AND m.run_id = runs.id AND m.role = 'assistant' AND m.status = 'streaming' ORDER BY m.created_at DESC LIMIT 1), '')`
+	// Empty for a turn in a folder of its own, of which there are no checkpoints.
+	const folder = `CASE WHEN EXISTS (SELECT 1 FROM effect_outbox WHERE thread_id = runs.thread_id AND kind = '` + EffectTurnStart + `'
+		AND json_extract(payload_json, '$.runId') = runs.id AND json_extract(payload_json, '$.cwdOverride') <> '') THEN ''
+		ELSE COALESCE((SELECT COALESCE(NULLIF(TRIM(t.worktree_path), ''), TRIM(p.root_path)) FROM threads t LEFT JOIN projects p ON p.id = t.project_id WHERE t.id = runs.thread_id), '') END`
 	var res CommitResult
+	var aborted int64
 	err := s.WithWriteLock(ctx, func(writer *sqlite.DB) error {
-		rows, err := writer.Query(ctx, `SELECT `+runColumns+`, `+lastSign+` + 1 FROM runs WHERE status IN ('starting', 'running', 'waiting') ORDER BY ordinal`)
+		rows, err := writer.Query(ctx, `SELECT `+runColumns+`, `+reply+`, `+folder+`, `+lastSign+` + 1 FROM runs WHERE status IN ('starting', 'running', 'waiting') ORDER BY ordinal`)
 		if err != nil {
 			return err
 		}
+		aborted = int64(len(rows.Values))
 		var req CommitRequest
 		for _, row := range rows.Values {
-			run := scanRun(row)
-			ended := asTime(row[len(row)-1])
+			run, more := scanRun(row), row[len(row)-3:]
+			ended := asTime(more[2])
 			u := RunUpdate{ID: run.ID, Status: protocol.RunStatusAborted, Error: reason, CompletedAt: &ended}
 			switch {
 			case run.Error == runStopped:
 				u.Status, u.Error = protocol.RunStatusInterrupted, ""
 			case run.LimitLogin != "":
 				u.Status, u.Error = protocol.RunStatusFailed, "Usage limit reached"
+			}
+			// One that starts has no turn yet, and that of one that waits has ended.
+			if run.Status == protocol.RunStatusRunning {
+				req.cutTurn(run, asString(more[0]), ended)
+				if dir := asString(more[1]); dir != "" && checkpoint != nil {
+					u.Checkpoint = checkpoint(run, dir)
+				}
 			}
 			req.ProjectionStatements = append(req.ProjectionStatements, req.setRun(run, u))
 			if u.Status != protocol.RunStatusFailed { // A limited run's report is still due.
@@ -2051,7 +2067,18 @@ func (s *Store) RecoverActiveRuns(ctx context.Context, reason string) ([]StoredE
 		res, err = s.EventSink().commitLocked(ctx, req)
 		return err
 	})
-	return res.Events, err
+	return res.Events, aborted, err
+}
+
+// cutTurn ends the turn of a run that a restart cut off, before the run's own end.
+// Its usage is lost: only the dead process knew it.
+func (req *CommitRequest) cutTurn(run protocol.Run, messageID string, ended time.Time) {
+	raw, _ := json.Marshal(protocol.DeltaEvent{Kind: protocol.DeltaTurnEnd, ThreadID: run.ThreadID, RunID: run.ID, Timestamp: ended,
+		TurnEnd: &protocol.TurnEndDelta{MessageID: messageID, Outcome: "aborted"}})
+	req.Events = append(req.Events, EventInput{ThreadID: run.ThreadID, RunID: run.ID, EventType: string(protocol.RealtimeDelta), Payload: raw, OccurredAt: ended})
+	req.ProjectionStatements = append(req.ProjectionStatements, sqlite.Statement{
+		SQL: `UPDATE threads SET last_turn_ended_at = ?, cache_expires = NULL WHERE id = ?`, Args: []any{nullTimeText(&ended), run.ThreadID},
+	})
 }
 
 // runStopped is the error of a run that the user has stopped until it has ended.
