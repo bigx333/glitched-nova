@@ -335,6 +335,7 @@ type activeSession struct {
 	ctrl              *provider.TurnControl
 
 	resumedFrom     string
+	instructions    map[string]string // Fingerprints of what the session started with.
 	resumeConfirmed bool
 	// secondResume: the conversation was resumed once more after a failure
 	// that didn't say it is gone.
@@ -3717,6 +3718,19 @@ func (e *Engine) latestProviderSessionID(ctx context.Context, threadID, provider
 	return ""
 }
 
+// instructionsTold is what the provider's conversation sessionID was last told, or
+// nil if that isn't known.
+func (e *Engine) instructionsTold(ctx context.Context, threadID, sessionID string) provider.InstructionsTold {
+	if sessionID == "" {
+		return nil
+	}
+	told, err := e.store.InstructionsTold(ctx, threadID, sessionID)
+	if err != nil {
+		log.Printf("orchestrator: read the instructions of thread %s: %v", threadID, err)
+	}
+	return told
+}
+
 // prepareMCPConfig builds the unified MCP server set (built-in `nova` stdio MCP
 // server pinned to thread + all enabled global and project user MCP servers),
 // writes Claude Code's `--mcp-config` JSON file to {dataDir}/mcp-configs/{threadID}.json,
@@ -3934,14 +3948,7 @@ func (e *Engine) ensureSessionAttempt(
 			}
 		}
 	}
-	var systemPrompt string
-	if isolated {
-		systemPrompt = e.buildSystemPrompt(ctx, thread, e.agentPreferences(ctx), cwd)
-	} else if preview, perr := e.BuildContextPreview(ctx, thread.ID); perr == nil {
-		systemPrompt = preview.SystemPrompt
-	} else {
-		systemPrompt = e.buildSystemPrompt(ctx, thread, e.agentPreferences(ctx), cwd)
-	}
+	instructions := e.threadInstructions(ctx, thread, cwd, isolated)
 
 	var resumeID string
 	if attempt.resume != "" {
@@ -3968,7 +3975,9 @@ func (e *Engine) ensureSessionAttempt(
 		Effort:            effort,
 		Speed:             speed,
 		PermissionMode:    perm,
-		SystemPrompt:      systemPrompt,
+		SystemPrompt:      provider.JoinInstructions(instructions),
+		Instructions:      instructions,
+		InstructionsTold:  e.instructionsTold(ctx, thread.ID, resumeID),
 		MCPConfigPath:     mcpPath,
 		CodexMCPArgs:      codexMCPArgs,
 		Skills:            runSkills,
@@ -3987,6 +3996,7 @@ func (e *Engine) ensureSessionAttempt(
 		attempt = e.attemptAfter(thread.ID, adapter.DriverID(), req.ProviderSessionID, attempt.resume != "", err.Error())
 		req.ProviderSessionID = attempt.resume
 		resumeID = attempt.resume
+		req.InstructionsTold = e.instructionsTold(ctx, thread.ID, resumeID)
 		if resumeID == "" {
 			req.Rights = provider.SessionRights{}
 		}
@@ -4019,6 +4029,7 @@ func (e *Engine) ensureSessionAttempt(
 		poolSignature:     poolSignature,
 		hubSignature:      hubSignature,
 		resumedFrom:       resumeID,
+		instructions:      provider.FingerprintInstructions(instructions),
 		secondResume:      attempt.resume != "",
 		replaces:          attempt.replaces,
 		handoffNeeded:     !isolated && resumeID == "",
@@ -4587,6 +4598,14 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		as.mu.Unlock()
 		if runID != "" && !isolated {
 			_ = e.store.UpdateRunStatus(ctx, runID, protocol.RunStatusRunning, ev.SessionStarted.ProviderSessionID, "", nil, nil)
+		}
+
+	case provider.EventInstructionsTold:
+		as.mu.Lock()
+		runID, sessionID, told := as.activeRunID, as.providerSessionID, as.instructions
+		as.mu.Unlock()
+		if err := e.store.SetInstructionsTold(ctx, as.threadID, runID, store.InstructionsTold{Session: sessionID, Sections: told}); err != nil {
+			log.Printf("orchestrator: note the instructions of thread %s: %v", as.threadID, err)
 		}
 
 	case provider.EventBackgroundWork:
@@ -7199,12 +7218,12 @@ func (e *Engine) abortAssistantMessage(ctx context.Context, msgID string) {
 	}
 }
 
-func (e *Engine) buildSystemPrompt(ctx context.Context, thread protocol.Thread, prefs protocol.AppPreferences, cwd string) string {
+func (e *Engine) buildInstructions(ctx context.Context, thread protocol.Thread, prefs protocol.AppPreferences, cwd string) []provider.InstructionSection {
 	instrSections, _ := e.loadInstructionFiles(ctx, thread, cwd)
 	memories := e.loadActiveMemoryTopics(ctx, thread.ProjectID)
 	normalCwd := e.resolveThreadCwd(ctx, thread)
 	isolated := cwd != "" && normalCwd != "" && filepath.Clean(cwd) != filepath.Clean(normalCwd)
-	return e.formatSystemPrompt(ctx, thread, prefs, instrSections, memories, isolated)
+	return e.instructionSections(ctx, thread, prefs, instrSections, memories, isolated)
 }
 
 func formatNovaBasePrompt(thread protocol.Thread) string {
@@ -7314,46 +7333,65 @@ func formatCrewRolePrompt(captain *protocol.Thread, prefs protocol.AppPreference
 	)
 }
 
-func (e *Engine) formatSystemPrompt(
+// instructionSections returns what Nova tells the agent of thread, by sections.
+func (e *Engine) instructionSections(
 	ctx context.Context,
 	thread protocol.Thread,
 	prefs protocol.AppPreferences,
 	instrSections []string,
 	memories []protocol.MemoryTopic,
 	isolated bool,
-) string {
-	var parts []string
-	parts = append(parts, formatNovaBasePromptOptions(thread, isolated))
-	if !isolated {
-		if mount := e.drivePrompt(ctx, thread); mount != "" {
-			parts = append(parts, mount)
+) (sections []provider.InstructionSection) {
+	add := func(name, text string) {
+		if text = strings.TrimSpace(text); text == "" {
+			return
 		}
+		// Files of one name can be in several places.
+		unique := name
+		for n := 2; slices.ContainsFunc(sections, func(s provider.InstructionSection) bool { return s.Name == unique }); n++ {
+			unique = fmt.Sprintf("%s (%d)", name, n)
+		}
+		sections = append(sections, provider.InstructionSection{Name: unique, Text: text})
+	}
+	add("Glitched Nova", formatNovaBasePromptOptions(thread, isolated))
+	if !isolated {
+		add("Nova Drive", e.drivePrompt(ctx, thread))
 	}
 
 	if thread.Kind == protocol.ThreadKindSubagent && thread.CaptainID == "" {
-		parts = append(parts, formatSubagentRolePrompt(thread))
+		add("Your role", formatSubagentRolePrompt(thread))
 	} else if thread.Kind == protocol.ThreadKindCaptain {
-		parts = append(parts, formatCaptainRolePrompt(thread, prefs))
+		add("Your role", formatCaptainRolePrompt(thread, prefs))
 	} else if thread.CaptainID != "" && thread.CaptainID != thread.ID {
 		if capThread, err := e.store.GetThread(ctx, thread.CaptainID); err == nil {
-			parts = append(parts, formatCrewRolePrompt(&capThread, prefs))
+			add("Your role", formatCrewRolePrompt(&capThread, prefs))
 		} else if c, err := e.store.CrewCaptain(ctx, thread.ID); err == nil {
 			captain := protocol.Thread{ID: c.CaptainID, Title: c.Title, CaptainMeta: &protocol.CaptainMeta{Alias: c.Alias}}
-			parts = append(parts, formatCrewRolePrompt(&captain, prefs), captainElsewhereNote)
+			add("Your role", formatCrewRolePrompt(&captain, prefs))
+			add("Your Captain's machine", captainElsewhereNote)
 		}
 	}
 
-	if strings.TrimSpace(prefs.GlobalInstructions) != "" {
-		parts = append(parts, strings.TrimSpace(prefs.GlobalInstructions))
+	add("The user's instructions", prefs.GlobalInstructions)
+	for _, text := range instrSections {
+		heading, _, _ := strings.Cut(text, "\n")
+		add(strings.TrimSpace(strings.TrimLeft(heading, "#")), text)
 	}
-	parts = append(parts, instrSections...)
-	if thread.CaptainMeta != nil && strings.TrimSpace(thread.CaptainMeta.SystemNote) != "" {
-		parts = append(parts, strings.TrimSpace(thread.CaptainMeta.SystemNote))
+	if thread.CaptainMeta != nil {
+		add("Note of the Captain", thread.CaptainMeta.SystemNote)
 	}
-	if memBlock := formatMemoryAppendix(memories); memBlock != "" {
-		parts = append(parts, memBlock)
+	add("Memory", formatMemoryAppendix(memories))
+	return sections
+}
+
+// threadInstructions returns what a session of thread in cwd starts with.
+func (e *Engine) threadInstructions(ctx context.Context, thread protocol.Thread, cwd string, isolated bool) []provider.InstructionSection {
+	if !isolated {
+		if _, sections, err := e.contextPreview(ctx, thread.ID); err == nil {
+			return sections
+		}
 	}
-	return strings.Join(parts, "\n\n")
+	return e.buildInstructions(ctx, thread, e.agentPreferences(ctx), cwd)
 }
 
 // BuildContextPreview assembles the effective system prompt (including Nova base
@@ -7363,9 +7401,14 @@ func (e *Engine) formatSystemPrompt(
 // workspace files, active skills, and memory topic count for
 // thread.contextPreview and session launch injection.
 func (e *Engine) BuildContextPreview(ctx context.Context, threadID string) (protocol.ThreadContextPreviewResult, error) {
+	res, _, err := e.contextPreview(ctx, threadID)
+	return res, err
+}
+
+func (e *Engine) contextPreview(ctx context.Context, threadID string) (protocol.ThreadContextPreviewResult, []provider.InstructionSection, error) {
 	thread, err := e.store.GetThread(ctx, threadID)
 	if err != nil {
-		return protocol.ThreadContextPreviewResult{}, err
+		return protocol.ThreadContextPreviewResult{}, nil, err
 	}
 	prefs := e.agentPreferences(ctx)
 
@@ -7379,8 +7422,9 @@ func (e *Engine) BuildContextPreview(ctx context.Context, threadID string) (prot
 	instrSections, previewFiles := e.loadInstructionFiles(ctx, thread, cwd)
 	memories := e.loadActiveMemoryTopics(ctx, thread.ProjectID)
 
+	sections := e.instructionSections(ctx, thread, prefs, instrSections, memories, false)
 	res := protocol.ThreadContextPreviewResult{
-		SystemPrompt: e.formatSystemPrompt(ctx, thread, prefs, instrSections, memories, false),
+		SystemPrompt: provider.JoinInstructions(sections),
 		Files:        previewFiles,
 		MemoryCount:  len(memories),
 	}
@@ -7420,7 +7464,7 @@ func (e *Engine) BuildContextPreview(ctx context.Context, threadID string) (prot
 			}
 		}
 	}
-	return res, nil
+	return res, sections, nil
 }
 
 // --- Smart Local Heuristic Title Generation ---

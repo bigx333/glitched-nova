@@ -395,7 +395,10 @@ type acpAgentCapabilities struct {
 	MCPCapabilities    acpMCPCapabilities    `json:"mcpCapabilities"`
 	Meta               struct {
 		Antigravity struct {
-			TurnUsage bool `json:"turnUsage"`
+			TurnUsage    bool `json:"turnUsage"`
+			SystemPrompt struct {
+				Append bool `json:"append"`
+			} `json:"systemPrompt"`
 		} `json:"antigravity"`
 	} `json:"_meta"`
 }
@@ -1148,10 +1151,12 @@ type acpSession struct {
 	currentModel      string
 	currentModeID     string
 	currentEffort     protocol.ReasoningEffort
-	resumed           bool
 	cost     costMeter
 	turnCost float64 // of the turn in progress
 	firstTurnSent     bool
+	tellInstructions  string // goes with the next message
+	untold            bool   // The next turn brings the conversation its instructions,
+	tells             bool   // as the active one does.
 	loadingHistory    bool
 	activeTurnID      string
 	activeMessageID   string
@@ -1307,6 +1312,15 @@ func (s *acpSession) handshake(ctx context.Context) error {
 	s.stateMu.Unlock()
 
 	mcpServers := parseACPMCPServers(s.req.MCPConfigPath, initResp.AgentCapabilities.MCPCapabilities)
+	instructions := strings.TrimSpace(s.req.SystemPrompt)
+	appends := initResp.AgentCapabilities.Meta.Antigravity.SystemPrompt.Append
+	open := func(params map[string]any, instructions string) map[string]any {
+		params["cwd"], params["mcpServers"] = s.cwd, mcpServers
+		if appends && s.req.SystemPrompt != "" {
+			params["_meta"] = map[string]any{"antigravity": map[string]any{"systemPrompt": map[string]any{"append": instructions}}}
+		}
+		return params
+	}
 
 	var sessRaw json.RawMessage
 	var sessResp acpSessionResult
@@ -1322,11 +1336,7 @@ func (s *acpSession) handshake(ctx context.Context) error {
 		s.loadingHistory = true
 		s.stateMu.Unlock()
 
-		loadRaw, loadErr := s.call(ctx, "session/load", map[string]any{
-			"sessionId":  reqResumeID,
-			"cwd":        s.cwd,
-			"mcpServers": mcpServers,
-		})
+		loadRaw, loadErr := s.call(ctx, "session/load", open(map[string]any{"sessionId": reqResumeID}, instructionsNow+instructions))
 
 		s.stateMu.Lock()
 		s.loadingHistory = false
@@ -1348,11 +1358,7 @@ func (s *acpSession) handshake(ctx context.Context) error {
 
 	if !resumed && s.req.ResumeOnly && reqResumeID != "" {
 		// Try session/resume for ACP servers that expose resume without LoadSession.
-		resRaw, resErr := s.call(ctx, "session/resume", map[string]any{
-			"sessionId":  reqResumeID,
-			"cwd":        s.cwd,
-			"mcpServers": mcpServers,
-		})
+		resRaw, resErr := s.call(ctx, "session/resume", open(map[string]any{"sessionId": reqResumeID}, instructionsNow+instructions))
 		if resErr == nil {
 			resumed = true
 			sessRaw = resRaw
@@ -1367,10 +1373,7 @@ func (s *acpSession) handshake(ctx context.Context) error {
 		if s.req.ResumeOnly {
 			return fmt.Errorf("%w: could not resume acp session %q", ErrCompactDeclined, reqResumeID)
 		}
-		newRaw, newErr := s.call(ctx, "session/new", map[string]any{
-			"cwd":        s.cwd,
-			"mcpServers": mcpServers,
-		})
+		newRaw, newErr := s.call(ctx, "session/new", open(map[string]any{}, instructions))
 		if newErr != nil {
 			var rpcErr *acpRPCError
 			if errors.As(newErr, &rpcErr) && rpcErr.isAuthError() {
@@ -1396,7 +1399,17 @@ func (s *acpSession) handshake(ctx context.Context) error {
 
 	s.stateMu.Lock()
 	s.providerSessionID = sid
-	s.resumed = resumed
+	if !s.req.ResumeOnly && instructions != "" {
+		switch {
+		case appends:
+			s.untold = !resumed || s.req.instructionsUpdate() != ""
+		case !resumed:
+			s.tellInstructions, s.untold = instructions, true
+		default:
+			s.tellInstructions = s.req.instructionsUpdate()
+			s.untold = s.tellInstructions != ""
+		}
+	}
 	s.cost = newCostMeter(s.adapter.DriverID(), map[bool]string{true: sid}[resumed])
 	s.configOptions = sessResp.ConfigOptions
 	s.modelsState = sessResp.Models
@@ -1757,7 +1770,10 @@ func (s *acpSession) SendTurn(ctx context.Context, input TurnInput) error {
 		return ErrTurnInProgress
 	}
 	sid := s.providerSessionID
-	includeSystemPrompt := !s.firstTurnSent && !s.resumed && strings.TrimSpace(s.req.SystemPrompt) != ""
+	tell := s.tellInstructions
+	if input.Compact { // A command, which is one only by itself.
+		tell = ""
+	}
 	includeSkills := !s.firstTurnSent && len(s.req.Skills.List) > 0
 	s.stateMu.Unlock()
 
@@ -1769,11 +1785,8 @@ func (s *acpSession) SendTurn(ctx context.Context, input TurnInput) error {
 	}
 
 	blocks := make([]map[string]any, 0, 3+len(input.Attachments))
-	if includeSystemPrompt {
-		blocks = append(blocks, map[string]any{
-			"type": "text",
-			"text": "[System Instructions]\n" + strings.TrimSpace(s.req.SystemPrompt) + "\n[/System Instructions]",
-		})
+	if tell != "" {
+		blocks = append(blocks, map[string]any{"type": "text", "text": asInstructions(tell)})
 	}
 	if includeSkills {
 		if skillBlock := FormatPromptSkillList(s.req.Skills); skillBlock != "" {
@@ -1801,6 +1814,7 @@ func (s *acpSession) SendTurn(ctx context.Context, input TurnInput) error {
 	s.textBlock, s.thoughtBlock = acpTextBlock{}, acpTextBlock{} // Its message IDs may start anew.
 	s.failure = agyFailure{}
 	s.activePromptRPCID = rpcID
+	s.tells = s.untold && (tell != "" || s.tellInstructions == "")
 	s.firstTurnSent = true
 	s.cost.next()
 	s.turnCost = 0
@@ -2300,9 +2314,16 @@ func (s *acpSession) handlePromptResponse(result json.RawMessage, rpcErr *acpRPC
 	held := s.failure.held
 	s.failure.held = nil
 	stopped := s.ctrl.StopRequested()
+	told := s.tells && rpcErr == nil
+	if told {
+		s.tellInstructions, s.untold, s.tells = "", false, false
+	}
 	s.stateMu.Unlock()
 
 	defer s.ctrl.EndTurn()
+	if told {
+		s.emit(AgentEvent{Kind: EventInstructionsTold})
+	}
 
 	var p struct {
 		StopReason string           `json:"stopReason"`

@@ -1425,6 +1425,11 @@ var schemaMigrations = []Migration{
 		Name:       "runtime_request_files",
 		Statements: []string{`ALTER TABLE runtime_requests ADD COLUMN files_json TEXT`},
 	},
+	{
+		Version:    42,
+		Name:       "instructions_told",
+		Statements: []string{`ALTER TABLE runs ADD COLUMN instructions_told TEXT`},
+	},
 }
 
 func (s *Store) migrate(ctx context.Context) error {

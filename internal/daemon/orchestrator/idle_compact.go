@@ -576,11 +576,15 @@ func (e *Engine) compactConversation(ctx context.Context, adapter provider.Provi
 	envVars, _ := e.store.ResolveEnvVars(ctx, thread.ProjectID, thread.ID)
 	mcpPath, codexMCPArgs, _ := e.prepareMCPConfig(ctx, thread)
 
+	sections := e.threadInstructions(ctx, thread, cwd, false)
+
 	ctrl := provider.NewTurnControl(ctx)
 	defer ctrl.Cancel()
 	req := provider.SessionRequest{
 		ThreadID:          thread.ID,
 		ProviderSessionID: sessionID,
+		SystemPrompt:      provider.JoinInstructions(sections), // Codex keeps only these.
+		Instructions:      sections,
 		Cwd:               cwd,
 		Model:             model,
 		Effort:            thread.Effort,

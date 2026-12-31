@@ -1,0 +1,75 @@
+package provider
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"maps"
+	"slices"
+	"strings"
+)
+
+// InstructionSection is a part of what Nova tells an agent. Its name says to the
+// agent which one changed, so it stays the same when the text does.
+type InstructionSection struct {
+	Name string `json:"name"`
+	Text string `json:"text"`
+}
+
+// JoinInstructions returns sections as one text.
+func JoinInstructions(sections []InstructionSection) string {
+	texts := make([]string, len(sections))
+	for i, s := range sections {
+		texts[i] = s.Text
+	}
+	return strings.Join(texts, "\n\n")
+}
+
+// instructionsNow comes before all of the instructions where a conversation may
+// have earlier ones.
+const instructionsNow = "These are Glitched Nova's instructions as they are now. They replace all that Glitched Nova gave you earlier in this conversation.\n\n"
+
+// InstructionsTold is what a conversation was last told: a fingerprint of each
+// section's text by its name. It is nil for one of which that isn't known.
+type InstructionsTold map[string]string
+
+// FingerprintInstructions returns what a conversation knows once it was told sections.
+func FingerprintInstructions(sections []InstructionSection) InstructionsTold {
+	told := make(InstructionsTold, len(sections))
+	for _, s := range sections {
+		sum := sha256.Sum256([]byte(s.Text))
+		told[s.Name] = hex.EncodeToString(sum[:8])
+	}
+	return told
+}
+
+// instructionsUpdate is what to tell a resumed conversation about the
+// instructions it has, or "" if they are still the same.
+func (r SessionRequest) instructionsUpdate() string {
+	if len(r.Instructions) == 0 {
+		return ""
+	}
+	if r.InstructionsTold == nil {
+		return instructionsNow + JoinInstructions(r.Instructions)
+	}
+	now := FingerprintInstructions(r.Instructions)
+	var b strings.Builder
+	for _, s := range r.Instructions {
+		if r.InstructionsTold[s.Name] != now[s.Name] {
+			b.WriteString("\n\n<section name=\"" + s.Name + "\">\n" + s.Text + "\n</section>")
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(r.InstructionsTold)) {
+		if _, still := now[name]; !still {
+			b.WriteString("\n\nThis section no longer applies: " + name)
+		}
+	}
+	if b.Len() == 0 {
+		return ""
+	}
+	return "Glitched Nova's instructions have changed. Each section here replaces the earlier one of that name, and the others still apply." + b.String()
+}
+
+// asInstructions marks text, in a message, as Nova's rather than the user's.
+func asInstructions(text string) string {
+	return "[System Instructions]\n" + text + "\n[/System Instructions]"
+}

@@ -1768,6 +1768,41 @@ func (s *Store) SetRunAnswer(ctx context.Context, id, answer string) error {
 	return err
 }
 
+// InstructionsTold is what the conversation Session of a provider was last told: a
+// fingerprint of each section of Nova's instructions by its name.
+type InstructionsTold struct {
+	Session  string            `json:"session"`
+	Sections map[string]string `json:"sections"`
+}
+
+// SetInstructionsTold keeps told with the run runID, or without one with the last
+// run of that conversation.
+func (s *Store) SetInstructionsTold(ctx context.Context, threadID, runID string, told InstructionsTold) error {
+	raw, err := json.Marshal(told)
+	if err != nil {
+		return err
+	}
+	_, err = s.WriteTx(ctx, []sqlite.Statement{{
+		SQL: `UPDATE runs SET instructions_told = ? WHERE id = COALESCE(NULLIF(?, ''),
+			(SELECT id FROM runs WHERE thread_id = ? AND provider_session_id = ? ORDER BY ordinal DESC LIMIT 1))`,
+		Args: []any{string(raw), runID, threadID, told.Session},
+	}})
+	return err
+}
+
+// InstructionsTold returns what the conversation sessionID was last told, or nil if
+// that isn't known.
+func (s *Store) InstructionsTold(ctx context.Context, threadID, sessionID string) (map[string]string, error) {
+	rows, err := s.readQuery(ctx, `SELECT instructions_told FROM runs WHERE thread_id = ? AND instructions_told ->> '$.session' = ?
+		ORDER BY ordinal DESC LIMIT 1`, threadID, sessionID)
+	if err != nil || len(rows.Values) == 0 {
+		return nil, err
+	}
+	var told InstructionsTold
+	err = json.Unmarshal([]byte(asString(rows.Values[0][0])), &told)
+	return told.Sections, err
+}
+
 func runIsOver(status protocol.RunStatus) bool {
 	switch status {
 	case protocol.RunStatusInterrupted, protocol.RunStatusAborted, protocol.RunStatusCompleted, protocol.RunStatusFailed:
