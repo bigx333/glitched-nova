@@ -166,6 +166,7 @@ func renderDiffsPage(st *state.AppState, s *Shell, id string) {
 		})
 		renderDiffsBar(st, d, ch, threadID, asleep)
 	})
+	ui.OnCleanup(ch.ShowsErrors())
 	ui.OnCleanup(func() {
 		for _, open := range d.sheets {
 			open.Set(false)
@@ -318,7 +319,7 @@ func diffsChoices(ch *panes.Changes) []diffsChoice {
 	}
 	for i, t := range slices.Backward(ch.Turns) {
 		out = append(out, diffsChoice{
-			title: fmt.Sprintf("Turn #%d", t.TurnIndex), value: fmt.Sprintf("+%d −%d", t.Stats.Additions, t.Stats.Deletions),
+			title: panes.TurnName(i), value: fmt.Sprintf("+%d −%d", t.Stats.Additions, t.Stats.Deletions),
 			scope: protocol.DiffScopeTurn, turn: i,
 		})
 	}

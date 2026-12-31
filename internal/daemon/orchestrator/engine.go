@@ -595,6 +595,8 @@ func (e *Engine) syncKeepAwake() {
 // does, so a live session restarts when its routing goes stale.
 type AccountPoolRouter interface {
 	SessionRouting(ctx context.Context, providerID, threadID string) (env map[string]string, extraArgs []string, signature string)
+	// WaitForAccounts returns once a session can start, or with why it can't.
+	WaitForAccounts(ctx context.Context, adapter provider.ProviderAdapter, threadID string) error
 }
 
 // SetAccountPoolRouter installs r; nil turns pool routing off.
@@ -653,6 +655,16 @@ func (e *Engine) poolRouting(ctx context.Context, providerID, threadID string) (
 		return nil, nil, ""
 	}
 	return r.SessionRouting(ctx, providerID, threadID)
+}
+
+func (e *Engine) waitForAccounts(ctx context.Context, adapter provider.ProviderAdapter, threadID string) error {
+	e.poolRouterMu.RLock()
+	r := e.poolRouter
+	e.poolRouterMu.RUnlock()
+	if r == nil {
+		return nil
+	}
+	return r.WaitForAccounts(ctx, adapter, threadID)
 }
 
 func applyPoolRouting(req *provider.SessionRequest, env map[string]string, args []string) {
@@ -3796,6 +3808,9 @@ func (e *Engine) ensureSessionAttempt(
 	}
 	mcpPath, codexMCPArgs, mcpHash := e.prepareMCPConfig(ctx, thread)
 	runSkills := e.prepareRunSkills(ctx, thread, cwd)
+	if err := e.waitForAccounts(ctx, adapter, thread.ID); err != nil {
+		return nil, err
+	}
 	poolEnv, poolArgs, poolSignature := e.poolRouting(ctx, adapter.DriverID(), thread.ID)
 	hub := e.askHubSettings(ctx, adapter, modelID)
 	hubSignature := hub.Signature(adapter.DriverID())

@@ -132,7 +132,7 @@ func TestSetupWithoutScripts(t *testing.T) {
 	th.HostID = ""
 	sh.openPage(setupPage, "th-1")
 	advanceFrames(tt, 300*time.Millisecond)
-	if !tt.HasText("No setup scripts") || tt.HasText("Run Setup again") || tt.HasText("not_found: not found") {
+	if !tt.HasText("No setup scripts") || tt.HasText("Run Setup again") || tt.HasText("not found") {
 		t.Fatalf("texts %q", tt.Texts())
 	}
 	press(t, tt, "Add scripts")

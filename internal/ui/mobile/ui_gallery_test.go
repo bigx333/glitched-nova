@@ -1480,6 +1480,10 @@ func mobileGalleryScenes() []mobileScene {
 		}},
 		{name: "composer-mention", setup: func(g *mobileGallery) { galOffers(g, "Look at @", 390, 844, 336) }},
 		{name: "composer-mention-small", setup: func(g *mobileGallery) { galOffers(g, "Look at @", 320, 640, 260) }},
+		{name: "composer-chip", setup: func(g *mobileGallery) {
+			g.sh.chips.Add("internal/ui/mobile/composer.go")
+			galOffers(g, "Look at @internal/ui/mobile/composer.go and @", 390, 844, 336)
+		}},
 		{name: "chat-working", setup: openChat(galWorking)},
 		{name: "chat-background", setup: func(g *mobileGallery) {
 			seedBackground(g)

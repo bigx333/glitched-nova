@@ -94,6 +94,7 @@ type Shell struct {
 	Drafts                  map[string]string // the text of the other chats' drafts
 	ComposerEl              ui.Element
 	mentions                thread.MentionSearch
+	chips                   thread.MentionChips
 	draftFiles              *ui.Signal[[]DraftFile] // read through files
 	draftFileKey            int
 	cancelUpload            context.CancelFunc                  // of the upload that runs

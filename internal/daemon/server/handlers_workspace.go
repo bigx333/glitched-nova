@@ -317,7 +317,7 @@ func (s *Server) handleGitRPC(ctx context.Context, req protocol.Request) (any, e
 			return nil, err
 		}
 		if err := s.git.Checkout(git.Asked(ctx), dir, p.Branch, p.Create); err != nil {
-			return nil, err
+			return nil, s.gitRefused(ctx, err)
 		}
 		status, err := s.git.Status(ctx, dir)
 		if err != nil {
@@ -525,7 +525,7 @@ func (s *Server) handleGitRPC(ctx context.Context, req protocol.Request) (any, e
 			Paths: p.Paths, By: git.Person{Name: p.AuthorName, Email: p.AuthorEmail}, Sign: p.Sign,
 		})
 		if err != nil {
-			return nil, err
+			return nil, s.gitRefused(ctx, err)
 		}
 		if status, serr := s.git.Status(ctx, dir); serr == nil {
 			s.emitGitChange(p.ThreadID, dir, status, "invocation")
@@ -579,7 +579,7 @@ func (s *Server) handleGitRPC(ctx context.Context, req protocol.Request) (any, e
 			return nil, err
 		}
 		if err := s.git.Push(git.Asked(ctx), dir, p.Remote, p.Branch, p.SetUpstream); err != nil {
-			return nil, err
+			return nil, s.gitRefused(ctx, err)
 		}
 		return protocol.OKResult{OK: true}, nil
 
