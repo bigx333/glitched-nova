@@ -173,14 +173,15 @@ func (s *AppState) draftsChanged() {
 	}
 }
 
-// AddDraftFile adds a file whose upload ended after its composer was gone. One
-// that shows the chat again by now gets it from TakeArrived.
-func (s *AppState) AddDraftFile(hubID, chat string, file protocol.Attachment) {
+// AddToDraft adds a file whose upload ended after its composer was gone, or the
+// text of one that failed. A composer that shows the chat again by now gets it
+// from TakeArrived.
+func (s *AppState) AddToDraft(hubID, chat string, more ComposerDraft) {
 	hubID = cmp.Or(hubID, s.ActiveHub.Key())
 	key := s.DraftKeyNow(DraftKey(hubID, chat), s.ActiveHub.Key())
 	key = cmp.Or(s.drafts.moved[key], key)
 	if _, id, _ := strings.Cut(key, " "); hubID != s.ActiveHub.Key() || !s.ThreadDeleted(id) {
-		s.addDraft(key, ComposerDraft{Files: []protocol.Attachment{file}})
+		s.addDraft(key, more)
 	}
 }
 

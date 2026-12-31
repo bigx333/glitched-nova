@@ -147,10 +147,15 @@ func withPreviews(c *ui.Context, st *state.AppState, atts []composerAttachment) 
 	return atts
 }
 
+// left reports whether the composer doesn't show the draft at place any more.
+func (cs *composerState) left(st *state.AppState, place *draftPlace) bool {
+	return place != nil && (cs.gone || place != cs.place || place.hub != st.ActiveHub.Key())
+}
+
 // attach adds an uploaded file to the draft that it was picked for.
 func (cs *composerState) attach(st *state.AppState, place *draftPlace, a composerAttachment) {
-	if place != nil && (cs.gone || place != cs.place || place.hub != st.ActiveHub.Key()) {
-		st.AddDraftFile(place.hub, place.chat, a.file())
+	if cs.left(st, place) {
+		st.AddToDraft(place.hub, place.chat, state.ComposerDraft{Files: []protocol.Attachment{a.file()}})
 		return
 	}
 	cs.Attachments.Update(func(prev []composerAttachment) []composerAttachment {

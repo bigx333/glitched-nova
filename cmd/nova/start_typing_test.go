@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"io"
+	"strings"
 	"testing"
 	"time"
 
@@ -193,9 +194,28 @@ func TestAnUploadOutlivesADismissedSetup(t *testing.T) {
 		ID: "launch-1", Kind: protocol.ThreadKindThread, ProjectID: "p-api", InitialPrompt: "Ship the login", StartedAt: time.Now(),
 	})
 	a.st.DismissLaunchToDraft("launch-1")
-	a.st.AddDraftFile("", "launch-1", protocol.Attachment{ID: "f", Filename: "late.txt"})
-	if d := a.st.Draft(state.NewThreadChat("p-api")); d.Text != "Ship the login" || len(d.Files) != 1 {
+	// The upload of a file ends, and that of a long paste fails.
+	a.st.AddToDraft("", "launch-1", state.ComposerDraft{Files: []protocol.Attachment{{ID: "f", Filename: "late.txt"}}})
+	a.st.AddToDraft("", "launch-1", state.ComposerDraft{Text: "a long paste"})
+	if d := a.st.Draft(state.NewThreadChat("p-api")); d.Text != "Ship the login\n\na long paste" || len(d.Files) != 1 {
 		t.Errorf("the draft is %+v", d)
+	}
+	a.Key(ui.Cmd, ui.KeyN)
+	a.settle()
+	a.startsIn("after the upload", "api")
+	a.st.AddToDraft("", "launch-1", state.ComposerDraft{Text: "another one"})
+	a.settle()
+	if info, _ := a.AccessNamed(composerPrompt); info.Value != "Ship the login\n\na long paste\n\nanother one" {
+		t.Errorf("the open composer has %q", info.Value)
+	}
+
+	// A thread that was deleted keeps nothing.
+	a.st.RemoveThread("th-web")
+	a.st.AddToDraft("", "th-web", state.ComposerDraft{Text: "too late"})
+	for key, d := range a.st.Drafts() {
+		if strings.Contains(d.Text, "too late") {
+			t.Errorf("a deleted thread's text is under %q", key)
+		}
 	}
 }
 

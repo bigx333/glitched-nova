@@ -1615,12 +1615,16 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 					return opts.Placeholder
 				}
 				if opts.isRunning() && busyDeliveryFor(st, cs, opts.ThreadID) == "steer" {
-					return "Steer the agent... (Enter sends into this turn, / for commands, @ for context)"
+					return "Steer the agent... (" + sendKey(st) + " sends into this turn, / for commands, @ for context)"
+				}
+				hint := "/ for commands, @ for context"
+				if enterNewLine(st) {
+					hint += ", " + sendKey(st) + " to send"
 				}
 				if opts.isRunning() {
-					return "Queue a follow-up message... (/ for commands, @ for context)"
+					return "Queue a follow-up message... (" + hint + ")"
 				}
-				return "Ask anything, / for commands, @ for context"
+				return "Ask anything, " + hint
 			}
 			placeholderColorFn := func() style.Color {
 				return pFn().TextMuted // Also a suggested prompt: it isn't typed yet.
@@ -1667,6 +1671,20 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 					return true
 				}
 				nextMods, nextKey, hasNext := state.ResolveShortcut(st, state.ActionComposerSubmitAndNext)
+				allowMods, allowKey, hasAllow := state.ResolveShortcut(st, state.ActionRequestAllow)
+				conflictsWithPermission := hasAllow && key == allowKey && mods == allowMods &&
+					st != nil && cs.takeovers.showsPermission(st.RequestsShownIn(opts.ThreadID))
+				if otherMods, otherKey, ok := otherSendShortcut(st); ok && key == otherKey && mods == otherMods && !conflictsWithPermission {
+					other := ui.Untrack(func() string { return otherDeliveryFor(st, cs, opts) })
+					switch {
+					case doc.Composing():
+					case other != "":
+						submitAs(doc.Markdown(), other)
+					default: // There is one way only.
+						submit(doc.Markdown(), func() { cs.resetDraft("") })
+					}
+					return true
+				}
 				if key != ui.KeyEnter && !(hasNext && key == nextKey && mods == nextMods) {
 					return false
 				}
@@ -1674,9 +1692,6 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 					return true
 				}
 				hasContent := strings.TrimSpace(doc.Markdown()) != "" || len(cs.Attachments.Peek()) > 0 || len(cs.LinkedThreads.Peek()) > 0
-				allowMods, allowKey, hasAllow := state.ResolveShortcut(st, state.ActionRequestAllow)
-				conflictsWithPermission := hasAllow && key == allowKey && mods == allowMods &&
-					st != nil && cs.takeovers.showsPermission(st.RequestsShownIn(opts.ThreadID))
 				switch resolveComposerSubmitKey(key, mods, nextKey, nextMods, hasNext, doc.Composing(), hasContent, conflictsWithPermission) {
 				case composerEnterConsume:
 					return true
@@ -1746,8 +1761,12 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 						OnKey:       onKey,
 						// The arrows go through the messages sent past one that ends in code.
 						KeyFirst: func(key ui.Key, mods ui.Modifiers) bool {
-							return mods == 0 && !doc.Composing() && cs.recalled() && cs.recallKey(st, opts.ThreadID, key)
+							if mods != 0 || doc.Composing() {
+								return false
+							}
+							return cs.recalled() && cs.recallKey(st, opts.ThreadID, key) || key == ui.KeyEnter && enterNewLine(st) && cs.offerKey(st, opts, key)
 						},
+						EnterNewLine: func() bool { return enterNewLine(st) },
 						WindowKey: func(key ui.Key, mods ui.Modifiers) {
 							if st != nil && st.WindowShortcut != nil {
 								st.WindowShortcut(mods, key)
@@ -1911,16 +1930,28 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 						}
 						return runningFn() && hasContentFn() && composerCanSteer(st, cs, opts.ThreadID)
 					}, func() {
-						ui.DynamicOn(func() string {
+						type other struct {
+							delivery string
+							mods     ui.Modifiers
+							key      ui.Key
+							hasKey   bool
+						}
+						ui.DynamicOn(func() other {
 							st.Track(state.DomainData)
+							o := other{delivery: "steer"}
 							if busyDeliveryFor(st, cs, opts.ThreadID) == "steer" {
-								return "queue"
+								o.delivery = "queue"
 							}
-							return "steer"
-						}, func(delivery string) {
+							o.mods, o.key, o.hasKey = otherSendShortcut(st)
+							return o
+						}, func(o other) {
+							delivery := o.delivery
 							label, tip := "Queue", "Queue: send after this turn"
 							if delivery == "steer" {
 								label, tip = "Steer", "Steer: send into the current turn"
+							}
+							if o.hasKey {
+								tip += " (" + state.FormatShortcut(o.mods, o.key) + ")"
 							}
 							busyBtn := theme.ButtonFrame(opts.KeyPrefix+"-busy-send-btn", theme.ButtonSecondary, theme.SizeDefault, false).
 								Style(style.Width(theme.SizeDefault.Height()), style.Padding(0), style.Radius(theme.PillRadius)).
@@ -2148,15 +2179,56 @@ func resolveComposerSubmitKey(key ui.Key, mods ui.Modifiers, nextKey ui.Key, nex
 	return composerEnterUnhandled
 }
 
+func enterNewLine(st *state.AppState) bool { return st != nil && st.Preferences.EnterNewLine }
+
+// sendKey names the key that sends.
+func sendKey(st *state.AppState) string {
+	if enterNewLine(st) {
+		return "Shift+Enter"
+	}
+	return "Enter"
+}
+
+// otherDeliveryFor is the way a message would not go now, or "" when there is
+// one way only.
+func otherDeliveryFor(st *state.AppState, cs *composerState, opts composerOptions) string {
+	switch {
+	case !opts.isRunning() || opts.disabled() || opts.OnSubmitAs == nil || !composerCanSteer(st, cs, opts.ThreadID):
+		return ""
+	case busyDeliveryFor(st, cs, opts.ThreadID) == "steer":
+		return "queue"
+	}
+	return "steer"
+}
+
+// otherSendShortcut is the key that sends by otherDeliveryFor, unless it
+// is also the key of something else. Allowing a request comes before it only while one
+// is shown.
+func otherSendShortcut(st *state.AppState) (ui.Modifiers, ui.Key, bool) {
+	mods, key, ok := state.ResolveShortcut(st, state.ActionComposerSubmitOther)
+	if !ok {
+		return 0, 0, false
+	}
+	for action := range state.DefaultShortcutBindings() {
+		if action == state.ActionComposerSubmitOther || action == state.ActionRequestAllow {
+			continue
+		}
+		if m, k, set := state.ResolveShortcut(st, action); set && m == mods && k == key {
+			return 0, 0, false
+		}
+	}
+	return mods, key, true
+}
+
 func composerSendTooltip(st *state.AppState, submitLabel string) string {
 	if st != nil {
 		st.Track(state.DomainData)
 	}
 	mods, key, ok := state.ResolveShortcut(st, state.ActionComposerSubmitAndNext)
 	if !ok {
-		return submitLabel + " (Enter)"
+		return submitLabel + " (" + sendKey(st) + ")"
 	}
-	return submitLabel + " (Enter · " + state.FormatShortcut(mods, key) + " to send & next)"
+	return submitLabel + " (" + sendKey(st) + " · " + state.FormatShortcut(mods, key) + " to send & next)"
 }
 
 func composerPopupOpen(cs *composerState) bool {
@@ -2485,12 +2557,12 @@ func readAttachmentFile(st *state.AppState, cs *composerState, threadID, rawPath
 }
 
 // uploadLocalFile reads one file and uploads it for the draft at place, calling done exactly once
-// when it has finished, failed or been rejected.
-func uploadLocalFile(st *state.AppState, cs *composerState, threadID, rawPath string, place *draftPlace, done func()) {
-	async := false
+// when it has finished, failed or been rejected, with whether the draft has it.
+func uploadLocalFile(st *state.AppState, cs *composerState, threadID, rawPath string, place *draftPlace, done func(attached bool)) {
+	async, ok := false, false
 	defer func() {
 		if !async {
-			done()
+			done(ok)
 		}
 	}()
 	fullPath, filename, mimeType, data, err := readAttachmentFile(st, cs, threadID, rawPath)
@@ -2526,7 +2598,7 @@ func uploadLocalFile(st *state.AppState, cs *composerState, threadID, rawPath st
 			uploaded, err = send(ctx)
 			return err
 		}, func(uerr error) {
-			defer done()
+			defer func() { done(ok) }()
 			if uerr == nil && strings.TrimSpace(uploaded.ID) == "" {
 				uerr = errors.New("backend returned empty attachment ID")
 			}
@@ -2542,6 +2614,7 @@ func uploadLocalFile(st *state.AppState, cs *composerState, threadID, rawPath st
 			attached.MimeType = cmp.Or(uploaded.MimeType, mimeType)
 			attached.Size = cmp.Or(uploaded.Size, attached.Size)
 			cs.attach(st, place, attached)
+			ok = true
 		})
 	}
 	switch uploader := backend.(type) {
@@ -2561,6 +2634,7 @@ func uploadLocalFile(st *state.AppState, cs *composerState, threadID, rawPath st
 		// Offline fallback when no upload-capable backend is wired.
 		attached.ID = fmt.Sprintf("local-att-%d", time.Now().UnixNano())
 		cs.attach(st, place, attached)
+		ok = true
 	}
 }
 

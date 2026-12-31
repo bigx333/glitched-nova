@@ -87,10 +87,12 @@ func (s *AppState) launchDraft(pl *PendingLaunch) ComposerDraft {
 func (s *AppState) DismissLaunchToDraft(id string) {
 	r := s.ActiveRoute()
 	shown := r.Kind == RouteThread && r.ID == id
-	d := s.DismissPendingLaunch(id)
+	d := s.launchDraft(s.PendingLaunch(id))
 	if d.Empty() {
+		s.DismissPendingLaunch(id)
 		return
 	}
+	// The draft is there before the thread goes and a new one opens.
 	to := DraftKey(s.ActiveHub.Key(), NewThreadChat(d.Start.ProjectID))
 	s.addDraft(to, d)
 	if s.drafts.moved == nil {
@@ -99,7 +101,9 @@ func (s *AppState) DismissLaunchToDraft(id string) {
 	s.drafts.moved[DraftKey(s.ActiveHub.Key(), id)] = to
 	if shown {
 		s.addedProject = d.Start.ProjectID
-	} else {
+	}
+	s.DismissPendingLaunch(id)
+	if !shown {
 		s.PushToast(ToastInfo, "Your message is kept", "It is in the composer of a new thread.")
 	}
 }
