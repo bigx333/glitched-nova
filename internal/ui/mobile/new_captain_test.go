@@ -222,3 +222,29 @@ func TestNewCaptainKeepsItsPicks(t *testing.T) {
 		t.Errorf("the next one opens with access %q", p.PermissionMode)
 	}
 }
+
+// Until the sandbox has reported its models the hub's are offered, and what is
+// picked of them stays if the sandbox has it.
+func TestNewCaptainPicksBeforeTheSandboxAnswers(t *testing.T) {
+	hub, st, sh, tt := captainPhone(t)
+	sh.NewCaptainHostProvs["box"] = true // Asked, without an answer yet.
+	press(t, tt, "Host box")
+	advanceFrames(tt, time.Second)
+	openCaptainModels(t, tt)
+	press(t, tt, "Fast")
+	advanceFrames(tt, time.Second)
+	picked := sh.newCaptainParams(st)
+	if picked.Speed != protocol.ModelSpeedFast {
+		t.Fatalf("Fast didn't stay: %+v", picked)
+	}
+	st.Touch(state.DomainData)
+	advanceFrames(tt, time.Second)
+	mod, _ := findMobileModelInfo(st, "", picked.ProviderID, picked.ModelID)
+	st.SetHostProviders("box", []protocol.ProviderInfo{{ID: mod.ProviderID, Available: true, Authenticated: true, Models: []protocol.ModelInfo{{ID: "other", ProviderID: mod.ProviderID, Name: "Other", Enabled: true}, mod}}})
+	advanceFrames(tt, time.Second)
+	sh.modelSheetSig.Set(false)
+	advanceFrames(tt, time.Second)
+	if got := launchedCaptain(t, hub, tt); got.HostID != "box" || got.ModelID != picked.ModelID || got.Speed != protocol.ModelSpeedFast {
+		t.Errorf("launched %+v, picked %+v", got, picked)
+	}
+}

@@ -337,6 +337,7 @@ func listedMobileModel(st *state.AppState, hostID, provID, modelID string) (stri
 func availableModels(st *state.AppState, hostID string) []protocol.ModelInfo {
 	var list []protocol.ModelInfo
 	if st != nil {
+		hostID = st.CatalogHost(hostID)
 		list = st.ModelsForHost(hostID)
 		for _, pr := range st.ProvidersForHost(hostID) {
 			if pr.Available && pr.Authenticated && !slices.ContainsFunc(list, func(m protocol.ModelInfo) bool { return m.ProviderID == pr.ID }) {
@@ -432,7 +433,7 @@ func isDefaultMobileModel(st *state.AppState, hostID string, mod protocol.ModelI
 	if st == nil || mod.ID == "" {
 		return false
 	}
-	for _, pr := range st.ProvidersForHost(hostID) {
+	for _, pr := range st.ProvidersForHost(st.CatalogHost(hostID)) {
 		if pr.ID == mod.ProviderID && pr.DefaultModel != "" && pr.DefaultModel == mod.ID {
 			return true
 		}
