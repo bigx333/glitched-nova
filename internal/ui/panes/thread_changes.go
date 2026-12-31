@@ -1,6 +1,7 @@
 package panes
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"path"
@@ -56,7 +57,28 @@ type Changes struct {
 	PRTitle   *ui.Signal[string]
 	PRBody    *ui.Signal[string]
 	PRDraft   *ui.Signal[bool]
-	suggested string // what SuggestPRTitle wrote
+	suggested PRText // what SuggestPR wrote
+	// PRNote says what CreatePR does first, and what the pull request won't have.
+	PRNote *ui.Signal[string]
+	// Unsent is what GitHub doesn't have of the thread's work, or "". See
+	// protocol.GitStatus.Unsent.
+	Unsent *ui.Signal[string]
+}
+
+// PRText is the title and description of a pull request to be.
+type PRText struct{ Title, Body string }
+
+// Suggest puts next into the fields, but not over what the user wrote: only
+// where there is nothing, or what was suggested before. It returns what counts as
+// suggested from now on.
+func (was PRText) Suggest(title, body *ui.Signal[string], next PRText) PRText {
+	if cur := title.Peek(); strings.TrimSpace(cur) == "" || cur == was.Title {
+		title.Set(next.Title)
+	}
+	if cur := body.Peek(); strings.TrimSpace(cur) == "" || cur == was.Body {
+		body.Set(next.Body)
+	}
+	return next
 }
 
 func NewChanges() *Changes {
@@ -75,6 +97,8 @@ func NewChanges() *Changes {
 		PRTitle:   ui.NewSignal(""),
 		PRBody:    ui.NewSignal(""),
 		PRDraft:   ui.NewSignal(false),
+		PRNote:    ui.NewSignal(""),
+		Unsent:    ui.NewSignal(""),
 	}
 }
 
@@ -138,8 +162,8 @@ func (s *Changes) OnlyDrafts() *Changes {
 	next := NewChanges()
 	next.CommitMsg, next.PRTitle, next.PRBody, next.PRDraft = s.CommitMsg, s.PRTitle, s.PRBody, s.PRDraft
 	next.Busy, next.BusyLabel, next.ActionErr, next.onScreen = s.Busy, s.BusyLabel, s.ActionErr, s.onScreen
-	if title := s.PRTitle.Peek(); title == s.suggested && !s.Busy.Peek() {
-		s.PRTitle.Set("") // The thread may have another name by then.
+	if !s.Busy.Peek() {
+		s.suggested = s.suggested.Suggest(s.PRTitle, s.PRBody, PRText{}) // There may be other commits by then.
 	}
 	return next
 }
@@ -244,9 +268,11 @@ func (s *Changes) Load(st *state.AppState, run state.RunCall, threadID string) {
 	req := s.request(st, threadID)
 	var turns protocol.GitTurnsResult
 	var diff protocol.GitDiffResult
+	unsent := ""
 	hub := st.PinHub()
 	run(changesTimeout, func(ctx context.Context) error {
 		_ = hub.Call(ctx, protocol.MethodGitTurns, protocol.IDParams{ID: req.ThreadID}, &turns)
+		unsent, _ = req.status(ctx, hub)
 		return hub.Call(ctx, protocol.MethodGitDiff, req.GitDiffParams, &diff)
 	}, func(err error) {
 		s.Loading.Set(false)
@@ -267,6 +293,7 @@ func (s *Changes) Load(st *state.AppState, run state.RunCall, threadID string) {
 			return
 		}
 		s.Loaded.Set(true)
+		s.Unsent.Set(unsent)
 		if len(turns.Turns) > 0 {
 			s.Turns = turns.Turns
 		}
@@ -276,6 +303,24 @@ func (s *Changes) Load(st *state.AppState, run state.RunCall, threadID string) {
 		}
 		s.Bump()
 	})
+}
+
+// status asks what GitHub doesn't have, and how many files aren't committed.
+// Both are empty if the hub doesn't say.
+func (r changesRequest) status(ctx context.Context, hub state.Backend) (unsent string, uncommitted int) {
+	return gitUnsent(ctx, hub, protocol.GitStatusParams{HostID: r.HostID, WorktreePath: r.WorktreePath, ThreadID: r.ThreadID})
+}
+
+func gitUnsent(ctx context.Context, hub state.Backend, p protocol.GitStatusParams) (unsent string, uncommitted int) {
+	var now protocol.GitStatus
+	if hub.Call(ctx, protocol.MethodGitStatus, p, &now) != nil {
+		return "", 0
+	}
+	return now.Unsent(), now.UncommittedFiles()
+}
+
+func (t diffGitTarget) status(ctx context.Context, hub state.Backend) (unsent string, uncommitted int) {
+	return gitUnsent(ctx, hub, protocol.GitStatusParams{HostID: t.HostID, WorktreePath: t.WorktreePath, ThreadID: t.ThreadID})
 }
 
 // start marks a call as under way, unless there is one.
@@ -394,8 +439,15 @@ func (s *Changes) Push(st *state.AppState, run state.RunCall, threadID string) {
 	if !s.start(GitPushing) {
 		return
 	}
-	target, hub, tell := diffGitTargetFor(st, threadID), st.PinHub(), teller(st)
-	run(changesTimeout, func(ctx context.Context) error { return target.push(ctx, hub) }, func(err error) {
+	target, hub, epoch, tell := diffGitTargetFor(st, threadID), st.PinHub(), st.HubEpoch(), teller(st)
+	unsent, uncommitted := "", 0
+	run(changesTimeout, func(ctx context.Context) error {
+		if err := target.push(ctx, hub); err != nil {
+			return err
+		}
+		unsent, uncommitted = target.status(ctx, hub)
+		return nil
+	}, func(err error) {
 		s.end()
 		if err != nil {
 			s.fail(tell, "Push failed", err.Error(), err.Error())
@@ -405,22 +457,74 @@ func (s *Changes) Push(st *state.AppState, run state.RunCall, threadID string) {
 		if target.Branch != "" {
 			body = fmt.Sprintf("Pushed %s to origin", target.Branch)
 		}
+		if uncommitted > 0 {
+			body += " · " + protocol.CountOf(uncommitted, "file") + " uncommitted"
+		}
+		if st.HubEpoch() == epoch {
+			s.Unsent.Set(unsent)
+		}
 		tell(state.ToastSuccess, "Pushed", body)
 	})
 }
 
-// SuggestPRTitle writes a title for a pull request, if there is none.
-func (s *Changes) SuggestPRTitle(st *state.AppState, threadID string) {
-	if strings.TrimSpace(s.PRTitle.Peek()) != "" {
-		return
-	}
+// SuggestPR writes a title and a description for a pull request from the
+// commits it would have, where the user wrote none. Nothing comes from the chat:
+// others can read a pull request.
+func (s *Changes) SuggestPR(st *state.AppState, run state.RunCall, threadID string) {
 	target := diffGitTargetFor(st, threadID)
-	if target.ThreadTitle != "" {
-		s.PRTitle.Set(target.ThreadTitle)
-	} else if target.Branch != "" {
-		s.PRTitle.Set(target.Branch)
+	hub, run := st.OnHub(run)
+	var d protocol.PullDraft
+	run(0, func(ctx context.Context) error {
+		return hub.Call(ctx, protocol.MethodPRDraft, protocol.PullDraftParams{HostID: target.HostID, WorktreePath: target.WorktreePath, ThreadID: target.ThreadID, HeadBranch: target.Branch, BaseBranch: target.BaseBranch}, &d)
+	}, func(err error) {
+		if s.Busy.Peek() {
+			return // It is being sent as it is.
+		}
+		next := PRText{d.Title, d.Body}
+		if next.Title == "" {
+			next.Title = target.Branch // An older Nova, or no commits yet.
+		}
+		s.suggested = s.suggested.Suggest(s.PRTitle, s.PRBody, next)
+		s.PRNote.Set("")
+		if err == nil {
+			s.PRNote.Set(PRNoteOf(d))
+		}
+	})
+}
+
+// PRNoteOf says what opening the pull request does first, and what it won't
+// have.
+func PRNoteOf(d protocol.PullDraft) string {
+	var out []string
+	switch {
+	case !d.Local:
+	case d.Known && d.Commits == 0:
+		out = append(out, fmt.Sprintf("%s has no commits that %s doesn't have.", d.Branch, d.Base))
+	default:
+		out = append(out, fmt.Sprintf("Pushes %s first.", d.Branch))
 	}
-	s.suggested = s.PRTitle.Peek()
+	if n := d.Uncommitted; n > 0 {
+		out = append(out, protocol.CountOf(n, "file")+" uncommitted, which it won't have.")
+	}
+	return strings.Join(out, " ")
+}
+
+// CreatedPR is the toast about a new pull request.
+func CreatedPR(created protocol.PRCreateResult, title string) (head, body string) {
+	head, body = "PR created", cmp.Or(strings.TrimSpace(created.Title), title)
+	if created.Number > 0 {
+		head = fmt.Sprintf("PR #%d created", created.Number)
+	}
+	if created.Pushed != "" {
+		head = "Pushed " + created.Pushed + ", " + head
+	}
+	if n := created.Uncommitted; n > 0 {
+		body += " · " + protocol.CountOf(n, "file") + " uncommitted, not in it"
+	}
+	if u := strings.TrimSpace(created.URL); u != "" {
+		body += " — " + u
+	}
+	return head, body
 }
 
 // CreatePR opens a pull request with PRTitle, PRBody and PRDraft. ok runs if
@@ -444,11 +548,17 @@ func (s *Changes) CreatePR(st *state.AppState, run state.RunCall, threadID strin
 		Draft:      s.PRDraft.Peek(),
 		ThreadID:   target.ThreadID,
 	}
-	var created protocol.PullRequest
+	var created protocol.PRCreateResult
+	unsent := ""
 	run(changesTimeout, func(ctx context.Context) error {
-		return hub.Call(ctx, protocol.MethodPRCreate, params, &created)
+		err := hub.Call(ctx, protocol.MethodPRCreate, params, &created)
+		unsent, _ = target.status(ctx, hub) // It may be pushed even so.
+		return err
 	}, func(err error) {
 		s.end()
+		if st.HubEpoch() == epoch {
+			s.Unsent.Set(unsent)
+		}
 		if err != nil {
 			s.fail(tell, "Create PR failed", err.Error(), err.Error())
 			return
@@ -457,18 +567,9 @@ func (s *Changes) CreatePR(st *state.AppState, run state.RunCall, threadID strin
 		s.PRBody.Set("")
 		ok()
 		if created.ID != "" && st.HubEpoch() == epoch {
-			st.AddCreatedPull(created)
+			st.AddCreatedPull(created.PullRequest)
 		}
-		toast, body := "PR created", strings.TrimSpace(created.Title)
-		if created.Number > 0 {
-			toast = fmt.Sprintf("PR #%d created", created.Number)
-		}
-		if body == "" {
-			body = title
-		}
-		if u := strings.TrimSpace(created.URL); u != "" {
-			body += " — " + u
-		}
+		toast, body := CreatedPR(created, title)
 		tell(state.ToastSuccess, toast, body)
 	})
 }

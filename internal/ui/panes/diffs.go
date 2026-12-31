@@ -526,11 +526,19 @@ func (m *Manager) renderDiffs(st *state.AppState, threadID string, tab state.Pan
 							return
 						}
 						ds.gitPanel.Set("pr")
-						ds.SuggestPRTitle(st, threadID)
+						ds.SuggestPR(st, m.runCall(c, st), threadID)
 					})
 			})
 		})
 		theme.Divider()
+
+		ui.DynamicOn(ds.Unsent.Get, func(unsent string) {
+			if unsent != "" {
+				theme.Label(theme.Small, unsent, style.Palette.TextMuted).Key("diff-unsent-"+key).
+					Style(style.Width(style.Fill), style.Padding(theme.Space4, theme.Space12), style.SingleLine(true), style.NoShrink(true))
+				theme.Divider()
+			}
+		})
 
 		// Contextual batch review strip when queued comments are pending
 		ui.DynamicOn(func() int {
@@ -751,13 +759,18 @@ func renderGitPRStrip(c *ui.Context, m *Manager, st *state.AppState, ds *diffsPa
 						ds.ActionErr.Set("")
 					})
 			})
-			bodyInp := theme.Field(ds.PRBody, theme.FieldSpec{Size: theme.SizeCompact}).
+			bodyInp := ui.TextArea(ds.PRBody).Lines(2, 6).
 				Placeholder("Optional description / summary...")
 			bodyInp.Disabled(ds.Busy).
 				Key("diff-pr-body-" + key).
 				Ref(&ds.prBodyInput).
 				Label("PR description").
 				Style(style.Width(style.Fill))
+			ui.DynamicOn(ds.PRNote.Get, func(note string) {
+				if note != "" {
+					theme.Label(theme.Small, note, style.Palette.TextMuted).Style(style.Width(style.Fill))
+				}
+			})
 
 			ui.Show(func() bool { return ds.ActionErr.Get() != "" }, func() {
 				ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space6), style.Padding(theme.Space4, theme.Space8), style.Radius(theme.ControlRadius), dangerSoftBg()).Children(func() {

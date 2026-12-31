@@ -76,7 +76,7 @@ func (s *Shell) runCommand(st *state.AppState, threadID, text string) bool {
 		if checkpoint != "" {
 			to = "checkpoint " + checkpoint
 		}
-		askFirst(st, "Roll back?", "The files in this thread's folder go back to "+to+". What changed since then is lost, and a run that is going stops.", "Roll back", true, func() {
+		st.AskHere("Roll back?", "The files in this thread's folder go back to "+to+". What changed since then is lost, and a run that is going stops.", "Roll back", true, func() {
 			thread.RollbackThread(st, threadID, checkpoint, s.history(st, threadID).Reload)
 		})
 	default:

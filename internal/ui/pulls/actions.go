@@ -8,7 +8,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/ui"
+
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/panes"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/thread"
 )
@@ -28,8 +31,47 @@ func (m *State) StartingThread(prID string) func() bool {
 }
 func (m *State) Creating() func() bool { return m.sending.Has("create") }
 
-// Merge squashes and merges a pull request.
-func (m *State) Merge(st *state.AppState, prID string) {
+// AskMerge asks whether to squash and merge a pull request, and does it: at the
+// commit that is known now, whatever is pushed while the question is there.
+func (m *State) AskMerge(st *state.AppState, prID string) {
+	pr := Find(st, prID)
+	if pr == nil || Conflicts(pr) != "" {
+		return
+	}
+	seen := pr.HeadSHA
+	st.AskHere("Squash and merge?", mergeQuestion(pr), "Merge", false, func() { m.merge(st, prID, seen) })
+}
+
+// mergeQuestion names the branches, and what isn't in order.
+func mergeQuestion(pr *protocol.PullRequest) string {
+	body := fmt.Sprintf("#%d %s\n\nThe commits of %s become one on %s.", pr.Number, pr.Title, pr.HeadBranch, pr.BaseBranch)
+	var not []string
+	sum := SummarizeChecks(pr.Checks)
+	if n := sum.Failed; n > 0 {
+		not = append(not, protocol.CountOf(n, "check")+" failed.")
+	}
+	if n := sum.Pending; n > 0 {
+		not = append(not, protocol.CountOf(n, "check")+" not finished.")
+	}
+	if len(pr.Checks) == 0 {
+		not = append(not, "It has no checks.")
+	}
+	if pr.ReviewDecision == "CHANGES_REQUESTED" {
+		not = append(not, "A review asks for changes.")
+	}
+	if pr.Draft || pr.State == protocol.PullStateDraft {
+		not = append(not, "It is still a draft.")
+	}
+	if pr.Mergeable == "UNKNOWN" {
+		not = append(not, "GitHub doesn't know yet whether it has conflicts.")
+	}
+	if len(not) > 0 {
+		body += "\n\n" + strings.Join(not, " ")
+	}
+	return body
+}
+
+func (m *State) merge(st *state.AppState, prID, seen string) {
 	pr := Find(st, prID)
 	if pr == nil {
 		return
@@ -44,10 +86,14 @@ func (m *State) Merge(st *state.AppState, prID string) {
 			RepoPath: repoPath,
 			Number:   num,
 			Method:   "squash",
+			HeadSHA:  seen,
 		}, nil)
 	}, func(err error) {
 		if err != nil {
 			st.PushToast(state.ToastError, "Merge failed", err.Error())
+			if pr := Find(st, prID); pr != nil {
+				m.FetchDetail(st, *pr, true) // It may have other commits, or conflicts.
+			}
 			return
 		}
 		if pr := Find(st, prID); pr != nil {
@@ -245,6 +291,25 @@ func (m *State) StartThread(st *state.AppState, prID string, open func(threadID 
 	if prompt == "" {
 		prompt = fmt.Sprintf("Review PR #%d: %s", cur.Number, cur.Title)
 	}
+	m.startThread(st, cur, prompt, func() { clearSent(draft, written) }, open)
+}
+
+// ResolveConflicts starts a thread that resolves the conflicts of a pull
+// request, and calls open with it.
+func (m *State) ResolveConflicts(st *state.AppState, prID string, open func(threadID string)) {
+	pr := Find(st, prID)
+	if pr == nil || Conflicts(pr) == "" {
+		return
+	}
+	// Anyone can write the title and name the branch, so the prompt has neither.
+	m.startThread(st, pr, fmt.Sprintf("Pull request #%[1]d has conflicts with %[2]s, so it can't be merged. "+
+		"Its branch is checked out here. Fetch origin, merge origin/%[2]s into it and resolve the conflicts so that both sides keep what they are for. "+
+		"Run the tests that the conflicts touch, commit, and push the branch without force. Don't merge the pull request itself. "+
+		"If the two sides contradict each other, or you can't push, stop and say so.", pr.Number, pr.BaseBranch), func() {}, open)
+}
+
+func (m *State) startThread(st *state.AppState, cur *protocol.PullRequest, prompt string, sent func(), open func(threadID string)) {
+	prID := cur.ID
 	params := thread.NewThreadParams(st, protocol.ThreadCreateParams{
 		ProjectID:     cur.ProjectID,
 		Title:         fmt.Sprintf("PR #%d: %s", cur.Number, cur.Title),
@@ -259,7 +324,7 @@ func (m *State) StartThread(st *state.AppState, prID string, open func(threadID 
 		return err
 	}, func() {
 		if created.ID != "" {
-			clearSent(draft, written)
+			sent()
 		}
 	}, func(err error) {
 		if err != nil {
@@ -287,12 +352,7 @@ func (m *State) Create(st *state.AppState, done func(prID string)) {
 	if title == "" {
 		return
 	}
-	projectID, repoPath := m.NewProject.Peek(), ""
-	for _, pr := range st.Projects {
-		if pr.ID == projectID && NoPullsFrom(st, pr) == "" {
-			repoPath = pr.RootPath
-		}
-	}
+	projectID, repoPath := m.NewProject.Peek(), m.newRepo(st)
 	if repoPath == "" {
 		st.PushToast(state.ToastWarning, "Choose a project", "A pull request is opened from a project's folder on this hub's machine.")
 		return
@@ -305,7 +365,7 @@ func (m *State) Create(st *state.AppState, done func(prID string)) {
 		BaseBranch: cmp.Or(strings.TrimSpace(m.NewBase.Peek()), "main"),
 		Draft:      m.NewDraft.Peek(),
 	}
-	var created protocol.PullRequest
+	var created protocol.PRCreateResult
 	var refreshed protocol.PRListResult
 	var refreshedOK bool
 	m.send(st, "create", func(ctx context.Context, hub state.Backend) error {
@@ -330,12 +390,73 @@ func (m *State) Create(st *state.AppState, done func(prID string)) {
 		}
 		if created.ID != "" {
 			if !slices.ContainsFunc(st.Pulls, func(x protocol.PullRequest) bool { return x.ID == created.ID }) {
-				st.Pulls = append([]protocol.PullRequest{created}, st.Pulls...)
+				st.Pulls = append([]protocol.PullRequest{created.PullRequest}, st.Pulls...)
 			}
 		}
 		done(created.ID)
 		st.Touch(state.DomainData)
-		st.PushToast(state.ToastSuccess, "Pull request created", cmp.Or(strings.TrimSpace(created.ID), title))
+		head, body := panes.CreatedPR(created, title)
+		st.PushToast(state.ToastSuccess, head, body)
+	})
+}
+
+// newRepo is the folder of the project that a new pull request is for, or "".
+func (m *State) newRepo(st *state.AppState) string {
+	for _, pr := range st.Projects {
+		if pr.ID == m.NewProject.Peek() && NoPullsFrom(st, pr) == "" {
+			return pr.RootPath
+		}
+	}
+	return ""
+}
+
+// KeepSuggesting writes the title and description of a new pull request from
+// its commits, while open and as its project and branches change, but not
+// over what the user wrote.
+func (m *State) KeepSuggesting(st *state.AppState, open func() bool) {
+	type from struct {
+		open                bool
+		project, head, base string
+	}
+	now := func() from { return from{open(), m.NewProject.Get(), m.NewHead.Get(), m.NewBase.Get()} }
+	ui.Watch(now, func(f, _ from) {
+		if f.open {
+			m.suggestNew(st)
+		}
+	})
+	if ui.Untrack(open) {
+		m.suggestNew(st)
+	}
+}
+
+func (m *State) suggestNew(st *state.AppState) {
+	if m.asking {
+		m.askAgain = true
+		return
+	}
+	repo := m.newRepo(st)
+	if repo == "" {
+		return
+	}
+	m.asking, m.askAgain = true, false
+	var d protocol.PullDraft
+	call(st, func(ctx context.Context, hub state.Backend) error {
+		return hub.Call(ctx, protocol.MethodPRDraft, protocol.PullDraftParams{WorktreePath: repo, HeadBranch: strings.TrimSpace(m.NewHead.Peek()), BaseBranch: strings.TrimSpace(m.NewBase.Peek())}, &d)
+	}, func(err error) {
+		m.asking = false
+		if m.askAgain {
+			m.suggestNew(st)
+			return
+		}
+		if m.Creating()() {
+			return
+		}
+		note := ""
+		if err == nil {
+			note = panes.PRNoteOf(d)
+		}
+		m.NewNote.Set(note)
+		m.suggested = m.suggested.Suggest(m.NewTitle, m.NewBody, panes.PRText{Title: d.Title, Body: d.Body})
 	})
 }
 

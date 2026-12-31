@@ -14,6 +14,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/panes"
 	"glitched-nova/internal/ui/state"
 )
 
@@ -54,7 +55,11 @@ type State struct {
 	NewBase    *ui.Signal[string]
 	NewDraft   *ui.Signal[bool]
 	NewProject *ui.Signal[string]
-	autoBase   string // the base the project gave
+	autoBase   string             // the base the project gave
+	NewNote    *ui.Signal[string] // what is done first, see panes.PRNoteOf
+	suggested  panes.PRText
+	asking     bool // for a suggestion
+	askAgain   bool // as the branches changed since
 
 	sending *state.InFlight
 }
@@ -80,6 +85,7 @@ func New() *State {
 		NewBase:       ui.NewSignal("main"),
 		NewDraft:      ui.NewSignal(false),
 		NewProject:    ui.NewSignal(""),
+		NewNote:       ui.NewSignal(""),
 		sending:       &state.InFlight{},
 	}
 }
@@ -95,7 +101,7 @@ func (m *State) OnlyDrafts() *State {
 		d.Event.Set(0)
 	}
 	next.NewTitle, next.NewBody, next.NewHead, next.NewBase = m.NewTitle, m.NewBody, m.NewHead, m.NewBase
-	next.NewDraft, next.NewProject, next.autoBase = m.NewDraft, m.NewProject, m.autoBase
+	next.NewDraft, next.NewProject, next.autoBase, next.suggested = m.NewDraft, m.NewProject, m.autoBase, m.suggested
 	return next
 }
 
