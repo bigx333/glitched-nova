@@ -326,10 +326,6 @@ func bootstrapNovad(
 		ReportProgress(ctx, "bootstrap_novad", "Setting up sandbox daemon", err.Error(), "error")
 		return EndpointInfo{}, err
 	}
-	endHung := ""
-	if EndsHungNovad(ctx) {
-		endHung = " --end-hung"
-	}
 	launchCmd := fmt.Sprintf(
 		`export PATH="%s" IS_SANDBOX=1 && `+
 			// 077 is for the files with secrets only: novad and every program
@@ -338,7 +334,7 @@ func bootstrapNovad(
 			`{ (umask 077; %s); NOVAD_BIN=%s; [ -x "$NOVAD_BIN" ] || NOVAD_BIN="$(command -v novad 2>/dev/null || echo %s)"; `+
 			`NOVAD_DIR="$(dirname "$NOVAD_BIN")"; `+
 			`if [ -f "$NOVAD_DIR/libSqlitecore.so" ]; then export MYGO_NATIVE_SQLITECORE="$NOVAD_DIR/libSqlitecore.so" LD_LIBRARY_PATH="$NOVAD_DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"; fi; `+
-			`nohup "$NOVAD_BIN" daemon --data-dir %s --listen %s --remote-token-file %s/remote-token --take-over %s%s >>%s/novad.log 2>&1 </dev/null & }`,
+			`nohup "$NOVAD_BIN" daemon --data-dir %s --listen %s --remote-token-file %s/remote-token --take-over %s >>%s/novad.log 2>&1 </dev/null & }`,
 		remoteNovadLaunchPath,
 		hostAuthSyncShellSnippet,
 		remoteNovadPath,
@@ -347,7 +343,6 @@ func bootstrapNovad(
 		shellQuote(listenAddr),
 		remoteNovadData,
 		staged,
-		endHung,
 		remoteNovadData,
 	)
 	execEnv := make(map[string]string, len(launchEnv))

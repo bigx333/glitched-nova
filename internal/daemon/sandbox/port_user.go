@@ -70,3 +70,26 @@ func AskNovad(port int, exec func(protocol.SandboxExecParams) (protocol.SandboxE
 	}
 	return health, err
 }
+
+// NovadRuns reports whether the hub's novad runs in a sandbox, also if it doesn't
+// listen yet.
+func NovadRuns(port int, exec func(protocol.SandboxExecParams) (protocol.SandboxExecResult, error)) (bool, error) {
+	out, err := printed(exec, fmt.Sprintf(`for d in /proc/[0-9]*; do case "$(readlink "$d/exe" 2>/dev/null)" in */novad|*"/novad (deleted)") `+
+		`case "$(tr '\0' ' ' 2>/dev/null <"$d/cmdline")" in *" daemon "*":%d "*) echo runs; exit 0;; esac;; esac; done; echo none`, port))
+	return out == "runs", err
+}
+
+// BootID is another one after each boot of a sandbox's machine.
+func BootID(exec func(protocol.SandboxExecParams) (protocol.SandboxExecResult, error)) (string, error) {
+	return printed(exec, "cat /proc/sys/kernel/random/boot_id")
+}
+
+// printed returns what a command prints, which has to be something.
+func printed(exec func(protocol.SandboxExecParams) (protocol.SandboxExecResult, error), command string) (string, error) {
+	res, err := exec(protocol.SandboxExecParams{TimeoutSeconds: 10, Command: command})
+	out := strings.TrimSpace(res.Stdout)
+	if err == nil && (res.TimedOut || res.ExitCode != 0 || out == "") {
+		err = fmt.Errorf("no clear answer (exit %d): %s", res.ExitCode, strings.TrimSpace(res.Stderr))
+	}
+	return out, err
+}

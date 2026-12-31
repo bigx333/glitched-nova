@@ -33,8 +33,7 @@ import (
 // without the data directory's lock, "!" for one that doesn't stop, and "+" for
 // one that is still starting. "~" is for one whose lock and database are open, but
 // whose lock isn't seen, and "^" for one that has closed the database already. "%"
-// is for one that gives up its lock and its port, but doesn't stop, and "&" for one
-// that gives up only its port.
+// is for one that gives up its lock and its port, but doesn't stop.
 const envTestNovad = "NOVAD_TEST_RUN_AS"
 
 func TestMain(m *testing.M) {
@@ -52,7 +51,7 @@ func actAsNovad(as string) {
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, syscall.SIGTERM)
 	df, _ := parseDaemonFlags(os.Args[2:], os.Stderr, os.Stderr)
-	answer := strings.TrimRight(as, "?!+~^%&")
+	answer := strings.TrimRight(as, "?!+~^%")
 	locked := df.dataDir
 	if strings.HasSuffix(as, "+") {
 		locked = filepath.Join(df.dataDir, "novad-starts")
@@ -105,10 +104,8 @@ func actAsNovad(as string) {
 	<-stop
 	if strings.HasSuffix(as, "%") {
 		_, _ = lock.Unlock(), ln.Close()
-	} else if strings.HasSuffix(as, "&") {
-		_ = ln.Close()
 	}
-	if strings.ContainsAny(as, "!%&") { // doesn't stop
+	if strings.HasSuffix(as, "!") || strings.HasSuffix(as, "%") { // doesn't stop
 		select {}
 	}
 }
@@ -136,12 +133,7 @@ func startNovad(t *testing.T, cwd, exe, as string, args ...string) *exec.Cmd {
 // take is takeOver, without what the caller has to give up.
 func take(t *testing.T, dir, addr, staged, active string) (kept bool, err error) {
 	t.Helper()
-	return takeOr(t, dir, addr, staged, active, false)
-}
-
-func takeOr(t *testing.T, dir, addr, staged, active string, endHung bool) (kept bool, err error) {
-	t.Helper()
-	claim, lock, err := takeOver(t.Context(), dir, addr, staged, active, endHung)
+	claim, lock, err := takeOver(t.Context(), dir, addr, staged, active)
 	claim.Release()
 	_ = lock.Unlock()
 	return claim == nil && err == nil, err
@@ -317,7 +309,7 @@ func TestTakeOver(t *testing.T) {
 				}
 			}
 
-			claim, lock, err := takeOver(t.Context(), dir, addr, staged, " "+active, false)
+			claim, lock, err := takeOver(t.Context(), dir, addr, staged, " "+active)
 			kept := claim == nil && err == nil
 			fails := strings.ReplaceAll(tc.fails, "{pid}", fmt.Sprint(old.Process.Pid))
 			if kept != tc.kept || (err != nil) != (fails != "") || err != nil && !strings.Contains(err.Error(), fails) {
@@ -630,13 +622,8 @@ func TestTakeOverLeavesAFrozenNovadAlone(t *testing.T) {
 			t.Errorf("%s: kept %v, error %v", token, kept, err)
 		}
 	}
-	// The user stopped the sandbox before this start, and the novad recovers meanwhile.
-	time.AfterFunc(time.Second, func() { _ = cmd.Process.Signal(syscall.SIGCONT) })
-	if err := lifecycle.WriteRemoteToken(staged, "its-token"); err != nil {
+	if err := cmd.Process.Signal(syscall.SIGCONT); err != nil {
 		t.Fatal(err)
-	}
-	if kept, err := takeOr(t, dir, addr, staged, active, true); !kept || err != nil {
-		t.Errorf("it recovers in time: kept %v, error %v", kept, err)
 	}
 	askNovadTimeout = origAsk
 	if kept, err := takeWith("its-token"); !kept || err != nil {
@@ -670,65 +657,5 @@ func TestStartThatFailsAfterTheOldNovadStoppedIsReported(t *testing.T) {
 	}
 	if _, err := os.Stat(staged); !os.IsNotExist(err) {
 		t.Errorf("the token of this attempt is still there: %v", err)
-	}
-}
-
-// Once the user has stopped the sandbox, a start ends a novad that doesn't answer, or
-// doesn't end, and nothing else. Boat keeps the processes across a stop.
-func TestTakeOverEndsAHungNovadAfterAStop(t *testing.T) {
-	exe, otherVersion := needsProc(t)
-	origStop, origAsk, origPatience := oldNovadStopTimeout, askNovadTimeout, hungNovadPatience
-	oldNovadStopTimeout, askNovadTimeout, hungNovadPatience = 500*time.Millisecond, 200*time.Millisecond, 500*time.Millisecond
-	t.Cleanup(func() { oldNovadStopTimeout, askNovadTimeout, hungNovadPatience = origStop, origAsk, origPatience })
-	for _, tc := range []struct {
-		name, exe, as, command string
-		frozen                 bool
-		fails                  string
-	}{
-		{name: "frozen", as: "ready", frozen: true},
-		{name: "frozen, of another version", exe: otherVersion, as: "ready", frozen: true},
-		{name: "frozen, with a lock that isn't seen", as: "ready~", frozen: true},
-		{name: "never answers", as: "silent"},
-		{name: "never gets ready", as: "busy"},
-		{name: "never answers or ends", as: "silent!"},
-		{name: "gave up its port, but hangs", as: "ready&"},
-		{name: "another program", as: "silent", command: "serve", fails: "sudo reboot"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			dir, addr := filepath.Join(t.TempDir(), "data"), freeAddr(t)
-			active, staged := filepath.Join(dir, "remote-token"), filepath.Join(dir, "novad-starts", "1")
-			for file, token := range map[string]string{active: "token", staged: "token"} {
-				if err := lifecycle.WriteRemoteToken(file, token); err != nil {
-					t.Fatal(err)
-				}
-			}
-			args := []string{cmp.Or(tc.command, "daemon"), "--data-dir", dir, "--listen", addr, "--remote-token-file", active}
-			// Another novad of the same machine, with a data folder of its own.
-			other := startNovad(t, dir, exe, "silent", "daemon", "--data-dir", t.TempDir(), "--listen", freeAddr(t))
-			old := startNovad(t, dir, cmp.Or(tc.exe, exe), tc.as, args...)
-			switch {
-			case tc.frozen:
-				if err := old.Process.Signal(syscall.SIGSTOP); err != nil {
-					t.Fatal(err)
-				}
-			case strings.HasSuffix(tc.as, "&"):
-				if err := old.Process.Signal(syscall.SIGTERM); err != nil {
-					t.Fatal(err)
-				}
-				for listensOn(old.Process.Pid, addr) {
-					time.Sleep(time.Millisecond)
-				}
-			}
-			kept, err := takeOr(t, dir, addr, staged, active, true)
-			if kept || (err == nil) != (tc.fails == "") || err != nil && (!strings.Contains(err.Error(), tc.fails) || strings.Contains(strings.ToLower(err.Error()), "stop and start")) {
-				t.Errorf("kept %v, error %v", kept, err)
-			}
-			if ended := lifecycle.HasEnded(old.Process.Pid); ended != (tc.fails == "") {
-				t.Errorf("it has ended: %v", ended)
-			}
-			if lifecycle.HasEnded(other.Process.Pid) {
-				t.Error("the other novad has ended")
-			}
-		})
 	}
 }

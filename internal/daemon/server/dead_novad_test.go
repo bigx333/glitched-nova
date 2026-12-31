@@ -406,12 +406,14 @@ func TestStopAndStartRestartsAHungNovad(t *testing.T) {
 		}
 	}
 	hang := func(h *tokenHub) error { h.disconnect(); h.box.hangs.Store(true); return nil }
+	silent := func(h *tokenHub) error { h.box.silent.Store(true); return hang(h) }
 	for name, tc := range map[string]struct {
 		steps []step
 		ended bool // by the last step, and by none before
 	}{
 		"the user stops and starts it":        {[]step{hang, stop, start}, true},
 		"it hangs only after the stop":        {[]step{stop, hang, start}, true},
+		"it hangs before it listens":          {[]step{silent, stop, start}, true},
 		"a message wakes it meanwhile":        {[]step{hang, stop, message, start}, true},
 		"a connect wakes it meanwhile":        {[]step{hang, stop, connect, connect, start}, true},
 		"only a start":                        {[]step{hang, start}, false},
@@ -429,12 +431,12 @@ func TestStopAndStartRestartsAHungNovad(t *testing.T) {
 			h := newTokenHub(t)
 			var err error
 			for i, do := range tc.steps {
-				if h.box.ended.Load() != 0 {
-					t.Fatalf("it was ended by step %d", i)
+				if h.box.boots.Load() != 0 {
+					t.Fatalf("it was ended before step %d", i)
 				}
 				err = do(h)
 			}
-			if h.box.hangs.Load() == tc.ended || (err == nil) != tc.ended {
+			if h.box.hangs.Load() == tc.ended || (h.box.boots.Load() == 1) != tc.ended || (err == nil) != tc.ended {
 				t.Errorf("it still hangs: %v, the last step says %v", h.box.hangs.Load(), err)
 			}
 			if err != nil && !strings.Contains(err.Error(), "doesn't answer") {
@@ -444,6 +446,45 @@ func TestStopAndStartRestartsAHungNovad(t *testing.T) {
 				t.Errorf("after the start: %+v", h.sandboxMeta())
 			}
 		})
+	}
+}
+
+// The user's stop and start of a novad that answers in time keep its processes.
+func TestStopAndStartKeepANovadThatAnswers(t *testing.T) {
+	for name, hangs := range map[string]bool{"always": false, "after a while": true} {
+		t.Run(name, func(t *testing.T) {
+			h := newTokenHub(t)
+			h.sleep()
+			if err := h.start(); err != nil { // It renews the login, which launches novad.
+				t.Fatal(err)
+			}
+			h.sleep()
+			h.box.hangs.Store(hangs)
+			h.box.recovers.Store(3)
+			launches := len(h.box.launches())
+			if err := h.start(); err != nil || h.box.boots.Load() != 0 || len(h.box.launches()) != launches {
+				t.Errorf("%v, %d fresh machines, %d launches", err, h.box.boots.Load(), len(h.box.launches())-launches)
+			}
+		})
+	}
+}
+
+// The provider brings back the old machine all the same. Another stop and start is no help
+// then, so the hub says what is, and tries again at the next start.
+func TestStartSaysThatTheMachineIsTheOldOne(t *testing.T) {
+	h := newTokenHub(t)
+	h.disconnect()
+	h.box.hangs.Store(true)
+	h.box.keepsMachine.Store(true)
+	h.sleep()
+	for range 2 {
+		if err := h.start(); err == nil || !strings.Contains(err.Error(), "sudo reboot") || !h.sandboxMeta().StoppedByUser {
+			t.Errorf("%v, %+v", err, h.sandboxMeta())
+		}
+	}
+	h.box.keepsMachine.Store(false)
+	if err := h.start(); err != nil || h.box.boots.Load() != 1 {
+		t.Errorf("%v, %d fresh machines", err, h.box.boots.Load())
 	}
 }
 
@@ -503,7 +544,7 @@ func noLoginForAnotherProgram(t *testing.T, restarted bool) {
 func TestAnotherNovadIsNotReplaced(t *testing.T) {
 	const want = "Another Nova runs on this machine"
 	h := newTokenHub(t)
-	h.box.old.Store(true)                 // Otherwise it can prove that it knows the login.
+	h.box.old.Store(true) // Otherwise it can prove that it knows the login.
 	if err := h.reconnect(); err != nil { // The hub knows it now.
 		t.Fatal(err)
 	}

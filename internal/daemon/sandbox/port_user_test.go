@@ -91,6 +91,12 @@ func TestWhoHasPort(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			// It isn't started as "novad daemon", as an agent's "novad mcp" isn't.
+			if runs, err := NovadRuns(addr.Port, func(p protocol.SandboxExecParams) (protocol.SandboxExecResult, error) {
+				return (&localShellAdapter{home: t.TempDir()}).Exec(t.Context(), nil, "bx", p)
+			}); err != nil || runs {
+				t.Errorf("novad runs: %v, %v", runs, err)
+			}
 			if got, err := who(addr.Port); err != nil || got != tc.want {
 				t.Errorf("%+v, %v, want %+v", got, err, tc.want)
 			}
@@ -207,5 +213,51 @@ func TestNovadIDNeedsAWholeAnswer(t *testing.T) {
 		if (err == nil) != tc.ok || tc.ok != (got == id) {
 			t.Errorf("%+v: %q, %v", tc.res, got, err)
 		}
+	}
+}
+
+// A novad that hangs before it listens runs all the same.
+func TestNovadRuns(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("sandboxes run Linux")
+	}
+	sleep, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip(err)
+	}
+	program, err := os.ReadFile(sleep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exe := filepath.Join(t.TempDir(), "novad")
+	if err := os.WriteFile(exe, program, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const port = 47921
+	runs := func() bool {
+		got, err := NovadRuns(port, func(p protocol.SandboxExecParams) (protocol.SandboxExecResult, error) {
+			return (&localShellAdapter{home: t.TempDir()}).Exec(t.Context(), nil, "bx", p)
+		})
+		if err != nil {
+			t.Error(err)
+		}
+		return got
+	}
+	// The words after the script are its arguments, which it doesn't read.
+	cmd := exec.Command(exe, "-c", "read _", "daemon", "--data-dir", "/x", "--listen", fmt.Sprintf("0.0.0.0:%d", port), "--take-over", "/y")
+	stdin, err := cmd.StdinPipe()
+	if err == nil {
+		err = cmd.Start()
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !runs() {
+		t.Error("it wasn't found")
+	}
+	_ = stdin.Close()
+	_ = cmd.Wait()
+	if runs() {
+		t.Error("it was found after its end")
 	}
 }

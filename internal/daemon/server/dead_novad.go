@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -34,12 +35,16 @@ type novadWatch struct {
 	healthy  time.Time // since when it answers
 }
 
+// hungNovadPatience is how long the user's start waits for a novad that doesn't answer.
+var hungNovadPatience, hungNovadPause = 25 * time.Second, 2 * time.Second
+
 // errNotStarted is a sandbox that runs, without a novad.
 var errNotStarted = errors.New("novad could not be started")
 
 var (
 	errMachineBusy = protocol.NewRPCError(protocol.ErrCodeUnavailable, "The machine is being deleted.", true)
 	errNovadSlow   = protocol.NewRPCError(protocol.ErrCodeUnavailable, "Nova runs on this machine but doesn't answer. Try again later, or stop the machine and start it again.", true)
+	errStillHangs  = protocol.NewRPCError(protocol.ErrCodeUnavailable, "Nova hangs on this machine, and the provider brought the machine back with everything that ran on it. Restart the machine itself, for example with \"sudo reboot\" in a terminal there, and then start it here.", true)
 	errOtherNovad  = protocol.NewRPCError(protocol.ErrCodeUnavailable, "Another Nova runs on this machine than the one that the hub knows, so the hub changed nothing. To use this one, stop the machine and start it again.", true)
 )
 
@@ -219,13 +224,80 @@ func byUser(ctx context.Context) context.Context {
 	return context.WithValue(ctx, byUserKey{}, true)
 }
 
-// endingHung lets the user's start end a novad that hangs, if the user has stopped
-// the machine before. That was to end what runs there, but Boat keeps the processes.
-func endingHung(ctx context.Context, sb *protocol.HostSandboxMeta) context.Context {
-	if ctx.Value(byUserKey{}) != nil && sb != nil && sb.StoppedByUser {
-		return sandbox.WithHungNovadEnded(ctx)
+// mayStartFresh reports whether ctx is the user's start after the user's stop, on a
+// provider that keeps the processes in between. The stop was to end them.
+func (s *Server) mayStartFresh(ctx context.Context, sb *protocol.HostSandboxMeta) bool {
+	if ctx.Value(byUserKey{}) == nil || sb == nil || !sb.StoppedByUser || s.cfg.SkipSandboxBootstrap {
+		return false
 	}
-	return ctx
+	a, err := s.sandboxes.Adapter(sb.ProviderID)
+	_, ok := a.(sandbox.FreshStarter)
+	return err == nil && ok
+}
+
+// startFreshIfHung starts a machine that runs again without its old processes, if
+// mayStartFresh and its novad doesn't answer for a while. One that answers stays, with
+// the runs of its agents. The caller holds the lifecycle lock.
+func (s *Server) startFreshIfHung(ctx context.Context, sb *protocol.HostSandboxMeta, inst protocol.SandboxInstance, ttl int) (protocol.SandboxInstance, error) {
+	if !s.mayStartFresh(ctx, sb) {
+		return inst, nil
+	}
+	exec := s.execIn(ctx, sb)
+	for deadline := time.Now().Add(hungNovadPatience); ; {
+		runs, err := sandbox.NovadRuns(sandbox.DefaultNovadPort, exec)
+		if err == nil && !runs {
+			return inst, nil // The setup starts one.
+		}
+		if health, herr := sandbox.AskNovad(sandbox.DefaultNovadPort, exec); herr == nil && health.Ready {
+			return inst, nil
+		}
+		if time.Now().After(deadline) {
+			if err != nil {
+				return inst, err // It isn't clear whether there is one.
+			}
+			break
+		}
+		if err := pause(ctx, hungNovadPause); err != nil {
+			return inst, err
+		}
+	}
+	before, err := sandbox.BootID(exec)
+	if err != nil {
+		return inst, err
+	}
+	slog.Warn("novad hangs, so the user's start gets a fresh machine", "sandbox", sb.SandboxID)
+	sandbox.ReportProgress(ctx, "wait_running", "Waiting for sandbox to boot", "Nova hangs there. Starting the machine afresh…", "running")
+	if _, err = s.sandboxes.Stop(ctx, sb.ProviderID, sb.SandboxID); err != nil {
+		return inst, err
+	}
+	fresh, err := s.sandboxes.StartFresh(ctx, sb.ProviderID, sb.SandboxID, ttl)
+	if err == nil {
+		fresh, err = s.waitForSandboxRunning(ctx, sb.ProviderID, fresh, 90*time.Second)
+	}
+	if err != nil {
+		return inst, err
+	}
+	fresh.HostID, fresh.Name = cmp.Or(fresh.HostID, inst.HostID), cmp.Or(fresh.Name, inst.Name)
+	after, err := sandbox.BootID(exec)
+	for range 5 { // It may not take commands at once.
+		if err == nil || pause(ctx, hungNovadPause) != nil {
+			break
+		}
+		after, err = sandbox.BootID(exec)
+	}
+	if err == nil && after == before {
+		err = errStillHangs
+	}
+	return fresh, err
+}
+
+func pause(ctx context.Context, d time.Duration) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(d):
+		return nil
+	}
 }
 
 // needsNovad decides whether the hub sets novad up on a machine that already runs:
@@ -235,11 +307,6 @@ func endingHung(ctx context.Context, sb *protocol.HostSandboxMeta) context.Conte
 // why everything stays as it is: another program or another novad is there, novad is
 // slow, or nothing is clear. The caller holds the lifecycle lock.
 func (s *Server) needsNovad(ctx context.Context, h protocol.Host, exec sandboxExec, look bool) (needed bool, err error) {
-	defer func() {
-		if errors.Is(err, errNovadSlow) && sandbox.EndsHungNovad(ctx) {
-			needed, err = true, nil // The setup gives it some more time, and then ends it.
-		}
-	}()
 	user, err := sandbox.WhoHasPort(sandbox.DefaultNovadPort, exec)
 	switch {
 	case err != nil:

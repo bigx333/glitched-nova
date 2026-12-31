@@ -251,6 +251,9 @@ func TestBoatAutoprFeaturesLifecycleForkStreamsAndFiles(t *testing.T) {
 	if resumeCalls != 1 {
 		t.Fatalf("expected exactly 1 /resume call, got %d", resumeCalls)
 	}
+	if _, ok := resumeBody["freshMachine"]; ok {
+		t.Fatalf("a normal start asked for a fresh machine: %+v", resumeBody)
+	}
 	if resumeBody["noEnv"] != true {
 		t.Fatalf("expected noEnv=true on /resume, got %+v", resumeBody)
 	}
@@ -1119,5 +1122,38 @@ func TestBoatStartDoesNotResumeAfterFailedStateCheck(t *testing.T) {
 	}
 	if resumes.Load() != 0 {
 		t.Fatalf("unexpected resume requests: %d", resumes.Load())
+	}
+}
+
+// A fresh machine is for a sandbox whose stop has finished, also if Boat still shows it
+// as running or as stopping at first.
+func TestBoatStartFresh(t *testing.T) {
+	states := []string{"ready", "archiving", "archived"}
+	var asked []map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/sandboxes/bx/resume" {
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			body["state"] = states[0]
+			asked = append(asked, body)
+			_, _ = w.Write([]byte(`{"sandbox":{"id":"bx","state":"ready"}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"sandbox":{"id":"bx","state":"` + states[0] + `"}}`))
+		if len(states) > 1 {
+			states = states[1:]
+		}
+	}))
+	defer srv.Close()
+	previous := BoatLifecyclePollInterval
+	BoatLifecyclePollInterval = time.Millisecond
+	defer func() { BoatLifecyclePollInterval = previous }()
+	adapter := &BoatAdapter{BaseURL: srv.URL, HTTPClient: srv.Client()}
+	inst, err := adapter.StartFresh(t.Context(), map[string]string{CredAuthMethod: "oauth", CredAccessToken: "test"}, "bx", 600)
+	if err != nil || inst.State != StateRunning {
+		t.Fatalf("%+v, %v", inst, err)
+	}
+	if len(asked) != 1 || asked[0]["state"] != "archived" || asked[0]["freshMachine"] != true || asked[0]["noEnv"] != true || asked[0]["ttlSeconds"] != 600.0 {
+		t.Errorf("Boat was asked for %+v", asked)
 	}
 }

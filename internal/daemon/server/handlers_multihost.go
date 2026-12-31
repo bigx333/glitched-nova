@@ -1005,7 +1005,6 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 				hostMeta = h.Sandbox
 			}
 		}
-		ctx = endingHung(ctx, hostMeta)
 		inst, boatTTL, ttlApplied, err := s.startSandbox(ctx, providerID, sandboxID, hostMeta)
 		if err != nil {
 			return nil, err
@@ -1056,7 +1055,9 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 			_, _ = persistStartAndHint(context.WithoutCancel(ctx), readyInst, nil, false)
 			return nil, protocol.NewRPCError(protocol.ErrCodeUnavailable, fmt.Sprintf("sandbox %s failed to reach running state: %v", readyInst.ID, werr), true)
 		}
-		inst = readyInst
+		if inst, err = s.startFreshIfHung(ctx, hostMeta, readyInst, boatTTL); err != nil {
+			return nil, err
+		}
 		renewedBoatTTL := ttlApplied
 		if providerID == protocol.SandboxProviderBoat && !renewedBoatTTL && boatTTL > 0 {
 			kaCtx, kaCancel := context.WithTimeout(ctx, 5*time.Second)
@@ -2206,8 +2207,7 @@ func (s *Server) wakeSandboxHost(ctx context.Context, host protocol.Host) (func(
 		}
 		host.Sandbox = now.Sandbox
 	}
-	ctx = endingHung(ctx, host.Sandbox)
-	if host.Sandbox.NeedsBootstrap && host.Sandbox.SandboxState == sandbox.StateRunning {
+	if host.Sandbox.NeedsBootstrap && host.Sandbox.SandboxState == sandbox.StateRunning && !s.mayStartFresh(ctx, host.Sandbox) {
 		checkCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		inst, err := s.sandboxes.Get(checkCtx, host.Sandbox.ProviderID, host.Sandbox.SandboxID)
 		cancel()
@@ -2239,6 +2239,9 @@ func (s *Server) wakeSandboxHost(ctx context.Context, host protocol.Host) (func(
 		inst.State = sandbox.StateRunning
 	}
 	inst, err = s.waitForSandboxRunning(ctx, host.Sandbox.ProviderID, inst, 90*time.Second)
+	if err == nil {
+		inst, err = s.startFreshIfHung(ctx, host.Sandbox, inst, boatTTL)
+	}
 	if err != nil {
 		return nil, err
 	}

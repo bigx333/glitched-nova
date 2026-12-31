@@ -16,13 +16,11 @@ import (
 	"glitched-nova/internal/daemon/lifecycle"
 )
 
-// The hub waits for the result longer than for all of them.
+// The hub waits for the result longer than for all three.
 var (
 	otherStartTimeout   = 20 * time.Second
 	askNovadTimeout     = 10 * time.Second
 	oldNovadStopTimeout = 15 * time.Second // novad gives its own shutdown 10
-	hungNovadPatience   = 25 * time.Second // One that only hangs for a while isn't ended.
-	killedNovadTimeout  = 5 * time.Second
 )
 
 // takeOverAndServe tells the hub how it went: "kept", "replaced" or "failed: "
@@ -34,7 +32,7 @@ func takeOverAndServe(df daemonFlags, paths lifecycle.Paths, stdout, stderr io.W
 		_ = os.Remove(df.newTokenFile)
 		_ = lifecycle.WriteFileAtomic(df.newTokenFile+".result", []byte(result), 0o600) // None is a failure for the hub.
 	}
-	claim, lock, err := takeOver(context.Background(), paths.DataDir, listenAddrOf(df, paths), df.newTokenFile, df.remoteTokenFile, df.endHung)
+	claim, lock, err := takeOver(context.Background(), paths.DataDir, listenAddrOf(df, paths), df.newTokenFile, df.remoteTokenFile)
 	defer lock.Unlock()
 	if err == nil && claim == nil {
 		report("kept")
@@ -57,14 +55,12 @@ func takeOverAndServe(df daemonFlags, paths lifecycle.Paths, stdout, stderr io.W
 // is kept: then there is no claim, and this novad must not start. One with
 // another token, or of another version, is stopped, and then the token in
 // newTokenFile becomes that of tokenFile. If it isn't clear which it is, nothing
-// changes: it may be busy with the user's work. With endHung, the user has stopped
-// the sandbox before, so one that doesn't answer is stopped too, and killed if it
-// doesn't end.
+// changes: it may be busy with the user's work.
 //
 // The lock of dataDir doesn't tell whether one runs: Boat gives a sandbox its
 // files anew some time after it woke, and then a novad from before holds the lock
 // of a file that no other process sees. See lifecycle.DataDirUsers.
-func takeOver(ctx context.Context, dataDir, listenAddr, newTokenFile, tokenFile string, endHung bool) (claim *lifecycle.Claim, lock *lifecycle.InstanceLock, err error) {
+func takeOver(ctx context.Context, dataDir, listenAddr, newTokenFile, tokenFile string) (claim *lifecycle.Claim, lock *lifecycle.InstanceLock, err error) {
 	tokenFile = strings.TrimSpace(tokenFile) // as novad does
 	token, err := lifecycle.ReadToken(newTokenFile)
 	if err != nil {
@@ -72,7 +68,7 @@ func takeOver(ctx context.Context, dataDir, listenAddr, newTokenFile, tokenFile 
 	}
 	lock, err = lockWithin(otherStartTimeout, filepath.Dir(newTokenFile))
 	if err != nil {
-		return nil, nil, fmt.Errorf("Nova on this sandbox is still starting. Try again later, or %s if that doesn't help: %w", nextStep(endHung), err)
+		return nil, nil, fmt.Errorf("Nova on this sandbox is still starting. Try again later, or stop and start the sandbox if that doesn't help: %w", err)
 	}
 	claim, err = lifecycle.ClaimDataDir(ctx, dataDir, listenAddr, false, 0)
 	if errors.Is(err, lifecycle.ErrLockAlreadyHeld) {
@@ -80,17 +76,11 @@ func takeOver(ctx context.Context, dataDir, listenAddr, newTokenFile, tokenFile 
 		if errors.Is(err, syscall.EADDRINUSE) {
 			limit = 0
 			var kept bool
-			if kept, err = keepOrStop(ctx, dataDir, listenAddr, token, tokenFile, endHung); kept || err != nil {
+			if kept, err = keepOrStop(ctx, dataDir, listenAddr, token, tokenFile); kept || err != nil {
 				return nil, lock, err
 			}
 		}
-		claim, err = lifecycle.ClaimDataDir(ctx, dataDir, listenAddr, false, limit)
-		if endHung && errors.Is(err, lifecycle.ErrLockAlreadyHeld) && !errors.Is(err, syscall.EADDRINUSE) {
-			if err = killEnding(dataDir); err == nil {
-				claim, err = lifecycle.ClaimDataDir(ctx, dataDir, listenAddr, false, killedNovadTimeout)
-			}
-		}
-		if err != nil {
+		if claim, err = lifecycle.ClaimDataDir(ctx, dataDir, listenAddr, false, limit); err != nil {
 			err = fmt.Errorf("the old novad did not stop within %v, so no new one was started: %w", oldNovadStopTimeout, err)
 		}
 	}
@@ -116,14 +106,13 @@ func takeOver(ctx context.Context, dataDir, listenAddr, newTokenFile, tokenFile 
 // writes tokenFile, with dataDir. So the file says what the novad uses, as long as
 // it can be read. The token is never sent to the port: another program could have
 // it.
-func keepOrStop(ctx context.Context, dataDir, listenAddr, token, tokenFile string, endHung bool) (kept bool, err error) {
-	advice := "If this goes on, " + nextStep(endHung)
+func keepOrStop(ctx context.Context, dataDir, listenAddr, token, tokenFile string) (kept bool, err error) {
 	users, err := lifecycle.DataDirUsers(dataDir)
 	if err != nil {
 		return false, err
 	}
 	if len(users) != 1 {
-		return false, fmt.Errorf("processes %v use %s, and it isn't clear which one is Nova. %s", users, dataDir, advice)
+		return false, fmt.Errorf("processes %v use %s, and it isn't clear which one is Nova. Stop and start the sandbox if this goes on", users, dataDir)
 	}
 	pid := users[0]
 	p, err := os.FindProcess(pid)
@@ -133,25 +122,24 @@ func keepOrStop(ctx context.Context, dataDir, listenAddr, token, tokenFile strin
 	defer p.Release()
 	df, ok := daemonFlagsOf(pid) // of p, which this ID is of until p has ended
 	if !ok {
-		return false, fmt.Errorf("process %d uses %s, and it isn't clear what it is. %s", pid, dataDir, advice)
+		return false, fmt.Errorf("process %d uses %s, and it isn't clear what it is. Stop and start the sandbox if this goes on", pid, dataDir)
 	}
 	same, err := runsThisVersion(ctx, pid, listenAddr)
-	if err != nil && !endHung {
-		return false, fmt.Errorf("it isn't clear which version of Nova process %d is: %w. %s", pid, err, advice)
+	if err != nil {
+		return false, fmt.Errorf("it isn't clear which version of Nova process %d is: %w. Stop and start the sandbox if this goes on", pid, err)
 	}
 	if same {
-		answers := answersWithin(ctx, pid, listenAddr, endHung)
-		if !answers && !endHung {
+		if health, ok := lifecycle.AskHealth(ctx, listenAddr, askNovadTimeout); !ok || !health.Ready || health.PID != pid {
 			return false, errors.New("Nova on this sandbox is running but doesn't answer. Stop and start the sandbox to restart it.")
 		}
 		active, err := "", error(nil)
 		if kept, err = readsFile(pid, df.remoteTokenFile, tokenFile); kept {
 			active, err = lifecycle.ReadToken(tokenFile)
 		}
-		if err != nil && answers {
-			return false, fmt.Errorf("it isn't clear which token Nova on this sandbox uses: %w. %s", err, advice)
+		if err != nil {
+			return false, fmt.Errorf("it isn't clear which token Nova on this sandbox uses: %w. Stop and start the sandbox if this goes on", err)
 		}
-		kept = kept && answers && active == token && !tokensReplaced(dataDir, tokenFile)
+		kept = kept && active == token && !tokensReplaced(dataDir, tokenFile)
 	}
 	if users, err := lifecycle.DataDirUsers(dataDir); err != nil || !slices.Equal(users, []int{pid}) {
 		return false, errors.New("Nova on this sandbox was stopped or started by something else meanwhile. Try again.")
@@ -161,82 +149,17 @@ func keepOrStop(ctx context.Context, dataDir, listenAddr, token, tokenFile strin
 	}
 	// It is a novad, and the one that uses dataDir. It has to have the port too.
 	if _, ok := daemonFlagsOf(pid); !ok || !listensOn(pid, listenAddr) {
-		return false, fmt.Errorf("process %d uses %s, but another program has %s. %s", pid, dataDir, listenAddr, advice)
+		return false, fmt.Errorf("process %d uses %s, but another program has %s. Stop and start the sandbox if this goes on", pid, dataDir, listenAddr)
 	}
 	if err := p.Signal(syscall.SIGTERM); err != nil && !errors.Is(err, os.ErrProcessDone) {
 		return false, fmt.Errorf("stop the old novad: %w", err)
 	}
-	if endedWithin(oldNovadStopTimeout, pid) {
-		return false, nil
-	}
-	if !endHung {
-		return false, fmt.Errorf("the old novad did not stop within %v, so no new one was started: process %d still runs", oldNovadStopTimeout, pid)
-	}
-	return false, kill(p)
-}
-
-// killEnding kills the novad that uses dataDir. It has given up its port to end, but
-// hangs.
-func killEnding(dataDir string) error {
-	users, err := lifecycle.DataDirUsers(dataDir)
-	if err != nil {
-		return err
-	} else if len(users) != 1 {
-		return fmt.Errorf("processes %v use %s, and it isn't clear which one is Nova. If this goes on, %s", users, dataDir, nextStep(true))
-	}
-	p, err := os.FindProcess(users[0])
-	if err != nil {
-		return err
-	}
-	defer p.Release()
-	_, ok := daemonFlagsOf(p.Pid)
-	if again, err := lifecycle.DataDirUsers(dataDir); !ok || err != nil || !slices.Equal(again, users) {
-		return fmt.Errorf("process %d uses %s, and it isn't clear what it is. If this goes on, %s", p.Pid, dataDir, nextStep(true))
-	}
-	return kill(p)
-}
-
-func kill(p *os.Process) error {
-	if err := p.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
-		return fmt.Errorf("end the old novad: %w", err)
-	}
-	if !endedWithin(killedNovadTimeout, p.Pid) {
-		return fmt.Errorf("Nova on this sandbox hangs, and process %d can't be ended. To go on, %s", p.Pid, nextStep(true))
-	}
-	return nil
-}
-
-func endedWithin(limit time.Duration, pid int) bool {
-	for deadline := time.Now().Add(limit); !lifecycle.HasEnded(pid); time.Sleep(20 * time.Millisecond) {
+	for deadline := time.Now().Add(oldNovadStopTimeout); !lifecycle.HasEnded(pid); time.Sleep(20 * time.Millisecond) {
 		if time.Now().After(deadline) {
-			return false
+			return false, fmt.Errorf("the old novad did not stop within %v, so no new one was started: process %d still runs", oldNovadStopTimeout, pid)
 		}
 	}
-	return true
-}
-
-// answersWithin reports whether the novad pid is ready. With patient, it has some
-// time to get there.
-func answersWithin(ctx context.Context, pid int, listenAddr string, patient bool) bool {
-	deadline := time.Now().Add(hungNovadPatience)
-	for {
-		health, ok := lifecycle.AskHealth(ctx, listenAddr, askNovadTimeout)
-		if ok && health.Ready && health.PID == pid {
-			return true
-		}
-		if !patient || lifecycle.HasEnded(pid) || time.Now().After(deadline) {
-			return false
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
-}
-
-// nextStep is what the user can do, and hasn't just done.
-func nextStep(stoppedBefore bool) string {
-	if stoppedBefore {
-		return "restart the machine itself, for example with \"sudo reboot\" in a terminal there"
-	}
-	return "stop and start the sandbox"
+	return false, nil
 }
 
 // tokensReplaced reports whether a start after that of the running novad wrote
