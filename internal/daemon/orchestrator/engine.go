@@ -2848,10 +2848,10 @@ func (e *Engine) EditMessage(ctx context.Context, commandID string, p protocol.M
 		if back.ThreadID = p.ThreadID; original.ThreadID != p.ThreadID || back.State == "" {
 			return protocol.MessageSendResult{}, fmt.Errorf("%w: a rollback needs the state of its preview", store.ErrInvalidInput)
 		}
+		ctx = context.WithoutCancel(ctx) // If the files go back, the agent also gets the text.
 		if _, err := e.rollbackLocked(ctx, "", back); err != nil {
 			return protocol.MessageSendResult{}, err
 		}
-		ctx = context.WithoutCancel(ctx) // The files are back, so the agent gets the text.
 	}
 	edited, err := e.store.EditMessageVersion(ctx, p)
 	if err != nil {
