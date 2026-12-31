@@ -375,6 +375,7 @@ func (s *Server) connectAwake(ctx context.Context, hostID string, repair bool) (
 		if s.hosts.ConnectedPeerClient(hostID) == nil {
 			return h, err
 		}
+		return s.hosts.GetHost(ctx, protocol.HostGetParams{ID: hostID})
 	}
 	s.reachedForTest("repaired")
 	return s.hosts.Connect(ctx, hostID)
