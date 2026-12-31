@@ -168,6 +168,10 @@ func TestPlanPickAboveRunningAccessIsRefused(t *testing.T) {
 	if got, err := st.GetRuntimeRequest(ctx, req.ID); err != nil || got.Status != protocol.RequestStatusPending || len(mock.Sessions()[0].RecordedResolutions()) != 0 {
 		t.Fatalf("plan changed despite refusal: %s, %v", got.Status, err)
 	}
+	mock.Sessions()[0].SetPlanAccessProblem(full, "Unavailable in this session.")
+	if got := planAccessProblem(e.session(th.ID), full); got != "Unavailable in this session." {
+		t.Fatalf("the turn limit hid the agent's reason: %q", got)
+	}
 }
 
 func TestPlanPickDoesNotAnnounceLowerAccessUntilDelivered(t *testing.T) {

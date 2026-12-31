@@ -68,11 +68,13 @@ func planAccessProblem(as *activeSession, access protocol.PermissionMode) string
 	as.mu.Lock()
 	sess, ceiling := as.session, as.permissionMode
 	as.mu.Unlock()
+	if s, ok := sess.(provider.PlanAccessSession); ok {
+		if why := s.PlanAccessProblem(access); why != "" {
+			return why
+		}
+	}
 	if ceiling != protocol.PermissionPlan && ceiling.AllowsLess(access) {
 		return "The running turn has less access. A raise starts next turn."
-	}
-	if s, ok := sess.(provider.PlanAccessSession); ok {
-		return s.PlanAccessProblem(access)
 	}
 	return ""
 }
