@@ -124,6 +124,7 @@ Daemon flags:
   --remote-token-file F   Read static bearer token from 0600 file
   --remote-token-env E    Environment variable name for static bearer token (default NOVA_REMOTE_TOKEN)
   --take-over F           For a hub: replace a daemon that doesn't take the token in F
+  --end-hung              With --take-over: also end a daemon that doesn't answer
   --dev                   Run in isolated development mode (~/.glitched-nova-dev, port 28481)
 `, appVersion, protocol.ProtocolVersion, runtime.GOOS, runtime.GOARCH)
 }
@@ -162,6 +163,7 @@ type daemonFlags struct {
 	remoteTokenFile string
 	remoteTokenEnv  string
 	newTokenFile    string
+	endHung         bool
 	dev             bool
 }
 
@@ -175,6 +177,7 @@ func parseDaemonFlags(args []string, stdout, stderr io.Writer) (daemonFlags, err
 	fs.StringVar(&df.remoteTokenFile, "remote-token-file", "", "Path to 0600 file containing static remote bearer token")
 	fs.StringVar(&df.remoteTokenEnv, "remote-token-env", lifecycle.EnvRemoteToken, "Env var containing static remote bearer token")
 	fs.StringVar(&df.newTokenFile, "take-over", "", "Replace the running daemon, unless it takes the token in this file, which becomes the --remote-token-file")
+	fs.BoolVar(&df.endHung, "end-hung", false, "With --take-over, also end a running daemon that doesn't answer")
 	fs.BoolVar(&df.dev, "dev", false, "Run in isolated development mode (~/.glitched-nova-dev, port 28481)")
 
 	if err := cliflags.Parse(fs, args, stdout, stderr, 0); err != nil {

@@ -28,7 +28,8 @@ import (
 )
 
 // tokenBox is a sandbox whose novad has the token that the hub's bootstrap gave
-// it. Its launch command can get lost or arrive late, as it is detached.
+// it. Its launch command can get lost or arrive late, as it is detached. As on Boat,
+// its processes go on after a stop and a start, also a novad that hangs.
 type tokenBox struct {
 	*mockSandboxAdapter
 	t     *testing.T
@@ -46,6 +47,8 @@ type tokenBox struct {
 	works        atomic.Bool            // novad says that it has a run.
 	old          atomic.Bool            // novad is too old to prove that it knows its login.
 	answers      sync.Map               // Part of a command to what it prints.
+	hangs        atomic.Bool            // novad runs, and doesn't answer.
+	ended        atomic.Int32           // How often a start ended one that hangs.
 
 	mu       sync.Mutex
 	staged   string
@@ -65,6 +68,10 @@ func newTokenBox(t *testing.T) *tokenBox {
 		b.mu.Lock()
 		novad := b.novad
 		b.mu.Unlock()
+		if b.hangs.Load() {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
 		if other := b.other.Load(); other != nil {
 			(*other)(w, r)
 			return
@@ -169,6 +176,20 @@ func (b *tokenBox) restart() {
 }
 
 func (b *tokenBox) Exec(ctx context.Context, creds map[string]string, id string, params protocol.SandboxExecParams) (protocol.SandboxExecResult, error) {
+	if b.hangs.Load() {
+		switch cmd := params.Command; {
+		case strings.HasPrefix(cmd, "curl -fsS -m"):
+			return protocol.SandboxExecResult{ExitCode: 28}, nil
+		case strings.Contains(cmd, " --end-hung "):
+			b.stop()
+			b.hangs.Store(false)
+			b.ended.Add(1)
+		case strings.Contains(cmd, `nohup "$NOVAD_BIN" daemon`):
+			return protocol.SandboxExecResult{}, nil
+		case strings.Contains(cmd, ".result"): // see takeOver in cmd/novad
+			return protocol.SandboxExecResult{Stdout: "failed: Nova on this sandbox is running but doesn't answer. Stop and start the sandbox to restart it."}, nil
+		}
+	}
 	b.mu.Lock()
 	if tok := params.Env[lifecycle.EnvRemoteToken]; tok != "" {
 		b.staged = tok

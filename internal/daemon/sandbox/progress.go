@@ -5,6 +5,17 @@ import "context"
 // ProgressFunc receives live environment provisioning progress updates.
 type ProgressFunc func(step, label, detail, phase string)
 
+type endHungKey struct{}
+
+// WithHungNovadEnded has a setup end a novad that doesn't answer. Without that, it
+// may be busy with the user's work, and stays.
+func WithHungNovadEnded(ctx context.Context) context.Context {
+	return context.WithValue(ctx, endHungKey{}, true)
+}
+
+// EndsHungNovad reports whether ctx is of WithHungNovadEnded.
+func EndsHungNovad(ctx context.Context) bool { return ctx.Value(endHungKey{}) != nil }
+
 type progressKey struct{}
 
 // WithProgress attaches a ProgressFunc to ctx so sandbox operations can stream

@@ -963,6 +963,7 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 		if err != nil {
 			return nil, err
 		}
+		ctx = byUser(ctx)
 		since := s.store.SandboxRemovals()
 		providerID, sandboxID, existing, err := s.resolveSandboxTarget(ctx, p.ProviderID, p.SandboxID, p.HostID)
 		if err != nil {
@@ -1004,6 +1005,7 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 				hostMeta = h.Sandbox
 			}
 		}
+		ctx = endingHung(ctx, hostMeta)
 		inst, boatTTL, ttlApplied, err := s.startSandbox(ctx, providerID, sandboxID, hostMeta)
 		if err != nil {
 			return nil, err
@@ -1181,7 +1183,7 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 				if !ok {
 					cached = s.knownBoatThreads(hostID)
 				}
-				if err := s.sleepSandboxHost(ctx, h, cached); err != nil {
+				if err := s.sleepSandboxHost(byUser(ctx), h, cached); err != nil {
 					return nil, err
 				}
 				return protocol.OKResult{OK: true}, nil
@@ -1995,6 +1997,9 @@ func (s *Server) syncSandboxHostRecordWithCache(
 	if ep != nil {
 		meta.NeedsBootstrap, meta.SetupFailed = false, false
 	}
+	if ep != nil || hasToken {
+		meta.StoppedByUser = false
+	}
 	if sb.ProviderID == protocol.SandboxProviderBoat && sb.State == sandbox.StateRunning {
 		if ep != nil || hasToken {
 			meta.NeedsBootstrap = false
@@ -2201,6 +2206,7 @@ func (s *Server) wakeSandboxHost(ctx context.Context, host protocol.Host) (func(
 		}
 		host.Sandbox = now.Sandbox
 	}
+	ctx = endingHung(ctx, host.Sandbox)
 	if host.Sandbox.NeedsBootstrap && host.Sandbox.SandboxState == sandbox.StateRunning {
 		checkCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		inst, err := s.sandboxes.Get(checkCtx, host.Sandbox.ProviderID, host.Sandbox.SandboxID)
@@ -2295,7 +2301,7 @@ func (s *Server) wakeSandboxHost(ctx context.Context, host protocol.Host) (func(
 		if h.Sandbox != nil {
 			// Who looked at it meanwhile could not know that novad was starting.
 			h.Sandbox.SandboxState, h.Sandbox.NeedsBootstrap = inst.State, h.Sandbox.NeedsBootstrap && !hasEP
-			h.Sandbox.SetupFailed = h.Sandbox.SetupFailed && !hasEP
+			h.Sandbox.SetupFailed, h.Sandbox.StoppedByUser = h.Sandbox.SetupFailed && !hasEP, false
 		}
 		return nil, nil
 	})
@@ -2657,6 +2663,9 @@ func (s *Server) sleepSandboxHostIfIdle(
 			cachePtr,
 		)
 		s.forgetSandboxActivity(hostID)
+		if ctx.Value(byUserKey{}) != nil {
+			return s.changeSandboxMeta(stopCtx, hostID, func(sb *protocol.HostSandboxMeta) { sb.StoppedByUser = true })
+		}
 		return nil
 	}
 

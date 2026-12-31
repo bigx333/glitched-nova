@@ -194,7 +194,9 @@ func (s *Server) repairNovad(ctx context.Context, hostID string, why repairReaso
 			return err
 		}
 		if err = s.saveNovadAddress(ctx, h, ep); err == nil {
-			err = s.changeSandboxMeta(ctx, h.ID, func(sb *protocol.HostSandboxMeta) { sb.NeedsBootstrap, sb.SetupFailed = false, false })
+			err = s.changeSandboxMeta(ctx, h.ID, func(sb *protocol.HostSandboxMeta) {
+				sb.NeedsBootstrap, sb.SetupFailed, sb.StoppedByUser = false, false, false
+			})
 		}
 		if err == nil {
 			result = repairDone
@@ -207,13 +209,37 @@ func (s *Server) repairNovad(ctx context.Context, hostID string, why repairReaso
 	return result, err
 }
 
+type byUserKey struct{}
+
+// byUser marks a stop or a start of a sandbox as the user's own, not an agent's.
+func byUser(ctx context.Context) context.Context {
+	if rpcScopeFromContext(ctx) == protocol.ScopeAgent {
+		return ctx
+	}
+	return context.WithValue(ctx, byUserKey{}, true)
+}
+
+// endingHung lets the user's start end a novad that hangs, if the user has stopped
+// the machine before. That was to end what runs there, but Boat keeps the processes.
+func endingHung(ctx context.Context, sb *protocol.HostSandboxMeta) context.Context {
+	if ctx.Value(byUserKey{}) != nil && sb != nil && sb.StoppedByUser {
+		return sandbox.WithHungNovadEnded(ctx)
+	}
+	return ctx
+}
+
 // needsNovad decides whether the hub sets novad up on a machine that already runs:
 // if nothing has its port, or, with look, if the novad there answers and so says that
 // it can't stay. If it can, a mark for a setup goes. Before the hub uses its login, it
 // looks inside whether novad has the port: any program there can answer. An error says
 // why everything stays as it is: another program or another novad is there, novad is
 // slow, or nothing is clear. The caller holds the lifecycle lock.
-func (s *Server) needsNovad(ctx context.Context, h protocol.Host, exec sandboxExec, look bool) (bool, error) {
+func (s *Server) needsNovad(ctx context.Context, h protocol.Host, exec sandboxExec, look bool) (needed bool, err error) {
+	defer func() {
+		if errors.Is(err, errNovadSlow) && sandbox.EndsHungNovad(ctx) {
+			needed, err = true, nil // The setup gives it some more time, and then ends it.
+		}
+	}()
 	user, err := sandbox.WhoHasPort(sandbox.DefaultNovadPort, exec)
 	switch {
 	case err != nil:
@@ -262,7 +288,7 @@ func (s *Server) needsNovad(ctx context.Context, h protocol.Host, exec sandboxEx
 	if err != nil || locked {
 		return locked, err
 	}
-	return false, s.changeSandboxMeta(ctx, h.ID, func(sb *protocol.HostSandboxMeta) { sb.NeedsBootstrap = false })
+	return false, s.changeSandboxMeta(ctx, h.ID, func(sb *protocol.HostSandboxMeta) { sb.NeedsBootstrap, sb.StoppedByUser = false, false })
 }
 
 // saveNovadAddress saves how to reach the novad of a sandbox.

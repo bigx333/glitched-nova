@@ -376,13 +376,74 @@ func TestConnectAndStartLeaveASlowNovadAlone(t *testing.T) {
 					return
 				}
 				h.sleep()
-				h.box.stop() // with the machine
+				h.box.stop() // It ended there, see TestStopAndStartRestartsAHungNovad for one that didn't.
 				h.box.answers.Delete(askPort)
 				if err := do(); err != nil || h.box.bootstraps() != before+1 {
 					t.Errorf("after a stop: %v, set up %d times", err, h.box.bootstraps()-before)
 				}
 			})
 		}
+	}
+}
+
+// A novad hangs, and Boat keeps it across a stop and a start. The user's stop was to
+// end what runs there, so the user's next start does. Nothing else ends it.
+func TestStopAndStartRestartsAHungNovad(t *testing.T) {
+	type step func(h *tokenHub) error
+	stop := func(h *tokenHub) error { h.sleep(); return nil }
+	start := func(h *tokenHub) error { return h.start() }
+	connect := func(h *tokenHub) error { _, err := h.cli.HostConnect(t.Context(), h.hostID); return err }
+	message := func(h *tokenHub) error { return h.hub.PrepareMessageHostForTest(t.Context(), h.hostID) }
+	stopsByItself := func(h *tokenHub) error {
+		_, err := h.box.Stop(t.Context(), nil, h.id)
+		h.hub.ReapIdleSandboxesOnceForTest(t.Context(), time.Now())
+		return err
+	}
+	agent := func(method string) step {
+		return func(h *tokenHub) error {
+			cli := newConnectedClient(t, h.hub, h.hub.Tokens().Agent, protocol.ScopeAgent)
+			return cli.Call(t.Context(), method, protocol.SandboxActionParams{SandboxID: h.id}, nil)
+		}
+	}
+	hang := func(h *tokenHub) error { h.disconnect(); h.box.hangs.Store(true); return nil }
+	for name, tc := range map[string]struct {
+		steps []step
+		ended bool // by the last step, and by none before
+	}{
+		"the user stops and starts it":        {[]step{hang, stop, start}, true},
+		"it hangs only after the stop":        {[]step{stop, hang, start}, true},
+		"a message wakes it meanwhile":        {[]step{hang, stop, message, start}, true},
+		"a connect wakes it meanwhile":        {[]step{hang, stop, connect, connect, start}, true},
+		"only a start":                        {[]step{hang, start}, false},
+		"a stop, and only a message":          {[]step{hang, stop, message}, false},
+		"a stop, and only a connect":          {[]step{hang, stop, connect}, false},
+		"Boat stops it":                       {[]step{hang, stopsByItself, start}, false},
+		"it was used again after the stop":    {[]step{stop, start, hang, start}, false},
+		"a connect used it after the stop":    {[]step{stop, connect, hang, start}, false},
+		"it was used, and Boat stops it":      {[]step{stop, start, hang, stopsByItself, start}, false},
+		"an agent stops it":                   {[]step{hang, agent(protocol.MethodSandboxStop), start}, false},
+		"an agent starts it":                  {[]step{hang, stop, agent(protocol.MethodSandboxStart)}, false},
+		"the user stops it after Boat did so": {[]step{hang, stopsByItself, start, stop, start}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newTokenHub(t)
+			var err error
+			for i, do := range tc.steps {
+				if h.box.ended.Load() != 0 {
+					t.Fatalf("it was ended by step %d", i)
+				}
+				err = do(h)
+			}
+			if h.box.hangs.Load() == tc.ended || (err == nil) != tc.ended {
+				t.Errorf("it still hangs: %v, the last step says %v", h.box.hangs.Load(), err)
+			}
+			if err != nil && !strings.Contains(err.Error(), "doesn't answer") {
+				t.Errorf("the last step says %v", err)
+			}
+			if tc.ended && (h.sandboxMeta().StoppedByUser || h.sandboxMeta().NeedsBootstrap || h.reconnect() != nil) {
+				t.Errorf("after the start: %+v", h.sandboxMeta())
+			}
+		})
 	}
 }
 
@@ -442,7 +503,7 @@ func noLoginForAnotherProgram(t *testing.T, restarted bool) {
 func TestAnotherNovadIsNotReplaced(t *testing.T) {
 	const want = "Another Nova runs on this machine"
 	h := newTokenHub(t)
-	h.box.old.Store(true) // Otherwise it can prove that it knows the login.
+	h.box.old.Store(true)                 // Otherwise it can prove that it knows the login.
 	if err := h.reconnect(); err != nil { // The hub knows it now.
 		t.Fatal(err)
 	}
