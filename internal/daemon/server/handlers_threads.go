@@ -2579,6 +2579,10 @@ func (s *Server) handleThreadMessageRPC(ctx context.Context, req protocol.Reques
 			fresh := p.SinceSeq == 0
 			p.SinceSeq = s.sinceForWaiting(ctx, p)
 			if p.CacheOnly {
+				// The app asks only for the copy while the connection is down.
+				if h := s.runsOnBoat(ctx, hostID); p.Opened && h != nil && h.Status != protocol.HostStatusOnline {
+					s.repairByUse(hostID)
+				}
 				cached, ok, cerr := s.store.GetRemoteThreadHistoryCache(ctx, p)
 				if cerr != nil {
 					return nil, cerr

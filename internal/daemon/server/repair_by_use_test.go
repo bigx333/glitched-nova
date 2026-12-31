@@ -138,6 +138,46 @@ func TestReadingAMarkedMachineSaysWhatHappens(t *testing.T) {
 	}
 }
 
+// Once the hub has marked it, the app reads only the copy. Opening the chat repairs it all
+// the same, but doesn't wake a machine that sleeps.
+func TestReadingTheCopyRepairsOnlyWhatRuns(t *testing.T) {
+	for _, sleeps := range []bool{false, true} {
+		d := &deadBox{tokenHub: newTokenHub(t)}
+		th, err := d.cli.ThreadCreate(t.Context(), protocol.ThreadCreateParams{HostID: d.hostID, WorktreeMode: "scratch", Title: "old", ProviderID: "mock", ModelID: "mock-sonnet"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		d.disconnect()
+		if sleeps {
+			d.sleep()
+		} else {
+			d.die()
+			d.passes(4)
+			d.revive()
+		}
+		before, starts := d.box.bootstraps(), d.box.startCalls.Load()
+		read := func(opened bool) {
+			if _, err := d.cli.MessageList(t.Context(), protocol.MessageListParams{ThreadID: th.ID, Limit: 50, CacheOnly: true, Opened: opened}); err != nil {
+				t.Errorf("sleeps %v: %v", sleeps, err)
+			}
+		}
+		read(false)
+		time.Sleep(300 * time.Millisecond)
+		if n := d.box.bootstraps() - before; n != 0 {
+			t.Errorf("sleeps %v: set up %d times for what the app reads by itself", sleeps, n)
+		}
+		read(true)
+		if sleeps {
+			time.Sleep(300 * time.Millisecond)
+		} else {
+			waitUntil(t, "the repair", func() bool { return d.row().Status == protocol.HostStatusOnline })
+		}
+		if n := d.box.bootstraps() - before; (n != 0) == sleeps || d.box.startCalls.Load() != starts {
+			t.Errorf("sleeps %v: set up %d times, woken %d times", sleeps, n, d.box.startCalls.Load()-starts)
+		}
+	}
+}
+
 // A read that its caller gave up starts nothing.
 func TestALeftReadRepairsNothing(t *testing.T) {
 	d := &deadBox{tokenHub: newTokenHub(t)}

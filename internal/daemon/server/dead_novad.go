@@ -438,7 +438,12 @@ func (s *Server) novadNotReached(ctx context.Context, hostID, method string, err
 	if reason, _ := whyNotReached(err); h == nil || reason != notReached {
 		return err
 	}
-	// One at a time, with a pause after it: an open chat asks again and again.
+	return &notAnsweringError{err, cmp.Or(h.Name, "this machine"), s.repairByUse(hostID)}
+}
+
+// repairByUse repairs a machine in the background, one job at a time with a pause after
+// it: an open chat asks again and again. It reports whether a job runs now.
+func (s *Server) repairByUse(hostID string) bool {
 	looks, busy := s.repairsByUse.LoadOrStore(hostID, true)
 	if !busy {
 		s.goCleanup(func() {
@@ -455,15 +460,16 @@ func (s *Server) novadNotReached(ctx context.Context, hostID, method string, err
 			}
 		})
 	}
-	return &notAnsweringError{err, cmp.Or(h.Name, "this machine"), looks.(bool)}
+	return looks.(bool)
 }
 
 // connectByUser is Connect for the user. On a Boat machine that runs it starts novad
 // if that has ended, and it wakes one that Boat stopped without the hub noticing.
 func (s *Server) connectByUser(ctx context.Context, hostID string) (protocol.Host, error) {
 	was := s.runsOnBoat(ctx, hostID)
-	// The connection may still look open. If Boat doesn't say, the machine counts as running.
-	if was == nil || s.reconcileBoatState(ctx, *was, nil) != sandbox.StateRunning {
+	// A marked one gets its setup from hosts.Connect. The connection may still look open. If
+	// Boat doesn't say, the machine counts as running.
+	if was == nil || was.Sandbox.NeedsBootstrap || s.reconcileBoatState(ctx, *was, nil) != sandbox.StateRunning {
 		return s.hosts.Connect(ctx, hostID)
 	}
 	h, err := s.connectAwake(ctx, hostID, true)

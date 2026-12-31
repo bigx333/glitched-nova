@@ -371,7 +371,7 @@ func (b *clientBackend) FetchHubCachedMessages(ctx context.Context, p protocol.M
 		return protocol.MessageListResult{}, err
 	}
 	req := p
-	req.CacheOnly = true
+	req.CacheOnly, req.Opened = true, true
 	res, err := cli.MessageList(ctx, req)
 	if err != nil || res == nil {
 		return protocol.MessageListResult{}, err

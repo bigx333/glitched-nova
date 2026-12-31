@@ -69,8 +69,14 @@ func TestOnlyAnOpenedChatIsReadAsOpened(t *testing.T) {
 	if _, err := b.ListMessages(t.Context(), protocol.MessageListParams{ThreadID: "t", Limit: 200}); err != nil || !opened() {
 		t.Errorf("a chat that is opened: %v, opened %v", err, opened())
 	}
-	r := &cdcRefresher{ctx: t.Context(), backend: b, state: st, wakeCh: make(chan struct{}, 1)}
-	if err := r.refreshTable(protocol.HintEvent{Table: protocol.TableMessages, Scopes: protocol.HintScopes{ThreadID: "t"}}); err != nil || opened() {
+	refresh := func() error {
+		r := &cdcRefresher{ctx: t.Context(), backend: b, state: st, wakeCh: make(chan struct{}, 1)}
+		return r.refreshTable(protocol.HintEvent{Table: protocol.TableMessages, Scopes: protocol.HintScopes{ThreadID: "t"}})
+	}
+	if err := refresh(); err != nil || opened() {
 		t.Errorf("a refresh: %v, opened %v", err, opened())
+	}
+	if _, err := b.FetchHubCachedMessages(t.Context(), protocol.MessageListParams{ThreadID: "t", Limit: 200}); err != nil || !opened() {
+		t.Errorf("a chat that is opened while its machine is away: %v, opened %v", err, opened())
 	}
 }

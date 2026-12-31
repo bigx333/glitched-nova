@@ -1012,7 +1012,7 @@ type MessageListParams struct {
 	CacheOnly bool   `json:"cacheOnly,omitempty"`
 	SinceSeq  int64  `json:"sinceSeq,omitempty"`
 	// Opened is set for a chat that the user looks at. If novad on its machine has
-	// ended, the hub starts it. What an app reads to keep up doesn't do that.
+	// ended, the hub starts it, also with CacheOnly. What an app reads to keep up doesn't do that.
 	Opened bool `json:"opened,omitempty"`
 	// ItemsByPage has each page bring only its own turn items. A client that
 	// doesn't ask for it expects those of the whole thread with every page.

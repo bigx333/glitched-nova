@@ -370,8 +370,9 @@ func (s *Server) connectAwake(ctx context.Context, hostID string, repair bool) (
 	case rerr != nil:
 		return h, rerr
 	case done == repairNotNeeded && !marked:
-		// Another use may have repaired it meanwhile.
-		if _, silent := s.novadWorks(ctx, hostID); silent != nil {
+		// Another use may have repaired it and connected meanwhile. Without that, no
+		// second try: the first one may have ended because another login was saved.
+		if now, gerr := s.store.GetHost(ctx, hostID); gerr != nil || now.Status != protocol.HostStatusOnline {
 			return h, err
 		}
 	}
