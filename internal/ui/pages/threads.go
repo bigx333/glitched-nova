@@ -553,8 +553,8 @@ func renderThreadDirectoryRow(st *state.AppState, ts *threadsPageState, th proto
 					}
 					recordMeta(where)
 					ui.Spacer()
-					if th.DiffStat != nil && (th.DiffStat.Additions > 0 || th.DiffStat.Deletions > 0) {
-						diffStat(th.DiffStat.Additions, th.DiffStat.Deletions)
+					if ds := state.ShownDiff(&th); ds.Additions > 0 || ds.Deletions > 0 {
+						diffStat(ds.Additions, ds.Deletions)
 					}
 					recordMeta(th.ModelID)
 					return
@@ -568,8 +568,8 @@ func renderThreadDirectoryRow(st *state.AppState, ts *threadsPageState, th proto
 					}
 				})
 				ui.Row().Style(s.Width(colDiff), s.Justify(s.End), s.NoShrink(true)).Children(func() {
-					if th.DiffStat != nil && (th.DiffStat.Additions > 0 || th.DiffStat.Deletions > 0) {
-						diffStat(th.DiffStat.Additions, th.DiffStat.Deletions)
+					if ds := state.ShownDiff(&th); ds.Additions > 0 || ds.Deletions > 0 {
+						diffStat(ds.Additions, ds.Deletions)
 					}
 				})
 				cell(theme.Readout, th.ModelID, s.Palette.TextMuted, colModel).Tooltip(th.ModelID)

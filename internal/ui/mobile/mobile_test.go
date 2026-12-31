@@ -1633,15 +1633,16 @@ func TestMobileNewCaptainLaunchFlowAndNoPromote(t *testing.T) {
 		t.Fatalf("expected mobile Chat opened on new Captain thread cap-mobile-1, got %q", sh.ActiveThreadID)
 	}
 
-	// On the opened Captain thread in mobile Chat, the Access pill is hidden and sending a message uses PermissionFullAccess.
+	// On the opened Captain thread in mobile Chat, the Access button shows its access and sending a message uses PermissionFullAccess.
 	if th, ok := st.FindThread("cap-mobile-1"); ok {
 		th.Status = protocol.ThreadStatusIdle
 		st.Notify()
 	}
 	tt.Frame()
-	for _, forbidLabel := range []string{"Access Full access", "Access Ask for approval", "Access Approve for me"} {
+	findRect(t, tt, "Access Full access")
+	for _, forbidLabel := range []string{"Access Ask for approval", "Access Approve for me"} {
 		if _, found := tt.Find(forbidLabel); found {
-			t.Fatalf("expected mobile Captain composer to hide %q", forbidLabel)
+			t.Fatalf("the mobile Captain composer shows %q", forbidLabel)
 		}
 	}
 	sh.DraftText = "Ship it"

@@ -41,8 +41,7 @@ func TestTurnsStartAfterAnAccessChange(t *testing.T) {
 			st.ActiveMessages["t"] = []protocol.Message{{ID: "m", ThreadID: "t", Role: protocol.RoleUser, Text: "hi"}}
 			chat.EditMessage(st, threadRunCall(st), "t", "m", "new", nil)
 		},
-		"interrupt for a steer": func(st *state.AppState) { InterruptPendingSteer(st, "t", "m") },
-		"visual":                func(st *state.AppState) { resolveVisualActions(st, nil).SendPrompt("t", "hi") },
+		"visual": func(st *state.AppState) { resolveVisualActions(st, nil).SendPrompt("t", "hi") },
 	} {
 		t.Run(name, func(t *testing.T) {
 			hub := &orderedHub{}

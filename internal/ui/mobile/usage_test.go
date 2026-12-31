@@ -230,18 +230,19 @@ func TestPhoneUsageFitsNarrowScreens(t *testing.T) {
 		room  float32
 		hosts []string
 		more  int
+		fits  bool
 	}{
-		{44, []string{"vm-1 codex"}, 0},
-		{100, []string{"vm-1 codex", "local claude"}, 2},
-		{126, []string{"local claude", "local codex", "vm-1 claude", "vm-1 codex"}, 0},
+		{44, []string{"vm-1 codex"}, 3, false},
+		{100, []string{"vm-1 codex", "local claude"}, 2, true},
+		{126, []string{"local claude", "local codex", "vm-1 claude", "vm-1 codex"}, 0, true},
 	} {
-		shown, more := usageInBar(slices.Clone(all), c.room)
+		shown, more, fits := usageInBar(slices.Clone(all), c.room)
 		var hosts []string
 		for _, rl := range shown {
 			hosts = append(hosts, rl.HostID+" "+rl.ProviderID)
 		}
-		if !slices.Equal(hosts, c.hosts) || more != c.more {
-			t.Errorf("in %v: %q and %d more, want %q and %d", c.room, hosts, more, c.hosts, c.more)
+		if !slices.Equal(hosts, c.hosts) || more != c.more || fits != c.fits {
+			t.Errorf("in %v: %q and %d more (%v), want %q and %d", c.room, hosts, more, fits, c.hosts, c.more)
 		}
 	}
 }
@@ -267,4 +268,24 @@ func TestPhoneUsageAcceptsARefusal(t *testing.T) {
 	be.err = nil
 	wait(state.RateLimitRetryInterval + time.Second)
 	wantUsage(t, tt, "after a failure that passes", "42%")
+}
+
+// pooledUsage has two Claude accounts of the hub's pool, one that has to be
+// signed in to again, and the Codex login of the hub's CLI.
+func pooledUsage() []protocol.ProviderRateLimits {
+	one, two := usageOf("claude", "local", 42, 54), usageOf("claude", "local", 12, 30)
+	one.PoolAccountID, one.AccountKey, one.AccountName, one.AccountNumber = "p1", "a", "work@example.com", 1
+	two.PoolAccountID, two.AccountKey, two.AccountName, two.AccountNumber = "p2", "b", "home@example.com", 2
+	two.Windows, two.UpdatedAt, two.Unavailable = nil, nil, "Anthropic no longer accepts this account's login. Sign in to it again in Settings → Account pool."
+	return []protocol.ProviderRateLimits{one, two, usageOf("codex", "local", 12, 30)}
+}
+
+// The phone lists the accounts of the hub's pool like the desktop.
+func TestPhoneShowsPooledAccounts(t *testing.T) {
+	list := pooledUsage()
+	_, st, _, tt, _ := usagePhone(t, list...)
+	st.ReloadRateLimits(usageNow())
+	tt.Frame()
+	tapUsage(t, tt)
+	wantUsage(t, tt, "open", "Account 1 · work@example.com", "42%", "Account 2 · home@example.com", list[1].Unavailable)
 }

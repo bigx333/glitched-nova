@@ -167,6 +167,27 @@ func BootstrapNovadWithEnv(
 	return ep, err
 }
 
+// OldNovadLeft reports whether a setup from before novad had its port first
+// failed in this sandbox, and left the older novad running: the setup replaced
+// the tokens, but no novad wrote daemon.json after that, as each one does last.
+// The older one works on with a database of the newer version, and its agents
+// can't reach it.
+func OldNovadLeft(exec func(protocol.SandboxExecParams) (protocol.SandboxExecResult, error)) (bool, error) {
+	const yes, no = "nova-old-novad-left", "nova-setup-complete"
+	res, err := exec(protocol.SandboxExecParams{
+		Command:        fmt.Sprintf(`cd %s && if [ -f daemon.json ] && [ remote-token -nt daemon.json ]; then echo %s; else echo %s; fi`, remoteNovadData, yes, no),
+		TimeoutSeconds: 10,
+	})
+	switch out := strings.TrimSpace(res.Stdout); {
+	case err != nil:
+		return false, err
+	case out == yes || out == no:
+		return out == yes, nil
+	default:
+		return false, fmt.Errorf("no clear answer (exit %d): %s", res.ExitCode, strings.TrimSpace(res.Stderr))
+	}
+}
+
 // tokenStaged is how the command that writes novad's token confirms it.
 const tokenStaged = "nova-token-staged"
 
