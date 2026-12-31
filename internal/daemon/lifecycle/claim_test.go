@@ -141,7 +141,14 @@ func TestStartFailsIfADaemonCanNotBeLookedAt(t *testing.T) {
 		noFds      bool   // they can't be read
 		wantErr    bool
 	}{
-		{name: "its program can't be read", comm: "novad", uid: own, wantErr: true},
+		{name: "its program can't be read", comm: "novad", uid: own, args: "novad\x00daemon", wantErr: true},
+		{name: "of this directory", comm: "novad", uid: own, args: "novad\x00daemon\x00--data-dir\x00{dir}\x00", wantErr: true},
+		{name: "of this directory, named differently", comm: "novad", uid: own, args: "novad\x00daemon\x00--data-dir={link}/data\x00", wantErr: true},
+		{name: "of a relative directory", comm: "novad", uid: own, args: "novad\x00daemon\x00--data-dir\x00data\x00", wantErr: true},
+		{name: "of another directory", comm: "novad", uid: own, args: "novad\x00daemon\x00--data-dir\x00{link}\x00"},
+		{name: "of one that is gone", comm: "novad", uid: own, args: "novad\x00--data-dir=/x/gone\x00"},
+		{name: "not a daemon, and its program can't be read", comm: "novad", uid: own, args: "novad\x00mcp\x00"},
+		{name: "without its memory", comm: "novad", uid: own, exe: "/x/novad", wantErr: true},
 		{name: "its files can't be read", comm: "novad", uid: own, exe: "/x/novad", args: "novad\x00daemon", noFds: true, wantErr: true},
 		{name: "of another user", comm: "novad", uid: other},
 		{name: "another program", comm: "python3", uid: own},
@@ -151,6 +158,11 @@ func TestStartFailsIfADaemonCanNotBeLookedAt(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			procDir = t.TempDir()
 			proc := filepath.Join(procDir, "7")
+			dir, link := filepath.Join(t.TempDir(), "data"), filepath.Join(t.TempDir(), "link")
+			if err := errors.Join(os.Mkdir(dir, 0o700), os.Symlink(filepath.Dir(dir), link)); err != nil {
+				t.Fatal(err)
+			}
+			tc.args = strings.NewReplacer("{dir}", dir, "{link}", link).Replace(tc.args)
 			files := map[string]string{"comm": tc.comm + "\n", "status": fmt.Sprintf("Name:\t%s\nPPid:\t1\nUid:\t%d\t%d\n", tc.comm, tc.uid, tc.uid), "cmdline": tc.args, "stat": "7 (" + tc.comm + ") S 1"}
 			if err := os.Mkdir(proc, 0o700); err != nil {
 				t.Fatal(err)
@@ -168,14 +180,13 @@ func TestStartFailsIfADaemonCanNotBeLookedAt(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			dir := filepath.Join(t.TempDir(), "data")
 			claim, err := ClaimDataDir(t.Context(), dir, "127.0.0.1:0", false, 0)
 			claim.Release()
 			if (err != nil) != tc.wantErr || err != nil && !strings.Contains(err.Error(), "can't be looked at") {
 				t.Errorf("error %v", err)
 			}
-			if _, err := os.Stat(dir); tc.wantErr && !os.IsNotExist(err) {
-				t.Errorf("the data directory: %v", err)
+			if files, err := os.ReadDir(dir); err != nil || tc.wantErr && len(files) > 0 {
+				t.Errorf("the data directory has %v, error %v", files, err)
 			}
 		})
 	}
