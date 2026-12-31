@@ -169,6 +169,30 @@ func TestSendDuringProviderTurnStartSteers(t *testing.T) {
 	}
 }
 
+// The provider may confirm what the user sent before its turn says anything.
+func TestConfirmedSteerMakesTheProviderTurnTheUsers(t *testing.T) {
+	ctx, st, eng, as, th, _ := settledFirstRun(t)
+	eng.handleProviderEvent(ctx, as, providerTurnStart())
+	if _, err := eng.SendMessage(ctx, "", protocol.MessageSendParams{ThreadID: th.ID, Text: "Look", StartedBy: protocol.RunByUser}); err != nil {
+		t.Fatal(err)
+	}
+	steer := ""
+	waitUntil(t, 3*time.Second, func() bool {
+		as.mu.Lock()
+		defer as.mu.Unlock()
+		if as.followUp != nil && len(as.followUp.extraSteers) == 1 {
+			steer = as.followUp.extraSteers[0]
+		}
+		return steer != ""
+	}, "no steer")
+	eng.handleProviderEvent(ctx, as, provider.AgentEvent{Kind: provider.EventSteered, Steered: &provider.SteeredEvent{SteerID: steer}})
+	eng.handleProviderEvent(ctx, as, textEvent("api-msg-2", "I looked."))
+	eng.handleProviderEvent(ctx, as, turnEndEvent(nil))
+	if runs, err := st.ListRuns(ctx, th.ID); err != nil || len(runs) != 2 || runs[1].StartedBy != protocol.RunByUser {
+		t.Fatalf("runs = %+v, %v, want the second by the user", runs, err)
+	}
+}
+
 // An interrupting send between the provider's turn start and its first output
 // waits for that turn's result, so the late result can't settle the new run.
 func TestInterruptDuringProviderTurnStartWaitsForResult(t *testing.T) {

@@ -623,7 +623,7 @@ func (b *clientBackend) hasCustomDispatcher() bool {
 
 // notifyUser shows a wanted system notification, unless the page has it shown.
 // request is the key of the one it is about, or "" for the end of a run.
-func (b *clientBackend) notifyUser(st *state.AppState, threadID, request, what, detail string, shown bool) {
+func (b *clientBackend) notifyUser(st *state.AppState, threadID, request, what, detail string, shown func() bool) {
 	if th, ok := st.FindThread(threadID); ok {
 		b.notifyOf(st, *th, request, what, detail, shown)
 		return
@@ -650,19 +650,19 @@ func (b *clientBackend) notifyUser(st *state.AppState, threadID, request, what, 
 	}()
 }
 
-func (b *clientBackend) notifyOf(st *state.AppState, th protocol.Thread, request, what, detail string, shown bool) {
+func (b *clientBackend) notifyOf(st *state.AppState, th protocol.Thread, request, what, detail string, shown func() bool) {
 	threadID := th.ID
 	title, body := notice.Text(st.NoticeTitle(th), what, detail)
 	b.mu.RLock()
 	fn, phone := b.notify, b.phone
 	b.mu.RUnlock()
 	if phone != nil {
-		if phone.active() && (phone.hidden || !shown) {
+		if phone.active() && (phone.hidden || !shown()) {
 			phone.tell(threadID, request, title, body)
 		}
 		return
 	}
-	if fn != nil && !shown && st.Preferences.SystemNotifications {
+	if fn != nil && !shown() && st.Preferences.SystemNotifications {
 		fn(notice.PushLink(threadID, st.ActiveHub.ID, request != ""), title, body, "nova.thread."+threadID)
 	}
 }
@@ -2069,7 +2069,7 @@ func (b *clientBackend) tellOfRequest(st *state.AppState, req protocol.RuntimeRe
 	if player != nil && st.Preferences.CompletionSound != "" {
 		player.Play("knock")
 	}
-	b.notifyUser(st, req.ThreadID, req.Key(), notice.NeedsAnswer, requestText(req), st.CardOnScreen() == req.Key())
+	b.notifyUser(st, req.ThreadID, req.Key(), notice.NeedsAnswer, requestText(req), func() bool { return st.CardOnScreen() == req.Key() })
 }
 
 // requestText says in a notification what a request asks for, but not with the
@@ -2273,9 +2273,9 @@ func (b *clientBackend) tellOfRunEnd(st *state.AppState, threadID string, end pr
 	b.mu.RLock()
 	phone := b.phone
 	b.mu.RUnlock()
-	shown := st.ThreadOnScreen(threadID)
+	shown := func() bool { return st.ThreadOnScreen(threadID) }
 	if phone != nil {
-		shown = phone.sh.OnScreenThreadID(st) == threadID
+		shown = func() bool { return phone.sh.OnScreenThreadID(st) == threadID }
 	}
 	b.notifyUser(st, threadID, "", what, detail, shown)
 }

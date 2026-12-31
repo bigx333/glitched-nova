@@ -33,8 +33,7 @@ type followUpTurn struct {
 	// because the provider started the turn on its own.
 	runID   string
 	steerID string
-	// startedBy tells whose a new run is, if the user sends nothing more
-	// before it opens.
+	// startedBy tells whose the turn is: the user's once they steer into it.
 	startedBy protocol.RunStarter
 	// extraSteers were written while the follow-up was awaited. The provider
 	// may answer them inside the follow-up or as turns of their own.
@@ -87,8 +86,11 @@ func (e *Engine) armSteer(as *activeSession, steerID string, notification bool) 
 		switch {
 		case as.followUp != nil:
 			as.followUp.extraSteers = append(as.followUp.extraSteers, steerID)
+			if as.steersByLocked(steerID) == protocol.RunByUser { // Now, as a steer that is confirmed is forgotten.
+				as.followUp.startedBy = protocol.RunByUser
+			}
 		case as.lastSettledRunID != "" && !as.closed:
-			e.armFollowUpLocked(as, &followUpTurn{runID: as.lastSettledRunID, steerID: steerID})
+			e.armFollowUpLocked(as, &followUpTurn{runID: as.lastSettledRunID, steerID: steerID, startedBy: as.steersByLocked(steerID)})
 		}
 		return
 	}
@@ -464,9 +466,6 @@ func (e *Engine) openFollowUpTurn(ctx context.Context, as *activeSession) {
 	// split the follow-up's reply.
 	markSteersAnsweredLocked(as, fu.steerID)
 	by := fu.startedBy
-	if as.steersByLocked(fu.extraSteers...) == protocol.RunByUser {
-		by = protocol.RunByUser
-	}
 	as.mu.Unlock()
 
 	// A follow-up after an errored run streams into a new run; it is deleted
