@@ -560,6 +560,7 @@ func TestAppStateRemoteHubAndResetForHubSwitch(t *testing.T) {
 	st.QueuedMessages["th-old"] = []protocol.QueuedMessage{{ID: "q1"}}
 	st.CommandOutputs[state.ItemKey{ThreadID: "t1", ItemID: "ti1"}] = state.CommandOutput{Text: "out"}
 	st.Hosts = []protocol.Host{{ID: "h1", Name: "host"}}
+	st.DaemonInfo = &protocol.DaemonInfo{Capabilities: []string{protocol.CapabilitySandboxDefaultSizes}}
 	st.SandboxProviders = []protocol.SandboxProviderInfo{{ID: protocol.SandboxProviderBoat}}
 	st.Sandboxes = []protocol.SandboxInstance{{ID: "sb1"}}
 	st.SetProviders([]protocol.ProviderInfo{{ID: "claude", Models: []protocol.ModelInfo{{ID: "m1"}}}})
@@ -573,7 +574,7 @@ func TestAppStateRemoteHubAndResetForHubSwitch(t *testing.T) {
 
 	if len(st.Projects) != 0 || len(st.Worktrees) != 0 || len(st.Threads) != 0 || len(st.Captains) != 0 ||
 		len(st.ActiveMessages) != 0 || len(st.ActiveTurnItems) != 0 || len(st.ActiveRequests) != 0 ||
-		len(st.QueuedMessages) != 0 || len(st.CommandOutputs) != 0 || len(st.Hosts) != 0 ||
+		len(st.QueuedMessages) != 0 || len(st.CommandOutputs) != 0 || len(st.Hosts) != 0 || st.DaemonInfo != nil ||
 		len(st.SandboxProviders) != 0 || len(st.Sandboxes) != 0 || len(st.Providers) != 0 || len(st.Models) != 0 ||
 		st.ProvidersLoaded || len(st.Automations) != 0 || len(st.DriveVolumes) != 0 ||
 		len(st.MemoryTopics) != 0 || len(st.MCPServers) != 0 || len(st.Layouts) != 0 || len(st.ClosedTabs) != 0 {
