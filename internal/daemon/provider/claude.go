@@ -1053,6 +1053,10 @@ func (a *ClaudeAdapter) StartSession(ctx context.Context, req SessionRequest, ct
 		hbInterval = DefaultHeartbeatInterval
 	}
 
+	var rulesID string
+	if r := req.Hub.Rules; !req.OneQuestion && !req.DisableTools && r != nil && (len(r.Deny) > 0 || len(r.Ask) > 0) {
+		rulesID = "rules_" + uuid.NewString()
+	}
 	s := &claudeSession{
 		adapter:           a,
 		cmd:               cmd,
@@ -1072,6 +1076,7 @@ func (a *ClaudeAdapter) StartSession(ctx context.Context, req SessionRequest, ct
 		cache:             &cacheSt,
 		cost:              newCostMeter(ClaudeDriverID, req.ProviderSessionID),
 		settingsFile:      settingsFile,
+		rulesRequestID:    rulesID,
 	}
 	s.promptSuggestionsEnabled.Store(req.PromptSuggestions)
 	s.grantedMode = req.Rights.Mode
@@ -1113,11 +1118,19 @@ func (a *ClaudeAdapter) StartSession(ctx context.Context, req SessionRequest, ct
 	if req.PromptSuggestions {
 		initReq["promptSuggestions"] = true
 	}
-	_ = s.writeJSON(map[string]any{
+	if err := s.writeJSON(map[string]any{
 		"type":       "control_request",
 		"request_id": "init_" + uuid.NewString(),
 		"request":    initReq,
-	})
+	}); err == nil && rulesID != "" {
+		// Ask before the first turn, without waiting for an answer. Writing
+		// from the read loop can deadlock with a large first message.
+		_ = s.writeJSON(map[string]any{
+			"type":       "control_request",
+			"request_id": rulesID,
+			"request":    map[string]any{"subtype": "list_permission_rules"},
+		})
+	}
 	s.probeContextUsage()
 	a.rateLimits.addSession(s, s.done)
 	return s, nil
@@ -1178,8 +1191,10 @@ type claudeSession struct {
 	ctrl    *TurnControl
 	req     SessionRequest
 
-	settingsFile string // Removed as the process ends; "" if the settings are in its arguments.
-	began        bool   // It has said so. Only for the read loop.
+	settingsFile   string // Removed as the process ends; "" if the settings are in its arguments.
+	began          bool   // It has said so. Only for the read loop.
+	rulesRequestID string // Set before the read loop starts and cleared by it on the first reply.
+	managedOnly    bool   // The answer can come before the first init.
 
 	writeMu sync.Mutex
 
@@ -2274,6 +2289,21 @@ func (s *claudeSession) handleControlResponse(line []byte) {
 		} `json:"response"`
 	}
 	parsed := json.Unmarshal(line, &envelope) == nil
+	if parsed && s.rulesRequestID != "" && envelope.Response.RequestID == s.rulesRequestID {
+		s.rulesRequestID = ""
+		// The Agent SDK documents allowManagedPermissionRulesOnly as managedOnly
+		// in SDKControlPermissionRulesState. The policy may not be on disk here.
+		var reply struct {
+			State struct {
+				ManagedOnly bool `json:"managedOnly"`
+			} `json:"state"`
+		}
+		if envelope.Response.Subtype == "success" && json.Unmarshal(envelope.Response.Response, &reply) == nil && reply.State.ManagedOnly {
+			s.managedOnly = true
+			s.noticeHubRulesOff()
+		}
+		return
+	}
 	if parsed && strings.HasPrefix(envelope.Response.RequestID, "ctx_") {
 		if envelope.Response.Subtype != "error" {
 			s.applyContextUsageResponse(envelope.Response.Response)
@@ -2315,6 +2345,13 @@ func (s *claudeSession) handleControlResponse(line []byte) {
 	s.adapter.mergeDiscoveredModels(models, defModel)
 }
 
+// The read loop sees the first init and the rules reply once each, in either order.
+func (s *claudeSession) noticeHubRulesOff() {
+	if s.began && s.managedOnly {
+		s.emit(AgentEvent{Kind: EventNotice, Notice: HubRulesOff})
+	}
+}
+
 // noticeAtStart tells the user what doesn't hold in this session as they may
 // think. Claude Code gives no error if it doesn't take full access.
 func (s *claudeSession) noticeAtStart(raw []byte) {
@@ -2325,6 +2362,7 @@ func (s *claudeSession) noticeAtStart(raw []byte) {
 	if s.req.Hub.RulesUnknown {
 		s.emit(AgentEvent{Kind: EventNotice, Notice: HubRulesUnknown})
 	}
+	s.noticeHubRulesOff()
 	if cmp.Or(s.req.Rights.Mode, claudePermissionMode(s.req.PermissionMode)) == claudeFullAccess {
 		s.noticeFullAccess(raw)
 	}

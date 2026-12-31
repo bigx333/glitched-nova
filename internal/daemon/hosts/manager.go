@@ -499,6 +499,9 @@ func (m *Manager) addHost(ctx context.Context, h protocol.Host, token string) (p
 		return protocol.Host{}, errManagedToken
 	}
 	saved, err := m.saveHost(ctx, h)
+	if err == nil && lookErr == nil {
+		m.sshTunnels.peerChanged(saved.ID, saved.SSH)
+	}
 	if err != nil || token == "" && len(h.ExtraHeaders) == 0 && h.TokenHeader == "" {
 		return saved, err
 	}
@@ -589,6 +592,9 @@ func (m *Manager) UpdateHost(ctx context.Context, params protocol.HostUpdatePara
 	if err != nil {
 		return protocol.Host{}, err
 	}
+	if params.SSH != nil {
+		m.sshTunnels.peerChanged(saved.ID, saved.SSH)
+	}
 	if !saved.Enabled {
 		_, _ = m.Disconnect(ctx, saved.ID)
 	}
@@ -629,6 +635,7 @@ func (m *Manager) ForgetHost(ctx context.Context, id string) bool {
 
 func (m *Manager) cleanUpLocked(ctx context.Context, id string) {
 	m.disconnectLocked(ctx, id)
+	m.sshTunnels.peerChanged(id, nil)
 	_ = m.deleteSecret(id)
 
 	m.mu.Lock()
@@ -861,12 +868,6 @@ func (m *Manager) Connect(ctx context.Context, hostID string) (protocol.Host, er
 }
 
 func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandboxWakePolicy) (_ protocol.Host, err error) {
-	defer func() {
-		if u, ok := errors.AsType[*unreachedError](err); ok {
-			u.log(hostID)
-			err = &unreachedError{err, u.text, true} // Without what was put before it.
-		}
-	}()
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -887,6 +888,19 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 		return protocol.Host{}, err
 	}
 	defer unlock()
+
+	var overSSH *protocol.HostSSHConfig
+	defer func() {
+		if u, ok := errors.AsType[*unreachedError](err); ok {
+			u.log(hostID)
+			err = &unreachedError{err, u.text, true} // Without what was put before it.
+		}
+		// A failed first connection closes the tunnel. Remember why before
+		// the next caller gets the lock and starts ssh all over again.
+		if overSSH != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, ErrManagerClosed) {
+			m.sshTunnels.triedPeer(ctx, hostID, overSSH, err)
+		}
+	}()
 
 	if m.cfg.HostDeleted != nil {
 		if err := m.cfg.HostDeleted(hostID); err != nil {
@@ -917,12 +931,9 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 	m.mu.RLock()
 	existingPeer := m.peers[hostID]
 	m.mu.RUnlock()
-	if _, open := m.sshTunnels.Get(host.ID); !open && host.SSH != nil && host.Transport == protocol.HostTransportSSH {
-		m.sshTunnels.mu.Lock()
-		err := m.sshTunnels.pausing(ctx, *host.SSH)
-		m.sshTunnels.mu.Unlock()
-		if err != nil {
-			return protocol.Host{}, unreached(host, err) // The try that failed noted it.
+	if host.Transport == protocol.HostTransportSSH && host.SSH != nil {
+		if err := m.sshTunnels.connectPause(ctx, host); err != nil {
+			return protocol.Host{}, err // The try that failed noted it.
 		}
 	}
 	if !wake && existingPeer != nil && existingPeer.client != nil {
@@ -993,7 +1004,6 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 
 	// 2. Resolve transport endpoints (opening SSH tunnel when Transport == ssh).
 	var httpURL, wsURL string
-	openedTunnel := false
 	if host.Transport == protocol.HostTransportSSH {
 		if host.SSH == nil || strings.TrimSpace(host.SSH.Target) == "" {
 			err := errors.New("hosts: ssh configuration missing")
@@ -1006,7 +1016,7 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 			m.noteFailure(ctx, host, terr)
 			return protocol.Host{}, terr
 		}
-		openedTunnel = true
+		overSSH = host.SSH
 		httpURL = tInfo.HTTPURL
 		wsURL = tInfo.WSURL
 	} else {
@@ -1020,7 +1030,7 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 	}
 
 	cleanupOnFailure := func(reason error) (protocol.Host, error) {
-		if openedTunnel {
+		if overSSH != nil {
 			_ = m.sshTunnels.Disconnect(host.ID)
 		}
 		m.noteFailure(ctx, host, reason)
@@ -1247,7 +1257,7 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 		_ = initialStream.Cancel()
 		peerCancel()
 		_ = cli.Close()
-		if openedTunnel {
+		if overSSH != nil {
 			_ = m.sshTunnels.Disconnect(host.ID)
 		}
 		return protocol.Host{}, ErrManagerClosed

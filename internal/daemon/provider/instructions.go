@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -15,8 +16,18 @@ type InstructionSection struct {
 	Text string `json:"text"`
 }
 
+var sectionNameEscaper = strings.NewReplacer(
+	"&", "&amp;", `"`, "&quot;", "<", "&lt;", ">", "&gt;",
+	"\r", "&#13;", "\n", "&#10;",
+)
+
+// Match the section markers without touching other tags such as <section-title>.
+var sectionMarker = regexp.MustCompile(`<(section(?:[\s/>]|$)|/section\s*>)`)
+
 func (s InstructionSection) String() string {
-	return "<section name=\"" + s.Name + "\">\n" + s.Text + "\n</section>"
+	name := sectionNameEscaper.Replace(s.Name)
+	text := sectionMarker.ReplaceAllString(s.Text, "&lt;$1")
+	return "<section name=\"" + name + "\">\n" + text + "\n</section>"
 }
 
 // JoinInstructions returns sections as one text.
@@ -67,7 +78,7 @@ func (r SessionRequest) instructionsUpdate() string {
 	}
 	for _, name := range slices.Sorted(maps.Keys(r.InstructionsTold)) {
 		if _, still := now[name]; !still {
-			b.WriteString("\n\nThis section no longer applies: " + name)
+			b.WriteString("\n\nThis section no longer applies: " + sectionNameEscaper.Replace(name))
 		}
 	}
 	if b.Len() == 0 {
