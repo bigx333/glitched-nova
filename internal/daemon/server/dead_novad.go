@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"glitched-nova/internal/client"
+	"glitched-nova/internal/daemon/hosts"
 	"glitched-nova/internal/daemon/sandbox"
 	"glitched-nova/internal/protocol"
 )
@@ -207,13 +208,14 @@ func (s *Server) repairNovad(ctx context.Context, hostID string, why repairReaso
 
 // needsNovad decides whether the hub sets novad up on a machine that already runs:
 // if nothing has its port, or, with look, if the novad there answers and so says that
-// it can't stay. If it can, a mark for a setup goes. An error says why everything stays
+// it can't stay. If it can, a mark for a setup goes. An answer from outside counts
+// only if it is from the novad that the hub knows. An error says why everything stays
 // as it is: another program has the port, novad is slow, or nothing is clear. The
 // caller holds the lifecycle lock.
 func (s *Server) needsNovad(ctx context.Context, h protocol.Host, exec sandboxExec, look bool) (bool, error) {
 	var health protocol.HealthStatus
 	answered := false
-	if look {
+	if look && s.hosts.KnowsIdentity(h.ID) {
 		probeCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
 		got, err := s.hosts.ProbeHostHealth(probeCtx, h.ID)
 		cancel()
@@ -233,6 +235,7 @@ func (s *Server) needsNovad(ctx context.Context, h protocol.Host, exec sandboxEx
 		if health, err = sandbox.AskNovad(sandbox.DefaultNovadPort, exec); err != nil {
 			return false, fmt.Errorf("%w (%w)", errNovadSlow, err)
 		}
+		s.hosts.LearnIdentity(h.ID, health.HostID)
 		ep, err := s.sandboxes.EnsureEndpoint(ctx, h.Sandbox.ProviderID, h.Sandbox.SandboxID, sandbox.DefaultNovadPort)
 		if err == nil {
 			err = s.hostSecrets.saveEndpoint(h.ID, ep.Headers, ep.TokenHeader)
@@ -244,11 +247,17 @@ func (s *Server) needsNovad(ctx context.Context, h protocol.Host, exec sandboxEx
 			return false, err
 		}
 	}
-	switch {
-	case !health.Ready:
+	if !health.Ready {
 		return false, errNovadSlow
-	case !s.mayStay(h.Sandbox, health) || s.lockedOut(ctx, h.ID):
+	} else if !s.mayStay(h.Sandbox, health) {
 		return true, nil
+	}
+	locked, err := s.lockedOut(ctx, h.ID)
+	if err != nil && !errors.Is(err, hosts.ErrHostIdentityMismatch) {
+		err = fmt.Errorf("%w (%w)", errNovadSlow, err)
+	}
+	if err != nil || locked {
+		return locked, err
 	}
 	return false, s.changeSandboxMeta(ctx, h.ID, func(sb *protocol.HostSandboxMeta) { sb.NeedsBootstrap = false })
 }

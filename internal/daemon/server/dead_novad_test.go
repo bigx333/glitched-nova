@@ -4,8 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -371,6 +376,88 @@ func TestConnectAndStartLeaveASlowNovadAlone(t *testing.T) {
 					t.Errorf("after a stop: %v, set up %d times", err, h.box.bootstraps()-before)
 				}
 			})
+		}
+	}
+}
+
+// After a restart the hub doesn't know yet who a sandbox is. Another program that has
+// novad's port, and says that it is ready, must not get the hub's login.
+func TestNoLoginForAnotherProgramOnNovadsPort(t *testing.T) {
+	h := newTokenHub(t)
+	h.disconnect()
+	h.hub.NoteSetupFailedForTest(t.Context(), h.hostID)
+	if err := h.hub.Shutdown(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	h.box.stop()
+	var logins atomic.Int32
+	other := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/healthz" {
+			logins.Add(1)
+		}
+		_, _ = w.Write([]byte(`{"ready":true,"ticket":"x","activeRuns":1}`))
+	})
+	h.box.other.Store(&other)
+	h.box.answers.Store(askPort, "nova-port:other python3\n")
+	before := h.box.bootstraps()
+	dir := filepath.Dir(h.path)
+	secrets := sandbox.NewSecretStoreWithOptions(sandbox.SecretStoreOptions{DataDir: dir, DisableKeychain: true, DisableEnv: true})
+	h.hub = startGitEnvServer(t, server.Config{DataDir: dir, Sandboxes: sandbox.NewRegistry(secrets, h.box), NovadBinaryPath: stubNovadBinary(t)})
+	h.cli = newConnectedClient(t, h.hub, h.hub.Tokens().Full, protocol.ScopeFull)
+	for use, do := range map[string]func() error{
+		"message": func() error { return h.hub.PrepareMessageHostForTest(t.Context(), h.hostID) },
+		"connect": func() error { _, err := h.cli.HostConnect(t.Context(), h.hostID); return err },
+		"start":   h.start,
+	} {
+		if err := do(); err == nil || !strings.Contains(strings.ToLower(err.Error()), "another program") {
+			t.Errorf("%s: %v", use, err)
+		}
+		if n := logins.Swap(0); n != 0 || h.box.bootstraps() != before || !h.sandboxMeta().NeedsBootstrap {
+			t.Errorf("%s: %d logins, set up %d times, %+v", use, n, h.box.bootstraps()-before, h.sandboxMeta())
+		}
+	}
+}
+
+// The hub's connection still looks open, but novad only answers at a new address.
+// What counts is whether it takes the hub's login there.
+func TestStartChecksTheLoginAtTheNewAddress(t *testing.T) {
+	for _, refuses := range []bool{false, true} {
+		h := newTokenHub(t)
+		if _, err := h.cli.HostConnect(t.Context(), h.hostID); err != nil {
+			t.Fatal(err)
+		}
+		resp, err := http.Get(h.box.proxy.URL + "/healthz")
+		if err != nil {
+			t.Fatal(err)
+		}
+		inside, err := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		behind := h.box.proxy.Config.Handler
+		fresh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if refuses && r.Header.Get("Authorization") != "" {
+				w.WriteHeader(http.StatusBadGateway)
+				return
+			}
+			if r.URL.Path == "/healthz" {
+				_, _ = w.Write(inside)
+				return
+			}
+			behind.ServeHTTP(w, r)
+		}))
+		t.Cleanup(fresh.Close)
+		h.hub.NoteSetupFailedForTest(t.Context(), h.hostID)
+		h.box.address.Store(&fresh.URL)
+		h.box.fail.Store("") // /healthz at the old one
+		h.box.answers.Store("curl -fsS -m", strings.Replace(string(inside), `"activeRuns":0`, `"activeRuns":1`, 1))
+		before := h.box.bootstraps()
+		if err := h.start(); (err != nil) != refuses || h.box.bootstraps() != before {
+			t.Errorf("refuses %v: %v, set up %d times", refuses, err, h.box.bootstraps()-before)
+		}
+		if meta := h.sandboxMeta(); meta.NeedsBootstrap != refuses || !meta.SetupFailed {
+			t.Errorf("refuses %v: after that: %+v", refuses, meta)
 		}
 	}
 }

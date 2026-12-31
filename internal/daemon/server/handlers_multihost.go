@@ -1044,7 +1044,10 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 				probeCtx, probeCancel := context.WithTimeout(ctx, 4*time.Second)
 				health, herr := s.hosts.ProbeHostHealth(probeCtx, inst.HostID)
 				probeCancel()
-				alreadyHealthy = herr == nil && s.mayStay(hostMeta, health) && !s.lockedOut(ctx, inst.HostID)
+				if herr == nil && s.mayStay(hostMeta, health) {
+					locked, _ := s.lockedOut(ctx, inst.HostID) // An unclear answer is no reason to restart it.
+					alreadyHealthy = !locked
+				}
 			}
 			if alreadyHealthy {
 				hasToken = true
@@ -1577,17 +1580,17 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 }
 
 // lockedOut reports whether a sandbox's novad refuses every token that the hub
-// has for it. An unclear answer is no reason to restart a novad that runs well.
-func (s *Server) lockedOut(ctx context.Context, hostID string) bool {
+// has for it. An error says that it isn't clear.
+func (s *Server) lockedOut(ctx context.Context, hostID string) (bool, error) {
 	saved, next, err := s.hostSecrets.pending(hostID)
 	if err != nil {
-		return true // The bootstrap reports it before it changes anything.
+		return true, nil // The bootstrap reports it before it changes anything.
 	}
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
 	httpURL, headers, tokenHeader, err := s.hosts.VerifiedEndpoint(ctx, hostID)
 	if err != nil {
-		return false
+		return false, err
 	}
 	ep := sandbox.EndpointInfo{HTTPURL: httpURL, Headers: headers, TokenHeader: tokenHeader}
 	// The saved one first: a late start can replace it with next, but not back.
@@ -1596,10 +1599,10 @@ func (s *Server) lockedOut(ctx context.Context, hostID string) bool {
 			continue // Asking without a login says nothing about the other token.
 		}
 		if accepted, err := sandbox.AcceptsToken(ctx, s.hosts.HTTPClient(), ep, token); err != nil || accepted {
-			return false
+			return false, err
 		}
 	}
-	return true
+	return true, nil
 }
 
 // newSandboxToken is bootstrapToken for a sandbox that has no host record yet.

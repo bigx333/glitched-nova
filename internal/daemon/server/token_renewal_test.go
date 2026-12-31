@@ -37,6 +37,8 @@ type tokenBox struct {
 	proxyRefuses atomic.Bool            // It answers them with a 401 of its own instead.
 	afterTicket  atomic.Pointer[func()] // Runs once, after an answer about a token.
 	beforeDial   atomic.Pointer[func()] // Runs once, while the hub connects.
+	other        atomic.Pointer[http.HandlerFunc] // It has novad's port.
+	address      atomic.Pointer[string] // Where the provider says novad is now, if not at proxy.
 	works        atomic.Bool            // novad says that it has a run.
 	answers      sync.Map               // Part of a command to what it prints.
 
@@ -55,6 +57,10 @@ func newTokenBox(t *testing.T) *tokenBox {
 		b.mu.Lock()
 		novad := b.novad
 		b.mu.Unlock()
+		if other := b.other.Load(); other != nil {
+			(*other)(w, r)
+			return
+		}
 		if r.Header.Get("Authorization") == b.fail.Load() {
 			if b.proxyRefuses.Load() {
 				http.Error(w, "Sign in to the provider", http.StatusUnauthorized)
@@ -198,7 +204,11 @@ func (b *tokenBox) setToken(token string) {
 }
 
 func (b *tokenBox) Endpoint(context.Context, map[string]string, string, int) (sandbox.EndpointInfo, error) {
-	return sandbox.EndpointInfo{Transport: sandbox.EndpointHTTPSProxy, HTTPURL: b.proxy.URL, WSURL: "ws" + strings.TrimPrefix(b.proxy.URL, "http") + "/ws"}, nil
+	at := b.proxy.URL
+	if now := b.address.Load(); now != nil {
+		at = *now
+	}
+	return sandbox.EndpointInfo{Transport: sandbox.EndpointHTTPSProxy, HTTPURL: at, WSURL: "ws" + strings.TrimPrefix(at, "http") + "/ws"}, nil
 }
 
 func (b *tokenBox) accepts(token string) bool {

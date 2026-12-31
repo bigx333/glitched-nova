@@ -1637,14 +1637,17 @@ func (m *Manager) currentRoute(host protocol.Host) (protocol.BootstrapConfig, *p
 	return cfg, pc, err
 }
 
-// VerifiedEndpoint returns where hostID answers now and how to send it a token,
-// once its identity is verified. It doesn't connect.
+// VerifiedEndpoint returns where the next connection to hostID would go, and how to
+// send it a token, once its identity is verified. It doesn't connect.
 func (m *Manager) VerifiedEndpoint(ctx context.Context, hostID string) (httpURL string, extraHeaders map[string]string, tokenHeader string, err error) {
 	host, err := m.loadHost(ctx, strings.TrimSpace(hostID))
 	if err != nil {
 		return "", nil, "", err
 	}
-	cfg, pc, err := m.currentRoute(host)
+	m.mu.RLock()
+	pc := m.peers[host.ID]
+	m.mu.RUnlock()
+	cfg, err := m.route(host) // An open connection can still use an older one.
 	if err == nil {
 		err = m.verifyRoute(ctx, pc, host, &cfg)
 	}
@@ -2159,6 +2162,18 @@ func (m *Manager) verifyRemoteIdentity(ctx context.Context, httpClient *http.Cli
 		m.pinHostID(host.ID, remoteID)
 	}
 	return health, latencyMs, nil
+}
+
+// KnowsIdentity reports whether hostID has said who it is since the start. Before
+// that, any program at its address passes for it.
+func (m *Manager) KnowsIdentity(hostID string) bool { return m.getPinnedHostID(hostID) != "" }
+
+// LearnIdentity notes what the novad of a sandbox says of itself inside there. Who
+// is known already stays.
+func (m *Manager) LearnIdentity(hostID, remoteID string) {
+	if !m.KnowsIdentity(hostID) {
+		m.pinHostID(hostID, strings.TrimSpace(remoteID))
+	}
 }
 
 func (m *Manager) pinHostID(hostKey, remoteHostID string) {
