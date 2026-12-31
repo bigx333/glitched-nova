@@ -129,3 +129,23 @@ func TestOutputOffsetsCountWhatIsShown(t *testing.T) {
 		t.Errorf("shown %q", got)
 	}
 }
+
+// A secret that ends with a backslash is held back until the command ends: what
+// follows may be the second half of how JSON writes it.
+func TestHeldOutputIsHiddenWhenTheCommandEnds(t *testing.T) {
+	b := startBlockThread(t, false, nil)
+	const secret = `pass-12345\`
+	if err := b.eng.Vault().Put(b.id, map[string]string{"KEY": secret}); err != nil {
+		t.Fatal(err)
+	}
+	call := provider.ToolCallUpdateEvent{ItemID: "cmd", ToolCallID: "cmd", Kind: protocol.TurnItemCommand, Phase: protocol.TurnPhaseRunning, ToolName: "commandExecution"}
+	b.eng.handleProviderEvent(b.ctx, b.as, provider.AgentEvent{Kind: provider.EventToolCallUpdate, ToolCallUpdate: &call})
+	b.eng.handleProviderEvent(b.ctx, b.as, provider.AgentEvent{Kind: provider.EventCommandOutputChunk, CommandOutputChunk: &provider.CommandOutputChunkEvent{ItemID: "cmd", ToolCallID: "cmd", Stream: "combined", Chunk: secret}})
+	done := call
+	done.Phase = protocol.TurnPhaseDone
+	b.eng.handleProviderEvent(b.ctx, b.as, provider.AgentEvent{Kind: provider.EventToolCallUpdate, ToolCallUpdate: &done})
+	item, err := b.st.GetTurnItem(b.ctx, "cmd")
+	if err != nil || item.OutputPreview != "[KEY]" {
+		t.Errorf("shows %q, %v", item.OutputPreview, err)
+	}
+}

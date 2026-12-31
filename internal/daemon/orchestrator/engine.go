@@ -4380,8 +4380,14 @@ func (e *Engine) releaseHeldOutput(as *activeSession, itemID string, now time.Ti
 		}
 	}
 	as.mu.Unlock()
+	if len(rest) == 0 {
+		return
+	}
+	vals := e.redactValues(as.threadID)
 	for _, held := range rest {
-		e.showCommandOutput(as, provider.CommandOutputChunkEvent{ItemID: itemID, Stream: held.stream, Chunk: held.text, Offset: held.offset}, now)
+		// It can be a whole secret, that more output might have made longer.
+		text := secrets.Redact(held.text, vals)
+		e.showCommandOutput(as, provider.CommandOutputChunkEvent{ItemID: itemID, Stream: held.stream, Chunk: text, Offset: held.offset}, now)
 	}
 }
 
