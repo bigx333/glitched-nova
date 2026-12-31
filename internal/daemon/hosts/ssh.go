@@ -154,7 +154,7 @@ type SSHTunnelManager struct {
 	cancel  context.CancelFunc
 	busy    sync.WaitGroup // Close waits for these
 	tunnels map[string]*activeTunnel
-	failed  map[protocol.HostSSHConfig]sshFailure // since ssh last got there
+	failed  map[sshAttempt]sshFailure
 	now     func() time.Time
 }
 
@@ -164,7 +164,7 @@ func NewSSHTunnelManager(opts ...SSHTunnelOption) *SSHTunnelManager {
 		sshBin:       "ssh",
 		readyTimeout: DefaultSSHTunnelReadyTimeout,
 		tunnels:      make(map[string]*activeTunnel),
-		failed:       make(map[protocol.HostSSHConfig]sshFailure),
+		failed:       make(map[sshAttempt]sshFailure),
 		now:          time.Now,
 	}
 	m.ctx, m.cancel = context.WithCancel(context.Background())
@@ -174,6 +174,13 @@ func NewSSHTunnelManager(opts ...SSHTunnelOption) *SSHTunnelManager {
 		}
 	}
 	return m
+}
+
+// Opening the tunnel and connecting to novad through it can fail separately.
+// A working tunnel clears only the first pause.
+type sshAttempt struct {
+	cfg  protocol.HostSSHConfig
+	peer string // host ID for novad, empty for ssh itself
 }
 
 // sshFailure has Unasked callers wait, as each ssh can ask the user for a key:
@@ -192,30 +199,44 @@ func Unasked(ctx context.Context) context.Context {
 	return context.WithValue(ctx, unaskedKey{}, true)
 }
 
-// pausing returns the last failure with cfg if the caller has to wait after it.
+// connectPause checks both pauses before the hub announces a new attempt.
+// Neither keeps it from using a tunnel that is already open.
+func (m *SSHTunnelManager) connectPause(ctx context.Context, host protocol.Host) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if at := m.tunnels[host.ID]; at != nil && at.isAlive() {
+		return nil
+	}
+	if err := m.pausing(ctx, sshAttempt{cfg: *host.SSH}); err != nil {
+		return unreached(host, err)
+	}
+	return m.pausing(ctx, sshAttempt{cfg: *host.SSH, peer: host.ID})
+}
+
+// pausing returns the last failure if the caller has to wait after it.
 // It needs mu.
-func (m *SSHTunnelManager) pausing(ctx context.Context, cfg protocol.HostSSHConfig) error {
-	f := m.failed[cfg]
+func (m *SSHTunnelManager) pausing(ctx context.Context, attempt sshAttempt) error {
+	f := m.failed[attempt]
 	if ctx.Value(unaskedKey{}) != nil && (f.refused || m.now().Before(f.until)) {
 		return f.err
 	}
 	return nil
 }
 
-// tried notes how a try with cfg went, and what ssh said.
-func (m *SSHTunnelManager) tried(ctx context.Context, cfg protocol.HostSSHConfig, err error, said string) {
+// tried notes how the attempt went, and what ssh said.
+func (m *SSHTunnelManager) tried(ctx context.Context, attempt sshAttempt, err error, said string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if err == nil {
-		delete(m.failed, cfg)
+		delete(m.failed, attempt)
 		return
 	}
 	pause := 10 * time.Second
 	if ctx.Value(unaskedKey{}) != nil {
-		pause = min(max(pause, 2*m.failed[cfg].pause), 5*time.Minute)
+		pause = min(max(pause, 2*m.failed[attempt].pause), 5*time.Minute)
 	}
 	refused := strings.Contains(said, "Permission denied (") || strings.Contains(said, "Too many authentication failures")
-	m.failed[cfg] = sshFailure{err, refused, pause, m.now().Add(pause)}
+	m.failed[attempt] = sshFailure{err, refused, pause, m.now().Add(pause)}
 }
 
 var ErrInvalidSSHConfig = errors.New("hosts: invalid ssh config")
@@ -320,7 +341,7 @@ func (m *SSHTunnelManager) Open(ctx context.Context, hostID string, cfg protocol
 	if err := ValidateSSHConfig(cfg); err != nil {
 		return TunnelInfo{}, err
 	}
-	asGiven := cfg
+	attempt := sshAttempt{cfg: cfg}
 	cfg = withSSHDefaults(cfg)
 	// Default KeepRemoteAlive is always preserved; disconnecting a tunnel never kills remote novad.
 	keepRemoteAlive := true
@@ -346,7 +367,7 @@ func (m *SSHTunnelManager) Open(ctx context.Context, hostID string, cfg protocol
 			return info, nil
 		}
 	}
-	if err := m.pausing(ctx, asGiven); err != nil {
+	if err := m.pausing(ctx, attempt); err != nil {
 		m.mu.Unlock()
 		return TunnelInfo{}, err
 	}
@@ -359,7 +380,7 @@ func (m *SSHTunnelManager) Open(ctx context.Context, hostID string, cfg protocol
 	}
 
 	stderrBuf := newCappedBuffer(maxSSHStderrBytes)
-	defer func() { m.tried(ctx, asGiven, err, stderrBuf.String()) }()
+	defer func() { m.tried(ctx, attempt, err, stderrBuf.String()) }()
 	socket, host, err := newSocket(cfg.Target)
 	if err != nil {
 		return TunnelInfo{}, fmt.Errorf("ssh tunnel: make a local socket: %w", err)
