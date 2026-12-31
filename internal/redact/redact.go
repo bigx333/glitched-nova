@@ -108,17 +108,25 @@ func JSONEndsIn(raw json.RawMessage, values map[string]string) bool {
 	return anyText(raw, func(s string) bool { return EndsIn(s, values) })
 }
 
-// JSONEnds returns the beginnings of secrets that JSONEndsIn finds, each with the
-// name of its secret in brackets.
-func JSONEnds(raw json.RawMessage, values map[string]string) map[string]string {
-	ends := map[string]string{}
+// CutIn looks for what JSONEndsIn finds. If there is any, hide is Text for other
+// texts that quote the document: it hides those beginnings of secrets too,
+// wherever they are.
+func CutIn(raw json.RawMessage, values map[string]string) (hide func(string) string, found bool) {
+	hidden := hiddenValues(values)
 	anyText(raw, func(s string) bool {
 		if at, name, mark := partAt(s, values); name != "" {
-			ends[strings.TrimSuffix(s[at:], mark)] = "[" + name + "]"
+			// Who quotes it may have trimmed it.
+			if end := strings.TrimSpace(strings.TrimSuffix(s[at:], mark)); end != "" {
+				hidden, found = append(hidden, secret{name, end}), true
+			}
 		}
 		return false
 	})
-	return ends
+	longestFirst(hidden)
+	return func(s string) string {
+		s, _ = redactAll(s, hidden, false)
+		return s
+	}, found
 }
 
 // anyText reports whether is holds for a key, a text or a number in a JSON
@@ -187,12 +195,19 @@ func hiddenValues(values map[string]string) []secret {
 			hidden = append(hidden, secret{name, v})
 		}
 	}
-	slices.SortStableFunc(hidden, func(a, b secret) int { return cmp.Compare(len(b.value), len(a.value)) })
+	longestFirst(hidden)
 	return hidden
 }
 
+func longestFirst(hidden []secret) {
+	slices.SortStableFunc(hidden, func(a, b secret) int { return cmp.Compare(len(b.value), len(a.value)) })
+}
+
 func redact(s string, values map[string]string, hold bool) (string, string) {
-	hidden := hiddenValues(values)
+	return redactAll(s, hiddenValues(values), hold)
+}
+
+func redactAll(s string, hidden []secret, hold bool) (string, string) {
 	if len(hidden) == 0 {
 		return s, ""
 	}

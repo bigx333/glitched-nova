@@ -12,5 +12,5 @@ var (
 	RedactPart   = redact.Part
 	EndsIn       = redact.EndsIn
 	JSONEndsIn   = redact.JSONEndsIn
-	JSONEnds     = redact.JSONEnds
+	CutIn        = redact.CutIn
 )

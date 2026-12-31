@@ -89,3 +89,20 @@ func TestPartLeavesNoPieceOfTheSecretItEndsIn(t *testing.T) {
 		}
 	}
 }
+
+func TestCutInHidesWhatQuotesTheDocument(t *testing.T) {
+	vals := map[string]string{"KEY": "prefix123_up_answe_REST", "WITHIN": "up_answer", "PART": "up_answe", "LINES": "start\ncontinued-rest", "SPACE": "correct horse"}
+	for _, tc := range []struct{ raw, in, want string }{
+		{`{"a":"login prefix123_up_answe"}`, "Run [login prefix123_up_answe] as prefix123_up_answe", "Run [login [KEY]] as [KEY]"},
+		{`{"a":"login prefix123_up_answe…"}`, "prefix123_up_answe… up_answe", "[KEY]… [PART]"},
+		{`{"a":"start\ncontinued"}`, `Run [start\ncontinued]`, "Run [[LINES]]"},
+		{`{"a":"login correct "}`, "login correct", "login [SPACE]"},
+	} {
+		if hide, found := CutIn(json.RawMessage(tc.raw), vals); !found || hide(tc.in) != tc.want {
+			t.Errorf("%s: %v, %q", tc.raw, found, hide(tc.in))
+		}
+	}
+	if _, found := CutIn(json.RawMessage(`{"a":"prefix123_up_answe_REST","b":"x"}`), vals); found {
+		t.Error("a whole secret counts as cut")
+	}
+}
