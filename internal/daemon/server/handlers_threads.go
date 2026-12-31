@@ -2634,6 +2634,10 @@ func (s *Server) handleThreadMessageRPC(ctx context.Context, req protocol.Reques
 			fresh := p.SinceSeq == 0
 			p.SinceSeq = s.sinceForWaiting(ctx, p)
 			if p.CacheOnly {
+				// The app asks only for the copy while the connection is down.
+				if p.Opened && s.hosts.ConnectedPeerClient(hostID) == nil && s.runsOnBoat(ctx, hostID) != nil {
+					s.repairByUse(hostID)
+				}
 				cached, ok, cerr := s.store.GetRemoteThreadHistoryCache(ctx, p)
 				if cerr != nil {
 					return nil, cerr
@@ -2645,6 +2649,9 @@ func (s *Server) handleThreadMessageRPC(ctx context.Context, req protocol.Reques
 			}
 			remoteParams := p
 			remoteParams.CacheOnly = false
+			if p.Opened {
+				ctx = context.WithValue(ctx, openedChatKey{}, true)
+			}
 			var remote protocol.MessageListResult
 			if err := s.proxyTypedRPC(ctx, hostID, protocol.MethodMessageList, remoteParams, &remote); err != nil {
 				waits := s.hasWaiting(ctx, p.ThreadID)
