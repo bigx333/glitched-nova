@@ -18,15 +18,26 @@ const workLossTimeout = 2 * time.Minute
 // goes with them.
 const deleteLookTimeout = 30 * time.Second
 
-// ConfirmWorkLoss asks whether the work that is only in subagents' worktrees may
-// go with what. do gets how with the user's yes to these losses.
+// ConfirmWorkLoss asks whether the work that is only in subagents' worktrees, or
+// in the copies of rollbacks, may go with what. do gets how with the user's yes to these losses.
 func (s *AppState) ConfirmWorkLoss(what string, losses []protocol.WorkLoss, how protocol.ThreadDeleteParams, do func(how protocol.ThreadDeleteParams)) {
 	s.ConfirmLosses("", "", what, nil, losses, how, do)
 }
 
 func workQuestion(what string, losses []protocol.WorkLoss) (title, body, label string) {
 	title, lead := "Also delete the work of a subagent?", "Its folder goes with "+what+"."
-	if len(losses) > 1 {
+	copies := 0
+	for _, l := range losses {
+		if l.RolledBack != nil {
+			copies++
+		}
+	}
+	switch {
+	case copies == len(losses):
+		title, lead = "Also delete the edits from a rollback?", "Nova's copy of them goes with "+what+", so the rollback can't be undone any more."
+	case copies > 0:
+		title, lead = fmt.Sprintf("Also delete the work in %d places?", len(losses)), "This goes with "+what+"."
+	case len(losses) > 1:
 		title, lead = fmt.Sprintf("Also delete the work in %d folders?", len(losses)), "These folders go with "+what+"."
 	}
 	label = "Delete Work Too"

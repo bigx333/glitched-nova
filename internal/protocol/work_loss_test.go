@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The dialog names every folder that a yes is for; only the error text is short.
@@ -113,5 +114,13 @@ func TestWorkLossFromKeepsWhereTheWorkIs(t *testing.T) {
 	}
 	if other := NewRPCError(ErrCodeConflict, "no", false); WorkLossFrom(other, "worker") != error(other) {
 		t.Error("another error changed")
+	}
+}
+
+func TestARollbacksEditsAreNamed(t *testing.T) {
+	at := time.Date(2026, 12, 31, 11, 5, 0, 0, time.Local)
+	l := WorkLoss{ID: "r", Path: "/shop", Changed: []string{"a.go"}, ChangedCount: 1, RolledBack: &at}
+	if got, want := DescribeWorkLosses([]WorkLoss{l}), "/shop:\nTaken out by the rollback of Dec 31, 11:05, and only in the copy that Nova kept: 1 file (a.go)."; got != want {
+		t.Errorf("says %q, not %q", got, want)
 	}
 }
