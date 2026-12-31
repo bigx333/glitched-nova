@@ -1,0 +1,57 @@
+package orchestrator
+
+import (
+	"strings"
+	"unicode/utf8"
+
+	"glitched-nova/internal/daemon/provider"
+	"glitched-nova/internal/daemon/secrets"
+	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/textdiff"
+)
+
+// maxRequestedPatch is how much of the patches of one request the card gets.
+const maxRequestedPatch = 256 << 10
+
+// requestedFiles compares the files of a permission request for its card, without
+// the secrets in vals.
+func requestedFiles(edits []provider.FileEdit, vals map[string]string) []protocol.RequestedFile {
+	var out []protocol.RequestedFile
+	room := maxRequestedPatch
+	for _, e := range edits {
+		hidden := false
+		spans := make([]textdiff.Span, 0, len(e.Spans))
+		for _, s := range e.Spans {
+			// Before the comparison, which breaks a secret of several lines up.
+			old, new := secrets.Redact(s.Old, vals), secrets.Redact(s.New, vals)
+			hidden = hidden || old != s.Old || new != s.New
+			s.Old, s.New = old, new
+			spans = append(spans, s)
+		}
+		f := protocol.RequestedFile{DiffFile: protocol.DiffFile{Path: e.Path, OldPath: e.OldPath, Status: e.Status}, Note: e.Note}
+		f.Patch, f.Additions, f.Deletions = textdiff.Hunks(spans)
+		if hidden {
+			f.Note = strings.TrimSpace(f.Note + " Secrets are hidden by their names, so a change of a secret itself may not show.")
+		} else if f.Patch == "" && f.Note == "" && f.Status == "modified" {
+			f.Note = "The text of the file stays the same."
+		}
+		if len(f.Patch) > room {
+			f.Patch, f.Truncated = cutPatch(f.Patch, room), true
+		}
+		room -= len(f.Patch)
+		out = append(out, f)
+	}
+	return out
+}
+
+// cutPatch cuts patch to n bytes, after a line if there is one.
+func cutPatch(patch string, n int) string {
+	patch = patch[:n]
+	if i := strings.LastIndexByte(patch, '\n'); i > 0 && strings.Count(patch[:i], "\n") > 0 {
+		return patch[:i+1]
+	}
+	for len(patch) > 0 && !utf8.ValidString(patch[max(0, len(patch)-utf8.UTFMax):]) {
+		patch = patch[:len(patch)-1]
+	}
+	return patch
+}

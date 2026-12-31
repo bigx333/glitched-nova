@@ -2398,6 +2398,7 @@ func (s *acpSession) handleServerRequest(rawID json.RawMessage, method string, p
 			Status     string            `json:"status"`
 			RawInput   json.RawMessage   `json:"rawInput"`
 			Locations  []acpToolLocation `json:"locations"`
+			Content    json.RawMessage   `json:"content"`
 		} `json:"toolCall"`
 		Options []acpPermissionOption `json:"options"`
 	}
@@ -2472,7 +2473,7 @@ func (s *acpSession) handleServerRequest(rawID json.RawMessage, method string, p
 	s.emit(AgentEvent{
 		Kind:           EventRuntimeRequest,
 		Raw:            append(json.RawMessage(nil), rawLine...),
-		RuntimeRequest: &RuntimeRequestEvent{Request: rtReq},
+		RuntimeRequest: &RuntimeRequestEvent{Request: rtReq, Edits: acpFileEdits(p.ToolCall.Content, s.req.Cwd)},
 	})
 }
 

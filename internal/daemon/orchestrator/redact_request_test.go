@@ -1,9 +1,12 @@
 package orchestrator
 
 import (
+	"strings"
 	"testing"
 
+	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/textdiff"
 )
 
 // A secret that looks like a field name can't make a request lose its limit.
@@ -11,5 +14,30 @@ func TestRedactionKeepsOnceOnly(t *testing.T) {
 	got := redactRequest(protocol.RuntimeRequest{ID: "r", Reason: "Can't read onceOnly.", OnceOnly: true, RawInput: true}, map[string]string{"KEY": "onceOnly"})
 	if !got.OnceOnly || !got.RawInput || got.Reason == "Can't read onceOnly." {
 		t.Errorf("request = %+v", got)
+	}
+}
+
+// The card shows the change without the secrets in it, says so, and says when it
+// was cut.
+func TestRequestedFiles(t *testing.T) {
+	key := "-----BEGIN-----\nabcdef\n-----END-----"
+	long := strings.Repeat("line\n", maxRequestedPatch/5)
+	got := requestedFiles([]provider.FileEdit{
+		{Path: "k", Status: "modified", Spans: []textdiff.Span{{OldLine: 1, NewLine: 1, Old: "a\n" + key + "\n", New: "b\n" + key + "\n"}}},
+		{Path: "same", Status: "modified", Spans: []textdiff.Span{{OldLine: 1, NewLine: 1, Old: "a\n", New: "a\n"}}},
+		{Path: "long", Status: "added", Spans: []textdiff.Span{{OldLine: 1, NewLine: 1, New: long}}},
+		{Path: "after", Status: "added", Spans: []textdiff.Span{{OldLine: 1, NewLine: 1, New: "x\n"}}},
+	}, map[string]string{"KEY": key})
+	if f := got[0]; f.Patch != "@@ -1,2 +1,2 @@\n-a\n+b\n [KEY]\n" || !strings.Contains(f.Note, "Secrets are hidden") {
+		t.Errorf("with a secret: %+v", f)
+	}
+	if f := got[1]; f.Patch != "" || f.Note == "" {
+		t.Errorf("without a change: %+v", f)
+	}
+	if f := got[2]; !f.Truncated || f.Additions != maxRequestedPatch/5 || !strings.HasSuffix(f.Patch, "+line\n") || len(f.Patch) > maxRequestedPatch {
+		t.Errorf("too long: truncated %v, %d added, %d bytes", f.Truncated, f.Additions, len(f.Patch))
+	}
+	if f := got[3]; !f.Truncated && f.Patch == "" {
+		t.Errorf("after the long one: %+v", f)
 	}
 }

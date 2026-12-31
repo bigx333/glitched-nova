@@ -1396,6 +1396,11 @@ var schemaMigrations = []Migration{
 			`CREATE INDEX IF NOT EXISTS idx_push_outbox_open ON push_outbox(next_at) WHERE done_at IS NULL`,
 		},
 	},
+	{
+		Version:    38,
+		Name:       "runtime_request_files",
+		Statements: []string{`ALTER TABLE runtime_requests ADD COLUMN files_json TEXT`},
+	},
 }
 
 func (s *Store) migrate(ctx context.Context) error {

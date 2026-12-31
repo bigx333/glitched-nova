@@ -1008,6 +1008,7 @@ type codexOpenItem struct {
 	Title        string
 	InputSummary string
 	TouchedPaths []string
+	Edits        []FileEdit
 	StartedAt    time.Time
 }
 
@@ -2235,7 +2236,14 @@ func (s *codexSession) handleServerRequest(rawID json.RawMessage, method string,
 		CreatedAt:   time.Now().UTC(),
 	}
 
+	edits := codexPatchEdits(p.FileChanges)
 	s.stateMu.Lock()
+	if item := s.openItems[toolCallID]; item != nil && toolName == "fileChange" && len(edits) == 0 {
+		edits = item.Edits
+		if rtReq.TargetPath == "" {
+			rtReq.TargetPath = strings.Join(item.TouchedPaths, ", ")
+		}
+	}
 	s.serverRequests[reqID] = &codexPendingRequest{
 		ReqID:     reqID,
 		RawID:     append(json.RawMessage(nil), rawID...),
@@ -2248,7 +2256,7 @@ func (s *codexSession) handleServerRequest(rawID json.RawMessage, method string,
 	s.emit(AgentEvent{
 		Kind:           EventRuntimeRequest,
 		Raw:            append(json.RawMessage(nil), rawLine...),
-		RuntimeRequest: &RuntimeRequestEvent{Request: rtReq},
+		RuntimeRequest: &RuntimeRequestEvent{Request: rtReq, Edits: edits},
 	})
 }
 
@@ -2516,10 +2524,28 @@ type codexItemPayload struct {
 	Tool             string `json:"tool"`
 	Query            string `json:"query"`
 	Error            codexWord `json:"error"`
-	Changes          []struct {
-		Path string `json:"path"`
-		Kind codexWord `json:"kind"`
-	} `json:"changes"`
+	Changes          []codexChange `json:"changes"`
+}
+
+type codexChange struct {
+	Path string          `json:"path"`
+	Kind codexChangeKind `json:"kind"`
+	Diff string          `json:"diff"`
+}
+
+// codexChangeKind is "add", "delete" or "update", as a text or as an object.
+type codexChangeKind struct {
+	Type     codexWord
+	MovePath string
+}
+
+func (k *codexChangeKind) UnmarshalJSON(raw []byte) error {
+	var obj struct {
+		MovePath string `json:"move_path"`
+	}
+	_ = json.Unmarshal(raw, &obj)
+	k.MovePath = obj.MovePath
+	return k.Type.UnmarshalJSON(raw)
 }
 
 func (s *codexSession) handleItemStarted(params json.RawMessage, rawLine []byte) {
@@ -2546,6 +2572,7 @@ func (s *codexSession) handleItemStarted(params json.RawMessage, rawLine []byte)
 		Title:        title,
 		InputSummary: summary,
 		TouchedPaths: paths,
+		Edits:        codexItemEdits(it.Changes),
 		StartedAt:    time.Now(),
 	}
 	s.stateMu.Unlock()

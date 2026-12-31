@@ -2798,6 +2798,11 @@ func (s *claudeSession) handleUser(rawMsg json.RawMessage, steerID string, rawLi
 	}
 }
 
+// claudeAsksUser is Nova's own tool that asks the user a question: to ask them first
+// whether it may ask is one question too many. The config that Nova passes has
+// its server under this name, and goes before the user's and the project's.
+const claudeAsksUser = "mcp__nova__clarify_questions"
+
 // handleControlCancel closes a question that the agent no longer waits for.
 func (s *claudeSession) handleControlCancel(reqID string) {
 	s.stateMu.Lock()
@@ -2851,7 +2856,7 @@ func (s *claudeSession) handleControlRequest(reqID string, rawReq json.RawMessag
 		!strings.EqualFold(cr.ToolName, "AskUserQuestion") &&
 		!strings.EqualFold(cr.ToolName, "ExitPlanMode") {
 		s.stateMu.Lock()
-		alwaysOK := s.allowedTools[cr.ToolName]
+		alwaysOK := s.allowedTools[cr.ToolName] || cr.ToolName == claudeAsksUser && s.req.MCPConfigPath != ""
 		s.stateMu.Unlock()
 		if alwaysOK {
 			inp := cr.Input
@@ -2982,7 +2987,7 @@ func (s *claudeSession) handleControlRequest(reqID string, rawReq json.RawMessag
 	s.emit(AgentEvent{
 		Kind:           EventRuntimeRequest,
 		Raw:            append(json.RawMessage(nil), rawLine...),
-		RuntimeRequest: &RuntimeRequestEvent{Request: rtReq},
+		RuntimeRequest: &RuntimeRequestEvent{Request: rtReq, Edits: claudeFileEdits(cr.ToolName, cr.Input, s.req.Cwd)},
 	})
 }
 

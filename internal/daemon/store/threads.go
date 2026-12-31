@@ -2961,18 +2961,22 @@ func (s *Store) CreateRuntimeRequestAs(ctx context.Context, req protocol.Runtime
 	if err != nil {
 		return protocol.RuntimeRequest{}, err
 	}
+	filesJSON, err := marshalOptionalJSON(req.Files)
+	if err != nil {
+		return protocol.RuntimeRequest{}, err
+	}
 
 	_, err = s.WriteTx(ctx, []sqlite.Statement{
 		{
 			SQL: `INSERT INTO runtime_requests (
 				id, thread_id, run_id, tool_call_id, kind, status, title, description,
 				tool_name, command, target_path, env_file, questions_json, env_fields_json, resolution_json,
-				created_at, resolved_at, answer_state, reason, once_only, raw_input
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				created_at, resolved_at, answer_state, reason, once_only, raw_input, files_json
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			Args: []any{
 				req.ID, req.ThreadID, req.RunID, req.ToolCallID, string(req.Kind), string(req.Status),
 				req.Title, req.Description, req.ToolName, req.Command, req.TargetPath, req.EnvFile,
-				qJSON, envJSON, resJSON, timeToInt64(req.CreatedAt), nullTime(req.ResolvedAt), string(answer), req.Reason, boolToInt(req.OnceOnly), boolToInt(req.RawInput),
+				qJSON, envJSON, resJSON, timeToInt64(req.CreatedAt), nullTime(req.ResolvedAt), string(answer), req.Reason, boolToInt(req.OnceOnly), boolToInt(req.RawInput), filesJSON,
 			},
 		},
 		{
@@ -3144,6 +3148,10 @@ func scanRuntimeRequest(r []any) protocol.RuntimeRequest {
 		if unmarshalJSONString(res, &rr) == nil {
 			req.Resolution = &rr
 		}
+	}
+	// Nobody decides on an answered one any more, and a thread can have many.
+	if f := asString(r[20]); f != "" && req.Status == protocol.RequestStatusPending {
+		_ = unmarshalJSONString(f, &req.Files)
 	}
 	return req
 }
