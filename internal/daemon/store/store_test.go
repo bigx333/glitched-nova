@@ -2575,6 +2575,16 @@ func TestRecoverActiveRunsEndsTheTurnThatWasCutOff(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			// The daemon died between the end of the reply and that of the turn.
+			var reply string
+			for i, text := range []string{"before a steer", "the last"} {
+				at := time.Unix(int64(1000+i), 0)
+				m, err := s.CreateMessage(ctx, protocol.Message{ThreadID: th.ID, RunID: run.ID, Role: protocol.RoleAssistant, Status: "complete", Text: text, CreatedAt: at, UpdatedAt: at})
+				if err != nil {
+					t.Fatal(err)
+				}
+				reply = m.ID
+			}
 			start, _ := json.Marshal(map[string]string{"runId": run.ID, "cwdOverride": tc.cwd})
 			if _, err := s.EventSink().Commit(ctx, CommitRequest{ThreadID: th.ID, Effects: []EffectInput{{ThreadID: th.ID, Kind: EffectTurnStart, Payload: start}}}); err != nil {
 				t.Fatal(err)
@@ -2591,6 +2601,9 @@ func TestRecoverActiveRunsEndsTheTurnThatWasCutOff(t *testing.T) {
 					t.Fatal(err)
 				}
 				ends = append(ends, string(d.Kind))
+				if d.TurnEnd != nil && d.TurnEnd.MessageID != reply {
+					t.Errorf("the turn ended on message %q, want %q", d.TurnEnd.MessageID, reply)
+				}
 			}
 			if err != nil || n != 1 || !slices.Equal(ends, tc.ends) || asked != tc.asked {
 				t.Errorf("%d runs, ends %v, a checkpoint of %q, %v", n, ends, asked, err)

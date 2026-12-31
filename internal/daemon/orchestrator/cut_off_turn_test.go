@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/plugins/sqlite"
+
 	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/daemon/runtime/git"
 	"glitched-nova/internal/daemon/store"
@@ -121,7 +123,7 @@ func newKilledRig(t *testing.T, waitsForUser bool) *killedRig {
 	}
 	// Nothing of the first daemon's end gets into the copy.
 	data := filepath.Join(t.TempDir(), "data")
-	if err := os.CopyFS(data, os.DirFS(st.DataDir())); err != nil {
+	if err := st.WithWriteLock(ctx, func(*sqlite.DB) error { return os.CopyFS(data, os.DirFS(st.DataDir())) }); err != nil {
 		t.Fatal(err)
 	}
 	if r.st, err = store.Open(ctx, store.Options{DataDir: data, JournalFlushInterval: 10 * time.Millisecond}); err != nil {
@@ -233,7 +235,11 @@ func TestKilledTurnWithoutItsFolder(t *testing.T) {
 		if took := time.Since(began); took > 3*time.Second {
 			t.Errorf("the start took %s", took)
 		}
-		<-busy
-		close(letGo)
+		defer close(letGo)
+		select {
+		case <-busy:
+		case <-time.After(10 * time.Second):
+			t.Error("no checkpoint is begun")
+		}
 	})
 }

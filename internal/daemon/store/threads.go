@@ -2013,8 +2013,9 @@ func (s *Store) RecoverActiveRuns(ctx context.Context, reason string, checkpoint
 	nowNS := timeToInt64(nowUTC())
 	const lastSign = `MAX(started_at, COALESCE((SELECT MAX(m.updated_at) FROM messages m WHERE m.thread_id = runs.thread_id AND m.run_id = runs.id), 0), COALESCE((SELECT MAX(i.updated_at) FROM turn_items i WHERE i.thread_id = runs.thread_id AND i.run_id = runs.id), 0))`
 	const inactiveRuns = `SELECT id FROM runs WHERE status NOT IN ('starting', 'running', 'waiting')`
-	const reply = `COALESCE((SELECT id FROM messages m WHERE m.thread_id = runs.thread_id AND m.run_id = runs.id AND m.role = 'assistant' AND m.status = 'streaming' ORDER BY m.created_at DESC LIMIT 1), '')`
-	// Empty for a turn in a folder of its own, of which there are no checkpoints.
+	const reply = `COALESCE((SELECT id FROM messages m WHERE m.thread_id = runs.thread_id AND m.run_id = runs.id AND m.role = 'assistant' ORDER BY m.created_at DESC, m.rowid DESC LIMIT 1), '')`
+	// Empty for a turn in a folder of its own, of which there are no checkpoints. It is
+	// the thread's folder of now, which is also the one that a rollback changes.
 	const folder = `CASE WHEN EXISTS (SELECT 1 FROM effect_outbox WHERE thread_id = runs.thread_id AND kind = '` + EffectTurnStart + `'
 		AND json_extract(payload_json, '$.runId') = runs.id AND json_extract(payload_json, '$.cwdOverride') <> '') THEN ''
 		ELSE COALESCE((SELECT COALESCE(NULLIF(TRIM(t.worktree_path), ''), TRIM(p.root_path)) FROM threads t LEFT JOIN projects p ON p.id = t.project_id WHERE t.id = runs.thread_id), '') END`
