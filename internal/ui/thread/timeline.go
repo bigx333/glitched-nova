@@ -2254,7 +2254,11 @@ func renderToolRow(st *state.AppState, ts *chatViewState, threadID string, item 
 						if item.Phase == protocol.TurnPhaseForming || item.Phase == protocol.TurnPhaseRunning {
 							theme.Spinner(12, p.AccentInk)
 						} else {
-							icon, col := toolKindMeta(item.Kind, item.Phase, p)
+							phase := item.Phase
+							if timeline.Denied(item) {
+								phase = "" // Nothing failed.
+							}
+							icon, col := toolKindMeta(item.Kind, phase, p)
 							theme.Icon(icon, theme.IconControl, col)
 						}
 					})

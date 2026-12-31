@@ -519,7 +519,7 @@ func (p *Pages) renderPullOverviewTab(st *state.AppState, prID string, pal *ui.M
 						}
 						propRow("Changes", func() {
 							diffStat(pr.Additions, pr.Deletions)
-							theme.Tabular(theme.Small.Apply(ui.Textf("in %d files", pr.ChangedFiles))).Style(s.TextColor(s.Palette.TextMuted))
+							theme.Tabular(theme.Small.Apply(ui.Text("in " + plural(pr.ChangedFiles, "file", "files")))).Style(s.TextColor(s.Palette.TextMuted))
 						})
 						if len(pr.Labels) > 0 {
 							propRow("Labels", func() {

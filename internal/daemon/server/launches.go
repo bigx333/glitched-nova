@@ -771,7 +771,11 @@ var (
 // cloneFailure says in one sentence why git could not clone, without the
 // command. Errors of others, such as a lost connection, are kept whole.
 func cloneFailure(err error) *protocol.RPCError {
+	const says = "Git could not clone the repository: "
 	rpcErr := *mapRPCError(err)
+	if strings.HasPrefix(rpcErr.Message, says) {
+		return &rpcErr // project.clone has said it already.
+	}
 	m := gitSaid.FindStringSubmatch(rpcErr.Message)
 	if m == nil {
 		rpcErr.Message = "The repository could not be cloned: " + rpcErr.Message
@@ -805,7 +809,7 @@ func cloneFailure(err error) *protocol.RPCError {
 		reason = strings.TrimRight(reason, ".:")
 		break
 	}
-	rpcErr.Message = "Git could not clone the repository: " + reason + "."
+	rpcErr.Message = says + reason + "."
 	return &rpcErr
 }
 

@@ -322,10 +322,17 @@ func TestPaneDiffsPatchSplitAndUnified(t *testing.T) {
 		mgr.RenderPane(st, tid, diffTab, "side", true)
 	}
 
-	// Render Split mode in Light & Dark
+	// The pane is too narrow for two sides. Render Split mode in Light & Dark
+	// once it is picked.
 	tt, _, _ := renderInBothModes(t, diffView)
+	if mgr.DiffLayout(tid, diffTab.ID) != editor.DiffUnified {
+		t.Fatalf("expected initial DiffUnified layout in a narrow pane")
+	}
+	if err := tt.Click("Split"); err != nil {
+		t.Fatalf("click Split button failed: %v", err)
+	}
 	if mgr.DiffLayout(tid, diffTab.ID) != editor.DiffSplit {
-		t.Fatalf("expected initial DiffSplit layout")
+		t.Fatalf("expected DiffSplit after click")
 	}
 	if !tt.HasText("greeter.go") || !tt.HasText("Uncommitted") {
 		t.Fatalf("expected file sidebar and TurnPicker; texts=%q", tt.Texts())
