@@ -29,7 +29,7 @@ const (
 
 	// compactClockCheck is how often the clock is looked at. A timer alone comes
 	// late: it stands still while the machine sleeps.
-	compactClockCheck = 30 * time.Second
+	compactClockCheck = 10 * time.Second
 
 	maxIdleCompactions = 2
 )
@@ -137,9 +137,9 @@ type compactDue struct {
 }
 
 type compactTimer struct {
-	afterRun string
-	start    time.Time
-	timer    *time.Timer
+	afterRun   string
+	start, end time.Time
+	timer      *time.Timer
 }
 
 type activeIdleCompaction struct {
@@ -310,7 +310,7 @@ func (e *Engine) compactLoop(ctx context.Context) {
 			return
 		}
 		now := e.nowFn()
-		start, _, ok := IdleCompactWindow(t, lastTurn, now)
+		start, end, ok := IdleCompactWindow(t, lastTurn, now)
 		if !ok {
 			stopOne(id)
 			return
@@ -334,6 +334,7 @@ func (e *Engine) compactLoop(ctx context.Context) {
 		timers[id] = &compactTimer{
 			afterRun: lastTurn.RunID,
 			start:    start,
+			end:      end,
 			timer: time.AfterFunc(wait, func() {
 				select {
 				case e.compactDueCh <- d:
@@ -407,8 +408,12 @@ func (e *Engine) compactLoop(ctx context.Context) {
 		}
 	}
 
-	clock := time.NewTicker(e.compactClock)
-	defer clock.Stop()
+	clock := e.compactClock
+	if clock == nil {
+		ticker := time.NewTicker(compactClockCheck)
+		defer ticker.Stop()
+		clock = ticker.C
+	}
 
 	rescan()
 	dispatch()
@@ -417,11 +422,14 @@ func (e *Engine) compactLoop(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
-		case <-clock.C:
+		case <-clock:
 			now := e.nowFn()
 			for id, ct := range timers {
-				if !now.Before(ct.start) {
-					stopOne(id)
+				if now.Before(ct.start) {
+					continue
+				}
+				stopOne(id)
+				if now.Before(ct.end) {
 					due[id] = compactDue{threadID: id, afterRun: ct.afterRun}
 				}
 			}
@@ -540,6 +548,10 @@ func (e *Engine) runSilentIdleCompaction(parentCtx context.Context, thread proto
 	unlock()
 
 	wanted := func() bool {
+		// The machine may have slept while the agent started.
+		if now := e.nowFn(); now.Before(start) || !now.Before(end) {
+			return false
+		}
 		return e.idleCompactEnabled.Load() && compactCtx.Err() == nil && !e.hasActiveRun(fresh.ID) && !e.followUpPending(fresh.ID)
 	}
 	out, err := e.compactConversation(compactCtx, adapter, fresh, freshLast.ProviderSessionID, firstNonEmpty(fresh.ModelID, freshLast.ModelID), "", false, wanted)

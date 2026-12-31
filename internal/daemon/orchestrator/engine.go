@@ -271,7 +271,7 @@ type Engine struct {
 	compactCheck       chan string
 	compactRescan      chan struct{}
 	compactDueCh       chan compactDue
-	compactClock       time.Duration // compactClockCheck, or less in tests
+	compactClock       <-chan time.Time // in tests, instead of every compactClockCheck
 	compactDone        chan string
 	compactMu          sync.Mutex
 	activeCompactions  map[string]*activeIdleCompaction
@@ -535,7 +535,6 @@ func NewEngine(cfg Config) (*Engine, error) {
 		compactCheck:       make(chan string, 64),
 		compactRescan:      make(chan struct{}, 1),
 		compactDueCh:       make(chan compactDue, 64),
-		compactClock:       compactClockCheck,
 		compactDone:        make(chan string, 64),
 		activeCompactions:  make(map[string]*activeIdleCompaction),
 		silentCompactedRun: make(map[string]string),

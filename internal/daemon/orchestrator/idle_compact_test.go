@@ -173,6 +173,7 @@ type idleCompactMockAdapter struct {
 	compactEnter  chan struct{}            // optional signal when silent /compact begins
 	compactHow    *provider.CompactedEvent // optional answer to a silent /compact
 	compactError  string                   // how the turn of a silent /compact ends
+	compactStarts func()                   // called as the session of a silent /compact starts
 	preempted     atomic.Bool
 }
 
@@ -194,6 +195,9 @@ func (a *idleCompactMockAdapter) StartSession(ctx context.Context, req provider.
 	a.mu.Lock()
 	if req.ResumeOnly {
 		a.compactCalls = append(a.compactCalls, req)
+		if a.compactStarts != nil {
+			a.compactStarts()
+		}
 	}
 	a.mu.Unlock()
 
@@ -489,12 +493,15 @@ func TestIdleCompactionGoesByTheClock(t *testing.T) {
 	for name, tc := range map[string]struct {
 		minutes []int // after the turn, one after the other
 		want    int
+		startup int // the minute once the agent has started, if the clock jumps then too
 	}{
-		"slept over part of the window": {[]int{10, 57}, 1},
-		"slept over all of it":          {[]int{10, 58}, 0},
-		"slept past the cache":          {[]int{10, 300}, 0},
-		"set back, and then on":         {[]int{50, 10, 53, 55}, 1},
-		"set back for good":             {[]int{50, 10}, 0},
+		"slept over part of the window": {[]int{10, 57}, 1, 0},
+		"slept over all of it":          {[]int{10, 58}, 0, 0},
+		"slept past the cache":          {[]int{10, 300}, 0, 0},
+		"set back, and then on":         {[]int{50, 10, 53, 55}, 1, 0},
+		"set back for good":             {[]int{50, 10}, 0, 0},
+		"slept as the agent started":    {[]int{10, 57}, 0, 61},
+		"set back as the agent started": {[]int{10, 57}, 0, 30},
 	} {
 		t.Run(name, func(t *testing.T) {
 			st, err := store.Open(t.Context(), store.Options{DataDir: t.TempDir()})
@@ -512,28 +519,49 @@ func TestIdleCompactionGoesByTheClock(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			eng.compactClock = 10 * time.Millisecond
-			calls := func() int {
+			clock := make(chan time.Time)
+			eng.compactClock = clock
+			// The loop takes the second once it has dealt with all before.
+			look := func() { clock <- time.Time{}; clock <- time.Time{} }
+			started := make(chan struct{}, 8)
+			ad.compactStarts = func() {
+				if tc.startup > 0 {
+					set(tc.startup)
+				}
+				started <- struct{}{}
+			}
+			compactions := func() int {
 				ad.mu.Lock()
 				defer ad.mu.Unlock()
-				return len(ad.compactCalls)
+				return len(ad.compactInputs)
 			}
 			seedCompletedClaudeThread(t, st, ended, ended.Add(ClaudeCacheTTL))
 			eng.StartEffectWorkers(t.Context())
 			defer eng.Shutdown(context.Background())
+			look()
 			for _, m := range tc.minutes[1:] {
-				time.Sleep(100 * time.Millisecond)
-				if n := calls(); n != 0 {
-					t.Fatalf("%d compactions before minute %d", n, m)
+				select {
+				case <-started:
+					t.Fatalf("a compaction began before minute %d", m)
+				default:
 				}
 				set(m)
+				look()
 			}
-			for end := time.Now().Add(3 * time.Second); tc.want > 0 && calls() == 0 && time.Now().Before(end); {
-				time.Sleep(10 * time.Millisecond)
+			if tc.want > 0 || tc.startup > 0 {
+				select {
+				case <-started:
+				case <-time.After(10 * time.Second):
+					t.Fatal("no compaction began")
+				}
 			}
-			time.Sleep(200 * time.Millisecond) // for one too many
-			if n := calls(); n != tc.want {
-				t.Errorf("%d compactions, want %d", n, tc.want)
+			for end := time.Now().Add(10 * time.Second); compactions() < tc.want && time.Now().Before(end); {
+				time.Sleep(5 * time.Millisecond)
+			}
+			time.Sleep(100 * time.Millisecond) // for one too many
+			look()
+			if n := compactions(); n != tc.want || len(started) != 0 {
+				t.Errorf("%d compactions, want %d, and %d more began", n, tc.want, len(started))
 			}
 		})
 	}
