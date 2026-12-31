@@ -3,6 +3,7 @@ package orchestrator
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -172,6 +173,15 @@ func (r *lastTextRig) sentAfter() (texts []string) {
 // If the user edits it when the old turn's end is stored, it goes out after the edit,
 // and not what else waits.
 func TestInterruptAndSendGoesOutAfterItsEdit(t *testing.T) {
+	for _, completes := range []bool{false, true} {
+		t.Run(fmt.Sprintf("completes=%v", completes), func(t *testing.T) {
+			t.Parallel()
+			testEditOfAsked(t, completes)
+		})
+	}
+}
+
+func testEditOfAsked(t *testing.T, completes bool) {
 	r := newLastTextRig(t)
 	r.eng.settleLimit, r.eng.lastTextLimit = 300*time.Millisecond, 300*time.Millisecond
 	mockAdapter(t, r.eng).SetScripts(provider.MockTurnScript{WaitUntilStopped: true})
@@ -192,8 +202,16 @@ func TestInterruptAndSendGoesOutAfterItsEdit(t *testing.T) {
 	}
 	free := sync.OnceFunc(failStatement(t, r.st, runEndInsert))
 	defer free()
+	if completes {
+		r.sess.Emit(provider.AgentEvent{Kind: provider.EventTurnCompleted, TurnCompleted: &provider.TurnCompletedEvent{Outcome: "settled"}})
+		waitUntil(t, 3*time.Second, func() bool { return r.eng.retryingEnd(r.th.ID) }, "the end was stored")
+	}
 	_, err := r.eng.QueueSendNow(t.Context(), "", r.th.ID, ids[1])
-	wantNotStored(t, "send now", err)
+	if !completes {
+		wantNotStored(t, "send now", err)
+	} else if err != nil {
+		t.Fatal(err)
+	}
 	edit(protocol.QueueEditBegin)
 	free()
 	waitUntil(t, 10*time.Second, func() bool {

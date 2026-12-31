@@ -107,14 +107,26 @@ func (e *Engine) sendAfterEditLocked(ctx context.Context, threadID string) {
 	if err != nil || e.threadBusy(thread) || e.closed.Load() {
 		return
 	}
-	queue, _ := e.store.ListQueuedMessages(ctx, threadID)
-	switch next := nextQueued(queue); {
+	queue, err := e.store.ListQueuedMessages(ctx, threadID)
+	if err != nil {
+		return
+	}
+	switch next := e.nextToSend(threadID, queue); {
 	case next == nil:
 	case next.EditID != "":
 		e.holdForEdit(ctx, *next) // The next in turn is being edited too.
 	default:
 		e.sendQueuedLocked(ctx, thread.ProjectID, *next)
 	}
+}
+
+// nextToSend is the message that goes out after a turn that completed, also if it is
+// being edited, or nil.
+func (e *Engine) nextToSend(threadID string, queue []protocol.QueuedMessage) *protocol.QueuedMessage {
+	if asked := e.askedNext(threadID, queue); asked != nil {
+		return asked
+	}
+	return nextQueued(queue)
 }
 
 // nextQueued is the message whose turn it is, also if it is being edited, or nil.

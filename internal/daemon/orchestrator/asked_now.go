@@ -30,8 +30,8 @@ func (e *Engine) sendsNext(threadID, itemID string, stops uint64) {
 }
 
 // askedNext takes the first of those messages, or returns nil. The others wait for
-// that one's turn, like the rest of the queue. One that is being edited goes out
-// when that is over, see QueueEdit.
+// that one's turn, like the rest of the queue. One that is being edited stays
+// asked for, and goes out when that is over, see QueueEdit.
 func (e *Engine) askedNext(threadID string, queue []protocol.QueuedMessage) *protocol.QueuedMessage {
 	was, ok := e.askedNow.Load(threadID)
 	if !ok {
@@ -43,10 +43,9 @@ func (e *Engine) askedNext(threadID string, queue []protocol.QueuedMessage) *pro
 			next = &queue[i]
 		}
 	}
-	if next != nil && next.EditID != "" {
-		return nil
+	if next == nil || next.EditID == "" {
+		e.askedNow.Delete(threadID)
 	}
-	e.askedNow.Delete(threadID)
 	return next
 }
 
@@ -73,7 +72,7 @@ func (e *Engine) sendAskedLocked(ctx context.Context, threadID string) {
 	if err != nil {
 		return
 	}
-	if next := e.askedNext(threadID, queue); next != nil {
+	if next := e.askedNext(threadID, queue); next != nil && next.EditID == "" {
 		e.sendQueuedLocked(ctx, thread.ProjectID, *next)
 	}
 }

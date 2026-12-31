@@ -6206,9 +6206,8 @@ func (e *Engine) drainNextQueued(threadID, projectID, afterRunID string, runStop
 					_, _ = e.deliverAnswersLocked(ctx, threadID, answerSteers)
 					return
 				}
-				queue, _ := e.store.ListQueuedMessages(ctx, threadID)
-				if next = e.askedNext(threadID, queue); next == nil {
-					next = nextQueued(queue)
+				if queue, err := e.store.ListQueuedMessages(ctx, threadID); err == nil {
+					next = e.nextToSend(threadID, queue)
 				}
 				if next != nil && next.EditID != "" {
 					e.holdForEdit(ctx, *next)
