@@ -2,6 +2,7 @@ package state
 
 import (
 	"slices"
+	"strings"
 
 	"glitched-nova/internal/protocol"
 )
@@ -144,3 +145,33 @@ func (s *AppState) ReadMessagesAgain(threadID string) {
 
 // TextGaps counts how often text of threadID turned out to be missing or wrong.
 func (s *AppState) TextGaps(threadID string) uint64 { return s.textGaps[threadID] }
+
+// replyRow is what the rows of a chat depend on in a reply that streams in.
+type replyRow struct {
+	id              string
+	shows           bool // it streams in as a plain reply
+	text, reasoning bool // it has some
+}
+
+func (s *AppState) replyRow(d *protocol.DeltaEvent) replyRow {
+	var id string
+	switch {
+	case d.Kind == protocol.DeltaTextDelta && d.Text != nil:
+		id = d.Text.MessageID
+	case d.Kind == protocol.DeltaReasoningDelta && d.Reasoning != nil:
+		id = d.Reasoning.MessageID
+	default:
+		return replyRow{}
+	}
+	m := s.replyOf(d.ThreadID, d.RunID, id)
+	if m == nil {
+		return replyRow{}
+	}
+	return replyRow{
+		id:   m.ID,
+		text: strings.TrimSpace(m.Text) != "", reasoning: strings.TrimSpace(m.Reasoning) != "",
+		// The rows of errors and summaries have their text.
+		shows: m.Role == protocol.RoleAssistant && m.Status == "streaming" &&
+			!slices.ContainsFunc(m.Parts, func(pt protocol.ContentPart) bool { return pt.Type == "error" || pt.Type == protocol.PartCompact }),
+	}
+}

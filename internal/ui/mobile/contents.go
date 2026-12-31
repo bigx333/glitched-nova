@@ -43,7 +43,7 @@ func newChatContents() *chatContents {
 // is the number of that row.
 func contentsItems(st *state.AppState, v *chatView) []thread.ContentsItem {
 	_ = st.Track(state.DomainThreads, state.DomainData)
-	_ = st.TrackThreadMessages(v.threadID)
+	_ = st.TrackThreadRows(v.threadID)
 	th, _ := chatThread(st, v.threadID)
 	items := thread.ChatContents(timeline.Build(st, v.threadID, th), st.MessagesFor(v.threadID))
 	rows := map[string]int{}
@@ -110,6 +110,7 @@ func renderContents(st *state.AppState, c *chatContents, v *chatView) {
 		return
 	}
 	items := ui.NewMemoFunc(func() []thread.ContentsItem { return contentsItems(st, v) }, slices.Equal)
+	live := thread.LiveContents(st, v.threadID)
 	shownRole := ui.NewMemo(func() thread.ContentsRole {
 		if len(thread.ContentsByRole(items.Get(), thread.ContentsAgent)) == 0 {
 			return thread.ContentsUser // without a tab to leave the agent's
@@ -131,7 +132,11 @@ func renderContents(st *state.AppState, c *chatContents, v *chatView) {
 			of := thread.ContentsByRole(items.Get(), role)
 			out := make([]contentsLine, len(of))
 			for i, it := range of {
-				out[i] = contentsLine{it.MessageID, it.Label, i == 0, i == len(of)-1, it.MessageID == here}
+				label := it.Label
+				if l := live.Get(); l.MessageID == it.MessageID {
+					label = l.Label
+				}
+				out[i] = contentsLine{it.MessageID, label, i == 0, i == len(of)-1, it.MessageID == here}
 			}
 			return out
 		}, slices.Equal)

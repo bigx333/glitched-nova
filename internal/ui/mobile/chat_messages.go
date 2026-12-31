@@ -74,13 +74,13 @@ func findMessageByKey(st *state.AppState, threadID, key string) (protocol.Messag
 		return protocol.Message{}, false
 	}
 	msgs := st.MessagesFor(threadID)
-	for i, m := range msgs {
-		k := m.ID
+	for i := len(msgs) - 1; i >= 0; i-- { // a reply that streams in is one of the last
+		k := msgs[i].ID
 		if k == "" {
 			k = fmt.Sprintf("msg-%d", i)
 		}
 		if k == key {
-			return m, true
+			return msgs[i], true
 		}
 	}
 	return protocol.Message{}, false

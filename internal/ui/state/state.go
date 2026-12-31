@@ -243,7 +243,7 @@ type AppState struct {
 	sigMu         sync.Mutex
 	revSig        *ui.Signal[uint64]
 	domainSigs    [domainCount]*ui.Signal[uint64]
-	threadMsgSigs map[string]*ui.Signal[uint64]
+	threadMsgSigs map[string]*threadSigs
 	focusSig      *ui.Signal[uint64] // of WindowFocused
 	windWakeSig   *ui.Signal[uint64]
 
@@ -3888,9 +3888,16 @@ func (s *AppState) ApplyRealtimeEvent(ev protocol.RealtimeEvent) {
 		if d.Seq > s.LastEventSeq {
 			s.LastEventSeq = d.Seq
 		}
+		was := s.replyRow(d)
 		s.applyDelta(d)
 		switch d.Kind {
-		case protocol.DeltaTextDelta, protocol.DeltaReasoningDelta, protocol.DeltaToolActivity, protocol.DeltaCommandOutput, protocol.DeltaReplyAction:
+		case protocol.DeltaTextDelta, protocol.DeltaReasoningDelta:
+			if was.shows && s.replyRow(d) == was {
+				s.touchThreadText(d.ThreadID)
+			} else {
+				s.TouchThreadMessages(d.ThreadID)
+			}
+		case protocol.DeltaToolActivity, protocol.DeltaCommandOutput, protocol.DeltaReplyAction:
 			s.TouchThreadMessages(d.ThreadID)
 		case protocol.DeltaPromptSuggestion:
 			// SetPromptSuggestion already touches the target thread's messages.
@@ -4392,25 +4399,29 @@ func (s *AppState) ActivePromptSuggestion(tid string) (text string, runID string
 	return sug.Text, sug.RunID, true
 }
 
+// replyOf returns the message that a delta is of, or nil. One without a message
+// ID continues the run's streaming reply; minting a message per chunk would
+// split the reply into fragments. It is one of the last.
+func (s *AppState) replyOf(threadID, runID, messageID string) *protocol.Message {
+	msgs := s.ActiveMessages[threadID]
+	for i := len(msgs) - 1; i >= 0; i-- {
+		m := &msgs[i]
+		if messageID != "" && m.ID == messageID || messageID == "" && m.Role == protocol.RoleAssistant && m.Status == "streaming" && m.RunID == runID {
+			return m
+		}
+	}
+	return nil
+}
+
 // at is the daemon event timestamp, so live messages sort on the same clock
 // as messages from message.list; it falls back to the local clock when unset.
 func (s *AppState) ensureAssistantMessage(threadID, runID, messageID string, at time.Time) *protocol.Message {
+	if msg := s.replyOf(threadID, runID, messageID); msg != nil {
+		return msg
+	}
 	msgs := s.ActiveMessages[threadID]
 	if messageID == "" {
-		// A delta without a message ID continues the run's streaming reply;
-		// minting a message per chunk would split the reply into fragments.
-		for i := len(msgs) - 1; i >= 0; i-- {
-			m := &msgs[i]
-			if m.Role == protocol.RoleAssistant && m.Status == "streaming" && m.RunID == runID {
-				return m
-			}
-		}
 		messageID = unsavedMessageID("reply", s.nextID("msg"))
-	}
-	for i := range msgs {
-		if msgs[i].ID == messageID {
-			return &msgs[i]
-		}
 	}
 	now := at
 	if now.IsZero() {

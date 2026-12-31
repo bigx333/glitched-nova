@@ -114,12 +114,11 @@ func tocPanelTab(chosen string, items []ContentsItem, active int) ContentsRole {
 	return ContentsUser
 }
 
-func tocTickName(it ContentsItem) string {
+func tocTickName(it ContentsItem, label string) string {
 	who := "You"
 	if it.Role == ContentsAgent {
 		who = "Agent"
 	}
-	label := it.Label
 	if r := []rune(label); len(r) > 60 {
 		label = string(r[:60]) + "…"
 	}
@@ -130,7 +129,7 @@ func tocTickName(it ContentsItem) string {
 func renderChatTOC(st *state.AppState, ts *chatViewState, threadID string, entriesFn func() []timelineEntry, paneWidthFn func() float32) {
 	itemsMemo := ui.NewMemoFunc(func() []ContentsItem {
 		if st != nil {
-			st.TrackThreadMessages(threadID)
+			st.TrackThreadRows(threadID)
 		}
 		return ChatContents(entriesFn(), st.ActiveMessages[threadID])
 	}, slices.Equal)
@@ -178,6 +177,14 @@ func renderChatTOC(st *state.AppState, ts *chatViewState, threadID string, entri
 			return ""
 		})
 		activeSel := ui.NewSelector(activeIDMemo)
+		live := LiveContents(st, threadID)
+		liveSel := ui.NewSelector(ui.NewMemo(func() string { return live.Get().MessageID }))
+		labelOf := func(it ContentsItem) string {
+			if liveSel.Is(it.MessageID) {
+				return live.Get().Label
+			}
+			return it.Label
+		}
 		jump := func(it ContentsItem) {
 			st.ClearPendingMessageJump(threadID)
 			ts.FollowEnd.Set(false)
@@ -229,7 +236,7 @@ func renderChatTOC(st *state.AppState, ts *chatViewState, threadID string, entri
 					ui.For(railItemsMemo.Get, func(it ContentsItem) string { return it.MessageID }, func(it ContentsItem) {
 						isActiveFn := func() bool { return activeSel.Is(it.MessageID) }
 						slotHover := ui.NewSignal(false)
-						name := tocTickName(it)
+						name := func() string { return tocTickName(it, labelOf(it)) }
 						slot := ui.ButtonBase().Key("chat-toc-tick-"+threadID+"-"+it.MessageID).
 							Style(s.Width(tocRailWidth), s.Height(tocTickSlot), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer)).
 							Label(name).
@@ -275,7 +282,7 @@ func renderChatTOC(st *state.AppState, ts *chatViewState, threadID string, entri
 							panelHover.Set(in)
 							updateTocHover()
 						})
-					renderTOCPanel(st, ts, threadID, itemsFn, activeFn, pFn, jump)
+					renderTOCPanel(st, ts, threadID, itemsFn, activeFn, pFn, labelOf, jump)
 				}, ui.Placement{Side: ui.SideLeft, Align: s.Start})
 			})
 	})
@@ -288,6 +295,7 @@ func renderTOCPanel(
 	itemsFn func() []ContentsItem,
 	activeFn func() int,
 	pFn func() theme.Palette,
+	labelOf func(ContentsItem) string,
 	jump func(ContentsItem),
 ) {
 	panelTabMemo := ui.NewMemo(func() ContentsRole {
@@ -422,7 +430,7 @@ func renderTOCPanel(
 									return s.Hover(s.Background(p.Hover))
 								}),
 							).
-							Label(it.Label).
+							Label(func() string { return labelOf(it) }).
 							Role(ui.RoleOption).
 							AccessSelected(onFn)
 						ui.Effect(func() {
@@ -433,7 +441,7 @@ func renderTOCPanel(
 						})
 						row.OnClick(func() { jump(it) })
 						row.Children(func() {
-							theme.Small.Apply(ui.Text(it.Label)).
+							theme.Small.Apply(ui.Text(func() string { return labelOf(it) })).
 								Style(
 									s.TextColor(func() s.Color {
 										p := pFn()

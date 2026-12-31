@@ -4,7 +4,10 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/egoist/mygo/ui"
+
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/state"
 )
 
 // What the phone's contents of a chat share with the desktop's.
@@ -70,10 +73,7 @@ func contentsLabel(m protocol.Message) string {
 			}
 		}
 	}
-	if label := strings.Join(strings.Fields(text), " "); label != "" {
-		if r := []rune(label); len(r) > contentsLabelMaxRunes {
-			label = string(r[:contentsLabelMaxRunes]) + "…"
-		}
+	if label := contentsLine(text); label != "" {
 		return label
 	}
 	images, files := 0, 0
@@ -96,6 +96,43 @@ func contentsLabel(m protocol.Message) string {
 		}
 	}
 	return contentsAttachmentLabel(images, files)
+}
+
+// contentsLine is the start of text on one line. It reads no more of it.
+func contentsLine(text string) string {
+	var b strings.Builder
+	n := 0
+	for word := range strings.FieldsSeq(text) {
+		if n > 0 {
+			word = " " + word
+		}
+		for _, r := range word {
+			if n++; n > contentsLabelMaxRunes {
+				return b.String() + "…"
+			}
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+// LiveLabel is the label of the message in the contents that streams in, or
+// zero. It is newer than that in the contents, which are made again only as the
+// chat's rows change.
+type LiveLabel struct{ MessageID, Label string }
+
+// LiveContents returns the LiveLabel of a thread.
+func LiveContents(st *state.AppState, threadID string) *ui.Memo[LiveLabel] {
+	return ui.NewMemo(func() LiveLabel {
+		st.TrackThreadMessages(threadID)
+		msgs := st.MessagesFor(threadID)
+		for i := len(msgs) - 1; i >= 0; i-- {
+			if msgs[i].Role == protocol.RoleAssistant && msgs[i].Status == "streaming" {
+				return LiveLabel{msgs[i].ID, contentsLabel(msgs[i])}
+			}
+		}
+		return LiveLabel{}
+	})
 }
 
 func contentsAttachmentLabel(images, files int) string {

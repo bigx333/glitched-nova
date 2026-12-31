@@ -302,11 +302,11 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 		return m
 	})
 	entriesMemo := ui.NewMemoFunc(func() []timelineEntry {
-		st.TrackThreadMessages(threadID)
+		st.TrackThreadRows(threadID)
 		_ = threadMetaMemo.Get()
 		th, _ := st.KnownThread(threadID)
 		entries := timeline.Build(st, threadID, th)
-		if ts.hasMore(st, threadID) && len(entries) > 0 {
+		if st.HasEarlierMessages(threadID) && len(entries) > 0 {
 			entries = slices.Insert(entries, 0, timelineEntry{Kind: entryEarlier, Key: "earlier", MessageIdx: -1})
 		}
 		return entries

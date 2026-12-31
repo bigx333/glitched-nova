@@ -165,7 +165,7 @@ func renderChatTimeline(st *state.AppState, s *Shell, threadID string) (height f
 	s.ChatScroll = s.screenScroll(st)
 	built := ui.NewMemoFunc(func() chatRows {
 		_ = st.Track(state.DomainThreads, state.DomainData)
-		_ = st.TrackThreadMessages(threadID)
+		_ = st.TrackThreadRows(threadID)
 		return buildChatRows(st, s.ExpandedItems, threadID)
 	}, nil)
 	rows := ui.NewMemoFunc(func() chatRows {
