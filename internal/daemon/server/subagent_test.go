@@ -274,7 +274,7 @@ func TestSubagentFreshDiffOwnershipScopeAndCascade(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "later.go"), []byte("package main\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	_, err = cli.ThreadDeleteWith(ctx, protocol.ThreadDeleteParams{ID: root.ID, LoseWork: []string{losses[0].ID}})
+	_, err = cli.ThreadDeleteWith(ctx, protocol.ThreadDeleteParams{ID: root.ID, Agreed: []string{losses[0].ID}})
 	again := protocol.WorkLossesToConfirm(err)
 	if len(again) != 1 || again[0].ChangedCount != 4 || again[0].ID == losses[0].ID {
 		t.Fatalf("deleting work that came later: %v", err)
@@ -284,7 +284,7 @@ func TestSubagentFreshDiffOwnershipScopeAndCascade(t *testing.T) {
 			t.Fatalf("the refused deletion took %s: %v", id, err)
 		}
 	}
-	if _, err := cli.ThreadDeleteWith(ctx, protocol.ThreadDeleteParams{ID: root.ID, LoseWork: []string{again[0].ID}}); err != nil {
+	if _, err := cli.ThreadDeleteWith(ctx, protocol.ThreadDeleteParams{ID: root.ID, Agreed: []string{again[0].ID}}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(dir); !os.IsNotExist(err) {

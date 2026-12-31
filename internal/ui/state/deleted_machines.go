@@ -114,13 +114,13 @@ func (s *AppState) ConfirmSandboxDeletes(what string, ask []protocol.SandboxDele
 
 func sandboxQuestion(what string, ask []protocol.SandboxDeletePreview) (title, body, label string, how protocol.ThreadDeleteParams) {
 	for _, p := range ask {
+		if p.SandboxID != "" {
+			how.Agreed = append(how.Agreed, p.AgreeID())
+		}
 		if p.OnlyRemove {
 			how.RemoveSandboxes = append(how.RemoveSandboxes, p.SandboxID)
 		} else {
 			how.DeleteSandbox = true
-			if p.SandboxID != "" {
-				how.OnlySandboxes = append(how.OnlySandboxes, p.SandboxID)
-			}
 			how.AllowHistoryLoss = how.AllowHistoryLoss || p.MayLoseMessages()
 		}
 	}

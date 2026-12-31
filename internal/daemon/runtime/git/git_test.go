@@ -649,7 +649,7 @@ func TestWorktreeLifecycleAndFindCheckouts(t *testing.T) {
 	if err != nil || loss.ChangedCount != 0 || loss.CommitCount != 2 {
 		t.Fatalf("WorkLoss: %+v, %v", loss, err)
 	}
-	if err := wm.Delete(ctx, repoDir, wt.Path, DeleteOptions{DeleteBranch: true, LoseWork: []string{loss.ID}}); err != nil {
+	if err := wm.Delete(ctx, repoDir, wt.Path, DeleteOptions{DeleteBranch: true, Agreed: []string{loss.ID}}); err != nil {
 		t.Fatalf("Delete: %v", err)
 	}
 	if _, err := os.Stat(wt.Path); !os.IsNotExist(err) {

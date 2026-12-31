@@ -79,7 +79,7 @@ func TestDeleteThreadAsksBeforeWorkGoes(t *testing.T) {
 	if asked := confirm(t, st); !strings.Contains(asked, "2 folders") || !strings.Contains(asked, ".env") {
 		t.Errorf("asked %q", asked)
 	}
-	want := protocol.ThreadDeleteParams{ID: "t", DeleteSandbox: true, LoseWork: []string{"one", "one", "other"}}
+	want := protocol.ThreadDeleteParams{ID: "t", DeleteSandbox: true, Agreed: []string{"one", "one", "other"}}
 	if done != 1 || st.Modal != nil || len(be.threads) != 4 || !reflect.DeepEqual(be.threads[3], want) {
 		t.Errorf("done %d, calls %+v", done, be.threads)
 	}
@@ -96,7 +96,7 @@ func TestDeletingACaptainAsksOnce(t *testing.T) {
 		"nothing else": {says: []string{"Its messages are deleted too."}, how: protocol.ThreadDeleteParams{ID: "cap"}},
 		"all": {hub: lossyHub{goes: protocol.ThreadDeletePreviewResult{Sandboxes: []protocol.SandboxDeletePreview{box}, Losses: []protocol.WorkLoss{oneLoss, otherLoss}}},
 			says: []string{"Its messages are deleted too.", "sandbox", "/w/one", "/w/other"},
-			how:  protocol.ThreadDeleteParams{ID: "cap", DeleteSandbox: true, OnlySandboxes: []string{"sb"}, LoseWork: []string{"one", "other"}}},
+			how:  protocol.ThreadDeleteParams{ID: "cap", DeleteSandbox: true, Agreed: []string{"sandbox-delete:sb", "one", "other"}}},
 		"an older hub": {hub: lossyHub{noPreview: errors.New("unknown")}, says: []string{"Its messages are deleted too."}, how: protocol.ThreadDeleteParams{ID: "cap"}},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -134,21 +134,21 @@ func TestDeleteWorktreeSaysWhatGoes(t *testing.T) {
 	w := protocol.Worktree{ID: "w", Branch: "nova/one"}
 	rift := protocol.WorkLoss{Path: "/w/one", Branch: "nova/one", Rift: true, Trash: "/w/.trash"}
 	for name, c := range map[string]struct {
-		hub      lossyHub
-		has      []string
-		not      string
-		loseWork [][]string // of the calls
+		hub    lossyHub
+		has    []string
+		not    string
+		agreed [][]string // of the calls
 	}{
-		"clean":   {hub: lossyHub{preview: protocol.WorkLoss{Branch: "nova/one"}}, has: []string{"The branch nova/one is kept."}, not: "Not committed", loseWork: [][]string{nil}},
-		"work":    {hub: lossyHub{preview: oneLoss}, has: []string{"is kept", "1 file (a.go)"}, loseWork: [][]string{{"one"}}},
-		"Rift":    {hub: lossyHub{preview: rift}, has: []string{"its branch nova/one goes with it", "/w/.trash", "rift gc"}, not: "is kept", loseWork: [][]string{nil}},
-		"no Rift": {hub: lossyHub{preview: protocol.WorkLoss{Branch: "nova/one", Rift: true}}, has: []string{"goes with it", "Nova needs it to delete"}, not: "for good", loseWork: [][]string{nil}},
+		"clean":   {hub: lossyHub{preview: protocol.WorkLoss{Branch: "nova/one"}}, has: []string{"The branch nova/one is kept."}, not: "Not committed", agreed: [][]string{nil}},
+		"work":    {hub: lossyHub{preview: oneLoss}, has: []string{"is kept", "1 file (a.go)"}, agreed: [][]string{{"one"}}},
+		"Rift":    {hub: lossyHub{preview: rift}, has: []string{"its branch nova/one goes with it", "/w/.trash", "rift gc"}, not: "is kept", agreed: [][]string{nil}},
+		"no Rift": {hub: lossyHub{preview: protocol.WorkLoss{Branch: "nova/one", Rift: true}}, has: []string{"goes with it", "Nova needs it to delete"}, not: "for good", agreed: [][]string{nil}},
 		"work, no Rift": {hub: lossyHub{preview: protocol.WorkLoss{ID: "r", Rift: true, CommitCount: 2, Commits: []string{"“A”", "“B”"}}},
-			has: []string{"doesn't have them", "deletes the folder for good"}, not: "needs it", loseWork: [][]string{{"r"}}},
+			has: []string{"doesn't have them", "deletes the folder for good"}, not: "needs it", agreed: [][]string{{"r"}}},
 		"more since": {hub: lossyHub{preview: oneLoss, refusals: []error{protocol.NewWorkLossNeedsConfirm(otherLoss)}},
-			has: []string{"a.go", ".env"}, loseWork: [][]string{{"one"}, {"other"}}},
+			has: []string{"a.go", ".env"}, agreed: [][]string{{"one"}, {"other"}}},
 		"old hub": {hub: lossyHub{noPreview: protocol.NewRPCError(protocol.ErrCodeNotFound, `unknown RPC method "x"`, false)},
-			has: []string{"couldn't check"}, not: "is kept", loseWork: [][]string{nil}},
+			has: []string{"couldn't check"}, not: "is kept", agreed: [][]string{nil}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			be := &c.hub
@@ -157,7 +157,7 @@ func TestDeleteWorktreeSaysWhatGoes(t *testing.T) {
 			if len(be.worktrees) != 0 {
 				t.Fatal("deleted without a question")
 			}
-			for range c.loseWork {
+			for range c.agreed {
 				asked += confirm(t, st)
 			}
 			for _, part := range c.has {
@@ -170,12 +170,12 @@ func TestDeleteWorktreeSaysWhatGoes(t *testing.T) {
 			}
 			var got [][]string
 			for _, p := range be.worktrees {
-				got = append(got, p.LoseWork)
+				got = append(got, p.Agreed)
 				if p.Force {
 					t.Error("it is forced")
 				}
 			}
-			if done != 1 || !slices.EqualFunc(got, c.loseWork, slices.Equal[[]string]) {
+			if done != 1 || !slices.EqualFunc(got, c.agreed, slices.Equal[[]string]) {
 				t.Errorf("done %d, agreed to %q", done, got)
 			}
 		})

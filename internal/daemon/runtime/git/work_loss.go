@@ -16,8 +16,8 @@ import (
 
 // DeleteOptions says what may go with a worktree.
 type DeleteOptions struct {
-	// LoseWork has the IDs of the losses (protocol.WorkLoss) that the user agreed to.
-	LoseWork []string
+	// Agreed has the IDs of the losses (protocol.WorkLoss) that the user agreed to.
+	Agreed []string
 	// Force deletes whatever is there, without a look.
 	Force bool
 	// Unused says that nobody has worked there yet, as when a start fails. What

@@ -122,7 +122,7 @@ type WorkLossNeedsConfirm struct {
 }
 
 // NewWorkLossNeedsConfirm refuses a deletion until the caller names the losses
-// in loseWork.
+// in agreed.
 func NewWorkLossNeedsConfirm(losses ...WorkLoss) *RPCError {
 	more := ""
 	if n := len(losses) - 6; n > 0 {
@@ -134,7 +134,7 @@ func NewWorkLossNeedsConfirm(losses ...WorkLoss) *RPCError {
 		l.Changed, l.Ignored, l.Commits = l.Changed[:min(5, len(l.Changed))], l.Ignored[:min(5, len(l.Ignored))], l.Commits[:min(5, len(l.Commits))]
 	}
 	e := NewRPCError(ErrCodeConflict, "This would delete folders with work that isn't committed or pushed. "+strings.ReplaceAll(DescribeWorkLosses(few), "\n", " ")+more+
-		" Confirm it in an up-to-date Nova app, or name each id in loseWork.", false)
+		" Confirm it in an up-to-date Nova app, or name each id in agreed.", false)
 	e.Details, _ = json.Marshal(WorkLossNeedsConfirm{ConfirmWorkLoss: losses})
 	return e
 }

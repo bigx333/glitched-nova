@@ -651,7 +651,7 @@ func (m *WorktreeManager) Delete(ctx context.Context, repoPath, worktreePath str
 		if err != nil {
 			return err
 		}
-		if loss.ID != "" && !slices.Contains(opts.LoseWork, loss.ID) {
+		if loss.ID != "" && !slices.Contains(opts.Agreed, loss.ID) {
 			return protocol.NewWorkLossNeedsConfirm(loss)
 		}
 		// Git still refuses if files have changed since the look, unless it has to be forced.

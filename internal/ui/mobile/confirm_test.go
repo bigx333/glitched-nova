@@ -26,7 +26,7 @@ type deleteBackend struct {
 func (b *deleteBackend) DeleteThread(_ context.Context, p protocol.ThreadDeleteParams) error {
 	b.deletes = append(b.deletes, p)
 	if len(b.asks) == 0 {
-		if len(b.losses) > len(p.LoseWork) {
+		if len(b.losses) > len(p.Agreed) {
 			return protocol.NewWorkLossNeedsConfirm(b.losses...)
 		}
 		return nil
@@ -110,7 +110,7 @@ func TestPhoneAsksBeforeTheWorkOfSubagentsGoes(t *testing.T) {
 	}
 	tapByLabel(t, tt, "Delete Work Too")
 	advanceFrames(tt, time.Second)
-	if want := []protocol.ThreadDeleteParams{{ID: "thr-last"}, {ID: "thr-last", LoseWork: []string{"a", "b"}}}; !reflect.DeepEqual(be.deletes, want) {
+	if want := []protocol.ThreadDeleteParams{{ID: "thr-last"}, {ID: "thr-last", Agreed: []string{"a", "b"}}}; !reflect.DeepEqual(be.deletes, want) {
 		t.Errorf("deletes = %+v, want %+v", be.deletes, want)
 	}
 	if _, ok := st.FindThread("thr-last"); ok {

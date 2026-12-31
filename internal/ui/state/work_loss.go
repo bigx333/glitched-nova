@@ -45,11 +45,11 @@ func (s *AppState) ConfirmLosses(title, base, what string, sandboxes []protocol.
 		parts = append(parts, base)
 	}
 	label := "Delete"
-	how.LoseWork = slices.Clone(how.LoseWork)
+	how.Agreed = slices.Clone(how.Agreed)
 	if len(sandboxes) > 0 {
 		heading, body, button, yes := sandboxQuestion(what, sandboxes)
 		title, label, parts = cmp.Or(title, heading), button, append(parts, body)
-		yes.ID, yes.LoseWork = how.ID, how.LoseWork
+		yes.ID, yes.Agreed = how.ID, append(how.Agreed, yes.Agreed...)
 		how = yes
 	}
 	if len(losses) > 0 {
@@ -60,7 +60,7 @@ func (s *AppState) ConfirmLosses(title, base, what string, sandboxes []protocol.
 			label = "Delete All of It"
 		}
 		for _, l := range losses {
-			how.LoseWork = append(how.LoseWork, l.ID)
+			how.Agreed = append(how.Agreed, l.ID)
 		}
 	}
 	s.Confirm(title, strings.Join(parts, "\n\n"), label, func() { do(how) })
@@ -121,7 +121,7 @@ func (s *AppState) confirmDeleteWorktree(hub Backend, run RunCall, w protocol.Wo
 	}
 	p := protocol.WorktreeDeleteParams{ID: w.ID}
 	if loss.ID != "" {
-		p.LoseWork = []string{loss.ID}
+		p.Agreed = []string{loss.ID}
 	}
 	s.Confirm(fmt.Sprintf("Delete worktree %q?", w.Branch), strings.Join(parts, "\n\n"), "Delete", func() {
 		run(workLossTimeout, func(ctx context.Context) error {

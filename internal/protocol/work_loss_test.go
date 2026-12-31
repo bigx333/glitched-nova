@@ -23,3 +23,26 @@ func TestEveryFolderIsNamed(t *testing.T) {
 		t.Errorf("got %d of 8", len(got))
 	}
 }
+
+// A yes is for one sandbox, and for losing its messages only if that was asked.
+func TestAYesIsForOneSandbox(t *testing.T) {
+	saved := SandboxDeletePreview{SandboxID: "a", Copy: SandboxCopyCurrent}
+	unsaved, removed, other := saved, saved, saved
+	unsaved.Copy, removed.OnlyRemove, other.SandboxID = SandboxCopyFailed, true, "b"
+	for _, c := range []struct {
+		agreed, asked SandboxDeletePreview
+		want          bool
+	}{
+		{saved, saved, true}, {unsaved, unsaved, true}, {removed, removed, true},
+		{unsaved, saved, true}, // it could be copied after all
+		{saved, unsaved, false}, {saved, removed, false}, {removed, saved, false}, {saved, other, false},
+	} {
+		p := ThreadDeleteParams{DeleteSandbox: true, AllowHistoryLoss: true, Agreed: []string{"work", c.agreed.AgreeID()}}
+		if yes, byID := p.AgreesTo(c.asked); yes != c.want || !byID {
+			t.Errorf("%s for %s: %v, %v", c.agreed.AgreeID(), c.asked.AgreeID(), yes, byID)
+		}
+	}
+	if yes, byID := (ThreadDeleteParams{DeleteSandbox: true, Agreed: []string{"work"}}).AgreesTo(saved); yes || byID {
+		t.Error("an app without IDs passes for one with them")
+	}
+}

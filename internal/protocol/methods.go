@@ -489,13 +489,12 @@ type ThreadDeleteParams struct {
 	ID              string   `json:"id"`
 	DeleteSandbox   bool     `json:"deleteSandbox,omitempty"`
 	RemoveSandboxes []string `json:"removeSandboxes,omitempty"`
-	// OnlySandboxes, if set, has the IDs of the sandboxes that DeleteSandbox is for.
-	OnlySandboxes []string `json:"onlySandboxes,omitempty"`
 	// AllowHistoryLoss goes with DeleteSandbox; see SandboxDeleteParams.
 	AllowHistoryLoss bool `json:"allowHistoryLoss,omitempty"`
-	// LoseWork has the IDs of the losses (WorkLoss) in subagents' worktrees that
-	// the user agreed to. Without them the call is refused with WorkLossNeedsConfirm.
-	LoseWork []string `json:"loseWork,omitempty"`
+	// Agreed has the ID of each thing that the user agreed to lose: WorkLoss.ID and
+	// SandboxDeletePreview.AgreeID. With one for a sandbox, the fields above, which
+	// don't say for which sandbox they are, count for nothing.
+	Agreed []string `json:"agreed,omitempty"`
 }
 
 // ThreadDeletePreviewParams asks what would go with threads if all of them were
@@ -709,13 +708,13 @@ type WorktreeEnsureParams struct {
 }
 
 // WorktreeDeleteParams deletes a worktree. If work would go with it, the call is
-// refused with WorkLossNeedsConfirm, unless LoseWork has the ID of the loss or
+// refused with WorkLossNeedsConfirm, unless Agreed has the ID of the loss or
 // Force is set, which deletes whatever is there.
 type WorktreeDeleteParams struct {
 	ID           string `json:"id"`
 	Force        bool   `json:"force,omitempty"`
 	DeleteBranch bool   `json:"deleteBranch,omitempty"`
-	LoseWork     []string `json:"loseWork,omitempty"`
+	Agreed     []string `json:"agreed,omitempty"`
 }
 
 type WorktreeInstallRiftParams struct {

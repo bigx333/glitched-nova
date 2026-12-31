@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"glitched-nova/internal/daemon/provider"
+	"glitched-nova/internal/daemon/sandbox"
+	"glitched-nova/internal/daemon/server"
 	"glitched-nova/internal/protocol"
 )
 
@@ -80,7 +82,7 @@ func TestDeletingAThreadAsksForItsSubagentsOnEveryMachine(t *testing.T) {
 	}
 	// One yes isn't enough, and takes nothing.
 	for _, l := range losses {
-		if _, err := user.ThreadDeleteWith(ctx, protocol.ThreadDeleteParams{ID: parent.ID, LoseWork: []string{l.ID}}); len(protocol.WorkLossesToConfirm(err)) != 2 {
+		if _, err := user.ThreadDeleteWith(ctx, protocol.ThreadDeleteParams{ID: parent.ID, Agreed: []string{l.ID}}); len(protocol.WorkLossesToConfirm(err)) != 2 {
 			t.Fatalf("with a yes to one of two: %v", err)
 		}
 	}
@@ -93,7 +95,7 @@ func TestDeletingAThreadAsksForItsSubagentsOnEveryMachine(t *testing.T) {
 			t.Fatalf("a refused deletion took %s", dir)
 		}
 	}
-	if _, err := user.ThreadDeleteWith(ctx, protocol.ThreadDeleteParams{ID: parent.ID, LoseWork: []string{losses[0].ID, losses[1].ID}}); err != nil {
+	if _, err := user.ThreadDeleteWith(ctx, protocol.ThreadDeleteParams{ID: parent.ID, Agreed: []string{losses[0].ID, losses[1].ID}}); err != nil {
 		t.Fatal(err)
 	}
 	for _, dir := range dirs {
@@ -131,10 +133,75 @@ func TestWorktreeDeletePreview(t *testing.T) {
 	if _, err := user.WorktreeDelete(ctx, protocol.WorktreeDeleteParams{ID: id}); len(protocol.WorkLossesToConfirm(err)) != 1 {
 		t.Fatalf("deleted unasked: %v", err)
 	}
-	if _, err := user.WorktreeDelete(ctx, protocol.WorktreeDeleteParams{ID: id, LoseWork: []string{loss.ID}}); err != nil {
+	if _, err := user.WorktreeDelete(ctx, protocol.WorktreeDeleteParams{ID: id, Agreed: []string{loss.ID}}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(th.WorktreePath); !os.IsNotExist(err) {
 		t.Fatal("it is still there")
+	}
+}
+
+// Two subagents have work on a sandbox that goes with them. The user is asked
+// about the sandbox, and that is enough, although they are deleted one by one.
+func TestAYesToASandboxCoversTheWorkOnIt(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	peer := startTestServer(t)
+	adapter := newMockSandboxAdapter(t, protocol.SandboxProviderBoat, nil)
+	adapter.targetServers = []*server.Server{peer}
+	dir := t.TempDir()
+	secrets := sandbox.NewSecretStoreWithOptions(sandbox.SecretStoreOptions{DataDir: dir, DisableKeychain: true, DisableEnv: true})
+	hub := startPoolServer(t, ctx, server.Config{DataDir: dir, ListenAddr: "127.0.0.1:0", Registry: provider.NewRegistry(provider.NewMockAdapter()), Sandboxes: sandbox.NewRegistry(secrets, adapter), SkipSandboxBootstrap: true})
+	user := newConnectedClient(t, hub, hub.Tokens().Full, protocol.ScopeFull)
+	seedMockBoatOAuth(t, secrets, "boat_live_covers_1234")
+	box, err := user.SandboxCreate(ctx, protocol.SandboxCreateParams{ProviderID: protocol.SandboxProviderBoat, Name: "box", Ephemeral: true})
+	if err != nil || box.Host == nil {
+		t.Fatalf("%+v, %v", box, err)
+	}
+	here, err := user.ProjectCreate(ctx, protocol.ProjectCreateParams{Name: "here", RootPath: initTempGitRepo(t), DefaultBranch: "main"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	there, err := peer.Store().CreateProject(ctx, protocol.ProjectCreateParams{Name: "there", RootPath: initTempGitRepo(t), DefaultBranch: "main"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent, err := user.ThreadCreate(ctx, protocol.ThreadCreateParams{ProjectID: here.ID, Title: "Parent", ProviderID: provider.MockDriverID, ModelID: "mock-sonnet"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		d, err := user.SubagentDraft(ctx, protocol.SubagentDraftParams{ParentThreadID: parent.ID, Title: "Task", Prompt: "inspect", HostID: box.Host.ID, ProjectID: there.ID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := user.SubagentStart(ctx, protocol.SubagentStartParams{ParentThreadID: parent.ID, Ref: d.Thread.ID, Placement: protocol.SubagentPlacementFresh})
+		if err != nil {
+			t.Fatal(err)
+		}
+		eventually(t, 8*time.Second, func() bool {
+			th, _ := peer.Store().GetThread(ctx, got.Thread.ID)
+			return th.Subagent != nil && th.Subagent.Status == protocol.SubagentStatusDone
+		}, "the subagent did not settle")
+		th, err := peer.Store().GetThread(ctx, got.Thread.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(th.WorktreePath, "mine.go"), []byte("package x\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var goes protocol.ThreadDeletePreviewResult
+	if err := user.Call(ctx, protocol.MethodThreadDeletePreview, protocol.ThreadDeletePreviewParams{IDs: []string{parent.ID}}, &goes); err != nil || len(goes.Sandboxes) != 1 || len(goes.Losses) != 0 {
+		t.Fatalf("the preview has %+v, %v", goes, err)
+	}
+	if _, err := user.ThreadDeleteWith(ctx, protocol.ThreadDeleteParams{ID: parent.ID, DeleteSandbox: true, AllowHistoryLoss: true, Agreed: []string{"sandbox-delete:another"}}); len(protocol.SandboxDeletesToConfirm(err)) != 1 || adapter.deleteCalls.Load() != 0 {
+		t.Fatalf("a yes for another sandbox: %v", err)
+	}
+	if _, err := user.ThreadDeleteWith(ctx, protocol.ThreadDeleteParams{ID: parent.ID, Agreed: []string{goes.Sandboxes[0].AgreeID()}}); err != nil {
+		t.Fatalf("asked again: %v", err)
+	}
+	if n := adapter.deleteCalls.Load(); n != 1 {
+		t.Fatalf("the sandbox was deleted %d times", n)
 	}
 }

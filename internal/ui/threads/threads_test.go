@@ -62,7 +62,7 @@ func (h *lossHub) Call(_ context.Context, method string, params, result any) err
 }
 
 func (h *lossHub) DeleteThread(_ context.Context, p protocol.ThreadDeleteParams) error {
-	if l, ok := h.losses[p.ID]; ok && !slices.Contains(p.LoseWork, l.ID) {
+	if l, ok := h.losses[p.ID]; ok && !slices.Contains(p.Agreed, l.ID) {
 		return protocol.NewWorkLossNeedsConfirm(l)
 	}
 	h.gone = append(h.gone, p.ID)

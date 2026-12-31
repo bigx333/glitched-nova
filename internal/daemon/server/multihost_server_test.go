@@ -1524,7 +1524,7 @@ func TestEphemeralSandbox_ThreadDeleteTeardownAndNonEphemeralPreservation(t *tes
 	if _, err := cli.ThreadDelete(ctx, t2.ID); len(protocol.SandboxDeletesToConfirm(err)) != 1 {
 		t.Fatalf("ThreadDelete t2 = %v, want a request to confirm", err)
 	}
-	if _, err := cli.ThreadDeleteWith(ctx, protocol.ThreadDeleteParams{ID: t2.ID, DeleteSandbox: true, OnlySandboxes: []string{"another"}}); len(protocol.SandboxDeletesToConfirm(err)) != 1 {
+	if _, err := cli.ThreadDeleteWith(ctx, protocol.ThreadDeleteParams{ID: t2.ID, DeleteSandbox: true, Agreed: []string{"sandbox-delete:another"}}); len(protocol.SandboxDeletesToConfirm(err)) != 1 {
 		t.Fatalf("a yes for another sandbox: %v", err)
 	}
 	if adapter.deleteCalls.Load() != 0 {

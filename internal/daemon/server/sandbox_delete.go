@@ -563,16 +563,23 @@ func errUnlessConfirmed(p protocol.ThreadDeleteParams, previews ...protocol.Sand
 	names := make([]string, 0, len(previews))
 	for _, v := range previews {
 		names = append(names, fmt.Sprintf("%q", v.Name))
+		if v.OnlyRemove {
+			verb = "delete or remove"
+		}
+		if yes, byID := p.AgreesTo(v); byID {
+			ask = ask || !yes
+			continue
+		}
 		remove := slices.Contains(p.RemoveSandboxes, v.SandboxID)
 		switch {
 		case !v.OnlyRemove: // The login can have changed since the user agreed to a removal.
-			ask = ask || remove || !p.DeleteSandbox || (len(p.OnlySandboxes) > 0 && !slices.Contains(p.OnlySandboxes, v.SandboxID)) || (v.MayLoseMessages() && !p.AllowHistoryLoss)
+			ask = ask || remove || !p.DeleteSandbox || (v.MayLoseMessages() && !p.AllowHistoryLoss)
 		case p.DeleteSandbox && len(p.RemoveSandboxes) == 0:
 			// An app that doesn't know RemoveSandboxes would ask the same again and again.
 			return protocol.NewRPCError(protocol.ErrCodeConflict, fmt.Sprintf("Nothing was deleted. The sandbox %q would have to go too. %s Set removeSandboxes to [%q] to confirm that.",
 				v.Name, strings.ReplaceAll(v.Consequences(), "\n\n", " "), v.SandboxID), false)
 		default:
-			ask, verb = ask || !remove, "delete or remove"
+			ask = ask || !remove
 		}
 	}
 	if !ask {
@@ -650,24 +657,30 @@ func (s *Server) deletionPreview(ctx context.Context, ids []string) (res protoco
 			res.Sandboxes = append(res.Sandboxes, s.previewWithThreads(ctx, d.host, all))
 			continue
 		}
-		losses, err := s.lossesOn(ctx, hostID, all)
+		there, err := s.previewOn(ctx, hostID, all)
 		if err != nil {
 			return res, err
 		}
-		res.Losses = append(res.Losses, losses...)
+		res.Losses, res.Sandboxes = append(res.Losses, there.Losses...), append(res.Sandboxes, there.Sandboxes...)
 	}
 	return res, nil
 }
 
-// lossesOn asks another machine for the work that goes with its threads. An
-// older one can't say.
-func (s *Server) lossesOn(ctx context.Context, hostID string, ids []string) ([]protocol.WorkLoss, error) {
-	var res protocol.ThreadDeletePreviewResult
-	err := s.proxyTypedRPC(ctx, hostID, protocol.MethodThreadDeletePreview, protocol.ThreadDeletePreviewParams{IDs: ids}, &res)
-	if err != nil && !protocol.UnknownMethod(err) {
-		return nil, err
+// previewOn asks another machine what goes with its threads. An older one can't
+// say.
+func (s *Server) previewOn(ctx context.Context, hostID string, ids []string) (res protocol.ThreadDeletePreviewResult, err error) {
+	err = s.proxyTypedRPC(ctx, hostID, protocol.MethodThreadDeletePreview, protocol.ThreadDeletePreviewParams{IDs: ids}, &res)
+	if protocol.UnknownMethod(err) {
+		err = nil
 	}
-	return res.Losses, nil
+	return res, err
+}
+
+func sandboxIDOf(h protocol.Host) string {
+	if h.Sandbox == nil {
+		return ""
+	}
+	return h.Sandbox.SandboxID
 }
 
 // deleteRemoteThread deletes a thread on another host, and its sandbox when
@@ -699,17 +712,29 @@ func (s *Server) deleteRemoteThread(ctx context.Context, hostID string, p protoc
 		return protocol.OKResult{OK: true}, nil
 	}
 
-	if isSandbox && isCaptain {
-		// Ask about all of them before the first one goes. An older machine can't say.
-		losses, err := s.lossesOn(ctx, hostID, slices.Concat(with, []string{p.ID}))
+	if yes, _ := p.AgreesTo(protocol.SandboxDeletePreview{SandboxID: sandboxIDOf(host)}); yes {
+		// The user agreed to lose all that is on the sandbox. This isn't the last of
+		// the threads there that they are deleting.
+		there, err := s.previewOn(ctx, hostID, slices.Concat(with, []string{p.ID}))
 		if err != nil {
 			return nil, err
 		}
-		if err := errUnlessAgreed(p, losses); err != nil {
+		p.Agreed = slices.Clone(p.Agreed)
+		for _, l := range there.Losses {
+			p.Agreed = append(p.Agreed, l.ID)
+		}
+	}
+	if isSandbox && isCaptain {
+		// Ask about all of them before the first one goes. An older machine can't say.
+		there, err := s.previewOn(ctx, hostID, slices.Concat(with, []string{p.ID}))
+		if err != nil {
+			return nil, err
+		}
+		if err := protocol.JoinNeedsConfirm(errUnlessConfirmed(p, there.Sandboxes...), errUnlessAgreed(p, there.Losses)); err != nil {
 			return nil, err
 		}
 		for _, id := range with {
-			if _, err := s.hosts.ProxyRPC(ctx, hostID, protocol.MethodThreadDelete, protocol.ThreadDeleteParams{ID: id, LoseWork: p.LoseWork}); err != nil && !isPeerNotFound(err) {
+			if _, err := s.hosts.ProxyRPC(ctx, hostID, protocol.MethodThreadDelete, protocol.ThreadDeleteParams{ID: id, Agreed: p.Agreed}); err != nil && !isPeerNotFound(err) {
 				return nil, err // It is still on the sandbox.
 			}
 			if err := s.forgetThreadOf(ctx, hostID, id); err != nil {
@@ -717,7 +742,7 @@ func (s *Server) deleteRemoteThread(ctx context.Context, hostID string, p protoc
 			}
 		}
 	}
-	res, err := s.hosts.ProxyRPC(ctx, hostID, protocol.MethodThreadDelete, protocol.ThreadDeleteParams{ID: p.ID, LoseWork: p.LoseWork})
+	res, err := s.hosts.ProxyRPC(ctx, hostID, protocol.MethodThreadDelete, protocol.ThreadDeleteParams{ID: p.ID, Agreed: p.Agreed})
 	if err != nil {
 		if !isPeerNotFound(err) || !isSandbox {
 			return nil, err

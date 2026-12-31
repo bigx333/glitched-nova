@@ -297,7 +297,7 @@ func TestRiftWorktreeEnsureListDeleteAndWorkingTreePreservation(t *testing.T) {
 	if _, statErr := os.Stat(wt1.Path); statErr != nil || strings.Contains(fixture.readLog(t), "remove "+wt1.Path) {
 		t.Fatalf("the refused Delete touched the workspace: %v", statErr)
 	}
-	if err := wm.Delete(ctx, repoDir, wt1.Path, DeleteOptions{LoseWork: []string{losses[0].ID}}); err != nil {
+	if err := wm.Delete(ctx, repoDir, wt1.Path, DeleteOptions{Agreed: []string{losses[0].ID}}); err != nil {
 		t.Fatalf("Delete rift workspace with UseRift=false: %v", err)
 	}
 	if _, statErr := os.Stat(wt1.Path); !os.IsNotExist(statErr) {

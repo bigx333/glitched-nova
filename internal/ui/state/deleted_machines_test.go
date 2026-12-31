@@ -231,7 +231,7 @@ func TestDeleteThreadOnASandboxOfAnotherLogin(t *testing.T) {
 	if strings.Contains(asked, "is lost") {
 		t.Errorf("%q says that something is lost", asked)
 	}
-	want := []protocol.ThreadDeleteParams{{ID: "t"}, {ID: "t", RemoveSandboxes: []string{"sb"}}}
+	want := []protocol.ThreadDeleteParams{{ID: "t"}, {ID: "t", RemoveSandboxes: []string{"sb"}, Agreed: []string{"sandbox-remove:sb"}}}
 	if done != 1 || !reflect.DeepEqual(be.threads, want) {
 		t.Errorf("done %d, calls %+v", done, be.threads)
 	}
@@ -246,8 +246,8 @@ func TestConfirmSandboxesThatGoInDifferentWays(t *testing.T) {
 		how   protocol.ThreadDeleteParams
 	}{
 		{[]protocol.SandboxDeletePreview{lost, lost}, "Also delete 2 sandboxes?", protocol.ThreadDeleteParams{DeleteSandbox: true, AllowHistoryLoss: true}},
-		{[]protocol.SandboxDeletePreview{other, other}, "Also remove 2 sandboxes from Nova?", protocol.ThreadDeleteParams{RemoveSandboxes: []string{"sb", "sb"}}},
-		{[]protocol.SandboxDeletePreview{other, lost}, "Also delete or remove 2 sandboxes?", protocol.ThreadDeleteParams{DeleteSandbox: true, RemoveSandboxes: []string{"sb"}, AllowHistoryLoss: true}},
+		{[]protocol.SandboxDeletePreview{other, other}, "Also remove 2 sandboxes from Nova?", protocol.ThreadDeleteParams{RemoveSandboxes: []string{"sb", "sb"}, Agreed: []string{"sandbox-remove:sb", "sandbox-remove:sb"}}},
+		{[]protocol.SandboxDeletePreview{other, lost}, "Also delete or remove 2 sandboxes?", protocol.ThreadDeleteParams{DeleteSandbox: true, RemoveSandboxes: []string{"sb"}, AllowHistoryLoss: true, Agreed: []string{"sandbox-remove:sb"}}},
 	} {
 		st := NewAppState(nil)
 		var got protocol.ThreadDeleteParams

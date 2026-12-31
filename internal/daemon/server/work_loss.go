@@ -9,7 +9,7 @@ import (
 
 // errUnlessAgreed refuses a deletion until the caller has named all losses.
 func errUnlessAgreed(p protocol.ThreadDeleteParams, losses []protocol.WorkLoss) error {
-	if !slices.ContainsFunc(losses, func(l protocol.WorkLoss) bool { return !slices.Contains(p.LoseWork, l.ID) }) {
+	if !slices.ContainsFunc(losses, func(l protocol.WorkLoss) bool { return !slices.Contains(p.Agreed, l.ID) }) {
 		return nil
 	}
 	return protocol.NewWorkLossNeedsConfirm(losses...)

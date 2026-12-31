@@ -1158,7 +1158,7 @@ func (s *Server) handleWorktreeRPC(ctx context.Context, req protocol.Request) (a
 			return nil, err
 		}
 		if wt.RepoPath != "" && wt.Path != "" {
-			if err := s.worktrees.Delete(ctx, wt.RepoPath, wt.Path, git.DeleteOptions{LoseWork: p.LoseWork, Force: p.Force, DeleteBranch: p.DeleteBranch}); err != nil {
+			if err := s.worktrees.Delete(ctx, wt.RepoPath, wt.Path, git.DeleteOptions{Agreed: p.Agreed, Force: p.Force, DeleteBranch: p.DeleteBranch}); err != nil {
 				return nil, err
 			}
 		}

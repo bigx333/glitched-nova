@@ -341,8 +341,8 @@ func (e *Engine) SubagentWorkLoss(ctx context.Context, t protocol.Thread) (proto
 
 // Archiving is reversible, including uncommitted review edits. Deletion uses
 // the managed worktree record and never removes a shared workspace. It is refused
-// if work would go that isn't in loseWork (protocol.WorkLoss).
-func (e *Engine) CleanupSubagentWorktree(ctx context.Context, t protocol.Thread, remove bool, loseWork []string) error {
+// if work would go that isn't in agreed (protocol.WorkLoss).
+func (e *Engine) CleanupSubagentWorktree(ctx context.Context, t protocol.Thread, remove bool, agreed []string) error {
 	if t.Subagent == nil || t.Subagent.Placement != protocol.SubagentPlacementFresh {
 		return nil
 	}
@@ -351,7 +351,7 @@ func (e *Engine) CleanupSubagentWorktree(ctx context.Context, t protocol.Thread,
 		return err
 	}
 	if remove {
-		if err := e.worktrees.Delete(ctx, wt.RepoPath, wt.Path, git.DeleteOptions{LoseWork: loseWork}); err != nil {
+		if err := e.worktrees.Delete(ctx, wt.RepoPath, wt.Path, git.DeleteOptions{Agreed: agreed}); err != nil {
 			return err
 		}
 		return e.store.DeleteWorktree(ctx, wt.ID)

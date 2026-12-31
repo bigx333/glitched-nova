@@ -157,7 +157,7 @@ func TestWorkLossNamesWhatGoes(t *testing.T) {
 			if got := protocol.WorkLossesToConfirm(err); len(got) != 1 || got[0].ID != l.ID || !isThere(r.wt) {
 				t.Fatalf("it wasn't refused: %v", err)
 			}
-			if err := r.m.Delete(t.Context(), r.repo, r.wt, DeleteOptions{LoseWork: []string{l.ID}}); err != nil || isThere(r.wt) {
+			if err := r.m.Delete(t.Context(), r.repo, r.wt, DeleteOptions{Agreed: []string{l.ID}}); err != nil || isThere(r.wt) {
 				t.Fatalf("after a yes: %v", err)
 			}
 			gitIn(t, r.repo, "rev-parse", "--verify", "refs/heads/nova/work")
@@ -206,7 +206,7 @@ func TestWorkLossSeesNewFilesInAnIgnoredFolder(t *testing.T) {
 	r.put("cache/a", "x")
 	seen := r.look()
 	r.put("cache/deep/b", "x")
-	err := r.m.Delete(t.Context(), r.repo, r.wt, DeleteOptions{LoseWork: []string{seen.ID}})
+	err := r.m.Delete(t.Context(), r.repo, r.wt, DeleteOptions{Agreed: []string{seen.ID}})
 	if got := protocol.WorkLossesToConfirm(err); len(got) != 1 || got[0].ID == seen.ID || !isThere(r.wt) {
 		t.Fatalf("a file that nobody was asked about went: %v", err)
 	}
