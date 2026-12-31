@@ -1125,7 +1125,8 @@ type acpOpenItem struct {
 	InputJSON    string
 	TouchedPaths []string
 	StartedAt    time.Time
-	Content json.RawMessage // The last that came, which can have diffs.
+	Formed       bool            // It was pending. What came then may never come again in full.
+	Content      json.RawMessage // The last that came, which can have diffs.
 }
 
 type acpSession struct {
@@ -2888,6 +2889,7 @@ func (s *acpSession) handleToolCallUpdate(rawUpdate, rawLine []byte, isInitial b
 	}
 
 	phase := mapACPToolStatus(p.Status, isInitial)
+	existing.Formed = existing.Formed || phase == protocol.TurnPhaseForming
 	var durationMs int64
 	if phase == protocol.TurnPhaseDone || phase == protocol.TurnPhaseFailed {
 		durationMs = time.Since(existing.StartedAt).Milliseconds()
@@ -2924,6 +2926,7 @@ func (s *acpSession) handleToolCallUpdate(rawUpdate, rawLine []byte, isInitial b
 			TouchedPaths:  itemSnap.TouchedPaths,
 			DurationMs:    durationMs,
 			Error:         errText,
+			Formed:        itemSnap.Formed,
 		},
 	})
 }

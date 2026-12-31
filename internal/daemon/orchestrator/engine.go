@@ -183,7 +183,7 @@ type Engine struct {
 	cmdHub    *CommandOutputHub
 	keepAwake *KeepAwakeController
 	vault     *secrets.Vault
-	nowFn     func() time.Time
+	nowFn     func() time.Time // Config.Now. Not to be set later, also not in tests: loops read it.
 	// followUpWindow bounds the wait for a provider's follow-up turn.
 	followUpWindow time.Duration
 	// workLimit is backgroundWorkLimit, except in tests.
@@ -4570,16 +4570,21 @@ func filterToolInput(ev provider.AgentEvent, vals map[string]string) provider.Ag
 		return ev
 	}
 	cp := *ev.ToolCallUpdate
-	if cp.Phase == protocol.TurnPhaseForming && len(vals) > 0 {
-		// A secret in it may be half there. The next updates have all of it again.
-		ev.Raw, cp.InputJSON, cp.InputSummary, cp.TouchedPaths = nil, "", "", nil
+	forming := cp.Phase == protocol.TurnPhaseForming
+	if (forming || cp.Formed) && len(vals) > 0 {
+		// A secret in it may be half there. The next updates have all of it again,
+		// or it stays as it is, if the call has ended.
+		if forming || secrets.JSONEndsIn(json.RawMessage(cp.InputJSON), vals) ||
+			slices.ContainsFunc(append([]string{cp.InputSummary}, cp.TouchedPaths...), func(s string) bool { return secrets.EndsIn(s, vals) }) {
+			ev.Raw, cp.InputJSON, cp.InputSummary, cp.TouchedPaths = nil, "", "", nil
+		}
 		cp.Title = strings.TrimSuffix(secrets.RedactCut(cp.Title+"...", vals), "...")
 	}
 	cp.OutputPreview = truncateHead(cp.OutputPreview, maxAdapterText)
 	cp.Error = truncateHead(cp.Error, maxAdapterText)
 	cp.InputJSON, cp.InputSummary = toolinput.Filter(cp.ToolName, cp.Kind == protocol.TurnItemMCPTool, cp.InputJSON, cp.InputSummary)
 	// The name decides the above, so it is last. Some agents put the title there.
-	if cp.Phase == protocol.TurnPhaseForming {
+	if forming || cp.Formed {
 		cp.ToolName = strings.TrimSuffix(secrets.RedactCut(cp.ToolName+"...", vals), "...")
 	}
 	cp.ToolName = secrets.RedactCut(cp.ToolName, vals)

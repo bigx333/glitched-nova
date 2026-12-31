@@ -241,3 +241,57 @@ func TestHiddenToolNameStillDecides(t *testing.T) {
 		t.Errorf("%+v", tc)
 	}
 }
+
+// An agent of ACP may end a call, or go on with it, without all of what it told
+// while the call was coming in. Its adapter then repeats what there was.
+func TestCallThatStaysIncompleteKeepsNoPartOfASecret(t *testing.T) {
+	ctx, st, eng, th := startInterleaveThread(t, provider.MockTurnScript{WaitUntilStopped: true}, func(eng *Engine, th protocol.Thread) {
+		if err := eng.Vault().Put(th.ID, map[string]string{"KEY": hiddenText}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	waitUntil(t, 5*time.Second, func() bool { return eng.hasActiveRun(th.ID) }, "the turn didn't start")
+	sub := eng.Hub().Subscribe(EventFilter{})
+	defer sub.Close()
+	const part, whole = `{"command":"login made_up_an","n":1}`, `{"command":"ls","n":1}`
+	for name, tc := range map[string]struct {
+		title, input, paths string
+		kept                string
+	}{
+		"cut":          {"login made_up_an", part, "/n/made_up_an", ""},
+		"cut path":     {"login", whole, "/n/made_up_an", ""},
+		"cut title":    {"login made_up_an", whole, "/n/x", whole},
+		"all of it":    {"login", whole, "/n/x", whole},
+		"JSON in text": {"login", `"{\"command\":\"made_up_an"`, "/n/x", ""},
+	} {
+		for _, end := range []protocol.TurnItemPhase{protocol.TurnPhaseRunning, protocol.TurnPhaseDone, protocol.TurnPhaseFailed} {
+			id := name + " " + string(end)
+			for _, phase := range []protocol.TurnItemPhase{protocol.TurnPhaseForming, end} {
+				eng.handleProviderEvent(ctx, eng.liveSession(th.ID), provider.AgentEvent{Kind: provider.EventToolCallUpdate, ToolCallUpdate: &provider.ToolCallUpdateEvent{
+					ItemID: id, ToolCallID: id, Kind: protocol.TurnItemToolCall, Phase: phase, Formed: true,
+					Title: tc.title, ToolName: tc.title, InputJSON: tc.input, InputSummary: tc.input, TouchedPaths: []string{tc.paths},
+				}})
+			}
+			if kept, err := st.ToolInput(ctx, th.ID, id); err != nil || kept != tc.kept {
+				t.Errorf("%s: the call keeps %q, %v", id, kept, err)
+			}
+		}
+	}
+	items, err := st.ListTurnItems(ctx, th.ID, "")
+	if err != nil || len(items) < 15 {
+		t.Fatalf("%d items, %v", len(items), err)
+	}
+	seen := []any{items}
+	for {
+		select {
+		case ev := <-sub.Events():
+			seen = append(seen, ev)
+			continue
+		case <-time.After(100 * time.Millisecond):
+		}
+		break
+	}
+	if raw, err := json.Marshal(seen); err != nil || len(seen) < 15 || bytes.Contains(raw, []byte("made_up")) {
+		t.Errorf("%d events, %v; a part of the secret is there: %v", len(seen), err, bytes.Contains(raw, []byte("made_up")))
+	}
+}

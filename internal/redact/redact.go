@@ -54,6 +54,53 @@ func Cut(s string, values map[string]string) string {
 	return s
 }
 
+// EndsIn reports whether s ends within one of values, as text does that isn't
+// complete yet.
+func EndsIn(s string, values map[string]string) bool {
+	return slices.ContainsFunc(hiddenValues(values), func(h secret) bool {
+		for i := range len(s) {
+			if _, begun := find(s[i:], h.value); begun >= minCut {
+				return true
+			}
+		}
+		return false
+	})
+}
+
+// JSONEndsIn is EndsIn for each text in a JSON document.
+func JSONEndsIn(raw json.RawMessage, values map[string]string) bool {
+	var v any
+	d := json.NewDecoder(bytes.NewReader(raw))
+	d.UseNumber()
+	if !json.Valid(raw) || d.Decode(&v) != nil {
+		return EndsIn(string(raw), values)
+	}
+	var ends func(any) bool
+	ends = func(v any) bool {
+		switch v := v.(type) {
+		case string:
+			if in := strings.TrimSpace(v); strings.HasPrefix(in, "{") || strings.HasPrefix(in, "[") {
+				if json.Valid([]byte(in)) {
+					return JSONEndsIn(json.RawMessage(in), values)
+				}
+			}
+			return EndsIn(v, values)
+		case json.Number:
+			return EndsIn(v.String(), values)
+		case []any:
+			return slices.ContainsFunc(v, ends)
+		case map[string]any:
+			for k, x := range v {
+				if ends(k) || ends(x) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	return ends(v)
+}
+
 // Tail is Text for text of which only the end was kept: it may begin
 // in the middle of a secret, whose end is then hidden too, or of an escape in it.
 func Tail(s string, values map[string]string) string {
