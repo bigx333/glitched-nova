@@ -27,7 +27,7 @@ func (e *Engine) handleAgentRequest(ctx context.Context, as *activeSession, req 
 		e.closeAgentRequest(ctx, as, name, req, now)
 		return
 	}
-	req.Status = protocol.RequestStatusPending
+	req.Status, req.ProviderID = protocol.RequestStatusPending, as.providerID
 	if req.CreatedAt.IsZero() {
 		req.CreatedAt = now
 	}

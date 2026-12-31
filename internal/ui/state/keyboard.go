@@ -1,5 +1,7 @@
 package state
 
+import "time"
+
 // keyboardPlace is something to type in: the composer of a thread, or with a
 // tab the terminal of that Shell tab. The zero one is a new thread's composer.
 type keyboardPlace struct{ thread, tab string }
@@ -30,6 +32,25 @@ func (s *AppState) askKeyboardFor(route Route) {
 	default:
 		s.keyboard = keyboardAsk{}
 	}
+}
+
+// CardAnswered gives the keyboard back to the composer of threadID once the user has
+// answered the last card above it, at now. inCard says that they were typing in the card.
+func (s *AppState) CardAnswered(threadID string, now time.Time, inCard bool) {
+	s.cardAnswered.thread, s.cardAnswered.at = threadID, now
+	if s.askKeyboard(keyboardPlace{thread: threadID}); s.keyboard.open {
+		s.keyboard.now = s.keyboard.now || inCard
+		s.Touch(DomainData)
+	}
+}
+
+// LastCardAnswer is when the user last answered a card in the chat of threadID. A key
+// pressed right after it was for that card, too.
+func (s *AppState) LastCardAnswer(threadID string) (at time.Time) {
+	if s.cardAnswered.thread == threadID {
+		at = s.cardAnswered.at
+	}
+	return at
 }
 
 // askKeyboardForTab asks for a pane's tab that was opened in the thread that

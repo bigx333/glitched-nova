@@ -101,6 +101,7 @@ func renderChatView(st *state.AppState, s *Shell, threadID string, bottomBarVisi
 			}
 			ui.DynamicOn(func() takeoverKey {
 				_ = st.Track(state.DomainThreads, state.DomainData)
+				st.TrackThreadMessages(threadID) // A plan moves into the chat once its call is there.
 				_ = s.track()
 				pendingReqs, activeIdx := s.takeovers(st, threadID)
 				if len(pendingReqs) == 0 {

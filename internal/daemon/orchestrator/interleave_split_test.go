@@ -13,9 +13,16 @@ import (
 
 func startInterleaveThread(t *testing.T, script provider.MockTurnScript, setup ...func(*Engine, protocol.Thread)) (context.Context, *store.Store, *Engine, protocol.Thread) {
 	t.Helper()
+	return startInterleaveThreadAt(t, nil, script, setup...)
+}
+
+// startInterleaveThreadAt has now as the engine's clock, unless it is nil.
+func startInterleaveThreadAt(t *testing.T, now func() time.Time, script provider.MockTurnScript, setup ...func(*Engine, protocol.Thread)) (context.Context, *store.Store, *Engine, protocol.Thread) {
+	t.Helper()
 	ctx := context.Background()
 	st := openTestStore(t)
 	eng, err := NewEngine(Config{
+		Now:                now,
 		Store:              st,
 		Registry:           provider.NewRegistry(provider.NewMockAdapter(script)),
 		EffectPollInterval: 10 * time.Millisecond,
@@ -253,11 +260,9 @@ func TestNotificationSplitSkipsEmptyDeltas(t *testing.T) {
 // subsequent split, the split message must strictly sort after the card.
 func TestNotificationSplitClampsEqualClockAfterCard(t *testing.T) {
 	fixed := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
-	ctx, st, eng, th := startInterleaveThread(t, provider.MockTurnScript{
+	ctx, st, eng, th := startInterleaveThreadAt(t, func() time.Time { return fixed }, provider.MockTurnScript{
 		TextChunks:       []string{"Before."},
 		WaitUntilStopped: true,
-	}, func(eng *Engine, _ protocol.Thread) {
-		eng.nowFn = func() time.Time { return fixed }
 	})
 	waitUntil(t, 3*time.Second, func() bool {
 		_, text := activeSessionState(eng, th.ID)

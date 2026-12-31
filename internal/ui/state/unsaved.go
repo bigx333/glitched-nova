@@ -14,6 +14,20 @@ func (s *AppState) Confirm(title, body, label string, do func()) {
 	s.Touch(DomainModal)
 }
 
+// AskHere is Confirm for the hub on screen: another one can have the same pull
+// request or thread, and a yes isn't for that.
+func (s *AppState) AskHere(title, body, label string, danger bool, do func()) {
+	epoch := s.HubEpoch()
+	s.Confirm(title, body, label, func() {
+		if s.HubEpoch() != epoch {
+			s.PushToast(ToastWarning, "Nothing was done", "You switched to another hub since you were asked.")
+			return
+		}
+		do()
+	})
+	s.Modal.Danger = danger
+}
+
 // TrackUnsaved has quitting ask about what area holds that isn't saved.
 // list names it, on the view's thread.
 func (s *AppState) TrackUnsaved(area string, list func() []string) {

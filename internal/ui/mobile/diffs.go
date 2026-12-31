@@ -223,6 +223,11 @@ func renderDiffsHead(st *state.AppState, ch *panes.Changes, d *diffsUI, threadID
 				}
 			})
 		})
+		ui.DynamicOn(ch.Unsent.Get, func(unsent string) {
+			if unsent != "" {
+				Label(Meta, unsent, style.Color{}).Key("mobile-diffs-unsent").Style(style.Width(style.Fill))
+			}
+		})
 		ui.DynamicOn(ch.ActionErr.Get, func(why string) {
 			if why == "" {
 				return
@@ -296,7 +301,7 @@ func renderDiffsBar(st *state.AppState, d *diffsUI, ch *panes.Changes, threadID 
 				button("commit", "Commit", ButtonPrimary, label == panes.GitCommitting || label == panes.GitCommitPushing, func() { d.sheets[diffsCommit].Set(true) })
 				button("push", "Push", ButtonSecondary, label == panes.GitPushing, func() { ch.Push(st, phoneRunCall(st), threadID) })
 				button("pr", "Open PR", ButtonSecondary, label == panes.GitCreatingPR, func() {
-					ch.SuggestPRTitle(st, threadID)
+					ch.SuggestPR(st, phoneRunCall(st), threadID)
 					d.sheets[diffsPR].Set(true)
 				})
 			})
@@ -400,6 +405,11 @@ func renderDiffsPRSheet(st *state.AppState, s *Shell, open *ui.Signal[bool], ch 
 			sheetInset().Style(style.Gap(16), style.Padding(0, ScreenMargin, 16, ScreenMargin)).Children(func() {
 				Field("mobile-diffs-pr-title", ch.PRTitle, FieldSpec{Label: "Title"}).Placeholder("What does it change?")
 				textBox("mobile-diffs-pr-body", ch.PRBody, "Description (optional)", "PR description", 3, 8)
+				ui.DynamicOn(ch.PRNote.Get, func(note string) {
+					if note != "" {
+						Label(Meta, note, style.Color{}).Style(style.Width(style.Fill))
+					}
+				})
 				Group(func() {
 					GroupRow("mobile-diffs-pr-draft", GroupRowSpec{Title: "Draft", Static: true, Trailing: func() { umobile.Switch(ch.PRDraft, "Draft") }})
 				})

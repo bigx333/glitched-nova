@@ -167,9 +167,10 @@ func WatchPlace[T any](st *state.AppState, p *Place, list *ui.ListElement[T, str
 			p.left = false
 		}
 		// Another pane may show the same chat: only one whose place changes
-		// says so.
+		// says so. It also does as the reply grows below a reader who had
+		// scrolled up only a little.
 		switch up := p.left && p.toEnd > p.size.H/4; {
-		case up && p.moved:
+		case up && (p.moved || !p.kept):
 			st.KeepChatPlace(p.Thread, p.shown)
 			p.kept = true
 		case !up && p.kept:

@@ -2,6 +2,7 @@ package thread
 
 import (
 	"strings"
+	"time"
 
 	mygostyle "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -24,7 +25,8 @@ func renderPlanCard(st *state.AppState, ts *chatViewState, threadID, key, itemID
 	}, func(a, b state.PlanCard) bool {
 		return a.PlanCall == b.PlanCall && a.Waits == b.Waits && a.Request.ID == b.Request.ID
 	})
-	theme.CardSurface(ui.Column().Key(key), theme.Palette{}).
+	cardEl := ui.Column().Key(key)
+	theme.CardSurface(cardEl, theme.Palette{}).
 		Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(theme.Space16), mygostyle.Gap(theme.Space12)).
 		Children(func() {
 			ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space8)).Children(func() {
@@ -53,6 +55,7 @@ func renderPlanCard(st *state.AppState, ts *chatViewState, threadID, key, itemID
 			ui.DynamicOn(func() string { return card.Get().Request.ID }, func(id string) {
 				if id != "" {
 					guard := chat.NewCardGuard()
+					guard.Answered = func(now time.Time) { st.CardAnswered(threadID, now, ui.Untrack(cardEl.FocusWithin)) }
 					guard.Show(id)
 					renderPlanAnswer(st, guard, ui.Untrack(card.Get).Request)
 				}
