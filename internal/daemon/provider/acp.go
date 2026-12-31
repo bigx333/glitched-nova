@@ -1216,16 +1216,14 @@ func (s *acpSession) emit(ev AgentEvent) {
 	if s.eventsClosed {
 		return
 	}
-	select {
-	case s.events <- ev:
-	case <-s.done:
-	}
+	s.ctrl.emit(s.events, s.done, ev)
 }
 
 func (s *acpSession) closeEvents() {
 	s.emitMu.Lock()
 	if !s.eventsClosed {
 		s.eventsClosed = true
+		s.ctrl.logLostEvents(s.req.ThreadID)
 		close(s.events)
 	}
 	s.emitMu.Unlock()
@@ -2223,6 +2221,7 @@ func (s *acpSession) closeInternal(killGroup bool) error {
 		_ = s.stdin.Close() // Without writeMu: it ends a write to an agent that reads no more.
 	}
 
+	s.ctrl.limitRoom()
 	if killGroup {
 		_ = s.ctrl.KillProcessGroup()
 	}

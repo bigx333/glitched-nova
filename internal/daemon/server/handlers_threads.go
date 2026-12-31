@@ -2263,7 +2263,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			return protocol.OKResult{OK: true}, nil
 		}
 		if hostID != "" {
-			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodThreadStop, p)
+			return s.hosts.ProxyCommand(ctx, hostID, protocol.MethodThreadStop, req.CommandID, p)
 		}
 		if err := s.engine.StopThread(ctx, req.CommandID, p); err != nil {
 			return nil, err

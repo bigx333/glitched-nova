@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unicode/utf8"
@@ -636,6 +638,11 @@ type TurnControl struct {
 
 	routedSteers []RoutedSteer
 
+	roomLimit  time.Duration
+	limitRoom  func()        // Starts roomLimit, once.
+	noRoom     chan struct{} // Closed at its end.
+	eventsLost atomic.Int64
+
 	Redact func(string) string // Hides the secrets that Nova knows; set before the start, or nil.
 }
 
@@ -645,11 +652,46 @@ func NewTurnControl(parent context.Context) *TurnControl {
 		parent = context.Background()
 	}
 	ctx, cancel := context.WithCancel(parent)
-	return &TurnControl{
+	tc := &TurnControl{
 		cancelCtx: ctx,
 		cancelFn:  cancel,
 		stopCh:    make(chan struct{}),
 		killGrace: DefaultKillGrace,
+		roomLimit: 10 * time.Second,
+		noRoom:    make(chan struct{}),
+	}
+	tc.limitRoom = sync.OnceFunc(func() { time.AfterFunc(tc.roomLimit, func() { close(tc.noRoom) }) })
+	return tc
+}
+
+// emit puts ev into the events of a session, whose reader ends with done. Close
+// waits for that reader, so it must not wait for somebody to take the events
+// without a limit: from the cancel or the close on, all of them together have
+// roomLimit to find room. The rest is lost.
+func (tc *TurnControl) emit(events chan<- AgentEvent, done <-chan struct{}, ev AgentEvent) {
+	select {
+	case events <- ev:
+		return
+	default:
+	}
+	var noRoom chan struct{}
+	if tc != nil {
+		noRoom = tc.noRoom
+	}
+	select {
+	case events <- ev:
+	case <-done:
+	case <-noRoom:
+		tc.eventsLost.Add(1)
+	}
+}
+
+func (tc *TurnControl) logLostEvents(threadID string) {
+	if tc == nil {
+		return
+	}
+	if n := tc.eventsLost.Swap(0); n > 0 {
+		log.Printf("provider: the last %d events of the session on thread %s were lost, as nobody took them", n, threadID)
 	}
 }
 
@@ -761,6 +803,7 @@ func (tc *TurnControl) Cancel() {
 	}
 	tc.mu.Unlock()
 
+	tc.limitRoom()
 	tc.cancelFn()
 	_ = tc.KillProcessGroup()
 }

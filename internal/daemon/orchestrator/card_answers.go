@@ -408,7 +408,7 @@ func (e *Engine) carryAnswers(ctx context.Context, p *turnStartEffectPayload) {
 	}
 	defer e.threadLocks.Lock(p.ThreadID)()
 	thread, err := e.store.GetThread(ctx, p.ThreadID)
-	if err != nil || thread.ActiveRunID != p.RunID {
+	if err != nil || !e.runMayBegin(ctx, thread.ID, p.RunID) {
 		return
 	}
 	claimed, err := e.store.ClaimAnswers(ctx, p.ThreadID, p.RunID)
