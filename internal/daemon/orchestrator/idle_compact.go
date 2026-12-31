@@ -625,6 +625,7 @@ func (e *Engine) compactConversation(ctx context.Context, adapter provider.Provi
 			if !open {
 				return out, nil
 			}
+			ev = redactAgentEvent(ev, e.redactValues(thread.ID))
 			switch ev.Kind {
 			case provider.EventUsageUpdate:
 				if ev.UsageUpdate != nil && ev.UsageUpdate.ContextUsage != nil {

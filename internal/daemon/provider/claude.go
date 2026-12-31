@@ -3532,7 +3532,7 @@ func (s *claudeSession) contextUsageForPromptLocked(prompt, limit int64) *protoc
 // claudeCompactProblem says why Claude Code didn't compact. Of a compaction that it
 // began by itself it only gives a code.
 func claudeCompactProblem(why string) string {
-	switch why = strings.TrimSpace(HideSecrets(why)); why {
+	switch why = strings.TrimSpace(why); why {
 	case "":
 		return "Claude Code gives no reason"
 	case "too_few_groups":

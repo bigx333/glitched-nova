@@ -3,7 +3,6 @@ package orchestrator
 import (
 	"context"
 	"log"
-	"time"
 
 	"github.com/egoist/mygo/plugins/sqlite"
 
@@ -24,7 +23,7 @@ func (as *activeSession) takeCompactionLocked() compactionNote {
 
 // noteTurnCompacts puts a message into the chat where the agent has begun to
 // compact its conversation by itself. What it writes afterwards goes below.
-func (e *Engine) noteTurnCompacts(ctx context.Context, as *activeSession, at time.Time) {
+func (e *Engine) noteTurnCompacts(ctx context.Context, as *activeSession) {
 	e.openFollowUpTurn(ctx, as) // The agent may compact before it answers.
 	as.mu.Lock()
 	runID, open := as.activeRunID, as.compaction
@@ -32,7 +31,7 @@ func (e *Engine) noteTurnCompacts(ctx context.Context, as *activeSession, at tim
 	if runID == "" || open.runID == runID {
 		return
 	}
-	if msg, ok := e.insertCompactionNote(ctx, as, runID, "streaming", "", at); ok {
+	if msg, ok := e.insertCompactionNote(ctx, as, runID, "streaming", ""); ok {
 		note := compactionNote{messageID: msg.ID, runID: runID}
 		as.mu.Lock()
 		ended := as.activeRunID != runID
@@ -47,7 +46,7 @@ func (e *Engine) noteTurnCompacts(ctx context.Context, as *activeSession, at tim
 }
 
 // noteTurnCompacted says how that went.
-func (e *Engine) noteTurnCompacted(ctx context.Context, as *activeSession, how *provider.CompactedEvent, at time.Time) {
+func (e *Engine) noteTurnCompacted(ctx context.Context, as *activeSession, how *provider.CompactedEvent) {
 	if how == nil {
 		return
 	}
@@ -60,12 +59,12 @@ func (e *Engine) noteTurnCompacted(ctx context.Context, as *activeSession, how *
 	}
 	text := protocol.CompactionText(how.Before, how.After, how.Error != "", how.Error)
 	if open.runID != runID { // Its beginning wasn't told.
-		e.insertCompactionNote(ctx, as, runID, "complete", text, at)
+		e.insertCompactionNote(ctx, as, runID, "complete", text)
 		return
 	}
 	_, err := e.store.WriteTx(ctx, []sqlite.Statement{{
 		SQL:  `UPDATE messages SET status = 'complete', text = ?, updated_at = ? WHERE id = ?`,
-		Args: []any{text, at.UnixNano(), open.messageID},
+		Args: []any{text, e.nowFn().UnixNano(), open.messageID},
 	}})
 	if err != nil {
 		log.Printf("orchestrator: the end of a compaction was not saved on thread %s: %v", as.threadID, err)
@@ -74,7 +73,8 @@ func (e *Engine) noteTurnCompacted(ctx context.Context, as *activeSession, how *
 	e.EmitHint(ctx, protocol.TableMessages, protocol.HintUpdate, open.messageID, protocol.HintScopes{ThreadID: as.threadID, RunID: runID})
 }
 
-func (e *Engine) insertCompactionNote(ctx context.Context, as *activeSession, runID, status, text string, at time.Time) (protocol.Message, bool) {
+func (e *Engine) insertCompactionNote(ctx context.Context, as *activeSession, runID, status, text string) (protocol.Message, bool) {
+	at := e.nowFn() // As for the messages around it, not when the agent said so.
 	msg, err := e.store.CreateMessage(ctx, protocol.Message{
 		ThreadID:  as.threadID,
 		RunID:     runID,

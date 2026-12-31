@@ -4335,7 +4335,7 @@ func redactAgentEvent(ev provider.AgentEvent, vals map[string]string) provider.A
 	}
 	if ev.Compacted != nil {
 		cp := *ev.Compacted
-		cp.Error = secrets.RedactCut(cp.Error, vals)
+		cp.Error = provider.HideSecrets(secrets.RedactCut(cp.Error, vals))
 		ev.Compacted = &cp
 	}
 	if ev.PromptSuggestion != nil {
@@ -4469,7 +4469,7 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 	}
 
 	redactVals := e.redactValues(as.threadID)
-	if len(redactVals) > 0 || ev.Error != nil || ev.TurnCompleted != nil {
+	if len(redactVals) > 0 || ev.Error != nil || ev.TurnCompleted != nil || ev.Compacted != nil {
 		ev = redactAgentEvent(ev, redactVals)
 	}
 
@@ -4535,10 +4535,10 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		e.backgroundWorkChanged(as, ev.BackgroundWork)
 
 	case provider.EventCompacting:
-		e.noteTurnCompacts(ctx, as, now)
+		e.noteTurnCompacts(ctx, as)
 
 	case provider.EventCompacted:
-		e.noteTurnCompacted(ctx, as, ev.Compacted, now)
+		e.noteTurnCompacted(ctx, as, ev.Compacted)
 
 	case provider.EventPlanUpdated:
 		e.showPlan(ctx, as.threadID, ev.PlanUpdated)

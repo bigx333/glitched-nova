@@ -96,8 +96,9 @@ func TestCompactionBeforeTheFirstWordOfAFollowUp(t *testing.T) {
 	ctx, eng, as, th, runID := startUnackedSteerThread(t)
 	eng.followUpWindow = time.Minute
 	eng.handleProviderEvent(ctx, as, turnEndEvent(nil))
-	eng.handleProviderEvent(ctx, as, provider.AgentEvent{Kind: provider.EventCompacting})
-	eng.handleProviderEvent(ctx, as, provider.AgentEvent{Kind: provider.EventCompacted, Compacted: &provider.CompactedEvent{Before: 90_000, After: 9_000}})
+	eng.handleProviderEvent(ctx, as, provider.AgentEvent{Kind: provider.EventCompacting, Timestamp: time.Now().Add(-time.Hour)})
+	// The agent said so before the engine got to it.
+	eng.handleProviderEvent(ctx, as, provider.AgentEvent{Kind: provider.EventCompacted, Timestamp: time.Now().Add(-time.Hour), Compacted: &provider.CompactedEvent{Before: 90_000, After: 9_000}})
 	eng.handleProviderEvent(ctx, as, textEvent("api-msg-2", "Late reply."))
 	eng.handleProviderEvent(ctx, as, turnEndEvent(nil))
 	got, err := eng.store.ListMessages(ctx, protocol.MessageListParams{ThreadID: th.ID, Limit: 50})
@@ -145,8 +146,9 @@ func TestTurnRunAgainDoesNotCompactStill(t *testing.T) {
 }
 
 func TestSecretsStayOutOfWhyACompactionFailed(t *testing.T) {
-	ev := redactAgentEvent(provider.AgentEvent{Kind: provider.EventCompacted, Compacted: &provider.CompactedEvent{Error: "refused hunter2-hunter2"}}, map[string]string{"PASS": "hunter2-hunter2"})
-	if strings.Contains(ev.Compacted.Error, "hunter2") {
-		t.Errorf("it says %q", ev.Compacted.Error)
+	why := "refused someone@example.com:hunter2-hunter2 and other@example.com"
+	ev := redactAgentEvent(provider.AgentEvent{Kind: provider.EventCompacted, Compacted: &provider.CompactedEvent{Error: why}}, map[string]string{"LOGIN": "someone@example.com:hunter2-hunter2"})
+	if got := ev.Compacted.Error; strings.Contains(got, "hunter2") || strings.Contains(got, "@") || !strings.HasPrefix(got, "refused ") {
+		t.Errorf("it says %q", got)
 	}
 }
