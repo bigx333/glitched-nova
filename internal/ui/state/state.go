@@ -453,6 +453,8 @@ type AppState struct {
 	HostProviders           map[string][]protocol.ProviderInfo
 	ProvidersLoaded         bool
 	ProjectsListed          bool // the hub has said which projects there are
+	ThreadsListed           bool // the hub has said which threads there are, now or before
+	still                   stillRows
 	projectsOff             []protocol.Project // those of disabled machines, see leaveDisabled
 	projectsAnswered        []string // see protocol.ProjectListResult
 	projectReads            atomic.Uint64 // see StartProjectRead
