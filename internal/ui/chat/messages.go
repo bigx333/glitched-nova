@@ -35,6 +35,9 @@ const messageTimeout = 20 * time.Second
 func Actions(st *state.AppState, threadID string, m protocol.Message) []Action {
 	var out []Action
 	text := strings.TrimSpace(m.Text) != ""
+	if m.Role != protocol.RoleUser && timeline.Writes(st, threadID, m) {
+		return nil // It would take half a reply.
+	}
 	if text {
 		out = append(out, Copy)
 	}

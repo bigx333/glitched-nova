@@ -488,3 +488,29 @@ func TestMessageSheetGoesByTheMessageNow(t *testing.T) {
 		t.Fatal("still open on another hub")
 	}
 }
+
+// Holding a reply does nothing while it is written: Copy would take half of it.
+func TestReplyBeingWrittenOffersNoCopy(t *testing.T) {
+	_, st, sh, tt := messagePhone(t)
+	write := func(status string) {
+		msgs := st.ActiveMessages["th-1"]
+		for i := range msgs {
+			if msgs[i].Text == "Harbor lights" {
+				msgs[i].Status = status
+			}
+		}
+		st.TouchThreadMessages("th-1")
+		advanceFrames(tt, time.Second)
+	}
+	write("streaming")
+	if holdByLabel(t, tt, "Harbor lights"); sh.anySheetOpen() {
+		t.Fatalf("offers %q", tt.Texts())
+	}
+	write("complete")
+	if holdByLabel(t, tt, "Harbor lights"); !sh.message.open.Peek() || !tt.HasText("Copy") {
+		t.Fatalf("the written reply offers %q", tt.Texts())
+	}
+	if write("streaming"); sh.anySheetOpen() {
+		t.Fatalf("still offers %q as the agent writes on", tt.Texts())
+	}
+}

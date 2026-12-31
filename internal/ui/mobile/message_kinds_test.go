@@ -90,7 +90,7 @@ func messageKinds() []messageKind {
 		{"user with a file", addMessage(protocol.Message{Role: user, Attachments: []protocol.Attachment{{ID: "att-1", Filename: "notes.pdf", MimeType: "application/pdf"}}}), []string{"notes.pdf", "5m ago"}},
 		{"user waiting for the step to end", addMessage(protocol.Message{Role: user, Text: "Typed text", SteerPending: true}), []string{"Typed text", thread.WaitingLabel, "5m ago"}},
 		{"agent", addMessage(protocol.Message{Role: agent, Text: "Answered text", ModelID: "claude-sonnet-4-5"}), []string{"Answered text", "Claude Sonnet 4.5", "5m ago"}},
-		{"agent with reasoning", addMessage(protocol.Message{Role: agent, Text: "Answered text", Reasoning: "First\nThen\nBecause"}), []string{"Thinking", "First\nThen", "Answered text"}},
+		{"agent with reasoning", addMessage(protocol.Message{Role: agent, Text: "Answered text", Reasoning: "First\n\nThen\nNext\nAfter\nSo\nBecause"}), []string{"Thinking", "First\nThen\nNext\nAfter", "Show all", "Answered text"}},
 		{"agent with only reasoning", addMessage(protocol.Message{Role: agent, Reasoning: "Because"}), []string{"Thinking", "Because"}},
 		{"agent stopped before it wrote", addMessage(protocol.Message{Role: agent, Status: "aborted", ModelID: "claude-sonnet-4-5"}), []string{"Stopped"}},
 		{"agent with a file", addMessage(protocol.Message{Role: agent, Text: "Answered text", Parts: []protocol.ContentPart{{Type: "mention", Path: "docs/plan.md"}}}), []string{"docs/plan.md"}},

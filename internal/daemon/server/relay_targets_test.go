@@ -28,6 +28,10 @@ func TestCaptainOnAVMReachesNoCopyOfItsCrew(t *testing.T) {
 	if th, err := f.agent.ThreadGet(ctx, painter.ID); err != nil || th.Title != painter.Title {
 		t.Errorf("the painter = %+v, %v", th, err)
 	}
+	eventually(t, 20*time.Second, func() bool {
+		th, err := f.vms[1].Store().GetThread(ctx, painter.ID)
+		return err == nil && th.LastRunStatus == protocol.RunStatusCompleted && !th.AtWork()
+	}, "the painter's first turn didn't end") // Until then a message only gets into its queue.
 	_, err := f.agent.MessageSend(ctx, protocol.MessageSendParams{ThreadID: painter.ID, Text: "Mix the red"})
 	wantOK(t, "a message", err)
 	list, err := f.agent.MessageList(ctx, protocol.MessageListParams{ThreadID: painter.ID})

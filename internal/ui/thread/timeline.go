@@ -2152,12 +2152,18 @@ func renderThought(ts *chatViewState, key string, text func() string, pFn func()
 						mygostyle.LineHeight(1.5),
 					), of, in)
 				}, func() {
-					theme.Small.Apply(ui.Text(func() string { return chat.FirstLines(text()) })).OnClick(flip).Style(
+					shown := theme.Small.Apply(ui.Text(func() string { return chat.FirstLines(text()) })).OnClick(flip).Style(
 						mygostyle.TextColor(func() mygostyle.Color { return pFn().TextMuted }),
 						mygostyle.LineHeight(1.5),
 						mygostyle.MaxLines(chat.ThoughtLines),
 						mygostyle.Cursor(mygostyle.CursorPointer),
 					)
+					ui.Show(chat.HidesMore(text, shown), func() {
+						ghostAction(key+"-all", chat.ShowAll, chat.ShowAll, "", nil, func() {
+							flip()
+							hdr.Focus(ui.FocusOptions{PreventScroll: true}) // This button goes.
+						}).Style(mygostyle.AlignSelf(mygostyle.Start), mygostyle.Margin(0, 0, 0, -theme.Space8))
+					})
 				})
 			})
 	})

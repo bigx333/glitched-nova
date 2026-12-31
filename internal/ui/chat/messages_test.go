@@ -49,6 +49,8 @@ func TestActions(t *testing.T) {
 		{tid, versions(9, 3), []Action{Copy, Edit, Fork, PreviousVersion}},
 		{tid, protocol.Message{Role: protocol.RoleAssistant, Text: "x"}, []Action{Copy, AddToChat}},
 		{tid, protocol.Message{Role: protocol.RoleAssistant, Text: " "}, nil},
+		{tid, protocol.Message{Role: protocol.RoleAssistant, Text: "half a rep", Status: "streaming"}, nil},
+		{tid, protocol.Message{Role: protocol.RoleAssistant, Text: "half a reply", Status: "aborted"}, []Action{Copy, AddToChat}},
 	} {
 		if got := Actions(state.NewAppState(away{}), c.thread, c.m); !reflect.DeepEqual(got, c.want) {
 			t.Errorf("%s %+v: %q, want %q", c.thread, c.m, got, c.want)
