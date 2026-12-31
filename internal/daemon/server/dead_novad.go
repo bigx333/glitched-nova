@@ -214,16 +214,6 @@ func (s *Server) repairNovad(ctx context.Context, hostID string, why repairReaso
 // why everything stays as it is: another program or another novad is there, novad is
 // slow, or nothing is clear. The caller holds the lifecycle lock.
 func (s *Server) needsNovad(ctx context.Context, h protocol.Host, exec sandboxExec, look bool) (bool, error) {
-	probe := func() (protocol.HealthStatus, error) {
-		ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
-		defer cancel()
-		return s.hosts.ProbeHostHealth(ctx, h.ID)
-	}
-	if look && !h.Sandbox.NeedsBootstrap && s.hosts.ConnectedPeerClient(h.ID) != nil {
-		if health, err := probe(); err == nil && health.Ready && s.mayStay(h.Sandbox, health) {
-			return false, nil // It took the login when it connected.
-		}
-	}
 	user, err := sandbox.WhoHasPort(sandbox.DefaultNovadPort, exec)
 	switch {
 	case err != nil:
@@ -233,7 +223,9 @@ func (s *Server) needsNovad(ctx context.Context, h protocol.Host, exec sandboxEx
 	case user.Nobody || !look:
 		return user.Nobody, nil
 	}
-	health, err := probe()
+	probeCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	health, err := s.hosts.ProbeHostHealth(probeCtx, h.ID)
+	cancel()
 	if err != nil {
 		// A machine that was woken outside Nova has lost its address, so ask there.
 		if health, err = sandbox.AskNovad(sandbox.DefaultNovadPort, exec); err != nil {

@@ -299,12 +299,12 @@ func TestSlowOldNovadThatWorksStays(t *testing.T) {
 	h.box.fail.Store("") // /healthz, which has no login
 	h.box.answers.Store(inside, "timed out")
 	stays("no answer", "doesn't answer")
-	h.box.answers.Store(inside, `{"ready":false,"pid":7}`)
+	h.box.answers.Store(inside, fmt.Sprintf(`{"ready":false,"pid":7,"hostId":%q}`, h.box.novad.HostID()))
 	stays("it is starting", "doesn't answer")
 	if meta := h.sandboxMeta(); !meta.NeedsBootstrap || !meta.SetupFailed {
 		t.Errorf("the mark is gone: %+v", meta)
 	}
-	h.box.answers.Store(inside, `{"ready":true,"pid":7,"activeRuns":1}`)
+	h.box.answers.Store(inside, fmt.Sprintf(`{"ready":true,"pid":7,"activeRuns":1,"hostId":%q}`, h.box.novad.HostID()))
 	stays("it only answers in the sandbox", "502")
 	h.box.fail.Store("nobody")
 	stays("it answers and works", "")
@@ -395,7 +395,7 @@ func noLoginForAnotherProgram(t *testing.T, restarted bool) {
 	if err := h.reconnect(); err != nil {
 		t.Fatal(err)
 	}
-	id := strings.TrimSpace(h.box.novad.HostID())
+	id := h.box.novad.HostID()
 	h.disconnect()
 	h.hub.NoteSetupFailedForTest(t.Context(), h.hostID)
 	h.box.stop()
