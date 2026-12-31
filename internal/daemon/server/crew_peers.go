@@ -273,8 +273,9 @@ func (s *Server) callCrewHost(ctx context.Context, hostID, method string, params
 	return s.callLocal(withRPCScope(ctx, protocol.ScopeFull), method, params, out)
 }
 
-// withoutAddress is err for an agent on a VM. A failed connection says how the
-// hub reaches the machine, which only the hub's log may show.
+// withoutAddress is err for an agent, or to store. A failed connection says how the
+// hub reaches the machine, which only the hub's log may show. What the machine
+// itself answers stays: it doesn't know that.
 func (s *Server) withoutAddress(ctx context.Context, hostID string, err error) error {
 	var answer *protocol.RPCError
 	if err == nil || errors.As(err, &answer) || !s.isRemoteHost(hostID) {
@@ -284,13 +285,15 @@ func (s *Server) withoutAddress(ctx context.Context, hostID string, err error) e
 	case protocol.ErrCodeNotFound, protocol.ErrCodeInvalidRequest, protocol.ErrCodeAlreadyExists, protocol.ErrCodeConflict:
 		return err // Not about the connection.
 	}
-	log.Printf("crew on %s: %v", hostID, err)
-	text := s.machineName(ctx, hostID) + " can't be reached from the hub."
-	if errors.Is(err, hosts.ErrTLSDowngrade) {
-		text += " It redirects to an unencrypted connection, which the hub refuses."
-	} else if _, ok := errors.AsType[*client.HubRedirectError](err); ok {
-		text += " It redirects to another address, which the hub refuses."
+	log.Printf("call to %s: %s", hostID, withoutURLSecrets(err.Error()))
+	if errors.Is(err, hosts.ErrHostIdentityMismatch) {
+		return refuse(protocol.ErrCodeForbidden, "%s answers as another machine than the one that was added, so the hub refuses to connect. If that is right, remove it and add it again.", s.machineName(ctx, hostID))
 	}
+	text := s.machineName(ctx, hostID) + " can't be reached from the hub"
+	if why := client.WhyUnreached(err); why != "" {
+		text += ": " + why
+	}
+	text += "."
 	if strings.Contains(err.Error(), protocol.MayHaveArrived) {
 		text += " " + protocol.MayHaveArrived
 	}

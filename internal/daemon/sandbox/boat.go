@@ -17,6 +17,7 @@ import (
 
 	"github.com/google/uuid"
 
+	novaclient "glitched-nova/internal/client"
 	"glitched-nova/internal/protocol"
 )
 
@@ -1121,7 +1122,7 @@ func (a *BoatAdapter) UploadFile(ctx context.Context, creds map[string]string, i
 	putReq.Header.Set("Content-Type", "application/octet-stream")
 	putResp, err := pickHTTPClient(a.HTTPClient).Do(putReq)
 	if err != nil {
-		return fmt.Errorf("boat signed file upload: %w", err)
+		return fmt.Errorf("boat signed file upload: %w", novaclient.HubRequestError(err)) // The query is a login.
 	}
 	defer putResp.Body.Close()
 	if putResp.StatusCode < 200 || putResp.StatusCode >= 300 {

@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
 	"net/http"
 	"net/url"
@@ -590,7 +591,7 @@ func downloadVerifiedFile(ctx context.Context, client *http.Client, rawURL, expe
 	}
 	resp, err := pickHTTPClient(client).Do(req)
 	if err != nil {
-		return err
+		return novaclient.HubRequestError(err)
 	}
 	defer resp.Body.Close()
 
@@ -1137,6 +1138,9 @@ func waitForNovadHealth(
 
 		select {
 		case <-deadlineCtx.Done():
+			if u, ok := errors.AsType[unreached](lastErr); ok {
+				slog.Warn("novad not reached", "sandbox", sandboxID, "err", novaclient.HubRequestError(u.error))
+			}
 			logTail := ""
 			if errors.Is(deadlineCtx.Err(), context.DeadlineExceeded) {
 				logTail = readRemoteNovadLogTail(ctx, adapter, creds, sandboxID)
@@ -1242,10 +1246,23 @@ func AcceptsToken(ctx context.Context, client *http.Client, ep EndpointInfo, rem
 	return err == nil, err
 }
 
+// unreached is a request to a new novad that didn't get through. The error of a
+// start has it, and agents read that, so it doesn't say where the novad is.
+type unreached struct{ error }
+
+func (e unreached) Error() string {
+	return "novad can't be reached: " + novaclient.WhyUnreached(e.error)
+}
+func (e unreached) Unwrap() error { return e.error }
+
+// errBadEndpoint stands for the parser's error, which has the whole address, and
+// that can hold a login.
+var errBadEndpoint = errors.New("the provider gave an address that can't be used")
+
 func askNovad(ctx context.Context, client *http.Client, ep EndpointInfo, method, path, remoteToken string) (int, []byte, error) {
 	u, err := url.Parse(ep.HTTPURL)
 	if err != nil {
-		return 0, nil, fmt.Errorf("invalid endpoint HTTPURL: %w", err)
+		return 0, nil, errBadEndpoint
 	}
 	u.Path = strings.TrimRight(u.Path, "/") + path
 	q := u.Query()
@@ -1258,7 +1275,7 @@ func askNovad(ctx context.Context, client *http.Client, ep EndpointInfo, method,
 
 	req, err := http.NewRequestWithContext(ctx, method, u.String(), nil)
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, errBadEndpoint
 	}
 	for k, v := range ep.Headers {
 		if strings.TrimSpace(v) != "" {
@@ -1275,7 +1292,7 @@ func askNovad(ctx context.Context, client *http.Client, ep EndpointInfo, method,
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return 0, nil, novaclient.HubRequestError(err)
+		return 0, nil, unreached{err}
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))

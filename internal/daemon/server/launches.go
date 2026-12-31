@@ -646,7 +646,7 @@ func (s *Server) launchInSandbox(ctx context.Context, p protocol.LaunchStartPara
 	}
 
 	if cloneErr != nil {
-		err := cloneFailure(cloneErr)
+		err := cloneFailure(s.withoutAddress(ctx, hostID, cloneErr))
 		s.emitSetupProgress(p.ID, protocol.LaunchStepClone, "", "", "error", err.Message)
 		return protocol.Thread{}, err
 	}
@@ -694,13 +694,13 @@ func (s *Server) createLaunchThread(ctx context.Context, p protocol.LaunchStartP
 		}
 	} else if p.Captain != nil {
 		p.Captain.LaunchID = p.ID
-		err = s.callLocal(ctx, protocol.MethodCaptainCreate, *p.Captain, &th)
+		err = s.withoutAddress(ctx, p.Captain.HostID, s.callLocal(ctx, protocol.MethodCaptainCreate, *p.Captain, &th))
 		if th.Kind == "" {
 			th.Kind = protocol.ThreadKindCaptain
 		}
 	} else {
 		p.Thread.LaunchID = p.ID
-		err = s.callLocal(ctx, protocol.MethodThreadCreate, *p.Thread, &th)
+		err = s.withoutAddress(ctx, p.Thread.HostID, s.callLocal(ctx, protocol.MethodThreadCreate, *p.Thread, &th))
 	}
 	if err == nil && strings.TrimSpace(th.ID) == "" {
 		err = errors.New("the host returned no thread")
