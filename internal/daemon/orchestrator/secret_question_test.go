@@ -265,6 +265,8 @@ func TestCallThatStaysIncompleteKeepsNoPartOfASecret(t *testing.T) {
 		"twice":        {"login", `{"command":"ls","p":"made_up_an","p":"x"}`, "/n/x", ""},
 		"other secret": {"login made_up_answ", `{"command":"ls","p":"made_up_answ"}`, "/n/made_up_answ", ""},
 		"with a mark":  {"login made_up_answ...", `{"command":"ls"}`, "/n/x", `{"command":"ls"}`},
+		"marked input": {"login", `{"command":"login made_up_an..."}`, "/n/x", ""},
+		"marked path":  {"login", whole, "/n/made_up_an…", ""},
 		"JSON in text": {"login", `"{\"command\":\"made_up_an"`, "/n/x", ""},
 	} {
 		for _, end := range []protocol.TurnItemPhase{protocol.TurnPhaseRunning, protocol.TurnPhaseDone, protocol.TurnPhaseFailed} {
@@ -281,7 +283,7 @@ func TestCallThatStaysIncompleteKeepsNoPartOfASecret(t *testing.T) {
 		}
 	}
 	items, err := st.ListTurnItems(ctx, th.ID, "")
-	if err != nil || len(items) < 24 {
+	if err != nil || len(items) < 30 {
 		t.Fatalf("%d items, %v", len(items), err)
 	}
 	seen := []any{items}

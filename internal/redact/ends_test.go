@@ -51,6 +51,28 @@ func TestPartWithOverlappingSecrets(t *testing.T) {
 	}
 }
 
+// A secret may have the characters of the mark.
+func TestPartWithDotsInTheSecret(t *testing.T) {
+	for in, want := range map[string]string{
+		"Run abcde...":        "Run [KEY]",
+		"Run abcde…f":         "Run [OTHER]",
+		"Run abcde":           "Run abcde", // Five bytes, and no dots are added.
+		"Run abcde...-rest":   "Run [KEY]",
+		"Run abcde...-re...":  "Run [KEY]...",
+		"Run abcdefghijk...":  "Run [DOTS]...",
+		"Run abcdefghijk....": "Run [DOTS]...",
+		"Run abcdefgh...":     "Run [DOTS]...",
+	} {
+		vals := map[string]string{"KEY": "abcde...-rest", "OTHER": "abcde…fgh", "DOTS": "abcdefghijk..."}
+		if got := Part(in, vals); got != want {
+			t.Errorf("%q: %q, want %q", in, got, want)
+		}
+	}
+	if raw := json.RawMessage(`{"command":"login abcdefg..."}`); !JSONEndsIn(raw, map[string]string{"KEY": "abcdefghijk"}) {
+		t.Error("the mark hides the beginning of a secret")
+	}
+}
+
 // Whatever is cut wherever, no 6 bytes in a row of a secret stay.
 func TestPartLeavesNoPieceOfTheSecretItEndsIn(t *testing.T) {
 	vals := map[string]string{"A": "first-frag123", "B": "frag123-remaining-END", "C": "remaining", "D": "123-remainder"}

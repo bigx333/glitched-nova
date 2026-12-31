@@ -49,16 +49,31 @@ func Cut(s string, values map[string]string) string {
 // Part is Text for text that isn't complete yet, or was cut, with a mark for the
 // rest or without: the beginning of a secret at its end is hidden too.
 func Part(s string, values map[string]string) string {
-	body := strings.TrimSuffix(strings.TrimSuffix(s, "..."), "…")
-	return strings.TrimSuffix(Cut(body+"...", values), "...") + s[len(body):]
+	if at, name, mark := partAt(s, values); name != "" {
+		return Text(s[:at], values) + "[" + name + "]" + mark
+	}
+	return Text(s, values)
 }
 
-// EndsIn reports whether s ends within one of values, as text can that isn't
-// complete yet. It needs the original: a value that Text has replaced may be a
-// part of the one that s ends in.
+// EndsIn reports whether Part hides the end of s. It needs the original: a value
+// that Text has replaced may be a part of the one that s ends in.
 func EndsIn(s string, values map[string]string) bool {
-	_, name := cutAt(s, values)
+	_, name, _ := partAt(s, values)
 	return name != ""
+}
+
+// partAt is cutAt for text that may end in a mark for the rest, or in a secret
+// that has the same characters.
+func partAt(s string, values map[string]string) (at int, name, mark string) {
+	at, name = cutAt(s, values)
+	for _, m := range []string{"...", "…"} {
+		if body, cut := strings.CutSuffix(s, m); cut {
+			if i, n := cutAt(body, values); n != "" && (name == "" || i < at) {
+				at, name, mark = i, n, m
+			}
+		}
+	}
+	return at, name, mark
 }
 
 // cutAt finds the secret that s ends in, and where to cut s so that neither a
