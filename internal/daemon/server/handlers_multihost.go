@@ -42,6 +42,9 @@ type hostSecretEntry struct {
 	Renewed bool `json:"renewed,omitempty"`
 	// Next replaces Token once the sandbox accepts it. Until then it may have either.
 	Next string `json:"next,omitempty"`
+	// Proves says that the novad there has proven that it knows its login, or that
+	// the hub set it up, so that it can. From then on it gets no login without.
+	Proves bool `json:"proves,omitempty"`
 }
 
 // hostSecretStore persists paired remote host bearer tokens and edge headers
@@ -158,7 +161,7 @@ func (hs *hostSecretStore) updateLocked(hostID string, change func(*hostSecretEn
 // setToken changes the token to one that was in no command of a sandbox.
 func (e *hostSecretEntry) setToken(token string) {
 	if token = strings.TrimSpace(token); token != e.Token {
-		e.Token, e.Renewed = token, token != ""
+		e.Token, e.Renewed, e.Proves = token, token != "", false
 	}
 }
 
@@ -205,7 +208,7 @@ func (hs *hostSecretStore) saveToken(hostID, token string) (undo func() (bool, e
 			return false, err
 		}
 		entry := data[hostID]
-		entry.Token, entry.Renewed = old.Token, old.Renewed
+		entry.Token, entry.Renewed, entry.Proves = old.Token, old.Renewed, old.Proves
 		data[hostID] = entry
 		if entry.Token == "" && entry.Next == "" && len(entry.ExtraHeaders) == 0 && entry.TokenHeader == "" {
 			delete(data, hostID)
@@ -231,6 +234,26 @@ func (hs *hostSecretStore) saveEndpoint(hostID string, extraHeaders map[string]s
 	})
 }
 
+// saveSetup is saveEndpoint for a sandbox where the hub has just set novad up.
+func (hs *hostSecretStore) saveSetup(hostID string, ep sandbox.EndpointInfo) error {
+	return hs.update(hostID, func(e *hostSecretEntry) {
+		e.ExtraHeaders, e.TokenHeader, e.Proves = maps.Clone(ep.Headers), strings.TrimSpace(ep.TokenHeader), true
+	})
+}
+
+// loginProven notes that a host knows token, if that is one of its logins.
+func (hs *hostSecretStore) loginProven(hostID, token string) error {
+	hostID = strings.TrimSpace(hostID)
+	hs.mu.Lock()
+	defer hs.mu.Unlock()
+	data, err := hs.readLocked()
+	entry := data[hostID]
+	if err != nil || entry.Proves || token == "" || token != entry.Token && token != entry.Next {
+		return err
+	}
+	return hs.updateLocked(hostID, func(e *hostSecretEntry) { e.Proves = true })
+}
+
 // bootstrapToken is the token that a bootstrap gives to a sandbox: a new one, on
 // disk before this returns, if the saved one was in a command or there is none.
 // All bootstraps get the same from then on, so a slow one brings no old one back.
@@ -249,13 +272,14 @@ func (hs *hostSecretStore) bootstrapToken(hostID string) (string, error) {
 	return token, err
 }
 
-// pending returns the saved token and the one that is to replace it, if any.
-func (hs *hostSecretStore) pending(hostID string) (saved, next string, err error) {
+// logins returns the saved token of a host, the one that is to replace it, if any,
+// and whether the host gets neither before it has proven that it knows one.
+func (hs *hostSecretStore) logins(hostID string) (saved, next string, proves bool, err error) {
 	hs.mu.RLock()
 	defer hs.mu.RUnlock()
 	data, err := hs.readLocked()
 	entry := data[strings.TrimSpace(hostID)]
-	return entry.Token, entry.Next, err
+	return entry.Token, entry.Next, entry.Proves, err
 }
 
 // promote drops the old token, as the sandbox has accepted next.
@@ -277,19 +301,19 @@ func (hs *hostSecretStore) promote(hostID, next string) error {
 // settleSandboxToken finds out which token a sandbox has while its new one is
 // pending, and returns that. It returns "" if none is pending.
 func (s *Server) settleSandboxToken(ctx context.Context, hostID, httpURL string, headers map[string]string, tokenHeader string) (string, error) {
-	saved, next, err := s.hostSecrets.pending(hostID)
+	saved, next, proves, err := s.hostSecrets.logins(hostID)
 	if err != nil || next == "" {
 		return "", err
 	}
 	ep := sandbox.EndpointInfo{HTTPURL: httpURL, Headers: headers, TokenHeader: tokenHeader}
-	accepted, err := sandbox.AcceptsToken(ctx, s.hosts.HTTPClient(), ep, next)
+	accepted, err := sandbox.AcceptsToken(ctx, s.hosts.HTTPClient(), ep, next, proves)
 	if err != nil {
 		return "", err
 	}
 	if accepted {
 		return next, s.hostSecrets.promote(hostID, next)
 	}
-	if accepted, err = sandbox.AcceptsToken(ctx, s.hosts.HTTPClient(), ep, saved); err == nil && !accepted {
+	if accepted, err = sandbox.AcceptsToken(ctx, s.hosts.HTTPClient(), ep, saved, proves); err == nil && !accepted {
 		err = hosts.ErrTokenRefused
 	}
 	return saved, err
@@ -881,7 +905,7 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 			if berr != nil {
 				return handleCreateFailure(inst, berr, fmt.Sprintf("sandbox %s started, but failed to set up novad: %v", inst.ID, berr))
 			}
-			if serr := s.hostSecrets.saveEndpoint(inst.HostID, bootEP.Headers, bootEP.TokenHeader); serr != nil {
+			if serr := s.hostSecrets.saveSetup(inst.HostID, bootEP); serr != nil {
 				return handleCreateFailure(inst, serr, fmt.Sprintf("sandbox %s started, but failed to save its address: %v", inst.ID, serr))
 			}
 			ep = &bootEP
@@ -1090,7 +1114,7 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 				ep = &bootEP
 				hasToken = true
 				ep.NovadID = s.novadIDAfterSetup(inst.HostID, s.execIn(ctx, &protocol.HostSandboxMeta{ProviderID: inst.ProviderID, SandboxID: inst.ID}))
-				if serr := s.hostSecrets.saveEndpoint(inst.HostID, bootEP.Headers, bootEP.TokenHeader); serr != nil {
+				if serr := s.hostSecrets.saveSetup(inst.HostID, bootEP); serr != nil {
 					inst.LastError = serr.Error()
 					_, _ = persistStartAndHint(context.WithoutCancel(ctx), inst, nil, false)
 					return nil, protocol.NewRPCError(protocol.ErrCodeUnavailable, fmt.Sprintf("sandbox %s started, but failed to save its address: %v", inst.ID, serr), true)
@@ -1311,7 +1335,7 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 			if bootEP.WSURL != "" {
 				inst.WSURL = bootEP.WSURL
 			}
-			if serr := s.hostSecrets.saveEndpoint(inst.HostID, bootEP.Headers, bootEP.TokenHeader); serr != nil {
+			if serr := s.hostSecrets.saveSetup(inst.HostID, bootEP); serr != nil {
 				deleteFailedFork()
 				return nil, protocol.NewRPCError(protocol.ErrCodeUnavailable, fmt.Sprintf("forked sandbox %s failed to save its address: %v", inst.ID, serr), true)
 			}
@@ -1588,15 +1612,20 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 // lockedOut reports whether a sandbox's novad refuses every token that the hub
 // has for it. An error says that it isn't clear.
 func (s *Server) lockedOut(ctx context.Context, hostID string) (bool, error) {
-	saved, next, err := s.hostSecrets.pending(hostID)
+	saved, next, _, err := s.hostSecrets.logins(hostID)
 	if err != nil {
 		return true, nil // The bootstrap reports it before it changes anything.
 	}
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
 	httpURL, headers, tokenHeader, err := s.hosts.VerifiedEndpoint(ctx, hostID)
-	if err != nil {
+	if errors.Is(err, hosts.ErrTokenRefused) {
+		return true, nil
+	} else if err != nil {
 		return false, err
+	}
+	if _, _, proves, err := s.hostSecrets.logins(hostID); err != nil || proves {
+		return false, err // It has just proven that it knows one.
 	}
 	ep := sandbox.EndpointInfo{HTTPURL: httpURL, Headers: headers, TokenHeader: tokenHeader}
 	// The saved one first: a late start can replace it with next, but not back.
@@ -1604,7 +1633,7 @@ func (s *Server) lockedOut(ctx context.Context, hostID string) (bool, error) {
 		if token == "" {
 			continue // Asking without a login says nothing about the other token.
 		}
-		if accepted, err := sandbox.AcceptsToken(ctx, s.hosts.HTTPClient(), ep, token); err != nil || accepted {
+		if accepted, err := sandbox.AcceptsToken(ctx, s.hosts.HTTPClient(), ep, token, false); err != nil || accepted {
 			return false, err
 		}
 	}
@@ -2130,7 +2159,7 @@ func (s *Server) setUpNovad(ctx context.Context, hostID string, inst protocol.Sa
 		return sandbox.EndpointInfo{}, fmt.Errorf("failed to set up novad: %w", err)
 	}
 	ep.NovadID = s.novadIDAfterSetup(hostID, s.execIn(ctx, &protocol.HostSandboxMeta{ProviderID: inst.ProviderID, SandboxID: inst.ID}))
-	if err := s.hostSecrets.saveEndpoint(hostID, ep.Headers, ep.TokenHeader); err != nil {
+	if err := s.hostSecrets.saveSetup(hostID, ep); err != nil {
 		return sandbox.EndpointInfo{}, fmt.Errorf("failed to save its address: %w", err)
 	}
 	return ep, nil

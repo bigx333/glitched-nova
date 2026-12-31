@@ -1144,7 +1144,8 @@ func waitForNovadHealth(
 		if ep.HTTPURL != "" && ep.Transport != EndpointSSHTunnel {
 			err := probeHTTPHealthz(deadlineCtx, client, ep)
 			if err == nil {
-				err = probeRemoteToken(deadlineCtx, client, ep, remoteToken)
+				// The hub has just set it up, so it can prove that it knows the token.
+				err = probeRemoteToken(deadlineCtx, client, ep, remoteToken, true)
 			}
 			if err == nil {
 				return nil
@@ -1234,9 +1235,10 @@ func probeHTTPHealthz(ctx context.Context, client *http.Client, ep EndpointInfo)
 	return nil
 }
 
-// probeRemoteToken asks for a ticket, which proves that a novad accepts the
-// token. That can be the one from before, if its token stays the same.
-func probeRemoteToken(ctx context.Context, client *http.Client, ep EndpointInfo, remoteToken string) error {
+// probeRemoteToken has novad prove that it knows the token. That can be the one from
+// before, if its token stays the same. A novad that is too old for that is asked for a
+// ticket with the token, unless mustProve.
+func probeRemoteToken(ctx context.Context, client *http.Client, ep EndpointInfo, remoteToken string, mustProve bool) error {
 	// Another login for novad would answer for this one, so it is left out. With a
 	// login for the provider's proxy, that can be what was refused.
 	held := false
@@ -1246,6 +1248,20 @@ func probeRemoteToken(ctx context.Context, client *http.Client, ep EndpointInfo,
 		held = held || isToken || strings.EqualFold(strings.TrimSpace(k), "Authorization")
 		return isToken
 	})
+	base, err := ep.base()
+	if err != nil {
+		return err
+	}
+	_, err = lifecycle.AskLoginProof(ctx, client, base.String(), ep.Headers, remoteToken)
+	if errors.Is(err, lifecycle.ErrLoginUnknown) {
+		return errTokenRefused
+	} else if mustProve && errors.Is(err, lifecycle.ErrNoLoginProof) {
+		return lifecycle.ErrNotProven
+	} else if _, failed := errors.AsType[*url.Error](err); failed {
+		return unreached{err}
+	} else if !errors.Is(err, lifecycle.ErrNoLoginProof) {
+		return err
+	}
 	direct := *client
 	direct.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	status, body, err := askNovad(ctx, &direct, ep, http.MethodPost, "/api/ws-ticket", remoteToken)
@@ -1268,11 +1284,12 @@ func probeRemoteToken(ctx context.Context, client *http.Client, ep EndpointInfo,
 var errTokenRefused = errors.New("novad refused the token")
 
 // AcceptsToken asks the novad at ep whether it takes the token. It is false only
-// if novad refused it; any other failure is an error. client has to reach ep.
-func AcceptsToken(ctx context.Context, client *http.Client, ep EndpointInfo, remoteToken string) (bool, error) {
+// if novad refused it; any other failure is an error. client has to reach ep. With
+// mustProve, it never gets the token.
+func AcceptsToken(ctx context.Context, client *http.Client, ep EndpointInfo, remoteToken string, mustProve bool) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	err := probeRemoteToken(ctx, client, ep, remoteToken)
+	err := probeRemoteToken(ctx, client, ep, remoteToken, mustProve)
 	if errors.Is(err, errTokenRefused) {
 		return false, nil
 	}
@@ -1292,12 +1309,12 @@ func (e unreached) Unwrap() error { return e.error }
 // that can hold a login.
 var errBadEndpoint = errors.New("the provider gave an address that can't be used")
 
-func askNovad(ctx context.Context, client *http.Client, ep EndpointInfo, method, path, remoteToken string) (int, []byte, error) {
+// base is the address of novad, with what the provider wants in the query.
+func (ep EndpointInfo) base() (*url.URL, error) {
 	u, err := url.Parse(ep.HTTPURL)
 	if err != nil {
-		return 0, nil, errBadEndpoint
+		return nil, errBadEndpoint
 	}
-	u.Path = strings.TrimRight(u.Path, "/") + path
 	q := u.Query()
 	for k, v := range ep.QueryParams {
 		if q.Get(k) == "" {
@@ -1305,6 +1322,15 @@ func askNovad(ctx context.Context, client *http.Client, ep EndpointInfo, method,
 		}
 	}
 	u.RawQuery = q.Encode()
+	return u, nil
+}
+
+func askNovad(ctx context.Context, client *http.Client, ep EndpointInfo, method, path, remoteToken string) (int, []byte, error) {
+	u, err := ep.base()
+	if err != nil {
+		return 0, nil, err
+	}
+	u.Path = strings.TrimRight(u.Path, "/") + path
 
 	req, err := http.NewRequestWithContext(ctx, method, u.String(), nil)
 	if err != nil {

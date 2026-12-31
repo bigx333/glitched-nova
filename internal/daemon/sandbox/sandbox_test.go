@@ -2989,8 +2989,18 @@ func TestBoatExecSendsEnvApartFromTheCommand(t *testing.T) {
 	}
 }
 
-// givesTicket answers as a novad that accepts the token.
+// givesTicket answers as a novad that accepts the tokens of these tests: it proves
+// that it knows them, or gives a ticket.
 func givesTicket(w http.ResponseWriter, r *http.Request) bool {
+	if r.URL.Path == lifecycle.LoginProofPath {
+		lifecycle.AnswerLoginProof(w, r, "novad", func(context.Context) (hashes []string, err error) {
+			for _, token := range []string{"remote_tok_abc", "tok_cache_hit", "tok-secret", "remote_tok", "tok"} {
+				hashes = append(hashes, lifecycle.HashToken(token))
+			}
+			return hashes, nil
+		})
+		return true
+	}
 	if r.Method != http.MethodPost || r.URL.Path != "/api/ws-ticket" || r.Header.Get("Authorization") == "" {
 		return false
 	}
@@ -3099,7 +3109,9 @@ func TestBootstrapWaitsForANovadWithTheNewToken(t *testing.T) {
 		switch {
 		case r.URL.Path == "/healthz":
 			_, _ = w.Write([]byte(`{"ready":true}`))
-		case r.Header.Get("Authorization") != "Bearer remote_tok" || asked.Add(1) == 1:
+		case r.Header.Get("Authorization") != "":
+			t.Error("the hub sent its login instead of asking for a proof")
+		case asked.Add(1) == 1:
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 		case asked.Load() == 2: // a page of the proxy
 			_, _ = w.Write([]byte("<html>starting</html>"))
@@ -3327,7 +3339,9 @@ func TestBootstrapAsksForHealthOnlyOnceTheNewNovadHasDecided(t *testing.T) {
 		if last.Detached || !strings.Contains(last.Command, "f="+remoteNovadData+"/novad-starts/") {
 			early.Store(true)
 		}
-		_, _ = w.Write([]byte(`{"ok":true,"ticket":"t"}`))
+		if !givesTicket(w, r) {
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		}
 	}))
 	defer srv.Close()
 	mock.endpoint = EndpointInfo{Transport: EndpointHTTPSProxy, HTTPURL: srv.URL}
@@ -3385,7 +3399,9 @@ func TestBootstrapRemovesTheTokenOfARefusedLaunch(t *testing.T) {
 // The old novad answers well in each case, and must not count for the new one.
 func TestBootstrapReportsWhyNoNovadStarted(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(`{"ok":true,"ticket":"t"}`))
+		if !givesTicket(w, r) {
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		}
 	}))
 	defer srv.Close()
 	bin := filepath.Join(t.TempDir(), "novad-linux-amd64")

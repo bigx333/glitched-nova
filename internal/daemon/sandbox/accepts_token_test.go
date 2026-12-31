@@ -5,6 +5,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"glitched-nova/internal/daemon/lifecycle"
 )
 
 // A proxy in front of novad can want a login in Authorization. That is novad's
@@ -42,10 +44,19 @@ func TestAcceptsTokenKeepsTheProxysLogin(t *testing.T) {
 		{"another login beside the wrong token", novad, "X-Login", "X-Nova-Token", "another", "wrong", false, true},
 		{"another login in novad's other header", novad, "", "X-Nova-Token", "another", "wrong", false, true},
 	} {
+		// These novads are from before the proof.
+		serve := tc.serve
+		tc.serve = func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == lifecycle.LoginProofPath {
+				http.NotFound(w, r)
+				return
+			}
+			serve(w, r)
+		}
 		t.Run(tc.name, func(t *testing.T) {
 			srv := httptest.NewServer(tc.serve)
 			defer srv.Close()
-			ok, err := AcceptsToken(t.Context(), srv.Client(), EndpointInfo{HTTPURL: srv.URL, TokenHeader: tc.tokenHeader, Headers: map[string]string{tc.header: tc.value}}, tc.token)
+			ok, err := AcceptsToken(t.Context(), srv.Client(), EndpointInfo{HTTPURL: srv.URL, TokenHeader: tc.tokenHeader, Headers: map[string]string{tc.header: tc.value}}, tc.token, false)
 			if ok != tc.accepted || (err != nil) != tc.unclear {
 				t.Errorf("accepted: %t, %v", ok, err)
 			}

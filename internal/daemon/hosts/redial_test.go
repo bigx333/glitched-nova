@@ -20,6 +20,7 @@ import (
 
 	"glitched-nova/internal/client"
 	"glitched-nova/internal/daemon/hosts"
+	"glitched-nova/internal/daemon/lifecycle"
 	"glitched-nova/internal/daemon/server"
 	"glitched-nova/internal/protocol"
 )
@@ -34,7 +35,7 @@ type route struct {
 	refused atomic.Int32
 	asked   atomic.Int32 // for the novad's identity
 	logins  atomic.Int32
-	legacy  atomic.Bool // Its novad doesn't say who it is.
+	legacy  atomic.Bool // Its novad doesn't say who it is, and can't prove it.
 	// front sees each request first, and reports whether it answered that.
 	front atomic.Pointer[func(http.ResponseWriter, *http.Request) bool]
 }
@@ -85,6 +86,10 @@ func newRoute(t *testing.T, novad *server.Server, cookie, refuses string) *route
 		if req.URL.Path == "/healthz" {
 			r.asked.Add(1)
 		}
+		if req.URL.Path == lifecycle.LoginProofPath && r.legacy.Load() {
+			http.NotFound(w, req)
+			return
+		}
 		if req.Header.Get("Authorization") != "" || req.Header.Get("X-Nova-Token") != "" || req.Header.Get(loginHeader) != "" {
 			r.logins.Add(1)
 		}
@@ -110,7 +115,7 @@ type movingBox struct {
 	old, other, now *route // other leads to another machine
 
 	mu          sync.Mutex
-	token       string
+	token, next string
 	secretErr   error
 	headers     map[string]string
 	tokenHeader string
@@ -135,6 +140,11 @@ func newMovingBox(t *testing.T, legacy bool) *movingBox {
 			b.mu.Lock()
 			defer b.mu.Unlock()
 			return b.token, maps.Clone(b.headers), b.tokenHeader, nil
+		},
+		Logins: func(string) (string, string, bool, error) {
+			b.mu.Lock()
+			defer b.mu.Unlock()
+			return b.token, b.next, false, nil
 		},
 		SettleToken: func(_ context.Context, _, at string, _ map[string]string, _ string) (string, error) {
 			b.mu.Lock()
@@ -352,7 +362,7 @@ func TestPeerKeepsItsLoginFromARedirect(t *testing.T) {
 				count.Add(1)
 				return false
 			}
-			if req.URL.Path == "/healthz" {
+			if req.URL.Path == "/healthz" || req.URL.Path == lifecycle.LoginProofPath {
 				return false
 			}
 			http.Redirect(w, req, at+"/moved", http.StatusTemporaryRedirect)
@@ -488,7 +498,7 @@ func TestPeerReadsATokenAgainThatWasJustSettled(t *testing.T) {
 	b := newMovingBox(t, false)
 	var settled atomic.Int32
 	b.set(func() {
-		b.token = "made-up-old-token"
+		b.token, b.next = "made-up-old-token", b.novad.Tokens().Full
 		b.settle = func() { settled.Add(1); b.token = b.novad.Tokens().Full }
 	})
 	b.old.drop()

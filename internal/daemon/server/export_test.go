@@ -450,3 +450,10 @@ func (s *Server) AgentSettings(ctx context.Context, driverID, model string) prov
 
 // ResumesAfterLimit is resumesAfterLimit.
 func (s *Server) ResumesAfterLimit(ctx context.Context) bool { return s.resumesAfterLimit(ctx) }
+
+// WhileNoSecretsAreSavedForTest lets a test change the file of the machines' tokens.
+func (s *Server) WhileNoSecretsAreSavedForTest(change func()) {
+	s.hostSecrets.mu.Lock()
+	defer s.hostSecrets.mu.Unlock()
+	change()
+}

@@ -1,0 +1,202 @@
+package server_test
+
+import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"glitched-nova/internal/daemon/lifecycle"
+	"glitched-nova/internal/daemon/server"
+	"glitched-nova/internal/protocol"
+)
+
+func (h *tokenHub) proves() bool {
+	h.t.Helper()
+	raw, err := os.ReadFile(h.path)
+	var all map[string]struct{ Proves bool }
+	if err == nil {
+		err = json.Unmarshal(raw, &all)
+	}
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return all[h.hostID].Proves
+}
+
+// While the hub is connected, another program takes the address and says what novad
+// says of itself. The hub dials again by itself, and that must send no login.
+func TestARedialSendsNoLoginToWhoeverSaysNovadsID(t *testing.T) {
+	for _, does := range []string{"claims to be old", "repeats an earlier answer", "knows no login", "fails", "is behind a proxy that finds nothing"} {
+		t.Run(does, func(t *testing.T) {
+			h := newTokenHub(t)
+			var earlier atomic.Pointer[[]byte]
+			behind := h.box.proxy.Config.Handler
+			record := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				rec := httptest.NewRecorder()
+				behind.ServeHTTP(rec, r)
+				body := bytes.Clone(rec.Body.Bytes())
+				earlier.Store(&body)
+				w.WriteHeader(rec.Code)
+				_, _ = w.Write(body)
+			})
+			h.box.proxy.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == lifecycle.LoginProofPath && h.box.other.Load() == nil {
+					record(w, r)
+					return
+				}
+				behind.ServeHTTP(w, r)
+			})
+			if err := h.reconnect(); err != nil {
+				t.Fatal(err)
+			}
+			if !h.proves() {
+				t.Fatal("the hub doesn't know that this novad can prove its login")
+			}
+			resp, err := http.Get(h.box.proxy.URL + "/healthz")
+			if err != nil {
+				t.Fatal(err)
+			}
+			health, _ := io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			var asked, logins atomic.Int32
+			other := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get("Authorization") != "" || r.Header.Get("X-Nova-Token") != "" || r.URL.Path == "/ws" {
+					logins.Add(1)
+				}
+				if r.URL.Path == "/healthz" {
+					_, _ = w.Write(health)
+					return
+				}
+				asked.Add(1)
+				switch does {
+				case "claims to be old":
+					http.NotFound(w, r)
+				case "repeats an earlier answer":
+					_, _ = w.Write(*earlier.Load())
+				case "knows no login":
+					_, _ = w.Write([]byte("{}"))
+				case "fails":
+					w.WriteHeader(http.StatusBadGateway)
+				default:
+					http.Error(w, "no such sandbox", http.StatusNotFound)
+				}
+			})
+			h.box.other.Store(&other)
+			before, saved := h.box.bootstraps(), h.saved()
+			h.box.proxy.CloseClientConnections()
+			h.box.stop() // Its connection ends.
+			waitUntil(t, "two redials", func() bool { return asked.Load() >= 2 })
+			if res, err := h.cli.HostTest(t.Context(), protocol.HostTestParams{ID: h.hostID}); err == nil && res.OK {
+				t.Error("the test of the connection didn't fail")
+			}
+			if does == "claims to be old" || does == "repeats an earlier answer" {
+				waitUntil(t, "what to do", func() bool {
+					row := (&deadBox{tokenHub: h}).row()
+					return strings.Contains(row.LastError, "sent it no login. Stop the machine and start it again")
+				})
+			}
+			if n := logins.Load(); n != 0 || h.box.bootstraps() != before || h.saved() != saved || !h.proves() {
+				t.Errorf("%d logins, set up %d times, or what is saved changed", n, h.box.bootstraps()-before)
+			}
+			// The way out.
+			h.box.other.Store(nil)
+			h.sleep()
+			if err := h.start(); err != nil || !h.proves() {
+				t.Errorf("after a stop: %v", err)
+			}
+		})
+	}
+}
+
+// A novad from before the proof is used as before, and nothing is noted of it. Once
+// it has given a proof, it can't go back.
+func TestAnOldNovadKeepsWorking(t *testing.T) {
+	h := newTokenHub(t)
+	h.box.old.Store(true)
+	for range 2 {
+		if err := h.reconnect(); err != nil || h.proves() {
+			t.Fatalf("an old one: %v, or it counts as one that proves its login", err)
+		}
+	}
+	h.box.old.Store(false)
+	if err := h.reconnect(); err != nil || !h.proves() {
+		t.Fatalf("a newer one: %v, or nobody noted its proof", err)
+	}
+	h.box.old.Store(true)
+	if err := h.reconnect(); err == nil || !h.proves() {
+		t.Fatalf("one that says it is old again: %v", err)
+	}
+}
+
+// The hub asks about both tokens, and sends only the one that novad has.
+func TestAPendingTokenIsNotSentAround(t *testing.T) {
+	const next = "made-up-next-token"
+	for has, want := range map[string]savedToken{
+		"the old one": {Next: next},
+		"the new one": {Token: next, Renewed: true},
+		"another one": {Next: next},
+	} {
+		t.Run(has, func(t *testing.T) {
+			h := newTokenHub(t)
+			h.disconnect()
+			if want.Token == "" {
+				want.Token = h.old
+			}
+			h.save(savedToken{Token: h.old, Next: next})
+			token := map[string]string{"the old one": h.old, "the new one": next, "another one": "made-up-other-token"}[has]
+			h.box.setToken(token)
+			var others atomic.Int32
+			behind := h.box.proxy.Config.Handler
+			h.box.proxy.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if login := r.Header.Get("Authorization"); login != "" && login != "Bearer "+token {
+					others.Add(1)
+				}
+				behind.ServeHTTP(w, r)
+			})
+			_, err := h.cli.HostConnect(t.Context(), h.hostID)
+			if (err != nil) != (has == "another one") || h.saved() != want || others.Load() != 0 {
+				t.Errorf("%v, %d other logins, or the wrong tokens are saved", err, others.Load())
+			}
+		})
+	}
+}
+
+// Nobody learns whether a login was revoked or never existed.
+func TestARevokedLoginGivesNoProof(t *testing.T) {
+	srv := startGitEnvServer(t, server.Config{DataDir: t.TempDir(), RemoteToken: "made-up-remote"})
+	ask := func(login string) string {
+		body, _ := json.Marshal(map[string]any{"login": lifecycle.LoginID(lifecycle.HashToken(login)), "nonce": make([]byte, 32)})
+		resp, err := http.Post(srv.URL()+lifecycle.LoginProofPath, "application/json", bytes.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		raw, _ := io.ReadAll(resp.Body)
+		return resp.Status + string(raw)
+	}
+	rec, err := srv.Store().CreateRemoteToken(t.Context(), "laptop", "made-up-login", protocol.ScopeFull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unknown := ask("made-up-unknown")
+	if got := ask("made-up-login"); !strings.Contains(got, "proof") {
+		t.Errorf("a paired one: %s", got)
+	}
+	if err := srv.Store().RevokeRemoteToken(t.Context(), rec.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got := ask("made-up-login"); got != unknown || strings.Contains(got, "proof") {
+		t.Errorf("a revoked one: %s, an unknown one: %s", got, unknown)
+	}
+	for name, login := range map[string]string{"full": srv.Tokens().Full, "agent": srv.Tokens().Agent, "remote": "made-up-remote"} {
+		if got := ask(login); !strings.Contains(got, "proof") {
+			t.Errorf("the %s one: %s", name, got)
+		}
+	}
+}

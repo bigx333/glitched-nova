@@ -1,9 +1,11 @@
 package server_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -41,6 +43,7 @@ type tokenBox struct {
 	address      atomic.Pointer[string] // Where the provider says novad is now, if not at proxy.
 	afterSetup   atomic.Pointer[func()] // Runs once, before the hub saves a setup that worked.
 	works        atomic.Bool            // novad says that it has a run.
+	old          atomic.Bool            // novad is too old to prove that it knows its login.
 	answers      sync.Map               // Part of a command to what it prints.
 
 	mu       sync.Mutex
@@ -62,7 +65,18 @@ func newTokenBox(t *testing.T) *tokenBox {
 			(*other)(w, r)
 			return
 		}
-		if r.Header.Get("Authorization") == b.fail.Load() {
+		if r.URL.Path == lifecycle.LoginProofPath && b.old.Load() {
+			http.NotFound(w, r)
+			return
+		}
+		login := r.Header.Get("Authorization")
+		if asked := askedLogin(r); asked != "" {
+			login = asked // It is about a login, though it doesn't have it.
+			if fail, _ := b.fail.Load().(string); asked == lifecycle.LoginID(lifecycle.HashToken(strings.TrimPrefix(fail, "Bearer "))) {
+				login = fail
+			}
+		}
+		if login == b.fail.Load() {
 			if b.proxyRefuses.Load() {
 				http.Error(w, "Sign in to the provider", http.StatusUnauthorized)
 				return
@@ -92,13 +106,25 @@ func newTokenBox(t *testing.T) *tokenBox {
 		}
 		target, _ := url.Parse(novad.URL())
 		httputil.NewSingleHostReverseProxy(target).ServeHTTP(w, r)
-		if after := b.afterTicket.Load(); after != nil && r.URL.Path == "/api/ws-ticket" && b.afterTicket.CompareAndSwap(after, nil) {
+		if after := b.afterTicket.Load(); after != nil && (r.URL.Path == "/api/ws-ticket" || r.URL.Path == lifecycle.LoginProofPath) && b.afterTicket.CompareAndSwap(after, nil) {
 			(*after)()
 		}
 	}))
 	t.Cleanup(b.proxy.Close)
 	t.Cleanup(b.stop)
 	return b
+}
+
+// askedLogin returns the ID of the login that r wants a proof for, if it does.
+func askedLogin(r *http.Request) string {
+	if r.URL.Path != lifecycle.LoginProofPath {
+		return ""
+	}
+	raw, _ := io.ReadAll(r.Body)
+	r.Body = io.NopCloser(bytes.NewReader(raw))
+	var q struct{ Login string }
+	_ = json.Unmarshal(raw, &q)
+	return q.Login
 }
 
 func (b *tokenBox) stop() {
@@ -151,7 +177,10 @@ func (b *tokenBox) Exec(ctx context.Context, creds map[string]string, id string,
 	}
 	b.mu.Unlock()
 	if isLaunch {
-		run := func() { b.setToken(token) }
+		run := func() {
+			b.old.Store(false) // The hub brings its own.
+			b.setToken(token)
+		}
 		if launch != nil {
 			launch(run)
 		} else {
@@ -289,12 +318,21 @@ func (h *tokenHub) all() map[string]savedToken {
 
 func (h *tokenHub) saved() savedToken { return h.all()[h.hostID] }
 
+// write replaces the hub's file. The hub notes the proof of a login there while it
+// connects by itself, and must not bring back what it read before.
+func (h *tokenHub) write(raw []byte) {
+	h.t.Helper()
+	var err error
+	h.hub.WhileNoSecretsAreSavedForTest(func() { err = os.WriteFile(h.path, raw, 0o600) })
+	if err != nil {
+		h.t.Fatal(err)
+	}
+}
+
 func (h *tokenHub) save(tok savedToken) {
 	h.t.Helper()
 	raw, _ := json.Marshal(map[string]savedToken{h.hostID: tok})
-	if err := os.WriteFile(h.path, raw, 0o600); err != nil {
-		h.t.Fatal(err)
-	}
+	h.write(raw)
 }
 
 func (h *tokenHub) disconnect() {
@@ -592,10 +630,9 @@ func (h *tokenHub) connected() bool {
 // Another login that novad takes must not answer for the new token.
 func TestExtraLoginDoesNotConfirmANewSandboxToken(t *testing.T) {
 	h := newTokenHub(t)
+	h.box.old.Store(true) // One that proves its login gets no other one with the question.
 	raw := fmt.Sprintf(`{%q: {"token": %q, "next": "made-up-next", "extraHeaders": {"X-Nova-Token": %q}}}`, h.hostID, h.old, h.old)
-	if err := os.WriteFile(h.path, []byte(raw), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	h.write([]byte(raw))
 	if h.reconnect() == nil {
 		t.Error("an unclear answer did not fail the connect")
 	}

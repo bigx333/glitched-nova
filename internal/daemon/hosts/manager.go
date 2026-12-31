@@ -53,6 +53,10 @@ var (
 	ErrHostDisabled = errors.New("hosts: host is disabled")
 	// ErrTokenRefused indicates a sandbox that takes neither its saved token nor the new one.
 	ErrTokenRefused = errors.New("hosts: the sandbox refused the hub's tokens; put it to sleep and wake it to repair this")
+	// ErrNotProven indicates a machine that could not prove that it knows its login, and got none.
+	ErrNotProven = lifecycle.ErrNotProven
+	// errMachineForgot is ErrTokenRefused for a machine that isn't a sandbox.
+	errMachineForgot = errors.New("hosts: the machine doesn't accept the hub's login any more; remove it and pair it again")
 	// errMoved indicates a peer whose login would go to a server that may be another machine.
 	errMoved = errors.New("hosts: the machine's address or headers changed, and the hub can't tell whether it is still the same machine; connect to it again if it is")
 	// ErrManagerClosed indicates the Manager has been closed.
@@ -85,6 +89,11 @@ type Config struct {
 	SecretDelete   func(hostID string) error
 	// SettleToken returns a verified host's token while a new one is pending, or "".
 	SettleToken func(ctx context.Context, hostID, httpURL string, headers map[string]string, tokenHeader string) (string, error)
+	// Logins returns the token of a host, the one that is to replace it, if any, and
+	// whether the host gets neither without a proof that it knows one. LoginProven
+	// notes such a proof for token. They have to be there if SecretSave is.
+	Logins      func(hostID string) (saved, next string, proves bool, err error)
+	LoginProven func(hostID, token string) error
 	// SandboxWaker returns what the wake changes in the host's record. The rest
 	// can have changed while it took its time.
 	SandboxWaker   func(ctx context.Context, host protocol.Host) (func(*protocol.Host), error)
@@ -164,6 +173,9 @@ type Manager struct {
 func NewManager(cfg Config) (*Manager, error) {
 	if cfg.SecretSave != nil && cfg.SecretSaveToken == nil {
 		return nil, errors.New("hosts: SecretSave needs SecretSaveToken")
+	}
+	if cfg.SecretSave != nil && (cfg.Logins == nil || cfg.LoginProven == nil) {
+		return nil, errors.New("hosts: SecretSave needs Logins and LoginProven")
 	}
 	hostname, _ := os.Hostname()
 	localID := strings.TrimSpace(cfg.LocalHostID)
@@ -1077,7 +1089,7 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 				return bootstrapCfg, nil
 			}
 			cfg, err := m.redialConfig(ctx, pc)
-			if errors.Is(err, errMoved) || errors.Is(err, ErrHostIdentityMismatch) {
+			if errors.Is(err, errMoved) || errors.Is(err, ErrHostIdentityMismatch) || errors.Is(err, ErrNotProven) {
 				stayAway(err)
 			}
 			return cfg, err
@@ -2127,6 +2139,10 @@ func edgeHeaders(host protocol.Host, cfg protocol.BootstrapConfig) map[string]st
 	if host.Kind != protocol.HostKindSandbox {
 		return nil
 	}
+	return withoutLogin(cfg)
+}
+
+func withoutLogin(cfg protocol.BootstrapConfig) map[string]string {
 	headers := cloneStringMap(cfg.ExtraHeaders)
 	maps.DeleteFunc(headers, func(k, _ string) bool {
 		return protocol.IsNovadLogin(k, cfg.TokenHeader)
@@ -2134,8 +2150,56 @@ func edgeHeaders(host protocol.Host, cfg protocol.BootstrapConfig) map[string]st
 	return headers
 }
 
+// proveLogin has whoever answers at base as remoteID prove that it knows a login of
+// host, before it gets one. It returns false for a novad that is too old for that,
+// which must never have done it before.
+func (m *Manager) proveLogin(ctx context.Context, httpClient *http.Client, host protocol.Host, base string, cfg protocol.BootstrapConfig, remoteID string) (bool, error) {
+	if cfg.Token == "" {
+		return false, nil
+	}
+	var saved, next string
+	var must bool
+	var err error
+	if m.cfg.Logins != nil {
+		if saved, next, must, err = m.cfg.Logins(host.ID); err != nil {
+			return false, fmt.Errorf("hosts: read what is known of the login: %w", err)
+		}
+	}
+	// Another dial can have settled the next one since cfg was read. A late start can
+	// replace the others with that one, but not back, so it is the last.
+	for i, token := range []string{cfg.Token, saved, next} {
+		if token == "" || i == 1 && token == cfg.Token {
+			continue
+		}
+		provenID, err := lifecycle.AskLoginProof(ctx, httpClient, base, withoutLogin(cfg), token)
+		switch {
+		case err == nil && provenID != remoteID, errors.Is(err, ErrNotProven), must && errors.Is(err, lifecycle.ErrNoLoginProof):
+			wayOut := "Check the address, or remove the machine and pair it again"
+			if host.Kind == protocol.HostKindSandbox {
+				wayOut = "Stop the machine and start it again"
+			}
+			return false, fmt.Errorf("%w, so the hub sent it no login. %s", ErrNotProven, wayOut)
+		case err == nil:
+			if m.cfg.LoginProven != nil {
+				err = m.cfg.LoginProven(host.ID, token)
+			}
+			return err == nil, err
+		case errors.Is(err, lifecycle.ErrNoLoginProof):
+			return false, nil
+		case !errors.Is(err, lifecycle.ErrLoginUnknown):
+			return false, unreached(host, client.HubRequestError(err))
+		}
+	}
+	if host.Kind == protocol.HostKindSandbox {
+		return false, ErrTokenRefused
+	}
+	return false, errMachineForgot
+}
+
+// verifyRemoteIdentity finds out whether host is what answers at cfg, and may get
+// the login in cfg. It sends no login itself.
 func (m *Manager) verifyRemoteIdentity(ctx context.Context, httpClient *http.Client, host protocol.Host, cfg protocol.BootstrapConfig) (protocol.HealthStatus, int64, error) {
-	code, body, latencyMs, err := askHealthz(ctx, httpClient, cfg.HTTPURL, host.TLSRequired, edgeHeaders(host, cfg))
+	code, body, base, latencyMs, err := askHealthz(ctx, httpClient, cfg.HTTPURL, host.TLSRequired, edgeHeaders(host, cfg))
 	if err != nil {
 		return protocol.HealthStatus{}, latencyMs, unreached(host, err)
 	}
@@ -2147,7 +2211,25 @@ func (m *Manager) verifyRemoteIdentity(ctx context.Context, httpClient *http.Cli
 		return health, latencyMs, errors.New("hosts: remote daemon /healthz reported ready=false")
 	}
 
-	if err := m.CheckIdentity(host, health.HostID); err != nil {
+	// A machine is added as the one with this ID. In a sandbox, the hub can set novad
+	// up anew, and anybody can say an ID, so there the proof counts instead. Nothing
+	// is learned from whoever fails it.
+	if host.Kind != protocol.HostKindSandbox {
+		if err := m.CheckIdentity(host, health.HostID); err != nil {
+			return health, latencyMs, unreached(host, err)
+		}
+	}
+	remoteID := strings.TrimSpace(health.HostID)
+	proven, err := m.proveLogin(ctx, httpClient, host, base, cfg, remoteID)
+	if err != nil {
+		if errors.Is(err, ErrTokenRefused) && m.getPinnedHostID(host.ID) != "" {
+			if mismatch := m.CheckIdentity(host, remoteID); mismatch != nil {
+				err = unreached(host, mismatch) // That says more.
+			}
+		}
+		return health, latencyMs, err
+	}
+	if err := m.CheckIdentity(host, remoteID); err != nil && !proven {
 		return health, latencyMs, unreached(host, err)
 	}
 	return health, latencyMs, nil
@@ -2720,7 +2802,7 @@ func probeHealthz(ctx context.Context, httpClient *http.Client, baseURL string, 
 }
 
 func probeHealthzWithHeaders(ctx context.Context, httpClient *http.Client, baseURL string, tlsRequired bool, headers map[string]string) (protocol.HealthStatus, int64, error) {
-	code, body, latencyMs, err := askHealthz(ctx, httpClient, baseURL, tlsRequired, headers)
+	code, body, _, latencyMs, err := askHealthz(ctx, httpClient, baseURL, tlsRequired, headers)
 	if err != nil {
 		return protocol.HealthStatus{}, latencyMs, err
 	}
@@ -2728,25 +2810,26 @@ func probeHealthzWithHeaders(ctx context.Context, httpClient *http.Client, baseU
 	return status, latencyMs, err
 }
 
-// askHealthz fails if no whole answer came.
-func askHealthz(ctx context.Context, httpClient *http.Client, baseURL string, tlsRequired bool, headers map[string]string) (code int, body []byte, latencyMs int64, err error) {
+// askHealthz fails if no whole answer came. base is the address that answered, which
+// a redirect can have changed.
+func askHealthz(ctx context.Context, httpClient *http.Client, baseURL string, tlsRequired bool, headers map[string]string) (code int, body []byte, base string, latencyMs int64, err error) {
 	trimmed := strings.TrimSpace(baseURL)
 	if tlsRequired && !strings.HasPrefix(strings.ToLower(trimmed), "https://") {
-		return 0, nil, 0, ErrTLSDowngrade
+		return 0, nil, "", 0, ErrTLSDowngrade
 	}
 	u, err := url.Parse(trimmed)
 	if err != nil || u.Scheme == "" || u.Host == "" {
-		return 0, nil, 0, fmt.Errorf("hosts: invalid healthz base URL %q", baseURL)
+		return 0, nil, "", 0, fmt.Errorf("hosts: invalid healthz base URL %q", baseURL)
 	}
 	if tlsRequired && !strings.EqualFold(u.Scheme, "https") {
-		return 0, nil, 0, ErrTLSDowngrade
+		return 0, nil, "", 0, ErrTLSDowngrade
 	}
 	u.Path = strings.TrimRight(u.Path, "/") + "/healthz"
 	u.RawPath = ""
 	u.Fragment = ""
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
-		return 0, nil, 0, err
+		return 0, nil, "", 0, err
 	}
 	for k, v := range headers {
 		if k = strings.TrimSpace(k); k != "" {
@@ -2759,11 +2842,16 @@ func askHealthz(ctx context.Context, httpClient *http.Client, baseURL string, tl
 	resp, err := cli.Do(req)
 	latencyMs = time.Since(start).Milliseconds()
 	if err != nil {
-		return 0, nil, latencyMs, client.HubRequestError(err)
+		return 0, nil, "", latencyMs, client.HubRequestError(err)
 	}
 	defer resp.Body.Close()
 	body, err = io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	return resp.StatusCode, body, latencyMs, err
+	at := *u
+	if resp.Request != nil {
+		at = *resp.Request.URL
+	}
+	at.Path, at.RawPath = strings.TrimSuffix(at.Path, "/healthz"), ""
+	return resp.StatusCode, body, at.String(), latencyMs, err
 }
 
 func readHealthz(code int, body []byte) (protocol.HealthStatus, error) {

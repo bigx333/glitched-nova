@@ -22,6 +22,7 @@ import (
 	"glitched-nova/internal/daemon/accountpool"
 	"glitched-nova/internal/daemon/captaintest"
 	"glitched-nova/internal/daemon/hosts"
+	"glitched-nova/internal/daemon/lifecycle"
 	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/daemon/sandbox"
 	"glitched-nova/internal/daemon/server"
@@ -441,6 +442,7 @@ func noLoginForAnotherProgram(t *testing.T, restarted bool) {
 func TestAnotherNovadIsNotReplaced(t *testing.T) {
 	const want = "Another Nova runs on this machine"
 	h := newTokenHub(t)
+	h.box.old.Store(true) // Otherwise it can prove that it knows the login.
 	if err := h.reconnect(); err != nil { // The hub knows it now.
 		t.Fatal(err)
 	}
@@ -502,7 +504,7 @@ func TestTheHubKnowsWhoItsSandboxIsDuringASetup(t *testing.T) {
 			other := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path == "/healthz" {
 					asked.Add(1)
-				} else {
+				} else if r.URL.Path != lifecycle.LoginProofPath || r.Header.Get("Authorization") != "" {
 					logins.Add(1)
 				}
 				_, _ = w.Write([]byte(`{"ready":true,"ticket":"x"}`))
@@ -583,7 +585,7 @@ func TestStartChecksTheLoginAtTheNewAddress(t *testing.T) {
 		}
 		behind := h.box.proxy.Config.Handler
 		fresh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if refuses && r.Header.Get("Authorization") != "" {
+			if refuses && (r.Header.Get("Authorization") != "" || r.URL.Path == lifecycle.LoginProofPath) {
 				w.WriteHeader(http.StatusBadGateway)
 				return
 			}

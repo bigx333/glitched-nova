@@ -225,7 +225,7 @@ func TestHTTPClientReachesATunnel(t *testing.T) {
 	settled := errors.New("nobody asked")
 	mgr, err := hosts.NewManager(hosts.Config{LocalHostID: "hub", LocalHostName: "Hub", SSHTunnels: fakeSSH(t),
 		SettleToken: func(ctx context.Context, _, at string, _ map[string]string, _ string) (string, error) {
-			accepted, err := sandbox.AcceptsToken(ctx, mgr.HTTPClient(), sandbox.EndpointInfo{HTTPURL: at}, novad.Tokens().Full)
+			accepted, err := sandbox.AcceptsToken(ctx, mgr.HTTPClient(), sandbox.EndpointInfo{HTTPURL: at}, novad.Tokens().Full, false)
 			if settled = err; err == nil && !accepted {
 				settled = errors.New("refused")
 			}
