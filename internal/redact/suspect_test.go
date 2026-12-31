@@ -43,7 +43,7 @@ func TestSuspect(t *testing.T) {
 
 		"": 0,
 		"Replace `password: \"your password here\"` with a reference. Run curl -u \"$USER:$PASS\" or curl -u me:$PASS.": 0,
-		"Run docker run -u 1000 img and git push -u origin main.":                                                       0,
+		"Run docker run -u 1000:1000 img and git push -u origin main.":                                                       0,
 		"Ports 48170 and 14817 are open.":                                                                               0,
 		"Review commit 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b, then `sha: 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b`.": 0,
 		"https://github.com/a/b/commit/9f86d081884c7d659a2feaa0c55ad015a3bf4f1b":                                        0,

@@ -18,7 +18,7 @@ var (
 	// The forms of common keys and logins.
 	keyForms = regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY` +
 		`|://[^/\s:@]*:[^/\s@]+@` +
-		`|(?:^|\s)(?:-u|--user)[ =]*["']?[^\s:"'$<{]+:[^\s"'$<{]` + // of curl
+		`|(?:^|\s)(?:-u|--user)[ =]*["']?[^\s:"'$<{]*[A-Za-z][^\s:"'$<{]*:[^\s"'$<{]` + // of curl
 		`|(?i:\b(?:bearer|basic)\s+[A-Za-z0-9._~+/=-]{16,})` +
 		`|\b(?:sk|pk|rk)[-_][A-Za-z0-9_-]{16,}` +
 		`|\bgh[a-z]_[A-Za-z0-9]{16,}|\bgithub_pat_[A-Za-z0-9_]{16,}|\bglpat-[A-Za-z0-9_-]{16,}` +
