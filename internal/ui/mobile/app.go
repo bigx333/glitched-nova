@@ -1450,14 +1450,8 @@ func tabBadgeCount(st *state.AppState, idx int) string {
 			return fmt.Sprintf("%d", attnCount)
 		}
 	case TabAgents:
-		activeAgents := 0
-		for _, th := range st.Threads {
-			if !th.Archived && th.AtWork() {
-				activeAgents++
-			}
-		}
-		if activeAgents > 0 {
-			return fmt.Sprintf("%d", activeAgents)
+		if n := agentsAtWork(st); n > 0 {
+			return fmt.Sprintf("%d", n)
 		}
 	case TabIssues:
 		if n := st.OpenIssuesCount(); n > 99 {
@@ -1470,27 +1464,10 @@ func tabBadgeCount(st *state.AppState, idx int) string {
 }
 
 func tabItems(st *state.AppState) []tabItem {
-	attnCount := len(st.AttentionThreads())
-	inboxBadge := ""
-	if attnCount > 0 {
-		inboxBadge = fmt.Sprintf("%d", attnCount)
-	}
-
-	activeAgents := 0
-	for _, th := range st.Threads {
-		if !th.Archived && th.AtWork() {
-			activeAgents++
-		}
-	}
-	agentsBadge := ""
-	if activeAgents > 0 {
-		agentsBadge = fmt.Sprintf("%d", activeAgents)
-	}
-
 	return []tabItem{
 		{
 			label: "Inbox",
-			badge: inboxBadge,
+			badge: tabBadgeCount(st, TabInbox),
 			tone:  theme.ToneWarning,
 			icon: strokeIcon(func(path *ui.Path, r ui.Rect) {
 				// Inbox tray outline
@@ -1513,7 +1490,7 @@ func tabItems(st *state.AppState) []tabItem {
 		},
 		{
 			label: "Agents",
-			badge: agentsBadge,
+			badge: tabBadgeCount(st, TabAgents),
 			icon: strokeIcon(func(path *ui.Path, r ui.Rect) {
 				// Four-point spark / agent emblem
 				path.MoveTo(r.X+12, r.Y+3).

@@ -5,6 +5,7 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -27,10 +28,11 @@ type crewListState struct {
 	state.CrewList // its Archived is the Captain's, which no roster carries
 	// filterScroll is how far the filter is scrolled where it does not fit.
 	filterScroll *ui.ScrollState
+	shown        *ui.Signal[int] // the filter that the card shows
 }
 
 func newCrewListState() crewListState {
-	return crewListState{CrewList: state.NewCrewList(), filterScroll: ui.NewScrollState()}
+	return crewListState{CrewList: state.NewCrewList(), filterScroll: ui.NewScrollState(), shown: ui.NewSignal(int(state.CrewBusy))}
 }
 
 // crewView is what the Captain crew card shows. Its parts are rebuilt only
@@ -41,16 +43,22 @@ type crewView struct {
 	members string // the crew's IDs, "" until they are known
 
 	state.CrewView
-
+	subs        []state.CrewRow // of the subagents that crew started, those to show
+	subTotal    int
+	subWorking  int
 	archivedErr string
 }
 
 func (a crewView) equal(b crewView) bool {
-	return a.sameRows(b) && a.head() == b.head() && a.foot() == b.foot() && a.members == b.members
+	return a.sameRows(b) && a.sameSubs(b) && a.head() == b.head() && a.foot() == b.foot() && a.members == b.members
 }
 
 func (a crewView) sameRows(b crewView) bool {
-	return slices.EqualFunc(a.Rows, b.Rows, func(x, y state.CrewRow) bool { return crewKey(x) == crewKey(y) })
+	return a.Archived == b.Archived && slices.EqualFunc(a.Rows, b.Rows, func(x, y state.CrewRow) bool { return crewKey(x) == crewKey(y) })
+}
+
+func (a crewView) sameSubs(b crewView) bool {
+	return a.subTotal == b.subTotal && a.subWorking == b.subWorking && slices.EqualFunc(a.subs, b.subs, func(x, y state.CrewRow) bool { return crewKey(x) == crewKey(y) })
 }
 
 type crewRowKey struct {
@@ -65,7 +73,7 @@ type crewRowKey struct {
 
 // crewKey is all of a row that shows.
 func crewKey(r state.CrewRow) crewRowKey {
-	return crewRowKey{r.Thread.ID, r.Thread.Title, r.Thread.HostID, r.Thread.Kind, r.Thread.Status, state.CrewGroupOf(r.Thread), r.Thread.Archived, r.NeedsYou, r.Thread.LastError}
+	return crewRowKey{r.Thread.ID, r.Thread.Title, r.Thread.HostID, r.Thread.Kind, r.Thread.Status, r.Group, r.Thread.Archived, r.NeedsYou, r.Thread.LastError}
 }
 
 type crewHead struct {
@@ -116,10 +124,13 @@ func (m *Manager) renderOverviewCaptainCrew(st *state.AppState, threadID, leafID
 		if !shared {
 			_, roster = st.CrewReadOf(threadID)
 		}
-		crew := mergeCaptainCrew(threadID, crewIDs, roster, st.Threads)
+		crew, _ := st.CaptainCrewIn(*th, roster)
 		archived := st.ArchivedCrewOf(threadID)
 		list.Archived = archived.List
 		v := crewView{CrewView: list.View(st, crew, hovered.Get())}
+		subs := st.OtherSubagents(crew, true)
+		v.subTotal = len(subs)
+		v.subs, v.subWorking = st.SubagentRows(subs)
 		if v.Filter == state.CrewDone || !v.ShowFilter {
 			v.archivedErr = archived.Err
 		}
@@ -158,8 +169,17 @@ func (m *Manager) renderOverviewCaptainCrew(st *state.AppState, threadID, leafID
 		fresh = k.deferred || fresh && k.members == ""
 	})
 
+	// The list has its own opinion until the user chooses one here.
+	ui.Watch(func() int { return int(view.Get().Filter) }, func(filter, _ int) {
+		if filter >= 0 {
+			list.shown.Set(filter)
+		}
+	})
 	// Bring the filter chosen into view, by the arrows too.
-	ui.Watch(list.Filter.Get, func(filter, _ int) {
+	ui.Watch(list.shown.Get, func(filter, _ int) {
+		if v := view.Peek(); v.ShowFilter && filter != int(v.Filter) {
+			list.Filter.Set(filter)
+		}
 		switch state.CrewGroup(filter) {
 		case state.CrewBusy:
 			list.filterScroll.ScrollTo(0, 0)
@@ -177,13 +197,33 @@ func (m *Manager) renderOverviewCaptainCrew(st *state.AppState, threadID, leafID
 			OnHover(func(in bool) { hovered.Set(in) }).
 			Children(func() {
 				ui.Dynamic(func() {
-					for _, r := range rows.Get().Rows {
+					v, archived := rows.Get(), false
+					for _, r := range v.Rows {
+						if r.Thread.Archived && !archived {
+							archived = true
+							theme.SectionLabel(theme.SectionLabelSpec{Title: "Archived", Count: fmt.Sprint(v.Archived)})
+						}
 						renderCrewRow(st, threadID, leafID, key, r)
 					}
 				})
 			})
 		ui.DynamicOn(func() crewFoot { return view.Get().foot() }, func(f crewFoot) {
 			renderCrewFoot(st, threadID, os, key, f)
+		})
+		subs := ui.NewMemoFunc(func() crewView { return view.Get() }, crewView.sameSubs)
+		ui.Dynamic(func() {
+			v := subs.Get()
+			if len(v.subs) == 0 {
+				return
+			}
+			count := fmt.Sprint(v.subTotal)
+			if v.subWorking > 0 {
+				count += fmt.Sprintf(" · %d working", v.subWorking)
+			}
+			theme.SectionLabel(theme.SectionLabelSpec{Title: "Subagents of crew", Count: count})
+			for _, r := range v.subs {
+				renderCrewRow(st, threadID, leafID, key, r)
+			}
 		})
 	})
 }
@@ -215,7 +255,7 @@ func renderCrewHead(st *state.AppState, threadID, leafID string, os *overviewPan
 		}
 		// It fits a narrow pane until the counts take three digits, then scrolls.
 		ui.ScrollView().Key("ov-crew-filter-scroll-"+key).TrackScroll(os.crewList.filterScroll).Style(style.Direction(style.Horizontal), style.Overflow(style.ScrollX), style.Width(style.Fill), style.NoShrink(true), style.Padding(0, 0, theme.Space4, theme.Space8)).Children(func() {
-			theme.SegmentedItems(os.crewList.Filter, theme.SizeCompact, items...).Key("ov-crew-filter-" + key).Label("Filter crew")
+			theme.SegmentedItems(os.crewList.shown, theme.SizeCompact, items...).Key("ov-crew-filter-" + key).Label("Filter crew")
 		})
 	}
 	// Errors are surfaced even when (possibly stale) rows exist.
@@ -257,9 +297,11 @@ func renderCrewRow(st *state.AppState, threadID, leafID, key string, r state.Cre
 	})
 	if tip := st.ThreadErrorTooltip(mb); tip != "" {
 		row.Tooltip(tip)
+	} else {
+		row.Tooltip(st.CrewLine(r, time.Now()).Text)
 	}
 	row.Children(func() {
-		if state.CrewWorking(mb) && !mb.Archived {
+		if r.Group == state.CrewBusy {
 			theme.Activity(theme.IconControl, mb.Status != protocol.ThreadStatusBackground)
 		} else {
 			theme.Icon("person.crop.circle", theme.IconControl, style.Palette.TextMuted)
@@ -271,8 +313,10 @@ func renderCrewRow(st *state.AppState, threadID, leafID, key string, r state.Cre
 			theme.NeutralChip("archived")
 		case r.NeedsYou && mb.Status != protocol.ThreadStatusWaiting:
 			theme.TonalChip(theme.ToneWarning, "needs you")
-		case state.CrewGroupOf(mb) == state.CrewDone:
+		case r.Group == state.CrewDone:
 			theme.NeutralChip("done")
+		case r.Group == state.CrewBusy && mb.Status == protocol.ThreadStatusIdle:
+			theme.TonalChip(theme.ToneAccent, "working") // by a message on its way, or its subagents
 		default:
 			theme.TonalChip(threadStatusTone(mb.Status), state.StatusLabel(mb.Status))
 		}

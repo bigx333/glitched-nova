@@ -1,6 +1,7 @@
 package state
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strings"
@@ -55,39 +56,95 @@ func StatusLabel(s protocol.ThreadStatus) string {
 	return string(s)
 }
 
-// CrewWorking reports whether a crew member counts as "working" in crew
-// summaries (sidebar Captain row, Overview "Captain crew" card).
+// CrewWorking reports whether t itself is at work. Whom the apps count as
+// working is up to CrewGrouper.
 func CrewWorking(t protocol.Thread) bool {
-	return t.Status == protocol.ThreadStatusWorking || t.Status == protocol.ThreadStatusBackground
+	return t.Status == protocol.ThreadStatusWorking || t.Status == protocol.ThreadStatusBackground ||
+		t.Status == protocol.ThreadStatusIdle && t.ActiveRunID != "" // between two turns
 }
 
-// CrewGroup sorts a Captain's crew for its filter. Each member is in exactly
-// one of CrewBusy, CrewIdle and CrewDone.
+// CrewGroup sorts crew for all that count or list them. Each member is in
+// exactly one of CrewBusy, CrewIdle and CrewDone.
 type CrewGroup int
 
 const (
-	CrewBusy CrewGroup = iota // CrewWorking
-	CrewIdle                  // neither working nor done, as failed
-	CrewDone                  // settled or archived
+	CrewBusy CrewGroup = iota // at work, or about to be
+	CrewIdle                  // not done, but nothing goes on: failed, stopped, waits for an answer, never ran
+	CrewDone                  // the last run completed and left nothing open, or settled or archived by hand
 )
 
 func (g CrewGroup) String() string {
 	return [...]string{"Working", "Idle", "Done"}[g]
 }
 
-// CrewGroupOf returns the group that t is in by its state. A CrewList has those
-// that need the user in CrewBusy as well. New work on a settled thread reopens
-// it; a flag left behind on one that is working does not make it done.
-func CrewGroupOf(t protocol.Thread) CrewGroup {
+// CrewGrouper tells the group of crew as things are now.
+type CrewGrouper struct {
+	st   *AppState
+	busy map[string]bool // threads with a subagent at work, at any depth
+}
+
+// CrewGrouper is for one pass over the crew: it doesn't follow later changes.
+func (s *AppState) CrewGrouper() CrewGrouper {
+	g := CrewGrouper{st: s, busy: map[string]bool{}}
+	known := s.knownThreads()
+	for _, t := range known {
+		if t.Kind != protocol.ThreadKindSubagent || t.Archived || !CrewWorking(*t) {
+			continue
+		}
+		for id := t.ParentThreadID; id != "" && !g.busy[id]; {
+			g.busy[id] = true
+			up := known[id]
+			if up == nil {
+				break
+			}
+			id = up.ParentThreadID
+		}
+	}
+	return g
+}
+
+// Of returns the group of t.
+func (g CrewGrouper) Of(t protocol.Thread) CrewGroup {
+	launch := g.st.PendingLaunch(t.ID)
 	switch {
 	case t.Archived:
 		return CrewDone
-	case CrewWorking(t):
+	case CrewWorking(t), launch != nil && !launch.Failed:
 		return CrewBusy
-	case t.Disposition == protocol.DispositionSettled, t.Disposition == "" && t.Settled:
+	case g.st.NeedsYou(t), launch != nil:
+		return CrewIdle
+	case g.busy[t.ID], t.WaitingMessage == protocol.MessageComing:
+		return CrewBusy
+	case crewSettled(t):
+		return CrewDone
+	case t.Status == protocol.ThreadStatusIdle && t.LastRunStatus == protocol.RunStatusCompleted && t.WaitingMessage == "" && !t.AsksCaptain:
 		return CrewDone
 	}
 	return CrewIdle
+}
+
+// crewSettled reports whether the user or the Captain put t away by hand.
+func crewSettled(t protocol.Thread) bool {
+	return t.Disposition == protocol.DispositionSettled || t.Disposition == "" && t.Settled
+}
+
+// knownThreads returns the threads of the lists and the rosters by ID, each as
+// the first of them has it.
+func (s *AppState) knownThreads() map[string]*protocol.Thread {
+	out := make(map[string]*protocol.Thread, len(s.Threads)+len(s.Subagents))
+	add := func(threads []protocol.Thread) {
+		for i := range threads {
+			if id := threads[i].ID; out[id] == nil && id != "" {
+				out[id] = &threads[i]
+			}
+		}
+	}
+	add(s.Threads)
+	add(s.Subagents)
+	for i := range s.Captains {
+		add(s.CaptainRosters[s.Captains[i].ID])
+	}
+	return out
 }
 
 // ResolveCaptainCrew returns every crew member of captain. Membership is the
@@ -96,8 +153,10 @@ func CrewGroupOf(t protocol.Thread) CrewGroup {
 // kind=subagent crew that never reach the thread cache). Each member's data
 // is taken from the cache by ID when present, whatever its CaptainID says,
 // since the cache refreshes on every thread hint; otherwise from the roster.
-// Archived members are dropped. Order follows the roster, then cache-only
-// crew. unresolved counts CrewIDs with no data in either source yet.
+// Archived members are dropped, and so are the subagents that crew started: the
+// hub gives them the Captain of the crew, but they aren't its crew. Order
+// follows the roster, then cache-only crew. unresolved counts CrewIDs with no
+// data in either source yet.
 func ResolveCaptainCrew(captain protocol.Thread, roster, cached []protocol.Thread) (crew []protocol.Thread, unresolved int) {
 	var crewIDs []string
 	if captain.CaptainMeta != nil {
@@ -126,6 +185,17 @@ func ResolveCaptainCrew(captain protocol.Thread, roster, cached []protocol.Threa
 		}
 		cacheByID[t.ID] = t
 	}
+	ofCrew := map[string]bool{} // threads whose subagents are theirs
+	for _, list := range [][]protocol.Thread{cached, roster} {
+		for i := range list {
+			ofCrew[list[i].ID] = list[i].ID != captain.ID && list[i].Kind != protocol.ThreadKindCaptain
+		}
+	}
+	join := func(t protocol.Thread) {
+		if t.Kind != protocol.ThreadKindSubagent || !ofCrew[t.ParentThreadID] {
+			crew = append(crew, t)
+		}
+	}
 	seen := map[string]bool{"": true, captain.ID: true}
 	for _, t := range roster {
 		if seen[t.ID] || t.Archived || archived[t.ID] {
@@ -135,12 +205,12 @@ func ResolveCaptainCrew(captain protocol.Thread, roster, cached []protocol.Threa
 		if ct, ok := cacheByID[t.ID]; ok {
 			t = ct
 		}
-		crew = append(crew, t)
+		join(t)
 	}
 	for _, id := range cacheOrder {
 		if !seen[id] {
 			seen[id] = true
-			crew = append(crew, cacheByID[id])
+			join(cacheByID[id])
 		}
 	}
 	for _, id := range crewIDs {
@@ -152,10 +222,89 @@ func ResolveCaptainCrew(captain protocol.Thread, roster, cached []protocol.Threa
 	return crew, unresolved
 }
 
-// CaptainCrew resolves a Captain's crew from the synced cache and the shared
+// CaptainCrew resolves a Captain's crew from the synced lists and the shared
 // roster (see ResolveCaptainCrew).
 func (s *AppState) CaptainCrew(captain protocol.Thread) (crew []protocol.Thread, unresolved int) {
-	return ResolveCaptainCrew(captain, s.CaptainRosters[captain.ID], s.Threads)
+	return s.CaptainCrewIn(captain, s.CaptainRosters[captain.ID])
+}
+
+// CaptainCrewIn is CaptainCrew with a roster that isn't shared yet.
+func (s *AppState) CaptainCrewIn(captain protocol.Thread, roster []protocol.Thread) (crew []protocol.Thread, unresolved int) {
+	return ResolveCaptainCrew(captain, roster, slices.Concat(s.Threads, s.Subagents))
+}
+
+// CaptainsCrew returns the crew of all Captains, each once: those that the rows
+// of the Captains count.
+func (s *AppState) CaptainsCrew() []protocol.Thread {
+	var out []protocol.Thread
+	seen := map[string]bool{}
+	for _, c := range s.Captains {
+		if c.Archived || c.ArchivedAt != nil {
+			continue
+		}
+		crew, _ := s.CaptainCrew(c)
+		for _, t := range crew {
+			if !seen[t.ID] {
+				seen[t.ID] = true
+				out = append(out, t)
+			}
+		}
+	}
+	return out
+}
+
+// OtherSubagents returns the subagents that aren't in crew, or with under only
+// those that crew started, at any depth.
+func (s *AppState) OtherSubagents(crew []protocol.Thread, under bool) []protocol.Thread {
+	member := make(map[string]bool, len(crew))
+	for i := range crew {
+		member[crew[i].ID] = true
+	}
+	known := s.knownThreads()
+	belongs := func(t *protocol.Thread) bool {
+		seen := map[string]bool{}
+		for t = known[t.ParentThreadID]; t != nil && !seen[t.ID]; t = known[t.ParentThreadID] {
+			if member[t.ID] {
+				return true
+			}
+			seen[t.ID] = true
+		}
+		return false
+	}
+	var out []protocol.Thread
+	for id, t := range known {
+		if t.Kind == protocol.ThreadKindSubagent && !t.Archived && t.ArchivedAt == nil && !member[id] && !s.IsCaptain(*t) && (!under || belongs(t)) {
+			out = append(out, *t)
+		}
+	}
+	slices.SortFunc(out, func(a, b protocol.Thread) int {
+		return cmp.Or(a.CreatedAt.Compare(b.CreatedAt), cmp.Compare(a.ID, b.ID))
+	})
+	return out
+}
+
+// SubagentRows are the subagents to list beside crew: those at work and those
+// that need the user. The page of the thread that started them has the rest.
+func (s *AppState) SubagentRows(subagents []protocol.Thread) (rows []CrewRow, working int) {
+	groups := s.CrewGrouper()
+	for _, t := range subagents {
+		r := CrewRow{Thread: t, NeedsYou: s.NeedsYou(t), Group: groups.Of(t)}
+		if r.Group == CrewBusy {
+			working++
+		}
+		if r.NeedsYou || r.Group == CrewBusy {
+			rows = append(rows, r)
+		}
+	}
+	slices.SortStableFunc(rows, func(a, b CrewRow) int {
+		if a.NeedsYou == b.NeedsYou {
+			return 0
+		} else if a.NeedsYou {
+			return -1
+		}
+		return 1
+	})
+	return rows, working
 }
 
 // CrewNeedsYouLabel is the Captain row subtitle while crew, not the Captain
@@ -282,19 +431,19 @@ func (s *AppState) ApplyCaptainRosters(captains []protocol.Thread, fetched map[s
 func (s *AppState) NextRosterGen() uint64 { return s.rosterGen.Add(1) }
 
 // CaptainCrewStats counts a Captain's crew, how many of them are working and
-// which of them need the user, using the same resolution as the Overview
-// "Captain crew" card.
+// which of them need the user, as all lists of them do.
 func (s *AppState) CaptainCrewStats(captain protocol.Thread) (crewCount, workingCrew int, needYou []protocol.Thread) {
-	crew, unresolved := s.CaptainCrew(captain)
+	crew, _ := s.CaptainCrew(captain)
+	groups := s.CrewGrouper()
 	for _, th := range crew {
-		if CrewWorking(th) {
+		if groups.Of(th) == CrewBusy {
 			workingCrew++
 		}
 		if s.NeedsYou(th) {
 			needYou = append(needYou, th)
 		}
 	}
-	return len(crew) + unresolved, workingCrew, needYou
+	return len(crew), workingCrew, needYou
 }
 
 // CrewSummary is the crew line of a Captain's row: "3 crew", or

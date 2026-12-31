@@ -281,7 +281,7 @@ func TestLateRosterDoesNotRestoreAnsweredAttention(t *testing.T) {
 }
 
 func TestCrewInBackgroundIsBusy(t *testing.T) {
-	if got := state.CrewGroupOf(protocol.Thread{Status: protocol.ThreadStatusBackground}); got != state.CrewBusy {
+	if got := (state.CrewGrouper{}).Of(protocol.Thread{Status: protocol.ThreadStatusBackground}); got != state.CrewBusy {
 		t.Fatalf("group = %v, want CrewBusy", got)
 	}
 }
