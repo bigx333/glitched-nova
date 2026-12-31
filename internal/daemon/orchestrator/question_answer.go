@@ -3,6 +3,9 @@ package orchestrator
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"maps"
+	"slices"
 	"strings"
 
 	"glitched-nova/internal/daemon/secrets"
@@ -28,7 +31,7 @@ func (e *Engine) questionAnswered(ctx context.Context, as *activeSession, req pr
 	if req.Kind != protocol.RequestKindClarify || answer.Note == questionNotStored {
 		return
 	}
-	asked := req.Asked(answer)
+	asked := req.Asked(req.Shown(answer))
 	if vals := e.redactValues(req.ThreadID); len(vals) > 0 {
 		asked.Note = secrets.Redact(asked.Note, vals)
 		for i := range asked.Asked {
@@ -65,4 +68,34 @@ func (e *Engine) questionAnswered(ctx context.Context, as *activeSession, req pr
 	_, _ = e.store.UpsertTurnItem(ctx, shown) // With the lock, so that no older state overwrites a newer one.
 	as.mu.Unlock()
 	e.publishToolActivity(ctx, shown.RunID, shown, now)
+}
+
+// asksNow reports whether the agent's own process waits for the answer to req.
+func (e *Engine) asksNow(req protocol.RuntimeRequest) bool {
+	as := e.liveSession(req.ThreadID)
+	if as == nil {
+		return false
+	}
+	as.mu.Lock()
+	defer as.mu.Unlock()
+	_, ok := as.requestNames[req.ID]
+	return ok
+}
+
+// hideAnswers has what the user said to the secret questions of req hidden
+// wherever the agent repeats it, until the daemon ends. Like any secret, it has
+// to be redact.MinLength long. The thread's lock is held.
+func (e *Engine) hideAnswers(req protocol.RuntimeRequest, res protocol.RuntimeRequestResolution) {
+	vals := make(map[string]string)
+	if had, ok := e.secretAnswers.Load(req.ThreadID); ok {
+		maps.Copy(vals, had.(map[string]string))
+	}
+	for _, q := range req.Questions {
+		for _, v := range res.Answers[q.ID] {
+			if q.Secret && !slices.ContainsFunc(q.Options, func(o protocol.ClarifyOption) bool { return o.ID == v }) {
+				vals[fmt.Sprintf("hidden answer %d", len(vals)+1)] = v
+			}
+		}
+	}
+	e.secretAnswers.Store(req.ThreadID, vals)
 }

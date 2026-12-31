@@ -107,6 +107,39 @@ func (s *Shell) leaveTakeovers(st *state.AppState) {
 	clear(s.TakeoverShown)
 	clear(s.TakeoverMinimized)
 	clear(s.takeoverAllFiles)
+	clear(s.secretCards)
+}
+
+// forgetAnswers drops what was chosen so far on the card of req.
+func (s *Shell) forgetAnswers(req protocol.RuntimeRequest) {
+	delete(s.ClarifyStep, req.Key())
+	for i, q := range req.Questions {
+		dk := req.Key() + ":" + nonEmpty(q.ID, fmt.Sprintf("q-%d", i))
+		delete(s.ClarifySelected, dk)
+		delete(s.ClarifyOther, dk)
+		delete(s.clarifyOtherSigs, dk)
+		delete(s.ClarifyUseOther, dk)
+		delete(s.EnvRevealed, dk)
+	}
+}
+
+// holdSecretAnswers keeps what is typed into cards with a secret question until
+// the chat that is about to be drawn is left.
+func (s *Shell) holdSecretAnswers() {
+	forget := func() {
+		for _, req := range s.secretCards {
+			s.forgetAnswers(req)
+		}
+		s.secretCards = make(map[string]protocol.RuntimeRequest)
+	}
+	forget()
+	s.secretChat++
+	mine := s.secretChat
+	ui.OnCleanup(func() {
+		if s.secretChat == mine { // The next chat is drawn before this one goes.
+			forget()
+		}
+	})
 }
 
 // takeovers returns the requests that threadID's chat shows, and the place of the
@@ -368,6 +401,10 @@ func renderClarifyTakeover(st *state.AppState, s *Shell, p theme.Palette, thread
 	}
 
 	reqID := req.Key()
+	if req.AsksSecret() {
+		s.ensureMaps()
+		s.secretCards[reqID] = req
+	}
 
 	ui.DynamicOn(func() int {
 		_ = s.track()
@@ -460,6 +497,9 @@ func renderClarifyTakeover(st *state.AppState, s *Shell, p theme.Palette, thread
 			st.ResolveRequest(req, protocol.RuntimeRequestResolution{
 				Decision: "dismiss",
 			})
+			if req.AsksSecret() {
+				s.forgetAnswers(req)
+			}
 		}
 		confirmClarify := func() {
 			if !canConfirmFn() {
@@ -502,6 +542,7 @@ func renderClarifyTakeover(st *state.AppState, s *Shell, p theme.Palette, thread
 				delete(s.ClarifyOther, dk)
 				delete(s.clarifyOtherSigs, dk)
 				delete(s.ClarifyUseOther, dk)
+				delete(s.EnvRevealed, dk)
 			}
 			delete(s.ClarifyStep, reqID)
 			st.ResolveRequest(req, protocol.RuntimeRequestResolution{
@@ -648,13 +689,20 @@ func renderClarifyTakeover(st *state.AppState, s *Shell, p theme.Palette, thread
 				ui.Show(func() bool {
 					return allowOther && useOtherFn()
 				}, func() {
-					Field("clarify-other-"+draftKey, otherSig, FieldSpec{}).
+					spec := FieldSpec{}
+					if q.Secret {
+						spec.Trailing = s.revealButton("clarify-eye-"+draftKey, draftKey, "answer")
+					}
+					in := Field("clarify-other-"+draftKey, otherSig, spec).
 						Placeholder("Type a custom answer…").
 						OnChange(func() {
 							*otherPtr = otherSig.Peek()
 							s.touch()
-						}).
-						Label("Other answer")
+						})
+					if q.Secret {
+						in.Capitalize(ui.CapitalizeNone).Autocorrect(false).Password(s.masked(draftKey))
+					}
+					in.Label("Other answer")
 				})
 			})
 
@@ -744,26 +792,7 @@ func renderEnvTakeover(st *state.AppState, s *Shell, p theme.Palette, threadID s
 
 				var trailing func()
 				if f.Secret {
-					trailing = func() {
-						ui.DynamicOn(func() bool {
-							_ = s.track()
-							return s.EnvRevealed[dKey]
-						}, func(revealed bool) {
-							toggleText := "Show"
-							if revealed {
-								toggleText = "Hide"
-							}
-							Button("env-eye-"+dKey, ButtonSpec{
-								Variant:     ButtonGhost,
-								Compact:     true,
-								Label:       toggleText,
-								AccessLabel: toggleText + " " + f.Key,
-							}).OnClick(func() {
-								s.EnvRevealed[dKey] = !s.EnvRevealed[dKey]
-								s.touch()
-							})
-						})
-					}
+					trailing = s.revealButton("env-eye-"+dKey, dKey, f.Key)
 				}
 				in := Field("env-in-"+dKey, valSig, FieldSpec{Mono: true, Trailing: trailing}).
 					Placeholder("Enter " + f.Key).
@@ -773,10 +802,7 @@ func renderEnvTakeover(st *state.AppState, s *Shell, p theme.Palette, threadID s
 						*valPtr = valSig.Peek()
 					})
 				if f.Secret {
-					in.Password(func() bool {
-						_ = s.track()
-						return !s.EnvRevealed[dKey]
-					})
+					in.Password(s.masked(dKey))
 				}
 				in.Label(f.Key)
 			})
@@ -826,4 +852,28 @@ func renderEnvTakeover(st *state.AppState, s *Shell, p theme.Palette, threadID s
 			})
 		})
 	})
+}
+
+// masked reports whether the field of a draft hides its text, and revealButton
+// draws what switches that. what names the text.
+func (s *Shell) masked(draftKey string) func() bool {
+	return func() bool {
+		_ = s.track()
+		return !s.EnvRevealed[draftKey]
+	}
+}
+
+func (s *Shell) revealButton(key, draftKey, what string) func() {
+	return func() {
+		ui.DynamicOn(s.masked(draftKey), func(masked bool) {
+			text := "Hide"
+			if masked {
+				text = "Show"
+			}
+			Button(key, ButtonSpec{Variant: ButtonGhost, Compact: true, Label: text, AccessLabel: text + " " + what}).OnClick(func() {
+				s.EnvRevealed[draftKey] = !s.EnvRevealed[draftKey]
+				s.touch()
+			})
+		})
+	}
 }
