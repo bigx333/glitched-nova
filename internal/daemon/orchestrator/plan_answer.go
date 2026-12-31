@@ -16,16 +16,27 @@ func (e *Engine) staysInPlan(ctx context.Context, threadID string) (bool, error)
 	return th.Subagent != nil && th.Subagent.Placement == protocol.SubagentPlacementShared, err
 }
 
-// waitsForPlan reports whether the agent itself waits for the answer to req,
-// its plan. One that was stopped or is gone doesn't.
-func (e *Engine) waitsForPlan(req protocol.RuntimeRequest) bool {
+// allowPlan returns the session that waits for the answer to req, its plan, or
+// nil. One that was stopped or is gone doesn't wait. Until planAllowed is called
+// the agent can't take the plan back, so either that or the user's yes counts.
+func (e *Engine) allowPlan(req protocol.RuntimeRequest) *activeSession {
 	as := e.liveSession(req.ThreadID)
 	if as == nil {
-		return false
+		return nil
 	}
 	as.mu.Lock()
 	defer as.mu.Unlock()
-	return as.stop == stopNothing && as.openRequests[req.ID].EndsPlan()
+	if as.stop != stopNothing || !as.openRequests[req.ID].EndsPlan() {
+		return nil
+	}
+	as.allowedPlan = req.ID
+	return as
+}
+
+func (as *activeSession) planAllowed() {
+	as.mu.Lock()
+	defer as.mu.Unlock()
+	as.allowedPlan = ""
 }
 
 // goOnAfterPlan gives the agent of as, whose plan was allowed, the access that

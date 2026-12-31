@@ -375,6 +375,8 @@ type activeSession struct {
 
 	openItems    map[string]*protocol.TurnItem
 	openRequests map[string]protocol.RuntimeRequest
+	// allowedPlan is the one of them that the user's yes is being stored for.
+	allowedPlan string
 	// requestNames has the agent's own ID for each open request, by Nova's.
 	// Agents count from the start in every process, so theirs aren't unique.
 	requestNames map[string]string
@@ -2154,12 +2156,16 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 	}
 	leavePlan := joins("", "") // changes nothing
 	if existing.EndsPlan() && protocol.Allows(resCopy.Decision) {
-		if !late && e.waitsForPlan(existing) {
-			if leavePlan, err = e.store.LeavePlan(ctx, existing.ThreadID, existing.ID); err != nil {
-				return protocol.RuntimeRequest{}, false, err
-			}
-		} else {
+		var as *activeSession
+		if !late {
+			as = e.allowPlan(existing)
+		}
+		if as == nil {
 			return existing, false, nil // Nobody would carry it out.
+		}
+		defer as.planAllowed()
+		if leavePlan, err = e.store.LeavePlan(ctx, existing.ThreadID, existing.ID); err != nil {
+			return protocol.RuntimeRequest{}, false, err
 		}
 	}
 	if late {
@@ -5164,6 +5170,9 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, ended *turnR
 	}
 	openReqs := make([]protocol.RuntimeRequest, 0, len(as.openRequests))
 	for _, rq := range as.openRequests {
+		if rq.ID == as.allowedPlan {
+			continue // The user was first.
+		}
 		openReqs = append(openReqs, rq)
 	}
 

@@ -196,6 +196,27 @@ func TestOnlyAWaitingPlanEndsPlanMode(t *testing.T) {
 	inPlan("stopped")
 	unmark()
 
+	// The agent takes it back while a yes is being stored: too late. Without
+	// one it is closed, and then takes no yes.
+	as := eng.allowPlan(req)
+	if as == nil {
+		t.Fatal("the agent doesn't wait for its plan")
+	}
+	back := protocol.RuntimeRequest{ID: "plan", Status: protocol.RequestStatusCanceled}
+	eng.handleAgentRequest(ctx, as, back, time.Now())
+	if now, _ := st.GetRuntimeRequest(ctx, req.ID); now.Status != protocol.RequestStatusPending {
+		t.Errorf("the plan is %s", now.Status)
+	}
+	as.planAllowed()
+	eng.handleAgentRequest(ctx, as, back, time.Now())
+	if now, _ := st.GetRuntimeRequest(ctx, req.ID); now.Status == protocol.RequestStatusPending || eng.allowPlan(req) != nil {
+		t.Errorf("the plan is %s", now.Status)
+	}
+	inPlan("taken back first")
+	if _, err := st.WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE runtime_requests SET status = 'pending' WHERE id = ?`, Args: []any{req.ID}}}); err != nil {
+		t.Fatal(err)
+	}
+
 	leave, err := st.LeavePlan(ctx, th.ID, req.ID)
 	if err != nil {
 		t.Fatal(err)
