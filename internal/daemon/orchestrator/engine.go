@@ -1777,9 +1777,10 @@ func (e *Engine) startTurnLocked(
 		},
 	}
 
-	// A thread without a title gets one from its first message, at once so that no
+	// A thread without a title gets one from its first message, which Nova's own to go
+	// on after a restart isn't, at once so that no
 	// client shows it without. The effect then has a model write a better one.
-	if title := PromptTitle(p.Text); title != "" && untitled(thread) {
+	if title := PromptTitle(p.Text); title != "" && p.Text != protocol.ContinuePrompt && untitled(thread) {
 		projections = append(projections, sqlite.Statement{
 			SQL:  `UPDATE threads SET title = ? WHERE id = ? AND title = ? AND title_custom = 0`,
 			Args: []any{title, thread.ID, thread.Title},

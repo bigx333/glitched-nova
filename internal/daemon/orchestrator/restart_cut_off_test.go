@@ -467,3 +467,20 @@ func TestCutOffRunAlwaysShowsIt(t *testing.T) {
 		}
 	}
 }
+
+// What Nova sends to go on is no title for a thread that has none yet.
+func TestContinuingGivesNoTitle(t *testing.T) {
+	r := newCardRig(t, false)
+	untitled, custom := "New Thread", false
+	if _, err := r.st.UpdateThread(context.Background(), protocol.ThreadUpdateParams{ID: r.th.ID, Title: &untitled, TitleCustom: &custom}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.eng.SendMessage(context.Background(), "", protocol.MessageSendParams{ThreadID: r.th.ID, Text: protocol.ContinuePrompt}); err != nil {
+		t.Fatal(err)
+	}
+	r.waitTurns(1)
+	r.waitIdle()
+	if th, err := r.st.GetThread(context.Background(), r.th.ID); err != nil || th.Title != untitled {
+		t.Errorf("the title is %q, %v", th.Title, err)
+	}
+}
