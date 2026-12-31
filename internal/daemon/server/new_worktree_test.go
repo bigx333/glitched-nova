@@ -2,11 +2,13 @@ package server_test
 
 import (
 	"context"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/daemon/runtime/git"
@@ -173,6 +175,74 @@ func TestThreadWithoutAModeGetsAWorktree(t *testing.T) {
 		res, err := cli.ReplyActionPress(ctx, protocol.ReplyActionPressParams{ThreadID: th.ID, ActionID: made.Actions[0].ID})
 		if err != nil || res.Thread.WorktreeMode != "worktree" || res.Thread.WorktreePath == th.WorktreePath {
 			t.Errorf("the reply action works in %+v (%v)", res, err)
+		}
+	}
+}
+
+// NEW-05. Both clients archive and delete through the same hub. A clean
+// shared checkout and a dirty checkout with no other user must both survive.
+func TestClosingAThreadKeepsItsWorktree(t *testing.T) {
+	srv := startTestServer(t)
+	cli := newConnectedClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	proj, err := cli.ProjectCreate(ctx, protocol.ProjectCreateParams{Name: "Paint", RootPath: initTempGitRepo(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, action := range []string{"archive", "delete"} {
+		for _, kind := range []string{"shared", "dirty"} {
+			t.Run(action+"/"+kind, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+				defer cancel()
+				th, err := cli.ThreadCreate(ctx, protocol.ThreadCreateParams{ProjectID: proj.ID, Title: action + " " + kind, WorktreeMode: "worktree"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				path := th.WorktreePath
+				if path == "" || path == proj.RootPath {
+					t.Fatalf("expected a separate worktree, got %q", path)
+				}
+				file := filepath.Join(path, "README.md")
+				want := "# Nova Test Repo\n"
+				var other *protocol.Thread
+				if kind == "shared" {
+					other, err = cli.ThreadCreate(ctx, protocol.ThreadCreateParams{ProjectID: proj.ID, Title: "Review", WorktreeMode: "existing_worktree", WorktreePath: path})
+					if err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					want = "work in progress\n"
+					if err := os.WriteFile(file, []byte(want), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if action == "archive" {
+					_, err = cli.ThreadArchive(ctx, protocol.ThreadToggleParams{ID: th.ID, Value: true})
+				} else {
+					_, err = cli.ThreadDelete(ctx, th.ID)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				got, err := cli.ThreadGet(ctx, th.ID)
+				if action == "archive" {
+					if err != nil || got.ArchivedAt == nil {
+						t.Fatalf("expected archived thread %s, got %+v, err = %v", th.ID, got, err)
+					}
+				} else {
+					wantRefusal(t, "get deleted thread", err, protocol.ErrCodeNotFound)
+				}
+				if other != nil {
+					got, err := cli.ThreadGet(ctx, other.ID)
+					if err != nil || got.WorktreePath != path {
+						t.Fatalf("remaining thread = %+v, err = %v", got, err)
+					}
+				}
+				if data, err := os.ReadFile(file); err != nil || string(data) != want {
+					t.Errorf("after %s: %s contains %q, err = %v", action, file, data, err)
+				}
+			})
 		}
 	}
 }

@@ -162,9 +162,25 @@ func TestDeletingAThreadAsksForWhatARollbackTook(t *testing.T) {
 			t.Fatalf("kept %q", copies(id))
 		}
 	}
+	wait := func(id string, n int) {
+		t.Helper()
+		for {
+			if res, err := e.user.GitCheckpoints(ctx, id); err != nil {
+				t.Fatal(err)
+			} else if len(res.Checkpoints) == n {
+				return
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+	// The subagent's result starts a turn of the parent. Without waiting for it,
+	// that turn can start in the middle of the rollback, or while rollBack looks.
+	wait(child.Thread.ID, 1)
+	wait(parent.ID, 1)
 	if err := e.user.Call(ctx, protocol.MethodMessageSend, protocol.MessageSendParams{ThreadID: parent.ID, Text: "go"}, nil); err != nil {
 		t.Fatal(err)
 	}
+	wait(parent.ID, 2)
 	rollBack(parent.ID, "by the user\n")
 	rollBack(child.Thread.ID, "in the subagent\n")
 
