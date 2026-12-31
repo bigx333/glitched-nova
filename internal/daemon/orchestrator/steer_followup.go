@@ -33,6 +33,8 @@ type followUpTurn struct {
 	// because the provider started the turn on its own.
 	runID   string
 	steerID string
+	// startedBy tells whose the turn is: the user's once they steer into it.
+	startedBy protocol.RunStarter
 	// extraSteers were written while the follow-up was awaited. The provider
 	// may answer them inside the follow-up or as turns of their own.
 	extraSteers []string
@@ -84,8 +86,11 @@ func (e *Engine) armSteer(as *activeSession, steerID string, notification bool) 
 		switch {
 		case as.followUp != nil:
 			as.followUp.extraSteers = append(as.followUp.extraSteers, steerID)
+			if as.steersByLocked(steerID) == protocol.RunByUser { // Now, as a steer that is confirmed is forgotten.
+				as.followUp.startedBy = protocol.RunByUser
+			}
 		case as.lastSettledRunID != "" && !as.closed:
-			e.armFollowUpLocked(as, &followUpTurn{runID: as.lastSettledRunID, steerID: steerID})
+			e.armFollowUpLocked(as, &followUpTurn{runID: as.lastSettledRunID, steerID: steerID, startedBy: as.steersByLocked(steerID)})
 		}
 		return
 	}
@@ -180,7 +185,7 @@ const defaultProviderTurnWatchdog = 10 * time.Minute
 func (e *Engine) armProviderTurnLocked(as *activeSession, now time.Time) {
 	epoch := e.noteTurnBegins(as.threadID)
 	as.turnBeginsLocked()
-	fu := &followUpTurn{started: true, stopEpoch: epoch}
+	fu := &followUpTurn{started: true, stopEpoch: epoch, startedBy: protocol.RunByItself}
 	if as.inferredSteerRunID != "" && as.inferredSteerRunID == as.lastSettledRunID && now.Sub(as.lastSettledAt) <= e.followUpWindow {
 		fu.runID = as.lastSettledRunID
 	}
@@ -395,6 +400,7 @@ func (e *Engine) splitAssistantMessageAtSteer(ctx context.Context, as *activeSes
 	as.splitBeforeOutput = false
 	as.interleavedAt = time.Time{}
 	as.assistantText.Reset()
+	as.answerAt, as.toolSinceText = 0, false
 	as.assistantReason.Reset()
 	as.lastFlush = now
 	as.mu.Unlock()
@@ -459,18 +465,21 @@ func (e *Engine) openFollowUpTurn(ctx context.Context, as *activeSession) {
 	// The follow-up answers the steer; a confirmation arriving later must not
 	// split the follow-up's reply.
 	markSteersAnsweredLocked(as, fu.steerID)
+	by := fu.startedBy
 	as.mu.Unlock()
 
 	// A follow-up after an errored run streams into a new run; it is deleted
 	// again if another path takes the follow-up before the reopen.
 	runID, newRunOrdinal := fu.runID, 0
 	if runID == "" {
-		run, err := e.createFollowUpRun(ctx, as)
+		run, err := e.createFollowUpRun(ctx, as, by)
 		if err != nil {
 			e.finishFollowUpIfArmed(as, fu, true)
 			return
 		}
 		runID, newRunOrdinal = run.ID, run.Ordinal
+	} else {
+		e.joinRun(ctx, by, runID)
 	}
 
 	msg, err := e.store.CreateMessage(ctx, protocol.Message{
@@ -532,6 +541,7 @@ func (e *Engine) openFollowUpTurn(ctx context.Context, as *activeSession) {
 	as.interleavedAt = time.Time{}
 	as.reopenBaseUsage = baseUsage
 	as.assistantText.Reset()
+	as.answerAt, as.toolSinceText = 0, false
 	as.assistantReason.Reset()
 	as.textRedactHeld = ""
 	as.reasonRedactHeld = ""

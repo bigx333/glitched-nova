@@ -380,5 +380,5 @@ func (s *Server) fireLimitResume(baseCtx context.Context, threadID, runID string
 	if s.shutting.Load() || ctx.Err() != nil {
 		return
 	}
-	_, _ = s.engine.SendMessage(ctx, "", protocol.MessageSendParams{ThreadID: threadID, Text: limitResumePrompt})
+	_, _ = s.engine.SendMessage(ctx, "", protocol.MessageSendParams{ThreadID: threadID, Text: limitResumePrompt, StartedBy: runs[len(runs)-1].StartedBy})
 }

@@ -234,6 +234,7 @@ type AppState struct {
 	winMu sync.RWMutex
 	win   *mygo.Window
 	cards *func() string // Of the chat on the screen, see ShowCards.
+	chats []*shownChat   // See ShowChat.
 
 	sigMu         sync.Mutex
 	revSig        *ui.Signal[uint64]
@@ -682,6 +683,12 @@ func (s *AppState) nextID(prefix string) string {
 // catalogs attached to each provider.
 func (s *AppState) SetProviders(providers []protocol.ProviderInfo) {
 	s.Providers = providers
+	// What was asked of one machine before is older.
+	for hostID := range s.HostProviders {
+		if fresh := providersOf(providers, hostID); len(fresh) > 0 {
+			s.HostProviders[hostID] = fresh
+		}
+	}
 	s.ProvidersLoaded = true
 	s.ProvidersLoading = false
 	models := make([]protocol.ModelInfo, 0, len(providers)*4)
@@ -993,6 +1000,36 @@ func (s *AppState) IsSandboxHost(hostID string) bool {
 	return false
 }
 
+// AntigravitySignIn says what is missing before Antigravity can run on hostID,
+// and what to do. Its sign-in belongs to one machine: the hub's isn't shared.
+func (s *AppState) AntigravitySignIn(hostID string) (title, body string, missing bool) {
+	if s == nil {
+		return "", "", false
+	}
+	if id, ok := ParseCloudProviderHostID(hostID); ok {
+		if SandboxProviderIsLocal(id) {
+			return "", "", false // Docker's sandboxes share a sign-in, which only they know.
+		}
+		return "A new sandbox isn't signed in to Antigravity",
+			"The hub's sign-in isn't shared with sandboxes. Once the sandbox runs, run agy acp --login in its terminal.", true
+	}
+	for _, pr := range s.ProvidersForHost(hostID) {
+		if !strings.EqualFold(strings.TrimSpace(pr.ID), "antigravity") || !pr.Available || pr.Authenticated {
+			continue
+		}
+		if s.IsSandboxHost(hostID) {
+			return "Antigravity isn't signed in on this sandbox",
+				"The hub's sign-in isn't shared with sandboxes. Run agy acp --login in this sandbox's terminal.", true
+		}
+		where := "the hub"
+		if h, ok := s.HostByID(hostID); ok && s.IsRemoteHost(hostID) && h.Name != "" {
+			where = h.Name
+		}
+		return "Antigravity isn't signed in on " + where, "Run agy acp --login in a terminal there.", true
+	}
+	return "", "", false
+}
+
 // HasLocalAntigravityProvider reports whether the Antigravity (Gemini)
 // provider is present locally with models or availability.
 func (s *AppState) HasLocalAntigravityProvider() bool {
@@ -1165,8 +1202,12 @@ func (s *AppState) ProvidersForHost(hostID string) []protocol.ProviderInfo {
 			return slices.Clone(cached)
 		}
 	}
-	out := make([]protocol.ProviderInfo, 0, len(s.Providers))
-	for _, pr := range s.Providers {
+	return providersOf(s.Providers, hostID)
+}
+
+func providersOf(providers []protocol.ProviderInfo, hostID string) []protocol.ProviderInfo {
+	out := make([]protocol.ProviderInfo, 0, len(providers))
+	for _, pr := range providers {
 		if pr.HostID == hostID {
 			out = append(out, pr)
 		}
@@ -3928,7 +3969,7 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 			}
 		}
 		s.updateThreadCopies(tid, applyRunEnd)
-		if d.RunEnd != nil && d.RunEnd.Status == protocol.RunStatusCompleted && s.Sound != nil && s.Preferences.CompletionSound != "" && !s.QuietRunEnd(tid, d.RunEnd.Status) {
+		if d.RunEnd != nil && d.RunEnd.Status == protocol.RunStatusCompleted && s.Sound != nil && s.Preferences.CompletionSound != "" && !s.QuietRunEnd(tid, *d.RunEnd) {
 			s.Sound.Play(s.Preferences.CompletionSound)
 		}
 

@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"os/exec"
@@ -916,7 +917,9 @@ func claudeEffortLevel(e protocol.ReasoningEffort) string {
 // StartSession launches a persistent Claude Code CLI subprocess speaking
 // stream-json NDJSON over stdin/stdout with stdio permission prompts enabled.
 func (a *ClaudeAdapter) StartSession(ctx context.Context, req SessionRequest, ctrl *TurnControl) (Session, error) {
-	cacheSt := claudeIdleSettings(req.Cwd, append(append([]string(nil), a.cfg.ExtraArgs...), req.ExtraArgs...), a.cfg.Env, req.Env)
+	fastMode := req.Speed == protocol.ModelSpeedFast || req.Speed == protocol.ModelSpeedUltrafast
+	sessionSettings := claudeSessionSettings(fastMode, req.Skills.Off, claudeHubSettings(req.Hub.Claude, req.Cwd))
+	cacheSt := claudeIdleSettings(req.Cwd, slices.Concat(a.cfg.ExtraArgs, []string{"--settings", sessionSettings}, req.ExtraArgs), a.cfg.Env, req.Env)
 	cacheSt.limited = &a.rateLimited
 
 	if req.ResumeOnly {
@@ -955,8 +958,7 @@ func (a *ClaudeAdapter) StartSession(ctx context.Context, req SessionRequest, ct
 	if eff := claudeEffortLevel(req.Effort); eff != "" {
 		args = append(args, "--effort", eff)
 	}
-	fastMode := req.Speed == protocol.ModelSpeedFast || req.Speed == protocol.ModelSpeedUltrafast
-	args = append(args, "--settings", claudeSessionSettings(fastMode, req.Skills.Off))
+	args = append(args, "--settings", sessionSettings)
 	if req.DisableTools {
 		args = append(args,
 			"--permission-mode", "plan",
@@ -3995,17 +3997,16 @@ func (s *claudeSession) failControlWaiters() {
 }
 
 // claudeSessionSettings are the settings of one session. Claude Code knows a
-// skill to leave out by the name of its folder.
-func claudeSessionSettings(fastMode bool, off []SkillOff) string {
-	settings := struct {
-		FastMode       bool              `json:"fastMode"`
-		SkillOverrides map[string]string `json:"skillOverrides,omitempty"`
-	}{FastMode: fastMode}
-	for _, sk := range off {
-		if settings.SkillOverrides == nil {
-			settings.SkillOverrides = make(map[string]string)
+// skill to leave out by the name of its folder. more are other settings.
+func claudeSessionSettings(fastMode bool, off []SkillOff, more map[string]any) string {
+	settings := map[string]any{"fastMode": fastMode}
+	maps.Copy(settings, more)
+	if len(off) > 0 {
+		skills := make(map[string]string, len(off))
+		for _, sk := range off {
+			skills[sk.Folder] = "off"
 		}
-		settings.SkillOverrides[sk.Folder] = "off"
+		settings["skillOverrides"] = skills
 	}
 	raw, _ := json.Marshal(settings)
 	return string(raw)

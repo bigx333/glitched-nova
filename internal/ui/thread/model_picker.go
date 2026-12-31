@@ -69,16 +69,6 @@ func familySubtitle(g providerModelGroup) string {
 	}
 }
 
-func unauthenticatedProviderHint(st *state.AppState, hostID, providerID string) string {
-	if !strings.EqualFold(strings.TrimSpace(providerID), "antigravity") {
-		return ""
-	}
-	if st != nil && st.IsSandboxHost(hostID) {
-		return "Set GEMINI_API_KEY or run agy acp --login in the sandbox terminal to enable Gemini models."
-	}
-	return "Set GEMINI_API_KEY or run agy acp --login to enable Gemini models."
-}
-
 func filterValidSpeeds(raw []protocol.ModelSpeed) []protocol.ModelSpeed {
 	if len(raw) == 0 {
 		return nil

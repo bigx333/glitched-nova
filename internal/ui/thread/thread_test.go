@@ -3675,9 +3675,13 @@ func TestModelPickerSandboxAntigravityUnauthenticatedHint(t *testing.T) {
 		t.Fatalf("click Antigravity family: %v", err)
 	}
 	tt.Frame()
-	const wantHint = "Set GEMINI_API_KEY or run agy acp --login in the sandbox terminal to enable Gemini models."
-	if !tt.HasText(wantHint) {
-		t.Fatalf("expected actionable sign-in hint %q; texts=%q", wantHint, tt.Texts())
+	for _, want := range []string{
+		"Antigravity isn't signed in on this sandbox",
+		"The hub's sign-in isn't shared with sandboxes. Run agy acp --login in this sandbox's terminal.",
+	} {
+		if !tt.HasText(want) {
+			t.Fatalf("expected sign-in note %q; texts=%q", want, tt.Texts())
+		}
 	}
 }
 

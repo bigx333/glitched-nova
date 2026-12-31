@@ -166,6 +166,8 @@ type SessionRequest struct {
 	CompactAsked bool `json:"compactAsked,omitempty"`
 	// Rights are what the user allowed for the session that this one resumes.
 	Rights SessionRights `json:"rights,omitzero"`
+	// Hub is what the user chose on the hub, on a sandbox of it.
+	Hub AgentSettings `json:"hub,omitzero"`
 	PromptSuggestions bool                     `json:"promptSuggestions,omitempty"`
 	IsCaptain         bool                     `json:"isCaptain,omitempty"`
 	DisableTools      bool                     `json:"disableTools,omitempty"`

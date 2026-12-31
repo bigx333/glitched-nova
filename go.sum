@@ -1,5 +1,7 @@
 github.com/Broderick-Westrope/pele-go v0.2.0 h1:+3jpTS571UJzldewer5Wp5OhOPxLtpfCB97eGj87jd8=
 github.com/Broderick-Westrope/pele-go v0.2.0/go.mod h1:3p965gnQ/FvxoAef4Tmmn18mSFxA3Ui0/Bbo450IEGw=
+github.com/BurntSushi/toml v1.6.0 h1:dRaEfpa2VI55EwlIW72hMRHdWouJeRF7TPYhI+AUQjk=
+github.com/BurntSushi/toml v1.6.0/go.mod h1:ukJfTF/6rtPPRCnwkur4qwRxa8vTRFBF0uk2lLoLwho=
 github.com/ProtonMail/go-crypto v1.5.2 h1:cucYnvqcY7UOXVD//mSyjeaPY0SSN3v5cDkYPxumINk=
 github.com/ProtonMail/go-crypto v1.5.2/go.mod h1:/RaSu30DaKO4RY+XdV/ACcCcZkGr7AhUIduq5sjzzCo=
 github.com/bigx333/mygo v0.10.1-glitched.2 h1:AqhKKO33tKBZzxAxbNfe6TJeo10q2CVBwiIvZSQt4cE=

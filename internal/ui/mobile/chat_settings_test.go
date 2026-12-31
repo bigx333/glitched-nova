@@ -346,3 +346,24 @@ func TestPhonePickerListsFavoritesFirst(t *testing.T) {
 		t.Errorf("C is at %v, A at %v", c.Y, a.Y)
 	}
 }
+
+func TestPhonePickerSaysThatAntigravityIsNotSignedIn(t *testing.T) {
+	_, st, sh, tt := settingsPhone(t)
+	st.Hosts = append(st.Hosts, protocol.Host{ID: "sb", Name: "Box", Kind: protocol.HostKindSandbox, Status: protocol.HostStatusOnline})
+	st.Threads[0].HostID = "sb"
+	st.SetHostProviders("sb", []protocol.ProviderInfo{{ID: "claude", Available: true, Authenticated: true}, {ID: "antigravity", Available: true}})
+	sh.ModelSheetOpen = true
+	sh.modelSheetSig.Set(true)
+	sh.touch()
+	advanceFrames(tt, 600*time.Millisecond)
+	const note = "Antigravity isn't signed in on this sandbox"
+	if tt.HasText(note) {
+		t.Error("the note is there before Antigravity is chosen")
+	}
+	sh.modelFamily.Set("antigravity")
+	tt.Frame()
+	tt.Frame()
+	if !tt.HasText(note) || !tt.HasText("The hub's sign-in isn't shared with sandboxes. Run agy acp --login in this sandbox's terminal.") {
+		t.Errorf("no note; texts = %q", tt.Texts())
+	}
+}

@@ -77,7 +77,7 @@ func TestModelSheetSaysWhyThereAreNoModels(t *testing.T) {
 	tt.Resize(360, 1000) // all providers without scrolling
 	advanceFrames(tt, time.Second)
 	for lab, want := range map[string]string{
-		"Antigravity": "Set GEMINI_API_KEY",
+		"Antigravity": "Run agy acp --login",
 		"xAI":         "grok: executable file not found in $PATH",
 		"Copilot":     "Not logged in",
 		"Cursor":      "Cursor Default",

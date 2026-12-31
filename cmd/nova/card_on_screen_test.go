@@ -162,6 +162,51 @@ func TestNoNotificationForTheCardOnTheDesktop(t *testing.T) {
 	a.ask("another app in front", "crew", "last", false)
 }
 
+// The end of a run gives none while the user looks at its thread.
+func TestNoNotificationForTheThreadOnTheDesktop(t *testing.T) {
+	st, last := state.NewAppState(nil), ""
+	a := &cardApp{T: t}
+	a.fill(st, newClientBackend(nil))
+	st.VisualRuntime = visuals.NewRuntime(visuals.RuntimeConfig{})
+	st.Preferences.SystemNotifications = true
+	st.ActiveHub.ID = "hub-1"
+	link := ""
+	a.b.SetNotifyFunc(func(id, title, body, _ string) { link, last = id, title+": "+body })
+	paneMgr := panes.NewManager()
+	t.Cleanup(paneMgr.Close)
+	routes := buildRouteRenderer(paneMgr, pages.NewPages())
+	st.Navigate(state.Route{Kind: state.RouteThread, ID: "alone"})
+	a.tt = ui.NewTester(func() { a.win = ui.Current(); renderGUIRoot(st, routes, paneMgr) }, 1440, 900)
+	t.Cleanup(a.tt.Close)
+	ends := func(when, threadID, want string) {
+		t.Helper()
+		a.frames()
+		last = ""
+		a.b.tellOfRunEnd(st, threadID, protocol.RunEndDelta{Status: protocol.RunStatusCompleted, StartedBy: protocol.RunByUser, Answer: "## Result\n\nIt **works**."})
+		if last != want {
+			t.Errorf("%s: told of %q, want %q", when, last, want)
+		}
+	}
+	ends("its chat is open", "alone", "")
+	ends("another chat is open", "cap", "Apollo: It works.")
+	if route, ok := parseNovaURL(link); !ok || route.Kind != state.RouteThread || route.ID != "cap" || onOtherHub(link, st) {
+		t.Errorf("a click opens %+v from %q", route, link)
+	}
+	st.ActiveHub.ID = "hub-2"
+	if !onOtherHub(link, st) || onOtherHub("nova://thread/cap", st) {
+		t.Error("a click after a change of the hub")
+	}
+	st.CommandPalette.Open = true
+	ends("the command palette is over it", "alone", "Alone: It works.")
+	st.CommandPalette.Open = false
+	a.tt.SetWindowActive(false)
+	ends("another app is in front", "alone", "Alone: It works.")
+	a.tt.SetWindowActive(true)
+	ends("back again", "alone", "")
+	st.Navigate(state.Route{Kind: state.RouteSettings})
+	ends("the settings are open", "alone", "Alone: It works.")
+}
+
 func TestNoNotificationForTheCardOnThePhone(t *testing.T) {
 	f := newFakePhone(true, true)
 	st, sh := f.n.st, f.n.sh
