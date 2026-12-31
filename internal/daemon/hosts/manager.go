@@ -1724,6 +1724,7 @@ func IsPassiveRemoteMethod(method string) bool {
 		protocol.MethodThreadPromptSuggestion,
 		protocol.MethodThreadReadToolOutput,
 		protocol.MethodThreadContextPreview,
+		protocol.MethodThreadRollbackState,
 		protocol.MethodVisualList,
 		protocol.MethodVisualGet,
 		protocol.MethodGitBranches,

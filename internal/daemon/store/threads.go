@@ -3396,6 +3396,44 @@ func (s *Store) DeleteCheckpointsAfter(ctx context.Context, threadID string, tur
 	return err
 }
 
+// RestoreCheckpoints puts back what DeleteCheckpointsAfter deleted. What is
+// there already stays.
+func (s *Store) RestoreCheckpoints(ctx context.Context, threadID string, cps []protocol.Checkpoint, turns []protocol.TurnDiff) error {
+	var stmts []sqlite.Statement
+	for _, cp := range cps {
+		stats, err := marshalOptionalJSON(cp.Stats)
+		if err != nil {
+			return err
+		}
+		stmts = append(stmts, sqlite.Statement{
+			SQL: `INSERT OR IGNORE INTO checkpoints (id, thread_id, run_id, turn_index, tree_sha, base_sha, store_path, stats_json, created_at)
+			      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			Args: []any{cp.ID, threadID, cp.RunID, cp.TurnIndex, cp.TreeSHA, cp.BaseSHA, cp.StorePath, stats, timeToInt64(cp.CreatedAt)},
+		})
+	}
+	for _, td := range turns {
+		stats, err := marshalJSONString(td.Stats)
+		if err != nil {
+			return err
+		}
+		paths, err := marshalOptionalJSON(td.ChangedPaths)
+		if err != nil {
+			return err
+		}
+		stmts = append(stmts, sqlite.Statement{
+			SQL: `INSERT INTO turn_diffs (id, thread_id, turn_index, run_id, checkpoint_id, from_sha, to_sha, summary, stats_json, changed_paths_json, created_at)
+			      SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+			      WHERE NOT EXISTS (SELECT 1 FROM turn_diffs WHERE thread_id = ? AND checkpoint_id = ?)`,
+			Args: []any{"td_" + uuid.NewString(), threadID, td.TurnIndex, td.RunID, td.CheckpointID, td.FromSHA, td.ToSHA, td.Summary, stats, paths, timeToInt64(td.CreatedAt), threadID, td.CheckpointID},
+		})
+	}
+	if len(stmts) == 0 {
+		return nil
+	}
+	_, err := s.WriteTx(ctx, stmts)
+	return err
+}
+
 func scanCheckpoint(r []any) protocol.Checkpoint {
 	cp := protocol.Checkpoint{
 		ID:        asString(r[0]),

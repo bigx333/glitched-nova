@@ -59,6 +59,8 @@ func mapRPCError(err error) *protocol.RPCError {
 	var conflictErr *workspace.ConflictError
 	if errors.Is(err, store.ErrConflict) ||
 		errors.Is(err, git.ErrFileMoved) ||
+		errors.Is(err, git.ErrRollbackChanged) ||
+		errors.Is(err, git.ErrUndoChanged) ||
 		errors.Is(err, store.ErrPairingCodeExpired) ||
 		errors.Is(err, store.ErrPairingCodeRedeemed) ||
 		errors.As(err, &conflictErr) {
@@ -257,6 +259,9 @@ func (s *Server) routeRPC(ctx context.Context, req protocol.Request) (any, error
 		protocol.MethodThreadCompact,
 		protocol.MethodThreadRegenerateTitle,
 		protocol.MethodThreadRollback,
+		protocol.MethodThreadRollbackPreview,
+		protocol.MethodThreadRollbackState,
+		protocol.MethodThreadRollbackUndo,
 		protocol.MethodThreadReadToolOutput,
 		protocol.MethodThreadContextPreview,
 		protocol.MethodThreadMoveHost,

@@ -2289,10 +2289,46 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			}
 			return res, err
 		}
-		if err := s.engine.RollbackThread(ctx, req.CommandID, p); err != nil {
+		undo, err := s.engine.RollbackThread(ctx, req.CommandID, p)
+		if err != nil {
 			return nil, err
 		}
-		return protocol.OKResult{OK: true}, nil
+		return protocol.ThreadRollbackResult{OK: true, Undo: undo}, nil
+
+	case protocol.MethodThreadRollbackPreview:
+		p, err := decodeParams[protocol.ThreadRollbackParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		if hostID := s.resolveThreadHost(ctx, p.ThreadID); hostID != "" {
+			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodThreadRollbackPreview, p)
+		}
+		return s.engine.PreviewRollback(ctx, p)
+
+	case protocol.MethodThreadRollbackState:
+		p, err := decodeParams[protocol.IDParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		if hostID := s.resolveThreadHost(ctx, p.ID); hostID != "" {
+			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodThreadRollbackState, p)
+		}
+		undo, err := s.engine.RollbackState(ctx, p.ID)
+		return protocol.ThreadRollbackStateResult{Undo: undo}, err
+
+	case protocol.MethodThreadRollbackUndo:
+		p, err := decodeParams[protocol.ThreadRollbackUndoParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		if hostID := s.resolveThreadHost(ctx, p.ThreadID); hostID != "" {
+			res, err := s.hosts.ProxyRPC(ctx, hostID, protocol.MethodThreadRollbackUndo, p)
+			if err == nil {
+				s.scheduleRemoteHistorySync(hostID, p.ThreadID)
+			}
+			return res, err
+		}
+		return protocol.OKResult{OK: true}, s.engine.UndoRollback(ctx, req.CommandID, p)
 
 	case protocol.MethodThreadReadToolOutput:
 		p, err := decodeParams[protocol.ThreadReadToolOutputParams](req.Params)

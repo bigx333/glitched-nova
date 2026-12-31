@@ -64,6 +64,9 @@ const (
 	MethodThreadCompact         = "thread.compact"
 	MethodThreadRegenerateTitle = "thread.regenerateTitle"
 	MethodThreadRollback        = "thread.rollback"
+	MethodThreadRollbackPreview = "thread.rollbackPreview"
+	MethodThreadRollbackState   = "thread.rollbackState"
+	MethodThreadRollbackUndo    = "thread.rollbackUndo"
 	MethodThreadReadToolOutput  = "thread.readToolOutput"
 	MethodThreadContextPreview   = "thread.contextPreview"
 	MethodThreadMoveHost         = "thread.moveHost"
@@ -845,7 +848,64 @@ type ThreadCompactParams struct {
 
 type ThreadRollbackParams struct {
 	ThreadID     string `json:"threadId"`
-	CheckpointID string `json:"checkpointId"`
+	CheckpointID string `json:"checkpointId"` // A preview without it is of the latest.
+	// State is that of the ThreadRollbackPreview that the user agreed to. The
+	// machine refuses with ErrCodeConflict if the files have changed since.
+	State string `json:"state,omitempty"`
+	// WithoutUndo says that the user knows that no copy can be kept.
+	WithoutUndo bool `json:"withoutUndo,omitempty"`
+}
+
+// ThreadRollbackPreview is what a rollback would do.
+type ThreadRollbackPreview struct {
+	CheckpointID string         `json:"checkpointId"` // "" if there is none to go back to
+	Files        []RollbackFile `json:"files,omitempty"`
+	Commits      int            `json:"commits,omitempty"` // made since the checkpoint; they stay in Git
+	Running      bool           `json:"running,omitempty"` // a run would be stopped
+	State        string         `json:"state"`
+	// CopyBytes is the size of the copy that undoes it. Above CopyLimit none is
+	// kept.
+	CopyBytes int64 `json:"copyBytes,omitempty"`
+	CopyLimit int64 `json:"copyLimit,omitempty"`
+}
+
+// RollbackAction is what a rollback does to a file.
+type RollbackAction string
+
+const (
+	RollbackChanges  RollbackAction = "changes"
+	RollbackDeletes  RollbackAction = "deletes"
+	RollbackRestores RollbackAction = "restores" // It isn't there now.
+)
+
+type RollbackFile struct {
+	Path   string         `json:"path"`
+	Action RollbackAction `json:"action"`
+	// Uncommitted says that the file has edits that no commit has.
+	Uncommitted bool `json:"uncommitted,omitempty"`
+}
+
+// RollbackUndo is a rollback that can be undone.
+type RollbackUndo struct {
+	ID    string    `json:"id"`
+	At    time.Time `json:"at"`
+	Files int       `json:"files"`
+}
+
+type ThreadRollbackResult struct {
+	OK   bool          `json:"ok"`
+	Undo *RollbackUndo `json:"undo,omitempty"` // An older Nova keeps none.
+}
+
+// ThreadRollbackStateResult has the last rollback of a thread, unless its undo
+// would lose what was done since.
+type ThreadRollbackStateResult struct {
+	Undo *RollbackUndo `json:"undo,omitempty"`
+}
+
+type ThreadRollbackUndoParams struct {
+	ThreadID string `json:"threadId"`
+	UndoID   string `json:"undoId"`
 }
 
 type ThreadReadToolOutputParams struct {
