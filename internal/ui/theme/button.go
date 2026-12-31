@@ -40,33 +40,43 @@ type ButtonSpec struct {
 	Disabled bool
 }
 
-// buttonFace is the resolved look of a variant in one palette.
+// buttonFace holds the fills and label colors of one button.
 type buttonFace struct {
-	bg, hover, pressed s.Color
-	fg, fgHover        s.Color
-	border             s.Color
-	raised             bool // top highlight, hover glow and press scale
+	bg, hover, pressed                 s.Color
+	fg, fgHover, fgPressed, fgDisabled s.Color
 }
 
-func buttonFaceOf(p Palette, v ButtonVariant) buttonFace {
+func buttonFaceOf(p Palette, v ButtonVariant, active bool, surface s.Color) buttonFace {
+	f := buttonFace{bg: p.Card, hover: p.CardHover, pressed: Over(p.SurfacePressed, p.Card)}
+	ink, hoverInk := p.Text, p.Text
 	switch v {
 	case ButtonPrimary:
-		return buttonFace{bg: p.Accent, hover: p.AccentHover, pressed: p.AccentPressed, fg: p.AccentText, fgHover: p.AccentText, raised: true}
+		f.bg, f.hover, f.pressed = p.Accent, p.AccentHover, p.AccentPressed
+		ink, hoverInk = p.AccentText, p.AccentText
 	case ButtonGhost:
-		return buttonFace{hover: p.CardHover, pressed: Over(p.SurfacePressed, p.Card), fg: p.TextSecondary, fgHover: p.Text}
-	case ButtonDanger:
-		pressed := p.Danger.Alpha(0.20)
-		ink := p.InkOn(p.DangerInk, pressed)
-		return buttonFace{hover: p.DangerSoft, pressed: pressed, fg: ink, fgHover: ink}
+		f.bg, ink = s.Transparent, p.TextSecondary
+	case ButtonDanger, ButtonDangerCharged:
+		f.hover, hoverInk = p.DangerSoft, p.DangerInk
+		if v == ButtonDanger {
+			f.bg, ink, f.pressed = s.Transparent, p.DangerInk, p.Danger.Alpha(0.20)
+		} else {
+			f.pressed = p.Danger.Alpha(0.22)
+		}
 	case ButtonDangerFilled:
 		white := s.Hex("#ffffff")
-		hover := ensureContrast(p.DangerDeep.Mix(white, 0.10), white, ContrastText)
-		return buttonFace{bg: p.DangerDeep, hover: hover, pressed: p.DangerDeep.Mix(s.Hex("#000000"), 0.12), fg: white, fgHover: white, raised: true}
-	case ButtonDangerCharged:
-		pressed := p.Danger.Alpha(0.22)
-		return buttonFace{bg: p.Card, hover: p.DangerSoft, pressed: pressed, fg: p.Text, fgHover: p.InkOn(p.DangerInk, pressed), border: p.Border}
+		f.bg = p.DangerDeep
+		f.hover = ensureContrast(p.DangerDeep.Mix(white, 0.10), white, ContrastText)
+		f.pressed = p.DangerDeep.Mix(s.Hex("#000000"), 0.12)
+		ink, hoverInk = white, white
 	}
-	return buttonFace{bg: p.Card, hover: p.CardHover, pressed: Over(p.SurfacePressed, p.Card), fg: p.Text, fgHover: p.Text, border: p.Border}
+	if active {
+		f.bg, ink = p.Active, p.Text
+	}
+	f.fg = InkOn(ink, f.bg, surface)
+	f.fgHover = InkOn(hoverInk, f.hover, surface)
+	f.fgPressed = InkOn(hoverInk, f.pressed, surface)
+	f.fgDisabled = InkOn(p.TextMuted, p.Hover, surface)
+	return f
 }
 
 // ButtonFrame builds a button of the given variant and size with no content,
@@ -80,20 +90,10 @@ func ButtonFrame(key any, variant ButtonVariant, size Size, active bool) ui.Elem
 		b.Key(key)
 	}
 
-	bgFn := func() s.Color {
-		p := Current()
-		if active {
-			return p.Active
-		}
-		return buttonFaceOf(p, variant).bg
-	}
-	fgFn := func() s.Color {
-		p := Current()
-		if active {
-			return p.Text
-		}
-		return buttonFaceOf(p, variant).fg
-	}
+	surface := ButtonSurface()
+	face := func(p Palette) buttonFace { return buttonFaceOf(p, variant, active, surface(p)) }
+	bgFn := func() s.Color { return face(Current()).bg }
+	fgFn := func() s.Color { return face(Current()).fg }
 
 	hasBorder := variant == ButtonSecondary || variant == ButtonDangerCharged
 	raised := variant == ButtonPrimary || variant == ButtonDangerFilled
@@ -113,11 +113,11 @@ func ButtonFrame(key any, variant ButtonVariant, size Size, active bool) ui.Elem
 		// State attributes need concrete colors, resolved together on theme changes.
 		s.Dynamic(func() s.Attr {
 			p := Current()
-			f := buttonFaceOf(p, variant)
+			f := face(p)
 			return s.Of(
 				s.Hover(s.Background(f.hover), s.TextColor(f.fgHover)),
-				s.Pressed(s.Background(f.pressed), s.TextColor(f.fgHover)),
-				s.Disabled(s.Background(p.Hover), s.TextColor(p.DisabledButtonInk)),
+				s.Pressed(s.Background(f.pressed), s.TextColor(f.fgPressed)),
+				s.Disabled(s.Background(p.Hover), s.TextColor(f.fgDisabled)),
 			)
 		}),
 		PressFade,
@@ -150,14 +150,13 @@ func ButtonFrame(key any, variant ButtonVariant, size Size, active bool) ui.Elem
 func Button(key any, spec ButtonSpec) ui.Element {
 	sz := sizeTable[spec.Size]
 	b := ButtonFrame(key, spec.Variant, spec.Size, spec.Active)
+	surface := ButtonSurface()
 	var fg Role = func(p Palette) s.Color {
+		f := buttonFaceOf(p, spec.Variant, spec.Active, surface(p))
 		if spec.Disabled {
-			return p.DisabledButtonInk
+			return f.fgDisabled
 		}
-		if spec.Active {
-			return p.Text
-		}
-		return buttonFaceOf(p, spec.Variant).fg
+		return f.fg
 	}
 	if spec.Label == "" {
 		b.Style(s.Width(sz.height), s.Padding(0))

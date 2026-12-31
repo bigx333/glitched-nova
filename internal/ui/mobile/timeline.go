@@ -460,7 +460,7 @@ func renderEarlierMessages(st *state.AppState, threadID string, visible func() (
 		return near.Get() && failed.Get() != "" || (near.Get() || jumps) && loading.Get()
 	}, func() {
 		ui.Row().Style(mygostyle.Position(mygostyle.Absolute), mygostyle.Top(8), mygostyle.Width(mygostyle.Fill), mygostyle.Padding(0, ScreenMargin), mygostyle.Justify(mygostyle.Center)).PassThrough(true).Children(func() {
-			card := ui.Row().Key("mobile-earlier-"+threadID).
+			card := theme.SurfaceRow(theme.Roles.Popover).Key("mobile-earlier-"+threadID).
 				Style(mygostyle.MinHeight(HitMin), mygostyle.Padding(4, 14), mygostyle.Gap(10), mygostyle.Align(mygostyle.Center))
 			theme.PopoverSurface(card, theme.Current()).Style(mygostyle.Radius(HitMin / 2))
 			card.Children(func() {

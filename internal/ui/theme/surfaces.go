@@ -8,6 +8,30 @@ import (
 	// light.
 )
 
+var surfaceKey = ui.NewThemeKey[Role]()
+
+// SurfaceColumn tells translucent controls which surface is behind them.
+// Keep the role, not a color snapshot, so a mounted control follows appearance.
+func SurfaceColumn(surface Role) ui.Element {
+	c := ui.Current()
+	return ui.Themed(func() *ui.Theme { return surfaceKey.With(c.Theme(), surface) }).
+		Style(s.Background(func() s.Color { return surface(Current()) }))
+}
+
+// SurfaceRow is the horizontal counterpart to SurfaceColumn.
+func SurfaceRow(surface Role) ui.Element {
+	return SurfaceColumn(surface).Style(s.Direction(s.Horizontal), s.Align(s.Center))
+}
+
+// ButtonSurface returns the innermost surface when building a button.
+// Ordinary row actions sit on cards.
+func ButtonSurface() Role {
+	if surface, ok := surfaceKey.Lookup(ui.Untrack(ui.Current().Theme)); ok {
+		return surface
+	}
+	return Roles.Card
+}
+
 // PanelSurface styles el as the content panel: one step above the chrome,
 // radius 12, a quiet edge, and a top highlight in dark or a soft shadow in
 // light.
@@ -56,7 +80,7 @@ func CardSurface(el ui.Element, p Palette) ui.Element {
 
 // Card builds a column styled as a card. Add padding and children.
 func Card() ui.Element {
-	return CardSurface(ui.Column(), Palette{})
+	return CardSurface(SurfaceColumn(Roles.Card), Palette{})
 }
 
 // CardButton builds a clickable card that lifts to CardHover under the

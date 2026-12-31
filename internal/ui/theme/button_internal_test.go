@@ -10,7 +10,8 @@ import (
 )
 
 func TestButtonAndToastContrast(t *testing.T) {
-	for _, preset := range BuiltInPresets {
+	custom := Preset{ID: "custom-dark", Appearance: "dark", AccentHex: "#8B7CF6", BgHex: "#696969", SurfaceHex: "#696969"}
+	for _, preset := range append([]Preset{custom}, BuiltInPresets...) {
 		accent, _ := ParseHex(preset.AccentHex)
 		bg, _ := ParseHex(preset.BgHex)
 		card, _ := ParseHex(preset.SurfaceHex)
@@ -30,13 +31,14 @@ func TestButtonAndToastContrast(t *testing.T) {
 				"secondary": ButtonSecondary, "primary": ButtonPrimary, "ghost": ButtonGhost,
 				"danger": ButtonDanger, "danger filled": ButtonDangerFilled, "danger charged": ButtonDangerCharged,
 			} {
-				f := buttonFaceOf(p, variant)
+				f := buttonFaceOf(p, variant, false, surface)
 				check(kind, "rest", f.fg, f.bg)
 				check(kind, "hover", f.fgHover, f.hover)
-				check(kind, "pressed", f.fgHover, f.pressed)
+				check(kind, "pressed", f.fgPressed, f.pressed)
+				check(kind, "disabled", f.fgDisabled, p.Hover)
 			}
-			check("ghost", "active", p.Text, p.Active)
-			check("all", "disabled", p.DisabledButtonInk, p.Hover)
+			active := buttonFaceOf(p, ButtonGhost, true, surface)
+			check("ghost", "active", active.fg, active.bg)
 		}
 	}
 }
@@ -59,46 +61,55 @@ func TestCustomDarkTextContrast(t *testing.T) {
 	}
 }
 
-func TestMountedDestructiveButtonContrast(t *testing.T) {
-	tt := ui.NewTester(func() {
-		ApplySystemTheme(Overrides{})
-		ui.Column().Style(style.Padding(12)).Children(func() {
-			Button("remove", ButtonSpec{Variant: ButtonDangerFilled, Label: "Remove"}).OnClick(func() {})
-		})
-	}, 160, 72)
-	defer tt.Close()
-	const scale = 3 // Sample solid pixels inside the label strokes.
-	tt.SetScale(scale)
-	for _, dark := range []bool{false, true} {
-		tt.SetDark(dark)
-		tt.Advance(time.Second)
-		r, ok := tt.Find("Remove")
-		if !ok {
-			t.Fatal("missing Remove button")
-		}
-		f := buttonFaceOf(PaletteFor(dark, Overrides{}), ButtonDangerFilled)
-		check := func(state string, fill style.Color) {
-			t.Helper()
-			tt.Advance(time.Second)
-			img := tt.Image()
-			px := img.RGBAAt(int((r.X+6)*scale), int(r.Center().Y*scale))
-			if got := style.RGB(px.R, px.G, px.B); got != fill {
-				t.Errorf("dark=%v %s: fill %v, want %v", dark, state, got, fill)
+func TestMountedButtonContrast(t *testing.T) {
+	for label, variant := range map[string]ButtonVariant{"Remove": ButtonDangerFilled, "Cancel": ButtonSecondary} {
+		t.Run(label, func(t *testing.T) {
+			tt := ui.NewTester(func() {
+				ApplySystemTheme(Overrides{})
+				SurfaceColumn(Roles.Popover).Style(style.Padding(12)).Children(func() {
+					Button("action", ButtonSpec{Variant: variant, Label: label}).OnClick(func() {})
+				})
+			}, 160, 72)
+			defer tt.Close()
+			const scale = 3 // Sample solid pixels inside the label strokes.
+			tt.SetScale(scale)
+			tt.SetDark(false)
+			r, ok := tt.Find(label)
+			if !ok {
+				t.Fatalf("missing %s button", label)
 			}
-			ink := color.RGBA{R: f.fgHover.R, G: f.fgHover.G, B: f.fgHover.B, A: 255}
-			for y := int((r.Y + 4) * scale); y < int((r.Y+r.H-4)*scale); y++ {
-				for x := int((r.X + 8) * scale); x < int((r.X+r.W-8)*scale); x++ {
-					if img.RGBAAt(x, y) == ink {
-						return
+			check := func(dark bool, pressed bool) {
+				t.Helper()
+				tt.SetDark(dark)
+				tt.Advance(time.Second)
+				p := PaletteFor(dark, Overrides{})
+				f := buttonFaceOf(p, variant, false, p.Popover)
+				state, fill, fg := "hover", f.hover, f.fgHover
+				if pressed {
+					state, fill, fg = "pressed", f.pressed, f.fgPressed
+				}
+				img := tt.Image()
+				px := img.RGBAAt(int((r.X+6)*scale), int(r.Center().Y*scale))
+				if got := style.RGB(px.R, px.G, px.B); got != fill {
+					t.Errorf("dark=%v %s: fill %v, want %v", dark, state, got, fill)
+				}
+				ink := color.RGBA{R: fg.R, G: fg.G, B: fg.B, A: 255}
+				for y := int((r.Y + 4) * scale); y < int((r.Y+r.H-4)*scale); y++ {
+					for x := int((r.X + 8) * scale); x < int((r.X+r.W-8)*scale); x++ {
+						if img.RGBAAt(x, y) == ink {
+							return
+						}
 					}
 				}
+				t.Errorf("dark=%v %s: no label pixels in %v", dark, state, ink)
 			}
-			t.Errorf("dark=%v %s: no label pixels in %v", dark, state, ink)
-		}
-		tt.MoveTo(r.Center())
-		check("hover", f.hover)
-		tt.Press(r.Center(), 0)
-		check("pressed", f.pressed)
-		tt.Release(r.Center())
+			tt.MoveTo(r.Center())
+			check(false, false)
+			check(true, false) // Same pointer, switched to Dark while hovered.
+			tt.Press(r.Center(), 0)
+			check(true, true)
+			check(false, true) // Switch back to Light before releasing.
+			tt.Release(r.Center())
+		})
 	}
 }

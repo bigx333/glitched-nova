@@ -286,32 +286,39 @@ type ButtonSpec struct {
 	Disabled    bool
 }
 
-type buttonFace struct{ fill, pressed, ink mygostyle.Color }
+type buttonFace struct{ fill, ink mygostyle.Color }
 
-func buttonFaceOf(p theme.Palette, v ButtonVariant, tone theme.Tone) buttonFace {
-	switch v {
+func buttonFaceOf(p theme.Palette, spec ButtonSpec, pressed bool, surface mygostyle.Color) buttonFace {
+	if spec.Disabled {
+		return disabledFace(p, surface)
+	}
+	fill, down, ink := p.Active, p.SurfacePressed, p.Text
+	switch spec.Variant {
 	case ButtonPrimary:
-		return buttonFace{p.Accent, p.AccentPressed, p.AccentText}
+		fill, down, ink = p.Accent, p.AccentPressed, p.AccentText
 	case ButtonTonal:
+		tone := spec.Tone
 		if tone == theme.ToneNeutral {
 			tone = theme.ToneAccent
 		}
 		t := p.Tone(tone)
-		pressed := t.Solid.Alpha(0.24)
-		return buttonFace{t.Solid.Alpha(tonalAlpha), pressed, p.InkOn(t.Ink, pressed)}
+		fill, down, ink = t.Solid.Alpha(tonalAlpha), t.Solid.Alpha(0.24), t.Ink
 	case ButtonGhost:
-		return buttonFace{mygostyle.Transparent, p.Active, p.TextSecondary}
+		fill, down, ink = mygostyle.Transparent, p.Active, p.TextSecondary
 	case ButtonDanger:
-		return buttonFace{mygostyle.Transparent, p.DangerSoft, p.InkOn(p.DangerInk, p.DangerSoft)}
+		fill, down, ink = mygostyle.Transparent, p.DangerSoft, p.DangerInk
 	case ButtonDangerFilled:
-		return buttonFace{p.DangerDeep, p.DangerDeep.Mix(mygostyle.RGB(0, 0, 0), 0.12), mygostyle.RGB(255, 255, 255)}
+		fill, down, ink = p.DangerDeep, p.DangerDeep.Mix(mygostyle.RGB(0, 0, 0), 0.12), mygostyle.RGB(255, 255, 255)
 	}
-	return buttonFace{p.Active, p.SurfacePressed, p.Text}
+	if pressed {
+		fill = down
+	}
+	return buttonFace{fill, theme.InkOn(ink, fill, surface)}
 }
 
 // disabledFace is neutral for every variant, as on the desktop.
-func disabledFace(p theme.Palette) buttonFace {
-	return buttonFace{p.Hover, p.Hover, p.DisabledButtonInk}
+func disabledFace(p theme.Palette, surface mygostyle.Color) buttonFace {
+	return buttonFace{p.Hover, theme.InkOn(p.TextMuted, p.Hover, surface)}
 }
 
 // ButtonFrame builds a button of spec's variant and size around content the
@@ -343,33 +350,22 @@ func Button(key any, spec ButtonSpec) ui.Element {
 }
 
 func button(key any, spec ButtonSpec, square bool, content func(ink mygostyle.Color)) ui.Element {
-	ink := func() mygostyle.Color {
-		cur := theme.Current()
-		if spec.Disabled {
-			return disabledFace(cur).ink
-		}
-		return buttonFaceOf(cur, spec.Variant, spec.Tone).ink
-	}
+	surface := theme.ButtonSurface()
 	h, radius, padX, gap, ts := ButtonHeight, RadiusControl, float32(18), float32(8), RowTitle
 	if spec.Compact {
 		h, radius, padX, gap, ts = CompactHeight, RadiusChip, 12, 6, MetaStrong
 	}
 	b := tappable(key, h, func(face ui.Element, pressed *ui.Signal[bool]) {
+		current := func() buttonFace {
+			p := theme.Current()
+			return buttonFaceOf(p, spec, pressed.Get(), surface(p))
+		}
+		ink := func() mygostyle.Color { return current().ink }
 		faceAttrs := []mygostyle.Attr{
 			mygostyle.Padding(0, padX),
 			mygostyle.Gap(gap),
 			mygostyle.Radius(radius),
-			mygostyle.Background(func() mygostyle.Color {
-				cur := theme.Current()
-				cf := buttonFaceOf(cur, spec.Variant, spec.Tone)
-				if spec.Disabled {
-					cf = disabledFace(cur)
-				}
-				if pressed.Get() && !spec.Disabled {
-					return cf.pressed
-				}
-				return cf.fill
-			}),
+			mygostyle.Background(func() mygostyle.Color { return current().fill }),
 			mygostyle.TextColor(ink),
 		}
 		if !spec.Disabled && (spec.Variant == ButtonPrimary || spec.Variant == ButtonDangerFilled) {
@@ -653,7 +649,7 @@ var groupRowStack []int
 // Group builds a list on a Card surface with radius 14. Its rows are
 // GroupRows, or custom rows that each start with RowSeparator.
 func Group(rows func()) ui.Element {
-	g := ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Radius(RadiusGroup), mygostyle.Overflow(mygostyle.Clip), mygostyle.NoShrink(true))
+	g := theme.SurfaceColumn(theme.Roles.Card).Style(mygostyle.Width(mygostyle.Fill), mygostyle.Radius(RadiusGroup), mygostyle.Overflow(mygostyle.Clip), mygostyle.NoShrink(true))
 	return CardFill(g, theme.Palette{}).Children(func() {
 		groupRowStack = append(groupRowStack, 0)
 		defer func() {
@@ -1132,8 +1128,8 @@ func Sheet(s *Shell, open *ui.Signal[bool], spec SheetSpec, content func()) {
 		// The sheet pads its content above the home indicator, so the
 		// surface is painted past it, down to the screen's edge.
 		radii := [4]float32{RadiusSheet, RadiusSheet, 0, 0}
-		panel := ui.Column().
-			Style(mygostyle.Width(mygostyle.Fill), mygostyle.Height(mygostyle.Fill)).
+		panel := theme.SurfaceColumn(theme.Roles.Popover).
+			Style(mygostyle.Width(mygostyle.Fill), mygostyle.Height(mygostyle.Fill), mygostyle.Background(mygostyle.Transparent)).
 			Draw(func(pt *ui.Painter, r ui.Rect) {
 				p := theme.Current()
 				bottom := safe.Peek().Bottom

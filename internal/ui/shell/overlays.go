@@ -103,7 +103,7 @@ func renderToastCard(st *state.AppState, t state.Toast) {
 	reduceMotion := c != nil && ui.Untrack(c.Preferences).ReduceMotion
 	fg, icon := toastVisuals(t.Kind)
 
-	card := theme.PopoverSurface(ui.Row().Key("toast-"+t.ID), theme.Palette{}).
+	card := theme.PopoverSurface(theme.SurfaceRow(theme.Roles.Popover).Key("toast-"+t.ID), theme.Palette{}).
 		Style(s.Width(s.Fill), s.Padding(10, theme.Space12), s.Align(s.Start), s.Gap(10)).
 		// With a dialog open, a press beside the buttons stays with the toast,
 		// or it would close the dialog. Otherwise it goes on to the page.
@@ -219,7 +219,7 @@ func GlobalModal(st *state.AppState) {
 			})
 		}
 
-		ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Gap(theme.Space8), s.Margin(theme.Space16, 0, 0, 0)).Children(func() {
+		theme.SurfaceRow(theme.Roles.Popover).Style(s.Width(s.Fill), s.Justify(s.End), s.Gap(theme.Space8), s.Margin(theme.Space16, 0, 0, 0)).Children(func() {
 			cancelLbl := m.CancelLabel
 			if cancelLbl == "" {
 				cancelLbl = "Cancel"

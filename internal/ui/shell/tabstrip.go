@@ -66,7 +66,7 @@ func DesktopTabStrip(st *state.AppState) ui.Element {
 		return s.Edges{Right: controlsRightPad, Left: leftInsetFn()}
 	}
 
-	strip := ui.Row().Key("desktop-tab-strip").
+	strip := theme.SurfaceRow(theme.Roles.Chrome).Key("desktop-tab-strip").
 		Style(
 			s.Width(s.Fill),
 			s.Height(heightFn),
