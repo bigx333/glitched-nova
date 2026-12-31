@@ -148,18 +148,18 @@ func renderThreadUsageSection(st *state.AppState, threadID string) {
 			})
 		}
 		ui.Column().Style(s.Width(s.Fill), s.Gap(theme.Space6)).Children(func() {
-			row("Input", formatContextTokens(u.InputTokens))
-			row("Output", formatContextTokens(u.OutputTokens))
+			row("Input", protocol.FormatTokens(u.InputTokens))
+			row("Output", protocol.FormatTokens(u.OutputTokens))
 			if u.CacheReadTokens > 0 {
-				row("Cache read", formatContextTokens(u.CacheReadTokens))
+				row("Cache read", protocol.FormatTokens(u.CacheReadTokens))
 			}
 			if u.CacheWriteTokens > 0 {
-				row("Cache write", formatContextTokens(u.CacheWriteTokens))
+				row("Cache write", protocol.FormatTokens(u.CacheWriteTokens))
 			}
 			if u.ReasoningTokens > 0 {
-				row("Reasoning", formatContextTokens(u.ReasoningTokens))
+				row("Reasoning", protocol.FormatTokens(u.ReasoningTokens))
 			}
-			row("Total", formatContextTokens(u.TotalTokens))
+			row("Total", protocol.FormatTokens(u.TotalTokens))
 			cost := "—"
 			if u.EstimatedCostUSD > 0 {
 				cost = fmt.Sprintf("$%.2f", u.EstimatedCostUSD)

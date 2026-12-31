@@ -163,7 +163,7 @@ func (m *HubManager) LoadInitialProfiles() {
 			break
 		}
 	}
-	cacheKey := hubCacheKey(activeID, activeAddr)
+	cacheKey := state.HubKey(activeID, activeAddr)
 	var (
 		cachedWS    client.ClientWorkspaceCache
 		hasCachedWS bool
@@ -449,7 +449,7 @@ func (m *HubManager) connectTargetLocked(ctx context.Context, target client.HubP
 		return nil
 	}(), target.ID)
 
-	cacheKey := hubCacheKey(target.ID, target.Address)
+	cacheKey := state.HubKey(target.ID, target.Address)
 	var (
 		cachedWS    client.ClientWorkspaceCache
 		hasCachedWS bool
@@ -820,6 +820,12 @@ func (m *HubManager) RemoveHub(ctx context.Context, hubID string) error {
 		log.Printf("nova: %v", err)
 	}
 
+	// Last, as a composer of the hub keeps its draft as it closes.
+	defer m.dispatchUI(func() {
+		if m.state != nil {
+			m.state.ForgetHubDrafts(hubID)
+		}
+	})
 	if wasShown {
 		return m.switchHubLocked(ctx, client.LocalHubID)
 	}
