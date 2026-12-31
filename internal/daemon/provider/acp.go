@@ -2181,6 +2181,7 @@ func (s *acpSession) settleOnExit(waitErr error) {
 				Title:      it.Title,
 				DurationMs: time.Since(it.StartedAt).Milliseconds(),
 				Error:      "session exited before tool call completed",
+				Formed:     it.Formed,
 			},
 		})
 	}

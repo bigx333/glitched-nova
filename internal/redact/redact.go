@@ -39,66 +39,53 @@ const minCut = 6
 // for the rest: the cut may have gone through a secret, whose beginning is
 // then hidden too.
 func Cut(s string, values map[string]string) string {
-	s = Text(s, values)
 	body, cut := strings.CutSuffix(s, "...")
-	if !cut {
-		return s
+	if !cut || !EndsIn(body, values) {
+		return Text(s, values)
 	}
+	shown, kept := redact(body, values, true)
 	for _, h := range hiddenValues(values) {
-		for i := range len(body) {
-			if _, begun := find(body[i:], h.value); begun >= minCut {
-				return body[:i] + "[" + h.name + "]..."
-			}
+		if _, begun := find(kept, h.value); begun >= 0 {
+			return shown + "[" + h.name + "]..."
 		}
 	}
-	return s
+	return shown + "..."
 }
 
-// EndsIn reports whether s ends within one of values, as text does that isn't
-// complete yet.
+// EndsIn reports whether s ends within one of values, as text can that isn't
+// complete yet. Text must not have been there before: a value it replaces may
+// be a part of the one that s ends in.
 func EndsIn(s string, values map[string]string) bool {
-	return slices.ContainsFunc(hiddenValues(values), func(h secret) bool {
-		for i := range len(s) {
-			if _, begun := find(s[i:], h.value); begun >= minCut {
+	_, kept := redact(s, values, true)
+	return len(kept) >= minCut
+}
+
+// JSONEndsIn is EndsIn for each text in a JSON document, also for those of which
+// a parser drops the first, as in {"a":"x","a":"y"}.
+func JSONEndsIn(raw json.RawMessage, values map[string]string) bool {
+	if !json.Valid(raw) {
+		return EndsIn(string(raw), values)
+	}
+	d := json.NewDecoder(bytes.NewReader(raw))
+	d.UseNumber()
+	for {
+		tok, err := d.Token()
+		if err != nil {
+			return false
+		}
+		switch v := tok.(type) {
+		case string:
+			in := json.RawMessage(strings.TrimSpace(v))
+			nested := len(in) > 0 && (in[0] == '{' || in[0] == '[') && json.Valid(in)
+			if nested && JSONEndsIn(in, values) || !nested && EndsIn(v, values) {
+				return true
+			}
+		case json.Number:
+			if EndsIn(v.String(), values) {
 				return true
 			}
 		}
-		return false
-	})
-}
-
-// JSONEndsIn is EndsIn for each text in a JSON document.
-func JSONEndsIn(raw json.RawMessage, values map[string]string) bool {
-	var v any
-	d := json.NewDecoder(bytes.NewReader(raw))
-	d.UseNumber()
-	if !json.Valid(raw) || d.Decode(&v) != nil {
-		return EndsIn(string(raw), values)
 	}
-	var ends func(any) bool
-	ends = func(v any) bool {
-		switch v := v.(type) {
-		case string:
-			if in := strings.TrimSpace(v); strings.HasPrefix(in, "{") || strings.HasPrefix(in, "[") {
-				if json.Valid([]byte(in)) {
-					return JSONEndsIn(json.RawMessage(in), values)
-				}
-			}
-			return EndsIn(v, values)
-		case json.Number:
-			return EndsIn(v.String(), values)
-		case []any:
-			return slices.ContainsFunc(v, ends)
-		case map[string]any:
-			for k, x := range v {
-				if ends(k) || ends(x) {
-					return true
-				}
-			}
-		}
-		return false
-	}
-	return ends(v)
 }
 
 // Tail is Text for text of which only the end was kept: it may begin

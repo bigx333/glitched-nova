@@ -246,7 +246,7 @@ func TestHiddenToolNameStillDecides(t *testing.T) {
 // while the call was coming in. Its adapter then repeats what there was.
 func TestCallThatStaysIncompleteKeepsNoPartOfASecret(t *testing.T) {
 	ctx, st, eng, th := startInterleaveThread(t, provider.MockTurnScript{WaitUntilStopped: true}, func(eng *Engine, th protocol.Thread) {
-		if err := eng.Vault().Put(th.ID, map[string]string{"KEY": hiddenText}); err != nil {
+		if err := eng.Vault().Put(th.ID, map[string]string{"KEY": hiddenText, "WITHIN": hiddenText[4:12]}); err != nil {
 			t.Fatal(err)
 		}
 	})
@@ -262,12 +262,14 @@ func TestCallThatStaysIncompleteKeepsNoPartOfASecret(t *testing.T) {
 		"cut path":     {"login", whole, "/n/made_up_an", ""},
 		"cut title":    {"login made_up_an", whole, "/n/x", whole},
 		"all of it":    {"login", whole, "/n/x", whole},
+		"twice":        {"login", `{"command":"ls","p":"made_up_an","p":"x"}`, "/n/x", ""},
+		"other secret": {"login made_up_answ", `{"command":"ls","p":"made_up_answ"}`, "/n/made_up_answ", ""},
 		"JSON in text": {"login", `"{\"command\":\"made_up_an"`, "/n/x", ""},
 	} {
 		for _, end := range []protocol.TurnItemPhase{protocol.TurnPhaseRunning, protocol.TurnPhaseDone, protocol.TurnPhaseFailed} {
 			id := name + " " + string(end)
 			for _, phase := range []protocol.TurnItemPhase{protocol.TurnPhaseForming, end} {
-				eng.handleProviderEvent(ctx, eng.liveSession(th.ID), provider.AgentEvent{Kind: provider.EventToolCallUpdate, ToolCallUpdate: &provider.ToolCallUpdateEvent{
+				eng.handleProviderEvent(ctx, eng.liveSession(th.ID), provider.AgentEvent{Kind: provider.EventToolCallUpdate, Raw: json.RawMessage(`{"update":{"title":"` + tc.title + `"}}`), ToolCallUpdate: &provider.ToolCallUpdateEvent{
 					ItemID: id, ToolCallID: id, Kind: protocol.TurnItemToolCall, Phase: phase, Formed: true,
 					Title: tc.title, ToolName: tc.title, InputJSON: tc.input, InputSummary: tc.input, TouchedPaths: []string{tc.paths},
 				}})
@@ -278,7 +280,7 @@ func TestCallThatStaysIncompleteKeepsNoPartOfASecret(t *testing.T) {
 		}
 	}
 	items, err := st.ListTurnItems(ctx, th.ID, "")
-	if err != nil || len(items) < 15 {
+	if err != nil || len(items) < 21 {
 		t.Fatalf("%d items, %v", len(items), err)
 	}
 	seen := []any{items}
@@ -291,7 +293,31 @@ func TestCallThatStaysIncompleteKeepsNoPartOfASecret(t *testing.T) {
 		}
 		break
 	}
-	if raw, err := json.Marshal(seen); err != nil || len(seen) < 15 || bytes.Contains(raw, []byte("made_up")) {
-		t.Errorf("%d events, %v; a part of the secret is there: %v", len(seen), err, bytes.Contains(raw, []byte("made_up")))
+	if raw, err := json.Marshal(seen); err != nil || len(seen) < 21 || bytes.Contains(raw, []byte("made")) {
+		t.Errorf("%d events, %v; a part of the secret is there: %v", len(seen), err, bytes.Contains(raw, []byte("made")))
+	}
+	if err := eng.Shutdown(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	dir := st.DataDir()
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	files := 0
+	if err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err == nil && d.IsDir() && path == filepath.Join(dir, "secrets") {
+			return fs.SkipDir // The vault itself.
+		}
+		if err != nil || !d.Type().IsRegular() {
+			return err
+		}
+		files++
+		raw, err := os.ReadFile(path)
+		if at := bytes.Index(raw, []byte("made_")); at >= 0 {
+			t.Errorf("%s has a part of the secret: %q", path, raw[max(at-60, 0):min(at+30, len(raw))])
+		}
+		return err
+	}); err != nil || files == 0 {
+		t.Fatalf("%d files, %v", files, err)
 	}
 }
