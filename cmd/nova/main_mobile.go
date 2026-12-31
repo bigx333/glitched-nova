@@ -93,7 +93,7 @@ func main() {
 		sh := mobile.NewShell()
 		sh.DataDir = dataDir
 		keepUnsent(st, dataDir)
-		keptDrafts := keepPhoneDrafts(sh, dataDir)
+		keptDrafts := keepPhoneDrafts(st, sh, dataDir)
 		applyKeptMobileState(sh, st, decodeKeptMobileState(mygo.App.RestoredState()))
 		keptShell, keptState, drafts = sh, st, keptDrafts
 

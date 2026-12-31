@@ -1,7 +1,6 @@
 package chat
 
 import (
-	"context"
 	"fmt"
 
 	"github.com/egoist/mygo/ui"
@@ -33,35 +32,7 @@ func ArchivedNotice(st *state.AppState, threadID string, draw func()) {
 	if threadID == "" || state.IsPendingLaunchID(threadID) {
 		return
 	}
-	closed, asking, again := false, false, false
-	ui.OnCleanup(func() { closed = true })
 	gone := func() bool { return !st.ThreadListed(threadID) && !st.BringingBack(threadID) }
-	var ask func()
-	ask = func() {
-		if asking {
-			again = true
-			return
-		}
-		asking, again = true, false
-		var th protocol.Thread
-		hub, run := st.OnHub(st.RunAsync)
-		run(0, func(ctx context.Context) (err error) {
-			th, err = hub.GetThread(ctx, threadID)
-			return err
-		}, func(err error) {
-			asking = false
-			if closed || !gone() {
-				return
-			}
-			if err == nil && th.ID == threadID {
-				st.NoteArchived(th)
-			}
-			if again {
-				ask() // Threads changed meanwhile, so the answer may be old.
-			}
-		})
-	}
-
 	type look struct {
 		seq       uint64
 		connected bool
@@ -82,7 +53,7 @@ func ArchivedNotice(st *state.AppState, threadID string, draw func()) {
 			st.NoteArchived(last) // It was archived here, and the lists have left it out since.
 		}
 		if now.connected {
-			ask()
+			st.RefreshChat(threadID)
 		}
 	})
 	ui.Show(func() bool {

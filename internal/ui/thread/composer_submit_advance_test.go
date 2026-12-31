@@ -447,3 +447,21 @@ func TestResolveComposerSubmitKey(t *testing.T) {
 		}
 	}
 }
+
+func TestHomeKeepsTheDraftUntilTheLaunchIsSaved(t *testing.T) {
+	st, b, tt := advanceApp(t, "", idleThread("inbox", time.Minute))
+	st.LoadUnsent(nil, func(map[string][]state.UnsentMessage) error { return context.Canceled }, nil)
+	typeDraft(t, tt, "start something")
+	tt.Key(ui.Cmd, ui.KeyEnter)
+	tt.Frame()
+	if len(b.created) != 0 || len(st.PendingLaunches) != 0 || activeThreadID(st) != "" || draftValue(tt) != "start something" {
+		t.Fatalf("created %v, route %+v, texts %q", b.created, st.ActiveRoute(), tt.Texts())
+	}
+	st.SetConnection(state.ConnDisconnected)
+	st.LoadUnsent(nil, nil, nil)
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	if len(b.created) != 0 || !tt.HasText(state.WaitingForHub) || len(st.UnsentMessages) != 1 {
+		t.Fatalf("created %v, texts %q", b.created, tt.Texts())
+	}
+}

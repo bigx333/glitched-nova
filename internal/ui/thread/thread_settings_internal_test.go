@@ -77,6 +77,34 @@ func settingsDesktop(t *testing.T, edit func(*protocol.Thread)) (*pickyHub, *sta
 	return hub, st, cs, tt
 }
 
+func TestDesktopComposerOutsideLists(t *testing.T) {
+	_, st, cs, tt := settingsDesktop(t, nil)
+	st.Preferences.DefaultModelID = "a"
+	st.Preferences.DefaultPermissions = protocol.PermissionSupervised
+	st.CaptainRosters = nil
+	st.ShowThreads(nil)
+	th := protocol.Thread{ID: "th-1", ProviderID: "claude", ModelID: "b", Effort: protocol.EffortHigh,
+		PermissionMode: protocol.PermissionFullAccess, HostID: "vm", WorktreePath: "/work"}
+	st.ReopenedIs(th)
+	check := func(cs *composerState) {
+		t.Helper()
+		p := threadSendParams(st, cs, th.ID, "")
+		if p.ProviderID != th.ProviderID || p.ModelID != th.ModelID || p.Effort != th.Effort || cs.PermissionMode.Peek() != th.PermissionMode {
+			t.Errorf("composer has %s/%s, %s, %s", p.ProviderID, p.ModelID, p.Effort, cs.PermissionMode.Peek())
+		}
+		if host, root := ChatFolder(st, th.ID, "", ""); host != th.HostID || root != th.WorktreePath {
+			t.Errorf("composer uses %q on %q", root, host)
+		}
+	}
+	check(newComposerStateFor(st, th.ID))
+	tt.Frame()
+	check(cs)
+	th.ModelID, th.PermissionMode = "c", protocol.PermissionAutoEdit
+	st.NoteArchived(th) // A change from another window, still outside the lists.
+	tt.Frame()
+	check(cs)
+}
+
 // desktopSetting is one setting of a thread with two others to pick.
 type desktopSetting struct {
 	name, toast string

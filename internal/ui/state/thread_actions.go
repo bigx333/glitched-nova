@@ -95,6 +95,19 @@ func (s *AppState) CanStop(threadID string) bool {
 		s.PendingLaunch(threadID) == nil && !s.StartingTurn(threadID)
 }
 
+// StopBackground leaves the list and the run alone until the agent reports
+// what is still running.
+func (s *AppState) StopBackground(run RunCall, threadID, stopID string) {
+	hub, run := s.OnHub(run)
+	run(threadActionTimeout, func(ctx context.Context) error {
+		return hub.Call(ctx, protocol.MethodThreadStopBackground, protocol.ThreadStopBackgroundParams{ThreadID: threadID, StopID: stopID}, nil)
+	}, func(err error) {
+		if err != nil {
+			s.PushToast(ToastError, "Stop failed", err.Error())
+		}
+	})
+}
+
 // StopThread stops the thread's agent.
 func (s *AppState) StopThread(run RunCall, threadID string) {
 	hub, run := s.OnHub(run)

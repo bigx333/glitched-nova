@@ -85,9 +85,9 @@ func renderPlanAnswer(st *state.AppState, guard *chat.CardGuard, req protocol.Ru
 		theme.Body.Apply(theme.FieldFrame(field.Key("plan-changes-"+key), theme.Palette{}, theme.SizeDefault)).
 			Style(mygostyle.Width(mygostyle.Fill), mygostyle.Height(mygostyle.Auto), mygostyle.Padding(theme.Space8, theme.Space12))
 		ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Justify(mygostyle.End)).Children(func() {
-			ui.DynamicOn(func() string { return chat.PlanAction(changes) }, func(action string) {
+			ui.DynamicOn(func() string { return chat.PlanAction(changes, area) }, func(action string) {
 				guard.Button(theme.Button("plan-go-"+key, theme.ButtonSpec{Variant: theme.ButtonPrimary, Label: action}),
-					func() { st.AnswerPlan(req, changes.Peek()) })
+					func() { chat.SubmitPlanAnswer(st, req, area, action) })
 			})
 		})
 	})

@@ -982,7 +982,10 @@ func launchMobileCaptain(st *state.AppState, s *Shell) {
 		}
 	}
 
-	// Close the New Captain sheet immediately and open the live pending Captain chat.
+	id := st.StartLaunch(protocol.LaunchStartParams{Title: displayTitle, ProjectName: projName, Captain: &params})
+	if id == "" {
+		return
+	}
 	s.NewCaptainBusy = false
 	s.NewCaptainError = ""
 	s.NewCaptainSheetOpen = false
@@ -992,7 +995,7 @@ func launchMobileCaptain(st *state.AppState, s *Shell) {
 	s.NewCaptainInitialized = false
 	s.touch()
 
-	s.openThread(st, st.StartLaunch(protocol.LaunchStartParams{Title: displayTitle, ProjectName: projName, Captain: &params}))
+	s.openThread(st, id)
 }
 
 // collectAgentsView sorts the threads of the Agents tab, each into one list:

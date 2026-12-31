@@ -23,6 +23,11 @@ type UnsentMessage struct {
 	Text        string
 	Attachments []protocol.Attachment
 	HubID       string // the HubKey of the hub it is for, which has the attachments
+	// Launch is the first message of a new thread, or a new Captain. Its
+	// placeholder ID is both the thread key and the command ID.
+	Launch *protocol.LaunchStartParams `json:",omitempty"`
+	// A running or failed setup is on the hub. Only launch.retry can retry it.
+	LaunchStatus protocol.LaunchStatus `json:",omitempty"`
 	// MayHaveArrived is set when no answer came to one of its sends.
 	MayHaveArrived bool
 
@@ -84,6 +89,15 @@ func (m *UnsentMessage) setParams(p protocol.MessageSendParams) {
 	m.Delivery, m.ProviderID, m.ModelID, m.Effort, m.Speed = p.Delivery, p.ProviderID, p.ModelID, p.Effort, p.Speed
 }
 
+// An interrupted call may have arrived. A new connection can try it with
+// the same ID, but it mustn't go back to the composer as a new message.
+func (m *UnsentMessage) interrupted() {
+	if m.Sending {
+		m.Sending, m.Waiting, m.MayHaveArrived = false, !m.Passed, true
+	}
+	m.NoAnswer = false
+}
+
 // LoadUnsent takes over the messages kept from before the app was closed, and
 // calls save with all of them before a change of them counts. closed, if not nil,
 // says why this app can't keep any.
@@ -91,16 +105,15 @@ func (s *AppState) LoadUnsent(kept map[string][]UnsentMessage, save func(map[str
 	s.outbox.save, s.outbox.closed = save, closed
 	for _, msgs := range kept {
 		for i := range msgs {
-			if msgs[i].Sending { // The app was closed before the answer.
-				msgs[i].Sending, msgs[i].Waiting, msgs[i].MayHaveArrived = false, !msgs[i].Passed, true
-			}
-			msgs[i].NoAnswer = false
+			msgs[i].interrupted()
 		}
 	}
 	if kept == nil {
 		kept = make(map[string][]UnsentMessage)
 	}
 	s.UnsentMessages = kept
+	s.restoreUnsentLaunches()
+	s.wantHub()
 	s.Touch(DomainMessages)
 }
 
@@ -151,7 +164,7 @@ func (s *AppState) forThisHub(m UnsentMessage) bool {
 // show in the chat as they are being sent. Another hub can have the same thread.
 func (s *AppState) Unsent(threadID string) []UnsentMessage {
 	return slices.DeleteFunc(slices.Clone(s.UnsentMessages[threadID]), func(m UnsentMessage) bool {
-		return m.Sending || !s.forThisHub(m)
+		return m.Launch != nil || m.Sending || !s.forThisHub(m) // A launch has its own card.
 	})
 }
 
@@ -191,13 +204,16 @@ func (s *AppState) RecordSend(threadID string, msg UnsentMessage, sendNow bool) 
 	if msg.CommandID == "" {
 		msg.CommandID = uuid.NewString()
 	}
-	msg.HubID, msg.At, msg.Reason, msg.NoAnswer, msg.Passed = s.ActiveHub.Key(), time.Now(), "", false, false
+	if msg.Launch == nil || !msg.MayHaveArrived {
+		msg.At = time.Now() // Never extend the retry window after a lost launch reply.
+	}
+	msg.HubID, msg.Reason, msg.NoAnswer, msg.Passed = s.ActiveHub.Key(), "", false, false
 	msg.Waiting = s.hubAway() || !sendNow && slices.ContainsFunc(s.UnsentMessages[threadID], func(m UnsentMessage) bool {
 		return s.forThisHub(m) && m.Waiting && !m.NoAnswer && m.CommandID != msg.CommandID
 	})
 	msg.Sending, msg.link = !msg.Waiting, s.outbox.links
 	i := s.unsentAt(threadID, msg.CommandID)
-	if !msg.Waiting && i < 0 {
+	if msg.Launch == nil && !msg.Waiting && i < 0 {
 		// A full disk is no reason not to talk to the agent, but the user should know.
 		err := s.saveUnsent(threadID, msg)
 		if err == nil {
@@ -212,7 +228,7 @@ func (s *AppState) RecordSend(threadID string, msg UnsentMessage, sendNow bool) 
 		}
 		return msg, false, nil
 	}
-	if msg.Waiting && s.outbox.closed != nil {
+	if (msg.Waiting || msg.Launch != nil) && s.outbox.closed != nil {
 		return msg, false, s.outbox.closed
 	}
 	msgs := slices.Clone(s.UnsentMessages[threadID])
@@ -288,7 +304,17 @@ func (s *AppState) KeepUnsent(threadID string, msg UnsentMessage, err error) str
 		// The app can take a dead connection for a live one for a while.
 		msg.NoAnswer = msg.Waiting && msg.link == s.outbox.links
 	}
+	if msg.Launch != nil && refused != nil {
+		msg.Reason = launchDeliveryError(err)
+	}
 	s.SaveUnsentMessage(threadID, msg)
+	if msg.Launch != nil {
+		s.showUnsentLaunch(msg, false)
+		if !msg.Waiting {
+			s.toastLaunchFailure(s.PendingLaunch(threadID))
+		}
+		return msg.Reason
+	}
 	if _, shown := s.CrewThread(threadID); s.forThisHub(msg) && (s.ThreadDeleted(threadID) ||
 		byItself && refused != nil && refused.Code == protocol.ErrCodeNotFound && !shown) {
 		s.returnUnsentOf(threadID)
@@ -392,7 +418,7 @@ func (s *AppState) threadsAreListed() {
 
 func (s *AppState) sendWaiting() {
 	for _, threadID := range slices.Sorted(maps.Keys(s.UnsentMessages)) {
-		if _, listed := s.CrewThread(threadID); listed || !slices.ContainsFunc(s.UnsentMessages[threadID], s.forThisHub) {
+		if _, listed := s.CrewThread(threadID); IsPendingLaunchID(threadID) || listed || !slices.ContainsFunc(s.UnsentMessages[threadID], s.forThisHub) {
 			s.SendWaitingOf(threadID)
 			continue
 		}
@@ -435,18 +461,33 @@ func (s *AppState) SendWaitingOf(threadID string) {
 	}
 	msgs = slices.Clone(msgs)
 	msg := &msgs[i]
-	if time.Since(msg.At) > waitingLimit {
-		msg.Waiting, msg.Reason = false, tooOldToSend
+	stop := func(kind ToastKind, reason string) {
+		msg.Sending, msg.Waiting, msg.Reason = false, false, reason
 		s.noteUnsent(threadID, msgs)
-		s.PushToast(ToastWarning, "Message not sent"+s.inThread(threadID), msg.Reason)
+		if msg.Launch != nil {
+			s.FailPendingLaunch(threadID, reason)
+			if pl := s.PendingLaunch(threadID); pl != nil && msg.launchExpired() {
+				pl.RetryFn = nil
+			}
+		}
+		s.PushToast(kind, "Message not sent"+s.inThread(threadID), reason)
+	}
+	if msg.launchExpired() {
+		stop(ToastWarning, unknownLaunchOutcome)
+		return
+	}
+	if time.Since(msg.At) > waitingLimit {
+		stop(ToastWarning, tooOldToSend)
 		return
 	}
 	msg.Sending, msg.link = true, s.outbox.links // It still counts as waiting for those written meanwhile.
 	// First on disk, or a restart would take one that arrived for one to edit.
 	if err := s.changeUnsent(threadID, msgs); err != nil {
-		msg.Sending, msg.Waiting, msg.Reason = false, false, err.Error()
-		s.noteUnsent(threadID, msgs)
-		s.PushToast(ToastError, "Message not sent"+s.inThread(threadID), err.Error())
+		stop(ToastError, err.Error())
+		return
+	}
+	if msg.Launch != nil {
+		s.showUnsentLaunch(*msg, false)
 		return
 	}
 	th, ok := s.CrewThread(threadID)
@@ -470,7 +511,7 @@ func (s *AppState) returnUnsentOf(threadID string) {
 	var back ComposerDraft
 	n := 0
 	left := slices.DeleteFunc(slices.Clone(s.UnsentMessages[threadID]), func(m UnsentMessage) bool {
-		if !s.forThisHub(m) || m.Sending {
+		if m.Launch != nil || !s.forThisHub(m) || m.Sending {
 			return false
 		}
 		n++
@@ -508,6 +549,9 @@ func (s *AppState) ForgetHubUnsent(hubID string) {
 		}
 	}
 	s.UnsentMessages = next
+	if hubID == s.ActiveHub.Key() {
+		s.hideUnsentLaunches()
+	}
 	s.Touch(DomainMessages)
 }
 

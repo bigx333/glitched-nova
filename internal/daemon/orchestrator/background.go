@@ -2,6 +2,8 @@ package orchestrator
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -200,6 +202,46 @@ func (e *Engine) carryWait(as *activeSession) {
 	if w != nil {
 		e.endWait(as, w, protocol.RunStatusCompleted, "", false)
 	}
+}
+
+// StopBackground never interrupts the turn or ends a wait. If the task
+// already ended, its stop is a no-op, even if the agent reused its ID.
+func (e *Engine) StopBackground(ctx context.Context, p protocol.ThreadStopBackgroundParams) error {
+	if strings.TrimSpace(p.ThreadID) == "" || strings.TrimSpace(p.StopID) == "" {
+		return fmt.Errorf("%w: threadId and stopId are required", store.ErrInvalidInput)
+	}
+	return e.stopBackground(ctx, p.ThreadID, p.StopID)
+}
+
+// An empty stopID here is the group's Stop. An interrupt alone can leave
+// background shell commands running. Never hold as.mu across agent I/O.
+func (e *Engine) stopBackground(ctx context.Context, threadID, stopID string) error {
+	as := e.liveSession(threadID)
+	if as == nil {
+		return nil
+	}
+	as.mu.Lock()
+	stopper, ok := as.session.(provider.BackgroundStopper)
+	work := as.work
+	as.mu.Unlock()
+	if !ok {
+		if stopID != "" {
+			return errors.New("this agent cannot stop individual background tasks")
+		}
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	if group, ok := stopper.(provider.BackgroundGroupStopper); ok && stopID == "" && len(work) > 0 {
+		return group.StopAllBackground(ctx)
+	}
+	var err error
+	for _, w := range work {
+		if w.StopID != "" && (stopID == "" || w.StopID == stopID) {
+			err = errors.Join(err, stopper.StopBackground(ctx, w.StopID))
+		}
+	}
+	return err
 }
 
 // A wait accepts new input until someone takes it to end the run. The
