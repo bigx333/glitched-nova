@@ -992,6 +992,8 @@ type MessageSendParams struct {
 	// leaves as it is sent. Its settings are for its own turn and don't become
 	// the thread's.
 	FromQueue string `json:"-"`
+	// Continues is for a run that goes on by itself with one that was cut off.
+	Continues string `json:"-"`
 
 	ThreadID       string          `json:"threadId"`
 	Text           string          `json:"text"`

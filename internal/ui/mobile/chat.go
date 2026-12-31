@@ -67,6 +67,7 @@ func renderChatView(st *state.AppState, s *Shell, threadID string, bottomBarVisi
 			}
 
 			renderArchivedNotice(st, s, threadID)
+			renderCutOffNotice(st, threadID)
 			renderLimitNotice(st, threadID)
 			renderSandboxGitHubNotice(st, threadID)
 

@@ -155,6 +155,15 @@ func (r *cardRig) waitState(id string, want store.AnswerState) {
 	}, "the answer did not become "+string(want))
 }
 
+// restsAfterRestart has no run go on by itself after the next restart, as if each
+// had done so already: the thread then waits for the user.
+func (r *cardRig) restsAfterRestart() {
+	r.t.Helper()
+	if _, err := r.st.WriteTx(context.Background(), []sqlite.Statement{{SQL: `UPDATE runs SET continues = 'user' WHERE thread_id = ?`, Args: []any{r.th.ID}}}); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
 func (r *cardRig) waitIdle() {
 	r.t.Helper()
 	waitUntil(r.t, 5*time.Second, func() bool {
@@ -982,6 +991,7 @@ func TestCardAnswer_LateForPermission(t *testing.T) {
 		t.Fatal(err)
 	}
 	restart := func() {
+		r.restsAfterRestart()
 		r.mock = provider.NewMockAdapter()
 		r.eng = newCardEngine(t, r.st, r.mock)
 		if _, err := r.eng.RecoverOnBoot(ctx); err != nil {
@@ -1040,6 +1050,7 @@ func TestCardAnswer_LateAfterASteer(t *testing.T) {
 	if err := r.eng.Shutdown(ctx); err != nil {
 		t.Fatal(err)
 	}
+	r.restsAfterRestart()
 	r.mock = provider.NewMockAdapter(provider.MockTurnScript{WaitUntilStopped: true})
 	r.eng = newCardEngine(t, r.st, r.mock)
 	if _, err := r.eng.RecoverOnBoot(ctx); err != nil {
