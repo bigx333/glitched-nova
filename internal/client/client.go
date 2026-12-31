@@ -86,6 +86,9 @@ type Options struct {
 	StaticConfig *protocol.BootstrapConfig
 	// HTTPClient is used for WebSocket handshakes and HTTP attachment requests.
 	HTTPClient *http.Client
+	// FreshLogin has every HTTP request get its address and login from Bootstrap, as
+	// every dial does, instead of using those of the connection.
+	FreshLogin bool
 	// OnStateChange is invoked whenever the connection State transitions.
 	OnStateChange func(State)
 	// OnReconnect is invoked after the supervisor establishes a replacement connection.
@@ -904,6 +907,11 @@ func (c *Client) ensureHTTPBootstrap(ctx context.Context) (protocol.BootstrapCon
 	c.connMu.Lock()
 	cfg := c.bootstrap
 	c.connMu.Unlock()
+	if c.opts.FreshLogin {
+		ctx, cancel := context.WithTimeout(ctx, c.opts.DialTimeout)
+		defer cancel()
+		return c.opts.Bootstrap(ctx)
+	}
 	if cfg.HTTPURL != "" {
 		return cfg, nil
 	}

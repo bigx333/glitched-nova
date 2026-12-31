@@ -516,6 +516,16 @@ func (s *Store) RemoteTokenHolds(ctx context.Context, id string) (bool, error) {
 	return len(rows.Values) > 0, err
 }
 
+// RemoteTokenHashes returns the hashes of all tokens that weren't revoked.
+func (s *Store) RemoteTokenHashes(ctx context.Context) ([]string, error) {
+	rows, err := s.readQuery(ctx, `SELECT token_hash FROM remote_tokens WHERE revoked_at IS NULL`)
+	hashes := make([]string, 0, len(rows.Values))
+	for _, r := range rows.Values {
+		hashes = append(hashes, asString(r[0]))
+	}
+	return hashes, err
+}
+
 // ListRemoteTokens lists stored remote client token records (never raw secrets).
 func (s *Store) ListRemoteTokens(ctx context.Context, includeRevoked bool) ([]RemoteTokenRecord, error) {
 	query := `SELECT id, label, scope, created_at, last_used_at, revoked_at FROM remote_tokens`

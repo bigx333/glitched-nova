@@ -162,6 +162,8 @@ func TestPairingWaitsForForgetHost(t *testing.T) {
 	mgr, err = hosts.NewManager(hosts.Config{
 		Store:      db,
 		SecretSave: func(string, string, map[string]string, string) error { close(saved); return nil },
+		Logins:      func(string) (string, string, bool, error) { return "", "", false, nil },
+		LoginProven: func(string, string) error { return nil },
 		SecretSaveToken: func(string, string) (func() (bool, error), error) {
 			return nil, errors.New("not used")
 		},
