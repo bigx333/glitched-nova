@@ -28,6 +28,19 @@ func SummaryTitle(m protocol.Message) string {
 	return protocol.Compacted
 }
 
+// BootstrapText is what the KindCaptainBootstrap of m has to open, or "".
+func BootstrapText(m protocol.Message) string {
+	if text := strings.TrimSpace(m.Text); text != "" {
+		return text
+	}
+	for _, pt := range m.Parts {
+		if text := strings.TrimSpace(pt.Text); text != "" {
+			return text
+		}
+	}
+	return ""
+}
+
 // SummaryDetail is what the KindSummaryCard of m has to open, or "".
 func SummaryDetail(m protocol.Message) string {
 	if protocol.IsCompactionNote(m) || protocol.IsNotice(m) {
@@ -65,8 +78,9 @@ const (
 	KindErrorRow
 	KindSetupProgress
 	KindReplyActions
-	KindPlan // Items has the ID of the call that handed it in
-	KindCount // how many there are
+	KindPlan    // Items has the ID of the call that handed it in
+	KindAnswers // of the user to questions of the agent
+	KindCount   // how many there are
 )
 
 // Entry is one row of a chat.
@@ -111,10 +125,14 @@ func Build(st *state.AppState, threadID string, th *protocol.Thread) []Entry {
 	}
 
 	for _, it := range items {
+		_, answers := it.AskedCall()
+		if msgIDSet[protocol.AnswerMessageOf(it.ID)] {
+			continue
+		}
 		switch {
 		case it.MessageID != "" && msgIDSet[it.MessageID]:
 			byMsg[it.MessageID] = append(byMsg[it.MessageID], it)
-		case it.Kind == protocol.TurnItemKindNotification && it.MessageID == "" && it.RunID != "" && runLastMsg[it.RunID] != "":
+		case (answers || it.Kind == protocol.TurnItemKindNotification) && it.MessageID == "" && it.RunID != "" && runLastMsg[it.RunID] != "":
 			// A card steered into a run sits where it arrived; the hub starts
 			// a new assistant message for any output after it.
 			unlinkedItems = append(unlinkedItems, it)
@@ -206,6 +224,12 @@ func Build(st *state.AppState, threadID string, th *protocol.Thread) []Entry {
 				flushCluster()
 				flushImages()
 				entries = append(entries, Entry{Key: "plan-" + it.ID, Kind: KindPlan, MessageIdx: -1, Items: []protocol.TurnItem{{ID: it.ID}}})
+				continue
+			}
+			if _, ok := it.AskedCall(); ok {
+				flushCluster()
+				flushImages()
+				entries = append(entries, Entry{Key: "answers-" + it.ID, Kind: KindAnswers, MessageIdx: -1, Items: []protocol.TurnItem{it}})
 				continue
 			}
 			if len(parsedVisuals) > 0 {

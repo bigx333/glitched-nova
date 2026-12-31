@@ -3009,7 +3009,7 @@ func (s *claudeSession) handleControlRequest(reqID string, rawReq json.RawMessag
 	}
 
 	kind := protocol.RequestKindPermission
-	if cr.Subtype == "ask_user_question" || cr.Subtype == "clarify" || strings.EqualFold(cr.ToolName, "AskUserQuestion") {
+	if cr.Subtype == "ask_user_question" || cr.Subtype == "clarify" || strings.EqualFold(cr.ToolName, protocol.ToolAskUser) {
 		kind = protocol.RequestKindClarify
 	} else if cr.Subtype == "env_request" {
 		kind = protocol.RequestKindEnvRequest

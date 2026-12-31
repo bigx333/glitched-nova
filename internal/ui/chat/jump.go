@@ -24,6 +24,9 @@ type JumpList struct {
 	// asks for them.
 	Loading func() bool
 	Older   func()
+	// OlderFor is Older for a search: done gets to know how it ended, rather
+	// than the user if it failed.
+	OlderFor func(done func(error))
 }
 
 // Watch goes to the message asked for with AppState.JumpToMessage, now or later,
