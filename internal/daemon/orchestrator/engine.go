@@ -1782,21 +1782,26 @@ func (e *Engine) startTurnLocked(
 		},
 	}
 
-	// Trigger smart local heuristic title generation on the first user turn
-	// unless the user already assigned a non-placeholder custom title.
-	if shouldAutoTitle(thread.Title) && strings.TrimSpace(p.Text) != "" {
+	// A thread without a title gets one from its first message, at once so that no
+	// client shows it without. The effect then has a model write a better one.
+	if title := PromptTitle(p.Text); title != "" && untitled(thread) {
+		projections = append(projections, sqlite.Statement{
+			SQL:  `UPDATE threads SET title = ? WHERE id = ? AND title = ? AND title_custom = 0`,
+			Args: []any{title, thread.ID, thread.Title},
+		})
 		titlePayload, _ := json.Marshal(titleGenerateEffectPayload{
 			ThreadID: thread.ID,
 			Prompt:   p.Text,
 		})
-		effects = append(effects, store.EffectInput{
+		// First: the turn's own effect takes until its agent has started.
+		effects = append([]store.EffectInput{{
 			ThreadID:    thread.ID,
 			Kind:        EffectThreadTitleGenerate,
 			Payload:     titlePayload,
 			ReplaySafe:  true,
 			MaxAttempts: 3,
 			AvailableAt: now,
-		})
+		}}, effects...)
 	}
 
 	msgHint := protocol.HintEvent{
@@ -2613,10 +2618,9 @@ func (e *Engine) QueueCancel(ctx context.Context, commandID, threadID, itemID st
 // QueueSendNow promotes a queued item and dispatches it immediately (interrupting
 // or steering if a run is active, or starting a turn if idle).
 func (e *Engine) QueueSendNow(ctx context.Context, commandID, threadID, itemID string) (protocol.MessageSendResult, error) {
-	unlock := e.threadLocks.Lock(threadID)
+	defer e.threadLocks.Lock(threadID)()
 
 	if rec, err := e.receiptOf(ctx, commandID, threadID, append([]string{"message.queueSendNow"}, sendReceiptTypes...)...); err != nil || rec != nil {
-		unlock()
 		if err != nil || rec.CommandType == "message.queueSendNow" {
 			return protocol.MessageSendResult{}, err
 		}
@@ -2624,7 +2628,6 @@ func (e *Engine) QueueSendNow(ctx context.Context, commandID, threadID, itemID s
 	}
 	items, err := e.store.ListQueuedMessages(ctx, threadID)
 	if err != nil {
-		unlock()
 		return protocol.MessageSendResult{}, err
 	}
 	var target *protocol.QueuedMessage
@@ -2635,40 +2638,43 @@ func (e *Engine) QueueSendNow(ctx context.Context, commandID, threadID, itemID s
 		}
 	}
 	if target == nil {
-		unlock()
 		return protocol.MessageSendResult{}, store.ErrNotFound
 	}
 	var attIDs []string
 	for _, a := range target.Attachments {
 		attIDs = append(attIDs, a.ID)
 	}
+	thread, err := e.store.GetThread(ctx, threadID)
+	if err != nil {
+		return protocol.MessageSendResult{}, err
+	}
 	// Steer the item into the running turn when the provider supports it;
-	// interrupting is only the fallback, since it tears the turn down.
+	// interrupting is only the fallback, since it tears the turn down. A turn
+	// that was stopped takes nothing more while it ends.
 	delivery := "interrupt"
-	if e.canSteer(threadID, attIDs) {
+	if e.canSteer(threadID, attIDs) && !e.stoppedTurnEnds(thread) {
 		delivery = "steer"
 	}
 	gone := func() {
 		e.EmitHint(ctx, protocol.TableQueuedMessages, protocol.HintDelete, itemID, protocol.HintScopes{ThreadID: threadID})
 	}
+	p := queuedSendParams(*target, attIDs, delivery)
 	if target.Mode != queuedMessageModeSteerRedispatch {
-		defer unlock()
-		res, err := e.sendMessageWithExistingUserLocked(context.WithoutCancel(ctx), commandID, queuedSendParams(*target, attIDs, delivery), nil)
+		res, err := e.sendMessageWithExistingUserLocked(context.WithoutCancel(ctx), commandID, p, nil)
 		if err == nil && res.Queued == nil {
 			gone()
 		}
 		return res, err
 	}
-	err = e.store.DeleteQueuedMessage(ctx, threadID, itemID)
-	unlock()
-	if err != nil {
-		return protocol.MessageSendResult{}, err
+	taken := []sqlite.Statement{dequeue(p)}
+	if commandID != "" {
+		taken = append(taken, store.ReceiptStatement(commandID, threadID, "message.queueSendNow", e.nowFn()))
 	}
-	gone()
-	if err := e.RecordCommand(ctx, commandID, "message.queueSendNow", threadID); err != nil {
-		return protocol.MessageSendResult{}, err
+	res, err := e.sendWithoutUserMessageLocked(startedFor(ctx, p.StartedBy), threadID, strings.TrimSpace(p.Text), attIDs, delivery, target.Mode, taken...)
+	if err == nil {
+		gone()
 	}
-	return e.sendWithoutUserMessage(startedFor(ctx, target.StartedBy), threadID, target.Text, attIDs, delivery, target.Mode)
+	return res, err
 }
 
 // joins has the run that a message goes into count as the user's, if the
@@ -5781,17 +5787,11 @@ func (e *Engine) drainNextQueued(threadID, projectID, afterRunID string, runStop
 			}
 		}
 		internal := next != nil && (next.Mode == queuedMessageModeNotification || next.Mode == queuedMessageModeSteerRedispatch)
-		if internal && e.store.DeleteQueuedMessage(ctx, threadID, next.ID) != nil {
-			next = nil
-		}
 		gone := func() {
 			e.EmitHint(ctx, protocol.TableQueuedMessages, protocol.HintDelete, next.ID, protocol.HintScopes{
 				ProjectID: projectID,
 				ThreadID:  threadID,
 			})
-		}
-		if internal && next != nil {
-			gone()
 		}
 		// Before the sending, which may steer: a rejected steer waits for this.
 		if done != nil {
@@ -5804,11 +5804,14 @@ func (e *Engine) drainNextQueued(threadID, projectID, afterRunID string, runStop
 		for _, a := range next.Attachments {
 			attIDs = append(attIDs, a.ID)
 		}
+		p := queuedSendParams(*next, attIDs, "auto")
 		if internal {
-			_, _ = e.sendWithoutUserMessageLocked(startedFor(ctx, next.StartedBy), threadID, next.Text, attIDs, "auto", next.Mode)
+			if _, err := e.sendWithoutUserMessageLocked(startedFor(ctx, next.StartedBy), threadID, next.Text, attIDs, "auto", next.Mode, dequeue(p)); err == nil {
+				gone()
+			}
 			return
 		}
-		if res, err := e.sendMessageWithExistingUserLocked(ctx, "", queuedSendParams(*next, attIDs, "auto"), nil); err == nil && res.Queued == nil {
+		if res, err := e.sendMessageWithExistingUserLocked(ctx, "", p, nil); err == nil && res.Queued == nil {
 			gone()
 		}
 	}()
@@ -6049,6 +6052,9 @@ func (e *Engine) redispatchSteer(ctx context.Context, threadID, text string, att
 		return err
 	}
 	_, err := e.sendWithoutUserMessageLocked(ctx, threadID, strings.TrimSpace(text), attachmentIDs, "auto", mode)
+	if errors.Is(err, errThreadArchived) {
+		return nil
+	}
 	return err
 }
 
@@ -6397,37 +6403,6 @@ func (e *Engine) runCheckpointCapture(ctx context.Context, p checkpointCaptureEf
 	return nil
 }
 
-func (e *Engine) runTitleGenerate(ctx context.Context, p titleGenerateEffectPayload) error {
-	thread, err := e.store.GetThread(ctx, p.ThreadID)
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			return nil
-		}
-		return err
-	}
-	if !shouldAutoTitle(thread.Title) {
-		return nil
-	}
-	title := GenerateLocalTitle(p.Prompt)
-	if title == "" {
-		return nil
-	}
-	custom := false
-	updated, err := e.store.UpdateThread(ctx, protocol.ThreadUpdateParams{
-		ID:          thread.ID,
-		Title:       &title,
-		TitleCustom: &custom,
-	})
-	if err != nil {
-		return err
-	}
-	e.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, updated.ID, protocol.HintScopes{
-		ProjectID: updated.ProjectID,
-		ThreadID:  updated.ID,
-	})
-	return nil
-}
-
 func formatRunErrorText(errMsg string) string {
 	trimmed := strings.TrimSpace(errMsg)
 	if trimmed == "" {
@@ -6684,14 +6659,11 @@ func (e *Engine) ArchiveIfLast(ctx context.Context, threadID, lastMessageID stri
 	if err != nil {
 		return err
 	}
-	page, err := e.store.ListMessages(ctx, protocol.MessageListParams{ThreadID: threadID, Limit: 1})
+	page, err := e.store.ListMessages(ctx, protocol.MessageListParams{ThreadID: threadID, Limit: 5})
 	if err != nil {
 		return err
 	}
-	last := ""
-	if len(page.Messages) > 0 {
-		last = page.Messages[0].ID
-	}
+	last := protocol.LastMessageID(page.Messages)
 	if last != lastMessageID || len(page.Queue) > 0 || thread.AtWork() || e.threadBusy(thread) {
 		return protocol.NewRPCError(protocol.ErrCodeConflict, "The thread has new messages or work.", false)
 	}

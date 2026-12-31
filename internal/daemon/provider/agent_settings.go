@@ -46,6 +46,7 @@ type NovaChoices struct {
 	CompactBeforeExpire  *bool `json:"compactBeforeExpire,omitempty"`
 	PromptSuggestions    *bool `json:"promptSuggestions,omitempty"`
 	AutoResumeAfterLimit *bool `json:"autoResumeAfterLimit,omitempty"`
+	WrittenTitles        *bool `json:"writtenTitles,omitempty"`
 	// The user can keep these three on the hub, and it keeps one there that may
 	// have a secret in it. A sandbox has them in memory only.
 	GlobalInstructions *string `json:"globalInstructions,omitempty"`
@@ -61,6 +62,7 @@ func (n *NovaChoices) Over(own protocol.AppPreferences) protocol.AppPreferences 
 	own.CompactBeforeExpire = cmp.Or(n.CompactBeforeExpire, own.CompactBeforeExpire)
 	own.PromptSuggestions = cmp.Or(n.PromptSuggestions, own.PromptSuggestions)
 	own.AutoResumeAfterLimit = cmp.Or(n.AutoResumeAfterLimit, own.AutoResumeAfterLimit)
+	own.WrittenTitles = cmp.Or(n.WrittenTitles, own.WrittenTitles)
 	own.GlobalInstructions = *cmp.Or(n.GlobalInstructions, &own.GlobalInstructions)
 	own.CaptainPrompt = *cmp.Or(n.CaptainPrompt, &own.CaptainPrompt)
 	own.CrewPrompt = *cmp.Or(n.CrewPrompt, &own.CrewPrompt)
@@ -246,9 +248,10 @@ func (a AgentSettings) Updated(news AgentSettings, models []string) AgentSetting
 		a.Codex = news.Codex
 	}
 	if n := news.Nova; n != nil {
-		if a.Nova != nil && n.PromptSuggestions == nil { // An older hub knows only one of them.
+		if a.Nova != nil && n.PromptSuggestions == nil { // An older hub knows only two of them.
 			was := *a.Nova
 			was.CompactBeforeExpire = cmp.Or(n.CompactBeforeExpire, was.CompactBeforeExpire)
+			was.WrittenTitles = cmp.Or(n.WrittenTitles, was.WrittenTitles)
 			n = &was
 		}
 		a.Nova = n

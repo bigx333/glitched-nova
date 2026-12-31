@@ -363,10 +363,7 @@ func renderMobileSetupProgressCard(st *state.AppState, s *Shell, p theme.Palette
 						Style(mygostyle.Grow(1), mygostyle.Basis(0)).
 						OnClick(func() {
 							mygo.Haptics.Medium()
-							st.DismissPendingLaunch(pendingID)
-							if s != nil {
-								s.leaveThread(st, pendingID, isCaptain)
-							}
+							s.dismissLaunch(st, pendingID, isCaptain)
 							st.Touch(state.DomainThreads, state.DomainData)
 						})
 				})
@@ -909,8 +906,7 @@ func deleteMobileThread(st *state.AppState, s *Shell, th *protocol.Thread, threa
 		st.Touch(state.DomainThreads, state.DomainData, state.DomainNav)
 	}
 	if state.IsPendingLaunchID(threadID) {
-		st.DismissPendingLaunch(threadID)
-		gone()
+		s.dismissLaunch(st, threadID, isCaptain)
 		return
 	}
 	toastTitle := "Thread deleted"

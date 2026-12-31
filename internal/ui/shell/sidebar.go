@@ -1974,7 +1974,7 @@ func buildThreadContextMenu(m *ui.Menu, st *state.AppState, act *sidebarActivity
 		}
 		m.Separator()
 		m.Item("Delete").Danger().OnClick(func() {
-			st.DismissPendingLaunch(threadID)
+			st.DismissLaunchToDraft(threadID)
 		})
 		return
 	}
