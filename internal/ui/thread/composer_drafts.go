@@ -196,7 +196,13 @@ func (cs *composerState) startWith(st *state.AppState, p *protocol.ThreadCreateP
 		cs.pickScratch()
 		return
 	}
-	if host, ok := st.LaunchHostOf(p.ProjectID, st.NormalizeLaunchHostID(p.HostID)); ok {
+	// A sandbox clones a project that has no folder on any machine.
+	host := st.NormalizeLaunchHostID(p.HostID)
+	ok := slices.ContainsFunc(st.ProjectsForHost(host), func(pr protocol.Project) bool { return pr.ID == p.ProjectID })
+	if !ok {
+		host, ok = st.LaunchHostOf(p.ProjectID, p.HostID)
+	}
+	if ok {
 		cs.goToProjectOn(st, p.ProjectID, host)
 		cs.runAs(p)
 	}

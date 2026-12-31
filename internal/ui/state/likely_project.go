@@ -11,10 +11,7 @@ import (
 // hostID, which is chosen now, or else the project's own. It reports false if
 // the hub doesn't have the project, or not in a place to run in.
 func (s *AppState) LaunchHostOf(projectID, hostID string) (string, bool) {
-	i := slices.IndexFunc(s.Projects, func(pr protocol.Project) bool {
-		// A new sandbox clones a project that has no folder on any machine.
-		return pr.ID == projectID && (strings.TrimSpace(pr.RootPath) != "" || s.IsCloudProviderHost(hostID) && !s.IsRemoteHost(pr.HostID))
-	})
+	i := slices.IndexFunc(s.Projects, func(pr protocol.Project) bool { return pr.ID == projectID && strings.TrimSpace(pr.RootPath) != "" })
 	if projectID == "" || i < 0 {
 		return hostID, false
 	}
