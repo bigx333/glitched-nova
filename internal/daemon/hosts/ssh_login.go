@@ -86,7 +86,7 @@ func (m *Manager) signIn(ctx context.Context, host protocol.Host, httpURL string
 }
 
 // saveLogin saves which machine host is, and the token for it, if there is a new
-// one: both or none, and not if the record leads elsewhere or has a token by now.
+// one, but nothing if the record leads elsewhere or has a token by now.
 func (m *Manager) saveLogin(ctx context.Context, host protocol.Host, machineID, token string) error {
 	_, err := m.tryChangeHost(ctx, host.ID, func(h *protocol.Host) (func() error, error) {
 		if !reflect.DeepEqual(h.SSH, host.SSH) || h.Address != host.Address || h.HTTPURL != host.HTTPURL || h.HasToken != host.HasToken {

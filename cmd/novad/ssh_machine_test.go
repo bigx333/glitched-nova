@@ -6,6 +6,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"os/exec"
 	"os/user"
@@ -372,5 +374,36 @@ func TestAPortThatANovadLeftBehindGetsNothing(t *testing.T) {
 		if _, err := startHub(t, t.TempDir()).add(t, addr); err == nil || !strings.Contains(err.Error(), "isn't the one") || asked.Load() != 0 {
 			t.Errorf("reused %v: the form = %v, and %d requests came to the port", reused, err, asked.Load())
 		}
+	}
+}
+
+// A machine with a token from before gets the ID of the novad that takes it, not
+// the one that something in front of it says.
+func TestTheIDIsOfTheNovadThatLetsTheHubIn(t *testing.T) {
+	m := newSSHMachine(t)
+	token, err := lifecycle.ReadToken(filepath.Join(m.data, lifecycle.TokenFileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	through := httputil.NewSingleHostReverseProxy(&url.URL{Scheme: "http", Host: m.addr})
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/healthz" {
+			_, _ = fmt.Fprint(w, `{"ready":true,"pid":7,"hostId":"another"}`)
+			return
+		}
+		through.ServeHTTP(w, r)
+	}))
+	defer front.Close()
+	hub := startHub(t, t.TempDir())
+	port, _ := strconv.Atoi(portOf(front.Listener.Addr().String()))
+	host, err := hub.HostAdd(t.Context(), protocol.HostAddParams{Name: "box", Transport: protocol.HostTransportSSH, Token: token, SSH: &protocol.HostSSHConfig{Target: "box", RemotePort: port}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := hub.HostConnect(t.Context(), host.ID); err == nil || !strings.Contains(err.Error(), "identity mismatch") {
+		t.Errorf("Connect = %v", err)
+	}
+	if got := hub.record(t, host.ID).MachineID; got != "" {
+		t.Errorf("the machine is %q", got)
 	}
 }

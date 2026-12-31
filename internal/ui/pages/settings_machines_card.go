@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -793,7 +794,7 @@ func (p *Pages) addSSHMachine(st *state.AppState) {
 	var added protocol.Host
 	var away error
 	ss.HubActionBusy.Set(true)
-	hubRPC(st, 0, func(ctx context.Context, hub state.Backend) error {
+	hubRPC(st, 2*time.Minute, func(ctx context.Context, hub state.Backend) error { // for both calls
 		if err := hub.Call(ctx, protocol.MethodHostAdd, params, &added); err != nil || added.ID == "" {
 			return err
 		}

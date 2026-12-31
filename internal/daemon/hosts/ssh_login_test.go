@@ -117,3 +117,33 @@ func TestALoginIsOnlyForTheAddressItCameFrom(t *testing.T) {
 		t.Errorf("the record is %+v, %v", got, err)
 	}
 }
+
+// Whoever answers can send the token back in place of what a WebSocket expects.
+func TestNoErrorHasTheToken(t *testing.T) {
+	const token = "a-token-that-nobody-may-see"
+	novad := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/healthz":
+			_, _ = fmt.Fprint(w, `{"ready":true,"pid":7,"hostId":"real"}`)
+		case "/api/pair/redeem":
+			_, _ = fmt.Fprintf(w, `{"hostId":"real","token":%q}`, token)
+		default:
+			w.Header().Set("Connection", "Upgrade")
+			w.Header().Set("Upgrade", "websocket")
+			w.Header().Set("Sec-WebSocket-Accept", token)
+			w.WriteHeader(http.StatusSwitchingProtocols)
+		}
+	}))
+	defer novad.Close()
+	port := portOf(t, novad.URL)
+	mgr := signInManager(t, nil, fmt.Sprintf(`{"code":"NOVA-ABCD-2345","hostId":"real","localAddress":"http://127.0.0.1:%d"}`, port))
+	host, err := mgr.AddHost(t.Context(), protocol.HostAddParams{Name: "box", Transport: protocol.HostTransportSSH, SSH: &protocol.HostSSHConfig{Target: "me@box", RemotePort: port}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = mgr.Connect(hosts.MaySignIn(t.Context()), host.ID)
+	got, gerr := mgr.GetHost(t.Context(), protocol.HostGetParams{ID: host.ID})
+	if err == nil || gerr != nil || !strings.Contains(err.Error(), "isn't one of Nova") || strings.Contains(err.Error()+got.LastError, token) {
+		t.Errorf("Connect = %v, and the record is %+v, %v", err, got, gerr)
+	}
+}

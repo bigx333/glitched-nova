@@ -1004,8 +1004,12 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 		if token, err = m.signIn(ctx, host, httpURL, health); err != nil {
 			return cleanupOnFailure(err)
 		}
-		// Over ssh, the machine said the same ID.
-		if err = m.saveLogin(ctx, host, machineID, token); err != nil {
+		// Over ssh, the machine said the same ID. It comes first: should the hub
+		// end in between, no token is without the machine that it is for.
+		if err = m.saveLogin(ctx, host, machineID, ""); err == nil {
+			err = m.saveLogin(ctx, host, machineID, token)
+		}
+		if err != nil {
 			return cleanupOnFailure(err)
 		}
 		host.MachineID, host.HasToken, isNew = cmp.Or(host.MachineID, machineID), true, false
@@ -1115,12 +1119,22 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 	if err := cli.Connect(ctx); err != nil {
 		peerCancel()
 		_ = cli.Close()
+		if token != "" && strings.Contains(err.Error(), token) { // The other side sent it back.
+			err = errors.New("the answer isn't one of Nova")
+		}
 		return cleanupOnFailure(fmt.Errorf("hosts: connect %s: %w", host.ID, err))
 	}
 
 	connected.Store(true)
 	if isNew { // It let the hub in, so from now on only this one.
-		if err := m.saveLogin(ctx, host, machineID, ""); err != nil {
+		info, err := cli.DaemonInfo(ctx)
+		if err == nil && strings.TrimSpace(info.HostID) != machineID {
+			err = fmt.Errorf("%w: /healthz returned %q, and the connection leads to %q", ErrHostIdentityMismatch, machineID, info.HostID)
+		}
+		if err == nil {
+			err = m.saveLogin(ctx, host, machineID, "")
+		}
+		if err != nil {
 			peerCancel()
 			_ = cli.Close()
 			return cleanupOnFailure(err)
