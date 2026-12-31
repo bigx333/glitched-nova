@@ -78,9 +78,9 @@ func endedBadly(st *state.AppState, threadID, id string) bool {
 	starter, run, bad := "", "", false
 	for _, m := range st.MessagesFor(threadID) {
 		switch {
-		case m.Role != protocol.RoleUser:
+		case m.Role == protocol.RoleAssistant:
 			bad = m.Status == "aborted" && m.RunID == run && !timeline.IsError(m)
-		case m.RunID == "" || m.RunID != run: // Others were sent into the turn.
+		case m.Role == protocol.RoleUser && (m.RunID == "" || m.RunID != run): // Others were sent into the turn.
 			starter, run, bad = m.ID, m.RunID, m.RunID != ""
 		}
 	}

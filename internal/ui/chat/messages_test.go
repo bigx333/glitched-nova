@@ -88,6 +88,7 @@ func TestRetryOnlyAfterATurnThatEndedBadly(t *testing.T) {
 		"cut off, Continue":  {protocol.Thread{LastRunStatus: protocol.RunStatusAborted, LastRunCutOff: "r"}, one("aborted"), ""},
 		"cut off, goes on":   {protocol.Thread{LastRunStatus: protocol.RunStatusAborted, ContinuesSoon: true}, one("aborted"), ""},
 		"steered, stopped":   {ended(protocol.RunStatusInterrupted), []protocol.Message{ask("m", "r"), ask("steer", "r"), says("r", "aborted")}, "m"},
+		"stopped, a note":    {ended(protocol.RunStatusInterrupted), append(one("aborted"), protocol.Message{ID: "s", Role: protocol.RoleSystem}), "m"},
 		"sent after a stop":  {ended(protocol.RunStatusInterrupted), append(one("aborted"), ask("n", "")), ""},
 		"stopped by itself":  {ended(protocol.RunStatusInterrupted), one("complete"), ""},
 		"another's turn":     {ended(protocol.RunStatusInterrupted), append(one("complete"), says("own", "aborted")), ""},
