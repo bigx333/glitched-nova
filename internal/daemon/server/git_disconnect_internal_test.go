@@ -55,12 +55,32 @@ func TestLostMachineReply(t *testing.T) {
 }
 
 func TestMachineRequestNotSent(t *testing.T) {
-	for _, method := range []string{protocol.MethodGitCommit, protocol.MethodGitCommitFiles, protocol.MethodGitPush, protocol.MethodPRPushCreate} {
-		if got := unaryRPCError(method, client.NotSent(client.ErrConnectionLost)); got.Code == protocol.ErrCodeOutcomeUnknown {
-			t.Errorf("%s not sent: %+v", method, got)
+	for _, req := range []protocol.Request{
+		{Method: protocol.MethodGitCommit},
+		{Method: protocol.MethodGitCommitFiles},
+		{Method: protocol.MethodGitPush},
+		{Method: protocol.MethodPRPushCreate},
+		{Method: protocol.MethodPRAutopilotSet},
+		{Method: protocol.MethodPRAutopilotTrigger},
+		{Method: protocol.MethodPRAction, Params: json.RawMessage(`{"action":"close"}`)},
+	} {
+		if got := unaryRPCError(req, client.NotSent(client.ErrConnectionLost)); got.Code == protocol.ErrCodeOutcomeUnknown {
+			t.Errorf("%s not sent: %+v", req.Method, got)
 		}
-		if got := unaryRPCError(method, client.ErrConnectionLost); got.Code != protocol.ErrCodeOutcomeUnknown || got.Retryable {
-			t.Errorf("%s lost reply: %+v", method, got)
+		if got := unaryRPCError(req, client.ErrConnectionLost); got.Code != protocol.ErrCodeOutcomeUnknown || got.Retryable {
+			t.Errorf("%s lost reply: %+v", req.Method, got)
+		}
+	}
+}
+
+func TestLostPullRequestRead(t *testing.T) {
+	for _, req := range []protocol.Request{
+		{Method: protocol.MethodPRAutopilotGet},
+		{Method: protocol.MethodPRAutopilotList},
+		{Method: protocol.MethodPRAction, Params: json.RawMessage(`{"action":"refresh"}`)},
+	} {
+		if got := unaryRPCError(req, client.ErrConnectionLost); got.Code != protocol.ErrCodeInternal {
+			t.Errorf("%s lost read: %+v", req.Method, got)
 		}
 	}
 }

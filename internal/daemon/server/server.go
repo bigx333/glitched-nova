@@ -2450,16 +2450,25 @@ func (c *wsConn) unary(req protocol.Request) func() {
 
 // Only Git writes need the app to check what happened after a lost reply.
 // Older apps and sandboxes rely on internal for reads and queued messages.
-func unaryRPCError(method string, err error) *protocol.RPCError {
-	switch method {
-	case protocol.MethodGitCommit, protocol.MethodGitCommitFiles, protocol.MethodGitPush,
-		protocol.MethodPRCreate, protocol.MethodPRPushCreate, protocol.MethodPRComment,
-		protocol.MethodPRReview, protocol.MethodPRMerge, protocol.MethodPRMergeSeen, protocol.MethodPRAction:
-		if client.ConnectionLost(err) && !errors.Is(err, client.ErrNotSent) {
-			return protocol.NewRPCError(protocol.ErrCodeOutcomeUnknown, err.Error(), false)
-		}
+func unaryRPCError(req protocol.Request, err error) *protocol.RPCError {
+	if client.ConnectionLost(err) && !errors.Is(err, client.ErrNotSent) && isGitWrite(req) {
+		return protocol.NewRPCError(protocol.ErrCodeOutcomeUnknown, err.Error(), false)
 	}
 	return mapRPCError(err)
+}
+
+func isGitWrite(req protocol.Request) bool {
+	switch req.Method {
+	case protocol.MethodGitCommit, protocol.MethodGitCommitFiles, protocol.MethodGitPush,
+		protocol.MethodPRCreate, protocol.MethodPRPushCreate, protocol.MethodPRComment,
+		protocol.MethodPRReview, protocol.MethodPRMerge, protocol.MethodPRMergeSeen,
+		protocol.MethodPRAutopilotSet, protocol.MethodPRAutopilotTrigger:
+		return true
+	case protocol.MethodPRAction:
+		p, err := decodeParams[protocol.PRActionParams](req.Params)
+		return err == nil && !strings.EqualFold(p.Action, "refresh")
+	}
+	return false
 }
 
 func (c *wsConn) runUnary(reqCtx context.Context, req protocol.Request) {
@@ -2485,7 +2494,7 @@ func (c *wsConn) runUnary(reqCtx context.Context, req protocol.Request) {
 		if reqCtx.Err() != nil || c.ctx.Err() != nil {
 			return
 		}
-		_ = c.sendResponseContext(reqCtx, protocol.NewErrorResponse(req.ID, unaryRPCError(req.Method, err)))
+		_ = c.sendResponseContext(reqCtx, protocol.NewErrorResponse(req.ID, unaryRPCError(req, err)))
 		return
 	}
 	if reqCtx.Err() != nil || c.ctx.Err() != nil {
