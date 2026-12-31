@@ -2216,6 +2216,8 @@ func (s *Server) wakeSandboxHost(ctx context.Context, host protocol.Host) (func(
 		}
 		host.Sandbox = now.Sandbox
 	}
+	// After the user's stop and start the new novad comes, whatever the old one does.
+	mayReplace := s.cfg.SkipSandboxBootstrap || host.Sandbox.ProviderID != protocol.SandboxProviderBoat || s.mayStartFresh(ctx, host.Sandbox)
 	if host.Sandbox.NeedsBootstrap && host.Sandbox.SandboxState == sandbox.StateRunning && !s.mayStartFresh(ctx, host.Sandbox) {
 		checkCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		inst, err := s.sandboxes.Get(checkCtx, host.Sandbox.ProviderID, host.Sandbox.SandboxID)
@@ -2227,6 +2229,7 @@ func (s *Server) wakeSandboxHost(ctx context.Context, host protocol.Host) (func(
 			if needed, err := s.needsNovad(ctx, host, s.execIn(ctx, host.Sandbox), true); err != nil || !needed {
 				return func(*protocol.Host) {}, err
 			}
+			mayReplace = true
 		}
 	}
 	inst, boatTTL, ttlApplied, err := s.startSandbox(ctx, host.Sandbox.ProviderID, host.Sandbox.SandboxID, host.Sandbox)
@@ -2256,15 +2259,31 @@ func (s *Server) wakeSandboxHost(ctx context.Context, host protocol.Host) (func(
 	}
 	resumedAt := time.Now().UTC()
 
+	needed := !s.cfg.SkipSandboxBootstrap
+	if !mayReplace {
+		// Boat keeps the processes, and the novad there can be of an older hub. If it
+		// works, it is used as it is, and replaced once it is done, see findOldNovads.
+		s.noteSetupFailed(ctx, host.ID)
+		host.Sandbox.NeedsBootstrap, host.Sandbox.SetupFailed = true, true
+		if needed, err = s.needsNovad(ctx, host, s.execIn(ctx, host.Sandbox), true); err != nil {
+			return nil, err
+		}
+	}
 	var ep sandbox.EndpointInfo
 	hasEP := false
-	if !s.cfg.SkipSandboxBootstrap {
+	if needed {
 		if ep, err = s.setUpNovad(ctx, host.ID, inst); err != nil {
 			return nil, fmt.Errorf("sandbox %s started, but %w", inst.ID, err)
 		}
 		hasEP = true
 	}
-	if !hasEP {
+	if !needed && !s.cfg.SkipSandboxBootstrap { // needsNovad has found it there.
+		at, err := s.store.GetSandbox(ctx, inst.ID)
+		if err != nil {
+			return nil, err
+		}
+		inst.HTTPURL, inst.WSURL = at.HTTPURL, at.WSURL
+	} else if !hasEP {
 		resolvedEP, eperr := s.sandboxes.EnsureEndpoint(ctx, host.Sandbox.ProviderID, host.Sandbox.SandboxID, sandbox.DefaultNovadPort)
 		if eperr != nil {
 			return nil, eperr
