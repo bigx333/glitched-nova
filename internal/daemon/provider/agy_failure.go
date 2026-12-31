@@ -26,14 +26,8 @@ func (f *agyFailure) holdLocked(ev AgentEvent) bool {
 	return true
 }
 
-// takeLocked returns the error that has ended the turn, or "".
-func (f *agyFailure) takeLocked() string {
-	if f.held == nil {
-		return ""
-	}
-	text := f.held.TextDelta.Delta
-	f.held = nil
-	return strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(text), "⚠"))
+func agyFailureText(held AgentEvent) string {
+	return strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(held.TextDelta.Delta), "⚠"))
 }
 
 // releaseHeldText passes on a held message that was no error after all.

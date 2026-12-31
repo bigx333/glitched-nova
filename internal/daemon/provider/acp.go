@@ -2289,13 +2289,6 @@ func (s *acpSession) handleMessage(line []byte) {
 	}
 }
 
-func acpEndedNormally(result json.RawMessage) bool {
-	var p struct {
-		StopReason string `json:"stopReason"`
-	}
-	return json.Unmarshal(result, &p) == nil && p.StopReason == "end_turn"
-}
-
 func (s *acpSession) handlePromptResponse(result json.RawMessage, rpcErr *acpRPCError, rawLine []byte) {
 	s.stateMu.Lock()
 	turnID := s.activeTurnID
@@ -2303,14 +2296,31 @@ func (s *acpSession) handlePromptResponse(result json.RawMessage, rpcErr *acpRPC
 	s.activeTurnID = ""
 	s.activeMessageID = ""
 	s.activePromptRPCID = 0
-	failed := ""
-	if rpcErr == nil && !s.ctrl.StopRequested() && acpEndedNormally(result) {
-		failed = s.failure.takeLocked()
-	}
+	held := s.failure.held
+	s.failure.held = nil
+	stopped := s.ctrl.StopRequested()
 	s.stateMu.Unlock()
 
 	defer s.ctrl.EndTurn()
-	s.releaseHeldText()
+
+	var p struct {
+		StopReason string           `json:"stopReason"`
+		Usage      *acpUsagePayload `json:"usage,omitempty"`
+		Meta       *struct {
+			Usage *acpUsagePayload `json:"usage,omitempty"`
+		} `json:"_meta,omitempty"`
+	}
+	_ = json.Unmarshal(result, &p)
+
+	stopReason := strings.TrimSpace(p.StopReason)
+	failed := ""
+	if held != nil {
+		if rpcErr == nil && !stopped && stopReason == "end_turn" {
+			failed = agyFailureText(*held)
+		} else {
+			s.emit(*held)
+		}
+	}
 
 	if turnID == "" {
 		return
@@ -2343,15 +2353,6 @@ func (s *acpSession) handlePromptResponse(result json.RawMessage, rpcErr *acpRPC
 		return
 	}
 
-	var p struct {
-		StopReason string           `json:"stopReason"`
-		Usage      *acpUsagePayload `json:"usage,omitempty"`
-		Meta       *struct {
-			Usage *acpUsagePayload `json:"usage,omitempty"`
-		} `json:"_meta,omitempty"`
-	}
-	_ = json.Unmarshal(result, &p)
-
 	usagePayload := p.Usage
 	if usagePayload == nil && p.Meta != nil {
 		usagePayload = p.Meta.Usage
@@ -2374,8 +2375,7 @@ func (s *acpSession) handlePromptResponse(result json.RawMessage, rpcErr *acpRPC
 	}
 
 	outcome := "settled"
-	stopReason := strings.TrimSpace(p.StopReason)
-	if strings.EqualFold(stopReason, "cancelled") || strings.EqualFold(stopReason, "canceled") || s.ctrl.StopRequested() {
+	if strings.EqualFold(stopReason, "cancelled") || strings.EqualFold(stopReason, "canceled") || stopped {
 		outcome = "interrupted"
 	}
 	errMsg := ""
