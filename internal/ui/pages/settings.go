@@ -24,6 +24,7 @@ import (
 	"glitched-nova/internal/ui/shell"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
+	"glitched-nova/internal/ui/thread"
 )
 
 type settingsPageState struct {
@@ -516,7 +517,7 @@ func settingsSectionSubtitle(section string) string {
 	case "instructions":
 		return "Global AGENTS.md / CLAUDE.md instructions prepended before the first turn."
 	case "threads":
-		return "Automatic title generation, idle archival policy, and subagent concurrency."
+		return "How threads open and get their titles."
 	case "git":
 		return "GPG signing, branch prefixes, and PR defaults."
 	case "issue-states":
@@ -2215,16 +2216,24 @@ func (p *Pages) renderSettingsProvidersModels(st *state.AppState, q func() strin
 			})
 		})
 
-		effortOpts := []string{"low", "medium", "high", "xhigh", "max"}
+		efforts := []protocol.ReasoningEffort{protocol.EffortLow, protocol.EffortMedium, protocol.EffortHigh, protocol.EffortXHigh, protocol.EffortMax}
+		var effortOpts []string // as the model picker names them
+		for _, e := range efforts {
+			effortOpts = append(effortOpts, thread.EffortLabel(e))
+		}
 		curEffSig := prefStringSignal(st, func() string {
-			return nonEmpty(string(st.Preferences.DefaultEffort), "medium")
+			return thread.EffortLabel(cmp.Or(st.Preferences.DefaultEffort, protocol.EffortMedium))
 		})
 		settingRowItem("mod-def-effort", "Default reasoning effort", "Controls default reasoning depth for new conversations.", "effort reasoning model", q, pal, func() {
 			setSelect(curEffSig, effortOpts, 130).
 				Key("set-def-effort").
 				Style(style.Height(style.Auto)).
 				OnChange(func() {
-					st.Preferences.DefaultEffort = protocol.ReasoningEffort(curEffSig.Peek())
+					i := slices.Index(effortOpts, curEffSig.Peek())
+					if i < 0 {
+						return
+					}
+					st.Preferences.DefaultEffort = efforts[i]
 					persistPrefs(st)
 				})
 		})
@@ -2802,6 +2811,13 @@ func (p *Pages) renderSettingsThreads(st *state.AppState, q func() string, pal *
 				return st.Preferences.SwitchExistingTab
 			}, func(v bool) {
 				st.Preferences.SwitchExistingTab = v
+			})
+		})
+		settingRowItem("th-titles", "Write thread titles", "A small model of the thread's own provider writes a short title from the first message of a new thread. Titles that you give are kept. When off, the title is the start of the message.", "title name rename thread automatic model haiku", q, pal, func() {
+			prefSwitch(st, "set-written-titles", "Write thread titles", func() bool {
+				return st.Preferences.WrittenTitlesEnabled()
+			}, func(v bool) {
+				st.Preferences.WrittenTitles = &v
 			})
 		})
 	})

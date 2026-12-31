@@ -595,9 +595,6 @@ func ensureMobileNewCaptainDefaults(st *state.AppState, s *Shell) {
 				s.NewCaptainEffort = st.Preferences.DefaultEffort
 			}
 		}
-		if s.NewCaptainPermission == "" || s.NewCaptainPermission == protocol.PermissionPlan {
-			s.NewCaptainPermission = protocol.PermissionFullAccess
-		}
 		s.NewCaptainInitialized = true
 	}
 
@@ -611,8 +608,25 @@ func ensureMobileNewCaptainDefaults(st *state.AppState, s *Shell) {
 
 	s.NewCaptainProviderID, s.NewCaptainModelID = listedMobileModel(st, s.NewCaptainHostID, s.NewCaptainProviderID, s.NewCaptainModelID)
 
-	s.NewCaptainPermission = protocol.PermissionFullAccess
 	s.fitCaptainModel(st)
+}
+
+// changeNewCaptain changes settings that the New Captain sheet launches with.
+func (s *Shell) changeNewCaptain(st *state.AppState, p protocol.ThreadUpdateParams) {
+	if p.ModelID != nil {
+		s.NewCaptainProviderID, s.NewCaptainModelID = *p.ProviderID, *p.ModelID
+	}
+	if p.Effort != nil {
+		s.NewCaptainEffort = *p.Effort
+	}
+	if p.Speed != nil {
+		s.NewCaptainSpeed = *p.Speed
+	}
+	if p.PermissionMode != nil {
+		s.NewCaptainPermission = *p.PermissionMode
+	}
+	s.fitCaptainModel(st)
+	s.touch()
 }
 
 // fitCaptainModel replaces an effort and a speed that the chosen model doesn't
@@ -642,7 +656,7 @@ func (s *Shell) newCaptainParams(st *state.AppState) protocol.ThreadCreateParams
 		ProviderID: strings.TrimSpace(s.NewCaptainProviderID),
 		ModelID:    strings.TrimSpace(s.NewCaptainModelID),
 		Effort:     s.NewCaptainEffort, Speed: s.NewCaptainSpeed,
-		PermissionMode: protocol.PermissionFullAccess,
+		PermissionMode: s.NewCaptainPermission,
 	}), &s.captainGit)
 }
 
@@ -819,41 +833,42 @@ func renderNewCaptainSheet(st *state.AppState, s *Shell) {
 						})
 					})
 
-					// 4. Effort, speed and model
-					renderEffortAndSpeed(st, s, func() modelSettings {
-						return modelSettings{s.NewCaptainHostID, s.NewCaptainProviderID, s.NewCaptainModelID, s.NewCaptainEffort, s.NewCaptainSpeed}
-					}, func(p protocol.ThreadUpdateParams) {
-						if p.Effort != nil {
-							s.NewCaptainEffort = *p.Effort
+					// 4. Model and access, each in the chat's sheet
+					ui.Dynamic(func() {
+						_ = s.track()
+						_ = st.Track(state.DomainData)
+						p := s.newCaptainParams(st)
+						model := modelLabel(st, p.HostID, p.ModelID)
+						if p.ModelID == "" && p.ProviderID != "" {
+							model = providerDisplayName(p.ProviderID) + " Default"
 						}
-						if p.Speed != nil {
-							s.NewCaptainSpeed = *p.Speed
+						if thread.ModelHasEffort(st, p.HostID, p.ProviderID, p.ModelID) {
+							model += " · " + thread.EffortLabel(p.Effort)
 						}
-						s.touch()
-					})
-					ui.Column().Key("mobile-cap-model-sec").Style(style.Width(style.Fill)).Children(func() {
-						SectionLabel(theme.SectionLabelSpec{Title: "Model"})
-						ui.Dynamic(func() {
-							_ = s.track()
-							_ = st.Track(state.DomainData)
-							Group(func() {
-								for _, m := range availableModels(st, s.NewCaptainHostID, "") {
-									mod := m
-									selected := mod.ID == s.NewCaptainModelID && (s.NewCaptainProviderID == "" || mod.ProviderID == s.NewCaptainProviderID)
-									row := GroupRow("cap-mod-"+mod.ProviderID+"-"+mod.ID, GroupRowSpec{
-										Leading:  func() { theme.ProviderTile(mod.ProviderID, leadingSlot) },
-										Title:    nonEmpty(mod.Name, mod.ID),
-										Subtitle: mobileModelRowSubtitle(st, s.NewCaptainHostID, mod),
-										Checked:  selected,
-									})
-									row.OnClick(func() {
-										mygo.Haptics.Selection()
-										s.NewCaptainProviderID = mod.ProviderID
-										s.NewCaptainModelID = mod.ID
-										s.fitCaptainModel(st)
-										s.touch()
-									})
-								}
+						if p.Speed != protocol.ModelSpeedStandard {
+							speed, _, _ := speedModeVisuals(p.Speed)
+							model += " · " + speed
+						}
+						Group(func() {
+							GroupRow("mobile-cap-model", GroupRowSpec{
+								Leading:  func() { theme.ProviderTile(p.ProviderID, leadingSlot) },
+								Title:    "Model",
+								Subtitle: model,
+								Chevron:  true,
+							}).OnClick(func() {
+								mygo.Haptics.Selection()
+								s.ModelSheetOpen = true
+								s.modelSheetSig.Set(true)
+							})
+							GroupRow("mobile-cap-access", GroupRowSpec{
+								Leading:  func() { accessTile(p.PermissionMode) },
+								Title:    thread.AccessName,
+								Subtitle: thread.AccessLabel(p.PermissionMode),
+								Chevron:  true,
+							}).OnClick(func() {
+								mygo.Haptics.Selection()
+								s.AccessSheetOpen = true
+								s.accessSheetSig.Set(true)
 							})
 						})
 					})
@@ -940,7 +955,7 @@ func launchMobileCaptain(st *state.AppState, s *Shell) {
 		ModelID:        p.ModelID,
 		Effort:         p.Effort,
 		Speed:          p.Speed,
-		PermissionMode: protocol.PermissionFullAccess,
+		PermissionMode: p.PermissionMode,
 		AutoStart:      true,
 	}
 

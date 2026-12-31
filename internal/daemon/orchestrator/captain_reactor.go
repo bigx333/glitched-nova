@@ -370,10 +370,18 @@ func (e *Engine) sendWithoutUserMessage(ctx context.Context, threadID, wakePromp
 	unlock := e.threadLocks.Lock(threadID)
 	defer unlock()
 
-	return e.sendWithoutUserMessageLocked(ctx, threadID, wakePrompt, attachmentIDs, delivery, queueMode)
+	res, err := e.sendWithoutUserMessageLocked(ctx, threadID, wakePrompt, attachmentIDs, delivery, queueMode)
+	if errors.Is(err, errThreadArchived) {
+		return protocol.MessageSendResult{}, nil
+	}
+	return res, err
 }
 
-func (e *Engine) sendWithoutUserMessageLocked(ctx context.Context, threadID, wakePrompt string, attachmentIDs []string, delivery, queueMode string) (protocol.MessageSendResult, error) {
+var errThreadArchived error = protocol.NewRPCError(protocol.ErrCodeConflict, "The thread is archived.", false)
+
+// sendWithoutUserMessageLocked commits projections along with whatever takes the
+// text: a turn, a steer or the queue. Without an error, one of them did.
+func (e *Engine) sendWithoutUserMessageLocked(ctx context.Context, threadID, wakePrompt string, attachmentIDs []string, delivery, queueMode string, projections ...sqlite.Statement) (protocol.MessageSendResult, error) {
 	e.preemptIdleCompaction(threadID)
 	e.NotifyThreadChanged(threadID)
 
@@ -382,7 +390,7 @@ func (e *Engine) sendWithoutUserMessageLocked(ctx context.Context, threadID, wak
 		return protocol.MessageSendResult{}, err
 	}
 	if target.Archived || target.ArchivedAt != nil {
-		return protocol.MessageSendResult{}, nil
+		return protocol.MessageSendResult{}, errThreadArchived
 	}
 
 	providerID, modelID, effort, speed, permMode, target := e.resolveThreadExecutionConfigLocked(ctx, target)
@@ -392,23 +400,23 @@ func (e *Engine) sendWithoutUserMessageLocked(ctx context.Context, threadID, wak
 		}
 		switch delivery {
 		case "queue":
-			return e.enqueueNotificationLocked(ctx, target, wakePrompt, attachmentIDs, queueMode)
+			return e.enqueueNotificationLocked(ctx, target, wakePrompt, attachmentIDs, queueMode, projections...)
 		case "steer":
-			return protocol.MessageSendResult{}, e.steerNotificationLocked(ctx, target, wakePrompt, attachmentIDs, queueMode == queuedMessageModeNotification, nil)
+			return protocol.MessageSendResult{}, e.steerNotificationLocked(ctx, target, wakePrompt, attachmentIDs, queueMode == queuedMessageModeNotification, projections)
 		case "interrupt":
 			if err := e.interruptAndAwaitSettleLocked(ctx, target); err != nil {
 				return protocol.MessageSendResult{}, err
 			}
 		default:
 			if e.canSteer(target.ID, attachmentIDs) {
-				return protocol.MessageSendResult{}, e.steerNotificationLocked(ctx, target, wakePrompt, attachmentIDs, queueMode == queuedMessageModeNotification, nil)
+				return protocol.MessageSendResult{}, e.steerNotificationLocked(ctx, target, wakePrompt, attachmentIDs, queueMode == queuedMessageModeNotification, projections)
 			}
-			return e.enqueueNotificationLocked(ctx, target, wakePrompt, attachmentIDs, queueMode)
+			return e.enqueueNotificationLocked(ctx, target, wakePrompt, attachmentIDs, queueMode, projections...)
 		}
 	}
 
 	runID := uuid.NewString()
-	return e.startNotificationTurnLocked(ctx, target, runID, wakePrompt, attachmentIDs, providerID, modelID, effort, speed, permMode, queueMode == queuedMessageModeNotification)
+	return e.startNotificationTurnLocked(ctx, target, runID, wakePrompt, attachmentIDs, providerID, modelID, effort, speed, permMode, queueMode == queuedMessageModeNotification, projections...)
 }
 
 func (e *Engine) persistNotificationTurnItem(ctx context.Context, target protocol.Thread, item protocol.TurnItem) (protocol.TurnItem, error) {

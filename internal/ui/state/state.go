@@ -300,6 +300,8 @@ type AppState struct {
 	Tabs         []Tab
 	ActiveTabID  string
 	LastThreadID string // thread context for pages such as Drive
+	reopened     []string // Threads of the last start's tabs that no list had yet.
+	reopenedLate bool     // Their pages no longer wait for the hub.
 	ClosedTabs   []Tab
 
 	// Left Sidebar
@@ -321,7 +323,13 @@ type AppState struct {
 	// goroutine and hands the result back through it.
 	asyncDispatch func(func())
 
-	pendingComposerFocusThreadID string
+	keyboard   keyboardAsk
+	byKeyboard bool // see ByKeyboard
+	// Typing reports whether the user is in a field that takes text.
+	Typing func() bool
+
+	addedProject   string // see ComposeInProject
+	projectAdded   bool   // and the composer that shows has yet to take it
 
 	// Per-Thread Tiling Tree Layouts
 	Layouts map[string]*ThreadLayout
@@ -384,6 +392,9 @@ type AppState struct {
 	UnsentMessages  map[string][]UnsentMessage // failed sends, by thread, on any hub
 	boatWaking      map[string]bool            // Boat host IDs with an in-flight manual wake/connect
 	ActiveMessages  map[string][]protocol.Message
+	chatPlaces      map[string]ChatPlace       // where chats were left scrolled up
+	promptsBefore   map[string]map[string]bool // by thread, see noteSend
+	newestAsked     map[string]int             // by thread, see ShowNewest
 	// turnEndedMessages holds, per thread, the IDs of messages a TurnEnd delta
 	// settled. The daemon persists their final status before that delta, so a
 	// streaming message.list snapshot of one is always stale.
@@ -408,7 +419,6 @@ type AppState struct {
 	// pendingChatQuotes holds "Add to chat" text per thread ("" = Home), see AddToChat.
 	pendingChatQuotes       map[string][]ChatQuote
 	pendingShellCommands    map[shellCommandKey]string
-	shellWantsFocus shellCommandKey
 	PreviewURLs                map[string]string
 	VisualArtifacts            map[string]protocol.VisualArtifact
 	VisualSidePaneIDs          map[string]string
@@ -1225,6 +1235,15 @@ func providersOf(providers []protocol.ProviderInfo, hostID string) []protocol.Pr
 	return out
 }
 
+// CatalogHost is the machine whose models to offer on hostID: the hub, until
+// that machine has reported its own.
+func (s *AppState) CatalogHost(hostID string) string {
+	if s != nil && s.IsRemoteHost(hostID) && len(s.ProvidersForHost(hostID)) == 0 && len(s.ModelsForHost(hostID)) == 0 {
+		return ""
+	}
+	return hostID
+}
+
 // ModelsForHost returns deduplicated models available on hostID, falling back
 // cleanly to local models when hostID is local, empty, or an on-demand cloud provider.
 // For on-demand cloud providers, Linux-sandbox-compatible providers (claude,
@@ -1870,6 +1889,7 @@ func (s *AppState) RemoveThread(id string) {
 	}
 	s.endMessageReads(id)
 	delete(s.ActiveMessages, id)
+	s.forgetChatPlace(id)
 	delete(s.turnEndedMessages, id)
 	delete(s.ActiveTurnItems, id)
 	delete(s.ActiveRequests, id)
@@ -2058,6 +2078,9 @@ func (s *AppState) CompletePendingLaunch(pendingID string, real protocol.Thread)
 	}
 	if s.LastThreadID == pendingID {
 		s.LastThreadID = real.ID
+	}
+	if r := s.ActiveRoute(); r.Kind == RouteThread && r.ID == real.ID {
+		s.askKeyboardFor(r) // Its view is made anew.
 	}
 	s.Touch(DomainThreads, DomainMessages, DomainNav, DomainTiles)
 }

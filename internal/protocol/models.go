@@ -1617,6 +1617,9 @@ type AppPreferences struct {
 	CompactBeforeExpire    *bool   `json:"compactBeforeExpire,omitempty"`
 	CheckCLIUpdates        *bool   `json:"checkCliUpdates,omitempty"`
 	PromptSuggestions      *bool   `json:"promptSuggestions,omitempty"`
+	// WrittenTitles has a small model of a new thread's provider write its title.
+	// On unless set to false.
+	WrittenTitles *bool `json:"writtenTitles,omitempty"`
 	// AutoResumeAfterLimit sends "continue" to a thread whose run failed on a
 	// provider usage limit once that limit resets. On unless set to false.
 	AutoResumeAfterLimit *bool `json:"autoResumeAfterLimit,omitempty"`
@@ -1747,6 +1750,11 @@ func (p AppPreferences) CompactBeforeExpireEnabled() bool {
 // are enabled (defaults to true when unset).
 func (p AppPreferences) CheckCLIUpdatesEnabled() bool {
 	return p.CheckCLIUpdates == nil || *p.CheckCLIUpdates
+}
+
+// WrittenTitlesEnabled reports whether a model writes the titles of new threads.
+func (p AppPreferences) WrittenTitlesEnabled() bool {
+	return p.WrittenTitles == nil || *p.WrittenTitles
 }
 
 // PromptSuggestionsEnabled reports whether ghost prompt prediction suggestions
