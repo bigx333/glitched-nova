@@ -116,16 +116,16 @@ func TestOneLineDoesTheSame(t *testing.T) {
 			}
 			return string(out) + strings.Join(files, " ")
 		}
+		bash3 := strings.HasPrefix(run("echo $BASH_VERSION"), "3.")
 		for _, in := range notJoined {
 			before, after := run(in), run(FormatForPlainTerminal(in))
 			if shell[0] == "dash" && strings.Contains(in, "&>") {
 				// To dash that is "&" and ">", so what comes next doesn't wait.
 				before, after = sortedLines(before), sortedLines(after)
 			}
-			if exec.Command(path, shell[1], "-n", "-c", in).Run() != nil {
-				// The bash of macOS, 3.2, exits with 1 for a syntax error in eval, and with
-				// 2 for the same one outside.
-				before, after = strings.Replace(before, "exit status 2", "exit status 1", 1), strings.Replace(after, "exit status 2", "exit status 1", 1)
+			// The bash of macOS exits with 2 for a syntax error, but with 1 for one in eval.
+			if i := strings.LastIndex(before, "exit status 2"); i >= 0 && bash3 && exec.Command(path, shell[1], "-n", "-c", in).Run() != nil {
+				before = before[:i] + "exit status 1" + before[i+len("exit status 2"):]
 			}
 			if before != after {
 				t.Errorf("%s: %q\nsays %q\nand %q", shell[0], in, before, after)

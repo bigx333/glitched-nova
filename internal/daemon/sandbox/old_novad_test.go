@@ -3,6 +3,7 @@ package sandbox
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -11,7 +12,10 @@ import (
 
 func TestOldNovadLeft(t *testing.T) {
 	now := time.Now()
-	const later = 2 * time.Second // The shell of a Mac, where this test runs too, compares whole seconds.
+	later := 20 * time.Millisecond
+	if runtime.GOOS == "darwin" { // Its shell compares whole seconds. The real command runs on Linux.
+		later = 2 * time.Second
+	}
 	for _, tc := range []struct {
 		name        string
 		token, info time.Time // when the files were written, if they exist

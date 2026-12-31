@@ -264,11 +264,11 @@ func TestHTTPClientReachesATunnel(t *testing.T) {
 func realSSH(t *testing.T, keys, more string) []string {
 	const sshd = "/usr/sbin/sshd"
 	if _, err := os.Stat(sshd); err != nil {
-		t.Skip("no sshd here")
+		noSSHD(t, "no sshd here: %v", err)
 	}
 	me, err := user.Current()
 	if err != nil {
-		t.Skip(err)
+		noSSHD(t, "%v", err)
 	}
 	dir, err := os.MkdirTemp("/tmp", "nova-test-") // ControlPath has a limit too.
 	if err != nil {
@@ -277,7 +277,7 @@ func realSSH(t *testing.T, keys, more string) []string {
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 	for _, key := range []string{"host", "id"} {
 		if out, err := exec.Command("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", filepath.Join(dir, key)).CombinedOutput(); err != nil {
-			t.Skipf("ssh-keygen: %v %s", err, out)
+			noSSHD(t, "ssh-keygen: %v %s", err, out)
 		}
 	}
 	write := func(name, text string) string {
@@ -300,24 +300,25 @@ func realSSH(t *testing.T, keys, more string) []string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = ln.Close() })
-	go func() {
+	var running sync.WaitGroup
+	t.Cleanup(func() { _ = ln.Close(); running.Wait() })
+	running.Go(func() {
 		for {
 			conn, err := ln.Accept()
 			if err != nil {
 				return
 			}
 			if f, err := conn.(*net.TCPConn).File(); err == nil {
-				cmd := exec.Command(sshd, "-i", "-f", server, "-E", log)
+				cmd := exec.CommandContext(t.Context(), sshd, "-i", "-f", server, "-E", log)
 				cmd.Stdin, cmd.Stdout = f, f
 				if cmd.Start() == nil {
-					go func() { _ = cmd.Wait() }()
+					running.Go(func() { _ = cmd.Wait() })
 				}
 				_ = f.Close()
 			}
 			_ = conn.Close()
 		}
-	}()
+	})
 	return []string{"-F", write("config", strings.ReplaceAll(more, "DIR", dir)+fmt.Sprintf("Host box\n HostName 127.0.0.1\n Port %d\n User %s\n IdentityFile %[3]s/id\n UserKnownHostsFile %[3]s/known\n StrictHostKeyChecking accept-new\n",
 		ln.Addr().(*net.TCPAddr).Port, me.Username, dir))}
 }
@@ -330,9 +331,9 @@ func realTunnels(t *testing.T, args []string) *hosts.SSHTunnelManager {
 	return m
 }
 
-// noLogin skips a test whose sshd takes no login, as some containers don't allow
-// it. On a Mac it always works.
-func noLogin(t *testing.T, format string, args ...any) {
+// noSSHD skips a test where there is no sshd that takes a login, as in some
+// containers. On a Mac there always is.
+func noSSHD(t *testing.T, format string, args ...any) {
 	t.Helper()
 	if runtime.GOOS == "darwin" {
 		t.Fatalf(format, args...)
@@ -351,7 +352,7 @@ func TestRealSSHTunnelWithTheUsersConfig(t *testing.T) {
 	args := realSSH(t, "id.pub", fmt.Sprintf("Host box\n IdentitiesOnly yes\n ControlMaster auto\n ControlPath DIR/cm\n ExitOnForwardFailure yes\n LocalForward 127.0.0.1:%d 127.0.0.1:1\n", taken.Addr().(*net.TCPAddr).Port))
 	ssh := func(more ...string) error { return exec.Command("ssh", append(slices.Clone(args), more...)...).Run() }
 	if err := ssh("-o", "BatchMode=yes", "-o", "ClearAllForwardings=yes", "-fN", "box"); err != nil {
-		noLogin(t, "ssh to this sshd: %v", err)
+		noSSHD(t, "ssh to this sshd: %v", err)
 	}
 	endMaster := func() error { return ssh("-O", "exit", "box") }
 	t.Cleanup(func() { _ = endMaster() })
@@ -381,7 +382,7 @@ func TestRealSSHTunnelWithTheUsersConfig(t *testing.T) {
 func TestRealSSHIsRefused(t *testing.T) {
 	const config = "Host box\n IdentitiesOnly yes\n"
 	if out, err := exec.Command("ssh", append(realSSH(t, "id.pub", config), "-o", "BatchMode=yes", "box", "true")...).CombinedOutput(); err != nil {
-		noLogin(t, "ssh to this sshd: %v %s", err, out)
+		noSSHD(t, "ssh to this sshd: %v %s", err, out)
 	}
 	m, box := realTunnels(t, realSSH(t, "host.pub", config)), protocol.HostSSHConfig{Target: "box"}
 	_, err := m.Open(t.Context(), "box", box)
