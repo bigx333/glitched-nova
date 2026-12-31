@@ -161,8 +161,10 @@ func TestComposerThumbnailRemoveButton(t *testing.T) {
 	}
 }
 
+// COMP-19. The entire paste goes out as the file shown in the composer.
 func TestComposerPastedLongTextIsAttached(t *testing.T) {
 	_, ub, tt, _ := imageComposerFixture(t, true)
+	ub.uploadAtt.ID = "pasted-file"
 	const field = "Ask anything, / for commands, @ for context"
 	if err := tt.Click(field); err != nil {
 		t.Fatal(err)
@@ -179,6 +181,16 @@ func TestComposerPastedLongTextIsAttached(t *testing.T) {
 	}
 	if info, _ := tt.AccessNamed(field); info.Value != "" {
 		t.Errorf("%d bytes are in the field too", len(info.Value))
+	}
+	tt.Frame()
+	if _, ok := tt.Find("Remove " + up.Filename); !ok {
+		t.Fatalf("no chip for %s", up.Filename)
+	}
+	if err := tt.Click("Send"); err != nil {
+		t.Fatal(err)
+	}
+	if sent := ub.sentMessages; len(sent) != 1 || sent[0].Text != "" || !slices.Equal(sent[0].AttachmentIDs, []string{"pasted-file"}) {
+		t.Fatalf("sent %+v", sent)
 	}
 }
 
