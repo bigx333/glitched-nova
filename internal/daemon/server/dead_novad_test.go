@@ -285,7 +285,7 @@ func TestUnclearMachineIsNotSetUp(t *testing.T) {
 // A setup failed and left an older novad. That one works, and is slow just now: one
 // check that fails must not end its run.
 func TestSlowOldNovadThatWorksStays(t *testing.T) {
-	const inside = "curl -fsS -m"
+	const inside = "curl -q -fsS -m"
 	h := newTokenHub(t)
 	h.disconnect()
 	h.hub.NoteSetupFailedForTest(t.Context(), h.hostID)
@@ -353,7 +353,7 @@ func TestConnectAndStartLeaveASlowNovadAlone(t *testing.T) {
 				h.box.works.Store(true)
 				h.box.fail.Store("") // /healthz, which has no login
 				h.box.answers.Store(askPort, tc.port)
-				h.box.answers.Store("curl -fsS -m", "timed out")
+				h.box.answers.Store("curl -q -fsS -m", "timed out")
 				h.box.onLaunch(func(run func()) {
 					h.box.works.Store(false)
 					h.box.fail.Store("nobody")
@@ -463,7 +463,7 @@ func TestStopAndStartKeepANovadThatAnswers(t *testing.T) {
 			h.box.hangs.Store(hangs)
 			h.box.recovers.Store(3)
 			if name == "and can't be asked" {
-				h.box.answers.Store("curl -fsS -m", "a proxy's page")
+				h.box.answers.Store("curl -q -fsS -m", "a proxy's page")
 			}
 			launches := len(h.box.launches())
 			if err := h.start(); err != nil || h.box.boots.Load() != 0 || len(h.box.launches()) != launches {
@@ -606,7 +606,7 @@ func TestAnotherNovadIsNotReplaced(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.box.restart()
-	h.box.answers.Store("curl -fsS -m", `{"ready":true,"pid":7,"hostId":"11111111-2222-4333-8444-555555555555"}`)
+	h.box.answers.Store("curl -q -fsS -m", `{"ready":true,"pid":7,"hostId":"11111111-2222-4333-8444-555555555555"}`)
 	before := h.box.bootstraps()
 	for use, do := range map[string]func() error{
 		"message": func() error { return h.hub.PrepareMessageHostForTest(t.Context(), h.hostID) },
@@ -753,7 +753,7 @@ func TestStartChecksTheLoginAtTheNewAddress(t *testing.T) {
 		h.hub.NoteSetupFailedForTest(t.Context(), h.hostID)
 		h.box.address.Store(&fresh.URL)
 		h.box.fail.Store("") // /healthz at the old one
-		h.box.answers.Store("curl -fsS -m", strings.Replace(string(inside), `"activeRuns":0`, `"activeRuns":1`, 1))
+		h.box.answers.Store("curl -q -fsS -m", strings.Replace(string(inside), `"activeRuns":0`, `"activeRuns":1`, 1))
 		before := h.box.bootstraps()
 		if err := h.start(); (err != nil) != refuses || h.box.bootstraps() != before {
 			t.Errorf("refuses %v: %v, set up %d times", refuses, err, h.box.bootstraps()-before)

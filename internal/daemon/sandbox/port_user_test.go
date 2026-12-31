@@ -296,21 +296,20 @@ func TestOnlyAskedNovadGivesNoAnswer(t *testing.T) {
 	if _, err := ask(map[string]string{"PATH": "/nowhere"}); err == nil || errors.Is(err, ErrNoAnswer) {
 		t.Errorf("without a program to ask: %v", err)
 	}
-	home := t.TempDir()
-	if err := os.WriteFile(filepath.Join(home, ".curlrc"), []byte("interface = nosuchif0\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := ask(map[string]string{"PATH": curlOnly(t), "HOME": home}); err == nil || errors.Is(err, ErrNoAnswer) {
-		t.Errorf("with a configuration that stops curl: %v", err)
-	}
 	if _, err := ask(nil); !errors.Is(err, ErrNoAnswer) {
 		t.Errorf("one that hangs: %v", err)
 	}
 	go func() {
 		_ = http.Serve(ln, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{"ready":true,"pid":7}`)) }))
 	}()
-	if health, err := ask(map[string]string{"http_proxy": "http://127.0.0.1:1"}); err != nil || !health.Ready {
-		t.Errorf("with a proxy: %+v, %v", health, err)
+	home := t.TempDir()
+	if err := os.WriteFile(filepath.Join(home, ".curlrc"), []byte("connect-to = \"::127.0.0.1:1\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, env := range []map[string]string{{"http_proxy": "http://127.0.0.1:1"}, {"HOME": home, "PATH": curlOnly(t)}} {
+		if health, err := ask(env); err != nil || !health.Ready {
+			t.Errorf("with %v: %+v, %v", env, health, err)
+		}
 	}
 }
 

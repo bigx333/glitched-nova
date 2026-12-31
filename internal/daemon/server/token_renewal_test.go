@@ -208,7 +208,7 @@ func (b *tokenBox) StartFresh(ctx context.Context, creds map[string]string, id s
 func (b *tokenBox) Exec(ctx context.Context, creds map[string]string, id string, params protocol.SandboxExecParams) (protocol.SandboxExecResult, error) {
 	if b.hangs.Load() {
 		switch cmd := params.Command; {
-		case strings.HasPrefix(cmd, "curl -fsS -m"):
+		case strings.HasPrefix(cmd, "curl -q -fsS -m"):
 			if b.recovers.Load() > 0 && b.recovers.Add(-1) == 0 {
 				b.hangs.Store(false)
 			}
@@ -269,7 +269,7 @@ func (b *tokenBox) Exec(ctx context.Context, creds map[string]string, id string,
 		id, err := os.ReadFile(filepath.Join(b.dir, "host-id"))
 		return protocol.SandboxExecResult{Stdout: string(id)}, err
 	}
-	if answer == "" && strings.HasPrefix(params.Command, "curl -fsS -m") {
+	if answer == "" && strings.HasPrefix(params.Command, "curl -q -fsS -m") {
 		b.mu.Lock()
 		novad, up := b.novad, b.up
 		b.mu.Unlock()
