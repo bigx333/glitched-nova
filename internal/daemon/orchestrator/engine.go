@@ -449,6 +449,8 @@ type activeSession struct {
 	// tool began, see rest.go.
 	idleSince  time.Time
 	toolsSince time.Time
+	// retry is set while the provider doesn't answer and is asked again.
+	retry *protocol.ProviderRetry
 
 	// ledgerNotifications marks Captain notification steers while they are
 	// in the steer ledger (across turns), so a re-dispatch keeps them internal.
@@ -3489,6 +3491,7 @@ func (e *Engine) dispatchTurnToSession(
 	as.dropOpenItemsLocked()
 	as.openRequests = make(map[string]protocol.RuntimeRequest)
 	as.itemOrdinal = 0
+	as.retry = nil
 	as.streamingBlock = ""
 	as.splitBeforeOutput = false
 	as.interleavedAt = time.Time{}
@@ -4773,11 +4776,13 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 
 	switch ev.Kind {
 	case provider.EventTextDelta, provider.EventReasoningDelta:
+		e.noteRetry(ctx, as, nil)
 		e.confirmRunAnswers(ctx, as)
 	case provider.EventToolCallUpdate:
 		// A provider that exits reports the calls still open as failed. A subagent
 		// may still work for an earlier turn.
 		if ev.ToolCallUpdate != nil && ev.ToolCallUpdate.Phase != protocol.TurnPhaseFailed && ev.ToolCallUpdate.ParentID == "" {
+			e.noteRetry(ctx, as, nil)
 			e.confirmRunAnswers(ctx, as)
 		}
 	}
@@ -4813,6 +4818,10 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 
 	case provider.EventBackgroundWork:
 		e.backgroundWorkChanged(as, ev.BackgroundWork)
+		e.liveFactsChanged(ctx, as)
+
+	case provider.EventProviderRetry:
+		e.noteRetry(ctx, as, ev.ProviderRetry)
 
 	case provider.EventCompacting:
 		e.noteTurnCompacts(ctx, as)
@@ -5091,6 +5100,9 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		}
 		if tc.Error != "" {
 			item.Error = tc.Error
+		}
+		if item.Phase == protocol.TurnPhaseFailed && as.stop != stopNothing {
+			item.Error, item.ExitCode = protocol.StoppedByUser, nil
 		}
 		item.UpdatedAt = now
 		if len(tc.Meta) > 0 {
@@ -5501,6 +5513,7 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, ended *turnR
 	}
 
 	compaction := as.takeCompactionLocked()
+	as.retry = nil
 	as.activeRunID = ""
 	as.activeMessageID = ""
 	as.activeTurnID = ""
@@ -5645,7 +5658,10 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, ended *turnR
 	}
 	for _, item := range openItems {
 		item.Phase = itemTerminalPhase
-		if itemTerminalPhase == protocol.TurnPhaseFailed && item.Error == "" {
+		switch {
+		case runStatus == protocol.RunStatusInterrupted:
+			item.Error, item.ExitCode = protocol.StoppedByUser, nil
+		case itemTerminalPhase == protocol.TurnPhaseFailed && item.Error == "":
 			item.Error = firstNonEmpty(errMsg, "turn ended before tool completed")
 		}
 		item.UpdatedAt = now

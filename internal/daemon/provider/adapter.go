@@ -264,6 +264,7 @@ const (
 	EventCompacted          AgentEventKind = "compacted"
 	EventUsageLimits        AgentEventKind = "usage_limits"
 	EventBackgroundWork     AgentEventKind = "background_work"
+	EventProviderRetry      AgentEventKind = "provider_retry"
 	EventPlanUpdated        AgentEventKind = "plan_updated"
 	EventNotice             AgentEventKind = "notice"
 	// The conversation has the session's Instructions.
@@ -294,6 +295,10 @@ type AgentEvent struct {
 
 	// BackgroundWork is all that runs in the background after such a change.
 	BackgroundWork []BackgroundWork `json:"backgroundWork,omitempty"`
+
+	// ProviderRetry says that the provider didn't answer and is asked again. It
+	// is nil once it has.
+	ProviderRetry *protocol.ProviderRetry `json:"providerRetry,omitempty"`
 
 	SessionStarted     *SessionStartedEvent     `json:"sessionStarted,omitempty"`
 	TurnStarted        *TurnStartedEvent        `json:"turnStarted,omitempty"`

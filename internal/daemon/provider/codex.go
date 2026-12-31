@@ -2631,11 +2631,17 @@ func (s *codexSession) handleNotification(method string, params json.RawMessage,
 			Code      string `json:"code"`
 			Message   string `json:"message"`
 			Retryable bool   `json:"retryable"`
+			WillRetry bool   `json:"willRetry"`
 			Error     struct {
-				Message string `json:"message"`
+				Message string                     `json:"message"`
+				Info    json.RawMessage `json:"codexErrorInfo"`
 			} `json:"error"`
 		}
 		_ = json.Unmarshal(params, &p)
+		if p.WillRetry {
+			s.emit(AgentEvent{Kind: EventProviderRetry, ProviderRetry: codexRetry(p.Error.Message, p.Error.Info)})
+			return
+		}
 		msg := p.Message
 		if msg == "" {
 			msg = p.Error.Message
@@ -2653,6 +2659,26 @@ func (s *codexSession) handleNotification(method string, params json.RawMessage,
 			},
 		})
 	}
+}
+
+// codexRetry reads which attempt comes next out of "Reconnecting... 2/5", and what
+// the server answered out of {"responseStreamDisconnected":{"httpStatusCode":503}}.
+func codexRetry(message string, info json.RawMessage) *protocol.ProviderRetry {
+	r := new(protocol.ProviderRetry)
+	if i := strings.LastIndexByte(message, ' '); i >= 0 {
+		if n, _ := fmt.Sscanf(message[i+1:], "%d/%d", &r.Attempt, &r.Of); n != 2 {
+			r.Attempt, r.Of = 0, 0
+		}
+	}
+	var kinds map[string]struct {
+		Status int `json:"httpStatusCode"`
+	}
+	if json.Unmarshal(info, &kinds) == nil {
+		for _, k := range kinds {
+			r.Status = k.Status
+		}
+	}
+	return r
 }
 
 // codexWord is a word that Codex sends as a text or, in newer versions, within

@@ -480,6 +480,10 @@ type Thread struct {
 	LastRunLimit *RunLimit `json:"lastRunLimit,omitempty"`
 	// LastRunStartedAt is when that run began.
 	LastRunStartedAt *time.Time `json:"lastRunStartedAt,omitempty"`
+	// Retry is set while the agent's provider doesn't answer and is asked again.
+	Retry *ProviderRetry `json:"retry,omitempty"`
+	// Background is the work that the agent waits for after its turn.
+	Background []BackgroundTask `json:"background,omitempty"`
 	// WaitingMessage says that the thread has a message that its agent hasn't got.
 	WaitingMessage MessageWait `json:"waitingMessage,omitempty"`
 	// AsksCaptain is set while the last that a crew thread told its Captain is a
@@ -514,6 +518,20 @@ type Thread struct {
 	ArchivedAt      *time.Time      `json:"archivedAt,omitempty"`
 	CreatedAt       time.Time       `json:"createdAt"`
 	UpdatedAt       time.Time       `json:"updatedAt"`
+}
+
+// ProviderRetry says that an agent asks its provider again, as that didn't answer.
+type ProviderRetry struct {
+	Attempt int `json:"attempt,omitempty"`
+	Of      int `json:"of,omitempty"` // how many there are at most
+	Status  int `json:"status,omitempty"` // of the failed answer, as HTTP has it, or 0 without one
+}
+
+// BackgroundTask is something that an agent started and that runs on after its
+// turn. Its name can be empty.
+type BackgroundTask struct {
+	Name      string    `json:"name,omitempty"`
+	StartedAt time.Time `json:"startedAt"`
 }
 
 // TokenUsage records token counts and estimated USD cost for a run or turn.
@@ -682,6 +700,10 @@ const (
 
 // DeniedByUser is the Error of a tool call that the user refused without a word.
 const DeniedByUser = "Denied by user"
+
+// StoppedByUser is the Error of a tool call that ended as the user stopped the
+// agent.
+const StoppedByUser = "Stopped by user"
 
 // TurnItem stores a render-only summary of a tool call, shell command, file
 // change, or subagent invocation. Full raw stdout/stderr lives in the per-thread
