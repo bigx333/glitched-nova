@@ -223,7 +223,7 @@ func TestCodexGetsTheHubsSettings(t *testing.T) {
 		read   string // the rest of the answer to config/read
 		resume string
 		refuse string // what Codex refuses in a start
-		want   []any // the config of each start
+		want   []any  // the config of each start
 	}{
 		"project first":     {&hub, `"result":` + layers, "", "", []any{map[string]any{"web_search": "disabled", plan: true}}},
 		"resumed":           {&hub, `"result":` + layers, "old", "", []any{map[string]any{"web_search": "disabled", plan: true}}},
