@@ -3448,12 +3448,13 @@ func (s *Store) DismissRuntimeRequest(ctx context.Context, id string) error {
 	return s.DismissRuntimeRequestAs(ctx, id, AnswerNone)
 }
 
-// DismissRuntimeRequestAs marks a runtime request dismissed, and says how the
-// agent is to hear of it, as AnswerProjection does.
+// DismissRuntimeRequestAs marks a pending runtime request dismissed, and says how the
+// agent is to hear of it, as AnswerProjection does. One that the user has answered
+// meanwhile keeps the answer: ErrNotFound.
 func (s *Store) DismissRuntimeRequestAs(ctx context.Context, id string, answer AnswerState) error {
 	nowNS := timeToInt64(nowUTC())
 	results, err := s.WriteTx(ctx, []sqlite.Statement{
-		{SQL: `UPDATE runtime_requests SET status = ?, resolved_at = ?, answer_state = ` + answerStateValue + ` WHERE id = ?`, Args: []any{string(protocol.RequestStatusDismissed), nowNS, string(answer), string(answer), id}},
+		{SQL: `UPDATE runtime_requests SET status = ?, resolved_at = ?, answer_state = ` + answerStateValue + ` WHERE id = ? AND status = 'pending'`, Args: []any{string(protocol.RequestStatusDismissed), nowNS, string(answer), string(answer), id}},
 	})
 	if err != nil {
 		return err
