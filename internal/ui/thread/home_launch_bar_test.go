@@ -293,6 +293,9 @@ func TestHomeBranchesLoadPerHost(t *testing.T) {
 		t.Fatalf("choose linux-box: %v", err)
 	}
 	tt.Frame()
+	// NEW-03. All three parts of the destination show before sending.
+	mustAccess(t, tt, "Host: linux-box")
+	mustAccess(t, tt, "Project: linux-repo")
 	mustAccess(t, tt, "Branch: remote-branch")
 	if !slices.ContainsFunc(mb.branchCalls, func(p protocol.GitStatusParams) bool {
 		return p.HostID == "host-linux-1" && p.WorktreePath == root
