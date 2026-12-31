@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -240,7 +241,8 @@ func TestAntigravityTellsAResumedConversation(t *testing.T) {
 		if got := callsOf(calls, "session/prompt"); len(got) != 1 || strings.Contains(got[0], "New role.") != (method == "session/load") {
 			t.Errorf("%s: the message was %s", method, got)
 		}
-		if len(told) != 1 {
+		// A new one isn't noted as told, as only this process has them.
+		if len(told) != map[string]int{"session/load": 1}[method] {
 			t.Errorf("%s: said %d times that it was told", method, len(told))
 		}
 	}
@@ -279,8 +281,28 @@ func TestAntigravityTellsAResumedConversation(t *testing.T) {
 
 // What went with a message isn't the user's when Nova imports the conversation.
 func TestImportLeavesOutInstructions(t *testing.T) {
-	raw, _ := json.Marshal([]map[string]string{{"type": "input_text", "text": asInstructions("New role.")}, {"type": "input_text", "text": "hi"}})
-	if got := extractCodexMessageContent(raw, true); got != "hi" {
-		t.Errorf("the user said %q", got)
+	was, now := sections("Role", "Old."), sections("Role", "New.")
+	for message, want := range map[string]string{
+		asInstructions(SessionRequest{Instructions: now}.instructionsUpdate()) + "\nhi":                                                 "hi",
+		asInstructions(SessionRequest{Instructions: now, InstructionsTold: FingerprintInstructions(was)}.instructionsUpdate()) + "\nhi": "hi",
+		"[System Instructions]\nan example of the user\n[/System Instructions]":                                                         "[System Instructions]\nan example of the user\n[/System Instructions]",
+	} {
+		file := filepath.Join(t.TempDir(), "rollout.jsonl")
+		for _, record := range []map[string]any{
+			{"type": "response_item", "payload": map[string]any{"type": "message", "role": "user", "content": []map[string]string{{"type": "input_text", "text": message}}}},
+			{"type": "event_msg", "payload": map[string]any{"type": "user_message", "message": message}},
+		} {
+			raw, _ := json.Marshal(record)
+			if err := os.WriteFile(file, append(raw, '\n'), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			got, err := parseCodexSessionFile(t.Context(), file, time.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(got.Messages) != 1 || got.Messages[0].Text != want || got.Thread.Title != cleanTitle(want) {
+				t.Errorf("%s: imported %+v titled %q, want %q", record["type"], got.Messages, got.Thread.Title, want)
+			}
+		}
 	}
 }

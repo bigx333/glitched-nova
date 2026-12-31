@@ -28,6 +28,9 @@ func JoinInstructions(sections []InstructionSection) string {
 // have earlier ones.
 const instructionsNow = "These are Glitched Nova's instructions as they are now. They replace all that Glitched Nova gave you earlier in this conversation.\n\n"
 
+// instructionsChanged comes before the sections that changed.
+const instructionsChanged = "Glitched Nova's instructions have changed. Each section here replaces the earlier one of that name, and the others still apply."
+
 // InstructionsTold is what a conversation was last told: a fingerprint of each
 // section's text by its name. It is nil for one of which that isn't known.
 type InstructionsTold map[string]string
@@ -66,7 +69,7 @@ func (r SessionRequest) instructionsUpdate() string {
 	if b.Len() == 0 {
 		return ""
 	}
-	return "Glitched Nova's instructions have changed. Each section here replaces the earlier one of that name, and the others still apply." + b.String()
+	return instructionsChanged + b.String()
 }
 
 // asInstructions marks text, in a message, as Nova's rather than the user's. It is
@@ -77,7 +80,13 @@ func asInstructions(text string) string {
 
 const instructionsStart, instructionsEnd = "[System Instructions]\n", "\n[/System Instructions]"
 
-// isInstructions says whether text is one that asInstructions made.
-func isInstructions(text string) bool {
-	return strings.HasPrefix(text, instructionsStart) && strings.HasSuffix(text, instructionsEnd)
+// withoutInstructions returns a message without the update that it begins with, if
+// there is one.
+func withoutInstructions(message string) string {
+	if strings.HasPrefix(message, instructionsStart+instructionsNow) || strings.HasPrefix(message, instructionsStart+instructionsChanged) {
+		if _, rest, ok := strings.Cut(message, instructionsEnd); ok {
+			return strings.TrimPrefix(rest, "\n")
+		}
+	}
+	return message
 }

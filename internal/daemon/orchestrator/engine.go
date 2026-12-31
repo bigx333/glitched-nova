@@ -7357,15 +7357,6 @@ func formatCrewRolePrompt(captain *protocol.Thread, prefs protocol.AppPreference
 	)
 }
 
-// roleHeading is the heading of a role that the user wrote as custom. Nova's own
-// have one.
-func roleHeading(custom string) string {
-	if strings.TrimSpace(custom) != "" {
-		return "Your role"
-	}
-	return ""
-}
-
 // instructionSections returns what Nova tells the agent of thread, by sections.
 func (e *Engine) instructionSections(
 	ctx context.Context,
@@ -7396,15 +7387,15 @@ func (e *Engine) instructionSections(
 	}
 
 	if thread.Kind == protocol.ThreadKindSubagent && thread.CaptainID == "" {
-		add(roleHeading(""), formatSubagentRolePrompt(thread))
+		add("Your role", formatSubagentRolePrompt(thread))
 	} else if thread.Kind == protocol.ThreadKindCaptain {
-		add(roleHeading(prefs.CaptainPrompt), formatCaptainRolePrompt(thread, prefs))
+		add("Your role", formatCaptainRolePrompt(thread, prefs))
 	} else if thread.CaptainID != "" && thread.CaptainID != thread.ID {
 		if capThread, err := e.store.GetThread(ctx, thread.CaptainID); err == nil {
-			add(roleHeading(prefs.CrewPrompt), formatCrewRolePrompt(&capThread, prefs))
+			add("Your role", formatCrewRolePrompt(&capThread, prefs))
 		} else if c, err := e.store.CrewCaptain(ctx, thread.ID); err == nil {
 			captain := protocol.Thread{ID: c.CaptainID, Title: c.Title, CaptainMeta: &protocol.CaptainMeta{Alias: c.Alias}}
-			add(roleHeading(prefs.CrewPrompt), formatCrewRolePrompt(&captain, prefs))
+			add("Your role", formatCrewRolePrompt(&captain, prefs))
 			add("Your Captain's machine", captainElsewhereNote)
 		}
 	}

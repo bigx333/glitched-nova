@@ -1406,10 +1406,9 @@ func (s *acpSession) handshake(ctx context.Context) error {
 			// already has takes the new ones.
 			s.tellInstructions = s.req.instructionsUpdate()
 			s.untold = s.tellInstructions != ""
-		case appends:
-			s.untold = true
-		default:
+		case !appends:
 			s.tellInstructions, s.untold = instructions, true
+			// Otherwise they aren't in the conversation itself, so the next start tells it all.
 		}
 	}
 	s.cost = newCostMeter(s.adapter.DriverID(), map[bool]string{true: sid}[resumed])
