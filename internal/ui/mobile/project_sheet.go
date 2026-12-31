@@ -660,7 +660,9 @@ func renderProjectBrowseTab(st *state.AppState, s *Shell, th *protocol.Thread, c
 	}
 
 	rpcHostID := projectRPCHostID(st, curHostID)
-	inspectTypedPath(st, s, rpcHostID)
+	if s.folderOf.ID == "" { // The sheet outlives its closing for a moment, when the path to add is back.
+		inspectTypedPath(st, s, rpcHostID)
+	}
 	ui.Watch(func() bool {
 		_ = s.track()
 		return s.folderOf.ID == "" && s.projectSheetSig.Get() && (!s.ProjectCheckoutsLoaded || s.ProjectCheckoutsHostID != rpcHostID) && !s.ProjectCheckoutsLoading
