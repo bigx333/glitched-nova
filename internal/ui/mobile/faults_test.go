@@ -131,6 +131,29 @@ func TestConnectionProblemIsShown(t *testing.T) {
 	}
 }
 
+// An open chat says it too, one from a list as well as that of the Chat tab.
+func TestConnectionProblemIsShownInAChat(t *testing.T) {
+	for _, tab := range []bool{false, true} {
+		_, st, sh, tt := faultRig(t)
+		if tab {
+			sh.openTab(TabChat)
+		}
+		sh.ActiveThreadID = st.Threads[0].ID
+		sh.touch()
+		advanceFrames(tt, 600*time.Millisecond)
+		st.Connection = state.ConnReconnecting
+		st.Touch(state.DomainConnection)
+		advanceFrames(tt, 200*time.Millisecond)
+		wantNoTexts(t, tt, "Reconnecting to hub")
+		advanceFrames(tt, reconnectGrace)
+		wantTexts(t, tt, "Reconnecting to hub (Prod VPS)")
+		st.Connection = state.ConnConnected
+		st.Touch(state.DomainConnection)
+		advanceFrames(tt, 200*time.Millisecond)
+		wantNoTexts(t, tt, "Reconnecting to hub")
+	}
+}
+
 func TestInboxSaysWhyAThreadFailed(t *testing.T) {
 	_, st, _, tt := faultRig(t)
 	th := protocol.Thread{ID: "bad", Title: "Broken", Status: protocol.ThreadStatusError, LastError: "rate limit exceeded", UpdatedAt: time.Now()}

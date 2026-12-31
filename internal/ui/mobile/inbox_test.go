@@ -453,6 +453,37 @@ func TestInboxSearchFindsSubagents(t *testing.T) {
 	wantNoTexts(t, tt, "Parser of")
 }
 
+// The search finds threads on every tab, whichever is open.
+func TestInboxSearchFindsThreadsOfAllTabs(t *testing.T) {
+	st, sh, tt := settledPhone(t, 1)
+	st.UpsertThread(protocol.Thread{ID: "w", Title: "Busy thread", Status: protocol.ThreadStatusWorking})
+	st.UpsertThread(protocol.Thread{ID: "i", Title: "Idle thread", Status: protocol.ThreadStatusIdle})
+	st.Touch(state.DomainThreads)
+	for _, bucket := range []string{bucketInbox, bucketWorking, bucketSettled} {
+		sh.ActivityBucket = bucket
+		sh.searchQuerySig.Set("thread")
+		advanceFrames(tt, 300*time.Millisecond)
+		wantTexts(t, tt, "Inbox, 1, expanded", "Idle thread", "Working, 1, expanded", "Busy thread", "Settled, 1, expanded", "Settled thread 0")
+		wantNoTexts(t, tt, "Filter Working")
+		sh.searchQuerySig.Set("")
+		advanceFrames(tt, 300*time.Millisecond)
+		wantTexts(t, tt, "Filter Working")
+	}
+}
+
+func TestInboxSaysThatThreadsLoad(t *testing.T) {
+	st, _, tt := settledPhone(t, 0)
+	st.Threads, st.ThreadsListed = nil, false
+	st.Touch(state.DomainThreads)
+	advanceFrames(tt, 300*time.Millisecond)
+	wantTexts(t, tt, "Loading threads…")
+	wantNoTexts(t, tt, "zero", "No settled")
+	st.ShowThreads(nil)
+	st.Touch(state.DomainThreads)
+	advanceFrames(tt, 300*time.Millisecond)
+	wantNoTexts(t, tt, "Loading threads…")
+}
+
 // A query that finds nothing also ends the folds of the one before it.
 func TestInboxFoldsEndWithTheirQuery(t *testing.T) {
 	st, sh, tt := settledPhone(t, 2)

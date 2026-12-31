@@ -90,6 +90,12 @@ func TestHomeStartersFollowStateAndOnlyFillComposer(t *testing.T) {
 func TestHomeSetupChecklist(t *testing.T) {
 	st, _ := homeTestState()
 	tt := homeTester(t, st)
+	if tt.HasText("Get started") {
+		t.Fatal("the checklist shows before the hub said which projects there are")
+	}
+	st.ShowProjects(st.StartProjectRead(), protocol.ProjectListResult{})
+	st.Touch(state.DomainData)
+	tt.Frame()
 
 	if !tt.HasText("Get started") || !tt.HasText("1 of 3") || tt.HasText("Explain this codebase") {
 		t.Fatalf("expected the checklist with the provider step done; texts=%q", tt.Texts())

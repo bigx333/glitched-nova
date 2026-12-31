@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	s "github.com/egoist/mygo/style"
@@ -513,7 +514,7 @@ func PaletteItems(st *state.AppState, query string, can func(PaletteItem) bool) 
 	if !pq.actionsOnly && len(pq.terms) > 0 && kindFilter == "" {
 		prompt := strings.Join(pq.words, " ")
 		add(PaletteItem{
-			ID:       "quick-new-thread",
+			ID:       quickNewThread,
 			Category: "Quick start",
 			Title:    "New thread: " + pq.rawText,
 			Subtitle: "Start a local agent thread",
@@ -849,8 +850,28 @@ func PaletteItems(st *state.AppState, query string, can func(PaletteItem) bool) 
 	return items
 }
 
-// byName puts what is called just that first, then what starts with it, and
-// leaves the rest in its order. Subagents stay below their thread.
+const quickNewThread = "quick-new-thread"
+
+// startsAWord reports whether part is in text at the start of a word.
+func startsAWord(text, part string) bool {
+	for from := 0; ; {
+		i := strings.Index(text[from:], part)
+		if i < 0 {
+			return false
+		}
+		if i += from; i == 0 {
+			return true
+		}
+		if r, _ := utf8.DecodeLastRuneInString(text[:i]); !unicode.IsLetter(r) && !unicode.IsDigit(r) {
+			return true
+		}
+		_, n := utf8.DecodeRuneInString(text[i:])
+		from = i + n
+	}
+}
+
+// byName puts what is called just that first, then what starts with it, then
+// what has a word that starts with it, and leaves the rest in its order. Subagents stay below their thread.
 func byName(items []PaletteItem, words []string) []PaletteItem {
 	name := strings.ToLower(strings.Join(words, " "))
 	if name == "" {
@@ -858,7 +879,10 @@ func byName(items []PaletteItem, words []string) []PaletteItem {
 	}
 	rank := func(it PaletteItem) int {
 		title := strings.ToLower(strings.TrimSpace(it.Title))
-		best := 2
+		if it.ID == quickNewThread {
+			return 3 // It has the words because they were typed.
+		}
+		best := 3
 		names := []string{title}
 		if it.Category == "Issues" || it.Category == "Pull requests" { // Their number comes first.
 			number, rest, _ := strings.Cut(title, " ")
@@ -869,7 +893,9 @@ func byName(items []PaletteItem, words []string) []PaletteItem {
 				return 0
 			}
 			if strings.HasPrefix(n, name) {
-				best = 1
+				best = min(best, 1)
+			} else if startsAWord(n, name) {
+				best = min(best, 2)
 			}
 		}
 		return best

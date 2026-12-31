@@ -912,9 +912,11 @@ func renderPushedThreadScreen(st *state.AppState, s *Shell) {
 	navBar("mobile-pushed-header", titleFn, func() {
 		backButton(st, s, "mobile-back-btn")
 	}, func(func() float32) {
-		// The machine and its state are in the row under the composer.
+		// The machine is in the row under the composer.
 		renderThreadMenuButton(st, s)
 	})
+
+	renderConnectionProblem(st, s)
 
 	ui.Box().Key("mobile-pushed-body").
 		Style(style.Grow(1), style.Basis(0), style.Width(style.Fill)).
@@ -1197,7 +1199,7 @@ func renderConnectionProblem(st *state.AppState, s *Shell) {
 	ui.DynamicOn(func() string {
 		_ = st.Track(state.DomainData)
 		tab, page := s.activeTabSig.Get(), s.shownPage()
-		if connection() == state.ConnReconnecting && !waited.Get() || tab == TabIssues || s.chatOnTab(st) ||
+		if connection() == state.ConnReconnecting && !waited.Get() || tab == TabIssues && s.ActiveThreadID == "" ||
 			page != (PageRef{}) && page != (PageRef{Key: machinesPage}) {
 			return ""
 		}

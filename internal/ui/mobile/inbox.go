@@ -14,6 +14,7 @@ import (
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
+	"glitched-nova/internal/ui/thread"
 	"glitched-nova/internal/ui/threads"
 )
 
@@ -84,6 +85,9 @@ func renderInboxTab(st *state.AppState, s *Shell) {
 						_ = s.track()
 						_ = s.searchQuerySig.Get()
 						_ = st.Track(state.DomainThreads, state.DomainData)
+						if strings.TrimSpace(s.SearchQuery) != "" {
+							return // The results are of all of them.
+						}
 						bucket := activeMobileBucket(s)
 						counts := countActivityBuckets(st, s.SearchQuery, c.Now())
 						renderActivityBucketBar(s, bucket, counts)
@@ -134,15 +138,24 @@ type inboxView struct {
 func newInboxView(st *state.AppState, s *Shell, now time.Time) inboxView {
 	_ = s.track()
 	bucket, folds := activeMobileBucket(s), perHub(s, newGroupsUI).foldsFor(s.SearchQuery) // also if it finds nothing
-	shown := filterBucketThreads(st, s.SearchQuery, bucket, now)
-	if len(shown) == 0 {
+	var groups []state.ThreadGroup
+	of := func(state.ThreadGroup) string { return bucket }
+	if strings.TrimSpace(s.SearchQuery) == "" {
+		groups = inboxGroups(st, bucket, filterBucketThreads(st, "", bucket, now))
+	} else {
+		groups = foundGroups(st, s.SearchQuery, now)
+		of = func(g state.ThreadGroup) string { return g.Key }
+	}
+	groups = st.ShowGroups("inbox", bucket+"\n"+s.SearchQuery+"\n"+st.SidebarView(), groups)
+	if len(groups) == 0 {
 		return inboxView{items: []inboxItem{{key: "empty-" + bucket, bucket: bucket}}}
 	}
-	v := inboxView{threads: make(map[string]protocol.Thread, len(shown))}
+	v := inboxView{threads: make(map[string]protocol.Thread)}
 	subagents := st.SubagentsByParent()
 	childrenOf := func(id string) []protocol.Thread { return subagents[id] }
 	found := st.SubagentSearch(s.SearchQuery, "")
-	for i, g := range inboxGroups(st, bucket, shown) {
+	for i, g := range groups {
+		bucket := of(g)
 		v.items = append(v.items, inboxItem{key: "group-" + g.Key, bucket: bucket, group: g.Key, title: g.Title, count: fmt.Sprint(len(g.Threads)), first: i == 0})
 		if g.Key != needsYouGroup && folds[g.Key] {
 			continue
@@ -157,11 +170,28 @@ func newInboxView(st *state.AppState, s *Shell, now time.Time) inboxView {
 	return v
 }
 
+// foundGroups are the threads that the query finds, whatever tab they are on, by
+// tab.
+func foundGroups(st *state.AppState, query string, now time.Time) (out []state.ThreadGroup) {
+	for _, bucket := range []string{bucketInbox, bucketWorking, bucketSnoozed, bucketSettled} {
+		var found []protocol.Thread
+		for _, part := range inboxGroups(st, bucket, filterBucketThreads(st, query, bucket, now)) {
+			found = append(found, part.Threads...)
+		}
+		if len(found) > 0 {
+			out = append(out, state.ThreadGroup{Key: bucket, Title: bucketDisplayTitle(bucket), Threads: found})
+		}
+	}
+	return out
+}
+
 // renderInboxList draws the open list. Only the rows in view are made, and each
 // follows its thread by itself.
 func renderInboxList(st *state.AppState, s *Shell) {
 	c := ui.Current()
+	touches := ui.NewSignal(0)
 	view := ui.NewMemoFunc(func() inboxView {
+		_ = touches.Get()
 		_ = s.track()
 		_ = s.searchQuerySig.Get()
 		_ = st.Track(state.DomainThreads, state.DomainData, state.DomainSidebar)
@@ -215,6 +245,7 @@ func renderInboxList(st *state.AppState, s *Shell) {
 				ui.Dynamic(func() {
 					_ = s.track()
 					_ = s.searchQuerySig.Get()
+					_ = st.Track(state.DomainThreads, state.DomainConnection)
 					renderInboxEmpty(st, s, it.bucket)
 				})
 			})
@@ -223,6 +254,19 @@ func renderInboxList(st *state.AppState, s *Shell) {
 		// At the top, what comes first shows. Further down, the rows in view stay.
 		KeepOffset(func() bool { return s.InboxScroll.Y() <= 0 }).
 		Key("mobile-inbox-scroll").
+		// The rows stay where they are under a finger.
+		ObserveInput(func(ev ui.InputEvent) {
+			switch ev.Kind {
+			case ui.InputPointerDown:
+				st.HoldRows(true)
+			case ui.InputPointerUp:
+				c.Post(func() { // After the tap.
+					if st.HoldRows(false) {
+						touches.Set(touches.Peek() + 1)
+					}
+				})
+			}
+		}).
 		TrackScroll(s.InboxScroll).
 		PullToRefresh(s.Refreshing, func() { refreshAll(st, s) }).
 		Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(0, ScreenMargin, 96, ScreenMargin))
@@ -288,6 +332,8 @@ func renderInboxEmpty(st *state.AppState, s *Shell, bucket string) {
 	}
 	if strings.TrimSpace(s.SearchQuery) != "" {
 		spec = theme.EmptyStateSpec{Icon: "magnifyingglass", Title: "No matching threads.", Body: "Try another keyword or clear your search."}
+	} else if unknown := st.ThreadsUnknown(); unknown != "" {
+		spec = theme.EmptyStateSpec{Icon: "tray.full", Title: unknown}
 	} else {
 		switch bucket {
 		case bucketWorking:
@@ -504,7 +550,7 @@ func threadRow(st *state.AppState, p theme.Palette, th protocol.Thread, title st
 			}
 			Label(RowTitle, title, titleCol).Style(style.MaxLines(2), style.Grow(1), style.Basis(0), style.MinWidth(0))
 			if ago := shortAgo(c.Now(), threadActivityTime(th)); ago != "" {
-				theme.Tabular(theme.Label(theme.Readout, ago, p.TextMuted)).Style(style.SingleLine(true), style.NoShrink(true), style.Margin(2, 0, 0, 0))
+				theme.Tabular(theme.Readout.Apply(ui.Text(thread.FollowTime(func() time.Time { return threadActivityTime(th) }, shortAgo)))).Style(style.TextColor(p.TextMuted), style.SingleLine(true), style.NoShrink(true), style.Margin(2, 0, 0, 0))
 			}
 		})
 		renderRowDetails(parts)

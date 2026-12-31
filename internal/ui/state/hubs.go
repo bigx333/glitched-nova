@@ -192,7 +192,7 @@ func (s *AppState) SwitchToHub(hub HubProfileView) {
 	}
 	s.Projects, s.projectsOff = nil, nil
 	s.Worktrees = nil
-	s.Threads = nil
+	s.Threads, s.ThreadsListed, s.still = nil, false, stillRows{}
 	s.Archived = ArchivedThreads{}
 	s.Subagents = nil
 	s.ActiveReplyActions = make(map[string][]protocol.ReplyAction)

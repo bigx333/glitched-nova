@@ -168,6 +168,7 @@ func TestSidebarDragReordersFlatThreadsAndPersists(t *testing.T) {
 	}
 
 	// A refresh brings threads back in default order, plus a new one.
+	tt.MoveTo(ui.Point{X: 900, Y: 400})
 	st.Threads = append([]protocol.Thread{{ID: "n", Title: "New task", Status: protocol.ThreadStatusIdle, UpdatedAt: time.Now()}}, reorderThreads()...)
 	st.Touch(state.DomainThreads, state.DomainData)
 	tt.Frame()
@@ -202,6 +203,7 @@ func TestSidebarDragReordersWithinProject(t *testing.T) {
 		t.Fatalf("no-op drop saved; %d saves", n)
 	}
 	// An untouched project still follows fresh activity order from the daemon.
+	tt.MoveTo(ui.Point{X: 900, Y: 400})
 	refreshed := reorderThreads()
 	refreshed[2], refreshed[3] = refreshed[3], refreshed[2] // Delta now newer than Charlie
 	st.Threads = refreshed
