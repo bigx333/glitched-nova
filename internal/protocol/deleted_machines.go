@@ -86,7 +86,9 @@ func (p SandboxDeletePreview) AgreeID() string {
 	}
 	work := strconv.Itoa(p.WorkingThreads)
 	if p.WorkingUnknown {
-		work = "unknown"
+		// A pending call can leave additional work unknown while we
+		// still know which runs are already on the machine.
+		work = "unknown-" + work
 	}
 	// Mark even an empty list, so the hub can tell a new risk from an
 	// older app that cannot send the list back.
@@ -133,9 +135,10 @@ func (p SandboxDeletePreview) CoveredBy(id string) bool {
 	case "-unknown":
 		return p.WorkingUnknown || p.WorkingThreads == 0
 	}
+	work, unknown := strings.CutPrefix(work, "-unknown")
 	count, ok := strings.CutPrefix(work, "-")
 	n, err := strconv.Atoi(count)
-	return ok && err == nil && !p.WorkingUnknown && n >= p.WorkingThreads
+	return ok && err == nil && (!p.WorkingUnknown || unknown) && n >= p.WorkingThreads
 }
 
 // AgreeTo adds the user's yes to what p says. It replaces an earlier one about

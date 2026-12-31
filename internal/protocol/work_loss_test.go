@@ -91,6 +91,20 @@ func TestSandboxAgreementOnlyCoversTheListedLosses(t *testing.T) {
 	}
 }
 
+func TestSandboxAgreementKeepsKnownRunsWhenACallIsPending(t *testing.T) {
+	p := SandboxDeletePreview{SandboxID: "box", WorkingThreads: 1, WorkingUnknown: true, LossIDs: []string{"run", "pending"}}
+	yes := p.AgreeID()
+	p.WorkingUnknown = false
+	p.LossIDs = []string{"run"}
+	if !p.CoveredBy(yes) {
+		t.Error("the unfinished call ended, but the same approved run is still working")
+	}
+	p.LossIDs = []string{"another run"}
+	if p.CoveredBy(yes) {
+		t.Error("unknown activity authorized a different run")
+	}
+}
+
 // The last answer about a sandbox is the one that counts.
 func TestAgreeToReplacesWhatWasSaidBefore(t *testing.T) {
 	a, b := SandboxDeletePreview{SandboxID: "a", Copy: SandboxCopyCurrent}, SandboxDeletePreview{SandboxID: "b", Copy: SandboxCopyCurrent}

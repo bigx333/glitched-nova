@@ -599,6 +599,20 @@ func TestDeleteLastChatDoesNotCoverANewerMessage(t *testing.T) {
 	}
 }
 
+func TestDeleteLastChatStillCoveredWhenWorkFinishes(t *testing.T) {
+	t.Parallel()
+	h := newSandboxHub(t, protocol.SandboxProviderBoat, true)
+	last := h.thread("Last", 1)
+	h.startWork(last.ID)
+	p := agreedThreadDelete(t, last.ID, h.delete(protocol.MethodThreadDelete, last.ID))
+	if err := h.peer.Store().UpdateThreadRuntimeState(h.ctx, last.ID, protocol.ThreadStatusIdle, "", false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.cli.ThreadDeleteWith(h.ctx, p); err != nil {
+		t.Fatalf("the work finished without any new messages: %v", err)
+	}
+}
+
 func TestDeleteChecksForFinishedChatsAfterCopy(t *testing.T) {
 	t.Parallel()
 	h := newSandboxHub(t, protocol.SandboxProviderBoat, false)
