@@ -242,6 +242,25 @@ func TestHiddenToolNameStillDecides(t *testing.T) {
 	}
 }
 
+// The apps show a text that is the output and the error once. Two that only begin
+// alike have to stay different, with the reason at the end of the error.
+func TestCutErrorStaysApartFromTheOutput(t *testing.T) {
+	long := strings.Repeat("a line of the log\n", 100)
+	for name, tc := range map[string]struct {
+		output, failed string
+		same           bool
+	}{
+		"same":  {long + "boom", long + "boom", true},
+		"alike": {long + "OK", long + "boom", false},
+		"short": {"OK", "boom", false},
+	} {
+		tu := filterToolInput(provider.AgentEvent{ToolCallUpdate: &provider.ToolCallUpdateEvent{ToolName: "Bash", OutputPreview: tc.output, Error: tc.failed}}, nil).ToolCallUpdate
+		if (tu.Error == tu.OutputPreview) != tc.same || !tc.same && !strings.HasSuffix(tu.Error, "boom") || len(tu.Error) > maxAdapterText {
+			t.Errorf("%s: output %q, error %q", name, tu.OutputPreview, tu.Error)
+		}
+	}
+}
+
 // An agent of ACP may end a call, or go on with it, without all of what it told
 // while the call was coming in. Its adapter then repeats what there was.
 func TestCallThatStaysIncompleteKeepsNoPartOfASecret(t *testing.T) {

@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -53,23 +52,28 @@ func HasToolOutput(st *state.AppState, threadID string, item protocol.TurnItem) 
 // it is only the reason, all of it that there is.
 func ToolResult(st *state.AppState, threadID string, item protocol.TurnItem, names toolview.Names) (fields []toolview.Field, text, failed string) {
 	out := ToolOutput(st, threadID, item)
-	if isError(out, item.Error) {
-		return nil, "", strings.TrimSpace(out)
+	if both := outputAndError(out, item); both != "" {
+		return nil, "", both
 	}
 	fields, text = toolview.Result(out, names)
 	return fields, text, item.Error
 }
 
-// The hub keeps this much of the start of an error, with "..." after it.
-const maxError = 500
-
-func isError(out, failed string) bool {
-	out, failed = strings.TrimSpace(out), strings.TrimSpace(failed)
-	if failed == "" || out == failed {
-		return failed != ""
+// outputAndError returns the text that is both what a call gave and why it
+// failed, all of it that there is, or "". out is what the app has of the output.
+func outputAndError(out string, item protocol.TurnItem) string {
+	out, preview, failed := strings.TrimSpace(out), strings.TrimSpace(item.OutputPreview), strings.TrimSpace(item.Error)
+	switch {
+	case failed == "":
+		return ""
+	case out == failed,
+		// The hub cuts both in the same way, and the app may have more of it.
+		preview == failed && strings.HasPrefix(out, strings.TrimSuffix(failed, "...")):
+		return out
+	case out == preview && len(item.OutputPreview) >= maxPreview && strings.HasSuffix(failed, preview):
+		return failed // An older hub kept all of the error.
 	}
-	start, isCut := strings.CutSuffix(failed, "...")
-	return isCut && len(failed) >= maxError-utf8.UTFMax && strings.HasPrefix(out, start) // It isn't cut within a letter.
+	return ""
 }
 
 // OffersFullOutput reports whether the output of a tool call can be loaded. Not

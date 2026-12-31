@@ -157,28 +157,32 @@ func TestDeniedCallSaysSo(t *testing.T) {
 func TestFailedCallShowsItsErrorOnce(t *testing.T) {
 	long := strings.Repeat("a line of the build\n", 400) + "the last line"
 	for name, tc := range map[string]struct {
-		output, failed, want string
-		times                int
+		output, live, failed, want string
 	}{
-		"same":      {"Exit code 3\nboom", "Exit code 3\nboom", "boom", 1},
-		"cut":       {long, long[:497] + "...", "the last line", 1},
-		"different": {"compiling\nboom", "exit code 3", "exit code 3", 1},
-		"no output": {"", "boom", "boom", 1},
+		"same":      {"Exit code 3\nboom", "", "Exit code 3\nboom", "boom"},
+		"cut":       {long[:497] + "...", long, long[:497] + "...", "the last line"},
+		"old hub":   {long[len(long)-4096:], "", long, "the last line"},
+		"alike":     {long[:497] + "...", long, "..." + long[:400] + "why", "why"},
+		"different": {"compiling\nboom", "", "exit code 3", "exit code 3"},
+		"no output": {"", "", "boom", "boom"},
 	} {
-		_, tt := toolRowChat(t, &mockBackend{}, 920, protocol.TurnItem{
+		st, tt := toolRowChat(t, &mockBackend{}, 920, protocol.TurnItem{
 			ID: "f", Kind: protocol.TurnItemCommand, Phase: protocol.TurnPhaseFailed, ToolName: "Bash", InputSummary: "make", OutputPreview: tc.output, Error: tc.failed,
 		})
+		if tc.live != "" {
+			st.CommandOutputs = map[state.ItemKey]state.CommandOutput{{ThreadID: "thr-rows", ItemID: "f"}: {Text: tc.live}}
+		}
 		clickText(t, tt, "Ran a command · 1 failed")
 		clickText(t, tt, "Ran make")
 		tt.Frame()
 		texts := strings.Join(tt.Texts(), "\n")
-		if n := strings.Count(texts, tc.want); n != tc.times {
+		if n := strings.Count(texts, tc.want); n != 1 {
 			t.Errorf("%s: %q stands there %d times: %q", name, tc.want, n, tt.Texts())
 		}
 		if name == "different" && !strings.Contains(texts, "compiling") {
 			t.Errorf("the output is gone: %q", tt.Texts())
 		}
-		if name == "cut" && (strings.Count(texts, "a line of the build") > 12 || !tt.HasText("more lines")) {
+		if (name == "cut" || name == "old hub") && (strings.Count(texts, "a line of the build") > 12 || !tt.HasText("more lines")) {
 			t.Errorf("all of a long error shows: %d lines", strings.Count(texts, "a line of the build"))
 		}
 	}
