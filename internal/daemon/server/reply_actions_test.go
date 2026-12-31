@@ -13,6 +13,7 @@ import (
 	"glitched-nova/internal/daemon/captaintest"
 	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/daemon/server"
+	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
 )
 
@@ -574,5 +575,34 @@ func TestReplyAction_FolderReplacedByLinkIsRefused(t *testing.T) {
 	}
 	if _, err := f.full.ReplyActionPress(ctx, protocol.ReplyActionPressParams{ActionID: res.Actions[0].ID}); err == nil || !strings.Contains(err.Error(), "no longer the folder") {
 		t.Fatalf("press: %v", err)
+	}
+}
+
+// A button goes to the last reply, also one that a restart cut off before it had
+// text, but not to the note that Nova adds where there was no reply.
+func TestReplyActionSkipsOnlyTheNoteOfARestart(t *testing.T) {
+	ctx := context.Background()
+	f := newReplyActionFixture(t)
+	th, err := f.srv.Store().CreateThread(ctx, protocol.ThreadCreateParams{Title: "Cut", ProjectID: f.project.ID, ProviderID: provider.MockDriverID, ModelID: "mock-fast"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Now().Add(-time.Minute)
+	for i, m := range []protocol.Message{
+		{ID: "whole", Status: "complete", Text: "Done."},
+		{ID: "thinking", Status: "aborted", Reasoning: "Let me see"},
+		{ID: store.CutOffNote + "run", Status: "aborted"},
+	} {
+		m.ThreadID, m.Role, m.CreatedAt = th.ID, protocol.RoleAssistant, at.Add(time.Duration(i)*time.Second)
+		if _, err := f.srv.Store().CreateMessage(ctx, m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	made, err := f.full.ReplyActionCreate(ctx, protocol.ReplyActionCreateParams{ThreadID: th.ID, Actions: []protocol.ReplyActionInput{{Label: "Next", Prompt: "Go on.", Target: protocol.ReplyActionTargetThread}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := made.Actions[0].MessageID; got != "thinking" {
+		t.Errorf("the button is at %q", got)
 	}
 }

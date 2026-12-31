@@ -483,4 +483,43 @@ func TestContinuingGivesNoTitle(t *testing.T) {
 	if th, err := r.st.GetThread(context.Background(), r.th.ID); err != nil || th.Title != untitled {
 		t.Errorf("the title is %q, %v", th.Title, err)
 	}
+	if th, err := r.eng.RegenerateTitle(context.Background(), r.th.ID); err != nil || th.Title != untitled {
+		t.Errorf("made anew, the title is %q, %v", th.Title, err)
+	}
+}
+
+// A start that ends once it has settled the runs that were cut off, but hasn't told
+// the apps of them, would leave none for the next one to tell of.
+func TestAppsHearOfCutOffRunBeforeItIsSettled(t *testing.T) {
+	ctx := context.Background()
+	r := newCardRig(t, false)
+	_ = r.eng.Shutdown(ctx)
+	run, err := r.st.CreateRun(ctx, protocol.Run{ThreadID: r.th.ID, ProviderID: provider.MockDriverID, ModelID: "mock-fast", Status: protocol.RunStatusRunning, StartedAt: time.Now()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.st.SetThreadArchived(ctx, r.th.ID, true); err != nil { // It is the user's to go on.
+		t.Fatal(err)
+	}
+	unsettled := func() bool {
+		threads, err := r.st.ShowCutOff(ctx)
+		return err == nil && slices.Contains(threads, r.th.ID)
+	}
+	eng := newCardEngine(t, r.st, provider.NewMockAdapter())
+	told := 0
+	eng.SetOnHint(func(h protocol.HintEvent) {
+		if h.Scopes.ThreadID != r.th.ID || h.Table != protocol.TableThreads {
+			return
+		}
+		told++
+		if !unsettled() {
+			t.Error("the run is settled before the apps hear of it")
+		}
+	})
+	if _, err := eng.RecoverOnBoot(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if told == 0 || unsettled() {
+		t.Errorf("run %s: told %d times, unsettled %v", run.ID, told, unsettled())
+	}
 }

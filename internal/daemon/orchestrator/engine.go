@@ -866,11 +866,13 @@ func (e *Engine) RecoverOnBoot(ctx context.Context) (RecoveryReport, error) {
 			cut = append(cut, id)
 		}
 	}
+	// An app that has the chat learns by it that its end is new. It comes before the
+	// runs are settled: a start that ends in between leaves them for the next to tell of.
+	for _, id := range cut {
+		e.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, id, protocol.HintScopes{ThreadID: id})
+	}
 	if err := e.store.SortCutOff(ctx); err != nil {
 		return report, fmt.Errorf("sort the runs that were cut off: %w", err)
-	}
-	for _, id := range cut { // An app that has the chat learns by it that its end is new.
-		e.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, id, protocol.HintScopes{ThreadID: id})
 	}
 
 	e.recoverSentAsks(ctx)
@@ -2969,7 +2971,7 @@ func (e *Engine) RegenerateTitle(ctx context.Context, threadID string) (protocol
 	}
 	var seed string
 	for _, m := range list.Messages {
-		if m.Role == protocol.RoleUser && strings.TrimSpace(m.Text) != "" {
+		if m.Role == protocol.RoleUser && strings.TrimSpace(m.Text) != "" && m.Text != protocol.ContinuePrompt {
 			seed = m.Text
 			break
 		}
