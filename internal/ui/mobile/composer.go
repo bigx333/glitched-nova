@@ -241,6 +241,8 @@ func renderTouchComposer(
 				theme.ContourGlow(workingFn, composerContour, ui.Untrack(theme.Current).Accent, s.draftTextSig.Get)
 
 				renderDraftFiles(st, s)
+				renderSendWait(s)
+				s.watchSendWait()
 
 				placeholderFn := func() string {
 					_ = st.Track(state.DomainThreads, state.DomainData)
@@ -670,7 +672,7 @@ func renderActionButton(st *state.AppState, s *Shell, threadID string, workingFn
 	}
 	canSendFn := func() bool {
 		_ = st.Track(state.DomainThreads, state.DomainData)
-		return draftedFn() && st.PendingLaunch(threadID) == nil && !st.StartingTurn(threadID) && (threadID != "" || !s.checkingProject(st))
+		return draftedFn() && !s.waits() && st.PendingLaunch(threadID) == nil && !st.StartingTurn(threadID) && (threadID != "" || !s.checkingProject(st))
 	}
 	stopFn := func() bool { return !draftedFn() && workingFn() }
 	stop := func() {
@@ -941,6 +943,19 @@ func sendMobileMessage(
 	}
 	links, ok := s.draftLinks(st, threadID, hostID)
 	if !ok || s.sendBlocked(st, providerID, hostID) {
+		return
+	}
+	if slices.ContainsFunc(s.shownFiles(), DraftFile.waiting) {
+		s.waitToSend(&sendWait{
+			params: protocol.MessageSendParams{
+				ThreadID: threadID, Text: text, Delivery: busyDelivery,
+				ProviderID: providerID, ModelID: modelID, Effort: effort, Speed: speed, PermissionMode: perm,
+			},
+			hostID: hostID,
+			send: func() {
+				sendMobileMessage(st, s, threadID, providerID, modelID, effort, speed, perm, hostID, projectID, busyDelivery)
+			},
+		})
 		return
 	}
 	if prompt, ok := thread.CommandPrompt(text, thread.SlashCommands(st, threadID)); ok {

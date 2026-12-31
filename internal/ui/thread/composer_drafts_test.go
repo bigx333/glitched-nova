@@ -355,6 +355,124 @@ func TestALongPasteThatFailsGoesToTheDraftItWasPastedIn(t *testing.T) {
 	}
 }
 
+// upload attaches a file outside the click, so that the app goes on meanwhile.
+func (a *draftApp) upload(name string) {
+	a.t.Helper()
+	path := filepath.Join(a.t.TempDir(), name)
+	if err := os.WriteFile(path, []byte("notes"), 0o600); err != nil {
+		a.t.Fatal(err)
+	}
+	var picked func([]string)
+	thread.OnPickAttachmentFiles = func(done func([]string)) { picked = done }
+	a.t.Cleanup(func() { thread.OnPickAttachmentFiles = nil })
+	if err := a.Click("Attach files"); err != nil {
+		a.t.Fatal(err)
+	}
+	picked([]string{path})
+	a.Frame()
+}
+
+func TestAMessageSentDuringAnUploadGoesOnceAfterIt(t *testing.T) {
+	const text = "Look at this"
+	for name, tc := range map[string]struct {
+		during func(a *draftApp) // after Send
+		err    error
+		sent   bool
+	}{
+		"the chat stays open":  {sent: true},
+		"another chat is open": {during: func(a *draftApp) { a.open("th-2") }, sent: true},
+		"it is open again":     {during: func(a *draftApp) { a.open("th-2"); a.open("th-1") }, sent: true},
+		"the upload fails":     {err: errors.New("no hub")},
+		"it fails unseen":      {during: func(a *draftApp) { a.open("th-2") }, err: errors.New("no hub")},
+		"the user takes it back": {during: func(a *draftApp) {
+			if err := a.Click("Don't send yet"); err != nil {
+				a.t.Error(err)
+			}
+		}},
+		"the hub is another by then": {during: func(a *draftApp) { a.st.ActiveHub = state.HubProfileView{ID: "hub-2"} }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := openDraftApp(t, nil, true)
+			a.open("th-1")
+			a.write(text)
+			a.backend.uploadErr = tc.err
+			a.backend.during = func() {
+				if err := a.Click("Send"); err != nil {
+					t.Error(err)
+				}
+				a.Frame()
+				if n := len(a.backend.sentMessages); n != 0 {
+					t.Errorf("%d messages went without the file", n)
+				}
+				if tc.during != nil {
+					tc.during(a)
+				}
+			}
+			a.upload("notes.txt")
+			a.Frame()
+			a.st.ActiveHub = state.HubProfileView{ID: "hub-1", Name: "One"}
+			a.open("th-2")
+			a.open("th-1")
+
+			d := a.st.Draft("th-1")
+			if !tc.sent {
+				if len(a.backend.sentMessages) != 0 || d.Text != text {
+					t.Errorf("sent %+v, draft %+v", a.backend.sentMessages, d)
+				}
+				return
+			}
+			if len(a.backend.sentMessages) != 1 {
+				t.Fatalf("sent %d times", len(a.backend.sentMessages))
+			}
+			if m := a.backend.sentMessages[0]; m.ThreadID != "th-1" || m.Text != text || len(m.AttachmentIDs) != 1 {
+				t.Errorf("sent %+v", m)
+			}
+			if !d.Empty() {
+				t.Errorf("the draft is still there: %+v", d)
+			}
+		})
+	}
+}
+
+func TestAnEditTakesAWaitingMessageBack(t *testing.T) {
+	a := openDraftApp(t, nil, true)
+	a.open("th-1")
+	a.write("Look")
+	a.backend.during = func() {
+		_ = a.Click("Send")
+		a.write(" at this")
+		a.Frame()
+	}
+	a.upload("notes.txt")
+	if d := a.st.Draft("th-1"); len(a.backend.sentMessages) != 0 || d.Text != "Look at this" || len(d.Files) != 1 {
+		t.Errorf("sent %+v, draft %+v", a.backend.sentMessages, d)
+	}
+}
+
+func TestANewThreadThatWaitsStaysADraftOnceLeft(t *testing.T) {
+	for name, leave := range map[string]bool{"it stays open": false, "another chat is open": true} {
+		a := openDraftApp(t, nil, true)
+		a.pickProject("Alpha", "Alpha")
+		a.write("Start here")
+		a.backend.during = func() {
+			if err := a.Click("Start"); err != nil {
+				t.Error(err)
+			}
+			if leave {
+				a.open("th-2")
+			}
+		}
+		a.upload("notes.txt")
+		a.Frame()
+		if p := a.backend.launched.Thread; leave != (p == nil) || p != nil && (p.InitialPrompt != "Start here" || len(p.AttachmentIDs) != 1) {
+			t.Errorf("%s: started %+v", name, p)
+		}
+		if d := a.st.Draft(state.NewThreadChat("p-a")); d.Empty() == leave {
+			t.Errorf("%s: the draft is %+v", name, d)
+		}
+	}
+}
+
 func TestNewThreadKeepsADraftPerProject(t *testing.T) {
 	a := openDraftApp(t, nil, true)
 	// What is typed goes along to a project without a draft.

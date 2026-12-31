@@ -108,7 +108,7 @@ func startNextUpload(st *state.AppState, cs *composerState) {
 	for len(cs.uploadQueue) > 0 && cs.uploadQueue[0].hubEpoch != st.HubEpoch() {
 		cs.uploadQueue[0].paste(st, cs)
 		cs.uploadQueue = cs.uploadQueue[1:]
-		cs.PendingUploads.Set(max(0, cs.PendingUploads.Peek()-1))
+		cs.uploadDone(st, false)
 	}
 	if len(cs.uploadQueue) == 0 {
 		cs.uploadRunning = false
@@ -121,7 +121,7 @@ func startNextUpload(st *state.AppState, cs *composerState) {
 		if !attached {
 			next.paste(st, cs)
 		}
-		cs.PendingUploads.Set(max(0, cs.PendingUploads.Peek()-1))
+		cs.uploadDone(st, attached && next.hubEpoch == st.HubEpoch() && (next.place == nil || next.place.hub == st.ActiveHub.Key()))
 		startNextUpload(st, cs)
 	})
 }

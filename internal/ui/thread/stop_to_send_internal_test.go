@@ -132,9 +132,14 @@ func TestStopTurnsToSendForWhatIsAttached(t *testing.T) {
 	})
 	wantAction(t, tt, "nothing", "Stop")
 	cs.PendingUploads.Set(1)
-	if b := wantAction(t, tt, "an upload", "Send"); !b.Disabled {
-		t.Error("Send is on during the upload")
+	if b := wantAction(t, tt, "an upload", "Send"); b.Disabled {
+		t.Error("Send is off during the upload")
 	}
+	cs.uploads.Wait("", "")
+	if b := wantAction(t, tt, "sent during the upload", "Send"); !b.Disabled {
+		t.Error("Send is on while the message waits")
+	}
+	cs.uploads.Cancel()
 	cs.PendingUploads.Set(0)
 	wantAction(t, tt, "the upload is gone", "Stop")
 	cs.Attachments.Set([]composerAttachment{{ID: "a", Filename: "a.txt"}})

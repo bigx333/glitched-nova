@@ -65,6 +65,8 @@ func (cs *composerState) takeDraft(st *state.AppState, chat string) state.Compos
 	cs.Draft = ui.NewSignal(d.Text)
 	cs.LinkedThreads = ui.NewSignalFunc(d.Links, slices.Equal)
 	cs.Attachments = ui.NewSignalFunc(composerFiles(d.Files), nil)
+	cs.uploads = st.DraftUploads(cs.place.hub, chat)
+	cs.PendingUploads = cs.uploads.Pending
 	cs.PendingCaretEnd = d.Text != ""
 	return d
 }

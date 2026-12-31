@@ -228,6 +228,7 @@ type AppState struct {
 	unsaved map[string]func() []string // See TrackUnsaved.
 	messageEdits map[string]*MessageEdits // by thread
 	drafts composerDrafts // unsent, of the desktop's composers
+	draftUploads  map[string]*DraftUploads   // by DraftKey
 	leftLaunches []*PendingLaunch // not confirmed by a hub that the user left
 	// LocalDataDir is Nova's data folder on this machine, or "" if unknown.
 	LocalDataDir string

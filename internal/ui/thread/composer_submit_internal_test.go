@@ -76,7 +76,7 @@ func hasToast(st *state.AppState, sub string) bool {
 	return false
 }
 
-func TestComposerEnterWithPendingUploadsKeepsDraft(t *testing.T) {
+func TestComposerEnterWithPendingUploadsWaitsForThem(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		mods ui.Modifiers
@@ -96,14 +96,16 @@ func TestComposerEnterWithPendingUploadsKeepsDraft(t *testing.T) {
 			if got := draftValue(tt); got != "hello there" {
 				t.Fatalf("draft lost on blocked send: %q", got)
 			}
-			if !hasToast(st, "Attachments still uploading") {
-				t.Fatalf("expected uploading toast, got %+v", st.Toasts)
+			tt.Frame()
+			if !tt.HasText("Sends when the upload is done") {
+				t.Fatalf("it doesn't say that it waits: %q", tt.Texts())
 			}
 
-			cs.PendingUploads.Set(0)
-			tt.Key(tc.mods, ui.KeyEnter)
+			cs.uploadDone(st, true)
+			cs.uploadDone(st, true) // nothing is left to send
+			tt.Frame()
 			if len(*sent) != 1 || (*sent)[0] != "hello there" {
-				t.Fatalf("expected send once uploads finished, sent %q", *sent)
+				t.Fatalf("expected one send once uploads finished, sent %q", *sent)
 			}
 			if got := draftValue(tt); got != "" {
 				t.Fatalf("draft should clear after send, got %q", got)

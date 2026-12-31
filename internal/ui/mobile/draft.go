@@ -18,6 +18,7 @@ func (s *Shell) syncDraft(st *state.AppState) {
 	hub = cmp.Or(st.ActiveHub.ID, hub) // It is empty until the hubs are loaded.
 	now := func(chat string) string { return st.DraftKeyNow(chat, hub) }
 	state.MoveDrafts(st, s.Drafts, hub, state.JoinDrafts)
+	state.MoveDrafts(st, s.sendWaits, hub, func(_, w *sendWait) *sendWait { return w })
 	shows := now(s.DraftChat)
 	if s.ActiveThreadID != "" || s.ComposingNew || s.ActiveTab == TabChat {
 		shows = now(state.DraftKey(hub, s.currentChatThreadID(st)))
@@ -32,6 +33,9 @@ func (s *Shell) syncDraft(st *state.AppState) {
 		return
 	}
 	if shows != from {
+		if s.sendWaits[from] != nil && s.sendWaits[from].params.ThreadID == "" {
+			s.cancelSendWait(from) // It would take the user to its new chat.
+		}
 		if s.Drafts == nil {
 			s.Drafts = make(map[string]string)
 		}
