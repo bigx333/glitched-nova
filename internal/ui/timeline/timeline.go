@@ -83,6 +83,7 @@ const (
 	KindPlan    // Items has the ID of the call that handed it in
 	KindAnswers // of the user to questions of the agent
 	KindThinking
+	KindTurn  // a finished turn: Title says how long it took, Items are its calls
 	KindCount // how many there are
 )
 
@@ -97,7 +98,9 @@ type Entry struct {
 	DiffPaths  []string
 	Title      string
 	Detail     string
-	Part       Part // of a KindAgentMessage or a KindThinking
+	Part       Part   // of a KindAgentMessage or a KindThinking
+	Turn       string // Key of the KindTurn that it shows with, or ""; see Rows
+	closed     bool   // It shows while that is closed, not while it is open.
 }
 
 // Build merges messages, turn items (clustered + diff cards + waiting
@@ -486,6 +489,8 @@ func Build(st *state.AppState, threadID string, th *protocol.Thread) []Entry {
 		key, title := "wait-active-", state.WorkingTitle
 		if compacts(msgs, th) {
 			key, title = "wait-compact-", state.CompactingTitle
+		} else if th.Retry != nil {
+			key, title = "wait-retry-", RetryTitle(*th.Retry)
 		}
 		entries = append(entries, Entry{
 			Key:        key + threadID,
@@ -600,10 +605,11 @@ func ErrorDetail(m protocol.Message) string {
 
 // ClusterStats sums up the tool calls of an activity cluster.
 type ClusterStats struct {
-	Total, Running, Failed, Denied int
-	Ms                             int64
-	What                           string // "Read 3 files, ran 2 commands"
-	Short                          string // What for a narrow line
+	Total, Running, Failed int
+	Denied, Stopped        int // by the user
+	Ms                     int64
+	What                   string // "Read 3 files, ran 2 commands"
+	Short                  string // What for a narrow line
 }
 
 // Stats sums up items.
@@ -620,10 +626,13 @@ func Stats(items []protocol.TurnItem) ClusterStats {
 		case protocol.TurnPhaseForming, protocol.TurnPhaseRunning:
 			s.Running++
 		case protocol.TurnPhaseFailed:
-			if Denied(it) {
-				s.Denied++
-			} else {
+			switch Halted(it) {
+			case "":
 				s.Failed++
+			case halted:
+				s.Stopped++
+			default:
+				s.Denied++
 			}
 		}
 	}
@@ -752,6 +761,9 @@ func (s ClusterStats) How() string {
 	if s.Denied > 0 {
 		parts = append(parts, fmt.Sprintf("%d denied", s.Denied))
 	}
+	if s.Stopped > 0 {
+		parts = append(parts, fmt.Sprintf("%d stopped", s.Stopped))
+	}
 	if s.Running > 0 {
 		parts = append(parts, fmt.Sprintf("%d running", s.Running))
 	}
@@ -761,16 +773,29 @@ func (s ClusterStats) How() string {
 	return strings.Join(parts, " · ")
 }
 
-// Denied reports whether the user didn't let a tool call run. Nothing went wrong
-// then.
+// Denied reports whether the user didn't let a tool call run.
 func Denied(it protocol.TurnItem) bool {
 	msg := strings.TrimSpace(it.Error)
 	return it.Phase == protocol.TurnPhaseFailed && (msg == protocol.DeniedByUser || strings.HasPrefix(msg, protocol.DeniedWithReason))
 }
 
+const halted = "stopped"
+
+// Halted says how the user kept a tool call from its end: "denied", "stopped",
+// or "". It hasn't failed then.
+func Halted(it protocol.TurnItem) string {
+	switch {
+	case Denied(it):
+		return "denied"
+	case it.Phase == protocol.TurnPhaseFailed && it.Error == protocol.ToolStopped:
+		return halted
+	}
+	return ""
+}
+
 // ToolFailure says how a tool call failed: "exit 1", "failed", or "".
 func ToolFailure(it protocol.TurnItem) string {
-	if Denied(it) {
+	if Halted(it) != "" {
 		return ""
 	}
 	if it.ExitCode != nil && *it.ExitCode != 0 {

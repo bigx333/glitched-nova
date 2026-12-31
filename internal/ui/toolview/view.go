@@ -75,6 +75,21 @@ func (n Names) path(file string) string {
 	return n.Path(file)
 }
 
+// folder returns how a sentence calls a folder: "" for that of the project.
+func (n Names) folder(dir string) string {
+	if dir = strings.TrimSpace(dir); dir == "" {
+		return ""
+	}
+	// Only what is in the project's folder has a path from there.
+	switch dir = path.Dir(n.path(path.Join(dir, "x"))); {
+	case dir == ".":
+		return ""
+	case strings.HasPrefix(dir, "/"):
+		dir = path.Base(dir) // The opened call says where.
+	}
+	return oneLine(dir)
+}
+
 // Of puts a call into words. input is all of its arguments if the hub has them,
 // or "".
 func Of(it protocol.TurnItem, input string, names Names) View {
@@ -105,6 +120,9 @@ func of(it protocol.TurnItem, input string, names Names) View {
 	}
 	if !whole && len(args) == 0 && summary != "" && !strings.HasPrefix(summary, "{") && (summary != it.ToolName || strings.Contains(summary, " ")) && len(spec.keys) > 0 {
 		args = object{{spec.keys[0], summary}} // the hub picked the main argument
+		if len(spec.folder) > 0 && slices.Contains(it.TouchedPaths, summary) {
+			args[0].key = spec.folder[0] // Older hubs picked the folder of a search.
+		}
 	}
 	v := View{Icon: spec.icon}
 	if state.IsVisualPreviewTool(it.ToolName) {
@@ -155,6 +173,9 @@ func of(it protocol.TurnItem, input string, names Names) View {
 		v.path = oneLine(object)
 	}
 	v.Title = spec.sentence(object, names)
+	if folder := names.folder(args.text(spec.folder...)); folder != "" {
+		v.Title += " in " + folder
+	}
 	if own := oneLine(it.Title); object == "" && spec.arg == command && own != "" && own != it.ToolName && own != "Run command" {
 		v.Title = own
 	}

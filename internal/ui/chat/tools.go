@@ -47,6 +47,38 @@ func HasToolOutput(st *state.AppState, threadID string, item protocol.TurnItem) 
 	return ToolOutput(st, threadID, item) != "" || item.Error != "" || item.JournalLength > 0
 }
 
+// ToolResult puts what a tool call gave into words, as toolview.Result does, and
+// returns why it failed. Many agents give a failed call one text for both: then
+// it is only the reason, all of it that there is.
+func ToolResult(st *state.AppState, threadID string, item protocol.TurnItem, names toolview.Names) (fields []toolview.Field, text, failed string) {
+	out := ToolOutput(st, threadID, item)
+	if both := outputAndError(out, item); both != "" {
+		return nil, "", both
+	}
+	fields, text = toolview.Result(out, names)
+	return fields, text, item.Error
+}
+
+// outputAndError returns the text that is both what a call gave and why it
+// failed, all of it that there is, or "". out is what the app has of the output.
+func outputAndError(out string, item protocol.TurnItem) string {
+	out, preview, failed := strings.TrimSpace(out), strings.TrimSpace(item.OutputPreview), strings.TrimSpace(item.Error)
+	switch {
+	case failed == "":
+		return ""
+	case out == failed:
+		return out
+	case item.Error == protocol.ToolStopped:
+		return "" // The hub's own word, never a part of the output.
+	// The hub cuts both in the same way, and the app may have more of it.
+	case preview == failed && strings.HasPrefix(out, strings.TrimSuffix(failed, "...")):
+		return out
+	case out == preview && len(item.OutputPreview) >= maxPreview && strings.HasSuffix(failed, strings.TrimLeft(preview, "\uFFFD")):
+		return failed // An older hub kept all of the error, and cut the output within a letter too.
+	}
+	return ""
+}
+
 // OffersFullOutput reports whether the output of a tool call can be loaded. Not
 // while it runs: what is loaded would lack what comes meanwhile.
 func OffersFullOutput(st *state.AppState, threadID string, item protocol.TurnItem) bool {

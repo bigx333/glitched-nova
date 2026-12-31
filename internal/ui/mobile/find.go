@@ -98,9 +98,22 @@ func renderChatFind(st *state.AppState, s *Shell, threadID string, list func() *
 		_ = st.Track(state.DomainThreads, state.DomainData)
 		_ = st.TrackThreadMessages(threadID)
 		th, _ := chatThread(st, threadID)
-		return timeline.Build(st, threadID, th)
+		return timeline.Rows(st, threadID, th)
 	}
-	f.Row, f.Expand, f.List, f.Names = foundRow, s.expandFound, list, panes.ToolNames(st, threadID)
+	expand := func(p chat.FindPart) func() {
+		undo, turn := s.expandFound(p), p.Entry.Turn
+		folds := s.folds(threadID)
+		if turn == "" || ui.Untrack(func() bool { return folds.Open(turn) }) {
+			return undo
+		}
+		folds.Set(turn, true)
+		return func() {
+			if folds.Set(turn, false); undo != nil {
+				undo()
+			}
+		}
+	}
+	f.Row, f.Expand, f.List, f.Names = foundRow, expand, list, panes.ToolNames(st, threadID)
 	f.Watch()
 
 	ui.Show(f.Open.Get, func() {

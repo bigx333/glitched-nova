@@ -137,6 +137,20 @@ func TestToolCallThatFailedOrIsGone(t *testing.T) {
 	}
 }
 
+// A text that is a call's output and its error shows once, two texts both do.
+func TestToolCallShowsItsErrorOnce(t *testing.T) {
+	const failed = "exit status 1"
+	for output, want := range map[string]string{failed: failed, "compiling": "Error: " + failed} {
+		_, st, _, tt := toolPhone(t, func(it *protocol.TurnItem) { it.Phase = protocol.TurnPhaseDone })
+		changeChat(st, tt, func() { st.ActiveTurnItems[toolsThread][2].OutputPreview = output })
+		press(t, tt, "Step run-0-2, failed")
+		wantTexts(t, tt, want, output)
+		if output == failed && tt.HasText("Error: ") {
+			t.Errorf("it shows twice: %q", tt.Texts())
+		}
+	}
+}
+
 // The sheet loads the arguments, shows them without JSON, and as the hub has
 // them behind "Raw".
 func TestToolCallReadsWithoutJSON(t *testing.T) {
@@ -166,5 +180,28 @@ func TestToolCallWithoutItsArguments(t *testing.T) {
 	wantTexts(t, tt, "Note", "A part of it…")
 	if len(st.Toasts) > 0 {
 		t.Errorf("toasts %+v", st.Toasts)
+	}
+}
+
+// A stopped call didn't fail, so it says why it ended without "Error:", and
+// once if its output is the same text.
+func TestStoppedToolCallShowsNoError(t *testing.T) {
+	for _, output := range []string{protocol.ToolStopped, "compiling"} {
+		_, st, _, tt := toolPhone(t, func(it *protocol.TurnItem) { it.Phase = protocol.TurnPhaseDone })
+		changeChat(st, tt, func() {
+			it := &st.ActiveTurnItems[toolsThread][2]
+			it.OutputPreview, it.Error, it.ExitCode = output, protocol.ToolStopped, nil
+		})
+		press(t, tt, "Step run-0-2, stopped")
+		wantTexts(t, tt, protocol.ToolStopped, output)
+		n := 0
+		for _, text := range tt.Texts() {
+			if text == protocol.ToolStopped {
+				n++
+			}
+		}
+		if n != 1 || tt.HasText("Error: ") {
+			t.Errorf("output %q: the reason stands there %d times: %q", output, n, tt.Texts())
+		}
 	}
 }

@@ -174,7 +174,7 @@ func (s *Store) ReplicaClosed(hostID, threadID string) bool {
 // UpdateKeptThread changes a thread kept from a deleted machine.
 func (s *Store) UpdateKeptThread(ctx context.Context, th protocol.Thread) error {
 	th.Title = ThreadTitle(th.Title)
-	raw, err := json.Marshal(th)
+	raw, err := json.Marshal(th.ToStore())
 	if err != nil {
 		return err
 	}

@@ -1191,6 +1191,7 @@ type claudeSession struct {
 	activeTurnID       string
 	activeMessageID    string
 	turnActive         bool
+	retries            bool // The API didn't answer, and is asked again.
 	lastSettledRunID   string
 	lastSettledOutcome string
 	closed             bool
@@ -2399,6 +2400,20 @@ func (s *claudeSession) handleSystem(subtype, sessionID, model, cwd string, tool
 		s.noticeAtStart(raw)
 	case "background_tasks_changed", "task_started", "task_notification", "task_updated":
 		s.followTask(raw)
+	case "api_retry":
+		var frame struct {
+			ParentToolUseID string `json:"parent_tool_use_id"`
+			Attempt         int    `json:"attempt"`
+			MaxRetries      int    `json:"max_retries"`
+			ErrorStatus     int    `json:"error_status"`
+		}
+		if json.Unmarshal(raw, &frame) != nil || frame.ParentToolUseID != "" {
+			return
+		}
+		s.stateMu.Lock()
+		s.retries = true
+		s.stateMu.Unlock()
+		s.emit(AgentEvent{Kind: EventProviderRetry, ProviderRetry: &protocol.ProviderRetry{Attempt: frame.Attempt, Of: frame.MaxRetries, Status: frame.ErrorStatus}})
 	case "compact_boundary":
 		s.handleCompactBoundary(raw)
 	case "status":
@@ -2510,6 +2525,13 @@ func (s *claudeSession) handleStreamEvent(rawEvent json.RawMessage, parentID str
 	switch ev.Type {
 	case "message_start":
 		s.setOpenBlock(false) // An interrupted block never stops.
+		s.stateMu.Lock()
+		retried := s.retries
+		s.retries = false
+		s.stateMu.Unlock()
+		if retried {
+			s.emit(AgentEvent{Kind: EventProviderRetry}) // It answers.
+		}
 		if ev.Message.ID != "" {
 			s.stateMu.Lock()
 			s.activeMessageID = ev.Message.ID

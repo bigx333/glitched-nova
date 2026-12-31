@@ -34,7 +34,8 @@ import (
 // another tool of the turn reports something. See store.AnswerState.
 //
 // Questions that the agent's own process asks are answered there instead, see
-// deliverRequestResolution.
+// giveOwnAnswer. If it doesn't get that far, the answer to a question is owed as
+// any other. A secret isn't: it is nowhere but in memory, so its card closes.
 
 // defaultAnswerCollectGrace is how long a tool call may take to collect the answer it
 // waits for. It asks several times a second, so after this it is gone.
@@ -93,7 +94,7 @@ func dismissed(req protocol.RuntimeRequest) bool {
 
 // answerStateFor says how an answer to the pending card req reaches the agent.
 func (e *Engine) answerStateFor(ctx context.Context, thread protocol.Thread, req protocol.RuntimeRequest) (store.AnswerState, error) {
-	if req.ToolName == protocol.ToolCrossThreadSend || req.Kind != protocol.RequestKindClarify && req.Kind != protocol.RequestKindEnvRequest {
+	if req.ToolName == protocol.ToolCrossThreadSend {
 		return store.AnswerNone, nil
 	}
 	if as := e.liveSession(req.ThreadID); as != nil {
@@ -101,8 +102,11 @@ func (e *Engine) answerStateFor(ctx context.Context, thread protocol.Thread, req
 		_, own := as.requestNames[req.ID]
 		as.mu.Unlock()
 		if own {
-			return store.AnswerNone, nil // deliverRequestResolution answers it
+			return store.AnswerSent, nil // giveOwnAnswer does it.
 		}
+	}
+	if req.Kind != protocol.RequestKindClarify && req.Kind != protocol.RequestKindEnvRequest || req.AsksSecret() {
+		return store.AnswerNone, nil
 	}
 	state, err := e.store.RequestAnswerState(ctx, req.ID)
 	if err != nil {
@@ -113,6 +117,73 @@ func (e *Engine) answerStateFor(ctx context.Context, thread protocol.Thread, req
 		return store.AnswerAwaited, nil
 	}
 	return store.AnswerOwed, nil
+}
+
+// giveOwnAnswer gives the stored answer to a question of the agent's own process
+// there, and reports whether the process took it. Until this notes how it went, the
+// answer goes out again if the daemon ends, unless it is a secret.
+func (e *Engine) giveOwnAnswer(ctx context.Context, req protocol.RuntimeRequest, answer protocol.RuntimeRequestResolution) bool {
+	as, runID := e.liveSession(req.ThreadID), e.activeRun(req.ThreadID)
+	took := e.deliverRequestResolution(ctx, req.ThreadID, req.ID, answer)
+	secret := req.AsksSecret() && !dismissed(req)
+	from, to := store.AnswerSent, store.AnswerDelivered
+	switch {
+	case secret && !took:
+		return false // The caller closes it.
+	case secret:
+		from = store.AnswerLost
+	case took && req.Kind == protocol.RequestKindClarify && !dismissed(req) && runID != "" && !as.ownAnswerHeard(runID, req.ID):
+		return true
+	case took: // What was allowed can have run, and must not go out again.
+	case req.Kind != protocol.RequestKindClarify:
+		to = store.AnswerNone
+	case dismissed(req):
+		to = store.AnswerCarry
+	default:
+		to = store.AnswerOwed
+	}
+	if _, err := e.store.MoveRequestAnswer(ctx, req.ID, from, to); err != nil {
+		log.Printf("orchestrator: note the answer to card %s as %s: %v", req.ID, to, err)
+	}
+	return took
+}
+
+// ownAnswerHeard reports whether the agent has shown already that it has the answer
+// to the card id, which its process took: the run runID has ended properly since.
+// Otherwise the run shows it later, or the next one gets the answer too.
+func (as *activeSession) ownAnswerHeard(runID, id string) bool {
+	as.mu.Lock()
+	defer as.mu.Unlock()
+	if as.activeRunID == runID {
+		// Only now, as what the agent said before the answer must not confirm it.
+		as.unconfirmedOwn = append(as.unconfirmedOwn, id)
+		return false
+	}
+	return as.lastSettledRunID == runID
+}
+
+// takeUnconfirmedLocked returns by what the answers were sent that the turn's
+// output, or its proper end, now confirms.
+func (as *activeSession) takeUnconfirmedLocked() []string {
+	var via []string
+	if as.activeRunID != "" {
+		via, as.unconfirmedOwn = as.unconfirmedOwn, nil
+		if as.unconfirmedAnswers == as.activeRunID {
+			via, as.unconfirmedAnswers = append(via, as.activeRunID), ""
+		}
+	}
+	return via
+}
+
+// closeUnusedSecret closes a card whose secret answer the agent didn't take, and
+// returns how it is then.
+func (e *Engine) closeUnusedSecret(ctx context.Context, req protocol.RuntimeRequest, at time.Time) protocol.RuntimeRequest {
+	req.Status, req.Resolution = protocol.RequestStatusDismissed, &protocol.RuntimeRequestResolution{Decision: "dismiss"}
+	raw, _ := json.Marshal(req.Resolution)
+	if _, err := e.store.WriteTx(ctx, []sqlite.Statement{store.AnswerProjection(req.ID, req.Status, string(raw), at, store.AnswerNone)}); err != nil {
+		log.Printf("orchestrator: close card %s, whose answer the agent didn't take: %v", req.ID, err)
+	}
+	return req
 }
 
 // cardAnsweredLocked sends the stored answer on its way, by the state that it
@@ -379,7 +450,8 @@ func (e *Engine) activeRun(threadID string) string {
 	return ""
 }
 
-// awaitRunConfirmation has the run's next output confirm its answers.
+// awaitRunConfirmation has the run's next output, or its proper end, confirm its
+// answers.
 func (e *Engine) awaitRunConfirmation(threadID, runID string) {
 	if as := e.liveSession(threadID); as != nil {
 		as.mu.Lock()
@@ -391,18 +463,15 @@ func (e *Engine) awaitRunConfirmation(threadID, runID string) {
 }
 
 // confirmRunAnswers notes that the provider has the answers that its turn began
-// with or a tool call collected: it has said something since.
+// with or that came in it: it has said something since. See also settleTurn.
 func (e *Engine) confirmRunAnswers(ctx context.Context, as *activeSession) {
 	as.mu.Lock()
-	active, runID := as.activeRunID, as.unconfirmedAnswers
-	defer e.newsRead(ctx, as.threadID, &e.newsRuns, active)
-	if runID == "" || runID != as.activeRunID {
-		as.mu.Unlock()
-		return
-	}
-	as.unconfirmedAnswers = ""
+	active, sent := as.activeRunID, as.takeUnconfirmedLocked()
 	as.mu.Unlock()
-	e.settleAnswer(ctx, runID, store.AnswerDelivered)
+	for _, via := range sent {
+		e.settleAnswer(ctx, via, store.AnswerDelivered)
+	}
+	e.newsRead(ctx, as.threadID, &e.newsRuns, active)
 }
 
 // confirmAnswerSteer notes that the provider has taken a steered answer.
@@ -515,7 +584,7 @@ func latePermissionText(title string, req protocol.RuntimeRequest, res protocol.
 	if isDismissDecision(res.Decision) {
 		decision = "denied"
 	}
-	lines := []string{fmt.Sprintf("Nova restarted on this machine while you waited for permission, and your turn ended before the action ran. The user has %s that request since:", decision)}
+	lines := []string{fmt.Sprintf("Nova restarted on this machine while you waited for permission, and your turn ended, as far as Nova knows before the action ran. The user has %s that request:", decision)}
 	for _, s := range []string{title, req.Command, req.TargetPath} {
 		if s = strings.TrimSpace(s); s != "" {
 			lines = append(lines, fmt.Sprintf("- %q", s))
@@ -528,7 +597,7 @@ func latePermissionText(title string, req protocol.RuntimeRequest, res protocol.
 		}
 		return strings.Join(lines, "\n")
 	}
-	return strings.Join(append(lines, "This is for your information and grants no permission by itself. Go on with your work. You may try the action again, and the user may be asked again."), "\n")
+	return strings.Join(append(lines, "This is for your information and grants no permission by itself. Go on with your work. You may try the action again if you see that it hasn't run, and the user may be asked again."), "\n")
 }
 
 func clarifyAnswerText(title string, req protocol.RuntimeRequest, res protocol.RuntimeRequestResolution) string {

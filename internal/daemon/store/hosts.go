@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -180,7 +181,16 @@ func hostStatement(h *protocol.Host) (sqlite.Statement, error) {
 	if err != nil {
 		return sqlite.Statement{}, fmt.Errorf("marshal host ssh config: %w", err)
 	}
-	sandboxJSON, err := marshalOptionalJSON(h.Sandbox)
+	sandbox := h.Sandbox
+	if sandbox != nil {
+		kept := *sandbox
+		kept.CachedThreads = slices.Clone(kept.CachedThreads)
+		for i, th := range kept.CachedThreads {
+			kept.CachedThreads[i] = th.ToStore()
+		}
+		sandbox = &kept
+	}
+	sandboxJSON, err := marshalOptionalJSON(sandbox)
 	if err != nil {
 		return sqlite.Statement{}, fmt.Errorf("marshal host sandbox meta: %w", err)
 	}

@@ -60,7 +60,7 @@ func (ts *chatViewState) findOpens(p chat.FindPart) []*ui.Signal[bool] {
 			return open
 		case chat.FindThinking:
 			return append(open, ts.reasonOpen("thinking-"+p.Of))
-		case chat.FindOutput:
+		case chat.FindOutput, chat.FindError:
 			open = append(open, ts.toolOutOpen(p.Of+"/all"))
 		}
 		return append(open, ts.toolOutOpen(p.Of))
@@ -114,10 +114,19 @@ func renderChatFind(st *state.AppState, ts *chatViewState, entries func() []time
 				set(ts.toolOutOpen(p.Of+"/raw"), false) // The search is of the readable call.
 			}
 		}
-		if changed == nil {
+		turn := p.Entry.Turn
+		if turn != "" && !ui.Untrack(func() bool { return ts.Folds.Open(turn) }) {
+			ts.Folds.Set(turn, true)
+		} else {
+			turn = ""
+		}
+		if changed == nil && turn == "" {
 			return nil
 		}
 		return func() {
+			if turn != "" {
+				ts.Folds.Set(turn, false)
+			}
 			for i, sig := range changed {
 				sig.Set(were[i])
 			}

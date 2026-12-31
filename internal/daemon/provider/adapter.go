@@ -264,6 +264,7 @@ const (
 	EventCompacted          AgentEventKind = "compacted"
 	EventUsageLimits        AgentEventKind = "usage_limits"
 	EventBackgroundWork     AgentEventKind = "background_work"
+	EventProviderRetry      AgentEventKind = "provider_retry"
 	EventPlanUpdated        AgentEventKind = "plan_updated"
 	EventNotice             AgentEventKind = "notice"
 	// The conversation has the session's Instructions.
@@ -294,6 +295,10 @@ type AgentEvent struct {
 
 	// BackgroundWork is all that runs in the background after such a change.
 	BackgroundWork []BackgroundWork `json:"backgroundWork,omitempty"`
+
+	// ProviderRetry says that the provider didn't answer and is asked again. It
+	// is nil once it has.
+	ProviderRetry *protocol.ProviderRetry `json:"providerRetry,omitempty"`
 
 	SessionStarted     *SessionStartedEvent     `json:"sessionStarted,omitempty"`
 	TurnStarted        *TurnStartedEvent        `json:"turnStarted,omitempty"`
@@ -401,6 +406,9 @@ type RuntimeRequestEvent struct {
 	// Edits are what it wants to change in files. The engine makes the
 	// request's Files of them, once the secrets in them are hidden.
 	Edits []FileEdit `json:"-"`
+	// Input is the JSON that the request was made of, if the agent may have cut
+	// texts in it. The engine looks for the beginnings of secrets there.
+	Input json.RawMessage `json:"-"`
 }
 
 // canceledRequestEvent tells that the agent took a request back.

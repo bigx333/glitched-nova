@@ -14,7 +14,10 @@ type Jump struct {
 	Thread  string
 	History func() *History
 	Row     func(messageID string) int // of a message, or -1; it is tracked
-	List    func() *JumpList           // nil while the chat shows no messages; it is tracked
+	// Unfold shows the row of a message if a folded turn hides it, and reports
+	// whether one did.
+	Unfold func(messageID string) bool
+	List   func() *JumpList // nil while the chat shows no messages; it is tracked
 }
 
 // JumpList is the list of messages on screen.
@@ -54,6 +57,9 @@ func (j Jump) step(st *state.AppState) {
 		return
 	}
 	row, list, history := j.Row(id), j.List(), j.History()
+	if row < 0 && j.Unfold != nil && j.Unfold(id) {
+		row = j.Row(id)
+	}
 	switch {
 	case row >= 0 && list != nil:
 		st.ClearPendingMessageJump(j.Thread)

@@ -46,7 +46,6 @@ const (
 	EffectProviderTurnStart     = "provider_turn.start"
 	EffectProviderTurnSteer     = "provider_turn.steer"
 	EffectProviderTurnInterrupt = "provider_turn.interrupt"
-	EffectRuntimeRequestRespond = "runtime_request.respond"
 	EffectCheckpointCapture     = "checkpoint.capture"
 	EffectThreadTitleGenerate   = "thread_title.generate"
 	EffectAutomationRun         = "automation.run"
@@ -359,6 +358,9 @@ type activeSession struct {
 	// unconfirmedAnswers is the run that began with answers to cards, until
 	// the provider says something in it.
 	unconfirmedAnswers string
+	// unconfirmedOwn are the cards of the agent's own process whose answers it
+	// took, until the provider says something in the turn.
+	unconfirmedOwn []string
 	activeRunID      string
 	activeMessageID  string
 	activeTurnID     string
@@ -449,6 +451,8 @@ type activeSession struct {
 	// tool began, see rest.go.
 	idleSince  time.Time
 	toolsSince time.Time
+	// retry is set while the provider doesn't answer and is asked again.
+	retry *protocol.ProviderRetry
 
 	// ledgerNotifications marks Captain notification steers while they are
 	// in the steer ledger (across turns), so a re-dispatch keeps them internal.
@@ -876,6 +880,14 @@ func (e *Engine) RecoverOnBoot(ctx context.Context) (RecoveryReport, error) {
 		return report, fmt.Errorf("recover card answers: %w", err)
 	}
 
+	lost, err := e.store.LostSecrets(ctx)
+	if err != nil {
+		return report, fmt.Errorf("read lost secret answers: %w", err)
+	}
+	for _, r := range lost {
+		e.closeUnusedSecret(ctx, r, e.nowFn())
+	}
+
 	cut, err := e.store.ThreadsWithRuns(ctx)
 	if err != nil {
 		return report, fmt.Errorf("find active runs: %w", err)
@@ -1223,12 +1235,6 @@ type turnInterruptEffectPayload struct {
 	// StopEpoch is the thread's stop count from this stop on. A turn that
 	// began at that count or later came after it.
 	StopEpoch uint64 `json:"stopEpoch"`
-}
-
-type requestRespondEffectPayload struct {
-	ThreadID   string                            `json:"threadId"`
-	RequestID  string                            `json:"requestId"`
-	Resolution protocol.RuntimeRequestResolution `json:"resolution"`
 }
 
 type checkpointCaptureEffectPayload struct {
@@ -2184,8 +2190,11 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 	}
 	command, late := "request.resolve "+existing.ID, false
 	if rec, err := e.receiptOf(ctx, commandID, existing.ThreadID, command); err != nil || rec != nil {
-		unused := existing.AsksSecret() && existing.Status == protocol.RequestStatusDismissed && !isDismissDecision(p.Resolution.Decision)
-		return existing, rec != nil && !unused, err // This very answer, sent again.
+		if err == nil && existing.AsksSecret() && !isDismissDecision(p.Resolution.Decision) {
+			state, err := e.store.RequestAnswerState(ctx, existing.ID)
+			return existing, existing.Status == protocol.RequestStatusResolved && state != store.AnswerLost, err
+		}
+		return existing, rec != nil, err // This very answer, sent again.
 	}
 	if existing.Status != protocol.RequestStatusPending {
 		if late, err = e.store.TakesLateAnswer(ctx, existing.ID); err != nil || !late || existing.AsksSecret() {
@@ -2296,9 +2305,6 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 	if late {
 		answerState = store.AnswerOwed // The turn that asked is gone.
 	}
-	if existing.AsksSecret() {
-		answerState = store.AnswerNone
-	}
 	now := e.nowFn()
 	resJSON, _ := json.Marshal(resCopy)
 	newStatus := protocol.RequestStatusResolved
@@ -2339,23 +2345,9 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 	hintRaw, _ := json.Marshal(hint)
 	threadHintRaw, _ := json.Marshal(threadHint)
 	deltaRaw, _ := json.Marshal(delta)
-	effectRaw, _ := json.Marshal(requestRespondEffectPayload{
-		ThreadID:   resolved.ThreadID,
-		RequestID:  resolved.ID,
-		Resolution: resCopy,
-	})
-
-	secret := existing.AsksSecret() && !isDismissDecision(p.Resolution.Decision)
-	effects := []store.EffectInput{{
-		ThreadID:    resolved.ThreadID,
-		Kind:        EffectRuntimeRequestRespond,
-		Payload:     effectRaw,
-		ReplaySafe:  false,
-		MaxAttempts: 1,
-		AvailableAt: now,
-	}}
+	own, secret := answerState == store.AnswerSent, existing.AsksSecret() && !isDismissDecision(p.Resolution.Decision)
 	if secret {
-		effects = nil // It has no answer for the agent. Only the call below does.
+		answerState = store.AnswerLost
 	}
 	commit, err := e.commitAndPublish(ctx, store.CommitRequest{
 		CommandID:   commandID,
@@ -2385,7 +2377,6 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 			{ThreadID: resolved.ThreadID, RunID: resolved.RunID, EventType: string(protocol.RealtimeHint), Payload: threadHintRaw, OccurredAt: now},
 			{ThreadID: resolved.ThreadID, RunID: resolved.RunID, EventType: string(protocol.RealtimeDelta), Payload: deltaRaw, OccurredAt: now},
 		},
-		Effects: effects,
 	}, func(events []store.StoredEvent) {
 		if len(events) >= 3 {
 			hint.Seq = events[0].Seq
@@ -2405,23 +2396,18 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 
 	e.answerAsk(resolved, dec == "allow")
 
-	// Deliver directly to the live session immediately as well (idempotent with effect worker).
 	unused := false
+	ctx = context.WithoutCancel(ctx) // Nobody else gives the agent the answer.
 	if secret {
-		ctx = context.WithoutCancel(ctx) // Nobody else has the answer.
 		e.hideAnswers(existing, p.Resolution)
-		if unused = !e.deliverRequestResolution(ctx, resolved.ThreadID, resolved.ID, p.Resolution); unused {
+		if unused = !own || !e.giveOwnAnswer(ctx, resolved, p.Resolution); unused {
 			// Only the call that asked takes a secret: any other way would store it.
-			p.Resolution = protocol.RuntimeRequestResolution{Decision: "dismiss"}
-			resolved.Status, resolved.Resolution = protocol.RequestStatusDismissed, &p.Resolution
-			raw, _ := json.Marshal(p.Resolution)
-			if _, err := e.store.WriteTx(ctx, []sqlite.Statement{store.AnswerProjection(resolved.ID, resolved.Status, string(raw), now, store.AnswerNone)}); err != nil {
-				log.Printf("orchestrator: close card %s, whose answer the agent didn't take: %v", resolved.ID, err)
-			}
+			resolved = e.closeUnusedSecret(ctx, resolved, now)
+			p.Resolution = *resolved.Resolution
 			e.publishRequest(ctx, resolved, protocol.HintUpdate, now)
 		}
-	} else {
-		e.deliverRequestResolution(ctx, resolved.ThreadID, resolved.ID, resCopy)
+	} else if own {
+		e.giveOwnAnswer(ctx, resolved, resCopy)
 	}
 	// Before the subagents' reports: the user goes first.
 	e.cardAnsweredLocked(ctx, resolved)
@@ -2488,7 +2474,9 @@ func (e *Engine) DismissRequest(ctx context.Context, commandID, requestID string
 	if err != nil {
 		return protocol.RuntimeRequest{}, err
 	}
-	if err := e.store.DismissRuntimeRequestAs(ctx, requestID, answerState); err != nil {
+	if err := e.store.DismissRuntimeRequestAs(ctx, requestID, answerState); errors.Is(err, store.ErrNotFound) {
+		return e.store.GetRuntimeRequest(ctx, requestID) // Its agent took it back just now.
+	} else if err != nil {
 		return protocol.RuntimeRequest{}, err
 	}
 	e.answerAsk(existing, false)
@@ -2518,9 +2506,11 @@ func (e *Engine) DismissRequest(ctx context.Context, commandID, requestID string
 	}
 	// After the update above, which would undo the start of a turn.
 	e.cardAnsweredLocked(ctx, updated)
-	e.deliverRequestResolution(ctx, updated.ThreadID, updated.ID, protocol.RuntimeRequestResolution{
-		Decision: "deny", // Without a note, which would be the user's words.
-	})
+	if answerState == store.AnswerSent {
+		e.giveOwnAnswer(context.WithoutCancel(ctx), updated, protocol.RuntimeRequestResolution{
+			Decision: "deny", // Without a note, which would be the user's words.
+		})
+	}
 	e.EmitHint(ctx, protocol.TableRuntimeRequests, protocol.HintUpdate, updated.ID, protocol.HintScopes{
 		ProjectID: thread.ProjectID,
 		ThreadID:  updated.ThreadID,
@@ -3305,14 +3295,6 @@ func (e *Engine) executeEffect(ctx context.Context, ef store.OutboxEffect) error
 		e.stopLateSession(ctx, payload)
 		return nil
 
-	case EffectRuntimeRequestRespond:
-		var payload requestRespondEffectPayload
-		if err := json.Unmarshal(ef.Payload, &payload); err != nil {
-			return err
-		}
-		e.deliverRequestResolution(ctx, payload.ThreadID, payload.RequestID, payload.Resolution)
-		return nil
-
 	case EffectCheckpointCapture:
 		var payload checkpointCaptureEffectPayload
 		if err := json.Unmarshal(ef.Payload, &payload); err != nil {
@@ -3483,7 +3465,7 @@ func (e *Engine) dispatchTurnToSession(
 	lateFU := takeFollowUpLocked(as)
 	provSessionID := as.providerSessionID
 	as.activeRunID = p.RunID
-	as.unconfirmedAnswers = ""
+	as.unconfirmedAnswers, as.unconfirmedOwn = "", nil
 	if p.hasAnswers {
 		as.unconfirmedAnswers = p.RunID
 	}
@@ -3513,6 +3495,7 @@ func (e *Engine) dispatchTurnToSession(
 	as.dropOpenItemsLocked()
 	as.openRequests = make(map[string]protocol.RuntimeRequest)
 	as.itemOrdinal = 0
+	as.retry = nil
 	as.streamingBlock = ""
 	as.splitBeforeOutput = false
 	as.interleavedAt = time.Time{}
@@ -4567,6 +4550,18 @@ func redactAgentEvent(ev provider.AgentEvent, vals map[string]string) provider.A
 	if ev.RuntimeRequest != nil {
 		cp := *ev.RuntimeRequest
 		cp.Request.Files, cp.Edits = requestedFiles(cp.Edits, vals), nil
+		if len(cp.Input) > 0 && len(vals) > 0 {
+			ev.Raw = nil // As for an incomplete call above.
+			r := &cp.Request
+			if hide, found := secrets.CutIn(cp.Input, vals); found {
+				// A part of a secret can be anywhere in what the adapter made of it.
+				r.Description, r.TargetPath, r.Files = "", "", nil
+				r.Reason = "The agent's request seems to end in the middle of a secret, so its details are hidden."
+				r.Title, r.ToolName, r.Command = hide(r.Title), hide(r.ToolName), hide(r.Command)
+			}
+			r.Description = secrets.RedactCut(r.Description, vals)
+			cp.Input = nil
+		}
 		cp.Request = redactRequest(cp.Request, vals)
 		ev.RuntimeRequest = &cp
 	}
@@ -4612,13 +4607,18 @@ func filterToolInput(ev provider.AgentEvent, vals map[string]string) provider.Ag
 		return ev
 	}
 	cp := *ev.ToolCallUpdate
+	failed := truncateHead(cp.Error, maxAdapterText)
+	if cp.Error != cp.OutputPreview && failed == truncateHead(cp.OutputPreview, maxAdapterText) {
+		// The app takes the same text for one that is both. These only begin alike.
+		failed = "..." + strings.ToValidUTF8(truncateTail(cp.Error, maxAdapterText-len("...")), "")
+	}
 	switch cp.Kind {
 	case protocol.TurnItemSubagentText, protocol.TurnItemSubagentThought:
 		cp.OutputPreview = cutText(cp.OutputPreview, maxSubagentText)
 	default:
 		cp.OutputPreview = truncateHead(cp.OutputPreview, maxAdapterText)
 	}
-	cp.Error = truncateHead(cp.Error, maxAdapterText)
+	cp.Error = failed
 	cp.InputJSON, cp.InputSummary = toolinput.Filter(cp.ToolName, cp.Kind == protocol.TurnItemMCPTool, cp.InputJSON, cp.InputSummary)
 	// The name decides the above, so it is last. Some agents put the title there.
 	if incomplete(&cp) {
@@ -4799,7 +4799,7 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 	joinsPieces := len(redactVals) > 0 && (ev.Kind == provider.EventTextDelta || ev.Kind == provider.EventReasoningDelta)
 	// Each part of a tool call's input has all that came before it, so a long one
 	// would fill the journal with copies.
-	if !joinsPieces && !partOfInput && ev.Kind != provider.EventCommandOutputChunk && ev.Kind != provider.EventHeartbeat && ev.Kind != provider.EventUsageLimits {
+	if !joinsPieces && !partOfInput && ev.Kind != provider.EventCommandOutputChunk && ev.Kind != provider.EventHeartbeat && ev.Kind != provider.EventUsageLimits && ev.Kind != provider.EventProviderRetry {
 		journal(ev)
 	}
 
@@ -4807,11 +4807,13 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 
 	switch ev.Kind {
 	case provider.EventTextDelta, provider.EventReasoningDelta:
+		e.noteRetry(ctx, as, nil)
 		e.confirmRunAnswers(ctx, as)
 	case provider.EventToolCallUpdate:
 		// A provider that exits reports the calls still open as failed. A subagent
 		// may still work for an earlier turn.
 		if ev.ToolCallUpdate != nil && ev.ToolCallUpdate.Phase != protocol.TurnPhaseFailed && ev.ToolCallUpdate.ParentID == "" {
+			e.noteRetry(ctx, as, nil)
 			e.confirmRunAnswers(ctx, as)
 		}
 	}
@@ -4847,6 +4849,10 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 
 	case provider.EventBackgroundWork:
 		e.backgroundWorkChanged(as, ev.BackgroundWork)
+		e.liveFactsChanged(ctx, as)
+
+	case provider.EventProviderRetry:
+		e.noteRetry(ctx, as, ev.ProviderRetry)
 
 	case provider.EventCompacting:
 		e.noteTurnCompacts(ctx, as)
@@ -5125,6 +5131,9 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		}
 		if tc.Error != "" {
 			item.Error = tc.Error
+		}
+		if item.Phase == protocol.TurnPhaseFailed && (as.stop != stopNothing || as.ctrl != nil && as.ctrl.StopRequested()) {
+			item.Error, item.ExitCode = protocol.ToolStopped, nil
 		}
 		item.UpdatedAt = now
 		if len(tc.Meta) > 0 {
@@ -5535,6 +5544,8 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, ended *turnR
 	}
 
 	compaction := as.takeCompactionLocked()
+	as.retry = nil
+	heard := as.takeUnconfirmedLocked()
 	as.activeRunID = ""
 	as.activeMessageID = ""
 	as.activeTurnID = ""
@@ -5585,6 +5596,11 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, ended *turnR
 		as.mu.Unlock()
 	})
 	defer clearSettling()
+	if completed { // Otherwise the next turn gets them too.
+		for _, via := range heard {
+			e.settleAnswer(ctx, via, store.AnswerDelivered)
+		}
+	}
 
 	e.syncKeepAwake()
 
@@ -5679,7 +5695,10 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, ended *turnR
 	}
 	for _, item := range openItems {
 		item.Phase = itemTerminalPhase
-		if itemTerminalPhase == protocol.TurnPhaseFailed && item.Error == "" {
+		switch {
+		case runStatus == protocol.RunStatusInterrupted:
+			item.Error, item.ExitCode = protocol.ToolStopped, nil
+		case itemTerminalPhase == protocol.TurnPhaseFailed && item.Error == "":
 			item.Error = firstNonEmpty(errMsg, "turn ended before tool completed")
 		}
 		item.UpdatedAt = now
@@ -5706,7 +5725,9 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, ended *turnR
 	for _, rq := range openReqs {
 		current, err := e.store.GetRuntimeRequest(ctx, rq.ID)
 		if err == nil && current.Status == protocol.RequestStatusPending && !e.outlives(current) {
-			_ = e.closeUnanswered(ctx, current)
+			if err := e.closeUnanswered(ctx, current); errors.Is(err, store.ErrNotFound) {
+				continue // answered just now
+			}
 			current.Status = protocol.RequestStatusDismissed
 			current.ResolvedAt = &now
 			e.hub.PublishDelta(protocol.DeltaEvent{

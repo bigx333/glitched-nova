@@ -11,3 +11,18 @@ func TestJSONHidesNumbers(t *testing.T) {
 		t.Errorf("got %s, want %s", got, want)
 	}
 }
+
+// A parser keeps only the last value of a key, so the first one needs a look too.
+func TestJSONWithTheSameKeyTwice(t *testing.T) {
+	vals := map[string]string{"KEY": "made_up_value"}
+	for in, want := range map[string]string{
+		`{"a":"made_up_value","a":"x"}`:             `{"a":"x"}`,
+		`{"a":{"b":["made_up_value"]},"a":1}`:       `{"a":1}`,
+		`{"a":"{\"b\":\"made_up_value\",\"b\":2}"}`: `{"a":"{\"b\":2}"}`,
+		`{"a":"x","a": "y"}`:                        `{"a":"x","a": "y"}`,
+	} {
+		if got := string(JSON(json.RawMessage(in), vals)); got != want {
+			t.Errorf("%s: %s, want %s", in, got, want)
+		}
+	}
+}
