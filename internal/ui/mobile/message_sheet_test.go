@@ -159,9 +159,12 @@ func TestEditingAMessageOnThePhone(t *testing.T) {
 	sh.setDraftText("My own")
 	hold("Second try")
 	has("after Edit", "Second try")
-	if !tt.HasText("Editing a sent message. The agent answers it again from there") {
+	if !tt.HasText("Editing a sent message") {
 		t.Fatalf("texts=%q", tt.Texts())
 	}
+	tt.Type("!")
+	advanceFrames(tt, time.Second)
+	has("after typing at its end", "Second try!")
 	typed("Third try")
 	st.ActiveMessages["th-1"][0].Text = "Elsewhere" // Another app has edited it.
 	st.Touch(state.DomainMessages)

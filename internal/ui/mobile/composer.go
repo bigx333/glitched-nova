@@ -275,6 +275,7 @@ func renderTouchComposer(
 				}
 				clip := ui.Current().Clipboard()
 				field := ui.TextArea(s.draftTextSig)
+				s.composerText = field
 				input := field.
 					Lines(1, 5).
 					Placeholder(placeholderFn).

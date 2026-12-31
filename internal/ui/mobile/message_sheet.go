@@ -2,6 +2,7 @@ package mobile
 
 import (
 	"slices"
+	"unicode/utf8"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/style"
@@ -97,6 +98,8 @@ func (s *Shell) act(st *state.AppState, pg *messagePage, action chat.Action) {
 		if st.EditedMessage(pg.thread) == m.ID {
 			ui.Current().Post(func() {
 				if s.ComposerEl != (ui.Element{}) {
+					end := utf8.RuneCountInString(s.draftTextSig.Peek())
+					s.composerText.SetTextSelection(end, end)
 					s.ComposerEl.Focus()
 				}
 			})

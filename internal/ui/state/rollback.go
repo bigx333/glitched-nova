@@ -201,7 +201,8 @@ func (s *AppState) askBeforeEdit(a rollbackAsk, p protocol.ThreadRollbackPreview
 		m = RollbackQuestion(p, "the last checkpoint before this message, from "+p.CheckpointAt.Local().Format("Jan 2, 15:04"))
 		m.Title = "Restore " + count(len(p.Files), "file") + " too?"
 		m.ConfirmLabel = strings.Replace(m.ConfirmLabel, "Roll back", "Restore and send", 1)
-		m.Body = "The edited message replaces this one and what came after it. You can also take back what changed in the files since.\n\nIf you restore: " + m.Body
+		m.Body = "Your edited message replaces the old one and what came after it. You can keep the files as they are, or restore them too.\n\n" +
+			strings.Replace(m.Body, "The files in", "If you restore them, the files in", 1)
 		m.OnConfirm = s.ifSameHub(func() { s.rollBack(a, p) })
 		m.AltLabel, m.OnAlt = "Keep files and send", s.ifSameHub(a.onRolledBack)
 	}

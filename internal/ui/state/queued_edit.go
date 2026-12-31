@@ -146,7 +146,7 @@ func (s *AppState) editedFiles(threadID string) int {
 func (s *AppState) EditingTitle(threadID string) string {
 	title := "Editing a queued message."
 	if s.EditsSent(threadID) {
-		title = "Editing a sent message. The agent answers it again from there."
+		title = "Editing a sent message."
 	}
 	switch n := s.editedFiles(threadID); n {
 	case 0:
