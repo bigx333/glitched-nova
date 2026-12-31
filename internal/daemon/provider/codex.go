@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1191,6 +1192,47 @@ func (s *codexSession) notify(method string, params any) error {
 	return s.writeFrame(frame)
 }
 
+// hubConfig are the user's settings on the hub that hold in this session. They
+// would beat the project's own .codex/config.toml, so what that sets is left out,
+// also in a project that Codex only comes to trust as the conversation begins. If
+// Codex can't say what the project sets, none are passed on.
+func (s *codexSession) hubConfig(ctx context.Context) map[string]any {
+	if s.req.Hub.Codex == nil || len(*s.req.Hub.Codex) == 0 {
+		return nil
+	}
+	config := maps.Clone(map[string]any(*s.req.Hub.Codex))
+	params := map[string]any{"includeLayers": true}
+	if s.req.Cwd != "" {
+		params["cwd"] = s.req.Cwd
+	}
+	res, err := s.call(ctx, "config/read", params)
+	if err != nil {
+		return nil
+	}
+	var read struct {
+		Layers []struct {
+			Name struct {
+				Type string `json:"type"`
+			} `json:"name"`
+			Config map[string]any `json:"config"`
+		} `json:"layers"`
+	}
+	if json.Unmarshal(res, &read) != nil || read.Layers == nil {
+		return nil
+	}
+	for _, layer := range read.Layers {
+		if layer.Name.Type != "project" {
+			continue
+		}
+		for key, v := range layer.Config {
+			if v != nil {
+				delete(config, key)
+			}
+		}
+	}
+	return config
+}
+
 func (s *codexSession) handshake(ctx context.Context) error {
 	_, err := s.call(ctx, "initialize", map[string]any{
 		"clientInfo": map[string]any{
@@ -1236,6 +1278,7 @@ func (s *codexSession) handshake(ctx context.Context) error {
 
 	var res json.RawMessage
 	resumed := false
+	config := s.hubConfig(ctx)
 	if sid := strings.TrimSpace(s.req.ProviderSessionID); sid != "" {
 		resumed = true
 		params := map[string]any{
@@ -1252,7 +1295,7 @@ func (s *codexSession) handshake(ctx context.Context) error {
 		if skillsRefused && sp != "" {
 			params["developerInstructions"] = sp
 		}
-		res, err = s.openThread(ctx, "thread/resume", params)
+		res, err = s.openThread(ctx, "thread/resume", params, config)
 		if err != nil {
 			return fmt.Errorf("codex thread/resume: %w", err)
 		}
@@ -1270,7 +1313,7 @@ func (s *codexSession) handshake(ctx context.Context) error {
 		if sp != "" {
 			params["developerInstructions"] = sp
 		}
-		res, err = s.openThread(ctx, "thread/start", params)
+		res, err = s.openThread(ctx, "thread/start", params, config)
 		if err != nil {
 			return fmt.Errorf("codex thread/start: %w", err)
 		}
@@ -2259,17 +2302,29 @@ func (s *codexSession) handleServerRequest(rawID json.RawMessage, method string,
 	})
 }
 
-// openThread starts or resumes the conversation with Codex's plan tool, which
-// newer versions leave out unless told. The key goes here and not on the command
-// line, where Codex exits on a key that it doesn't know. A version that refuses
-// it here gets the call without it.
-func (s *codexSession) openThread(ctx context.Context, method string, params map[string]any) (json.RawMessage, error) {
-	params["config"] = map[string]any{"tools.update_plan.enabled": true}
-	res, err := s.call(ctx, method, params)
-	var refused *codexRPCError
-	if errors.As(err, &refused) {
-		delete(params, "config")
-		return s.call(ctx, method, params)
+// openThread starts or resumes the conversation with hub, the user's settings
+// there, and with Codex's plan tool, which newer versions leave out unless told.
+// The keys go here and not on the command line, where Codex exits on a key that it
+// doesn't know. A version that refuses them gets the call with one of the two, and
+// then without any.
+func (s *codexSession) openThread(ctx context.Context, method string, params, hub map[string]any) (json.RawMessage, error) {
+	plan := map[string]any{"tools.update_plan.enabled": true}
+	configs := []map[string]any{plan, nil}
+	if len(hub) > 0 {
+		both := maps.Clone(hub)
+		maps.Copy(both, plan)
+		configs = []map[string]any{both, plan, hub, nil}
+	}
+	var res json.RawMessage
+	var err error
+	for _, config := range configs {
+		if params["config"] = config; config == nil {
+			delete(params, "config")
+		}
+		res, err = s.call(ctx, method, params)
+		if _, refused := errors.AsType[*codexRPCError](err); !refused {
+			break
+		}
 	}
 	return res, err
 }

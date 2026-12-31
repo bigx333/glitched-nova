@@ -137,6 +137,11 @@ type Config struct {
 	CLIRunUpdate               func(ctx context.Context, command, env []string) (string, error)
 	CLIHomeDir                 string
 
+	// InstallAgy and FindAgy replace the installer and the lookup of
+	// Antigravity's CLI on a managed sandbox, for tests.
+	InstallAgy func(ctx context.Context) error
+	FindAgy    func() error
+
 	// Optional static remote bearer token (accepted via Authorization: Bearer or X-Nova-Token).
 	RemoteToken string
 	// Optional path to a prebuilt Linux novad binary used when bootstrapping sandboxes.
@@ -255,6 +260,7 @@ type Server struct {
 	registry      *provider.Registry
 	pty           *pty.Manager
 	git           *git.Runner
+	uncommitted   recounts
 	snapshots     *git.SnapshotManager
 	worktrees     *git.WorktreeManager
 	reverts *git.Reverter
@@ -384,6 +390,8 @@ type Server struct {
 	moves sync.Map // threads that are being moved, to the name of the machine they go to
 	placements        *placements
 	hubManages        atomic.Bool // a hub made this machine, see onManagedSandbox
+	fromHub           hubSettings
+	readAgentSettings func() provider.AgentSettings
 	crewDelivering    sync.Map    // threads elsewhere that reports are on their way to
 	issueChanges      issueSender
 	waiting           waitingDelivery
@@ -710,6 +718,7 @@ func New(cfg Config) (*Server, error) {
 		s.push.UseGoogle(cfg.PushGoogle)
 	}
 	engine.SetOnHint(s.sendIssuesSoon)
+	engine.SetOnTurnFiles(s.uncommitted.recount)
 
 
 	engine.AddOnThreadRunEnd(s.handleEngineThreadRunEnd)
@@ -1052,7 +1061,7 @@ func (s *Server) Start(ctx context.Context) error {
 	// completion reactor, and cron scheduler AFTER /healthz is ready.
 	if prefs, perr := s.store.GetPreferences(ctx); perr == nil {
 		s.engine.SetKeepAwakeEnabled(prefs.KeepAwake)
-		s.engine.SetIdleCompaction(prefs.CompactBeforeExpireEnabled())
+		s.setIdleCompaction(prefs)
 		s.engine.SetPromptSuggestionsEnabled(prefs.PromptSuggestionsEnabled())
 		if s.worktrees != nil {
 			s.worktrees.SetUseRift(prefs.UseRiftWorktrees)
@@ -1105,11 +1114,13 @@ func (s *Server) Start(ctx context.Context) error {
 		s.serveWG.Go(func() { s.sandboxLoop(bgCtx, pass) })
 	}
 	s.serveWG.Go(func() { s.github.watch(bgCtx) })
+	s.serveWG.Go(func() { s.recountUncommitted(bgCtx) })
 	s.serveWG.Go(func() { s.issueSync.Run(bgCtx) })
 	s.serveWG.Go(func() { s.push.Run(bgCtx) })
 	s.followForPush()
 	if s.cfg.SandboxGitHub != nil {
 		s.serveWG.Go(func() { s.followHubGitHub(bgCtx) })
+		s.serveWG.Go(func() { s.installMissingAgy(bgCtx) })
 	}
 
 	// Advertise non-loopback novad hubs via local mDNS (including Tailscale DNS/IP)

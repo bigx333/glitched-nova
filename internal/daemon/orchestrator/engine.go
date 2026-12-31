@@ -170,6 +170,8 @@ type Engine struct {
 	poolRouter   AccountPoolRouter
 
 	extraRedactions atomic.Pointer[func() map[string]string] // SetExtraRedactions
+	onTurnFiles     atomic.Pointer[func(dir string)]         // SetOnTurnFiles
+	hubSettings     atomic.Pointer[func(ctx context.Context, driverID, model string) provider.AgentSettings]
 
 	hub       *EventPubSub
 	cmdHub    *CommandOutputHub
@@ -326,6 +328,7 @@ type activeSession struct {
 	skillsRoot        string
 	skillsOff []provider.SkillOff
 	poolSignature     string
+	hubSignature      string
 	session           provider.Session
 	ctrl              *provider.TurnControl
 
@@ -600,11 +603,29 @@ func (e *Engine) SetAccountPoolRouter(r AccountPoolRouter) {
 	e.poolRouterMu.Unlock()
 }
 
+// SetHubSettings has ask tell what the user chose on the hub, on a sandbox of it,
+// for an agent of driverID that runs model.
+// Every turn and compaction asks, so it must not take long.
+func (e *Engine) SetHubSettings(ask func(ctx context.Context, driverID, model string) provider.AgentSettings) {
+	e.hubSettings.Store(&ask)
+}
+
+func (e *Engine) askHubSettings(ctx context.Context, adapter provider.ProviderAdapter, model string) provider.AgentSettings {
+	if ask := e.hubSettings.Load(); ask != nil {
+		return (*ask)(ctx, adapter.DriverID(), model)
+	}
+	return provider.AgentSettings{}
+}
+
 // SetExtraRedactions adds secrets that no thread's vault holds to what is kept
 // out of transcripts, events and requests. values is asked each time.
 func (e *Engine) SetExtraRedactions(values func() map[string]string) {
 	e.extraRedactions.Store(&values)
 }
+
+// SetOnTurnFiles sets what runs after a turn in a repository, whose files it may
+// have changed. fn must not wait.
+func (e *Engine) SetOnTurnFiles(fn func(dir string)) { e.onTurnFiles.Store(&fn) }
 
 // redactValues returns every secret to hide in what threadID says, by name.
 func (e *Engine) redactValues(threadID string) map[string]string {
@@ -3774,6 +3795,8 @@ func (e *Engine) ensureSessionAttempt(
 	mcpPath, codexMCPArgs, mcpHash := e.prepareMCPConfig(ctx, thread)
 	runSkills := e.prepareRunSkills(ctx, thread, cwd)
 	poolEnv, poolArgs, poolSignature := e.poolRouting(ctx, adapter.DriverID(), thread.ID)
+	hub := e.askHubSettings(ctx, adapter, modelID)
+	hubSignature := hub.Signature(adapter.DriverID())
 
 	perm = e.cappedAccess(ctx, thread.ID, perm)
 	// Another message may start its turn while a run tries again.
@@ -3803,6 +3826,7 @@ func (e *Engine) ensureSessionAttempt(
 			slices.Equal(existing.skillsOff, runSkills.Off) &&
 			speedMatches &&
 			effortMatches &&
+			existing.hubSignature == hubSignature &&
 			existing.poolSignature == poolSignature
 		if reusable {
 			existing.speed = speed
@@ -3894,6 +3918,7 @@ func (e *Engine) ensureSessionAttempt(
 		MCPConfigPath:     mcpPath,
 		CodexMCPArgs:      codexMCPArgs,
 		Skills:            runSkills,
+		Hub:               hub,
 		Env:               envVars,
 		PromptSuggestions: e.promptSuggestionsEnabled.Load() && isPromptSuggestionEligible(thread),
 		IsCaptain:         thread.Kind == protocol.ThreadKindCaptain,
@@ -3938,6 +3963,7 @@ func (e *Engine) ensureSessionAttempt(
 		skillsRoot:        runSkills.Root,
 		skillsOff:         runSkills.Off,
 		poolSignature:     poolSignature,
+		hubSignature:      hubSignature,
 		resumedFrom:       resumeID,
 		secondResume:      attempt.resume != "",
 		replaces:          attempt.replaces,
@@ -6217,6 +6243,9 @@ func (e *Engine) runCheckpointCapture(ctx context.Context, p checkpointCaptureEf
 			}
 		}
 	}
+	if turned := e.onTurnFiles.Load(); turned != nil {
+		(*turned)(p.WorktreePath)
+	}
 
 	snapRes, err := e.snapshots.Capture(ctx, git.CaptureParams{
 		ThreadID:     p.ThreadID,
@@ -6284,7 +6313,6 @@ func (e *Engine) runCheckpointCapture(ctx context.Context, p checkpointCaptureEf
 		CreatedAt:    e.nowFn(),
 	}
 	_, _ = e.store.CreateTurnDiff(ctx, p.ThreadID, td)
-	_ = e.store.UpdateThreadDiffStat(ctx, p.ThreadID, &diffStat)
 
 	thread, _ := e.store.GetThread(ctx, p.ThreadID)
 	scopes := protocol.HintScopes{ProjectID: thread.ProjectID, ThreadID: p.ThreadID, RunID: p.RunID}
@@ -6301,7 +6329,6 @@ func (e *Engine) runCheckpointCapture(ctx context.Context, p checkpointCaptureEf
 			Branch:       thread.Branch,
 			HeadSHA:      createdCP.BaseSHA,
 			Cause:        "turn",
-			DiffStat:     &diffStat,
 			DirtyPaths:   changedPaths,
 		},
 	})

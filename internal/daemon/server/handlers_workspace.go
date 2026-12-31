@@ -1,10 +1,10 @@
 package server
 
 import (
-	"encoding/json"
 	"cmp"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -353,6 +353,10 @@ func (s *Server) handleGitRPC(ctx context.Context, req protocol.Request) (any, e
 				return nil, err
 			}
 		}
+		if p.Recount {
+			s.uncommitted.recount(dir)
+			return protocol.GitDiffResult{Scope: protocol.DiffScopeUncommitted}, nil
+		}
 		scope := p.Scope
 		if scope == "" {
 			scope = protocol.DiffScopeUncommitted
@@ -446,7 +450,11 @@ func (s *Server) handleGitRPC(ctx context.Context, req protocol.Request) (any, e
 			return res, nil
 
 		default:
-			return s.git.DiffUncommitted(ctx, dir, p.Path)
+			res, err := s.git.DiffUncommitted(ctx, dir, p.Path)
+			if err == nil && p.Path == "" {
+				s.compareUncommitted(ctx, dir, res.DiffStat)
+			}
+			return res, err
 		}
 
 	case protocol.MethodGitTurns:
@@ -602,7 +610,7 @@ func (s *Server) emitGitChange(threadID, worktreePath string, status protocol.Gi
 	dirty = append(dirty, status.Staged...)
 	dirty = append(dirty, status.Modified...)
 	dirty = append(dirty, status.Untracked...)
-	stat := status.DiffStat
+	s.uncommitted.recount(worktreePath)
 	s.engine.Hub().PublishDelta(protocol.DeltaEvent{
 		Kind:      protocol.DeltaGitChange,
 		ThreadID:  threadID,
@@ -612,7 +620,6 @@ func (s *Server) emitGitChange(threadID, worktreePath string, status protocol.Gi
 			Branch:       status.Branch,
 			HeadSHA:      status.HeadSHA,
 			Cause:        cause,
-			DiffStat:     &stat,
 			DirtyPaths:   dirty,
 		},
 	})
@@ -672,6 +679,7 @@ func (s *Server) handleFSRPC(ctx context.Context, req protocol.Request) (any, er
 		}
 		s.watchHub.Notify(p.RootPath, p.RelPath)
 		s.search.Invalidate(p.RootPath)
+		s.uncommitted.recount(p.RootPath)
 		return res, nil
 
 	case protocol.MethodFSDelete:
@@ -689,6 +697,7 @@ func (s *Server) handleFSRPC(ctx context.Context, req protocol.Request) (any, er
 		}
 		s.watchHub.Notify(p.RootPath, p.RelPath)
 		s.search.Invalidate(p.RootPath)
+		s.uncommitted.recount(p.RootPath)
 		return protocol.OKResult{OK: true}, nil
 
 	case protocol.MethodFSMkdir:
@@ -722,6 +731,7 @@ func (s *Server) handleFSRPC(ctx context.Context, req protocol.Request) (any, er
 		}
 		s.watchHub.Notify(p.RootPath, p.FromPath, p.ToPath)
 		s.search.Invalidate(p.RootPath)
+		s.uncommitted.recount(p.RootPath)
 		return protocol.OKResult{OK: true}, nil
 
 	case protocol.MethodFSStat:

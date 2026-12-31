@@ -353,7 +353,7 @@ func claudeConfigPaths(getenv func(string) string) (global, dir string) {
 //     autoCompactWindow but does hold the CLI's cached per-model windows
 //  2. ~/.claude/settings.json (or $CLAUDE_CONFIG_DIR/settings.json)
 //  3. <workspace>/.claude/settings.json
-//  4. <workspace>/.claude/settings.local.json
+//  4. <workspace>/.claude/settings.local.json, then the main checkout's
 //  5. --settings <json|path> in args
 //
 // and --autocompact <val> in args. A later argument wins, as on Claude
@@ -403,13 +403,7 @@ func claudeIdleSettings(workspace string, args []string, envLayers ...map[string
 	}
 
 	sources := []claudeSettings{}
-	paths := []string{filepath.Join(dir, "settings.json")}
-	if ws := strings.TrimSpace(workspace); ws != "" {
-		paths = append(paths,
-			filepath.Join(ws, ".claude", "settings.json"),
-			filepath.Join(ws, ".claude", "settings.local.json"),
-		)
-	}
+	paths := append([]string{filepath.Join(dir, "settings.json")}, claudeProjectFiles(workspace)...)
 	for _, p := range paths {
 		if s, ok := readClaudeSettings(p); ok {
 			sources = append(sources, s)
@@ -423,13 +417,7 @@ func claudeIdleSettings(workspace string, args []string, envLayers ...map[string
 		apply(s)
 	}
 
-	on := func(k string) bool {
-		switch strings.ToLower(strings.TrimSpace(env[k])) {
-		case "1", "t", "true", "yes", "on":
-			return true
-		}
-		return false
-	}
+	on := func(k string) bool { return envSwitchOn(env[k]) }
 
 	policy.disabled = !auto || on("DISABLE_AUTO_COMPACT") || on("DISABLE_COMPACT")
 	policy.telemetryDisabled = on("DISABLE_TELEMETRY")
@@ -463,6 +451,14 @@ func claudeIdleSettings(workspace string, args []string, envLayers ...map[string
 		st.min = max(claudeFloorIdleCompactMinTokens, n)
 	}
 	return st
+}
+
+func envSwitchOn(v string) bool {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "1", "t", "true", "yes", "on":
+		return true
+	}
+	return false
 }
 
 type claudeCacheCreation struct {

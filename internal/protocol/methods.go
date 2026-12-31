@@ -1410,6 +1410,9 @@ type GitDiffParams struct {
 	FromSHA      string    `json:"fromSha,omitempty"`
 	ToSHA        string    `json:"toSha,omitempty"`
 	Path         string    `json:"path,omitempty"`
+	// Recount only has the hub count the uncommitted changes again, soon and never
+	// twice at once. A git_change event tells the number if it is another one.
+	Recount bool `json:"recount,omitempty"`
 }
 
 type GitDiffResult struct {

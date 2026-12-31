@@ -384,6 +384,8 @@ func (m *Manager) renderDiffs(st *state.AppState, threadID string, tab state.Pan
 		}
 	})
 
+	ds.FollowUncommitted(st, m.runCall(c, st), threadID)
+
 	ui.Watch(ds.layoutSeg.Get, func(seg, _ int) {
 		layout := editor.DiffSplit
 		if seg == 1 {
