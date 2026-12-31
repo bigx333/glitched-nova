@@ -71,10 +71,20 @@ func (s *Store) SetProjectFolder(ctx context.Context, c ProjectFolder) error {
 		}
 		// A thread keeps its updated_at: it isn't news to the user.
 		for _, t := range []struct{ table, column string }{
-			{"threads", "worktree_path"}, {"project_repos", "local_path"}, {"mcp_servers", "cwd"}, {"skills", "source_path"},
+			{"threads", "worktree_path"}, {"project_repos", "local_path"}, {"mcp_servers", "cwd"}, {"skills", "source_path"}, {"effect_outbox", capturedFolder},
 		} {
 			where := ` WHERE (project_id = ? OR ?) AND ` + t.column + ` <> ''`
 			whose := []any{c.ID, c.Gone && t.table == "threads"}
+			set, end := t.column+` = `, ``
+			if t.table == "effect_outbox" {
+				// A checkpoint is of the folder that it was made in. If that is still
+				// there, it isn't the project's new one.
+				if !c.Gone {
+					continue
+				}
+				where, whose = ` WHERE kind = ?`, []any{EffectCheckpointCapture}
+				set, end = `payload_json = json_set(payload_json, '$.worktreePath', `, `)`
+			}
 			rows, err := w.Query(ctx, `SELECT DISTINCT `+t.column+` FROM `+t.table+where, whose...)
 			if err != nil {
 				return err
@@ -90,7 +100,7 @@ func (s *Store) SetProjectFolder(ctx context.Context, c ProjectFolder) error {
 			}
 			if len(args) > 0 {
 				stmts = append(stmts, sqlite.Statement{
-					SQL:  `UPDATE ` + t.table + ` SET ` + t.column + ` = CASE ` + t.column + cases.String() + ` ELSE ` + t.column + ` END` + where,
+					SQL:  `UPDATE ` + t.table + ` SET ` + set + `CASE ` + t.column + cases.String() + ` ELSE ` + t.column + ` END` + end + where,
 					Args: append(args, whose...),
 				})
 			}

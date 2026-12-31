@@ -3915,6 +3915,21 @@ func (s *Store) GetCheckpoint(ctx context.Context, id string) (protocol.Checkpoi
 	return scanCheckpoint(rows.Values[0]), nil
 }
 
+// CheckpointFolder returns the folder that a checkpoint is of, or "" if it isn't
+// known. The job that made it has it, see SetProjectFolder.
+func (s *Store) CheckpointFolder(ctx context.Context, cp protocol.Checkpoint) (string, error) {
+	rows, err := s.readQuery(ctx, `SELECT `+capturedFolder+` FROM effect_outbox WHERE thread_id = ? AND kind = ?
+		AND json_extract(payload_json, '$.runId') = ? AND json_extract(payload_json, '$.turnIndex') = ? ORDER BY id DESC LIMIT 1`,
+		cp.ThreadID, EffectCheckpointCapture, cp.RunID, cp.TurnIndex)
+	if err != nil || len(rows.Values) == 0 {
+		return "", err
+	}
+	return asString(rows.Values[0][0]), nil
+}
+
+// capturedFolder is the folder that the job of a checkpoint is to capture.
+const capturedFolder = `json_extract(payload_json, '$.worktreePath')`
+
 // ListCheckpoints returns all checkpoints for a thread ordered by turn_index ASC.
 func (s *Store) ListCheckpoints(ctx context.Context, threadID string) ([]protocol.Checkpoint, error) {
 	rows, err := s.readQuery(ctx, `SELECT id, thread_id, run_id, turn_index, tree_sha, base_sha, store_path, stats_json, created_at

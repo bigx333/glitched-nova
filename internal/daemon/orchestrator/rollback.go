@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 
@@ -23,7 +24,8 @@ func (e *Engine) rollbackFolder(ctx context.Context, thread protocol.Thread) str
 }
 
 // rollbackTarget returns the checkpoint with that ID and what it restores. Its
-// Dir is "" if there are no files to restore.
+// Dir is "" if there are no files to restore. It refuses if the thread worked in
+// another checkout then: every rollback of files gets its folder here.
 func (e *Engine) rollbackTarget(ctx context.Context, thread protocol.Thread, checkpointID string) (git.RollbackTarget, error) {
 	t := git.RollbackTarget{ThreadID: thread.ID}
 	cp, err := e.store.GetCheckpoint(ctx, checkpointID)
@@ -36,6 +38,19 @@ func (e *Engine) rollbackTarget(ctx context.Context, thread protocol.Thread, che
 	if dir := e.rollbackFolder(ctx, thread); e.git != nil && e.snapshots != nil && dir != "" && cp.TreeSHA != "" {
 		if !e.git.SnapshotUsable(ctx, dir, cp.StorePath, cp.TreeSHA) {
 			return t, fmt.Errorf("%w: this older snapshot may have files of it, so no file was changed", git.ErrDataDir)
+		}
+		made, err := e.store.CheckpointFolder(ctx, cp)
+		if err != nil {
+			return t, err
+		}
+		if made != "" && !e.git.SameCheckout(ctx, made, dir) {
+			msg := "These files belong to " + made + ", where this thread worked then. "
+			if _, err := os.Stat(made); errors.Is(err, os.ErrNotExist) {
+				msg += "That folder isn't there any more, so they can't be rolled back."
+			} else {
+				msg += "Move the thread back there to roll them back."
+			}
+			return t, protocol.NewRPCError(protocol.ErrCodePrecondition, msg, false)
 		}
 		t.Dir = dir
 	}
