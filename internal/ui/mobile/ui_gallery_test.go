@@ -1432,6 +1432,12 @@ func mobileGalleryScenes() []mobileScene {
 		{name: "needs-you-bar-machines", setup: openMachines},
 		{name: "needs-you-list-empty", fixture: galEmpty, setup: func(g *mobileGallery) { g.sh.NeedsYouSheetOpen = true }},
 		{name: "chat-plan", setup: planScene("", "")},
+		{name: "chat-plan-access", setup: func(g *mobileGallery) {
+			planScene("", "")(g)
+			g.st.ActiveRequests[galChat][0].FullAccessProblem = "Claude Code was started without it. It can have it from your next message on."
+			g.settle()
+			g.tap(thread.AccessName + ": " + state.AccessSupervised)
+		}},
 		{name: "chat-plan-approved", setup: planScene("allow", "")},
 		{name: "chat-plan-changes", setup: planScene("deny", "Leave the line numbers out, and scroll beyond 120 columns.")},
 		{name: "chat-answers", setup: answersScene(false)},
@@ -2637,6 +2643,9 @@ func planScene(decision, note string) func(*mobileGallery) {
 		tid := galChat
 		meta, _ := json.Marshal(protocol.PlanCall{Plan: galleryPlan, Decision: decision, Note: note})
 		phase := protocol.TurnPhaseRunning
+		for i := range g.st.Hosts {
+			g.st.Hosts[i].Capabilities = append(g.st.Hosts[i].Capabilities, protocol.CapabilityPlanAccess)
+		}
 		g.st.ActiveRequests[tid] = nil
 		if decision == "" {
 			g.st.ActiveRequests[tid] = []protocol.RuntimeRequest{{ID: "req-plan", ThreadID: tid, ToolCallID: "call-plan", Kind: protocol.RequestKindPermission, Status: protocol.RequestStatusPending, Title: "Approve plan", ToolName: protocol.ToolExitPlan, Description: galleryPlan, RawInput: true, OnceOnly: true}}

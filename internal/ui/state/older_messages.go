@@ -3,6 +3,7 @@ package state
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
 
 	"glitched-nova/internal/protocol"
@@ -26,7 +27,17 @@ func (s *AppState) LoadOlderMessages(threadID string, loading func(bool), done f
 	if len(msgs) == 0 || s.Backend == nil {
 		return
 	}
-	params := protocol.MessageListParams{ThreadID: threadID, BeforeID: msgs[0].ID, Limit: olderMessagesPage}
+	params := protocol.MessageListParams{ThreadID: threadID, BeforeID: msgs[0].ID, BeforeRunID: msgs[0].RunID, Limit: olderMessagesPage, PageTurnItems: true}
+	for _, gap := range s.EarlierSteps[threadID] {
+		if gap.RunID != "" && gap.RunID == msgs[0].RunID {
+			// Keep the original window even if the chat has grown.
+			if gap.BeforeID == "" && gap.ThroughID == "" {
+				gap.Limit = len(msgs)
+			}
+			params.ExtendSteps = &gap
+			break
+		}
+	}
 	epoch, stream := s.HubEpoch(), s.ThreadStreamSeq(threadID)
 	copyOnly := func() bool {
 		return s.Connection != ConnConnected || s.ThreadBoatStatus(threadID).DeferReads
@@ -74,5 +85,92 @@ func (s *AppState) LoadOlderMessages(threadID string, loading func(bool), done f
 	}, func(err error) {
 		loading(false)
 		finish(page, err)
+	})
+}
+
+func (s *AppState) stepWindow(threadID string, cursor protocol.TurnItemCursor) protocol.MessageListParams {
+	p := protocol.MessageListParams{ThreadID: threadID, PageTurnItems: true, BeforeID: cursor.BeforeID, Limit: cursor.Limit}
+	// A refresh is an ordinary message read. Express an inclusive
+	// step boundary as the message immediately after it, if any.
+	msgs := s.ActiveMessages[threadID]
+	for i, m := range msgs {
+		if p.BeforeID != "" && m.ID == p.BeforeID ||
+			cursor.ThroughID != "" && i > 0 && msgs[i-1].ID == cursor.ThroughID {
+			p.BeforeID, p.BeforeRunID = m.ID, m.RunID
+			break
+		}
+	}
+	return p
+}
+
+// LoadEarlierItems prepends the preceding steps of just this run. Neither
+// the message cursor nor the queue is part of the reply.
+func (s *AppState) LoadEarlierItems(threadID string, cursor protocol.TurnItemCursor, done func(bool)) {
+	hub, read := s.PinHub(), s.StartMessageRead(threadID)
+	p := s.stepWindow(threadID, cursor)
+	p.BeforeItems, p.CacheOnly = &cursor, s.ThreadBoatStatus(threadID).DeferReads
+	var page protocol.MessageListResult
+	s.RunBackend(20*time.Second, func(ctx context.Context) error {
+		var err error
+		page, err = hub.ListMessages(ctx, p)
+		return err
+	}, func(err error) {
+		gaps := s.EarlierSteps[threadID]
+		i := slices.IndexFunc(gaps, func(g protocol.EarlierItems) bool { return g.TurnItemCursor == cursor })
+		if i < 0 || read.Age(page) != PageCurrent {
+			done(false)
+			return
+		}
+		if err == nil && !gaps[i].AdvancedBy(page) {
+			err = errors.New("Reload the chat to try again.")
+		}
+		if err != nil {
+			s.PushToast(ToastError, "Earlier steps couldn't be loaded", err.Error())
+			done(false)
+			return
+		}
+		s.mergeOlderSteps(threadID, page)
+		done(true)
+	})
+}
+
+// Coalesce updates that arrive during a read, including one final read
+// for changes made while the first reply was already on its way.
+func (s *AppState) refreshSteps(threadID string, cursor protocol.TurnItemCursor) {
+	if _, busy := s.refreshingSteps[cursor]; busy {
+		s.refreshingSteps[cursor] = true
+		return
+	}
+	if s.refreshingSteps == nil {
+		s.refreshingSteps = make(map[protocol.TurnItemCursor]bool)
+	}
+	s.refreshingSteps[cursor] = false
+	hub, read := s.PinHub(), s.StartMessageRead(threadID)
+	p := s.stepWindow(threadID, cursor)
+	var page protocol.MessageListResult
+	s.RunBackend(20*time.Second, func(ctx context.Context) error {
+		var err error
+		page, err = hub.ListMessages(ctx, p)
+		return err
+	}, func(err error) {
+		again := s.refreshingSteps[cursor]
+		delete(s.refreshingSteps, cursor)
+		if err != nil || page.Unchanged || read.Age(page) != PageCurrent {
+			return
+		}
+		if p.BeforeID == "" {
+			read.Apply(page)
+		} else {
+			gaps := s.EarlierSteps[threadID]
+			i := slices.IndexFunc(gaps, func(g protocol.EarlierItems) bool { return g.TurnItemCursor == cursor })
+			if i < 0 {
+				return
+			}
+			s.mergeOlderSteps(threadID, page)
+			s.TouchThreadMessages(threadID)
+		}
+		if again {
+			s.refreshSteps(threadID, cursor)
+		}
 	})
 }

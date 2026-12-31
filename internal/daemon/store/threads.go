@@ -413,11 +413,18 @@ func (s *Store) AccessAfterPlan(ctx context.Context, threadID string) (mode prot
 		return "", "", ErrNotFound
 	}
 	thr := scanThread(rows.Values[0])
-	mode = thr.PermissionMode
-	if cmp.Or(mode, thr.DefaultAccess) == protocol.PermissionPlan {
-		mode = accessAfterPlan(thr, asString(rows.Values[0][39]))
-	}
-	return cmp.Or(mode, thr.DefaultAccess, protocol.PermissionSupervised).OrPlan(), thr.PlanEntry, nil
+	return cmp.Or(thr.AccessAfterPlan, thr.PermissionMode, thr.DefaultAccess, protocol.PermissionSupervised).OrPlan(), thr.PlanEntry, nil
+}
+
+// SetAccessAfterPlan gives the thread the access mode, picked for its plan,
+// unless somebody changed the access since it was as was says. The later change
+// counts then.
+func (s *Store) SetAccessAfterPlan(ctx context.Context, was protocol.Thread, mode protocol.PermissionMode) (protocol.Thread, error) {
+	return s.updateThread(ctx, protocol.ThreadUpdateParams{ID: was.ID, LeavePlan: &was.PlanEntry}, func(now *protocol.Thread) {
+		if now.PermissionMode == was.PermissionMode && now.PlanEntry == was.PlanEntry {
+			now.PermissionMode, now.PlanEntry = mode, ""
+		}
+	})
 }
 
 // UpdateThread applies partial updates to a thread's mutable fields.
@@ -2815,6 +2822,9 @@ func (s *Store) ListMessages(ctx context.Context, p protocol.MessageListParams) 
 	if p.ThreadID == "" {
 		return protocol.MessageListResult{}, fmt.Errorf("%w: threadId is required", ErrInvalidInput)
 	}
+	if c := p.BeforeItems; c != nil {
+		p.BeforeID, p.Limit, p.SinceSeq, p.PageTurnItems = c.BeforeID, c.Limit, 0, true
+	}
 	limit := p.Limit
 	if limit <= 0 {
 		limit = 200
@@ -2889,11 +2899,15 @@ func (s *Store) ListMessages(ctx context.Context, p protocol.MessageListParams) 
 				WHERE thread_id = ? AND is_active = 1 AND (created_at < ? OR (created_at = ? AND rowid < ?))
 				ORDER BY created_at DESC, rowid DESC LIMIT ?`, p.ThreadID, beforeCreated, beforeCreated, beforeRow, limit+1)
 		} else {
-			msgRows, err = reader.Query(ctx, `SELECT id, thread_id, run_id, role, status, text, reasoning, parts_json, attachments_json,
+			query := `SELECT id, thread_id, run_id, role, status, text, reasoning, parts_json, attachments_json,
 				parent_id, edit_of_message_id, version_group_id, version_index, is_active, branch_id, model_id, usage_json, created_at, updated_at, thoughts_json
-				FROM messages
-				WHERE thread_id = ? AND is_active = 1
-				ORDER BY created_at DESC, rowid DESC LIMIT ?`, p.ThreadID, limit+1)
+				FROM messages WHERE thread_id = ? AND is_active = 1`
+			args := []any{p.ThreadID}
+			if c := p.BeforeItems; c != nil && c.ThroughID != "" {
+				query += ` AND (created_at, rowid) <= (SELECT created_at, rowid FROM messages WHERE thread_id = ? AND id = ?)`
+				args = append(args, p.ThreadID, c.ThroughID)
+			}
+			msgRows, err = reader.Query(ctx, query+` ORDER BY created_at DESC, rowid DESC LIMIT ?`, append(args, limit+1)...)
 		}
 		if err != nil {
 			return err
@@ -2927,10 +2941,10 @@ func (s *Store) ListMessages(ctx context.Context, p protocol.MessageListParams) 
 		}
 
 		var turnItems []protocol.TurnItem
-		if p.AllTurnItems {
+		if p.AllTurnItems && !p.PageTurnItems {
 			turnItems, err = listTurnItemsConn(ctx, reader, p.ThreadID, "")
 		} else {
-			turnItems, err = listTurnItemsForPageConn(ctx, reader, p.ThreadID, messages, hasBefore, beforeCreated, hasMore, activeRunID)
+			turnItems, err = listTurnItemsForPageConn(ctx, reader, p.ThreadID, messages, hasBefore, beforeCreated, beforeRow, hasMore, activeRunID, p)
 		}
 		if err != nil {
 			return err
@@ -2975,9 +2989,12 @@ func (s *Store) ListMessages(ctx context.Context, p protocol.MessageListParams) 
 			HighSeq:      globalMaxSeq,
 			LastRun:      lastRun,
 		}
+		if p.PageTurnItems {
+			return pageTurnItems(ctx, reader, &res, p)
+		}
 		return nil
 	})
-	if err == nil {
+	if err == nil && p.BeforeItems == nil {
 		s.separateBlocks(ctx, p.ThreadID, res.Messages)
 	}
 	return res, err
@@ -3204,15 +3221,32 @@ func listTurnItemsForPageConn(
 	threadID string,
 	messages []protocol.Message,
 	hasBefore bool,
-	beforeCreated int64,
+	beforeCreated, beforeRow int64,
 	hasMore bool,
 	activeRunID string,
+	p protocol.MessageListParams,
 ) ([]protocol.TurnItem, error) {
+	paged := p.PageTurnItems
+	cols := turnItemSelectCols
+	if paged {
+		cols = turnItemHeaderCols
+	}
 	if len(messages) == 0 {
 		if hasBefore {
 			return []protocol.TurnItem{}, nil
 		}
-		return listTurnItemsConn(ctx, db, threadID, "")
+		if !paged {
+			return listTurnItemsConn(ctx, db, threadID, "")
+		}
+		rows, err := db.Query(ctx, `SELECT `+cols+` FROM turn_items WHERE thread_id = ? ORDER BY created_at, ordinal, id`, threadID)
+		if err != nil {
+			return nil, err
+		}
+		items := make([]protocol.TurnItem, len(rows.Values))
+		for i, row := range rows.Values {
+			items[i] = scanTurnItem(row)
+		}
+		return items, nil
 	}
 
 	msgIDs := make([]string, 0, len(messages))
@@ -3261,7 +3295,7 @@ func listTurnItemsForPageConn(
 			for _, id := range chunk {
 				args = append(args, id)
 			}
-			rows, err := db.Query(ctx, `SELECT `+turnItemSelectCols+`
+			rows, err := db.Query(ctx, `SELECT `+cols+`
 				FROM turn_items WHERE thread_id = ? `+extraWhere+`AND `+col+` IN (`+placeholders+`)`, args...)
 			if err != nil {
 				return err
@@ -3276,20 +3310,34 @@ func listTurnItemsForPageConn(
 	if err := queryInChunks("", "message_id", msgIDs); err != nil {
 		return nil, err
 	}
+	// A call without a message belongs to the newest page mentioning its
+	// run. Otherwise it can be hidden (and counted) on both sides of a cut.
+	if paged && hasBefore && len(runIDs) > 0 {
+		newer, err := db.Query(ctx, `SELECT DISTINCT run_id FROM messages
+			WHERE thread_id = ? AND is_active = 1 AND (created_at, rowid) >= (?, ?)`, threadID, beforeCreated, beforeRow)
+		if err != nil {
+			return nil, err
+		}
+		runIDs = slices.DeleteFunc(runIDs, skipUnlinked(p, newer))
+	}
 	if err := queryInChunks("AND message_id = '' ", "run_id", runIDs); err != nil {
 		return nil, err
 	}
 
 	if !hasBefore {
 		if activeRunID != "" {
-			activeRows, err := db.Query(ctx, `SELECT `+turnItemSelectCols+`
-				FROM turn_items WHERE thread_id = ? AND run_id = ?`, threadID, activeRunID)
+			scope := ""
+			if paged {
+				scope = " AND message_id = ''"
+			}
+			activeRows, err := db.Query(ctx, `SELECT `+cols+`
+				FROM turn_items WHERE thread_id = ? AND run_id = ?`+scope, threadID, activeRunID)
 			if err != nil {
 				return nil, err
 			}
 			appendRows(activeRows)
 		}
-		liveRows, err := db.Query(ctx, `SELECT `+turnItemSelectCols+`
+		liveRows, err := db.Query(ctx, `SELECT `+cols+`
 			FROM turn_items WHERE thread_id = ? AND phase IN ('forming', 'running')`, threadID)
 		if err != nil {
 			return nil, err
@@ -3297,7 +3345,7 @@ func listTurnItemsForPageConn(
 		appendRows(liveRows)
 	}
 
-	unlinkedSQL := `SELECT ` + turnItemSelectCols + `
+	unlinkedSQL := `SELECT ` + cols + `
 		FROM turn_items
 		WHERE thread_id = ?
 		  AND message_id = ''
@@ -3323,15 +3371,7 @@ func listTurnItemsForPageConn(
 	}
 	appendRows(unlinkedRows)
 
-	slices.SortFunc(out, func(a, b protocol.TurnItem) int {
-		if c := a.CreatedAt.Compare(b.CreatedAt); c != 0 {
-			return c
-		}
-		if c := cmp.Compare(a.Ordinal, b.Ordinal); c != 0 {
-			return c
-		}
-		return cmp.Compare(a.ID, b.ID)
-	})
+	slices.SortFunc(out, protocol.CompareTurnItems)
 	return out, nil
 }
 
@@ -4077,6 +4117,9 @@ func scanThread(r []any) protocol.Thread {
 	if len(r) > 40 {
 		_, thr.PlanEntry, _ = strings.Cut(asString(r[39]), " ")
 		thr.DefaultAccess = protocol.PermissionMode(asString(r[40]))
+		if cmp.Or(thr.PermissionMode, thr.DefaultAccess) == protocol.PermissionPlan {
+			thr.AccessAfterPlan = cmp.Or(accessAfterPlan(thr, asString(r[39])), thr.DefaultAccess, protocol.PermissionSupervised).OrPlan()
+		}
 	}
 	if len(r) > 42 {
 		status, started, _ := strings.Cut(asString(r[41]), " ")

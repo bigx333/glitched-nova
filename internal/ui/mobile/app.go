@@ -239,6 +239,7 @@ type Shell struct {
 	workSheet          *ui.Signal[bool]
 	workSearch         *ui.Signal[string]
 	contextOf          *ui.Signal[contextTarget]
+	planAccess         *planAccessSheet
 	contents           *chatContents
 	todoSheetSig       *ui.Signal[bool]
 	projectSheetSig    *ui.Signal[bool]
@@ -457,6 +458,9 @@ func (s *Shell) ensureSignals(st *state.AppState) {
 	if s.contextSheet == nil {
 		s.contextSheet = ui.NewSignal(false)
 		s.contextOf = ui.NewSignal(contextTarget{})
+	}
+	if s.planAccess == nil {
+		s.planAccess = newPlanAccessSheet()
 	}
 	if s.contents == nil {
 		s.contents = newChatContents()
@@ -912,6 +916,7 @@ func RootView(st *state.AppState, s *Shell) ui.Element {
 		renderModelSheet(st, s)
 		renderAccessSheet(st, s)
 		renderContextSheet(st, s)
+		renderPlanAccessSheet(st, s)
 		renderContentsSheet(st, s)
 		renderWorkSheet(st, s) // over the New Captain sheet
 		renderThreadWorkSheet(st, s)
@@ -2209,6 +2214,7 @@ func (s *Shell) anySheetOpen() bool {
 		s.HubPairSheetOpen || s.NewCaptainSheetOpen ||
 		s.SnoozeSheetOpen || s.NeedsYouSheetOpen || s.CLIUpdateSheetOpen || s.VisualSheetOpen ||
 		s.contextSheet != nil && s.contextSheet.Peek() ||
+		s.planAccess != nil && s.planAccess.open.Peek() ||
 		s.contents != nil && s.contents.open.Peek() ||
 		s.workSheet != nil && s.workSheet.Peek() ||
 		s.threadMenu != nil && s.threadMenu.open.Peek() ||
