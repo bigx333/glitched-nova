@@ -125,7 +125,28 @@ func (s *AppState) askToRollBack(a rollbackAsk) {
 	}
 	hub, run := s.OnHub(s.RunBackend)
 	host := s.threadHostID(threadID)
-	asleep := s.MachineAsleep(host)
+	machine := s.SandboxStatus(host)
+	if machine.IsDeleted() {
+		s.endRollback(threadID)
+		s.PushToast(ToastWarning, machine.Label, machine.Detail)
+		return
+	}
+	asleep := machine.DeferReads
+	h, _ := s.HostByID(host)
+	provider, _ := s.hostSandboxProvider(host, h)
+	boat := provider == protocol.SandboxProviderBoat
+	offerWake := func() {
+		s.AskHere("Machine is sleeping", "Wake this machine to see which files would change. You can cancel after the preview.", "Wake", false, func() {
+			if s.threadHostID(threadID) == host {
+				s.wakeMachine(host, func() { s.askToRollBack(a) })
+			}
+		})
+	}
+	if asleep && !boat {
+		s.endRollback(threadID)
+		offerWake()
+		return
+	}
 	var connected protocol.Host
 	var p protocol.ThreadRollbackPreview
 	run(s.MessageTimeout(threadID, RollbackTimeout), func(ctx context.Context) error {
@@ -141,7 +162,7 @@ func (s *AppState) askToRollBack(a rollbackAsk) {
 			return hub.Call(ctx, protocol.MethodThreadRollbackPreview, protocol.ThreadRollbackParams{ThreadID: threadID, CheckpointID: checkpointID, BeforeMessageID: a.messageID}, &p)
 		}
 		err := ask()
-		if err != nil && !asleep && strings.Contains(err.Error(), "machine is asleep") {
+		if boat && err != nil && !asleep && strings.Contains(err.Error(), "machine is asleep") {
 			if err = wake(); err == nil {
 				err = ask()
 			}
@@ -151,6 +172,11 @@ func (s *AppState) askToRollBack(a rollbackAsk) {
 		s.endRollback(threadID)
 		if connected.ID != "" {
 			s.UpsertHost(connected)
+		}
+		// The machine may have stopped since the last host update.
+		if !boat && host != "" && err != nil && strings.Contains(err.Error(), "machine is asleep") {
+			offerWake()
+			return
 		}
 		if a.messageID != "" {
 			s.askBeforeEdit(a, p, err)

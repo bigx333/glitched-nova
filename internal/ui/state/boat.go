@@ -246,6 +246,10 @@ func sandboxTransition(vm string, conn protocol.HostStatus, waking bool) Machine
 
 // WakeMachine connects once for all the views of this host on the current hub.
 func (s *AppState) WakeMachine(hostID string) {
+	s.wakeMachine(hostID, nil)
+}
+
+func (s *AppState) wakeMachine(hostID string, after func()) {
 	if s == nil || s.Backend == nil || hostID == "" || s.IsBoatWaking(hostID) {
 		return
 	}
@@ -269,6 +273,9 @@ func (s *AppState) WakeMachine(hostID string) {
 					break
 				}
 			}
+		}
+		if after != nil {
+			after()
 		}
 	})
 }
