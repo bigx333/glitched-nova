@@ -350,7 +350,7 @@ func TestCommitFilesOfAMerge(t *testing.T) {
 	}
 	writeIn(t, dir, "a.txt", "both")
 	index := gitIn(t, dir, "ls-files", "-s")
-	if err := commitFiles(t, r, dir, []string{"a.txt"}, nil); err == nil || !strings.Contains(err.Error(), "b.txt wasn't chosen") || gitIn(t, dir, "ls-files", "-s") != index {
+	if err := commitFiles(t, r, dir, []string{"a.txt"}, nil); err == nil || !strings.Contains(err.Error(), "b.txt isn't among the chosen files") || gitIn(t, dir, "ls-files", "-s") != index {
 		t.Errorf("a part of it: %v", err)
 	}
 	if err := commitFiles(t, r, dir, []string{"a.txt", "b.txt"}, nil); err != nil {

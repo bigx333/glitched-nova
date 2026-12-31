@@ -65,7 +65,7 @@ func (r *Runner) CommitFiles(ctx context.Context, dir, message string, files, de
 			case chosen[c.name]:
 				continue
 			case merging:
-				return fmt.Errorf("nothing was committed: a merge is under way, and git can only commit all of it. %s wasn't chosen", c.name)
+				return fmt.Errorf("nothing was committed: a merge is under way, and git can only commit all of it. %s isn't among the chosen files. Choose it, or finish the merge in a terminal", c.name)
 			}
 			return fmt.Errorf("nothing was committed: %s would change too, and it wasn't chosen", c.name)
 		}
