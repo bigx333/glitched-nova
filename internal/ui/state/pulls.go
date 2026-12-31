@@ -3,6 +3,7 @@ package state
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
 
 	"glitched-nova/internal/protocol"
@@ -120,8 +121,16 @@ func (s *AppState) pullsChanged(threadID string) {
 // RefreshRepoPulls checks for a pull request whose creation wasn't
 // acknowledged. Merge the result as the path may be a thread's worktree.
 func (s *AppState) RefreshRepoPulls(created protocol.PRCreateParams) {
+	s.checkCreatedPull(protocol.PRListParams{ThreadID: created.ThreadID, RepoPath: created.RepoPath, Refresh: true})
+}
+
+func (s *AppState) checkCreatedPull(params protocol.PRListParams) {
+	// Older hubs silently ignore threadId and would list a local checkout.
+	if params.ThreadID != "" && (s.DaemonInfo == nil || !slices.Contains(s.DaemonInfo.Capabilities, protocol.CapabilityThreadPulls)) {
+		return
+	}
 	hub, run := s.OnHub(s.RunAsync)
-	params := protocol.PRListParams{ThreadID: created.ThreadID, RepoPath: created.RepoPath, Refresh: true}
+	hostID, seq := s.threadHostID(params.ThreadID), s.ThreadStreamSeq(params.ThreadID)
 	var result protocol.PRListResult
 	run(30*time.Second, func(ctx context.Context) (err error) {
 		result, err = hub.ListPulls(ctx, params)
@@ -129,6 +138,13 @@ func (s *AppState) RefreshRepoPulls(created protocol.PRCreateParams) {
 	}, func(err error) {
 		if err == nil {
 			s.MergePulls(result.Pulls)
+		} else if s.IsRemoteHost(hostID) && !IsPermanentPullsError(err) {
+			retry := func() { s.checkCreatedPull(params) }
+			if seq != s.ThreadStreamSeq(params.ThreadID) && !s.hubAway() {
+				retry() // Its machine came back during the failed read.
+			} else {
+				s.gitReads = append(s.gitReads, gitRead{hostID, retry})
+			}
 		}
 	})
 }

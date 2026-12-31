@@ -8,6 +8,28 @@ import (
 	"glitched-nova/internal/protocol"
 )
 
+type gitRead struct {
+	hostID string // empty for a read waiting for the hub
+	read   func()
+}
+
+// A machine coming back only helps reads for that machine. When the hub
+// comes back, check them all. A failed read can put itself back on the list.
+func (s *AppState) retryGitReads(hostID string) {
+	if s.hubAway() {
+		return
+	}
+	pending := s.gitReads
+	s.gitReads = nil
+	for _, r := range pending {
+		if hostID == "" || r.hostID == hostID {
+			r.read()
+		} else {
+			s.gitReads = append(s.gitReads, r)
+		}
+	}
+}
+
 // GitProblem tells the user what is known about a failed write. If the
 // answer was lost, read the result on this hub once it can answer again.
 // Only the read waits for the connection, never the write.
@@ -25,7 +47,7 @@ func (s *AppState) GitProblem(err error, action, failed string, read func()) (To
 	// A call can fail before the UI hears that the socket is down.
 	link, ok := s.Backend.(interface{ CanSend() bool })
 	if s.hubAway() || ok && !link.CanSend() {
-		s.gitReads = append(s.gitReads, read)
+		s.gitReads = append(s.gitReads, gitRead{read: read})
 	} else {
 		read()
 	}
