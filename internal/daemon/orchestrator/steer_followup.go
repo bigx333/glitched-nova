@@ -33,7 +33,8 @@ type followUpTurn struct {
 	// because the provider started the turn on its own.
 	runID   string
 	steerID string
-	// startedBy tells whose a new run is.
+	// startedBy tells whose a new run is, if the user sends nothing more
+	// before it opens.
 	startedBy protocol.RunStarter
 	// extraSteers were written while the follow-up was awaited. The provider
 	// may answer them inside the follow-up or as turns of their own.
@@ -182,7 +183,7 @@ const defaultProviderTurnWatchdog = 10 * time.Minute
 func (e *Engine) armProviderTurnLocked(as *activeSession, now time.Time) {
 	epoch := e.noteTurnBegins(as.threadID)
 	as.turnBeginsLocked()
-	fu := &followUpTurn{started: true, stopEpoch: epoch}
+	fu := &followUpTurn{started: true, stopEpoch: epoch, startedBy: protocol.RunByItself}
 	if as.inferredSteerRunID != "" && as.inferredSteerRunID == as.lastSettledRunID && now.Sub(as.lastSettledAt) <= e.followUpWindow {
 		fu.runID = as.lastSettledRunID
 	}
@@ -462,18 +463,24 @@ func (e *Engine) openFollowUpTurn(ctx context.Context, as *activeSession) {
 	// The follow-up answers the steer; a confirmation arriving later must not
 	// split the follow-up's reply.
 	markSteersAnsweredLocked(as, fu.steerID)
+	by := fu.startedBy
+	if as.steersByLocked(fu.extraSteers...) == protocol.RunByUser {
+		by = protocol.RunByUser
+	}
 	as.mu.Unlock()
 
 	// A follow-up after an errored run streams into a new run; it is deleted
 	// again if another path takes the follow-up before the reopen.
 	runID, newRunOrdinal := fu.runID, 0
 	if runID == "" {
-		run, err := e.createFollowUpRun(ctx, as, fu.startedBy)
+		run, err := e.createFollowUpRun(ctx, as, by)
 		if err != nil {
 			e.finishFollowUpIfArmed(as, fu, true)
 			return
 		}
 		runID, newRunOrdinal = run.ID, run.Ordinal
+	} else {
+		e.joinRun(ctx, by, runID)
 	}
 
 	msg, err := e.store.CreateMessage(ctx, protocol.Message{

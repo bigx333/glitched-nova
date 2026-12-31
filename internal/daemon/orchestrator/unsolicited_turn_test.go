@@ -101,6 +101,9 @@ func TestUnsolicitedProviderTurnOpensAndSettlesRun(t *testing.T) {
 	if err != nil || run.Status != protocol.RunStatusCompleted {
 		t.Fatalf("provider turn run status=%q err=%v, want completed", run.Status, err)
 	}
+	if run.StartedBy != protocol.RunByItself {
+		t.Errorf("the provider's turn is by %q", run.StartedBy)
+	}
 	if eng.hasActiveRun(th.ID) || eng.followUpPending(th.ID) {
 		t.Fatal("thread still busy after the provider turn settled")
 	}
@@ -114,7 +117,7 @@ func TestSendDuringProviderTurnStartSteers(t *testing.T) {
 	eng.handleProviderEvent(ctx, as, providerTurnStart())
 
 	const userText = "Sent before the provider turn's output"
-	if _, err := eng.SendMessage(ctx, "cmd-gap", protocol.MessageSendParams{ThreadID: th.ID, Text: userText}); err != nil {
+	if _, err := eng.SendMessage(ctx, "cmd-gap", protocol.MessageSendParams{ThreadID: th.ID, Text: userText, StartedBy: protocol.RunByUser}); err != nil {
 		t.Fatalf("SendMessage: %v", err)
 	}
 	if eng.hasActiveRun(th.ID) {
@@ -158,8 +161,8 @@ func TestSendDuringProviderTurnStartSteers(t *testing.T) {
 	if a := msgs[answerIdx]; a.RunID != providerRunID || a.Status != "complete" {
 		t.Fatalf("steer reply in run %q [%s], want complete in %q:%s", a.RunID, a.Status, providerRunID, describeMessages(msgs))
 	}
-	if run, err := st.GetRun(ctx, providerRunID); err != nil || run.Status != protocol.RunStatusCompleted {
-		t.Fatalf("provider turn run = (%q, %v), want completed", run.Status, err)
+	if run, err := st.GetRun(ctx, providerRunID); err != nil || run.Status != protocol.RunStatusCompleted || run.StartedBy != protocol.RunByUser {
+		t.Fatalf("provider turn run = (%q by %q, %v), want completed, by the user", run.Status, run.StartedBy, err)
 	}
 	if n := runCount(t, ctx, st, th.ID); n != 2 {
 		t.Fatalf("runs = %d, want 2", n)

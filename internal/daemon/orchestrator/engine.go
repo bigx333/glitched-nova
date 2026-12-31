@@ -5807,6 +5807,7 @@ func (e *Engine) runProviderTurnSteer(ctx context.Context, p turnSteerEffectPayl
 	}
 	as.mu.Unlock()
 	e.armSteer(as, p.SteerID, p.Notification)
+	e.joinRun(ctx, p.StartedBy, runID) // It may have begun since the steer was stored.
 	if err := sess.Steer(ctx, p.SteerID, steerText, turnAtts); err != nil {
 		if e.isAnswerSteer(p.SteerID) {
 			// Refused, as when the turn just ended. It is owed again before a

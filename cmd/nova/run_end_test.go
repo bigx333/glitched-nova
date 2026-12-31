@@ -100,7 +100,7 @@ func TestRunEndIsToldOfOnce(t *testing.T) {
 			ui.eventually(t, "the end of the run", heard)
 			if tc.event == late {
 				send("th")
-				tc.want = append(tc.want, "Finished: ") // For the next one, which has no name and shows that this one was handled.
+				tc.want = append(tc.want, tc.want[0]) // For the next one, which shows that this one was handled.
 				send("other")
 				ui.eventually(t, "the late event", func() bool { return b.heardOf("other", ended) })
 			}
@@ -109,6 +109,7 @@ func TestRunEndIsToldOfOnce(t *testing.T) {
 				defer b.mu.RUnlock()
 				return !b.turnEnds["th"].asking
 			})
+			ui.eventually(t, "what the user is told", func() bool { return len(told) >= len(tc.want) })
 			ui.run(func() {
 				if !slices.Equal(told, tc.want) {
 					t.Errorf("told %q, want %q", told, tc.want)

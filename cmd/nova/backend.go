@@ -624,7 +624,35 @@ func (b *clientBackend) hasCustomDispatcher() bool {
 // notifyUser shows a wanted system notification, unless the page has it shown.
 // request is the key of the one it is about, or "" for the end of a run.
 func (b *clientBackend) notifyUser(st *state.AppState, threadID, request, what, detail string, shown bool) {
-	title, body := notice.Text(st.NoticeTitle(threadID), what, detail)
+	if th, ok := st.FindThread(threadID); ok {
+		b.notifyOf(st, *th, request, what, detail, shown)
+		return
+	}
+	th := protocol.Thread{ID: threadID}
+	cli, err := b.ready()
+	if err != nil {
+		b.notifyOf(st, th, request, what, detail, shown)
+		return
+	}
+	// So new that the app hasn't listed it.
+	hub := st.ActiveHub.ID
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if got, err := cli.ThreadGet(ctx, threadID); err == nil {
+			th = *got
+		}
+		b.dispatchUI(st, func() {
+			if st.ActiveHub.ID == hub {
+				b.notifyOf(st, th, request, what, detail, shown)
+			}
+		})
+	}()
+}
+
+func (b *clientBackend) notifyOf(st *state.AppState, th protocol.Thread, request, what, detail string, shown bool) {
+	threadID := th.ID
+	title, body := notice.Text(st.NoticeTitle(th), what, detail)
 	b.mu.RLock()
 	fn, phone := b.notify, b.phone
 	b.mu.RUnlock()

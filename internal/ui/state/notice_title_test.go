@@ -18,9 +18,10 @@ func TestNoticeTitle(t *testing.T) {
 	}
 	for id, want := range map[string]string{
 		"a": "Deploy · website", "b": "deploy · app", "c": "Docs", "e": "Logo", // The project wouldn't tell those apart.
-		"g": "Tests", "h": "Tests · app", "i": "", "unknown": "",
+		"g": "Tests", "h": "Tests · app", "i": "",
 	} {
-		if got := st.NoticeTitle(id); got != want {
+		th, _ := st.FindThread(id)
+		if got := st.NoticeTitle(*th); got != want {
 			t.Errorf("%s: %q, want %q", id, got, want)
 		}
 	}

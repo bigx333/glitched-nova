@@ -223,13 +223,12 @@ func (s *AppState) QuietRunEnd(threadID string, end protocol.RunEndDelta) bool {
 }
 
 // NoticeTitle returns a thread's name for its notifications, with its project if
-// a thread of another one has the same name. It is "" if the app doesn't know it.
-func (s *AppState) NoticeTitle(threadID string) string {
-	th, ok := s.FindThread(threadID)
-	if !ok || strings.TrimSpace(th.Title) == "" {
+// a thread of another one has the same name.
+func (s *AppState) NoticeTitle(th protocol.Thread) string {
+	title := strings.TrimSpace(th.Title)
+	if title == "" {
 		return ""
 	}
-	title := strings.TrimSpace(th.Title)
 	twin := func(o protocol.Thread) bool {
 		return o.ID != th.ID && !o.Archived && o.ProjectID != th.ProjectID && strings.EqualFold(strings.TrimSpace(o.Title), title)
 	}
