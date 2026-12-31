@@ -366,6 +366,13 @@ func (s *Server) ForgetKept(ctx context.Context, m protocol.DeletedMachine) erro
 	return s.whileKept(m, func() error { return s.forgetKept(ctx, m) })
 }
 
+// ForkForTest lets the test cancel the request as soon as boot starts.
+func (s *Server) ForkForTest(ctx context.Context, p protocol.SandboxForkParams) error {
+	raw, _ := json.Marshal(p)
+	_, err := s.handleSandboxRPC(ctx, protocol.Request{Method: protocol.MethodSandboxFork, Params: raw})
+	return err
+}
+
 // CleanUpLate deletes a sandbox whose setup failed, as a cleanup does that hung
 // until its block ran out or, if inTime, until just before.
 func (s *Server) CleanUpLate(ctx context.Context, h protocol.Host, inTime bool) error {

@@ -1024,6 +1024,33 @@ func TestFailedDeleteWithTheLastThreadKeepsTheSandboxListed(t *testing.T) {
 	}
 }
 
+func TestCancelledForkDeletesTheSandboxThatWasBooting(t *testing.T) {
+	f := newLaunchFixture(t)
+	close(f.adapter.gate)
+	made, err := f.client(t).SandboxCreate(t.Context(), protocol.SandboxCreateParams{ProviderID: protocol.SandboxProviderBoat, Name: "source"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The mock forks a sandbox in its source's state, so boot must wait.
+	if _, err := f.adapter.Stop(t.Context(), nil, made.Sandbox.ID); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	ctx = sandbox.WithProgress(ctx, func(step, _, _, phase string) {
+		if step == "wait_running" && phase == "running" {
+			cancel()
+		}
+	})
+	err = f.hub.ForkForTest(ctx, protocol.SandboxForkParams{ProviderID: made.Sandbox.ProviderID, SandboxID: made.Sandbox.ID})
+	if ctx.Err() == nil || err == nil || !strings.Contains(err.Error(), "context canceled") {
+		t.Fatalf("expected a cancelled boot, got %v", err)
+	}
+	if !slices.Equal(f.adapter.deletedIDs, []string{"sbx-2"}) {
+		t.Fatalf("deleted %v, want only the new fork", f.adapter.deletedIDs)
+	}
+}
+
 // Setups that fail delete their new sandbox themselves. When that fails too,
 // it must not go on running unseen.
 func TestFailedSetupKeepsAnUndeletedSandboxListed(t *testing.T) {

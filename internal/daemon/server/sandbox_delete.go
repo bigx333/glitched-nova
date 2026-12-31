@@ -566,11 +566,14 @@ type sandboxDeletion struct {
 }
 
 func (s *Server) destroyUnusedSandbox(ctx context.Context, h protocol.Host, leaving []string, block *sandboxBlock) error {
+	// Cancelling setup can be the very reason for cleanup. The provider
+	// calls have their own deadlines, and the setup block must still hold.
+	ctx = context.WithoutCancel(ctx)
 	return s.destroySandbox(ctx, h, sandboxDeletion{leaving: leaving, check: func() error {
 		if block.renew() {
 			return nil
 		}
-		s.noteDeleteFailed(context.WithoutCancel(ctx), h, errSetupInterrupted)
+		s.noteDeleteFailed(ctx, h, errSetupInterrupted)
 		return errSetupInterrupted
 	}})
 }
