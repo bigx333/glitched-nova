@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -213,11 +214,31 @@ func TestPhonePullKeepsItsArtifactFilter(t *testing.T) {
 	wantTexts(t, tt, "f", "g", "Artifacts")
 }
 
+// Each load can ask for several projects. Only its first call signals the test.
+type linkedPullGate struct {
+	once           sync.Once
+	asked, release chan struct{}
+}
+
+func newLinkedPullGate(t *testing.T) *linkedPullGate {
+	g := &linkedPullGate{asked: make(chan struct{}), release: make(chan struct{})}
+	t.Cleanup(func() { close(g.release) })
+	return g
+}
+
+func (g *linkedPullGate) waitForList(t *testing.T) {
+	t.Helper()
+	select {
+	case <-g.asked:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the phone didn't ask for the pull requests")
+	}
+}
+
 // linkedHub answers with lists of pull requests and issues, or fails.
 type linkedHub struct {
 	*phonePullHub
-	gate   chan struct{} // holds the lists of pull requests, if set
-	asked  chan struct{} // the background call has taken its gate
+	gate   *linkedPullGate
 	issues []protocol.Issue
 }
 
@@ -226,9 +247,9 @@ func (h *linkedHub) ListPulls(ctx context.Context, p protocol.PRListParams) (pro
 	gate := h.gate
 	h.mu.Unlock()
 	if gate != nil {
-		h.asked <- struct{}{}
+		gate.once.Do(func() { close(gate.asked) })
 		select {
-		case <-gate:
+		case <-gate.release:
 		case <-ctx.Done():
 			return protocol.PRListResult{}, ctx.Err()
 		}
@@ -248,17 +269,8 @@ func noCrew() bool { return false }
 // The page tells what isn't there from what it doesn't know.
 func TestPhoneLinkedPageSaysWhatItLacks(t *testing.T) {
 	be, st, sh, tt := pullsPhone(t)
-	first, second := make(chan struct{}), make(chan struct{})
-	t.Cleanup(func() { close(first); close(second) })
-	hub := &linkedHub{phonePullHub: be, gate: first, asked: make(chan struct{}, 1), issues: phoneIssues()}
-	waitForList := func() {
-		t.Helper()
-		select {
-		case <-hub.asked:
-		case <-time.After(2 * time.Second):
-			t.Fatal("the phone didn't ask for the pull requests")
-		}
-	}
+	first := newLinkedPullGate(t)
+	hub := &linkedHub{phonePullHub: be, gate: first, issues: phoneIssues()}
 	be.pulls[1].LinkedThreadID = "th-1"
 	st.Backend = hub
 	st.Pulls, st.Issues, st.IssueStates = nil, nil, phoneIssueStates() // the states came, the issues didn't
@@ -269,7 +281,7 @@ func TestPhoneLinkedPageSaysWhatItLacks(t *testing.T) {
 	advanceFrames(tt, 300*time.Millisecond)
 	wantTexts(t, tt, "Loading pull requests…", "Loading issues…")
 	wantNoTexts(t, tt, none, noIssue)
-	waitForList()
+	first.waitForList(t)
 	hub.mu.Lock()
 	hub.gate = nil
 	hub.mu.Unlock()
@@ -318,13 +330,14 @@ func TestPhoneLinkedPageSaysWhatItLacks(t *testing.T) {
 	st.Touch(state.DomainData)
 	advanceFrames(tt, 200*time.Millisecond)
 	wantTexts(t, tt, none)
+	second := newLinkedPullGate(t)
 	hub.mu.Lock()
 	hub.gate = second
 	hub.mu.Unlock()
 	st.AttachWindow(&mygo.Window{})
 	refreshLinked(st, tt.Now(), refreshing, reading, noCrew)
 	advanceFrames(tt, 200*time.Millisecond)
-	waitForList()
+	second.waitForList(t)
 	wantTexts(t, tt, "Loading pull requests…")
 	wantNoTexts(t, tt, none)
 }
