@@ -27,7 +27,9 @@ const threadSelectCols = `
 	t.diff_stat_json, t.context_usage_json, t.todos_json, t.pane_layout_json,
 	t.last_message_at, t.archived_at, t.created_at, t.updated_at, t.host_id,
 	t.speed, t.disposition, t.snoozed_until, t.cache_expires, t.last_turn_ended_at, t.access_before_plan,
-	COALESCE((SELECT NULLIF(json_extract(value_json, '$.defaultPermissions'), '') FROM settings WHERE key = '` + settingKeyPreferences + `'), 'supervised')`
+	COALESCE((SELECT NULLIF(json_extract(value_json, '$.defaultPermissions'), '') FROM settings WHERE key = '` + settingKeyPreferences + `'), 'supervised'),
+	COALESCE((SELECT r.status FROM runs r WHERE r.thread_id = t.id ORDER BY r.ordinal DESC LIMIT 1), ''),
+	EXISTS (SELECT 1 FROM queued_messages q WHERE q.thread_id = t.id)`
 
 // --- Threads ---
 
@@ -3554,6 +3556,15 @@ func scanThread(r []any) protocol.Thread {
 	if len(r) > 40 {
 		_, thr.PlanEntry, _ = strings.Cut(asString(r[39]), " ")
 		thr.DefaultAccess = protocol.PermissionMode(asString(r[40]))
+	}
+	if len(r) > 42 {
+		thr.LastRunStatus = protocol.RunStatus(asString(r[41]))
+		if asBool(r[42]) {
+			thr.WaitingMessage = protocol.MessageHeld
+			if thr.LastRunStatus == protocol.RunStatusCompleted { // The end of any other run holds the queue.
+				thr.WaitingMessage = protocol.MessageComing
+			}
+		}
 	}
 	return thr
 }
