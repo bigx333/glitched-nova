@@ -60,7 +60,7 @@ func imageComposerFixtureView(t *testing.T, images bool, before func(st *state.A
 		Authenticated: true,
 		DefaultModel:  "gpt-5",
 		Capabilities:  protocol.ProviderCapabilities{Images: images},
-		Models:        []protocol.ModelInfo{{ID: "gpt-5", ProviderID: "codex", Name: "GPT-5", Enabled: true}},
+		Models:        []protocol.ModelInfo{{ID: "gpt-5", ProviderID: "codex", Name: "GPT-5", Enabled: true, SupportsEffort: true}},
 	}})
 	dir := t.TempDir()
 	tid := "th-img-1"

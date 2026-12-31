@@ -102,7 +102,7 @@ func TestPhoneThreadsGetTheirOwnWorktree(t *testing.T) {
 		return th
 	}
 
-	first, second := start(repo, "New worktree · Ask for approval"), start(repo, "New worktree · Ask for approval")
+	first, second := start(repo, "New worktree · Supervised"), start(repo, "New worktree · Supervised")
 	for _, th := range []protocol.Thread{first, second} {
 		if th.WorktreeMode != "worktree" || th.WorktreePath == "" || th.WorktreePath == repo {
 			t.Errorf("a thread works in %q (%s)", th.WorktreePath, th.WorktreeMode)
@@ -112,7 +112,7 @@ func TestPhoneThreadsGetTheirOwnWorktree(t *testing.T) {
 		t.Errorf("both threads work in %s", first.WorktreePath)
 	}
 	for _, root := range []string{empty, plain} {
-		if th := start(root, "Current checkout · Ask for approval"); th.WorktreeMode != "checkout" || th.WorktreePath != root {
+		if th := start(root, "Current checkout · Supervised"); th.WorktreeMode != "checkout" || th.WorktreePath != root {
 			t.Errorf("the thread of %s works in %q (%s)", root, th.WorktreePath, th.WorktreeMode)
 		}
 	}

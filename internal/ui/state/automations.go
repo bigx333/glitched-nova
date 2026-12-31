@@ -84,15 +84,23 @@ var CronPresets = []struct{ Label, Expr string }{
 	{"Weekly Mon", "0 10 * * 1"},
 }
 
+// The names of the accesses, as Zeron, T3 Code and monocode have them.
+const (
+	AccessSupervised = "Supervised"
+	AccessAutoEdit   = "Auto-accept edits"
+	AccessFull       = "Full access"
+	AccessPlan       = "Plan"
+)
+
 var AutomationPermissions = []struct {
 	Mode  protocol.PermissionMode
 	Label string
 }{
 	{"", "Default (inherit)"},
-	{protocol.PermissionSupervised, "Ask for approval"},
-	{protocol.PermissionAutoEdit, "Approve for me"},
-	{protocol.PermissionFullAccess, "Full access"},
-	{protocol.PermissionPlan, "Plan"},
+	{protocol.PermissionSupervised, AccessSupervised},
+	{protocol.PermissionAutoEdit, AccessAutoEdit},
+	{protocol.PermissionFullAccess, AccessFull},
+	{protocol.PermissionPlan, AccessPlan},
 }
 
 func NewAutomations() Automations {

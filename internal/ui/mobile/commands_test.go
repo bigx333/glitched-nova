@@ -351,7 +351,7 @@ func TestMobilePlanMode(t *testing.T) {
 		had, chip := full, "Access Full access"
 		if id != "" { // It gets its own access back, not the default.
 			th, _ := st.FindThread(id)
-			had, chip = protocol.PermissionAutoEdit, "Access Approve for me"
+			had, chip = protocol.PermissionAutoEdit, "Access Auto-accept edits"
 			th.PermissionMode, be.afterPlan = had, had
 		}
 		now := func() protocol.PermissionMode {
@@ -388,7 +388,7 @@ func TestMobilePlanMode(t *testing.T) {
 				t.Errorf("chat %q: the switch gives %q, sheet open %v", id, now(), sh.AccessSheetOpen)
 			}
 		}
-		tapNow("Approve for me, Edit files automatically; ask before shell commands")
+		tapNow("Auto-accept edits, Edit files without asking; other actions may still ask")
 		if now() != protocol.PermissionAutoEdit || sh.AccessSheetOpen {
 			t.Errorf("chat %q: a pick after Plan gives %q, sheet open %v", id, now(), sh.AccessSheetOpen)
 		}

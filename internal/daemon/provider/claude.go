@@ -395,7 +395,7 @@ type claudeWireModel struct {
 	ResolvedModel            string   `json:"resolvedModel"`
 	DisplayName              string   `json:"displayName"`
 	Description              string   `json:"description"`
-	SupportsEffort           bool     `json:"supportsEffort"`
+	SupportsEffort           *bool    `json:"supportsEffort"`
 	SupportedEffortLevels    []string `json:"supportedEffortLevels"`
 	SupportsAdaptiveThinking bool     `json:"supportsAdaptiveThinking"`
 	SupportsFastMode         bool     `json:"supportsFastMode"`
@@ -605,6 +605,12 @@ func parseClaudeInitializeModels(entries []claudeWireModel) ([]protocol.ModelInf
 		}
 	}
 
+	// An older CLI says it of no model.
+	hasEffort := func(e claudeWireModel) bool {
+		return e.SupportsEffort != nil && *e.SupportsEffort || len(e.SupportedEffortLevels) > 0
+	}
+	tellsEffort := slices.ContainsFunc(entries, func(e claudeWireModel) bool { return e.SupportsEffort != nil || hasEffort(e) })
+
 	var out []protocol.ModelInfo
 	indexByID := make(map[string]int, len(entries))
 	var defaultModel string
@@ -625,7 +631,7 @@ func parseClaudeInitializeModels(entries []claudeWireModel) ([]protocol.ModelInf
 
 		name := deriveClaudeModelDisplayName(id, concreteLabels[id], e.DisplayName, e.Description)
 		inCost, outCost := parseClaudePricingFromDescription(e.Description)
-		supportsEffort := e.SupportsEffort || len(e.SupportedEffortLevels) > 0
+		supportsEffort := !tellsEffort || hasEffort(e)
 
 		if idx, exists := indexByID[id]; exists {
 			// Prefer a non-default row's richer name/pricing over the "default" alias row.

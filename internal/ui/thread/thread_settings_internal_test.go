@@ -50,9 +50,9 @@ func settingsDesktop(t *testing.T, edit func(*protocol.Thread)) (*pickyHub, *sta
 		ID: "claude", Name: "Claude", Available: true, Authenticated: true, DefaultModel: "a",
 		Capabilities: protocol.ProviderCapabilities{EffortLevels: []string{"low", "medium", "high", "max"}},
 		Models: []protocol.ModelInfo{
-			{ID: "a", ProviderID: "claude", Enabled: true, Name: "Model A", Speeds: []protocol.ModelSpeed{protocol.ModelSpeedFast, protocol.ModelSpeedUltrafast}},
-			{ID: "b", ProviderID: "claude", Enabled: true, Name: "Model B"},
-			{ID: "c", ProviderID: "claude", Enabled: true, Name: "Model C", Speeds: []protocol.ModelSpeed{protocol.ModelSpeedUltrafast}},
+			{ID: "a", ProviderID: "claude", Enabled: true, SupportsEffort: true, Name: "Model A", Speeds: []protocol.ModelSpeed{protocol.ModelSpeedFast, protocol.ModelSpeedUltrafast}},
+			{ID: "b", ProviderID: "claude", Enabled: true, SupportsEffort: true, Name: "Model B"},
+			{ID: "c", ProviderID: "claude", Enabled: true, SupportsEffort: true, Name: "Model C", Speeds: []protocol.ModelSpeed{protocol.ModelSpeedUltrafast}},
 		},
 	}})
 	th := protocol.Thread{
@@ -141,7 +141,7 @@ func desktopSettings() []desktopSetting {
 			func(th protocol.Thread) string { return string(th.Speed) },
 			func(cs *composerState) string { return string(cs.Speed.Peek()) },
 			"fast", [2]string{"", string(protocol.ModelSpeedUltrafast)}},
-		{"access", "The access was not changed", click(access, [2]string{"Approve for me", "Full access"}),
+		{"access", "The access was not changed", click(access, [2]string{"Auto-accept edits", "Full access"}),
 			func(th protocol.Thread) string { return string(th.PermissionMode) },
 			func(cs *composerState) string { return string(cs.PermissionMode.Peek()) },
 			string(protocol.PermissionSupervised), [2]string{string(protocol.PermissionAutoEdit), string(protocol.PermissionFullAccess)}},

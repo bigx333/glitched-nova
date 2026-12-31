@@ -384,7 +384,7 @@ func TestHomeViewEmptyProjectPickerModelAndSubmit(t *testing.T) {
 			Available:     true,
 			Authenticated: true,
 			Models: []protocol.ModelInfo{
-				{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", ContextWindow: 200000, Enabled: true},
+				{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", ContextWindow: 200000, Enabled: true, SupportsEffort: true},
 				{ID: "claude-sonnet-4-6", ProviderID: "claude", Name: "Claude Sonnet 4.6", ContextWindow: 200000, Enabled: true},
 			},
 		},
@@ -394,7 +394,7 @@ func TestHomeViewEmptyProjectPickerModelAndSubmit(t *testing.T) {
 			Available:     true,
 			Authenticated: true,
 			Models: []protocol.ModelInfo{
-				{ID: "gpt-5.3-codex", ProviderID: "codex", Name: "GPT-5.3 Codex", ContextWindow: 256000, Enabled: true},
+				{ID: "gpt-5.3-codex", ProviderID: "codex", Name: "GPT-5.3 Codex", ContextWindow: 256000, Enabled: true, SupportsEffort: true},
 			},
 		},
 	}
@@ -1420,8 +1420,8 @@ func TestHomeViewHydratedModelsAutoSelectAndNoGenericCLIDefault(t *testing.T) {
 				Authenticated: true,
 				DefaultModel:  "claude-fable-5-2",
 				Models: []protocol.ModelInfo{
-					{ID: "claude-fable-5-2", ProviderID: "claude", Name: "Fable 5.2", Enabled: true, Tags: []string{"default"}},
-					{ID: "claude-opus-5-5", ProviderID: "claude", Name: "Opus 5.5", Enabled: true},
+					{ID: "claude-fable-5-2", ProviderID: "claude", Name: "Fable 5.2", Enabled: true, SupportsEffort: true, Tags: []string{"default"}},
+					{ID: "claude-opus-5-5", ProviderID: "claude", Name: "Opus 5.5", Enabled: true, SupportsEffort: true},
 				},
 			},
 			{
@@ -1431,7 +1431,7 @@ func TestHomeViewHydratedModelsAutoSelectAndNoGenericCLIDefault(t *testing.T) {
 				Authenticated: true,
 				DefaultModel:  "gpt-6.2-sol",
 				Models: []protocol.ModelInfo{
-					{ID: "gpt-6.2-sol", ProviderID: "codex", Name: "GPT-6.2-Sol", Enabled: true, Tags: []string{"default"}},
+					{ID: "gpt-6.2-sol", ProviderID: "codex", Name: "GPT-6.2-Sol", Enabled: true, SupportsEffort: true, Tags: []string{"default"}},
 				},
 			},
 		},
@@ -1558,7 +1558,7 @@ func TestHomeViewScratchHidesRunOnBranchExistingWorktreesAndCreateError(t *testi
 			Authenticated: true,
 			DefaultModel:  "claude-sonnet-4-6",
 			Models: []protocol.ModelInfo{
-				{ID: "claude-sonnet-4-6", ProviderID: "claude", Name: "Claude Sonnet 4.6", Enabled: true},
+				{ID: "claude-sonnet-4-6", ProviderID: "claude", Name: "Claude Sonnet 4.6", Enabled: true, SupportsEffort: true},
 			},
 		},
 	})
@@ -1926,10 +1926,10 @@ func TestComposerPermissionModePickerAndTakeoverResolution(t *testing.T) {
 	}
 	ht := ui.NewTester(homeView, 1280, 840)
 	t.Cleanup(ht.Close)
-	if !ht.HasText("Ask for approval") {
-		t.Fatalf("expected HomeView access picker showing 'Ask for approval'; texts=%q", ht.Texts())
+	if !ht.HasText("Supervised") {
+		t.Fatalf("expected HomeView access picker showing 'Supervised'; texts=%q", ht.Texts())
 	}
-	if err := ht.Click("Permissions: Ask for approval"); err != nil {
+	if err := ht.Click("Access: Supervised"); err != nil {
 		t.Fatalf("click HomeView permission picker failed: %v", err)
 	}
 	if err := ht.Click("Full access"); err != nil {
@@ -1978,12 +1978,12 @@ func TestComposerPermissionModePickerAndTakeoverResolution(t *testing.T) {
 	ct := ui.NewTester(chatView, 1280, 840)
 	t.Cleanup(ct.Close)
 
-	// Switch thread permission mode via composer access picker -> Approve for me.
-	if err := ct.Click("Permissions: Ask for approval"); err != nil {
+	// Switch thread permission mode via composer access picker -> Auto-accept edits.
+	if err := ct.Click("Access: Supervised"); err != nil {
 		t.Fatalf("click ChatView permission picker failed: %v", err)
 	}
-	if err := ct.Click("Approve for me"); err != nil {
-		t.Fatalf("choose Approve for me failed: %v", err)
+	if err := ct.Click("Auto-accept edits"); err != nil {
+		t.Fatalf("choose Auto-accept edits failed: %v", err)
 	}
 	if len(mb.updatedThreads) != 1 || mb.updatedThreads[0].PermissionMode == nil || *mb.updatedThreads[0].PermissionMode != protocol.PermissionAutoEdit {
 		t.Fatalf("expected UpdateThread with PermissionAutoEdit, got %+v", mb.updatedThreads)
@@ -2042,7 +2042,7 @@ func TestHomeHostSelectorAndComposerMoveToHost(t *testing.T) {
 		{ID: "proj-boat", HostID: "host-boat-1", Name: "boat-repo", RootPath: "/workspace/boat-repo", DefaultBranch: "main"},
 	}
 	st.SetProviders([]protocol.ProviderInfo{
-		{ID: "claude", Name: "Claude Code", Available: true, Authenticated: true, DefaultModel: "claude-sonnet-4", Models: []protocol.ModelInfo{{ID: "claude-sonnet-4", Name: "Claude Sonnet 4", ProviderID: "claude", Enabled: true}}},
+		{ID: "claude", Name: "Claude Code", Available: true, Authenticated: true, DefaultModel: "claude-sonnet-4", Models: []protocol.ModelInfo{{ID: "claude-sonnet-4", Name: "Claude Sonnet 4", ProviderID: "claude", Enabled: true, SupportsEffort: true}}},
 	})
 	st.SetHostProviders("host-linux-1", []protocol.ProviderInfo{
 		{ID: "codex", Name: "Codex", HostID: "host-linux-1", Available: true, Authenticated: true, DefaultModel: "gpt-5-codex", Models: []protocol.ModelInfo{{ID: "gpt-5-codex", Name: "GPT-5 Codex", ProviderID: "codex", HostID: "host-linux-1", Enabled: true}}},
@@ -2267,7 +2267,7 @@ func TestGlitchedTwoPaneModelPickerHoverClickAndEffort(t *testing.T) {
 			Authenticated: true,
 			DefaultModel:  "claude-opus-4-6",
 			Models: []protocol.ModelInfo{
-				{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", ContextWindow: 200000, Enabled: true},
+				{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", ContextWindow: 200000, Enabled: true, SupportsEffort: true},
 				{ID: "claude-sonnet-4-6", ProviderID: "claude", Name: "Claude Sonnet 4.6", ContextWindow: 200000, Enabled: true},
 				{ID: "claude-haiku-4-5", ProviderID: "claude", Name: "Claude Haiku 4.5", ContextWindow: 200000, Enabled: true},
 			},
@@ -2279,7 +2279,7 @@ func TestGlitchedTwoPaneModelPickerHoverClickAndEffort(t *testing.T) {
 			Authenticated: true,
 			DefaultModel:  "gpt-5.3-codex",
 			Models: []protocol.ModelInfo{
-				{ID: "gpt-5.3-codex", ProviderID: "codex", Name: "GPT-5.3 Codex", ContextWindow: 256000, Enabled: true},
+				{ID: "gpt-5.3-codex", ProviderID: "codex", Name: "GPT-5.3 Codex", ContextWindow: 256000, Enabled: true, SupportsEffort: true},
 			},
 		},
 		{
@@ -2289,8 +2289,8 @@ func TestGlitchedTwoPaneModelPickerHoverClickAndEffort(t *testing.T) {
 			Authenticated: true,
 			DefaultModel:  "gemini-3-pro",
 			Models: []protocol.ModelInfo{
-				{ID: "gemini-3-pro", ProviderID: "antigravity", Name: "Gemini 3 Pro", ContextWindow: 1000000, Enabled: true},
-				{ID: "gemini-3-flash", ProviderID: "antigravity", Name: "Gemini 3 Flash", ContextWindow: 1000000, Enabled: true},
+				{ID: "gemini-3-pro", ProviderID: "antigravity", Name: "Gemini 3 Pro", ContextWindow: 1000000, Enabled: true, SupportsEffort: true},
+				{ID: "gemini-3-flash", ProviderID: "antigravity", Name: "Gemini 3 Flash", ContextWindow: 1000000, Enabled: true, SupportsEffort: true},
 			},
 		},
 	})
@@ -2439,10 +2439,10 @@ func TestGlitchedAccessPickerModesEffectsAndReduceMotion(t *testing.T) {
 	t.Cleanup(tt.Close)
 
 	// Open Glitched Access popover and verify strictly the 3 Glitched modes (no "Plan only").
-	if err := tt.Click("Permissions: Ask for approval"); err != nil {
+	if err := tt.Click("Access: Supervised"); err != nil {
 		t.Fatalf("click access picker failed: %v", err)
 	}
-	for _, want := range []string{"Ask for approval", "Approve for me", "Full access"} {
+	for _, want := range []string{"Supervised", "Auto-accept edits", "Full access"} {
 		if !tt.HasText(want) {
 			t.Fatalf("expected access mode %q in popover; texts=%q", want, tt.Texts())
 		}
@@ -2451,16 +2451,16 @@ func TestGlitchedAccessPickerModesEffectsAndReduceMotion(t *testing.T) {
 		t.Fatalf("did not expect Plan only in access popover; texts=%q", tt.Texts())
 	}
 
-	// Switch to Approve for me (teal scan sweep) and advance animation frames.
-	if err := tt.Click("Approve for me"); err != nil {
-		t.Fatalf("select Approve for me failed: %v", err)
+	// Switch to Auto-accept edits (teal scan sweep) and advance animation frames.
+	if err := tt.Click("Auto-accept edits"); err != nil {
+		t.Fatalf("select Auto-accept edits failed: %v", err)
 	}
 	tt.Advance(150 * time.Millisecond)
 	tt.Frame()
 	assertValidRGBA(t, tt.Image())
 
 	// Switch to Full access (micro-shake + red rim flash) and advance frames.
-	if err := tt.Click("Permissions: Approve for me"); err != nil {
+	if err := tt.Click("Access: Auto-accept edits"); err != nil {
 		t.Fatalf("re-open access picker failed: %v", err)
 	}
 	if err := tt.Click("Full access"); err != nil {
@@ -2470,20 +2470,20 @@ func TestGlitchedAccessPickerModesEffectsAndReduceMotion(t *testing.T) {
 	tt.Frame()
 	assertValidRGBA(t, tt.Image())
 
-	// Switch back to Ask for approval with ReduceMotion enabled and Light mode -> clean static render.
+	// Switch back to Supervised with ReduceMotion enabled and Light mode -> clean static render.
 	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
 	tt.SetDark(false)
 	tt.Frame()
-	if err := tt.Click("Permissions: Full access"); err != nil {
+	if err := tt.Click("Access: Full access"); err != nil {
 		t.Fatalf("open access picker in ReduceMotion failed: %v", err)
 	}
-	if err := tt.Click("Ask for approval"); err != nil {
-		t.Fatalf("select Ask for approval failed: %v", err)
+	if err := tt.Click("Supervised"); err != nil {
+		t.Fatalf("select Supervised failed: %v", err)
 	}
 	tt.Advance(120 * time.Millisecond)
 	tt.Frame()
-	if !tt.HasText("Ask for approval") || st.Preferences.DefaultPermissions != protocol.PermissionSupervised {
-		t.Fatalf("expected Ask for approval selected, got %q; texts=%q", st.Preferences.DefaultPermissions, tt.Texts())
+	if !tt.HasText("Supervised") || st.Preferences.DefaultPermissions != protocol.PermissionSupervised {
+		t.Fatalf("expected Supervised selected, got %q; texts=%q", st.Preferences.DefaultPermissions, tt.Texts())
 	}
 	assertValidRGBA(t, tt.Image())
 
@@ -2524,7 +2524,7 @@ func TestGlitchedHeroViewShimmerThinkingQueueAndStop(t *testing.T) {
 			Authenticated: true,
 			DefaultModel:  "claude-sonnet-4-6",
 			Models: []protocol.ModelInfo{
-				{ID: "claude-sonnet-4-6", ProviderID: "claude", Name: "Claude Sonnet 4.6", Enabled: true},
+				{ID: "claude-sonnet-4-6", ProviderID: "claude", Name: "Claude Sonnet 4.6", Enabled: true, SupportsEffort: true},
 			},
 		},
 	})
@@ -2633,7 +2633,7 @@ func TestModelPickerFastAndSuperfastModesAndRPC(t *testing.T) {
 			Models: []protocol.ModelInfo{
 				{
 					ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6",
-					Enabled: true, Speeds: []protocol.ModelSpeed{protocol.ModelSpeedFast},
+					Enabled: true, SupportsEffort: true, Speeds: []protocol.ModelSpeed{protocol.ModelSpeedFast},
 				},
 			},
 		},
@@ -2646,7 +2646,7 @@ func TestModelPickerFastAndSuperfastModesAndRPC(t *testing.T) {
 			Models: []protocol.ModelInfo{
 				{
 					ID: "gpt-5.3-codex", ProviderID: "codex", Name: "GPT-5.3 Codex",
-					Enabled: true, Speeds: []protocol.ModelSpeed{protocol.ModelSpeedFast, protocol.ModelSpeedUltrafast},
+					Enabled: true, SupportsEffort: true, Speeds: []protocol.ModelSpeed{protocol.ModelSpeedFast, protocol.ModelSpeedUltrafast},
 				},
 			},
 		},
@@ -2659,7 +2659,7 @@ func TestModelPickerFastAndSuperfastModesAndRPC(t *testing.T) {
 			Models: []protocol.ModelInfo{
 				{
 					ID: "gemini-3-pro", ProviderID: "antigravity", Name: "Gemini 3 Pro",
-					Enabled: true, Speeds: nil,
+					Enabled: true, SupportsEffort: true, Speeds: nil,
 				},
 			},
 		},
@@ -2670,7 +2670,7 @@ func TestModelPickerFastAndSuperfastModesAndRPC(t *testing.T) {
 			Authenticated: true,
 			DefaultModel:  "grok-4",
 			Models: []protocol.ModelInfo{
-				{ID: "grok-4", ProviderID: "grok", Name: "Grok 4", Enabled: true},
+				{ID: "grok-4", ProviderID: "grok", Name: "Grok 4", Enabled: true, SupportsEffort: true},
 			},
 		},
 	})
@@ -2837,20 +2837,20 @@ func TestLegacyPermissionPlanDisplaysAsAskForApproval(t *testing.T) {
 	}, 1080, 820)
 	t.Cleanup(ct.Close)
 
-	// Legacy PermissionPlan thread displays cleanly as "Ask for approval" in the access picker.
-	if !ct.HasText("Ask for approval") {
-		t.Fatalf("expected legacy PermissionPlan thread to display 'Ask for approval'; texts=%q", ct.Texts())
+	// Plan mode shows as such, not as an access that lets the agent change things.
+	if !ct.HasText("Plan") || ct.HasText("Supervised") {
+		t.Fatalf("expected a thread in plan mode to display 'Plan'; texts=%q", ct.Texts())
 	}
 	if ct.HasText("Plan only") {
 		t.Fatalf("did not expect 'Plan only' text; texts=%q", ct.Texts())
 	}
-	if err := ct.Click("Permissions: Ask for approval"); err != nil {
+	if err := ct.Click("Access: Plan"); err != nil {
 		t.Fatalf("open access picker: %v", err)
 	}
 	if ct.HasText("Plan only") {
 		t.Fatalf("did not expect 'Plan only' option in access popover; texts=%q", ct.Texts())
 	}
-	for _, want := range []string{"Ask for approval", "Approve for me", "Full access"} {
+	for _, want := range []string{"Supervised", "Auto-accept edits", "Full access"} {
 		if !ct.HasText(want) {
 			t.Fatalf("expected %q in access popover; texts=%q", want, ct.Texts())
 		}
@@ -2971,7 +2971,7 @@ func TestGlitchedEffortSliderClickDragKeyboardMaxBurstAndDynamicLevels(t *testin
 			Models: []protocol.ModelInfo{
 				{
 					ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6",
-					Enabled: true, Speeds: []protocol.ModelSpeed{protocol.ModelSpeedFast},
+					Enabled: true, SupportsEffort: true, Speeds: []protocol.ModelSpeed{protocol.ModelSpeedFast},
 				},
 			},
 		},
@@ -3106,7 +3106,7 @@ func TestCaptainThreadComposerHidesAccessPickerAndSendsNoAccess(t *testing.T) {
 		{
 			ID: "claude", Name: "Claude Code CLI", Available: true, Authenticated: true, DefaultModel: "claude-opus-4-6",
 			Models: []protocol.ModelInfo{
-				{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true},
+				{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true, SupportsEffort: true},
 			},
 		},
 	})
@@ -3127,19 +3127,12 @@ func TestCaptainThreadComposerHidesAccessPickerAndSendsNoAccess(t *testing.T) {
 	}, 1280, 840)
 	t.Cleanup(tt.Close)
 
-	// Model picker stays visible, while Access picker is hidden completely.
+	// The model and the access show, as in any other chat.
 	if !tt.HasText("Claude Opus 4.6") {
 		t.Fatalf("expected Model picker visible on Captain thread; texts=%q", tt.Texts())
 	}
-	for _, forbid := range []string{"Ask for approval", "Approve for me", "Full access"} {
-		if tt.HasText(forbid) {
-			t.Fatalf("expected no Access picker text %q on Captain thread composer; texts=%q", forbid, tt.Texts())
-		}
-	}
-	for _, forbidLabel := range []string{"Permissions: Full access", "Permissions: Ask for approval", "Permissions: Approve for me"} {
-		if _, found := tt.Find(forbidLabel); found {
-			t.Fatalf("expected no Access picker button %q on Captain thread composer", forbidLabel)
-		}
+	if _, found := tt.Find("Access: Supervised"); !found {
+		t.Fatalf("no access picker on a Captain's composer; texts=%q", tt.Texts())
 	}
 
 	// Sending a message to a Captain names no access, so it keeps its own.
@@ -3208,7 +3201,7 @@ func TestHomeCloudSandboxHostOptionsAndAutoCreate(t *testing.T) {
 		st.SetProviders([]protocol.ProviderInfo{
 			{
 				ID: "claude", Name: "Claude Code CLI", Available: true, Authenticated: true, DefaultModel: "claude-opus-4-6",
-				Models: []protocol.ModelInfo{{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true}},
+				Models: []protocol.ModelInfo{{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true, SupportsEffort: true}},
 			},
 		})
 
@@ -3255,7 +3248,7 @@ func TestHomeCloudSandboxHostOptionsAndAutoCreate(t *testing.T) {
 		st.SetProviders([]protocol.ProviderInfo{
 			{
 				ID: "claude", Name: "Claude Code CLI", Available: true, Authenticated: true, DefaultModel: "claude-opus-4-6",
-				Models: []protocol.ModelInfo{{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true}},
+				Models: []protocol.ModelInfo{{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true, SupportsEffort: true}},
 			},
 		})
 
@@ -3368,7 +3361,7 @@ func TestHomeCloudSandboxHostOptionsAndAutoCreate(t *testing.T) {
 		st.SetProviders([]protocol.ProviderInfo{
 			{
 				ID: "claude", Name: "Claude Code CLI", Available: true, Authenticated: true, DefaultModel: "claude-opus-4-6",
-				Models: []protocol.ModelInfo{{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true}},
+				Models: []protocol.ModelInfo{{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true, SupportsEffort: true}},
 			},
 		})
 
@@ -3425,7 +3418,7 @@ func TestHomeCloudSandboxHostOptionsAndAutoCreate(t *testing.T) {
 		st.SetProviders([]protocol.ProviderInfo{
 			{
 				ID: "claude", Name: "Claude Code CLI", Available: true, Authenticated: true, DefaultModel: "claude-opus-4-6",
-				Models: []protocol.ModelInfo{{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true}},
+				Models: []protocol.ModelInfo{{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true, SupportsEffort: true}},
 			},
 		})
 
@@ -3475,7 +3468,7 @@ func TestHomeCloudSandboxHostOptionsAndAutoCreate(t *testing.T) {
 		st.SetProviders([]protocol.ProviderInfo{
 			{
 				ID: "claude", Name: "Claude Code CLI", Available: true, Authenticated: true, DefaultModel: "claude-opus-4-6",
-				Models: []protocol.ModelInfo{{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true}},
+				Models: []protocol.ModelInfo{{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true, SupportsEffort: true}},
 			},
 		})
 		st.Navigate(state.Route{Kind: state.RouteNew, ID: "host-sb-dead"})
@@ -3525,15 +3518,15 @@ func TestHomeCloudPickerSupportsGeminiClaudeAndCodex(t *testing.T) {
 	st.SetProviders([]protocol.ProviderInfo{
 		{
 			ID: "antigravity", Name: "Antigravity", Available: true, Authenticated: true, DefaultModel: "gemini-3-pro",
-			Models: []protocol.ModelInfo{{ID: "gemini-3-pro", ProviderID: "antigravity", Name: "Gemini 3 Pro", Enabled: true}},
+			Models: []protocol.ModelInfo{{ID: "gemini-3-pro", ProviderID: "antigravity", Name: "Gemini 3 Pro", Enabled: true, SupportsEffort: true}},
 		},
 		{
 			ID: "claude", Name: "Claude Code CLI", Available: true, Authenticated: true, DefaultModel: "claude-opus-4-6",
-			Models: []protocol.ModelInfo{{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true}},
+			Models: []protocol.ModelInfo{{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true, SupportsEffort: true}},
 		},
 		{
 			ID: "codex", Name: "Codex", Available: true, Authenticated: true, DefaultModel: "gpt-5.4",
-			Models: []protocol.ModelInfo{{ID: "gpt-5.4", ProviderID: "codex", Name: "GPT-5.4", Enabled: true}},
+			Models: []protocol.ModelInfo{{ID: "gpt-5.4", ProviderID: "codex", Name: "GPT-5.4", Enabled: true, SupportsEffort: true}},
 		},
 	})
 
@@ -3830,7 +3823,7 @@ func TestChatViewSetupProgressCardAndRetryDismiss(t *testing.T) {
 			Authenticated: true,
 			DefaultModel:  "claude-opus-4-6",
 			Models: []protocol.ModelInfo{
-				{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true},
+				{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true, SupportsEffort: true},
 			},
 		},
 	})
@@ -5446,7 +5439,7 @@ func TestComposerSteerOrQueueWhileBusy(t *testing.T) {
 		st.SetProviders([]protocol.ProviderInfo{{
 			ID: "claude", Name: "Claude Code", Available: true, Authenticated: true, DefaultModel: "claude-opus-4-6",
 			Capabilities: protocol.ProviderCapabilities{SteerInFlight: steer},
-			Models:       []protocol.ModelInfo{{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true}},
+			Models:       []protocol.ModelInfo{{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true, SupportsEffort: true}},
 		}})
 		const tid = "th-busy"
 		st.UpsertThread(protocol.Thread{ID: tid, Title: "Busy", Status: protocol.ThreadStatusWorking, ActiveRunID: "run-1", ProviderID: "claude", ModelID: "claude-opus-4-6"})
@@ -6202,7 +6195,7 @@ func TestReactiveHygieneHomeAndChatView(t *testing.T) {
 		st.SetProviders([]protocol.ProviderInfo{{
 			ID: "claude", Name: "Claude Code", Available: true, Authenticated: true, DefaultModel: "claude-sonnet-4-6",
 			Capabilities: protocol.ProviderCapabilities{SteerInFlight: true},
-			Models:       []protocol.ModelInfo{{ID: "claude-sonnet-4-6", ProviderID: "claude", Name: "Claude Sonnet 4.6", Enabled: true}},
+			Models:       []protocol.ModelInfo{{ID: "claude-sonnet-4-6", ProviderID: "claude", Name: "Claude Sonnet 4.6", Enabled: true, SupportsEffort: true}},
 		}})
 		tt := ui.NewTester(func() {
 			theme.ApplySystemTheme(theme.Overrides{})
@@ -6223,7 +6216,7 @@ func TestReactiveHygieneHomeAndChatView(t *testing.T) {
 		st.SetProviders([]protocol.ProviderInfo{{
 			ID: "claude", Name: "Claude Code", Available: true, Authenticated: true, DefaultModel: "claude-sonnet-4-6",
 			Capabilities: protocol.ProviderCapabilities{SteerInFlight: true},
-			Models:       []protocol.ModelInfo{{ID: "claude-sonnet-4-6", ProviderID: "claude", Name: "Claude Sonnet 4.6", Enabled: true}},
+			Models:       []protocol.ModelInfo{{ID: "claude-sonnet-4-6", ProviderID: "claude", Name: "Claude Sonnet 4.6", Enabled: true, SupportsEffort: true}},
 		}})
 		st.UpsertThread(protocol.Thread{ID: tid, Title: "Hygiene", Status: protocol.ThreadStatusWorking, ActiveRunID: "run-1", ProviderID: "claude", ModelID: "claude-sonnet-4-6", CreatedAt: now, UpdatedAt: now})
 		st.ActiveMessages[tid] = []protocol.Message{
