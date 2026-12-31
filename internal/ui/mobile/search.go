@@ -156,6 +156,7 @@ func renderSearchPage(st *state.AppState, s *Shell, _ string) {
 					if len(all) == 0 {
 						EmptyState(theme.EmptyStateSpec{Icon: "magnifyingglass", Title: "No matches", Body: "Try another search term, key:value filter (status:, kind:), or > for actions."})
 					}
+					shown := map[string]bool{}
 					for len(all) > 0 {
 						n := slices.IndexFunc(all, func(it shell.PaletteItem) bool { return it.Category != all[0].Category })
 						if n < 0 {
@@ -163,7 +164,12 @@ func renderSearchPage(st *state.AppState, s *Shell, _ string) {
 						}
 						group := all[:n]
 						all = all[n:]
-						groupSection("search-"+group[0].Category, group[0].Category, "", func() {
+						key := "search-" + group[0].Category
+						if shown[key] { // The best matches are above the rest.
+							key += "-" + group[0].ID
+						}
+						shown[key] = true
+						groupSection(key, group[0].Category, "", func() {
 							for _, it := range group {
 								renderSearchResult(st, s, it)
 							}

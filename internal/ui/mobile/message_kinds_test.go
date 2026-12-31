@@ -98,6 +98,7 @@ func messageKinds() []messageKind {
 		{"compaction", addMessage(protocol.Message{Role: system, Text: "A long summary"}), []string{"Context compacted"}},
 		{"compaction by the agent", addMessage(protocol.Message{Role: agent, Text: "A long summary", Parts: []protocol.ContentPart{{Type: "compact"}}}), []string{"Context compacted"}},
 		{"compaction with its size", addMessage(protocol.Message{Role: system, Status: "complete", Text: protocol.CompactionText(367_000, 21_400, false, ""), Parts: compactPart}), []string{"Context compacted · 367K → 21.4K tokens"}},
+		{"compaction before the cache expired", addMessage(protocol.Message{Role: system, Status: "complete", Text: protocol.IdleCompactionText(367_000, 21_400, ""), Parts: compactPart}), []string{"Compacted while idle · 367K → 21.4K tokens"}},
 		{"compaction that failed", addMessage(protocol.Message{Role: system, Status: "complete", Text: protocol.CompactionText(0, 0, true, "too short"), Parts: compactPart}), []string{protocol.NotCompacted}},
 		{"moved from another machine", addMessage(protocol.Message{Role: system, Text: "## Thread Handoff Context\n- **Branch:** `main`"}), []string{"Moved from another machine"}},
 		{"agent still writing", addMessage(protocol.Message{Role: agent, Text: "Answered text", ModelID: "claude-sonnet-4-5", Status: "streaming"}), []string{"Answered text", "Claude Sonnet 4.5"}},

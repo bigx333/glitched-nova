@@ -914,6 +914,9 @@ func claudeEffortLevel(e protocol.ReasoningEffort) string {
 	}
 }
 
+// AnswersQuestions implements QuestionAdapter.
+func (a *ClaudeAdapter) AnswersQuestions() {}
+
 // StartSession launches a persistent Claude Code CLI subprocess speaking
 // stream-json NDJSON over stdin/stdout with stdio permission prompts enabled.
 func (a *ClaudeAdapter) StartSession(ctx context.Context, req SessionRequest, ctrl *TurnControl) (Session, error) {
@@ -958,8 +961,18 @@ func (a *ClaudeAdapter) StartSession(ctx context.Context, req SessionRequest, ct
 	if eff := claudeEffortLevel(req.Effort); eff != "" {
 		args = append(args, "--effort", eff)
 	}
-	args = append(args, "--settings", sessionSettings)
-	if req.DisableTools {
+	if req.OneQuestion {
+		args = append(args,
+			"--settings", `{"alwaysThinkingEnabled":false,"disableAllHooks":true}`,
+			"--permission-mode", "dontAsk", // In plan mode, Claude Code runs Haiku as Sonnet.
+			"--tools", "",
+			"--strict-mcp-config",
+			"--setting-sources", "user", // They can have the login.
+			"--disable-slash-commands",
+			"--no-session-persistence",
+			"--system-prompt", req.SystemPrompt,
+		)
+	} else if args = append(args, "--settings", sessionSettings); req.DisableTools {
 		args = append(args,
 			"--permission-mode", "plan",
 			"--tools", "",
@@ -981,7 +994,7 @@ func (a *ClaudeAdapter) StartSession(ctx context.Context, req SessionRequest, ct
 			args = append(args, "--plugin-dir", root)
 		}
 	}
-	if sp := strings.TrimSpace(req.SystemPrompt); sp != "" {
+	if sp := strings.TrimSpace(req.SystemPrompt); sp != "" && !req.OneQuestion {
 		args = append(args, "--append-system-prompt", sp)
 	}
 	args = append(args, req.ExtraArgs...)

@@ -278,6 +278,7 @@ func (s *AppState) SwitchToHub(hub HubProfileView) {
 	s.settingPicks = nil
 	s.keepUnansweredIssueEdits()
 	s.pendingChatQuotes = nil
+	s.addedProject, s.projectAdded = "", false
 	s.ProvidersLoaded = false
 	s.ProjectsListed, s.projectsAnswered, s.readingProjects = false, nil, 0
 	s.ProvidersLoading = false
@@ -314,6 +315,7 @@ func (s *AppState) SwitchToHub(hub HubProfileView) {
 	}
 	s.Sidebar.SettingsSearch = ""
 
+	s.reopened = nil
 	s.ClosedTabs = nil
 	s.Tabs = nil
 	s.ActiveTabID = ""

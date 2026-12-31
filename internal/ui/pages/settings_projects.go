@@ -348,6 +348,7 @@ func (p *Pages) renderSettingsProjectsWorktrees(st *state.AppState, q func() str
 				return
 			}
 			st.UpsertProject(proj)
+			st.ComposeInProject(proj.ID)
 			ss.openProject(st, proj.ID)
 			ss.fetchEnvVars(st, proj.ID, true)
 		})

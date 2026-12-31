@@ -1,6 +1,7 @@
 package thread
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strings"
@@ -143,6 +144,20 @@ func LinkedThreadTitle(ref protocol.LinkedThreadRef) string {
 		return "Untitled captain"
 	}
 	return "Untitled thread"
+}
+
+// LaunchTitle is what a new thread with prompt is called while it is set up. The
+// hub names the thread itself.
+func LaunchTitle(prompt string) string {
+	links, body := protocol.SplitMessageLinkedThreads(prompt)
+	title := strings.TrimSpace(body)
+	if r := []rune(title); len(r) > 56 {
+		title = string(r[:56]) + "…"
+	}
+	if title == "" && len(links) > 0 {
+		title = "Linked: " + LinkedThreadTitle(links[0])
+	}
+	return cmp.Or(title, "New thread")
 }
 
 func LinkedThreadIcon(ref protocol.LinkedThreadRef) string {

@@ -38,6 +38,7 @@ type AgentSettings struct {
 // NovaChoices are preferences of Nova itself.
 type NovaChoices struct {
 	CompactBeforeExpire *bool `json:"compactBeforeExpire,omitempty"`
+	WrittenTitles       *bool `json:"writtenTitles,omitempty"`
 }
 
 // ClaudeChoices are settings of Claude Code, by their names there.
