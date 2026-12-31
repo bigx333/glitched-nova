@@ -184,9 +184,11 @@ func TestStoppedPeerLeavesNoSSH(t *testing.T) {
 // keyRefused reports whether err comes from a refused key, and says only where the
 // user finds that.
 func keyRefused(err error) bool {
-	cause := errors.Unwrap(err)
-	return cause != nil && strings.Contains(cause.Error(), "Permission denied") &&
-		err.Error() == "Box can't be reached from the hub. Settings > Machines & sandboxes shows why"
+	cause := err
+	for cause != nil && !strings.Contains(cause.Error(), "Permission denied") {
+		cause = errors.Unwrap(cause)
+	}
+	return cause != nil && err.Error() == "Box can't be reached from the hub. Settings > Machines & sandboxes shows why"
 }
 
 // ssh may ask the user for a key each time. So once it got no login, the
@@ -225,7 +227,7 @@ func TestOnlyARequestAsksForTheKeyAgain(t *testing.T) {
 	before := started()
 	for range 3 {
 		b.tunnels.PassTime(time.Hour)
-		if err := background(); err == nil || !strings.Contains(err.Error(), "Permission denied") {
+		if err := background(); !keyRefused(err) {
 			t.Errorf("the background's attempt = %v", err)
 		}
 	}

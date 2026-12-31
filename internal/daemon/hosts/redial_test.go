@@ -111,6 +111,7 @@ type movingBox struct {
 
 	mu          sync.Mutex
 	token       string
+	secretErr   error
 	headers     map[string]string
 	tokenHeader string
 	settle      func() // called while the token is settled
@@ -129,10 +130,11 @@ func newMovingBox(t *testing.T, legacy bool) *movingBox {
 	var err error
 	b.mgr, err = hosts.NewManager(hosts.Config{
 		LocalHostID: "hub", LocalHostName: "Hub", HTTPClient: &http.Client{Timeout: 15 * time.Second, Transport: b.upgrading()},
+		SandboxFailure: func(err error) string { return err.Error() },
 		SecretLookup: func(string) (string, map[string]string, string, error) {
 			b.mu.Lock()
 			defer b.mu.Unlock()
-			return b.token, maps.Clone(b.headers), b.tokenHeader, nil
+			return b.token, maps.Clone(b.headers), b.tokenHeader, b.secretErr
 		},
 		SettleToken: func(_ context.Context, _, at string, _ map[string]string, _ string) (string, error) {
 			b.mu.Lock()
