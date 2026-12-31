@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -50,5 +51,32 @@ func TestLateRefreshOfMessages(t *testing.T) {
 				t.Errorf("asks again: %v, want %v", asks, c.asks)
 			}
 		})
+	}
+}
+
+// Only the chat that the user opens says so to the hub, which then starts a novad that
+// has ended. The refresher reads by itself.
+func TestOnlyAnOpenedChatIsReadAsOpened(t *testing.T) {
+	hub := newScriptedHub(t, func(method string, n int) (any, *protocol.RPCError) {
+		return protocol.MessageListResult{}, nil
+	})
+	b, st, _ := hub.dial(t)
+	opened := func() bool {
+		hub.mu.Lock()
+		defer hub.mu.Unlock()
+		return strings.Contains(hub.params[protocol.MethodMessageList], `"opened":true`)
+	}
+	if _, err := b.ListMessages(t.Context(), protocol.MessageListParams{ThreadID: "t", Limit: 200}); err != nil || !opened() {
+		t.Errorf("a chat that is opened: %v, opened %v", err, opened())
+	}
+	refresh := func() error {
+		r := &cdcRefresher{ctx: t.Context(), backend: b, state: st, wakeCh: make(chan struct{}, 1)}
+		return r.refreshTable(protocol.HintEvent{Table: protocol.TableMessages, Scopes: protocol.HintScopes{ThreadID: "t"}})
+	}
+	if err := refresh(); err != nil || opened() {
+		t.Errorf("a refresh: %v, opened %v", err, opened())
+	}
+	if _, err := b.FetchHubCachedMessages(t.Context(), protocol.MessageListParams{ThreadID: "t", Limit: 200}); err != nil || !opened() {
+		t.Errorf("a chat that is opened while its machine is away: %v, opened %v", err, opened())
 	}
 }
