@@ -229,6 +229,9 @@ const (
 	MethodGitTurns       = "git.turns"
 	MethodGitCheckpoints = "git.checkpoints"
 	MethodGitCommit      = "git.commit"
+	// MethodGitCommitFiles commits only the Paths. An older Nova takes git.commit with
+	// Paths too, but also commits what is staged, so an app calls this, which it refuses.
+	MethodGitCommitFiles = "git.commitFiles"
 	MethodGitPush        = "git.push"
 	MethodGitLog         = "git.log"
 	MethodGitRevert      = "git.revertChange"
@@ -1520,7 +1523,9 @@ type GitCommitParams struct {
 	WorktreePath string   `json:"worktreePath,omitempty"`
 	ThreadID     string   `json:"threadId,omitempty"`
 	Message      string   `json:"message"`
-	Paths        []string `json:"paths,omitempty"` // empty stages all changes
+	// Paths are the files to commit, whole or from the folder, and nothing else goes in,
+	// also if it is staged. A renamed file has two. Without any, all changes do.
+	Paths []string `json:"paths,omitempty"`
 
 	// How the user's hub makes commits, for the machine that makes this one.
 	// The hub fills them in from the preferences.

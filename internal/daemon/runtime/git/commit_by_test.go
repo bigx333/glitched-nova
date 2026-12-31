@@ -166,3 +166,73 @@ func TestBranchesBeginWithTheUsersPrefix(t *testing.T) {
 		}
 	}
 }
+
+// Only the chosen files go into a commit, whatever is staged, and the others stay as
+// they are.
+func TestCommitOfChosenFiles(t *testing.T) {
+	write := func(t *testing.T, dir, name, text string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, tc := range map[string]struct {
+		paths        []string
+		commit, left string // git show --name-status, and git status
+	}{
+		"a changed file":            {[]string{"a.txt"}, "M a.txt", "M  b.txt,D  gone.txt,R  old.txt -> new.txt,A  staged.txt,?? [x]*.txt,?? sub/c.txt"},
+		"one that is staged":        {[]string{"staged.txt"}, "A staged.txt", "M a.txt,M  b.txt,D  gone.txt,R  old.txt -> new.txt,?? [x]*.txt,?? sub/c.txt"},
+		"a deleted one":             {[]string{"gone.txt"}, "D gone.txt", "M a.txt,M  b.txt,R  old.txt -> new.txt,A  staged.txt,?? [x]*.txt,?? sub/c.txt"},
+		"a renamed one":             {[]string{"new.txt", "old.txt"}, "R100 old.txt new.txt", "M a.txt,M  b.txt,D  gone.txt,A  staged.txt,?? [x]*.txt,?? sub/c.txt"},
+		"new ones, no patterns":     {[]string{"[x]*.txt", "sub/c.txt"}, "A [x]*.txt,A sub/c.txt", "M a.txt,M  b.txt,D  gone.txt,R  old.txt -> new.txt,A  staged.txt"},
+		"one staged before changed": {[]string{"b.txt"}, "M b.txt", "M a.txt,D  gone.txt,R  old.txt -> new.txt,A  staged.txt,?? [x]*.txt,?? sub/c.txt"},
+	} {
+		for _, form := range []string{"relative", "whole", "with the data folder"} {
+			t.Run(name+", "+form, func(t *testing.T) {
+				dir := t.TempDir()
+				gittest.NoIdentity(t)
+				r := NewRunner()
+				gitIn(t, dir, "init", "-b", "main")
+				gitIn(t, dir, "config", "user.name", "Ada")
+				gitIn(t, dir, "config", "user.email", "ada@example.com")
+				for _, f := range []string{"a.txt", "b.txt", "gone.txt", "old.txt"} {
+					write(t, dir, f, f+"\nis here\n")
+				}
+				if form == "with the data folder" {
+					write(t, dir, "data/secret", "x")
+					r.SetDataDir(filepath.Join(dir, "data"))
+				}
+				gitIn(t, dir, "add", "*.txt")
+				gitIn(t, dir, "commit", "-m", "first")
+				write(t, dir, "a.txt", "changed")
+				write(t, dir, "b.txt", "changed")
+				write(t, dir, "staged.txt", "staged")
+				gitIn(t, dir, "add", "b.txt", "staged.txt")
+				gitIn(t, dir, "rm", "-q", "gone.txt")
+				gitIn(t, dir, "mv", "old.txt", "new.txt")
+				write(t, dir, "[x]*.txt", "new")
+				write(t, dir, "sub/c.txt", "new")
+				paths := tc.paths
+				if form == "whole" {
+					paths = nil
+					for _, p := range tc.paths {
+						paths = append(paths, filepath.Join(gitIn(t, dir, "rev-parse", "--show-toplevel"), p))
+					}
+				}
+				if _, err := r.CommitWith(Asked(t.Context()), dir, "some", CommitOptions{Paths: paths}); err != nil {
+					t.Fatal(err)
+				}
+				lines := func(s string) string { return strings.Join(strings.Split(strings.ReplaceAll(s, "\t", " "), "\n"), ",") }
+				if got := lines(gitIn(t, dir, "show", "--name-status", "--format=")); got != tc.commit {
+					t.Errorf("committed %s, want %s", got, tc.commit)
+				}
+				if got := lines(gitIn(t, dir, "status", "--porcelain", "-uall", "--", ":/", ":(exclude)data")); got != tc.left {
+					t.Errorf("left %s, want %s", got, tc.left)
+				}
+			})
+		}
+	}
+}

@@ -652,8 +652,9 @@ func renderQueuedReviewStrip(m *Manager, st *state.AppState, ds *diffsPaneState,
 }
 
 func renderGitCommitStrip(c *ui.Context, m *Manager, st *state.AppState, ds *diffsPaneState, threadID, key string) {
+	ds.LoadCommitFiles(st, m.runCall(c, st), threadID)
 	canCommit := ui.NewMemo(func() bool {
-		return !ds.Busy.Get() && strings.TrimSpace(ds.CommitMsg.Get()) != ""
+		return !ds.Busy.Get() && strings.TrimSpace(ds.CommitMsg.Get()) != "" && !ds.NothingToCommit()
 	})
 
 	commitOnly := func() {
@@ -706,6 +707,7 @@ func renderGitCommitStrip(c *ui.Context, m *Manager, st *state.AppState, ds *dif
 						ds.ActionErr.Set("")
 					})
 			})
+			renderCommitFiles(ds.Changes, key)
 			ui.Show(func() bool { return ds.ActionErr.Get() != "" }, func() {
 				ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space6), style.Padding(theme.Space4, theme.Space8), style.Radius(theme.ControlRadius), dangerSoftBg()).Children(func() {
 					theme.Icon("exclamationmark.triangle", theme.IconControl, style.Palette.Danger)
@@ -714,6 +716,40 @@ func renderGitCommitStrip(c *ui.Context, m *Manager, st *state.AppState, ds *dif
 			})
 		})
 	theme.Divider()
+}
+
+// renderCommitFiles lists the files to choose from for a commit.
+func renderCommitFiles(ch *Changes, key string) {
+	// box follows what is chosen, so that a click keeps the keyboard's place.
+	box := func(name, label string, on func() bool) ui.Element {
+		sig := ui.NewSignal(ui.Untrack(on))
+		ui.Watch(on, func(now, _ bool) { sig.Set(now) })
+		return ui.Checkbox(sig, label).Disabled(ch.Busy).OnChange(func() { ch.SetCommits(name, sig.Peek()) })
+	}
+	ui.Show(func() bool { return ch.commit.Failed.Get() && len(ch.CommitFiles()) == 0 }, func() {
+		theme.Label(theme.Small, "The files couldn't be read. All changes will be committed.", theme.Roles.TextMuted)
+	})
+	ui.Show(func() bool { return len(ch.CommitFiles()) > 0 }, func() {
+		ui.Column().Key("diff-commit-files-" + key).Style(style.Width(style.Fill), style.Gap(theme.Space4)).Children(func() {
+			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space8)).Children(func() {
+				box("", "Commit all files", func() bool {
+					return !slices.ContainsFunc(ch.CommitFiles(), func(f protocol.DiffFile) bool { return !ch.Commits(f.Path) })
+				}).Key("diff-commit-all-" + key)
+				ui.Spacer()
+				dynLabel(theme.Small, ch.CommitCount, func(p theme.Palette) style.Color { return p.TextMuted }).Style(style.SingleLine(true))
+			})
+			ui.ScrollView().Key("diff-commit-list-" + key).Style(style.Width(style.Fill), style.MaxHeight(6*theme.RowHeight)).Children(func() {
+				ui.For(ch.CommitFiles, func(f protocol.DiffFile) string { return f.Path + "\x00" + f.OldPath + "\x00" + f.Status }, func(f protocol.DiffFile) {
+					ui.Row().Style(style.Width(style.Fill), style.Height(theme.RowHeight), style.Align(style.Center), style.Gap(theme.Space8), style.NoShrink(true)).Children(func() {
+						box(f.Path, f.Path, func() bool { return ch.Commits(f.Path) }).Key("diff-commit-file-" + f.Path).
+							Style(style.Shrink(1), style.MinWidth(0))
+						ui.Spacer()
+						theme.Label(theme.Small, CommitFileNote(f), theme.Roles.TextMuted).Style(style.SingleLine(true), style.MaxWidth(style.Percent(40)))
+					})
+				})
+			})
+		})
+	})
 }
 
 func renderGitPRStrip(c *ui.Context, m *Manager, st *state.AppState, ds *diffsPaneState, threadID, key string) {

@@ -495,10 +495,13 @@ func (s *Server) handleGitRPC(ctx context.Context, req protocol.Request) (any, e
 		}
 		return protocol.GitCheckpointsResult{Checkpoints: cps}, nil
 
-	case protocol.MethodGitCommit:
+	case protocol.MethodGitCommit, protocol.MethodGitCommitFiles:
 		p, err := decodeParams[protocol.GitCommitParams](req.Params)
 		if err != nil {
 			return nil, err
+		}
+		if req.Method == protocol.MethodGitCommitFiles && len(p.Paths) == 0 {
+			return nil, protocol.NewRPCError(protocol.ErrCodeInvalidRequest, "no files to commit", false)
 		}
 		if prefs, perr := s.store.GetPreferences(ctx); perr == nil {
 			p.Sign = p.Sign || prefs.GitSign
@@ -506,7 +509,11 @@ func (s *Server) handleGitRPC(ctx context.Context, req protocol.Request) (any, e
 		}
 		if hostID := s.resolveGitTargetHost(ctx, p.HostID, p.ThreadID); hostID != "" {
 			p.HostID = ""
-			raw, err := s.hosts.ProxyRPC(ctx, hostID, protocol.MethodGitCommit, p)
+			method := protocol.MethodGitCommit
+			if len(p.Paths) > 0 {
+				method = protocol.MethodGitCommitFiles
+			}
+			raw, err := s.hosts.ProxyRPC(ctx, hostID, method, p)
 			if err != nil {
 				return nil, err
 			}
