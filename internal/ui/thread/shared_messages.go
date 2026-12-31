@@ -40,18 +40,16 @@ func MessageFiles(m protocol.Message) []MessageFile {
 	return files
 }
 
-// waitingOpacity keeps the text of a message readable on its bubble.
-const waitingOpacity = 0.7
-
-// QuietWhile draws a message a little quieter while the agent doesn't have it
-// yet: providers such as Claude take one only once their current step ends.
-func QuietWhile(waiting func() bool, el ui.Element) ui.Element {
-	return el.Style(ui.LiveOpacity(ui.AnimateTo(func() float32 {
-		if waiting() {
-			return waitingOpacity
-		}
-		return 1
-	}, ui.Animation{Duration: theme.MotionFast, Ease: theme.EaseOut})))
+// BubbleColors returns the fill and the border of a user's message. While the
+// agent doesn't have it yet, they are quieter: providers such as Claude take one
+// only once their current step ends. The text and its links stay as they are, to
+// be readable.
+func BubbleColors(p theme.Palette, waiting bool) (fill, border mygostyle.Color) {
+	fill, border = p.Card.Mix(p.Accent, 0.094), p.Border.Mix(p.Accent.Alpha(0.38), 0.55)
+	if waiting {
+		return p.Canvas.Mix(fill, 0.35), p.Canvas.Mix(p.Border, 0.7)
+	}
+	return fill, border
 }
 
 // WaitingClock stands beside the time of a message that the agent doesn't have
@@ -68,10 +66,25 @@ const WaitingLabel = "Waiting for the agent"
 // ModelName is what a message says of the model that wrote it.
 func ModelName(st *state.AppState, modelID string) string { return modelDisplayName(st, "", modelID) }
 
-// AgentMessageTime is when m settled, or zero while it still streams.
-func AgentMessageTime(m *protocol.Message) time.Time {
+// AgentMessageTime is when m, of threadID, settled, or zero while its agent may
+// still write. That is also so for the last message of a run that goes on, in
+// whichever state: it is complete after each block of text, and streams again
+// with the next.
+func AgentMessageTime(st *state.AppState, threadID string, m *protocol.Message) time.Time {
 	if m == nil || m.Status == "streaming" {
 		return time.Time{}
+	}
+	st.Track(state.DomainThreads)
+	if th, ok := st.KnownThread(threadID); ok && m.RunID != "" && th.ActiveRunID == m.RunID {
+		msgs := st.MessagesFor(threadID)
+		for i := len(msgs) - 1; i >= 0; i-- {
+			if msgs[i].Role == protocol.RoleAssistant && msgs[i].RunID == m.RunID {
+				if msgs[i].ID == m.ID {
+					return time.Time{}
+				}
+				break
+			}
+		}
 	}
 	if m.UpdatedAt.IsZero() {
 		return m.CreatedAt

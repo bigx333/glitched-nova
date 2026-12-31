@@ -1404,19 +1404,19 @@ func renderUserMessage(st *state.AppState, ts *chatViewState, threadID string, m
 			}, func() {
 				// Card bubble capped at 77% width, its bottom-right corner tucked
 				// toward the speaker's side.
-				QuietWhile(waitingFn, ui.Column().Key("umsg-bubble-"+msgID)).
+				ui.Column().Key("umsg-bubble-"+msgID).
 					Style(
 						mygostyle.MaxWidth(mygostyle.Percent(77)),
 						mygostyle.Padding(theme.Space8, theme.Space16),
 						mygostyle.Gap(theme.Space6),
 						mygostyle.Background(func() mygostyle.Color {
-							p := pFn()
-							return p.Card.Mix(p.Accent, 0.094)
+							fill, _ := BubbleColors(pFn(), waitingFn())
+							return fill
 						}),
 						mygostyle.BorderWidth(theme.HairlineWidth),
 						mygostyle.BorderColor(func() mygostyle.Color {
-							p := pFn()
-							return p.Border.Mix(p.Accent.Alpha(0.38), 0.55)
+							_, border := BubbleColors(pFn(), waitingFn())
+							return border
 						}),
 						mygostyle.Radius(theme.ModalRadius, theme.ModalRadius, theme.Space6, theme.ModalRadius),
 					).
@@ -1933,7 +1933,7 @@ func renderAgentMessage(
 						if !answered() {
 							return time.Time{}
 						}
-						return AgentMessageTime(msgFn())
+						return AgentMessageTime(st, threadID, msgFn())
 					}, pFn)
 
 					ui.Show(func() bool {

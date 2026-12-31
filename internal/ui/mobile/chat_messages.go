@@ -525,22 +525,20 @@ func renderMobileUserMessage(st *state.AppState, s *Shell, threadID, key string,
 		OnLongPress(func() { s.openMessage(st, threadID, key) }).
 		Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(6), mygostyle.Align(mygostyle.End)).
 		Children(func() {
-			thread.QuietWhile(waiting, ui.Column()).Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(6), mygostyle.Align(mygostyle.End)).Children(func() {
-				renderSentAttachments(st, s, threadID, key, func() []protocol.Attachment { return msgFn().Attachments })
-				ui.Show(func() bool {
-					m := msgFn()
-					return strings.TrimSpace(m.Text) != "" || len(m.Attachments) == 0
-				}, func() {
-					bubble := ui.Column().
-						Style(mygostyle.MaxWidth(mygostyle.Percent(82)), mygostyle.Padding(10, 14), mygostyle.Radius(18, 18, 6, 18))
-					CardFill(bubble, p).Style(
-						mygostyle.Background(func() mygostyle.Color { p := theme.Current(); return p.Card.Mix(p.Accent, 0.094) }),
-						mygostyle.BorderWidth(theme.HairlineWidth),
-						mygostyle.BorderColor(func() mygostyle.Color { p := theme.Current(); return p.Border.Mix(p.Accent.Alpha(0.38), 0.55) }),
-					).Children(func() {
-						s.messageMarkdown(true, func(o *markdown.Options) {
-							markdown.View(func() string { return s.UserMarkdown.Text(key, msgFn().Text) }, o).Key("u-md-" + key)
-						})
+			renderSentAttachments(st, s, threadID, key, func() []protocol.Attachment { return msgFn().Attachments })
+			ui.Show(func() bool {
+				m := msgFn()
+				return strings.TrimSpace(m.Text) != "" || len(m.Attachments) == 0
+			}, func() {
+				bubble := ui.Column().
+					Style(mygostyle.MaxWidth(mygostyle.Percent(82)), mygostyle.Padding(10, 14), mygostyle.Radius(18, 18, 6, 18))
+				CardFill(bubble, p).Style(
+					mygostyle.Background(func() mygostyle.Color { fill, _ := thread.BubbleColors(theme.Current(), waiting()); return fill }),
+					mygostyle.BorderWidth(theme.HairlineWidth),
+					mygostyle.BorderColor(func() mygostyle.Color { _, border := thread.BubbleColors(theme.Current(), waiting()); return border }),
+				).Children(func() {
+					s.messageMarkdown(true, func(o *markdown.Options) {
+						markdown.View(func() string { return s.UserMarkdown.Text(key, msgFn().Text) }, o).Key("u-md-" + key)
 					})
 				})
 			})
@@ -605,7 +603,7 @@ func renderMobileAgentMessage(st *state.AppState, s *Shell, threadID, key string
 				if !answered() {
 					return time.Time{}
 				}
-				return thread.AgentMessageTime(&m)
+				return thread.AgentMessageTime(st, threadID, &m)
 			})
 		})
 }

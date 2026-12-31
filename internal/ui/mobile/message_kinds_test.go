@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
@@ -284,41 +285,104 @@ func TestModelNameOnlyUnderAnAnswer(t *testing.T) {
 	}
 }
 
-// While an answer starts, the line with the model comes once and stays. The
-// hub's list of messages, which has the model, may arrive before any text.
-func TestModelNameStaysWhileAnAnswerStarts(t *testing.T) {
-	list := protocol.MessageListResult{Messages: []protocol.Message{{ID: "a", ThreadID: "t", RunID: "r", Role: agent, Status: "streaming", ModelID: "claude-sonnet-4-5", CreatedAt: time.Unix(1_000_000, 0)}}}
-	reload := func(st *state.AppState) { st.ApplyMessageList("t", list) }
-	text := func(s string) func(*state.AppState) {
-		return func(st *state.AppState) {
-			st.ApplyRealtimeEvent(protocol.RealtimeEvent{Type: protocol.RealtimeDelta, Delta: &protocol.DeltaEvent{Kind: protocol.DeltaTextDelta, ThreadID: "t", RunID: "r", Text: &protocol.TextDelta{MessageID: "a", Delta: s}}})
+// While an answer is written, the line with the model comes once and stays, and
+// the time comes once the run is over. The hub's list of messages, which has the
+// model, may arrive before any text, and after a block of text that ended it says
+// that the message streams.
+func TestAnswerLineComesOnceAndStays(t *testing.T) {
+	const model = "claude-haiku-4-5" // which the fixture has no name for
+	answer := protocol.Message{ID: "a", ThreadID: kindsThread, RunID: "r", Role: agent, Status: "streaming", ModelID: "claude-haiku-4-5"}
+	question := protocol.Message{ID: "q", ThreadID: kindsThread, RunID: "r", Role: user, Status: "complete", Text: "Why?"}
+	delta := func(d protocol.DeltaEvent) func(*state.AppState, time.Time) {
+		return func(st *state.AppState, _ time.Time) {
+			d := d
+			d.ThreadID, d.RunID = kindsThread, "r"
+			st.ApplyRealtimeEvent(protocol.RealtimeEvent{Type: protocol.RealtimeDelta, Delta: &d})
 		}
 	}
-	reason := func(st *state.AppState) {
-		st.ApplyRealtimeEvent(protocol.RealtimeEvent{Type: protocol.RealtimeDelta, Delta: &protocol.DeltaEvent{Kind: protocol.DeltaReasoningDelta, ThreadID: "t", RunID: "r", Reasoning: &protocol.ReasoningDelta{MessageID: "a", Delta: "Because"}}})
+	text := func(s string, done bool) func(*state.AppState, time.Time) {
+		return delta(protocol.DeltaEvent{Kind: protocol.DeltaTextDelta, Text: &protocol.TextDelta{MessageID: "a", Delta: s, Done: done}})
 	}
-	for name, steps := range map[string][]func(*state.AppState){
-		"list first":      {reload, reason, text("\n"), reload, text("Hi"), reload, text(" you")},
-		"text first":      {text("\n"), text("Hi"), reload, text(" you"), reload},
-		"reasoning first": {reason, reload, text("Hi"), reload},
+	reason := delta(protocol.DeltaEvent{Kind: protocol.DeltaReasoningDelta, Reasoning: &protocol.ReasoningDelta{MessageID: "a", Delta: "Because"}})
+	list := func(s, status string) func(*state.AppState, time.Time) {
+		return func(st *state.AppState, now time.Time) {
+			q, a := question, answer
+			q.CreatedAt, a.CreatedAt, a.UpdatedAt = now.Add(-10*time.Minute), now.Add(-9*time.Minute), now.Add(-9*time.Minute)
+			a.Text, a.Status = s, status
+			st.ApplyMessageList(kindsThread, protocol.MessageListResult{Messages: []protocol.Message{q, a}})
+			st.TouchThreadMessages(kindsThread)
+		}
+	}
+	end := func(st *state.AppState, now time.Time) {
+		st.UpdateThreadCopies(kindsThread, func(th *protocol.Thread) { th.Status, th.ActiveRunID = protocol.ThreadStatusIdle, "" })
+		st.Touch(state.DomainThreads)
+		list("Hi you", "complete")(st, now)
+	}
+	blocks := []func(*state.AppState, time.Time){text("Hi", true), list("Hi", "streaming"), text(" you", false), text("", true), list("Hi you", "streaming"), end}
+	for name, start := range map[string][]func(*state.AppState, time.Time){
+		"list first":      {list("", "streaming"), reason, text("\n", false), list("", "streaming")},
+		"reasoning first": {reason, list("", "streaming")},
+		"tool first":      {list("", "streaming"), addItem(protocol.TurnItem{Kind: protocol.TurnItemCommand, RunID: "r", MessageID: "a", Title: "Bash", Phase: protocol.TurnPhaseRunning})},
 	} {
-		t.Run(name, func(t *testing.T) {
-			st := state.NewAppState(state.BaseBackend{})
-			st.UpsertThread(protocol.Thread{ID: "t", Status: protocol.ThreadStatusWorking, ActiveRunID: "r"})
-			was := false
-			for i, step := range steps {
-				step(st)
-				m := st.MessagesFor("t")[0]
-				has := timeline.HasAnswer(st, "t", m)
-				if has != strings.Contains(m.Text, "Hi") {
-					t.Errorf("step %d: text %q, line %v", i, m.Text, has)
+		for _, app := range []string{"desktop", "phone"} {
+			t.Run(name+" "+app, func(t *testing.T) {
+				var st *state.AppState
+				sh := NewShell()
+				tt := ui.NewTester(func() {
+					if st == nil {
+						st = kindsState(ui.Current().Now())
+						st.UpdateThreadCopies(kindsThread, func(th *protocol.Thread) { th.Status, th.ActiveRunID = protocol.ThreadStatusWorking, "r" })
+						sh.MachinesFetched, sh.HubsFetched = true, true
+						messagesLoaded(st, sh, kindsThread)
+						sh.openThread(st, kindsThread)
+					}
+					if app == "phone" {
+						RootView(st, sh)
+						return
+					}
+					theme.ApplySystemTheme(theme.Overrides{})
+					thread.ChatView(st, kindsThread)
+				}, map[string]float32{"desktop": 920, "phone": 390}[app], 844)
+				defer tt.Close()
+				named := false
+				for i, step := range append(slices.Clone(start), blocks...) {
+					step(st, tt.Now())
+					tt.Frame()
+					tt.Frame()
+					has, answered, ended := tt.HasText(model), i >= len(start), i == len(start)+len(blocks)-1
+					if has && !answered {
+						t.Errorf("step %d names the model before an answer: %q", i, tt.Texts())
+					}
+					if named && !has {
+						t.Errorf("step %d takes the model away: %q", i, tt.Texts())
+					}
+					named = named || has
+					if got := tt.HasText("9m ago") || tt.HasText("Just now"); got != ended {
+						t.Errorf("step %d shows the time: %v, want %v: %q", i, got, ended, tt.Texts())
+					}
 				}
-				if was && !has {
-					t.Errorf("step %d: the line went away", i)
+				if !named {
+					t.Error("the model never shows")
 				}
-				was = has
+			})
+		}
+	}
+}
+
+// The text of a waiting message is as easy to read as any.
+func TestWaitingMessageContrast(t *testing.T) {
+	for _, dark := range []bool{true, false} {
+		p := theme.PaletteFor(dark, theme.Overrides{})
+		fill, _ := thread.BubbleColors(p, true)
+		normal, _ := thread.BubbleColors(p, false)
+		if fill == normal {
+			t.Errorf("dark %v: a waiting message looks like any other", dark)
+		}
+		for name, ink := range map[string]style.Color{"text": p.Text, "link": p.TextLink} {
+			if got := theme.ContrastRatio(ink, fill); got < theme.ContrastText {
+				t.Errorf("dark %v: the %s has a contrast of %.2f", dark, name, got)
 			}
-		})
+		}
 	}
 }
 
