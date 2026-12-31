@@ -2342,7 +2342,7 @@ func (s *claudeSession) handleSystem(subtype, sessionID, model, cwd string, tool
 			s.emit(AgentEvent{Kind: EventCompacting})
 		}
 		if frame.Result == "failed" {
-			s.emit(AgentEvent{Kind: EventCompacted, Compacted: &CompactedEvent{Error: cmp.Or(strings.TrimSpace(frame.Error), "Claude Code gives no reason")}})
+			s.emit(AgentEvent{Kind: EventCompacted, Compacted: &CompactedEvent{Error: claudeCompactProblem(frame.Error)}})
 		}
 	case "steered", "steer_ack":
 		acked, ok := s.ctrl.AckSteer(steerID)
@@ -3525,6 +3525,20 @@ func (s *claudeSession) contextUsageForPromptLocked(prompt, limit int64) *protoc
 	}
 	s.lastEmittedSegments = slices.Clone(cu.Segments)
 	return cu
+}
+
+// claudeCompactProblem says why Claude Code didn't compact. Of a compaction that it
+// began by itself it only gives a code.
+func claudeCompactProblem(why string) string {
+	switch why = strings.TrimSpace(why); {
+	case why == "":
+		return "Claude Code gives no reason"
+	case why == "too_few_groups":
+		return "The conversation has too few messages to compact."
+	case !strings.Contains(why, " "):
+		return "Claude Code says: " + strings.ReplaceAll(why, "_", " ")
+	}
+	return why
 }
 
 // handleCompactBoundary drops the context size to the compacted prompt as

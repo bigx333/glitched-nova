@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -116,6 +117,9 @@ func TestAgentsTellOfTheirOwnCompactions(t *testing.T) {
 		return drainEvents(s.events)
 	}
 	usage := [2]string{"thread/tokenUsage/updated", `{"threadId":"own","turnId":"t","tokenUsage":{"last":{"inputTokens":239000,"outputTokens":1000,"totalTokens":240000},"modelContextWindow":272000}}`}
+	counts := func(last, total int) [2]string {
+		return [2]string{"thread/tokenUsage/updated", fmt.Sprintf(`{"threadId":"own","turnId":"t","tokenUsage":{"last":{"totalTokens":%d},"total":{"totalTokens":%d},"modelContextWindow":272000}}`, last, total)}
+	}
 	begins := [2]string{"item/started", `{"threadId":"own","turnId":"t","item":{"type":"contextCompaction","id":"c"}}`}
 	ends := [2]string{"item/completed", `{"threadId":"own","turnId":"t","item":{"type":"contextCompaction","id":"c"}}`}
 	older := [2]string{"thread/compacted", `{"threadId":"own","turnId":"t"}`}
@@ -125,9 +129,13 @@ func TestAgentsTellOfTheirOwnCompactions(t *testing.T) {
 		events []AgentEvent
 		want   []CompactedEvent // of zero for one that begins
 	}{
-		"Claude Code":               {claude(starts, `{"type":"system","subtype":"status","status":null,"compact_result":"success","session_id":"s"}`, boundary), []CompactedEvent{{}, {Before: 367_000, After: 21_000}}},
-		"Claude Code, failed":       {claude(starts, `{"type":"system","subtype":"status","status":null,"compact_result":"failed","compact_error":"too short","session_id":"s"}`), []CompactedEvent{{}, {Error: "too short"}}},
-		"Claude Code's subagent":    {claude(inSubagent.Replace(starts), inSubagent.Replace(boundary)), nil},
+		"Claude Code":              {claude(starts, `{"type":"system","subtype":"status","status":null,"compact_result":"success","session_id":"s"}`, boundary), []CompactedEvent{{}, {Before: 367_000, After: 21_000}}},
+		"Claude Code, failed":      {claude(starts, `{"type":"system","subtype":"status","status":null,"compact_result":"failed","compact_error":"too short","session_id":"s"}`), []CompactedEvent{{}, {Error: "too short"}}},
+		"Claude Code's subagent":   {claude(inSubagent.Replace(starts), inSubagent.Replace(boundary)), nil},
+		"Claude Code, with a code": {claude(`{"type":"system","subtype":"status","status":null,"compact_result":"failed","compact_error":"too_few_groups","session_id":"s"}`), []CompactedEvent{{Error: "The conversation has too few messages to compact."}}},
+		// As codex-cli 0.180.0 sends it: the old size once more, what the summary took, and the new size.
+		"Codex, with its size":      {codex(counts(30_000, 39_000), begins, counts(30_000, 39_000), counts(4_000, 43_000), counts(10_450, 43_000), ends), []CompactedEvent{{}, {Before: 30_000, After: 10_450}}},
+		"Codex, never counted anew": {codex(counts(30_000, 39_000), begins, counts(30_000, 39_000), counts(4_000, 43_000), ends), []CompactedEvent{{}, {Before: 30_000}}},
 		"Codex":                     {codex(usage, begins, ends, older), []CompactedEvent{{}, {Before: 240_000}}},
 		"Codex, older":              {codex(usage, older), []CompactedEvent{{Before: 240_000}}},
 		"Codex, before it says how": {codex(begins, ends), []CompactedEvent{{}, {}}},

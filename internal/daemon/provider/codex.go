@@ -1037,6 +1037,7 @@ type codexSession struct {
 	usageTotal        *protocol.TokenUsage
 	contextTokens     int64 // in the context, as last told
 	compactingFrom    int64 // contextTokens as a compaction began
+	compactedTo       int64 // what Codex counts in the context since then
 	compactItems      bool  // Compactions come as items, and then maybe once more in the older way.
 	usageTurnID       string
 	runUsage          protocol.TokenUsage
@@ -2461,10 +2462,13 @@ func (s *codexSession) handleNotification(method string, params json.RawMessage,
 		if json.Unmarshal(params, &p) == nil && p.Item.Type == "contextCompaction" {
 			s.stateMu.Lock()
 			s.compactItems = true
-			before := cmp.Or(s.compactingFrom, s.contextTokens)
-			s.compactingFrom = 0
+			how := CompactedEvent{Before: s.compactingFrom}
+			if s.compactedTo < how.Before {
+				how.After = s.compactedTo
+			}
+			s.compactingFrom, s.compactedTo = 0, 0
 			s.stateMu.Unlock()
-			s.emit(AgentEvent{Kind: EventCompacted, Compacted: &CompactedEvent{Before: before}})
+			s.emit(AgentEvent{Kind: EventCompacted, Compacted: &how})
 			return
 		}
 		s.handleItemCompleted(params, rawLine)
@@ -2572,7 +2576,7 @@ func (s *codexSession) handleItemStarted(params json.RawMessage, rawLine []byte)
 	}
 	if it.Type == "contextCompaction" {
 		s.stateMu.Lock()
-		s.compactItems, s.compactingFrom = true, s.contextTokens
+		s.compactItems, s.compactingFrom, s.compactedTo = true, s.contextTokens, 0
 		s.stateMu.Unlock()
 		s.emit(AgentEvent{Kind: EventCompacting})
 		return
@@ -2818,6 +2822,11 @@ func (s *codexSession) handleUsageNotification(params json.RawMessage, rawLine [
 		if p.TokenUsage.Total != nil {
 			total := p.TokenUsage.Total.usage()
 			delta = codexUsageDelta(s.usageTotal, total, last)
+			if s.usageTotal != nil && s.usageTotal.TotalTokens == total.TotalTokens {
+				// No response used tokens: Codex has counted the context anew, as
+				// it does before it says that a compaction is over.
+				s.compactedTo = last.TotalTokens
+			}
 			s.usageTotal = &total
 		}
 		// Count only the turn in progress; a late update for a finished
