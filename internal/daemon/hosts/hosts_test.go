@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -24,6 +25,7 @@ import (
 	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/daemon/runtime/git"
 	"glitched-nova/internal/daemon/server"
+	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/testscript"
 )
@@ -1078,7 +1080,7 @@ func startTestDaemon(t *testing.T, label string) *server.Server {
 	t.Helper()
 	reg := provider.NewRegistry(provider.NewMockAdapter())
 	srv, err := server.New(server.Config{
-		DataDir:    t.TempDir(),
+		DataDir:    hosts.DataDirForTest(t),
 		ListenAddr: "127.0.0.1:0",
 		Version:    "0.2.0-" + label,
 		BuildID:    "build-" + label,
@@ -1096,6 +1098,35 @@ func startTestDaemon(t *testing.T, label string) *server.Server {
 		_ = srv.Shutdown(shutCtx)
 	})
 	return srv
+}
+
+func TestDaemonsReuseOnlyTheEmptyDatabase(t *testing.T) {
+	ctx := t.Context()
+	first := startTestDaemon(t, "first")
+	thread, err := first.Store().CreateThread(ctx, protocol.ThreadCreateParams{Title: "Only here"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second := startTestDaemon(t, "second")
+	if first.HostID() == second.HostID() {
+		t.Error("the daemons share a host ID")
+	}
+	if _, err := second.Store().GetThread(ctx, thread.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("looking up the first daemon's thread on the second: %v", err)
+	}
+
+	// Identical migration timestamps show that both started from the same database.
+	migrations := func(s *server.Server) [][]any {
+		t.Helper()
+		rows, err := s.Store().ReadQuery(ctx, "SELECT version, applied_at FROM schema_migrations ORDER BY version")
+		if err != nil || len(rows.Values) == 0 {
+			t.Fatalf("reading the migrations: %v", err)
+		}
+		return rows.Values
+	}
+	if !reflect.DeepEqual(migrations(first), migrations(second)) {
+		t.Error("the daemons ran the migrations separately")
+	}
 }
 
 func initSharedClonedRepos(t *testing.T) (string, string) {
