@@ -167,6 +167,25 @@ func WorkLossesToConfirm(err error) []WorkLoss {
 	return d.ConfirmWorkLoss
 }
 
+// WorkLossFrom is a refusal by another machine, to pass on: the folders on that
+// machine get its name.
+func WorkLossFrom(err error, machine string) error {
+	losses := WorkLossesToConfirm(err)
+	var was *RPCError
+	if len(losses) == 0 || !errors.As(err, &was) {
+		return err
+	}
+	e := *was
+	e.Details, _ = json.Marshal(struct {
+		SandboxDeleteNeedsConfirm
+		WorkLossNeedsConfirm
+	}{
+		SandboxDeleteNeedsConfirm{SandboxDeletesToConfirm(err)},
+		WorkLossNeedsConfirm{ThreadDeletePreviewResult{Losses: losses}.From(machine).Losses},
+	})
+	return &e
+}
+
 // Counted is "1 file" or "3 files".
 func Counted(n int, one string) string {
 	if n == 1 {

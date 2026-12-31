@@ -182,6 +182,10 @@ func TestDeletingAThreadAsksForWorkBeyondTheNextMachine(t *testing.T) {
 	beyond := subagentBeyond(t, peer, th.ID)
 
 	_, err = user.ThreadDelete(ctx, parent.ID)
+	// What a machine forwards says where it is, too.
+	if on := protocol.WorkLossesToConfirm(func() error { _, err := user.ThreadDelete(ctx, th.ID); return err }()); len(on) != 2 || on[0].Machine != "worker" || on[1].Machine != "third" {
+		t.Fatalf("the refusal that the hub passes on has %+v", on)
+	}
 	losses := protocol.WorkLossesToConfirm(err)
 	if len(losses) != 2 || losses[0].Machine != "worker" || losses[1].Machine != "third" {
 		t.Fatalf("got %v, want the work on both machines", err)
@@ -293,6 +297,17 @@ func TestAYesToASandboxCoversTheWorkOnIt(t *testing.T) {
 	}
 	if _, err := user.ThreadDelete(ctx, onBox[1]); len(protocol.WorkLossesToConfirm(err)) != 1 || len(protocol.SandboxDeletesToConfirm(err)) != 0 {
 		t.Fatalf("one of two: %v", err)
+	}
+	// Nor does it when the other is archived, which keeps its folder.
+	if _, err := peer.Store().SetThreadArchived(ctx, onBox[0], true); err != nil {
+		t.Fatal(err)
+	}
+	goes = protocol.ThreadDeletePreviewResult{}
+	if err := user.Call(ctx, protocol.MethodThreadDeletePreview, protocol.ThreadDeletePreviewParams{IDs: onBox[1:]}, &goes); err != nil || len(goes.Sandboxes) != 0 {
+		t.Fatalf("the preview of one of two, the other archived, has %+v, %v", goes, err)
+	}
+	if _, err := peer.Store().SetThreadArchived(ctx, onBox[0], false); err != nil {
+		t.Fatal(err)
 	}
 	goes = protocol.ThreadDeletePreviewResult{}
 	if err := user.Call(ctx, protocol.MethodThreadDeletePreview, protocol.ThreadDeletePreviewParams{IDs: []string{parent.ID}}, &goes); err != nil || len(goes.Sandboxes) != 1 || len(goes.Losses) != 1 || goes.Losses[0].Machine != "third" {

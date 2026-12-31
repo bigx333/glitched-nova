@@ -552,7 +552,7 @@ func anyLeft(threads []protocol.Thread, leaving map[string]bool) bool {
 		if th.ID == "" || leaving[th.ID] || leaving[th.CaptainID] {
 			continue
 		}
-		if sub := th.Subagent; sub != nil && sub.Status != protocol.SubagentStatusDraft && !th.Archived && !goes(th.ID) {
+		if sub := th.Subagent; sub != nil && sub.Status != protocol.SubagentStatusDraft && !goes(th.ID) { // An archived one keeps its folder.
 			return true
 		}
 		// Crew can be of any kind.
@@ -749,7 +749,11 @@ func takeOffSandbox(ctx context.Context, cli *client.Client, ids []string, yes *
 		defer cancel()
 		for _, id := range ids {
 			if yes == nil {
-				_, _ = cli.ThreadDelete(ctx, id)
+				// An older Nova would delete the folders of subagents unasked.
+				var goes protocol.ThreadDeletePreviewResult
+				if cli.Call(ctx, protocol.MethodThreadDeletePreview, protocol.ThreadDeletePreviewParams{IDs: []string{id}}, &goes) == nil {
+					_, _ = cli.ThreadDelete(ctx, id)
+				}
 			} else if err := deleteOnLeavingSandbox(ctx, cli, id, *yes); err != nil {
 				refused <- err
 				return

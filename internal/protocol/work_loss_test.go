@@ -68,3 +68,22 @@ func TestAgreeToReplacesWhatWasSaidBefore(t *testing.T) {
 		t.Errorf("the yes to the work is gone: %v", p.Agreed)
 	}
 }
+
+func TestWorkLossFromKeepsWhereTheWorkIs(t *testing.T) {
+	box := SandboxDeletePreview{SandboxID: "sb", Name: "box"}
+	err := JoinNeedsConfirm(NewSandboxDeleteNeedsConfirm("lead", "hint", box), NewWorkLossNeedsConfirm(WorkLoss{ID: "a", Path: "/a"}, WorkLoss{ID: "b", Path: "/b", Machine: "third"}))
+	got := WorkLossFrom(err, "worker")
+	losses := WorkLossesToConfirm(got)
+	if len(losses) != 2 || losses[0].Machine != "worker" || losses[1].Machine != "third" {
+		t.Errorf("got %+v", losses)
+	}
+	if len(SandboxDeletesToConfirm(got)) != 1 || got.Error() != err.Error() {
+		t.Errorf("the rest changed: %v", got)
+	}
+	if WorkLossesToConfirm(err)[0].Machine != "" {
+		t.Error("it changed the original")
+	}
+	if other := NewRPCError(ErrCodeConflict, "no", false); WorkLossFrom(other, "worker") != error(other) {
+		t.Error("another error changed")
+	}
+}
