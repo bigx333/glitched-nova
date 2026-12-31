@@ -68,9 +68,16 @@ func fillSettings(st *state.AppState) {
 
 // fillMachines gives the hub a peer, a sandbox and one that was deleted.
 func fillMachines(st *state.AppState) {
+	st.DaemonInfo = &protocol.DaemonInfo{Capabilities: []string{protocol.CapabilitySandboxDefaultSizes}}
 	st.SandboxProviders = []protocol.SandboxProviderInfo{
 		{ID: protocol.SandboxProviderBoat, Name: "boat.dev", Capabilities: protocol.SandboxCapabilities{SupportsFork: true, SupportsSnapshots: true}, Credentials: protocol.SandboxCredentialStatus{Configured: true, AccountEmail: "dev@example.com"}},
 		{ID: protocol.SandboxProviderDocker, Name: "Docker", Description: "Containers on the hub's own Docker.", Capabilities: protocol.SandboxCapabilities{SupportsBaseURL: true}, Credentials: protocol.SandboxCredentialStatus{Configured: true, Source: "local"}},
+	}
+	st.SandboxProviders[0].Capabilities.Sizes = []protocol.SandboxSizeSpec{
+		{ID: "small"}, {ID: "default", Default: true}, {ID: "large"}, {ID: "xlarge", Label: "XLarge (16 vCPU · 32 GB RAM)"},
+	}
+	st.SandboxProviders[1].Capabilities.Sizes = []protocol.SandboxSizeSpec{
+		{ID: "small"}, {ID: "default", Default: true}, {ID: "large"},
 	}
 	st.Hosts = append(st.Hosts, protocol.Host{
 		ID: "peer", Name: "Workstation under the desk", Kind: protocol.HostKindMachine, Transport: protocol.HostTransportTailscale, Status: protocol.HostStatusError,
