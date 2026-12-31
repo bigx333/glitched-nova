@@ -48,6 +48,7 @@ type SnapshotManager struct {
 	maxUntrackedTotalBytes int64
 	maxDiffTotalBytes      int
 	maxDiffFileBytes       int
+	maxRollbackBytes       int64
 	timeout                time.Duration
 }
 
@@ -103,6 +104,7 @@ func NewSnapshotManager(runner *Runner, dataDir string, opts ...SnapshotOption) 
 		maxUntrackedTotalBytes: MaxUntrackedTotalBytes,
 		maxDiffTotalBytes:      MaxDiffTotalBytes,
 		maxDiffFileBytes:       MaxDiffFileBytes,
+		maxRollbackBytes:       MaxRollbackCopyBytes,
 		timeout:                DefaultSnapshotTimeout,
 	}
 	for _, opt := range opts {
