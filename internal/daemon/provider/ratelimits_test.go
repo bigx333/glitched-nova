@@ -23,6 +23,28 @@ func pct(t *testing.T, w protocol.RateLimitWindow) float64 {
 	return *w.UsedPercent
 }
 
+func TestRateLimitFailureStartsWithFirstMissedProbe(t *testing.T) {
+	now := time.Now()
+	good := RateLimitUpdate{ProviderID: "claude", Windows: []protocol.RateLimitWindow{{ID: "five_hour"}}}
+	rl := MergeRateLimits(protocol.ProviderRateLimits{}, good, now.Add(-5*time.Minute))
+	fail := RateLimitUpdate{ProviderID: "claude", Probe: true, Unavailable: "HTTP 500"}
+	rl = MergeRateLimits(rl, fail, now)
+	fail.Unavailable = "HTTP 503"
+	retry := now.Add(3 * time.Second)
+	rl = MergeRateLimits(rl, fail, retry)
+	if rl.UnavailableSince == nil || !rl.UnavailableSince.Equal(now) || !rl.ProbedAt.Equal(retry) || rl.Unavailable != fail.Unavailable {
+		t.Fatalf("after two failures: %+v", rl)
+	}
+	rl = MergeRateLimits(rl, good, retry)
+	if rl.UnavailableSince != nil || rl.Unavailable != "" {
+		t.Fatalf("after live usage: %+v", rl)
+	}
+	rl = MergeRateLimits(rl, fail, retry)
+	if rl.UnavailableSince == nil || !rl.UnavailableSince.Equal(retry) {
+		t.Fatalf("after another failure: %+v", rl)
+	}
+}
+
 func TestParseClaudeRateLimitEventFull(t *testing.T) {
 	line := []byte(`{"type":"rate_limit_event","rate_limit_info":{"status":"allowed_warning","rateLimitType":"seven_day","utilization":0.83,"resetsAt":1796983200,"overageStatus":"rejected","isUsingOverage":false},"uuid":"u1","session_id":"s1"}`)
 	u, status, ok := parseClaudeRateLimitEvent(line)
