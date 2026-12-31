@@ -41,7 +41,7 @@ func (s *Shell) syncDraft(st *state.AppState) {
 		if s.Drafts == nil {
 			s.Drafts = make(map[string]string)
 		}
-		if s.DraftText != "" {
+		if s.DraftText != "" || st.IsOpenEdit(from) {
 			s.Drafts[from] = s.DraftText
 		}
 		s.DraftText = ""

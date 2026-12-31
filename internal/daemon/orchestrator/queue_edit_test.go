@@ -240,12 +240,49 @@ func TestEditAgainstTheEndOfATurn(t *testing.T) {
 		e.ended()
 		if res.Item == nil {
 			e.waitFor(firstTurn, "one"+plainTurn)
+			e.ended() // A second one would have begun by then.
+			e.waitFor(firstTurn, "one"+plainTurn)
 			continue
 		}
 		e.waitFor(firstTurn)
 		e.edit(id, "a", save, "one!")
 		e.waitFor(firstTurn, "one!"+plainTurn)
+		e.ended()
+		e.waitFor(firstTurn, "one!"+plainTurn)
 	}
+}
+
+// Who cancels the message that is being edited lets those behind it go.
+func TestEditedMessageIsCancelled(t *testing.T) {
+	e := newQueueEnv(t, openTestStore(t), endsSoon)
+	e.start()
+	id := e.queue(protocol.MessageSendParams{Text: "one"})
+	e.queue(protocol.MessageSendParams{Text: "two"})
+	e.edit(id, "a", begin, "")
+	e.ended()
+	if err := e.eng.QueueCancel(t.Context(), "", e.thread, id); err != nil {
+		t.Fatal(err)
+	}
+	e.waitFor(firstTurn, "two"+plainTurn)
+	if res := e.edit(id, "a", save, "one!"); res.Item != nil {
+		t.Errorf("saved %+v", res)
+	}
+	e.wantQueue()
+}
+
+// An archived thread sends what is due, as it does when a turn ends in it.
+func TestEditSavedInAnArchivedThread(t *testing.T) {
+	e := newQueueEnv(t, openTestStore(t), endsSoon)
+	e.start()
+	id := e.queue(protocol.MessageSendParams{Text: "one"})
+	e.edit(id, "a", begin, "")
+	e.ended()
+	if _, err := e.eng.SetArchived(t.Context(), e.thread, true); err != nil {
+		t.Fatal(err)
+	}
+	e.edit(id, "a", save, "one!")
+	e.waitFor(firstTurn, "one!"+plainTurn)
+	e.wantQueue()
 }
 
 func TestQueueEditRefuses(t *testing.T) {

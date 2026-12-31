@@ -104,6 +104,14 @@ func TestPhoneGoesOnWithAnEditAfterARestart(t *testing.T) {
 	typeDraft(tt, sh, "my own")
 	st.EditQueued("th-1", "q1")
 	wantDraft(t, tt, sh, "editing", "one")
+	sh.setDraftText("")
+	sh.startNewThread(st)
+	wantDraft(t, tt, sh, "a new chat", "")
+	if _, ok := sh.Drafts[state.DraftKey(st.ActiveHub.ID, st.DraftChat("th-1"))]; !ok {
+		t.Errorf("an edit without text is gone from %+v", sh.Drafts)
+	}
+	sh.openThread(st, "th-1")
+	wantDraft(t, tt, sh, "back", "")
 	sh.setDraftText("half")
 
 	_, st2, sh2, _ := busyPhone(t, true, "")

@@ -1371,7 +1371,7 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 			return false
 		}
 		trimmed := strings.TrimSpace(raw)
-		if trimmed == "" && len(cs.Attachments.Peek()) == 0 && len(cs.LinkedThreads.Peek()) == 0 && !composerUploadsPending(cs) {
+		if trimmed == "" && len(cs.Attachments.Peek()) == 0 && len(cs.LinkedThreads.Peek()) == 0 && !composerUploadsPending(cs) && !st.EditKeepsFiles(opts.ThreadID) {
 			return false
 		}
 		if opts.ThreadID != "" && st.EditedQueued(opts.ThreadID) != "" {
@@ -1503,7 +1503,7 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 		}, cs.AccessChangedAt.Get, reduceMotion, composerContour)
 
 		draftedFn := func() bool {
-			return strings.TrimSpace(cs.Draft.Get()) != "" || len(cs.Attachments.Get()) > 0 || len(cs.LinkedThreads.Get()) > 0 || composerUploadsPending(cs)
+			return strings.TrimSpace(cs.Draft.Get()) != "" || len(cs.Attachments.Get()) > 0 || len(cs.LinkedThreads.Get()) > 0 || composerUploadsPending(cs) || st.EditKeepsFiles(opts.ThreadID)
 		}
 		editsFn := func() bool {
 			st.Track(state.DomainNav, state.DomainData)

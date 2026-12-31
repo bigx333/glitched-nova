@@ -2679,11 +2679,21 @@ func (e *Engine) QueueCancel(ctx context.Context, commandID, threadID, itemID st
 	if rec, err := e.receiptOf(ctx, commandID, threadID, "message.queueCancel"); err != nil || rec != nil {
 		return err
 	}
+	queue, err := e.store.ListQueuedMessages(ctx, threadID)
+	if err != nil {
+		return err
+	}
 	if err := e.store.DeleteQueuedMessage(ctx, threadID, itemID); err != nil {
 		return err
 	}
 	e.EmitHint(ctx, protocol.TableQueuedMessages, protocol.HintDelete, itemID, protocol.HintScopes{ThreadID: threadID})
-	return e.RecordCommand(ctx, commandID, "message.queueCancel", threadID)
+	if err := e.RecordCommand(ctx, commandID, "message.queueCancel", threadID); err != nil {
+		return err
+	}
+	if slices.ContainsFunc(queue, func(qm protocol.QueuedMessage) bool { return qm.ID == itemID && qm.EditDue }) {
+		e.sendAfterEditLocked(context.WithoutCancel(ctx), threadID) // Its edit held up those behind it.
+	}
+	return nil
 }
 
 // QueueSendNow promotes a queued item and dispatches it immediately (interrupting

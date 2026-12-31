@@ -78,8 +78,8 @@ func (e *Engine) QueueEdit(ctx context.Context, p protocol.MessageQueueEditParam
 	if p.CommandID != "" {
 		changes = append(changes, store.ReceiptStatement(p.CommandID, p.ThreadID, receipt, e.nowFn()))
 	}
-	if _, err := e.store.WriteTx(ctx, changes); err != nil {
-		return none, err
+	if done, err := e.store.WriteTx(ctx, changes); err != nil || done[0].Changes == 0 {
+		return none, err // Without a change, its thread was deleted just now.
 	}
 	e.EmitHint(ctx, protocol.TableQueuedMessages, protocol.HintUpdate, item.ID, protocol.HintScopes{ThreadID: p.ThreadID})
 	if due && p.Action != protocol.QueueEditBegin {
@@ -92,7 +92,7 @@ func (e *Engine) QueueEdit(ctx context.Context, p protocol.MessageQueueEditParam
 // since the last turn ended. While a turn runs, its end does that.
 func (e *Engine) sendAfterEditLocked(ctx context.Context, threadID string) {
 	thread, err := e.store.GetThread(ctx, threadID)
-	if err != nil || thread.Archived || e.threadBusy(thread) || e.closed.Load() {
+	if err != nil || e.threadBusy(thread) || e.closed.Load() {
 		return
 	}
 	if queue, _ := e.store.ListQueuedMessages(ctx, threadID); len(queue) > 0 && queue[0].EditID == "" {

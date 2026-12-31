@@ -495,6 +495,7 @@ type AppState struct {
 	// EditDrafts is where the text of queued messages that are being edited is kept,
 	// if not among the drafts here. queuedEdits has the chat of each edit by the
 	// DraftKey of its thread, and queuedEditCalls the threads whose edit the hub is
+	unansweredEdits map[string]protocol.MessageQueueEditParams // by hub and thread, see endUnansweredEdit
 	// being asked about.
 	EditDrafts      EditDrafts
 	queuedEdits     map[string]string
@@ -2766,8 +2767,7 @@ func (s *AppState) ApplyMessageList(threadID string, res protocol.MessageListRes
 	s.ReconcileRuntimeRequests(threadID, res.Requests, true)
 
 	queue := slices.Concat(res.Queue, sendingQueue)
-	s.QueuedMessages[threadID] = queue
-	s.TouchThreadMessages(threadID)
+	s.ShowQueue(threadID, queue)
 }
 
 // TrackSendingMessage notes that the user message or queued message id is

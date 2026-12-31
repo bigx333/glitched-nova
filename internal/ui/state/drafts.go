@@ -155,18 +155,20 @@ func (s *AppState) moveDrafts() {
 func (s *AppState) SetDraft(hubID, chat string, d ComposerDraft) {
 	hubID = cmp.Or(hubID, s.ActiveHub.Key())
 	key := DraftKey(hubID, chat)
-	if threadID, _, _, ok := splitEditChat(chat); ok && s.queuedEdits[DraftKey(hubID, threadID)] != chat {
+	threadID, _, _, edit := splitEditChat(chat)
+	if edit && s.queuedEdits[DraftKey(hubID, threadID)] != chat {
 		return // It is over. Its message box just doesn't know yet.
 	}
+	gone := false
 	if hubID == s.ActiveHub.Key() {
 		key = s.DraftKeyNow(key, hubID)
 		_, id, _ := strings.Cut(key, " ")
 		if id, _, _, _ = splitEditChat(id); s.ThreadDeleted(id) {
-			d = ComposerDraft{}
+			d, gone = ComposerDraft{}, true
 		}
 	}
 	was, had := s.drafts.byKey[key]
-	if d.Empty() {
+	if d.Empty() && (gone || !edit) { // An edit goes on without text too.
 		if had {
 			delete(s.drafts.byKey, key)
 			s.draftsChanged()

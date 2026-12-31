@@ -216,3 +216,60 @@ func TestSaveThatEndsOnAnotherHub(t *testing.T) {
 		t.Errorf("drafts %+v", d)
 	}
 }
+
+// An edit whose text was deleted is still one: the hub holds the message.
+func TestEditWithoutTextGoesOn(t *testing.T) {
+	hub := &queueHub{}
+	st := queueApp(t, hub, nil)
+	st.writes("my own")
+	st.EditQueued("th", "q1")
+	st.writes("")
+	st = queueApp(t, hub, st.Drafts())
+	if st.EditedQueued("th") != "q1" {
+		t.Fatalf("drafts %+v", st.Drafts())
+	}
+	wantBox(t, st, "")
+	st.CancelQueuedEdit("th")
+	wantBox(t, st, "my own")
+	if d := st.Drafts(); len(d) != 1 || hub.queue[0].Text != "one" || hub.queue[0].EditID != "" {
+		t.Errorf("drafts %+v, the hub has %+v", d, hub.queue)
+	}
+}
+
+// The hub may have begun an edit though its answer got lost.
+func TestEditWhoseBeginGetsNoAnswer(t *testing.T) {
+	hub := &queueHub{after: func(protocol.MessageQueueEditParams) error { return errors.New("line cut") }}
+	st := queueApp(t, hub, nil)
+	st.EditQueued("th", "q1")
+	if st.EditedQueued("th") != "" || hub.queue[0].EditID == "" || len(st.Toasts) != 1 {
+		t.Fatalf("edits %q, the hub has %+v", st.EditedQueued("th"), hub.queue)
+	}
+	st.ShowQueue("th", slices.Clone(hub.queue)) // The line is still bad.
+	hub.after = nil
+	st.ShowQueue("th", slices.Clone(hub.queue))
+	if hub.queue[0].EditID != "" || hub.queue[0].Text != "one" {
+		t.Errorf("the hub has %+v", hub.queue)
+	}
+	hub.queue[0].EditID = "other"
+	st.ShowQueue("th", slices.Clone(hub.queue))
+	if hub.queue[0].EditID != "other" {
+		t.Error("an edit of another window was cancelled")
+	}
+}
+
+func TestThreadDeletedDuringASave(t *testing.T) {
+	hub := &queueHub{}
+	st := queueApp(t, hub, nil)
+	st.EditQueued("th", "q1")
+	st.writes("one!")
+	hub.before = func(protocol.MessageQueueEditParams) error {
+		hub.queue = nil
+		st.read.deleted = map[string]bool{"th": true}
+		st.writes("one!") // The message box goes.
+		return nil
+	}
+	st.SaveQueuedEdit("th", "one!", "one!")
+	if got := st.Draft(NewThreadChat("")).Text; got != "one!" || len(st.Toasts) != 1 {
+		t.Errorf("a new thread has %q, toasts %+v", got, st.Toasts)
+	}
+}

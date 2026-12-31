@@ -154,3 +154,15 @@ func TestQueuedMessageThatIsEditedElsewhere(t *testing.T) {
 	a.click("Edit")
 	a.edits("one")
 }
+
+// Its file is enough for a message.
+func TestQueuedMessageWithAFileNeedsNoText(t *testing.T) {
+	a, hub := queueDraftApp(t)
+	hub.queue[0].Text = ""
+	a.click("Edit")
+	a.edits("")
+	a.click("Save to queue")
+	if hub.queue[0].EditID != "" || a.st.EditedQueued("th-1") != "" {
+		t.Errorf("the hub has %+v", hub.queue)
+	}
+}

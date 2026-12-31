@@ -49,7 +49,8 @@ func (s *AppState) editDrafts() EditDrafts {
 		Put: s.SetDraft,
 		Take: func(hubID, chat string) ComposerDraft {
 			d := s.drafts.byKey[DraftKey(hubID, chat)]
-			s.SetDraft(hubID, chat, ComposerDraft{})
+			delete(s.drafts.byKey, DraftKey(hubID, chat))
+			s.draftsChanged()
 			return d
 		},
 		AddToThread: s.AddToDraft,
@@ -85,6 +86,13 @@ func (s *AppState) setQueuedEdit(hubID, threadID, chat string) {
 func (s *AppState) DraftChat(chat string) string {
 	threadID, _, _, _ := splitEditChat(chat)
 	return cmp.Or(s.queuedEdits[DraftKey(s.ActiveHub.Key(), threadID)], threadID)
+}
+
+// IsOpenEdit reports whether a draft's key is that of an edit that goes on.
+func (s *AppState) IsOpenEdit(draftKey string) bool {
+	hubID, chat, _ := strings.Cut(draftKey, " ")
+	threadID, _, _, ok := splitEditChat(chat)
+	return ok && s.queuedEdits[DraftKey(hubID, threadID)] == chat
 }
 
 // EditedQueued is the queued message that the message box of a thread edits, or "".
@@ -150,6 +158,10 @@ func (s *AppState) EditQueued(threadID, itemID string) {
 		s.markQueuedEditCall(threadID, false)
 		switch {
 		case err != nil:
+			if s.unansweredEdits == nil {
+				s.unansweredEdits = make(map[string]protocol.MessageQueueEditParams)
+			}
+			s.unansweredEdits[DraftKey(hubID, threadID)] = protocol.MessageQueueEditParams{ItemID: itemID, EditID: editID}
 			s.PushToast(ToastError, "Could not edit the message", err.Error())
 			return
 		case res.Item == nil:
@@ -164,6 +176,36 @@ func (s *AppState) EditQueued(threadID, itemID string) {
 		s.editDrafts().Put(hubID, chat, ComposerDraft{Text: text, Links: links})
 		s.Touch(DomainNav, DomainMessages, DomainData)
 	})
+}
+
+// endUnansweredEdit cancels an edit that the hub began after all, though its answer
+// didn't arrive, once the queue of the thread shows it. It would hold up the queue.
+func (s *AppState) endUnansweredEdit(threadID string) {
+	key := DraftKey(s.ActiveHub.Key(), threadID)
+	p, ok := s.unansweredEdits[key]
+	if !ok || !slices.ContainsFunc(s.QueuedMessages[threadID], func(qm protocol.QueuedMessage) bool { return qm.EditID == p.EditID }) {
+		return
+	}
+	delete(s.unansweredEdits, key)
+	s.queuedEdit(threadID, protocol.QueueEditCancel, p, func(_ protocol.MessageQueueEditResult, err error) {
+		if err != nil {
+			s.unansweredEdits[key] = p
+		}
+	})
+}
+
+// ShowQueue shows the queue of a thread as the hub has it.
+func (s *AppState) ShowQueue(threadID string, queue []protocol.QueuedMessage) {
+	s.QueuedMessages[threadID] = queue
+	s.TouchThreadMessages(threadID)
+	s.endUnansweredEdit(threadID)
+}
+
+// EditKeepsFiles reports whether the message that a thread's message box edits has
+// files, so that it needs no text.
+func (s *AppState) EditKeepsFiles(threadID string) bool {
+	id := s.EditedQueued(threadID)
+	return id != "" && slices.ContainsFunc(s.QueuedMessages[threadID], func(qm protocol.QueuedMessage) bool { return qm.ID == id && len(qm.Attachments) > 0 })
 }
 
 func (s *AppState) markQueuedEditCall(threadID string, runs bool) {
@@ -223,7 +265,15 @@ func (s *AppState) endQueuedEdit(threadID, action, written, text string) {
 		if !lost && (!saves || strings.TrimSpace(left.Text) == strings.TrimSpace(written)) {
 			left.Text, left.Links = "", nil
 		}
-		if !left.Empty() {
+		where := "in the message box."
+		switch {
+		case lost && hubID == s.ActiveHub.Key() && s.ThreadDeleted(threadID):
+			where = "in the draft of a new thread."
+			if left.Empty() {
+				left.Text = written // The draft went with the thread.
+			}
+			s.addToNewThread(left)
+		case !left.Empty():
 			drafts.AddToThread(hubID, threadID, left)
 		}
 		s.Touch(DomainNav, DomainMessages, DomainData)
@@ -231,9 +281,9 @@ func (s *AppState) endQueuedEdit(threadID, action, written, text string) {
 		switch {
 		case !lost:
 		case res.Taken:
-			s.PushToast(ToastWarning, "The message was edited elsewhere", "Your text wasn't saved. It is in the message box.")
+			s.PushToast(ToastWarning, "The message was edited elsewhere", "Your text wasn't saved. It is "+where)
 		default:
-			s.PushToast(ToastWarning, "The message is no longer queued", goneFromQueue+" What you wrote is in the message box.")
+			s.PushToast(ToastWarning, "The message is no longer queued", goneFromQueue+" What you wrote is "+where)
 		}
 	})
 }

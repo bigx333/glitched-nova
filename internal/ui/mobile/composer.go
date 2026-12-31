@@ -789,7 +789,7 @@ func renderActionButton(st *state.AppState, s *Shell, threadID string, workingFn
 	c := ui.Current()
 	draftedFn := func() bool {
 		_ = s.track()
-		return strings.TrimSpace(s.draftTextSig.Get()) != "" || len(s.shownFiles()) > 0
+		return strings.TrimSpace(s.draftTextSig.Get()) != "" || len(s.shownFiles()) > 0 || st.EditKeepsFiles(threadID)
 	}
 	editsFn := func() bool {
 		_ = st.Track(state.DomainNav)
@@ -1051,7 +1051,7 @@ func sendMobileMessage(
 		draft = s.DraftText
 	}
 	text := strings.TrimSpace(draft)
-	if text == "" && len(s.shownFiles()) == 0 || st == nil || st.Backend == nil || state.IsPendingLaunchID(threadID) {
+	if st == nil || text == "" && len(s.shownFiles()) == 0 && !st.EditKeepsFiles(threadID) || st.Backend == nil || state.IsPendingLaunchID(threadID) {
 		return
 	}
 	if threadID != "" && st.EditedQueued(threadID) != "" {
