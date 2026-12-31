@@ -3,6 +3,7 @@ package orchestrator
 import (
 	"context"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -241,6 +242,19 @@ func TestContinuationIsAdmittedAsItStarts(t *testing.T) {
 	send("another took the last place", false)
 	set(`UPDATE runs SET status = 'completed' WHERE id = ?`, busy.ID)
 	send("there is room", true)
+
+	// The user was first: their turn doesn't get it, now or later.
+	waitUntil(t, 5*time.Second, func() bool { return eng.ActiveRunCount() == 1 }, "it isn't at work")
+	if _, err := eng.SendMessage(ctx, "late", protocol.MessageSendParams{ThreadID: th.ID, Text: "go on", Continues: run.ID}); err == nil {
+		t.Error("a thread at work took it")
+	}
+	list, err := st.ListMessages(ctx, protocol.MessageListParams{ThreadID: th.ID})
+	if err != nil || len(list.Queue) != 0 {
+		t.Errorf("queue %+v, %v", list.Queue, err)
+	}
+	if n := len(slices.DeleteFunc(list.Messages, func(m protocol.Message) bool { return m.Role != protocol.RoleUser })); n != 1 {
+		t.Errorf("%d messages, want the one that it went on with", n)
+	}
 }
 
 // The start of the agent can be stored after the stop. The restart then still finds it.

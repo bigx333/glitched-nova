@@ -1331,6 +1331,9 @@ func (e *Engine) sendMessageWithExistingUserLocked(ctx context.Context, commandI
 	}
 
 	if e.threadBusy(thread) {
+		if p.Continues != "" { // The thread has gone on without it.
+			return protocol.MessageSendResult{}, fmt.Errorf("%w: thread %s is at work", store.ErrInvalidInput, thread.ID)
+		}
 		// Managed subagents run atomic turns with durable reports, so busy
 		// input queues cleanly instead of steering in-flight or reopening a
 		// settled run across a provider follow-up window.
