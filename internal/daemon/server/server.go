@@ -136,6 +136,11 @@ type Config struct {
 	CLIRunUpdate               func(ctx context.Context, command, env []string) (string, error)
 	CLIHomeDir                 string
 
+	// InstallAgy and FindAgy replace the installer and the lookup of
+	// Antigravity's CLI on a managed sandbox, for tests.
+	InstallAgy func(ctx context.Context) error
+	FindAgy    func() error
+
 	// Optional static remote bearer token (accepted via Authorization: Bearer or X-Nova-Token).
 	RemoteToken string
 	// Optional path to a prebuilt Linux novad binary used when bootstrapping sandboxes.
@@ -1109,6 +1114,7 @@ func (s *Server) Start(ctx context.Context) error {
 	s.followForPush()
 	if s.cfg.SandboxGitHub != nil {
 		s.serveWG.Go(func() { s.followHubGitHub(bgCtx) })
+		s.serveWG.Go(func() { s.installMissingAgy(bgCtx) })
 	}
 
 	// Advertise non-loopback novad hubs via local mDNS (including Tailscale DNS/IP)
