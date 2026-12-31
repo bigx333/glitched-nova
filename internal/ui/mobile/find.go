@@ -1,12 +1,16 @@
 package mobile
 
 import (
+	"strings"
+	"unicode/utf8"
+
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/chat"
+	"glitched-nova/internal/ui/panes"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
 	"glitched-nova/internal/ui/timeline"
@@ -95,7 +99,7 @@ func renderChatFind(st *state.AppState, s *Shell, threadID string, list func() *
 		th, _ := chatThread(st, threadID)
 		return timeline.Build(st, threadID, th)
 	}
-	f.Row, f.Expand, f.List = foundRow, s.expandFound, list
+	f.Row, f.Expand, f.List, f.Names = foundRow, s.expandFound, list, panes.ToolNames(st, threadID)
 	f.Watch()
 
 	ui.Show(f.Open.Get, func() {
@@ -134,14 +138,32 @@ func renderChatFind(st *state.AppState, s *Shell, threadID string, list func() *
 }
 
 // renderFoundInCall shows the line of a call that the current match is in, if its
-// row cuts that off. Only the call's sheet shows all of it.
-func renderFoundInCall(s *Shell, id string) {
-	for _, part := range []struct {
-		in    string
-		shown int // characters, at least
-	}{{chat.FindTitle, 20}, {chat.FindArgument, 20}, {chat.FindError, 60}, {chat.FindOutput, 0}} {
-		s.find.Excerpt(id, part.in, part.shown, func(line func() string) ui.Element {
-			return LabelBind(Mono, line, style.Color{}).Style(style.SingleLine(true))
-		})
+// row cuts that off or doesn't have it. Only the call's sheet shows all of it.
+func renderFoundInCall(s *Shell, id, failed string) {
+	s.find.Excerpt(id, func(in string) int { // characters that the row has, at least
+		switch in {
+		case chat.FindTitle:
+			return 20
+		case chat.FindError:
+			return errorShown(failed)
+		}
+		return 0
+	}, func(line func() string) ui.Element {
+		return LabelBind(Mono, line, style.Color{}).Style(style.SingleLine(true))
+	})
+}
+
+// errorShown returns how many characters of a call's error its row has, at least.
+func errorShown(s string) (n int) {
+	const width = 20
+	rows := errorLines
+	for i, line := range strings.Split(s, "\n") {
+		if rows <= 0 {
+			break
+		}
+		long := utf8.RuneCountInString(line)
+		n += min(i, 1) + min(long, rows*width)
+		rows -= max(1, (long+width-1)/width)
 	}
+	return n
 }

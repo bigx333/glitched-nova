@@ -2915,7 +2915,7 @@ func (s *claudeSession) handleUser(rawMsg json.RawMessage, steerID string, rawLi
 		errText := ""
 		if blk.IsError {
 			phase = protocol.TurnPhaseFailed
-			errText = truncatePreview(outputText, 500)
+			errText = strings.TrimSpace(outputText)
 		}
 		s.emit(AgentEvent{
 			Kind: EventToolCallUpdate,
@@ -2927,7 +2927,7 @@ func (s *claudeSession) handleUser(rawMsg json.RawMessage, steerID string, rawLi
 				Phase:         phase,
 				ToolName:      toolName,
 				Title:         toolName,
-				OutputPreview: truncatePreview(outputText, 500),
+				OutputPreview: strings.TrimSpace(outputText),
 				TouchedPaths:  paths,
 				DurationMs:    durationMs,
 				Error:         errText,

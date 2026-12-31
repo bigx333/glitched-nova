@@ -35,13 +35,13 @@ func TestChatCardsFollowAppearance(t *testing.T) {
 			seed: func(st *state.AppState) {
 				now := time.Now()
 				st.ActiveTurnItems[tid] = []protocol.TurnItem{
-					{ID: "i1", ThreadID: tid, RunID: "run", Kind: protocol.TurnItemFileEdit, Phase: protocol.TurnPhaseDone, ToolName: "edit_file", Title: "Update a.go", InputSummary: "two files", TouchedPaths: []string{"pkg/a.go", "lib/b.go"}, DurationMs: 420, CreatedAt: now, UpdatedAt: now},
+					{ID: "i1", ThreadID: tid, RunID: "run", Kind: protocol.TurnItemFileEdit, Phase: protocol.TurnPhaseDone, ToolName: "edit_file", Title: "Update a.go", InputSummary: "two files", TouchedPaths: []string{"pkg/a.go", "lib/b.go"}, DurationMs: 4200, CreatedAt: now, UpdatedAt: now},
 					{ID: "i2", ThreadID: tid, RunID: "run", Kind: protocol.TurnItemCommand, Phase: protocol.TurnPhaseFailed, ToolName: "bash", Title: "make test", Error: "exit 1", CreatedAt: now, UpdatedAt: now},
 					{ID: "i3", ThreadID: tid, RunID: "run", Kind: protocol.TurnItemCommand, Phase: protocol.TurnPhaseRunning, ToolName: "bash", Title: "make paint", CreatedAt: now, UpdatedAt: now},
 				}
 			},
-			click: "3 tool actions",
-			texts: []string{"Update a.go", "two files", "420ms", "pkg/a.go", "make test", "make paint", "Open diff for pkg/a.go", "a.go", "pkg/", "b.go", "lib/"},
+			click: "Edited 2 files, ran 2 commands",
+			texts: []string{"Edited two files and 1 more", "4.2s", "make test", "failed", "make paint", "Open diff for pkg/a.go", "a.go", "pkg/", "b.go", "lib/"},
 		},
 		"notification": {
 			seed: func(st *state.AppState) {

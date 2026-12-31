@@ -8,11 +8,13 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/timeline"
+	"glitched-nova/internal/ui/toolview"
 )
 
 // What the search in a chat is called on both apps.
@@ -28,11 +30,43 @@ const (
 	FindText     = "text" // of a message or a notification
 	FindThinking = "thinking"
 	FindTitle    = "title"
-	FindArgument = "argument"
+	FindArgument = "argument" // the command
 	FindOutput   = "output"
 	FindError    = "error"
 	FindNote     = "note" // of the user to a plan
 )
+
+// The parts of an opened call. Each has a name that stays as the rest of the
+// arguments load, so that a match stays the same one too.
+
+// FindFile is the path of file i that the call touched.
+func FindFile(i int) string { return "file" + strconv.Itoa(i) }
+
+// FindTodo is to-do i.
+func FindTodo(i int) string { return "todo" + strconv.Itoa(i) }
+
+// FindEdit is part i of an edit.
+func FindEdit(parts []toolview.DiffPart, i int) string {
+	name := "edit" + string(parts[i].Mark)
+	if parts[i].Mark == ' ' && i > 0 {
+		name += "after"
+	}
+	return name
+}
+
+// FindField is labelled line i of the arguments, or of the result.
+func FindField(fields []toolview.Field, i int, result bool) string {
+	name := "field "
+	if result {
+		name = "result "
+	}
+	for _, f := range fields[:i] {
+		if f.Label == fields[i].Label {
+			name += "+"
+		}
+	}
+	return name + fields[i].Label
+}
 
 // FindPart is a text of a chat's row, shown or inside something collapsed.
 type FindPart struct {
@@ -90,6 +124,7 @@ type Find struct {
 	Expand func(p FindPart) (undo func())
 	List   func() *JumpList // as Jump's
 	Place  *Place           // set as the list is made
+	Names  toolview.Names
 
 	st       *state.AppState
 	post     func(func())
@@ -99,6 +134,7 @@ type Find struct {
 	texts    map[findKey]findText
 	query    string // that the current match is of
 	resolved bool   // it has gone to a match of query, or found none in all of the chat
+	input    string // the arguments of the current match's call as it was gone to
 	revealed int    // the last step whose match a text has shown
 	opened   []func()
 }
@@ -267,6 +303,7 @@ func (f *Find) follow() {
 	}
 	switch {
 	case f.resolved:
+		f.again(m)
 	case m.total > 0:
 		f.resolved = true
 		f.show(m, m.total-1)
@@ -288,12 +325,39 @@ func (f *Find) show(m *findMatches, i int) {
 			f.opened = append(f.opened, undo)
 		}
 		f.query, f.resolved = m.query, true
+		f.input = ToolInput(f.st, f.Thread, p.Of)
 		f.at.Set(findAt{findKey{p.Of, p.In}, i, f.at.Peek().rev + 1})
 		if f.Place != nil {
 			f.Place.Show(f.Row(p))
 		}
 		return
 	}
+}
+
+// again shows the current match again if the arguments of its call have loaded
+// since: the call is drawn anew then, with more in it.
+func (f *Find) again(m *findMatches) {
+	at := f.at.Peek()
+	input := ToolInput(f.st, f.Thread, at.of)
+	if input == f.input || at.in == FindTitle || m.index(at) < 0 {
+		return
+	}
+	f.input = input
+	at.rev++
+	f.at.Set(at)
+}
+
+// lineOfMatch returns the line of low that match n is in, and which of the line
+// it is.
+func lineOfMatch(low, query string, n int) (row, of int) {
+	for i, line := range strings.Split(low, "\n") {
+		k := strings.Count(line, query)
+		if n < k {
+			return i, n
+		}
+		n -= k
+	}
+	return 0, 0
 }
 
 func (f *Find) collapse() {
@@ -335,6 +399,22 @@ func (f *Find) Mark(el ui.Element, of, in string) {
 	el.HighlightText(h)
 }
 
+// MarkTitle is CutTitle with the matches marked. A title that has one is a single
+// text, as a match may be in both parts.
+func (f *Find) MarkTitle(of string, v toolview.View, label func(string) ui.Element) {
+	if f == nil {
+		CutTitle(v, label)
+		return
+	}
+	whole := func() bool {
+		m := f.matches.Get()
+		return v.Tail == "" || m != nil && slices.ContainsFunc(m.parts, func(p FindPart) bool { return p.Of == of && p.In == FindTitle })
+	}
+	ui.Show(whole, func() {
+		f.Mark(label(v.Head+v.Tail).Style(style.SingleLine(true), style.MinWidth(0)), of, FindTitle)
+	}, func() { CutTitle(v, label) })
+}
+
 func (f *Find) terms() []string {
 	if !f.searches() {
 		return nil
@@ -343,15 +423,15 @@ func (f *Find) terms() []string {
 }
 
 // Excerpt shows the line that the current match is in with label, while that is
-// in the part and may be cut off there: the row shows about the first shown
-// characters of the part, or none for 0.
-func (f *Find) Excerpt(of, in string, shown int, label func(line func() string) ui.Element) {
+// in of and may be cut off there: the row shows about the first shown characters
+// of the part in, or none for 0.
+func (f *Find) Excerpt(of string, shown func(in string) int, label func(line func() string) ui.Element) {
 	if f == nil {
 		return
 	}
 	line := func() string {
-		line, _, end := f.excerpt(of, in)
-		if end <= shown {
+		line, _, end := f.excerpt(of)
+		if end <= shown(f.at.Get().in) {
 			return ""
 		}
 		return line
@@ -361,7 +441,7 @@ func (f *Find) Excerpt(of, in string, shown int, label func(line func() string) 
 			if line() == "" {
 				return -1
 			}
-			_, n, _ := f.excerpt(of, in)
+			_, n, _ := f.excerpt(of)
 			return n
 		}})
 	})
@@ -372,35 +452,32 @@ const excerptBefore = 12
 
 // excerpt returns the line that the current match is in, which match of the line
 // it is, and how many characters of the part there are up to its end.
-func (f *Find) excerpt(of, in string) (line string, n, end int) {
+func (f *Find) excerpt(of string) (line string, n, end int) {
 	at, m := f.at.Get(), f.matches.Get()
-	if m == nil || at.of != of || at.in != in || f.query != m.query || m.index(at) < 0 {
+	if m == nil || at.of != of || f.query != m.query || m.index(at) < 0 {
 		return "", 0, 0
 	}
-	t, n := f.texts[findKey{of, in}], at.n
+	t := f.texts[at.findKey]
 	query := strings.Map(unicode.ToLower, m.query)
-	lines := strings.Split(t.plain, "\n")
-	for i, low := range strings.Split(t.low, "\n") {
-		if k := strings.Count(low, query); n >= k {
-			n -= k
-			end += utf8.RuneCountInString(low) + 1
-			continue
-		}
-		start := 0
-		for range n {
-			start += strings.Index(low[start:], query) + len(query)
-		}
-		start += strings.Index(low[start:], query)
-		// Lowercase letters may take more bytes, but are as many.
-		runes, first := []rune(lines[i]), utf8.RuneCountInString(low[:start])
-		end += first + utf8.RuneCountInString(query)
-		if first <= excerptBefore {
-			return lines[i], n, end
-		}
-		cut := string(runes[first-excerptBefore:])
-		return "…" + cut, strings.Count(strings.Map(unicode.ToLower, string(runes[first-excerptBefore:first])), query), end
+	row, n := lineOfMatch(t.low, query, at.n)
+	lines := strings.Split(t.low, "\n")
+	for _, before := range lines[:row] {
+		end += utf8.RuneCountInString(before) + 1
 	}
-	return "", 0, 0
+	low, start := lines[row], 0
+	for range n {
+		start += strings.Index(low[start:], query) + len(query)
+	}
+	start += strings.Index(low[start:], query)
+	// Lowercase letters may take more bytes, but are as many.
+	line = strings.Split(t.plain, "\n")[row]
+	runes, first := []rune(line), utf8.RuneCountInString(low[:start])
+	end += first + utf8.RuneCountInString(query)
+	if first <= excerptBefore {
+		return line, n, end
+	}
+	cut := string(runes[first-excerptBefore:])
+	return "…" + cut, strings.Count(strings.Map(unicode.ToLower, string(runes[first-excerptBefore:first])), query), end
 }
 
 func (f *Find) find(query string) *findMatches {
@@ -461,13 +538,41 @@ func (f *Find) find(query string) *findMatches {
 				add(e, e.Items[0].ID, FindNote, card.Note, nil)
 			}
 		case timeline.KindActivityCluster:
-			for _, it := range e.Items {
-				title := timeline.ToolTitle(it)
+			for _, it := range toolview.MergeTodos(e.Items) {
+				view := toolview.Of(it, ToolInput(f.st, f.Thread, it.ID), f.Names)
+				// The title is of what the hub gave with the call, as in its row.
+				title := toolview.Of(it, "", f.Names).Title
 				add(e, it.ID, FindTitle, title, nil)
-				if it.InputSummary != title {
-					add(e, it.ID, FindArgument, it.InputSummary, nil)
+				if !strings.Contains(title, view.Command) {
+					add(e, it.ID, FindArgument, view.Command, nil)
 				}
-				add(e, it.ID, FindOutput, ToolOutput(f.st, f.Thread, it), nil)
+				if view.Old != "" || view.New != "" {
+					parts := toolview.Diff(view.Old, view.New)
+					for i, part := range parts {
+						add(e, it.ID, FindEdit(parts, i), part.Text, nil)
+					}
+				}
+				for i, todo := range view.Todos {
+					add(e, it.ID, FindTodo(i), todo.Text, nil)
+				}
+				for i, field := range view.Fields {
+					add(e, it.ID, FindField(view.Fields, i, false), field.Label+"\n"+field.Value, nil)
+				}
+				for i, file := range it.TouchedPaths {
+					if f.Names.Path != nil {
+						file = f.Names.Path(file)
+					}
+					if !strings.Contains(title, file) {
+						add(e, it.ID, FindFile(i), file, nil)
+					}
+				}
+				if HasToolOutput(f.st, f.Thread, it) {
+					fields, text := toolview.Result(ToolOutput(f.st, f.Thread, it), f.Names)
+					for i, field := range fields {
+						add(e, it.ID, FindField(fields, i, true), field.Label+"\n"+field.Value, nil)
+					}
+					add(e, it.ID, FindOutput, text, nil)
+				}
 				add(e, it.ID, FindError, it.Error, nil)
 			}
 		}

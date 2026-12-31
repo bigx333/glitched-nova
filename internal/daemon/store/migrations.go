@@ -1449,6 +1449,11 @@ var schemaMigrations = []Migration{
 			`CREATE INDEX idx_runs_limit ON runs(limit_resets_at) WHERE limit_login <> ''`,
 		},
 	},
+	{
+		Version:    44,
+		Name:       "tool_input",
+		Statements: []string{`ALTER TABLE turn_items ADD COLUMN input_json TEXT NOT NULL DEFAULT ''`},
+	},
 }
 
 func (s *Store) migrate(ctx context.Context) error {

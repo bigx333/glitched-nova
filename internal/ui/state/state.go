@@ -414,6 +414,7 @@ type AppState struct {
 	PromptSuggestions          map[string]protocol.PromptSuggestionDelta
 	DismissedPromptSuggestions map[string]string // threadID -> dismissed runID (or "__any__" when runID empty)
 	CommandOutputs             map[ItemKey]CommandOutput
+	ToolInputs                 map[ItemKey]ToolInput
 	commandOrder               []ItemKey   // of CommandOutputs, the latest last
 	// ActiveReplyActions holds each thread's reply actions, merged
 	// monotonically so a stale snapshot never regresses a started one.
@@ -4159,7 +4160,7 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 			return
 		}
 		co := d.CommandOutput
-		s.addCommandOutput(ItemKey{tid, co.ItemID}, co.Chunk, co.Replace)
+		s.addCommandOutput(ItemKey{tid, co.ItemID}, co.Chunk, co.Offset, co.Replace)
 
 	case protocol.DeltaRuntimeRequest:
 		if d.RuntimeRequest == nil {

@@ -6,11 +6,13 @@ import (
 	"cmp"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/toolview"
 	"glitched-nova/internal/visual"
 )
 
@@ -560,13 +562,20 @@ func ErrorDetail(m protocol.Message) string {
 type ClusterStats struct {
 	Total, Running, Failed, Denied int
 	Ms                             int64
+	What                           string // "Read 3 files, ran 2 commands"
+	Short                          string // What for a narrow line
 }
 
 // Stats sums up items.
 func Stats(items []protocol.TurnItem) ClusterStats {
-	s := ClusterStats{Total: len(items)}
+	var s ClusterStats
 	for _, it := range items {
 		s.Ms += it.DurationMs
+	}
+	items = toolview.MergeTodos(items)
+	counts := countDeeds(items)
+	s.Total, s.What, s.Short = len(items), sentence(counts, len(mainDeeds)), sentence(counts, 3)
+	for _, it := range items {
 		switch it.Phase {
 		case protocol.TurnPhaseForming, protocol.TurnPhaseRunning:
 			s.Running++
@@ -581,37 +590,135 @@ func Stats(items []protocol.TurnItem) ClusterStats {
 	return s
 }
 
-// Label is the line that stands for a collapsed cluster.
-func (s ClusterStats) Label() string {
-	label := fmt.Sprintf("%d tool action", s.Total)
-	if s.Total != 1 {
-		label += "s"
+// deed is what calls of a kind did: % stands for how many, or for "a" one.
+type deed struct{ one, more string }
+
+var (
+	usedTools = deed{"used a tool", "used % tools"}
+	deeds     = map[protocol.TurnItemKind]deed{
+		protocol.TurnItemCommand:   {"ran a command", "ran % commands"},
+		protocol.TurnItemFileRead:  {"read a file", "read % files"},
+		protocol.TurnItemFileEdit:  {"edited a file", "edited % files"},
+		protocol.TurnItemSearch:    {"searched once", "searched % times"},
+		protocol.TurnItemWebSearch: {"searched the web", "searched the web % times"},
+		protocol.TurnItemSubagent:  {"asked a helper", "asked % helpers"},
 	}
-	// Failures come first: a narrow line may be cut at its end.
-	if s.Failed > 0 {
-		label += fmt.Sprintf(" · %d failed", s.Failed)
-	}
-	if s.Denied > 0 {
-		label += fmt.Sprintf(" · %d denied", s.Denied)
-	}
-	if s.Running > 0 {
-		label += fmt.Sprintf(" · %d running", s.Running)
-	}
-	if s.Ms > 0 {
-		label += " · " + FormatDuration(s.Ms)
-	}
-	return label
+	updatedTodos = deed{"updated to-dos", "updated to-dos"}
+)
+
+// mainDeeds are named first where not all are.
+var mainDeeds = []deed{
+	deeds[protocol.TurnItemFileEdit], deeds[protocol.TurnItemCommand], deeds[protocol.TurnItemFileRead], deeds[protocol.TurnItemSearch],
 }
 
-// ToolTitle names a tool call.
-func ToolTitle(it protocol.TurnItem) string {
-	if state.IsVisualPreviewTool(it.ToolName) {
-		if it.Phase == protocol.TurnPhaseForming || it.Phase == protocol.TurnPhaseRunning {
-			return "Previewing visual"
+// deedCount is how many calls did something.
+type deedCount struct {
+	deed deed
+	n    int
+}
+
+// countDeeds counts calls by kind, in the order they first came. Files count
+// once.
+func countDeeds(items []protocol.TurnItem) []deedCount {
+	var counts []deedCount
+	files := map[deed]map[string]bool{}
+	for _, it := range items {
+		d, ok := deeds[it.Kind]
+		if !ok {
+			d = usedTools
 		}
-		return "Previewed visual"
+		if toolview.IsTodos(it) {
+			d = updatedTodos
+		}
+		i := slices.IndexFunc(counts, func(c deedCount) bool { return c.deed == d })
+		if i < 0 {
+			i = len(counts)
+			counts = append(counts, deedCount{deed: d})
+			files[d] = map[string]bool{}
+		}
+		if isFile := it.Kind == protocol.TurnItemFileRead || it.Kind == protocol.TurnItemFileEdit; !isFile || len(it.TouchedPaths) == 0 {
+			counts[i].n++
+			continue
+		}
+		for _, path := range it.TouchedPaths {
+			if !files[d][path] {
+				files[d][path] = true
+				counts[i].n++
+			}
+		}
 	}
-	return cmp.Or(it.Title, it.ToolName, string(it.Kind), "Tool")
+	return counts
+}
+
+// sentence names at most limit kinds of calls, and how many others there were.
+func sentence(counts []deedCount, limit int) string {
+	others := 0
+	if len(counts) > limit {
+		rank := func(c deedCount) int {
+			if i := slices.Index(mainDeeds, c.deed); i >= 0 {
+				return i
+			}
+			return len(mainDeeds)
+		}
+		named := slices.Clone(counts)
+		slices.SortStableFunc(named, func(a, b deedCount) int { return cmp.Compare(rank(a), rank(b)) })
+		named = named[:limit]
+		counts = slices.DeleteFunc(slices.Clone(counts), func(c deedCount) bool {
+			if slices.Contains(named, c) {
+				return false
+			}
+			others += c.n
+			return true
+		})
+		if limit < len(mainDeeds) {
+			counts = named // The line may be cut at its end.
+		}
+	}
+	var parts []string
+	for _, c := range counts {
+		if c.n == 1 {
+			parts = append(parts, c.deed.one)
+		} else {
+			parts = append(parts, strings.Replace(c.deed.more, "%", strconv.Itoa(c.n), 1))
+		}
+	}
+	switch {
+	case others == 1:
+		parts = append(parts, "1 other action")
+	case others > 1:
+		parts = append(parts, fmt.Sprintf("%d other actions", others))
+	}
+	what := strings.Join(parts, ", ")
+	if what == "" {
+		return ""
+	}
+	return strings.ToUpper(what[:1]) + what[1:]
+}
+
+// Label is the line that stands for a collapsed cluster.
+func (s ClusterStats) Label() string {
+	if how := s.How(); how != "" {
+		return s.What + " · " + how
+	}
+	return s.What
+}
+
+// How says how the calls went and how long they took.
+func (s ClusterStats) How() string {
+	var parts []string
+	if s.Failed > 0 {
+		parts = append(parts, fmt.Sprintf("%d failed", s.Failed))
+	}
+	if s.Denied > 0 {
+		parts = append(parts, fmt.Sprintf("%d denied", s.Denied))
+	}
+	if s.Running > 0 {
+		parts = append(parts, fmt.Sprintf("%d running", s.Running))
+	}
+	if TookLong(s.Ms) {
+		parts = append(parts, FormatDuration(s.Ms))
+	}
+	return strings.Join(parts, " · ")
 }
 
 // Denied reports whether the user didn't let a tool call run. Nothing went wrong
@@ -633,6 +740,10 @@ func ToolFailure(it protocol.TurnItem) string {
 	}
 	return ""
 }
+
+// TookLong reports whether a time is worth a place in a line of the chat. An
+// opened call tells every one.
+func TookLong(ms int64) bool { return ms >= 1000 }
 
 // FormatDuration writes ms as a chat shows how long a step took.
 func FormatDuration(ms int64) string {
