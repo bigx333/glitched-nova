@@ -66,7 +66,6 @@ func renderInstaBoxSnapshots(st *state.AppState, ss *settingsPageState) {
 					if snap.Status == "ready" {
 						setButton("ib-restore-"+snap.ID, "plus", "Restore to new VM", false, func() {
 							ss.NewSandboxProviderIdx.Set(idx)
-							ss.NewSandboxSizeIdx.Set(1)
 							ss.NewSandboxImage.Set(snap.ID)
 							ss.NewSandboxRepoURL.Set("")
 							ss.NewSandboxName.Set("")

@@ -1373,7 +1373,7 @@ func (p *Pages) renderNewSandboxForm(st *state.AppState, pal *ui.Memo[theme.Pale
 
 							ss.SandboxCreating.Set(true)
 							var res protocol.SandboxCreateResult
-							hubRPC(st, state.ProvisionTimeoutFor(provID), func(ctx context.Context, hub state.Backend) error {
+							hubRPC(st, state.ProvisionTimeoutFor(sp.ID), func(ctx context.Context, hub state.Backend) error {
 								return hub.Call(ctx, protocol.MethodSandboxCreate, params, &res)
 							}, func(err error) {
 								ss.SandboxCreating.Set(false)
