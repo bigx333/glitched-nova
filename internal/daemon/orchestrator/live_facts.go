@@ -23,7 +23,7 @@ func (e *Engine) AddLiveFacts(th *protocol.Thread) {
 	_, canStop := as.session.(provider.BackgroundStopper)
 	for _, w := range as.work {
 		// A dev server doesn't hold a run open, but still needs a Stop.
-		if !w.Started.After(as.stoppedAt) || w.Endless && !canStop {
+		if !w.Started.After(as.stoppedAt) || w.Endless && (!canStop || w.StopID == "") {
 			continue
 		}
 		task := protocol.BackgroundTask{Name: w.Name, StartedAt: w.Started}

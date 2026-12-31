@@ -206,3 +206,35 @@ type nopWriteCloser struct{}
 
 func (nopWriteCloser) Write(p []byte) (int, error) { return len(p), nil }
 func (nopWriteCloser) Close() error                { return nil }
+
+func TestClaudeTaskRuns(t *testing.T) {
+	s := &claudeSession{events: make(chan AgentEvent, 16), canStopTask: true}
+	send := func(frame string) { s.followTask([]byte(frame)) }
+	send(`{"subtype":"task_started","task_id":"same","run_id":"01","description":"first"}`)
+	first := s.tasks["same"]
+	send(`{"subtype":"background_tasks_changed","tasks":[{"task_id":"same","run_id":"02","description":"resumed"}]}`)
+	second := s.tasks["same"]
+	if first.StopID == "" || second.StopID == "" || first.StopID == second.StopID || second.Name != "resumed" {
+		t.Fatalf("resume did not replace the task: %+v -> %+v", first, second)
+	}
+	if err := s.StopBackground(t.Context(), first.StopID); err != nil {
+		t.Fatal(err)
+	}
+	send(`{"subtype":"task_started","task_id":"same","run_id":"01"}`)
+	send(`{"subtype":"task_updated","task_id":"same","run_id":"01","patch":{"status":"completed"}}`)
+	send(`{"subtype":"task_notification","task_id":"same","run_id":"01","status":"completed"}`)
+	send(`{"subtype":"background_tasks_changed","tasks":[{"task_id":"same","run_id":"01"}]}`)
+	if s.tasks["same"] != second || len(s.events) != 2 {
+		t.Fatalf("late events changed the resumed task: %+v", s.tasks)
+	}
+	send(`{"subtype":"task_started","task_id":"same","run_id":"03","description":"again"}`)
+	third := s.tasks["same"]
+	send(`{"subtype":"task_notification","task_id":"same","run_id":"02","status":"stopped"}`)
+	if third.StopID == "" || third.StopID == second.StopID || s.tasks["same"] != third {
+		t.Fatalf("start did not replace the handle: %+v", s.tasks)
+	}
+	send(`{"subtype":"task_updated","task_id":"same","run_id":"03","patch":{"status":"completed"}}`)
+	if len(s.tasks) != 0 {
+		t.Fatalf("still running: %+v", s.tasks)
+	}
+}

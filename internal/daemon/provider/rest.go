@@ -95,6 +95,7 @@ type BackgroundWork struct {
 	Name    string    `json:"name,omitempty"`
 	Started time.Time `json:"started"`
 	Endless bool      `json:"endless,omitempty"` // Such as a dev server: nobody waits for its end.
+	runID   string    // Claude resumes a task under the same task_id.
 	itemID  string    // Distinguishes Codex commands that reuse a processId.
 }
 
@@ -154,6 +155,7 @@ func (s *claudeSession) followTask(raw []byte) {
 	var f struct {
 		Subtype      string `json:"subtype"`
 		TaskID       string `json:"task_id"`
+		RunID        string `json:"run_id"`
 		ToolUseID    string `json:"tool_use_id"`
 		Description  string `json:"description"`
 		Backgrounded *bool  `json:"is_backgrounded"`
@@ -162,6 +164,7 @@ func (s *claudeSession) followTask(raw []byte) {
 		} `json:"patch"`
 		Tasks []struct {
 			TaskID      string `json:"task_id"`
+			RunID       string `json:"run_id"`
 			Description string `json:"description"`
 		} `json:"tasks"`
 	}
@@ -173,27 +176,36 @@ func (s *claudeSession) followTask(raw []byte) {
 	if s.tasks == nil {
 		s.tasks = make(map[string]BackgroundWork)
 	}
+	// Claude orders a task's run IDs lexically. A resume replaces the
+	// handle even when the task never left the list. Older CLIs omit run_id.
+	remember := func(id, run, name string) BackgroundWork {
+		w, known := before[id]
+		if !known || run > w.runID {
+			w = newBackgroundWork(name)
+			w.runID = run
+			if !s.canStopTask {
+				w.StopID = ""
+			}
+		}
+		return w
+	}
+	if f.Subtype != "background_tasks_changed" && f.RunID < before[f.TaskID].runID {
+		s.stateMu.Unlock()
+		return
+	}
 	switch f.Subtype {
 	case "background_tasks_changed":
 		clear(s.tasks)
 		for _, t := range f.Tasks {
-			if t.TaskID == "" {
-				continue
+			if t.TaskID != "" {
+				s.tasks[t.TaskID] = remember(t.TaskID, t.RunID, t.Description)
 			}
-			w, known := before[t.TaskID]
-			if !known {
-				w = newBackgroundWork(t.Description)
-			}
-			s.tasks[t.TaskID] = w
 		}
 	case "task_started":
 		if f.TaskID == "" || f.Backgrounded != nil && !*f.Backgrounded {
 			break
 		}
-		w, known := before[f.TaskID]
-		if !known {
-			w = newBackgroundWork(f.Description)
-		}
+		w := remember(f.TaskID, f.RunID, f.Description)
 		if tool := s.openTools[f.ToolUseID]; tool != nil {
 			w.Endless = endless(tool.Command)
 		}
@@ -204,6 +216,10 @@ func (s *claudeSession) followTask(raw []byte) {
 		switch f.Patch.Status {
 		case "completed", "failed", "stopped", "killed", "cancelled":
 			delete(s.tasks, f.TaskID)
+		default:
+			if w, ok := before[f.TaskID]; ok && f.RunID > w.runID {
+				s.tasks[f.TaskID] = remember(f.TaskID, f.RunID, w.Name)
+			}
 		}
 	}
 	var left []*claudeOpenTool // Of subagents that ended without the result, as when stopped.

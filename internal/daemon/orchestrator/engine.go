@@ -2001,9 +2001,9 @@ func (e *Engine) StopThread(ctx context.Context, commandID string, p protocol.Th
 		return err
 	}
 	if !p.Teardown && (target.Status == protocol.ThreadStatusBackground || target.Status == protocol.ThreadStatusIdle) {
-		if err := e.stopBackground(ctx, p.ThreadID, ""); err != nil {
-			return err
-		}
+		// A refused individual request must not prevent the original
+		// interrupt, which can still stop the group (including helpers).
+		_ = e.stopBackground(ctx, p.ThreadID, "")
 	}
 	e.withdrawAsksOf(ctx, p.ThreadID, "")
 	// After it, as a thread that waits no more may hear from its subagents.

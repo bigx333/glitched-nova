@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"glitched-nova/internal/daemon/accountpool"
+	"glitched-nova/internal/daemon/cliupdate"
 	"glitched-nova/internal/protocol"
 
 	"github.com/google/uuid"
@@ -1216,6 +1217,7 @@ type claudeSession struct {
 	wantsFull          bool // It was told to go to full access, and hasn't said yet where it went.
 	// What ending the process would lose, see Rest.
 	tasks             map[string]BackgroundWork // by ID
+	canStopTask       bool                      // set by the read loop from system/init
 	crons             int
 	wakesUntil        time.Time
 	granted           bool   // The user allowed something that only the CLI knows.
@@ -2053,6 +2055,7 @@ func (s *claudeSession) settleOnExit(waitErr error) {
 func (s *claudeSession) handleLine(line []byte) {
 	var env struct {
 		Type      string          `json:"type"`
+		Version   string          `json:"claude_code_version"`
 		Subtype   string          `json:"subtype"`
 		SessionID string          `json:"session_id"`
 		SteerID   string          `json:"steer_id"`
@@ -2086,6 +2089,12 @@ func (s *claudeSession) handleLine(line []byte) {
 
 	switch env.Type {
 	case "system":
+		if env.Subtype == "init" {
+			// The stream-json stop_task handler first shipped in 2.1.41.
+			// A missing or unrecognized version keeps the original group Stop.
+			older, known := cliupdate.Newer(env.Version, "2.1.41")
+			s.canStopTask = known && !older
+		}
 		s.handleSystem(env.Subtype, env.SessionID, env.Model, env.Cwd, env.Tools, env.SteerID, env.Text, line)
 	case "stream_event":
 		s.handleStreamEvent(env.Event, env.ParentToolUseID, line)

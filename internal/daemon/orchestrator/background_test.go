@@ -36,7 +36,13 @@ func runFakeClaudeBackground(dir string) {
 		f["type"], f["subtype"], f["session_id"] = "system", subtype, "fake_sess"
 		return f
 	}
-	initFrame := func() frame { return system("init", frame{"model": "claude-sonnet-4-6", "cwd": "."}) }
+	version := "2.1.358"
+	if _, err := os.Stat(filepath.Join(dir, "legacy")); err == nil {
+		version = "2.1.40"
+	}
+	initFrame := func() frame {
+		return system("init", frame{"model": "claude-sonnet-4-6", "cwd": ".", "claude_code_version": version})
+	}
 	text := func(s string) frame {
 		return frame{"type": "stream_event", "event": frame{"type": "content_block_delta", "index": 0, "delta": frame{"type": "text_delta", "text": s}}}
 	}
@@ -130,6 +136,7 @@ func runFakeClaudeBackground(dir string) {
 				_ = f.Close()
 			}
 			if msg.Request.Subtype == "interrupt" { // It ends helpers, not commands.
+				_ = os.WriteFile(filepath.Join(dir, "interrupted"), nil, 0600)
 				write(end("helper", "killed")...)
 			}
 			write(frame{"type": "control_response", "response": frame{"subtype": "success", "request_id": msg.RequestID, "response": frame{}}})
@@ -726,4 +733,31 @@ func TestGroupStopRequestsEveryBackgroundTask(t *testing.T) {
 		t.Errorf("group stop sent %q", raw)
 	}
 	c.awaitStatus(protocol.ThreadStatusIdle)
+}
+
+func TestGroupStopStillInterruptsClaude(t *testing.T) {
+	for _, legacy := range []bool{true, false} {
+		t.Run(map[bool]string{true: "legacy", false: "refused"}[legacy], func(t *testing.T) {
+			c := newBackgroundCrew(t, nil)
+			if legacy {
+				if err := os.WriteFile(filepath.Join(c.dir, "legacy"), nil, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			c.send("start helper")
+			c.awaitStatus(protocol.ThreadStatusBackground)
+			work := liveFacts(c.eng, c.id).Background
+			if len(work) != 1 || (work[0].StopID == "") != legacy {
+				t.Fatalf("unexpected availability of row Stop: %+v", work)
+			}
+			if err := c.eng.StopThread(t.Context(), "", protocol.ThreadStopParams{ThreadID: c.id}); err != nil {
+				t.Fatal(err)
+			}
+			waitUntil(t, 5*time.Second, func() bool {
+				_, err := os.Stat(filepath.Join(c.dir, "interrupted"))
+				return err == nil
+			}, "group Stop did not interrupt")
+			c.awaitStatus(protocol.ThreadStatusIdle)
+		})
+	}
 }
