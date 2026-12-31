@@ -755,6 +755,10 @@ func RootView(st *state.AppState, s *Shell) ui.Element {
 	s.ensureSignals(st)
 	s.ensureMarkdownLinks(st)
 	s.bindSignalSync(st)
+	st.WatchUncommitted(phoneRunCall(st), func() string {
+		_, _ = s.track(), st.Track(state.DomainNav)
+		return s.currentChatThreadID(st)
+	})
 	hub := s.watchHub(st)
 	ui.Watch(func() place {
 		_ = st.Track(state.DomainThreads)

@@ -170,6 +170,7 @@ type Engine struct {
 	poolRouter   AccountPoolRouter
 
 	extraRedactions atomic.Pointer[func() map[string]string] // SetExtraRedactions
+	onTurnFiles     atomic.Pointer[func(dir string)]         // SetOnTurnFiles
 	hubSettings     atomic.Pointer[func(ctx context.Context, driverID, model string) provider.AgentSettings]
 
 	hub       *EventPubSub
@@ -624,6 +625,10 @@ func (e *Engine) askHubSettings(ctx context.Context, adapter provider.ProviderAd
 func (e *Engine) SetExtraRedactions(values func() map[string]string) {
 	e.extraRedactions.Store(&values)
 }
+
+// SetOnTurnFiles sets what runs after a turn in a repository, whose files it may
+// have changed. fn must not wait.
+func (e *Engine) SetOnTurnFiles(fn func(dir string)) { e.onTurnFiles.Store(&fn) }
 
 // redactValues returns every secret to hide in what threadID says, by name.
 func (e *Engine) redactValues(threadID string) map[string]string {
@@ -6268,6 +6273,9 @@ func (e *Engine) runCheckpointCapture(ctx context.Context, p checkpointCaptureEf
 			}
 		}
 	}
+	if turned := e.onTurnFiles.Load(); turned != nil {
+		(*turned)(p.WorktreePath)
+	}
 
 	snapRes, err := e.snapshots.Capture(ctx, git.CaptureParams{
 		ThreadID:     p.ThreadID,
@@ -6335,7 +6343,6 @@ func (e *Engine) runCheckpointCapture(ctx context.Context, p checkpointCaptureEf
 		CreatedAt:    e.nowFn(),
 	}
 	_, _ = e.store.CreateTurnDiff(ctx, p.ThreadID, td)
-	_ = e.store.UpdateThreadDiffStat(ctx, p.ThreadID, &diffStat)
 
 	thread, _ := e.store.GetThread(ctx, p.ThreadID)
 	scopes := protocol.HintScopes{ProjectID: thread.ProjectID, ThreadID: p.ThreadID, RunID: p.RunID}
@@ -6352,7 +6359,6 @@ func (e *Engine) runCheckpointCapture(ctx context.Context, p checkpointCaptureEf
 			Branch:       thread.Branch,
 			HeadSHA:      createdCP.BaseSHA,
 			Cause:        "turn",
-			DiffStat:     &diffStat,
 			DirtyPaths:   changedPaths,
 		},
 	})

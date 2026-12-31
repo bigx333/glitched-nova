@@ -515,12 +515,27 @@ func (r *Runner) DiffWorkingTree(ctx context.Context, dir, base, pathFilter stri
 }
 
 func (r *Runner) diffWorkingTree(ctx context.Context, dir, base, pathFilter string) (protocol.GitDiffResult, error) {
+	return r.workingTree(ctx, dir, base, pathFilter, false)
+}
+
+// CountUncommitted returns the DiffStat of DiffUncommitted without its patches, and
+// lets the git calls that the user waits for go first.
+func (r *Runner) CountUncommitted(ctx context.Context, dir string) (protocol.DiffStat, error) {
+	res, err := r.workingTree(ctx, dir, "HEAD", "", true)
+	return res.DiffStat, err
+}
+
+func (r *Runner) workingTree(ctx context.Context, dir, base, pathFilter string, count bool) (protocol.GitDiffResult, error) {
 	topLevel, err := r.topLevel(ctx, dir)
 	if err != nil {
 		if ctx != nil && ctx.Err() != nil {
 			return protocol.GitDiffResult{}, ctx.Err()
 		}
 		return protocol.GitDiffResult{Scope: protocol.DiffScopeUncommitted}, nil
+	}
+	priority, format := PriorityInteractive, []string{"--unified=3"}
+	if count {
+		priority, format = PriorityBackground, []string{"--numstat", "-z"}
 	}
 	headSHA, err := r.ResolveRev(ctx, topLevel, base)
 	if err != nil {
@@ -529,7 +544,7 @@ func (r *Runner) diffWorkingTree(ctx context.Context, dir, base, pathFilter stri
 		}
 		headSHA = EmptyTreeSHA
 	}
-	args := append(DeterministicDiffPrefix(), "--unified=3")
+	args := append(DeterministicDiffPrefix(), format...)
 	if headSHA != EmptyTreeSHA {
 		args = append(args, headSHA)
 	} else {
@@ -548,11 +563,17 @@ func (r *Runner) diffWorkingTree(ctx context.Context, dir, base, pathFilter stri
 		return protocol.GitDiffResult{}, err
 	}
 	args = append(args, only...)
-	rawPatch, _, err := r.Run(ctx, topLevel, PriorityInteractive, nil, args...)
+	rawPatch, _, err := r.Run(ctx, topLevel, priority, nil, args...)
 	if err != nil {
 		return protocol.GitDiffResult{}, err
 	}
-	files, stat := parseUnifiedDiff(string(rawPatch), MaxDiffTotalBytes, MaxDiffFileBytes)
+	var files []protocol.DiffFile
+	var stat protocol.DiffStat
+	if count {
+		stat = parseNumstatZ(rawPatch)
+	} else {
+		files, stat = parseUnifiedDiff(string(rawPatch), MaxDiffTotalBytes, MaxDiffFileBytes)
+	}
 
 	// Append untracked non-ignored files so new files show up before git add.
 	usedTotal := 0
@@ -566,7 +587,7 @@ func (r *Runner) diffWorkingTree(ctx context.Context, dir, base, pathFilter stri
 
 	lsArgs := []string{"-c", "core.quotepath=false", "ls-files", "--others", "--exclude-standard", "-z"}
 	lsArgs = append(lsArgs, only...)
-	if untrackedOut, _, lsErr := r.Run(ctx, topLevel, PriorityInteractive, nil, lsArgs...); lsErr == nil && len(untrackedOut) > 0 {
+	if untrackedOut, _, lsErr := r.Run(ctx, topLevel, priority, nil, lsArgs...); lsErr == nil && len(untrackedOut) > 0 {
 		for _, rec := range bytes.Split(untrackedOut, []byte{0}) {
 			relPath := string(rec)
 			if relPath == "" {
@@ -583,7 +604,9 @@ func (r *Runner) diffWorkingTree(ctx context.Context, dir, base, pathFilter stri
 			usedTotal += len(df.Patch)
 			stat.FilesChanged++
 			stat.Additions += df.Additions
-			files = append(files, df)
+			if !count {
+				files = append(files, df)
+			}
 		}
 	}
 
@@ -786,8 +809,11 @@ func parseUnifiedDiff(patch string, maxTotalBytes, maxFileBytes int) ([]protocol
 			df.OldPath = oldPath
 		}
 
+		inHunk := false // where "--- " can be a deleted line too, as of an SQL comment
 		for _, line := range chunk[1:] {
 			switch {
+			case strings.HasPrefix(line, "@@ "):
+				inHunk = true
 			case strings.HasPrefix(line, "new file mode "):
 				df.Status = "added"
 			case strings.HasPrefix(line, "deleted file mode "):
@@ -809,9 +835,9 @@ func parseUnifiedDiff(patch string, maxTotalBytes, maxFileBytes int) ([]protocol
 				df.Path = strings.TrimPrefix(line, "copy to ")
 			case strings.HasPrefix(line, "Binary files ") || line == "GIT binary patch":
 				df.Binary = true
-			case strings.HasPrefix(line, "+") && !strings.HasPrefix(line, "+++ "):
+			case strings.HasPrefix(line, "+") && (inHunk || !strings.HasPrefix(line, "+++ ")):
 				df.Additions++
-			case strings.HasPrefix(line, "-") && !strings.HasPrefix(line, "--- "):
+			case strings.HasPrefix(line, "-") && (inHunk || !strings.HasPrefix(line, "--- ")):
 				df.Deletions++
 			}
 		}
