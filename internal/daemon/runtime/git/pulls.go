@@ -824,13 +824,29 @@ func (c *PullsClient) Merge(ctx context.Context, params protocol.PRMergeParams) 
 	if seen == "" {
 		return protocol.NewRPCError(protocol.ErrCodeInvalidRequest, "Nothing was merged: the app didn't say which commit you saw. Update it.", false)
 	}
-	out, err := c.runGH(ctx, params.RepoPath, "pr", "view", strconv.Itoa(params.Number), "--json", "headRefOid,mergeable,baseRefName")
+	out, err := c.runGH(ctx, params.RepoPath, "pr", "view", strconv.Itoa(params.Number), "--json", "url,headRefOid,mergeable,baseRefName")
 	if err != nil {
 		return err
 	}
-	var now struct{ HeadRefOid, Mergeable, BaseRefName string }
+	var now struct{ URL, HeadRefOid, Mergeable, BaseRefName string }
 	if err := json.Unmarshal(out, &now); err != nil {
 		return fmt.Errorf("gh pr view: parse json: %w", err)
+	}
+	pr := strconv.Itoa(params.Number)
+	if params.Repo != "" {
+		// gh picks a repository of the folder by itself.
+		is := func(repo string) bool {
+			return strings.Contains(strings.ToLower(now.URL), "/"+strings.ToLower(repo)+"/pull/")
+		}
+		if !is(params.Repo) {
+			if name, err := c.currentName(ctx, params.Repo); err != nil || !is(name) {
+				return protocol.NewRPCError(protocol.ErrCodeConflict, fmt.Sprintf("Nothing was merged: in this folder, #%d is %s, and you saw the one of %s.", params.Number, now.URL, params.Repo), false)
+			}
+		}
+		pr = now.URL
+	}
+	if params.BaseBranch != "" && now.BaseRefName != params.BaseBranch {
+		return protocol.NewRPCError(protocol.ErrCodeConflict, fmt.Sprintf("Nothing was merged: the pull request goes into %s now, not %s. Look at it again.", now.BaseRefName, params.BaseBranch), false)
 	}
 	if now.HeadRefOid != seen {
 		return protocol.NewRPCError(protocol.ErrCodeConflict, "Nothing was merged: the pull request has other commits than you saw. Look at it again.", false)
@@ -838,7 +854,7 @@ func (c *PullsClient) Merge(ctx context.Context, params protocol.PRMergeParams) 
 	if now.Mergeable == "CONFLICTING" {
 		return protocol.NewRPCError(protocol.ErrCodeConflict, "Nothing was merged: it conflicts with "+now.BaseRefName+".", false)
 	}
-	args := []string{"pr", "merge", strconv.Itoa(params.Number), "--match-head-commit", seen}
+	args := []string{"pr", "merge", pr, "--match-head-commit", seen}
 	switch strings.ToLower(strings.TrimSpace(params.Method)) {
 	case "squash":
 		args = append(args, "--squash")

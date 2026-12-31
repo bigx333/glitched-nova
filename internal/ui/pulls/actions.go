@@ -3,6 +3,7 @@ package pulls
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -38,8 +39,8 @@ func (m *State) AskMerge(st *state.AppState, prID string) {
 	if pr == nil || Conflicts(pr) != "" {
 		return
 	}
-	seen := pr.HeadSHA
-	st.AskHere("Squash and merge?", mergeQuestion(pr), "Merge", false, func() { m.merge(st, prID, seen) })
+	seen := *pr
+	st.AskHere("Squash and merge?", mergeQuestion(pr), "Merge", false, func() { m.merge(st, seen) })
 }
 
 // mergeQuestion names the branches, and what isn't in order.
@@ -71,23 +72,28 @@ func mergeQuestion(pr *protocol.PullRequest) string {
 	return body
 }
 
-func (m *State) merge(st *state.AppState, prID, seen string) {
-	pr := Find(st, prID)
-	if pr == nil {
+func (m *State) merge(st *state.AppState, seen protocol.PullRequest) {
+	prID, num := seen.ID, seen.Number
+	if Find(st, prID) == nil {
 		return
 	}
-	num := pr.Number
-	repoPath, ok := repoFor(st, pr)
+	repoPath, ok := repoFor(st, &seen)
 	if !ok {
 		return
 	}
 	m.sending.RunOnHub(st, "pr-"+prID, func(ctx context.Context, hub state.Backend) error {
-		return hub.Call(ctx, protocol.MethodPRMerge, protocol.PRMergeParams{
-			RepoPath: repoPath,
-			Number:   num,
-			Method:   "squash",
-			HeadSHA:  seen,
+		err := hub.Call(ctx, protocol.MethodPRMergeSeen, protocol.PRMergeParams{
+			RepoPath:   repoPath,
+			Number:     num,
+			Method:     "squash",
+			HeadSHA:    seen.HeadSHA,
+			Repo:       seen.RepoFullName,
+			BaseBranch: seen.BaseBranch,
 		}, nil)
+		if protocol.UnknownMethod(err) {
+			return errors.New("the Nova on the hub is too old to check that only what you saw is merged. Update it, or merge on GitHub")
+		}
+		return err
 	}, func(err error) {
 		if err != nil {
 			st.PushToast(state.ToastError, "Merge failed", err.Error())
@@ -303,9 +309,13 @@ func (m *State) ResolveConflicts(st *state.AppState, prID string, open func(thre
 	}
 	// Anyone can write the title and name the branch, so the prompt has neither.
 	m.startThread(st, pr, fmt.Sprintf("Pull request #%[1]d has conflicts with %[2]s, so it can't be merged. "+
-		"Its branch is checked out here. Fetch origin, merge origin/%[2]s into it and resolve the conflicts so that both sides keep what they are for. "+
-		"Run the tests that the conflicts touch, commit, and push the branch without force. Don't merge the pull request itself. "+
-		"If the two sides contradict each other, or you can't push, stop and say so.", pr.Number, pr.BaseBranch), func() {}, open)
+		"Its newest commit should be checked out here, maybe on a branch with another name. "+
+		"Check that first with gh pr view %[1]d --repo %[3]s --json headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,baseRefName. "+
+		"Fetch %[2]s from %[3]s, merge it into what is checked out, and resolve the conflicts so that both sides keep what they are for. "+
+		"Run the tests that the conflicts touch, and commit. "+
+		"Then push without force to the branch headRefName of the pull request's own head repository, which can be a fork, and to nowhere else: name the repository and the branch in the push. "+
+		"Don't merge the pull request itself. "+
+		"If the two sides contradict each other, or you can't push to that branch, stop and say so.", pr.Number, pr.BaseBranch, pr.RepoFullName), func() {}, open)
 }
 
 func (m *State) startThread(st *state.AppState, cur *protocol.PullRequest, prompt string, sent func(), open func(threadID string)) {
@@ -369,7 +379,7 @@ func (m *State) Create(st *state.AppState, done func(prID string)) {
 	var refreshed protocol.PRListResult
 	var refreshedOK bool
 	m.send(st, "create", func(ctx context.Context, hub state.Backend) error {
-		if err := hub.Call(ctx, protocol.MethodPRCreate, params, &created); err != nil {
+		if err := panes.PushAndCreatePR(ctx, hub, params, &created); err != nil {
 			return err
 		}
 		if res, err := hub.ListPulls(ctx, protocol.PRListParams{RepoPath: repoPath, Refresh: true}); err == nil {
@@ -440,6 +450,7 @@ func (m *State) suggestNew(st *state.AppState) {
 	}
 	m.asking, m.askAgain = true, false
 	var d protocol.PullDraft
+	epoch := st.HubEpoch()
 	call(st, func(ctx context.Context, hub state.Backend) error {
 		return hub.Call(ctx, protocol.MethodPRDraft, protocol.PullDraftParams{WorktreePath: repo, HeadBranch: strings.TrimSpace(m.NewHead.Peek()), BaseBranch: strings.TrimSpace(m.NewBase.Peek())}, &d)
 	}, func(err error) {
@@ -448,7 +459,7 @@ func (m *State) suggestNew(st *state.AppState) {
 			m.suggestNew(st)
 			return
 		}
-		if m.Creating()() {
+		if m.Creating()() || st.HubEpoch() != epoch {
 			return
 		}
 		note := ""

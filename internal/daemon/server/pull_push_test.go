@@ -44,7 +44,7 @@ func TestCreatingAPullRequestPushesFirst(t *testing.T) {
 	c := newConnectedClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
 	create := func() (protocol.PRCreateResult, error) {
 		var res protocol.PRCreateResult
-		err := c.Call(ctx, protocol.MethodPRCreate, protocol.PRCreateParams{RepoPath: dir, Title: "One", BaseBranch: "main", HeadBranch: "HEAD"}, &res)
+		err := c.Call(ctx, protocol.MethodPRPushCreate, protocol.PRCreateParams{RepoPath: dir, Title: "One", BaseBranch: "main", HeadBranch: "HEAD"}, &res)
 		return res, err
 	}
 	refused := func(why string, gone int) {

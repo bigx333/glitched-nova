@@ -121,7 +121,7 @@ func TestPhoneDiffs(t *testing.T) {
 }
 
 func TestPhoneCommitPushAndPR(t *testing.T) {
-	hub, st, sh, tt := diffsPhone(t)
+	hub, _, sh, tt := diffsPhone(t)
 	sh.openPage(diffsPage, "th-1")
 	advanceFrames(tt, 300*time.Millisecond)
 	ch := perHub(sh, newDiffsUI).of("th-1")
@@ -152,13 +152,13 @@ func TestPhoneCommitPushAndPR(t *testing.T) {
 	if !reflect.DeepEqual(hub.done[len(hub.done)-1], want[1]) {
 		t.Fatalf("the hub was asked for %+v", hub.done)
 	}
+	hub.draft = protocol.PullDraft{Branch: "feat/place", Title: "Keep the place", Local: true, Known: true, Commits: 1}
 	press(t, tt, "Open PR")
-	th, _ := st.FindThread("th-1")
-	if got := ch.PRTitle.Peek(); got != strings.TrimSpace(th.Title) {
+	if got := ch.PRTitle.Peek(); got != "Keep the place" { // of the commit, not of the chat
 		t.Errorf("the title is %q", got)
 	}
 	press(t, tt, "Create PR")
-	if p, ok := hub.done[len(hub.done)-1].(protocol.PRCreateParams); !ok || p.ThreadID != "th-1" || p.HeadBranch != "feat/place" || p.Title != th.Title {
+	if p, ok := hub.done[len(hub.done)-1].(protocol.PRCreateParams); !ok || p.ThreadID != "th-1" || p.HeadBranch != "feat/place" || p.Title != "Keep the place" {
 		t.Fatalf("the hub was asked for %+v", hub.done)
 	}
 	wantTexts(t, tt, "PR created")

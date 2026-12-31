@@ -37,7 +37,7 @@ func TestPullDraftIsFromTheCommits(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "new.txt"), []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if d := draft("feat/diff-viewer", "main"); d.Title != "Diff viewer" || d.Body != "- Show diffs side by side\n- Wrap long lines" || d.Commits != 2 || d.Uncommitted != 1 {
+	if d := draft("feat/diff-viewer", "main"); d.Title != "Show diffs side by side" || d.Body != "- Show diffs side by side\n- Wrap long lines" || d.Commits != 2 || d.Uncommitted != 1 {
 		t.Fatalf("with two commits: %+v", d)
 	}
 	if d := draft("someone:their-branch", "main"); d.Local || d.Title != "" {
@@ -88,21 +88,28 @@ func TestMergeRefusesWhatTheUserDidNotSee(t *testing.T) {
 	t.Parallel()
 	for name, c := range map[string]struct {
 		seen, now, mergeable string
+		repo, base           string // that the user saw
 		why                  string // "" if it is merged
 	}{
-		"as seen":            {"abc", "abc", "MERGEABLE", ""},
-		"not known yet":      {"abc", "abc", "UNKNOWN", ""},
-		"pushed since":       {"abc", "def", "MERGEABLE", "other commits"},
-		"conflicts":          {"abc", "abc", "CONFLICTING", "conflicts with main"},
-		"an app that is old": {"", "abc", "MERGEABLE", "Update it"},
+		"as seen":            {"abc", "abc", "MERGEABLE", "Org/repo", "main", ""},
+		"not known yet":      {"abc", "abc", "UNKNOWN", "", "", ""},
+		"pushed since":       {"abc", "def", "MERGEABLE", "", "", "other commits"},
+		"conflicts":          {"abc", "abc", "CONFLICTING", "", "", "conflicts with main"},
+		"an app that is old": {"", "abc", "MERGEABLE", "", "", "Update it"},
+		"another base":       {"abc", "abc", "MERGEABLE", "org/repo", "release", "goes into main now, not release"},
+		"another repository": {"abc", "abc", "MERGEABLE", "org/other", "main", "you saw the one of org/other"},
 	} {
 		dir := t.TempDir()
 		gh, log := filepath.Join(dir, "gh"), filepath.Join(dir, "merged")
-		testscript.Write(t, gh, "#!/bin/sh\ncase \"$2\" in\n view) echo '{\"headRefOid\":\""+c.now+"\",\"mergeable\":\""+c.mergeable+"\",\"baseRefName\":\"main\"}';;\n merge) echo \"$*\" > '"+log+"';;\n *) exit 1;;\nesac\n")
-		err := NewPullsClient(NewRunner(), WithGHBinary(gh)).Merge(t.Context(), protocol.PRMergeParams{RepoPath: dir, Number: 7, Method: "squash", HeadSHA: c.seen})
+		testscript.Write(t, gh, "#!/bin/sh\ncase \"$2\" in\n view) echo '{\"url\":\"https://github.com/org/repo/pull/7\",\"headRefOid\":\""+c.now+"\",\"mergeable\":\""+c.mergeable+"\",\"baseRefName\":\"main\"}';;\n merge) echo \"$*\" > '"+log+"';;\n *) exit 1;;\nesac\n")
+		err := NewPullsClient(NewRunner(), WithGHBinary(gh)).Merge(t.Context(), protocol.PRMergeParams{RepoPath: dir, Number: 7, Method: "squash", HeadSHA: c.seen, Repo: c.repo, BaseBranch: c.base})
 		merged, readErr := os.ReadFile(log)
 		if c.why == "" {
-			if err != nil || strings.TrimSpace(string(merged)) != "pr merge 7 --match-head-commit abc --squash" {
+			pr := "7"
+			if c.repo != "" {
+				pr = "https://github.com/org/repo/pull/7"
+			}
+			if err != nil || strings.TrimSpace(string(merged)) != "pr merge "+pr+" --match-head-commit abc --squash" {
 				t.Errorf("%s: %v, ran %q", name, err, merged)
 			}
 			continue
@@ -110,5 +117,56 @@ func TestMergeRefusesWhatTheUserDidNotSee(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), c.why) || !errors.Is(readErr, os.ErrNotExist) {
 			t.Errorf("%s: %v, ran %q", name, err, merged)
 		}
+	}
+}
+
+// A pull request is pushed to the branch of its name, where the user pushes, and
+// gh is told which repository that is.
+func TestWhereAPullRequestIsPushed(t *testing.T) {
+	t.Parallel()
+	r := NewRunner()
+	dir := initTestRepo(t, r)
+	gitIn(t, dir, "checkout", "-qb", "feature")
+	bin := t.TempDir()
+	gh := filepath.Join(bin, "gh")
+	testscript.Write(t, gh, "#!/bin/sh\n[ \"$1 $2\" = 'repo view' ] || exit 1\necho '{\"nameWithOwner\":\"org/repo\"}'\n")
+	c := NewPullsClient(r, WithGHBinary(gh))
+	gitIn(t, dir, "remote", "set-url", "origin", "git@github.com:me/repo.git")
+	want := func(why, remote, repo, head string) {
+		t.Helper()
+		gotRemote, gotRepo, gotHead, err := c.PullHead(t.Context(), dir, "feature")
+		if err != nil || gotRemote != remote || gotRepo != repo || gotHead != head {
+			t.Fatalf("%s: %q, %q, %q, %v", why, gotRemote, gotRepo, gotHead, err)
+		}
+	}
+	want("one remote", "origin", "", "feature")
+	gitIn(t, dir, "remote", "add", "upstream", "https://github.com/org/repo.git")
+	want("a fork", "origin", "org/repo", "me:feature")
+	gitIn(t, dir, "config", "branch.feature.remote", "upstream")
+	gitIn(t, dir, "config", "branch.feature.merge", "refs/heads/main")
+	want("started from upstream's main", "origin", "org/repo", "me:feature")
+	gitIn(t, dir, "config", "branch.feature.merge", "refs/heads/feature")
+	want("pushed there before", "upstream", "org/repo", "feature")
+	gitIn(t, dir, "config", "remote.pushDefault", "origin")
+	want("set by the user", "origin", "org/repo", "me:feature")
+}
+
+func TestPushForPullGoesToTheBranchOfItsName(t *testing.T) {
+	t.Parallel()
+	r := NewRunner()
+	dir, bare := initTestRepo(t, r), t.TempDir()
+	gitIn(t, bare, "init", "-q", "--bare")
+	gitIn(t, dir, "remote", "set-url", "origin", bare)
+	gitIn(t, dir, "config", "remote.origin.push", "refs/heads/feature:refs/heads/release")
+	gitIn(t, dir, "checkout", "-qb", "feature")
+	if err := r.PushForPull(t.Context(), dir, "origin", protocol.PullDraft{Branch: "feature"}); err != nil {
+		t.Fatal(err)
+	}
+	refs, err := r.RunText(t.Context(), bare, PriorityInteractive, nil, "for-each-ref", "--format=%(refname)")
+	if err != nil || strings.TrimSpace(refs) != "refs/heads/feature" {
+		t.Fatalf("the remote has %q, %v", refs, err)
+	}
+	if up, err := r.RunText(t.Context(), dir, PriorityInteractive, nil, "config", "branch.feature.merge"); err != nil || strings.TrimSpace(up) != "refs/heads/feature" {
+		t.Fatalf("it follows %q, %v", up, err)
 	}
 }

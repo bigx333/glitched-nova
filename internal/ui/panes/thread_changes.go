@@ -3,6 +3,7 @@ package panes
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"path"
 	"slices"
@@ -59,6 +60,10 @@ type Changes struct {
 	PRBody    *ui.Signal[string]
 	PRDraft   *ui.Signal[bool]
 	suggested PRText // what SuggestPR wrote
+	// prFor is what the text in PRTitle and PRBody is about, once SuggestPR has
+	// asked, and asked counts those questions: only the last answer is written.
+	prFor diffGitTarget
+	asked int
 	// PRNote says what CreatePR does first, and what the pull request won't have.
 	PRNote *ui.Signal[string]
 	// Unsent is what GitHub doesn't have of the thread's work, or "". See
@@ -70,14 +75,18 @@ type Changes struct {
 type PRText struct{ Title, Body string }
 
 // Suggest puts next into the fields, but not over what the user wrote: only
-// where there is nothing, or what was suggested before. It returns what counts as
-// suggested from now on.
+// where there is nothing, or what was suggested before. It returns what is
+// suggested in the fields now, without what is the user's.
 func (was PRText) Suggest(title, body *ui.Signal[string], next PRText) PRText {
 	if cur := title.Peek(); strings.TrimSpace(cur) == "" || cur == was.Title {
 		title.Set(next.Title)
+	} else {
+		next.Title = ""
 	}
 	if cur := body.Peek(); strings.TrimSpace(cur) == "" || cur == was.Body {
 		body.Set(next.Body)
+	} else {
+		next.Body = ""
 	}
 	return next
 }
@@ -194,6 +203,12 @@ type diffGitTarget struct {
 	Branch       string
 	BaseBranch   string
 	ThreadTitle  string
+}
+
+// place is t without what doesn't matter for a pull request.
+func (t diffGitTarget) place() diffGitTarget {
+	t.ThreadTitle = ""
+	return t
 }
 
 func diffGitTargetFor(st *state.AppState, threadID string) diffGitTarget {
@@ -497,6 +512,10 @@ func (s *Changes) Push(st *state.AppState, run state.RunCall, threadID string) {
 func (s *Changes) SuggestPR(st *state.AppState, run state.RunCall, threadID string) {
 	target := diffGitTargetFor(st, threadID)
 	hub, run := st.OnHub(run)
+	epoch := st.HubEpoch()
+	s.asked++
+	asked := s.asked
+	s.prFor = target
 	var d protocol.PullDraft
 	run(0, func(ctx context.Context) error {
 		return hub.Call(ctx, protocol.MethodPRDraft, protocol.PullDraftParams{HostID: target.HostID, WorktreePath: target.WorktreePath, ThreadID: target.ThreadID, HeadBranch: target.Branch, BaseBranch: target.BaseBranch}, &d)
@@ -504,9 +523,16 @@ func (s *Changes) SuggestPR(st *state.AppState, run state.RunCall, threadID stri
 		if s.Busy.Peek() {
 			return // It is being sent as it is.
 		}
+		if asked != s.asked || st.HubEpoch() != epoch {
+			return
+		}
+		if diffGitTargetFor(st, threadID).place() != target.place() {
+			s.SuggestPR(st, run, threadID) // The thread is on another branch by now.
+			return
+		}
 		next := PRText{d.Title, d.Body}
-		if next.Title == "" {
-			next.Title = target.Branch // An older Nova, or no commits yet.
+		if d.Commits == 0 {
+			next.Title = cmp.Or(next.Title, target.Branch) // There is nothing else to go by.
 		}
 		s.suggested = s.suggested.Suggest(s.PRTitle, s.PRBody, next)
 		s.PRNote.Set("")
@@ -551,12 +577,28 @@ func CreatedPR(created protocol.PRCreateResult, title string) (head, body string
 	return head, body
 }
 
+// PushAndCreatePR opens a pull request. An older Nova wouldn't push first, so it
+// isn't asked to.
+func PushAndCreatePR(ctx context.Context, hub state.Backend, p protocol.PRCreateParams, created *protocol.PRCreateResult) error {
+	err := hub.Call(ctx, protocol.MethodPRPushCreate, p, created)
+	if protocol.UnknownMethod(err) {
+		return errors.New("the Nova on that machine is too old to push the branch first. Update it")
+	}
+	return err
+}
+
 // CreatePR opens a pull request with PRTitle, PRBody and PRDraft. ok runs if
 // that went well.
 func (s *Changes) CreatePR(st *state.AppState, run state.RunCall, threadID string, ok func()) {
 	title := strings.TrimSpace(s.PRTitle.Peek())
 	if title == "" && !s.Busy.Peek() {
 		s.ActionErr.Set("Pull request title is required.")
+		return
+	}
+	if now := diffGitTargetFor(st, threadID); s.prFor.Branch != "" && now.Branch != s.prFor.Branch && !s.Busy.Peek() {
+		was := s.prFor.Branch
+		s.SuggestPR(st, run, threadID)
+		s.ActionErr.Set(fmt.Sprintf("The thread is on %s now, and was on %s. Check the title and description, then create the pull request.", now.Branch, was))
 		return
 	}
 	if !s.start(GitCreatingPR) {
@@ -575,7 +617,7 @@ func (s *Changes) CreatePR(st *state.AppState, run state.RunCall, threadID strin
 	var created protocol.PRCreateResult
 	unsent := ""
 	run(changesTimeout, func(ctx context.Context) error {
-		err := hub.Call(ctx, protocol.MethodPRCreate, params, &created)
+		err := PushAndCreatePR(ctx, hub, params, &created)
 		unsent, _ = target.status(ctx, hub) // It may be pushed even so.
 		return err
 	}, func(err error) {

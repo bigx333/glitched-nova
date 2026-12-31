@@ -30,6 +30,7 @@ func (s *Server) pushForPR(ctx context.Context, p *protocol.PRCreateParams) (pus
 	if err != nil {
 		return "", 0, err
 	}
+	p.RepoPath = dir // gh works in the same folder.
 	d, err := s.git.PullDraft(ctx, dir, p.HeadBranch, p.BaseBranch)
 	var failed *git.GitError
 	if errors.As(err, &failed) && strings.Contains(failed.Stderr, "not a git repository") {
@@ -52,7 +53,12 @@ func (s *Server) pushForPR(ctx context.Context, p *protocol.PRCreateParams) (pus
 		}
 		return "", 0, protocol.NewRPCError(protocol.ErrCodeInvalidRequest, why, false)
 	}
-	if err := s.git.PushForPull(git.Asked(ctx), dir, d); err != nil {
+	remote, repo, head, err := s.pulls.PullHead(ctx, dir, d.Branch)
+	if err != nil {
+		return "", 0, withLead("nothing was pushed, and no pull request was created: ", err)
+	}
+	p.VerifiedRepo, p.HeadBranch = repo, head
+	if err := s.git.PushForPull(git.Asked(ctx), dir, remote, d); err != nil {
 		return "", 0, withLead(fmt.Sprintf("no pull request was created, as pushing %s failed: ", d.Branch), s.gitRefused(ctx, err))
 	}
 	return d.Branch, d.Uncommitted, nil

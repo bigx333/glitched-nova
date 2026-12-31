@@ -112,7 +112,7 @@ func (b *diffReviewMockBackend) Call(_ context.Context, method string, params an
 		}
 		return nil
 
-	case protocol.MethodPRCreate:
+	case protocol.MethodPRPushCreate:
 		b.mu.Lock()
 		p, _ := params.(protocol.PRCreateParams)
 		b.prCalls = append(b.prCalls, p)
@@ -1068,5 +1068,43 @@ func TestNestedChatKeepsUnsentMessagesOutOfTheBox(t *testing.T) {
 	}
 	if tt.HasText("Send again") {
 		t.Error("the message still waits")
+	}
+}
+
+// What is suggested for one branch isn't sent for another.
+func TestPullTextIsOfTheBranchItWasSuggestedFor(t *testing.T) {
+	bk := &diffReviewMockBackend{prDraft: protocol.PullDraft{Branch: "a", Base: "main", Title: "Of a", Local: true, Known: true, Commits: 1}}
+	st := state.NewAppState(bk)
+	st.Threads = []protocol.Thread{{ID: "t", WorktreePath: "/w", Branch: "a"}}
+	ch := panes.NewChanges()
+	var answers []func()
+	later := func(_ time.Duration, work func(context.Context) error, done func(error)) {
+		err := work(t.Context())
+		answers = append(answers, func() { done(err) })
+	}
+	answer := func() { next := answers[0]; answers = answers[1:]; next() }
+
+	ch.SuggestPR(st, later, "t")
+	st.Threads[0].Branch = "b" // while the hub looks
+	bk.prDraft.Branch, bk.prDraft.Title = "b", "Of b"
+	answer()
+	if got := ch.PRTitle.Peek(); got != "" {
+		t.Fatalf("on b, and the title is %q", got)
+	}
+	answer()
+	if got := ch.PRTitle.Peek(); got != "Of b" {
+		t.Fatalf("the title is %q", got)
+	}
+
+	st.Threads[0].Branch = "c"
+	bk.prDraft.Branch, bk.prDraft.Title = "c", "Of c"
+	ch.CreatePR(st, later, "t", func() {})
+	if len(bk.snapshotPRs()) != 0 || !strings.Contains(ch.ActionErr.Peek(), "The thread is on c now, and was on b.") {
+		t.Fatalf("created %+v, says %q", bk.snapshotPRs(), ch.ActionErr.Peek())
+	}
+	answer()
+	ch.CreatePR(st, later, "t", func() {})
+	if prs := bk.snapshotPRs(); len(prs) != 1 || prs[0].HeadBranch != "c" || prs[0].Title != "Of c" {
+		t.Fatalf("created %+v", prs)
 	}
 }

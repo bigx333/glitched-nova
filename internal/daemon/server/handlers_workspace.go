@@ -955,13 +955,13 @@ func (s *Server) handlePRRPC(ctx context.Context, req protocol.Request) (any, er
 		}
 		return protocol.PRCommentsResult{Comments: comments}, nil
 
-	case protocol.MethodPRCreate:
+	case protocol.MethodPRCreate, protocol.MethodPRPushCreate:
 		p, err := decodeParams[protocol.PRCreateParams](req.Params)
 		if err != nil {
 			return nil, err
 		}
 		if hostID := s.resolveThreadHost(ctx, p.ThreadID); p.ThreadID != "" && hostID != "" {
-			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodPRCreate, p)
+			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodPRPushCreate, p)
 		}
 		var res protocol.PRCreateResult
 		if res.Pushed, res.Uncommitted, err = s.pushForPR(ctx, &p); err != nil {
@@ -1026,7 +1026,7 @@ func (s *Server) handlePRRPC(ctx context.Context, req protocol.Request) (any, er
 			SubmittedAt: time.Now().UTC(),
 		}, nil
 
-	case protocol.MethodPRMerge:
+	case protocol.MethodPRMerge, protocol.MethodPRMergeSeen:
 		p, err := decodeParams[protocol.PRMergeParams](req.Params)
 		if err != nil {
 			return nil, err

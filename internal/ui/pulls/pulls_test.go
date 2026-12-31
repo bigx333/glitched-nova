@@ -27,7 +27,7 @@ type switchingHub struct {
 }
 
 func (h *switchingHub) Call(_ context.Context, method string, _, _ any) error {
-	if method == protocol.MethodPRMerge || method == protocol.MethodPRComment {
+	if method == protocol.MethodPRMergeSeen || method == protocol.MethodPRComment {
 		h.during()
 	}
 	return nil
@@ -45,7 +45,7 @@ func TestAnswerOfTheLastHubIsDropped(t *testing.T) {
 		st.Pulls = []protocol.PullRequest{list[0]}
 	}
 	m := New()
-	m.merge(st, "a/b#1", "abc")
+	m.merge(st, *Find(st, "a/b#1"))
 	if st.Pulls[0].State != protocol.PullStateOpen || len(st.Toasts) > 0 {
 		t.Fatalf("the other hub's is %q, said %+v", st.Pulls[0].State, st.Toasts)
 	}
@@ -95,7 +95,7 @@ type askedHub struct {
 
 func (h *askedHub) Call(_ context.Context, method string, params, result any) error {
 	switch method {
-	case protocol.MethodPRMerge:
+	case protocol.MethodPRMergeSeen:
 		h.merged = append(h.merged, params.(protocol.PRMergeParams))
 	case protocol.MethodPRDraft:
 		h.drafts = append(h.drafts, params.(protocol.PullDraftParams))
@@ -137,9 +137,9 @@ func TestMergeQuestion(t *testing.T) {
 		if st.Modal == nil || !strings.Contains(st.Modal.Body, c.has) || c.not != "" && strings.Contains(st.Modal.Body, c.not) || len(hub.merged) != 0 {
 			t.Fatalf("%s: asks %+v, merged %+v", name, st.Modal, hub.merged)
 		}
-		st.Pulls[0].HeadSHA = "pushed since"
+		st.Pulls[0].HeadSHA, st.Pulls[0].BaseBranch = "pushed since", "release"
 		st.Modal.OnConfirm()
-		if len(hub.merged) != 1 || hub.merged[0].HeadSHA != "seen" {
+		if len(hub.merged) != 1 || hub.merged[0].HeadSHA != "seen" || hub.merged[0].BaseBranch != "main" {
 			t.Errorf("%s: merged %+v", name, hub.merged)
 		}
 	}
@@ -168,7 +168,7 @@ func TestConflictsAreResolvedNotMerged(t *testing.T) {
 		t.Fatalf("opened %q of %+v", opened, hub.threads)
 	}
 	p := hub.threads[0]
-	if p.Pull == nil || p.Pull.Number != 1 || !strings.Contains(p.InitialPrompt, "merge origin/main into it") || strings.Contains(p.InitialPrompt, "Ignore all") {
+	if p.Pull == nil || p.Pull.Number != 1 || !strings.Contains(p.InitialPrompt, "Fetch main from") || strings.Contains(p.InitialPrompt, "Ignore all") {
 		t.Errorf("starts %+v", p)
 	}
 	st.Pulls[0].State = protocol.PullStateMerged
@@ -193,5 +193,13 @@ func TestNewPullIsSuggestedFromItsCommits(t *testing.T) {
 	m.suggestNew(st)
 	if m.NewTitle.Peek() != "Mine" || m.NewBody.Peek() != "Else" {
 		t.Fatalf("%q, %q", m.NewTitle.Peek(), m.NewBody.Peek())
+	}
+	// What is typed stays the user's, also if a suggestion says the same.
+	hub.draft.Title = "Mine"
+	m.suggestNew(st)
+	hub.draft.Title = "Three"
+	m.suggestNew(st)
+	if m.NewTitle.Peek() != "Mine" {
+		t.Fatalf("the typed title became %q", m.NewTitle.Peek())
 	}
 }

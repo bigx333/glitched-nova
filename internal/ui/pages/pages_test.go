@@ -163,7 +163,7 @@ func (b *recordingBackend) Call(ctx context.Context, method string, params any, 
 		return decodeInto(protocol.PRCommentsResult{Comments: b.prComments}, result)
 	case protocol.MethodPRDiff:
 		return decodeInto(protocol.PRDiffResult{Files: b.prDiffFiles}, result)
-	case protocol.MethodPRCreate:
+	case protocol.MethodPRPushCreate:
 		p, _ := params.(protocol.PRCreateParams)
 		return decodeInto(protocol.PullRequest{
 			ID:           "org/nova#99",
@@ -196,7 +196,7 @@ func (b *recordingBackend) Call(ctx context.Context, method string, params any, 
 			Body:        p.Body,
 			SubmittedAt: now,
 		}, result)
-	case protocol.MethodPRMerge, protocol.MethodPRMarkViewed:
+	case protocol.MethodPRMergeSeen, protocol.MethodPRMarkViewed:
 		return decodeInto(protocol.OKResult{OK: true}, result)
 	case protocol.MethodPRAction:
 		p, _ := params.(protocol.PRActionParams)
@@ -1598,7 +1598,7 @@ func TestPullsRealRPCWiring(t *testing.T) {
 	if err := tt.Click("Squash & Merge"); err != nil {
 		t.Fatalf("click Squash & Merge: %v", err)
 	}
-	if len(bk.callsFor(protocol.MethodPRMerge)) != 0 || st.Modal == nil || st.Modal.Title != "Squash and merge?" {
+	if len(bk.callsFor(protocol.MethodPRMergeSeen)) != 0 || st.Modal == nil || st.Modal.Title != "Squash and merge?" {
 		t.Fatalf("it doesn't ask first: %+v", st.Modal)
 	}
 	tt.Frame()
@@ -1606,7 +1606,7 @@ func TestPullsRealRPCWiring(t *testing.T) {
 		t.Fatalf("click Merge: %v", err)
 	}
 	tt.Advance(time.Second)
-	mergeCalls := bk.callsFor(protocol.MethodPRMerge)
+	mergeCalls := bk.callsFor(protocol.MethodPRMergeSeen)
 	if len(mergeCalls) == 0 || mergeCalls[0].Params.(protocol.PRMergeParams).RepoPath != "/Users/dev/glitched-nova" {
 		t.Fatalf("expected pr.merge with RepoPath, got %+v", mergeCalls)
 	}
@@ -1666,7 +1666,7 @@ func TestPullsRealRPCWiring(t *testing.T) {
 	if err := tt.Click("Create PR"); err != nil {
 		t.Fatalf("click Create PR: %v", err)
 	}
-	createCalls := bk.callsFor(protocol.MethodPRCreate)
+	createCalls := bk.callsFor(protocol.MethodPRPushCreate)
 	if len(createCalls) == 0 || createCalls[0].Params.(protocol.PRCreateParams).RepoPath != "/Users/dev/glitched-nova" {
 		t.Fatalf("expected pr.create with RepoPath, got %+v", createCalls)
 	}

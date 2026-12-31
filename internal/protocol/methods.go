@@ -259,6 +259,10 @@ const (
 	MethodPRChecks     = "pr.checks"
 	MethodPRComments   = "pr.comments"
 	MethodPRCreate     = "pr.create"
+	// An older Nova takes pr.create and pr.merge too, but doesn't push first, or
+	// check what is merged. An app that promises that calls these, which it refuses.
+	MethodPRPushCreate = "pr.pushCreate"
+	MethodPRMergeSeen  = "pr.mergeSeen"
 	MethodPRDraft      = "pr.draft"
 	MethodPRComment    = "pr.comment"
 	MethodPRReview     = "pr.review"
@@ -1687,6 +1691,8 @@ type PRMergeParams struct {
 	RepoPath     string `json:"repoPath"`
 	Number       int    `json:"number"`
 	HeadSHA      string `json:"headSha"`          // the commit that the user saw: no other is merged
+	Repo         string `json:"repo,omitempty"`   // where they saw it, "owner/name"
+	BaseBranch   string `json:"baseBranch,omitempty"` // that they saw it go into
 	Method       string `json:"method,omitempty"` // "merge" | "squash" | "rebase"
 	DeleteBranch bool   `json:"deleteBranch,omitempty"`
 	Auto         bool   `json:"auto,omitempty"`
