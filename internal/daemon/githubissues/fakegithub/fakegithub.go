@@ -112,6 +112,10 @@ func (s *Server) Pass(d time.Duration) { s.Do(func() { s.clock = s.clock.Add(d) 
 
 func (s *Server) tick() time.Time {
 	s.clock = s.clock.Add(time.Second)
+	// What is new now is never older than a sync that has started already.
+	if now := time.Now().UTC(); s.clock.Before(now) {
+		s.clock = now.Truncate(time.Second).Add(time.Second)
+	}
 	return s.clock
 }
 

@@ -44,6 +44,8 @@ type PhoneKit struct {
 	// ways to add one.
 	OpenProject func(id string)
 	AddProject  func()
+	// ChangeFolder has the user choose another folder for a project.
+	ChangeFolder func(p protocol.Project)
 	// Notifications builds the switch of the phone's own notifications. The
 	// hub's preference is that of the desktop apps.
 	Notifications func()

@@ -184,6 +184,7 @@ type AddProjectModalState struct {
 	InitialTab string // "", "github", "folder", "url"
 	OnCreated  func(proj protocol.Project)
 	OpenSeq    uint64
+	FolderOf   string // the project that gets another folder, instead of a new project
 }
 
 // LaunchStepStatus tracks the lifecycle state of a single setup step during an
@@ -1528,6 +1529,10 @@ func (s *AppState) CloseNewCaptainModal() {
 // OpenAddProjectModal opens the global unified Add Project dialog targeting
 // hostID and optional initialTab ("", "github", "folder", "url").
 func (s *AppState) OpenAddProjectModal(hostID, initialTab string, onCreated func(protocol.Project)) {
+	s.openProjectModal(hostID, initialTab, "", onCreated)
+}
+
+func (s *AppState) openProjectModal(hostID, initialTab, folderOf string, onCreated func(protocol.Project)) {
 	if s == nil {
 		return
 	}
@@ -1540,7 +1545,14 @@ func (s *AppState) OpenAddProjectModal(hostID, initialTab string, onCreated func
 	s.AddProjectModal.HostID = strings.TrimSpace(hostID)
 	s.AddProjectModal.InitialTab = strings.ToLower(strings.TrimSpace(initialTab))
 	s.AddProjectModal.OnCreated = onCreated
+	s.AddProjectModal.FolderOf = folderOf
 	s.Touch(DomainModal)
+}
+
+// OpenChangeFolderModal has the user choose the folder that a project's own was
+// moved to.
+func (s *AppState) OpenChangeFolderModal(p protocol.Project) {
+	s.openProjectModal(p.HostID, "folder", p.ID, nil)
 }
 
 // CloseAddProjectModal closes the global unified Add Project dialog and clears

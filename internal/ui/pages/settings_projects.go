@@ -46,6 +46,8 @@ type projectSettingsState struct {
 	NewEnvSecret *ui.Signal[bool]
 
 	projRev *ui.Signal[int]
+	folders map[string]projectFolder // By project.
+	asked   int                      // for a folder
 
 	issueSync *issueSyncForm
 }
@@ -66,7 +68,16 @@ func newProjectSettingsState() projectSettingsState {
 		NewEnvVal:         ui.NewSignal(""),
 		NewEnvSecret:      ui.NewSignal(false),
 		projRev:           ui.NewSignal(0),
+		folders:           make(map[string]projectFolder),
 	}
+}
+
+// projectFolder is what the project's machine said of its folder last, with an
+// empty path if it hasn't answered.
+type projectFolder struct {
+	path   string
+	gone   bool
+	cutOff int // the user's own worktrees that need a repair
 }
 
 // projectSummary is the comparable part of a Project that Settings shows.
@@ -222,6 +233,27 @@ func (ss *projectSettingsState) listEmpty(list, none, failed string) func() stri
 		}
 		return none
 	}
+}
+
+// fetchFolder asks the project's machine about its folder.
+func (ss *projectSettingsState) fetchFolder(st *state.AppState, pid string) {
+	delete(ss.folders, pid)
+	ss.asked++
+	mine := ss.asked
+	p, _ := findProject(st, pid)
+	if p.RootPath == "" || st.IsCloudProviderHost(p.HostID) {
+		return
+	}
+	var res protocol.ProjectInspectDirResult
+	hubRPC(st, 0, func(ctx context.Context, hub state.Backend) error {
+		return hub.Call(ctx, protocol.MethodProjectInspectDir, protocol.ProjectInspectDirParams{HostID: p.HostID, Path: p.RootPath}, &res)
+	}, func(err error) {
+		if mine != ss.asked || err != nil || res.Path == "" {
+			return
+		}
+		ss.folders[pid] = projectFolder{p.RootPath, !res.IsDir, res.CutOffWorktrees}
+		ss.bump()
+	})
 }
 
 func (ss *projectSettingsState) fetchWorktrees(st *state.AppState, pid string, refresh bool) {
@@ -461,6 +493,7 @@ func renderProjectDetail(st *state.AppState, ss *projectSettingsState, pid strin
 		}
 		renderProjectHeader(st, ss, ps, pal)
 	})
+	renderProjectFolder(st, ss, pid, proj, q, pal)
 
 	setGroupTitle("GitHub issues", nil)
 	renderIssueSyncCard(st, ss.issueSync, pid, "Sync issues with GitHub", q, pal)
@@ -564,6 +597,49 @@ func renderProjectHeader(st *state.AppState, ss *projectSettingsState, ps projec
 					if n[1] > 0 {
 						theme.NeutralChip(plural(n[1], "worktree", "worktrees"))
 					}
+				})
+			})
+		})
+	})
+}
+
+// renderProjectFolder has the user choose another folder, and says so if the
+// project's is gone.
+func renderProjectFolder(st *state.AppState, ss *projectSettingsState, pid string, proj *ui.Memo[projectSummary], q func() string, pal *ui.Memo[theme.Palette]) {
+	path := func() string { return proj.Get().RootPath }
+	ss.fetchFolder(st, pid)
+	ui.Watch(path, func(_, _ string) {
+		ss.fetchFolder(st, pid)
+		ss.fetchWorktrees(st, pid, true)
+	})
+	type shown struct {
+		projectFolder
+		at string
+	}
+	ui.DynamicOn(func() shown {
+		_ = ss.projRev.Get()
+		return shown{ss.folders[pid], path()}
+	}, func(f shown) {
+		p, _ := findProject(st, pid)
+		if f.at == "" || st.IsCloudProviderHost(p.HostID) {
+			return
+		}
+		title, desc := "Project folder", "Choose where the project is after you moved or renamed its folder."
+		if f.path == f.at && f.gone {
+			title, desc = "Folder not found", "Nova can't find "+f.at+" on "+st.HostDisplayName(p.HostID)+". If you moved or renamed it, choose where it is now."
+		} else if f.path == f.at && f.cutOff > 0 {
+			desc += " " + plural(f.cutOff, "worktree that Nova didn't make has", "worktrees that Nova didn't make have") + " lost this repository: run git worktree repair in the folder, with their paths."
+		}
+		setGroupTitle("Folder", nil)
+		setCard("proj-folder-card", func() {
+			settingRowItem("proj-folder", title, desc, "folder path moved renamed change", q, pal, func() {
+				setButton("set-proj-folder-"+pid, "folder", "Change Folder…", false, func() {
+					p, _ := findProject(st, pid)
+					if k := phoneKit(); k != nil {
+						k.ChangeFolder(p)
+						return
+					}
+					st.OpenChangeFolderModal(p)
 				})
 			})
 		})
