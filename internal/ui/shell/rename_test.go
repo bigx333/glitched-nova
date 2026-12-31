@@ -193,8 +193,10 @@ func TestSidebarThreadRename(t *testing.T) {
 			if tt.Focused("Thread name") || !tt.HasText("New name") || st.ActiveRoute().ID == "thr-1" {
 				t.Fatalf("after Enter: route %+v, texts=%q", st.ActiveRoute(), tt.Texts())
 			}
-			// The rows follow the hub again.
-			st.UpdateThreadCopies("thr-1", func(th *protocol.Thread) { th.Title = "Plain thread" })
+			// LIST-05. Escape and blur also work while the thread is busy.
+			st.UpdateThreadCopies("thr-1", func(th *protocol.Thread) {
+				th.Title, th.Status = "Plain thread", protocol.ThreadStatusWorking
+			})
 			tt.Frame()
 			open()
 			tt.Type("Other")
@@ -202,6 +204,15 @@ func TestSidebarThreadRename(t *testing.T) {
 			tt.Frame()
 			if len(be.Calls()) != 1 || st.Rename.ThreadID != "" || !tt.HasText("Plain thread") {
 				t.Fatalf("after Escape: calls %+v, texts=%q", be.Calls(), tt.Texts())
+			}
+			open()
+			tt.Type("Saved on blur")
+			if err := tt.Click("Busy Captain"); err != nil {
+				t.Fatal(err)
+			}
+			tt.Frame()
+			if calls := be.Calls(); len(calls) != 2 || calls[1].ID != "thr-1" || *calls[1].Title != "Saved on blur" || !tt.HasText("Saved on blur") {
+				t.Fatalf("after blur: calls %+v, texts=%q", calls, tt.Texts())
 			}
 		})
 	}

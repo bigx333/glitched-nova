@@ -65,7 +65,7 @@ func (s *Server) RestartDeadNovadsForTest(ctx context.Context, clock func() time
 }
 
 // AtStepForTest has f run when a message has got its machine "repaired",
-// "prepared" or "connected".
+// "prepared" or "connected", or found it "unreached".
 func (s *Server) AtStepForTest(f func(step string)) { s.atStepForTest = f }
 
 // HoldRepairForTest keeps the hub from starting any dead novad until release.

@@ -107,6 +107,9 @@ type Config struct {
 	// SandboxFailure returns what the apps show for a sandbox that could not be
 	// woken or reached, instead of the error.
 	SandboxFailure func(err error) string
+	// NotReached is told that a call of method didn't reach a machine, and returns
+	// what the caller gets instead of err. Optional.
+	NotReached func(ctx context.Context, hostID, method string, err error) error
 	// HostDeleted returns an error for a machine that no longer exists.
 	HostDeleted     func(hostID string) error
 	OnProxyActivity func(hostID, method string)
@@ -2039,6 +2042,9 @@ func (m *Manager) prepareCall(ctx context.Context, hostID, method string, params
 	}
 	cli, release, err = m.acquirePeerClient(ctx, hostID, wakePolicy, !passive)
 	if err != nil {
+		if m.cfg.NotReached != nil {
+			err = m.cfg.NotReached(ctx, hostID, method, err)
+		}
 		return nil, nil, release, err
 	}
 	if cli == nil {
