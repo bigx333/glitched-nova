@@ -508,6 +508,7 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 						}
 					})
 					renderMessageQueue(st, threadID)
+					renderTodoLine(st, threadID)
 
 					submitAs := func(text, delivery string) {
 						if st.PendingLaunch(threadID) != nil {

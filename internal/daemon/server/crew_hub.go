@@ -539,6 +539,7 @@ func (s *Server) answerSandbox(ctx context.Context, hostID string, call hubCall)
 		return protocol.HostListResult{Hosts: machines}, err
 	case protocol.MethodCaptainCrewList:
 		crew, err := s.listCrew(ctx, captainID)
+		s.threadFacts(ctx, crew)
 		return protocol.ThreadListResult{Threads: crew, Total: len(crew)}, err
 	case protocol.MethodCaptainCrewRemove:
 		p, err := decodeParams[protocol.CaptainCrewParams](call.Params)
