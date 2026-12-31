@@ -231,6 +231,7 @@ func TestReportingWithAnAccountPool(t *testing.T) {
 		{"another host uses the pool, and the hub's own login isn't identified", []protocol.ProviderRateLimits{
 			claude("vps-1", inPool("p1", "a", "one", 1)), claude("local"),
 		}, []string{"vps-1|p1|0"}},
+		{"the CLI may have the login of the other hub's pool", []protocol.ProviderRateLimits{claude("local", viaPool), claude("local", keyed("a"))}, []string{"local||0"}},
 		{"signed in, no usage", []protocol.ProviderRateLimits{claude("local", withoutUsage("why"))}, []string{"local||0"}},
 	} {
 		st := newState([]protocol.Host{vps, {ID: "vps-2", Name: "Second", Kind: protocol.HostKindMachine}}, tc.list...)

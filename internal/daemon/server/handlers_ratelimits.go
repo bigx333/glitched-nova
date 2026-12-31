@@ -109,15 +109,6 @@ func (s *Server) handleProviderRateLimits(ctx context.Context, req protocol.Requ
 			return rl.Pooled && !s.pool.UsesParent(ctx, rl.ProviderID) &&
 				!slices.ContainsFunc(pooledLimits, func(p protocol.ProviderRateLimits) bool { return p.AccountKey != "" && p.AccountKey == rl.AccountKey })
 		})
-		for _, id := range []protocol.PoolProvider{protocol.PoolProviderClaude, protocol.PoolProviderCodex} {
-			if (providerID == "" || providerID == string(id)) && s.pool.UsesParent(ctx, string(id)) &&
-				!slices.ContainsFunc(localLimits, func(rl protocol.ProviderRateLimits) bool { return rl.Pooled && rl.ProviderID == string(id) }) {
-				localLimits = append(localLimits, protocol.ProviderRateLimits{
-					ProviderID: string(id), HostID: hosts.LocalHostIDAlias, Pooled: true,
-					Unavailable: "Nova uses another machine's account pool here. Settings → Account pool there shows the usage.",
-				})
-			}
-		}
 	}
 	// An app that keeps one entry per host and provider keeps the last.
 	all := make([]protocol.ProviderRateLimits, 0, len(localLimits)+len(pooledLimits))

@@ -153,28 +153,30 @@ func Reporting(st *state.AppState) []protocol.ProviderRateLimits {
 	return OnePerAccount(out)
 }
 
-// notInPool leaves out reports that would show an account of the pool a second
+// notInPool leaves out reports that would show an account of a pool a second
 // time: those of a session that the pool served, and those of a CLI's own login
 // as long as it isn't known whether that is one of the pool's accounts. A report
 // that names an account of the pool stays, to be merged with it.
 func notInPool(list []protocol.ProviderRateLimits) []protocol.ProviderRateLimits {
-	pooled, unknown := map[string]bool{}, map[string]bool{}
+	listed, used, unknown := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	for _, rl := range list {
 		if rl.PoolAccountID != "" {
-			pooled[rl.ProviderID] = true
-			pooled[rl.ProviderID+"|"+rl.AccountKey] = true
+			listed[rl.ProviderID], listed[rl.ProviderID+"|"+rl.AccountKey] = true, true
+		}
+		// A hub can use another's pool, whose accounts it can't list.
+		if rl.PoolAccountID != "" || rl.Pooled && rl.HostID == "local" {
+			used[rl.ProviderID] = true
 			unknown[rl.ProviderID] = unknown[rl.ProviderID] || rl.AccountKey == ""
 		}
 	}
 	return slices.DeleteFunc(list, func(rl protocol.ProviderRateLimits) bool {
 		switch {
-		case rl.PoolAccountID != "" || rl.AccountKey != "" && pooled[rl.ProviderID+"|"+rl.AccountKey]:
+		case rl.PoolAccountID != "" || rl.AccountKey != "" && listed[rl.ProviderID+"|"+rl.AccountKey]:
 			return false
 		case rl.Pooled:
-			// Without accounts in the hub's pool, the hub itself uses another's.
-			return pooled[rl.ProviderID] || rl.HostID != "local"
+			return listed[rl.ProviderID] || rl.HostID != "local"
 		}
-		return pooled[rl.ProviderID] && (rl.AccountKey == "" || unknown[rl.ProviderID])
+		return used[rl.ProviderID] && (rl.AccountKey == "" || unknown[rl.ProviderID])
 	})
 }
 

@@ -97,7 +97,8 @@ func (s *Service) servesOwn(ctx context.Context, provider protocol.PoolProvider)
 // UsesParent reports whether the sessions of a provider use the account pool of
 // another daemon.
 func (s *Service) UsesParent(ctx context.Context, providerID string) bool {
-	return s.parentFor(ctx, protocol.PoolProvider(providerID)) != nil
+	provider := protocol.PoolProvider(providerID)
+	return s.parentFor(ctx, provider) != nil && s.CanServe(ctx, provider)
 }
 
 // RefreshLimits asks for the usage of the accounts that UsageLimits lists,

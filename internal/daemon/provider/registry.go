@@ -685,12 +685,14 @@ func (r *Registry) RateLimitSnapshot(providerID string) []protocol.ProviderRateL
 	all := r.rateLimits.Snapshot()
 	out := all[:0]
 	r.mu.RLock()
-	silent := map[string]RateLimitProber{} // signed in, nothing reported
+	own := map[string]RateLimitProber{} // whose CLI is signed in
+	silent := map[string]bool{}         // and has reported nothing
+	plans := map[string]string{}
 	for id, a := range r.adapters {
 		p, ok := a.(RateLimitProber)
 		info := r.probes[id]
 		if ok && (providerID == "" || id == providerID) && info.Available && info.Authenticated && !info.SignedOut {
-			silent[id] = p
+			own[id], silent[id], plans[id] = p, true, info.PlanLabel
 		}
 	}
 	for _, rl := range all {
@@ -709,19 +711,32 @@ func (r *Registry) RateLimitSnapshot(providerID string) []protocol.ProviderRateL
 		out = append(out, rl)
 	}
 	for id := range silent {
-		out = append(out, protocol.ProviderRateLimits{
-			ProviderID: id, PlanLabel: r.probes[id].PlanLabel,
-			Unavailable: "Nova hasn't seen this account's usage yet. It appears after the next turn, or use Refresh.",
-		})
+		out = append(out, unseenUsage(id, "", plans[id]))
 	}
 	r.mu.RUnlock()
 	for i, rl := range out {
-		if p := silent[rl.ProviderID]; p != nil && !rl.Pooled {
+		p := own[rl.ProviderID]
+		if p == nil || rl.Pooled {
+			continue
+		}
+		if silent[rl.ProviderID] {
 			out[i].AccountKey = loginKeyOf(p)
+		} else if rl.Stale && rl.AccountKey != "" {
+			// From before the hub started, when the CLI may have had another login.
+			if key := loginKeyOf(p); key != rl.AccountKey {
+				out[i] = unseenUsage(rl.ProviderID, key, plans[rl.ProviderID])
+			}
 		}
 	}
 	sortReports(out)
 	return out
+}
+
+func unseenUsage(providerID, accountKey, plan string) protocol.ProviderRateLimits {
+	return protocol.ProviderRateLimits{
+		ProviderID: providerID, AccountKey: accountKey, PlanLabel: plan,
+		Unavailable: "Nova hasn't seen this account's usage yet. It appears after the next turn, or use Refresh.",
+	}
 }
 
 // RefreshRateLimits asks providers (all when providerID is empty) for their

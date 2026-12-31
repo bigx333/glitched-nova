@@ -816,6 +816,20 @@ func TestSnapshotLeavesOutASignedOutLogin(t *testing.T) {
 	}
 }
 
+// The CLI can get another login while the hub is off.
+func TestSnapshotDropsSavedUsageOfAnotherLogin(t *testing.T) {
+	r := NewRegistry()
+	r.Register(failingProber{MockAdapter: NewMockAdapter()})
+	r.probes[MockDriverID] = protocol.ProviderInfo{Available: true, Authenticated: true}
+	windows := []protocol.RateLimitWindow{{ID: "five_hour"}}
+	for key, want := range map[string]int{"key": 1, "other": 0} {
+		r.rateLimits.byID[limitsKey{providerID: MockDriverID}] = protocol.ProviderRateLimits{ProviderID: MockDriverID, AccountKey: key, Windows: windows, Stale: true}
+		if got := r.RateLimitSnapshot(""); len(got) != 1 || got[0].AccountKey != "key" || len(got[0].Windows) != want {
+			t.Errorf("saved for %q: %+v", key, got)
+		}
+	}
+}
+
 type failingProber struct {
 	*MockAdapter
 	err error
