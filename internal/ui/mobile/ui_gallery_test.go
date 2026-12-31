@@ -970,30 +970,49 @@ func openCrew(width float32, threadID, tap string) func(*mobileGallery) {
 	}
 }
 
-// agentsCrew shows the crew on the Agents tab: some twenty of them, of whom a
-// few work and one needs the user, or nobody.
+// agentsCrew shows the crew on the Agents tab: some twenty of them in every
+// state, of whom a few work and one needs the user, or nobody.
 func agentsCrew(width float32, atWork bool) func(*mobileGallery) {
 	return func(g *mobileGallery) {
-		g.tt.Resize(width, 844)
-		g.st.Threads = slices.DeleteFunc(g.st.Threads, func(t protocol.Thread) bool { return t.CaptainID != "" })
-		g.st.Subagents, g.st.CaptainRosters = nil, nil
-		for i := range 20 {
-			th := protocol.Thread{ID: fmt.Sprint("crew", i), Title: fmt.Sprint("Check the installer, part ", i+1), CaptainID: galCaptain, ProviderID: "codex", ModelID: "gpt-5-codex", HostID: "local", Status: protocol.ThreadStatusIdle, UpdatedAt: time.Now().Add(-time.Duration(i) * time.Minute)}
-			switch {
-			case i > 8:
-				th.Disposition = protocol.DispositionSettled
-			case i == 5 && atWork:
-				th.Title, th.NeedsAttention = "Ask before the release", true
-			case i < 4 && atWork:
-				th.Status = protocol.ThreadStatusWorking
-			}
-			g.st.Threads = append(g.st.Threads, th)
-		}
-		g.st.Touch(state.DomainThreads)
+		g.tt.Resize(width, 1800) // all of it
+		seedAgentsCrew(g.st, atWork)
 		g.sh.ActiveTab = TabAgents
 		g.settle()
-		g.sh.AgentsScroll.ScrollTo(0, math.MaxFloat32)
 	}
+}
+
+func seedAgentsCrew(st *state.AppState, atWork bool) {
+	st.Threads = slices.DeleteFunc(st.Threads, func(t protocol.Thread) bool { return t.CaptainID != "" })
+	st.Subagents, st.CaptainRosters = nil, nil
+	st.Sandboxes = galSandboxes()
+	titles := []string{"Make the Agents screen trustworthy", "Sync project folders with the hub", "Phone: message box keeps the draft", "Check the installer on a clean Mac", "Text that nobody can reach", "Ask before the release", "Fix the flaky scroll test"}
+	for i := range 20 {
+		at := time.Now().Add(-time.Duration(i*i*7+3) * time.Minute)
+		th := protocol.Thread{ID: fmt.Sprint("crew", i), Title: titles[i%len(titles)], CaptainID: galCaptain, ProviderID: "codex", ModelID: "gpt-5-codex", HostID: "local", Status: protocol.ThreadStatusIdle, LastRunStatus: protocol.RunStatusCompleted, LastTurnEndedAt: &at, LastMessageAt: &at, LastRunStartedAt: &at, UpdatedAt: at}
+		if i%3 != 2 {
+			th.HostID = "host-gal-boat"
+		}
+		switch {
+		case i == 5 && atWork:
+			th.Status, th.NeedsAttention, th.AttentionReason = protocol.ThreadStatusWaiting, true, "Publish the release now, or wait for the Mac build?"
+		case i < 4 && atWork:
+			th.Status = protocol.ThreadStatusWorking
+			if i < 2 {
+				th.Todos = []protocol.TodoItem{{Title: []string{"Update the tests whose labels changed", "Run the suite"}[i], Status: "in_progress"}}
+			}
+		case i == 7:
+			th.Status, th.LastError, th.LastRunStatus = protocol.ThreadStatusError, "codex initialize: the agent quit with exit status 1: database is locked", protocol.RunStatusFailed
+		case i == 8:
+			th.LastRunStatus = protocol.RunStatusAborted
+		case i == 9:
+			th.AsksCaptain = true
+		}
+		st.Threads = append(st.Threads, th)
+	}
+	if atWork {
+		st.Subagents = []protocol.Thread{{ID: "review", Title: "Review the hub part", Kind: protocol.ThreadKindSubagent, CaptainID: galCaptain, ParentThreadID: "crew0", ProviderID: "codex", HostID: "host-gal-boat", Status: protocol.ThreadStatusWorking}}
+	}
+	st.Touch(state.DomainThreads, state.DomainData)
 }
 
 func galIssues(n int) []protocol.Issue {
@@ -1710,6 +1729,9 @@ func mobileGalleryScenes() []mobileScene {
 		{name: "agents", setup: openTab(TabAgents)},
 		{name: "agents-crew-390", setup: agentsCrew(galWidth, true)},
 		{name: "agents-crew-320", setup: agentsCrew(320, true)},
+		{name: "agents-crew-360", setup: agentsCrew(360, true)},
+		{name: "agents-crew-430", setup: agentsCrew(430, true)},
+		{name: "agents-crew-280", setup: agentsCrew(280, true)}, // as 360 with text a third larger
 		{name: "agents-crew-nobody-works-390", setup: agentsCrew(galWidth, false)},
 		{name: "agents-crew-nobody-works-320", setup: agentsCrew(320, false)},
 		{name: "agents-crew-places", setup: func(g *mobileGallery) {

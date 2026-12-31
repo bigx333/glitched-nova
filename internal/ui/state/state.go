@@ -3890,6 +3890,14 @@ func (s *AppState) ApplyRealtimeEvent(ev protocol.RealtimeEvent) {
 	}
 }
 
+// deltaTime is when d happened.
+func deltaTime(d *protocol.DeltaEvent) time.Time {
+	if d.Timestamp.IsZero() {
+		return time.Now()
+	}
+	return d.Timestamp
+}
+
 func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 	tid := d.ThreadID
 	switch d.Kind {
@@ -3906,6 +3914,9 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 			}
 			th.Status = protocol.ThreadStatusWorking
 			th.LastError = ""
+			started := deltaTime(d)
+			th.LastRunStatus, th.LastRunStartedAt = protocol.RunStatusRunning, &started
+			th.WaitingMessage, th.AsksCaptain = "", false // The hub tells if more wait.
 			if d.RunStart != nil {
 				th.ActiveRunID = d.RunStart.RunID
 				if d.RunStart.ModelID != "" {
@@ -3963,6 +3974,10 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 			}
 			th.ActiveRunID = ""
 			th.Status = nextStatus
+			if d.RunEnd != nil {
+				ended := deltaTime(d)
+				th.LastRunStatus, th.LastTurnEndedAt = d.RunEnd.Status, &ended
+			}
 			if nextStatus == protocol.ThreadStatusError {
 				if runErr != "" {
 					th.LastError = runErr

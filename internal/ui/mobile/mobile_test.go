@@ -700,7 +700,7 @@ func TestFourTabNavigation(t *testing.T) {
 	if sh.ActiveTab != TabAgents {
 		t.Fatalf("expected TabAgents after tapping Agents, got %d", sh.ActiveTab)
 	}
-	if _, ok := tt.Find("Release Captain, 1 crew · Coordinates nightly builds, Remote hub · Prod VPS"); !ok {
+	if _, ok := tt.Find("Release Captain, Running, 1 crew · Coordinates nightly builds, Remote hub · Prod VPS"); !ok {
 		t.Fatalf("expected Captain row visible in Agents tab")
 	}
 
