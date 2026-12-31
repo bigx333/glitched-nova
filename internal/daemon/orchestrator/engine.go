@@ -7363,24 +7363,20 @@ func (e *Engine) instructionSections(
 	memories []protocol.MemoryTopic,
 	isolated bool,
 ) (sections []provider.InstructionSection) {
-	// add gives text the heading name, or with "" keeps the one it begins with.
 	add := func(name, text string) {
 		if text = strings.TrimSpace(text); text == "" {
 			return
-		}
-		if name == "" {
-			name, text, _ = strings.Cut(strings.TrimPrefix(text, "## "), "\n")
 		}
 		// Files of one name can be in several places.
 		unique := name
 		for n := 2; slices.ContainsFunc(sections, func(s provider.InstructionSection) bool { return s.Name == unique }); n++ {
 			unique = fmt.Sprintf("%s (%d)", name, n)
 		}
-		sections = append(sections, provider.InstructionSection{Name: unique, Text: "## " + unique + "\n" + text})
+		sections = append(sections, provider.InstructionSection{Name: unique, Text: text})
 	}
-	add("", formatNovaBasePromptOptions(thread, isolated))
+	add("Glitched Nova", formatNovaBasePromptOptions(thread, isolated))
 	if !isolated {
-		add("", e.drivePrompt(ctx, thread))
+		add("Nova Drive", e.drivePrompt(ctx, thread))
 	}
 
 	if thread.Kind == protocol.ThreadKindSubagent && thread.CaptainID == "" {
@@ -7399,12 +7395,13 @@ func (e *Engine) instructionSections(
 
 	add("The user's instructions", prefs.GlobalInstructions)
 	for _, text := range instrSections {
-		add("", text)
+		heading, _, _ := strings.Cut(text, "\n")
+		add(strings.TrimPrefix(heading, "## "), text)
 	}
 	if thread.CaptainMeta != nil {
 		add("Note of the Captain", thread.CaptainMeta.SystemNote)
 	}
-	add("", formatMemoryAppendix(memories))
+	add("Memory", formatMemoryAppendix(memories))
 	return sections
 }
 

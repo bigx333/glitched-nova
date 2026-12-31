@@ -8,18 +8,22 @@ import (
 	"strings"
 )
 
-// InstructionSection is a part of what Nova tells an agent. Its name is the heading
-// that its text begins with, by which the agent knows which one changed.
+// InstructionSection is a part of what Nova tells an agent, by whose name the agent
+// knows which one changed.
 type InstructionSection struct {
 	Name string `json:"name"`
 	Text string `json:"text"`
+}
+
+func (s InstructionSection) String() string {
+	return "<section name=\"" + s.Name + "\">\n" + s.Text + "\n</section>"
 }
 
 // JoinInstructions returns sections as one text.
 func JoinInstructions(sections []InstructionSection) string {
 	texts := make([]string, len(sections))
 	for i, s := range sections {
-		texts[i] = s.Text
+		texts[i] = s.String()
 	}
 	return strings.Join(texts, "\n\n")
 }
@@ -58,7 +62,7 @@ func (r SessionRequest) instructionsUpdate() string {
 	var b strings.Builder
 	for _, s := range r.Instructions {
 		if r.InstructionsTold[s.Name] != now[s.Name] {
-			b.WriteString("\n\n<section name=\"" + s.Name + "\">\n" + s.Text + "\n</section>")
+			b.WriteString("\n\n" + s.String())
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(r.InstructionsTold)) {
@@ -75,7 +79,7 @@ func (r SessionRequest) instructionsUpdate() string {
 // asInstructions marks text, in a message, as Nova's rather than the user's. It is
 // for agents that take instructions into a conversation in no other way.
 func asInstructions(text string) string {
-	return instructionsStart + text + instructionsEnd
+	return instructionsStart + strings.ReplaceAll(text, instructionsEnd, "\n[/ System Instructions]") + instructionsEnd
 }
 
 const instructionsStart, instructionsEnd = "[System Instructions]\n", "\n[/System Instructions]"

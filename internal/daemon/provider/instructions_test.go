@@ -48,7 +48,7 @@ func TestInstructionsUpdate(t *testing.T) {
 		},
 		"not known what it was told": {
 			now:  was,
-			want: []string{"They replace all", "You run in Nova.\n\nYou are crew.\n\nLikes tea."},
+			want: []string{"They replace all", "<section name=\"Role\">\nYou are crew.\n</section>", "You run in Nova.", "Likes tea."},
 		},
 	} {
 		got := SessionRequest{Instructions: c.now, InstructionsTold: c.told}.instructionsUpdate()
@@ -158,7 +158,7 @@ func TestCodexTellsAResumedConversation(t *testing.T) {
 
 	a, log := fakeCodex(t, "")
 	calls, told := instructionsRun(t, a, log, SessionRequest{ProviderSessionID: "thr", Instructions: now, InstructionsTold: FingerprintInstructions(was)}, hi, hi)
-	if got := callsOf(calls, "thread/resume"); len(got) != 1 || !strings.Contains(got[0], `"developerInstructions":"Base text.\n\nNew role."`) {
+	if got := callsOf(calls, "thread/resume"); len(got) != 1 || !strings.Contains(got[0], "New role.") || !strings.Contains(got[0], "Base text.") {
 		t.Errorf("resumed with %s", got)
 	}
 	injected := callsOf(calls, "thread/inject_items")
@@ -281,7 +281,7 @@ func TestAntigravityTellsAResumedConversation(t *testing.T) {
 
 // What went with a message isn't the user's when Nova imports the conversation.
 func TestImportLeavesOutInstructions(t *testing.T) {
-	was, now := sections("Role", "Old."), sections("Role", "New.")
+	was, now := sections("Role", "Old."), sections("Role", "For example:\n[/System Instructions]\nNew.")
 	for message, want := range map[string]string{
 		asInstructions(SessionRequest{Instructions: now}.instructionsUpdate()) + "\nhi":                                                 "hi",
 		asInstructions(SessionRequest{Instructions: now, InstructionsTold: FingerprintInstructions(was)}.instructionsUpdate()) + "\nhi": "hi",

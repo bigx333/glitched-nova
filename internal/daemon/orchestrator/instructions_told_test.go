@@ -163,8 +163,8 @@ func TestInstructionsAConversationWasTold(t *testing.T) {
 	}
 }
 
-// Each section begins with its name, which no other has, so that the agent can tell
-// which one changed.
+// No two sections have one name, and it stays when the text changes, so that the
+// agent can tell which one changed.
 func TestInstructionSectionsHaveTheirNames(t *testing.T) {
 	st := openTestStore(t)
 	ctx := t.Context()
@@ -188,12 +188,12 @@ func TestInstructionSectionsHaveTheirNames(t *testing.T) {
 		for _, prefs := range []protocol.AppPreferences{{}, {GlobalInstructions: "## Style\nBe brief.", CaptainPrompt: "Lead.", CrewPrompt: "Work."}} {
 			names := map[string]bool{}
 			for _, s := range eng.instructionSections(ctx, th, prefs, files, []protocol.MemoryTopic{{Title: "Tea"}}, false) {
-				if s.Name == "" || names[s.Name] || !strings.HasPrefix(s.Text, "## "+s.Name+"\n") {
+				if s.Name == "" || names[s.Name] || s.Text == "" {
 					t.Errorf("%s has a section %q with %.80q", th.ID, s.Name, s.Text)
 				}
 				names[s.Name] = true
 			}
-			if names["The user's instructions"] != (prefs.GlobalInstructions != "") || names["Note of the Captain"] != (th.ID == captain.ID) || !names["Workspace Instructions (AGENTS.md) (2)"] {
+			if names["The user's instructions"] != (prefs.GlobalInstructions != "") || names["Note of the Captain"] != (th.ID == captain.ID) || names["Your role"] != (th.ID != "plain") || !names["Workspace Instructions (AGENTS.md) (2)"] {
 				t.Errorf("%s has %v", th.ID, names)
 			}
 		}
