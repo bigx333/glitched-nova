@@ -2728,7 +2728,7 @@ func readHealthz(code int, body []byte) (protocol.HealthStatus, error) {
 	}
 
 	var status protocol.HealthStatus
-	if err := json.Unmarshal(body, &status); err != nil {
+	if err := json.NewDecoder(bytes.NewReader(body)).Decode(&status); err != nil {
 		return protocol.HealthStatus{}, fmt.Errorf("decode /healthz: %w", err)
 	}
 	return status, nil
