@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/plugins/sqlite"
 	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/daemon/sandbox"
 	"glitched-nova/internal/daemon/secrets"
@@ -87,6 +88,15 @@ func (h *sleepyHub) resolve(id string, res protocol.RuntimeRequestResolution) *p
 		h.t.Fatalf("answer: %v", err)
 	}
 	return out
+}
+
+// restsAfterRestart has the turn not go on by itself after the next restart, as if
+// it had done so once already.
+func (h *sleepyHub) restsAfterRestart() {
+	h.t.Helper()
+	if _, err := h.peer.Store().WriteTx(h.t.Context(), []sqlite.Statement{{SQL: `UPDATE runs SET continues = 'user' WHERE thread_id = ?`, Args: []any{h.thread}}}); err != nil {
+		h.t.Fatal(err)
+	}
 }
 
 // restartPeer ends the novad on the machine and starts another on its data. If
@@ -206,6 +216,7 @@ func TestAnswerAfterTheMachineRestarted(t *testing.T) {
 			t.Parallel()
 			h := newSleepyHub(t, protocol.SandboxProviderBoat, asksToRun("rm -r build"))
 			card := h.askAndSleep()
+			h.restsAfterRestart()
 			h.restartPeer(c.killed, asksToRun("rm -r build"))
 			h.resolve(card.ID, protocol.RuntimeRequestResolution{Decision: c.decision})
 			h.awaitWake()
@@ -224,6 +235,71 @@ func TestAnswerAfterTheMachineRestarted(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The thread goes on by itself before the answer arrives. The decision still
+// reaches the agent, unless the user has decided again by then.
+func TestAnswerAfterTheThreadWentOn(t *testing.T) {
+	t.Parallel()
+	for name, killed := range map[string]bool{"killed": true, "stopped": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			h := newSleepyHub(t, protocol.SandboxProviderBoat, asksToRun("rm -r build"))
+			card := h.askAndSleep()
+			h.restartPeer(killed, asksToRun("rm -r build"))
+			anew := func() (out []protocol.RuntimeRequest) {
+				all, err := h.peer.Store().ListRuntimeRequests(t.Context(), protocol.RequestListParams{ThreadID: h.thread, Status: protocol.RequestStatusPending})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return all
+			}
+			waitUntil(t, "the agent to ask again", func() bool { return len(anew()) == 1 })
+			takes := func(want bool) {
+				t.Helper()
+				if got, err := h.peer.Store().TakesLateAnswer(t.Context(), card.ID); err != nil || got != want {
+					t.Errorf("takes the answer: %v %v, want %v", got, err, want)
+				}
+			}
+			takes(true)
+			h.resolve(card.ID, protocol.RuntimeRequestResolution{Decision: "deny"})
+			h.awaitWake()
+			h.wake()
+			told := func() (out string) {
+				for _, s := range h.agent.Sessions() {
+					for _, steer := range s.RecordedSteers() {
+						out += steer.Text
+					}
+				}
+				return out + strings.Join(h.arrived(), "")
+			}
+			waitUntil(t, "the answer", func() bool { return strings.Contains(told(), "Go on without it.") && len(h.waiting()) == 0 })
+			if again := anew(); len(again) != 1 || again[0].ID == card.ID || len(h.resolutions()) != 0 {
+				t.Errorf("cards %+v, answers %+v", again, h.resolutions())
+			}
+		})
+	}
+}
+
+// What the user decided last counts, not an answer from before that was on its way.
+func TestAnswerAfterTheUserDecidedAgain(t *testing.T) {
+	t.Parallel()
+	h := newSleepyHub(t, protocol.SandboxProviderBoat, asksToRun("rm -r build"))
+	card := h.askAndSleep()
+	h.restartPeer(true, asksToRun("rm -r build"))
+	there := newConnectedClient(t, h.peer, h.peer.Tokens().Full, protocol.ScopeFull)
+	var again []protocol.RuntimeRequest
+	waitUntil(t, "the agent to ask again", func() bool {
+		again, _ = h.peer.Store().ListRuntimeRequests(t.Context(), protocol.RequestListParams{ThreadID: h.thread, Status: protocol.RequestStatusPending})
+		return len(again) == 1
+	})
+	if _, err := there.RequestResolve(t.Context(), protocol.RequestResolveParams{ID: again[0].ID, Resolution: protocol.RuntimeRequestResolution{Decision: "allow"}}); err != nil {
+		t.Fatal(err)
+	}
+	h.resolve(card.ID, protocol.RuntimeRequestResolution{Decision: "deny"})
+	h.awaitWake()
+	h.wake()
+	waitUntil(t, "the notice", func() bool { q := h.waiting(); return len(q) == 1 && strings.Contains(q[0].Error, "was not used") })
 }
 
 func TestAnswerThatComesTooLate(t *testing.T) {

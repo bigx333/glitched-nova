@@ -260,6 +260,7 @@ func TestFailureOutlivesTheDaemon(t *testing.T) {
 	if w.unread() != 1 {
 		t.Fatal("it counts as read")
 	}
+	(&cardRig{t: t, st: w.st, th: w.captain}).restsAfterRestart() // Only the news starts it.
 	w.start()
 	if err := w.eng.TellCrewNews(t.Context(), w.captain.ID); err != nil {
 		t.Fatal(err)
@@ -270,6 +271,37 @@ func TestFailureOutlivesTheDaemon(t *testing.T) {
 	waitUntil(t, 5*time.Second, func() bool { return w.unread() == 0 }, "it stays unread")
 	if items, _ := w.st.ListTurnItems(t.Context(), w.captain.ID, ""); len(items) != 1 {
 		t.Errorf("%d cards, want 1", len(items))
+	}
+}
+
+// The Captain's turn, which had the news, goes on by itself. It gets the news again.
+func TestFailureReachesTheTurnThatGoesOn(t *testing.T) {
+	w := newNewsWorld(t, provider.MockTurnScript{WaitUntilStopped: true})
+	w.end("run1", protocol.RunStatusFailed, "out of memory")
+	w.waitTurns(1)
+	if err := w.eng.Shutdown(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	work := provider.MockTurnScript{StepDelay: 5 * time.Millisecond}
+	for range 80 {
+		work.TextChunks = append(work.TextChunks, "x")
+	}
+	w.start(work)
+	if turn := w.waitTurns(1)[0]; !strings.Contains(turn, protocol.ContinuePrompt) {
+		t.Errorf("the Captain got %q", turn)
+	}
+	waitUntil(t, 5*time.Second, func() bool {
+		_ = w.eng.TellCrewNews(t.Context(), w.captain.ID) // As the server does every few seconds.
+		return w.unread() == 0
+	}, "it stays unread")
+	told := w.turns()
+	for _, s := range w.mock.Sessions() {
+		for _, steer := range s.RecordedSteers() {
+			told = append(told, steer.Text)
+		}
+	}
+	if n := strings.Count(strings.Join(told, "\n"), "out of memory"); n != 1 {
+		t.Errorf("the Captain was told %d times: %q", n, told)
 	}
 }
 
