@@ -19,7 +19,7 @@ jobs:
     # macos-15 supports CGO_ENABLED=0 go test -race on darwin/arm64 (Linux requires cgo for -race)
     # and exercises macOS-specific desktop/UI tests.
     runs-on: macos-15
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -37,7 +37,8 @@ jobs:
         run: go run ./scripts/phonetypes
 
       - name: Run unit and integration tests with race detector
-        run: CGO_ENABLED=0 go test -race -count=1 ./...
+        # internal/daemon/server takes more than the 10 minutes that Go gives a package.
+        run: CGO_ENABLED=0 go test -race -count=1 -timeout 40m ./...
 
       - name: Check evals compile
         run: CGO_ENABLED=0 go test -tags=eval -c -o /tmp/evals.test ./evals/... && rm -f /tmp/evals.test
