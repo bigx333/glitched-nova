@@ -145,8 +145,7 @@ func TestRollbackLeavesACopyAlone(t *testing.T) {
 	}
 }
 
-// A link can lead to another folder later. The files are those of the one it led to,
-// unless that was moved and the link follows it.
+// A link can lead to another folder later. The files are those of the one it led to.
 func TestRollbackBehindALink(t *testing.T) {
 	t.Parallel()
 	f := newFolderFixture(t)
@@ -171,10 +170,14 @@ func TestRollbackBehindALink(t *testing.T) {
 	_, err := f.preview(th.ID, "")
 	f.refused(err, "These files belong to "+f.old+",")
 
-	to := f.move("old", "new")
-	point(to)
-	f.write(to, "two")
+	point(f.old)
+	f.write(f.old, "two")
 	f.rollBack(th.ID)
-	f.has(to, "one")
+	f.has(f.old, "one")
 	f.has(other, "of the other")
+
+	point(other)
+	f.move("old", "new")
+	_, err = f.preview(th.ID, "")
+	f.refused(err, "These files belong to "+f.old+",", "isn't there any more")
 }
