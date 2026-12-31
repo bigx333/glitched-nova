@@ -619,9 +619,52 @@ func TestLiveSubagentTeardownWaitsForTurnEnd(t *testing.T) {
 	waitUntil(t, 3*time.Second, func() bool { return streamedText(e, id) == "Working." }, "child did not stream")
 
 	// A live child's run_end must wait for its turn_end and checkpoint request.
+	stopped := make(chan error, 1)
 	checkStoredEnd(t, e, sessionFor(t, e, id), child.RunID, "INSERT ON effect_outbox WHEN NEW.kind = 'checkpoint.capture'", func() {
-		if err := e.StopThread(ctx, "", protocol.ThreadStopParams{ThreadID: id, Teardown: true}); err != nil {
-			t.Error(err)
+		err := e.StopThread(ctx, "", protocol.ThreadStopParams{ThreadID: id, Teardown: true})
+		if th, terr := st.GetThread(ctx, id); terr != nil || err == nil && (th.ActiveRunID != "" || th.Subagent.Status != protocol.SubagentStatusIdle) {
+			t.Errorf("the teardown is done, but the child is %+v, %v", th.Subagent, terr)
 		}
+		stopped <- err
 	}, protocol.RunStatusInterrupted, "turn_end, run_end")
+	if err := <-stopped; err != nil {
+		t.Error(err)
+	}
+}
+
+func TestSubagentTeardownSaysThatItsEndIsNotStored(t *testing.T) {
+	ctx := t.Context()
+	e, st, _ := newMockEngine(t, provider.MockTurnScript{TextChunks: []string{"Working."}, WaitUntilStopped: true})
+	root, err := st.CreateThread(ctx, protocol.ThreadCreateParams{Title: "root", WorktreePath: t.TempDir(), ProviderID: provider.MockDriverID, PermissionMode: protocol.PermissionFullAccess})
+	if err != nil {
+		t.Fatal(err)
+	}
+	child := sharedChild(t, e, root.ID)
+	id := child.Thread.ID
+	waitUntil(t, 3*time.Second, func() bool { return streamedText(e, id) == "Working." }, "child did not stream")
+	stop := func(ctx context.Context) error {
+		_, err := e.StopSubagents(ctx, protocol.SubagentStopParams{ParentThreadID: root.ID, Ref: id, Teardown: true})
+		return err
+	}
+
+	free := failStatement(t, st, runEndInsert)
+	// The second one finds no session any more, but the end is still to be stored.
+	for range 2 {
+		short, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
+		var refused *protocol.RPCError
+		if err := stop(short); !errors.As(err, &refused) || !refused.Retryable {
+			t.Errorf("a teardown whose end isn't stored says %v", err)
+		}
+		cancel()
+		if th, err := st.GetThread(ctx, id); err != nil || th.Subagent.Status != protocol.SubagentStatusWorking {
+			t.Errorf("the child is %+v, %v", th.Subagent, err)
+		}
+	}
+	free()
+	if err := stop(ctx); err != nil {
+		t.Error(err)
+	}
+	if th, err := st.GetThread(ctx, id); err != nil || th.Subagent.Status != protocol.SubagentStatusIdle {
+		t.Errorf("after the last teardown the child is %+v, %v", th.Subagent, err)
+	}
 }
