@@ -846,10 +846,10 @@ func threadStatus(st *state.AppState, th protocol.Thread) Status {
 		return StatusRunning
 	case th.Status == protocol.ThreadStatusError:
 		return StatusFailed
-	case th.Disposition == protocol.DispositionSettled || th.Settled:
-		return StatusSettled
 	case th.UnreadCount > 0:
 		return StatusUnread
+	case th.Disposition == protocol.DispositionSettled || th.Settled:
+		return StatusSettled
 	}
 	return StatusIdle
 }

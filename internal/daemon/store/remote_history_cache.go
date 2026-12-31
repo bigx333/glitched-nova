@@ -1090,6 +1090,8 @@ func (s *Store) deleteThreadCopy(ctx context.Context, hostID, threadID string, c
 		{SQL: `DELETE FROM remote_messages_replica WHERE thread_id = ? AND host_id = ?`, Args: args},
 		{SQL: `DELETE FROM remote_turn_items_replica WHERE thread_id = ? AND host_id = ?`, Args: args},
 		{SQL: `DELETE FROM remote_threads_replica WHERE thread_id = ? AND host_id = ?`, Args: args},
+		// Another machine can have a thread of the same ID, as a fork of a sandbox.
+		{SQL: `DELETE FROM thread_reads WHERE thread_id = ?1 AND NOT EXISTS (SELECT 1 FROM remote_threads_replica WHERE thread_id = ?1) AND NOT EXISTS (SELECT 1 FROM threads WHERE id = ?1)`, Args: []any{threadID}},
 		{SQL: `DELETE FROM remote_visuals_replica WHERE thread_id = ? AND host_id = ?`, Args: args},
 	})
 	if err != nil {
