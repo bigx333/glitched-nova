@@ -135,7 +135,8 @@ digest() {
       if (show) print "\n" $0
       next
     }
-    show && $0 != "" && !/^=== / { lines[++n] = $0 }'
+    show && $0 != "" && !/^=== / { lines[++n] = $0 }
+    END { flush() }'
 }
 
 jobs="$(gh run view "${run}" -R "${repo}" --json jobs -q '.jobs[] | "\(.databaseId)|\(.conclusion)|\(.name)|\([.steps[] | select(.conclusion == "failure").name] | join(", "))"')"
