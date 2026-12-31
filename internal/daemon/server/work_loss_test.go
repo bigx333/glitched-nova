@@ -287,6 +287,14 @@ func TestAYesToASandboxCoversTheWorkOnIt(t *testing.T) {
 	}
 	beyond := subagentBeyond(t, peer, onBox[0]) // A yes to the sandbox isn't one to this.
 	var goes protocol.ThreadDeletePreviewResult
+	// One of the two alone doesn't take the sandbox, where the other has work.
+	if err := user.Call(ctx, protocol.MethodThreadDeletePreview, protocol.ThreadDeletePreviewParams{IDs: onBox[1:]}, &goes); err != nil || len(goes.Sandboxes) != 0 || len(goes.Losses) != 1 {
+		t.Fatalf("the preview of one of two has %+v, %v", goes, err)
+	}
+	if _, err := user.ThreadDelete(ctx, onBox[1]); len(protocol.WorkLossesToConfirm(err)) != 1 || len(protocol.SandboxDeletesToConfirm(err)) != 0 {
+		t.Fatalf("one of two: %v", err)
+	}
+	goes = protocol.ThreadDeletePreviewResult{}
 	if err := user.Call(ctx, protocol.MethodThreadDeletePreview, protocol.ThreadDeletePreviewParams{IDs: []string{parent.ID}}, &goes); err != nil || len(goes.Sandboxes) != 1 || len(goes.Losses) != 1 || goes.Losses[0].Machine != "third" {
 		t.Fatalf("the preview has %+v, %v", goes, err)
 	}
@@ -308,5 +316,61 @@ func TestAYesToASandboxCoversTheWorkOnIt(t *testing.T) {
 	}
 	if n := adapter.deleteCalls.Load(); n != 1 {
 		t.Fatalf("the sandbox was deleted %d times", n)
+	}
+}
+
+// Work that comes on a further machine after the user has agreed keeps the
+// sandbox, and work that comes on the sandbox itself doesn't.
+func TestTakeOffSandboxTellsOfNewWorkBeyondIt(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	box := startTestServer(t)
+	cli := newConnectedClient(t, box, box.Tokens().Full, protocol.ScopeFull)
+	proj, err := cli.ProjectCreate(ctx, protocol.ProjectCreateParams{Name: "box", RootPath: initTempGitRepo(t), DefaultBranch: "main"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent, err := cli.ThreadCreate(ctx, protocol.ThreadCreateParams{ProjectID: proj.ID, Title: "Parent", ProviderID: provider.MockDriverID, ModelID: "mock-sonnet"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := cli.SubagentDraft(ctx, protocol.SubagentDraftParams{ParentThreadID: parent.ID, Title: "Task", Prompt: "inspect"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := cli.SubagentStart(ctx, protocol.SubagentStartParams{ParentThreadID: parent.ID, Ref: d.Thread.ID, Placement: protocol.SubagentPlacementFresh})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var th protocol.Thread
+	eventually(t, 8*time.Second, func() bool {
+		th, _ = box.Store().GetThread(ctx, got.Thread.ID)
+		return th.Subagent != nil && th.Subagent.Status == protocol.SubagentStatusDone
+	}, "the subagent did not settle")
+	if err := os.WriteFile(filepath.Join(th.WorktreePath, "on.go"), []byte("package x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	beyond := subagentBeyond(t, box, parent.ID)
+
+	yes := protocol.ThreadDeleteParams{Agreed: []string{"sandbox-delete:box"}}
+	losses := protocol.WorkLossesToConfirm(server.TakeOffSandbox(ctx, cli, []string{parent.ID}, &yes, 10*time.Second))
+	if len(losses) != 1 || losses[0].Machine != "third" {
+		t.Fatalf("asks about %+v, want only what is beyond", losses)
+	}
+	if _, err := os.Stat(beyond); err != nil {
+		t.Fatal(err)
+	}
+	if err := server.TakeOffSandbox(ctx, cli, []string{parent.ID}, nil, 10*time.Second); err != nil {
+		t.Fatalf("the machine stays, but: %v", err)
+	}
+	if _, err := os.Stat(beyond); err != nil {
+		t.Fatal(err)
+	}
+	yes.Agreed = append(yes.Agreed, losses[0].ID)
+	if err := server.TakeOffSandbox(ctx, cli, []string{parent.ID}, &yes, 10*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := box.Store().GetThread(ctx, parent.ID); err == nil {
+		t.Fatal("the thread is still there")
 	}
 }

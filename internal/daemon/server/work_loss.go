@@ -115,8 +115,9 @@ func (s *Server) previewThere(ctx context.Context, hostID string, g goingOn) (re
 	all := slices.Concat(d.with, g.threads)
 	if d.last {
 		res.Add(protocol.ThreadDeletePreviewResult{Sandboxes: []protocol.SandboxDeletePreview{s.previewWithThreads(ctx, d.host, all)}})
-		_, beyond := s.previewBeyond(ctx, hostID, all)
-		res.Add(beyond.From(d.host.Name))
+		if !res.Sandboxes[0].OnlyRemove {
+			res.Add(s.previewBeyond(ctx, hostID, all))
+		}
 		return res, nil
 	}
 	err = s.proxyTypedRPC(ctx, hostID, protocol.MethodThreadDeletePreview, protocol.ThreadDeletePreviewParams{IDs: all}, &res)
@@ -129,23 +130,23 @@ func (s *Server) previewThere(ctx context.Context, hostID string, g goingOn) (re
 	return res.From(d.host.Name), err
 }
 
-// previewBeyond asks a sandbox that goes as a whole what goes with its threads:
-// on, on the sandbox itself, and beyond, on further machines, which a yes to
-// deleting the sandbox doesn't cover. It neither wakes the sandbox nor fails, as
-// a broken one can be deleted too. Without a yes, the sandbox leaves alone what
-// is beyond.
-func (s *Server) previewBeyond(ctx context.Context, hostID string, ids []string) (on, beyond protocol.ThreadDeletePreviewResult) {
+// previewBeyond asks a sandbox that goes as a whole what goes with its threads
+// on further machines, which a yes to deleting the sandbox doesn't cover. It
+// neither wakes the sandbox nor fails, as a broken one can be deleted too.
+// Without a yes, the sandbox leaves alone what is there.
+func (s *Server) previewBeyond(ctx context.Context, hostID string, ids []string) protocol.ThreadDeletePreviewResult {
 	cli := s.hosts.ConnectedPeerClient(hostID)
 	if cli == nil {
-		return on, beyond
+		return protocol.ThreadDeletePreviewResult{}
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	var all protocol.ThreadDeletePreviewResult
 	if cli.Call(ctx, protocol.MethodThreadDeletePreview, protocol.ThreadDeletePreviewParams{IDs: ids}, &all) != nil {
-		return on, beyond
+		return protocol.ThreadDeletePreviewResult{}
 	}
-	return onAndBeyond(all)
+	_, beyond := onAndBeyond(all)
+	return beyond
 }
 
 // onAndBeyond splits what a machine told into what is on it and the rest.
