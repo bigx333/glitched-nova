@@ -118,7 +118,8 @@ func (e *Engine) dropCompactionNote(ctx context.Context, threadID string, note c
 func (e *Engine) noteIdleCompaction(thread protocol.Thread, out compactOutcome, failed error, calledOff bool) {
 	ctx := context.Background() // It has happened, whoever waits now.
 	before, after, problem := out.before, out.after, ""
-	if used := thread.ContextUsage; out.context != nil && used != nil && before == 0 && out.context.UsedTokens < used.UsedTokens {
+	ended := out.completed && out.problem == "" && failed == nil && !calledOff
+	if used := thread.ContextUsage; ended && !out.compacted && out.context != nil && used != nil && out.context.UsedTokens < used.UsedTokens {
 		// Antigravity doesn't say that it has compacted, but its context is smaller.
 		before, after, out.compacted = used.UsedTokens, out.context.UsedTokens, true
 	}
@@ -133,7 +134,11 @@ func (e *Engine) noteIdleCompaction(thread protocol.Thread, out compactOutcome, 
 	default:
 		return // The agent doesn't say how it went.
 	}
-	now := e.nowFn().UnixNano()
+	at := out.at // The end of its session may take longer than a new message waits.
+	if at.IsZero() {
+		at = e.nowFn()
+	}
+	now := at.UnixNano()
 	id := "msg_" + uuid.NewString()
 	parts, _ := json.Marshal([]protocol.ContentPart{{Type: protocol.PartCompact}})
 	if _, err := e.store.WriteTx(ctx, []sqlite.Statement{{

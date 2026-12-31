@@ -1,6 +1,7 @@
 package orchestrator
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"strings"
@@ -561,7 +562,8 @@ type compactOutcome struct {
 	problem   string
 	context   *protocol.ContextUsage
 
-	before, after int64 // tokens, or 0 if the agent doesn't say
+	before, after int64     // tokens, or 0 if the agent doesn't say
+	at            time.Time // when the agent told how it went
 }
 
 // compactConversation has the agent compact the conversation sessionID, in a
@@ -635,6 +637,7 @@ func (e *Engine) compactConversation(ctx context.Context, adapter provider.Provi
 					out.context = &cu
 				}
 			case provider.EventCompacted:
+				out.at = e.nowFn()
 				if ev.Compacted != nil && ev.Compacted.Error != "" {
 					out.problem = ev.Compacted.Error
 				} else {
@@ -645,6 +648,9 @@ func (e *Engine) compactConversation(ctx context.Context, adapter provider.Provi
 				}
 			case provider.EventTurnCompleted:
 				out.completed = true
+				if ev.TurnCompleted != nil && !out.compacted {
+					out.problem = cmp.Or(out.problem, ev.TurnCompleted.Error)
+				}
 				return out, nil
 			case provider.EventError:
 				if ev.Error != nil {

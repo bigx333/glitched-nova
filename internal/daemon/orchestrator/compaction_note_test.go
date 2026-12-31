@@ -161,20 +161,22 @@ func TestIdleCompactionLeavesALineAndNothingElse(t *testing.T) {
 	turnEnded := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
 	for name, tc := range map[string]struct {
 		how  *provider.CompactedEvent
-		used int64 // in the context before; 45K are after
+		err  string // of its turn
+		used int64  // in the context before; 45K are after
 		want string
 	}{
-		"with its size":            {&provider.CompactedEvent{Before: 367_000, After: 21_400}, 0, protocol.IdleCompactionText(367_000, 21_400, "")},
-		"failed":                   {&provider.CompactedEvent{Error: "too short"}, 0, protocol.IdleCompactionText(0, 0, "too short")},
-		"only the context shrinks": {nil, 210_000, protocol.IdleCompactionText(210_000, 45_000, "")},
-		"nothing told":             {nil, 0, ""},
+		"with its size":            {&provider.CompactedEvent{Before: 367_000, After: 21_400}, "", 0, protocol.IdleCompactionText(367_000, 21_400, "")},
+		"failed":                   {&provider.CompactedEvent{Error: "too short"}, "", 0, protocol.IdleCompactionText(0, 0, "too short")},
+		"only the context shrinks": {nil, "", 210_000, protocol.IdleCompactionText(210_000, 45_000, "")},
+		"its turn fails":           {nil, "overloaded", 210_000, protocol.IdleCompactionText(0, 0, "overloaded")},
+		"nothing told":             {nil, "", 0, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			st := openTestStore(t)
 			if _, err := st.UpdatePreferences(ctx, []byte(`{"compactBeforeExpire":true}`)); err != nil {
 				t.Fatal(err)
 			}
-			eng, err := NewEngine(Config{Store: st, Registry: provider.NewRegistry(&idleCompactMockAdapter{driverID: provider.ClaudeDriverID, compactHow: tc.how}),
+			eng, err := NewEngine(Config{Store: st, Registry: provider.NewRegistry(&idleCompactMockAdapter{driverID: provider.ClaudeDriverID, compactHow: tc.how, compactError: tc.err}),
 				EffectPollInterval: 15 * time.Millisecond, Now: func() time.Time { return turnEnded.Add(54*time.Minute + 10*time.Second) }})
 			if err != nil {
 				t.Fatal(err)
@@ -212,5 +214,57 @@ func TestIdleCompactionLeavesALineAndNothingElse(t *testing.T) {
 				t.Errorf("the thread asks for attention: %+v", after)
 			}
 		})
+	}
+}
+
+// The session of a compaction may take longer to end than a new message waits.
+func TestIdleCompactionLineStandsWhereItHappened(t *testing.T) {
+	ctx := context.Background()
+	eng, st, _ := newMockEngine(t, provider.MockTurnScript{})
+	th, err := st.CreateThread(ctx, protocol.ThreadCreateParams{Title: "T", ProviderID: provider.MockDriverID, ModelID: "mock-fast"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Now()
+	if _, err := st.CreateMessage(ctx, protocol.Message{ThreadID: th.ID, Role: protocol.RoleUser, Text: "Newer", CreatedAt: at.Add(time.Millisecond)}); err != nil {
+		t.Fatal(err)
+	}
+	eng.noteIdleCompaction(th, compactOutcome{compacted: true, before: 90_000, after: 9_000, at: at}, context.Canceled, true)
+	th.ContextUsage = &protocol.ContextUsage{UsedTokens: 90_000}
+	eng.noteIdleCompaction(th, compactOutcome{context: &protocol.ContextUsage{UsedTokens: 9_000}}, context.Canceled, true) // called off
+	got, err := st.ListMessages(ctx, protocol.MessageListParams{ThreadID: th.ID, Limit: 5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Messages) != 2 || !protocol.IsCompactionNote(got.Messages[0]) || got.Messages[1].Text != "Newer" {
+		t.Fatalf("the line isn't above the newer message:%s", describeMessages(got.Messages))
+	}
+	if err := eng.ArchiveIfLast(ctx, th.ID, got.Messages[1].ID, false); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A thread that moves away is still archived if Nova compacted it meanwhile.
+func TestCompactionLineIsNoNewMessage(t *testing.T) {
+	ctx := context.Background()
+	eng, st, _ := newMockEngine(t, provider.MockTurnScript{})
+	th, err := st.CreateThread(ctx, protocol.ThreadCreateParams{Title: "T", ProviderID: provider.MockDriverID, ModelID: "mock-fast"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, text := range []string{"One", "Two"} {
+		m, err := st.CreateMessage(ctx, protocol.Message{ThreadID: th.ID, Role: protocol.RoleUser, Text: text})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, m.ID)
+	}
+	eng.noteIdleCompaction(th, compactOutcome{compacted: true}, nil, false)
+	if err := eng.ArchiveIfLast(ctx, th.ID, ids[0], false); err == nil {
+		t.Error("it is archived although a message is newer")
+	}
+	if err := eng.ArchiveIfLast(ctx, th.ID, ids[1], false); err != nil {
+		t.Error(err)
 	}
 }
