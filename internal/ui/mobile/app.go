@@ -2176,7 +2176,7 @@ func renderMobileToast(st *state.AppState, s *Shell) {
 											Label(Body, latest.Title, theme.Roles.Text).Style(style.MaxLines(1))
 										}
 										if latest.Body != "" {
-											Label(Meta, latest.Body, theme.Roles.TextSecondary).Style(style.MaxLines(lines))
+											Label(Meta, latest.Body, theme.OnPopover(theme.Roles.TextSecondary)).Style(style.MaxLines(lines))
 										}
 									})
 									return
@@ -2191,7 +2191,7 @@ func renderMobileToast(st *state.AppState, s *Shell) {
 								})).Children(func() {
 									ui.Column().Style(style.Gap(1)).Children(func() {
 										Label(Body, latest.Title, theme.Roles.Text)
-										Label(Meta, latest.Body, theme.Roles.TextSecondary)
+										Label(Meta, latest.Body, theme.OnPopover(theme.Roles.TextSecondary))
 									})
 								})
 							})

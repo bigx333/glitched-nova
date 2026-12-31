@@ -31,6 +31,13 @@ var Roles = struct {
 	Hover:         func(p Palette) style.Color { return p.Hover },
 }
 
+// OnPopover keeps a text role legible on the current popover surface.
+func OnPopover(ink Role) Role {
+	return func(p Palette) style.Color {
+		return ensureContrast(ink(p), p.Popover, ContrastText)
+	}
+}
+
 // ToneInk is the ink of a tone, and ToneSolid its solid color.
 func ToneInk(t Tone) Role   { return func(p Palette) style.Color { return p.Tone(t).Ink } }
 func ToneSolid(t Tone) Role { return func(p Palette) style.Color { return p.Tone(t).Solid } }

@@ -302,7 +302,7 @@ func buttonFaceOf(p theme.Palette, v ButtonVariant, tone theme.Tone) buttonFace 
 	case ButtonGhost:
 		return buttonFace{mygostyle.Transparent, p.Active, p.TextSecondary}
 	case ButtonDanger:
-		return buttonFace{mygostyle.Transparent, p.DangerSoft, p.DangerInk}
+		return buttonFace{mygostyle.Transparent, p.DangerSoft, p.InkOn(p.DangerInk, p.DangerSoft)}
 	case ButtonDangerFilled:
 		return buttonFace{p.DangerDeep, p.DangerDeep.Mix(mygostyle.RGB(0, 0, 0), 0.12), mygostyle.RGB(255, 255, 255)}
 	}

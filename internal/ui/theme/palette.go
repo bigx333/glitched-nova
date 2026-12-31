@@ -303,7 +303,7 @@ func (p Palette) Tone(t Tone) ToneColors {
 func (p Palette) Tint(hue style.Color) ToneColors {
 	hue = opaque(hue)
 	soft := hue.Alpha(softAlpha)
-	return ToneColors{Solid: hue, Ink: p.InkOn(hue, soft), Soft: soft}
+	return ToneColors{Solid: hue, Ink: ensureContrast(hue, Over(soft, p.inkSurface()), ContrastText), Soft: soft}
 }
 
 // ContextSegmentColor returns the color of a context-window category in the
@@ -344,14 +344,18 @@ func (p Palette) ContextSegmentColor(id string) style.Color {
 // InkOn adjusts ink to meet ContrastText on a fill, including a translucent
 // fill drawn over any step of the surface ladder.
 func (p Palette) InkOn(ink, fill style.Color) style.Color {
-	return ensureContrast(ink, Over(fill, p.inkSurface()), ContrastText)
+	surface := p.inkSurface()
+	if p.Dark && Luminance(p.Popover) > Luminance(surface) {
+		surface = p.Popover
+	}
+	return ensureContrast(ink, Over(fill, surface), ContrastText)
 }
 
-// inkSurface is the surface on which text contrast is hardest to reach: the
-// lightest of the ladder in dark mode, the darkest in light mode.
+// inkSurface sets the shared text ranks on the main surfaces. A popover
+// can need the opposite ink in a custom theme, so it resolves its own text.
 func (p Palette) inkSurface() style.Color {
 	worst := p.Panel
-	for _, s := range []style.Color{p.Card, p.Chrome, p.Popover} {
+	for _, s := range []style.Color{p.Card, p.Chrome} {
 		if (Luminance(s) > Luminance(worst)) == p.Dark {
 			worst = s
 		}
@@ -533,6 +537,10 @@ func newPalette(dark bool, l ladder, accent style.Color) Palette {
 	p.Text = ensureContrast(p.Text, worst, 7)
 	p.TextSecondary = ensureContrast(p.TextSecondary, worst, ContrastText)
 	p.TextMuted = ensureContrast(p.TextMuted, worst, ContrastText)
+	// On a mid-tone surface the contrast steps can land on the same gray.
+	if ContrastRatio(p.TextSecondary, worst) <= ContrastRatio(p.TextMuted, worst) {
+		p.TextSecondary = p.TextMuted.Mix(p.Text, 0.5)
+	}
 	p.TextFaint = ensureContrast(p.TextFaint, worst, ContrastFaint)
 	p.TabInactiveText = p.TextMuted
 	p.TabHoverText = p.Text

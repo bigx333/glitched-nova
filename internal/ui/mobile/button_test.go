@@ -14,7 +14,7 @@ func TestButtonAndToastContrast(t *testing.T) {
 		var st state.AppState
 		st.ApplyThemePreset(preset)
 		p := theme.PaletteFor(st.DarkMode, st.ThemeColors())
-		if got := theme.ContrastRatio(theme.Roles.TextSecondary(p), p.Popover); got < theme.ContrastText {
+		if got := theme.ContrastRatio(theme.OnPopover(theme.Roles.TextSecondary)(p), p.Popover); got < theme.ContrastText {
 			t.Errorf("%s toast body: %.2f:1, want at least %.1f:1", preset.ID, got, theme.ContrastText)
 		}
 		for name, surface := range map[string]style.Color{"chrome": p.Chrome, "panel": p.Panel, "card": p.Card, "popover": p.Popover} {

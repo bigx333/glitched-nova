@@ -139,7 +139,7 @@ func renderToastCard(st *state.AppState, t state.Toast) {
 		ui.Column().Style(s.Grow(1), s.Gap(2)).Children(func() {
 			theme.Label(theme.BodyStrong, t.Title, s.Color{})
 			if t.Body != "" {
-				theme.Label(theme.Small, t.Body, s.Palette.TextMuted)
+				theme.Label(theme.Small, t.Body, theme.OnPopover(theme.Roles.TextMuted))
 			}
 			if t.ActionLabel != "" && t.OnAction != nil {
 				actBtn := theme.Button("toast-act-"+t.ID, theme.ButtonSpec{Variant: theme.ButtonSecondary, Size: theme.SizeCompact, Label: t.ActionLabel}).
