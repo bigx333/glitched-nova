@@ -43,15 +43,15 @@ func (r *fakePoolRouter) WaitForAccounts(context.Context, provider.ProviderAdapt
 	return r.noAccounts
 }
 
-func (r *fakePoolRouter) SessionRouting(_ context.Context, providerID, threadID string) (map[string]string, []string, string) {
+func (r *fakePoolRouter) SessionRouting(_ context.Context, providerID, threadID string) (map[string]string, []string, string, string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.calls = append(r.calls, providerID+"/"+threadID)
 	if r.signature == "direct" {
-		return nil, nil, "direct"
+		return nil, nil, "direct", ""
 	}
 	return map[string]string{"ANTHROPIC_BASE_URL": "http://127.0.0.1:1/api/pool", "ANTHROPIC_AUTH_TOKEN": r.signature},
-		[]string{"-c", "model_provider=\"nova-account-pool\""}, r.signature
+		[]string{"-c", "model_provider=\"nova-account-pool\""}, r.signature, "pool"
 }
 
 func (r *fakePoolRouter) set(sig string) {

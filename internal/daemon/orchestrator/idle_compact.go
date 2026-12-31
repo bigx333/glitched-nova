@@ -640,7 +640,7 @@ func (e *Engine) compactConversation(ctx context.Context, adapter provider.Provi
 	if thread.CacheExpires != nil {
 		req.CacheExpires = thread.CacheExpires.UTC()
 	}
-	poolEnv, poolArgs, _ := e.poolRouting(ctx, adapter.DriverID(), thread.ID)
+	poolEnv, poolArgs, _, _ := e.poolRouting(ctx, adapter.DriverID(), thread.ID)
 	applyPoolRouting(&req, poolEnv, poolArgs)
 
 	req.PermissionMode = e.cappedAccess(ctx, thread.ID, req.PermissionMode)
