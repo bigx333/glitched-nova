@@ -96,16 +96,13 @@ func (g *EarlierItems) Add(it TurnItem) {
 	}
 }
 
-// CompareStepVersions orders snapshots of the same call. A completed call
-// wins a timestamp tie with a live one, even on an undated older page.
+// CompareStepVersions orders snapshots of the same call. A finished call
+// stays finished even when timestamps are missing or clocks disagree.
 func CompareStepVersions(a, b TurnItem) int {
-	if c := cmp.Or(a.UpdatedAt, a.CreatedAt).Compare(cmp.Or(b.UpdatedAt, b.CreatedAt)); c != 0 {
-		return c
-	}
 	finished := func(it TurnItem) bool { return it.Phase == TurnPhaseDone || it.Phase == TurnPhaseFailed }
 	switch {
 	case finished(a) == finished(b):
-		return 0
+		return cmp.Or(a.UpdatedAt, a.CreatedAt).Compare(cmp.Or(b.UpdatedAt, b.CreatedAt))
 	case finished(a):
 		return 1
 	default:

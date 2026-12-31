@@ -1,6 +1,29 @@
 package protocol
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
+
+func TestCompareStepVersions(t *testing.T) {
+	early, late := time.Unix(1, 0), time.Unix(2, 0)
+	for _, tc := range []struct {
+		name          string
+		winner, loser TurnItem
+	}{
+		{"undated completion", TurnItem{Phase: TurnPhaseDone}, TurnItem{Phase: TurnPhaseRunning, UpdatedAt: late}},
+		{"clock skew", TurnItem{Phase: TurnPhaseFailed, UpdatedAt: early}, TurnItem{Phase: TurnPhaseForming, UpdatedAt: late}},
+		{"live updates", TurnItem{Phase: TurnPhaseRunning, UpdatedAt: late}, TurnItem{Phase: TurnPhaseRunning, UpdatedAt: early}},
+		{"finished updates", TurnItem{Phase: TurnPhaseDone, CreatedAt: late}, TurnItem{Phase: TurnPhaseDone, UpdatedAt: early}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			forward, reverse := CompareStepVersions(tc.winner, tc.loser), CompareStepVersions(tc.loser, tc.winner)
+			if forward <= 0 || reverse >= 0 {
+				t.Fatalf("comparison in both orders returned %d and %d, want positive and negative", forward, reverse)
+			}
+		})
+	}
+}
 
 func TestEarlierTodosCountByPlace(t *testing.T) {
 	var g EarlierItems

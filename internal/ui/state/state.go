@@ -4120,10 +4120,10 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 		received := time.Now()
 		if idx >= 0 {
 			it := &items[idx]
+			if protocol.CompareStepVersions(protocol.TurnItem{UpdatedAt: d.Timestamp, Phase: ta.Phase}, *it) < 0 {
+				return
+			}
 			if !d.Timestamp.IsZero() {
-				if protocol.CompareStepVersions(protocol.TurnItem{UpdatedAt: d.Timestamp, Phase: ta.Phase}, *it) < 0 {
-					return
-				}
 				it.UpdatedAt = d.Timestamp
 			}
 			it.ReceivedAt = received

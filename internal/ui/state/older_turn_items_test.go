@@ -227,8 +227,11 @@ func TestTurnItemVersionsUseDaemonClock(t *testing.T) {
 	if running.ReceivedAt.IsZero() || !running.CreatedAt.Equal(start) || !running.UpdatedAt.Equal(d.Timestamp) {
 		t.Fatalf("expected event times, got %v/%v", running.CreatedAt, running.UpdatedAt)
 	}
-	st.applyDelta(&d)
-	if st.ActiveTurnItems[tid][0].Phase != protocol.TurnPhaseFailed {
-		t.Fatal("a delayed running delta undid a later failure")
+	for _, at := range []time.Time{d.Timestamp, start.Add(3 * time.Second), {}} {
+		d.Timestamp = at
+		st.applyDelta(&d)
+		if st.ActiveTurnItems[tid][0].Phase != protocol.TurnPhaseFailed {
+			t.Errorf("a running delta dated %v undid a failure", at)
+		}
 	}
 }
