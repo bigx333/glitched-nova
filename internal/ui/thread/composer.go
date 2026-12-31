@@ -1022,7 +1022,12 @@ func renderMessageQueue(st *state.AppState, threadID string) ui.Element {
 	}
 	renderQueueBox(st, threadID, "msg-waiting-", st.WaitingMessages, state.WaitingTitle)
 	renderQueueBox(st, threadID, "msg-queue-", st.QueuedFollowUps, func(msgs []protocol.QueuedMessage) (string, string) {
-		return fmt.Sprintf("Queued follow-ups (%d)", len(msgs)), "Runs next when current turn settles"
+		title := fmt.Sprintf("Queued follow-ups (%d)", len(msgs))
+		st.Track(state.DomainThreads)
+		if st.QueuePaused(threadID) {
+			return title, state.QueuePausedNote
+		}
+		return title, "Runs next when current turn settles"
 	})
 	return ui.Element{}
 }
@@ -1109,6 +1114,12 @@ func composerCanSteer(st *state.AppState, cs *composerState, threadID string) bo
 		provID = cs.ProviderID.Get()
 	}
 	return st.CanSteer(threadID, provID, activeHostForComposer(st, cs, threadID))
+}
+
+// keyWasForCard reports whether a key pressed now comes right after one that a card
+// above the composer took, or after its answer.
+func (cs *composerState) keyWasForCard(st *state.AppState, threadID string, now time.Time) bool {
+	return now.Sub(cs.cardKeyAt) < chat.CardGuardTime || st != nil && now.Sub(st.LastCardAnswer(threadID)) < chat.CardGuardTime
 }
 
 // busyDeliveryFor picks how a message sent while the agent is busy is
@@ -1674,6 +1685,17 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 					if opts.OnEscape != nil && opts.OnEscape() {
 						return true
 					}
+					if st != nil && strings.TrimSpace(doc.Markdown()) == "" {
+						now := c.Now()
+						if cs.takeovers.takesEscape(st.CardsAboveComposer(opts.ThreadID)) {
+							cs.cardKeyAt = now
+							return false // It denies the request, and the turn goes on.
+						}
+						if cs.keyWasForCard(st, opts.ThreadID, now) {
+							cs.cardKeyAt = now // Pressed twice: it was for the card that it denied.
+							return true
+						}
+					}
 					if !opts.isRunning() && sug != "" && empty {
 						if st != nil {
 							st.DismissPromptSuggestion(opts.ThreadID)
@@ -1694,7 +1716,7 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 				conflictsWithPermission := allows && st != nil && cs.takeovers.takesAllowKey(st, st.CardsAboveComposer(opts.ThreadID))
 				if now := c.Now(); conflictsWithPermission {
 					cs.cardKeyAt = now
-				} else if allows && now.Sub(cs.cardKeyAt) < chat.CardGuardTime {
+				} else if allows && cs.keyWasForCard(st, opts.ThreadID, now) {
 					cs.cardKeyAt = now // Pressed twice: it was for the card that it answered.
 					return true
 				}

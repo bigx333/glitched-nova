@@ -264,6 +264,7 @@ func (s *Shell) allFiles(reqID string) *ui.Signal[bool] {
 func renderPermissionTakeover(st *state.AppState, s *Shell, guard *chat.CardGuard, p theme.Palette, threadID string, req protocol.RuntimeRequest) {
 	title := nonEmpty(req.Title, "Permission required")
 	reqID := req.Key()
+	reason := chat.DenyReason(st, req)
 	answer := func(decision string) func() {
 		return func() {
 			if decision == "deny" {
@@ -271,7 +272,7 @@ func renderPermissionTakeover(st *state.AppState, s *Shell, guard *chat.CardGuar
 			} else {
 				mygo.Haptics.Selection()
 			}
-			st.AnswerPermission(req, decision)
+			st.AnswerPermission(req, decision, reason.Peek())
 		}
 	}
 
@@ -335,6 +336,13 @@ func renderPermissionTakeover(st *state.AppState, s *Shell, guard *chat.CardGuar
 			})
 		})
 
+		ui.Show(func() bool {
+			_ = st.Track(state.DomainThreads, state.DomainData) // The hub may not have named its agents yet.
+			return st.TakesDenyReason(req)
+		}, func() {
+			textBox("m-perm-reason-"+reqID, reason, chat.DenyReasonHint, chat.DenyReasonName, 1, 4).
+				Style(mygostyle.Background(func() mygostyle.Color { return theme.Current().Panel }))
+		})
 		ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(8)).Children(func() {
 			guard.Button(Button("perm-allow-"+reqID, ButtonSpec{Variant: ButtonPrimary, Label: "Allow once"}), answer("allow")).
 				Style(mygostyle.Width(mygostyle.Fill))

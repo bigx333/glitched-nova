@@ -41,8 +41,12 @@ func (galleryBackend) ListProviders(context.Context) (protocol.ProviderListResul
 	return protocol.ProviderListResult{Providers: galleryProviders()}, nil
 }
 
-func (galleryBackend) Call(_ context.Context, _ string, _ any, result any) error {
+func (galleryBackend) Call(_ context.Context, _ string, params any, result any) error {
 	switch out := result.(type) {
+	case *protocol.GitStatus:
+		*out = protocol.GitStatus{Unpushed: 2, Modified: []string{"a", "b", "c"}}
+	case *protocol.PullDraft:
+		*out = protocol.PullDraft{Branch: "feat/markdown-polish", Base: "main", Title: "Markdown polish", Body: "- Wrap long code spans inside table cells\n- Keep the header row in view", Local: true, Known: true, Commits: 2, Uncommitted: 3}
 	case *protocol.DriveTreeResult:
 		out.Entries = galleryDriveEntries()
 	case *protocol.DriveVersionsResult:
@@ -64,7 +68,7 @@ func (galleryBackend) Call(_ context.Context, _ string, _ any, result any) error
 		}
 	case *protocol.PullRequest:
 		for _, pr := range galleryPulls() {
-			if pr.ID == galleryPullID {
+			if p, ok := params.(protocol.PRGetParams); pr.ID == galleryPullID || ok && pr.Number == p.Number {
 				*out = pr
 			}
 		}

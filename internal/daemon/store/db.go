@@ -86,6 +86,9 @@ type Store struct {
 	localHost   string // SetLocalHost
 	busyTimeout time.Duration
 
+	heldMu sync.Mutex
+	held   map[string]bool // queued messages, see HoldQueued
+
 	// writeMu serializes all read-then-Transaction commits on writer so
 	// check-then-act (e.g. command_receipts idempotence, outbox claiming,
 	// version branching) is atomic without SELECT inside sqlite.DB.Transaction.

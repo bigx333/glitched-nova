@@ -186,7 +186,7 @@ type Engine struct {
 	cmdHub    *CommandOutputHub
 	keepAwake *KeepAwakeController
 	vault     *secrets.Vault
-	nowFn     func() time.Time
+	nowFn     func() time.Time // Config.Now. Not to be set later, also not in tests: loops read it.
 	// followUpWindow bounds the wait for a provider's follow-up turn.
 	followUpWindow time.Duration
 	// workLimit is backgroundWorkLimit, except in tests.
@@ -1348,12 +1348,19 @@ func (e *Engine) sendMessageWithExistingUser(ctx context.Context, commandID stri
 	return e.sendMessageWithExistingUserLocked(ctx, commandID, p, existingUserMsg)
 }
 
-func (e *Engine) sendMessageWithExistingUserLocked(ctx context.Context, commandID string, p protocol.MessageSendParams, existingUserMsg *protocol.Message) (protocol.MessageSendResult, error) {
+func (e *Engine) sendMessageWithExistingUserLocked(ctx context.Context, commandID string, p protocol.MessageSendParams, existingUserMsg *protocol.Message) (_ protocol.MessageSendResult, err error) {
 	// A repeat is no new input, so this comes before anything else.
 	if rec, err := e.receiptOf(ctx, commandID, p.ThreadID, sendReceiptTypes...); err != nil {
 		return protocol.MessageSendResult{}, err
 	} else if rec != nil {
 		return e.answerSendAgain(ctx, rec, p.Text)
+	}
+	if p.StartedBy != protocol.RunByItself && p.Continues == "" && p.AfterRun == "" && p.FromQueue == "" {
+		defer func() {
+			if err == nil {
+				e.releaseQueue(ctx, p.ThreadID)
+			}
+		}()
 	}
 
 	// Preempt any in-flight silent idle compaction before handling a user message.
@@ -2515,8 +2522,7 @@ func (e *Engine) DismissRequest(ctx context.Context, commandID, requestID string
 	// After the update above, which would undo the start of a turn.
 	e.cardAnsweredLocked(ctx, updated)
 	e.deliverRequestResolution(ctx, updated.ThreadID, updated.ID, protocol.RuntimeRequestResolution{
-		Decision: "deny",
-		Note:     "dismissed by user",
+		Decision: "deny", // Without a note, which would be the user's words.
 	})
 	e.EmitHint(ctx, protocol.TableRuntimeRequests, protocol.HintUpdate, updated.ID, protocol.HintScopes{
 		ProjectID: thread.ProjectID,
@@ -2724,8 +2730,13 @@ func (e *Engine) QueueCancel(ctx context.Context, commandID, threadID, itemID st
 
 // QueueSendNow promotes a queued item and dispatches it immediately (interrupting
 // or steering if a run is active, or starting a turn if idle).
-func (e *Engine) QueueSendNow(ctx context.Context, commandID, threadID, itemID string) (protocol.MessageSendResult, error) {
+func (e *Engine) QueueSendNow(ctx context.Context, commandID, threadID, itemID string) (_ protocol.MessageSendResult, err error) {
 	defer e.threadLocks.Lock(threadID)()
+	defer func() {
+		if err == nil {
+			e.releaseQueue(context.WithoutCancel(ctx), threadID)
+		}
+	}()
 
 	if rec, err := e.receiptOf(ctx, commandID, threadID, append([]string{"message.queueSendNow"}, sendReceiptTypes...)...); err != nil || rec != nil {
 		if err != nil || rec.CommandType == "message.queueSendNow" {
@@ -4497,6 +4508,11 @@ func redactRequest(req protocol.RuntimeRequest, vals map[string]string) protocol
 	return out
 }
 
+// incomplete reports whether what tc says of a call may end anywhere.
+func incomplete(tc *provider.ToolCallUpdateEvent) bool {
+	return tc.Phase == protocol.TurnPhaseForming || tc.Formed
+}
+
 // redactAgentEvent hides credentials in ev. The pieces of streamed text and
 // output are joined first, where they are handled.
 func redactAgentEvent(ev provider.AgentEvent, vals map[string]string) provider.AgentEvent {
@@ -4508,6 +4524,16 @@ func redactAgentEvent(ev provider.AgentEvent, vals map[string]string) provider.A
 	}
 	if ev.ToolCallUpdate != nil {
 		cp := *ev.ToolCallUpdate
+		if incomplete(&cp) && len(vals) > 0 {
+			// A secret in it may be half there, which only the original text tells.
+			// The agent may yet send all of it.
+			ev.Raw = nil
+			if cp.Phase == protocol.TurnPhaseForming || secrets.JSONEndsIn(json.RawMessage(cp.InputJSON), vals) ||
+				slices.ContainsFunc(append([]string{cp.InputSummary}, cp.TouchedPaths...), func(s string) bool { return secrets.EndsIn(s, vals) }) {
+				cp.InputJSON, cp.InputSummary, cp.TouchedPaths = "", "", nil
+			}
+			cp.Title = secrets.RedactPart(cp.Title, vals)
+		}
 		cp.Title = secrets.RedactCut(cp.Title, vals)
 		cp.InputSummary = secrets.RedactCut(cp.InputSummary, vals)
 		if cp.InputJSON != "" {
@@ -4580,11 +4606,6 @@ func filterToolInput(ev provider.AgentEvent, vals map[string]string) provider.Ag
 		return ev
 	}
 	cp := *ev.ToolCallUpdate
-	if cp.Phase == protocol.TurnPhaseForming && len(vals) > 0 {
-		// A secret in it may be half there. The next updates have all of it again.
-		ev.Raw, cp.InputJSON, cp.InputSummary, cp.TouchedPaths = nil, "", "", nil
-		cp.Title = strings.TrimSuffix(secrets.RedactCut(cp.Title+"...", vals), "...")
-	}
 	switch cp.Kind {
 	case protocol.TurnItemSubagentText, protocol.TurnItemSubagentThought:
 		cp.OutputPreview = cutText(cp.OutputPreview, maxSubagentText)
@@ -4594,8 +4615,8 @@ func filterToolInput(ev provider.AgentEvent, vals map[string]string) provider.Ag
 	cp.Error = truncateHead(cp.Error, maxAdapterText)
 	cp.InputJSON, cp.InputSummary = toolinput.Filter(cp.ToolName, cp.Kind == protocol.TurnItemMCPTool, cp.InputJSON, cp.InputSummary)
 	// The name decides the above, so it is last. Some agents put the title there.
-	if cp.Phase == protocol.TurnPhaseForming {
-		cp.ToolName = strings.TrimSuffix(secrets.RedactCut(cp.ToolName+"...", vals), "...")
+	if incomplete(&cp) {
+		cp.ToolName = secrets.RedactPart(cp.ToolName, vals)
 	}
 	cp.ToolName = secrets.RedactCut(cp.ToolName, vals)
 	ev.ToolCallUpdate = &cp
@@ -4744,11 +4765,11 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		now = e.nowFn()
 	}
 
+	partOfInput := ev.PartOfInput() // Before the input is hidden.
 	redactVals := e.redactValues(as.threadID)
 	if len(redactVals) > 0 || ev.Error != nil || ev.TurnCompleted != nil || ev.RuntimeRequest != nil || ev.Compacted != nil {
 		ev = redactAgentEvent(ev, redactVals)
 	}
-	partOfInput := ev.PartOfInput()
 	ev = filterToolInput(ev, redactVals)
 
 	// Append non-output lifecycle events to per-thread RunJournal.
@@ -6024,6 +6045,21 @@ func (e *Engine) runFinished() {
 	}
 }
 
+// HoldQueues has what the user queued before this start of the daemon wait until they
+// send something in its thread. The turn that was cut off goes on without it.
+func (e *Engine) HoldQueues(ctx context.Context) error { return e.store.HoldQueued(ctx) }
+
+// releaseQueue ends that wait. The caller holds the thread's lock.
+func (e *Engine) releaseQueue(ctx context.Context, threadID string) {
+	released, err := e.store.ReleaseQueued(ctx, threadID)
+	if err != nil {
+		log.Printf("orchestrator: release the queue of thread %s: %v", threadID, err)
+	}
+	if released {
+		e.EmitHint(ctx, protocol.TableQueuedMessages, protocol.HintUpdate, "", protocol.HintScopes{ThreadID: threadID})
+	}
+}
+
 // drainNextQueued dispatches the thread's next queued message, then calls
 // done, if set, reporting whether there was one. It dequeues under the thread
 // lock, so a send that saw the thread busy has written its queued row first
@@ -6060,8 +6096,9 @@ func (e *Engine) drainNextQueued(threadID, projectID, afterRunID string, runStop
 					_, _ = e.deliverAnswersLocked(ctx, threadID, answerSteers)
 					return
 				}
-				if queue, _ := e.store.ListQueuedMessages(ctx, threadID); len(queue) > 0 {
-					next = &queue[0]
+				queue, _ := e.store.ListQueuedMessages(ctx, threadID)
+				if i := slices.IndexFunc(queue, func(qm protocol.QueuedMessage) bool { return !qm.Held }); i >= 0 {
+					next = &queue[i]
 				} else {
 					told = e.startNewsTurnLocked(ctx, threadID, false)
 				}

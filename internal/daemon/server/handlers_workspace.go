@@ -955,17 +955,42 @@ func (s *Server) handlePRRPC(ctx context.Context, req protocol.Request) (any, er
 		}
 		return protocol.PRCommentsResult{Comments: comments}, nil
 
-	case protocol.MethodPRCreate:
+	case protocol.MethodPRCreate, protocol.MethodPRPushCreate:
 		p, err := decodeParams[protocol.PRCreateParams](req.Params)
 		if err != nil {
 			return nil, err
 		}
-		pr, err := s.createPRWithArtifacts(ctx, p)
+		if hostID := s.resolveThreadHost(ctx, p.ThreadID); p.ThreadID != "" && hostID != "" {
+			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodPRPushCreate, p)
+		}
+		var res protocol.PRCreateResult
+		if res.Pushed, res.Uncommitted, err = s.pushForPR(ctx, &p); err != nil {
+			return nil, err
+		}
+		if res.PullRequest, err = s.createPRWithArtifacts(ctx, p); err != nil {
+			if res.Pushed != "" && res.Number == 0 {
+				err = withLead(fmt.Sprintf("pushed %s, but no pull request was created: ", res.Pushed), err)
+			}
+			return nil, err
+		}
+		pr := res.PullRequest
+		s.engine.EmitHint(ctx, protocol.TablePullRequests, protocol.HintInsert, pr.ID, protocol.HintScopes{PullID: pr.ID, ThreadID: p.ThreadID})
+		return res, nil
+
+	case protocol.MethodPRDraft:
+		p, err := decodeParams[protocol.PullDraftParams](req.Params)
 		if err != nil {
 			return nil, err
 		}
-		s.engine.EmitHint(ctx, protocol.TablePullRequests, protocol.HintInsert, pr.ID, protocol.HintScopes{PullID: pr.ID, ThreadID: p.ThreadID})
-		return pr, nil
+		if hostID := s.resolveGitTargetHost(ctx, p.HostID, p.ThreadID); hostID != "" {
+			p.HostID = ""
+			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodPRDraft, p)
+		}
+		dir, err := s.resolveWorktreePath(ctx, p.WorktreePath, p.ThreadID)
+		if err != nil {
+			return nil, err
+		}
+		return s.git.PullDraft(ctx, dir, p.HeadBranch, p.BaseBranch)
 
 	case protocol.MethodPRComment:
 		p, err := decodeParams[protocol.PRCommentParams](req.Params)
@@ -1001,10 +1026,13 @@ func (s *Server) handlePRRPC(ctx context.Context, req protocol.Request) (any, er
 			SubmittedAt: time.Now().UTC(),
 		}, nil
 
-	case protocol.MethodPRMerge:
+	case protocol.MethodPRMerge, protocol.MethodPRMergeSeen:
 		p, err := decodeParams[protocol.PRMergeParams](req.Params)
 		if err != nil {
 			return nil, err
+		}
+		if req.Method == protocol.MethodPRMergeSeen && (p.URL == "" || p.BaseBranch == "") {
+			return nil, protocol.NewRPCError(protocol.ErrCodeInvalidRequest, "Nothing was merged: the app didn't say which pull request you saw, and its base.", false)
 		}
 		if err := s.pulls.Merge(ctx, p); err != nil {
 			return nil, err

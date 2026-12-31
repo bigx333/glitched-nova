@@ -115,11 +115,16 @@ func (s *AppState) ResolveRequest(req protocol.RuntimeRequest, res protocol.Runt
 }
 
 // AnswerPermission answers a permission card: "allow", "always", "deny" or
-// "later".
-func (s *AppState) AnswerPermission(req protocol.RuntimeRequest, decision string) {
+// "later". Only a denial takes reason, which is for the agent.
+func (s *AppState) AnswerPermission(req protocol.RuntimeRequest, decision, reason string) {
 	res := protocol.RuntimeRequestResolution{Decision: decision}
-	if decision == "always" {
+	switch decision {
+	case "always":
 		res.RulePattern = cmp.Or(req.ToolName, req.Command)
+	case "deny":
+		if s.TakesDenyReason(req) {
+			res.Note = strings.TrimSpace(reason)
+		}
 	}
 	s.ResolveRequest(req, res)
 }

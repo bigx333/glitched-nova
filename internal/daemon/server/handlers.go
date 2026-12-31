@@ -413,9 +413,12 @@ func (s *Server) routeRPC(ctx context.Context, req protocol.Request) (any, error
 		protocol.MethodPRChecks,
 		protocol.MethodPRComments,
 		protocol.MethodPRCreate,
+		protocol.MethodPRPushCreate,
+		protocol.MethodPRDraft,
 		protocol.MethodPRComment,
 		protocol.MethodPRReview,
 		protocol.MethodPRMerge,
+		protocol.MethodPRMergeSeen,
 		protocol.MethodPRAction,
 		protocol.MethodPRMarkViewed:
 		return s.handlePRRPC(ctx, req)
