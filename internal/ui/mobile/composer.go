@@ -268,7 +268,8 @@ func renderTouchComposer(
 					return hints[len(hints)-1]
 				}
 				clip := ui.Current().Clipboard()
-				input := ui.TextArea(s.draftTextSig).
+				field := ui.TextArea(s.draftTextSig)
+				input := field.
 					Lines(1, 5).
 					Placeholder(placeholderFn).
 					OnPaste(func(text string) bool { return s.attachPasted(st, threadID, clip, text) }).
@@ -286,6 +287,18 @@ func renderTouchComposer(
 					mygostyle.PlaceholderColor(func() mygostyle.Color { return theme.Current().TextMuted }),
 				).Label("Message")
 				ui.Watch(func() float32 { return input.Size().Get().Width }, func(w, _ float32) { inputW.Set(max(w-12-2, 0)) }) // its padding
+				field.TextRanges(func() (out []ui.TextRange) {
+					chip := theme.Current().Tone(theme.ToneAccent)
+					for _, r := range s.chips.Ranges(s.draftTextSig.Get()) {
+						out = append(out, ui.TextRange{Start: r[0], End: r[1], Color: chip.Ink, Background: chip.Soft, Radius: 4, PaddingX: 3})
+					}
+					return out
+				})
+				ui.Watch(s.draftTextSig.Get, func(now, before string) {
+					if start, end, ok := s.chips.Cut(before, now); ok {
+						field.ReplaceText(start, end, "")
+					}
+				})
 
 				// Control row: the model with its effort and speed, and the access,
 				// then the attach button beside the notch.

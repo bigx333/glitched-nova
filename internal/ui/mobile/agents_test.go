@@ -83,12 +83,16 @@ func TestAgentsTabGroupsCrew(t *testing.T) {
 	gone.Archived = true
 	a := openAgentsTab(t, 393, crewThread("i-old", idle, 50), crewThread("w-old", working, 40), done, crewThread("i-new", idle, 5), crewThread("w-new", working, 2), crewThread("needs", protocol.ThreadStatusWaiting, 90), alone, quiet, gone)
 
-	// Subagents and crew known only from a roster count too, but only once.
+	// Crew of the kind subagent or known only from a roster count too, but only
+	// once. A subagent that crew started has a section of its own.
 	sub := crewThread("sub", working, 60)
 	sub.Kind = protocol.ThreadKindSubagent
+	review, rested := sub, sub
+	review.ID, review.Title, review.ParentThreadID = "review", "review", "far"
+	rested.ID, rested.Title, rested.ParentThreadID, rested.Status = "rested", "rested", "far", idle
 	far, stale := crewThread("far", working, 70), crewThread("gone", working, 1)
-	a.st.Subagents = []protocol.Thread{sub}
-	a.st.CaptainRosters = map[string][]protocol.Thread{"cap-1": {far, sub, stale, crewThread("w-new", idle, 2)}}
+	a.st.Subagents = []protocol.Thread{sub, review, rested}
+	a.st.CaptainRosters = map[string][]protocol.Thread{"cap-1": {far, sub, review, stale, crewThread("w-new", idle, 2)}}
 	a.st.UpsertThread(a.st.Captains[0])                 // now in both lists
 	for _, tab := range []int{TabMore, TabAgents} { // the order starts anew
 		a.sh.ActiveTab = tab
@@ -97,18 +101,23 @@ func TestAgentsTabGroupsCrew(t *testing.T) {
 	}
 
 	const above = "alone Release Captain "
-	a.wantRows("opened", above+"needs w-new w-old sub far")
+	const below = " review"
+	a.wantRows("opened", above+"needs w-new w-old sub far"+below)
+	// The Captain's row, the headings, the filter and the badge agree.
+	if got := tabBadgeCount(a.st, TabAgents); got != "5" || !a.tt.HasText("Crew needs you · 4 working") || !a.tt.HasExactText("2 · 1 working") {
+		t.Errorf("badge %q; texts=%q", got, a.tt.Texts())
+	}
 	if !a.tt.HasExactText("8") || a.tt.HasText("All crew") {
 		t.Errorf("the heading counts all, whom the filter no longer offers; texts=%q", a.tt.Texts())
 	}
 	for _, f := range []struct{ tab, want string }{
-		{"Idle crew, 2", "needs i-new i-old"},
+		{"Idle crew, 3", "needs i-new i-old"},
 		{"Done crew, 1", "needs done"},
-		{"Working crew, 5", "needs w-new w-old sub far"},
+		{"Working crew, 4", "needs w-new w-old sub far"},
 	} {
 		tapByLabel(t, a.tt, f.tab)
 		a.settle()
-		a.wantRows(f.tab, above+f.want)
+		a.wantRows(f.tab, above+f.want+below)
 	}
 
 	// The filter lasts while a thread is open and on other tabs.
@@ -122,11 +131,11 @@ func TestAgentsTabGroupsCrew(t *testing.T) {
 	a.sh.ActiveThreadID = ""
 	a.sh.touch()
 	a.settle()
-	a.wantRows("back", above+"needs done")
+	a.wantRows("back", above+"needs done"+below)
 
 	a.set("needs", func(t *protocol.Thread) { t.Status = idle })
 	a.set("done", func(t *protocol.Thread) { t.Disposition = "" })
-	a.wantRows("none", "alone Release Captain")
+	a.wantRows("none", "alone Release Captain"+below)
 	if !a.tt.HasText("No done crew.") {
 		t.Errorf("an empty group does not say so; texts=%q", a.tt.Texts())
 	}
@@ -144,6 +153,9 @@ func TestAgentsTabPagesCrew(t *testing.T) {
 			t.Errorf("%d rows, want %d", got, want)
 		}
 	}
+	count(8) // Nobody works, so it opens on the idle ones.
+	tapByLabel(t, a.tt, "Working crew, 0")
+	a.settle()
 	count(0)
 	if !a.tt.HasText("No working crew.") {
 		t.Errorf("nobody works, and the list doesn't say so; texts=%q", a.tt.Texts())
@@ -290,4 +302,79 @@ func TestAgentsTabTellsWhyCrewFailed(t *testing.T) {
 	if want := "Error · database is locked"; !a.tt.HasText(want) {
 		t.Errorf("the row lacks %q; texts=%q", want, a.tt.Texts())
 	}
+}
+
+// Each state has words, and no row says that a thread is a subagent or runs.
+func TestAgentsTabSaysWhatCrewDo(t *testing.T) {
+	const idle, working = protocol.ThreadStatusIdle, protocol.ThreadStatusWorking
+	ago := func(d time.Duration) *time.Time { at := time.Now().Add(-d); return &at }
+	of := func(id string, status protocol.ThreadStatus, change func(*protocol.Thread)) protocol.Thread {
+		th := crewThread(id, status, 1)
+		th.ModelID = "gpt-5-codex"
+		change(&th)
+		return th
+	}
+	a := openAgentsTab(t, 390,
+		of("step", working, func(t *protocol.Thread) {
+			t.Todos = []protocol.TodoItem{{Title: "Read", Status: "completed"}, {Title: "Fix the counts", Status: "in_progress"}}
+		}),
+		of("long", working, func(t *protocol.Thread) { t.LastRunStartedAt = ago(12*time.Minute + time.Second) }),
+		of("back", protocol.ThreadStatusBackground, func(*protocol.Thread) {}),
+		of("mail", idle, func(t *protocol.Thread) {
+			t.LastRunStatus, t.WaitingMessage = protocol.RunStatusCompleted, protocol.MessageComing
+		}),
+		of("asks", protocol.ThreadStatusWaiting, func(t *protocol.Thread) { t.AttentionReason = "Which color?" }),
+		of("fine", idle, func(t *protocol.Thread) {
+			t.LastRunStatus, t.LastTurnEndedAt = protocol.RunStatusCompleted, ago(2*time.Hour+time.Minute)
+		}),
+		of("held", idle, func(t *protocol.Thread) {
+			t.LastRunStatus, t.WaitingMessage = protocol.RunStatusCompleted, protocol.MessageHeld
+		}),
+		of("boss", idle, func(t *protocol.Thread) { t.LastRunStatus, t.AsksCaptain = protocol.RunStatusCompleted, true }),
+		of("stop", idle, func(t *protocol.Thread) {
+			t.LastRunStatus, t.LastTurnEndedAt = protocol.RunStatusAborted, ago(3*time.Hour+time.Minute)
+		}),
+		of("oops", protocol.ThreadStatusError, func(t *protocol.Thread) { t.LastError = "database is locked" }),
+		of("new", idle, func(*protocol.Thread) {}))
+	want := func(rows map[string]string) {
+		t.Helper()
+		for title, line := range rows {
+			if name := rowNamed(t, a.tt, title); !strings.HasPrefix(name, title+", "+line+", ") {
+				t.Errorf("row %q, want %q", name, line)
+			}
+		}
+	}
+	want(map[string]string{
+		"step": "Working, Fix the counts", "long": "Working for 12m", "back": "In background, Waiting for background work",
+		"mail": "Working, Has a new message", "asks": "Needs you · Which color?",
+	})
+	tapByLabel(t, a.tt, "Done crew, 1")
+	a.settle()
+	want(map[string]string{"fine": "Done, Finished 2h ago", "asks": "Needs you · Which color?"})
+	tapByLabel(t, a.tt, "Idle crew, 6")
+	a.settle()
+	want(map[string]string{
+		"held": "Idle, Has a message that wasn't sent", "boss": "Idle, Waiting for its Captain", "stop": "Idle, Stopped 3h ago",
+		"oops": "Error · database is locked", "new": "Idle, Not started",
+	})
+	a.st.Captains[0].Status = idle // The word for a Captain at work stays.
+	a.st.Touch(state.DomainThreads)
+	a.settle()
+	for _, text := range a.tt.Texts() {
+		if strings.Contains(text, "Subagent") || strings.Contains(text, "Running") || strings.Contains(strings.ToLower(text), "codex") {
+			t.Errorf("a row says %q", text)
+		}
+	}
+
+	// A new message has it work again.
+	a.st.ApplyRealtimeEvent(protocol.RealtimeEvent{Type: protocol.RealtimeDelta, Delta: &protocol.DeltaEvent{Kind: protocol.DeltaRunStart, ThreadID: "fine", RunStart: &protocol.RunStartDelta{RunID: "r2"}}})
+	a.settle()
+	tapByLabel(t, a.tt, "Working crew, 5")
+	a.settle()
+	want(map[string]string{"fine": "Working"})
+	a.st.ApplyRealtimeEvent(protocol.RealtimeEvent{Type: protocol.RealtimeDelta, Delta: &protocol.DeltaEvent{Kind: protocol.DeltaRunEnd, ThreadID: "fine", RunEnd: &protocol.RunEndDelta{RunID: "r2", Status: protocol.RunStatusCompleted}}})
+	a.settle()
+	tapByLabel(t, a.tt, "Done crew, 1")
+	a.settle()
+	want(map[string]string{"fine": "Done, Finished just now"})
 }
