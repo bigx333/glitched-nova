@@ -117,7 +117,7 @@ func TestRetryOnlyAfterATurnThatEndedBadly(t *testing.T) {
 // What the hub refuses is undone, also after the messages have moved.
 func TestRefusedChangesAreUndone(t *testing.T) {
 	version := func(st *state.AppState, run state.RunCall) { SwitchVersion(st, run, tid, "m", 1) }
-	edit := func(st *state.AppState, run state.RunCall) { EditMessage(st, run, tid, "m", " c ", nil) }
+	edit := func(st *state.AppState, run state.RunCall) { EditMessage(st, run, tid, "m", " c ", func(bool) {}) }
 	for name, c := range map[string]struct {
 		do  func(*state.AppState, state.RunCall)
 		hub state.Backend

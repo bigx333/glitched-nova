@@ -39,7 +39,7 @@ func TestTurnsStartAfterAnAccessChange(t *testing.T) {
 		"retry": func(st *state.AppState) { retryMessage(st, "t", "m") },
 		"edit": func(st *state.AppState) {
 			st.ActiveMessages["t"] = []protocol.Message{{ID: "m", ThreadID: "t", Role: protocol.RoleUser, Text: "hi"}}
-			chat.EditMessage(st, threadRunCall(st), "t", "m", "new", nil)
+			chat.EditMessage(st, threadRunCall(st), "t", "m", "new", func(bool) {})
 		},
 		"visual": func(st *state.AppState) { resolveVisualActions(st, nil).SendPrompt("t", "hi") },
 	} {

@@ -22,15 +22,13 @@ type messageSheet struct {
 type messagePage struct {
 	thread, key string
 	kind        messagePageKind
-	msg         protocol.Message    // as it was when the page opened
-	draft       *state.MessageDraft // while it is edited
+	msg         protocol.Message // as it was when the page opened
 }
 
 type messagePageKind int
 
 const (
 	messageMenu messagePageKind = iota
-	messageEdit
 	messageText
 )
 
@@ -84,9 +82,6 @@ func (s *Shell) act(st *state.AppState, pg *messagePage, action chat.Action) {
 		return
 	}
 	switch action {
-	case chat.Edit:
-		sh.page.Set(&messagePage{thread: pg.thread, key: pg.key, kind: messageEdit, msg: m, draft: chat.BeginEdit(st, pg.thread, m)})
-		return
 	case selectText:
 		sh.page.Set(&messagePage{thread: pg.thread, key: pg.key, kind: messageText, msg: m})
 		return
@@ -97,6 +92,15 @@ func (s *Shell) act(st *state.AppState, pg *messagePage, action chat.Action) {
 	case chat.Copy:
 		s.clipboard(m.Text)
 		st.PushToast(state.ToastSuccess, "Copied", "Message copied to clipboard.")
+	case chat.Edit:
+		st.EditSent(pg.thread, m)
+		if st.EditedMessage(pg.thread) == m.ID {
+			ui.Current().Post(func() {
+				if s.ComposerEl != (ui.Element{}) {
+					s.ComposerEl.Focus()
+				}
+			})
+		}
 	case chat.AddToChat:
 		s.addToChat(st, pg.thread, m.Text)
 	case chat.Retry:
@@ -121,11 +125,7 @@ func renderMessageSheet(st *state.AppState, s *Shell) {
 				return []float32{0.9}
 			}
 			height := 20 + HitMin + 16 + sheetScrollBottom
-			if pg.kind == messageEdit {
-				height += 200
-			} else {
-				height += RowHeight * float32(len(phoneActions(st, pg.thread, pg.msg)))
-			}
+			height += RowHeight * float32(len(phoneActions(st, pg.thread, pg.msg)))
 			return []float32{min((height+safe.Get().Bottom)/max(window.Get().Height, 1), 0.9)}
 		},
 		Label: "Message",
@@ -133,8 +133,6 @@ func renderMessageSheet(st *state.AppState, s *Shell) {
 		ui.DynamicOn(sh.page.Get, func(pg *messagePage) {
 			switch {
 			case pg == nil:
-			case pg.kind == messageEdit:
-				renderMessageEdit(st, s, pg)
 			case pg.kind == messageText:
 				messageHeader("Select text", func() {
 					Button("mobile-message-done", ButtonSpec{Variant: ButtonGhost, Compact: true, Label: "Done"}).OnClick(func() { sh.open.Set(false) })
@@ -170,7 +168,7 @@ func renderMessageSheet(st *state.AppState, s *Shell) {
 						Group(func() {
 							for _, a := range phoneActions(st, pg.thread, pg.msg) {
 								GroupRow("mobile-message-"+string(a), GroupRowSpec{
-									Leading: func() { IconTile(messageIcons[a], nil) }, Title: string(a), Chevron: a == chat.Edit || a == selectText,
+									Leading: func() { IconTile(messageIcons[a], nil) }, Title: string(a), Chevron: a == selectText,
 								}).OnClick(func() {
 									mygo.Haptics.Selection()
 									s.act(st, pg, a)
@@ -196,28 +194,5 @@ func messageHeader(title string, buttons func()) {
 func messageBody(content func()) {
 	ui.ScrollView().Style(style.Grow(1), style.Basis(0), style.Width(style.Fill)).Children(func() {
 		sheetInset().Style(style.Padding(0, ScreenMargin, sheetScrollBottom, ScreenMargin)).Children(content)
-	})
-}
-
-func renderMessageEdit(st *state.AppState, s *Shell, pg *messagePage) {
-	sh := s.message
-	// The buttons are up here, so that the keyboard leaves room for the text.
-	messageHeader(string(chat.Edit), func() {
-		Button("mobile-message-cancel", ButtonSpec{Variant: ButtonGhost, Compact: true, Label: "Cancel"}).OnClick(func() {
-			sh.open.Set(false)
-			chat.CancelEdit(pg.draft)
-		})
-		type saveState struct{ can, saving bool }
-		ui.DynamicOn(func() saveState { return saveState{chat.CanSave(pg.draft), pg.draft.Saving.Get()} }, func(now saveState) {
-			Button("mobile-message-save", ButtonSpec{Variant: ButtonPrimary, Compact: true, Label: chat.SaveEdit, Loading: now.saving, Disabled: !now.can}).OnClick(func() {
-				if m, ok := s.messageNow(st, pg, chat.Edit); ok {
-					sh.open.Set(false)
-					chat.SaveDraft(st, phoneRunCall(st), pg.thread, m.ID)
-				}
-			})
-		})
-	})
-	messageBody(func() {
-		textBox("mobile-message-text", pg.draft.Text, "", "Message", 3, 8).AutoFocus().OnChange(func() { pg.draft.Edited = true })
 	})
 }

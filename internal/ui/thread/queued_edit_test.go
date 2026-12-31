@@ -162,7 +162,7 @@ func TestQueuedMessageWithAFileNeedsNoText(t *testing.T) {
 	a.click("Edit")
 	a.edits("")
 	a.click("Save to queue")
-	if hub.queue[0].EditID != "" || a.st.EditedQueued("th-1") != "" {
+	if hub.queue[0].EditID != "" || a.st.EditedMessage("th-1") != "" {
 		t.Errorf("the hub has %+v", hub.queue)
 	}
 }

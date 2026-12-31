@@ -91,10 +91,25 @@ func (s *AppState) ReadRollbackUndos(folder string) {
 // RollbackThread shows what changes in the folder of a thread if it goes back
 // to a checkpoint, the latest one without an ID, and does it if the user agrees.
 func (s *AppState) RollbackThread(threadID, checkpointID string, onRolledBack func()) {
-	s.askToRollBack(threadID, strings.TrimSpace(checkpointID), "", onRolledBack)
+	s.askToRollBack(rollbackAsk{threadID: threadID, checkpointID: strings.TrimSpace(checkpointID), onRolledBack: onRolledBack})
 }
 
-func (s *AppState) askToRollBack(threadID, checkpointID, note string, onRolledBack func()) {
+// RollbackForEdit asks whether the files of a thread go back to before the turn of
+// a message whose edited text is to be sent, and calls send if the user goes on. If
+// there is nothing to go back to, it doesn't ask.
+func (s *AppState) RollbackForEdit(threadID, messageID string, send func()) {
+	s.askToRollBack(rollbackAsk{threadID: threadID, messageID: messageID, onRolledBack: send})
+}
+
+// rollbackAsk is a question about a rollback. With messageID it is for an edit of
+// that message, and onRolledBack is also called if the user keeps the files.
+type rollbackAsk struct {
+	threadID, checkpointID, messageID, note string
+	onRolledBack                            func()
+}
+
+func (s *AppState) askToRollBack(a rollbackAsk) {
+	threadID, checkpointID := a.threadID, a.checkpointID
 	if threadID == "" || !s.beginRollback(threadID) {
 		return
 	}
@@ -114,7 +129,7 @@ func (s *AppState) askToRollBack(threadID, checkpointID, note string, onRolledBa
 			}
 		}
 		ask := func() error {
-			return hub.Call(ctx, protocol.MethodThreadRollbackPreview, protocol.ThreadRollbackParams{ThreadID: threadID, CheckpointID: checkpointID}, &p)
+			return hub.Call(ctx, protocol.MethodThreadRollbackPreview, protocol.ThreadRollbackParams{ThreadID: threadID, CheckpointID: checkpointID, BeforeMessageID: a.messageID}, &p)
 		}
 		err := ask()
 		if err != nil && isBoat && !asleep && strings.Contains(err.Error(), "Boat machine is asleep") {
@@ -127,6 +142,10 @@ func (s *AppState) askToRollBack(threadID, checkpointID, note string, onRolledBa
 		s.endRollback(threadID)
 		if connected.ID != "" {
 			s.UpsertHost(connected)
+		}
+		if a.messageID != "" {
+			s.askBeforeEdit(a, p, err)
+			return
 		}
 		switch {
 		case protocol.UnknownMethod(err):
@@ -147,20 +166,50 @@ func (s *AppState) askToRollBack(threadID, checkpointID, note string, onRolledBa
 			to = "checkpoint " + checkpointID
 		}
 		m := RollbackQuestion(p, to)
-		if note != "" {
-			m.Body = note + "\n\n" + m.Body
+		if a.note != "" {
+			m.Body = a.note + "\n\n" + m.Body
 		}
-		epoch := s.HubEpoch()
-		m.OnConfirm = func() {
-			if s.HubEpoch() != epoch {
-				s.PushToast(ToastWarning, "Nothing was done", "You switched to another hub since you were asked.")
-				return
-			}
-			s.rollBack(threadID, checkpointID, p, onRolledBack)
-		}
+		m.OnConfirm = s.ifSameHub(func() { s.rollBack(a, p) })
 		s.Modal = m
 		s.Touch(DomainModal)
 	})
+}
+
+// ifSameHub does what the user is asked about, unless it is another hub by then.
+func (s *AppState) ifSameHub(do func()) func() {
+	epoch := s.HubEpoch()
+	return func() {
+		if s.HubEpoch() != epoch {
+			s.PushToast(ToastWarning, "Nothing was done", "You switched to another hub since you were asked.")
+			return
+		}
+		do()
+	}
+}
+
+func (s *AppState) askBeforeEdit(a rollbackAsk, p protocol.ThreadRollbackPreview, err error) {
+	var m *ModalState
+	switch {
+	case protocol.UnknownMethod(err), err == nil && (p.CheckpointAt == nil || len(p.Files) == 0):
+		a.onRolledBack() // An older Nova can't say, or there is nothing to restore.
+		return
+	case err != nil:
+		m = &ModalState{Kind: "confirm", Title: "Send without restoring files?", ConfirmLabel: "Send",
+			Body:      "Nova can't tell which files changed since this message: " + rpcMessage(err) + "\n\nIf you send it, the files stay as they are now.",
+			OnConfirm: s.ifSameHub(a.onRolledBack)}
+	default:
+		m = RollbackQuestion(p, "the last checkpoint before this message, from "+p.CheckpointAt.Local().Format("Jan 2, 15:04"))
+		m.Title = "Restore " + count(len(p.Files), "file") + " too?"
+		m.ConfirmLabel = strings.Replace(m.ConfirmLabel, "Roll back", "Restore and send", 1)
+		m.Body = "The edited message replaces this one and what came after it. You can also take back what changed in the files since.\n\nIf you restore: " + m.Body
+		m.OnConfirm = s.ifSameHub(func() { s.rollBack(a, p) })
+		m.AltLabel, m.OnAlt = "Keep files and send", s.ifSameHub(a.onRolledBack)
+	}
+	if a.note != "" {
+		m.Body = a.note + "\n\n" + m.Body
+	}
+	s.Modal = m
+	s.Touch(DomainModal)
 }
 
 // RollbackQuestion names what a rollback changes.
@@ -218,7 +267,8 @@ func RollbackQuestion(p protocol.ThreadRollbackPreview, to string) *ModalState {
 	return m
 }
 
-func (s *AppState) rollBack(threadID, checkpointID string, p protocol.ThreadRollbackPreview, onRolledBack func()) {
+func (s *AppState) rollBack(a rollbackAsk, p protocol.ThreadRollbackPreview) {
+	threadID, onRolledBack := a.threadID, a.onRolledBack
 	if !s.beginRollback(threadID) {
 		return
 	}
@@ -232,7 +282,8 @@ func (s *AppState) rollBack(threadID, checkpointID string, p protocol.ThreadRoll
 		s.endRollback(threadID)
 		var rpcErr *protocol.RPCError
 		if errors.As(err, &rpcErr) && rpcErr.Code == protocol.ErrCodeConflict {
-			s.askToRollBack(threadID, checkpointID, "The files changed after you were asked, so nothing was rolled back yet.", onRolledBack)
+			a.note = "The files changed after you were asked, so nothing was rolled back yet."
+			s.askToRollBack(a)
 			return
 		}
 		if err != nil {
@@ -243,7 +294,11 @@ func (s *AppState) rollBack(threadID, checkpointID string, p protocol.ThreadRoll
 		s.setRollbackUndo(threadID, res.Undo)
 		body := count(len(p.Files), "file") + " went back to the checkpoint."
 		if res.Undo != nil {
-			s.PushToastAction(ToastSuccess, "Rolled back", body, "Undo", func() { s.UndoRollback(threadID, res.Undo.ID, onRolledBack) })
+			undone := onRolledBack
+			if a.messageID != "" {
+				undone = nil // It would send the edit again.
+			}
+			s.PushToastAction(ToastSuccess, "Rolled back", body, "Undo", func() { s.UndoRollback(threadID, res.Undo.ID, undone) })
 		} else {
 			s.PushToast(ToastSuccess, "Rolled back", body)
 		}

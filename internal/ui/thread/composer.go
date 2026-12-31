@@ -1074,7 +1074,7 @@ func renderQueueBox(st *state.AppState, threadID, key string, list func(string) 
 				return out
 			}
 			ui.For(indexedFn, func(it indexedQueued) string {
-				return it.qm.ID + it.qm.Error + it.qm.EditID + it.qm.Text + fmt.Sprint(st.EditedQueued(threadID) == it.qm.ID, st.CanEditQueued(threadID, it.qm))
+				return it.qm.ID + it.qm.Error + it.qm.EditID + it.qm.Text + fmt.Sprint(st.EditedMessage(threadID) == it.qm.ID, st.CanEditQueued(threadID, it.qm))
 			}, func(it indexedQueued) {
 				qm := it.qm
 				ui.Row().Key("qrow-"+qm.ID).
@@ -1086,9 +1086,9 @@ func renderQueueBox(st *state.AppState, threadID, key string, list func(string) 
 							Style(style.TextColor(func() style.Color { return pFn().Text }), style.SingleLine(true), style.Grow(1), style.Shrink(1), style.MinWidth(0))
 						renderQueuedImages(c, st, threadID, qm, func() novaTokens { return novaStyle(pFn()) })
 						if qm.EditID != "" {
-							theme.Label(theme.Small, state.EditedNote(st.EditedQueued(threadID) == qm.ID), theme.Roles.TextMuted).Style(style.NoShrink(true))
+							theme.Label(theme.Small, state.EditedNote(st.EditedMessage(threadID) == qm.ID), theme.Roles.TextMuted).Style(style.NoShrink(true))
 						}
-						if st.EditedQueued(threadID) == qm.ID {
+						if st.EditedMessage(threadID) == qm.ID {
 							return // Its actions are at the message box.
 						}
 						if st.CanEditQueued(threadID, qm) {
@@ -1385,12 +1385,17 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 		if trimmed == "" && len(cs.Attachments.Peek()) == 0 && len(cs.LinkedThreads.Peek()) == 0 && !composerUploadsPending(cs) && !st.EditKeepsFiles(opts.ThreadID) {
 			return false
 		}
-		if opts.ThreadID != "" && st.EditedQueued(opts.ThreadID) != "" {
+		if opts.ThreadID != "" && st.EditedMessage(opts.ThreadID) != "" {
 			text := trimmed
 			if prompt, ok := CommandPrompt(trimmed, SlashCommands(st, opts.ThreadID)); ok {
 				text = prompt
 			}
-			st.SaveQueuedEdit(opts.ThreadID, raw, protocol.ComposeMessageWithLinkedThreads(text, cs.LinkedThreads.Peek()))
+			text = protocol.ComposeMessageWithLinkedThreads(text, cs.LinkedThreads.Peek())
+			if st.EditsSent(opts.ThreadID) {
+				chat.SendEdit(st, threadRunCall(st), opts.ThreadID, raw, text)
+			} else {
+				st.SaveQueuedEdit(opts.ThreadID, raw, text)
+			}
 			return false // The message box changes once the hub has it.
 		}
 		if PlanWaits(st, opts.ThreadID, trimmed) {
@@ -1518,10 +1523,10 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 		}
 		editsFn := func() bool {
 			st.Track(state.DomainNav, state.DomainData)
-			return opts.ThreadID != "" && st.EditedQueued(opts.ThreadID) != ""
+			return opts.ThreadID != "" && st.EditedMessage(opts.ThreadID) != ""
 		}
 		hasContentFn := func() bool {
-			return !opts.disabled() && !cs.uploads.Get().Waits.Get() && draftedFn() && !(editsFn() && st.SavingQueuedEdit(opts.ThreadID))
+			return !opts.disabled() && !cs.uploads.Get().Waits.Get() && draftedFn() && !(editsFn() && st.SavingEdit(opts.ThreadID))
 		}
 		runningFn := func() bool { return opts.isRunning() && !opts.disabled() }
 
@@ -2147,7 +2152,7 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 					}, func() {
 						submitLabel := func() string {
 							if editsFn() {
-								return "Save to queue"
+								return st.SendEditLabel(opts.ThreadID)
 							}
 							return cmp.Or(opts.SubmitLabel, "Send")
 						}
@@ -2282,7 +2287,7 @@ func sendKey(st *state.AppState) string {
 // one way only.
 func otherDeliveryFor(st *state.AppState, cs *composerState, opts composerOptions) string {
 	switch {
-	case !opts.isRunning() || opts.disabled() || opts.OnSubmitAs == nil || !composerCanSteer(st, cs, opts.ThreadID) || st.EditedQueued(opts.ThreadID) != "":
+	case !opts.isRunning() || opts.disabled() || opts.OnSubmitAs == nil || !composerCanSteer(st, cs, opts.ThreadID) || st.EditedMessage(opts.ThreadID) != "":
 		return ""
 	case busyDeliveryFor(st, cs, opts.ThreadID) == "steer":
 		return "queue"

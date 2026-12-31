@@ -60,6 +60,24 @@ func TestThreadRollbackAndUndo(t *testing.T) {
 	if err := e.user.Call(ctx, protocol.MethodThreadRollbackPreview, protocol.ThreadRollbackParams{ThreadID: th.ID}, &p); err != nil || p.CheckpointID != cps[1].ID {
 		t.Fatalf("the latest is %q: %v", p.CheckpointID, err)
 	}
+	var said protocol.MessageListResult
+	if err := e.user.Call(ctx, protocol.MethodMessageList, protocol.MessageListParams{ThreadID: th.ID}, &said); err != nil {
+		t.Fatal(err)
+	}
+	before := []string{"", cps[0].ID} // The first turn has nothing before it.
+	for _, m := range said.Messages {
+		if m.Role != protocol.RoleUser {
+			continue
+		}
+		var p protocol.ThreadRollbackPreview
+		if err := e.user.Call(ctx, protocol.MethodThreadRollbackPreview, protocol.ThreadRollbackParams{ThreadID: th.ID, BeforeMessageID: m.ID}, &p); err != nil || p.CheckpointID != before[0] || (p.CheckpointAt != nil) != (before[0] != "") {
+			t.Fatalf("before %s is %+v, want %q: %v", m.ID, p, before[0], err)
+		}
+		before = before[1:]
+	}
+	if len(before) != 0 {
+		t.Fatalf("%d messages are missing in %+v", len(before), said.Messages)
+	}
 	if err := e.user.Call(ctx, protocol.MethodThreadRollbackPreview, ask, &p); err != nil {
 		t.Fatal(err)
 	}

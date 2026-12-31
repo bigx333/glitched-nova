@@ -901,6 +901,9 @@ type ThreadCompactParams struct {
 type ThreadRollbackParams struct {
 	ThreadID     string `json:"threadId"`
 	CheckpointID string `json:"checkpointId"` // A preview without it is of the latest.
+	// BeforeMessageID has a preview choose the last checkpoint from before the turn
+	// of that message.
+	BeforeMessageID string `json:"beforeMessageId,omitempty"`
 	// State is that of the ThreadRollbackPreview that the user agreed to. The
 	// machine refuses with ErrCodeConflict if the files have changed since.
 	State string `json:"state,omitempty"`
@@ -911,6 +914,7 @@ type ThreadRollbackParams struct {
 // ThreadRollbackPreview is what a rollback would do.
 type ThreadRollbackPreview struct {
 	CheckpointID string         `json:"checkpointId"` // "" if there is none to go back to
+	CheckpointAt *time.Time     `json:"checkpointAt,omitempty"` // An older Nova, which doesn't know BeforeMessageID, doesn't say it.
 	Files        []RollbackFile `json:"files,omitempty"`
 	Commits      int            `json:"commits,omitempty"` // made since the checkpoint; they stay in Git
 	Running      bool           `json:"running,omitempty"` // a run would be stopped

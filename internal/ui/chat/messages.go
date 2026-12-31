@@ -24,9 +24,6 @@ const (
 	PreviousVersion Action = "Previous version"
 	NextVersion     Action = "Next version"
 	AddToChat       Action = "Add to chat"
-
-	// SaveEdit is what sends an edited message.
-	SaveEdit = "Save & Branch"
 )
 
 const messageTimeout = 20 * time.Second
@@ -166,28 +163,45 @@ func SwitchVersion(st *state.AppState, run state.RunCall, threadID, messageID st
 	}, "Failed to switch version", nil)
 }
 
-// EditMessage makes text a new version of a message, which the agent answers.
-// Without text it does nothing. In the end done, if given, gets to know whether
-// the hub took the text.
-func EditMessage(st *state.AppState, run state.RunCall, threadID, messageID, text string, done func(ok bool)) {
-	text = strings.TrimSpace(text)
-	m := message(st, threadID, messageID)
-	if m == nil || text == "" {
-		if done != nil {
-			done(false)
-		}
+// SendEdit sends the edit of a sent message that is in the message box of a thread:
+// text, made of written, which is what the box holds. If the files changed since
+// that message, it asks first whether they go back too.
+func SendEdit(st *state.AppState, run state.RunCall, threadID, written, text string) {
+	messageID := st.EditedMessage(threadID)
+	if messageID == "" || st.SavingEdit(threadID) {
 		return
 	}
-	was := *m
-	now := time.Now()
-	if len(m.Versions) == 0 {
-		m.Versions = []protocol.MessageVersion{{VersionID: "v1", Index: 1, Text: m.Text, CreatedAt: m.CreatedAt}}
+	st.RollbackForEdit(threadID, messageID, func() {
+		if end := st.BeginSentEdit(threadID, messageID, written); end != nil {
+			EditMessage(st, run, threadID, messageID, text, end)
+		}
+	})
+}
+
+// EditMessage makes text a new version of a message, which the agent answers. In
+// the end done gets to know whether the hub took the text. The message may be one
+// that the app hasn't loaded.
+func EditMessage(st *state.AppState, run state.RunCall, threadID, messageID, text string, done func(ok bool)) {
+	if !state.IsSavedMessageID(messageID) {
+		done(false)
+		return
 	}
-	next := len(m.Versions) + 1
-	m.Versions = append(m.Versions, protocol.MessageVersion{VersionID: fmt.Sprintf("v%d", next), Index: next, Text: text, CreatedAt: now})
-	m.VersionCount, m.ActiveVersion = next, next
-	m.Text, m.UpdatedAt = text, now
-	change(st, st.WaitForAccessPick(threadID, run), st.MessageTimeout(threadID, messageTimeout), threadID, was, *m, protocol.MethodMessageEdit, protocol.MessageEditParams{
+	text = strings.TrimSpace(text)
+	was := protocol.Message{ID: messageID}
+	shown := was
+	if m := message(st, threadID, messageID); m != nil {
+		was = *m
+		now := time.Now()
+		if len(m.Versions) == 0 {
+			m.Versions = []protocol.MessageVersion{{VersionID: "v1", Index: 1, Text: m.Text, CreatedAt: m.CreatedAt}}
+		}
+		next := len(m.Versions) + 1
+		m.Versions = append(m.Versions, protocol.MessageVersion{VersionID: fmt.Sprintf("v%d", next), Index: next, Text: text, CreatedAt: now})
+		m.VersionCount, m.ActiveVersion = next, next
+		m.Text, m.UpdatedAt = text, now
+		shown = *m
+	}
+	change(st, st.WaitForAccessPick(threadID, run), st.MessageTimeout(threadID, messageTimeout), threadID, was, shown, protocol.MethodMessageEdit, protocol.MessageEditParams{
 		ThreadID: threadID, MessageID: messageID, Text: text,
 	}, "Failed to edit message", done)
 }
