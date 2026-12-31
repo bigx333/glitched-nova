@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -27,7 +28,9 @@ const threadSelectCols = `
 	t.diff_stat_json, t.context_usage_json, t.todos_json, t.pane_layout_json,
 	t.last_message_at, t.archived_at, t.created_at, t.updated_at, t.host_id,
 	t.speed, t.disposition, t.snoozed_until, t.cache_expires, t.last_turn_ended_at, t.access_before_plan,
-	COALESCE((SELECT NULLIF(json_extract(value_json, '$.defaultPermissions'), '') FROM settings WHERE key = '` + settingKeyPreferences + `'), 'supervised')`
+	COALESCE((SELECT NULLIF(json_extract(value_json, '$.defaultPermissions'), '') FROM settings WHERE key = '` + settingKeyPreferences + `'), 'supervised'),
+	COALESCE((SELECT r.status || ' ' || r.started_at FROM runs r WHERE r.thread_id = t.id ORDER BY r.ordinal DESC LIMIT 1), ''),
+	EXISTS (SELECT 1 FROM queued_messages q WHERE q.thread_id = t.id)`
 
 // --- Threads ---
 
@@ -521,9 +524,6 @@ func (s *Store) updateThread(ctx context.Context, p protocol.ThreadUpdateParams,
 		if p.Todos != nil {
 			thr.Todos = *p.Todos
 		}
-		if p.TodoChange != nil {
-			thr.Todos = p.TodoChange.Apply(thr.Todos)
-		}
 		if len(p.PaneLayoutJSON) > 0 {
 			thr.PaneLayoutJSON = p.PaneLayoutJSON
 		}
@@ -584,9 +584,7 @@ func (s *Store) updateThread(ctx context.Context, p protocol.ThreadUpdateParams,
 	if err != nil {
 		return protocol.Thread{}, err
 	}
-	thr, err := s.GetThread(ctx, p.ID)
-	thr.TodoChangeDone = err == nil && p.TodoChange != nil
-	return thr, err
+	return s.GetThread(ctx, p.ID)
 }
 
 // UpdateThreadRuntimeState updates execution status, active run ID, and attention flag.
@@ -3601,6 +3599,20 @@ func scanThread(r []any) protocol.Thread {
 	if len(r) > 40 {
 		_, thr.PlanEntry, _ = strings.Cut(asString(r[39]), " ")
 		thr.DefaultAccess = protocol.PermissionMode(asString(r[40]))
+	}
+	if len(r) > 42 {
+		status, started, _ := strings.Cut(asString(r[41]), " ")
+		thr.LastRunStatus = protocol.RunStatus(status)
+		if ns, err := strconv.ParseInt(started, 10, 64); err == nil {
+			thr.LastRunStartedAt = asTimePtr(ns)
+		}
+		if asBool(r[42]) {
+			thr.WaitingMessage = protocol.MessageHeld
+			switch thr.LastRunStatus { // The queue goes on when a run completed. Any other end holds it.
+			case protocol.RunStatusCompleted, protocol.RunStatusStarting, protocol.RunStatusRunning, protocol.RunStatusWaiting:
+				thr.WaitingMessage = protocol.MessageComing
+			}
+		}
 	}
 	return thr
 }

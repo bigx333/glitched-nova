@@ -2,6 +2,7 @@ package server_test
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
 	"testing"
 	"time"
@@ -11,7 +12,7 @@ import (
 )
 
 // The to-dos of a thread on another machine reach the hub's clients as its
-// agent changes them, and what a client ticks reaches that machine.
+// agent changes them. An app that can still change them is refused.
 func TestTodosOfAThreadOnAnotherMachine(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -57,19 +58,19 @@ func TestTodosOfAThreadOnAnotherMachine(t *testing.T) {
 	}
 	listed(todos)
 
-	// The agent added an item that the client has not seen: it stays.
-	more := append(slices.Clone(todos), protocol.TodoItem{ID: "3", Title: "Test", Status: "pending"})
-	if _, err := onBox.ThreadUpdate(ctx, protocol.ThreadUpdateParams{ID: th.ID, Todos: &more}); err != nil {
+	next := append(slices.Clone(todos), protocol.TodoItem{ID: "3", Title: "Test", Status: "pending"})
+	if _, err := onBox.ThreadUpdate(ctx, protocol.ThreadUpdateParams{ID: th.ID, Todos: &next}); err != nil {
 		t.Fatal(err)
 	}
-	ticked := slices.Clone(more)
-	ticked[0].Status = "completed"
-	got, err := cli.ThreadUpdate(ctx, protocol.ThreadUpdateParams{ID: th.ID, TodoChange: &protocol.TodoChange{Op: protocol.TodoChangeSet, Item: ticked[0]}})
-	if err != nil || !got.TodoChangeDone || !slices.Equal(got.Todos, ticked) {
-		t.Fatalf("the answer has %+v (%v), want %+v", got, err, ticked)
+	listed(next)
+
+	// As an older app sends it. After an error it doesn't send the whole list.
+	for _, change := range []string{`{"op":"set","item":{"id":"1","title":"Look","status":"completed"}}`, `{"op":"remove","item":{"id":"1","title":"Look"}}`} {
+		if _, err := cli.ThreadUpdate(ctx, protocol.ThreadUpdateParams{ID: th.ID, TodoChange: json.RawMessage(change)}); err == nil {
+			t.Errorf("the hub takes %s", change)
+		}
 	}
-	listed(ticked)
-	if got, err := onBox.ThreadGet(ctx, th.ID); err != nil || !slices.Equal(got.Todos, ticked) {
-		t.Errorf("the machine has %+v (%v), want %+v", got, err, ticked)
+	if got, err := onBox.ThreadGet(ctx, th.ID); err != nil || !slices.Equal(got.Todos, next) {
+		t.Errorf("the machine has %+v (%v), want %+v", got, err, next)
 	}
 }

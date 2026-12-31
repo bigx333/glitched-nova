@@ -265,6 +265,14 @@ func (t Thread) AtWork() bool {
 	return t.Status == ThreadStatusWorking || t.Status == ThreadStatusBackground || t.ActiveRunID != ""
 }
 
+// MessageWait is what becomes of a message that waits for a thread's agent.
+type MessageWait string
+
+const (
+	MessageComing MessageWait = "coming" // It starts a run by itself.
+	MessageHeld   MessageWait = "held"   // The user has to do something first.
+)
+
 // RunStatus represents the lifecycle state of a single agent run.
 type RunStatus string
 
@@ -393,39 +401,6 @@ type TodoItem struct {
 	Status string `json:"status"` // "pending" | "in_progress" | "completed" | "canceled"
 }
 
-const (
-	TodoChangeSet    = "set" // the status
-	TodoChangeAdd    = "add"
-	TodoChangeRemove = "remove"
-)
-
-// TodoChange changes one item of a thread's to-dos and leaves the rest as it is.
-type TodoChange struct {
-	Op    string   `json:"op"`
-	Index int      `json:"index"` // Where the item was shown. Agents name the items, so two can have one ID.
-	Item  TodoItem `json:"item"`
-}
-
-// Apply returns a copy of todos with the change. An item that is gone, or is
-// already as the change wants it, changes nothing.
-func (c TodoChange) Apply(todos []TodoItem) []TodoItem {
-	todos = append([]TodoItem{}, todos...)
-	same := func(t TodoItem) bool { return t.ID == c.Item.ID && t.Title == c.Item.Title }
-	i := c.Index
-	if i < 0 || i >= len(todos) || !same(todos[i]) {
-		i = slices.IndexFunc(todos, same)
-	}
-	switch {
-	case c.Op == TodoChangeAdd && i < 0:
-		todos = append(todos, c.Item)
-	case c.Op == TodoChangeSet && i >= 0:
-		todos[i].Status = c.Item.Status
-	case c.Op == TodoChangeRemove && i >= 0:
-		todos = slices.Delete(todos, i, i+1)
-	}
-	return todos
-}
-
 // Thread is the core conversation & workspace entity (Nova "Jam").
 type Thread struct {
 	ID                string          `json:"id"`
@@ -457,6 +432,16 @@ type Thread struct {
 	AttentionReason string            `json:"attentionReason,omitempty"`
 	Status          ThreadStatus      `json:"status"`
 	LastError       string            `json:"lastError,omitempty"`
+	// LastRunStatus is that of the latest run, also while it goes on. It is blank
+	// for a thread that never ran, or if the hub can't tell.
+	LastRunStatus RunStatus `json:"lastRunStatus,omitempty"`
+	// LastRunStartedAt is when that run began.
+	LastRunStartedAt *time.Time `json:"lastRunStartedAt,omitempty"`
+	// WaitingMessage says that the thread has a message that its agent hasn't got.
+	WaitingMessage MessageWait `json:"waitingMessage,omitempty"`
+	// AsksCaptain is set while the last that a crew thread told its Captain is a
+	// question without an answer.
+	AsksCaptain bool `json:"asksCaptain,omitempty"`
 	ActiveRunID     string            `json:"activeRunId,omitempty"`
 	ProviderID      string            `json:"providerId,omitempty"`
 	ModelID         string            `json:"modelId,omitempty"`
@@ -476,7 +461,6 @@ type Thread struct {
 	DiffStat        *DiffStat       `json:"diffStat,omitempty"`
 	ContextUsage    *ContextUsage   `json:"contextUsage,omitempty"`
 	Todos           []TodoItem      `json:"todos,omitempty"`
-	TodoChangeDone  bool            `json:"todoChangeDone,omitempty"` // Only in the answer to a TodoChange.
 	PaneLayoutJSON  json.RawMessage   `json:"paneLayoutJson,omitempty"`
 	CacheExpires    *time.Time        `json:"cacheExpires,omitempty"`
 	LastTurnEndedAt *time.Time        `json:"lastTurnEndedAt,omitempty"`
