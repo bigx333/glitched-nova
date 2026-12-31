@@ -31,7 +31,7 @@ func (b *limitBackend) Call(ctx context.Context, method string, params, out any)
 	return b.continueBackend.Call(ctx, method, params, out)
 }
 
-// The user can take back that a chat goes on at the reset, and have it go on after.
+// CHAT-28, CHAT-29. The user can take back that a chat goes on at the reset, and have it go on after.
 func TestChatAtAUsageLimit(t *testing.T) {
 	restore := thread.SetNowForTest(limitsNow)
 	t.Cleanup(func() { restore() })
@@ -79,6 +79,9 @@ func TestChatAtAUsageLimit(t *testing.T) {
 	shot("limit-continues")
 	press(chat.CancelAtReset)
 	shot("limit-waits")
+	if !tt.HasText("Claude Code: usage limit reached · resets " + reset.Local().Format("3:04 PM")) {
+		t.Errorf("no limit and reset time: %q", tt.Texts())
+	}
 	press(chat.ContinueAtReset)
 	if want := []bool{false, true}; len(b.chosen) != 2 || b.chosen[0].Continue != want[0] || b.chosen[1].Continue != want[1] || b.chosen[0].RunID != "r1" {
 		t.Fatalf("chosen %+v", b.chosen)
