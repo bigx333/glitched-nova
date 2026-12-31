@@ -123,7 +123,10 @@ func (r *Runner) CommitWith(ctx context.Context, dir, message string, o CommitOp
 		}
 	}
 	if rel == "" {
-		return r.commitStaging(ctx, dir, message, o, top, rel, nil)
+		if err := r.stageChanges(ctx, dir, top, rel, o.Paths, nil); err != nil {
+			return "", err
+		}
+		return r.commitStaged(ctx, dir, message, o, nil)
 	}
 	for _, p := range o.Paths {
 		if in, err := filepath.Rel(top, canonicalPathOfGone(resolveRelative(dir, p))); err == nil {
@@ -132,21 +135,22 @@ func (r *Runner) CommitWith(ctx context.Context, dir, message string, o CommitOp
 			}
 		}
 	}
-	var sha string
-	err := r.withIndex(ctx, dir, func(index map[string]string) error {
-		err := r.refuseStagedDataDir(ctx, top, rel, index)
-		if err == nil {
-			sha, err = r.commitStaging(ctx, dir, message, o, top, rel, index)
+	stage := func(index map[string]string) error {
+		if err := r.refuseStagedDataDir(ctx, top, rel, index); err != nil {
+			return err
 		}
+		return r.stageChanges(ctx, dir, top, rel, o.Paths, index)
+	}
+	var sha string
+	err := r.withPreparedIndex(ctx, dir, stage, func(index map[string]string) error {
+		var err error
+		sha, err = r.commitStaged(ctx, dir, message, o, index)
 		return err
 	})
 	return sha, err
 }
 
-func (r *Runner) commitStaging(ctx context.Context, dir, message string, o CommitOptions, top, rel string, env map[string]string) (string, error) {
-	if err := r.stageChanges(ctx, dir, top, rel, o.Paths, env); err != nil {
-		return "", err
-	}
+func (r *Runner) commitStaged(ctx context.Context, dir, message string, o CommitOptions, env map[string]string) (string, error) {
 	if _, err := r.runCommit(ctx, dir, message, o, env); err != nil {
 		if o.Sign {
 			err = fmt.Errorf("%w. The changes are staged", err)

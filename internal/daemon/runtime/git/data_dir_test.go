@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"glitched-nova/internal/daemon/gittest"
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/testscript"
 )
@@ -176,6 +177,38 @@ func TestCommitLeavesTrackedDataDirAlone(t *testing.T) {
 		if st, err := d.run.Status(t.Context(), d.top); err != nil || !st.Clean {
 			t.Errorf("status = %+v, %v", st, err)
 		}
+	}
+}
+
+func TestCommitKeepsTheIndexOnStagingFailure(t *testing.T) {
+	gittest.NoIdentity(t)
+	d := newDataDirRepo(t)
+	d.write("nova/readme.txt", "already staged\n")
+	d.git("add", "nova/readme.txt")
+	d.write("nova/new.txt", "new\n")
+	d.write("a.txt", "changed\n")
+	d.write(".git/info/attributes", "a.txt filter=fail\n")
+	d.git("config", "filter.fail.clean", "false")
+	d.git("config", "filter.fail.required", "true")
+	head, index := d.git("rev-parse", "HEAD"), d.git("ls-files", "-s")
+	ctx := Asked(t.Context())
+	if _, err := d.run.Commit(ctx, d.top, "all", nil); err == nil || !strings.Contains(err.Error(), "add -u") {
+		t.Fatalf("staging the tracked file: %v", err)
+	}
+	if got := d.git("ls-files", "-s"); got != index {
+		t.Errorf("index after failed staging = %q, want %q", got, index)
+	}
+
+	// Once staging succeeds, a signing failure leaves both changes staged.
+	d.write(".git/info/attributes", "")
+	if _, err := d.run.CommitWith(ctx, d.top, "signed", CommitOptions{Sign: true}); err == nil || !strings.Contains(err.Error(), "no key to sign with") {
+		t.Fatalf("signing without a key: %v", err)
+	}
+	if got := d.git("diff", "--cached", "--name-only"); got != "a.txt\nnova/new.txt\nnova/readme.txt" {
+		t.Errorf("staged after failed signing = %q", got)
+	}
+	if got := d.git("rev-parse", "HEAD"); got != head {
+		t.Errorf("HEAD moved to %s", got)
 	}
 }
 
