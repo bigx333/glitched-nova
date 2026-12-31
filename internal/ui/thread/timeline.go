@@ -531,7 +531,7 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 						st.Track(state.DomainData, state.DomainThreads)
 						st.TrackThreadMessages(threadID)
 						th, ok := st.FindThread(threadID)
-						return ok && th != nil && th.Status == protocol.ThreadStatusError && st.PendingLaunch(threadID) == nil
+						return ok && th != nil && th.Status == protocol.ThreadStatusError && st.PendingLaunch(threadID) == nil && chat.ErrorInChat(st, *th) == ""
 					}, func() {
 						renderThreadErrorBanner(st, cs, threadID)
 					})
@@ -2897,6 +2897,10 @@ func renderErrorRow(st *state.AppState, ts *chatViewState, threadID, key string,
 		}
 		return msgs[msgIdx].ID
 	}
+	isLast := func() bool { // why the thread rests with an error
+		th, ok := st.FindThread(threadID)
+		return ok && msgIDFn() != "" && chat.ErrorInChat(st, *th) == msgIDFn()
+	}
 	ui.Row().Key(key).
 		Style(
 			mygostyle.Width(mygostyle.Fill),
@@ -2910,7 +2914,14 @@ func renderErrorRow(st *state.AppState, ts *chatViewState, threadID, key string,
 		Children(func() {
 			ui.Row().Style(mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space8), mygostyle.Grow(1), mygostyle.MinWidth(0)).Children(func() {
 				theme.Icon("exclamationmark.triangle", theme.IconControl, theme.Roles.DangerInk).Style(mygostyle.NoShrink(true))
-				ts.mark(theme.Label(theme.Body, detail, theme.Roles.DangerInk).Style(mygostyle.Grow(1), mygostyle.Basis(0)), ui.Untrack(msgIDFn), chat.FindError)
+				ui.Column().Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0), mygostyle.Gap(theme.Space2)).Children(func() {
+					ts.mark(theme.Label(theme.Body, detail, theme.Roles.DangerInk), ui.Untrack(msgIDFn), chat.FindError)
+					ui.Show(isLast, func() { theme.Label(theme.Small, state.ErrorRecoveryHint(detail), theme.Roles.TextSecondary) })
+				})
+			})
+			ui.Show(func() bool { return isLast() && state.ErrorNeedsModelsSettings(detail) }, func() {
+				theme.Button(key+"-models", theme.ButtonSpec{Variant: theme.ButtonGhost, Size: theme.SizeCompact, Icon: "gearshape", Label: "Models & Providers"}).
+					OnClick(func() { st.Navigate(state.Route{Kind: state.RouteSettings, Section: "models"}) })
 			})
 			ui.Show(func() bool { return msgIDFn() != "" }, func() {
 				theme.Button(key+"-retry", theme.ButtonSpec{Variant: theme.ButtonGhost, Size: theme.SizeCompact, Label: "Retry"}).

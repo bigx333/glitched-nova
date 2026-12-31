@@ -772,6 +772,23 @@ func renderMobileErrorBubble(st *state.AppState, s *Shell, p theme.Palette, thre
 				Label(MetaStrong, "Run ended with an error.", theme.Roles.DangerInk)
 			})
 			s.find.Mark(Label(Body, detail, theme.Roles.TextSecondary), key, chat.FindError)
+			ui.DynamicOn(func() bool { // why the thread rests with an error
+				th, ok := chatThread(st, threadID)
+				return ok && msg.ID != "" && chat.ErrorInChat(st, *th) == msg.ID
+			}, func(isLast bool) {
+				if !isLast {
+					return
+				}
+				Label(Meta, state.ErrorRecoveryHint(detail), theme.Roles.TextMuted)
+				if state.ErrorNeedsModelsSettings(detail) {
+					Button("err-models-"+key, ButtonSpec{Variant: ButtonTonal, Icon: "gearshape", Label: "Models & Providers"}).
+						Style(mygostyle.Width(mygostyle.Fill)).
+						OnClick(func() {
+							mygo.Haptics.Selection()
+							s.openPage(settingsPage("models"), "")
+						})
+				}
+			})
 			if msg.ID != "" {
 				ui.DynamicOn(func() bool { return st.CanRetry(threadID) }, func(can bool) {
 					Button("err-retry-"+key, ButtonSpec{Label: "Retry", Disabled: !can}).OnClick(func() {
