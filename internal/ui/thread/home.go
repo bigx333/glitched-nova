@@ -75,11 +75,9 @@ func newHomeComposerState(st *state.AppState) *composerState {
 		left, ok = st.LeftNewThread()
 	}
 	if ok {
-		if cs.pendingStart = cs.takeDraft(st, state.NewThreadChat(left)).Start; cs.pendingStart == nil && left != "" {
-			cs.pendingStart = &protocol.ThreadCreateParams{ProjectID: left}
-		}
-	} else {
-		cs.takeDraft(st, state.NewThreadChat(snap.ProjectID))
+		cs.resume(cs.takeDraft(st, state.NewThreadChat(left)), left)
+	} else if d := cs.takeDraft(st, state.NewThreadChat(snap.ProjectID)); d.Start != nil && (preHost == "" || st.NormalizeLaunchHostID(d.Start.HostID) == snap.HostID) {
+		cs.resume(d, snap.ProjectID)
 	}
 	draft, anns := quotesIntoDraft(withPrompt(hydrated, cs.Draft.Peek()), quotes)
 	cs.Draft, cs.mountAnnotations = ui.NewSignal(draft), anns
@@ -152,14 +150,14 @@ func HomeView(st *state.AppState) ui.Element {
 		}
 	}, func(_, _ homeSyncKey) {
 		how, projectsKnown := draftPicked, len(st.Projects) > 0 || st.ProjectsListed
-		if hub := st.ActiveHub.ID; cs.place.hub == "" {
+		if hub := st.ActiveHub.Key(); cs.place.hub == "" {
 			cs.place.hub = hub
 		} else if hub != cs.place.hub {
 			// What was typed stays with the hub it was typed for.
 			left, _ := st.LeftNewThread()
 			d := st.Draft(state.NewThreadChat(left))
 			cs.place = &draftPlace{hub: hub, chat: state.NewThreadChat(left)}
-			cs.pendingStart = d.Start
+			cs.resume(d, left)
 			cs.loadDraft(d)
 		}
 		if preHost := consumeHomeHostID(st); preHost != "" {
@@ -168,7 +166,7 @@ func HomeView(st *state.AppState) ui.Element {
 			selectHomeHost(st, cs, hid)
 		}
 		hydrated, projID := consumeHomeComposeDraft(st)
-		if _, ok := st.LaunchHostOf(projID, cs.HostID.Peek()); ok && hydrated != "" {
+		if _, ok := st.LaunchHostOf(projID, cs.HostID.Peek()); ok && hydrated != "" && cs.place.chat != state.NewThreadChat(projID) {
 			cs.goToProject(st, projID)
 			cs.pendingStart, how = nil, draftStays
 		}

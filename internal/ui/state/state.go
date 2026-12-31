@@ -1807,7 +1807,7 @@ func (s *AppState) RemoveThread(id string) {
 	s.ForgetThread(id)
 	delete(s.ThreadErrors, id)
 	delete(s.UnsentMessages, id)
-	s.SetDraft(s.ActiveHub.ID, id, ComposerDraft{})
+	s.SetDraft("", id, ComposerDraft{})
 	delete(s.ActiveReplyActions, id)
 	for _, m := range s.ActiveMessages[id] {
 		delete(s.heldText, m.ID)

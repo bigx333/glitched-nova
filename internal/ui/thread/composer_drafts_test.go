@@ -337,6 +337,14 @@ func TestAPromptFromElsewhereLeavesWhatIsTyped(t *testing.T) {
 
 func TestADraftStaysWithItsHub(t *testing.T) {
 	a := openDraftApp(t, nil, true)
+	// Hubs opened by their address have no ID of their own.
+	a.st.SetDraft((state.HubProfileView{ID: "adhoc-remote", Address: "https://one"}).Key(), "th-1", state.ComposerDraft{Text: "x"})
+	a.st.ActiveHub = state.HubProfileView{ID: "adhoc-remote", Address: "https://two"}
+	if d := a.st.Draft("th-1"); !d.Empty() {
+		t.Fatalf("another hub has %+v", d)
+	}
+	a.st.ForgetHubDrafts("https://one")
+	a.st.ActiveHub = state.HubProfileView{ID: "hub-1", Name: "One"}
 	a.write("on one")
 	a.open("th-1")
 	a.write("in a thread of one")
@@ -373,5 +381,51 @@ func TestADraftStaysWithItsHub(t *testing.T) {
 	a.st.ForgetHubDrafts("hub-2")
 	if d := a.st.Drafts(); len(d) != 2 {
 		t.Errorf("after the other hub was removed: %+v", d)
+	}
+}
+
+// Where a draft was to run comes back with it, whichever way it is opened.
+func TestADraftComesBackWithItsWorkspace(t *testing.T) {
+	for name, open := range map[string]func(a *draftApp){
+		"picked": func(a *draftApp) { a.pickProject("Alpha", "Beta") },
+		"from an issue": func(a *draftApp) {
+			a.st.Navigate(state.Route{Kind: state.RouteNew, Query: "CAP-42", Project: "p-b"})
+			a.Frame()
+		},
+		"from an issue on another page": func(a *draftApp) {
+			a.open("th-1")
+			a.st.Navigate(state.Route{Kind: state.RouteNew, Query: "CAP-42", Project: "p-b"})
+			a.Frame()
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := openDraftApp(t, nil, true)
+			a.st.Hosts = []protocol.Host{{ID: "box", Name: "workshop", Kind: protocol.HostKindMachine, Enabled: true, Status: protocol.HostStatusOnline}}
+			a.st.Projects[1].Places = []protocol.ProjectPlace{{HostID: "box", RootPath: "/there"}}
+			a.st.SetDraft("", state.NewThreadChat("p-b"), state.ComposerDraft{Text: "for beta", Start: &protocol.ThreadCreateParams{ProjectID: "p-b", HostID: "box", WorktreeMode: "checkout"}})
+			a.st.Notify()
+			a.Frame()
+			open(a)
+			if err := a.Click("Start"); err != nil {
+				t.Fatal(err)
+			}
+			if got := a.backend.createdThreads; len(got) != 1 || got[0].ProjectID != "p-b" || got[0].HostID != "box" || got[0].WorktreeMode != "checkout" {
+				t.Errorf("started %+v", got)
+			}
+		})
+	}
+}
+
+// A project that was added by its address has no folder on any machine.
+func TestADraftForASandboxStaysWithItsProject(t *testing.T) {
+	a := openDraftApp(t, map[string]state.ComposerDraft{
+		"hub-1 " + state.NewThreadChat("p-c"): {Text: "in a sandbox", Start: &protocol.ThreadCreateParams{ProjectID: "p-c", HostID: "cloud:boat", WorktreeMode: "worktree"}},
+	}, false)
+	a.st.Projects = []protocol.Project{{ID: "p-a", Name: "Alpha", RootPath: "/alpha"}, {ID: "p-c", Name: "Gamma", RepoIdentity: "github.com/x/gamma"}}
+	a.st.Notify()
+	a.Frame()
+	a.holds("in a sandbox")
+	if _, ok := a.Find("Project: Gamma"); !ok {
+		t.Errorf("not in its project: %q", a.Texts())
 	}
 }

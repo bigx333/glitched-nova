@@ -3,7 +3,6 @@ package thread
 import (
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -15,7 +14,8 @@ import (
 // it was started in, so its file ends up there wherever the composer is by then.
 type draftPlace struct {
 	hub, chat string
-	scratch   bool // The user chose to work without a project.
+	host      string // that New thread was to run on, as last looked at
+	scratch   bool   // The user chose to work without a project.
 }
 
 // draftMove says what becomes of the draft as New thread goes to another project.
@@ -33,9 +33,8 @@ func (cs *composerState) unsent() state.ComposerDraft {
 	if links := cs.LinkedThreads.Get(); len(links) > 0 {
 		d.Links = links
 	}
-	_, d.Files = messageAttachments("", cs.Attachments.Get())
-	for i := range d.Files {
-		d.Files[i].CreatedAt = time.Time{} // It would differ each time.
+	for _, a := range cs.Attachments.Get() {
+		d.Files = append(d.Files, a.file())
 	}
 	if d.Start == nil && strings.HasPrefix(cs.place.chat, state.NewThreadChat("")) {
 		d.Start = cs.start()
@@ -62,12 +61,16 @@ func (cs *composerState) start() *protocol.ThreadCreateParams {
 // takeDraft gives a composer that isn't mounted yet the draft of chat.
 func (cs *composerState) takeDraft(st *state.AppState, chat string) state.ComposerDraft {
 	d := st.Draft(chat)
-	cs.place = &draftPlace{hub: st.ActiveHub.ID, chat: chat}
+	cs.place = &draftPlace{hub: st.ActiveHub.Key(), chat: chat, host: cs.HostID.Peek()}
 	cs.Draft = ui.NewSignal(d.Text)
 	cs.LinkedThreads = ui.NewSignalFunc(d.Links, slices.Equal)
 	cs.Attachments = ui.NewSignalFunc(composerFiles(d.Files), nil)
 	cs.PendingCaretEnd = d.Text != ""
 	return d
+}
+
+func (a composerAttachment) file() protocol.Attachment {
+	return protocol.Attachment{ID: a.ID, Filename: a.Filename, LocalPath: a.Path, MimeType: a.MimeType, Size: a.Size, SHA256: a.SHA256}
 }
 
 func composerFiles(files []protocol.Attachment) []composerAttachment {
@@ -108,7 +111,7 @@ func (cs *composerState) keepDraft(c *ui.Context, st *state.AppState) {
 		return st.Track(state.DomainNav, state.DomainData) + sentThumbsRev.Get() + sentCardsRev.Get() + uint64(len(cs.Attachments.Get()))
 	}, func(_, _ uint64) {
 		atts := cs.Attachments.Peek()
-		if st.ActiveHub.ID == cs.place.hub {
+		if st.ActiveHub.Key() == cs.place.hub {
 			atts = slices.Concat(atts, composerFiles(st.TakeDraftFiles(cs.place.chat)))
 		}
 		if filled := withPreviews(c, st, atts); !slices.Equal(filled, cs.Attachments.Peek()) {
@@ -119,8 +122,8 @@ func (cs *composerState) keepDraft(c *ui.Context, st *state.AppState) {
 
 func withPreviews(c *ui.Context, st *state.AppState, atts []composerAttachment) []composerAttachment {
 	atts = slices.Clone(atts)
-	_, files := messageAttachments("", atts)
-	for i, f := range files {
+	for i := range atts {
+		f := atts[i].file()
 		if atts[i].Thumb == nil {
 			atts[i].Thumb = sentAttachmentThumbCtx(c, st, f)
 		}
@@ -133,10 +136,8 @@ func withPreviews(c *ui.Context, st *state.AppState, atts []composerAttachment) 
 
 // attach adds an uploaded file to the draft that it was picked for.
 func (cs *composerState) attach(st *state.AppState, place *draftPlace, a composerAttachment) {
-	if place != nil && (cs.gone || place != cs.place || place.hub != st.ActiveHub.ID) {
-		_, files := messageAttachments("", []composerAttachment{a})
-		files[0].CreatedAt = time.Time{}
-		st.AddDraftFile(place.hub, place.chat, files[0])
+	if place != nil && (cs.gone || place != cs.place || place.hub != st.ActiveHub.Key()) {
+		st.AddDraftFile(place.hub, place.chat, a.file())
 		return
 	}
 	cs.Attachments.Update(func(prev []composerAttachment) []composerAttachment {
@@ -148,31 +149,41 @@ func (cs *composerState) attach(st *state.AppState, place *draftPlace, a compose
 
 // moveDraft shows the draft of the chosen project's next new thread.
 func (cs *composerState) moveDraft(st *state.AppState, how draftMove) {
-	scratch := cs.SkipProjectSetup.Peek()
+	defer func() { cs.place.host, cs.place.scratch = cs.HostID.Peek(), cs.SkipProjectSetup.Peek() }()
 	from, to := cs.place, state.NewThreadChat(cs.ProjectID.Peek())
 	if to == from.chat {
-		from.scratch = scratch
 		return
 	}
 	if from.chat == state.NewThreadChat("") && !from.scratch && how == draftPicked {
 		how = draftJoins // There was no project yet when it was written.
 	}
-	d, there := ui.Untrack(cs.unsent), st.Draft(to)
+	there := st.Draft(to)
 	if how == draftStays || how == draftPicked && !there.Empty() {
-		d.Start = st.Draft(from.chat).Start
-		st.SetDraft(from.hub, from.chat, d)
-		cs.place = &draftPlace{hub: from.hub, chat: to, scratch: scratch}
+		// What is left is kept already, as it was before the choice.
+		cs.place = &draftPlace{hub: from.hub, chat: to}
 		cs.loadDraft(there)
-		cs.runAs(st, there.Start)
+		if there.Start != nil && (how == draftStays || cs.HostID.Peek() == from.host) {
+			cs.startWith(st, there.Start)
+		} else if there.Start != nil {
+			cs.runAs(st, there.Start) // The machine was chosen just now.
+		}
 		return
 	}
+	d := ui.Untrack(cs.unsent)
 	st.SetDraft(from.hub, from.chat, state.ComposerDraft{})
-	from.chat, from.scratch = to, scratch
+	from.chat = to
 	if !there.Empty() {
 		d = state.JoinComposerDrafts(there, d)
 		cs.loadDraft(d)
 	}
 	st.SetDraft(from.hub, to, d)
+}
+
+// resume takes over where the new thread of d was to run, once that can be told.
+func (cs *composerState) resume(d state.ComposerDraft, projectID string) {
+	if cs.pendingStart = d.Start; d.Start == nil && projectID != "" {
+		cs.pendingStart = &protocol.ThreadCreateParams{ProjectID: projectID}
+	}
 }
 
 // startWith chooses where a new thread was to run. If its project is gone, the
@@ -185,7 +196,13 @@ func (cs *composerState) startWith(st *state.AppState, p *protocol.ThreadCreateP
 		cs.pickScratch()
 		return
 	}
-	if host, ok := st.LaunchHostOf(p.ProjectID, p.HostID); ok {
+	// A sandbox clones a project that has no folder on any machine.
+	host := st.NormalizeLaunchHostID(p.HostID)
+	ok := slices.ContainsFunc(st.ProjectsForHost(host), func(pr protocol.Project) bool { return pr.ID == p.ProjectID })
+	if !ok {
+		host, ok = st.LaunchHostOf(p.ProjectID, p.HostID)
+	}
+	if ok {
 		cs.goToProjectOn(st, p.ProjectID, host)
 		cs.runAs(st, p)
 	}
@@ -193,7 +210,7 @@ func (cs *composerState) startWith(st *state.AppState, p *protocol.ThreadCreateP
 
 // runAs sets the worktree and branch of p, which only mean something on its machine.
 func (cs *composerState) runAs(st *state.AppState, p *protocol.ThreadCreateParams) {
-	if p == nil || p.WorktreeMode == "" || p.ProjectID == "" || st.NormalizeLaunchHostID(p.HostID) != cs.HostID.Peek() {
+	if p.WorktreeMode == "" || p.ProjectID == "" || st.NormalizeLaunchHostID(p.HostID) != cs.HostID.Peek() {
 		return
 	}
 	cs.RunOn.Set(p.WorktreeMode)

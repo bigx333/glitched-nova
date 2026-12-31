@@ -2783,19 +2783,12 @@ func messageAttachments(threadID string, attachments []composerAttachment) ([]st
 	attIDs := make([]string, 0, len(attachments))
 	var atts []protocol.Attachment
 	for _, a := range attachments {
+		att := a.file()
+		att.ThreadID, att.CreatedAt = threadID, now
 		attIDs = append(attIDs, a.ID)
 		cacheSentThumb(a.ID, a.SHA256, a.Thumb)
 		cacheSentCard(a.ID, a.SHA256, a.Card)
-		atts = append(atts, protocol.Attachment{
-			ID:        a.ID,
-			ThreadID:  threadID,
-			Filename:  a.Filename,
-			LocalPath: a.Path,
-			MimeType:  a.MimeType,
-			Size:      a.Size,
-			SHA256:    a.SHA256,
-			CreatedAt: now,
-		})
+		atts = append(atts, att)
 	}
 
 	return attIDs, atts

@@ -27,6 +27,18 @@ func (d ComposerDraft) Empty() bool {
 	return strings.TrimSpace(d.Text) == "" && len(d.Links) == 0 && len(d.Files) == 0
 }
 
+// HubKey tells hubs apart in what is kept of them. Those opened by their address
+// alone all have the same ID.
+func HubKey(id, address string) string {
+	id, address = strings.TrimSpace(id), strings.TrimSpace(address)
+	if id == "adhoc-remote" && address != "" {
+		return address
+	}
+	return id
+}
+
+func (h HubProfileView) Key() string { return HubKey(h.ID, h.Address) }
+
 // DraftKey names the draft of a chat of a hub: a thread's ID, or on the desktop
 // the NewThreadChat of a project.
 func DraftKey(hubID, chat string) string { return hubID + " " + chat }
@@ -56,14 +68,17 @@ func (s *AppState) DraftKeyNow(key, hubID string) string {
 	return key
 }
 
-// MoveDrafts puts each draft of hubID under the key that it has by now.
-func MoveDrafts[T any](s *AppState, drafts map[string]T, hubID string, join func(a, b T) T) {
+// MoveDrafts puts each draft of hubID under the key that it has by now, and
+// reports whether that changed any.
+func MoveDrafts[T any](s *AppState, drafts map[string]T, hubID string, join func(a, b T) T) (moved bool) {
 	for key, d := range maps.Clone(drafts) {
 		if to := s.DraftKeyNow(key, hubID); to != key {
 			delete(drafts, key)
 			drafts[to] = join(drafts[to], d)
+			moved = true
 		}
 	}
+	return moved
 }
 
 // JoinComposerDrafts keeps what is in both drafts.
@@ -97,17 +112,23 @@ func (s *AppState) Drafts() map[string]ComposerDraft {
 
 // Draft is what was left unsent in a chat of the active hub.
 func (s *AppState) Draft(chat string) ComposerDraft {
-	MoveDrafts(s, s.drafts.byKey, s.ActiveHub.ID, JoinComposerDrafts)
-	key := DraftKey(s.ActiveHub.ID, chat)
+	s.moveDrafts()
+	key := DraftKey(s.ActiveHub.Key(), chat)
 	delete(s.drafts.arrived, key) // They are among its files.
 	return s.drafts.byKey[key]
 }
 
+func (s *AppState) moveDrafts() {
+	if MoveDrafts(s, s.drafts.byKey, s.ActiveHub.Key(), JoinComposerDrafts) {
+		s.draftsChanged()
+	}
+}
+
 // SetDraft keeps what a chat of a hub holds now, or nothing if d is empty.
 func (s *AppState) SetDraft(hubID, chat string, d ComposerDraft) {
-	hubID = cmp.Or(hubID, s.ActiveHub.ID)
+	hubID = cmp.Or(hubID, s.ActiveHub.Key())
 	key := DraftKey(hubID, chat)
-	if hubID == s.ActiveHub.ID {
+	if hubID == s.ActiveHub.Key() {
 		key = s.DraftKeyNow(key, hubID)
 		if _, id, _ := strings.Cut(key, " "); s.ThreadDeleted(id) {
 			d = ComposerDraft{}
@@ -141,8 +162,8 @@ func (s *AppState) draftsChanged() {
 // AddDraftFile adds a file whose upload ended after its composer was gone. One
 // that shows the chat again by now gets it from TakeDraftFiles.
 func (s *AppState) AddDraftFile(hubID, chat string, file protocol.Attachment) {
-	hubID = cmp.Or(hubID, s.ActiveHub.ID)
-	key := s.DraftKeyNow(DraftKey(hubID, chat), s.ActiveHub.ID)
+	hubID = cmp.Or(hubID, s.ActiveHub.Key())
+	key := s.DraftKeyNow(DraftKey(hubID, chat), s.ActiveHub.Key())
 	d := s.drafts.byKey[key]
 	d.Files = append(d.Files[:len(d.Files):len(d.Files)], file)
 	if s.drafts.arrived == nil {
@@ -155,7 +176,7 @@ func (s *AppState) AddDraftFile(hubID, chat string, file protocol.Attachment) {
 
 // TakeDraftFiles hands over the files that AddDraftFile added to a chat.
 func (s *AppState) TakeDraftFiles(chat string) []protocol.Attachment {
-	key := DraftKey(s.ActiveHub.ID, chat)
+	key := DraftKey(s.ActiveHub.Key(), chat)
 	files := s.drafts.arrived[key]
 	delete(s.drafts.arrived, key)
 	return files
@@ -167,7 +188,7 @@ func (s *AppState) LeftNewThread() (projectID string, ok bool) {
 	var newest time.Time
 	for key, d := range s.drafts.byKey {
 		hub, chat, _ := strings.Cut(key, " ")
-		if id, isNew := strings.CutPrefix(chat, newThreadChat); isNew && cmp.Or(hub, s.ActiveHub.ID) == s.ActiveHub.ID && (!ok || d.At.After(newest)) {
+		if id, isNew := strings.CutPrefix(chat, newThreadChat); isNew && cmp.Or(hub, s.ActiveHub.Key()) == s.ActiveHub.Key() && (!ok || d.At.After(newest)) {
 			projectID, newest, ok = id, d.At, true
 		}
 	}

@@ -163,7 +163,7 @@ func (m *HubManager) LoadInitialProfiles() {
 			break
 		}
 	}
-	cacheKey := hubCacheKey(activeID, activeAddr)
+	cacheKey := state.HubKey(activeID, activeAddr)
 	var (
 		cachedWS    client.ClientWorkspaceCache
 		hasCachedWS bool
@@ -449,7 +449,7 @@ func (m *HubManager) connectTargetLocked(ctx context.Context, target client.HubP
 		return nil
 	}(), target.ID)
 
-	cacheKey := hubCacheKey(target.ID, target.Address)
+	cacheKey := state.HubKey(target.ID, target.Address)
 	var (
 		cachedWS    client.ClientWorkspaceCache
 		hasCachedWS bool

@@ -1,6 +1,10 @@
 package state
 
-import "testing"
+import (
+	"testing"
+
+	"glitched-nova/internal/protocol"
+)
 
 // What is typed while a thread is being set up goes on in the thread.
 func TestADraftFollowsItsLaunch(t *testing.T) {
@@ -12,10 +16,11 @@ func TestADraftFollowsItsLaunch(t *testing.T) {
 	if d := s.Draft(pending); d.Text != "and then" {
 		t.Fatalf("while it starts: %+v", d)
 	}
-	delete(s.PendingLaunches, pending)
-	s.launchedThreads = map[string]string{pending: "th-1"}
-	if d := s.Draft("th-1"); d.Text != "and then" {
-		t.Fatalf("the thread has %+v", d)
+	saved := false
+	s.LoadDrafts(s.Drafts(), func() { saved = true })
+	s.ApplyLaunch(protocol.Launch{ID: pending, Rev: 1, Status: protocol.LaunchDone, Thread: &protocol.Thread{ID: "th-1"}})
+	if d := s.Drafts()["hub-1 th-1"]; d.Text != "and then" || !saved {
+		t.Fatalf("the thread has %+v, saved %v", d, saved)
 	}
 	// The composer of the launch goes after that.
 	s.SetDraft("hub-1", pending, ComposerDraft{Text: "and then this"})
