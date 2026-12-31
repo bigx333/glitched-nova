@@ -83,7 +83,7 @@ func (s *Store) SetProjectFolder(ctx context.Context, c ProjectFolder) error {
 					continue
 				}
 				where, whose = ` WHERE kind = ?`, []any{EffectCheckpointCapture}
-				set, end = `payload_json = json_set(payload_json, '$.worktreePath', `, `)`
+				set, end = `payload_json = json_set(payload_json, '$.folder', `, `)`
 			}
 			rows, err := w.Query(ctx, `SELECT DISTINCT `+t.column+` FROM `+t.table+where, whose...)
 			if err != nil {

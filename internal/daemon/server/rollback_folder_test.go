@@ -144,3 +144,37 @@ func TestRollbackLeavesACopyAlone(t *testing.T) {
 		t.Errorf("%v", err)
 	}
 }
+
+// A link can lead to another folder later. The files are those of the one it led to,
+// unless that was moved and the link follows it.
+func TestRollbackBehindALink(t *testing.T) {
+	t.Parallel()
+	f := newFolderFixture(t)
+	link, other := f.at("link"), f.at("other")
+	point := func(to string) {
+		t.Helper()
+		_ = os.Remove(link)
+		if err := os.Symlink(to, link); err != nil {
+			t.Fatal(err)
+		}
+	}
+	point(f.old)
+	th := must[*protocol.Thread](t, "thread")(f.user.ThreadCreate(t.Context(), protocol.ThreadCreateParams{
+		ProjectID: f.project.ID, Title: "T", WorktreeMode: "checkout", WorktreePath: link, ProviderID: "mock", ModelID: "mock-sonnet"}))
+	if th.WorktreePath != link {
+		t.Fatalf("the thread is in %s, so this tests nothing", th.WorktreePath)
+	}
+	f.worked(th, f.old)
+	f.git(f.old, "worktree", "add", "-q", other)
+	f.write(other, "of the other")
+	point(other)
+	_, err := f.preview(th.ID, "")
+	f.refused(err, "These files belong to "+f.old+",")
+
+	to := f.move("old", "new")
+	point(to)
+	f.write(to, "two")
+	f.rollBack(th.ID)
+	f.has(to, "one")
+	f.has(other, "of the other")
+}

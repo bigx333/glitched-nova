@@ -39,13 +39,16 @@ func (e *Engine) rollbackTarget(ctx context.Context, thread protocol.Thread, che
 		if !e.git.SnapshotUsable(ctx, dir, cp.StorePath, cp.TreeSHA) {
 			return t, fmt.Errorf("%w: this older snapshot may have files of it, so no file was changed", git.ErrDataDir)
 		}
-		made, err := e.store.CheckpointFolder(ctx, cp)
+		made, name, err := e.store.CheckpointFolder(ctx, cp)
 		if err != nil {
 			return t, err
 		}
-		if made != "" && !e.git.SameCheckout(ctx, made, dir) {
+		_, statErr := os.Stat(made)
+		gone := errors.Is(statErr, os.ErrNotExist)
+		// If it is gone, a link that led to it may lead to where it was moved.
+		if made != "" && !e.git.SameCheckout(ctx, made, dir) && !(gone && name != made && git.SameFolder(name, dir)) {
 			msg := "These files belong to " + made + ", where this thread worked then. "
-			if _, err := os.Stat(made); errors.Is(err, os.ErrNotExist) {
+			if gone {
 				msg += "That folder isn't there any more, so they can't be rolled back."
 			} else {
 				msg += "Move the thread back there to roll them back."
