@@ -2117,6 +2117,15 @@ func (s *Server) mayStay(sb *protocol.HostSandboxMeta, health protocol.HealthSta
 	return sb == nil || !sb.SetupFailed || health.ActiveRuns > 0 || health.ActiveTerminals > 0
 }
 
+// novadCanStay reports whether the novad of a machine that is marked for a setup
+// can be used without one. The caller holds the machine's lock.
+func (s *Server) novadCanStay(ctx context.Context, h protocol.Host) bool {
+	probeCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	health, err := s.hosts.ProbeHostHealth(probeCtx, h.ID)
+	return err == nil && health.Ready && s.mayStay(h.Sandbox, health) && !s.lockedOut(ctx, h.ID)
+}
+
 // wakeSandboxHost is wired into hosts.Manager.Config.SandboxWaker so connecting
 // or proxying to a stopped sandbox host automatically starts the sandbox,
 // re-bootstraps novad when needed, and resolves its fresh novad endpoint. It
@@ -2145,10 +2154,7 @@ func (s *Server) wakeSandboxHost(ctx context.Context, host protocol.Host) (func(
 	}
 	if host.Sandbox.NeedsBootstrap && host.Sandbox.SandboxState == sandbox.StateRunning {
 		// If the previous daemon survived a resume, do not restart it.
-		probeCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
-		health, err := s.hosts.ProbeHostHealth(probeCtx, host.ID)
-		cancel()
-		if err == nil && health.Ready && s.mayStay(host.Sandbox, health) && !s.lockedOut(ctx, host.ID) {
+		if s.novadCanStay(ctx, host) {
 			return func(*protocol.Host) {}, nil
 		}
 	}

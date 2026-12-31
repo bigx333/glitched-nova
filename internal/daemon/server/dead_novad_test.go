@@ -3,12 +3,15 @@ package server_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"glitched-nova/internal/daemon/accountpool"
 	"glitched-nova/internal/daemon/captaintest"
+	"glitched-nova/internal/daemon/hosts"
 	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/daemon/sandbox"
 	"glitched-nova/internal/daemon/server"
@@ -22,6 +25,7 @@ const askPort = "/proc/net/tcp"
 type deadBox struct {
 	*tokenHub
 	now    time.Time
+	takes  time.Duration // How long each setup takes.
 	starts int32
 }
 
@@ -48,7 +52,8 @@ func (d *deadBox) passes(n int) int {
 	before := d.box.bootstraps()
 	for range n {
 		d.now = d.now.Add(30 * time.Second)
-		d.hub.RestartDeadNovadsForTest(d.t.Context(), d.now)
+		setups := d.box.bootstraps()
+		d.hub.RestartDeadNovadsForTest(d.t.Context(), func() time.Time { return d.now.Add(time.Duration(d.box.bootstraps()-setups) * d.takes) })
 	}
 	return d.box.bootstraps() - before
 }
@@ -95,7 +100,6 @@ func TestHubLeavesADeadNovadToItsNextUse(t *testing.T) {
 }
 
 func TestRestartsThatFailComeWithPauses(t *testing.T) {
-	t.Cleanup(server.SetRepairTimeForTest(0))
 	d := newDeadBox(t, true)
 	d.box.onLaunch(func(func()) {})
 	d.box.answers.Store(".result", "failed: made up")
@@ -215,36 +219,70 @@ func TestMessageStartsADeadNovad(t *testing.T) {
 	}
 }
 
-// The user stops the machine right after the hub has started its novad for a
-// message. It stays stopped, and the message goes once it is started again.
+// The user stops the machine while the hub gets it ready for a message. That
+// attempt must not wake it again, whatever it does next.
 func TestMessageWakesNoMachineThatWasStoppedMeanwhile(t *testing.T) {
-	h := newTokenHub(t)
-	th, err := h.cli.ThreadCreate(t.Context(), protocol.ThreadCreateParams{HostID: h.hostID, WorktreeMode: "scratch", Title: "work", ProviderID: "mock", ModelID: "mock-model"})
-	if err != nil {
-		t.Fatal(err)
+	for _, tc := range []struct {
+		step string
+		dead bool
+	}{{"repaired", true}, {"prepared", true}, {"connected", true}, {"prepared", false}, {"connected", false}} {
+		t.Run(fmt.Sprintf("%s, dead %v", tc.step, tc.dead), func(t *testing.T) {
+			h := newTokenHub(t)
+			th, err := h.cli.ThreadCreate(t.Context(), protocol.ThreadCreateParams{HostID: h.hostID, WorktreeMode: "scratch", Title: "work", ProviderID: "mock", ModelID: "mock-model"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			h.hub.SetWaitingPauses(time.Hour)
+			if tc.dead {
+				h.disconnect()
+				h.box.stop()
+				h.box.answers.Store(askPort, "nova-port:nobody\n")
+			}
+			starts := h.box.startCalls.Load()
+			var once sync.Once
+			h.hub.AtStepForTest(func(step string) {
+				if step == tc.step {
+					once.Do(h.sleep)
+				}
+			})
+			ended := h.hub.DeliverOnceForTest(t.Context(), h.hostID, protocol.MessageSendParams{ThreadID: th.ID, Text: "are you there", CommandID: "cmd_stop"})
+			if got := h.box.startCalls.Load() - starts; got != 0 || h.sandboxMeta().SandboxState != sandbox.StateStopped {
+				t.Errorf("the machine was woken %d times, and is %s", got, h.sandboxMeta().SandboxState)
+			}
+			if !errors.Is(ended, hosts.ErrAsleep) {
+				t.Errorf("the attempt ended with %v", ended)
+			}
+		})
 	}
-	h.disconnect()
-	h.box.stop()
-	h.box.answers.Store(askPort, "nova-port:nobody\n")
-	starts := h.box.startCalls.Load()
-	h.hub.AfterRepairForTest(h.sleep)
-	if _, err := h.cli.MessageSend(t.Context(), protocol.MessageSendParams{ThreadID: th.ID, Text: "are you there"}); err != nil {
-		t.Fatal(err)
+}
+
+// It isn't clear what runs on a machine that is marked for a setup. Nothing else may
+// set it up then.
+func TestUnclearMachineIsNotSetUp(t *testing.T) {
+	d := newDeadBox(t, false)
+	d.passes(3)
+	before := d.box.bootstraps()
+	for _, answer := range []string{"nova-port:unclear\n", "sh: something else", "nova-port:other python3\n"} {
+		d.box.answers.Store(askPort, answer)
+		if err := d.hub.PrepareMessageHostForTest(t.Context(), d.hostID); err == nil || d.box.bootstraps() != before || d.box.startCalls.Load() != d.starts {
+			t.Errorf("%q: %v, set up %d times, woken %d times", answer, err, d.box.bootstraps()-before, d.box.startCalls.Load()-d.starts)
+		}
 	}
-	waitUntil(t, "the message to give up", func() bool {
-		waiting, err := h.hub.Store().WaitingMessages(t.Context(), th.ID)
-		return err == nil && len(waiting) == 1 && strings.Contains(waiting[0].Shown.Error, "was stopped before")
-	})
-	if got := h.box.startCalls.Load() - starts; got != 0 {
-		t.Errorf("the machine was woken %d times", got)
+}
+
+// A novad that a mark calls dead, but that runs, needs no setup.
+func TestMarkedNovadThatAnswersIsUsed(t *testing.T) {
+	d := newDeadBox(t, false)
+	d.passes(3)
+	d.box.restart()
+	d.box.answers.Store(askPort, "nova-port:novad\n")
+	before := d.box.bootstraps()
+	if err := d.hub.PrepareMessageHostForTest(t.Context(), d.hostID); err != nil || d.box.bootstraps() != before || d.box.startCalls.Load() != d.starts {
+		t.Errorf("%v, set up %d times, woken %d times", err, d.box.bootstraps()-before, d.box.startCalls.Load()-d.starts)
 	}
-	if err := h.start(); err != nil {
-		t.Fatal(err)
+	if h := d.row(); h.Status != protocol.HostStatusOnline || h.Sandbox.NeedsBootstrap {
+		t.Errorf("after that: %s, %+v", h.Status, h.Sandbox)
 	}
-	waitUntil(t, "the message", func() bool {
-		waiting, err := h.hub.Store().WaitingMessages(t.Context(), th.ID)
-		return err == nil && len(waiting) == 0
-	})
 }
 
 // Messages wait for several machines when the hub starts, and the watcher may be
@@ -278,12 +316,21 @@ func TestHubStartsDeadNovadsOneAtATime(t *testing.T) {
 
 func TestHubStartsNoNovadWhereADeleteIsAtWork(t *testing.T) {
 	d := newDeadBox(t, true)
+	before := d.box.bootstraps()
 	unlock, ok := d.hub.TryLockDeleteForTest(d.id)
 	if !ok {
 		t.Fatal("something deletes it")
 	}
 	if d.passes(4) != 0 {
 		t.Error("novad was set up on a machine that is being deleted")
+	}
+	// Marked too, a message must not set it up either.
+	d.hub.NoteSetupFailedForTest(t.Context(), d.hostID)
+	if err := d.hub.PrepareMessageHostForTest(t.Context(), d.hostID); err == nil || !strings.Contains(err.Error(), "being deleted") {
+		t.Errorf("a message to a machine that is being deleted: %v", err)
+	}
+	if got := d.box.bootstraps(); got != before || d.box.startCalls.Load() != d.starts {
+		t.Errorf("a message set it up %d times and woke it %d times", got-before, d.box.startCalls.Load()-d.starts)
 	}
 	unlock()
 	d.box.onLaunch(func(run func()) {
@@ -299,8 +346,8 @@ func TestHubStartsNoNovadWhereADeleteIsAtWork(t *testing.T) {
 }
 
 func TestPauseBeginsAfterTheRestart(t *testing.T) {
-	t.Cleanup(server.SetRepairTimeForTest(75 * time.Second))
 	d := newDeadBox(t, true)
+	d.takes = 75 * time.Second
 	d.box.onLaunch(func(func()) {})
 	d.box.answers.Store(".result", "failed: made up")
 	if n := d.passes(3); n != 1 {

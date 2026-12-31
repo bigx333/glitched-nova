@@ -24,11 +24,12 @@ func WhoHasPort(port int, exec func(protocol.SandboxExecParams) (protocol.Sandbo
 		TimeoutSeconds: 10,
 		// Column 2 is the local address, 4 the state and 10 the socket.
 		// A socket for every IPv6 address may be for IPv4 too or not, which only a
-		// connection shows.
+		// connection shows, and that only if no socket for IPv4 has the port.
 		Command: fmt.Sprintf(`cat /proc/net/tcp > /dev/null || exit 1; `+
-			`refused() { LC_ALL=C timeout 3 bash -c 'exec 3<>/dev/tcp/127.0.0.1/%[3]d' 2>&1 </dev/null | grep -q 'Connection refused'; }; s=$(cat /proc/net/tcp /proc/net/tcp6 2>/dev/null | while read -r _ at _ st _ _ _ _ _ i _; do `+
-			`case "$st $at" in "0A 0100007F:%[1]s"|"0A 00000000:%[1]s"|"0A 0000000000000000FFFF00000100007F:%[1]s") echo "$i";; `+
-			`"0A 00000000000000000000000000000000:%[1]s") refused || echo "$i";; esac; done); `+
+			`all=$(cat /proc/net/tcp /proc/net/tcp6 2>/dev/null | while read -r _ at _ st _ _ _ _ _ i _; do `+
+			`case "$st $at" in "0A 0100007F:%[1]s"|"0A 00000000:%[1]s"|"0A 0000000000000000FFFF00000100007F:%[1]s") echo "4 $i";; `+
+			`"0A 00000000000000000000000000000000:%[1]s") echo "6 $i";; esac; done); s=$(echo "$all" | sed -n 's/^4 //p'); `+
+			`if [ -z "$s" ] && ! LC_ALL=C timeout 3 bash -c 'exec 3<>/dev/tcp/127.0.0.1/%[3]d' 2>&1 </dev/null | grep -q 'Connection refused'; then s=$(echo "$all" | sed -n 's/^6 //p'); fi; `+
 			`if [ -z "$s" ]; then echo %[2]snobody; exit 0; fi; `+
 			`for i in $s; do for d in /proc/[0-9]*; do if ls -l "$d/fd" 2>/dev/null | grep -qF "socket:[$i]"; then `+
 			`case "$(readlink "$d/exe")" in */novad|*"/novad (deleted)") echo %[2]snovad; exit 0;; esac; other=$(cat "$d/comm"); fi; done; done; `+

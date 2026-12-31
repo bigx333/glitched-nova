@@ -417,7 +417,7 @@ type Server struct {
 	setupsLookedAt        sync.Map // host IDs, see findOldNovads
 	novadWatches          sync.Map // *novadWatch by host ID
 	novadRepair           chan struct{} // holds a value during repairNovad
-	afterRepairForTest    func()
+	atStepForTest         func(step string)
 	sandboxPrefRaisedAt   time.Time
 	sandboxPrefRaisedVer  uint64
 	beforeIdleStopForTest func(hostID string)
@@ -1130,7 +1130,8 @@ func (s *Server) Start(ctx context.Context) error {
 
 	// Sandboxes get their time, their connection, and their stop when idle
 	// (default 30s tick).
-	for _, pass := range []func(context.Context, time.Time){s.renewBoats, s.meetSandboxes, s.findOldNovads, s.restartDeadNovads, s.reapIdleSandboxesOnce} {
+	for _, pass := range []func(context.Context, time.Time){s.renewBoats, s.meetSandboxes, s.findOldNovads, s.reapIdleSandboxesOnce,
+		func(ctx context.Context, _ time.Time) { s.restartDeadNovads(ctx, time.Now) }} {
 		s.serveWG.Go(func() { s.sandboxLoop(bgCtx, pass) })
 	}
 	s.serveWG.Go(func() { s.github.watch(bgCtx) })

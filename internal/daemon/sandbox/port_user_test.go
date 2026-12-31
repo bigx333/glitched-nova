@@ -2,6 +2,8 @@ package sandbox
 
 import (
 	"bufio"
+	"errors"
+	"fmt"
 	"net"
 	"os"
 	"os/exec"
@@ -96,6 +98,63 @@ func TestWhoHasPort(t *testing.T) {
 			}
 		})
 	}
+}
+
+// One program has the port for IPv4 and another one for IPv6 only. The first counts.
+func TestWhoHasPortForIPv4(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("sandboxes run Linux")
+	}
+	for _, tc := range []struct {
+		v4, v6 string
+		want   PortUser
+	}{
+		{"some-server", "novad", PortUser{Program: "some-server"}},
+		{"novad", "some-server", PortUser{Novad: true}},
+	} {
+		addr := holdPort(t, tc.v4, "tcp", "127.0.0.1:0")
+		holdPort(t, tc.v6, "tcp6", fmt.Sprintf("[::]:%d", addr.Port))
+		shell := &localShellAdapter{home: t.TempDir()}
+		got, err := WhoHasPort(addr.Port, func(p protocol.SandboxExecParams) (protocol.SandboxExecResult, error) {
+			return shell.Exec(t.Context(), nil, "bx", p)
+		})
+		if err != nil || got != tc.want {
+			t.Errorf("%s with %s on IPv6: %+v, %v, want %+v", tc.v4, tc.v6, got, err, tc.want)
+		}
+	}
+}
+
+// holdPort runs a copy of this test as program, which listens on addr.
+func holdPort(t *testing.T, program, network, addr string) *net.TCPAddr {
+	t.Helper()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(self)
+	exe := filepath.Join(t.TempDir(), program)
+	if err = errors.Join(err, os.WriteFile(exe, data, 0o755)); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(exe, "-test.run=^TestPortHolder$")
+	cmd.Env = append(os.Environ(), "NOVA_TEST_HOLD_PORT="+addr, "NOVA_TEST_HOLD_NETWORK="+network)
+	out, err := cmd.StdoutPipe()
+	if err == nil {
+		err = cmd.Start()
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+	line, err := bufio.NewReader(out).ReadString('\n')
+	if err != nil {
+		t.Fatal(err)
+	}
+	at, err := net.ResolveTCPAddr("tcp", strings.TrimSpace(strings.TrimPrefix(line, "at ")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return at
 }
 
 func TestWhoHasPortWithoutAnAnswer(t *testing.T) {

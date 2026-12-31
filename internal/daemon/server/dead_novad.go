@@ -22,8 +22,6 @@ var (
 	deadNovadPauses = []time.Duration{time.Minute, 5 * time.Minute, 15 * time.Minute, 30 * time.Minute}
 	// deadNovadHealthy is how long a novad has to answer for the pauses to start over.
 	deadNovadHealthy = 10 * time.Minute
-
-	timeSince = time.Since
 )
 
 // novadWatch is what the hub saw of the novad in a sandbox. Only
@@ -38,9 +36,28 @@ type novadWatch struct {
 // errNotStarted is a sandbox that runs, without a novad.
 var errNotStarted = errors.New("novad could not be started")
 
-// errStoppedMeanwhile is a sandbox that was put to sleep after the hub had started
-// its novad again for a message. That must not wake it.
-var errStoppedMeanwhile = protocol.NewRPCError(protocol.ErrCodeUnavailable, "The machine was stopped before the message could be sent. Start the machine or send the message again.", false)
+var errMachineBusy = protocol.NewRPCError(protocol.ErrCodeUnavailable, "The machine is being deleted.", true)
+
+// repairReason is for whom repairNovad looks at a machine.
+type repairReason int
+
+const (
+	repairForNobody  repairReason = iota // Only the next use may set novad up.
+	repairForWaiting                     // The watcher starts a dead one.
+	repairForUse                         // Something is about to use the machine.
+)
+
+// repairResult is what repairNovad found or did. The machine can be used after
+// repairNotNeeded and repairDone. The others come with an error.
+type repairResult int
+
+const (
+	repairUnknown   repairResult = iota // It isn't clear, novad didn't start, or the machine doesn't run.
+	repairBusy                          // It is being deleted.
+	repairNotNeeded                     // Novad runs. It may still be slow.
+	repairDone
+	repairLeft // Novad is dead, and marked for the next use.
+)
 
 // portTakenError is another program where novad should listen.
 type portTakenError struct{ program string }
@@ -52,11 +69,10 @@ func (e *portTakenError) Error() string {
 // restartDeadNovads looks for the Boat machines that run without their novad. The
 // next use of such a machine sets it up again. If somebody waits for it, the hub
 // does that by itself. It never wakes a machine, and gives none more time.
-func (s *Server) restartDeadNovads(ctx context.Context, now time.Time) {
+func (s *Server) restartDeadNovads(ctx context.Context, clock func() time.Time) {
 	if s.cfg.SkipSandboxBootstrap {
 		return
 	}
-	began := time.Now()
 	s.eachRunningSandbox(ctx, func(h protocol.Host) {
 		if h.Sandbox.ProviderID != protocol.SandboxProviderBoat || h.Status == protocol.HostStatusProvisioning {
 			return
@@ -66,6 +82,7 @@ func (s *Server) restartDeadNovads(ctx context.Context, now time.Time) {
 		probeCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
 		_, err := s.hosts.ProbeHostHealth(probeCtx, h.ID)
 		cancel()
+		now := clock()
 		if err == nil {
 			if w.failed = 0; w.healthy.IsZero() {
 				w.healthy = now
@@ -79,25 +96,28 @@ func (s *Server) restartDeadNovads(ctx context.Context, now time.Time) {
 		if w.failed++; w.failed < deadNovadPasses {
 			return
 		}
-		restart := s.somebodyWaitsFor(ctx, h.ID)
-		if restart && now.Before(w.next) || !restart && h.Sandbox.NeedsBootstrap {
+		why := repairForNobody
+		if s.somebodyWaitsFor(ctx, h.ID) {
+			why = repairForWaiting
+		}
+		if why == repairForWaiting && now.Before(w.next) || why == repairForNobody && h.Sandbox.NeedsBootstrap {
 			return
 		}
-		dead, err := s.repairNovad(ctx, h.ID, restart)
-		if dead && restart {
-			// The pause is from the end of this one, which can take long.
-			w.next = now.Add(timeSince(began)).Add(deadNovadPauses[min(w.restarts, len(deadNovadPauses)-1)])
+		result, err := s.repairNovad(ctx, h.ID, why)
+		if result == repairDone || errors.Is(err, errNotStarted) {
+			// From the end of the attempt, which can take long.
+			w.next = clock().Add(deadNovadPauses[min(w.restarts, len(deadNovadPauses)-1)])
 			w.restarts++
 		}
-		if err == nil && dead && restart {
+		if result == repairDone {
 			slog.Info("restarted novad in a sandbox", "host", h.ID)
 			// Like meetSandboxes: its agents need the hub, but it is not used.
 			if _, err = s.hosts.NoWakePeerClient(ctx, h.ID); err == nil {
 				w.failed = 0
 			}
 		}
-		if err != nil {
-			slog.Warn("a sandbox without novad", "host", h.ID, "restart", restart, "err", client.WithoutURLSecrets(err.Error()))
+		if err != nil && result != repairBusy && !errors.Is(err, errMachineAsleep) {
+			slog.Warn("a sandbox without novad", "host", h.ID, "restart", why == repairForWaiting, "err", client.WithoutURLSecrets(err.Error()))
 		}
 	})
 }
@@ -116,48 +136,59 @@ func (s *Server) somebodyWaitsFor(ctx context.Context, hostID string) bool {
 	})
 }
 
-// repairNovad asks a machine that didn't answer whether novad runs there. If
-// nothing has its port, the next use sets novad up, or this does so with restart.
-// A novad that is only slow stays, and so does another program, which the
-// machine's row then names.
+// repairNovad asks a machine whether novad runs there. If nothing has its port,
+// this starts novad, or leaves that to the next use if nobody waits. A novad that is
+// only slow stays, and so does another program, which the machine's row then names.
 //
-// It is the only way in which the hub starts novad on a machine that already runs
-// without one, for whomever: one machine at a time, and with all the locks of a stop
+// It is the only way in which the hub starts novad for a message or by itself on a
+// machine that already runs: one machine at a time, and with all the locks of a stop
 // and a delete, so that it neither wakes a machine nor works on one that is deleted.
-func (s *Server) repairNovad(ctx context.Context, hostID string, restart bool) (dead bool, err error) {
+func (s *Server) repairNovad(ctx context.Context, hostID string, why repairReason) (result repairResult, err error) {
 	select {
 	case s.novadRepair <- struct{}{}:
 		defer func() { <-s.novadRepair }()
 	case <-ctx.Done():
-		return false, ctx.Err()
+		return repairUnknown, ctx.Err()
 	}
 	h, err := s.store.GetHost(ctx, hostID)
-	if err != nil || h.Sandbox == nil {
-		return false, err
+	if err != nil {
+		return repairUnknown, err
+	} else if h.Sandbox == nil {
+		return repairUnknown, errMachineAsleep
 	}
 	// Before the locks of whileBoatRuns, as a delete does.
 	unlock, ok := s.sandboxDeleteLocks.TryLock(h.Sandbox.SandboxID)
 	if !ok {
-		return false, nil // It is being deleted.
+		return repairBusy, errMachineBusy
 	}
 	defer unlock()
 	err = s.whileBoatRuns(ctx, hostID, func(h protocol.Host, disconnect func(), inst protocol.SandboxInstance, exec sandboxExec) error {
-		if h.Sandbox.NeedsBootstrap && !restart {
-			return nil
-		}
 		user, err := sandbox.WhoHasPort(sandbox.DefaultNovadPort, exec)
-		if err != nil || user.Novad {
+		if err != nil {
 			return err
 		}
-		disconnect()
 		if user.Program != "" {
+			disconnect()
 			err = &portTakenError{user.Program}
 			s.hosts.NoteFailure(ctx, h, err)
 			return err
 		}
-		dead = true
-		if err := s.changeSandboxMeta(ctx, h.ID, func(sb *protocol.HostSandboxMeta) { sb.NeedsBootstrap = true }); err != nil || !restart {
+		if user.Novad && (why != repairForUse || !h.Sandbox.NeedsBootstrap || s.novadCanStay(ctx, h)) {
+			if why == repairForUse && h.Sandbox.NeedsBootstrap {
+				err = s.changeSandboxMeta(ctx, h.ID, func(sb *protocol.HostSandboxMeta) { sb.NeedsBootstrap = false })
+			}
+			if err == nil {
+				result = repairNotNeeded
+			}
 			return err
+		}
+		disconnect()
+		if err := s.changeSandboxMeta(ctx, h.ID, func(sb *protocol.HostSandboxMeta) { sb.NeedsBootstrap = true }); err != nil {
+			return err
+		}
+		if why == repairForNobody {
+			result = repairLeft
+			return nil
 		}
 		ep, err := s.setUpNovad(ctx, h.ID, inst)
 		if err != nil {
@@ -165,15 +196,27 @@ func (s *Server) repairNovad(ctx context.Context, hostID string, restart bool) (
 			s.hosts.NoteFailure(ctx, h, err)
 			return err
 		}
-		_, err = s.store.ChangeHost(ctx, h.ID, func(h *protocol.Host) (func() error, error) {
+		if inst, err = s.store.GetSandbox(ctx, inst.ID); err == nil {
+			inst.HTTPURL, inst.WSURL = ep.HTTPURL, ep.WSURL
+			_, err = s.store.UpdateSandbox(ctx, inst)
+		}
+		if err != nil {
+			return err
+		}
+		if _, err = s.store.ChangeHost(ctx, h.ID, func(h *protocol.Host) (func() error, error) {
 			applySandboxEndpointToHost(h, ep)
 			h.HasToken = true
 			if h.Sandbox != nil {
 				h.Sandbox.NeedsBootstrap, h.Sandbox.SetupFailed = false, false
 			}
 			return nil, nil
-		})
+		}); err == nil {
+			result = repairDone
+		}
 		return err
 	})
-	return dead, err
+	if err == nil && result == repairUnknown {
+		err = errMachineAsleep // Nothing was asked.
+	}
+	return result, err
 }

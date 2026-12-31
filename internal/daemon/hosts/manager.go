@@ -818,6 +818,22 @@ const (
 	wakeNoSandboxes
 )
 
+// ErrAsleep is a machine that isn't used because WithoutWaking forbids to wake it.
+var ErrAsleep = errors.New("the machine is asleep")
+
+type withoutWakingKey struct{}
+
+// WithoutWaking has nothing that runs with the returned context wake hostID, or set
+// it up, whatever it calls here.
+func WithoutWaking(ctx context.Context, hostID string) context.Context {
+	return context.WithValue(ctx, withoutWakingKey{}, strings.TrimSpace(hostID))
+}
+
+// SameWaking returns ctx with what WithoutWaking says in from.
+func SameWaking(ctx, from context.Context) context.Context {
+	return context.WithValue(ctx, withoutWakingKey{}, from.Value(withoutWakingKey{}))
+}
+
 // Connect establishes a live peer connection to hostID, transparently waking
 // stopped sandbox hosts via SandboxWaker, opening SSH tunnels for ssh hosts,
 // verifying /healthz identity before sending credentials, and starting realtime
@@ -868,6 +884,9 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 	}
 	if host.Sandbox != nil && host.Sandbox.ProviderID == protocol.SandboxProviderBoat && host.Sandbox.SandboxState == "deleted" {
 		return protocol.Host{}, errors.New("hosts: Boat machine was deleted")
+	}
+	if ctx.Value(withoutWakingKey{}) == hostID && NeedsWake(host) {
+		return protocol.Host{}, ErrAsleep
 	}
 	// A stop can finish while a background read waits for this host lock.
 	if wakePolicy != wakeAllSandboxes && BoatNeedsWake(host) {

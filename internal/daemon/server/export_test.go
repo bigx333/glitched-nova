@@ -47,13 +47,13 @@ func (s *Server) MeetSandboxesForTest(ctx context.Context) { s.meetSandboxes(ctx
 func (s *Server) FindOldNovadsForTest(ctx context.Context) { s.findOldNovads(ctx, time.Now()) }
 
 // RestartDeadNovadsForTest runs one round of looking for machines without novad.
-func (s *Server) RestartDeadNovadsForTest(ctx context.Context, now time.Time) {
-	s.restartDeadNovads(ctx, now)
+func (s *Server) RestartDeadNovadsForTest(ctx context.Context, clock func() time.Time) {
+	s.restartDeadNovads(ctx, clock)
 }
 
-// AfterRepairForTest has f run between the start of a novad for a message and the
-// connection to it.
-func (s *Server) AfterRepairForTest(f func()) { s.afterRepairForTest = f }
+// AtStepForTest has f run when a message has got its machine "repaired",
+// "prepared" or "connected".
+func (s *Server) AtStepForTest(f func(step string)) { s.atStepForTest = f }
 
 // HoldRepairForTest keeps the hub from starting any dead novad until release.
 func (s *Server) HoldRepairForTest() (release func()) {
@@ -63,19 +63,22 @@ func (s *Server) HoldRepairForTest() (release func()) {
 
 // PrepareMessageHostForTest gets a machine ready for a message.
 func (s *Server) PrepareMessageHostForTest(ctx context.Context, hostID string) error {
-	return s.prepareMessageHost(ctx, hostID)
+	_, err := s.prepareMessageHost(ctx, hostID)
+	return err
+}
+
+// DeliverOnceForTest is one attempt to deliver a message that waits.
+func (s *Server) DeliverOnceForTest(ctx context.Context, hostID string, p protocol.MessageSendParams) error {
+	awake, err := s.wakeForWaiting(ctx, hostID)
+	if err != nil {
+		return err
+	}
+	return s.sendWaiting(awake, &store.WaitingMessage{HostID: hostID, Params: p})
 }
 
 // TryLockDeleteForTest takes what a delete of the sandbox holds, if it is free.
 func (s *Server) TryLockDeleteForTest(sandboxID string) (unlock func(), ok bool) {
 	return s.sandboxDeleteLocks.TryLock(sandboxID)
-}
-
-// SetRepairTimeForTest has each round of restartDeadNovads take d.
-func SetRepairTimeForTest(d time.Duration) func() {
-	orig := timeSince
-	timeSince = func(time.Time) time.Duration { return d }
-	return func() { timeSince = orig }
 }
 
 // WaitForAccountsForTest is what a run does before its session starts.

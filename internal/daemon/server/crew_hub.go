@@ -721,7 +721,7 @@ func (s *Server) deliverElsewhere(target, hostID string, reports []store.CrewRep
 		ctx, cancel := context.WithTimeout(s.bgCtx, 2*time.Minute)
 		defer cancel()
 		starter := captainInstead(reports[0]) != "" && captainInstead(reports[0]) != target
-		err := s.prepareMessageHost(ctx, hostID)
+		ctx, err := s.prepareMessageHost(ctx, hostID)
 		if err == nil && starter {
 			err = s.proxyTypedRPC(ctx, hostID, protocol.MethodThreadGet, protocol.IDParams{ID: target}, nil)
 		}
