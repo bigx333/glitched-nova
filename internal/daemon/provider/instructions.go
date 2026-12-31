@@ -22,7 +22,7 @@ var sectionNameEscaper = strings.NewReplacer(
 )
 
 // Match the section markers without touching other tags such as <section-title>.
-var sectionMarker = regexp.MustCompile(`<(section(?:[\s/>]|$)|/section>)`)
+var sectionMarker = regexp.MustCompile(`<(section(?:[\s/>]|$)|/section\s*>)`)
 
 func (s InstructionSection) String() string {
 	name := sectionNameEscaper.Replace(s.Name)
@@ -78,7 +78,7 @@ func (r SessionRequest) instructionsUpdate() string {
 	}
 	for _, name := range slices.Sorted(maps.Keys(r.InstructionsTold)) {
 		if _, still := now[name]; !still {
-			b.WriteString("\n\nThis section no longer applies: " + name)
+			b.WriteString("\n\nThis section no longer applies: " + sectionNameEscaper.Replace(name))
 		}
 	}
 	if b.Len() == 0 {
