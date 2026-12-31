@@ -248,3 +248,41 @@ func TestResizeKeepsThePlace(t *testing.T) {
 		}
 	}
 }
+
+func TestStepsOfAReplyLeaveTheSentMessage(t *testing.T) {
+	p := newPlaceChat(t)
+	p.send("Do this please")
+	top := p.y("Do this please")
+	p.message("r", protocol.RoleAssistant, "Working on it.")
+	p.st.Dispatch(func() {
+		for i := range 3 {
+			p.st.ActiveTurnItems["t"] = append(p.st.ActiveTurnItems["t"], protocol.TurnItem{ID: fmt.Sprint("i", i), ThreadID: "t", MessageID: "r", Kind: protocol.TurnItemCommand, Phase: protocol.TurnPhaseDone, Title: fmt.Sprint("go test ", i), InputSummary: "go test", CreatedAt: time.Now()})
+		}
+		p.st.TouchThreadMessages("t")
+		p.st.Touch(state.DomainMessages, state.DomainData)
+	})
+	p.settle()
+	if y := p.y("Do this please"); !near(y, top) {
+		t.Errorf("with steps the message is at %v, was at %v", y, top)
+	}
+	var group string
+	for _, s := range p.tt.Texts() {
+		if strings.Contains(s, "3 ") && p.y(s) > top && p.y(s) < 500 {
+			group = s
+		}
+	}
+	if group == "" {
+		t.Fatalf("no group of steps; texts=%q", p.tt.Texts())
+	}
+	for _, when := range []string{"open", "closed"} {
+		if err := p.tt.Click(group); err != nil {
+			t.Fatal(err)
+		}
+		for range 30 {
+			p.tt.Advance(16 * time.Millisecond)
+			if y := p.y("Do this please"); !near(y, top) {
+				t.Fatalf("with the group %s the message is at %v, was at %v", when, y, top)
+			}
+		}
+	}
+}

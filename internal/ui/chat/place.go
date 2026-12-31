@@ -21,7 +21,7 @@ const RoomKey = "room-for-the-reply"
 // the reply is longer than that, the list follows the reply. A list that is
 // scrolled up follows nothing.
 //
-// A chat that was left scrolled up opens there again.
+// A chat that the user scrolled up in opens there again, or else at its end.
 type Place struct {
 	Thread string
 	// Prompt returns the key of a message's row.
@@ -37,6 +37,9 @@ type Place struct {
 	room    *ui.Signal[float32]
 	back    *state.ChatPlaceRow // where the list is to go
 	shown   state.ChatPlace     // the rows in view
+	size    ui.Rect             // of that view
+	left    bool                // the user scrolled away from the end
+	toEnd   float32             // how far below the view the end is
 }
 
 // HasRoom reports whether the thread's list ends with the row of RoomKey.
@@ -66,12 +69,12 @@ func (p *Place) Row(key string, fn func()) {
 // made.
 func WatchPlace[T any](st *state.AppState, p *Place, list *ui.ListElement[T, string]) {
 	p.st, p.rows, p.heights = st, map[string]ui.Element{}, map[string]float32{}
-	p.room, p.back, p.shown = ui.NewSignal(float32(0)).OwnedWrite(), nil, nil
+	p.room, p.back, p.shown, p.left = ui.NewSignal(float32(0)).OwnedWrite(), nil, nil, false
 	if st.PendingMessageJumpFor(p.Thread) == "" {
 		keys := ui.Untrack(p.Keys)
 		for _, row := range st.ChatPlaceOf(p.Thread) {
 			if i := slices.Index(keys, row.Key); i >= 0 {
-				p.back = &row
+				p.back, p.left = &row, true
 				list.HoldPlace()
 				list.ScrollTo(i, style.Start)
 				break
@@ -124,10 +127,14 @@ func WatchPlace[T any](st *state.AppState, p *Place, list *ui.ListElement[T, str
 	ui.AfterFrame(func() {
 		switch {
 		case p.back != nil || len(p.shown) == 0:
+			return
 		case ui.Untrack(list.AtEnd):
-			st.KeepChatPlace(p.Thread, nil)
-		default:
+			p.left = false
+		}
+		if p.left && p.toEnd > p.size.H/4 {
 			st.KeepChatPlace(p.Thread, p.shown)
+		} else {
+			st.KeepChatPlace(p.Thread, nil)
 		}
 	})
 }
@@ -152,15 +159,29 @@ func (p *Place) measure() (isNew bool) {
 	return isNew
 }
 
-// look notes the rows in view.
+// look notes the rows in view, and whether the user scrolled there: whatever
+// else changes leaves the top row where it is, or shows the end.
 func (p *Place) look(view ui.Rect, first, last int) {
 	keys := ui.Untrack(p.Keys)
-	p.shown = nil // Not the same slice: the app's state has it.
-	for _, key := range keys[min(first, len(keys)):min(last, len(keys))] {
+	first, last = min(first, len(keys)), min(last, len(keys))
+	was, size := p.shown, p.size
+	p.shown, p.size = nil, view // Not the same slice: the app's state has it.
+	for _, key := range keys[first:last] {
 		if el := p.rows[key]; key != RoomKey && el.Valid() {
 			box := el.LayoutBounds()
 			p.shown = append(p.shown, state.ChatPlaceRow{Key: key, Y: box.Y - view.Y, Width: box.W, Height: box.H})
 		}
+	}
+	p.toEnd = view.H // at least, if the last row isn't in view
+	if last == len(keys) && last > first {
+		if el := p.rows[keys[last-1]]; el.Valid() {
+			box := el.LayoutBounds()
+			p.toEnd = box.Y + box.H - view.Y - view.H
+		}
+	}
+	if len(was) > 0 && size.W == view.W && size.H == view.H {
+		i := slices.IndexFunc(p.shown, func(r state.ChatPlaceRow) bool { return r.Key == was[0].Key })
+		p.left = p.left || i < 0 || p.shown[i].Y > was[0].Y+1
 	}
 }
 

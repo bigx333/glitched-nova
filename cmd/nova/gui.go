@@ -440,7 +440,17 @@ func runGUI(args []string) error {
 		routeURL(rawURL)
 	})
 
-	mygo.App.OnNotificationClick(routeURL) // Its ID is the link to its thread.
+	mygo.App.OnNotificationClick(func(id string) { // the link to its thread
+		if route, ok := parseNovaURL(id); ok && route.Kind == state.RouteThread {
+			appMu.Lock()
+			st := appState
+			appMu.Unlock()
+			if st != nil {
+				st.Dispatch(func() { st.KeepChatPlace(route.ID, nil) }) // It is about what is new.
+			}
+		}
+		routeURL(id)
+	})
 
 	mygo.App.OnSecondInstance(func(secondArgs []string, _ string) {
 		for _, a := range secondArgs {
