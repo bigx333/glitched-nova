@@ -29,15 +29,10 @@ func (e *Engine) continueCutOff(ctx context.Context) {
 			}
 			return
 		}
-		room := continuedAtOnce
-		if prefs, err := e.store.GetPreferences(ctx); err == nil && prefs.MaxConcurrentAgents > 0 {
-			busy, err := e.store.ThreadsWithRuns(ctx)
-			if err != nil {
-				continue
+		for _, run := range runs[:min(len(runs), continuedAtOnce)] {
+			if !e.roomForRun(ctx) {
+				break
 			}
-			room = min(room, prefs.MaxConcurrentAgents-len(busy))
-		}
-		for _, run := range runs[:min(len(runs), max(room, 0))] {
 			if err := e.continueRun(ctx, run); err != nil && ctx.Err() == nil {
 				log.Printf("orchestrator: continue thread %s: %v", run.ThreadID, err)
 				_ = e.store.LeaveCutOff(ctx, run.ID)
@@ -45,6 +40,16 @@ func (e *Engine) continueCutOff(ctx context.Context) {
 			}
 		}
 	}
+}
+
+// roomForRun reports whether fewer agents work, or are about to, than the user allows.
+func (e *Engine) roomForRun(ctx context.Context) bool {
+	prefs, err := e.store.GetPreferences(ctx)
+	if err != nil || prefs.MaxConcurrentAgents <= 0 {
+		return err == nil
+	}
+	busy, err := e.store.ThreadsWithRuns(ctx)
+	return err == nil && len(busy) < prefs.MaxConcurrentAgents
 }
 
 func (e *Engine) wait(ctx context.Context, d time.Duration) {

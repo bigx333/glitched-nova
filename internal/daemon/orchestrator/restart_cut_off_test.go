@@ -134,6 +134,60 @@ func TestRestartContinuesRunOnce(t *testing.T) {
 	}
 }
 
+// While a run waits for its turn to go on, its thread can come to wait for the user,
+// or be stopped.
+func TestWaitingContinuationIsLeft(t *testing.T) {
+	ctx := context.Background()
+	was := continuePause
+	continuePause = 100 * time.Millisecond
+	t.Cleanup(func() { continuePause = was })
+	st := openTestStore(t)
+	if _, err := st.UpdatePreferences(ctx, []byte(`{"maxConcurrentAgents":1}`)); err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for i, title := range []string{"first", "asks", "escalated", "stopped"} {
+		th, err := st.CreateThread(ctx, protocol.ThreadCreateParams{Title: title, ProviderID: provider.MockDriverID, ModelID: "mock-fast"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.CreateRun(ctx, protocol.Run{ThreadID: th.ID, Ordinal: 1, ProviderID: provider.MockDriverID, ModelID: "mock-fast", Status: protocol.RunStatusRunning, StartedAt: time.Now().Add(time.Duration(i) * time.Second)}); err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, th.ID)
+	}
+	script := provider.MockTurnScript{WaitUntilStopped: true}
+	eng := newCardEngine(t, st, provider.NewMockAdapter(script, script, script, script))
+	if _, err := eng.RecoverOnBoot(ctx); err != nil {
+		t.Fatal(err)
+	}
+	eng.StartEffectWorkers(ctx)
+	waitUntil(t, 5*time.Second, func() bool { return eng.ActiveRunCount() == 1 }, "the first doesn't go on")
+	if _, err := st.CreateRuntimeRequest(ctx, protocol.RuntimeRequest{ID: "q", ThreadID: ids[1], Kind: protocol.RequestKindClarify, Status: protocol.RequestStatusPending, CreatedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.UpdatePRAutopilot(ctx, ids[2], time.Now(), func(a *protocol.PRAutopilot) error {
+		a.NeedsUser, a.PRNumber, a.RepoFullName = true, 1, "o/r"
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{ids[3], ids[0]} { // The last makes room.
+		if err := eng.StopThread(ctx, "", protocol.ThreadStopParams{ThreadID: id}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	waitUntil(t, 5*time.Second, func() bool { return eng.ActiveRunCount() == 0 }, "the first isn't stopped")
+	time.Sleep(5 * continuePause)
+	for i, id := range ids[1:] {
+		th, err := st.GetThread(ctx, id)
+		runs, _ := st.ListRuns(ctx, id)
+		if err != nil || len(runs) != 1 || th.NeedsAttention != (i < 2) || (th.LastRunStatus == protocol.RunStatusInterrupted) != (i == 2) {
+			t.Errorf("%s: %d runs, needs you %v, %s, %v", th.Title, len(runs), th.NeedsAttention, th.LastRunStatus, err)
+		}
+	}
+}
+
 // The start of the agent can be stored after the stop. The restart then still finds it.
 func TestStopOutlastsLateStart(t *testing.T) {
 	ctx := context.Background()

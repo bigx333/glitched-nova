@@ -1930,18 +1930,21 @@ func (s *Store) AbortActiveRuns(ctx context.Context, reason string) (int64, erro
 const runStopped = "stopped by the user"
 
 // StopRuns notes that the user stops the thread's run, in case the daemon ends
-// before the run does.
+// before the run does. One that was cut off and has yet to go on is stopped by it.
 func StopRuns(threadID string) sqlite.Statement {
-	return sqlite.Statement{SQL: `UPDATE runs SET error = ? WHERE thread_id = ? AND status IN ('starting', 'running', 'waiting')`, Args: []any{runStopped, threadID}}
+	return sqlite.Statement{SQL: `UPDATE runs SET status = CASE status WHEN 'aborted' THEN 'interrupted' ELSE status END,
+		error = CASE status WHEN 'aborted' THEN '' ELSE ?1 END
+		WHERE thread_id = ?2 AND (status IN ('starting', 'running', 'waiting') OR ` + cutOffRun + `)`, Args: []any{runStopped, threadID}}
 }
 
 // A run that was cut off goes on by itself while its continues is empty. That is the
 // run it went on with, or why it doesn't: the user decides, or the PR Autopilot does.
 const cutOffRun = `status = 'aborted' AND error = '` + protocol.RunErrorRestarted + `' AND continues = ''`
 
-// SortCutOff settles, before anybody sees them, which of the runs that were cut off
-// don't go on by themselves: those of the Autopilot, which checks its own work, and
-// those whose thread is archived, works elsewhere, has gone on or waits for an answer.
+// SortCutOff settles which of the runs that were cut off don't go on by themselves:
+// those of the Autopilot, which checks its own work, and those whose thread is
+// archived, works elsewhere, has gone on or waits for the user. That can change
+// until they go on.
 func (s *Store) SortCutOff(ctx context.Context) error {
 	_, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE runs SET continues = 'autopilot' WHERE ` + cutOffRun + `
 		AND EXISTS (SELECT 1 FROM pr_autopilot a WHERE a.thread_id = runs.thread_id AND (runs.id IN (a.automatic_run_id, a.stopped_run_id) OR a.needs_user = 1))`},
@@ -1959,13 +1962,12 @@ func (s *Store) LeaveCutOff(ctx context.Context, runID string) error {
 	return err
 }
 
-// RunsToContinue returns the runs that were cut off and go on by themselves, as
-// long as nothing else has happened in their threads.
+// RunsToContinue returns the runs that were cut off and go on by themselves.
 func (s *Store) RunsToContinue(ctx context.Context) ([]protocol.Run, error) {
-	rows, err := s.readQuery(ctx, `SELECT `+runColumns+` FROM runs WHERE `+cutOffRun+`
-		AND EXISTS (SELECT 1 FROM threads t WHERE t.id = thread_id AND t.archived = 0 AND t.active_run_id = '')
-		AND NOT EXISTS (SELECT 1 FROM runs later WHERE later.thread_id = runs.thread_id AND later.ordinal > runs.ordinal)
-		ORDER BY started_at`)
+	if err := s.SortCutOff(ctx); err != nil {
+		return nil, err
+	}
+	rows, err := s.readQuery(ctx, `SELECT `+runColumns+` FROM runs WHERE `+cutOffRun+` ORDER BY started_at`)
 	if err != nil {
 		return nil, err
 	}
