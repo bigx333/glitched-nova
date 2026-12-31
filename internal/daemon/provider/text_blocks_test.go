@@ -129,6 +129,7 @@ func TestClaudeKeepsBackgroundSubagentsCalls(t *testing.T) {
 		`{"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"toolu_own","name":"Bash","input":{"command":"ls"}}]}}`,
 		`{"type":"result","subtype":"success","result":"Done."}`,
 		`{"type":"user","parent_tool_use_id":"toolu_bg","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_ends","content":"built"}]}}`,
+		sub("toolu_later"),
 		`{"type":"system","subtype":"task_notification","task_id":"b1","status":"stopped"}`,
 	} {
 		s.handleLine([]byte(line))
@@ -144,7 +145,10 @@ func TestClaudeKeepsBackgroundSubagentsCalls(t *testing.T) {
 			got = append(got, strings.TrimSpace(tc.ItemID+" "+tc.ToolName+" "+tc.OutputPreview))
 		}
 	}
-	if want := []string{"toolu_own Bash", "turn over", "output built", "toolu_ends Bash built", "toolu_stopped Bash"}; !slices.Equal(got, want) {
+	if len(got) > 2 {
+		slices.Sort(got[len(got)-2:]) // They end together.
+	}
+	if want := []string{"toolu_own Bash", "turn over", "output built", "toolu_ends Bash built", "toolu_later Bash", "toolu_stopped Bash"}; !slices.Equal(got, want) {
 		t.Errorf("got %q, want %q", got, want)
 	}
 }

@@ -2786,6 +2786,7 @@ func (s *claudeSession) handleAssistant(rawMsg json.RawMessage, parentID string,
 					Plan:         plan,
 					ParentID:     parentID,
 					StartedAt:    time.Now(),
+					OutlivesTurn: parentID != "" && !s.turnActive,
 				}
 			}
 			s.stateMu.Unlock()
