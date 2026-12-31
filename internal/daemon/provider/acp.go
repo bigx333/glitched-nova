@@ -1433,7 +1433,7 @@ func (s *acpSession) handshake(ctx context.Context) error {
 		_ = s.applyModel(ctx, reqModel)
 	}
 	if s.req.PermissionMode != "" {
-		_ = s.applyPermissionMode(ctx, s.req.PermissionMode)
+		_ = s.applyPermissionMode(ctx, s.req.PermissionMode, false)
 	}
 	if s.req.Effort != "" {
 		_ = s.applyEffort(ctx, s.req.Effort)
@@ -1543,7 +1543,16 @@ func (s *acpSession) applyModel(ctx context.Context, requested string) error {
 	return nil
 }
 
-func (s *acpSession) applyPermissionMode(ctx context.Context, mode protocol.PermissionMode) error {
+func (s *acpSession) LowerPermission(ctx context.Context, mode protocol.PermissionMode) error {
+	// Stop granting requests here before writing. A tool request can follow
+	// the reply on the reader goroutine before the caller even wakes up.
+	s.stateMu.Lock()
+	s.req.PermissionMode = mode
+	s.stateMu.Unlock()
+	return s.applyPermissionMode(ctx, mode, true)
+}
+
+func (s *acpSession) applyPermissionMode(ctx context.Context, mode protocol.PermissionMode, live bool) error {
 	s.stateMu.Lock()
 	sid := s.providerSessionID
 	cur := s.currentModeID
@@ -1551,50 +1560,55 @@ func (s *acpSession) applyPermissionMode(ctx context.Context, mode protocol.Perm
 	modesState := s.modesState
 	s.stateMu.Unlock()
 
-	candidates := acpModeCandidateTokens(mode)
-	if len(candidates) == 0 {
+	opt, config := findACPConfigOption(opts, isACPModeConfigOption)
+	var vals []acpConfigSelectValue
+	if config {
+		vals = flattenACPConfigOptionValues(opt)
+	} else if modesState != nil {
+		for _, m := range modesState.AvailableModes {
+			vals = append(vals, acpConfigSelectValue{Value: m.ID, Name: m.Name, Description: m.Description})
+		}
+	}
+	// Never use a partial match for a permission ("dont_ask" contains "ask").
+	want := exactACPModeValue(vals, acpModeCandidateTokens(mode))
+	if want == "" {
+		return ErrUnsupported
+	}
+	if !live && strings.EqualFold(want, cur) {
 		return nil
 	}
-
-	if opt, ok := findACPConfigOption(opts, isACPModeConfigOption); ok {
-		val := matchACPModeValue(flattenACPConfigOptionValues(opt), candidates)
-		if val == "" || strings.EqualFold(val, cur) {
-			return nil
-		}
+	if config {
 		res, err := s.call(ctx, "session/set_config_option", map[string]any{
-			"sessionId": sid,
-			"configId":  opt.ID,
-			"value":     val,
+			"sessionId": sid, "configId": opt.ID, "value": want,
 		})
 		if err != nil {
 			return err
 		}
-		s.applyConfigOptionResponse(res)
-		s.stateMu.Lock()
-		s.currentModeID = val
-		s.stateMu.Unlock()
+		if got := s.applyConfigOptionResponse(res); got.ID != opt.ID || got.CurrentValue != want {
+			return ErrUnsupported
+		}
 		return nil
 	}
 
-	if modesState != nil && len(modesState.AvailableModes) > 0 {
-		vals := make([]acpConfigSelectValue, 0, len(modesState.AvailableModes))
-		for _, m := range modesState.AvailableModes {
-			vals = append(vals, acpConfigSelectValue{Value: m.ID, Name: m.Name, Description: m.Description})
-		}
-		modeID := matchACPModeValue(vals, candidates)
-		if modeID == "" || strings.EqualFold(modeID, cur) {
-			return nil
-		}
-		if _, err := s.call(ctx, "session/set_mode", map[string]any{
-			"sessionId": sid,
-			"modeId":    modeID,
-		}); err != nil {
-			return err
-		}
-		s.stateMu.Lock()
-		s.currentModeID = modeID
-		s.stateMu.Unlock()
+	// ACP v1 allows set_mode during generation. Its successful result is
+	// an object (normally {}), with no required mode echo.
+	res, err := s.call(ctx, "session/set_mode", map[string]any{
+		"sessionId": sid, "modeId": want,
+	})
+	if err != nil {
+		return err
 	}
+	var reply *struct {
+		ModeID, CurrentModeID *string
+		Success               *bool
+	}
+	if json.Unmarshal(res, &reply) != nil || reply == nil || reply.Success != nil && !*reply.Success ||
+		reply.ModeID != nil && *reply.ModeID != want || reply.CurrentModeID != nil && *reply.CurrentModeID != want {
+		return ErrUnsupported
+	}
+	s.stateMu.Lock()
+	s.currentModeID = want
+	s.stateMu.Unlock()
 	return nil
 }
 
@@ -1638,7 +1652,7 @@ func (s *acpSession) applyEffort(ctx context.Context, effort protocol.ReasoningE
 	return nil
 }
 
-func (s *acpSession) applyConfigOptionResponse(raw json.RawMessage) {
+func (s *acpSession) applyConfigOptionResponse(raw json.RawMessage) (mode acpConfigOption) {
 	if len(raw) == 0 {
 		return
 	}
@@ -1652,10 +1666,11 @@ func (s *acpSession) applyConfigOptionResponse(raw json.RawMessage) {
 			s.currentModel = opt.CurrentValue
 		}
 		if opt, ok := findACPConfigOption(resp.ConfigOptions, isACPModeConfigOption); ok && opt.CurrentValue != "" {
-			s.currentModeID = opt.CurrentValue
+			s.currentModeID, mode = opt.CurrentValue, opt
 		}
 		s.stateMu.Unlock()
 	}
+	return mode
 }
 
 func matchACPOptionValue(values []acpConfigSelectValue, target string) string {
@@ -1698,7 +1713,7 @@ func normalizeToken(s string) string {
 	return s
 }
 
-func matchACPModeValue(values []acpConfigSelectValue, candidates []string) string {
+func exactACPModeValue(values []acpConfigSelectValue, candidates []string) string {
 	for _, cand := range candidates {
 		nc := normalizeToken(cand)
 		for _, v := range values {
@@ -1706,6 +1721,13 @@ func matchACPModeValue(values []acpConfigSelectValue, candidates []string) strin
 				return v.Value
 			}
 		}
+	}
+	return ""
+}
+
+func matchACPModeValue(values []acpConfigSelectValue, candidates []string) string {
+	if exact := exactACPModeValue(values, candidates); exact != "" {
+		return exact
 	}
 	for _, cand := range candidates {
 		nc := normalizeToken(cand)
@@ -2467,7 +2489,10 @@ func (s *acpSession) handleServerRequest(rawID json.RawMessage, method string, p
 	_ = json.Unmarshal(params, &p)
 
 	// Auto-approve when running in PermissionFullAccess mode.
-	if s.req.PermissionMode == protocol.PermissionFullAccess {
+	s.stateMu.Lock()
+	full := s.req.PermissionMode == protocol.PermissionFullAccess
+	s.stateMu.Unlock()
+	if full {
 		outcome := selectACPPermissionOutcome(p.Options, map[string]any{"decision": "allow_once"})
 		_ = s.writePermissionResponse(append(json.RawMessage(nil), rawID...), outcome)
 		return

@@ -71,13 +71,17 @@ func (s *Server) effectivePermissionMode(ctx context.Context, t protocol.Thread)
 }
 
 // drivenPermissionMode is the most that a message to a local thread can use: a
-// running turn keeps the mode it began with when the thread's is lowered.
+// running turn may still have more until it confirms a lower mode.
 func (s *Server) drivenPermissionMode(ctx context.Context, t protocol.Thread) protocol.PermissionMode {
 	return higherPermissionMode(s.effectivePermissionMode(ctx, t), s.livePermissionMode(t))
 }
 
 func (s *Server) livePermissionMode(t protocol.Thread) protocol.PermissionMode {
-	return higherPermissionMode(s.engine.LivePermissionModes(t))
+	begun, running := s.engine.LivePermissionModes(t)
+	if begun == "" {
+		return running
+	}
+	return higherPermissionMode(begun, running)
 }
 
 // higherPermissionMode returns live if a turn runs with it and it allows more.

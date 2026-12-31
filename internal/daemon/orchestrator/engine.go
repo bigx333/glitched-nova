@@ -247,7 +247,7 @@ type Engine struct {
 	restedMu sync.Mutex
 	rested   map[string]restedSession // by thread, see rest.go
 
-	turnModes sync.Map // Run ID to the protocol.PermissionMode it was started with, until it ends.
+	turnModes sync.Map // Run ID to the protocol.PermissionMode it may use, until it ends.
 
 	stopEpochsMu sync.Mutex
 	stopEpochs   map[string]uint64
@@ -323,7 +323,8 @@ type Engine struct {
 
 // activeSession tracks a live provider subprocess session attached to one thread.
 type activeSession struct {
-	mu sync.Mutex
+	mu       sync.Mutex
+	accessMu sync.Mutex // Serializes mode requests and answers that end plan mode.
 
 	promptSugEpoch    uint64 // of the thread, as the session began
 	threadID          string
@@ -6971,7 +6972,7 @@ func (e *Engine) ArchiveIfLast(ctx context.Context, threadID, lastMessageID stri
 	return e.store.ArchiveOnlyThread(ctx, threadID)
 }
 
-// LivePermissionModes are what turns of the thread were started with: begun is
+// LivePermissionModes are what turns of the thread may still use: begun is
 // that of its run, also while the agent is still being started, and running
 // that of the turn its session is on, which outlives its run if it doesn't end
 // when interrupted. Each is "" if there is none. The thread's own mode may

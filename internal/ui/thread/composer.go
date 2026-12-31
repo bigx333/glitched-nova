@@ -1466,6 +1466,19 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 		renderComposerOffers(st, cs, opts)
 		renderSendWait(cs, opts.KeyPrefix)
 		renderQueuedEdit(st, opts.KeyPrefix, opts.ThreadID)
+		if st != nil && opts.ThreadID != "" {
+			notice := func() string {
+				st.Track(state.DomainThreads, state.DomainData)
+				return st.AccessNotice(opts.ThreadID)
+			}
+			ui.Show(func() bool { return notice() != "" }, func() {
+				ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(theme.Space8)).Children(func() {
+					theme.Small.Apply(ui.Text(notice)).Style(style.TextColor(func() style.Color { return pFn().TextSecondary }), style.Grow(1), style.MinWidth(0))
+					theme.Button(opts.KeyPrefix+"-access-stop", theme.ButtonSpec{Variant: theme.ButtonSecondary, Size: theme.SizeCompact, Label: "Stop"}).
+						OnClick(func() { st.StopThread(threadRunCall(st), opts.ThreadID) })
+				})
+			})
+		}
 
 		// Optional inline attachment path adder
 		ui.Show(cs.ShowAttachBar.Get, func() {

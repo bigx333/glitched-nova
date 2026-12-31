@@ -1,0 +1,166 @@
+package server_test
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"glitched-nova/internal/daemon/provider"
+	"glitched-nova/internal/protocol"
+)
+
+type accessAdapter struct {
+	*provider.MockAdapter
+	asked chan protocol.PermissionMode
+	reply chan error
+}
+
+type accessSession struct {
+	provider.Session
+	adapter *accessAdapter
+}
+
+func (a *accessAdapter) StartSession(ctx context.Context, req provider.SessionRequest, ctrl *provider.TurnControl) (provider.Session, error) {
+	s, err := a.MockAdapter.StartSession(ctx, req, ctrl)
+	return &accessSession{s, a}, err
+}
+
+func (s *accessSession) LowerPermission(ctx context.Context, m protocol.PermissionMode) error {
+	s.adapter.asked <- m
+	select {
+	case err := <-s.adapter.reply:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func newAccessAdapter() *accessAdapter {
+	return &accessAdapter{provider.NewMockAdapter(provider.MockTurnScript{WaitUntilStopped: true}), make(chan protocol.PermissionMode, 2), make(chan error, 1)}
+}
+
+func TestRunningAccessWaitsForConfirmation(t *testing.T) {
+	const full, ask = protocol.PermissionFullAccess, protocol.PermissionSupervised
+	for _, tc := range []struct {
+		name   string
+		answer error
+		want   protocol.PermissionMode
+	}{
+		{"confirmed", nil, ask}, {"refused", provider.ErrUnsupported, full},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			a := newAccessAdapter()
+			srv := startTestServer(t, a)
+			app := newConnectedClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
+			th, err := app.ThreadCreate(ctx, protocol.ThreadCreateParams{Title: "Busy", ProviderID: provider.MockDriverID, ModelID: "mock-fast", PermissionMode: full, InitialPrompt: "work"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			waitFor(t, func() bool { return len(a.Sessions()) == 1 && len(a.Sessions()[0].SentTurns()) == 1 }, "turn didn't start")
+			mode := ask
+			done := make(chan error, 1)
+			go func() {
+				got, err := app.ThreadUpdate(ctx, protocol.ThreadUpdateParams{ID: th.ID, PermissionMode: &mode})
+				if err == nil && (got.PermissionMode != ask || got.LivePermissionMode != tc.want) {
+					t.Errorf("update: stored %q, live %q", got.PermissionMode, got.LivePermissionMode)
+				}
+				done <- err
+			}()
+			select {
+			case m := <-a.asked:
+				if m != ask {
+					t.Fatalf("asked for %s", m)
+				}
+			case err := <-done:
+				t.Fatalf("returned before the agent answered: %v", err)
+			case <-time.After(5 * time.Second):
+				t.Fatal("no access request")
+			}
+			read, err := app.ThreadGet(ctx, th.ID)
+			if err != nil || read.PermissionMode != ask || read.LivePermissionMode != full {
+				t.Fatalf("while pending: %+v, %v", read, err)
+			}
+			a.reply <- tc.answer
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+			list, err := app.ThreadList(ctx, protocol.ThreadListParams{})
+			if err != nil || len(list.Threads) != 1 || list.Threads[0].LivePermissionMode != tc.want {
+				t.Fatalf("list: %+v, %v", list, err)
+			}
+			r, err := app.MessageSteer(ctx, protocol.MessageSendParams{ThreadID: th.ID, Text: "follow up"})
+			if err != nil || (r.Queued != nil) != (tc.want == full) {
+				t.Fatalf("steer %+v, %v", r, err)
+			}
+			if tc.want == ask {
+				waitFor(t, func() bool { return len(a.Sessions()[0].RecordedSteers()) == 1 }, "confirmed session didn't get the steer")
+			}
+			up := full
+			if got, err := app.ThreadUpdate(ctx, protocol.ThreadUpdateParams{ID: th.ID, PermissionMode: &up}); err != nil || got.LivePermissionMode != tc.want || len(a.asked) != 0 {
+				t.Fatalf("raise: %+v, %v", got, err)
+			}
+
+			// A message itself can lower the thread before it is delivered.
+			a.reply <- nil
+			r, err = app.MessageSteer(ctx, protocol.MessageSendParams{ThreadID: th.ID, Text: "read only", PermissionMode: protocol.PermissionPlan})
+			if err != nil || r.Queued != nil || len(a.asked) != 1 || <-a.asked != protocol.PermissionPlan {
+				t.Fatalf("lower with steer: %+v, %v", r, err)
+			}
+		})
+	}
+}
+
+func TestRunningAccessOfRemoteSubagent(t *testing.T) {
+	ctx := t.Context()
+	a := newAccessAdapter()
+	hub, peer := startTestServer(t), startTestServer(t, a)
+	app := newConnectedClient(t, hub, hub.Tokens().Full, protocol.ScopeFull)
+	host, err := app.HostAdd(ctx, protocol.HostAddParams{Name: "worker", Transport: protocol.HostTransportDirect, HTTPURL: peer.URL(), WSURL: peer.WSURL(), Token: peer.Tokens().Full})
+	if err != nil {
+		t.Fatal(err)
+	}
+	project, err := peer.Store().CreateProject(ctx, protocol.ProjectCreateParams{Name: "there", RootPath: initTempGitRepo(t), DefaultBranch: "main"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent, err := app.ThreadCreate(ctx, protocol.ThreadCreateParams{Title: "Parent", ProviderID: provider.MockDriverID, ModelID: "mock-sonnet", PermissionMode: protocol.PermissionFullAccess})
+	if err != nil {
+		t.Fatal(err)
+	}
+	draft, err := app.SubagentDraft(ctx, protocol.SubagentDraftParams{ParentThreadID: parent.ID, HostID: host.ID, ProjectID: project.ID, Title: "Task", Prompt: "inspect", PermissionMode: protocol.PermissionFullAccess})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := draft.Thread.ID
+	if _, err := app.SubagentStart(ctx, protocol.SubagentStartParams{ParentThreadID: parent.ID, Ref: id, Placement: protocol.SubagentPlacementFresh}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool { return len(a.Sessions()) == 1 && len(a.Sessions()[0].SentTurns()) == 1 }, "remote turn didn't start")
+	plan := protocol.PermissionPlan
+	a.reply <- nil
+	got, err := app.ThreadUpdate(ctx, protocol.ThreadUpdateParams{ID: id, PermissionMode: &plan})
+	if err != nil || got.LivePermissionMode != plan || len(a.asked) != 1 {
+		t.Fatalf("remote update: %+v, %v", got, err)
+	}
+}
+
+func TestRunningAccessFollowsALowerDefault(t *testing.T) {
+	ctx := t.Context()
+	a := newAccessAdapter()
+	srv := startTestServer(t, a)
+	app := newConnectedClient(t, srv, srv.Tokens().Full, protocol.ScopeFull)
+	th, err := app.ThreadCreate(ctx, protocol.ThreadCreateParams{Title: "Busy", ProviderID: provider.MockDriverID, ModelID: "mock-fast", InitialPrompt: "work"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool { return len(a.Sessions()) == 1 && len(a.Sessions()[0].SentTurns()) == 1 }, "turn didn't start")
+	a.reply <- nil
+	if err := app.Call(ctx, protocol.MethodSettingsUpdate, protocol.SettingsUpdateParams{Patch: []byte(`{"defaultPermissions":"plan"}`)}, nil); err != nil {
+		t.Fatal(err)
+	}
+	got, err := app.ThreadGet(ctx, th.ID)
+	if err != nil || got.PermissionMode != "" || got.LivePermissionMode != protocol.PermissionPlan || len(a.asked) != 1 {
+		t.Fatalf("default update: %+v, %v", got, err)
+	}
+}

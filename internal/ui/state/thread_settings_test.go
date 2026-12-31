@@ -325,3 +325,27 @@ func TestPlanModeEndedBeforeItsStartIsAnswered(t *testing.T) {
 		}
 	}
 }
+
+func TestOlderMachineDoesNotConfirmLowerAccess(t *testing.T) {
+	hub := &queuedHub{}
+	st := state.NewAppState(hub)
+	th := protocol.Thread{ID: "t", HostID: "old", ActiveRunID: "first", DefaultAccess: protocol.PermissionFullAccess}
+	st.UpsertThread(th)
+	hub.before = []func(){func() {
+		if st.AccessNotice("t") == "" {
+			t.Fatal("a pending change looked active")
+		}
+	}}
+	ask := protocol.PermissionSupervised
+	st.ChangeThreadSettings(protocol.ThreadUpdateParams{ID: "t", PermissionMode: &ask}, func(func(*protocol.Thread)) {})
+	th.PermissionMode = ask
+	st.ShowThreads([]protocol.Thread{th})
+	if got := st.AccessNotice("t"); got != "Lower access starts next turn." {
+		t.Fatalf("after refresh: %q", got)
+	}
+	th.ActiveRunID = "second"
+	st.ShowThreads([]protocol.Thread{th})
+	if got := st.AccessNotice("t"); got != "" {
+		t.Fatalf("next turn: %q", got)
+	}
+}

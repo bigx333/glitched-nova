@@ -316,6 +316,7 @@ type AppState struct {
 	// settingPicks has the unanswered changes per thread (see
 	// ChangeThreadSettings).
 	settingPicks map[string]*settingPicks
+	accessAtPick map[string]turnAccess
 	issueEdits   map[issueOnHub]*issueEdits
 	issueSending InFlight // of relations, by hub and issue
 
@@ -3991,6 +3992,10 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 			th.WaitingMessage, th.AsksCaptain = "", false // The hub tells if more wait.
 			th.Retry = nil
 			if d.RunStart != nil {
+				if th.ActiveRunID != d.RunStart.RunID {
+					th.LivePermissionMode = ""
+					delete(s.accessAtPick, tid)
+				}
 				th.ActiveRunID = d.RunStart.RunID
 				if d.RunStart.ModelID != "" {
 					th.ModelID = d.RunStart.ModelID
@@ -4045,7 +4050,8 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 				}
 				th.Subagent = &summary
 			}
-			th.ActiveRunID, th.Retry = "", nil
+			th.ActiveRunID, th.Retry, th.LivePermissionMode = "", nil, ""
+			delete(s.accessAtPick, tid)
 			th.Status = nextStatus
 			if d.RunEnd != nil {
 				ended := deltaTime(d)

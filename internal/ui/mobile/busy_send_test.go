@@ -337,3 +337,24 @@ func TestPhoneAgentFinishesWhileSendIsHeld(t *testing.T) {
 		t.Fatalf("sent %+v, draft %q", be.sent, sh.DraftText)
 	}
 }
+
+func TestPhoneLowerAccessWithDraft(t *testing.T) {
+	be, st, sh, tt := busyPhone(t, true, "")
+	sh.DraftText = "check"
+	sh.Sync()
+	st.UpdateThreadCopies("th-1", func(th *protocol.Thread) {
+		th.PermissionMode, th.LivePermissionMode = protocol.PermissionSupervised, protocol.PermissionFullAccess
+	})
+	tt.Frame()
+	tt.Frame()
+	if !tt.HasText("Lower access starts next turn.") {
+		t.Fatalf("no warning: %q", tt.Texts())
+	}
+	if r := findRect(t, tt, "Stop"); r.X < 0 || r.X+r.W > 320 || r.Y+r.H > 640 {
+		t.Fatalf("Stop clipped at %+v", r)
+	}
+	tapByLabel(t, tt, "Stop")
+	if !slices.Equal(be.stopped, []string{"th-1"}) {
+		t.Fatalf("stopped %v", be.stopped)
+	}
+}

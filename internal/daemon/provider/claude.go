@@ -1241,7 +1241,7 @@ type claudeSession struct {
 	// that doesn't, as older ones, has all its results taken as the turn's.
 	turnsReported bool
 	// controlWaiters receive the body of the control_response answering a
-	// control_request this session sent (get_usage); nil on error.
+	// control_request this session sent; nil on error.
 	controlWaiters    map[string]chan json.RawMessage
 	lastUsage         protocol.TokenUsage // of the turn in progress
 	usageDone         bool                // lastUsage is of a turn that has ended
@@ -2317,7 +2317,7 @@ func (s *claudeSession) handleControlResponse(line []byte) {
 		s.stateMu.Unlock()
 		if ok {
 			var body json.RawMessage
-			if envelope.Response.Subtype != "error" {
+			if envelope.Response.Subtype == "success" {
 				body = append(json.RawMessage(nil), envelope.Response.Response...)
 			}
 			ch <- body
@@ -4127,11 +4127,45 @@ func (a *ClaudeAdapter) usesLoginToken(sessionEnv map[string]string) bool {
 // waits for the matching control_response.
 func (s *claudeSession) probeRateLimits(ctx context.Context) (RateLimitUpdate, error) {
 	id := "usage_" + uuid.NewString()
+	body, err := s.control(ctx, id, claudeUsageRequest(id))
+	if err != nil {
+		return RateLimitUpdate{}, err
+	}
+	u := claudeUsageFailed()
+	if body != nil {
+		u = parseClaudeUsageResponse(body)
+	}
+	u.AccountKey = s.accountKey()
+	return u, nil
+}
+
+// Claude Code can succeed with a different mode, or without saying which
+// mode took effect. Only the returned mode counts (manual aliases default).
+func (s *claudeSession) LowerPermission(ctx context.Context, mode protocol.PermissionMode) error {
+	id, want := "mode_"+uuid.NewString(), claudePermissionMode(mode)
+	body, err := s.control(ctx, id, map[string]any{
+		"type": "control_request", "request_id": id,
+		"request": map[string]any{"subtype": "set_permission_mode", "mode": want},
+	})
+	if err != nil {
+		return err
+	}
+	var got struct{ Mode string }
+	if json.Unmarshal(body, &got) != nil || got.Mode != want && !(want == "default" && got.Mode == "manual") {
+		return ErrUnsupported
+	}
+	s.stateMu.Lock()
+	s.grantedMode, s.wantsFull = "", false
+	s.stateMu.Unlock()
+	return nil
+}
+
+func (s *claudeSession) control(ctx context.Context, id string, request any) (json.RawMessage, error) {
 	ch := make(chan json.RawMessage, 1)
 	s.stateMu.Lock()
 	if s.closed {
 		s.stateMu.Unlock()
-		return RateLimitUpdate{}, ErrSessionClosed
+		return nil, ErrSessionClosed
 	}
 	if s.controlWaiters == nil {
 		s.controlWaiters = make(map[string]chan json.RawMessage)
@@ -4143,27 +4177,22 @@ func (s *claudeSession) probeRateLimits(ctx context.Context) (RateLimitUpdate, e
 		delete(s.controlWaiters, id)
 		s.stateMu.Unlock()
 	}
-	if err := s.writeJSON(claudeUsageRequest(id)); err != nil {
+	if err := s.writeJSON(request); err != nil {
 		drop()
-		return RateLimitUpdate{}, err
+		return nil, err
 	}
 	select {
 	case body, ok := <-ch:
 		if !ok {
-			return RateLimitUpdate{}, ErrSessionClosed
+			return nil, ErrSessionClosed
 		}
-		u := claudeUsageFailed()
-		if body != nil {
-			u = parseClaudeUsageResponse(body)
-		}
-		u.AccountKey = s.accountKey()
-		return u, nil
+		return body, nil
 	case <-ctx.Done():
 		drop()
-		return RateLimitUpdate{}, ctx.Err()
+		return nil, ctx.Err()
 	case <-s.done:
 		drop()
-		return RateLimitUpdate{}, ErrSessionClosed
+		return nil, ErrSessionClosed
 	}
 }
 

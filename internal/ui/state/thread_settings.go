@@ -122,6 +122,36 @@ func (s *AppState) WaitForAccessPick(threadID string, run RunCall) RunCall {
 	}
 }
 
+// An older machine leaves live access out of updates and lists. Remember
+// what this turn could do before the pick, even across a list refresh.
+type turnAccess struct {
+	run  string
+	mode protocol.PermissionMode
+}
+
+// AccessNotice explains when a lower access in the picker takes effect.
+func (s *AppState) AccessNotice(id string) string {
+	th, ok := s.KnownThread(id)
+	if !ok || !th.AtWork() && th.Status != protocol.ThreadStatusWaiting {
+		return ""
+	}
+	live := th.LivePermissionMode
+	if prior := s.accessAtPick[id]; live == "" && prior.run == th.ActiveRunID {
+		live = prior.mode
+	}
+	if !s.ThreadAccess(th).AllowsLess(live) {
+		return ""
+	}
+	if f := s.settingPicks[id]; f != nil {
+		for _, w := range f.waiting {
+			if w.params.PermissionMode != nil {
+				return "Lower access isn’t confirmed yet."
+			}
+		}
+	}
+	return "Lower access starts next turn."
+}
+
 // ChangeThreadSettings shows the settings in p at once, in every copy of the
 // thread and in view, and sends them to the hub. Changes of a thread are sent
 // one after another, so the last one accepted is what the hub has. Each answer
@@ -161,6 +191,15 @@ func (s *AppState) ChangeThreadSettings(p protocol.ThreadUpdateParams, view Thre
 	for i, set := range threadSettings { // After both: one can already show what p picks.
 		if v, ok := set.picked(p); ok {
 			f.known[knownSetting{i, v}] = true
+		}
+	}
+	if th, ok := s.KnownThread(p.ID); ok && p.PermissionMode != nil && (th.AtWork() || th.Status == protocol.ThreadStatusWaiting) {
+		was := s.ThreadAccess(th)
+		if prior := s.accessAtPick[p.ID]; p.PermissionMode.AllowsLess(was) && (prior.run != th.ActiveRunID || prior.mode.AllowsLess(was)) {
+			if s.accessAtPick == nil {
+				s.accessAtPick = make(map[string]turnAccess)
+			}
+			s.accessAtPick[p.ID] = turnAccess{th.ActiveRunID, cmp.Or(th.LivePermissionMode, was)}
 		}
 	}
 	pick := settingPick{params: p, view: view}
@@ -229,7 +268,13 @@ func (s *AppState) sendSettingPick(threadID string, f *settingPicks) {
 			answered = append(answered, f.dropSpeeds()...)
 		}
 		for _, a := range answered {
-			s.UpdateThreadCopies(threadID, func(t *protocol.Thread) { f.settle(a.params, t, &f.thread) })
+			s.UpdateThreadCopies(threadID, func(t *protocol.Thread) {
+				f.settle(a.params, t, &f.thread)
+				if err == nil && a.params.PermissionMode != nil && answer.LivePermissionMode != "" && answer.ActiveRunID == t.ActiveRunID {
+					t.LivePermissionMode = answer.LivePermissionMode
+					delete(s.accessAtPick, threadID)
+				}
+			})
 			a.view(func(t *protocol.Thread) { f.settle(a.params, t, &f.view) })
 		}
 		if len(f.waiting) == 0 {

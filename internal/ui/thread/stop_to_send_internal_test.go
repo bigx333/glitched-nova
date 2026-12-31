@@ -160,3 +160,31 @@ func TestStopTurnsToSendForWhatIsAttached(t *testing.T) {
 		t.Fatalf("%v, sent %q", err, *sent)
 	}
 }
+
+func TestLowerAccessLeavesStopBesideTheDraft(t *testing.T) {
+	hub := &stopHub{}
+	st := state.NewAppState(hub)
+	st.UpsertThread(protocol.Thread{ID: "th", Title: "Deploy", Status: protocol.ThreadStatusWorking, ActiveRunID: "r",
+		PermissionMode: protocol.PermissionSupervised, LivePermissionMode: protocol.PermissionFullAccess})
+	tt := ui.NewTester(func() {
+		theme.ApplyTheme(true, s.Color{})
+		ChatView(st, "th")
+	}, 900, 700)
+	t.Cleanup(tt.Close)
+	tt.Frame()
+	if err := tt.Click("Queue a follow-up message... (/ for commands, @ for context)"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("check")
+	tt.Frame()
+	if !tt.HasText("Lower access starts next turn.") {
+		t.Fatalf("no warning: %q", tt.Texts())
+	}
+	if err := tt.Click("Stop"); err != nil || hub.stops != 1 {
+		t.Fatalf("Stop: %v, %d calls", err, hub.stops)
+	}
+	tt.Frame()
+	if tt.HasText("Lower access starts next turn.") {
+		t.Fatal("warning after Stop")
+	}
+}

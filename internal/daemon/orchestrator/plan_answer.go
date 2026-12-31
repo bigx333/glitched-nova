@@ -34,6 +34,8 @@ func (e *Engine) waitsForPlan(req protocol.RuntimeRequest) bool {
 // the agent has the answer: it stays there if the agent took the plan back, was
 // stopped, or ends with the hub.
 func (e *Engine) allowPlan(ctx context.Context, as *activeSession, tell func(after protocol.PermissionMode) error) {
+	as.accessMu.Lock()
+	defer as.accessMu.Unlock()
 	after, entry := protocol.PermissionPlan, ""
 	stays, err := e.staysInPlan(ctx, as.threadID)
 	if err == nil && !stays {
@@ -76,10 +78,12 @@ func (e *Engine) allowPlan(ctx context.Context, as *activeSession, tell func(aft
 func (e *Engine) setAccessOfRun(as *activeSession, mode protocol.PermissionMode) (was protocol.PermissionMode) {
 	as.mu.Lock()
 	defer as.mu.Unlock()
+	return e.setAccessOfRunLocked(as, mode)
+}
+
+func (e *Engine) setAccessOfRunLocked(as *activeSession, mode protocol.PermissionMode) (was protocol.PermissionMode) {
 	was, as.permissionMode = as.permissionMode, mode
-	if _, runs := e.turnModes.Load(as.activeRunID); runs {
-		e.turnModes.Store(as.activeRunID, mode)
-	}
+	e.turnModes.CompareAndSwap(as.activeRunID, was, mode)
 	return was
 }
 

@@ -114,7 +114,18 @@ func CaptainAccessMenu(m *ui.Menu, st *state.AppState, captainID string) {
 	m.Submenu(AccessName+": "+AccessLabel(cur), func(m *ui.Menu) {
 		for _, spec := range AccessModes {
 			m.Item(spec.Name).Subtitle(spec.Desc).Radio(cur == spec.Mode).OnClick(func() {
+				// The sidebar can change a Captain without its chat being open.
+				run, epoch := th.ActiveRunID, st.HubEpoch()
 				st.ChangeThreadSettings(protocol.ThreadUpdateParams{ID: captainID, PermissionMode: &spec.Mode}, func(func(*protocol.Thread)) {})
+				st.AfterAccessPick(captainID, func(state.Backend) {
+					if note := st.AccessNotice(captainID); note != "" && st.HubEpoch() == epoch {
+						st.PushToastAction(state.ToastInfo, note, th.Title, "Stop", func() {
+							if now, ok := st.KnownThread(captainID); ok && st.HubEpoch() == epoch && now.ActiveRunID == run {
+								st.StopThread(threadRunCall(st), captainID)
+							}
+						})
+					}
+				})
 			})
 		}
 	})

@@ -79,6 +79,13 @@ type Session interface {
 	ProviderSessionID() string
 }
 
+// PermissionLowerer is a session that can restrict the running turn. A nil
+// error means the agent confirmed the requested mode. Codex turn/settings/update
+// can change the reviewer, but neither the approval policy nor the sandbox.
+type PermissionLowerer interface {
+	LowerPermission(context.Context, protocol.PermissionMode) error
+}
+
 // PromptSuggestionController is an optional interface implemented by live
 // provider sessions that support runtime toggling of prompt prediction.
 type PromptSuggestionController interface {

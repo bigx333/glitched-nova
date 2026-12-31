@@ -1346,7 +1346,6 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			return nil, err
 		}
 		s.hydrateThreadAttention(ctx, &th)
-		th.LivePermissionMode = s.livePermissionMode(th)
 		return th, nil
 
 	case protocol.MethodThreadCreate:
@@ -1785,7 +1784,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			existing  protocol.Thread
 			createdWT *protocol.Worktree
 		)
-		if workspaceChangeRequested || (isAgent && p.PermissionMode != nil) {
+		if workspaceChangeRequested || p.PermissionMode != nil {
 			existing, err = s.store.GetThread(ctx, p.ID)
 			if err != nil {
 				return nil, err
@@ -1962,6 +1961,9 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		th, err := s.store.UpdateThread(ctx, p)
 		if err != nil {
 			return nil, err
+		}
+		if p.PermissionMode != nil && cmp.Or(th.PermissionMode, th.DefaultAccess).AllowsLess(cmp.Or(existing.PermissionMode, existing.DefaultAccess)) {
+			s.engine.LowerRunningAccess(ctx, th)
 		}
 		if createdWT != nil {
 			createdWT.ThreadID = th.ID

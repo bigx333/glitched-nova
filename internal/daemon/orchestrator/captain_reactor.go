@@ -505,11 +505,14 @@ func (e *Engine) storeForTurnLocked(
 	chosen := providerID != thread.ProviderID || modelID != thread.ModelID || effort != thread.Effort
 	if chosen || reopen || upd.ProviderID != nil || upd.Effort != nil || upd.Speed != nil || upd.PermissionMode != nil {
 		if updated, err := e.store.UpdateThreadForTurn(ctx, upd, thread, providerID, modelID, effort); err == nil {
+			if upd.PermissionMode != nil && updated.AtWork() {
+				e.lowerSessionAccess(ctx, e.session(thread.ID), updated)
+			}
 			thread = updated
 			permMode = e.cappedAccess(ctx, thread.ID, permMode) // The user may have lowered it just now.
 		}
 	}
-	if reopen {
+	if reopen || upd.PermissionMode != nil {
 		e.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, thread.ID, protocol.HintScopes{
 			ProjectID: thread.ProjectID,
 			ThreadID:  thread.ID,

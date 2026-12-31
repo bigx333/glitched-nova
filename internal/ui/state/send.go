@@ -20,7 +20,7 @@ import (
 // providerID and hostID, only fill in what the thread doesn't say.
 func (s *AppState) CanSteer(threadID, providerID, hostID string) bool {
 	if th, ok := s.CrewThread(threadID); ok {
-		if th.Subagent != nil {
+		if th.Subagent != nil || s.AccessNotice(threadID) != "" {
 			return false
 		}
 		if th.ActiveRunID != "" || th.Status == protocol.ThreadStatusWorking {
@@ -336,7 +336,7 @@ func (s *AppState) sendMessage(params protocol.MessageSendParams, atts []protoco
 		prevStatus = th.Status
 	}
 
-	steer := isRunning && params.Delivery == "steer"
+	steer := isRunning && params.Delivery == "steer" && s.AccessNotice(threadID) == ""
 	// After a wait for the hub the status here may be old. An idle thread starts
 	// with a queued message too.
 	i := s.unsentAt(threadID, params.CommandID)
