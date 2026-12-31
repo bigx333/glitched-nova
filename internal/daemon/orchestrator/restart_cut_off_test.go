@@ -182,10 +182,65 @@ func TestWaitingContinuationIsLeft(t *testing.T) {
 	for i, id := range ids[1:] {
 		th, err := st.GetThread(ctx, id)
 		runs, _ := st.ListRuns(ctx, id)
-		if err != nil || len(runs) != 1 || th.NeedsAttention != (i < 2) || (th.LastRunStatus == protocol.RunStatusInterrupted) != (i == 2) {
+		if err != nil || len(runs) != 1 || th.NeedsAttention != (i < 2) || (th.LastRunCutOff != "") != (i == 0) || runs[0].Status != protocol.RunStatusAborted {
 			t.Errorf("%s: %d runs, needs you %v, %s, %v", th.Title, len(runs), th.NeedsAttention, th.LastRunStatus, err)
 		}
 	}
+}
+
+// What comes between the look and the start of the run counts too.
+func TestContinuationIsAdmittedAsItStarts(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	st.SetLocalHost("own-id")
+	eng := newCardEngine(t, st, provider.NewMockAdapter(provider.MockTurnScript{WaitUntilStopped: true}))
+	th, err := st.CreateThread(ctx, protocol.ThreadCreateParams{Title: "t", ProviderID: provider.MockDriverID, ModelID: "mock-fast", HostID: "own-id"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := st.CreateRun(ctx, protocol.Run{ThreadID: th.ID, Ordinal: 1, ProviderID: provider.MockDriverID, ModelID: "mock-fast", Status: protocol.RunStatusRunning, StartedAt: time.Now()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.AbortActiveRuns(ctx, protocol.RunErrorRestarted); err != nil {
+		t.Fatal(err)
+	}
+	send := func(when string, want bool) {
+		t.Helper()
+		_, err := eng.SendMessage(ctx, protocol.ContinueID(run.ID), protocol.MessageSendParams{ThreadID: th.ID, Text: "go on", Continues: run.ID})
+		runs, _ := st.ListRuns(ctx, th.ID)
+		got, _ := st.GetThread(ctx, th.ID)
+		if (err == nil) != want || (len(runs) == 2) != want || !want && got.ActiveRunID != "" {
+			t.Errorf("%s: %d runs, active %q, %v", when, len(runs), got.ActiveRunID, err)
+		}
+	}
+	set := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := st.WriteTx(ctx, []sqlite.Statement{{SQL: sql, Args: args}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := st.CreateRuntimeRequest(ctx, protocol.RuntimeRequest{ID: "q", ThreadID: th.ID, Kind: protocol.RequestKindClarify, Status: protocol.RequestStatusPending, CreatedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	send("a card opened", false)
+	set(`DELETE FROM runtime_requests`)
+	set(`UPDATE threads SET status = 'idle', needs_attention = 0`)
+
+	if _, err := st.UpdatePreferences(ctx, []byte(`{"maxConcurrentAgents":1}`)); err != nil {
+		t.Fatal(err)
+	}
+	other, err := st.CreateThread(ctx, protocol.ThreadCreateParams{Title: "other"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	busy, err := st.CreateRun(ctx, protocol.Run{ThreadID: other.ID, Ordinal: 1, ProviderID: provider.MockDriverID, ModelID: "m", Status: protocol.RunStatusStarting, StartedAt: time.Now()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	send("another took the last place", false)
+	set(`UPDATE runs SET status = 'completed' WHERE id = ?`, busy.ID)
+	send("there is room", true)
 }
 
 // The start of the agent can be stored after the stop. The restart then still finds it.
@@ -207,7 +262,7 @@ func TestStopOutlastsLateStart(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := st.WriteTx(ctx, []sqlite.Statement{store.StopRuns(th.ID)}); err != nil {
+		if _, err := st.WriteTx(ctx, store.StopRuns(th.ID)); err != nil {
 			t.Fatal(err)
 		}
 		if err := st.UpdateRunStatus(ctx, run.ID, protocol.RunStatusRunning, "s", "", nil, nil); err != nil {

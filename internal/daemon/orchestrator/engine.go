@@ -1795,11 +1795,15 @@ func (e *Engine) startTurnLocked(
 	threadHintRaw, _ := json.Marshal(threadHint)
 	runDeltaRaw, _ := json.Marshal(runDelta)
 
+	var admit []sqlite.Statement
+	if run.Continues != "" {
+		admit = []sqlite.Statement{e.store.AdmitContinuation(run.Continues)}
+	}
 	_, err := e.commitAndPublish(ctx, store.CommitRequest{
 		CommandID:   commandID,
 		CommandType: "message.send",
 		ThreadID:    thread.ID,
-		ProjectionStatements: append([]sqlite.Statement{
+		ProjectionStatements: slices.Concat(admit, []sqlite.Statement{
 			{
 				SQL: `INSERT INTO runs (
 					id, thread_id, ordinal, provider_id, provider_session_id, model_id,
@@ -1822,7 +1826,7 @@ func (e *Engine) startTurnLocked(
 					now.UnixNano(), now.UnixNano(), thread.ID,
 				},
 			},
-		}, projections...),
+		}, projections),
 		Events: []store.EventInput{
 			{ThreadID: thread.ID, RunID: run.ID, EventType: string(protocol.RealtimeHint), Payload: msgHintRaw, OccurredAt: now},
 			{ThreadID: thread.ID, RunID: run.ID, EventType: string(protocol.RealtimeHint), Payload: threadHintRaw, OccurredAt: now},
@@ -1892,7 +1896,7 @@ func (e *Engine) StopThread(ctx context.Context, commandID string, p protocol.Th
 	_, err = e.commitAndPublish(ctx, store.CommitRequest{
 		CommandID:            commandID,
 		CommandType:          "thread.stop",
-		ProjectionStatements: []sqlite.Statement{store.StopPRAutopilot(p.ThreadID, stoppedPrepRunID, now), store.HoldAnswers(p.ThreadID), store.StopRuns(p.ThreadID)},
+		ProjectionStatements: append(store.StopRuns(p.ThreadID), store.StopPRAutopilot(p.ThreadID, stoppedPrepRunID, now), store.HoldAnswers(p.ThreadID)),
 		ThreadID:             p.ThreadID,
 		Effects: []store.EffectInput{
 			{

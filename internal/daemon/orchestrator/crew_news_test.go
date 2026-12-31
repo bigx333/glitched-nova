@@ -560,6 +560,8 @@ func TestShownNewsWakesNoStoppedStarter(t *testing.T) {
 				if err := w.st.UpdateRunStatus(t.Context(), runs[0].ID, protocol.RunStatusInterrupted, "", "", nil, &now); err != nil {
 					t.Fatal(err)
 				}
+			} else { // That run went on by itself before, so only the news starts it.
+				(&cardRig{t: t, st: w.st, th: starter}).restsAfterRestart()
 			}
 			w.start()
 			for range 3 {

@@ -3,7 +3,6 @@ package orchestrator
 import (
 	"context"
 	"log"
-	"slices"
 	"time"
 
 	"glitched-nova/internal/protocol"
@@ -30,26 +29,23 @@ func (e *Engine) continueCutOff(ctx context.Context) {
 			return
 		}
 		for _, run := range runs[:min(len(runs), continuedAtOnce)] {
-			if !e.roomForRun(ctx) {
-				break
+			if may, err := e.store.MayContinue(ctx, run.ID); err != nil || !may {
+				continue
 			}
-			if err := e.continueRun(ctx, run); err != nil && ctx.Err() == nil {
-				log.Printf("orchestrator: continue thread %s: %v", run.ThreadID, err)
-				_ = e.store.LeaveCutOff(ctx, run.ID)
-				e.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, run.ThreadID, protocol.HintScopes{ThreadID: run.ThreadID})
+			_, err := e.SendMessage(ctx, protocol.ContinueID(run.ID), protocol.MessageSendParams{
+				ThreadID: run.ThreadID, Text: protocol.ContinuePrompt, StartedBy: run.StartedBy, Continues: run.ID,
+			})
+			if err == nil {
+				continue
 			}
+			if may, still := e.store.MayContinue(ctx, run.ID); still != nil || !may {
+				continue // Something else came first.
+			}
+			log.Printf("orchestrator: continue thread %s: %v", run.ThreadID, err)
+			_ = e.store.LeaveCutOff(ctx, run.ID)
+			e.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, run.ThreadID, protocol.HintScopes{ThreadID: run.ThreadID})
 		}
 	}
-}
-
-// roomForRun reports whether fewer agents work, or are about to, than the user allows.
-func (e *Engine) roomForRun(ctx context.Context) bool {
-	prefs, err := e.store.GetPreferences(ctx)
-	if err != nil || prefs.MaxConcurrentAgents <= 0 {
-		return err == nil
-	}
-	busy, err := e.store.ThreadsWithRuns(ctx)
-	return err == nil && len(busy) < prefs.MaxConcurrentAgents
 }
 
 func (e *Engine) wait(ctx context.Context, d time.Duration) {
@@ -57,16 +53,4 @@ func (e *Engine) wait(ctx context.Context, d time.Duration) {
 	case <-ctx.Done():
 	case <-time.After(d):
 	}
-}
-
-func (e *Engine) continueRun(ctx context.Context, run protocol.Run) error {
-	defer e.threadLocks.Lock(run.ThreadID)()
-	runs, err := e.store.RunsToContinue(ctx)
-	if err != nil || e.closed.Load() || !slices.ContainsFunc(runs, func(r protocol.Run) bool { return r.ID == run.ID }) {
-		return err // The user was faster.
-	}
-	_, err = e.sendMessageWithExistingUserLocked(ctx, protocol.ContinueID(run.ID), protocol.MessageSendParams{
-		ThreadID: run.ThreadID, Text: protocol.ContinuePrompt, StartedBy: run.StartedBy, Continues: run.ID,
-	}, nil)
-	return err
 }

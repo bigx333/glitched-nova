@@ -280,6 +280,10 @@ const RunErrorRestarted = "daemon restarted before run completed"
 // on. Whoever sends it, the hub or an app, it goes on once.
 func ContinueID(runID string) string { return "continue-" + runID }
 
+// ContinuesStopped is the Run.Continues of a run that was cut off and that the user
+// stopped before it went on.
+const ContinuesStopped = "stopped"
+
 // ContinuePrompt has the agent go on after its run was cut off.
 const ContinuePrompt = "Nova restarted while you were working, so your last turn was cut off. Check what is already done, then continue from there."
 
@@ -519,7 +523,8 @@ type Run struct {
 	StartedAt         time.Time   `json:"startedAt"`
 	CompletedAt       *time.Time  `json:"completedAt,omitempty"`
 	StartedBy         RunStarter  `json:"startedBy,omitempty"`
-	// Continues is the run that was cut off and that this one goes on with by itself.
+	// Continues is the run that was cut off and that this one goes on with by itself,
+	// or, if this one was cut off too, why it doesn't go on by itself.
 	Continues string `json:"-"`
 	// Answer is how the agent's last words begin: those after its last tool call.
 	Answer string `json:"answer,omitempty"`

@@ -29,7 +29,7 @@ const threadSelectCols = `
 	t.last_message_at, t.archived_at, t.created_at, t.updated_at, t.host_id,
 	t.speed, t.disposition, t.snoozed_until, t.cache_expires, t.last_turn_ended_at, t.access_before_plan,
 	COALESCE((SELECT NULLIF(json_extract(value_json, '$.defaultPermissions'), '') FROM settings WHERE key = '` + settingKeyPreferences + `'), 'supervised'),
-	COALESCE((SELECT r.status || ' ' || r.started_at || ' ' || CASE WHEN r.status = 'aborted' AND r.error = '` + protocol.RunErrorRestarted + `' AND r.continues NOT IN ('', 'autopilot') THEN r.id ELSE '' END FROM runs r WHERE r.thread_id = t.id ORDER BY r.ordinal DESC LIMIT 1), ''),
+	COALESCE((SELECT r.status || ' ' || r.started_at || ' ' || CASE WHEN r.status = 'aborted' AND r.error = '` + protocol.RunErrorRestarted + `' AND r.continues NOT IN ('', 'autopilot', '` + protocol.ContinuesStopped + `') THEN r.id ELSE '' END FROM runs r WHERE r.thread_id = t.id ORDER BY r.ordinal DESC LIMIT 1), ''),
 	EXISTS (SELECT 1 FROM queued_messages q WHERE q.thread_id = t.id)`
 
 // --- Threads ---
@@ -1925,30 +1925,58 @@ func (s *Store) AbortActiveRuns(ctx context.Context, reason string) (int64, erro
 const runStopped = "stopped by the user"
 
 // StopRuns notes that the user stops the thread's run, in case the daemon ends
-// before the run does. One that was cut off and has yet to go on is stopped by it.
-func StopRuns(threadID string) sqlite.Statement {
-	return sqlite.Statement{SQL: `UPDATE runs SET status = CASE status WHEN 'aborted' THEN 'interrupted' ELSE status END,
-		error = CASE status WHEN 'aborted' THEN '' ELSE ?1 END
-		WHERE thread_id = ?2 AND (status IN ('starting', 'running', 'waiting') OR ` + cutOffRun + `)`, Args: []any{runStopped, threadID}}
+// before the run does. One that was cut off and has yet to go on doesn't then.
+func StopRuns(threadID string) []sqlite.Statement {
+	return []sqlite.Statement{
+		{SQL: `UPDATE runs SET error = ? WHERE thread_id = ? AND status IN ('starting', 'running', 'waiting')`, Args: []any{runStopped, threadID}},
+		{SQL: `UPDATE runs SET continues = '` + protocol.ContinuesStopped + `' WHERE thread_id = ? AND ` + cutOffRun, Args: []any{threadID}},
+	}
 }
 
-// A run that was cut off goes on by itself while its continues is empty. That is the
-// run it went on with, or why it doesn't: the user decides, or the PR Autopilot does.
-const cutOffRun = `status = 'aborted' AND error = '` + protocol.RunErrorRestarted + `' AND continues = ''`
+const (
+	// A run that was cut off goes on by itself while its continues is empty. That is
+	// the run it went on with, or why it doesn't: the user decides ("user"), the PR
+	// Autopilot checks its own work ("autopilot"), or the user stopped the thread.
+	cutOffRun = `status = 'aborted' AND error = '` + protocol.RunErrorRestarted + `' AND continues = ''`
 
-// SortCutOff settles which of the runs that were cut off don't go on by themselves:
-// those of the Autopilot, which checks its own work, and those whose thread is
-// archived, works elsewhere, has gone on or waits for the user. That can change
-// until they go on.
+	ofAutopilot = `EXISTS (SELECT 1 FROM pr_autopilot a WHERE a.thread_id = runs.thread_id AND (runs.id IN (a.automatic_run_id, a.stopped_run_id) OR a.needs_user = 1))`
+
+	// Its thread is archived, works elsewhere than on ?1, has gone on or waits for an answer.
+	forUser = `(NOT EXISTS (SELECT 1 FROM threads t WHERE t.id = runs.thread_id AND t.archived = 0 AND t.host_id IN ('', 'local', ?1))
+		OR thread_id IN (SELECT thread_id FROM subagent_peers)
+		OR EXISTS (SELECT 1 FROM runs later WHERE later.thread_id = runs.thread_id AND later.ordinal > runs.ordinal)
+		OR EXISTS (SELECT 1 FROM runtime_requests q WHERE q.thread_id = runs.thread_id AND q.status = 'pending'))`
+
+	mayContinue = cutOffRun + ` AND NOT ` + ofAutopilot + ` AND NOT ` + forUser + `
+		AND COALESCE((SELECT NULLIF(MAX(json_extract(value_json, '$.maxConcurrentAgents'), 0), 0) FROM settings WHERE key = '` + settingKeyPreferences + `'), 1000000)
+			> (SELECT COUNT(DISTINCT thread_id) FROM runs busy WHERE busy.status IN ('starting', 'running', 'waiting'))`
+)
+
+// SetLocalHost tells the store the ID of its own machine, which its threads can
+// have instead of "local". Call it before anything else uses the store.
+func (s *Store) SetLocalHost(id string) { s.localHost = id }
+
+// SortCutOff settles which of the runs that were cut off don't go on by themselves.
+// That can change until they go on.
 func (s *Store) SortCutOff(ctx context.Context) error {
-	_, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE runs SET continues = 'autopilot' WHERE ` + cutOffRun + `
-		AND EXISTS (SELECT 1 FROM pr_autopilot a WHERE a.thread_id = runs.thread_id AND (runs.id IN (a.automatic_run_id, a.stopped_run_id) OR a.needs_user = 1))`},
-		{SQL: `UPDATE runs SET continues = 'user' WHERE ` + cutOffRun + ` AND (
-			NOT EXISTS (SELECT 1 FROM threads t WHERE t.id = thread_id AND t.archived = 0 AND t.host_id IN ('', 'local'))
-			OR thread_id IN (SELECT thread_id FROM subagent_peers)
-			OR EXISTS (SELECT 1 FROM runs later WHERE later.thread_id = runs.thread_id AND later.ordinal > runs.ordinal)
-			OR EXISTS (SELECT 1 FROM runtime_requests q WHERE q.thread_id = runs.thread_id AND q.status = 'pending'))`}})
+	_, err := s.WriteTx(ctx, []sqlite.Statement{
+		{SQL: `UPDATE runs SET continues = 'autopilot' WHERE ` + cutOffRun + ` AND ` + ofAutopilot},
+		{SQL: `UPDATE runs SET continues = 'user' WHERE ` + cutOffRun + ` AND ` + forUser, Args: []any{s.localHost}},
+	})
 	return err
+}
+
+// AdmitContinuation makes the transaction that has a run go on by itself fail if by
+// now it may not: MayContinue. It comes before what stores the new run.
+func (s *Store) AdmitContinuation(runID string) sqlite.Statement {
+	return sqlite.Statement{SQL: `UPDATE runs SET continues = CASE WHEN ` + mayContinue + ` THEN continues END WHERE id = ?2`, Args: []any{s.localHost, runID}} // It can't be NULL.
+}
+
+// MayContinue reports whether a run that was cut off may go on by itself now: it
+// still does so, and fewer agents work, or are about to, than the user allows.
+func (s *Store) MayContinue(ctx context.Context, runID string) (bool, error) {
+	rows, err := s.readQuery(ctx, `SELECT 1 FROM runs WHERE id = ?2 AND `+mayContinue, s.localHost, runID)
+	return err == nil && len(rows.Values) > 0, err
 }
 
 // LeaveCutOff leaves it to the user whether a run that was cut off goes on.
@@ -2016,7 +2044,7 @@ func (s *Store) ClearLeftAttention(ctx context.Context) error {
 	return err
 }
 
-const runColumns = `id, thread_id, ordinal, provider_id, provider_session_id, model_id, status, error, usage_json, started_at, completed_at, started_by, answer`
+const runColumns = `id, thread_id, ordinal, provider_id, provider_session_id, model_id, status, error, usage_json, started_at, completed_at, started_by, answer, continues`
 
 func scanRun(r []any) protocol.Run {
 	run := protocol.Run{
@@ -2031,6 +2059,7 @@ func scanRun(r []any) protocol.Run {
 		StartedAt:         asTime(r[9]),
 		CompletedAt:       asTimePtr(r[10]),
 		StartedBy:         protocol.RunStarter(asString(r[11])),
+		Continues:         asString(r[13]),
 		Answer:            asString(r[12]),
 	}
 	if u := asString(r[8]); u != "" {
