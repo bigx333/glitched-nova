@@ -1949,9 +1949,6 @@ const (
 // have instead of "local". Call it before anything else uses the store.
 func (s *Store) SetLocalHost(id string) { s.localHost = id }
 
-// CutOffNote begins the IDs of the answers that ShowCutOff adds.
-const CutOffNote = "cut_"
-
 // ShowCutOff gives each run that was cut off and has yet to go on an answer that
 // ended with it, for the chat to say so under. It may have ended before the agent
 // wrote any, or after one that is whole. It returns the threads of all these runs, also
@@ -1967,7 +1964,7 @@ func (s *Store) ShowCutOff(ctx context.Context) ([]string, error) {
 		out = append(out, asString(r[0]))
 	}
 	_, err = s.WriteTx(ctx, []sqlite.Statement{{SQL: `INSERT INTO messages (id, thread_id, run_id, role, status, text, reasoning, version_group_id, version_index, is_active, branch_id, model_id, created_at, updated_at)
-		SELECT '` + CutOffNote + `' || id, thread_id, id, 'assistant', 'aborted', '', '', '` + CutOffNote + `' || id, 1, 1, 'main', model_id, COALESCE(completed_at, started_at), COALESCE(completed_at, started_at) FROM runs WHERE ` + unseen}})
+		SELECT '` + protocol.CutOffNote + `' || id, thread_id, id, 'assistant', 'aborted', '', '', '` + protocol.CutOffNote + `' || id, 1, 1, 'main', model_id, COALESCE(completed_at, started_at), COALESCE(completed_at, started_at) FROM runs WHERE ` + unseen}})
 	return out, err
 }
 

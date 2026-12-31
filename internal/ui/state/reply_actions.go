@@ -23,7 +23,7 @@ func replyActionHost(msgs []protocol.Message, a protocol.ReplyAction) int {
 		return -1
 	}
 	for i := len(msgs) - 1; i >= 0; i-- {
-		if msgs[i].Role == protocol.RoleAssistant && msgs[i].RunID == a.RunID {
+		if msgs[i].Role == protocol.RoleAssistant && msgs[i].RunID == a.RunID && !msgs[i].IsCutOffNote() {
 			return i
 		}
 	}

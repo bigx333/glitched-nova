@@ -286,7 +286,7 @@ func attachReplyActions(messages []protocol.Message, actions []protocol.ReplyAct
 	lastAssistantByRun := make(map[string]int)
 	for i, m := range messages {
 		byID[m.ID] = i
-		if m.Role == protocol.RoleAssistant && m.RunID != "" {
+		if m.Role == protocol.RoleAssistant && m.RunID != "" && !m.IsCutOffNote() {
 			lastAssistantByRun[m.RunID] = i
 		}
 	}

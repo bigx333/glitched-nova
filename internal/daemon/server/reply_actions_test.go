@@ -13,7 +13,6 @@ import (
 	"glitched-nova/internal/daemon/captaintest"
 	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/daemon/server"
-	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
 )
 
@@ -591,7 +590,7 @@ func TestReplyActionSkipsOnlyTheNoteOfARestart(t *testing.T) {
 	for i, m := range []protocol.Message{
 		{ID: "whole", Status: "complete", Text: "Done."},
 		{ID: "thinking", Status: "aborted", Reasoning: "Let me see"},
-		{ID: store.CutOffNote + "run", Status: "aborted"},
+		{ID: protocol.CutOffNote + "run", Status: "aborted"},
 	} {
 		m.ThreadID, m.Role, m.CreatedAt = th.ID, protocol.RoleAssistant, at.Add(time.Duration(i)*time.Second)
 		if _, err := f.srv.Store().CreateMessage(ctx, m); err != nil {
@@ -604,5 +603,28 @@ func TestReplyActionSkipsOnlyTheNoteOfARestart(t *testing.T) {
 	}
 	if got := made.Actions[0].MessageID; got != "thinking" {
 		t.Errorf("the button is at %q", got)
+	}
+
+	// Nor by the run, where the note is all that it has.
+	alone, err := f.srv.Store().CreateThread(ctx, protocol.ThreadCreateParams{Title: "Alone", ProjectID: f.project.ID, ProviderID: provider.MockDriverID, ModelID: "mock-fast"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := f.srv.Store().CreateRun(ctx, protocol.Run{ThreadID: alone.ID, ProviderID: provider.MockDriverID, ModelID: "mock-fast", Status: protocol.RunStatusAborted, StartedAt: at})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.srv.Store().CreateMessage(ctx, protocol.Message{ID: protocol.CutOffNote + run.ID, ThreadID: alone.ID, RunID: run.ID, Role: protocol.RoleAssistant, Status: "aborted", CreatedAt: at}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = f.full.ReplyActionCreate(ctx, protocol.ReplyActionCreateParams{ThreadID: alone.ID, RunID: run.ID, Actions: []protocol.ReplyActionInput{{Label: "Next", Prompt: "Go on.", Target: protocol.ReplyActionTargetThread}}}); err != nil {
+		t.Fatal(err)
+	}
+	list, err := f.full.MessageList(ctx, protocol.MessageListParams{ThreadID: alone.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list.Messages) != 1 || len(list.Messages[0].Actions) != 0 {
+		t.Errorf("the note has the button: %+v", list.Messages)
 	}
 }
