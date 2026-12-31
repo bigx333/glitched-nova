@@ -201,6 +201,7 @@ func renderTakeoverStack(st *state.AppState, threadID string, composerFocused fu
 		return st.CardsAboveComposer(threadID)
 	}
 
+	st.ShowChat(threadID)
 	next := newTakeoverUIState() // There before the stack is, for a card about to be drawn.
 	st.ShowCards(func() string {
 		if pending := st.CardsAboveComposer(threadID); len(pending) > 0 && !next.Minimized.Peek() {

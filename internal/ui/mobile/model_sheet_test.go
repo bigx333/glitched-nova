@@ -77,7 +77,7 @@ func TestModelSheetSaysWhyThereAreNoModels(t *testing.T) {
 	tt.Resize(360, 1000) // all providers without scrolling
 	advanceFrames(tt, time.Second)
 	for lab, want := range map[string]string{
-		"Antigravity": "Set GEMINI_API_KEY",
+		"Antigravity": "Run agy acp --login",
 		"xAI":         "grok: executable file not found in $PATH",
 		"Copilot":     "Not logged in",
 		"Cursor":      "Cursor Default",
@@ -160,5 +160,29 @@ func TestModelSheetWithoutEffortLevels(t *testing.T) {
 	}
 	if after := findRect(t, tt, "Claude Haiku 4.5"); after != before {
 		t.Errorf("its row moved from %+v to %+v", before, after)
+	}
+}
+
+// The keyboard's Search key takes the first model found and closes the
+// keyboard, which hides the effort. Without one it stays.
+func TestModelSheetSearchKey(t *testing.T) {
+	sh, tt := modelSheetPhone(t, 360)
+	if tt.Focused("Search models") {
+		t.Fatal("the sheet opened with the keyboard")
+	}
+	tapByLabel(t, tt, "Search models")
+	tt.Type("no such model")
+	tt.Key(0, ui.KeyEnter)
+	advanceFrames(tt, 200*time.Millisecond)
+	if !tt.Focused("Search models") || sh.DraftModelID != "claude-opus-4-6" {
+		t.Fatalf("without a hit: focused %v, model %q", tt.Focused("Search models"), sh.DraftModelID)
+	}
+	tapByLabel(t, tt, "Clear search")
+	tapByLabel(t, tt, "Search models")
+	tt.Type("model 7")
+	tt.Key(0, ui.KeyEnter)
+	advanceFrames(tt, 200*time.Millisecond)
+	if tt.Focused("Search models") || sh.DraftModelID != "m7" {
+		t.Errorf("with a hit: focused %v, model %q", tt.Focused("Search models"), sh.DraftModelID)
 	}
 }

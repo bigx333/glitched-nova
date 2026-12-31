@@ -30,8 +30,8 @@ type AccessMode struct {
 
 // AccessModes are those that a picker lists. What it says of each has to hold
 // for every provider: Codex asks for no command that stays in its sandbox when
-// it accepts edits, and none asks to only look at something. Plan mode isn't one of them: it is
-// begun by /plan, and on the phone by a switch.
+// it accepts edits, and none asks to only look at something. Plan mode isn't
+// one of them: it is begun by /plan, and on the phone by a switch.
 var AccessModes = []AccessMode{
 	{protocol.PermissionSupervised, state.AccessSupervised, "Ask before file edits and most commands", "hand"},
 	{protocol.PermissionAutoEdit, state.AccessAutoEdit, "Edit files without asking; other actions may still ask", "shield-check"},

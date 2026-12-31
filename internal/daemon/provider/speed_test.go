@@ -82,7 +82,7 @@ func TestClaudeFastModeSettingsFlagAndModelSpeeds(t *testing.T) {
 			Value:          "default",
 			ResolvedModel:  "claude-opus-4-6",
 			DisplayName:    "Claude Opus 4.6",
-			SupportsEffort: true,
+			SupportsEffort: new(true),
 		},
 	})
 	if len(models) != 1 || !slices.Equal(models[0].Speeds, []protocol.ModelSpeed{protocol.ModelSpeedFast}) {
@@ -244,12 +244,21 @@ func TestCodexModelSpeedsAndServiceTierTurnStart(t *testing.T) {
 // A CLI that says of some models that they have effort levels has none for the
 // others; one that says it of no model is older than that.
 func TestClaudeModelsWithoutEffort(t *testing.T) {
-	opus, haiku := claudeWireModel{Value: "claude-opus-4-6"}, claudeWireModel{Value: "claude-haiku-4-5"}
-	for _, says := range []bool{true, false} {
-		opus.SupportsEffort = says
-		models, _, _ := parseClaudeInitializeModels([]claudeWireModel{opus, haiku})
-		if len(models) != 2 || !models[0].SupportsEffort || models[1].SupportsEffort == says {
-			t.Errorf("a CLI that says it %v: %+v", says, models)
+	for _, tc := range []struct {
+		opus, haiku string
+		want        [2]bool
+	}{
+		{`,"supportsEffort":true`, ``, [2]bool{true, false}},
+		{`,"supportsEffort":false`, `,"supportsEffort":false`, [2]bool{false, false}},
+		{``, ``, [2]bool{true, true}}, // an older CLI
+	} {
+		var entries []claudeWireModel
+		if err := json.Unmarshal([]byte(`[{"value":"claude-opus-4-6"`+tc.opus+`},{"value":"claude-haiku-4-5"`+tc.haiku+`}]`), &entries); err != nil {
+			t.Fatal(err)
+		}
+		models, _, _ := parseClaudeInitializeModels(entries)
+		if len(models) != 2 || models[0].SupportsEffort != tc.want[0] || models[1].SupportsEffort != tc.want[1] {
+			t.Errorf("%q, %q: %+v", tc.opus, tc.haiku, models)
 		}
 	}
 }

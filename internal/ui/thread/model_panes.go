@@ -144,7 +144,9 @@ func (m ModelPicker) Render(st *state.AppState) {
 	ui.Show(m.searching, func() {
 		// As high as the lists it stands for.
 		m.keepSearch(ui.Column()).Style(paneHeight, pane, style.Width(style.Fill), style.Padding(theme.Space6)).Children(func() {
-			ui.ScrollView().Key(m.Key+"-model-results").Role(ui.RoleListBox).Label("Models found").Style(style.Width(style.Fill), style.Grow(1), style.Basis(0), style.MinHeight(0)).Children(func() {
+			place := ui.NewScrollState()
+			ui.Watch(m.query.Get, func(_, _ string) { place.ScrollTo(0, 0) })
+			ui.ScrollView().Key(m.Key+"-model-results").TrackScroll(place).Role(ui.RoleListBox).Label("Models found").Style(style.Width(style.Fill), style.Grow(1), style.Basis(0), style.MinHeight(0)).Children(func() {
 				ui.Column().Style(style.Width(style.Fill), style.Gap(theme.Space2)).Children(func() {
 					ui.Dynamic(func() { m.renderFound(st) })
 				})
@@ -402,7 +404,12 @@ func (m ModelPicker) renderSearch(st *state.AppState) {
 	}
 	if m.Touch != nil {
 		ui.Row().Style(style.Width(style.Fill), style.Height(touchSearchH), style.Padding(theme.Space4, theme.Space12, theme.Space8), style.Align(style.Center), style.NoShrink(true)).Children(func() {
-			m.Touch.Search(m.query).OnSubmit(take)
+			c := ui.Current()
+			m.Touch.Search(m.query).OnSubmit(func() {
+				if take(); m.query.Peek() == "" {
+					c.Blur() // the keyboard hides the effort
+				}
+			})
 		})
 		return
 	}
@@ -476,32 +483,34 @@ func (m ModelPicker) renderModels(st *state.AppState) {
 		sz.note.Apply(ui.Text(msg)).Style(style.TextColor(p.TextMuted), style.Padding(theme.Space8))
 		return
 	}
-	list := m.choices(st)
+	g, list := groups[i], m.choices(st)
+	if title, why := providerNote(st, m.Now().HostID, g, len(list) == 0); title != "" {
+		theme.CardSurface(ui.Column().Key(m.Key+"-mod-auth-hint-"+g.ProviderID), p).
+			Style(style.Width(style.Fill), style.Padding(theme.Space12), style.Gap(theme.Space6)).
+			Children(func() {
+				sz.name.Apply(ui.Text(title)).Style(style.TextColor(p.Text))
+				if why != "" {
+					sz.note.Apply(ui.Text(why)).Style(style.TextColor(p.TextSecondary), style.LineHeight(1.45), style.MaxLines(6))
+				}
+			})
+	}
 	mark := m.marked(list)
 	for i, c := range list {
 		m.renderChoice(c, false, i == mark || mark < 0 && c.inUse, func() { m.pickModel(st, c.providerID, c.modelID) })
 	}
-	if len(list) > 0 {
-		return
-	}
-	g := groups[i]
-	title, why := noModelsBecause(st, m.Now().HostID, g)
-	theme.CardSurface(ui.Column().Key(m.Key+"-mod-auth-hint-"+g.ProviderID), p).
-		Style(style.Width(style.Fill), style.Padding(theme.Space12), style.Gap(theme.Space6)).
-		Children(func() {
-			sz.name.Apply(ui.Text(title)).Style(style.TextColor(p.Text))
-			if why != "" {
-				sz.note.Apply(ui.Text(why)).Style(style.TextColor(p.TextSecondary), style.LineHeight(1.45), style.MaxLines(6))
-			}
-		})
 }
 
-// noModelsBecause says why there is nothing to choose of g.
-func noModelsBecause(st *state.AppState, hostID string, g providerModelGroup) (title, why string) {
-	if g.Available && !g.Authenticated {
-		if hint := unauthenticatedProviderHint(st, hostID, g.ProviderID); hint != "" {
-			return "Sign in to enable Gemini", hint
+// providerNote says what g still needs on hostID, or why it is empty.
+func providerNote(st *state.AppState, hostID string, g providerModelGroup, empty bool) (title, why string) {
+	if strings.EqualFold(strings.TrimSpace(g.ProviderID), "antigravity") {
+		if title, why, missing := st.AntigravitySignIn(hostID); missing {
+			return title, why
 		}
+	}
+	switch {
+	case !empty:
+		return "", ""
+	case g.Available && !g.Authenticated:
 		return "Sign in required", g.Error
 	}
 	return "No models available", g.Error

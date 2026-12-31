@@ -459,7 +459,7 @@ func (n *phoneNotifier) arrived(m pushedMessage) {
 			return
 		}
 		n.post(func() {
-			if err := n.show(m.Link, m.Title, "", m.Body); err != nil {
+			if err := n.show(m.Link, m.Title, m.Body); err != nil {
 				log.Printf("nova mobile: notification: %v", err)
 			}
 			if asks { // It may have an answer by now.

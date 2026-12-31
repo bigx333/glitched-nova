@@ -141,8 +141,8 @@ func (s *Service) Answered(ctx context.Context, r protocol.RuntimeRequest) {
 
 // Ended is called for the end of a run on a machine.
 func (s *Service) Ended(ctx context.Context, hostID, threadID string, end protocol.RunEndDelta) {
-	if _, ok := notice.RunEnd(end.Status, false); ok {
-		s.add(ctx, store.PushEvent{Key: "run:" + threadID + "/" + end.RunID, HostID: hostID, ThreadID: threadID, RunStatus: end.Status}, s.now())
+	if _, ok := notice.RunEnd(end.Status, end.StartedBy, false); ok {
+		s.add(ctx, store.PushEvent{Key: "run:" + threadID + "/" + end.RunID, HostID: hostID, ThreadID: threadID, RunStatus: end.Status, StartedBy: end.StartedBy}, s.now())
 	}
 }
 
