@@ -12,11 +12,10 @@
 # NOVA_TEST_SHARDS sets the number of processes (default: half the CPUs, 2-8).
 #
 # For scripts/citest: NOVA_TEST_PART=2/3 runs only the second third of the tests,
-# and NOVA_TEST_RESULTS=<dir> puts the list of all tests and what each process did
-# (as JSON, instead of its output) in a folder.
+# and NOVA_TEST_RESULTS=<dir> puts what each process did in a folder, as JSON.
 set -euo pipefail
 
-[[ $# -ge 1 ]] || { sed -n '2,17p' "$0" >&2; exit 2; }
+[[ $# -ge 1 ]] || { sed -n '2,16p' "$0" >&2; exit 2; }
 PKG="$1"
 shift
 
@@ -46,10 +45,6 @@ cd "${dir}"
 # Listing runs the binary, so a failure here must stop the script.
 "${tmp}/pkg.test" -test.list '.*' >"${tmp}/list"
 grep -E '^(Test|Example|Fuzz)' "${tmp}/list" >"${tmp}/tests" || { echo "test-shards: no tests in ${PKG}"; exit 0; }
-if [[ -n "${results}" ]]; then
-  file="${results}/${path//\//_}.${part%/*}-of-${part#*/}"
-  { echo "${path}"; cat "${tmp}/tests"; } >"${file}.list"
-fi
 awk -v part="${part}" 'BEGIN { split(part, p, "/") } (NR - 1) % p[2] == p[1] - 1' "${tmp}/tests" >"${tmp}/mine"
 [[ -s "${tmp}/mine" ]] || { echo "test-shards: no tests in part ${part} of ${PKG}"; exit 0; }
 awk -v n="${shards}" -v out="${tmp}/shard" '
@@ -63,7 +58,7 @@ for f in "${tmp}"/shard.*; do
   log="${f}.log"
   if [[ -n "${results}" ]]; then
     run=(go tool test2json -t -p "${path}" "${tmp}/pkg.test" -test.v=test2json)
-    log="${file}.${f##*.}.json"
+    log="${results}/${path//\//_}.${part%/*}-of-${part#*/}.${f##*.}.json"
   fi
   "${run[@]}" -test.count=1 -test.timeout=10m -test.run "$(cat "${f}")" "$@" >"${log}" 2>&1 &
   pids+=("$!")

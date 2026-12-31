@@ -15,11 +15,15 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"io"
 	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -55,11 +59,30 @@ var pieces = map[string]int{
 }
 
 type pkg struct {
-	ImportPath                string
+	ImportPath, Dir           string
 	TestGoFiles, XTestGoFiles []string
+	tests                     []string // in these files, sorted
 }
 
-func (p pkg) hasTests() bool { return len(p.TestGoFiles)+len(p.XTestGoFiles) > 0 }
+// findTests reads from the source which tests p has. What ran can't say that.
+func (p *pkg) findTests() error {
+	for _, name := range slices.Concat(p.TestGoFiles, p.XTestGoFiles) {
+		file, err := parser.ParseFile(token.NewFileSet(), filepath.Join(p.Dir, name), nil, parser.SkipObjectResolution)
+		if err != nil {
+			return err
+		}
+		for _, decl := range file.Decls {
+			f, ok := decl.(*ast.FuncDecl)
+			if ok && f.Recv == nil && isTest.MatchString(f.Name.Name) && f.Name.Name != "TestMain" {
+				p.tests = append(p.tests, f.Name.Name)
+			}
+		}
+	}
+	slices.Sort(p.tests)
+	return nil
+}
+
+var isTest = regexp.MustCompile(`^(Test|Fuzz)(\P{Ll}|$)`)
 
 // unit is a package, or a piece of one: Piece "2/4", or "" for all of it.
 type unit struct {
@@ -97,7 +120,7 @@ func plan(pkgs []pkg, n int) [][]unit {
 }
 
 func list() ([]pkg, error) {
-	cmd := exec.Command("go", "list", "-json=ImportPath,TestGoFiles,XTestGoFiles", "./...")
+	cmd := exec.Command("go", "list", "-race", "-json=ImportPath,Dir,TestGoFiles,XTestGoFiles", "./...")
 	cmd.Stderr = os.Stderr
 	out, err := cmd.Output()
 	if err != nil {
@@ -109,6 +132,9 @@ func list() ([]pkg, error) {
 		if err := dec.Decode(&p); errors.Is(err, io.EOF) {
 			return pkgs, nil
 		} else if err != nil {
+			return nil, err
+		}
+		if err := p.findTests(); err != nil {
 			return nil, err
 		}
 		pkgs = append(pkgs, p)
@@ -178,10 +204,8 @@ type result struct {
 }
 
 type outcome struct {
-	runs   []*result          // of the package: one for each process
-	tests  map[string]*result // with subtests, by name
-	listed map[string]bool    // the tests that a divided package has
-	pieces map[string]bool
+	runs  []*result          // of the package: one for each process
+	tests map[string]*result // with subtests, by name
 }
 
 type report struct {
@@ -193,7 +217,7 @@ type report struct {
 func (r *report) of(path string) *outcome {
 	o := r.pkgs[path]
 	if o == nil {
-		o = &outcome{tests: map[string]*result{}, listed: map[string]bool{}, pieces: map[string]bool{}}
+		o = &outcome{tests: map[string]*result{}}
 		r.pkgs[path] = o
 	}
 	return o
@@ -244,31 +268,14 @@ func (r *report) readAll(dir string) error {
 		return err
 	}
 	for _, file := range files {
-		path := filepath.Join(dir, file.Name())
-		if name, ok := strings.CutSuffix(file.Name(), ".list"); ok {
-			raw, err := os.ReadFile(path)
-			if err != nil {
-				return err
-			}
-			names := strings.Fields(string(raw))
-			if len(names) == 0 {
-				return fmt.Errorf("%s is empty", file.Name())
-			}
-			o := r.of(names[0])
-			o.pieces[strings.Replace(name[strings.LastIndex(name, ".")+1:], "-of-", "/", 1)] = true
-			for _, test := range names[1:] {
-				o.listed[test] = true
-			}
-		} else if strings.HasSuffix(file.Name(), ".json") {
-			f, err := os.Open(path)
-			if err != nil {
-				return err
-			}
-			err = r.read(f)
-			_ = f.Close()
-			if err != nil {
-				return fmt.Errorf("%s: %w", file.Name(), err)
-			}
+		f, err := os.Open(filepath.Join(dir, file.Name()))
+		if err != nil {
+			return err
+		}
+		err = r.read(f)
+		_ = f.Close()
+		if err != nil {
+			return fmt.Errorf("%s: %w", file.Name(), err)
 		}
 	}
 	return nil
@@ -295,11 +302,6 @@ func (r *report) verify(pkgs []pkg) (rows []row) {
 		}
 		at := row{path: short}
 		before := len(r.errors)
-		for i := range pieces[short] {
-			if piece := fmt.Sprintf("%d/%d", i+1, pieces[short]); !o.pieces[piece] {
-				r.errorf("%s: piece %s was not run", short, piece)
-			}
-		}
 		for _, name := range slices.Sorted(maps.Keys(o.tests)) {
 			t, sub := o.tests[name], strings.Contains(name, "/")
 			switch t.ended {
@@ -315,25 +317,19 @@ func (r *report) verify(pkgs []pkg) (rows []row) {
 				r.errorf("%s: %s didn't end", short, name)
 			}
 		}
-		for _, name := range slices.Sorted(maps.Keys(o.listed)) {
+		for _, name := range p.tests {
 			if o.tests[name] == nil {
 				r.errorf("%s: %s was not run", short, name)
 			}
 		}
-		if p.hasTests() && len(o.tests) == 0 {
-			r.errorf("%s: it has tests, and none was run", short)
-		}
 		for _, run := range o.runs {
 			at.seconds = max(at.seconds, run.seconds)
 			// With a failed test, that says it.
-			if run.ended != "pass" && (run.ended != "skip" || p.hasTests()) && len(r.errors) == before {
+			if run.ended != "pass" && (run.ended != "skip" || len(p.tests) > 0) && len(r.errors) == before {
 				r.errorf("%s: it ended with %q", short, cmp.Or(run.ended, "nothing"))
 			}
 		}
-		if len(o.runs) == 0 && len(r.errors) == before {
-			r.errorf("%s: it was not run", short)
-		}
-		if p.hasTests() {
+		if len(p.tests) > 0 {
 			rows = append(rows, at)
 		}
 	}

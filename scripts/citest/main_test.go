@@ -57,12 +57,10 @@ func TestCheckFindsWhatIsMissing(t *testing.T) {
 	}
 	good := map[string]string{"part-1.json": passes(a, "TestA", "TestA/sub") + event("skip", module+"none", "")}
 	for i, test := range []string{"TestS1", "TestS2", "TestS3", "TestS4"} {
-		name := fmt.Sprintf("glitched-nova_internal_daemon_server.%d-of-4", i+1)
-		good[name+".list"] = server + "\nTestS1\nTestS2\nTestS3\nTestS4\n"
-		good[name+".0.json"] = passes(server, test)
+		good[fmt.Sprintf("server.%d-of-4.0.json", i+1)] = passes(server, test)
 	}
-	pkgs := []pkg{{ImportPath: a, TestGoFiles: []string{"a_test.go"}}, {ImportPath: module + "none"}, {ImportPath: server, XTestGoFiles: []string{"s_test.go"}}}
-	const second = "glitched-nova_internal_daemon_server.2-of-4"
+	pkgs := []pkg{{ImportPath: a, tests: []string{"TestA"}}, {ImportPath: module + "none"}, {ImportPath: server, tests: []string{"TestS1", "TestS2", "TestS3", "TestS4"}}}
+	const second = "server.2-of-4.0.json"
 	for _, tc := range []struct {
 		name   string
 		change map[string]string // "" removes a file
@@ -74,10 +72,10 @@ func TestCheckFindsWhatIsMissing(t *testing.T) {
 		{"a package that failed without a test", map[string]string{"part-1.json": event("pass", a, "TestA") + event("fail", a, "") + event("skip", module+"none", "")}, `a: it ended with "fail"`},
 		{"a test that didn't end", map[string]string{"part-1.json": event("run", a, "TestA") + event("fail", a, "") + event("skip", module+"none", "")}, "a: TestA didn't end"},
 		{"a package that didn't end", map[string]string{"part-1.json": event("pass", a, "TestA") + event("skip", module+"none", "")}, `a: it ended with "nothing"`},
-		{"a package that ran no test", map[string]string{"part-1.json": event("pass", a, "") + event("skip", module+"none", "")}, "a: it has tests, and none was run"},
+		{"a package that ran no test", map[string]string{"part-1.json": event("pass", a, "") + event("skip", module+"none", "")}, "a: TestA was not run"},
 		{"a package that isn't there", map[string]string{"part-1.json": passes(a, "TestA")}, "none: it was not run"},
-		{"a test that no process ran", map[string]string{second + ".0.json": passes(server)}, "internal/daemon/server: TestS2 was not run"},
-		{"a process that is gone", map[string]string{second + ".0.json": ""}, "internal/daemon/server: TestS2 was not run"},
+		{"a test that no process ran", map[string]string{second: passes(server)}, "internal/daemon/server: TestS2 was not run"},
+		{"a process that is gone", map[string]string{second: ""}, "internal/daemon/server: TestS2 was not run"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -105,22 +103,12 @@ func TestCheckFindsWhatIsMissing(t *testing.T) {
 			}
 		})
 	}
+}
 
-	// A whole piece is gone, with the list that it makes.
-	dir := t.TempDir()
-	for name, text := range good {
-		if strings.HasPrefix(name, second) {
-			continue
-		}
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	r := &report{pkgs: map[string]*outcome{}}
-	if err := r.readAll(dir); err != nil {
-		t.Fatal(err)
-	}
-	if r.verify(pkgs); !slices.Contains(r.errors, "internal/daemon/server: piece 2/4 was not run") {
-		t.Errorf("errors %q", r.errors)
+// The tests of this package, as the source has them.
+func TestFindTests(t *testing.T) {
+	p := pkg{Dir: ".", TestGoFiles: []string{"main_test.go"}}
+	if err := p.findTests(); err != nil || !slices.Equal(p.tests, []string{"TestCheckFindsWhatIsMissing", "TestFindTests", "TestPlanHasEachPieceOnce"}) {
+		t.Errorf("found %q, %v", p.tests, err)
 	}
 }
