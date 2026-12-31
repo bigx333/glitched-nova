@@ -17,6 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/plugins/sqlite"
+
 	"glitched-nova/internal/daemon/accountpool"
 	"glitched-nova/internal/daemon/captaintest"
 	"glitched-nova/internal/daemon/hosts"
@@ -472,11 +474,23 @@ func TestAnotherNovadIsNotReplaced(t *testing.T) {
 // somebody else is there by then, that one must get no login.
 func TestTheHubKnowsWhoItsSandboxIsDuringASetup(t *testing.T) {
 	const newID = "11111111-2222-4333-8444-555555555555"
-	for _, saves := range []bool{true, false} {
-		t.Run(fmt.Sprintf("the setup is saved: %v", saves), func(t *testing.T) {
+	for _, fails := range []string{"", "its login", "its address"} {
+		saves := fails == ""
+		t.Run(fmt.Sprintf("the setup is saved: %v %s", saves, fails), func(t *testing.T) {
 			h := newTokenHub(t)
 			if _, err := h.cli.HostConnect(t.Context(), h.hostID); err != nil {
 				t.Fatal(err)
+			}
+			oldID, err := os.ReadFile(filepath.Join(h.box.dir, "host-id"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			knows := func(id string) bool {
+				return h.hub.Hosts().CheckIdentity(protocol.Host{ID: h.hostID, Kind: protocol.HostKindSandbox}, id) == nil
+			}
+			change := func(sql string) error {
+				_, err := h.hub.Store().WriteTx(context.Background(), []sqlite.Statement{{SQL: sql}})
+				return err
 			}
 			h.hub.NoteSetupFailedForTest(t.Context(), h.hostID)
 			fresh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -505,10 +519,15 @@ func TestTheHubKnowsWhoItsSandboxIsDuringASetup(t *testing.T) {
 			window := func() {
 				before := asked.Load()
 				waitUntil(t, "a redial to the old address", func() bool { return asked.Load() >= before+2 })
-				if !saves {
-					if err := errors.Join(os.Rename(h.path, aside), os.Mkdir(h.path, 0o700)); err != nil {
-						t.Error(err)
-					}
+				var err error
+				switch fails {
+				case "its login":
+					err = errors.Join(os.Rename(h.path, aside), os.Mkdir(h.path, 0o700))
+				case "its address":
+					err = change(`CREATE TRIGGER full BEFORE UPDATE ON hosts BEGIN SELECT RAISE(ABORT, 'made up'); END`)
+				}
+				if err != nil {
+					t.Error(err)
 				}
 			}
 			h.box.afterSetup.Store(&window)
@@ -516,8 +535,16 @@ func TestTheHubKnowsWhoItsSandboxIsDuringASetup(t *testing.T) {
 				t.Errorf("the start: %v", err)
 			}
 			if !saves {
-				if err := errors.Join(os.Remove(h.path), os.Rename(aside, h.path)); err != nil {
+				if fails == "its login" {
+					err = errors.Join(os.Remove(h.path), os.Rename(aside, h.path))
+				} else {
+					err = change(`DROP TRIGGER full`)
+				}
+				if err != nil {
 					t.Fatal(err)
+				}
+				if knows(newID) || !knows(strings.TrimSpace(string(oldID))) {
+					t.Error("the hub took the new one for a setup that wasn't saved")
 				}
 				before := asked.Load()
 				waitUntil(t, "another redial", func() bool { return asked.Load() >= before+2 })

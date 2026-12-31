@@ -1007,6 +1007,11 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 			if savedHost != nil {
 				s.engine.EmitHint(persistCtx, protocol.TableHosts, protocol.HintUpdate, savedHost.ID, protocol.HintScopes{HostID: savedHost.ID})
 			}
+			if ep != nil && savedHost == nil {
+				return savedSB, protocol.NewRPCError(protocol.ErrCodeUnavailable, fmt.Sprintf("sandbox %s started, but failed to save its address", savedSB.ID), true)
+			} else if ep != nil && s.hosts != nil {
+				s.hosts.ReplaceIdentity(*savedHost, ep.NovadID)
+			}
 			return savedSB, nil
 		}
 
@@ -1032,7 +1037,7 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 		if existing.State == sandbox.StateRunning && inst.State == sandbox.StateRunning &&
 			inst.HostID != "" && s.hosts != nil {
 			if providerID == protocol.SandboxProviderBoat && hostMeta != nil {
-				needed, err := s.needsNovad(ctx, protocol.Host{ID: inst.HostID, Sandbox: hostMeta}, s.execIn(ctx, hostMeta), true)
+				needed, err := s.needsNovad(ctx, protocol.Host{ID: inst.HostID, Kind: protocol.HostKindSandbox, Sandbox: hostMeta}, s.execIn(ctx, hostMeta), true)
 				if err != nil {
 					return nil, err
 				}
@@ -1104,9 +1109,6 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 		savedSB, err := persistStartAndHint(ctx, inst, ep, hasToken)
 		if err != nil {
 			return nil, err
-		}
-		if ep != nil && s.hosts != nil {
-			s.hosts.ReplaceIdentity(savedSB.HostID, ep.NovadID)
 		}
 		// Release sandboxLifecycleLocks BEFORE calling s.hosts.Connect so we never
 		// hold sandboxLifecycleLocks while acquiring hosts.Manager's outer lockHost.
@@ -2264,7 +2266,7 @@ func (s *Server) wakeSandboxHost(ctx context.Context, host protocol.Host) (func(
 	s.engine.EmitHint(ctx, protocol.TableSandboxes, protocol.HintUpdate, inst.ID, protocol.HintScopes{HostID: host.ID})
 	// Still with the lifecycle lock: a setup that fails after this one marks the
 	// machine again, and nothing may take that mark away.
-	_, err = s.store.ChangeHost(ctx, host.ID, func(h *protocol.Host) (func() error, error) {
+	saved, err := s.store.ChangeHost(ctx, host.ID, func(h *protocol.Host) (func() error, error) {
 		applySandboxEndpointToHost(h, ep)
 		h.HasToken = h.HasToken || hasEP
 		h.Status = protocol.HostStatusConnecting
@@ -2276,7 +2278,7 @@ func (s *Server) wakeSandboxHost(ctx context.Context, host protocol.Host) (func(
 		return nil, nil
 	})
 	if err == nil {
-		s.hosts.ReplaceIdentity(host.ID, ep.NovadID)
+		s.hosts.ReplaceIdentity(saved, ep.NovadID)
 	} else if errors.Is(err, store.ErrNotFound) {
 		err = nil // It was deleted meanwhile, which Connect finds out.
 	}

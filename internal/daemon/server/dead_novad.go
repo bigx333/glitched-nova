@@ -231,7 +231,7 @@ func (s *Server) needsNovad(ctx context.Context, h protocol.Host, exec sandboxEx
 		if health, err = sandbox.AskNovad(sandbox.DefaultNovadPort, exec); err != nil {
 			return false, fmt.Errorf("%w (%w)", errNovadSlow, err)
 		}
-		if !s.hosts.LearnIdentity(h.ID, health.HostID) {
+		if s.hosts.CheckIdentity(h, health.HostID) != nil {
 			return false, errOtherNovad
 		}
 		ep, err := s.sandboxes.EnsureEndpoint(ctx, h.Sandbox.ProviderID, h.Sandbox.SandboxID, sandbox.DefaultNovadPort)
@@ -270,13 +270,13 @@ func (s *Server) saveNovadAddress(ctx context.Context, h protocol.Host, ep sandb
 	if err != nil {
 		return err
 	}
-	_, err = s.store.ChangeHost(ctx, h.ID, func(h *protocol.Host) (func() error, error) {
+	saved, err := s.store.ChangeHost(ctx, h.ID, func(h *protocol.Host) (func() error, error) {
 		applySandboxEndpointToHost(h, ep)
 		h.HasToken = true
 		return nil, nil
 	})
 	if err == nil {
-		s.hosts.ReplaceIdentity(h.ID, ep.NovadID)
+		s.hosts.ReplaceIdentity(saved, ep.NovadID)
 	}
 	return err
 }

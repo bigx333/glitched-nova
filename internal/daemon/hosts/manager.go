@@ -1976,9 +1976,7 @@ func (m *Manager) PairRedeem(ctx context.Context, address, code, name string) (p
 	if err != nil {
 		return protocol.Host{}, "", err
 	}
-	if health.HostID != "" || redeemRes.HostID != "" {
-		m.pinHostID(saved.ID, firstNonEmpty(redeemRes.HostID, health.HostID))
-	}
+	m.ReplaceIdentity(saved, firstNonEmpty(redeemRes.HostID, health.HostID))
 
 	m.emitHostHint(protocol.HintInsert, saved.ID)
 	return m.enrichHost(saved), redeemRes.Token, nil
@@ -2142,64 +2140,60 @@ func (m *Manager) verifyRemoteIdentity(ctx context.Context, httpClient *http.Cli
 		return health, latencyMs, errors.New("hosts: remote daemon /healthz reported ready=false")
 	}
 
-	remoteID := strings.TrimSpace(health.HostID)
-	pinned := m.getPinnedHostID(host.ID)
-	expected := pinned
-	if expected == "" && host.Kind != protocol.HostKindSandbox && host.ID != "" && !m.IsLocalHost(host.ID) && !m.isUnpinnedAutoID(host.ID) {
-		expected = host.ID
-	}
-
-	if expected != "" {
-		if remoteID != "" && remoteID != expected {
-			return health, latencyMs, unreached(host, fmt.Errorf("%w: expected %q, remote /healthz returned %q", ErrHostIdentityMismatch, expected, remoteID))
-		}
-		if pinned != "" && remoteID == "" {
-			return health, latencyMs, unreached(host, fmt.Errorf("%w: expected pinned %q, remote /healthz returned empty hostId", ErrHostIdentityMismatch, pinned))
-		}
-	}
-
-	if remoteID != "" && host.ID != "" {
-		m.pinHostID(host.ID, remoteID)
+	if err := m.CheckIdentity(host, health.HostID); err != nil {
+		return health, latencyMs, unreached(host, err)
 	}
 	return health, latencyMs, nil
 }
 
-// LearnIdentity notes what the novad of a sandbox says of itself inside there. It
-// returns false if the hub knows that sandbox as another one.
-func (m *Manager) LearnIdentity(hostID, remoteID string) bool {
-	remoteID = strings.TrimSpace(remoteID)
-	if pinned := m.getPinnedHostID(hostID); pinned != "" {
-		return pinned == remoteID
-	}
-	m.pinHostID(hostID, remoteID)
-	return true
+// CheckIdentity returns an error if remoteID isn't who the hub knows host as. If it
+// doesn't know that yet, it learns it here, and otherwise this changes nothing.
+func (m *Manager) CheckIdentity(host protocol.Host, remoteID string) error {
+	return m.identify(host, remoteID, false)
 }
 
-// ReplaceIdentity is for a sandbox where the hub has set novad up, once its address
-// is saved. Until then, and if remoteID is empty, only the one from before counts: a
-// redial of the last connection could find anybody at the old address.
-func (m *Manager) ReplaceIdentity(hostID, remoteID string) { m.pinHostID(hostID, remoteID) }
+// ReplaceIdentity notes that host is remoteID from now on. It is for a machine that
+// was just paired, and for a sandbox where the hub has set novad up. host is the
+// record as it was saved then: until its new address is saved, only the one from
+// before counts, as a redial could find anybody at the old address. An empty remoteID
+// changes nothing.
+func (m *Manager) ReplaceIdentity(host protocol.Host, remoteID string) {
+	_ = m.identify(host, remoteID, true)
+}
 
-func (m *Manager) pinHostID(hostKey, remoteHostID string) {
-	if hostKey == "" || remoteHostID == "" {
-		return
-	}
+// identify is the only place that writes who a host is. It checks and writes under one
+// lock, so that a check from before a replacement can't bring the old one back.
+func (m *Manager) identify(host protocol.Host, remoteID string, replace bool) error {
+	remoteID = strings.TrimSpace(remoteID)
 	m.mu.Lock()
-	m.pinnedHostIDs[hostKey] = remoteHostID
-	delete(m.unpinnedAutoIDs, hostKey)
-	m.mu.Unlock()
+	defer m.mu.Unlock()
+	if !replace {
+		pinned := m.pinnedHostIDs[host.ID]
+		expected := pinned
+		if expected == "" && host.Kind != protocol.HostKindSandbox && !m.IsLocalHost(host.ID) && !m.unpinnedAutoIDs[host.ID] {
+			expected = host.ID
+		}
+		if expected != "" && remoteID != "" && remoteID != expected {
+			return fmt.Errorf("%w: expected %q, remote /healthz returned %q", ErrHostIdentityMismatch, expected, remoteID)
+		}
+		if pinned != "" && remoteID == "" {
+			return fmt.Errorf("%w: expected pinned %q, remote /healthz returned empty hostId", ErrHostIdentityMismatch, pinned)
+		}
+		if pinned != "" {
+			return nil
+		}
+	}
+	if host.ID != "" && remoteID != "" {
+		m.pinnedHostIDs[host.ID] = remoteID
+		delete(m.unpinnedAutoIDs, host.ID)
+	}
+	return nil
 }
 
 func (m *Manager) getPinnedHostID(hostKey string) string {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return m.pinnedHostIDs[hostKey]
-}
-
-func (m *Manager) isUnpinnedAutoID(hostKey string) bool {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	return m.unpinnedAutoIDs[hostKey]
 }
 
 // lookupSecret returns host's token and headers. The headers of a machine are

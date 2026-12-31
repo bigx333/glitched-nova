@@ -175,7 +175,7 @@ func NovadID(exec func(protocol.SandboxExecParams) (protocol.SandboxExecResult, 
 		return "", err
 	}
 	id, err := uuid.Parse(strings.TrimSpace(res.Stdout))
-	if err != nil {
+	if err != nil || res.ExitCode != 0 || res.TimedOut {
 		return "", fmt.Errorf("no ID (exit %d): %s", res.ExitCode, strings.TrimSpace(res.Stderr))
 	}
 	return id.String(), nil
