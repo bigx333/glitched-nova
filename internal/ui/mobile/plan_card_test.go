@@ -10,6 +10,7 @@ import (
 
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/chat"
+	"glitched-nova/internal/ui/state"
 )
 
 func TestPhonePlanCard(t *testing.T) {
@@ -136,5 +137,57 @@ func TestPhoneLongPlanInALowWindow(t *testing.T) {
 		if got := answers(); len(got) != 1 || got[0].Resolution.Decision != "allow" {
 			t.Errorf("%s: a tap on the button answers %+v", name, got)
 		}
+	}
+}
+
+// The phone's card names the access, offers what the agent can have, and sends
+// what was picked.
+func TestPhonePlanCardPicksTheAccess(t *testing.T) {
+	const why = "Claude Code was started without it."
+	for _, inChat := range []bool{false, true} {
+		be := &mockMobileBackend{}
+		st := seededAppState(be, &mockMobileHubs{})
+		st.Sound.SetMuted(true)
+		st.Hosts = []protocol.Host{{ID: "hub", IsLocal: true, Capabilities: []string{protocol.CapabilityPlanAccess}}}
+		st.UpsertThread(protocol.Thread{ID: "t", Title: "Plan it", Status: protocol.ThreadStatusWaiting, PermissionMode: protocol.PermissionPlan, AccessAfterPlan: protocol.PermissionFullAccess, CreatedAt: time.Now(), UpdatedAt: time.Now()})
+		st.ActiveRequests["t"] = []protocol.RuntimeRequest{{ID: "req-plan", ThreadID: "t", ToolCallID: "call-plan", Kind: protocol.RequestKindPermission, Status: protocol.RequestStatusPending, Title: "Approve plan", ToolName: protocol.ToolExitPlan, Description: "Wrap it", RawInput: true, FullAccessProblem: why}}
+		if inChat {
+			meta, _ := json.Marshal(protocol.PlanCall{Plan: "Wrap it"})
+			st.ActiveTurnItems["t"] = []protocol.TurnItem{{ID: "item-plan", ThreadID: "t", ToolCallID: "call-plan", Kind: protocol.TurnItemToolCall, Phase: protocol.TurnPhaseRunning, ToolName: protocol.ToolExitPlan, Meta: meta, CreatedAt: time.Now()}}
+		}
+		s := NewShell()
+		s.openThread(st, "t")
+		tt := newPhoneTester(t, st, s)
+		advanceFrames(tt, time.Second)
+		tapByLabel(t, tt, chat.PlanAccessName+": "+state.AccessAutoEdit)
+		advanceFrames(tt, time.Second)
+		st.ActiveMessages["t"] = append(st.ActiveMessages["t"], protocol.Message{ID: "late", ThreadID: "t", Role: protocol.RoleUser, Status: "complete", Text: "One more", CreatedAt: time.Now().Add(-time.Hour)})
+		st.TouchThreadMessages("t") // The chat draws its rows anew.
+		advanceFrames(tt, time.Second)
+		if _, ok := tt.Find(why); !ok {
+			t.Fatalf("in the chat %v: the sheet doesn't say why full access isn't there: %q", inChat, tt.Texts())
+		}
+		tapByLabel(t, tt, state.AccessSupervised)
+		advanceFrames(tt, time.Second)
+		tapByLabel(t, tt, chat.PlanChangesName)
+		tt.Compose(" ", 1)
+		advanceFrames(tt, 200*time.Millisecond)
+		if _, ok := tt.AccessNamed(chat.PlanAccessName + ": " + state.AccessSupervised); ok {
+			t.Errorf("in the chat %v: text that is still composed goes with an access", inChat)
+		}
+		tapByLabel(t, tt, chat.PlanAskChanges) // Only a space, which asks for nothing and approves nothing.
+		advanceFrames(tt, time.Second)
+		tapByLabel(t, tt, chat.PlanCarryOut)
+		var got []protocol.RequestResolveParams
+		for end := time.Now().Add(3 * time.Second); len(got) == 0 && time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+			tt.Frame()
+			be.mu.Lock()
+			got = append(got, be.resolved...)
+			be.mu.Unlock()
+		}
+		if len(got) != 1 || got[0].Resolution.Decision != "allow" || got[0].Resolution.Access != protocol.PermissionSupervised {
+			t.Errorf("in the chat %v: answers = %+v", inChat, got)
+		}
+		tt.Close()
 	}
 }

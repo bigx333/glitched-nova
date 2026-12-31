@@ -28,6 +28,13 @@ var (
 
 // sendAnswer sends an answer to a card on hostID, which has to be awake.
 func (s *Server) sendAnswer(ctx context.Context, hostID, commandID string, p protocol.RequestResolveParams) (res protocol.RequestResolveResult, err error) {
+	var captain store.RemoteCaptain
+	if p.Resolution.Access != "" {
+		defer s.accessLocks.Lock(p.ThreadID)() // Changes of a Captain's access go one at a time.
+		if captain, err = s.store.RemoteCaptain(ctx, p.ThreadID); err != nil && !errors.Is(err, store.ErrNotFound) {
+			return res, err
+		}
+	}
 	// An older novad there looks at the ID only.
 	var there protocol.RuntimeRequest
 	if err := s.proxyTypedRPC(ctx, hostID, protocol.MethodRequestGet, protocol.IDParams{ID: p.ID}, &there); err != nil {
@@ -36,13 +43,40 @@ func (s *Server) sendAnswer(ctx context.Context, hostID, commandID string, p pro
 	if there.ThreadID != p.ThreadID {
 		return res, refuse(protocol.ErrCodeNotFound, "That request is of another thread. Nothing was answered.")
 	}
+	if p.Resolution.Access != "" {
+		if err := s.takesPlanAccess(ctx, hostID); err != nil {
+			return res, err
+		}
+	}
 	raw, err := s.hosts.ProxyCommand(ctx, hostID, protocol.MethodRequestResolve, commandID, p)
 	if err == nil {
 		err = json.Unmarshal(raw, &res)
 	}
 	// An older novad there doesn't say that it was closed.
 	res.AlreadyAnswered = res.AlreadyAnswered || there.Status != protocol.RequestStatusPending && !res.Answered
+	if err == nil && captain.HostID != "" && p.Resolution.Access != "" && res.AccessGiven == p.Resolution.Access {
+		// The hub has to know what a Captain there may do now.
+		err = s.store.ReplaceRemoteCaptainMode(context.WithoutCancel(ctx), p.ThreadID, captain.PermissionMode, res.AccessGiven)
+	}
 	return res, err
+}
+
+// takesPlanAccess refuses a machine that would carry out a plan with another
+// access than was picked, because it is too old to know of that. It asks the
+// machine itself: what the hub noted can be from another version.
+func (s *Server) takesPlanAccess(ctx context.Context, hostID string) error {
+	cli, err := s.hosts.PeerClient(ctx, hostID)
+	if err != nil {
+		return err
+	}
+	health, err := cli.DaemonHealth(ctx)
+	if err != nil {
+		return err
+	}
+	if !slices.Contains(health.Capabilities, protocol.CapabilityPlanAccess) {
+		return refuse(protocol.ErrCodeUnsupported, "%s runs an older version of Nova that doesn't take an access with a plan. Update Nova there, or change the thread's access before you carry out the plan. Nothing was answered.", s.machineName(ctx, hostID))
+	}
+	return nil
 }
 
 // sendWaiting sends what has waited for m's machine, which has to be awake.
