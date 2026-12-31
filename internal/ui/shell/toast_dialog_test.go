@@ -1,6 +1,7 @@
 package shell_test
 
 import (
+	"bytes"
 	"image"
 	"testing"
 	"time"
@@ -9,6 +10,7 @@ import (
 
 	"glitched-nova/internal/ui/shell"
 	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/theme"
 )
 
 // toastDialogs opens each of the shell's dialogs, all of ui.DialogBase, which
@@ -51,6 +53,71 @@ func settleToast(tt *ui.Tester) {
 	for range 4 {
 		tt.Frame()
 		tt.Advance(150 * time.Millisecond)
+	}
+}
+
+// A dialog and a toast that stay open through an appearance change should
+// draw just as they would if opened in the new appearance, icons and all.
+func TestOpenDialogAndToastFollowAppearance(t *testing.T) {
+	open := func(dark bool) *ui.Tester {
+		t.Helper()
+		st := seedTestState()
+		tt := ui.NewTester(func() {
+			theme.ApplySystemTheme(theme.Overrides{})
+			shell.GlobalModal(st)
+			shell.ToastStack(st)
+		}, 800, 600)
+		t.Cleanup(tt.Close)
+		tt.SetReduceMotion(true)
+		tt.SetDark(dark)
+		st.Modal = &state.ModalState{Title: "Save changes?", Body: "The file has unsaved edits.", AltLabel: "Discard", ConfirmLabel: "Save"}
+		st.Touch(state.DomainModal)
+		st.PushStickyToastAction(state.ToastWarning, "Offline", "Changes are local.", "Retry", func() {})
+		settleToast(tt)
+		if !tt.HasText(st.Modal.Title) || !tt.HasText(st.Modal.Body) || !tt.HasText("Offline") {
+			t.Fatalf("missing dialog or toast, texts=%q", tt.Texts())
+		}
+		if err := tt.Focus("Discard"); err != nil {
+			t.Fatal(err)
+		}
+		return tt
+	}
+	light, dark := open(false), open(true)
+	lightImg, darkImg := light.Image(), dark.Image()
+	if bytes.Equal(lightImg.Pix, darkImg.Pix) {
+		t.Fatal("Light and Dark look the same")
+	}
+	light.SetDark(true)
+	dark.SetDark(false)
+	settleFrame(light)
+	settleFrame(dark)
+	assertReactiveClean(t, light)
+	assertReactiveClean(t, dark)
+	if !light.Focused("Discard") || !dark.Focused("Discard") {
+		t.Error("the dialog lost focus on the alternate action")
+	}
+	if !bytes.Equal(light.Image().Pix, darkImg.Pix) {
+		t.Error("switching to Dark left the overlays with different colors than opening in Dark")
+	}
+	if !bytes.Equal(dark.Image().Pix, lightImg.Pix) {
+		t.Error("switching to Light left the overlays with different colors than opening in Light")
+	}
+}
+
+func TestDialogKeepsTypedTextAcrossAppearanceChanges(t *testing.T) {
+	st, tt := toastTester(t, false, 1280, 800)
+	st.OpenNewCaptainModal()
+	settleToast(tt)
+	if err := tt.Click("Captain name"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("Release")
+	for _, mode := range []string{"dark", "light"} {
+		st.SetThemeMode(mode)
+		settleToast(tt)
+		if got := tt.TextInputState().Text; got != "Release" {
+			t.Fatalf("after switching to %s, the focused field contains %q", mode, got)
+		}
 	}
 }
 
