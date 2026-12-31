@@ -183,7 +183,7 @@ type Engine struct {
 	cmdHub    *CommandOutputHub
 	keepAwake *KeepAwakeController
 	vault     *secrets.Vault
-	nowFn     func() time.Time
+	nowFn     func() time.Time // Config.Now. Not to be set later, also not in tests: loops read it.
 	// followUpWindow bounds the wait for a provider's follow-up turn.
 	followUpWindow time.Duration
 	// workLimit is backgroundWorkLimit, except in tests.
@@ -4487,6 +4487,11 @@ func redactRequest(req protocol.RuntimeRequest, vals map[string]string) protocol
 	return out
 }
 
+// incomplete reports whether what tc says of a call may end anywhere.
+func incomplete(tc *provider.ToolCallUpdateEvent) bool {
+	return tc.Phase == protocol.TurnPhaseForming || tc.Formed
+}
+
 // redactAgentEvent hides credentials in ev. The pieces of streamed text and
 // output are joined first, where they are handled.
 func redactAgentEvent(ev provider.AgentEvent, vals map[string]string) provider.AgentEvent {
@@ -4498,6 +4503,16 @@ func redactAgentEvent(ev provider.AgentEvent, vals map[string]string) provider.A
 	}
 	if ev.ToolCallUpdate != nil {
 		cp := *ev.ToolCallUpdate
+		if incomplete(&cp) && len(vals) > 0 {
+			// A secret in it may be half there, which only the original text tells.
+			// The agent may yet send all of it.
+			ev.Raw = nil
+			if cp.Phase == protocol.TurnPhaseForming || secrets.JSONEndsIn(json.RawMessage(cp.InputJSON), vals) ||
+				slices.ContainsFunc(append([]string{cp.InputSummary}, cp.TouchedPaths...), func(s string) bool { return secrets.EndsIn(s, vals) }) {
+				cp.InputJSON, cp.InputSummary, cp.TouchedPaths = "", "", nil
+			}
+			cp.Title = secrets.RedactPart(cp.Title, vals)
+		}
 		cp.Title = secrets.RedactCut(cp.Title, vals)
 		cp.InputSummary = secrets.RedactCut(cp.InputSummary, vals)
 		if cp.InputJSON != "" {
@@ -4570,17 +4585,12 @@ func filterToolInput(ev provider.AgentEvent, vals map[string]string) provider.Ag
 		return ev
 	}
 	cp := *ev.ToolCallUpdate
-	if cp.Phase == protocol.TurnPhaseForming && len(vals) > 0 {
-		// A secret in it may be half there. The next updates have all of it again.
-		ev.Raw, cp.InputJSON, cp.InputSummary, cp.TouchedPaths = nil, "", "", nil
-		cp.Title = strings.TrimSuffix(secrets.RedactCut(cp.Title+"...", vals), "...")
-	}
 	cp.OutputPreview = truncateHead(cp.OutputPreview, maxAdapterText)
 	cp.Error = truncateHead(cp.Error, maxAdapterText)
 	cp.InputJSON, cp.InputSummary = toolinput.Filter(cp.ToolName, cp.Kind == protocol.TurnItemMCPTool, cp.InputJSON, cp.InputSummary)
 	// The name decides the above, so it is last. Some agents put the title there.
-	if cp.Phase == protocol.TurnPhaseForming {
-		cp.ToolName = strings.TrimSuffix(secrets.RedactCut(cp.ToolName+"...", vals), "...")
+	if incomplete(&cp) {
+		cp.ToolName = secrets.RedactPart(cp.ToolName, vals)
 	}
 	cp.ToolName = secrets.RedactCut(cp.ToolName, vals)
 	ev.ToolCallUpdate = &cp
@@ -4722,11 +4732,11 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		now = e.nowFn()
 	}
 
+	partOfInput := ev.PartOfInput() // Before the input is hidden.
 	redactVals := e.redactValues(as.threadID)
 	if len(redactVals) > 0 || ev.Error != nil || ev.TurnCompleted != nil || ev.RuntimeRequest != nil || ev.Compacted != nil {
 		ev = redactAgentEvent(ev, redactVals)
 	}
-	partOfInput := ev.PartOfInput()
 	ev = filterToolInput(ev, redactVals)
 
 	// Append non-output lifecycle events to per-thread RunJournal.

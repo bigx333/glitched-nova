@@ -9,4 +9,7 @@ var (
 	RedactCut    = redact.Cut
 	RedactTail   = redact.Tail
 	RedactJSON   = redact.JSON
+	RedactPart   = redact.Part
+	EndsIn       = redact.EndsIn
+	JSONEndsIn   = redact.JSONEndsIn
 )
