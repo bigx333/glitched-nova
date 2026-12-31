@@ -10,7 +10,6 @@ import (
 
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
-	"glitched-nova/internal/ui/theme"
 	"glitched-nova/internal/ui/thread"
 )
 
@@ -177,7 +176,7 @@ func (s *Shell) checkingProject(st *state.AppState) bool {
 // of its project. A sandbox has a clone of its own.
 func (s *Shell) newThreadNote(st *state.AppState) string {
 	p := s.newThreadParams(st)
-	access, _, _, _ := accessModeVisuals(theme.Current(), p.PermissionMode)
+	access := thread.AccessLabel(p.PermissionMode)
 	place := s.newChatWork(st).place(st)
 	switch {
 	case p.ProjectID == "" || place == "New sandbox":

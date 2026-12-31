@@ -271,7 +271,6 @@ func HomeView(st *state.AppState) ui.Element {
 								IsHome:            true,
 								KeepDraftOnSubmit: false,
 								SubmitLabel:       "Start",
-								Placeholder:       "Ask anything, / for commands, @ for context",
 								OnSubmit: func(prompt string) {
 									launchNewThread(st, cs, prompt)
 								},

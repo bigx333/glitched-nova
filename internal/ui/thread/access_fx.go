@@ -3,6 +3,7 @@ package thread
 import (
 	"cmp"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -15,32 +16,26 @@ import (
 	"glitched-nova/internal/ui/theme"
 )
 
-type accessModeSpec struct {
-	mode protocol.PermissionMode
-	name string
-	desc string
+// AccessName is what both apps call the setting of how freely an agent acts.
+const AccessName = "Access"
+
+// AccessMode is an access to choose, under the same words on the desktop and
+// on the phone.
+type AccessMode struct {
+	Mode protocol.PermissionMode
+	Name string
+	Desc string
 	icon string
 }
 
-var accessModeSpecs = []accessModeSpec{
-	{
-		mode: protocol.PermissionSupervised,
-		name: "Ask for approval",
-		desc: "Always ask before running commands or editing files",
-		icon: "hand",
-	},
-	{
-		mode: protocol.PermissionAutoEdit,
-		name: "Approve for me",
-		desc: "Auto-approve safe file edits and ask before risky commands",
-		icon: "shield-check",
-	},
-	{
-		mode: protocol.PermissionFullAccess,
-		name: "Full access",
-		desc: "Allow all tool calls and file edits without prompting",
-		icon: "shield-warning",
-	},
+// AccessModes are those that a picker lists. What it says of each has to hold
+// for every provider: Codex asks for no command that stays in its sandbox when
+// it accepts edits, and none asks to only look at something. Plan mode isn't
+// one of them: it is begun by /plan, and on the phone by a switch.
+var AccessModes = []AccessMode{
+	{protocol.PermissionSupervised, state.AccessSupervised, "Ask before file edits and most commands", "hand"},
+	{protocol.PermissionAutoEdit, state.AccessAutoEdit, "Edit files without asking; other actions may still ask", "shield-check"},
+	{protocol.PermissionFullAccess, state.AccessFull, "Run commands and edit files without asking", "shield-warning"},
 }
 
 var (
@@ -80,33 +75,46 @@ func normalizePermissionMode(mode protocol.PermissionMode) protocol.PermissionMo
 	}
 }
 
-func permissionModeLabel(mode protocol.PermissionMode) string {
-	switch normalizePermissionMode(mode) {
-	case protocol.PermissionAutoEdit:
-		return "Approve for me"
-	case protocol.PermissionFullAccess:
-		return "Full access"
-	default:
-		return "Ask for approval"
+// shownAccess is mode as a control shows it: one it doesn't know asks.
+func shownAccess(mode protocol.PermissionMode) protocol.PermissionMode {
+	if mode == protocol.PermissionPlan {
+		return mode
 	}
+	return normalizePermissionMode(mode)
 }
 
-// CaptainAccessMenu adds the access of a Captain, which its composer doesn't
-// show, to m.
+// AccessLabel names mode, also plan mode.
+func AccessLabel(mode protocol.PermissionMode) string {
+	if mode == protocol.PermissionPlan {
+		return state.AccessPlan
+	}
+	return accessMode(mode).Name
+}
+
+func accessMode(mode protocol.PermissionMode) AccessMode {
+	mode = normalizePermissionMode(mode)
+	return AccessModes[slices.IndexFunc(AccessModes, func(m AccessMode) bool { return m.Mode == mode })]
+}
+
+// AccessIcon draws the icon of mode.
+func AccessIcon(mode protocol.PermissionMode, size float32, col func() style.Color) ui.Element {
+	if mode == protocol.PermissionPlan {
+		return theme.Icon("doc.text", size, theme.Role(func(theme.Palette) style.Color { return col() })) // as /plan has
+	}
+	return ui.Icon(theme.GlitchedSVG(accessMode(mode).icon)).Style(style.Width(size), style.Height(size), style.TextColor(col))
+}
+
+// CaptainAccessMenu adds the access of a Captain to m.
 func CaptainAccessMenu(m *ui.Menu, st *state.AppState, captainID string) {
 	th, ok := st.FindThread(captainID)
 	if !ok || th.Kind != protocol.ThreadKindCaptain {
 		return
 	}
 	cur := st.ThreadAccess(th)
-	label := permissionModeLabel(cur)
-	if cur == protocol.PermissionPlan {
-		label = "Plan"
-	}
-	m.Submenu("Access: "+label, func(m *ui.Menu) {
-		for _, spec := range accessModeSpecs {
-			m.Item(spec.name).Subtitle(spec.desc).Radio(cur == spec.mode).OnClick(func() {
-				st.ChangeThreadSettings(protocol.ThreadUpdateParams{ID: captainID, PermissionMode: &spec.mode}, func(func(*protocol.Thread)) {})
+	m.Submenu(AccessName+": "+AccessLabel(cur), func(m *ui.Menu) {
+		for _, spec := range AccessModes {
+			m.Item(spec.Name).Subtitle(spec.Desc).Radio(cur == spec.Mode).OnClick(func() {
+				st.ChangeThreadSettings(protocol.ThreadUpdateParams{ID: captainID, PermissionMode: &spec.Mode}, func(func(*protocol.Thread)) {})
 			})
 		}
 	})
@@ -141,8 +149,8 @@ func TogglePlan(st *state.AppState, threadID string, now protocol.PermissionMode
 			return protocol.ThreadUpdateParams{PermissionMode: &ask, LeavePlan: &entry}, true
 		}
 		if th.Kind == protocol.ThreadKindCaptain {
-			// It has no access picker to come back with, so plan mode can only be
-			// ended there, not begun.
+			// A Captain works through others, so plan mode can only be ended
+			// there, not begun.
 			st.PushToast(state.ToastInfo, "No plan mode here", captainAccessNote(now))
 			return p, false
 		}
@@ -152,7 +160,7 @@ func TogglePlan(st *state.AppState, threadID string, now protocol.PermissionMode
 	next, title, body := plan, "Plan mode enabled", "Agent will operate read-only until switched back."
 	if now == plan {
 		next, *before = cmp.Or(*before, ask), ""
-		title, body = "Plan mode disabled", fmt.Sprintf("Switched thread permissions back to %s.", next)
+		title, body = "Plan mode disabled", fmt.Sprintf("Access is back to %s.", AccessLabel(next))
 	} else {
 		*before = now
 	}
@@ -172,7 +180,9 @@ func AccessTone(mode protocol.PermissionMode, p theme.Palette) theme.ToneColors 
 }
 
 func accessModeColor(mode protocol.PermissionMode, p theme.Palette) style.Color {
-	switch normalizePermissionMode(mode) {
+	switch shownAccess(mode) {
+	case protocol.PermissionPlan:
+		return p.TextSecondary
 	case protocol.PermissionAutoEdit:
 		return p.Green
 	case protocol.PermissionFullAccess:
@@ -182,21 +192,10 @@ func accessModeColor(mode protocol.PermissionMode, p theme.Palette) style.Color 
 	}
 }
 
-func accessModeSVG(mode protocol.PermissionMode) *ui.SVG {
-	switch normalizePermissionMode(mode) {
-	case protocol.PermissionAutoEdit:
-		return theme.GlitchedSVG("shield-check")
-	case protocol.PermissionFullAccess:
-		return theme.GlitchedSVG("shield-warning")
-	default:
-		return theme.GlitchedSVG("hand")
-	}
-}
-
 // ApplyAccessEffects plays Glitched's tactile visual response on card whenever
 // the composer's access mode changes:
-//   - Ask for approval: calm blue rim breath (#60a5fa)
-//   - Approve for me: smooth teal scan sweep (#2dd4bf) across the card
+//   - Supervised: calm blue rim breath (#60a5fa)
+//   - Auto-accept edits: smooth teal scan sweep (#2dd4bf) across the card
 //   - Full access: crisp micro-shake + red rim flash (#dc2626)
 //
 // When reduceMotion is true, all motion and shake effects are skipped.
@@ -349,8 +348,8 @@ func playAccessEffects(
 
 func renderAccessIcon(mode func() protocol.PermissionMode, col func() style.Color, changedAt func() time.Time, changedMode func() protocol.PermissionMode) {
 	c := ui.Current()
-	ui.DynamicOn(func() protocol.PermissionMode { return normalizePermissionMode(mode()) }, func(m protocol.PermissionMode) {
-		ic := ui.Icon(accessModeSVG(m)).Style(style.Width(13), style.Height(13), style.TextColor(col))
+	ui.DynamicOn(func() protocol.PermissionMode { return shownAccess(mode()) }, func(m protocol.PermissionMode) {
+		ic := AccessIcon(m, 13, col)
 		switch m {
 		case protocol.PermissionSupervised:
 			deg := ui.NewAnimated(0, ui.Animation{})
@@ -405,9 +404,9 @@ func renderPermissionModeButton(st *state.AppState, cs *composerState, keyPrefix
 		return threadPaletteCtx(c, st)
 	}
 	curMode := func() protocol.PermissionMode {
-		return normalizePermissionMode(cs.PermissionMode.Get())
+		return shownAccess(cs.PermissionMode.Get())
 	}
-	labelFn := func() string { return permissionModeLabel(curMode()) }
+	labelFn := func() string { return AccessLabel(curMode()) }
 	modeColorFn := func() style.Color { return accessModeColor(curMode(), pal()) }
 	isFullFn := func() bool { return curMode() == protocol.PermissionFullAccess }
 	hovered := ui.NewSignal(false)
@@ -443,7 +442,7 @@ func renderPermissionModeButton(st *state.AppState, cs *composerState, keyPrefix
 			}),
 		).
 		Tooltip(func() string { return "How freely the agent acts: " + labelFn() }).
-		Label(func() string { return "Permissions: " + labelFn() }).
+		Label(func() string { return AccessName + ": " + labelFn() }).
 		OnHover(hovered.Set)
 
 	btn.OnClick(func() {
@@ -481,7 +480,7 @@ func renderPermissionModeButton(st *state.AppState, cs *composerState, keyPrefix
 	})
 
 	selectMode := func(next protocol.PermissionMode) {
-		if normalizePermissionMode(cs.PermissionMode.Peek()) != next {
+		if shownAccess(cs.PermissionMode.Peek()) != next {
 			cs.AccessChangedAt.Set(c.Now())
 			cs.AccessChangedMode.Set(next)
 			if next == protocol.PermissionFullAccess {
@@ -506,13 +505,13 @@ func renderPermissionModeButton(st *state.AppState, cs *composerState, keyPrefix
 		popoverPanel(panel, p).
 			Children(func() {
 				ui.Column().Style(style.Width(style.Fill), style.Padding(theme.Space6), style.Gap(theme.Space2)).Children(func() {
-					theme.SectionLabel(theme.SectionLabelSpec{Title: "Permissions"})
-					for _, spec := range accessModeSpecs {
+					theme.SectionLabel(theme.SectionLabelSpec{Title: AccessName})
+					for _, spec := range AccessModes {
 						item := spec
-						isSelected := func() bool { return curMode() == item.mode }
-						isFullItem := item.mode == protocol.PermissionFullAccess
+						isSelected := func() bool { return curMode() == item.Mode }
+						isFullItem := item.Mode == protocol.PermissionFullAccess
 
-						row := theme.ListRow(keyPrefix+"-access-opt-"+string(item.mode), theme.ListRowSpec{Height: accessRowHeight}).
+						row := theme.ListRow(keyPrefix+"-access-opt-"+string(item.Mode), theme.ListRowSpec{Height: accessRowHeight}).
 							Style(
 								style.Padding(0, theme.Space8),
 								style.Gap(theme.Space12),
@@ -539,20 +538,16 @@ func renderPermissionModeButton(st *state.AppState, cs *composerState, keyPrefix
 									)
 								}),
 							).
-							Label(item.name)
+							Label(item.Name)
 
 						row.OnClick(func() {
-							selectMode(item.mode)
+							selectMode(item.Mode)
 						})
 
 						row.Children(func() {
-							ui.Icon(theme.GlitchedSVG(item.icon)).Style(
-								style.Width(theme.IconRow),
-								style.Height(theme.IconRow),
-								style.TextColor(func() style.Color { return accessModeColor(item.mode, pal()) }),
-							)
+							AccessIcon(item.Mode, theme.IconRow, func() style.Color { return accessModeColor(item.Mode, pal()) })
 							ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(theme.Space2)).Children(func() {
-								theme.BodyStrong.Apply(ui.Text(item.name)).Style(
+								theme.BodyStrong.Apply(ui.Text(item.Name)).Style(
 									style.TextColor(func() style.Color {
 										curP := pal()
 										if isFullItem {
@@ -562,7 +557,7 @@ func renderPermissionModeButton(st *state.AppState, cs *composerState, keyPrefix
 									}),
 									style.SingleLine(true),
 								)
-								theme.Label(theme.Small, item.desc, p.TextMuted)
+								theme.Label(theme.Small, item.Desc, p.TextMuted)
 							})
 							ui.Show(isSelected, func() {
 								curP := pal()
