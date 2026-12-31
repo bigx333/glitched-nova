@@ -4914,7 +4914,8 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		as.mu.Unlock()
 
 		_, _ = e.store.UpsertTurnItem(ctx, itemCopy)
-		if input := toolinput.Stored(tc.InputJSON); input != "" {
+		// A plan has a card of its own, with all of it.
+		if input := toolinput.Stored(tc.InputJSON); input != "" && !strings.EqualFold(itemCopy.ToolName, protocol.ToolExitPlan) {
 			_ = e.store.KeepToolInput(ctx, itemCopy.ID, input)
 		}
 		if itemCopy.Phase == protocol.TurnPhaseDone || itemCopy.Phase == protocol.TurnPhaseFailed {

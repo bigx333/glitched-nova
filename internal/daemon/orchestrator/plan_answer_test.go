@@ -325,3 +325,79 @@ func TestPlanOfAReadOnlySubagentGivesNoAccess(t *testing.T) {
 		t.Errorf("the subagent has %s", th.PermissionMode)
 	}
 }
+
+// planCallAgain is what the agent tells of its call once more, with the
+// arguments.
+func planCallAgain(eng *Engine, threadID, itemID string, phase protocol.TurnItemPhase) {
+	eng.handleProviderEvent(context.Background(), eng.session(threadID), provider.AgentEvent{Kind: provider.EventToolCallUpdate, ToolCallUpdate: &provider.ToolCallUpdateEvent{
+		ItemID: itemID, ToolCallID: itemID, Kind: protocol.TurnItemToolCall, Phase: phase, ToolName: protocol.ToolExitPlan,
+		InputJSON: `{"plan":"An older plan"}`, InputSummary: "An older plan",
+	}})
+}
+
+// The arguments of a call and its plan are kept apart: neither replaces the
+// other, for the apps that are open and for one that loads the chat later.
+func TestPlanStaysAfterLaterUpdatesOfItsCall(t *testing.T) {
+	ctx := t.Context()
+	eng, st, _ := newMockEngine(t, planTurn())
+	th, err := st.CreateThread(ctx, protocol.ThreadCreateParams{Title: "T", ProviderID: provider.MockDriverID, ModelID: "mock-fast", PermissionMode: protocol.PermissionPlan})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := openPlan(t, eng, st, th.ID)
+	sub := eng.Hub().Subscribe(EventFilter{ThreadID: th.ID})
+	defer sub.Close()
+	shown := func(when string, want protocol.PlanCall) {
+		t.Helper()
+		if got := planOf(t, st, th.ID); got != want {
+			t.Errorf("%s the chat has %+v", when, got)
+		}
+		for deadline := time.After(5 * time.Second); ; {
+			select {
+			case ev := <-sub.Events():
+				if ev.Delta == nil || ev.Delta.ToolActivity == nil || ev.Delta.ToolActivity.ItemID != "call-plan" {
+					continue
+				}
+				live := ev.Delta.ToolActivity
+				if got, _ := (protocol.TurnItem{ToolName: live.ToolName, Meta: live.Meta}).PlanCall(); got != want {
+					t.Errorf("%s an open app gets %+v", when, got)
+				}
+				return
+			case <-deadline:
+				t.Fatalf("%s no update came", when)
+			}
+		}
+	}
+	planCallAgain(eng, th.ID, "call-plan", protocol.TurnPhaseRunning)
+	shown("before the answer", protocol.PlanCall{Plan: planText})
+	eng.planAnswered(ctx, eng.session(th.ID), req, protocol.RuntimeRequestResolution{Decision: "deny", Note: "Skip 1"})
+	shown("with the answer", protocol.PlanCall{Plan: planText, Decision: "deny", Note: "Skip 1"})
+	planCallAgain(eng, th.ID, "call-plan", protocol.TurnPhaseDone)
+	shown("after the call", protocol.PlanCall{Plan: planText, Decision: "deny", Note: "Skip 1"})
+	if input, err := st.ToolInput(ctx, th.ID, "call-plan"); err != nil || input != "" {
+		t.Errorf("the plan is kept twice: %q, %v", input, err)
+	}
+}
+
+// Nobody was asked about the plan of a subagent that only reads, so its call
+// shows no answer.
+func TestPlanNobodyWasAskedAboutHasNoAnswer(t *testing.T) {
+	ctx := t.Context()
+	eng, st, _ := newMockEngine(t, planTurn())
+	th, err := st.CreateThread(ctx, protocol.ThreadCreateParams{Title: "T", ProviderID: provider.MockDriverID, ModelID: "mock-fast", PermissionMode: protocol.PermissionPlan})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := openPlan(t, eng, st, th.ID)
+	planCallAgain(eng, th.ID, "unasked", protocol.TurnPhaseRunning)
+	req.ToolCallID = "unasked"
+	eng.planAnswered(ctx, eng.session(th.ID), req, protocol.RuntimeRequestResolution{Decision: "allow"})
+	planCallAgain(eng, th.ID, "unasked", protocol.TurnPhaseDone)
+	item, err := st.GetTurnItem(ctx, "unasked")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan, ok := item.PlanCall(); ok || len(item.Meta) > 0 {
+		t.Errorf("the call shows %+v, meta %s", plan, item.Meta)
+	}
+}
