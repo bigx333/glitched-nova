@@ -156,14 +156,13 @@ func TestHubLeavesAGoodSetupAlone(t *testing.T) {
 func TestConnectKeepsTheMarkOfASetupThatFailedMeanwhile(t *testing.T) {
 	h := newTokenHub(t)
 	h.disconnect()
-	h.save(savedToken{Token: h.old, Next: h.old}) // So that the hub asks which one is right.
 	fail := func() { h.hub.NoteSetupFailedForTest(context.WithoutCancel(t.Context()), h.hostID) }
-	h.box.afterTicket.Store(&fail)
+	h.box.beforeDial.Store(&fail)
 	waitUntil(t, "a new connection", func() bool { // The hub itself can have made one just before.
 		if _, err := h.cli.HostConnect(t.Context(), h.hostID); err != nil {
 			t.Fatal(err)
 		}
-		if h.box.afterTicket.Load() == nil {
+		if h.box.beforeDial.Load() == nil {
 			return true
 		}
 		h.disconnect()
