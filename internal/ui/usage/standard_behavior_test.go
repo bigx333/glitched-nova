@@ -53,14 +53,16 @@ func TestUsageWithoutReadingsShowsAccountAndReason(t *testing.T) {
 // SET-04. The hub retains both windows when a pooled account's refresh fails.
 func TestUsageAfterFailedRefresh(t *testing.T) {
 	rl := limits("local", "claude", 37, 71, inPool("work", "a", "work@example.com", 1))
-	seen := now.Add(-2*time.Minute - 10*time.Second)
+	seen := now.Add(-5 * time.Minute)
 	rl.UpdatedAt = &seen
 	rl.Unavailable = "Anthropic couldn't show the usage (HTTP 500)."
+	failed := now.Add(-10 * time.Second)
+	rl.UnavailableSince = &failed
 	st := newState(nil, rl)
 
 	tt := renderSummary(t, st, usage.Reporting(st)[0])
 	defer tt.Close()
-	if !tt.HasText(rl.AccountName) || !tt.HasText("Last seen 2 min ago. "+rl.Unavailable) || tt.HasText("%") {
+	if !tt.HasText(rl.AccountName) || !tt.HasText("Last seen 5 min ago. "+rl.Unavailable) || tt.HasText("%") {
 		t.Errorf("failed refresh shows %q", tt.Texts())
 	}
 	if tip := usage.ProviderTooltip(st, rl, now); strings.Contains(tip, "%") {

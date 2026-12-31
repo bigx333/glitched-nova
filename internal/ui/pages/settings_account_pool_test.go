@@ -146,8 +146,7 @@ func ptrMS(t time.Time) *int64 {
 	return &ms
 }
 
-func seedPoolStatus() protocol.PoolStatus {
-	now := time.Now()
+func seedPoolStatus(now time.Time) protocol.PoolStatus {
 	cfg := protocol.DefaultPoolConfig()
 	return protocol.PoolStatus{
 		Route:               "local",
@@ -199,8 +198,7 @@ type poolHarness struct {
 
 func newPoolHarness(t *testing.T) *poolHarness {
 	t.Helper()
-	bk := &poolTestBackend{status: seedPoolStatus()}
-	bk.status.Accounts[3].Error = "refresh token revoked"
+	bk := &poolTestBackend{}
 	st := state.NewAppState(bk)
 	st.Sound.SetMuted(true)
 	st.SetProviders([]protocol.ProviderInfo{
@@ -210,6 +208,8 @@ func newPoolHarness(t *testing.T) *poolHarness {
 	routes := newTestPages().RouteRenderer()
 	tt := ui.NewTester(func() { shell.RootView(st, routes) }, 1440, 4000)
 	t.Cleanup(tt.Close)
+	bk.status = seedPoolStatus(tt.Now())
+	bk.status.Accounts[3].Error = "refresh token revoked"
 	st.Navigate(state.Route{Kind: state.RouteSettings, Section: "accounts"})
 	tt.Frame()
 	return &poolHarness{bk: bk, st: st, tt: tt}
@@ -270,11 +270,22 @@ func TestAccountPoolRendersAccountsQuotasAndProxiedBadge(t *testing.T) {
 
 func TestAccountPoolFailedUsageRefresh(t *testing.T) {
 	h := newPoolHarness(t)
-	seen := time.Now().Add(-5 * time.Minute)
-	h.st.UpsertRateLimits(protocol.ProviderRateLimits{
-		ProviderID: "claude", PoolAccountID: "work", UpdatedAt: &seen,
-		Unavailable: "Usage request failed (HTTP 500).",
-	})
+	h.click(t, "Claude pool routing")
+	h.wantText(t, "42%", "61%", "33%")
+	now := h.tt.Now()
+	a := &h.bk.status.Accounts[0]
+	a.ObservedAt = ptrMS(now.Add(-5 * time.Minute))
+	a.FiveHourResetAt = ptrMS(now.Add(3 * time.Second))
+	a.UsageFailure = &protocol.PoolUsageFailure{Since: now.UnixMilli(), Reason: "Usage request failed (HTTP 500)."}
+	h.click(t, "Refresh all")
+	h.wantText(t, "42%", "61%", "33%", "HTTP 500", "Last seen 5 min ago")
+	h.tt.Advance(3 * time.Second)
+	h.tt.Frame()
+	h.wantText(t, "61%", "33%")
+	if h.tt.HasText("42%") {
+		t.Fatal("5h percentage survived its reset during the grace period")
+	}
+	h.tt.Advance(7 * time.Second)
 	h.tt.Frame()
 	h.wantText(t, "work@example.com", "Last seen 5 min ago", "HTTP 500")
 	if h.tt.HasText("42%") || h.tt.HasText("61%") || h.tt.HasText("33%") {
@@ -502,7 +513,7 @@ func TestAccountPoolAdvancedSettings(t *testing.T) {
 }
 
 func TestAccountPoolParentModeToggle(t *testing.T) {
-	bk := &poolTestBackend{status: seedPoolStatus()}
+	bk := &poolTestBackend{status: seedPoolStatus(time.Now())}
 	bk.status.Accounts = nil
 	bk.status.Routing = protocol.PoolAvailability{Claude: true, Codex: true}
 	bk.status.Parent = &protocol.PoolParentStatus{BaseURL: "http://parent.local:28480", Mode: protocol.PoolParentProxy, Availability: protocol.PoolAvailability{Claude: true}}

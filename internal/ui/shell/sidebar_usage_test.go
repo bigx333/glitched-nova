@@ -446,8 +446,11 @@ func TestSidebarUsageClosedIconWakesOnlyAtReset(t *testing.T) {
 
 func TestSidebarUsageFailedRefreshExpiresWithoutAnotherPoll(t *testing.T) {
 	rl := usageLimits("claude", 37, 71)
+	seen := usageNow.Add(-5 * time.Minute)
+	rl.UpdatedAt = &seen
 	rl.Unavailable = "Usage request failed (HTTP 500)."
-	reset := usageNow.Add(30 * time.Second)
+	rl.UnavailableSince = &usageNow
+	reset := usageNow.Add(4 * time.Second)
 	rl.Windows[0].ResetsAt = &reset
 	st, tt, _, _ := usageFooter(t, state.NavBottom, rl)
 	check := func(want string) {
@@ -458,10 +461,10 @@ func TestSidebarUsageFailedRefreshExpiresWithoutAnotherPoll(t *testing.T) {
 	}
 	check("Claude Code · 5h 63% left · 7d 29% left")
 	t.Cleanup(shell.SetUsageNowForTest(reset))
-	advanceBounded(t, tt, 30*time.Second)
+	advanceBounded(t, tt, 4*time.Second)
 	check("Claude Code · 5h — · 7d 29% left")
-	t.Cleanup(shell.SetUsageNowForTest(usageNow.Add(70 * time.Second)))
-	advanceBounded(t, tt, 40*time.Second)
+	t.Cleanup(shell.SetUsageNowForTest(usageNow.Add(10 * time.Second)))
+	advanceBounded(t, tt, 6*time.Second)
 	check("Claude Code · 5h — · 7d —")
 
 	st.UpsertRateLimits(usageLimits("claude", 1, 72))

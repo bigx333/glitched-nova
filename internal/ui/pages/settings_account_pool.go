@@ -148,7 +148,18 @@ func (p *Pages) renderSettingsAccountPool(st *state.AppState, q func() string, p
 
 	ui.Dynamic(func() {
 		n := ps.Clock.Get()
-		cancel := c.After(30*time.Second, func() { ps.Clock.Set(n + 1) })
+		st.Track(state.DomainData)
+		wait := 30 * time.Second
+		if st.PoolStatus != nil {
+			shown := make([]protocol.ProviderRateLimits, 0, len(st.PoolStatus.Accounts))
+			for _, a := range st.PoolStatus.Accounts {
+				shown = append(shown, poolUsage(a))
+			}
+			if d := usage.RedrawIn(st, c.Now(), shown, false); d > 0 {
+				wait = min(wait, d)
+			}
+		}
+		cancel := c.After(wait, func() { ps.Clock.Set(n + 1) })
 		ui.OnCleanup(cancel)
 	})
 
@@ -667,7 +678,7 @@ func poolAccountRow(st *state.AppState, ps *accountPoolState, prov protocol.Pool
 				return
 			}
 			a := accts[idx]
-			now := time.Now()
+			now := ui.Current().Now()
 
 			phone := phoneKit() != nil
 			ui.Column().Style(style.Grow(1), style.Shrink(1), setBeside(260), style.Gap(theme.Space8)).Children(func() {
@@ -693,17 +704,12 @@ func poolAccountRow(st *state.AppState, ps *accountPoolState, prov protocol.Pool
 				if phone {
 					quotaWidth = 240 // for when it resets
 				}
-				if windows := poolQuotaWindows(a); len(windows) > 0 {
-					// pool.status has the quotas, but provider.rateLimits reports
-					// refresh failures. A newer quota supersedes the failure.
-					rl := st.RateLimits[state.UsageKey(protocol.ProviderRateLimits{ProviderID: string(prov), PoolAccountID: id})]
-					if a.ObservedAt != nil && (rl.UpdatedAt == nil || *a.ObservedAt > rl.UpdatedAt.UnixMilli()) {
-						rl = protocol.ProviderRateLimits{}
-					}
-					if rl.Unavailable != "" {
-						theme.Label(theme.Small, usage.StatusLine(rl, true, now), style.Color{}).
-							Style(style.TextColor(func() style.Color { return pal.Get().TextMuted }))
-					}
+				rl := poolUsage(a)
+				if rl.Unavailable != "" {
+					theme.Label(theme.Small, usage.StatusLine(rl, true, now), style.Color{}).
+						Style(style.TextColor(func() style.Color { return pal.Get().TextMuted }))
+				}
+				if windows := rl.Windows; len(windows) > 0 {
 					ui.Row().Style(style.Width(style.Fill), style.Gap(theme.Space12), style.Wrap(true)).Children(func() {
 						for _, w := range windows {
 							ui.Column().Style(style.Grow(1), style.Basis(quotaWidth), style.MinWidth(120)).Children(func() {
@@ -854,6 +860,19 @@ func poolWindowLabel(w protocol.PoolLimitWindow) string {
 		return strconv.Itoa(m/60) + "H"
 	}
 	return strconv.Itoa(m) + "M"
+}
+
+func poolUsage(a protocol.PoolAccountSummary) protocol.ProviderRateLimits {
+	rl := protocol.ProviderRateLimits{Windows: poolQuotaWindows(a)}
+	if a.ObservedAt != nil {
+		seen := time.UnixMilli(*a.ObservedAt)
+		rl.UpdatedAt = &seen
+	}
+	if failure := a.UsageFailure; failure != nil {
+		since := time.UnixMilli(failure.Since)
+		rl.Unavailable, rl.UnavailableSince = failure.Reason, &since
+	}
+	return rl
 }
 
 func poolQuotaWindows(a protocol.PoolAccountSummary) []protocol.RateLimitWindow {

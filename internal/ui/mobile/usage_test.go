@@ -293,7 +293,7 @@ func TestPhoneShowsPooledAccounts(t *testing.T) {
 func TestPhoneUsageAfterFailedRefresh(t *testing.T) {
 	be, st, _, tt, wait := usagePhone(t)
 	rl := pooledUsage()[0]
-	seen := usageNow().Add(-2 * time.Minute)
+	seen := usageNow().Add(-5 * time.Minute)
 	rl.UpdatedAt = &seen
 	be.list = []protocol.ProviderRateLimits{rl}
 	st.ReloadRateLimits(usageNow())
@@ -301,12 +301,14 @@ func TestPhoneUsageAfterFailedRefresh(t *testing.T) {
 	tapUsage(t, tt)
 	wantUsage(t, tt, "before failure", "42%", "54%")
 
+	failed := usageNow()
 	be.list[0].Unavailable = "Usage request failed (HTTP 500)."
+	be.list[0].UnavailableSince = &failed
 	st.ReloadRateLimits(usageNow())
 	tt.Frame()
 	wantUsage(t, tt, "brief failure", "42%", "54%", "HTTP 500")
 	wait(10 * time.Second)
-	wantUsage(t, tt, "still unavailable", rl.AccountName, "Last seen 2 min ago", "HTTP 500")
+	wantUsage(t, tt, "still unavailable", rl.AccountName, "Last seen 5 min ago", "HTTP 500")
 	if tt.HasText("42%") || tt.HasText("54%") {
 		t.Errorf("old percentages in sheet %q", tt.Texts())
 	}

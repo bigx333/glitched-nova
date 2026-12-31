@@ -61,14 +61,13 @@ func StatusLine(rl protocol.ProviderRateLimits, ok bool, now time.Time) string {
 	return "Updated " + state.FormatLastSeen(rl.UpdatedAt, now)
 }
 
-// Allow one missed poll and time for the next answer. Measure from the last
-// good reading so repeated failures can't extend the grace period.
+// Allow one retry after the first failed refresh, regardless of how often
+// this account is polled. A window reset still takes effect immediately.
 func graceLeft(rl protocol.ProviderRateLimits, now time.Time) time.Duration {
-	if rl.UpdatedAt == nil || rl.Stale {
+	if rl.UpdatedAt == nil || rl.Stale || rl.UnavailableSince == nil {
 		return 0
 	}
-	const grace = 2*state.RateLimitPollInterval + state.RateLimitRetryInterval
-	return rl.UpdatedAt.Add(grace).Sub(now)
+	return rl.UnavailableSince.Add(state.RateLimitRetryInterval).Sub(now)
 }
 
 func windowPercent(rl protocol.ProviderRateLimits, w protocol.RateLimitWindow, now time.Time) (float64, bool) {
