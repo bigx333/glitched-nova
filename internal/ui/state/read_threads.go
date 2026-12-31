@@ -72,10 +72,24 @@ func (s *AppState) noteListed(threads []protocol.Thread) {
 	}
 }
 
+// ThreadsUnknown is what a list without threads says as long as the hub hasn't
+// told which there are, "" after that.
+func (s *AppState) ThreadsUnknown() string {
+	switch {
+	case s.ThreadsListed || len(s.Threads) > 0:
+		return ""
+	case s.Connection == ConnDisconnected:
+		return "Threads show once the hub is back"
+	default:
+		return "Loading threads…"
+	}
+}
+
 // ShowThreads replaces the list of threads by a new one of the hub.
 func (s *AppState) ShowThreads(threads []protocol.Thread) {
 	s.Threads = threads
 	s.ThreadsSeq++
+	s.ThreadsListed = true
 	s.noteListed(threads)
 	s.threadsAreListed()
 }

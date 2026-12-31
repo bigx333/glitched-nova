@@ -254,6 +254,7 @@ func TestThreadMenuLeavesAChangedThreadAlone(t *testing.T) {
 			}
 			pressRow(t, tt, label)
 		}
+		be.rpcCalls = slices.DeleteFunc(be.rpcCalls, func(call rpcCallRecord) bool { return call.Method == protocol.MethodThreadDeletePreview }) // It only looks.
 		if len(st.Toasts) != 1 || st.Toasts[0].Title != "The thread has changed" || len(st.Captains) != 1 || len(be.sent)+len(be.updated)+len(be.rpcCalls) != 0 {
 			t.Errorf("%s: toasts %+v, sent %d, updated %d, calls %+v", name, st.Toasts, len(be.sent), len(be.updated), be.rpcCalls)
 		}

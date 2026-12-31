@@ -93,7 +93,7 @@ func (e *Engine) placeFreshSubagent(ctx context.Context, parent protocol.Thread,
 	}
 	wt.BaseBranch = base
 	cleanup := func() {
-		if err := e.worktrees.Delete(context.Background(), wt.RepoPath, wt.Path, false, true); err == nil {
+		if err := e.worktrees.Delete(context.Background(), wt.RepoPath, wt.Path, git.DeleteOptions{Unused: true, DeleteBranch: true}); err == nil {
 			_ = e.store.DeleteWorktree(context.Background(), wt.ID)
 		}
 	}
@@ -326,9 +326,23 @@ func (e *Engine) OpenSubagentPR(ctx context.Context, p protocol.SubagentOpenPRPa
 	return pr, nil
 }
 
+// SubagentWorkLoss says what would go with a subagent's own worktree here. It
+// is empty for one that has none.
+func (e *Engine) SubagentWorkLoss(ctx context.Context, t protocol.Thread) (protocol.WorkLoss, error) {
+	if t.Subagent == nil || t.Subagent.Placement != protocol.SubagentPlacementFresh {
+		return protocol.WorkLoss{}, nil
+	}
+	wt, err := e.managedSubagentWorktree(ctx, t)
+	if err != nil {
+		return protocol.WorkLoss{}, err
+	}
+	return e.worktrees.WorkLoss(ctx, wt.RepoPath, wt.Path)
+}
+
 // Archiving is reversible, including uncommitted review edits. Deletion uses
-// the managed worktree record and never removes a shared workspace.
-func (e *Engine) CleanupSubagentWorktree(ctx context.Context, t protocol.Thread, remove bool) error {
+// the managed worktree record and never removes a shared workspace. It is refused
+// if work would go that isn't in agreed (protocol.WorkLoss).
+func (e *Engine) CleanupSubagentWorktree(ctx context.Context, t protocol.Thread, remove bool, agreed []string) error {
 	if t.Subagent == nil || t.Subagent.Placement != protocol.SubagentPlacementFresh {
 		return nil
 	}
@@ -337,7 +351,7 @@ func (e *Engine) CleanupSubagentWorktree(ctx context.Context, t protocol.Thread,
 		return err
 	}
 	if remove {
-		if err := e.worktrees.Delete(ctx, wt.RepoPath, wt.Path, true, false); err != nil {
+		if err := e.worktrees.Delete(ctx, wt.RepoPath, wt.Path, git.DeleteOptions{Agreed: agreed}); err != nil {
 			return err
 		}
 		return e.store.DeleteWorktree(ctx, wt.ID)
