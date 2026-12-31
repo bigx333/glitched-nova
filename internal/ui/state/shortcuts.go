@@ -14,6 +14,7 @@ const (
 	ActionComposerSubmitAndNext = "composer.submitAndNext"
 	ActionComposerSubmitOther   = "composer.submitOther"
 	ActionRequestAllow          = "request.allow"
+	ActionChatFind              = "chat.find"
 )
 
 // defaultShortcutSpecs maps every global shell action ID (matching Settings'
@@ -45,6 +46,7 @@ var defaultShortcutSpecs = map[string]string{
 	"diffs.open":          "Cmd+D",
 	"files.search":        "Cmd+Shift+F",
 	ActionRequestAllow:    "Cmd+Enter",
+	ActionChatFind:        "Cmd+F",
 	// The composer's own keys, not window shortcuts (thread/composer.go).
 	ActionComposerSubmitAndNext: "Cmd+Enter",
 	ActionComposerSubmitOther:   "Cmd+Shift+Enter",

@@ -350,6 +350,7 @@ type composerOptions struct {
 	OnSubmit          func(text string)
 	OnSubmitAs        func(text, delivery string) // sends as "steer" or "queue", whatever the setting
 	OnStop            func()
+	OnEscape          func() bool // reports whether it took the key
 	OnCompact         func()
 	OnFork            func()
 	OnRollback        func(checkpointID string)
@@ -1664,6 +1665,9 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 						cs.ShowContextPop.Set(false)
 						cs.ShowModelPop.Set(false)
 						cs.ShowAccessPop.Set(false)
+						return true
+					}
+					if opts.OnEscape != nil && opts.OnEscape() {
 						return true
 					}
 					if !opts.isRunning() && sug != "" && empty {

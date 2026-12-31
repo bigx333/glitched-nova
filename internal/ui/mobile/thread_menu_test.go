@@ -43,13 +43,15 @@ func press(t *testing.T, tt *ui.Tester, label string) {
 // than fit.
 func pressRow(t *testing.T, tt *ui.Tester, label string) {
 	t.Helper()
-	if err := tt.Click(label); err != nil {
-		tt.Scroll(ui.Point{X: 195, Y: 600}, 0, 2000)
+	for range 10 { // the menu is scrolled as far as it takes
+		if tt.Click(label) == nil {
+			advanceFrames(tt, time.Second)
+			return
+		}
+		tt.Scroll(ui.Point{X: 195, Y: 600}, 0, 200)
 		advanceFrames(tt, 300*time.Millisecond)
-		press(t, tt, label)
-		return
 	}
-	advanceFrames(tt, time.Second)
+	press(t, tt, label)
 }
 
 func menuKeys(rows []threadMenuRow) string {

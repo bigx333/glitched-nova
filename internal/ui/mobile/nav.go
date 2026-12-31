@@ -218,7 +218,7 @@ func backButton(st *state.AppState, s *Shell, key string) {
 		s.goBack(st)
 	}
 	ui.Shortcut(0, ui.KeyEscape, func() {
-		if !s.anySheetOpen() && st.Modal == nil {
+		if !s.anySheetOpen() && st.Modal == nil && !s.closeFind() {
 			goBack()
 		}
 	})
