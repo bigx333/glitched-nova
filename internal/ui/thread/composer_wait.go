@@ -39,8 +39,9 @@ func (cs *composerState) watchSendWait(st *state.AppState, threadID string, send
 		if cs.place != nil {
 			cs.takeArrived(st)
 		}
-		u := cs.uploads.Peek()
-		send(u.Text, u.Delivery)
+		if u := cs.uploads.Peek(); !waitBlocked(st, cs, threadID, cs.Attachments.Peek()) {
+			send(u.Text, u.Delivery)
+		}
 	}
 	if u := cs.uploads.Peek(); u.Waits.Peek() {
 		u.SendBy(cs, cs.sendWaiting)
@@ -76,6 +77,19 @@ func (cs *composerState) watchSendWait(st *state.AppState, threadID string, send
 	})
 }
 
+// waitBlocked says to the user why a message that waited can't go with files, if
+// so. Unlike a send that the user watches, it leaves no screenshot out.
+func waitBlocked(st *state.AppState, settings *composerState, threadID string, files []composerAttachment) bool {
+	if !slices.ContainsFunc(files, func(a composerAttachment) bool { return isImageMIME(a.MimeType) }) {
+		return false
+	}
+	reason := composerImagesUnsupported(st, settings, threadID)
+	if reason != "" {
+		st.PushToast(state.ToastWarning, "Message not sent", reason+". The message is still in its chat.")
+	}
+	return reason != ""
+}
+
 // sendUnseen sends the draft of a thread whose composer doesn't show.
 func (cs *composerState) sendUnseen(st *state.AppState, threadID, text, delivery string) {
 	if st.ThreadDeleted(threadID) {
@@ -88,11 +102,8 @@ func (cs *composerState) sendUnseen(st *state.AppState, threadID, text, delivery
 		settings = newComposerStateFor(st, threadID) // as they are by now
 	}
 	text = strings.TrimSpace(text)
-	if slices.ContainsFunc(files, func(a composerAttachment) bool { return isImageMIME(a.MimeType) }) {
-		if reason := composerImagesUnsupported(st, settings, threadID); reason != "" {
-			st.PushToast(state.ToastWarning, "Message not sent", reason+". The message is still in its chat.")
-			return
-		}
+	if waitBlocked(st, settings, threadID, files) {
+		return
 	}
 	if prompt, ok := CommandPrompt(text, SlashCommands(st, threadID)); ok {
 		text = prompt

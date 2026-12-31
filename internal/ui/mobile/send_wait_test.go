@@ -1,6 +1,7 @@
 package mobile
 
 import (
+	"context"
 	"errors"
 	"testing"
 
@@ -141,15 +142,19 @@ func TestPhoneMessageThatWaitsGoesWithTheSettingsOfThen(t *testing.T) {
 		sendMobileMessage(st, sh, "th-1", "claude", "before", "", "", "", "", "", "steer")
 		th, _ := st.FindThread("th-1")
 		now := *th
-		now.ModelID, now.Speed = "after", protocol.ModelSpeedStandard
+		now.ModelID, now.Speed = "claude-sonnet-4-5", protocol.ModelSpeedStandard
 		st.UpsertThread(now)
 		if unseen {
 			sh.startNewThread(st)
+			tt.Frame()
 			sh.DraftSpeed = protocol.ModelSpeedFast
+			if sh.sendWaits[sh.DraftChat] != nil {
+				t.Fatal("the chat still shows")
+			}
 		}
 		st.Connection = state.ConnConnected
 		sh.uploadNext(st)
-		if len(be.sent) != 1 || be.sent[0].ModelID != "after" || be.sent[0].Delivery != "queue" || be.sent[0].Speed != protocol.ModelSpeedStandard {
+		if len(be.sent) != 1 || be.sent[0].ModelID != "claude-sonnet-4-5" || be.sent[0].Delivery != "queue" || be.sent[0].Speed != protocol.ModelSpeedStandard {
 			t.Errorf("unseen %v: sent %+v", unseen, be.sent)
 		}
 	}
@@ -170,26 +175,59 @@ func TestPhoneNewLineTakesAWaitingMessageBack(t *testing.T) {
 	}
 }
 
-// After a hub comes back its chats are listed later than an upload may end.
-func TestPhoneMessageWaitsForItsChatToBeListed(t *testing.T) {
+// chatHub answers for a chat that its lists leave out.
+type chatHub struct {
+	*uploadBackend
+	chat protocol.Thread
+}
+
+func (h *chatHub) GetThread(context.Context, string) (protocol.Thread, error) {
+	if h.chat.ID == "" {
+		return h.chat, errors.New("no such thread")
+	}
+	return h.chat, nil
+}
+
+func TestPhoneMessageThatWaitsAsksForItsChat(t *testing.T) {
+	for name, listed := range map[string]bool{"the hub has it": true, "it hasn't": false} {
+		be, st, sh, tt, _ := pickPhone(t, "th-1", "notes.txt")
+		hub := &chatHub{uploadBackend: be}
+		if listed {
+			hub.chat = st.Threads[0]
+		}
+		st.Backend = hub
+		typeDraft(tt, sh, "Look")
+		st.Connection = state.ConnReconnecting
+		pickFrom(t, tt, "Files")
+		tapByLabel(t, tt, "Send message")
+		sh.startNewThread(st)
+		tt.Frame()
+		st.Threads = nil
+		st.Connection = state.ConnConnected
+		sh.uploadNext(st)
+		tt.Frame()
+		if sent := len(be.sent) == 1 && len(be.sent[0].AttachmentIDs) == 1; sent != listed || len(sh.sendWaits) != 0 {
+			t.Errorf("%s: sent %+v, waits %v", name, be.sent, sh.sendWaits)
+		}
+		if files := sh.files().Peek(); listed != (len(files) == 0) {
+			t.Errorf("%s: %d files are left", name, len(files))
+		}
+	}
+}
+
+func TestPhoneMessageThatWaitsGoesWithItsChat(t *testing.T) {
 	be, st, sh, tt, _ := pickPhone(t, "th-1", "notes.txt")
 	typeDraft(tt, sh, "Look")
 	st.Connection = state.ConnReconnecting
 	pickFrom(t, tt, "Files")
 	tapByLabel(t, tt, "Send message")
-	sh.startNewThread(st)
+	sh.ShowTab(TabInbox)
 	tt.Frame()
-	listed := st.Threads
-	st.Threads = nil
+	st.ForgetThread("th-1")
 	st.Connection = state.ConnConnected
 	sh.uploadNext(st)
-	if len(be.uploads) != 1 || len(be.sent) != 0 {
-		t.Fatalf("uploaded %d, sent %+v", len(be.uploads), be.sent)
-	}
-	st.Threads = listed
-	st.Touch(state.DomainThreads)
 	tt.Frame()
-	if len(be.sent) != 1 || len(be.sent[0].AttachmentIDs) != 1 {
-		t.Errorf("sent %+v", be.sent)
+	if len(be.sent) != 0 || len(sh.sendWaits) != 0 {
+		t.Errorf("sent %+v, waits %v", be.sent, sh.sendWaits)
 	}
 }

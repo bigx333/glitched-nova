@@ -2,6 +2,7 @@ package mobile
 
 import (
 	"cmp"
+	"context"
 	"slices"
 	"strings"
 
@@ -20,6 +21,7 @@ type sendWait struct {
 	threadID string
 	text     string // the draft as it was sent
 	delivery string // "steer", "queue", or "" for what the setting says then
+	asks     bool   // the hub about its chat
 }
 
 // waits reports whether the draft that shows was sent already.
@@ -58,12 +60,18 @@ func (s *Shell) sendWaited(st *state.AppState) {
 		if hub, _, _ := strings.Cut(chat, " "); st.HubSwitching || hub != "" && hub != st.ActiveHub.ID {
 			continue // until the user is back on its hub
 		}
-		if _, ok := chatThread(st, w.threadID); w.threadID != "" && !ok && !st.ThreadDeleted(w.threadID) {
-			continue // until the hub has listed it
+		if st.ThreadDeleted(w.threadID) {
+			s.cancelSendWait(chat)
+			continue
 		}
 		files := s.filesOf(chat)
 		failed := slices.ContainsFunc(files, func(f DraftFile) bool { return f.Err != "" })
 		if !failed && slices.ContainsFunc(files, DraftFile.waiting) {
+			continue
+		}
+		th, known := chatThread(st, w.threadID)
+		if !failed && !known && w.threadID != "" {
+			s.askForChat(st, chat, w)
 			continue
 		}
 		s.cancelSendWait(chat)
@@ -71,24 +79,41 @@ func (s *Shell) sendWaited(st *state.AppState) {
 		case failed:
 			st.PushToast(state.ToastError, "Message not sent", "A file could not be uploaded. The message is still in its chat.")
 		case chat == s.DraftChat:
-			th, _ := chatThread(st, w.threadID)
 			provID, modelID, effort, speed, perm, hostID, projID := activeComposerConfig(st, s, th)
 			sendMobileMessage(st, s, w.threadID, provID, modelID, effort, speed, perm, hostID, projID, w.delivery)
 		default:
-			s.sendUnseen(st, chat, w, files)
+			s.sendUnseen(st, chat, w, th, files)
 		}
 	}
 }
 
+// askForChat asks the hub for a chat that its lists leave out, or haven't
+// brought yet. The watch of the state sends the message then.
+func (s *Shell) askForChat(st *state.AppState, chat string, w *sendWait) {
+	if w.asks || st.Connection != state.ConnConnected {
+		return
+	}
+	w.asks = true
+	hub, at := st.PinHub(), st.HubEpoch()
+	var th protocol.Thread
+	st.RunBackend(0, func(ctx context.Context) (err error) {
+		th, err = hub.GetThread(ctx, w.threadID)
+		return err
+	}, func(err error) {
+		w.asks = false
+		switch {
+		case at != st.HubEpoch() || s.sendWaits[chat] != w:
+		case err == nil && th.ID == w.threadID:
+			st.NoteArchived(th)
+		default:
+			s.cancelSendWait(chat)
+			st.PushToast(state.ToastError, "Message not sent", "Its chat could not be loaded. The message is still there.")
+		}
+	})
+}
+
 // sendUnseen sends the draft of a chat that doesn't show.
-func (s *Shell) sendUnseen(st *state.AppState, chat string, w *sendWait, files []DraftFile) {
-	if st.ThreadDeleted(w.threadID) {
-		return
-	}
-	th, ok := chatThread(st, w.threadID)
-	if !ok {
-		return
-	}
+func (s *Shell) sendUnseen(st *state.AppState, chat string, w *sendWait, th *protocol.Thread, files []DraftFile) {
 	// s has the picks of the chat that shows.
 	provID, modelID, effort, speed, perm, hostID, _ := activeComposerConfig(st, new(Shell), th)
 	links, linked := linksOf(st, w.threadID, hostID, files)

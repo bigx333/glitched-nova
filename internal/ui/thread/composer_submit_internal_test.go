@@ -327,6 +327,15 @@ func TestComposerSendDropsCardScreenshotsWithoutImageSupport(t *testing.T) {
 	st.Toasts = nil
 	cs.Attachments.Set([]composerAttachment{shot, card})
 	tt.Frame()
+	// A send that waited for an upload goes unwatched, so it leaves nothing out.
+	cs.uploads.Peek().Pending.Set(1)
+	tt.Key(0, ui.KeyEnter)
+	cs.uploadDone(st, cs.uploads.Peek(), true)
+	tt.Frame()
+	if len(sentAtts) != 0 || len(cs.Attachments.Peek()) != 2 || cs.Draft.Peek() == "" || !hasToast(st, "Message not sent") {
+		t.Fatalf("after the wait: sent=%v draft=%q toasts=%+v", sentAtts, cs.Draft.Peek(), st.Toasts)
+	}
+	st.Toasts = nil
 	tt.Key(0, ui.KeyEnter)
 	if hasToast(st, "Remove images to send") || len(sentAtts) != 1 {
 		t.Fatalf("a card's hidden screenshot blocked the send: sent=%d toasts=%+v", len(sentAtts), st.Toasts)
