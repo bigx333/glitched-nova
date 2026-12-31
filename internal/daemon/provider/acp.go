@@ -2533,7 +2533,8 @@ func (s *acpSession) handleServerRequest(rawID json.RawMessage, method string, p
 		ReqID:   reqID,
 		RawID:   append(json.RawMessage(nil), rawID...),
 		Options: append([]acpPermissionOption(nil), p.Options...),
-		Request: rtReq,
+		// Only what names it: a cancel goes into the journal too, and its texts may have secrets.
+		Request: protocol.RuntimeRequest{ID: reqID, ThreadID: rtReq.ThreadID, RunID: rtReq.RunID, ToolCallID: rtReq.ToolCallID, Kind: rtReq.Kind, CreatedAt: rtReq.CreatedAt},
 	}
 	s.stateMu.Unlock()
 

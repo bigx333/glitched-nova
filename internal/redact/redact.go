@@ -108,6 +108,19 @@ func JSONEndsIn(raw json.RawMessage, values map[string]string) bool {
 	return anyText(raw, func(s string) bool { return EndsIn(s, values) })
 }
 
+// JSONEnds returns the beginnings of secrets that JSONEndsIn finds, each with the
+// name of its secret in brackets.
+func JSONEnds(raw json.RawMessage, values map[string]string) map[string]string {
+	ends := map[string]string{}
+	anyText(raw, func(s string) bool {
+		if at, name, mark := partAt(s, values); name != "" {
+			ends[strings.TrimSuffix(s[at:], mark)] = "[" + name + "]"
+		}
+		return false
+	})
+	return ends
+}
+
 // anyText reports whether is holds for a key, a text or a number in a JSON
 // document, also in one of which a parser drops the first, as in
 // {"a":"x","a":"y"}. What isn't JSON is one text.

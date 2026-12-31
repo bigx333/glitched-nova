@@ -70,7 +70,10 @@ func TestFileEdits(t *testing.T) {
 	acpS := &acpSession{events: make(chan AgentEvent, 8), openItems: map[string]*acpOpenItem{}, serverRequests: map[string]*acpPendingRequest{}, req: SessionRequest{Cwd: dir}}
 	acpS.handleToolCallUpdate([]byte(`{"toolCallId":"c","kind":"edit","content":[{"type":"diff","path":"n.txt","newText":"x\n"}]}`), nil, true)
 	acpS.handleToolCallUpdate([]byte(`{"toolCallId":"c","content":null}`), nil, false)
-	acpS.handleServerRequest([]byte("1"), "session/request_permission", []byte(`{"toolCall":{"toolCallId":"c","content":null}}`), nil)
+	acpS.handleServerRequest([]byte("1"), "session/request_permission", []byte(`{"toolCall":{"toolCallId":"c","title":"login made_up_an","content":null}}`), nil)
+	if req := acpS.serverRequests["acp_req_1"].Request; req.ID != "acp_req_1" || req.Title != "" {
+		t.Errorf("a cancel would tell the journal %+v", req)
+	}
 	var acp []FileEdit
 	for _, ev := range drainEvents(acpS.events) {
 		if ev.RuntimeRequest != nil {

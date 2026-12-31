@@ -80,9 +80,9 @@ func TestCutRequestHasNoPartOfASecret(t *testing.T) {
 		return ev.RuntimeRequest.Request, string(all)
 	}
 	got, all := redacted(`{"toolCall":{"rawInput":{"command":"`+cut+`","n":1}}}`, protocol.RuntimeRequest{
-		Title: cut, ToolName: cut, Command: cut, Description: `{"x":"` + cut + `","y":"...`, TargetPath: "/made_up_an, /a", RawInput: true,
+		Title: "Run [" + cut + "]", ToolName: cut, Command: cut, Description: `{"x":"` + cut + `","y":"...`, TargetPath: "/made_up_an, /a", RawInput: true,
 	})
-	if strings.Contains(all, "made") || got.Title != "login [KEY]" || got.Command != "login [KEY]" || got.Reason == "" || got.Files != nil || !got.RawInput {
+	if strings.Contains(all, "made") || got.Title != "Run [login [KEY]]" || got.Command != "login [KEY]" || got.Reason == "" || got.Files != nil || !got.RawInput {
 		t.Errorf("cut: %s", all)
 	}
 	if got, _ := redacted(`{"command":"login made_up_answe"}`, protocol.RuntimeRequest{Command: "login made_up_answe"}); got.Command != "login [KEY]" {

@@ -4554,11 +4554,17 @@ func redactAgentEvent(ev provider.AgentEvent, vals map[string]string) provider.A
 		if len(cp.Input) > 0 && len(vals) > 0 {
 			ev.Raw = nil // As for an incomplete call above.
 			r := &cp.Request
-			if secrets.JSONEndsIn(cp.Input, vals) {
+			if ends := secrets.JSONEnds(cp.Input, vals); len(ends) > 0 {
 				// A part of a secret can be anywhere in what the adapter made of it.
 				r.Description, r.TargetPath, r.Files = "", "", nil
 				r.Reason = "The agent's request seems to end in the middle of a secret, so its details are hidden."
-				r.Title, r.ToolName, r.Command = secrets.RedactPart(r.Title, vals), secrets.RedactPart(r.ToolName, vals), secrets.RedactPart(r.Command, vals)
+				longest := slices.SortedFunc(maps.Keys(ends), func(a, b string) int { return cmp.Compare(len(b), len(a)) })
+				for _, s := range []*string{&r.Title, &r.ToolName, &r.Command} {
+					*s = secrets.RedactPart(*s, vals)
+					for _, end := range longest { // One text can quote another.
+						*s = strings.ReplaceAll(*s, end, ends[end])
+					}
+				}
 			}
 			r.Description = secrets.RedactCut(r.Description, vals)
 			cp.Input = nil
