@@ -83,6 +83,7 @@ const user, agent, system = protocol.RoleUser, protocol.RoleAssistant, protocol.
 var compactPart = []protocol.ContentPart{{Type: protocol.PartCompact}}
 
 func messageKinds() []messageKind {
+	const poolNotice = "The shared accounts are unavailable. This chat continues with this machine's own accounts."
 	return []messageKind{
 		{"user", addMessage(protocol.Message{Role: user, Text: "Typed text"}), []string{"Typed text", "5m ago"}},
 		{"user with a linked thread", addMessage(protocol.Message{Role: user, Text: "[Broken build](thread:th-9)\n\nLook at this"}), []string{"Broken build", "Look at this", "5m ago"}},
@@ -96,6 +97,7 @@ func messageKinds() []messageKind {
 		{"agent with a file", addMessage(protocol.Message{Role: agent, Text: "Answered text", Parts: []protocol.ContentPart{{Type: "mention", Path: "docs/plan.md"}}}), []string{"docs/plan.md"}},
 		{"agent stopped", addMessage(protocol.Message{Role: agent, Text: "Answered", Status: "aborted"}), []string{"Stopped"}},
 		{"agent error", addMessage(protocol.Message{Role: agent, Text: "It broke", Status: "error"}), []string{"It broke"}},
+		{"account pool switch", addMessage(protocol.Message{Role: system, Text: poolNotice, Parts: []protocol.ContentPart{{Type: protocol.PartNotice}}}), []string{poolNotice}},
 		{"compaction", addMessage(protocol.Message{Role: system, Text: "A long summary"}), []string{"Context compacted"}},
 		{"compaction by the agent", addMessage(protocol.Message{Role: agent, Text: "A long summary", Parts: []protocol.ContentPart{{Type: "compact"}}}), []string{"Context compacted"}},
 		{"compaction with its size", addMessage(protocol.Message{Role: system, Status: "complete", Text: protocol.CompactionText(367_000, 21_400, false, ""), Parts: compactPart}), []string{"Context compacted · 367K → 21.4K tokens"}},
