@@ -357,13 +357,14 @@ func (s *Server) connectAwake(ctx context.Context, hostID string, repair bool) (
 	if err != nil {
 		return h, err
 	}
-	marked := repair && h.Sandbox != nil && h.Sandbox.NeedsBootstrap
-	if repair && !marked && h.Sandbox != nil && h.Sandbox.SetupFailed { // An older one was left alone, as it worked.
+	marked := h.Sandbox != nil && h.Sandbox.NeedsBootstrap
+	if !marked && h.Sandbox != nil && h.Sandbox.SetupFailed { // An older one was left alone, as it worked.
 		if works, err := s.novadWorks(ctx, hostID); err == nil && !works {
 			s.noteSetupFailed(ctx, hostID)
 			marked = true
 		}
 	}
+	marked = marked && repair // Without, the connection below fails.
 	if !marked {
 		h, err = s.hosts.Connect(ctx, hostID)
 		if reason, _ := whyNotReached(err); err == nil || !repair || ctx.Err() != nil || reason != notReached {

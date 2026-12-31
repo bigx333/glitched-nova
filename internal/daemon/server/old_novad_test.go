@@ -123,9 +123,10 @@ func TestAWakeKeepsAnOldNovadThatWorks(t *testing.T) {
 			if n := len(h.box.launches()) - launches; n != 0 {
 				t.Errorf("it was replaced %d times before the next use", n)
 			}
-			if err := h.hub.PrepareMessageHostForTest(t.Context(), h.hostID); err != nil {
+			if _, err := h.cli.MessageSend(t.Context(), protocol.MessageSendParams{ThreadID: th.ID, Text: "after the work"}); err != nil {
 				t.Fatal(err)
 			}
+			waitUntil(t, "the message", func() bool { return h.arrived("after the work") })
 			if n := len(h.box.launches()) - launches; n != 1 || h.box.build.Load() != 2 {
 				t.Errorf("the next use replaced it %d times, build %d", n, h.box.build.Load())
 			}
