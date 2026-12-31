@@ -261,10 +261,7 @@ func activeComposerConfig(st *state.AppState, s *Shell, th *protocol.Thread) (
 		if th.ModelID != "" {
 			modelID = th.ModelID
 		}
-		effort = th.Effort
-		if th.Speed != "" {
-			speed = th.Speed
-		}
+		effort, speed = th.Effort, th.Speed
 		perm = st.ThreadAccess(th)
 		hostID, projID = th.HostID, th.ProjectID // none is the hub, and Scratch
 	}

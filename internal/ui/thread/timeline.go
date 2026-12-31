@@ -286,7 +286,7 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 
 	isRunningFn := func() bool {
 		st.Track(state.DomainThreads)
-		th, ok := st.FindThread(threadID)
+		th, ok := st.KnownThread(threadID)
 		return ok && th != nil && (th.Status == protocol.ThreadStatusWorking || th.ActiveRunID != "")
 	}
 	type timelineThreadMeta struct {
@@ -441,7 +441,7 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 					ui.Dynamic(func() {
 						st.Track(state.DomainThreads)
 						title := "Start the conversation"
-						if th, ok := st.FindThread(threadID); ok && th != nil && th.Title != "" {
+						if th, ok := st.KnownThread(threadID); ok && th != nil && th.Title != "" {
 							title = th.Title
 						}
 						st.Track(state.DomainData, state.DomainMessages, state.DomainConnection)
@@ -555,7 +555,7 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 					ui.Show(func() bool {
 						st.Track(state.DomainData, state.DomainThreads)
 						st.TrackThreadMessages(threadID)
-						th, ok := st.FindThread(threadID)
+						th, ok := st.KnownThread(threadID)
 						if !ok || th == nil || th.Status != protocol.ThreadStatusError || st.PendingLaunch(threadID) != nil {
 							return false
 						}
@@ -652,7 +652,7 @@ func renderThreadActionHeader(
 	titleFn := func() string {
 		if st != nil {
 			st.Track(state.DomainThreads)
-			if th, ok := st.FindThread(threadID); ok && th != nil && strings.TrimSpace(th.Title) != "" {
+			if th, ok := st.KnownThread(threadID); ok && th != nil && strings.TrimSpace(th.Title) != "" {
 				return th.Title
 			}
 		}
@@ -664,7 +664,7 @@ func renderThreadActionHeader(
 		}
 		if st != nil {
 			st.Track(state.DomainThreads)
-			if th, ok := st.FindThread(threadID); ok && th != nil && st.ThreadAccess(th) == protocol.PermissionPlan {
+			if th, ok := st.KnownThread(threadID); ok && th != nil && st.ThreadAccess(th) == protocol.PermissionPlan {
 				return true
 			}
 		}
@@ -679,7 +679,7 @@ func renderThreadActionHeader(
 					ui.DynamicOn(func() protocol.ThreadStatus {
 						st.Track(state.DomainThreads)
 						st.TrackThreadMessages(threadID)
-						th, ok := st.FindThread(threadID)
+						th, ok := st.KnownThread(threadID)
 						if !ok {
 							return ""
 						}
@@ -727,7 +727,7 @@ func renderUndoRollback(st *state.AppState, threadID string, onUndone func()) {
 	// A run may have changed the files, or another app rolled back.
 	ui.Watch(func() bool {
 		st.Track(state.DomainThreads)
-		th, ok := st.FindThread(threadID)
+		th, ok := st.KnownThread(threadID)
 		return ok && th != nil && th.AtWork()
 	}, func(_, _ bool) { st.ReadRollbackUndo(threadID) })
 	ui.Untrack(func() struct{} { st.ReadRollbackUndo(threadID); return struct{}{} })
@@ -865,7 +865,7 @@ func renderThreadHeaderTitle(st *state.AppState, threadID string, titleFn func()
 	c := ui.Current()
 	isCaptain := false
 	if st != nil && !state.IsPendingLaunchID(threadID) {
-		if th, ok := st.FindThread(threadID); ok && th != nil && th.Kind == protocol.ThreadKindCaptain {
+		if th, ok := st.KnownThread(threadID); ok && th != nil && th.Kind == protocol.ThreadKindCaptain {
 			isCaptain = true
 		}
 	}
@@ -908,7 +908,7 @@ func renderThreadHeaderTitle(st *state.AppState, threadID string, titleFn func()
 			})
 		el.PopoverMenu(func(m *ui.Menu) {
 			st.Track(state.DomainThreads)
-			if _, ok := st.FindThread(threadID); !ok {
+			if _, ok := st.KnownThread(threadID); !ok {
 				return // Deleted: an empty menu closes.
 			}
 			m.Item("Rename…").OnClick(rename)
@@ -1806,7 +1806,7 @@ func renderThreadErrorBanner(
 				}
 				var th *protocol.Thread
 				if st != nil {
-					th, _ = st.FindThread(threadID)
+					th, _ = st.KnownThread(threadID)
 				}
 				p := pFn()
 				isCaptain := th != nil && th.Kind == protocol.ThreadKindCaptain

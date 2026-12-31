@@ -19,7 +19,7 @@ import (
 // the hub steers into that turn's provider, so the composer's own picks,
 // providerID and hostID, only fill in what the thread doesn't say.
 func (s *AppState) CanSteer(threadID, providerID, hostID string) bool {
-	if th, ok := s.CrewThread(threadID); ok {
+	if th, ok := s.KnownThread(threadID); ok {
 		if th.Subagent != nil {
 			return false
 		}
@@ -65,7 +65,7 @@ func (s *AppState) QueuePaused(threadID string) bool {
 	if slices.ContainsFunc(s.QueuedFollowUps(threadID), func(qm protocol.QueuedMessage) bool { return qm.Held }) {
 		return true
 	}
-	th, ok := s.CrewThread(threadID)
+	th, ok := s.KnownThread(threadID)
 	if !ok || th.AtWork() || th.LastRunLimit != nil && th.LastRunLimit.Then == protocol.LimitContinues {
 		return false
 	}
@@ -88,7 +88,7 @@ func (s *AppState) BusyDelivery(canSteer bool) string {
 // StartingTurn reports whether threadID's turn is still to be confirmed by the
 // hub, which can take minutes while a sandbox wakes.
 func (s *AppState) StartingTurn(threadID string) bool {
-	if th, ok := s.FindThread(threadID); ok && th.ActiveRunID != "" {
+	if th, ok := s.KnownThread(threadID); ok && th.ActiveRunID != "" {
 		return false
 	}
 	return slices.ContainsFunc(s.ActiveMessages[threadID], func(m protocol.Message) bool {
@@ -332,7 +332,7 @@ func (s *AppState) sendMessage(params protocol.MessageSendParams, atts []protoco
 	s.noteSend(threadID)
 	now := time.Now()
 	prevStatus := protocol.ThreadStatusIdle
-	if th, ok := s.FindThread(threadID); ok && th != nil {
+	if th, ok := s.KnownThread(threadID); ok && th != nil {
 		prevStatus = th.Status
 	}
 
@@ -446,14 +446,14 @@ func (s *AppState) sendMessage(params protocol.MessageSendParams, atts []protoco
 			// machine to wake: no event will say so.
 			waits := res.Queued != nil && res.Queued.Mode == protocol.QueuedMessageModeWaiting
 			if (again || waits) && !steer && (res.Run == nil || res.Run.CompletedAt != nil) {
-				if cur, ok := s.FindThread(threadID); ok && cur.Status == protocol.ThreadStatusWorking && cur.ActiveRunID == "" {
+				if cur, ok := s.KnownThread(threadID); ok && cur.Status == protocol.ThreadStatusWorking && cur.ActiveRunID == "" {
 					s.SetThreadStatus(threadID, prevStatus)
 				}
 			}
 			return
 		}
 		if !steer {
-			if cur, ok := s.FindThread(threadID); ok && cur.Status == protocol.ThreadStatusWorking && cur.ActiveRunID == "" {
+			if cur, ok := s.KnownThread(threadID); ok && cur.Status == protocol.ThreadStatusWorking && cur.ActiveRunID == "" {
 				s.SetThreadStatus(threadID, prevStatus)
 			}
 			if s.ThreadErrors == nil {
