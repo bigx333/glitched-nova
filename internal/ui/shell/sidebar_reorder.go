@@ -52,13 +52,27 @@ func dropEdgeForPoint(row ui.Element, at ui.Point) state.ThreadDropEdge {
 	return state.DropAfter
 }
 
-// reorderGroupIDs returns the unfiltered display order of target's group so
-// reordering ranks only that group while preserving hidden siblings when a
-// sidebar filter is active.
+// reorderGroupIDs returns the display order of target's group so reordering
+// ranks only that group. With a sidebar filter it has the hidden siblings too,
+// each behind the one it follows without the filter.
 func reorderGroupIDs(st *state.AppState, target sidebarReorderTarget, now time.Time) []string {
 	if st == nil || strings.TrimSpace(st.Sidebar.ThreadFilter) == "" {
 		return target.groupIDs
 	}
+	// Rows that are held in place can differ from the group as it is now.
+	ids, at := slices.Clone(target.groupIDs), 0
+	for _, id := range unfilteredGroupIDs(st, target, now) {
+		if i := slices.Index(ids, id); i >= 0 {
+			at = i + 1
+			continue
+		}
+		ids = slices.Insert(ids, at, id)
+		at++
+	}
+	return ids
+}
+
+func unfilteredGroupIDs(st *state.AppState, target sidebarReorderTarget, now time.Time) []string {
 	if target.isCaptain {
 		visible := make([]protocol.Thread, 0, len(st.Captains))
 		for _, capThread := range st.Captains {

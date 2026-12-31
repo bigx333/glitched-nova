@@ -337,7 +337,7 @@ func (s *Server) removeSandboxOfOtherLogin(ctx context.Context, h protocol.Host,
 	}
 	ctx = context.WithoutCancel(ctx)
 	if cli := s.hosts.ConnectedPeerClient(h.ID); cli != nil && len(leaving) > 0 {
-		takeOffSandbox(ctx, cli, leaving, 10*time.Second)
+		_ = takeOffSandbox(ctx, cli, leaving, nil, 10*time.Second)
 	}
 	for _, id := range leaving {
 		if err := s.forgetThreadOf(ctx, h.ID, id); err != nil {
@@ -531,10 +531,29 @@ func (s *Server) threadsOnHost(ctx context.Context, hostID string) []protocol.Th
 // anyLeft reports whether a thread that keeps a sandbox in use stays when the
 // threads in leaving go. Crew stay even when the thread that started them goes,
 // and archived crew may still have files there.
+//
+// A subagent goes with the thread it works for. One that stays may have work
+// there that isn't anywhere else.
 func anyLeft(threads []protocol.Thread, leaving map[string]bool) bool {
+	parents := make(map[string]string, len(threads))
+	for _, th := range threads {
+		parents[th.ID] = th.ParentThreadID
+	}
+	goes := func(id string) bool {
+		for range len(threads) + 1 { // No further, should they go round in a circle.
+			if id == "" || leaving[id] {
+				return id != ""
+			}
+			id = parents[id]
+		}
+		return false
+	}
 	for _, th := range threads {
 		if th.ID == "" || leaving[th.ID] || leaving[th.CaptainID] {
 			continue
+		}
+		if sub := th.Subagent; sub != nil && sub.Status != protocol.SubagentStatusDraft && !goes(th.ID) { // An archived one keeps its folder.
+			return true
 		}
 		// Crew can be of any kind.
 		if th.CaptainID != "" || (!th.Archived && th.Kind != protocol.ThreadKindSubagent && !leaving[th.ParentThreadID]) {
@@ -563,6 +582,13 @@ func errUnlessConfirmed(p protocol.ThreadDeleteParams, previews ...protocol.Sand
 	names := make([]string, 0, len(previews))
 	for _, v := range previews {
 		names = append(names, fmt.Sprintf("%q", v.Name))
+		if v.OnlyRemove {
+			verb = "delete or remove"
+		}
+		if yes, byID := p.AgreesTo(v); byID {
+			ask = ask || !yes
+			continue
+		}
 		remove := slices.Contains(p.RemoveSandboxes, v.SandboxID)
 		switch {
 		case !v.OnlyRemove: // The login can have changed since the user agreed to a removal.
@@ -572,7 +598,7 @@ func errUnlessConfirmed(p protocol.ThreadDeleteParams, previews ...protocol.Sand
 			return protocol.NewRPCError(protocol.ErrCodeConflict, fmt.Sprintf("Nothing was deleted. The sandbox %q would have to go too. %s Set removeSandboxes to [%q] to confirm that.",
 				v.Name, strings.ReplaceAll(v.Consequences(), "\n\n", " "), v.SandboxID), false)
 		default:
-			ask, verb = ask || !remove, "delete or remove"
+			ask = ask || !remove
 		}
 	}
 	if !ask {
@@ -583,33 +609,71 @@ func errUnlessConfirmed(p protocol.ThreadDeleteParams, previews ...protocol.Sand
 		"Set deleteSandbox to confirm, and allowHistoryLoss if messages may be lost. Set removeSandboxes to the IDs of those that can only be removed from Nova.", previews...)
 }
 
+// remoteDeletion is what deleting threads on another host comes to.
+type remoteDeletion struct {
+	host                 protocol.Host
+	isSandbox, isCaptain bool     // isCaptain: one of the threads is
+	with                 []string // the threads that go with them
+	last                 bool     // nothing else is active on the sandbox, so it goes too
+}
+
+func (s *Server) planRemoteDeletion(ctx context.Context, hostID string, ids ...string) remoteDeletion {
+	host, err := s.hosts.GetHost(ctx, protocol.HostGetParams{ID: hostID})
+	d := remoteDeletion{host: host, isSandbox: err == nil && host.Kind == protocol.HostKindSandbox && host.Sandbox != nil}
+	d.isCaptain = slices.ContainsFunc(ids, s.isRemoteCaptainCached)
+	if !d.isSandbox {
+		return d
+	}
+	threads := s.threadsOnHost(ctx, hostID)
+	leaving := map[string]bool{}
+	for _, id := range ids {
+		leaving[id] = true
+	}
+	for _, id := range ids {
+		for _, th := range threads {
+			d.isCaptain = d.isCaptain || th.CaptainID == id || (th.ID == id && th.Kind == protocol.ThreadKindCaptain)
+		}
+		for _, with := range threadsDeletedWith(threads, id) {
+			if !leaving[with] {
+				leaving[with] = true
+				d.with = append(d.with, with)
+			}
+		}
+	}
+	d.last = (host.Sandbox.Ephemeral || d.isCaptain) && !anyLeft(threads, leaving) && !s.crewOnBeside(ctx, hostID, ids, true)
+	return d
+}
+
+// agreedWith is what the user agreed to, and the losses that this covers.
+func agreedWith(p protocol.ThreadDeleteParams, covered []protocol.WorkLoss) []string {
+	agreed := slices.Clone(p.Agreed)
+	for _, l := range covered {
+		agreed = append(agreed, l.ID)
+	}
+	return agreed
+}
+
+func sandboxIDOf(h protocol.Host) string {
+	if h.Sandbox == nil {
+		return ""
+	}
+	return h.Sandbox.SandboxID
+}
+
 // deleteRemoteThread deletes a thread on another host, and its sandbox when
 // nothing else is active there and the caller has confirmed that.
 func (s *Server) deleteRemoteThread(ctx context.Context, hostID string, p protocol.ThreadDeleteParams) (any, error) {
-	host, err := s.hosts.GetHost(ctx, protocol.HostGetParams{ID: hostID})
-	isSandbox := err == nil && host.Kind == protocol.HostKindSandbox && host.Sandbox != nil
-	isEphemeral := isSandbox && host.Sandbox.Ephemeral
-	isCaptain := s.isRemoteCaptainCached(p.ID)
-	var with []string
-	last := false
-	if isSandbox {
-		threads := s.threadsOnHost(ctx, hostID)
-		for _, th := range threads {
-			isCaptain = isCaptain || th.CaptainID == p.ID || (th.ID == p.ID && th.Kind == protocol.ThreadKindCaptain)
-		}
-		with = threadsDeletedWith(threads, p.ID)
-		leaving := map[string]bool{p.ID: true}
-		for _, id := range with {
-			leaving[id] = true
-		}
-		last = (isEphemeral || isCaptain) && !anyLeft(threads, leaving) && !s.otherCrewOn(ctx, hostID, p.ID, true)
-	}
+	plan := s.planRemoteDeletion(ctx, hostID, p.ID)
+	host, isSandbox, isCaptain, with, last := plan.host, plan.isSandbox, plan.isCaptain, plan.with, plan.last
 
-	remote := protocol.IDParams{ID: p.ID}
 	if last {
 		ids := slices.Concat(with, []string{p.ID})
 		preview := s.previewWithThreads(ctx, host, ids)
-		if err := errUnlessConfirmed(p, preview); err != nil {
+		goes := protocol.ThreadDeletePreviewResult{Sandboxes: []protocol.SandboxDeletePreview{preview}}
+		if !preview.OnlyRemove {
+			goes.Add(s.previewBeyond(ctx, hostID, ids))
+		}
+		if err := errUnlessAgreedToAll(p, goes); err != nil {
 			return nil, err
 		}
 		if preview.OnlyRemove {
@@ -621,7 +685,9 @@ func (s *Server) deleteRemoteThread(ctx context.Context, hostID string, p protoc
 		// Take them off the sandbox first: it may turn out that it can't be
 		// deleted. That is worth a try also if not everything could be copied.
 		if cli := s.hosts.ConnectedPeerClient(hostID); cli != nil {
-			takeOffSandbox(ctx, cli, ids, 10*time.Second)
+			if err := takeOffSandbox(ctx, cli, ids, &p, 10*time.Second); err != nil {
+				return nil, err
+			}
 		}
 		if err := s.destroySandbox(ctx, host, ids, nil); err != nil {
 			return nil, fmt.Errorf("the sandbox %q could not be deleted: %w", preview.Name, err)
@@ -629,9 +695,28 @@ func (s *Server) deleteRemoteThread(ctx context.Context, hostID string, p protoc
 		return protocol.OKResult{OK: true}, nil
 	}
 
+	if yes, _ := p.AgreesTo(protocol.SandboxDeletePreview{SandboxID: sandboxIDOf(host)}); yes {
+		// The user agreed to lose all that is on the sandbox. This isn't the last of
+		// the threads there that they are deleting.
+		var all protocol.ThreadDeletePreviewResult
+		err := s.proxyTypedRPC(ctx, hostID, protocol.MethodThreadDeletePreview, protocol.ThreadDeletePreviewParams{IDs: slices.Concat(with, []string{p.ID})}, &all)
+		if err != nil && !protocol.UnknownMethod(err) {
+			return nil, err
+		}
+		on, _ := onAndBeyond(all)
+		p.Agreed = agreedWith(p, on.Losses)
+	}
 	if isSandbox && isCaptain {
+		// Ask about all of them before the first one goes. An older machine can't say.
+		goes, err := s.previewThere(ctx, hostID, goingOn{threads: []string{p.ID}})
+		if err != nil {
+			return nil, err
+		}
+		if err := errUnlessAgreedToAll(p, goes); err != nil {
+			return nil, err
+		}
 		for _, id := range with {
-			if _, err := s.hosts.ProxyRPC(ctx, hostID, protocol.MethodThreadDelete, protocol.IDParams{ID: id}); err != nil && !isPeerNotFound(err) {
+			if _, err := s.hosts.ProxyRPC(ctx, hostID, protocol.MethodThreadDelete, protocol.ThreadDeleteParams{ID: id, Agreed: p.Agreed}); err != nil && !isPeerNotFound(err) {
 				return nil, err // It is still on the sandbox.
 			}
 			if err := s.forgetThreadOf(ctx, hostID, id); err != nil {
@@ -639,7 +724,7 @@ func (s *Server) deleteRemoteThread(ctx context.Context, hostID string, p protoc
 			}
 		}
 	}
-	res, err := s.hosts.ProxyRPC(ctx, hostID, protocol.MethodThreadDelete, remote)
+	res, err := s.hosts.ProxyRPC(ctx, hostID, protocol.MethodThreadDelete, protocol.ThreadDeleteParams{ID: p.ID, Agreed: p.Agreed})
 	if err != nil {
 		if !isPeerNotFound(err) || !isSandbox {
 			return nil, err
@@ -652,60 +737,54 @@ func (s *Server) deleteRemoteThread(ctx context.Context, hostID string, p protoc
 // takeOffSandbox deletes threads on a sandbox, but waits no longer than limit.
 // The context does not end a write to a sandbox that has stopped reading. Such
 // a write is left behind, as other calls share the connection, and ends with it.
-func takeOffSandbox(ctx context.Context, cli *client.Client, ids []string, limit time.Duration) {
+//
+// yes is what the user agreed to if the sandbox itself goes, with all that is on
+// it. The error is a refusal to take something on a further machine that they
+// weren't asked about. Other failures don't count. Without yes the machine
+// stays, and so do the threads with work that isn't anywhere else.
+func takeOffSandbox(ctx context.Context, cli *client.Client, ids []string, yes *protocol.ThreadDeleteParams, limit time.Duration) error {
 	ctx, cancel := context.WithTimeout(ctx, limit)
+	refused := make(chan error, 1)
 	go func() {
 		defer cancel()
 		for _, id := range ids {
-			_, _ = cli.ThreadDelete(ctx, id)
+			if yes == nil {
+				// An older Nova would delete the folders of subagents unasked.
+				var goes protocol.ThreadDeletePreviewResult
+				if cli.Call(ctx, protocol.MethodThreadDeletePreview, protocol.ThreadDeletePreviewParams{IDs: []string{id}}, &goes) == nil {
+					_, _ = cli.ThreadDelete(ctx, id)
+				}
+			} else if err := deleteOnLeavingSandbox(ctx, cli, id, *yes); err != nil {
+				refused <- err
+				return
+			}
 		}
 	}()
 	<-ctx.Done()
+	select {
+	case err := <-refused:
+		return err
+	default:
+		return nil
+	}
 }
 
-// confirmSubagentSandboxes refuses to delete a thread of this machine when its
-// subagents are the last thing on sandboxes that would go with them.
-func (s *Server) confirmSubagentSandboxes(ctx context.Context, p protocol.ThreadDeleteParams) error {
-	leaving := map[string]map[string]bool{}
-	var order []string
-	queue := []string{p.ID}
-	seen := map[string]bool{p.ID: true}
-	for len(queue) > 0 {
-		children, err := s.store.ListThreadChildren(ctx, queue[0])
-		if err != nil {
+func deleteOnLeavingSandbox(ctx context.Context, cli *client.Client, id string, p protocol.ThreadDeleteParams) error {
+	for range 3 { // Work can be added on the sandbox in the meantime.
+		_, err := cli.ThreadDeleteWith(ctx, protocol.ThreadDeleteParams{ID: id, Agreed: p.Agreed})
+		on, beyond := onAndBeyond(protocol.ThreadDeletePreviewResult{Losses: protocol.WorkLossesToConfirm(err), Sandboxes: protocol.SandboxDeletesToConfirm(err)})
+		if err := errUnlessAgreedToAll(p, beyond); err != nil {
 			return err
 		}
-		queue = queue[1:]
-		for _, t := range children {
-			if t.Subagent == nil || seen[t.ID] {
-				continue
-			}
-			seen[t.ID] = true
-			queue = append(queue, t.ID)
-			if !s.isRemoteHost(t.HostID) || t.Subagent.Status == protocol.SubagentStatusDraft {
-				continue
-			}
-			if leaving[t.HostID] == nil {
-				leaving[t.HostID] = map[string]bool{}
-				order = append(order, t.HostID)
-			}
-			leaving[t.HostID][t.ID] = true
+		if len(on.Losses) == 0 {
+			return nil
 		}
+		p.Agreed = agreedWith(p, on.Losses)
 	}
-	var ask []protocol.SandboxDeletePreview
-	for _, hostID := range order {
-		if _, gone := s.deletedMachine(hostID); gone {
-			continue
-		}
-		host, err := s.hosts.GetHost(ctx, protocol.HostGetParams{ID: hostID})
-		if err != nil || !isEphemeralSandboxHost(host) || anyLeft(s.threadsOnHost(ctx, hostID), leaving[hostID]) || s.otherCrewOn(ctx, hostID, "", true) {
-			continue
-		}
-		ids := make([]string, 0, len(leaving[hostID]))
-		for id := range leaving[hostID] {
-			ids = append(ids, id)
-		}
-		ask = append(ask, s.previewWithThreads(ctx, host, ids))
-	}
-	return errUnlessConfirmed(p, ask...)
+	return nil
+}
+
+// goesWith reports whether a sandbox goes once the subagents in leaving do.
+func (s *Server) goesWith(ctx context.Context, host protocol.Host, leaving map[string]bool) bool {
+	return isEphemeralSandboxHost(host) && !anyLeft(s.threadsOnHost(ctx, host.ID), leaving) && !s.otherCrewOn(ctx, host.ID, "", true)
 }

@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/plugins/sqlite"
 	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/daemon/sandbox"
 	"glitched-nova/internal/daemon/secrets"
@@ -87,6 +88,15 @@ func (h *sleepyHub) resolve(id string, res protocol.RuntimeRequestResolution) *p
 		h.t.Fatalf("answer: %v", err)
 	}
 	return out
+}
+
+// restsAfterRestart has the turn not go on by itself after the next restart, as if
+// it had done so once already.
+func (h *sleepyHub) restsAfterRestart() {
+	h.t.Helper()
+	if _, err := h.peer.Store().WriteTx(h.t.Context(), []sqlite.Statement{{SQL: `UPDATE runs SET continues = 'user' WHERE thread_id = ?`, Args: []any{h.thread}}}); err != nil {
+		h.t.Fatal(err)
+	}
 }
 
 // restartPeer ends the novad on the machine and starts another on its data. If
@@ -206,6 +216,7 @@ func TestAnswerAfterTheMachineRestarted(t *testing.T) {
 			t.Parallel()
 			h := newSleepyHub(t, protocol.SandboxProviderBoat, asksToRun("rm -r build"))
 			card := h.askAndSleep()
+			h.restsAfterRestart()
 			h.restartPeer(c.killed, asksToRun("rm -r build"))
 			h.resolve(card.ID, protocol.RuntimeRequestResolution{Decision: c.decision})
 			h.awaitWake()
@@ -221,6 +232,38 @@ func TestAnswerAfterTheMachineRestarted(t *testing.T) {
 			}
 			if got := h.userMessages(t, h.thread); len(got) != 2 {
 				t.Errorf("the chat has %+v", got)
+			}
+		})
+	}
+}
+
+// The thread goes on by itself before the answer arrives, and asks again. The user
+// learns that the answer wasn't used, and the new card is theirs to answer.
+func TestAnswerAfterTheThreadWentOn(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		killed   bool
+		decision string
+	}{"killed, allow": {true, "allow"}, "stopped, deny": {false, "deny"}} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			h := newSleepyHub(t, protocol.SandboxProviderBoat, asksToRun("rm -r build"))
+			card := h.askAndSleep()
+			h.restartPeer(c.killed, asksToRun("rm -r build"))
+			waitUntil(t, "the agent to ask again", func() bool {
+				open, err := h.peer.Store().ListRuntimeRequests(t.Context(), protocol.RequestListParams{ThreadID: h.thread, Status: protocol.RequestStatusPending})
+				return err == nil && len(open) == 1
+			})
+			h.resolve(card.ID, protocol.RuntimeRequestResolution{Decision: c.decision})
+			h.awaitWake()
+			h.wake()
+			waitUntil(t, "the notice", func() bool { q := h.waiting(); return len(q) == 1 && strings.Contains(q[0].Error, "was not used") })
+			waitUntil(t, "the new card", func() bool { return len(h.open()) == 1 })
+			if again := h.open()[0]; again.ID == card.ID || len(h.resolutions()) != 0 {
+				t.Errorf("card %+v, answers %+v", again, h.resolutions())
+			}
+			if got := h.arrived(); len(got) != 1 || !strings.Contains(got[0], protocol.ContinuePrompt) {
+				t.Errorf("the agent got %q", got)
 			}
 		})
 	}
