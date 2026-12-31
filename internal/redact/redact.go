@@ -55,18 +55,27 @@ func Cut(s string, values map[string]string) string {
 }
 
 // Tail is Text for text of which only the end was kept: it may begin
-// in the middle of a secret, whose end is then hidden too.
+// in the middle of a secret, whose end is then hidden too, or of an escape in it.
 func Tail(s string, values map[string]string) string {
 	s = Text(s, values)
 	for _, h := range hiddenValues(values) {
 		for n := min(len(h.value)-1, len(s)); n >= minCut; n-- {
-			if end, _ := find(s, h.value[len(h.value)-n:]); end > 0 {
-				return "[" + h.name + "]" + s[end:]
+			for skip := 0; skip <= min(maxEscape, len(s)-1); skip++ {
+				if skip > 0 && !strings.ContainsRune(`\"/bfnrtu0123456789abcdefABCDEF`, rune(s[skip-1])) {
+					break
+				}
+				if end, _ := find(s[skip:], h.value[len(h.value)-n:]); end > 0 {
+					return "[" + h.name + "]" + s[skip+end:]
+				}
 			}
 		}
 	}
 	return s
 }
+
+// maxEscape is the length of the longest escape that find reads, but for the
+// second half of a pair.
+const maxEscape = 1<<maxEscapes + len("u0000")
 
 type secret struct{ name, value string }
 
@@ -132,6 +141,12 @@ func JSON(raw json.RawMessage, values map[string]string) json.RawMessage {
 	walk = func(v any) any {
 		switch v := v.(type) {
 		case string:
+			// JSON in a string has to stay whole, for what else is hidden in it.
+			if in := strings.TrimSpace(v); (strings.HasPrefix(in, "{") || strings.HasPrefix(in, "[")) && json.Valid([]byte(in)) {
+				s := string(JSON(json.RawMessage(v), values))
+				changed = changed || s != v
+				return s
+			}
 			s := Text(v, values)
 			changed = changed || s != v
 			return s

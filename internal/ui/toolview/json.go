@@ -188,7 +188,7 @@ func Result(output string, names Names) (fields []Field, text string) {
 		return fields, text
 	}
 	if strings.HasPrefix(s, "[") {
-		if v, err := value(json.NewDecoder(strings.NewReader(s))); err == nil {
+		if v, err := value(json.NewDecoder(strings.NewReader(s))); err == nil && afterFirst(s) == "" {
 			return nil, readable(v, 0)
 		}
 	}

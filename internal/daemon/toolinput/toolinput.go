@@ -19,6 +19,9 @@ const (
 
 const hidden = "[hidden]"
 
+// argumentKeys hold the arguments of a tool that is called through another.
+var argumentKeys = []string{"input", "arguments", "arguments_json", "argumentsJson", "rawInput"}
+
 var (
 	// Tools whose arguments are, or ask for, what somebody types. It may go into
 	// a password field, which the call doesn't tell.
@@ -136,7 +139,7 @@ func hide(v any) any {
 			return slices.Contains([]string{"name", "tool", "toolName", "title"}, m.key) && typing.MatchString(bareName(name))
 		}) {
 			for i, m := range v {
-				if slices.Contains([]string{"input", "arguments", "arguments_json", "argumentsJson", "rawInput"}, m.key) {
+				if slices.Contains(argumentKeys, m.key) {
 					v[i].value = hidden
 				}
 			}
@@ -144,6 +147,8 @@ func hide(v any) any {
 		for i, m := range v {
 			if secretKey.MatchString(hump.ReplaceAllString(m.key, "${1}_${2}")) && holdsText(m.value) {
 				v[i].value = hidden
+			} else if s, _ := m.value.(string); slices.Contains(argumentKeys, m.key) && broken(s) {
+				v[i].value = hidden // Nobody can tell what is in it.
 			} else {
 				v[i].value = hide(m.value)
 			}
@@ -160,6 +165,12 @@ func hide(v any) any {
 		}
 	}
 	return v
+}
+
+// broken reports whether s begins like JSON arguments but can't be read.
+func broken(s string) bool {
+	_, whole := parse(s)
+	return !whole && strings.HasPrefix(strings.TrimSpace(s), "{")
 }
 
 // holdsText leaves out settings such as "pin": true.

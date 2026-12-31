@@ -12,7 +12,8 @@ const maxEscapes = 3
 
 // find reports whether s begins with value, as it is or as JSON writes it: end
 // is where it ends in s, or 0. If s ends before value does, begun is how much of
-// value is there, and otherwise -1.
+// value is there, and otherwise -1. Of more than one way to read s, it takes the
+// longest, so that no part of an escape is left.
 func find(s, value string) (end, begun int) {
 	begun = -1
 	if s == "" || s[0] != value[0] && s[0] != '\\' {
@@ -32,8 +33,11 @@ func find(s, value string) (end, begun int) {
 			i, got = next, got+len(text)
 		}
 		if got == len(value) {
-			return i, -1
+			end = max(end, i)
 		}
+	}
+	if end > 0 {
+		return end, -1
 	}
 	return 0, begun
 }

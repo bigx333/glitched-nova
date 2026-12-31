@@ -121,3 +121,15 @@ func TestShortFormIsTheMainArgument(t *testing.T) {
 		}
 	}
 }
+
+func TestBrokenArgumentsWithinArgumentsAreHidden(t *testing.T) {
+	in, _ := Filter("mcp__nova__tool_call", true, `{"name":"x","arguments_json":"{\"password\":\"hunter\""}`, "")
+	if strings.Contains(in, "hunter") || !strings.Contains(in, hidden) {
+		t.Error(in)
+	}
+	// Other texts may well begin so.
+	in, _ = Filter("Edit", false, `{"file_path":"a.js","new_string":"{ a: 1"}`, "")
+	if !strings.Contains(in, "{ a: 1") {
+		t.Error(in)
+	}
+}

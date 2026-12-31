@@ -191,6 +191,8 @@ func TestResultInMoreThanOnePiece(t *testing.T) {
 		{"{\"code\":\"CAP-1\"}\nMade the issue.", "Code=CAP-1", "Made the issue."},
 		{"{\"a\":1}\n{\"a\":2}\n{\"a\":3}", "", "{\"a\":1}\n{\"a\":2}\n{\"a\":3}"},
 		{"{not json", "", "{not json"},
+		{"[1,2]\nValidation failed", "", "[1,2]\nValidation failed"},
+		{"{\"code\":\"CAP-1\"}\n[1,2]\nMade it.", "Code=CAP-1", "[1,2]\nMade it."},
 	} {
 		fields, text := Result(tc.output, names)
 		if texts(fields) != tc.fields || text != tc.text {

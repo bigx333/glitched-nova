@@ -88,3 +88,29 @@ func BenchmarkText(b *testing.B) {
 		Text(s, values)
 	}
 }
+
+func TestSecretThatEndsWithABackslash(t *testing.T) {
+	values := map[string]string{"KEY": `pass-12345\`}
+	inner, _ := json.Marshal(map[string]string{"key": values["KEY"], "password": "other"})
+	outer, _ := json.Marshal(map[string]string{"arguments_json": string(inner)})
+	var got struct {
+		In string `json:"arguments_json"`
+	}
+	if err := json.Unmarshal(JSON(outer, values), &got); err != nil || got.In != `{"key":"[KEY]","password":"other"}` {
+		t.Errorf("%q, %v", got.In, err)
+	}
+}
+
+func TestTailThatBeginsWithinAnEscape(t *testing.T) {
+	values := map[string]string{"KEY": `start"latepassword123`}
+	for _, written := range []string{`start\"latepassword123`, `start\u0022latepassword123`, `start\\\\u0022latepassword123`} {
+		for i := range len(written) - minCut {
+			if got := Tail(written[i:]+" failed", values); got != "[KEY] failed" {
+				t.Errorf("%q reads %q", written[i:], got)
+			}
+		}
+	}
+	if got := Tail("dead beef failed", values); got != "dead beef failed" {
+		t.Error(got)
+	}
+}
