@@ -372,7 +372,7 @@ func (s *Server) connectAwake(ctx context.Context, hostID string, repair bool) (
 	case done == repairNotNeeded && !marked:
 		// Another use may have repaired it and connected meanwhile. Without that, no
 		// second try: the first one may have ended because another login was saved.
-		if now, gerr := s.store.GetHost(ctx, hostID); gerr != nil || now.Status != protocol.HostStatusOnline {
+		if s.hosts.ConnectedPeerClient(hostID) == nil {
 			return h, err
 		}
 	}

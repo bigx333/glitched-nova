@@ -467,9 +467,16 @@ func (s *Server) repairByUse(hostID string) bool {
 // if that has ended, and it wakes one that Boat stopped without the hub noticing.
 func (s *Server) connectByUser(ctx context.Context, hostID string) (protocol.Host, error) {
 	was := s.runsOnBoat(ctx, hostID)
-	// A marked one gets its setup from hosts.Connect. The connection may still look open. If
-	// Boat doesn't say, the machine counts as running.
-	if was == nil || was.Sandbox.NeedsBootstrap || s.reconcileBoatState(ctx, *was, nil) != sandbox.StateRunning {
+	if was == nil || was.Sandbox.NeedsBootstrap { // A marked one gets its setup there.
+		return s.hosts.Connect(ctx, hostID)
+	}
+	// The connection may still look open after Boat stopped the machine. Ask without a lock:
+	// a setup holds them for long, and novad may answer meanwhile.
+	askCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	inst, gerr := s.sandboxes.Get(askCtx, was.Sandbox.ProviderID, was.Sandbox.SandboxID)
+	cancel()
+	if errors.Is(gerr, sandbox.ErrSandboxNotFound) || gerr == nil && inst.State != sandbox.StateRunning {
+		s.reconcileBoatState(ctx, *was, nil)
 		return s.hosts.Connect(ctx, hostID)
 	}
 	h, err := s.connectAwake(ctx, hostID, true)

@@ -141,39 +141,50 @@ func TestReadingAMarkedMachineSaysWhatHappens(t *testing.T) {
 // Once the hub has marked it, the app reads only the copy. Opening the chat repairs it all
 // the same, but doesn't wake a machine that sleeps.
 func TestReadingTheCopyRepairsOnlyWhatRuns(t *testing.T) {
-	for _, sleeps := range []bool{false, true} {
+	for _, state := range []string{"dead", "dead, and only the connection shows it", "asleep"} {
+		sleeps := state == "asleep"
 		d := &deadBox{tokenHub: newTokenHub(t)}
 		th, err := d.cli.ThreadCreate(t.Context(), protocol.ThreadCreateParams{HostID: d.hostID, WorktreeMode: "scratch", Title: "old", ProviderID: "mock", ModelID: "mock-sonnet"})
 		if err != nil {
 			t.Fatal(err)
 		}
-		d.disconnect()
-		if sleeps {
-			d.sleep()
-		} else {
+		switch state {
+		case "dead":
+			d.disconnect()
 			d.die()
 			d.passes(4)
+		case "asleep":
+			d.disconnect()
+			d.sleep()
+		default:
+			d.die()
+			waitUntil(t, "the end of the connection", func() bool { return d.hub.Hosts().ConnectedPeerClient(d.hostID) == nil })
+			if h, err := d.hub.Store().GetHost(t.Context(), d.hostID); err != nil || h.Status != protocol.HostStatusOnline {
+				t.Fatalf("the store says %s, %v", h.Status, err)
+			}
+		}
+		if !sleeps {
 			d.revive()
 		}
 		before, starts := d.box.bootstraps(), d.box.startCalls.Load()
 		read := func(opened bool) {
 			if _, err := d.cli.MessageList(t.Context(), protocol.MessageListParams{ThreadID: th.ID, Limit: 50, CacheOnly: true, Opened: opened}); err != nil {
-				t.Errorf("sleeps %v: %v", sleeps, err)
+				t.Errorf("%s: %v", state, err)
 			}
 		}
 		read(false)
 		time.Sleep(300 * time.Millisecond)
 		if n := d.box.bootstraps() - before; n != 0 {
-			t.Errorf("sleeps %v: set up %d times for what the app reads by itself", sleeps, n)
+			t.Errorf("%s: set up %d times for what the app reads by itself", state, n)
 		}
 		read(true)
 		if sleeps {
 			time.Sleep(300 * time.Millisecond)
 		} else {
-			waitUntil(t, "the repair", func() bool { return d.row().Status == protocol.HostStatusOnline })
+			waitUntil(t, "the repair", func() bool { return d.hub.Hosts().ConnectedPeerClient(d.hostID) != nil })
 		}
 		if n := d.box.bootstraps() - before; (n != 0) == sleeps || d.box.startCalls.Load() != starts {
-			t.Errorf("sleeps %v: set up %d times, woken %d times", sleeps, n, d.box.startCalls.Load()-starts)
+			t.Errorf("%s: set up %d times, woken %d times", state, n, d.box.startCalls.Load()-starts)
 		}
 	}
 }
