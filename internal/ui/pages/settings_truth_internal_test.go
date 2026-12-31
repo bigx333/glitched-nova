@@ -1,11 +1,14 @@
 package pages
 
 import (
+	"context"
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
@@ -215,5 +218,72 @@ func TestProfileKeepsTypingDuringSave(t *testing.T) {
 				t.Fatalf("saved %q, draft %q", st.Preferences.UserName, name.Peek())
 			}
 		})
+	}
+}
+
+type queuedProfileHub struct {
+	*hookBackend
+	first     chan struct{}
+	refreshes int
+}
+
+func (h *queuedProfileHub) UpdateSettings(_ context.Context, prefs protocol.AppPreferences) (protocol.AppPreferences, error) {
+	<-h.first
+	return prefs, nil
+}
+
+func (h *queuedProfileHub) RefreshPreferences() { h.refreshes++ }
+
+func TestProfileKeepsRetypedFieldsThroughQueuedSaveAndRefresh(t *testing.T) {
+	st, _, tt := newHookEnv(t, &hookBackend{})
+	st.ApplyHubPreferences(protocol.AppPreferences{UserName: "Ada", UserEmail: "ada@example.org"}, 0)
+	openSettings(st, "profile")
+	frames(tt)
+	replace := func(t *testing.T, field, value string) {
+		t.Helper()
+		if err := tt.Focus(field); err != nil {
+			t.Fatal(err)
+		}
+		tt.Key(ui.Cmd, ui.KeyA)
+		tt.Type(value)
+		frames(tt)
+	}
+	replace(t, "Local Developer", "Grace")
+	replace(t, "dev@localhost", "grace@example.org")
+	synctest.Test(t, func(t *testing.T) {
+		hub := &queuedProfileHub{hookBackend: &hookBackend{}, first: make(chan struct{})}
+		st.Backend = hub
+		var patch string
+		hub.call = func(method string, params, _ any) error {
+			if method != protocol.MethodSettingsUpdate {
+				return errNo
+			}
+			patch = string(params.(protocol.SettingsUpdateParams).Patch)
+			return nil
+		}
+		st.AttachWindow(&mygo.Window{}) // queue both saves
+		st.Preferences.GitSign = true
+		st.SavePreferences(st.Preferences)
+		synctest.Wait()
+		if err := tt.Click("Save"); err != nil {
+			t.Fatal(err)
+		}
+		replace(t, "Local Developer", "Ada")
+		st.AttachWindow(nil) // apply answers headlessly in queue order
+		close(hub.first)
+		synctest.Wait()
+		if patch != `{"userEmail":"grace@example.org","userName":"Grace"}` || hub.refreshes != 1 || st.Preferences.UserName != "Ada" {
+			t.Fatalf("patch %s, refreshes %d, name %q", patch, hub.refreshes, st.Preferences.UserName)
+		}
+	})
+	// The name changed before the answer, the email just after it, while
+	// both cached preferences still look like the newly typed text.
+	replace(t, "dev@localhost", "ada@example.org")
+	st.ApplyHubPreferences(protocol.AppPreferences{UserName: "Grace", UserEmail: "grace@example.org", GitSign: true}, st.PreferencesSeq())
+	frames(tt)
+	for label, want := range map[string]string{"Local Developer": "Ada", "dev@localhost": "ada@example.org"} {
+		if field, ok := tt.AccessByRole(ui.RoleTextField, label); !ok || field.Value != want || !tt.HasText("Unsaved changes") {
+			t.Errorf("after refresh got %q, want unsaved %q", field.Value, want)
+		}
 	}
 }

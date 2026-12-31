@@ -326,10 +326,19 @@ func prefStringSignal(st *state.AppState, get func() string) *ui.Signal[string] 
 // the preference, but keeps what is typed and not saved yet.
 type prefDraft struct {
 	*ui.Signal[string]
-	pref   func() string
-	synced string // last taken from the preference, or sent
-	onWay  int    // saves without an answer yet
+	pref      func() string
+	synced    string // last taken from the preference, or sent
+	onWay     int    // saves without an answer yet
+	keepDraft bool   // typed after sending, or awaiting the hub's refresh
 }
+
+func (d *prefDraft) typed() {
+	if d.onWay > 0 {
+		d.keepDraft = true
+	}
+}
+
+func (d *prefDraft) inSync() bool { return !d.keepDraft && d.Peek() == d.synced }
 
 func newPrefDraft(st *state.AppState, get func() string) *prefDraft {
 	d := &prefDraft{}
@@ -352,8 +361,11 @@ func (d *prefDraft) bind(st *state.AppState, get func() string) *ui.Signal[strin
 		if d.onWay > 0 {
 			return // the last answer brings the preference again, or a refusal
 		}
-		if d.Peek() == d.synced {
+		if d.inSync() {
 			d.Set(v)
+		}
+		if v != d.synced {
+			d.keepDraft = false // the new preference is now the baseline
 		}
 		d.synced = v
 	})
@@ -364,7 +376,7 @@ func unsavedText(st *state.AppState, drafts ...*prefDraft) {
 	ui.Show(func() bool {
 		st.Track(state.DomainData)
 		for _, d := range drafts {
-			if d.Get() != d.pref() {
+			if d.Get() != d.pref() || d.keepDraft {
 				return true
 			}
 		}
@@ -387,10 +399,11 @@ func saveText(st *state.AppState, title, body string, edits ...textEdit) {
 	patch := make(map[string]any)
 	for _, edit := range edits {
 		d := edit.draft
-		if d.Peek() == d.synced {
+		if d.inSync() {
 			continue
 		}
 		d.synced = d.Peek()
+		d.keepDraft = false
 		d.onWay++
 		patch[edit.key] = edit.value
 	}
@@ -405,13 +418,14 @@ func saveText(st *state.AppState, title, body string, edits ...textEdit) {
 			d := edit.draft
 			d.onWay--
 			if d.onWay == 0 {
-				// A hub update may have overtaken this answer. Keep the
-				// draft visible until the confirmed value matches it.
-				if err == nil && d.Peek() == d.synced {
+				if err == nil && d.inSync() {
 					d.Set(edit.value)
 				}
 				d.synced = d.pref()
-				if d.synced != edit.value {
+				// A queued save can succeed before the cache catches up.
+				// Typing the cached text is still an edit until the refresh.
+				d.keepDraft = err == nil && d.synced != edit.value
+				if d.keepDraft {
 					title = ""
 				}
 			}
@@ -1423,6 +1437,7 @@ func (p *Pages) renderSettingsAppearance(st *state.AppState, q func() string, pa
 								setMonoField(bgImgSig).
 									Placeholder("/path/to/wallpaper.png").
 									OnSubmit(func() { saveImage("") }).
+									OnChange(ss.backgroundImage.typed).
 									Key("set-bg-image-path").
 									Label("Background image path").
 									Style(style.Grow(1))
@@ -1633,12 +1648,14 @@ func (p *Pages) renderSettingsProfile(st *state.AppState, q func() string, pal *
 		settingRowItem("prof-name", "Display / Git Name", "For comments on issues, and for commits Nova makes where git knows no author of its own.", "profile name author", q, pal, func() {
 			setField(nameSig).
 				Placeholder("Local Developer").
+				OnChange(ss.userName.typed).
 				Key("set-prof-name").
 				Style(style.Width(240))
 		})
 		settingRowItem("prof-email", "Git Email", "For commits Nova makes where git knows no author of its own.", "profile email author", q, pal, func() {
 			setField(emailSig).
 				Placeholder("dev@localhost").
+				OnChange(ss.userEmail.typed).
 				Key("set-prof-email").
 				Style(style.Width(240))
 			setPrimaryButton("set-prof-save", "checkmark", "Save", func() {
@@ -2726,6 +2743,7 @@ func (p *Pages) renderSettingsInstructions(st *state.AppState, q func() string, 
 		})
 		setTextArea(globalInstSig, 150).
 			Placeholder("Write global workspace instructions...").
+			OnChange(ss.instructions.typed).
 			Key("inst-body").
 			Label("Global instructions")
 		unsavedText(st, &ss.instructions)
@@ -2979,6 +2997,7 @@ func (p *Pages) renderSettingsIssueStates(st *state.AppState, q func() string, p
 	settingRowCard("iss-prefix", "Issue code prefix", "Short uppercase code prefix for local issues (e.g. CAP -> CAP-12).", "issue prefix code kanban", q, pal, func() {
 		setField(prefixSig).
 			Placeholder("CAP").
+			OnChange(ss.issuePrefix.typed).
 			Key("set-iss-prefix").
 			Style(style.Width(110))
 		setButton("set-iss-pref-save", "checkmark", "Save", false, func() {
