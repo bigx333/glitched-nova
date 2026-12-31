@@ -1347,6 +1347,10 @@ func (s *codexSession) handshake(ctx context.Context) error {
 		if model != "" {
 			params["model"] = model
 		}
+		// A resumed thread would otherwise keep its original provider and skip the pool.
+		if s.pooled() {
+			params["modelProvider"] = accountpool.CodexPoolProviderID
+		}
 		// Codex keeps to those in the conversation, and takes these when it compacts it.
 		// Without them it would drop the old ones then and have none.
 		if sp != "" {
