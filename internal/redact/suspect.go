@@ -18,7 +18,7 @@ var (
 	// The forms of common keys and logins.
 	keyForms = regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY` +
 		`|://[^/\s:@]*:[^/\s@]+@` +
-		`|(?:^|\s)(?:-u|--user)[ =]*["']?[^\s:"'$<{]*[A-Za-z][^\s:"'$<{]*:[^\s"'$<{]` + // of curl
+		`|\bcurl\b(?:[^\n]|\\\n)*?\s(?:-u|--user)[ =]*["']?[^\s:"']*:[^\s"'$<{]` +
 		`|(?i:\b(?:bearer|basic)\s+[A-Za-z0-9._~+/=-]{16,})` +
 		`|\b(?:sk|pk|rk)[-_][A-Za-z0-9_-]{16,}` +
 		`|\bgh[a-z]_[A-Za-z0-9]{16,}|\bgithub_pat_[A-Za-z0-9_]{16,}|\bglpat-[A-Za-z0-9_-]{16,}` +
@@ -27,7 +27,7 @@ var (
 	// A name for a secret, and what it is said to be.
 	named = regexp.MustCompile("(?i)(pass(?:word|wd|phrase|code)?|pwd|pin|secret|token|credentials?|(?:api|access|private|auth)[ _-]?key)[\\w-]*[\"'`*]*\\s*(=|:|\\bis\\b)[ \\t\"'`*]*([^\\s\"'`*]+)")
 	// What stands between quotes for a password to fill in.
-	fillIn = regexp.MustCompile(`(?i)^your\b|\bhere$`)
+	fillIn = regexp.MustCompile(`(?i)^(?:(?:your|enter|insert)\b[ \w-]*\b)?(?:password|passphrase|passcode|pin)(?: here)?$`)
 	// A long word of letters and digits. The IDs of threads have hyphens.
 	longWord = regexp.MustCompile(`[A-Za-z0-9+]{20,}`)
 	// What stands before a hash that is no secret.
