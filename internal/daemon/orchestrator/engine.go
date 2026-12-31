@@ -371,6 +371,8 @@ type activeSession struct {
 	assistantReason  strings.Builder
 	textRedactHeld   string
 	reasonRedactHeld string
+	thoughts         []protocol.Thought // Of assistantReason.
+	textBlockAt      int                // Where in assistantText its last block begins.
 	textBlocks       textBlocks
 	reasonBlocks     textBlocks
 	calls            map[string]callName   // The calls of this process, by the agent's names.
@@ -2007,7 +2009,7 @@ func (e *Engine) StopThread(ctx context.Context, commandID string, p protocol.Th
 	_, err = e.commitAndPublish(ctx, store.CommitRequest{
 		CommandID:            commandID,
 		CommandType:          "thread.stop",
-		ProjectionStatements: append(store.StopRuns(p.ThreadID), store.StopPRAutopilot(p.ThreadID, stoppedPrepRunID, now), store.HoldAnswers(p.ThreadID)),
+		ProjectionStatements: append(store.StopRuns(p.ThreadID), store.StopPRAutopilot(p.ThreadID, stoppedPrepRunID, now), store.HoldAnswers(p.ThreadID), pauseEdited(p.ThreadID)),
 		ThreadID:             p.ThreadID,
 		Effects: []store.EffectInput{
 			{
@@ -2716,11 +2718,21 @@ func (e *Engine) QueueCancel(ctx context.Context, commandID, threadID, itemID st
 	if rec, err := e.receiptOf(ctx, commandID, threadID, "message.queueCancel"); err != nil || rec != nil {
 		return err
 	}
+	queue, err := e.store.ListQueuedMessages(ctx, threadID)
+	if err != nil {
+		return err
+	}
 	if err := e.store.DeleteQueuedMessage(ctx, threadID, itemID); err != nil {
 		return err
 	}
 	e.EmitHint(ctx, protocol.TableQueuedMessages, protocol.HintDelete, itemID, protocol.HintScopes{ThreadID: threadID})
-	return e.RecordCommand(ctx, commandID, "message.queueCancel", threadID)
+	if err := e.RecordCommand(ctx, commandID, "message.queueCancel", threadID); err != nil {
+		return err
+	}
+	if slices.ContainsFunc(queue, func(qm protocol.QueuedMessage) bool { return qm.ID == itemID && qm.EditDue }) {
+		e.sendAfterEditLocked(context.WithoutCancel(ctx), threadID) // Its edit held up those behind it.
+	}
+	return nil
 }
 
 // QueueSendNow promotes a queued item and dispatches it immediately (interrupting
@@ -2752,6 +2764,9 @@ func (e *Engine) QueueSendNow(ctx context.Context, commandID, threadID, itemID s
 	}
 	if target == nil {
 		return protocol.MessageSendResult{}, store.ErrNotFound
+	}
+	if target.EditID != "" {
+		return protocol.MessageSendResult{}, protocol.NewRPCError(protocol.ErrCodeConflict, "This message is being edited. Save or cancel the edit first.", false)
 	}
 	var attIDs []string
 	for _, a := range target.Attachments {
@@ -3485,6 +3500,7 @@ func (e *Engine) dispatchTurnToSession(
 	}
 	as.turnOrdinal = p.RunOrdinal
 	as.assistantText.Reset()
+	as.thoughts, as.textBlockAt = nil, 0
 	as.answerAt, as.toolSinceText = 0, false
 	as.assistantReason.Reset()
 	as.textRedactHeld = ""
@@ -3494,7 +3510,7 @@ func (e *Engine) dispatchTurnToSession(
 	as.latestUsage = nil
 	as.latestContext = nil
 	as.latestCacheExpires = time.Time{}
-	as.openItems = make(map[string]*protocol.TurnItem)
+	as.dropOpenItemsLocked()
 	as.openRequests = make(map[string]protocol.RuntimeRequest)
 	as.itemOrdinal = 0
 	as.streamingBlock = ""
@@ -4328,13 +4344,13 @@ func (e *Engine) flushStreamedText(ctx context.Context, as *activeSession, limit
 	unsaved := as.unsavedText && as.activeRunID != "" && as.activeMessageID != "" && !as.settling
 	as.unsavedText = false
 	runID, msgID := as.activeRunID, as.activeMessageID
-	text, reason := as.assistantText.String(), as.assistantReason.String()
+	text, reason, thoughts := as.assistantText.String(), as.assistantReason.String(), slices.Clone(as.thoughts)
 	if unsaved {
 		as.lastFlush = e.nowFn()
 	}
 	as.mu.Unlock()
 	if unsaved {
-		if err := e.flushAssistantMessage(ctx, as.threadID, runID, msgID, "streaming", secrets.Redact(text, vals), secrets.Redact(reason, vals), as.modelID, nil); err != nil {
+		if err := e.flushAssistantMessage(ctx, as.threadID, runID, msgID, "streaming", secrets.Redact(text, vals), secrets.Redact(reason, vals), thoughts, as.modelID, nil); err != nil {
 			as.mu.Lock()
 			as.unsavedText = true
 			as.mu.Unlock()
@@ -4596,7 +4612,12 @@ func filterToolInput(ev provider.AgentEvent, vals map[string]string) provider.Ag
 		return ev
 	}
 	cp := *ev.ToolCallUpdate
-	cp.OutputPreview = truncateHead(cp.OutputPreview, maxAdapterText)
+	switch cp.Kind {
+	case protocol.TurnItemSubagentText, protocol.TurnItemSubagentThought:
+		cp.OutputPreview = cutText(cp.OutputPreview, maxSubagentText)
+	default:
+		cp.OutputPreview = truncateHead(cp.OutputPreview, maxAdapterText)
+	}
 	cp.Error = truncateHead(cp.Error, maxAdapterText)
 	cp.InputJSON, cp.InputSummary = toolinput.Filter(cp.ToolName, cp.Kind == protocol.TurnItemMCPTool, cp.InputJSON, cp.InputSummary)
 	// The name decides the above, so it is last. Some agents put the title there.
@@ -4723,6 +4744,13 @@ func (e *Engine) nameCall(ctx context.Context, as *activeSession, ev *provider.A
 		if cp.ToolCallID == "" {
 			cp.ToolCallID = name
 		}
+		if cp.ParentID != "" {
+			as.mu.Lock()
+			if parent, ok := as.calls[cp.ParentID]; ok {
+				cp.ParentID = parent.id
+			}
+			as.mu.Unlock()
+		}
 		ev.ToolCallUpdate = &cp
 	} else {
 		cp := *ev.CommandOutputChunk
@@ -4781,8 +4809,9 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 	case provider.EventTextDelta, provider.EventReasoningDelta:
 		e.confirmRunAnswers(ctx, as)
 	case provider.EventToolCallUpdate:
-		// A provider that exits reports the calls still open as failed.
-		if ev.ToolCallUpdate != nil && ev.ToolCallUpdate.Phase != protocol.TurnPhaseFailed {
+		// A provider that exits reports the calls still open as failed. A subagent
+		// may still work for an earlier turn.
+		if ev.ToolCallUpdate != nil && ev.ToolCallUpdate.Phase != protocol.TurnPhaseFailed && ev.ToolCallUpdate.ParentID == "" {
 			e.confirmRunAnswers(ctx, as)
 		}
 	}
@@ -4871,7 +4900,10 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		as.resumeConfirmed = true
 		as.resumeRetry = nil
 		as.noteBlockLocked(out, ev.TextDelta.Delta, ev.TextDelta.Done)
-		heldText := len(as.textRedactHeld)
+		heldText := heldLen(as.textRedactHeld, redactVals)
+		if id := ev.TextDelta.BlockID; id != "" && id != as.textBlocks.block {
+			as.textBlockAt = as.assistantText.Len() + heldText
+		}
 		deltaText := as.textBlocks.next(ev.TextDelta.BlockID, ev.TextDelta.Delta, as.assistantText.String(), as.textRedactHeld)
 		if len(redactVals) > 0 {
 			deltaText, as.textRedactHeld = secrets.RedactStream(as.textRedactHeld+deltaText, redactVals, ev.TextDelta.Done)
@@ -4933,12 +4965,20 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		as.resumeConfirmed = true
 		as.resumeRetry = nil
 		as.noteBlockLocked(out, ev.ReasoningDelta.Delta, ev.ReasoningDelta.Done)
+		if ev.ReasoningDelta.Delta != "" {
+			as.noteThoughtLocked(out, redactVals)
+		}
 		deltaReason := as.reasonBlocks.next(ev.ReasoningDelta.BlockID, ev.ReasoningDelta.Delta, as.assistantReason.String(), as.reasonRedactHeld)
 		if len(redactVals) > 0 {
 			deltaReason, as.reasonRedactHeld = secrets.RedactStream(as.reasonRedactHeld+deltaReason, redactVals, ev.ReasoningDelta.Done)
 		} else if as.reasonRedactHeld != "" {
 			deltaReason = as.reasonRedactHeld + deltaReason
 			as.reasonRedactHeld = ""
+		}
+		var thought *protocol.Thought
+		if n := len(as.thoughts); n > 0 {
+			last := as.thoughts[n-1]
+			thought = &last
 		}
 		reasonAt := as.assistantReason.Len()
 		if deltaReason != "" {
@@ -4972,6 +5012,7 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 					Delta:     deltaReason,
 					Done:      ev.ReasoningDelta.Done,
 					Offset:    &reasonAt,
+					Thought:   thought,
 				},
 			})
 		}
@@ -4980,15 +5021,17 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		if ev.ToolCallUpdate == nil {
 			return
 		}
-		e.openFollowUpTurn(ctx, as)
 		out := output{mid: ev.MidBlock}
-		e.splitAtProviderMessageBoundary(ctx, as, ev.ToolCallUpdate.MessageID, out, redactVals)
 		tc := ev.ToolCallUpdate
+		if tc.ParentID == "" { // A subagent's work isn't the agent's answer, nor in its text.
+			e.openFollowUpTurn(ctx, as)
+			e.splitAtProviderMessageBoundary(ctx, as, tc.MessageID, out, redactVals)
+		}
 		as.mu.Lock()
 		if as.toolsSince.IsZero() {
 			as.toolsSince = cmp.Or(ev.Timestamp, now)
 		}
-		if tc.Phase == protocol.TurnPhaseDone {
+		if tc.Phase == protocol.TurnPhaseDone && tc.ParentID == "" {
 			as.wakeBy = time.Time{} // It is told along with the tool's result.
 		}
 		as.mu.Unlock()
@@ -4998,22 +5041,39 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		as.mu.Lock()
 		_, known := as.openItems[tc.ItemID]
 		as.mu.Unlock()
-		if !known {
+		if !known && tc.ParentID == "" {
 			e.splitAfterInterleavedItem(ctx, as, out, redactVals)
 		}
-		e.keepReplacement(ctx, as, nil)
+		var started protocol.TurnItem
+		if !known && tc.ParentID != "" {
+			started, _ = e.store.GetTurnItem(ctx, tc.ParentID)
+		}
+		if tc.ParentID == "" {
+			e.keepReplacement(ctx, as, nil)
+		}
 		as.mu.Lock()
-		as.resumeConfirmed = true
-		as.resumeRetry = nil
+		if tc.ParentID == "" {
+			as.resumeConfirmed = true
+			as.resumeRetry = nil
+		}
 		runID := as.activeRunID
 		msgID := as.activeMessageID
+		if started.ID != "" { // The subagent can still work after that turn.
+			runID, msgID = started.RunID, started.MessageID
+		}
 		item, exists := as.openItems[tc.ItemID]
 		if !exists {
-			if !out.mid {
-				as.streamingBlock = ""
+			var place *protocol.Place
+			if tc.ParentID == "" {
+				if !out.mid {
+					as.streamingBlock = ""
+				}
+				as.toolSinceText = true
+				place = as.placeLocked(out, redactVals)
 			}
-			as.activeMsgItems++
-			as.toolSinceText = true
+			if msgID == as.activeMessageID {
+				as.activeMsgItems++
+			}
 			as.itemOrdinal++
 			item = &protocol.TurnItem{
 				ID:         tc.ItemID,
@@ -5023,6 +5083,8 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 				Ordinal:    as.itemOrdinal,
 				Kind:       tc.Kind,
 				ToolCallID: tc.ToolCallID,
+				Place:      place,
+				ParentID:   tc.ParentID,
 				CreatedAt:  now,
 			}
 			as.openItems[tc.ItemID] = item
@@ -5047,6 +5109,9 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		}
 		if tc.OutputPreview != "" {
 			item.OutputPreview = truncateTail(tc.OutputPreview, maxToolPreviewBytes)
+			if tc.Kind == protocol.TurnItemSubagentText || tc.Kind == protocol.TurnItemSubagentThought {
+				item.OutputPreview = tc.OutputPreview
+			}
 		}
 		if len(tc.TouchedPaths) > 0 {
 			item.TouchedPaths = append([]string(nil), tc.TouchedPaths...)
@@ -5080,7 +5145,7 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 			e.cmdHub.Finish(as.threadID, itemCopy.ID, itemCopy.ExitCode)
 		}
 
-		e.publishToolActivity(ctx, runID, itemCopy, now)
+		e.publishToolActivity(ctx, itemCopy.RunID, itemCopy, now)
 
 	case provider.EventCommandOutputChunk:
 		if ev.CommandOutputChunk == nil {
@@ -5444,6 +5509,7 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, ended *turnR
 	}
 	textSnap := as.assistantText.String()
 	reasonSnap := as.assistantReason.String()
+	thoughts := slices.Clone(as.thoughts)
 	answerAt := as.answerAt
 	if len(redactVals) > 0 {
 		textSnap = secrets.Redact(textSnap, redactVals)
@@ -5454,9 +5520,14 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, ended *turnR
 		usage = as.latestUsage
 	}
 	cacheExpires := as.latestCacheExpires
+	completed := outcome == "settled" || outcome == "completed" || outcome == ""
 	openItems := make([]protocol.TurnItem, 0, len(as.openItems))
-	for _, it := range as.openItems {
+	for id, it := range as.openItems {
+		if completed && it.ParentID != "" {
+			continue // Its subagent works on in the background, and the provider tells its end.
+		}
 		openItems = append(openItems, *it)
+		delete(as.openItems, id)
 	}
 	openReqs := make([]protocol.RuntimeRequest, 0, len(as.openRequests))
 	for _, rq := range as.openRequests {
@@ -5473,7 +5544,7 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, ended *turnR
 	defer e.endTurn(as.threadID)()
 	as.resumeRetry = nil
 	as.lastSettledRunID = ""
-	if outcome == "settled" || outcome == "completed" || outcome == "" {
+	if completed {
 		as.resumeConfirmed = true
 		as.lastSettledRunID = runID
 		as.lastSettledAt = now
@@ -5503,7 +5574,6 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, ended *turnR
 	clearPendingSteerLocked(as)
 	runUsage := addTokenUsage(as.reopenBaseUsage, usage)
 	as.reopenBaseUsage = nil
-	as.openItems = make(map[string]*protocol.TurnItem)
 	as.openRequests = make(map[string]protocol.RuntimeRequest)
 	if as.ctrl != nil {
 		as.ctrl.EndTurn()
@@ -5596,7 +5666,7 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, ended *turnR
 		})
 	}
 	if msgID != "" && errorMsgHintOp != protocol.HintInsert {
-		_ = e.flushAssistantMessage(ctx, as.threadID, runID, msgID, msgStatus, textSnap, reasonSnap, as.modelID, usage)
+		_ = e.flushAssistantMessage(ctx, as.threadID, runID, msgID, msgStatus, textSnap, reasonSnap, thoughts, as.modelID, usage)
 	}
 	stored()
 
@@ -6022,19 +6092,15 @@ func (e *Engine) drainNextQueued(threadID, projectID, afterRunID string, runStop
 					return
 				}
 				queue, _ := e.store.ListQueuedMessages(ctx, threadID)
-				if i := slices.IndexFunc(queue, func(qm protocol.QueuedMessage) bool { return !qm.Held }); i >= 0 {
-					next = &queue[i]
-				} else {
+				next = nextQueued(queue)
+				if next != nil && next.EditID != "" {
+					e.holdForEdit(ctx, *next)
+					next = nil
+				}
+				if next == nil {
 					told = e.startNewsTurnLocked(ctx, threadID, false)
 				}
 			}
-		}
-		internal := next != nil && (next.Mode == queuedMessageModeNotification || next.Mode == queuedMessageModeSteerRedispatch)
-		gone := func() {
-			e.EmitHint(ctx, protocol.TableQueuedMessages, protocol.HintDelete, next.ID, protocol.HintScopes{
-				ProjectID: projectID,
-				ThreadID:  threadID,
-			})
 		}
 		// Before the sending, which may steer: a rejected steer waits for this.
 		if done != nil {
@@ -6043,21 +6109,29 @@ func (e *Engine) drainNextQueued(threadID, projectID, afterRunID string, runStop
 		if next == nil {
 			return
 		}
-		var attIDs []string
-		for _, a := range next.Attachments {
-			attIDs = append(attIDs, a.ID)
-		}
-		p := queuedSendParams(*next, attIDs, "auto")
-		if internal {
-			if _, err := e.sendWithoutUserMessageLocked(startedFor(ctx, next.StartedBy), threadID, next.Text, attIDs, "auto", next.Mode, dequeue(p)); err == nil {
-				gone()
-			}
-			return
-		}
-		if res, err := e.sendMessageWithExistingUserLocked(ctx, "", p, nil); err == nil && res.Queued == nil {
+		e.sendQueuedLocked(ctx, projectID, *next)
+	}()
+}
+
+// sendQueuedLocked sends the next message of a queue whose thread has no turn.
+func (e *Engine) sendQueuedLocked(ctx context.Context, projectID string, next protocol.QueuedMessage) {
+	gone := func() {
+		e.EmitHint(ctx, protocol.TableQueuedMessages, protocol.HintDelete, next.ID, protocol.HintScopes{
+			ProjectID: projectID,
+			ThreadID:  next.ThreadID,
+		})
+	}
+	attIDs := attachmentIDs(next.Attachments)
+	p := queuedSendParams(next, attIDs, "auto")
+	if next.Mode == queuedMessageModeNotification || next.Mode == queuedMessageModeSteerRedispatch {
+		if _, err := e.sendWithoutUserMessageLocked(startedFor(ctx, next.StartedBy), next.ThreadID, next.Text, attIDs, "auto", next.Mode, dequeue(p)); err == nil {
 			gone()
 		}
-	}()
+		return
+	}
+	if res, err := e.sendMessageWithExistingUserLocked(ctx, "", p, nil); err == nil && res.Queued == nil {
+		gone()
+	}
 }
 
 // drainAfterProviderTurn drains the queue after a provider-started turn ended
@@ -6861,7 +6935,7 @@ func (e *Engine) endUnsentRun(ctx context.Context, thread protocol.Thread, runID
 	e.notifyThreadRunEnd(thread.ID, runID, protocol.RunStatusInterrupted, "")
 }
 
-func (e *Engine) flushAssistantMessage(ctx context.Context, threadID, runID, msgID, status, text, reasoning, modelID string, usage *protocol.TokenUsage) error {
+func (e *Engine) flushAssistantMessage(ctx context.Context, threadID, runID, msgID, status, text, reasoning string, thoughts []protocol.Thought, modelID string, usage *protocol.TokenUsage) error {
 	if e.beforeTextWrite != nil {
 		e.beforeTextWrite()
 	}
@@ -6873,6 +6947,7 @@ func (e *Engine) flushAssistantMessage(ctx context.Context, threadID, runID, msg
 		Status:    status,
 		Text:      text,
 		Reasoning: reasoning,
+		Thoughts:  thoughts,
 		ModelID:   modelID,
 		Usage:     usage,
 		UpdatedAt: e.nowFn(),

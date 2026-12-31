@@ -229,6 +229,11 @@ type TextDelta struct {
 	Offset *int `json:"offset,omitempty"`
 }
 
+// SameThought reports whether two pieces, one after the other, are of one block.
+func (d *ReasoningDelta) SameThought(next *ReasoningDelta) bool {
+	return d.Thought == nil || next.Thought == nil || *d.Thought == *next.Thought
+}
+
 // ReasoningDelta streams incremental reasoning / thinking text.
 type ReasoningDelta struct {
 	MessageID string `json:"messageId"`
@@ -237,6 +242,8 @@ type ReasoningDelta struct {
 	Done      bool   `json:"done,omitempty"`
 	// Offset is how many bytes of the message's text come before Delta.
 	Offset *int `json:"offset,omitempty"`
+	// Thought is the block that Delta belongs to.
+	Thought *Thought `json:"thought,omitempty"`
 }
 
 // ToolActivityDelta reports progress on a tool call, edit, or subagent item.
@@ -252,7 +259,10 @@ type ToolActivityDelta struct {
 	Error       string         `json:"error,omitempty"`
 	DurationMs  int64          `json:"durationMs,omitempty"`
 	TouchedPath []string       `json:"touchedPaths,omitempty"`
-	// Meta is that of the TurnItem, if the call has one.
+	// MessageID, Place, ParentID and Meta are those of the TurnItem.
+	MessageID string `json:"messageId,omitempty"`
+	Place     *Place `json:"place,omitempty"`
+	ParentID  string `json:"parentId,omitempty"`
 	Meta json.RawMessage `json:"meta,omitempty"`
 }
 

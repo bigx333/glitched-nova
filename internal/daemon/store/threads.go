@@ -1081,7 +1081,7 @@ func (s *Store) ForkThread(ctx context.Context, p protocol.ThreadForkParams) (pr
 			title = cutTitle(orig.Title, MaxThreadTitle-len(fork)) + fork
 		}
 
-		msgRows, err := writer.Query(ctx, `SELECT id, run_id, role, status, text, reasoning, parts_json, attachments_json, model_id, usage_json, created_at
+		msgRows, err := writer.Query(ctx, `SELECT id, run_id, role, status, text, reasoning, parts_json, attachments_json, model_id, usage_json, created_at, thoughts_json
 			FROM messages WHERE thread_id = ? AND is_active = 1 ORDER BY created_at ASC, rowid ASC`, p.ThreadID)
 		if err != nil {
 			return err
@@ -1149,11 +1149,11 @@ func (s *Store) ForkThread(ctx context.Context, p protocol.ThreadForkParams) (pr
 				SQL: `INSERT INTO messages (
 					id, thread_id, run_id, role, status, text, reasoning, parts_json, attachments_json,
 					parent_id, edit_of_message_id, version_group_id, version_index, is_active, branch_id,
-					model_id, usage_json, created_at, updated_at
-				) VALUES (?, ?, '', ?, ?, ?, ?, ?, ?, ?, '', ?, 1, 1, 'main', ?, ?, ?, ?)`,
+					model_id, usage_json, created_at, updated_at, thoughts_json
+				) VALUES (?, ?, '', ?, ?, ?, ?, ?, ?, ?, '', ?, 1, 1, 'main', ?, ?, ?, ?, ?)`,
 				Args: []any{
 					clonedMsgID, newID, asString(r[2]), asString(r[3]), text, reasoning,
-					r[6], r[7], prevNewMsgID, clonedMsgID, asString(r[8]), r[9], ts, ts,
+					r[6], r[7], prevNewMsgID, clonedMsgID, asString(r[8]), r[9], ts, ts, asString(r[11]),
 				},
 			})
 			prevNewMsgID = clonedMsgID
@@ -2289,18 +2289,23 @@ func (s *Store) CreateMessage(ctx context.Context, msg protocol.Message) (protoc
 		return protocol.Message{}, err
 	}
 
+	thoughts, err := thoughtsJSON(msg.Thoughts)
+	if err != nil {
+		return protocol.Message{}, err
+	}
+
 	nowNS := timeToInt64(msg.CreatedAt)
 	_, err = s.WriteTx(ctx, []sqlite.Statement{
 		{
 			SQL: `INSERT INTO messages (
 				id, thread_id, run_id, role, status, text, reasoning, parts_json, attachments_json,
 				parent_id, edit_of_message_id, version_group_id, version_index, is_active, branch_id,
-				model_id, usage_json, created_at, updated_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)`,
+				model_id, usage_json, created_at, updated_at, thoughts_json
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)`,
 			Args: []any{
 				msg.ID, msg.ThreadID, msg.RunID, string(msg.Role), msg.Status, msg.Text, msg.Reasoning, partsJSON, attJSON,
 				msg.ParentMessageID, msg.EditOfMessageID, versionGroupID, versionIdx, msg.BranchID,
-				msg.ModelID, usageJSON, nowNS, timeToInt64(msg.UpdatedAt),
+				msg.ModelID, usageJSON, nowNS, timeToInt64(msg.UpdatedAt), thoughts,
 			},
 		},
 		{
@@ -2319,7 +2324,7 @@ func (s *Store) GetMessage(ctx context.Context, id string) (protocol.Message, er
 	var msg protocol.Message
 	err := s.withReader(ctx, func(reader *sqlite.DB) error {
 		rows, err := reader.Query(ctx, `SELECT id, thread_id, run_id, role, status, text, reasoning, parts_json, attachments_json,
-			parent_id, edit_of_message_id, version_group_id, version_index, is_active, branch_id, model_id, usage_json, created_at, updated_at
+			parent_id, edit_of_message_id, version_group_id, version_index, is_active, branch_id, model_id, usage_json, created_at, updated_at, thoughts_json
 			FROM messages WHERE id = ?`, id)
 		if err != nil {
 			return err
@@ -2359,13 +2364,17 @@ func (s *Store) UpdateMessage(ctx context.Context, msg protocol.Message) (protoc
 	if err != nil {
 		return protocol.Message{}, err
 	}
+	thoughts, err := thoughtsJSON(msg.Thoughts)
+	if err != nil {
+		return protocol.Message{}, err
+	}
 	nowNS := timeToInt64(nowUTC())
 	results, err := s.WriteTx(ctx, []sqlite.Statement{
 		{
 			SQL: `UPDATE messages
-			      SET status = ?, text = ?, reasoning = ?, parts_json = ?, attachments_json = ?, model_id = ?, usage_json = ?, updated_at = ?
+			      SET status = ?, text = ?, reasoning = ?, thoughts_json = ?, parts_json = ?, attachments_json = ?, model_id = ?, usage_json = ?, updated_at = ?
 			      WHERE id = ? AND (status = 'streaming' OR ? != 'streaming')`,
-			Args: []any{msg.Status, msg.Text, msg.Reasoning, partsJSON, attJSON, msg.ModelID, usageJSON, nowNS, msg.ID, msg.Status},
+			Args: []any{msg.Status, msg.Text, msg.Reasoning, thoughts, partsJSON, attJSON, msg.ModelID, usageJSON, nowNS, msg.ID, msg.Status},
 		},
 	})
 	if err != nil {
@@ -2375,6 +2384,14 @@ func (s *Store) UpdateMessage(ctx context.Context, msg protocol.Message) (protoc
 		return protocol.Message{}, ErrNotFound
 	}
 	return s.GetMessage(ctx, msg.ID)
+}
+
+func thoughtsJSON(thoughts []protocol.Thought) (string, error) {
+	if len(thoughts) == 0 {
+		return "", nil
+	}
+	raw, err := json.Marshal(thoughts)
+	return string(raw), err
 }
 
 // LastEdit finds the version of a message that an edit accepted at the given
@@ -2774,13 +2791,13 @@ func (s *Store) ListMessages(ctx context.Context, p protocol.MessageListParams) 
 		var err error
 		if hasBefore {
 			msgRows, err = reader.Query(ctx, `SELECT id, thread_id, run_id, role, status, text, reasoning, parts_json, attachments_json,
-				parent_id, edit_of_message_id, version_group_id, version_index, is_active, branch_id, model_id, usage_json, created_at, updated_at
+				parent_id, edit_of_message_id, version_group_id, version_index, is_active, branch_id, model_id, usage_json, created_at, updated_at, thoughts_json
 				FROM messages
 				WHERE thread_id = ? AND is_active = 1 AND (created_at < ? OR (created_at = ? AND rowid < ?))
 				ORDER BY created_at DESC, rowid DESC LIMIT ?`, p.ThreadID, beforeCreated, beforeCreated, beforeRow, limit+1)
 		} else {
 			msgRows, err = reader.Query(ctx, `SELECT id, thread_id, run_id, role, status, text, reasoning, parts_json, attachments_json,
-				parent_id, edit_of_message_id, version_group_id, version_index, is_active, branch_id, model_id, usage_json, created_at, updated_at
+				parent_id, edit_of_message_id, version_group_id, version_index, is_active, branch_id, model_id, usage_json, created_at, updated_at, thoughts_json
 				FROM messages
 				WHERE thread_id = ? AND is_active = 1
 				ORDER BY created_at DESC, rowid DESC LIMIT ?`, p.ThreadID, limit+1)
@@ -2902,6 +2919,9 @@ func scanMessage(r []any) (protocol.Message, string) {
 			msg.Usage = &tu
 		}
 	}
+	if t := asString(r[19]); t != "" {
+		_ = unmarshalJSONString(t, &msg.Thoughts)
+	}
 	groupID := asString(r[11])
 	if groupID == "" {
 		groupID = msg.ID
@@ -2987,12 +3007,18 @@ func TurnItemProjection(item protocol.TurnItem) (sqlite.Statement, error) {
 		metaJSON = string(item.Meta)
 	}
 
+	var textAt, thoughtAt any
+	if item.Place != nil {
+		textAt, thoughtAt = item.Place.Text, item.Place.Thought
+	}
+
 	return sqlite.Statement{
 		SQL: `INSERT INTO turn_items (
 				id, thread_id, run_id, message_id, ordinal, kind, phase, tool_call_id, tool_name,
 				title, input_summary, output_preview, touched_paths_json, sub_thread_id, exit_code,
-				duration_ms, error, journal_offset, journal_length, meta_json, created_at, updated_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+				duration_ms, error, journal_offset, journal_length, meta_json, created_at, updated_at,
+				text_at, thought_at, parent_item_id
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT(id) DO UPDATE SET
 				message_id = excluded.message_id,
 				ordinal = excluded.ordinal,
@@ -3010,12 +3036,16 @@ func TurnItemProjection(item protocol.TurnItem) (sqlite.Statement, error) {
 				journal_offset = excluded.journal_offset,
 				journal_length = excluded.journal_length,
 				meta_json = excluded.meta_json,
-				updated_at = excluded.updated_at`,
+				updated_at = excluded.updated_at,
+				text_at = excluded.text_at,
+				thought_at = excluded.thought_at,
+				parent_item_id = excluded.parent_item_id`,
 		Args: []any{
 			item.ID, item.ThreadID, item.RunID, item.MessageID, item.Ordinal, string(item.Kind), string(item.Phase),
 			item.ToolCallID, item.ToolName, item.Title, item.InputSummary, item.OutputPreview, touchedJSON,
 			item.SubThreadID, nullInt(item.ExitCode), item.DurationMs, item.Error, item.JournalOffset, item.JournalLength,
 			metaJSON, timeToInt64(item.CreatedAt), timeToInt64(item.UpdatedAt),
+			textAt, thoughtAt, item.ParentID,
 		},
 	}, nil
 }
@@ -3024,7 +3054,7 @@ func TurnItemProjection(item protocol.TurnItem) (sqlite.Statement, error) {
 func (s *Store) GetTurnItem(ctx context.Context, id string) (protocol.TurnItem, error) {
 	rows, err := s.readQuery(ctx, `SELECT id, thread_id, run_id, message_id, ordinal, kind, phase, tool_call_id, tool_name,
 		title, input_summary, output_preview, touched_paths_json, sub_thread_id, exit_code, duration_ms, error,
-		journal_offset, journal_length, meta_json, created_at, updated_at
+		journal_offset, journal_length, meta_json, created_at, updated_at, text_at, thought_at, parent_item_id
 		FROM turn_items WHERE id = ?`, id)
 	if err != nil {
 		return protocol.TurnItem{}, err
@@ -3048,7 +3078,7 @@ func (s *Store) ListTurnItems(ctx context.Context, threadID, runID string) ([]pr
 
 const turnItemSelectCols = `id, thread_id, run_id, message_id, ordinal, kind, phase, tool_call_id, tool_name,
 	title, input_summary, output_preview, touched_paths_json, sub_thread_id, exit_code, duration_ms, error,
-	journal_offset, journal_length, meta_json, created_at, updated_at`
+	journal_offset, journal_length, meta_json, created_at, updated_at, text_at, thought_at, parent_item_id`
 
 func listTurnItemsConn(ctx context.Context, db *sqlite.DB, threadID, runID string) ([]protocol.TurnItem, error) {
 	var rows sqlite.Rows
@@ -3268,6 +3298,10 @@ func scanTurnItem(r []any) protocol.TurnItem {
 	if m := asString(r[19]); m != "" {
 		ti.Meta = json.RawMessage(m)
 	}
+	if at := asIntPtr(r[22]); at != nil {
+		ti.Place = &protocol.Place{Text: *at, Thought: asInt(r[23])}
+	}
+	ti.ParentID = asString(r[24])
 	return ti
 }
 
@@ -3596,7 +3630,7 @@ func listQueuedMessagesConn(ctx context.Context, db *sqlite.DB, threadID string)
 	return out, nil
 }
 
-const queuedMessageColumns = `id, thread_id, text, attachments_json, mode, position, created_at, settings_json, started_by`
+const queuedMessageColumns = `id, thread_id, text, attachments_json, mode, position, created_at, settings_json, started_by, edit_id, edit_due`
 
 func queuedMessageOf(r []any) protocol.QueuedMessage {
 	qm := protocol.QueuedMessage{
@@ -3607,6 +3641,8 @@ func queuedMessageOf(r []any) protocol.QueuedMessage {
 		Position:  asInt(r[5]),
 		CreatedAt: asTime(r[6]),
 		StartedBy: protocol.RunStarter(asString(r[8])),
+		EditID:    asString(r[9]),
+		EditDue:   asInt(r[10]) != 0,
 	}
 	if a := asString(r[3]); a != "" {
 		_ = unmarshalJSONString(a, &qm.Attachments)

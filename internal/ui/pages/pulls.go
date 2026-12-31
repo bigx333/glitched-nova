@@ -614,6 +614,14 @@ func (p *Pages) renderPullOverviewTab(st *state.AppState, prID string, pal *ui.M
 								}).Disabled(ps.StartingThread(prID))
 							})
 						}
+						if pulls.CanFixChecks(st, pr) {
+							ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(theme.Space8), s.Align(s.Center), s.Padding(0, 0, theme.Space8, 0)).Children(func() {
+								theme.TonalChip(theme.ToneDanger, pulls.FailedChecks(pr))
+								subtleActionButton("pr-ctrl-fix-checks", "sparkles", "Fix Failed Checks", false, func() {
+									ps.FixChecks(st, prID, st.OpenOrFocusThread)
+								}).Disabled(ps.StartingThread(prID))
+							})
+						}
 						ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(theme.Space8), s.Align(s.Center)).Children(func() {
 							if pulls.IsOpen(pr) {
 								primaryActionButton("pr-ctrl-merge", "checkmark", "Squash & Merge", func() { ps.AskMerge(st, prID) }).Disabled(func() bool { return busy() || conflicts != "" })

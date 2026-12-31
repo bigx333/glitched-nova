@@ -660,6 +660,17 @@ func (m *Manager) sender(st *state.AppState, threadID string) Sender {
 // messages, and failed runs, if not nil. sent, if not nil, says that it arrived in
 // place of the usual notice.
 func SendToThread(st *state.AppState, run state.RunCall, threadID string, msg state.UnsentMessage, sent, failed func()) {
+	sendToThread(st, run, threadID, msg, sendNotices{"Comment failed", "Review comment queued"}, sent, failed)
+}
+
+// AskThread sends a thread what a button of the app asks of its agent.
+func AskThread(st *state.AppState, threadID, prompt string) {
+	sendToThread(st, st.RunAsync, threadID, state.UnsentMessage{Text: prompt}, sendNotices{"Message failed", "Message queued"}, func() {}, nil)
+}
+
+type sendNotices struct{ failed, queued string }
+
+func sendToThread(st *state.AppState, run state.RunCall, threadID string, msg state.UnsentMessage, say sendNotices, sent, failed func()) {
 	comment := strings.TrimSpace(msg.Text)
 	if comment == "" && len(msg.Attachments) == 0 {
 		return
@@ -708,9 +719,9 @@ func SendToThread(st *state.AppState, run state.RunCall, threadID string, msg st
 			case err != nil && detail == "": // It goes out by itself.
 			case epoch != st.HubEpoch():
 			case err != nil:
-				st.PushToast(state.ToastError, "Comment failed", detail+"\nIt waits above the thread's message box.")
+				st.PushToast(state.ToastError, say.failed, detail+"\nIt waits above the thread's message box.")
 			case res.Queued != nil:
-				st.PushToast(state.ToastSuccess, "Review comment queued", "Sends when the agent is free and its machine is awake.")
+				st.PushToast(state.ToastSuccess, say.queued, "Sends when the agent is free and its machine is awake.")
 			case sent != nil:
 				sent()
 			default:

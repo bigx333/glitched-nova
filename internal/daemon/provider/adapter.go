@@ -378,6 +378,7 @@ type ToolCallUpdateEvent struct {
 	DurationMs    int64                  `json:"durationMs,omitempty"`
 	Error         string                 `json:"error,omitempty"`
 	Meta          json.RawMessage        `json:"meta,omitempty"` // as in protocol.TurnItem
+	ParentID      string                 `json:"parentId,omitempty"` // the ItemID of the subagent whose work it is
 	// Formed says that some of it may be from a time when the call was still
 	// coming in, and end anywhere.
 	Formed bool `json:"formed,omitempty"`

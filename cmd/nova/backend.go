@@ -2855,7 +2855,7 @@ func (eb *uiEventBatcher) tryCoalesceLocked(ev protocol.RealtimeEvent) bool {
 					eb.coalesce[key] = len(eb.pending)
 					return false
 				}
-				if prev := eb.pending[idx].ev.Delta; prev != nil && prev.Reasoning != nil {
+				if prev := eb.pending[idx].ev.Delta; prev != nil && prev.Reasoning != nil && prev.Reasoning.SameThought(d.Reasoning) {
 					if (prev.Reasoning.Offset == nil && d.Reasoning.Offset == nil) || (prev.Reasoning.Offset != nil && d.Reasoning.Offset != nil && *prev.Reasoning.Offset+len(prev.Reasoning.Delta) == *d.Reasoning.Offset) {
 						cp := *prev
 						rcp := *prev.Reasoning
@@ -3797,8 +3797,7 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 		res, err := cli.MessageQueueList(ctx, tid)
 		if got(err) && res != nil {
 			r.dispatchCDC(protocol.TableQueuedMessages+":"+tid, func() {
-				r.state.QueuedMessages[tid] = res.Items
-				r.state.TouchThreadMessages(tid)
+				r.state.ShowQueue(tid, res.Items)
 			})
 		}
 

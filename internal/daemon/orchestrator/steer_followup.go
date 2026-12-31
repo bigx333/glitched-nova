@@ -394,12 +394,13 @@ func (e *Engine) splitAssistantMessageAtSteer(ctx context.Context, as *activeSes
 		as.reasonRedactHeld = ""
 	}
 	textSnap := as.assistantText.String()
-	reasonSnap := as.assistantReason.String()
+	reasonSnap, thoughts := as.assistantReason.String(), as.thoughts
 	as.activeMessageID = newMsg.ID
 	as.activeMsgItems = 0
 	as.splitBeforeOutput = false
 	as.interleavedAt = time.Time{}
 	as.assistantText.Reset()
+	as.thoughts, as.textBlockAt = nil, 0
 	as.answerAt, as.toolSinceText = 0, false
 	as.assistantReason.Reset()
 	as.lastFlush = now
@@ -409,7 +410,7 @@ func (e *Engine) splitAssistantMessageAtSteer(ctx context.Context, as *activeSes
 		textSnap = secrets.Redact(textSnap, redactVals)
 		reasonSnap = secrets.Redact(reasonSnap, redactVals)
 	}
-	_ = e.flushAssistantMessage(ctx, as.threadID, runID, oldMsgID, "complete", textSnap, reasonSnap, as.modelID, nil)
+	_ = e.flushAssistantMessage(ctx, as.threadID, runID, oldMsgID, "complete", textSnap, reasonSnap, thoughts, as.modelID, nil)
 	stored()
 	if trailingReason != "" {
 		e.hub.PublishDelta(protocol.DeltaEvent{
@@ -541,6 +542,7 @@ func (e *Engine) openFollowUpTurn(ctx context.Context, as *activeSession) {
 	as.interleavedAt = time.Time{}
 	as.reopenBaseUsage = baseUsage
 	as.assistantText.Reset()
+	as.thoughts, as.textBlockAt = nil, 0
 	as.answerAt, as.toolSinceText = 0, false
 	as.assistantReason.Reset()
 	as.textRedactHeld = ""
@@ -558,7 +560,7 @@ func (e *Engine) openFollowUpTurn(ctx context.Context, as *activeSession) {
 			as.pendingSteerSplit = true
 		}
 	}
-	as.openItems = make(map[string]*protocol.TurnItem)
+	as.dropOpenItemsLocked()
 	as.openRequests = make(map[string]protocol.RuntimeRequest)
 	if as.ctrl != nil {
 		as.ctrl.BeginTurn(turnID)

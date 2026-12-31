@@ -122,6 +122,16 @@ func ReceiptStatement(commandID, threadID, commandType string, at time.Time) sql
 	}
 }
 
+// ReceiptOfChange is a ReceiptStatement that leaves none if the statement before it
+// changed no row.
+func ReceiptOfChange(commandID, threadID, commandType string, at time.Time) sqlite.Statement {
+	return sqlite.Statement{
+		SQL: `INSERT INTO command_receipts (command_id, thread_id, command_type, result_seq, status, error, accepted_at)
+			      SELECT ?, ?, ?, COALESCE((SELECT MAX(seq) FROM events), 0), 'accepted', '', ? WHERE changes() > 0`,
+		Args: []any{commandID, threadID, commandType, timeToInt64(at)},
+	}
+}
+
 // NewEventSink returns an EventSink backed by store.
 func NewEventSink(s *Store) *EventSink {
 	return &EventSink{store: s}
