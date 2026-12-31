@@ -165,6 +165,20 @@ func BootstrapNovadWithEnv(
 	return ep, err
 }
 
+// NovadID reads in a sandbox who its novad is. Unlike an answer from its address,
+// this can't be from another program.
+func NovadID(exec func(protocol.SandboxExecParams) (protocol.SandboxExecResult, error)) (string, error) {
+	res, err := exec(protocol.SandboxExecParams{Command: "cat " + remoteNovadData + "/" + lifecycle.HostIDFileName, TimeoutSeconds: 10})
+	if err != nil {
+		return "", err
+	}
+	id, err := uuid.Parse(strings.TrimSpace(res.Stdout))
+	if err != nil || res.ExitCode != 0 || res.TimedOut {
+		return "", fmt.Errorf("no ID (exit %d): %s", res.ExitCode, strings.TrimSpace(res.Stderr))
+	}
+	return id.String(), nil
+}
+
 // OldNovadLeft reports whether a setup from before novad had its port first
 // failed in this sandbox, and left the older novad running: the setup replaced
 // the tokens, but no novad wrote daemon.json after that, as each one does last.

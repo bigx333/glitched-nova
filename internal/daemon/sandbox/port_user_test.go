@@ -190,3 +190,22 @@ func TestAskNovad(t *testing.T) {
 		t.Errorf("without a novad: %+v", got)
 	}
 }
+
+// Only a command that worked says who novad is.
+func TestNovadIDNeedsAWholeAnswer(t *testing.T) {
+	const id = "11111111-2222-4333-8444-555555555555"
+	for _, tc := range []struct {
+		res protocol.SandboxExecResult
+		ok  bool
+	}{
+		{protocol.SandboxExecResult{Stdout: id + "\n"}, true},
+		{protocol.SandboxExecResult{Stdout: id, ExitCode: 1}, false},
+		{protocol.SandboxExecResult{Stdout: id, TimedOut: true}, false},
+		{protocol.SandboxExecResult{Stdout: "no such file"}, false},
+	} {
+		got, err := NovadID(func(protocol.SandboxExecParams) (protocol.SandboxExecResult, error) { return tc.res, nil })
+		if (err == nil) != tc.ok || tc.ok != (got == id) {
+			t.Errorf("%+v: %q, %v", tc.res, got, err)
+		}
+	}
+}
