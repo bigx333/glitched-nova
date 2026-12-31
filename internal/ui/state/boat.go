@@ -49,7 +49,8 @@ func (s *AppState) IsBoatWaking(hostID string) bool {
 	if s == nil || hostID == "" {
 		return false
 	}
-	return s.machineWaking[strings.TrimSpace(hostID)]
+	_, waking := s.machineWaking[strings.TrimSpace(hostID)]
+	return waking
 }
 
 // SetBoatWaking records whether a manual wake or reconnect request is in flight
@@ -60,24 +61,30 @@ func (s *AppState) SetBoatWaking(hostID string, waking bool) {
 		return
 	}
 	hostID = strings.TrimSpace(hostID)
-	if hostID == "" {
+	if hostID == "" || s.IsBoatWaking(hostID) == waking {
 		return
 	}
 	if waking {
-		if s.machineWaking[hostID] {
-			return
-		}
 		if s.machineWaking == nil {
-			s.machineWaking = make(map[string]bool)
+			s.machineWaking = make(map[string][]func())
 		}
-		s.machineWaking[hostID] = true
+		s.machineWaking[hostID] = nil
 	} else {
-		if !s.machineWaking[hostID] {
-			return
-		}
 		delete(s.machineWaking, hostID)
 	}
 	s.Touch(DomainData)
+}
+
+// FinishMachineWake resumes waiting actions only after the new machine state
+// has been applied. A failed wake discards them, even if the user retries.
+func (s *AppState) FinishMachineWake(hostID string, err error) {
+	waiting := s.machineWaking[strings.TrimSpace(hostID)]
+	s.SetBoatWaking(hostID, false)
+	if err == nil {
+		for _, after := range waiting {
+			after()
+		}
+	}
 }
 
 func applyBoatWaking(status MachineStatus, waking bool) MachineStatus {
@@ -250,16 +257,24 @@ func (s *AppState) WakeMachine(hostID string) {
 }
 
 func (s *AppState) wakeMachine(hostID string, after func()) {
-	if s == nil || s.Backend == nil || hostID == "" || s.IsBoatWaking(hostID) {
+	hostID = strings.TrimSpace(hostID)
+	if s == nil || s.Backend == nil || hostID == "" {
 		return
 	}
+	waking := s.IsBoatWaking(hostID)
 	s.SetBoatWaking(hostID, true)
+	if after != nil {
+		s.machineWaking[hostID] = append(s.machineWaking[hostID], after)
+	}
+	if waking {
+		return
+	}
 	hub, run := s.OnHub(s.RunBackend)
 	var connected protocol.Host
 	run(BoatWakeTimeout, func(ctx context.Context) error {
 		return hub.Call(ctx, protocol.MethodHostConnect, protocol.IDParams{ID: hostID}, &connected)
 	}, func(err error) {
-		s.SetBoatWaking(hostID, false)
+		defer s.FinishMachineWake(hostID, err)
 		if err != nil {
 			s.PushToast(ToastError, "Could not connect to machine", err.Error())
 			return
@@ -273,9 +288,6 @@ func (s *AppState) wakeMachine(hostID string, after func()) {
 					break
 				}
 			}
-		}
-		if after != nil {
-			after()
 		}
 	})
 }

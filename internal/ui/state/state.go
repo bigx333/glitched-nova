@@ -398,7 +398,7 @@ type AppState struct {
 	Retries InFlight
 	UnsentMessages  map[string][]UnsentMessage // by thread, on any hub; change them through changeUnsent
 	outbox          outbox
-	machineWaking   map[string]bool            // Host IDs with an in-flight manual wake/connect
+	machineWaking   map[string][]func()        // In-flight wakes by host and actions waiting for success
 	ActiveMessages  map[string][]protocol.Message
 	chatPlaces      map[string]ChatPlace       // where chats were left scrolled up
 	promptsBefore   map[string]map[string]bool // by thread, see noteSend

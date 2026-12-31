@@ -455,12 +455,22 @@ func toggleSandboxState(st *state.AppState, s *Shell, sb protocol.SandboxInstanc
 	if st == nil || st.Backend == nil || s.SandboxBusy[sb.ID] {
 		return
 	}
+	wakeKey := nonEmpty(sb.HostID, sb.ID)
+	if start {
+		if st.IsBoatWaking(wakeKey) {
+			return
+		}
+		st.SetBoatWaking(wakeKey, true)
+	}
 	s.SandboxBusy[sb.ID] = true
 	s.touch()
 	action := state.SandboxAction{Sandbox: sb, Start: start}
 	runOnHubWithTimeout(st, action.Timeout(), func(ctx context.Context, hub state.Backend) error {
 		return action.RunCall(ctx, hub.Call)
 	}, func(err error) {
+		if start {
+			defer st.FinishMachineWake(wakeKey, err)
+		}
 		s.SandboxBusy[sb.ID] = false
 		s.touch()
 		if err != nil {
