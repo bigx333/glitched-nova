@@ -423,11 +423,14 @@ func (s *Server) runsOnBoat(ctx context.Context, hostID string) *protocol.Host {
 	return &h
 }
 
+// openedChatKey marks the read of a chat that the user opened.
+type openedChatKey struct{}
+
 // novadNotReached starts the repair that a message gets, if the user opens a chat or
 // does something else on a machine whose novad doesn't answer. The caller doesn't wait
-// for it. What the apps read by themselves for every machine is no use of one.
+// for it. What the apps read by themselves is no use of a machine.
 func (s *Server) novadNotReached(ctx context.Context, hostID, method string, err error) error {
-	if hosts.IsPassiveRemoteMethod(method) && method != protocol.MethodMessageList || errors.Is(err, errMachineAsleep) ||
+	if hosts.IsPassiveRemoteMethod(method) && ctx.Value(openedChatKey{}) == nil || errors.Is(err, errMachineAsleep) ||
 		errors.Is(ctx.Err(), context.Canceled) { // The user left.
 		return err
 	}

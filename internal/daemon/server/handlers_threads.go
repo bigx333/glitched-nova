@@ -2590,6 +2590,9 @@ func (s *Server) handleThreadMessageRPC(ctx context.Context, req protocol.Reques
 			}
 			remoteParams := p
 			remoteParams.CacheOnly = false
+			if p.Opened {
+				ctx = context.WithValue(ctx, openedChatKey{}, true)
+			}
 			var remote protocol.MessageListResult
 			if err := s.proxyTypedRPC(ctx, hostID, protocol.MethodMessageList, remoteParams, &remote); err != nil {
 				waits := s.hasWaiting(ctx, p.ThreadID)

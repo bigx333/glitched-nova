@@ -873,6 +873,7 @@ func (b *clientBackend) ListMessages(ctx context.Context, p protocol.MessageList
 		return protocol.MessageListResult{}, err
 	}
 	req := p
+	req.Opened = true
 	injectedSinceSeq := false
 	if req.BeforeID == "" && req.SinceSeq == 0 {
 		if seq := b.cachedThreadHighSeqForHub(hubKey, req.ThreadID); seq > 0 {

@@ -73,7 +73,7 @@ func TestConnectWhileAChatRepairs(t *testing.T) {
 		if step != "unreached" || !once.CompareAndSwap(false, true) {
 			return
 		}
-		_, _ = d.cli.MessageList(t.Context(), protocol.MessageListParams{ThreadID: th.ID, Limit: 50})
+		_, _ = d.cli.MessageList(t.Context(), protocol.MessageListParams{ThreadID: th.ID, Limit: 50, Opened: true})
 		waitUntil(t, "the chat's repair", func() bool { return d.row().Status == protocol.HostStatusOnline })
 	})
 	if _, err := d.cli.HostConnect(t.Context(), d.hostID); err != nil || d.box.bootstraps() != before+1 || !once.Load() {
@@ -84,6 +84,10 @@ func TestConnectWhileAChatRepairs(t *testing.T) {
 // A novad that runs and doesn't answer stays, and Connect says so in words.
 func TestConnectSaysThatNovadIsNotAnswering(t *testing.T) {
 	d := &deadBox{tokenHub: newTokenHub(t)}
+	th, err := d.cli.ThreadCreate(t.Context(), protocol.ThreadCreateParams{HostID: d.hostID, WorktreeMode: "scratch", Title: "old", ProviderID: "mock", ModelID: "mock-sonnet"})
+	if err != nil {
+		t.Fatal(err)
+	}
 	d.disconnect()
 	d.box.hangs.Store(true)
 	before := d.box.bootstraps()
@@ -91,7 +95,7 @@ func TestConnectSaysThatNovadIsNotAnswering(t *testing.T) {
 		t.Errorf("it says %v", err)
 	}
 	read := func() string {
-		_, err := d.hub.Hosts().ProxyRPC(t.Context(), d.hostID, protocol.MethodMessageList, protocol.MessageListParams{ThreadID: "any"})
+		_, err := d.cli.MessageList(t.Context(), protocol.MessageListParams{ThreadID: th.ID, Opened: true})
 		if err == nil {
 			return ""
 		}
@@ -125,7 +129,7 @@ func TestReadingAMarkedMachineSaysWhatHappens(t *testing.T) {
 	}
 	d.revive()
 	before := d.box.bootstraps()
-	if _, err := d.cli.MessageList(t.Context(), protocol.MessageListParams{ThreadID: th.ID, Limit: 50}); err != nil && !strings.Contains(err.Error(), "isn't answering") {
+	if _, err := d.cli.MessageList(t.Context(), protocol.MessageListParams{ThreadID: th.ID, Limit: 50, Opened: true}); err != nil && !strings.Contains(err.Error(), "isn't answering") {
 		t.Errorf("it says %v", err)
 	}
 	waitUntil(t, "the repair", func() bool { return d.row().Status == protocol.HostStatusOnline })
@@ -147,7 +151,7 @@ func TestALeftReadRepairsNothing(t *testing.T) {
 	before := d.box.bootstraps()
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, err := d.hub.Hosts().ProxyRPC(ctx, d.hostID, protocol.MethodMessageList, protocol.MessageListParams{ThreadID: th.ID}); err == nil {
+	if _, err := d.hub.Hosts().ProxyRPC(ctx, d.hostID, protocol.MethodThreadCreate, protocol.ThreadCreateParams{Title: th.ID}); err == nil {
 		t.Error("it was answered")
 	}
 	time.Sleep(300 * time.Millisecond)
@@ -164,9 +168,14 @@ func TestReadingRepairsADeadNovad(t *testing.T) {
 		repairs bool
 	}{
 		"its chat": {func(d *deadBox, thread string) error {
-			_, err := d.cli.MessageList(t.Context(), protocol.MessageListParams{ThreadID: thread, Limit: 50})
+			_, err := d.cli.MessageList(t.Context(), protocol.MessageListParams{ThreadID: thread, Limit: 50, Opened: true})
 			return err
 		}, true},
+		"its chat, to keep up": {func(d *deadBox, thread string) error {
+			_, err := d.hub.Hosts().ProxyRPC(t.Context(), d.hostID, protocol.MethodMessageList, protocol.MessageListParams{ThreadID: thread, Limit: 200})
+			_, _ = d.cli.MessageList(t.Context(), protocol.MessageListParams{ThreadID: thread, Limit: 200})
+			return err
+		}, false},
 		"a new thread": {func(d *deadBox, _ string) error {
 			_, err := d.cli.ThreadCreate(t.Context(), protocol.ThreadCreateParams{HostID: d.hostID, WorktreeMode: "scratch", Title: "new", ProviderID: "mock", ModelID: "mock-sonnet"})
 			return err
