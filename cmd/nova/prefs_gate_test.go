@@ -17,7 +17,7 @@ import (
 	"glitched-nova/internal/ui/state"
 )
 
-// UpdateSettings sends the whole AppPreferences, so a send before the hub's
+// UpdateSettings sends many preferences together, so a send before the hub's
 // prefs are loaded into state would overwrite them with the UI defaults.
 func TestUpdateSettingsSkippedUntilPreferencesLoaded(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -149,11 +149,19 @@ func TestUpdateSettingsSkippedUntilPreferencesLoaded(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetSettings: %v", err)
 	}
-	loaded.UserName = ""
+	// A stale snapshot (including one queued before an edit was confirmed)
+	// must not overwrite any of the fields saved by their own controls.
+	if _, err := cli.SettingsUpdate(ctx, protocol.SettingsUpdateParams{
+		Patch: []byte(`{"userName":"Grace","userEmail":"grace@example.org","globalInstructions":"From another window","issuePrefix":"HUB","backgroundImage":"/sky.png"}`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	loaded.GitSign = true
 	if _, err := backend.UpdateSettings(ctx, loaded); err != nil {
 		t.Fatalf("UpdateSettings after GetSettings: %v", err)
 	}
-	if got := hubPrefs(); got.UserName != "" {
-		t.Fatalf("send after GetSettings: userName=%q, want \"\"", got.UserName)
+	if got := hubPrefs(); !got.GitSign || got.UserName != "Grace" || got.UserEmail != "grace@example.org" ||
+		got.GlobalInstructions != "From another window" || got.IssuePrefix != "HUB" || got.BackgroundImage != "/sky.png" {
+		t.Fatalf("signing changed another window's text or was not saved: %+v", got)
 	}
 }

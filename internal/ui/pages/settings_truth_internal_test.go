@@ -21,6 +21,11 @@ func TestSettingsSaySavedOnlyWhenTheyAre(t *testing.T) {
 	st, _, tt := newHookEnv(t, &hookBackend{})
 	openSettings(st, "profile")
 	frames(tt)
+	if err := tt.Focus("Local Developer"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("Ada")
+	frames(tt)
 	if err := tt.Click("Save"); err != nil {
 		t.Fatalf("%v: %q", err, tt.Texts())
 	}
@@ -172,5 +177,43 @@ func TestCrewVMLimitIsSaved(t *testing.T) {
 	frames(tt)
 	if st.Preferences.CrewVMLimit != 40 {
 		t.Fatalf("limit = %d after a click on 40", st.Preferences.CrewVMLimit)
+	}
+}
+
+func TestProfileKeepsTypingDuringSave(t *testing.T) {
+	for _, tc := range []struct{ during, saved, draft string }{
+		{"typed the previous name again", "Sent", "Old"},
+		{"another window changed the name", "Newer", "Sent"},
+	} {
+		t.Run(tc.during, func(t *testing.T) {
+			hub := &hookBackend{}
+			st, pg, tt := newHookEnv(t, hub)
+			st.ApplyHubPreferences(protocol.AppPreferences{UserName: "Old"}, 0)
+			openSettings(st, "profile")
+			frames(tt)
+			name := &pg.Settings.userName
+			name.Set("Sent")
+			hub.call = func(method string, _, _ any) error {
+				if method != protocol.MethodSettingsUpdate {
+					return errNo
+				}
+				if st.Preferences.UserName != "Old" {
+					t.Error("the name changed before the hub accepted it")
+				}
+				if tc.saved == "Newer" {
+					st.ApplyHubPreferences(protocol.AppPreferences{UserName: "Newer"}, st.PreferencesSeq())
+				} else {
+					name.Set("Old")
+				}
+				return nil
+			}
+			if err := tt.Click("Save"); err != nil {
+				t.Fatal(err)
+			}
+			frames(tt)
+			if st.Preferences.UserName != tc.saved || name.Peek() != tc.draft || !tt.HasText("Unsaved changes") {
+				t.Fatalf("saved %q, draft %q", st.Preferences.UserName, name.Peek())
+			}
+		})
 	}
 }

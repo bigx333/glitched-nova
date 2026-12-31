@@ -217,3 +217,79 @@ func TestWorktreeFolderIsSavedBesideOtherSettings(t *testing.T) {
 		t.Fatalf("told %v, toasts %+v", told, st.Toasts)
 	}
 }
+
+// A full save made before a patch is confirmed must not undo the patch, or
+// make a subsequent edit on another device look like an unsaved local change.
+type fieldHub struct{ *patchHub }
+
+func (h fieldHub) UpdateSettings(_ context.Context, prefs protocol.AppPreferences) (protocol.AppPreferences, error) {
+	return prefs, nil
+}
+
+func TestPreferenceFieldsWaitForTheirOwnAnswer(t *testing.T) {
+	hub := fieldHub{&patchHub{slowHub: newSlowHub(), patches: make(chan string, 3)}}
+	st, _, answers := slowAutomations(hub)
+	st.ApplyHubPreferences(protocol.AppPreferences{UserName: "Old", IssuePrefix: "OLD"}, 0)
+	var results []error
+	done := func(err error) { results = append(results, err) }
+	st.SavePreferenceFields(map[string]any{"userName": "Ada"}, done)
+	hub.wantAsked(t, protocol.MethodSettingsUpdate)
+	st.SavePreferenceFields(map[string]any{"issuePrefix": "NEW"}, done)
+	st.Preferences.GitSign = true
+	st.SavePreferencesThen(st.Preferences, done)
+	if st.Preferences.UserName != "Old" || st.Preferences.IssuePrefix != "OLD" || len(results) != 0 {
+		t.Fatal("an unconfirmed edit reached shared preferences")
+	}
+
+	refused := errors.New("no")
+	hub.answer <- nil
+	hub.answer <- refused
+	for range 3 {
+		select {
+		case apply := <-answers:
+			apply()
+		case <-time.After(5 * time.Second):
+			t.Fatal("missing save result")
+		}
+	}
+	if len(results) != 3 || results[0] != nil || results[1] != refused || results[2] != nil {
+		t.Fatalf("save results %v", results)
+	}
+	if len(hub.patches) != 2 || <-hub.patches != `{"userName":"Ada"}` || <-hub.patches != `{"issuePrefix":"NEW"}` {
+		t.Fatal("the hub did not get two independent patches")
+	}
+	if p := st.Preferences; p.UserName != "Ada" || p.IssuePrefix != "OLD" || !p.GitSign {
+		t.Fatalf("after saves: name %q, prefix %q, signing %v", p.UserName, p.IssuePrefix, p.GitSign)
+	}
+	st.ApplyHubPreferences(protocol.AppPreferences{UserName: "Grace", IssuePrefix: "HUB"}, st.PreferencesSeq())
+	if st.Preferences.UserName != "Grace" || st.Preferences.IssuePrefix != "HUB" {
+		t.Fatal("a confirmed or refused edit hid a later update from the hub")
+	}
+}
+
+func TestLatePreferencePatchKeepsNewerHubValues(t *testing.T) {
+	hub := &patchHub{slowHub: newSlowHub(), patches: make(chan string, 1)}
+	st, _, answers := slowAutomations(hub)
+	st.ApplyHubPreferences(protocol.AppPreferences{UserName: "Old"}, 0)
+	st.SavePreferenceFields(map[string]any{"userName": "Sent"}, nil)
+	hub.wantAsked(t, protocol.MethodSettingsUpdate)
+
+	// The other window saved after ours, but its update arrived first.
+	if !st.ApplyHubPreferences(protocol.AppPreferences{UserName: "Newer"}, st.PreferencesSeq()) {
+		t.Fatal("the other window's update was not applied")
+	}
+	hub.answer <- nil
+	select {
+	case apply := <-answers:
+		apply()
+	case <-time.After(5 * time.Second):
+		t.Fatal("missing save result")
+	}
+	if st.Preferences.UserName != "Newer" || st.hubPrefs.UserName != "Newer" || hub.reads != 1 {
+		t.Fatalf("after late success: showing %q, cached %q, refreshes %d", st.Preferences.UserName, st.hubPrefs.UserName, hub.reads)
+	}
+	st.ApplyHubPreferences(protocol.AppPreferences{UserName: "Current"}, st.PreferencesSeq())
+	if st.Preferences.UserName != "Current" {
+		t.Fatalf("after refresh: showing %q", st.Preferences.UserName)
+	}
+}

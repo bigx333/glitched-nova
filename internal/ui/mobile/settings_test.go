@@ -2,6 +2,7 @@ package mobile
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -298,27 +299,48 @@ func (h *phoneSyncHub) Call(ctx context.Context, method string, params, result a
 
 func TestPhoneSettingsTextWaitsForItsOwnSave(t *testing.T) {
 	for _, tc := range []struct {
-		section, field, draft, saved string
-		value                        func(protocol.AppPreferences) string
+		section, field, draft, saved, patch string
+		value                               func(protocol.AppPreferences) string
 	}{
-		{"instructions", "Global instructions", "My instructions", "My instructions", func(p protocol.AppPreferences) string { return p.GlobalInstructions }},
-		{"profile", "Local Developer", "Ada", "Ada", func(p protocol.AppPreferences) string { return p.UserName }},
-		{"profile", "dev@localhost", "ada@example.org", "ada@example.org", func(p protocol.AppPreferences) string { return p.UserEmail }},
-		{"issue-states", "CAP", " dev ", "DEV", func(p protocol.AppPreferences) string { return p.IssuePrefix }},
+		{"instructions", "Global instructions", "My instructions", "My instructions", `{"globalInstructions":"My instructions"}`, func(p protocol.AppPreferences) string { return p.GlobalInstructions }},
+		{"profile", "Local Developer", "Ada", "Ada", `{"userName":"Ada"}`, func(p protocol.AppPreferences) string { return p.UserName }},
+		{"profile", "dev@localhost", "ada@example.org", "ada@example.org", `{"userEmail":"ada@example.org"}`, func(p protocol.AppPreferences) string { return p.UserEmail }},
+		{"issue-states", "CAP", " dev ", "DEV", `{"issuePrefix":"DEV"}`, func(p protocol.AppPreferences) string { return p.IssuePrefix }},
+		{"appearance", "Background image path", "/sky.png", "/sky.png", `{"backgroundImage":"/sky.png"}`, func(p protocol.AppPreferences) string { return p.BackgroundImage }},
 	} {
 		t.Run(tc.field, func(t *testing.T) {
 			st, sh, tt := navPhone(t)
 			hub := st.Backend.(*mockMobileBackend)
-			st.ApplyHubPreferences(protocol.AppPreferences{}, 0)
+			st.ApplyHubPreferences(protocol.AppPreferences{BackgroundMode: theme.BgEffectImage}, 0)
+			if tc.section == "appearance" {
+				tt.Resize(390, 3000) // the picture is below the themes
+			}
 			open := func(section string) {
 				sh.openPage(settingsPage(section), "")
 				tt.Frame()
+			}
+			submit := func() {
+				if tc.section == "appearance" {
+					if err := tt.Focus(tc.field); err != nil {
+						t.Fatal(err)
+					}
+					tt.Key(0, ui.KeyEnter)
+					tt.Frame()
+				} else {
+					tapByLabel(t, tt, "Save")
+				}
 			}
 			open(tc.section)
 			typeIn(t, tt, tc.field, tc.draft)
 			if got := tc.value(st.Preferences); got != "" {
 				t.Errorf("typing changed the preference to %q", got)
 			}
+			hub.refuse = &refusal{protocol.MethodSettingsUpdate, errors.New("refused")}
+			submit()
+			if tc.value(st.Preferences) != "" || !tt.HasText("Unsaved changes") {
+				t.Error("the refused text did not stay in the draft")
+			}
+			hub.refuse = nil
 			open("git")
 			sign, ok := tt.AccessByRole(ui.RoleSwitch, "Sign commits (GPG / SSH)")
 			if !ok {
@@ -326,20 +348,32 @@ func TestPhoneSettingsTextWaitsForItsOwnSave(t *testing.T) {
 			}
 			tapRect(tt, sign.Bounds)
 			if len(hub.prefsUpdated) != 1 || tc.value(hub.prefsUpdated[0]) != "" {
-				t.Fatalf("signing sent %+v", hub.prefsUpdated)
+				t.Fatalf("expected a single signing save without the draft, got %d saves", len(hub.prefsUpdated))
 			}
-			remote := protocol.AppPreferences{GlobalInstructions: "Remote", UserName: "Grace", UserEmail: "grace@example.org", IssuePrefix: "HUB"}
+			remote := protocol.AppPreferences{
+				GlobalInstructions: "Remote", UserName: "Grace", UserEmail: "grace@example.org", IssuePrefix: "HUB",
+				BackgroundMode: theme.BgEffectImage, BackgroundImage: "/remote.png",
+			}
 			st.ApplyHubPreferences(remote, st.PreferencesSeq())
 			open(tc.section)
 			if got := fieldValue(t, tt, tc.field); got != tc.draft || !tt.HasText("Unsaved changes") {
 				t.Fatalf("after returning, %s shows %q, want unsaved %q", tc.field, got, tc.draft)
 			}
-			tapByLabel(t, tt, "Save")
+			submit()
 			tt.Frame()
-			if len(hub.prefsUpdated) != 2 || tc.value(hub.prefsUpdated[1]) != tc.saved || tt.HasText("Unsaved changes") {
-				t.Fatalf("Save sent %+v", hub.prefsUpdated)
+			var patches []string
+			for _, c := range hub.rpcCalls {
+				if c.Method == protocol.MethodSettingsUpdate {
+					patches = append(patches, string(c.Params.(protocol.SettingsUpdateParams).Patch))
+				}
 			}
-			if tc.field == "Local Developer" && hub.prefsUpdated[1].UserEmail != remote.UserEmail {
+			if len(patches) != 2 || patches[0] != tc.patch || patches[1] != tc.patch || len(hub.prefsUpdated) != 1 {
+				t.Fatalf("patches %q, full saves %d", patches, len(hub.prefsUpdated))
+			}
+			if got := tc.value(st.Preferences); got != tc.saved || tt.HasText("Unsaved changes") {
+				t.Fatalf("after retry got %q, want saved %q", got, tc.saved)
+			}
+			if tc.field == "Local Developer" && st.Preferences.UserEmail != remote.UserEmail {
 				t.Error("Save overwrote the unedited email from the hub")
 			}
 		})

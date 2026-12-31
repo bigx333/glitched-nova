@@ -377,6 +377,53 @@ func unsavedText(st *state.AppState, drafts ...*prefDraft) {
 	})
 }
 
+type textEdit struct {
+	key   string
+	draft *prefDraft
+	value string // what to send, e.g. an uppercased prefix
+}
+
+// saveText keeps even a refused edit in the field. A later keystroke wins
+// over the answer to a save, including when the user typed the old value.
+func saveText(st *state.AppState, title, body string, edits ...textEdit) {
+	patch := make(map[string]any)
+	for _, edit := range edits {
+		d := edit.draft
+		if d.Peek() == d.synced {
+			continue
+		}
+		d.synced = d.Peek()
+		d.onWay++
+		patch[edit.key] = edit.value
+	}
+	if len(patch) == 0 {
+		return
+	}
+	st.SavePreferenceFields(patch, func(err error) {
+		for _, edit := range edits {
+			if _, sent := patch[edit.key]; !sent {
+				continue
+			}
+			d := edit.draft
+			d.onWay--
+			if d.onWay == 0 {
+				// A hub update may have overtaken this answer. Keep the
+				// draft visible until the confirmed value matches it.
+				if err == nil && d.Peek() == d.synced {
+					d.Set(edit.value)
+				}
+				d.synced = d.pref()
+				if d.synced != edit.value {
+					title = ""
+				}
+			}
+		}
+		if err == nil && title != "" {
+			st.PushToast(state.ToastSuccess, title, body)
+		}
+	})
+}
+
 // edited reports whether the text is neither the preference nor sent already.
 func (d *prefDraft) edited() bool { return strings.TrimSpace(d.Peek()) != strings.TrimSpace(d.synced) }
 
@@ -1329,6 +1376,9 @@ func (p *Pages) renderSettingsAppearance(st *state.AppState, q func() string, pa
 			return query != "" && matchesQuery(query, "Background", "wind color aurora dot grid starfield image wallpaper opacity canvas", "background effect")
 		}
 		bgImgSig := ss.backgroundImage.bind(st, func() string { return st.Preferences.BackgroundImage })
+		saveImage := func(title string) {
+			saveText(st, title, bgImgSig.Peek(), textEdit{"backgroundImage", &ss.backgroundImage, bgImgSig.Peek()})
+		}
 
 		ui.Column().Key("set-row-app-bg").
 			Style(
@@ -1374,10 +1424,7 @@ func (p *Pages) renderSettingsAppearance(st *state.AppState, q func() string, pa
 							setLine(theme.Space8).Children(func() {
 								setMonoField(bgImgSig).
 									Placeholder("/path/to/wallpaper.png").
-									OnSubmit(func() {
-										st.Preferences.BackgroundImage = bgImgSig.Peek()
-										persistPrefs(st)
-									}).
+									OnSubmit(func() { saveImage("") }).
 									Key("set-bg-image-path").
 									Label("Background image path").
 									Style(style.Grow(1))
@@ -1388,14 +1435,14 @@ func (p *Pages) renderSettingsAppearance(st *state.AppState, q func() string, pa
 											pickFn = p.OnBrowseFile
 										}
 										if pickFn != nil {
+											epoch := st.HubEpoch()
 											pickFn(func(picked string) {
 												picked = strings.TrimSpace(picked)
-												if picked == "" {
+												if picked == "" || st.HubEpoch() != epoch {
 													return
 												}
 												bgImgSig.Set(picked)
-												st.Preferences.BackgroundImage = picked
-												savePrefsSaying(st, state.ToastSuccess, "Background updated", picked)
+												saveImage("Background updated")
 											})
 										} else {
 											st.PushToast(state.ToastInfo, "Choose image", "Enter an image file path in the field.")
@@ -1404,8 +1451,7 @@ func (p *Pages) renderSettingsAppearance(st *state.AppState, q func() string, pa
 								}
 								setButton("set-bg-image-clear", "xmark", "Clear", false, func() {
 									bgImgSig.Set("")
-									st.Preferences.BackgroundImage = ""
-									persistPrefs(st)
+									saveImage("")
 								})
 							})
 
@@ -1598,9 +1644,9 @@ func (p *Pages) renderSettingsProfile(st *state.AppState, q func() string, pal *
 				Key("set-prof-email").
 				Style(style.Width(240))
 			setPrimaryButton("set-prof-save", "checkmark", "Save", func() {
-				st.Preferences.UserName = nameSig.Peek()
-				st.Preferences.UserEmail = emailSig.Peek()
-				savePrefsSaying(st, state.ToastSuccess, "Profile saved", st.Preferences.UserName)
+				saveText(st, "Profile saved", nameSig.Peek(),
+					textEdit{"userName", &ss.userName, nameSig.Peek()},
+					textEdit{"userEmail", &ss.userEmail, emailSig.Peek()})
 			})
 		})
 	})
@@ -2676,8 +2722,8 @@ func (p *Pages) renderSettingsInstructions(st *state.AppState, q func() string, 
 		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween)).Children(func() {
 			theme.BodyStrong.Apply(ui.Text("Global Instructions (AGENTS.md / CLAUDE.md)")).Style(style.TextColor(style.Palette.Text))
 			setPrimaryButton("inst-save", "checkmark", "Save", func() {
-				st.Preferences.GlobalInstructions = globalInstSig.Peek()
-				savePrefsSaying(st, state.ToastSuccess, "Instructions saved", "Loaded before first message in every thread")
+				saveText(st, "Instructions saved", "Loaded before first message in every thread",
+					textEdit{"globalInstructions", &ss.instructions, globalInstSig.Peek()})
 			})
 		})
 		setTextArea(globalInstSig, 150).
@@ -2939,9 +2985,7 @@ func (p *Pages) renderSettingsIssueStates(st *state.AppState, q func() string, p
 			Style(style.Width(110))
 		setButton("set-iss-pref-save", "checkmark", "Save", false, func() {
 			next := strings.ToUpper(strings.TrimSpace(prefixSig.Peek()))
-			st.Preferences.IssuePrefix = next
-			prefixSig.Set(next)
-			savePrefsSaying(st, state.ToastSuccess, "Prefix updated", next)
+			saveText(st, "Prefix updated", next, textEdit{"issuePrefix", &ss.issuePrefix, next})
 		})
 	})
 
