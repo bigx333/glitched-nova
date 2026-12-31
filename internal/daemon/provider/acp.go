@@ -2959,6 +2959,14 @@ func (s *acpSession) handlePlanUpdate(rawUpdate, rawLine []byte) {
 			Status   string `json:"status"`
 		} `json:"entries"`
 	}
+	var list struct {
+		Entries json.RawMessage `json:"entries"`
+	}
+	if json.Unmarshal(rawUpdate, &list) == nil {
+		if ev, ok := planEvent(list.Entries, rawLine); ok {
+			s.emit(ev)
+		}
+	}
 	if err := json.Unmarshal(rawUpdate, &p); err != nil || len(p.Entries) == 0 {
 		return
 	}
