@@ -19,6 +19,7 @@ import (
 
 	"glitched-nova/internal/client"
 	"glitched-nova/internal/daemon/accountpool"
+	"glitched-nova/internal/daemon/orchestrator"
 	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/daemon/push/fakegoogle"
 	"glitched-nova/internal/daemon/server"
@@ -89,7 +90,7 @@ func TestTheHubPushesToPhones(t *testing.T) {
 		}
 	}
 	hub.Engine().Hub().PublishDelta(protocol.DeltaEvent{Kind: protocol.DeltaRunEnd, ThreadID: "first", RunEnd: &protocol.RunEndDelta{RunID: "r", Status: protocol.RunStatusFailed}})
-	wants("a run that fails right after", "first", "Run failed")
+	wants("a run that fails right after", "first", "Failed")
 	thread := func(hostID string, p protocol.ThreadCreateParams) *protocol.Thread {
 		t.Helper()
 		p.HostID, p.Title, p.WorktreeMode, p.ProviderID, p.ModelID = hostID, "Secret plan", "scratch", "mock", "mock-sonnet"
@@ -114,24 +115,64 @@ func TestTheHubPushesToPhones(t *testing.T) {
 	here, there := thread("", protocol.ThreadCreateParams{}), thread(host.ID, protocol.ThreadCreateParams{})
 	for _, th := range []*protocol.Thread{here, there} {
 		send(th)
-		wants("a run", th.ID, "Turn completed")
+		wants("a run", th.ID, "Finished")
 		ask(th)
-		wants("a question", th.ID, "Nova needs your input")
+		wants("a question", th.ID, "Needs your answer")
 	}
-	// Its parent hears of crew that finished.
-	crew := thread("", protocol.ThreadCreateParams{ParentThreadID: here.ID})
+	// Its parent hears of crew that finished, unless the user wrote to it. The
+	// answer to a report isn't news in any thread.
+	crew := thread("", protocol.ThreadCreateParams{ParentThreadID: here.ID, InitialPrompt: "Secret work"})
+	done := func(id string, after time.Time) (at time.Time) {
+		t.Helper()
+		eventually(t, 20*time.Second, func() bool {
+			th, err := app.ThreadGet(ctx, id)
+			if err != nil || th.LastTurnEndedAt == nil || !th.LastTurnEndedAt.After(after) || th.AtWork() {
+				return false
+			}
+			at = *th.LastTurnEndedAt
+			return true
+		}, "it works")
+		return at
+	}
+	end := done(crew.ID, time.Time{})
+	wants("crew that the user started", crew.ID, "Finished")
 	send(crew)
-	eventually(t, 20*time.Second, func() bool {
-		th, err := app.ThreadGet(ctx, crew.ID)
-		return err == nil && th.LastTurnEndedAt != nil && !th.AtWork()
-	}, "crew works")
+	wants("crew that the user wrote to", crew.ID, "Finished")
+	end = done(crew.ID, end)
+	report := func(id string) {
+		t.Helper()
+		if _, err := hub.Engine().DeliverAgentNotification(ctx, orchestrator.AgentNotificationParams{TargetThreadID: id, FromTitle: "Crew", Summary: "Secret news"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before, err := app.ThreadGet(ctx, here.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	report(crew.ID)
+	report(here.ID)
+	done(crew.ID, end)
+	done(here.ID, *before.LastTurnEndedAt)
 	ask(crew)
-	wants("crew that asks", crew.ID, "Nova needs your input")
+	wants("crew that asks", crew.ID, "Needs your answer")
 
 	hide("false")
 	other := thread("", protocol.ThreadCreateParams{})
 	ask(other)
-	eventually(t, 20*time.Second, func() bool { got := google.Take(); return len(got) == 1 && strings.Contains(got[0], "Secret plan") }, "the title")
+	eventually(t, 20*time.Second, func() bool {
+		got := google.Take()
+		return len(got) == 1 && strings.Contains(got[0], `"notification":{"body":"Needs your answer","title":"Secret plan"}`)
+	}, "the title")
+	send(other) // Of its text, nothing goes out.
+	eventually(t, 20*time.Second, func() bool {
+		got := google.Take()
+		return len(got) == 1 && strings.Contains(got[0], `"notification":{"body":"Finished","title":"Secret plan"}`)
+	}, "the title of a run")
+	hub.Engine().Hub().PublishDelta(protocol.DeltaEvent{Kind: protocol.DeltaRunEnd, ThreadID: other.ID, RunEnd: &protocol.RunEndDelta{RunID: "r2", Status: protocol.RunStatusFailed, Error: "Secret error", Answer: "Secret answer"}})
+	eventually(t, 20*time.Second, func() bool {
+		got := google.Take()
+		return len(got) == 1 && strings.Contains(got[0], `"notification":{"body":"Failed","title":"Secret plan"}`) && !strings.Contains(got[0], "error") && !strings.Contains(got[0], "answer")
+	}, "the title of a failure")
 
 	hide("true")
 
@@ -161,7 +202,7 @@ func TestTheHubPushesToPhones(t *testing.T) {
 		return err
 	}
 	away(quiet)
-	wants("a question while its machine was away", there.ID, "Nova needs your input")
+	wants("a question while its machine was away", there.ID, "Needs your answer")
 	google.Refuse(503, "2", "")
 	away(quiet)
 	eventually(t, 20*time.Second, func() bool {

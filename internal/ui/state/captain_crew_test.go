@@ -281,7 +281,31 @@ func TestLateRosterDoesNotRestoreAnsweredAttention(t *testing.T) {
 }
 
 func TestCrewInBackgroundIsBusy(t *testing.T) {
-	if got := state.CrewGroupOf(protocol.Thread{Status: protocol.ThreadStatusBackground}); got != state.CrewBusy {
+	if got := (state.CrewGrouper{}).Of(protocol.Thread{Status: protocol.ThreadStatusBackground}); got != state.CrewBusy {
 		t.Fatalf("group = %v, want CrewBusy", got)
+	}
+}
+
+// Crew that finished work on as long as a subagent of theirs does.
+func TestCrewWorkWhileTheirSubagentsDo(t *testing.T) {
+	st := state.NewAppState(nil)
+	st.Threads = []protocol.Thread{{ID: "crew", CaptainID: "cap", Status: protocol.ThreadStatusIdle, LastRunStatus: protocol.RunStatusCompleted}}
+	sub := protocol.Thread{ID: "sub", Kind: protocol.ThreadKindSubagent, CaptainID: "cap", ParentThreadID: "crew", Status: protocol.ThreadStatusIdle}
+	captain := protocol.Thread{ID: "cap", Kind: protocol.ThreadKindCaptain}
+	st.Captains = []protocol.Thread{captain}
+	for name, tc := range map[string]struct {
+		change func(*protocol.Thread)
+		want   int
+	}{
+		"idle":               {func(*protocol.Thread) {}, 0},
+		"works":              {func(t *protocol.Thread) { t.Status = protocol.ThreadStatusWorking }, 1},
+		"message on its way": {func(t *protocol.Thread) { t.WaitingMessage = protocol.MessageComing }, 1},
+	} {
+		s := sub
+		tc.change(&s)
+		st.Subagents = []protocol.Thread{s}
+		if crew, working, _ := st.CaptainCrewStats(captain); crew != 1 || working != tc.want || st.AgentsAtWork() != tc.want {
+			t.Errorf("%s: %d crew, %d working, badge %d", name, crew, working, st.AgentsAtWork())
+		}
 	}
 }

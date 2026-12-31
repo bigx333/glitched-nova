@@ -26,9 +26,12 @@ const (
 // crew card and the phone's Agents tab: which group, in what order, how many.
 // It lasts as long as its place in the app, shown or not.
 type CrewList struct {
-	Filter *ui.Signal[int] // the CrewGroup chosen
+	// Filter is the CrewGroup that the user chose, or crewOpens. CrewView has
+	// the one that shows.
+	Filter *ui.Signal[int]
+	opens  CrewGroup       // what an unchosen filter shows
 	extra  *ui.Signal[int] // rows shown past the first page
-	// Archived are archived crew to count and show as done.
+	// Archived are archived crew, to show below those that are done.
 	Archived []protocol.Thread
 
 	order crewOrder
@@ -41,16 +44,42 @@ type CrewList struct {
 	filtered bool // the filter has shown, so it stays
 }
 
+// crewOpens is the Filter until the user chooses one.
+const crewOpens = -1
+
 // NewCrewList returns a list of the first page of the crew at work.
 func NewCrewList() CrewList {
-	return CrewList{Filter: ui.NewSignal(int(CrewBusy)), extra: ui.NewSignal(0)}
+	return CrewList{Filter: ui.NewSignal(crewOpens), extra: ui.NewSignal(0)}
 }
 
 // Restart starts the order anew, for a list that is shown again.
-func (l *CrewList) Restart() { l.shownFor = crewPage{filter: -2} }
+func (l *CrewList) Restart() { l.shownFor, l.opens = crewPage{filter: -2}, CrewBusy }
 
-// ShowMore shows another page, and ShowLess the first alone.
-func (l *CrewList) ShowMore() { l.extra.Set(l.extra.Peek() + crewMoreRows) }
+// open moves an unchosen filter off a group at work that is empty, to what
+// finished last. It doesn't go back while the list shows, so that no row moves
+// away from under a finger.
+func (l *CrewList) open(counts [3]int, archived, needYou int) {
+	if l.opens != CrewBusy || counts[CrewBusy] > 0 || needYou > 0 {
+		return // Those that need the user are on top, with the crew at work.
+	}
+	switch {
+	case counts[CrewDone] > 0:
+		l.opens = CrewDone
+	case counts[CrewIdle] > 0:
+		l.opens = CrewIdle
+	case archived > 0:
+		l.opens = CrewDone
+	}
+}
+
+// ShowMore shows another page, and ShowLess the first alone. Whoever wants more
+// of a group has chosen it.
+func (l *CrewList) ShowMore() {
+	if l.Filter.Peek() == crewOpens && l.shownFor.filter >= 0 {
+		l.Filter.Set(int(l.shownFor.filter))
+	}
+	l.extra.Set(l.extra.Peek() + crewMoreRows)
+}
 func (l *CrewList) ShowLess() { l.extra.Set(0) }
 
 // crewUnfiltered is the filter of a list that shows none: all but the archived.
@@ -62,7 +91,7 @@ type crewPage struct {
 }
 
 // crewOrder keeps crew rows in a steady order: needs you, working, idle, done,
-// each with the most recently active first when the order starts. After that
+// archived, each with the most recently active first when the order starts. After that
 // only crew that change group move, to the top of their new one.
 type crewOrder struct {
 	ids  []string
@@ -124,7 +153,8 @@ func crewActiveAt(t *protocol.Thread) time.Time {
 // CrewView is what a CrewList shows.
 type CrewView struct {
 	Total      int    // of the current crew
-	Counts     [3]int // by CrewGroup, archived crew too
+	Counts     [3]int // of them by CrewGroup
+	Archived   int    // which are not in Total and Counts
 	ShowFilter bool
 	Filter     CrewGroup
 
@@ -137,6 +167,7 @@ type CrewView struct {
 type CrewRow struct {
 	Thread   protocol.Thread
 	NeedsYou bool
+	Group    CrewGroup
 }
 
 // View lays out crew, the current ones. While hold is set the rows shown stay
@@ -145,28 +176,33 @@ type CrewRow struct {
 func (l *CrewList) View(st *AppState, crew []protocol.Thread, hold bool) CrewView {
 	v := CrewView{Total: len(crew), Filter: crewUnfiltered}
 	needsYou := func(t *protocol.Thread) bool { return !t.Archived && st.NeedsYou(*t) }
-	group := func(t *protocol.Thread) CrewGroup {
-		if needsYou(t) {
-			return CrewBusy // where the list opens
-		}
-		return CrewGroupOf(*t)
-	}
+	groups := st.CrewGrouper()
+	group := func(t *protocol.Thread) CrewGroup { return groups.Of(*t) }
 	current := make(map[string]bool, len(crew))
+	needYou := 0
 	for i := range crew {
 		current[crew[i].ID] = true
 		v.Counts[group(&crew[i])]++
+		if needsYou(&crew[i]) {
+			needYou++
+		}
 	}
 	all := slices.Clip(crew)
 	for _, t := range l.Archived {
 		if !current[t.ID] {
 			all = append(all, t)
-			v.Counts[CrewDone]++
+			v.Archived++
 		}
 	}
 	l.filtered = l.filtered || !hold && (len(all) >= crewFilterMin || len(all) > len(crew))
 	v.ShowFilter = l.filtered
 	if v.ShowFilter {
-		v.Filter = CrewGroup(l.Filter.Get())
+		if v.Filter = CrewGroup(l.Filter.Get()); v.Filter == crewOpens {
+			if !hold {
+				l.open(v.Counts, v.Archived, needYou)
+			}
+			v.Filter = l.opens
+		}
 	}
 	page := crewPage{filter: v.Filter, extra: l.extra.Get()}
 
@@ -202,10 +238,13 @@ func (l *CrewList) View(st *AppState, crew []protocol.Thread, hold bool) CrewVie
 		first := 0
 		var order []int
 		for _, i := range l.order.arrange(all, func(t *protocol.Thread) int {
-			if needsYou(t) {
+			switch {
+			case needsYou(t):
 				return -1
+			case t.Archived:
+				return len(v.Counts)
 			}
-			return int(CrewGroupOf(*t))
+			return int(group(t))
 		}) {
 			switch t := &all[i]; {
 			case needsYou(t):
@@ -229,7 +268,7 @@ func (l *CrewList) View(st *AppState, crew []protocol.Thread, hold bool) CrewVie
 
 	v.Rows = make([]CrewRow, len(rows))
 	for i := range rows {
-		v.Rows[i] = CrewRow{Thread: rows[i], NeedsYou: needsYou(&rows[i])}
+		v.Rows[i] = CrewRow{Thread: rows[i], NeedsYou: needsYou(&rows[i]), Group: group(&rows[i])}
 	}
 	if !hold {
 		l.expanded = page.extra > 0 && len(rows)+v.Left > crewFirstRows+crewSlackRows

@@ -382,6 +382,7 @@ func MoveThreadToHost(
 			CommandID: uuid.NewString(),
 			ThreadID:  targetThread.ID,
 			Text:      preamble,
+			StartedBy: protocol.RunByItself,
 		}); err != nil {
 			return failed(targetThread), err
 		}

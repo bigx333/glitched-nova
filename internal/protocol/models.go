@@ -265,6 +265,14 @@ func (t Thread) AtWork() bool {
 	return t.Status == ThreadStatusWorking || t.Status == ThreadStatusBackground || t.ActiveRunID != ""
 }
 
+// MessageWait is what becomes of a message that waits for a thread's agent.
+type MessageWait string
+
+const (
+	MessageComing MessageWait = "coming" // It starts a run by itself.
+	MessageHeld   MessageWait = "held"   // The user has to do something first.
+)
+
 // RunStatus represents the lifecycle state of a single agent run.
 type RunStatus string
 
@@ -457,6 +465,16 @@ type Thread struct {
 	AttentionReason string            `json:"attentionReason,omitempty"`
 	Status          ThreadStatus      `json:"status"`
 	LastError       string            `json:"lastError,omitempty"`
+	// LastRunStatus is that of the latest run, also while it goes on. It is blank
+	// for a thread that never ran, or if the hub can't tell.
+	LastRunStatus RunStatus `json:"lastRunStatus,omitempty"`
+	// LastRunStartedAt is when that run began.
+	LastRunStartedAt *time.Time `json:"lastRunStartedAt,omitempty"`
+	// WaitingMessage says that the thread has a message that its agent hasn't got.
+	WaitingMessage MessageWait `json:"waitingMessage,omitempty"`
+	// AsksCaptain is set while the last that a crew thread told its Captain is a
+	// question without an answer.
+	AsksCaptain bool `json:"asksCaptain,omitempty"`
 	ActiveRunID     string            `json:"activeRunId,omitempty"`
 	ProviderID      string            `json:"providerId,omitempty"`
 	ModelID         string            `json:"modelId,omitempty"`
@@ -497,6 +515,17 @@ type TokenUsage struct {
 	EstimatedCostUSD float64 `json:"estimatedCostUsd,omitempty"`
 }
 
+// RunStarter says what a run is about, for its notification. It is empty if that
+// isn't known, as for a run of an older version.
+type RunStarter string
+
+const (
+	// RunByUser: the user's message started the run, or joined it.
+	RunByUser RunStarter = "user"
+	// RunByItself: a report, an agent's message or a schedule started it.
+	RunByItself RunStarter = "automatic"
+)
+
 // Run tracks one execution attempt against a provider adapter inside a thread.
 type Run struct {
 	ID                string      `json:"id"`
@@ -510,6 +539,9 @@ type Run struct {
 	Usage             *TokenUsage `json:"usage,omitempty"`
 	StartedAt         time.Time   `json:"startedAt"`
 	CompletedAt       *time.Time  `json:"completedAt,omitempty"`
+	StartedBy         RunStarter  `json:"startedBy,omitempty"`
+	// Answer is how the agent's last words begin: those after its last tool call.
+	Answer string `json:"answer,omitempty"`
 }
 
 // MessageRole identifies the author of a timeline message.
@@ -768,6 +800,8 @@ type QueuedMessage struct {
 
 	// Settings is nil for a message that was sent without its own.
 	Settings *QueuedSettings `json:"-"`
+	// StartedBy is for the run that the message starts.
+	StartedBy RunStarter `json:"-"`
 }
 
 // QueuedSettings are those that a queued message was sent with. ProviderID,

@@ -50,9 +50,9 @@ func (f *fixture) restart() *Service {
 				f.during = nil
 			}
 			if ev.RequestID != "" {
-				return notice.NeedsInput, "", true, f.lost
+				return notice.NeedsAnswer, "", true, f.lost
 			}
-			title, tell := notice.RunEnd(ev.RunStatus, false)
+			title, tell := notice.RunEnd(ev.RunStatus, ev.StartedBy, false)
 			return title, "", tell, f.lost
 		},
 	})
@@ -110,20 +110,20 @@ func TestEachEventIsSentOnce(t *testing.T) {
 	f := newFixture(t)
 	f.ask(t, "r1")
 	f.ask(t, "r1")
-	f.sent(t, "a question", `{"message":{"android":{"notification":{"channel_id":"mygo","icon":"mygo_notification","tag":"nova://thread/th?hub=hub+1\u0026push=question"},"priority":"HIGH","ttl":"3600s"},"data":{"link":"nova://thread/th?hub=hub+1\u0026push=question"},"notification":{"title":"Nova needs your input"},"token":"address"}}`)
+	f.sent(t, "a question", `{"message":{"android":{"notification":{"channel_id":"mygo","icon":"mygo_notification","tag":"nova://thread/th?hub=hub+1\u0026push=question"},"priority":"HIGH","ttl":"3600s"},"data":{"link":"nova://thread/th?hub=hub+1\u0026push=question"},"notification":{"title":"Needs your answer"},"token":"address"}}`)
 	f.Service = f.restart()
 	f.ask(t, "r1")
 	f.end(t, "run1", protocol.RunStatusCompleted)
 	f.end(t, "run2", protocol.RunStatusAborted)
-	f.sent(t, "after a restart", "Turn completed")
+	f.sent(t, "after a restart", "Finished")
 	f.end(t, "run3", protocol.RunStatusFailed)
-	f.sent(t, "a failure", "Run failed")
+	f.sent(t, "a failure", "Failed")
 	if n := f.google.Logins(); n != 2 {
 		t.Errorf("%d logins, one for each start would do", n)
 	}
 	f.clock = f.clock.Add(time.Hour)
 	f.end(t, "run4", protocol.RunStatusFailed)
-	f.sent(t, "with an old login", "Run failed")
+	f.sent(t, "with an old login", "Failed")
 	if n := f.google.Logins(); n != 3 {
 		t.Errorf("%d logins, the old one was no longer good", n)
 	}
@@ -155,7 +155,7 @@ func TestItTriesAgain(t *testing.T) {
 	f.sent(t, "earlier than Google wants")
 	f.clock = f.clock.Add(time.Second)
 	f.Service = f.restart()
-	f.sent(t, "later", "Nova needs your input")
+	f.sent(t, "later", "Needs your answer")
 	if p, _ := f.phone(t); p.Problem != "" {
 		t.Errorf("the problem is still %q", p.Problem)
 	}
@@ -167,7 +167,7 @@ func TestItTriesAgain(t *testing.T) {
 	f.sent(t, "refused")
 	f.google.Refuse(0, "", "")
 	f.ask(t, "r3")
-	f.sent(t, "a newer one", "Nova needs your input")
+	f.sent(t, "a newer one", "Needs your answer")
 	f.clock = f.clock.Add(time.Minute)
 	f.sent(t, "the older one")
 	f.google.Refuse(500, "", "")
@@ -175,9 +175,9 @@ func TestItTriesAgain(t *testing.T) {
 	f.sent(t, "refused")
 	f.google.Refuse(0, "", "")
 	f.end(t, "run", protocol.RunStatusFailed)
-	f.sent(t, "one of the other kind", "Run failed")
+	f.sent(t, "one of the other kind", "Failed")
 	f.clock = f.clock.Add(time.Minute)
-	f.sent(t, "the question still", "Nova needs your input")
+	f.sent(t, "the question still", "Needs your answer")
 	f.lost = context.DeadlineExceeded
 	f.end(t, "late", protocol.RunStatusCompleted)
 	for range 12 {
@@ -215,7 +215,7 @@ func TestChangesWhileItSends(t *testing.T) {
 		f.google.OnSend = func() { f.google.Accept() }
 	}
 	f.ask(t, "new key")
-	f.sent(t, "a new key", "Nova needs your input")
+	f.sent(t, "a new key", "Needs your answer")
 	f.during = func() { f.clock = f.clock.Add(time.Hour) }
 	f.ask(t, "late")
 	f.sent(t, "too late meanwhile")
@@ -250,7 +250,7 @@ func TestPhonesThatAreGone(t *testing.T) {
 			f.google.Refuse(0, "", "")
 			f.clock = f.clock.Add(time.Minute)
 			if c.stays && !c.final {
-				f.sent(t, "again", "Nova needs your input")
+				f.sent(t, "again", "Needs your answer")
 			} else {
 				f.sent(t, "again")
 			}

@@ -27,7 +27,11 @@ func TestRowsShowWhereCrewRun(t *testing.T) {
 			seedGalPlaces(g.st)
 			open(g)
 			g.settle()
-			for _, want := range []string{"Nova VPS", "build-box-frankfurt-02.tailnet.example", "Cloud · boat-worker", "Docker on Nova VPS · nova-e2e", "Unknown host", "Machine deleted · blue-box"} {
+			visible := []string{"Nova VPS", "build-box-frankfurt-02.tailnet.example", "Cloud · boat-worker", "Docker on Nova VPS · nova-e2e", "Unknown host", "Machine deleted · blue-box"}
+			if name == "agents" { // The line of crew has room for the kind of a sandbox, not its name.
+				visible[3], visible[5] = "Docker on Nova VPS", "Machine deleted"
+			}
+			for _, want := range visible {
 				if !g.tt.HasText(want) {
 					t.Errorf("missing visible %q; texts=%q", want, g.tt.Texts())
 				}

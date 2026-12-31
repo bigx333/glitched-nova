@@ -1585,7 +1585,7 @@ func (p *Pages) renderSettingsNotifications(st *state.AppState, q func() string,
 
 	setGroupTitle("Alerts & sound", nil)
 	setCard("set-notif-card", func() {
-		settingRowItem("notif-sys", "System notifications", "Send system notifications when agent turns finish or need approval.", "notifications alerts macos", q, pal, func() {
+		settingRowItem("notif-sys", "System notifications", "Say so when work that you started is finished, and when an agent fails or needs an answer.", "notifications alerts macos", q, pal, func() {
 			if k := phoneKit(); k != nil {
 				k.Notifications()
 				return
