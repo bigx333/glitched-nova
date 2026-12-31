@@ -5122,8 +5122,8 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		if tc.Error != "" {
 			item.Error = tc.Error
 		}
-		if item.Phase == protocol.TurnPhaseFailed && as.stop != stopNothing {
-			item.Error, item.ExitCode = protocol.StoppedByUser, nil
+		if item.Phase == protocol.TurnPhaseFailed && (as.stop != stopNothing || as.ctrl != nil && as.ctrl.StopRequested()) {
+			item.Error, item.ExitCode = protocol.ToolStopped, nil
 		}
 		item.UpdatedAt = now
 		if len(tc.Meta) > 0 {
@@ -5681,7 +5681,7 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, ended *turnR
 		item.Phase = itemTerminalPhase
 		switch {
 		case runStatus == protocol.RunStatusInterrupted:
-			item.Error, item.ExitCode = protocol.StoppedByUser, nil
+			item.Error, item.ExitCode = protocol.ToolStopped, nil
 		case itemTerminalPhase == protocol.TurnPhaseFailed && item.Error == "":
 			item.Error = firstNonEmpty(errMsg, "turn ended before tool completed")
 		}

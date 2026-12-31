@@ -46,6 +46,7 @@ const (
 	entryDiffCard         = timeline.KindDiffCard
 	entryWaitingMarker    = timeline.KindWaitingMarker
 	entryBackgroundMarker = timeline.KindBackgroundMarker
+	entryTurn             = timeline.KindTurn
 	entryNeedsYouMarker   = timeline.KindNeedsYouMarker
 	entrySummaryCard      = timeline.KindSummaryCard
 	entryErrorRow         = timeline.KindErrorRow
@@ -79,6 +80,7 @@ type chatViewState struct {
 	NotifPreviews      state.PlainPreviewCache
 	History            *chat.History
 	Find               *chat.Find
+	Folds              *chat.Folds
 	OlderLoading       *ui.Signal[bool]
 	TocOpen            *ui.Signal[bool]
 	TocTab             *ui.Signal[string]
@@ -203,6 +205,11 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 	ts := newChatViewState()
 	ts.History = chat.NewHistory(st, threadID)
 	ts.Find = chat.NewFind(st, threadID)
+	ts.Folds = chat.NewFolds()
+	ts.Folds.AtEnd = func() bool {
+		list := ts.ListEl.Peek()
+		return list == nil || list.AtEnd()
+	}
 	editor := st.MessageEdits(threadID).Open
 	ui.OnCleanup(func() {
 		ts.History.Close()
@@ -291,6 +298,7 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 		activeRunID   string
 		pendingLaunch bool
 		waitsForUser  bool
+		retry         protocol.ProviderRetry
 	}
 	threadMetaMemo := ui.NewMemo(func() timelineThreadMeta {
 		st.Track(state.DomainThreads, state.DomainData)
@@ -302,20 +310,24 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 			m.status = th.Status
 			m.activeRunID = th.ActiveRunID
 			m.waitsForUser = st.WaitsForUser(th)
+			if th.Retry != nil {
+				m.retry = *th.Retry
+			}
 		}
 		return m
 	})
-	entriesMemo := ui.NewMemoFunc(func() []timelineEntry {
+	allMemo := ui.NewMemoFunc(func() []timelineEntry {
 		st.TrackThreadMessages(threadID)
 		_ = threadMetaMemo.Get()
 		th, _ := st.KnownThread(threadID)
-		entries := timeline.Build(st, threadID, th)
+		entries := timeline.Rows(st, threadID, th)
 		if ts.hasMore(st, threadID) && len(entries) > 0 {
 			entries = slices.Insert(entries, 0, timelineEntry{Kind: entryEarlier, Key: "earlier", MessageIdx: -1})
 		}
 		return entries
 	}, nil)
-	entriesFn := entriesMemo.Get
+	// What shows of them: finished turns are folded.
+	entriesFn := ui.NewMemoFunc(func() []timelineEntry { return ts.Folds.Shown(allMemo.Get()) }, nil).Get
 	// The rows of the list: the entries, and the room below a message just sent.
 	rowsMemo := ui.NewMemoFunc(func() []timelineEntry {
 		rows := slices.Clone(entriesFn())
@@ -400,7 +412,7 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 				OlderFor: func(done func(error)) { loadOlderThreadHistory(st, ts, threadID, done) },
 			}
 		}
-		renderChatFind(st, ts, entriesFn, messages, func() {
+		renderChatFind(st, ts, allMemo.Get, messages, func() {
 			if cs.Editor.Valid() {
 				cs.Editor.Focus()
 			}
@@ -423,6 +435,9 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 						return slices.IndexFunc(entriesFn(), func(e timelineEntry) bool {
 							return e.MessageIdx >= 0 && e.MessageIdx < len(msgs) && msgs[e.MessageIdx].ID == messageID
 						})
+					},
+					Unfold: func(messageID string) bool {
+						return ts.Folds.Unfold(ui.Untrack(allMemo.Get), st.MessagesFor(threadID), messageID)
 					},
 					List: messages,
 				}.Watch(st)
@@ -1072,17 +1087,19 @@ func renderTimelineRow(
 		renderDiffCard(st, threadID, entry.Key, entry.DiffPaths)
 	case entryWaitingMarker:
 		if len(entry.Items) > 0 { // A subagent, which nothing stops by itself.
-			renderWaitingMarker(entry.Key, entry.Title, entry.Detail, nil)
+			renderWaitingMarker(entry.Key, entry.Title, func() string { return entry.Detail }, nil)
 			return
 		}
 		writes := chat.WritesText(st, threadID)
 		ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.MinHeight(theme.SizeCompact.Height()+2*theme.Space4)).Children(func() {
 			ui.Show(func() bool { return !writes() }, func() {
-				renderWaitingMarker(entry.Key, entry.Title, entry.Detail, onCancel)
+				renderWaitingMarker(entry.Key, entry.Title, chat.RunTime(st, threadID), onCancel)
 			})
 		})
 	case entryBackgroundMarker:
-		renderBackgroundMarker(entry.Key, onCancel)
+		renderBackgroundMarker(st, threadID, entry.Key, onCancel)
+	case entryTurn:
+		renderTurnLine(st, ts, entry)
 	case entryNeedsYouMarker:
 		ui.Row().Key(entry.Key).Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(theme.Space4, 0), mygostyle.Align(mygostyle.Center)).Children(func() {
 			theme.WaitingSign(state.WaitingForTitle, theme.Small.Spec().Size)
@@ -1098,19 +1115,6 @@ func renderTimelineRow(
 			return st.UnattachedReplyActionsFor(threadID)
 		})
 	}
-}
-
-func formatElapsedSetup(d time.Duration) string {
-	if d < 0 {
-		d = 0
-	}
-	secs := int(d.Seconds())
-	if secs < 60 {
-		return fmt.Sprintf("%ds", secs)
-	}
-	mins := secs / 60
-	rem := secs % 60
-	return fmt.Sprintf("%dm %02ds", mins, rem)
 }
 
 func renderSetupProgressCard(st *state.AppState, threadID string) {
@@ -1173,7 +1177,7 @@ func renderSetupProgressCard(st *state.AppState, threadID string) {
 					now = nowFn()
 				}
 				if !pl.Failed {
-					elapsedText = formatElapsedSetup(now.Sub(pl.StartedAt))
+					elapsedText = timeline.FormatElapsed(now.Sub(pl.StartedAt))
 				} else {
 					end := now
 					for i := len(pl.Steps) - 1; i >= 0; i-- {
@@ -1182,7 +1186,7 @@ func renderSetupProgressCard(st *state.AppState, threadID string) {
 							break
 						}
 					}
-					elapsedText = formatElapsedSetup(end.Sub(pl.StartedAt))
+					elapsedText = timeline.FormatElapsed(end.Sub(pl.StartedAt))
 				}
 			}
 
@@ -2150,6 +2154,95 @@ func renderThought(ts *chatViewState, key string, text func() string, pFn func()
 	})
 }
 
+// renderTurnLine stands for what a finished turn did, and opens to it.
+func renderTurnLine(st *state.AppState, ts *chatViewState, entry timelineEntry) {
+	c := ui.Current()
+	label := entry.Title
+	if what := timeline.Stats(entry.Items).What; what != "" {
+		label += " · " + what
+	}
+	isOpen := func() bool { return ts.Folds.Open(entry.Key) }
+	ui.Column().Key(entry.Key).Style(mygostyle.Width(mygostyle.Fill)).Children(func() {
+		disclosureLine(func() theme.Palette {
+			st.Track(state.DomainTheme)
+			return threadPaletteCtx(c, st)
+		}, entry.Key, label, isOpen, func() {
+			if list := ts.ListEl.Peek(); list != nil {
+				list.HoldPlace()
+			}
+			ts.Folds.Set(entry.Key, !ui.Untrack(isOpen))
+		}, func(p theme.Palette) (string, mygostyle.Color, mygostyle.Color, mygostyle.Color) {
+			return "clock", p.TextMuted, mygostyle.Color{}, mygostyle.Transparent
+		})
+	})
+}
+
+// disclosureLine is a quiet button in the middle of a rule. look returns its
+// icon with the color of that, the color of its text, or none for the usual one,
+// and its fill at rest.
+func disclosureLine(pFn func() theme.Palette, key, label string, isOpen func() bool, flip func(), look func(theme.Palette) (icon string, iconInk, ink, fill mygostyle.Color)) {
+	ui.Row().Key(key+"-line").
+		Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space8)).
+		Children(func() {
+			rule := func() {
+				ui.Box().Style(mygostyle.Height(theme.HairlineWidth), mygostyle.Grow(1), mygostyle.Background(func() mygostyle.Color { return pFn().BorderSubtle }))
+			}
+			rule()
+			hovered := ui.NewSignal(false)
+			hdr := ui.ButtonBase().Key(key+"-hdr").
+				Style(
+					mygostyle.Height(theme.SizeCompact.Height()),
+					mygostyle.Padding(0, theme.Space8),
+					mygostyle.MinWidth(0),
+					mygostyle.Shrink(1),
+					mygostyle.Radius(theme.ControlRadius),
+					mygostyle.Align(mygostyle.Center),
+					mygostyle.Gap(theme.Space6),
+					mygostyle.Cursor(mygostyle.CursorPointer),
+					mygostyle.Background(func() mygostyle.Color {
+						p := pFn()
+						_, _, _, fill := look(p)
+						switch {
+						case hovered.Get() && fill != mygostyle.Transparent:
+							return p.Active
+						case hovered.Get():
+							return p.Hover
+						}
+						return fill
+					}),
+					theme.HoverFade,
+				).
+				Label(label).
+				Expanded(isOpen).
+				OnHover(hovered.Set).
+				OnClick(flip)
+			hdr.Children(func() {
+				ui.Dynamic(func() {
+					icon, ink, _, _ := look(pFn())
+					theme.Icon(icon, 12, ink)
+				})
+				theme.Tabular(theme.Readout.Apply(ui.Text(label))).Style(mygostyle.TextColor(func() mygostyle.Color {
+					p := pFn()
+					if _, _, ink, _ := look(p); ink != (mygostyle.Color{}) {
+						return ink
+					}
+					if hovered.Get() {
+						return p.TextSecondary
+					}
+					return p.TextMuted
+				}), mygostyle.SingleLine(true), mygostyle.MinWidth(0))
+				ui.Dynamic(func() {
+					chev := "chevron.right"
+					if isOpen() {
+						chev = "chevron.down"
+					}
+					theme.Icon(chev, 10, pFn().TextFaint)
+				})
+			})
+			rule()
+		})
+}
+
 func renderActivityCluster(
 	st *state.AppState,
 	ts *chatViewState,
@@ -2177,81 +2270,21 @@ func renderActivityCluster(
 		Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(theme.Space8)).
 		Children(func() {
 			// A quiet centered summary that discloses the actions.
-			ui.Row().Key(clusterKey+"-line").
-				Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space8)).
-				Children(func() {
-					rule := func() {
-						ui.Box().Style(mygostyle.Height(theme.HairlineWidth), mygostyle.Grow(1), mygostyle.Background(func() mygostyle.Color { return pFn().BorderSubtle }))
-					}
-					rule()
-					hovered := ui.NewSignal(false)
-					fgFn := func() mygostyle.Color {
-						p := pFn()
-						if runningCount > 0 {
-							return p.AccentInk
-						}
-						if failedCount > 0 {
-							return p.DangerInk
-						}
-						if hovered.Get() {
-							return p.TextSecondary
-						}
-						return p.TextMuted
-					}
-					hdr := ui.ButtonBase().Key(clusterKey+"-hdr").
-						Style(
-							mygostyle.Height(theme.SizeCompact.Height()),
-							mygostyle.Padding(0, theme.Space8),
-							mygostyle.Radius(theme.ControlRadius),
-							mygostyle.Align(mygostyle.Center),
-							mygostyle.Gap(theme.Space6),
-							mygostyle.Cursor(mygostyle.CursorPointer),
-							mygostyle.Background(func() mygostyle.Color {
-								p := pFn()
-								if runningCount > 0 {
-									if hovered.Get() {
-										return p.Active
-									}
-									return p.AccentSoft
-								}
-								if hovered.Get() {
-									return p.Hover
-								}
-								return mygostyle.Transparent
-							}),
-							theme.HoverFade,
-						).
-						Label(summary).
-						Expanded(isOpen).
-						OnHover(hovered.Set)
-					hdr.OnClick(func() {
-						if openSig != nil {
-							openSig.Set(!openSig.Peek())
-						}
-					})
-					hdr.Children(func() {
-						ui.Dynamic(func() {
-							p := pFn()
-							switch {
-							case runningCount > 0:
-								theme.Icon("terminal", 12, p.AccentInk)
-							case failedCount > 0:
-								theme.Icon("exclamationmark.triangle", 12, p.DangerInk)
-							default:
-								theme.Icon("checkmark", 12, p.SuccessInk)
-							}
-						})
-						theme.Tabular(theme.Readout.Apply(ui.Text(summary))).Style(mygostyle.TextColor(fgFn), mygostyle.SingleLine(true))
-						ui.Dynamic(func() {
-							chev := "chevron.right"
-							if isOpen() {
-								chev = "chevron.down"
-							}
-							theme.Icon(chev, 10, pFn().TextFaint)
-						})
-					})
-					rule()
-				})
+			disclosureLine(pFn, clusterKey, summary, isOpen, func() {
+				if openSig != nil {
+					openSig.Set(!openSig.Peek())
+				}
+			}, func(p theme.Palette) (string, mygostyle.Color, mygostyle.Color, mygostyle.Color) {
+				switch {
+				case runningCount > 0:
+					return "terminal", p.AccentInk, p.AccentInk, p.AccentSoft
+				case failedCount > 0:
+					return "exclamationmark.triangle", p.DangerInk, p.DangerInk, mygostyle.Transparent
+				case stats.Stopped > 0:
+					return "stop.fill", p.TextMuted, mygostyle.Color{}, mygostyle.Transparent
+				}
+				return "checkmark", p.SuccessInk, mygostyle.Color{}, mygostyle.Transparent
+			})
 
 			ui.Show(isOpen, func() {
 				ui.Column().Key(clusterKey + "-items").
@@ -2349,7 +2382,7 @@ func renderToolRow(st *state.AppState, ts *chatViewState, threadID string, item 
 							return
 						}
 						col := theme.Roles.TextMuted
-						if item.Phase == protocol.TurnPhaseFailed && !timeline.Denied(item) {
+						if item.Phase == protocol.TurnPhaseFailed && timeline.Halted(item) == "" {
 							col = theme.ToneSolid(theme.ToneDanger)
 						}
 						theme.Icon(view.Icon, theme.IconControl, col)
@@ -2381,8 +2414,8 @@ func renderToolRow(st *state.AppState, ts *chatViewState, threadID string, item 
 					if failure := timeline.ToolFailure(item); failure != "" {
 						ui.Row().Style(mygostyle.NoShrink(true)).Children(func() { theme.TonalChip(theme.ToneDanger, failure) })
 					}
-					if timeline.Denied(item) {
-						theme.Label(theme.Small, "denied", theme.Roles.TextMuted).Style(mygostyle.NoShrink(true))
+					if how := timeline.Halted(item); how != "" {
+						theme.Label(theme.Small, how, theme.Roles.TextMuted).Style(mygostyle.NoShrink(true))
 					}
 					if timeline.TookLong(item.DurationMs) {
 						theme.Tabular(theme.Label(theme.Small, timeline.FormatDuration(item.DurationMs), theme.Roles.TextMuted)).
@@ -2579,7 +2612,11 @@ func renderToolResult(st *state.AppState, ts *chatViewState, threadID string, it
 					theme.Label(theme.Mono, chat.NoOutputYet, theme.Roles.TextMuted)
 				}
 				if item.Error != "" {
-					ts.mark(theme.Label(theme.Mono, item.Error, theme.Roles.DangerInk).Selectable(), item.ID, chat.FindError)
+					ink := theme.Roles.DangerInk
+					if timeline.Halted(item) != "" {
+						ink = theme.Roles.TextSecondary
+					}
+					ts.mark(theme.Label(theme.Mono, item.Error, ink).Selectable(), item.ID, chat.FindError)
 				}
 				if left > 0 {
 					label := fmt.Sprintf("Show %d more lines", left)
@@ -2855,7 +2892,7 @@ func hoverFill(hovered bool, p theme.Palette) mygostyle.Color {
 	return mygostyle.Transparent
 }
 
-func renderWaitingMarker(key, title, detail string, onCancel func()) {
+func renderWaitingMarker(key, title string, detail func() string, onCancel func()) {
 	ui.Row().Key(key).
 		Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(theme.Space4, 0), mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space8)).
 		Children(func() {
@@ -2868,15 +2905,22 @@ func renderWaitingMarker(key, title, detail string, onCancel func()) {
 
 // renderBackgroundMarker stands still, as the agent does until its work wakes
 // it. The composer sends as in an idle thread, so the marker has the stop.
-func renderBackgroundMarker(key string, onStop func()) {
-	ui.Row().Key(key).
-		Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(theme.Space4, 0), mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space8)).
-		Children(func() {
-			theme.WaitingSign(state.BackgroundTitle, theme.Small.Spec().Size)
+func renderBackgroundMarker(st *state.AppState, threadID, key string, onStop func()) {
+	size := theme.Small.Spec().Size
+	ui.Column().Key(key).Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(theme.Space4, 0)).Children(func() {
+		ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space8)).Children(func() {
+			theme.WaitingSign(state.BackgroundTitle, size)
 			if onStop != nil {
 				ghostAction(key+"-stop", "Stop waiting and end helper agents", "Stop", "", nil, onStop)
 			}
 		})
+		chat.BackgroundList(st, threadID, func(name string, took func() string) {
+			ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space8), mygostyle.Padding(theme.Space2, 0, theme.Space2, 16+theme.Space8)).Children(func() {
+				theme.Label(theme.Small, name, theme.Roles.TextSecondary).Style(mygostyle.SingleLine(true), mygostyle.MinWidth(0))
+				theme.Tabular(theme.Small.Apply(ui.Text(took))).Style(mygostyle.TextColor(func() mygostyle.Color { return theme.Current().TextFaint }), mygostyle.SingleLine(true), mygostyle.NoShrink(true))
+			})
+		})
+	})
 }
 
 func renderSummaryCard(st *state.AppState, ts *chatViewState, key, title, detail, msgID string) {

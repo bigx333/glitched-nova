@@ -523,7 +523,7 @@ type Thread struct {
 // ProviderRetry says that an agent asks its provider again, as that didn't answer.
 type ProviderRetry struct {
 	Attempt int `json:"attempt,omitempty"`
-	Of      int `json:"of,omitempty"` // how many there are at most
+	Of      int `json:"of,omitempty"`     // how many there are at most
 	Status  int `json:"status,omitempty"` // of the failed answer, as HTTP has it, or 0 without one
 }
 
@@ -701,9 +701,10 @@ const (
 // DeniedByUser is the Error of a tool call that the user refused without a word.
 const DeniedByUser = "Denied by user"
 
-// StoppedByUser is the Error of a tool call that ended as the user stopped the
-// agent.
-const StoppedByUser = "Stopped by user"
+// ToolStopped is the Error of a tool call that ended as its agent was stopped,
+// by the user or for a message that couldn't wait.
+const ToolStopped = "Stopped"
+
 // DeniedWithReason starts the Error of one that the user refused with a reason;
 // the user's words follow.
 const DeniedWithReason = DeniedByUser + ". The user's own words:"

@@ -20,7 +20,7 @@ type chatView struct {
 	threadID string
 	visible  func() (first, last int) // rows, without last
 	atEnd    func() bool
-	keys     func() []string // of the rows
+	rowOf    func(messageID string) int // or -1
 	earlier  earlierMessages
 	gone     bool // the list is no longer there
 }
@@ -46,13 +46,9 @@ func contentsItems(st *state.AppState, v *chatView) []thread.ContentsItem {
 	_ = st.TrackThreadMessages(v.threadID)
 	th, _ := chatThread(st, v.threadID)
 	items := thread.ChatContents(timeline.Build(st, v.threadID, th), st.MessagesFor(v.threadID))
-	rows := map[string]int{}
-	for i, key := range v.keys() {
-		rows[key] = i
-	}
 	shown := items[:0]
 	for _, it := range items {
-		if row, ok := rows[messageRowKey(it.MessageID)]; ok {
+		if row := v.rowOf(it.MessageID); row >= 0 {
 			it.EntryIdx = row
 			shown = append(shown, it)
 		}

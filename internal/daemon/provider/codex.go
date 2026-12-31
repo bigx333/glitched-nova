@@ -2633,7 +2633,7 @@ func (s *codexSession) handleNotification(method string, params json.RawMessage,
 			Retryable bool   `json:"retryable"`
 			WillRetry bool   `json:"willRetry"`
 			Error     struct {
-				Message string                     `json:"message"`
+				Message string          `json:"message"`
 				Info    json.RawMessage `json:"codexErrorInfo"`
 			} `json:"error"`
 		}

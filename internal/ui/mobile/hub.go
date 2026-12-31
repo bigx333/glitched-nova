@@ -109,6 +109,7 @@ func (s *Shell) leaveHub(st *state.AppState, was string) {
 type hubForms struct {
 	kept        map[reflect.Type]any     // see perHub
 	histories   map[string]*chat.History // of the chats opened
+	turnFolds   map[string]*chat.Folds   // of those
 	openedFiles map[string]*openFile     // the Files page's, by PageRef.ID
 
 	// Bottom sheets.

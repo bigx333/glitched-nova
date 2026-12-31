@@ -103,6 +103,11 @@ func messageKinds() []messageKind {
 		{"compaction that failed", addMessage(protocol.Message{Role: system, Status: "complete", Text: protocol.CompactionText(0, 0, true, "too short"), Parts: compactPart}), []string{protocol.NotCompacted}},
 		{"moved from another machine", addMessage(protocol.Message{Role: system, Text: "## Thread Handoff Context\n- **Branch:** `main`"}), []string{"Moved from another machine"}},
 		{"agent still writing", addMessage(protocol.Message{Role: agent, Text: "Answered text", ModelID: "claude-sonnet-4-5", Status: "streaming"}), []string{"Answered text", "Claude Sonnet 4.5"}},
+		{"finished turn", func(st *state.AppState, at time.Time) {
+			addMessage(protocol.Message{ID: "m-turn", RunID: "r-turn", Role: agent, Text: "Answered text", Reasoning: "Because"})(st, at)
+			msgs := st.ActiveMessages[kindsThread]
+			msgs[len(msgs)-1].UpdatedAt = at.Add(125 * time.Second)
+		}, []string{"Worked for 2m 05s", "Answered text"}},
 		{"failed crew report", addItem(crewReport("failed", "Crew failed: Build")), []string{"Crew failed: Build", "Failed", "What the crew says"}},
 		{"crew needs you", addItem(crewReport("needs_you", "Agent update: Build")), []string{"Agent update: Build", "Needs you", "What the crew says"}},
 		{"message to an agent", addItem(protocol.TurnItem{Kind: protocol.TurnItemMCPTool, ToolName: "message_agent", Title: "message_agent"}), []string{"Used a tool"}},
@@ -405,7 +410,7 @@ func TestMessageKindsAreAllThere(t *testing.T) {
 	for _, k := range messageKinds() {
 		st := kindsState(time.Unix(1_000_000, 0), k)
 		th, _ := st.FindThread(kindsThread)
-		for _, e := range timeline.Build(st, kindsThread, th) {
+		for _, e := range timeline.Rows(st, kindsThread, th) {
 			seen[e.Kind] = true
 		}
 	}
