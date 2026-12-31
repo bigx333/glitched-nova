@@ -85,6 +85,9 @@ func (s *AppState) showUnsentLaunch(m UnsentMessage, open bool) {
 		pl.Steps = nil
 	}
 	if open {
+		if pl.Kind == protocol.ThreadKindCaptain && s.ShowNewCaptainModal {
+			s.CloseNewCaptainModal()
+		}
 		s.StartPendingLaunch(pl)
 	} else {
 		s.showPendingLaunch(pl)

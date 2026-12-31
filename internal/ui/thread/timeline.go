@@ -1329,7 +1329,7 @@ func renderSetupProgressCard(st *state.AppState, threadID string) {
 							OnClick(retryFn)
 					}
 					if pl.CanEditPrompt() {
-						theme.Button("setup-edit-"+pendingID, theme.ButtonSpec{Variant: theme.ButtonGhost, Size: theme.SizeCompact, Icon: "pencil", Label: "Edit"}).
+						theme.Button("setup-edit-"+pendingID, theme.ButtonSpec{Variant: theme.ButtonGhost, Size: theme.SizeCompact, Icon: "square.and.pencil", Label: "Edit"}).
 							OnClick(func() { st.DismissLaunchToDraft(pendingID) })
 						theme.Button("setup-discard-"+pendingID, theme.ButtonSpec{Variant: theme.ButtonDanger, Size: theme.SizeCompact, Icon: "xmark", Label: "Discard"}).
 							OnClick(func() { st.DismissPendingLaunch(pendingID) })

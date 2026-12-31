@@ -269,7 +269,5 @@ func submitNewCaptain(st *state.AppState, ms *captainModalState, launching *ui.S
 	if launching != nil {
 		launching.Set(false)
 	}
-	if st.StartLaunch(protocol.LaunchStartParams{Title: displayTitle, ProjectName: projName, Captain: &params}) != "" {
-		st.CloseNewCaptainModal()
-	}
+	st.StartLaunch(protocol.LaunchStartParams{Title: displayTitle, ProjectName: projName, Captain: &params})
 }

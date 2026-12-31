@@ -250,7 +250,16 @@ func TestWaitingCaptainStaysWithItsHub(t *testing.T) {
 		return l, nil
 	}}
 	st := d.open(t, hub)
+	st.OpenNewCaptainModal()
+	d.err = errors.New("disk full")
+	if id := st.StartLaunch(protocol.LaunchStartParams{Captain: &captain}); id != "" || !st.ShowNewCaptainModal {
+		t.Fatal("closed the Captain form before saving the launch")
+	}
+	d.err = nil
 	id := st.StartLaunch(protocol.LaunchStartParams{Captain: &captain})
+	if st.ShowNewCaptainModal {
+		t.Fatal("kept the Captain form after saving the launch")
+	}
 	st = d.open(t, hub)
 	st.ShowCaptains(nil)
 	if len(st.Captains) != 1 || st.Captains[0].ID != id || !st.PendingLaunch(id).Waiting {
