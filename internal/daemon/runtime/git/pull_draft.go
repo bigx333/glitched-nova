@@ -178,19 +178,29 @@ func (c *PullsClient) PullHead(ctx context.Context, dir, branch string) (remote,
 // from the user's settings, which ssh knows.
 func pushHost(ctx context.Context, address string) string {
 	host, isSSH := "", false
+	args := []string{"-G"}
+	user := ""
 	if strings.Contains(address, "://") {
 		u, err := url.Parse(address)
 		if err != nil {
 			return ""
 		}
 		host, isSSH = u.Hostname(), strings.Contains(u.Scheme, "ssh")
+		if user = u.User.Username(); u.Port() != "" {
+			args = append(args, "-p", u.Port())
+		}
 	} else if before, _, ok := strings.Cut(address, ":"); ok {
 		host, isSSH = before[strings.LastIndex(before, "@")+1:], true
+		user = strings.TrimSuffix(strings.TrimSuffix(before, host), "@")
 	}
 	if isSSH && host != "" {
 		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
-		out, _ := exec.CommandContext(ctx, "ssh", "-G", "--", host).Output()
+		to := host
+		if user != "" { // The settings can depend on it.
+			to = user + "@" + host
+		}
+		out, _ := exec.CommandContext(ctx, "ssh", append(args, "--", to)...).Output()
 		for line := range strings.Lines(string(out)) {
 			if name, ok := strings.CutPrefix(line, "hostname "); ok {
 				host = strings.TrimSpace(name)
