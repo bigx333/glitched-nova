@@ -1782,6 +1782,9 @@ type AppPreferences struct {
 	KeepAwake              bool   `json:"keepAwake"`
 	SandboxAutoSleepMinutes *int   `json:"sandboxAutoSleepMinutes,omitempty"`
 	DockerAutoSleepMinutes  *int   `json:"dockerAutoSleepMinutes,omitempty"`
+	// SandboxDefaultSizes maps providers to size IDs for new sandboxes.
+	// An empty ID restores the provider's default in a settings merge patch.
+	SandboxDefaultSizes map[SandboxProviderID]string `json:"sandboxDefaultSizes,omitempty"`
 	// SandboxGitCredentials lends the hub's GitHub login and git identity to
 	// managed sandboxes while they are connected. On unless set.
 	SandboxGitCredentials *bool  `json:"sandboxGitCredentials,omitempty"`
@@ -2219,6 +2222,9 @@ type SandboxSizeSpec struct {
 	Default  bool   `json:"default,omitempty"`
 }
 
+// CapabilitySandboxDefaultSizes means the hub applies per-provider size preferences.
+const CapabilitySandboxDefaultSizes = "sandbox-default-sizes"
+
 // SandboxCapabilities advertises features supported by a sandbox provider adapter.
 type SandboxCapabilities struct {
 	RequiresAPIKey     bool              `json:"requiresApiKey"`
@@ -2276,6 +2282,16 @@ type SandboxProviderInfo struct {
 	Capabilities     SandboxCapabilities      `json:"capabilities"`
 	CredentialFields []SandboxCredentialField `json:"credentialFields,omitempty"`
 	Credentials      SandboxCredentialStatus  `json:"credentials"`
+}
+
+// PreferredSandboxSize returns the hub's choice only while the provider offers
+// it. An empty size leaves the choice to the provider.
+func (p AppPreferences) PreferredSandboxSize(sp SandboxProviderInfo) string {
+	id := p.SandboxDefaultSizes[sp.ID]
+	if slices.ContainsFunc(sp.Capabilities.Sizes, func(s SandboxSizeSpec) bool { return s.ID == id }) {
+		return id
+	}
+	return ""
 }
 
 // SandboxInstance represents a VM or container managed by a sandbox provider adapter.
