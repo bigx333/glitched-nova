@@ -2,6 +2,7 @@
 package toolinput
 
 import (
+	"bytes"
 	"encoding/json"
 	"regexp"
 	"slices"
@@ -21,6 +22,9 @@ const hidden = "[hidden]"
 
 // argumentKeys hold the arguments of a tool that is called through another.
 var argumentKeys = []string{"input", "arguments", "arguments_json", "argumentsJson", "rawInput"}
+
+// jsonKeys are those that hold JSON if they are a text.
+var jsonKeys = []string{"arguments", "arguments_json", "argumentsJson"}
 
 var (
 	// Tools whose arguments are, or ask for, what somebody types. It may go into
@@ -147,7 +151,7 @@ func hide(v any) any {
 		for i, m := range v {
 			if secretKey.MatchString(hump.ReplaceAllString(m.key, "${1}_${2}")) && holdsText(m.value) {
 				v[i].value = hidden
-			} else if s, _ := m.value.(string); slices.Contains(argumentKeys, m.key) && broken(s) {
+			} else if s, _ := m.value.(string); slices.Contains(jsonKeys, m.key) && broken(s) {
 				v[i].value = hidden // Nobody can tell what is in it.
 			} else {
 				v[i].value = hide(m.value)
@@ -159,7 +163,8 @@ func hide(v any) any {
 		}
 	case string:
 		if in, whole := parse(v); whole {
-			if raw, err := marshal(hide(in)); err == nil {
+			was, _ := marshal(in)
+			if raw, err := marshal(hide(in)); err == nil && !bytes.Equal(raw, was) {
 				return string(raw)
 			}
 		}
@@ -170,7 +175,7 @@ func hide(v any) any {
 // broken reports whether s begins like JSON arguments but can't be read.
 func broken(s string) bool {
 	_, whole := parse(s)
-	return !whole && strings.HasPrefix(strings.TrimSpace(s), "{")
+	return !whole && beginsAsJSON(s)
 }
 
 // holdsText leaves out settings such as "pin": true.

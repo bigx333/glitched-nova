@@ -127,9 +127,18 @@ func TestBrokenArgumentsWithinArgumentsAreHidden(t *testing.T) {
 	if strings.Contains(in, "hunter") || !strings.Contains(in, hidden) {
 		t.Error(in)
 	}
-	// Other texts may well begin so.
-	in, _ = Filter("Edit", false, `{"file_path":"a.js","new_string":"{ a: 1"}`, "")
-	if !strings.Contains(in, "{ a: 1") {
+	in, _ = Filter("mcp__x__call", true, `{"input":"[{\"password\":\"hunter\"}]"}`, "")
+	if strings.Contains(in, "hunter") || !strings.Contains(in, hidden) {
 		t.Error(in)
+	}
+	// Other texts may well begin so, and stay as they are.
+	for _, want := range []string{
+		`{"file_path":"a.js","new_string":"{ a: 1"}`,
+		`{"input":"{ console.log(1) }"}`,
+		`{"file_path":"a.json","new_string":"{\n  \"a\": [1, 2]\n}\n"}`,
+	} {
+		if in, _ = Filter("mcp__x__call", true, want, ""); in != want {
+			t.Errorf("%s reads %s", want, in)
+		}
 	}
 }

@@ -101,6 +101,22 @@ func TestSecretThatEndsWithABackslash(t *testing.T) {
 	}
 }
 
+func TestStreamOfASecretThatEndsWithABackslash(t *testing.T) {
+	values := map[string]string{"KEY": `pass-12345\`}
+	const in = `{"key":"pass-12345\\","b":1}`
+	for size := 1; size <= len(in); size++ {
+		got, kept := "", ""
+		for i := 0; i < len(in); i += size {
+			shown, k := Stream(kept+in[i:min(i+size, len(in))], values, false)
+			got, kept = got+shown, k
+		}
+		shown, _ := Stream(kept, values, true)
+		if got += shown; got != `{"key":"[KEY]","b":1}` {
+			t.Errorf("in pieces of %d it reads %s", size, got)
+		}
+	}
+}
+
 func TestTailThatBeginsWithinAnEscape(t *testing.T) {
 	values := map[string]string{"KEY": `start"latepassword123`}
 	for _, written := range []string{`start\"latepassword123`, `start\u0022latepassword123`, `start\\\\u0022latepassword123`} {
@@ -108,6 +124,13 @@ func TestTailThatBeginsWithinAnEscape(t *testing.T) {
 			if got := Tail(written[i:]+" failed", values); got != "[KEY] failed" {
 				t.Errorf("%q reads %q", written[i:], got)
 			}
+		}
+	}
+	emoji := map[string]string{"KEY": "start😀latepassword123"}
+	pair := `start\\\\ud83d\\\\ude00latepassword123`
+	for i := range len(pair) - minCut {
+		if got := Tail(pair[i:], emoji); got != "[KEY]" {
+			t.Errorf("%q reads %q", pair[i:], got)
 		}
 	}
 	if got := Tail("dead beef failed", values); got != "dead beef failed" {

@@ -49,9 +49,9 @@ func marshal(v any) ([]byte, error) {
 	return bytes.TrimSpace(b.Bytes()), err
 }
 
-// parse reads s if it is a whole JSON object.
+// parse reads s if it is a whole JSON object or array.
 func parse(s string) (any, bool) {
-	if !strings.HasPrefix(strings.TrimSpace(s), "{") {
+	if !beginsAsJSON(s) {
 		return nil, false
 	}
 	dec := json.NewDecoder(strings.NewReader(s))
@@ -62,6 +62,11 @@ func parse(s string) (any, bool) {
 	}
 	_, err = dec.Token()
 	return v, errors.Is(err, io.EOF)
+}
+
+func beginsAsJSON(s string) bool {
+	s = strings.TrimSpace(s)
+	return strings.HasPrefix(s, "{") || strings.HasPrefix(s, "[")
 }
 
 func next(dec *json.Decoder) (any, error) {

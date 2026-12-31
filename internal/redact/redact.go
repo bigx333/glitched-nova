@@ -73,9 +73,9 @@ func Tail(s string, values map[string]string) string {
 	return s
 }
 
-// maxEscape is the length of the longest escape that find reads, but for the
-// second half of a pair.
-const maxEscape = 1<<maxEscapes + len("u0000")
+// maxEscape is longer than what JSON writes for one character, which is up to
+// two escapes with their backslashes escaped again.
+const maxEscape = 32
 
 type secret struct{ name, value string }
 
