@@ -147,17 +147,10 @@ func NewEventSink(s *Store) *EventSink {
 // Of a thread that was deleted it records neither events, which then have no
 // Seq, nor effects: work that was still ending may commit some.
 func (e *EventSink) Commit(ctx context.Context, req CommitRequest) (CommitResult, error) {
-	if e.store.closed.Load() {
-		return CommitResult{}, ErrClosed
+	if err := e.store.lockForWrite(ctx); err != nil {
+		return CommitResult{}, err
 	}
-
-	e.store.writeMu.Lock()
 	defer e.store.writeMu.Unlock()
-
-	if e.store.closed.Load() || e.store.writer == nil {
-		return CommitResult{}, ErrClosed
-	}
-
 	return e.commitLocked(ctx, req)
 }
 

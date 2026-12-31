@@ -215,6 +215,9 @@ func (s *Server) cleanupSubagents(ctx context.Context, parent protocol.Thread, d
 		method := protocol.MethodThreadArchive
 		raw, _ := json.Marshal(protocol.ThreadToggleParams{ID: t.ID, Value: true})
 		if remove {
+			if h := peersIn(ctx)[t.HostID]; h != nil && h.done {
+				continue // The first sibling took the whole group.
+			}
 			method = protocol.MethodThreadDelete
 			child := *del
 			child.ID = t.ID

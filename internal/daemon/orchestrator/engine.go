@@ -234,6 +234,7 @@ type Engine struct {
 
 	folderUse folderUse
 
+	turns      sync.RWMutex // paused while the hub checks a deletion
 	sessionsMu sync.Mutex
 	sessions   map[string]*activeSession
 	starting   map[string]int            // Sessions that are starting, by provider.
@@ -1353,6 +1354,8 @@ func (e *Engine) SendMessage(ctx context.Context, commandID string, p protocol.M
 }
 
 func (e *Engine) sendMessageWithExistingUser(ctx context.Context, commandID string, p protocol.MessageSendParams, existingUserMsg *protocol.Message) (protocol.MessageSendResult, error) {
+	e.turns.RLock()
+	defer e.turns.RUnlock()
 	if strings.TrimSpace(p.ThreadID) == "" {
 		return protocol.MessageSendResult{}, fmt.Errorf("%w: threadId is required", store.ErrInvalidInput)
 	}
@@ -2109,7 +2112,9 @@ func (e *Engine) StopThread(ctx context.Context, commandID string, p protocol.Th
 	if cold {
 		e.subagentRunEnded(target.ID, target.ActiveRunID, protocol.RunStatusInterrupted, "")
 		e.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, target.ID, protocol.HintScopes{ThreadID: target.ID, ProjectID: target.ProjectID})
-	} else if p.Teardown && target.Subagent != nil {
+	} else if p.Teardown && target.Subagent != nil && !store.DeletingUnderHold(ctx) {
+		// A held deletion removes the run itself before the paused
+		// provider pump can record its end.
 		ending = target.ActiveRunID
 	}
 	return backgroundErr
@@ -3331,6 +3336,8 @@ func (e *Engine) executeEffect(ctx context.Context, ef store.OutboxEffect) error
 // --- Provider Session Execution & Streaming Pump ---
 
 func (e *Engine) runProviderTurnStart(ctx context.Context, p turnStartEffectPayload) error {
+	e.turns.RLock()
+	defer e.turns.RUnlock()
 	thread, cwd, err := e.threadFolder(ctx, p.ThreadID, p.CwdOverride)
 	if err != nil {
 		return err
@@ -4796,6 +4803,8 @@ func (e *Engine) nameCall(ctx context.Context, as *activeSession, ev *provider.A
 }
 
 func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev provider.AgentEvent) {
+	e.turns.RLock()
+	defer e.turns.RUnlock()
 	now := ev.Timestamp
 	if now.IsZero() {
 		now = e.nowFn()
@@ -6107,6 +6116,8 @@ func (e *Engine) releaseQueue(ctx context.Context, threadID string) {
 func (e *Engine) drainNextQueued(threadID, projectID, afterRunID string, runStopEpoch uint64, managedSubagent bool, done func(drained bool)) {
 	drained := e.endTurn(threadID)
 	go func() {
+		e.turns.RLock()
+		defer e.turns.RUnlock()
 		ctx := context.Background()
 		defer e.threadLocks.Lock(threadID)()
 		defer drained()
@@ -6194,6 +6205,8 @@ func (e *Engine) drainAfterProviderTurn(as *activeSession, runStopEpoch uint64) 
 }
 
 func (e *Engine) runProviderTurnSteer(ctx context.Context, p turnSteerEffectPayload) error {
+	e.turns.RLock()
+	defer e.turns.RUnlock()
 	// Past here a pending steer is in the session's ledger; otherwise it was
 	// re-sent or queued.
 	defer e.clearSteerMessageUnlessLedgered(ctx, p.ThreadID, p.SteerID)

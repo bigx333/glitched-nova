@@ -289,24 +289,24 @@ func TestAYesToASandboxCoversTheWorkOnIt(t *testing.T) {
 		}
 		onBox = append(onBox, th.ID)
 	}
-	beyond := subagentBeyond(t, peer, onBox[0]) // A yes to the sandbox isn't one to this.
+	beyond := subagentBeyond(t, peer, onBox[1]) // A yes to the sandbox isn't one to this.
 	var goes protocol.ThreadDeletePreviewResult
 	// One of the two alone doesn't take the sandbox, where the other has work.
-	if err := user.Call(ctx, protocol.MethodThreadDeletePreview, protocol.ThreadDeletePreviewParams{IDs: onBox[1:]}, &goes); err != nil || len(goes.Sandboxes) != 0 || len(goes.Losses) != 1 {
+	if err := user.Call(ctx, protocol.MethodThreadDeletePreview, protocol.ThreadDeletePreviewParams{IDs: onBox[:1]}, &goes); err != nil || len(goes.Sandboxes) != 0 || len(goes.Losses) != 1 {
 		t.Fatalf("the preview of one of two has %+v, %v", goes, err)
 	}
-	if _, err := user.ThreadDelete(ctx, onBox[1]); len(protocol.WorkLossesToConfirm(err)) != 1 || len(protocol.SandboxDeletesToConfirm(err)) != 0 {
+	if _, err := user.ThreadDelete(ctx, onBox[0]); len(protocol.WorkLossesToConfirm(err)) != 1 || len(protocol.SandboxDeletesToConfirm(err)) != 0 {
 		t.Fatalf("one of two: %v", err)
 	}
 	// Nor does it when the other is archived, which keeps its folder.
-	if _, err := peer.Store().SetThreadArchived(ctx, onBox[0], true); err != nil {
+	if _, err := peer.Store().SetThreadArchived(ctx, onBox[1], true); err != nil {
 		t.Fatal(err)
 	}
 	goes = protocol.ThreadDeletePreviewResult{}
-	if err := user.Call(ctx, protocol.MethodThreadDeletePreview, protocol.ThreadDeletePreviewParams{IDs: onBox[1:]}, &goes); err != nil || len(goes.Sandboxes) != 0 {
+	if err := user.Call(ctx, protocol.MethodThreadDeletePreview, protocol.ThreadDeletePreviewParams{IDs: onBox[:1]}, &goes); err != nil || len(goes.Sandboxes) != 0 {
 		t.Fatalf("the preview of one of two, the other archived, has %+v, %v", goes, err)
 	}
-	if _, err := peer.Store().SetThreadArchived(ctx, onBox[0], false); err != nil {
+	if _, err := peer.Store().SetThreadArchived(ctx, onBox[1], false); err != nil {
 		t.Fatal(err)
 	}
 	goes = protocol.ThreadDeletePreviewResult{}
@@ -323,7 +323,26 @@ func TestAYesToASandboxCoversTheWorkOnIt(t *testing.T) {
 	if _, err := os.Stat(beyond); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := user.ThreadDeleteWith(ctx, protocol.ThreadDeleteParams{ID: parent.ID, Agreed: []string{box0, goes.Losses[0].ID}}); err != nil {
+	// The last check sees new work under the second subagent. The first
+	// one must still be there when the user is asked again.
+	h := sandboxHub{t: t, ctx: ctx, hub: hub, cli: user, sbID: box.Sandbox.ID}
+	del := protocol.ThreadDeleteParams{ID: parent.ID, Agreed: []string{box0, goes.Losses[0].ID}}
+	err = h.changeAfterCopy(protocol.MethodThreadDelete, del, func() {
+		if err := os.WriteFile(filepath.Join(filepath.Dir(beyond), "new.go"), []byte("package x\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	})
+	losses := protocol.WorkLossesToConfirm(err)
+	if len(losses) != 1 || losses[0].Machine != "third" || adapter.deleteCalls.Load() != 0 {
+		t.Fatalf("new work beyond the second subagent: %v", err)
+	}
+	for _, id := range onBox {
+		if _, err := peer.Store().GetThread(ctx, id); err != nil {
+			t.Fatalf("removed %s before asking again: %v", id, err)
+		}
+	}
+	del.Agreed = append(del.Agreed, losses[0].ID)
+	if _, err := user.ThreadDeleteWith(ctx, del); err != nil {
 		t.Fatalf("asked again: %v", err)
 	}
 	if _, err := os.Stat(beyond); !os.IsNotExist(err) {

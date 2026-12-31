@@ -2248,6 +2248,7 @@ type wsQueuedWrite struct {
 }
 
 type wsConn struct {
+	deletion     atomic.Pointer[deletionHold] // owned by this connection
 	server       *Server
 	conn         *websocket.Conn
 	scope        protocol.Scope

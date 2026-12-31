@@ -3164,6 +3164,18 @@ func (s *Server) deleteThreadHere(ctx context.Context, p protocol.ThreadDeletePa
 	if err := errUnlessAgreedToAll(p, goes); err != nil {
 		return err
 	}
+	if len(goes.Sandboxes) > 0 && peersIn(ctx) == nil {
+		peers := make(deletionPeers)
+		defer peers.release()
+		ctx = peers.in(ctx)
+		goes, err = s.deletionPreview(ctx, []string{p.ID})
+		if err != nil {
+			return err
+		}
+		if err := errUnlessAgreedToAll(p, goes); err != nil {
+			return err
+		}
+	}
 	s.untrackNewbornCaptain(p.ID)
 	th, _ := s.store.GetThread(ctx, p.ID)
 	if th.Kind == protocol.ThreadKindCaptain {

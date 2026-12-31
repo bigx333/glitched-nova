@@ -116,6 +116,37 @@ func (s *Server) previewThere(ctx context.Context, hostID string, g goingOn) (re
 		d = s.planRemoteDeletion(ctx, hostID, g.threads...)
 	}
 	all := slices.Concat(d.with, g.threads)
+	if peers := peersIn(ctx); peers != nil && !(d.last && s.isOfOtherLogin(ctx, d.host)) {
+		held := peers[hostID]
+		if held == nil {
+			cli := s.hosts.ConnectedPeerClient(hostID)
+			if cli == nil && !d.last {
+				cli, err = s.hosts.PeerClient(ctx, hostID)
+				if err != nil {
+					return res, err
+				}
+			}
+			if cli != nil {
+				held, err = peers.hold(ctx, hostID, cli, all)
+				if err != nil {
+					return res, err
+				}
+				if held != nil && d.last {
+					copy := s.previewWithThreads(ctx, d.host, all)
+					held.whole = &copy
+				}
+			}
+		}
+		if held != nil {
+			if held.whole == nil {
+				return held.state.Goes.From(d.host.Name), nil
+			}
+			_, beyond := onAndBeyond(held.state.Goes)
+			res.Add(protocol.ThreadDeletePreviewResult{Sandboxes: []protocol.SandboxDeletePreview{held.whole.SandboxDeletePreview}})
+			res.Add(beyond)
+			return res, nil
+		}
+	}
 	if d.last {
 		res.Add(protocol.ThreadDeletePreviewResult{Sandboxes: []protocol.SandboxDeletePreview{s.previewWithThreads(ctx, d.host, all).SandboxDeletePreview}})
 		if !res.Sandboxes[0].OnlyRemove {
