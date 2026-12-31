@@ -1926,6 +1926,7 @@ type HostSandboxMeta struct {
 	SandboxID      string            `json:"sandboxId"`
 	SandboxState   string            `json:"sandboxState,omitempty"`
 	NeedsBootstrap bool              `json:"needsBootstrap,omitempty"` // Boat resumed outside Nova
+	SetupFailed    bool              `json:"setupFailed,omitempty"`    // The novad that answers may be an older one.
 	SettingUp      bool              `json:"settingUp,omitempty"`      // by a launch, only in host.list
 	Size           string            `json:"size,omitempty"`
 	Image          string            `json:"image,omitempty"`

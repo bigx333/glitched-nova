@@ -236,6 +236,95 @@ func (s *Server) meetSandboxes(ctx context.Context, _ time.Time) {
 	})
 }
 
+// findOldNovads finds the Boat machines where a setup by an older hub failed and
+// left the novad from before it running. Their next use sets them up again. One
+// that works is left alone until it is done. It looks once at each: a setup by
+// this hub notes itself that it failed.
+func (s *Server) findOldNovads(ctx context.Context, _ time.Time) {
+	if s.cfg.SkipSandboxBootstrap {
+		return
+	}
+	slots := make(chan struct{}, 8)
+	s.eachRunningSandbox(ctx, func(h protocol.Host) {
+		_, done := s.setupsLookedAt.Load(h.ID)
+		if h.Sandbox.ProviderID != protocol.SandboxProviderBoat || h.Status == protocol.HostStatusProvisioning ||
+			h.Sandbox.NeedsBootstrap || done && !h.Sandbox.SetupFailed {
+			return
+		}
+		slots <- struct{}{}
+		defer func() { <-slots }()
+		ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		defer cancel()
+		err := s.whileBoatRuns(ctx, h.ID, func(h protocol.Host, _ func(), _ protocol.SandboxInstance, exec sandboxExec) error {
+			left := h.Sandbox.SetupFailed // Its last use left it alone, as it worked.
+			if h.Sandbox.NeedsBootstrap {
+				return nil
+			}
+			if !left {
+				var err error
+				if left, err = sandbox.OldNovadLeft(exec); err != nil {
+					return err
+				}
+			}
+			if left {
+				if works, err := s.novadWorks(ctx, h.ID); err != nil || works {
+					return err // The next pass looks again.
+				}
+				slog.Info("an older novad runs in a sandbox after a failed setup", "host", h.ID)
+				s.noteSetupFailed(ctx, h.ID)
+			}
+			s.setupsLookedAt.Store(h.ID, true)
+			return nil
+		})
+		if err != nil {
+			slog.Warn("look at the setup of a sandbox", "host", h.ID, "err", client.WithoutURLSecrets(err.Error()))
+		}
+	})
+}
+
+type sandboxExec = func(protocol.SandboxExecParams) (protocol.SandboxExecResult, error)
+
+// whileBoatRuns calls do with the current record of a Boat machine, if Boat says
+// that it runs now, and keeps the hub from stopping it or setting it up until do
+// returns. It never wakes one.
+func (s *Server) whileBoatRuns(ctx context.Context, hostID string, do func(h protocol.Host, disconnect func(), inst protocol.SandboxInstance, exec sandboxExec) error) (err error) {
+	s.hosts.WithHostLock(ctx, hostID, func(disconnect func()) {
+		var h protocol.Host
+		if h, err = s.store.GetHost(ctx, hostID); err != nil || h.Sandbox == nil {
+			return
+		}
+		id := h.Sandbox.SandboxID
+		// Same lock order as Connect -> wakeSandboxHost.
+		unlock := s.sandboxLifecycleLocks.Lock(id)
+		defer unlock()
+		if h, err = s.store.GetHost(ctx, hostID); err != nil || !h.Enabled || h.Sandbox == nil ||
+			h.Sandbox.SandboxState != sandbox.StateRunning || h.Status == protocol.HostStatusStopped {
+			return
+		}
+		checkCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		inst, gerr := s.sandboxes.Get(checkCtx, h.Sandbox.ProviderID, id)
+		cancel()
+		if gerr != nil || inst.State != sandbox.StateRunning {
+			err = gerr // The idle pass records what became of it.
+			return
+		}
+		inst.HostID = hostID
+		err = do(h, disconnect, inst, func(p protocol.SandboxExecParams) (protocol.SandboxExecResult, error) {
+			return s.sandboxes.Exec(ctx, h.Sandbox.ProviderID, id, p)
+		})
+	})
+	return err
+}
+
+// novadWorks reports whether a sandbox's novad has something that a restart
+// would end.
+func (s *Server) novadWorks(ctx context.Context, hostID string) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	health, err := s.hosts.ProbeHostHealth(ctx, hostID)
+	return err == nil && (health.ActiveRuns > 0 || health.ActiveTerminals > 0), err
+}
+
 // A websocket may still look connected after Boat starts archiving. Confirm
 // the state before the first remote RPC, never replay a possibly delivered turn.
 func (s *Server) prepareMessageHost(ctx context.Context, hostID string) error {
