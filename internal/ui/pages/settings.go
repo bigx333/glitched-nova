@@ -516,7 +516,7 @@ func settingsSectionSubtitle(section string) string {
 	case "instructions":
 		return "Global AGENTS.md / CLAUDE.md instructions prepended before the first turn."
 	case "threads":
-		return "Automatic title generation, idle archival policy, and subagent concurrency."
+		return "How threads open and get their titles."
 	case "git":
 		return "GPG signing, branch prefixes, and PR defaults."
 	case "issue-states":
@@ -1750,6 +1750,7 @@ func defaultShortcutsCatalog() []protocol.ShortcutBinding {
 		{Action: "files.search", Keys: "Cmd+Shift+F", Category: "Panes", Label: "Search Workspace Files"},
 		{Action: state.ActionRequestAllow, Keys: "Cmd+Enter", Category: "Approvals", Label: "Allow Pending Request"},
 		{Action: state.ActionComposerSubmitAndNext, Keys: "Cmd+Enter", Category: "Composer", Label: "Send & Next Thread"},
+		{Action: state.ActionComposerSubmitOther, Keys: "Cmd+Shift+Enter", Category: "Composer", Label: "Steer Instead of Queue, or Queue Instead of Steer"},
 	}
 }
 
@@ -2244,6 +2245,22 @@ func (p *Pages) renderSettingsProvidersModels(st *state.AppState, q func() strin
 					} else {
 						st.Preferences.BusyDelivery = ""
 					}
+					persistPrefs(st)
+				})
+		})
+
+		enterSig := prefIntSignal(st, func() int {
+			if st.Preferences.EnterNewLine {
+				return 1
+			}
+			return 0
+		})
+		settingRowItem("mod-enter-key", "Enter in the message field", "Shift+Enter does the other one.", "enter return shift send new line newline message keyboard", q, pal, func() {
+			setSegmented(enterSig, "Sends", "New line").
+				Key("set-enter-key").
+				Label("Enter in the message field").
+				OnChange(func() {
+					st.Preferences.EnterNewLine = enterSig.Peek() == 1
 					persistPrefs(st)
 				})
 		})
@@ -2785,6 +2802,13 @@ func (p *Pages) renderSettingsThreads(st *state.AppState, q func() string, pal *
 				return st.Preferences.SwitchExistingTab
 			}, func(v bool) {
 				st.Preferences.SwitchExistingTab = v
+			})
+		})
+		settingRowItem("th-titles", "Write thread titles", "A small model of the thread's own provider writes a short title from the first message of a new thread. Titles that you give are kept. When off, the title is the start of the message.", "title name rename thread automatic model haiku", q, pal, func() {
+			prefSwitch(st, "set-written-titles", "Write thread titles", func() bool {
+				return st.Preferences.WrittenTitlesEnabled()
+			}, func(v bool) {
+				st.Preferences.WrittenTitles = &v
 			})
 		})
 	})

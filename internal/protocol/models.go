@@ -442,6 +442,9 @@ type Thread struct {
 	// AsksCaptain is set while the last that a crew thread told its Captain is a
 	// question without an answer.
 	AsksCaptain bool `json:"asksCaptain,omitempty"`
+	// AnsweredAt is when a run of the user last completed or failed, by the clock
+	// of its machine. Crew has none. The hub sets UnreadCount by it.
+	AnsweredAt *time.Time `json:"answeredAt,omitempty"`
 	ActiveRunID     string            `json:"activeRunId,omitempty"`
 	ProviderID      string            `json:"providerId,omitempty"`
 	ModelID         string            `json:"modelId,omitempty"`
@@ -724,9 +727,21 @@ type RuntimeRequest struct {
 	// RawInput says that Title and Description may have the tool's input as
 	// it is, such as a command or a file's content.
 	RawInput   bool                      `json:"rawInput,omitempty"`
+	// Files are the changes that a pending request asks for, as far as the
+	// agent program tells them.
+	Files      []RequestedFile           `json:"files,omitempty"`
 	Resolution *RuntimeRequestResolution `json:"resolution,omitempty"`
 	CreatedAt   time.Time                 `json:"createdAt"`
 	ResolvedAt  *time.Time                `json:"resolvedAt,omitempty"`
+}
+
+// RequestedFile is a change of a file that waits for a yes. Its Patch has only the
+// hunks. It was cut if Truncated, while Additions and Deletions count the whole.
+type RequestedFile struct {
+	DiffFile
+	Note string `json:"note,omitempty"`
+	// Partial says that the patch leaves something out, which Note tells.
+	Partial bool `json:"partial,omitempty"`
 }
 
 // CountedRequestID reports whether an agent counted up to id, as Codex and ACP
@@ -1601,6 +1616,9 @@ type AppPreferences struct {
 	CompactBeforeExpire    *bool   `json:"compactBeforeExpire,omitempty"`
 	CheckCLIUpdates        *bool   `json:"checkCliUpdates,omitempty"`
 	PromptSuggestions      *bool   `json:"promptSuggestions,omitempty"`
+	// WrittenTitles has a small model of a new thread's provider write its title.
+	// On unless set to false.
+	WrittenTitles *bool `json:"writtenTitles,omitempty"`
 	// AutoResumeAfterLimit sends "continue" to a thread whose run failed on a
 	// provider usage limit once that limit resets. On unless set to false.
 	AutoResumeAfterLimit *bool `json:"autoResumeAfterLimit,omitempty"`
@@ -1633,6 +1651,7 @@ type AppPreferences struct {
 	DefaultEffort       ReasoningEffort  `json:"defaultEffort,omitempty"`
 	DefaultPermissions  PermissionMode   `json:"defaultPermissions,omitempty"`
 	BusyDelivery        string           `json:"busyDelivery"` // "" (steer when supported) | "queue"; no omitempty: settings are merge patches, so "" must be sent to switch back
+	EnterNewLine        bool             `json:"enterNewLine"` // Enter starts a new line, and Shift+Enter sends
 	GlobalInstructions  string           `json:"globalInstructions"`
 	CaptainPrompt       string           `json:"captainPrompt"`
 	CrewPrompt          string           `json:"crewPrompt"`
@@ -1730,6 +1749,11 @@ func (p AppPreferences) CompactBeforeExpireEnabled() bool {
 // are enabled (defaults to true when unset).
 func (p AppPreferences) CheckCLIUpdatesEnabled() bool {
 	return p.CheckCLIUpdates == nil || *p.CheckCLIUpdates
+}
+
+// WrittenTitlesEnabled reports whether a model writes the titles of new threads.
+func (p AppPreferences) WrittenTitlesEnabled() bool {
+	return p.WrittenTitles == nil || *p.WrittenTitles
 }
 
 // PromptSuggestionsEnabled reports whether ghost prompt prediction suggestions
@@ -1928,7 +1952,7 @@ type HostSandboxMeta struct {
 	ProviderID     SandboxProviderID `json:"providerId"`
 	SandboxID      string            `json:"sandboxId"`
 	SandboxState   string            `json:"sandboxState,omitempty"`
-	NeedsBootstrap bool              `json:"needsBootstrap,omitempty"` // Boat resumed outside Nova
+	NeedsBootstrap bool              `json:"needsBootstrap,omitempty"` // The next use has to look at novad. Only who holds the lifecycle lock clears it.
 	SetupFailed    bool              `json:"setupFailed,omitempty"`    // The novad that answers may be an older one.
 	SettingUp      bool              `json:"settingUp,omitempty"`      // by a launch, only in host.list
 	Size           string            `json:"size,omitempty"`

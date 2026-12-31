@@ -30,7 +30,7 @@ const threadSelectCols = `
 	t.speed, t.disposition, t.snoozed_until, t.cache_expires, t.last_turn_ended_at, t.access_before_plan,
 	COALESCE((SELECT NULLIF(json_extract(value_json, '$.defaultPermissions'), '') FROM settings WHERE key = '` + settingKeyPreferences + `'), 'supervised'),
 	COALESCE((SELECT r.status || ' ' || r.started_at FROM runs r WHERE r.thread_id = t.id ORDER BY r.ordinal DESC LIMIT 1), ''),
-	EXISTS (SELECT 1 FROM queued_messages q WHERE q.thread_id = t.id)`
+	EXISTS (SELECT 1 FROM queued_messages q WHERE q.thread_id = t.id), t.answered_at`
 
 // --- Threads ---
 
@@ -117,7 +117,7 @@ func (s *Store) createThread(ctx context.Context, p protocol.ThreadCreateParams,
 				)`,
 				Args: []any{
 					id, code, string(kind), nullString(p.ProjectID), nullString(p.ParentThreadID), nullString(p.CaptainID),
-					title, boolToInt(p.Title != ""), captainMetaJSON, nullString(p.FolderID),
+					title, boolToInt(p.Title != "" && title != "New Thread"), captainMetaJSON, nullString(p.FolderID),
 					string(protocol.ThreadStatusIdle), p.ProviderID, p.ModelID,
 					string(p.Effort), string(p.PermissionMode), p.WorktreePath, p.WorktreeMode, p.BaseBranch,
 					nowNS, nowNS, strings.TrimSpace(p.HostID),
@@ -467,6 +467,8 @@ func (s *Store) updateThread(ctx context.Context, p protocol.ThreadUpdateParams,
 		}
 		if p.TitleCustom != nil {
 			thr.TitleCustom = *p.TitleCustom
+		} else if p.Title != nil {
+			thr.TitleCustom = true // Whoever names a thread has chosen the name.
 		}
 		if p.FolderID != nil {
 			thr.FolderID = *p.FolderID
@@ -676,6 +678,19 @@ func (s *Store) UpdateThreadWorktree(ctx context.Context, threadID, worktreePath
 	return nil
 }
 
+// RetitleThread gives a thread a title that nobody chose, if its title hasn't
+// changed since th was read, nor who chose it. It reports whether it did.
+func (s *Store) RetitleThread(ctx context.Context, th protocol.Thread, title string) (bool, error) {
+	results, err := s.WriteTx(ctx, []sqlite.Statement{{
+		SQL:  `UPDATE threads SET title = ?, title_custom = 0, updated_at = ? WHERE id = ? AND title = ? AND title_custom = ?`,
+		Args: []any{ThreadTitle(title), timeToInt64(nowUTC()), th.ID, th.Title, boolToInt(th.TitleCustom)},
+	}})
+	if err != nil {
+		return false, err
+	}
+	return len(results) > 0 && results[0].Changes > 0, nil
+}
+
 // UpdateThreadBranch records the branch of the folder that th works in. It returns
 // ErrNotFound if the thread has moved to another folder since th was read.
 func (s *Store) UpdateThreadBranch(ctx context.Context, th protocol.Thread, branch string) error {
@@ -693,23 +708,42 @@ func (s *Store) UpdateThreadBranch(ctx context.Context, th protocol.Thread, bran
 	return nil
 }
 
-// UpdateThreadDiffStat stores the latest diff summary on a thread.
-func (s *Store) UpdateThreadDiffStat(ctx context.Context, threadID string, stat *protocol.DiffStat) error {
-	raw, err := marshalOptionalJSON(stat)
+// otherUncommitted is of the threads of this machine that work in the folder ?2,
+// their own or their project's, and have another diff stat than ?1. No thread
+// without one, which ?3 stands for, has another if nothing changed.
+const otherUncommitted = `(worktree_path = ?2 OR worktree_path = '' AND project_id IN (SELECT id FROM projects WHERE root_path = ?2))
+	AND id NOT IN (SELECT thread_id FROM subagent_peers) AND COALESCE(diff_stat_json, ?3) != ?1`
+
+// SetUncommitted stores how much is uncommitted in the folder dir for its threads. It
+// reports whether that is news for any of them.
+func (s *Store) SetUncommitted(ctx context.Context, dir string, stat protocol.DiffStat) (bool, error) {
+	raw, err := marshalOptionalJSON(&stat)
+	if err != nil || dir == "" {
+		return false, err
+	}
+	// The times stay: the threads didn't do anything.
+	results, err := s.WriteTx(ctx, []sqlite.Statement{{
+		SQL:  `UPDATE threads SET diff_stat_json = ?1 WHERE ` + otherUncommitted,
+		Args: []any{raw, dir, noDiffStat},
+	}})
 	if err != nil {
-		return err
+		return false, err
 	}
-	results, err := s.WriteTx(ctx, []sqlite.Statement{
-		{SQL: `UPDATE threads SET diff_stat_json = ?, updated_at = ? WHERE id = ?`, Args: []any{raw, timeToInt64(nowUTC()), threadID}},
-	})
-	if err != nil {
-		return err
-	}
-	if len(results) == 0 || results[0].Changes == 0 {
-		return ErrNotFound
-	}
-	return nil
+	return len(results) > 0 && results[0].Changes > 0, nil
 }
+
+// UncommittedIs reports whether all threads of the folder dir have stat.
+func (s *Store) UncommittedIs(ctx context.Context, dir string, stat protocol.DiffStat) (bool, error) {
+	raw, err := marshalOptionalJSON(&stat)
+	if err != nil {
+		return false, err
+	}
+	rows, err := s.readQuery(ctx, `SELECT 1 FROM threads WHERE `+otherUncommitted+` LIMIT 1`, raw, dir, noDiffStat)
+	return err == nil && len(rows.Values) == 0, err
+}
+
+// noDiffStat is a diff_stat_json that counts nothing, as a thread without one.
+var noDiffStat = func() string { raw, _ := json.Marshal(protocol.DiffStat{}); return string(raw) }()
 
 // UpdateThreadContextUsage stores context window consumption metadata on a thread.
 func (s *Store) UpdateThreadContextUsage(ctx context.Context, threadID string, usage *protocol.ContextUsage) error {
@@ -873,24 +907,6 @@ func (s *Store) SetThreadSettled(ctx context.Context, id string, settled bool) (
 	return s.GetThread(ctx, id)
 }
 
-// MarkThreadRead marks a thread read (unreadCount=0) or unread (unreadCount>=1).
-func (s *Store) MarkThreadRead(ctx context.Context, id string, unread bool) (protocol.Thread, error) {
-	count := 0
-	if unread {
-		count = 1
-	}
-	results, err := s.WriteTx(ctx, []sqlite.Statement{
-		{SQL: `UPDATE threads SET unread_count = ?, updated_at = ? WHERE id = ?`, Args: []any{count, timeToInt64(nowUTC()), id}},
-	})
-	if err != nil {
-		return protocol.Thread{}, err
-	}
-	if len(results) == 0 || results[0].Changes == 0 {
-		return protocol.Thread{}, ErrNotFound
-	}
-	return s.GetThread(ctx, id)
-}
-
 // DeleteThread permanently removes a thread, see deleteThreads.
 func (s *Store) DeleteThread(ctx context.Context, id string) error {
 	n, err := s.deleteThreads(ctx, []string{id})
@@ -927,6 +943,7 @@ func (s *Store) deleteThreads(ctx context.Context, ids []string) (int64, error) 
 					sqlite.Statement{SQL: `DELETE FROM effect_outbox WHERE thread_id=?`, Args: []any{tid}},
 					freeCrew(`captain_id = ?`, tid),
 					sqlite.Statement{SQL: `DELETE FROM env_vars WHERE scope=? AND scope_id=?`, Args: []any{string(protocol.EnvScopeThread), tid}},
+					sqlite.Statement{SQL: `DELETE FROM thread_reads WHERE thread_id=?`, Args: []any{tid}},
 					sqlite.Statement{SQL: `DELETE FROM threads WHERE id=?`, Args: []any{tid}},
 				)
 			}
@@ -993,34 +1010,6 @@ func (s *Store) BulkArchiveThreads(ctx context.Context, ids []string, archived b
 // deleteThreads.
 func (s *Store) BulkDeleteThreads(ctx context.Context, ids []string) (int64, error) {
 	return s.deleteThreads(ctx, ids)
-}
-
-// BulkMarkThreadsRead marks multiple threads read or unread in one transaction.
-func (s *Store) BulkMarkThreadsRead(ctx context.Context, ids []string, unread bool) (int64, error) {
-	if len(ids) == 0 {
-		return 0, nil
-	}
-	count := 0
-	if unread {
-		count = 1
-	}
-	nowNS := timeToInt64(nowUTC())
-	stmts := make([]sqlite.Statement, 0, len(ids))
-	for _, id := range ids {
-		stmts = append(stmts, sqlite.Statement{
-			SQL:  `UPDATE threads SET unread_count = ?, updated_at = ? WHERE id = ?`,
-			Args: []any{count, nowNS, id},
-		})
-	}
-	results, err := s.WriteTx(ctx, stmts)
-	if err != nil {
-		return 0, err
-	}
-	var total int64
-	for _, r := range results {
-		total += r.Changes
-	}
-	return total, nil
 }
 
 // BulkAssignFolder assigns multiple threads to a folder (or clears folder when folderID == "").
@@ -1891,7 +1880,11 @@ func (s *Store) UpdateRunStatus(ctx context.Context, id string, status protocol.
 			if managed {
 				stmts = append(stmts, subagentRunEnd(threadID, id, status, errMsg, nowNS)...)
 			} else if status == protocol.RunStatusCompleted || status == protocol.RunStatusFailed {
-				stmts = append(stmts, untoldRunEnd(threadID, id, nowNS))
+				answeredAt := nowNS
+				if completedAt != nil {
+					answeredAt = completedAt.UnixNano()
+				}
+				stmts = append(stmts, untoldRunEnd(threadID, id, nowNS), threadAnswered(threadID, id, answeredAt))
 			}
 		}
 
@@ -3016,18 +3009,22 @@ func (s *Store) CreateRuntimeRequestAs(ctx context.Context, req protocol.Runtime
 	if err != nil {
 		return protocol.RuntimeRequest{}, err
 	}
+	filesJSON, err := marshalOptionalJSON(req.Files)
+	if err != nil {
+		return protocol.RuntimeRequest{}, err
+	}
 
 	_, err = s.WriteTx(ctx, []sqlite.Statement{
 		{
 			SQL: `INSERT INTO runtime_requests (
 				id, thread_id, run_id, tool_call_id, kind, status, title, description,
 				tool_name, command, target_path, env_file, questions_json, env_fields_json, resolution_json,
-				created_at, resolved_at, answer_state, reason, once_only, raw_input
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				created_at, resolved_at, answer_state, reason, once_only, raw_input, files_json
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			Args: []any{
 				req.ID, req.ThreadID, req.RunID, req.ToolCallID, string(req.Kind), string(req.Status),
 				req.Title, req.Description, req.ToolName, req.Command, req.TargetPath, req.EnvFile,
-				qJSON, envJSON, resJSON, timeToInt64(req.CreatedAt), nullTime(req.ResolvedAt), string(answer), req.Reason, boolToInt(req.OnceOnly), boolToInt(req.RawInput),
+				qJSON, envJSON, resJSON, timeToInt64(req.CreatedAt), nullTime(req.ResolvedAt), string(answer), req.Reason, boolToInt(req.OnceOnly), boolToInt(req.RawInput), filesJSON,
 			},
 		},
 		{
@@ -3072,7 +3069,7 @@ func listRuntimeRequestsConn(ctx context.Context, db *sqlite.DB, p protocol.Requ
 		where = append(where, "status = ?")
 		args = append(args, string(p.Status))
 	}
-	query := `SELECT `+requestColumns+` FROM runtime_requests`
+	query := `SELECT ` + requestColumns + ` FROM runtime_requests`
 	if len(where) > 0 {
 		query += " WHERE " + strings.Join(where, " AND ")
 	}
@@ -3199,6 +3196,10 @@ func scanRuntimeRequest(r []any) protocol.RuntimeRequest {
 		if unmarshalJSONString(res, &rr) == nil {
 			req.Resolution = &rr
 		}
+	}
+	// Nobody decides on an answered one any more, and a thread can have many.
+	if f := asString(r[20]); f != "" && req.Status == protocol.RequestStatusPending {
+		_ = unmarshalJSONString(f, &req.Files)
 	}
 	return req
 }
@@ -3624,6 +3625,9 @@ func scanThread(r []any) protocol.Thread {
 				thr.WaitingMessage = protocol.MessageComing
 			}
 		}
+	}
+	if len(r) > 43 {
+		thr.AnsweredAt = asTimePtr(r[43])
 	}
 	return thr
 }

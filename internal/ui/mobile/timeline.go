@@ -92,7 +92,7 @@ func buildChatRows(st *state.AppState, opened map[string]bool, threadID string) 
 			if len(e.Items) > 0 { // a subagent
 				add(e.Key, chatRow{entry: e})
 			} else {
-				add(rowThinking, chatRow{})
+				add(rowThinking+e.Title, chatRow{entry: e})
 			}
 		case timeline.KindBackgroundMarker:
 			add(rowBackground, chatRow{})
@@ -199,6 +199,12 @@ func renderChatRows(st *state.AppState, s *Shell, threadID string, rows *ui.Memo
 				}
 				// The gap above a row is its own: the calls of a group have none.
 				ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(ScreenMargin, 0, 0, 0)).Children(func() {
+					if row.entry.Kind == timeline.KindWaitingMarker && len(row.entry.Items) == 0 {
+						ui.Row().Key("mobile-thinking").Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Padding(2, 0)).Children(func() {
+							theme.WorkingSign(row.entry.Title, "", typeScale[Meta].Size)
+						})
+						return
+					}
 					switch k {
 					case rowReplyActions:
 						renderMobileReplyActions(st, s, "m-reply-actions-"+threadID, threadID, func() []protocol.ReplyAction {
@@ -211,11 +217,6 @@ func renderChatRows(st *state.AppState, s *Shell, threadID string, rows *ui.Memo
 							if pl := st.PendingLaunch(threadID); pl != nil {
 								renderMobileSetupProgressCard(st, s, theme.Current(), pl)
 							}
-						})
-						return
-					case rowThinking:
-						ui.Row().Key("mobile-thinking").Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Padding(2, 0)).Children(func() {
-							theme.WorkingSign(state.WorkingTitle, "", typeScale[Meta].Size)
 						})
 						return
 					case rowNeedsYou:

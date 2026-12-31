@@ -11,6 +11,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/panes"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
 )
@@ -105,6 +106,7 @@ func (s *Shell) leaveTakeovers(st *state.AppState) {
 	clear(s.clarifyOtherSigs)
 	clear(s.TakeoverShown)
 	clear(s.TakeoverMinimized)
+	clear(s.takeoverAllFiles)
 }
 
 // takeovers returns the requests that threadID's chat shows, and the place of the
@@ -238,6 +240,19 @@ func mobileTakeoverMinimizeButton(s *Shell, p theme.Palette, threadID, reqID str
 	})
 }
 
+// allFiles says whether a request's card shows all of its changes.
+func (s *Shell) allFiles(reqID string) *ui.Signal[bool] {
+	sig := s.takeoverAllFiles[reqID]
+	if sig == nil {
+		if s.takeoverAllFiles == nil {
+			s.takeoverAllFiles = make(map[string]*ui.Signal[bool])
+		}
+		sig = ui.NewSignal(false)
+		s.takeoverAllFiles[reqID] = sig
+	}
+	return sig
+}
+
 func renderPermissionTakeover(st *state.AppState, s *Shell, p theme.Palette, threadID string, req protocol.RuntimeRequest) {
 	title := nonEmpty(req.Title, "Permission required")
 	reqID := req.Key()
@@ -268,7 +283,17 @@ func renderPermissionTakeover(st *state.AppState, s *Shell, p theme.Palette, thr
 		if req.Reason != "" {
 			Label(Body, state.RequestReason(req), theme.Roles.Text)
 		}
-		if req.Command != "" || req.TargetPath != "" {
+		all := s.allFiles(req.Key())
+		if len(req.Files) > 0 {
+			panes.RenderRequestedFiles("perm-"+req.Key(), req.Files, all.Get, panes.RequestedFilesLook{
+				Path:     func(text string, col mygostyle.Color) ui.Element { return Label(Mono, text, col) },
+				Note:     func(text string, col mygostyle.Color) ui.Element { return Label(Meta, text, col) },
+				FontSize: max(st.Preferences.CodeFontSize, 12),
+				Lines:    panes.RequestedLinesPhone,
+			})
+		}
+		target := state.RequestTarget(req)
+		if req.Command != "" || target != "" {
 			// The whole command shows: the takeover area scrolls a tall card.
 			ui.Column().
 				Style(
@@ -282,11 +307,26 @@ func renderPermissionTakeover(st *state.AppState, s *Shell, p theme.Palette, thr
 					if req.Command != "" {
 						Label(Mono, req.Command, theme.Roles.Text)
 					}
-					if req.TargetPath != "" {
-						Label(Mono, "Target: "+req.TargetPath, theme.Roles.TextMuted)
+					if target != "" {
+						Label(Mono, "Target: "+target, theme.Roles.TextMuted)
 					}
 				})
 		}
+		ui.DynamicOn(all.Get, func(shown bool) {
+			cut, more := panes.RequestedFilesCut(req.Files, panes.RequestedLinesPhone, shown)
+			if cut == "" {
+				return
+			}
+			ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Gap(8)).Children(func() {
+				Label(Meta, cut, theme.Roles.Text).Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0))
+				if more {
+					Button("perm-all-"+reqID, ButtonSpec{Compact: true, Label: "Show all"}).OnClick(func() {
+						mygo.Haptics.Selection()
+						all.Set(true)
+					})
+				}
+			})
+		})
 
 		ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(8)).Children(func() {
 			guard(Button("perm-allow-"+reqID, ButtonSpec{Variant: ButtonPrimary, Label: "Allow once"}), answer("allow")).
