@@ -20,6 +20,7 @@ const (
 	MethodProjectGet          = "project.get"
 	MethodProjectCreate       = "project.create"
 	MethodProjectUpdate       = "project.update"
+	MethodProjectSetFolder    = "project.setFolder"
 	MethodProjectDelete       = "project.delete"
 	MethodProjectRestore      = "project.restore"
 	MethodProjectFindCheckout = "project.findCheckouts"
@@ -540,6 +541,13 @@ type ProjectUpdateParams struct {
 	LogoPath      *string `json:"logoPath,omitempty"`
 }
 
+// ProjectSetFolderParams names the folder that a project's own was moved to, on
+// the machine that has the project.
+type ProjectSetFolderParams struct {
+	ID       string `json:"id"`
+	RootPath string `json:"rootPath"`
+}
+
 type ProjectFindCheckoutsParams struct {
 	HostID      string   `json:"hostId,omitempty"`
 	SearchRoots []string `json:"searchRoots,omitempty"`
@@ -618,6 +626,7 @@ type ProjectInspectDirResult struct {
 	RemoteURL              string   `json:"remoteUrl,omitempty"`
 	Branch                 string   `json:"branch,omitempty"`
 	DefaultBranch          string   `json:"defaultBranch,omitempty"`
+	CutOffWorktrees        int      `json:"cutOffWorktrees,omitempty"` // The user's own that lost the repository when it moved here.
 	DetectedStack          []string `json:"detectedStack,omitempty"`
 	SuggestedInstallScript string   `json:"suggestedInstallScript,omitempty"`
 	SuggestedRunScript     string   `json:"suggestedRunScript,omitempty"`

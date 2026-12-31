@@ -854,7 +854,7 @@ func (s *Server) unsettledStart(ctx context.Context, l store.CrewLink) error {
 func (s *Server) createCrewElsewhere(ctx context.Context, p protocol.LaunchStartParams) (_ protocol.Thread, err error) {
 	c, t := *p.Crew, *p.Thread
 	hostID := t.HostID
-	defer func() { err = s.withoutAddress(context.WithoutCancel(ctx), hostID, err) }()
+	defer func() { err = s.asUnreached(hostID, err) }()
 	captain, err := s.captain(ctx, c.CaptainID)
 	if err != nil {
 		return protocol.Thread{}, fmt.Errorf("the Captain: %w", err)

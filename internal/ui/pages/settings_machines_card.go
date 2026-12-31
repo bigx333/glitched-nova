@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/egoist/mygo/style"
@@ -62,7 +61,7 @@ func (p *Pages) renderMachinesCard(st *state.AppState, q func() string, pal *ui.
 			}
 			if !hasRemote {
 				ui.Row().Key("mach-empty").Style(style.Width(style.Fill), style.Padding(theme.Space12, theme.Space16)).Children(func() {
-					theme.Small.Apply(ui.Text("No remote machines yet. Add a computer running novad over Tailscale, direct URL, or SSH — any machine can serve as your Hub.")).
+					theme.Small.Apply(ui.Text("No remote machines yet. Add a computer running novad over Tailscale or direct URL — any machine can serve as your Hub.")).
 						Style(style.TextColor(func() style.Color { return pal.Get().TextSecondary }))
 				})
 			}
@@ -118,7 +117,7 @@ func (ss *settingsPageState) setMachineStatus(msg string, isErr bool) {
 func (ss *settingsPageState) resetMachineDraft() {
 	for _, sig := range []*ui.Signal[string]{
 		ss.MachineDraftName, ss.MachineDraftAddress, ss.MachineDraftPairCode, ss.MachineDraftToken,
-		ss.MachineDraftTokenHeader, ss.MachineDraftSSHTarget, ss.MachineDraftSSHPort, ss.MachineDraftRemotePort,
+		ss.MachineDraftTokenHeader,
 	} {
 		sig.Set("")
 	}
@@ -309,7 +308,6 @@ func (p *Pages) useMachineAsHub(st *state.AppState, e state.MachineEntry) {
 		return
 	}
 	if e.HubID == "" {
-		ss.AddMachineMode.Set(0)
 		ss.MachineDraftName.Set(e.Name)
 		ss.MachineDraftAddress.Set(e.Address)
 		ss.MachineDraftPairCode.Set("")
@@ -482,58 +480,40 @@ func (p *Pages) renderAddMachineForm(st *state.AppState, pal *ui.Memo[theme.Pale
 	ui.Column().Key("mach-add-form").
 		Style(style.Width(style.Fill), style.Padding(theme.Space12, theme.Space16), style.Background(func() style.Color { return pal.Get().Hover }), style.Gap(theme.Space8)).
 		Children(func() {
-			setLine(theme.Space8).Style(style.Justify(style.SpaceBetween)).Children(func() {
-				theme.BodyStrong.Apply(ui.Text("Add machine")).Style(style.TextColor(style.Palette.Text))
-				setSegmented(ss.AddMachineMode, "Direct / Tailscale", "SSH").Key("mach-add-mode").Label("Connection mode")
-			})
+			theme.BodyStrong.Apply(ui.Text("Add machine")).Style(style.TextColor(style.Palette.Text))
 
-			ui.Show(func() bool { return ss.AddMachineMode.Get() == 0 }, func() {
+			row(func() {
+				setField(ss.MachineDraftAddress).Placeholder("https://my-machine.tailnet:28480").Key("mach-dir-addr").Label("Machine address").Style(style.Grow(1))
+				setField(ss.MachineDraftName).Placeholder("my-machine (optional)").Key("mach-dir-name").Label("Machine name").Style(style.Width(170))
+			})
+			row(func() {
+				setSegmented(ss.MachineAuthMode, "Pair with code", "Bearer token").Key("mach-auth-mode").Label("Auth mode")
+			})
+			ui.Show(func() bool { return ss.MachineAuthMode.Get() == 0 }, func() {
+				setForget(ss.MachineDraftPairCode)
 				row(func() {
-					setField(ss.MachineDraftAddress).Placeholder("https://my-machine.tailnet:28480").Key("mach-dir-addr").Label("Machine address").Style(style.Grow(1))
-					setField(ss.MachineDraftName).Placeholder("my-machine (optional)").Key("mach-dir-name").Label("Machine name").Style(style.Width(170))
-				})
-				row(func() {
-					setSegmented(ss.MachineAuthMode, "Pair with code", "Bearer token").Key("mach-auth-mode").Label("Auth mode")
-				})
-				ui.Show(func() bool { return ss.MachineAuthMode.Get() == 0 }, func() {
-					setForget(ss.MachineDraftPairCode)
-					row(func() {
-						setField(ss.MachineDraftPairCode).Placeholder("NOVA-XXXX-XXXX").Key("mach-dir-pair").Label("Pairing code").Style(style.Grow(1))
-					})
-				}, func() {
-					setForget(ss.MachineDraftToken)
-					row(func() {
-						setField(ss.MachineDraftToken).Password(true).Placeholder("Bearer token").Key("mach-dir-tok").Label("Bearer token").Style(style.Grow(1))
-						setField(ss.MachineDraftTokenHeader).Placeholder("Token header (optional)").Key("mach-dir-tok-hdr").Label("Token header").Style(style.Width(190))
-					})
-				})
-				setLine(theme.Space8).Style(style.Justify(style.SpaceBetween)).Children(func() {
-					ui.Box().Style(style.Grow(1)).Children(func() {
-						ui.Show(func() bool { return ss.HubStatusMessage.Get() != "" }, func() {
-							theme.Small.Apply(ui.Text(ss.HubStatusMessage.Get)).Style(style.TextColor(func() style.Color {
-								if ss.HubStatusIsError.Get() {
-									return pal.Get().Danger
-								}
-								return pal.Get().Success
-							}))
-						})
-					})
-					setActions().Children(func() {
-						p.renderAddMachineButtons(st)
-					})
+					setField(ss.MachineDraftPairCode).Placeholder("NOVA-XXXX-XXXX").Key("mach-dir-pair").Label("Pairing code").Style(style.Grow(1))
 				})
 			}, func() {
+				setForget(ss.MachineDraftToken)
 				row(func() {
-					setField(ss.MachineDraftName).Placeholder("Name (e.g. linux-box)").Key("mach-ssh-name").Label("Machine name").Style(style.Width(180))
-					setField(ss.MachineDraftSSHTarget).Placeholder("user@host").Key("mach-ssh-target").Label("SSH target").Style(style.Grow(1))
+					setField(ss.MachineDraftToken).Password(true).Placeholder("Bearer token").Key("mach-dir-tok").Label("Bearer token").Style(style.Grow(1))
+					setField(ss.MachineDraftTokenHeader).Placeholder("Token header (optional)").Key("mach-dir-tok-hdr").Label("Token header").Style(style.Width(190))
 				})
-				row(func() {
-					setField(ss.MachineDraftSSHPort).Placeholder(phoneText("22", "SSH port (22)")).Key("mach-ssh-port").Label("SSH port").Style(style.Width(120))
-					setField(ss.MachineDraftRemotePort).Placeholder(phoneText("28480", "Remote port (28480)")).Key("mach-remote-port").Label("Remote port").Style(style.Width(160))
-					ui.Spacer()
-					setPrimaryButton("mach-save-ssh", "plus", "Add machine", func() {
-						p.addSSHMachine(st)
-					}).Label("Add SSH machine").Disabled(ss.HubActionBusy.Get)
+			})
+			setLine(theme.Space8).Style(style.Justify(style.SpaceBetween)).Children(func() {
+				ui.Box().Style(style.Grow(1)).Children(func() {
+					ui.Show(func() bool { return ss.HubStatusMessage.Get() != "" }, func() {
+						theme.Small.Apply(ui.Text(ss.HubStatusMessage.Get)).Style(style.TextColor(func() style.Color {
+							if ss.HubStatusIsError.Get() {
+								return pal.Get().Danger
+							}
+							return pal.Get().Success
+						}))
+					})
+				})
+				setActions().Children(func() {
+					p.renderAddMachineButtons(st)
 				})
 			})
 		})
@@ -736,74 +716,6 @@ func (p *Pages) addDirectMachineViaHost(st *state.AppState, params state.HubConn
 			added = protocol.Host{
 				ID: nextLocalID("host"), Name: name, Kind: protocol.HostKindMachine, Transport: transport,
 				Address: params.Address, Status: protocol.HostStatusOnline, Enabled: true,
-			}
-		}
-		st.UpsertHost(added)
-		ss.resetMachineDraft()
-		st.Touch(state.DomainData)
-		st.PushToast(state.ToastSuccess, "Machine added", added.Name)
-	})
-}
-
-// portOf reads a port, 0 for an empty field. What is no port is refused, with
-// the field's name.
-func portOf(st *state.AppState, field, text string) (int, bool) {
-	text = strings.TrimSpace(text)
-	if text == "" {
-		return 0, true
-	}
-	port, err := strconv.Atoi(text)
-	if err != nil || port < 1 || port > 65535 {
-		st.PushToast(state.ToastWarning, fmt.Sprintf("%q is not a port", text), "The "+field+" is a number from 1 to 65535, or empty for the usual one.")
-		return 0, false
-	}
-	return port, true
-}
-
-func (p *Pages) addSSHMachine(st *state.AppState) {
-	ss := p.Settings
-	if ss.HubActionBusy.Peek() {
-		return
-	}
-	target := strings.TrimSpace(ss.MachineDraftSSHTarget.Peek())
-	if target == "" {
-		st.PushToast(state.ToastWarning, "SSH target required", "Enter user@host to connect via SSH.")
-		return
-	}
-	name := nonEmpty(strings.TrimSpace(ss.MachineDraftName.Peek()), target)
-	sshPort, ok := portOf(st, "SSH port", ss.MachineDraftSSHPort.Peek())
-	if !ok {
-		return
-	}
-	remPort, ok := portOf(st, "remote port", ss.MachineDraftRemotePort.Peek())
-	if !ok {
-		return
-	}
-	params := protocol.HostAddParams{
-		Name:      name,
-		Kind:      protocol.HostKindMachine,
-		Transport: protocol.HostTransportSSH,
-		SSH: &protocol.HostSSHConfig{
-			Target:          target,
-			Port:            sshPort,
-			RemotePort:      remPort,
-			KeepRemoteAlive: true,
-		},
-	}
-	var added protocol.Host
-	ss.HubActionBusy.Set(true)
-	hubRPC(st, 0, func(ctx context.Context, hub state.Backend) error {
-		return hub.Call(ctx, protocol.MethodHostAdd, params, &added)
-	}, func(err error) {
-		ss.HubActionBusy.Set(false)
-		if err != nil {
-			st.PushToast(state.ToastError, "Failed to add SSH machine", err.Error())
-			return
-		}
-		if added.ID == "" {
-			added = protocol.Host{
-				ID: nextLocalID("host"), Name: name, Kind: protocol.HostKindMachine, Transport: protocol.HostTransportSSH,
-				Status: protocol.HostStatusOffline, SSH: params.SSH, Enabled: true,
 			}
 		}
 		st.UpsertHost(added)

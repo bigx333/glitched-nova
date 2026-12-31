@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"glitched-nova/internal/client"
 	"glitched-nova/internal/daemon/hosts"
 	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/daemon/runtime/git"
@@ -122,7 +123,7 @@ func mapRPCError(err error) *protocol.RPCError {
 // query too.
 func scrubbedRPCError(err error, secrets ...string) *protocol.RPCError {
 	out := *mapRPCError(err)
-	out.Message = withoutURLSecrets(git.ScrubSecrets(out.Message, secrets...))
+	out.Message = client.WithoutURLSecrets(git.ScrubSecrets(out.Message, secrets...))
 	return &out
 }
 
@@ -189,6 +190,7 @@ func (s *Server) routeRPC(ctx context.Context, req protocol.Request) (any, error
 		protocol.MethodProjectGet,
 		protocol.MethodProjectCreate,
 		protocol.MethodProjectUpdate,
+		protocol.MethodProjectSetFolder,
 		protocol.MethodProjectDelete,
 		protocol.MethodProjectRestore,
 		protocol.MethodProjectFindCheckout,

@@ -177,6 +177,7 @@ func (e *Engine) StartSubagent(ctx context.Context, p protocol.SubagentStartPara
 	if strings.TrimSpace(d.Prompt) == "" {
 		return protocol.SubagentResult{}, fmt.Errorf("%w: revise the draft with a prompt first", store.ErrInvalidInput)
 	}
+	defer e.UseFolders()()
 	parent, err := e.SubagentParent(ctx, d.ParentThreadID)
 	if err != nil {
 		return protocol.SubagentResult{}, err

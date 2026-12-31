@@ -264,6 +264,9 @@ func (s *Scheduler) executeAutomation(ctx context.Context, automationID, trigger
 	}
 
 	// Resolve workspace root if bound to a project.
+	if s.engine != nil {
+		defer s.engine.UseFolders()()
+	}
 	var worktreePath, worktreeMode string
 	if auto.ProjectID != "" {
 		if proj, perr := s.store.GetProject(ctx, auto.ProjectID); perr == nil && proj.RootPath != "" {

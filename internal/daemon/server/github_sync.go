@@ -33,6 +33,7 @@ func (s *Server) handleGitHubSyncRPC(ctx context.Context, req protocol.Request) 
 		offer, err := s.issueSync.Offer(ctx, proj)
 		return offer, syncError(err)
 	case protocol.MethodProjectGitHubSyncStart:
+		defer s.engine.UseFolders()()
 		err = s.issueSync.Start(ctx, p)
 	default:
 		err = s.issueSync.Stop(ctx, proj.ID)

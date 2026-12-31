@@ -19,12 +19,13 @@ import (
 
 // addProjectModalState holds per-open modal state inside the DialogBase scope.
 type addProjectModalState struct {
-	ctx     *ui.Context
-	pal     *ui.Signal[theme.Palette]
-	rev     *ui.Signal[uint64]
-	OpenSeq uint64
-	HostID  string
-	TabIdx  *ui.Signal[int]
+	ctx      *ui.Context
+	pal      *ui.Signal[theme.Palette]
+	rev      *ui.Signal[uint64]
+	OpenSeq  uint64
+	FolderOf string // see state.AddProjectModalState
+	HostID   string
+	TabIdx   *ui.Signal[int]
 
 	// Clone destination directory (Local Mac & Remote VPS)
 	CloneBaseDir          *ui.Signal[string]
@@ -162,13 +163,21 @@ func AddProjectDialog(st *state.AppState) {
 				theme.Enter(theme.EnterPop),
 			)
 
+		closeLabel := "Close Add Project"
+		if ms.FolderOf != "" {
+			closeLabel = "Close Change Folder"
+		}
 		// Header: Title + Host pill + close button
 		ui.Row().Key("add-proj-header").
 			Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8), s.NoShrink(true)).
 			Children(func() {
 				ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
 					theme.Icon("folder.badge.plus", theme.IconRow, pal.AccentInk)
-					theme.Label(theme.Heading, "Add Project", s.Color{}).Style(s.SingleLine(true))
+					title := "Add Project"
+					if ms.FolderOf != "" {
+						title = "Change Folder"
+					}
+					theme.Label(theme.Heading, title, s.Color{}).Style(s.SingleLine(true))
 
 					hostIcon := "laptopcomputer"
 					if pid, ok := state.ParseCloudProviderHostID(hostID); ok {
@@ -189,7 +198,7 @@ func AddProjectDialog(st *state.AppState) {
 					theme.Chip(theme.ChipSpec{Kind: theme.ChipNeutral, Icon: hostIcon, Label: hostLabel})
 				})
 
-				theme.IconButton("xmark", "Close Add Project", false).
+				theme.IconButton("xmark", closeLabel, false).
 					Key("add-proj-close").
 					OnClick(func() {
 						st.CloseAddProjectModal()
@@ -198,7 +207,9 @@ func AddProjectDialog(st *state.AppState) {
 
 		// Segmented tabs
 		ui.Row().Key("add-proj-tab-row").Style(s.Width(s.Fill), s.NoShrink(true)).Children(func() {
-			if isCloud {
+			if ms.FolderOf != "" {
+				theme.Label(theme.Small, "Choose the folder that has the project now. Nova moves nothing on disk.", s.Palette.TextMuted)
+			} else if isCloud {
 				theme.Segmented(ms.TabIdx, "GitHub", "Git URL").
 					Key("add-proj-tabs-cloud").
 					Label("Add project source")
@@ -221,7 +232,7 @@ func AddProjectDialog(st *state.AppState) {
 					fetchGitHubReposForModal(st, ms, hostID, "")
 				}
 			case "folder":
-				if !ms.CheckoutsLoaded && !ms.CheckoutsLoading {
+				if ms.FolderOf == "" && !ms.CheckoutsLoaded && !ms.CheckoutsLoading {
 					fetchCheckoutsForModal(st, ms, hostID)
 				}
 				if !isLocalMac && !ms.BrowseLoaded && !ms.BrowseLoading {
@@ -298,6 +309,7 @@ func newAddProjectModalState(c *ui.Context, st *state.AppState, hostID string, i
 		ctx:                 c,
 		rev:                 ui.NewSignal(uint64(0)),
 		OpenSeq:             st.AddProjectModal.OpenSeq,
+		FolderOf:            st.AddProjectModal.FolderOf,
 		HostID:              hostID,
 		TabIdx:              ui.NewSignal(tabIdx),
 		CloneBaseDir:        ui.NewSignal(strings.TrimSpace(st.Preferences.CloneFolder)),
@@ -886,6 +898,9 @@ func renderAddProjectFolderTab(st *state.AppState, ms *addProjectModalState, hos
 
 	// Live project.inspectDir preview strip
 	ui.Dynamic(func() {
+		if ms.FolderOf != "" {
+			return // It is about adding one. The hub checks the folder.
+		}
 		_ = ms.rev.Get()
 		_ = ms.FolderPath.Get()
 		_ = st.Track(state.DomainData, state.DomainTheme)
@@ -894,19 +909,26 @@ func renderAddProjectFolderTab(st *state.AppState, ms *addProjectModalState, hos
 
 	// Optional Display Name + Primary Add Project submit row (Name field mounted once!)
 	ui.Row().Key("add-proj-folder-submit-row").Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-		theme.Field(ms.FolderName, theme.FieldSpec{Size: theme.SizeLarge}).
-			Placeholder("Display name (optional)").
-			Style(s.Grow(1)).
-			Key("add-proj-folder-name").
-			Label("Display name")
+		if ms.FolderOf == "" {
+			theme.Field(ms.FolderName, theme.FieldSpec{Size: theme.SizeLarge}).
+				Placeholder("Display name (optional)").
+				Style(s.Grow(1)).
+				Key("add-proj-folder-name").
+				Label("Display name")
+		}
 
 		submittingMemo := ui.NewMemo(func() bool {
 			_ = ms.rev.Get()
 			return ms.FolderSubmitting
 		})
 		ui.DynamicOn(submittingMemo.Get, func(submitting bool) {
-			addLbl := "Add Project"
-			if submitting {
+			addLbl, does := "Add Project", "Confirm Add Project"
+			switch {
+			case ms.FolderOf != "" && submitting:
+				addLbl, does = "Changing…", "Confirm Change Folder"
+			case ms.FolderOf != "":
+				addLbl, does = "Change Folder", "Confirm Change Folder"
+			case submitting:
 				addLbl = "Adding…"
 			}
 			theme.Button("add-proj-folder-submit", theme.ButtonSpec{Variant: theme.ButtonPrimary, Label: addLbl}).
@@ -914,7 +936,7 @@ func renderAddProjectFolderTab(st *state.AppState, ms *addProjectModalState, hos
 					_ = ms.rev.Get()
 					return ms.FolderSubmitting || strings.TrimSpace(ms.FolderPath.Get()) == ""
 				}).
-				Label("Confirm Add Project").
+				Label(does).
 				OnClick(func() {
 					if ms.FolderSubmitting {
 						return
@@ -936,6 +958,9 @@ func renderAddProjectFolderTab(st *state.AppState, ms *addProjectModalState, hos
 	})
 
 	// Auto-discovered repos section
+	if ms.FolderOf != "" {
+		return
+	}
 	renderDiscoveredCheckoutsSection(st, ms, hostID, isLocalMac)
 }
 
@@ -1565,6 +1590,9 @@ func scheduleFolderInspect(st *state.AppState, ms *addProjectModalState, hostID 
 }
 
 func inspectFolderForModal(st *state.AppState, ms *addProjectModalState, hostID, dirPath string) {
+	if ms != nil && ms.FolderOf != "" {
+		return // Nothing of it is shown.
+	}
 	if st == nil || st.Backend == nil || ms == nil {
 		return
 	}
@@ -1857,6 +1885,10 @@ func submitFolderProjectFromModal(st *state.AppState, ms *addProjectModalState, 
 		ms.touch()
 		return
 	}
+	if ms.FolderOf != "" {
+		changeFolderFromModal(st, ms, rootPath)
+		return
+	}
 	name := strings.TrimSpace(ms.FolderName.Peek())
 	if name == "" && ms.FolderInsp != nil && strings.TrimSpace(ms.FolderInsp.SuggestedName) != "" {
 		name = strings.TrimSpace(ms.FolderInsp.SuggestedName)
@@ -1938,6 +1970,32 @@ func submitFolderProjectFromModal(st *state.AppState, ms *addProjectModalState, 
 		}
 		st.ToastProjectAdded(created.Name, false, setup)
 		finishAddProjectSelection(st, ms, created)
+	})
+}
+
+func changeFolderFromModal(st *state.AppState, ms *addProjectModalState, rootPath string) {
+	ms.FolderSubmitting, ms.FolderError = true, ""
+	ms.touch()
+	var now protocol.Project
+	hub, run := st.OnHub(st.RunAsync)
+	run(0, func(ctx context.Context) error {
+		return hub.Call(ctx, protocol.MethodProjectSetFolder, protocol.ProjectSetFolderParams{ID: ms.FolderOf, RootPath: rootPath}, &now)
+	}, func(err error) {
+		ms.FolderSubmitting = false
+		open := st.AddProjectModal.Open && st.AddProjectModal.OpenSeq == ms.OpenSeq
+		if err != nil {
+			ms.FolderError = err.Error()
+			if !open {
+				st.PushToast(state.ToastError, "Folder not changed", err.Error())
+			}
+		} else {
+			st.UpsertProject(now)
+			st.PushToast(state.ToastSuccess, "Folder changed", now.Name+" is in "+now.RootPath+" now.")
+			if open {
+				st.CloseAddProjectModal()
+			}
+		}
+		ms.touch()
 	})
 }
 
