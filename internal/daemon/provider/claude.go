@@ -1645,7 +1645,7 @@ func (s *claudeSession) RespondRequest(ctx context.Context, reqID string, resolu
 				if decision == "later" || decision == "dismiss" {
 					msg = "Deferred by user"
 				} else {
-					msg = "Denied by user"
+					msg = protocol.DeniedByUser
 				}
 			}
 			respBody["message"] = msg

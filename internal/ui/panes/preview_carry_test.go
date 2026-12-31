@@ -45,7 +45,7 @@ func TestPreviewShowsAServerOnAnotherMachine(t *testing.T) {
 	b := &carryingBackend{err: errors.New("nothing answers at that port")}
 	b.answer = func(method string, _ any) (any, error) {
 		if method == protocol.MethodPortsList {
-			return protocol.PortsListResult{Ports: []protocol.ListeningPort{{Port: 3123, URL: "http://127.0.0.1:3123/app?x=1", Command: "node"}}}, nil
+			return protocol.PortsListResult{Ports: []protocol.ListeningPort{{Port: 3123, URL: "http://127.0.0.1:3123/app?x=1", Command: "node", Workspace: true}}}, nil
 		}
 		return nil, nil
 	}
@@ -92,5 +92,31 @@ func TestPreviewShowsAServerOnAnotherMachine(t *testing.T) {
 	mgr.ClosePane("t", "p")
 	if _, stopped := b.state(); stopped != 2 {
 		t.Errorf("stopped %d times", stopped)
+	}
+}
+
+// A server that isn't of the thread's folder is listed, but no page of it opens
+// by itself.
+func TestPreviewOnlyListsServersOfOthers(t *testing.T) {
+	b := &carryingBackend{}
+	b.answer = func(method string, _ any) (any, error) {
+		if method == protocol.MethodPortsList {
+			return protocol.PortsListResult{Ports: []protocol.ListeningPort{{Port: 3123, URL: "http://127.0.0.1:3123", Command: "other"}}}, nil
+		}
+		return nil, nil
+	}
+	st := state.NewAppState(b)
+	st.UpsertHost(protocol.Host{ID: "vps", Name: "builder"})
+	st.UpsertThread(protocol.Thread{ID: "t", HostID: "vps", WorktreePath: "/w"})
+	mgr := panes.NewManager()
+	t.Cleanup(mgr.Close)
+	tt := ui.NewTester(func() {
+		theme.ApplySystemTheme(theme.Overrides{})
+		mgr.RenderPane(st, "t", state.PaneTab{ID: "p", Kind: state.PaneServicePreview}, "leaf", true)
+	}, 900, 700)
+	t.Cleanup(tt.Close)
+	waitUntil(t, tt, "the port", func() bool { return tt.HasText(":3123 other") })
+	if asked, _ := b.state(); len(asked) != 0 || !tt.HasText("Service Preview") {
+		t.Errorf("a page of another's server was opened: %v, %q", asked, tt.Texts())
 	}
 }
