@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -435,5 +436,65 @@ func TestCopyFromBeforeTheMachineIsBackDoesNotPause(t *testing.T) {
 		case <-time.After(5 * time.Second):
 			t.Errorf("not asked again, paused: %v", paused())
 		}
+	}
+}
+
+// A machine that connects while a list waits for another one hasn't been asked, so
+// the list has what the hub remembers of it.
+func TestMachineThatConnectsDuringAListKeepsItsThreads(t *testing.T) {
+	t.Parallel()
+	_, cli := startInternalHub(t)
+	crew := protocol.Thread{ID: "crew", Kind: protocol.ThreadKindThread, CaptainID: "captain", Title: "Crew", UpdatedAt: time.Now().UTC()}
+	peer := func(name string, list func() []protocol.Thread) string {
+		url, tok := startFakePeerWS(t, name, func(_ context.Context, req protocol.Request) (any, error) {
+			if req.Method == protocol.MethodThreadList {
+				threads := list()
+				return protocol.ThreadListResult{Threads: threads, Total: len(threads)}, nil
+			}
+			return protocol.OKResult{OK: true}, nil
+		})
+		return connectFakePeer(t, cli, name, url, tok)
+	}
+	away := peer("away", func() []protocol.Thread { return []protocol.Thread{crew} })
+	list := func(what string) {
+		t.Helper()
+		res, err := cli.ThreadList(t.Context(), protocol.ThreadListParams{CaptainID: "captain"})
+		if err != nil || len(res.Threads) != 1 || res.Threads[0].ID != crew.ID || res.Total != 1 {
+			t.Errorf("%s: %+v, %v", what, res, err)
+		}
+	}
+	list("connected")
+	var reconnects atomic.Bool
+	peer("other", func() []protocol.Thread {
+		if reconnects.CompareAndSwap(true, false) {
+			if _, err := cli.HostConnect(t.Context(), away); err != nil {
+				t.Error(err)
+			}
+		}
+		return nil
+	})
+	if _, err := cli.HostDisconnect(t.Context(), away); err != nil {
+		t.Fatal(err)
+	}
+	reconnects.Store(true)
+	list("connects meanwhile")
+	if reconnects.Load() {
+		t.Error("it never connected")
+	}
+}
+
+// A machine is remembered in a list if it didn't answer, whatever it does meanwhile.
+func TestUnanswered(t *testing.T) {
+	host := func(id string, status protocol.HostStatus, cached string) protocol.Host {
+		return protocol.Host{ID: id, Status: status, Sandbox: &protocol.HostSandboxMeta{CachedThreads: []protocol.Thread{{ID: cached}}}}
+	}
+	const online, stopped = protocol.HostStatusOnline, protocol.HostStatusStopped
+	got := unanswered(
+		[]protocol.Host{host("answers", online, ""), host("answers, stops", online, ""), host("stops", online, ""), host("wakes", stopped, "kept"), host("sleeps", stopped, "old")},
+		[]protocol.Host{host("answers", online, ""), host("answers, stops", stopped, "saved"), host("stops", stopped, "saved"), host("wakes", online, ""), host("sleeps", stopped, "new")},
+		[]hostThreads{{hostID: "answers"}, {hostID: "answers, stops"}, {hostID: "stops", remembered: true}})
+	want := []protocol.Host{host("stops", stopped, "saved"), host("wakes", stopped, "kept"), host("sleeps", stopped, "new")}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got %+v, want %+v", got, want)
 	}
 }
