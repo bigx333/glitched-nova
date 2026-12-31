@@ -122,6 +122,8 @@ type composerState struct {
 	// takeovers is the state of the thread's Needs you stack, for
 	// the submit-and-next key to know whether a permission card shows.
 	takeovers *takeoverUIState
+	// cardKeyAt is when a card there last took its key.
+	cardKeyAt time.Time
 
 	// Inline drawers / popovers
 	ShowAttachBar     *ui.Signal[bool]
@@ -1676,8 +1678,14 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 				}
 				nextMods, nextKey, hasNext := state.ResolveShortcut(st, state.ActionComposerSubmitAndNext)
 				allowMods, allowKey, hasAllow := state.ResolveShortcut(st, state.ActionRequestAllow)
-				conflictsWithPermission := hasAllow && key == allowKey && mods == allowMods &&
-					st != nil && cs.takeovers.takesAllowKey(st.RequestsShownIn(opts.ThreadID))
+				allows := hasAllow && key == allowKey && mods == allowMods
+				conflictsWithPermission := allows && st != nil && cs.takeovers.takesAllowKey(st.RequestsShownIn(opts.ThreadID))
+				if now := c.Now(); conflictsWithPermission {
+					cs.cardKeyAt = now
+				} else if allows && now.Sub(cs.cardKeyAt) < chat.CardGuardTime {
+					cs.cardKeyAt = now // Pressed twice, or held: it was for the card that it answered.
+					return true
+				}
 				if otherMods, otherKey, ok := otherSendShortcut(st); ok && key == otherKey && mods == otherMods && !conflictsWithPermission {
 					other := ui.Untrack(func() string { return otherDeliveryFor(st, cs, opts) })
 					switch {

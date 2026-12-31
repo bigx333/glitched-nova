@@ -147,3 +147,98 @@ func TestCmdEnterConfirmsTypedAnswer(t *testing.T) {
 		t.Fatalf("answers = %+v", mb.resolvedRequests)
 	}
 }
+
+// The keys of a focused button and of the card's text field are held to it, too.
+func TestCardTakesNoKeyThatBeginsTooSoon(t *testing.T) {
+	t.Run("Space on Allow", func(t *testing.T) {
+		mb, _, tt := cardGuardChat(t, permissionRequest("First"))
+		if err := tt.Focus("Allow"); err != nil {
+			t.Fatal(err)
+		}
+		tt.KeyPress(0, ui.KeySpace)
+		readCard(tt)
+		tt.KeyRepeat(0, ui.KeySpace)
+		tt.KeyRelease(0, ui.KeySpace)
+		tt.KeyRepeat(0, ui.KeyEnter)
+		if got := answered(mb); len(got) != 0 {
+			t.Fatalf("answered %q", got)
+		}
+		tt.Key(0, ui.KeySpace)
+		if got := answered(mb); len(got) != 1 {
+			t.Errorf("a press of its own gave %q", got)
+		}
+	})
+	t.Run("Enter in the field", func(t *testing.T) {
+		mb, _, tt := cardGuardChat(t, protocol.RuntimeRequest{Kind: protocol.RequestKindClarify, Title: "Name it"})
+		if err := tt.Click("Type a custom answer..."); err != nil {
+			t.Fatal(err)
+		}
+		tt.Type("Nova")
+		tt.KeyPress(0, ui.KeyEnter)
+		readCard(tt)
+		tt.KeyRepeat(0, ui.KeyEnter)
+		tt.KeyRelease(0, ui.KeyEnter)
+		if got := answered(mb); len(got) != 0 {
+			t.Fatalf("answered %q", got)
+		}
+		tt.Key(0, ui.KeyEnter)
+		if got := answered(mb); len(got) != 1 {
+			t.Errorf("a press of its own gave %q", got)
+		}
+	})
+}
+
+// A card that the user has read takes the answer also as another request joins it.
+func TestCardStaysReadyAsAnotherJoins(t *testing.T) {
+	mb, st, tt := cardGuardChat(t, permissionRequest("First"))
+	readCard(tt)
+	next := permissionRequest("Second")
+	next.ID, next.ThreadID, next.Status = "r2", "th", protocol.RequestStatusPending
+	st.ActiveRequests["th"] = append(st.ActiveRequests["th"], next)
+	st.Notify()
+	tt.Frame()
+	if !tt.HasText("2 pending") {
+		t.Fatalf("the second isn't there: %q", tt.Texts())
+	}
+	tt.Key(ui.Cmd, ui.KeyEnter)
+	if got := answered(mb); !slices.Equal(got, []string{"r1"}) {
+		t.Errorf("answered %q", got)
+	}
+}
+
+// The composer doesn't send its draft with what is left of a key that answered the
+// last card: a second press, or a key held down.
+func TestCardKeyDoesNotGoOnToTheComposer(t *testing.T) {
+	question := protocol.RuntimeRequest{Kind: protocol.RequestKindClarify, Title: "Choose", Questions: []protocol.ClarifyQuestion{{ID: "q", Options: []protocol.ClarifyOption{{ID: "l", Label: "Left"}}}}}
+	for name, req := range map[string]protocol.RuntimeRequest{"permission": permissionRequest("First"), "question": question} {
+		t.Run(name, func(t *testing.T) {
+			mb, st, tt := cardGuardChat(t, req)
+			_ = tt.Click("Left")
+			if err := tt.Click("Ask anything, / for commands, @ for context"); err != nil {
+				t.Fatal(err)
+			}
+			tt.Type("half a thought")
+			readCard(tt)
+			tt.KeyPress(ui.Cmd, ui.KeyEnter)
+			if got := answered(mb); len(got) != 1 {
+				t.Fatalf("answered %q", got)
+			}
+			tt.Advance(500 * time.Millisecond)
+			for range 40 {
+				tt.KeyRepeat(ui.Cmd, ui.KeyEnter)
+				tt.Advance(50 * time.Millisecond)
+			}
+			tt.KeyRelease(ui.Cmd, ui.KeyEnter)
+			tt.Key(ui.Cmd, ui.KeyEnter)
+			sent := func() int { return len(st.ActiveMessages["th"]) + len(st.QueuedMessages["th"]) }
+			if sent() != 0 {
+				t.Fatalf("it sent %+v %+v", st.ActiveMessages["th"], st.QueuedMessages["th"])
+			}
+			readCard(tt)
+			tt.Key(ui.Cmd, ui.KeyEnter)
+			if sent() != 1 {
+				t.Errorf("a press of its own sent %d messages; texts=%q", sent(), tt.Texts())
+			}
+		})
+	}
+}

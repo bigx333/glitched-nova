@@ -1,10 +1,12 @@
 package mobile
 
 import (
+	"fmt"
 	mygostyle "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/chat"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
 )
@@ -85,6 +87,7 @@ func renderChatView(st *state.AppState, s *Shell, threadID string, bottomBarVisi
 				}
 				return ""
 			})
+			guard := chat.NewCardGuard()
 			// Interactive takeover card docked directly above the composer.
 			type takeoverKey struct {
 				hub       uint64
@@ -110,6 +113,11 @@ func renderChatView(st *state.AppState, s *Shell, threadID string, bottomBarVisi
 					total:     len(pendingReqs),
 				}
 			}, func(tk takeoverKey) {
+				if tk.reqID == "" || tk.minimized {
+					guard.Show("")
+				} else {
+					guard.Show(fmt.Sprint(tk.hub, " ", tk.reqID))
+				}
 				if tk.reqID == "" {
 					return
 				}
@@ -131,7 +139,7 @@ func renderChatView(st *state.AppState, s *Shell, threadID string, bottomBarVisi
 								renderMobileTakeoverBar(st, s, p, threadID, req, tk.activeIdx, tk.total)
 								return
 							}
-							renderTakeoverCard(st, s, p, threadID, req, tk.activeIdx, tk.total)
+							renderTakeoverCard(st, s, guard, p, threadID, req, tk.activeIdx, tk.total)
 						})
 				})
 			})

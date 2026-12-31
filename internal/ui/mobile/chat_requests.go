@@ -19,7 +19,7 @@ import (
 
 // --- Touch-Native Interactive Takeover Cards ---
 
-func renderTakeoverCard(st *state.AppState, s *Shell, p theme.Palette, threadID string, req protocol.RuntimeRequest, pendingIdx, pendingCount int) {
+func renderTakeoverCard(st *state.AppState, s *Shell, guard *chat.CardGuard, p theme.Palette, threadID string, req protocol.RuntimeRequest, pendingIdx, pendingCount int) {
 	if pendingCount > 1 && req.Kind != protocol.RequestKindClarify { // whose card has its own
 		turn := func(by int) func() {
 			return func() {
@@ -36,11 +36,11 @@ func renderTakeoverCard(st *state.AppState, s *Shell, p theme.Palette, threadID 
 	}
 	switch req.Kind {
 	case protocol.RequestKindPermission:
-		renderPermissionTakeover(st, s, p, threadID, req)
+		renderPermissionTakeover(st, s, guard, p, threadID, req)
 	case protocol.RequestKindClarify:
-		renderClarifyTakeover(st, s, p, threadID, req, pendingIdx, pendingCount)
+		renderClarifyTakeover(st, s, guard, p, threadID, req, pendingIdx, pendingCount)
 	case protocol.RequestKindEnvRequest:
-		renderEnvTakeover(st, s, p, threadID, req)
+		renderEnvTakeover(st, s, guard, p, threadID, req)
 	}
 }
 
@@ -218,10 +218,9 @@ func (s *Shell) allFiles(reqID string) *ui.Signal[bool] {
 	return sig
 }
 
-func renderPermissionTakeover(st *state.AppState, s *Shell, p theme.Palette, threadID string, req protocol.RuntimeRequest) {
+func renderPermissionTakeover(st *state.AppState, s *Shell, guard *chat.CardGuard, p theme.Palette, threadID string, req protocol.RuntimeRequest) {
 	title := nonEmpty(req.Title, "Permission required")
 	reqID := req.Key()
-	guard := chat.NewCardGuard()
 	answer := func(decision string) func() {
 		return func() {
 			if decision == "deny" {
@@ -319,9 +318,8 @@ func renderPermissionTakeover(st *state.AppState, s *Shell, p theme.Palette, thr
 	})
 }
 
-func renderClarifyTakeover(st *state.AppState, s *Shell, p theme.Palette, threadID string, req protocol.RuntimeRequest, pendingIdx, pendingCount int) {
+func renderClarifyTakeover(st *state.AppState, s *Shell, guard *chat.CardGuard, p theme.Palette, threadID string, req protocol.RuntimeRequest, pendingIdx, pendingCount int) {
 	c := ui.Current()
-	guard := chat.NewCardGuard()
 	questions := req.Questions
 	if len(questions) == 0 {
 		questions = []protocol.ClarifyQuestion{
@@ -655,7 +653,7 @@ func renderClarifyTakeover(st *state.AppState, s *Shell, p theme.Palette, thread
 	})
 }
 
-func renderEnvTakeover(st *state.AppState, s *Shell, p theme.Palette, threadID string, req protocol.RuntimeRequest) {
+func renderEnvTakeover(st *state.AppState, s *Shell, guard *chat.CardGuard, p theme.Palette, threadID string, req protocol.RuntimeRequest) {
 	c := ui.Current()
 	title := nonEmpty(req.Title, "Credentials needed")
 	crew := req.ThreadID != threadID // The value is for that thread alone.
@@ -761,7 +759,6 @@ func renderEnvTakeover(st *state.AppState, s *Shell, p theme.Palette, threadID s
 				delete(s.EnvRevealed, dKey)
 			}
 		}
-		guard := chat.NewCardGuard()
 		save := func(scope protocol.EnvVarScope) func() {
 			return func() {
 				mygo.Haptics.Success()

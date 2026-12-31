@@ -40,6 +40,9 @@ type takeoverUIState struct {
 	// AllFiles has the requests whose card shows all of their changes.
 	AllFiles map[string]*ui.Signal[bool]
 
+	// Guard keeps presses meant for one card from the next.
+	Guard *chat.CardGuard
+
 	// Element ref to guard A-Z / 1-9 / Enter hotkeys when typing in "Other" field
 	OtherInput ui.Element
 }
@@ -252,6 +255,7 @@ func renderTakeoverStack(st *state.AppState, threadID string, composerFocused fu
 
 	ui.Show(func() bool { return len(pendingFn()) > 0 }, func() {
 		ts := next
+		ts.Guard = chat.NewCardGuard()
 		ui.OnCleanup(func() { next = newTakeoverUIState() })
 		if bind != nil {
 			bind(ts)
@@ -293,9 +297,12 @@ func renderTakeoverStack(st *state.AppState, threadID string, composerFocused fu
 				ts.shownID, ts.shownAt = activeReq.Key(), idx
 
 				if k.minimized {
+					ts.Guard.Show("")
 					renderTakeoverBar(st, ts, threadID, activeReq, idx, len(pending))
 					return
 				}
+
+				ts.Guard.Show(activeReq.Key())
 
 				// Multi-request switcher pills for non-Clarify cards when >1 pending request is queued.
 				// Clarify cards carry their own built-in Devin-style "Needs you 1/N" header with ^ / v cyclers.
@@ -506,7 +513,7 @@ func renderClarifyTakeover(
 ) {
 	c := ui.Current()
 	p := ui.Untrack(theme.Current)
-	guard := chat.NewCardGuard()
+	guard := ts.Guard
 	questions := clarifyQuestions(req)
 	stepSig := ts.clarifyStep(req.Key())
 
@@ -742,12 +749,12 @@ func renderClarifyTakeover(
 					}
 				}
 				ui.Show(canConfirmFn, func() {
-					guard.Key(0, ui.KeyEnter, confirmStep)
+					guard.Shortcut(0, ui.KeyEnter, confirmStep)
 				})
 			})
 			// The key of a permission card's Allow, also while typing.
 			if mods, key, ok := state.ResolveShortcut(st, state.ActionRequestAllow); ok {
-				ui.Show(canConfirmFn, func() { guard.Key(mods, key, confirmStep) })
+				ui.Show(canConfirmFn, func() { guard.Shortcut(mods, key, confirmStep) })
 			}
 
 			// 1. Header: "Needs you" and the 1/N counter, then the cyclers,
@@ -838,11 +845,7 @@ func renderClarifyTakeover(
 										Placeholder("Type a custom answer...").
 										OnSubmit(func() {
 											if strings.TrimSpace(otherSig.Peek()) != "" {
-												if step < len(questions)-1 {
-													stepSig.Set(step + 1)
-												} else {
-													confirmClarify()
-												}
+												confirmStep()
 											}
 										})
 									inpEl := inp.Key("clarify-other-input-"+req.Key()+"-"+q.ID).
@@ -854,6 +857,7 @@ func renderClarifyTakeover(
 												selSig.Set(nil)
 											}
 										})
+									guard.Keys(inpEl, ui.KeyEnter)
 									theme.Body.Apply(inpEl).Style(s.TextColor(p.Text))
 									theme.FieldFrame(inpEl, p, theme.SizeLarge)
 								})
@@ -900,7 +904,7 @@ func renderPermissionTakeover(st *state.AppState, ts *takeoverUIState, threadID 
 
 	answer := func(decision string) func() { return func() { st.AnswerPermission(req, decision) } }
 	allowNow := answer("allow")
-	guard := chat.NewCardGuard()
+	guard := ts.Guard
 
 	// A message to another thread is allowed that once, and by its button only:
 	// a key could allow a long text that nobody has read.
@@ -909,7 +913,7 @@ func renderPermissionTakeover(st *state.AppState, ts *takeoverUIState, threadID 
 		// The request.allow binding (Cmd+Enter by default) approves the
 		// active permission request; the composer yields that key to it.
 		if mods, key, ok := state.ResolveShortcut(st, state.ActionRequestAllow); ok && !send {
-			guard.Key(mods, key, allowNow)
+			guard.Shortcut(mods, key, allowNow)
 		}
 
 		title := req.Title
@@ -1025,7 +1029,7 @@ func renderEnvRequestTakeover(st *state.AppState, ts *takeoverUIState, threadID 
 	c := ui.Current()
 	p := ui.Untrack(theme.Current)
 
-	guard := chat.NewCardGuard()
+	guard := ts.Guard
 	crew := req.ThreadID != threadID // the value is for that thread alone
 
 	value := func(f protocol.EnvRequestField) string { return ts.envValue(req.Key(), f.Key, f.DefaultVal).Get() }
