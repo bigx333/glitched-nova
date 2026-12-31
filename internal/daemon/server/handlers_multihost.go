@@ -3899,7 +3899,7 @@ func (s *Server) publishRemoteRealtime(ev protocol.RealtimeEvent) {
 			deletedThreadID = strings.TrimSpace(cp.EntityID)
 			deletedHostID = strings.TrimSpace(cp.Scopes.HostID)
 			if deletedThreadID != "" {
-				s.store.CloseReplicas(deletedHostID, deletedThreadID)
+				s.store.CloseReplica(deletedHostID, deletedThreadID)
 				if !cp.NeverStarted {
 					s.freshSandboxes.Delete(deletedHostID)
 				}

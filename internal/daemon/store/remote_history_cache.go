@@ -46,8 +46,11 @@ func (s *Store) RecordThreadHost(ctx context.Context, threadID, hostID string) (
 	}
 	defer s.writeMu.Unlock()
 	owner, err := s.RecordedThreadHost(ctx, threadID)
-	if err != nil || owner != "" || s.replicaClosed(hostID, threadID) {
+	if err != nil || owner != "" {
 		return cmp.Or(owner, hostID), err
+	}
+	if closed, err := s.replicaClosed(ctx, hostID, threadID); err != nil || closed {
+		return hostID, err
 	}
 	_, err = s.writer.Execute(ctx, `INSERT INTO remote_threads_replica (thread_id, host_id, updated_at) VALUES (?, ?, ?)
 		ON CONFLICT(thread_id) DO UPDATE SET host_id = excluded.host_id`, threadID, hostID, timeToInt64(nowUTC()))
@@ -61,8 +64,8 @@ func (s *Store) PassToFork(ctx context.Context, threadID, hostID string) (bool, 
 		return false, err
 	}
 	defer s.writeMu.Unlock()
-	if s.replicaClosed(hostID, threadID) {
-		return false, nil // The fork, or its thread, was deleted since.
+	if closed, err := s.replicaClosed(ctx, hostID, threadID); err != nil || closed {
+		return false, err // The fork, or its thread, was deleted since.
 	}
 	// Without high_seq, a kept chat stays until that of the fork is read in full.
 	res, err := s.writer.Execute(ctx, `UPDATE remote_threads_replica SET host_id = ?2, high_seq = 0 WHERE thread_id = ?1
@@ -89,8 +92,8 @@ func (s *Store) UpsertRemoteThreadReplicaMeta(ctx context.Context, hostID string
 		return err
 	}
 	defer s.writeMu.Unlock()
-	if s.replicaClosed(hostID, threadID) {
-		return nil
+	if closed, err := s.replicaClosed(ctx, hostID, threadID); err != nil || closed {
+		return err
 	}
 	if owner, err := s.RecordedThreadHost(ctx, threadID); err != nil || owner != "" && owner != hostID {
 		return err
@@ -212,8 +215,8 @@ func (s *Store) upsertRemoteHistory(ctx context.Context, hostID string, p protoc
 		return err
 	}
 	defer s.writeMu.Unlock()
-	if s.replicaClosed(hostID, threadID) {
-		return nil
+	if closed, err := s.replicaClosed(ctx, hostID, threadID); err != nil || closed {
+		return err
 	}
 	if owner, err := s.RecordedThreadHost(ctx, threadID); err != nil || owner != "" && owner != hostID {
 		return err

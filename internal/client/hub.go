@@ -3,8 +3,6 @@ package client
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,6 +18,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"glitched-nova/internal/atomicfile"
 	"glitched-nova/internal/protocol"
 )
 
@@ -163,7 +162,7 @@ func (s *FileHubSecretStore) writeLocked(data map[string]string) error {
 		return err
 	}
 	raw = append(raw, '\n')
-	return writeFileAtomic(path, raw, 0o600)
+	return atomicfile.Write(path, raw, 0o600)
 }
 
 // Get retrieves the stored bearer token for hubID.
@@ -322,7 +321,7 @@ func (s *HubStore) writeLocked(hf hubsFile) error {
 		return err
 	}
 	raw = append(raw, '\n')
-	return writeFileAtomic(path, raw, 0o600)
+	return atomicfile.Write(path, raw, 0o600)
 }
 
 func hubIDExists(profiles []HubProfile, id string) bool {
@@ -942,60 +941,4 @@ func TestHubAuth(ctx context.Context, httpClient *http.Client, address, token, t
 		return health, *info, fmt.Errorf("%w: expected %q, daemon.info returned %q", ErrHubIdentityMismatch, pinnedHostID, info.HostID)
 	}
 	return health, *info, nil
-}
-
-func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("create directory %s: %w", dir, err)
-	}
-
-	base := filepath.Base(path)
-	var tmpPath string
-	var f *os.File
-	var openErr error
-	for i := 0; i < 8; i++ {
-		suffixBytes := make([]byte, 8)
-		if _, err := rand.Read(suffixBytes); err != nil {
-			return fmt.Errorf("generate temp suffix: %w", err)
-		}
-		tmpPath = filepath.Join(dir, fmt.Sprintf(".%s.tmp-%s", base, hex.EncodeToString(suffixBytes)))
-		f, openErr = os.OpenFile(tmpPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
-		if openErr == nil {
-			break
-		}
-		if !errors.Is(openErr, os.ErrExist) {
-			return fmt.Errorf("create temp file %s: %w", tmpPath, openErr)
-		}
-	}
-	if openErr != nil {
-		return fmt.Errorf("create unique temp file for %s: %w", path, openErr)
-	}
-
-	cleanup := func() {
-		_ = f.Close()
-		_ = os.Remove(tmpPath)
-	}
-
-	if _, err := f.Write(data); err != nil {
-		cleanup()
-		return fmt.Errorf("write temp file %s: %w", tmpPath, err)
-	}
-	if err := f.Sync(); err != nil {
-		cleanup()
-		return fmt.Errorf("sync temp file %s: %w", tmpPath, err)
-	}
-	if err := f.Close(); err != nil {
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("close temp file %s: %w", tmpPath, err)
-	}
-	if err := os.Chmod(tmpPath, perm); err != nil {
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("chmod temp file %s: %w", tmpPath, err)
-	}
-	if err := os.Rename(tmpPath, path); err != nil {
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("rename temp file %s -> %s: %w", tmpPath, path, err)
-	}
-	return nil
 }

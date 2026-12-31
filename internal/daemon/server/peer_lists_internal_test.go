@@ -186,7 +186,7 @@ func TestSlowMachineListsWhatItsLastAnswersHad(t *testing.T) {
 			l.Threads = append(l.Threads, byID[id])
 		}
 		l.Total = len(ids)
-		hub.dropDeleted(&l)
+		hub.dropDeleted(t.Context(), &l)
 		hub.ownThreads(t.Context(), &l, nil)
 		for _, th := range l.Threads {
 			got = append(got, th.ID)

@@ -1242,7 +1242,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			for i := range remote.Threads {
 				remote.Threads[i].HostID = targetHost
 			}
-			s.dropDeleted(&remote)
+			s.dropDeleted(ctx, &remote)
 			s.ownThreads(ctx, &remote, nil)
 			listed := len(remote.Threads)
 			remote.Threads = byRecord(remote.Threads)
