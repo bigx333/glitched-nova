@@ -1110,6 +1110,7 @@ type acpRPCResponse struct {
 }
 
 type acpPendingRequest struct {
+	opened  uint64
 	ReqID   string
 	RawID   json.RawMessage
 	Options []acpPermissionOption
@@ -1139,6 +1140,7 @@ type acpSession struct {
 
 	nextID  atomic.Int64
 	writeMu sync.Mutex
+	cards   permissionCards
 
 	rpcMu      sync.Mutex
 	pendingRPC map[int64]chan acpRPCResponse
@@ -1551,6 +1553,8 @@ func (s *acpSession) applyModel(ctx context.Context, requested string) error {
 }
 
 func (s *acpSession) LowerPermission(ctx context.Context, mode protocol.PermissionMode) error {
+	s.cards.wire.Lock()
+	defer s.cards.wire.Unlock()
 	// Stop granting requests here before writing. A tool request can follow
 	// the reply on the reader goroutine before the caller even wakes up.
 	s.stateMu.Lock()
@@ -1583,6 +1587,9 @@ func (s *acpSession) applyPermissionMode(ctx context.Context, mode protocol.Perm
 		s.stateMu.Lock()
 		defer s.stateMu.Unlock()
 		s.switchingMode = false
+		if live {
+			s.cards.revision++
+		}
 		// Notifications can arrive on the reader immediately after the RPC
 		// reply, before the waiter resumes. Never overwrite a later change.
 		if s.accessLost || s.modeDuringSwitch != "" && s.modeDuringSwitch != want || live && s.granted {
@@ -1677,10 +1684,16 @@ func (s *acpSession) observeMode(id string) {
 		s.stateMu.Unlock()
 		return
 	}
+	s.cards.revision++
 	if lost {
 		s.accessLost = true
 	} else {
-		s.confirmedMode, s.req.PermissionMode = mode, mode
+		s.req.PermissionMode = mode
+		if s.granted { // A mode notification says nothing about earlier exemptions.
+			s.stateMu.Unlock()
+			return
+		}
+		s.confirmedMode = mode
 	}
 	s.stateMu.Unlock()
 	if lost {
@@ -2062,29 +2075,22 @@ func (s *acpSession) StopTurn(ctx context.Context) error {
 }
 
 func (s *acpSession) RespondRequest(ctx context.Context, reqID string, resolution map[string]any) error {
+	s.cards.wire.Lock()
+	defer s.cards.wire.Unlock()
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 
 	s.stateMu.Lock()
 	pending, ok := s.serverRequests[reqID]
-	if ok {
-		delete(s.serverRequests, reqID)
-	}
-	s.stateMu.Unlock()
-
 	if !ok {
+		s.stateMu.Unlock()
 		return fmt.Errorf("%w: %s", ErrRequestNotFound, reqID)
 	}
-
-	outcome := selectACPPermissionOutcome(pending.Options, resolution)
-	for _, opt := range pending.Options {
-		if opt.OptionID == outcome["optionId"] && strings.HasSuffix(strings.ToLower(opt.Kind), "_always") {
-			s.stateMu.Lock()
-			s.granted = true
-			s.stateMu.Unlock()
-		}
-	}
+	delete(s.serverRequests, reqID)
+	canGrant := s.cards.canGrant(pending.opened, pending.Request)
+	outcome := s.permissionOutcomeLocked(pending.Options, resolution, canGrant)
+	s.stateMu.Unlock()
 	if err := s.writePermissionResponse(pending.RawID, outcome); err != nil {
 		return fmt.Errorf("acp respond request: %w", err)
 	}
@@ -2106,6 +2112,35 @@ func (s *acpSession) writePermissionResponse(rawID json.RawMessage, outcome map[
 	return s.writeFrame(respFrame)
 }
 
+// Check the final option, including explicit IDs and fallbacks. Even an
+// automatic approval can leave a grant if the agent only offers "always".
+func (s *acpSession) permissionOutcomeLocked(options []acpPermissionOption, resolution map[string]any, canGrant bool) map[string]any {
+	outcome := selectACPPermissionOutcome(options, resolution)
+	for _, selected := range options {
+		if selected.OptionID != outcome["optionId"] {
+			continue
+		}
+		if canGrant {
+			if strings.HasSuffix(strings.ToLower(selected.Kind), "_always") {
+				s.granted = true
+			}
+			return outcome
+		}
+		switch strings.ToLower(selected.Kind) {
+		case "allow_once", "reject_once":
+			return outcome
+		case "allow_always", "reject_always":
+			once := strings.TrimSuffix(strings.ToLower(selected.Kind), "_always") + "_once"
+			for _, opt := range options {
+				if strings.EqualFold(opt.Kind, once) && opt.OptionID != "" {
+					return map[string]any{"outcome": "selected", "optionId": opt.OptionID}
+				}
+			}
+		}
+	}
+	return map[string]any{"outcome": "cancelled"}
+}
+
 func selectACPPermissionOutcome(options []acpPermissionOption, resolution map[string]any) map[string]any {
 	findByKind := func(kinds ...string) string {
 		for _, k := range kinds {
@@ -2117,24 +2152,9 @@ func selectACPPermissionOutcome(options []acpPermissionOption, resolution map[st
 		}
 		return ""
 	}
-	findByID := func(id string) string {
-		id = strings.TrimSpace(id)
-		if id == "" {
-			return ""
-		}
-		for _, opt := range options {
-			if opt.OptionID == id {
-				return opt.OptionID
-			}
-		}
-		return ""
-	}
 
-	// Explicit optionId wins.
+	// Explicit optionId wins. permissionOutcomeLocked verifies it.
 	if rawOptID := strings.TrimSpace(asString(resolution["optionId"])); rawOptID != "" {
-		if matched := findByID(rawOptID); matched != "" {
-			return map[string]any{"outcome": "selected", "optionId": matched}
-		}
 		return map[string]any{"outcome": "selected", "optionId": rawOptID}
 	}
 
@@ -2567,13 +2587,13 @@ func (s *acpSession) handleServerRequest(rawID json.RawMessage, method string, p
 
 	// Auto-approve when running in PermissionFullAccess mode.
 	s.stateMu.Lock()
-	full := s.req.PermissionMode == protocol.PermissionFullAccess
-	s.stateMu.Unlock()
-	if full {
-		outcome := selectACPPermissionOutcome(p.Options, map[string]any{"decision": "allow_once"})
+	if s.req.PermissionMode == protocol.PermissionFullAccess {
+		outcome := s.permissionOutcomeLocked(p.Options, map[string]any{"decision": "allow_once"}, true)
+		s.stateMu.Unlock()
 		_ = s.writePermissionResponse(append(json.RawMessage(nil), rawID...), outcome)
 		return
 	}
+	s.stateMu.Unlock()
 
 	rawIDTrimmed := strings.Trim(string(bytes.TrimSpace(rawID)), `"`)
 	reqID := "acp_req_" + rawIDTrimmed
@@ -2632,6 +2652,7 @@ func (s *acpSession) handleServerRequest(rawID json.RawMessage, method string, p
 		input, _ = json.Marshal([]json.RawMessage{params, content})
 	}
 	s.serverRequests[reqID] = &acpPendingRequest{
+		opened:  s.cards.revision,
 		ReqID:   reqID,
 		RawID:   append(json.RawMessage(nil), rawID...),
 		Options: append([]acpPermissionOption(nil), p.Options...),

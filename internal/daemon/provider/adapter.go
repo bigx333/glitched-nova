@@ -86,6 +86,18 @@ type PermissionLowerer interface {
 	LowerPermission(context.Context, protocol.PermissionMode) error
 }
 
+// permissionCards orders answers and reductions on the wire. A card can
+// grant session rights only under the access it was opened with. The
+// session state lock protects revision, including agent-initiated changes.
+type permissionCards struct {
+	wire     sync.Mutex
+	revision uint64
+}
+
+func (c *permissionCards) canGrant(opened uint64, req protocol.RuntimeRequest) bool {
+	return opened == c.revision && !req.OnceOnly
+}
+
 // PromptSuggestionController is an optional interface implemented by live
 // provider sessions that support runtime toggling of prompt prediction.
 type PromptSuggestionController interface {

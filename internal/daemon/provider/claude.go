@@ -1167,6 +1167,7 @@ type claudeOpenTool struct {
 }
 
 type claudePendingRequest struct {
+	opened                uint64
 	RequestID             string
 	Subtype               string
 	ToolName              string
@@ -1197,7 +1198,7 @@ type claudeSession struct {
 	managedOnly    bool   // The answer can come before the first init.
 
 	writeMu sync.Mutex
-	permissionMu sync.Mutex // A card answer and a mode change have one wire order.
+	cards   permissionCards
 
 	promptSuggestionsEnabled atomic.Bool
 
@@ -1637,13 +1638,14 @@ func (s *claudeSession) sendInterrupt() error {
 }
 
 func (s *claudeSession) RespondRequest(ctx context.Context, reqID string, resolution map[string]any) error {
-	s.permissionMu.Lock()
-	defer s.permissionMu.Unlock()
+	s.cards.wire.Lock()
+	defer s.cards.wire.Unlock()
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	s.stateMu.Lock()
 	pending, ok := s.pendingRequests[reqID]
+	canGrant := ok && s.cards.canGrant(pending.opened, pending.Request)
 	if ok {
 		delete(s.pendingRequests, reqID)
 	}
@@ -1728,7 +1730,7 @@ func (s *claudeSession) RespondRequest(ctx context.Context, reqID string, resolu
 						"destination": "session",
 					},
 				}
-			} else if decision == "always" && !pending.Request.OnceOnly {
+			} else if decision == "always" && canGrant {
 				updates := slices.Clone(pending.PermissionSuggestions)
 				if tool := strings.TrimSpace(pending.ToolName); tool != "" {
 					s.stateMu.Lock()
@@ -3204,6 +3206,7 @@ func (s *claudeSession) handleControlRequest(reqID string, rawReq json.RawMessag
 
 	s.stateMu.Lock()
 	s.pendingRequests[reqID] = &claudePendingRequest{
+		opened:                s.cards.revision,
 		RequestID:             reqID,
 		Subtype:               cr.Subtype,
 		ToolName:              cr.ToolName,
@@ -4145,15 +4148,13 @@ func (s *claudeSession) probeRateLimits(ctx context.Context) (RateLimitUpdate, e
 // Claude Code can succeed with a different mode, or without saying which
 // mode took effect. Only the returned mode counts (manual aliases default).
 func (s *claudeSession) LowerPermission(ctx context.Context, mode protocol.PermissionMode) error {
-	s.permissionMu.Lock()
-	defer s.permissionMu.Unlock()
+	s.cards.wire.Lock()
+	defer s.cards.wire.Unlock()
 	// A card already on screen may offer session grants (including setMode).
 	// Its answer can still approve this call, never the old suggestions.
 	defer func() {
 		s.stateMu.Lock()
-		for _, card := range s.pendingRequests {
-			card.Request.OnceOnly = true
-		}
+		s.cards.revision++
 		s.stateMu.Unlock()
 	}()
 	id, want := "mode_"+uuid.NewString(), claudePermissionMode(mode)

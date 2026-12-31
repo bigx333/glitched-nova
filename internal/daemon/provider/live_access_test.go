@@ -264,3 +264,87 @@ func TestACPLiveConfigModeChangesReachTheEngine(t *testing.T) {
 		t.Fatal("config changes didn't lower access, then stop the escape")
 	}
 }
+
+func TestACPOldPermissionCardCanOnlyAllowOnce(t *testing.T) {
+	for _, tc := range []struct {
+		name              string
+		resolution        map[string]any
+		onlyAlways, prior bool
+		want              string
+	}{
+		{"always", map[string]any{"decision": "always"}, false, false, "once"},
+		{"explicit", map[string]any{"optionId": "session"}, false, false, "once"},
+		{"unknown option", map[string]any{"optionId": "unlisted"}, false, false, ""},
+		{"only session", map[string]any{"decision": "allow_once"}, true, false, ""},
+		{"granted before", map[string]any{"decision": "always"}, false, true, "session"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := &acpSession{providerSessionID: "s", req: SessionRequest{PermissionMode: protocol.PermissionAutoEdit}, confirmedMode: protocol.PermissionAutoEdit, currentModeID: "edit",
+				events: make(chan AgentEvent, 2), pendingRPC: map[int64]chan acpRPCResponse{}, serverRequests: map[string]*acpPendingRequest{}}
+			if err := json.Unmarshal([]byte(`{"availableModes":[{"id":"ask"}]}`), &s.modesState); err != nil {
+				t.Fatal(err)
+			}
+			options := `{"optionId":"session","kind":"allow_always"}`
+			if !tc.onlyAlways {
+				options += `,{"optionId":"once","kind":"allow_once"}`
+			}
+			s.handleMessage([]byte(fmt.Sprintf(`{"jsonrpc":"2.0","id":44,"method":"session/request_permission","params":{"sessionId":"s","toolCall":{"kind":"edit"},"options":[%s]}}`, options)))
+			requireAccessQuestion(t, s.events)
+			var got struct{ Outcome, OptionID string }
+			s.stdin = accessWire(func(b []byte) {
+				var msg struct {
+					ID     int
+					Method string
+					Result struct{ Outcome json.RawMessage }
+				}
+				if err := json.Unmarshal(b, &msg); err != nil {
+					t.Fatal(err)
+				}
+				if msg.Method == "session/set_mode" {
+					s.handleMessage([]byte(fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"result":{}}`, msg.ID)))
+				} else if err := json.Unmarshal(msg.Result.Outcome, &got); err != nil {
+					t.Fatal(err)
+				}
+			})
+			answer := func() {
+				if err := s.RespondRequest(t.Context(), "acp_req_44", tc.resolution); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.prior {
+				answer()
+			}
+			if err := lower(t, s); (err != nil) != tc.prior {
+				t.Fatalf("existing exemption %t: %v", tc.prior, err)
+			}
+			if tc.prior {
+				s.observeMode("ask")
+				if s.confirmedMode != protocol.PermissionAutoEdit || len(s.events) != 0 {
+					t.Fatal("a mode notification hid a surviving grant")
+				}
+			} else {
+				answer()
+			}
+			if got.OptionID != tc.want || (got.Outcome == "cancelled") != (tc.want == "") || s.granted != tc.prior {
+				t.Fatalf("answer %+v, session grant %t", got, s.granted)
+			}
+		})
+	}
+}
+
+func TestACPAutomaticApprovalRecordsSessionExemptions(t *testing.T) {
+	s := &acpSession{req: SessionRequest{PermissionMode: protocol.PermissionFullAccess}, confirmedMode: protocol.PermissionFullAccess, events: make(chan AgentEvent, 1)}
+	s.stdin = accessWire(func(b []byte) {
+		var msg struct {
+			Result struct{ Outcome struct{ OptionID string } }
+		}
+		if json.Unmarshal(b, &msg) != nil || msg.Result.Outcome.OptionID != "session" {
+			t.Fatalf("automatic approval: %s", b)
+		}
+	})
+	s.handleMessage([]byte(`{"jsonrpc":"2.0","id":44,"method":"session/request_permission","params":{"options":[{"optionId":"session","kind":"allow_always"}]}}`))
+	s.observeMode("ask")
+	if !s.granted || s.confirmedMode != protocol.PermissionFullAccess || len(s.events) != 0 {
+		t.Fatal("reported a lower mode despite a full-access session grant")
+	}
+}
