@@ -656,12 +656,14 @@ func addingFixture(t *testing.T) (f *crewFixture, agent *client.Client, guest st
 	t.Helper()
 	f = newCrewFixture(t, 1)
 	close(f.adapter.gate)
-	painter := f.spawn(t, crewParams("Painter"))
-	f.waitTold(t, "Painter")
+	// The notification from Painter can start a turn. A later raise
+	// would leave that turn without the access to add Guest.
 	full := protocol.PermissionFullAccess
 	if _, err := f.app.ThreadUpdate(t.Context(), protocol.ThreadUpdateParams{ID: f.captain.ID, PermissionMode: &full}); err != nil {
 		t.Fatal(err)
 	}
+	painter := f.spawn(t, crewParams("Painter"))
+	f.waitTold(t, "Painter")
 	th, err := f.app.ThreadCreate(t.Context(), protocol.ThreadCreateParams{HostID: painter.HostID, Title: "Guest", WorktreeMode: "scratch", ProviderID: "mock", ModelID: "mock-sonnet"})
 	if err != nil {
 		t.Fatal(err)
