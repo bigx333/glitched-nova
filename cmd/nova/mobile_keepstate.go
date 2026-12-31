@@ -10,10 +10,11 @@ import (
 	"glitched-nova/internal/ui/state"
 )
 
-// mobileKeepState holds only non-secret navigation and composer draft fields
+// mobileKeepState holds only non-secret navigation fields and composer settings
 // persisted across mobile OS background suspension via mygo.App.OnSaveState.
 // Sensitive form fields (HubToken, HubPairingCode, EnvDrafts) and runtime UI
-// handles/maps are intentionally excluded.
+// handles/maps are intentionally excluded. The drafts are in a file of their own,
+// which is there after any end of the app; see keepPhoneDrafts.
 type mobileKeepState struct {
 	ActiveTab       int
 	ActivePage      mobile.PageRef
@@ -21,10 +22,7 @@ type mobileKeepState struct {
 	ComposingNew    bool
 	LastThreadID    string
 	IssuesBoard     bool
-	DraftText       string
 	DraftChat       string
-	Drafts          map[string]string
-	DraftFiles      []mobile.DraftFile
 	DraftSettingsOf *string // nil when an older app saved it
 	DraftProviderID string
 	DraftModelID    string
@@ -34,6 +32,10 @@ type mobileKeepState struct {
 	DraftProjectID  string
 	DraftWork       mobile.WorkPick
 	LeftIn          *mobile.ChatPlace
+	// An older app saved the drafts here.
+	DraftText  string             `json:",omitempty"`
+	Drafts     map[string]string  `json:",omitempty"`
+	DraftFiles []mobile.DraftFile `json:",omitempty"`
 	// Unsent has the messages, by thread, that an older app saved here; see keepUnsent.
 	Unsent map[string][]state.UnsentMessage `json:",omitempty"`
 }
@@ -51,10 +53,7 @@ func encodeKeptMobileState(sh *mobile.Shell, st *state.AppState) []byte {
 		ComposingNew:    sh.ComposingNew,
 		LastThreadID:    sh.LastThreadID,
 		IssuesBoard:     sh.IssuesBoard(),
-		DraftText:       sh.DraftText,
 		DraftChat:       sh.DraftChat,
-		Drafts:          sh.Drafts,
-		DraftFiles:      sh.DraftFiles(),
 		DraftSettingsOf: &sh.DraftSettingsOf,
 		DraftProviderID: sh.DraftProviderID,
 		DraftModelID:    sh.DraftModelID,
@@ -94,8 +93,13 @@ func applyKeptMobileState(sh *mobile.Shell, st *state.AppState, saved *mobileKee
 	sh.ActiveThreadID = saved.ActiveThreadID
 	sh.ComposingNew = saved.ComposingNew
 	sh.LastThreadID = saved.LastThreadID
-	sh.DraftText, sh.DraftChat, sh.Drafts = saved.DraftText, saved.DraftChat, saved.Drafts
-	sh.RestoreDraftFiles(saved.DraftFiles)
+	if sh.DraftChat = saved.DraftChat; saved.DraftText != "" || len(saved.Drafts) > 0 || len(saved.DraftFiles) > 0 {
+		sh.DraftText, sh.Drafts = saved.DraftText, saved.Drafts
+		sh.RestoreDraftFiles(saved.DraftFiles)
+	} else {
+		sh.DraftText = sh.Drafts[sh.DraftChat]
+		delete(sh.Drafts, sh.DraftChat)
+	}
 	if saved.DraftSettingsOf != nil {
 		sh.DraftSettingsOf = *saved.DraftSettingsOf
 	} else if !saved.ComposingNew {

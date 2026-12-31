@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/mobile"
 	"glitched-nova/internal/ui/state"
 )
 
@@ -46,5 +47,62 @@ func TestDraftsAreKeptOnDisk(t *testing.T) {
 	}
 	if left, err := readDrafts(path); err != nil || len(left) != 1 || left["hub-2 th-1"].Text != "elsewhere" {
 		t.Errorf("after hub-1 was removed: %+v, %v", left, err)
+	}
+}
+
+// The phone keeps its drafts in the same way. Nothing tells the app that the user
+// stops it by force, and it starts without what OnSaveState gives.
+func TestPhoneDraftsAreKeptOnDisk(t *testing.T) {
+	dir := t.TempDir()
+	open := func() (*state.AppState, *mobile.Shell, *draftSaver) {
+		st, sh := state.NewAppState(nil), mobile.NewShell()
+		st.ActiveHub.ID = "hub-1"
+		return st, sh, keepPhoneDrafts(sh, dir)
+	}
+	st, sh, _ := open()
+	sh.DraftChat, sh.DraftText = "hub-1 th-1", "half written"
+	sh.Drafts = map[string]string{"hub-1 ": "for a new thread", "hub-2 th-1": "elsewhere"}
+	sh.NoteDrafts(st)
+	path := filepath.Join(dir, clientDraftsFileName)
+	for end := time.Now().Add(10 * draftSaveDelay); ; time.Sleep(20 * time.Millisecond) {
+		if _, err := os.Stat(path); err == nil {
+			break
+		} else if time.Now().After(end) {
+			t.Fatal("nothing is saved while the app runs")
+		}
+	}
+	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o600 {
+		t.Errorf("%v, %v", info, err)
+	}
+
+	st, sh, saver := open()
+	if sh.Drafts["hub-1 th-1"] != "half written" || sh.Drafts["hub-1 "] != "for a new thread" || sh.Drafts["hub-2 th-1"] != "elsewhere" {
+		t.Errorf("after a restart: %q", sh.Drafts)
+	}
+	// What was sent or cleared goes.
+	delete(sh.Drafts, "hub-1 th-1")
+	sh.NoteDrafts(st)
+	saver.save()
+	_, sh, _ = open()
+	if len(sh.Drafts) != 2 || sh.Drafts["hub-1 th-1"] != "" {
+		t.Errorf("after one was sent: %q", sh.Drafts)
+	}
+}
+
+// An app from before the file saved the drafts as the system suspended it.
+func TestDraftsOfAnOlderPhoneApp(t *testing.T) {
+	dir := t.TempDir()
+	st, sh := state.NewAppState(nil), mobile.NewShell()
+	saver := keepPhoneDrafts(sh, dir)
+	applyKeptMobileState(sh, st, decodeKeptMobileState([]byte(`{"DraftText": "on the screen", "DraftChat": "hub-1 th-1", "Drafts": {"hub-1 th-2": "another"},
+		"DraftFiles": [{"Attachment": {"id": "att-1", "filename": "a.txt"}, "HubID": "hub-1", "Chat": "hub-1 th-2"}]}`)))
+	if sh.DraftText != "on the screen" || sh.Drafts["hub-1 th-2"] != "another" || len(sh.DraftFiles()) != 1 {
+		t.Errorf("came back: %q, %q, %+v", sh.DraftText, sh.Drafts, sh.DraftFiles())
+	}
+	sh.NoteDrafts(st)
+	saver.save()
+	kept, err := readDrafts(filepath.Join(dir, clientDraftsFileName))
+	if err != nil || len(kept) != 2 || kept["hub-1 th-1"].Text != "on the screen" || len(kept["hub-1 th-2"].Files) != 1 {
+		t.Errorf("kept %+v, %v", kept, err)
 	}
 }

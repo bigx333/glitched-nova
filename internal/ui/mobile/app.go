@@ -95,7 +95,10 @@ type Shell struct {
 	DraftChat               string            // whose draft it is, see syncDraft
 	Drafts                  map[string]string // the text of the other chats' drafts
 	ComposerEl              ui.Element
-	typeNew                 bool // the composer of a new thread is to get the keyboard as it shows
+	keepDrafts              func(map[string]state.ComposerDraft)    // see LoadDrafts
+	keptDrafts              map[string]state.ComposerDraft          // that it was given last
+	newStarts               map[string]*protocol.ThreadCreateParams // of the new chats in LoadDrafts, until they show
+	typeNew                 bool                                    // the composer of a new thread is to get the keyboard as it shows
 	mentions                thread.MentionSearch
 	chips                   thread.MentionChips
 	sendWaits               map[string]*sendWait    // by DraftChat
@@ -771,6 +774,7 @@ func RootView(st *state.AppState, s *Shell) ui.Element {
 		return s.currentChatThreadID(st)
 	})
 	hub := s.watchHub(st)
+	s.watchDrafts(st)
 	ui.Watch(func() place {
 		_ = st.Track(state.DomainThreads)
 		_ = s.track()
@@ -2353,7 +2357,7 @@ func (s *Shell) startNewThread(st *state.AppState) {
 	s.forgetPicks()
 	if left := s.LeftIn; left != nil && inThread && s.hasNewDraft() {
 		s.DraftHostID, s.DraftProjectID, s.LeftIn = left.HostID, left.ProjectID, nil
-	} else if s.LastThreadID == "" && s.DraftProjectID == "" { // else that of the chat the user is in
+	} else if s.LastThreadID == "" && s.DraftProjectID == "" && !s.resumeNewStart(st) { // else that of the chat the user is in
 		if p := st.NewThreadStart(); p != nil {
 			s.DraftHostID, s.DraftProjectID = p.HostID, p.ProjectID
 		}

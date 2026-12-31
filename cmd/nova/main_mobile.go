@@ -38,7 +38,14 @@ func main() {
 	// what is saved is what the shell holds then.
 	var keptShell *mobile.Shell
 	var keptState *state.AppState
-	mygo.App.OnSaveState(func() []byte { return encodeKeptMobileState(keptShell, keptState) })
+	var drafts *draftSaver
+	mygo.App.OnSaveState(func() []byte {
+		if drafts != nil { // What was typed in the last second.
+			keptShell.NoteDrafts(keptState)
+			drafts.save()
+		}
+		return encodeKeptMobileState(keptShell, keptState)
+	})
 
 	var (
 		appMu       sync.Mutex
@@ -86,8 +93,9 @@ func main() {
 		sh := mobile.NewShell()
 		sh.DataDir = dataDir
 		keepUnsent(st, dataDir)
+		keptDrafts := keepPhoneDrafts(sh, dataDir)
 		applyKeptMobileState(sh, st, decodeKeptMobileState(mygo.App.RestoredState()))
-		keptShell, keptState = sh, st
+		keptShell, keptState, drafts = sh, st, keptDrafts
 
 		hubMgr := NewMobileHubManager(MobileHubManagerOptions{
 			DataDir:       dataDir,
@@ -188,6 +196,7 @@ func main() {
 		cleanup := func() {
 			closeOnce.Do(func() {
 				bgCancel()
+				keptDrafts.save()
 				notifier.letGo()
 				visualRT.Close()
 				mygoprotocol.Unhandle(visuals.Scheme)

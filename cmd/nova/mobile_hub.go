@@ -578,6 +578,7 @@ func (m *MobileHubManager) RemoveHub(ctx context.Context, hubID string) error {
 
 	defer m.dispatchUI(func() {
 		if m.state != nil {
+			m.state.ForgetHubDrafts(hubID)
 			m.state.ForgetHubUnsent(hubID)
 		}
 	})
