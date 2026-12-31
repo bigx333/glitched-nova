@@ -193,7 +193,7 @@ func (d *Doc) command(c *ui.Context, name string, o Options) bool {
 			return true
 		}
 		if s := c.Clipboard().Text(); s != "" {
-			d.Paste(s, d.inOneCodeBlock(start, end) && !d.clearsBlock(start, end))
+			d.PasteText(s)
 		}
 		return true
 	case "bold", "italic", "underline", "strikethrough", "code", "link", "bullets", "numbers", "tasks",
@@ -227,6 +227,14 @@ func (d *Doc) noteSpans(p int, spans []ui.Span) {
 		d.composing = n > pe-ps
 		return struct{}{}
 	})
+}
+
+// PasteText pastes s at the selection as the editor does: into code as it is.
+func (d *Doc) PasteText(s string) {
+	a, z := d.rt.Selection()
+	start, end := min(a, z), max(a, z)
+	d.cleared = -1
+	d.Paste(s, d.inOneCodeBlock(start, end) && !d.clearsBlock(start, end))
 }
 
 // inOneCodeBlock reports whether the runes from start to end are in one

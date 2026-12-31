@@ -118,11 +118,7 @@ func startNextUpload(st *state.AppState, cs *composerState) {
 	cs.uploadRunning = true
 	uploadLocalFile(st, cs, next.threadID, next.path, func() {
 		if next.text != "" && next.hubEpoch == st.HubEpoch() && !slices.ContainsFunc(cs.Attachments.Peek(), func(a composerAttachment) bool { return a.Path == next.path }) {
-			draft := cs.Draft.Peek()
-			if draft != "" {
-				draft += "\n"
-			}
-			cs.Draft.Set(draft + next.text)
+			cs.editor.document(cs.Draft.Peek()).PasteText(next.text)
 		}
 		cs.PendingUploads.Set(max(0, cs.PendingUploads.Peek()-1))
 		startNextUpload(st, cs)
@@ -133,7 +129,7 @@ type queuedUpload struct {
 	threadID string
 	path     string
 	hubEpoch uint64
-	text     string // of a paste, which goes into the draft if the upload fails
+	text     string // of a paste, which is pasted after all if the upload fails
 }
 
 func attachLocalFiles(st *state.AppState, cs *composerState, threadID string, paths []string) {

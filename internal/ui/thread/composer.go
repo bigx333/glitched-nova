@@ -2193,25 +2193,20 @@ func otherDeliveryFor(st *state.AppState, cs *composerState, opts composerOption
 	return "steer"
 }
 
-// otherSendShortcut is the key that sends by otherDeliveryFor, unless the user
-// gave it to something else. Allowing a request comes before it only while one
+// otherSendShortcut is the key that sends by otherDeliveryFor, unless it
+// is also the key of something else. Allowing a request comes before it only while one
 // is shown.
 func otherSendShortcut(st *state.AppState) (ui.Modifiers, ui.Key, bool) {
 	mods, key, ok := state.ResolveShortcut(st, state.ActionComposerSubmitOther)
 	if !ok {
 		return 0, 0, false
 	}
-	if m, k, set := state.ResolveShortcut(st, state.ActionComposerSubmitAndNext); set && m == mods && k == key {
-		return 0, 0, false
-	}
-	if st != nil {
-		for _, sc := range st.Preferences.Shortcuts {
-			if sc.Action == state.ActionComposerSubmitOther || sc.Action == state.ActionRequestAllow {
-				continue
-			}
-			if m, k, set := state.ParseShortcut(sc.Keys); set && m == mods && k == key {
-				return 0, 0, false
-			}
+	for action := range state.DefaultShortcutBindings() {
+		if action == state.ActionComposerSubmitOther || action == state.ActionRequestAllow {
+			continue
+		}
+		if m, k, set := state.ResolveShortcut(st, action); set && m == mods && k == key {
+			return 0, 0, false
 		}
 	}
 	return mods, key, true

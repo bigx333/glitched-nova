@@ -2,6 +2,7 @@ package thread
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	s "github.com/egoist/mygo/style"
@@ -105,6 +106,24 @@ func TestComposerEnterStartsANewLine(t *testing.T) {
 	}
 }
 
+func TestLongPasteWhoseUploadFailsGoesWhereItWasPasted(t *testing.T) {
+	cs, tt, _ := sendKeysFixture(t, protocol.AppPreferences{}, false)
+	tt.Type("```")
+	tt.Key(ui.Shift, ui.KeyEnter)
+	tt.Type("old")
+	for range 2 {
+		tt.Key(ui.Shift, ui.KeyLeft)
+	}
+	text := strings.Repeat("0123456789\n", 4000) + "end"
+	st := state.NewAppState(nil)
+	st.Sound.SetMuted(true)
+	queueUpload(st, cs, queuedUpload{path: t.TempDir() + "/gone.txt", text: text})
+	tt.Frame()
+	if want := "```\no" + text + "\n```"; cs.Draft.Peek() != want {
+		t.Errorf("%d bytes, want %d", len(cs.Draft.Peek()), len(want))
+	}
+}
+
 func TestOtherSendShortcutLeavesTheUsersKeys(t *testing.T) {
 	st := state.NewAppState(nil)
 	bind := func(action, keys string) protocol.ShortcutBinding {
@@ -116,9 +135,10 @@ func TestOtherSendShortcutLeavesTheUsersKeys(t *testing.T) {
 		want  bool
 	}{
 		{"by default", nil, true},
-		{"a window's key", []protocol.ShortcutBinding{bind("thread.new", "Cmd+Shift+Enter")}, false},
+		{"given to a window's action", []protocol.ShortcutBinding{bind("thread.new", "Cmd+Shift+Enter")}, false},
 		{"Send & Next", []protocol.ShortcutBinding{bind(state.ActionComposerSubmitAndNext, "Cmd+Shift+Enter")}, false},
 		{"on the key of Send & Next", []protocol.ShortcutBinding{bind(state.ActionComposerSubmitOther, "Cmd+Enter")}, false},
+		{"on a window's default key", []protocol.ShortcutBinding{bind(state.ActionComposerSubmitOther, "Cmd+1")}, false},
 		{"Allow, which has it only with a request", []protocol.ShortcutBinding{bind(state.ActionRequestAllow, "Cmd+Shift+Enter")}, true},
 	} {
 		st.Preferences.Shortcuts = tc.saved
