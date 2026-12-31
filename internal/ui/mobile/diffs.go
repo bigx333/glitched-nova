@@ -404,11 +404,13 @@ func renderCommitFiles(ch *panes.Changes) {
 		row := func(key, title, subtitle, name string, on func() bool) {
 			sig := ui.NewSignal(ui.Untrack(on))
 			ui.Watch(on, func(now, _ bool) { sig.Set(now) })
+			ui.Watch(sig.Get, func(now, _ bool) { // A tap only sets the switch.
+				if now != ui.Untrack(on) {
+					ch.SetCommits(name, now)
+				}
+			})
 			GroupRow(key, GroupRowSpec{Title: title, Subtitle: subtitle, Wrap: true, Static: true, Trailing: func() {
-				umobile.Switch(sig, "Commit "+title).Disabled(ch.Busy).OnChange(func() {
-					mygo.Haptics.Selection()
-					ch.SetCommits(name, sig.Peek())
-				})
+				umobile.Switch(sig, "Commit "+title).Disabled(ch.Busy)
 			}})
 		}
 		Group(func() {

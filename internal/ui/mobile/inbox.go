@@ -539,7 +539,7 @@ func renderThreadRow(st *state.AppState, s *Shell, p theme.Palette, th protocol.
 			s.openThread(st, th.ID)
 		}
 	}).OnLongPress(func() { s.openThreadMenu(st, th.ID) }).
-		Selected(onScreen).
+		AccessSelected(onScreen).
 		Style(style.Dynamic(func() style.Attr {
 			if onScreen() {
 				return style.Background(theme.Current().Active)

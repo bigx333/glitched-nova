@@ -32,6 +32,8 @@ type diffReviewMockBackend struct {
 	onSend    func()
 	commitSHA string
 	commitErr error
+	commitBy  []string // the method of each commit
+	oldHub    bool     // it doesn't know git.commitFiles
 	pushErr   error
 	pushGate  chan struct{}
 	pushStart chan struct{}
@@ -72,8 +74,13 @@ func (b *diffReviewMockBackend) SendMessage(_ context.Context, params protocol.M
 
 func (b *diffReviewMockBackend) Call(_ context.Context, method string, params any, result any) error {
 	switch method {
-	case protocol.MethodGitCommit:
+	case protocol.MethodGitCommit, protocol.MethodGitCommitFiles:
 		b.mu.Lock()
+		if method == protocol.MethodGitCommitFiles && b.oldHub {
+			b.mu.Unlock()
+			return protocol.NewRPCError(protocol.ErrCodeNotFound, "unknown RPC method", false)
+		}
+		b.commitBy = append(b.commitBy, method)
 		p, _ := params.(protocol.GitCommitParams)
 		b.commitCalls = append(b.commitCalls, p)
 		err := b.commitErr

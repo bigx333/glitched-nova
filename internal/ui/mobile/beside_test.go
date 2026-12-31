@@ -21,6 +21,7 @@ func besideTablet(t *testing.T, w, h float32) (*state.AppState, *Shell, *ui.Test
 	return st, sh, tt
 }
 
+// shot saves a picture of the screen in the folder that NOVA_SHOTS names.
 func shot(t *testing.T, tt *ui.Tester, name string) {
 	dir := os.Getenv("NOVA_SHOTS")
 	if dir == "" {
