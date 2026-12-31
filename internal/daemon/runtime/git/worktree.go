@@ -645,6 +645,7 @@ func (m *WorktreeManager) Delete(ctx context.Context, repoPath, worktreePath str
 		}
 	}
 
+	forGood := opts.Force // a Rift copy that Rift can't move to its trash
 	if !opts.Force && !opts.Unused {
 		loss, err := m.WorkLoss(ctx, ident.Path, canonWT)
 		if err != nil {
@@ -654,11 +655,12 @@ func (m *WorktreeManager) Delete(ctx context.Context, repoPath, worktreePath str
 			return protocol.NewWorkLossNeedsConfirm(loss)
 		}
 		// Git still refuses if files have changed since the look, unless it has to be forced.
-		force = loss.ChangedCount > 0 || loss.Submodules || loss.Unchecked != "" || (loss.Rift && loss.ID != "")
+		forGood = loss.ID != "" && loss.Trash == ""
+		force = loss.ChangedCount > 0 || loss.Submodules || loss.Unchecked != ""
 	}
 
 	if hasRiftMarker(canonWT) {
-		if err := m.deleteRiftWorkspace(ctx, ident.Path, canonWT, force); err != nil {
+		if err := m.deleteRiftWorkspace(ctx, ident.Path, canonWT, forGood); err != nil {
 			return err
 		}
 		_ = os.Remove(m.archiveMetadataPath(canonWT))

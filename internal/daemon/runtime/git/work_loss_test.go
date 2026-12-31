@@ -58,8 +58,38 @@ func TestWorkLossNamesWhatGoes(t *testing.T) {
 		"Nova's own files": {do: func(r *lossRig) {
 			r.put(".nova/drive/.gitignore", "*\n")
 			r.put(".nova/drive/thr_1/user/notes.md", "x")
+			r.put(".nova/drive/thr_1/.state.json", `{"user/notes.md":{"sha256":"2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881"}}`)
+			r.put(".nova/artifacts/.gitignore", "*\n")
+		}},
+		"a Drive file that isn't synced": {do: func(r *lossRig) {
+			r.put(".nova/drive/.gitignore", "*\n")
+			r.put(".nova/drive/thr_1/user/notes.md", "newer")
+			r.put(".nova/drive/thr_1/user/new.md", "x")
+			r.put(".nova/drive/thr_1/.state.json", `{"user/notes.md":{"sha256":"2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881"}}`)
+		}, want: "2 entries (.nova/drive/thr_1/user/new.md, .nova/drive/thr_1/user/notes.md)"},
+		"a Drive file under an ignored .nova": {do: func(r *lossRig) {
+			gitIn(r.T, r.wt, "config", "core.excludesFile", filepath.Join(r.wt, ".git-excludes"))
+			r.put(".git-excludes", ".nova/\n.git-excludes\n")
+			r.put(".nova/drive/thr_1/user/new.md", "x")
+			r.put(".nova/mine.txt", "x")
+		}, want: "3 entries (.git-excludes, .nova/mine.txt, .nova/drive/thr_1/user/new.md)"},
+		"a screenshot": {do: func(r *lossRig) {
 			r.put(".nova/artifacts/.gitignore", "*\n")
 			r.put(".nova/artifacts/thr_1/shot.png", "x")
+		}, want: ".nova/artifacts/thr_1/"},
+		"an edit that Git was told not to look for": {do: func(r *lossRig) {
+			gitIn(r.T, r.wt, "update-index", "--assume-unchanged", "README.md")
+			r.put("README.md", "mine\n")
+		}, want: "Not committed: 1 file (README.md)."},
+		"an edit outside a sparse checkout": {do: func(r *lossRig) {
+			gitIn(r.T, r.wt, "update-index", "--skip-worktree", "README.md")
+			r.put("README.md", "mine\n")
+		}, want: "Not committed: 1 file (README.md)."},
+		"a file outside a sparse checkout": {do: func(r *lossRig) {
+			gitIn(r.T, r.wt, "update-index", "--skip-worktree", "README.md")
+			if err := os.Remove(filepath.Join(r.wt, "README.md")); err != nil {
+				r.Fatal(err)
+			}
 		}},
 		"an edit":            {do: func(r *lossRig) { r.put("README.md", "mine\n") }, want: "Not committed: 1 file (README.md)."},
 		"a file beside Nova": {do: func(r *lossRig) { r.put(".nova/mine.txt", "x") }, want: ".nova/mine.txt"},
@@ -142,9 +172,43 @@ func TestWorkLossOfARiftCopy(t *testing.T) {
 	}
 	gitIn(t, copied, "commit", "-q", "--allow-empty", "-m", "Only here")
 	gitIn(t, copied, "checkout", "-q", "main")
+	gitIn(t, copied, "checkout", "-q", "--detach")
+	gitIn(t, copied, "commit", "-q", "--allow-empty", "-m", "Only tagged")
+	gitIn(t, copied, "tag", "mine")
+	gitIn(t, copied, "checkout", "-q", "main")
+	if l := r.look(); l.CommitCount != 2 || !strings.Contains(l.Consequences(), "Only tagged") {
+		t.Fatalf("a commit that only a tag has: %+v", l)
+	}
+	gitIn(t, copied, "tag", "-d", "mine")
 	l := r.look()
 	if l.CommitCount != 1 || l.CommitsKept || !strings.Contains(l.Consequences(), "“Only here”). The project's repository doesn't have it.") {
 		t.Fatalf("a commit on another branch of the copy: %+v\n%s", l, l.Consequences())
+	}
+}
+
+// A yes is for the files that were there: Git goes on naming only the folder.
+func TestWorkLossSeesNewFilesInAnIgnoredFolder(t *testing.T) {
+	r := newLossRig(t)
+	gitIn(t, r.wt, "config", "core.excludesFile", filepath.Join(r.repo, "excludes"))
+	if err := os.WriteFile(filepath.Join(r.repo, "excludes"), []byte("cache/\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r.put("cache/a", "x")
+	seen := r.look()
+	r.put("cache/deep/b", "x")
+	err := r.m.Delete(t.Context(), r.repo, r.wt, DeleteOptions{LoseWork: []string{seen.ID}})
+	if got := protocol.WorkLossesToConfirm(err); len(got) != 1 || got[0].ID == seen.ID || !isThere(r.wt) {
+		t.Fatalf("a file that nobody was asked about went: %v", err)
+	}
+}
+
+// A copy that was to go to Rift's trash isn't deleted for good instead.
+func TestRiftCopyForTheTrashIsNotDeletedForGood(t *testing.T) {
+	r := newLossRig(t)
+	r.put(riftMarkerFile, "ws\n")
+	r.m.SetRiftBinary(filepath.Join(t.TempDir(), "gone"))
+	if err := r.m.deleteRiftWorkspace(t.Context(), r.repo, r.wt, false); err == nil || !isThere(r.wt) {
+		t.Fatalf("got %v", err)
 	}
 }
 

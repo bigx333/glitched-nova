@@ -111,7 +111,11 @@ type WorkLossNeedsConfirm struct {
 // NewWorkLossNeedsConfirm refuses a deletion until the caller names the losses
 // in loseWork.
 func NewWorkLossNeedsConfirm(losses ...WorkLoss) *RPCError {
-	e := NewRPCError(ErrCodeConflict, "This would delete folders with work that isn't committed or pushed. "+strings.ReplaceAll(DescribeWorkLosses(losses), "\n", " ")+
+	more := ""
+	if n := len(losses) - 6; n > 0 {
+		more = fmt.Sprintf(" The same goes for %d more folders.", n)
+	}
+	e := NewRPCError(ErrCodeConflict, "This would delete folders with work that isn't committed or pushed. "+strings.ReplaceAll(DescribeWorkLosses(losses[:min(6, len(losses))]), "\n", " ")+more+
 		" Confirm it in an up-to-date Nova app, or name each id in loseWork.", false)
 	e.Details, _ = json.Marshal(WorkLossNeedsConfirm{ConfirmWorkLoss: losses})
 	return e
@@ -119,13 +123,8 @@ func NewWorkLossNeedsConfirm(losses ...WorkLoss) *RPCError {
 
 // DescribeWorkLosses names each folder and what goes with it.
 func DescribeWorkLosses(losses []WorkLoss) string {
-	const most = 6
 	var parts []string
-	for i, l := range losses {
-		if i == most {
-			parts = append(parts, fmt.Sprintf("And %d more folders with such work.", len(losses)-most))
-			break
-		}
+	for _, l := range losses {
 		parts = append(parts, l.Path+":\n"+l.Consequences())
 	}
 	return strings.Join(parts, "\n\n")
