@@ -160,6 +160,7 @@ type Engine struct {
 	registry   *provider.Registry
 	limitWake  chan struct{} // See continueAtLimitResets.
 	limitGrace atomic.Int64
+	cutOff     []protocol.Run // Those that went on soon when the daemon started.
 	git        *git.Runner
 	snapshots  *git.SnapshotManager
 	worktrees  *git.WorktreeManager
@@ -173,6 +174,7 @@ type Engine struct {
 	poolRouter   AccountPoolRouter
 
 	extraRedactions atomic.Pointer[func() map[string]string] // SetExtraRedactions
+	secretAnswers   sync.Map                                 // thread ID to a map[string]string that nobody changes, see hideAnswers
 	onTurnFiles     atomic.Pointer[func(dir string)]         // SetOnTurnFiles
 	hubSettings     atomic.Pointer[func(ctx context.Context, driverID, model string) provider.AgentSettings]
 	hubChoices      atomic.Pointer[func(own protocol.AppPreferences) protocol.AppPreferences]
@@ -686,6 +688,12 @@ func (e *Engine) redactValues(threadID string) map[string]string {
 			maps.Copy(vals, more)
 		}
 	}
+	if answers, ok := e.secretAnswers.Load(threadID); ok {
+		if vals == nil {
+			vals = make(map[string]string)
+		}
+		maps.Copy(vals, answers.(map[string]string))
+	}
 	return vals
 }
 
@@ -885,12 +893,12 @@ func (e *Engine) RecoverOnBoot(ctx context.Context) (RecoveryReport, error) {
 	if err == nil {
 		clarifyThreads := make(map[string]bool)
 		for _, r := range pendingReqs {
-			if r.Kind == protocol.RequestKindClarify {
+			if r.Kind == protocol.RequestKindClarify && !r.AsksSecret() {
 				clarifyThreads[r.ThreadID] = true
 				continue
 			}
 			state := store.AnswerLost
-			if r.ToolName == protocol.ToolCrossThreadSend {
+			if r.ToolName == protocol.ToolCrossThreadSend || r.AsksSecret() {
 				state = store.AnswerNone
 			}
 			_ = e.store.DismissRuntimeRequestAs(ctx, r.ID, state)
@@ -916,7 +924,7 @@ func (e *Engine) RecoverOnBoot(ctx context.Context) (RecoveryReport, error) {
 	for _, id := range cut {
 		e.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, id, protocol.HintScopes{ThreadID: id})
 	}
-	if err := e.store.SortCutOff(ctx); err != nil {
+	if e.cutOff, err = e.store.RunsToContinue(ctx); err != nil {
 		return report, fmt.Errorf("sort the runs that were cut off: %w", err)
 	}
 
@@ -2174,10 +2182,11 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 	}
 	command, late := "request.resolve "+existing.ID, false
 	if rec, err := e.receiptOf(ctx, commandID, existing.ThreadID, command); err != nil || rec != nil {
-		return existing, rec != nil, err // This very answer, sent again.
+		unused := existing.AsksSecret() && existing.Status == protocol.RequestStatusDismissed && !isDismissDecision(p.Resolution.Decision)
+		return existing, rec != nil && !unused, err // This very answer, sent again.
 	}
 	if existing.Status != protocol.RequestStatusPending {
-		if late, err = e.store.TakesLateAnswer(ctx, existing.ID); err != nil || !late {
+		if late, err = e.store.TakesLateAnswer(ctx, existing.ID); err != nil || !late || existing.AsksSecret() {
 			return existing, false, err
 		}
 	}
@@ -2194,7 +2203,7 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 	}
 
 	thread, _ := e.store.GetThread(ctx, existing.ThreadID)
-	resCopy := p.Resolution
+	resCopy := existing.Shown(p.Resolution)
 
 	// If env_request provides env values, validate names & optional git-ignored
 	// envFile BEFORE marking resolved, and persist into the private 0600 Vault.
@@ -2285,6 +2294,9 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 	if late {
 		answerState = store.AnswerOwed // The turn that asked is gone.
 	}
+	if existing.AsksSecret() {
+		answerState = store.AnswerNone
+	}
 	now := e.nowFn()
 	resJSON, _ := json.Marshal(resCopy)
 	newStatus := protocol.RequestStatusResolved
@@ -2331,6 +2343,18 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 		Resolution: resCopy,
 	})
 
+	secret := existing.AsksSecret() && !isDismissDecision(p.Resolution.Decision)
+	effects := []store.EffectInput{{
+		ThreadID:    resolved.ThreadID,
+		Kind:        EffectRuntimeRequestRespond,
+		Payload:     effectRaw,
+		ReplaySafe:  false,
+		MaxAttempts: 1,
+		AvailableAt: now,
+	}}
+	if secret {
+		effects = nil // It has no answer for the agent. Only the call below does.
+	}
 	commit, err := e.commitAndPublish(ctx, store.CommitRequest{
 		CommandID:   commandID,
 		CommandType: command,
@@ -2359,16 +2383,7 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 			{ThreadID: resolved.ThreadID, RunID: resolved.RunID, EventType: string(protocol.RealtimeHint), Payload: threadHintRaw, OccurredAt: now},
 			{ThreadID: resolved.ThreadID, RunID: resolved.RunID, EventType: string(protocol.RealtimeDelta), Payload: deltaRaw, OccurredAt: now},
 		},
-		Effects: []store.EffectInput{
-			{
-				ThreadID:    resolved.ThreadID,
-				Kind:        EffectRuntimeRequestRespond,
-				Payload:     effectRaw,
-				ReplaySafe:  false,
-				MaxAttempts: 1,
-				AvailableAt: now,
-			},
-		},
+		Effects: effects,
 	}, func(events []store.StoredEvent) {
 		if len(events) >= 3 {
 			hint.Seq = events[0].Seq
@@ -2389,7 +2404,23 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 	e.answerAsk(resolved, dec == "allow")
 
 	// Deliver directly to the live session immediately as well (idempotent with effect worker).
-	e.deliverRequestResolution(ctx, resolved.ThreadID, resolved.ID, resCopy)
+	unused := false
+	if secret {
+		ctx = context.WithoutCancel(ctx) // Nobody else has the answer.
+		e.hideAnswers(existing, p.Resolution)
+		if unused = !e.deliverRequestResolution(ctx, resolved.ThreadID, resolved.ID, p.Resolution); unused {
+			// Only the call that asked takes a secret: any other way would store it.
+			p.Resolution = protocol.RuntimeRequestResolution{Decision: "dismiss"}
+			resolved.Status, resolved.Resolution = protocol.RequestStatusDismissed, &p.Resolution
+			raw, _ := json.Marshal(p.Resolution)
+			if _, err := e.store.WriteTx(ctx, []sqlite.Statement{store.AnswerProjection(resolved.ID, resolved.Status, string(raw), now, store.AnswerNone)}); err != nil {
+				log.Printf("orchestrator: close card %s, whose answer the agent didn't take: %v", resolved.ID, err)
+			}
+			e.publishRequest(ctx, resolved, protocol.HintUpdate, now)
+		}
+	} else {
+		e.deliverRequestResolution(ctx, resolved.ThreadID, resolved.ID, resCopy)
+	}
 	// Before the subagents' reports: the user goes first.
 	e.cardAnsweredLocked(ctx, resolved)
 	switch strings.ToLower(strings.TrimSpace(p.Resolution.Decision)) {
@@ -2400,7 +2431,7 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 			e.scheduleSubagentWake(ctx, resolved.ThreadID)
 		}
 	}
-	return resolved, true, nil
+	return resolved, !unused, nil
 }
 
 // lockRequest reads a request under its thread's lock.
@@ -4485,6 +4516,10 @@ func redactAgentEvent(ev provider.AgentEvent, vals map[string]string) provider.A
 		}
 		cp.OutputPreview = secrets.Redact(cp.OutputPreview, vals)
 		cp.Error = secrets.Redact(cp.Error, vals)
+		cp.TouchedPaths = slices.Clone(cp.TouchedPaths)
+		for i, path := range cp.TouchedPaths {
+			cp.TouchedPaths[i] = secrets.Redact(path, vals)
+		}
 		ev.ToolCallUpdate = &cp
 	}
 	ev.BackgroundWork = slices.Clone(ev.BackgroundWork)
@@ -4546,12 +4581,19 @@ func filterToolInput(ev provider.AgentEvent, vals map[string]string) provider.Ag
 		return ev
 	}
 	cp := *ev.ToolCallUpdate
-	if ev.PartOfInput() && len(vals) > 0 {
-		cp.InputJSON, cp.InputSummary = "", "" // A secret in it may be half there.
+	if cp.Phase == protocol.TurnPhaseForming && len(vals) > 0 {
+		// A secret in it may be half there. The next updates have all of it again.
+		ev.Raw, cp.InputJSON, cp.InputSummary, cp.TouchedPaths = nil, "", "", nil
+		cp.Title = strings.TrimSuffix(secrets.RedactCut(cp.Title+"...", vals), "...")
 	}
 	cp.OutputPreview = truncateHead(cp.OutputPreview, maxAdapterText)
 	cp.Error = truncateHead(cp.Error, maxAdapterText)
 	cp.InputJSON, cp.InputSummary = toolinput.Filter(cp.ToolName, cp.Kind == protocol.TurnItemMCPTool, cp.InputJSON, cp.InputSummary)
+	// The name decides the above, so it is last. Some agents put the title there.
+	if cp.Phase == protocol.TurnPhaseForming {
+		cp.ToolName = strings.TrimSuffix(secrets.RedactCut(cp.ToolName+"...", vals), "...")
+	}
+	cp.ToolName = secrets.RedactCut(cp.ToolName, vals)
 	ev.ToolCallUpdate = &cp
 	return ev
 }
@@ -5584,7 +5626,7 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, ended *turnR
 	for _, rq := range openReqs {
 		current, err := e.store.GetRuntimeRequest(ctx, rq.ID)
 		if err == nil && current.Status == protocol.RequestStatusPending && !e.outlives(current) {
-			_ = e.closeUnanswered(ctx, rq.ID)
+			_ = e.closeUnanswered(ctx, current)
 			current.Status = protocol.RequestStatusDismissed
 			current.ResolvedAt = &now
 			e.hub.PublishDelta(protocol.DeltaEvent{
@@ -6466,12 +6508,12 @@ func (e *Engine) stopAndAwaitSettleLocked(ctx context.Context, threadID string) 
 	}
 }
 
-func (e *Engine) deliverRequestResolution(ctx context.Context, threadID, requestID string, resolution protocol.RuntimeRequestResolution) {
+func (e *Engine) deliverRequestResolution(ctx context.Context, threadID, requestID string, resolution protocol.RuntimeRequestResolution) bool {
 	e.sessionsMu.Lock()
 	as := e.sessions[threadID]
 	e.sessionsMu.Unlock()
 	if as == nil {
-		return
+		return false
 	}
 
 	as.mu.Lock()
@@ -6482,7 +6524,7 @@ func (e *Engine) deliverRequestResolution(ctx context.Context, threadID, request
 	sess := as.session
 	as.mu.Unlock()
 	if sess == nil || !ok {
-		return // not a question of this process, or answered already
+		return false // not a question of this process, or answered already
 	}
 	// The call may close once the agent has the answer.
 	e.planAnswered(ctx, as, req, resolution)
@@ -6496,9 +6538,15 @@ func (e *Engine) deliverRequestResolution(ctx context.Context, threadID, request
 			m["afterPlan"] = string(after)
 			return sess.RespondRequest(ctx, name, m)
 		})
-		return
+		return true
 	}
-	_ = sess.RespondRequest(ctx, name, m)
+	if err := sess.RespondRequest(ctx, name, m); err != nil {
+		if req.AsksSecret() {
+			e.questionAnswered(ctx, as, req, protocol.RuntimeRequestResolution{Decision: "dismiss"})
+		}
+		return false
+	}
+	return true
 }
 
 func (e *Engine) runCheckpointCapture(ctx context.Context, p checkpointCaptureEffectPayload) error {

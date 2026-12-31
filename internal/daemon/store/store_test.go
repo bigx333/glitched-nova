@@ -1221,6 +1221,44 @@ func TestThreadsMessagesVersionsFoldersTagsCaptains(t *testing.T) {
 	}
 }
 
+// A report that a subagent has yet to give goes with the run that a crash cut off,
+// but stays if that run had ended at a usage limit.
+func TestAbortActiveRunsKeepsTheReportOfALimitedRun(t *testing.T) {
+	for name, c := range map[string]struct {
+		limited, stopped, keeps bool
+	}{"cut off": {}, "limit": {limited: true, keeps: true}, "limit, then stopped": {limited: true, stopped: true}} {
+		t.Run(name, func(t *testing.T) {
+			s, ctx := openTestStore(t), context.Background()
+			th, err := s.CreateThread(ctx, protocol.ThreadCreateParams{Title: "Child"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			run, err := s.CreateRun(ctx, protocol.Run{ThreadID: th.ID, Status: protocol.RunStatusRunning})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.limited {
+				if noted, err := s.NoteRunLimit(ctx, run.ID, "login", nil, false); err != nil || !noted {
+					t.Fatal(noted, err)
+				}
+			}
+			stmts := []sqlite.Statement{{SQL: `INSERT INTO subagent_states (thread_id, parent_thread_id, path, report_at, updated_at) VALUES (?, 'parent', '1', 5, 5)`, Args: []any{th.ID}}}
+			if c.stopped {
+				stmts = append(stmts, StopRuns(th.ID)...)
+			}
+			if _, err := s.WriteTx(ctx, stmts); err != nil {
+				t.Fatal(err)
+			}
+			if n, err := s.AbortActiveRuns(ctx, "crash"); err != nil || n != 1 {
+				t.Fatal(n, err)
+			}
+			if st, err := s.GetSubagentState(ctx, th.ID); err != nil || (st.ReportAt != nil) != c.keeps {
+				t.Errorf("report at %v, %v, want it kept: %v", st.ReportAt, err, c.keeps)
+			}
+		})
+	}
+}
+
 func TestEnqueueMessageRequiresTextOrAttachment(t *testing.T) {
 	ctx := context.Background()
 	s := openTestStore(t)

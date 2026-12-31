@@ -18,7 +18,7 @@ import (
 
 // The user's answer to a card of a thread whose machine sleeps waits on the hub
 // like a message. Until the machine has it, the hub shows the card as answered.
-// One with credentials waits in the hub's memory only: if that restarts first,
+// One with credentials, or to a secret question, waits in the hub's memory only: if that restarts first,
 // the card opens again.
 
 var (
@@ -103,7 +103,10 @@ func (s *Server) keepAnswer(ctx context.Context, hostID, commandID string, p pro
 		}
 	}
 	stored := store.WaitingAnswer{RequestResolveParams: p}
-	if len(p.Resolution.EnvValues) > 0 || card.Kind == protocol.RequestKindEnvRequest || card.Kind == "" {
+	if card.AsksSecret() {
+		stored.InMemory = true
+		stored.Resolution = card.Shown(p.Resolution)
+	} else if len(p.Resolution.EnvValues) > 0 || card.Kind == protocol.RequestKindEnvRequest || card.Kind == "" {
 		// Any part of what the client sent can hold a credential. The kind isn't
 		// known if the hub has no copy of the card.
 		stored.InMemory = true
@@ -250,7 +253,7 @@ func answerShown(card protocol.RuntimeRequest, answer store.WaitingAnswer) strin
 	if card.Title != "" {
 		text = fmt.Sprintf("Your answer to %q", card.Title)
 	}
-	if answer.InMemory {
+	if answer.InMemory && !card.AsksSecret() {
 		return text
 	}
 	var words []string
