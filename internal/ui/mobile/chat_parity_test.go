@@ -1,6 +1,7 @@
 package mobile
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -34,6 +35,15 @@ func TestPhoneModelNamesTheEffort(t *testing.T) {
 	}
 }
 
+func diffStatLabel(tt *ui.Tester) string {
+	for _, a := range tt.AccessAll() {
+		if strings.HasPrefix(a.Name, "Diff stat ") {
+			return a.Name
+		}
+	}
+	return ""
+}
+
 func TestPhoneDiffStatOpensDiffs(t *testing.T) {
 	_, st, sh, tt := diffsPhone(t)
 	sh.openThread(st, "th-1")
@@ -43,13 +53,13 @@ func TestPhoneDiffStatOpensDiffs(t *testing.T) {
 	for _, c := range []struct {
 		stat *protocol.DiffStat
 		want string
-	}{{nil, "Diff stat +0 -0"}, {&protocol.DiffStat{Additions: 1234, Deletions: 56}, "Diff stat +1234 -56"}} {
+	}{{nil, ""}, {&protocol.DiffStat{FilesChanged: 1}, ""}, {&protocol.DiffStat{Additions: 1234, Deletions: 56}, "Diff stat +1234 -56"}} {
 		changed.DiffStat = c.stat
 		st.UpsertThread(changed)
 		st.Touch(state.DomainThreads)
 		advanceFrames(tt, 100*time.Millisecond)
-		if _, ok := tt.Find(c.want); !ok {
-			t.Fatalf("no %q; texts=%q", c.want, tt.Texts())
+		if got := diffStatLabel(tt); got != c.want {
+			t.Fatalf("%+v shows %q, want %q", c.stat, got, c.want)
 		}
 	}
 	tapByLabel(t, tt, "Diff stat +1234 -56")

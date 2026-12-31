@@ -3444,7 +3444,6 @@ func renderComposerFooter(st *state.AppState, cs *composerState, threadID string
 		wsLabel := "Scratch workspace"
 		wsIcon := "folder"
 		branch := ""
-		var diffStat *protocol.DiffStat
 
 		if th != nil {
 			switch th.WorktreeMode {
@@ -3477,7 +3476,6 @@ func renderComposerFooter(st *state.AppState, cs *composerState, threadID string
 			if th.Branch != "" {
 				branch = th.Branch
 			}
-			diffStat = th.DiffStat
 		}
 
 		root := composerWorkspaceRoot(st, cs, threadID)
@@ -3497,12 +3495,7 @@ func renderComposerFooter(st *state.AppState, cs *composerState, threadID string
 			branch = "main"
 		}
 
-		additions, deletions, files := 0, 0, 0
-		if diffStat != nil {
-			additions = diffStat.Additions
-			deletions = diffStat.Deletions
-			files = diffStat.FilesChanged
-		}
+		diff := state.ShownDiff(th)
 		return footerSnapshot{
 			th:            th,
 			wsLabel:       wsLabel,
@@ -3513,9 +3506,9 @@ func renderComposerFooter(st *state.AppState, cs *composerState, threadID string
 			branch:        branch,
 			branchDisplay: truncateLabel(branch, 22),
 			branchChoices: BranchChoices(branch, fetched),
-			additions:     additions,
-			deletions:     deletions,
-			files:         files,
+			additions:     diff.Additions,
+			deletions:     diff.Deletions,
+			files:         diff.FilesChanged,
 		}
 	}
 
@@ -3722,35 +3715,38 @@ func renderComposerFooter(st *state.AppState, cs *composerState, threadID string
 				})
 			})
 
-			// Right: Bare clickable +N -M DiffStat chip opening Diffs pane
-			diffChip := theme.ButtonFrame("footer-diffstat-"+threadID, theme.ButtonGhost, theme.SizeCompact, false).
-				Style(style.Padding(0, theme.Space6)).
-				Tooltip("Open Diffs pane (⌘D)").
-				Label(func() string {
-					s := snapFn()
-					return fmt.Sprintf("Diff stat +%d -%d", s.additions, s.deletions)
-				})
-			diffChip.OnClick(func() {
-				if st != nil {
-					st.OpenPaneTab(threadID, "", state.PaneTab{
-						Kind:     state.PaneDiffs,
-						Title:    "Diffs",
-						Closable: true,
+			// Right: Bare clickable +N -M DiffStat chip opening Diffs pane, while
+			// there is something to count.
+			ui.Show(func() bool { s := snapFn(); return s.additions != 0 || s.deletions != 0 }, func() {
+				diffChip := theme.ButtonFrame("footer-diffstat-"+threadID, theme.ButtonGhost, theme.SizeCompact, false).
+					Style(style.Padding(0, theme.Space6)).
+					Tooltip("Open Diffs pane (⌘D)").
+					Label(func() string {
+						s := snapFn()
+						return fmt.Sprintf("Diff stat +%d -%d", s.additions, s.deletions)
 					})
-				}
-			})
-			diffChip.Children(func() {
-				theme.Icon("doc.on.doc", 12, ui.Untrack(pFn).TextMuted)
-				theme.Tabular(theme.Small.Apply(ui.Text(func() string {
-					return fmt.Sprintf("+%d", snapFn().additions)
-				}))).Style(style.TextColor(func() style.Color { return pFn().DiffAdd }), style.SingleLine(true))
-				theme.Tabular(theme.Small.Apply(ui.Text(func() string {
-					return fmt.Sprintf("−%d", snapFn().deletions)
-				}))).Style(style.TextColor(func() style.Color { return pFn().DiffDel }), style.SingleLine(true))
-				ui.Show(func() bool { return snapFn().files > 0 }, func() {
+				diffChip.OnClick(func() {
+					if st != nil {
+						st.OpenPaneTab(threadID, "", state.PaneTab{
+							Kind:     state.PaneDiffs,
+							Title:    "Diffs",
+							Closable: true,
+						})
+					}
+				})
+				diffChip.Children(func() {
+					theme.Icon("doc.on.doc", 12, ui.Untrack(pFn).TextMuted)
 					theme.Tabular(theme.Small.Apply(ui.Text(func() string {
-						return fmt.Sprintf("%d files", snapFn().files)
-					}))).Style(style.TextColor(func() style.Color { return pFn().TextMuted }), style.SingleLine(true))
+						return fmt.Sprintf("+%d", snapFn().additions)
+					}))).Style(style.TextColor(func() style.Color { return pFn().DiffAdd }), style.SingleLine(true))
+					theme.Tabular(theme.Small.Apply(ui.Text(func() string {
+						return fmt.Sprintf("−%d", snapFn().deletions)
+					}))).Style(style.TextColor(func() style.Color { return pFn().DiffDel }), style.SingleLine(true))
+					ui.Show(func() bool { return snapFn().files > 0 }, func() {
+						theme.Tabular(theme.Small.Apply(ui.Text(func() string {
+							return fmt.Sprintf("%d files", snapFn().files)
+						}))).Style(style.TextColor(func() style.Color { return pFn().TextMuted }), style.SingleLine(true))
+					})
 				})
 			})
 		})
