@@ -2657,7 +2657,7 @@ func (p *Pages) renderSettingsInstructions(st *state.AppState, q func() string, 
 
 	setGroupTitle("Sandboxes", nil)
 	setCard("inst-sandboxes-card", func() {
-		settingRowItem("inst-sandboxes", "Also use on sandboxes", "Agents on your sandboxes get the global instructions and the Captain and Crew prompts too, and can read them.", "instructions prompts sandbox secret password", q, pal, func() {
+		settingRowItem("inst-sandboxes", "Also use on sandboxes", "Agents on your sandboxes get the global instructions and the Captain and Crew prompts too, and can read them. Don't put logins in these texts.", "instructions prompts sandbox secret password", q, pal, func() {
 			prefSwitch(st, "set-inst-sandboxes", "Also use instructions and prompts on sandboxes", func() bool {
 				return st.Preferences.InstructionsOnSandboxesEnabled()
 			}, func(v bool) {
