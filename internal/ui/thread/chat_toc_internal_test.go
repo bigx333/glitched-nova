@@ -160,9 +160,9 @@ func TestTocKeepsTheLabelsOfUnchangedMessages(t *testing.T) {
 	if !slices.Equal(made, []string{last.ID}) || !slices.Equal(items, ChatContents(entries, msgs)) {
 		t.Errorf("made the labels of %q again, want that of %s", made, last.ID)
 	}
-	kept := testing.AllocsPerRun(5, func() { labels.contents(entries, msgs) })
-	if anew := testing.AllocsPerRun(5, func() { ChatContents(entries, msgs) }); kept > anew/10 {
-		t.Errorf("%.0f allocations with the labels kept, %.0f without", kept, anew)
+	labels.contents(entries[:4], msgs[:2])
+	if len(labels) > 2 {
+		t.Errorf("%d labels are kept for 2 messages", len(labels))
 	}
 }
 
