@@ -47,14 +47,7 @@ jobs:
           ALWAYS: ${{ github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'test on mac') }}
         run: |
           if [[ "$ALWAYS" != true ]]; then
-            # By its name, or by what is near the changed lines.
-            git diff --name-only --no-renames -z HEAD^1 HEAD >"$RUNNER_TEMP/changed"
-            because=$(while IFS= read -r -d '' file; do
-              if [[ "$file" =~ ^(scripts/|resources/|mygo\.json$|go\.(mod|sum)$|cmd/nova/gui|\.github/workflows/macos\.yml$)|_(darwin|unix)(_test)?\.go$ ]] ||
-                { [[ "$file" == *.go ]] && grep -qE 'darwin|import "C"' <<<"$(git diff -U15 HEAD^1 HEAD -- "$file")"; }; then
-                printf '%q\n' "$file"
-              fi
-            done <"$RUNNER_TEMP/changed")
+            because=$(scripts/needs-mac.sh HEAD^1 HEAD)
             if [[ -z "$because" ]]; then
               echo "Nothing here depends on macOS. The label \"test on mac\" tests it on one anyway." | tee -a "$GITHUB_STEP_SUMMARY"
               exit 0
