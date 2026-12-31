@@ -281,7 +281,13 @@ func TestCaptainOnAVMTellsSleepingCrew(t *testing.T) {
 
 	// Seeing the first message on the VM doesn't mean the hub has
 	// finished draining its queue. Keep "late" there until QueueNow.
-	deliver := sync.OnceFunc(f.hub.LockDelivery(painter.HostID))
+	var unlock func()
+	eventually(t, 20*time.Second, func() bool {
+		var ok bool
+		unlock, ok = f.hub.TryLockDelivery(painter.HostID)
+		return ok
+	}, "the hub didn't finish delivering the first message")
+	deliver := sync.OnceFunc(unlock)
 	defer deliver()
 	// It leaves the crew before the next one is delivered.
 	link, err := f.hub.Store().CrewLink(ctx, painter.ID)
