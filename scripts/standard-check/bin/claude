@@ -179,6 +179,16 @@ def tools(t):
     t.text("All tools are done.")
 
 
+def find(t):
+    """Searches in a folder, beside tools whose main argument is a path."""
+    src = os.getcwd() + "/src"
+    t.tool("Grep", {"pattern": "total", "path": src, "output_mode": "content"}, "src/cart.js:1:export function total(items) {", 0.4)
+    t.tool("Glob", {"pattern": "**/*.js", "path": src}, src + "/app.js", 0.4)
+    t.tool("Read", {"file_path": src + "/cart.js"}, "     1\texport function total(items) {", 0.4)
+    t.tool("LS", {"path": src}, "app.js\ncart.js", 0.4)
+    t.text("The search is done.")
+
+
 def fail(t):
     t.tool("Bash", {"command": "npm run build", "description": "Build the shop"}, "Exit code 3\nsrc/app.js:4 SyntaxError: Unexpected token", 1, True)
     t.text("The build failed.")
@@ -385,7 +395,7 @@ def title(t):
     t.text("Written title of the check" if "--system-prompt" in ARGS else "Done.")
 
 
-SCENARIOS = dict(title=title, bg=bg, subs=subs, slow=slow, order=order, tools=tools, fail=fail, edit=edit, editask=lambda t: edit(t, True), todo=todo, todostop=lambda t: todo(t, 1), tasks=tasks,
+SCENARIOS = dict(title=title, bg=bg, subs=subs, slow=slow, order=order, tools=tools, fail=fail, find=find, edit=edit, editask=lambda t: edit(t, True), todo=todo, todostop=lambda t: todo(t, 1), tasks=tasks,
                  emptytodo=emptytodo, compact=compact, limit=limit, retry=retry, err=err, code=code, perm=perm, ask=ask, plan=plan, sub=sub, longtool=longtool, fill=fill, gap=gap)
 
 NEXT, CURRENT = queue.Queue(), [None]
