@@ -43,6 +43,8 @@ type MockRequestScript struct {
 	EnvFields   []protocol.EnvRequestField
 	Reason      string
 	OnceOnly    bool
+	RawInput    bool
+	ToolCallID  string
 }
 
 // MockTurnScript scripts the exact sequence of normalized events emitted when
@@ -664,6 +666,8 @@ func (s *MockSession) runTurn(runID, turnID, msgID string, script MockTurnScript
 					EnvFields:   req.EnvFields,
 					Reason:      req.Reason,
 					OnceOnly:    req.OnceOnly,
+					RawInput:    req.RawInput,
+					ToolCallID:  req.ToolCallID,
 					CreatedAt:   time.Now().UTC(),
 				},
 			},

@@ -316,6 +316,9 @@ func (s *AppState) fillPendingLaunch(pl *PendingLaunch, l protocol.Launch) {
 	pl.ProjectID, pl.ProjectName = l.ProjectID, l.ProjectName
 	pl.WorktreeMode, pl.Branch = l.WorktreeMode, l.Branch
 	pl.ProviderID, pl.ModelID, pl.InitialPrompt = l.ProviderID, l.ModelID, l.Prompt
+	if len(pl.Attachments) == 0 {
+		pl.Attachments = l.Attachments
+	}
 	pl.StartedAt, pl.Steps = l.StartedAt, l.Steps
 	pl.Failed, pl.Error = l.Status == protocol.LaunchFailed, l.Error
 	id := l.ID
@@ -352,7 +355,8 @@ func (s *AppState) showPendingLaunch(pl *PendingLaunch) {
 	}
 	delete(s.read.deleted, pl.ID) // The placeholder comes back with its launch.
 	s.UpsertThread(th)
-	if prompt := strings.TrimSpace(pl.InitialPrompt); (prompt != "" || len(pl.Attachments) > 0) && len(s.ActiveMessages[pl.ID]) == 0 {
+	shown := s.ActiveMessages[pl.ID]
+	if prompt := strings.TrimSpace(pl.InitialPrompt); (prompt != "" || len(pl.Attachments) > 0) && len(shown) == 0 {
 		s.ActiveMessages[pl.ID] = []protocol.Message{{
 			ID:            unsavedMessageID("init", pl.ID),
 			ThreadID:      pl.ID,
@@ -365,6 +369,10 @@ func (s *AppState) showPendingLaunch(pl *PendingLaunch) {
 			CreatedAt:     pl.StartedAt,
 			UpdatedAt:     pl.StartedAt,
 		}}
+	} else if len(shown) == 1 && len(shown[0].Attachments) == 0 && len(pl.Attachments) > 0 {
+		withFiles := shown[0] // The hub listed them only now.
+		withFiles.Attachments = pl.Attachments
+		s.ActiveMessages[pl.ID] = []protocol.Message{withFiles}
 	}
 	s.Touch(DomainThreads, DomainMessages)
 }

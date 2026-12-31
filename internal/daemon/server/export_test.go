@@ -436,3 +436,9 @@ func (s *Server) StallHubSettings() {
 func (s *Server) AgentSettings(ctx context.Context, driverID, model string) provider.AgentSettings {
 	return s.agentSettings(ctx, driverID, model)
 }
+
+// ResumesAfterLimit is whether runs here go on by themselves after a usage limit.
+func (s *Server) ResumesAfterLimit(ctx context.Context) bool {
+	prefs, err := s.store.GetPreferences(ctx)
+	return err == nil && prefs.AutoResumeAfterLimitEnabled()
+}

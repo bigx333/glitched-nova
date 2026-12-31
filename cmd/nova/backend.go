@@ -2090,6 +2090,9 @@ func (b *clientBackend) tellOfRequest(st *state.AppState, req protocol.RuntimeRe
 // command, input or message that it is about: anyone sees a locked phone.
 func requestText(req protocol.RuntimeRequest) string {
 	title, what := req.Title, req.Description
+	if req.Plan() != "" {
+		return "A plan is ready for you to read."
+	}
 	if req.Kind == protocol.RequestKindPermission {
 		command := strings.Join(strings.Fields(req.Command), " ")
 		private := func(text string) bool { // It may be cut short.
