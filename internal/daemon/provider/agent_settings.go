@@ -246,10 +246,10 @@ func (a AgentSettings) Updated(news AgentSettings, models []string) AgentSetting
 		a.Codex = news.Codex
 	}
 	if n := news.Nova; n != nil {
-		if was := a.Nova; was != nil { // An older hub doesn't know all the switches.
-			n.CompactBeforeExpire = cmp.Or(n.CompactBeforeExpire, was.CompactBeforeExpire)
-			n.PromptSuggestions = cmp.Or(n.PromptSuggestions, was.PromptSuggestions)
-			n.AutoResumeAfterLimit = cmp.Or(n.AutoResumeAfterLimit, was.AutoResumeAfterLimit)
+		if a.Nova != nil && n.PromptSuggestions == nil { // An older hub knows only one of them.
+			was := *a.Nova
+			was.CompactBeforeExpire = cmp.Or(n.CompactBeforeExpire, was.CompactBeforeExpire)
+			n = &was
 		}
 		a.Nova = n
 	}

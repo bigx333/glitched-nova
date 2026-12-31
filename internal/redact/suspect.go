@@ -32,7 +32,7 @@ var (
 	hash   = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
 	// Instead of a secret: $NAME, <name>, {{name}}, [name], (name), %NAME%, a path
 	// or a flag.
-	placeholder = regexp.MustCompile(`^(?:\$[({]?[A-Za-z_]\w*[)}]*|<[\w.-]+>|<[A-Za-z_-]+|\{+[\w.-]+\}+|\{+[A-Za-z_.-]*|\[[A-Za-z_ -]*\]?|\([A-Za-z_ -]*\)?|%\w+%|~?(?:/[\w.@-]+)+/?|--?[A-Za-z][A-Za-z-]*)$`)
+	placeholder = regexp.MustCompile(`^(?:\$[({]?[A-Za-z_]\w*[)}]*|<[\w.-]+>|<[A-Za-z_-]+|\{+[\w.-]+\}+|\{+[A-Za-z_.-]*|\[[A-Za-z_ -]*\]?|\([A-Za-z_ -]*\)?|%\w+%|~?(?:/[\w.@-]+){2,}/?|~?/[A-Za-z_.-]+/?|--?[A-Za-z][A-Za-z-]*)$`)
 )
 
 // Suspect looks for secrets in text, such as instructions for agents: one of
@@ -62,7 +62,10 @@ func Suspect(text string, known []string) (Suspicion, bool) {
 		}
 		part := text[from:]
 		rest, _, _ := strings.Cut(part[m[7]:], "\n")
-		if looksSecret(strings.ToLower(part[m[2]:m[3]]), part[m[4]:m[5]], part[m[6]:m[7]], rest) {
+		// Between quotes, a password can have spaces.
+		quote := part[m[6]-1]
+		quoted := strings.IndexByte("\"'`", quote) >= 0 && strings.IndexByte(rest, quote) >= 0
+		if looksSecret(strings.ToLower(part[m[2]:m[3]]), part[m[4]:m[5]], part[m[6]:m[7]], rest, quoted) {
 			note(from + m[0])
 			break
 		}
@@ -70,7 +73,7 @@ func Suspect(text string, known []string) (Suspicion, bool) {
 	}
 	for _, m := range longWord.FindAllStringIndex(text, -1) {
 		word := text[m[0]:m[1]]
-		if hash.MatchString(word) && hashOf.MatchString(text[:m[0]]) {
+		if hash.MatchString(word) && hashOf.MatchString(text[max(0, m[0]-32):m[0]]) {
 			continue
 		}
 		if letters, digits := mix(word); letters && digits {
@@ -109,7 +112,7 @@ func indexKnown(text, value string) int {
 }
 
 // looksSecret reports whether "name op value rest" gives a secret away.
-func looksSecret(name, op, value, rest string) bool {
+func looksSecret(name, op, value, rest string, quoted bool) bool {
 	value = strings.TrimRight(value, ".,;:!?)")
 	if value == "" || placeholder.MatchString(value) {
 		return false
@@ -119,7 +122,7 @@ func looksSecret(name, op, value, rest string) bool {
 	switch {
 	case letters && digits && len(value) >= 6, op == "=" && len(value) >= MinLength:
 		return true
-	case password && digits && len(value) >= 4:
+	case password && (quoted || digits && len(value) >= 4):
 		return true
 	}
 	// "Password: hunter" and nothing after it.

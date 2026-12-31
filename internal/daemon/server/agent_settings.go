@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -27,6 +28,7 @@ type hubSettings struct {
 	last   provider.AgentSettings
 	models []string // to ask for; only ever grows
 	heard  int      // answers so far
+	about  int      // how many of models last is about
 }
 
 // ask returns the models to ask the hub for, with more among them, and how many
@@ -47,13 +49,26 @@ func (h *hubSettings) ask(more []string) ([]string, int) {
 // overlapped, the answer that the hub read last counts, not the last to arrive.
 func (h *hubSettings) hearLocked(news provider.AgentSettings, models []string, heard int) provider.AgentSettings {
 	updated := h.last.Updated(news, models)
-	if heard != h.heard && news.ReadAt <= h.last.ReadAt {
-		updated.Nova = h.last.Nova // The rest may be about more models than last is.
-		return updated
+	if heard == h.heard || news.ReadAt > h.last.ReadAt {
+		h.last, h.about = updated, len(models)
+		h.heard++
+		return h.last
 	}
-	h.last = updated
-	h.heard++
-	return updated
+	// Only what it says about more models is news.
+	if h.last.Claude != nil && updated.Claude != nil && len(models) > h.about {
+		c := *h.last.Claude
+		c.ModelWindows = maps.Clone(c.ModelWindows)
+		for _, m := range models[h.about:] {
+			if w, ok := updated.Claude.ModelWindows[m]; ok {
+				if c.ModelWindows == nil {
+					c.ModelWindows = make(map[string]int64)
+				}
+				c.ModelWindows[m] = w
+			}
+		}
+		h.last.Claude, h.about = &c, len(models)
+	}
+	return h.last
 }
 
 // hubSettingsAsk is a sandbox's question.
@@ -113,6 +128,10 @@ func (s *Server) instructionsForSandboxes(prefs protocol.AppPreferences, give *p
 			known, all = s.engine.SecretsEver()
 			asked = true
 		}
+		if len(text.text) > longestInstruction {
+			held = append(held, protocol.HeldText{Name: text.name, Why: "It is too long."})
+			continue
+		}
 		why := ""
 		switch found, ok := redact.Suspect(text.text, known); {
 		case ok && found.Known:
@@ -121,8 +140,6 @@ func (s *Server) instructionsForSandboxes(prefs protocol.AppPreferences, give *p
 			why = fmt.Sprintf("Line %d has something that looks like a password or a key.", found.Line)
 		case !all:
 			why = "Nova couldn't read all saved secrets to check for them."
-		case len(text.text) > longestInstruction:
-			why = "It is too long."
 		default:
 			*text.to = &text.text
 			continue
