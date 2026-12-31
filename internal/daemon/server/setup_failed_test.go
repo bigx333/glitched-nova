@@ -1,6 +1,7 @@
 package server_test
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
@@ -147,6 +148,45 @@ func TestHubLeavesAGoodSetupAlone(t *testing.T) {
 	h.hub.FindOldNovadsForTest(t.Context())
 	if err := h.reconnect(); err != nil || h.sandboxMeta().SetupFailed || h.box.bootstraps() != before {
 		t.Errorf("set up again: %v", err)
+	}
+}
+
+// A setup can fail while a connection from before it is being made. That one must not
+// take the mark away with which the next use sets novad up.
+func TestConnectKeepsTheMarkOfASetupThatFailedMeanwhile(t *testing.T) {
+	t.Run("the machine had no mark", func(t *testing.T) {
+		h := newTokenHub(t)
+		connectWhileASetupFails(t, h)
+	})
+	t.Run("the connection resolved an earlier mark", func(t *testing.T) {
+		h := newTokenHub(t)
+		h.resumeOutside()
+		connectWhileASetupFails(t, h)
+	})
+}
+
+func connectWhileASetupFails(t *testing.T, h *tokenHub) {
+	t.Helper()
+	h.disconnect()
+	fail := func() { h.hub.NoteSetupFailedForTest(context.WithoutCancel(t.Context()), h.hostID) }
+	before := h.box.bootstraps()
+	h.box.beforeDial.Store(&fail)
+	waitUntil(t, "a new connection", func() bool { // The hub itself makes some too.
+		if _, err := h.cli.HostConnect(t.Context(), h.hostID); err != nil {
+			t.Fatal(err)
+		}
+		if h.box.beforeDial.Load() == nil {
+			return true
+		}
+		h.disconnect()
+		return false
+	})
+	// This is the next use, or the one above was if the hub's own came first.
+	if _, err := h.cli.HostConnect(t.Context(), h.hostID); err != nil || h.box.bootstraps() != before+1 {
+		t.Errorf("its next use: %v, set up %d times, %+v", err, h.box.bootstraps()-before, h.sandboxMeta())
+	}
+	if meta := h.sandboxMeta(); meta.NeedsBootstrap || meta.SetupFailed {
+		t.Errorf("after that: %+v", meta)
 	}
 }
 

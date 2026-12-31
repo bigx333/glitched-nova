@@ -1377,7 +1377,7 @@ func workMark(th protocol.Thread) {
 
 // sidebarStatusGlyph draws the fixed 16px leading status column of a thread
 // row: spinner while running, amber dot when it needs you, danger dot when it
-// failed, check when settled, hollow dot when idle and unread.
+// failed, hollow dot when idle and unread, check when settled.
 func sidebarStatusGlyph(th protocol.Thread, needsAttention bool) {
 	p := theme.Current()
 	ui.Row().Style(style.Width(theme.IconRow), style.Height(theme.IconRow), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).Children(func() {
@@ -1388,10 +1388,10 @@ func sidebarStatusGlyph(th protocol.Thread, needsAttention bool) {
 			theme.Lamp(p.Warning)
 		case th.AtWork():
 			workMark(th)
-		case th.Settled || th.Disposition == protocol.DispositionSettled:
-			theme.Icon("checkmark", 10, p.TextFaint)
 		case th.UnreadCount > 0:
 			ui.Box().Style(style.Width(7), style.Height(7), style.Radius(3.5), style.BorderWidth(1.5), style.BorderColor(p.Accent), style.NoShrink(true))
+		case th.Settled || th.Disposition == protocol.DispositionSettled:
+			theme.Icon("checkmark", 10, p.TextFaint)
 		}
 	})
 }

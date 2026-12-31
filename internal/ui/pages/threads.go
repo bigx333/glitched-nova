@@ -453,10 +453,10 @@ func threadStatusGlyph(th protocol.Thread) {
 			theme.Lamp(s.Palette.Warning)
 		case th.Status == protocol.ThreadStatusError:
 			theme.Lamp(s.Palette.Danger)
+		case th.UnreadCount > 0:
+			hollowDot(s.Palette.Accent)
 		case th.Settled:
 			theme.Icon("checkmark", 12, s.Palette.Success)
-		case th.UnreadCount > 0:
-			hollowDot(s.Palette.TextMuted)
 		default:
 			ui.Box().Style(s.Width(7), s.Height(7), s.Radius(3.5), s.BorderWidth(1.5), s.BorderColor(func() s.Color { return theme.Current().TextFaint }), s.NoShrink(true))
 		}
@@ -508,7 +508,7 @@ func renderThreadDirectoryRow(st *state.AppState, ts *threadsPageState, th proto
 			}
 			recordLines(narrow, func() {
 				t := rowTitle(title)
-				if th.UnreadCount == 0 && th.Settled {
+				if th.UnreadCount == 0 && (th.Settled || th.Status == protocol.ThreadStatusError) {
 					t.Style(s.TextColor(func() s.Color { return pal.Get().TextSecondary }))
 				}
 				switch {

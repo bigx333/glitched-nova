@@ -649,12 +649,17 @@ func renderMessageFoot(st *state.AppState, align mygostyle.Alignment, key string
 const messageFootHeight float32 = 24
 
 // renderMobileSummary is the line of a compaction or a move to another machine,
-// which a tap opens to what the agent was told.
+// which a tap opens to what the agent was told, if it says more than the line.
 func renderMobileSummary(s *Shell, key string, msgFn func() protocol.Message) {
 	ui.Column().Key("sum-"+key).Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center)).Children(func() {
-		renderDisclosure(s, mygostyle.Center, "summary-"+key, timeline.SummaryTitle(ui.Untrack(msgFn)), func() {
+		title := timeline.SummaryTitle(ui.Untrack(msgFn))
+		if timeline.SummaryDetail(ui.Untrack(msgFn)) == "" {
+			Label(MetaStrong, title, mygostyle.Color{}).Style(mygostyle.TextColor(func() mygostyle.Color { return theme.Current().TextMuted }), mygostyle.TextAlign(mygostyle.Center))
+			return
+		}
+		renderDisclosure(s, mygostyle.Center, "summary-"+key, title, func() {
 			s.messageMarkdown(false, func(o *markdown.Options) {
-				markdown.View(func() string { return msgFn().Text }, o).Key("sum-md-" + key)
+				markdown.View(func() string { return timeline.SummaryDetail(msgFn()) }, o).Key("sum-md-" + key)
 			})
 		})
 	})

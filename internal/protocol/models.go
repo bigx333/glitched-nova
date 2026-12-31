@@ -442,6 +442,9 @@ type Thread struct {
 	// AsksCaptain is set while the last that a crew thread told its Captain is a
 	// question without an answer.
 	AsksCaptain bool `json:"asksCaptain,omitempty"`
+	// AnsweredAt is when a run of the user last completed or failed, by the clock
+	// of its machine. Crew has none. The hub sets UnreadCount by it.
+	AnsweredAt *time.Time `json:"answeredAt,omitempty"`
 	ActiveRunID     string            `json:"activeRunId,omitempty"`
 	ProviderID      string            `json:"providerId,omitempty"`
 	ModelID         string            `json:"modelId,omitempty"`
@@ -1928,7 +1931,7 @@ type HostSandboxMeta struct {
 	ProviderID     SandboxProviderID `json:"providerId"`
 	SandboxID      string            `json:"sandboxId"`
 	SandboxState   string            `json:"sandboxState,omitempty"`
-	NeedsBootstrap bool              `json:"needsBootstrap,omitempty"` // Boat resumed outside Nova
+	NeedsBootstrap bool              `json:"needsBootstrap,omitempty"` // The next use has to look at novad. Only who holds the lifecycle lock clears it.
 	SetupFailed    bool              `json:"setupFailed,omitempty"`    // The novad that answers may be an older one.
 	SettingUp      bool              `json:"settingUp,omitempty"`      // by a launch, only in host.list
 	Size           string            `json:"size,omitempty"`

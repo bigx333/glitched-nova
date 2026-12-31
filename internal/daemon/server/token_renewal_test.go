@@ -36,6 +36,7 @@ type tokenBox struct {
 
 	proxyRefuses atomic.Bool            // It answers them with a 401 of its own instead.
 	afterTicket  atomic.Pointer[func()] // Runs once, after an answer about a token.
+	beforeDial   atomic.Pointer[func()] // Runs once, while the hub connects.
 	works        atomic.Bool            // novad says that it has a run.
 	answers      sync.Map               // Part of a command to what it prints.
 
@@ -78,6 +79,9 @@ func newTokenBox(t *testing.T) *tokenBox {
 			health.ActiveRuns = 1
 			_ = json.NewEncoder(w).Encode(health)
 			return
+		}
+		if before := b.beforeDial.Load(); before != nil && r.URL.Path == "/ws" && b.beforeDial.CompareAndSwap(before, nil) {
+			(*before)()
 		}
 		target, _ := url.Parse(novad.URL())
 		httputil.NewSingleHostReverseProxy(target).ServeHTTP(w, r)

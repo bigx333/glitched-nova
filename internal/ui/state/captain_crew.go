@@ -13,6 +13,7 @@ import (
 // What a chat says at its end whose agent works, or waits for the user.
 const (
 	WorkingTitle    = "Thinking…"
+	CompactingTitle = "Compacting…"
 	WaitingForTitle = "Waiting for you"
 )
 
