@@ -22,10 +22,14 @@ const (
 	// AntigravityCacheTTL is how long Antigravity keeps a Gemini session's prompt
 	// cache warm after its last turn ends (1 hour).
 	AntigravityCacheTTL = time.Hour
-	// CompactLapse is how late an idle compaction may start after its 90% window
-	// opens. Past this lapse (for example after waking from sleep), compaction is
-	// skipped so we never cold-read an expired cache.
-	CompactLapse = time.Minute
+	// CompactReserve is how long before the cache expires an idle compaction must
+	// have begun, so that it never reads an expired one. Claude Code 2.1.358 took 43
+	// to 50 seconds for one of 370k tokens.
+	CompactReserve = 2 * time.Minute
+
+	// compactClockCheck is how often the clock is looked at. A timer alone comes
+	// late: it stands still while the machine sleeps.
+	compactClockCheck = 10 * time.Second
 
 	maxIdleCompactions = 2
 )
@@ -54,7 +58,7 @@ type IdleCompactLastTurn struct {
 // IdleCompactWindow reports the [start, end) window in which thread t may run
 // automatic silent /compact while idle, or ok=false when t is ineligible.
 // The window opens at 90% of cache TTL (54m for 1h caches) and closes
-// CompactLapse (1m) later so waking from sleep past expiry skips compaction.
+// CompactReserve before the cache expires (58m), also for a machine that slept.
 func IdleCompactWindow(t protocol.Thread, lastTurn IdleCompactLastTurn, now time.Time) (start, end time.Time, ok bool) {
 	if strings.TrimSpace(t.ID) == "" || t.Archived {
 		return time.Time{}, time.Time{}, false
@@ -117,7 +121,7 @@ func IdleCompactWindow(t protocol.Thread, lastTurn IdleCompactLastTurn, now time
 	}
 
 	start = expires.Add(-ttl / 10)
-	end = start.Add(CompactLapse)
+	end = expires.Add(-CompactReserve)
 	if t.Disposition == protocol.DispositionSnoozed && t.SnoozedUntil != nil && t.SnoozedUntil.After(start) {
 		start = t.SnoozedUntil.UTC()
 	}
@@ -133,9 +137,9 @@ type compactDue struct {
 }
 
 type compactTimer struct {
-	afterRun string
-	start    time.Time
-	timer    *time.Timer
+	afterRun   string
+	start, end time.Time
+	timer      *time.Timer
 }
 
 type activeIdleCompaction struct {
@@ -306,7 +310,7 @@ func (e *Engine) compactLoop(ctx context.Context) {
 			return
 		}
 		now := e.nowFn()
-		start, _, ok := IdleCompactWindow(t, lastTurn, now)
+		start, end, ok := IdleCompactWindow(t, lastTurn, now)
 		if !ok {
 			stopOne(id)
 			return
@@ -330,6 +334,7 @@ func (e *Engine) compactLoop(ctx context.Context) {
 		timers[id] = &compactTimer{
 			afterRun: lastTurn.RunID,
 			start:    start,
+			end:      end,
 			timer: time.AfterFunc(wait, func() {
 				select {
 				case e.compactDueCh <- d:
@@ -403,6 +408,13 @@ func (e *Engine) compactLoop(ctx context.Context) {
 		}
 	}
 
+	clock := e.compactClock
+	if clock == nil {
+		ticker := time.NewTicker(compactClockCheck)
+		defer ticker.Stop()
+		clock = ticker.C
+	}
+
 	rescan()
 	dispatch()
 
@@ -410,6 +422,17 @@ func (e *Engine) compactLoop(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
+		case <-clock:
+			now := e.nowFn()
+			for id, ct := range timers {
+				if now.Before(ct.start) {
+					continue
+				}
+				stopOne(id)
+				if now.Before(ct.end) {
+					due[id] = compactDue{threadID: id, afterRun: ct.afterRun}
+				}
+			}
 		case <-e.compactRescan:
 			rescan()
 		case id := <-e.compactCheck:
@@ -525,6 +548,10 @@ func (e *Engine) runSilentIdleCompaction(parentCtx context.Context, thread proto
 	unlock()
 
 	wanted := func() bool {
+		// The machine may have slept while the agent started.
+		if now := e.nowFn(); now.Before(start) || !now.Before(end) {
+			return false
+		}
 		return e.idleCompactEnabled.Load() && compactCtx.Err() == nil && !e.hasActiveRun(fresh.ID) && !e.followUpPending(fresh.ID)
 	}
 	out, err := e.compactConversation(compactCtx, adapter, fresh, freshLast.ProviderSessionID, firstNonEmpty(fresh.ModelID, freshLast.ModelID), "", false, wanted)

@@ -99,6 +99,7 @@ type EndpointInfo struct {
 	TLSRequired bool              `json:"tlsRequired,omitempty"`
 	SSH         *SSHEndpointInfo  `json:"ssh,omitempty"`
 	ExpiresAt   *time.Time        `json:"expiresAt,omitempty"`
+	NovadID     string            `json:"-"` // Who novad is there, after a setup. Read in the sandbox.
 }
 
 // Adapter is the core interface implemented by every BYOA/K sandbox backend.
