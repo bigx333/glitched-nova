@@ -1,12 +1,15 @@
 package orchestrator
 
 import (
+	"maps"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
 	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/daemon/secrets"
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/redact"
 	"glitched-nova/internal/textdiff"
 )
 
@@ -16,11 +19,7 @@ const maxRequestedPatch = 256 << 10
 // requestedFiles compares the files of a permission request for its card, without
 // the secrets in vals.
 func requestedFiles(edits []provider.FileEdit, vals map[string]string) []protocol.RequestedFile {
-	// The texts of the edits have LF line ends, whatever the secrets have.
-	forms := make(map[string]string, len(vals))
-	for name, v := range vals {
-		forms[name] = strings.ReplaceAll(v, "\r\n", "\n")
-	}
+	hide := hideInParts(vals)
 	var out []protocol.RequestedFile
 	room := maxRequestedPatch
 	for _, e := range edits {
@@ -28,7 +27,7 @@ func requestedFiles(edits []provider.FileEdit, vals map[string]string) []protoco
 		spans := make([]textdiff.Span, 0, len(e.Spans))
 		for _, s := range e.Spans {
 			// Before the comparison, which breaks a secret of several lines up.
-			old, new := secrets.Redact(s.Old, forms), secrets.Redact(s.New, forms)
+			old, new := hide(s.Old), hide(s.New)
 			hidden = hidden || old != s.Old || new != s.New
 			s.Old, s.New = old, new
 			spans = append(spans, s)
@@ -47,6 +46,28 @@ func requestedFiles(edits []provider.FileEdit, vals map[string]string) []protoco
 		out = append(out, f)
 	}
 	return out
+}
+
+// hideInParts returns secrets.Redact for text that can have only some lines of a
+// secret, with other line ends than the secret has: a hunk begins and ends anywhere.
+func hideInParts(vals map[string]string) func(string) string {
+	var lines []string // and the names for them, in turn
+	for _, name := range slices.Sorted(maps.Keys(vals)) {
+		v := strings.ReplaceAll(vals[name], "\r\n", "\n")
+		if !strings.Contains(v, "\n") {
+			continue
+		}
+		if len(v) >= redact.MinLength {
+			lines = append(lines, v, "["+name+"]")
+		}
+		for l := range strings.Lines(v) {
+			if l = strings.TrimSpace(l); len(l) >= redact.MinLength {
+				lines = append(lines, l, "["+name+"]")
+			}
+		}
+	}
+	byLine := strings.NewReplacer(lines...)
+	return func(s string) string { return byLine.Replace(secrets.Redact(s, vals)) }
 }
 
 // cutPatch cuts patch to n bytes, after a line if there is one.

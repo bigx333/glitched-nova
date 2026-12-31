@@ -2464,7 +2464,7 @@ func (s *acpSession) handleServerRequest(rawID json.RawMessage, method string, p
 
 	content := p.ToolCall.Content
 	s.stateMu.Lock()
-	if item := s.openItems[strings.TrimSpace(p.ToolCall.ToolCallID)]; item != nil && len(content) == 0 {
+	if item := s.openItems[strings.TrimSpace(p.ToolCall.ToolCallID)]; item != nil && !given(content) {
 		content = item.Content // The request can name the call only.
 	}
 	s.serverRequests[reqID] = &acpPendingRequest{
@@ -2481,6 +2481,9 @@ func (s *acpSession) handleServerRequest(rawID json.RawMessage, method string, p
 		RuntimeRequest: &RuntimeRequestEvent{Request: rtReq, Edits: acpFileEdits(content, s.req.Cwd)},
 	})
 }
+
+// given reports whether an ACP message has a field: null is as good as none.
+func given(field json.RawMessage) bool { return len(field) > 0 && string(field) != "null" }
 
 func (s *acpSession) recordAvailableCommands(cmds []acpAvailableCommand) {
 	names := make([]string, 0, len(cmds))
@@ -2807,7 +2810,7 @@ func (s *acpSession) handleToolCallUpdate(rawUpdate, rawLine []byte, isInitial b
 	if len(paths) > 0 {
 		existing.TouchedPaths = paths
 	}
-	if len(p.Content) > 0 {
+	if given(p.Content) {
 		existing.Content = p.Content
 	}
 

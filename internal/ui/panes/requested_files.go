@@ -123,7 +123,11 @@ func RequestedFilesCut(files []protocol.RequestedFile, room int, all bool) (noti
 	var notes []string
 	for _, f := range files {
 		if f.Partial {
-			notes = append(notes, f.Note)
+			note := f.Note
+			if len(files) > 1 {
+				note = f.Path + ": " + note
+			}
+			notes = append(notes, note)
 		}
 	}
 	switch len(notes) {

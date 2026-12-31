@@ -24,6 +24,7 @@ func TestRequestedFiles(t *testing.T) {
 	long := strings.Repeat("line\n", maxRequestedPatch/5)
 	got := requestedFiles([]provider.FileEdit{
 		{Path: "k", Status: "modified", Spans: []textdiff.Span{{OldLine: 1, NewLine: 1, Old: "a\n" + key + "\n", New: "b\n" + key + "\n"}}},
+		{Path: "part", Status: "modified", Spans: []textdiff.Span{{OldLine: 9, NewLine: 9, Old: "-----END-----\r\na\r\n", New: "-----END-----\r\nb\r\n"}}},
 		{Path: "same", Status: "modified", Spans: []textdiff.Span{{OldLine: 1, NewLine: 1, Old: "a\n", New: "a\n"}}},
 		{Path: "long", Status: "added", Spans: []textdiff.Span{{OldLine: 1, NewLine: 1, New: long}}},
 		{Path: "after", Status: "added", Spans: []textdiff.Span{{OldLine: 1, NewLine: 1, New: "x\n"}}},
@@ -31,13 +32,16 @@ func TestRequestedFiles(t *testing.T) {
 	if f := got[0]; f.Patch != "@@ -1,2 +1,2 @@\n-a\n+b\n [KEY]\n" || !f.Partial || !strings.Contains(f.Note, "Secrets are hidden") {
 		t.Errorf("with a secret: %+v", f)
 	}
-	if f := got[1]; f.Patch != "" || f.Note == "" {
+	if f := got[1]; !strings.Contains(f.Patch, "[KEY]") || strings.Contains(f.Patch, "END") || !f.Partial {
+		t.Errorf("with a part of a secret: %+v", f)
+	}
+	if f := got[2]; f.Patch != "" || f.Note == "" {
 		t.Errorf("without a change: %+v", f)
 	}
-	if f := got[2]; !f.Truncated || f.Additions != maxRequestedPatch/5 || !strings.HasSuffix(f.Patch, "+line\n") || len(f.Patch) > maxRequestedPatch {
+	if f := got[3]; !f.Truncated || f.Additions != maxRequestedPatch/5 || !strings.HasSuffix(f.Patch, "+line\n") || len(f.Patch) > maxRequestedPatch {
 		t.Errorf("too long: truncated %v, %d added, %d bytes", f.Truncated, f.Additions, len(f.Patch))
 	}
-	if f := got[3]; !f.Truncated && f.Patch == "" {
+	if f := got[4]; !f.Truncated && f.Patch == "" {
 		t.Errorf("after the long one: %+v", f)
 	}
 }

@@ -24,6 +24,7 @@ func TestRequestedFilesCut(t *testing.T) {
 		{"many files", many, "Not shown yet: 2 files.", ""},
 		{"cut by the hub", []protocol.RequestedFile{file(20, true)}, "Not shown yet: more than 6 lines.", "This change is too long to show here whole. Its end is missing."},
 		{"a part unknown", []protocol.RequestedFile{{Note: "Why.", Partial: true}}, "Why.", "Why."},
+		{"a part of one of two unknown", []protocol.RequestedFile{{Note: "Why.", Partial: true, DiffFile: protocol.DiffFile{Path: "a"}}, {}}, "a: Why.", "a: Why."},
 		{"none", nil, "", ""},
 	} {
 		if got, more := RequestedFilesCut(tc.files, RequestedLines, false); got != tc.cut || more != strings.HasPrefix(tc.cut, "Not shown yet") {

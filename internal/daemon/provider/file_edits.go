@@ -58,7 +58,13 @@ func readForCompare(path string) (text string, missing bool, why string) {
 
 // newLineEnds says that a file gets other line ends, which the comparison ignores.
 func newLineEnds(was, now string) string {
+	mixed := func(s string) bool {
+		n := strings.Count(s, "\r\n")
+		return n > 0 && n < strings.Count(s, "\n")
+	}
 	switch crlf := strings.Contains(was, "\r\n"); {
+	case was != now && (mixed(was) || mixed(now)):
+		return "This has both CRLF and LF line ends. Changes of them aren't shown."
 	case !strings.Contains(was, "\n") || !strings.Contains(now, "\n") || crlf == strings.Contains(now, "\r\n"):
 		return ""
 	case crlf:

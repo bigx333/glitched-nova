@@ -69,7 +69,8 @@ func TestFileEdits(t *testing.T) {
 	}
 	acpS := &acpSession{events: make(chan AgentEvent, 8), openItems: map[string]*acpOpenItem{}, serverRequests: map[string]*acpPendingRequest{}, req: SessionRequest{Cwd: dir}}
 	acpS.handleToolCallUpdate([]byte(`{"toolCallId":"c","kind":"edit","content":[{"type":"diff","path":"n.txt","newText":"x\n"}]}`), nil, true)
-	acpS.handleServerRequest([]byte("1"), "session/request_permission", []byte(`{"toolCall":{"toolCallId":"c"}}`), nil)
+	acpS.handleToolCallUpdate([]byte(`{"toolCallId":"c","content":null}`), nil, false)
+	acpS.handleServerRequest([]byte("1"), "session/request_permission", []byte(`{"toolCall":{"toolCallId":"c","content":null}}`), nil)
 	var acp []FileEdit
 	for _, ev := range drainEvents(acpS.events) {
 		if ev.RuntimeRequest != nil {
@@ -91,6 +92,7 @@ func TestFileEdits(t *testing.T) {
 		{"text that isn't there", claude("Edit", `{"file_path":"a.txt","old_string":"four","new_string":"4","replace_all":true}`), "modified", "everywhere", "@@ -1,1 +1,1 @@\n-four\n\\ No newline at end of file\n+4\n\\ No newline at end of file\n"},
 		{"write over a file", claude("Write", `{"file_path":"`+path+`","content":"one\r\ntwo\r\nthree\r\n"}`), "modified", "", "@@ -1,4 +1,3 @@\n one\n two\n three\n-two\n"},
 		{"write other line ends", claude("Write", `{"file_path":"a.txt","content":"one\ntwo\nthree\ntwo\n"}`), "modified", "CRLF to LF", ""},
+		{"write mixed line ends", claude("Write", `{"file_path":"a.txt","content":"one\r\ntwo\nthree\r\ntwo\r\n"}`), "modified", "both CRLF and LF", ""},
 		{"write a new file", claude("Write", `{"file_path":"new.txt","content":"x\n"}`), "added", "", "@@ -0,0 +1,1 @@\n+x\n"},
 		{"write over what can't be shown", claude("Write", `{"file_path":"bin","content":"x\n"}`), "modified", "isn't text", "@@ -0,0 +1,1 @@\n+x\n"},
 		{"codex update", codex(`{"method":"item/started","params":{"threadId":"own","item":{"id":"i","type":"fileChange","changes":[{"path":"a.txt","kind":{"type":"update","move_path":null},"diff":"@@ -7,2 +7,2 @@\n seven\n-eight\n+8\n"}]}}}`, approve), "modified", "", "@@ -7,2 +7,2 @@\n seven\n-eight\n+8\n"},
