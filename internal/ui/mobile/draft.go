@@ -188,7 +188,7 @@ func (s *Shell) LoadDrafts(kept map[string]state.ComposerDraft, keep func(map[st
 	var files []DraftFile
 	for key, d := range kept {
 		hub, chat, _ := strings.Cut(key, " ")
-		if s.Drafts[key] = d.Text; chat == "" && d.Start != nil {
+		if s.Drafts[key] = d.Text; (chat == "" || strings.HasPrefix(chat, state.NewThreadChat(""))) && d.Start != nil {
 			s.newStarts[key] = d.Start
 		}
 		for _, a := range d.Files {
@@ -283,9 +283,75 @@ func (s *Shell) resumeNewStart(st *state.AppState) bool {
 	if p == nil || !s.hasNewDraft(st) {
 		return false
 	}
+	s.useNewStart(p)
+	return true
+}
+
+func (s *Shell) useNewStart(p *protocol.ThreadCreateParams) {
 	s.DraftHostID, s.DraftProjectID = p.HostID, p.ProjectID
 	s.DraftWork = WorkPick{HostID: p.HostID, ProjectID: p.ProjectID, Mode: p.WorktreeMode, Path: p.WorktreePath, Branch: p.BaseBranch}
-	return true
+}
+
+// LaunchDrafts snapshots the composer before a synchronous outbox change.
+func (s *Shell) LaunchDrafts(st *state.AppState) map[string]state.ComposerDraft {
+	s.noteNewStart(st)
+	return s.allDrafts(st)
+}
+
+// switchNewDraft keeps the other project's text, files and worktree together
+// when editing a failed launch. Picking that project brings them back.
+func (s *Shell) switchNewDraft(st *state.AppState, project string, editing bool) {
+	hub := st.ActiveHub.ID
+	current := state.DraftKey(hub, "")
+	want := state.DraftKey(hub, state.NewThreadChat(project))
+	next := s.newStarts[want]
+	if !editing && next == nil {
+		return // An ordinary project pick takes the draft along.
+	}
+	s.noteNewStart(st)
+	old := s.newStarts[current]
+	if old == nil && s.hasNewDraft(st) {
+		old = &protocol.ThreadCreateParams{} // A scratch draft.
+		s.setNewStart(current, old)
+	}
+	if next == nil && (old == nil || old.ProjectID == project) {
+		return
+	}
+	if s.Drafts == nil {
+		s.Drafts = make(map[string]string)
+	}
+	shown := s.DraftChat == current
+	if shown {
+		s.Drafts[current] = s.DraftText
+	}
+	files := slices.Clone(s.files().Peek())
+	move := func(from, to string) {
+		s.Drafts[to] = s.Drafts[from]
+		delete(s.Drafts, from)
+		s.newStarts[to] = s.newStarts[from]
+		delete(s.newStarts, from)
+		for i := range files {
+			if files[i].Chat == from {
+				files[i].Chat = to
+			}
+		}
+	}
+	s.cancelSendWait(current)
+	if old != nil && old.ProjectID != project {
+		move(current, state.DraftKey(hub, state.NewThreadChat(old.ProjectID)))
+	}
+	if next != nil {
+		move(want, current)
+	}
+	if shown {
+		s.DraftText = s.Drafts[current]
+		delete(s.Drafts, current)
+		syncSig(s.draftTextSig, s.DraftText)
+	}
+	s.files().Set(files)
+	if next != nil && shown {
+		s.useNewStart(next)
+	}
 }
 
 // NoteDrafts has the drafts kept if they changed.
@@ -336,7 +402,10 @@ func (s *Shell) dismissLaunch(st *state.AppState, id string, captain bool) {
 	hub, _, _ := strings.Cut(s.DraftChat, " ")
 	from, to := state.DraftKey(hub, id), state.DraftKey(hub, "")
 	shown := s.currentChatThreadID(st) == id
-	d := st.DismissPendingLaunch(id)
+	if pl := st.PendingLaunch(id); pl != nil && !captain {
+		s.switchNewDraft(st, pl.ProjectID, true)
+	}
+	d := st.EditPendingLaunch(id)
 	if st.PendingLaunch(id) != nil {
 		return // The device couldn't save the change.
 	}
@@ -361,17 +430,17 @@ func (s *Shell) dismissLaunch(st *state.AppState, id string, captain bool) {
 	s.addDraftFiles(st, to, d)
 	s.leaveThread(st, id, captain)
 	s.addDraftText(to, d.Text)
+	if d.Start != nil && kept {
+		s.setNewStart(to, d.Start)
+	}
 	switch {
 	case !kept:
 	case shown:
 		s.startNewThread(st)
 		if d.Start != nil {
-			s.DraftHostID, s.DraftProjectID = d.Start.HostID, d.Start.ProjectID
+			s.useNewStart(d.Start)
 		}
 	default:
-		if d.Start != nil && s.DraftChat != to {
-			s.setNewStart(to, d.Start)
-		}
 		st.PushToast(state.ToastInfo, "Your message is kept", "It is in the composer of a new thread.")
 	}
 	st.Touch(state.DomainThreads, state.DomainData, state.DomainNav)

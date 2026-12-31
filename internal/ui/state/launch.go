@@ -65,7 +65,16 @@ func (m UnsentMessage) launchExpired() bool {
 // recordLaunch keeps the whole request before opening the chat or calling
 // launch.start. A retry uses the same ID, even after a lost reply.
 func (s *AppState) recordLaunch(msg UnsentMessage, open bool) bool {
-	msg, _, err := s.RecordSend(msg.CommandID, msg, true)
+	save := func() (err error) {
+		msg, _, err = s.RecordSend(msg.CommandID, msg, true)
+		return err
+	}
+	var err error
+	if open && msg.Launch.Thread != nil && s.TransferLaunch != nil {
+		err = s.TransferLaunch(msg.CommandID, msg.Launch.Thread.ProjectID, nil, save)
+	} else {
+		err = save()
+	}
 	if err != nil {
 		s.PushToast(ToastError, "Could not save launch", err.Error())
 		return false
@@ -124,6 +133,9 @@ func (s *AppState) deliverLaunch(pl *PendingLaunch, msg UnsentMessage) {
 	var l protocol.Launch
 	s.runAsync(launchDeliverTimeout, func(ctx context.Context) error {
 		for {
+			if msg.launchExpired() {
+				return protocol.NewRPCError(protocol.ErrCodeConflict, unknownLaunchOutcome, false)
+			}
 			err := callLaunchStart(deliverCtx, backend, req, &l)
 			var rpcErr *protocol.RPCError
 			if err == nil || errors.As(err, &rpcErr) || !background || s.HubEpoch() != epoch {
@@ -225,7 +237,7 @@ func (pl *PendingLaunch) CanEditPrompt() bool {
 
 // takeLaunch must succeed before the placeholder goes or a draft replaces it.
 // Otherwise a restart could send what the user took back.
-func (s *AppState) takeLaunch(id string) bool {
+func (s *AppState) takeLaunch(id string, edit *ComposerDraft) bool {
 	if s == nil || id == "" {
 		return false
 	}
@@ -234,7 +246,14 @@ func (s *AppState) takeLaunch(id string) bool {
 		if !s.forThisHub(msgs[i]) {
 			return false
 		}
-		if err := s.changeUnsent(id, slices.Delete(slices.Clone(msgs), i, i+1)); err != nil {
+		remove := func() error { return s.changeUnsent(id, slices.Delete(slices.Clone(msgs), i, i+1)) }
+		var err error
+		if edit != nil && edit.Start != nil && s.TransferLaunch != nil {
+			err = s.TransferLaunch(id, edit.Start.ProjectID, edit, remove)
+		} else {
+			err = remove()
+		}
+		if err != nil {
 			s.PushToast(ToastError, "Could not take the message back", err.Error())
 			return false
 		}
@@ -245,10 +264,20 @@ func (s *AppState) takeLaunch(id string) bool {
 // DismissPendingLaunch removes a launch and its placeholder thread, and has
 // the hub stop and forget it. It returns what the user wrote for it.
 func (s *AppState) DismissPendingLaunch(id string) (d ComposerDraft) {
-	if !s.takeLaunch(id) {
+	if !s.takeLaunch(id, nil) {
 		return d
 	}
 	d = s.launchDraft(s.PendingLaunch(id))
+	s.dismissLaunch(id)
+	return d
+}
+
+// EditPendingLaunch hands the first message to the phone's new-chat composer.
+func (s *AppState) EditPendingLaunch(id string) ComposerDraft {
+	d := s.launchDraft(s.PendingLaunch(id))
+	if !s.takeLaunch(id, &d) {
+		return ComposerDraft{}
+	}
 	s.dismissLaunch(id)
 	return d
 }
@@ -289,7 +318,7 @@ func (s *AppState) sendDismiss(id string, done func(error)) {
 // ApplyLaunch mirrors a launch record from the hub. Any client may have
 // started the launch.
 func (s *AppState) ApplyLaunch(l protocol.Launch) {
-	if l.ID == "" || l.Rev <= s.launchRevs[l.ID] {
+	if l.ID == "" || l.Rev <= s.launchRevs[l.ID] || l.Status == protocol.LaunchDone && l.Thread == nil {
 		return
 	}
 	s.setLaunchRev(l.ID, l.Rev)
@@ -306,9 +335,7 @@ func (s *AppState) ApplyLaunch(l protocol.Launch) {
 		m := s.UnsentMessages[l.ID][i]
 		switch l.Status {
 		case protocol.LaunchDone, protocol.LaunchDismissed:
-			if l.Status == protocol.LaunchDismissed || l.Thread != nil {
-				s.SentUnsent(l.ID, l.ID)
-			}
+			s.SentUnsent(l.ID, l.ID)
 		case protocol.LaunchRunning, protocol.LaunchFailed:
 			// Accepting the request isn't starting the thread. Keep the full
 			// local request through setup, without sending it a second time.
@@ -327,9 +354,6 @@ func (s *AppState) ApplyLaunch(l protocol.Launch) {
 		}
 		return
 	case protocol.LaunchDone:
-		if l.Thread == nil {
-			return
-		}
 		if s.ThreadDeleted(l.Thread.ID) { // before this client heard of the launch
 			if pl != nil {
 				s.RemoveThread(l.ID)
@@ -457,6 +481,9 @@ func (s *AppState) fillPendingLaunch(pl *PendingLaunch, l protocol.Launch) {
 	pl.ProjectID, pl.ProjectName = l.ProjectID, l.ProjectName
 	pl.WorktreeMode, pl.Branch = l.WorktreeMode, l.Branch
 	pl.ProviderID, pl.ModelID, pl.InitialPrompt = l.ProviderID, l.ModelID, l.Prompt
+	if pl.request != nil && pl.request.Thread != nil {
+		pl.InitialPrompt = pl.request.Thread.InitialPrompt
+	}
 	if len(pl.Attachments) == 0 {
 		pl.Attachments = l.Attachments
 	}

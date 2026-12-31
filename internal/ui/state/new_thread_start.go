@@ -85,12 +85,12 @@ func (s *AppState) launchDraft(pl *PendingLaunch) ComposerDraft {
 // DismissLaunchToDraft dismisses a launch and puts what it was to do into the
 // composer of a new thread, which opens if the launch was on the screen.
 func (s *AppState) DismissLaunchToDraft(id string) {
-	if !s.takeLaunch(id) {
+	d := s.launchDraft(s.PendingLaunch(id))
+	if !s.takeLaunch(id, &d) {
 		return
 	}
 	r := s.ActiveRoute()
 	shown := r.Kind == RouteThread && r.ID == id
-	d := s.launchDraft(s.PendingLaunch(id))
 	if d.Empty() {
 		s.dismissLaunch(id)
 		return

@@ -59,8 +59,9 @@ func TestThreadRoutePrunesClosedPaneTabs(t *testing.T) {
 
 func TestKeptMobileStateIsReadAtSave(t *testing.T) {
 	sh := mobile.NewShell()
+	st, restoredState := state.NewAppState(nil), state.NewAppState(nil)
 	draftDir := t.TempDir()
-	drafts := keepPhoneDrafts(sh, draftDir)
+	drafts := keepPhoneDrafts(st, sh, draftDir)
 	// Changes made after the shell was mounted are what the save writes.
 	sh.OpenMachines()
 	sh.ActiveThreadID = "th-42"
@@ -72,7 +73,6 @@ func TestKeptMobileStateIsReadAtSave(t *testing.T) {
 	photo := protocol.Attachment{ID: "att-1", Filename: "beach.jpg", MimeType: "image/jpeg", Size: 7}
 	sh.RestoreDraftFiles([]mobile.DraftFile{{Attachment: photo, HubID: "hub-1"}})
 
-	st, restoredState := state.NewAppState(nil), state.NewAppState(nil)
 	unsent := state.UnsentMessage{CommandID: "c1", Text: "the hub never answered", MayHaveArrived: true}
 	dir := t.TempDir()
 	keepUnsent(st, dir)
@@ -81,7 +81,7 @@ func TestKeptMobileStateIsReadAtSave(t *testing.T) {
 	sh.NoteDrafts(st)
 	drafts.save()
 	restored := mobile.NewShell()
-	keepPhoneDrafts(restored, draftDir)
+	keepPhoneDrafts(restoredState, restored, draftDir)
 	applyKeptMobileState(restored, restoredState, decodeKeptMobileState(encodeKeptMobileState(sh, st)))
 	kept, err := readUnsent(filepath.Join(dir, clientUnsentFileName))
 	if err != nil {

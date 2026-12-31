@@ -577,6 +577,10 @@ type AppState struct {
 	OnHint         func(protocol.HintEvent)
 	OnNotification func(protocol.NotificationItem)
 
+	// TransferLaunch saves the draft side of a launch around an outbox change.
+	// edit is nil for Send, or the first message going back to the composer.
+	TransferLaunch func(id, project string, edit *ComposerDraft, commit func() error) error
+
 	// OnMessageAccepted, when set, hears that a hub took a message or the start
 	// of a thread that the user sent from here.
 	OnMessageAccepted func()

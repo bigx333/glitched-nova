@@ -204,6 +204,9 @@ func changeThreadSettings(st *state.AppState, s *Shell, th *protocol.Thread, p p
 		if s.DraftSettingsOf != "" && s.ActiveThreadID == "" {
 			s.forgetPicks()
 		}
+		if st != nil && p.ProjectID != nil {
+			s.switchNewDraft(st, *p.ProjectID, false)
+		}
 		s.editDraftSettings(func(t *protocol.Thread) { state.ApplyThreadSettings(t, p) })
 	} else {
 		p.ID = th.ID

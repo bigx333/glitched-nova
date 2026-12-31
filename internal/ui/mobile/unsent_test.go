@@ -201,3 +201,38 @@ func TestPhoneKeepsTheFirstMessageUntilTheHubAcceptsIt(t *testing.T) {
 		t.Fatalf("draft %q, outbox %+v", sh.DraftText, st.UnsentMessages)
 	}
 }
+
+func TestEditLaunchKeepsTheOtherProjectsDraft(t *testing.T) {
+	_, st, sh, tt := newChatPhone(t)
+	st.SetConnection(state.ConnDisconnected)
+	other := protocol.ThreadCreateParams{ProjectID: "proj-2", HostID: "host-2", WorktreeMode: "existing_worktree", WorktreePath: "/other"}
+	first := protocol.ThreadCreateParams{ProjectID: "proj-1", InitialPrompt: "for A", WorktreeMode: "existing_worktree", WorktreePath: "/first", AttachmentIDs: []string{"a"}}
+	id := st.StartLaunch(protocol.LaunchStartParams{Thread: &first}, protocol.Attachment{ID: "a", Filename: "a.txt"})
+	st.KeepUnsent(id, st.UnsentMessages[id][0], protocol.NewRPCError(protocol.ErrCodeNotFound, "refused", false))
+	sh.openThread(st, id)
+	tt.Frame()
+	k := &keptDrafts{t: t}
+	sh.LoadDrafts(map[string]state.ComposerDraft{state.DraftKey(st.ActiveHub.ID, ""): {
+		Text: "for B", Start: &other, Files: []protocol.Attachment{{ID: "b", Filename: "b.txt"}},
+	}}, k.keep)
+	tt.Frame()
+	sh.dismissLaunch(st, id, false)
+	tt.Frame()
+	wantDraft(t, tt, sh, "after editing A", "for A", "a.txt")
+	if sh.DraftProjectID != first.ProjectID || sh.DraftWork.Path != first.WorktreePath {
+		t.Fatalf("A: %q %+v", sh.DraftProjectID, sh.DraftWork)
+	}
+	sh.NoteDrafts(st)
+	sh, tt = k.open(st)
+	sh.startNewThread(st)
+	tt.Frame()
+	changeThreadSettings(st, sh, nil, protocol.ThreadUpdateParams{ProjectID: &other.ProjectID})
+	tt.Frame()
+	wantDraft(t, tt, sh, "back to B", "for B", "b.txt")
+	if sh.DraftHostID != other.HostID || sh.DraftWork.Path != other.WorktreePath {
+		t.Fatalf("B: %q %+v", sh.DraftHostID, sh.DraftWork)
+	}
+	changeThreadSettings(st, sh, nil, protocol.ThreadUpdateParams{ProjectID: &first.ProjectID})
+	tt.Frame()
+	wantDraft(t, tt, sh, "back to A", "for A", "a.txt")
+}
