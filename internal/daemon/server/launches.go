@@ -830,6 +830,7 @@ func outlivesConnection(method string) bool {
 	case protocol.MethodProjectClone,
 		protocol.MethodProjectCreate,
 		protocol.MethodProjectDelete,
+		protocol.MethodProjectSetFolder,
 		protocol.MethodProjectSetupUpdate,
 		protocol.MethodProjectSetupRun,
 		protocol.MethodProjectGitHubSyncStart,

@@ -181,6 +181,10 @@ func (e *Engine) StartSubagent(ctx context.Context, p protocol.SubagentStartPara
 	if err != nil {
 		return protocol.SubagentResult{}, err
 	}
+	defer e.UseProjectFolder(parent.ProjectID)()
+	if parent, err = e.SubagentParent(ctx, d.ParentThreadID); err != nil {
+		return protocol.SubagentResult{}, err
+	}
 	d.Placement = p.Placement
 	var cleanup func()
 	switch p.Placement {

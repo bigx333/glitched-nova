@@ -75,6 +75,16 @@ func (y *Syncer) find(ctx context.Context, proj protocol.Project) (Repo, string,
 	return r, account, err
 }
 
+// SyncsWith asks GitHub whether name is the repository of a sync, which may have
+// another name since. It returns the present one too.
+func (y *Syncer) SyncsWith(ctx context.Context, g store.GitHubSync, name string) (bool, string, error) {
+	if strings.EqualFold(name, g.RepoName) {
+		return true, name, nil
+	}
+	r, _, _, err := y.gh.As(g.Account).Repo(ctx, name, "")
+	return err == nil && r.ID == g.RepoID, r.Name, err
+}
+
 func taken(r Repo) error {
 	return &Error{Problem: Refused, Message: "Another project in Nova syncs its issues with " + r.Name + " already."}
 }

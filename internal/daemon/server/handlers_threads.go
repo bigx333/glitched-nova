@@ -200,6 +200,26 @@ func (s *Server) handleProjectRPC(ctx context.Context, req protocol.Request) (an
 		s.engine.EmitHint(ctx, protocol.TableProjects, protocol.HintUpdate, proj.ID, protocol.HintScopes{ProjectID: proj.ID})
 		return proj, nil
 
+	case protocol.MethodProjectSetFolder:
+		p, err := decodeParams[protocol.ProjectSetFolderParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		if copies, err := s.store.ProjectCopiesNamed(ctx, p.ID); err != nil {
+			return nil, err
+		} else if len(copies) > 0 {
+			return nil, folderRefused("Nova made this copy of the project, so its folder can't be changed.")
+		}
+		if hostID := s.resolveProjectHost(ctx, p.ID); hostID != "" {
+			var remote protocol.Project
+			if err := s.proxyTypedRPC(ctx, hostID, protocol.MethodProjectSetFolder, p, &remote); err != nil {
+				return nil, err
+			}
+			remote.HostID = hostID
+			return remote, nil
+		}
+		return s.setProjectFolder(ctx, p)
+
 	case protocol.MethodProjectDelete:
 		p, err := decodeParams[protocol.IDParams](req.Params)
 		if err != nil {
@@ -511,6 +531,7 @@ func (s *Server) handleProjectRPC(ctx context.Context, req protocol.Request) (an
 						res.RemoteURL = ident.RemoteURL
 						res.Branch = ident.Branch
 						res.DefaultBranch = ident.DefaultBranch
+						res.CutOffWorktrees = git.CutOffWorktrees(ident.CommonGitDir)
 					}
 				}
 			}
@@ -1005,6 +1026,7 @@ func (s *Server) handleWorktreeRPC(ctx context.Context, req protocol.Request) (a
 			remote.HostID = targetHost
 			return remote, nil
 		}
+		defer s.engine.UseProjectFolder(p.ProjectID)()
 		proj, err := s.store.GetProject(ctx, p.ProjectID)
 		if err != nil {
 			return nil, err
@@ -1486,6 +1508,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		}
 
 		// Resolve worktree or scratch path without swallowing failures.
+		defer s.engine.UseProjectFolder(p.ProjectID)()
 		var createdWT *protocol.Worktree
 		switch {
 		case p.WorktreeMode == "existing_worktree" || (p.WorktreeMode == "worktree" && p.WorktreePath != ""):
@@ -1800,6 +1823,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 				titleForWT = strings.TrimSpace(*p.Title)
 			}
 
+			defer s.engine.UseProjectFolder(targetProjectID)()
 			switch {
 			case hasExplicitPath || targetMode == "existing_worktree":
 				wtPath, verr := validateExistingWorktreeDir(explicitPath)
@@ -3225,6 +3249,7 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 			p.WorktreePath = canonPath
 		}
 
+		defer s.engine.UseProjectFolder(p.ProjectID)()
 		var (
 			createdWT   *protocol.Worktree
 			projectName string

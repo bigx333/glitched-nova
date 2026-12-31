@@ -66,6 +66,15 @@ func (c *Client) ProjectUpdate(ctx context.Context, p protocol.ProjectUpdatePara
 	return &out, nil
 }
 
+// ProjectSetFolder has a project use the folder that its own was moved to.
+func (c *Client) ProjectSetFolder(ctx context.Context, p protocol.ProjectSetFolderParams) (*protocol.Project, error) {
+	var out protocol.Project
+	if err := c.Call(ctx, protocol.MethodProjectSetFolder, p, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 func (c *Client) ProjectDelete(ctx context.Context, id string) (*protocol.OKResult, error) {
 	var out protocol.OKResult
 	if err := c.Call(ctx, protocol.MethodProjectDelete, protocol.IDParams{ID: id}, &out); err != nil {

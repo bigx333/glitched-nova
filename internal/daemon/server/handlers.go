@@ -189,6 +189,7 @@ func (s *Server) routeRPC(ctx context.Context, req protocol.Request) (any, error
 		protocol.MethodProjectGet,
 		protocol.MethodProjectCreate,
 		protocol.MethodProjectUpdate,
+		protocol.MethodProjectSetFolder,
 		protocol.MethodProjectDelete,
 		protocol.MethodProjectRestore,
 		protocol.MethodProjectFindCheckout,

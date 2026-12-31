@@ -222,6 +222,8 @@ type Engine struct {
 	threadLocks  *KeyedLock
 	commandLocks *KeyedLock // by command ID, for calls that create a thread
 
+	projectFolders projectFolders
+
 	sessionsMu sync.Mutex
 	sessions   map[string]*activeSession
 	starting   map[string]int            // Sessions that are starting, by provider.
@@ -2737,6 +2739,11 @@ func (e *Engine) ForkThread(ctx context.Context, commandID string, p protocol.Th
 	if as != nil {
 		e.flushStreamedText(ctx, as, 0)
 	}
+	source, err := e.store.GetThread(ctx, p.ThreadID)
+	if err != nil {
+		return protocol.Thread{}, err
+	}
+	defer e.UseProjectFolder(source.ProjectID)()
 	forked, err := e.store.ForkThread(ctx, p)
 	if err != nil {
 		return protocol.Thread{}, err
@@ -2805,6 +2812,11 @@ func (e *Engine) RollbackThread(ctx context.Context, commandID string, p protoco
 	}
 	if cp.ThreadID != thread.ID {
 		return fmt.Errorf("%w: checkpoint does not belong to thread", store.ErrInvalidInput)
+	}
+
+	defer e.UseProjectFolder(thread.ProjectID)()
+	if thread, err = e.store.GetThread(ctx, p.ThreadID); err != nil {
+		return err
 	}
 
 	// Not earlier: if the rollback is refused, the session goes on and may suggest.
@@ -3106,7 +3118,7 @@ func (e *Engine) executeEffect(ctx context.Context, ef store.OutboxEffect) error
 // --- Provider Session Execution & Streaming Pump ---
 
 func (e *Engine) runProviderTurnStart(ctx context.Context, p turnStartEffectPayload) error {
-	thread, err := e.store.GetThread(ctx, p.ThreadID)
+	thread, cwd, err := e.threadFolder(ctx, p.ThreadID, p.CwdOverride)
 	if err != nil {
 		return err
 	}
@@ -3121,11 +3133,6 @@ func (e *Engine) runProviderTurnStart(ctx context.Context, p turnStartEffectPayl
 	if err != nil {
 		e.failRunImmediately(ctx, thread, p.RunID, "", fmt.Sprintf("provider %q not registered: %v", p.ProviderID, err))
 		return nil
-	}
-
-	cwd := p.CwdOverride
-	if cwd == "" {
-		cwd = e.resolveThreadCwd(ctx, thread)
 	}
 
 	e.carryWait(e.session(p.ThreadID)) // Before its session may be replaced.
