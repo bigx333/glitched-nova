@@ -155,6 +155,8 @@ func (b *recordingBackend) Call(ctx context.Context, method string, params any, 
 			State:        protocol.PullStateOpen,
 			HeadBranch:   "feat/pages",
 			BaseBranch:   "main",
+			HeadSHA:      "abc",
+			URL:          fmt.Sprintf("https://github.com/org/nova/pull/%d", p.Number),
 			UpdatedAt:    now,
 		}, result)
 	case protocol.MethodPRChecks:
@@ -220,6 +222,8 @@ func (b *recordingBackend) Call(ctx context.Context, method string, params any, 
 			Draft:        draft,
 			HeadBranch:   "feat/pages",
 			BaseBranch:   "main",
+			HeadSHA:      "abc",
+			URL:          fmt.Sprintf("https://github.com/org/nova/pull/%d", p.Number),
 			UpdatedAt:    now,
 		}, result)
 
@@ -1007,6 +1011,8 @@ func seedPagesTestStateWithBackend(bk *recordingBackend) *state.AppState {
 			HeadBranch:   "feat/pages",
 			BaseBranch:   "main",
 			Mergeable:    "MERGEABLE",
+			HeadSHA:      "abc",
+			URL:          "https://github.com/org/nova/pull/7",
 			Labels:       []string{"ui"},
 			Reviewers:    []string{"reviewer"},
 			Additions:    320,

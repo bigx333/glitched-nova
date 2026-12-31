@@ -39,6 +39,11 @@ func (m *State) AskMerge(st *state.AppState, prID string) {
 	if pr == nil || Conflicts(pr) != "" {
 		return
 	}
+	if pr.URL == "" || pr.BaseBranch == "" || pr.HeadSHA == "" {
+		st.PushToast(state.ToastInfo, "Not merged yet", "Nova is still reading what this pull request has. Try again in a moment.")
+		m.FetchDetail(st, *pr, true)
+		return
+	}
 	seen := *pr
 	st.AskHere("Squash and merge?", mergeQuestion(pr), "Merge", false, func() { m.merge(st, seen) })
 }
@@ -371,7 +376,7 @@ func (m *State) Create(st *state.AppState, done func(prID string)) {
 		RepoPath:   repoPath,
 		Title:      title,
 		Body:       m.NewBody.Peek(),
-		HeadBranch: cmp.Or(strings.TrimSpace(m.NewHead.Peek()), "HEAD"),
+		HeadBranch: cmp.Or(strings.TrimSpace(m.NewHead.Peek()), m.suggestedHead, "HEAD"),
 		BaseBranch: cmp.Or(strings.TrimSpace(m.NewBase.Peek()), "main"),
 		Draft:      m.NewDraft.Peek(),
 	}
@@ -444,6 +449,7 @@ func (m *State) suggestNew(st *state.AppState) {
 	// What was suggested for another branch goes at once, not when the answer is there.
 	if of := [3]string{repo, strings.TrimSpace(m.NewHead.Peek()), strings.TrimSpace(m.NewBase.Peek())}; of != m.suggestedOf {
 		m.suggestedOf, m.suggested = of, m.suggested.Suggest(m.NewTitle, m.NewBody, panes.PRText{})
+		m.suggestedHead = ""
 		m.NewNote.Set("")
 	}
 	if m.asking {
@@ -472,6 +478,7 @@ func (m *State) suggestNew(st *state.AppState) {
 			note = panes.PRNoteOf(d)
 		}
 		m.NewNote.Set(note)
+		m.suggestedHead = d.Branch
 		m.suggested = m.suggested.Suggest(m.NewTitle, m.NewBody, panes.PRText{Title: d.Title, Body: d.Body})
 	})
 }

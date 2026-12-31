@@ -1,14 +1,17 @@
 package git
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
+	"os/exec"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"glitched-nova/internal/protocol"
 )
@@ -160,11 +163,44 @@ func (c *PullsClient) PullHead(ctx context.Context, dir, branch string) (remote,
 	if err != nil || at.Host == "" || !ValidPRRepo(into.NameWithOwner) || !ValidPRRepo(from) {
 		return "", "", "", fmt.Errorf("can't tell which repository %s pushes to, or which one the pull request goes into", remote)
 	}
+	// The same name on another host is another repository.
+	if host := pushHost(ctx, strings.TrimSpace(to)); !strings.EqualFold(host, at.Hostname()) {
+		return "", "", "", fmt.Errorf("%s pushes to %s, and the pull request would be on %s", remote, cmp.Or(host, to), at.Hostname())
+	}
 	if !strings.EqualFold(from, into.NameWithOwner) {
 		owner, _, _ := strings.Cut(from, "/")
 		branch = owner + ":" + branch
 	}
 	return remote, at.Host + "/" + into.NameWithOwner, branch, nil
+}
+
+// pushHost returns the host of a remote's address. For SSH that can be a name
+// from the user's settings, which ssh knows.
+func pushHost(ctx context.Context, address string) string {
+	host, isSSH := "", false
+	if strings.Contains(address, "://") {
+		u, err := url.Parse(address)
+		if err != nil {
+			return ""
+		}
+		host, isSSH = u.Hostname(), strings.Contains(u.Scheme, "ssh")
+	} else if before, _, ok := strings.Cut(address, ":"); ok {
+		host, isSSH = before[strings.LastIndex(before, "@")+1:], true
+	}
+	if isSSH && host != "" {
+		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		out, _ := exec.CommandContext(ctx, "ssh", "-G", "--", host).Output()
+		for line := range strings.Lines(string(out)) {
+			if name, ok := strings.CutPrefix(line, "hostname "); ok {
+				host = strings.TrimSpace(name)
+			}
+		}
+	}
+	if strings.EqualFold(host, "ssh.github.com") { // for port 443
+		return "github.com"
+	}
+	return host
 }
 
 // unpushed counts the commits of the checked out branch that no remote has. It

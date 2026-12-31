@@ -62,8 +62,9 @@ type Changes struct {
 	suggested PRText // what SuggestPR wrote
 	// prFor is what the text in PRTitle and PRBody is about, once SuggestPR has
 	// asked, and asked counts those questions: only the last answer is written.
-	prFor diffGitTarget
-	asked int
+	prFor  diffGitTarget
+	prHead string // the branch that the hub found there
+	asked  int
 	// PRNote says what CreatePR does first, and what the pull request won't have.
 	PRNote *ui.Signal[string]
 	// Unsent is what GitHub doesn't have of the thread's work, or "". See
@@ -518,6 +519,7 @@ func (s *Changes) SuggestPR(st *state.AppState, run state.RunCall, threadID stri
 	if s.prFor != target.place() { // What was suggested for the other one goes at once.
 		s.suggested = s.suggested.Suggest(s.PRTitle, s.PRBody, PRText{})
 		s.PRNote.Set("")
+		s.prHead = ""
 	}
 	s.prFor = target.place()
 	var d protocol.PullDraft
@@ -534,6 +536,7 @@ func (s *Changes) SuggestPR(st *state.AppState, run state.RunCall, threadID stri
 			s.SuggestPR(st, run, threadID) // The thread is on another branch by now.
 			return
 		}
+		s.prHead = d.Branch
 		next := PRText{d.Title, d.Body}
 		if d.Commits == 0 {
 			next.Title = cmp.Or(next.Title, target.Branch) // There is nothing else to go by.
@@ -617,7 +620,7 @@ func (s *Changes) CreatePR(st *state.AppState, run state.RunCall, threadID strin
 		Title:      title,
 		Body:       strings.TrimSpace(s.PRBody.Peek()),
 		BaseBranch: target.BaseBranch,
-		HeadBranch: target.Branch,
+		HeadBranch: cmp.Or(target.Branch, s.prHead),
 		Draft:      s.PRDraft.Peek(),
 		ThreadID:   target.ThreadID,
 	}

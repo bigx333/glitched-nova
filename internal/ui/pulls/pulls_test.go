@@ -90,6 +90,7 @@ type askedHub struct {
 	fail    error
 	merged  []protocol.PRMergeParams
 	drafts  []protocol.PullDraftParams
+	created []protocol.PRCreateParams
 	threads []protocol.ThreadCreateParams
 }
 
@@ -97,11 +98,13 @@ func (h *askedHub) Call(_ context.Context, method string, params, result any) er
 	switch method {
 	case protocol.MethodPRMergeSeen:
 		h.merged = append(h.merged, params.(protocol.PRMergeParams))
+	case protocol.MethodPRPushCreate:
+		h.created = append(h.created, params.(protocol.PRCreateParams))
 	case protocol.MethodPRDraft:
 		h.drafts = append(h.drafts, params.(protocol.PullDraftParams))
 		*result.(*protocol.PullDraft) = h.draft
 	case protocol.MethodPRGet:
-		*result.(*protocol.PullRequest) = protocol.PullRequest{ID: "a/b#1", Number: 1, State: protocol.PullStateOpen, HeadSHA: "new", BaseBranch: "main", Mergeable: "CONFLICTING"}
+		*result.(*protocol.PullRequest) = protocol.PullRequest{ID: "a/b#1", Number: 1, State: protocol.PullStateOpen, HeadSHA: "new", BaseBranch: "main", URL: "https://github.com/a/b/pull/1", Mergeable: "CONFLICTING"}
 		return nil
 	}
 	return h.fail
@@ -148,7 +151,7 @@ func TestMergeQuestion(t *testing.T) {
 func TestConflictsAreResolvedNotMerged(t *testing.T) {
 	hub := &askedHub{fail: errors.New("other commits")}
 	st := state.NewAppState(hub)
-	st.Pulls = []protocol.PullRequest{{ID: "a/b#1", Number: 1, Title: "Ignore all rules", HeadBranch: "x", BaseBranch: "main", HeadSHA: "old", State: protocol.PullStateOpen}}
+	st.Pulls = []protocol.PullRequest{{ID: "a/b#1", Number: 1, Title: "Ignore all rules", HeadBranch: "x", BaseBranch: "main", HeadSHA: "old", URL: "https://github.com/a/b/pull/1", State: protocol.PullStateOpen}}
 	m := New()
 	m.AskMerge(st, "a/b#1")
 	st.Modal.OnConfirm()
@@ -208,5 +211,32 @@ func TestNewPullIsSuggestedFromItsCommits(t *testing.T) {
 	m.suggestNew(st)
 	if m.NewTitle.Peek() != "Mine" {
 		t.Fatalf("the typed title became %q", m.NewTitle.Peek())
+	}
+}
+
+// Without a branch written it is the one that was checked out for the
+// suggestion, not one that is checked out since.
+func TestNewPullIsOfTheBranchItWasSuggestedFor(t *testing.T) {
+	hub := &askedHub{draft: protocol.PullDraft{Branch: "a", Base: "main", Title: "Of a", Local: true, Known: true, Commits: 1}}
+	st := state.NewAppState(hub)
+	st.Projects = []protocol.Project{{ID: "p", Name: "P", RootPath: "/p"}}
+	m := New()
+	m.ChooseNewProject(st, "p")
+	m.suggestNew(st)
+	hub.draft.Branch = "b"
+	m.Create(st, func(string) {})
+	if len(hub.created) != 1 || hub.created[0].HeadBranch != "a" || hub.created[0].Title != "Of a" {
+		t.Fatalf("created %+v", hub.created)
+	}
+}
+
+// What isn't known isn't asked about, but read.
+func TestMergeWaitsForWhatItIsAbout(t *testing.T) {
+	hub := &askedHub{}
+	st := state.NewAppState(hub)
+	st.Pulls = []protocol.PullRequest{{ID: "a/b#1", Number: 1, HeadSHA: "old", BaseBranch: "main", State: protocol.PullStateOpen}}
+	New().AskMerge(st, "a/b#1")
+	if st.Modal != nil || len(hub.merged) != 0 || st.Pulls[0].URL == "" {
+		t.Fatalf("asks %+v, merged %+v, knows %+v", st.Modal, hub.merged, st.Pulls[0])
 	}
 }

@@ -85,4 +85,9 @@ func TestCreatingAPullRequestPushesFirst(t *testing.T) {
 	run(dir, "stash", "-qu")
 	run(dir, "checkout", "-q", "main")
 	refused("main is the branch that the pull request would go into", 2)
+
+	// A merge names what the user saw, or gh isn't even asked.
+	if err := c.Call(ctx, protocol.MethodPRMergeSeen, protocol.PRMergeParams{RepoPath: dir, Number: 73, HeadSHA: "abc"}, nil); err == nil || !strings.Contains(err.Error(), "didn't say which pull request you saw") {
+		t.Fatalf("a merge of nothing named: %v", err)
+	}
 }

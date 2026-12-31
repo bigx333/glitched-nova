@@ -153,6 +153,12 @@ func TestWhereAPullRequestIsPushed(t *testing.T) {
 	want("pushed there before", "upstream", "github.com/org/repo", "feature")
 	gitIn(t, dir, "config", "remote.pushDefault", "origin")
 	want("set by the user", "origin", "github.com/org/repo", "me:feature")
+	gitIn(t, dir, "remote", "set-url", "--push", "origin", "https://git.example.com/org/repo.git")
+	if _, _, _, err := c.PullHead(t.Context(), dir, "feature"); err == nil || !strings.Contains(err.Error(), "pushes to git.example.com, and the pull request would be on github.com") {
+		t.Fatalf("another host: %v", err)
+	}
+	gitIn(t, dir, "remote", "set-url", "--push", "origin", "ssh://git@ssh.github.com:443/me/repo.git")
+	want("SSH through port 443", "origin", "github.com/org/repo", "me:feature")
 	gitIn(t, dir, "remote", "set-url", "--push", "--add", "origin", "https://example.com/mirror/repo.git")
 	if _, _, _, err := c.PullHead(t.Context(), dir, "feature"); err == nil || !strings.Contains(err.Error(), "2 places") {
 		t.Fatalf("a remote with a mirror: %v", err)

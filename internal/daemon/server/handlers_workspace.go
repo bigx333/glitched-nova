@@ -1031,6 +1031,9 @@ func (s *Server) handlePRRPC(ctx context.Context, req protocol.Request) (any, er
 		if err != nil {
 			return nil, err
 		}
+		if req.Method == protocol.MethodPRMergeSeen && (p.URL == "" || p.BaseBranch == "") {
+			return nil, protocol.NewRPCError(protocol.ErrCodeInvalidRequest, "Nothing was merged: the app didn't say which pull request you saw, and its base.", false)
+		}
 		if err := s.pulls.Merge(ctx, p); err != nil {
 			return nil, err
 		}

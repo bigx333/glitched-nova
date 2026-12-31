@@ -59,8 +59,11 @@ type State struct {
 	NewNote     *ui.Signal[string] // what is done first, see panes.PRNoteOf
 	suggested   panes.PRText
 	suggestedOf [3]string // the folder, branch and base that suggested is of
-	asking      bool      // for a suggestion
-	askAgain    bool      // as the branches changed since
+	// suggestedHead is the branch that was checked out for the suggestion, if none
+	// is written: it is what the user read about, whatever is checked out later.
+	suggestedHead string
+	asking        bool // for a suggestion
+	askAgain      bool // as the branches changed since
 
 	sending *state.InFlight
 }
@@ -102,7 +105,7 @@ func (m *State) OnlyDrafts() *State {
 		d.Event.Set(0)
 	}
 	next.NewTitle, next.NewBody, next.NewHead, next.NewBase = m.NewTitle, m.NewBody, m.NewHead, m.NewBase
-	next.NewDraft, next.NewProject, next.autoBase, next.suggested, next.suggestedOf = m.NewDraft, m.NewProject, m.autoBase, m.suggested, m.suggestedOf
+	next.NewDraft, next.NewProject, next.autoBase, next.suggested, next.suggestedOf, next.suggestedHead = m.NewDraft, m.NewProject, m.autoBase, m.suggested, m.suggestedOf, m.suggestedHead
 	return next
 }
 
