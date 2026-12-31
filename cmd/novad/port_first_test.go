@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
 	"net/http"
@@ -195,6 +196,29 @@ func TestStartThatFailsChangesNothingInTheDataFolder(t *testing.T) {
 		t.Error("a second novad ended well")
 	}
 	same("an ordinary start")
+	// Another port doesn't make the folder free, nor does a name for it that the
+	// shell didn't replace, nor any free port.
+	if claim, err := lifecycle.ClaimDataDir(t.Context(), n.dir, freeAddr(t), false, 0); !errors.Is(err, lifecycle.ErrLockAlreadyHeld) {
+		claim.Release()
+		t.Errorf("with another port: %v", err)
+	}
+	if claim, err := lifecycle.ClaimDataDir(t.Context(), n.dir, n.addr, true, 0); !errors.Is(err, lifecycle.ErrLockAlreadyHeld) {
+		claim.Release()
+		t.Errorf("with any port: %v", err)
+	}
+	home := exec.Command(exe, "daemon", "--data-dir", "~/data", "--listen", freeAddr(t))
+	home.Env = append(os.Environ(), envTestNovad+"=real", "HOME="+filepath.Dir(n.dir))
+	home.Dir = t.TempDir()
+	if out, _ := home.CombinedOutput(); home.ProcessState.ExitCode() != lifecycle.ExitCodeAlreadyOwned {
+		t.Errorf("with ~: %s", out)
+	}
+	if left, _ := os.ReadDir(home.Dir); len(left) > 0 {
+		t.Errorf("with ~, it made %v", left)
+	}
+	if err := os.WriteFile(filepath.Join(n.dir, lifecycle.LockFileName), []byte(before[lifecycle.LockFileName]), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	same("a start with another port")
 	if err := n.cmd.Process.Signal(syscall.SIGCONT); err != nil {
 		t.Fatal(err)
 	}
@@ -277,5 +301,25 @@ func TestTakeOverAsksANovadWhoseProgramCanNotBeRead(t *testing.T) {
 		if alive := len(novadsOf(n.dir)) == 1; alive != wantKept {
 			t.Errorf("it runs: %v, want %v", alive, wantKept)
 		}
+	}
+}
+
+// One that ends closes its port first, then its database, and gives up its lock
+// last. Nobody else may start before that, also if its lock isn't seen.
+func TestStartWaitsForANovadThatEnds(t *testing.T) {
+	exe, _ := needsProc(t)
+	for _, as := range []string{"ready~", "ready^"} {
+		dir, addr := filepath.Join(t.TempDir(), "data"), freeAddr(t)
+		old := startNovad(t, t.TempDir(), exe, as, "daemon", "--data-dir", dir, "--listen", addr, "--remote-token-env", "NO_LISTENER")
+		if claim, err := lifecycle.ClaimDataDir(t.Context(), dir, addr, false, 0); !errors.Is(err, lifecycle.ErrLockAlreadyHeld) {
+			claim.Release()
+			t.Errorf("%s: %v", as, err)
+		}
+		time.AfterFunc(200*time.Millisecond, func() { _ = old.Process.Kill(); _ = old.Wait() })
+		claim, err := lifecycle.ClaimDataDir(t.Context(), dir, addr, false, 30*time.Second)
+		if err != nil {
+			t.Errorf("%s: once it ended: %v", as, err)
+		}
+		claim.Release()
 	}
 }

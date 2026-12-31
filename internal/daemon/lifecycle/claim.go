@@ -14,51 +14,78 @@ import (
 	"glitched-nova/internal/protocol"
 )
 
-// Claim is what a daemon needs before it may touch its data directory: its port
-// and then the directory's lock. It keeps both until it ends. The lock alone
-// doesn't do: a sandbox provider can put another file in the place of the one
-// that a running daemon has locked, and then both hold "the" lock.
+// ClaimWait is how long a start waits for a daemon that may be about to end.
+const ClaimWait = DefaultLockRetryAttempts * DefaultLockRetryInterval
+
+// Claim is what a daemon needs before it may touch its data directory: its port,
+// the directory's lock, and that no other daemon uses the directory. It keeps
+// port and lock until it ends. The lock alone doesn't do: a sandbox provider can
+// put another file in the place of the one that a running daemon has locked, and
+// then both hold "the" lock.
 type Claim struct {
 	Listener net.Listener
 	Lock     *InstanceLock
 }
 
-// ClaimDataDir gets addr and then the lock of dataDir, and changes nothing but
-// daemon.lock. A daemon that already serves dataDir is ErrLockAlreadyHeld. With
-// fallback, another program on the port means any free port of this machine.
-func ClaimDataDir(ctx context.Context, dataDir, addr string, fallback bool) (*Claim, error) {
-	ln, err := net.Listen("tcp", addr)
-	for i := 1; errors.Is(err, syscall.EADDRINUSE); i++ {
-		held, pid, lockErr := IsLockHeld(dataDir)
-		if lockErr == nil && held && i < DefaultLockRetryAttempts { // It may be about to end.
-			if err := sleepContext(ctx, DefaultLockRetryInterval); err != nil {
-				return nil, err
+// ClaimDataDir gets addr and then dataDir, and changes nothing but daemon.lock.
+// If another daemon still uses dataDir after limit, that is ErrLockAlreadyHeld,
+// and syscall.EADDRINUSE too if addr isn't free either. With fallback, another
+// program on the port means any free port of this machine.
+func ClaimDataDir(ctx context.Context, dataDir, addr string, fallback bool, limit time.Duration) (*Claim, error) {
+	deadline := time.Now().Add(limit)
+	// again pauses, unless the time is up.
+	again := func() bool {
+		return time.Now().Before(deadline) && sleepContext(ctx, DefaultLockRetryInterval) == nil
+	}
+	var ln net.Listener
+	for {
+		var err error
+		if ln, err = net.Listen("tcp", addr); err == nil {
+			break
+		}
+		err = fmt.Errorf("listen %s: %w", addr, err)
+		if !errors.Is(err, syscall.EADDRINUSE) {
+			return nil, err
+		}
+		users, uerr := DataDirUsers(dataDir)
+		if uerr != nil {
+			return nil, errors.Join(err, uerr)
+		}
+		if len(users) > 0 {
+			if again() {
+				continue
 			}
-			ln, err = net.Listen("tcp", addr)
-			continue
+			return nil, fmt.Errorf("%w (pid %d): %w", ErrLockAlreadyHeld, users[0], err)
 		}
-		if lockErr == nil && held {
-			return nil, fmt.Errorf("%w (pid %d)", ErrLockAlreadyHeld, pid)
+		if !fallback {
+			return nil, err
 		}
-		if hostID, idErr := ReadHostID(dataDir); idErr == nil {
-			if health, ok := AskHealth(ctx, addr, 2*time.Second); ok && health.HostID == hostID {
-				return nil, fmt.Errorf("%w: the daemon on %s (pid %d) serves %s, but its lock can't be seen", ErrLockAlreadyHeld, addr, health.PID, dataDir)
-			}
-		}
-		if fallback {
-			ln, err = net.Listen("tcp", "127.0.0.1:0")
+		if ln, err = net.Listen("tcp", "127.0.0.1:0"); err != nil {
+			return nil, err
 		}
 		break
 	}
-	if err != nil {
-		return nil, fmt.Errorf("listen %s: %w", addr, err)
-	}
-	lock, err := AcquireLock(dataDir)
+	tries := 1 + int(time.Until(deadline)/DefaultLockRetryInterval)
+	lock, err := AcquireLockWithRetry(dataDir, tries, DefaultLockRetryInterval)
 	if err != nil {
 		_ = ln.Close()
 		return nil, err
 	}
-	return &Claim{Listener: ln, Lock: lock}, nil
+	claim := &Claim{Listener: ln, Lock: lock}
+	for {
+		users, err := DataDirUsers(dataDir)
+		if err == nil && len(users) == 0 {
+			return claim, nil
+		}
+		if err == nil && again() {
+			continue
+		}
+		claim.Release()
+		if err == nil {
+			err = fmt.Errorf("%w: process %d uses it with a lock that isn't seen", ErrLockAlreadyHeld, users[0])
+		}
+		return nil, err
+	}
 }
 
 // Release gives up both. It can be called more than once.

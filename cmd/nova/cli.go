@@ -198,7 +198,7 @@ func runDaemonCLI(args []string, stdout, stderr io.Writer) error {
 	}
 	_ = os.Unsetenv(lifecycle.EnvRemoteToken)
 
-	claim, err := lifecycle.ClaimDataDir(context.Background(), paths.DataDir, listenAddr, allowEphemeralFallback)
+	claim, err := lifecycle.ClaimDataDir(context.Background(), paths.DataDir, listenAddr, allowEphemeralFallback, lifecycle.ClaimWait)
 	if errors.Is(err, lifecycle.ErrLockAlreadyHeld) {
 		return &cliExitError{code: lifecycle.ExitCodeAlreadyOwned, err: fmt.Errorf("daemon already running for %s: %w", paths.DataDir, err)}
 	} else if err != nil {

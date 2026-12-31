@@ -6,36 +6,28 @@ import (
 	"net"
 	"net/netip"
 	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 )
 
-// portOwner returns the process that listens where addr can't be listened on
-// because of it, or 0 if that isn't clear, as for one of another user.
-func portOwner(addr string) int {
+// listensOn reports whether process pid has a socket that is in the way of addr.
+func listensOn(pid int, addr string) bool {
 	want, err := net.ResolveTCPAddr("tcp", addr)
 	if err != nil {
-		return 0
+		return false
 	}
-	// For a moment, a process that novad starts has the socket too.
-	for range 20 {
-		sockets := listeningSockets(want.AddrPort())
-		if len(sockets) == 0 {
-			return 0
+	dir := fmt.Sprintf("/proc/%d/fd", pid)
+	fds, _ := os.ReadDir(dir)
+	var has []string
+	for _, fd := range fds {
+		if file, err := os.Readlink(dir + "/" + fd.Name()); err == nil && strings.HasPrefix(file, "socket:") {
+			has = append(has, file)
 		}
-		if pids := processesWith(sockets); len(pids) == 1 {
-			return pids[0]
-		} else if len(pids) == 0 {
-			return 0
-		}
-		time.Sleep(10 * time.Millisecond)
 	}
-	return 0
+	// Read last, so that one that was closed meanwhile doesn't count.
+	return slices.ContainsFunc(listeningSockets(want.AddrPort()), func(s string) bool { return slices.Contains(has, s) })
 }
-
 // listeningSockets returns "socket:[inode]" of those in the way of addr.
 func listeningSockets(addr netip.AddrPort) (sockets []string) {
 	want := addr.Addr().Unmap()
@@ -71,17 +63,3 @@ func procAddr(s string) (ip netip.Addr, port uint16, ok bool) {
 	return ip.Unmap(), uint16(n), ok
 }
 
-func processesWith(sockets []string) (pids []int) {
-	dirs, _ := filepath.Glob("/proc/[0-9]*")
-	for _, dir := range dirs {
-		fds, _ := os.ReadDir(dir + "/fd")
-		if slices.ContainsFunc(fds, func(fd os.DirEntry) bool {
-			file, err := os.Readlink(fmt.Sprintf("%s/fd/%s", dir, fd.Name()))
-			return err == nil && slices.Contains(sockets, file)
-		}) {
-			pid, _ := strconv.Atoi(filepath.Base(dir))
-			pids = append(pids, pid)
-		}
-	}
-	return pids
-}

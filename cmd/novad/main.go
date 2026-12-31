@@ -225,26 +225,27 @@ func runDaemon(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if df.newTokenFile != "" {
-		return takeOverAndServe(df, stdout, stderr)
-	}
-	return serve(df, nil, stdout, stderr, func() {})
-}
-
-// serve runs the daemon until it is stopped. It calls started once it listens.
-// Without a claim it gets one first, and changes nothing if it can't.
-func serve(df daemonFlags, claim *lifecycle.Claim, stdout, stderr io.Writer, started func()) error {
-	defer func() { claim.Release() }()
-	defer func() { _, _ = os.Unsetenv(df.remoteTokenEnv), os.Unsetenv(lifecycle.EnvRemoteToken) }() // if it fails before it does so below
 	paths, err := resolveCLIPaths(df.dataDir, df.port, df.dev)
 	if err != nil {
 		return err
 	}
+	if df.newTokenFile != "" {
+		return takeOverAndServe(df, paths, stdout, stderr)
+	}
+	return serve(df, paths, nil, stdout, stderr, func() {})
+}
+
+// serve runs the daemon until it is stopped. It calls started once it listens.
+// Without a claim it gets one first, and changes nothing if it can't.
+func serve(df daemonFlags, paths lifecycle.Paths, claim *lifecycle.Claim, stdout, stderr io.Writer, started func()) error {
+	defer func() { claim.Release() }()
+	defer func() { _, _ = os.Unsetenv(df.remoteTokenEnv), os.Unsetenv(lifecycle.EnvRemoteToken) }() // if it fails before it does so below
 	explicitListen := strings.TrimSpace(df.listen) != ""
 	defaultPort := lifecycle.DefaultPort(paths.Mode)
 	if claim == nil {
 		fallback := !explicitListen && (df.port < 0 || df.port == defaultPort)
-		claim, err = lifecycle.ClaimDataDir(context.Background(), paths.DataDir, listenAddrOf(df, paths), fallback)
+		var err error
+		claim, err = lifecycle.ClaimDataDir(context.Background(), paths.DataDir, listenAddrOf(df, paths), fallback, lifecycle.ClaimWait)
 		if errors.Is(err, lifecycle.ErrLockAlreadyHeld) {
 			return &cliExitError{code: lifecycle.ExitCodeAlreadyOwned, err: fmt.Errorf("daemon already running for %s: %w", paths.DataDir, err)}
 		} else if err != nil {

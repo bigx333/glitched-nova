@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"glitched-nova/internal/daemon/sandbox"
+	"glitched-nova/internal/daemon/server"
 	"glitched-nova/internal/protocol"
 )
 
@@ -70,10 +71,10 @@ func TestHubFindsTheOldNovadThatAnEarlierHubLeft(t *testing.T) {
 	h := newTokenHub(t)
 	const look = "daemon.json"
 	before := h.box.bootstraps()
-	next := func(what string, setUp bool) {
+	next := func(what string, failed, setUp bool) {
 		t.Helper()
 		h.hub.FindOldNovadsForTest(t.Context())
-		if meta := h.sandboxMeta(); meta.SetupFailed != setUp {
+		if meta := h.sandboxMeta(); meta.SetupFailed != failed {
 			t.Errorf("%s: %+v", what, meta)
 		}
 		if _, err := h.cli.HostConnect(t.Context(), h.hostID); err != nil {
@@ -85,13 +86,56 @@ func TestHubFindsTheOldNovadThatAnEarlierHubLeft(t *testing.T) {
 		before = h.box.bootstraps()
 	}
 	h.box.answers.Store(look, "sh: something else")
-	next("no clear answer", false)
+	next("no clear answer", false, false)
 	h.box.answers.Store(look, "nova-old-novad-left\n")
 	h.box.works.Store(true)
-	next("it works", false)
+	next("it works", false, false)
 	h.box.works.Store(false)
-	next("it is idle", true)
-	next("it was set up", false)
+	next("it is idle", true, true)
+	next("it was set up", false, false)
+
+	// What starts to work after the hub has looked is left alone too, by every
+	// use, until it is done.
+	h.hub.NoteSetupFailedForTest(t.Context(), h.hostID)
+	h.box.works.Store(true)
+	for use, err := range map[string]error{"connect": func() error { _, err := h.cli.HostConnect(t.Context(), h.hostID); return err }(), "start": h.start()} {
+		if err != nil || h.box.bootstraps() != before {
+			t.Errorf("%s of one that works: %v, set up %d times", use, err, h.box.bootstraps()-before)
+		}
+	}
+	next("it still works", true, false)
+	h.box.works.Store(false)
+	next("it is done", true, true)
+	if meta := h.sandboxMeta(); meta.SetupFailed || meta.NeedsBootstrap {
+		t.Errorf("at the end: %+v", meta)
+	}
+}
+
+// Only Boat needs a setup at the next connect, but every sandbox's start tries
+// again after one that failed, until it worked.
+func TestStartAfterAFailedSetupOfADockerSandbox(t *testing.T) {
+	t.Cleanup(server.SetSandboxWaitPollIntervalForTest(10 * time.Millisecond))
+	box := newTokenBox(t)
+	box.providerID = protocol.SandboxProviderDocker
+	dir := t.TempDir()
+	secrets := sandbox.NewSecretStoreWithOptions(sandbox.SecretStoreOptions{DataDir: dir, DisableKeychain: true, DisableEnv: true})
+	if err := secrets.Set(protocol.SandboxProviderDocker, map[string]string{sandbox.CredAPIKey: "key_1234"}); err != nil {
+		t.Fatal(err)
+	}
+	hub := startGitEnvServer(t, server.Config{DataDir: dir, Sandboxes: sandbox.NewRegistry(secrets, box), NovadBinaryPath: stubNovadBinary(t)})
+	h := &tokenHub{t: t, box: box, hub: hub, cli: newConnectedClient(t, hub, hub.Tokens().Full, protocol.ScopeFull)}
+	made, err := h.cli.SandboxCreate(t.Context(), protocol.SandboxCreateParams{ProviderID: protocol.SandboxProviderDocker, Name: "box"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.hostID, h.id = made.Host.ID, made.Sandbox.ID
+	hub.NoteSetupFailedForTest(t.Context(), h.hostID)
+	for i, want := range []int{1, 0} {
+		before := box.bootstraps()
+		if err := h.start(); err != nil || box.bootstraps()-before != want || h.sandboxMeta().SetupFailed {
+			t.Errorf("start %d: %v, set up %d times, %+v", i, err, box.bootstraps()-before, h.sandboxMeta())
+		}
+	}
 }
 
 func TestHubLeavesAGoodSetupAlone(t *testing.T) {
