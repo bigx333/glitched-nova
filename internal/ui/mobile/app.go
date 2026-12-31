@@ -28,6 +28,7 @@ import (
 	"glitched-nova/internal/ui/markdown"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
+	"glitched-nova/internal/ui/threads"
 	"glitched-nova/internal/ui/thread"
 	"glitched-nova/internal/ui/visuals"
 )
@@ -136,6 +137,7 @@ type Shell struct {
 	// TakeoverMinimized collapses a thread's takeover card to a one-line
 	// bar (threadID -> minimized). Cleared once the thread has no pending request.
 	TakeoverMinimized map[string]bool
+	takeoverAllFiles  map[string]*ui.Signal[bool] // by request, of allFiles
 	ExpandedItems     map[string]bool
 	NotifPreviews     state.PlainPreviewCache
 	UserMarkdown      state.UserMarkdownCache
@@ -754,6 +756,10 @@ func RootView(st *state.AppState, s *Shell) ui.Element {
 	s.ensureSignals(st)
 	s.ensureMarkdownLinks(st)
 	s.bindSignalSync(st)
+	st.WatchUncommitted(phoneRunCall(st), func() string {
+		_, _ = s.track(), st.Track(state.DomainNav)
+		return s.currentChatThreadID(st)
+	})
 	hub := s.watchHub(st)
 	ui.Watch(func() place {
 		_ = st.Track(state.DomainThreads)
@@ -804,6 +810,11 @@ func RootView(st *state.AppState, s *Shell) ui.Element {
 			s.ActiveThreadID = ids[0]
 			s.touch()
 		}
+	})
+
+	threads.WatchOpen(st, func() string {
+		_ = s.track()
+		return s.OnScreenThreadID(st)
 	})
 
 	st.WakeSnoozed()
@@ -2204,9 +2215,11 @@ func (s *Shell) ensureMarkdownLinks(st *state.AppState) {
 			s.OpenThreadAt(st, targetID, message)
 			return
 		}
-		if id, ok := st.ParsePullLink(s.currentChatThreadID(st), dest); ok {
+		chat := s.currentChatThreadID(st)
+		if st.FollowPullLink(c.Now(), chat, dest, func() bool { return s.currentChatThreadID(st) == chat }, func(id string) {
 			mygo.Haptics.Selection()
 			s.openPage(pullsPage, id)
+		}, func(url string) { c.OpenURL(url) }) {
 			return
 		}
 		if s.OpenLink(st, dest) || s.openFileLink(st, dest) {

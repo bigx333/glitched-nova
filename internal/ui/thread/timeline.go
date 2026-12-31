@@ -916,13 +916,14 @@ func buildMarkdownOptions(
 				panes.OpenFileFromChat(st, threadID, path, line)
 				return
 			}
-			if id, ok := st.ParsePullLink(threadID, dest); ok {
+			if st.FollowPullLink(c.Now(), threadID, dest, func() bool { return st.ThreadOnScreen(threadID) }, func(id string) {
 				st.OpenPaneTab(threadID, "", state.PaneTab{
 					Kind:       state.PanePR,
 					Title:      "PR " + strings.TrimPrefix(dest, "pr:"),
 					ResourceID: id,
 					Closable:   true,
 				})
+			}, func(url string) { c.OpenURL(url) }) {
 				return
 			}
 			if state.IsWebLink(dest) {
@@ -2683,12 +2684,20 @@ func renderSummaryCard(st *state.AppState, ts *chatViewState, key, title, detail
 	}
 	isOpen := func() bool { return openSig != nil && openSig.Get() }
 
-	// A quiet centered divider that discloses the summary.
+	// A quiet centered divider that discloses the summary, if there is any.
 	ui.Column().Key(key).
 		Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(theme.Space8)).
 		Children(func() {
 			ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space12)).Children(func() {
 				ui.Box().Style(mygostyle.Grow(1), mygostyle.Height(theme.HairlineWidth), mygostyle.Background(func() mygostyle.Color { return pFn().Hairline }))
+				if detail == "" {
+					ui.Row().Style(mygostyle.Height(theme.SizeCompact.Height()), mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space6), mygostyle.NoShrink(true)).Children(func() {
+						ui.Dynamic(func() { theme.Icon("arrow.down.right.and.arrow.up.left", 11, pFn().TextMuted) })
+						theme.Small.Apply(ui.Text(title)).Style(mygostyle.TextColor(func() mygostyle.Color { return pFn().TextMuted }), mygostyle.SingleLine(true))
+					})
+					ui.Box().Style(mygostyle.Grow(1), mygostyle.Height(theme.HairlineWidth), mygostyle.Background(func() mygostyle.Color { return pFn().Hairline }))
+					return
+				}
 				hovered := ui.NewSignal(false)
 				fgFn := func() mygostyle.Color {
 					p := pFn()

@@ -193,6 +193,9 @@ func (s *Shell) addDraftFile(st *state.AppState, threadID, name, path string) Dr
 // attachPasted attaches the image on the clipboard to the next message, and
 // reports whether it took the paste of text.
 func (s *Shell) attachPasted(st *state.AppState, threadID string, clip ui.Clipboard, text string) bool {
+	if thread.LongPaste(text) && st.PendingLaunch(threadID) != nil {
+		return false // The chat to attach it to is still to come, and the draft goes there.
+	}
 	var drafts []string // one that isn't uploaded yet is only there
 	for _, f := range s.files().Peek() {
 		drafts = append(drafts, f.Path)

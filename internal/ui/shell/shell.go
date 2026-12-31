@@ -15,6 +15,7 @@ import (
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
+	"glitched-nova/internal/ui/threads"
 	"glitched-nova/internal/ui/tile"
 	"glitched-nova/internal/ui/wind"
 )
@@ -107,6 +108,13 @@ func RootView(st *state.AppState, routes RouteRenderer) ui.Element {
 			st.VisualRuntime.SyncTheme(p)
 		}
 	}
+	st.WatchUncommitted(shellRunCall(st), func() string {
+		st.Track(state.DomainNav)
+		if r := st.ActiveRoute(); r.Kind == state.RouteThread {
+			return r.ID
+		}
+		return ""
+	})
 	ui.Watch(func() themeConfig {
 		st.Track(state.DomainTheme)
 		mode := st.ThemeMode
@@ -126,6 +134,13 @@ func RootView(st *state.AppState, routes RouteRenderer) ui.Element {
 		c.Post(func() {
 			applyTheme(cfg)
 		})
+	})
+
+	threads.WatchOpen(st, func() string {
+		if r := st.ActiveRoute(); r.Kind == state.RouteThread {
+			return r.ID
+		}
+		return ""
 	})
 
 	c.Root().Style(s.Background(func() s.Color { return pal.Get().Chrome }))
