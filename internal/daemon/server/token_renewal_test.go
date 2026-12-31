@@ -48,6 +48,9 @@ type tokenBox struct {
 	works        atomic.Bool            // novad says that it has a run.
 	old          atomic.Bool            // novad is too old to prove that it knows its login.
 	answers      sync.Map               // Part of a command to what it prints.
+	agent        *provider.MockAdapter  // of every novad there
+	hubBuild     atomic.Int32           // The build that a launch brings.
+	build        atomic.Int32           // That of the novad that runs. One of another is replaced.
 	hangs        atomic.Bool            // novad runs, and doesn't answer.
 	silent       atomic.Bool            // It hangs before it listens.
 	recovers     atomic.Int32           // After how many more questions it answers again, if set.
@@ -69,7 +72,7 @@ type tokenBox struct {
 func (b *tokenBox) serve(h http.Handler) { b.handler.Store(&h) }
 
 func newTokenBox(t *testing.T) *tokenBox {
-	b := &tokenBox{mockSandboxAdapter: newMockSandboxAdapter(t, protocol.SandboxProviderBoat, nil), t: t, dir: t.TempDir()}
+	b := &tokenBox{mockSandboxAdapter: newMockSandboxAdapter(t, protocol.SandboxProviderBoat, nil), t: t, dir: t.TempDir(), agent: provider.NewMockAdapter()}
 	b.serve(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b.mu.Lock()
 		novad := b.novad
@@ -166,7 +169,7 @@ func (b *tokenBox) file() string {
 func (b *tokenBox) restart() {
 	b.stop()
 	srv, err := server.New(server.Config{
-		DataDir: b.dir, ListenAddr: "127.0.0.1:0", Registry: provider.NewRegistry(provider.NewMockAdapter()), DisableCLIUpdateChecker: true,
+		DataDir: b.dir, ListenAddr: "127.0.0.1:0", Registry: provider.NewRegistry(b.agent), DisableCLIUpdateChecker: true,
 		Tokens: &lifecycle.TokenPair{Full: b.file(), Agent: "made-up-agent-token"}, RemoteToken: b.file(),
 	})
 	if err == nil {
@@ -238,8 +241,8 @@ func (b *tokenBox) Exec(ctx context.Context, creds map[string]string, id string,
 		b.stagings++
 	}
 	token, launch := b.staged, b.launch
-	// A novad that runs with this token is kept, as in cmd/novad's takeOver.
-	isLaunch := strings.Contains(params.Command, `nohup "$NOVAD_BIN" daemon`) && !(b.up && b.file() == token)
+	// A novad of this build that runs with this token is kept, as in cmd/novad's takeOver.
+	isLaunch := strings.Contains(params.Command, `nohup "$NOVAD_BIN" daemon`) && !(b.up && b.file() == token && b.build.Load() == b.hubBuild.Load())
 	if isLaunch {
 		b.given = append(b.given, token)
 	}
@@ -247,6 +250,7 @@ func (b *tokenBox) Exec(ctx context.Context, creds map[string]string, id string,
 	if isLaunch {
 		run := func() {
 			b.old.Store(false) // The hub brings its own.
+			b.build.Store(b.hubBuild.Load())
 			b.setToken(token)
 		}
 		if launch != nil {
