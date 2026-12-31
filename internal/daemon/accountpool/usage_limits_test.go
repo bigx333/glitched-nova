@@ -159,8 +159,101 @@ func TestUsageLimitsSayWhyTheyAreNotKnown(t *testing.T) {
 	if list := f.limits("claude"); list[0].Unavailable != "" {
 		t.Errorf("after a request told the usage: %+v", list)
 	}
+	refresh(500, "")
+	if rl := f.limits("claude")[0]; rl.UnavailableSince == nil || rl.UnavailableSince.UnixMilli() != f.now.Load() {
+		t.Errorf("first failure after fresh headers: %+v", rl)
+	}
 	f.svc.hub.markError(f.ctx, id, "OAuth refresh failed with HTTP 400.")
 	why("no longer accepts this account's login")
+}
+
+func TestAutomaticUsageRefreshAnnouncesPoolChanges(t *testing.T) {
+	up, tweak := newUsageUpstream(t)
+	var changes atomic.Int64
+	f := usageFixture(t, func(o *ServiceOptions) {
+		tweak(o)
+		// The server sends TableAccountPool on this callback, even for
+		// accounts that provider.rateLimits doesn't list.
+		o.OnChange = func() { changes.Add(1) }
+	})
+	id := f.addOAuth(protocol.PoolProviderClaude, "token").ID
+	for _, routed := range []bool{true, false} {
+		if _, err := f.svc.SetRouting(f.ctx, protocol.PoolProviderClaude, routed); err != nil {
+			t.Fatal(err)
+		}
+		poll := func(code, wantChanges int64) {
+			t.Helper()
+			changes.Store(0)
+			up.status.Store(code)
+			f.now.Add(usageRefreshIntervalMS)
+			f.svc.hub.refreshUsage(f.ctx, "", false) // same call as the five-minute ticker
+			if got := changes.Load(); got != wantChanges {
+				t.Errorf("routing %t, HTTP %d: got %d pool changes, want %d", routed, code, got, wantChanges)
+			}
+			status, err := f.svc.Status(f.ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if failure := status.Accounts[0].UsageFailure; (failure != nil) != (code != 200) {
+				t.Errorf("routing %t, HTTP %d: unexpected pool status %+v", routed, code, failure)
+			}
+		}
+		poll(500, 1)
+		poll(500, 0) // the same failure doesn't change the row
+		poll(503, 1) // a different reason does
+		poll(200, 1)
+		poll(200, 0)
+
+		// Fresh response headers can also clear a failure ahead of the next poll.
+		poll(500, 1)
+		changes.Store(0)
+		f.now.Add(1)
+		f.svc.hub.updateQuota(f.ctx, id, func(q protocol.PoolQuota) protocol.PoolQuota {
+			return QuotaFromClaudeHeaders(q, http.Header{"Anthropic-Ratelimit-Unified-5h-Utilization": {"0.5"}}, protocol.PoolFamilyOpus, f.now.Load())
+		})
+		if changes.Load() != 1 {
+			t.Errorf("routing %t: fresh usage headers did not announce recovery", routed)
+		}
+	}
+}
+
+func TestUsageFailureSurvivesRoutingOff(t *testing.T) {
+	up, tweak := newUsageUpstream(t)
+	f := usageFixture(t, tweak)
+	id := f.addOAuth(protocol.PoolProviderClaude, "token").ID
+	seen := f.now.Load()
+	refresh := func(status int64) {
+		t.Helper()
+		up.status.Store(status)
+		if _, err := f.svc.RefreshUsage(f.ctx, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first := f.now.Add(usageRefreshIntervalMS)
+	refresh(500)
+	if rl := f.limits("claude")[0]; rl.UnavailableSince == nil || rl.UnavailableSince.UnixMilli() != first || !strings.Contains(rl.Unavailable, "HTTP 500") {
+		t.Fatalf("first failure: %+v", rl)
+	}
+	if _, err := f.svc.SetRouting(f.ctx, protocol.PoolProviderClaude, false); err != nil {
+		t.Fatal(err)
+	}
+	f.now.Add(2000)
+	refresh(503)
+	status, err := f.svc.Status(f.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := status.Accounts[0]
+	if len(f.limits("claude")) != 0 || a.UsageFailure == nil || a.UsageFailure.Since != first || !strings.Contains(a.UsageFailure.Reason, "HTTP 503") {
+		t.Errorf("failure with routing off: %+v", a.UsageFailure)
+	}
+	if a.ObservedAt == nil || *a.ObservedAt != seen || a.Error != "" || a.Status != protocol.PoolStatusReady {
+		t.Errorf("failed refresh changed quota or routing status: %+v", a)
+	}
+	refresh(200)
+	if status, err := f.svc.Status(f.ctx); err != nil || status.Accounts[0].UsageFailure != nil {
+		t.Fatalf("after recovery: %+v, %v", status.Accounts, err)
+	}
 }
 
 // Older apps keep the last entry of a provider.

@@ -2036,6 +2036,14 @@ func (e *Engine) StopThread(ctx context.Context, commandID string, p protocol.Th
 	if err != nil {
 		return err
 	}
+	var backgroundErr error
+	if !p.Teardown && (target.Status == protocol.ThreadStatusBackground || target.Status == protocol.ThreadStatusIdle) {
+		backgroundErr = e.stopBackground(ctx, p.ThreadID, "")
+		if backgroundErr != nil && target.Status == protocol.ThreadStatusIdle {
+			return backgroundErr // No turn remains to interrupt.
+		}
+		// Still interrupt a held turn even if an individual request failed.
+	}
 	e.withdrawAsksOf(ctx, p.ThreadID, "")
 	// After it, as a thread that waits no more may hear from its subagents.
 	e.cancelSubagentWake(p.ThreadID)
@@ -2104,7 +2112,10 @@ func (e *Engine) StopThread(ctx context.Context, commandID string, p protocol.Th
 	if res.TookStart {
 		finish = func(context.Context) { e.unsentEnded(target, req.TakeStart.Status) }
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	return backgroundErr
 }
 
 // awaitStoppedRuns waits until the thread has no stopped run whose end isn't stored.

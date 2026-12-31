@@ -123,4 +123,11 @@ func TestSettingsUsageOneCardPerAccount(t *testing.T) {
 	if !tt.HasText("77%") || !tt.HasText("11%") || !tt.HasText("Codex · VPS") {
 		t.Fatalf("two accounts must keep a card each; texts=%q", tt.Texts())
 	}
+	failed := usageOf("local", "a", 11, time.Hour)
+	failed.Unavailable = "Usage request failed (HTTP 500)."
+	st.UpsertRateLimits(failed)
+	tt.Frame()
+	if tt.HasText("11%") || !tt.HasText("77%") || !tt.HasText("Last seen 1 hr ago. "+failed.Unavailable) {
+		t.Fatalf("only the failed account should lose its percentage; texts=%q", tt.Texts())
+	}
 }

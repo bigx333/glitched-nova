@@ -108,7 +108,7 @@ func (cs *composerState) sendUnseen(st *state.AppState, threadID, text, delivery
 	if prompt, ok := CommandPrompt(text, SlashCommands(st, threadID)); ok {
 		text = prompt
 	}
-	th, ok := st.FindThread(threadID)
+	th, ok := st.KnownThread(threadID)
 	running := ok && (th.Status == protocol.ThreadStatusWorking || th.ActiveRunID != "")
 	if !sendThreadMessage(st, settings, threadID, protocol.ComposeMessageWithLinkedThreads(text, links), files, running, delivery) {
 		return // It is still in its chat.

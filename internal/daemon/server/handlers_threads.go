@@ -1218,7 +1218,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		}
 		if targetHost != "" {
 			_, gone := s.deletedMachine(targetHost)
-			if h, err := s.hosts.GetHost(ctx, protocol.HostGetParams{ID: targetHost}); gone || (err == nil && hosts.BoatNeedsWake(h)) {
+			if h, err := s.hosts.GetHost(ctx, protocol.HostGetParams{ID: targetHost}); gone || (err == nil && hosts.PassiveReadAsleep(h)) {
 				// Host-scoped sidebar refreshes must be as passive as the
 				// aggregated list, including while a send is waking this VM.
 				var res protocol.ThreadListResult
@@ -1505,6 +1505,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			if err := s.engine.RecordCommand(ctx, req.CommandID, req.Method, remote.ID); err != nil {
 				return nil, err
 			}
+			s.noteSandboxUse(ctx, targetHost)
 			return remote, nil
 		}
 		if err := linkOn(ctx, "", p.ParentThreadID); err != nil {
@@ -2266,6 +2267,19 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodThreadStop, p)
 		}
 		if err := s.engine.StopThread(ctx, req.CommandID, p); err != nil {
+			return nil, err
+		}
+		return protocol.OKResult{OK: true}, nil
+
+	case protocol.MethodThreadStopBackground:
+		p, err := decodeParams[protocol.ThreadStopBackgroundParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		if hostID := s.resolveThreadHost(ctx, p.ThreadID); hostID != "" {
+			return s.hosts.ProxyRPC(ctx, hostID, req.Method, p)
+		}
+		if err := s.engine.StopBackground(ctx, p); err != nil {
 			return nil, err
 		}
 		return protocol.OKResult{OK: true}, nil

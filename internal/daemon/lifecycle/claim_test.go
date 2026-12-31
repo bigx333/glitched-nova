@@ -125,7 +125,7 @@ func TestHoldLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, _ = os.Stdout.WriteString("held")
-	select {}
+	time.Sleep(5 * time.Minute) // Without cgo, Go ends a process that waits for nothing.
 }
 
 // A daemon of this user that can't be looked at could be one that uses the

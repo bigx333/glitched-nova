@@ -417,6 +417,7 @@ func renderClarifyTakeover(st *state.AppState, s *Shell, guard *chat.CardGuard, 
 			_ = s.track()
 			return s.ClarifyUseOther[draftKey] || len(q.Options) == 0
 		}
+		var otherInput *ui.TextInputElement
 		canConfirmFn := func() bool {
 			_ = s.track()
 			for _, opt := range q.Options {
@@ -428,7 +429,7 @@ func renderClarifyTakeover(st *state.AppState, s *Shell, guard *chat.CardGuard, 
 					return true
 				}
 			}
-			return useOtherFn() && strings.TrimSpace(otherSig.Get()) != ""
+			return useOtherFn() && (strings.TrimSpace(otherSig.Get()) != "" || otherInput != nil && otherInput.Composing())
 		}
 
 		counterIdx := 1
@@ -682,6 +683,7 @@ func renderClarifyTakeover(st *state.AppState, s *Shell, guard *chat.CardGuard, 
 					if q.Secret {
 						in.Capitalize(ui.CapitalizeNone).Autocorrect(false).Password(s.masked(draftKey))
 					}
+					otherInput = in
 					in.Label("Other answer")
 				})
 			})
@@ -698,7 +700,7 @@ func renderClarifyTakeover(st *state.AppState, s *Shell, guard *chat.CardGuard, 
 							Disabled:    !canConfirm,
 						}).Style(mygostyle.MinWidth(112))
 						next.OnClick(func() {
-							if canConfirm {
+							if canConfirmFn() {
 								mygo.Haptics.Selection()
 								s.ClarifyStep[reqID] = step + 1
 								s.touch()
@@ -737,6 +739,7 @@ func renderEnvTakeover(st *state.AppState, s *Shell, guard *chat.CardGuard, p th
 			}
 		})
 
+		inputs := make(map[string]*ui.TextInputElement)
 		for _, field := range req.EnvFields {
 			f := field
 			dKey := req.Key() + ":" + f.Key
@@ -783,6 +786,7 @@ func renderEnvTakeover(st *state.AppState, s *Shell, guard *chat.CardGuard, p th
 				if f.Secret {
 					in.Password(s.masked(dKey))
 				}
+				inputs[f.Key] = in
 				in.Label(f.Key)
 			})
 		}
@@ -792,7 +796,9 @@ func renderEnvTakeover(st *state.AppState, s *Shell, guard *chat.CardGuard, p th
 			return s.envDraftSig(reqID+":"+f.Key, f.DefaultVal)
 		}
 		missing := func() bool {
-			return state.SecretMissing(req, func(f protocol.EnvRequestField) string { return draft(f).Get() })
+			return state.SecretMissing(req, func(f protocol.EnvRequestField) (string, bool) {
+				return draft(f).Get(), inputs[f.Key].Composing()
+			})
 		}
 		forget := func() {
 			for _, f := range req.EnvFields {
@@ -804,6 +810,9 @@ func renderEnvTakeover(st *state.AppState, s *Shell, guard *chat.CardGuard, p th
 		}
 		save := func(scope protocol.EnvVarScope) func() {
 			return func() {
+				if ui.Untrack(missing) {
+					return
+				}
 				mygo.Haptics.Success()
 				st.AnswerSecrets(req, scope, func(f protocol.EnvRequestField) string { return draft(f).Peek() })
 				forget()

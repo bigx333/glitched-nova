@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"glitched-nova/internal/protocol"
+
+	"github.com/google/uuid"
 )
 
 // SessionRights is what the user allowed for the rest of a session, as far as
@@ -68,6 +70,9 @@ func (s *claudeSession) Rest() Resting {
 func (s *codexSession) Rest() Resting {
 	s.stateMu.Lock()
 	defer s.stateMu.Unlock()
+	if len(s.terminals) > 0 {
+		return Resting{Why: whyTask}
+	}
 	if s.granted {
 		return Resting{Why: whyGranted}
 	}
@@ -84,11 +89,43 @@ func (s *acpSession) Rest() Resting {
 }
 
 // BackgroundWork is something that the agent started and that runs on after its
-// turn. The agent goes on by itself once it is over.
+// turn. StopID is unique to this occurrence, even if an agent reuses an ID.
 type BackgroundWork struct {
+	StopID  string    `json:"stopId,omitempty"`
 	Name    string    `json:"name,omitempty"`
 	Started time.Time `json:"started"`
 	Endless bool      `json:"endless,omitempty"` // Such as a dev server: nobody waits for its end.
+	runID   string    // Claude resumes a task under the same task_id.
+	itemID  string    // Distinguishes Codex commands that reuse a processId.
+}
+
+// BackgroundStopper asks the originating session to stop just one task.
+// Only the agent's subsequent background events change the list.
+type BackgroundStopper interface {
+	StopBackground(ctx context.Context, stopID string) error
+}
+
+// BackgroundGroupStopper is for agents that can stop the whole group in
+// one request, including work started since the last list.
+type BackgroundGroupStopper interface {
+	StopAllBackground(context.Context) error
+}
+
+func newBackgroundWork(name string) BackgroundWork {
+	return BackgroundWork{StopID: uuid.NewString(), Name: name, Started: time.Now()}
+}
+
+func backgroundList(tasks map[string]BackgroundWork) []BackgroundWork {
+	return slices.SortedFunc(maps.Values(tasks), func(a, b BackgroundWork) int { return a.Started.Compare(b.Started) })
+}
+
+func taskID(tasks map[string]BackgroundWork, stopID string) string {
+	for id, task := range tasks {
+		if task.StopID == stopID && stopID != "" {
+			return id
+		}
+	}
+	return "" // Finished before the click reached us.
 }
 
 var (
@@ -124,6 +161,7 @@ func (s *claudeSession) followTask(raw []byte) {
 	var f struct {
 		Subtype      string `json:"subtype"`
 		TaskID       string `json:"task_id"`
+		RunID        string `json:"run_id"`
 		ToolUseID    string `json:"tool_use_id"`
 		Description  string `json:"description"`
 		Backgrounded *bool  `json:"is_backgrounded"`
@@ -132,6 +170,7 @@ func (s *claudeSession) followTask(raw []byte) {
 		} `json:"patch"`
 		Tasks []struct {
 			TaskID      string `json:"task_id"`
+			RunID       string `json:"run_id"`
 			Description string `json:"description"`
 		} `json:"tasks"`
 	}
@@ -143,24 +182,43 @@ func (s *claudeSession) followTask(raw []byte) {
 	if s.tasks == nil {
 		s.tasks = make(map[string]BackgroundWork)
 	}
+	// A new start always retires the old handle, even on CLIs without
+	// run_id. Claude orders run IDs lexically when both are known.
+	started := func(run, name string) BackgroundWork {
+		w := newBackgroundWork(name)
+		w.runID = run
+		if !s.canStopTask {
+			w.StopID = ""
+		}
+		return w
+	}
+	remember := func(id, run, name string) BackgroundWork {
+		w, known := before[id]
+		if !known || (w.runID != "" && run != "" && run > w.runID) {
+			return started(run, name)
+		}
+		if w.runID == "" {
+			w.runID = run
+		}
+		return w
+	}
+	if current := before[f.TaskID].runID; current != "" && f.RunID != "" && f.RunID < current {
+		s.stateMu.Unlock()
+		return
+	}
 	switch f.Subtype {
 	case "background_tasks_changed":
 		clear(s.tasks)
 		for _, t := range f.Tasks {
-			w, known := before[t.TaskID]
-			if !known {
-				w = BackgroundWork{Name: t.Description, Started: time.Now()}
+			if t.TaskID != "" {
+				s.tasks[t.TaskID] = remember(t.TaskID, t.RunID, t.Description)
 			}
-			s.tasks[t.TaskID] = w
 		}
 	case "task_started":
 		if f.TaskID == "" || f.Backgrounded != nil && !*f.Backgrounded {
 			break
 		}
-		w, known := before[f.TaskID]
-		if !known {
-			w = BackgroundWork{Name: f.Description, Started: time.Now()}
-		}
+		w := started(f.RunID, f.Description)
 		if tool := s.openTools[f.ToolUseID]; tool != nil {
 			w.Endless = endless(tool.Command)
 		}
@@ -171,6 +229,10 @@ func (s *claudeSession) followTask(raw []byte) {
 		switch f.Patch.Status {
 		case "completed", "failed", "stopped", "killed", "cancelled":
 			delete(s.tasks, f.TaskID)
+		default:
+			if w, ok := before[f.TaskID]; ok && f.RunID != "" {
+				s.tasks[f.TaskID] = remember(f.TaskID, f.RunID, w.Name)
+			}
 		}
 	}
 	var left []*claudeOpenTool // Of subagents that ended without the result, as when stopped.
@@ -183,7 +245,7 @@ func (s *claudeSession) followTask(raw []byte) {
 		}
 	}
 	changed := !maps.Equal(before, s.tasks)
-	now := slices.SortedFunc(maps.Values(s.tasks), func(a, b BackgroundWork) int { return a.Started.Compare(b.Started) })
+	now := backgroundList(s.tasks)
 	s.stateMu.Unlock()
 	for _, t := range left {
 		s.settleTool(t, protocol.TurnPhaseDone)
