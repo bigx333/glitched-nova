@@ -180,6 +180,14 @@ func TestStoppedPeerLeavesNoSSH(t *testing.T) {
 	}
 }
 
+// keyRefused reports whether err comes from a refused key, and says only where the
+// user finds that.
+func keyRefused(err error) bool {
+	cause := errors.Unwrap(err)
+	return cause != nil && strings.Contains(cause.Error(), "Permission denied") &&
+		err.Error() == "Box can't be reached from the hub. Settings > Machines & sandboxes shows why"
+}
+
 // ssh may ask the user for a key each time. So once it got no login, the
 // background leaves the machine alone until a request, but not after another failure.
 func TestOnlyARequestAsksForTheKeyAgain(t *testing.T) {
@@ -223,7 +231,7 @@ func TestOnlyARequestAsksForTheKeyAgain(t *testing.T) {
 	if n := started(); n != before {
 		t.Errorf("the background started ssh %d times more", n-before)
 	}
-	if _, err := b.mgr.Connect(t.Context(), b.id); err == nil || !strings.Contains(err.Error(), "Permission denied") || started() != before+1 {
+	if _, err := b.mgr.Connect(t.Context(), b.id); !keyRefused(err) || started() != before+1 {
 		t.Errorf("Connect = %v, after %d new ssh processes", err, started()-before)
 	}
 	hints := b.hints.Load()
@@ -238,7 +246,7 @@ func TestOnlyARequestAsksForTheKeyAgain(t *testing.T) {
 	}} {
 		prepare()
 		hints := b.hints.Load()
-		if _, err := b.mgr.Connect(hosts.Unasked(t.Context()), b.id); err == nil || !strings.Contains(err.Error(), "Permission denied") || started() != before+1 {
+		if _, err := b.mgr.Connect(hosts.Unasked(t.Context()), b.id); !keyRefused(err) || started() != before+1 {
 			t.Errorf("the hub's own Connect = %v, after %d new ssh processes", err, started()-before-1)
 		}
 		if n := b.hints.Load(); n != hints {
@@ -405,7 +413,7 @@ func TestRequestDuringARefusalAsksAgain(t *testing.T) {
 	if err := os.Remove(filepath.Join(b.dir, "away")); err != nil {
 		t.Fatal(err)
 	}
-	if err := <-connected; err == nil || !strings.Contains(err.Error(), "Permission denied") {
+	if err := <-connected; !keyRefused(err) {
 		t.Errorf("Connect = %v", err)
 	}
 	if started, _ := b.ssh(t); started != 3 {

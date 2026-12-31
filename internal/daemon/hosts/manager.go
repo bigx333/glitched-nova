@@ -1123,7 +1123,8 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 	if subErr != nil {
 		peerCancel()
 		_ = cli.Close()
-		return cleanupOnFailure(fmt.Errorf("hosts: subscribe events on %s: %w", host.ID, subErr))
+		none, err := cleanupOnFailure(fmt.Errorf("hosts: subscribe events on %s: %w", host.ID, subErr))
+		return none, unreached(host, err)
 	}
 
 	// 6. Populate metadata from /healthz and daemon.info.
