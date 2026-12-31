@@ -1,10 +1,10 @@
 # Check of the standard behavior
 
-The rows of `docs/standard-behavior.md` (commit `91e727fc`, branch `wip/standard-behavior`), tried in the running app. The second run is of 2026-12-31 on main at `3b07ff30`; the groups `list` and `restart` ran on `75d8056e`, a little older. #710 and #717 came to main after it and aren't in it.
+The rows of `docs/standard-behavior.md` (commit `91e727fc`, branch `wip/standard-behavior`), tried in the running app. The second run is of 2026-12-31 on main at `3b07ff30`; the groups `list` and `restart` ran on `75d8056e`, a little older. #710 and #717 came to main after it and aren't in it. CHAT-09, CHAT-10, CHAT-12, CHAT-13, CHAT-17 and CHAT-27 were tried again later that day on main at `3a7fc35e`, with #739, on the desktop and the phone.
 
 | Group | Works | Different | Missing | Not checked |
 | --- | --- | --- | --- | --- |
-| CHAT | 23 | 10 | 2 | 0 |
+| CHAT | 25 | 8 | 2 | 0 |
 | COMP | 23 | 4 | 1 | 0 |
 | PERM | 16 | 2 | 0 | 0 |
 | LIST | 9 | 0 | 0 | 0 |
@@ -14,9 +14,9 @@ The rows of `docs/standard-behavior.md` (commit `91e727fc`, branch `wip/standard
 | CONN | 4 | 1 | 0 | 1 |
 | SET | 3 | 1 | 0 | 0 |
 | PHONE | 2 | 1 | 0 | 2 |
-| All 122 | 93 | 23 | 3 | 3 |
+| All 122 | 95 | 21 | 3 | 3 |
 
-PHONE counts the phone; all other groups count the desktop. 53 rows that worked before were tried again and still work. The other rows that worked weren't tried again and keep their old result. 14 rows are still being built, were left out, and keep their old result too: CHAT-09, CHAT-10, CHAT-11, CHAT-12, CHAT-13, CHAT-14, CHAT-15, CHAT-24, CHAT-27, CHAT-29, CHAT-33, BACK-01, BACK-02, COMP-27.
+PHONE counts the phone; all other groups count the desktop. 53 rows that worked before were tried again and still work. The other rows that worked weren't tried again and keep their old result. 9 rows were being built, were left out, and keep their old result too: CHAT-11, CHAT-14, CHAT-15, CHAT-24, CHAT-29, CHAT-33, BACK-01, BACK-02, COMP-27. CHAT-12, CHAT-13 and CHAT-27 were tried and are still being built.
 
 The run before, on `a301eacd` and `beeb07fd`:
 
@@ -36,7 +36,7 @@ The run before, on `a301eacd` and `beeb07fd`:
 
 ## What changed since the run before
 
-- **Works now** (24): CHAT-07, CHAT-35, COMP-01, COMP-05, COMP-16, COMP-18, COMP-19, COMP-24, COMP-25, PERM-08, PERM-11, PERM-12, PERM-15, PERM-16, PERM-17, LIST-04, LIST-06, LIST-07, LIST-08, LIST-09, NEW-01, DIFF-01, CONN-02, CONN-03.
+- **Works now** (26): CHAT-07, CHAT-09, CHAT-10, CHAT-35, COMP-01, COMP-05, COMP-16, COMP-18, COMP-19, COMP-24, COMP-25, PERM-08, PERM-11, PERM-12, PERM-15, PERM-16, PERM-17, LIST-04, LIST-06, LIST-07, LIST-08, LIST-09, NEW-01, DIFF-01, CONN-02, CONN-03.
 - **Got worse**: on the phone, a plan stands there twice (PERM-16, since #693). CONN-04 changed: the queue now goes out by itself after a restart (since #695).
 - **Still doesn't work, or only in part**, without the rows being built:
 
@@ -69,6 +69,7 @@ The app changed on purpose, so the scripts had to:
 - A thread goes on by itself after a restart (#695), so BACK-06 looks only at the thread that was stopped.
 - Nova leaves "Always allow" to Claude Code (#714). The stand-in for Claude Code now keeps that rule as the real one does; before, it asked again and PERM-04 failed wrongly.
 - CHAT-02 finds a message by its text, and CHAT-35 really searches.
+- CHAT-09, 10, 12, 13, 17 and 27 have a group of their own, `turn` with `turnagain`, for both apps. It looks at a turn about seven times a second until it ends.
 - New groups: `more`, and `phonemore` and `phoneconn` for the phone.
 - The phone build has the calls `keepUnsent` and `retryForUnsent` (#716).
 
@@ -96,15 +97,15 @@ An empty "Phone now" means that it wasn't tried again on the phone.
 | CHAT-06 | works | works | Within 0.3 s, also with a hub that doesn't answer. | Not tried again. | not checked |  |
 | CHAT-07 | different | works | Your message appears at the bottom, and each new line of the reply pushes it up until it is out of view. | Your message goes to the top and stays there. | same as desktop | works |
 | CHAT-08 | works | works | "Thinking…" at once. | Tried again. | works |  |
-| CHAT-09 | different | different | "Thinking…" stays under the text the whole time that it streams. | Being built, left out. | same as desktop |  |
-| CHAT-10 | different | different | All tool calls of a turn stand in one line at the top, all thoughts in one block below it, and then all texts joined together. So "I look at the files", the command and "Now I read the cart" lose their order. Confirmed with the real agent. | Being built, left out. | same as desktop |  |
+| CHAT-09 | different | works | "Thinking…" stays under the text the whole time that it streams. | The line is gone from the first word of the text on, also for text after a pause. In a pause without text it stands below the text, as the agent is still at work. | same as desktop | works |
+| CHAT-10 | different | works | All tool calls of a turn stand in one line at the top, all thoughts in one block below it, and then all texts joined together. So "I look at the files", the command and "Now I read the cart" lose their order. Confirmed with the real agent. | Thoughts, text and tools stand in the order in which they happened: at every look during the turn, at its end, after you open another chat and come back, and after a restart of app and hub. Six tools in a row stand in order too. | same as desktop | works |
 | CHAT-11 | different | different | Only the word "Thinking" stands there, with no first lines. A click opens all thoughts of the turn at once. | Being built, left out. | same as desktop |  |
-| CHAT-12 | missing | missing | There is no time beside "Thinking…". | Being built, left out. | same as desktop |  |
-| CHAT-13 | different | different | Tools fold into one line, but its time is that of the tools, not of the whole turn. The texts between the tools stay open. | Being built, left out. | same as desktop |  |
-| CHAT-14 | different | different | Built-in tools show their command or path, but "Read" shows a long absolute path that is cut before the file's name. MCP tools show their internal name and raw input. | Being built, left out. | same as desktop |  |
+| CHAT-12 | missing | missing | There is no time beside "Thinking…". | No time beside "Thinking…". Being built. | same as desktop | missing |
+| CHAT-13 | different | different | Tools fold into one line, but its time is that of the tools, not of the whole turn. The texts between the tools stay open. | The status goes away and the final answer stands open, but thoughts, texts and tools before it stay as seven rows, each group of tools with its own time. Being built. | same as desktop | different, the same |
+| CHAT-14 | different | different | Built-in tools show their command or path, but "Read" shows a long absolute path that is cut before the file's name. MCP tools show their internal name and raw input. | Commands and files are named shortly, and an MCP tool by its name in words. But a search within a folder shows the folder and not what was searched for: `Searched for "/home/…"`. Not tried any further. | same as desktop | different, the same |
 | CHAT-15 | different | different | Fine for built-in tools. An MCP result is shown as raw JSON. | Being built, left out. | not checked |  |
 | CHAT-16 | works | works | One group per turn. Its summary is only a count. | Not tried again. | works |  |
-| CHAT-17 | works | works | Marked as failed. The error text stands there twice. | Tried again. | works |  |
+| CHAT-17 | works | works | Marked as failed. The error text stands there twice. | Marked as failed on the group and on its row, and a click shows the exit code and the error. That text still stands there twice, once grey and once red. | works | works, the text twice too |
 | CHAT-18 | works | works | A card opens the diff beside the chat. | Tried again. | works |  |
 | CHAT-19 | works | works | Better. The agent's own list, with its count: "To-dos 1/5" at the composer. | Tried again. | works, the bar is at the top |  |
 | CHAT-20 | works | works | Better. Nothing at the composer. The panel says "The agent has no to-dos now". | Tried again. | works |  |
@@ -114,7 +115,7 @@ An empty "Phone now" means that it wasn't tried again on the phone.
 | CHAT-24 | different | different | Text and results stay, but a command that you stopped is marked "failed" in red. | Being built, left out. | same as desktop |  |
 | CHAT-25 | works | works | One "Stopped", also after a restart. A second stop wasn't tried. | Tried again. | works |  |
 | CHAT-26 | works | works | Red, with the reason. It stands there twice: in the chat and above the composer. | Tried again. | works | works |
-| CHAT-27 | missing | missing | "Thinking…" for as long as the provider is overloaded, with no word about it. | Being built, left out. | same as desktop |  |
+| CHAT-27 | missing | missing | "Thinking…" for as long as the provider is overloaded, with no word about it. | Only "Thinking…" for the whole overload. Being built. | same as desktop | missing |
 | CHAT-28 | works | works | Names the limit and the time. | Not tried again. | works |  |
 | CHAT-29 | different | different | Nova always continues by itself, about 90 s after the reset. It says so, but this chat's resume can't be cancelled there; there is one switch for all chats in Settings > General. | Being built, left out. | not checked |  |
 | CHAT-30 | works | works | Tried with 70 turns. | Not tried again. | not checked |  |

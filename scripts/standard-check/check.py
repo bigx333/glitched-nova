@@ -38,38 +38,15 @@ def chat_rows():
     new("sc:order check", 1.0)
     s = snap()
     row_("CHAT-08", "Thinking…" in s, "a status line before the first text")
-    line = re.search(r'"(Thinking…[^"]*)"', s)
-    time.sleep(2)
-    line2 = re.search(r'"(Thinking…[^"]*)"', snap())
-    row_("CHAT-12", line and line2 and line[1] != line2[1], f"status after 1 s and 3 s: {line and line[1]} / {line2 and line2[1]}")
-    wait_end()
-    t = texts()
-    print("   order in the chat:", t[:7])
-    tools = [i for i, x in enumerate(t) if "tool action" in x]
-    first, second = (next((i for i, x in enumerate(t) if x.startswith(w)), 99) for w in ("FIRST", "SECOND"))
-    row_("CHAT-10", any(first < i < second for i in tools), "the first tool call stands between the first and the second text")
-    row_("CHAT-13", tools and any("·" in t[i] for i in tools), t[tools[0]] if tools else "")
-    new("sc:gap check", 7.5)
-    row_("CHAT-09", "Thinking…" not in snap(), "no status line while text streams")
-    for n in ("fail", "err", "edit", "code", "tools", "compact", "retry", "todo"):
+    for n in ("fail", "err", "edit", "code", "tools", "compact", "todo"):
         new(f"sc:{n} check", 0.5)
-    seen = "".join(texts())
-    for _ in range(3):
-        open_thread("sc:retry check", 0.6)
-        seen += "".join(texts())
-        time.sleep(1)
-    row_("CHAT-27", re.search("[Rr]etry(ing)?.*(\\d|overload)|overload", seen), "a line about the retry")
     open_thread("sc:todo check")
     s = snap()
     row_("CHAT-19", re.search(r"\d/5", s), "the agent's own to-do list with a count")
     open_thread("sc:order check")
     row_("CHAT-20", "No todos tracked" not in snap(), "no to-do panel without items")
-    open_thread("sc:compact check")
+    open_thread("sc:compact check"); wait_end(12); time.sleep(0.5)
     row_("CHAT-23", re.search("[Cc]ompacted|compaction (done|is)", " ".join(t for t in texts() if "Before" not in t and "After" not in t)), texts())
-    open_thread("sc:fail check")
-    press(find(r"cluster-\S+-hdr")); time.sleep(0.4)
-    press(find("trow-out-btn")); time.sleep(0.4)
-    row_("CHAT-17", "failed" in snap() and "SyntaxError" in snap(), "marked as failed, with the error text")
     open_thread("sc:tools check"); wait_end(12)
     press(find(r"cluster-\S+-hdr")); time.sleep(0.4)
     t = texts()
@@ -430,14 +407,10 @@ def psend(text, wait):
 
 def phone_rows():
     """Needs the chats of the group chat, and PHONE=1."""
-    popen("sc:order check"); t = re.findall(r'\[(?:text|button)\] "([^"]*)"', snap()); shot("phone-order")
-    at = lambda w: next((i for i, x in enumerate(t) if w in x), 99)
-    row_("CHAT-10", at("FIRST") < at("tool action") < at("SECOND"), "tools between the texts")
     popen("sc:tools check"); press(find("m-hdr-cluster")); time.sleep(0.4); shot("phone-tools")
     row_("CHAT-14", "mcp__" not in snap(), "no internal tool names")
     popen("sc:err check"); row_("CHAT-26", "API Error: 500" in snap(), "the reason of the failure"); shot("phone-error")
     popen("sc:compact check"); psend("sc:slow n=9 phone", 1.5)
-    row_("CHAT-09", "Thinking…" not in snap(), "no status line while text streams")
     row_("COMP-07", "Stop run" in snap(), "Stop while the field is empty"); put("x"); row_("COMP-07", "Send message" in snap(), "Send while text is in it"); put("")
     time.sleep(3); wheel(-6, 200, 400); time.sleep(0.6); row_("CHAT-05", find("mobile-jump-latest"), "a button to the end")
     psend("late one", 0.8); press("mobile-action-btn"); time.sleep(1.5); shot("phone-stopped")
@@ -480,7 +453,115 @@ def phoneconn_rows():
     row_("CONN-01 (back)", not re.search("Reconnecting|[Oo]ffline", s), "the text goes once it is back")
 
 
-GROUPS = dict(reason=reason_row, keys=keys_row, grow=grow_rows, held=held_rows, chat=chat_rows, scroll=scroll_rows, composer=composer_rows, queue=queue_rows, cards=cards_rows, restart=restart_rows, more=more_rows, list=list_rows, new=new_rows, diff=diff_rows, back=back_rows, conn=conn_rows, set=set_rows, phone=phone_rows, phonemore=phonemore_rows, phoneconn=phoneconn_rows)
+def busy():
+    return re.search(r'key=chat-thr\S+-stop|"Stop run"', snap())
+
+
+def turn(prompt):
+    """The rows of the chat below the last message with this text, on the desktop and on the phone."""
+    s = re.split(r"\[textField\]", snap()[snap().find("[list] key="):])[0]
+    rows = [re.sub(r"( Opus)?( Sent)? (Just now|\d+\w* ago).*", "", n) for n in re.findall(r'\[listItem\] "([^"]*)"', s)]
+    last = max((i for i, r in enumerate(rows) if r.startswith(prompt)), default=None)
+    return rows[last + 1:] if last is not None else []
+
+
+def watch(prompt, name, limit=30):
+    """Sends a message and looks at its turn all the time until it ends, as [seconds, rows]."""
+    if PHONE:
+        put(prompt); press("mobile-action-btn")
+    else:
+        new(prompt, 0)
+    at, seen, idle = time.time(), [], 0
+    while time.time() - at < limit and idle < 12:
+        seen.append((round(time.time() - at, 1), turn(prompt)))
+        idle = 0 if busy() else idle + 1
+        time.sleep(0.12)
+        if len(seen) == 15:
+            shot(f"{name}-live")
+    shot(f"{name}-end")
+    changes = [x for i, x in enumerate(seen) if not i or x[1] != seen[i - 1][1]]
+    (RUN / f"{name}.txt").write_text("\n".join(f"{t} {r}" for t, r in changes))
+    return seen
+
+
+ORDER = ["Thinking I should", "FIRST text", "Ran a command", "Thinking Now the cart", "SECOND text", "Read a file", "THIRD text"]
+CLOCK = r"\b\d+(?:\.\d+)?\s?s(?:ec\w*)?\b|\b\d+:\d\d\b"
+
+
+def in_order(rows):
+    """The steps of sc:order among the rows, and whether they stand in the order in which they happened, each once."""
+    got_ = [w for r in rows for w in ORDER if r.startswith(w)]
+    return got_ == [w for w in ORDER if w in got_], got_
+
+
+def turn_rows():
+    """The rows about one turn: the same checks for the desktop and, with PHONE=1, for the phone."""
+    side = "phone-" if PHONE else ""
+    if PHONE:
+        popen("sc:x turns")
+    else:
+        new("sc:x turns", 0.5); new("sc:tools turn", 0.5)
+    p = "sc:order turn"; seen = watch(p, side + "turn-order"); live = [r for _, r in seen]; end = live[-1]
+    wrong = [r for r in live if not in_order(r)[0]]
+    row_("CHAT-10 (live)", not wrong and in_order(end)[1] == ORDER, f"{len(live)} looks, wrong order in {len(wrong)}: {wrong[:1]}")
+    early = [" ".join(r) for t, r in seen if 0.5 < t < 3]; clocks = [m[0] for m in (re.search(CLOCK, x) for x in early) if m]
+    row_("CHAT-12", len(clocks) == len(early) and len(set(clocks)) >= 2, f"beside the status in the first 3 s: {sorted(set(early))}")
+    folded = [r for r in end if re.search(CLOCK, r) and not r.startswith("THIRD")]
+    row_("CHAT-13", not any("Thinking…" in r for r in end) and len(end) == 2 and end[1].startswith("THIRD") and len(folded) == 1, f"rows at the end: {[r[:24] for r in end]}")
+
+    p = "sc:gap turn"; seen = watch(p, side + "turn-gap")
+    first = next(t for t, r in seen if any("New text" in x for x in r))  # it streams for 6.4 s
+    flow = [x for x in seen if first <= x[0] < first + 5.5]
+    left = [x for x in flow if any(r.startswith("Thinking") for r in x[1])]
+    row_("CHAT-09", len(flow) > 25 and not left, f"{len(flow)} looks while text streamed, a Thinking line in {len(left)}: {left[:1]}")
+
+    p = "sc:retry turn"; seen = watch(p, side + "turn-retry")
+    said = [[x for x in r if re.search("retry|retries|overload|attempt|again", x, re.I)] for t, r in seen if 1 < t < 12]
+    row_("CHAT-27", all(len(x) == 1 for x in said) and len({x[0] for x in said if x}) > 1, f"lines about the retry: {sorted({len(x) for x in said})}, {sorted({y for x in said for y in x})[:3]}; shown: {seen[len(seen) // 2][1]}")
+
+    p = "sc:fail turn"; end = watch(p, side + "turn-fail")[-1][1]
+    marked = [r for r in end if "failed" in r and not r.startswith("The build")]
+    hit(r'\[button\] "Ran a command · 1 failed'); time.sleep(0.6)
+    hit(r'\[button\] "Ran npm run build' if PHONE else r"\[button\].* key=trow-head-"); time.sleep(0.8)
+    s = snap(); n = len([l for l in s.splitlines() if "[text]" in l and "SyntaxError" in l]); shot(side + "turn-failed")
+    row_("CHAT-17", marked and n, f"marked: {marked}; after a click the error text stands there {n} times")
+    if PHONE:
+        key("Escape"); time.sleep(0.6)
+
+    popen("sc:tools turn") if PHONE else open_thread("sc:tools turn"); hit(r'\[button\] "(Ran|Read|Used|Searched)[^"]*·'); time.sleep(0.6); shot(side + "turn-tools")
+    s = snap(); at = [s.find(w) for w in ("I look around", "npm test", "README.md", "Searched for", "**/*.js", "example.com", "All tools are done")]
+    row_("CHAT-10 (many tools)", -1 not in at and at == sorted(at), at)
+    row_("CHAT-14 (search)", re.search(r'Searched for[^\n]{0,4}total', s), re.findall(r'"(Searched for[^\n]{0,60})', s)[:1])
+
+
+def turnagain_rows():
+    """Is the turn of the group turn still in order in another chat and back, and after a restart of app and hub?"""
+    chat_ = "sc:x turns" if PHONE else "sc:order turn"
+    go = popen if PHONE else open_thread
+    go("sc:tools turn"); go(chat_, 1.2)
+    ok, seen = scroll_order(); row_("CHAT-10 (back in the chat)", ok, seen)
+    stop(); start_phone() if PHONE else start()
+    go(chat_, 1.5)
+    ok, seen = scroll_order(); shot(("phone-" if PHONE else "") + "turn-again"); row_("CHAT-10 (after a restart)", ok, seen)
+
+
+def scroll_order():
+    """Reads sc:order from the top of the chat to its end, as only the rows on the screen are in the snapshot."""
+    x, y_ = (200, 400) if PHONE else (560, 450)
+    wheel(-60, x, y_); time.sleep(0.6)
+    all_, ok = [], True
+    for _ in range(12):
+        s = re.split(r"\[textField\]", snap()[snap().find("[list] key="):])[0]
+        good, part = in_order(re.findall(r'\[listItem\] "([^"]*)"', s))
+        ok = ok and good
+        all_ += [w for w in part if w not in all_]
+        if len(all_) == len(ORDER):
+            break
+        wheel(3, x, y_); time.sleep(0.3)
+    return ok and all_ == ORDER, all_
+
+
+GROUPS = dict(turn=turn_rows, turnagain=turnagain_rows, reason=reason_row, keys=keys_row, grow=grow_rows, held=held_rows, chat=chat_rows, scroll=scroll_rows, composer=composer_rows, queue=queue_rows, cards=cards_rows, restart=restart_rows, more=more_rows, list=list_rows, new=new_rows, diff=diff_rows, back=back_rows, conn=conn_rows, set=set_rows, phone=phone_rows, phonemore=phonemore_rows, phoneconn=phoneconn_rows)
 
 if __name__ == "__main__":
     fresh = not DATA.exists()
@@ -488,7 +569,7 @@ if __name__ == "__main__":
         start_phone() if PHONE else start()
     if fresh:
         add_project()
-    for name in sys.argv[1:] or ["phone", "phonemore", "phoneconn"] if PHONE else sys.argv[1:] or [g for g in GROUPS if not g.startswith("phone")]:
+    for name in sys.argv[1:] or ["phone", "turn", "turnagain", "phonemore", "phoneconn"] if PHONE else sys.argv[1:] or [g for g in GROUPS if not g.startswith("phone")]:
         t = time.time()
         try:
             GROUPS[name]()

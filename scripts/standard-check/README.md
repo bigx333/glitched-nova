@@ -12,7 +12,8 @@ go build -o /tmp/nvb/mygo-automation github.com/egoist/mygo/plugins/automation/c
 scripts/standard-check/phone/build.sh /tmp/nvb/phone
 
 export RUN=~/stdcheck NOVA=/tmp/nvb/nova AUTOMATION=/tmp/nvb/mygo-automation
-scripts/standard-check/check.py chat scroll      # about 85 s
+scripts/standard-check/check.py chat scroll      # about 75 s
+scripts/standard-check/check.py turn turnagain   # about 75 s: one turn from start to end (CHAT-09, 10, 12, 13, 17, 27)
 scripts/standard-check/check.py composer queue   # about 60 s
 scripts/standard-check/check.py cards restart    # about 50 s
 scripts/standard-check/check.py list new set     # about 90 s
@@ -20,7 +21,7 @@ scripts/standard-check/check.py diff back        # about 260 s
 scripts/standard-check/check.py conn             # about 75 s
 scripts/standard-check/check.py more             # about 85 s
 python3 -c 'import sys; sys.path.insert(0, "scripts/standard-check"); import app; app.stop()'
-PHONE=1 scripts/standard-check/check.py          # about 145 s, after the group chat: phone, phonemore and phoneconn
+PHONE=1 scripts/standard-check/check.py          # about 240 s, after the groups chat and turn: phone, turn, turnagain, phonemore and phoneconn
 ```
 
 - `RUN` holds all data: the app's folder, a small repository, `agent.log` with everything the agent got, and `shots/`. Use a new folder for a clean start.
