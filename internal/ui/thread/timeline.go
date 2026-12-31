@@ -2331,6 +2331,12 @@ func renderActivityCluster(
 							return titles.String()
 						}, func(string) {
 							for i, item := range items {
+								if item.Earlier != nil {
+									chat.EarlierItemsButton(st, threadID, item.ID, theme.SizeDefault.Height(), func(button ui.Element) {
+										ts.Find.Place.HoldInsertion(clusterKey, button)
+									})
+									continue
+								}
 								renderToolRow(st, ts, threadID, item, i == len(items)-1)
 							}
 						})

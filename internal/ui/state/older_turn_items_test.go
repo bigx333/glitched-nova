@@ -63,3 +63,27 @@ func TestMergeOlderPageAndRefreshPreserveScopedTurnItems(t *testing.T) {
 		t.Fatalf("after partial refresh TurnItems = %v, want [ti0 ti1 ti2 ti3 ti4]", got)
 	}
 }
+
+func TestRefreshKeepsOpenedSteps(t *testing.T) {
+	st := NewAppState(nil)
+	m := protocol.Message{ID: "m", ThreadID: "t", Role: protocol.RoleAssistant, RunID: "r", Text: "Done"}
+	call := func(id string) protocol.TurnItem {
+		return protocol.TurnItem{ID: id, ThreadID: "t", RunID: "r", MessageID: "m", Kind: protocol.TurnItemCommand, Phase: protocol.TurnPhaseDone}
+	}
+	first, second, third := call("a"), call("b"), call("c")
+	summary := first
+	summary.Earlier = &protocol.EarlierItems{}
+	summary.Earlier.Add(first)
+	summary.Earlier.Add(second)
+	st.ActiveTurnItems["t"] = []protocol.TurnItem{first, second, third}
+	page := protocol.MessageListResult{Messages: []protocol.Message{m}, TurnItems: []protocol.TurnItem{summary, third}}
+	st.ApplyMessageList("t", page)
+	if items := st.TurnItemsFor("t"); len(items) != 3 || items[0].Earlier != nil || items[1].ID != "b" {
+		t.Fatalf("lost loaded steps: %+v", items)
+	}
+	summary.Earlier.Failed++
+	st.ApplyMessageList("t", page)
+	if items := st.TurnItemsFor("t"); len(items) != 2 || items[0].Earlier == nil || items[0].Earlier.Failed != 1 {
+		t.Fatalf("lost changed status: %+v", items)
+	}
+}

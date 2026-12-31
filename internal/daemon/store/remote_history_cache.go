@@ -541,7 +541,7 @@ func (s *Store) GetRemoteThreadHistoryCache(ctx context.Context, p protocol.Mess
 		}
 		found = true
 
-		if p.SinceSeq > 0 && p.BeforeID == "" && highSeq > 0 && p.SinceSeq >= highSeq {
+		if p.ItemRange == nil && p.SinceSeq > 0 && p.BeforeID == "" && highSeq > 0 && p.SinceSeq >= highSeq {
 			hasMore := false
 			if moreRows, merr := reader.Query(ctx, `SELECT 1 FROM remote_messages_replica WHERE thread_id = ? LIMIT 1 OFFSET ?`, threadID, limit); merr == nil && len(moreRows.Values) > 0 {
 				hasMore = true
@@ -619,11 +619,18 @@ func (s *Store) GetRemoteThreadHistoryCache(ctx context.Context, p protocol.Mess
 				allTurnItems = append(allTurnItems, item)
 			}
 		}
+		if p.ItemRange != nil {
+			res = protocol.MessageListResult{TurnItems: PageCopiedItems(allTurnItems, p.ItemRange), Cached: true}
+			return nil
+		}
 		turnItems := allTurnItems
-		if !p.AllTurnItems {
+		if !p.AllTurnItems || p.PageTurnItems {
 			turnItems = filterTurnItemsForPage(messages, allTurnItems, hasBefore, asTime(beforeCreated), hasMore, activeRunID)
 		}
 
+		if p.PageTurnItems {
+			turnItems = PageCopiedItems(turnItems, nil)
+		}
 		var (
 			requests     []protocol.RuntimeRequest
 			queue        []protocol.QueuedMessage

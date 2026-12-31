@@ -2731,8 +2731,7 @@ func (s *AppState) ApplyMessageList(threadID string, res protocol.MessageListRes
 		s.joinHeldText(threadID, &merged[i])
 	}
 
-	items := make([]protocol.TurnItem, len(res.TurnItems))
-	copy(items, res.TurnItems)
+	items := keepLoadedItems(res.TurnItems, s.ActiveTurnItems[threadID])
 	itemIDs := make(map[string]struct{}, len(items))
 	for _, it := range items {
 		if it.ID != "" {
@@ -2958,12 +2957,7 @@ func (s *AppState) mergeOlderTurnItems(threadID string, older []protocol.TurnIte
 		return
 	}
 	merged := append(added, existing...)
-	slices.SortStableFunc(merged, func(a, b protocol.TurnItem) int {
-		if c := a.CreatedAt.Compare(b.CreatedAt); c != 0 {
-			return c
-		}
-		return cmp.Compare(a.Ordinal, b.Ordinal)
-	})
+	slices.SortFunc(merged, protocol.CompareTurnItems)
 	s.ActiveTurnItems[threadID] = merged
 	s.Touch(DomainMessages)
 }

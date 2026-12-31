@@ -2545,6 +2545,9 @@ func (s *Server) handleMessageRPC(ctx context.Context, req protocol.Request) (an
 	switch r := res.(type) {
 	case protocol.MessageListResult:
 		p, _ := decodeParams[protocol.MessageListParams](req.Params)
+		if p.ItemRange != nil {
+			return r, err
+		}
 		r.Queue = s.withWaiting(ctx, p.ThreadID, r.Queue)
 		r.Requests = s.withAnswers(ctx, r.Requests, "")
 		return r, err
@@ -2605,8 +2608,20 @@ func (s *Server) handleThreadMessageRPC(ctx context.Context, req protocol.Reques
 				}
 				return nil, err
 			}
+			if p.ItemRange != nil {
+				if remote.Messages != nil { // A machine from before item ranges sent a message page.
+					return protocol.MessageListResult{TurnItems: store.PageCopiedItems(remote.TurnItems, p.ItemRange)}, nil
+				}
+				return remote, nil
+			}
 			for _, r := range remote.Requests {
 				s.rememberRemoteRequest(r.ID, hostID)
+			}
+			// The replica must remain complete for older apps. Only its
+			// background sync writes it when a reply has gaps.
+			if slices.ContainsFunc(remote.TurnItems, func(it protocol.TurnItem) bool { return it.Earlier != nil }) {
+				s.scheduleRemoteHistorySync(hostID, p.ThreadID)
+				return remote, nil
 			}
 			if short := p.BeforeID == "" && p.Limit > 0 && p.Limit < remoteHistoryCacheDefaultLimit; short && remote.HasMore {
 				// It would leave a gap in the copy more often than a whole page.
@@ -2615,6 +2630,9 @@ func (s *Server) handleThreadMessageRPC(ctx context.Context, req protocol.Reques
 				_ = s.store.UpsertRemoteThreadHistoryCache(ctx, hostID, remoteParams, remote)
 			} else {
 				s.scheduleRemoteHistorySync(hostID, p.ThreadID)
+			}
+			if p.PageTurnItems {
+				remote.TurnItems = store.PageCopiedItems(remote.TurnItems, nil)
 			}
 			return remote, nil
 		}

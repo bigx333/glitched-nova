@@ -254,3 +254,28 @@ func CutTitle(v toolview.View, label func(string) ui.Element) {
 		label(v.Tail).Style(style.SingleLine(true), style.MaxWidth(style.Fill), style.NoShrink(true))
 	}
 }
+
+// EarlierItemsButton is the row that takes the place of older steps. The
+// interval behind the same row can shrink several times while it is on screen.
+func EarlierItemsButton(st *state.AppState, threadID, id string, height float32, hold func(ui.Element)) {
+	loading := ui.NewSignal(false).OwnedWrite()
+	var btn ui.Element
+	ui.DynamicOn(loading.Get, func(busy bool) {
+		btn = theme.Button("earlier-items-"+id, theme.ButtonSpec{Variant: theme.ButtonGhost, Label: "Load earlier steps", Loading: busy, Disabled: busy}).
+			Style(style.MinHeight(height))
+		btn.OnClick(func() {
+			items := st.ActiveTurnItems[threadID]
+			i := slices.IndexFunc(items, func(it protocol.TurnItem) bool { return it.ID == id })
+			if i < 0 || items[i].Earlier == nil || loading.Peek() {
+				return
+			}
+			loading.Set(true)
+			st.LoadEarlierItems(threadID, *items[i].Earlier, func(added bool) {
+				loading.Set(false)
+				if added && hold != nil {
+					hold(btn)
+				}
+			})
+		})
+	})
+}

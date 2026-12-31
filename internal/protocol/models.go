@@ -1,6 +1,7 @@
 package protocol
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"slices"
@@ -716,10 +717,78 @@ const ToolStopped = "Stopped"
 // the user's words follow.
 const DeniedWithReason = DeniedByUser + ". The user's own words:"
 
+// CompareTurnItems is the order of message.list, including timestamp ties.
+func CompareTurnItems(a, b TurnItem) int {
+	if c := a.CreatedAt.Compare(b.CreatedAt); c != 0 {
+		return c
+	}
+	if c := cmp.Compare(a.Ordinal, b.Ordinal); c != 0 {
+		return c
+	}
+	return cmp.Compare(a.ID, b.ID)
+}
+
+// TurnItemRange names an inclusive interval in (created_at, ordinal, id)
+// order, within a single thread, run and message.
+type TurnItemRange struct {
+	FirstID string `json:"firstId"`
+	LastID  string `json:"lastId"`
+}
+
+// EarlierItems stands in for the first item and those through LastID.
+// Keeping the first item's identity and place keeps the disclosure stable.
+type EarlierItems struct {
+	TurnItemRange
+	Rows    int `json:"rows"`
+	Calls   int `json:"calls"`
+	Running int `json:"running,omitempty"`
+	Failed  int `json:"failed,omitempty"`
+	Denied  int `json:"denied,omitempty"`
+	Stopped int `json:"stopped,omitempty"`
+}
+
+// Add includes a row in timeline order. A child step belongs to the
+// subagent's transcript and doesn't count as another top-level call.
+func (gap *EarlierItems) Add(it TurnItem) {
+	if gap.Rows == 0 {
+		gap.FirstID = it.ID
+	}
+	if prev := it.Earlier; prev != nil {
+		gap.LastID = prev.LastID
+		gap.Rows += prev.Rows
+		gap.Calls += prev.Calls
+		gap.Running += prev.Running
+		gap.Failed += prev.Failed
+		gap.Denied += prev.Denied
+		gap.Stopped += prev.Stopped
+		return
+	}
+	gap.LastID = it.ID
+	gap.Rows++
+	if it.ParentID != "" || it.Kind == TurnItemKindNotification {
+		return
+	}
+	gap.Calls++
+	switch it.Phase {
+	case TurnPhaseForming, TurnPhaseRunning:
+		gap.Running++
+	case TurnPhaseFailed:
+		switch msg := strings.TrimSpace(it.Error); {
+		case msg == DeniedByUser || strings.HasPrefix(msg, DeniedWithReason):
+			gap.Denied++
+		case it.Error == ToolStopped:
+			gap.Stopped++
+		default:
+			gap.Failed++
+		}
+	}
+}
+
 // TurnItem stores a render-only summary of a tool call, shell command, file
 // change, or subagent invocation. Full raw stdout/stderr lives in the per-thread
 // JSONL journal at JournalOffset.
 type TurnItem struct {
+	Earlier       *EarlierItems   `json:"earlier,omitempty"` // message.list only
 	ID            string          `json:"id"`
 	ThreadID      string          `json:"threadId"`
 	RunID         string          `json:"runId"`

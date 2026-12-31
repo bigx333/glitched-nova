@@ -846,6 +846,18 @@ func (b *clientBackend) StopThread(ctx context.Context, p protocol.ThreadStopPar
 
 func (b *clientBackend) ListMessages(ctx context.Context, p protocol.MessageListParams) (protocol.MessageListResult, error) {
 	cli, hubKey, err := b.readyWithHubKey()
+	if p.ItemRange != nil {
+		// This isn't a message snapshot. Neither use nor replace the cached
+		// snapshot and its sequence with an item-only reply.
+		if err != nil {
+			return protocol.MessageListResult{}, err
+		}
+		res, err := cli.MessageList(ctx, p)
+		if err != nil || res == nil {
+			return protocol.MessageListResult{}, err
+		}
+		return *res, nil
+	}
 	if p.CacheOnly {
 		if cached, ok := b.loadCachedMessagesForHub(hubKey, p); ok {
 			return cached, nil
@@ -2236,7 +2248,7 @@ func (r *cdcRefresher) tellOfMissedRunEnd(cli *client.Client, threadID string, e
 func howRunEnded(ctx context.Context, cli *client.Client, threadID string, end time.Time) (run protocol.RunEndDelta, err error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	res, err := cli.MessageList(ctx, protocol.MessageListParams{ThreadID: threadID, Limit: 20})
+	res, err := cli.MessageList(ctx, protocol.MessageListParams{ThreadID: threadID, Limit: 20, PageTurnItems: true})
 	if err != nil {
 		return run, err
 	}
@@ -3746,7 +3758,7 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 			return nil
 		}
 		watermark := r.backend.markRealtimeBarrier(tid)
-		params := protocol.MessageListParams{ThreadID: tid, Limit: 200}
+		params := protocol.MessageListParams{ThreadID: tid, Limit: 200, PageTurnItems: true}
 		res, err := cli.MessageList(ctx, params)
 		if got(err) && res != nil {
 			r.backend.saveCachedMessagesForHub(hubKey, params, *res)

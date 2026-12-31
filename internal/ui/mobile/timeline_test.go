@@ -630,3 +630,37 @@ func TestPhoneChatOpenedAfterManyMessages(t *testing.T) {
 		t.Errorf("the turn that goes on isn't at the end: %q", tt.Texts())
 	}
 }
+
+func TestLoadEarlierSteps(t *testing.T) {
+	st, _, tt := toolsChat(t, 390, 0, true)
+	now := time.Now()
+	a := toolItem("a", "run-live", now, protocol.TurnPhaseFailed)
+	b := toolItem("b", "run-live", now, protocol.TurnPhaseDone)
+	c := toolItem("c", "run-live", now, protocol.TurnPhaseRunning)
+	gap := protocol.TurnItem{ID: a.ID, ThreadID: toolsThread, RunID: a.RunID, CreatedAt: now, Earlier: &protocol.EarlierItems{
+		TurnItemRange: protocol.TurnItemRange{FirstID: a.ID, LastID: b.ID}, Rows: 2, Calls: 2, Failed: 1,
+	}}
+	changeChat(st, tt, func() {
+		st.ActiveTurnItems[toolsThread] = []protocol.TurnItem{gap, c}
+		st.Backend = hubAnswer{res: protocol.MessageListResult{TurnItems: []protocol.TurnItem{a, b}}}
+	})
+	tapByLabel(t, tt, "3 tool calls · 1 failed · 1 running")
+	before, ok := tt.Find("3 tool calls")
+	if !ok || tt.HasText("Step a") {
+		t.Fatalf("before loading: %q", tt.Texts())
+	}
+	tapByLabel(t, tt, "Load earlier steps")
+	tt.Frame()
+	after, ok := tt.Find("Ran 3 commands")
+	if !ok || math.Abs(float64(after.Y-before.Y)) > 1 || tt.HasText("Load earlier steps") {
+		t.Fatalf("group moved from %v to %v: %q", before.Y, after.Y, tt.Texts())
+	}
+	var y float32
+	for _, label := range []string{"Step a", "Step b", "Step c"} {
+		box, ok := tt.Find(label)
+		if !ok || box.Y <= y {
+			t.Fatalf("missing or misplaced %q: %q", label, tt.Texts())
+		}
+		y = box.Y
+	}
+}

@@ -32,9 +32,10 @@ const (
 // the desktop shows too, or a call of an open group. Every call has a row of
 // its own, so that the list holds the place of the one being read.
 type chatRow struct {
-	msgKey string
-	entry  timeline.Entry
-	call   toolCall
+	msgKey  string
+	entry   timeline.Entry
+	call    toolCall
+	earlier *protocol.EarlierItems
 }
 
 type chatRows struct {
@@ -133,6 +134,10 @@ func (r chatRows) withOpenCalls(opened map[string]bool, names toolview.Names) ch
 		}
 		items := toolview.MergeTodos(row.entry.Items)
 		for i, it := range items {
+			if it.Earlier != nil {
+				out.add("earlier-"+it.ID, chatRow{earlier: it.Earlier})
+				continue
+			}
 			call := newToolCall(it, names)
 			call.last = i == len(items)-1
 			out.add("call-"+nonEmpty(it.ID, fmt.Sprintf("%s-%d", k, i)), chatRow{call: call})
@@ -225,6 +230,10 @@ func renderChatRows(st *state.AppState, s *Shell, threadID string, rows *ui.Memo
 			s.find.Place = place
 			drawRow := func(k string) {
 				row := ui.Untrack(rows.Get).byKey[k]
+				if row.earlier != nil {
+					chat.EarlierItemsButton(st, threadID, row.earlier.FirstID, HitMin, func(ui.Element) { s.holdChat() })
+					return
+				}
 				if row.call.title != "" {
 					call := ui.NewMemo(func() toolCall { return rows.Get().byKey[k].call })
 					ui.Dynamic(func() { renderToolCall(st, s, theme.Current(), threadID, k, call.Get()) })

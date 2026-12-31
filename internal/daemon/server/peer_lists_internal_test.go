@@ -501,3 +501,42 @@ func TestUnanswered(t *testing.T) {
 		t.Errorf("got %+v, want %+v", got, want)
 	}
 }
+
+// The hub can page an old machine's full reply. Reading the missing rows
+// must not replace the saved chat with an item-only reply.
+func TestLongRunOnOlderMachine(t *testing.T) {
+	ctx := t.Context()
+	hub, cli := startInternalHub(t)
+	whole := protocol.MessageListResult{HighSeq: 1, Messages: []protocol.Message{{ID: "m", ThreadID: "far", RunID: "r", Role: protocol.RoleAssistant, Text: "Done"}}}
+	for i := range 300 {
+		whole.TurnItems = append(whole.TurnItems, protocol.TurnItem{ID: fmt.Sprintf("i%d", i), ThreadID: "far", RunID: "r", MessageID: "m", Ordinal: i, Kind: protocol.TurnItemCommand, Phase: protocol.TurnPhaseDone})
+	}
+	url, tok := startFakePeerWS(t, "peer", func(_ context.Context, req protocol.Request) (any, error) {
+		switch req.Method {
+		case protocol.MethodThreadGet:
+			return protocol.Thread{ID: "far", Kind: protocol.ThreadKindThread, Title: "Far"}, nil
+		case protocol.MethodMessageList:
+			return whole, nil
+		}
+		return protocol.OKResult{OK: true}, nil
+	})
+	host := connectFakePeer(t, cli, "peer", url, tok)
+	if !hub.rememberRemoteThread("far", host) {
+		t.Fatal("thread not on record")
+	}
+	p := protocol.MessageListParams{ThreadID: "far", Limit: 200, PageTurnItems: true}
+	first, err := cli.MessageList(ctx, p)
+	if err != nil || len(first.TurnItems) == 0 || len(first.TurnItems) >= 300 || first.TurnItems[0].Earlier == nil {
+		t.Fatalf("expected a partial run, err=%v", err)
+	}
+	p.ItemRange = &first.TurnItems[0].Earlier.TurnItemRange
+	older, err := cli.MessageList(ctx, p)
+	if err != nil || len(older.Messages) != 0 || len(older.TurnItems) == 0 || older.TurnItems[len(older.TurnItems)-1].ID != p.ItemRange.LastID {
+		t.Fatalf("bad tool-only page, err=%v", err)
+	}
+	p.ItemRange, p.PageTurnItems, p.CacheOnly = nil, false, true
+	old, err := cli.MessageList(ctx, p)
+	if err != nil || len(old.Messages) != 1 || len(old.TurnItems) != 300 || old.TurnItems[0].Earlier != nil {
+		t.Fatalf("old app lost the complete copy, err=%v", err)
+	}
+}

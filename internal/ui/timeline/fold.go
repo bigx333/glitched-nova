@@ -93,7 +93,7 @@ func unfinishedRuns(msgs []protocol.Message, entries []Entry, th *protocol.Threa
 	}
 	for _, e := range entries {
 		for _, it := range e.Items {
-			if it.Phase == protocol.TurnPhaseForming || it.Phase == protocol.TurnPhaseRunning {
+			if it.Phase == protocol.TurnPhaseForming || it.Phase == protocol.TurnPhaseRunning || it.Earlier != nil && it.Earlier.Running > 0 {
 				runs[it.RunID] = true
 			}
 		}

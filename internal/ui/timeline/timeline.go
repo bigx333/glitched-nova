@@ -619,22 +619,25 @@ func Stats(items []protocol.TurnItem) ClusterStats {
 		s.Ms += it.DurationMs
 	}
 	items = toolview.MergeTodos(items)
-	counts := countDeeds(items)
-	s.Total, s.What, s.Short = len(items), sentence(counts, len(mainDeeds)), sentence(counts, 3)
+	var calls protocol.EarlierItems
+	partial := false
 	for _, it := range items {
-		switch it.Phase {
-		case protocol.TurnPhaseForming, protocol.TurnPhaseRunning:
-			s.Running++
-		case protocol.TurnPhaseFailed:
-			switch Halted(it) {
-			case "":
-				s.Failed++
-			case halted:
-				s.Stopped++
-			default:
-				s.Denied++
-			}
+		partial = partial || it.Earlier != nil
+		calls.Add(it)
+	}
+	s.Total, s.Running, s.Failed = calls.Calls, calls.Running, calls.Failed
+	s.Stopped, s.Denied = calls.Stopped, calls.Denied
+	if partial {
+		s.What = fmt.Sprintf("%d tool calls", s.Total)
+		if s.Total == 1 {
+			s.What = "1 tool call"
+		} else if s.Total == 0 {
+			s.What = "Earlier steps"
 		}
+		s.Short = s.What
+	} else {
+		counts := countDeeds(items)
+		s.What, s.Short = sentence(counts, len(mainDeeds)), sentence(counts, 3)
 	}
 	return s
 }

@@ -2759,6 +2759,15 @@ func (s *Store) ListMessages(ctx context.Context, p protocol.MessageListParams) 
 	if p.ThreadID == "" {
 		return protocol.MessageListResult{}, fmt.Errorf("%w: threadId is required", ErrInvalidInput)
 	}
+	if p.ItemRange != nil {
+		var page protocol.MessageListResult
+		err := s.withReader(ctx, func(reader *sqlite.DB) error {
+			items, err := earlierTurnItemsConn(ctx, reader, p.ThreadID, *p.ItemRange)
+			page.TurnItems = items
+			return err
+		})
+		return page, err
+	}
 	limit := p.Limit
 	if limit <= 0 {
 		limit = 200
@@ -2871,16 +2880,22 @@ func (s *Store) ListMessages(ctx context.Context, p protocol.MessageListParams) 
 		}
 
 		var turnItems []protocol.TurnItem
-		if p.AllTurnItems {
+		if p.AllTurnItems && !p.PageTurnItems {
 			turnItems, err = listTurnItemsConn(ctx, reader, p.ThreadID, "")
 		} else {
-			turnItems, err = listTurnItemsForPageConn(ctx, reader, p.ThreadID, messages, hasBefore, beforeCreated, hasMore, activeRunID)
+			turnItems, err = listTurnItemsForPageConn(ctx, reader, p.ThreadID, messages, hasBefore, beforeCreated, hasMore, activeRunID, p.PageTurnItems)
 		}
 		if err != nil {
 			return err
 		}
 		if turnItems, err = shownTurnItemsConn(ctx, reader, p.ThreadID, turnItems); err != nil {
 			return err
+		}
+		if p.PageTurnItems {
+			turnItems, err = pageTurnItemsConn(ctx, reader, p.ThreadID, turnItems, false)
+			if err != nil {
+				return err
+			}
 		}
 		var lastRun *protocol.Run
 		if !hasBefore {
@@ -3151,12 +3166,20 @@ func listTurnItemsForPageConn(
 	beforeCreated int64,
 	hasMore bool,
 	activeRunID string,
+	paged bool,
 ) ([]protocol.TurnItem, error) {
+	cols := turnItemSelectCols
+	if paged {
+		cols = turnItemHeaderCols
+	}
 	if len(messages) == 0 {
 		if hasBefore {
 			return []protocol.TurnItem{}, nil
 		}
-		return listTurnItemsConn(ctx, db, threadID, "")
+		if !paged {
+			return listTurnItemsConn(ctx, db, threadID, "")
+		}
+		return turnItemHeaders(ctx, db, threadID, "")
 	}
 
 	msgIDs := make([]string, 0, len(messages))
@@ -3205,7 +3228,7 @@ func listTurnItemsForPageConn(
 			for _, id := range chunk {
 				args = append(args, id)
 			}
-			rows, err := db.Query(ctx, `SELECT `+turnItemSelectCols+`
+			rows, err := db.Query(ctx, `SELECT `+cols+`
 				FROM turn_items WHERE thread_id = ? `+extraWhere+`AND `+col+` IN (`+placeholders+`)`, args...)
 			if err != nil {
 				return err
@@ -3226,14 +3249,14 @@ func listTurnItemsForPageConn(
 
 	if !hasBefore {
 		if activeRunID != "" {
-			activeRows, err := db.Query(ctx, `SELECT `+turnItemSelectCols+`
+			activeRows, err := db.Query(ctx, `SELECT `+cols+`
 				FROM turn_items WHERE thread_id = ? AND run_id = ?`, threadID, activeRunID)
 			if err != nil {
 				return nil, err
 			}
 			appendRows(activeRows)
 		}
-		liveRows, err := db.Query(ctx, `SELECT `+turnItemSelectCols+`
+		liveRows, err := db.Query(ctx, `SELECT `+cols+`
 			FROM turn_items WHERE thread_id = ? AND phase IN ('forming', 'running')`, threadID)
 		if err != nil {
 			return nil, err
@@ -3241,7 +3264,7 @@ func listTurnItemsForPageConn(
 		appendRows(liveRows)
 	}
 
-	unlinkedSQL := `SELECT ` + turnItemSelectCols + `
+	unlinkedSQL := `SELECT ` + cols + `
 		FROM turn_items
 		WHERE thread_id = ?
 		  AND message_id = ''
@@ -3267,15 +3290,7 @@ func listTurnItemsForPageConn(
 	}
 	appendRows(unlinkedRows)
 
-	slices.SortFunc(out, func(a, b protocol.TurnItem) int {
-		if c := a.CreatedAt.Compare(b.CreatedAt); c != 0 {
-			return c
-		}
-		if c := cmp.Compare(a.Ordinal, b.Ordinal); c != 0 {
-			return c
-		}
-		return cmp.Compare(a.ID, b.ID)
-	})
+	slices.SortFunc(out, protocol.CompareTurnItems)
 	return out, nil
 }
 

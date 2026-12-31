@@ -46,6 +46,7 @@ type Place struct {
 	away    *readerPlace        // where a search took the reader from
 	want    string              // the row that is to come into view
 	tries   int                 // to get it or back there, as rows come meanwhile
+	grew    string              // a row that grew above the part being read
 	list    placeList
 }
 
@@ -130,6 +131,7 @@ func WatchPlace[T any](st *state.AppState, p *Place, list *ui.ListElement[T, str
 				again = true
 			}
 		}
+		p.grew = ""
 		if p.look(view, first, last); again {
 			p.shown = nil // The rows are about to move: hold none where it is.
 		}
@@ -153,6 +155,10 @@ func WatchPlace[T any](st *state.AppState, p *Place, list *ui.ListElement[T, str
 			return 0, 0, false
 		}
 		box := ui.Rect{W: view.W}
+		if top.Key == p.grew {
+			_, height := el.MeasureWithin(view.W, 1e30)
+			return i, max(height-top.Height-top.Y, 0), true
+		}
 		if view.W != top.Width {
 			_, box.H = el.MeasureWithin(view.W, 1e30)
 		}
@@ -179,6 +185,18 @@ func WatchPlace[T any](st *state.AppState, p *Place, list *ui.ListElement[T, str
 		}
 		p.moved = false
 	})
+}
+
+// HoldInsertion keeps the part of a tall desktop cluster being read if the
+// reader scrolled past its button while the older calls were on their way.
+func (p *Place) HoldInsertion(key string, button ui.Element) {
+	if p.list.hold == nil || !button.Valid() {
+		return
+	}
+	p.list.hold()
+	if box := button.LayoutBounds(); box.Y+box.H <= p.size.Y && len(p.shown) > 0 && p.shown[0].Key == key {
+		p.grew = key
+	}
 }
 
 // Linked is called as a link to a message scrolls the list, which isn't the user

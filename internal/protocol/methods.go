@@ -1014,6 +1014,10 @@ type MessageListParams struct {
 	// ItemsByPage has each page bring only its own turn items. A client that
 	// doesn't ask for it expects those of the whole thread with every page.
 	ItemsByPage bool `json:"itemsByPage,omitempty"`
+	// PageTurnItems opts into summaries of older calls within a message page.
+	// ItemRange asks for just the next slice of one such summary.
+	PageTurnItems bool           `json:"pageTurnItems,omitempty"`
+	ItemRange     *TurnItemRange `json:"itemRange,omitempty"`
 	// AllTurnItems is for the store: the client didn't ask for ItemsByPage.
 	AllTurnItems bool `json:"-"`
 }
