@@ -3486,7 +3486,7 @@ func (e *Engine) dispatchTurnToSession(
 	as.latestUsage = nil
 	as.latestContext = nil
 	as.latestCacheExpires = time.Time{}
-	as.openItems = make(map[string]*protocol.TurnItem)
+	as.dropOpenItemsLocked()
 	as.openRequests = make(map[string]protocol.RuntimeRequest)
 	as.itemOrdinal = 0
 	as.streamingBlock = ""
@@ -4775,8 +4775,9 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 	case provider.EventTextDelta, provider.EventReasoningDelta:
 		e.confirmRunAnswers(ctx, as)
 	case provider.EventToolCallUpdate:
-		// A provider that exits reports the calls still open as failed.
-		if ev.ToolCallUpdate != nil && ev.ToolCallUpdate.Phase != protocol.TurnPhaseFailed {
+		// A provider that exits reports the calls still open as failed. A subagent
+		// may still work for an earlier turn.
+		if ev.ToolCallUpdate != nil && ev.ToolCallUpdate.Phase != protocol.TurnPhaseFailed && ev.ToolCallUpdate.ParentID == "" {
 			e.confirmRunAnswers(ctx, as)
 		}
 	}
@@ -5013,10 +5014,14 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		if !known && tc.ParentID != "" {
 			started, _ = e.store.GetTurnItem(ctx, tc.ParentID)
 		}
-		e.keepReplacement(ctx, as, nil)
+		if tc.ParentID == "" {
+			e.keepReplacement(ctx, as, nil)
+		}
 		as.mu.Lock()
-		as.resumeConfirmed = true
-		as.resumeRetry = nil
+		if tc.ParentID == "" {
+			as.resumeConfirmed = true
+			as.resumeRetry = nil
+		}
 		runID := as.activeRunID
 		msgID := as.activeMessageID
 		if started.ID != "" { // The subagent can still work after that turn.
@@ -5481,9 +5486,14 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, ended *turnR
 		usage = as.latestUsage
 	}
 	cacheExpires := as.latestCacheExpires
+	completed := outcome == "settled" || outcome == "completed" || outcome == ""
 	openItems := make([]protocol.TurnItem, 0, len(as.openItems))
-	for _, it := range as.openItems {
+	for id, it := range as.openItems {
+		if completed && it.ParentID != "" {
+			continue // Its subagent works on in the background, and the provider tells its end.
+		}
 		openItems = append(openItems, *it)
+		delete(as.openItems, id)
 	}
 	openReqs := make([]protocol.RuntimeRequest, 0, len(as.openRequests))
 	for _, rq := range as.openRequests {
@@ -5500,7 +5510,7 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, ended *turnR
 	defer e.endTurn(as.threadID)()
 	as.resumeRetry = nil
 	as.lastSettledRunID = ""
-	if outcome == "settled" || outcome == "completed" || outcome == "" {
+	if completed {
 		as.resumeConfirmed = true
 		as.lastSettledRunID = runID
 		as.lastSettledAt = now
@@ -5530,7 +5540,6 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, ended *turnR
 	clearPendingSteerLocked(as)
 	runUsage := addTokenUsage(as.reopenBaseUsage, usage)
 	as.reopenBaseUsage = nil
-	as.openItems = make(map[string]*protocol.TurnItem)
 	as.openRequests = make(map[string]protocol.RuntimeRequest)
 	if as.ctrl != nil {
 		as.ctrl.EndTurn()

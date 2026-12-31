@@ -3,7 +3,10 @@ package provider
 import (
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
+
+	"glitched-nova/internal/protocol"
 )
 
 // blocksOf joins the pieces that have the same block ID, in order.
@@ -110,6 +113,39 @@ func TestClaudeKeepsItsMessageBesideSubagent(t *testing.T) {
 		if d := ev.TextDelta; d != nil && d.MessageID != "m1" {
 			t.Errorf("%q came as message %q, want m1", d.Delta, d.MessageID)
 		}
+	}
+}
+
+// The turn can end while a subagent works on in the background. Its command
+// goes on until its own result, or until the work is over without one.
+func TestClaudeKeepsBackgroundSubagentsCalls(t *testing.T) {
+	sub := func(id string) string {
+		return `{"type":"assistant","parent_tool_use_id":"toolu_bg","message":{"id":"sub1","content":[{"type":"tool_use","id":"` + id + `","name":"Bash","input":{"command":"make"}}]}}`
+	}
+	s := newContextTestClaudeSession(SessionRequest{})
+	for _, line := range []string{
+		`{"type":"system","subtype":"task_started","task_id":"b1","tool_use_id":"toolu_bg","is_backgrounded":true}`,
+		sub("toolu_ends"), sub("toolu_stopped"),
+		`{"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"toolu_own","name":"Bash","input":{"command":"ls"}}]}}`,
+		`{"type":"result","subtype":"success","result":"Done."}`,
+		`{"type":"user","parent_tool_use_id":"toolu_bg","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_ends","content":"built"}]}}`,
+		`{"type":"system","subtype":"task_notification","task_id":"b1","status":"stopped"}`,
+	} {
+		s.handleLine([]byte(line))
+	}
+	var got []string
+	for _, ev := range drainEvents(s.events) {
+		switch tc := ev.ToolCallUpdate; {
+		case ev.Kind == EventTurnCompleted:
+			got = append(got, "turn over")
+		case ev.CommandOutputChunk != nil:
+			got = append(got, "output "+ev.CommandOutputChunk.Chunk)
+		case tc != nil && tc.Phase == protocol.TurnPhaseDone:
+			got = append(got, strings.TrimSpace(tc.ItemID+" "+tc.ToolName+" "+tc.OutputPreview))
+		}
+	}
+	if want := []string{"toolu_own Bash", "turn over", "output built", "toolu_ends Bash built", "toolu_stopped Bash"}; !slices.Equal(got, want) {
+		t.Errorf("got %q, want %q", got, want)
 	}
 }
 

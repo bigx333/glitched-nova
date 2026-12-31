@@ -560,7 +560,7 @@ func (e *Engine) openFollowUpTurn(ctx context.Context, as *activeSession) {
 			as.pendingSteerSplit = true
 		}
 	}
-	as.openItems = make(map[string]*protocol.TurnItem)
+	as.dropOpenItemsLocked()
 	as.openRequests = make(map[string]protocol.RuntimeRequest)
 	if as.ctrl != nil {
 		as.ctrl.BeginTurn(turnID)

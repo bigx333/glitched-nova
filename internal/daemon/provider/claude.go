@@ -1149,6 +1149,7 @@ type claudeOpenTool struct {
 	Plan         json.RawMessage // The agent's own list, with TodoWrite only.
 	ParentID     string          // The call that started the subagent whose call this is.
 	StartedAt    time.Time
+	OutlivesTurn bool // The turn is over, but the subagent works on in the background.
 }
 
 type claudePendingRequest struct {
@@ -2819,6 +2820,23 @@ func (s *claudeSession) handleAssistant(rawMsg json.RawMessage, parentID string,
 	}
 }
 
+// settleTool ends a call for which no result comes.
+func (s *claudeSession) settleTool(t *claudeOpenTool, phase protocol.TurnItemPhase) {
+	s.emit(AgentEvent{
+		Kind: EventToolCallUpdate,
+		ToolCallUpdate: &ToolCallUpdateEvent{
+			ItemID:     t.ItemID,
+			ToolCallID: t.ToolCallID,
+			Kind:       t.Kind,
+			Phase:      phase,
+			ToolName:   t.ToolName,
+			Title:      t.ToolName,
+			ParentID:   t.ParentID,
+			DurationMs: time.Since(t.StartedAt).Milliseconds(),
+		},
+	})
+}
+
 // emitSubagentText tells what a subagent wrote or thought, if anything, as a
 // step of the call that started it.
 func (s *claudeSession) emitSubagentText(parentID, text, thinking string) bool {
@@ -3287,6 +3305,15 @@ func (s *claudeSession) handleResult(subtype string, isError bool, resultText, e
 	}
 	openTools := s.openTools
 	s.openTools = make(map[string]*claudeOpenTool)
+	if outcome == "settled" && len(s.tasks) > 0 {
+		for id, t := range openTools {
+			if t.ParentID != "" {
+				t.OutlivesTurn = true
+				s.openTools[id] = t
+				delete(openTools, id)
+			}
+		}
+	}
 	commands := make(map[string]bool, len(s.queuedCommands))
 	for cmdID := range s.queuedCommands {
 		commands[s.steerCommands[cmdID]] = true
@@ -3306,24 +3333,12 @@ func (s *claudeSession) handleResult(subtype string, isError bool, resultText, e
 	}
 
 	// Settle any remaining open tool calls at turn boundary.
+	phase := protocol.TurnPhaseDone
+	if isError || subtype == "interrupted" {
+		phase = protocol.TurnPhaseFailed
+	}
 	for _, t := range openTools {
-		phase := protocol.TurnPhaseDone
-		if isError || subtype == "interrupted" {
-			phase = protocol.TurnPhaseFailed
-		}
-		s.emit(AgentEvent{
-			Kind: EventToolCallUpdate,
-			ToolCallUpdate: &ToolCallUpdateEvent{
-				ItemID:     t.ItemID,
-				ToolCallID: t.ToolCallID,
-				Kind:       t.Kind,
-				Phase:      phase,
-				ToolName:   t.ToolName,
-				Title:      t.ToolName,
-				ParentID:   t.ParentID,
-				DurationMs: time.Since(t.StartedAt).Milliseconds(),
-			},
-		})
+		s.settleTool(t, phase)
 	}
 
 	s.emit(AgentEvent{

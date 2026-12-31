@@ -37,7 +37,16 @@ func TestTurnKeepsItsOrder(t *testing.T) {
 	think("r2", ".")
 	say("t2", "Tw")
 	call(provider.ToolCallUpdateEvent{ItemID: "mid", Kind: protocol.TurnItemCommand, ToolName: "Bash"}, true)
+	as.mu.Lock()
+	as.unconfirmedAnswers = as.activeRunID
+	as.mu.Unlock()
 	call(provider.ToolCallUpdateEvent{ItemID: "said", ParentID: "task", Kind: protocol.TurnItemSubagentText, OutputPreview: "Start" + strings.Repeat("é", maxSubagentText)}, true)
+	as.mu.Lock()
+	if as.unconfirmedAnswers == "" {
+		t.Error("a subagent's text says that the agent has the user's answer")
+	}
+	as.unconfirmedAnswers = ""
+	as.mu.Unlock()
 	say("t2", "o.")
 	send(turnEndEvent(nil))
 
@@ -130,11 +139,16 @@ func TestSubagentStepAfterTheTurn(t *testing.T) {
 		eng.handleProviderEvent(ctx, as, provider.AgentEvent{Kind: provider.EventToolCallUpdate, ToolCallUpdate: &tc})
 	}
 	call(provider.ToolCallUpdateEvent{ItemID: "task", Kind: protocol.TurnItemSubagent, ToolName: "Task"})
+	eng.handleProviderEvent(ctx, as, provider.AgentEvent{Kind: provider.EventToolCallUpdate, ToolCallUpdate: &provider.ToolCallUpdateEvent{
+		ItemID: "ran", ParentID: "task", Kind: protocol.TurnItemCommand, ToolName: "Bash", Phase: protocol.TurnPhaseRunning}})
 	eng.handleProviderEvent(ctx, as, turnEndEvent(nil))
 	waitUntil(t, 3*time.Second, func() bool { return !eng.hasActiveRun(th.ID) }, "the turn did not end")
 	task, err := st.GetTurnItem(ctx, "task")
 	if err != nil {
 		t.Fatal(err)
+	}
+	if ran, err := st.GetTurnItem(ctx, "ran"); err != nil || ran.Phase != protocol.TurnPhaseRunning {
+		t.Errorf("the subagent's command is %q after the turn (%v), want it running", ran.Phase, err)
 	}
 	waits := &followUpTurn{runID: task.RunID, steerID: "steer"}
 	as.mu.Lock()
@@ -142,6 +156,10 @@ func TestSubagentStepAfterTheTurn(t *testing.T) {
 	as.mu.Unlock()
 
 	call(provider.ToolCallUpdateEvent{ItemID: "said", ParentID: "task", Kind: protocol.TurnItemSubagentText, OutputPreview: "Still at it."})
+	call(provider.ToolCallUpdateEvent{ItemID: "ran", ParentID: "task", Kind: protocol.TurnItemCommand, ToolName: "Bash", OutputPreview: "built"})
+	if ran, err := st.GetTurnItem(ctx, "ran"); err != nil || ran.Phase != protocol.TurnPhaseDone || ran.OutputPreview != "built" {
+		t.Errorf("the command ended as %q with %q (%v)", ran.Phase, ran.OutputPreview, err)
+	}
 
 	as.mu.Lock()
 	open, active := as.followUp == waits && !waits.opening, as.activeRunID

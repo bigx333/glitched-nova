@@ -1,6 +1,7 @@
 package orchestrator
 
 import (
+	"maps"
 	"strings"
 
 	"glitched-nova/internal/daemon/secrets"
@@ -44,6 +45,15 @@ func (as *activeSession) noteThoughtLocked(out output, redactVals map[string]str
 	if n := len(as.thoughts); n == 0 || as.thoughts[n-1].Text < text {
 		as.thoughts = append(as.thoughts, protocol.Thought{At: as.assistantReason.Len() + heldLen(as.reasonRedactHeld, redactVals), Text: text})
 	}
+}
+
+// dropOpenItemsLocked forgets the open calls of an earlier turn, except those of
+// subagents that still work in the background.
+func (as *activeSession) dropOpenItemsLocked() {
+	if as.openItems == nil {
+		as.openItems = make(map[string]*protocol.TurnItem)
+	}
+	maps.DeleteFunc(as.openItems, func(_ string, it *protocol.TurnItem) bool { return it.ParentID == "" })
 }
 
 // cutText returns at most limit bytes of the start of s, and says so.
