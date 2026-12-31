@@ -11,6 +11,7 @@ import (
 
 	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/daemon/secrets"
+	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
 )
 
@@ -141,13 +142,24 @@ func (e *Engine) noteIdleCompaction(thread protocol.Thread, out compactOutcome, 
 	now := at.UnixNano()
 	id := "msg_" + uuid.NewString()
 	parts, _ := json.Marshal([]protocol.ContentPart{{Type: protocol.PartCompact}})
-	if _, err := e.store.WriteTx(ctx, []sqlite.Statement{{
-		SQL: `INSERT INTO messages (id, thread_id, role, status, text, parts_json, version_group_id, version_index, is_active, branch_id, created_at, updated_at)
-			VALUES (?, ?, ?, 'complete', ?, ?, ?, 1, 1, 'main', ?, ?)`,
-		Args: []any{id, thread.ID, string(protocol.RoleSystem), protocol.IdleCompactionText(before, after, problem), string(parts), id, now, now},
-	}}); err != nil {
+	hint := protocol.HintEvent{Table: protocol.TableMessages, Op: protocol.HintInsert, EntityID: id, Timestamp: e.nowFn(),
+		Scopes: protocol.HintScopes{ProjectID: thread.ProjectID, ThreadID: thread.ID}}
+	payload, _ := json.Marshal(hint)
+	// With its event, or a hub that keeps a copy of the chat might never hear of it.
+	if _, err := e.commitAndPublish(ctx, store.CommitRequest{
+		ThreadID: thread.ID,
+		ProjectionStatements: []sqlite.Statement{{
+			SQL: `INSERT INTO messages (id, thread_id, role, status, text, parts_json, version_group_id, version_index, is_active, branch_id, created_at, updated_at)
+				VALUES (?, ?, ?, 'complete', ?, ?, ?, 1, 1, 'main', ?, ?)`,
+			Args: []any{id, thread.ID, string(protocol.RoleSystem), protocol.IdleCompactionText(before, after, problem), string(parts), id, now, now},
+		}},
+		Events: []store.EventInput{{ThreadID: thread.ID, EventType: string(protocol.RealtimeHint), Payload: payload, OccurredAt: hint.Timestamp}},
+	}, func(events []store.StoredEvent) {
+		if len(events) > 0 {
+			hint.Seq = events[0].Seq
+		}
+		e.hub.PublishHint(hint)
+	}); err != nil {
 		log.Printf("orchestrator: an idle compaction was not noted on thread %s: %v", thread.ID, err)
-		return
 	}
-	e.EmitHint(ctx, protocol.TableMessages, protocol.HintInsert, id, protocol.HintScopes{ProjectID: thread.ProjectID, ThreadID: thread.ID})
 }
