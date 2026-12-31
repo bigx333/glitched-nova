@@ -32,7 +32,7 @@ func renderSuggestions(st *state.AppState, s *Shell) {
 			if strings.TrimSpace(s.DraftText) == "" { // They fill the composer.
 				starters = thread.HomeStarters(st, proj)
 			}
-		case st.ProjectsKnown(p.HostID):
+		case st.ProjectsKnown(p.HostID) && st.ThreadsUnknown() == "":
 			renderSetup(st, s, p.HostID)
 			return
 		case !st.IsRemoteHost(p.HostID) || st.IsCloudProviderHost(p.HostID):

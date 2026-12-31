@@ -268,6 +268,20 @@ func galleryScenes() []galleryScene {
 				g.tt.Frame()
 			}
 		}},
+		{name: "delete-work-confirm", setup: func(g *gallery) {
+			g.st.ConfirmWorkLoss("this thread", []protocol.WorkLoss{
+				{ID: "a", Path: "/home/user/.glitched-nova/worktrees/atlas/subagent-7f21", Branch: "nova/subagent-7f21", Changed: []string{"internal/store/copy.go", "internal/store/copy_test.go"}, ChangedCount: 2,
+					Ignored: []string{".env", "node_modules/"}, IgnoredCount: 2, Commits: []string{"“Copy the store in one go”"}, CommitCount: 1, CommitsKept: true},
+				{ID: "b", Path: "/home/user/.glitched-nova/worktrees/atlas/subagent-90cc", Changed: []string{"a.go", "b.go", "c.go", "d.go", "e.go"}, ChangedCount: 23},
+			}, protocol.ThreadDeleteParams{}, func(protocol.ThreadDeleteParams) {})
+		}},
+		{name: "delete-work-confirm-many", setup: func(g *gallery) {
+			var losses []protocol.WorkLoss
+			for i := range 9 {
+				losses = append(losses, protocol.WorkLoss{ID: fmt.Sprint(i), Path: fmt.Sprintf("/home/user/.glitched-nova/worktrees/atlas/subagent-%d", i), Changed: []string{"main.go"}, ChangedCount: 1})
+			}
+			g.st.ConfirmWorkLoss("this thread", losses, protocol.ThreadDeleteParams{}, func(protocol.ThreadDeleteParams) {})
+		}},
 		{name: "delete-sandbox-confirm", setup: func(g *gallery) {
 			g.st.Navigate(state.Route{Kind: state.RouteThreads})
 			g.st.ConfirmSandboxDeletes("this thread", []protocol.SandboxDeletePreview{{

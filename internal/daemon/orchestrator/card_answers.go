@@ -461,6 +461,7 @@ func (e *Engine) deliverOwedAnswers(ctx context.Context) {
 		}
 		e.deliverAnswers(ctx, id, answerSteers)
 	}
+	e.continueCutOff(ctx) // After them, as an answer goes on with its thread.
 }
 
 // --- The words ---

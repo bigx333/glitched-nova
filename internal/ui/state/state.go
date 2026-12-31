@@ -228,6 +228,7 @@ type AppState struct {
 	unsaved map[string]func() []string // See TrackUnsaved.
 	messageEdits map[string]*MessageEdits // by thread
 	drafts composerDrafts // unsent, of the desktop's composers
+	draftUploads  map[string]*DraftUploads   // by DraftKey
 	leftLaunches []*PendingLaunch // not confirmed by a hub that the user left
 	// LocalDataDir is Nova's data folder on this machine, or "" if unknown.
 	LocalDataDir string
@@ -452,6 +453,8 @@ type AppState struct {
 	HostProviders           map[string][]protocol.ProviderInfo
 	ProvidersLoaded         bool
 	ProjectsListed          bool // the hub has said which projects there are
+	ThreadsListed           bool // the hub has said which threads there are, now or before
+	still                   stillRows
 	projectsOff             []protocol.Project // those of disabled machines, see leaveDisabled
 	projectsAnswered        []string // see protocol.ProjectListResult
 	projectReads            atomic.Uint64 // see StartProjectRead
@@ -3935,7 +3938,7 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 			th.Status = protocol.ThreadStatusWorking
 			th.LastError = ""
 			started := deltaTime(d)
-			th.LastRunStatus, th.LastRunStartedAt = protocol.RunStatusRunning, &started
+			th.LastRunStatus, th.LastRunCutOff, th.LastRunStartedAt = protocol.RunStatusRunning, "", &started
 			th.WaitingMessage, th.AsksCaptain = "", false // The hub tells if more wait.
 			if d.RunStart != nil {
 				th.ActiveRunID = d.RunStart.RunID

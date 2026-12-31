@@ -221,6 +221,7 @@ func (s *Server) routeRPC(ctx context.Context, req protocol.Request) (any, error
 		protocol.MethodWorktreeArchive,
 		protocol.MethodWorktreeRestore,
 		protocol.MethodWorktreeDelete,
+		protocol.MethodWorktreeDeletePreview,
 		protocol.MethodWorktreeInstallRift:
 		return s.handleWorktreeRPC(ctx, req)
 
@@ -252,6 +253,7 @@ func (s *Server) routeRPC(ctx context.Context, req protocol.Request) (any, error
 		protocol.MethodThreadCreate,
 		protocol.MethodThreadUpdate,
 		protocol.MethodThreadDelete,
+		protocol.MethodThreadDeletePreview,
 		protocol.MethodThreadArchive,
 		protocol.MethodThreadPin,
 		protocol.MethodThreadSettle,

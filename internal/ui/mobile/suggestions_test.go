@@ -154,6 +154,12 @@ func TestPhoneGetsStarted(t *testing.T) {
 	sh.DraftHostID = state.CloudProviderHostID(protocol.SandboxProviderBoat)
 	sh.touch()
 	advanceFrames(tt, time.Second)
+	if tt.HasText("Get started") {
+		t.Error("says what is missing before the threads are known")
+	}
+	st.ShowThreads(nil)
+	st.Touch(state.DomainThreads)
+	advanceFrames(tt, time.Second)
 	if !tt.HasText("Get started") || !tt.HasText("0 of 3") || tt.HasText("Explain this codebase") {
 		t.Fatalf("texts %q", tt.Texts())
 	}

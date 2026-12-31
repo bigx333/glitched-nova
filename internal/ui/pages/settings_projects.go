@@ -2,7 +2,6 @@ package pages
 
 import (
 	"context"
-	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -929,26 +928,13 @@ func renderWorktreeRow(st *state.AppState, ss *projectSettingsState, pid string,
 
 // confirmDeleteWorktree asks before removing a worktree folder from disk.
 func confirmDeleteWorktree(st *state.AppState, ss *projectSettingsState, pid string, w protocol.Worktree) {
-	st.Modal = &state.ModalState{
-		Kind:         "confirm",
-		Title:        fmt.Sprintf("Delete worktree %q?", w.Branch),
-		Body:         "This removes the worktree folder from disk. The branch " + w.Branch + " is kept.",
-		ConfirmLabel: "Delete",
-		Danger:       true,
-		TargetID:     w.ID,
-		OnConfirm: func() {
-			hubRPC(st, 0, func(ctx context.Context, hub state.Backend) error {
-				return hub.Call(ctx, protocol.MethodWorktreeDelete, protocol.WorktreeDeleteParams{ID: w.ID}, nil)
-			}, func(err error) {
-				if err != nil {
-					st.PushToast(state.ToastError, "Delete worktree failed", err.Error())
-					return
-				}
-				ss.Worktrees[pid] = slices.DeleteFunc(ss.Worktrees[pid], func(x protocol.Worktree) bool { return x.ID == w.ID })
-				ss.bump()
-				st.PushToast(state.ToastInfo, "Worktree deleted", w.Branch)
-			})
-		},
-	}
-	st.Touch(state.DomainModal)
+	st.DeleteWorktree(st.RunAsync, w, func(err error) {
+		if err != nil {
+			st.PushToast(state.ToastError, "Delete worktree failed", err.Error())
+			return
+		}
+		ss.Worktrees[pid] = slices.DeleteFunc(ss.Worktrees[pid], func(x protocol.Worktree) bool { return x.ID == w.ID })
+		ss.bump()
+		st.PushToast(state.ToastInfo, "Worktree deleted", w.Branch)
+	})
 }

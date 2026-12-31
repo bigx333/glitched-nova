@@ -121,6 +121,11 @@ func (s *Shell) keepDraftFiles(keep func(DraftFile) bool) {
 		}
 	}
 	if len(left) != len(all) {
+		for _, f := range all {
+			if !keep(f) {
+				s.cancelSendWait(f.Chat) // The user sent it with that file.
+			}
+		}
 		s.files().Set(left)
 	}
 }
@@ -154,6 +159,7 @@ func (s *Shell) attachPicked(st *state.AppState, threadID string, photos bool) {
 		paths, err := s.pickFiles(photos)
 		st.Dispatch(func() {
 			if err != nil {
+				s.cancelSendWait(place.Chat)
 				st.PushToast(state.ToastError, "Could not attach files", err.Error())
 			}
 			files := slices.Clone(s.files().Peek())
@@ -224,6 +230,7 @@ func isContentURI(text string) bool {
 // uploadNext uploads the first file that waits for it and is for this hub. One
 // at a time holds only one file in memory.
 func (s *Shell) uploadNext(st *state.AppState) {
+	s.sendWaited(st)
 	files := s.files().Peek()
 	i := slices.IndexFunc(files, func(f DraftFile) bool {
 		return f.waiting() && f.Path != "" && cmp.Or(f.HubID, st.ActiveHub.ID) == st.ActiveHub.ID
@@ -292,12 +299,12 @@ func (s *Shell) uploadNext(st *state.AppState) {
 // now, if they do.
 func (s *Shell) sendBlocked(st *state.AppState, providerID, hostID string) bool {
 	files := s.shownFiles()
+	return filesBlocked(st, files, providerID, hostID)
+}
+
+func filesBlocked(st *state.AppState, files []DraftFile, providerID, hostID string) bool {
 	if i := slices.IndexFunc(files, func(f DraftFile) bool { return f.Err != "" }); i >= 0 {
 		st.PushToast(state.ToastWarning, "Not sent", files[i].Attachment.Filename+" isn't uploaded. Try it again or remove it.")
-		return true
-	}
-	if slices.ContainsFunc(files, DraftFile.waiting) {
-		st.PushToast(state.ToastInfo, "Files are still uploading", "You can send your message when they finish.")
 		return true
 	}
 	if slices.ContainsFunc(files, func(f DraftFile) bool { return thread.IsImageAttachment(f.Attachment) }) {
@@ -310,9 +317,11 @@ func (s *Shell) sendBlocked(st *state.AppState, providerID, hostID string) bool 
 }
 
 // draftAttachments are the draft's uploaded files, as a message has them.
-func (s *Shell) draftAttachments() []protocol.Attachment {
+func (s *Shell) draftAttachments() []protocol.Attachment { return uploadedFiles(s.shownFiles()) }
+
+func uploadedFiles(files []DraftFile) []protocol.Attachment {
 	var atts []protocol.Attachment
-	for _, f := range s.shownFiles() {
+	for _, f := range files {
 		if f.Thread.ThreadID == "" {
 			atts = append(atts, f.Attachment)
 		}

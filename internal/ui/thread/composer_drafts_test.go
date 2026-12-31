@@ -355,6 +355,255 @@ func TestALongPasteThatFailsGoesToTheDraftItWasPastedIn(t *testing.T) {
 	}
 }
 
+// upload attaches a file outside the click, so that the app goes on meanwhile.
+func (a *draftApp) upload(name string) {
+	a.t.Helper()
+	path := filepath.Join(a.t.TempDir(), name)
+	if err := os.WriteFile(path, []byte("notes"), 0o600); err != nil {
+		a.t.Fatal(err)
+	}
+	var picked func([]string)
+	thread.OnPickAttachmentFiles = func(done func([]string)) { picked = done }
+	a.t.Cleanup(func() { thread.OnPickAttachmentFiles = nil })
+	if err := a.Click("Attach files"); err != nil {
+		a.t.Fatal(err)
+	}
+	picked([]string{path})
+	a.Frame()
+}
+
+func TestAMessageSentDuringAnUploadGoesOnceAfterIt(t *testing.T) {
+	const text = "Look at this"
+	for name, tc := range map[string]struct {
+		during func(a *draftApp) // after Send
+		err    error
+		sent   bool
+	}{
+		"the chat stays open":  {sent: true},
+		"another chat is open": {during: func(a *draftApp) { a.open("th-2") }, sent: true},
+		"it is open again":     {during: func(a *draftApp) { a.open("th-2"); a.open("th-1") }, sent: true},
+		"the upload fails":     {err: errors.New("no hub")},
+		"it fails unseen":      {during: func(a *draftApp) { a.open("th-2") }, err: errors.New("no hub")},
+		"the user takes it back": {during: func(a *draftApp) {
+			if err := a.Click("Don't send yet"); err != nil {
+				a.t.Error(err)
+			}
+		}},
+		"the hub is another by then": {during: func(a *draftApp) { a.st.ActiveHub = state.HubProfileView{ID: "hub-2"} }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := openDraftApp(t, nil, true)
+			a.open("th-1")
+			a.write(text)
+			a.backend.uploadErr = tc.err
+			a.backend.during = func() {
+				if err := a.Click("Send"); err != nil {
+					t.Error(err)
+				}
+				a.Frame()
+				if n := len(a.backend.sentMessages); n != 0 {
+					t.Errorf("%d messages went without the file", n)
+				}
+				if tc.during != nil {
+					tc.during(a)
+				}
+			}
+			a.upload("notes.txt")
+			a.Frame()
+			if n := len(a.backend.sentMessages); tc.sent != (n == 1) || n == 1 && len(a.backend.sentMessages[0].AttachmentIDs) != 1 {
+				t.Errorf("before the chat opens again: sent %+v", a.backend.sentMessages)
+			}
+			a.st.ActiveHub = state.HubProfileView{ID: "hub-1", Name: "One"}
+			a.open("th-2")
+			a.open("th-1")
+
+			d := a.st.Draft("th-1")
+			if !tc.sent {
+				if len(a.backend.sentMessages) != 0 || d.Text != text {
+					t.Errorf("sent %+v, draft %+v", a.backend.sentMessages, d)
+				}
+				return
+			}
+			if len(a.backend.sentMessages) != 1 {
+				t.Fatalf("sent %d times", len(a.backend.sentMessages))
+			}
+			if m := a.backend.sentMessages[0]; m.ThreadID != "th-1" || m.Text != text || len(m.AttachmentIDs) != 1 {
+				t.Errorf("sent %+v", m)
+			}
+			if !d.Empty() {
+				t.Errorf("the draft is still there: %+v", d)
+			}
+		})
+	}
+}
+
+func TestAnEditTakesAWaitingMessageBack(t *testing.T) {
+	for name, tc := range map[string]struct {
+		edit func(a *draftApp)
+		text string
+	}{
+		"more text":  {func(a *draftApp) { a.write(" at this") }, "Look at this"},
+		"a new line": {func(a *draftApp) { a.write(""); a.Key(ui.Shift, ui.KeyEnter) }, "Look"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := openDraftApp(t, nil, true)
+			a.open("th-1")
+			a.write("Look")
+			a.backend.during = func() {
+				if err := a.Click("Send"); err != nil {
+					t.Error(err)
+				}
+				a.Frame()
+				if !a.HasText("Sends when the upload is done") {
+					t.Error("it doesn't wait")
+				}
+				tc.edit(a)
+				a.Frame()
+			}
+			a.upload("notes.txt")
+			if d := a.st.Draft("th-1"); len(a.backend.sentMessages) != 0 || strings.TrimSpace(d.Text) != tc.text || len(d.Files) != 1 {
+				t.Errorf("sent %+v, draft %+v", a.backend.sentMessages, d)
+			}
+		})
+	}
+}
+
+// Another client may change the chat while it doesn't show.
+func TestAMessageThatWaitsUnseenGoesWithTheModelOfThen(t *testing.T) {
+	a := openDraftApp(t, nil, true)
+	th, _ := a.st.FindThread("th-1")
+	set := func(model string) {
+		now := *th
+		now.ProviderID, now.ModelID = "claude", model
+		a.st.UpsertThread(now)
+	}
+	set("before")
+	a.open("th-1")
+	a.write("Look")
+	a.backend.during = func() {
+		if err := a.Click("Send"); err != nil {
+			t.Error(err)
+		}
+		a.open("th-2")
+		set("after")
+	}
+	a.upload("notes.txt")
+	if m := a.backend.sentMessages; len(m) != 1 || m[0].ModelID != "after" {
+		t.Errorf("sent %+v", m)
+	}
+}
+
+func TestAFileRemovedTakesAWaitingMessageBack(t *testing.T) {
+	a := openDraftApp(t, nil, true)
+	a.open("th-1")
+	a.attach("first.txt")
+	a.write("Look")
+	a.backend.during = func() {
+		for _, name := range []string{"Send", "Remove first.txt"} {
+			if err := a.Click(name); err != nil {
+				t.Error(err)
+			}
+			a.Frame()
+		}
+	}
+	a.upload("notes.txt")
+	if d := a.st.Draft("th-1"); len(a.backend.sentMessages) != 0 || d.Text != "Look" || len(d.Files) != 1 {
+		t.Errorf("sent %+v, draft %+v", a.backend.sentMessages, d)
+	}
+}
+
+// The upload stays with the draft it is for, and so does the wait for it.
+func TestANewThreadThatWaitsStaysADraftInAnotherProject(t *testing.T) {
+	for name, tc := range map[string]struct {
+		beta   string            // its draft
+		before func(a *draftApp) // it goes to that project
+		during func(a *draftApp)
+		file   string // the project whose draft has the file, or that it started in
+		starts bool
+	}{
+		"the project has the same text":    {beta: "Look", file: "p-a"},
+		"the draft goes along":             {file: "p-b"},
+		"the draft goes along and is sent": {during: func(a *draftApp) { a.start() }, file: "p-b", starts: true},
+		"back, and sent before the file":   {beta: "Other", during: func(a *draftApp) { a.pickProject("Beta", "Alpha"); a.start() }, file: "p-a", starts: true},
+		"opened again, and sent before it": {beta: "Other", during: func(a *draftApp) {
+			a.open("th-1")
+			a.open("")
+			a.pickProject("Beta", "Alpha")
+			a.start()
+		}, file: "p-a", starts: true},
+		"opened again, and the draft goes along": {before: func(a *draftApp) {
+			a.open("th-1")
+			a.open("")
+		}, during: func(a *draftApp) { a.start() }, file: "p-b", starts: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := openDraftApp(t, nil, true)
+			a.pickProject("Alpha", "Alpha")
+			if tc.beta != "" {
+				a.st.SetDraft("hub-1", state.NewThreadChat("p-b"), state.ComposerDraft{Text: tc.beta})
+			}
+			a.write("Look")
+			a.backend.during = func() {
+				a.start()
+				if tc.before != nil {
+					tc.before(a)
+				}
+				a.pickProject("Alpha", "Beta")
+				if a.HasText("Sends when the upload is done") {
+					t.Error("it waits in the other project")
+				}
+				if tc.during != nil {
+					tc.during(a)
+				}
+			}
+			a.upload("notes.txt")
+			a.Frame()
+			p := a.backend.launched.Thread
+			if tc.starts {
+				if p == nil || p.ProjectID != tc.file || p.InitialPrompt != "Look" || len(p.AttachmentIDs) != 1 {
+					t.Errorf("started %+v", p)
+				}
+				return
+			}
+			if d := a.st.Draft(state.NewThreadChat(tc.file)); p != nil || d.Text != "Look" || len(d.Files) != 1 {
+				t.Errorf("started %+v, draft %+v", p, d)
+			}
+		})
+	}
+}
+
+func (a *draftApp) start() {
+	a.t.Helper()
+	if err := a.Click("Start"); err != nil {
+		a.t.Errorf("%v; texts %q", err, a.Texts())
+	}
+	a.Frame()
+}
+
+func TestANewThreadThatWaitsStaysADraftOnceLeft(t *testing.T) {
+	for name, leave := range map[string]bool{"it stays open": false, "another chat is open": true} {
+		a := openDraftApp(t, nil, true)
+		a.pickProject("Alpha", "Alpha")
+		a.write("Start here")
+		a.backend.during = func() {
+			if err := a.Click("Start"); err != nil {
+				t.Error(err)
+			}
+			if leave {
+				a.open("th-2")
+			}
+		}
+		a.upload("notes.txt")
+		a.Frame()
+		if p := a.backend.launched.Thread; leave != (p == nil) || p != nil && (p.InitialPrompt != "Start here" || len(p.AttachmentIDs) != 1) {
+			t.Errorf("%s: started %+v", name, p)
+		}
+		if d := a.st.Draft(state.NewThreadChat("p-a")); d.Empty() == leave {
+			t.Errorf("%s: the draft is %+v", name, d)
+		}
+	}
+}
+
 func TestNewThreadKeepsADraftPerProject(t *testing.T) {
 	a := openDraftApp(t, nil, true)
 	// What is typed goes along to a project without a draft.

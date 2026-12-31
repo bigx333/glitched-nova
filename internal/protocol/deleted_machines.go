@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 )
@@ -63,6 +64,42 @@ type SandboxDeletePreview struct {
 // other visuals in them, that the hub does not have.
 func (p SandboxDeletePreview) MayLoseMessages() bool {
 	return p.Copy == SandboxCopyFailed || (p.Copy == SandboxCopyAsleep && p.KeptThreads > 0)
+}
+
+const agreeSandbox = "sandbox-"
+
+// AgreeID stands for the user's yes to what Consequences says, in
+// ThreadDeleteParams.Agreed.
+func (p SandboxDeletePreview) AgreeID() string {
+	switch {
+	case p.OnlyRemove:
+		return agreeSandbox + "remove:" + p.SandboxID
+	case p.MayLoseMessages():
+		return agreeSandbox + "delete-unsaved:" + p.SandboxID
+	}
+	return agreeSandbox + "delete:" + p.SandboxID
+}
+
+// AgreeTo adds the user's yes to what p says. It replaces an earlier one about
+// the same sandbox, of which something else was said then.
+func (d *ThreadDeleteParams) AgreeTo(p SandboxDeletePreview) {
+	if p.SandboxID == "" {
+		return
+	}
+	d.Agreed = slices.DeleteFunc(slices.Clone(d.Agreed), func(id string) bool {
+		_, of, _ := strings.Cut(id, ":")
+		return strings.HasPrefix(id, agreeSandbox) && of == p.SandboxID
+	})
+	d.Agreed = append(d.Agreed, p.AgreeID())
+}
+
+// AgreesTo reports whether the user agreed to what p says. byID is false if the
+// app only has the fields that aren't of one sandbox.
+func (d ThreadDeleteParams) AgreesTo(p SandboxDeletePreview) (yes, byID bool) {
+	byID = slices.ContainsFunc(d.Agreed, func(id string) bool { return strings.HasPrefix(id, agreeSandbox) })
+	unsaved := p
+	unsaved.Copy = SandboxCopyFailed // A yes to losing messages is also one to losing none.
+	return p.SandboxID != "" && (slices.Contains(d.Agreed, p.AgreeID()) || slices.Contains(d.Agreed, unsaved.AgreeID())), byID
 }
 
 // Consequences says in plain sentences what deleting the sandbox does, or

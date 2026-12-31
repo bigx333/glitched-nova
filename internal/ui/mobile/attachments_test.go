@@ -278,8 +278,8 @@ func TestPhoneFailedUploadKeepsTheDraft(t *testing.T) {
 	}
 }
 
-// While a file uploads, Send says so and sends nothing, and removing the file
-// ends the upload.
+// While a file uploads, Send waits, and removing the file ends the upload and
+// takes the message back.
 func TestPhoneSendWaitsForUploads(t *testing.T) {
 	be, st, sh, tt, paths := pickPhone(t, "th-1", "beach.png", "notes.txt")
 	be.during = func(ctx context.Context) {
@@ -287,8 +287,8 @@ func TestPhoneSendWaitsForUploads(t *testing.T) {
 		sh.DraftText = "Look"
 		sh.Sync()
 		sendMobileMessage(st, sh, "th-1", "claude", "", "", "", "", "", "", "")
-		if len(be.sent) != 0 || sh.DraftText != "Look" || !strings.Contains(lastToast(st), "still uploading") {
-			t.Errorf("sent %+v, draft %q, toast %q", be.sent, sh.DraftText, lastToast(st))
+		if len(be.sent) != 0 || sh.DraftText != "Look" || !sh.waits() {
+			t.Errorf("sent %+v, draft %q, waits %v", be.sent, sh.DraftText, sh.waits())
 		}
 		sh.keepDraftFiles(func(f DraftFile) bool { return f.Attachment.Filename != "beach.png" })
 		<-ctx.Done()
@@ -296,6 +296,9 @@ func TestPhoneSendWaitsForUploads(t *testing.T) {
 	pickFrom(t, tt, "Photos")
 	if len(be.uploads) != 1 || be.uploads[0].Filename != "notes.txt" {
 		t.Fatalf("uploaded %+v", be.uploads)
+	}
+	if len(be.sent) != 0 || sh.waits() || sh.DraftText != "Look" {
+		t.Errorf("sent %+v without the file, draft %q", be.sent, sh.DraftText)
 	}
 	gone(t, paths[0])
 }
