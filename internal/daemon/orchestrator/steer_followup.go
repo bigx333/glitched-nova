@@ -193,7 +193,6 @@ func (e *Engine) armProviderTurnLocked(as *activeSession, now time.Time) {
 	as.runStopEpoch = epoch
 	as.followUp = fu
 	fu.timer = time.AfterFunc(e.turnStartWatch, func() {
-		defer e.awaitChat(as.threadID)()
 		as.mu.Lock()
 		if as.followUp != fu || fu.opening {
 			as.mu.Unlock()
@@ -253,7 +252,6 @@ func (e *Engine) finishThreadFollowUp(threadID string) {
 }
 
 func (e *Engine) expireFollowUp(as *activeSession, fu *followUpTurn) {
-	defer e.awaitChat(as.threadID)()
 	as.mu.Lock()
 	if as.followUp != fu || fu.opening || fu.started {
 		as.mu.Unlock()

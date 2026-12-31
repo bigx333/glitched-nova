@@ -174,9 +174,6 @@ func (s *Server) dispatchRPC(ctx context.Context, req protocol.Request) (any, er
 }
 
 func (s *Server) routeRPC(ctx context.Context, req protocol.Request) (any, error) {
-	if req.Method == methodDeleteHold {
-		return s.handleDeleteHold(ctx, req)
-	}
 	if res, ok, err := s.viaHub(ctx, req); ok {
 		return res, err
 	}

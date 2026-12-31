@@ -119,17 +119,6 @@ func (e *Engine) DeliverAgentNotification(ctx context.Context, params AgentNotif
 		return AgentNotificationResult{}, fmt.Errorf("%w: targetThreadId is required", store.ErrInvalidInput)
 	}
 
-	// Reports already on the way wait like queued messages. New input is
-	// refused before the notification can take the target's lock.
-	if params.subagentWake {
-		defer e.awaitChat(targetID)()
-	} else {
-		leave, err := e.AdmitChat(ctx, targetID)
-		if err != nil {
-			return AgentNotificationResult{}, err
-		}
-		defer leave()
-	}
 	delivery := strings.ToLower(strings.TrimSpace(params.Delivery))
 	if delivery == "" {
 		delivery = "queue"

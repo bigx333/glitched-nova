@@ -11,8 +11,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -3206,40 +3206,7 @@ func (s *Server) deleteThreadHere(ctx context.Context, p protocol.ThreadDeletePa
 // A failed Captain takes the same path. Refusing even one new loss must
 // leave the session, its children, credentials and pending requests intact.
 func (s *Server) deleteLocalThread(ctx context.Context, p protocol.ThreadDeleteParams, neverStarted bool) error {
-	ids := []string{p.ID}
-	if planIn(ctx) == nil {
-		reservation, local, err := s.reserveDeletion(ctx, ids, false)
-		if err != nil {
-			return err
-		}
-		defer reservation.Release()
-		plan := newDeletionPlan()
-		defer plan.release()
-		plan.machines[s.hostID] = local
-		ctx = plan.in(reservation.Context(ctx))
-		before, err := s.store.ChatRevisions(ctx)
-		if err != nil {
-			return err
-		}
-		first, err := s.deletionPreview(ctx, ids)
-		if err != nil {
-			return err
-		}
-		if err := errUnlessAgreedToAll(p, first); err != nil {
-			return err
-		}
-		if err := plan.check(ctx); err != nil {
-			return err
-		}
-		now, err := s.store.ChatRevisions(ctx)
-		if err != nil {
-			return err
-		}
-		if changedChats(local, before, now) {
-			return errCopyChanged
-		}
-	}
-	goes, err := s.deletionPreview(ctx, ids)
+	goes, err := s.deletionPreview(ctx, []string{p.ID})
 	if err != nil {
 		return err
 	}
@@ -3250,10 +3217,9 @@ func (s *Server) deleteLocalThread(ctx context.Context, p protocol.ThreadDeleteP
 	if err != nil {
 		return err
 	}
-	if err := s.engine.DeleteThreadRecord(ctx, p.ID, func(copies []protocol.WorkLoss) error {
-		if err := errUnlessAgreed(p, copies); err != nil {
-			return err
-		}
+	if err := s.engine.DeleteThread(ctx, p.ID, func(copies []protocol.WorkLoss) error {
+		return errUnlessAgreed(p, copies)
+	}, func() error {
 		if err := s.cleanupSubagents(ctx, th, &p); err != nil {
 			return err
 		}

@@ -1,8 +1,8 @@
 package orchestrator
 
 import (
-	"cmp"
 	"bytes"
+	"cmp"
 	"container/list"
 	"context"
 	"crypto/sha256"
@@ -175,9 +175,9 @@ type Engine struct {
 	extraRedactions atomic.Pointer[func() map[string]string] // SetExtraRedactions
 	unstoredEnds    sync.Map                                 // By thread ID, see untilStored.
 	unstoredMu      sync.Mutex
-	unstored        map[string][]protocol.Message // By run ID: texts that are only here, see storeText.
-	secretAnswers   sync.Map                                 // thread ID to a map[string]string that nobody changes, see hideAnswers
-	onTurnFiles     atomic.Pointer[func(dir string)]         // SetOnTurnFiles
+	unstored        map[string][]protocol.Message    // By run ID: texts that are only here, see storeText.
+	secretAnswers   sync.Map                         // thread ID to a map[string]string that nobody changes, see hideAnswers
+	onTurnFiles     atomic.Pointer[func(dir string)] // SetOnTurnFiles
 	hubSettings     atomic.Pointer[func(ctx context.Context, driverID, model string) provider.AgentSettings]
 	hubChoices      atomic.Pointer[func(own protocol.AppPreferences) protocol.AppPreferences]
 
@@ -235,11 +235,11 @@ type Engine struct {
 	interruptSteerSend func(ctx context.Context, threadID, text string, attachmentIDs []string) (protocol.MessageSendResult, error)
 
 	threadLocks  *KeyedLock
+	deleting     sync.Map   // thread IDs, set and checked under threadLocks
 	commandLocks *KeyedLock // by command ID, for calls that create a thread
 
 	folderUse folderUse
 
-	admission  chatAdmission
 	sessionsMu sync.Mutex
 	sessions   map[string]*activeSession
 	starting   map[string]int            // Sessions that are starting, by provider.
@@ -278,7 +278,7 @@ type Engine struct {
 	onThreadRunEndMu    sync.RWMutex
 	onThreadRunEnd      func(threadID string, status protocol.RunStatus, errMsg string)
 	onThreadRunEndHooks []func(threadID, runID string, status protocol.RunStatus, errMsg string)
-	onHint atomic.Pointer[func(protocol.HintEvent)]
+	onHint              atomic.Pointer[func(protocol.HintEvent)]
 	onThreadStopHooks   []func(threadID string) string
 
 	// Automatic idle compaction before prompt cache expiry.
@@ -304,7 +304,7 @@ type Engine struct {
 	promptSuggestionsEnabled atomic.Bool
 	promptSugFallbackSeq     atomic.Uint64
 	promptSugMu              sync.Mutex
-	promptSugSwitch sync.Mutex // one promptSuggestionsSwitched at a time
+	promptSugSwitch          sync.Mutex // one promptSuggestionsSwitched at a time
 	promptSugOrder           *list.List
 	promptSugByThread        map[string]*list.Element
 	promptSugFallbacks       map[string]*promptSugFallback
@@ -316,15 +316,15 @@ type Engine struct {
 	steerMsgs  map[string]steerMessage
 
 	// Answers to cards, see card_answers.go.
-	answerSteers       sync.Map // Steers that carry one, until the provider takes them.
+	answerSteers sync.Map // Steers that carry one, until the provider takes them.
 
 	// Crew news, see crew_news.go.
-	toldNews     sync.Map // IDs of unread news that was signalled: whom to, or "" if it has to be again.
-	newsRuns     sync.Map // Runs with news, until the provider has it: their IDs.
-	steeredNews  sync.Map // Steers with news, until the provider has it: their IDs.
-	newsWaits    sync.Map // By thread, what its running crew_wait asks (protocol.CrewNewsParams).
-	finalReports sync.Map // By thread, the run it last reported as final in, and to whom. A later steer ends it.
-	turnEnds     sync.Map // By thread, how many of its turns are at their end (*atomic.Int32), see endTurn.
+	toldNews           sync.Map // IDs of unread news that was signalled: whom to, or "" if it has to be again.
+	newsRuns           sync.Map // Runs with news, until the provider has it: their IDs.
+	steeredNews        sync.Map // Steers with news, until the provider has it: their IDs.
+	newsWaits          sync.Map // By thread, what its running crew_wait asks (protocol.CrewNewsParams).
+	finalReports       sync.Map // By thread, the run it last reported as final in, and to whom. A later steer ends it.
+	turnEnds           sync.Map // By thread, how many of its turns are at their end (*atomic.Int32), see endTurn.
 	answerCollectGrace time.Duration
 }
 
@@ -347,7 +347,7 @@ type activeSession struct {
 	providerSessionID string
 	mcpConfigHash     string
 	skillsRoot        string
-	skillsOff []provider.SkillOff
+	skillsOff         []provider.SkillOff
 	poolSignature     string
 	poolNotices       poolNotices
 	hubSignature      string
@@ -363,7 +363,7 @@ type activeSession struct {
 	// replaces is the conversation this new one takes the place of, until it
 	// has had output. Until then its own ID isn't stored, and the next turn
 	// tries the old one first.
-	replaces string
+	replaces        string
 	resumeRetried   bool
 	resumeRetry     *resumeRetryState
 	handoffNeeded   bool
@@ -374,26 +374,26 @@ type activeSession struct {
 	unconfirmedAnswers string
 	// unconfirmedOwn are the cards of the agent's own process whose answers it
 	// took, until the provider says something in the turn.
-	unconfirmedOwn []string
-	activeRunID      string
-	activeMessageID  string
-	activeTurnID     string
-	isolatedWorktree bool
-	managedSubagent  bool
-	runStopEpoch     uint64
-	settling         bool
-	turnOrdinal     int
-	assistantText    strings.Builder
-	assistantReason  strings.Builder
-	textRedactHeld   string
-	reasonRedactHeld string
-	thoughts         []protocol.Thought // Of assistantReason.
-	textBlockAt      int                // Where in assistantText its last block begins.
-	textBlocks       textBlocks
-	reasonBlocks     textBlocks
-	calls            map[string]callName   // The calls of this process, by the agent's names.
-	outputRedactHeld map[string]heldOutput // Command output that may start a secret, by item ID and stream.
-	outputShown      map[string]int64      // Bytes of output shown, by item ID.
+	unconfirmedOwn     []string
+	activeRunID        string
+	activeMessageID    string
+	activeTurnID       string
+	isolatedWorktree   bool
+	managedSubagent    bool
+	runStopEpoch       uint64
+	settling           bool
+	turnOrdinal        int
+	assistantText      strings.Builder
+	assistantReason    strings.Builder
+	textRedactHeld     string
+	reasonRedactHeld   string
+	thoughts           []protocol.Thought // Of assistantReason.
+	textBlockAt        int                // Where in assistantText its last block begins.
+	textBlocks         textBlocks
+	reasonBlocks       textBlocks
+	calls              map[string]callName   // The calls of this process, by the agent's names.
+	outputRedactHeld   map[string]heldOutput // Command output that may start a secret, by item ID and stream.
+	outputShown        map[string]int64      // Bytes of output shown, by item ID.
 	lastFlush          time.Time
 	unsavedText        bool       // Text came since lastFlush.
 	textMu             sync.Mutex // See lockText.
@@ -452,11 +452,11 @@ type activeSession struct {
 	// of its turn until its own end is stored, and waiting is the same run while
 	// only the work can end it, see background.go. Work from before stoppedAt
 	// holds no run. stoppedRunID is the run that was active then.
-	work      []provider.BackgroundWork
-	wakeBy    time.Time
-	held      *waitingRun
-	waiting   *waitingRun
-	stoppedAt time.Time
+	work         []provider.BackgroundWork
+	wakeBy       time.Time
+	held         *waitingRun
+	waiting      *waitingRun
+	stoppedAt    time.Time
 	stoppedRunID string
 	// stop is the user's: from before it is carried out, any end of the turn is
 	// that stop's. See whyTurnEnded.
@@ -1366,11 +1366,6 @@ func (e *Engine) SendMessage(ctx context.Context, commandID string, p protocol.M
 }
 
 func (e *Engine) sendMessageWithExistingUser(ctx context.Context, commandID string, p protocol.MessageSendParams, existingUserMsg *protocol.Message) (protocol.MessageSendResult, error) {
-	leave, refused := e.AdmitChat(ctx, p.ThreadID)
-	if refused != nil {
-		return protocol.MessageSendResult{}, refused
-	}
-	defer leave()
 	if strings.TrimSpace(p.ThreadID) == "" {
 		return protocol.MessageSendResult{}, fmt.Errorf("%w: threadId is required", store.ErrInvalidInput)
 	}
@@ -1385,6 +1380,9 @@ func (e *Engine) sendMessageWithExistingUser(ctx context.Context, commandID stri
 }
 
 func (e *Engine) sendMessageWithExistingUserLocked(ctx context.Context, commandID string, p protocol.MessageSendParams, existingUserMsg *protocol.Message) (_ protocol.MessageSendResult, err error) {
+	if err := e.checkDeleting(p.ThreadID); err != nil {
+		return protocol.MessageSendResult{}, err
+	}
 	// A repeat is no new input, so this comes before anything else.
 	if rec, err := e.receiptOf(ctx, commandID, p.ThreadID, sendReceiptTypes...); err != nil {
 		return protocol.MessageSendResult{}, err
@@ -2020,18 +2018,7 @@ func (e *Engine) SteerMessage(ctx context.Context, commandID string, p protocol.
 // A run is ended by whoever has claimed its start: that lane, or the session it
 // passes the run on to. A stop only marks it, see store.StopRuns. If nobody has
 // claimed the start yet, the stop does, and so ends the run itself.
-func (e *Engine) StopThread(ctx context.Context, commandID string, p protocol.ThreadStopParams) error {
-	return e.stopThread(ctx, commandID, p, false)
-}
-
-// Only DeleteThreadRecord removes the runs itself. A reservation alone
-// leaves their ends to the ordinary start lane or session.
-func (e *Engine) stopThread(ctx context.Context, commandID string, p protocol.ThreadStopParams, removing bool) (err error) {
-	leave, refused := e.AdmitChat(ctx, p.ThreadID)
-	if refused != nil {
-		return refused
-	}
-	defer leave()
+func (e *Engine) StopThread(ctx context.Context, commandID string, p protocol.ThreadStopParams) (err error) {
 	if strings.TrimSpace(p.ThreadID) == "" {
 		return fmt.Errorf("%w: threadId is required", store.ErrInvalidInput)
 	}
@@ -2144,12 +2131,6 @@ func (e *Engine) stopThread(ctx context.Context, commandID string, p protocol.Th
 	}
 	if err != nil {
 		return err
-	}
-	if removing {
-		// Remove the runs while still holding the lock, before the normal
-		// teardown wait. If this fails, the original owners resume when
-		// the reservation is released and end the marked runs themselves.
-		return e.store.DeleteThread(ctx, p.ThreadID)
 	}
 	return backgroundErr
 }
@@ -2563,12 +2544,7 @@ func (e *Engine) lockRequest(ctx context.Context, id string) (protocol.RuntimeRe
 	if err != nil {
 		return req, nil, err
 	}
-	leave, err := e.AdmitChat(ctx, req.ThreadID)
-	if err != nil {
-		return req, nil, err
-	}
-	release := e.threadLocks.Lock(req.ThreadID)
-	unlock := func() { release(); leave() }
+	unlock := e.threadLocks.Lock(req.ThreadID)
 	if req, err = e.store.GetRuntimeRequest(ctx, id); err != nil {
 		unlock()
 		return req, nil, err
@@ -2675,11 +2651,6 @@ func (e *Engine) DismissRequest(ctx context.Context, commandID, requestID string
 // once it has: the note in the chat says so only then. A message sent
 // meanwhile goes first, and calls it off.
 func (e *Engine) CompactThread(ctx context.Context, commandID string, p protocol.ThreadCompactParams) error {
-	leave, refused := e.AdmitChat(ctx, p.ThreadID)
-	if refused != nil {
-		return refused
-	}
-	defer leave()
 	if strings.TrimSpace(p.ThreadID) == "" {
 		return fmt.Errorf("%w: threadId is required", store.ErrInvalidInput)
 	}
@@ -2827,8 +2798,8 @@ func (e *Engine) noteCompaction(ctx context.Context, commandID string, p protoco
 				Args: []any{msgID, thread.ID, note, string(partsJSON), msgID, now.UnixNano(), now.UnixNano()},
 			},
 			{
-				SQL: `UPDATE threads SET context_usage_json = ?, updated_at = ? WHERE id = ?`,
-				Args:  []any{string(cuJSON), now.UnixNano(), thread.ID},
+				SQL:  `UPDATE threads SET context_usage_json = ?, updated_at = ? WHERE id = ?`,
+				Args: []any{string(cuJSON), now.UnixNano(), thread.ID},
 			},
 		},
 		Events: []store.EventInput{
@@ -2847,11 +2818,6 @@ func (e *Engine) noteCompaction(ctx context.Context, commandID string, p protoco
 
 // QueueCancel removes a queued follow-up message from a thread.
 func (e *Engine) QueueCancel(ctx context.Context, commandID, threadID, itemID string) error {
-	leave, err := e.AdmitChat(ctx, threadID)
-	if err != nil {
-		return err
-	}
-	defer leave()
 	unlock := e.threadLocks.Lock(threadID)
 	defer unlock()
 
@@ -2878,11 +2844,6 @@ func (e *Engine) QueueCancel(ctx context.Context, commandID, threadID, itemID st
 // QueueSendNow promotes a queued item and dispatches it immediately (interrupting
 // or steering if a run is active, or starting a turn if idle).
 func (e *Engine) QueueSendNow(ctx context.Context, commandID, threadID, itemID string) (_ protocol.MessageSendResult, err error) {
-	leave, refused := e.AdmitChat(ctx, threadID)
-	if refused != nil {
-		return protocol.MessageSendResult{}, refused
-	}
-	defer leave()
 	defer e.threadLocks.Lock(threadID)()
 	defer func() {
 		if err == nil {
@@ -2976,11 +2937,6 @@ func queuedSendParams(qm protocol.QueuedMessage, attachmentIDs []string, deliver
 
 // EditMessage creates a new edited version of a user message and dispatches a turn.
 func (e *Engine) EditMessage(ctx context.Context, commandID string, p protocol.MessageEditParams) (protocol.MessageSendResult, error) {
-	leave, refused := e.AdmitChat(ctx, p.ThreadID)
-	if refused != nil {
-		return protocol.MessageSendResult{}, refused
-	}
-	defer leave()
 	unlock := e.threadLocks.Lock(p.ThreadID)
 	defer unlock() // only once the turn is started, or a repeat could get in between
 
@@ -3366,9 +3322,6 @@ func (e *Engine) runThreadLane(ctx context.Context, threadID string, wake <-chan
 }
 
 func (e *Engine) executeEffect(ctx context.Context, ef store.OutboxEffect) error {
-	// Outbox lanes are per thread. A late checkpoint or title can change
-	// the revision just as a turn start can.
-	defer e.awaitChat(ef.ThreadID)()
 	switch ef.Kind {
 	case EffectProviderTurnStart:
 		var payload turnStartEffectPayload
@@ -4490,13 +4443,10 @@ func (e *Engine) pumpSessionEvents(as *activeSession) {
 				pause.Reset(streamMessageFlushPeriod)
 			}
 		case <-pause.C:
-			leave := e.awaitChat(as.threadID)
 			e.flushStreamedText(ctx, as, 0)
-			leave()
 		}
 	}
 
-	defer e.awaitChat(as.threadID)()
 	// Session channel closed: mark closed and settle any unfinished turn, open
 	// tool calls, or pending runtime requests.
 	as.mu.Lock()
@@ -4913,7 +4863,6 @@ func (e *Engine) nameCall(ctx context.Context, as *activeSession, ev *provider.A
 }
 
 func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev provider.AgentEvent) {
-	defer e.awaitChat(as.threadID)()
 	now := ev.Timestamp
 	if now.IsZero() {
 		now = e.nowFn()
@@ -6225,7 +6174,6 @@ func (e *Engine) releaseQueue(ctx context.Context, threadID string) {
 func (e *Engine) drainNextQueued(threadID, projectID, afterRunID string, runStopEpoch uint64, managedSubagent bool, done func(drained bool)) {
 	drained := e.endTurn(threadID)
 	go func() {
-		defer e.awaitChat(threadID)()
 		ctx := context.Background()
 		defer e.threadLocks.Lock(threadID)()
 		defer drained()
@@ -6519,7 +6467,6 @@ func (e *Engine) consumeFollowUpSteer(as *activeSession, steerID string) {
 // queue instead: it must not start the thread again. Once a turn has begun
 // since, that may be over and have left the queue behind.
 func (e *Engine) redispatchSteer(ctx context.Context, threadID, text string, attachmentIDs []string, mode string, stopEpoch uint64) error {
-	defer e.awaitChat(threadID)()
 	defer e.threadLocks.Lock(threadID)() // Has a stop that is under way finish.
 	if e.stillStopped(threadID, stopEpoch) {
 		thread, err := e.store.GetThread(ctx, threadID)

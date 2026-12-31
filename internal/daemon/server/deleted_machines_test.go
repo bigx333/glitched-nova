@@ -47,11 +47,11 @@ func (a *mockSandboxAdapter) vanish(id string) {
 	a.mu.Unlock()
 }
 
-func newSandboxHub(t *testing.T, providerID protocol.SandboxProviderID, ephemeral bool, adapters ...provider.ProviderAdapter) *sandboxHub {
+func newSandboxHub(t *testing.T, providerID protocol.SandboxProviderID, ephemeral bool) *sandboxHub {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	t.Cleanup(cancel)
-	h := &sandboxHub{t: t, ctx: ctx, dir: t.TempDir(), peer: startTestSandbox(t, adapters...)}
+	h := &sandboxHub{t: t, ctx: ctx, dir: t.TempDir(), peer: startTestSandbox(t)}
 	h.adapter = newMockSandboxAdapter(t, providerID, h.peer)
 	h.creds = sandbox.NewSecretStoreWithOptions(sandbox.SecretStoreOptions{DataDir: h.dir, DisableKeychain: true, DisableEnv: true})
 	if providerID == protocol.SandboxProviderBoat {
