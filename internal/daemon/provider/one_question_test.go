@@ -92,6 +92,9 @@ done
 				}
 				if json.Unmarshal([]byte(line), &call) == nil && call.Method == "thread/start" {
 					starts = append(starts, call.Params.Config["mcp_servers"])
+					if f, _ := call.Params.Config["features"].(map[string]any); f["hooks"] != false {
+						t.Error("the user's hooks run")
+					}
 				}
 			}
 			if len(starts) != tc.starts {

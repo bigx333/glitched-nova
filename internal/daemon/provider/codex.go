@@ -1236,7 +1236,7 @@ func (s *codexSession) hubConfig(ctx context.Context) map[string]any {
 }
 
 // questionConfig turns off what a question could act with beside the shell, which
-// the sandbox holds: the user's MCP servers, apps, plugins and web search.
+// the sandbox holds: the user's MCP servers, apps, plugins, hooks and web search.
 func (s *codexSession) questionConfig(ctx context.Context) (map[string]any, error) {
 	res, err := s.call(ctx, "config/read", map[string]any{"includeLayers": false, "cwd": s.req.Cwd})
 	if err != nil {
@@ -1256,7 +1256,8 @@ func (s *codexSession) questionConfig(ctx context.Context) (map[string]any, erro
 	}
 	return map[string]any{
 		"mcp_servers": servers,
-		"features":    map[string]any{"apps": false, "plugins": false},
+		"features":    map[string]any{"apps": false, "plugins": false, "hooks": false},
+		"notify":      []string{},
 		"web_search":  "disabled",
 	}, nil
 }

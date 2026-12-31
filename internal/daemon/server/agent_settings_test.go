@@ -168,6 +168,10 @@ func TestAgentSettingsOfTheHubHoldOnItsSandbox(t *testing.T) {
 		t.Errorf("a turn without a change started another session, with %s", got)
 	}
 
+	if n := b.box.AgentSettings(t.Context(), provider.ClaudeDriverID, "").Nova; n == nil || !*n.WrittenTitles {
+		t.Errorf("Nova's own choices on the hub are %+v", n)
+	}
+
 	// While the sandbox sleeps.
 	if _, err := b.cli.SandboxStop(t.Context(), protocol.SandboxActionParams{SandboxID: b.made.Sandbox.ID}); err != nil {
 		t.Fatal(err)
@@ -195,6 +199,9 @@ func TestAgentSettingsOfTheHubHoldOnItsSandbox(t *testing.T) {
 	started := time.Now()
 	if got := b.turn(t, b.claude, b.thread(t, provider.ClaudeDriverID), b.here); got != at300k {
 		t.Errorf("without the hub, Claude Code starts with %s", got)
+	}
+	if n := b.box.AgentSettings(t.Context(), provider.ClaudeDriverID, "").Nova; n == nil || *n.WrittenTitles || *n.CompactBeforeExpire {
+		t.Errorf("without the hub, Nova's own choices are %+v", n)
 	}
 	t.Logf("a turn without the hub took %s", time.Since(started))
 	if _, err := b.cli.HostConnect(t.Context(), b.made.Host.ID); err != nil {
