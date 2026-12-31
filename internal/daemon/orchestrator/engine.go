@@ -2065,7 +2065,7 @@ func (e *Engine) StopThread(ctx context.Context, commandID string, p protocol.Th
 	}
 	// A cold-starting child has no provider to settle it. A failed end
 	// must also leave the Stop receipt and active run intact for retry.
-	cold := target.Subagent != nil && target.ActiveRunID != "" && finish == nil && (p.Teardown || !e.hasActiveRun(target.ID))
+	cold := target.Subagent != nil && target.ActiveRunID != "" && as == nil && !e.retryingEnd(target.ID)
 	if cold {
 		req.RunUpdate = &store.RunUpdate{ID: target.ActiveRunID, Status: protocol.RunStatusInterrupted, CompletedAt: &now, ThreadStatus: protocol.ThreadStatusIdle}
 	}

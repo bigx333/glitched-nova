@@ -605,3 +605,23 @@ func TestFailedStartWaitsForStoredEnd(t *testing.T) {
 		e.failRunImmediately(t.Context(), child.Thread, child.RunID, "", "could not start")
 	}, protocol.RunStatusFailed, "turn_end, run_end")
 }
+
+func TestLiveSubagentTeardownWaitsForTurnEnd(t *testing.T) {
+	ctx := t.Context()
+	e, st, _ := newMockEngine(t, provider.MockTurnScript{TextChunks: []string{"Working."}, WaitUntilStopped: true})
+	e.snapshots = git.NewSnapshotManager(git.NewRunner(), t.TempDir())
+	root, err := st.CreateThread(ctx, protocol.ThreadCreateParams{Title: "root", WorktreePath: t.TempDir(), ProviderID: provider.MockDriverID, PermissionMode: protocol.PermissionFullAccess})
+	if err != nil {
+		t.Fatal(err)
+	}
+	child := sharedChild(t, e, root.ID)
+	id := child.Thread.ID
+	waitUntil(t, 3*time.Second, func() bool { return streamedText(e, id) == "Working." }, "child did not stream")
+
+	// A live child's run_end must wait for its turn_end and checkpoint request.
+	checkStoredEnd(t, e, sessionFor(t, e, id), child.RunID, "INSERT ON effect_outbox WHEN NEW.kind = 'checkpoint.capture'", func() {
+		if err := e.StopThread(ctx, "", protocol.ThreadStopParams{ThreadID: id, Teardown: true}); err != nil {
+			t.Error(err)
+		}
+	}, protocol.RunStatusInterrupted, "turn_end, run_end")
+}
