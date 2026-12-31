@@ -847,6 +847,11 @@ func WithoutWaking(ctx context.Context, hostID string) context.Context {
 	return context.WithValue(ctx, withoutWakingKey{}, strings.TrimSpace(hostID))
 }
 
+// MayWake reports whether what runs with ctx may wake hostID or set it up.
+func MayWake(ctx context.Context, hostID string) bool {
+	return ctx.Value(withoutWakingKey{}) != strings.TrimSpace(hostID)
+}
+
 // SameWaking returns ctx with what WithoutWaking says in from.
 func SameWaking(ctx, from context.Context) context.Context {
 	return context.WithValue(ctx, withoutWakingKey{}, from.Value(withoutWakingKey{}))

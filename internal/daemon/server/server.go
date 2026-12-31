@@ -748,7 +748,7 @@ func New(cfg Config) (*Server, error) {
 			SandboxFailure:  whyHostFailed,
 			HostDeleted:     s.errIfMachineDeleted,
 			OnProxyActivity: s.onRemoteProxyActivity,
-			EnterHost:       s.enterSandbox,
+			EnterHost:       s.enterHost,
 			LocalStatus:     s.localHostStatus,
 			PeerSession:     s.servePoolRelay,
 		})
