@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
 	"net/http"
 	"net/url"
@@ -89,7 +90,7 @@ type Config struct {
 	SandboxWaker   func(ctx context.Context, host protocol.Host) (func(*protocol.Host), error)
 	// SandboxFailure returns what the apps show for a sandbox that could not be
 	// woken or reached, instead of the error.
-	SandboxFailure func(hostID string, err error) string
+	SandboxFailure func(err error) string
 	// HostDeleted returns an error for a machine that no longer exists.
 	HostDeleted     func(hostID string) error
 	OnProxyActivity func(hostID, method string)
@@ -728,6 +729,7 @@ func (m *Manager) TestHost(ctx context.Context, params protocol.HostTestParams) 
 	// Step 1: Unauthenticated /healthz + hostId identity verification BEFORE sending any bearer token!
 	health, latencyMs, err := m.verifyRemoteIdentity(probeCtx, m.httpClient, host, protocol.BootstrapConfig{HTTPURL: httpURL, Token: token, TokenHeader: tokenHeader, ExtraHeaders: extraHeaders})
 	if err != nil {
+		err = fullError(err)
 		return protocol.HostTestResult{
 			OK:        false,
 			HostID:    health.HostID,
@@ -824,7 +826,13 @@ func (m *Manager) Connect(ctx context.Context, hostID string) (protocol.Host, er
 	return m.connect(ctx, hostID, wakeAllSandboxes)
 }
 
-func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandboxWakePolicy) (protocol.Host, error) {
+func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandboxWakePolicy) (_ protocol.Host, err error) {
+	defer func() {
+		if u, ok := errors.AsType[*unreachedError](err); ok {
+			u.log(hostID)
+			err = &unreachedError{err, u.text, true} // Without what was put before it.
+		}
+	}()
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -877,7 +885,7 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 		err := m.sshTunnels.pausing(ctx, *host.SSH)
 		m.sshTunnels.mu.Unlock()
 		if err != nil {
-			return protocol.Host{}, err // The try that failed noted it.
+			return protocol.Host{}, unreached(host, err) // The try that failed noted it.
 		}
 	}
 	if !wake && existingPeer != nil && existingPeer.client != nil {
@@ -957,6 +965,7 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 		}
 		tInfo, terr := m.sshTunnels.Open(ctx, host.ID, *host.SSH)
 		if terr != nil {
+			terr = unreached(host, terr)
 			m.noteFailure(ctx, host, terr)
 			return protocol.Host{}, terr
 		}
@@ -967,6 +976,7 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 		var rerr error
 		httpURL, wsURL, rerr = resolveEndpoints(host)
 		if rerr != nil {
+			rerr = unreached(host, rerr)
 			m.noteFailure(ctx, host, rerr)
 			return protocol.Host{}, rerr
 		}
@@ -1027,6 +1037,7 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 
 	// stayAway shows why the peer isn't back, and may not be for long.
 	stayAway := func(err error) {
+		err = fullError(err)
 		if pc.client.State() != client.StateConnected {
 			pc.mu.Lock()
 			news := !strings.HasSuffix(pc.lastError, err.Error()) // noteFailure says more.
@@ -1063,6 +1074,17 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 		HTTPClient:   m.httpClient,
 		Incoming:     func(b []byte) []byte { return ids.now.Load().in.swap(b) },
 		Outgoing:     func(b []byte) []byte { return ids.now.Load().out.swap(b) },
+		Unreached: func(err error, dial bool) error {
+			now, lerr := m.loadHost(context.Background(), host.ID)
+			if lerr != nil {
+				now = host
+			}
+			u := unreached(now, err)
+			if !dial { // The background dials all the time.
+				u.log(now.ID)
+			}
+			return u
+		},
 		OnStateChange: func(st client.State) {
 			var mapped protocol.HostStatus
 			switch st {
@@ -1246,8 +1268,10 @@ func (m *Manager) reopenTunnel(ctx context.Context, pc *peerConn) error {
 	if !pc.requested.Swap(false) {
 		ctx = Unasked(ctx)
 	}
-	_, err = m.sshTunnels.Open(ctx, host.ID, *host.SSH)
-	return err
+	if _, err = m.sshTunnels.Open(ctx, host.ID, *host.SSH); err != nil {
+		return unreached(host, err)
+	}
+	return nil
 }
 
 // redialConfig is how a peer connects again by itself: over the route that the
@@ -1568,7 +1592,9 @@ func (m *Manager) route(host protocol.Host) (protocol.BootstrapConfig, error) {
 	cfg := protocol.BootstrapConfig{Scope: protocol.ScopeFull, ProtocolVersion: protocol.ProtocolVersion}
 	var err error
 	if host.Transport != protocol.HostTransportSSH {
-		cfg.HTTPURL, cfg.WSURL, err = resolveEndpoints(host)
+		if cfg.HTTPURL, cfg.WSURL, err = resolveEndpoints(host); err != nil {
+			err = unreached(host, err)
+		}
 	} else if tunnel, ok := m.sshTunnels.Get(host.ID); ok && strings.TrimSpace(tunnel.HTTPURL) != "" {
 		cfg.HTTPURL, cfg.WSURL = tunnel.HTTPURL, tunnel.WSURL
 	} else {
@@ -2082,7 +2108,11 @@ func edgeHeaders(host protocol.Host, cfg protocol.BootstrapConfig) map[string]st
 }
 
 func (m *Manager) verifyRemoteIdentity(ctx context.Context, httpClient *http.Client, host protocol.Host, cfg protocol.BootstrapConfig) (protocol.HealthStatus, int64, error) {
-	health, latencyMs, err := probeHealthzWithHeaders(ctx, httpClient, cfg.HTTPURL, host.TLSRequired, edgeHeaders(host, cfg))
+	code, body, latencyMs, err := askHealthz(ctx, httpClient, cfg.HTTPURL, host.TLSRequired, edgeHeaders(host, cfg))
+	if err != nil {
+		return protocol.HealthStatus{}, latencyMs, unreached(host, err)
+	}
+	health, err := readHealthz(code, body)
 	if err != nil {
 		return protocol.HealthStatus{}, latencyMs, err
 	}
@@ -2099,10 +2129,10 @@ func (m *Manager) verifyRemoteIdentity(ctx context.Context, httpClient *http.Cli
 
 	if expected != "" {
 		if remoteID != "" && remoteID != expected {
-			return health, latencyMs, fmt.Errorf("%w: expected %q, remote /healthz returned %q", ErrHostIdentityMismatch, expected, remoteID)
+			return health, latencyMs, unreached(host, fmt.Errorf("%w: expected %q, remote /healthz returned %q", ErrHostIdentityMismatch, expected, remoteID))
 		}
 		if pinned != "" && remoteID == "" {
-			return health, latencyMs, fmt.Errorf("%w: expected pinned %q, remote /healthz returned empty hostId", ErrHostIdentityMismatch, pinned)
+			return health, latencyMs, unreached(host, fmt.Errorf("%w: expected pinned %q, remote /healthz returned empty hostId", ErrHostIdentityMismatch, pinned))
 		}
 	}
 
@@ -2388,9 +2418,12 @@ func (m *Manager) NoteFailure(ctx context.Context, host protocol.Host, err error
 }
 
 func (m *Manager) noteFailure(ctx context.Context, host protocol.Host, err error) {
-	reason := err.Error()
+	reason := fullError(err).Error()
 	if host.Kind == protocol.HostKindSandbox && m.cfg.SandboxFailure != nil {
-		reason = m.cfg.SandboxFailure(host.ID, err)
+		if _, ok := errors.AsType[*unreachedError](err); !ok { // The others are logged where they are returned.
+			slog.Warn("sandbox not reached", "host", host.ID, "err", client.WithoutURLSecrets(reason))
+		}
+		reason = m.cfg.SandboxFailure(err)
 	}
 	m.mu.RLock()
 	pc := m.peers[host.ID]
@@ -2648,23 +2681,33 @@ func probeHealthz(ctx context.Context, httpClient *http.Client, baseURL string, 
 }
 
 func probeHealthzWithHeaders(ctx context.Context, httpClient *http.Client, baseURL string, tlsRequired bool, headers map[string]string) (protocol.HealthStatus, int64, error) {
+	code, body, latencyMs, err := askHealthz(ctx, httpClient, baseURL, tlsRequired, headers)
+	if err != nil {
+		return protocol.HealthStatus{}, latencyMs, err
+	}
+	status, err := readHealthz(code, body)
+	return status, latencyMs, err
+}
+
+// askHealthz fails if no whole answer came.
+func askHealthz(ctx context.Context, httpClient *http.Client, baseURL string, tlsRequired bool, headers map[string]string) (code int, body []byte, latencyMs int64, err error) {
 	trimmed := strings.TrimSpace(baseURL)
 	if tlsRequired && !strings.HasPrefix(strings.ToLower(trimmed), "https://") {
-		return protocol.HealthStatus{}, 0, ErrTLSDowngrade
+		return 0, nil, 0, ErrTLSDowngrade
 	}
 	u, err := url.Parse(trimmed)
 	if err != nil || u.Scheme == "" || u.Host == "" {
-		return protocol.HealthStatus{}, 0, fmt.Errorf("hosts: invalid healthz base URL %q", baseURL)
+		return 0, nil, 0, fmt.Errorf("hosts: invalid healthz base URL %q", baseURL)
 	}
 	if tlsRequired && !strings.EqualFold(u.Scheme, "https") {
-		return protocol.HealthStatus{}, 0, ErrTLSDowngrade
+		return 0, nil, 0, ErrTLSDowngrade
 	}
 	u.Path = strings.TrimRight(u.Path, "/") + "/healthz"
 	u.RawPath = ""
 	u.Fragment = ""
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
-		return protocol.HealthStatus{}, 0, err
+		return 0, nil, 0, err
 	}
 	for k, v := range headers {
 		if k = strings.TrimSpace(k); k != "" {
@@ -2675,22 +2718,25 @@ func probeHealthzWithHeaders(ctx context.Context, httpClient *http.Client, baseU
 	cli := client.StayOnHub(httpClient)
 	start := time.Now()
 	resp, err := cli.Do(req)
-	latencyMs := time.Since(start).Milliseconds()
+	latencyMs = time.Since(start).Milliseconds()
 	if err != nil {
-		return protocol.HealthStatus{}, latencyMs, client.HubRequestError(err)
+		return 0, nil, latencyMs, client.HubRequestError(err)
 	}
 	defer resp.Body.Close()
+	body, err = io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	return resp.StatusCode, body, latencyMs, err
+}
 
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
-		return protocol.HealthStatus{}, latencyMs, fmt.Errorf("GET /healthz returned HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+func readHealthz(code int, body []byte) (protocol.HealthStatus, error) {
+	if code != http.StatusOK {
+		return protocol.HealthStatus{}, fmt.Errorf("GET /healthz returned HTTP %d: %s", code, strings.TrimSpace(string(body[:min(len(body), 1024)])))
 	}
 
 	var status protocol.HealthStatus
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&status); err != nil {
-		return protocol.HealthStatus{}, latencyMs, fmt.Errorf("decode /healthz: %w", err)
+	if err := json.NewDecoder(bytes.NewReader(body)).Decode(&status); err != nil {
+		return protocol.HealthStatus{}, fmt.Errorf("decode /healthz: %w", err)
 	}
-	return status, latencyMs, nil
+	return status, nil
 }
 
 // address is where a daemon answers: a server, and a path on it.

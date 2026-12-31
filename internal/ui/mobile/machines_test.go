@@ -32,7 +32,7 @@ func machinesPhone(t *testing.T, id string) (*state.AppState, *Shell, *ui.Tester
 func TestMachinesFitThePhone(t *testing.T) {
 	for _, tc := range []struct {
 		id    string
-		mode  int // of the form for a machine
+		auth  int // of the form for a machine
 		least int
 	}{
 		{"", 0, 15},
@@ -44,7 +44,7 @@ func TestMachinesFitThePhone(t *testing.T) {
 	} {
 		_, sh, tt := machinesPhone(t, tc.id)
 		ss := perHub(sh, pages.NewPages).Settings
-		ss.AddMachineMode.Set(tc.mode)
+		ss.MachineAuthMode.Set(tc.auth)
 		if tc.id == addMachineItem {
 			foundPeers(perHub(sh, pages.NewPages))
 		} else if tc.id == "" {
@@ -109,7 +109,7 @@ func TestRemovedMachineLeadsBack(t *testing.T) {
 func TestAddMachineAddsItToTheHub(t *testing.T) {
 	st, sh, tt := machinesPhone(t, "")
 	be := st.Backend.(*mockMobileBackend)
-	tapByLabel(t, tt, "Add machine to this hub, Over Tailscale, by address or SSH. The phone stays on this hub.")
+	tapByLabel(t, tt, "Add machine to this hub, Over Tailscale or by address. The phone stays on this hub.")
 	advanceFrames(tt, 300*time.Millisecond)
 	ss := perHub(sh, pages.NewPages).Settings
 	ss.MachineDraftAddress.Set("https://new.tailnet:28480")

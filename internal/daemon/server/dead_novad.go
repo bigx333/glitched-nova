@@ -8,6 +8,7 @@ import (
 	"slices"
 	"time"
 
+	"glitched-nova/internal/client"
 	"glitched-nova/internal/daemon/sandbox"
 	"glitched-nova/internal/protocol"
 )
@@ -92,7 +93,7 @@ func (s *Server) restartDeadNovads(ctx context.Context, now time.Time) {
 			}
 		}
 		if err != nil {
-			slog.Warn("a sandbox without novad", "host", h.ID, "restart", restart, "err", withoutURLSecrets(err.Error()))
+			slog.Warn("a sandbox without novad", "host", h.ID, "restart", restart, "err", client.WithoutURLSecrets(err.Error()))
 		}
 	})
 }

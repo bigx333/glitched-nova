@@ -134,6 +134,7 @@ func (s *Server) handleSubagentPeer(ctx context.Context, req protocol.Request) (
 			}
 			parent.WorktreeMode = "scratch"
 		} else {
+			defer s.engine.UseFolders()()
 			project, err := s.store.GetProject(ctx, t.ProjectID)
 			if err != nil {
 				return nil, err

@@ -85,8 +85,23 @@ func DataDirUsers(dataDir string) ([]int, error) {
 // mayBeDaemon reports whether a process of this user is called like a daemon.
 // Everybody can read that much.
 func mayBeDaemon(proc string) bool {
+	return slices.Contains([]string{"novad", "nova"}, commandName(proc)) && statusNumber(proc, "Uid:") == os.Getuid()
+}
+
+func commandName(proc string) string {
 	name, _ := os.ReadFile(proc + "/comm")
-	return slices.Contains([]string{"novad", "nova"}, strings.TrimSpace(string(name))) && statusNumber(proc, "Uid:") == os.Getuid()
+	return strings.TrimSpace(string(name))
+}
+
+// runsDaemon reports whether a program runs a daemon with these arguments, as its
+// main function decides that: nova only when told to, otherwise it is the app or a
+// command, and novad also with nothing but options.
+func runsDaemon(program string, args []string) bool {
+	if len(args) > 0 && args[0] == "daemon" {
+		return program == "novad" || program == "nova"
+	}
+	return program == "novad" && (len(args) == 0 || strings.HasPrefix(args[0], "-") &&
+		!slices.Contains([]string{"--version", "-v", "--help", "-h"}, args[0]))
 }
 
 // statusNumber reads the first number of a line in a process's status, or -1.
@@ -107,15 +122,16 @@ func usesDataDir(proc, dir string, database, lock os.FileInfo) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if len(args) == 0 {
-		return false, errors.New("it has no arguments")
+	program := commandName(proc)
+	exe, err := os.Readlink(proc + "/exe")
+	if err == nil {
+		program = programName(exe)
+	}
+	if len(args) == 0 && program == "novad" {
+		return false, errors.New("it has no arguments") // It ends, see endingTime.
 	}
 	argv := strings.Split(strings.TrimSuffix(string(args), "\x00"), "\x00")
-	if len(argv) < 2 || argv[1] != "daemon" && !strings.HasPrefix(argv[1], "-") { // novad needs no "daemon"
-		return false, nil
-	}
-	exe, err := os.Readlink(proc + "/exe")
-	if err == nil && !slices.Contains([]string{"novad", "nova"}, programName(exe)) {
+	if !runsDaemon(program, argv[1:]) {
 		return false, nil
 	}
 	var fds []os.DirEntry

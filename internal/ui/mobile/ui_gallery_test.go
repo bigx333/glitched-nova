@@ -1965,6 +1965,18 @@ func mobileGalleryScenes() []mobileScene {
 			g.settle()
 			g.sh.addProject()
 		}},
+		{name: "settings-project-folder-gone", setup: func(g *mobileGallery) {
+			g.st.Backend = &folderHub{Backend: g.st.Backend}
+			openProjects("projects", true)(g)
+		}},
+		{name: "settings-project-folder", setup: func(g *mobileGallery) {
+			g.st.Backend = &folderHub{Backend: g.st.Backend}
+			openProjects("projects", true)(g)
+			g.settle()
+			g.sh.changeFolder(g.st.Projects[0])
+			g.settle()
+			g.sh.remotePathSig.Set(newFolder)
+		}},
 		{name: "settings-import", setup: openProjects("import", false)},
 		{name: "settings-shortcuts", setup: func(g *mobileGallery) {
 			perHub(g.sh, pages.NewPages).Settings.RebindingAction.Set("tab.new")
@@ -1999,10 +2011,6 @@ func mobileGalleryScenes() []mobileScene {
 			openMachineItem(addMachineItem)(g)
 			g.settle()
 			g.sh.scroll.ScrollTo(0, 5000)
-		}},
-		{name: "machine-add-ssh", setup: func(g *mobileGallery) {
-			perHub(g.sh, pages.NewPages).Settings.AddMachineMode.Set(1)
-			openMachineItem(addMachineItem)(g)
 		}},
 		{name: "machines-end", setup: func(g *mobileGallery) {
 			perHub(g.sh, pages.NewPages).Settings.ExpandedSandboxProvider.Set(protocol.SandboxProviderDocker)

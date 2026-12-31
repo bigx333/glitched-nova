@@ -382,7 +382,7 @@ func markMade(commonGitDir, path string) error {
 	if !ok {
 		return fmt.Errorf("git worktree: %s is no checkout", path)
 	}
-	if err := os.WriteFile(filepath.Join(dir, worktreeMark), []byte(canonicalPath(path)+"\n"+commonGitDir+"\n"), 0o600); err != nil {
+	if err := replaceFile(filepath.Join(dir, worktreeMark), canonicalPath(path)+"\n"+commonGitDir+"\n", 0o600); err != nil {
 		return fmt.Errorf("git worktree: mark %s: %w", path, err)
 	}
 	return nil
