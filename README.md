@@ -45,6 +45,9 @@ flowchart LR
 # Start hub + GUI for remote/phone pairing (0.0.0.0:3773 + pairing code)
 ./scripts/start.sh --remote
 
+# Update to the tested version (the branch "stable"), and restart with the same options
+./scripts/update.sh
+
 # Run in development mode (~/.glitched-nova-dev, port 27481)
 go run ./cmd/nova --dev
 
