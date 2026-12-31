@@ -163,7 +163,9 @@ func stoppedDevice(t *testing.T, dir string) string {
 func TestLaunchDraftChangesHandsOnDisk(t *testing.T) {
 	open := func(dir string) (*state.AppState, *draftSaver) {
 		st := awayApp(dir, "h")
-		return st, keepDrafts(st, dir)
+		saver := keepDrafts(st, dir)
+		t.Cleanup(saver.save)
+		return st, saver
 	}
 	dir := t.TempDir()
 	st, saver := open(dir)
