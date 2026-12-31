@@ -1751,7 +1751,7 @@ func defaultShortcutsCatalog() []protocol.ShortcutBinding {
 		{Action: "diffs.open", Keys: "Cmd+D", Category: "Panes", Label: "Open Diffs Pane"},
 		{Action: "files.search", Keys: "Cmd+Shift+F", Category: "Panes", Label: "Search Workspace Files"},
 		{Action: state.ActionChatFind, Keys: "Cmd+F", Category: "Threads", Label: chat.FindInChat},
-		{Action: state.ActionRequestAllow, Keys: "Cmd+Enter", Category: "Approvals", Label: "Allow Pending Request"},
+		{Action: state.ActionRequestAllow, Keys: "Cmd+Enter", Category: "Approvals", Label: "Allow or Confirm Request"},
 		{Action: state.ActionComposerSubmitAndNext, Keys: "Cmd+Enter", Category: "Composer", Label: "Send & Next Thread"},
 		{Action: state.ActionComposerSubmitOther, Keys: "Cmd+Shift+Enter", Category: "Composer", Label: "Steer Instead of Queue, or Queue Instead of Steer"},
 	}

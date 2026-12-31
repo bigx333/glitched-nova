@@ -53,6 +53,7 @@ func TestMobileNeedsYouMinimizeRestoreAndReset(t *testing.T) {
 	}
 
 	tapByLabel(t, tt, "Expand")
+	advanceFrames(tt, stopGuard+50*time.Millisecond)
 	tapByLabel(t, tt, "Confirm")
 	be.mu.Lock()
 	resolved := append([]protocol.RequestResolveParams(nil), be.resolved...)

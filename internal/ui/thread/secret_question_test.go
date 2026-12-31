@@ -84,6 +84,7 @@ func TestSecretAnswerIsNotKept(t *testing.T) {
 		t.Error("the draft of a closed card stayed")
 	}
 
+	readCard(tt)
 	write(secret + " ") // A space can be a part of it.
 	click("Next question")
 	write("ada")

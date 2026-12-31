@@ -94,6 +94,7 @@ func TestNeedsYouTakeoverMinimizeRestoreAndNewRequests(t *testing.T) {
 	saveNeedsYouProof(t, "needs-you-minimized.png", tt.Image())
 
 	// Option hotkeys are off while minimized, so they can't touch the selection.
+	readCard(tt)
 	tt.Key(0, ui.KeyB)
 	tt.Key(0, ui.KeyEnter)
 	if len(mb.resolvedRequests) != 0 {
@@ -123,6 +124,7 @@ func TestNeedsYouTakeoverMinimizeRestoreAndNewRequests(t *testing.T) {
 	if _, ok := tt.Find("Type a custom answer..."); !ok {
 		t.Fatalf("expected Other input still open after Expand; texts=%q", tt.Texts())
 	}
+	readCard(tt)
 	if err := tt.Click("Confirm"); err != nil {
 		t.Fatalf("click Confirm: %v", err)
 	}
@@ -138,6 +140,7 @@ func TestNeedsYouTakeoverMinimizeRestoreAndNewRequests(t *testing.T) {
 	if !tt.HasText("Confirm rollback window") || !tt.HasText("1/1") {
 		t.Fatalf("expected req-min-2 expanded as 1/1; texts=%q", tt.Texts())
 	}
+	readCard(tt)
 	if err := tt.Click("Dismiss"); err != nil {
 		t.Fatalf("click Dismiss: %v", err)
 	}
@@ -215,6 +218,7 @@ func TestPermissionAndEnvTakeoversMinimize(t *testing.T) {
 		t.Fatalf("expected permission card minimized to 1/2 bar; texts=%q", tt.Texts())
 	}
 	// Cmd+Enter (Allow) is not registered while minimized.
+	readCard(tt)
 	tt.Key(ui.Cmd, ui.KeyEnter)
 	if len(mb.resolvedRequests) != 0 {
 		t.Fatalf("expected no Allow while minimized, got %+v", mb.resolvedRequests)
@@ -222,6 +226,7 @@ func TestPermissionAndEnvTakeoversMinimize(t *testing.T) {
 	if err := tt.Click("Expand"); err != nil {
 		t.Fatalf("click Expand: %v", err)
 	}
+	readCard(tt)
 	tt.Key(ui.Cmd, ui.KeyEnter)
 	if len(mb.resolvedRequests) != 1 || mb.resolvedRequests[0].Resolution.Decision != "allow" {
 		t.Fatalf("expected Cmd+Enter to allow after Expand, got %+v", mb.resolvedRequests)
@@ -231,6 +236,7 @@ func TestPermissionAndEnvTakeoversMinimize(t *testing.T) {
 		t.Fatalf("expected env card next; texts=%q", tt.Texts())
 	}
 	// A required value can't be left out.
+	readCard(tt)
 	for _, label := range []string{"Save to Project", "Save to Thread"} {
 		_ = tt.Click(label)
 	}

@@ -50,7 +50,9 @@ func renderPlanCard(st *state.AppState, s *Shell, threadID, key, itemID string) 
 		})
 		ui.DynamicOn(func() string { return card.Get().Request.ID }, func(id string) {
 			if id != "" {
-				renderPlanAnswer(st, ui.Untrack(card.Get).Request)
+				guard := chat.NewCardGuard()
+				guard.Show(id)
+				renderPlanAnswer(st, guard, ui.Untrack(card.Get).Request)
 			}
 		})
 	})
@@ -58,13 +60,13 @@ func renderPlanCard(st *state.AppState, s *Shell, threadID, key, itemID string) 
 
 // renderPlanAnswer draws the field for changes and the button that sends them or
 // has the plan carried out.
-func renderPlanAnswer(st *state.AppState, req protocol.RuntimeRequest) {
-	key, changes, guard := req.Key(), chat.PlanChanges(st, req), newCardGuard()
+func renderPlanAnswer(st *state.AppState, guard *chat.CardGuard, req protocol.RuntimeRequest) {
+	key, changes := req.Key(), chat.PlanChanges(st, req)
 	ui.Column().Key("m-plan-answer-"+key).Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(10)).Children(func() {
 		textBox("m-plan-changes-"+key, changes, chat.PlanChangesHint, chat.PlanChangesName, 2, 6).
 			Style(mygostyle.Background(func() mygostyle.Color { return theme.Current().Panel }))
 		ui.DynamicOn(func() string { return chat.PlanAction(changes) }, func(action string) {
-			guard(Button("m-plan-go-"+key, ButtonSpec{Variant: ButtonPrimary, Label: action}), func() {
+			guard.Button(Button("m-plan-go-"+key, ButtonSpec{Variant: ButtonPrimary, Label: action}), func() {
 				mygo.Haptics.Selection()
 				st.AnswerPlan(req, changes.Peek())
 			}).Style(mygostyle.Width(mygostyle.Fill))
@@ -73,7 +75,7 @@ func renderPlanAnswer(st *state.AppState, req protocol.RuntimeRequest) {
 }
 
 // renderPlanTakeover draws the plan of a crew thread in its Captain's chat.
-func renderPlanTakeover(st *state.AppState, s *Shell, p theme.Palette, threadID string, req protocol.RuntimeRequest) {
+func renderPlanTakeover(st *state.AppState, s *Shell, guard *chat.CardGuard, p theme.Palette, threadID string, req protocol.RuntimeRequest) {
 	takeoverCard(st, s, "plan-card-"+req.Key(), p, threadID, req, func() {
 		ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Gap(8)).Children(func() {
 			takeoverTitle(chat.PlanTitle).Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0))
@@ -82,6 +84,6 @@ func renderPlanTakeover(st *state.AppState, s *Shell, p theme.Palette, threadID 
 		s.markdownView(func(o *markdown.Options) {
 			markdown.View(req.Plan(), o).Key("m-plan-md-" + req.Key()).Style(mygostyle.Width(mygostyle.Fill))
 		})
-		renderPlanAnswer(st, req)
+		renderPlanAnswer(st, guard, req)
 	})
 }

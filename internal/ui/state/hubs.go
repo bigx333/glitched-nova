@@ -202,7 +202,7 @@ func (s *AppState) SwitchToHub(hub HubProfileView) {
 	s.ThreadErrors = make(map[string]string)
 	for _, msgs := range s.UnsentMessages {
 		for i := range msgs { // An older version kept them without their hub.
-			msgs[i].HubID = cmp.Or(msgs[i].HubID, s.ActiveHub.ID)
+			msgs[i].HubID = cmp.Or(msgs[i].HubID, s.ActiveHub.Key())
 		}
 	}
 	s.boatWaking = nil

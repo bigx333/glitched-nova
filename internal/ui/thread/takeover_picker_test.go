@@ -48,6 +48,7 @@ func TestClarifyHotkeysOffWhileLanguageSearchFocused(t *testing.T) {
 		t.Fatalf("language search value %q", search.Value)
 	}
 	tt.Key(0, ui.KeyEscape)
+	readCard(tt)
 	click("Confirm")
 	if len(mb.resolvedRequests) != 1 || len(mb.resolvedRequests[0].Resolution.Answers["q-store"]) != 1 {
 		t.Fatalf("clarify choice changed: %+v", mb.resolvedRequests)

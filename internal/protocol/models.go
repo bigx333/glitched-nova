@@ -533,6 +533,13 @@ type Run struct {
 	Answer string `json:"answer,omitempty"`
 }
 
+// CutOffNote begins the ID of an answer that the hub added to a run that a restart
+// cut off, for the chat to say so.
+const CutOffNote = "cut_"
+
+// IsCutOffNote reports whether m is such an answer, which the agent didn't write.
+func (m Message) IsCutOffNote() bool { return strings.HasPrefix(m.ID, CutOffNote) }
+
 // MessageRole identifies the author of a timeline message.
 type MessageRole string
 
