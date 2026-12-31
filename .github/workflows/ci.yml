@@ -30,6 +30,14 @@ jobs:
           go-version-file: go.mod
           cache: true
 
+      - name: TEMPORARY targeted run
+        run: |
+          export CGO_ENABLED=0
+          go test -race -count=3 -v ./internal/daemon/server -run 'TestDeletingAThreadAsksForWhatARollbackTook|TestSkillsOfNovaCanBeRemoved' || true
+          time GOFLAGS=-race NOVA_TEST_SHARDS=3 scripts/test-shards.sh ./internal/daemon/server -test.v > /tmp/shards.txt 2>&1 || true
+          grep -- '^ *--- ' /tmp/shards.txt; tail -3 /tmp/shards.txt; grep -B2 -A12 -- '--- FAIL' /tmp/shards.txt || true
+          exit 1
+
       - name: MyGo vet
         run: go tool mygo vet .
 
