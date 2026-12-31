@@ -68,14 +68,14 @@ func TestRepeatedRemoteStopLeavesTheNextRun(t *testing.T) {
 		}
 		return got.ActiveRunID
 	}
-	stop := func() {
+	stop := func(commandID string) {
 		t.Helper()
-		if err := f.app.CallWithCommandID(ctx, protocol.MethodThreadStop, "same", protocol.ThreadStopParams{ThreadID: th.ID, Teardown: true}, nil); err != nil {
+		if err := f.app.CallWithCommandID(ctx, protocol.MethodThreadStop, commandID, protocol.ThreadStopParams{ThreadID: th.ID, Teardown: true}, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
 	eventually(t, 10*time.Second, func() bool { return running() != "" }, "the crew doesn't run")
-	stop()
+	stop("same")
 	if run := running(); run != "" {
 		t.Fatalf("run %s goes on after the teardown", run)
 	}
@@ -84,8 +84,12 @@ func TestRepeatedRemoteStopLeavesTheNextRun(t *testing.T) {
 	}
 	eventually(t, 10*time.Second, func() bool { return running() != "" }, "the next run didn't start")
 	next := running()
-	stop()
+	stop("same")
 	if got, err := f.vms[0].Store().GetRun(ctx, next); err != nil || got.CompletedAt != nil || got.Error != "" || running() != next {
 		t.Errorf("the repeated stop left the next run %s (%q), %v", got.Status, got.Error, err)
+	}
+	stop("") // As between machines of which one doesn't know the ID.
+	if got, err := f.vms[0].Store().GetRun(ctx, next); err != nil || got.Status != protocol.RunStatusInterrupted {
+		t.Errorf("a stop without an ID left the run %s, %v", got.Status, err)
 	}
 }
