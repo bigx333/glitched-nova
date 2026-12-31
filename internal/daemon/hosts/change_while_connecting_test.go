@@ -50,7 +50,7 @@ func changeWhileConnecting(t *testing.T, saved bool, stage string) {
 		return novad.Tokens().Full, nil, "", nil
 	}}
 	if saved {
-		if cfg.Store, err = store.Open(t.Context(), store.Options{DataDir: t.TempDir()}); err != nil {
+		if cfg.Store, err = store.Open(t.Context(), store.Options{DataDir: hosts.DataDirForTest(t)}); err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = cfg.Store.Close() })
@@ -123,7 +123,7 @@ func newCopyBox(t *testing.T) *copyBox {
 		proxy.ServeHTTP(w, r)
 	}))
 	t.Cleanup(edge.Close)
-	if b.db, err = store.Open(t.Context(), store.Options{DataDir: t.TempDir()}); err != nil {
+	if b.db, err = store.Open(t.Context(), store.Options{DataDir: hosts.DataDirForTest(t)}); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = b.db.Close() })
