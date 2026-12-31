@@ -185,10 +185,11 @@ func TestCaptainRowCountsCrewKnownOnlyViaCrewIDs(t *testing.T) {
 
 func TestCaptainRowCountsLoadedCrewWithEmptyCaptainID(t *testing.T) {
 	loaded := []protocol.Thread{{ID: "c2", Title: "crew c2", Status: protocol.ThreadStatusWorking}}
-	// The roster hasn't arrived: c2 resolves only through the cache by ID.
+	// The roster hasn't arrived: c2 resolves only through the cache by ID. The
+	// others count once a list can show them.
 	_, tt, _, _ := captainRow(t, protocol.ThreadStatusIdle, nil, loaded, nil)
-	if got := capSubtitle(t, tt); got != "3 crew · 1 working" {
-		t.Fatalf("subtitle = %q, want %q", got, "3 crew · 1 working")
+	if got := capSubtitle(t, tt); got != "1 crew · 1 working" {
+		t.Fatalf("subtitle = %q, want %q", got, "1 crew · 1 working")
 	}
 }
 
