@@ -168,7 +168,7 @@ func clearPendingSteerLocked(as *activeSession) {
 // armFollowUpLocked arms fu, starting its expiry timer once it can finish.
 func (e *Engine) armFollowUpLocked(as *activeSession, fu *followUpTurn) {
 	as.followUp = fu
-	fu.timer = time.AfterFunc(e.followUpWindow, func() { e.expireFollowUp(as, fu) })
+	fu.timer = e.afterFunc(e.followUpWindow, func() { e.expireFollowUp(as, fu) })
 }
 
 // defaultProviderTurnWatchdog is long enough for any real turn's first
@@ -192,7 +192,7 @@ func (e *Engine) armProviderTurnLocked(as *activeSession, now time.Time) {
 	e.followWaitLocked(as, fu)
 	as.runStopEpoch = epoch
 	as.followUp = fu
-	fu.timer = time.AfterFunc(e.turnStartWatch, func() {
+	fu.timer = e.afterFunc(e.turnStartWatch, func() {
 		as.mu.Lock()
 		if as.followUp != fu || fu.opening {
 			as.mu.Unlock()

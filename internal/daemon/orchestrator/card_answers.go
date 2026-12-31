@@ -197,7 +197,7 @@ func (e *Engine) cardAnsweredLocked(ctx context.Context, req protocol.RuntimeReq
 	}
 	switch state {
 	case store.AnswerAwaited:
-		time.AfterFunc(e.answerCollectGrace, func() { e.releaseAnswer(req) })
+		e.afterFunc(e.answerCollectGrace, func() { e.releaseAnswer(req) })
 	case store.AnswerOwed:
 		_, _ = e.deliverAnswersLocked(ctx, req.ThreadID, answerSteers)
 	}

@@ -103,3 +103,35 @@ func TestRestartHoldsTheUsersQueue(t *testing.T) {
 		})
 	}
 }
+
+// Pause after the drain has selected the message, just before it sends it.
+func TestDeletionWaitsForQueuedSend(t *testing.T) {
+	r := newCardRig(t, false)
+	if _, err := r.st.EnqueueMessage(t.Context(), protocol.QueuedMessage{ID: "queued", ThreadID: r.th.ID, Text: "next", StartedBy: protocol.RunByUser}); err != nil {
+		t.Fatal(err)
+	}
+	ready, send := make(chan bool, 1), make(chan struct{})
+	r.eng.drainNextQueued(r.th.ID, "", "", 0, false, func(found bool) { ready <- found; <-send })
+	if !<-ready {
+		close(send)
+		t.Fatal("did not select the queued message")
+	}
+	done := make(chan error, 1)
+	go func() { _, err := r.eng.ShutdownForDeletion(context.Background()); done <- err }()
+	<-r.eng.closing
+	select {
+	case err := <-done:
+		close(send)
+		r.eng.threadLocks.Lock(r.th.ID)()
+		t.Fatalf("close returned with a queued send still in progress: %v", err)
+	case <-time.After(150 * time.Millisecond):
+		close(send)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	queue, err := r.st.ListQueuedMessages(t.Context(), r.th.ID)
+	if err != nil || len(queue) != 1 || queue[0].ID != "queued" {
+		t.Fatalf("queue after close: %+v, %v", queue, err)
+	}
+}

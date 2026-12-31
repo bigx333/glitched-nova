@@ -104,7 +104,7 @@ func (e *Engine) poolChangedLocked(as *activeSession, shared bool) func() {
 	now := e.nowFn()
 	if wait := 5*time.Second - now.Sub(p.previous); wait > 0 {
 		var timer *time.Timer
-		timer = time.AfterFunc(wait, func() {
+		timer = e.afterFunc(wait, func() {
 			as.mu.Lock()
 			if as.closed || as.activeRunID != runID || p.pending != timer {
 				as.mu.Unlock()

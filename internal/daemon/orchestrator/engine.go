@@ -1039,6 +1039,22 @@ func (e *Engine) StartEffectWorkers(ctx context.Context) {
 	go e.compactLoop(wctx)
 }
 
+// Timers can fire after the last worker exits. Register a firing callback
+// under the same lock shutdown takes after closing admission and before Wait.
+func (e *Engine) afterFunc(wait time.Duration, fn func()) *time.Timer {
+	return time.AfterFunc(wait, func() {
+		e.lanesMu.Lock()
+		if e.closed.Load() {
+			e.lanesMu.Unlock()
+			return
+		}
+		e.workersWG.Add(1)
+		e.lanesMu.Unlock()
+		defer e.workersWG.Done()
+		fn()
+	})
+}
+
 // Shutdown gracefully terminates all active sessions, writes shutdown markers
 // to RunJournal, stops EffectWorkers, and closes the realtime hubs.
 func (e *Engine) Shutdown(ctx context.Context) error {
@@ -1127,6 +1143,9 @@ func (e *Engine) shutdown(ctx context.Context, interrupted *[]protocol.Thread) e
 	select {
 	case <-done:
 	case <-ctx.Done():
+		if interrupted != nil {
+			listErr = ctx.Err()
+		}
 	}
 
 	if j := e.store.Journal(); j != nil {
@@ -3300,7 +3319,7 @@ func (e *Engine) wakeLane(threadID string) {
 
 	e.lanesMu.Lock()
 	ctx := e.workersCtx
-	if ctx == nil {
+	if ctx == nil || e.closed.Load() {
 		e.lanesMu.Unlock()
 		return
 	}
@@ -4578,7 +4597,8 @@ func (e *Engine) pumpSessionEvents(as *activeSession) {
 				}
 				groups[notification] = append(groups[notification], st)
 			}
-			go func(threadID string) {
+			threadID := as.threadID
+			e.workersWG.Go(func() {
 				e.deliverAnswers(context.Background(), threadID, answerSteers)
 				for _, notification := range []bool{false, true} {
 					text, attIDs := combineSteers(groups[notification])
@@ -4594,7 +4614,7 @@ func (e *Engine) pumpSessionEvents(as *activeSession) {
 				for _, id := range news {
 					e.newsNotSteered(threadID, id, stopEpoch)
 				}
-			}(as.threadID)
+			})
 		}
 	}
 }
@@ -5397,12 +5417,12 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		as.mu.Unlock()
 		requeue := func() {
 			if news {
-				go e.newsNotSteered(as.threadID, st.ID, stopEpoch)
+				e.workersWG.Go(func() { e.newsNotSteered(as.threadID, st.ID, stopEpoch) })
 				return
 			}
 			if answer {
 				if !stopped {
-					go e.deliverAnswers(context.Background(), as.threadID, answerWaits)
+					e.workersWG.Go(func() { e.deliverAnswers(context.Background(), as.threadID, answerWaits) })
 				}
 				return
 			}
@@ -5416,10 +5436,10 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 			requeue()
 		default:
 			// The drain waits on the thread lock; the pump must not.
-			go func() {
+			e.workersWG.Go(func() {
 				<-dequeued
 				requeue()
-			}()
+			})
 		}
 
 	case provider.EventUsageUpdate:
@@ -6215,7 +6235,7 @@ func (e *Engine) finishSettledRun(ctx context.Context, as *activeSession, thread
 		dequeued()
 	}
 	if drain && (runStatus == protocol.RunStatusFailed || runStatus == protocol.RunStatusAborted) {
-		go e.deliverAnswers(context.Background(), as.threadID, answerSteers)
+		e.workersWG.Go(func() { e.deliverAnswers(context.Background(), as.threadID, answerSteers) })
 	}
 	e.runFinished()
 }
@@ -6251,7 +6271,7 @@ func (e *Engine) releaseQueue(ctx context.Context, threadID string) {
 // of the thread lock.
 func (e *Engine) drainNextQueued(threadID, projectID, afterRunID string, runStopEpoch uint64, managedSubagent bool, done func(drained bool)) {
 	drained := e.endTurn(threadID)
-	go func() {
+	e.workersWG.Go(func() {
 		ctx := context.Background()
 		defer e.threadLocks.Lock(threadID)()
 		defer drained()
@@ -6292,11 +6312,11 @@ func (e *Engine) drainNextQueued(threadID, projectID, afterRunID string, runStop
 		if done != nil {
 			done(next != nil || told)
 		}
-		if next == nil {
+		if next == nil || e.closed.Load() {
 			return
 		}
 		e.sendQueuedLocked(ctx, projectID, *next)
-	}()
+	})
 }
 
 // sendQueuedLocked sends the next message of a queue whose thread has no turn.
@@ -6748,7 +6768,7 @@ func (e *Engine) refuseStartLocked(ctx context.Context, threadID string) error {
 	}
 	e.noteStoppedRun(threadID, thread.ActiveRunID)
 	if res.TookStart {
-		go e.unsentEnded(thread, end.Status) // Its hooks may need the lock.
+		e.workersWG.Go(func() { e.unsentEnded(thread, end.Status) }) // Its hooks may need the lock.
 	}
 	return nil
 }
@@ -7056,7 +7076,7 @@ func (e *Engine) failRunImmediately(ctx context.Context, thread protocol.Thread,
 	if errMsgID != "" && hintOp != "" {
 		e.EmitHint(ctx, protocol.TableMessages, hintOp, errMsgID, scopes)
 	}
-	go e.deliverAnswers(context.Background(), thread.ID, answerSteers)
+	e.workersWG.Go(func() { e.deliverAnswers(context.Background(), thread.ID, answerSteers) })
 }
 
 // startFailed ends a run whose session couldn't start, which is no error if the
