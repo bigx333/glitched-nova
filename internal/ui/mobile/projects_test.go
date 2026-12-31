@@ -71,8 +71,8 @@ func TestProjectSettingsOnThePhone(t *testing.T) {
 	}
 }
 
-// Adding a project opens it, and leaves the next new chat as it was. If it
-// takes longer than the sheet is open, no other sheet gets it.
+// Adding a project opens it, and the next new chat starts in it. If it takes
+// longer than the sheet is open, no other sheet gets it, nor the next chat.
 func TestAddProjectFromTheSettings(t *testing.T) {
 	for _, late := range []bool{false, true} {
 		st, sh, tt := navPhone(t)
@@ -103,7 +103,11 @@ func TestAddProjectFromTheSettings(t *testing.T) {
 		if sh.Page != want || sh.ProjectSheetOpen != late || sh.addingProject {
 			t.Errorf("late %v: on %+v, sheet %v", late, sh.Page, sh.ProjectSheetOpen)
 		}
-		if sh.DraftHostID != "host-x" || sh.DraftProjectID != "proj-1" {
+		host, project := "", "new"
+		if late {
+			host, project = "host-x", "proj-1"
+		}
+		if sh.DraftHostID != host || sh.DraftProjectID != project {
 			t.Errorf("late %v: the new chat is on %q in %q", late, sh.DraftHostID, sh.DraftProjectID)
 		}
 	}

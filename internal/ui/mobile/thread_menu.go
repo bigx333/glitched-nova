@@ -156,8 +156,7 @@ func threadMenuRows(st *state.AppState, s *Shell, th protocol.Thread) []threadMe
 			rows = append(rows, threadMenuRow{key: "launch", title: "Retry", svg: theme.GlitchedSVG("undo"), do: pl.RetryFn})
 		}
 		return append(rows, threadMenuRow{key: "dismiss", title: "Delete", icon: "xmark", do: func() {
-			st.DismissPendingLaunch(id)
-			gone()
+			s.dismissLaunch(st, id, captain)
 		}})
 	}
 

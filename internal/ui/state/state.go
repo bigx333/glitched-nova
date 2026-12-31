@@ -300,6 +300,8 @@ type AppState struct {
 	Tabs         []Tab
 	ActiveTabID  string
 	LastThreadID string // thread context for pages such as Drive
+	reopened     []string // Threads of the last start's tabs that no list had yet.
+	reopenedLate bool     // Their pages no longer wait for the hub.
 	ClosedTabs   []Tab
 
 	// Left Sidebar
@@ -321,7 +323,13 @@ type AppState struct {
 	// goroutine and hands the result back through it.
 	asyncDispatch func(func())
 
-	pendingComposerFocusThreadID string
+	keyboard   keyboardAsk
+	byKeyboard bool // see ByKeyboard
+	// Typing reports whether the user is in a field that takes text.
+	Typing func() bool
+
+	addedProject   string // see ComposeInProject
+	projectAdded   bool   // and the composer that shows has yet to take it
 
 	// Per-Thread Tiling Tree Layouts
 	Layouts map[string]*ThreadLayout
@@ -408,7 +416,6 @@ type AppState struct {
 	// pendingChatQuotes holds "Add to chat" text per thread ("" = Home), see AddToChat.
 	pendingChatQuotes       map[string][]ChatQuote
 	pendingShellCommands    map[shellCommandKey]string
-	shellWantsFocus shellCommandKey
 	PreviewURLs                map[string]string
 	VisualArtifacts            map[string]protocol.VisualArtifact
 	VisualSidePaneIDs          map[string]string
@@ -2067,6 +2074,9 @@ func (s *AppState) CompletePendingLaunch(pendingID string, real protocol.Thread)
 	}
 	if s.LastThreadID == pendingID {
 		s.LastThreadID = real.ID
+	}
+	if r := s.ActiveRoute(); r.Kind == RouteThread && r.ID == real.ID {
+		s.askKeyboardFor(r) // Its view is made anew.
 	}
 	s.Touch(DomainThreads, DomainMessages, DomainNav, DomainTiles)
 }

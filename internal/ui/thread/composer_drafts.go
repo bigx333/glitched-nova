@@ -197,10 +197,11 @@ func (cs *composerState) moveDraft(st *state.AppState, how draftMove) {
 	st.SetDraft(from.hub, to, d)
 }
 
-// resume takes over where the new thread of d was to run, once that can be told.
-func (cs *composerState) resume(d state.ComposerDraft, projectID string) {
-	if cs.pendingStart = d.Start; d.Start == nil && projectID != "" {
-		cs.pendingStart = &protocol.ThreadCreateParams{ProjectID: projectID}
+// resume takes over where the new thread of d was to run, or else start, once
+// that can be told.
+func (cs *composerState) resume(d state.ComposerDraft, start *protocol.ThreadCreateParams) {
+	if cs.pendingStart = d.Start; d.Start == nil && start != nil && start.ProjectID != "" {
+		cs.pendingStart = start
 	}
 }
 

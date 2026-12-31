@@ -1822,6 +1822,7 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 			st.ShowCaptains(snap.captains)
 			st.UnrecordedCaptains = snap.unrecorded
 		}
+		b.askReopened(ctx, st, cli)
 		if snap.hasStates {
 			st.SetIssueStates(snap.issueStates)
 		}
@@ -4000,6 +4001,32 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// askReopened asks the hub about the threads of reopened tabs that its lists don't
+// have, and closes the tabs of those that are gone.
+func (b *clientBackend) askReopened(ctx context.Context, st *state.AppState, cli *client.Client) {
+	ids := st.ReopenedUnlisted()
+	epoch := st.HubEpoch()
+	for _, id := range ids {
+		go func() {
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 25*time.Second)
+			defer cancel()
+			th, err := cli.ThreadGet(ctx, id)
+			b.dispatchUI(st, func() {
+				var rpcErr *protocol.RPCError
+				switch {
+				case st.HubEpoch() != epoch:
+				case err == nil && th != nil:
+					st.ReopenedIs(*th)
+				case errors.As(err, &rpcErr) && rpcErr.Code == protocol.ErrCodeNotFound:
+					st.RemoveThread(id)
+				default:
+					st.ReopenedNoAnswer(id)
+				}
+			})
+		}()
+	}
 }
 
 func syncOpenTabTitles(st *state.AppState) bool {

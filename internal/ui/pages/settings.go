@@ -517,7 +517,7 @@ func settingsSectionSubtitle(section string) string {
 	case "instructions":
 		return "Global AGENTS.md / CLAUDE.md instructions prepended before the first turn."
 	case "threads":
-		return "Automatic title generation, idle archival policy, and subagent concurrency."
+		return "How threads open and get their titles."
 	case "git":
 		return "GPG signing, branch prefixes, and PR defaults."
 	case "issue-states":
@@ -2811,6 +2811,13 @@ func (p *Pages) renderSettingsThreads(st *state.AppState, q func() string, pal *
 				return st.Preferences.SwitchExistingTab
 			}, func(v bool) {
 				st.Preferences.SwitchExistingTab = v
+			})
+		})
+		settingRowItem("th-titles", "Write thread titles", "A small model of the thread's own provider writes a short title from the first message of a new thread. Titles that you give are kept. When off, the title is the start of the message.", "title name rename thread automatic model haiku", q, pal, func() {
+			prefSwitch(st, "set-written-titles", "Write thread titles", func() bool {
+				return st.Preferences.WrittenTitlesEnabled()
+			}, func(v bool) {
+				st.Preferences.WrittenTitles = &v
 			})
 		})
 	})

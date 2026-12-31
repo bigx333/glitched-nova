@@ -145,6 +145,7 @@ func RootView(st *state.AppState, routes RouteRenderer) ui.Element {
 
 	c.Root().Style(s.Background(func() s.Color { return pal.Get().Chrome }))
 
+	st.Typing = c.FocusTakesText
 	root := ui.Column().Key("nova-shell-root").
 		Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(func() s.Color { return pal.Get().Chrome }))
 	theme.NoteGPU(root)
