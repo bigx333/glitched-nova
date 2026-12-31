@@ -264,7 +264,7 @@ func (hs *hostSecretStore) accepted(hostID, token string, how hosts.Clearance) e
 	case !proven && entry.Proves:
 		return hosts.ErrNotProven
 	case !proven && !known:
-		return errors.New("the login of the machine has just changed")
+		return hosts.ErrHostChanged
 	case !known || token == entry.Token && (entry.Proves || !proven):
 		return nil
 	}
@@ -307,21 +307,24 @@ func (hs *hostSecretStore) logins(hostID string) (saved, next string, proves boo
 	return entry.Token, entry.Next, entry.Proves, err
 }
 
-// settleSandboxToken finds out which token an old novad takes, and returns that. The
-// old one first: a late start can replace it with the next one, but not back.
-func (s *Server) settleSandboxToken(ctx context.Context, hostID string, at protocol.BootstrapConfig) (string, error) {
+// settleSandboxToken finds out which of a host's tokens an old novad takes, and
+// returns that. The old one first: a late start can replace it with the next one, but
+// not back.
+func (s *Server) settleSandboxToken(ctx context.Context, hostID string, at protocol.BootstrapConfig, saved, next string) (string, error) {
 	ep := sandbox.EndpointInfo{HTTPURL: at.HTTPURL, Headers: at.ExtraHeaders, TokenHeader: at.TokenHeader}
-	for i := range 2 {
+	for _, token := range []string{saved, next} {
 		// Right before the token goes out, with no question in between: a proof that
-		// came since novad said it is old ends the old way.
-		saved, next, proves, err := s.hostSecrets.logins(hostID)
+		// came since novad said it is old ends the old way, and so does a new login,
+		// which can be for another address.
+		savedNow, nextNow, proves, err := s.hostSecrets.logins(hostID)
 		if err == nil && proves {
 			err = hosts.ErrNotProven
+		} else if err == nil && (savedNow != saved || nextNow != next) {
+			err = hosts.ErrHostChanged
 		}
 		if err != nil {
 			return "", err
 		}
-		token := []string{saved, next}[i]
 		if token == "" {
 			continue // Asking without a login says nothing about the other token.
 		}

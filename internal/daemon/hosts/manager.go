@@ -59,6 +59,11 @@ var (
 	errMachineForgot = errors.New("hosts: the machine doesn't accept the hub's login any more; remove it and pair it again")
 	// errMoved indicates a peer whose login would go to a server that may be another machine.
 	errMoved = errors.New("hosts: the machine's address or headers changed, and the hub can't tell whether it is still the same machine; connect to it again if it is")
+	// ErrHostChanged indicates a machine that was given another address or login while
+	// a dial asked who is there. A new login may not go to the address from before.
+	ErrHostChanged = errors.New("hosts: the machine's address or login was changed while the hub connected; connect to it again")
+	// errOnlyLooked ends a change of a record without one.
+	errOnlyLooked = errors.New("hosts: nothing to save")
 	// ErrManagerClosed indicates the Manager has been closed.
 	ErrManagerClosed = errors.New("hosts: manager closed")
 )
@@ -92,9 +97,10 @@ type Config struct {
 	// notes such a proof for token. They have to be there if SecretSave is.
 	Logins      func(hostID string) (saved, next string, proves bool, err error)
 	LoginProven func(hostID, token string) error
-	// SettleToken returns the token that a novad takes which is too old for a proof.
-	// It fails with ErrNotProven if that host has proven that it knows one.
-	SettleToken func(ctx context.Context, hostID string, at protocol.BootstrapConfig) (string, error)
+	// SettleToken returns which of saved and next a novad takes that is too old for a
+	// proof. It sends one only while they are still the logins of that host, else it
+	// fails with ErrHostChanged, and with ErrNotProven if the host has given a proof.
+	SettleToken func(ctx context.Context, hostID string, at protocol.BootstrapConfig, saved, next string) (string, error)
 	// SandboxWaker returns what the wake changes in the host's record. The rest
 	// can have changed while it took its time.
 	SandboxWaker   func(ctx context.Context, host protocol.Host) (func(*protocol.Host), error)
@@ -641,7 +647,7 @@ func (m *Manager) TestHost(ctx context.Context, params protocol.HostTestParams) 
 	probeCtx, cancel := context.WithTimeout(ctx, m.probeTimeout)
 	defer cancel()
 
-	var host protocol.Host
+	var host, record protocol.Host
 	var token string
 	var extraHeaders map[string]string
 	var tokenHeader string
@@ -664,7 +670,7 @@ func (m *Manager) TestHost(ctx context.Context, params protocol.HostTestParams) 
 		if err != nil {
 			return protocol.HostTestResult{OK: false, Error: err.Error()}, err
 		}
-		host = loaded
+		host, record = loaded, loaded
 		_, extraHeaders, tokenHeader, _ = m.lookupSecret(host.ID, host)
 	}
 
@@ -740,7 +746,7 @@ func (m *Manager) TestHost(ctx context.Context, params protocol.HostTestParams) 
 	}
 
 	// Step 1: Who is there, and may it have a login? Nothing is sent before.
-	cfg, err := m.clearLogin(probeCtx, nil, host, protocol.BootstrapConfig{
+	cfg, err := m.clearLogin(probeCtx, nil, host, record, protocol.BootstrapConfig{
 		HTTPURL:         httpURL,
 		WSURL:           wsURL,
 		TokenHeader:     tokenHeader,
@@ -1035,7 +1041,7 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 		Scope:           protocol.ScopeFull,
 		ProtocolVersion: protocol.ProtocolVersion,
 	}
-	login, lerr := m.clearLogin(ctx, nil, host, route, "", false)
+	login, lerr := m.clearLogin(ctx, nil, host, host, route, "", false)
 	if lerr != nil {
 		return cleanupOnFailure(lerr)
 	}
@@ -1309,7 +1315,7 @@ func (m *Manager) redialConfig(ctx context.Context, pc *peerConn) (protocol.Boot
 	if err != nil {
 		return cfg, err
 	}
-	login, err := m.clearLogin(ctx, pc, host, cfg, "", false)
+	login, err := m.clearLogin(ctx, pc, host, host, cfg, "", false)
 	return login.BootstrapConfig, err
 }
 
@@ -1347,8 +1353,9 @@ type clearedLogin struct {
 // novad is too old for a proof and has never given one. typed is a login to use
 // instead of the saved ones. pc, if any, is the connection from before: over a new
 // route, only the same machine will do. With ask, an old novad has to say that it
-// takes the login. The addresses are then those that answered.
-func (m *Manager) clearLogin(ctx context.Context, pc *peerConn, host protocol.Host, cfg protocol.BootstrapConfig, typed string, ask bool) (login clearedLogin, err error) {
+// takes the login. The addresses are then those that answered. record is host as it
+// was saved, without what the user only tries out.
+func (m *Manager) clearLogin(ctx context.Context, pc *peerConn, host, record protocol.Host, cfg protocol.BootstrapConfig, typed string, ask bool) (login clearedLogin, err error) {
 	if pc.unsure(cfg) {
 		return login, errMoved
 	}
@@ -1358,14 +1365,13 @@ func (m *Manager) clearLogin(ctx context.Context, pc *peerConn, host protocol.Ho
 			return login, errMoved
 		}
 	}
-	tokens := []string{typed}
+	saved, next := typed, ""
 	if typed == "" {
-		saved, next, _, err := m.logins(host)
-		if err != nil {
+		if saved, next, _, err = m.logins(host); err != nil {
 			return login, err
 		}
-		tokens = []string{saved, next}
 	}
+	tokens := []string{saved, next}
 	tokens = slices.DeleteFunc(tokens, func(t string) bool { return t == "" })
 	web, socket := httpBase(cfg.HTTPURL), httpBase(cfg.WSURL)
 	at, health, latencyMs, how, err := m.askWho(ctx, host, cfg, web, &tokens)
@@ -1395,7 +1401,7 @@ func (m *Manager) clearLogin(ctx context.Context, pc *peerConn, host protocol.Ho
 			err = m.cfg.LoginProven(host.ID, cfg.Token)
 		}
 	case OldNovad:
-		cfg.Token, err = m.oldNovadsLogin(ctx, host, cfg, typed, ask)
+		cfg.Token, err = m.oldNovadsLogin(ctx, host, record, cfg, saved, next, typed != "", ask)
 	}
 	if err != nil {
 		return login, err
@@ -1455,18 +1461,48 @@ func (m *Manager) askWho(ctx context.Context, host protocol.Host, cfg protocol.B
 	return at, health, latencyMs, NoLogin, mismatch
 }
 
-// oldNovadsLogin is the login for a novad that is too old for a proof. Whether it may
-// have one is read together with that login: another dial can have had a proof since.
-func (m *Manager) oldNovadsLogin(ctx context.Context, host protocol.Host, at protocol.BootstrapConfig, typed string, ask bool) (string, error) {
-	saved, next, proves, err := m.logins(host)
-	if err == nil && !proves && typed == "" && (ask || next != "") && m.cfg.SettleToken != nil {
-		at.Token = ""
-		saved, err = m.cfg.SettleToken(ctx, host.ID, at)
+// oldNovadsLogin is the login for a novad that is too old for a proof: saved or next,
+// which are from before the hub asked at this address. What is saved by now only says
+// whether that may go, in one look at the login and the address: there can be a proof
+// since, or both can be for another machine.
+func (m *Manager) oldNovadsLogin(ctx context.Context, host, record protocol.Host, at protocol.BootstrapConfig, saved, next string, typed, ask bool) (string, error) {
+	if host.ID == "" {
+		return saved, nil
 	}
-	if proves || errors.Is(err, ErrNotProven) {
+	_, err := m.tryChangeHost(ctx, host.ID, func(now *protocol.Host) (func() error, error) {
+		savedNow, nextNow, proves, err := m.logins(*now)
+		switch {
+		case err != nil:
+			return nil, err
+		case proves:
+			return nil, ErrNotProven
+		case !typed && (savedNow != saved || nextNow != next || !sameWay(*now, record)),
+			host.Transport == protocol.HostTransportSSH && !m.sshTunnels.leadsTo(at.HTTPURL, *host.SSH):
+			return nil, ErrHostChanged
+		}
+		return nil, errOnlyLooked
+	})
+	if errors.Is(err, errOnlyLooked) {
+		err = nil
+		if !typed && (ask || next != "") && m.cfg.SettleToken != nil {
+			at.Token = ""
+			saved, err = m.cfg.SettleToken(ctx, host.ID, at, saved, next)
+		}
+	}
+	if errors.Is(err, ErrNotProven) {
 		return "", notProven(host)
 	}
-	return cmp.Or(typed, saved), err
+	if err != nil {
+		return "", err
+	}
+	return saved, nil
+}
+
+// sameWay reports whether two records of a host lead to the same machine.
+func sameWay(a, b protocol.Host) bool {
+	return a.Transport == b.Transport && a.Address == b.Address && a.HTTPURL == b.HTTPURL && a.WSURL == b.WSURL &&
+		a.TokenHeader == b.TokenHeader && maps.Equal(a.ExtraHeaders, b.ExtraHeaders) &&
+		(a.SSH == b.SSH || a.SSH != nil && b.SSH != nil && *a.SSH == *b.SSH)
 }
 
 func notProven(host protocol.Host) error {
@@ -1771,7 +1807,7 @@ func (m *Manager) CheckLogin(ctx context.Context, hostID string) error {
 	cfg, err := m.route(host) // An open connection can still use an older one.
 	if err == nil {
 		var login clearedLogin
-		if login, err = m.clearLogin(ctx, pc, host, cfg, "", true); err == nil && login.how == NoLogin {
+		if login, err = m.clearLogin(ctx, pc, host, host, cfg, "", true); err == nil && login.how == NoLogin {
 			err = ErrTokenRefused // A new one repairs that too.
 		}
 	}

@@ -105,6 +105,7 @@ type loginHub struct {
 	saved, next string
 	proves      bool
 	proven      func() // Called when the hub notes a proof.
+	asked       func() // Called once, before the hub reads the logins.
 	sent        []string
 	conns       context.Context
 	end         func()
@@ -120,13 +121,18 @@ func (h *loginHub) drop() {
 
 func newLoginHub(t *testing.T) *loginHub {
 	h := &loginHub{novad: startTestDaemon(t, "box")}
+	ssh := fakeSSH(t)
 	h.saved = h.novad.Tokens().Full
 	h.conns, h.end = context.WithCancel(context.Background())
 	var err error
-	h.Manager, err = hosts.NewManager(hosts.Config{LocalHostID: "hub", LocalHostName: "Hub",
+	h.Manager, err = hosts.NewManager(hosts.Config{LocalHostID: "hub", LocalHostName: "Hub", SSHTunnels: ssh,
 		Logins: func(string) (string, string, bool, error) {
 			h.mu.Lock()
 			defer h.mu.Unlock()
+			if first := h.asked; first != nil {
+				h.asked = nil
+				first()
+			}
 			return h.saved, h.next, h.proves, nil
 		},
 		LoginProven: func(string, string) error {
@@ -352,6 +358,91 @@ func TestAProofMeanwhileEndsTheOldWay(t *testing.T) {
 	if _, err := h.Connect(t.Context(), h.host.ID); !errors.Is(err, hosts.ErrNotProven) || len(h.logins()) != 0 {
 		t.Errorf("%v, %d logins", err, len(h.logins()))
 	}
+}
+
+// While a dial waits for the answer of an old novad, the user gives the machine another
+// login, for another address. The old address gets neither that nor a pending one.
+func TestANewLoginDoesNotGoToTheOldAddress(t *testing.T) {
+	for _, which := range []string{"saved", "next"} {
+		h := newLoginHub(t)
+		h.host.HTTPURL = h.at(t, func(w http.ResponseWriter, r *http.Request) bool {
+			if r.URL.Path != lifecycle.LoginProofPath {
+				return false
+			}
+			h.mu.Lock()
+			if which == "saved" {
+				h.saved = "made-up-login-elsewhere"
+			} else {
+				h.next = "made-up-login-elsewhere"
+			}
+			h.mu.Unlock()
+			http.NotFound(w, r)
+			return true
+		}).URL
+		h.add(t)
+		if _, err := h.Connect(t.Context(), h.host.ID); !errors.Is(err, hosts.ErrHostChanged) || len(h.logins()) != 0 {
+			t.Errorf("%s: %v, %d logins", which, err, len(h.logins()))
+		}
+	}
+}
+
+// The user changes address and login after a dial has read the address, but before it
+// reads the login. So it has the new login from the start.
+func TestALoginGoesOnlyWithItsAddress(t *testing.T) {
+	old := func(w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path == lifecycle.LoginProofPath {
+			http.NotFound(w, r)
+		}
+		return r.URL.Path == lifecycle.LoginProofPath
+	}
+	t.Run("another address", func(t *testing.T) {
+		h := newLoginHub(t)
+		h.host.HTTPURL = h.at(t, old).URL
+		h.add(t)
+		for use, dial := range map[string]func() error{
+			"connect": func() error { _, err := h.Connect(t.Context(), h.host.ID); return err },
+			"check":   func() error { return h.CheckLogin(t.Context(), h.host.ID) },
+			"test": func() error {
+				_, err := h.TestHost(t.Context(), protocol.HostTestParams{ID: h.host.ID})
+				return err
+			},
+		} {
+			if _, err := h.UpdateHost(t.Context(), protocol.HostUpdateParams{ID: h.host.ID, HTTPURL: &h.host.HTTPURL}); err != nil {
+				t.Fatal(err)
+			}
+			h.mu.Lock()
+			h.asked = func() {
+				elsewhere := "http://elsewhere.invalid"
+				if _, err := h.UpdateHost(t.Context(), protocol.HostUpdateParams{ID: h.host.ID, HTTPURL: &elsewhere}); err != nil {
+					t.Error(err)
+				}
+				h.saved = "made-up-login-elsewhere"
+			}
+			h.mu.Unlock()
+			if err := dial(); !errors.Is(err, hosts.ErrHostChanged) || len(h.logins()) != 0 {
+				t.Errorf("%s: %v, %d logins", use, err, len(h.logins()))
+			}
+		}
+	})
+	t.Run("the tunnel to the old one is still open", func(t *testing.T) {
+		h := newLoginHub(t)
+		h.host.Transport = protocol.HostTransportSSH
+		h.host.SSH = &protocol.HostSSHConfig{Target: "me@box.test", RemotePort: portOf(t, h.at(t, old).URL)}
+		h.add(t)
+		peer, err := h.PeerClient(t.Context(), h.host.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := h.UpdateHost(t.Context(), protocol.HostUpdateParams{ID: h.host.ID, SSH: &protocol.HostSSHConfig{Target: "me@elsewhere.test"}}); err != nil {
+			t.Fatal(err)
+		}
+		h.mu.Lock()
+		h.saved, h.sent = "made-up-login-elsewhere", nil
+		h.mu.Unlock()
+		if _, _, err := peer.DownloadAttachment(t.Context(), "made-up"); !errors.Is(err, hosts.ErrHostChanged) || len(h.logins()) != 0 {
+			t.Errorf("a file: %v, %d logins", err, len(h.logins()))
+		}
+	})
 }
 
 // The hub doesn't know yet who the machine is, and learns that from no impostor.

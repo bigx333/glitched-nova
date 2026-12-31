@@ -284,6 +284,28 @@ func BuildSSHArgs(socket string, cfg protocol.HostSSHConfig) []string {
 	return args
 }
 
+func withSSHDefaults(cfg protocol.HostSSHConfig) protocol.HostSSHConfig {
+	cfg.Target = strings.TrimSpace(cfg.Target)
+	cfg.IdentityFile = strings.TrimSpace(cfg.IdentityFile)
+	if cfg.RemotePort <= 0 {
+		cfg.RemotePort = DefaultRemoteNovadPort
+	}
+	return cfg
+}
+
+// leadsTo reports whether httpURL is the end of an open tunnel for cfg. After a
+// change of a machine's record, its tunnel is still the one from before.
+func (m *SSHTunnelManager) leadsTo(httpURL string, cfg protocol.HostSSHConfig) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, at := range m.tunnels {
+		if at.info.HTTPURL == httpURL {
+			return sameSSHConfig(at.cfg, withSSHDefaults(cfg))
+		}
+	}
+	return false
+}
+
 // Open establishes (or reuses an existing live) SSH loopback tunnel for hostID.
 // Disconnecting the tunnel kills only the local ssh process and leaves the remote
 // novad untouched (KeepRemoteAlive defaults to true).
@@ -299,11 +321,7 @@ func (m *SSHTunnelManager) Open(ctx context.Context, hostID string, cfg protocol
 		return TunnelInfo{}, err
 	}
 	asGiven := cfg
-	cfg.Target = strings.TrimSpace(cfg.Target)
-	cfg.IdentityFile = strings.TrimSpace(cfg.IdentityFile)
-	if cfg.RemotePort <= 0 {
-		cfg.RemotePort = DefaultRemoteNovadPort
-	}
+	cfg = withSSHDefaults(cfg)
 	// Default KeepRemoteAlive is always preserved; disconnecting a tunnel never kills remote novad.
 	keepRemoteAlive := true
 	if cfg.KeepRemoteAlive {

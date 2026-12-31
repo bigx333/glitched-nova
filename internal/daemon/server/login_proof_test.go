@@ -193,6 +193,33 @@ func TestAnOldNovadGetsNoLoginAfterAProof(t *testing.T) {
 	}
 }
 
+// The same while the hub asks an old novad which of two tokens it takes: after it has
+// refused the first one, another login is saved.
+func TestAnOldNovadGetsNoLoginThatIsSavedLater(t *testing.T) {
+	h := newTokenHub(t)
+	h.disconnect()
+	h.box.old.Store(true)
+	const next, newer = "made-up-next-token", "made-up-newer-token"
+	h.box.setToken(next)
+	h.save(savedToken{Token: h.old, Next: next})
+	var logins, others atomic.Int32
+	behind := h.box.proxy.Config.Handler
+	h.box.proxy.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if login := r.Header.Get("Authorization"); login != "" {
+			logins.Add(1)
+			if login != "Bearer "+h.old {
+				others.Add(1)
+			}
+			h.save(savedToken{Token: newer, Next: newer})
+		}
+		behind.ServeHTTP(w, r)
+	})
+	_, err := h.cli.HostConnect(t.Context(), h.hostID)
+	if err == nil || logins.Load() != 1 || others.Load() != 0 || h.saved() != (savedToken{Token: newer, Next: newer}) {
+		t.Errorf("%v, %d logins, %d of them later ones, or the wrong ones are saved", err, logins.Load(), others.Load())
+	}
+}
+
 // The hub has lost a sandbox's login, but novad there is well. A start sets it up again.
 func TestAStartRepairsALostLogin(t *testing.T) {
 	h := newTokenHub(t)

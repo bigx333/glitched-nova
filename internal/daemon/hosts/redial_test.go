@@ -155,7 +155,7 @@ func newMovingBox(t *testing.T, legacy bool) *movingBox {
 			}
 			return nil
 		},
-		SettleToken: func(_ context.Context, _ string, at protocol.BootstrapConfig) (string, error) {
+		SettleToken: func(_ context.Context, _ string, at protocol.BootstrapConfig, _, _ string) (string, error) {
 			b.mu.Lock()
 			defer b.mu.Unlock()
 			b.settledAt = at.HTTPURL
