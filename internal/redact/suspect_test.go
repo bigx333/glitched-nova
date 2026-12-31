@@ -44,7 +44,7 @@ func TestSuspect(t *testing.T) {
 		"API key: 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b":                         1,
 
 		"": 0,
-		"Replace `password: \"your password here\"` with a reference. Run curl -u \"$USER:$PASS\" or curl -u me:$PASS.": 0,
+		"Replace `password: \"your password here\"` with a reference. Run curl -u \"$USER:$PASS\" or curl -u me:$PASS, or clone https://me:$PASS@example.com/x.git.": 0,
 		"Run docker run -u 1000:1000 img, docker run --user app:app img and git push -u origin main.":                   0,
 		"Ports 48170 and 14817 are open.": 0,
 		"Review commit 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b, then `sha: 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b`.":                                                                 0,

@@ -17,7 +17,7 @@ type Suspicion struct {
 var (
 	// The forms of common keys and logins.
 	keyForms = regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY` +
-		`|://[^/\s:@]*:[^/\s@]+@` +
+		`|://[^/\s:@]*:[^/\s@$<{][^/\s@]*@` +
 		`|\bcurl\b(?:[^\n]|\\\n)*?\s(?:-u|--user)[ =]*["']?[^\s:"']*:[^\s"'$<{]` +
 		`|(?i:\b(?:bearer|basic)\s+[A-Za-z0-9._~+/=-]{16,})` +
 		`|\b(?:sk|pk|rk)[-_][A-Za-z0-9_-]{16,}` +
