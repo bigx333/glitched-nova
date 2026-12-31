@@ -159,6 +159,12 @@ type SessionRequest struct {
 	Speed             protocol.ModelSpeed      `json:"speed,omitempty"`
 	PermissionMode    protocol.PermissionMode  `json:"permissionMode,omitempty"`
 	SystemPrompt      string                   `json:"systemPrompt,omitempty"`
+	// Instructions is SystemPrompt in sections, and InstructionsTold what the
+	// conversation ProviderSessionID last got of them. A provider that keeps
+	// instructions in the conversation tells it of the changes, and sends an
+	// EventInstructionsTold once the conversation has them.
+	Instructions     []InstructionSection `json:"instructions,omitempty"`
+	InstructionsTold InstructionsTold     `json:"instructionsTold,omitempty"`
 	MCPConfigPath     string                   `json:"mcpConfigPath,omitempty"`
 	CodexMCPArgs      []string                 `json:"codexMcpArgs,omitempty"`
 	Skills            SessionSkills            `json:"skills,omitempty"`
@@ -250,6 +256,8 @@ const (
 	EventCompacted          AgentEventKind = "compacted"
 	EventBackgroundWork     AgentEventKind = "background_work"
 	EventPlanUpdated        AgentEventKind = "plan_updated"
+	// The conversation has the session's Instructions.
+	EventInstructionsTold AgentEventKind = "instructions_told"
 )
 
 // AgentEvent is the normalized event union emitted by all provider sessions.

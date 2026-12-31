@@ -3,8 +3,8 @@
 package main
 
 import (
-	"encoding/json"
 	"context"
+	"encoding/json"
 	"fmt"
 	"image/png"
 	"os"
@@ -154,6 +154,8 @@ func galleryScenes() []galleryScene {
 		{name: "chat-plan", setup: planScene("", "")},
 		{name: "chat-plan-approved", setup: planScene("allow", "")},
 		{name: "chat-plan-changes", setup: planScene("deny", "Leave the line numbers out, and scroll beyond 120 columns.")},
+		{name: "chat-answers", setup: answersScene(false)},
+		{name: "chat-answers-dismissed", setup: answersScene(true)},
 		{name: "chat-top", setup: chatScrolledUp(80)},
 		{name: "chat-code", setup: chatScrolledUp(3)},
 		{name: "chat-table", setup: chatScrolledUp(4)},
@@ -620,6 +622,25 @@ func planScene(decision, note string) func(*gallery) {
 		last := &msgs[len(msgs)-1]
 		last.Text = "I have read the code. This is the plan."
 		g.st.ActiveTurnItems[tid] = append(g.st.ActiveTurnItems[tid], protocol.TurnItem{ID: "ti-plan", ThreadID: tid, ToolCallID: "call-plan", Kind: protocol.TurnItemToolCall, Phase: phase, ToolName: protocol.ToolExitPlan, Meta: meta, CreatedAt: last.CreatedAt.Add(time.Second)})
+		openThread(tid)(g)
+	}
+}
+
+// answersScene has the user answer or dismiss questions of the agent.
+func answersScene(dismissed bool) func(*gallery) {
+	return func(g *gallery) {
+		tid := galleryChatThread
+		asked := protocol.AskedCall{Dismissed: dismissed, Asked: []protocol.AskedQuestion{{Question: "Which index should the sidebar use?"}, {Question: "What else belongs in this change?"}}}
+		if !dismissed {
+			asked.Asked[0].Answers = []string{"Partial index on active threads"}
+			asked.Asked[1].Answers = []string{"A test with 5,000 threads", "Keep the old index until the next release, so that a hub can go back"}
+		}
+		meta, _ := json.Marshal(asked)
+		g.st.ActiveRequests[tid] = nil
+		msgs := g.st.ActiveMessages[tid]
+		last := &msgs[len(msgs)-1]
+		last.Text = "I have read the code. Two things are for you to decide."
+		g.st.ActiveTurnItems[tid] = append(g.st.ActiveTurnItems[tid], protocol.TurnItem{ID: "ti-ask", ThreadID: tid, Kind: protocol.TurnItemToolCall, Phase: protocol.TurnPhaseDone, ToolName: protocol.ToolAskUser, Meta: meta, CreatedAt: last.CreatedAt.Add(time.Second)})
 		openThread(tid)(g)
 	}
 }

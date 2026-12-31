@@ -34,7 +34,7 @@ func renderPlanCard(st *state.AppState, s *Shell, threadID, key, itemID string) 
 			})
 		})
 		s.markdownView(func(o *markdown.Options) {
-			markdown.View(func() string { return card.Get().Plan }, o).Key("m-plan-md-" + key).Style(mygostyle.Width(mygostyle.Fill))
+			s.find.Mark(markdown.View(func() string { return card.Get().Plan }, o).Key("m-plan-md-"+key).Style(mygostyle.Width(mygostyle.Fill)), itemID, chat.FindText)
 		})
 		ui.DynamicOn(func() string { return card.Get().Note }, func(note string) {
 			if note == "" {
@@ -45,7 +45,7 @@ func renderPlanCard(st *state.AppState, s *Shell, threadID, key, itemID string) 
 					mygostyle.Background(func() mygostyle.Color { return theme.Current().Hover })).
 				Children(func() {
 					Label(Meta, chat.PlanYouAsked, theme.Roles.TextMuted)
-					Label(Body, note, theme.Roles.Text)
+					s.find.Mark(Label(Body, note, theme.Roles.Text), itemID, chat.FindNote)
 				})
 		})
 		ui.DynamicOn(func() string { return card.Get().Request.ID }, func(id string) {

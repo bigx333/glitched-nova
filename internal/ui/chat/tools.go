@@ -222,3 +222,29 @@ func CutTitle(v toolview.View, label func(string) ui.Element) {
 		label(v.Tail).Style(style.SingleLine(true), style.MaxWidth(style.Fill), style.NoShrink(true))
 	}
 }
+
+// ToolDetails returns what an opened call shows below its command: an edit, the
+// to-dos and the labelled lines, a line for each text in the order shown.
+func ToolDetails(v toolview.View) string {
+	var lines []string
+	if v.Old != "" || v.New != "" {
+		for _, part := range toolview.Diff(v.Old, v.New) {
+			lines = append(lines, part.Text)
+		}
+	}
+	for _, todo := range v.Todos {
+		lines = append(lines, todo.Text)
+	}
+	if len(v.Fields) > 0 {
+		lines = append(lines, fieldsText(v.Fields))
+	}
+	return strings.Join(lines, "\n")
+}
+
+func fieldsText(fields []toolview.Field) string {
+	lines := make([]string, 0, 2*len(fields))
+	for _, f := range fields {
+		lines = append(lines, f.Label, f.Value)
+	}
+	return strings.Join(lines, "\n")
+}

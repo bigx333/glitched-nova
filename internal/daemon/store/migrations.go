@@ -1435,6 +1435,11 @@ var schemaMigrations = []Migration{
 		},
 	},
 	{
+		Version:    42,
+		Name:       "instructions_told",
+		Statements: []string{`ALTER TABLE runs ADD COLUMN instructions_told TEXT`},
+	},
+	{
 		Version:    44,
 		Name:       "tool_input",
 		Statements: []string{`ALTER TABLE turn_items ADD COLUMN input_json TEXT NOT NULL DEFAULT ''`},

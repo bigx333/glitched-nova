@@ -1,8 +1,8 @@
 package mobile
 
 import (
-	"encoding/json"
 	"cmp"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"image/png"
@@ -745,7 +745,12 @@ func threadsScenes() []mobileScene {
 		scene("select", selected)
 		scene("captains", func(g *mobileGallery, _ *threadsUI) { g.tap("Agents"); g.sh.AgentsScroll.ScrollTo(0, 300) })
 		scene("more", func(g *mobileGallery, m *threadsUI) { selected(g, m); g.tap("More for selected") })
-		scene("filter", func(g *mobileGallery, m *threadsUI) { m.TagFilter.Set("g1"); m.FolderFilter.Set("f2"); g.settle(); g.tap("Filter · 2") })
+		scene("filter", func(g *mobileGallery, m *threadsUI) {
+			m.TagFilter.Set("g1")
+			m.FolderFilter.Set("f2")
+			g.settle()
+			g.tap("Filter · 2")
+		})
 		if w == galWidth {
 			scene("empty", func(_ *mobileGallery, m *threadsUI) { m.ViewTab.Set(threads.ViewPinned); m.Search.Set("zebra") })
 		}
@@ -1418,6 +1423,8 @@ func mobileGalleryScenes() []mobileScene {
 		{name: "chat-plan", setup: planScene("", "")},
 		{name: "chat-plan-approved", setup: planScene("allow", "")},
 		{name: "chat-plan-changes", setup: planScene("deny", "Leave the line numbers out, and scroll beyond 120 columns.")},
+		{name: "chat-answers", setup: answersScene(false)},
+		{name: "chat-answers-dismissed", setup: answersScene(true)},
 		{name: "needs-you-chat", setup: openChat(galClarify)},
 		{name: "toast", setup: func(g *mobileGallery) {
 			g.st.PushToast(state.ToastSuccess, "Settled. Provisionally.", "Per-token rate limiting moved to Settled.")
@@ -2629,6 +2636,25 @@ func planScene(decision, note string) func(*mobileGallery) {
 		last := &msgs[len(msgs)-1]
 		last.Text = "I have read the code. This is the plan."
 		g.st.ActiveTurnItems[tid] = append(g.st.ActiveTurnItems[tid], protocol.TurnItem{ID: "ti-plan", ThreadID: tid, ToolCallID: "call-plan", Kind: protocol.TurnItemToolCall, Phase: phase, ToolName: protocol.ToolExitPlan, Meta: meta, CreatedAt: last.CreatedAt.Add(time.Second)})
+		openChat(tid)(g)
+	}
+}
+
+// answersScene has the user answer or dismiss questions of the agent.
+func answersScene(dismissed bool) func(*mobileGallery) {
+	return func(g *mobileGallery) {
+		tid := galChat
+		asked := protocol.AskedCall{Dismissed: dismissed, Asked: []protocol.AskedQuestion{{Question: "Which index should the sidebar use?"}, {Question: "What else belongs in this change?"}}}
+		if !dismissed {
+			asked.Asked[0].Answers = []string{"Partial index on active threads"}
+			asked.Asked[1].Answers = []string{"A test with 5,000 threads", "Keep the old index until the next release, so that a hub can go back"}
+		}
+		meta, _ := json.Marshal(asked)
+		g.st.ActiveRequests[tid] = nil
+		msgs := g.st.ActiveMessages[tid]
+		last := &msgs[len(msgs)-1]
+		last.Text = "I have read the code. Two things are for you to decide."
+		g.st.ActiveTurnItems[tid] = append(g.st.ActiveTurnItems[tid], protocol.TurnItem{ID: "ti-ask", ThreadID: tid, Kind: protocol.TurnItemToolCall, Phase: protocol.TurnPhaseDone, ToolName: protocol.ToolAskUser, Meta: meta, CreatedAt: last.CreatedAt.Add(time.Second)})
 		openChat(tid)(g)
 	}
 }
