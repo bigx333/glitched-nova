@@ -1787,6 +1787,10 @@ type PortsProbeResult struct {
 
 // --- pr.* ---
 
+// CapabilityThreadPulls means pr.list follows PRListParams.ThreadID to
+// the machine that owns the worktree.
+const CapabilityThreadPulls = "thread-pulls"
+
 type PRListParams struct {
 	ThreadID  string    `json:"threadId,omitempty"` // same machine and worktree as pr.pushCreate
 	ProjectID string    `json:"projectId,omitempty"`

@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -17,6 +18,9 @@ func TestLostMachineReply(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	hub, cli := startInternalHub(t)
+	if info, err := cli.DaemonInfo(ctx); err != nil || !slices.Contains(info.Capabilities, protocol.CapabilityThreadPulls) {
+		t.Fatalf("hub didn't advertise thread pull requests: %v", err)
+	}
 	var writes, reads atomic.Int32
 	dir := t.TempDir()
 	url, token := startFakePeerWS(t, "worker", func(_ context.Context, req protocol.Request) (any, error) {
