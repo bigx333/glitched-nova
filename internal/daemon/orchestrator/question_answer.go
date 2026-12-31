@@ -70,18 +70,6 @@ func (e *Engine) questionAnswered(ctx context.Context, as *activeSession, req pr
 	e.publishToolActivity(ctx, shown.RunID, shown, now)
 }
 
-// asksNow reports whether the agent's own process waits for the answer to req.
-func (e *Engine) asksNow(req protocol.RuntimeRequest) bool {
-	as := e.liveSession(req.ThreadID)
-	if as == nil {
-		return false
-	}
-	as.mu.Lock()
-	defer as.mu.Unlock()
-	_, ok := as.requestNames[req.ID]
-	return ok
-}
-
 // hideAnswers has what the user said to the secret questions of req hidden
 // wherever the agent repeats it, until the daemon ends. Like any secret, it has
 // to be redact.MinLength long. The thread's lock is held.
@@ -93,7 +81,7 @@ func (e *Engine) hideAnswers(req protocol.RuntimeRequest, res protocol.RuntimeRe
 	for _, q := range req.Questions {
 		for _, v := range res.Answers[q.ID] {
 			if q.Secret && !slices.ContainsFunc(q.Options, func(o protocol.ClarifyOption) bool { return o.ID == v }) {
-				vals[fmt.Sprintf("hidden answer %d", len(vals)+1)] = v
+				vals[fmt.Sprintf("hidden answer %d", len(vals)+1)] = strings.TrimSpace(v)
 			}
 		}
 	}

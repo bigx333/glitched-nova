@@ -147,6 +147,12 @@ func (s *Shell) holdSecretAnswers() {
 func (s *Shell) takeovers(st *state.AppState, threadID string) (reqs []protocol.RuntimeRequest, at int) {
 	s.leaveTakeovers(st) // The chat can draw before the shell's own watch has run.
 	reqs = st.CardsAboveComposer(threadID)
+	for key, req := range s.secretCards {
+		if !slices.ContainsFunc(reqs, func(r protocol.RuntimeRequest) bool { return r.Key() == key }) { // It is closed.
+			s.forgetAnswers(req)
+			delete(s.secretCards, key)
+		}
+	}
 	if len(reqs) == 0 {
 		delete(s.TakeoverShown, threadID)
 		return nil, 0
@@ -497,9 +503,6 @@ func renderClarifyTakeover(st *state.AppState, s *Shell, p theme.Palette, thread
 			st.ResolveRequest(req, protocol.RuntimeRequestResolution{
 				Decision: "dismiss",
 			})
-			if req.AsksSecret() {
-				s.forgetAnswers(req)
-			}
 		}
 		confirmClarify := func() {
 			if !canConfirmFn() {
@@ -530,6 +533,9 @@ func renderClarifyTakeover(st *state.AppState, s *Shell, p theme.Palette, thread
 				if sig, ok := s.clarifyOtherSigs[dk]; ok && sig != nil {
 					if sv := strings.TrimSpace(sig.Peek()); sv != "" {
 						otherVal = sv
+						if qq.Secret { // A space can be a part of a password.
+							otherVal = sig.Peek()
+						}
 					}
 				}
 				if otherVal != "" && (s.ClarifyUseOther[dk] || len(vals) == 0) {

@@ -2157,9 +2157,15 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 	}
 
 	thread, _ := e.store.GetThread(ctx, existing.ThreadID)
-	gone := existing.AsksSecret() && !isDismissDecision(p.Resolution.Decision) && !e.asksNow(existing)
-	if gone { // Only the call that asked takes a secret: any other way would store it.
-		p.Resolution = protocol.RuntimeRequestResolution{Decision: "dismiss"}
+	gone := false
+	if existing.AsksSecret() && !isDismissDecision(p.Resolution.Decision) {
+		// Only the call that asked takes a secret: any other way would store it. So
+		// the agent has it first, or else the card closes without an answer.
+		ctx = context.WithoutCancel(ctx)
+		e.hideAnswers(existing, p.Resolution)
+		if gone = !e.deliverRequestResolution(ctx, existing.ThreadID, existing.ID, p.Resolution); gone {
+			p.Resolution = protocol.RuntimeRequestResolution{Decision: "dismiss"}
+		}
 	}
 	resCopy := existing.Shown(p.Resolution)
 
@@ -2301,17 +2307,6 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 		Resolution: resCopy,
 	})
 
-	effects := []store.EffectInput{{
-		ThreadID:    resolved.ThreadID,
-		Kind:        EffectRuntimeRequestRespond,
-		Payload:     effectRaw,
-		ReplaySafe:  false,
-		MaxAttempts: 1,
-		AvailableAt: now,
-	}}
-	if existing.AsksSecret() {
-		effects = nil // It has no answer for the agent. Only the call below does.
-	}
 	commit, err := e.commitAndPublish(ctx, store.CommitRequest{
 		CommandID:   commandID,
 		CommandType: command,
@@ -2340,7 +2335,16 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 			{ThreadID: resolved.ThreadID, RunID: resolved.RunID, EventType: string(protocol.RealtimeHint), Payload: threadHintRaw, OccurredAt: now},
 			{ThreadID: resolved.ThreadID, RunID: resolved.RunID, EventType: string(protocol.RealtimeDelta), Payload: deltaRaw, OccurredAt: now},
 		},
-		Effects: effects,
+		Effects: []store.EffectInput{
+			{
+				ThreadID:    resolved.ThreadID,
+				Kind:        EffectRuntimeRequestRespond,
+				Payload:     effectRaw,
+				ReplaySafe:  false,
+				MaxAttempts: 1,
+				AvailableAt: now,
+			},
+		},
 	}, func(events []store.StoredEvent) {
 		if len(events) >= 3 {
 			hint.Seq = events[0].Seq
@@ -2361,12 +2365,7 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 	e.answerAsk(resolved, dec == "allow")
 
 	// Deliver directly to the live session immediately as well (idempotent with effect worker).
-	answer := resCopy
-	if existing.AsksSecret() {
-		answer = p.Resolution
-		e.hideAnswers(existing, answer)
-	}
-	e.deliverRequestResolution(ctx, resolved.ThreadID, resolved.ID, answer)
+	e.deliverRequestResolution(ctx, resolved.ThreadID, resolved.ID, resCopy)
 	// Before the subagents' reports: the user goes first.
 	e.cardAnsweredLocked(ctx, resolved)
 	switch strings.ToLower(strings.TrimSpace(p.Resolution.Decision)) {
@@ -4425,6 +4424,10 @@ func redactAgentEvent(ev provider.AgentEvent, vals map[string]string) provider.A
 		}
 		cp.OutputPreview = secrets.RedactCut(cp.OutputPreview, vals)
 		cp.Error = secrets.RedactCut(cp.Error, vals)
+		cp.TouchedPaths = slices.Clone(cp.TouchedPaths)
+		for i, path := range cp.TouchedPaths {
+			cp.TouchedPaths[i] = secrets.Redact(path, vals)
+		}
 		ev.ToolCallUpdate = &cp
 	}
 	ev.BackgroundWork = slices.Clone(ev.BackgroundWork)
@@ -6332,12 +6335,12 @@ func (e *Engine) stopAndAwaitSettleLocked(ctx context.Context, threadID string) 
 	}
 }
 
-func (e *Engine) deliverRequestResolution(ctx context.Context, threadID, requestID string, resolution protocol.RuntimeRequestResolution) {
+func (e *Engine) deliverRequestResolution(ctx context.Context, threadID, requestID string, resolution protocol.RuntimeRequestResolution) bool {
 	e.sessionsMu.Lock()
 	as := e.sessions[threadID]
 	e.sessionsMu.Unlock()
 	if as == nil {
-		return
+		return false
 	}
 
 	as.mu.Lock()
@@ -6348,7 +6351,7 @@ func (e *Engine) deliverRequestResolution(ctx context.Context, threadID, request
 	sess := as.session
 	as.mu.Unlock()
 	if sess == nil || !ok {
-		return // not a question of this process, or answered already
+		return false // not a question of this process, or answered already
 	}
 	// The call may close once the agent has the answer.
 	e.planAnswered(ctx, as, req, resolution)
@@ -6362,9 +6365,15 @@ func (e *Engine) deliverRequestResolution(ctx context.Context, threadID, request
 			m["afterPlan"] = string(after)
 			return sess.RespondRequest(ctx, name, m)
 		})
-		return
+		return true
 	}
-	_ = sess.RespondRequest(ctx, name, m)
+	if err := sess.RespondRequest(ctx, name, m); err != nil {
+		if req.AsksSecret() {
+			e.questionAnswered(ctx, as, req, protocol.RuntimeRequestResolution{Decision: "dismiss"})
+		}
+		return false
+	}
+	return true
 }
 
 func (e *Engine) runCheckpointCapture(ctx context.Context, p checkpointCaptureEffectPayload) error {

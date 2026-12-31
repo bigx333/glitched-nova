@@ -51,6 +51,8 @@ func TestPhoneSecretAnswerIsNotKept(t *testing.T) {
 	sh.openThread(st, "t")
 	advanceFrames(tt, time.Second)
 	write()
+	tt.Type(" ") // A space can be a part of it.
+	tt.Frame()
 	tapByLabel(t, tt, "Confirm")
 	var got []protocol.RequestResolveParams
 	for end := time.Now().Add(3 * time.Second); len(got) == 0 && time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
@@ -59,7 +61,7 @@ func TestPhoneSecretAnswerIsNotKept(t *testing.T) {
 		got = append(got, be.resolved...)
 		be.mu.Unlock()
 	}
-	if len(got) != 1 || !slices.Equal(got[0].Resolution.Answers["pass"], []string{secret}) {
+	if len(got) != 1 || !slices.Equal(got[0].Resolution.Answers["pass"], []string{secret + " "}) {
 		t.Fatalf("%d answers", len(got))
 	}
 	if a := st.ActiveRequests["t"][0].Resolution.Answers["pass"]; !slices.Equal(a, []string{protocol.AnswerHidden}) {

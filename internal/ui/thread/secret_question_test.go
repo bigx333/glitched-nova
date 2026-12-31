@@ -69,7 +69,22 @@ func TestSecretAnswerIsNotKept(t *testing.T) {
 		t.Error("the draft stayed while the chat was left")
 	}
 
+	// Closed by the agent while another card is open, it forgets the draft too.
 	write(secret)
+	other := req
+	other.ID, other.Title, other.Questions = "r2", "Other", []protocol.ClarifyQuestion{{ID: "q", Prompt: "Which?", AllowOther: true}}
+	for _, reqs := range [][]protocol.RuntimeRequest{{req, other}, {other}, {req}} {
+		st.ActiveRequests["t"] = reqs
+		st.NoteRequestsChanged("t")
+		st.Touch(state.DomainData, state.DomainThreads)
+		tt.Frame()
+		tt.Frame()
+	}
+	if click("Show"); !masked() {
+		t.Error("the draft of a closed card stayed")
+	}
+
+	write(secret + " ") // A space can be a part of it.
 	click("Next question")
 	write("ada")
 	click("Previous") // It stays while the card is open.
@@ -79,7 +94,7 @@ func TestSecretAnswerIsNotKept(t *testing.T) {
 		tt.Frame()
 	}
 	got := answersOf(be)
-	if len(got) != 1 || !slices.Equal(got[0].Resolution.Answers["pass"], []string{secret}) || !slices.Equal(got[0].Resolution.Answers["who"], []string{"ada"}) {
+	if len(got) != 1 || !slices.Equal(got[0].Resolution.Answers["pass"], []string{secret + " "}) || !slices.Equal(got[0].Resolution.Answers["who"], []string{"ada"}) {
 		t.Fatalf("%d answers", len(got))
 	}
 	if a := st.ActiveRequests["t"][0].Resolution.Answers; a["pass"][0] != protocol.AnswerHidden || a["who"][0] != "ada" {

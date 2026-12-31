@@ -124,3 +124,39 @@ func TestSecretAnswerWithoutItsCallIsNotUsed(t *testing.T) {
 		t.Errorf("messages %+v, %v", msgs.Messages, err)
 	}
 }
+
+// The agent takes its question back just as the answer comes.
+func TestSecretAnswerToAQuestionTakenBackIsNotUsed(t *testing.T) {
+	ctx := t.Context()
+	eng, st, mock := newMockEngine(t, asksSecret())
+	th, err := st.CreateThread(ctx, protocol.ThreadCreateParams{Title: "T", ProviderID: provider.MockDriverID, ModelID: "mock-fast"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := openPlan(t, eng, st, th.ID)
+	as := eng.liveSession(th.ID)
+	as.mu.Lock()
+	as.requestNames[req.ID] = "taken back"
+	as.mu.Unlock()
+	got, answered, err := eng.AnswerRequest(ctx, "", protocol.RequestResolveParams{ID: req.ID, Resolution: secretAnswer})
+	if err != nil || answered || got.Status != protocol.RequestStatusDismissed {
+		t.Errorf("answered %v, %s, %v", answered, got.Status, err)
+	}
+	if _, asked := answersIn(t, st, th.ID); len(asked) != 1 || !asked[0].Dismissed {
+		t.Errorf("the chat has %+v", asked)
+	}
+	if n := len(mock.Sessions()[0].RecordedResolutions()); n != 0 {
+		t.Errorf("the agent got %d answers", n)
+	}
+	if th, _ := st.GetThread(ctx, th.ID); th.NeedsAttention || th.Status != protocol.ThreadStatusWorking {
+		t.Errorf("the thread is %s, needs attention %v", th.Status, th.NeedsAttention)
+	}
+}
+
+func TestSecretsInTouchedPathsAreHidden(t *testing.T) {
+	paths := []string{"notes/" + hiddenText + ".txt"}
+	ev := redactAgentEvent(provider.AgentEvent{ToolCallUpdate: &provider.ToolCallUpdateEvent{TouchedPaths: paths}}, map[string]string{"KEY": hiddenText})
+	if got := ev.ToolCallUpdate.TouchedPaths[0]; strings.Contains(got, hiddenText) || !strings.Contains(paths[0], hiddenText) {
+		t.Errorf("shown %q, the agent's own %q", got, paths[0])
+	}
+}

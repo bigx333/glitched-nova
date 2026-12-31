@@ -32,7 +32,7 @@ type takeoverUIState struct {
 	EnvReveals map[string]map[string]*ui.Signal[bool]
 
 	// SecretAnswers has the choices for secret questions, by request and question.
-	SecretAnswers map[string]*state.QuestionAnswer
+	SecretAnswers map[string]map[string]*state.QuestionAnswer
 
 	// AllFiles has the requests whose card shows all of their changes.
 	AllFiles map[string]*ui.Signal[bool]
@@ -94,21 +94,35 @@ func newTakeoverUIState() *takeoverUIState {
 		EnvReveals: make(map[string]map[string]*ui.Signal[bool]),
 		AllFiles:   make(map[string]*ui.Signal[bool]),
 
-		SecretAnswers: make(map[string]*state.QuestionAnswer),
+		SecretAnswers: make(map[string]map[string]*state.QuestionAnswer),
 	}
 }
 
 // answer returns the choice for q, a question of req. That for a secret one goes
-// with the stack, as credentials do.
+// with its card.
 func (ts *takeoverUIState) answer(draft *state.QuestionDraft, req protocol.RuntimeRequest, q protocol.ClarifyQuestion) *state.QuestionAnswer {
 	if !q.Secret {
 		return draft.Answer(q.ID)
 	}
-	key := req.Key() + "\x00" + q.ID
-	if ts.SecretAnswers[key] == nil {
-		ts.SecretAnswers[key] = state.NewQuestionAnswer()
+	of := ts.SecretAnswers[req.Key()]
+	if of == nil {
+		of = make(map[string]*state.QuestionAnswer)
+		ts.SecretAnswers[req.Key()] = of
 	}
-	return ts.SecretAnswers[key]
+	if of[q.ID] == nil {
+		of[q.ID] = state.NewQuestionAnswer()
+	}
+	return of[q.ID]
+}
+
+// forgetSecrets drops the choices for secret questions that are closed.
+func (ts *takeoverUIState) forgetSecrets(pending []protocol.RuntimeRequest) {
+	for key := range ts.SecretAnswers {
+		if !slices.ContainsFunc(pending, func(r protocol.RuntimeRequest) bool { return r.Key() == key }) {
+			delete(ts.SecretAnswers, key)
+			delete(ts.EnvReveals, key)
+		}
+	}
 }
 
 func (ts *takeoverUIState) allFiles(reqID string) *ui.Signal[bool] {
@@ -210,6 +224,7 @@ func renderTakeoverStack(st *state.AppState, threadID string, composerFocused fu
 		container.Children(func() {
 			ui.DynamicOn(func() takeoverViewKey {
 				pending := pendingFn()
+				ts.forgetSecrets(pending)
 				if len(pending) == 0 {
 					return takeoverViewKey{}
 				}
@@ -587,8 +602,11 @@ func renderClarifyTakeover(
 				}
 				a := ts.answer(draft, req, qq)
 				vals := slices.Clone(a.Selected.Peek())
-				otherTxt := strings.TrimSpace(a.Other.Peek())
-				if otherTxt != "" && (a.UseOther.Peek() || len(vals) == 0) {
+				otherTxt := a.Other.Peek()
+				if !qq.Secret { // A space can be a part of a password.
+					otherTxt = strings.TrimSpace(otherTxt)
+				}
+				if strings.TrimSpace(otherTxt) != "" && (a.UseOther.Peek() || len(vals) == 0) {
 					vals = append(vals, otherTxt)
 				}
 				answers[qq.ID] = vals
