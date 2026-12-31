@@ -434,27 +434,31 @@ func TestADraftForASandboxStaysWithItsProject(t *testing.T) {
 // The app opens on New thread before the hub has said that it no longer knows
 // the launch that a draft was for.
 func TestADraftOfAForgottenLaunchReachesTheOpenComposer(t *testing.T) {
-	for _, projects := range []bool{false, true} {
-		a := openDraftApp(t, map[string]state.ComposerDraft{"hub-1 pending-1": {Text: "and then"}}, projects)
-		a.write("typed")
-		a.st.ApplyLaunches(nil, time.Now())
-		a.st.Notify()
-		a.Frame()
-		if !projects {
-			a.holds("typed\n\nand then")
+	for _, listed := range []string{"projects later", "projects at once", "projects before"} {
+		t.Run(listed, func(t *testing.T) {
+			a := openDraftApp(t, map[string]state.ComposerDraft{"hub-1 pending-1": {Text: "and then"}}, listed == "projects before")
+			a.write("typed")
+			a.st.ApplyLaunches(nil, time.Now())
+			if listed == "projects before" {
+				a.Frame()
+				a.holds("typed")
+				a.open("th-1")
+				if d := a.st.Draft(state.NewThreadChat("")); d.Text != "and then" {
+					t.Errorf("it is gone: %+v", a.st.Drafts())
+				}
+				return
+			}
+			if listed == "projects later" {
+				a.Frame()
+				a.holds("typed\n\nand then")
+			}
 			hubWithThreads(a.st)
 			a.Frame()
 			a.holds("typed\n\nand then")
-			continue
-		}
-		a.holds("typed")
-		a.open("th-1")
-		found := false
-		for _, d := range a.st.Drafts() {
-			found = found || d.Text == "and then"
-		}
-		if !found {
-			t.Errorf("it is gone: %+v", a.st.Drafts())
-		}
+			a.open("th-1")
+			if d := a.st.Drafts(); len(d) != 1 || d["hub-1 "+state.NewThreadChat("p-a")].Text != "typed\n\nand then" {
+				t.Errorf("kept %+v", d)
+			}
+		})
 	}
 }

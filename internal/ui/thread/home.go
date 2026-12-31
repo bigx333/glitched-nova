@@ -160,6 +160,7 @@ func HomeView(st *state.AppState) ui.Element {
 			cs.resume(d, left)
 			cs.loadDraft(d)
 		}
+		cs.takeArrived(st) // before the draft goes to another project
 		if preHost := consumeHomeHostID(st); preHost != "" {
 			selectHomeHost(st, cs, preHost)
 		} else if hid := cs.HostID.Peek(); hid != "" && st.NormalizeLaunchHostID(hid) != hid {

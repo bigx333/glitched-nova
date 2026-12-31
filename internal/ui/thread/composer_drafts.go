@@ -110,21 +110,27 @@ func (cs *composerState) keepDraft(c *ui.Context, st *state.AppState) {
 	ui.Watch(func() uint64 {
 		return st.Track(state.DomainNav, state.DomainData) + sentThumbsRev.Get() + sentCardsRev.Get() + uint64(len(cs.Attachments.Get()))
 	}, func(_, _ uint64) {
-		atts := cs.Attachments.Peek()
-		if st.ActiveHub.Key() == cs.place.hub {
-			more := st.TakeArrived(cs.place.chat)
-			atts = slices.Concat(atts, composerFiles(more.Files))
-			if more.Text != "" {
-				cs.resetDraft(state.JoinDrafts(cs.Draft.Peek(), more.Text))
-			}
-			if len(more.Links) > 0 {
-				cs.LinkedThreads.Set(slices.Concat(cs.LinkedThreads.Peek(), more.Links))
-			}
-		}
-		if filled := withPreviews(c, st, atts); !slices.Equal(filled, cs.Attachments.Peek()) {
+		cs.takeArrived(st)
+		if filled := withPreviews(c, st, cs.Attachments.Peek()); !slices.Equal(filled, cs.Attachments.Peek()) {
 			cs.Attachments.Set(filled)
 		}
 	})
+}
+
+func (cs *composerState) takeArrived(st *state.AppState) {
+	if st.ActiveHub.Key() != cs.place.hub {
+		return
+	}
+	more := st.TakeArrived(cs.place.chat)
+	if more.Text != "" {
+		cs.resetDraft(state.JoinDrafts(cs.Draft.Peek(), more.Text))
+	}
+	if len(more.Links) > 0 {
+		cs.LinkedThreads.Set(slices.Concat(cs.LinkedThreads.Peek(), more.Links))
+	}
+	if len(more.Files) > 0 {
+		cs.Attachments.Set(slices.Concat(cs.Attachments.Peek(), composerFiles(more.Files)))
+	}
 }
 
 func withPreviews(c *ui.Context, st *state.AppState, atts []composerAttachment) []composerAttachment {
