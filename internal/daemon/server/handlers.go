@@ -794,6 +794,7 @@ func (s *Server) handleImportRPC(ctx context.Context, req protocol.Request) (any
 			s.importCandidates[c.ID] = c
 		}
 		s.importMu.Unlock()
+		s.engine.RedactImportCandidates(cands)
 		return protocol.ImportScanResult{Candidates: cands}, nil
 
 	case protocol.MethodImportRun:
@@ -833,13 +834,14 @@ func (s *Server) handleImportRPC(ctx context.Context, req protocol.Request) (any
 				}
 			}
 
+			s.engine.RedactImport(parsed)
 			th, terr := s.store.CreateThread(ctx, protocol.ThreadCreateParams{
 				Kind:         protocol.ThreadKindThread,
 				ProjectID:    projectID,
 				Title:        parsed.Thread.Title,
 				ProviderID:   parsed.Thread.ProviderID,
 				ModelID:      parsed.Thread.ModelID,
-				WorktreePath: cand.ProjectPath,
+				WorktreePath: parsed.Thread.WorktreePath,
 				WorktreeMode: "checkout",
 			})
 			if terr != nil {
@@ -857,9 +859,16 @@ func (s *Server) handleImportRPC(ctx context.Context, req protocol.Request) (any
 					failed = err
 				}
 			}
-			for _, it := range parsed.TurnItems {
-				it.ID, it.ThreadID, it.MessageID = "item_"+uuid.NewString(), th.ID, newIDs[it.MessageID]
-				if _, err := s.store.UpsertTurnItem(ctx, it); err != nil {
+			for i, call := range parsed.TurnItems {
+				it := protocol.TurnItem{
+					ID: "item_" + uuid.NewString(), ThreadID: th.ID, MessageID: newIDs[call.MessageID],
+					RunID: call.RunID, Ordinal: i, Kind: call.Kind, Phase: call.Phase,
+					ToolCallID: call.ToolCallID, ToolName: call.ToolName, Title: call.Title,
+					InputSummary: call.InputSummary, TouchedPaths: call.TouchedPaths,
+					OutputPreview: call.OutputPreview, Error: call.Error,
+					CreatedAt: call.CreatedAt, UpdatedAt: call.UpdatedAt,
+				}
+				if _, err := s.store.UpsertToolCall(ctx, it, call.InputJSON); err != nil {
 					failed = err
 				}
 			}
@@ -867,7 +876,7 @@ func (s *Server) handleImportRPC(ctx context.Context, req protocol.Request) (any
 				res.Errors = append(res.Errors, fmt.Sprintf("%s is missing some of its messages: %v", cid, failed))
 			}
 			importedIDs[cand.ID] = true
-			importedIDs[cand.SourcePath] = true
+			importedIDs[parsed.Candidate.SourcePath] = true
 			s.saveImportedSet(ctx, importedIDs) // one by one, in case Nova ends
 			res.ImportedCount++
 			res.ThreadIDs = append(res.ThreadIDs, th.ID)

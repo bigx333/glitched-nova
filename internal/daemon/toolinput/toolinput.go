@@ -79,7 +79,6 @@ func ofSearch(name string, v any) string {
 func Filter(toolName string, mcp bool, input, summary string) (string, string) {
 	name := bareName(toolName)
 	mcp = mcp || name == "tool_call" || strings.Contains(toolName, "__")
-	raw := strings.HasPrefix(strings.TrimSpace(summary), "{")
 	if Typing(toolName) {
 		return "", ""
 	}
@@ -96,14 +95,17 @@ func Filter(toolName string, mcp bool, input, summary string) (string, string) {
 		if main := firstText(v, MainKeys); main != "" && !mcp {
 			return input, cut(main, maxSummary)
 		}
-		if mcp || raw {
+		if mcp || beginsAsJSON(summary) {
 			summary = fit(v, maxSummary)
 		}
 		return input, summary
 	case input != "" && mcp:
 		return "", "" // Not all of it is there, and it may be about to tell a secret.
-	case input == "" && raw:
+	case input == "" && strings.HasPrefix(strings.TrimSpace(summary), "{"):
 		return "", "" // The adapter cut it before its secrets were hidden.
+	}
+	if input == "" {
+		summary = cut(summary, maxSummary)
 	}
 	return input, summary
 }

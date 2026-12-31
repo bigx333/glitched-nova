@@ -29,14 +29,14 @@ type ImporterOptions struct {
 	Limit       int             // optional max candidates returned
 }
 
-// ImportedSession holds a fully normalized local CLI session ready to persist
-// into Nova's local SQLite store.
+// ImportedSession holds a local CLI session. Keep the text and arguments whole
+// until the daemon has hidden credentials, before making previews or storing it.
 type ImportedSession struct {
 	Candidate         protocol.ImportCandidate `json:"candidate"`
 	ProviderSessionID string                   `json:"providerSessionId"`
 	Thread            protocol.Thread          `json:"thread"`
 	Messages          []protocol.Message       `json:"messages"`
-	TurnItems         []protocol.TurnItem      `json:"turnItems"`
+	TurnItems         []ImportedToolCall       `json:"turnItems"`
 }
 
 // Importer discovers and parses local Claude Code (~/.claude/projects) and
@@ -171,7 +171,7 @@ func (imp *Importer) inspectFile(ctx context.Context, source, path string, modTi
 }
 
 // ParseSession parses a discovered Claude Code or Codex JSONL session file into
-// a normalized Thread, Messages, and TurnItems ready for local SQLite persistence.
+// a thread, messages and calls for the daemon to redact and store.
 func (imp *Importer) ParseSession(ctx context.Context, candidate protocol.ImportCandidate) (*ImportedSession, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -255,7 +255,7 @@ func parseClaudeSessionFile(ctx context.Context, path string, fallbackTime time.
 		firstTime time.Time
 		lastTime  time.Time
 		messages  []protocol.Message
-		turnItems []protocol.TurnItem
+		turnItems []ImportedToolCall
 		itemByID  = make(map[string]int)
 		nonSide   int
 	)
@@ -311,11 +311,11 @@ func parseClaudeSessionFile(ctx context.Context, path string, fallbackTime time.
 					text, toolResults := parseClaudeUserMessage(rec.Message)
 					for _, tr := range toolResults {
 						if idx, ok := itemByID[tr.ToolUseID]; ok {
-							turnItems[idx].OutputPreview = truncatePreview(tr.Output, 500)
+							turnItems[idx].OutputPreview = tr.Output
 							turnItems[idx].UpdatedAt = ts
 							if tr.IsError {
 								turnItems[idx].Phase = protocol.TurnPhaseFailed
-								turnItems[idx].Error = truncatePreview(tr.Output, 500)
+								turnItems[idx].Error = tr.Output
 							} else {
 								turnItems[idx].Phase = protocol.TurnPhaseDone
 							}
@@ -351,29 +351,10 @@ func parseClaudeSessionFile(ctx context.Context, path string, fallbackTime time.
 					if msgID == "" {
 						msgID = "msg_" + uuid.NewString()
 					}
-					for _, tu := range tools {
-						itemID := tu.ID
-						if itemID == "" {
-							itemID = "item_" + uuid.NewString()
-						}
-						item := protocol.TurnItem{
-							ID:           itemID,
-							ThreadID:     threadID,
-							RunID:        runID,
-							MessageID:    msgID,
-							Ordinal:      len(turnItems),
-							Kind:         classifyToolKind(tu.Name),
-							Phase:        protocol.TurnPhaseDone,
-							ToolCallID:   itemID,
-							ToolName:     tu.Name,
-							Title:        tu.Name,
-							InputSummary: tu.InputSummary,
-							TouchedPaths: tu.TouchedPaths,
-							CreatedAt:    ts,
-							UpdatedAt:    ts,
-						}
-						itemByID[itemID] = len(turnItems)
-						turnItems = append(turnItems, item)
+					for _, call := range tools {
+						call.MessageID = msgID
+						itemByID[call.ItemID] = len(turnItems)
+						turnItems = append(turnItems, ImportedToolCall{call, runID, ts, ts})
 					}
 					if strings.TrimSpace(text) != "" || strings.TrimSpace(reasoning) != "" {
 						messages = append(messages, protocol.Message{
@@ -464,11 +445,33 @@ type parsedToolResult struct {
 	IsError   bool
 }
 
-type parsedToolUse struct {
-	ID           string
-	Name         string
-	InputSummary string
-	TouchedPaths []string
+// ImportedToolCall uses the same fields as a live call, with the original
+// session's run and timestamps.
+type ImportedToolCall struct {
+	ToolCallUpdateEvent
+	RunID     string    `json:"runId"`
+	CreatedAt time.Time `json:"createdAt"`
+	UpdatedAt time.Time `json:"updatedAt"`
+}
+
+func importedCall(id, name, input string) ToolCallUpdateEvent {
+	if id == "" {
+		id = "item_" + uuid.NewString()
+	}
+	summary := input
+	if summary == "" {
+		summary = name
+	}
+	var args map[string]any
+	if json.Unmarshal([]byte(input), &args) != nil && !json.Valid([]byte(input)) {
+		// Codex custom tools can take plain text instead of JSON.
+		input = ""
+	}
+	return ToolCallUpdateEvent{
+		ItemID: id, ToolCallID: id, ToolName: name, Title: name,
+		Kind: classifyToolKind(name), Phase: protocol.TurnPhaseDone,
+		InputSummary: summary, InputJSON: input, TouchedPaths: extractTouchedPaths(args),
+	}
 }
 
 func parseClaudeUserMessage(raw json.RawMessage) (string, []parsedToolResult) {
@@ -516,7 +519,7 @@ func parseClaudeUserMessage(raw json.RawMessage) (string, []parsedToolResult) {
 	return strings.Join(textParts, "\n"), results
 }
 
-func parseClaudeAssistantMessage(raw json.RawMessage) (text, reasoning, model string, usage *protocol.TokenUsage, tools []parsedToolUse) {
+func parseClaudeAssistantMessage(raw json.RawMessage) (text, reasoning, model string, usage *protocol.TokenUsage, tools []ToolCallUpdateEvent) {
 	if len(raw) == 0 {
 		return "", "", "", nil, nil
 	}
@@ -562,14 +565,7 @@ func parseClaudeAssistantMessage(raw json.RawMessage) (text, reasoning, model st
 				thinkParts = append(thinkParts, b.Thinking)
 			}
 		case "tool_use":
-			var inputMap map[string]any
-			_ = json.Unmarshal(b.Input, &inputMap)
-			tools = append(tools, parsedToolUse{
-				ID:           b.ID,
-				Name:         b.Name,
-				InputSummary: summarizeToolInput(b.Name, inputMap, string(b.Input)),
-				TouchedPaths: extractTouchedPaths(inputMap),
-			})
+			tools = append(tools, importedCall(b.ID, b.Name, string(b.Input)))
 		}
 	}
 	return joinParagraphs(textParts), joinParagraphs(thinkParts), model, usage, tools
@@ -618,7 +614,7 @@ func parseCodexSessionFile(ctx context.Context, path string, fallbackTime time.T
 		lastTime      time.Time
 		respMessages  []protocol.Message
 		eventMessages []protocol.Message
-		turnItems     []protocol.TurnItem
+		turnItems     []ImportedToolCall
 		itemByCallID  = make(map[string]int)
 		pendingReason strings.Builder
 	)
@@ -764,36 +760,17 @@ func parseCodexSessionFile(ctx context.Context, path string, fallbackTime time.T
 							if callID == "" {
 								callID = item.ID
 							}
-							if callID == "" {
-								callID = "item_" + uuid.NewString()
-							}
 							rawArgs := item.Arguments
 							if rawArgs == "" {
 								rawArgs = item.Input
 							}
-							var argMap map[string]any
-							_ = json.Unmarshal([]byte(rawArgs), &argMap)
-							ti := protocol.TurnItem{
-								ID:           callID,
-								ThreadID:     threadID,
-								RunID:        runID,
-								Ordinal:      len(turnItems),
-								Kind:         classifyToolKind(item.Name),
-								Phase:        protocol.TurnPhaseDone,
-								ToolCallID:   callID,
-								ToolName:     item.Name,
-								Title:        item.Name,
-								InputSummary: summarizeToolInput(item.Name, argMap, rawArgs),
-								TouchedPaths: extractTouchedPaths(argMap),
-								CreatedAt:    ts,
-								UpdatedAt:    ts,
-							}
-							itemByCallID[callID] = len(turnItems)
-							turnItems = append(turnItems, ti)
+							call := importedCall(callID, item.Name, rawArgs)
+							itemByCallID[call.ItemID] = len(turnItems)
+							turnItems = append(turnItems, ImportedToolCall{call, runID, ts, ts})
 
 						case "function_call_output", "custom_tool_call_output":
 							if idx, ok := itemByCallID[item.CallID]; ok {
-								turnItems[idx].OutputPreview = truncatePreview(item.Output, 500)
+								turnItems[idx].OutputPreview = item.Output
 								turnItems[idx].UpdatedAt = ts
 								turnItems[idx].Phase = protocol.TurnPhaseDone
 							}
@@ -992,6 +969,5 @@ func cleanTitle(s string) string {
 	if idx := strings.IndexByte(s, '\n'); idx >= 0 {
 		s = strings.TrimSpace(s[:idx])
 	}
-	s = strings.Join(strings.Fields(s), " ")
-	return truncatePreview(s, 80)
+	return strings.Join(strings.Fields(s), " ")
 }

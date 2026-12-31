@@ -149,3 +149,22 @@ func TestHeldOutputIsHiddenWhenTheCommandEnds(t *testing.T) {
 		t.Errorf("shows %q, %v", item.OutputPreview, err)
 	}
 }
+
+// A call can have private arguments even with an empty vault.
+func TestImportedToolInputWithoutKnownValues(t *testing.T) {
+	const typed = `{"text":"made-up-text"}`
+	const batch = `[{"token":"made-up-token","label":"keep"}]`
+	session := provider.ImportedSession{TurnItems: []provider.ImportedToolCall{
+		{ToolCallUpdateEvent: provider.ToolCallUpdateEvent{ToolName: "browser_type", InputJSON: typed, InputSummary: typed}},
+		{ToolCallUpdateEvent: provider.ToolCallUpdateEvent{ToolName: "batch", InputJSON: batch, InputSummary: batch}},
+	}}
+	var e Engine
+	e.RedactImport(&session)
+	if call := session.TurnItems[0]; call.InputJSON != "" || call.InputSummary != "" {
+		t.Error("kept typed input")
+	}
+	const want = `[{"token":"[hidden]","label":"keep"}]`
+	if call := session.TurnItems[1]; call.InputJSON != want || call.InputSummary != want {
+		t.Error("expected private fields to be hidden in the arguments and their summary")
+	}
+}

@@ -4509,6 +4509,15 @@ func incomplete(tc *provider.ToolCallUpdateEvent) bool {
 	return tc.Phase == protocol.TurnPhaseForming || tc.Formed
 }
 
+// prepareAgentEvent hides known values before filtering or shortening a call.
+// A tool can have private arguments even when there are no known values.
+func prepareAgentEvent(ev provider.AgentEvent, vals map[string]string) provider.AgentEvent {
+	if len(vals) > 0 || ev.Error != nil || ev.TurnCompleted != nil || ev.RuntimeRequest != nil || ev.Compacted != nil {
+		ev = redactAgentEvent(ev, vals)
+	}
+	return filterToolInput(ev, vals)
+}
+
 // redactAgentEvent hides credentials in ev. The pieces of streamed text and
 // output are joined first, where they are handled.
 func redactAgentEvent(ev provider.AgentEvent, vals map[string]string) provider.AgentEvent {
@@ -4634,6 +4643,13 @@ func filterToolInput(ev provider.AgentEvent, vals map[string]string) provider.Ag
 	cp.ToolName = secrets.RedactCut(cp.ToolName, vals)
 	ev.ToolCallUpdate = &cp
 	return ev
+}
+
+func storedToolInput(name, input string) string {
+	if strings.EqualFold(name, protocol.ToolExitPlan) { // A plan has a card of its own, with all of it.
+		return ""
+	}
+	return toolinput.Stored(input)
 }
 
 // releaseHeldOutput shows what was kept back of an ended command's output: no
@@ -4780,10 +4796,7 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 
 	partOfInput := ev.PartOfInput() // Before the input is hidden.
 	redactVals := e.redactValues(as.threadID)
-	if len(redactVals) > 0 || ev.Error != nil || ev.TurnCompleted != nil || ev.RuntimeRequest != nil || ev.Compacted != nil {
-		ev = redactAgentEvent(ev, redactVals)
-	}
-	ev = filterToolInput(ev, redactVals)
+	ev = prepareAgentEvent(ev, redactVals)
 
 	// Append non-output lifecycle events to per-thread RunJournal.
 	journal := func(ev provider.AgentEvent) {
@@ -5152,11 +5165,7 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		}
 		as.mu.Unlock()
 
-		input := ""
-		if !strings.EqualFold(itemCopy.ToolName, protocol.ToolExitPlan) { // A plan has a card of its own, with all of it.
-			input = toolinput.Stored(tc.InputJSON)
-		}
-		_, _ = e.store.UpsertToolCall(ctx, itemCopy, input)
+		_, _ = e.store.UpsertToolCall(ctx, itemCopy, storedToolInput(itemCopy.ToolName, tc.InputJSON))
 		if itemCopy.Phase == protocol.TurnPhaseDone || itemCopy.Phase == protocol.TurnPhaseFailed {
 			e.cmdHub.Finish(as.threadID, itemCopy.ID, itemCopy.ExitCode)
 		}
