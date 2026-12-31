@@ -6,7 +6,6 @@ import (
 	"slices"
 	"sync"
 	"testing"
-	"time"
 
 	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/protocol"
@@ -62,8 +61,7 @@ func (r *fakePoolRouter) set(sig string) {
 
 func TestEngineInjectsPoolRoutingAndRestartsOnSignatureChange(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
+	ctx := t.Context()
 	st := openTestStore(t)
 	adapter := &recordingStartAdapter{MockAdapter: provider.NewMockAdapter()}
 	engine, err := NewEngine(Config{Store: st, Registry: provider.NewRegistry(adapter)})
@@ -131,6 +129,7 @@ func TestEngineInjectsPoolRoutingAndRestartsOnSignatureChange(t *testing.T) {
 	if direct == first || len(reqs) != 2 {
 		t.Fatalf("signature change must start a fresh session; starts = %d", len(reqs))
 	}
+	waitPumpDone(t, first)
 	if reqs[1].Env["ANTHROPIC_BASE_URL"] != "https://user.example" || len(reqs[1].ExtraArgs) != 0 {
 		t.Fatalf("direct session env = %v args = %v", reqs[1].Env, reqs[1].ExtraArgs)
 	}
