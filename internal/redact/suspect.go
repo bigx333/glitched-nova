@@ -18,6 +18,7 @@ var (
 	// The forms of common keys and logins.
 	keyForms = regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY` +
 		`|://[^/\s:@]*:[^/\s@]+@` +
+		`|(?:^|\s)(?:-u|--user)[ =]*["']?[^\s:"'$<{]+:[^\s"'$<{]` + // of curl
 		`|(?i:\b(?:bearer|basic)\s+[A-Za-z0-9._~+/=-]{16,})` +
 		`|\b(?:sk|pk|rk)[-_][A-Za-z0-9_-]{16,}` +
 		`|\bgh[a-z]_[A-Za-z0-9]{16,}|\bgithub_pat_[A-Za-z0-9_]{16,}|\bglpat-[A-Za-z0-9_-]{16,}` +
@@ -25,6 +26,8 @@ var (
 		`|\bnpm_[A-Za-z0-9]{20,}|\bhf_[A-Za-z0-9]{20,}|\beyJ[A-Za-z0-9_-]{10,}\.`)
 	// A name for a secret, and what it is said to be.
 	named = regexp.MustCompile("(?i)(pass(?:word|wd|phrase|code)?|pwd|pin|secret|token|credentials?|(?:api|access|private|auth)[ _-]?key)[\\w-]*[\"'`*]*\\s*(=|:|\\bis\\b)[ \\t\"'`*]*([^\\s\"'`*]+)")
+	// What stands between quotes for a password to fill in.
+	fillIn = regexp.MustCompile(`(?i)^your\b|\bhere$`)
 	// A long word of letters and digits. The IDs of threads have hyphens.
 	longWord = regexp.MustCompile(`[A-Za-z0-9+]{20,}`)
 	// What stands before a hash that is no secret.
@@ -64,7 +67,12 @@ func Suspect(text string, known []string) (Suspicion, bool) {
 		rest, _, _ := strings.Cut(part[m[7]:], "\n")
 		// Between quotes, a password can have spaces.
 		quote := part[m[6]-1]
-		quoted := strings.IndexByte("\"'`", quote) >= 0 && strings.IndexByte(rest, quote) >= 0
+		quoted := false
+		if strings.IndexByte("\"'`", quote) >= 0 {
+			var phrase string
+			phrase, _, quoted = strings.Cut(rest, string(quote))
+			quoted = quoted && !fillIn.MatchString(part[m[6]:m[7]]+phrase)
+		}
 		if looksSecret(strings.ToLower(part[m[2]:m[3]]), part[m[4]:m[5]], part[m[6]:m[7]], rest, quoted) {
 			note(from + m[0])
 			break
