@@ -197,7 +197,7 @@ func renderChatRows(st *state.AppState, s *Shell, threadID string, rows *ui.Memo
 				}
 				return all
 			}, slices.Equal).Get
-			place := &chat.Place{Thread: threadID, Prompt: messageRowKey, Keys: listed, Bottom: ScreenMargin}
+			place := &chat.Place{Thread: threadID, Prompt: messageRowKey, Keys: listed, Bottom: ScreenMargin, Side: ScreenMargin}
 			drawRow := func(k string) {
 				row := ui.Untrack(rows.Get).byKey[k]
 				if row.call.title != "" {
@@ -265,13 +265,14 @@ func renderChatRows(st *state.AppState, s *Shell, threadID string, rows *ui.Memo
 			}
 			list.Key("mobile-chat-scroll-"+threadID).
 				TrackScroll(s.ChatScroll).
-				Style(mygostyle.Width(mygostyle.Fill), mygostyle.Height(mygostyle.Fill), mygostyle.Padding(place.Top, ScreenMargin, place.Bottom, ScreenMargin))
+				Style(mygostyle.Width(mygostyle.Fill), mygostyle.Height(mygostyle.Fill), mygostyle.Padding(place.Top, place.Side, place.Bottom, place.Side))
 			chat.WatchPlace(st, place, list)
 			earlier := renderEarlierMessages(st, threadID, list.Visible)
 			view := &chatView{threadID: threadID, visible: list.Visible, atEnd: list.AtEnd, keys: keys, earlier: earlier}
 			s.chatView = view
 			shown.Set(&chat.JumpList{
 				Show: func(row int) {
+					place.Linked()
 					list.HoldPlace()
 					list.ScrollTo(row, mygostyle.Start)
 				},

@@ -325,7 +325,7 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 			}
 			return keys
 		}, slices.Equal).Get,
-		Top: theme.Space16, Bottom: 48, Gap: theme.Space16,
+		Top: theme.Space16, Bottom: 48, Side: theme.Space24, Gap: theme.Space16,
 	}
 
 	stopActiveRun := func() { st.StopThread(threadRunCall(st), threadID) }
@@ -386,6 +386,7 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 						return &chat.JumpList{
 							Show: func(row int) {
 								ts.FollowEnd.Set(false)
+								place.Linked()
 								list.ScrollTo(row, mygostyle.Start)
 							},
 							Loading: ts.OlderLoading.Get,
@@ -429,7 +430,7 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 						FollowAnimation(ui.Smooth)
 					list.Key("chat-list-"+threadID).
 						TrackScroll(ts.Scroll).
-						Style(mygostyle.Grow(1), mygostyle.Width(mygostyle.Fill), mygostyle.Padding(place.Top, theme.Space24, place.Bottom, theme.Space24), mygostyle.Gap(place.Gap))
+						Style(mygostyle.Grow(1), mygostyle.Width(mygostyle.Fill), mygostyle.Padding(place.Top, place.Side, place.Bottom, place.Side), mygostyle.Gap(place.Gap))
 					chat.WatchPlace(st, place, list)
 					ts.ListEl.Set(list)
 					ui.OnCleanup(func() {

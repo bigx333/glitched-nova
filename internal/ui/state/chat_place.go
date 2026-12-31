@@ -41,6 +41,20 @@ func (s *AppState) KeepChatPlace(threadID string, p ChatPlace) {
 	s.chatPlaces[threadID] = p
 }
 
+// ShowNewest has the thread's chat show its end, if it shows now or when it
+// opens, as after a tap on a notification.
+func (s *AppState) ShowNewest(threadID string) {
+	s.KeepChatPlace(threadID, nil)
+	if s.newestAsked == nil {
+		s.newestAsked = make(map[string]int)
+	}
+	s.newestAsked[threadID]++
+	s.Touch(DomainNav)
+}
+
+// NewestAsked changes as ShowNewest is called. Follow it with DomainNav.
+func (s *AppState) NewestAsked(threadID string) int { return s.newestAsked[threadID] }
+
 // noteSend is called before the user sends a message to the thread: the prompts
 // here now were not sent from here.
 func (s *AppState) noteSend(threadID string) {
@@ -81,4 +95,5 @@ func (s *AppState) PromptSentHere(threadID string) string {
 func (s *AppState) forgetChatPlace(threadID string) {
 	delete(s.chatPlaces, threadID)
 	delete(s.promptsBefore, threadID)
+	delete(s.newestAsked, threadID)
 }

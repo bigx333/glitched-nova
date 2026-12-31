@@ -65,7 +65,9 @@ func applyMobileDeepLink(rawURL string, st *state.AppState, sh *mobile.Shell) bo
 			return false
 		}
 		_, message, _ := state.ParseThreadLinkTarget(rawURL)
-		st.KeepChatPlace(id, nil) // A notification is about what is new.
+		if message == "" {
+			st.ShowNewest(id) // A notification is about what is new.
+		}
 		sh.OpenThreadAt(st, id, message)
 		sh.Sync()
 		return true

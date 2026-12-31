@@ -382,6 +382,7 @@ type AppState struct {
 	ActiveMessages  map[string][]protocol.Message
 	chatPlaces      map[string]ChatPlace       // where chats were left scrolled up
 	promptsBefore   map[string]map[string]bool // by thread, see noteSend
+	newestAsked     map[string]int             // by thread, see ShowNewest
 	// turnEndedMessages holds, per thread, the IDs of messages a TurnEnd delta
 	// settled. The daemon persists their final status before that delta, so a
 	// streaming message.list snapshot of one is always stale.

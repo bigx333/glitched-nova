@@ -28,8 +28,8 @@ type Place struct {
 	Prompt func(messageID string) string
 	// Keys returns the keys of all rows of the list.
 	Keys func() []string
-	// Top and Bottom are the list's padding, and Gap is between its rows.
-	Top, Bottom, Gap float32
+	// Top, Bottom and Side are the list's padding, and Gap is between its rows.
+	Top, Bottom, Side, Gap float32
 
 	st      *state.AppState
 	rows    map[string]ui.Element
@@ -40,6 +40,9 @@ type Place struct {
 	size    ui.Rect             // of that view
 	left    bool                // the user scrolled away from the end
 	toEnd   float32             // how far below the view the end is
+	linked  bool                // a link is about to scroll the list
+	moved   bool                // the rows were placed since the last frame
+	kept    bool                // the app's state has where this list is
 }
 
 // HasRoom reports whether the thread's list ends with the row of RoomKey.
@@ -69,18 +72,31 @@ func (p *Place) Row(key string, fn func()) {
 // made.
 func WatchPlace[T any](st *state.AppState, p *Place, list *ui.ListElement[T, string]) {
 	p.st, p.rows, p.heights = st, map[string]ui.Element{}, map[string]float32{}
-	p.room, p.back, p.shown, p.left = ui.NewSignal(float32(0)).OwnedWrite(), nil, nil, false
-	if st.PendingMessageJumpFor(p.Thread) == "" {
+	p.room, p.back, p.shown, p.left, p.kept = ui.NewSignal(float32(0)).OwnedWrite(), nil, nil, false, false
+	if place := st.ChatPlaceOf(p.Thread); st.PendingMessageJumpFor(p.Thread) == "" {
 		keys := ui.Untrack(p.Keys)
-		for _, row := range st.ChatPlaceOf(p.Thread) {
+		for _, row := range place {
 			if i := slices.Index(keys, row.Key); i >= 0 {
-				p.back, p.left = &row, true
+				p.back, p.left, p.kept = &row, true, true
 				list.HoldPlace()
 				list.ScrollTo(i, style.Start)
 				break
 			}
 		}
+		if p.back == nil && place != nil {
+			st.KeepChatPlace(p.Thread, nil) // Its rows are gone.
+		}
 	}
+	seen := st.NewestAsked(p.Thread)
+	ui.Watch(func() int {
+		st.Track(state.DomainNav)
+		return st.NewestAsked(p.Thread)
+	}, func(asked, _ int) {
+		if asked != seen { // It also runs as the list is made.
+			seen, p.back = asked, nil
+			list.ScrollToEnd()
+		}
+	})
 	// The list asks for these rows each time it has placed its rows. What changes
 	// here is placed before the frame shows, if the list is asked to do so again.
 	var placed func() []int
@@ -131,17 +147,28 @@ func WatchPlace[T any](st *state.AppState, p *Place, list *ui.ListElement[T, str
 		case ui.Untrack(list.AtEnd):
 			p.left = false
 		}
-		if p.left && p.toEnd > p.size.H/4 {
+		// Another pane may show the same chat: only one whose place changes
+		// says so.
+		switch up := p.left && p.toEnd > p.size.H/4; {
+		case up && p.moved:
 			st.KeepChatPlace(p.Thread, p.shown)
-		} else {
+			p.kept = true
+		case !up && p.kept:
 			st.KeepChatPlace(p.Thread, nil)
+			p.kept = false
 		}
+		p.moved = false
 	})
 }
+
+// Linked is called as a link to a message scrolls the list, which isn't the user
+// scrolling away from the end.
+func (p *Place) Linked() { p.linked = true }
 
 // view returns the part of the list's box that shows rows.
 func (p *Place) view(box ui.Rect) ui.Rect {
 	box.Y += p.Top
+	box.W -= 2 * p.Side
 	box.H -= p.Top + p.Bottom
 	return box
 }
@@ -172,16 +199,22 @@ func (p *Place) look(view ui.Rect, first, last int) {
 			p.shown = append(p.shown, state.ChatPlaceRow{Key: key, Y: box.Y - view.Y, Width: box.W, Height: box.H})
 		}
 	}
-	p.toEnd = view.H // at least, if the last row isn't in view
-	if last == len(keys) && last > first {
-		if el := p.rows[keys[last-1]]; el.Valid() {
+	p.toEnd = view.H // at least, if the last row isn't made
+	if len(keys) > 0 {
+		if el := p.rows[keys[len(keys)-1]]; el.Valid() {
 			box := el.LayoutBounds()
 			p.toEnd = box.Y + box.H - view.Y - view.H
 		}
 	}
 	if len(was) > 0 && size.W == view.W && size.H == view.H {
 		i := slices.IndexFunc(p.shown, func(r state.ChatPlaceRow) bool { return r.Key == was[0].Key })
-		p.left = p.left || i < 0 || p.shown[i].Y > was[0].Y+1
+		if i < 0 || p.shown[i].Y > was[0].Y+1 || p.shown[i].Y < was[0].Y-1 {
+			p.moved = true
+			p.left = p.left || !p.linked && (i < 0 || p.shown[i].Y > was[0].Y)
+			p.linked = false
+		}
+	} else {
+		p.moved = true
 	}
 }
 
@@ -216,7 +249,9 @@ func (p *Place) used(h float32) (sum float32) {
 		if !ok {
 			return h
 		}
-		sum += row + p.Gap
+		if sum += row + p.Gap; sum >= h {
+			return h
+		}
 	}
 	return sum
 }

@@ -286,3 +286,59 @@ func TestStepsOfAReplyLeaveTheSentMessage(t *testing.T) {
 		}
 	}
 }
+
+func TestNotificationAndLinkInAnOpenChat(t *testing.T) {
+	p := newPlaceChat(t)
+	p.scroll(-1500)
+	if p.st.ChatPlaceOf("t") == nil {
+		t.Fatal("the place isn't kept")
+	}
+	p.st.ShowNewest("t") // as a click on a notification does
+	p.settle()
+	if !p.shows("Question 28 of t") || p.st.ChatPlaceOf("t") != nil {
+		t.Error("the open chat doesn't go to its newest message")
+	}
+	p.st.JumpToMessage("t", "t04")
+	p.settle()
+	if !p.shows("Question 4 of t") {
+		t.Fatal("the link doesn't lead to its message")
+	}
+	p.switchTo("u")
+	p.switchTo("t")
+	if !p.shows("Question 28 of t") {
+		t.Error("a chat that only a link scrolled doesn't open at its newest message")
+	}
+}
+
+// Two panes may show one chat. The one that was scrolled last says where it is.
+func TestPaneAtTheEndLeavesThePlaceOfAnother(t *testing.T) {
+	for _, first := range []bool{true, false} {
+		p := newPlaceChat(t)
+		tt := ui.NewTester(func() {
+			theme.ApplyTheme(false, style.Color{})
+			ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+				for range 2 {
+					ui.Column().Style(style.Grow(1), style.Basis(0), style.Height(style.Fill)).Children(func() { thread.ChatView(p.st, "t") })
+				}
+			})
+		}, 1200, 800)
+		t.Cleanup(tt.Close)
+		settle := func() {
+			for range 60 {
+				tt.Advance(16 * time.Millisecond)
+			}
+		}
+		settle()
+		x := float32(300)
+		if !first {
+			x = 900
+		}
+		tt.Scroll(ui.Point{X: x, Y: 300}, 0, -1500)
+		settle()
+		p.message("new", protocol.RoleAssistant, "Something new")
+		settle()
+		if p.st.ChatPlaceOf("t") == nil {
+			t.Errorf("the first pane scrolled %v: the other one dropped its place", first)
+		}
+	}
+}
