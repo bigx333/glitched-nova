@@ -2298,15 +2298,15 @@ func (s *codexSession) handleServerRequest(rawID json.RawMessage, method string,
 // openThread starts or resumes the conversation with hub, the user's settings
 // there, and with Codex's plan tool, which newer versions leave out unless told.
 // The keys go here and not on the command line, where Codex exits on a key that it
-// doesn't know. A version that refuses them gets the call without hub, and then
-// without any.
+// doesn't know. A version that refuses them gets the call with one of the two, and
+// then without any.
 func (s *codexSession) openThread(ctx context.Context, method string, params, hub map[string]any) (json.RawMessage, error) {
 	plan := map[string]any{"tools.update_plan.enabled": true}
 	configs := []map[string]any{plan, nil}
 	if len(hub) > 0 {
 		both := maps.Clone(hub)
 		maps.Copy(both, plan)
-		configs = slices.Insert(configs, 0, both)
+		configs = []map[string]any{both, plan, hub, nil}
 	}
 	var res json.RawMessage
 	var err error

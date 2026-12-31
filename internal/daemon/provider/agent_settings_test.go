@@ -222,16 +222,18 @@ func TestCodexGetsTheHubsSettings(t *testing.T) {
 		hub    *CodexChoices
 		read   string // the rest of the answer to config/read
 		resume string
-		refuse bool
+		refuse string // what Codex refuses in a start
 		want   []any // the config of each start
 	}{
-		"project first":     {&hub, `"result":` + layers, "", false, []any{map[string]any{"web_search": "disabled", plan: true}}},
-		"resumed":           {&hub, `"result":` + layers, "old", false, []any{map[string]any{"web_search": "disabled", plan: true}}},
-		"older Codex":       {&hub, `"error":{"code":-32601,"message":"no such method"}`, "", false, []any{map[string]any{plan: true}}},
-		"no layers":         {&hub, `"result":{}`, "", false, []any{map[string]any{plan: true}}},
-		"refuses the value": {&hub, `"result":` + layers, "", true, []any{map[string]any{"web_search": "disabled", plan: true}, map[string]any{plan: true}, nil}},
-		"nothing chosen":    {&CodexChoices{}, `"result":{}`, "", false, []any{map[string]any{plan: true}}},
-		"no hub":            {nil, `"result":{}`, "", false, []any{map[string]any{plan: true}}},
+		"project first":     {&hub, `"result":` + layers, "", "", []any{map[string]any{"web_search": "disabled", plan: true}}},
+		"resumed":           {&hub, `"result":` + layers, "old", "", []any{map[string]any{"web_search": "disabled", plan: true}}},
+		"older Codex":       {&hub, `"error":{"code":-32601,"message":"no such method"}`, "", "", []any{map[string]any{plan: true}}},
+		"no layers":         {&hub, `"result":{}`, "", "", []any{map[string]any{plan: true}}},
+		"refuses the value": {&hub, `"result":` + layers, "", "web_search", []any{map[string]any{"web_search": "disabled", plan: true}, map[string]any{plan: true}}},
+		"refuses the plan":  {&hub, `"result":` + layers, "", plan, []any{map[string]any{"web_search": "disabled", plan: true}, map[string]any{plan: true}, map[string]any{"web_search": "disabled"}}},
+		"refuses all":       {&hub, `"result":` + layers, "", `"config":`, []any{map[string]any{"web_search": "disabled", plan: true}, map[string]any{plan: true}, map[string]any{"web_search": "disabled"}, nil}},
+		"nothing chosen":    {&CodexChoices{}, `"result":{}`, "", "", []any{map[string]any{plan: true}}},
+		"no hub":            {nil, `"result":{}`, "", "", []any{map[string]any{plan: true}}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -244,15 +246,12 @@ while IFS= read -r line; do
     *'"method":"initialize"'*) echo "{\"id\":$id,\"result\":{}}" ;;
     *'"method":"config/read"'*) printf '{"id":%s,%s}\n' "$id" "$READ" ;;
     *'"method":"thread/'*)
-      if [ -n "$REFUSE" ]; then case "$line" in *'"config":'*) echo "{\"id\":$id,\"error\":{\"code\":-32600,\"message\":\"failed to load configuration\"}}"; continue ;; esac; fi
+      if [ -n "$REFUSE" ]; then case "$line" in *"$REFUSE"*) echo "{\"id\":$id,\"error\":{\"code\":-32600,\"message\":\"failed to load configuration\"}}"; continue ;; esac; fi
       echo "{\"id\":$id,\"result\":{\"thread\":{\"id\":\"t\"}}}" ;;
   esac
 done
 `)
-			env := map[string]string{"LOG": log, "READ": tc.read}
-			if tc.refuse {
-				env["REFUSE"] = "1"
-			}
+			env := map[string]string{"LOG": log, "READ": tc.read, "REFUSE": tc.refuse}
 			sess, err := NewCodexAdapter(CodexConfig{BinaryPath: bin, Env: env}).StartSession(t.Context(), SessionRequest{Cwd: dir, ProviderSessionID: tc.resume, Hub: AgentSettings{Codex: tc.hub}}, NewTurnControl(t.Context()))
 			if err != nil {
 				t.Fatal(err)
