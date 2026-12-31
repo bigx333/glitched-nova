@@ -102,3 +102,23 @@ func TestSecretAnswerIsNotKept(t *testing.T) {
 		t.Errorf("the app keeps %+v", a)
 	}
 }
+
+// Cmd+Enter in the composer confirms the answer, as for any other question.
+func TestSecretAnswerIsConfirmedFromTheComposer(t *testing.T) {
+	be, _, tt := cardGuardChat(t, protocol.RuntimeRequest{ID: "r", ThreadID: "th", Kind: protocol.RequestKindClarify, Status: protocol.RequestStatusPending, Title: "Sign in", CreatedAt: time.Now(),
+		Questions: []protocol.ClarifyQuestion{{ID: "pass", Prompt: "Which password?", Secret: true}}})
+	if err := tt.Click("Type a custom answer..."); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("made_up_answer")
+	readCard(tt)
+	if err := tt.Click("Ask anything, / for commands, @ for context"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("a draft")
+	tt.Key(ui.Cmd, ui.KeyEnter)
+	tt.Frame()
+	if got := waitAnswer(t, be, tt); !slices.Equal(got.Answers["pass"], []string{"made_up_answer"}) {
+		t.Errorf("the answer has %d values", len(got.Answers["pass"]))
+	}
+}

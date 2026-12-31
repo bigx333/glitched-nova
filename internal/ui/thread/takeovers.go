@@ -90,7 +90,7 @@ func (ts *takeoverUIState) takesAllowKey(st *state.AppState, pending []protocol.
 		questions := clarifyQuestions(shown)
 		draft := st.QuestionDraft(shown)
 		q := questions[min(max(draft.Step.Peek(), 0), len(questions)-1)]
-		return ui.Untrack(func() bool { return clarifyAnswered(q, draft.Answer(q.ID)) })
+		return ui.Untrack(func() bool { return clarifyAnswered(q, ts.answer(draft, shown, q)) })
 	case protocol.RequestKindEnvRequest:
 		return false
 	}

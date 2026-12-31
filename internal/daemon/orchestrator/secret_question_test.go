@@ -34,6 +34,9 @@ var secretAnswer = protocol.RuntimeRequestResolution{Decision: "confirm", Note: 
 
 func TestSecretAnswerGoesToTheAgentOnly(t *testing.T) {
 	ctx := t.Context()
+	const code = "904177231186" // An agent may repeat it as a number.
+	answer := secretAnswer
+	answer.Answers = map[string][]string{"who": {"ada"}, "pass": {hiddenText, code}, "x " + hiddenText: {hiddenText}}
 	turn := asksSecret()
 	turn.Requests = append(turn.Requests, provider.MockRequestScript{ID: "hold", Kind: protocol.RequestKindPermission, Title: "Go on?", ToolName: "Bash"})
 	eng, st, mock := newMockEngine(t, turn)
@@ -47,7 +50,7 @@ func TestSecretAnswerGoesToTheAgentOnly(t *testing.T) {
 	if !req.AsksSecret() {
 		t.Fatalf("the mark is lost: %+v", req.Questions)
 	}
-	resolved, answered, err := eng.AnswerRequest(ctx, "cmd", protocol.RequestResolveParams{ID: req.ID, Resolution: secretAnswer})
+	resolved, answered, err := eng.AnswerRequest(ctx, "cmd", protocol.RequestResolveParams{ID: req.ID, Resolution: answer})
 	if err != nil || !answered {
 		t.Fatalf("answered %v, %v", answered, err)
 	}
@@ -61,20 +64,38 @@ func TestSecretAnswerGoesToTheAgentOnly(t *testing.T) {
 		}
 		return len(open) == 1
 	}, "the turn didn't go on")
-	input := `{"command":"login ` + hiddenText + `","file_path":"/n/` + hiddenText + `","nested":"{\"p\":\"` + hiddenText + `\"}"}`
-	call := func(phase protocol.TurnItemPhase, input string) {
-		eng.handleProviderEvent(ctx, eng.liveSession(th.ID), provider.AgentEvent{Kind: provider.EventToolCallUpdate, ToolCallUpdate: &provider.ToolCallUpdateEvent{
-			ItemID: "call", ToolCallID: "call", Kind: protocol.TurnItemToolCall, Phase: phase, ToolName: "Login", InputJSON: input, InputSummary: input,
-		}})
+	arguments := func(said string) string {
+		return `{"command":"login ` + said + `","n":` + code + `,"nested":"{\"p\":\"` + said + `\"}"}`
 	}
-	for n := 1; n <= len(input); n++ {
-		call(protocol.TurnPhaseForming, input[:n])
+	call := func(id string, phase protocol.TurnItemPhase, input, said string) string {
+		t.Helper()
+		ev := provider.AgentEvent{Kind: provider.EventToolCallUpdate, ToolCallUpdate: &provider.ToolCallUpdateEvent{
+			ItemID: id, ToolCallID: id, Kind: protocol.TurnItemToolCall, Phase: phase, ToolName: "Login", InputJSON: input, InputSummary: input,
+		}}
+		if said != "" { // Agents of ACP tell the call as far as it is, with all that belongs to it.
+			ev.Raw = json.RawMessage(`{"update":` + input + `}`)
+			ev.ToolCallUpdate.Title, ev.ToolCallUpdate.ToolName, ev.ToolCallUpdate.TouchedPaths = "login "+said, "login "+said, []string{"/n/" + said}
+		}
+		eng.handleProviderEvent(ctx, eng.liveSession(th.ID), ev)
+		kept, err := st.ToolInput(ctx, th.ID, id)
+		if err != nil || phase == protocol.TurnPhaseForming && kept != "" {
+			t.Fatalf("%s: a part of the call keeps %q, %v", id, kept, err)
+		}
+		return kept
 	}
-	call(protocol.TurnPhaseRunning, input)
-	call(protocol.TurnPhaseDone, input)
-	kept, err := st.ToolInput(ctx, th.ID, "call")
-	if err != nil || strings.Contains(kept, "made_up") || strings.Count(kept, "[hidden answer") != 3 {
-		t.Errorf("the call keeps %q, %v", kept, err)
+	whole := arguments(hiddenText)
+	for n := 1; n <= len(whole); n++ {
+		call("claude", protocol.TurnPhaseForming, whole[:n], "")
+	}
+	for n := len("made_up"); n <= len(hiddenText); n++ {
+		call("acp", protocol.TurnPhaseForming, arguments(hiddenText[:n]), hiddenText[:n])
+	}
+	for id, said := range map[string]string{"claude": "", "acp": hiddenText} {
+		for _, phase := range []protocol.TurnItemPhase{protocol.TurnPhaseRunning, protocol.TurnPhaseDone} {
+			if kept := call(id, phase, whole, said); strings.Contains(kept, "made_up") || strings.Contains(kept, code) || strings.Count(kept, "[hidden answer") != 3 {
+				t.Errorf("%s: the call keeps %q", id, kept)
+			}
+		}
 	}
 	if _, _, err := eng.AnswerRequest(ctx, "", protocol.RequestResolveParams{ID: hold.ID, Resolution: protocol.RuntimeRequestResolution{Decision: "allow"}}); err != nil {
 		t.Fatal(err)
@@ -82,7 +103,7 @@ func TestSecretAnswerGoesToTheAgentOnly(t *testing.T) {
 	waitUntil(t, 5*time.Second, func() bool { return !eng.HasActiveRun(th.ID) }, "the turn didn't end")
 
 	got := mock.Sessions()[0].RecordedResolutions()
-	if raw, _ := json.Marshal(got); len(got) != 2 || !strings.Contains(string(raw), `"pass":["`+hiddenText+`"]`) {
+	if raw, _ := json.Marshal(got); len(got) != 2 || !strings.Contains(string(raw), `"pass":["`+hiddenText+`","`+code+`"]`) {
 		t.Errorf("the agent got %d answers", len(got))
 	}
 	items, asked := answersIn(t, st, th.ID)
@@ -92,6 +113,9 @@ func TestSecretAnswerGoesToTheAgentOnly(t *testing.T) {
 	stored, _ := st.GetRuntimeRequest(ctx, req.ID)
 	if a := stored.Resolution.Answers; len(a) != 2 || a["who"][0] != "ada" || a["pass"][0] != protocol.AnswerHidden {
 		t.Errorf("the request keeps %+v", a)
+	}
+	hasPart := func(raw []byte) bool {
+		return bytes.Contains(raw, []byte("made_up")) || bytes.Contains(raw, []byte(code))
 	}
 	events := 0
 	seen := []any{resolved, stored, items}
@@ -105,8 +129,8 @@ func TestSecretAnswerGoesToTheAgentOnly(t *testing.T) {
 		break
 	}
 	// The start of it is enough to look for: the parts of the call end there.
-	if raw, err := json.Marshal(seen); err != nil || events < 5 || bytes.Contains(raw, []byte("made_up")) {
-		t.Errorf("%d events, %v; the text is in them: %v", events, err, bytes.Contains(raw, []byte("made_up")))
+	if raw, err := json.Marshal(seen); err != nil || events < 5 || hasPart(raw) {
+		t.Errorf("%d events, %v; the text is in them: %v", events, err, hasPart(raw))
 	}
 	if err := eng.Shutdown(context.Background()); err != nil {
 		t.Fatal(err)
@@ -122,7 +146,7 @@ func TestSecretAnswerGoesToTheAgentOnly(t *testing.T) {
 		}
 		files++
 		raw, err := os.ReadFile(path)
-		if bytes.Contains(raw, []byte("made_up")) {
+		if hasPart(raw) {
 			t.Errorf("%s has the text", path)
 		}
 		return err

@@ -150,6 +150,11 @@ func JSON(raw json.RawMessage, values map[string]string) json.RawMessage {
 			s := Text(v, values)
 			changed = changed || s != v
 			return s
+		case json.Number:
+			if s := Text(v.String(), values); s != v.String() {
+				changed = true
+				return s
+			}
 		case []any:
 			for i := range v {
 				v[i] = walk(v[i])

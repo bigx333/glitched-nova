@@ -4498,6 +4498,7 @@ func redactAgentEvent(ev provider.AgentEvent, vals map[string]string) provider.A
 	if ev.ToolCallUpdate != nil {
 		cp := *ev.ToolCallUpdate
 		cp.Title = secrets.RedactCut(cp.Title, vals)
+		cp.ToolName = secrets.RedactCut(cp.ToolName, vals) // Some agents have only a title.
 		cp.InputSummary = secrets.RedactCut(cp.InputSummary, vals)
 		if cp.InputJSON != "" {
 			cp.InputJSON = string(secrets.RedactJSON(json.RawMessage(cp.InputJSON), vals))
@@ -4569,8 +4570,12 @@ func filterToolInput(ev provider.AgentEvent, vals map[string]string) provider.Ag
 		return ev
 	}
 	cp := *ev.ToolCallUpdate
-	if ev.PartOfInput() && len(vals) > 0 {
-		cp.InputJSON, cp.InputSummary = "", "" // A secret in it may be half there.
+	if cp.Phase == protocol.TurnPhaseForming && len(vals) > 0 {
+		// A secret in it may be half there. The next updates have all of it again.
+		ev.Raw, cp.InputJSON, cp.InputSummary, cp.TouchedPaths = nil, "", "", nil
+		for _, name := range []*string{&cp.Title, &cp.ToolName} {
+			*name = strings.TrimSuffix(secrets.RedactCut(*name+"...", vals), "...")
+		}
 	}
 	cp.OutputPreview = truncateHead(cp.OutputPreview, maxAdapterText)
 	cp.Error = truncateHead(cp.Error, maxAdapterText)
