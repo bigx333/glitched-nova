@@ -1,6 +1,7 @@
 package mobile
 
 import (
+	"encoding/json"
 	"cmp"
 	"errors"
 	"fmt"
@@ -1414,6 +1415,9 @@ func mobileGalleryScenes() []mobileScene {
 		{name: "needs-you-bar", setup: needsYouScene(false)},
 		{name: "needs-you-bar-machines", setup: openMachines},
 		{name: "needs-you-list-empty", fixture: galEmpty, setup: func(g *mobileGallery) { g.sh.NeedsYouSheetOpen = true }},
+		{name: "chat-plan", setup: planScene("", "")},
+		{name: "chat-plan-approved", setup: planScene("allow", "")},
+		{name: "chat-plan-changes", setup: planScene("deny", "Leave the line numbers out, and scroll beyond 120 columns.")},
 		{name: "needs-you-chat", setup: openChat(galClarify)},
 		{name: "toast", setup: func(g *mobileGallery) {
 			g.st.PushToast(state.ToastSuccess, "Settled. Provisionally.", "Per-token rate limiting moved to Settled.")
@@ -2604,4 +2608,27 @@ func galLongOptions(g *mobileGallery) {
 	q.Options[0].Description = "Covers the list of a project in the order that it shows. It takes about 90 MB more, and each write of a thread updates it too, so a busy hub writes a little slower."
 	q.Options[1].Description = "Smaller, but the list still has to be sorted."
 	openChat(galClarify)(g)
+}
+
+const galleryPlan = "## Wrap long code lines\n\nThe chat cuts off code that is wider than the column. Lines should wrap up to 200 columns and scroll beyond that.\n\n### Steps\n\n1. Add `WrapCode` to `markdown.Options`, on by default.\n2. In `code.go`, measure the longest line first: Wrap up to 200 columns, scroll beyond.\n3. Keep the line numbers beside the first row of a wrapped line.\n\n### Checks\n\n- `go test ./internal/ui/markdown`\n- Pictures of a wide block, light and dark"
+
+// planScene has the agent of a thread hand in a plan, answered with decision
+// and note.
+func planScene(decision, note string) func(*mobileGallery) {
+	return func(g *mobileGallery) {
+		tid := galChat
+		meta, _ := json.Marshal(protocol.PlanCall{Plan: galleryPlan, Decision: decision, Note: note})
+		phase := protocol.TurnPhaseRunning
+		g.st.ActiveRequests[tid] = nil
+		if decision == "" {
+			g.st.ActiveRequests[tid] = []protocol.RuntimeRequest{{ID: "req-plan", ThreadID: tid, ToolCallID: "call-plan", Kind: protocol.RequestKindPermission, Status: protocol.RequestStatusPending, Title: "Approve plan", ToolName: protocol.ToolExitPlan, Description: galleryPlan, RawInput: true, OnceOnly: true}}
+		} else {
+			phase = protocol.TurnPhaseDone
+		}
+		msgs := g.st.ActiveMessages[tid]
+		last := &msgs[len(msgs)-1]
+		last.Text = "I have read the code. This is the plan."
+		g.st.ActiveTurnItems[tid] = append(g.st.ActiveTurnItems[tid], protocol.TurnItem{ID: "ti-plan", ThreadID: tid, ToolCallID: "call-plan", Kind: protocol.TurnItemToolCall, Phase: phase, ToolName: protocol.ToolExitPlan, Meta: meta, CreatedAt: last.CreatedAt.Add(time.Second)})
+		openChat(tid)(g)
+	}
 }

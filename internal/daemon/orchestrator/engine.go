@@ -2019,6 +2019,10 @@ func (e *Engine) CreateRuntimeRequest(ctx context.Context, p protocol.RequestCre
 		return protocol.RuntimeRequest{}, err
 	}
 
+	if strings.EqualFold(strings.TrimSpace(p.ToolName), protocol.ToolExitPlan) {
+		return protocol.RuntimeRequest{}, fmt.Errorf("%w: only the agent's own tool hands in a plan", store.ErrInvalidInput)
+	}
+
 	runID := strings.TrimSpace(p.RunID)
 	if runID == "" {
 		runID = thread.ActiveRunID
@@ -2225,6 +2229,9 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 	answerState, err := e.answerStateFor(ctx, thread, existing)
 	if err != nil {
 		return protocol.RuntimeRequest{}, false, err
+	}
+	if existing.EndsPlan() && protocol.Allows(resCopy.Decision) && (late || !e.waitsForPlan(existing)) {
+		return existing, false, nil // Nobody would carry it out.
 	}
 	if late {
 		answerState = store.AnswerOwed // The turn that asked is gone.
@@ -4872,6 +4879,9 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 			item.Error = tc.Error
 		}
 		item.UpdatedAt = now
+		if len(tc.Meta) > 0 {
+			item.Meta = tc.Meta
+		}
 		itemCopy := *item
 		if item.Phase == protocol.TurnPhaseDone || item.Phase == protocol.TurnPhaseFailed {
 			delete(as.openItems, tc.ItemID)
@@ -4883,29 +4893,7 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 			e.cmdHub.Finish(as.threadID, itemCopy.ID, itemCopy.ExitCode)
 		}
 
-		e.hub.PublishDelta(protocol.DeltaEvent{
-			Kind:      protocol.DeltaToolActivity,
-			ThreadID:  as.threadID,
-			RunID:     runID,
-			Timestamp: now,
-			ToolActivity: &protocol.ToolActivityDelta{
-				ItemID:      itemCopy.ID,
-				ToolCallID:  itemCopy.ToolCallID,
-				Kind:        itemCopy.Kind,
-				Phase:       itemCopy.Phase,
-				Title:       itemCopy.Title,
-				ToolName:    itemCopy.ToolName,
-				Input:       itemCopy.InputSummary,
-				Preview:     itemCopy.OutputPreview,
-				Error:       itemCopy.Error,
-				DurationMs:  itemCopy.DurationMs,
-				TouchedPath: itemCopy.TouchedPaths,
-			},
-		})
-		e.EmitHint(ctx, protocol.TableTurnItems, protocol.HintUpdate, itemCopy.ID, protocol.HintScopes{
-			ThreadID: as.threadID,
-			RunID:    runID,
-		})
+		e.publishToolActivity(ctx, runID, itemCopy, now)
 
 	case provider.EventCommandOutputChunk:
 		if ev.CommandOutputChunk == nil {
@@ -6327,6 +6315,7 @@ func (e *Engine) deliverRequestResolution(ctx context.Context, threadID, request
 	}
 
 	as.mu.Lock()
+	req := as.openRequests[requestID]
 	delete(as.openRequests, requestID)
 	name, ok := as.requestNames[requestID]
 	delete(as.requestNames, requestID)
@@ -6335,10 +6324,18 @@ func (e *Engine) deliverRequestResolution(ctx context.Context, threadID, request
 	if sess == nil || !ok {
 		return // not a question of this process, or answered already
 	}
+	e.planAnswered(ctx, as, req, resolution) // The call may close once the agent has the answer.
 
 	raw, _ := json.Marshal(resolution)
 	var m map[string]any
 	_ = json.Unmarshal(raw, &m)
+	if req.EndsPlan() && protocol.Allows(resolution.Decision) {
+		e.allowPlan(ctx, as, func(after protocol.PermissionMode) error {
+			m["afterPlan"] = string(after)
+			return sess.RespondRequest(ctx, name, m)
+		})
+		return
+	}
 	_ = sess.RespondRequest(ctx, name, m)
 }
 
