@@ -1741,8 +1741,13 @@ func (s *claudeSession) RespondRequest(ctx context.Context, reqID string, resolu
 			if plan {
 				mode := claudePermissionMode(after)
 				full := after == protocol.PermissionFullAccess
+				from := s.req.Access.State().planFrom
 				picked := asString(resolution["access"]) != ""
+				switchMode = picked || from != "" && from != after
 				if full && !s.req.MayHaveFull() && !picked {
+					if switchMode {
+						return ErrPlanAccess
+					}
 					// Access was raised while it planned. It asks until it is
 					// started again, for the next turn.
 					full, mode = false, claudePermissionMode(protocol.PermissionAutoEdit)
@@ -1751,7 +1756,6 @@ func (s *claudeSession) RespondRequest(ctx context.Context, reqID string, resolu
 				s.wantsFull = full
 				s.grantedMode = "" // The mode is the thread's own, not one more right.
 				s.stateMu.Unlock()
-				switchMode = picked || after.AllowsLess(s.req.Access.State().Upper)
 				if switchMode {
 					// While the plan still waits, so that it can't begin with another access.
 					if err := s.setMode(ctx, after); err != nil {

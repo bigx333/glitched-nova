@@ -605,12 +605,15 @@ func TestAPickedAccessThatTheAgentCannotHaveIsRefused(t *testing.T) {
 // A refused switch leaves no process waiting on the answered card.
 func TestAPlanThatTheAgentRefusesSaysWhy(t *testing.T) {
 	ctx := t.Context()
-	eng, st, mock := newMockEngine(t, planTurn())
+	retry := planTurn()
+	retry.Requests[0].ID, retry.Requests[0].ToolCallID = "retry", "call-retry"
+	eng, st, mock := newMockEngine(t, planTurn(), retry)
 	th, err := st.CreateThread(ctx, protocol.ThreadCreateParams{Title: "T", ProviderID: provider.MockDriverID, ModelID: "mock-fast", PermissionMode: protocol.PermissionPlan, AccessBeforePlan: protocol.PermissionSupervised})
 	if err != nil {
 		t.Fatal(err)
 	}
 	req := openPlan(t, eng, st, th.ID)
+	as := eng.liveSession(th.ID)
 	refusal := fmt.Errorf("%w: no such sandbox", provider.ErrUnsupported)
 	mock.Sessions()[0].RefuseAnswers(refusal)
 	if _, used, err := eng.AnswerRequest(ctx, "", pickedPlan(req.ID, protocol.PermissionFullAccess)); err != nil || used {
@@ -624,6 +627,11 @@ func TestAPlanThatTheAgentRefusesSaysWhy(t *testing.T) {
 	}
 	if got := planOf(t, st, th.ID); got != (protocol.PlanCall{Plan: planText, Decision: "allow", Problem: refusal.Error()}) {
 		t.Errorf("the chat keeps %+v", got)
+	}
+	waitPumpDone(t, as)
+	again := openPlan(t, eng, st, th.ID)
+	if again.ID == req.ID || len(mock.Sessions()) != 2 {
+		t.Fatal("the plan could not be submitted again on a fresh session")
 	}
 }
 

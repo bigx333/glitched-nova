@@ -11,10 +11,9 @@ import (
 // SessionAccess belongs to one process. Reader and run consult the same
 // record: by the time an event is delivered its mode may be out of date.
 type SessionAccess struct {
-	mu          sync.Mutex
-	state       AccessState
-	planPending bool
-	ctrl        *TurnControl
+	mu    sync.Mutex
+	state AccessState
+	ctrl  *TurnControl
 }
 
 // Limit bounds calls through Nova. Upper is what the process might still do
@@ -22,6 +21,7 @@ type SessionAccess struct {
 type AccessState struct {
 	Limit, Upper protocol.PermissionMode
 	Stopping     bool
+	planFrom     protocol.PermissionMode // while the agent is taking a plan answer
 }
 
 func NewSessionAccess(mode protocol.PermissionMode, ctrl *TurnControl) *SessionAccess {
@@ -70,7 +70,7 @@ func (a *SessionAccess) Report(mode protocol.PermissionMode) AccessState {
 		a.stopLocked()
 	} else if !s.Stopping {
 		s.Limit = mode
-		if !a.planPending {
+		if s.planFrom == "" {
 			s.Upper = mode
 		}
 	}
@@ -87,12 +87,12 @@ func (a *SessionAccess) Lower(ctx context.Context, agent PermissionLowerer, mode
 func (a *SessionAccess) DeliverPlan(mode protocol.PermissionMode, tell func(protocol.PermissionMode) error) error {
 	a.mu.Lock()
 	s := &a.state
-	if s.Stopping || a.planPending || s.Limit != protocol.PermissionPlan && s.Limit.AllowsLess(mode) {
+	if s.Stopping || s.planFrom != "" || s.Limit != protocol.PermissionPlan && s.Limit.AllowsLess(mode) {
 		a.stopLocked()
 		a.mu.Unlock()
 		return ErrPlanAccess
 	}
-	a.planPending = true
+	s.planFrom = s.Limit
 	s.Limit = mode
 	if s.Upper.AllowsLess(mode) {
 		s.Upper = mode
@@ -107,7 +107,7 @@ func (a *SessionAccess) DeliverPlan(mode protocol.PermissionMode, tell func(prot
 func (a *SessionAccess) finish(mode protocol.PermissionMode, err error) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.planPending = false
+	a.state.planFrom = ""
 	if err == nil && !a.state.Stopping && a.state.Limit == mode {
 		a.state.Upper = mode
 		return nil

@@ -89,6 +89,7 @@ done
 					t.Fatal("unconfirmed access left the process usable")
 				}
 				waitUntil(t, 5*time.Second, func() bool { return !e.HasActiveRun(th.ID) && !e.hasLiveSession(th.ID) }, "agent is still working")
+				waitPumpDone(t, as)
 				msgs, err := st.ListMessages(ctx, protocol.MessageListParams{ThreadID: th.ID})
 				if err != nil {
 					t.Fatal(err)

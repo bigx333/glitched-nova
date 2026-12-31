@@ -205,3 +205,20 @@ func TestClaudeBeginsAPlanOnlyWithTheConfirmedAccess(t *testing.T) {
 		}
 	}
 }
+
+// Even without an explicit pick, leaving Plan for the thread's inherited
+// access changes what the process can do. Never release it on a refusal.
+func TestClaudeInheritedPlanAccessRequiresConfirmation(t *testing.T) {
+	s, _ := planSession(protocol.PermissionPlan)
+	s.ctrl = NewTurnControl(t.Context())
+	s.req.Access = NewSessionAccess(protocol.PermissionPlan, s.ctrl)
+	w := &modeWire{s: s, reply: `"subtype":"error","error":"refused"`}
+	s.stdin = w
+	s.ask(t, "plan", protocol.ToolExitPlan, planInput)
+	err := s.req.Access.DeliverPlan(protocol.PermissionSupervised, func(mode protocol.PermissionMode) error {
+		return s.RespondRequest(t.Context(), "plan", map[string]any{"decision": "allow", "afterPlan": string(mode)})
+	})
+	if !errors.Is(err, ErrPlanAccess) || !s.ctrl.StopRequested() || strings.Contains(w.String(), `"behavior":"allow"`) {
+		t.Fatalf("refused plan: %v, %s", err, w)
+	}
+}
