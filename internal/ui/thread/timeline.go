@@ -487,7 +487,7 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 								toEnd()
 							})
 							pill.Children(func() {
-								theme.Icon("arrow.down", 12, ui.Untrack(pFn).TextSecondary)
+								theme.Icon("arrow.down", 12, theme.Roles.TextSecondary)
 								theme.SmallStrong.Apply(ui.Text("Jump to latest")).
 									Style(mygostyle.TextColor(func() mygostyle.Color { return pFn().Text }), mygostyle.SingleLine(true))
 							})
@@ -2195,19 +2195,16 @@ func renderActivityCluster(
 								)
 						}
 						items := toolview.MergeTodos(items)
-						type look struct {
-							p      theme.Palette
-							titles string // with the names of threads, which change
-						}
 						names := panes.ToolNames(st, threadID)
-						ui.DynamicOn(func() look {
+						// The titles have names of threads, which change.
+						ui.DynamicOn(func() string {
 							st.Track(state.DomainThreads)
 							var titles strings.Builder
 							for _, item := range items {
 								titles.WriteString(toolview.Of(item, "", names).Title + "\n")
 							}
-							return look{pFn(), titles.String()}
-						}, func(look) {
+							return titles.String()
+						}, func(string) {
 							for i, item := range items {
 								renderToolRow(st, ts, threadID, item, i == len(items)-1)
 							}
@@ -2232,7 +2229,6 @@ func renderToolRow(st *state.AppState, ts *chatViewState, threadID string, item 
 		}
 		return threadPaletteCtx(c, st)
 	}
-	p := ui.Untrack(pFn)
 
 	names := panes.ToolNames(st, threadID)
 	view := toolview.Of(item, "", names)
@@ -2268,12 +2264,12 @@ func renderToolRow(st *state.AppState, ts *chatViewState, threadID string, item 
 					).
 					Children(func() {
 						if item.Phase == protocol.TurnPhaseForming || item.Phase == protocol.TurnPhaseRunning {
-							theme.Spinner(12, p.AccentInk)
+							theme.Spinner(12, theme.Roles.AccentInk)
 							return
 						}
-						col := p.TextMuted
+						col := theme.Roles.TextMuted
 						if item.Phase == protocol.TurnPhaseFailed && !timeline.Denied(item) {
-							col = p.Danger
+							col = theme.ToneSolid(theme.ToneDanger)
 						}
 						theme.Icon(view.Icon, theme.IconControl, col)
 					})
@@ -2299,16 +2295,16 @@ func renderToolRow(st *state.AppState, ts *chatViewState, threadID string, item 
 				head.Children(func() {
 					// The text gives way; the time and how it failed keep their place.
 					ui.Row().Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0)).Children(func() {
-						chat.CutTitle(view, func(s string) ui.Element { return theme.Label(theme.Body, s, p.Text) })
+						chat.CutTitle(view, func(s string) ui.Element { return theme.Label(theme.Body, s, theme.Roles.Text) })
 					})
 					if failure := timeline.ToolFailure(item); failure != "" {
 						ui.Row().Style(mygostyle.NoShrink(true)).Children(func() { theme.TonalChip(theme.ToneDanger, failure) })
 					}
 					if timeline.Denied(item) {
-						theme.Label(theme.Small, "denied", p.TextMuted).Style(mygostyle.NoShrink(true))
+						theme.Label(theme.Small, "denied", theme.Roles.TextMuted).Style(mygostyle.NoShrink(true))
 					}
 					if timeline.TookLong(item.DurationMs) {
-						theme.Tabular(theme.Label(theme.Small, timeline.FormatDuration(item.DurationMs), p.TextMuted)).
+						theme.Tabular(theme.Label(theme.Small, timeline.FormatDuration(item.DurationMs), theme.Roles.TextMuted)).
 							Style(mygostyle.TextAlign(mygostyle.End), mygostyle.MinWidth(44), mygostyle.SingleLine(true), mygostyle.NoShrink(true))
 					}
 					ui.Dynamic(func() {
@@ -2316,7 +2312,7 @@ func renderToolRow(st *state.AppState, ts *chatViewState, threadID string, item 
 						if isOpen() {
 							chev = "chevron.down"
 						}
-						theme.Icon(chev, 10, pFn().TextFaint).Style(mygostyle.NoShrink(true))
+						theme.Icon(chev, 10, theme.Roles.TextFaint).Style(mygostyle.NoShrink(true))
 					})
 				})
 
@@ -2348,27 +2344,27 @@ func toolWell(pFn func() theme.Palette, content func()) {
 // toolLabelWidth is the column of the labels in an opened tool call.
 const toolLabelWidth float32 = 112
 
-func renderToolFields(fields []toolview.Field, p theme.Palette) {
+func renderToolFields(fields []toolview.Field) {
 	if len(fields) == 0 {
 		return
 	}
 	ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(theme.Space6)).Children(func() {
 		for _, f := range fields {
 			ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(theme.Space12), mygostyle.Align(mygostyle.Start)).Children(func() {
-				theme.Label(theme.Small, f.Label, p.TextMuted).Style(mygostyle.Width(toolLabelWidth), mygostyle.NoShrink(true))
-				theme.Label(theme.Small, f.Value, p.Text).Selectable().Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0))
+				theme.Label(theme.Small, f.Label, theme.Roles.TextMuted).Style(mygostyle.Width(toolLabelWidth), mygostyle.NoShrink(true))
+				theme.Label(theme.Small, f.Value, theme.Roles.Text).Selectable().Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0))
 			})
 		}
 	})
 }
 
-func renderToolTodos(todos []toolview.Todo, p theme.Palette) {
+func renderToolTodos(todos []toolview.Todo) {
 	if len(todos) == 0 {
 		return
 	}
 	ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(theme.Space6)).Children(func() {
 		for _, todo := range todos {
-			sign, tint, ink := chat.TodoSign(todo.State, p)
+			sign, tint, ink := chat.TodoSign(todo.State)
 			ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(theme.Space8)).Label(chat.TodoLabel(todo)).Children(func() {
 				theme.Icon(sign, theme.IconControl, tint).Style(mygostyle.NoShrink(true))
 				theme.Label(theme.Small, todo.Text, ink).Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0))
@@ -2383,30 +2379,28 @@ func renderToolAsked(st *state.AppState, threadID string, item protocol.TurnItem
 		st.Track(state.DomainData)
 		return chat.ToolInput(st, threadID, item.ID)
 	}, func(input string) {
-		p := ui.Untrack(pFn)
 		view := toolview.Of(item, input, names)
 		if view.Command != "" {
-			toolWell(pFn, func() { theme.Label(theme.Mono, view.Command, p.Text).Selectable() })
+			toolWell(pFn, func() { theme.Label(theme.Mono, view.Command, theme.Roles.Text).Selectable() })
 		}
 		if view.Old != "" || view.New != "" {
 			toolWell(pFn, func() {
 				for _, line := range toolview.Diff(view.Old, view.New) {
-					ink := p.TextSecondary
+					ink := theme.Roles.TextSecondary
 					switch line.Mark {
 					case '-':
-						ink = p.DangerInk
+						ink = theme.Roles.DangerInk
 					case '+':
-						ink = p.SuccessInk
+						ink = theme.ToneInk(theme.ToneSuccess)
 					}
 					theme.Label(theme.Mono, line.Text, ink).Selectable()
 				}
 			})
 		}
-		renderToolTodos(view.Todos, p)
-		renderToolFields(view.Fields, p)
+		renderToolTodos(view.Todos)
+		renderToolFields(view.Fields)
 	})
 	if len(item.TouchedPaths) > 0 {
-		p := ui.Untrack(pFn)
 		ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Wrap(true), mygostyle.Gap(theme.Space4)).Children(func() {
 			for i, path := range item.TouchedPaths {
 				chip := theme.ButtonFrame(fmt.Sprintf("trow-fp-%s-%d", item.ID, i), theme.ButtonGhost, theme.SizeCompact, false).
@@ -2419,8 +2413,8 @@ func renderToolAsked(st *state.AppState, threadID string, item protocol.TurnItem
 					}
 				})
 				chip.Children(func() {
-					theme.Icon("doc.text", 12, p.TextMuted)
-					theme.Label(theme.Mono, panes.ShownPath(st, threadID, path), p.TextSecondary).Style(mygostyle.SingleLine(true))
+					theme.Icon("doc.text", 12, theme.Roles.TextMuted)
+					theme.Label(theme.Mono, panes.ShownPath(st, threadID, path), theme.Roles.TextSecondary).Style(mygostyle.SingleLine(true))
 				})
 			}
 		})
@@ -2430,7 +2424,6 @@ func renderToolAsked(st *state.AppState, threadID string, item protocol.TurnItem
 // renderToolResult shows what an opened call gave.
 func renderToolResult(st *state.AppState, threadID string, item protocol.TurnItem, names toolview.Names, showAll func() bool, flipAll func(), pFn func() theme.Palette) {
 	ui.Dynamic(func() {
-		p := pFn()
 		st.Track(state.DomainData)
 		st.TrackThreadMessages(threadID)
 		if !chat.HasToolOutput(st, threadID, item) {
@@ -2438,8 +2431,8 @@ func renderToolResult(st *state.AppState, threadID string, item protocol.TurnIte
 		}
 		fields, text := toolview.Result(chat.ToolOutput(st, threadID, item), names)
 		ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(theme.Space6), mygostyle.Padding(theme.Space4, 0, 0, 0)).Children(func() {
-			theme.Label(theme.SmallStrong, "Result", p.Text)
-			renderToolFields(fields, p)
+			theme.Label(theme.SmallStrong, "Result", theme.Roles.Text)
+			renderToolFields(fields)
 			if text == "" && item.Error == "" && len(fields) > 0 {
 				return
 			}
@@ -2450,12 +2443,12 @@ func renderToolResult(st *state.AppState, threadID string, item protocol.TurnIte
 					shown = text
 				}
 				if shown != "" {
-					theme.Label(theme.Mono, shown, p.TextSecondary).Selectable()
+					theme.Label(theme.Mono, shown, theme.Roles.TextSecondary).Selectable()
 				} else if item.Error == "" {
-					theme.Label(theme.Mono, chat.NoOutputYet, p.TextMuted)
+					theme.Label(theme.Mono, chat.NoOutputYet, theme.Roles.TextMuted)
 				}
 				if item.Error != "" {
-					theme.Label(theme.Mono, item.Error, p.DangerInk).Selectable()
+					theme.Label(theme.Mono, item.Error, theme.Roles.DangerInk).Selectable()
 				}
 				if left > 0 {
 					label := fmt.Sprintf("Show %d more lines", left)
@@ -2472,12 +2465,11 @@ func renderToolResult(st *state.AppState, threadID string, item protocol.TurnIte
 // renderToolRaw shows a call as the hub has it.
 func renderToolRaw(st *state.AppState, threadID string, item protocol.TurnItem, pFn func() theme.Palette) {
 	ui.Dynamic(func() {
-		p := pFn()
 		st.Track(state.DomainData)
 		st.TrackThreadMessages(threadID)
 		toolWell(pFn, func() {
 			for _, part := range chat.RawTool(st, threadID, item) {
-				theme.Label(theme.Mono, part, p.TextSecondary).Selectable()
+				theme.Label(theme.Mono, part, theme.Roles.TextSecondary).Selectable()
 			}
 		})
 	})
@@ -2528,7 +2520,6 @@ func renderNotificationCard(
 		}
 		return threadPaletteCtx(c, st)
 	}
-	p := ui.Untrack(pFn)
 	data := state.ParseNotificationTurnItem(item)
 
 	expandKey := item.ID
@@ -2582,7 +2573,7 @@ func renderNotificationCard(
 								mygostyle.TextColor(func() mygostyle.Color { return pFn().Tone(tone).Ink }),
 							)
 						})
-					theme.Label(theme.BodyStrong, data.Title, p.Text).Style(mygostyle.SingleLine(true), mygostyle.Grow(1))
+					theme.Label(theme.BodyStrong, data.Title, theme.Roles.Text).Style(mygostyle.SingleLine(true), mygostyle.Grow(1))
 				})
 				ui.Row().Style(mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space6), mygostyle.NoShrink(true)).Children(func() {
 					theme.TonalChip(tone, data.StatusLabel)
@@ -2607,7 +2598,7 @@ func renderNotificationCard(
 						if data.Branch != "" || data.FromThreadID != "" {
 							ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Justify(mygostyle.SpaceBetween), mygostyle.Wrap(true), mygostyle.Gap(theme.Space8)).Children(func() {
 								if data.Branch != "" {
-									theme.Label(theme.Mono, "Branch: "+data.Branch, p.TextMuted).Style(mygostyle.SingleLine(true))
+									theme.Label(theme.Mono, "Branch: "+data.Branch, theme.Roles.TextMuted).Style(mygostyle.SingleLine(true))
 								}
 								hostplace.MarkCrew(st, data.FromThreadID)
 								if data.FromThreadID != "" {
@@ -2634,7 +2625,7 @@ func renderNotificationCard(
 				}
 				ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space8),
 					mygostyle.Padding(0, 0, 0, theme.SizeCompact.Height()+theme.Space8)).Children(func() {
-					theme.Label(theme.Small, previews.Text(expandKey, data.Preview), p.TextSecondary).
+					theme.Label(theme.Small, previews.Text(expandKey, data.Preview), theme.Roles.TextSecondary).
 						Style(mygostyle.SingleLine(true), mygostyle.Grow(1), mygostyle.Shrink(1), mygostyle.MinWidth(0))
 					hostplace.MarkCrew(st, data.FromThreadID)
 				})
@@ -2651,7 +2642,6 @@ func renderDiffCard(st *state.AppState, threadID, key string, paths []string) {
 		}
 		return threadPaletteCtx(c, st)
 	}
-	p := ui.Untrack(pFn)
 	primary := ""
 	if len(paths) > 0 {
 		primary = paths[0]
@@ -2683,8 +2673,8 @@ func renderDiffCard(st *state.AppState, threadID, key string, paths []string) {
 	card.Children(func() {
 		ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(theme.Space2)).Children(func() {
 			ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space8)).Children(func() {
-				theme.Icon("doc.on.doc", theme.IconControl, p.TextMuted).Style(mygostyle.NoShrink(true))
-				renderShownPath(func() string { return shown(primary) }, p.Text, p.TextMuted)
+				theme.Icon("doc.on.doc", theme.IconControl, theme.Roles.TextMuted).Style(mygostyle.NoShrink(true))
+				renderShownPath(func() string { return shown(primary) }, theme.Roles.Text, theme.Roles.TextMuted)
 				ui.Row().
 					Style(
 						mygostyle.Height(theme.SizeCompact.Height()),
@@ -2705,7 +2695,7 @@ func renderDiffCard(st *state.AppState, threadID, key string, paths []string) {
 			if len(paths) > 1 {
 				ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(theme.Space2), mygostyle.Padding(0, 0, theme.Space6, theme.IconControl+theme.Space8)).Children(func() {
 					for _, file := range paths[1:] {
-						renderShownPath(func() string { return shown(file) }, p.TextSecondary, p.TextMuted)
+						renderShownPath(func() string { return shown(file) }, theme.Roles.TextSecondary, theme.Roles.TextMuted)
 					}
 				})
 			}
@@ -2714,12 +2704,14 @@ func renderDiffCard(st *state.AppState, threadID, key string, paths []string) {
 }
 
 // renderShownPath shows a file's name, and then its folder as far as it fits.
-func renderShownPath(file func() string, name, folder mygostyle.Color) {
+func renderShownPath(file func() string, name, folder theme.Role) {
+	nameInk, _ := theme.Follow(name)
+	folderInk, _ := theme.Follow(folder)
 	ui.Row().Style(mygostyle.Grow(1), mygostyle.MinWidth(0), mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space8)).Children(func() {
-		theme.Mono.Apply(ui.Text(func() string { return path.Base(file()) })).Style(mygostyle.TextColor(name), mygostyle.SingleLine(true), mygostyle.MinWidth(0))
+		theme.Mono.Apply(ui.Text(func() string { return path.Base(file()) })).Style(mygostyle.TextColor(nameInk), mygostyle.SingleLine(true), mygostyle.MinWidth(0))
 		ui.Show(func() bool { return strings.Contains(file(), "/") }, func() {
 			theme.Mono.Apply(ui.Text(func() string { dir, _ := path.Split(file()); return dir })).
-				Style(mygostyle.TextColor(folder), mygostyle.SingleLine(true), mygostyle.Basis(0), mygostyle.Grow(1), mygostyle.MinWidth(0))
+				Style(mygostyle.TextColor(folderInk), mygostyle.SingleLine(true), mygostyle.Basis(0), mygostyle.Grow(1), mygostyle.MinWidth(0))
 		})
 	})
 }
@@ -2857,7 +2849,6 @@ func renderErrorRow(st *state.AppState, threadID, key string, msgIdx int, detail
 		}
 		return threadPaletteCtx(c, st)
 	}
-	p := ui.Untrack(pFn)
 	detail = strings.TrimSpace(detail)
 	if detail == "" {
 		detail = "An unexpected error occurred during this run."
@@ -2885,8 +2876,8 @@ func renderErrorRow(st *state.AppState, threadID, key string, msgIdx int, detail
 		).
 		Children(func() {
 			ui.Row().Style(mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space8), mygostyle.Grow(1), mygostyle.MinWidth(0)).Children(func() {
-				theme.Icon("exclamationmark.triangle", theme.IconControl, p.DangerInk).Style(mygostyle.NoShrink(true))
-				theme.Label(theme.Body, detail, p.DangerInk).Style(mygostyle.Grow(1), mygostyle.Basis(0))
+				theme.Icon("exclamationmark.triangle", theme.IconControl, theme.Roles.DangerInk).Style(mygostyle.NoShrink(true))
+				theme.Label(theme.Body, detail, theme.Roles.DangerInk).Style(mygostyle.Grow(1), mygostyle.Basis(0))
 			})
 			ui.Show(func() bool { return msgIDFn() != "" }, func() {
 				theme.Button(key+"-retry", theme.ButtonSpec{Variant: theme.ButtonGhost, Size: theme.SizeCompact, Label: "Retry"}).

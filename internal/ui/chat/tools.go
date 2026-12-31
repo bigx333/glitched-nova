@@ -197,16 +197,16 @@ func RawTool(st *state.AppState, threadID string, item protocol.TurnItem) []stri
 }
 
 // TodoSign returns the sign of a to-do, with its color and that of the text.
-func TodoSign(s toolview.TodoState, p theme.Palette) (sign string, tint, ink style.Color) {
+func TodoSign(s toolview.TodoState) (sign string, tint, ink theme.Role) {
 	switch s {
 	case toolview.TodoDone:
-		return "checkmark.circle", p.SuccessInk, p.TextMuted
+		return "checkmark.circle", theme.ToneInk(theme.ToneSuccess), theme.Roles.TextMuted
 	case toolview.TodoActive:
-		return "circle.inset.filled", p.AccentInk, p.Text
+		return "circle.inset.filled", theme.Roles.AccentInk, theme.Roles.Text
 	case toolview.TodoCanceled:
-		return "xmark", p.TextMuted, p.TextMuted
+		return "xmark", theme.Roles.TextMuted, theme.Roles.TextMuted
 	}
-	return "circle", p.TextMuted, p.Text
+	return "circle", theme.Roles.TextMuted, theme.Roles.Text
 }
 
 // TodoLabel is a to-do for a screen reader.

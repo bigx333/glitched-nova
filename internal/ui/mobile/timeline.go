@@ -316,7 +316,7 @@ func renderChatRows(st *state.AppState, s *Shell, threadID string, rows *ui.Memo
 						return s.history(st, threadID).Loading()
 					}, func() {
 						ui.Column().Key("mobile-chat-loading").Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Gap(12), mygostyle.Padding(48, 0)).Children(func() {
-							theme.Spinner(IconTab, theme.Current().TextMuted)
+							theme.Spinner(IconTab, theme.Roles.TextMuted)
 							Label(Body, "Loading messages…", mygostyle.Color{})
 						})
 					}, func() { renderNoMessages(st, s, threadID) })
@@ -410,9 +410,8 @@ func renderEarlierMessages(st *state.AppState, threadID string, visible func() (
 			theme.PopoverSurface(card, theme.Current()).Style(mygostyle.Radius(HitMin / 2))
 			card.Children(func() {
 				ui.DynamicOn(failed.Get, func(why string) {
-					p := theme.Current()
 					if why == "" {
-						theme.Spinner(16, p.TextSecondary)
+						theme.Spinner(16, theme.Roles.TextSecondary)
 						Label(Meta, "Loading earlier messages…", theme.Roles.TextSecondary)
 						return
 					}

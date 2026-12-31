@@ -112,8 +112,13 @@ func CountChip(n int) ui.Element {
 }
 
 // Dot builds a 6px status dot.
-func Dot(col style.Color) ui.Element {
-	return ui.Box().Style(style.Width(dotSize), style.Height(dotSize), style.Radius(dotSize/2), style.Background(col), style.NoShrink(true))
+func Dot[C ColorOrRole](col C) ui.Element {
+	fill, color := Follow(col)
+	background := style.Background(color)
+	if fill != nil {
+		background = style.Background(fill)
+	}
+	return ui.Box().Style(style.Width(dotSize), style.Height(dotSize), style.Radius(dotSize/2), background, style.NoShrink(true))
 }
 
 func liveChip(icon, label string, maxLabel float32, iconCol style.Color, ink, fill, dot func() style.Color) ui.Element {

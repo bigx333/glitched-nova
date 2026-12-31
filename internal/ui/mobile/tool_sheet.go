@@ -83,7 +83,7 @@ func renderToolPage(st *state.AppState, sh *toolSheet, pg *toolPage) {
 	}
 	ui.DynamicOn(func() titleParts { return newToolCall(item(), names).view }, func(title titleParts) {
 		ui.Row().Style(style.Width(style.Fill), style.MinHeight(HitMin), style.Padding(0, ScreenMargin, 8, ScreenMargin), style.Gap(4), style.Align(style.Center), style.NoShrink(true)).Children(func() {
-			ui.Row().Style(style.Grow(1), style.Basis(0), style.MinWidth(0)).Role(ui.RoleHeading).Level(1).Label(title.head+title.tail).Children(func() {
+			ui.Row().Style(style.Grow(1), style.Basis(0), style.MinWidth(0)).Role(ui.RoleHeading).Level(1).Label(title.head + title.tail).Children(func() {
 				title.render(func(s string) ui.Element { return Label(SheetTitle, s, style.Color{}) })
 			})
 			Button("mobile-tool-done", ButtonSpec{Variant: ButtonGhost, Compact: true, Label: "Done"}).OnClick(func() { sh.open.Set(false) })
@@ -161,14 +161,8 @@ func renderToolAsked(st *state.AppState, sh *toolSheet, pg *toolPage, item func(
 				Group(func() {
 					for _, todo := range view.Todos {
 						ui.Row().Style(style.Width(style.Fill), style.Padding(10, ScreenMargin), style.Gap(rowGap)).Label(chat.TodoLabel(todo)).Children(func() {
-							ui.Dynamic(func() {
-								sign, tint, _ := chat.TodoSign(todo.State, theme.Current())
-								theme.Icon(sign, IconRow, tint).Style(style.NoShrink(true))
-							})
-							ink := theme.Roles.Text
-							if todo.State == toolview.TodoDone || todo.State == toolview.TodoCanceled {
-								ink = theme.Roles.TextMuted
-							}
+							sign, tint, ink := chat.TodoSign(todo.State)
+							theme.Icon(sign, IconRow, tint).Style(style.NoShrink(true))
 							Label(Body, todo.Text, ink).Style(style.Grow(1), style.Basis(0), style.MinWidth(0))
 						})
 					}

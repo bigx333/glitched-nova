@@ -385,7 +385,7 @@ func TestServer_BoatForkBootstrapsAndStartReusesHealthyDaemon(t *testing.T) {
 		t.Fatalf("SandboxStart already-running: %v", err)
 	}
 	execsAfterStart := adapter.execCalls.Load()
-	if execsAfterStart != execsBeforeStart {
+	if execsAfterStart != execsBeforeStart+1 { // The look who has novad's port, before the hub uses its login there.
 		t.Fatalf("expected Start on already-running healthy sandbox to skip bootstrap (execs before=%d after=%d)", execsBeforeStart, execsAfterStart)
 	}
 

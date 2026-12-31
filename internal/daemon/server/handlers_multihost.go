@@ -1007,6 +1007,11 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 			if savedHost != nil {
 				s.engine.EmitHint(persistCtx, protocol.TableHosts, protocol.HintUpdate, savedHost.ID, protocol.HintScopes{HostID: savedHost.ID})
 			}
+			if ep != nil && savedHost == nil {
+				return savedSB, protocol.NewRPCError(protocol.ErrCodeUnavailable, fmt.Sprintf("sandbox %s started, but failed to save its address", savedSB.ID), true)
+			} else if ep != nil && s.hosts != nil {
+				s.hosts.ReplaceIdentity(*savedHost, ep.NovadID)
+			}
 			return savedSB, nil
 		}
 
@@ -1031,11 +1036,25 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 		alreadyHealthy := false
 		if existing.State == sandbox.StateRunning && inst.State == sandbox.StateRunning &&
 			inst.HostID != "" && s.hosts != nil {
-			probeCtx, probeCancel := context.WithTimeout(ctx, 4*time.Second)
-			health, herr := s.hosts.ProbeHostHealth(probeCtx, inst.HostID)
-			probeCancel()
-			if herr == nil && s.mayStay(hostMeta, health) && !s.lockedOut(ctx, inst.HostID) {
-				alreadyHealthy = true
+			if providerID == protocol.SandboxProviderBoat && hostMeta != nil {
+				needed, err := s.needsNovad(ctx, protocol.Host{ID: inst.HostID, Kind: protocol.HostKindSandbox, Sandbox: hostMeta}, s.execIn(ctx, hostMeta), true)
+				if err != nil {
+					return nil, err
+				}
+				alreadyHealthy = !needed
+				if now, ok := s.sandboxRecord(ctx, providerID, sandboxID, inst.HostID); ok {
+					existing = now // The look can have found another address.
+				}
+			} else {
+				probeCtx, probeCancel := context.WithTimeout(ctx, 4*time.Second)
+				health, herr := s.hosts.ProbeHostHealth(probeCtx, inst.HostID)
+				probeCancel()
+				if herr == nil && s.mayStay(hostMeta, health) {
+					locked, _ := s.lockedOut(ctx, inst.HostID) // An unclear answer is no reason to restart it.
+					alreadyHealthy = !locked
+				}
+			}
+			if alreadyHealthy {
 				hasToken = true
 				// Preserve the saved novad proxy URLs instead of overwriting them
 				// with the provider's machine URL returned by Start/Get.
@@ -1070,6 +1089,7 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 				}
 				ep = &bootEP
 				hasToken = true
+				ep.NovadID = s.novadIDAfterSetup(inst.HostID, s.execIn(ctx, &protocol.HostSandboxMeta{ProviderID: inst.ProviderID, SandboxID: inst.ID}))
 				if serr := s.hostSecrets.saveEndpoint(inst.HostID, bootEP.Headers, bootEP.TokenHeader); serr != nil {
 					inst.LastError = serr.Error()
 					_, _ = persistStartAndHint(context.WithoutCancel(ctx), inst, nil, false)
@@ -1566,17 +1586,17 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 }
 
 // lockedOut reports whether a sandbox's novad refuses every token that the hub
-// has for it. An unclear answer is no reason to restart a novad that runs well.
-func (s *Server) lockedOut(ctx context.Context, hostID string) bool {
+// has for it. An error says that it isn't clear.
+func (s *Server) lockedOut(ctx context.Context, hostID string) (bool, error) {
 	saved, next, err := s.hostSecrets.pending(hostID)
 	if err != nil {
-		return true // The bootstrap reports it before it changes anything.
+		return true, nil // The bootstrap reports it before it changes anything.
 	}
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
 	httpURL, headers, tokenHeader, err := s.hosts.VerifiedEndpoint(ctx, hostID)
 	if err != nil {
-		return false
+		return false, err
 	}
 	ep := sandbox.EndpointInfo{HTTPURL: httpURL, Headers: headers, TokenHeader: tokenHeader}
 	// The saved one first: a late start can replace it with next, but not back.
@@ -1585,10 +1605,10 @@ func (s *Server) lockedOut(ctx context.Context, hostID string) bool {
 			continue // Asking without a login says nothing about the other token.
 		}
 		if accepted, err := sandbox.AcceptsToken(ctx, s.hosts.HTTPClient(), ep, token); err != nil || accepted {
-			return false
+			return false, err
 		}
 	}
-	return true
+	return true, nil
 }
 
 // newSandboxToken is bootstrapToken for a sandbox that has no host record yet.
@@ -2109,10 +2129,21 @@ func (s *Server) setUpNovad(ctx context.Context, hostID string, inst protocol.Sa
 		s.noteSetupFailed(ctx, hostID)
 		return sandbox.EndpointInfo{}, fmt.Errorf("failed to set up novad: %w", err)
 	}
+	ep.NovadID = s.novadIDAfterSetup(hostID, s.execIn(ctx, &protocol.HostSandboxMeta{ProviderID: inst.ProviderID, SandboxID: inst.ID}))
 	if err := s.hostSecrets.saveEndpoint(hostID, ep.Headers, ep.TokenHeader); err != nil {
 		return sandbox.EndpointInfo{}, fmt.Errorf("failed to save its address: %w", err)
 	}
 	return ep, nil
+}
+
+// novadIDAfterSetup returns who the novad is that the hub has just set up. If that
+// can't be read, the hub keeps to the one that it knows, which it mostly still is.
+func (s *Server) novadIDAfterSetup(hostID string, exec sandboxExec) string {
+	id, err := sandbox.NovadID(exec)
+	if err != nil {
+		slog.Warn("read who novad is after a setup", "host", hostID, "err", client.WithoutURLSecrets(err.Error()))
+	}
+	return id
 }
 
 // mayStay reports whether a novad that answers can be used as it is. After a
@@ -2149,12 +2180,16 @@ func (s *Server) wakeSandboxHost(ctx context.Context, host protocol.Host) (func(
 		host.Sandbox = now.Sandbox
 	}
 	if host.Sandbox.NeedsBootstrap && host.Sandbox.SandboxState == sandbox.StateRunning {
-		// If the previous daemon survived a resume, do not restart it.
-		probeCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
-		health, err := s.hosts.ProbeHostHealth(probeCtx, host.ID)
+		checkCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		inst, err := s.sandboxes.Get(checkCtx, host.Sandbox.ProviderID, host.Sandbox.SandboxID)
 		cancel()
-		if err == nil && health.Ready && s.mayStay(host.Sandbox, health) && !s.lockedOut(ctx, host.ID) {
-			return func(*protocol.Host) {}, s.changeSandboxMeta(ctx, host.ID, func(sb *protocol.HostSandboxMeta) { sb.NeedsBootstrap = false })
+		if err != nil && !isSandboxNotFound(err) { // The start below finds out that it is gone.
+			return nil, err
+		}
+		if err == nil && inst.State == sandbox.StateRunning {
+			if needed, err := s.needsNovad(ctx, host, s.execIn(ctx, host.Sandbox), true); err != nil || !needed {
+				return func(*protocol.Host) {}, err
+			}
 		}
 	}
 	inst, boatTTL, ttlApplied, err := s.startSandbox(ctx, host.Sandbox.ProviderID, host.Sandbox.SandboxID, host.Sandbox)
@@ -2231,7 +2266,7 @@ func (s *Server) wakeSandboxHost(ctx context.Context, host protocol.Host) (func(
 	s.engine.EmitHint(ctx, protocol.TableSandboxes, protocol.HintUpdate, inst.ID, protocol.HintScopes{HostID: host.ID})
 	// Still with the lifecycle lock: a setup that fails after this one marks the
 	// machine again, and nothing may take that mark away.
-	_, err = s.store.ChangeHost(ctx, host.ID, func(h *protocol.Host) (func() error, error) {
+	saved, err := s.store.ChangeHost(ctx, host.ID, func(h *protocol.Host) (func() error, error) {
 		applySandboxEndpointToHost(h, ep)
 		h.HasToken = h.HasToken || hasEP
 		h.Status = protocol.HostStatusConnecting
@@ -2242,7 +2277,9 @@ func (s *Server) wakeSandboxHost(ctx context.Context, host protocol.Host) (func(
 		}
 		return nil, nil
 	})
-	if errors.Is(err, store.ErrNotFound) {
+	if err == nil {
+		s.hosts.ReplaceIdentity(saved, ep.NovadID)
+	} else if errors.Is(err, store.ErrNotFound) {
 		err = nil // It was deleted meanwhile, which Connect finds out.
 	}
 	return func(*protocol.Host) {}, err
