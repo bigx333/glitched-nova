@@ -54,3 +54,38 @@ func TestStopRemoteBackgroundTask(t *testing.T) {
 	}
 	eventually(t, 10*time.Second, func() bool { return listed(1) }, "hub did not relay the stop or the updated list")
 }
+
+// An app that sends a stop again must not stop what began in between.
+func TestRepeatedRemoteStopLeavesTheNextRun(t *testing.T) {
+	ctx := t.Context()
+	f := newCrewFixture(t, 1, provider.NewMockAdapter(provider.MockTurnScript{WaitUntilStopped: true}))
+	close(f.adapter.gate)
+	th := f.spawn(t, crewParams("Painter"))
+	running := func() string {
+		got, err := f.vms[0].Store().GetThread(ctx, th.ID)
+		if err != nil || got.Status != protocol.ThreadStatusWorking {
+			return ""
+		}
+		return got.ActiveRunID
+	}
+	stop := func() {
+		t.Helper()
+		if err := f.app.CallWithCommandID(ctx, protocol.MethodThreadStop, "same", protocol.ThreadStopParams{ThreadID: th.ID, Teardown: true}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	eventually(t, 10*time.Second, func() bool { return running() != "" }, "the crew doesn't run")
+	stop()
+	if run := running(); run != "" {
+		t.Fatalf("run %s goes on after the teardown", run)
+	}
+	if _, err := f.app.MessageSend(ctx, protocol.MessageSendParams{ThreadID: th.ID, Text: "next"}); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, 10*time.Second, func() bool { return running() != "" }, "the next run didn't start")
+	next := running()
+	stop()
+	if got, err := f.vms[0].Store().GetRun(ctx, next); err != nil || got.CompletedAt != nil || got.Error != "" || running() != next {
+		t.Errorf("the repeated stop left the next run %s (%q), %v", got.Status, got.Error, err)
+	}
+}

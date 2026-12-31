@@ -209,6 +209,9 @@ type Engine struct {
 	beforeFollowUpReopen func()
 	// lastTextLimit bounds the write of a session's text when it is removed.
 	lastTextLimit time.Duration
+	// settleLimit bounds how long an interrupt-and-resend waits for the
+	// provider to end the interrupted turn before tearing the session down.
+	settleLimit time.Duration
 	// beforeTextWrite, when set (tests only), runs between reading the
 	// text of a session's reply and storing it.
 	beforeTextWrite func()
@@ -544,6 +547,7 @@ func NewEngine(cfg Config) (*Engine, error) {
 		nowFn:              cfg.Now,
 		followUpWindow:     defaultFollowUpWindow,
 		lastTextLimit:      10 * time.Second,
+		settleLimit:        15 * time.Second,
 		workLimit:          backgroundWorkLimit,
 		answerCollectGrace: defaultAnswerCollectGrace,
 		turnStartWatch:     defaultProviderTurnWatchdog,
@@ -2137,9 +2141,13 @@ func (e *Engine) awaitStoppedRuns(ctx context.Context, threadID string) error {
 		select {
 		case <-tick.C:
 		case <-ctx.Done():
-			return protocol.NewRPCError(protocol.ErrCodePrecondition, "the agent was told to stop, but the end of its run isn't saved yet", true)
+			return errEndNotStored()
 		}
 	}
+}
+
+func errEndNotStored() error {
+	return protocol.NewRPCError(protocol.ErrCodePrecondition, "the agent was told to stop, but the end of its run isn't saved yet", true)
 }
 
 // CreateRuntimeRequest creates a pending clarify/permission/env_request takeover
@@ -6602,10 +6610,6 @@ func (e *Engine) stopSession(ctx context.Context, as *activeSession, teardown bo
 	}
 }
 
-// interruptSettleTimeout bounds how long an interrupt-and-resend waits for the
-// provider to end the interrupted turn before tearing the session down.
-const interruptSettleTimeout = 15 * time.Second
-
 // interruptAndAwaitSettleLocked stops the in-flight turn and waits until it has
 // settled before returning. Starting the next turn earlier lets the provider's
 // late terminal event for the old turn (e.g. Claude's error_during_execution
@@ -6616,7 +6620,9 @@ const interruptSettleTimeout = 15 * time.Second
 // Whoever stops a turn to start another uses this, for any thread: after
 // stopActiveSessionLocked alone, no turn may be started.
 func (e *Engine) interruptAndAwaitSettleLocked(ctx context.Context, thread protocol.Thread) error {
-	e.stopAndAwaitSettleLocked(ctx, thread.ID)
+	if err := e.stopAndAwaitSettleLocked(ctx, thread.ID); err != nil {
+		return err
+	}
 	if thread.Subagent != nil {
 		e.bumpThreadStopEpoch(thread.ID)
 	}
@@ -6663,11 +6669,11 @@ func (e *Engine) unsentEnded(thread protocol.Thread, status protocol.RunStatus) 
 }
 
 // stopAndAwaitSettleLocked is only for interruptAndAwaitSettleLocked.
-func (e *Engine) stopAndAwaitSettleLocked(ctx context.Context, threadID string) {
+func (e *Engine) stopAndAwaitSettleLocked(ctx context.Context, threadID string) error {
 	as := e.session(threadID)
 	e.stopActiveSessionLocked(ctx, threadID, false)
 	if as == nil {
-		return
+		return nil
 	}
 
 	// A held follow-up whose turn the provider already started has no active
@@ -6680,7 +6686,7 @@ func (e *Engine) stopAndAwaitSettleLocked(ctx context.Context, threadID string) 
 		followUpRunning := as.followUp != nil && as.followUp.started
 		return (as.activeRunID == "" && !as.settling && !followUpRunning) || as.closed
 	}
-	deadline := time.NewTimer(interruptSettleTimeout)
+	deadline := time.NewTimer(e.settleLimit)
 	defer deadline.Stop()
 	tick := time.NewTicker(10 * time.Millisecond)
 	defer tick.Stop()
@@ -6688,15 +6694,22 @@ func (e *Engine) stopAndAwaitSettleLocked(ctx context.Context, threadID string) 
 		select {
 		case <-tick.C:
 		case <-ctx.Done():
-			return
+			return ctx.Err()
 		case <-as.pumpDone:
-			return
+			return nil
 		case <-deadline.C:
 			e.stopActiveSessionLocked(ctx, threadID, true)
-			<-as.pumpDone
-			return
+			select {
+			case <-as.pumpDone:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(e.lastTextLimit): // It still tries to store the end.
+				return errEndNotStored()
+			}
 		}
 	}
+	return nil
 }
 
 func (e *Engine) deliverRequestResolution(ctx context.Context, threadID, requestID string, resolution protocol.RuntimeRequestResolution) bool {
@@ -6976,8 +6989,12 @@ func (e *Engine) endUnsentRun(ctx context.Context, thread protocol.Thread, runID
 	if assistantMsgID != "" {
 		e.abortAssistantMessage(ctx, assistantMsgID)
 	}
-	run, err := e.store.GetRun(ctx, runID)
-	if err != nil || run.CompletedAt != nil {
+	over := false
+	if !e.untilStored(&activeSession{threadID: thread.ID}, runID, func() error {
+		run, err := e.store.GetRun(context.Background(), runID)
+		over = err != nil || run.CompletedAt != nil
+		return err
+	}) || over {
 		return
 	}
 	e.endBeforeDispatch(thread, runID, protocol.RunStatusInterrupted, "", e.nowFn())

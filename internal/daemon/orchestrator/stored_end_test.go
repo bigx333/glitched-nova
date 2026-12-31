@@ -730,7 +730,7 @@ func TestDaemonEndsWhileAnEndIsRetried(t *testing.T) {
 	e.lastTextLimit = 300 * time.Millisecond
 	free := failStatement(t, e.store, runEndInsert)
 	sess.Emit(turnEndEvent(nil))
-	time.Sleep(storeTellAfter + 1500*time.Millisecond)
+	time.Sleep(6 * time.Second) // The next attempt is 3.5 s away.
 	if err := e.StopThread(t.Context(), "", protocol.ThreadStopParams{ThreadID: child.Thread.ID}); err != nil {
 		t.Error(err)
 	}
@@ -818,4 +818,27 @@ func TestDeletedThreadsEndIsNotRetried(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitUntil(t, 5*time.Second, func() bool { return !e.retryingEnd(id) }, "the end of a deleted thread is still tried")
+}
+
+// It holds the thread's lock, which nobody else could take then.
+func TestInterruptHasALimitWhileAnEndIsRetried(t *testing.T) {
+	e, _, _, child, _ := workingChild(t)
+	e.settleLimit, e.lastTextLimit = 300*time.Millisecond, 300*time.Millisecond
+	free := failStatement(t, e.store, runEndInsert)
+	began, done := time.Now(), make(chan error, 1)
+	go func() {
+		defer e.threadLocks.Lock(child.Thread.ID)()
+		done <- e.interruptAndAwaitSettleLocked(context.Background(), child.Thread)
+	}()
+	select {
+	case err := <-done:
+		wantNotStored(t, "interrupt", err)
+	case <-time.After(5 * time.Second):
+		t.Errorf("it still waits after %s", time.Since(began))
+	}
+	free()
+	waitUntil(t, 5*time.Second, func() bool {
+		run, err := e.store.GetRun(t.Context(), child.RunID)
+		return err == nil && run.Status == protocol.RunStatusInterrupted
+	}, "the end was given up")
 }

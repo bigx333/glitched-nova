@@ -2,10 +2,13 @@ package orchestrator
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/egoist/mygo/plugins/sqlite"
 
 	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/daemon/runtime/git"
@@ -168,8 +171,21 @@ func TestStopTakesAStartThatWaits(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("no checkpoint is made")
 	}
+	// The lane finds the start and a job before it at the same time.
+	job, _ := json.Marshal(checkpointCaptureEffectPayload{ThreadID: th.ID, WorktreePath: th.WorktreePath})
+	if _, err := e.commitAndPublish(t.Context(), store.CommitRequest{ThreadID: th.ID, Effects: []store.EffectInput{
+		{ThreadID: th.ID, Kind: EffectCheckpointCapture, Payload: job, MaxAttempts: 1, AvailableAt: time.Now()},
+	}}, nil); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := e.SendMessage(t.Context(), "", protocol.MessageSendParams{ThreadID: th.ID, Text: "two"}); err != nil {
 		t.Fatal(err)
+	}
+	letGo <- struct{}{}
+	select {
+	case <-busy:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the other job didn't begin")
 	}
 	began := time.Now()
 	if err := e.StopThread(t.Context(), "", protocol.ThreadStopParams{ThreadID: th.ID, Teardown: true}); err != nil || time.Since(began) > 3*time.Second {
@@ -189,6 +205,29 @@ func TestStopTakesAStartThatWaits(t *testing.T) {
 	}
 	if got := storedEnds(t, e, th.ID); got != "turn_end, run_end, run_end, turn_end, run_end" {
 		t.Errorf("the event log has %q", got)
+	}
+}
+
+// The lane has the only claim, so it can't leave the run because of a failed read.
+func TestRefusedStartEndsItsRunOnceItCanRead(t *testing.T) {
+	h := holdStart(t, "claimed", false)
+	if err := h.StopThread(t.Context(), "", protocol.ThreadStopParams{ThreadID: h.id}); err != nil {
+		t.Fatal(err)
+	}
+	rename := func(from, to string) {
+		if _, err := h.st.WriteTx(t.Context(), []sqlite.Statement{{SQL: "ALTER TABLE " + from + " RENAME TO " + to}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rename("runs", "runs_away")
+	h.letGo()
+	time.Sleep(500 * time.Millisecond)
+	rename("runs_away", "runs")
+	if err := h.StopThread(t.Context(), "", protocol.ThreadStopParams{ThreadID: h.id, Teardown: true}); err != nil {
+		t.Error(err)
+	}
+	if got := storedEnds(t, h.Engine, h.id); got != "run_end" || !slices.Equal(runStatuses(h.st, h.id), []protocol.RunStatus{protocol.RunStatusInterrupted}) {
+		t.Errorf("the event log has %q, the runs are %v", got, runStatuses(h.st, h.id))
 	}
 }
 
