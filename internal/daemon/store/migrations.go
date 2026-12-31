@@ -1415,6 +1415,11 @@ var schemaMigrations = []Migration{
 			`UPDATE runs SET continues = 'earlier' WHERE status = 'aborted' AND error = 'daemon restarted before run completed'`,
 		},
 	},
+	{
+		Version:    40,
+		Name:       "runtime_request_files",
+		Statements: []string{`ALTER TABLE runtime_requests ADD COLUMN files_json TEXT`},
+	},
 }
 
 func (s *Store) migrate(ctx context.Context) error {

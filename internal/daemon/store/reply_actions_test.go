@@ -46,6 +46,7 @@ func TestReplyActionsMigrationUpgradesV9Database(t *testing.T) {
 		{SQL: `ALTER TABLE runtime_requests DROP COLUMN once_only`},
 		{SQL: `ALTER TABLE deleted_machines DROP COLUMN confirmed`},
 		{SQL: `ALTER TABLE runtime_requests DROP COLUMN raw_input`},
+		{SQL: `ALTER TABLE runtime_requests DROP COLUMN files_json`},
 		{SQL: `ALTER TABLE queued_messages DROP COLUMN settings_json`},
 		{SQL: `ALTER TABLE issues DROP COLUMN remote_captain_id`},
 		{SQL: `ALTER TABLE issues DROP COLUMN from_host_id`},

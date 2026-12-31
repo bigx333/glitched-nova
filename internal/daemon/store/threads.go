@@ -663,23 +663,42 @@ func (s *Store) UpdateThreadBranch(ctx context.Context, th protocol.Thread, bran
 	return nil
 }
 
-// UpdateThreadDiffStat stores the latest diff summary on a thread.
-func (s *Store) UpdateThreadDiffStat(ctx context.Context, threadID string, stat *protocol.DiffStat) error {
-	raw, err := marshalOptionalJSON(stat)
+// otherUncommitted is of the threads of this machine that work in the folder ?2,
+// their own or their project's, and have another diff stat than ?1. No thread
+// without one, which ?3 stands for, has another if nothing changed.
+const otherUncommitted = `(worktree_path = ?2 OR worktree_path = '' AND project_id IN (SELECT id FROM projects WHERE root_path = ?2))
+	AND id NOT IN (SELECT thread_id FROM subagent_peers) AND COALESCE(diff_stat_json, ?3) != ?1`
+
+// SetUncommitted stores how much is uncommitted in the folder dir for its threads. It
+// reports whether that is news for any of them.
+func (s *Store) SetUncommitted(ctx context.Context, dir string, stat protocol.DiffStat) (bool, error) {
+	raw, err := marshalOptionalJSON(&stat)
+	if err != nil || dir == "" {
+		return false, err
+	}
+	// The times stay: the threads didn't do anything.
+	results, err := s.WriteTx(ctx, []sqlite.Statement{{
+		SQL:  `UPDATE threads SET diff_stat_json = ?1 WHERE ` + otherUncommitted,
+		Args: []any{raw, dir, noDiffStat},
+	}})
 	if err != nil {
-		return err
+		return false, err
 	}
-	results, err := s.WriteTx(ctx, []sqlite.Statement{
-		{SQL: `UPDATE threads SET diff_stat_json = ?, updated_at = ? WHERE id = ?`, Args: []any{raw, timeToInt64(nowUTC()), threadID}},
-	})
-	if err != nil {
-		return err
-	}
-	if len(results) == 0 || results[0].Changes == 0 {
-		return ErrNotFound
-	}
-	return nil
+	return len(results) > 0 && results[0].Changes > 0, nil
 }
+
+// UncommittedIs reports whether all threads of the folder dir have stat.
+func (s *Store) UncommittedIs(ctx context.Context, dir string, stat protocol.DiffStat) (bool, error) {
+	raw, err := marshalOptionalJSON(&stat)
+	if err != nil {
+		return false, err
+	}
+	rows, err := s.readQuery(ctx, `SELECT 1 FROM threads WHERE `+otherUncommitted+` LIMIT 1`, raw, dir, noDiffStat)
+	return err == nil && len(rows.Values) == 0, err
+}
+
+// noDiffStat is a diff_stat_json that counts nothing, as a thread without one.
+var noDiffStat = func() string { raw, _ := json.Marshal(protocol.DiffStat{}); return string(raw) }()
 
 // UpdateThreadContextUsage stores context window consumption metadata on a thread.
 func (s *Store) UpdateThreadContextUsage(ctx context.Context, threadID string, usage *protocol.ContextUsage) error {
@@ -3121,18 +3140,22 @@ func (s *Store) CreateRuntimeRequestAs(ctx context.Context, req protocol.Runtime
 	if err != nil {
 		return protocol.RuntimeRequest{}, err
 	}
+	filesJSON, err := marshalOptionalJSON(req.Files)
+	if err != nil {
+		return protocol.RuntimeRequest{}, err
+	}
 
 	_, err = s.WriteTx(ctx, []sqlite.Statement{
 		{
 			SQL: `INSERT INTO runtime_requests (
 				id, thread_id, run_id, tool_call_id, kind, status, title, description,
 				tool_name, command, target_path, env_file, questions_json, env_fields_json, resolution_json,
-				created_at, resolved_at, answer_state, reason, once_only, raw_input
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				created_at, resolved_at, answer_state, reason, once_only, raw_input, files_json
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			Args: []any{
 				req.ID, req.ThreadID, req.RunID, req.ToolCallID, string(req.Kind), string(req.Status),
 				req.Title, req.Description, req.ToolName, req.Command, req.TargetPath, req.EnvFile,
-				qJSON, envJSON, resJSON, timeToInt64(req.CreatedAt), nullTime(req.ResolvedAt), string(answer), req.Reason, boolToInt(req.OnceOnly), boolToInt(req.RawInput),
+				qJSON, envJSON, resJSON, timeToInt64(req.CreatedAt), nullTime(req.ResolvedAt), string(answer), req.Reason, boolToInt(req.OnceOnly), boolToInt(req.RawInput), filesJSON,
 			},
 		},
 		{
@@ -3304,6 +3327,10 @@ func scanRuntimeRequest(r []any) protocol.RuntimeRequest {
 		if unmarshalJSONString(res, &rr) == nil {
 			req.Resolution = &rr
 		}
+	}
+	// Nobody decides on an answered one any more, and a thread can have many.
+	if f := asString(r[20]); f != "" && req.Status == protocol.RequestStatusPending {
+		_ = unmarshalJSONString(f, &req.Files)
 	}
 	return req
 }
