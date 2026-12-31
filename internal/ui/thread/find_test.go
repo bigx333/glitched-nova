@@ -37,6 +37,15 @@ type findBackend struct {
 	pagedBackend
 	page  int
 	reads int
+	input string // of any call
+}
+
+func (b *findBackend) Call(ctx context.Context, method string, params, result any) error {
+	if res, ok := result.(*protocol.ThreadReadToolInputResult); ok {
+		res.Input = b.input
+		return nil
+	}
+	return b.pagedBackend.Call(ctx, method, params, result)
 }
 
 func (b *findBackend) ListMessages(_ context.Context, p protocol.MessageListParams) (protocol.MessageListResult, error) {
@@ -290,15 +299,151 @@ func TestFindClosedOnTheWayGoesBack(t *testing.T) {
 }
 
 func TestFindShowsWhatACallCutsOff(t *testing.T) {
+	command := strings.Repeat("word ", 60) + "needle"
 	p, _ := findChat(t, func(b *findBackend) {
 		b.msgs[5].RunID = "r"
 		b.items = []protocol.TurnItem{{ID: "call", ThreadID: "t", RunID: "r", Kind: protocol.TurnItemCommand, Phase: protocol.TurnPhaseDone,
-			Title: "Step", InputSummary: strings.Repeat("word ", 60) + "needle", CreatedAt: b.msgs[4].CreatedAt.Add(time.Second)}}
+			Title: "Step", InputSummary: command, CreatedAt: b.msgs[4].CreatedAt.Add(time.Second)}}
 	})
 	p.find("needle")
 	p.says("1 of 1")
-	if !p.shows("…rd word word needle") && !slices.ContainsFunc(p.tt.Texts(), func(s string) bool { return strings.HasPrefix(s, "…") && strings.HasSuffix(s, "needle") }) {
-		t.Errorf("the end of the argument doesn't show; texts=%q", p.tt.Texts())
+	if !p.shows(command) {
+		t.Errorf("the call isn't open; texts=%q", p.tt.Texts())
+	}
+
+	p, _ = findChat(t, func(b *findBackend) {
+		b.msgs[5].RunID = "r"
+		b.items = []protocol.TurnItem{{ID: "call", ThreadID: "t", RunID: "r", Kind: protocol.TurnItemCommand, Phase: protocol.TurnPhaseDone,
+			ToolName: "Bash", InputSummary: command, CreatedAt: b.msgs[4].CreatedAt.Add(time.Second)}}
+	})
+	p.find("needle")
+	p.says("1 of 1")
+	if !slices.ContainsFunc(p.tt.Texts(), func(s string) bool { return strings.HasPrefix(s, "…") && strings.HasSuffix(s, "needle") }) {
+		t.Errorf("the end of the title doesn't show; texts=%q", p.tt.Texts())
+	}
+}
+
+// What an opened call shows is found as it is shown, not as the hub has it.
+func TestFindInWhatACallShows(t *testing.T) {
+	lines := "needle at the start" + strings.Repeat("\nline", 40)
+	for name, c := range map[string]struct {
+		item  protocol.TurnItem
+		query string
+		text  string // that shows with the match, or "" if there is none
+	}{
+		"title":         {protocol.TurnItem{ToolName: "Read", InputSummary: `{"file_path":"cmd/nova/gui.go"}`, TouchedPaths: []string{"cmd/nova/gui.go"}}, "nova/gui", "Read cmd/nova/gui.go"},
+		"edit":          {protocol.TurnItem{ToolName: "Edit", InputSummary: `{"file_path":"a.go","old_string":"hay","new_string":"the needle"}`}, "needle", "+ the needle"},
+		"field":         {protocol.TurnItem{ToolName: "mcp__shop__order", InputSummary: `{"item_name":"a needle"}`}, "needle", "a needle"},
+		"label":         {protocol.TurnItem{ToolName: "mcp__shop__order", InputSummary: `{"needle_size":"4"}`}, "needle size", "Needle size"},
+		"syntax":        {protocol.TurnItem{ToolName: "mcp__shop__order", InputSummary: `{"needle_size":"4"}`}, "needle_size", ""},
+		"result":        {protocol.TurnItem{ToolName: "mcp__shop__order", OutputPreview: `{"found":"a needle"}`}, "needle", "a needle"},
+		"folded output": {protocol.TurnItem{ToolName: "Bash", Kind: protocol.TurnItemCommand, InputSummary: "make", OutputPreview: lines}, "needle", lines},
+		"no news":       {protocol.TurnItem{ToolName: "Edit", InputSummary: `{"file_path":"a.go"}`, OutputPreview: "The file a.go has been updated successfully."}, "successfully", ""},
+		"second file":   {protocol.TurnItem{ToolName: "Edit", InputSummary: `{"file_path":"a.go"}`, TouchedPaths: []string{"a.go", "lib/needle.go"}}, "needle", "lib/needle.go"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p, _ := findChat(t, func(b *findBackend) {
+				b.msgs[5].RunID = "r"
+				it := c.item
+				it.ID, it.ThreadID, it.RunID, it.Phase, it.CreatedAt = "call", "t", "r", protocol.TurnPhaseDone, b.msgs[4].CreatedAt.Add(time.Second)
+				if it.Kind == "" {
+					it.Kind = protocol.TurnItemMCPTool
+				}
+				b.items = []protocol.TurnItem{it}
+			})
+			p.find(c.query)
+			if c.text == "" {
+				p.says("No matches")
+				return
+			}
+			p.says("1 of 1")
+			if !p.shows(c.text) {
+				t.Errorf("%q doesn't show; texts=%q", c.text, p.tt.Texts())
+			}
+			p.tt.Key(0, ui.KeyEscape)
+			p.settle()
+			if _, open := p.tt.Find(c.text); open {
+				t.Errorf("%q still shows after the search", c.text)
+			}
+		})
+	}
+}
+
+// The arguments load as the search opens a call, and may have more matches.
+func TestFindStaysAtItsMatchAsArgumentsLoad(t *testing.T) {
+	for name, c := range map[string]struct{ summary, input, text, status string }{
+		"more before it":   {`{"first":"a needle...","second":"the last needle"}`, `{"first":"` + strings.Repeat("a needle ", 6) + `","second":"the last needle"}`, "the last needle", "7 of 7"},
+		"a list before":    {`{"first":"needle","second":"needle"}`, `{"items":["needle","needle"],"first":"needle","second":"needle"}`, "needle", "4 of 4"},
+		"text comes after": {`{"first":"needle","second":"a needle..."}`, `{"first":"needle","second":"a needle and a needle"}`, "a needle and a needle", "2 of 3"},
+		"an edit":          {`{"old_string":"hay","new_string":"a needle"}`, `{"old_string":"hay\nneedle\nhay","new_string":"a needle"}`, "+ a needle", "2 of 2"},
+		"the same twice":   {`{"first":"a needle","second":"a needle"}`, `{"first":"a needle","second":"a needle","third":"hay"}`, "a needle", "2 of 2"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p, _ := findChat(t, func(b *findBackend) {
+				b.input = c.input
+				b.msgs[5].RunID = "r"
+				tool := "mcp__shop__order"
+				if name == "an edit" {
+					tool = "Edit"
+				}
+				b.items = []protocol.TurnItem{{ID: "call", ThreadID: "t", RunID: "r", Kind: protocol.TurnItemMCPTool, Phase: protocol.TurnPhaseDone, ToolName: tool,
+					InputSummary: c.summary, CreatedAt: b.msgs[4].CreatedAt.Add(time.Second)}}
+			})
+			p.find("needle")
+			p.says(c.status)
+			if !p.shows(c.text) {
+				t.Errorf("the match doesn't show; texts=%q", p.tt.Texts())
+			}
+		})
+	}
+}
+
+// What loads above a match doesn't push it out of view.
+func TestFindShowsItsMatchAfterArgumentsLoad(t *testing.T) {
+	p, _ := findChat(t, func(b *findBackend) {
+		b.msgs[5].RunID = "r"
+		b.items = []protocol.TurnItem{{ID: "call", ThreadID: "t", RunID: "r", Kind: protocol.TurnItemMCPTool, Phase: protocol.TurnPhaseDone, ToolName: "mcp__shop__order",
+			InputSummary: `{"second":"a needle"}`, CreatedAt: b.msgs[4].CreatedAt.Add(time.Second)}}
+	})
+	p.find("needle")
+	if p.says("1 of 1"); !p.shows("a needle") || p.tt.HasText("First") {
+		t.Fatalf("texts=%q", p.tt.Texts())
+	}
+	p.st.Dispatch(func() {
+		p.st.SetToolInput(state.ItemKey{ThreadID: "t", ItemID: "call"}, state.ToolInput{JSON: `{"first":"` + strings.Repeat("line\\n", 80) + `","second":"a needle"}`, Ended: true})
+	})
+	p.settle()
+	if !p.tt.HasText("First") || !p.shows("a needle") {
+		t.Errorf("the match doesn't show any more; texts=%q", p.tt.Texts())
+	}
+}
+
+// A search opens the readable call, and leaves it as the reader had it.
+func TestFindInACallThatShowsRaw(t *testing.T) {
+	p, _ := findChat(t, func(b *findBackend) {
+		b.msgs[29].RunID = "r"
+		b.items = []protocol.TurnItem{{ID: "call", ThreadID: "t", RunID: "r", Kind: protocol.TurnItemMCPTool, Phase: protocol.TurnPhaseDone, ToolName: "mcp__shop__order",
+			InputSummary: `{"needle_size":"4"}`, CreatedAt: b.msgs[28].CreatedAt.Add(time.Second)}}
+	})
+	for _, label := range []string{"Used a tool", "Order · shop", "Raw: Order · shop"} {
+		if err := p.tt.Click(label); err != nil {
+			t.Fatalf("%v; texts=%q", err, p.tt.Texts())
+		}
+		p.settle()
+	}
+	p.find("needle size")
+	p.says("1 of 1")
+	if !p.shows("Needle size") {
+		t.Errorf("the match doesn't show; texts=%q", p.tt.Texts())
+	}
+	if err := p.tt.Click("Raw: Order · shop"); err != nil { // the reader's own click counts no less
+		t.Fatal(err)
+	}
+	p.settle()
+	p.tt.Key(0, ui.KeyEscape)
+	p.settle()
+	if !p.shows(`{"needle_size":"4"}`) {
+		t.Errorf("the call isn't raw again; texts=%q", p.tt.Texts())
 	}
 }
 

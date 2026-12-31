@@ -37,6 +37,7 @@ import (
 	"glitched-nova/internal/daemon/secrets"
 	"glitched-nova/internal/daemon/skills"
 	"glitched-nova/internal/daemon/store"
+	"glitched-nova/internal/daemon/toolinput"
 	"glitched-nova/internal/protocol"
 )
 
@@ -372,6 +373,7 @@ type activeSession struct {
 	reasonBlocks     textBlocks
 	calls            map[string]callName   // The calls of this process, by the agent's names.
 	outputRedactHeld map[string]heldOutput // Command output that may start a secret, by item ID and stream.
+	outputShown      map[string]int64      // Bytes of output shown, by item ID.
 	lastFlush          time.Time
 	unsavedText        bool       // Text came since lastFlush.
 	textMu             sync.Mutex // See lockText.
@@ -4470,8 +4472,8 @@ func redactAgentEvent(ev provider.AgentEvent, vals map[string]string) provider.A
 		if cp.InputJSON != "" {
 			cp.InputJSON = string(secrets.RedactJSON(json.RawMessage(cp.InputJSON), vals))
 		}
-		cp.OutputPreview = secrets.RedactCut(cp.OutputPreview, vals)
-		cp.Error = secrets.RedactCut(cp.Error, vals)
+		cp.OutputPreview = secrets.Redact(cp.OutputPreview, vals)
+		cp.Error = secrets.Redact(cp.Error, vals)
 		ev.ToolCallUpdate = &cp
 	}
 	ev.BackgroundWork = slices.Clone(ev.BackgroundWork)
@@ -4516,6 +4518,33 @@ func redactAgentEvent(ev provider.AgentEvent, vals map[string]string) provider.A
 	return ev
 }
 
+// maxAdapterText is how much is kept of an output that an agent gives in one
+// piece. Its adapter doesn't cut it: secrets have to be hidden before.
+const maxAdapterText = 500
+
+// filterToolInput leaves out arguments of tool calls that nobody may read
+// later, before anything of ev is stored or shown.
+func filterToolInput(ev provider.AgentEvent, vals map[string]string) provider.AgentEvent {
+	if tc := ev.ToolCallUpdate; tc != nil && toolinput.Typing(tc.ToolName) {
+		ev.Raw = nil // Not every agent repeats the name of the tool in it.
+	}
+	if len(ev.Raw) > 0 {
+		ev.Raw = toolinput.Raw(ev.Raw)
+	}
+	if ev.ToolCallUpdate == nil {
+		return ev
+	}
+	cp := *ev.ToolCallUpdate
+	if ev.PartOfInput() && len(vals) > 0 {
+		cp.InputJSON, cp.InputSummary = "", "" // A secret in it may be half there.
+	}
+	cp.OutputPreview = truncateHead(cp.OutputPreview, maxAdapterText)
+	cp.Error = truncateHead(cp.Error, maxAdapterText)
+	cp.InputJSON, cp.InputSummary = toolinput.Filter(cp.ToolName, cp.Kind == protocol.TurnItemMCPTool, cp.InputJSON, cp.InputSummary)
+	ev.ToolCallUpdate = &cp
+	return ev
+}
+
 // releaseHeldOutput shows what was kept back of an ended command's output: no
 // more of it can come to complete a secret.
 func (e *Engine) releaseHeldOutput(as *activeSession, itemID string, now time.Time) {
@@ -4528,8 +4557,14 @@ func (e *Engine) releaseHeldOutput(as *activeSession, itemID string, now time.Ti
 		}
 	}
 	as.mu.Unlock()
+	if len(rest) == 0 {
+		return
+	}
+	vals := e.redactValues(as.threadID)
 	for _, held := range rest {
-		e.showCommandOutput(as, provider.CommandOutputChunkEvent{ItemID: itemID, Stream: held.stream, Chunk: held.text, Offset: held.offset}, now)
+		// It can be a whole secret, that more output might have made longer.
+		text := secrets.Redact(held.text, vals)
+		e.showCommandOutput(as, provider.CommandOutputChunkEvent{ItemID: itemID, Stream: held.stream, Chunk: text, Offset: held.offset}, now)
 	}
 }
 
@@ -4538,6 +4573,13 @@ func (e *Engine) releaseHeldOutput(as *activeSession, itemID string, now time.Ti
 func (e *Engine) showCommandOutput(as *activeSession, co provider.CommandOutputChunkEvent, now time.Time) {
 	as.mu.Lock()
 	runID := as.activeRunID
+	// The agent counts what it printed. Apps compare with what they have, where
+	// secrets are hidden.
+	co.Offset = as.outputShown[co.ItemID]
+	if as.outputShown == nil {
+		as.outputShown = make(map[string]int64)
+	}
+	as.outputShown[co.ItemID] += int64(len(co.Chunk))
 	as.mu.Unlock()
 
 	// 1. Append raw bytes to per-thread RunJournal (bypassing SQLite!).
@@ -4642,6 +4684,8 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 	if len(redactVals) > 0 || ev.Error != nil || ev.TurnCompleted != nil || ev.RuntimeRequest != nil || ev.Compacted != nil {
 		ev = redactAgentEvent(ev, redactVals)
 	}
+	partOfInput := ev.PartOfInput()
+	ev = filterToolInput(ev, redactVals)
 
 	// Append non-output lifecycle events to per-thread RunJournal.
 	journal := func(ev provider.AgentEvent) {
@@ -4664,7 +4708,7 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 	joinsPieces := len(redactVals) > 0 && (ev.Kind == provider.EventTextDelta || ev.Kind == provider.EventReasoningDelta)
 	// Each part of a tool call's input has all that came before it, so a long one
 	// would fill the journal with copies.
-	if !joinsPieces && !ev.PartOfInput() && ev.Kind != provider.EventCommandOutputChunk && ev.Kind != provider.EventHeartbeat && ev.Kind != provider.EventUsageLimits {
+	if !joinsPieces && !partOfInput && ev.Kind != provider.EventCommandOutputChunk && ev.Kind != provider.EventHeartbeat && ev.Kind != provider.EventUsageLimits {
 		journal(ev)
 	}
 
@@ -4964,7 +5008,11 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		}
 		as.mu.Unlock()
 
-		_, _ = e.store.UpsertTurnItem(ctx, itemCopy)
+		input := ""
+		if !strings.EqualFold(itemCopy.ToolName, protocol.ToolExitPlan) { // A plan has a card of its own, with all of it.
+			input = toolinput.Stored(tc.InputJSON)
+		}
+		_, _ = e.store.UpsertToolCall(ctx, itemCopy, input)
 		if itemCopy.Phase == protocol.TurnPhaseDone || itemCopy.Phase == protocol.TurnPhaseFailed {
 			e.cmdHub.Finish(as.threadID, itemCopy.ID, itemCopy.ExitCode)
 		}
@@ -7650,6 +7698,13 @@ func GenerateLocalTitle(prompt string) string {
 		cut = cut[:idx]
 	}
 	return strings.TrimRight(cut, " ,.;:-") + "…"
+}
+
+func truncateHead(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	return strings.ToValidUTF8(s[:maxBytes-len("...")], "") + "..."
 }
 
 func truncateTail(s string, maxBytes int) string {

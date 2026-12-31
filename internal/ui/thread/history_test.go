@@ -291,7 +291,7 @@ func TestChatOpenedAfterManyMessages(t *testing.T) {
 	if got := st.ActiveMessages["t"]; len(got) != 4 || got[0].ID != b.msgs[16].ID {
 		t.Errorf("%d messages, want only the latest page", len(got))
 	}
-	if tt.HasText("tool actions") {
+	if tt.HasText("Ran ") {
 		t.Errorf("calls of messages that aren't here: %q", tt.Texts())
 	}
 	const more = "Load earlier messages into the conversation"

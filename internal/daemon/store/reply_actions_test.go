@@ -66,7 +66,7 @@ func TestReplyActionsMigrationUpgradesV9Database(t *testing.T) {
 		{SQL: `DROP TABLE subagent_peers`},
 		{SQL: `DROP TABLE subagent_publications`},
 		{SQL: `DROP TABLE subagent_states`},
-		{SQL: `DROP INDEX idx_runs_limit`}, {SQL: `ALTER TABLE runs DROP COLUMN limit_login`}, {SQL: `ALTER TABLE runs DROP COLUMN limit_resets_at`}, {SQL: `ALTER TABLE runs DROP COLUMN limit_choice`}, {SQL: `ALTER TABLE runs DROP COLUMN instructions_told`}, {SQL: `ALTER TABLE runs DROP COLUMN continues`}, {SQL: `ALTER TABLE runs DROP COLUMN started_by`},
+		{SQL: `ALTER TABLE turn_items DROP COLUMN input_json`}, {SQL: `DROP INDEX idx_runs_limit`}, {SQL: `ALTER TABLE runs DROP COLUMN limit_login`}, {SQL: `ALTER TABLE runs DROP COLUMN limit_resets_at`}, {SQL: `ALTER TABLE runs DROP COLUMN limit_choice`}, {SQL: `ALTER TABLE runs DROP COLUMN instructions_told`}, {SQL: `ALTER TABLE runs DROP COLUMN continues`}, {SQL: `ALTER TABLE runs DROP COLUMN started_by`},
 		{SQL: `ALTER TABLE runs DROP COLUMN answer`},
 		{SQL: `ALTER TABLE queued_messages DROP COLUMN started_by`},
 		{SQL: `ALTER TABLE push_outbox DROP COLUMN started_by`},

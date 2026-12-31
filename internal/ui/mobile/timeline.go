@@ -12,9 +12,11 @@ import (
 
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/chat"
+	"glitched-nova/internal/ui/panes"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
 	"glitched-nova/internal/ui/timeline"
+	"glitched-nova/internal/ui/toolview"
 	"glitched-nova/internal/visual"
 )
 
@@ -108,7 +110,7 @@ func buildChatRows(st *state.AppState, opened map[string]bool, threadID string) 
 }
 
 // withOpenCalls returns rows with those of the calls of the open groups.
-func (r chatRows) withOpenCalls(opened map[string]bool) chatRows {
+func (r chatRows) withOpenCalls(opened map[string]bool, names toolview.Names) chatRows {
 	out := chatRows{keys: make([]string, 0, len(r.keys)), byKey: make(map[string]chatRow, len(r.keys))}
 	for _, k := range r.keys {
 		row := r.byKey[k]
@@ -116,9 +118,10 @@ func (r chatRows) withOpenCalls(opened map[string]bool) chatRows {
 		if row.entry.Kind != timeline.KindActivityCluster || !clusterOpen(opened, row.entry.Items) {
 			continue
 		}
-		for i, it := range row.entry.Items {
-			call := newToolCall(it)
-			call.last = i == len(row.entry.Items)-1
+		items := toolview.MergeTodos(row.entry.Items)
+		for i, it := range items {
+			call := newToolCall(it, names)
+			call.last = i == len(items)-1
 			out.add("call-"+nonEmpty(it.ID, fmt.Sprintf("%s-%d", k, i)), chatRow{call: call})
 		}
 	}
@@ -170,7 +173,7 @@ func renderChatTimeline(st *state.AppState, s *Shell, threadID string) (height f
 	}, nil)
 	rows := ui.NewMemoFunc(func() chatRows {
 		_ = s.track()
-		return built.Get().withOpenCalls(s.ExpandedItems)
+		return built.Get().withOpenCalls(s.ExpandedItems, panes.ToolNames(st, threadID))
 	}, nil)
 	keys := ui.NewMemoFunc(func() []string { return rows.Get().keys }, slices.Equal).Get
 	shown := ui.NewSignal[*chat.JumpList](nil).OwnedWrite()
@@ -533,7 +536,11 @@ func renderActivityCluster(s *Shell, key string, itemsFn func() []protocol.TurnI
 				default:
 					StatusGlyph(StatusSettled)
 				}
-				Label(MetaStrong, stats.Label(), ink).Style(mygostyle.SingleLine(true), mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0))
+				// What failed stays to be seen where the line is too long.
+				Label(MetaStrong, stats.Short, ink).Style(mygostyle.MaxLines(2), mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0))
+				if how := stats.How(); how != "" {
+					theme.Tabular(Label(MetaStrong, how, ink)).Style(mygostyle.SingleLine(true), mygostyle.NoShrink(true))
+				}
 			})
 			ui.DynamicOn(isOpen, func(open bool) {
 				chev := "chevron.right"
@@ -546,22 +553,34 @@ func renderActivityCluster(s *Shell, key string, itemsFn func() []protocol.TurnI
 	})
 }
 
+// titleParts is a title that can be cut in the middle (chat.CutTitle).
+type titleParts struct{ head, tail string }
+
+func (t titleParts) render(label func(string) ui.Element) {
+	chat.CutTitle(t.view(), label)
+}
+
+func (t titleParts) view() toolview.View { return toolview.View{Head: t.head, Tail: t.tail} }
+
 // toolCall is what the phone's chat shows of a tool call.
 type toolCall struct {
 	id, title, detail, err string
+	view                   titleParts
 	failure, took          string
+	long                   bool // took is worth telling in the row
 	phase                  protocol.TurnItemPhase
 	last                   bool // in its group
 	more                   bool // a tap shows it
 }
 
-func newToolCall(it protocol.TurnItem) toolCall {
-	call := toolCall{id: it.ID, title: timeline.ToolTitle(it), detail: it.InputSummary, err: it.Error, failure: timeline.ToolFailure(it), phase: it.Phase}
+func newToolCall(it protocol.TurnItem, names toolview.Names) toolCall {
+	v := toolview.Of(it, "", names)
+	call := toolCall{id: it.ID, title: v.Title, view: titleParts{v.Head, v.Tail}, err: it.Error, failure: timeline.ToolFailure(it), phase: it.Phase}
 	if timeline.Denied(it) {
 		call.phase = "" // It says so, and nothing failed.
 	}
 	if it.DurationMs > 0 {
-		call.took = timeline.FormatDuration(it.DurationMs)
+		call.took, call.long = timeline.FormatDuration(it.DurationMs), timeline.TookLong(it.DurationMs)
 	}
 	call.more = it.ID != "" && (it.Kind == protocol.TurnItemCommand || it.InputSummary != "" || it.Error != "" ||
 		it.OutputPreview != "" || it.JournalLength > 0 || len(it.TouchedPaths) > 0)
@@ -573,6 +592,9 @@ func (c toolCall) label() string {
 	parts := slices.DeleteFunc([]string{c.title, c.detail, c.failure, c.took}, func(s string) bool { return s == "" })
 	return strings.Join(parts, ", ")
 }
+
+// errorLines is how much of a call's error its row shows.
+const errorLines = 3
 
 // renderToolCall is one tool call of an open group: a status glyph, the title,
 // how it failed and how long it took, the argument in mono on a second line, and
@@ -601,11 +623,13 @@ func renderToolCall(st *state.AppState, s *Shell, p theme.Palette, threadID, key
 			}
 			ui.Column().Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0), mygostyle.Gap(2)).Children(func() {
 				ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(8), mygostyle.Align(mygostyle.Center)).Children(func() {
-					s.find.Mark(Label(MetaStrong, call.title, theme.Roles.Text).Style(mygostyle.SingleLine(true), mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0)), call.id, chat.FindTitle)
+					ui.Row().Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0)).Children(func() {
+						s.find.MarkTitle(call.id, call.view.view(), func(s string) ui.Element { return Label(MetaStrong, s, theme.Roles.Text) })
+					})
 					if call.failure != "" {
 						Label(MetaStrong, call.failure, theme.Roles.DangerInk).Style(mygostyle.NoShrink(true))
 					}
-					if call.took != "" {
+					if call.took != "" && call.long {
 						theme.Tabular(Label(Meta, call.took, theme.Roles.TextMuted)).Style(mygostyle.NoShrink(true))
 					}
 				})
@@ -613,9 +637,9 @@ func renderToolCall(st *state.AppState, s *Shell, p theme.Palette, threadID, key
 					s.find.Mark(Label(Mono, call.detail, theme.Roles.TextMuted).Style(mygostyle.SingleLine(true)), call.id, chat.FindArgument)
 				}
 				if call.err != "" {
-					s.find.Mark(Label(Mono, call.err, theme.Roles.DangerInk).Style(mygostyle.MaxLines(3)), call.id, chat.FindError)
+					s.find.Mark(Label(Mono, call.err, theme.Roles.DangerInk).Style(mygostyle.MaxLines(errorLines)), call.id, chat.FindError)
 				}
-				renderFoundInCall(s, call.id)
+				renderFoundInCall(s, call.id, call.err)
 			})
 		})
 	})

@@ -2901,7 +2901,7 @@ func (s *acpSession) handleToolCallUpdate(rawUpdate, rawLine []byte, isInitial b
 	errText := strings.TrimSpace(p.Error)
 	if phase == protocol.TurnPhaseFailed && errText == "" {
 		if outputPreview != "" {
-			errText = truncatePreview(outputPreview, 300)
+			errText = strings.TrimSpace(outputPreview)
 		} else {
 			errText = "tool call " + strings.TrimSpace(p.Status)
 		}
@@ -2920,7 +2920,7 @@ func (s *acpSession) handleToolCallUpdate(rawUpdate, rawLine []byte, isInitial b
 			Title:         itemSnap.Title,
 			InputSummary:  itemSnap.InputSummary,
 			InputJSON:     itemSnap.InputJSON,
-			OutputPreview: truncatePreview(outputPreview, 500),
+			OutputPreview: strings.TrimSpace(outputPreview),
 			TouchedPaths:  itemSnap.TouchedPaths,
 			DurationMs:    durationMs,
 			Error:         errText,
