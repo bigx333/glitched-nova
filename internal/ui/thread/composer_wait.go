@@ -110,7 +110,9 @@ func (cs *composerState) sendUnseen(st *state.AppState, threadID, text, delivery
 	}
 	th, ok := st.FindThread(threadID)
 	running := ok && (th.Status == protocol.ThreadStatusWorking || th.ActiveRunID != "")
-	sendThreadMessage(st, settings, threadID, protocol.ComposeMessageWithLinkedThreads(text, links), files, running, delivery)
+	if !sendThreadMessage(st, settings, threadID, protocol.ComposeMessageWithLinkedThreads(text, links), files, running, delivery) {
+		return // It is still in its chat.
+	}
 	if cs.gone {
 		st.SetDraft(cs.place.hub, cs.place.chat, state.ComposerDraft{})
 		return

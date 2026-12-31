@@ -246,31 +246,54 @@ func IsSavedMessageID(id string) bool {
 // PostMessage shows a message at once, as sent or as queued, and sends it.
 // params.Delivery, "steer" or "queue", says how it reaches a running turn.
 // It names no access, but waits for a change of it that is under way.
-// If the hub doesn't take it, giveBack keeps it with the thread's unsent
-// messages.
-func (s *AppState) PostMessage(params protocol.MessageSendParams, atts []protocol.Attachment, isRunning, giveBack bool) {
-	s.postMessage(params, atts, isRunning, giveBack, false)
+// With giveBack it stays with the thread's unsent messages until the hub has it,
+// and waits there while the hub is away. It says no if it couldn't be kept there:
+// then the user still needs it where they wrote it.
+func (s *AppState) PostMessage(params protocol.MessageSendParams, atts []protocol.Attachment, isRunning, giveBack bool) bool {
+	again := params.CommandID != ""
+	if !again {
+		params.CommandID = uuid.NewString()
+	}
+	if giveBack {
+		msg := UnsentMessage{CommandID: params.CommandID, Text: params.Text, Attachments: atts}
+		msg.setParams(params)
+		if i := s.unsentAt(params.ThreadID, msg.CommandID); i >= 0 {
+			msg.MayHaveArrived = s.UnsentMessages[params.ThreadID][i].MayHaveArrived
+		}
+		if _, waits, err := s.RecordSend(params.ThreadID, msg, false); err != nil {
+			s.PushToast(ToastError, "Message not sent", err.Error()+". It is still in the message box.")
+			return false
+		} else if waits {
+			return true
+		}
+	}
+	s.sendMessage(params, atts, isRunning, giveBack, again)
+	return true
 }
 
 // SendUnsentAgain sends one of the thread's unsent messages once more, with
 // the settings in params. It keeps its command ID, so that the hub doesn't
 // store it twice. It says no if the message isn't there anymore.
 func (s *AppState) SendUnsentAgain(params protocol.MessageSendParams, commandID string, isRunning bool) bool {
-	msg, ok := s.TakeUnsentMessage(params.ThreadID, commandID)
-	if ok {
-		params.CommandID, params.Text, params.AttachmentIDs = msg.CommandID, msg.Text, msg.AttachmentIDs()
-		s.postMessage(params, msg.Attachments, isRunning, true, msg.MayHaveArrived)
+	i := s.unsentAt(params.ThreadID, commandID)
+	if i < 0 || s.UnsentMessages[params.ThreadID][i].Sending {
+		return false
 	}
-	return ok
+	msg := s.UnsentMessages[params.ThreadID][i]
+	msg.setParams(params)
+	if _, waits, err := s.RecordSend(params.ThreadID, msg, true); err != nil {
+		s.PushToast(ToastError, "Message not sent", err.Error())
+	} else if !waits {
+		s.sendMessage(msg.params(params.ThreadID), msg.Attachments, isRunning, true, true)
+	}
+	return true
 }
 
-func (s *AppState) postMessage(params protocol.MessageSendParams, atts []protocol.Attachment, isRunning, giveBack, mayHaveArrived bool) {
-	threadID, text := params.ThreadID, params.Text
+// sendMessage makes the call for a message, which RecordSend has kept if giveBack
+// is set. again says that the hub may know it.
+func (s *AppState) sendMessage(params protocol.MessageSendParams, atts []protocol.Attachment, isRunning, giveBack, again bool) {
+	threadID, text, delivery := params.ThreadID, params.Text, params.Delivery
 	s.noteSend(threadID)
-	again := params.CommandID != ""
-	if !again {
-		params.CommandID = uuid.NewString()
-	}
 	now := time.Now()
 	prevStatus := protocol.ThreadStatusIdle
 	if th, ok := s.FindThread(threadID); ok && th != nil {
@@ -278,7 +301,12 @@ func (s *AppState) postMessage(params protocol.MessageSendParams, atts []protoco
 	}
 
 	steer := isRunning && params.Delivery == "steer"
-	params.Delivery = "auto"
+	// After a wait for the hub the status here may be old. An idle thread starts
+	// with a queued message too.
+	i := s.unsentAt(threadID, params.CommandID)
+	if waited := i >= 0 && s.UnsentMessages[threadID][i].Waiting; !waited || params.Delivery != "queue" {
+		params.Delivery = "auto"
+	}
 	var optimisticID, queuedID string
 	if isRunning && !steer {
 		params.Delivery = "queue"
@@ -328,7 +356,7 @@ func (s *AppState) postMessage(params protocol.MessageSendParams, atts []protoco
 	// The hub goes by the access the thread has: what is shown here may be old.
 	params.PermissionMode = ""
 
-	epoch, hubID := s.HubEpoch(), s.ActiveHub.ID
+	epoch, hubID := s.HubEpoch(), s.ActiveHub.Key()
 	// The hub answers once the thread's host has the attachments.
 	timeout := s.MessageTimeout(threadID, 20*time.Second) + attachmentSendTime(atts)
 	var res protocol.MessageSendResult
@@ -341,17 +369,31 @@ func (s *AppState) postMessage(params protocol.MessageSendParams, atts []protoco
 		if err == nil {
 			s.messageAccepted()
 		}
-		var detail string
+		var detail string // "" if the user needn't do anything
 		if err != nil {
 			detail = err.Error()
-			if giveBack {
-				detail = s.KeepUnsent(threadID, UnsentMessage{
-					CommandID: params.CommandID, Text: text, Attachments: atts, HubID: hubID, MayHaveArrived: mayHaveArrived,
-				}, err)
+		}
+		if giveBack {
+			// Once this answer shows.
+			defer func() {
+				if err == nil {
+					s.SentUnsent(threadID, params.CommandID)
+				} else {
+					s.SendWaitingOf(threadID)
+				}
+			}()
+			if err != nil {
+				msg := UnsentMessage{CommandID: params.CommandID, Text: text, Attachments: atts, HubID: hubID, Sending: true}
+				if i := s.unsentAt(threadID, params.CommandID); i >= 0 {
+					msg = s.UnsentMessages[threadID][i]
+				}
+				params.Delivery = delivery
+				msg.setParams(params)
+				detail = s.KeepUnsent(threadID, msg, err)
 			}
 		}
 		if s.HubEpoch() != epoch {
-			if err != nil && giveBack {
+			if detail != "" && giveBack {
 				s.PushToast(ToastError, "Failed to send message", "It waits in its thread on the hub you left.")
 			}
 			return
@@ -381,7 +423,9 @@ func (s *AppState) postMessage(params protocol.MessageSendParams, atts []protoco
 			if s.ThreadErrors == nil {
 				s.ThreadErrors = make(map[string]string)
 			}
-			s.ThreadErrors[threadID] = err.Error()
+			if detail != "" {
+				s.ThreadErrors[threadID] = err.Error()
+			}
 			s.Touch(DomainData)
 		}
 		if optimisticID != "" {
@@ -392,7 +436,9 @@ func (s *AppState) postMessage(params protocol.MessageSendParams, atts []protoco
 			s.QueuedMessages[threadID] = slices.DeleteFunc(s.QueuedMessages[threadID], func(m protocol.QueuedMessage) bool { return m.ID == queuedID })
 			s.Touch(DomainData)
 		}
-		s.PushToast(ToastError, "Failed to send message", detail)
+		if detail != "" {
+			s.PushToast(ToastError, "Failed to send message"+s.inThread(threadID), detail)
+		}
 	})
 }
 
