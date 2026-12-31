@@ -1677,7 +1677,7 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 				nextMods, nextKey, hasNext := state.ResolveShortcut(st, state.ActionComposerSubmitAndNext)
 				allowMods, allowKey, hasAllow := state.ResolveShortcut(st, state.ActionRequestAllow)
 				conflictsWithPermission := hasAllow && key == allowKey && mods == allowMods &&
-					st != nil && cs.takeovers.showsPermission(st.RequestsShownIn(opts.ThreadID))
+					st != nil && cs.takeovers.takesAllowKey(st.RequestsShownIn(opts.ThreadID))
 				if otherMods, otherKey, ok := otherSendShortcut(st); ok && key == otherKey && mods == otherMods && !conflictsWithPermission {
 					other := ui.Untrack(func() string { return otherDeliveryFor(st, cs, opts) })
 					switch {

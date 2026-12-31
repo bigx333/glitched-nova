@@ -1,0 +1,149 @@
+package thread_test
+
+import (
+	"fmt"
+	"slices"
+	"testing"
+	"time"
+
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+
+	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/chat"
+	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/theme"
+	"glitched-nova/internal/ui/thread"
+)
+
+// readCard waits until a request card that has just come takes an answer.
+func readCard(tt *ui.Tester) { tt.Advance(chat.CardGuardTime + 50*time.Millisecond) }
+
+func cardGuardChat(t *testing.T, reqs ...protocol.RuntimeRequest) (*mockBackend, *state.AppState, *ui.Tester) {
+	t.Helper()
+	mb := &mockBackend{}
+	st := state.NewAppState(mb)
+	st.Sound.SetMuted(true)
+	now := time.Now()
+	st.UpsertThread(protocol.Thread{ID: "th", Title: "Cards", Status: protocol.ThreadStatusWaiting, CreatedAt: now, UpdatedAt: now})
+	for i := range reqs {
+		reqs[i].ID, reqs[i].ThreadID, reqs[i].Status, reqs[i].CreatedAt = fmt.Sprint("r", i+1), "th", protocol.RequestStatusPending, now
+	}
+	st.ActiveRequests["th"] = reqs
+	tt := ui.NewTester(func() {
+		theme.ApplyTheme(true, s.Color{})
+		thread.ChatView(st, "th")
+	}, 980, 900)
+	t.Cleanup(tt.Close)
+	return mb, st, tt
+}
+
+func permissionRequest(title string) protocol.RuntimeRequest {
+	return protocol.RuntimeRequest{Kind: protocol.RequestKindPermission, Title: title, ToolName: "Bash", Command: "make"}
+}
+
+func answered(mb *mockBackend) (ids []string) {
+	for _, r := range mb.resolvedRequests {
+		ids = append(ids, r.ID)
+	}
+	return ids
+}
+
+// The second press of a quick double one isn't for the card that comes after the
+// one that the first answered. Nor is a key or a button that stays down.
+func TestPressAnswersOnlyTheCardItWasFor(t *testing.T) {
+	cmdEnter := func(tt *ui.Tester) { tt.Key(ui.Cmd, ui.KeyEnter) }
+	for name, press := range map[string]struct{ first, again func(tt *ui.Tester) }{
+		"double Cmd+Enter": {cmdEnter, func(tt *ui.Tester) {
+			tt.Advance(250 * time.Millisecond)
+			cmdEnter(tt)
+		}},
+		"held Cmd+Enter": {func(tt *ui.Tester) { tt.KeyPress(ui.Cmd, ui.KeyEnter) }, func(tt *ui.Tester) {
+			for range 60 {
+				tt.Advance(50 * time.Millisecond)
+				tt.KeyRepeat(ui.Cmd, ui.KeyEnter)
+			}
+			tt.KeyRelease(ui.Cmd, ui.KeyEnter)
+		}},
+		"double click": {func(tt *ui.Tester) { _ = tt.Click("Deny") }, func(tt *ui.Tester) {
+			tt.Advance(250 * time.Millisecond)
+			_ = tt.Click("Deny")
+		}},
+		"a click that begins too soon": {cmdEnter, func(tt *ui.Tester) {
+			at, _ := tt.Find("Deny")
+			p := ui.Point{X: at.X + at.W/2, Y: at.Y + at.H/2}
+			tt.PressButton(p, 0, 1)
+			tt.Advance(2 * time.Second)
+			tt.ReleaseButton(p, 0)
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			mb, _, tt := cardGuardChat(t, permissionRequest("First"), permissionRequest("Second"), permissionRequest("Third"))
+			press.first(tt)
+			if got := answered(mb); len(got) != 0 {
+				t.Fatalf("a card that has just come took an answer: %q", got)
+			}
+			readCard(tt)
+			press.first(tt)
+			press.again(tt)
+			if got := answered(mb); !slices.Equal(got, []string{"r1"}) {
+				t.Fatalf("answered %q, want the first alone", got)
+			}
+			readCard(tt)
+			cmdEnter(tt)
+			if got := answered(mb); !slices.Equal(got, []string{"r1", "r2"}) {
+				t.Errorf("answered %q, want the second, too", got)
+			}
+		})
+	}
+}
+
+// Cmd+Enter confirms a question card as it allows a permission, also while the
+// composer has the focus, once there is an answer to confirm.
+func TestCmdEnterConfirmsQuestionCard(t *testing.T) {
+	question := func(id string) protocol.ClarifyQuestion {
+		return protocol.ClarifyQuestion{ID: id, Prompt: "Which " + id + "?", Options: []protocol.ClarifyOption{{ID: id + "-a", Label: id + " left"}, {ID: id + "-b", Label: id + " right"}}}
+	}
+	mb, st, tt := cardGuardChat(t, protocol.RuntimeRequest{Kind: protocol.RequestKindClarify, Title: "Choose", Questions: []protocol.ClarifyQuestion{question("q1"), question("q2")}})
+	click := func(label string) {
+		t.Helper()
+		if err := tt.Click(label); err != nil {
+			t.Fatal(err)
+		}
+	}
+	readCard(tt)
+	tt.Key(ui.Cmd, ui.KeyEnter)
+	if !tt.HasText("q1 left") || len(mb.resolvedRequests) != 0 {
+		t.Fatalf("it confirmed no answer: %+v", mb.resolvedRequests)
+	}
+	click("q1 right")
+	click("Ask anything, / for commands, @ for context")
+	tt.Type("a draft")
+	tt.Key(ui.Cmd, ui.KeyEnter)
+	if !tt.HasText("q2 left") || len(mb.resolvedRequests) != 0 {
+		t.Fatalf("it isn't at the second question: %q", tt.Texts())
+	}
+	click("q2 left")
+	tt.Key(ui.Cmd, ui.KeyEnter)
+	if len(mb.resolvedRequests) != 1 || mb.resolvedRequests[0].Resolution.Decision != "confirm" ||
+		!slices.Equal(mb.resolvedRequests[0].Resolution.Answers["q1"], []string{"q1-b"}) || !slices.Equal(mb.resolvedRequests[0].Resolution.Answers["q2"], []string{"q2-a"}) {
+		t.Fatalf("answers = %+v", mb.resolvedRequests)
+	}
+	if n := len(st.ActiveMessages["th"]); n != 0 {
+		t.Errorf("the draft was sent: %+v", st.ActiveMessages["th"])
+	}
+}
+
+// Also with the focus in the field for an answer of one's own.
+func TestCmdEnterConfirmsTypedAnswer(t *testing.T) {
+	mb, _, tt := cardGuardChat(t, protocol.RuntimeRequest{Kind: protocol.RequestKindClarify, Title: "Name it"})
+	readCard(tt)
+	if err := tt.Click("Type a custom answer..."); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("Nova")
+	tt.Key(ui.Cmd, ui.KeyEnter)
+	if len(mb.resolvedRequests) != 1 || !slices.Equal(mb.resolvedRequests[0].Resolution.Answers["q-default"], []string{"Nova"}) {
+		t.Fatalf("answers = %+v", mb.resolvedRequests)
+	}
+}
