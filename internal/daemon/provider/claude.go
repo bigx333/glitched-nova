@@ -1197,6 +1197,7 @@ type claudeSession struct {
 	managedOnly    bool   // The answer can come before the first init.
 
 	writeMu sync.Mutex
+	permissionMu sync.Mutex // A card answer and a mode change have one wire order.
 
 	promptSuggestionsEnabled atomic.Bool
 
@@ -1636,6 +1637,8 @@ func (s *claudeSession) sendInterrupt() error {
 }
 
 func (s *claudeSession) RespondRequest(ctx context.Context, reqID string, resolution map[string]any) error {
+	s.permissionMu.Lock()
+	defer s.permissionMu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -4142,6 +4145,17 @@ func (s *claudeSession) probeRateLimits(ctx context.Context) (RateLimitUpdate, e
 // Claude Code can succeed with a different mode, or without saying which
 // mode took effect. Only the returned mode counts (manual aliases default).
 func (s *claudeSession) LowerPermission(ctx context.Context, mode protocol.PermissionMode) error {
+	s.permissionMu.Lock()
+	defer s.permissionMu.Unlock()
+	// A card already on screen may offer session grants (including setMode).
+	// Its answer can still approve this call, never the old suggestions.
+	defer func() {
+		s.stateMu.Lock()
+		for _, card := range s.pendingRequests {
+			card.Request.OnceOnly = true
+		}
+		s.stateMu.Unlock()
+	}()
 	id, want := "mode_"+uuid.NewString(), claudePermissionMode(mode)
 	body, err := s.control(ctx, id, map[string]any{
 		"type": "control_request", "request_id": id,
@@ -4156,7 +4170,13 @@ func (s *claudeSession) LowerPermission(ctx context.Context, mode protocol.Permi
 	}
 	s.stateMu.Lock()
 	s.grantedMode, s.wantsFull = "", false
+	// set_permission_mode doesn't revoke rules granted to this process.
+	// Without proof they're gone, the next turn needs a fresh session.
+	grants := s.granted || len(s.allowedTools) > 0
 	s.stateMu.Unlock()
+	if grants {
+		return ErrUnsupported
+	}
 	return nil
 }
 

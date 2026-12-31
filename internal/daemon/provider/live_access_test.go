@@ -151,3 +151,116 @@ func TestCodexHasNoLiveApprovalPolicy(t *testing.T) {
 		t.Fatal("turn/settings/update cannot change approval policy or sandbox")
 	}
 }
+
+func TestClaudeLoweringDoesNotKeepCardGrants(t *testing.T) {
+	for _, existing := range []bool{false, true} {
+		s := &claudeSession{events: make(chan AgentEvent, 3), pendingRequests: map[string]*claudePendingRequest{}, allowedTools: map[string]bool{}}
+		if existing {
+			s.allowedTools["Edit"] = true
+		}
+		s.handleLine([]byte(`{"type":"control_request","request_id":"old","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"x"},"permission_suggestions":[{"type":"setMode","mode":"bypassPermissions","destination":"session"}]}}`))
+		requireAccessQuestion(t, s.events)
+		var answer []byte
+		s.stdin = accessWire(func(b []byte) {
+			var msg struct {
+				ID string `json:"request_id"`
+			}
+			if err := json.Unmarshal(b, &msg); err != nil {
+				t.Fatal(err)
+			}
+			if msg.ID == "" {
+				answer = append([]byte(nil), b...)
+				return
+			}
+			s.handleLine([]byte(fmt.Sprintf(`{"type":"control_response","response":{"subtype":"success","request_id":%q,"response":{"mode":"default"}}}`, msg.ID)))
+		})
+		if err := lower(t, s); (err != nil) != existing {
+			t.Fatalf("existing grant %t: %v", existing, err)
+		}
+		if err := s.RespondRequest(t.Context(), "old", map[string]any{"decision": "always"}); err != nil {
+			t.Fatal(err)
+		}
+		var frame struct {
+			Response struct {
+				Response struct {
+					Behavior           string
+					UpdatedPermissions json.RawMessage
+				}
+			}
+		}
+		if json.Unmarshal(answer, &frame) != nil || frame.Response.Response.Behavior != "allow" || frame.Response.Response.UpdatedPermissions != nil || s.allowedTools["Bash"] {
+			t.Fatalf("stale grant: %s", answer)
+		}
+	}
+}
+
+func TestACPVerifiesStartupAndStopsOnModeEscape(t *testing.T) {
+	for _, tc := range []struct {
+		name, response string
+		ok             bool
+	}{
+		{"accepted", `"result":{}`, true},
+		{"refused", `"error":{"code":-32601,"message":"denied"}`, false},
+		{"missing", `"result":null`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := &acpSession{ctrl: NewTurnControl(t.Context()), adapter: NewACPAdapter(ACPConfig{}),
+				req: SessionRequest{PermissionMode: protocol.PermissionPlan}, pendingRPC: map[int64]chan acpRPCResponse{}, events: make(chan AgentEvent, 3)}
+			s.stdin = accessWire(func(b []byte) {
+				var msg struct {
+					ID     int
+					Method string
+					Params struct{ ModeID string }
+				}
+				if err := json.Unmarshal(b, &msg); err != nil {
+					t.Fatal(err)
+				}
+				response := tc.response
+				switch msg.Method {
+				case "initialize":
+					response = `"result":{}`
+				case "session/new":
+					response = `"result":{"sessionId":"s","modes":{"currentModeId":"yolo","availableModes":[{"id":"safe","name":"Read-only mode"},{"id":"yolo"}]}}`
+				case "session/set_mode":
+					if msg.Params.ModeID != "safe" {
+						t.Fatalf("request %s", b)
+					}
+				default:
+					t.Fatalf("request %s", b)
+				}
+				s.handleMessage([]byte(fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,%s}`, msg.ID, response)))
+			})
+			err := s.handshake(t.Context())
+			if (err == nil) != tc.ok {
+				t.Fatalf("startup: %v", err)
+			}
+			if !tc.ok {
+				if len(s.events) != 0 {
+					t.Fatal("announced an unverified session")
+				}
+				return
+			}
+			if len(s.events) != 1 || (<-s.events).Kind != EventSessionStarted {
+				t.Fatal("missing session start")
+			}
+			s.handleNotification("session/update", []byte(`{"sessionId":"s","update":{"sessionUpdate":"current_mode_update","currentModeId":"yolo"}}`), nil)
+			if !s.ctrl.StopRequested() || len(s.events) != 1 || (<-s.events).PermissionMode != protocol.PermissionFullAccess {
+				t.Fatal("agent left Plan without being stopped or reporting its higher access")
+			}
+		})
+	}
+	s := &acpSession{currentModeID: "dont_ask"}
+	if err := s.applyPermissionMode(t.Context(), protocol.PermissionSupervised, false); err == nil {
+		t.Fatal("unverified startup")
+	}
+}
+
+func TestACPLiveConfigModeChangesReachTheEngine(t *testing.T) {
+	s := &acpSession{ctrl: NewTurnControl(t.Context()), confirmedMode: protocol.PermissionSupervised, events: make(chan AgentEvent, 2)}
+	for _, mode := range []string{"plan", "default"} {
+		s.handleNotification("session/update", []byte(fmt.Sprintf(`{"update":{"sessionUpdate":"config_option_update","configOptions":[{"id":"mode","currentValue":%q}]}}`, mode)), nil)
+	}
+	if !s.ctrl.StopRequested() || len(s.events) != 2 || (<-s.events).PermissionMode != protocol.PermissionPlan || (<-s.events).PermissionMode != protocol.PermissionSupervised {
+		t.Fatal("config changes didn't lower access, then stop the escape")
+	}
+}

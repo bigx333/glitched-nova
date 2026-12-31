@@ -274,6 +274,7 @@ const (
 	EventProviderRetry      AgentEventKind = "provider_retry"
 	EventPlanUpdated        AgentEventKind = "plan_updated"
 	EventNotice             AgentEventKind = "notice"
+	EventPermissionMode     AgentEventKind = "permission_mode"
 	// The conversation has the session's Instructions.
 	EventInstructionsTold AgentEventKind = "instructions_told"
 )
@@ -302,6 +303,7 @@ type AgentEvent struct {
 
 	// Notice is for the user, who is told once in a thread.
 	Notice string `json:"notice,omitempty"`
+	PermissionMode protocol.PermissionMode `json:"permissionMode,omitempty"`
 
 	// BackgroundWork is all that runs in the background after such a change.
 	BackgroundWork []BackgroundWork `json:"backgroundWork,omitempty"`
