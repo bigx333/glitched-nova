@@ -165,7 +165,6 @@ type Shell struct {
 	at         place
 	placed     bool            // at is known
 	scroll     *ui.ScrollState // of at, see screenScroll
-	returned   bool            // back led to at, and scroll is where it was left
 	trail      []visited       // the places before at, the last one last
 	seen       string          // the chat that said last that it is archived
 	replaced   *draftPicks     // by openThread, until followPlace notes them

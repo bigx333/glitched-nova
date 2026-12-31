@@ -423,7 +423,7 @@ func runGUI(args []string) error {
 		pendingURLs []string
 	)
 
-	routeURL := func(raw string) {
+	openURL := func(raw string, notified bool) {
 		openNewCaptain := isNewCaptainURL(raw)
 		route, ok := parseNovaURL(raw)
 		if !ok && !openNewCaptain {
@@ -449,6 +449,9 @@ func runGUI(args []string) error {
 					st.PushToast(state.ToastInfo, "This thread is on another hub", "Switch to that hub to open it.")
 					return
 				}
+				if notified {
+					st.ShowNewest(route.ID) // It is about what is new.
+				}
 				st.OpenOrFocusThread(route.ID)
 			} else {
 				st.Navigate(route)
@@ -461,13 +464,15 @@ func runGUI(args []string) error {
 		}
 	}
 
+	routeURL := func(raw string) { openURL(raw, false) }
+
 	// Register deep-link and second-instance handlers before App.Run() so launch
 	// arguments and nova:// / glitched-nova:// URLs are never missed.
 	mygo.App.OnOpenURL(func(rawURL string) {
 		routeURL(rawURL)
 	})
 
-	mygo.App.OnNotificationClick(routeURL) // Its ID is the link to its thread.
+	mygo.App.OnNotificationClick(func(id string) { openURL(id, true) }) // Its ID is the link to its thread.
 
 	mygo.App.OnSecondInstance(func(secondArgs []string, _ string) {
 		for _, a := range secondArgs {

@@ -392,6 +392,9 @@ type AppState struct {
 	UnsentMessages  map[string][]UnsentMessage // failed sends, by thread, on any hub
 	boatWaking      map[string]bool            // Boat host IDs with an in-flight manual wake/connect
 	ActiveMessages  map[string][]protocol.Message
+	chatPlaces      map[string]ChatPlace       // where chats were left scrolled up
+	promptsBefore   map[string]map[string]bool // by thread, see noteSend
+	newestAsked     map[string]int             // by thread, see ShowNewest
 	// turnEndedMessages holds, per thread, the IDs of messages a TurnEnd delta
 	// settled. The daemon persists their final status before that delta, so a
 	// streaming message.list snapshot of one is always stale.
@@ -1886,6 +1889,7 @@ func (s *AppState) RemoveThread(id string) {
 	}
 	s.endMessageReads(id)
 	delete(s.ActiveMessages, id)
+	s.forgetChatPlace(id)
 	delete(s.turnEndedMessages, id)
 	delete(s.ActiveTurnItems, id)
 	delete(s.ActiveRequests, id)
