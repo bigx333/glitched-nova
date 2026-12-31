@@ -3,6 +3,7 @@ package server_test
 import (
 	"context"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -194,14 +195,20 @@ func connectWhileASetupFails(t *testing.T, h *tokenHub) {
 func TestConnectDoesNotRepeatTheSetupOfAStart(t *testing.T) {
 	h := newTokenHub(t)
 	h.disconnect()
+	// The hub also connects on its own. Hold the start's lock before
+	// making the failed setup visible to any connection.
+	unlock := sync.OnceFunc(h.hub.LockLifecycle(h.id))
+	defer unlock()
 	h.hub.NoteSetupFailedForTest(t.Context(), h.hostID)
-	unlock := h.hub.LockLifecycle(h.id)
 	done := make(chan error, 1)
 	go func() {
 		_, err := h.cli.HostConnect(t.Context(), h.hostID)
 		done <- err
 	}()
-	waitUntil(t, "the connect", func() bool { return h.hub.WaitingForLifecycle(h.id) > 0 })
+	waitUntil(t, "the connect", func() bool {
+		host, err := h.hub.Store().GetHost(t.Context(), h.hostID)
+		return err == nil && host.Status == protocol.HostStatusConnecting && h.hub.WaitingForLifecycle(h.id) > 0
+	})
 	if _, err := h.hub.Store().ChangeHost(t.Context(), h.hostID, func(host *protocol.Host) (func() error, error) {
 		host.Sandbox.NeedsBootstrap, host.Sandbox.SetupFailed = false, false // as the start does
 		return nil, nil
