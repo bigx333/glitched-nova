@@ -17,7 +17,8 @@ type Suspicion struct {
 var (
 	// The password in an address, and in a curl command, up to the next command.
 	addressLogin = regexp.MustCompile(`://[^/\s:@]*:([^/\s@]+)@`)
-	curlLogin    = regexp.MustCompile(`\bcurl\b(?:[^\n;|&]|[;|&][^\s;|&]|\\\n)*?\s(?:-u|--user)[ =]*["']?[^\s:"']*:([^\s"']+)`)
+	curlLogin    = regexp.MustCompile(`\bcurl\b(?:[^\n;|&]|[;|&][^\s;|&]|\\\n)*?\s(?:-u|--user)[ =]*(?:` +
+		`'[^':\n]*:([^'\n]+)'|"[^":\n]*:([^"\n]+)"|[^\s:]*:["']?([^\s"']+))`)
 	// The forms of common keys.
 	keyForms = regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY` +
 		`|(?i:\b(?:bearer|basic)\s+[A-Za-z0-9._~+/=-]{16,})` +
@@ -61,15 +62,18 @@ func Suspect(text string, known []string) (Suspicion, bool) {
 	if m := keyForms.FindStringIndex(text); m != nil {
 		note(m[0])
 	}
-	for _, login := range []*regexp.Regexp{addressLogin, curlLogin} {
-		for _, m := range login.FindAllStringSubmatchIndex(text, -1) {
-			password := text[m[2]:m[3]]
-			if login == curlLogin && !strings.HasPrefix(text[m[3]:], `"`) && !strings.HasPrefix(text[m[3]:], "'") {
-				password = strings.TrimRight(password, "`.,;") // of the sentence
-			}
-			if !variable.MatchString(password) {
-				note(m[0])
-			}
+	for _, m := range addressLogin.FindAllStringSubmatchIndex(text, -1) {
+		if !variable.MatchString(text[m[2]:m[3]]) {
+			note(m[0])
+		}
+	}
+	for _, m := range curlLogin.FindAllStringSubmatchIndex(text, -1) {
+		password := text[max(m[2], m[4], m[6]):max(m[3], m[5], m[7])]
+		if m[6] >= 0 && !strings.HasPrefix(text[m[7]:], `"`) && !strings.HasPrefix(text[m[7]:], "'") {
+			password = strings.TrimRight(password, "`.,;") // Not quoted, so of the sentence.
+		}
+		if !variable.MatchString(password) {
+			note(m[0])
 		}
 	}
 	for from := 0; ; {
