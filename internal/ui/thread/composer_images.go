@@ -95,7 +95,7 @@ func queueUpload(st *state.AppState, cs *composerState, up queuedUpload) {
 	if cs == nil {
 		return
 	}
-	up.hubEpoch = st.HubEpoch()
+	up.hubEpoch, up.place = st.HubEpoch(), cs.place
 	cs.uploadQueue = append(cs.uploadQueue, up)
 	cs.PendingUploads.Set(cs.PendingUploads.Peek() + 1)
 	if !cs.uploadRunning {
@@ -106,6 +106,7 @@ func queueUpload(st *state.AppState, cs *composerState, up queuedUpload) {
 func startNextUpload(st *state.AppState, cs *composerState) {
 	// Files queued before a hub switch are dropped, not sent to the new hub.
 	for len(cs.uploadQueue) > 0 && cs.uploadQueue[0].hubEpoch != st.HubEpoch() {
+		cs.uploadQueue[0].paste(st, cs)
 		cs.uploadQueue = cs.uploadQueue[1:]
 		cs.PendingUploads.Set(max(0, cs.PendingUploads.Peek()-1))
 	}
@@ -116,9 +117,9 @@ func startNextUpload(st *state.AppState, cs *composerState) {
 	next := cs.uploadQueue[0]
 	cs.uploadQueue = cs.uploadQueue[1:]
 	cs.uploadRunning = true
-	uploadLocalFile(st, cs, next.threadID, next.path, func() {
-		if next.text != "" && next.hubEpoch == st.HubEpoch() && !slices.ContainsFunc(cs.Attachments.Peek(), func(a composerAttachment) bool { return a.Path == next.path }) {
-			next.paste(cs)
+	uploadLocalFile(st, cs, next.threadID, next.path, next.place, func(attached bool) {
+		if !attached {
+			next.paste(st, cs)
 		}
 		cs.PendingUploads.Set(max(0, cs.PendingUploads.Peek()-1))
 		startNextUpload(st, cs)
@@ -129,15 +130,23 @@ type queuedUpload struct {
 	threadID string
 	path     string
 	hubEpoch uint64
+	place    *draftPlace
 	text     string // of a paste, which is pasted after all if the upload fails
 	// Where it was pasted, in that version of the draft.
 	anchor, caret int
 	version       uint64
 }
 
-// paste puts the text where it was pasted, or at the draft's end if the draft
-// has changed since, so that it replaces nothing else.
-func (u queuedUpload) paste(cs *composerState) {
+// paste puts the text, if there is one, where it was pasted, or at the end of
+// that draft if it has changed since, so that it replaces nothing else.
+func (u queuedUpload) paste(st *state.AppState, cs *composerState) {
+	if u.text == "" {
+		return
+	}
+	if cs.left(st, u.place) {
+		st.AddToDraft(u.place.hub, u.place.chat, state.ComposerDraft{Text: u.text})
+		return
+	}
 	d := cs.editor.document(cs.Draft.Peek())
 	if doc := d.Document(); doc.Version() == u.version {
 		doc.SetSelection(u.anchor, u.caret)

@@ -131,7 +131,7 @@ func TestLongPasteWhoseUploadFailsReplacesOnlyWhatItWasPastedOver(t *testing.T) 
 		up := queuedUpload{text: text, version: cs.editor.doc.Document().Version()}
 		up.anchor, up.caret = cs.editor.doc.Document().Selection()
 		tc.since(tt)
-		up.paste(cs)
+		up.paste(state.NewAppState(nil), cs)
 		tt.Frame()
 		if cs.Draft.Peek() != tc.want {
 			t.Errorf("%s: %q, want %q", tc.name, cs.Draft.Peek(), tc.want)

@@ -126,7 +126,7 @@ func (b *clientBackend) PinCall() func(context.Context, string, any, any) error 
 // PinHub returns a backend for the hub that the UI shows, which fails once
 // another one is active. It outlives a reconnection to the same hub.
 func (b *clientBackend) PinHub(shown state.HubProfileView) state.Backend {
-	return &clientBackend{pinnedTo: b, activeHubKey: hubCacheKey(shown.ID, shown.Address)}
+	return &clientBackend{pinnedTo: b, activeHubKey: state.HubKey(shown.ID, shown.Address)}
 }
 
 // markPrefsLoaded records that prefs fetched through cli were applied to the
@@ -4011,12 +4011,4 @@ func sleepCtx(ctx context.Context, d time.Duration) bool {
 	case <-t.C:
 		return true
 	}
-}
-
-func hubCacheKey(id, address string) string {
-	id = strings.TrimSpace(id)
-	if id == "adhoc-remote" && strings.TrimSpace(address) != "" {
-		return strings.TrimSpace(address)
-	}
-	return id
 }

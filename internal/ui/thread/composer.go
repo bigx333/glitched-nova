@@ -9,8 +9,8 @@
 package thread
 
 import (
-	"cmp"
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -158,6 +158,10 @@ type composerState struct {
 	// mounted, attached once it has (postMountAnnotations).
 	mountAnnotations []state.ChatQuote
 
+	place *draftPlace // whose draft this is; nil if it isn't kept
+	gone  bool        // The view is.
+	// pendingStart is where New thread was to run, until the projects are known.
+	pendingStart *protocol.ThreadCreateParams
 	// The list of commands or mentions above the composer: the key of the marked
 	// one, empty for the first, and the query whose list Escape closed.
 	offerMarked  *ui.Signal[string]
@@ -341,6 +345,7 @@ type composerOptions struct {
 	SubmitLabel       string
 	Placeholder       string
 	PlaceholderFn     func() string
+	Room              func() float32 // how much taller it can get, if it isn't to outgrow its view
 	OnSubmit          func(text string)
 	OnSubmitAs        func(text, delivery string) // sends as "steer" or "queue", whatever the setting
 	OnStop            func()
@@ -1622,11 +1627,7 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 				return "Ask anything, " + hint
 			}
 			placeholderColorFn := func() style.Color {
-				p := pFn()
-				if offeredSuggestionFn() != "" {
-					return p.TextSecondary
-				}
-				return p.TextMuted
+				return pFn().TextMuted // Also a suggested prompt: it isn't typed yet.
 			}
 
 			// The draft's editor: prose and code blocks, the blocks drawn as
@@ -1790,7 +1791,14 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 					ed.Style(style.Width(style.Fill))
 					// As tall as its text, from two lines to ten, past which it
 					// scrolls.
-					ed.Style(style.MinHeight(composerEditorMinHeight), style.MaxHeight(composerEditorMaxHeight))
+					laid := ed.Size()
+					ed.Style(style.MinHeight(composerEditorMinHeight), style.MaxHeight(func() style.Length {
+						if opts.Room == nil {
+							return style.Px(composerEditorMaxHeight)
+						}
+						// What is around it stays in view in a low pane.
+						return style.Px(max(composerEditorMinHeight, min(laid.Get().Height+opts.Room(), composerEditorMaxHeight)))
+					}))
 					if opts.IsHome {
 						ed.Style(style.Grow(1))
 					}
@@ -2548,13 +2556,13 @@ func readAttachmentFile(st *state.AppState, cs *composerState, threadID, rawPath
 	return fullPath, filename, mimeType, data, nil
 }
 
-// uploadLocalFile reads one file and uploads it, calling done exactly once
-// when it has finished, failed or been rejected.
-func uploadLocalFile(st *state.AppState, cs *composerState, threadID, rawPath string, done func()) {
-	async := false
+// uploadLocalFile reads one file and uploads it for the draft at place, calling done exactly once
+// when it has finished, failed or been rejected, with whether the draft has it.
+func uploadLocalFile(st *state.AppState, cs *composerState, threadID, rawPath string, place *draftPlace, done func(attached bool)) {
+	async, ok := false, false
 	defer func() {
 		if !async {
-			done()
+			done(ok)
 		}
 	}()
 	fullPath, filename, mimeType, data, err := readAttachmentFile(st, cs, threadID, rawPath)
@@ -2580,133 +2588,54 @@ func uploadLocalFile(st *state.AppState, cs *composerState, threadID, rawPath st
 		backend = st.PinHub()
 	}
 
+	attached := composerAttachment{Filename: filename, Path: fullPath, MimeType: mimeType, Size: int64(len(data)), Thumb: thumb, Card: card}
+
 	hubEpoch := st.HubEpoch()
-	if uploader, ok := backend.(attachmentUploader); ok {
+	upload := func(send func(ctx context.Context) (protocol.Attachment, error)) {
 		async = true
 		var uploaded protocol.Attachment
-		runBackend(st, func(ctx context.Context) error {
-			att, uerr := uploader.UploadAttachment(ctx, threadID, filename, mimeType, data)
-			if uerr != nil {
-				return uerr
-			}
-			uploaded = att
-			return nil
+		runBackend(st, func(ctx context.Context) (err error) {
+			uploaded, err = send(ctx)
+			return err
 		}, func(uerr error) {
-			defer done()
-			if st.HubEpoch() != hubEpoch {
+			defer func() { done(ok) }()
+			if uerr == nil && strings.TrimSpace(uploaded.ID) == "" {
+				uerr = errors.New("backend returned empty attachment ID")
+			}
+			if st.HubEpoch() != hubEpoch && (uerr != nil || place == nil) {
 				return
 			}
 			if uerr != nil {
-				if st != nil {
-					st.PushToast(state.ToastError, "Attachment upload failed", uerr.Error())
-				}
+				st.PushToast(state.ToastError, "Attachment upload failed", uerr.Error())
 				return
 			}
-			if strings.TrimSpace(uploaded.ID) == "" {
-				if st != nil {
-					st.PushToast(state.ToastError, "Attachment upload failed", "backend returned empty attachment ID")
-				}
-				return
-			}
-			name := uploaded.Filename
-			if name == "" {
-				name = filename
-			}
-			mt := uploaded.MimeType
-			if mt == "" {
-				mt = mimeType
-			}
-			sz := uploaded.Size
-			if sz == 0 {
-				sz = int64(len(data))
-			}
-			cs.Attachments.Update(func(prev []composerAttachment) []composerAttachment {
-				return append(slices.Clone(prev), composerAttachment{
-					ID:       uploaded.ID,
-					Filename: name,
-					Path:     fullPath,
-					MimeType: mt,
-					Size:     sz,
-					SHA256:   uploaded.SHA256,
-					Thumb:    thumb,
-					Card:     card,
-				})
-			})
-			cs.AttachPathText.Set("")
-			cs.ShowAttachBar.Set(false)
+			attached.ID, attached.SHA256 = uploaded.ID, uploaded.SHA256
+			attached.Filename = cmp.Or(uploaded.Filename, filename)
+			attached.MimeType = cmp.Or(uploaded.MimeType, mimeType)
+			attached.Size = cmp.Or(uploaded.Size, attached.Size)
+			cs.attach(st, place, attached)
+			ok = true
 		})
-		return
 	}
-
-	if uploader, ok := backend.(readerAttachmentUploader); ok {
-		async = true
-		var uploaded *protocol.Attachment
-		runBackend(st, func(ctx context.Context) error {
-			att, uerr := uploader.UploadAttachment(ctx, threadID, filename, mimeType, bytes.NewReader(data))
-			if uerr != nil {
-				return uerr
-			}
-			uploaded = att
-			return nil
-		}, func(uerr error) {
-			defer done()
-			if st.HubEpoch() != hubEpoch {
-				return
-			}
-			if uerr != nil || uploaded == nil || strings.TrimSpace(uploaded.ID) == "" {
-				msg := "backend returned empty attachment ID"
-				if uerr != nil {
-					msg = uerr.Error()
-				}
-				if st != nil {
-					st.PushToast(state.ToastError, "Attachment upload failed", msg)
-				}
-				return
-			}
-			name := uploaded.Filename
-			if name == "" {
-				name = filename
-			}
-			mt := uploaded.MimeType
-			if mt == "" {
-				mt = mimeType
-			}
-			sz := uploaded.Size
-			if sz == 0 {
-				sz = int64(len(data))
-			}
-			cs.Attachments.Update(func(prev []composerAttachment) []composerAttachment {
-				return append(slices.Clone(prev), composerAttachment{
-					ID:       uploaded.ID,
-					Filename: name,
-					Path:     fullPath,
-					MimeType: mt,
-					Size:     sz,
-					SHA256:   uploaded.SHA256,
-					Thumb:    thumb,
-					Card:     card,
-				})
-			})
-			cs.AttachPathText.Set("")
-			cs.ShowAttachBar.Set(false)
+	switch uploader := backend.(type) {
+	case attachmentUploader:
+		upload(func(ctx context.Context) (protocol.Attachment, error) {
+			return uploader.UploadAttachment(ctx, threadID, filename, mimeType, data)
 		})
-		return
+	case readerAttachmentUploader:
+		upload(func(ctx context.Context) (protocol.Attachment, error) {
+			att, err := uploader.UploadAttachment(ctx, threadID, filename, mimeType, bytes.NewReader(data))
+			if att == nil {
+				return protocol.Attachment{}, err
+			}
+			return *att, err
+		})
+	default:
+		// Offline fallback when no upload-capable backend is wired.
+		attached.ID = fmt.Sprintf("local-att-%d", time.Now().UnixNano())
+		cs.attach(st, place, attached)
+		ok = true
 	}
-
-	// Offline fallback when no upload-capable backend is wired.
-	cs.Attachments.Update(func(prev []composerAttachment) []composerAttachment {
-		return append(slices.Clone(prev), composerAttachment{
-			ID:       fmt.Sprintf("local-att-%d", time.Now().UnixNano()),
-			Filename: filename,
-			Path:     fullPath,
-			MimeType: mimeType,
-			Size:     int64(len(data)),
-			Thumb:    thumb,
-			Card:     card,
-		})
-	})
-	cs.AttachPathText.Set("")
-	cs.ShowAttachBar.Set(false)
 }
 
 func renderAttachBar(st *state.AppState, cs *composerState, opts composerOptions) {
@@ -3707,7 +3636,10 @@ func renderComposerFooter(st *state.AppState, cs *composerState, threadID string
 					}))).Style(style.TextColor(func() style.Color { return pFn().DiffDel }), style.SingleLine(true))
 					ui.Show(func() bool { return snapFn().files > 0 }, func() {
 						theme.Tabular(theme.Small.Apply(ui.Text(func() string {
-							return fmt.Sprintf("%d files", snapFn().files)
+							if n := snapFn().files; n != 1 {
+								return fmt.Sprintf("%d files", n)
+							}
+							return "1 file"
 						}))).Style(style.TextColor(func() style.Color { return pFn().TextMuted }), style.SingleLine(true))
 					})
 				})

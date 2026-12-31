@@ -490,7 +490,7 @@ func (s *Server) handleToolsCall(ctx context.Context, id json.RawMessage, rawPar
 		return s.writeResult(id, CallToolResult{
 			Content: []ContentBlock{{
 				Type: "text",
-				Text: err.Error(),
+				Text: textForAgent(err),
 			}},
 			IsError: true,
 		})
@@ -569,4 +569,14 @@ func (s *Server) writeResponse(resp jsonRPCResponse) error {
 	defer s.writeMu.Unlock()
 	_, err = s.out.Write(raw)
 	return err
+}
+
+// textForAgent is err with its code, which tells an agent whether it makes sense
+// to try again or another way.
+func textForAgent(err error) string {
+	text := err.Error()
+	if rpc := (*protocol.RPCError)(nil); errors.As(err, &rpc) && rpc.Message != "" {
+		return strings.Replace(text, rpc.Message, string(rpc.Code)+": "+rpc.Message, 1)
+	}
+	return text
 }
