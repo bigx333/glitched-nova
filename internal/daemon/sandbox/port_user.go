@@ -52,18 +52,25 @@ func WhoHasPort(port int, exec func(protocol.SandboxExecParams) (protocol.Sandbo
 	return PortUser{}, errors.New("a process that can't be seen has the port")
 }
 
+// ErrNoAnswer says that AskNovad asked, and novad didn't answer. Any other error says
+// nothing about novad.
+var ErrNoAnswer = errors.New("no answer in the sandbox")
+
 // AskNovad asks a novad in its sandbox how it is, also if it can't be reached from
-// outside.
+// outside. A proxy that the sandbox uses must not get the question.
 func AskNovad(port int, exec func(protocol.SandboxExecParams) (protocol.SandboxExecResult, error)) (health protocol.HealthStatus, err error) {
 	res, err := exec(protocol.SandboxExecParams{
 		TimeoutSeconds: 10,
-		Command:        fmt.Sprintf(`curl -fsS -m 4 http://127.0.0.1:%[1]d/healthz 2>/dev/null || wget -qO- -T 4 -t 1 http://127.0.0.1:%[1]d/healthz`, port),
+		Command:        fmt.Sprintf(`curl -fsS -m 4 --noproxy '*' http://127.0.0.1:%[1]d/healthz 2>/dev/null || no_proxy=127.0.0.1 wget -qO- -T 4 -t 1 http://127.0.0.1:%[1]d/healthz || `+
+			`{ command -v curl || command -v wget || exit 127; exit 1; } >/dev/null`, port),
 	})
 	if err != nil {
 		return health, err
 	}
-	if res.TimedOut || res.ExitCode != 0 {
-		return health, fmt.Errorf("no answer in the sandbox (exit %d): %s", res.ExitCode, strings.TrimSpace(res.Stderr))
+	if res.TimedOut || res.ExitCode == 127 {
+		return health, fmt.Errorf("novad can't be asked in the sandbox (exit %d): %s", res.ExitCode, strings.TrimSpace(res.Stderr))
+	} else if res.ExitCode != 0 {
+		return health, fmt.Errorf("%w (exit %d): %s", ErrNoAnswer, res.ExitCode, strings.TrimSpace(res.Stderr))
 	}
 	if err = json.Unmarshal([]byte(res.Stdout), &health); err == nil && health.PID == 0 {
 		err = errors.New("the answer in the sandbox isn't novad's")

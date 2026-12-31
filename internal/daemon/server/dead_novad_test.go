@@ -452,7 +452,7 @@ func TestStopAndStartRestartsAHungNovad(t *testing.T) {
 
 // The user's stop and start of a novad that answers in time keep its processes.
 func TestStopAndStartKeepANovadThatAnswers(t *testing.T) {
-	for name, hangs := range map[string]bool{"always": false, "after a while": true} {
+	for name, hangs := range map[string]bool{"always": false, "after a while": true, "and can't be asked": false} {
 		t.Run(name, func(t *testing.T) {
 			h := newTokenHub(t)
 			h.sleep()
@@ -462,6 +462,9 @@ func TestStopAndStartKeepANovadThatAnswers(t *testing.T) {
 			h.sleep()
 			h.box.hangs.Store(hangs)
 			h.box.recovers.Store(3)
+			if name == "and can't be asked" {
+				h.box.answers.Store("curl -fsS -m", "a proxy's page")
+			}
 			launches := len(h.box.launches())
 			if err := h.start(); err != nil || h.box.boots.Load() != 0 || len(h.box.launches()) != launches {
 				t.Errorf("%v, %d fresh machines, %d launches", err, h.box.boots.Load(), len(h.box.launches())-launches)

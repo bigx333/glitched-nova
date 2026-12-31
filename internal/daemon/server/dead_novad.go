@@ -260,12 +260,13 @@ func (s *Server) startFreshIfHung(ctx context.Context, sb *protocol.HostSandboxM
 		if err == nil && !runs {
 			return inst, nil // The setup starts one.
 		}
-		if health, herr := sandbox.AskNovad(sandbox.DefaultNovadPort, exec); herr == nil && health.Ready {
+		health, herr := sandbox.AskNovad(sandbox.DefaultNovadPort, exec)
+		if herr == nil && health.Ready {
 			return inst, nil
 		}
 		if time.Now().After(deadline) {
-			if err != nil {
-				return inst, err // It isn't clear whether there is one.
+			if err != nil || herr != nil && !errors.Is(herr, sandbox.ErrNoAnswer) {
+				return inst, nil // It isn't clear that novad hangs. The setup finds out what is wrong.
 			}
 			break
 		}

@@ -270,3 +270,39 @@ func TestNovadRuns(t *testing.T) {
 		}
 	}
 }
+
+// Only a novad that was asked and gave no answer counts as one that doesn't answer.
+func TestOnlyAskedNovadGivesNoAnswer(t *testing.T) {
+	if _, err := exec.LookPath("curl"); err != nil {
+		t.Skip(err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0") // It accepts, and says nothing, as a novad that hangs.
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	port := ln.Addr().(*net.TCPAddr).Port
+	ask := func(env map[string]string) (protocol.HealthStatus, error) {
+		return AskNovad(port, func(p protocol.SandboxExecParams) (protocol.SandboxExecResult, error) {
+			cmd := exec.CommandContext(t.Context(), "/bin/sh", "-c", p.Command)
+			cmd.Env = []string{"PATH=/usr/bin:/bin"}
+			for k, v := range env {
+				cmd.Env = append(cmd.Env, k+"="+v)
+			}
+			out, _ := cmd.Output()
+			return protocol.SandboxExecResult{Stdout: string(out), ExitCode: cmd.ProcessState.ExitCode()}, nil
+		})
+	}
+	if _, err := ask(map[string]string{"PATH": "/nowhere"}); err == nil || errors.Is(err, ErrNoAnswer) {
+		t.Errorf("without a program to ask: %v", err)
+	}
+	if _, err := ask(nil); !errors.Is(err, ErrNoAnswer) {
+		t.Errorf("one that hangs: %v", err)
+	}
+	go func() {
+		_ = http.Serve(ln, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{"ready":true,"pid":7}`)) }))
+	}()
+	if health, err := ask(map[string]string{"http_proxy": "http://127.0.0.1:1"}); err != nil || !health.Ready {
+		t.Errorf("with a proxy: %+v, %v", health, err)
+	}
+}
