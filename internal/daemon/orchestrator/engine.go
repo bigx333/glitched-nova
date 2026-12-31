@@ -4545,7 +4545,12 @@ func filterToolInput(ev provider.AgentEvent, vals map[string]string) provider.Ag
 	if ev.PartOfInput() && len(vals) > 0 {
 		cp.InputJSON, cp.InputSummary = "", "" // A secret in it may be half there.
 	}
-	cp.OutputPreview = truncateHead(cp.OutputPreview, maxAdapterText)
+	switch cp.Kind {
+	case protocol.TurnItemSubagentText, protocol.TurnItemSubagentThought:
+		cp.OutputPreview = cutText(cp.OutputPreview, maxSubagentText)
+	default:
+		cp.OutputPreview = truncateHead(cp.OutputPreview, maxAdapterText)
+	}
 	cp.Error = truncateHead(cp.Error, maxAdapterText)
 	cp.InputJSON, cp.InputSummary = toolinput.Filter(cp.ToolName, cp.Kind == protocol.TurnItemMCPTool, cp.InputJSON, cp.InputSummary)
 	ev.ToolCallUpdate = &cp
@@ -4666,6 +4671,13 @@ func (e *Engine) nameCall(ctx context.Context, as *activeSession, ev *provider.A
 		cp.ItemID = call.id
 		if cp.ToolCallID == "" {
 			cp.ToolCallID = name
+		}
+		if cp.ParentID != "" {
+			as.mu.Lock()
+			if parent, ok := as.calls[cp.ParentID]; ok {
+				cp.ParentID = parent.id
+			}
+			as.mu.Unlock()
 		}
 		ev.ToolCallUpdate = &cp
 	} else {
@@ -4815,7 +4827,7 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		as.resumeConfirmed = true
 		as.resumeRetry = nil
 		as.noteBlockLocked(out, ev.TextDelta.Delta, ev.TextDelta.Done)
-		heldText := len(as.textRedactHeld)
+		heldText := heldLen(as.textRedactHeld, redactVals)
 		if id := ev.TextDelta.BlockID; id != "" && id != as.textBlocks.block {
 			as.textBlockAt = as.assistantText.Len() + heldText
 		}
@@ -4881,7 +4893,7 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		as.resumeRetry = nil
 		as.noteBlockLocked(out, ev.ReasoningDelta.Delta, ev.ReasoningDelta.Done)
 		if ev.ReasoningDelta.Delta != "" {
-			as.noteThoughtLocked(out)
+			as.noteThoughtLocked(out, redactVals)
 		}
 		deltaReason := as.reasonBlocks.next(ev.ReasoningDelta.BlockID, ev.ReasoningDelta.Delta, as.assistantReason.String(), as.reasonRedactHeld)
 		if len(redactVals) > 0 {
@@ -4936,17 +4948,17 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		if ev.ToolCallUpdate == nil {
 			return
 		}
-		e.openFollowUpTurn(ctx, as)
 		out := output{mid: ev.MidBlock}
 		tc := ev.ToolCallUpdate
-		if tc.ParentID == "" { // A subagent's work isn't in the agent's own text.
+		if tc.ParentID == "" { // A subagent's work isn't the agent's answer, nor in its text.
+			e.openFollowUpTurn(ctx, as)
 			e.splitAtProviderMessageBoundary(ctx, as, tc.MessageID, out, redactVals)
 		}
 		as.mu.Lock()
 		if as.toolsSince.IsZero() {
 			as.toolsSince = cmp.Or(ev.Timestamp, now)
 		}
-		if tc.Phase == protocol.TurnPhaseDone {
+		if tc.Phase == protocol.TurnPhaseDone && tc.ParentID == "" {
 			as.wakeBy = time.Time{} // It is told along with the tool's result.
 		}
 		as.mu.Unlock()
@@ -4959,12 +4971,19 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		if !known && tc.ParentID == "" {
 			e.splitAfterInterleavedItem(ctx, as, out, redactVals)
 		}
+		var started protocol.TurnItem
+		if !known && tc.ParentID != "" {
+			started, _ = e.store.GetTurnItem(ctx, tc.ParentID)
+		}
 		e.keepReplacement(ctx, as, nil)
 		as.mu.Lock()
 		as.resumeConfirmed = true
 		as.resumeRetry = nil
 		runID := as.activeRunID
 		msgID := as.activeMessageID
+		if started.ID != "" { // The subagent can still work after that turn.
+			runID, msgID = started.RunID, started.MessageID
+		}
 		item, exists := as.openItems[tc.ItemID]
 		if !exists {
 			var place *protocol.Place
@@ -4973,9 +4992,11 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 					as.streamingBlock = ""
 				}
 				as.toolSinceText = true
-				place = as.placeLocked(out)
+				place = as.placeLocked(out, redactVals)
 			}
-			as.activeMsgItems++
+			if msgID == as.activeMessageID {
+				as.activeMsgItems++
+			}
 			as.itemOrdinal++
 			item = &protocol.TurnItem{
 				ID:         tc.ItemID,
@@ -5012,7 +5033,7 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 		if tc.OutputPreview != "" {
 			item.OutputPreview = truncateTail(tc.OutputPreview, maxToolPreviewBytes)
 			if tc.Kind == protocol.TurnItemSubagentText || tc.Kind == protocol.TurnItemSubagentThought {
-				item.OutputPreview = cutText(tc.OutputPreview, maxSubagentText)
+				item.OutputPreview = tc.OutputPreview
 			}
 		}
 		if len(tc.TouchedPaths) > 0 {
@@ -5047,7 +5068,7 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 			e.cmdHub.Finish(as.threadID, itemCopy.ID, itemCopy.ExitCode)
 		}
 
-		e.publishToolActivity(ctx, runID, itemCopy, now)
+		e.publishToolActivity(ctx, itemCopy.RunID, itemCopy, now)
 
 	case provider.EventCommandOutputChunk:
 		if ev.CommandOutputChunk == nil {

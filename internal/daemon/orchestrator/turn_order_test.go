@@ -62,7 +62,7 @@ func TestTurnKeepsItsOrder(t *testing.T) {
 	if p := items["mid"].Place; p == nil || p.Text != 4 {
 		t.Errorf("a call in the middle of a text is at %v, want before that text", p)
 	}
-	if said := items["said"]; said.ParentID != "task" || said.Place != nil || !strings.HasPrefix(said.OutputPreview, "Start") || len(said.OutputPreview) > maxSubagentText+len("…") {
+	if said := items["said"]; said.ParentID != "task" || said.Place != nil || !strings.HasPrefix(said.OutputPreview, "Start") || len(said.OutputPreview) < maxSubagentText || len(said.OutputPreview) > maxSubagentText+len("…") {
 		t.Errorf("the subagent's text is under %q at %v with %d bytes", said.ParentID, said.Place, len(said.OutputPreview))
 	}
 
@@ -116,5 +116,74 @@ func TestThoughtsAreNotMerged(t *testing.T) {
 	}
 	if continues(piece(0, "A.", first), piece(2, "B", second)) {
 		t.Error("two thoughts are merged")
+	}
+}
+
+// A subagent that works on after the turn doesn't answer the steer that the
+// thread waits for, and its steps stay with the call that started it.
+func TestSubagentStepAfterTheTurn(t *testing.T) {
+	ctx, st, eng, th := startInterleaveThread(t, provider.MockTurnScript{WaitUntilStopped: true})
+	waitUntil(t, 3*time.Second, func() bool { id, _ := activeSessionState(eng, th.ID); return id != "" }, "the turn did not start")
+	as := eng.liveSession(th.ID)
+	call := func(tc provider.ToolCallUpdateEvent) {
+		tc.Phase = protocol.TurnPhaseDone
+		eng.handleProviderEvent(ctx, as, provider.AgentEvent{Kind: provider.EventToolCallUpdate, ToolCallUpdate: &tc})
+	}
+	call(provider.ToolCallUpdateEvent{ItemID: "task", Kind: protocol.TurnItemSubagent, ToolName: "Task"})
+	eng.handleProviderEvent(ctx, as, turnEndEvent(nil))
+	waitUntil(t, 3*time.Second, func() bool { return !eng.hasActiveRun(th.ID) }, "the turn did not end")
+	task, err := st.GetTurnItem(ctx, "task")
+	if err != nil {
+		t.Fatal(err)
+	}
+	waits := &followUpTurn{runID: task.RunID, steerID: "steer"}
+	as.mu.Lock()
+	as.followUp = waits
+	as.mu.Unlock()
+
+	call(provider.ToolCallUpdateEvent{ItemID: "said", ParentID: "task", Kind: protocol.TurnItemSubagentText, OutputPreview: "Still at it."})
+
+	as.mu.Lock()
+	open, active := as.followUp == waits && !waits.opening, as.activeRunID
+	as.followUp = nil
+	as.mu.Unlock()
+	if !open || active != "" {
+		t.Errorf("the subagent's text answered the steer: waiting %v, active run %q", open, active)
+	}
+	if said, err := st.GetTurnItem(ctx, "said"); err != nil || said.MessageID != task.MessageID || said.RunID != task.RunID || said.MessageID == "" {
+		t.Errorf("the step is in message %q of run %q, its call in %q of %q (%v)", said.MessageID, said.RunID, task.MessageID, task.RunID, err)
+	}
+}
+
+// Text that waits, as it may be the start of a longer secret, counts with the
+// length that it has once it is hidden.
+func TestPlaceAfterHeldSecret(t *testing.T) {
+	const short = "hunter-22-and-quite-some-more-of-it"
+	ctx, st, eng, th := startInterleaveThread(t, provider.MockTurnScript{WaitUntilStopped: true}, func(e *Engine, _ protocol.Thread) {
+		e.SetExtraRedactions(func() map[string]string { return map[string]string{"A": short, "B": short + "-longer"} })
+	})
+	waitUntil(t, 3*time.Second, func() bool { id, _ := activeSessionState(eng, th.ID); return id != "" }, "the turn did not start")
+	as := eng.liveSession(th.ID)
+	send := func(ev provider.AgentEvent) { eng.handleProviderEvent(ctx, as, ev) }
+	send(provider.AgentEvent{Kind: provider.EventTextDelta, TextDelta: &provider.TextDeltaEvent{BlockID: "t1", Delta: "It is " + short}})
+	send(provider.AgentEvent{Kind: provider.EventToolCallUpdate, ToolCallUpdate: &provider.ToolCallUpdateEvent{ItemID: "ran", Kind: protocol.TurnItemCommand, ToolName: "Bash", Phase: protocol.TurnPhaseDone}})
+	send(provider.AgentEvent{Kind: provider.EventReasoningDelta, ReasoningDelta: &provider.ReasoningDeltaEvent{BlockID: "r1", Delta: "Hm."}})
+	send(provider.AgentEvent{Kind: provider.EventTextDelta, TextDelta: &provider.TextDeltaEvent{BlockID: "t2", Delta: "Next."}})
+	send(turnEndEvent(nil))
+	list, err := st.ListMessages(ctx, protocol.MessageListParams{ThreadID: th.ID, Limit: 50})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reply := list.Messages[len(list.Messages)-1]
+	before, _, ok := strings.Cut(reply.Text, "\n\nNext.")
+	if !ok || strings.Contains(before, "hunter") {
+		t.Fatalf("reply %q", reply.Text)
+	}
+	ran, err := st.GetTurnItem(ctx, "ran")
+	if err != nil || ran.Place == nil || ran.Place.Text != len(before) {
+		t.Errorf("the call is at %+v (%v), want %d", ran.Place, err, len(before))
+	}
+	if len(reply.Thoughts) != 1 || reply.Thoughts[0].Text != len(before) {
+		t.Errorf("thoughts %v, want one at %d", reply.Thoughts, len(before))
 	}
 }
