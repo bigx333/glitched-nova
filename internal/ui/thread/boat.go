@@ -13,13 +13,19 @@ import (
 	"glitched-nova/internal/ui/theme"
 )
 
-func boatStatusChip(key string, status state.BoatStatus) ui.Element {
-	return theme.Chip(theme.ChipSpec{
+// MachineStatusChip is how a chat shows the state of its machine, on the
+// desktop and on the phone, each with the chip of its own size.
+func MachineStatusChip(status state.BoatStatus) theme.ChipSpec {
+	return theme.ChipSpec{
 		Kind:  theme.ChipTonal,
 		Tone:  status.Tone,
 		Icon:  status.Icon(),
 		Label: status.Label,
-	}).Key(key).Tooltip(status.Detail)
+	}
+}
+
+func boatStatusChip(key string, status state.BoatStatus) ui.Element {
+	return theme.Chip(MachineStatusChip(status)).Key(key).Tooltip(status.Detail)
 }
 
 // WakeBoatHost wakes hostID, or connects to it if it is awake, and says why if

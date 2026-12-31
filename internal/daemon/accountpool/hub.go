@@ -150,6 +150,7 @@ type Hub struct {
 	maxAffinity  int
 	parentRoute  func(context.Context, protocol.PoolProvider) *ParentPool
 	onChange     func()
+	onUsage      func() // runs after an account's usage may have changed
 
 	quotaMu   sync.Mutex
 	secretMu  sync.Mutex
@@ -177,6 +178,10 @@ type Hub struct {
 	// served maps a provider and conversation to the key of the account that
 	// last answered it.
 	served map[string]string
+	// organizations has the Claude organization of accounts, once seen.
+	organizations map[string]string
+	// usageProblems says why the last usage check of an account failed.
+	usageProblems map[string]usageProblem
 }
 
 func newHub(st *store.Store, secrets *SecretStore, adapters map[protocol.PoolProvider]providerAdapter, client *http.Client, now func() int64) *Hub {
@@ -187,6 +192,7 @@ func newHub(st *store.Store, secrets *SecretStore, adapters map[protocol.PoolPro
 		drainTimeout: 60 * time.Second, maxAffinity: defaultMaxAffinity,
 		parentRoute: func(context.Context, protocol.PoolProvider) *ParentPool { return nil },
 		onChange:    func() {},
+		onUsage:     func() {},
 		stopCtx:     stopCtx, stopCancel: stopCancel,
 		inFlight: map[string]int{}, upstreams: map[*upstreamCall]struct{}{},
 		flights: map[string]*secretFlight{}, backoffs: map[string]*refreshBackoff{},
@@ -194,6 +200,7 @@ func newHub(st *store.Store, secrets *SecretStore, adapters map[protocol.PoolPro
 		pacing: map[string]*pacingFlight{}, affinity: map[string]*list.Element{}, affinityOrder: list.New(),
 		active: map[protocol.PoolProvider]*activeAccount{}, usageRefreshes: map[string]chan struct{}{},
 		lastUsageRefresh: map[string]int64{}, lastPicked: map[string]uint64{}, served: map[string]string{},
+		organizations: map[string]string{}, usageProblems: map[string]usageProblem{},
 	}
 }
 
@@ -320,6 +327,7 @@ func (h *Hub) updateQuota(ctx context.Context, id string, fn func(protocol.PoolQ
 	next := fn(h.quota(ctx, id))
 	next.AccountID = id
 	_ = h.store.UpsertPoolQuota(ctx, next)
+	h.onUsage()
 	return next
 }
 
@@ -336,6 +344,8 @@ func (h *Hub) removeAccount(ctx context.Context, id string) (bool, error) {
 		delete(h.pacing, id)
 		delete(h.lastUsageRefresh, id)
 		delete(h.lastPicked, id)
+		delete(h.organizations, id)
+		delete(h.usageProblems, id)
 		for k, el := range h.affinity {
 			if el.Value.(*affinityBinding).accountID == id {
 				h.affinityOrder.Remove(el)
@@ -1672,13 +1682,16 @@ func (h *Hub) refreshAccountUsage(ctx context.Context, account protocol.PoolAcco
 		return
 	}
 	now := h.now()
-	if last, ok := h.lastUsageRefresh[account.ID]; ok && now-last < minIntervalMS {
+	last, checked := h.lastUsageRefresh[account.ID]
+	tooSoon := minIntervalMS > 0 && now < h.usageProblems[account.ID].retryAt
+	if tooSoon || checked && now-last < minIntervalMS {
 		h.mu.Unlock()
 		return
 	}
 	h.lastUsageRefresh[account.ID] = now
 	done := make(chan struct{})
 	h.usageRefreshes[account.ID] = done
+	wantOrg := h.organizations[account.ID] == ""
 	h.mu.Unlock()
 	defer func() {
 		h.mu.Lock()
@@ -1687,21 +1700,39 @@ func (h *Hub) refreshAccountUsage(ctx context.Context, account protocol.PoolAcco
 		close(done)
 	}()
 	secret, err := h.freshSecret(ctx, account, adapter, secretUse{})
-	if err != nil || !secret.oauth() {
+	if ctx.Err() != nil {
+		return // Whoever asked has left, which says nothing about the account.
+	}
+	if err != nil {
+		h.noteUsageProblem(account.ID, loginProblem(adapter, err))
 		return
 	}
-	update, err := adapter.fetchUsage(ctx, account, secret)
+	if !secret.oauth() {
+		return
+	}
+	update, err := adapter.fetchUsage(ctx, account, secret, wantOrg)
 	if err != nil {
+		if ctx.Err() == nil {
+			h.noteUsageProblem(account.ID, unreachableUsage(adapter))
+		}
 		return
 	}
 	persist := context.WithoutCancel(ctx)
+	h.noteOrganization(account.ID, update.organizationUUID)
+	understood := false
 	if update.apply != nil {
 		h.updateQuota(persist, account.ID, func(q protocol.PoolQuota) protocol.PoolQuota {
-			if next, ok := update.apply(q, h.now()); ok {
+			next, ok := update.apply(q, h.now())
+			if understood = ok; ok {
 				return next
 			}
 			return q
 		})
+	}
+	if understood {
+		h.noteUsageProblem(account.ID, usageProblem{})
+	} else {
+		h.noteUsageProblem(account.ID, refusedUsage(adapter, update.status, h.now()))
 	}
 	if update.subscriptionType != "" && update.subscriptionType != account.SubscriptionType {
 		_, _ = h.store.SetPoolAccountSubscriptionType(persist, account.ID, update.subscriptionType)

@@ -2,8 +2,10 @@ package provider
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -677,22 +679,64 @@ func (r *Registry) RateLimits() *RateLimitStore {
 }
 
 // RateLimitSnapshot returns the latest usage per provider, filling a missing
-// plan from the provider's auth probe.
+// plan from the provider's auth probe. A login of a CLI that hasn't told its usage
+// is listed without, and one that the CLI was signed out of is left out.
 func (r *Registry) RateLimitSnapshot(providerID string) []protocol.ProviderRateLimits {
 	all := r.rateLimits.Snapshot()
 	out := all[:0]
 	r.mu.RLock()
-	defer r.mu.RUnlock()
+	own := map[string]RateLimitProber{} // whose CLI is signed in
+	silent := map[string]bool{}         // and has reported nothing
+	plans := map[string]string{}
+	for id, a := range r.adapters {
+		p, ok := a.(RateLimitProber)
+		info := r.probes[id]
+		if ok && (providerID == "" || id == providerID) && info.Available && info.Authenticated && !info.SignedOut {
+			own[id], silent[id], plans[id] = p, true, info.PlanLabel
+		}
+	}
 	for _, rl := range all {
 		if providerID != "" && rl.ProviderID != providerID {
 			continue
 		}
-		if rl.PlanLabel == "" {
+		if !rl.Pooled && r.probes[rl.ProviderID].SignedOut {
+			continue
+		}
+		if rl.PlanLabel == "" && !rl.Pooled {
 			rl.PlanLabel = r.probes[rl.ProviderID].PlanLabel
+		}
+		if !rl.Pooled {
+			delete(silent, rl.ProviderID)
 		}
 		out = append(out, rl)
 	}
+	for id := range silent {
+		out = append(out, unseenUsage(id, "", plans[id]))
+	}
+	r.mu.RUnlock()
+	for i, rl := range out {
+		p := own[rl.ProviderID]
+		if p == nil || rl.Pooled {
+			continue
+		}
+		if silent[rl.ProviderID] {
+			out[i].AccountKey = loginKeyOf(p)
+		} else if rl.Stale {
+			// From before the hub started, when the CLI may have had another login.
+			if key := loginKeyOf(p); key != rl.AccountKey {
+				out[i] = unseenUsage(rl.ProviderID, key, plans[rl.ProviderID])
+			}
+		}
+	}
+	sortReports(out)
 	return out
+}
+
+func unseenUsage(providerID, accountKey, plan string) protocol.ProviderRateLimits {
+	return protocol.ProviderRateLimits{
+		ProviderID: providerID, AccountKey: accountKey, PlanLabel: plan,
+		Unavailable: "Nova hasn't seen this account's usage yet. It appears after the next turn, or use Refresh.",
+	}
 }
 
 // RefreshRateLimits asks providers (all when providerID is empty) for their
@@ -703,6 +747,7 @@ func (r *Registry) RefreshRateLimits(ctx context.Context, providerID string, all
 	r.mu.RLock()
 	type target struct {
 		id     string
+		name   string
 		prober RateLimitProber
 		ready  bool
 	}
@@ -717,7 +762,7 @@ func (r *Registry) RefreshRateLimits(ctx context.Context, providerID string, all
 		}
 		info, probed := r.probes[id]
 		// Only spawn for a CLI we know is installed and signed in.
-		targets = append(targets, target{id: id, prober: p, ready: probed && info.Available && info.Authenticated})
+		targets = append(targets, target{id: id, name: cmp.Or(info.Name, id), prober: p, ready: probed && info.Available && info.Authenticated})
 	}
 	r.mu.RUnlock()
 
@@ -746,7 +791,9 @@ func (r *Registry) RefreshRateLimits(ctx context.Context, providerID string, all
 				delete(r.rlInFlight, t.id)
 				r.rlMu.Unlock()
 			}()
-			_ = t.prober.ProbeRateLimits(ctx, spawn)
+			if err := t.prober.ProbeRateLimits(ctx, spawn); err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, ErrSessionClosed) {
+				r.rateLimits.Apply(RateLimitUpdate{ProviderID: t.id, AccountKey: loginKeyOf(t.prober), Probe: true, Unavailable: t.name + " didn't answer when Nova asked for the usage. Refresh asks again."})
+			}
 		}(t, spawn)
 	}
 	wg.Wait()

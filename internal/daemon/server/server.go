@@ -286,6 +286,10 @@ type Server struct {
 	scheduler *orchestrator.Scheduler
 	autopilot *orchestrator.PRAutopilot
 	pool      *accountpool.Service
+	// The pool's usage as the apps were last told, see poolUsageChanged.
+	poolUsagePending atomic.Bool
+	poolUsageMu      sync.Mutex
+	poolUsageSeen    string
 
 	// Lightweight remote resource routing caches (entityID -> hostID) for
 	// transparent Hub-Proxy forwarding when callers omit hostId.
@@ -760,6 +764,7 @@ func New(cfg Config) (*Server, error) {
 		if s.pool == nil {
 			return
 		}
+		s.poolUsageChanged()
 		poolAvailMu.Lock()
 		cur := protocol.PoolAvailability{
 			Claude: s.pool.CanServe(bg, protocol.PoolProviderClaude),
@@ -776,6 +781,7 @@ func New(cfg Config) (*Server, error) {
 	if testing.Testing() {
 		poolOpts.DisableUsagePolling = true
 	}
+	poolOpts.OnUsage = s.poolUsageChanged
 	s.pool, err = accountpool.NewService(poolOpts)
 	if err != nil {
 		if ownsStore {

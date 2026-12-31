@@ -162,6 +162,15 @@ func TogglePlan(st *state.AppState, threadID string, now protocol.PermissionMode
 	return protocol.ThreadUpdateParams{PermissionMode: &next}, true
 }
 
+// AccessTone returns the colors of an access mode, those of its icon in the
+// composer: blue asks, green approves, red lets everything through.
+func AccessTone(mode protocol.PermissionMode, p theme.Palette) theme.ToneColors {
+	if mode == protocol.PermissionFullAccess {
+		return p.Tone(theme.ToneDanger)
+	}
+	return p.Tint(accessModeColor(mode, p))
+}
+
 func accessModeColor(mode protocol.PermissionMode, p theme.Palette) style.Color {
 	switch normalizePermissionMode(mode) {
 	case protocol.PermissionAutoEdit:

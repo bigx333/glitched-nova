@@ -16,6 +16,8 @@ import (
 const (
 	accountKeyHeader     = "X-Nova-Account-Pool-Account"
 	accountSessionHeader = "X-Nova-Account-Pool-Session"
+
+	organizationHeader = "Anthropic-Organization-Id"
 )
 
 // maxServedSessions bounds Hub.served.
@@ -47,22 +49,25 @@ func claudeAccountKey(accountUUID, organizationUUID string) string {
 	return accountKey(protocol.PoolProviderClaude, accountUUID, organizationUUID)
 }
 
+// knownAccountKey is a's key as its CLI's own login would have it, or empty if
+// what identifies it isn't known yet. organization is Claude's.
+func knownAccountKey(a protocol.PoolAccount, organization string) string {
+	switch {
+	case a.Kind != protocol.PoolAccountKindOAuth:
+		return accountKey(a.Provider, "pool", a.ID)
+	case a.Provider == protocol.PoolProviderCodex:
+		return codexAccountKey(a.CodexAccountID, a.Email)
+	}
+	return claudeAccountKey(a.AccountUUID, organization)
+}
+
 // pooledAccountKey identifies the pooled account that answered with h. An
 // account without a known provider identity is known by its ID in the pool.
 func pooledAccountKey(a protocol.PoolAccount, h http.Header) string {
-	key := ""
-	if a.Kind == protocol.PoolAccountKindOAuth {
-		switch a.Provider {
-		case protocol.PoolProviderCodex:
-			key = codexAccountKey(a.CodexAccountID, a.Email)
-		case protocol.PoolProviderClaude:
-			key = claudeAccountKey(a.AccountUUID, h.Get("Anthropic-Organization-Id"))
-		}
+	if key := knownAccountKey(a, h.Get(organizationHeader)); key != "" {
+		return key
 	}
-	if key == "" {
-		key = accountKey(a.Provider, "pool", a.ID)
-	}
-	return key
+	return accountKey(a.Provider, "pool", a.ID)
 }
 
 // CodexLoginKey identifies the ChatGPT account in the CLI's auth.json.
@@ -113,6 +118,9 @@ func codexClaimsEmail(claims map[string]any) string {
 // nameAccount tells the client and this hub that a, which answered with
 // header, is the account behind the session's usage.
 func (h *Hub) nameAccount(header http.Header, a protocol.PoolAccount, affinityID string) {
+	if a.Provider == protocol.PoolProviderClaude && a.Kind == protocol.PoolAccountKindOAuth {
+		h.noteOrganization(a.ID, header.Get(organizationHeader))
+	}
 	header.Set(accountKeyHeader, pooledAccountKey(a, header))
 	header.Set(accountSessionHeader, affinityID)
 	h.noteServed(a.Provider, header)

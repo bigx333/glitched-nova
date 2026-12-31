@@ -3881,7 +3881,10 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 			if len(res.Providers) > 0 {
 				r.backend.saveProviderCache(r.backend.activeHubKeySnapshot(), res.Providers)
 			}
-			r.dispatchCDC(protocol.TableProviders, func() { r.state.SetProviders(res.Providers) })
+			r.dispatchCDC(protocol.TableProviders, func() {
+				r.state.SetProviders(res.Providers)
+				r.state.ReloadRateLimits(time.Now()) // Somebody may have signed in or out.
+			})
 		}
 
 	case protocol.TablePreferences, protocol.TableCustomThemes:

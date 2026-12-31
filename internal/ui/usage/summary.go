@@ -22,7 +22,7 @@ func planLabel(st *state.AppState, rl protocol.ProviderRateLimits) string {
 	if plan := strings.TrimSpace(rl.PlanLabel); plan != "" {
 		return plan
 	}
-	if st == nil {
+	if st == nil || rl.PoolAccountID != "" {
 		return ""
 	}
 	providers := st.Providers
@@ -56,13 +56,19 @@ func LimitHitText(w protocol.RateLimitWindow, now time.Time) string {
 // current the values are. An account on another machine names it.
 func ProviderSummary(key string, st *state.AppState, p theme.Palette, rl protocol.ProviderRateLimits, now time.Time) {
 	live := isLivePalette(p)
-	title := ProviderName(rl.ProviderID) + " usage" + onMachine(st, rl.HostID)
+	title := ProviderName(rl.ProviderID) + " usage"
+	if rl.PoolAccountID == "" {
+		title += onMachine(st, rl.HostID)
+	}
 	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
 		styledText(theme.BodyStrong, title, p, live, func(pal theme.Palette) s.Color { return pal.Text }, s.Shrink(1), s.MinWidth(0))
 		if plan := planLabel(st, rl); plan != "" {
 			styledText(theme.Small, plan, p, live, func(pal theme.Palette) s.Color { return pal.TextMuted }, s.SingleLine(true), s.NoShrink(true))
 		}
 	})
+	if line := accountLine(st, rl); line != "" {
+		styledText(theme.Small, line, p, live, func(pal theme.Palette) s.Color { return pal.TextSecondary })
+	}
 	if w, rejected := rl.RejectedWindow(now, ""); rejected {
 		styledText(theme.Small, LimitHitText(w, now), p, live, func(pal theme.Palette) s.Color { return pal.Tone(theme.ToneDanger).Ink })
 	}
@@ -70,17 +76,50 @@ func ProviderSummary(key string, st *state.AppState, p theme.Palette, rl protoco
 	styledText(theme.Small, StatusLine(rl, true, now), p, live, func(pal theme.Palette) s.Color { return pal.TextMuted })
 }
 
-// Reporting returns every provider account with at least one usage window,
-// local accounts first, then by host and provider. As in Settings → Usage,
-// a remote account shows only while its host is still listed. An account that
-// several hosts use is listed once, see OnePerAccount.
+// accountLine tells accounts of one provider apart, by the number on their icons
+// and their name: "Account 2 · dev@example.com".
+func accountLine(st *state.AppState, rl protocol.ProviderRateLimits) string {
+	var parts []string
+	if n := AccountNumber(Reporting(st), rl); n > 0 {
+		parts = append(parts, fmt.Sprintf("Account %d", n))
+	}
+	if rl.PoolAccountID != "" {
+		parts = append(parts, poolAccountName(rl))
+	}
+	return strings.Join(parts, " · ")
+}
+
+// AccountNumber is the place of rl among the accounts of its provider, from 1,
+// or 0 if it is the only one.
+func AccountNumber(accounts []protocol.ProviderRateLimits, rl protocol.ProviderRateLimits) int {
+	number, count := 0, 0
+	for _, other := range accounts {
+		if other.ProviderID != rl.ProviderID {
+			continue
+		}
+		count++
+		if state.UsageKey(other) == state.UsageKey(rl) {
+			number = count
+		}
+	}
+	if count < 2 {
+		return 0
+	}
+	return number
+}
+
+// Reporting returns every provider account that Nova uses, local accounts
+// first, then by host and provider. One whose usage isn't known has no windows
+// and mostly says why. As in Settings → Usage, a remote account shows only
+// while its host is still listed. An account that several hosts use is listed
+// once, see OnePerAccount.
 func Reporting(st *state.AppState) []protocol.ProviderRateLimits {
 	if st == nil {
 		return nil
 	}
 	var out []protocol.ProviderRateLimits
 	for _, rl := range st.RateLimits {
-		if !SupportsLimits(rl.ProviderID) || len(rl.Windows) == 0 {
+		if !SupportsLimits(rl.ProviderID) || len(rl.Windows) == 0 && rl.Unavailable == "" && rl.PoolAccountID == "" {
 			continue
 		}
 		if rl.HostID != "local" {
@@ -90,6 +129,7 @@ func Reporting(st *state.AppState) []protocol.ProviderRateLimits {
 		}
 		out = append(out, rl)
 	}
+	out = notInPool(out)
 	sort.Slice(out, func(i, j int) bool {
 		a, b := out[i], out[j]
 		if (a.HostID == "local") != (b.HostID == "local") {
@@ -98,9 +138,46 @@ func Reporting(st *state.AppState) []protocol.ProviderRateLimits {
 		if a.HostID != b.HostID {
 			return a.HostID < b.HostID
 		}
-		return a.ProviderID < b.ProviderID
+		if a.ProviderID != b.ProviderID {
+			return a.ProviderID < b.ProviderID
+		}
+		// The CLI's own login, which has no number, comes after the pool's.
+		if (a.PoolAccountID == "") != (b.PoolAccountID == "") {
+			return a.PoolAccountID != ""
+		}
+		if a.AccountNumber != b.AccountNumber {
+			return a.AccountNumber < b.AccountNumber
+		}
+		return state.UsageKey(a) < state.UsageKey(b)
 	})
 	return OnePerAccount(out)
+}
+
+// notInPool leaves out reports that would show an account of a pool a second
+// time: those of a session that the pool served, and those of a CLI's own login
+// as long as it isn't known whether that is one of the pool's accounts. A report
+// that names an account of the pool stays, to be merged with it.
+func notInPool(list []protocol.ProviderRateLimits) []protocol.ProviderRateLimits {
+	listed, used, unknown := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	for _, rl := range list {
+		if rl.PoolAccountID != "" {
+			listed[rl.ProviderID], listed[rl.ProviderID+"|"+rl.AccountKey] = true, true
+		}
+		// A hub can use another's pool, whose accounts it can't list.
+		if rl.PoolAccountID != "" || rl.Pooled && rl.HostID == "local" {
+			used[rl.ProviderID] = true
+			unknown[rl.ProviderID] = unknown[rl.ProviderID] || rl.AccountKey == ""
+		}
+	}
+	return slices.DeleteFunc(list, func(rl protocol.ProviderRateLimits) bool {
+		switch {
+		case rl.PoolAccountID != "" || rl.AccountKey != "" && listed[rl.ProviderID+"|"+rl.AccountKey]:
+			return false
+		case rl.Pooled:
+			return listed[rl.ProviderID] || rl.HostID != "local"
+		}
+		return used[rl.ProviderID] && (rl.AccountKey == "" || unknown[rl.ProviderID])
+	})
 }
 
 // OnePerAccount merges the entries of hosts that use the same provider
@@ -120,9 +197,10 @@ func OnePerAccount(list []protocol.ProviderRateLimits) []protocol.ProviderRateLi
 	}
 	var out []protocol.ProviderRateLimits
 	for _, reports := range accounts {
-		hostID := reports[0].HostID
+		first := reports[0]
 		rl := latestUsage(reports)
-		rl.HostID = hostID
+		rl.HostID, rl.Pooled = first.HostID, first.Pooled
+		rl.PoolAccountID, rl.AccountNumber, rl.AccountName = first.PoolAccountID, first.AccountNumber, first.AccountName
 		out = append(out, rl)
 	}
 	return out

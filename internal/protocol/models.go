@@ -1034,6 +1034,9 @@ type ProviderInfo struct {
 	Version       string               `json:"version,omitempty"`
 	Available     bool                 `json:"available"`
 	Authenticated bool                 `json:"authenticated"`
+	// SignedOut means that the CLI said it has no login, whether or not an
+	// account pool serves it. A check that failed doesn't set it.
+	SignedOut     bool                 `json:"signedOut,omitempty"`
 	AccountLabel  string               `json:"accountLabel,omitempty"`
 	PlanLabel     string               `json:"planLabel,omitempty"`
 	DefaultModel  string               `json:"defaultModel,omitempty"`
