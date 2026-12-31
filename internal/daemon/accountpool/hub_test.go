@@ -710,6 +710,40 @@ func TestParentUnreachableDuringTurn(t *testing.T) {
 	}
 }
 
+func TestParentUnreachableWithLocalModelLimit(t *testing.T) {
+	const provider = protocol.PoolProviderClaude
+	parent := newFixture(t, echoAccount, nil)
+	parent.addAccounts(provider, "sk-parent")
+	env := map[string]string{ParentURLEnv: parent.hub.URL + RoutePrefix, ParentTokenEnv: parent.token}
+	child := newFixture(t, echoAccount, func(o *ServiceOptions) {
+		o.Getenv = func(k string) string { return env[k] }
+	})
+	local := child.addAccounts(provider, "sk-local", "sk-held", "sk-error")
+	child.setQuota(local[0].ID, func(q *protocol.PoolQuota) {
+		q.FamilyWeekly.Set(protocol.PoolFamilyFable, &protocol.PoolFamilyQuota{Status: "rejected"})
+	})
+	child.setQuota(local[1].ID, func(q *protocol.PoolQuota) { q.HeldUntil = i64(startMS + 60_000) })
+	child.setQuota(local[2].ID, func(q *protocol.PoolQuota) { q.Error = "sign in again" })
+	if got := child.sendOK(provider, claudeBody(testSession), nil); got != "sk-parent" {
+		t.Fatalf("served by %q", got)
+	}
+	child.svc.hub.client.CloseIdleConnections()
+	parent.hub.Close()
+	// Exercise both a failed dial with cached availability and a failed refresh.
+	for _, advance := range []int64{0, parentAvailTTLMS} {
+		child.now.Add(advance)
+		resp := child.post(provider, claudeBody(testSession), nil)
+		raw, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusBadGateway || !strings.Contains(string(raw), "could not reach the parent pool") {
+			t.Errorf("after %dms: status %d, body %s", advance, resp.StatusCode, raw)
+		}
+	}
+	if got := child.sendOK(provider, claudeTurn("claude-sonnet-5", testSession, ""), nil); got != "sk-local" {
+		t.Fatalf("another family should still work locally, got %q", got)
+	}
+}
+
 func TestSessionRoutingEnvArgsAndSignature(t *testing.T) {
 	f := newFixture(t, func(http.ResponseWriter, *http.Request, string) {}, nil)
 	const hub = "http://127.0.0.1:4242"
