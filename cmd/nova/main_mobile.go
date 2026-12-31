@@ -214,6 +214,7 @@ func main() {
 			}
 		})
 		mygo.App.OnDidBecomeActive(func() {
+			st.DispatchQuiet(st.WindowFocused)
 			reconnect()
 		})
 

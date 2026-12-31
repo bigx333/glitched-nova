@@ -665,23 +665,28 @@ func (s *Store) UpdateThreadBranch(ctx context.Context, th protocol.Thread, bran
 	return nil
 }
 
-// UpdateThreadDiffStat stores the latest diff summary on a thread.
-func (s *Store) UpdateThreadDiffStat(ctx context.Context, threadID string, stat *protocol.DiffStat) error {
-	raw, err := marshalOptionalJSON(stat)
+// SetUncommitted stores how much is uncommitted in the folder path, for all threads
+// of this machine that work there, and for threadID, if set, which may have its
+// folder from its project. It reports whether that is news for any of them.
+func (s *Store) SetUncommitted(ctx context.Context, path, threadID string, stat protocol.DiffStat) (bool, error) {
+	raw, err := marshalOptionalJSON(&stat)
 	if err != nil {
-		return err
+		return false, err
 	}
-	results, err := s.WriteTx(ctx, []sqlite.Statement{
-		{SQL: `UPDATE threads SET diff_stat_json = ?, updated_at = ? WHERE id = ?`, Args: []any{raw, timeToInt64(nowUTC()), threadID}},
-	})
+	// The times stay: the threads didn't do anything.
+	results, err := s.WriteTx(ctx, []sqlite.Statement{{
+		SQL: `UPDATE threads SET diff_stat_json = ?1 WHERE (id = ?2 OR worktree_path = ?3 AND worktree_path != '')
+			AND id NOT IN (SELECT thread_id FROM subagent_peers) AND COALESCE(diff_stat_json, ?4) != ?1`,
+		Args: []any{raw, threadID, path, noDiffStat},
+	}})
 	if err != nil {
-		return err
+		return false, err
 	}
-	if len(results) == 0 || results[0].Changes == 0 {
-		return ErrNotFound
-	}
-	return nil
+	return len(results) > 0 && results[0].Changes > 0, nil
 }
+
+// noDiffStat is a diff_stat_json that counts nothing, as a thread without one.
+var noDiffStat = func() string { raw, _ := json.Marshal(protocol.DiffStat{}); return string(raw) }()
 
 // UpdateThreadContextUsage stores context window consumption metadata on a thread.
 func (s *Store) UpdateThreadContextUsage(ctx context.Context, threadID string, usage *protocol.ContextUsage) error {

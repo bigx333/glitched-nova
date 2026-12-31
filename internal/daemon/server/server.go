@@ -251,6 +251,7 @@ type Server struct {
 	registry      *provider.Registry
 	pty           *pty.Manager
 	git           *git.Runner
+	uncommitted   recounts
 	snapshots     *git.SnapshotManager
 	worktrees     *git.WorktreeManager
 	reverts *git.Reverter
@@ -1091,6 +1092,7 @@ func (s *Server) Start(ctx context.Context) error {
 		s.serveWG.Go(func() { s.sandboxLoop(bgCtx, pass) })
 	}
 	s.serveWG.Go(func() { s.github.watch(bgCtx) })
+	s.serveWG.Go(func() { s.recountUncommitted(bgCtx) })
 	s.serveWG.Go(func() { s.issueSync.Run(bgCtx) })
 	s.serveWG.Go(func() { s.push.Run(bgCtx) })
 	s.followForPush()

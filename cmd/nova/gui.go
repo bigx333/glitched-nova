@@ -767,6 +767,7 @@ func runGUI(args []string) error {
 			visualRT.AttachWindow(nil)
 			st.AttachWindow(nil)
 		})
+		win.OnFocus(func() { st.DispatchQuiet(st.WindowFocused) })
 
 		mygo.App.OnActivate(func(_ bool) {
 			if !win.IsDestroyed() {
