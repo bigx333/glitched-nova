@@ -586,6 +586,11 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 						OnSubmit:   func(text string) { submitAs(text, "") },
 						OnSubmitAs: submitAs,
 						OnStop:     stopActiveRun,
+						OnEscape: func() bool {
+							open := ts.Find.Open.Peek()
+							ts.Find.Open.Set(false)
+							return open
+						},
 						OnCompact:  compactThread,
 						OnFork:     forkCurrentThread,
 						OnRollback: rollbackCurrentThread,
@@ -2203,6 +2208,10 @@ func renderActivityCluster(
 // on a vertical hairline.
 const toolRailWidth float32 = 20
 
+// toolLineShown is how many characters of a tool call's title or argument show
+// at least in a narrow pane.
+const toolLineShown = 24
+
 // timelineEnd is the space under the last message.
 const timelineEnd float32 = 48
 
@@ -2349,6 +2358,12 @@ func renderToolRow(st *state.AppState, ts *chatViewState, threadID string, item 
 						})
 					})
 				})
+
+				for _, cut := range []string{chat.FindTitle, chat.FindArgument} {
+					ts.find().Excerpt(item.ID, cut, toolLineShown, func(line func() string) ui.Element {
+						return theme.Mono.Apply(ui.Text(line)).Style(mygostyle.TextColor(func() mygostyle.Color { return pFn().TextMuted }), mygostyle.SingleLine(true))
+					})
+				}
 
 				// Touched files, each opening in a file pane, or an image in the lightbox.
 				if len(item.TouchedPaths) > 0 && (argPath < 0 || len(item.TouchedPaths) > 1) {

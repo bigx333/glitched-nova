@@ -22,6 +22,13 @@ func (ts *chatViewState) mark(el ui.Element, of, in string) {
 	}
 }
 
+func (ts *chatViewState) find() *chat.Find {
+	if ts == nil {
+		return nil
+	}
+	return ts.Find
+}
+
 func messageID(st *state.AppState, threadID string, e timeline.Entry) string {
 	if msgs := st.MessagesFor(threadID); e.MessageIdx >= 0 && e.MessageIdx < len(msgs) {
 		return msgs[e.MessageIdx].ID
@@ -75,7 +82,6 @@ func chatPaneActive(st *state.AppState, threadID string) bool {
 func renderChatFind(st *state.AppState, ts *chatViewState, entries func() []timeline.Entry, list func() *chat.JumpList, done func()) {
 	f := ts.Find
 	f.Entries, f.List = entries, list
-	f.History = func() *chat.History { return ts.History }
 	f.Message = func(text string) string {
 		_, body := protocol.SplitMessageLinkedThreads(text)
 		return body
@@ -133,8 +139,10 @@ func renderChatFind(st *state.AppState, ts *chatViewState, entries func() []time
 		if state.ShortcutKeysMac {
 			next, mods = ui.KeyG, ui.Cmd
 		}
-		ui.Shortcut(mods, next, func() { f.Step(1) })
-		ui.Shortcut(mods|back, next, func() { f.Step(-1) })
+		ui.Show(func() bool { return chatPaneActive(st, f.Thread) }, func() {
+			ui.Shortcut(mods, next, func() { f.Step(1) })
+			ui.Shortcut(mods|back, next, func() { f.Step(-1) })
+		})
 		bar := ui.Column().Key("chat-find-" + f.Thread).Role(ui.RoleToolbar).Label(chat.FindInChat)
 		bar.Style(
 			mygostyle.Width(mygostyle.Fill), mygostyle.NoShrink(true), mygostyle.Gap(theme.Space4),
@@ -173,11 +181,11 @@ func renderChatFind(st *state.AppState, ts *chatViewState, entries func() []time
 					f.Open.Set(false)
 					done()
 				})
-			input.Focus()
 		}
 		bar.Children(func() {
 			ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space4)).Children(row)
 			ui.Show(func() bool { return f.Note() != "" }, func() { quiet(f.Note) })
 		})
+		ui.Current().Post(func() { input.Focus() }) // after what else changes with it
 	})
 }

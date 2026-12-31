@@ -612,7 +612,7 @@ func renderToolCall(st *state.AppState, s *Shell, p theme.Palette, threadID, key
 				if call.err != "" {
 					s.find.Mark(Label(Mono, call.err, theme.Roles.DangerInk).Style(mygostyle.MaxLines(3)), call.id, chat.FindError)
 				}
-				renderFoundOutput(s, call.id)
+				renderFoundInCall(s, call.id)
 			})
 		})
 	})

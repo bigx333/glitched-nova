@@ -213,3 +213,90 @@ func TestFindIsTheChatsOnlyWhileItsPaneIsActive(t *testing.T) {
 		t.Error("Ctrl+F in a shell searches the chat")
 	}
 }
+
+// After its first match only the reader moves the chat.
+func TestFindLeavesTheReaderWhereTheyScroll(t *testing.T) {
+	p, _ := findChat(t, func(b *findBackend) {
+		b.msgs[3].Text = strings.Repeat("A line.\n\n", 80) + "The only needle" + strings.Repeat("\n\nA line.", 80)
+	})
+	p.find("needle")
+	p.says("1 of 1")
+	p.scroll(700)
+	if p.shows("The only needle") {
+		t.Fatal("the match holds the view")
+	}
+	p.tt.Key(0, ui.KeyEnter)
+	p.settle()
+	if !p.shows("The only needle") {
+		t.Error("Enter doesn't lead back to the only match")
+	}
+
+	p.tt.Type("work")
+	p.settle()
+	p.says("No matches")
+	p.scroll(300)
+	before := p.tt.Texts()
+	p.message("r", protocol.RoleAssistant, "This is needlework")
+	p.settle()
+	p.says("1 match")
+	if p.shows("This is needlework") || !slices.Equal(before[len(before)-3:], p.tt.Texts()[len(p.tt.Texts())-3:]) {
+		t.Error("a reply that comes in with a match takes the reader there")
+	}
+	p.tt.Key(0, ui.KeyEnter)
+	p.settle()
+	p.says("1 of 1")
+}
+
+// The composer stops a run with Escape, but first closes the search.
+func TestEscapeInTheComposerClosesTheSearch(t *testing.T) {
+	p, _ := findChat(t, func(*findBackend) {})
+	p.st.Dispatch(func() {
+		th := p.st.Threads[0]
+		th.Status, th.ActiveRunID = protocol.ThreadStatusWorking, "r"
+		p.st.UpsertThread(th)
+	})
+	p.find("Question")
+	p.tt.ClickAt(ui.Point{X: 300, Y: 690})
+	p.settle()
+	if p.tt.Focused("Find in chat") {
+		t.Fatal("the composer doesn't have the focus")
+	}
+	p.tt.Key(0, ui.KeyEscape)
+	p.settle()
+	if _, open := p.tt.Find("Find in chat"); open {
+		t.Error("the search is still open")
+	}
+	if th, _ := p.st.FindThread("t"); th.Status != protocol.ThreadStatusWorking {
+		t.Errorf("the run is %s", th.Status)
+	}
+}
+
+// Closed in the frame of a jump, the chat goes back and not on to the match.
+func TestFindClosedOnTheWayGoesBack(t *testing.T) {
+	p, _ := findChat(t, func(b *findBackend) { b.msgs[1].Text = "The needle at the start" })
+	p.find("needle")
+	p.tt.Key(0, ui.KeyEscape)
+	p.settle()
+	end := p.tt.Texts()
+	p.tt.Key(ui.Cmd, ui.KeyF)
+	p.settle()
+	p.tt.Type("needle")
+	p.tt.Key(0, ui.KeyEscape)
+	p.settle()
+	if !slices.Equal(end, p.tt.Texts()) {
+		t.Errorf("it shows %q, at the end was %q", p.tt.Texts(), end)
+	}
+}
+
+func TestFindShowsWhatACallCutsOff(t *testing.T) {
+	p, _ := findChat(t, func(b *findBackend) {
+		b.msgs[5].RunID = "r"
+		b.items = []protocol.TurnItem{{ID: "call", ThreadID: "t", RunID: "r", Kind: protocol.TurnItemCommand, Phase: protocol.TurnPhaseDone,
+			Title: "Step", InputSummary: strings.Repeat("word ", 60) + "needle", CreatedAt: b.msgs[4].CreatedAt.Add(time.Second)}}
+	})
+	p.find("needle")
+	p.says("1 of 1")
+	if !p.shows("…rd word word needle") && !slices.ContainsFunc(p.tt.Texts(), func(s string) bool { return strings.HasPrefix(s, "…") && strings.HasSuffix(s, "needle") }) {
+		t.Errorf("the end of the argument doesn't show; texts=%q", p.tt.Texts())
+	}
+}

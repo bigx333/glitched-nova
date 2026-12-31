@@ -248,7 +248,7 @@ func (p *Place) Return() {
 	if was == nil {
 		return
 	}
-	p.away, p.left = nil, was.left
+	p.away, p.want, p.left = nil, "", was.left
 	if !p.goBack(ui.Untrack(p.Keys), was.rows) {
 		p.list.toEnd()
 	}

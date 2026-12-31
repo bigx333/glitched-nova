@@ -214,14 +214,22 @@ func ParseNotificationTurnItem(item protocol.TurnItem) NotificationCardData {
 }
 
 // MarkdownText returns the text that the chat shows of Markdown src, a line for
-// each paragraph, heading, cell, line of code and name of an alert.
+// each paragraph, heading, cell, line of code and name of an alert. Forced line
+// breaks stay.
 func MarkdownText(src string) string {
 	d := parser.Parse(src)
 	var b strings.Builder
 	for i := 1; i < d.Len(); i++ {
 		switch d.Block(i).Kind {
 		case parser.Paragraph, parser.Heading, parser.TableCell:
-			b.WriteString(parser.PlainText(d.Inlines(i)))
+			in := d.Inlines(i)
+			for k := range in {
+				if in[k].Kind == parser.LineBreak {
+					b.WriteByte('\n')
+				} else {
+					b.WriteString(parser.PlainText(in[k : k+1]))
+				}
+			}
 		case parser.CodeBlock, parser.MathBlock, parser.HTMLBlock:
 			b.WriteString(d.Lines(i))
 		case parser.Quote:

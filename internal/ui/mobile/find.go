@@ -96,7 +96,6 @@ func renderChatFind(st *state.AppState, s *Shell, threadID string, list func() *
 		return timeline.Build(st, threadID, th)
 	}
 	f.Row, f.Expand, f.List = foundRow, s.expandFound, list
-	f.History = func() *chat.History { return s.history(st, threadID) }
 	f.Watch()
 
 	ui.Show(f.Open.Get, func() {
@@ -134,15 +133,15 @@ func renderChatFind(st *state.AppState, s *Shell, threadID string, list func() *
 	})
 }
 
-// renderFoundOutput shows the line of a call's output that the current match is
-// in, as only the call's sheet shows the output.
-func renderFoundOutput(s *Shell, id string) {
-	if s.find == nil {
-		return
+// renderFoundInCall shows the line of a call that the current match is in, if its
+// row cuts that off. Only the call's sheet shows all of it.
+func renderFoundInCall(s *Shell, id string) {
+	for _, part := range []struct {
+		in    string
+		shown int // characters, at least
+	}{{chat.FindTitle, 20}, {chat.FindArgument, 20}, {chat.FindError, 60}, {chat.FindOutput, 0}} {
+		s.find.Excerpt(id, part.in, part.shown, func(line func() string) ui.Element {
+			return LabelBind(Mono, line, style.Color{}).Style(style.SingleLine(true))
+		})
 	}
-	f := s.find
-	line := func() string { return f.Excerpt(id, chat.FindOutput) }
-	ui.Show(func() bool { return line() != "" }, func() {
-		f.MarkExcerpt(LabelBind(Mono, line, style.Color{}).Style(style.SingleLine(true)), id, chat.FindOutput)
-	})
 }

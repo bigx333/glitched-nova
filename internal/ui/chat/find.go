@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/egoist/mygo/ui"
 
@@ -84,18 +85,19 @@ type Find struct {
 	Message func(text string) string
 	// Row returns the key of the row that shows a part once Expand has opened
 	// it. Expand returns what closes it again, or nil if it was open.
-	Row     func(p FindPart) string
-	Expand  func(p FindPart) (undo func())
-	History func() *History
-	List    func() *JumpList // as Jump's
-	Place   *Place           // set as the list is made
+	Row    func(p FindPart) string
+	Expand func(p FindPart) (undo func())
+	List   func() *JumpList // as Jump's
+	Place  *Place           // set as the list is made
 
 	st       *state.AppState
+	post     func(func())
 	matches  *ui.Memo[*findMatches]
 	at       *ui.Signal[findAt]
 	failed   *ui.Signal[string]
 	texts    map[findKey]findText
 	query    string // that the current match is of
+	resolved bool   // it has gone to a match of query, or found none in all of the chat
 	revealed int    // the last step whose match a text has shown
 	opened   []func()
 }
@@ -113,6 +115,7 @@ func (f *Find) searches() bool { return f.Open.Get() && f.Query.Get() != "" }
 // Watch searches while the search is open. Call it as the chat is made.
 func (f *Find) Watch() {
 	c := ui.Current()
+	f.post = c.Post
 	f.matches = ui.NewMemoFunc(func() *findMatches {
 		if !f.searches() {
 			return nil
@@ -153,7 +156,7 @@ func (f *Find) Watch() {
 // older loads the messages before the loaded ones.
 func (f *Find) older() {
 	list := ui.Untrack(f.List)
-	if list == nil || ui.Untrack(list.Loading) || !ui.Untrack(f.Loading) || !f.History().Settled() {
+	if list == nil || ui.Untrack(list.Loading) || !ui.Untrack(f.Loading) {
 		return
 	}
 	list.OlderFor(func(err error) {
@@ -181,7 +184,12 @@ func (f *Find) Status() string {
 	case m == nil:
 		return ""
 	case m.total > 0:
-		return strconv.Itoa(max(m.index(f.at.Get()), 0)+1) + " of " + strconv.Itoa(m.total)
+		if i := m.index(f.at.Get()); i >= 0 {
+			return strconv.Itoa(i+1) + " of " + strconv.Itoa(m.total)
+		} else if m.total == 1 {
+			return "1 match"
+		}
+		return strconv.Itoa(m.total) + " matches"
 	case f.Loading():
 		return ""
 	}
@@ -215,7 +223,19 @@ func (f *Find) Step(by int) {
 	if f.query != m.query || i < 0 {
 		i = m.total - 1 - by
 	}
-	f.show(m, ((i+by)%m.total+m.total)%m.total)
+	to := ((i+by)%m.total + m.total) % m.total
+	if to != i {
+		f.show(m, to)
+		return
+	}
+	// The only match may be out of view by now. A text scrolls to its match
+	// only as that becomes the current one.
+	f.at.Set(findAt{rev: f.at.Peek().rev})
+	f.post(func() {
+		if f.matches.Peek() == m {
+			f.show(m, to)
+		}
+	})
 }
 
 // Key takes the keys of the search's field.
@@ -233,15 +253,24 @@ func (f *Find) Key(k ui.KeyEvent) bool {
 	return true
 }
 
-// follow goes to the newest match of a new query, and stays at the current one
-// as others come.
+// follow goes to the newest match of a new query once there is one. After that
+// only the reader moves the chat, whatever comes or goes.
 func (f *Find) follow() {
 	m := f.matches.Peek()
-	if m == nil || m.total == 0 {
+	if m == nil {
 		return
 	}
-	if f.query != m.query || m.index(f.at.Peek()) < 0 {
+	if f.query != m.query {
+		f.query, f.resolved = m.query, false
+		f.at.Set(findAt{rev: f.at.Peek().rev})
+	}
+	switch {
+	case f.resolved:
+	case m.total > 0:
+		f.resolved = true
 		f.show(m, m.total-1)
+	default:
+		f.resolved = !ui.Untrack(f.Loading)
 	}
 }
 
@@ -257,7 +286,7 @@ func (f *Find) show(m *findMatches, i int) {
 		if undo := f.Expand(p); undo != nil {
 			f.opened = append(f.opened, undo)
 		}
-		f.query = m.query
+		f.query, f.resolved = m.query, true
 		f.at.Set(findAt{findKey{p.Of, p.In}, i, f.at.Peek().rev + 1})
 		if f.Place != nil {
 			f.Place.Show(f.Row(p))
@@ -312,32 +341,40 @@ func (f *Find) terms() []string {
 	return []string{f.Query.Get()}
 }
 
-// Excerpt returns the line of a part that the current match is in, or "" while
-// that is in another part, for a row that doesn't show the part. MarkExcerpt
-// marks the match there.
-func (f *Find) Excerpt(of, in string) string {
-	line, _ := f.excerpt(of, in)
-	return line
-}
-
-// MarkExcerpt marks the current match in el, which shows its Excerpt.
-func (f *Find) MarkExcerpt(el ui.Element, of, in string) {
-	el.HighlightText(&ui.TextHighlight{Terms: f.terms, Current: func() int {
-		line, n := f.excerpt(of, in)
-		if line == "" {
-			return -1
+// Excerpt shows the line that the current match is in with label, while that is
+// in the part and may be cut off there: the row shows about the first shown
+// characters of the part, or none for 0.
+func (f *Find) Excerpt(of, in string, shown int, label func(line func() string) ui.Element) {
+	if f == nil {
+		return
+	}
+	line := func() string {
+		line, _, end := f.excerpt(of, in)
+		if end <= shown {
+			return ""
 		}
-		return n
-	}})
+		return line
+	}
+	ui.Show(func() bool { return line() != "" }, func() {
+		label(line).HighlightText(&ui.TextHighlight{Terms: f.terms, Current: func() int {
+			if line() == "" {
+				return -1
+			}
+			_, n, _ := f.excerpt(of, in)
+			return n
+		}})
+	})
 }
 
 // excerptBefore is how many characters an excerpt shows before its match.
 const excerptBefore = 12
 
-func (f *Find) excerpt(of, in string) (line string, n int) {
+// excerpt returns the line that the current match is in, which match of the line
+// it is, and how many characters of the part there are up to its end.
+func (f *Find) excerpt(of, in string) (line string, n, end int) {
 	at, m := f.at.Get(), f.matches.Get()
 	if m == nil || at.of != of || at.in != in || f.query != m.query || m.index(at) < 0 {
-		return "", 0
+		return "", 0, 0
 	}
 	t, n := f.texts[findKey{of, in}], at.n
 	query := strings.Map(unicode.ToLower, m.query)
@@ -345,6 +382,7 @@ func (f *Find) excerpt(of, in string) (line string, n int) {
 	for i, low := range strings.Split(t.low, "\n") {
 		if k := strings.Count(low, query); n >= k {
 			n -= k
+			end += utf8.RuneCountInString(low) + 1
 			continue
 		}
 		start := 0
@@ -353,14 +391,15 @@ func (f *Find) excerpt(of, in string) (line string, n int) {
 		}
 		start += strings.Index(low[start:], query)
 		// Lowercase letters may take more bytes, but are as many.
-		runes, first := []rune(lines[i]), len([]rune(low[:start]))
+		runes, first := []rune(lines[i]), utf8.RuneCountInString(low[:start])
+		end += first + utf8.RuneCountInString(query)
 		if first <= excerptBefore {
-			return lines[i], n
+			return lines[i], n, end
 		}
 		cut := string(runes[first-excerptBefore:])
-		return "…" + cut, strings.Count(strings.Map(unicode.ToLower, string(runes[first-excerptBefore:first])), query)
+		return "…" + cut, strings.Count(strings.Map(unicode.ToLower, string(runes[first-excerptBefore:first])), query), end
 	}
-	return "", 0
+	return "", 0, 0
 }
 
 func (f *Find) find(query string) *findMatches {
