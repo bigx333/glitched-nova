@@ -15,6 +15,7 @@ import (
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
 	"glitched-nova/internal/ui/timeline"
+	"glitched-nova/internal/ui/toolview"
 	"glitched-nova/internal/visual"
 )
 
@@ -108,7 +109,7 @@ func buildChatRows(st *state.AppState, opened map[string]bool, threadID string) 
 }
 
 // withOpenCalls returns rows with those of the calls of the open groups.
-func (r chatRows) withOpenCalls(opened map[string]bool) chatRows {
+func (r chatRows) withOpenCalls(opened map[string]bool, names toolview.Names) chatRows {
 	out := chatRows{keys: make([]string, 0, len(r.keys)), byKey: make(map[string]chatRow, len(r.keys))}
 	for _, k := range r.keys {
 		row := r.byKey[k]
@@ -117,7 +118,7 @@ func (r chatRows) withOpenCalls(opened map[string]bool) chatRows {
 			continue
 		}
 		for i, it := range row.entry.Items {
-			call := newToolCall(it)
+			call := newToolCall(it, names)
 			call.last = i == len(row.entry.Items)-1
 			out.add("call-"+nonEmpty(it.ID, fmt.Sprintf("%s-%d", k, i)), chatRow{call: call})
 		}
@@ -170,7 +171,7 @@ func renderChatTimeline(st *state.AppState, s *Shell, threadID string) (height f
 	}, nil)
 	rows := ui.NewMemoFunc(func() chatRows {
 		_ = s.track()
-		return built.Get().withOpenCalls(s.ExpandedItems)
+		return built.Get().withOpenCalls(s.ExpandedItems, threadTitles(st))
 	}, nil)
 	keys := ui.NewMemoFunc(func() []string { return rows.Get().keys }, slices.Equal).Get
 
@@ -516,6 +517,16 @@ func renderActivityCluster(s *Shell, key string, itemsFn func() []protocol.TurnI
 	})
 }
 
+// threadTitles names the threads that calls are about.
+func threadTitles(st *state.AppState) toolview.Names {
+	return func(id string) string {
+		if th, ok := st.FindThread(id); ok && th != nil {
+			return th.Title
+		}
+		return ""
+	}
+}
+
 // toolCall is what the phone's chat shows of a tool call.
 type toolCall struct {
 	id, title, detail, err string
@@ -525,8 +536,8 @@ type toolCall struct {
 	more                   bool // a tap shows it
 }
 
-func newToolCall(it protocol.TurnItem) toolCall {
-	call := toolCall{id: it.ID, title: timeline.ToolTitle(it), detail: it.InputSummary, err: it.Error, failure: timeline.ToolFailure(it), phase: it.Phase}
+func newToolCall(it protocol.TurnItem, names toolview.Names) toolCall {
+	call := toolCall{id: it.ID, title: toolview.Of(it, toolview.Input(it), names).Title, err: it.Error, failure: timeline.ToolFailure(it), phase: it.Phase}
 	if it.DurationMs > 0 {
 		call.took = timeline.FormatDuration(it.DurationMs)
 	}

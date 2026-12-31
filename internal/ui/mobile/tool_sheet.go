@@ -3,6 +3,7 @@ package mobile
 import (
 	"path"
 	"slices"
+	"strings"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/style"
@@ -13,7 +14,7 @@ import (
 	"glitched-nova/internal/ui/panes"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
-	"glitched-nova/internal/ui/timeline"
+	"glitched-nova/internal/ui/toolview"
 )
 
 // toolSheet shows all of a tool call: its argument, its files and its output.
@@ -71,14 +72,14 @@ func renderToolPage(st *state.AppState, sh *toolSheet, pg *toolPage) {
 		return last
 	}, nil).Get
 
-	ui.DynamicOn(func() string { return timeline.ToolTitle(item()) }, func(title string) {
+	ui.DynamicOn(func() string { return toolview.Of(item(), toolview.Input(item()), threadTitles(st)).Title }, func(title string) {
 		messageHeader(title, func() {
 			Button("mobile-tool-done", ButtonSpec{Variant: ButtonGhost, Compact: true, Label: "Done"}).OnClick(func() { sh.open.Set(false) })
 		})
 	})
 	messageBody(func() {
 		ui.Column().Style(style.Width(style.Fill), style.Gap(12)).Children(func() {
-			ui.DynamicOn(func() toolCall { return newToolCall(item()) }, func(call toolCall) {
+			ui.DynamicOn(func() toolCall { return newToolCall(item(), threadTitles(st)) }, func(call toolCall) {
 				if call.failure != "" || call.took != "" {
 					ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 						if call.failure != "" {
@@ -89,13 +90,22 @@ func renderToolPage(st *state.AppState, sh *toolSheet, pg *toolPage) {
 						}
 					})
 				}
-				it, arg := ui.Untrack(item), call.detail
-				if arg == "" && it.Kind == protocol.TurnItemCommand {
-					arg = call.title // the command, which the top may cut
+				it := ui.Untrack(item)
+				view := toolview.Of(it, toolview.Input(it), threadTitles(st))
+				if view.Command != "" {
+					codeWell(func() { Label(Mono, view.Command, theme.Roles.Text).Selectable() })
 				}
-				if arg != "" && !slices.Contains(it.TouchedPaths, arg) {
-					codeWell(func() { Label(Mono, arg, theme.Roles.Text).Selectable() })
+				if view.Old != "" || view.New != "" {
+					codeWell(func() {
+						if view.Old != "" {
+							Label(Mono, "− "+strings.ReplaceAll(view.Old, "\n", "\n− "), theme.Roles.DiffDel).Selectable()
+						}
+						if view.New != "" {
+							Label(Mono, "+ "+strings.ReplaceAll(view.New, "\n", "\n+ "), theme.Roles.DiffAdd).Selectable()
+						}
+					})
 				}
+				renderToolFields(view.Fields)
 			})
 			ui.DynamicOnFunc(func() []string { return item().TouchedPaths }, func(paths []string) {
 				if len(paths) == 0 {
@@ -137,6 +147,13 @@ func renderToolOutput(st *state.AppState, pg *toolPage, item func() protocol.Tur
 		return chat.ToolOutput(st, pg.key.ThreadID, item())
 	}
 	failed := func() string { return item().Error }
+	raw := ui.NewSignal(false)
+	readable := func() bool {
+		f, _ := toolview.Result(output(), nil)
+		return !raw.Get() && len(f) > 0 && failed() == ""
+	}
+	Label(MetaStrong, "Result", theme.Roles.TextMuted)
+	defer Button("mobile-tool-raw", ButtonSpec{Variant: ButtonGhost, Compact: true, Label: "Raw"}).OnClick(func() { raw.Set(!raw.Peek()) })
 	// Before the output, whose end may be far down.
 	ui.Show(func() bool {
 		track()
@@ -150,18 +167,41 @@ func renderToolOutput(st *state.AppState, pg *toolPage, item func() protocol.Tur
 			})
 		})
 	})
-	codeWell(func() {
-		ui.Show(func() bool { return output() != "" || failed() == "" }, func() {
-			LabelBind(Mono, func() string { return nonEmpty(output(), chat.NoOutputYet) }, style.Color{}).Style(style.TextColor(func() style.Color { return theme.Current().TextSecondary })).Selectable()
+	ui.Show(readable, func() {
+		ui.Dynamic(func() {
+			f, _ := toolview.Result(output(), threadTitles(st))
+			renderToolFields(f)
 		})
-		ui.Show(func() bool { return failed() != "" }, func() {
-			LabelBind(Mono, func() string {
-				if output() == "" {
-					return failed()
-				}
-				return "Error: " + failed()
-			}, style.Color{}).Style(style.TextColor(func() style.Color { return theme.Current().DangerInk })).Selectable()
+		return
+	}, func() {
+		codeWell(func() {
+			ui.Show(func() bool { return output() != "" || failed() == "" }, func() {
+				LabelBind(Mono, func() string { return nonEmpty(output(), chat.NoOutputYet) }, style.Color{}).Style(style.TextColor(func() style.Color { return theme.Current().TextSecondary })).Selectable()
+			})
+			ui.Show(func() bool { return failed() != "" }, func() {
+				LabelBind(Mono, func() string {
+					if output() == "" {
+						return failed()
+					}
+					return "Error: " + failed()
+				}, style.Color{}).Style(style.TextColor(func() style.Color { return theme.Current().DangerInk })).Selectable()
+			})
 		})
+	})
+}
+
+// renderToolFields shows labelled lines.
+func renderToolFields(fields []toolview.Field) {
+	if len(fields) == 0 {
+		return
+	}
+	Group(func() {
+		for _, f := range fields {
+			ui.Column().Style(style.Width(style.Fill), style.Padding(10, ScreenMargin), style.Gap(2)).Children(func() {
+				Label(Meta, f.Label, theme.Roles.TextMuted)
+				Label(Body, f.Value, theme.Roles.Text).Selectable()
+			})
+		}
 	})
 }
 

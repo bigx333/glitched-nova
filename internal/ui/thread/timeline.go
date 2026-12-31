@@ -25,6 +25,7 @@ import (
 	"glitched-nova/internal/ui/theme"
 	"glitched-nova/internal/ui/tile"
 	"glitched-nova/internal/ui/timeline"
+	"glitched-nova/internal/ui/toolview"
 	"glitched-nova/internal/ui/visuals"
 )
 
@@ -2163,38 +2164,34 @@ func renderToolRow(st *state.AppState, ts *chatViewState, threadID string, item 
 	}
 	p := ui.Untrack(pFn)
 
-	title := timeline.ToolTitle(item)
-
-	liveOutFn := func() string {
-		st.Track(state.DomainData)
-		st.TrackThreadMessages(threadID)
-		return chat.ToolOutput(st, threadID, item)
-	}
-	hasOutputFn := func() bool {
-		st.Track(state.DomainData)
-		st.TrackThreadMessages(threadID)
-		return chat.HasToolOutput(st, threadID, item)
-	}
-	var showOutSig *ui.Signal[bool]
-	if ts != nil {
-		showOutSig = ts.toolOutOpen(item.ID)
-	}
-	isOutOpen := func() bool { return showOutSig != nil && showOutSig.Get() }
-	lineH := theme.SizeDefault.Height()
-	// A touched path that is also the argument opens from the argument
-	// itself rather than from a second chip below it.
-	argPath := slices.Index(item.TouchedPaths, item.InputSummary)
-	openPath := func(path string) {
-		tab := state.PaneTab{
-			Kind:     state.PaneFile,
-			Title:    filepath.Base(path),
-			Path:     path,
-			Closable: true,
+	threadTitle := func(id string) string {
+		if th, ok := st.FindThread(id); ok && th != nil {
+			return th.Title
 		}
+		return ""
+	}
+	st.Track(state.DomainThreads)
+	view := toolview.Of(item, toolview.Input(item), threadTitle)
+	openPath := func(path string) {
+		tab := state.PaneTab{Kind: state.PaneFile, Title: filepath.Base(path), Path: path, Closable: true}
 		if !panes.OpenImageFile(st, threadID, tab) {
 			st.OpenPaneTab(threadID, "", tab)
 		}
 	}
+	var openSig, rawSig, allSig *ui.Signal[bool]
+	if ts != nil {
+		openSig, rawSig, allSig = ts.toolOutOpen(item.ID), ts.toolOutOpen(item.ID+"/raw"), ts.toolOutOpen(item.ID+"/all")
+	}
+	isOn := func(sig *ui.Signal[bool]) func() bool { return func() bool { return sig != nil && sig.Get() } }
+	flip := func(sig *ui.Signal[bool]) func() {
+		return func() {
+			if sig != nil {
+				sig.Set(!sig.Peek())
+			}
+		}
+	}
+	isOpen := isOn(openSig)
+	lineH := theme.SizeDefault.Height()
 
 	ui.Row().Key("trow-"+item.ID).
 		Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Stretch), mygostyle.Gap(theme.Space8)).
@@ -2214,185 +2211,194 @@ func renderToolRow(st *state.AppState, ts *chatViewState, threadID string, item 
 					Children(func() {
 						if item.Phase == protocol.TurnPhaseForming || item.Phase == protocol.TurnPhaseRunning {
 							theme.Spinner(12, p.AccentInk)
-						} else {
-							icon, col := toolKindMeta(item.Kind, item.Phase, p)
-							theme.Icon(icon, theme.IconControl, col)
+							return
 						}
+						col := p.TextMuted
+						if item.Phase == protocol.TurnPhaseFailed {
+							col = p.Danger
+						}
+						theme.Icon(view.Icon, theme.IconControl, col)
 					})
 			})
 
-			body := ui.Column().Style(mygostyle.Grow(1), mygostyle.MinWidth(0), mygostyle.Gap(theme.Space4))
+			body := ui.Column().Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0), mygostyle.Gap(theme.Space4))
 			if !last {
 				body.Style(mygostyle.Padding(0, 0, theme.Space2, 0))
 			}
 			body.Children(func() {
-				ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.MinHeight(lineH), mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space8)).Children(func() {
-					ui.Row().Style(mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space8), mygostyle.Grow(1), mygostyle.MinWidth(0)).Children(func() {
-						theme.Label(theme.BodyStrong, title, p.Text).Style(mygostyle.SingleLine(true), mygostyle.NoShrink(true))
-						switch {
-						case argPath >= 0:
-							path := item.InputSummary
-							hovered := ui.NewSignal(false)
-							arg := ui.ButtonBase().Key(fmt.Sprintf("trow-fp-%s-%d", item.ID, argPath)).
-								Style(
-									mygostyle.Shrink(1),
-									mygostyle.MinWidth(0),
-									mygostyle.Padding(theme.Space2, theme.Space4),
-									mygostyle.Radius(theme.KbdRadius),
-									mygostyle.Cursor(mygostyle.CursorPointer),
-									mygostyle.Background(func() mygostyle.Color {
-										if hovered.Get() {
-											return pFn().Hover
-										}
-										return mygostyle.Transparent
-									}),
-									theme.HoverFade,
-								).
-								Label("Open " + path).
-								OnHover(hovered.Set)
-							arg.OnClick(func() { openPath(path) })
-							arg.Children(func() {
-								theme.Mono.Apply(ui.Text(path)).Style(
-									mygostyle.TextColor(func() mygostyle.Color {
-										p := pFn()
-										if hovered.Get() {
-											return p.TextSecondary
-										}
-										return p.TextMuted
-									}),
-									mygostyle.SingleLine(true),
-								)
-							})
-						case item.InputSummary != "" && item.InputSummary != title:
-							theme.Label(theme.Mono, item.InputSummary, p.TextMuted).Style(mygostyle.SingleLine(true), mygostyle.Shrink(1), mygostyle.MinWidth(0))
+				hovered := ui.NewSignal(false)
+				head := ui.ButtonBase().Key("trow-head-"+item.ID).
+					Style(
+						mygostyle.Width(mygostyle.Fill), mygostyle.MinHeight(lineH), mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space8),
+						mygostyle.Padding(0, theme.Space8), mygostyle.Radius(theme.ControlRadius), mygostyle.Cursor(mygostyle.CursorPointer),
+						mygostyle.Background(func() mygostyle.Color { return hoverFill(hovered.Get(), pFn()) }),
+						theme.HoverFade,
+					).
+					Label(view.Title).
+					Expanded(isOpen).
+					OnHover(hovered.Set).
+					OnClick(flip(openSig))
+				head.Children(func() {
+					// The text gives way; the time and how it failed keep their place.
+					theme.Label(theme.Body, view.Title, p.Text).Style(mygostyle.SingleLine(true), mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0))
+					if failure := timeline.ToolFailure(item); failure != "" {
+						ui.Row().Style(mygostyle.NoShrink(true)).Children(func() { theme.TonalChip(theme.ToneDanger, failure) })
+					}
+					if item.DurationMs > 0 {
+						theme.Tabular(theme.Label(theme.Small, timeline.FormatDuration(item.DurationMs), p.TextMuted)).
+							Style(mygostyle.TextAlign(mygostyle.End), mygostyle.MinWidth(44), mygostyle.SingleLine(true), mygostyle.NoShrink(true))
+					}
+					ui.Dynamic(func() {
+						chev := "chevron.right"
+						if isOpen() {
+							chev = "chevron.down"
 						}
-					})
-					ui.Row().Style(mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space6), mygostyle.NoShrink(true)).Children(func() {
-						if failure := timeline.ToolFailure(item); failure != "" {
-							theme.TonalChip(theme.ToneDanger, failure)
-						}
-						if item.DurationMs > 0 {
-							theme.Tabular(theme.Label(theme.Small, timeline.FormatDuration(item.DurationMs), p.TextMuted)).
-								Style(mygostyle.TextAlign(mygostyle.End), mygostyle.MinWidth(44), mygostyle.SingleLine(true))
-						}
-						ui.Show(hasOutputFn, func() {
-							ui.Show(isOutOpen, func() {
-								ghostAction("trow-out-btn-"+item.ID, "Hide "+title, "Hide", "chevron.down", nil, func() {
-									if showOutSig != nil {
-										showOutSig.Set(false)
-									}
-								})
-							}, func() {
-								ghostAction("trow-out-btn-"+item.ID, "Output "+title, "Output", "chevron.right", nil, func() {
-									if showOutSig != nil {
-										showOutSig.Set(true)
-									}
-								})
-							})
-						})
+						theme.Icon(chev, 10, pFn().TextFaint).Style(mygostyle.NoShrink(true))
 					})
 				})
 
-				// Touched files, each opening in a file pane, or an image in the lightbox.
-				if len(item.TouchedPaths) > 0 && (argPath < 0 || len(item.TouchedPaths) > 1) {
-					ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Wrap(true), mygostyle.Gap(theme.Space4)).Children(func() {
-						for i, tp := range item.TouchedPaths {
-							if i == argPath {
-								continue
-							}
-							path := tp
-							chip := theme.ButtonFrame(fmt.Sprintf("trow-fp-%s-%d", item.ID, i), theme.ButtonGhost, theme.SizeCompact, false).
-								Style(mygostyle.Background(func() mygostyle.Color { return pFn().Hover })).
-								Label("Open " + path)
-							chip.OnClick(func() { openPath(path) })
-							chip.Children(func() {
-								theme.Icon("doc.text", 12, p.TextMuted)
-								theme.Label(theme.Mono, path, p.TextSecondary).Style(mygostyle.SingleLine(true))
-							})
-						}
-					})
-				}
-
-				// Expandable live command output tail on the code surface.
-				ui.Show(isOutOpen, func() {
-					ui.Column().Key("trow-out-box-"+item.ID).
-						Style(
-							mygostyle.Width(mygostyle.Fill),
-							mygostyle.Padding(theme.Space8, theme.Space12),
-							mygostyle.Gap(theme.Space6),
-							mygostyle.Radius(theme.CardRadius),
-							mygostyle.Background(func() mygostyle.Color { return pFn().CodeBg }),
-						).
-						Children(func() {
-							ui.Dynamic(func() {
-								p := pFn()
-								liveOut := liveOutFn()
-								displayOut := liveOut
-								if displayOut == "" && item.Error != "" {
-									displayOut = item.Error
+				ui.Show(isOpen, func() {
+					ui.Column().Key("trow-body-"+item.ID).Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(theme.Space8), mygostyle.Padding(theme.Space2, theme.Space8, theme.Space8, theme.Space8)).Children(func() {
+						ui.Show(isOn(rawSig), func() {
+							renderToolRaw(st, threadID, item, pFn)
+						}, func() {
+							renderToolDetails(st, ts, threadID, item, view, threadTitle, openPath, isOn(allSig), flip(allSig), pFn)
+						})
+						ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Justify(mygostyle.End)).Children(func() {
+							ui.DynamicOn(isOn(rawSig), func(raw bool) {
+								label := "Raw"
+								if raw {
+									label = "Readable"
 								}
-								if displayOut == "" {
-									displayOut = chat.NoOutputYet
-								}
-								outCol := p.TextSecondary
-								if liveOut == "" && item.Error != "" {
-									outCol = p.DangerInk
-								}
-								theme.Label(theme.Mono, displayOut, outCol)
-
-								if item.Error != "" && liveOut != "" {
-									theme.Label(theme.Mono, "Error: "+item.Error, p.DangerInk)
-								}
-
-								loading := ts != nil && ts.loadingFullOut(item.ID).Get()
-								if chat.OffersFullOutput(st, threadID, item) {
-									loadLbl := chat.LoadFullOutput
-									if loading {
-										loadLbl = "Loading..."
-									}
-									ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Justify(mygostyle.End)).Children(func() {
-										b := theme.Button("trow-loadfull-"+item.ID, theme.ButtonSpec{
-											Variant:  theme.ButtonGhost,
-											Size:     theme.SizeCompact,
-											Label:    loadLbl,
-											Loading:  loading,
-											Disabled: loading,
-										})
-										if !loading {
-											b.OnClick(func() {
-												if ts != nil {
-													chat.LoadToolOutput(st, threadRunCall(st), state.ItemKey{ThreadID: threadID, ItemID: item.ID}, ts.loadingFullOut(item.ID))
-												}
-											})
-										}
-									})
-								}
+								ghostAction("trow-raw-"+item.ID, label+" "+view.Title, label, "", nil, flip(rawSig))
 							})
 						})
+					})
 				})
 			})
 		})
 }
 
-func toolKindMeta(kind protocol.TurnItemKind, phase protocol.TurnItemPhase, p theme.Palette) (string, mygostyle.Color) {
-	col := p.TextMuted
-	if phase == protocol.TurnPhaseFailed {
-		col = p.Danger
+// toolWell is the code surface of an opened tool call.
+func toolWell(pFn func() theme.Palette, content func()) {
+	ui.Column().
+		Style(
+			mygostyle.Width(mygostyle.Fill), mygostyle.Padding(theme.Space8, theme.Space12), mygostyle.Gap(theme.Space6), mygostyle.Radius(theme.CardRadius),
+			mygostyle.Background(func() mygostyle.Color { return pFn().CodeBg }),
+		).Children(content)
+}
+
+func renderToolFields(fields []toolview.Field, p theme.Palette) {
+	for _, f := range fields {
+		row := ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(theme.Space12))
+		if f.Long {
+			row = ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(theme.Space2))
+		}
+		row.Children(func() {
+			label := theme.Label(theme.Small, f.Label, p.TextMuted).Style(mygostyle.SingleLine(true))
+			value := theme.Label(theme.Small, f.Value, p.Text).Selectable()
+			if !f.Long {
+				label.Style(mygostyle.Width(120), mygostyle.NoShrink(true))
+				value.Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0))
+			} else {
+				value.Style(mygostyle.MaxLines(12))
+			}
+		})
 	}
-	switch kind {
-	case protocol.TurnItemCommand:
-		return "terminal", col
-	case protocol.TurnItemFileEdit:
-		return "square.and.pencil", col
-	case protocol.TurnItemFileRead:
-		return "doc.text", col
-	case protocol.TurnItemSearch, protocol.TurnItemWebSearch:
-		return "magnifyingglass", col
-	case protocol.TurnItemSubagent:
-		return "sparkles", col
-	default:
-		return "bolt", col
+}
+
+// renderToolDetails shows what an opened call was asked and what it gave.
+func renderToolDetails(st *state.AppState, ts *chatViewState, threadID string, item protocol.TurnItem, view toolview.View, names toolview.Names, openPath func(string), showAll func() bool, flipAll func(), pFn func() theme.Palette) {
+	p := ui.Untrack(pFn)
+	if view.Command != "" {
+		toolWell(pFn, func() { theme.Label(theme.Mono, view.Command, p.Text).Selectable() })
 	}
+	if view.Old != "" || view.New != "" {
+		toolWell(pFn, func() {
+			for _, part := range []struct {
+				mark, text string
+				ink        mygostyle.Color
+			}{{"− ", view.Old, p.DangerInk}, {"+ ", view.New, p.SuccessInk}} {
+				if part.text != "" {
+					text, _ := toolview.Preview(part.text, false)
+					theme.Label(theme.Mono, part.mark+strings.ReplaceAll(text, "\n", "\n"+part.mark), part.ink).Selectable()
+				}
+			}
+		})
+	}
+	if len(view.Fields) > 0 {
+		ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(theme.Space6)).Children(func() { renderToolFields(view.Fields, p) })
+	}
+	if len(item.TouchedPaths) > 0 {
+		ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Wrap(true), mygostyle.Gap(theme.Space4)).Children(func() {
+			for i, path := range item.TouchedPaths {
+				chip := theme.ButtonFrame(fmt.Sprintf("trow-fp-%s-%d", item.ID, i), theme.ButtonGhost, theme.SizeCompact, false).
+					Style(mygostyle.Background(func() mygostyle.Color { return pFn().Hover })).
+					Label("Open " + path)
+				chip.OnClick(func() { openPath(path) })
+				chip.Children(func() {
+					theme.Icon("doc.text", 12, p.TextMuted)
+					theme.Label(theme.Mono, panes.ShownPath(st, threadID, path), p.TextSecondary).Style(mygostyle.SingleLine(true))
+				})
+			}
+		})
+	}
+	ui.Dynamic(func() {
+		p := pFn()
+		st.Track(state.DomainData)
+		st.TrackThreadMessages(threadID)
+		if !chat.HasToolOutput(st, threadID, item) {
+			return
+		}
+		theme.Label(theme.SmallStrong, "Result", p.TextMuted)
+		fields, text := toolview.Result(chat.ToolOutput(st, threadID, item), names)
+		if len(fields) > 0 {
+			renderToolFields(fields, p)
+		}
+		if text != "" || item.Error != "" || len(fields) == 0 {
+			toolWell(pFn, func() {
+				shown, left := text, 0
+				if !showAll() {
+					shown, left = toolview.Preview(text, item.Kind == protocol.TurnItemCommand)
+				}
+				if shown != "" {
+					theme.Label(theme.Mono, shown, p.TextSecondary).Selectable()
+				} else if item.Error == "" {
+					theme.Label(theme.Mono, chat.NoOutputYet, p.TextMuted)
+				}
+				if item.Error != "" {
+					theme.Label(theme.Mono, item.Error, p.DangerInk).Selectable()
+				}
+				if left > 0 {
+					ghostAction("trow-all-"+item.ID, "Show all lines", fmt.Sprintf("Show %d more lines", left), "", nil, flipAll)
+				}
+			})
+		}
+		if chat.OffersFullOutput(st, threadID, item) {
+			loading := ts != nil && ts.loadingFullOut(item.ID).Get()
+			theme.Button("trow-loadfull-"+item.ID, theme.ButtonSpec{Variant: theme.ButtonGhost, Size: theme.SizeCompact, Label: chat.LoadFullOutput, Loading: loading, Disabled: loading}).OnClick(func() {
+				if ts != nil && !loading {
+					chat.LoadToolOutput(st, threadRunCall(st), state.ItemKey{ThreadID: threadID, ItemID: item.ID}, ts.loadingFullOut(item.ID))
+				}
+			})
+		}
+	})
+}
+
+// renderToolRaw shows a call as the hub has it.
+func renderToolRaw(st *state.AppState, threadID string, item protocol.TurnItem, pFn func() theme.Palette) {
+	ui.Dynamic(func() {
+		p := pFn()
+		st.Track(state.DomainData)
+		st.TrackThreadMessages(threadID)
+		toolWell(pFn, func() {
+			for _, part := range []string{cmp.Or(item.ToolName, item.Title), cmp.Or(toolview.Input(item), item.InputSummary), chat.ToolOutput(st, threadID, item), item.Error} {
+				if part != "" {
+					theme.Label(theme.Mono, part, p.TextSecondary).Selectable()
+				}
+			}
+		})
+	})
 }
 
 var notifBellSVG = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 6a4 4 0 0 0-8 0c0 3.5-1.5 5-1.5 5h11S12 9.5 12 6z"/><path d="M6.7 13a1.5 1.5 0 0 0 2.6 0"/></svg>`))
