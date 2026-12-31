@@ -461,13 +461,16 @@ func TestForgottenMemoryIsReadToo(t *testing.T) {
 func TestQuestionAskedWhileTheLinkWasDownIsToldOf(t *testing.T) {
 	var mu sync.Mutex
 	open := []protocol.RuntimeRequest{{ID: "old", ThreadID: "th", Kind: protocol.RequestKindClarify, Status: protocol.RequestStatusPending, Title: "old"}}
+	threads := []protocol.Thread{{ID: "th"}}
 	hub := newScriptedHub(t, func(method string, _ int) (any, *protocol.RPCError) {
-		if method == protocol.MethodRequestList {
-			mu.Lock()
-			defer mu.Unlock()
+		mu.Lock()
+		defer mu.Unlock()
+		switch method {
+		case protocol.MethodRequestList:
 			return protocol.RequestListResult{Requests: open}, nil
-		}
-		if method == protocol.MethodSettingsGet {
+		case protocol.MethodThreadList:
+			return protocol.ThreadListResult{Threads: threads}, nil
+		case protocol.MethodSettingsGet:
 			return protocol.AppPreferences{SystemNotifications: true}, nil
 		}
 		return nil, nil
@@ -475,21 +478,30 @@ func TestQuestionAskedWhileTheLinkWasDownIsToldOf(t *testing.T) {
 	b, st, ui := hub.dial(t)
 	var told []string
 	b.SetNotifyFunc(func(_, _, body, _ string) { told = append(told, body) })
-	if err := b.Hydrate(t.Context(), st); err != nil {
-		t.Fatal(err)
-	}
-	mu.Lock()
-	open = append(open, protocol.RuntimeRequest{ID: "new", ThreadID: "th2", Kind: protocol.RequestKindClarify, Status: protocol.RequestStatusPending, Title: "new"})
-	mu.Unlock()
-	for range 2 { // the link is back; both the client and the stream read again
+	read := func() {
+		t.Helper()
 		if err := b.Hydrate(t.Context(), st); err != nil {
 			t.Fatal(err)
 		}
 	}
-	// The thread isn't in the snapshot. Its lookup and the notification
-	// can finish after both reads.
+	read()
+	mu.Lock()
+	open = append(open, protocol.RuntimeRequest{ID: "new", ThreadID: "th2", Kind: protocol.RequestKindClarify, Status: protocol.RequestStatusPending, Title: "new"})
+	mu.Unlock()
+	// The client's first read after reconnecting needs a thread lookup.
+	read()
 	ui.eventually(t, "the notification", func() bool { return len(told) != 0 })
+
+	// The stream reads the same questions with both threads listed.
+	// Any repeat notification now runs on the UI before Hydrate returns.
+	mu.Lock()
+	threads = append(threads, protocol.Thread{ID: "th2"})
+	mu.Unlock()
+	read()
 	ui.run(func() {
+		if _, ok := st.FindThread("th2"); !ok {
+			t.Fatal("the second read didn't list the new thread")
+		}
 		if len(told) != 1 || told[0] != "new" {
 			t.Fatalf("told of %q, want only the new question", told)
 		}
