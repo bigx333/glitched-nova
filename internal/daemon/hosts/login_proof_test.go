@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"glitched-nova/internal/client"
 	"glitched-nova/internal/daemon/hosts"
 	"glitched-nova/internal/daemon/lifecycle"
 	"glitched-nova/internal/daemon/server"
@@ -262,6 +263,7 @@ func TestEveryAddressProvesTheLogin(t *testing.T) {
 			if where == "another WebSocket address" {
 				h.host.HTTPURL, h.host.WSURL = h.at(t, nil).URL, socketOf(other)
 			}
+			h.proven = func() { t.Error("noted a proof, but not all addresses gave one") }
 			h.add(t)
 			if _, err := h.Connect(t.Context(), h.host.ID); err == nil {
 				t.Error("connected")
@@ -385,5 +387,89 @@ func TestAFailedProofTeachesNoIdentity(t *testing.T) {
 	who.Store("novad")
 	if _, err := h.Connect(t.Context(), box.ID); err != nil {
 		t.Errorf("the real one: %v", err)
+	}
+}
+
+// Files go over connections of their own, which can end at another program while the
+// one for calls is still at novad.
+func TestFilesNeedAProofToo(t *testing.T) {
+	h := newLoginHub(t)
+	var who atomic.Value
+	who.Store("novad")
+	h.host.HTTPURL = h.at(t, func(w http.ResponseWriter, r *http.Request) bool {
+		switch isFile := strings.HasPrefix(r.URL.Path, "/api/") && r.URL.Path != lifecycle.LoginProofPath; {
+		case who.Load() == "a redirect" && isFile:
+			http.Redirect(w, r, "/elsewhere"+r.URL.Path, http.StatusTemporaryRedirect)
+		case who.Load() != "another program":
+			return false
+		case r.URL.Path == "/healthz":
+			_ = json.NewEncoder(w).Encode(protocol.HealthStatus{Ready: true, HostID: h.novad.HostID()})
+		default:
+			_, _ = w.Write([]byte("{}"))
+		}
+		return true
+	}).URL
+	h.add(t)
+	peer, err := h.PeerClient(t.Context(), h.host.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		who    string
+		logins int
+	}{{"novad", 1}, {"another program", 0}, {"a redirect", 1}} {
+		for what, get := range map[string]func() error{
+			"attachment": func() error { _, _, err := peer.DownloadAttachment(t.Context(), "made-up"); return err },
+			"artifact": func() error {
+				_, _, err := peer.DownloadArtifact(t.Context(), "made-up", strings.Repeat("a", 64))
+				return err
+			},
+			"shown artifact": func() error {
+				rec := httptest.NewRecorder()
+				err := peer.ProxyArtifactHTTP(t.Context(), rec, httptest.NewRequest(http.MethodGet, "/", nil), "made-up", strings.Repeat("a", 64))
+				if err == nil && rec.Code != http.StatusOK {
+					err = &client.HubHTTPError{StatusCode: rec.Code}
+				}
+				return err
+			},
+			"visual": func() error { _, _, err := peer.VisualDownload(t.Context(), "made-up", 0); return err },
+			"upload": func() error {
+				_, err := peer.UploadAttachment(t.Context(), "made-up", "a.txt", "text/plain", strings.NewReader("a"))
+				return err
+			},
+		} {
+			who.Store(tc.who)
+			h.mu.Lock()
+			h.sent = nil
+			h.mu.Unlock()
+			err := get()
+			if answer, answered := errors.AsType[*client.HubHTTPError](err); tc.who == "novad" && what != "upload" && (!answered || answer.StatusCode != http.StatusNotFound) {
+				t.Errorf("%s from novad: %v", what, err)
+			} else if tc.who != "novad" && err == nil {
+				t.Errorf("%s from %s: no error", what, tc.who)
+			}
+			if n := len(h.logins()); n != tc.logins {
+				t.Errorf("%s from %s: %d logins, want %d", what, tc.who, n, tc.logins)
+			}
+		}
+	}
+	if peer.State() != client.StateConnected {
+		t.Error("the connection for calls ended, so this shows nothing")
+	}
+}
+
+// Without a login, novad can't be used, however well it answers.
+func TestNoLoginIsNoLoginThatNovadTakes(t *testing.T) {
+	h := newLoginHub(t)
+	h.host.HTTPURL = h.at(t, nil).URL
+	h.add(t)
+	if err := h.CheckLogin(t.Context(), h.host.ID); err != nil {
+		t.Errorf("with its login: %v", err)
+	}
+	h.mu.Lock()
+	h.saved = ""
+	h.mu.Unlock()
+	if err := h.CheckLogin(t.Context(), h.host.ID); !errors.Is(err, hosts.ErrTokenRefused) {
+		t.Errorf("without one: %v", err)
 	}
 }

@@ -167,6 +167,45 @@ func TestAPendingTokenIsNotSentAround(t *testing.T) {
 	}
 }
 
+// The hub asks an old novad which of two tokens it takes. Nothing comes between the
+// permission for that and the login, so no proof can either.
+func TestAnOldNovadGetsNoLoginAfterAProof(t *testing.T) {
+	h := newTokenHub(t)
+	h.disconnect()
+	h.box.old.Store(true)
+	h.save(savedToken{Token: h.old, Next: "made-up-next-token"})
+	proven, _ := json.Marshal(map[string]any{h.hostID: map[string]any{"token": h.old, "next": "made-up-next-token", "proves": true}})
+	var asked, logins, late atomic.Int32
+	behind := h.box.proxy.Config.Handler
+	h.box.proxy.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == lifecycle.LoginProofPath && logins.Load() == 0 && asked.Add(1) > 1 {
+			h.write(proven) // Another connection had a proof.
+		} else if r.Header.Get("Authorization") != "" {
+			logins.Add(1)
+			if asked.Load() > 1 {
+				late.Add(1)
+			}
+		}
+		behind.ServeHTTP(w, r)
+	})
+	if _, err := h.cli.HostConnect(t.Context(), h.hostID); err != nil || asked.Load() != 1 || late.Load() != 0 {
+		t.Errorf("%v, asked %d times, %d logins after a proof", err, asked.Load(), late.Load())
+	}
+}
+
+// The hub has lost a sandbox's login, but novad there is well. A start sets it up again.
+func TestAStartRepairsALostLogin(t *testing.T) {
+	h := newTokenHub(t)
+	h.resumeOutside()
+	h.write([]byte("{}"))
+	if err := h.start(); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.reconnect(); err != nil || h.saved().Token == "" || !h.proves() {
+		t.Errorf("after the start: %v", err)
+	}
+}
+
 // Nobody learns whether a login was revoked or never existed.
 func TestARevokedLoginGivesNoProof(t *testing.T) {
 	srv := startGitEnvServer(t, server.Config{DataDir: t.TempDir(), RemoteToken: "made-up-remote"})

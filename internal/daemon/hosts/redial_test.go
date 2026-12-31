@@ -357,7 +357,8 @@ func TestPeerKeepsItsLoginFromAnotherServer(t *testing.T) {
 	}
 }
 
-// What a connected machine redirects to must not get its login.
+// What a connected machine redirects to must not get its login. That address has proven
+// nothing, also at the same server.
 func TestPeerKeepsItsLoginFromARedirect(t *testing.T) {
 	b := newMovingBox(t, false)
 	b.moveTo(b.now, nil, "X-Nova-Token", map[string]string{"Cookie": "at=now"})
@@ -401,7 +402,7 @@ func TestPeerKeepsItsLoginFromARedirect(t *testing.T) {
 	}
 	to(b.now.URL, &here)
 	ask()
-	if n := here.Load(); n != 3 {
+	if n := here.Load(); n != 0 {
 		t.Errorf("%d of 3 redirects at the same server were followed", n)
 	}
 }

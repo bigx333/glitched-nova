@@ -245,19 +245,19 @@ func (hs *hostSecretStore) saveSetup(hostID string, ep sandbox.EndpointInfo) err
 
 // loginProven notes that a host knows token.
 func (hs *hostSecretStore) loginProven(hostID, token string) error {
-	return hs.accepted(hostID, token, true)
+	return hs.accepted(hostID, token, hosts.Proven)
 }
 
 // accepted notes that a host takes token, if that is one of its logins: then the old
 // one goes. Without a proof, this fails for a host that has given one before, and if
 // token isn't one of its logins any more.
-func (hs *hostSecretStore) accepted(hostID, token string, proven bool) error {
+func (hs *hostSecretStore) accepted(hostID, token string, how hosts.Clearance) error {
 	hostID = strings.TrimSpace(hostID)
 	hs.mu.Lock()
 	defer hs.mu.Unlock()
 	data, err := hs.readLocked()
 	entry := data[hostID]
-	known := token != "" && (token == entry.Token || token == entry.Next)
+	proven, known := how == hosts.Proven, token != "" && (token == entry.Token || token == entry.Next)
 	switch {
 	case err != nil:
 		return err
@@ -312,6 +312,8 @@ func (hs *hostSecretStore) logins(hostID string) (saved, next string, proves boo
 func (s *Server) settleSandboxToken(ctx context.Context, hostID string, at protocol.BootstrapConfig) (string, error) {
 	ep := sandbox.EndpointInfo{HTTPURL: at.HTTPURL, Headers: at.ExtraHeaders, TokenHeader: at.TokenHeader}
 	for i := range 2 {
+		// Right before the token goes out, with no question in between: a proof that
+		// came since novad said it is old ends the old way.
 		saved, next, proves, err := s.hostSecrets.logins(hostID)
 		if err == nil && proves {
 			err = hosts.ErrNotProven
@@ -326,7 +328,7 @@ func (s *Server) settleSandboxToken(ctx context.Context, hostID string, at proto
 		if accepted, err := sandbox.AcceptsToken(ctx, s.hosts.HTTPClient(), ep, token); err != nil {
 			return "", err
 		} else if accepted {
-			return token, s.hostSecrets.accepted(hostID, token, false)
+			return token, s.hostSecrets.accepted(hostID, token, hosts.OldNovad)
 		}
 	}
 	return "", hosts.ErrTokenRefused

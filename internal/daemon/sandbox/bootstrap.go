@@ -1145,7 +1145,7 @@ func waitForNovadHealth(
 			err := probeHTTPHealthz(deadlineCtx, client, ep)
 			if err == nil {
 				// The hub has just set it up, so it can prove that it knows the token.
-				err = probeRemoteToken(deadlineCtx, client, ep, remoteToken, true)
+				err = proveRemoteToken(deadlineCtx, client, ep, remoteToken)
 			}
 			if err == nil || errors.Is(err, errOldBinary) {
 				return err // It won't get newer.
@@ -1235,19 +1235,10 @@ func probeHTTPHealthz(ctx context.Context, client *http.Client, ep EndpointInfo)
 	return nil
 }
 
-// probeRemoteToken has novad prove that it knows the token. That can be the one from
-// before, if its token stays the same. A novad that is too old for that is asked for a
-// ticket with the token, unless mustProve.
-func probeRemoteToken(ctx context.Context, client *http.Client, ep EndpointInfo, remoteToken string, mustProve bool) error {
-	// Another login for novad would answer for this one, so it is left out. With a
-	// login for the provider's proxy, that can be what was refused.
-	held := false
-	ep.Headers = maps.Clone(ep.Headers)
-	maps.DeleteFunc(ep.Headers, func(k, _ string) bool {
-		isToken := protocol.IsNovadLogin(k, ep.TokenHeader)
-		held = held || isToken || strings.EqualFold(strings.TrimSpace(k), "Authorization")
-		return isToken
-	})
+// proveRemoteToken has a novad that the hub has just set up prove that it knows the
+// token. That can be the one from before, if its token stays the same.
+func proveRemoteToken(ctx context.Context, client *http.Client, ep EndpointInfo, remoteToken string) error {
+	ep, _ = ep.withoutLogin()
 	base, err := ep.base()
 	if err != nil {
 		return err
@@ -1255,30 +1246,25 @@ func probeRemoteToken(ctx context.Context, client *http.Client, ep EndpointInfo,
 	_, err = lifecycle.AskLoginProof(ctx, client, base.String(), ep.Headers, remoteToken)
 	if errors.Is(err, lifecycle.ErrLoginUnknown) {
 		return errTokenRefused
-	} else if mustProve && errors.Is(err, lifecycle.ErrNoLoginProof) {
+	} else if errors.Is(err, lifecycle.ErrNoLoginProof) {
 		return errOldBinary
 	} else if _, failed := errors.AsType[*url.Error](err); failed {
 		return unreached{err}
-	} else if !errors.Is(err, lifecycle.ErrNoLoginProof) {
-		return err
 	}
-	direct := *client
-	direct.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	status, body, err := askNovad(ctx, &direct, ep, http.MethodPost, "/api/ws-ticket", remoteToken)
-	if err != nil {
-		return err
-	}
-	// The text is from every novad so far. The provider's proxy can send a 401 too.
-	if status == http.StatusUnauthorized && !held && strings.TrimSpace(string(body)) == "unauthorized" {
-		return errTokenRefused
-	}
-	var reply struct {
-		Ticket string `json:"ticket"`
-	}
-	if status != http.StatusOK || json.Unmarshal(body, &reply) != nil || reply.Ticket == "" {
-		return fmt.Errorf("novad did not accept its new token (status %d)", status)
-	}
-	return nil
+	return err
+}
+
+// withoutLogin is ep without another login for novad, which would answer for the
+// token. held says that there was one, or one for the provider's proxy: then that can
+// be what was refused.
+func (ep EndpointInfo) withoutLogin() (_ EndpointInfo, held bool) {
+	ep.Headers = maps.Clone(ep.Headers)
+	maps.DeleteFunc(ep.Headers, func(k, _ string) bool {
+		isToken := protocol.IsNovadLogin(k, ep.TokenHeader)
+		held = held || isToken || strings.EqualFold(strings.TrimSpace(k), "Authorization")
+		return isToken
+	})
+	return ep, held
 }
 
 var errTokenRefused = errors.New("novad refused the token")
@@ -1287,16 +1273,30 @@ var errTokenRefused = errors.New("novad refused the token")
 // chose can be older than the hub.
 var errOldBinary = errors.New("the novad binary for sandboxes is older than this hub and can't prove that it knows its login. Set NOVA_LINUX_NOVAD_BIN to one of the hub's version, or unset it")
 
-// AcceptsToken asks the novad at ep whether it takes the token. It is false only
-// if novad refused it; any other failure is an error. client has to reach ep.
+// AcceptsToken sends the token to a novad at ep that is too old for a proof, and asks
+// for a ticket with it. It is false only if novad refused the token; any other failure
+// is an error. client has to reach ep.
 func AcceptsToken(ctx context.Context, client *http.Client, ep EndpointInfo, remoteToken string) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	err := probeRemoteToken(ctx, client, ep, remoteToken, false)
-	if errors.Is(err, errTokenRefused) {
+	ep, held := ep.withoutLogin()
+	direct := *client
+	direct.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	status, body, err := askNovad(ctx, &direct, ep, http.MethodPost, "/api/ws-ticket", remoteToken)
+	if err != nil {
+		return false, err
+	}
+	// The text is from every novad so far. The provider's proxy can send a 401 too.
+	if status == http.StatusUnauthorized && !held && strings.TrimSpace(string(body)) == "unauthorized" {
 		return false, nil
 	}
-	return err == nil, err
+	var reply struct {
+		Ticket string `json:"ticket"`
+	}
+	if status != http.StatusOK || json.Unmarshal(body, &reply) != nil || reply.Ticket == "" {
+		return false, fmt.Errorf("novad did not accept its new token (status %d)", status)
+	}
+	return true, nil
 }
 
 // unreached is a request to a new novad that didn't get through. The error of a

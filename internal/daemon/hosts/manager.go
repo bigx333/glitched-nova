@@ -774,7 +774,7 @@ func (m *Manager) TestHost(ctx context.Context, params protocol.HostTestParams) 
 	// Step 2: Verify token authentication via authenticated WebSocket RPC dial.
 	probeClient, err := client.New(client.Options{
 		StaticConfig: &cfg.BootstrapConfig,
-		HTTPClient:   m.httpClient,
+		HTTPClient:   m.loginClient(),
 		DialTimeout:  m.probeTimeout,
 		TokenHeader:  tokenHeader,
 		ExtraHeaders: extraHeaders,
@@ -1094,7 +1094,8 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 			}
 			return err
 		},
-		HTTPClient:   m.httpClient,
+		HTTPClient:   m.loginClient(),
+		FreshLogin:   true,
 		Incoming:     func(b []byte) []byte { return ids.now.Load().in.swap(b) },
 		Outgoing:     func(b []byte) []byte { return ids.now.Load().out.swap(b) },
 		Unreached: func(err error, dial bool) error {
@@ -1323,10 +1324,20 @@ func sameRoute(a, b protocol.BootstrapConfig) bool {
 	return a.HTTPURL == b.HTTPURL && a.WSURL == b.WSURL && a.TokenHeader == b.TokenHeader && maps.Equal(a.ExtraHeaders, b.ExtraHeaders)
 }
 
+// Clearance is why a login may go to a machine.
+type Clearance int
+
+const (
+	NoLogin  Clearance = iota // There is none that could go.
+	Proven                    // The machine has proven that it knows it.
+	OldNovad                  // Novad is too old for a proof, and has never given one.
+)
+
 // clearedLogin is all that a connection to a host may use: the one token for it, and
 // the addresses where whoever answers may have that. Only clearLogin makes one.
 type clearedLogin struct {
 	protocol.BootstrapConfig
+	how       Clearance
 	health    protocol.HealthStatus
 	latencyMs int64
 }
@@ -1357,7 +1368,7 @@ func (m *Manager) clearLogin(ctx context.Context, pc *peerConn, host protocol.Ho
 	}
 	tokens = slices.DeleteFunc(tokens, func(t string) bool { return t == "" })
 	web, socket := httpBase(cfg.HTTPURL), httpBase(cfg.WSURL)
-	at, health, latencyMs, proven, err := m.askWho(ctx, host, cfg, web, &tokens)
+	at, health, latencyMs, how, err := m.askWho(ctx, host, cfg, web, &tokens)
 	login.health, login.latencyMs = health, latencyMs
 	if err != nil {
 		return login, err
@@ -1365,10 +1376,10 @@ func (m *Manager) clearLogin(ctx context.Context, pc *peerConn, host protocol.Ho
 	cfg.HTTPURL = atServer(cfg.HTTPURL, at)
 	if socket != web {
 		var there protocol.HealthStatus
-		var too bool
+		var too Clearance
 		if at, there, _, too, err = m.askWho(ctx, host, cfg, socket, &tokens); err == nil && there.HostID != health.HostID {
 			err = unreached(host, fmt.Errorf("%w: %q at one address, %q at the other", ErrHostIdentityMismatch, health.HostID, there.HostID))
-		} else if err == nil && proven != too {
+		} else if err == nil && how != too {
 			err = notProven(host) // One novad can't be too old at only one of its addresses.
 		}
 		if err != nil {
@@ -1376,34 +1387,41 @@ func (m *Manager) clearLogin(ctx context.Context, pc *peerConn, host protocol.Ho
 		}
 	}
 	cfg.WSURL = atServer(cfg.WSURL, at)
-	if len(tokens) > 0 {
+	// All addresses have answered. Only now does anything change that is saved.
+	switch how {
+	case Proven:
 		cfg.Token = tokens[0]
-		if !proven {
-			if cfg.Token, err = m.oldNovadsLogin(ctx, host, cfg, typed, ask); err != nil {
-				return login, err
-			}
+		if m.cfg.LoginProven != nil {
+			err = m.cfg.LoginProven(host.ID, cfg.Token)
 		}
+	case OldNovad:
+		cfg.Token, err = m.oldNovadsLogin(ctx, host, cfg, typed, ask)
 	}
-	if err := m.CheckIdentity(host, health.HostID); err != nil && !(proven && host.Kind == protocol.HostKindSandbox) {
+	if err != nil {
+		return login, err
+	}
+	if err := m.CheckIdentity(host, health.HostID); err != nil && !(how == Proven && host.Kind == protocol.HostKindSandbox) {
 		return login, unreached(host, err)
 	}
-	login.BootstrapConfig = cfg
+	if login.BootstrapConfig = cfg; cfg.Token != "" {
+		login.how = how
+	}
 	return login, nil
 }
 
 // askWho asks at one address who is there, and to prove that it knows one of tokens.
-// Then only that one stays. proven is false without an error for a novad that is too
-// old for that. at is base, or where a proxy moved it from http to https.
-func (m *Manager) askWho(ctx context.Context, host protocol.Host, cfg protocol.BootstrapConfig, base string, tokens *[]string) (at string, health protocol.HealthStatus, latencyMs int64, proven bool, err error) {
+// Then only that one stays. It changes nothing that is saved. at is base, or where a
+// proxy moved it from http to https.
+func (m *Manager) askWho(ctx context.Context, host protocol.Host, cfg protocol.BootstrapConfig, base string, tokens *[]string) (at string, health protocol.HealthStatus, latencyMs int64, how Clearance, err error) {
 	code, body, at, latencyMs, err := askHealthz(ctx, m.samePathClient(), base, host.TLSRequired, edgeHeaders(host, cfg))
 	if err != nil {
-		return at, health, latencyMs, false, unreached(host, err)
+		return at, health, latencyMs, NoLogin, unreached(host, err)
 	}
 	if health, err = readHealthz(code, body); err == nil && !health.Ready {
 		err = errors.New("hosts: remote daemon /healthz reported ready=false")
 	}
 	if err != nil {
-		return at, health, latencyMs, false, err
+		return at, health, latencyMs, NoLogin, err
 	}
 	health.HostID = strings.TrimSpace(health.HostID)
 	// A machine is added as the one with this ID. In a sandbox, the hub can set novad
@@ -1413,23 +1431,20 @@ func (m *Manager) askWho(ctx context.Context, host protocol.Host, cfg protocol.B
 		mismatch = unreached(host, mismatch)
 	}
 	if mismatch != nil && host.Kind != protocol.HostKindSandbox || len(*tokens) == 0 {
-		return at, health, latencyMs, false, mismatch
+		return at, health, latencyMs, NoLogin, mismatch
 	}
 	for _, token := range *tokens {
 		provenID, err := lifecycle.AskLoginProof(ctx, m.httpClient, at, withoutLogin(cfg), token)
 		switch {
 		case err == nil && provenID != health.HostID, errors.Is(err, ErrNotProven):
-			return at, health, latencyMs, false, notProven(host)
+			return at, health, latencyMs, NoLogin, notProven(host)
 		case err == nil:
-			if m.cfg.LoginProven != nil {
-				err = m.cfg.LoginProven(host.ID, token)
-			}
 			*tokens = []string{token}
-			return at, health, latencyMs, err == nil, err
+			return at, health, latencyMs, Proven, nil
 		case errors.Is(err, lifecycle.ErrNoLoginProof):
-			return at, health, latencyMs, false, mismatch
+			return at, health, latencyMs, OldNovad, mismatch
 		case !errors.Is(err, lifecycle.ErrLoginUnknown):
-			return at, health, latencyMs, false, unreached(host, client.HubRequestError(err))
+			return at, health, latencyMs, NoLogin, unreached(host, client.HubRequestError(err))
 		}
 	}
 	if mismatch == nil && host.Kind == protocol.HostKindSandbox {
@@ -1437,7 +1452,7 @@ func (m *Manager) askWho(ctx context.Context, host protocol.Host, cfg protocol.B
 	} else if mismatch == nil {
 		mismatch = errMachineForgot
 	}
-	return at, health, latencyMs, false, mismatch
+	return at, health, latencyMs, NoLogin, mismatch
 }
 
 // oldNovadsLogin is the login for a novad that is too old for a proof. Whether it may
@@ -1755,7 +1770,10 @@ func (m *Manager) CheckLogin(ctx context.Context, hostID string) error {
 	m.mu.RUnlock()
 	cfg, err := m.route(host) // An open connection can still use an older one.
 	if err == nil {
-		_, err = m.clearLogin(ctx, pc, host, cfg, "", true)
+		var login clearedLogin
+		if login, err = m.clearLogin(ctx, pc, host, cfg, "", true); err == nil && login.how == NoLogin {
+			err = ErrTokenRefused // A new one repairs that too.
+		}
 	}
 	return err
 }
@@ -2966,6 +2984,16 @@ func atServer(saved, base string) string {
 	return u.String()
 }
 
+// loginClient is for requests with a login. It follows no redirect, as that would lead
+// to an address that has proven nothing.
+func (m *Manager) loginClient() *http.Client {
+	cli := *m.httpClient
+	cli.CheckRedirect = func(*http.Request, []*http.Request) error { return errRedirect }
+	return &cli
+}
+
+var errRedirect = errors.New("hosts: the machine redirects to another address")
+
 // samePathClient follows a redirect only from http to https at the same server.
 func (m *Manager) samePathClient() *http.Client {
 	cli := client.StayOnHub(m.httpClient)
@@ -2973,7 +3001,7 @@ func (m *Manager) samePathClient() *http.Client {
 	cli.CheckRedirect = func(req *http.Request, via []*http.Request) error {
 		from, to := addressOf(via[len(via)-1].URL), addressOf(req.URL)
 		if from.path != to.path || from.query != to.query {
-			return errors.New("hosts: the machine redirects to another address")
+			return errRedirect
 		}
 		return stay(req, via)
 	}

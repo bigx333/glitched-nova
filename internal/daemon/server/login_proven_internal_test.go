@@ -50,7 +50,7 @@ func TestAProofIsNotedForTheLoginOfAMachine(t *testing.T) {
 	is("a proof during an update that failed", true)
 
 	// An old novad's answer that comes after a proof counts no more.
-	if err := hs.accepted("box", "three", false); !errors.Is(err, hosts.ErrNotProven) {
+	if err := hs.accepted("box", "three", hosts.OldNovad); !errors.Is(err, hosts.ErrNotProven) {
 		t.Errorf("the old way after a proof: %v", err)
 	}
 	is("the old way after a proof", true)
