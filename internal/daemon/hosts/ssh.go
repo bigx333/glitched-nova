@@ -6,6 +6,7 @@ package hosts
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -278,13 +279,13 @@ func BuildSSHArgs(socket string, cfg protocol.HostSSHConfig) []string {
 	if socket != "" {
 		args = append(args, "-N", "-L", fmt.Sprintf("%s:127.0.0.1:%d", socket, remotePort))
 	} else {
-		args = append(args, "-o", "ClearAllForwardings=yes")
+		args = append(args, "-a", "-x", "-o", "ClearAllForwardings=yes")
 	}
 	return append(args, "--", strings.TrimSpace(cfg.Target))
 }
 
 // run has sh run script on the machine, and returns what that wrote to stdout
-// and its exit code. The error has only what came from stderr.
+// and its exit code. The error has nothing that came from there.
 func (m *SSHTunnelManager) run(ctx context.Context, cfg protocol.HostSSHConfig, script string) (string, int, error) {
 	if err := ValidateSSHConfig(cfg); err != nil {
 		return "", 0, err
@@ -300,11 +301,11 @@ func (m *SSHTunnelManager) run(ctx context.Context, cfg protocol.HostSSHConfig, 
 	if len(m.extraEnv) > 0 {
 		cmd.Env = append(cmd.Environ(), m.extraEnv...)
 	}
-	stdout, stderr := newCappedBuffer(maxSSHStderrBytes), newCappedBuffer(maxSSHStderrBytes)
-	cmd.Stdin, cmd.Stdout, cmd.Stderr, cmd.WaitDelay = strings.NewReader(script), stdout, stderr, time.Second
+	stdout := newCappedBuffer(maxSSHStderrBytes)
+	cmd.Stdin, cmd.Stdout, cmd.WaitDelay = strings.NewReader(script), stdout, time.Second
 	err := cmd.Run()
 	if err != nil {
-		err = fmt.Errorf("%w: %s", err, strings.TrimSpace(stderr.String()))
+		err = cmp.Or(ctx.Err(), err)
 	}
 	return stdout.String(), cmd.ProcessState.ExitCode(), err
 }

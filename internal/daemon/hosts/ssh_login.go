@@ -1,11 +1,13 @@
 package hosts
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
+	"reflect"
 	"regexp"
 	"strconv"
 	"strings"
@@ -24,14 +26,18 @@ func MaySignIn(ctx context.Context) context.Context {
 }
 
 // pairScript has the user's own novad, which is process %d, make a pairing code.
-// Its file daemon.json is readable for that user alone, and says that this is
-// their novad and not somebody else's.
-const pairScript = `p=%d
-grep -Eq "\"pid\": *$p([^0-9]|\$)" "${NOVA_DATA_DIR:-$HOME/.glitched-nova}/daemon.json" 2>/dev/null || exit 81
-exe=$(readlink "/proc/$p/exe" || ps -o comm= -p "$p")
-case "$exe" in */novad | */nova | */novad\ * | */nova\ *) ;; *) exit 81 ;; esac
-[ -e "/proc/$p/exe" ] && exe=/proc/$p/exe
-exec "$exe" pair --ttl 1m --json </dev/null
+// That process has to be the one in daemon.json, and to have the lock of the data
+// folder open, as only that user's novad can: the number may be an old one, which
+// is somebody else's process by now.
+const pairScript = `p=%d dir=${NOVA_DATA_DIR:-$HOME/.glitched-nova} exe=
+grep -Eq "\"pid\": *$p([^0-9]|\$)" "$dir/daemon.json" 2>/dev/null || exit 81
+if [ -e /proc/self ]; then
+	for f in "/proc/$p/fd"/*; do [ "$f" -ef "$dir/daemon.lock" ] && exe=/proc/$p/exe; done
+elif PATH=$PATH:/usr/sbin lsof -a -p "$p" -- "$dir/daemon.lock" >/dev/null 2>&1; then
+	exe=$(ps -o comm= -p "$p")
+fi
+[ -n "$exe" ] || exit 81
+exec "$exe" pair --ttl 15s --json </dev/null
 `
 
 var pairingCode = regexp.MustCompile(`^NOVA-[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}$`)
@@ -53,7 +59,7 @@ func (m *Manager) signIn(ctx context.Context, host protocol.Host, httpURL string
 		return "", notTheirs
 	}
 	if err != nil {
-		return "", fmt.Errorf("hosts: sign in to %s over ssh: %w", host.Name, err)
+		return "", fmt.Errorf("hosts: Nova on %s made no pairing code over ssh: %w", host.Name, err)
 	}
 	var pair struct{ Code, HostID, LocalAddress string }
 	// A login script can say something first. No error may show what came: it has the code.
@@ -66,13 +72,34 @@ func (m *Manager) signIn(ctx context.Context, host protocol.Host, httpURL string
 		return "", notTheirs
 	}
 	got, _, err := client.RedeemPairingCode(ctx, m.httpClient, httpURL, pair.Code, m.localHostName)
-	if err != nil {
-		return "", fmt.Errorf("hosts: sign in to %s: %w", host.Name, err)
+	if err != nil { // It can have what the other side said, and so the code.
+		status := "no answer"
+		if refused := (*client.HubHTTPError)(nil); errors.As(err, &refused) {
+			status = fmt.Sprintf("status %d", refused.StatusCode)
+		}
+		return "", errors.Join(fmt.Errorf("hosts: Nova on %s didn't take its pairing code (%s)", host.Name, status), ctx.Err())
 	}
 	if got.HostID != health.HostID {
 		return "", notTheirs
 	}
 	return got.Token, nil
+}
+
+// saveLogin saves which machine host is, and the token for it, if there is a new
+// one: both or none, and not if the record leads elsewhere or has a token by now.
+func (m *Manager) saveLogin(ctx context.Context, host protocol.Host, machineID, token string) error {
+	_, err := m.tryChangeHost(ctx, host.ID, func(h *protocol.Host) (func() error, error) {
+		if !reflect.DeepEqual(h.SSH, host.SSH) || h.Address != host.Address || h.HTTPURL != host.HTTPURL || h.HasToken != host.HasToken {
+			return nil, fmt.Errorf("hosts: the settings of %s changed in the meantime. Connect again", host.Name)
+		}
+		h.MachineID = cmp.Or(h.MachineID, machineID)
+		if token == "" {
+			return nil, nil
+		}
+		h.HasToken = true
+		return m.changeToken(h.ID, token)
+	})
+	return err
 }
 
 const madeUpID = "host_" // before the IDs that the hub makes up. No novad has such an ID.

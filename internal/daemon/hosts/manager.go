@@ -1004,9 +1004,11 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 		if token, err = m.signIn(ctx, host, httpURL, health); err != nil {
 			return cleanupOnFailure(err)
 		}
-		if err = m.saveSecret(host.ID, token, host.ExtraHeaders, host.TokenHeader); err != nil {
-			return cleanupOnFailure(fmt.Errorf("hosts: save secret: %w", err))
+		// Over ssh, the machine said the same ID.
+		if err = m.saveLogin(ctx, host, machineID, token); err != nil {
+			return cleanupOnFailure(err)
 		}
+		host.MachineID, host.HasToken, isNew = cmp.Or(host.MachineID, machineID), true, false
 	}
 
 	// 4. Create & connect *client.Client with reconnect + state change callbacks.
@@ -1118,10 +1120,10 @@ func (m *Manager) connect(ctx context.Context, hostID string, wakePolicy sandbox
 
 	connected.Store(true)
 	if isNew { // It let the hub in, so from now on only this one.
-		if _, err := m.changeHost(ctx, host.ID, func(h *protocol.Host) { h.MachineID = machineID }); err != nil {
+		if err := m.saveLogin(ctx, host, machineID, ""); err != nil {
 			peerCancel()
 			_ = cli.Close()
-			return cleanupOnFailure(fmt.Errorf("hosts: save the ID of %s: %w", host.ID, err))
+			return cleanupOnFailure(err)
 		}
 		host.MachineID = machineID
 	}

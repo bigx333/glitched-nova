@@ -19,6 +19,7 @@ import (
 	"glitched-nova/internal/client"
 	"glitched-nova/internal/daemon/lifecycle"
 	"glitched-nova/internal/daemon/server"
+	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/testscript"
 )
@@ -208,7 +209,7 @@ func TestSSHMachineFromTheFormWorksAlsoAfterRestarts(t *testing.T) {
 
 	// ssh and what sees its arguments get no code.
 	calls, err := os.ReadFile(filepath.Join(m.dir, "calls"))
-	if err != nil || strings.Contains(string(calls), "NOVA-") {
+	if err != nil || strings.Contains(string(calls), "NOVA-") || !strings.Contains(string(calls), "-a -x -o ClearAllForwardings=yes") {
 		t.Errorf("ssh's arguments: %s, %v", calls, err)
 	}
 }
@@ -235,6 +236,13 @@ func TestConnectRepairsAMachineWithAMadeUpID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	captain, err := hub.Store().CreateThread(t.Context(), protocol.ThreadCreateParams{Title: "C", Kind: protocol.ThreadKindCaptain})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := hub.Store().SaveCrewLink(t.Context(), store.CrewLink{ThreadID: "thr_crew", HostID: host.ID, CaptainID: captain.ID}); err != nil {
+		t.Fatal(err)
+	}
 	hub.stop(t)
 	hub = startHub(t, hubDir)
 	m.start(t)
@@ -244,6 +252,9 @@ func TestConnectRepairsAMachineWithAMadeUpID(t *testing.T) {
 	}
 	if thread, err := hub.Store().GetThread(t.Context(), thread.ID); err != nil || thread.HostID != host.ID {
 		t.Errorf("its thread is %+v, %v", thread, err)
+	}
+	if crew, err := hub.Store().CrewLinksOn(t.Context(), host.ID); err != nil || len(crew) != 1 || crew[0].ThreadID != "thr_crew" || crew[0].CaptainID != captain.ID || crew[0].Leaving {
+		t.Errorf("its crew is %+v, %v", crew, err)
 	}
 	if project, err := hub.Store().GetProject(t.Context(), project.ID); err != nil || project.HostID != host.ID {
 		t.Errorf("its project is %+v, %v", project, err)
@@ -351,7 +362,15 @@ func TestAPortThatANovadLeftBehindGetsNothing(t *testing.T) {
 	})}
 	go impostor.Serve(ln)
 	defer impostor.Close()
-	if _, err := startHub(t, t.TempDir()).add(t, addr); err == nil || asked.Load() != 0 {
-		t.Errorf("the form = %v, and %d requests came to the port", err, asked.Load())
+	for _, reused := range []bool{false, true} {
+		if reused { // The process number that novad left behind is the other novad's now.
+			info := fmt.Sprintf(`{"pid": %d, "httpUrl": "http://%[2]s", "wsUrl": "ws://%[2]s/ws"}`, m.cmd.Process.Pid, addr)
+			if err := os.WriteFile(filepath.Join(left, lifecycle.InfoFileName), []byte(info), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := startHub(t, t.TempDir()).add(t, addr); err == nil || !strings.Contains(err.Error(), "isn't the one") || asked.Load() != 0 {
+			t.Errorf("reused %v: the form = %v, and %d requests came to the port", reused, err, asked.Load())
+		}
 	}
 }
