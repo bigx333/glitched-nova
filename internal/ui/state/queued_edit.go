@@ -64,8 +64,11 @@ func (s *AppState) ResumeQueuedEdits(draftKeys []string) {
 			s.setQueuedEdit(hubID, threadID, chat)
 		}
 	}
+	s.Touch(DomainNav, DomainMessages, DomainData)
 }
 
+// setQueuedEdit has the message box of a thread show chat, or with "" the thread's
+// draft. The text is to be there before Touch tells the box.
 func (s *AppState) setQueuedEdit(hubID, threadID, chat string) {
 	if s.queuedEdits == nil {
 		s.queuedEdits = make(map[string]string)
@@ -75,7 +78,6 @@ func (s *AppState) setQueuedEdit(hubID, threadID, chat string) {
 	} else {
 		delete(s.queuedEdits, key)
 	}
-	s.Touch(DomainNav, DomainMessages, DomainData)
 }
 
 // DraftChat is the chat whose draft the message box of a thread shows: the thread,
@@ -160,6 +162,7 @@ func (s *AppState) EditQueued(threadID, itemID string) {
 		chat := editChat(threadID, itemID, editID)
 		s.setQueuedEdit(hubID, threadID, chat)
 		s.editDrafts().Put(hubID, chat, ComposerDraft{Text: text, Links: links})
+		s.Touch(DomainNav, DomainMessages, DomainData)
 	})
 }
 
@@ -223,6 +226,7 @@ func (s *AppState) endQueuedEdit(threadID, action, written, text string) {
 		if !left.Empty() {
 			drafts.AddToThread(hubID, threadID, left)
 		}
+		s.Touch(DomainNav, DomainMessages, DomainData)
 		s.noteQueued(hubID, threadID, itemID, res.Item)
 		switch {
 		case !lost:
