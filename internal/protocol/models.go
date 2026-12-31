@@ -854,6 +854,7 @@ type GitStatus struct {
 	HeadSHA      string   `json:"headSha,omitempty"`
 	Ahead        int      `json:"ahead"`
 	Behind       int      `json:"behind"`
+	Unpushed     int      `json:"unpushed,omitempty"` // commits that no remote branch of it has
 	Clean        bool     `json:"clean"`
 	Staged       []string `json:"staged,omitempty"`
 	Modified     []string `json:"modified,omitempty"`

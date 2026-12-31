@@ -205,6 +205,7 @@ func (r *Runner) Status(ctx context.Context, dir string) (protocol.GitStatus, er
 		WorktreePath: topLevel,
 	}
 
+	tracked := false // its upstream exists
 	records := bytes.Split(out, []byte{0})
 	for i := 0; i < len(records); i++ {
 		rec := string(records[i])
@@ -227,6 +228,7 @@ func (r *Runner) Status(ctx context.Context, dir string) (protocol.GitStatus, er
 		case strings.HasPrefix(rec, "# branch.ab "):
 			ab := strings.Fields(strings.TrimPrefix(rec, "# branch.ab "))
 			if len(ab) >= 2 {
+				tracked = true
 				st.Ahead, _ = strconv.Atoi(strings.TrimPrefix(ab[0], "+"))
 				st.Behind, _ = strconv.Atoi(strings.TrimPrefix(ab[1], "-"))
 			}
@@ -271,6 +273,12 @@ func (r *Runner) Status(ctx context.Context, dir string) (protocol.GitStatus, er
 		}
 	}
 
+	switch {
+	case st.Upstream != "" && tracked:
+		st.Unpushed = st.Ahead
+	case st.HeadSHA != "":
+		st.Unpushed = r.unpushed(ctx, topLevel)
+	}
 	st.Clean = len(st.Staged) == 0 && len(st.Modified) == 0 && len(st.Untracked) == 0 && len(st.Conflicted) == 0
 
 	// Compute diff stat for tracked changes against HEAD (or index when unborn).
