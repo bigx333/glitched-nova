@@ -238,11 +238,22 @@ func TestFilesOfAThread(t *testing.T) {
 
 // A link in a reply opens the file at its line, and an image in the lightbox. A
 // Markdown file links to files next to it.
+// CHAT-34. Follow a link in the reply itself.
 func TestFileLinks(t *testing.T) {
 	_, st, sh, tt := filesPhone(t)
 	open := func(dest string) { sh.MarkdownOpts.OnLink(dest); advanceFrames(tt, 200*time.Millisecond) }
 
-	open("internal/ui/row.go#L120")
+	st.ActiveMessages["th-1"] = []protocol.Message{{
+		ID: "link", ThreadID: "th-1", Role: agent, Status: "complete", Text: "See [the row](internal/ui/row.go#L120).",
+	}}
+	st.TouchThreadMessages("th-1")
+	tt.Frame()
+	link, ok := tt.AccessByRole(ui.RoleLink, "the row")
+	if !ok {
+		t.Fatal("no file link in the reply")
+	}
+	tapRect(tt, link.Bounds)
+	settle(tt)
 	if at := sh.shownFile(); at != (fileAt{thread: "th-1", path: "internal/ui/row.go", file: true, line: 120}) {
 		t.Fatalf("opened %+v", at)
 	}
