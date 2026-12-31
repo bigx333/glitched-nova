@@ -794,6 +794,7 @@ func New(cfg Config) (*Server, error) {
 		poolOpts.DisableUsagePolling = true
 	}
 	poolOpts.OnUsage = s.poolUsageChanged
+	poolOpts.OnServed = engine.PoolServed
 	s.pool, err = accountpool.NewService(poolOpts)
 	if err != nil {
 		if ownsStore {

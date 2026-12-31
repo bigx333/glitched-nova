@@ -2,7 +2,10 @@ package orchestrator
 
 import (
 	"context"
+	"strings"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"glitched-nova/internal/daemon/provider"
@@ -50,4 +53,97 @@ func TestNoticeIsSaidOnceInAThread(t *testing.T) {
 			t.Fatalf("thread %s:%s", title, describeMessages(msgs))
 		}
 	}
+}
+
+func TestConcurrentPoolSwitchesStayInOrder(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		st := openTestStore(t)
+		th, err := st.CreateThread(t.Context(), protocol.ThreadCreateParams{Title: "Chat", ProviderID: provider.MockDriverID, ModelID: "mock-fast"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		as := &activeSession{
+			threadID: th.ID, activeRunID: "run", providerID: provider.MockDriverID,
+			providerSessionID: "session", poolSignature: "pooled:mock",
+		}
+		// Pause the first writer at the message timestamp, after it has
+		// recorded the switch. Let the reply from the shared pool race it.
+		resume := make(chan struct{})
+		var ticks atomic.Int32
+		e := &Engine{
+			store: st, hub: NewEventPubSub(0), sessions: map[string]*activeSession{th.ID: as},
+			nowFn: func() time.Time {
+				if ticks.Add(1) == 2 {
+					<-resume
+				}
+				return time.Now()
+			},
+		}
+		defer e.hub.Close()
+		e.PoolServed(as.providerID, as.providerSessionID, true)
+		go e.PoolServed(as.providerID, as.providerSessionID, false)
+		synctest.Wait()
+		go e.PoolServed(as.providerID, as.providerSessionID, true)
+		synctest.Wait()
+		close(resume)
+		synctest.Wait()
+		page, err := st.ListMessages(t.Context(), protocol.MessageListParams{ThreadID: th.ID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		msgs := page.Messages
+		if len(msgs) != 2 || !strings.Contains(msgs[0].Text, "this machine's own accounts") || !strings.HasPrefix(msgs[1].Text, "Shared accounts are available") {
+			t.Fatalf("pool notices out of order: %s", describeMessages(msgs))
+		}
+	})
+}
+
+// A brief return mustn't hide a lasting switch.
+func TestPoolNoticeAfterFlapping(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e, st, mock := newMockEngine(t, provider.MockTurnScript{WaitUntilStopped: true})
+		e.SetAccountPoolRouter(&fakePoolRouter{signature: "pooled:mock"})
+		ctx := t.Context()
+		th, err := st.CreateThread(ctx, protocol.ThreadCreateParams{Title: "Chat", ProviderID: provider.MockDriverID, ModelID: "mock-fast"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.SendMessage(ctx, "", protocol.MessageSendParams{ThreadID: th.ID, Text: "go"}); err != nil {
+			t.Fatal(err)
+		}
+		waitUntil(t, 5*time.Second, func() bool {
+			s := mock.Sessions()
+			return len(s) == 1 && len(s[0].SentTurns()) == 1
+		}, "no turn")
+		id := mock.Sessions()[0].ProviderSessionID()
+		served := func(shared bool) { e.PoolServed(provider.MockDriverID, id, shared) }
+		served(true)
+		e.PoolServed("other", id, false)
+		served(false)
+		served(true)
+		served(false)
+		served(false)
+		time.Sleep(6 * time.Second)
+		synctest.Wait()
+		// This time the turn ends before the delay runs out.
+		served(true)
+		served(false)
+		if err := e.StopThread(ctx, "", protocol.ThreadStopParams{ThreadID: th.ID}); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		page, err := st.ListMessages(ctx, protocol.MessageListParams{ThreadID: th.ID, Limit: 50})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var notices []string
+		for _, m := range page.Messages {
+			if protocol.IsNotice(m) {
+				notices = append(notices, m.Text)
+			}
+		}
+		if len(notices) != 5 || notices[0] != notices[2] || notices[0] != notices[4] || !strings.Contains(notices[0], "this machine's own accounts") {
+			t.Fatalf("after the switch settled: %q", notices)
+		}
+	})
 }
