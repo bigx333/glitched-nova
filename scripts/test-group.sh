@@ -18,21 +18,31 @@ set -euo pipefail
 repo=bigx333/glitched-nova
 branch="ci/group-$1"
 shift
-result=error main="" commit="" tree="" main_now="" run="" pushing=""
+result=error main="" commit="" tree="" main_now="" run="" pushing="" starting=""
 say() { echo "test-group: $*" >&2; }
 die() { say "$@"; exit 1; }
 remote() { git ls-remote origin "$1" | cut -f1; } # the commit of a ref, "" without one
+
+# Cancel the run if it may still be going.
+stop() {
+  local i
+  for i in 1 2 3 4 5; do # GitHub can take some seconds to list a new run.
+    [[ -z "${run}" ]] || break
+    [[ "${i}" == 1 ]] || sleep 3
+    run="$(gh run list -R "${repo}" --commit "${commit}" --json databaseId -q '.[0].databaseId // ""')"
+  done
+  [[ -n "${run}" ]] && gh run cancel "${run}" -R "${repo}" >/dev/null 2>&1 && return
+  [[ -n "${run}" && "$(gh run view "${run}" -R "${repo}" --json status -q .status)" == completed ]] && return
+  say "a run may still be going: https://github.com/${repo}/actions/${run:+runs/${run}}"
+}
 
 finish() {
   local status=$?
   trap '' INT TERM HUP
   set +e
   if [[ -n "${pushing}" ]]; then
-    if [[ "${result}" == error ]]; then # The run may still be going, or not be known yet.
-      [[ -n "${run}" ]] || run="$(gh run list -R "${repo}" --commit "${commit}" --json databaseId -q '.[0].databaseId // ""')"
-      [[ -z "${run}" ]] || gh run cancel "${run}" -R "${repo}" >/dev/null 2>&1
-    fi
-    # Only if it is ours: it has our commit.
+    [[ -z "${starting}" || "${result}" != error ]] || stop
+    # Only if it is ours: no other has our commit.
     local there
     if ! there="$(remote "refs/heads/${branch}")" ||
       { [[ "${there}" == "${commit}" ]] && ! git push -q --force-with-lease="refs/heads/${branch}:${commit}" origin ":refs/heads/${branch}"; }; then
@@ -55,6 +65,7 @@ main="$(remote refs/heads/main)"
 git fetch -q origin "${main}"
 echo "main    ${main}"
 merged="${main}" mac=""
+unique="${RANDOM}${RANDOM}-$$" # So that no other group has the same commit.
 for arg in "$@"; do
   [[ "${arg}" =~ ^([0-9]+)@([0-9a-f]{40})$ ]] || die "${arg} isn't like 833@<the 40 digits of its approved commit>"
   pr="${BASH_REMATCH[1]}" want="${BASH_REMATCH[2]}"
@@ -66,7 +77,7 @@ for arg in "$@"; do
     result=conflict
     die "#${pr} conflicts with main or with a pull request before it:"$'\n'"$(tail -n +2 <<<"${out}")"
   fi
-  merged="$(git commit-tree "${out}" -p "${merged}" -p "${want}" -m "Test #${pr} in ${branch}")"
+  merged="$(git commit-tree "${out}" -p "${merged}" -p "${want}" -m "Test #${pr} in ${branch} (${unique})")"
   echo "#${pr}    ${want}"
   label="$(gh pr view "${pr}" -R "${repo}" --json labels -q 'any(.labels[]; .name == "test on mac")')"
   if [[ "${label}" == true ]]; then
@@ -86,6 +97,7 @@ fi
 pushing=1
 # The empty lease refuses a branch that is there already.
 git push -q --force-with-lease="refs/heads/${branch}:" origin "${commit}:refs/heads/${branch}" || die "${branch} couldn't be pushed"
+starting=1
 url="$(gh workflow run ci.yml -R "${repo}" --ref "${branch}")"
 run="$(grep -oE '[0-9]+$' <<<"${url}")" || die "gh didn't name the run that it started"
 echo "run     ${url}"
@@ -102,37 +114,57 @@ done
 # characters that could change the terminal.
 log() { gh run view "${run}" -R "${repo}" --job "$1" "$2" | awk '{ sub(/^[^\t]*\t[^\t]*\t[^ ]* ?/, ""); print }' | LC_ALL=C tr -d '\000-\010\013-\037'; }
 
-# What citest says: the first lines of each failed test, then the summary without its table.
+# What citest says: the first and last lines of each failed test's output, then the
+# summary without its table.
 digest() {
   awk '
-    /^### (All packages ran|Failed): / { summary = 1; print "" }
+    function flush(i) {
+      for (i = 1; i <= n; i++) {
+        if (i <= 12 || i > n - 6) print "  " lines[i]
+        else if (i == 13) print "  ... " n - 18 " more lines"
+      }
+      n = 0
+    }
+    /^### (All packages ran|Failed): / { flush(); summary = 1; print "" }
     summary && /^\|/ { exit }
     summary { if ($0 != "") print; next }
     /^##### / {
-      left = NF == 2 && shown[$2] || ++n > 20 ? 0 : 15 # a package after its tests says nothing new
+      flush()
+      show = !(NF == 2 && shown[$2]) && ++blocks <= 20 # a package after its tests says nothing new
       shown[$2] = 1
-      if (left) print "\n" $0
+      if (show) print "\n" $0
       next
     }
-    left > 0 && !/^=== / { print "  " $0; left-- }'
+    show && $0 != "" && !/^=== / { lines[++n] = $0 }'
 }
 
-jobs="$(gh run view "${run}" -R "${repo}" --json jobs -q '.jobs[] | "\(.databaseId) \(.conclusion) \(.name)"')"
-while read -r id conclusion name; do
-  [[ "${conclusion}" == success ]] || printf '\n%s: %s\n' "${name}" "${conclusion}"
+jobs="$(gh run view "${run}" -R "${repo}" --json jobs -q '.jobs[] | "\(.databaseId)|\(.conclusion)|\(.name)|\([.steps[] | select(.conclusion == "failure").name] | join(", "))"')"
+green=1 complete=""
+while IFS="|" read -r id conclusion name step; do
+  if [[ "${conclusion}" != success ]]; then
+    green=""
+    printf '\n%s: %s%s\n' "${name}" "${conclusion}" "${step:+ (${step})}"
+  fi
   said=""
   if [[ "${name}" == "Test summary" ]]; then
     said="$(log "${id}" --log | digest)" || true
     echo "${said}"
+    [[ "${conclusion}" != success || "${said}" != *"### All packages ran: "* ]] || complete=1
   fi
-  # The summary has what failed in the parts of the test.
-  if [[ "${conclusion}" == failure && "${name}" != "Test "[0-9]* && "${said}" != *"### "* ]]; then
+  # For the step "Test", the summary has what failed.
+  if [[ "${conclusion}" == failure && "${step}" != Test && "${said}" != *"### "* ]]; then
     log "${id}" --log-failed | tail -n 25 | sed 's/^/  /' || true
   fi
 done <<<"${jobs}"
 
 case "${state}" in
-  "completed success "*) result=passed ;;
+  "completed success "*)
+    if [[ -n "${green}" && -n "${complete}" ]]; then
+      result=passed
+    else
+      say "the run succeeded, but not all of its jobs ran, or its summary can't be read"
+    fi
+    ;;
   "completed failure "*) result=failed ;;
   *) say "the run ended without a result: ${state}" ;;
 esac
