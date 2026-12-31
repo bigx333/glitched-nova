@@ -17,8 +17,9 @@ import (
 // sendWait is a message that the user sent while its files uploaded. It stays
 // the draft of its chat until they are there.
 type sendWait struct {
-	threadID, text string
-	delivery       string // "steer", "queue", or "" for what the setting says then
+	threadID string
+	text     string // the draft as it was sent
+	delivery string // "steer", "queue", or "" for what the setting says then
 }
 
 // waits reports whether the draft that shows was sent already.
@@ -57,6 +58,9 @@ func (s *Shell) sendWaited(st *state.AppState) {
 		if hub, _, _ := strings.Cut(chat, " "); st.HubSwitching || hub != "" && hub != st.ActiveHub.ID {
 			continue // until the user is back on its hub
 		}
+		if _, ok := chatThread(st, w.threadID); w.threadID != "" && !ok && !st.ThreadDeleted(w.threadID) {
+			continue // until the hub has listed it
+		}
 		files := s.filesOf(chat)
 		failed := slices.ContainsFunc(files, func(f DraftFile) bool { return f.Err != "" })
 		if !failed && slices.ContainsFunc(files, DraftFile.waiting) {
@@ -83,15 +87,15 @@ func (s *Shell) sendUnseen(st *state.AppState, chat string, w *sendWait, files [
 	}
 	th, ok := chatThread(st, w.threadID)
 	if !ok {
-		st.PushToast(state.ToastWarning, "Message not sent", "Its chat isn't loaded. The message is still there.")
 		return
 	}
-	provID, modelID, effort, speed, perm, hostID, _ := activeComposerConfig(st, s, th)
+	// s has the picks of the chat that shows.
+	provID, modelID, effort, speed, perm, hostID, _ := activeComposerConfig(st, new(Shell), th)
 	links, linked := linksOf(st, w.threadID, hostID, files)
 	if !linked || filesBlocked(st, files, provID, hostID) {
 		return
 	}
-	text := w.text
+	text := strings.TrimSpace(w.text)
 	if prompt, ok := thread.CommandPrompt(text, thread.SlashCommands(st, w.threadID)); ok {
 		text = prompt
 	}
@@ -109,7 +113,7 @@ func (s *Shell) sendUnseen(st *state.AppState, chat string, w *sendWait, files [
 // watchSendWait takes a message back once the user edits it.
 func (s *Shell) watchSendWait() {
 	ui.Watch(s.draftTextSig.Get, func(text, _ string) {
-		if w := s.sendWaits[s.DraftChat]; w != nil && strings.TrimSpace(text) != w.text {
+		if w := s.sendWaits[s.DraftChat]; w != nil && text != w.text {
 			s.cancelSendWait(s.DraftChat)
 		}
 	})

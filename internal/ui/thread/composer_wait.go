@@ -12,14 +12,10 @@ import (
 	"glitched-nova/internal/ui/theme"
 )
 
-// uploadDone ends one of the uploads for the draft at place.
-func (cs *composerState) uploadDone(st *state.AppState, place *draftPlace, attached bool) {
-	u := cs.uploads.Peek()
-	if place != nil {
-		place.uploads--
-		u = st.DraftUploads(place.hub, place.chat)
-	}
-	if u.Done(attached) {
+// uploadDone ends one of a draft's uploads.
+func (cs *composerState) uploadDone(st *state.AppState, u *state.DraftUploads, attached bool) {
+	u = st.UploadsNow(u)
+	if u.Done(attached && (u.Chat == "" || u.Hub == st.ActiveHub.Key())) {
 		st.PushToast(state.ToastError, "Message not sent", "A file could not be uploaded. The message is still in its chat.")
 	}
 }
@@ -50,7 +46,7 @@ func (cs *composerState) watchSendWait(st *state.AppState, threadID string, send
 		u.SendBy(cs, cs.sendWaiting)
 	}
 	ui.Watch(cs.Draft.Get, func(text, _ string) {
-		if u := cs.uploads.Peek(); u.Waits.Peek() && strings.TrimSpace(text) != u.Text {
+		if u := cs.uploads.Peek(); u.Waits.Peek() && text != u.Text {
 			u.Cancel()
 		}
 	})
@@ -85,13 +81,15 @@ func (cs *composerState) sendUnseen(st *state.AppState, threadID, text, delivery
 	if st.ThreadDeleted(threadID) {
 		return
 	}
-	links, files := cs.LinkedThreads.Peek(), cs.Attachments.Peek()
+	settings, links, files := cs, cs.LinkedThreads.Peek(), cs.Attachments.Peek()
 	if cs.gone {
 		d := st.Draft(cs.place.chat)
 		links, files = d.Links, composerFiles(d.Files)
+		settings = newComposerStateFor(st, threadID) // as they are by now
 	}
+	text = strings.TrimSpace(text)
 	if slices.ContainsFunc(files, func(a composerAttachment) bool { return isImageMIME(a.MimeType) }) {
-		if reason := composerImagesUnsupported(st, cs, threadID); reason != "" {
+		if reason := composerImagesUnsupported(st, settings, threadID); reason != "" {
 			st.PushToast(state.ToastWarning, "Message not sent", reason+". The message is still in its chat.")
 			return
 		}
@@ -101,7 +99,7 @@ func (cs *composerState) sendUnseen(st *state.AppState, threadID, text, delivery
 	}
 	th, ok := st.FindThread(threadID)
 	running := ok && (th.Status == protocol.ThreadStatusWorking || th.ActiveRunID != "")
-	sendThreadMessage(st, cs, threadID, protocol.ComposeMessageWithLinkedThreads(text, links), files, running, delivery)
+	sendThreadMessage(st, settings, threadID, protocol.ComposeMessageWithLinkedThreads(text, links), files, running, delivery)
 	if cs.gone {
 		st.SetDraft(cs.place.hub, cs.place.chat, state.ComposerDraft{})
 		return

@@ -101,8 +101,8 @@ func TestComposerEnterWithPendingUploadsWaitsForThem(t *testing.T) {
 				t.Fatalf("it doesn't say that it waits: %q", tt.Texts())
 			}
 
-			cs.uploadDone(st, nil, true)
-			cs.uploadDone(st, nil, true) // nothing is left to send
+			cs.uploadDone(st, cs.uploads.Peek(), true)
+			cs.uploadDone(st, cs.uploads.Peek(), true) // nothing is left to send
 			tt.Frame()
 			if len(*sent) != 1 || (*sent)[0] != "hello there" {
 				t.Fatalf("expected one send once uploads finished, sent %q", *sent)

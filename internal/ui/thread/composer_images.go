@@ -95,13 +95,9 @@ func queueUpload(st *state.AppState, cs *composerState, up queuedUpload) {
 	if cs == nil {
 		return
 	}
-	up.hubEpoch, up.place = st.HubEpoch(), cs.place
+	up.hubEpoch, up.draft = st.HubEpoch(), cs.uploads.Peek()
 	cs.uploadQueue = append(cs.uploadQueue, up)
-	if up.place != nil {
-		up.place.uploads++
-	}
-	pending := cs.uploads.Peek().Pending
-	pending.Set(pending.Peek() + 1)
+	up.draft.Pending.Set(up.draft.Pending.Peek() + 1)
 	if !cs.uploadRunning {
 		startNextUpload(st, cs)
 	}
@@ -113,7 +109,7 @@ func startNextUpload(st *state.AppState, cs *composerState) {
 		dropped := cs.uploadQueue[0]
 		dropped.paste(st, cs)
 		cs.uploadQueue = cs.uploadQueue[1:]
-		cs.uploadDone(st, dropped.place, false)
+		cs.uploadDone(st, dropped.draft, false)
 	}
 	if len(cs.uploadQueue) == 0 {
 		cs.uploadRunning = false
@@ -122,11 +118,11 @@ func startNextUpload(st *state.AppState, cs *composerState) {
 	next := cs.uploadQueue[0]
 	cs.uploadQueue = cs.uploadQueue[1:]
 	cs.uploadRunning = true
-	uploadLocalFile(st, cs, next.threadID, next.path, next.place, func(attached bool) {
+	uploadLocalFile(st, cs, next.threadID, next.path, next.draft, func(attached bool) {
 		if !attached {
 			next.paste(st, cs)
 		}
-		cs.uploadDone(st, next.place, attached && next.hubEpoch == st.HubEpoch() && (next.place == nil || next.place.hub == st.ActiveHub.Key()))
+		cs.uploadDone(st, next.draft, attached && next.hubEpoch == st.HubEpoch())
 		startNextUpload(st, cs)
 	})
 }
@@ -135,8 +131,8 @@ type queuedUpload struct {
 	threadID string
 	path     string
 	hubEpoch uint64
-	place    *draftPlace
-	text     string // of a paste, which is pasted after all if the upload fails
+	draft    *state.DraftUploads // that it is for
+	text     string              // of a paste, which is pasted after all if the upload fails
 	// Where it was pasted, in that version of the draft.
 	anchor, caret int
 	version       uint64
@@ -148,8 +144,8 @@ func (u queuedUpload) paste(st *state.AppState, cs *composerState) {
 	if u.text == "" {
 		return
 	}
-	if cs.left(st, u.place) {
-		st.AddToDraft(u.place.hub, u.place.chat, state.ComposerDraft{Text: u.text})
+	if draft := st.UploadsNow(u.draft); cs.left(st, draft) {
+		st.AddToDraft(draft.Hub, draft.Chat, state.ComposerDraft{Text: u.text})
 		return
 	}
 	d := cs.editor.document(cs.Draft.Peek())

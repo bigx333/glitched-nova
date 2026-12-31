@@ -1366,7 +1366,7 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 			return false
 		}
 		if composerUploadsPending(cs) {
-			cs.waitToSend(trimmed, delivery)
+			cs.waitToSend(raw, delivery)
 			return opts.ThreadID != "" && cs.place != nil // It goes without this view.
 		}
 		if submitBlocked() {
@@ -2563,9 +2563,9 @@ func readAttachmentFile(st *state.AppState, cs *composerState, threadID, rawPath
 	return fullPath, filename, mimeType, data, nil
 }
 
-// uploadLocalFile reads one file and uploads it for the draft at place, calling done exactly once
+// uploadLocalFile reads one file and uploads it for a draft, calling done exactly once
 // when it has finished, failed or been rejected, with whether the draft has it.
-func uploadLocalFile(st *state.AppState, cs *composerState, threadID, rawPath string, place *draftPlace, done func(attached bool)) {
+func uploadLocalFile(st *state.AppState, cs *composerState, threadID, rawPath string, draft *state.DraftUploads, done func(attached bool)) {
 	async, ok := false, false
 	defer func() {
 		if !async {
@@ -2609,7 +2609,7 @@ func uploadLocalFile(st *state.AppState, cs *composerState, threadID, rawPath st
 			if uerr == nil && strings.TrimSpace(uploaded.ID) == "" {
 				uerr = errors.New("backend returned empty attachment ID")
 			}
-			if st.HubEpoch() != hubEpoch && (uerr != nil || place == nil) {
+			if st.HubEpoch() != hubEpoch && (uerr != nil || draft.Chat == "") {
 				return
 			}
 			if uerr != nil {
@@ -2620,7 +2620,7 @@ func uploadLocalFile(st *state.AppState, cs *composerState, threadID, rawPath st
 			attached.Filename = cmp.Or(uploaded.Filename, filename)
 			attached.MimeType = cmp.Or(uploaded.MimeType, mimeType)
 			attached.Size = cmp.Or(uploaded.Size, attached.Size)
-			cs.attach(st, place, attached)
+			cs.attach(st, draft, attached)
 			ok = true
 		})
 	}
@@ -2640,7 +2640,7 @@ func uploadLocalFile(st *state.AppState, cs *composerState, threadID, rawPath st
 	default:
 		// Offline fallback when no upload-capable backend is wired.
 		attached.ID = fmt.Sprintf("local-att-%d", time.Now().UnixNano())
-		cs.attach(st, place, attached)
+		cs.attach(st, draft, attached)
 		ok = true
 	}
 }

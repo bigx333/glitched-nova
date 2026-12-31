@@ -2,6 +2,7 @@ package state
 
 import (
 	"cmp"
+	"strings"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -10,9 +11,12 @@ import (
 // them. It outlives the composer that began them: the draft stays where it is
 // until they end, and then goes once.
 type DraftUploads struct {
+	Hub, Chat string // whose draft it is by now; none if it isn't kept
+	joined    *DraftUploads
+
 	Pending *ui.Signal[int]  // queued or in flight
 	Waits   *ui.Signal[bool] // The user sent it already.
-	Text    string           // as it was sent; another text is no longer what the user sent
+	Text    string           // the draft as it was sent; another text is no longer what the user sent
 	// Delivery is "steer", "queue", or "" for what the setting says then.
 	Delivery string
 
@@ -34,12 +38,42 @@ func (s *AppState) DraftUploads(hubID, chat string) *DraftUploads {
 			s.draftUploads = make(map[string]*DraftUploads)
 		}
 		u = NewDraftUploads()
+		u.Hub, u.Chat, _ = strings.Cut(key, " ")
 		s.draftUploads[key] = u
 	}
 	return u
 }
 
-// Wait sends the draft, whose text is text, once its uploads have ended.
+// UploadsNow are the uploads that u, those of a draft, are part of by now.
+func (s *AppState) UploadsNow(u *DraftUploads) *DraftUploads {
+	if u.Chat == "" {
+		return u // The draft isn't kept.
+	}
+	s.moveDrafts()
+	for u.joined != nil {
+		u = u.joined
+	}
+	return u
+}
+
+// MoveDraftUploads has u go along with its draft, which goes to chat, and
+// returns the uploads of the draft there.
+func (s *AppState) MoveDraftUploads(u *DraftUploads, chat string) *DraftUploads {
+	u = s.UploadsNow(u)
+	delete(s.draftUploads, DraftKey(u.Hub, u.Chat))
+	there := s.DraftUploads(u.Hub, chat)
+	u.join(there)
+	return there
+}
+
+func (u *DraftUploads) join(there *DraftUploads) {
+	there.Pending.Set(there.Pending.Peek() + u.Pending.Peek())
+	u.Pending.Set(0)
+	u.Cancel()
+	u.joined = there
+}
+
+// Wait sends the draft, which holds text, once its uploads have ended.
 func (u *DraftUploads) Wait(text, delivery string) {
 	u.Text, u.Delivery = text, delivery
 	u.Waits.Set(true)

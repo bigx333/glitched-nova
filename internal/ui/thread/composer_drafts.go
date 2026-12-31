@@ -10,13 +10,11 @@ import (
 	"glitched-nova/internal/ui/state"
 )
 
-// draftPlace is the chat whose draft a composer shows. An upload keeps the one
-// it was started in, so its file ends up there wherever the composer is by then.
+// draftPlace is the chat whose draft a composer shows.
 type draftPlace struct {
 	hub, chat string
 	host      string // that New thread was to run on, as last looked at
 	scratch   bool   // The user chose to work without a project.
-	uploads   int    // for it, by this composer
 }
 
 // draftMove says what becomes of the draft as New thread goes to another project.
@@ -149,15 +147,15 @@ func withPreviews(c *ui.Context, st *state.AppState, atts []composerAttachment) 
 	return atts
 }
 
-// left reports whether the composer doesn't show the draft at place any more.
-func (cs *composerState) left(st *state.AppState, place *draftPlace) bool {
-	return place != nil && (cs.gone || place != cs.place || place.hub != st.ActiveHub.Key())
+// left reports whether the composer doesn't show the draft of u any more.
+func (cs *composerState) left(st *state.AppState, u *state.DraftUploads) bool {
+	return u.Chat != "" && (cs.gone || u != cs.uploads.Peek() || u.Hub != st.ActiveHub.Key())
 }
 
 // attach adds an uploaded file to the draft that it was picked for.
-func (cs *composerState) attach(st *state.AppState, place *draftPlace, a composerAttachment) {
-	if cs.left(st, place) {
-		st.AddToDraft(place.hub, place.chat, state.ComposerDraft{Files: []protocol.Attachment{a.file()}})
+func (cs *composerState) attach(st *state.AppState, u *state.DraftUploads, a composerAttachment) {
+	if u = st.UploadsNow(u); cs.left(st, u) {
+		st.AddToDraft(u.Hub, u.Chat, state.ComposerDraft{Files: []protocol.Attachment{a.file()}})
 		return
 	}
 	cs.Attachments.Update(func(prev []composerAttachment) []composerAttachment {
@@ -199,13 +197,8 @@ func (cs *composerState) moveDraft(st *state.AppState, how draftMove) {
 	}
 	d := ui.Untrack(cs.unsent)
 	st.SetDraft(from.hub, from.chat, state.ComposerDraft{})
-	// The files on their way go along.
-	left := cs.uploads.Peek().Pending
-	left.Set(left.Peek() - from.uploads)
 	from.chat = to
-	cs.goTo(st, from)
-	pending := cs.uploads.Peek().Pending
-	pending.Set(pending.Peek() + from.uploads)
+	cs.uploads.Set(st.MoveDraftUploads(cs.uploads.Peek(), to)) // The files on their way go along.
 	if !there.Empty() {
 		d = state.JoinComposerDrafts(there, d)
 		cs.loadDraft(d)

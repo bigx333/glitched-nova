@@ -915,10 +915,11 @@ func sendMobileMessage(
 	hostID, projectID string,
 	busyDelivery string,
 ) {
-	text := strings.TrimSpace(s.draftTextSig.Peek())
-	if text == "" {
-		text = strings.TrimSpace(s.DraftText)
+	draft := s.draftTextSig.Peek()
+	if strings.TrimSpace(draft) == "" {
+		draft = s.DraftText
 	}
+	text := strings.TrimSpace(draft)
 	if text == "" && len(s.shownFiles()) == 0 || st == nil || st.Backend == nil || state.IsPendingLaunchID(threadID) {
 		return
 	}
@@ -946,7 +947,7 @@ func sendMobileMessage(
 		return
 	}
 	if slices.ContainsFunc(s.shownFiles(), DraftFile.waiting) {
-		s.waitToSend(&sendWait{threadID: threadID, text: text, delivery: busyDelivery})
+		s.waitToSend(&sendWait{threadID: threadID, text: draft, delivery: busyDelivery})
 		return
 	}
 	if prompt, ok := thread.CommandPrompt(text, thread.SlashCommands(st, threadID)); ok {

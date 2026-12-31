@@ -120,21 +120,76 @@ func TestPhoneNewThreadThatWaitsStaysADraftOnceLeft(t *testing.T) {
 	}
 }
 
-// What the user changes meanwhile counts, except how it was sent.
+// What the user changes meanwhile counts, except how it was sent. The settings
+// of the chat that shows are not those of the message.
 func TestPhoneMessageThatWaitsGoesWithTheSettingsOfThen(t *testing.T) {
+	for _, unseen := range []bool{false, true} {
+		be, st, sh, tt, _ := pickPhone(t, "th-1", "notes.txt")
+		changeChat(st, tt, func() {
+			st.Threads[0].Status, st.Threads[0].ActiveRunID = protocol.ThreadStatusWorking, "run-1"
+			for i := range st.Providers {
+				st.Providers[i].Capabilities.SteerInFlight = true
+				for j := range st.Providers[i].Models {
+					st.Providers[i].Models[j].Speeds = []protocol.ModelSpeed{protocol.ModelSpeedFast}
+				}
+			}
+		})
+		typeDraft(tt, sh, "Look")
+		st.Connection = state.ConnReconnecting
+		pickFrom(t, tt, "Files")
+		sendMobileMessage(st, sh, "th-1", "claude", "before", "", "", "", "", "", "queue")
+		sendMobileMessage(st, sh, "th-1", "claude", "before", "", "", "", "", "", "steer")
+		th, _ := st.FindThread("th-1")
+		now := *th
+		now.ModelID, now.Speed = "after", protocol.ModelSpeedStandard
+		st.UpsertThread(now)
+		if unseen {
+			sh.startNewThread(st)
+			sh.DraftSpeed = protocol.ModelSpeedFast
+		}
+		st.Connection = state.ConnConnected
+		sh.uploadNext(st)
+		if len(be.sent) != 1 || be.sent[0].ModelID != "after" || be.sent[0].Delivery != "queue" || be.sent[0].Speed != protocol.ModelSpeedStandard {
+			t.Errorf("unseen %v: sent %+v", unseen, be.sent)
+		}
+	}
+}
+
+func TestPhoneNewLineTakesAWaitingMessageBack(t *testing.T) {
 	be, st, sh, tt, _ := pickPhone(t, "th-1", "notes.txt")
 	typeDraft(tt, sh, "Look")
 	st.Connection = state.ConnReconnecting
 	pickFrom(t, tt, "Files")
-	sendMobileMessage(st, sh, "th-1", "claude", "before", "", "", "", "", "", "queue")
-	sendMobileMessage(st, sh, "th-1", "claude", "before", "", "", "", "", "", "")
-	th, _ := st.FindThread("th-1")
-	now := *th
-	now.ProviderID, now.ModelID, now.Status = "claude", "claude-after", protocol.ThreadStatusWorking
-	st.UpsertThread(now)
+	tapByLabel(t, tt, "Send message")
+	sh.setDraftText("Look\n")
+	tt.Frame()
 	st.Connection = state.ConnConnected
 	sh.uploadNext(st)
-	if len(be.sent) != 1 || be.sent[0].ModelID != "claude-after" || be.sent[0].Delivery != "queue" {
+	if len(be.sent) != 0 || sh.waits() {
+		t.Errorf("sent %+v, waits %v", be.sent, sh.waits())
+	}
+}
+
+// After a hub comes back its chats are listed later than an upload may end.
+func TestPhoneMessageWaitsForItsChatToBeListed(t *testing.T) {
+	be, st, sh, tt, _ := pickPhone(t, "th-1", "notes.txt")
+	typeDraft(tt, sh, "Look")
+	st.Connection = state.ConnReconnecting
+	pickFrom(t, tt, "Files")
+	tapByLabel(t, tt, "Send message")
+	sh.startNewThread(st)
+	tt.Frame()
+	listed := st.Threads
+	st.Threads = nil
+	st.Connection = state.ConnConnected
+	sh.uploadNext(st)
+	if len(be.uploads) != 1 || len(be.sent) != 0 {
+		t.Fatalf("uploaded %d, sent %+v", len(be.uploads), be.sent)
+	}
+	st.Threads = listed
+	st.Touch(state.DomainThreads)
+	tt.Frame()
+	if len(be.sent) != 1 || len(be.sent[0].AttachmentIDs) != 1 {
 		t.Errorf("sent %+v", be.sent)
 	}
 }

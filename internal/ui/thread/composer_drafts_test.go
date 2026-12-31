@@ -438,17 +438,58 @@ func TestAMessageSentDuringAnUploadGoesOnceAfterIt(t *testing.T) {
 }
 
 func TestAnEditTakesAWaitingMessageBack(t *testing.T) {
+	for name, tc := range map[string]struct {
+		edit func(a *draftApp)
+		text string
+	}{
+		"more text":  {func(a *draftApp) { a.write(" at this") }, "Look at this"},
+		"a new line": {func(a *draftApp) { a.write(""); a.Key(ui.Shift, ui.KeyEnter) }, "Look"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := openDraftApp(t, nil, true)
+			a.open("th-1")
+			a.write("Look")
+			a.backend.during = func() {
+				if err := a.Click("Send"); err != nil {
+					t.Error(err)
+				}
+				a.Frame()
+				if !a.HasText("Sends when the upload is done") {
+					t.Error("it doesn't wait")
+				}
+				tc.edit(a)
+				a.Frame()
+			}
+			a.upload("notes.txt")
+			if d := a.st.Draft("th-1"); len(a.backend.sentMessages) != 0 || strings.TrimSpace(d.Text) != tc.text || len(d.Files) != 1 {
+				t.Errorf("sent %+v, draft %+v", a.backend.sentMessages, d)
+			}
+		})
+	}
+}
+
+// Another client may change the chat while it doesn't show.
+func TestAMessageThatWaitsUnseenGoesWithTheModelOfThen(t *testing.T) {
 	a := openDraftApp(t, nil, true)
+	th, _ := a.st.FindThread("th-1")
+	set := func(model string) {
+		now := *th
+		now.ProviderID, now.ModelID = "claude", model
+		a.st.UpsertThread(now)
+	}
+	set("before")
 	a.open("th-1")
 	a.write("Look")
 	a.backend.during = func() {
-		_ = a.Click("Send")
-		a.write(" at this")
-		a.Frame()
+		if err := a.Click("Send"); err != nil {
+			t.Error(err)
+		}
+		a.open("th-2")
+		set("after")
 	}
 	a.upload("notes.txt")
-	if d := a.st.Draft("th-1"); len(a.backend.sentMessages) != 0 || d.Text != "Look at this" || len(d.Files) != 1 {
-		t.Errorf("sent %+v, draft %+v", a.backend.sentMessages, d)
+	if m := a.backend.sentMessages; len(m) != 1 || m[0].ModelID != "after" {
+		t.Errorf("sent %+v", m)
 	}
 }
 
@@ -474,7 +515,8 @@ func TestAFileRemovedTakesAWaitingMessageBack(t *testing.T) {
 // The upload stays with the draft it is for, and so does the wait for it.
 func TestANewThreadThatWaitsStaysADraftInAnotherProject(t *testing.T) {
 	for name, tc := range map[string]struct {
-		beta   string // its draft
+		beta   string            // its draft
+		before func(a *draftApp) // it goes to that project
 		during func(a *draftApp)
 		file   string // the project whose draft has the file, or that it started in
 		starts bool
@@ -489,6 +531,10 @@ func TestANewThreadThatWaitsStaysADraftInAnotherProject(t *testing.T) {
 			a.pickProject("Beta", "Alpha")
 			a.start()
 		}, file: "p-a", starts: true},
+		"opened again, and the draft goes along": {before: func(a *draftApp) {
+			a.open("th-1")
+			a.open("")
+		}, during: func(a *draftApp) { a.start() }, file: "p-b", starts: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			a := openDraftApp(t, nil, true)
@@ -499,6 +545,9 @@ func TestANewThreadThatWaitsStaysADraftInAnotherProject(t *testing.T) {
 			a.write("Look")
 			a.backend.during = func() {
 				a.start()
+				if tc.before != nil {
+					tc.before(a)
+				}
 				a.pickProject("Alpha", "Beta")
 				if a.HasText("Sends when the upload is done") {
 					t.Error("it waits in the other project")
