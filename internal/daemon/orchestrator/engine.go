@@ -1751,21 +1751,26 @@ func (e *Engine) startTurnLocked(
 		},
 	}
 
-	// Trigger smart local heuristic title generation on the first user turn
-	// unless the user already assigned a non-placeholder custom title.
-	if shouldAutoTitle(thread.Title) && strings.TrimSpace(p.Text) != "" {
+	// A thread without a title gets one from its first message, at once so that no
+	// client shows it without. The effect then has a model write a better one.
+	if title := PromptTitle(p.Text); title != "" && untitled(thread) {
+		projections = append(projections, sqlite.Statement{
+			SQL:  `UPDATE threads SET title = ? WHERE id = ? AND title = ? AND title_custom = 0`,
+			Args: []any{title, thread.ID, thread.Title},
+		})
 		titlePayload, _ := json.Marshal(titleGenerateEffectPayload{
 			ThreadID: thread.ID,
 			Prompt:   p.Text,
 		})
-		effects = append(effects, store.EffectInput{
+		// First: the turn's own effect takes until its agent has started.
+		effects = append([]store.EffectInput{{
 			ThreadID:    thread.ID,
 			Kind:        EffectThreadTitleGenerate,
 			Payload:     titlePayload,
 			ReplaySafe:  true,
 			MaxAttempts: 3,
 			AvailableAt: now,
-		})
+		}}, effects...)
 	}
 
 	msgHint := protocol.HintEvent{
@@ -6362,37 +6367,6 @@ func (e *Engine) runCheckpointCapture(ctx context.Context, p checkpointCaptureEf
 			Cause:        "turn",
 			DirtyPaths:   changedPaths,
 		},
-	})
-	return nil
-}
-
-func (e *Engine) runTitleGenerate(ctx context.Context, p titleGenerateEffectPayload) error {
-	thread, err := e.store.GetThread(ctx, p.ThreadID)
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			return nil
-		}
-		return err
-	}
-	if !shouldAutoTitle(thread.Title) {
-		return nil
-	}
-	title := GenerateLocalTitle(p.Prompt)
-	if title == "" {
-		return nil
-	}
-	custom := false
-	updated, err := e.store.UpdateThread(ctx, protocol.ThreadUpdateParams{
-		ID:          thread.ID,
-		Title:       &title,
-		TitleCustom: &custom,
-	})
-	if err != nil {
-		return err
-	}
-	e.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, updated.ID, protocol.HintScopes{
-		ProjectID: updated.ProjectID,
-		ThreadID:  updated.ID,
 	})
 	return nil
 }

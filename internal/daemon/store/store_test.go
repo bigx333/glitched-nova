@@ -827,6 +827,9 @@ func TestProjectsReposSetupsEnvVarsWorktrees(t *testing.T) {
 	if err != nil || resolved["API_KEY"] != "proj-secret" || resolved["MODE"] != "fast" {
 		t.Fatalf("ResolveEnvVars = %+v, err=%v", resolved, err)
 	}
+	if plain, err := s.PlainEnvVars(ctx, proj.ID, "thr_1"); err != nil || len(plain) != 1 || plain["MODE"] != "fast" {
+		t.Fatalf("PlainEnvVars = %+v, err=%v", plain, err)
+	}
 
 	// Worktrees CRUD + archive/restore.
 	wt, err := s.UpsertWorktree(ctx, protocol.Worktree{
