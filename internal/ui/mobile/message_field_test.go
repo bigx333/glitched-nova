@@ -13,6 +13,14 @@ import (
 	"glitched-nova/internal/ui/state"
 )
 
+func wantPhoneMessage(t *testing.T, tt *ui.Tester, want string) {
+	t.Helper()
+	tt.Frame()
+	if field, ok := tt.AccessNamed("Message"); !ok || field.Value != want {
+		t.Fatalf("Message found %v, value %q, want %q", ok, field.Value, want)
+	}
+}
+
 // COMP-02, COMP-05. Typing continues through the end of a turn. On a
 // phone Return adds a line, and the Send button sends both lines.
 func TestPhoneTurnEndsWhileTyping(t *testing.T) {
@@ -115,12 +123,12 @@ func TestPhoneModelChangeKeepsTheDraftAndTheOtherChatsModel(t *testing.T) {
 	phoneSettings()[0].pick(t, st, sh, tt, false) // Model B
 	back(tt)
 	findRect(t, tt, "Model Model B · Low")
-	wantDraft(t, tt, sh, "after picking B", "Check the logs")
+	wantPhoneMessage(t, tt, "Check the logs")
 	sh.openThread(st, other.ID)
-	wantDraft(t, tt, sh, "other chat", "")
+	wantPhoneMessage(t, tt, "")
 	findRect(t, tt, original)
 	sh.openThread(st, "th-1")
-	wantDraft(t, tt, sh, "back", "Check the logs")
+	wantPhoneMessage(t, tt, "Check the logs")
 	tapByLabel(t, tt, "Send message")
 	if len(be.sent) != 1 || be.sent[0].ModelID != "b" || be.sent[0].Text != "Check the logs" {
 		t.Fatalf("sent %+v", be.sent)
@@ -142,11 +150,11 @@ func TestPhoneRetriesTheFileWithoutReplacingTheDraft(t *testing.T) {
 	be.refuse = &refusal{protocol.MethodMessageSend, protocol.NewRPCError(protocol.ErrCodePrecondition, "disk full", false)}
 	st.SetConnection(state.ConnConnected)
 	st.ShowThreads(st.Threads)
-	wantDraft(t, tt, sh, "after refusal", "A different task")
+	wantPhoneMessage(t, tt, "A different task")
 	be.refuse = nil
 	tapByLabel(t, tt, "Send again: Read this")
 	if len(be.uploads) != 1 || len(be.sent) != 2 || be.sent[1].Text != "Read this" || !slices.Equal(be.sent[1].AttachmentIDs, []string{be.uploads[0].ID}) {
 		t.Fatalf("sent %+v", be.sent)
 	}
-	wantDraft(t, tt, sh, "after retry", "A different task")
+	wantPhoneMessage(t, tt, "A different task")
 }
