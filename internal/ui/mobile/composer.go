@@ -188,7 +188,7 @@ func renderTouchComposer(
 	// otherDeliveryFn is the way a message would not go now, or "" when there
 	// is one way only.
 	otherDeliveryFn := func() string {
-		if !workingFn() || !canSteerFn() {
+		if !workingFn() || !canSteerFn() || st.EditedQueued(threadID) != "" {
 			return ""
 		}
 		if st.BusyDelivery(true) == "steer" {
@@ -215,6 +215,7 @@ func renderTouchComposer(
 
 			renderMobileUnsent(st, s, threadID, sendAgain)
 			s.renderMobileQueue(st, threadID)
+			renderQueuedEdit(st, threadID)
 			ui.Box() // for the gap below the last one, if there is one
 		})
 
@@ -253,6 +254,9 @@ func renderTouchComposer(
 						}
 						return "Setting up environment…"
 					}
+					if st.Track(state.DomainNav); st.EditedQueued(threadID) != "" {
+						return "Message"
+					}
 					if workingFn() {
 						if st.BusyDelivery(canSteerFn()) == "steer" {
 							return "Steer the agent…"
@@ -288,6 +292,10 @@ func renderTouchComposer(
 					mygostyle.TextColor(func() mygostyle.Color { return theme.Current().Text }),
 					mygostyle.PlaceholderColor(func() mygostyle.Color { return theme.Current().TextMuted }),
 				).Label("Message")
+				if s.typeNew && threadID == "" {
+					s.typeNew = false
+					ui.Current().Post(func() { input.Focus() })
+				}
 				ui.Watch(func() float32 { return input.Size().Get().Width }, func(w, _ float32) { inputW.Set(max(w-12-2, 0)) }) // its padding
 				field.TextRanges(func() (out []ui.TextRange) {
 					chip := theme.Current().Tone(theme.ToneAccent)
@@ -601,6 +609,11 @@ func (s *Shell) renderMobileQueue(st *state.AppState, threadID string) {
 		st.TrackThreadMessages(threadID)
 		return st.QueuedFollowUps(threadID)
 	}
+	paused := func() bool {
+		_ = st.Track(state.DomainThreads)
+		_ = queued()
+		return st.QueuePaused(threadID)
+	}
 	waiting := func() []protocol.QueuedMessage {
 		_ = st.Track(state.DomainData)
 		st.TrackThreadMessages(threadID)
@@ -621,16 +634,57 @@ func (s *Shell) renderMobileQueue(st *state.AppState, threadID string) {
 		return m
 	})
 	renderWaitingMessages(st, threadID, "mobile-queue", queued, func() string {
-		return fmt.Sprintf("Queued for after this turn (%d)", len(queued()))
-	}, nil, func(qm protocol.QueuedMessage) waitingMessage {
-		return waitingMessage{
-			id: qm.ID, text: qm.Text, files: qm.Attachments, icon: "clock",
-			send: "Send now", onSend: func() {
+		if n := len(queued()); paused() {
+			return fmt.Sprintf("Queued (%d)", n)
+		} else {
+			return fmt.Sprintf("Queued for after this turn (%d)", n)
+		}
+	}, func() string {
+		if paused() {
+			return state.QueuePausedNote
+		}
+		return ""
+	}, func(qm protocol.QueuedMessage) waitingMessage {
+		here := st.EditedQueued(threadID) == qm.ID
+		row := waitingMessage{id: qm.ID, text: qm.Text, files: qm.Attachments, icon: "clock"}
+		if qm.EditID != "" {
+			row.note = state.EditedNote(here)
+		} else {
+			row.send, row.onSend = "Send now", func() {
 				st.SendQueuedNow(threadID, qm)
 				s.ChatScroll.ScrollTo(0, math.MaxFloat32)
-			},
-			drop: "Cancel queued message", onDrop: func() { st.CancelQueued(threadID, qm.ID) },
+			}
 		}
+		if !here { // Otherwise its actions are at the message box.
+			row.drop, row.onDrop = "Cancel queued message", func() { st.CancelQueued(threadID, qm.ID) }
+		}
+		if st.CanEditQueued(threadID, qm) {
+			row.onEdit = func() { st.EditQueued(threadID, qm.ID) }
+		}
+		return row
+	})
+}
+
+// renderQueuedEdit says that the message box has a queued message, and takes it
+// back to the chat's own draft.
+func renderQueuedEdit(st *state.AppState, threadID string) {
+	ui.Show(func() bool {
+		_ = st.Track(state.DomainNav)
+		return threadID != "" && st.EditedQueued(threadID) != ""
+	}, func() {
+		ui.Row().Key("mobile-queued-edit").
+			Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(0, 10), mygostyle.Gap(6), mygostyle.Align(mygostyle.Center), mygostyle.NoShrink(true)).
+			Children(func() {
+				theme.Icon("square.and.pencil", 14, mygostyle.Palette.TextMuted).Style(mygostyle.NoShrink(true))
+				LabelBind(Meta, func() string {
+					st.TrackThreadMessages(threadID)
+					return st.EditingTitle(threadID)
+				}, mygostyle.Palette.TextMuted).Style(mygostyle.MaxLines(2), mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0))
+				Button("mobile-queued-edit-cancel", ButtonSpec{Variant: ButtonGhost, Compact: true, Label: "Cancel edit"}).OnClick(func() {
+					mygo.Haptics.Selection()
+					st.CancelQueuedEdit(threadID)
+				})
+			})
 	})
 }
 
@@ -698,11 +752,11 @@ func renderWaitingMessages[T any](st *state.AppState, threadID, key string, item
 				ui.ScrollView().Key(key+"-scroll").Style(mygostyle.Width(mygostyle.Fill), mygostyle.MaxHeight(2.5*HitMin), mygostyle.NoShrink(true)).Children(func() {
 					ui.For(items, func(it T) string {
 						m := row(it)
-						return m.id + m.send + m.drop + m.note + fmt.Sprint(m.onEdit != nil)
+						return m.id + m.send + m.drop + m.note + m.text + fmt.Sprint(m.onEdit != nil)
 					}, func(it T) {
 						m := row(it)
 						text := thread.MessagePreview(m.text, m.files)
-						ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(6), mygostyle.Align(mygostyle.Center), mygostyle.NoShrink(true)).Children(func() {
+						ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.MinHeight(HitMin), mygostyle.Gap(6), mygostyle.Align(mygostyle.Center), mygostyle.NoShrink(true)).Children(func() {
 							lines := 1
 							if images := imagesOf(m.files); len(images) > 0 {
 								lines = 2 // beside the picture there is little width, and room for them
@@ -713,12 +767,6 @@ func renderWaitingMessages[T any](st *state.AppState, threadID, key string, item
 							}
 							Label(Meta, text, mygostyle.Color{}).
 								Style(mygostyle.TextColor(func() mygostyle.Color { return theme.Current().TextSecondary }), mygostyle.MaxLines(lines), mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.MinWidth(0))
-							if m.send != "" {
-								Button("qsend-"+m.id, ButtonSpec{Variant: ButtonGhost, Compact: true, Label: m.send, AccessLabel: m.send + ": " + text}).OnClick(func() {
-									mygo.Haptics.Light()
-									m.onSend()
-								})
-							}
 							if m.note != "" {
 								Label(Meta, m.note, mygostyle.Palette.TextMuted).Style(mygostyle.SingleLine(true), mygostyle.NoShrink(true))
 							}
@@ -728,10 +776,18 @@ func renderWaitingMessages[T any](st *state.AppState, threadID, key string, item
 									m.onEdit()
 								})
 							}
-							Button("qcancel-"+m.id, ButtonSpec{Variant: ButtonGhost, Compact: true, Icon: "xmark", AccessLabel: m.drop + ": " + text}).OnClick(func() {
-								mygo.Haptics.Selection()
-								m.onDrop()
-							})
+							if m.send != "" {
+								Button("qsend-"+m.id, ButtonSpec{Variant: ButtonGhost, Compact: true, Label: m.send, AccessLabel: m.send + ": " + text}).OnClick(func() {
+									mygo.Haptics.Light()
+									m.onSend()
+								})
+							}
+							if m.onDrop != nil {
+								Button("qcancel-"+m.id, ButtonSpec{Variant: ButtonGhost, Compact: true, Icon: "xmark", AccessLabel: m.drop + ": " + text}).OnClick(func() {
+									mygo.Haptics.Selection()
+									m.onDrop()
+								})
+							}
 						})
 					})
 				})
@@ -751,10 +807,17 @@ func renderActionButton(st *state.AppState, s *Shell, threadID string, workingFn
 	c := ui.Current()
 	draftedFn := func() bool {
 		_ = s.track()
-		return strings.TrimSpace(s.draftTextSig.Get()) != "" || len(s.shownFiles()) > 0
+		return strings.TrimSpace(s.draftTextSig.Get()) != "" || len(s.shownFiles()) > 0 || st.EditKeepsFiles(threadID)
+	}
+	editsFn := func() bool {
+		_ = st.Track(state.DomainNav)
+		return threadID != "" && st.EditedQueued(threadID) != ""
 	}
 	canSendFn := func() bool {
 		_ = st.Track(state.DomainThreads, state.DomainData)
+		if editsFn() {
+			return draftedFn() && !st.SavingQueuedEdit(threadID)
+		}
 		return draftedFn() && !s.waits() && st.PendingLaunch(threadID) == nil && !st.StartingTurn(threadID) && (threadID != "" || !s.checkingProject(st))
 	}
 	stopFn := func() bool { return !draftedFn() && workingFn() }
@@ -819,6 +882,9 @@ func renderActionButton(st *state.AppState, s *Shell, threadID string, workingFn
 	btn.Label(func() string {
 		if stopFn() {
 			return "Stop run"
+		}
+		if editsFn() {
+			return "Save to queue"
 		}
 		return "Send message"
 	}).
@@ -1003,7 +1069,18 @@ func sendMobileMessage(
 		draft = s.DraftText
 	}
 	text := strings.TrimSpace(draft)
-	if text == "" && len(s.shownFiles()) == 0 || st == nil || st.Backend == nil || state.IsPendingLaunchID(threadID) {
+	if st == nil || text == "" && len(s.shownFiles()) == 0 && !st.EditKeepsFiles(threadID) || st.Backend == nil || state.IsPendingLaunchID(threadID) {
+		return
+	}
+	if threadID != "" && st.EditedQueued(threadID) != "" {
+		links, ok := s.draftLinks(st, threadID, hostID)
+		if !ok {
+			return
+		}
+		if prompt, ok := thread.CommandPrompt(text, thread.SlashCommands(st, threadID)); ok {
+			text = prompt
+		}
+		st.SaveQueuedEdit(threadID, draft, protocol.ComposeMessageWithLinkedThreads(text, links))
 		return
 	}
 	if thread.PlanWaits(st, threadID, text) {

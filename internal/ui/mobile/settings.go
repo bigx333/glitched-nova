@@ -56,7 +56,7 @@ func (s *Shell) settingsKit(st *state.AppState) *pages.PhoneKit {
 		OnLink:   s.MarkdownOpts.OnLink,
 		UseHub:   func(e state.MachineEntry) { s.useHub(st, e) },
 		NewThread: func(hostID string) {
-			s.startNewThread(st)
+			s.chooseNewThread(st)
 			s.DraftHostID = st.NormalizeLaunchHostID(hostID)
 			s.touch()
 		},

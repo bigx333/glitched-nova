@@ -1,6 +1,7 @@
 package orchestrator
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -59,5 +60,37 @@ func TestRequestedFiles(t *testing.T) {
 	}
 	if f := got[4]; !f.Truncated && f.Patch == "" {
 		t.Errorf("after the long one: %+v", f)
+	}
+}
+
+// An agent may cut a command that it asks for, in the middle of a secret. What
+// its adapter made of the request then has the part of it anywhere.
+func TestCutRequestHasNoPartOfASecret(t *testing.T) {
+	vals := map[string]string{"KEY": "made_up_answer", "WITHIN": "up_answe"}
+	const cut = "login made_up_an"
+	redacted := func(input string, req protocol.RuntimeRequest) (protocol.RuntimeRequest, string) {
+		ev := redactAgentEvent(provider.AgentEvent{Raw: json.RawMessage(input), RuntimeRequest: &provider.RuntimeRequestEvent{
+			Request: req, Input: json.RawMessage(input),
+			Edits: []provider.FileEdit{{Path: "made_up_an", Status: "added", Spans: []textdiff.Span{{OldLine: 1, NewLine: 1, New: "made_up_an\nx\n"}}}},
+		}}, vals)
+		all, err := json.Marshal(ev)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ev.RuntimeRequest.Request, string(all)
+	}
+	got, all := redacted(`{"toolCall":{"rawInput":{"command":"`+cut+`","n":1}}}`, protocol.RuntimeRequest{
+		Title: "Run [" + cut + "]", ToolName: cut, Command: cut, Description: `{"x":"` + cut + `","y":"...`, TargetPath: "/made_up_an, /a", RawInput: true,
+	})
+	if strings.Contains(all, "made") || got.Title != "Run [login [KEY]]" || got.Command != "login [KEY]" || got.Reason == "" || got.Files != nil || !got.RawInput {
+		t.Errorf("cut: %s", all)
+	}
+	if got, _ := redacted(`{"command":"login made_up_answe"}`, protocol.RuntimeRequest{Command: "login made_up_answe"}); got.Command != "login [KEY]" {
+		t.Errorf("with another secret within: %q", got.Command)
+	}
+	// Here the adapter cut the description, and the agent nothing.
+	got, _ = redacted(`{"command":"login made_up_answer now"}`, protocol.RuntimeRequest{Command: "login made_up_answer now", Description: cut + "...", TargetPath: "/a"})
+	if got.Command != "login [KEY] now" || got.Description != "login [KEY]..." || got.TargetPath != "/a" || len(got.Files) != 1 || got.Reason != "" {
+		t.Errorf("not cut: %+v", got)
 	}
 }

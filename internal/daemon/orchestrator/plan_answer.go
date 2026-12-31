@@ -141,6 +141,9 @@ func (e *Engine) publishToolActivity(ctx context.Context, runID string, it proto
 			Error:       it.Error,
 			DurationMs:  it.DurationMs,
 			TouchedPath: it.TouchedPaths,
+			MessageID:   it.MessageID,
+			Place:       it.Place,
+			ParentID:    it.ParentID,
 			Meta:        it.Meta,
 		},
 	})

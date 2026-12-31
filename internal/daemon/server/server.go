@@ -925,6 +925,11 @@ func (s *Server) Start(ctx context.Context) error {
 		s.mu.Unlock()
 		return fmt.Errorf("crash recovery: %w", err)
 	}
+	if !s.onManagedSandbox() { // Nobody restarts Nova there, or sees it do so.
+		if err := s.engine.HoldQueues(ctx); err != nil {
+			slog.Warn("hold the queued messages", "error", err)
+		}
+	}
 	if err := s.store.SettleCrewLinks(ctx); err != nil {
 		if s.lock != nil {
 			_ = s.lock.Unlock()

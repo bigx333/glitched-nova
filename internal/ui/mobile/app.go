@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"net/url"
 	"path/filepath"
@@ -25,12 +26,12 @@ import (
 
 	"glitched-nova/internal/client"
 	"glitched-nova/internal/protocol"
-	"glitched-nova/internal/ui/markdown"
 	"glitched-nova/internal/ui/chat"
+	"glitched-nova/internal/ui/markdown"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
-	"glitched-nova/internal/ui/threads"
 	"glitched-nova/internal/ui/thread"
+	"glitched-nova/internal/ui/threads"
 	"glitched-nova/internal/ui/visuals"
 )
 
@@ -94,6 +95,7 @@ type Shell struct {
 	DraftChat               string            // whose draft it is, see syncDraft
 	Drafts                  map[string]string // the text of the other chats' drafts
 	ComposerEl              ui.Element
+	typeNew                 bool // the composer of a new thread is to get the keyboard as it shows
 	mentions                thread.MentionSearch
 	chips                   thread.MentionChips
 	sendWaits               map[string]*sendWait    // by DraftChat
@@ -128,7 +130,6 @@ type Shell struct {
 	markdownColors theme.Overrides
 	markdownRev    *ui.Signal[int]
 
-
 	// Interactive takeover card drafts & collapsible timeline items (never persisted).
 	ClarifySelected map[string]map[string]bool
 	ClarifyOther    map[string]*string
@@ -152,6 +153,7 @@ type Shell struct {
 	SearchQuery    string
 	ActivityBucket string // "" / "inbox" | "working" | "snoozed" | "settled"
 	InboxScroll    *ui.ScrollState
+	beside         func() bool // The Inbox is beside the chat, as on a tablet.
 	Refreshing     *ui.Signal[bool]
 
 	issues     *issuesUI
@@ -775,6 +777,8 @@ func RootView(st *state.AppState, s *Shell) ui.Element {
 		return s.currentPlace(st)
 	}, func(_, _ place) { s.followPlace(st) })
 	st.OnThreadGone = func(id string) { s.forgetThread(st, id) }
+	st.EditDrafts = s.editDrafts(st)
+	st.ResumeQueuedEdits(append(slices.Collect(maps.Keys(s.Drafts)), s.DraftChat))
 	st.AddToNewThread = func(d state.ComposerDraft) func() {
 		s.addToDraft(st, "", d)
 		return func() { s.startNewThread(st) }
@@ -852,29 +856,41 @@ func RootView(st *state.AppState, s *Shell) ui.Element {
 		return s.ActiveThreadID != "" || s.ComposingNew
 	})
 
+	s.beside = ui.NewMemo(func() bool {
+		return c.Size().Get().Width >= besideMin && isConnected.Get() &&
+			(pushedChat.Get() || s.activeTabSig.Get() == TabChat && s.issues.open.Get() == "")
+	}).Get
+
+	screen := func() {
+		ui.Show(isConnected, func() {
+			ui.Show(pushedChat, func() {
+				renderPushedThreadScreen(st, s)
+			}, func() {
+				ui.DynamicOn(func() string {
+					id := s.issues.open.Get()
+					_ = st.Track(state.DomainData)
+					if iss := st.IssueByRef(id); iss != nil {
+						return iss.ID // A link may have named its code.
+					}
+					return id
+				}, func(id string) {
+					if id != "" {
+						renderIssueScreen(st, s, id)
+					} else {
+						renderTopLevelShell(st, s)
+					}
+				})
+			})
+		}, func() {
+			renderOnboarding(st, s)
+		})
+	}
 	root.Children(func() {
 		hub(func() {
-			ui.Show(isConnected, func() {
-				ui.Show(pushedChat, func() {
-					renderPushedThreadScreen(st, s)
-				}, func() {
-					ui.DynamicOn(func() string {
-						id := s.issues.open.Get()
-						_ = st.Track(state.DomainData)
-						if iss := st.IssueByRef(id); iss != nil {
-							return iss.ID // A link may have named its code.
-						}
-						return id
-					}, func(id string) {
-						if id != "" {
-							renderIssueScreen(st, s, id)
-						} else {
-							renderTopLevelShell(st, s)
-						}
-					})
-				})
-			}, func() {
-				renderOnboarding(st, s)
+			ui.Row().Key("mobile-panes").Style(style.Width(style.Fill), style.Grow(1), style.Basis(0), style.MinHeight(0)).Children(func() {
+				ui.Show(s.beside, func() { renderInboxBeside(st, s) })
+				// The chat stays as it is when the list comes or goes.
+				ui.Column().Key("mobile-main").Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Height(style.Fill)).Children(screen)
 			})
 		})
 		renderMobileToast(st, s)
@@ -926,7 +942,7 @@ func renderPushedThreadScreen(st *state.AppState, s *Shell) {
 		return "New thread"
 	}
 
-	navBar("mobile-pushed-header", titleFn, func() {
+	navBar("mobile-pushed-header", s.mainWidth(), titleFn, func() {
 		backButton(st, s, "mobile-back-btn")
 	}, func(func() float32) {
 		// The machine is in the row under the composer.
@@ -972,13 +988,23 @@ func renderTopLevelShell(st *state.AppState, s *Shell) {
 	onPage := func() bool { return s.shownPage() != PageRef{} }
 
 	// What the title and the trailing controls leave of the bar.
-	bar, trailing := ui.Current().Size(), ui.NewSignal(float32(0))
+	barWidth, trailing := s.mainWidth(), ui.NewSignal(float32(0))
 	usageRoom := func() float32 {
-		return bar.Get().Width - 2*(navPad+navGap) - navTextWidth(NavTitle, tabTitles[TabAgents]) - trailing.Get()
+		return barWidth() - 2*(navPad+navGap) - navTextWidth(NavTitle, titleFn()) - trailing.Get()
 	}
-	navBar("mobile-top-header", titleFn, func() {
+	// The Inbox has the app's logo until an account reports its limits.
+	usageShown := func() bool {
+		switch s.activeTabSig.Get() {
+		case TabAgents:
+			return true
+		case TabInbox:
+			return usageReported(st)
+		}
+		return false
+	}
+	navBar("mobile-top-header", barWidth, titleFn, func() {
 		ui.Show(func() bool { return s.chatOnTab(st) }, func() {
-			ui.DynamicOn(func() bool { return bar.Get().Width < 360 }, func(narrow bool) {
+			ui.DynamicOn(func() bool { return barWidth() < 360 }, func(narrow bool) {
 				label := "New"
 				if narrow {
 					label = ""
@@ -997,7 +1023,7 @@ func renderTopLevelShell(st *state.AppState, s *Shell) {
 			})
 		}, func() {
 			ui.Show(onPage, func() { backButton(st, s, "mobile-page-back") }, func() {
-				ui.Show(func() bool { return s.activeTabSig.Get() == TabAgents }, func() { renderUsageButton(st, s, usageRoom) }, func() {
+				ui.Show(usageShown, func() { renderUsageButton(st, s, usageRoom) }, func() {
 					ui.Row().Key("mobile-header-logo").Style(style.Width(HitMin), style.Height(HitMin), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
 						theme.AppLogo(24)
 					})
@@ -1006,7 +1032,7 @@ func renderTopLevelShell(st *state.AppState, s *Shell) {
 		})
 	}, func(func() float32) {
 		row := ui.Row().Key("mobile-top-trailing").Style(style.Align(style.Center)).Children(func() {
-				renderMobileCLIUpdateIcon(st, s)
+			renderMobileCLIUpdateIcon(st, s)
 			// A page's title needs the room.
 			ui.Show(func() bool { return !onPage() }, func() {
 				renderHubStatusPill(st, s)
@@ -1069,17 +1095,16 @@ func navTextWidth(s TextStyle, text string) float32 {
 // toward the content. A title that fits is centered on the screen; a longer
 // one takes the room between the slots, on two smaller lines. trailing gets how
 // much room the title leaves over, which is negative if it doesn't fit on one
-// line.
-func navBar(key string, title func() string, leading func(), trailing func(spare func() float32)) {
-	c := ui.Current()
+// line. width is that of the bar.
+func navBar(key string, width func() float32, title func() string, leading func(), trailing func(spare func() float32)) {
 	ui.Column().Key(key).Style(style.Width(style.Fill), style.Background(func() style.Color { return theme.Current().Panel }), style.NoShrink(true)).Role(ui.RoleGroup).Children(func() {
 		var left, right, lead, trail ui.Element
 		spare := func() float32 {
-			return c.Size().Get().Width - 2*(navPad+navGap) - navTextWidth(NavTitle, title()) - lead.Size().Get().Width - trail.Size().Get().Width
+			return width() - 2*(navPad+navGap) - navTextWidth(NavTitle, title()) - lead.Size().Get().Width - trail.Size().Get().Width
 		}
 		sideMin := func() float32 {
 			titleW := navTextWidth(NavTitle, title())
-			barW := c.Size().Get().Width
+			barW := width()
 			side := max(lead.Size().Get().Width, trail.Size().Get().Width)
 			if side > 0 && 2*(side+navPad+navGap)+titleW <= barW {
 				return side
@@ -2313,6 +2338,13 @@ func (s *Shell) takeSettings(st *state.AppState, threadID string) {
 		}
 		s.DraftProjectID = th.ProjectID // none, for a chat without a project
 	}
+}
+
+// chooseNewThread is startNewThread for a button that says so: the user is about to
+// type, so the keyboard comes up.
+func (s *Shell) chooseNewThread(st *state.AppState) {
+	s.typeNew = true
+	s.startNewThread(st)
 }
 
 func (s *Shell) startNewThread(st *state.AppState) {

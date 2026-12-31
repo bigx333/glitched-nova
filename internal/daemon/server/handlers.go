@@ -294,6 +294,7 @@ func (s *Server) routeRPC(ctx context.Context, req protocol.Request) (any, error
 		protocol.MethodMessageQueueList,
 		protocol.MethodMessageQueueCancel,
 		protocol.MethodMessageQueueNow,
+		protocol.MethodMessageQueueEdit,
 		protocol.MethodMessageInterruptSteer:
 		return s.handleMessageRPC(ctx, req)
 

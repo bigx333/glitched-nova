@@ -340,6 +340,14 @@ func Conflicts(pr *protocol.PullRequest) string {
 	return ""
 }
 
+// FailedChecks is such as "2 checks failed" for an open pull request, or "".
+func FailedChecks(pr *protocol.PullRequest) string {
+	if n := SummarizeChecks(pr.Checks).Failed; n > 0 && IsOpen(pr) {
+		return protocol.CountOf(n, "check") + " failed"
+	}
+	return ""
+}
+
 // Group is the pull requests of one state.
 type Group struct {
 	Key, Title string

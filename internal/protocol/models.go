@@ -480,6 +480,10 @@ type Thread struct {
 	LastRunLimit *RunLimit `json:"lastRunLimit,omitempty"`
 	// LastRunStartedAt is when that run began.
 	LastRunStartedAt *time.Time `json:"lastRunStartedAt,omitempty"`
+	// Retry is set while the agent's provider doesn't answer and is asked again.
+	Retry *ProviderRetry `json:"retry,omitempty"`
+	// Background is the work that the agent waits for after its turn.
+	Background []BackgroundTask `json:"background,omitempty"`
 	// WaitingMessage says that the thread has a message that its agent hasn't got.
 	WaitingMessage MessageWait `json:"waitingMessage,omitempty"`
 	// AsksCaptain is set while the last that a crew thread told its Captain is a
@@ -514,6 +518,27 @@ type Thread struct {
 	ArchivedAt      *time.Time      `json:"archivedAt,omitempty"`
 	CreatedAt       time.Time       `json:"createdAt"`
 	UpdatedAt       time.Time       `json:"updatedAt"`
+}
+
+// ToStore returns the thread without what is so only right now, and which its
+// machine tells with every answer.
+func (t Thread) ToStore() Thread {
+	t.Retry, t.Background = nil, nil
+	return t
+}
+
+// ProviderRetry says that an agent asks its provider again, as that didn't answer.
+type ProviderRetry struct {
+	Attempt int `json:"attempt,omitempty"`
+	Of      int `json:"of,omitempty"`     // how many there are at most
+	Status  int `json:"status,omitempty"` // of the failed answer, as HTTP has it, or 0 without one
+}
+
+// BackgroundTask is something that an agent started and that runs on after its
+// turn. Its name can be empty.
+type BackgroundTask struct {
+	Name      string    `json:"name,omitempty"`
+	StartedAt time.Time `json:"startedAt"`
 }
 
 // TokenUsage records token counts and estimated USD cost for a run or turn.
@@ -616,6 +641,7 @@ type Message struct {
 	CutOff          bool             `json:"cutOff,omitempty"` // Aborted because Nova restarted, not by the user.
 	Text            string           `json:"text"`
 	Reasoning       string           `json:"reasoning,omitempty"`
+	Thoughts        []Thought        `json:"thoughts,omitempty"` // Where the blocks of Reasoning belong; none if they come first.
 	Parts           []ContentPart    `json:"parts,omitempty"`
 	Attachments     []Attachment     `json:"attachments,omitempty"`
 	ParentMessageID string           `json:"parentMessageId,omitempty"`
@@ -637,6 +663,20 @@ type Message struct {
 	Actions []ReplyAction `json:"actions,omitempty"`
 }
 
+// Thought is a block of a message's reasoning. It goes on up to the next one's
+// At, or to the end.
+type Thought struct {
+	At   int `json:"at"`   // How many bytes of the reasoning come before it.
+	Text int `json:"text"` // How many bytes of the message's text came before it.
+}
+
+// Place is where in a message a call was made: after so many bytes of its text
+// and of its reasoning.
+type Place struct {
+	Text    int `json:"text"`
+	Thought int `json:"thought"`
+}
+
 // TurnItemKind classifies structured tool activity rows in a turn.
 type TurnItemKind string
 
@@ -650,6 +690,9 @@ const (
 	TurnItemMCPTool          TurnItemKind = "mcp_tool"
 	TurnItemWebSearch        TurnItemKind = "web_search"
 	TurnItemKindNotification TurnItemKind = "notification"
+	// What a subagent wrote and thought is in OutputPreview. ParentID is set.
+	TurnItemSubagentText    TurnItemKind = "subagent_text"
+	TurnItemSubagentThought TurnItemKind = "subagent_thought"
 )
 
 // TurnItemPhase tracks the live phase of a TurnItem.
@@ -664,6 +707,14 @@ const (
 
 // DeniedByUser is the Error of a tool call that the user refused without a word.
 const DeniedByUser = "Denied by user"
+
+// ToolStopped is the Error of a tool call that ended as its agent was stopped,
+// by the user or for a message that couldn't wait.
+const ToolStopped = "Stopped"
+
+// DeniedWithReason starts the Error of one that the user refused with a reason;
+// the user's words follow.
+const DeniedWithReason = DeniedByUser + ". The user's own words:"
 
 // TurnItem stores a render-only summary of a tool call, shell command, file
 // change, or subagent invocation. Full raw stdout/stderr lives in the per-thread
@@ -686,6 +737,8 @@ type TurnItem struct {
 	ExitCode      *int            `json:"exitCode,omitempty"`
 	DurationMs    int64           `json:"durationMs,omitempty"`
 	Error         string          `json:"error,omitempty"`
+	Place         *Place          `json:"place,omitempty"`    // In the message; nil if the hub didn't note it.
+	ParentID      string          `json:"parentId,omitempty"` // The item of the subagent whose work it is.
 	JournalOffset int64           `json:"journalOffset"`
 	JournalLength int64           `json:"journalLength,omitempty"`
 	Meta          json.RawMessage `json:"meta,omitempty"`
@@ -795,6 +848,8 @@ type RuntimeRequest struct {
 	// Files are the changes that a pending request asks for, as far as the
 	// agent program tells them.
 	Files      []RequestedFile           `json:"files,omitempty"`
+	// ProviderID is the agent that asks. The thread's can be another by now.
+	ProviderID string                    `json:"providerId,omitempty"`
 	Resolution *RuntimeRequestResolution `json:"resolution,omitempty"`
 	CreatedAt   time.Time                 `json:"createdAt"`
 	ResolvedAt  *time.Time                `json:"resolvedAt,omitempty"`
@@ -846,6 +901,14 @@ type QueuedMessage struct {
 	Position    int          `json:"position"`
 	CreatedAt   time.Time    `json:"createdAt"`
 	Error       string       `json:"error,omitempty"` // why a waiting message could not be delivered
+	// Held says that it was queued before Nova restarted, and that the user has to send
+	// it, or another message, before it goes out.
+	Held bool `json:"held,omitempty"`
+
+	// EditID names the edit that keeps the message from being sent.
+	EditID string `json:"editId,omitempty"`
+	// EditDue says that it would have been sent if it weren't for the edit.
+	EditDue bool `json:"-"`
 
 	// Settings is nil for a message that was sent without its own.
 	Settings *QueuedSettings `json:"-"`
@@ -1076,6 +1139,8 @@ type ProviderCapabilities struct {
 	EffortLevels      []string `json:"effortLevels,omitempty"`
 	NativePlanMode    bool     `json:"nativePlanMode"`
 	PromptSuggestions bool     `json:"promptSuggestions,omitempty"`
+	// DenyReason says that the agent gets the user's words with a denied permission.
+	DenyReason bool `json:"denyReason,omitempty"`
 }
 
 // ModelInfo describes one model exposed by a provider adapter.

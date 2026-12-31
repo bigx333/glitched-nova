@@ -43,10 +43,8 @@ func (s *Shell) expandFound(p chat.FindPart) func() {
 		key = "captain-bootstrap-" + p.Of
 	case timeline.KindSummaryCard:
 		key = "summary-" + p.Of
-	case timeline.KindAgentMessage:
-		if p.In == chat.FindThinking {
-			key = "reasoning-" + p.Of
-		}
+	case timeline.KindThinking:
+		key = "reasoning-" + p.Entry.Key
 	case timeline.KindNotificationCard:
 		if p.In == chat.FindText {
 			key = p.Of
@@ -76,11 +74,14 @@ func (s *Shell) expandFound(p chat.FindPart) func() {
 func foundRow(p chat.FindPart) string {
 	switch p.Entry.Kind {
 	case timeline.KindActivityCluster:
+		if len(p.Under) > 0 {
+			return "call-" + p.Under[0]
+		}
 		return "call-" + p.Of
 	case timeline.KindNotificationCard, timeline.KindPlan:
 		return p.Entry.Key
 	}
-	return messageRowKey(p.Of)
+	return entryRowKey(p.Of, p.Entry)
 }
 
 // renderChatFind is the search in the chat on screen, and its bar over the chat
@@ -97,9 +98,22 @@ func renderChatFind(st *state.AppState, s *Shell, threadID string, list func() *
 		_ = st.Track(state.DomainThreads, state.DomainData)
 		_ = st.TrackThreadMessages(threadID)
 		th, _ := chatThread(st, threadID)
-		return timeline.Build(st, threadID, th)
+		return timeline.Rows(st, threadID, th)
 	}
-	f.Row, f.Expand, f.List, f.Names = foundRow, s.expandFound, list, panes.ToolNames(st, threadID)
+	expand := func(p chat.FindPart) func() {
+		undo, turn := s.expandFound(p), p.Entry.Turn
+		folds := s.folds(threadID)
+		if turn == "" || ui.Untrack(func() bool { return folds.Open(turn) }) {
+			return undo
+		}
+		folds.Set(turn, true)
+		return func() {
+			if folds.Set(turn, false); undo != nil {
+				undo()
+			}
+		}
+	}
+	f.Row, f.Expand, f.List, f.Names = foundRow, expand, list, panes.ToolNames(st, threadID)
 	f.Watch()
 
 	ui.Show(f.Open.Get, func() {
@@ -140,6 +154,10 @@ func renderChatFind(st *state.AppState, s *Shell, threadID string, list func() *
 // renderFoundInCall shows the line of a call that the current match is in, if its
 // row cuts that off or doesn't have it. Only the call's sheet shows all of it.
 func renderFoundInCall(s *Shell, id, failed string) {
+	label := func(line func() string) ui.Element {
+		return LabelBind(Mono, line, style.Color{}).Style(style.SingleLine(true))
+	}
+	s.find.ExcerptUnder(id, label)
 	s.find.Excerpt(id, func(in string) int { // characters that the row has, at least
 		switch in {
 		case chat.FindTitle:
@@ -148,9 +166,7 @@ func renderFoundInCall(s *Shell, id, failed string) {
 			return errorShown(failed)
 		}
 		return 0
-	}, func(line func() string) ui.Element {
-		return LabelBind(Mono, line, style.Color{}).Style(style.SingleLine(true))
-	})
+	}, label)
 }
 
 // errorShown returns how many characters of a call's error its row has, at least.

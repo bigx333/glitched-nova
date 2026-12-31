@@ -1125,7 +1125,8 @@ type acpOpenItem struct {
 	InputJSON    string
 	TouchedPaths []string
 	StartedAt    time.Time
-	Content json.RawMessage // The last that came, which can have diffs.
+	Formed       bool            // It was pending. What came then may never come again in full.
+	Content      json.RawMessage // The last that came, which can have diffs.
 }
 
 type acpSession struct {
@@ -2180,6 +2181,7 @@ func (s *acpSession) settleOnExit(waitErr error) {
 				Title:      it.Title,
 				DurationMs: time.Since(it.StartedAt).Milliseconds(),
 				Error:      "session exited before tool call completed",
+				Formed:     it.Formed,
 			},
 		})
 	}
@@ -2521,23 +2523,25 @@ func (s *acpSession) handleServerRequest(rawID json.RawMessage, method string, p
 		CreatedAt:   time.Now().UTC(),
 	}
 
-	content := p.ToolCall.Content
+	content, input := p.ToolCall.Content, append(json.RawMessage(nil), params...)
 	s.stateMu.Lock()
 	if item := s.openItems[strings.TrimSpace(p.ToolCall.ToolCallID)]; item != nil && !given(content) {
 		content = item.Content // The request can name the call only.
+		input, _ = json.Marshal([]json.RawMessage{params, content})
 	}
 	s.serverRequests[reqID] = &acpPendingRequest{
 		ReqID:   reqID,
 		RawID:   append(json.RawMessage(nil), rawID...),
 		Options: append([]acpPermissionOption(nil), p.Options...),
-		Request: rtReq,
+		// Only what names it: a cancel goes into the journal too, and its texts may have secrets.
+		Request: protocol.RuntimeRequest{ID: reqID, ThreadID: rtReq.ThreadID, RunID: rtReq.RunID, ToolCallID: rtReq.ToolCallID, Kind: rtReq.Kind, CreatedAt: rtReq.CreatedAt},
 	}
 	s.stateMu.Unlock()
 
 	s.emit(AgentEvent{
 		Kind:           EventRuntimeRequest,
 		Raw:            append(json.RawMessage(nil), rawLine...),
-		RuntimeRequest: &RuntimeRequestEvent{Request: rtReq, Edits: acpFileEdits(content, s.req.Cwd)},
+		RuntimeRequest: &RuntimeRequestEvent{Request: rtReq, Edits: acpFileEdits(content, s.req.Cwd), Input: input},
 	})
 }
 
@@ -2888,6 +2892,7 @@ func (s *acpSession) handleToolCallUpdate(rawUpdate, rawLine []byte, isInitial b
 	}
 
 	phase := mapACPToolStatus(p.Status, isInitial)
+	existing.Formed = existing.Formed || phase == protocol.TurnPhaseForming
 	var durationMs int64
 	if phase == protocol.TurnPhaseDone || phase == protocol.TurnPhaseFailed {
 		durationMs = time.Since(existing.StartedAt).Milliseconds()
@@ -2924,6 +2929,7 @@ func (s *acpSession) handleToolCallUpdate(rawUpdate, rawLine []byte, isInitial b
 			TouchedPaths:  itemSnap.TouchedPaths,
 			DurationMs:    durationMs,
 			Error:         errText,
+			Formed:        itemSnap.Formed,
 		},
 	})
 }

@@ -145,6 +145,7 @@ const (
 	MethodMessageQueueList   = "message.queueList"
 	MethodMessageQueueCancel = "message.queueCancel"
 	MethodMessageQueueNow    = "message.queueSendNow"
+	MethodMessageQueueEdit   = "message.queueEdit"
 
 	// MethodMessageInterruptSteer interrupts the running turn to deliver a
 	// steered message the provider has not taken yet (Message.SteerPending).
@@ -1170,6 +1171,35 @@ type MessageQueueListResult struct {
 type MessageQueueItemParams struct {
 	ThreadID string `json:"threadId"`
 	ItemID   string `json:"itemId"`
+}
+
+// What MessageQueueEditParams do.
+const (
+	QueueEditBegin  = "begin"  // keeps the message from being sent, also if another edit had it
+	QueueEditSave   = "save"   // gives it Text
+	QueueEditCancel = "cancel" // leaves it as it was
+)
+
+// MessageQueueEditParams edit the text of a queued message. It isn't sent from
+// QueueEditBegin until the edit is saved or cancelled, and keeps its place, its
+// attachments and the settings it was queued with.
+type MessageQueueEditParams struct {
+	// CommandID is for QueueEditSave, which then counts once.
+	CommandID string `json:"commandId,omitempty"`
+	ThreadID  string `json:"threadId"`
+	ItemID    string `json:"itemId"`
+	EditID    string `json:"editId"` // which the app makes up for each edit
+	Action    string `json:"action"`
+	Text      string `json:"text,omitempty"`
+}
+
+// MessageQueueEditResult has the message as it is now, unless it is gone: the agent
+// has it, or it was cancelled, or its thread was deleted (ThreadGone). Taken says that
+// another edit has it, or that this one is over.
+type MessageQueueEditResult struct {
+	Item       *QueuedMessage `json:"item,omitempty"`
+	Taken      bool           `json:"taken,omitempty"`
+	ThreadGone bool           `json:"threadGone,omitempty"`
 }
 
 // MessageInterruptSteerParams names the pending steered user message to

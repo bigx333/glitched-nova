@@ -13,6 +13,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/chat"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/visuals"
 )
@@ -289,7 +290,7 @@ func TestVisualsOfTwoKindsShareAnID(t *testing.T) {
 			st.ActiveTurnItems[toolsThread] = append(st.ActiveTurnItems[toolsThread], it)
 		}
 	})
-	if rows := buildChatRows(st, map[string]bool{}, toolsThread); len(rows.keys) != 2 {
+	if rows := buildChatRows(st, map[string]bool{}, chat.NewFolds(), toolsThread); len(rows.keys) != 2 {
 		t.Errorf("rows %q, want the widget and the page", rows.keys)
 	}
 	if !tt.HasText("Build sizes") {

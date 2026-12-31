@@ -325,6 +325,10 @@ type AppState struct {
 	asyncDispatch func(func())
 
 	keyboard   keyboardAsk
+	cardAnswered struct { // see CardAnswered
+		thread string
+		at     time.Time
+	}
 	byKeyboard bool // see ByKeyboard
 	// Typing reports whether the user is in a field that takes text.
 	Typing func() bool
@@ -374,6 +378,7 @@ type AppState struct {
 	hostStreamSeq  map[string]uint64 // the same for hosts that are back, see ThreadStreamSeq
 	heldText       map[string]*heldText // pieces of replies that wait, by message
 	textGaps       map[string]uint64
+	textPieces     map[string]uint64
 	// ArtifactsSeq increments only when TableThreadArtifacts hints arrive, so
 	// artifact views do not refetch on unrelated state.Notify() dispatches.
 	ArtifactsSeq uint64
@@ -492,6 +497,15 @@ type AppState struct {
 	// OnHubWanted, when set, hears that messages wait for the active hub and
 	// nothing tries to reach it: again after each try that failed.
 	OnHubWanted func()
+
+	// EditDrafts is where the text of queued messages that are being edited is kept,
+	// if not among the drafts here. queuedEdits has the chat of each edit by the
+	// DraftKey of its thread, and queuedEditCalls the threads whose edit the hub is
+	unansweredEdits map[string]protocol.MessageQueueEditParams // by hub and thread, see endUnansweredEdit
+	// being asked about.
+	EditDrafts      EditDrafts
+	queuedEdits     map[string]string
+	queuedEditCalls map[string]bool
 
 	// AddToNewThread puts d into the draft of a new thread, and returns what opens
 	// it. If nil, it is that of the desktop.
@@ -2627,7 +2641,7 @@ func (s *AppState) ApplyMessageList(threadID string, res protocol.MessageListRes
 					merged[idx].Text = cur.Text
 				}
 				if merged[idx].Status == "streaming" && len(cur.Reasoning) > len(merged[idx].Reasoning) {
-					merged[idx].Reasoning = cur.Reasoning
+					merged[idx].Reasoning, merged[idx].Thoughts = cur.Reasoning, cur.Thoughts
 				}
 			} else if !have[cur.ID] {
 				merged = append(merged, cur)
@@ -2759,8 +2773,7 @@ func (s *AppState) ApplyMessageList(threadID string, res protocol.MessageListRes
 	s.ReconcileRuntimeRequests(threadID, res.Requests, true)
 
 	queue := slices.Concat(res.Queue, sendingQueue)
-	s.QueuedMessages[threadID] = queue
-	s.TouchThreadMessages(threadID)
+	s.ShowQueue(threadID, queue)
 }
 
 // TrackSendingMessage notes that the user message or queued message id is
@@ -3935,6 +3948,14 @@ func deltaTime(d *protocol.DeltaEvent) time.Time {
 	return d.Timestamp
 }
 
+// writtenUntil notes that the agent worked on msg at the time of d. An event can
+// come late, after newer ones.
+func writtenUntil(msg *protocol.Message, d *protocol.DeltaEvent) {
+	if at := deltaTime(d); at.After(msg.UpdatedAt) {
+		msg.UpdatedAt = at
+	}
+}
+
 func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 	tid := d.ThreadID
 	switch d.Kind {
@@ -3954,6 +3975,7 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 			started := deltaTime(d)
 			th.LastRunStatus, th.LastRunCutOff, th.ContinuesSoon, th.LastRunLimit, th.LastRunStartedAt = protocol.RunStatusRunning, "", false, nil, &started
 			th.WaitingMessage, th.AsksCaptain = "", false // The hub tells if more wait.
+			th.Retry = nil
 			if d.RunStart != nil {
 				th.ActiveRunID = d.RunStart.RunID
 				if d.RunStart.ModelID != "" {
@@ -4009,7 +4031,7 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 				}
 				th.Subagent = &summary
 			}
-			th.ActiveRunID = ""
+			th.ActiveRunID, th.Retry = "", nil
 			th.Status = nextStatus
 			if d.RunEnd != nil {
 				ended := deltaTime(d)
@@ -4049,7 +4071,7 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 			if d.TurnEnd.Usage != nil {
 				msg.Usage = d.TurnEnd.Usage
 			}
-			msg.UpdatedAt = time.Now()
+			writtenUntil(msg, d)
 			if s.turnEndedMessages == nil {
 				s.turnEndedMessages = make(map[string]map[string]bool)
 			}
@@ -4072,21 +4094,31 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 		// A late copy of text it has doesn't change how a turn ended.
 		late := s.turnEndedMessages[tid][msg.ID] && msg.Status != "streaming" &&
 			d.Text.Offset != nil && *d.Text.Offset+len(d.Text.Delta) <= len(msg.Text)
+		had := len(msg.Text)
 		s.addTextPiece(tid, msg, replyText, d.Text.Delta, d.Text.Offset)
+		if len(msg.Text) > had {
+			if s.textPieces == nil {
+				s.textPieces = make(map[string]uint64)
+			}
+			s.textPieces[tid]++
+		}
 		if d.Text.Done && !late {
 			msg.Status = "complete"
 		} else if !late {
 			msg.Status = "streaming"
 		}
-		msg.UpdatedAt = time.Now()
+		writtenUntil(msg, d)
 
 	case protocol.DeltaReasoningDelta:
 		if d.Reasoning == nil {
 			return
 		}
 		msg := s.ensureAssistantMessage(tid, d.RunID, d.Reasoning.MessageID, d.Timestamp)
+		if t := d.Reasoning.Thought; t != nil && (len(msg.Thoughts) == 0 || msg.Thoughts[len(msg.Thoughts)-1].At < t.At) {
+			msg.Thoughts = append(slices.Clip(msg.Thoughts), *t)
+		}
 		s.addTextPiece(tid, msg, replyReasoning, d.Reasoning.Delta, d.Reasoning.Offset)
-		msg.UpdatedAt = time.Now()
+		writtenUntil(msg, d)
 
 	case protocol.DeltaToolActivity:
 		if d.ToolActivity == nil {
@@ -4146,6 +4178,9 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 				TouchedPaths:  ta.TouchedPath,
 				DurationMs:    ta.DurationMs,
 				Error:         ta.Error,
+				MessageID:     ta.MessageID,
+				Place:         ta.Place,
+				ParentID:      ta.ParentID,
 				Meta:          ta.Meta,
 				CreatedAt:     now,
 				UpdatedAt:     now,

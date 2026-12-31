@@ -681,6 +681,10 @@ func TestChatViewTimelineToolsVersionsCopyAndDiffs(t *testing.T) {
 	}
 
 	// 4. Click Copy on assistant message and verify clipboard populated.
+	msgs := st.ActiveMessages[tid]
+	msgs[slices.IndexFunc(msgs, func(m protocol.Message) bool { return m.ID == "m-asst-1" })].Status = "complete"
+	st.Touch(state.DomainMessages)
+	tt.Frame()
 	if err := tt.Click("Copy message"); err != nil {
 		t.Fatalf("click Copy failed: %v", err)
 	}
@@ -4890,6 +4894,7 @@ func TestTimelineAllCollapsiblesDefaultCollapsedAndTogglePersistently(t *testing
 
 	const (
 		bootBody      = "You have been launched as a Nova Captain. Initialize workspace drive documents."
+		reasoningHead = "**Rows**\n\nTheir keys come first."
 		reasoningBody = "Comparing layout keys and state bindings across timeline rows."
 		toolTitle     = "go test ./internal/ui/thread"
 		toolOutput    = "PASS: all timeline checks green"
@@ -4922,7 +4927,7 @@ func TestTimelineAllCollapsiblesDefaultCollapsedAndTogglePersistently(t *testing
 			RunID:     runID,
 			Role:      protocol.RoleAssistant,
 			Status:    "streaming",
-			Reasoning: reasoningBody,
+			Reasoning: reasoningHead + "\n" + reasoningBody,
 			Text:      "Standing by with audit results.",
 			CreatedAt: now.Add(time.Second),
 			UpdatedAt: now.Add(time.Second),
@@ -5477,6 +5482,8 @@ func TestComposerSteerOrQueueWhileBusy(t *testing.T) {
 		mb := &mockBackend{}
 		st := state.NewAppState(mb)
 		st.Sound.SetMuted(true)
+		st.ActiveHub = state.HubProfileView{ID: "hub-1"} // Drafts belong to a hub.
+		st.LoadDrafts(nil, nil)
 		st.SetProviders([]protocol.ProviderInfo{{
 			ID: "claude", Name: "Claude Code", Available: true, Authenticated: true, DefaultModel: "claude-opus-4-6",
 			Capabilities: protocol.ProviderCapabilities{SteerInFlight: steer},
@@ -5625,6 +5632,19 @@ func TestComposerSteerOrQueueWhileBusy(t *testing.T) {
 		}
 	})
 
+	t.Run("an_edit_of_a_queued_message_only_saves", func(t *testing.T) {
+		_, st, tt, tid := newSetup(true)
+		qm := protocol.QueuedMessage{ID: "q1", ThreadID: tid, Text: "Later", Mode: "queue"}
+		st.QueuedMessages[tid] = []protocol.QueuedMessage{qm}
+		st.Backend = &queueHub{queue: []protocol.QueuedMessage{qm}}
+		st.EditQueued(tid, "q1")
+		tt.Frame()
+		tt.Frame()
+		if !button(tt, "Save to queue") || button(tt, "Steer") || button(tt, "Queue") {
+			t.Fatalf("texts=%q", tt.Texts())
+		}
+	})
+
 	t.Run("provider_without_steering_only_queues", func(t *testing.T) {
 		mb, st, tt, tid := newSetup(false)
 		if err := tt.Click("Queue a follow-up message... (/ for commands, @ for context)"); err != nil {
@@ -5697,8 +5717,15 @@ func TestAssistantCopyButtonHiddenWhileEmptyStreaming(t *testing.T) {
 	st.ActiveMessages[tid][1].Text = "Answer started"
 	st.Touch(state.DomainMessages)
 	tt.Frame()
+	if _, ok := tt.Find("Copy message"); ok || !tt.HasText("Answer started") {
+		t.Fatalf("expected the text without a Copy button while it streams; texts=%q", tt.Texts())
+	}
+
+	st.ActiveMessages[tid][1].Status = "complete"
+	st.Touch(state.DomainMessages)
+	tt.Frame()
 	if _, ok := tt.Find("Copy message"); !ok {
-		t.Fatalf("expected Copy button visible once text streams; texts=%q", tt.Texts())
+		t.Fatalf("expected Copy button visible once the reply is written; texts=%q", tt.Texts())
 	}
 }
 
@@ -6086,6 +6113,8 @@ func TestSendAndRetryFailureRollback(t *testing.T) {
 			ID:        tid,
 			Title:     "Retry rollback",
 			Status:    protocol.ThreadStatusIdle,
+
+			LastRunStatus: protocol.RunStatusInterrupted,
 			CreatedAt: now,
 			UpdatedAt: now,
 		})
@@ -6093,6 +6122,7 @@ func TestSendAndRetryFailureRollback(t *testing.T) {
 			{
 				ID:        "u-retry-1",
 				ThreadID:  tid,
+				RunID:     "run-1",
 				Role:      protocol.RoleUser,
 				Status:    "complete",
 				Text:      "Retry this prompt",

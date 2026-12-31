@@ -90,8 +90,8 @@ func messageKinds() []messageKind {
 		{"user with a file", addMessage(protocol.Message{Role: user, Attachments: []protocol.Attachment{{ID: "att-1", Filename: "notes.pdf", MimeType: "application/pdf"}}}), []string{"notes.pdf", "5m ago"}},
 		{"user waiting for the step to end", addMessage(protocol.Message{Role: user, Text: "Typed text", SteerPending: true}), []string{"Typed text", thread.WaitingLabel, "5m ago"}},
 		{"agent", addMessage(protocol.Message{Role: agent, Text: "Answered text", ModelID: "claude-sonnet-4-5"}), []string{"Answered text", "Claude Sonnet 4.5", "5m ago"}},
-		{"agent with reasoning", addMessage(protocol.Message{Role: agent, Text: "Answered text", Reasoning: "Because"}), []string{"Thinking", "Answered text"}},
-		{"agent with only reasoning", addMessage(protocol.Message{Role: agent, Reasoning: "Because"}), []string{"Thinking"}},
+		{"agent with reasoning", addMessage(protocol.Message{Role: agent, Text: "Answered text", Reasoning: "First\nThen\nBecause"}), []string{"Thinking", "First\nThen", "Answered text"}},
+		{"agent with only reasoning", addMessage(protocol.Message{Role: agent, Reasoning: "Because"}), []string{"Thinking", "Because"}},
 		{"agent stopped before it wrote", addMessage(protocol.Message{Role: agent, Status: "aborted", ModelID: "claude-sonnet-4-5"}), []string{"Stopped"}},
 		{"agent with a file", addMessage(protocol.Message{Role: agent, Text: "Answered text", Parts: []protocol.ContentPart{{Type: "mention", Path: "docs/plan.md"}}}), []string{"docs/plan.md"}},
 		{"agent stopped", addMessage(protocol.Message{Role: agent, Text: "Answered", Status: "aborted"}), []string{"Stopped"}},
@@ -103,6 +103,11 @@ func messageKinds() []messageKind {
 		{"compaction that failed", addMessage(protocol.Message{Role: system, Status: "complete", Text: protocol.CompactionText(0, 0, true, "too short"), Parts: compactPart}), []string{protocol.NotCompacted}},
 		{"moved from another machine", addMessage(protocol.Message{Role: system, Text: "## Thread Handoff Context\n- **Branch:** `main`"}), []string{"Moved from another machine"}},
 		{"agent still writing", addMessage(protocol.Message{Role: agent, Text: "Answered text", ModelID: "claude-sonnet-4-5", Status: "streaming"}), []string{"Answered text", "Claude Sonnet 4.5"}},
+		{"finished turn", func(st *state.AppState, at time.Time) {
+			addMessage(protocol.Message{ID: "m-turn", RunID: "r-turn", Role: agent, Text: "Answered text", Reasoning: "Because"})(st, at)
+			msgs := st.ActiveMessages[kindsThread]
+			msgs[len(msgs)-1].UpdatedAt = at.Add(125 * time.Second)
+		}, []string{"Worked for 2m 05s", "Answered text"}},
 		{"failed crew report", addItem(crewReport("failed", "Crew failed: Build")), []string{"Crew failed: Build", "Failed", "What the crew says"}},
 		{"crew needs you", addItem(crewReport("needs_you", "Agent update: Build")), []string{"Agent update: Build", "Needs you", "What the crew says"}},
 		{"message to an agent", addItem(protocol.TurnItem{Kind: protocol.TurnItemMCPTool, ToolName: "message_agent", Title: "message_agent"}), []string{"Used a tool"}},
@@ -250,6 +255,7 @@ func TestModelNameOnlyUnderAnAnswer(t *testing.T) {
 			}
 		}
 	}
+	ended := withThread(func(th *protocol.Thread) { th.Status, th.ActiveRunID = protocol.ThreadStatusIdle, "" })
 	for _, tc := range []struct {
 		name  string
 		kind  messageKind
@@ -263,9 +269,11 @@ func TestModelNameOnlyUnderAnAnswer(t *testing.T) {
 		{"tool call first", run(both(msg(protocol.Message{}), tool)), false},
 		{"steered", run(both(msg(protocol.Message{ID: "m-old", Status: "complete"}), addMessage(protocol.Message{ID: "m-steer", Role: user, Text: "Do this too"}), msg(protocol.Message{}))), false},
 		{"stopped before it wrote", run(msg(protocol.Message{Status: "aborted"})), false},
-		{"text", run(msg(protocol.Message{Text: "Answered"})), true},
-		{"text after reasoning", run(msg(protocol.Message{Text: "Answered", Reasoning: "Because"})), true},
-		{"only a file", run(msg(protocol.Message{Parts: []protocol.ContentPart{{Type: "mention", Path: "docs/plan.md"}}})), true},
+		{"text", run(both(msg(protocol.Message{Text: "Answered", Status: "complete"}), ended)), true},
+		{"text after reasoning", run(both(msg(protocol.Message{Text: "Answered", Reasoning: "Because", Status: "complete"}), ended)), true},
+		{"only a file", run(both(msg(protocol.Message{Status: "complete", Parts: []protocol.ContentPart{{Type: "mention", Path: "docs/plan.md"}}}), ended)), true},
+		{"text still written", run(msg(protocol.Message{Text: "Answered"})), false},
+		{"text before a call", run(both(msg(protocol.Message{Text: "Answered", Status: "complete"}), tool)), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for app, open := range map[string]func(*testing.T, float32, ...messageKind) *ui.Tester{"desktop": desktopKinds, "phone": phoneKinds} {
@@ -402,7 +410,7 @@ func TestMessageKindsAreAllThere(t *testing.T) {
 	for _, k := range messageKinds() {
 		st := kindsState(time.Unix(1_000_000, 0), k)
 		th, _ := st.FindThread(kindsThread)
-		for _, e := range timeline.Build(st, kindsThread, th) {
+		for _, e := range timeline.Rows(st, kindsThread, th) {
 			seen[e.Kind] = true
 		}
 	}

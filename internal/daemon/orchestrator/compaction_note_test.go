@@ -81,11 +81,12 @@ func TestAgentsOwnCompactionLeavesALineWhereItHappened(t *testing.T) {
 				want = append(want, tc.want, "After.")
 			}
 			var texts []string
-			waitUntil(t, 5*time.Second, func() bool { texts, _ = list(); return len(texts) == len(want) }, "other messages than wanted")
-			for i := range want {
-				if texts[i] != want[i] {
+			// The turn is over a moment before its last text is stored.
+			for end := time.Now().Add(5 * time.Second); !slices.Equal(texts, want); time.Sleep(5 * time.Millisecond) {
+				if time.Now().After(end) {
 					t.Fatalf("the chat is %q, want %q", texts, want)
 				}
+				texts, _ = list()
 			}
 		})
 	}

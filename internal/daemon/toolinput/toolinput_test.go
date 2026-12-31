@@ -115,6 +115,20 @@ func TestShortFormIsTheMainArgument(t *testing.T) {
 		{"mcp__nova__issue_create", `{"title":"Timer","description":"Long"}`, "Long", `{"title":"Timer","description":"Long"}`},
 		{"TodoWrite", `{"todos":[]}`, `{"todos":[]}`, `{"todos":[]}`},
 		{"Edit files", "", "a.go, b.go", "a.go, b.go"},
+		{"Read", `{"file_path":"/w/a.go","pattern":"x"}`, "/w/a.go", "/w/a.go"},
+		{"read", `{"filePath":"/w/a.go"}`, "/w/a.go", "/w/a.go"},
+		{"Edit", `{"file_path":"/w/a.go","old_string":"x"}`, "/w/a.go", "/w/a.go"},
+		{"LS", `{"path":"/w/src"}`, "/w/src", "/w/src"},
+		{"list", `{"path":"/w/src","query":"x"}`, "/w/src", "/w/src"},
+		// Claude Code and OpenCode, Cursor, Antigravity
+		{"Grep", `{"pattern":"total","output_mode":"content"}`, "total", "total"},
+		{"Grep", `{"path":"/w/src","pattern":"total","-n":true}`, "/w/src", `{"pattern":"total","path":"/w/src"}`},
+		{"glob", `{"pattern":"**/*.js","path":"/w"}`, "/w", `{"pattern":"**/*.js","path":"/w"}`},
+		{"glob", `{"globPattern":"*.go","targetDirectory":"/w"}`, "{", `{"pattern":"*.go","path":"/w"}`},
+		{"glob", `{"pattern":"{a,b}/*.ts"}`, "{a,b}/*.ts", `{"pattern":"{a,b}/*.ts"}`},
+		{"search", `{"SearchPath":"/w","Query":"total"}`, "{", `{"pattern":"total","path":"/w"}`},
+		{"Grep", `{"path":"/w/src"}`, "/w/src", "/w/src"},
+		{"Grep", `{"pattern":"src","path":"src"}`, "src", `{"pattern":"src","path":"src"}`},
 	} {
 		if _, short := Filter(tc.tool, false, tc.input, tc.summary); short != tc.want {
 			t.Errorf("%s: %s, want %s", tc.tool, short, tc.want)

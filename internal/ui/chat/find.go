@@ -36,6 +36,18 @@ const (
 	FindNote     = "note" // of the user to a plan
 )
 
+// FindReply is the text or the thought of a reply that a row shows.
+func FindReply(e timeline.Entry) string {
+	name := FindText
+	if e.Kind == timeline.KindThinking {
+		name = FindThinking
+	}
+	if e.Part.From > 0 {
+		name += strconv.Itoa(e.Part.From)
+	}
+	return name
+}
+
 // The parts of an opened call. Each has a name that stays as the rest of the
 // arguments load, so that a match stays the same one too.
 
@@ -73,6 +85,7 @@ type FindPart struct {
 	Of    string // the ID of the message or of the turn item
 	In    string // which text of it
 	Entry timeline.Entry
+	Under []string // the calls whose subagents did it, from the outermost
 }
 
 type findText struct{ src, plain, low string }
@@ -426,6 +439,15 @@ func (f *Find) terms() []string {
 // in of and may be cut off there: the row shows about the first shown characters
 // of the part in, or none for 0.
 func (f *Find) Excerpt(of string, shown func(in string) int, label func(line func() string) ui.Element) {
+	f.excerptOf(func(p FindPart) bool { return p.Of == of }, shown, label)
+}
+
+// ExcerptUnder is Excerpt of the work of the subagent that the call of started.
+func (f *Find) ExcerptUnder(of string, label func(line func() string) ui.Element) {
+	f.excerptOf(func(p FindPart) bool { return slices.Contains(p.Under, of) }, func(string) int { return 0 }, label)
+}
+
+func (f *Find) excerptOf(of func(FindPart) bool, shown func(in string) int, label func(line func() string) ui.Element) {
 	if f == nil {
 		return
 	}
@@ -452,9 +474,10 @@ const excerptBefore = 12
 
 // excerpt returns the line that the current match is in, which match of the line
 // it is, and how many characters of the part there are up to its end.
-func (f *Find) excerpt(of string) (line string, n, end int) {
+func (f *Find) excerpt(of func(FindPart) bool) (line string, n, end int) {
 	at, m := f.at.Get(), f.matches.Get()
-	if m == nil || at.of != of || f.query != m.query || m.index(at) < 0 {
+	if m == nil || f.query != m.query || m.index(at) < 0 ||
+		!slices.ContainsFunc(m.parts, func(p FindPart) bool { return p.Of == at.of && p.In == at.in && of(p) }) {
 		return "", 0, 0
 	}
 	t := f.texts[at.findKey]
@@ -486,6 +509,7 @@ func (f *Find) find(query string) *findMatches {
 	m := &findMatches{query: query}
 	low := strings.Map(unicode.ToLower, query)
 	msgs := f.st.MessagesFor(f.Thread)
+	var under []string
 	add := func(e timeline.Entry, of, in, src string, plain func(string) string) {
 		if of == "" || strings.TrimSpace(src) == "" {
 			return
@@ -501,10 +525,65 @@ func (f *Find) find(query string) *findMatches {
 			f.texts[key] = t
 		}
 		if n := strings.Count(t.low, low); n > 0 {
-			m.parts, m.count, m.total = append(m.parts, FindPart{of, in, e}), append(m.count, n), m.total+n
+			m.parts, m.count, m.total = append(m.parts, FindPart{of, in, e, under}), append(m.count, n), m.total+n
 		}
 	}
 	user := func(src string) string { return state.MarkdownText(state.UserMessageMarkdown(src)) }
+	items := f.st.TurnItemsFor(f.Thread)
+	var addCall func(e timeline.Entry, it protocol.TurnItem)
+	addCall = func(e timeline.Entry, it protocol.TurnItem) {
+		view := toolview.Of(it, ToolInput(f.st, f.Thread, it.ID), f.Names)
+		// The title is of what the hub gave with the call, as in its row.
+		title := toolview.Of(it, "", f.Names).Title
+		add(e, it.ID, FindTitle, title, nil)
+		if !strings.Contains(title, view.Command) {
+			add(e, it.ID, FindArgument, view.Command, nil)
+		}
+		if view.Old != "" || view.New != "" {
+			parts := toolview.Diff(view.Old, view.New)
+			for i, part := range parts {
+				add(e, it.ID, FindEdit(parts, i), part.Text, nil)
+			}
+		}
+		for i, todo := range view.Todos {
+			add(e, it.ID, FindTodo(i), todo.Text, nil)
+		}
+		for i, field := range view.Fields {
+			add(e, it.ID, FindField(view.Fields, i, false), field.Label+"\n"+field.Value, nil)
+		}
+		for i, file := range it.TouchedPaths {
+			if f.Names.Path != nil {
+				file = f.Names.Path(file)
+			}
+			if !strings.Contains(title, file) {
+				add(e, it.ID, FindFile(i), file, nil)
+			}
+		}
+		failed := it.Error
+		if HasToolOutput(f.st, f.Thread, it) {
+			var fields []toolview.Field
+			var text string
+			fields, text, failed = ToolResult(f.st, f.Thread, it, f.Names)
+			for i, field := range fields {
+				add(e, it.ID, FindField(fields, i, true), field.Label+"\n"+field.Value, nil)
+			}
+			add(e, it.ID, FindOutput, text, nil)
+		}
+		add(e, it.ID, FindError, failed, nil)
+		outer := under
+		under = append(slices.Clip(under), it.ID)
+		for _, step := range toolview.MergeTodos(timeline.Work(items, it.ID)) {
+			switch step.Kind {
+			case protocol.TurnItemSubagentText:
+				add(e, step.ID, FindText, step.OutputPreview, state.MarkdownText)
+			case protocol.TurnItemSubagentThought:
+				add(e, step.ID, FindThinking, step.OutputPreview, nil)
+			default:
+				addCall(e, step)
+			}
+		}
+		under = outer
+	}
 	for _, e := range f.Entries() {
 		var msg protocol.Message
 		if e.MessageIdx >= 0 && e.MessageIdx < len(msgs) {
@@ -520,8 +599,9 @@ func (f *Find) find(query string) *findMatches {
 		case timeline.KindCaptainBootstrap:
 			add(e, msg.ID, FindText, timeline.BootstrapText(msg), user)
 		case timeline.KindAgentMessage:
-			add(e, msg.ID, FindThinking, msg.Reasoning, nil)
-			add(e, msg.ID, FindText, msg.Text, state.MarkdownText)
+			add(e, msg.ID, FindReply(e), e.Part.Text(msg), state.MarkdownText)
+		case timeline.KindThinking:
+			add(e, msg.ID, FindReply(e), e.Part.Thinking(msg), nil)
 		case timeline.KindSummaryCard:
 			add(e, msg.ID, FindText, timeline.SummaryDetail(msg), state.MarkdownText)
 		case timeline.KindErrorRow:
@@ -539,41 +619,7 @@ func (f *Find) find(query string) *findMatches {
 			}
 		case timeline.KindActivityCluster:
 			for _, it := range toolview.MergeTodos(e.Items) {
-				view := toolview.Of(it, ToolInput(f.st, f.Thread, it.ID), f.Names)
-				// The title is of what the hub gave with the call, as in its row.
-				title := toolview.Of(it, "", f.Names).Title
-				add(e, it.ID, FindTitle, title, nil)
-				if !strings.Contains(title, view.Command) {
-					add(e, it.ID, FindArgument, view.Command, nil)
-				}
-				if view.Old != "" || view.New != "" {
-					parts := toolview.Diff(view.Old, view.New)
-					for i, part := range parts {
-						add(e, it.ID, FindEdit(parts, i), part.Text, nil)
-					}
-				}
-				for i, todo := range view.Todos {
-					add(e, it.ID, FindTodo(i), todo.Text, nil)
-				}
-				for i, field := range view.Fields {
-					add(e, it.ID, FindField(view.Fields, i, false), field.Label+"\n"+field.Value, nil)
-				}
-				for i, file := range it.TouchedPaths {
-					if f.Names.Path != nil {
-						file = f.Names.Path(file)
-					}
-					if !strings.Contains(title, file) {
-						add(e, it.ID, FindFile(i), file, nil)
-					}
-				}
-				if HasToolOutput(f.st, f.Thread, it) {
-					fields, text := toolview.Result(ToolOutput(f.st, f.Thread, it), f.Names)
-					for i, field := range fields {
-						add(e, it.ID, FindField(fields, i, true), field.Label+"\n"+field.Value, nil)
-					}
-					add(e, it.ID, FindOutput, text, nil)
-				}
-				add(e, it.ID, FindError, it.Error, nil)
+				addCall(e, it)
 			}
 		}
 	}

@@ -59,6 +59,7 @@ func (cs *composerState) start() *protocol.ThreadCreateParams {
 
 // takeDraft gives a composer that isn't mounted yet the draft of chat.
 func (cs *composerState) takeDraft(st *state.AppState, chat string) state.ComposerDraft {
+	chat = st.DraftChat(chat)
 	d := st.Draft(chat)
 	cs.place = &draftPlace{hub: st.ActiveHub.Key(), chat: chat, host: cs.HostID.Peek()}
 	cs.Draft = ui.NewSignal(d.Text)
@@ -105,6 +106,10 @@ func (cs *composerState) keepDraft(c *ui.Context, st *state.AppState) {
 		cs.gone = true
 		st.SetDraft(cs.place.hub, cs.place.chat, ui.Untrack(cs.unsent))
 	})
+	ui.Watch(func() string {
+		st.Track(state.DomainNav)
+		return st.DraftChat(cs.place.chat)
+	}, func(chat, _ string) { cs.followEdit(st, chat) })
 	// What others added to the draft, as a file that arrives late, and the previews of those
 	// that a draft brought back.
 	ui.Watch(func() uint64 {
@@ -115,6 +120,19 @@ func (cs *composerState) keepDraft(c *ui.Context, st *state.AppState) {
 			cs.Attachments.Set(filled)
 		}
 	})
+}
+
+// followEdit shows the draft of a queued message that is to be edited, or the
+// thread's own again. The one that goes is kept already.
+func (cs *composerState) followEdit(st *state.AppState, chat string) {
+	if chat == cs.place.chat || cs.place.hub != st.ActiveHub.Key() {
+		return
+	}
+	cs.goTo(st, &draftPlace{hub: cs.place.hub, chat: chat, host: cs.place.host})
+	cs.loadDraft(st.Draft(chat))
+	if cs.Editor.Valid() {
+		cs.Editor.Focus()
+	}
 }
 
 func (cs *composerState) takeArrived(st *state.AppState) {

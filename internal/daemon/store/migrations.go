@@ -1454,6 +1454,24 @@ var schemaMigrations = []Migration{
 		Name:       "tool_input",
 		Statements: []string{`ALTER TABLE turn_items ADD COLUMN input_json TEXT NOT NULL DEFAULT ''`},
 	},
+	{
+		Version: 45,
+		Name:    "turn_order",
+		Statements: []string{
+			`ALTER TABLE messages ADD COLUMN thoughts_json TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE turn_items ADD COLUMN text_at INTEGER`, // none: not noted
+			`ALTER TABLE turn_items ADD COLUMN thought_at INTEGER`,
+			`ALTER TABLE turn_items ADD COLUMN parent_item_id TEXT NOT NULL DEFAULT ''`,
+		},
+	},
+	{
+		Version: 46,
+		Name:    "queued_message_edit",
+		Statements: []string{
+			`ALTER TABLE queued_messages ADD COLUMN edit_id TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE queued_messages ADD COLUMN edit_due INTEGER NOT NULL DEFAULT 0`,
+		},
+	},
 }
 
 func (s *Store) migrate(ctx context.Context) error {

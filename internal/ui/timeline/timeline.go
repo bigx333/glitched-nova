@@ -82,7 +82,9 @@ const (
 	KindReplyActions
 	KindPlan    // Items has the ID of the call that handed it in
 	KindAnswers // of the user to questions of the agent
-	KindCount   // how many there are
+	KindThinking
+	KindTurn  // a finished turn: Title says how long it took, Items are its calls
+	KindCount // how many there are
 )
 
 // Entry is one row of a chat.
@@ -96,6 +98,9 @@ type Entry struct {
 	DiffPaths  []string
 	Title      string
 	Detail     string
+	Part       Part   // of a KindAgentMessage or a KindThinking
+	Turn       string // Key of the KindTurn that it shows with, or ""; see Rows
+	closed     bool   // It shows while that is closed, not while it is open.
 }
 
 // Build merges messages, turn items (clustered + diff cards + waiting
@@ -103,6 +108,11 @@ type Entry struct {
 func Build(st *state.AppState, threadID string, th *protocol.Thread) []Entry {
 	msgs := st.MessagesFor(threadID)
 	items := st.TurnItemsFor(threadID)
+	parsedVisuals, suppressedRetries := analyzeVisualTurnItems(st, items)
+	items = ownItems(st, threadID, items, func(it protocol.TurnItem) bool {
+		vis, ok := parsedVisuals[turnItemSuppressKey(it)]
+		return ok && !vis.Failed
+	})
 
 	// Index turn items by MessageID and RunID so tool clusters attach next to their turn.
 	byMsg := make(map[string][]protocol.TurnItem)
@@ -152,7 +162,6 @@ func Build(st *state.AppState, threadID string, th *protocol.Thread) []Entry {
 	}
 
 	entries := make([]Entry, 0, len(msgs)+len(items)+2)
-	parsedVisuals, suppressedRetries := analyzeVisualTurnItems(st, items)
 
 	appendItemsEntries := func(keySuffix string, group []protocol.TurnItem) {
 		if len(group) == 0 {
@@ -285,7 +294,27 @@ func Build(st *state.AppState, threadID string, th *protocol.Thread) []Entry {
 		flushCluster()
 		flushImages()
 
-		// Emit inline DiffCard when any item is a file_edit with touched paths.
+		// Emit WaitingMarker for active subagents.
+		for _, it := range group {
+			if it.Kind == protocol.TurnItemSubagent && (it.Phase == protocol.TurnPhaseRunning || it.Phase == protocol.TurnPhaseForming) {
+				title := it.Title
+				if title == "" {
+					title = "Subagent running"
+				}
+				entries = append(entries, Entry{
+					Key:        "wait-" + it.ID,
+					Kind:       KindWaitingMarker,
+					MessageIdx: -1,
+					Items:      []protocol.TurnItem{it},
+					Title:      title,
+					Detail:     it.InputSummary,
+				})
+			}
+		}
+	}
+
+	// A DiffCard lists the files that calls edited.
+	appendDiffCard := func(keySuffix string, group []protocol.TurnItem) {
 		var diffPaths []string
 		for _, it := range group {
 			if it.Kind == protocol.TurnItemFileEdit {
@@ -307,23 +336,10 @@ func Build(st *state.AppState, threadID string, th *protocol.Thread) []Entry {
 				DiffPaths:  diffPaths,
 			})
 		}
-		// Emit WaitingMarker for active subagents.
-		for _, it := range group {
-			if it.Kind == protocol.TurnItemSubagent && (it.Phase == protocol.TurnPhaseRunning || it.Phase == protocol.TurnPhaseForming) {
-				title := it.Title
-				if title == "" {
-					title = "Subagent running"
-				}
-				entries = append(entries, Entry{
-					Key:        "wait-" + it.ID,
-					Kind:       KindWaitingMarker,
-					MessageIdx: -1,
-					Items:      []protocol.TurnItem{it},
-					Title:      title,
-					Detail:     it.InputSummary,
-				})
-			}
-		}
+	}
+	appendGroup := func(keySuffix string, group []protocol.TurnItem) {
+		appendItemsEntries(keySuffix, group)
+		appendDiffCard(keySuffix, group)
 	}
 
 	// Unlinked items go where they happened in time, not after every message,
@@ -337,20 +353,20 @@ func Build(st *state.AppState, threadID string, th *protocol.Thread) []Entry {
 			nextOrphan++
 		}
 		if nextOrphan > start {
-			appendItemsEntries("orphan-"+m.ID, unlinkedItems[start:nextOrphan])
+			appendGroup("orphan-"+m.ID, unlinkedItems[start:nextOrphan])
 		}
 	}
 
 	for i, m := range msgs {
 		placeOrphansBefore(m)
 
-		// Attach tool items belonging to this assistant turn right before the response text.
 		attached := append(slices.Clone(byMsg[m.ID]), byRun[m.ID]...)
-		if len(attached) > 0 {
-			appendItemsEntries(m.ID, attached)
+		kind := MessageKind(m)
+		if kind != KindAgentMessage {
+			appendGroup(m.ID, attached)
 		}
 
-		switch MessageKind(m) {
+		switch kind {
 		case KindErrorRow:
 			entries = append(entries, Entry{
 				Key:        "err-" + m.ID,
@@ -382,14 +398,39 @@ func Build(st *state.AppState, threadID string, th *protocol.Thread) []Entry {
 				MessageIdx: i,
 			})
 		default:
-			if !showsAgentMessage(st, threadID, m) {
-				continue
+			steps := stepsOf(m, attached)
+			lastEdit := -1 // One card has all files, below the last edit.
+			for n, step := range steps {
+				if slices.ContainsFunc(step.calls, func(it protocol.TurnItem) bool { return it.Kind == protocol.TurnItemFileEdit }) {
+					lastEdit = n
+				}
 			}
-			entries = append(entries, Entry{
-				Key:        "agent-" + m.ID,
-				Kind:       KindAgentMessage,
-				MessageIdx: i,
-			})
+			first, ends := true, false
+			for n, step := range steps {
+				if step.calls != nil {
+					appendItemsEntries(fmt.Sprintf("%s-%d", m.ID, n), step.calls)
+					if n == lastEdit {
+						appendDiffCard(m.ID, attached)
+					}
+					continue
+				}
+				e := Entry{Key: "agent-" + m.ID, Kind: KindAgentMessage, MessageIdx: i, Part: step.part}
+				if step.thinking {
+					e.Key, e.Kind = "thinking-"+m.ID, KindThinking
+				}
+				if step.part.From > 0 {
+					e.Key += "-" + strconv.Itoa(step.part.From)
+				}
+				e.Part.First = first
+				first = false
+				if n == len(steps)-1 && !step.thinking {
+					e.Part.End, ends = true, true
+				}
+				entries = append(entries, e)
+			}
+			if !ends && hasFoot(st, threadID, m) {
+				entries = append(entries, Entry{Key: "end-" + m.ID, Kind: KindAgentMessage, MessageIdx: i, Part: Part{From: len(m.Text), First: first, End: true}})
+			}
 			// Inline DiffCard for explicit diff_ref content parts on assistant messages.
 			var partDiffs []string
 			for _, pt := range m.Parts {
@@ -413,7 +454,7 @@ func Build(st *state.AppState, threadID string, th *protocol.Thread) []Entry {
 		slices.SortStableFunc(tail, func(a, b protocol.TurnItem) int {
 			return cmp.Or(compareTime(a.CreatedAt, b.CreatedAt), cmp.Compare(a.Ordinal, b.Ordinal), cmp.Compare(a.ID, b.ID))
 		})
-		appendItemsEntries("orphan", tail)
+		appendGroup("orphan", tail)
 	}
 	entries = dedupeVisualEntries(entries)
 
@@ -448,6 +489,8 @@ func Build(st *state.AppState, threadID string, th *protocol.Thread) []Entry {
 		key, title := "wait-active-", state.WorkingTitle
 		if compacts(msgs, th) {
 			key, title = "wait-compact-", state.CompactingTitle
+		} else if th.Retry != nil {
+			key, title = "wait-retry-", RetryTitle(*th.Retry)
 		}
 		entries = append(entries, Entry{
 			Key:        key + threadID,
@@ -495,9 +538,11 @@ func NamesFile(pt protocol.ContentPart) bool {
 	return pt.Path != ""
 }
 
-// showsAgentMessage reports whether a message of the agent has a row.
-func showsAgentMessage(st *state.AppState, threadID string, m protocol.Message) bool {
-	return m.Status == "aborted" || strings.TrimSpace(m.Reasoning) != "" || HasAnswer(st, threadID, m)
+// hasFoot reports whether something shows below the texts and calls of a message
+// of the agent: files, buttons, or once it is written, by whom and when.
+func hasFoot(st *state.AppState, threadID string, m protocol.Message) bool {
+	return slices.ContainsFunc(m.Parts, NamesFile) || len(st.ReplyActionsForMessage(threadID, m.ID)) > 0 ||
+		!Writes(st, threadID, m) && (m.Status == "aborted" || HasAnswer(st, threadID, m))
 }
 
 // MessageKind returns the kind of row that shows m.
@@ -560,10 +605,11 @@ func ErrorDetail(m protocol.Message) string {
 
 // ClusterStats sums up the tool calls of an activity cluster.
 type ClusterStats struct {
-	Total, Running, Failed, Denied int
-	Ms                             int64
-	What                           string // "Read 3 files, ran 2 commands"
-	Short                          string // What for a narrow line
+	Total, Running, Failed int
+	Denied, Stopped        int // by the user
+	Ms                     int64
+	What                   string // "Read 3 files, ran 2 commands"
+	Short                  string // What for a narrow line
 }
 
 // Stats sums up items.
@@ -580,10 +626,13 @@ func Stats(items []protocol.TurnItem) ClusterStats {
 		case protocol.TurnPhaseForming, protocol.TurnPhaseRunning:
 			s.Running++
 		case protocol.TurnPhaseFailed:
-			if Denied(it) {
-				s.Denied++
-			} else {
+			switch Halted(it) {
+			case "":
 				s.Failed++
+			case halted:
+				s.Stopped++
+			default:
+				s.Denied++
 			}
 		}
 	}
@@ -712,6 +761,9 @@ func (s ClusterStats) How() string {
 	if s.Denied > 0 {
 		parts = append(parts, fmt.Sprintf("%d denied", s.Denied))
 	}
+	if s.Stopped > 0 {
+		parts = append(parts, fmt.Sprintf("%d stopped", s.Stopped))
+	}
 	if s.Running > 0 {
 		parts = append(parts, fmt.Sprintf("%d running", s.Running))
 	}
@@ -721,15 +773,29 @@ func (s ClusterStats) How() string {
 	return strings.Join(parts, " · ")
 }
 
-// Denied reports whether the user didn't let a tool call run. Nothing went wrong
-// then.
+// Denied reports whether the user didn't let a tool call run.
 func Denied(it protocol.TurnItem) bool {
-	return it.Phase == protocol.TurnPhaseFailed && strings.TrimSpace(it.Error) == protocol.DeniedByUser
+	msg := strings.TrimSpace(it.Error)
+	return it.Phase == protocol.TurnPhaseFailed && (msg == protocol.DeniedByUser || strings.HasPrefix(msg, protocol.DeniedWithReason))
+}
+
+const halted = "stopped"
+
+// Halted says how the user kept a tool call from its end: "denied", "stopped",
+// or "". It hasn't failed then.
+func Halted(it protocol.TurnItem) string {
+	switch {
+	case Denied(it):
+		return "denied"
+	case it.Phase == protocol.TurnPhaseFailed && it.Error == protocol.ToolStopped:
+		return halted
+	}
+	return ""
 }
 
 // ToolFailure says how a tool call failed: "exit 1", "failed", or "".
 func ToolFailure(it protocol.TurnItem) string {
-	if Denied(it) {
+	if Halted(it) != "" {
 		return ""
 	}
 	if it.ExitCode != nil && *it.ExitCode != 0 {

@@ -15,7 +15,7 @@ import (
 )
 
 func TestContextMeterModelUnknownLimitShowsTokensOnly(t *testing.T) {
-	m := buildContextMeterModel(&protocol.ContextUsage{UsedTokens: 32500}, false, contextTrackWidth)
+	m := buildContextMeterModel(&protocol.ContextUsage{UsedTokens: 32500}, contextTrackWidth)
 	if m.LimitKnown || m.HeaderValue != "32.5K" || m.ShortLabel != "32.5K" || len(m.BarSegments) != 0 || len(m.Rows) != 0 {
 		t.Fatalf("model = %+v, want tokens only with no bar or rows", m)
 	}
@@ -36,7 +36,7 @@ func TestContextMeterTellsItsNumbersOnHover(t *testing.T) {
 }
 
 func TestContextMeterModelKnownLimitWithoutSegments(t *testing.T) {
-	m := buildContextMeterModel(&protocol.ContextUsage{UsedTokens: 50000, LimitTokens: 200000}, false, contextTrackWidth)
+	m := buildContextMeterModel(&protocol.ContextUsage{UsedTokens: 50000, LimitTokens: 200000}, contextTrackWidth)
 	if !m.LimitKnown || m.Pct != 25 || m.HeaderValue != "50K / 200K (25%)" || m.ShortLabel != "25%" {
 		t.Fatalf("model = %+v", m)
 	}
@@ -59,7 +59,7 @@ func TestContextMeterModelKnownLimitWithoutSegments(t *testing.T) {
 
 // A reported PercentUsed wins over the ratio computed from the counts.
 func TestContextMeterModelPrefersReportedPercent(t *testing.T) {
-	m := buildContextMeterModel(&protocol.ContextUsage{UsedTokens: 50000, LimitTokens: 200000, PercentUsed: 40}, false, contextTrackWidth)
+	m := buildContextMeterModel(&protocol.ContextUsage{UsedTokens: 50000, LimitTokens: 200000, PercentUsed: 40}, contextTrackWidth)
 	if m.Pct != 40 || m.HeaderValue != "50K / 200K (40%)" {
 		t.Fatalf("model = %+v, want reported 40%%", m)
 	}
@@ -91,7 +91,7 @@ var fullContextSegments = []protocol.ContextSegment{
 
 func TestContextMeterModelFullBreakdown(t *testing.T) {
 	usage := &protocol.ContextUsage{UsedTokens: 75_000, LimitTokens: 1_000_000, CompactAtTokens: 967_000, Segments: fullContextSegments}
-	m := buildContextMeterModel(usage, false, contextTrackWidth)
+	m := buildContextMeterModel(usage, contextTrackWidth)
 	var ids []string
 	for _, r := range m.Rows {
 		ids = append(ids, r.ID)
@@ -119,18 +119,18 @@ func TestContextMeterModelFullBreakdown(t *testing.T) {
 // Small differences between UsedTokens and the segment sum stay out of the
 // legend; full windows draw no free pill.
 func TestContextMeterModelEdges(t *testing.T) {
-	m := buildContextMeterModel(&protocol.ContextUsage{UsedTokens: 73_500, LimitTokens: 1_000_000, Segments: fullContextSegments}, false, contextTrackWidth)
+	m := buildContextMeterModel(&protocol.ContextUsage{UsedTokens: 73_500, LimitTokens: 1_000_000, Segments: fullContextSegments}, contextTrackWidth)
 	if slices.ContainsFunc(m.Rows, func(r contextBreakdownRow) bool { return r.ID == "other" }) {
 		t.Fatalf("rows = %+v, want no Other for a 145-token delta", m.Rows)
 	}
-	full := buildContextMeterModel(&protocol.ContextUsage{UsedTokens: 200_000, LimitTokens: 200_000, Segments: fullContextSegments[:2]}, false, contextTrackWidth)
+	full := buildContextMeterModel(&protocol.ContextUsage{UsedTokens: 200_000, LimitTokens: 200_000, Segments: fullContextSegments[:2]}, contextTrackWidth)
 	if slices.ContainsFunc(full.BarSegments, func(s contextBarSegment) bool { return s.IsFree }) {
 		t.Fatalf("bar = %+v, want no free pill in a full window", full.BarSegments)
 	}
 	assertBarFits(t, full.BarSegments, full.BarGap)
 	legacy := buildContextMeterModel(&protocol.ContextUsage{UsedTokens: 3_000, LimitTokens: 200_000, Segments: []protocol.ContextSegment{
 		{Label: "system", Tokens: 1_000}, {Label: "instructions", Tokens: 500}, {Label: "files", Tokens: 500}, {Label: "plugins", Tokens: 1_000},
-	}}, false, contextTrackWidth)
+	}}, contextTrackWidth)
 	var got []string
 	for _, r := range legacy.Rows {
 		got = append(got, r.ID+":"+r.Label)
@@ -145,7 +145,7 @@ func TestContextMeterModelEdges(t *testing.T) {
 	lowTick := buildContextMeterModel(&protocol.ContextUsage{
 		UsedTokens: 60_000, LimitTokens: 1_000_000, PercentUsed: 6, CompactAtTokens: 67_000,
 		Segments: fullContextSegments,
-	}, false, contextTrackWidth)
+	}, contextTrackWidth)
 	assertBarFits(t, lowTick.BarSegments, lowTick.BarGap)
 	var usedEdge float32
 	var usedPills int
@@ -249,16 +249,20 @@ func TestContextMeterRendersBreakdown(t *testing.T) {
 			t.Fatalf("popover texts = %q, want %q", tt.Texts(), want)
 		}
 	}
-	if tt.HasText("Estimated from visible messages") {
-		t.Fatal("live usage labelled as estimated")
-	}
 }
 
-func TestContextMeterEstimatesWithoutUsage(t *testing.T) {
-	_, tt := renderMeter(t, nil)
-	for _, want := range []string{"Estimated from visible messages", "System prompt", "Messages", "Free space"} {
-		if !tt.HasText(want) {
-			t.Fatalf("popover texts = %q, want %q", tt.Texts(), want)
+// Before the agent's first report there is no number, not even an estimate.
+func TestContextMeterWithoutUsageShowsNoNumber(t *testing.T) {
+	pill, tt := renderMeter(t, nil)
+	if !slices.Equal(pill, []string{"Context not reported yet", "–"}) {
+		t.Fatalf("pill texts = %q, want a dash", pill)
+	}
+	if !tt.HasText("not reported yet") {
+		t.Fatalf("popover texts = %q", tt.Texts())
+	}
+	for _, text := range tt.Texts() {
+		if strings.Contains(text, "%") || strings.Contains(text, "200K") || text == "Free space" {
+			t.Fatalf("made-up value %q", text)
 		}
 	}
 }

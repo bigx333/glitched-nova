@@ -91,6 +91,7 @@ func (a *ClaudeAdapter) Capabilities() protocol.ProviderCapabilities {
 		ForkSession:     false,
 		RollbackTurn:    false,
 		Prewarm:         true,
+		DenyReason:      true,
 		PermissionModes: []string{
 			string(protocol.PermissionSupervised),
 			string(protocol.PermissionAutoEdit),
@@ -1106,7 +1107,8 @@ func (a *ClaudeAdapter) StartSession(ctx context.Context, req SessionRequest, ct
 	// Send non-blocking `initialize` control_request to activate the bidirectional
 	// stdio control channel (used for `can_use_tool`, interrupts, and live model info).
 	initReq := map[string]any{
-		"subtype": "initialize",
+		"subtype":             "initialize",
+		"forwardSubagentText": true, // Else only their calls come.
 	}
 	if req.PromptSuggestions {
 		initReq["promptSuggestions"] = true
@@ -1146,7 +1148,9 @@ type claudeOpenTool struct {
 	TouchedPaths []string
 	Command      string          // Bash only.
 	Plan         json.RawMessage // The agent's own list, with TodoWrite only.
+	ParentID     string          // The call that started the subagent whose call this is.
 	StartedAt    time.Time
+	OutlivesTurn bool // The turn is over, but the subagent works on in the background.
 }
 
 type claudePendingRequest struct {
@@ -1187,6 +1191,7 @@ type claudeSession struct {
 	activeTurnID       string
 	activeMessageID    string
 	turnActive         bool
+	retries            bool // The API didn't answer, and is asked again.
 	lastSettledRunID   string
 	lastSettledOutcome string
 	closed             bool
@@ -1247,11 +1252,8 @@ type claudeSession struct {
 	liveSegments        []protocol.ContextSegment
 	lastEmittedSegments []protocol.ContextSegment
 
-	// Text of a subagent in the background must not cut the agent's own: the
-	// words would run apart, and a secret in pieces would not be recognized.
-	blockMu    sync.Mutex
-	openBlock  string       // The ID of the agent's own block of text that streams.
-	afterBlock []AgentEvent // Text and reasoning of subagents that waits for its end.
+	blockMu   sync.Mutex
+	openBlock bool // A block of the agent's own text streams.
 
 	emitMu       sync.RWMutex
 	eventsClosed bool
@@ -1286,19 +1288,12 @@ func (s *claudeSession) SetPromptSuggestionsEnabled(enabled bool) {
 	})
 }
 
-// setOpenBlock names the block of the agent's own text that streams from now
-// on. Once none does, the text of subagents that came meanwhile follows.
-func (s *claudeSession) setOpenBlock(id string) {
+// setOpenBlock notes whether a block of the agent's own text streams. Calls of
+// subagents in the background can come in the middle of it.
+func (s *claudeSession) setOpenBlock(open bool) {
 	s.blockMu.Lock()
-	s.openBlock = id
-	var after []AgentEvent
-	if id == "" {
-		after, s.afterBlock = s.afterBlock, nil
-	}
+	s.openBlock = open
 	s.blockMu.Unlock()
-	for _, ev := range after {
-		s.emit(ev)
-	}
 }
 
 func (s *claudeSession) emit(ev AgentEvent) {
@@ -1312,28 +1307,10 @@ func (s *claudeSession) emit(ev AgentEvent) {
 		ev.RunID = s.req.RunID
 	}
 	if ev.Kind == EventTurnCompleted {
-		s.setOpenBlock("") // An interrupted block never stops.
+		s.setOpenBlock(false) // An interrupted block never stops.
 	}
 	s.blockMu.Lock()
-	if open := s.openBlock; open != "" {
-		switch ev.Kind {
-		case EventTextDelta, EventReasoningDelta:
-			if ev.TextDelta != nil && ev.TextDelta.BlockID != open || ev.ReasoningDelta != nil && ev.ReasoningDelta.BlockID != open {
-				// Once shown, its message ID would look like the agent's next
-				// message, which answers a pending steer.
-				if ev.TextDelta != nil {
-					ev.TextDelta.MessageID = ""
-				} else {
-					ev.ReasoningDelta.MessageID = ""
-				}
-				s.afterBlock = append(s.afterBlock, ev)
-				s.blockMu.Unlock()
-				return
-			}
-		case EventToolCallUpdate:
-			ev.MidBlock = true
-		}
-	}
+	ev.MidBlock = ev.MidBlock || s.openBlock && ev.Kind == EventToolCallUpdate
 	s.blockMu.Unlock()
 
 	s.emitMu.RLock()
@@ -1416,7 +1393,7 @@ func (s *claudeSession) SendTurn(ctx context.Context, input TurnInput) error {
 	s.lastUsage, s.usageDone = protocol.TokenUsage{}, false
 	s.cost.next()
 	s.stateMu.Unlock()
-	s.setOpenBlock("")
+	s.setOpenBlock(false)
 
 	s.ctrl.BeginTurn(turnID)
 
@@ -1684,7 +1661,7 @@ func (s *claudeSession) RespondRequest(ctx context.Context, reqID string, resolu
 	default:
 		plan := strings.EqualFold(pending.ToolName, protocol.ToolExitPlan)
 		after := protocol.PermissionMode(cmp.Or(asString(resolution["afterPlan"]), string(protocol.PermissionPlan))).OrPlan()
-		if isDenyDecision(decision) || plan && !protocol.Allows(decision) {
+		if yes := protocol.Allows(decision) || !plan && (decision == "accept" || decision == "approve"); !yes && (pending.Request.Kind == protocol.RequestKindPermission || isDenyDecision(decision)) {
 			respBody["behavior"] = "deny"
 			msg := strings.TrimSpace(asString(resolution["note"]))
 			if msg == "" {
@@ -1694,9 +1671,11 @@ func (s *claudeSession) RespondRequest(ctx context.Context, reqID string, resolu
 					msg = protocol.DeniedByUser
 				}
 			}
-			if plan && strings.TrimSpace(asString(resolution["note"])) != "" {
+			if note := strings.TrimSpace(asString(resolution["note"])); note != "" {
 				// The agent takes a bare note for the error of a tool.
-				msg = planChangesText + msg
+				if msg = deniedText + note; plan {
+					msg = planChangesText + note
+				}
 			}
 			respBody["message"] = msg
 		} else if plan && after == protocol.PermissionPlan {
@@ -1773,6 +1752,7 @@ func (s *claudeSession) RespondRequest(ctx context.Context, reqID string, resolu
 }
 
 const (
+	deniedText      = protocol.DeniedWithReason + "\n\n"
 	planChangesText = "The user has read the plan and wants it changed before it is carried out. Change the plan and hand it in again. The user's own words:\n\n"
 	// planReadOnlyText answers an agent that has to stay in plan mode.
 	planReadOnlyText = "You may only read here, so this plan isn't carried out by you. Give the whole plan as your final report."
@@ -1937,7 +1917,7 @@ func (s *claudeSession) readLoop(stdout io.Reader, stderrDone <-chan struct{}) {
 			}
 		}
 		if err != nil {
-			s.setOpenBlock("") // Before an error settles the run.
+			s.setOpenBlock(false) // Before an error settles the run.
 			if !errors.Is(err, io.EOF) {
 				s.emit(AgentEvent{
 					Kind: EventError,
@@ -1980,6 +1960,7 @@ func (s *claudeSession) settleOnExit(waitErr error) {
 				Phase:      protocol.TurnPhaseFailed,
 				ToolName:   t.ToolName,
 				Title:      t.ToolName,
+				ParentID:   t.ParentID,
 				DurationMs: time.Since(t.StartedAt).Milliseconds(),
 				Error:      "session exited before tool completed",
 			},
@@ -2093,11 +2074,11 @@ func (s *claudeSession) handleLine(line []byte) {
 	case "system":
 		s.handleSystem(env.Subtype, env.SessionID, env.Model, env.Cwd, env.Tools, env.SteerID, env.Text, line)
 	case "stream_event":
-		s.handleStreamEvent(env.Event, env.ParentToolUseID != "", line)
+		s.handleStreamEvent(env.Event, env.ParentToolUseID, line)
 	case "assistant":
-		s.handleAssistant(env.Message, env.ParentToolUseID != "", line)
+		s.handleAssistant(env.Message, env.ParentToolUseID, line)
 	case "user":
-		s.handleUser(env.Message, env.SteerID, line)
+		s.handleUser(env.Message, env.SteerID, env.ParentToolUseID, line)
 	case "control_request":
 		s.handleControlRequest(env.RequestID, env.Request, line)
 	case "control_cancel_request":
@@ -2419,6 +2400,20 @@ func (s *claudeSession) handleSystem(subtype, sessionID, model, cwd string, tool
 		s.noticeAtStart(raw)
 	case "background_tasks_changed", "task_started", "task_notification", "task_updated":
 		s.followTask(raw)
+	case "api_retry":
+		var frame struct {
+			ParentToolUseID string `json:"parent_tool_use_id"`
+			Attempt         int    `json:"attempt"`
+			MaxRetries      int    `json:"max_retries"`
+			ErrorStatus     int    `json:"error_status"`
+		}
+		if json.Unmarshal(raw, &frame) != nil || frame.ParentToolUseID != "" {
+			return
+		}
+		s.stateMu.Lock()
+		s.retries = true
+		s.stateMu.Unlock()
+		s.emit(AgentEvent{Kind: EventProviderRetry, ProviderRetry: &protocol.ProviderRetry{Attempt: frame.Attempt, Of: frame.MaxRetries, Status: frame.ErrorStatus}})
 	case "compact_boundary":
 		s.handleCompactBoundary(raw)
 	case "status":
@@ -2474,8 +2469,6 @@ func (s *claudeSession) nextBlockIDLocked() string {
 }
 
 // streamedBlockIDLocked names the block that a delta belongs to by its start.
-// The message ID can't tell: a frame of a subagent that works in the
-// background changes activeMessageID while a block still streams.
 func (s *claudeSession) streamedBlockIDLocked(msgID string, index int) string {
 	if blk := s.blocks[index]; blk != nil {
 		return blk.ID
@@ -2483,7 +2476,9 @@ func (s *claudeSession) streamedBlockIDLocked(msgID string, index int) string {
 	return msgID + "#" + strconv.Itoa(index)
 }
 
-func (s *claudeSession) handleStreamEvent(rawEvent json.RawMessage, subagent bool, rawLine []byte) {
+// handleStreamEvent shows a piece of a message. Of a subagent, whose messages
+// follow as a whole, it only takes the usage.
+func (s *claudeSession) handleStreamEvent(rawEvent json.RawMessage, parentID string, rawLine []byte) {
 	if len(rawEvent) == 0 {
 		return
 	}
@@ -2512,9 +2507,15 @@ func (s *claudeSession) handleStreamEvent(rawEvent json.RawMessage, subagent boo
 		return
 	}
 
-	block := ev.Index
-	if subagent {
-		block = -1 - block // Its blocks count from 0 too.
+	if parentID != "" {
+		usage := ev.Usage
+		if ev.Type == "message_start" {
+			usage = ev.Message.Usage
+		}
+		if meta, ok := parseClaudeUsageMeta(usage, 0); ok {
+			s.mergeAndEmitUsageMeta(subagentUsage(meta))
+		}
+		return
 	}
 
 	s.stateMu.Lock()
@@ -2523,8 +2524,13 @@ func (s *claudeSession) handleStreamEvent(rawEvent json.RawMessage, subagent boo
 
 	switch ev.Type {
 	case "message_start":
-		if !subagent {
-			s.setOpenBlock("") // An interrupted block never stops.
+		s.setOpenBlock(false) // An interrupted block never stops.
+		s.stateMu.Lock()
+		retried := s.retries
+		s.retries = false
+		s.stateMu.Unlock()
+		if retried {
+			s.emit(AgentEvent{Kind: EventProviderRetry}) // It answers.
 		}
 		if ev.Message.ID != "" {
 			s.stateMu.Lock()
@@ -2534,7 +2540,7 @@ func (s *claudeSession) handleStreamEvent(rawEvent json.RawMessage, subagent boo
 		}
 		if len(ev.Message.Usage) > 0 {
 			if meta, ok := parseClaudeUsageMeta(ev.Message.Usage, 0); ok {
-				s.mergeAndEmitUsageMeta(subagentUsage(meta, subagent))
+				s.mergeAndEmitUsageMeta(meta)
 			}
 		}
 	case "content_block_start":
@@ -2545,10 +2551,10 @@ func (s *claudeSession) handleStreamEvent(rawEvent json.RawMessage, subagent boo
 		}
 		s.stateMu.Lock()
 		blk.ID = s.nextBlockIDLocked()
-		s.blocks[block] = blk
+		s.blocks[ev.Index] = blk
 		s.stateMu.Unlock()
-		if !subagent && (blk.BlockType == "text" || blk.BlockType == "thinking") {
-			s.setOpenBlock(blk.ID)
+		if blk.BlockType == "text" || blk.BlockType == "thinking" {
+			s.setOpenBlock(true)
 		}
 		if blk.BlockType == "tool_use" {
 			itemID := blk.ToolID
@@ -2586,7 +2592,7 @@ func (s *claudeSession) handleStreamEvent(rawEvent json.RawMessage, subagent boo
 				if msgID != "" {
 					s.streamedTextMsgs[msgID] = true
 				}
-				blockID := s.streamedBlockIDLocked(msgID, block)
+				blockID := s.streamedBlockIDLocked(msgID, ev.Index)
 				s.stateMu.Unlock()
 				s.emit(AgentEvent{
 					Kind: EventTextDelta,
@@ -2605,7 +2611,7 @@ func (s *claudeSession) handleStreamEvent(rawEvent json.RawMessage, subagent boo
 				if msgID != "" {
 					s.streamedThinkMsgs[msgID] = true
 				}
-				blockID := s.streamedBlockIDLocked(msgID, block)
+				blockID := s.streamedBlockIDLocked(msgID, ev.Index)
 				s.stateMu.Unlock()
 				s.emit(AgentEvent{
 					Kind: EventReasoningDelta,
@@ -2620,7 +2626,7 @@ func (s *claudeSession) handleStreamEvent(rawEvent json.RawMessage, subagent boo
 			}
 		case "input_json_delta":
 			s.stateMu.Lock()
-			blk := s.blocks[block]
+			blk := s.blocks[ev.Index]
 			var toolID, toolName, partial string
 			if blk != nil {
 				blk.InputBuf.WriteString(ev.Delta.PartialJSON)
@@ -2647,12 +2653,10 @@ func (s *claudeSession) handleStreamEvent(rawEvent json.RawMessage, subagent boo
 		}
 	case "content_block_stop":
 		s.stateMu.Lock()
-		blk := s.blocks[block]
-		delete(s.blocks, block)
+		blk := s.blocks[ev.Index]
+		delete(s.blocks, ev.Index)
 		s.stateMu.Unlock()
-		if !subagent {
-			s.setOpenBlock("")
-		}
+		s.setOpenBlock(false)
 		if blk != nil && blk.BlockType == "tool_use" && blk.ToolID != "" {
 			rawInput := blk.InputBuf.String()
 			var parsed map[string]any
@@ -2684,13 +2688,13 @@ func (s *claudeSession) handleStreamEvent(rawEvent json.RawMessage, subagent boo
 	case "message_delta":
 		if len(ev.Usage) > 0 {
 			if meta, ok := parseClaudeUsageMeta(ev.Usage, 0); ok {
-				s.mergeAndEmitUsageMeta(subagentUsage(meta, subagent))
+				s.mergeAndEmitUsageMeta(meta)
 			}
 		}
 	}
 }
 
-func (s *claudeSession) handleAssistant(rawMsg json.RawMessage, subagent bool, rawLine []byte) {
+func (s *claudeSession) handleAssistant(rawMsg json.RawMessage, parentID string, rawLine []byte) {
 	if len(rawMsg) == 0 {
 		return
 	}
@@ -2704,10 +2708,13 @@ func (s *claudeSession) handleAssistant(rawMsg json.RawMessage, subagent bool, r
 	}
 
 	s.stateMu.Lock()
-	if msg.ID != "" {
+	if msg.ID != "" && parentID == "" {
 		s.activeMessageID = msg.ID
 	}
 	msgID := s.activeMessageID
+	if parentID != "" {
+		msgID = "" // It is no message of the agent, which could answer a steer.
+	}
 	alreadyStreamedText := s.streamedTextMsgs[msgID]
 	alreadyStreamedThink := s.streamedThinkMsgs[msgID]
 	s.stateMu.Unlock()
@@ -2722,6 +2729,9 @@ func (s *claudeSession) handleAssistant(rawMsg json.RawMessage, subagent bool, r
 			Input    json.RawMessage `json:"input"`
 		}
 		if err := json.Unmarshal(rawBlock, &blk); err != nil {
+			continue
+		}
+		if parentID != "" && s.emitSubagentText(parentID, blk.Text, blk.Thinking) {
 			continue
 		}
 		switch blk.Type {
@@ -2778,7 +2788,7 @@ func (s *claudeSession) handleAssistant(rawMsg json.RawMessage, subagent bool, r
 				command, _ = parsed["command"].(string)
 			}
 			var plan json.RawMessage
-			if blk.Name == "TodoWrite" && !subagent {
+			if blk.Name == "TodoWrite" && parentID == "" {
 				var in struct {
 					Todos json.RawMessage `json:"todos"`
 				}
@@ -2800,7 +2810,9 @@ func (s *claudeSession) handleAssistant(rawMsg json.RawMessage, subagent bool, r
 					TouchedPaths: paths,
 					Command:      command,
 					Plan:         plan,
+					ParentID:     parentID,
 					StartedAt:    time.Now(),
+					OutlivesTurn: parentID != "" && !s.turnActive,
 				}
 			}
 			s.stateMu.Unlock()
@@ -2819,6 +2831,7 @@ func (s *claudeSession) handleAssistant(rawMsg json.RawMessage, subagent bool, r
 					InputSummary: summary,
 					InputJSON:    inputJSON,
 					TouchedPaths: paths,
+					ParentID:     parentID,
 				},
 			})
 		}
@@ -2826,12 +2839,52 @@ func (s *claudeSession) handleAssistant(rawMsg json.RawMessage, subagent bool, r
 
 	if len(msg.Usage) > 0 {
 		if meta, ok := parseClaudeUsageMeta(msg.Usage, 0); ok {
-			s.mergeAndEmitUsageMeta(subagentUsage(meta, subagent))
+			if parentID != "" {
+				meta = subagentUsage(meta)
+			}
+			s.mergeAndEmitUsageMeta(meta)
 		}
 	}
 }
 
-func (s *claudeSession) handleUser(rawMsg json.RawMessage, steerID string, rawLine []byte) {
+// settleTool ends a call for which no result comes.
+func (s *claudeSession) settleTool(t *claudeOpenTool, phase protocol.TurnItemPhase) {
+	s.emit(AgentEvent{
+		Kind: EventToolCallUpdate,
+		ToolCallUpdate: &ToolCallUpdateEvent{
+			ItemID:     t.ItemID,
+			ToolCallID: t.ToolCallID,
+			Kind:       t.Kind,
+			Phase:      phase,
+			ToolName:   t.ToolName,
+			Title:      t.ToolName,
+			ParentID:   t.ParentID,
+			DurationMs: time.Since(t.StartedAt).Milliseconds(),
+		},
+	})
+}
+
+// emitSubagentText tells what a subagent wrote or thought, if anything, as a
+// step of the call that started it.
+func (s *claudeSession) emitSubagentText(parentID, text, thinking string) bool {
+	kind := protocol.TurnItemSubagentText
+	if text == "" {
+		kind, text = protocol.TurnItemSubagentThought, thinking
+	}
+	if strings.TrimSpace(text) == "" {
+		return false
+	}
+	s.emit(AgentEvent{Kind: EventToolCallUpdate, ToolCallUpdate: &ToolCallUpdateEvent{
+		ItemID:        "subtext_" + uuid.NewString(),
+		ParentID:      parentID,
+		Kind:          kind,
+		Phase:         protocol.TurnPhaseDone,
+		OutputPreview: strings.TrimSpace(text),
+	}})
+	return true
+}
+
+func (s *claudeSession) handleUser(rawMsg json.RawMessage, steerID, parentID string, rawLine []byte) {
 	if steerID != "" {
 		acked, ok := s.ctrl.AckSteer(steerID)
 		text := ""
@@ -2886,6 +2939,7 @@ func (s *claudeSession) handleUser(rawMsg json.RawMessage, steerID string, rawLi
 			toolName = ot.ToolName
 			durationMs = time.Since(ot.StartedAt).Milliseconds()
 			paths = ot.TouchedPaths
+			parentID = ot.ParentID
 			if !blk.IsError {
 				if ev, ok := planEvent(ot.Plan, nil); ok {
 					s.emit(ev)
@@ -2927,6 +2981,7 @@ func (s *claudeSession) handleUser(rawMsg json.RawMessage, steerID string, rawLi
 				TouchedPaths:  paths,
 				DurationMs:    durationMs,
 				Error:         errText,
+				ParentID:      parentID,
 			},
 		})
 	}
@@ -3260,7 +3315,7 @@ func (s *claudeSession) handleResult(subtype string, isError bool, resultText, e
 	if s.turnCommand != "" && s.turnsReported {
 		s.resultSkipped = true
 		s.stateMu.Unlock()
-		s.setOpenBlock("")
+		s.setOpenBlock(false)
 		return // Of another turn; ours has not started.
 	}
 	runID := s.activeRunID
@@ -3277,6 +3332,15 @@ func (s *claudeSession) handleResult(subtype string, isError bool, resultText, e
 	}
 	openTools := s.openTools
 	s.openTools = make(map[string]*claudeOpenTool)
+	if outcome == "settled" && len(s.tasks) > 0 {
+		for id, t := range openTools {
+			if t.ParentID != "" {
+				t.OutlivesTurn = true
+				s.openTools[id] = t
+				delete(openTools, id)
+			}
+		}
+	}
 	commands := make(map[string]bool, len(s.queuedCommands))
 	for cmdID := range s.queuedCommands {
 		commands[s.steerCommands[cmdID]] = true
@@ -3296,23 +3360,12 @@ func (s *claudeSession) handleResult(subtype string, isError bool, resultText, e
 	}
 
 	// Settle any remaining open tool calls at turn boundary.
+	phase := protocol.TurnPhaseDone
+	if isError || subtype == "interrupted" {
+		phase = protocol.TurnPhaseFailed
+	}
 	for _, t := range openTools {
-		phase := protocol.TurnPhaseDone
-		if isError || subtype == "interrupted" {
-			phase = protocol.TurnPhaseFailed
-		}
-		s.emit(AgentEvent{
-			Kind: EventToolCallUpdate,
-			ToolCallUpdate: &ToolCallUpdateEvent{
-				ItemID:     t.ItemID,
-				ToolCallID: t.ToolCallID,
-				Kind:       t.Kind,
-				Phase:      phase,
-				ToolName:   t.ToolName,
-				Title:      t.ToolName,
-				DurationMs: time.Since(t.StartedAt).Milliseconds(),
-			},
-		})
+		s.settleTool(t, phase)
 	}
 
 	s.emit(AgentEvent{
@@ -3435,10 +3488,8 @@ func (s *claudeSession) resultPromptTokens(rawUsage json.RawMessage) int64 {
 
 // subagentUsage drops the context size from a subagent's usage: its prompt
 // is the subagent's own conversation, not this session's context.
-func subagentUsage(meta claudeUsageMeta, subagent bool) claudeUsageMeta {
-	if subagent {
-		meta.PromptTokens = 0
-	}
+func subagentUsage(meta claudeUsageMeta) claudeUsageMeta {
+	meta.PromptTokens = 0
 	return meta
 }
 
