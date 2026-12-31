@@ -345,7 +345,7 @@ func TestPhoneCommitTakesTheChosenFiles(t *testing.T) {
 	wantTexts(t, tt, fmt.Sprintf("All %d files in this commit.", len(files)))
 	tt.Resize(320, 844)
 	advanceFrames(tt, 300*time.Millisecond)
-	shot(t, tt, "commit-phone")
+	saveShot(t, tt, "commit-phone")
 	for _, name := range []string{"All files", files[0].Path} {
 		if a, ok := tt.AccessByRole(ui.RoleSwitch, "Commit "+name); !ok || a.Bounds.X < 0 || a.Bounds.X+a.Bounds.W > 320 {
 			t.Errorf("the switch of %s is at %+v", name, a.Bounds)

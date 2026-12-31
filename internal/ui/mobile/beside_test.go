@@ -21,8 +21,8 @@ func besideTablet(t *testing.T, w, h float32) (*state.AppState, *Shell, *ui.Test
 	return st, sh, tt
 }
 
-// shot saves a picture of the screen in the folder that NOVA_SHOTS names.
-func shot(t *testing.T, tt *ui.Tester, name string) {
+// saveShot saves a picture of the screen in the folder that NOVA_SHOTS names.
+func saveShot(t *testing.T, tt *ui.Tester, name string) {
 	dir := os.Getenv("NOVA_SHOTS")
 	if dir == "" {
 		return
@@ -40,7 +40,7 @@ func shot(t *testing.T, tt *ui.Tester, name string) {
 func TestInboxStaysBesideTheChatOnATablet(t *testing.T) {
 	for _, size := range [][2]float32{{1024, 768}, {820, 1180}, {744, 1133}} {
 		st, sh, tt := besideTablet(t, size[0], size[1])
-		shot(t, tt, "tablet-inbox")
+		saveShot(t, tt, "tablet-inbox")
 		if sh.listBeside() {
 			t.Errorf("at %v: the Inbox is beside itself", size)
 		}
@@ -59,7 +59,7 @@ func TestInboxStaysBesideTheChatOnATablet(t *testing.T) {
 		if sh.ActiveThreadID != "n1" || !sh.listBeside() {
 			t.Fatalf("at %v: chat %q, the list beside it %v", size, sh.ActiveThreadID, sh.listBeside())
 		}
-		shot(t, tt, "tablet-chat")
+		saveShot(t, tt, "tablet-chat")
 		list, ok := tt.Find("Search threads")
 		msg, ok2 := tt.Find("Back")
 		if !ok || !ok2 || list.X+list.W > besideWidth || msg.X < besideWidth {
@@ -91,7 +91,7 @@ func TestInboxStaysBesideTheChatOnATablet(t *testing.T) {
 		if sh.ActiveThreadID != "" || sh.chatTabThreadID(st) != "n2" || sh.ActiveTab != TabChat {
 			t.Errorf("at %v: tab %d with chat %q, over it %q", size, sh.ActiveTab, sh.chatTabThreadID(st), sh.ActiveThreadID)
 		}
-		shot(t, tt, "tablet-tab")
+		saveShot(t, tt, "tablet-tab")
 		sh.openTab(TabIssues)
 		advanceFrames(tt, 300*time.Millisecond)
 		if sh.listBeside() {
@@ -139,7 +139,7 @@ func TestPhoneShowsUsageOnTheInbox(t *testing.T) {
 		if !ok || btn.W < HitMin || btn.X < 0 || btn.X+btn.W > title.Bounds.X {
 			t.Errorf("at %v: button %+v, title %+v", w, btn, title.Bounds)
 		}
-		shot(t, tt, "inbox-usage")
+		saveShot(t, tt, "inbox-usage")
 	}
 	// Beside a chat too.
 	tt.Resize(820, 1180)
