@@ -144,6 +144,7 @@ func (n *phoneNotifier) check(ask bool) {
 // the hub sends the notifications.
 func (n *phoneNotifier) suspend() {
 	n.hidden = true
+	n.st.SetAway(true)
 	if n.release == nil && n.active() && !n.push.sends(n.st.ActiveHub.ID) && n.waiting() {
 		n.release = n.keepRunning("Waiting for your agents")
 		n.after(&n.max, phoneHoldMax, n.letGo)
@@ -208,6 +209,7 @@ func (n *phoneNotifier) letGo() {
 // resume is called as the app is back. The user may have been in the settings.
 func (n *phoneNotifier) resume() {
 	n.hidden = false
+	n.st.SetAway(false)
 	n.letGo()
 	n.push.change(func(w *pushWant) { w.visit++ })
 	n.check(false)

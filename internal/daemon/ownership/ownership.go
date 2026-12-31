@@ -93,6 +93,7 @@ var Tables = []Entry{
 	e(HubOwned, "crew_links", "crew"),
 	e(HubOwned, "remote_captains", "crew"),
 	e(HubOwned, "waiting_messages", "waiting messages"),
+	e(HubOwned, "thread_reads", "threads"),
 
 	e(Produced, "threads", "threads", "todos"),
 	e(Produced, "subagent_states", "subagents"),

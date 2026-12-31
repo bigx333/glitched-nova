@@ -28,6 +28,7 @@ import (
 	"glitched-nova/internal/ui/markdown"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
+	"glitched-nova/internal/ui/threads"
 	"glitched-nova/internal/ui/thread"
 	"glitched-nova/internal/ui/visuals"
 )
@@ -808,6 +809,11 @@ func RootView(st *state.AppState, s *Shell) ui.Element {
 			s.ActiveThreadID = ids[0]
 			s.touch()
 		}
+	})
+
+	threads.WatchOpen(st, func() string {
+		_ = s.track()
+		return s.OnScreenThreadID(st)
 	})
 
 	st.WakeSnoozed()

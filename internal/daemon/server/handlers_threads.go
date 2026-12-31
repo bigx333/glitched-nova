@@ -2101,20 +2101,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		if err != nil {
 			return nil, err
 		}
-		if hostID := s.resolveThreadHost(ctx, p.ID); hostID != "" {
-			var remote protocol.Thread
-			if err := s.proxyTypedRPC(ctx, hostID, protocol.MethodThreadMarkRead, p, &remote); err != nil {
-				return nil, err
-			}
-			remote.HostID = hostID
-			return remote, nil
-		}
-		th, err := s.store.MarkThreadRead(ctx, p.ID, p.Unread)
-		if err != nil {
-			return nil, err
-		}
-		s.engine.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, th.ID, protocol.HintScopes{ProjectID: th.ProjectID, ThreadID: th.ID})
-		return th, nil
+		return s.markThreadRead(ctx, p)
 
 	case protocol.MethodThreadFork:
 		p, err := decodeParams[protocol.ThreadForkParams](req.Params)
