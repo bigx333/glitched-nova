@@ -69,13 +69,13 @@ jobs:
           fi
 
   test:
-    name: Test ${{ matrix.part }}/6
+    name: Test ${{ matrix.part }}/4
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4, 5, 6] # As many as the names here and below say.
+        part: [1, 2, 3, 4] # As many as the 4 above and below.
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -94,7 +94,7 @@ jobs:
       - name: Test
         env:
           NOVA_TEST_SHARDS: 3
-        run: go run ./scripts/citest run -part ${{ matrix.part }}/6 -out "$RUNNER_TEMP/results"
+        run: go run ./scripts/citest run -part ${{ matrix.part }}/4 -out "$RUNNER_TEMP/results"
 
       - name: Keep the results
         if: ${{ !cancelled() }}

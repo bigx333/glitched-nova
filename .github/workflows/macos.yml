@@ -1,0 +1,101 @@
+name: macOS
+
+# The whole suite on a Mac: for main, for pull requests that touch what depends on
+# macOS or have the label "test on mac", and by hand. There are few Macs, so ci.yml
+# tests everything on Linux.
+#
+#   gh workflow run macos.yml --ref <branch> [-f commit=<sha>]
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    types: [opened, synchronize, reopened, labeled]
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: A commit, instead of the branch's newest
+        required: false
+
+permissions:
+  contents: read
+
+# A pull request's new commit ends the run of the one before. Another label doesn't,
+# so it has a group of its own. On main, only the newest commit waits for a Mac.
+concurrency:
+  group: >-
+    ${{ github.workflow }}-${{
+    (github.event_name == 'workflow_dispatch' || github.event.action == 'labeled' && github.event.label.name != 'test on mac')
+    && github.run_id || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  decide:
+    name: Is a Mac needed?
+    if: github.event.action != 'labeled' || github.event.label.name == 'test on mac'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      mac: ${{ steps.decide.outputs.mac }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 2 # For a pull request, it is merged into its base.
+          persist-credentials: false
+
+      - name: Look at what changed
+        id: decide
+        env:
+          ALWAYS: ${{ github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'test on mac') }}
+        run: |
+          if [[ "$ALWAYS" != true ]]; then
+            # By its name, or by what is near the changed lines.
+            git diff --name-only --no-renames -z HEAD^1 HEAD >"$RUNNER_TEMP/changed"
+            because=$(while IFS= read -r -d '' file; do
+              if [[ "$file" =~ ^(scripts/|resources/|mygo\.json$|go\.(mod|sum)$|cmd/nova/gui|\.github/workflows/macos\.yml$)|_(darwin|unix)(_test)?\.go$ ]] ||
+                { [[ "$file" == *.go ]] && grep -qE 'darwin|import "C"' <<<"$(git diff -U15 HEAD^1 HEAD -- "$file")"; }; then
+                printf '%q\n' "$file"
+              fi
+            done <"$RUNNER_TEMP/changed")
+            if [[ -z "$because" ]]; then
+              echo "Nothing here depends on macOS. The label \"test on mac\" tests it on one anyway." | tee -a "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            printf 'These can depend on macOS:\n%s\n' "$because"
+          fi
+          echo mac=true >>"$GITHUB_OUTPUT"
+
+  test:
+    name: Test on a Mac
+    needs: decide
+    if: needs.decide.outputs.mac == 'true'
+    runs-on: macos-15
+    timeout-minutes: 45
+    env:
+      CGO_ENABLED: "0" # As the app is built.
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.commit }}
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: MyGo vet
+        run: go tool mygo vet .
+
+      - name: Test
+        if: ${{ !cancelled() }}
+        env:
+          NOVA_TEST_SHARDS: 3
+        run: go run ./scripts/citest run -out "$RUNNER_TEMP/results"
+
+      - name: Check that everything ran and passed
+        if: ${{ !cancelled() }}
+        run: go run ./scripts/citest check "$RUNNER_TEMP/results"

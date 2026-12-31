@@ -1,7 +1,7 @@
 // Command citest runs the test suite in parts, each on a machine of its own, and
 // checks that together they ran all of it.
 //
-//	go run ./scripts/citest run -part 2/6 -out results
+//	go run ./scripts/citest run -part 2/4 -out results
 //	go run ./scripts/citest check results
 //
 // Each part leaves its results in a folder. check wants those of all parts in one,
@@ -27,20 +27,23 @@ import (
 
 const module = "glitched-nova/"
 
-// slow has the packages that take long, in seconds with -race on GitHub's Linux
-// machines. A wrong number only makes the parts end at different times.
+// slow has the packages that take long, in seconds that they add to a part on
+// GitHub's Linux machines. Undivided packages run at the same time as others, so
+// theirs are half of what go test says. A wrong number only makes the parts end at
+// different times.
 var slow = map[string]int{
-	"internal/daemon/server":       1100,
-	"internal/ui/mobile":           500,
-	"internal/daemon/runtime/git":  300,
-	"internal/daemon/orchestrator": 260,
-	"internal/ui/thread":           210,
-	"internal/ui/shell":            180,
-	"cmd/nova":                     170,
-	"internal/daemon/hosts":        120,
-	"internal/ui/pages":            80,
-	"internal/ui/panes":            60,
-	"internal/daemon/provider":     50,
+	"internal/daemon/server":       360,
+	"internal/ui/mobile":           290,
+	"internal/daemon/orchestrator": 120,
+	"internal/ui/thread":           110,
+	"internal/ui/shell":            60,
+	"cmd/nova":                     55,
+	"internal/daemon/hosts":        30,
+	"internal/daemon/runtime/git":  30,
+	"internal/ui/pages":            25,
+	"internal/daemon/provider":     25,
+	"cmd/novad":                    25,
+	"internal/ui/panes":            20,
 }
 
 // pieces has the packages that several parts share, because one machine would take
@@ -437,7 +440,7 @@ func check(dir string) error {
 }
 
 func command(args []string) error {
-	usage := errors.New("usage: citest run -part 2/6 -out <folder> | citest check <folder>")
+	usage := errors.New("usage: citest run -part 2/4 -out <folder> | citest check <folder>")
 	if len(args) == 0 {
 		return usage
 	}
