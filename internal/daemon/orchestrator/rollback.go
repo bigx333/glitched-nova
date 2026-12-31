@@ -251,12 +251,18 @@ func (e *Engine) DeleteThreadRecord(ctx context.Context, threadID string, before
 			return err
 		}
 		defer r.Release()
+		ctx = r.Context(ctx)
 	}
 	var copies []protocol.WorkLoss
 	if e.snapshots != nil {
 		copies = e.snapshots.RollbackLosses(threadID)
 	}
 	if err := beforeDelete(copies); err != nil {
+		return err
+	}
+	// The paused provider cannot deliver its end while we hold the chat.
+	// Stop only once all checks and child deletions have succeeded.
+	if err := e.stopThread(ctx, "", protocol.ThreadStopParams{ThreadID: threadID, Teardown: true}, true); err != nil {
 		return err
 	}
 	defer e.threadLocks.Lock(threadID)()

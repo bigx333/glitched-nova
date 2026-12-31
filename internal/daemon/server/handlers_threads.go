@@ -2264,7 +2264,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			return protocol.OKResult{OK: true}, nil
 		}
 		if hostID != "" {
-			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodThreadStop, p)
+			return s.hosts.ProxyCommand(ctx, hostID, protocol.MethodThreadStop, req.CommandID, p)
 		}
 		if err := s.engine.StopThread(ctx, req.CommandID, p); err != nil {
 			return nil, err
@@ -3254,22 +3254,21 @@ func (s *Server) deleteLocalThread(ctx context.Context, p protocol.ThreadDeleteP
 		if err := errUnlessAgreed(p, copies); err != nil {
 			return err
 		}
+		if err := s.cleanupSubagents(ctx, th, &p); err != nil {
+			return err
+		}
 		s.untrackNewbornCaptain(p.ID)
 		if th.Kind == protocol.ThreadKindCaptain {
 			s.releaseCrew(ctx, p.ID)
 		}
-		_ = s.engine.StopThread(ctx, "", protocol.ThreadStopParams{ThreadID: p.ID, Teardown: true})
-		if err := s.cleanupSubagents(ctx, th, &p); err != nil {
-			return err
-		}
-		s.engine.ClearPromptSuggestion(p.ID)
-		s.engine.CleanupThreadMCPConfig(p.ID)
-		s.engine.DeleteThreadSecrets(p.ID)
-		s.engine.WithdrawAsksAbout(ctx, p.ID)
 		return nil
 	}); err != nil {
 		return err
 	}
+	s.engine.ClearPromptSuggestion(p.ID)
+	s.engine.CleanupThreadMCPConfig(p.ID)
+	s.engine.DeleteThreadSecrets(p.ID)
+	s.engine.WithdrawAsksAbout(ctx, p.ID)
 	if th.Subagent != nil {
 		s.engine.ReleaseSubagentAncestors(ctx, th.ParentThreadID, th.ActiveRunID)
 	}

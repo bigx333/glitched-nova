@@ -43,7 +43,7 @@ import (
 
 // Durable effect kinds persisted in effect_outbox.
 const (
-	EffectProviderTurnStart     = "provider_turn.start"
+	EffectProviderTurnStart     = store.EffectTurnStart
 	EffectProviderTurnSteer     = "provider_turn.steer"
 	EffectProviderTurnInterrupt = "provider_turn.interrupt"
 	EffectCheckpointCapture     = store.EffectCheckpointCapture
@@ -191,6 +191,8 @@ type Engine struct {
 	// workLimit is backgroundWorkLimit, except in tests.
 	workLimit  time.Duration
 	beforeHold func() // Tests only.
+	// atStart runs at each step of a run's start, without a lock. Tests only.
+	atStart func(step, runID string)
 	// beforeTurnSent runs between the begin of a turn and its message to the agent. Tests only.
 	beforeTurnSent func(as *activeSession)
 	// afterTurnEndSeen runs once the pump has seen which turn a result ends. Tests only.
@@ -207,6 +209,9 @@ type Engine struct {
 	beforeFollowUpReopen func()
 	// lastTextLimit bounds the write of a session's text when it is removed.
 	lastTextLimit time.Duration
+	// settleLimit bounds how long an interrupt-and-resend waits for the
+	// provider to end the interrupted turn before tearing the session down.
+	settleLimit time.Duration
 	// beforeTextWrite, when set (tests only), runs between reading the
 	// text of a session's reply and storing it.
 	beforeTextWrite func()
@@ -265,6 +270,7 @@ type Engine struct {
 	workersWG  sync.WaitGroup
 	started    atomic.Bool
 	closed     atomic.Bool
+	closing    chan struct{} // Closed with closed.
 
 	pollInterval time.Duration
 
@@ -545,6 +551,7 @@ func NewEngine(cfg Config) (*Engine, error) {
 		nowFn:              cfg.Now,
 		followUpWindow:     defaultFollowUpWindow,
 		lastTextLimit:      10 * time.Second,
+		settleLimit:        15 * time.Second,
 		workLimit:          backgroundWorkLimit,
 		answerCollectGrace: defaultAnswerCollectGrace,
 		turnStartWatch:     defaultProviderTurnWatchdog,
@@ -554,6 +561,7 @@ func NewEngine(cfg Config) (*Engine, error) {
 		sessions:           make(map[string]*activeSession),
 		starting:           make(map[string]int),
 		updating:           make(map[string]chan time.Time),
+		closing:            make(chan struct{}),
 		rested:             make(map[string]restedSession),
 		staleSessions:      make(map[string]map[string]bool),
 		lanes:              make(map[string]chan struct{}),
@@ -1035,6 +1043,7 @@ func (e *Engine) Shutdown(ctx context.Context) error {
 	if !e.closed.CompareAndSwap(false, true) {
 		return nil
 	}
+	close(e.closing)
 
 	// Stop automatic crew-completion reactor before tearing down sessions/hubs.
 	e.captainReactorMu.Lock()
@@ -2005,8 +2014,19 @@ func (e *Engine) SteerMessage(ctx context.Context, commandID string, p protocol.
 
 // StopThread interrupts an in-flight turn (Teardown=false -> TurnControl.StopTurn)
 // or tears down the whole provider subprocess (Teardown=true -> TurnControl.Cancel).
-// Once a subagent's teardown returns without an error, the end of its run is stored.
-func (e *Engine) StopThread(ctx context.Context, commandID string, p protocol.ThreadStopParams) (err error) {
+// Without a teardown, it returns once the agent is told. A teardown also waits
+// until the end of the run is stored, or says that it isn't.
+//
+// A run is ended by whoever has claimed its start: that lane, or the session it
+// passes the run on to. A stop only marks it, see store.StopRuns. If nobody has
+// claimed the start yet, the stop does, and so ends the run itself.
+func (e *Engine) StopThread(ctx context.Context, commandID string, p protocol.ThreadStopParams) error {
+	return e.stopThread(ctx, commandID, p, false)
+}
+
+// Only DeleteThreadRecord removes the runs itself. A reservation alone
+// leaves their ends to the ordinary start lane or session.
+func (e *Engine) stopThread(ctx context.Context, commandID string, p protocol.ThreadStopParams, removing bool) (err error) {
 	leave, refused := e.AdmitChat(ctx, p.ThreadID)
 	if refused != nil {
 		return refused
@@ -2017,14 +2037,13 @@ func (e *Engine) StopThread(ctx context.Context, commandID string, p protocol.Th
 	}
 	unlock := e.threadLocks.Lock(p.ThreadID)
 	var finish func(context.Context)
-	var ending string // The run whose end is waited for.
 	defer func() {
 		unlock() // What ends the run may need the lock.
 		if finish != nil {
 			finish(ctx)
 		}
-		if err == nil && ending != "" {
-			err = e.awaitRunEnd(ctx, ending)
+		if err == nil && p.Teardown && !removing {
+			err = e.awaitStoppedRuns(ctx, p.ThreadID)
 		}
 	}()
 
@@ -2090,13 +2109,10 @@ func (e *Engine) StopThread(ctx context.Context, commandID string, p protocol.Th
 			},
 		},
 	}
-	// A cold-starting child has no provider to settle it. A failed end
-	// must also leave the Stop receipt and active run intact for retry.
-	cold := target.Subagent != nil && target.ActiveRunID != "" && as == nil && !e.retryingEnd(target.ID)
-	if cold {
-		req.RunUpdate = &store.RunUpdate{ID: target.ActiveRunID, Status: protocol.RunStatusInterrupted, CompletedAt: &now, ThreadStatus: protocol.ThreadStatusIdle}
+	if target.ActiveRunID != "" {
+		req.TakeStart = e.unsentEnd(ctx, target)
 	}
-	_, err = e.commitAndPublish(ctx, req, e.publishStored)
+	res, err := e.commitAndPublish(ctx, req, e.publishStored)
 	if err != nil && finish == nil && ctx.Err() != nil {
 		// A canceled request never reached the agent.
 		unmark()
@@ -2114,43 +2130,44 @@ func (e *Engine) StopThread(ctx context.Context, commandID string, p protocol.Th
 	// Execute stop immediately as well so StopTurn is responsive even if an effect
 	// lane is waiting on a blocking TurnControl hook.
 	e.noteStoppedRun(p.ThreadID, target.ActiveRunID)
-	if finish == nil && (!cold || err == nil) {
+	if finish == nil {
 		e.stopActiveSessionLocked(ctx, p.ThreadID, p.Teardown)
+	}
+	if res.TookStart {
+		held := finish
+		finish = func(ctx context.Context) {
+			e.unsentEnded(target, req.TakeStart.Status)
+			if held != nil {
+				held(ctx)
+			}
+		}
 	}
 	if err != nil {
 		return err
 	}
-	if cold {
-		e.subagentRunEnded(target.ID, target.ActiveRunID, protocol.RunStatusInterrupted, "")
-		e.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, target.ID, protocol.HintScopes{ThreadID: target.ID, ProjectID: target.ProjectID})
-	} else if p.Teardown && target.Subagent != nil && ctx.Value(deletingKey{}) == nil {
-		// A held deletion removes the run itself before the paused
-		// provider pump can record its end.
-		ending = target.ActiveRunID
-	}
 	return backgroundErr
 }
 
-// awaitRunEnd waits until the end of a stopped run is stored, about as long as
-// a removed session keeps trying to.
-func (e *Engine) awaitRunEnd(ctx context.Context, runID string) error {
-	limit := time.NewTimer(e.lastTextLimit)
-	defer limit.Stop()
+// awaitStoppedRuns waits until the thread has no stopped run whose end isn't stored.
+func (e *Engine) awaitStoppedRuns(ctx context.Context, threadID string) error {
+	ctx, cancel := context.WithTimeout(ctx, e.lastTextLimit)
+	defer cancel()
 	tick := time.NewTicker(10 * time.Millisecond)
 	defer tick.Stop()
 	for {
-		run, err := e.store.GetRun(ctx, runID)
-		if err == nil && run.CompletedAt != nil || errors.Is(err, store.ErrNotFound) {
+		if left, err := e.store.StoppedRunsLeft(ctx, threadID); err == nil && !left {
 			return nil
 		}
 		select {
 		case <-tick.C:
-			continue
 		case <-ctx.Done():
-		case <-limit.C:
+			return errEndNotStored()
 		}
-		return protocol.NewRPCError(protocol.ErrCodePrecondition, "the subagent was told to stop, but the end of its run isn't saved yet", true)
 	}
+}
+
+func errEndNotStored() error {
+	return protocol.NewRPCError(protocol.ErrCodePrecondition, "the agent was told to stop, but the end of its run isn't saved yet", true)
 }
 
 // CreateRuntimeRequest creates a pending clarify/permission/env_request takeover
@@ -3314,7 +3331,8 @@ func (e *Engine) runThreadLane(ctx context.Context, threadID string, wake <-chan
 			if ctx.Err() != nil {
 				return
 			}
-			effects, err := e.store.EventSink().ClaimOutboxEffects(ctx, threadID, 8, e.nowFn())
+			// One at a time: a stop may still take the start behind it.
+			effects, err := e.store.EventSink().ClaimOutboxEffects(ctx, threadID, 1, e.nowFn())
 			if err != nil || len(effects) == 0 {
 				break
 			}
@@ -3351,7 +3369,11 @@ func (e *Engine) executeEffect(ctx context.Context, ef store.OutboxEffect) error
 		if err := json.Unmarshal(ef.Payload, &payload); err != nil {
 			return err
 		}
-		return e.runProviderTurnStart(ctx, payload)
+		err := e.runProviderTurnStart(ctx, payload)
+		if err != nil && ctx.Err() == nil { // It isn't tried again.
+			e.failRunImmediately(ctx, protocol.Thread{ID: payload.ThreadID}, payload.RunID, "", err.Error())
+		}
+		return err
 
 	case EffectProviderTurnSteer:
 		var payload turnSteerEffectPayload
@@ -3391,6 +3413,12 @@ func (e *Engine) executeEffect(ctx context.Context, ef store.OutboxEffect) error
 // --- Provider Session Execution & Streaming Pump ---
 
 func (e *Engine) runProviderTurnStart(ctx context.Context, p turnStartEffectPayload) error {
+	step := func(name string) {
+		if e.atStart != nil {
+			e.atStart(name, p.RunID)
+		}
+	}
+	step("claimed")
 	thread, cwd, err := e.threadFolder(ctx, p.ThreadID, p.CwdOverride)
 	if err != nil {
 		return err
@@ -3398,8 +3426,8 @@ func (e *Engine) runProviderTurnStart(ctx context.Context, p turnStartEffectPayl
 	if p.Notification && e.cancelStoppedPRStart(ctx, thread, p.RunID) {
 		return nil
 	}
-	if thread.ActiveRunID != p.RunID {
-		e.endUnsentRun(ctx, thread, p.RunID, "")
+	if !e.runMayBegin(ctx, thread.ID, p.RunID) {
+		e.endRefusedRun(ctx, thread, p, "")
 		return nil
 	}
 	adapter, err := e.registry.Get(p.ProviderID)
@@ -3408,6 +3436,7 @@ func (e *Engine) runProviderTurnStart(ctx context.Context, p turnStartEffectPayl
 		return nil
 	}
 
+	step("checked")
 	e.carryWait(e.session(p.ThreadID)) // Before its session may be replaced.
 	as, err := e.ensureSessionAttempt(ctx, thread, adapter, p.ModelID, cwd, protocol.ReasoningEffort(p.Effort), protocol.ModelSpeed(p.Speed), protocol.PermissionMode(p.Permission), sessionAttempt{startsRun: p.RunID})
 	if err != nil {
@@ -3415,8 +3444,13 @@ func (e *Engine) runProviderTurnStart(ctx context.Context, p turnStartEffectPayl
 		return nil
 	}
 
+	step("session")
 	// A stop can also arrive while a cold provider starts up.
 	if p.Notification && e.cancelStoppedPRStart(ctx, thread, p.RunID) {
+		return nil
+	}
+	if !e.runMayBegin(ctx, thread.ID, p.RunID) {
+		e.endRefusedRun(ctx, thread, p, "")
 		return nil
 	}
 
@@ -3435,11 +3469,21 @@ func (e *Engine) runProviderTurnStart(ctx context.Context, p turnStartEffectPayl
 		CreatedAt: now,
 		UpdatedAt: now,
 	}
-	if _, merr := e.store.CreateMessage(ctx, assistantMsg); merr != nil {
-		e.failRunImmediately(ctx, thread, p.RunID, "", merr.Error())
+	step("message")
+	unlock := e.threadLocks.Lock(thread.ID)
+	may := e.runMayBegin(ctx, thread.ID, p.RunID)
+	if may {
+		_, err = e.store.CreateMessage(ctx, assistantMsg)
+	}
+	unlock()
+	if !may {
+		e.endRefusedRun(ctx, thread, p, "")
 		return nil
+	} else if err != nil {
+		return err
 	}
 	turnID := uuid.NewString()
+	step("dispatch")
 	e.dispatchTurnToSession(ctx, thread, adapter, cwd, as, p, assistantMsg.ID, turnID, false)
 	return nil
 }
@@ -3484,6 +3528,9 @@ func (e *Engine) dispatchTurnToSession(
 	}
 
 	turnAtts := e.resolveTurnAttachments(ctx, p.AttachmentIDs)
+	if e.atStart != nil {
+		e.atStart("send", p.RunID)
+	}
 
 	// Links come from this message only, never from agent notifications or a handoff's older ones.
 	turnText := p.Text
@@ -3749,6 +3796,7 @@ func (e *Engine) retryTurnWithSession(staleSession *activeSession, retry resumeR
 	}
 	thread, err := e.store.GetThread(ctx, retry.payload.ThreadID)
 	if err != nil {
+		e.failRunImmediately(ctx, protocol.Thread{ID: retry.payload.ThreadID}, retry.payload.RunID, retry.assistantMsgID, err.Error())
 		return
 	}
 	adapter, err := e.registry.Get(retry.payload.ProviderID)
@@ -6603,11 +6651,8 @@ func (e *Engine) stopActiveSessionLocked(ctx context.Context, threadID string, t
 		hasTurn = as.activeRunID != "" || as.settling || as.followUp != nil
 		as.mu.Unlock()
 	}
-	if !hasTurn && !e.retryingEnd(threadID) {
-		// No session has the thread's run, if it has one. Taking it away
-		// tells a turn whose session still starts not to begin. An end that
-		// is still to be stored does that itself.
-		_ = e.store.UpdateThreadRuntimeState(ctx, threadID, protocol.ThreadStatusIdle, "", false)
+	if !hasTurn {
+		_ = e.store.RestThread(ctx, threadID) // A run that is yet to end does that itself.
 	}
 	if as != nil {
 		e.stopSession(ctx, as, teardown)
@@ -6635,10 +6680,6 @@ func (e *Engine) stopSession(ctx context.Context, as *activeSession, teardown bo
 	}
 }
 
-// interruptSettleTimeout bounds how long an interrupt-and-resend waits for the
-// provider to end the interrupted turn before tearing the session down.
-const interruptSettleTimeout = 15 * time.Second
-
 // interruptAndAwaitSettleLocked stops the in-flight turn and waits until it has
 // settled before returning. Starting the next turn earlier lets the provider's
 // late terminal event for the old turn (e.g. Claude's error_during_execution
@@ -6649,28 +6690,60 @@ const interruptSettleTimeout = 15 * time.Second
 // Whoever stops a turn to start another uses this, for any thread: after
 // stopActiveSessionLocked alone, no turn may be started.
 func (e *Engine) interruptAndAwaitSettleLocked(ctx context.Context, thread protocol.Thread) error {
-	if thread.Subagent == nil || e.session(thread.ID) != nil {
-		e.stopAndAwaitSettleLocked(ctx, thread.ID)
+	if err := e.stopAndAwaitSettleLocked(ctx, thread.ID); err != nil {
+		return err
 	}
-	if thread.Subagent == nil {
-		return nil
+	if thread.Subagent != nil {
+		e.bumpThreadStopEpoch(thread.ID)
 	}
-	e.bumpThreadStopEpoch(thread.ID)
-	if thread.ActiveRunID == "" {
-		return nil
+	if e.session(thread.ID) == nil || !e.hasActiveRun(thread.ID) {
+		return e.refuseStartLocked(ctx, thread.ID)
 	}
-	// A cold-starting subagent run has no active session turn to settle;
-	// mark it interrupted before committing its replacement run.
-	now := e.nowFn()
-	return e.updateRunStatus(ctx, thread.ActiveRunID, protocol.RunStatusInterrupted, "", "", nil, &now)
+	return nil
+}
+
+// refuseStartLocked keeps the thread's run from beginning its turn, so that
+// another run can take the thread. Whoever has claimed its start ends it. That
+// needs the thread's lock, so nobody waits for it here.
+func (e *Engine) refuseStartLocked(ctx context.Context, threadID string) error {
+	thread, err := e.store.GetThread(ctx, threadID)
+	if err != nil || thread.ActiveRunID == "" {
+		return err
+	}
+	end := e.unsentEnd(ctx, thread)
+	res, err := e.commitAndPublish(ctx, store.CommitRequest{ThreadID: threadID, TakeStart: end}, e.publishStored)
+	if err != nil {
+		return err
+	}
+	e.noteStoppedRun(threadID, thread.ActiveRunID)
+	if res.TookStart {
+		go e.unsentEnded(thread, end.Status) // Its hooks may need the lock.
+	}
+	return nil
+}
+
+// unsentEnd is the end of the thread's run, if its turn is never sent.
+func (e *Engine) unsentEnd(ctx context.Context, thread protocol.Thread) *store.RunUpdate {
+	now, status := e.nowFn(), protocol.RunStatusInterrupted
+	if a, err := e.store.GetPRAutopilot(ctx, thread.ID); err == nil && a.AutomaticRunID == thread.ActiveRunID {
+		status = protocol.RunStatusAborted // See cancelStoppedPRStart.
+	}
+	return &store.RunUpdate{ID: thread.ActiveRunID, Status: status, CompletedAt: &now, ThreadStatus: protocol.ThreadStatusIdle,
+		ThreadHint: &protocol.HintEvent{Table: protocol.TableThreads, Op: protocol.HintUpdate, EntityID: thread.ID, Timestamp: now,
+			Scopes: protocol.HintScopes{ThreadID: thread.ID, ProjectID: thread.ProjectID, RunID: thread.ActiveRunID}}}
+}
+
+func (e *Engine) unsentEnded(thread protocol.Thread, status protocol.RunStatus) {
+	e.syncKeepAwake()
+	e.notifyThreadRunEnd(thread.ID, thread.ActiveRunID, status, "")
 }
 
 // stopAndAwaitSettleLocked is only for interruptAndAwaitSettleLocked.
-func (e *Engine) stopAndAwaitSettleLocked(ctx context.Context, threadID string) {
+func (e *Engine) stopAndAwaitSettleLocked(ctx context.Context, threadID string) error {
 	as := e.session(threadID)
 	e.stopActiveSessionLocked(ctx, threadID, false)
 	if as == nil {
-		return
+		return nil
 	}
 
 	// A held follow-up whose turn the provider already started has no active
@@ -6683,7 +6756,7 @@ func (e *Engine) stopAndAwaitSettleLocked(ctx context.Context, threadID string) 
 		followUpRunning := as.followUp != nil && as.followUp.started
 		return (as.activeRunID == "" && !as.settling && !followUpRunning) || as.closed
 	}
-	deadline := time.NewTimer(interruptSettleTimeout)
+	deadline := time.NewTimer(e.settleLimit)
 	defer deadline.Stop()
 	tick := time.NewTicker(10 * time.Millisecond)
 	defer tick.Stop()
@@ -6691,15 +6764,22 @@ func (e *Engine) stopAndAwaitSettleLocked(ctx context.Context, threadID string) 
 		select {
 		case <-tick.C:
 		case <-ctx.Done():
-			return
+			return ctx.Err()
 		case <-as.pumpDone:
-			return
+			return nil
 		case <-deadline.C:
 			e.stopActiveSessionLocked(ctx, threadID, true)
-			<-as.pumpDone
-			return
+			select {
+			case <-as.pumpDone:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(e.lastTextLimit): // It still tries to store the end.
+				return errEndNotStored()
+			}
 		}
 	}
+	return nil
 }
 
 func (e *Engine) deliverRequestResolution(ctx context.Context, threadID, requestID string, resolution protocol.RuntimeRequestResolution) bool {
@@ -6917,20 +6997,17 @@ func (e *Engine) failRunImmediately(ctx context.Context, thread protocol.Thread,
 	now := e.nowFn()
 	errMsg = provider.HideSecrets(secrets.Redact(errMsg, e.redactValues(thread.ID)))
 
-	if thread.Subagent != nil {
-		unlock := e.threadLocks.Lock(thread.ID)
-		fresh, err := e.store.GetThread(ctx, thread.ID)
-		if err != nil || fresh.Archived || fresh.ActiveRunID != runID {
-			unlock()
-			if assistantMsgID != "" {
-				e.abortAssistantMessage(ctx, assistantMsgID)
-			}
-			return
-		}
-		thread = fresh
+	unlock := e.threadLocks.Lock(thread.ID)
+	if !e.runMayBegin(ctx, thread.ID, runID) { // Then why it failed is of no interest.
 		unlock()
+		e.endUnsentRun(ctx, thread, runID, assistantMsgID)
+		return
+	}
+	if fresh, err := e.store.GetThread(ctx, thread.ID); err == nil {
+		thread = fresh
 	}
 	errMsgID, errText, hintOp := e.ensureRunErrorMessage(ctx, thread.ID, thread.ModelID, runID, errMsg, now)
+	unlock()
 	var events []protocol.DeltaEvent
 	if errMsgID != "" && errText != "" {
 		events = []protocol.DeltaEvent{
@@ -6972,16 +7049,6 @@ func (e *Engine) endRefusedRun(ctx context.Context, thread protocol.Thread, p tu
 		e.abortAssistantMessage(ctx, assistantMsgID)
 		return
 	}
-	unlock := e.threadLocks.Lock(thread.ID)
-	if fresh, err := e.store.GetThread(ctx, thread.ID); err == nil && fresh.ActiveRunID == p.RunID && e.wasStopped(thread.ID, p.RunID) {
-		// The stop came as the run moved here from another session.
-		status := protocol.ThreadStatusIdle
-		if fresh.NeedsAttention {
-			status = protocol.ThreadStatusWaiting
-		}
-		_ = e.store.UpdateThreadRuntimeState(ctx, thread.ID, status, "", fresh.NeedsAttention)
-	}
-	unlock()
 	e.endUnsentRun(ctx, thread, p.RunID, assistantMsgID)
 }
 
@@ -6992,8 +7059,12 @@ func (e *Engine) endUnsentRun(ctx context.Context, thread protocol.Thread, runID
 	if assistantMsgID != "" {
 		e.abortAssistantMessage(ctx, assistantMsgID)
 	}
-	run, err := e.store.GetRun(ctx, runID)
-	if err != nil || run.CompletedAt != nil {
+	over := false
+	if !e.untilStored(&activeSession{threadID: thread.ID}, runID, func() error {
+		run, err := e.store.GetRun(context.Background(), runID)
+		over = err != nil || run.CompletedAt != nil
+		return err
+	}) || over {
 		return
 	}
 	e.endBeforeDispatch(thread, runID, protocol.RunStatusInterrupted, "", e.nowFn())
