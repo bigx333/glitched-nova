@@ -1385,13 +1385,13 @@ func TestNewCaptainModalLaunchAndPickers(t *testing.T) {
 		{
 			ID: "claude", Name: "Claude Code CLI", Available: true, Authenticated: true, DefaultModel: "claude-opus-4-6",
 			Models: []protocol.ModelInfo{
-				{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true, Speeds: []protocol.ModelSpeed{protocol.ModelSpeedFast, protocol.ModelSpeedUltrafast}},
+				{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true, SupportsEffort: true, Speeds: []protocol.ModelSpeed{protocol.ModelSpeedFast, protocol.ModelSpeedUltrafast}},
 			},
 		},
 		{
 			ID: "codex", Name: "Codex CLI", Available: true, Authenticated: true, DefaultModel: "gpt-5-codex",
 			Models: []protocol.ModelInfo{
-				{ID: "gpt-5-codex", ProviderID: "codex", Name: "GPT-5 Codex", Enabled: true},
+				{ID: "gpt-5-codex", ProviderID: "codex", Name: "GPT-5 Codex", Enabled: true, SupportsEffort: true},
 			},
 		},
 	})
@@ -1432,8 +1432,8 @@ func TestNewCaptainModalLaunchAndPickers(t *testing.T) {
 	}
 	for _, forbid := range []string{
 		"Full access",
-		"Ask for approval",
-		"Approve for me",
+		"Supervised",
+		"Auto-accept edits",
 		"Captain Setup",
 		"Promote Thread",
 		"Plan only",
@@ -1445,7 +1445,7 @@ func TestNewCaptainModalLaunchAndPickers(t *testing.T) {
 			t.Fatalf("did not expect %q in compact New Captain modal; texts=%q", forbid, tt.Texts())
 		}
 	}
-	if _, hasAccessBtn := tt.Find("Permissions: Full access"); hasAccessBtn {
+	if _, hasAccessBtn := tt.Find("Access: Full access"); hasAccessBtn {
 		t.Fatal("expected NO Access picker button in New Captain modal")
 	}
 
@@ -1607,7 +1607,7 @@ func TestNewCaptainModalCloudAutoSandboxLaunch(t *testing.T) {
 	st.SetProviders([]protocol.ProviderInfo{
 		{
 			ID: "claude", Name: "Claude Code CLI", Available: true, Authenticated: true, DefaultModel: "claude-opus-4-6",
-			Models: []protocol.ModelInfo{{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true}},
+			Models: []protocol.ModelInfo{{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true, SupportsEffort: true}},
 		},
 	})
 	st.OpenNewCaptainModal()
@@ -1664,7 +1664,7 @@ func TestNewCaptainModalCloudFailureIsReported(t *testing.T) {
 	st.SetProviders([]protocol.ProviderInfo{
 		{
 			ID: "claude", Name: "Claude Code CLI", Available: true, Authenticated: true, DefaultModel: "claude-opus-4-6",
-			Models: []protocol.ModelInfo{{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true}},
+			Models: []protocol.ModelInfo{{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true, SupportsEffort: true}},
 		},
 	})
 	st.OpenNewCaptainModal()
@@ -1715,15 +1715,15 @@ func TestNewCaptainModalCloudSupportsGeminiClaudeAndCodex(t *testing.T) {
 	st.SetProviders([]protocol.ProviderInfo{
 		{
 			ID: "antigravity", Name: "Antigravity", Available: true, Authenticated: true, DefaultModel: "gemini-3-pro",
-			Models: []protocol.ModelInfo{{ID: "gemini-3-pro", ProviderID: "antigravity", Name: "Gemini 3 Pro", Enabled: true}},
+			Models: []protocol.ModelInfo{{ID: "gemini-3-pro", ProviderID: "antigravity", Name: "Gemini 3 Pro", Enabled: true, SupportsEffort: true}},
 		},
 		{
 			ID: "claude", Name: "Claude Code CLI", Available: true, Authenticated: true, DefaultModel: "claude-opus-4-6",
-			Models: []protocol.ModelInfo{{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true}},
+			Models: []protocol.ModelInfo{{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true, SupportsEffort: true}},
 		},
 		{
 			ID: "codex", Name: "Codex", Available: true, Authenticated: true, DefaultModel: "gpt-5.4",
-			Models: []protocol.ModelInfo{{ID: "gpt-5.4", ProviderID: "codex", Name: "GPT-5.4", Enabled: true}},
+			Models: []protocol.ModelInfo{{ID: "gpt-5.4", ProviderID: "codex", Name: "GPT-5.4", Enabled: true, SupportsEffort: true}},
 		},
 	})
 	st.OpenNewCaptainModal()
@@ -1771,7 +1771,7 @@ func TestNewCaptainModalRequiresProjectAndHidesScratch(t *testing.T) {
 	st.SetProviders([]protocol.ProviderInfo{
 		{
 			ID: "claude", Name: "Claude Code CLI", Available: true, Authenticated: true, DefaultModel: "claude-opus-4-6",
-			Models: []protocol.ModelInfo{{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true}},
+			Models: []protocol.ModelInfo{{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true, SupportsEffort: true}},
 		},
 	})
 	st.OpenNewCaptainModal()
@@ -2050,7 +2050,7 @@ func TestNewCaptainImmediatePendingChatAndSidebarStepLabel(t *testing.T) {
 	st.SetProviders([]protocol.ProviderInfo{
 		{
 			ID: "claude", Name: "Claude Code CLI", Available: true, Authenticated: true, DefaultModel: "claude-opus-4-6",
-			Models: []protocol.ModelInfo{{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true}},
+			Models: []protocol.ModelInfo{{ID: "claude-opus-4-6", ProviderID: "claude", Name: "Claude Opus 4.6", Enabled: true, SupportsEffort: true}},
 		},
 	})
 	st.OpenNewCaptainModal()
