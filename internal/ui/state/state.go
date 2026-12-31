@@ -210,11 +210,12 @@ type PendingLaunch struct {
 	Steps         []LaunchStep
 	Error         string
 	Failed        bool
+	Waiting       bool // still on this device until the hub is back
 	RetryFn       func()
 
 	request        *protocol.LaunchStartParams // when this client started it
 	startedHere    bool
-	hubID          string    // the hub it is for
+	localOnly      bool      // never sent or refused, so there is no setup on the hub to stop
 	confirmedAt    time.Time // when the hub's record last arrived
 	cancelDelivery context.CancelFunc
 }
@@ -229,7 +230,6 @@ type AppState struct {
 	messageEdits map[string]*MessageEdits // by thread
 	drafts composerDrafts // unsent, of the desktop's composers
 	draftUploads  map[string]*DraftUploads   // by DraftKey
-	leftLaunches []*PendingLaunch // not confirmed by a hub that the user left
 	// LocalDataDir is Nova's data folder on this machine, or "" if unknown.
 	LocalDataDir string
 
@@ -576,6 +576,10 @@ type AppState struct {
 	LastEventSeq   int64
 	OnHint         func(protocol.HintEvent)
 	OnNotification func(protocol.NotificationItem)
+
+	// TransferLaunch saves the draft side of a launch around an outbox change.
+	// edit is nil for Send, or the first message going back to the composer.
+	TransferLaunch func(id, project string, edit *ComposerDraft, commit func() error) error
 
 	// OnMessageAccepted, when set, hears that a hub took a message or the start
 	// of a thread that the user sent from here.
@@ -1990,6 +1994,9 @@ func (s *AppState) ActivePendingStepLabel(id string) string {
 	if pl == nil {
 		return ""
 	}
+	if pl.Waiting {
+		return WaitingForHub
+	}
 	if pl.Failed {
 		for i := len(pl.Steps) - 1; i >= 0; i-- {
 			if pl.Steps[i].Status == LaunchStepError && strings.TrimSpace(pl.Steps[i].Label) != "" {
@@ -2130,6 +2137,7 @@ func (s *AppState) FailPendingLaunch(pendingID string, errMsg string) {
 	}
 	now := time.Now()
 	if pl := s.PendingLaunch(pendingID); pl != nil {
+		pl.Waiting = false
 		pl.Failed = true
 		pl.Error = msg
 		marked := false
@@ -3126,6 +3134,7 @@ func (s *AppState) syncThreadAttention(threadID string) bool {
 func (s *AppState) UpdateThreadCopies(threadID string, fn func(*protocol.Thread)) bool {
 	found := s.updateThreadCopies(threadID, fn)
 	if found {
+		s.chatChanged(threadID)
 		s.Touch(DomainThreads)
 	}
 	return found
@@ -3937,6 +3946,7 @@ func (s *AppState) ApplyRealtimeEvent(ev protocol.RealtimeEvent) {
 		case protocol.DeltaPromptSuggestion:
 			// SetPromptSuggestion already touches the target thread's messages.
 		case protocol.DeltaRunStart, protocol.DeltaRunEnd, protocol.DeltaTurnStart, protocol.DeltaTurnEnd:
+			s.chatChanged(d.ThreadID)
 			s.TouchThreadMessages(d.ThreadID)
 			s.Touch(DomainThreads)
 		case protocol.DeltaRuntimeRequest:
@@ -3944,6 +3954,7 @@ func (s *AppState) ApplyRealtimeEvent(ev protocol.RealtimeEvent) {
 			if d.RuntimeRequest != nil && d.RuntimeRequest.Request.ThreadID != "" {
 				reqTID = d.RuntimeRequest.Request.ThreadID
 			}
+			s.chatChanged(reqTID)
 			s.TouchThreadMessages(reqTID)
 			s.Touch(DomainThreads)
 		case protocol.DeltaGitChange:
@@ -4261,6 +4272,7 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 		gc := d.GitChange
 		show := func(th *protocol.Thread) {
 			if gc.WorktreePath != "" && s.ThreadFolder(th) == gc.WorktreePath && s.SameHost(th.HostID, d.HostID) {
+				s.chatChanged(th.ID)
 				if gc.Branch != "" {
 					th.Branch = gc.Branch
 				}
@@ -4443,7 +4455,7 @@ func (s *AppState) ActivePromptSuggestion(tid string) (text string, runID string
 	if !exists || strings.TrimSpace(sug.Text) == "" {
 		return "", "", false
 	}
-	th, found := s.FindThread(tid)
+	th, found := s.KnownThread(tid)
 	if !found || th.Archived || th.ActiveRunID != "" || th.Status == protocol.ThreadStatusWorking {
 		return "", "", false
 	}

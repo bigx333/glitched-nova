@@ -113,6 +113,21 @@ func TestTabTakesSelectionTouchingCodeOnly(t *testing.T) {
 	}
 }
 
+func TestCancelMarkedTextInEmptyParagraph(t *testing.T) {
+	d, tt := editorFixture(t, "first\n")
+	client := tt.TextInputState().Client
+	client.SetMarkedText(nil, "に", ui.TextInputRange{Start: 1, End: 1})
+	tt.Frame()
+	if !d.Composing() {
+		t.Fatal("missing composition in the last paragraph")
+	}
+	client.SetMarkedText(nil, "", ui.TextInputRange{})
+	tt.Frame()
+	if d.Composing() || d.Markdown() != "first\n" {
+		t.Fatalf("after cancellation: composing %v, markdown %q", d.Composing(), d.Markdown())
+	}
+}
+
 // Composing follows an input method's composition.
 func TestComposingFollowsInputMethod(t *testing.T) {
 	d, tt := editorFixture(t, "a")

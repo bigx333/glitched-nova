@@ -69,18 +69,18 @@ func renderPlanCard(st *state.AppState, s *Shell, threadID, key, itemID string) 
 func renderPlanAnswer(st *state.AppState, s *Shell, guard *chat.CardGuard, req protocol.RuntimeRequest) {
 	key, changes := req.Key(), chat.PlanChanges(st, req)
 	ui.Column().Key("m-plan-answer-"+key).Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(10)).Children(func() {
-		textBox("m-plan-changes-"+key, changes, chat.PlanChangesHint, chat.PlanChangesName, 2, 6).
-			Style(mygostyle.Background(func() mygostyle.Color { return theme.Current().Panel }))
+		area := textBox("m-plan-changes-"+key, changes, chat.PlanChangesHint, chat.PlanChangesName, 2, 6)
+		area.Style(mygostyle.Background(func() mygostyle.Color { return theme.Current().Panel }))
 		ui.DynamicOn(st.PlanProblem(req).Get, func(problem string) {
 			if problem != "" {
 				Label(Meta, problem, theme.Roles.DangerInk).Role(ui.RoleAlert)
 			}
 		})
-		ui.Show(func() bool { return chat.PlanAccessShown(st, req, changes) }, func() { renderPlanAccess(st, s, req) })
-		ui.DynamicOn(func() string { return chat.PlanAction(changes) }, func(action string) {
+		ui.Show(func() bool { return chat.PlanAccessShown(st, req, changes, area) }, func() { renderPlanAccess(st, s, req) })
+		ui.DynamicOn(func() string { return chat.PlanAction(changes, area) }, func(action string) {
 			guard.Button(Button("m-plan-go-"+key, ButtonSpec{Variant: ButtonPrimary, Label: action}), func() {
 				mygo.Haptics.Selection()
-				st.AnswerPlan(req, changes.Peek())
+				chat.SubmitPlanAnswer(st, req, area, action)
 			}).Style(mygostyle.Width(mygostyle.Fill))
 		})
 	})

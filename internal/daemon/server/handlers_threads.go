@@ -2270,6 +2270,19 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		}
 		return protocol.OKResult{OK: true}, nil
 
+	case protocol.MethodThreadStopBackground:
+		p, err := decodeParams[protocol.ThreadStopBackgroundParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		if hostID := s.resolveThreadHost(ctx, p.ThreadID); hostID != "" {
+			return s.hosts.ProxyRPC(ctx, hostID, req.Method, p)
+		}
+		if err := s.engine.StopBackground(ctx, p); err != nil {
+			return nil, err
+		}
+		return protocol.OKResult{OK: true}, nil
+
 	case protocol.MethodThreadAtLimitReset:
 		p, err := decodeParams[protocol.ThreadAtLimitResetParams](req.Params)
 		if err != nil {
@@ -2437,9 +2450,11 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		if isCaptain && p.NoCaptain != nil {
 			return nil, p.NoCaptain
 		}
-		if err := s.enterSandbox(ctx, p.TargetHostID, req.Method); err != nil {
+		leave, err := s.enterSandbox(ctx, p.TargetHostID, req.Method)
+		if err != nil {
 			return nil, err
 		}
+		defer leave()
 		p.SourceHostID = s.resolveThreadHost(ctx, p.ThreadID)
 		owner, err := s.threadOnRecord(ctx, p.ThreadID)
 		if err != nil {

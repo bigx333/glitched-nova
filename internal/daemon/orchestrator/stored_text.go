@@ -47,9 +47,9 @@ func (e *Engine) updateRunStatus(ctx context.Context, runID string, status proto
 	if status == protocol.RunStatusRunning { // They go with its next text.
 		return e.store.UpdateRunStatus(ctx, runID, status, providerSessionID, errMsg, usage, completedAt)
 	}
-	return e.withUnstored(runID, func(texts []protocol.Message) error {
-		return e.store.UpdateRunStatus(ctx, runID, status, providerSessionID, errMsg, usage, completedAt, texts...)
-	})
+	update := store.RunUpdate{ID: runID, Status: status, ProviderSessionID: providerSessionID, Error: errMsg, Usage: usage, CompletedAt: completedAt}
+	_, err := e.commitAndPublish(ctx, store.CommitRequest{RunUpdate: &update}, e.publishStored)
+	return err
 }
 
 // withUnstored forgets the unstored texts of a run once save has stored them. It
@@ -65,11 +65,39 @@ func (e *Engine) withUnstored(runID string, save func(texts []protocol.Message) 
 	return nil
 }
 
-// endUnstored reports whether a turn of the thread is over, but its end can't be
-// stored so far.
-func (e *Engine) endUnstored(threadID string) bool {
+// textUnstored also finds the last text of a removed session, or a message
+// split off earlier in the turn. A fork can only copy what's in the store.
+func (e *Engine) textUnstored(threadID string) bool {
+	e.unstoredMu.Lock()
+	defer e.unstoredMu.Unlock()
+	for _, texts := range e.unstored {
+		if len(texts) > 0 && texts[0].ThreadID == threadID {
+			return true
+		}
+	}
+	return false
+}
+
+func (e *Engine) retryingEnd(threadID string) bool {
 	_, ok := e.unstoredEnds.Load(threadID)
 	return ok
+}
+
+// endUnstored includes the checkpoint. Until the turn commits its capture,
+// turnEnding covers it. Then the outbox does, also between attempts and
+// after a restart. New input needn't wait for git, but rollback must.
+func (e *Engine) endUnstored(threadID string) bool {
+	if e.retryingEnd(threadID) {
+		return true
+	}
+	if e.snapshots == nil {
+		return false
+	}
+	if e.turnEnding(threadID) {
+		return true
+	}
+	pending, err := e.store.EventSink().HasUnfinishedEffect(context.Background(), threadID, EffectCheckpointCapture)
+	return err != nil || pending
 }
 
 const (
@@ -90,8 +118,9 @@ func (e *Engine) untilStored(as *activeSession, runID string, save func() error)
 	if stored(err) {
 		return true
 	}
-	e.unstoredEnds.Store(as.threadID, true)
-	defer e.unstoredEnds.Delete(as.threadID)
+	if _, held := e.unstoredEnds.LoadOrStore(as.threadID, nil); !held {
+		defer e.unstoredEnds.Delete(as.threadID)
+	}
 	var canceled <-chan struct{}
 	if as.ctrl != nil {
 		canceled = as.ctrl.Context().Done()

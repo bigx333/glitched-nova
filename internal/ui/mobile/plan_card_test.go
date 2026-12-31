@@ -35,7 +35,10 @@ func TestPhonePlanCard(t *testing.T) {
 		if !shows("Wrap long lines") || !shows("Ready") || !shows(chat.PlanCarryOut) || shows("Allow once") {
 			t.Fatalf("the plan doesn't stand in the chat alone: %v %v %v %v", shows("Wrap long lines"), shows("Ready"), shows(chat.PlanCarryOut), shows("Allow once"))
 		}
-		chat.PlanChanges(st, req).Set(note)
+		if note != "" {
+			tapByLabel(t, tt, chat.PlanChangesName)
+			tt.Compose(note, len(note))
+		}
 		advanceFrames(tt, 200*time.Millisecond)
 		tapByLabel(t, tt, want.button)
 		var got []protocol.RequestResolveParams
@@ -165,6 +168,14 @@ func TestPhonePlanCardPicksTheAccess(t *testing.T) {
 			t.Fatalf("in the chat %v: the sheet doesn't say why full access isn't there: %q", inChat, tt.Texts())
 		}
 		tapByLabel(t, tt, state.AccessSupervised)
+		advanceFrames(tt, time.Second)
+		tapByLabel(t, tt, chat.PlanChangesName)
+		tt.Compose(" ", 1)
+		advanceFrames(tt, 200*time.Millisecond)
+		if _, ok := tt.AccessNamed(chat.PlanAccessName + ": " + state.AccessSupervised); ok {
+			t.Errorf("in the chat %v: text that is still composed goes with an access", inChat)
+		}
+		tapByLabel(t, tt, chat.PlanAskChanges) // Only a space, which asks for nothing and approves nothing.
 		advanceFrames(tt, time.Second)
 		tapByLabel(t, tt, chat.PlanCarryOut)
 		var got []protocol.RequestResolveParams

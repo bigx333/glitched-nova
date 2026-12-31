@@ -95,11 +95,11 @@ func renderPlanAnswer(st *state.AppState, guard *chat.CardGuard, req protocol.Ru
 			}
 		})
 		ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space8)).Children(func() {
-			ui.Show(func() bool { return chat.PlanAccessShown(st, req, changes) }, func() { renderPlanAccess(st, req) })
+			ui.Show(func() bool { return chat.PlanAccessShown(st, req, changes, area) }, func() { renderPlanAccess(st, req) })
 			ui.Box().Style(mygostyle.Grow(1))
-			ui.DynamicOn(func() string { return chat.PlanAction(changes) }, func(action string) {
+			ui.DynamicOn(func() string { return chat.PlanAction(changes, area) }, func(action string) {
 				guard.Button(theme.Button("plan-go-"+key, theme.ButtonSpec{Variant: theme.ButtonPrimary, Label: action}),
-					func() { st.AnswerPlan(req, changes.Peek()) })
+					func() { chat.SubmitPlanAnswer(st, req, area, action) })
 			})
 		})
 	})
