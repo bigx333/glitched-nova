@@ -1,0 +1,324 @@
+package state
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"glitched-nova/internal/protocol"
+)
+
+// rollbackTimeout is long: the machine compares and copies files.
+const rollbackTimeout = 5 * time.Minute
+
+// rollbackUndos knows which threads have a rollback that can be undone.
+type rollbackUndos struct {
+	found   map[string]*protocol.RollbackUndo
+	reading map[string]bool // true if it has to be read again after that
+	busy    map[string]bool // threads whose rollback or undo is on its way
+	epoch   uint64          // the hub they are of
+}
+
+func (s *AppState) undos() *rollbackUndos {
+	if u := &s.rollbacks; u.found == nil || u.epoch != s.HubEpoch() {
+		*u = rollbackUndos{map[string]*protocol.RollbackUndo{}, map[string]bool{}, map[string]bool{}, s.HubEpoch()}
+	}
+	return &s.rollbacks
+}
+
+// RollbackUndo returns the last rollback of a thread, nil if it can't be undone.
+func (s *AppState) RollbackUndo(threadID string) *protocol.RollbackUndo {
+	_ = s.Track(DomainThreads)
+	return s.undos().found[threadID]
+}
+
+func (s *AppState) setRollbackUndo(threadID string, undo *protocol.RollbackUndo) {
+	u := s.undos()
+	if was := u.found[threadID]; was == nil && undo == nil || was != nil && undo != nil && was.ID == undo.ID {
+		return
+	}
+	u.found[threadID] = undo
+	s.Touch(DomainThreads)
+}
+
+// ReadRollbackUndo asks whether the last rollback of a thread can be undone. It
+// doesn't wake a machine for that.
+func (s *AppState) ReadRollbackUndo(threadID string) {
+	host := s.threadHostID(threadID)
+	if s.Backend == nil || threadID == "" || IsPendingLaunchID(threadID) || s.MachineAsleep(host) {
+		return
+	}
+	u := s.undos()
+	if _, ok := u.reading[threadID]; ok {
+		u.reading[threadID] = true
+		return
+	}
+	u.reading[threadID] = false
+	hub, run := s.OnHub(s.RunBackend)
+	var res protocol.ThreadRollbackStateResult
+	run(rollbackTimeout, func(ctx context.Context) error {
+		return hub.Call(ctx, protocol.MethodThreadRollbackState, protocol.IDParams{ID: threadID}, &res)
+	}, func(err error) {
+		again := u.reading[threadID]
+		delete(u.reading, threadID)
+		if err != nil {
+			res.Undo = nil // Also from an older Nova.
+		}
+		s.setRollbackUndo(threadID, res.Undo)
+		if again {
+			s.ReadRollbackUndo(threadID)
+		}
+	})
+}
+
+// ReadRollbackUndos asks again about the rollbacks that are offered to be
+// undone, in one folder, or in all for "": later work can have changed the files.
+func (s *AppState) ReadRollbackUndos(folder string) {
+	for id, undo := range s.undos().found {
+		if undo == nil {
+			continue
+		}
+		if th, ok := s.KnownThread(id); folder == "" || !ok || th.WorktreePath == "" || th.WorktreePath == folder {
+			s.ReadRollbackUndo(id)
+		}
+	}
+}
+
+// RollbackThread shows what changes in the folder of a thread if it goes back
+// to a checkpoint, the latest one without an ID, and does it if the user agrees.
+func (s *AppState) RollbackThread(threadID, checkpointID string, onRolledBack func()) {
+	s.askToRollBack(threadID, strings.TrimSpace(checkpointID), "", onRolledBack)
+}
+
+func (s *AppState) askToRollBack(threadID, checkpointID, note string, onRolledBack func()) {
+	if threadID == "" || !s.beginRollback(threadID) {
+		return
+	}
+	hub, run := s.OnHub(s.RunBackend)
+	host := s.threadHostID(threadID)
+	isBoat := host != "" && s.BoatHostStatus(host).Label != ""
+	asleep := isBoat && s.BoatHostStatus(host).DeferReads
+	var connected protocol.Host
+	var p protocol.ThreadRollbackPreview
+	run(s.MessageTimeout(threadID, rollbackTimeout), func(ctx context.Context) error {
+		wake := func() error {
+			return hub.Call(ctx, protocol.MethodHostConnect, protocol.IDParams{ID: host}, &connected)
+		}
+		if asleep {
+			if err := wake(); err != nil {
+				return err
+			}
+		}
+		ask := func() error {
+			return hub.Call(ctx, protocol.MethodThreadRollbackPreview, protocol.ThreadRollbackParams{ThreadID: threadID, CheckpointID: checkpointID}, &p)
+		}
+		err := ask()
+		if err != nil && isBoat && !asleep && strings.Contains(err.Error(), "Boat machine is asleep") {
+			if err = wake(); err == nil {
+				err = ask()
+			}
+		}
+		return err
+	}, func(err error) {
+		s.endRollback(threadID)
+		if connected.ID != "" {
+			s.UpsertHost(connected)
+		}
+		switch {
+		case protocol.UnknownMethod(err):
+			s.PushToast(ToastWarning, "Nothing was rolled back", "The Nova on that machine can't show first what a rollback changes. Update it there.")
+			return
+		case err != nil:
+			s.PushToast(ToastError, "Rollback failed", rpcMessage(err))
+			return
+		case p.CheckpointID == "":
+			s.PushToast(ToastInfo, "No checkpoints available", "No turn checkpoints exist for this thread yet.")
+			return
+		case len(p.Files) == 0:
+			s.PushToast(ToastInfo, "Nothing to roll back", "The files are as they were at that checkpoint.")
+			return
+		}
+		to := "the latest checkpoint"
+		if checkpointID != "" {
+			to = "checkpoint " + checkpointID
+		}
+		m := RollbackQuestion(p, to)
+		if note != "" {
+			m.Body = note + "\n\n" + m.Body
+		}
+		epoch := s.HubEpoch()
+		m.OnConfirm = func() {
+			if s.HubEpoch() != epoch {
+				s.PushToast(ToastWarning, "Nothing was done", "You switched to another hub since you were asked.")
+				return
+			}
+			s.rollBack(threadID, checkpointID, p, onRolledBack)
+		}
+		s.Modal = m
+		s.Touch(DomainModal)
+	})
+}
+
+// RollbackQuestion names what a rollback changes.
+func RollbackQuestion(p protocol.ThreadRollbackPreview, to string) *ModalState {
+	const most = 8
+	m := &ModalState{Kind: "confirm", Title: "Roll back " + count(len(p.Files), "file") + "?", ConfirmLabel: "Roll back", Danger: true}
+	var b strings.Builder
+	fmt.Fprintf(&b, "The files in this thread's folder go back to %s:\n", to)
+	edited := 0
+	for i, f := range p.Files {
+		if f.Uncommitted {
+			edited++
+		}
+		if i >= most && len(p.Files) > most+1 {
+			continue
+		}
+		what := "changes"
+		switch f.Action {
+		case protocol.RollbackDeletes:
+			what = "is deleted"
+		case protocol.RollbackRestores:
+			what = "comes back"
+		}
+		if f.Uncommitted {
+			what += ", has uncommitted edits"
+		}
+		fmt.Fprintf(&b, "\n• %s: %s", f.Path, what)
+	}
+	if rest := len(p.Files) - most; rest > 1 {
+		fmt.Fprintf(&b, "\n• and %d more", rest)
+	}
+	b.WriteString("\n")
+	if edited > 0 {
+		fmt.Fprintf(&b, "\nUncommitted edits in %s go too, also your own.", count(edited, "file"))
+	}
+	if p.Commits > 0 {
+		fmt.Fprintf(&b, "\nGit keeps the %s made since, but the files won't have them.", count(p.Commits, "commit"))
+	}
+	if p.Running {
+		b.WriteString("\nThe run that is going stops.")
+	}
+	if p.CopyBytes > p.CopyLimit {
+		fmt.Fprintf(&b, "\n\nYou can't undo this. The files have %s, and Nova only keeps a copy of up to %s.", byteCount(p.CopyBytes), byteCount(p.CopyLimit))
+		m.ConfirmLabel = "Roll back without undo"
+	} else {
+		b.WriteString("\n\nYou can undo this until one of these files changes again.")
+	}
+	m.Body = b.String()
+	return m
+}
+
+func (s *AppState) rollBack(threadID, checkpointID string, p protocol.ThreadRollbackPreview, onRolledBack func()) {
+	if !s.beginRollback(threadID) {
+		return
+	}
+	hub, run := s.OnHub(s.RunBackend)
+	var res protocol.ThreadRollbackResult
+	run(s.MessageTimeout(threadID, rollbackTimeout), func(ctx context.Context) error {
+		return hub.Call(ctx, protocol.MethodThreadRollback, protocol.ThreadRollbackParams{
+			ThreadID: threadID, CheckpointID: p.CheckpointID, State: p.State, WithoutUndo: p.CopyBytes > p.CopyLimit,
+		}, &res)
+	}, func(err error) {
+		s.endRollback(threadID)
+		var rpcErr *protocol.RPCError
+		if errors.As(err, &rpcErr) && rpcErr.Code == protocol.ErrCodeConflict {
+			s.askToRollBack(threadID, checkpointID, "The files changed after you were asked, so nothing was rolled back yet.", onRolledBack)
+			return
+		}
+		if err != nil {
+			s.PushToast(ToastError, "Rollback failed", rpcMessage(err))
+			s.ReadRollbackUndo(threadID)
+			return
+		}
+		s.setRollbackUndo(threadID, res.Undo)
+		body := count(len(p.Files), "file") + " went back to the checkpoint."
+		if res.Undo != nil {
+			s.PushToastAction(ToastSuccess, "Rolled back", body, "Undo", func() { s.UndoRollback(threadID, res.Undo.ID, onRolledBack) })
+		} else {
+			s.PushToast(ToastSuccess, "Rolled back", body)
+		}
+		if onRolledBack != nil {
+			onRolledBack()
+		}
+	})
+}
+
+// UndoRollback puts back what a rollback changed.
+func (s *AppState) UndoRollback(threadID, undoID string, onUndone func()) {
+	if !s.beginRollback(threadID) {
+		return
+	}
+	hub, run := s.OnHub(s.RunBackend)
+	run(s.MessageTimeout(threadID, rollbackTimeout), func(ctx context.Context) error {
+		return hub.Call(ctx, protocol.MethodThreadRollbackUndo, protocol.ThreadRollbackUndoParams{ThreadID: threadID, UndoID: undoID}, nil)
+	}, func(err error) {
+		s.endRollback(threadID)
+		s.ReadRollbackUndo(threadID) // There may be an earlier one.
+		if err != nil {
+			s.PushToast(ToastError, "Nothing was undone", rpcMessage(err))
+			return
+		}
+		s.PushToast(ToastSuccess, "Rollback undone", "The files are as they were before it.")
+		if onUndone != nil {
+			onUndone()
+		}
+	})
+}
+
+// RollingBack reports whether a rollback of the thread, or its undo, is on its way.
+func (s *AppState) RollingBack(threadID string) bool {
+	_ = s.Track(DomainThreads)
+	return s.undos().busy[threadID]
+}
+
+func (s *AppState) beginRollback(threadID string) bool {
+	u := s.undos()
+	if u.busy[threadID] {
+		return false
+	}
+	u.busy[threadID] = true
+	s.Touch(DomainThreads)
+	return true
+}
+
+func (s *AppState) endRollback(threadID string) {
+	delete(s.undos().busy, threadID)
+	s.Touch(DomainThreads)
+}
+
+// gitChanged reads again whether rollbacks can be undone, after git or an agent
+// changed something in a folder.
+func (s *AppState) gitChanged(threadID string, gc protocol.GitChangeDelta) {
+	if strings.HasPrefix(gc.Cause, "rollback") && !s.undos().busy[threadID] {
+		s.ReadRollbackUndo(threadID) // Perhaps from another app.
+	}
+	s.ReadRollbackUndos(gc.WorktreePath)
+}
+
+func rpcMessage(err error) string {
+	var rpcErr *protocol.RPCError
+	if errors.As(err, &rpcErr) {
+		return cmp.Or(rpcErr.Message, err.Error())
+	}
+	return err.Error()
+}
+
+func count(n int, what string) string {
+	if n == 1 {
+		return "1 " + what
+	}
+	return fmt.Sprintf("%d %ss", n, what)
+}
+
+func byteCount(n int64) string {
+	units := []string{"bytes", "KB", "MB", "GB"}
+	size := float64(n)
+	for len(units) > 1 && size >= 1024 {
+		size, units = size/1024, slices.Delete(units, 0, 1)
+	}
+	return strings.TrimSuffix(fmt.Sprintf("%.1f", size), ".0") + " " + units[0]
+}

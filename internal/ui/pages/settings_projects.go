@@ -931,7 +931,7 @@ func confirmDeleteWorktree(st *state.AppState, ss *projectSettingsState, pid str
 	st.Modal = &state.ModalState{
 		Kind:         "confirm",
 		Title:        fmt.Sprintf("Delete worktree %q?", w.Branch),
-		Body:         "This removes the worktree folder from disk. The branch " + w.Branch + " is kept.",
+		Body:         "This removes the worktree folder from disk. The branch " + w.Branch + " is kept. Files that Git ignores, such as .env, are deleted with the folder.",
 		ConfirmLabel: "Delete",
 		Danger:       true,
 		TargetID:     w.ID,

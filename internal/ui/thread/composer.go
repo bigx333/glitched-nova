@@ -3201,7 +3201,7 @@ func runBuiltinSlashCommand(trimmed string, st *state.AppState, cs *composerStat
 			return true
 		}
 		if st != nil && opts.ThreadID != "" {
-			RollbackThread(st, opts.ThreadID, cpID, nil)
+			st.RollbackThread(opts.ThreadID, cpID, nil)
 			return true
 		}
 		return false
@@ -3226,78 +3226,6 @@ func runSkillSlashCommand(trimmed string, st *state.AppState, cs *composerState,
 
 func forkThread(st *state.AppState, threadID, fromMessageID string) {
 	chat.ForkThread(st, threadRunCall(st), threadID, fromMessageID, st.OpenOrFocusThread, nil)
-}
-
-// RollbackThread puts the folder of a thread back to a checkpoint, the latest
-// one without an ID.
-func RollbackThread(st *state.AppState, threadID, checkpointID string, onRolledBack func()) {
-	if st == nil || threadID == "" {
-		return
-	}
-	resolvedCP := strings.TrimSpace(checkpointID)
-	noCheckpoints := false
-	hostID := ""
-	if th, ok := st.FindThread(threadID); ok && th != nil {
-		hostID = strings.TrimSpace(th.HostID)
-	}
-	isBoat := hostID != "" && st.BoatHostStatus(hostID).Label != ""
-	needsWake := isBoat && st.BoatHostStatus(hostID).DeferReads
-	epoch := st.HubEpoch()
-	call := state.PinCall(st.Backend)
-	var connected protocol.Host
-	runBackendWithTimeout(st, st.MessageTimeout(threadID, 20*time.Second), func(ctx context.Context) error {
-		if needsWake {
-			if err := call(ctx, protocol.MethodHostConnect, protocol.IDParams{ID: hostID}, &connected); err != nil {
-				return err
-			}
-		}
-		if resolvedCP == "" {
-			var cps protocol.GitCheckpointsResult
-			err := call(ctx, protocol.MethodGitCheckpoints, protocol.IDParams{ID: threadID}, &cps)
-			if err != nil && isBoat && !needsWake && strings.Contains(err.Error(), "Boat machine is asleep") {
-				if err = call(ctx, protocol.MethodHostConnect, protocol.IDParams{ID: hostID}, &connected); err == nil {
-					err = call(ctx, protocol.MethodGitCheckpoints, protocol.IDParams{ID: threadID}, &cps)
-				}
-			}
-			if err != nil {
-				return err
-			}
-			if len(cps.Checkpoints) == 0 {
-				noCheckpoints = true
-				return nil
-			}
-			latest := cps.Checkpoints[len(cps.Checkpoints)-1]
-			for _, cp := range cps.Checkpoints {
-				if cp.TurnIndex > latest.TurnIndex {
-					latest = cp
-				}
-			}
-			resolvedCP = latest.ID
-		}
-		return call(ctx, protocol.MethodThreadRollback, protocol.ThreadRollbackParams{
-			ThreadID:     threadID,
-			CheckpointID: resolvedCP,
-		}, nil)
-	}, func(err error) {
-		if st.HubEpoch() != epoch {
-			return
-		}
-		if connected.ID != "" {
-			st.UpsertHost(connected)
-		}
-		if err != nil {
-			st.PushToast(state.ToastError, "Rollback failed", err.Error())
-			return
-		}
-		if noCheckpoints {
-			st.PushToast(state.ToastInfo, "No checkpoints available", "No turn checkpoints exist for this thread yet.")
-			return
-		}
-		st.PushToast(state.ToastSuccess, "Rolled back", "Restored workspace to checkpoint "+resolvedCP)
-		if onRolledBack != nil {
-			onRolledBack()
-		}
-	})
 }
 
 // branchCacheKey keys git.branches results by host and directory, so a

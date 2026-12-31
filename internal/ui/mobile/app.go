@@ -2311,6 +2311,7 @@ func (s *Shell) OpenThreadAt(st *state.AppState, threadID, messageID string) {
 	s.LastThreadID = threadID
 	s.ComposingNew = false
 	s.takeSettings(st, threadID)
+	st.ReadRollbackUndo(threadID)
 	s.touch()
 }
 

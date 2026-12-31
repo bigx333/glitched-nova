@@ -776,6 +776,7 @@ func runGUI(args []string) error {
 		})
 
 		mygo.App.OnDidBecomeActive(func() {
+			st.Dispatch(func() { st.ReadRollbackUndos("") }) // The user may come from an editor.
 			if cli := backend.Client(); cli != nil {
 				go func() {
 					pCtx, cancel := context.WithTimeout(bgCtx, 5*time.Second)

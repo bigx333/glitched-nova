@@ -121,6 +121,17 @@ func TestMobileSlashCommands(t *testing.T) {
 	if p := be.asked(protocol.MethodThreadRollback); sh.DraftText != "" || len(p) != 1 || p[0].(protocol.ThreadRollbackParams).CheckpointID != "cp-7" {
 		t.Errorf("/rollback cp-7 asks for %+v", p)
 	}
+	undo := func() bool {
+		th, _ := chatThread(st, "th-1")
+		return slices.ContainsFunc(threadMenuRows(st, sh, *th), func(r threadMenuRow) bool { return r.title == "Undo rollback" })
+	}
+	if !undo() {
+		t.Error("the thread's menu doesn't offer the undo")
+	}
+	sh.followThreadMenu(st, "th-1", "undo-rollback")
+	if p := be.asked(protocol.MethodThreadRollbackUndo); len(p) != 1 || p[0].(protocol.ThreadRollbackUndoParams).UndoID != "undo-1" || undo() {
+		t.Errorf("the undo asks for %+v", p)
+	}
 }
 
 func TestMobileRollbackFromTheListAsksFirst(t *testing.T) {

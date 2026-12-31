@@ -177,6 +177,11 @@ func threadMenuRows(st *state.AppState, s *Shell, th protocol.Thread) []threadMe
 			rows = append(rows, threadMenuRow{key: "setup", title: "Setup", icon: "wrench.and.screwdriver", do: func() { s.openPage(setupPage, id) }})
 		}
 	}
+	if undo := st.RollbackUndo(id); undo != nil {
+		rows = append(rows, threadMenuRow{key: "undo-rollback", title: "Undo rollback", icon: "arrow.uturn.forward", do: func() {
+			st.UndoRollback(id, undo.ID, s.history(st, id).Reload)
+		}})
+	}
 	if captain {
 		rows = append(rows, threadMenuRow{key: "issues", title: "Issues", icon: "circle.inset.filled", do: func() { s.openPage(captainIssuesPage, id) }})
 	}
