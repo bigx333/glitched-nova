@@ -4802,7 +4802,7 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 	joinsPieces := len(redactVals) > 0 && (ev.Kind == provider.EventTextDelta || ev.Kind == provider.EventReasoningDelta)
 	// Each part of a tool call's input has all that came before it, so a long one
 	// would fill the journal with copies.
-	if !joinsPieces && !partOfInput && ev.Kind != provider.EventCommandOutputChunk && ev.Kind != provider.EventHeartbeat && ev.Kind != provider.EventUsageLimits {
+	if !joinsPieces && !partOfInput && ev.Kind != provider.EventCommandOutputChunk && ev.Kind != provider.EventHeartbeat && ev.Kind != provider.EventUsageLimits && ev.Kind != provider.EventProviderRetry {
 		journal(ev)
 	}
 

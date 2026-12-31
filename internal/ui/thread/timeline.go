@@ -2163,7 +2163,7 @@ func renderThought(ts *chatViewState, key string, text func() string, pFn func()
 func renderTurnLine(st *state.AppState, ts *chatViewState, entry timelineEntry) {
 	c := ui.Current()
 	label := entry.Title
-	if what := timeline.Stats(entry.Items).What; what != "" {
+	if what, _ := timeline.TurnWork(entry); what != "" {
 		label += " · " + what
 	}
 	isOpen := func() bool { return ts.Folds.Open(entry.Key) }

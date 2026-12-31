@@ -593,7 +593,10 @@ func renderActivityCluster(s *Shell, key string, itemsFn func() []protocol.TurnI
 // renderTurnRow stands for what a finished turn did, which a tap opens.
 func renderTurnRow(s *Shell, folds *chat.Folds, key string, entry func() timeline.Entry) {
 	isOpen := func() bool { return folds.Open(key) }
-	what := func() string { return timeline.Stats(entry().Items).Short }
+	what := func() string {
+		_, short := timeline.TurnWork(entry())
+		return short
+	}
 	head := cardSlice(ui.Row().Key("m-"+key), func() bool { return true }, func() bool { return true }).
 		Style(mygostyle.MinHeight(HitMin), mygostyle.Padding(6, ScreenMargin), mygostyle.Gap(rowGap), mygostyle.Align(mygostyle.Center)).
 		Role(ui.RoleButton).

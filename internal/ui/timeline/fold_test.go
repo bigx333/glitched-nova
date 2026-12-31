@@ -44,7 +44,8 @@ func shown(st *state.AppState, open bool) string {
 	for _, e := range timeline.Shown(timeline.Rows(st, chat, th), func(string) bool { return open }) {
 		switch e.Kind {
 		case timeline.KindTurn:
-			out = append(out, "("+e.Title+", "+timeline.Stats(e.Items).What+")")
+			what, _ := timeline.TurnWork(e)
+			out = append(out, "("+e.Title+", "+what+")")
 		case timeline.KindUserMessage:
 			out = append(out, "> "+msgs[e.MessageIdx].Text)
 		case timeline.KindAgentMessage:
@@ -80,6 +81,17 @@ func TestFinishedTurnFolds(t *testing.T) {
 		{"stopped", func(st *state.AppState, _ *protocol.Thread) {
 			st.ActiveMessages[chat][3].Status = "aborted"
 		}, "> Go " + all, ""},
+		{"stopped as it waited", func(_ *state.AppState, th *protocol.Thread) {
+			th.LastRunStatus = protocol.RunStatusInterrupted
+		}, "> Go " + all, ""},
+		{"a call failed on the way", func(st *state.AppState, _ *protocol.Thread) {
+			st.ActiveTurnItems[chat][0].Phase = protocol.TurnPhaseFailed
+		}, "> Go (Worked for 2m 05s, Edited 2 files · 1 failed) {a.go b.go} Done.", ""},
+		{"only calls", func(st *state.AppState, _ *protocol.Thread) {
+			for i := range st.ActiveMessages[chat][1:] {
+				st.ActiveMessages[chat][1+i].Text, st.ActiveMessages[chat][1+i].Reasoning = "", ""
+			}
+		}, "> Go (Worked for 2m 05s, Edited 2 files) {a.go b.go}", ""},
 		{"a helper still works", func(st *state.AppState, _ *protocol.Thread) {
 			st.ActiveTurnItems[chat][0].Phase = protocol.TurnPhaseRunning
 		}, "> Go " + all, ""},

@@ -273,3 +273,14 @@ func TestLateCopyOfTextKeepsHowTheTurnEnded(t *testing.T) {
 		t.Fatalf("text %q", got)
 	}
 }
+
+// A turn that ended while the app was away ended then, not as the app heard of it.
+func TestLateEndOfATurnKeepsItsTime(t *testing.T) {
+	s := NewAppState(nil)
+	at := time.Now().Add(-time.Hour)
+	s.ApplyRealtimeEvent(protocol.RealtimeEvent{Type: protocol.RealtimeDelta, Delta: &protocol.DeltaEvent{
+		Kind: protocol.DeltaTurnEnd, ThreadID: "t", RunID: "r", Timestamp: at, TurnEnd: &protocol.TurnEndDelta{MessageID: "m", Outcome: "settled"}}})
+	if got := s.ActiveMessages["t"][0].UpdatedAt; !got.Equal(at) {
+		t.Errorf("the message ended at %v, want %v", got, at)
+	}
+}

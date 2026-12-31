@@ -32,7 +32,7 @@ func Rows(st *state.AppState, threadID string, th *protocol.Thread) []Entry {
 		if run == "" || unfinished[run] || i == 0 && st.HasEarlierMessages(threadID) {
 			out = append(out, turn...)
 		} else {
-			out = append(out, fold(st, threadID, msgs, turn)...)
+			out = append(out, fold(st, threadID, msgs, run, turn)...)
 		}
 		i = n
 	}
@@ -81,8 +81,10 @@ func unfinishedRuns(msgs []protocol.Message, entries []Entry, th *protocol.Threa
 	}
 	if th != nil {
 		runs[th.ActiveRunID] = true
-		// A run that waits for its background work isn't the active one.
-		if n := len(msgs); n > 0 && th.Status != protocol.ThreadStatusIdle {
+		// A run that waits for its background work isn't the active one, and one
+		// that is stopped as it waits has messages that are complete.
+		ended := th.Status == protocol.ThreadStatusIdle && (th.LastRunStatus == "" || th.LastRunStatus == protocol.RunStatusCompleted)
+		if n := len(msgs); n > 0 && !ended {
 			runs[msgs[n-1].RunID] = true
 		}
 	}
@@ -90,22 +92,32 @@ func unfinishedRuns(msgs []protocol.Message, entries []Entry, th *protocol.Threa
 }
 
 // fold folds what one run did up to the next message of the user.
-func fold(st *state.AppState, threadID string, msgs []protocol.Message, turn []Entry) []Entry {
-	var from, to time.Time
+func fold(st *state.AppState, threadID string, msgs []protocol.Message, run string, turn []Entry) []Entry {
 	answer := -1
+	of := map[string]bool{} // the messages that show, or whose calls do
 	for i, e := range turn {
-		if e.MessageIdx < 0 || e.Kind != KindAgentMessage && e.Kind != KindThinking {
+		if e.MessageIdx >= 0 {
+			m := msgs[e.MessageIdx]
+			if of[m.ID] = true; e.Kind == KindAgentMessage && e.Part.Text(m) != "" {
+				answer = i
+			}
+		}
+		for _, it := range e.Items {
+			of[it.MessageID] = true
+		}
+	}
+	var from, to time.Time
+	within := false // An empty message at the end counts too.
+	for _, m := range msgs {
+		within = m.Role != protocol.RoleUser && (within || of[m.ID])
+		if !within || m.Role != protocol.RoleAssistant || m.RunID != run {
 			continue
 		}
-		m := msgs[e.MessageIdx]
 		if from.IsZero() || m.CreatedAt.Before(from) {
 			from = m.CreatedAt
 		}
 		if m.UpdatedAt.After(to) {
 			to = m.UpdatedAt
-		}
-		if e.Kind == KindAgentMessage && e.Part.Text(m) != "" {
-			answer = i
 		}
 	}
 	took := to.Sub(from)
@@ -168,6 +180,17 @@ func fold(st *state.AppState, threadID string, msgs []protocol.Message, turn []E
 		}
 	}
 	return out
+}
+
+// TurnWork says what the calls of a KindTurn did, and how many of them failed.
+func TurnWork(e Entry) (what, short string) {
+	s := Stats(e.Items)
+	what, short = s.What, s.Short
+	if s.Failed > 0 {
+		failed := fmt.Sprintf(" · %d failed", s.Failed)
+		what, short = what+failed, short+failed
+	}
+	return what, short
 }
 
 // FormatElapsed writes how long a turn takes: "12s", "2m 05s" or "1h 02m".

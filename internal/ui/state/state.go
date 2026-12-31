@@ -4062,7 +4062,7 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 			if d.TurnEnd.Usage != nil {
 				msg.Usage = d.TurnEnd.Usage
 			}
-			msg.UpdatedAt = time.Now()
+			msg.UpdatedAt = deltaTime(d)
 			if s.turnEndedMessages == nil {
 				s.turnEndedMessages = make(map[string]map[string]bool)
 			}
@@ -4098,7 +4098,7 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 		} else if !late {
 			msg.Status = "streaming"
 		}
-		msg.UpdatedAt = time.Now()
+		msg.UpdatedAt = deltaTime(d)
 
 	case protocol.DeltaReasoningDelta:
 		if d.Reasoning == nil {
@@ -4109,7 +4109,7 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 			msg.Thoughts = append(slices.Clip(msg.Thoughts), *t)
 		}
 		s.addTextPiece(tid, msg, replyReasoning, d.Reasoning.Delta, d.Reasoning.Offset)
-		msg.UpdatedAt = time.Now()
+		msg.UpdatedAt = deltaTime(d)
 
 	case protocol.DeltaToolActivity:
 		if d.ToolActivity == nil {
