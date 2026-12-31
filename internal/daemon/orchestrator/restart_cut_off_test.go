@@ -405,3 +405,121 @@ func TestRecoverOnBootClearsLeftAttention(t *testing.T) {
 		}
 	}
 }
+
+// The chat says that a restart cut a run off also if that had no answer yet, or one
+// that is whole.
+func TestCutOffRunAlwaysShowsIt(t *testing.T) {
+	ctx := context.Background()
+	for name, answers := range map[string][]string{"no answer": nil, "a whole answer": {"complete"}, "two": {"complete", "complete"}, "a cut one": {"complete", "aborted"}} {
+		for _, killed := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, killed %v", name, killed), func(t *testing.T) {
+				r := newCardRig(t, false)
+				_ = r.eng.Shutdown(ctx)
+				at := time.Now().Add(-time.Minute)
+				run, err := r.st.CreateRun(ctx, protocol.Run{ThreadID: r.th.ID, ProviderID: provider.MockDriverID, ModelID: "mock-fast", Status: protocol.RunStatusRunning, StartedAt: at})
+				if err != nil {
+					t.Fatal(err)
+				}
+				for i, status := range answers {
+					if _, err := r.st.CreateMessage(ctx, protocol.Message{ThreadID: r.th.ID, RunID: run.ID, Role: protocol.RoleAssistant, Status: status, Text: fmt.Sprint("answer ", i), CreatedAt: at.Add(time.Duration(i+1) * time.Second)}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if !killed { // The daemon noted the end itself.
+					now := time.Now()
+					if err := r.st.UpdateRunStatus(ctx, run.ID, protocol.RunStatusAborted, "", protocol.RunErrorRestarted, nil, &now); err != nil {
+						t.Fatal(err)
+					}
+				}
+				for range 2 { // The next start finds it as it is.
+					eng := newCardEngine(t, r.st, provider.NewMockAdapter())
+					if _, err := eng.RecoverOnBoot(ctx); err != nil {
+						t.Fatal(err)
+					}
+				}
+				// Until it is settled what becomes of the run, each start tells the apps of it.
+				if _, err := r.st.WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE runs SET continues = ''`}}); err != nil {
+					t.Fatal(err)
+				}
+				if threads, err := r.st.ShowCutOff(ctx); err != nil || !slices.Equal(threads, []string{r.th.ID}) {
+					t.Errorf("told of %q %v", threads, err)
+				}
+				list, err := r.st.ListMessages(ctx, protocol.MessageListParams{ThreadID: r.th.ID})
+				if err != nil {
+					t.Fatal(err)
+				}
+				var cut int
+				for i, m := range list.Messages {
+					if m.CutOff {
+						cut++
+						if i != len(list.Messages)-1 {
+							t.Errorf("it says so before the end: %+v", list.Messages)
+						}
+					}
+				}
+				if cut != 1 {
+					t.Errorf("%d answers say that they were cut off: %+v", cut, list.Messages)
+				}
+				if want := len(answers); name == "a cut one" && len(list.Messages) != want {
+					t.Errorf("%d messages, want %d", len(list.Messages), want)
+				}
+			})
+		}
+	}
+}
+
+// What Nova sends to go on is no title for a thread that has none yet.
+func TestContinuingGivesNoTitle(t *testing.T) {
+	r := newCardRig(t, false)
+	untitled, custom := "New Thread", false
+	if _, err := r.st.UpdateThread(context.Background(), protocol.ThreadUpdateParams{ID: r.th.ID, Title: &untitled, TitleCustom: &custom}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.eng.SendMessage(context.Background(), "", protocol.MessageSendParams{ThreadID: r.th.ID, Text: protocol.ContinuePrompt}); err != nil {
+		t.Fatal(err)
+	}
+	r.waitTurns(1)
+	r.waitIdle()
+	if th, err := r.st.GetThread(context.Background(), r.th.ID); err != nil || th.Title != untitled {
+		t.Errorf("the title is %q, %v", th.Title, err)
+	}
+	if th, err := r.eng.RegenerateTitle(context.Background(), r.th.ID); err != nil || th.Title != untitled {
+		t.Errorf("made anew, the title is %q, %v", th.Title, err)
+	}
+}
+
+// A start that ends once it has settled the runs that were cut off, but hasn't told
+// the apps of them, would leave none for the next one to tell of.
+func TestAppsHearOfCutOffRunBeforeItIsSettled(t *testing.T) {
+	ctx := context.Background()
+	r := newCardRig(t, false)
+	_ = r.eng.Shutdown(ctx)
+	run, err := r.st.CreateRun(ctx, protocol.Run{ThreadID: r.th.ID, ProviderID: provider.MockDriverID, ModelID: "mock-fast", Status: protocol.RunStatusRunning, StartedAt: time.Now()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.st.SetThreadArchived(ctx, r.th.ID, true); err != nil { // It is the user's to go on.
+		t.Fatal(err)
+	}
+	unsettled := func() bool {
+		threads, err := r.st.ShowCutOff(ctx)
+		return err == nil && slices.Contains(threads, r.th.ID)
+	}
+	eng := newCardEngine(t, r.st, provider.NewMockAdapter())
+	told := 0
+	eng.SetOnHint(func(h protocol.HintEvent) {
+		if h.Scopes.ThreadID != r.th.ID || h.Table != protocol.TableThreads {
+			return
+		}
+		told++
+		if !unsettled() {
+			t.Error("the run is settled before the apps hear of it")
+		}
+	})
+	if _, err := eng.RecoverOnBoot(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if told == 0 || unsettled() {
+		t.Errorf("run %s: told %d times, unsettled %v", run.ID, told, unsettled())
+	}
+}

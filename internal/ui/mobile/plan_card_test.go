@@ -2,8 +2,11 @@ package mobile
 
 import (
 	"encoding/json"
+	"fmt"
 	"testing"
 	"time"
+
+	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/chat"
@@ -70,5 +73,65 @@ func TestPhoneChatStartedInPlanModeNamesTheAccessBefore(t *testing.T) {
 	}
 	if th := got[0].(protocol.LaunchStartParams).Thread; th.PermissionMode != protocol.PermissionPlan || th.AccessBeforePlan != mine {
 		t.Errorf("it starts with %q, before %q", th.PermissionMode, th.AccessBeforePlan)
+	}
+}
+
+// On a small phone with the keyboard open, the button of a long plan is a scroll
+// away.
+func TestPhoneLongPlanInALowWindow(t *testing.T) {
+	plan := "## Wrap long lines"
+	for i := range 80 {
+		plan += fmt.Sprintf("\n\nPart %d of the plan has a paragraph of its own.", i)
+	}
+	for name, inChat := range map[string]bool{"in the chat": true, "above the composer": false} {
+		be := &mockMobileBackend{}
+		st := seededAppState(be, &mockMobileHubs{})
+		st.Sound.SetMuted(true)
+		meta, _ := json.Marshal(protocol.PlanCall{Plan: plan})
+		st.UpsertThread(protocol.Thread{ID: "t", Title: "Plan it", Status: protocol.ThreadStatusWaiting, PermissionMode: protocol.PermissionPlan, CreatedAt: time.Now(), UpdatedAt: time.Now()})
+		if inChat {
+			st.ActiveTurnItems["t"] = []protocol.TurnItem{{ID: "item-plan", ThreadID: "t", ToolCallID: "call-plan", Kind: protocol.TurnItemToolCall, Phase: protocol.TurnPhaseRunning, ToolName: protocol.ToolExitPlan, Meta: meta, CreatedAt: time.Now()}}
+		}
+		st.ActiveRequests["t"] = []protocol.RuntimeRequest{{ID: "req-plan", ThreadID: "t", ToolCallID: "call-plan", Kind: protocol.RequestKindPermission, Status: protocol.RequestStatusPending, Title: "Approve plan", ToolName: protocol.ToolExitPlan, Description: plan, RawInput: true}}
+		s := NewShell()
+		s.openThread(st, "t")
+		tt := ui.NewTester(func() { RootView(st, s) }, 320, 568)
+		t.Cleanup(tt.Close)
+		tt.SetInsets(20, 0, 216, 0)
+		advanceFrames(tt, time.Second)
+		for _, dy := range []float32{-100000, 100000} { // to the top and back to the end
+			tt.Scroll(ui.Point{X: 160, Y: 130}, 0, dy)
+			advanceFrames(tt, time.Second)
+		}
+		r, ok := tt.Find(chat.PlanCarryOut)
+		if !ok || r.Y < 20 || r.Y+r.H > 568-216 {
+			t.Errorf("%s: the button is at %+v, %v", name, r, ok)
+		}
+		answers := func() []protocol.RequestResolveParams {
+			be.mu.Lock()
+			defer be.mu.Unlock()
+			return append([]protocol.RequestResolveParams(nil), be.resolved...)
+		}
+		// Return is a new line on the phone: only the button answers.
+		tt.Scroll(ui.Point{X: 160, Y: 130}, 0, -60)
+		advanceFrames(tt, time.Second)
+		tapByLabel(t, tt, chat.PlanChangesName)
+		if !tt.Focused(chat.PlanChangesName) {
+			t.Fatalf("%s: a tap doesn't reach the field", name)
+		}
+		tt.Key(0, ui.KeyEnter)
+		advanceFrames(tt, 200*time.Millisecond)
+		if got := answers(); len(got) != 0 {
+			t.Errorf("%s: Return answers %+v", name, got)
+		}
+		tt.Scroll(ui.Point{X: 160, Y: 130}, 0, 100000)
+		advanceFrames(tt, time.Second)
+		tapByLabel(t, tt, chat.PlanCarryOut)
+		for end := time.Now().Add(3 * time.Second); len(answers()) == 0 && time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+			tt.Frame()
+		}
+		if got := answers(); len(got) != 1 || got[0].Resolution.Decision != "allow" {
+			t.Errorf("%s: a tap on the button answers %+v", name, got)
+		}
 	}
 }

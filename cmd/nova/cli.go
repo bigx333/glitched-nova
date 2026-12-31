@@ -1040,6 +1040,9 @@ func runHubRemoveCLI(args []string, stdout, stderr io.Writer) error {
 	if err := removeDraftsForHub(filepath.Join(paths.DataDir, clientDraftsFileName), prof.ID); err != nil {
 		return err
 	}
+	if err := removeUnsentForHub(paths.DataDir, prof.ID); err != nil {
+		return err
+	}
 
 	if asJSON {
 		enc := json.NewEncoder(stdout)

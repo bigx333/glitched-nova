@@ -907,7 +907,7 @@ func TestReviewThatTheHubRefusesWaitsToBeSentAgain(t *testing.T) {
 						st.SwitchToHub(state.HubProfileView{ID: "B"})
 					}
 					close(release)
-					waitUntil(t, tt, "the refusal", func() bool { return len(st.UnsentMessages[tid]) > 0 })
+					waitUntil(t, tt, "the refusal", func() bool { m := st.UnsentMessages[tid]; return len(m) > 0 && !m[0].Sending })
 					if during == "switch" {
 						if len(st.Unsent(tid))+len(st.Toasts) != 0 {
 							t.Errorf("hub B shows %+v, %+v", st.Unsent(tid), st.Toasts)

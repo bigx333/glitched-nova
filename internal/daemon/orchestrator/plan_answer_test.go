@@ -2,6 +2,7 @@ package orchestrator
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -399,5 +400,60 @@ func TestPlanNobodyWasAskedAboutHasNoAnswer(t *testing.T) {
 	}
 	if plan, ok := item.PlanCall(); ok || len(item.Meta) > 0 {
 		t.Errorf("the call shows %+v, meta %s", plan, item.Meta)
+	}
+}
+
+// Claude Code has to know as it starts that it may get full access. One that
+// doesn't, as access was raised while it planned, starts again for the next turn.
+func TestFullAccessAfterAPlanGoesOnOnlyIfTheAgentKnewOfIt(t *testing.T) {
+	for name, c := range map[string]struct {
+		before string // the default access as the agent starts
+		starts int
+	}{"full before": {"full_access", 1}, "raised while it planned": {"supervised", 2}} {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			eng, st, _ := newMockEngine(t)
+			threadID := ""
+			var starts []provider.SessionRequest // The turns are one after the other.
+			agent := &startAdapter{MockAdapter: provider.NewMockAdapter(planTurn(), provider.MockTurnScript{TextChunks: []string{"next"}})}
+			agent.starting = func(req provider.SessionRequest) { starts = append(starts, req) }
+			eng.registry.Register(agent)
+			access := func(mode string) {
+				t.Helper()
+				if _, err := st.UpdatePreferences(ctx, []byte(`{"defaultPermissions":"`+mode+`"}`)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			ended := func(want int) bool {
+				runs, _ := st.ListRuns(ctx, threadID)
+				return len(slices.DeleteFunc(runs, func(r protocol.Run) bool { return r.Status != protocol.RunStatusCompleted })) == want
+			}
+			access(c.before)
+			th, err := st.CreateThread(ctx, protocol.ThreadCreateParams{Title: "T", ProviderID: provider.MockDriverID, ModelID: "mock-fast"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			threadID = th.ID
+			plan := protocol.PermissionPlan
+			if _, err := st.UpdateThread(ctx, protocol.ThreadUpdateParams{ID: th.ID, PermissionMode: &plan}); err != nil {
+				t.Fatal(err)
+			}
+			req := openPlan(t, eng, st, th.ID)
+			access("full_access")
+			agent.SetScripts(provider.MockTurnScript{TextChunks: []string{"next"}}) // of a session that starts now
+			if _, _, err := eng.AnswerRequest(ctx, "", protocol.RequestResolveParams{ID: req.ID, Resolution: protocol.RuntimeRequestResolution{Decision: "allow"}}); err != nil {
+				t.Fatal(err)
+			}
+			waitUntil(t, 5*time.Second, func() bool { return ended(1) }, "the planned work doesn't end")
+			if _, err := eng.SendMessage(ctx, "", protocol.MessageSendParams{ThreadID: th.ID, Text: "next"}); err != nil {
+				t.Fatal(err)
+			}
+			waitUntil(t, 5*time.Second, func() bool { return ended(2) }, "the next turn doesn't end")
+			if len(starts) != c.starts || !starts[len(starts)-1].MayHaveFull() || starts[0].FullAfterPlan != (c.starts == 1) {
+				for _, req := range starts {
+					t.Errorf("the agent started with %s, full after its plan: %v", req.PermissionMode, req.FullAfterPlan)
+				}
+			}
+		})
 	}
 }

@@ -783,6 +783,7 @@ func TestTakeoversClarifyHotkeyPermissionEnvAndMessageQueue(t *testing.T) {
 	if !tt.HasText("Choose deployment target") || !tt.HasText("PostgreSQL") {
 		t.Fatalf("expected ClarifyTakeover visible; texts=%q", tt.Texts())
 	}
+	readCard(tt)
 	tt.Key(0, ui.Key2)
 	if err := tt.Click("Confirm"); err != nil {
 		t.Fatalf("click Clarify Confirm failed: %v", err)
@@ -802,6 +803,7 @@ func TestTakeoversClarifyHotkeyPermissionEnvAndMessageQueue(t *testing.T) {
 	if !tt.HasText("Allow shell command") || !tt.HasText("$ git push origin feat/chat-ui") {
 		t.Fatalf("expected PermissionRequestTakeover visible next; texts=%q", tt.Texts())
 	}
+	readCard(tt)
 	tt.Key(ui.Cmd, ui.KeyEnter)
 	if len(mb.resolvedRequests) != 2 || mb.resolvedRequests[1].ID != "req-perm-1" || mb.resolvedRequests[1].Resolution.Decision != "allow" {
 		t.Fatalf("expected Cmd+Enter to resolve permission request with allow, got %+v", mb.resolvedRequests)
@@ -811,6 +813,7 @@ func TestTakeoversClarifyHotkeyPermissionEnvAndMessageQueue(t *testing.T) {
 	if !tt.HasText("Missing API credentials") || !tt.HasText("ANTHROPIC_API_KEY *") {
 		t.Fatalf("expected EnvironmentRequestTakeover visible next; texts=%q", tt.Texts())
 	}
+	readCard(tt)
 	if err := tt.Click("Save to Project"); err != nil {
 		t.Fatalf("click Save to Project failed: %v", err)
 	}
@@ -1993,6 +1996,7 @@ func TestComposerPermissionModePickerAndTakeoverResolution(t *testing.T) {
 	}
 
 	// Click "Always allow" on req-1 -> must send decision="always", rulePattern="Bash".
+	readCard(ct)
 	if err := ct.Click("Always allow"); err != nil {
 		t.Fatalf("click Always allow failed: %v", err)
 	}
@@ -2002,6 +2006,7 @@ func TestComposerPermissionModePickerAndTakeoverResolution(t *testing.T) {
 
 	// Click "Deny" on req-2 -> must send decision="deny" and clear takeover stack.
 	ct.Frame()
+	readCard(ct)
 	if err := ct.Click("Deny"); err != nil {
 		t.Fatalf("click Deny failed: %v", err)
 	}
@@ -4025,6 +4030,7 @@ func TestDevinNeedsYouClarifyCardOptionsOtherDismissAndConfirm(t *testing.T) {
 	}
 
 	// 2. Confirm is disabled until an option is selected.
+	readCard(tt)
 	_ = tt.Click("Confirm")
 	if len(mb.resolvedRequests) != 0 {
 		t.Fatalf("expected Confirm disabled with no selection, got %+v", mb.resolvedRequests)
@@ -4037,6 +4043,7 @@ func TestDevinNeedsYouClarifyCardOptionsOtherDismissAndConfirm(t *testing.T) {
 	if !tt.HasText("2/2") || !tt.HasText("Confirm rollback window") || !tt.HasText("2h ago") {
 		t.Fatalf("expected second request after clicking Next; texts=%q", tt.Texts())
 	}
+	readCard(tt)
 	if err := tt.Click("Dismiss"); err != nil {
 		t.Fatalf("click Dismiss failed: %v", err)
 	}
@@ -4048,6 +4055,7 @@ func TestDevinNeedsYouClarifyCardOptionsOtherDismissAndConfirm(t *testing.T) {
 	if !tt.HasText("1/1") || !tt.HasText("Choose caching strategy") {
 		t.Fatalf("expected req-ask-1 active as 1/1; texts=%q", tt.Texts())
 	}
+	readCard(tt)
 	tt.Key(0, ui.KeyB)
 	tt.Key(0, ui.KeyEnter)
 	if len(mb.resolvedRequests) != 2 || mb.resolvedRequests[1].ID != "req-ask-1" || mb.resolvedRequests[1].Resolution.Decision != "confirm" {
@@ -4099,6 +4107,7 @@ func TestDevinNeedsYouClarifyCardOptionsOtherDismissAndConfirm(t *testing.T) {
 		t.Fatalf("expected inline Other text input visible; texts=%q", tt.Texts())
 	}
 	tt.Type("badgerdb")
+	readCard(tt)
 	if err := tt.Click("Confirm"); err != nil {
 		t.Fatalf("click Confirm with Other answer failed: %v", err)
 	}

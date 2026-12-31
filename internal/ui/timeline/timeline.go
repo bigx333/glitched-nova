@@ -19,7 +19,7 @@ import (
 // SummaryTitle names the KindSummaryCard of m, which shows its SummaryDetail once
 // opened.
 func SummaryTitle(m protocol.Message) string {
-	if protocol.IsCompactionNote(m) {
+	if protocol.IsCompactionNote(m) || protocol.IsNotice(m) {
 		title, _, _ := strings.Cut(m.Text, "\n")
 		return title
 	}
@@ -45,7 +45,7 @@ func BootstrapText(m protocol.Message) string {
 
 // SummaryDetail is what the KindSummaryCard of m has to open, or "".
 func SummaryDetail(m protocol.Message) string {
-	if protocol.IsCompactionNote(m) {
+	if protocol.IsCompactionNote(m) || protocol.IsNotice(m) {
 		_, detail, _ := strings.Cut(m.Text, "\n")
 		return strings.TrimSpace(detail)
 	}

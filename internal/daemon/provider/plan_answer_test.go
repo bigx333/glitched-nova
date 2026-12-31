@@ -64,19 +64,22 @@ func TestPlanGoesWithTheRequest(t *testing.T) {
 func TestAllowedPlanGivesTheNamedAccess(t *testing.T) {
 	for _, c := range []struct {
 		launched, after protocol.PermissionMode
+		fullAfter       bool   // FullAfterPlan, as it was launched
 		mode            string // "" if it stays in plan mode
-		asks            bool   // for the next command
 	}{
-		{protocol.PermissionPlan, protocol.PermissionSupervised, "default", true},
-		{protocol.PermissionPlan, protocol.PermissionAutoEdit, "acceptEdits", true},
-		{protocol.PermissionPlan, protocol.PermissionFullAccess, "acceptEdits", false}, // It can't switch to bypassPermissions.
-		{protocol.PermissionFullAccess, protocol.PermissionFullAccess, "bypassPermissions", false},
-		{protocol.PermissionFullAccess, protocol.PermissionSupervised, "default", true},
-		{protocol.PermissionPlan, protocol.PermissionPlan, "", true},
-		{protocol.PermissionPlan, "", "", true}, // The hub always names one.
-		{protocol.PermissionPlan, "unknown", "", true},
+		{protocol.PermissionPlan, protocol.PermissionSupervised, false, "default"},
+		{protocol.PermissionPlan, protocol.PermissionSupervised, true, "default"}, // Lowered meanwhile.
+		{protocol.PermissionPlan, protocol.PermissionAutoEdit, false, "acceptEdits"},
+		{protocol.PermissionPlan, protocol.PermissionFullAccess, false, "acceptEdits"}, // It can't switch to bypassPermissions.
+		{protocol.PermissionPlan, protocol.PermissionFullAccess, true, "bypassPermissions"},
+		{protocol.PermissionFullAccess, protocol.PermissionFullAccess, false, "bypassPermissions"},
+		{protocol.PermissionFullAccess, protocol.PermissionSupervised, false, "default"},
+		{protocol.PermissionPlan, protocol.PermissionPlan, true, ""},
+		{protocol.PermissionPlan, "", true, ""}, // The hub always names one.
+		{protocol.PermissionPlan, "unknown", true, ""},
 	} {
 		s, w := planSession(c.launched)
+		s.req.FullAfterPlan = c.fullAfter
 		s.ask(t, "1", protocol.ToolExitPlan, planInput)
 		if err := s.RespondRequest(t.Context(), "1", map[string]any{"decision": "allow", "afterPlan": string(c.after)}); err != nil {
 			t.Fatal(err)
@@ -95,8 +98,9 @@ func TestAllowedPlanGivesTheNamedAccess(t *testing.T) {
 		if s.grantedMode != "" {
 			t.Errorf("%q: the next process would start with %s", c.after, s.grantedMode)
 		}
-		if _, asks := s.ask(t, "2", "Bash", `{"command":"ls"}`); asks != c.asks {
-			t.Errorf("%q: asks for a command = %v, want %v", c.after, asks, c.asks)
+		// With full access, Claude Code only asks where a rule says so.
+		if _, asks := s.ask(t, "2", "Bash", `{"command":"git push"}`); !asks {
+			t.Errorf("%q: Nova answered for the user", c.after)
 		}
 		if _, asks := s.ask(t, "3", "AskUserQuestion", `{"questions":[{"question":"A or B?"}]}`); !asks {
 			t.Errorf("%q: a question was answered without the user", c.after)

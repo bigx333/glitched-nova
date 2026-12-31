@@ -557,7 +557,11 @@ func ChatView(st *state.AppState, threadID string) ui.Element {
 						if st.PendingLaunch(threadID) != nil {
 							return
 						}
-						sendThreadMessage(st, cs, threadID, text, cs.Attachments.Peek(), ui.Untrack(isRunningFn), delivery)
+						files := cs.Attachments.Peek()
+						if !sendThreadMessage(st, cs, threadID, text, files, ui.Untrack(isRunningFn), delivery) {
+							_, atts := messageAttachments(threadID, files) // The composer empties itself.
+							st.AddToDraft("", threadID, state.UnsentMessage{Text: text, Attachments: atts}.Draft())
+						}
 						toEnd()
 					}
 					view, docked := root.Size(), dock.Size()
@@ -2940,19 +2944,19 @@ func messageAttachments(threadID string, attachments []composerAttachment) ([]st
 // permission and delivery settings. busyDelivery, "steer" or "queue", says how
 // it reaches a running turn; "" goes by the setting. If the hub doesn't take
 // it, it waits with the thread's unsent messages.
-func sendThreadMessage(st *state.AppState, cs *composerState, threadID, text string, attachments []composerAttachment, isRunning bool, busyDelivery string) {
-	postThreadMessage(st, cs, threadID, text, attachments, isRunning, true, busyDelivery)
+func sendThreadMessage(st *state.AppState, cs *composerState, threadID, text string, attachments []composerAttachment, isRunning bool, busyDelivery string) (kept bool) {
+	return postThreadMessage(st, cs, threadID, text, attachments, isRunning, true, busyDelivery)
 }
 
-func postThreadMessage(st *state.AppState, cs *composerState, threadID, text string, attachments []composerAttachment, isRunning, giveBack bool, busyDelivery string) {
+func postThreadMessage(st *state.AppState, cs *composerState, threadID, text string, attachments []composerAttachment, isRunning, giveBack bool, busyDelivery string) (kept bool) {
 	if st == nil || threadID == "" {
-		return
+		return false
 	}
 	params := threadSendParams(st, cs, threadID, busyDelivery)
 	params.Text = text
 	var atts []protocol.Attachment
 	params.AttachmentIDs, atts = messageAttachments(threadID, attachments)
-	st.PostMessage(params, atts, isRunning, giveBack)
+	return st.PostMessage(params, atts, isRunning, giveBack)
 }
 
 // sendUnsentAgain sends an unsent message once more, with what cs has now for

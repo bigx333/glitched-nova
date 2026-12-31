@@ -1100,6 +1100,7 @@ func TestClarifyTakeoverAndProjectSheet(t *testing.T) {
 
 	// Select "Android" option and confirm clarifying answer.
 	tapByLabel(t, tt, "Android")
+	advanceFrames(tt, stopGuard+50*time.Millisecond)
 	tapByLabel(t, tt, "Confirm")
 
 	be.mu.Lock()
@@ -2498,6 +2499,7 @@ func TestMobileNeedsYouNotificationVisualAndCaptainAskTitle(t *testing.T) {
 	}
 
 	// Dismiss first request -> sends Decision="dismiss".
+	advanceFrames(tt, stopGuard+50*time.Millisecond)
 	tapByLabel(t, tt, "Dismiss")
 	be.mu.Lock()
 	resolved := append([]protocol.RequestResolveParams(nil), be.resolved...)
@@ -2508,6 +2510,7 @@ func TestMobileNeedsYouNotificationVisualAndCaptainAskTitle(t *testing.T) {
 
 	// Confirm second request -> sends Decision="confirm".
 	tapByLabel(t, tt, "#ops")
+	advanceFrames(tt, stopGuard+50*time.Millisecond)
 	tapByLabel(t, tt, "Confirm")
 	be.mu.Lock()
 	resolved = append([]protocol.RequestResolveParams(nil), be.resolved...)

@@ -390,7 +390,8 @@ type AppState struct {
 	ThreadErrors    map[string]string
 	// Retries are the threads whose retry is on its way to the hub.
 	Retries InFlight
-	UnsentMessages  map[string][]UnsentMessage // failed sends, by thread, on any hub
+	UnsentMessages  map[string][]UnsentMessage // by thread, on any hub; change them through changeUnsent
+	outbox          outbox
 	boatWaking      map[string]bool            // Boat host IDs with an in-flight manual wake/connect
 	ActiveMessages  map[string][]protocol.Message
 	chatPlaces      map[string]ChatPlace       // where chats were left scrolled up
@@ -487,6 +488,14 @@ type AppState struct {
 	// OnOpenWorkspaceFile, when set, opens a workspace file at an optional
 	// 1-based line number inside threadID's tiling layout. Wiring, kept across hub switches.
 	OnOpenWorkspaceFile func(threadID, path string, line int) string
+	// OnHubWanted, when set, hears that messages wait for the active hub and
+	// nothing tries to reach it: again after each try that failed.
+	OnHubWanted func()
+
+	// AddToNewThread puts d into the draft of a new thread, and returns what opens
+	// it. If nil, it is that of the desktop.
+	AddToNewThread func(d ComposerDraft) (open func())
+
 	// OnThreadGone, when set, hears that a thread's client-side resources
 	// (its browser pages) can go: its id as RemoveThread drops it, or ""
 	// for every thread on a hub switch. Wiring, kept across hub switches.
@@ -1880,7 +1889,7 @@ func (s *AppState) RemoveThread(id string) {
 	delete(s.PendingLaunches, id)
 	s.ForgetThread(id)
 	delete(s.ThreadErrors, id)
-	delete(s.UnsentMessages, id)
+	s.returnUnsentOf(id)
 	s.SetDraft("", id, ComposerDraft{})
 	delete(s.ActiveReplyActions, id)
 	for _, m := range s.ActiveMessages[id] {

@@ -326,6 +326,7 @@ type activeSession struct {
 	effort            protocol.ReasoningEffort
 	speed             protocol.ModelSpeed
 	permissionMode    protocol.PermissionMode
+	mayHaveFull       bool // provider.SessionRequest.MayHaveFull, as it started
 	cwd               string
 	providerSessionID string
 	mcpConfigHash     string
@@ -892,11 +893,22 @@ func (e *Engine) RecoverOnBoot(ctx context.Context) (RecoveryReport, error) {
 	if err := e.store.ClearLeftAttention(ctx); err != nil {
 		return report, fmt.Errorf("clear left attention: %w", err)
 	}
+	shown, err := e.store.ShowCutOff(ctx)
+	if err != nil {
+		return report, fmt.Errorf("show the runs that were cut off: %w", err)
+	}
+	for _, id := range shown {
+		if !slices.Contains(cut, id) {
+			cut = append(cut, id)
+		}
+	}
+	// An app that has the chat learns by it that its end is new. It comes before the
+	// runs are settled: a start that ends in between leaves them for the next to tell of.
+	for _, id := range cut {
+		e.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, id, protocol.HintScopes{ThreadID: id})
+	}
 	if err := e.store.SortCutOff(ctx); err != nil {
 		return report, fmt.Errorf("sort the runs that were cut off: %w", err)
-	}
-	for _, id := range cut { // An app that has the chat learns by it that its end is new.
-		e.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, id, protocol.HintScopes{ThreadID: id})
 	}
 
 	e.recoverSentAsks(ctx)
@@ -1803,9 +1815,10 @@ func (e *Engine) startTurnLocked(
 		},
 	}
 
-	// A thread without a title gets one from its first message, at once so that no
+	// A thread without a title gets one from its first message, which Nova's own to go
+	// on after a restart isn't, at once so that no
 	// client shows it without. The effect then has a model write a better one.
-	if title := PromptTitle(p.Text); title != "" && untitled(thread) {
+	if title := PromptTitle(p.Text); title != "" && p.Text != protocol.ContinuePrompt && untitled(thread) {
 		projections = append(projections, sqlite.Statement{
 			SQL:  `UPDATE threads SET title = ? WHERE id = ? AND title = ? AND title_custom = 0`,
 			Args: []any{title, thread.ID, thread.Title},
@@ -3007,7 +3020,7 @@ func (e *Engine) RegenerateTitle(ctx context.Context, threadID string) (protocol
 	}
 	var seed string
 	for _, m := range list.Messages {
-		if m.Role == protocol.RoleUser && strings.TrimSpace(m.Text) != "" {
+		if m.Role == protocol.RoleUser && strings.TrimSpace(m.Text) != "" && m.Text != protocol.ContinuePrompt {
 			seed = m.Text
 			break
 		}
@@ -3904,6 +3917,13 @@ func (e *Engine) ensureSessionAttempt(
 	hubSignature := hub.Signature(adapter.DriverID())
 
 	perm = e.cappedAccess(ctx, thread.ID, perm)
+	const full = protocol.PermissionFullAccess
+	fullAfterPlan := false
+	if perm == protocol.PermissionPlan {
+		stays, err := e.staysInPlan(ctx, thread.ID)
+		after, _, aerr := e.store.AccessAfterPlan(ctx, thread.ID)
+		fullAfterPlan = err == nil && aerr == nil && !stays && after == full
+	}
 	// Another message may start its turn while a run tries again.
 	retryID, unlockRetry := attempt.runID, func() {}
 	if retryID != "" {
@@ -3926,6 +3946,7 @@ func (e *Engine) ensureSessionAttempt(
 			existing.isolatedWorktree == isolated &&
 			existing.modelID == modelID &&
 			existing.permissionMode == perm &&
+			(perm != full || existing.mayHaveFull) && // The user may have given it while the agent planned.
 			existing.mcpConfigHash == mcpHash &&
 			existing.skillsRoot == runSkills.Root &&
 			slices.Equal(existing.skillsOff, runSkills.Off) &&
@@ -4010,6 +4031,7 @@ func (e *Engine) ensureSessionAttempt(
 		Effort:            effort,
 		Speed:             speed,
 		PermissionMode:    perm,
+		FullAfterPlan:     fullAfterPlan,
 		SystemPrompt:      provider.JoinInstructions(instructions),
 		Instructions:      instructions,
 		InstructionsTold:  e.instructionsTold(ctx, thread.ID, resumeID),
@@ -4054,6 +4076,7 @@ func (e *Engine) ensureSessionAttempt(
 		effort:            effort,
 		speed:             speed,
 		permissionMode:    req.PermissionMode,
+		mayHaveFull:       req.MayHaveFull(),
 		cwd:               cwd,
 		isolatedWorktree:  isolated,
 		managedSubagent:   thread.Subagent != nil,
@@ -4693,6 +4716,9 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 
 	case provider.EventCompacted:
 		e.noteTurnCompacted(ctx, as, ev.Compacted)
+
+	case provider.EventNotice:
+		e.notice(ctx, as, ev.Notice)
 
 	case provider.EventPlanUpdated:
 		e.showPlan(ctx, as.threadID, ev.PlanUpdated)

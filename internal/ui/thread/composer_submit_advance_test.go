@@ -10,6 +10,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/chat"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/state/launchtest"
 	"glitched-nova/internal/ui/theme"
@@ -219,6 +220,7 @@ func TestCmdEnterAllowsPermissionWithoutSendingOrMoving(t *testing.T) {
 		t.Fatalf("the permission card must show, texts=%q", tt.Texts())
 	}
 	typeDraft(t, tt, "half a thought")
+	tt.Advance(chat.CardGuardTime + 50*time.Millisecond)
 	tt.Key(ui.Cmd, ui.KeyEnter)
 	if len(b.resolved) != 1 || b.resolved[0].Resolution.Decision != "allow" {
 		t.Fatalf("Cmd+Enter must allow the permission card, resolved %+v", b.resolved)
@@ -375,6 +377,7 @@ func TestReboundSubmitAndNextLeavesPermissionAllowOnCmdEnter(t *testing.T) {
 		}}
 		rebindSubmitAndNext(st, "Cmd+Shift+Enter")
 		tt.Frame()
+		tt.Advance(chat.CardGuardTime + 50*time.Millisecond)
 		if !tt.HasText("Allow Bash") {
 			t.Fatalf("the permission card must show, texts=%q", tt.Texts())
 		}
@@ -402,6 +405,7 @@ func TestReboundSubmitAndNextLeavesPermissionAllowOnCmdEnter(t *testing.T) {
 		st.ActiveRequests["cur"] = reqs // Its card takes the key as it shows.
 		st.Touch(state.DomainData, state.DomainThreads)
 		tt.Frame()
+		tt.Advance(chat.CardGuardTime + 50*time.Millisecond)
 		tt.Key(ui.Cmd|ui.Shift, ui.KeyEnter)
 		if got := sentUserTexts(st, "cur"); len(b.resolved) != 1 || len(got) != 0 {
 			t.Fatalf("resolved %+v, sent %q", b.resolved, got)
