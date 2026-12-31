@@ -96,6 +96,19 @@ func TestPhoneEditsAQueuedMessage(t *testing.T) {
 	}
 }
 
+// The user may be in another chat by the time that the hub answers.
+func TestPhoneKeepsAnEditWithoutTextOfAnotherChat(t *testing.T) {
+	be, st, sh, tt := busyPhone(t, true, "")
+	hub := &queueHub{mockMobileBackend: be, queue: []protocol.QueuedMessage{{ID: "q1", ThreadID: "th-1", Mode: "queue"}}}
+	hub.after = func(protocol.MessageQueueEditParams) error { sh.startNewThread(st); tt.Frame(); return nil }
+	st.Backend = hub
+	st.QueuedMessages["th-1"] = slices.Clone(hub.queue)
+	st.EditQueued("th-1", "q1")
+	if _, ok := sh.Drafts[state.DraftKey(st.ActiveHub.ID, st.DraftChat("th-1"))]; !ok || st.EditedQueued("th-1") != "q1" {
+		t.Errorf("drafts %+v", sh.Drafts)
+	}
+}
+
 func TestPhoneGoesOnWithAnEditAfterARestart(t *testing.T) {
 	be, st, sh, tt := busyPhone(t, true, "")
 	hub := &queueHub{mockMobileBackend: be, queue: []protocol.QueuedMessage{{ID: "q1", ThreadID: "th-1", Text: "one", Mode: "queue"}}}

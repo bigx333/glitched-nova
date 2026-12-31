@@ -2,6 +2,7 @@ package orchestrator
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -40,6 +41,9 @@ func (e *Engine) QueueEdit(ctx context.Context, p protocol.MessageQueueEditParam
 	if saved != nil {
 		// The answer didn't reach the app. The message may have been sent since.
 		if item == nil {
+			if _, err := e.store.GetThread(ctx, p.ThreadID); errors.Is(err, store.ErrNotFound) {
+				return none, nil // It may be the receipt of a save that came too late.
+			}
 			item = &protocol.QueuedMessage{ID: p.ItemID, ThreadID: p.ThreadID, Text: p.Text}
 		}
 		return protocol.MessageQueueEditResult{Item: item}, nil
@@ -88,14 +92,18 @@ func (e *Engine) QueueEdit(ctx context.Context, p protocol.MessageQueueEditParam
 	return protocol.MessageQueueEditResult{Item: item}, nil
 }
 
-// sendAfterEditLocked sends the first message of a queue that an edit has held up
-// since the last turn ended. While a turn runs, its end does that.
+// sendAfterEditLocked goes on with a queue that an edit has held up since the last
+// turn ended. While a turn runs, its end does that.
 func (e *Engine) sendAfterEditLocked(ctx context.Context, threadID string) {
 	thread, err := e.store.GetThread(ctx, threadID)
 	if err != nil || e.threadBusy(thread) || e.closed.Load() {
 		return
 	}
-	if queue, _ := e.store.ListQueuedMessages(ctx, threadID); len(queue) > 0 && queue[0].EditID == "" {
+	switch queue, _ := e.store.ListQueuedMessages(ctx, threadID); {
+	case len(queue) == 0:
+	case queue[0].EditID != "":
+		e.holdForEdit(ctx, queue[0]) // The next in turn is being edited too.
+	default:
 		e.sendQueuedLocked(ctx, thread.ProjectID, queue[0])
 	}
 }

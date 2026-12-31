@@ -57,7 +57,8 @@ func (s *AppState) editDrafts() EditDrafts {
 	}
 }
 
-// ResumeQueuedEdits goes on with the edits whose drafts were kept, by their keys.
+// ResumeQueuedEdits goes on with the edits whose drafts were kept, by their keys,
+// before anything shows them.
 func (s *AppState) ResumeQueuedEdits(draftKeys []string) {
 	for _, key := range draftKeys {
 		hubID, chat, _ := strings.Cut(key, " ")
@@ -65,7 +66,6 @@ func (s *AppState) ResumeQueuedEdits(draftKeys []string) {
 			s.setQueuedEdit(hubID, threadID, chat)
 		}
 	}
-	s.Touch(DomainNav, DomainMessages, DomainData)
 }
 
 // setQueuedEdit has the message box of a thread show chat, or with "" the thread's
@@ -162,6 +162,7 @@ func (s *AppState) EditQueued(threadID, itemID string) {
 				s.unansweredEdits = make(map[string]protocol.MessageQueueEditParams)
 			}
 			s.unansweredEdits[DraftKey(hubID, threadID)] = protocol.MessageQueueEditParams{ItemID: itemID, EditID: editID}
+			s.endUnansweredEdit(threadID) // The queue may have come before.
 			s.PushToast(ToastError, "Could not edit the message", err.Error())
 			return
 		case res.Item == nil:
@@ -267,13 +268,14 @@ func (s *AppState) endQueuedEdit(threadID, action, written, text string) {
 		}
 		where := "in the message box."
 		switch {
-		case lost && hubID == s.ActiveHub.Key() && s.ThreadDeleted(threadID):
+		case left.Empty():
+		case hubID == s.ActiveHub.Key() && s.ThreadDeleted(threadID):
 			where = "in the draft of a new thread."
-			if left.Empty() {
-				left.Text = written // The draft went with the thread.
-			}
 			s.addToNewThread(left)
-		case !left.Empty():
+			if !lost {
+				s.PushToast(ToastWarning, "The thread was deleted", "What you wrote since is "+where)
+			}
+		default:
 			drafts.AddToThread(hubID, threadID, left)
 		}
 		s.Touch(DomainNav, DomainMessages, DomainData)

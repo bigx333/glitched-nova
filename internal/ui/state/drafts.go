@@ -163,7 +163,7 @@ func (s *AppState) SetDraft(hubID, chat string, d ComposerDraft) {
 	if hubID == s.ActiveHub.Key() {
 		key = s.DraftKeyNow(key, hubID)
 		_, id, _ := strings.Cut(key, " ")
-		if id, _, _, _ = splitEditChat(id); s.ThreadDeleted(id) {
+		if id, _, _, _ = splitEditChat(id); s.ThreadDeleted(id) && !(edit && s.queuedEditCalls[threadID]) { // endQueuedEdit saves the text.
 			d, gone = ComposerDraft{}, true
 		}
 	}

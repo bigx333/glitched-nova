@@ -125,7 +125,16 @@ func (s *Shell) editDrafts(st *state.AppState) state.EditDrafts {
 		syncSig(s.draftTextSig, s.DraftText)
 		s.touch()
 	}
-	return state.EditDrafts{Put: add, AddToThread: add, Take: func(hubID, chat string) (d state.ComposerDraft) {
+	put := func(hubID, chat string, d state.ComposerDraft) {
+		add(hubID, chat, d)
+		if to := key(hubID, chat); s.DraftChat != to && s.Drafts[to] == "" {
+			if s.Drafts == nil {
+				s.Drafts = make(map[string]string)
+			}
+			s.Drafts[to] = "" // Without text it is an edit too.
+		}
+	}
+	return state.EditDrafts{Put: put, AddToThread: add, Take: func(hubID, chat string) (d state.ComposerDraft) {
 		from := key(hubID, chat)
 		if d.Text = s.Drafts[from]; s.DraftChat == from {
 			d.Text, s.DraftText = s.DraftText, ""

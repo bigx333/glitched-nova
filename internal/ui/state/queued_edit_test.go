@@ -244,8 +244,12 @@ func TestEditWhoseBeginGetsNoAnswer(t *testing.T) {
 	if st.EditedQueued("th") != "" || hub.queue[0].EditID == "" || len(st.Toasts) != 1 {
 		t.Fatalf("edits %q, the hub has %+v", st.EditedQueued("th"), hub.queue)
 	}
+	hub.after, hub.before = nil, hub.after
 	st.ShowQueue("th", slices.Clone(hub.queue)) // The line is still bad.
-	hub.after = nil
+	if hub.queue[0].EditID == "" {
+		t.Fatal("cancelled without a line")
+	}
+	hub.before = nil
 	st.ShowQueue("th", slices.Clone(hub.queue))
 	if hub.queue[0].EditID != "" || hub.queue[0].Text != "one" {
 		t.Errorf("the hub has %+v", hub.queue)
@@ -257,6 +261,21 @@ func TestEditWhoseBeginGetsNoAnswer(t *testing.T) {
 	}
 }
 
+// The queue shows the edit before the call fails.
+func TestEditWhoseBeginFailsLate(t *testing.T) {
+	hub := &queueHub{}
+	st := queueApp(t, hub, nil)
+	hub.after = func(protocol.MessageQueueEditParams) error {
+		hub.after = nil
+		st.ShowQueue("th", slices.Clone(hub.queue))
+		return errors.New("timeout")
+	}
+	st.EditQueued("th", "q1")
+	if hub.queue[0].EditID != "" || st.EditedQueued("th") != "" {
+		t.Errorf("the hub has %+v", hub.queue)
+	}
+}
+
 func TestThreadDeletedDuringASave(t *testing.T) {
 	hub := &queueHub{}
 	st := queueApp(t, hub, nil)
@@ -265,11 +284,11 @@ func TestThreadDeletedDuringASave(t *testing.T) {
 	hub.before = func(protocol.MessageQueueEditParams) error {
 		hub.queue = nil
 		st.read.deleted = map[string]bool{"th": true}
-		st.writes("one!") // The message box goes.
+		st.writes("one! two") // The message box goes.
 		return nil
 	}
 	st.SaveQueuedEdit("th", "one!", "one!")
-	if got := st.Draft(NewThreadChat("")).Text; got != "one!" || len(st.Toasts) != 1 {
+	if got := st.Draft(NewThreadChat("")).Text; got != "one! two" || len(st.Toasts) != 1 {
 		t.Errorf("a new thread has %q, toasts %+v", got, st.Toasts)
 	}
 }

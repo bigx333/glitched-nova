@@ -257,12 +257,15 @@ func TestEditedMessageIsCancelled(t *testing.T) {
 	e := newQueueEnv(t, openTestStore(t), endsSoon)
 	e.start()
 	id := e.queue(protocol.MessageSendParams{Text: "one"})
-	e.queue(protocol.MessageSendParams{Text: "two"})
+	second := e.queue(protocol.MessageSendParams{Text: "two"})
 	e.edit(id, "a", begin, "")
+	e.edit(second, "b", begin, "")
 	e.ended()
 	if err := e.eng.QueueCancel(t.Context(), "", e.thread, id); err != nil {
 		t.Fatal(err)
 	}
+	e.wantQueue("two (edited)")
+	e.edit(second, "b", cancel, "")
 	e.waitFor(firstTurn, "two"+plainTurn)
 	if res := e.edit(id, "a", save, "one!"); res.Item != nil {
 		t.Errorf("saved %+v", res)
