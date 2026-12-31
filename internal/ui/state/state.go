@@ -227,6 +227,7 @@ type AppState struct {
 	VisualRuntime *visuals.Runtime
 	unsaved map[string]func() []string // See TrackUnsaved.
 	messageEdits map[string]*MessageEdits // by thread
+	drafts composerDrafts // unsent, of the desktop's composers
 	leftLaunches []*PendingLaunch // not confirmed by a hub that the user left
 	// LocalDataDir is Nova's data folder on this machine, or "" if unknown.
 	LocalDataDir string
@@ -1856,6 +1857,7 @@ func (s *AppState) RemoveThread(id string) {
 	s.ForgetThread(id)
 	delete(s.ThreadErrors, id)
 	delete(s.UnsentMessages, id)
+	s.SetDraft("", id, ComposerDraft{})
 	delete(s.ActiveReplyActions, id)
 	for _, m := range s.ActiveMessages[id] {
 		delete(s.heldText, m.ID)

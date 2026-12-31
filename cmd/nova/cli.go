@@ -1037,6 +1037,9 @@ func runHubRemoveCLI(args []string, stdout, stderr io.Writer) error {
 	if err := client.RemoveClientCacheForHub(filepath.Join(paths.DataDir, client.ClientCacheFileName), prof.ID); err != nil {
 		return err
 	}
+	if err := removeDraftsForHub(filepath.Join(paths.DataDir, clientDraftsFileName), prof.ID); err != nil {
+		return err
+	}
 
 	if asJSON {
 		enc := json.NewEncoder(stdout)
