@@ -37,7 +37,9 @@ jobs:
         run: go run ./scripts/phonetypes
 
       - name: Run unit and integration tests with race detector
-        run: CGO_ENABLED=0 go test -race -count=1 -timeout 20m $(go list ./... | grep -v '/internal/daemon/server$')
+        run: |
+          packages=$(CGO_ENABLED=0 go list ./...) # On a line of its own, so that its failure counts.
+          CGO_ENABLED=0 go test -race -count=1 -timeout 20m $(grep -v '/internal/daemon/server$' <<<"$packages")
 
       - name: Run the slowest package's tests in three processes # 6 minutes instead of 19
         if: ${{ !cancelled() }}
