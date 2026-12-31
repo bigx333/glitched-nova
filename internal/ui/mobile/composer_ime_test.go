@@ -60,6 +60,40 @@ func TestPhoneNewThreadWithComposition(t *testing.T) {
 	wantDraft(t, tt, sh, "after launch", "")
 }
 
+func TestPhoneNextChecksCommittedAnswer(t *testing.T) {
+	be, st, sh := phoneAsk(t, false)
+	req := protocol.RuntimeRequest{ID: "r", ThreadID: "t", Kind: protocol.RequestKindClarify,
+		Status: protocol.RequestStatusPending, Title: "Name it",
+		Questions: []protocol.ClarifyQuestion{{ID: "one", Prompt: "First?"}, {ID: "two", Prompt: "Second?"}}}
+	st.ActiveRequests["t"] = []protocol.RuntimeRequest{req}
+	sh.openThread(st, "t")
+	tt := newPhoneTester(t, st, sh)
+	advanceFrames(tt, time.Second)
+	tapByLabel(t, tt, "Other answer")
+	tt.Compose(" ", 1)
+	// Press and release before the next draw.
+	next, ok := tt.AccessNamed("Next question")
+	if !ok || next.Disabled {
+		t.Fatal("expected Next while composing")
+	}
+	tt.ClickAt(next.Bounds.Center())
+	if sh.ClarifyStep[req.Key()] != 0 {
+		t.Fatal("Next skipped an answer containing only spaces")
+	}
+	tapByLabel(t, tt, "Other answer")
+	tt.Compose("一", 1)
+	tapByLabel(t, tt, "Next question")
+	tapByLabel(t, tt, "Other answer")
+	tt.Compose("二", 1)
+	tapByLabel(t, tt, "Confirm")
+	be.mu.Lock()
+	defer be.mu.Unlock()
+	if len(be.resolved) != 1 || !slices.Equal(be.resolved[0].Resolution.Answers["one"], []string{"一"}) ||
+		!slices.Equal(be.resolved[0].Resolution.Answers["two"], []string{"二"}) {
+		t.Fatalf("answers %+v", be.resolved)
+	}
+}
+
 func TestPhoneConfirmWithComposition(t *testing.T) {
 	be, st, sh := phoneAsk(t, false)
 	st.ActiveRequests["t"] = []protocol.RuntimeRequest{{ID: "r", ThreadID: "t", Kind: protocol.RequestKindClarify,

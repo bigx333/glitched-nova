@@ -701,7 +701,7 @@ func renderClarifyTakeover(st *state.AppState, s *Shell, guard *chat.CardGuard, 
 							Disabled:    !canConfirm,
 						}).Style(mygostyle.MinWidth(112))
 						next.OnClick(func() {
-							if canConfirm {
+							if canConfirmFn() {
 								mygo.Haptics.Selection()
 								s.ClarifyStep[reqID] = step + 1
 								s.touch()
