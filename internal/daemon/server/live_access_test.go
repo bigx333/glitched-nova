@@ -164,3 +164,25 @@ func TestRunningAccessFollowsALowerDefault(t *testing.T) {
 		t.Fatalf("default update: %+v, %v", got, err)
 	}
 }
+
+func TestRunningAccessLimitsTheCallingAgentAfterARaise(t *testing.T) {
+	ctx := t.Context()
+	a := newAccessAdapter()
+	e := newAgentAccessEnvOn(t, startTestServer(t, a))
+	th := e.thread(t, protocol.PermissionSupervised)
+	if _, err := e.user.MessageSend(ctx, protocol.MessageSendParams{ThreadID: th.ID, Text: "work"}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool { return len(a.Sessions()) == 1 && len(a.Sessions()[0].SentTurns()) == 1 }, "no turn")
+	full := protocol.PermissionFullAccess
+	if _, err := e.user.ThreadUpdate(ctx, protocol.ThreadUpdateParams{ID: th.ID, PermissionMode: &full}); err != nil {
+		t.Fatal(err)
+	}
+	agent := newAgentClient(t, e.srv, th.ID)
+	create := protocol.ThreadCreateParams{ParentThreadID: th.ID, ProjectID: e.project.ID, Title: "next", ProviderID: provider.MockDriverID, ModelID: "mock-fast", WorktreeMode: "checkout", PermissionMode: full}
+	_, err := agent.ThreadCreate(ctx, create)
+	wantForbidden(t, "full access before the next turn", err)
+	create.PermissionMode = protocol.PermissionSupervised
+	_, err = agent.ThreadCreate(ctx, create)
+	wantOK(t, "the calling run's own access", err)
+}

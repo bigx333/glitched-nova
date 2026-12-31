@@ -968,7 +968,7 @@ func (s *Server) handleSettingsRPC(ctx context.Context, req protocol.Request) (a
 		if patchTouchesSandboxAutoSleep(patch) {
 			s.bumpSandboxPrefRaisedVersion()
 		}
-		prefs, err := s.store.UpdatePreferences(ctx, patch)
+		prefs, err := s.engine.SavePreferences(ctx, patch)
 		if err == nil && prevPrefsErr == nil {
 			s.onSandboxAutoSleepChanged(ctx, prevPrefs, prefs)
 			if prevPrefs.SandboxGitCredentialsEnabled() != prefs.SandboxGitCredentialsEnabled() {

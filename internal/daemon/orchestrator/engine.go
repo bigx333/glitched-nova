@@ -247,6 +247,7 @@ type Engine struct {
 	restedMu sync.Mutex
 	rested   map[string]restedSession // by thread, see rest.go
 
+	defaultAccessMu sync.RWMutex // Order inherited access changes with plan delivery.
 	turnModes sync.Map // Run ID to the protocol.PermissionMode it may use, until it ends.
 
 	stopEpochsMu sync.Mutex
@@ -333,6 +334,7 @@ type activeSession struct {
 	effort            protocol.ReasoningEffort
 	speed             protocol.ModelSpeed
 	permissionMode    protocol.PermissionMode
+	excessMode        protocol.PermissionMode // Observed past the ceiling while stopping.
 	mayHaveFull       bool // provider.SessionRequest.MayHaveFull, as it started
 	cwd               string
 	providerSessionID string
@@ -1546,9 +1548,9 @@ func (e *Engine) cappedAccess(ctx context.Context, threadID string, mode protoco
 // thread has by now. It gets no more messages.
 func (e *Engine) hasMoreAccess(as *activeSession) bool {
 	as.mu.Lock()
-	mode := as.permissionMode
+	mode, lost := as.permissionMode, as.excessMode != ""
 	as.mu.Unlock()
-	return e.cappedAccess(context.Background(), as.threadID, mode).AllowsLess(mode)
+	return lost || e.cappedAccess(context.Background(), as.threadID, mode).AllowsLess(mode)
 }
 
 // canSteer reports whether a message can be steered into the thread's live
@@ -4806,6 +4808,18 @@ func (e *Engine) handleProviderEvent(ctx context.Context, as *activeSession, ev 
 	case provider.EventCompacted:
 		e.noteTurnCompacted(ctx, as, ev.Compacted)
 
+	case provider.EventPermissionMode:
+		as.mu.Lock()
+		if as.permissionMode.AllowsLess(ev.PermissionMode) {
+			// The adapter has cancelled the process. Don't grant the agent
+			// these rights just because it reported taking them.
+			as.excessMode, as.stop = ev.PermissionMode, stopSession
+		} else if ev.PermissionMode != "" {
+			e.setAccessOfRunLocked(as, ev.PermissionMode)
+		}
+		as.mu.Unlock()
+		e.liveFactsChanged(ctx, as)
+
 	case provider.EventNotice:
 		e.notice(ctx, as, ev.Notice)
 
@@ -6602,6 +6616,12 @@ func (e *Engine) deliverRequestResolution(ctx context.Context, threadID, request
 	_ = json.Unmarshal(raw, &m)
 	if req.EndsPlan() && protocol.Allows(resolution.Decision) {
 		e.allowPlan(ctx, as, func(after protocol.PermissionMode) error {
+			as.mu.Lock()
+			valid := !as.closed && as.stop == stopNothing && as.activeRunID == req.RunID
+			as.mu.Unlock()
+			if !valid {
+				return provider.ErrRequestNotFound
+			}
 			m["afterPlan"] = string(after)
 			return sess.RespondRequest(ctx, name, m)
 		})
@@ -7019,7 +7039,12 @@ func (e *Engine) LivePermissionModes(thread protocol.Thread) (begun, running pro
 	as.mu.Lock()
 	defer as.mu.Unlock()
 	if !as.closed && (as.activeRunID != "" || as.followUp != nil) {
-		running = as.permissionMode
+		running = cmp.Or(as.excessMode, as.permissionMode)
+		if as.excessMode != "" && begun == "" {
+			// A held follow-up has no run row yet. Keep its confirmed
+			// ceiling as well as the access reported while stopping.
+			begun = as.permissionMode
+		}
 	}
 	return begun, running
 }

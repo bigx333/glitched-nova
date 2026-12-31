@@ -1,0 +1,93 @@
+package orchestrator
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"glitched-nova/internal/daemon/provider"
+	"glitched-nova/internal/protocol"
+)
+
+func TestPlanDeliveryOrdersAccessSaves(t *testing.T) {
+	ctx := t.Context()
+	e, st, _ := newMockEngine(t, planTurn())
+	th, err := st.CreateThread(ctx, protocol.ThreadCreateParams{Title: "T", ProviderID: provider.MockDriverID, ModelID: "mock-fast", PermissionMode: protocol.PermissionPlan, AccessBeforePlan: protocol.PermissionFullAccess})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := openPlan(t, e, st, th.ID)
+	// Hold precisely the lock AnswerRequest keeps until the agent answers.
+	_, release, err := e.lockRequest(ctx, req.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ask := protocol.PermissionSupervised
+	change := protocol.ThreadUpdateParams{ID: th.ID, PermissionMode: &ask}
+	wait, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+	defer cancel()
+	_, err = e.SaveThreadSettings(wait, change)
+	release()
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("access was saved during plan delivery: %v", err)
+	}
+	if _, err := e.SaveThreadSettings(ctx, change); err != nil {
+		t.Fatal(err)
+	}
+	as := e.session(th.ID)
+	e.allowPlan(ctx, as, func(after protocol.PermissionMode) error {
+		if after != ask {
+			t.Fatalf("stale plan grant %s", after)
+		}
+		if _, live := e.LivePermissionModes(th); live != protocol.PermissionPlan {
+			t.Fatalf("grant before delivery: %s", live)
+		}
+		return provider.ErrRequestNotFound
+	})
+	if _, live := e.LivePermissionModes(th); live != protocol.PermissionPlan {
+		t.Fatalf("refused grant: %s", live)
+	}
+}
+
+func TestPlanCannotUseNextTurnRaise(t *testing.T) {
+	ctx := t.Context()
+	e, st, mock := newMockEngine(t, planTurn())
+	th, err := st.CreateThread(ctx, protocol.ThreadCreateParams{Title: "T", ProviderID: provider.MockDriverID, ModelID: "mock-fast", PermissionMode: protocol.PermissionSupervised})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := openPlan(t, e, st, th.ID)
+	full := protocol.PermissionFullAccess
+	if _, err := e.SaveThreadSettings(ctx, protocol.ThreadUpdateParams{ID: th.ID, PermissionMode: &full}); err != nil {
+		t.Fatal(err)
+	}
+	e.deliverRequestResolution(ctx, th.ID, req.ID, protocol.RuntimeRequestResolution{Decision: "allow"})
+	if got := mock.Sessions()[0].RecordedResolutions(); len(got) != 1 || got[0].Resolution["afterPlan"] != string(protocol.PermissionSupervised) {
+		t.Fatalf("plan consumed a raise: %+v", got)
+	}
+}
+
+func TestProviderModeEscapeStopsSteering(t *testing.T) {
+	ctx := t.Context()
+	e, st, _ := newMockEngine(t, planTurn())
+	th, err := st.CreateThread(ctx, protocol.ThreadCreateParams{Title: "T", ProviderID: provider.MockDriverID, ModelID: "mock-fast", PermissionMode: protocol.PermissionSupervised})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := openPlan(t, e, st, th.ID)
+	th.ActiveRunID = req.RunID
+	as := e.session(th.ID)
+	e.handleProviderEvent(ctx, as, provider.AgentEvent{Kind: provider.EventPermissionMode, PermissionMode: protocol.PermissionPlan})
+	if begun, live := e.LivePermissionModes(th); begun != protocol.PermissionPlan || live != begun {
+		t.Fatalf("confirmed change: %q, %q", begun, live)
+	}
+	e.handleProviderEvent(ctx, as, provider.AgentEvent{Kind: provider.EventPermissionMode, PermissionMode: protocol.PermissionFullAccess})
+	if begun, live := e.LivePermissionModes(th); begun != protocol.PermissionPlan || live != protocol.PermissionFullAccess || e.canSteer(th.ID, nil) {
+		t.Fatalf("escape: %q, %q", begun, live)
+	}
+	th.ActiveRunID = "" // A held follow-up has no run row yet.
+	if begun, live := e.LivePermissionModes(th); begun != protocol.PermissionPlan || live != protocol.PermissionFullAccess {
+		t.Fatalf("follow-up lost the ceiling: %q, %q", begun, live)
+	}
+}

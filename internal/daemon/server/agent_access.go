@@ -104,11 +104,23 @@ func (s *Server) agentSelf(ctx context.Context) protocol.Thread {
 	return protocol.Thread{}
 }
 
+// An agent cannot spend a raise intended for the next turn. Keep both
+// bounds during dispatch, when the previous session may still be present.
+func (s *Server) callingAccess(own protocol.Thread, saved protocol.PermissionMode) protocol.PermissionMode {
+	begun, running := s.engine.LivePermissionModes(own)
+	for _, live := range []protocol.PermissionMode{begun, running} {
+		if live != "" {
+			saved = lowerPermissionMode(saved, live)
+		}
+	}
+	return saved
+}
+
 // agentCeiling is the most that an agent may allow whatever it makes, changes
 // or starts: what its own thread runs with.
 func (s *Server) agentCeiling(ctx context.Context) protocol.PermissionMode {
 	if own := s.agentSelf(ctx); own.ID != "" {
-		return s.effectivePermissionMode(ctx, own)
+		return s.callingAccess(own, s.effectivePermissionMode(ctx, own))
 	}
 	return protocol.PermissionSupervised
 }
@@ -130,6 +142,7 @@ func (s *Server) accessToSend(ctx context.Context, asked protocol.PermissionMode
 	if err != nil {
 		return "", err
 	}
+	most = s.callingAccess(own, most)
 	if most.AllowsLess(mode) {
 		mode = most
 		if captainID != "" {
@@ -207,7 +220,7 @@ func (s *Server) recordedMode(ctx context.Context, threadID string) protocol.Per
 func (s *Server) remoteCeiling(ctx context.Context, threadID string, mode protocol.PermissionMode) protocol.PermissionMode {
 	mode = lowerPermissionMode(mode, s.recordedMode(ctx, threadID))
 	if own := s.agentSelf(ctx); own.ID != "" {
-		mode = lowerPermissionMode(mode, s.effectivePermissionMode(ctx, own))
+		mode = lowerPermissionMode(mode, s.callingAccess(own, s.effectivePermissionMode(ctx, own)))
 	}
 	return mode
 }

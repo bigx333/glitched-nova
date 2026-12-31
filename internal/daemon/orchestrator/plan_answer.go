@@ -36,6 +36,8 @@ func (e *Engine) waitsForPlan(req protocol.RuntimeRequest) bool {
 func (e *Engine) allowPlan(ctx context.Context, as *activeSession, tell func(after protocol.PermissionMode) error) {
 	as.accessMu.Lock()
 	defer as.accessMu.Unlock()
+	e.defaultAccessMu.RLock()
+	defer e.defaultAccessMu.RUnlock()
 	after, entry := protocol.PermissionPlan, ""
 	stays, err := e.staysInPlan(ctx, as.threadID)
 	if err == nil && !stays {
@@ -43,12 +45,26 @@ func (e *Engine) allowPlan(ctx context.Context, as *activeSession, tell func(aft
 			after = protocol.PermissionPlan
 		}
 	}
-	was := e.setAccessOfRun(as, after)
-	if terr := tell(after); terr != nil {
-		log.Printf("orchestrator: allow plan of thread %s: %v", as.threadID, terr)
-		e.setAccessOfRun(as, was)
+	// Only an explicit exit from Plan can grant more than this run has.
+	as.mu.Lock()
+	ceiling, run, turn := as.permissionMode, as.activeRunID, as.activeTurnID
+	stale := as.closed || as.stop != stopNothing || run == ""
+	as.mu.Unlock()
+	if stale || e.session(as.threadID) != as {
 		return
 	}
+	if ceiling != protocol.PermissionPlan && ceiling.AllowsLess(after) {
+		after = ceiling
+	}
+	if terr := tell(after); terr != nil {
+		log.Printf("orchestrator: allow plan of thread %s: %v", as.threadID, terr)
+		return
+	}
+	as.mu.Lock()
+	if as.activeRunID == run && as.activeTurnID == turn || as.activeRunID == "" {
+		e.setAccessOfRunLocked(as, after)
+	}
+	as.mu.Unlock()
 	if after == protocol.PermissionPlan {
 		return
 	}
@@ -72,13 +88,6 @@ func (e *Engine) allowPlan(ctx context.Context, as *activeSession, tell func(aft
 	}
 	e.NotifyThreadChanged(th.ID)
 	e.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, th.ID, protocol.HintScopes{ProjectID: th.ProjectID, ThreadID: th.ID})
-}
-
-// setAccessOfRun sets what the agent of as runs with, and returns what it was.
-func (e *Engine) setAccessOfRun(as *activeSession, mode protocol.PermissionMode) (was protocol.PermissionMode) {
-	as.mu.Lock()
-	defer as.mu.Unlock()
-	return e.setAccessOfRunLocked(as, mode)
 }
 
 func (e *Engine) setAccessOfRunLocked(as *activeSession, mode protocol.PermissionMode) (was protocol.PermissionMode) {
