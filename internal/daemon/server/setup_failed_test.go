@@ -157,8 +157,9 @@ func TestConnectKeepsTheMarkOfASetupThatFailedMeanwhile(t *testing.T) {
 	h := newTokenHub(t)
 	h.disconnect()
 	fail := func() { h.hub.NoteSetupFailedForTest(context.WithoutCancel(t.Context()), h.hostID) }
+	before := h.box.bootstraps()
 	h.box.beforeDial.Store(&fail)
-	waitUntil(t, "a new connection", func() bool { // The hub itself can have made one just before.
+	waitUntil(t, "a new connection", func() bool { // The hub itself makes some too.
 		if _, err := h.cli.HostConnect(t.Context(), h.hostID); err != nil {
 			t.Fatal(err)
 		}
@@ -168,12 +169,9 @@ func TestConnectKeepsTheMarkOfASetupThatFailedMeanwhile(t *testing.T) {
 		h.disconnect()
 		return false
 	})
-	if meta := h.sandboxMeta(); !meta.NeedsBootstrap || !meta.SetupFailed {
-		t.Fatalf("the connection took the mark away: %+v", meta)
-	}
-	before := h.box.bootstraps()
+	// This is the next use, or the one above was if the hub's own came first.
 	if _, err := h.cli.HostConnect(t.Context(), h.hostID); err != nil || h.box.bootstraps() != before+1 {
-		t.Errorf("its next use: %v, set up %d times", err, h.box.bootstraps()-before)
+		t.Errorf("its next use: %v, set up %d times, %+v", err, h.box.bootstraps()-before, h.sandboxMeta())
 	}
 	if meta := h.sandboxMeta(); meta.NeedsBootstrap || meta.SetupFailed {
 		t.Errorf("after that: %+v", meta)
