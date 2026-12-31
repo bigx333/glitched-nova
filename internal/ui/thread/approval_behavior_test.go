@@ -39,7 +39,9 @@ func TestApprovalBesideFoldedWork(t *testing.T) {
 			readCard(tt)
 			clickText(t, tt, button)
 			wantTexts(t, tt, false, "Allow", "Deny", "$ "+command)
-			if got := answersOf(be); len(got) != 1 || got[0].Resolution.Decision != decision || got[0].Resolution.Note != "" {
+			got := answersOf(be)
+			if len(got) != 1 || got[0].ID != "r" || got[0].ThreadID != "th" ||
+				got[0].Resolution.Decision != decision || got[0].Resolution.Note != "" {
 				t.Fatalf("answers = %+v", got)
 			}
 			if field, _ := tt.AccessNamed(composerHint); field.Value != "my next message" || len(be.sentMessages) != 0 {

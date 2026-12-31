@@ -36,8 +36,9 @@ func TestPhoneApprovalBesideFoldedWork(t *testing.T) {
 			tapByLabel(t, tt, button)
 			wantNoTexts(t, tt, "Allow once", "Deny", command)
 			be.mu.Lock()
-			if len(be.resolved) != 1 || be.resolved[0].Resolution.Decision != decision {
-				t.Errorf("answers = %+v", be.resolved)
+			got := be.resolved
+			if len(got) != 1 || got[0].ID != "r" || got[0].ThreadID != toolsThread || got[0].Resolution.Decision != decision {
+				t.Errorf("answers = %+v", got)
 			}
 			be.mu.Unlock()
 			tapByLabel(t, tt, group)
