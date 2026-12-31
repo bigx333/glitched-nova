@@ -17,15 +17,15 @@ func TestComposerUploadsPendingBlocksSubmit(t *testing.T) {
 	if composerUploadsPending(cs) {
 		t.Fatal("no uploads in flight must not block sending")
 	}
-	cs.PendingUploads.Set(2) // e.g. a two-file drop, neither finished
+	cs.uploads.Peek().Pending.Set(2) // e.g. a two-file drop, neither finished
 	if !composerUploadsPending(cs) {
 		t.Fatal("in-flight batch uploads must block sending")
 	}
-	cs.PendingUploads.Set(cs.PendingUploads.Peek() - 1) // first upload done, second still pending
+	cs.uploads.Peek().Pending.Set(cs.uploads.Peek().Pending.Peek() - 1) // first upload done, second still pending
 	if !composerUploadsPending(cs) {
 		t.Fatal("sending must wait for the whole batch, not just the first upload")
 	}
-	cs.PendingUploads.Set(cs.PendingUploads.Peek() - 1)
+	cs.uploads.Peek().Pending.Set(cs.uploads.Peek().Pending.Peek() - 1)
 	if composerUploadsPending(cs) {
 		t.Fatal("sending must be allowed once every upload finished")
 	}
@@ -92,9 +92,9 @@ func TestComposerUploadQueueKeepsOrderAndRunsOneAtATime(t *testing.T) {
 	// While an upload is in flight, new files wait in the queue unread.
 	cs.uploadRunning = true
 	attachLocalFiles(nil, cs, "", paths)
-	if atts := cs.Attachments.Peek(); len(atts) != 0 || len(cs.uploadQueue) != 3 || cs.PendingUploads.Peek() != 3 {
+	if atts := cs.Attachments.Peek(); len(atts) != 0 || len(cs.uploadQueue) != 3 || cs.uploads.Peek().Pending.Peek() != 3 {
 		t.Fatalf("files must queue behind the running upload: attachments=%d queue=%d pending=%d",
-			len(atts), len(cs.uploadQueue), cs.PendingUploads.Peek())
+			len(atts), len(cs.uploadQueue), cs.uploads.Peek().Pending.Peek())
 	}
 	if !composerUploadsPending(cs) {
 		t.Fatal("queued uploads must block sending")
@@ -110,8 +110,8 @@ func TestComposerUploadQueueKeepsOrderAndRunsOneAtATime(t *testing.T) {
 	if want := []string{"a.txt", "b.txt", "c.txt"}; !slices.Equal(got, want) {
 		t.Fatalf("attachments out of order: got %v, want %v", got, want)
 	}
-	if cs.PendingUploads.Peek() != 0 || cs.uploadRunning || len(cs.uploadQueue) != 0 {
-		t.Fatalf("queue must be drained: pending=%d running=%v queue=%d", cs.PendingUploads.Peek(), cs.uploadRunning, len(cs.uploadQueue))
+	if cs.uploads.Peek().Pending.Peek() != 0 || cs.uploadRunning || len(cs.uploadQueue) != 0 {
+		t.Fatalf("queue must be drained: pending=%d running=%v queue=%d", cs.uploads.Peek().Pending.Peek(), cs.uploadRunning, len(cs.uploadQueue))
 	}
 }
 
@@ -126,8 +126,8 @@ func TestComposerUploadQueueSkipsUnreadableFile(t *testing.T) {
 	if atts := cs.Attachments.Peek(); len(atts) != 1 || atts[0].Filename != "ok.txt" {
 		t.Fatalf("a failed read must not stall the queue: %+v", atts)
 	}
-	if cs.PendingUploads.Peek() != 0 || cs.uploadRunning {
-		t.Fatalf("pending=%d running=%v after queue drained", cs.PendingUploads.Peek(), cs.uploadRunning)
+	if cs.uploads.Peek().Pending.Peek() != 0 || cs.uploadRunning {
+		t.Fatalf("pending=%d running=%v after queue drained", cs.uploads.Peek().Pending.Peek(), cs.uploadRunning)
 	}
 }
 
@@ -173,7 +173,7 @@ func TestComposerUploadQueueDropsUploadsAcrossHubSwitch(t *testing.T) {
 	if atts := cs.Attachments.Peek(); len(atts) != 0 {
 		t.Fatalf("an upload that finished after a hub switch must not attach: %+v", atts)
 	}
-	if cs.PendingUploads.Peek() != 0 || cs.uploadRunning || len(cs.uploadQueue) != 0 {
-		t.Fatalf("queue must be drained: pending=%d running=%v queue=%d", cs.PendingUploads.Peek(), cs.uploadRunning, len(cs.uploadQueue))
+	if cs.uploads.Peek().Pending.Peek() != 0 || cs.uploadRunning || len(cs.uploadQueue) != 0 {
+		t.Fatalf("queue must be drained: pending=%d running=%v queue=%d", cs.uploads.Peek().Pending.Peek(), cs.uploadRunning, len(cs.uploadQueue))
 	}
 }

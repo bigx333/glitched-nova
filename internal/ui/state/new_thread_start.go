@@ -99,6 +99,7 @@ func (s *AppState) DismissLaunchToDraft(id string) {
 		s.drafts.moved = make(map[string]string)
 	}
 	s.drafts.moved[DraftKey(s.ActiveHub.Key(), id)] = to
+	s.moveUploads(DraftKey(s.ActiveHub.Key(), id), to)
 	if shown {
 		s.addedProject = d.Start.ProjectID
 	}

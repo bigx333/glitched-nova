@@ -351,6 +351,7 @@ func TestSidebarActivitySnoozeSettleUndoGagsAndReduceMotion(t *testing.T) {
 	}
 
 	// 4. ReduceMotion skips gag holds immediately.
+	tt.MoveTo(ui.Point{X: 900, Y: 400})
 	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
 	st.Threads = append(st.Threads, protocol.Thread{
 		ID: "th-rm", ProviderID: "codex", Title: "No motion thread", Status: protocol.ThreadStatusIdle,

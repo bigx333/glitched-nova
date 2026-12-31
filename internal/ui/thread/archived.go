@@ -4,6 +4,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/chat"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
@@ -28,7 +29,7 @@ func renderArchivedBanner(st *state.AppState, threadID string) {
 					Variant: theme.ButtonDanger, Size: theme.SizeCompact, Label: chat.Delete,
 				}).OnClick(func() {
 					th, _ := st.KnownThread(threadID)
-					chat.ConfirmDelete(st, th, func() { deleteThread(st, th, threadID) })
+					chat.ConfirmDelete(st, th, func(how protocol.ThreadDeleteParams) { deleteThread(st, th, threadID, how) })
 				})
 			})
 	})

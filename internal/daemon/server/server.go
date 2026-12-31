@@ -498,6 +498,7 @@ func New(cfg Config) (*Server, error) {
 		ownsStore = true
 	}
 
+	st.SetLocalHost(hostID)
 	reg := cfg.Registry
 	if reg == nil {
 		reg = provider.NewDefaultRegistry()

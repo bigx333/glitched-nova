@@ -242,20 +242,26 @@ func (p *Pages) RenderThreads(st *state.AppState) ui.Element {
 func renderThreadsEmpty(st *state.AppState, ts *threadsPageState) {
 	type shown struct {
 		filteredOut, loading bool
-		problem              string
+		problem, unknown     string
 	}
 	ui.DynamicOn(func() shown {
-		st.Track(state.DomainThreads)
+		st.Track(state.DomainThreads, state.DomainConnection)
 		a, v := st.Archived, shown{filteredOut: len(st.Threads) > 0 || threads.Count(st).Archived > 0}
 		if ts.ViewTab.Get() == threads.ViewArchived {
 			if v.loading = a.Loading && !a.Loaded; !a.Loading && a.Err != nil {
 				v.problem = a.Err.Error()
 			}
+		} else {
+			v.unknown = st.ThreadsUnknown()
 		}
 		return v
 	}, func(v shown) {
 		if v.loading {
 			theme.EmptyStateWith(theme.EmptyStateSpec{Icon: "tray.full", Title: "Loading archived threads…"})
+			return
+		}
+		if v.unknown != "" {
+			theme.EmptyStateWith(theme.EmptyStateSpec{Icon: "bubble.left.and.bubble.right", Title: v.unknown})
 			return
 		}
 		if v.problem != "" {

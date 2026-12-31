@@ -68,14 +68,19 @@ func deletedMachineStatus(m protocol.DeletedMachine) BoatStatus {
 // RunCall runs work off the UI thread and then done on it.
 type RunCall func(timeout time.Duration, work func(ctx context.Context) error, done func(err error))
 
-// DeleteThread deletes a thread. If its sandbox would go with it, the hub
-// refuses, and the user is asked first. done isn't called when they decline.
+// DeleteThread deletes a thread. If its sandbox or the work of subagents would
+// go with it, the hub refuses, and the user is asked first. done isn't called when they decline.
 func (s *AppState) DeleteThread(run RunCall, id string, done func(err error)) {
-	hub, run := s.OnHub(run)
-	s.deleteThread(hub, run, protocol.ThreadDeleteParams{ID: id}, nil, done)
+	s.DeleteThreadAsAgreed(run, protocol.ThreadDeleteParams{ID: id}, done)
 }
 
-// deleteThread asks again if a sandbox goes too. still, if set, says whether
+// DeleteThreadAsAgreed is DeleteThread with what ConfirmDeleteThreads was told.
+func (s *AppState) DeleteThreadAsAgreed(run RunCall, p protocol.ThreadDeleteParams, done func(err error)) {
+	hub, run := s.OnHub(run)
+	s.deleteThread(hub, run, p, nil, done)
+}
+
+// deleteThread asks again if a sandbox or work goes too. still, if set, says whether
 // the thread is to be deleted when the user has answered.
 func (s *AppState) deleteThread(hub Backend, run RunCall, p protocol.ThreadDeleteParams, still func() bool, done func(err error)) {
 	run(SandboxDeleteTimeout, func(ctx context.Context) error {
@@ -85,14 +90,15 @@ func (s *AppState) deleteThread(hub Backend, run RunCall, p protocol.ThreadDelet
 		}
 		return err
 	}, func(err error) {
-		if ask := protocol.SandboxDeletesToConfirm(err); len(ask) > 0 {
-			s.ConfirmSandboxDeletes("this thread", ask, func(how protocol.ThreadDeleteParams) {
-				if still != nil && !still() {
-					return
-				}
-				how.ID = p.ID
-				s.deleteThread(hub, run, how, still, done)
-			})
+		again := func(how protocol.ThreadDeleteParams) {
+			if still != nil && !still() {
+				return
+			}
+			how.ID = p.ID
+			s.deleteThread(hub, run, how, still, done)
+		}
+		if sandboxes, losses := protocol.SandboxDeletesToConfirm(err), protocol.WorkLossesToConfirm(err); len(sandboxes)+len(losses) > 0 {
+			s.ConfirmLosses("", "", "this thread", sandboxes, losses, p, again)
 			return
 		}
 		done(err)
@@ -103,8 +109,14 @@ func (s *AppState) deleteThread(hub Backend, run RunCall, p protocol.ThreadDelet
 // may go too, or be removed from Nova if it can't delete them. do gets what the
 // user has agreed to, without the ID of a thread.
 func (s *AppState) ConfirmSandboxDeletes(what string, ask []protocol.SandboxDeletePreview, do func(how protocol.ThreadDeleteParams)) {
-	var how protocol.ThreadDeleteParams
+	s.ConfirmLosses("", "", what, ask, nil, protocol.ThreadDeleteParams{}, do)
+}
+
+// sandboxQuestion asks about sandboxes. how has the earlier yeses and the one to this.
+func sandboxQuestion(what string, ask []protocol.SandboxDeletePreview, before protocol.ThreadDeleteParams) (title, body, label string, how protocol.ThreadDeleteParams) {
+	how.ID, how.Agreed = before.ID, before.Agreed
 	for _, p := range ask {
+		how.AgreeTo(p)
 		if p.OnlyRemove {
 			how.RemoveSandboxes = append(how.RemoveSandboxes, p.SandboxID)
 		} else {
@@ -113,12 +125,13 @@ func (s *AppState) ConfirmSandboxDeletes(what string, ask []protocol.SandboxDele
 		}
 	}
 	remove, also := len(how.RemoveSandboxes) > 0, ""
-	title, label, fate := fmt.Sprintf("Also delete the sandbox %q?", ask[0].Name), "Delete Sandbox Too", "deleted"
+	fate := "deleted"
+	title, label = fmt.Sprintf("Also delete the sandbox %q?", ask[0].Name), "Delete Sandbox Too"
 	if remove {
 		also = " The chats that go are deleted on the machine too, if Nova can reach it."
 		title, label, fate = fmt.Sprintf("Also remove %q from Nova?", ask[0].Name), "Remove from Nova Too", "removed from Nova"
 	}
-	body := fmt.Sprintf("Nothing else is active on it, so it is %s with %s.%s %s", fate, what, also, ask[0].Consequences())
+	body = fmt.Sprintf("Nothing else is active on it, so it is %s with %s.%s %s", fate, what, also, ask[0].Consequences())
 	if len(ask) > 1 {
 		title, label = fmt.Sprintf("Also delete %d sandboxes?", len(ask)), "Delete Sandboxes Too"
 		if remove && how.DeleteSandbox {
@@ -132,7 +145,7 @@ func (s *AppState) ConfirmSandboxDeletes(what string, ask []protocol.SandboxDele
 		}
 		body = strings.Join(parts, "\n\n")
 	}
-	s.Confirm(title, body, label, func() { do(how) })
+	return title, body, label, how
 }
 
 // DeleteSandbox has the hub copy the chats of a sandbox, says what deleting it

@@ -585,8 +585,10 @@ func renderMobileAgentMessage(st *state.AppState, s *Shell, threadID, key string
 			renderMobileReplyActions(st, s, "a-actions-"+key, threadID, func() []protocol.ReplyAction {
 				return st.ReplyActionsForMessage(threadID, msgFn().ID)
 			})
-			ui.Show(func() bool { return msgFn().Status == "aborted" }, func() {
-				Label(Meta, "Stopped.", mygostyle.Color{})
+			ui.Dynamic(func() {
+				if why := chat.StoppedLabel(msgFn()); why != "" {
+					Label(Meta, why+".", mygostyle.Color{})
+				}
 			})
 			// Reasoning alone, or only that it was stopped, has none.
 			answered := func() bool { return timeline.HasAnswer(st, threadID, msgFn()) }
@@ -841,7 +843,7 @@ func renderMobileErrorBanner(
 							Style(mygostyle.NoShrink(true)).
 							OnClick(func() {
 								mygo.Haptics.Warning()
-								deleteMobileThread(st, s, th, threadID)
+								deleteMobileThread(st, s, th, threadID, protocol.ThreadDeleteParams{})
 							})
 					})
 				})
@@ -881,7 +883,7 @@ func listTab(captain bool) int {
 	return TabInbox
 }
 
-func deleteMobileThread(st *state.AppState, s *Shell, th *protocol.Thread, threadID string) {
+func deleteMobileThread(st *state.AppState, s *Shell, th *protocol.Thread, threadID string, how protocol.ThreadDeleteParams) {
 	if st == nil || threadID == "" {
 		return
 	}
@@ -908,7 +910,8 @@ func deleteMobileThread(st *state.AppState, s *Shell, th *protocol.Thread, threa
 	run := func(timeout time.Duration, work func(ctx context.Context) error, done func(err error)) {
 		runBackendWithTimeout(st, timeout, work, done)
 	}
-	st.DeleteThread(run, threadID, func(err error) {
+	how.ID = threadID
+	st.DeleteThreadAsAgreed(run, how, func(err error) {
 		if err != nil {
 			st.PushToast(state.ToastError, "Delete failed", err.Error())
 			return

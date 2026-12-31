@@ -126,7 +126,8 @@ type composerState struct {
 	// Inline drawers / popovers
 	ShowAttachBar     *ui.Signal[bool]
 	AttachPathText    *ui.Signal[string]
-	PendingUploads    *ui.Signal[int] // attachment uploads queued or in flight; sending waits for them
+	uploads           *ui.Signal[*state.DraftUploads] // those of the draft at place
+	sendWaiting       func()                          // sends the draft that waited for them
 	uploadQueue       []queuedUpload
 	uploadRunning     bool
 	ShowEnvPanel      *ui.Signal[bool]
@@ -264,8 +265,8 @@ func (cs *composerState) initSignals() {
 	if cs.AttachPathText == nil {
 		cs.AttachPathText = ui.NewSignal("")
 	}
-	if cs.PendingUploads == nil {
-		cs.PendingUploads = ui.NewSignal(0)
+	if cs.uploads == nil {
+		cs.uploads = ui.NewSignal(state.NewDraftUploads())
 	}
 	if cs.ShowEnvPanel == nil {
 		cs.ShowEnvPanel = ui.NewSignal(false)
@@ -1336,12 +1337,6 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 		if opts.disabled() {
 			return true
 		}
-		if composerUploadsPending(cs) {
-			if st != nil {
-				st.PushToast(state.ToastInfo, "Attachments still uploading", "Your message will be ready to send when they finish.")
-			}
-			return true
-		}
 		if slices.ContainsFunc(cs.Attachments.Peek(), func(a composerAttachment) bool { return isImageMIME(a.MimeType) }) {
 			if reason := composerImagesUnsupported(st, cs, opts.ThreadID); reason != "" {
 				if dropCardScreenshots(st, cs, reason) {
@@ -1355,12 +1350,12 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 		}
 		return false
 	}
-	submitWith := func(opts composerOptions, raw string, clearInput func()) bool {
+	submitWith := func(opts composerOptions, raw, delivery string, clearInput func()) bool {
 		if opts.disabled() {
 			return false
 		}
 		trimmed := strings.TrimSpace(raw)
-		if trimmed == "" && len(cs.Attachments.Peek()) == 0 && len(cs.LinkedThreads.Peek()) == 0 {
+		if trimmed == "" && len(cs.Attachments.Peek()) == 0 && len(cs.LinkedThreads.Peek()) == 0 && !composerUploadsPending(cs) {
 			return false
 		}
 		if PlanWaits(st, opts.ThreadID, trimmed) {
@@ -1373,6 +1368,10 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 			}
 			cs.resetDraft("")
 			return false
+		}
+		if composerUploadsPending(cs) {
+			cs.waitToSend(raw, delivery)
+			return opts.ThreadID != "" && cs.place != nil // It goes without this view.
 		}
 		if submitBlocked() {
 			return false
@@ -1399,7 +1398,7 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 		}
 		return true
 	}
-	submit := func(raw string, clearInput func()) bool { return submitWith(opts, raw, clearInput) }
+	submit := func(raw string, clearInput func()) bool { return submitWith(opts, raw, "", clearInput) }
 	submitNow := func(raw string) { submit(raw, func() {}) }
 	submitAs := func(raw, delivery string) {
 		as := opts
@@ -1408,8 +1407,15 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 				opts.OnSubmitAs(text, delivery)
 			}
 		}
-		submitWith(as, raw, func() {})
+		submitWith(as, raw, delivery, func() {})
 	}
+	cs.watchSendWait(st, opts.ThreadID, func(text, delivery string) {
+		if delivery != "" {
+			submitAs(text, delivery)
+			return
+		}
+		submitNow(text)
+	})
 
 	outer := ui.Column().Key(opts.KeyPrefix+"-composer-outer").
 		Style(style.Width(style.Fill), style.Gap(6), style.NoShrink(true))
@@ -1423,6 +1429,7 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 		})
 
 		renderComposerOffers(st, cs, opts)
+		renderSendWait(cs, opts.KeyPrefix)
 
 		// Optional inline attachment path adder
 		ui.Show(cs.ShowAttachBar.Get, func() {
@@ -1473,7 +1480,7 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 		draftedFn := func() bool {
 			return strings.TrimSpace(cs.Draft.Get()) != "" || len(cs.Attachments.Get()) > 0 || len(cs.LinkedThreads.Get()) > 0 || composerUploadsPending(cs)
 		}
-		hasContentFn := func() bool { return !opts.disabled() && !composerUploadsPending(cs) && draftedFn() }
+		hasContentFn := func() bool { return !opts.disabled() && !cs.uploads.Get().Waits.Get() && draftedFn() }
 		runningFn := func() bool { return opts.isRunning() && !opts.disabled() }
 
 		body := func() {
@@ -1698,7 +1705,7 @@ func renderComposer(st *state.AppState, cs *composerState, opts composerOptions)
 				if opts.disabled() {
 					return true
 				}
-				hasContent := strings.TrimSpace(doc.Markdown()) != "" || len(cs.Attachments.Peek()) > 0 || len(cs.LinkedThreads.Peek()) > 0
+				hasContent := strings.TrimSpace(doc.Markdown()) != "" || len(cs.Attachments.Peek()) > 0 || len(cs.LinkedThreads.Peek()) > 0 || composerUploadsPending(cs)
 				switch resolveComposerSubmitKey(key, mods, nextKey, nextMods, hasNext, doc.Composing(), hasContent, conflictsWithPermission) {
 				case composerEnterConsume:
 					return true
@@ -2563,9 +2570,9 @@ func readAttachmentFile(st *state.AppState, cs *composerState, threadID, rawPath
 	return fullPath, filename, mimeType, data, nil
 }
 
-// uploadLocalFile reads one file and uploads it for the draft at place, calling done exactly once
+// uploadLocalFile reads one file and uploads it for a draft, calling done exactly once
 // when it has finished, failed or been rejected, with whether the draft has it.
-func uploadLocalFile(st *state.AppState, cs *composerState, threadID, rawPath string, place *draftPlace, done func(attached bool)) {
+func uploadLocalFile(st *state.AppState, cs *composerState, threadID, rawPath string, draft *state.DraftUploads, done func(attached bool)) {
 	async, ok := false, false
 	defer func() {
 		if !async {
@@ -2609,7 +2616,7 @@ func uploadLocalFile(st *state.AppState, cs *composerState, threadID, rawPath st
 			if uerr == nil && strings.TrimSpace(uploaded.ID) == "" {
 				uerr = errors.New("backend returned empty attachment ID")
 			}
-			if st.HubEpoch() != hubEpoch && (uerr != nil || place == nil) {
+			if st.HubEpoch() != hubEpoch && (uerr != nil || draft.Chat == "") {
 				return
 			}
 			if uerr != nil {
@@ -2620,7 +2627,7 @@ func uploadLocalFile(st *state.AppState, cs *composerState, threadID, rawPath st
 			attached.Filename = cmp.Or(uploaded.Filename, filename)
 			attached.MimeType = cmp.Or(uploaded.MimeType, mimeType)
 			attached.Size = cmp.Or(uploaded.Size, attached.Size)
-			cs.attach(st, place, attached)
+			cs.attach(st, draft, attached)
 			ok = true
 		})
 	}
@@ -2640,7 +2647,7 @@ func uploadLocalFile(st *state.AppState, cs *composerState, threadID, rawPath st
 	default:
 		// Offline fallback when no upload-capable backend is wired.
 		attached.ID = fmt.Sprintf("local-att-%d", time.Now().UnixNano())
-		cs.attach(st, place, attached)
+		cs.attach(st, draft, attached)
 		ok = true
 	}
 }
@@ -2664,12 +2671,12 @@ func renderAttachBar(st *state.AppState, cs *composerState, opts composerOptions
 
 			addBtn := theme.Button(keyPrefix+"-attach-add", theme.ButtonSpec{Variant: theme.ButtonSecondary, Label: "Attach"}).
 				Label(func() string {
-					if cs.PendingUploads.Get() > 0 {
+					if composerUploadsPending(cs) {
 						return "Uploading..."
 					}
 					return "Attach"
 				}).
-				Disabled(func() bool { return cs.PendingUploads.Get() > 0 })
+				Disabled(func() bool { return composerUploadsPending(cs) })
 			addBtn.OnClick(submitAttach)
 			theme.IconButton("xmark", "Close", false).
 				Key(keyPrefix + "-attach-close").

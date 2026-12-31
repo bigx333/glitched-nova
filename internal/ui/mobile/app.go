@@ -96,6 +96,7 @@ type Shell struct {
 	ComposerEl              ui.Element
 	mentions                thread.MentionSearch
 	chips                   thread.MentionChips
+	sendWaits               map[string]*sendWait    // by DraftChat
 	draftFiles              *ui.Signal[[]DraftFile] // read through files
 	draftFileKey            int
 	cancelUpload            context.CancelFunc                  // of the upload that runs
@@ -826,6 +827,12 @@ func RootView(st *state.AppState, s *Shell) ui.Element {
 	root := ui.Column().Key("mobile-root").
 		Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(func() style.Color { return theme.Current().Canvas }))
 	theme.NoteGPU(root)
+	// A finger that went down on the Inbox can come up anywhere.
+	root.ObserveInput(func(ev ui.InputEvent) {
+		if ev.Kind == ui.InputPointerUp {
+			c.Post(func() { releaseRows(st) }) // After the tap.
+		}
+	})
 
 	isConnected := ui.NewMemo(func() bool {
 		_ = st.Track(state.DomainConnection)
@@ -913,9 +920,11 @@ func renderPushedThreadScreen(st *state.AppState, s *Shell) {
 	navBar("mobile-pushed-header", titleFn, func() {
 		backButton(st, s, "mobile-back-btn")
 	}, func(func() float32) {
-		// The machine and its state are in the row under the composer.
+		// The machine is in the row under the composer.
 		renderThreadMenuButton(st, s)
 	})
+
+	renderConnectionProblem(st, s, true)
 
 	ui.Box().Key("mobile-pushed-body").
 		Style(style.Grow(1), style.Basis(0), style.Width(style.Fill)).
@@ -999,7 +1008,7 @@ func renderTopLevelShell(st *state.AppState, s *Shell) {
 		ui.Watch(func() float32 { return row.Size().Get().Width }, func(w, _ float32) { trailing.Set(w) })
 	})
 
-	renderConnectionProblem(st, s)
+	renderConnectionProblem(st, s, false)
 
 	ui.Box().Key("mobile-tab-content").
 		Style(style.Grow(1), style.Basis(0), style.Width(style.Fill)).
@@ -1179,7 +1188,7 @@ const reconnectGrace = 2 * time.Second
 
 // renderConnectionProblem says under the nav bar what is wrong with the
 // connection to the hub, on the screens that don't say it themselves.
-func renderConnectionProblem(st *state.AppState, s *Shell) {
+func renderConnectionProblem(st *state.AppState, s *Shell, pushedChat bool) {
 	c := ui.Current()
 	waited, stop := ui.NewSignal(false), func() {}
 	ui.OnCleanup(func() { stop() })
@@ -1198,8 +1207,8 @@ func renderConnectionProblem(st *state.AppState, s *Shell) {
 	ui.DynamicOn(func() string {
 		_ = st.Track(state.DomainData)
 		tab, page := s.activeTabSig.Get(), s.shownPage()
-		if connection() == state.ConnReconnecting && !waited.Get() || tab == TabIssues || s.chatOnTab(st) ||
-			page != (PageRef{}) && page != (PageRef{Key: machinesPage}) {
+		if connection() == state.ConnReconnecting && !waited.Get() ||
+			!pushedChat && (tab == TabIssues || page != (PageRef{}) && page != (PageRef{Key: machinesPage})) {
 			return ""
 		}
 		return st.ConnectionProblem()
