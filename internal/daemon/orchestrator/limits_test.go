@@ -563,3 +563,71 @@ func TestChoiceAtTheResetStays(t *testing.T) {
 		t.Errorf("the choice is %q", got)
 	}
 }
+
+// The daemon can end between noting a limit and the end of the run that met it. A
+// restart then doesn't continue it before the reset.
+func TestLimitNotedAsTheDaemonEnds(t *testing.T) {
+	r := newLimitRig(t, provider.MockTurnScript{WaitUntilStopped: true})
+	r.start()
+	run := r.runs()[0]
+	_ = r.eng.Shutdown(t.Context())
+	if _, err := r.st.WriteTx(t.Context(), []sqlite.Statement{
+		{SQL: `UPDATE runs SET status = 'running', error = '', completed_at = NULL WHERE id = ?`, Args: []any{run.ID}},
+		{SQL: `UPDATE threads SET status = 'working', active_run_id = ? WHERE id = ?`, Args: []any{run.ID, r.th.ID}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.st.NoteRunLimit(t.Context(), run.ID, "login:mock", &r.reset, false); err != nil {
+		t.Fatal(err)
+	}
+	r.mock = provider.NewMockAdapter(provider.MockTurnScript{WaitUntilStopped: true})
+	r.eng = newCardEngineAt(t, r.st, r.mock, r.clock.now)
+	if _, err := r.eng.RecoverOnBoot(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	r.eng.StartEffectWorkers(context.Background())
+	r.rests(protocol.LimitContinues)
+	r.pass()
+	r.goesOn("it didn't go on at its reset")
+}
+
+// A run that isn't started because of its login leaves the user the button.
+func TestRefusedContinuationKeepsTheLimit(t *testing.T) {
+	r := newLimitRig(t)
+	limit := r.hit()
+	run, err := r.st.CreateRun(t.Context(), protocol.Run{ThreadID: r.th.ID, Ordinal: 2, ProviderID: provider.MockDriverID, ModelID: "mock-fast", Status: protocol.RunStatusStarting, StartedAt: time.Now()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.st.WriteTx(t.Context(), []sqlite.Statement{
+		{SQL: `UPDATE runs SET continues = ? WHERE id = ?`, Args: []any{limit.RunID, run.ID}},
+		{SQL: `UPDATE threads SET status = 'working', active_run_id = ? WHERE id = ?`, Args: []any{run.ID, r.th.ID}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	r.eng.startFailed(t.Context(), r.thread(), turnStartEffectPayload{ThreadID: r.th.ID, RunID: run.ID}, "", errOtherLogin)
+	got := r.thread().LastRunLimit
+	if got == nil || got.RunID != run.ID || got.Then != protocol.LimitOtherLogin || !got.ResetsAt.Equal(r.reset) {
+		t.Errorf("the limit is %+v", got)
+	}
+}
+
+// A login that the direct routing takes away from the agent isn't the agent's.
+func TestLoginIsTheOneOfTheRouting(t *testing.T) {
+	r := newLimitRig(t)
+	r.signIn("first")
+	if got := r.eng.loginOf(t.Context(), r.th, provider.MockDriverID); got != "login:first" {
+		t.Errorf("the login is %q", got)
+	}
+	r.eng.SetAccountPoolRouter(directRouter{&fakePoolRouter{signature: "direct"}})
+	if got := r.eng.loginOf(t.Context(), r.th, provider.MockDriverID); got != protocol.LimitLoginUnknown {
+		t.Errorf("without the variable the login is %q", got)
+	}
+}
+
+// directRouter uses no pool and clears the login in the environment.
+type directRouter struct{ *fakePoolRouter }
+
+func (directRouter) SessionRouting(context.Context, string, string) (map[string]string, []string, string) {
+	return map[string]string{provider.MockLoginEnv: ""}, nil, "direct"
+}

@@ -3284,7 +3284,7 @@ func (e *Engine) dispatchTurnToSession(
 	alreadyRetried bool,
 ) {
 	unlockThread := e.threadLocks.Lock(thread.ID)
-	if !e.runMayBegin(ctx, thread.ID, p.RunID) || e.mayStartAfterLimit(ctx, p.RunID, as.limits.login) != nil {
+	if !e.runMayBegin(ctx, thread.ID, p.RunID) {
 		// The session may already be on the message that came after.
 		unlockThread()
 		e.endRefusedRun(ctx, thread, p, assistantMsgID)
@@ -3335,6 +3335,11 @@ func (e *Engine) dispatchTurnToSession(
 	if !e.runMayBegin(ctx, thread.ID, p.RunID) {
 		unlockThread()
 		e.endRefusedRun(ctx, thread, p, assistantMsgID)
+		return
+	}
+	if err := e.mayStartAfterLimit(ctx, p.RunID, as.limits.login); err != nil {
+		unlockThread()
+		e.startFailed(ctx, thread, p, assistantMsgID, err)
 		return
 	}
 	// The turn takes its access here. If the user lowers it later, that is as if
@@ -6585,6 +6590,9 @@ func (e *Engine) startFailed(ctx context.Context, thread protocol.Thread, p turn
 	may := e.runMayBegin(ctx, thread.ID, p.RunID)
 	unlock()
 	if may {
+		if errors.Is(err, errOtherLogin) {
+			e.keepLimit(ctx, p.RunID)
+		}
 		e.failRunImmediately(ctx, thread, p.RunID, assistantMsgID, err.Error())
 		return
 	}

@@ -1884,8 +1884,9 @@ func (s *Store) AbortActiveRuns(ctx context.Context, reason string) (int64, erro
 	const inactiveRuns = `SELECT id FROM runs WHERE status NOT IN ('starting', 'running', 'waiting')`
 	results, err := s.WriteTx(ctx, []sqlite.Statement{
 		{
-			SQL: `UPDATE runs SET status = CASE error WHEN ?1 THEN 'interrupted' ELSE 'aborted' END,
-				error = CASE error WHEN ?1 THEN '' ELSE ?2 END, completed_at = ?3 WHERE status IN ('starting', 'running', 'waiting')`,
+			// One with a limit_login was about to be stored as failed, see NoteRunLimit.
+			SQL: `UPDATE runs SET status = CASE WHEN error = ?1 THEN 'interrupted' WHEN limit_login <> '' THEN 'failed' ELSE 'aborted' END,
+				error = CASE WHEN error = ?1 THEN '' WHEN limit_login <> '' THEN 'Usage limit reached' ELSE ?2 END, completed_at = ?3 WHERE status IN ('starting', 'running', 'waiting')`,
 			Args: []any{runStopped, reason, nowNS},
 		},
 		{

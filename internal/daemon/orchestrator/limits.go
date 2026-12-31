@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"slices"
 	"time"
 
@@ -146,6 +147,11 @@ func (e *Engine) loginOf(ctx context.Context, thread protocol.Thread, providerID
 	}
 	if a, ok := adapter.(provider.LoginTeller); ok {
 		env, err := e.store.PlainEnvVars(ctx, thread.ProjectID, thread.ID) // An agent gets no secret ones.
+		if env == nil {
+			env = map[string]string{}
+		}
+		direct, _, _ := e.poolRouting(ctx, providerID, thread.ID) // It can take a login of the daemon's away.
+		maps.Copy(env, direct)
 		if login := a.LoginID(env); err == nil && login != "" {
 			return "login:" + login
 		}
@@ -319,4 +325,16 @@ func (e *Engine) mayStartAfterLimit(ctx context.Context, runID, login string) er
 		return errors.New("the chat was archived before it went on")
 	}
 	return nil
+}
+
+// keepLimit has a run that didn't start, as it would have had another login, wait for
+// the user in place of the one that it was to go on with.
+func (e *Engine) keepLimit(ctx context.Context, runID string) {
+	run, err := e.store.GetRun(ctx, runID)
+	if err != nil {
+		return
+	}
+	if before, err := e.store.GetRun(ctx, run.Continues); err == nil {
+		_, _ = e.store.NoteRunLimit(ctx, runID, protocol.LimitLoginUnknown, before.LimitResetsAt, false)
+	}
 }
