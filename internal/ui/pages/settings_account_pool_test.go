@@ -268,6 +268,20 @@ func TestAccountPoolRendersAccountsQuotasAndProxiedBadge(t *testing.T) {
 	}
 }
 
+func TestAccountPoolFailedUsageRefresh(t *testing.T) {
+	h := newPoolHarness(t)
+	seen := time.Now().Add(-5 * time.Minute)
+	h.st.UpsertRateLimits(protocol.ProviderRateLimits{
+		ProviderID: "claude", PoolAccountID: "work", UpdatedAt: &seen,
+		Unavailable: "Usage request failed (HTTP 500).",
+	})
+	h.tt.Frame()
+	h.wantText(t, "work@example.com", "Last seen 5 min ago", "HTTP 500")
+	if h.tt.HasText("42%") || h.tt.HasText("61%") || h.tt.HasText("33%") {
+		t.Fatalf("old percentages in account pool: %q", h.tt.Texts())
+	}
+}
+
 func TestAccountPoolSwitchesRoutingMode(t *testing.T) {
 	h := newPoolHarness(t)
 	h.click(t, "Weekly reset")

@@ -444,6 +444,31 @@ func TestSidebarUsageClosedIconWakesOnlyAtReset(t *testing.T) {
 	}
 }
 
+func TestSidebarUsageFailedRefreshExpiresWithoutAnotherPoll(t *testing.T) {
+	rl := usageLimits("claude", 37, 71)
+	rl.Unavailable = "Usage request failed (HTTP 500)."
+	reset := usageNow.Add(30 * time.Second)
+	rl.Windows[0].ResetsAt = &reset
+	st, tt, _, _ := usageFooter(t, state.NavBottom, rl)
+	check := func(want string) {
+		t.Helper()
+		if tip, _ := mustUsageIcon(t, tt, claudeIcon); tip != want {
+			t.Fatalf("tooltip %q, want %q", tip, want)
+		}
+	}
+	check("Claude Code · 5h 63% left · 7d 29% left")
+	t.Cleanup(shell.SetUsageNowForTest(reset))
+	advanceBounded(t, tt, 30*time.Second)
+	check("Claude Code · 5h — · 7d 29% left")
+	t.Cleanup(shell.SetUsageNowForTest(usageNow.Add(70 * time.Second)))
+	advanceBounded(t, tt, 40*time.Second)
+	check("Claude Code · 5h — · 7d —")
+
+	st.UpsertRateLimits(usageLimits("claude", 1, 72))
+	settleFrame(tt)
+	check("Claude Code · 5h 99% left · 7d 28% left")
+}
+
 // The open popover shows countdowns, so it keeps the minute cadence.
 func TestSidebarUsagePopoverRedrawsEachMinute(t *testing.T) {
 	_, tt, _, frames := usageFooter(t, state.NavBottom, usageLimits("claude", 42, 54))

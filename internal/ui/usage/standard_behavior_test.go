@@ -3,8 +3,10 @@ package usage_test
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/ui/usage"
 )
 
 // SET-03. The desktop popover and phone sheet share the same summary.
@@ -28,6 +30,7 @@ func TestUsageWithoutReadingsShowsAccountAndReason(t *testing.T) {
 		windows []protocol.RateLimitWindow
 	}{
 		{"no windows", nil},
+		{"undated percentages", limits("local", "claude", 37, 71).Windows},
 		{"unknown percentages", []protocol.RateLimitWindow{
 			{ID: "five_hour", Kind: protocol.RateLimitSession, Label: "Session (5h)"},
 			{ID: "seven_day", Kind: protocol.RateLimitWeekly, Label: "Weekly"},
@@ -45,4 +48,26 @@ func TestUsageWithoutReadingsShowsAccountAndReason(t *testing.T) {
 			}
 		})
 	}
+}
+
+// SET-04. The hub retains both windows when a pooled account's refresh fails.
+func TestUsageAfterFailedRefresh(t *testing.T) {
+	rl := limits("local", "claude", 37, 71, inPool("work", "a", "work@example.com", 1))
+	seen := now.Add(-2*time.Minute - 10*time.Second)
+	rl.UpdatedAt = &seen
+	rl.Unavailable = "Anthropic couldn't show the usage (HTTP 500)."
+	st := newState(nil, rl)
+
+	tt := renderSummary(t, st, usage.Reporting(st)[0])
+	defer tt.Close()
+	if !tt.HasText(rl.AccountName) || !tt.HasText("Last seen 2 min ago. "+rl.Unavailable) || tt.HasText("%") {
+		t.Errorf("failed refresh shows %q", tt.Texts())
+	}
+	if tip := usage.ProviderTooltip(st, rl, now); strings.Contains(tip, "%") {
+		t.Errorf("old usage in tooltip %q", tip)
+	}
+	if _, tip := usage.Highest(st, usage.Reporting(st), now); strings.Contains(tip, "%") {
+		t.Errorf("old usage in highest limit %q", tip)
+	}
+	checkRings(t, usage.ProviderRings(rl, now), ringWant{"5h", usage.RingUnknown, 0}, ringWant{"7d", usage.RingUnknown, 0})
 }

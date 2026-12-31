@@ -133,7 +133,7 @@ func windowRing(rl protocol.ProviderRateLimits, w protocol.RateLimitWindow, now 
 	if isFableWindow(w) {
 		label, tint = "Fable", RingTintFable
 	}
-	used, known := state.RateLimitWindowPercent(rl, w, now)
+	used, known := windowPercent(rl, w, now)
 	ring := RingSpec{WindowID: w.ID, Kind: ringKind(w.Kind), Scope: w.Scope, Label: label, Tint: tint, Known: known}
 	if known {
 		ring.Used = min(max(used, 0), 100)

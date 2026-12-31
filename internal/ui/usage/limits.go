@@ -61,13 +61,30 @@ func StatusLine(rl protocol.ProviderRateLimits, ok bool, now time.Time) string {
 	return "Updated " + state.FormatLastSeen(rl.UpdatedAt, now)
 }
 
+// Allow one missed poll and time for the next answer. Measure from the last
+// good reading so repeated failures can't extend the grace period.
+func graceLeft(rl protocol.ProviderRateLimits, now time.Time) time.Duration {
+	if rl.UpdatedAt == nil || rl.Stale {
+		return 0
+	}
+	const grace = 2*state.RateLimitPollInterval + state.RateLimitRetryInterval
+	return rl.UpdatedAt.Add(grace).Sub(now)
+}
+
+func windowPercent(rl protocol.ProviderRateLimits, w protocol.RateLimitWindow, now time.Time) (float64, bool) {
+	if rl.Unavailable != "" && graceLeft(rl, now) <= 0 {
+		return 0, false
+	}
+	return state.RateLimitWindowPercent(rl, w, now)
+}
+
 // WindowRows renders each window as a label and value, a thin usage bar,
 // and its reset time. Unknown or stale percentages render as "—" with an
 // empty bar, never 0%.
 func WindowRows(key string, p theme.Palette, rl protocol.ProviderRateLimits, now time.Time) {
 	live := isLivePalette(p)
 	for _, w := range rl.Windows {
-		pct, known := state.RateLimitWindowPercent(rl, w, now)
+		pct, known := windowPercent(rl, w, now)
 		level := 0
 		if known {
 			level = state.RateLimitLevel(pct)

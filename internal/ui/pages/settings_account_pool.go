@@ -694,10 +694,21 @@ func poolAccountRow(st *state.AppState, ps *accountPoolState, prov protocol.Pool
 					quotaWidth = 240 // for when it resets
 				}
 				if windows := poolQuotaWindows(a); len(windows) > 0 {
+					// pool.status has the quotas, but provider.rateLimits reports
+					// refresh failures. A newer quota supersedes the failure.
+					rl := st.RateLimits[state.UsageKey(protocol.ProviderRateLimits{ProviderID: string(prov), PoolAccountID: id})]
+					if a.ObservedAt != nil && (rl.UpdatedAt == nil || *a.ObservedAt > rl.UpdatedAt.UnixMilli()) {
+						rl = protocol.ProviderRateLimits{}
+					}
+					if rl.Unavailable != "" {
+						theme.Label(theme.Small, usage.StatusLine(rl, true, now), style.Color{}).
+							Style(style.TextColor(func() style.Color { return pal.Get().TextMuted }))
+					}
 					ui.Row().Style(style.Width(style.Fill), style.Gap(theme.Space12), style.Wrap(true)).Children(func() {
 						for _, w := range windows {
 							ui.Column().Style(style.Grow(1), style.Basis(quotaWidth), style.MinWidth(120)).Children(func() {
-								usage.WindowRows("pool-q-"+id, theme.Palette{}, protocol.ProviderRateLimits{Windows: []protocol.RateLimitWindow{w}}, now)
+								rl.Windows = []protocol.RateLimitWindow{w}
+								usage.WindowRows("pool-q-"+id, theme.Palette{}, rl, now)
 							})
 						}
 					})

@@ -263,7 +263,7 @@ func Highest(st *state.AppState, accounts []protocol.ProviderRateLimits, now tim
 			continue
 		}
 		for _, w := range state.RateLimitAccountWindows(rl) {
-			pct, known := state.RateLimitWindowPercent(rl, w, now)
+			pct, known := windowPercent(rl, w, now)
 			if !known {
 				continue
 			}
