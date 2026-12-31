@@ -13,14 +13,12 @@ import (
 	"glitched-nova/internal/ui/thread"
 )
 
-// streamChat opens a working chat at its last, still streaming reply.
+// streamChat sends the last prompt through the composer so layout reserves
+// room for its reply, just as it does while reading the agent's answer.
 func streamChat(tb testing.TB, app string, n int) (*state.AppState, *ui.Tester) {
 	tb.Helper()
 	st := kindsState(time.Now())
-	st.UpdateThreadCopies(kindsThread, func(th *protocol.Thread) {
-		th.Status, th.ActiveRunID = protocol.ThreadStatusWorking, "r"
-	})
-	msgs := make([]protocol.Message, n)
+	msgs := make([]protocol.Message, n-2)
 	for i := range msgs {
 		m := &msgs[i]
 		m.ID, m.ThreadID, m.Status = fmt.Sprint(i), kindsThread, "complete"
@@ -29,12 +27,12 @@ func streamChat(tb testing.TB, app string, n int) (*state.AppState, *ui.Tester) 
 			m.Role, m.Text = agent, "Here's what changed."
 		}
 	}
-	m := &msgs[n-1]
-	m.ID, m.RunID, m.Status = "a", "r", "streaming"
 	st.ActiveMessages[kindsThread] = msgs
+	st.Backend = &mockMobileBackend{messages: map[string][]protocol.Message{kindsThread: msgs}}
 	var tt *ui.Tester
+	var sh *Shell
 	if app == "phone" {
-		sh := NewShell()
+		sh = NewShell()
 		sh.MachinesFetched, sh.HubsFetched = true, true
 		messagesLoaded(st, sh, kindsThread)
 		sh.openThread(st, kindsThread)
@@ -48,6 +46,37 @@ func streamChat(tb testing.TB, app string, n int) (*state.AppState, *ui.Tester) 
 	tb.Cleanup(tt.Close)
 	tt.Frame()
 	tt.Frame()
+	const prompt = "What changed?"
+	if sh != nil {
+		typeDraft(tt, sh, prompt)
+		send, ok := tt.Find("Send message")
+		if !ok {
+			tb.Fatal("no send button")
+		}
+		tapRect(tt, send)
+	} else {
+		if err := tt.Click("Ask anything, / for commands, @ for context"); err != nil {
+			tb.Fatal(err)
+		}
+		tt.Type(prompt)
+		tt.Key(0, ui.KeyEnter)
+	}
+	tt.Frame()
+	if st.PromptSentHere(kindsThread) == "" {
+		tb.Fatal("no prompt sent from this chat")
+	}
+	st.UpdateThreadCopies(kindsThread, func(th *protocol.Thread) {
+		th.Status, th.ActiveRunID = protocol.ThreadStatusWorking, "r"
+	})
+	st.ApplyRealtimeEvent(protocol.RealtimeEvent{Type: protocol.RealtimeDelta, Delta: &protocol.DeltaEvent{
+		Kind: protocol.DeltaTextDelta, ThreadID: kindsThread, RunID: "r",
+		Text: &protocol.TextDelta{MessageID: "a", Delta: "Here's what changed."},
+	}})
+	tt.Frame()
+	tt.Frame()
+	if got := st.ActiveMessages[kindsThread]; len(got) != n || got[n-1].ID != "a" {
+		tb.Fatalf("expected a reply after the prompt in %d messages, got %d", n, len(got))
+	}
 	return st, tt
 }
 

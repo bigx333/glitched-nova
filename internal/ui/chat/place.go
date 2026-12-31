@@ -31,7 +31,7 @@ type Place struct {
 	// Top, Bottom and Side are the list's padding, and Gap is between its rows.
 	Top, Bottom, Side, Gap float32
 
-	st      *state.AppState
+	prompt  *ui.Memo[int]
 	rows    map[string]ui.Element
 	heights map[string]float32 // of the rows, as last laid out
 	room    *ui.Signal[float32]
@@ -90,7 +90,16 @@ func (p *Place) Row(key string, fn func()) {
 // WatchPlace has p place the list, which follows its end. Call it as the list is
 // made.
 func WatchPlace[T any](st *state.AppState, p *Place, list *ui.ListElement[T, string]) {
-	p.st, p.rows, p.heights = st, map[string]ui.Element{}, map[string]float32{}
+	p.rows, p.heights = map[string]ui.Element{}, map[string]float32{}
+	// Growing a reply changes its height, but the prompt stays at the
+	// same index until the list's keys change.
+	p.prompt = ui.NewMemo(func() int {
+		keys := p.Keys()
+		if id := st.PromptSentHere(p.Thread); id != "" {
+			return slices.Index(keys, p.Prompt(id))
+		}
+		return -1
+	})
 	p.room, p.back, p.shown, p.left, p.kept = ui.NewSignal(float32(0)).OwnedWrite(), nil, nil, false, false
 	p.away, p.want, p.list = nil, "", placeList{list.Visible, list.AtEnd, list.HoldPlace, func(row int, align style.Alignment) {
 		list.HoldPlace()
@@ -325,15 +334,11 @@ func (p *Place) fit(h float32) bool {
 // used returns how much of h the prompt sent from here and what follows it take:
 // all of it if that isn't known, so that the list makes the rows.
 func (p *Place) used(h float32) (sum float32) {
-	prompt := p.st.PromptSentHere(p.Thread)
-	if prompt == "" {
-		return h
-	}
-	keys := ui.Untrack(p.Keys)
-	i := slices.Index(keys, p.Prompt(prompt))
+	i := p.prompt.Peek()
 	if i < 0 {
 		return h
 	}
+	keys := ui.Untrack(p.Keys)
 	for _, key := range keys[i:] {
 		if key == RoomKey {
 			continue
