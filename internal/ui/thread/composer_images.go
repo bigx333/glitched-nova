@@ -118,7 +118,7 @@ func startNextUpload(st *state.AppState, cs *composerState) {
 	cs.uploadRunning = true
 	uploadLocalFile(st, cs, next.threadID, next.path, func() {
 		if next.text != "" && next.hubEpoch == st.HubEpoch() && !slices.ContainsFunc(cs.Attachments.Peek(), func(a composerAttachment) bool { return a.Path == next.path }) {
-			cs.editor.document(cs.Draft.Peek()).PasteText(next.text)
+			next.paste(cs)
 		}
 		cs.PendingUploads.Set(max(0, cs.PendingUploads.Peek()-1))
 		startNextUpload(st, cs)
@@ -130,6 +130,21 @@ type queuedUpload struct {
 	path     string
 	hubEpoch uint64
 	text     string // of a paste, which is pasted after all if the upload fails
+	// Where it was pasted, in that version of the draft.
+	anchor, caret int
+	version       uint64
+}
+
+// paste puts the text where it was pasted, or at the draft's end if the draft
+// has changed since, so that it replaces nothing else.
+func (u queuedUpload) paste(cs *composerState) {
+	d := cs.editor.document(cs.Draft.Peek())
+	if doc := d.Document(); doc.Version() == u.version {
+		doc.SetSelection(u.anchor, u.caret)
+	} else {
+		cs.editor.caretToEnd()
+	}
+	d.PasteText(u.text)
 }
 
 func attachLocalFiles(st *state.AppState, cs *composerState, threadID string, paths []string) {
@@ -161,7 +176,11 @@ func pasteComposerImages(st *state.AppState, cs *composerState, threadID string,
 		st.PushToast(state.ToastError, "Paste failed", err.Error())
 	}
 	if took && len(files) == 1 && LongPaste(text) {
-		queueUpload(st, cs, queuedUpload{threadID: threadID, path: files[0], text: text})
+		up := queuedUpload{threadID: threadID, path: files[0], text: text}
+		doc := cs.editor.document(cs.Draft.Peek()).Document()
+		up.anchor, up.caret = doc.Selection()
+		up.version = doc.Version()
+		queueUpload(st, cs, up)
 		return true
 	}
 	attachLocalFiles(st, cs, threadID, files)

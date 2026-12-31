@@ -2,7 +2,6 @@ package thread
 
 import (
 	"slices"
-	"strings"
 	"testing"
 
 	s "github.com/egoist/mygo/style"
@@ -106,21 +105,37 @@ func TestComposerEnterStartsANewLine(t *testing.T) {
 	}
 }
 
-func TestLongPasteWhoseUploadFailsGoesWhereItWasPasted(t *testing.T) {
-	cs, tt, _ := sendKeysFixture(t, protocol.AppPreferences{}, false)
-	tt.Type("```")
-	tt.Key(ui.Shift, ui.KeyEnter)
-	tt.Type("old")
-	for range 2 {
+func TestLongPasteWhoseUploadFailsReplacesOnlyWhatItWasPastedOver(t *testing.T) {
+	const text = "x\ny"
+	for _, tc := range []struct {
+		name  string
+		since func(tt *ui.Tester) // between the paste and the failure
+		want  string
+	}{
+		{"nothing since", func(*ui.Tester) {}, "```\no" + text + "\n```"},
+		{"another selection", func(tt *ui.Tester) {
+			tt.Key(0, ui.KeyHome)
+			tt.Key(ui.Shift, ui.KeyRight)
+		}, "```\no" + text + "\n```"},
+		{"another draft", func(tt *ui.Tester) {
+			tt.Type("new")
+			tt.Key(ui.Shift, ui.KeyLeft)
+		}, "```\nonew" + text + "\n```"},
+	} {
+		cs, tt, _ := sendKeysFixture(t, protocol.AppPreferences{}, false)
+		tt.Type("```")
+		tt.Key(ui.Shift, ui.KeyEnter)
+		tt.Type("old")
 		tt.Key(ui.Shift, ui.KeyLeft)
-	}
-	text := strings.Repeat("0123456789\n", 4000) + "end"
-	st := state.NewAppState(nil)
-	st.Sound.SetMuted(true)
-	queueUpload(st, cs, queuedUpload{path: t.TempDir() + "/gone.txt", text: text})
-	tt.Frame()
-	if want := "```\no" + text + "\n```"; cs.Draft.Peek() != want {
-		t.Errorf("%d bytes, want %d", len(cs.Draft.Peek()), len(want))
+		tt.Key(ui.Shift, ui.KeyLeft)
+		up := queuedUpload{text: text, version: cs.editor.doc.Document().Version()}
+		up.anchor, up.caret = cs.editor.doc.Document().Selection()
+		tc.since(tt)
+		up.paste(cs)
+		tt.Frame()
+		if cs.Draft.Peek() != tc.want {
+			t.Errorf("%s: %q, want %q", tc.name, cs.Draft.Peek(), tc.want)
+		}
 	}
 }
 
