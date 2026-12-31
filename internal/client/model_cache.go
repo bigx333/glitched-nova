@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"glitched-nova/internal/atomicfile"
 	"glitched-nova/internal/protocol"
 )
 
@@ -113,7 +114,7 @@ func SaveProviderCache(path, hubKey string, providers []protocol.ProviderInfo) e
 		return fmt.Errorf("client: marshal provider cache: %w", err)
 	}
 	out = append(out, '\n')
-	return writeFileAtomic(path, out, 0o600)
+	return atomicfile.Write(path, out, 0o600)
 }
 
 // RemoveProviderCache drops what is kept of hubKey: its accounts, plans and
@@ -145,7 +146,7 @@ func RemoveProviderCache(path, hubKey string) error {
 	if err != nil {
 		return fmt.Errorf("client: marshal provider cache: %w", err)
 	}
-	return writeFileAtomic(path, append(out, '\n'), 0o600)
+	return atomicfile.Write(path, append(out, '\n'), 0o600)
 }
 
 func cloneCachedProviders(in []protocol.ProviderInfo) []protocol.ProviderInfo {

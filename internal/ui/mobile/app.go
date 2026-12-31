@@ -95,6 +95,7 @@ type Shell struct {
 	DraftChat               string            // whose draft it is, see syncDraft
 	Drafts                  map[string]string // the text of the other chats' drafts
 	ComposerEl              ui.Element
+	composerText            *ui.TextAreaElement
 	keepDrafts              func(map[string]state.ComposerDraft)    // see LoadDrafts
 	keptDrafts              map[string]state.ComposerDraft          // that it was given last
 	newStarts               map[string]*protocol.ThreadCreateParams // where the new chat of each hub is to run, by its draft's key
@@ -2313,6 +2314,7 @@ func (s *Shell) OpenThreadAt(st *state.AppState, threadID, messageID string) {
 	s.LastThreadID = threadID
 	s.ComposingNew = false
 	s.takeSettings(st, threadID)
+	st.ReadRollbackUndo(threadID)
 	s.touch()
 }
 

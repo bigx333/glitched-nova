@@ -3,11 +3,14 @@ package mobile
 import (
 	"maps"
 	"os"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/egoist/mygo/ui"
 
+	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
 )
 
@@ -220,10 +223,88 @@ func TestPhoneKeepsAnEmptyEdit(t *testing.T) {
 	sh, tt := k.open(st)
 	sh.openThread(st, "th-1")
 	tt.Frame()
-	if st.EditedQueued("th-1") != "q-1" {
+	if st.EditedMessage("th-1") != "q-1" {
 		t.Error("the message box doesn't edit it")
 	}
 	if _, ok := k.last[key]; !ok {
 		t.Errorf("kept %+v", k.last)
+	}
+}
+
+// The edit of a message, sent or queued, is kept beside the draft of its thread, never
+// as that draft. It goes on after a force stop, and nothing of it is left at its end.
+func TestPhoneKeepsAnEditApartFromTheDraft(t *testing.T) {
+	const own = "My own"
+	for _, tc := range []struct {
+		name, was, end string
+		queued         bool
+	}{
+		{"sent, then sent again", "Second try", "Send edited message", false},
+		{"sent, then cancelled", "Second try", "Cancel edit", false},
+		{"queued, then saved", "one", "Save to queue", true},
+		{"queued, then cancelled", "one", "Cancel edit", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			k := &keptDrafts{t: t}
+			hub := &queueHub{queue: []protocol.QueuedMessage{{ID: "q1", ThreadID: "th-1", Text: "one", Mode: "queue"}}}
+			start := func() *state.AppState { // the app anew, with what the hub has
+				be, st, _, _ := messagePhone(t)
+				if hub.mockMobileBackend = be; tc.queued {
+					st.Backend, st.QueuedMessages["th-1"] = hub, slices.Clone(hub.queue)
+				}
+				return st
+			}
+			kept := func(when, edit string) {
+				t.Helper()
+				want := map[string]bool{own: true}
+				if edit != "" {
+					want[edit] = true
+				}
+				for key, d := range k.last {
+					if isEdit := strings.Contains(key, "#"); !want[d.Text] || isEdit != (d.Text == edit) {
+						t.Errorf("%s: %q is kept under %q", when, d.Text, key)
+					}
+				}
+				if len(k.last) != len(want) {
+					t.Errorf("%s: kept %+v", when, k.last)
+				}
+			}
+			st := start()
+			sh, tt := k.open(st)
+			sh.openThread(st, "th-1")
+			tt.Frame()
+			typeDraft(tt, sh, own)
+			if kept("before", ""); tc.queued {
+				st.EditQueued("th-1", "q1")
+			} else {
+				st.EditSent("th-1", st.ActiveMessages["th-1"][0])
+			}
+			wantDraft(t, tt, sh, "editing", tc.was)
+			kept("editing", tc.was)
+			sh.setDraftText("Better")
+			tt.Frame()
+			kept("changed", "Better")
+
+			st = start()
+			sh, tt = k.open(st)
+			sh.openThread(st, "th-1")
+			wantDraft(t, tt, sh, "after a force stop", "Better")
+			kept("after a force stop", "Better")
+			if st.EditsSent("th-1") == tc.queued || len(hub.sent) != 0 {
+				t.Errorf("edits a sent one: %v; sent %+v", st.EditsSent("th-1"), hub.sent)
+			}
+			tapByLabel(t, tt, tc.end)
+			tt.Frame()
+			wantDraft(t, tt, sh, "at its end", own)
+			kept("at its end", "")
+			if edits := len(hub.asked(protocol.MethodMessageEdit)); edits != 0 != (tc.end == "Send edited message") || len(hub.sent) != 0 {
+				t.Errorf("%d edits, sent %+v", edits, hub.sent)
+			}
+
+			sh, _ = k.open(start())
+			if len(sh.Drafts) != 1 {
+				t.Errorf("after another force stop: %q", sh.Drafts)
+			}
+		})
 	}
 }

@@ -1,6 +1,7 @@
 package mobile
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -41,6 +42,7 @@ type mockMobileBackend struct {
 	updated           []protocol.ThreadUpdateParams
 	resolved          []protocol.RequestResolveParams
 	refuse            *refusal
+	checkpointAt      *time.Time // of what a rollback goes back to
 	archived          []string
 	archiveErr        error
 	pinned            []string
@@ -102,6 +104,11 @@ func (m *mockMobileBackend) Call(ctx context.Context, method string, params any,
 	switch method {
 	case protocol.MethodHostList:
 		return copyJSON(protocol.HostListResult{Hosts: m.hosts}, result)
+	case protocol.MethodThreadRollbackPreview:
+		id := cmp.Or(params.(protocol.ThreadRollbackParams).CheckpointID, "cp-latest")
+		return copyJSON(protocol.ThreadRollbackPreview{CheckpointID: id, CheckpointAt: m.checkpointAt, State: "seen", CopyLimit: 1 << 30, Files: []protocol.RollbackFile{{Path: "main.go", Action: protocol.RollbackChanges, Uncommitted: true}}}, result)
+	case protocol.MethodThreadRollback:
+		return copyJSON(protocol.ThreadRollbackResult{OK: true, Undo: &protocol.RollbackUndo{ID: "undo-1"}}, result)
 	case protocol.MethodPushStatus:
 		return copyJSON(protocol.PushStatus{
 			Firebase: &protocol.PushFirebase{ProjectID: "a-firebase-project-with-a-long-name"}, KeyID: "0123456789abcdef0123456789abcdef01234567",

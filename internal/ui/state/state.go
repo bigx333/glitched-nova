@@ -393,6 +393,7 @@ type AppState struct {
 	launchedThreads map[string]string // launch ID -> the thread it made
 	launchesListed  bool              // the hub's launches have been read
 	ThreadErrors    map[string]string
+	rollbacks       rollbackUndos
 	// Retries are the threads whose retry is on its way to the hub.
 	Retries InFlight
 	UnsentMessages  map[string][]UnsentMessage // by thread, on any hub; change them through changeUnsent
@@ -505,6 +506,7 @@ type AppState struct {
 	EditDrafts      EditDrafts
 	queuedEdits     map[string]string
 	queuedEditCalls map[string]bool
+	sentEditCalls   map[string]bool // threads whose edited message is on its way to the hub on screen
 
 	// AddToNewThread puts d into the draft of a new thread, and returns what opens
 	// it. If nil, it is that of the desktop.
@@ -1904,6 +1906,9 @@ func (s *AppState) RemoveThread(id string) {
 	s.ForgetThread(id)
 	delete(s.ThreadErrors, id)
 	s.returnUnsentOf(id)
+	if s.EditsSent(id) {
+		s.endSentEdit(id)
+	}
 	s.SetDraft("", id, ComposerDraft{})
 	delete(s.ActiveReplyActions, id)
 	for _, m := range s.ActiveMessages[id] {
@@ -4271,13 +4276,17 @@ func (s *AppState) applyDelta(d *protocol.DeltaEvent) {
 				show(th)
 			}
 		}
+		s.gitChanged(d.ThreadID, *gc)
 		if s.OnGitChange != nil {
 			s.OnGitChange(*gc)
 		}
 
 	case protocol.DeltaFSChange:
-		if d.FSChange != nil && s.OnFSChange != nil {
-			s.OnFSChange(*d.FSChange)
+		if d.FSChange != nil {
+			s.ReadRollbackUndos(d.FSChange.RootPath)
+			if s.OnFSChange != nil {
+				s.OnFSChange(*d.FSChange)
+			}
 		}
 
 	case protocol.DeltaAutomationRun:

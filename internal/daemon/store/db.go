@@ -101,7 +101,7 @@ type Store struct {
 	// a new row takes one off. A copy of a thread on a restored sandbox doesn't: it
 	// may be from before the deletion. Its events still go out live.
 	deletedThreads map[[2]string]bool
-	// closedReplicas holds {host, thread} pairs no longer copied; see CloseReplicas.
+	// closedReplicas holds {host, thread} pairs no longer copied; see CloseReplica.
 	closedReplicas map[[2]string]bool
 	// removedSandboxes has the value of sandboxRemovals after each {provider,
 	// sandbox, host} was removed, guarded by writeMu; see AddSandbox.

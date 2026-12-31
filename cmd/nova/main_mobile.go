@@ -225,6 +225,7 @@ func main() {
 			}
 		})
 		mygo.App.OnDidBecomeActive(func() {
+			st.Dispatch(func() { st.ReadRollbackUndos("") })
 			st.DispatchQuiet(st.WindowFocused)
 			reconnect()
 		})

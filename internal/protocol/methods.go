@@ -66,7 +66,13 @@ const (
 	MethodThreadCompact         = "thread.compact"
 	MethodThreadAtLimitReset    = "thread.atLimitReset"
 	MethodThreadRegenerateTitle = "thread.regenerateTitle"
-	MethodThreadRollback        = "thread.rollback"
+	// The rollback has a new name, so that an older Nova doesn't do it: it would
+	// neither check nor keep a copy.
+	MethodThreadRollback        = "thread.rollbackTo"
+	MethodThreadRollbackUnasked = "thread.rollback" // from older apps, refused
+	MethodThreadRollbackPreview = "thread.rollbackPreview"
+	MethodThreadRollbackState   = "thread.rollbackState"
+	MethodThreadRollbackUndo    = "thread.rollbackUndo"
 	MethodThreadReadToolOutput  = "thread.readToolOutput"
 	MethodThreadReadToolInput   = "thread.readToolInput"
 	MethodThreadContextPreview   = "thread.contextPreview"
@@ -894,7 +900,74 @@ type ThreadCompactParams struct {
 
 type ThreadRollbackParams struct {
 	ThreadID     string `json:"threadId"`
-	CheckpointID string `json:"checkpointId"`
+	CheckpointID string `json:"checkpointId"` // A preview without it is of the latest.
+	// BeforeMessageID has a preview choose the last checkpoint from before the turn
+	// of that message.
+	BeforeMessageID string `json:"beforeMessageId,omitempty"`
+	// State is that of the ThreadRollbackPreview that the user agreed to. The
+	// machine refuses with ErrCodeConflict if the files have changed since.
+	State string `json:"state,omitempty"`
+	// WithoutUndo says that the user knows that no copy can be kept.
+	WithoutUndo bool `json:"withoutUndo,omitempty"`
+}
+
+// ThreadRollbackPreview is what a rollback would do.
+type ThreadRollbackPreview struct {
+	CheckpointID string         `json:"checkpointId"` // "" if there is none to go back to
+	CheckpointAt *time.Time     `json:"checkpointAt,omitempty"` // only of the one before BeforeMessageID, which an older Nova doesn't know
+	Files        []RollbackFile `json:"files,omitempty"`
+	Commits      int            `json:"commits,omitempty"` // made since the checkpoint; they stay in Git
+	Running      bool           `json:"running,omitempty"` // a run would be stopped
+	State        string         `json:"state"`
+	// CopyBytes is the size of the copy that undoes it. Above CopyLimit none is
+	// kept.
+	CopyBytes int64 `json:"copyBytes,omitempty"`
+	CopyLimit int64 `json:"copyLimit,omitempty"`
+}
+
+// Agreed is the rollback that p shows, for a user who agrees to it.
+func (p ThreadRollbackPreview) Agreed(threadID string) ThreadRollbackParams {
+	return ThreadRollbackParams{ThreadID: threadID, CheckpointID: p.CheckpointID, State: p.State, WithoutUndo: p.CopyBytes > p.CopyLimit}
+}
+
+// RollbackAction is what a rollback does to a file.
+type RollbackAction string
+
+const (
+	RollbackChanges  RollbackAction = "changes"
+	RollbackDeletes  RollbackAction = "deletes"
+	RollbackRestores RollbackAction = "restores" // It isn't there now.
+	RollbackUnstages RollbackAction = "unstages" // The file stays, and what is staged of it changes.
+)
+
+type RollbackFile struct {
+	Path   string         `json:"path"`
+	Action RollbackAction `json:"action"`
+	// Uncommitted says that the file has edits that no commit has.
+	Uncommitted bool `json:"uncommitted,omitempty"`
+}
+
+// RollbackUndo is a rollback that can be undone.
+type RollbackUndo struct {
+	ID    string    `json:"id"`
+	At    time.Time `json:"at"`
+	Files int       `json:"files"`
+}
+
+type ThreadRollbackResult struct {
+	OK   bool          `json:"ok"`
+	Undo *RollbackUndo `json:"undo,omitempty"` // An older Nova keeps none.
+}
+
+// ThreadRollbackStateResult has the last rollback of a thread, unless its undo
+// would lose what was done since.
+type ThreadRollbackStateResult struct {
+	Undo *RollbackUndo `json:"undo,omitempty"`
+}
+
+type ThreadRollbackUndoParams struct {
+	ThreadID string `json:"threadId"`
+	UndoID   string `json:"undoId"`
 }
 
 type ThreadReadToolOutputParams struct {
@@ -1086,9 +1159,12 @@ type MessageSendResult struct {
 }
 
 type MessageEditParams struct {
+	CommandID string `json:"commandId,omitempty"` // The same edit with it counts once.
 	ThreadID  string `json:"threadId"`
 	MessageID string `json:"messageId"`
 	Text      string `json:"text"`
+	// Rollback takes the files back before the agent gets the text, as MethodThreadRollback.
+	Rollback *ThreadRollbackParams `json:"rollback,omitempty"`
 }
 
 type MessageRetryParams struct {

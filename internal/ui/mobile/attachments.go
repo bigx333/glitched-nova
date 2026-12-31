@@ -210,7 +210,7 @@ func (s *Shell) attachPasted(st *state.AppState, threadID string, clip ui.Clipbo
 	if thread.LongPaste(text) && st.PendingLaunch(threadID) != nil {
 		return false // The chat to attach it to is still to come, and the draft goes there.
 	}
-	if st.EditedQueued(threadID) != "" && strings.TrimSpace(text) != "" && !isContentURI(text) {
+	if st.EditedMessage(threadID) != "" && strings.TrimSpace(text) != "" && !isContentURI(text) {
 		return false // It goes into the message as text.
 	}
 	var drafts []string // one that isn't uploaded yet is only there

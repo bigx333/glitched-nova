@@ -7,12 +7,14 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 )
 
 // WorkLossNames is how many files and commits of a kind a WorkLoss names.
 const WorkLossNames = 200
 
-// WorkLoss is what goes with a worktree's folder when it is deleted.
+// WorkLoss is what goes with a worktree's folder when it is deleted, or with the
+// copy that Nova kept as a thread was rolled back.
 type WorkLoss struct {
 	// ID stands for this folder with exactly these files and commits. A caller
 	// confirms with it, so work that came later isn't covered. It is empty if
@@ -36,6 +38,10 @@ type WorkLoss struct {
 	Rift        bool   `json:"rift,omitempty"`        // a copy with a repository of its own
 	Trash       string `json:"trash,omitempty"`       // where Rift moves it, or "" if it is deleted for good
 	Unchecked   string `json:"unchecked,omitempty"`   // why Nova couldn't look
+
+	// RolledBack is when a rollback took Changed out of Path. They are only in
+	// Nova's copy, which goes with the thread. The folder itself stays.
+	RolledBack *time.Time `json:"rolledBack,omitempty"`
 }
 
 // OnlyKept reports that all there is are commits that stay on their branch.
@@ -45,6 +51,9 @@ func (l WorkLoss) OnlyKept() bool {
 
 // Consequences says in plain sentences what deleting the folder does.
 func (l WorkLoss) Consequences() string {
+	if l.RolledBack != nil {
+		return "Taken out by the rollback of " + l.RolledBack.Local().Format("Jan 2, 15:04") + ", and only in the copy that Nova kept: " + someOf(l.Changed, l.ChangedCount, "file") + "."
+	}
 	var out []string
 	if l.Unchecked != "" {
 		out = append(out, "Nova couldn't check it for work that is only there: "+strings.TrimRight(l.Unchecked, ".")+".")
@@ -135,7 +144,7 @@ func NewWorkLossNeedsConfirm(losses ...WorkLoss) *RPCError {
 		l := &few[i]
 		l.Changed, l.Ignored, l.Commits = l.Changed[:min(5, len(l.Changed))], l.Ignored[:min(5, len(l.Ignored))], l.Commits[:min(5, len(l.Commits))]
 	}
-	e := NewRPCError(ErrCodeConflict, "This would delete folders with work that isn't committed or pushed. "+strings.ReplaceAll(DescribeWorkLosses(few), "\n", " ")+more+
+	e := NewRPCError(ErrCodeConflict, "This would delete work that isn't committed or pushed. "+strings.ReplaceAll(DescribeWorkLosses(few), "\n", " ")+more+
 		" Confirm it in an up-to-date Nova app, or name each id in agreed.", false)
 	e.Details, _ = json.Marshal(WorkLossNeedsConfirm{ConfirmWorkLoss: losses})
 	return e
