@@ -6,8 +6,8 @@ import (
 	"net/http"
 	"time"
 
-	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/daemon/provider"
+	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
 )
 
@@ -60,6 +60,11 @@ func SetHubAccountsWaitForTest(d time.Duration) func() {
 	orig := hubAccountsWait
 	hubAccountsWait = d
 	return func() { hubAccountsWait = orig }
+}
+
+// NoteSetupFailedForTest is what the hub does after a setup that failed.
+func (s *Server) NoteSetupFailedForTest(ctx context.Context, hostID string) {
+	s.noteSetupFailed(ctx, hostID)
 }
 
 // SetBeforeIdleStopForTest registers a hook invoked right after the reaper's

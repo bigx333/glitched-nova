@@ -79,7 +79,7 @@ func (s *Server) restartDeadNovads(ctx context.Context, now time.Time) {
 		}
 		oneByOne <- struct{}{}
 		defer func() { <-oneByOne }()
-		dead, err := s.ifNovadIsDead(ctx, h, restart)
+		dead, err := s.ifNovadIsDead(ctx, h.ID, restart)
 		if dead && restart {
 			w.next = now.Add(deadNovadPauses[min(w.restarts, len(deadNovadPauses)-1)])
 			w.restarts++
@@ -115,49 +115,30 @@ func (s *Server) somebodyWaitsFor(ctx context.Context, hostID string) bool {
 // nothing has its port, the next use sets novad up, or this does so with restart.
 // A novad that is only slow stays, and so does another program, which the
 // machine's row then names.
-func (s *Server) ifNovadIsDead(ctx context.Context, h protocol.Host, restart bool) (dead bool, err error) {
-	s.hosts.WithHostLock(ctx, h.ID, func(disconnect func()) {
-		// Same lock order as Connect -> wakeSandboxHost.
-		unlock := s.sandboxLifecycleLocks.Lock(h.Sandbox.SandboxID)
-		defer unlock()
-		// It may have been stopped, deleted or set up meanwhile.
-		if h, err = s.store.GetHost(ctx, h.ID); err != nil {
-			return
+func (s *Server) ifNovadIsDead(ctx context.Context, hostID string, restart bool) (dead bool, err error) {
+	err = s.whileBoatRuns(ctx, hostID, func(h protocol.Host, disconnect func(), inst protocol.SandboxInstance, exec sandboxExec) error {
+		if h.Sandbox.NeedsBootstrap && !restart {
+			return nil
 		}
-		if !h.Enabled || h.Sandbox == nil || h.Sandbox.SandboxState != sandbox.StateRunning || h.Status == protocol.HostStatusStopped ||
-			h.Sandbox.NeedsBootstrap && !restart {
-			return
-		}
-		checkCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-		defer cancel()
-		inst, gerr := s.sandboxes.Get(checkCtx, h.Sandbox.ProviderID, h.Sandbox.SandboxID)
-		if gerr != nil || inst.State != sandbox.StateRunning {
-			err = gerr // The idle pass records what became of it.
-			return
-		}
-		user, perr := sandbox.WhoHasPort(sandbox.DefaultNovadPort, func(p protocol.SandboxExecParams) (protocol.SandboxExecResult, error) {
-			return s.sandboxes.Exec(checkCtx, h.Sandbox.ProviderID, h.Sandbox.SandboxID, p)
-		})
-		if perr != nil || user.Novad {
-			err = perr
-			return
+		user, err := sandbox.WhoHasPort(sandbox.DefaultNovadPort, exec)
+		if err != nil || user.Novad {
+			return err
 		}
 		disconnect()
 		if user.Program != "" {
 			err = &portTakenError{user.Program}
 			s.hosts.NoteFailure(ctx, h, err)
-			return
+			return err
 		}
 		dead = true
-		if err = s.changeSandboxMeta(ctx, h.ID, func(sb *protocol.HostSandboxMeta) { sb.NeedsBootstrap = true }); err != nil || !restart {
-			return
+		if err := s.changeSandboxMeta(ctx, h.ID, func(sb *protocol.HostSandboxMeta) { sb.NeedsBootstrap = true }); err != nil || !restart {
+			return err
 		}
-		inst.HostID = h.ID
-		ep, berr := s.setUpNovad(ctx, h.ID, inst)
-		if berr != nil {
-			err = fmt.Errorf("%w: %w", errNotStarted, berr)
+		ep, err := s.setUpNovad(ctx, h.ID, inst)
+		if err != nil {
+			err = fmt.Errorf("%w: %w", errNotStarted, err)
 			s.hosts.NoteFailure(ctx, h, err)
-			return
+			return err
 		}
 		_, err = s.store.ChangeHost(ctx, h.ID, func(h *protocol.Host) (func() error, error) {
 			applySandboxEndpointToHost(h, ep)
@@ -167,6 +148,7 @@ func (s *Server) ifNovadIsDead(ctx context.Context, h protocol.Host, restart boo
 			}
 			return nil, nil
 		})
+		return err
 	})
 	return dead, err
 }

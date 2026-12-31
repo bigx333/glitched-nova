@@ -1030,12 +1030,12 @@ func (s *Server) handleSandboxRPC(ctx context.Context, req protocol.Request) (an
 		var ep *sandbox.EndpointInfo
 		hasToken := false
 		alreadyHealthy := false
-		if existing.State == sandbox.StateRunning && inst.State == sandbox.StateRunning && (hostMeta == nil || !hostMeta.SetupFailed) &&
+		if existing.State == sandbox.StateRunning && inst.State == sandbox.StateRunning &&
 			inst.HostID != "" && s.hosts != nil {
 			probeCtx, probeCancel := context.WithTimeout(ctx, 4*time.Second)
-			_, herr := s.hosts.ProbeHostHealth(probeCtx, inst.HostID)
+			health, herr := s.hosts.ProbeHostHealth(probeCtx, inst.HostID)
 			probeCancel()
-			if herr == nil && !s.lockedOut(ctx, inst.HostID) {
+			if herr == nil && s.mayStay(hostMeta, health) && !s.lockedOut(ctx, inst.HostID) {
 				alreadyHealthy = true
 				hasToken = true
 				// Preserve the saved novad proxy URLs instead of overwriting them
@@ -1950,9 +1950,12 @@ func (s *Server) syncSandboxHostRecordWithCache(
 	}
 	meta.ProviderID = sb.ProviderID
 	meta.SandboxID = sb.ID
+	if ep != nil {
+		meta.SetupFailed = false
+	}
 	if sb.ProviderID == protocol.SandboxProviderBoat && sb.State == sandbox.StateRunning {
 		if ep != nil || hasToken {
-			meta.NeedsBootstrap, meta.SetupFailed = false, false
+			meta.NeedsBootstrap = false
 		} else if meta.SandboxState == sandbox.StateStopped || meta.SandboxState == sandbox.StateStopping || meta.SandboxState == sandbox.StateStarting {
 			// An external resume does not restore Nova's port or start novad.
 			meta.NeedsBootstrap = true
@@ -2108,6 +2111,13 @@ func (s *Server) setUpNovad(ctx context.Context, hostID string, inst protocol.Sa
 	return ep, nil
 }
 
+// mayStay reports whether a novad that answers can be used as it is. After a
+// setup that failed, it is an older one. That one is replaced once it is idle,
+// see findOldNovads.
+func (s *Server) mayStay(sb *protocol.HostSandboxMeta, health protocol.HealthStatus) bool {
+	return sb == nil || !sb.SetupFailed || health.ActiveRuns > 0 || health.ActiveTerminals > 0
+}
+
 // wakeSandboxHost is wired into hosts.Manager.Config.SandboxWaker so connecting
 // or proxying to a stopped sandbox host automatically starts the sandbox,
 // re-bootstraps novad when needed, and resolves its fresh novad endpoint. It
@@ -2123,12 +2133,12 @@ func (s *Server) wakeSandboxHost(ctx context.Context, host protocol.Host) (func(
 		unlock := s.sandboxLifecycleLocks.Lock(host.Sandbox.SandboxID)
 		defer unlock()
 	}
-	if host.Sandbox.NeedsBootstrap && !host.Sandbox.SetupFailed && host.Sandbox.SandboxState == sandbox.StateRunning {
+	if host.Sandbox.NeedsBootstrap && host.Sandbox.SandboxState == sandbox.StateRunning {
 		// If the previous daemon survived a resume, do not restart it.
 		probeCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
 		health, err := s.hosts.ProbeHostHealth(probeCtx, host.ID)
 		cancel()
-		if err == nil && health.Ready && !s.lockedOut(ctx, host.ID) {
+		if err == nil && health.Ready && s.mayStay(host.Sandbox, health) && !s.lockedOut(ctx, host.ID) {
 			return func(*protocol.Host) {}, nil
 		}
 	}

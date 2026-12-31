@@ -1,68 +1,55 @@
 package lifecycle
 
 import (
-	"encoding/json"
 	"errors"
 	"net"
-	"net/http"
-	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
-
-	"glitched-nova/internal/protocol"
+	"time"
 )
 
 func TestClaimDataDir(t *testing.T) {
-	serves := func(t *testing.T, health protocol.HealthStatus) string {
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _ = json.NewEncoder(w).Encode(health) }))
-		t.Cleanup(srv.Close)
-		return srv.Listener.Addr().String()
-	}
 	for _, tc := range []struct {
 		name     string
-		hostID   string // of the daemon that has the port, if any does
-		locked   bool   // by one that is seen
+		taken    bool // the port
+		locked   bool
 		fallback bool
 		held     bool // the error says that a daemon already runs
 		inUse    bool
 	}{
 		{name: "free"},
 		{name: "free, but the lock isn't", locked: true, held: true},
-		{name: "its daemon has the port and a lock that isn't seen", hostID: "own", held: true},
-		{name: "its daemon has the port and a lock that isn't seen, with fallback", hostID: "own", fallback: true, held: true},
-		{name: "its daemon has both", hostID: "own", locked: true, fallback: true, held: true},
-		{name: "another program has the port", hostID: "another", inUse: true},
-		{name: "another program has the port, with fallback", hostID: "another", fallback: true},
+		{name: "a daemon has both", taken: true, locked: true, held: true, inUse: true},
+		{name: "a daemon has both, with fallback", taken: true, locked: true, fallback: true, held: true, inUse: true},
+		{name: "another program has the port", taken: true, inUse: true},
+		{name: "another program has the port, with fallback", taken: true, fallback: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			dir := t.TempDir()
-			own, err := EnsureHostID(dir)
-			if err != nil {
-				t.Fatal(err)
-			}
-			addr := "127.0.0.1:0"
-			switch tc.hostID {
-			case "own":
-				addr = serves(t, protocol.HealthStatus{HostID: own, PID: 7})
-			case "another":
-				addr = serves(t, protocol.HealthStatus{HostID: tc.hostID, PID: 7})
-			}
-			if tc.locked {
-				lock, err := AcquireLock(dir)
+			dir, addr := t.TempDir(), "127.0.0.1:0"
+			if tc.taken {
+				ln, err := net.Listen("tcp", addr)
 				if err != nil {
 					t.Fatal(err)
 				}
-				defer lock.Unlock()
+				defer ln.Close()
+				addr = ln.Addr().String()
 			}
-			claim, err := ClaimDataDir(t.Context(), dir, addr, tc.fallback)
+			if tc.locked { // by another process
+				if err := os.WriteFile(filepath.Join(dir, LockFileName), nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				defer holdLock(t, dir)()
+			}
+			claim, err := ClaimDataDir(t.Context(), dir, addr, tc.fallback, 50*time.Millisecond)
 			defer claim.Release()
 			if errors.Is(err, ErrLockAlreadyHeld) != tc.held || errors.Is(err, syscall.EADDRINUSE) != tc.inUse || (err == nil) != (claim != nil) {
 				t.Fatalf("claim %v, error %v", claim, err)
 			}
-			if entries, _ := os.ReadDir(dir); claim == nil && !tc.locked && len(entries) != 1 {
+			if entries, _ := os.ReadDir(dir); claim == nil && !tc.locked && len(entries) != 0 {
 				t.Errorf("it left %v", entries)
 			}
 			if claim == nil {
@@ -97,10 +84,45 @@ func TestClaimWithoutThePortMakesNoDataDir(t *testing.T) {
 	}
 	defer ln.Close()
 	dir := filepath.Join(t.TempDir(), "data")
-	if _, err := ClaimDataDir(t.Context(), dir, ln.Addr().String(), false); err == nil || !strings.Contains(err.Error(), "address already in use") {
+	if _, err := ClaimDataDir(t.Context(), dir, ln.Addr().String(), false, 0); err == nil || !strings.Contains(err.Error(), "address already in use") {
 		t.Errorf("error %v", err)
 	}
 	if _, err := os.Stat(dir); !os.IsNotExist(err) {
 		t.Errorf("the data directory: %v", err)
 	}
+}
+
+// holdLock has a process of its own hold the lock of dir until release is called.
+func holdLock(t *testing.T, dir string) (release func()) {
+	t.Helper()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(exe, "-test.run=^TestHoldLock$")
+	cmd.Env = append(os.Environ(), "NOVA_TEST_HOLD_LOCK="+dir)
+	out, err := cmd.StdoutPipe()
+	if err == nil {
+		err = cmd.Start()
+	}
+	if err == nil {
+		_, err = out.Read(make([]byte, 1))
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }
+}
+
+// TestHoldLock isn't a test: it is the process of holdLock.
+func TestHoldLock(t *testing.T) {
+	dir := os.Getenv("NOVA_TEST_HOLD_LOCK")
+	if dir == "" {
+		t.Skip("only runs for holdLock")
+	}
+	if _, err := AcquireLock(dir); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = os.Stdout.WriteString("held")
+	select {}
 }
