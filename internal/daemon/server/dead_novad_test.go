@@ -25,6 +25,7 @@ import (
 	"glitched-nova/internal/daemon/hosts"
 	"glitched-nova/internal/daemon/lifecycle"
 	"glitched-nova/internal/daemon/provider"
+	"glitched-nova/internal/daemon/runtime/git"
 	"glitched-nova/internal/daemon/sandbox"
 	"glitched-nova/internal/daemon/server"
 	"glitched-nova/internal/daemon/store"
@@ -927,6 +928,8 @@ func TestFirstRunWaitsForTheHubsAccounts(t *testing.T) {
 	hub := startPoolServer(t, ctx, server.Config{
 		DataDir: hubDir, Sandboxes: sandbox.NewRegistry(secrets, newMockSandboxAdapter(t, protocol.SandboxProviderBoat, box)),
 		NovadBinaryPath: stubNovadBinary(t), AccountPool: accountpool.ServiceOptions{},
+		// A real gh would go on after the hub, and write to its HOME while that is deleted.
+		Pulls: git.NewPullsClient(nil, git.WithGHBinary(filepath.Join(hubDir, "no-gh"))),
 	})
 	seedMockBoatOAuth(t, secrets, "boat_first_run")
 	cli := newConnectedClient(t, hub, hub.Tokens().Full, protocol.ScopeFull)
