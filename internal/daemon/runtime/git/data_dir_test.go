@@ -48,6 +48,13 @@ func newDataDirRepo(t *testing.T) *dataDirRepo {
 	return d
 }
 
+// goBack rolls the checkout top back.
+func (d *dataDirRepo) goBack(top string, cp protocol.Checkpoint) error {
+	target := RollbackTarget{ThreadID: "t", Dir: top, Checkpoint: cp}
+	_, err := NewSnapshotManager(d.run, d.data).Rollback(context.Background(), RollbackParams{RollbackTarget: target})
+	return err
+}
+
 func (d *dataDirRepo) git(args ...string) string {
 	d.t.Helper()
 	out, err := NewRunner().RunText(context.Background(), d.top, PriorityInteractive, nil, args...)
@@ -176,7 +183,7 @@ func TestDataDirIsNotInSnapshots(t *testing.T) {
 	// Going back leaves the data folder as it is now.
 	d.write("nova/new.txt", "later\n")
 	d.write("nova/data/nova.db", "live now\n")
-	if err := d.run.RestoreTree(ctx, d.top, env, cp.TreeSHA); err != nil {
+	if err := d.goBack(d.top, cp); err != nil {
 		t.Fatal(err)
 	}
 	d.want("nova/new.txt", "new\n")
@@ -210,13 +217,12 @@ func TestDataDirInOldSnapshot(t *testing.T) {
 
 	d.write("a.txt", "three\n")
 	d.write("nova/data/nova.db", "live now\n")
-	env := map[string]string{"GIT_ALTERNATE_OBJECT_DIRECTORIES": cp.StorePath}
-	if err := d.run.RestoreTree(ctx, d.top, env, cp.TreeSHA); !errors.Is(err, ErrDataDir) {
+	if err := d.goBack(d.top, cp); !errors.Is(err, ErrDataDir) {
 		t.Errorf("going back to a snapshot with the data folder = %v, want ErrDataDir", err)
 	}
 	// With the folder in the index, git would delete what the tree hasn't got.
 	d.git("add", "-A")
-	if err := d.run.RestoreTree(ctx, d.top, nil, "HEAD"); !errors.Is(err, ErrDataDir) {
+	if err := d.goBack(d.top, protocol.Checkpoint{TreeSHA: "HEAD"}); !errors.Is(err, ErrDataDir) {
 		t.Errorf("going back with the data folder staged = %v, want ErrDataDir", err)
 	}
 	d.want("a.txt", "three\n")
@@ -391,7 +397,7 @@ func TestDataDirUnderAFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d.wantRefused("going back", d.run.RestoreTree(ctx, d.top, nil, tree))
+	d.wantRefused("going back", d.goBack(d.top, protocol.Checkpoint{TreeSHA: tree}))
 	d.git("branch", "file", d.git("commit-tree", "-m", "file", "-p", "HEAD", tree))
 	d.wantRefused("switching", d.run.Checkout(ctx, d.top, "file", false))
 }
@@ -971,7 +977,7 @@ func TestDataDirIsNotInNewWorktrees(t *testing.T) {
 	d.git("commit", "-q", "-m", "secrets")
 	d.git("branch", "with")
 	d.wantRefused("switching a worktree", d.run.Checkout(ctx, wt.Path, "with", false))
-	d.wantRefused("going back in a worktree", d.run.RestoreTree(ctx, wt.Path, nil, "with"))
+	d.wantRefused("going back in a worktree", d.goBack(wt.Path, protocol.Checkpoint{TreeSHA: "with"}))
 	// One from before may be switched away, and its snapshots haven't got them.
 	old := filepath.Join(t.TempDir(), "old")
 	d.git("branch", "with2")

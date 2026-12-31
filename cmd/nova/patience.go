@@ -28,7 +28,7 @@ func callPatience(method string, params any) time.Duration {
 	case protocol.MethodProjectClone, protocol.MethodProjectCreate, protocol.MethodProjectSetFolder, protocol.MethodProjectSetupRun,
 		protocol.MethodProjectFindCheckout, protocol.MethodProjectBrowseDirs,
 		protocol.MethodGitCheckout, protocol.MethodGitCommit, protocol.MethodGitCommitFiles, protocol.MethodGitPush, protocol.MethodGitDiff,
-		protocol.MethodThreadFork, protocol.MethodThreadRollback, protocol.MethodThreadMoveHost, protocol.MethodThreadCompact,
+		protocol.MethodThreadFork, protocol.MethodThreadRollback, protocol.MethodThreadRollbackPreview, protocol.MethodThreadRollbackUndo, protocol.MethodThreadMoveHost, protocol.MethodThreadCompact,
 		protocol.MethodThreadArchive, protocol.MethodThreadDelete, protocol.MethodThreadDeletePreview,
 		protocol.MethodWorktreeArchive, protocol.MethodWorktreeRestore, protocol.MethodWorktreeDelete, protocol.MethodWorktreeDeletePreview, protocol.MethodWorktreeInstallRift,
 		protocol.MethodHostAdd, protocol.MethodHostConnect, protocol.MethodHostTest,
