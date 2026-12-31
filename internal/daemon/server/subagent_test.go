@@ -185,25 +185,47 @@ func TestSubagentStopNamesWhatItStopped(t *testing.T) {
 	}
 }
 
-// One that the hub knows to have ended isn't stopped again, and the answer doesn't
-// say that it was, also if it is gone from its machine by then.
+// One that has ended isn't stopped again, and the answer doesn't say that it was,
+// whether the hub has heard of its end or not, and also if it is gone by then.
 func TestSubagentStopLeavesOutWhatHasEnded(t *testing.T) {
 	t.Parallel()
-	ctx := t.Context()
-	hub, _, cli, remote, parent, ids := subagentsOnTwo(t, 2)
-	if _, err := remote.ThreadStop(ctx, protocol.ThreadStopParams{ThreadID: ids[1]}); err != nil {
-		t.Fatal(err)
-	}
-	eventually(t, 8*time.Second, func() bool {
-		th, err := hub.Store().GetThread(ctx, ids[1])
-		return err == nil && th.Subagent.Status == protocol.SubagentStatusIdle
-	}, "the hub doesn't hear that it ended")
-	if _, err := remote.ThreadDelete(ctx, ids[1]); err != nil {
-		t.Fatal(err)
-	}
-	res, err := cli.SubagentStop(ctx, protocol.SubagentStopParams{ParentThreadID: parent, Refs: ids})
-	if err != nil || res.Count != 1 || !slices.Equal(res.Stopped, ids[:1]) {
-		t.Errorf("got %+v, %v, want only %s", res, err, ids[0])
+	for name, c := range map[string]struct{ unheard, gone bool }{"heard": {}, "heard, gone": {gone: true}, "unheard": {unheard: true}} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			hub, _, cli, remote, parent, ids := subagentsOnTwo(t, 2)
+			if _, err := remote.ThreadStop(ctx, protocol.ThreadStopParams{ThreadID: ids[1]}); err != nil {
+				t.Fatal(err)
+			}
+			status := func() protocol.SubagentStatus {
+				th, err := hub.Store().GetThread(ctx, ids[1])
+				if err != nil {
+					t.Fatal(err)
+				}
+				return th.Subagent.Status
+			}
+			eventually(t, 8*time.Second, func() bool { return status() == protocol.SubagentStatusIdle }, "the hub doesn't hear that it ended")
+			if c.unheard { // As it was before. The hub no longer asks for news of it.
+				if _, err := hub.Store().WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE subagent_peers SET summary_json = json_set(summary_json, '$.status', 'working') WHERE thread_id = ?`, Args: []any{ids[1]}}}); err != nil {
+					t.Fatal(err)
+				}
+				if got := status(); got != protocol.SubagentStatusWorking {
+					t.Fatalf("the hub has it as %s", got)
+				}
+			}
+			if c.gone {
+				if _, err := remote.ThreadDelete(ctx, ids[1]); err != nil {
+					t.Fatal(err)
+				}
+			}
+			res, err := cli.SubagentStop(ctx, protocol.SubagentStopParams{ParentThreadID: parent, Refs: ids})
+			if err != nil || res.Count != 1 || !slices.Equal(res.Stopped, ids[:1]) {
+				t.Errorf("got %+v, %v, want only %s", res, err, ids[0])
+			}
+			if got := status(); got != protocol.SubagentStatusIdle {
+				t.Errorf("the hub has it as %s after that", got)
+			}
+		})
 	}
 }
 
