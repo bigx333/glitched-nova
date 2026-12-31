@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"glitched-nova/internal/protocol"
@@ -56,21 +57,27 @@ func WhoHasPort(port int, exec func(protocol.SandboxExecParams) (protocol.Sandbo
 // nothing about novad.
 var ErrNoAnswer = errors.New("no answer in the sandbox")
 
+// noAnswerCodes are the ways in which curl and wget end if they asked: refused, an HTTP
+// error, a timeout, and a connection that ended without an answer. For wget, 4 is the
+// network and 8 an HTTP error. Others are about the program or its configuration.
+var noAnswerCodes = []int{7, 22, 28, 52, 56, 4, 8}
+
 // AskNovad asks a novad in its sandbox how it is, also if it can't be reached from
 // outside. A proxy that the sandbox uses must not get the question.
 func AskNovad(port int, exec func(protocol.SandboxExecParams) (protocol.SandboxExecResult, error)) (health protocol.HealthStatus, err error) {
 	res, err := exec(protocol.SandboxExecParams{
 		TimeoutSeconds: 10,
-		Command:        fmt.Sprintf(`curl -fsS -m 4 --noproxy '*' http://127.0.0.1:%[1]d/healthz 2>/dev/null || no_proxy=127.0.0.1 wget -qO- -T 4 -t 1 http://127.0.0.1:%[1]d/healthz || `+
-			`{ command -v curl || command -v wget || exit 127; exit 1; } >/dev/null`, port),
+		Command: fmt.Sprintf(`curl -fsS -m 4 --noproxy '*' http://127.0.0.1:%[1]d/healthz 2>/dev/null; c=$?; case $c in 0|7|22|28|52|56) exit $c;; esac; `+
+			`no_proxy=127.0.0.1 wget -qO- -T 4 -t 1 http://127.0.0.1:%[1]d/healthz`, port),
 	})
 	if err != nil {
 		return health, err
 	}
-	if res.TimedOut || res.ExitCode == 127 {
+	switch {
+	case !res.TimedOut && slices.Contains(noAnswerCodes, res.ExitCode):
+		return health, fmt.Errorf("%w (exit %d)", ErrNoAnswer, res.ExitCode)
+	case res.TimedOut || res.ExitCode != 0:
 		return health, fmt.Errorf("novad can't be asked in the sandbox (exit %d): %s", res.ExitCode, strings.TrimSpace(res.Stderr))
-	} else if res.ExitCode != 0 {
-		return health, fmt.Errorf("%w (exit %d): %s", ErrNoAnswer, res.ExitCode, strings.TrimSpace(res.Stderr))
 	}
 	if err = json.Unmarshal([]byte(res.Stdout), &health); err == nil && health.PID == 0 {
 		err = errors.New("the answer in the sandbox isn't novad's")

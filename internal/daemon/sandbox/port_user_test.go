@@ -296,6 +296,13 @@ func TestOnlyAskedNovadGivesNoAnswer(t *testing.T) {
 	if _, err := ask(map[string]string{"PATH": "/nowhere"}); err == nil || errors.Is(err, ErrNoAnswer) {
 		t.Errorf("without a program to ask: %v", err)
 	}
+	home := t.TempDir()
+	if err := os.WriteFile(filepath.Join(home, ".curlrc"), []byte("interface = nosuchif0\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ask(map[string]string{"PATH": curlOnly(t), "HOME": home}); err == nil || errors.Is(err, ErrNoAnswer) {
+		t.Errorf("with a configuration that stops curl: %v", err)
+	}
 	if _, err := ask(nil); !errors.Is(err, ErrNoAnswer) {
 		t.Errorf("one that hangs: %v", err)
 	}
@@ -305,4 +312,17 @@ func TestOnlyAskedNovadGivesNoAnswer(t *testing.T) {
 	if health, err := ask(map[string]string{"http_proxy": "http://127.0.0.1:1"}); err != nil || !health.Ready {
 		t.Errorf("with a proxy: %+v, %v", health, err)
 	}
+}
+
+// curlOnly returns a PATH with curl and without wget.
+func curlOnly(t *testing.T) string {
+	curl, err := exec.LookPath("curl")
+	if err != nil {
+		t.Skip(err)
+	}
+	dir := t.TempDir()
+	if err := os.Symlink(curl, filepath.Join(dir, "curl")); err != nil {
+		t.Fatal(err)
+	}
+	return dir
 }
