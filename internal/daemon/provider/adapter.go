@@ -400,6 +400,9 @@ type RuntimeRequestEvent struct {
 	// Edits are what it wants to change in files. The engine makes the
 	// request's Files of them, once the secrets in them are hidden.
 	Edits []FileEdit `json:"-"`
+	// Input is the JSON that the request was made of, if the agent may have cut
+	// texts in it. The engine looks for the beginnings of secrets there.
+	Input json.RawMessage `json:"-"`
 }
 
 // canceledRequestEvent tells that the agent took a request back.

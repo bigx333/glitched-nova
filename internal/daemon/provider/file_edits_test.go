@@ -75,6 +75,9 @@ func TestFileEdits(t *testing.T) {
 	for _, ev := range drainEvents(acpS.events) {
 		if ev.RuntimeRequest != nil {
 			acp = ev.RuntimeRequest.Edits
+			if in := string(ev.RuntimeRequest.Input); !strings.Contains(in, `"newText":"x\n"`) || !strings.Contains(in, `"toolCallId":"c"`) {
+				t.Errorf("the request was made of more than %s", in)
+			}
 		}
 	}
 	const approve = `{"id":1,"method":"item/fileChange/requestApproval","params":{"threadId":"own","turnId":"t","itemId":"i"}}`

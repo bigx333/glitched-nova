@@ -2523,10 +2523,11 @@ func (s *acpSession) handleServerRequest(rawID json.RawMessage, method string, p
 		CreatedAt:   time.Now().UTC(),
 	}
 
-	content := p.ToolCall.Content
+	content, input := p.ToolCall.Content, append(json.RawMessage(nil), params...)
 	s.stateMu.Lock()
 	if item := s.openItems[strings.TrimSpace(p.ToolCall.ToolCallID)]; item != nil && !given(content) {
 		content = item.Content // The request can name the call only.
+		input, _ = json.Marshal([]json.RawMessage{params, content})
 	}
 	s.serverRequests[reqID] = &acpPendingRequest{
 		ReqID:   reqID,
@@ -2539,7 +2540,7 @@ func (s *acpSession) handleServerRequest(rawID json.RawMessage, method string, p
 	s.emit(AgentEvent{
 		Kind:           EventRuntimeRequest,
 		Raw:            append(json.RawMessage(nil), rawLine...),
-		RuntimeRequest: &RuntimeRequestEvent{Request: rtReq, Edits: acpFileEdits(content, s.req.Cwd)},
+		RuntimeRequest: &RuntimeRequestEvent{Request: rtReq, Edits: acpFileEdits(content, s.req.Cwd), Input: input},
 	})
 }
 

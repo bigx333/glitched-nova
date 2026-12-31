@@ -2,7 +2,6 @@ package orchestrator
 
 import (
 	"encoding/json"
-	"reflect"
 	"strings"
 	"testing"
 
@@ -46,7 +45,7 @@ func TestRequestedFiles(t *testing.T) {
 		{Path: "same", Status: "modified", Spans: []textdiff.Span{{OldLine: 1, NewLine: 1, Old: "a\n", New: "a\n"}}},
 		{Path: "long", Status: "added", Spans: []textdiff.Span{{OldLine: 1, NewLine: 1, New: long}}},
 		{Path: "after", Status: "added", Spans: []textdiff.Span{{OldLine: 1, NewLine: 1, New: "x\n"}}},
-	}, map[string]string{"KEY": strings.ReplaceAll(key, "\n", "\r\n")}, false)
+	}, map[string]string{"KEY": strings.ReplaceAll(key, "\n", "\r\n")})
 	if f := got[0]; f.Patch != "@@ -1,4 +1,4 @@\n-a\n+b\n [KEY]\n [KEY]\n [KEY]\n" || !f.Partial || !strings.Contains(f.Note, "Secrets are hidden") {
 		t.Errorf("with a secret: %+v", f)
 	}
@@ -64,35 +63,34 @@ func TestRequestedFiles(t *testing.T) {
 	}
 }
 
-// An agent may cut a command that it asks for, in the middle of a secret.
+// An agent may cut a command that it asks for, in the middle of a secret. What
+// its adapter made of the request then has the part of it anywhere.
 func TestCutRequestHasNoPartOfASecret(t *testing.T) {
 	vals := map[string]string{"KEY": "made_up_answer", "WITHIN": "up_answe"}
 	const cut = "login made_up_an"
-	for name, tc := range map[string]struct{ in, want protocol.RuntimeRequest }{
-		"command":       {protocol.RuntimeRequest{Title: cut, ToolName: cut, Command: cut, Description: cut + "..."}, protocol.RuntimeRequest{Title: "login [KEY]", ToolName: "login [KEY]", Command: "login [KEY]", Description: "login [KEY]..."}},
-		"other secret":  {protocol.RuntimeRequest{Command: "login made_up_answe"}, protocol.RuntimeRequest{Command: "login [KEY]"}},
-		"JSON":          {protocol.RuntimeRequest{Title: "x", Description: `{"x":"` + cut + `","y":1}`}, protocol.RuntimeRequest{Title: "x"}},
-		"cut JSON":      {protocol.RuntimeRequest{Title: "x", Description: `{"x":"` + cut + `","y":"abc...`}, protocol.RuntimeRequest{Title: "x"}},
-		"JSON in JSON":  {protocol.RuntimeRequest{Title: "x", Description: `{"x":"{\"z\":\"` + cut + `\"}","y":"abc...`}, protocol.RuntimeRequest{Title: "x"}},
-		"path":          {protocol.RuntimeRequest{TargetPath: "/a, /made_up_an"}, protocol.RuntimeRequest{TargetPath: "/a, /[KEY]"}},
-		"first path":    {protocol.RuntimeRequest{TargetPath: "/made_up_an, /a"}, protocol.RuntimeRequest{}},
-		"nothing in it": {protocol.RuntimeRequest{Title: "ls", Command: "ls", Description: `{"x":"made"}`, TargetPath: "/a, /b"}, protocol.RuntimeRequest{Title: "ls", Command: "ls", Description: `{"x":"made"}`, TargetPath: "/a, /b"}},
-	} {
-		tc.in.RawInput, tc.want.RawInput = true, true
-		ev := redactAgentEvent(provider.AgentEvent{Raw: json.RawMessage(`{"command":"` + cut + `"}`), RuntimeRequest: &provider.RuntimeRequestEvent{
-			Request: tc.in,
-			Edits:   []provider.FileEdit{{Path: "f", Status: "added", Spans: []textdiff.Span{{OldLine: 1, NewLine: 1, New: "a\n" + cut}}}},
+	redacted := func(input string, req protocol.RuntimeRequest) (protocol.RuntimeRequest, string) {
+		ev := redactAgentEvent(provider.AgentEvent{Raw: json.RawMessage(input), RuntimeRequest: &provider.RuntimeRequestEvent{
+			Request: req, Input: json.RawMessage(input),
+			Edits: []provider.FileEdit{{Path: "made_up_an", Status: "added", Spans: []textdiff.Span{{OldLine: 1, NewLine: 1, New: "made_up_an\nx\n"}}}},
 		}}, vals)
-		got := ev.RuntimeRequest.Request
-		if len(got.Files) != 1 || !strings.Contains(got.Files[0].Patch, "+login [KEY]") || !got.Files[0].Partial {
-			t.Errorf("%s: files %+v", name, got.Files)
+		all, err := json.Marshal(ev)
+		if err != nil {
+			t.Fatal(err)
 		}
-		got.Files = nil
-		if !reflect.DeepEqual(got, tc.want) {
-			t.Errorf("%s: %+v", name, got)
-		}
-		if ev.Raw != nil {
-			t.Errorf("%s: raw %s", name, ev.Raw)
-		}
+		return ev.RuntimeRequest.Request, string(all)
+	}
+	got, all := redacted(`{"toolCall":{"rawInput":{"command":"`+cut+`","n":1}}}`, protocol.RuntimeRequest{
+		Title: cut, ToolName: cut, Command: cut, Description: `{"x":"` + cut + `","y":"...`, TargetPath: "/made_up_an, /a", RawInput: true,
+	})
+	if strings.Contains(all, "made") || got.Title != "login [KEY]" || got.Command != "login [KEY]" || got.Reason == "" || got.Files != nil || !got.RawInput {
+		t.Errorf("cut: %s", all)
+	}
+	if got, _ := redacted(`{"command":"login made_up_answe"}`, protocol.RuntimeRequest{Command: "login made_up_answe"}); got.Command != "login [KEY]" {
+		t.Errorf("with another secret within: %q", got.Command)
+	}
+	// Here the adapter cut the description, and the agent nothing.
+	got, _ = redacted(`{"command":"login made_up_answer now"}`, protocol.RuntimeRequest{Command: "login made_up_answer now", Description: cut + "...", TargetPath: "/a"})
+	if got.Command != "login [KEY] now" || got.Description != "login [KEY]..." || got.TargetPath != "/a" || len(got.Files) != 1 || got.Reason != "" {
+		t.Errorf("not cut: %+v", got)
 	}
 }
