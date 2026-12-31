@@ -160,8 +160,12 @@ func (s *AppState) saveSidebarOrder(was []string, failed func(error)) {
 		case s.hubPrefs != nil: // it is no change made here any more
 			s.hubPrefs.SidebarThreadOrder = order
 		}
-		if b, ok := s.Backend.(interface{ RefreshPreferences() }); ok {
-			b.RefreshPreferences()
-		}
+		s.refreshPreferences()
 	})
+}
+
+func (s *AppState) refreshPreferences() {
+	if b, ok := s.Backend.(interface{ RefreshPreferences() }); ok {
+		b.RefreshPreferences()
+	}
 }

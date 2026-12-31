@@ -162,6 +162,22 @@ func boatThread(project, branch string) *protocol.ThreadCreateParams {
 	}
 }
 
+func TestLaunchUsesHubSandboxSize(t *testing.T) {
+	f := newLaunchFixture(t)
+	close(f.adapter.gate)
+	if _, err := f.client(t).SettingsUpdate(t.Context(), protocol.SettingsUpdateParams{Patch: []byte(`{"sandboxDefaultSizes":{"boat":"small"}}`)}); err != nil {
+		t.Fatal(err)
+	}
+	cli := f.client(t)
+	l := startLaunch(t, cli, protocol.LaunchStartParams{ID: "sized", Thread: boatThread(f.project(t, cli).ID, "")})
+	waitLaunch(t, cli, l.ID, protocol.LaunchDone)
+	f.adapter.mu.Lock()
+	defer f.adapter.mu.Unlock()
+	if got := f.adapter.lastCreateParams.Size; got != "small" {
+		t.Fatalf("launched size = %q, want small", got)
+	}
+}
+
 // The client that asked for the launch leaves while the VM is being made. It
 // asked twice, as it would after losing the first reply.
 func TestLaunchFinishesWithoutItsClient(t *testing.T) {
