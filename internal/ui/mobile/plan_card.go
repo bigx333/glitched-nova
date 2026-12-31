@@ -61,7 +61,7 @@ func renderPlanCard(st *state.AppState, s *Shell, threadID, key, itemID string) 
 func renderPlanAnswer(st *state.AppState, req protocol.RuntimeRequest) {
 	key, changes, guard := req.Key(), chat.PlanChanges(st, req), newCardGuard()
 	ui.Column().Key("m-plan-answer-"+key).Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(10)).Children(func() {
-		textBox("m-plan-changes-"+key, changes, chat.PlanChangesHint, chat.PlanAskChanges, 2, 6).
+		textBox("m-plan-changes-"+key, changes, chat.PlanChangesHint, chat.PlanChangesName, 2, 6).
 			Style(mygostyle.Background(func() mygostyle.Color { return theme.Current().Panel }))
 		ui.DynamicOn(func() string { return chat.PlanAction(changes) }, func(action string) {
 			guard(Button("m-plan-go-"+key, ButtonSpec{Variant: ButtonPrimary, Label: action}), func() {

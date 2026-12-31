@@ -16,6 +16,7 @@ const (
 	PlanCarryOut    = "Carry out plan"
 	PlanAskChanges  = "Ask for changes"
 	PlanChangesHint = "What should change? Leave empty to carry out the plan as it is"
+	PlanChangesName = "Changes to the plan" // the field's accessible name
 	PlanYouAsked    = "You asked for changes"
 )
 

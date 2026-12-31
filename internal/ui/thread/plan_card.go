@@ -61,7 +61,7 @@ func renderPlanCard(st *state.AppState, ts *chatViewState, threadID, key, itemID
 func renderPlanAnswer(st *state.AppState, req protocol.RuntimeRequest) {
 	key, changes := req.Key(), chat.PlanChanges(st, req)
 	ui.Column().Key("plan-answer-"+key).Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(theme.Space8)).Children(func() {
-		field := ui.TextArea(changes).Lines(2, 8).Placeholder(chat.PlanChangesHint).Label(chat.PlanAskChanges)
+		field := ui.TextArea(changes).Lines(2, 8).Placeholder(chat.PlanChangesHint).Label(chat.PlanChangesName)
 		theme.Body.Apply(theme.FieldFrame(field.Key("plan-changes-"+key), theme.Palette{}, theme.SizeDefault)).
 			Style(mygostyle.Width(mygostyle.Fill), mygostyle.Height(mygostyle.Auto), mygostyle.Padding(theme.Space8, theme.Space12))
 		ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Justify(mygostyle.End)).Children(func() {
