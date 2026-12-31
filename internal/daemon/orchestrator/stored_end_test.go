@@ -632,39 +632,213 @@ func TestLiveSubagentTeardownWaitsForTurnEnd(t *testing.T) {
 	}
 }
 
-func TestSubagentTeardownSaysThatItsEndIsNotStored(t *testing.T) {
-	ctx := t.Context()
-	e, st, _ := newMockEngine(t, provider.MockTurnScript{TextChunks: []string{"Working."}, WaitUntilStopped: true})
-	root, err := st.CreateThread(ctx, protocol.ThreadCreateParams{Title: "root", WorktreePath: t.TempDir(), ProviderID: provider.MockDriverID, PermissionMode: protocol.PermissionFullAccess})
+// workingChild is a subagent whose turn goes on until it is stopped.
+func workingChild(t *testing.T) (*Engine, *activeSession, *provider.MockSession, protocol.SubagentResult, string) {
+	t.Helper()
+	e, st, mock := newMockEngine(t, provider.MockTurnScript{WaitUntilStopped: true})
+	root, err := st.CreateThread(t.Context(), protocol.ThreadCreateParams{Title: "root", WorktreePath: t.TempDir(), ProviderID: provider.MockDriverID, PermissionMode: protocol.PermissionFullAccess})
 	if err != nil {
 		t.Fatal(err)
 	}
 	child := sharedChild(t, e, root.ID)
+	waitUntil(t, 3*time.Second, func() bool { return len(mock.Sessions()) == 1 && len(mock.Sessions()[0].SentTurns()) == 1 }, "the turn didn't start")
+	return e, sessionFor(t, e, child.Thread.ID), mock.Sessions()[0], child, root.ID
+}
+
+func wantNotStored(t *testing.T, what string, err error) {
+	t.Helper()
+	var refused *protocol.RPCError
+	if !errors.As(err, &refused) || !refused.Retryable {
+		t.Errorf("%s: %v, want that the end isn't stored yet", what, err)
+	}
+}
+
+func TestSubagentTeardownSaysThatItsEndIsNotStored(t *testing.T) {
+	e, _, _, child, root := workingChild(t)
 	id := child.Thread.ID
-	waitUntil(t, 3*time.Second, func() bool { return streamedText(e, id) == "Working." }, "child did not stream")
 	stop := func(ctx context.Context) error {
-		_, err := e.StopSubagents(ctx, protocol.SubagentStopParams{ParentThreadID: root.ID, Ref: id, Teardown: true})
+		_, err := e.StopSubagents(ctx, protocol.SubagentStopParams{ParentThreadID: root, Ref: id, Teardown: true})
 		return err
 	}
+	short := func(do func(context.Context) error) error {
+		ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+		defer cancel()
+		return do(ctx)
+	}
+	again := func(ctx context.Context) error {
+		return e.StopThread(ctx, "same", protocol.ThreadStopParams{ThreadID: id, Teardown: true})
+	}
 
-	free := failStatement(t, st, runEndInsert)
-	// The second one finds no session any more, but the end is still to be stored.
-	for range 2 {
-		short, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
-		var refused *protocol.RPCError
-		if err := stop(short); !errors.As(err, &refused) || !refused.Retryable {
-			t.Errorf("a teardown whose end isn't stored says %v", err)
-		}
-		cancel()
-		if th, err := st.GetThread(ctx, id); err != nil || th.Subagent.Status != protocol.SubagentStatusWorking {
-			t.Errorf("the child is %+v, %v", th.Subagent, err)
-		}
+	free := failStatement(t, e.store, runEndInsert)
+	wantNotStored(t, "first", short(stop))
+	wantNotStored(t, "second, without a session", short(stop))
+	wantNotStored(t, "with a command ID", short(again))
+	wantNotStored(t, "the same command", short(again))
+	if th, err := e.store.GetThread(t.Context(), id); err != nil || th.Subagent.Status != protocol.SubagentStatusWorking {
+		t.Errorf("the child is %+v, %v", th.Subagent, err)
 	}
 	free()
-	if err := stop(ctx); err != nil {
-		t.Error(err)
+	for _, do := range []func(context.Context) error{again, stop} {
+		if err := do(t.Context()); err != nil {
+			t.Error(err)
+		}
 	}
-	if th, err := st.GetThread(ctx, id); err != nil || th.Subagent.Status != protocol.SubagentStatusIdle {
+	if th, err := e.store.GetThread(t.Context(), id); err != nil || th.Subagent.Status != protocol.SubagentStatusIdle {
 		t.Errorf("after the last teardown the child is %+v, %v", th.Subagent, err)
 	}
+}
+
+func TestSubagentTeardownHasALimit(t *testing.T) {
+	e, _, _, child, _ := workingChild(t)
+	e.lastTextLimit = 300 * time.Millisecond
+	free := failStatement(t, e.store, runEndInsert)
+	began := time.Now()
+	wantNotStored(t, "at the limit", e.StopThread(t.Context(), "", protocol.ThreadStopParams{ThreadID: child.Thread.ID, Teardown: true}))
+	if took := time.Since(began); took > 3*time.Second {
+		t.Errorf("took %s", took)
+	}
+	time.Sleep(time.Second) // Nobody else would end the run, so it is still tried.
+	free()
+	waitUntil(t, 5*time.Second, func() bool {
+		run, err := e.store.GetRun(t.Context(), child.RunID)
+		return err == nil && run.Status == protocol.RunStatusInterrupted
+	}, "the end was given up")
+	if got := storedEnds(t, e, child.Thread.ID); got != "turn_end, run_end" {
+		t.Errorf("the event log has %q", got)
+	}
+}
+
+// storedEnds are the ends of turns and runs in the event log.
+func storedEnds(t *testing.T, e *Engine, threadID string) string {
+	t.Helper()
+	events, _, err := e.store.EventSink().ListEventsAfter(t.Context(), threadID, 0, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ends []string
+	for _, event := range events {
+		if ev, _ := StoredEventToRealtime(event); ev.Delta != nil && (ev.Delta.TurnEnd != nil || ev.Delta.RunEnd != nil) {
+			ends = append(ends, string(ev.Delta.Kind))
+		}
+	}
+	return strings.Join(ends, ", ")
+}
+
+// It retries slowly by then.
+func TestDaemonEndsWhileAnEndIsRetried(t *testing.T) {
+	e, _, sess, child, _ := workingChild(t)
+	e.lastTextLimit = 300 * time.Millisecond
+	free := failStatement(t, e.store, runEndInsert)
+	sess.Emit(turnEndEvent(nil))
+	time.Sleep(6 * time.Second) // The next attempt is 3.5 s away.
+	if err := e.StopThread(t.Context(), "", protocol.ThreadStopParams{ThreadID: child.Thread.ID}); err != nil {
+		t.Error(err)
+	}
+	began := time.Now()
+	if err := e.Shutdown(context.Background()); err != nil || time.Since(began) > 2*time.Second {
+		t.Errorf("the daemon took %s to end, %v", time.Since(began), err)
+	}
+	free()
+	next := newCardEngine(t, e.store, provider.NewMockAdapter())
+	if _, err := next.RecoverOnBoot(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if run, err := e.store.GetRun(t.Context(), child.RunID); err != nil || run.Status != protocol.RunStatusInterrupted {
+		t.Errorf("after the restart the run is %s, %v", run.Status, err)
+	}
+}
+
+// The thread has no active run then.
+func TestSubagentTeardownWaitsForARunWithBackgroundWork(t *testing.T) {
+	e, as, sess, child, _ := workingChild(t)
+	e.backgroundWorkChanged(as, []provider.BackgroundWork{{Started: time.Now()}})
+	sess.Emit(turnEndEvent(nil))
+	waitUntil(t, 5*time.Second, func() bool {
+		th, err := e.store.GetThread(t.Context(), child.Thread.ID)
+		return err == nil && th.ActiveRunID == "" && th.Status == protocol.ThreadStatusBackground
+	}, "the run doesn't wait for its work")
+	stop := func(ctx context.Context) error {
+		return e.StopThread(ctx, "", protocol.ThreadStopParams{ThreadID: child.Thread.ID, Teardown: true})
+	}
+
+	free := failStatement(t, e.store, runEndInsert)
+	short, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+	defer cancel()
+	wantNotStored(t, "background work", stop(short))
+	free()
+	waitUntil(t, 5*time.Second, func() bool {
+		run, err := e.store.GetRun(t.Context(), child.RunID)
+		return err == nil && run.Status == protocol.RunStatusInterrupted
+	}, "the run didn't end")
+}
+
+// A second stop must not end the run by itself while the first one's session is
+// still about to: the end of the turn would be missing.
+func TestSecondTeardownLeavesTheEndToTheSession(t *testing.T) {
+	e, _, _, child, _ := workingChild(t)
+	id := child.Thread.ID
+	stop := func() chan error {
+		done := make(chan error, 1)
+		go func() {
+			done <- e.StopThread(context.Background(), "", protocol.ThreadStopParams{ThreadID: id, Teardown: true})
+		}()
+		return done
+	}
+	e.unstoredMu.Lock() // The session needs it to store the end.
+	release := sync.OnceFunc(e.unstoredMu.Unlock)
+	defer release()
+	first := stop()
+	waitUntil(t, 3*time.Second, func() bool { return e.session(id) == nil }, "the session wasn't removed")
+	second := stop()
+	time.Sleep(200 * time.Millisecond)
+	if e.retryingEnd(id) {
+		t.Error("the end was tried before")
+	}
+	release()
+	for _, done := range []chan error{first, second} {
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	}
+	if got := storedEnds(t, e, id); got != "turn_end, run_end" {
+		t.Errorf("the event log has %q", got)
+	}
+}
+
+func TestDeletedThreadsEndIsNotRetried(t *testing.T) {
+	e, _, _, child, _ := workingChild(t)
+	e.lastTextLimit = 300 * time.Millisecond
+	id := child.Thread.ID
+	defer failStatement(t, e.store, runEndInsert)()
+	wantNotStored(t, "teardown", e.StopThread(t.Context(), "", protocol.ThreadStopParams{ThreadID: id, Teardown: true}))
+	if err := e.turnStored(id); err == nil || !strings.Contains(err.Error(), "isn't saved yet") {
+		t.Errorf("a rollback is told %v", err)
+	}
+	if err := e.DeleteThreadRecord(t.Context(), id, func([]protocol.WorkLoss) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, 5*time.Second, func() bool { return !e.retryingEnd(id) }, "the end of a deleted thread is still tried")
+}
+
+// It holds the thread's lock, which nobody else could take then.
+func TestInterruptHasALimitWhileAnEndIsRetried(t *testing.T) {
+	e, _, _, child, _ := workingChild(t)
+	e.settleLimit, e.lastTextLimit = 300*time.Millisecond, 300*time.Millisecond
+	free := failStatement(t, e.store, runEndInsert)
+	began, done := time.Now(), make(chan error, 1)
+	go func() {
+		defer e.threadLocks.Lock(child.Thread.ID)()
+		done <- e.interruptAndAwaitSettleLocked(context.Background(), child.Thread)
+	}()
+	select {
+	case err := <-done:
+		wantNotStored(t, "interrupt", err)
+	case <-time.After(5 * time.Second):
+		t.Errorf("it still waits after %s", time.Since(began))
+	}
+	free()
+	waitUntil(t, 5*time.Second, func() bool {
+		run, err := e.store.GetRun(t.Context(), child.RunID)
+		return err == nil && run.Status == protocol.RunStatusInterrupted
+	}, "the end was given up")
 }
