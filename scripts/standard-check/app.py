@@ -261,8 +261,8 @@ def got():
     return [json.loads(l) for l in LOG.read_text().splitlines() if '"type":"user"' in l]
 
 
-def start_phone():
-    """Starts the hub without a window and the phone app beside it, and pairs them."""
+def start_phone(port=0):
+    """Starts the hub without a window and the phone app beside it, and pairs them, through a Wire at port if given."""
     import json
     if not any(f"daemon --data-dir {DATA}" in l for l in sh("ps", "-eo", "args").splitlines()):
         with open(RUN / "daemon.log", "a") as f:
@@ -272,13 +272,15 @@ def start_phone():
     SOCK.unlink(missing_ok=True)
     (RUN / "rt2").mkdir(mode=0o700, exist_ok=True)
     (RUN / "phone").mkdir(exist_ok=True)
-    env = ENV | {"NOVA_HUB_URL": pair["localAddress"], "NOVA_HUB_PAIR": pair["code"], "XDG_RUNTIME_DIR": str(RUN / "rt2")}
+    wire = port and Wire(port, int(pair["localAddress"].rsplit(":", 1)[1]))
+    env = ENV | {"NOVA_HUB_URL": f"http://127.0.0.1:{port}" if port else pair["localAddress"], "NOVA_HUB_PAIR": pair["code"], "XDG_RUNTIME_DIR": str(RUN / "rt2")}
     with open(RUN / "phone.log", "a") as f:
         subprocess.Popen([PHONEBIN, str(RUN / "phone")], env=env, stdin=subprocess.DEVNULL, stdout=f, stderr=f, start_new_session=True)
     time.sleep(3)
     ui("open", "--socket", SOCK)
     tap('"Connect"')
     time.sleep(2)
+    return wire
 
 
 def tap(pattern, wait=0.5):

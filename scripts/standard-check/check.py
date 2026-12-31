@@ -235,6 +235,10 @@ def more_rows():
     new("sc:longtool other", 2); put("the other way"); key("ctrl+shift+Return"); time.sleep(0.8); s = snap(); shot("other-way")
     row_("COMP-16", "Queued follow-ups" in s and running(), "Ctrl+Shift+Enter queues while Enter steers")
     put("a draft"); n = len(got()); press(find('"Stop"')); time.sleep(1)
+    key("ctrl+comma"); time.sleep(1); press("ssec-models"); time.sleep(0.6); hit(r'\[radio\] "New line"'); time.sleep(0.5)
+    new("sc:x swap", 0.5, send=False); key("shift+Return"); time.sleep(2); sent = header(); put("one"); key("Return"); typ("two"); time.sleep(0.3)
+    row_("COMP-05 (setting)", sent == "sc:x swap" and "\\n" in field(), f"Shift+Enter sent {sent!r}, Enter gave {field()!r}"); put("")
+    key("ctrl+comma"); time.sleep(1); press("ssec-models"); time.sleep(0.6); hit(r'\[radio\] "Send'); time.sleep(0.5)
     new("sc:x paste", 1.5); big = "".join(f"line {i} of a big log\n" for i in range(3000)); n = len(got())
     subprocess.run(["xclip", "-selection", "clipboard", "-i"], input=big, text=True, env=ENV, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     put("look: "); key("ctrl+v"); key("Return"); time.sleep(4); last = str(got()[-1]) if len(got()) > n else ""; shot("paste-sent")
@@ -367,7 +371,7 @@ def restart_rows():
 
 def popen(title, wait=0.9):
     if not find("mobile-inbox-search"):
-        press(find(r'\[button\] "Back')); time.sleep(0.5)
+        press(find(r'\[button\] "Back') or find('"Inbox')); time.sleep(0.5)
     ui("fill", "key=mobile-inbox-search", title); time.sleep(0.6)
     press(find(rf'"{re.escape(title)}, .*key=row-')); time.sleep(wait)
 
@@ -396,7 +400,38 @@ def phone_rows():
     press(find("mobile-access-pill")); time.sleep(0.6); row_("PERM-15 (picker)", "Plan mode" in snap(), "plan mode in the access sheet"); shot("phone-access"); click(190, 90)
 
 
-GROUPS = dict(chat=chat_rows, scroll=scroll_rows, composer=composer_rows, queue=queue_rows, cards=cards_rows, restart=restart_rows, more=more_rows, list=list_rows, new=new_rows, diff=diff_rows, back=back_rows, conn=conn_rows, set=set_rows, phone=phone_rows)
+def phonemore_rows():
+    """Rows of the phone that were judged by hand in the first run."""
+    names = lambda p: [x[:80] for x in re.findall(r'\[(?:text|button)\] "([^"]*)"', snap()) if re.search(p, x)]
+    popen("sc:tools check"); press(find('"Thread menu"')); time.sleep(0.6); press(find('"Find in chat"')); time.sleep(0.8); typ("Cart total is wrong"); time.sleep(1.2); found = find('"1 of 1"') or '"1 of 1"' in snap(); shot("phone-find"); key("Escape"); time.sleep(0.5)
+    row_("CHAT-35", found and not find("mobile-chat-find"), f"1 of 1: {bool(found)}, then Escape")
+    popen("sc:x other"); psend("sc:slow n=9 phoneseven", 0.8); ys = [y(r'\[text\] "sc:slow n=9 phoneseven') for _ in range(4) if not time.sleep(0.6)]
+    row_("CHAT-07", ys[0] and ys[0] < 160 and len(set(ys)) == 1, f"y of the own message as the reply grows: {ys}"); time.sleep(6)
+    wheel(-6, 200, 400); time.sleep(0.8); at = lambda: next((l.split('"')[1][:24], y(re.escape(l.split('"')[1][:24]))) for l in snap("--full").splitlines() if '[text] "This is paragraph' in l and "offscreen" not in l)
+    a = at(); popen("sc:code check"); popen("sc:x other", 1.2); b = at(); row_("CHAT-02", a[0] == b[0] and abs(a[1] - b[1]) < 4, f"{a} / {b}")
+    popen("sc:longtool pause"); s = snap(); row_("COMP-14", re.search("paused", s, re.I), names("Queued|Runs next")); row_("COMP-11", re.search('"Edit[^"]*queue', s, re.I), "edit beside Send now and Cancel")
+    popen("sc:x second"); psend("sc:perm phone", 2.5); put("use npm pack instead"); press(find("perm-deny") or find('"Deny"')); time.sleep(2); row_("PERM-05", names("told.*npm pack"), names("told")); put("")
+    psend("sc:plan phone", 3); shot("phone-plan-twice"); n = len([x for x in snap().splitlines() if '"Carry out plan"' in x]); row_("PERM-16 (once)", n == 1, f"the plan stands there {n} times")
+    popen("sc:code check"); popen("sc:x second", 1.5); hit('"Carry out plan"'); time.sleep(5); row_("PERM-17", names("The work of the plan is done") and not names("Plan mode"), names("Approved|done"))
+    psend("sc:longtool search", 2); press(find(r'\[button\] "Back')); time.sleep(0.6); ui("fill", "key=mobile-inbox-search", "x second"); time.sleep(0.8); row_("LIST-08", names("x second"), "a working thread, searched from the Inbox tab"); ui("fill", "key=mobile-inbox-search", "")
+    press(find('"New (thread|chat)')); time.sleep(1.2); typ("typed"); time.sleep(0.4); row_("NEW-01", field() == "typed", repr(field())); press(find(r'\[button\] "Back')); time.sleep(0.5)
+    popen("sc:code check"); sh("wmctrl", "-ir", win(), "-e", "0,0,0,1024,800"); time.sleep(1.5); shot("phone-wide"); row_("PHONE-02 (wide)", find("mobile-inbox-search"), "the list beside the chat at 1024 points"); sh("wmctrl", "-ir", win(), "-e", "0,0,0,390,844"); time.sleep(1)
+
+
+def phoneconn_rows():
+    """The phone at a hub whose line is cut. Pairs the phone anew."""
+    for p in pids():
+        os.kill(p, signal.SIGTERM)
+    time.sleep(1.5); (RUN / "phone").rename(RUN / f"phone-{int(time.time())}")
+    wire = start_phone(27998)
+    popen("sc:code check"); put("a draft"); wire.cut(); time.sleep(3); s = snap(); shot("phone-cut")
+    row_("CONN-01", re.search("Reconnecting|[Oo]ffline|No connection", s) and field() == "a draft", str(re.findall(r'"([^"]*(?:Reconnect|ffline|onnection)[^"]*)"', s)))
+    n = len(got()); psend("sent while cut", 3); shot("phone-unsent"); print("   it says:", [x for x in re.findall(r'\[(?:text|button)\] "([^"]*)"', snap())][-8:]); wire.mend(); time.sleep(20); s = snap(); shot("phone-mended")
+    row_("CONN-02", sum("sent while cut" in str(m) for m in got()[n:]) == 1, f"messages the agent got after the return: {len(got()) - n}")
+    row_("CONN-01 (back)", not re.search("Reconnecting|[Oo]ffline", s), "the text goes once it is back")
+
+
+GROUPS = dict(chat=chat_rows, scroll=scroll_rows, composer=composer_rows, queue=queue_rows, cards=cards_rows, restart=restart_rows, more=more_rows, list=list_rows, new=new_rows, diff=diff_rows, back=back_rows, conn=conn_rows, set=set_rows, phone=phone_rows, phonemore=phonemore_rows, phoneconn=phoneconn_rows)
 
 if __name__ == "__main__":
     fresh = not DATA.exists()
@@ -404,7 +439,7 @@ if __name__ == "__main__":
         start_phone() if PHONE else start()
     if fresh:
         add_project()
-    for name in ["phone"] if PHONE else sys.argv[1:] or [g for g in GROUPS if g != "phone"]:
+    for name in sys.argv[1:] or ["phone", "phonemore", "phoneconn"] if PHONE else sys.argv[1:] or [g for g in GROUPS if not g.startswith("phone")]:
         t = time.time()
         try:
             GROUPS[name]()

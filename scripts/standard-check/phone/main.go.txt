@@ -26,9 +26,10 @@ func main() {
 		st := state.NewAppState(backend)
 		st.AwaitHubPreferences()
 		st.ActiveHub = state.HubProfileView{}
-		st.Connection = state.ConnDisconnected
+		st.SetConnection(state.ConnDisconnected)
 		sh := mobile.NewShell()
 		sh.DataDir = dataDir
+		keepUnsent(st, dataDir)
 		hubMgr := NewMobileHubManager(MobileHubManagerOptions{DataDir: dataDir, Backend: backend, State: st})
 		st.Hubs = hubMgr
 		hubMgr.LoadInitialProfiles()
@@ -40,6 +41,7 @@ func main() {
 		win := mygo.NewWindow(mygo.WindowOptions{Title: "Nova Phone", Width: 390, Height: 844, Content: ui.View(func() { mobile.RootView(st, sh) })})
 		st.AttachWindow(win)
 		visualRT.AttachWindow(win)
+		retryForUnsent(context.Background(), st, hubMgr.Reconnect, firstHubRetry)
 		go func() {
 			if err := hubMgr.Start(context.Background()); err != nil {
 				log.Print(err)

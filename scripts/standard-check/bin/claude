@@ -127,8 +127,11 @@ class Turn:
 
     def permit(self, name, inp, result, **more):
         tid = self.start(name, inp)
-        ans = self.ask(name, inp, tid, **more)
+        ans = {"behavior": "allow"} if name in ALLOWED else self.ask(name, inp, tid, **more)
         ok = ans.get("behavior") == "allow"
+        for u in ans.get("updatedPermissions") or []:
+            if u.get("type") == "addRules" and u.get("behavior") == "allow":
+                ALLOWED.update(r["toolName"] for r in u["rules"] if not r.get("ruleContent"))
         if ok:
             self.sleep(0.8)
         self.end(tid, result if ok else ans.get("message", "denied"), not ok)
@@ -136,6 +139,7 @@ class Turn:
 
 
 PENDING = {}
+ALLOWED = set()  # Tools that this session needn't ask for, as Claude Code keeps them itself. Rules for a part of a tool are left out.
 
 
 def body(m):
