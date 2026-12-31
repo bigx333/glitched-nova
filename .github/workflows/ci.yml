@@ -30,6 +30,20 @@ jobs:
           go-version-file: go.mod
           cache: true
 
+      - name: TEMPORARY diagnosis
+        run: |
+          export CGO_ENABLED=0
+          sysctl -n hw.ncpu
+          go test -race -c -o /tmp/server.test ./internal/daemon/server
+          cd internal/daemon/server
+          /tmp/server.test -test.count=25 -test.timeout=10m -test.v -test.run 'TestDeletingAThreadAsksForWhatARollbackTook|TestSkillsOfNovaCanBeRemoved' || true
+      - name: TEMPORARY time in three processes
+        if: always()
+        run: |
+          time CGO_ENABLED=0 GOFLAGS=-race NOVA_TEST_SHARDS=3 scripts/test-shards.sh ./internal/daemon/server -test.v > /tmp/shards.txt 2>&1 || true
+          grep -- '^ *--- ' /tmp/shards.txt; tail -3 /tmp/shards.txt; grep -B2 -A12 -- '--- FAIL' /tmp/shards.txt || true
+          exit 1
+
       - name: MyGo vet
         run: go tool mygo vet .
 
