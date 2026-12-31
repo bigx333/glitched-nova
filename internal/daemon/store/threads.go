@@ -2057,6 +2057,23 @@ func (s *Store) RecoverActiveRuns(ctx context.Context, reason string) ([]StoredE
 // runStopped is the error of a run that the user has stopped until it has ended.
 const runStopped = "stopped by the user"
 
+// RestThread makes a thread idle, unless it has a run that is yet to end.
+func (s *Store) RestThread(ctx context.Context, threadID string) error {
+	_, err := s.WriteTx(ctx, []sqlite.Statement{{
+		SQL: `UPDATE threads SET status = 'idle', active_run_id = '', needs_attention = 0, updated_at = ?
+			WHERE id = ? AND NOT EXISTS (SELECT 1 FROM runs WHERE id = threads.active_run_id AND status IN ('starting', 'running', 'waiting'))`,
+		Args: []any{timeToInt64(nowUTC()), threadID},
+	}})
+	return err
+}
+
+// StoppedRunsLeft reports whether a run of the thread that the user has stopped
+// has yet to end.
+func (s *Store) StoppedRunsLeft(ctx context.Context, threadID string) (bool, error) {
+	rows, err := s.readQuery(ctx, `SELECT 1 FROM runs WHERE thread_id = ? AND error = ? AND status IN ('starting', 'running', 'waiting') LIMIT 1`, threadID, runStopped)
+	return err == nil && len(rows.Values) > 0, err
+}
+
 // StopRuns notes that the user stops the thread's run, in case the daemon ends
 // before the run does. One that was cut off and has yet to go on doesn't then.
 func StopRuns(threadID string) []sqlite.Statement {
