@@ -873,6 +873,9 @@ func codexApprovalAndSandbox(mode protocol.PermissionMode) (approvalPolicy, sand
 	}
 }
 
+// AnswersQuestions implements QuestionAdapter.
+func (a *CodexAdapter) AnswersQuestions() {}
+
 // StartSession launches `codex app-server` over stdio JSON-RPC 2.0, completes
 // the `initialize` / `initialized` handshake, and starts or resumes a thread.
 func (a *CodexAdapter) StartSession(ctx context.Context, req SessionRequest, ctrl *TurnControl) (Session, error) {
@@ -1008,6 +1011,7 @@ type codexOpenItem struct {
 	Title        string
 	InputSummary string
 	TouchedPaths []string
+	Edits        []FileEdit
 	StartedAt    time.Time
 }
 
@@ -1036,6 +1040,11 @@ type codexSession struct {
 	// usageTotal is the last thread-cumulative tokenUsage.total seen;
 	// runUsage sums the per-response deltas of Codex turn usageTurnID.
 	usageTotal        *protocol.TokenUsage
+	contextTokens     int64 // in the context, as last told
+	compacting        bool
+	compactingFrom    int64 // contextTokens as a compaction began
+	compactedTo       int64 // what Codex counts in the context since then
+	compactItems      bool  // Compactions come as items, and then maybe once more in the older way.
 	usageTurnID       string
 	runUsage          protocol.TokenUsage
 	sampleCancel      context.CancelFunc
@@ -1232,6 +1241,33 @@ func (s *codexSession) hubConfig(ctx context.Context) map[string]any {
 	return config
 }
 
+// questionConfig turns off what a question could act with beside the shell, which
+// the sandbox holds: the user's MCP servers, apps, plugins, hooks and web search.
+func (s *codexSession) questionConfig(ctx context.Context) (map[string]any, error) {
+	res, err := s.call(ctx, "config/read", map[string]any{"includeLayers": false, "cwd": s.req.Cwd})
+	if err != nil {
+		return nil, fmt.Errorf("codex config/read: %w", err)
+	}
+	var read struct {
+		Config *struct {
+			Servers map[string]any `json:"mcp_servers"`
+		} `json:"config"`
+	}
+	if err := json.Unmarshal(res, &read); err != nil || read.Config == nil {
+		return nil, errors.New("codex config/read: no config")
+	}
+	servers := make(map[string]any)
+	for name := range read.Config.Servers {
+		servers[name] = map[string]any{"enabled": false}
+	}
+	return map[string]any{
+		"mcp_servers": servers,
+		"features":    map[string]any{"apps": false, "plugins": false, "hooks": false},
+		"notify":      []string{},
+		"web_search":  "disabled",
+	}, nil
+}
+
 func (s *codexSession) handshake(ctx context.Context) error {
 	_, err := s.call(ctx, "initialize", map[string]any{
 		"clientInfo": map[string]any{
@@ -1277,7 +1313,14 @@ func (s *codexSession) handshake(ctx context.Context) error {
 
 	var res json.RawMessage
 	resumed := false
-	config := s.hubConfig(ctx)
+	var config map[string]any
+	if s.req.OneQuestion {
+		if config, err = s.questionConfig(ctx); err != nil {
+			return err
+		}
+	} else {
+		config = s.hubConfig(ctx)
+	}
 	if sid := strings.TrimSpace(s.req.ProviderSessionID); sid != "" {
 		resumed = true
 		params := map[string]any{
@@ -1309,7 +1352,10 @@ func (s *codexSession) handshake(ctx context.Context) error {
 		if model != "" {
 			params["model"] = model
 		}
-		if sp != "" {
+		if s.req.OneQuestion {
+			params["baseInstructions"], params["ephemeral"] = sp, true
+			params["approvalPolicy"] = "never"
+		} else if sp != "" {
 			params["developerInstructions"] = sp
 		}
 		res, err = s.openThread(ctx, "thread/start", params, config)
@@ -1732,7 +1778,7 @@ func (s *codexSession) RespondRequest(ctx context.Context, reqID string, resolut
 		default:
 			msg := strings.TrimSpace(asString(resolution["note"]))
 			if msg == "" {
-				msg = "Denied by user"
+				msg = protocol.DeniedByUser
 			}
 			result = map[string]any{
 				"decision": map[string]any{
@@ -2277,7 +2323,14 @@ func (s *codexSession) handleServerRequest(rawID json.RawMessage, method string,
 		CreatedAt:   time.Now().UTC(),
 	}
 
+	edits := codexPatchEdits(p.FileChanges)
 	s.stateMu.Lock()
+	if item := s.openItems[toolCallID]; item != nil && toolName == "fileChange" && len(edits) == 0 {
+		edits = item.Edits
+		if rtReq.TargetPath == "" {
+			rtReq.TargetPath = strings.Join(item.TouchedPaths, ", ")
+		}
+	}
 	s.serverRequests[reqID] = &codexPendingRequest{
 		ReqID:     reqID,
 		RawID:     append(json.RawMessage(nil), rawID...),
@@ -2290,7 +2343,7 @@ func (s *codexSession) handleServerRequest(rawID json.RawMessage, method string,
 	s.emit(AgentEvent{
 		Kind:           EventRuntimeRequest,
 		Raw:            append(json.RawMessage(nil), rawLine...),
-		RuntimeRequest: &RuntimeRequestEvent{Request: rtReq},
+		RuntimeRequest: &RuntimeRequestEvent{Request: rtReq, Edits: edits},
 	})
 }
 
@@ -2306,6 +2359,9 @@ func (s *codexSession) openThread(ctx context.Context, method string, params, hu
 		both := maps.Clone(hub)
 		maps.Copy(both, plan)
 		configs = []map[string]any{both, plan, hub, nil}
+	}
+	if s.req.OneQuestion {
+		configs = []map[string]any{hub} // Not without: it is what keeps tools away.
 	}
 	var res json.RawMessage
 	var err error
@@ -2497,7 +2553,12 @@ func (s *codexSession) handleNotification(method string, params json.RawMessage,
 		})
 
 	case "thread/compacted": // What older versions send.
-		s.emit(AgentEvent{Kind: EventCompacted, Compacted: &CompactedEvent{}})
+		s.stateMu.Lock()
+		told, before := s.compactItems, s.contextTokens
+		s.stateMu.Unlock()
+		if !told {
+			s.emit(AgentEvent{Kind: EventCompacted, Compacted: &CompactedEvent{Before: before}})
+		}
 
 	case "item/completed":
 		var p struct {
@@ -2506,7 +2567,15 @@ func (s *codexSession) handleNotification(method string, params json.RawMessage,
 			} `json:"item"`
 		}
 		if json.Unmarshal(params, &p) == nil && p.Item.Type == "contextCompaction" {
-			s.emit(AgentEvent{Kind: EventCompacted, Compacted: &CompactedEvent{}})
+			s.stateMu.Lock()
+			s.compactItems = true
+			how := CompactedEvent{Before: s.compactingFrom}
+			if s.compactedTo < how.Before {
+				how.After = s.compactedTo
+			}
+			s.compacting, s.compactingFrom, s.compactedTo = false, 0, 0
+			s.stateMu.Unlock()
+			s.emit(AgentEvent{Kind: EventCompacted, Compacted: &how})
 			return
 		}
 		s.handleItemCompleted(params, rawLine)
@@ -2595,10 +2664,28 @@ type codexItemPayload struct {
 	Tool             string `json:"tool"`
 	Query            string `json:"query"`
 	Error            codexWord `json:"error"`
-	Changes          []struct {
-		Path string `json:"path"`
-		Kind codexWord `json:"kind"`
-	} `json:"changes"`
+	Changes          []codexChange `json:"changes"`
+}
+
+type codexChange struct {
+	Path string          `json:"path"`
+	Kind codexChangeKind `json:"kind"`
+	Diff string          `json:"diff"`
+}
+
+// codexChangeKind is "add", "delete" or "update", as a text or as an object.
+type codexChangeKind struct {
+	Type     codexWord
+	MovePath string
+}
+
+func (k *codexChangeKind) UnmarshalJSON(raw []byte) error {
+	var obj struct {
+		MovePath string `json:"move_path"`
+	}
+	_ = json.Unmarshal(raw, &obj)
+	k.MovePath = obj.MovePath
+	return k.Type.UnmarshalJSON(raw)
 }
 
 func (s *codexSession) handleItemStarted(params json.RawMessage, rawLine []byte) {
@@ -2610,6 +2697,13 @@ func (s *codexSession) handleItemStarted(params json.RawMessage, rawLine []byte)
 	}
 	it := wrapper.Item
 	if it.ID == "" {
+		return
+	}
+	if it.Type == "contextCompaction" {
+		s.stateMu.Lock()
+		s.compactItems, s.compacting, s.compactingFrom, s.compactedTo = true, true, s.contextTokens, 0
+		s.stateMu.Unlock()
+		s.emit(AgentEvent{Kind: EventCompacting})
 		return
 	}
 	if it.Type == "agentMessage" || it.Type == "userMessage" || it.Type == "reasoning" {
@@ -2625,6 +2719,7 @@ func (s *codexSession) handleItemStarted(params json.RawMessage, rawLine []byte)
 		Title:        title,
 		InputSummary: summary,
 		TouchedPaths: paths,
+		Edits:        codexItemEdits(it.Changes),
 		StartedAt:    time.Now(),
 	}
 	s.stateMu.Unlock()
@@ -2705,6 +2800,9 @@ func (s *codexSession) handleItemCompleted(params json.RawMessage, rawLine []byt
 		phase = protocol.TurnPhaseFailed
 		if errText == "" && it.ExitCode != nil {
 			errText = fmt.Sprintf("exit code %d", *it.ExitCode)
+		}
+		if errText == "" && strings.EqualFold(it.Status, "declined") {
+			errText = protocol.DeniedByUser
 		}
 	}
 
@@ -2853,6 +2951,11 @@ func (s *codexSession) handleUsageNotification(params json.RawMessage, rawLine [
 		if p.TokenUsage.Total != nil {
 			total := p.TokenUsage.Total.usage()
 			delta = codexUsageDelta(s.usageTotal, total, last)
+			if s.usageTotal != nil && s.usageTotal.TotalTokens == total.TotalTokens {
+				// No response used tokens: Codex has counted the context anew, as
+				// it does before it says that a compaction is over.
+				s.compactedTo = last.TotalTokens
+			}
 			s.usageTotal = &total
 		}
 		// Count only the turn in progress; a late update for a finished
@@ -2883,6 +2986,15 @@ func (s *codexSession) handleUsageNotification(params json.RawMessage, rawLine [
 		}
 	}
 
+	if ctxTokens.TotalTokens > 0 {
+		s.stateMu.Lock()
+		s.contextTokens = ctxTokens.TotalTokens
+		if s.compacting && s.compactingFrom == 0 {
+			// A session that was just resumed tells the size only now, first the old one.
+			s.compactingFrom = s.contextTokens
+		}
+		s.stateMu.Unlock()
+	}
 	var ctxUsage *protocol.ContextUsage
 	if p.TokenUsage.ModelContextWindow > 0 && ctxTokens.TotalTokens > 0 {
 		ctxUsage = &protocol.ContextUsage{

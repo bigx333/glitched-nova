@@ -126,7 +126,7 @@ func (b *clientBackend) PinCall() func(context.Context, string, any, any) error 
 // PinHub returns a backend for the hub that the UI shows, which fails once
 // another one is active. It outlives a reconnection to the same hub.
 func (b *clientBackend) PinHub(shown state.HubProfileView) state.Backend {
-	return &clientBackend{pinnedTo: b, activeHubKey: hubCacheKey(shown.ID, shown.Address)}
+	return &clientBackend{pinnedTo: b, activeHubKey: state.HubKey(shown.ID, shown.Address)}
 }
 
 // markPrefsLoaded records that prefs fetched through cli were applied to the
@@ -810,6 +810,19 @@ func (b *clientBackend) SettleThread(ctx context.Context, id string, settled boo
 		return err
 	}
 	_, err = cli.ThreadSettle(ctx, protocol.ThreadToggleParams{ID: id, Value: settled})
+	return err
+}
+
+func (b *clientBackend) SawThread(ctx context.Context, id string, answeredAt *time.Time) error {
+	cli, err := b.ready()
+	if err != nil {
+		return err
+	}
+	if answeredAt == nil { // Left out, it would be all answers there are by then.
+		none := time.Unix(0, 0)
+		answeredAt = &none
+	}
+	_, err = cli.ThreadMarkRead(ctx, protocol.ThreadMarkReadParams{ID: id, AnsweredAt: answeredAt})
 	return err
 }
 
@@ -1809,6 +1822,7 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 			st.ShowCaptains(snap.captains)
 			st.UnrecordedCaptains = snap.unrecorded
 		}
+		b.askReopened(ctx, st, cli)
 		if snap.hasStates {
 			st.SetIssueStates(snap.issueStates)
 		}
@@ -3989,6 +4003,32 @@ func (r *cdcRefresher) refreshTable(h protocol.HintEvent) error {
 	return errors.Join(errs...)
 }
 
+// askReopened asks the hub about the threads of reopened tabs that its lists don't
+// have, and closes the tabs of those that are gone.
+func (b *clientBackend) askReopened(ctx context.Context, st *state.AppState, cli *client.Client) {
+	ids := st.ReopenedUnlisted()
+	epoch := st.HubEpoch()
+	for _, id := range ids {
+		go func() {
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 25*time.Second)
+			defer cancel()
+			th, err := cli.ThreadGet(ctx, id)
+			b.dispatchUI(st, func() {
+				var rpcErr *protocol.RPCError
+				switch {
+				case st.HubEpoch() != epoch:
+				case err == nil && th != nil:
+					st.ReopenedIs(*th)
+				case errors.As(err, &rpcErr) && rpcErr.Code == protocol.ErrCodeNotFound:
+					st.RemoveThread(id)
+				default:
+					st.ReopenedNoAnswer(id)
+				}
+			})
+		}()
+	}
+}
+
 func syncOpenTabTitles(st *state.AppState) bool {
 	changed := false
 	for i := range st.Tabs {
@@ -4011,12 +4051,4 @@ func sleepCtx(ctx context.Context, d time.Duration) bool {
 	case <-t.C:
 		return true
 	}
-}
-
-func hubCacheKey(id, address string) string {
-	id = strings.TrimSpace(id)
-	if id == "adhoc-remote" && strings.TrimSpace(address) != "" {
-		return strings.TrimSpace(address)
-	}
-	return id
 }

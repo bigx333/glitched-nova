@@ -265,6 +265,41 @@ func statusScene(width float32, id, vm string, scale float32) func(*mobileGaller
 	}
 }
 
+// modelScene shows the models of a provider among many, some of which can't be
+// used.
+func modelScene(width, scale float32, family string) func(*mobileGallery) {
+	return func(g *mobileGallery) {
+		g.tt.Resize(width, galHeight)
+		if scale != 1 {
+			largerText(g.t, scale)
+		}
+		if family != "claude" {
+			g.st.SetProviders(manyProviders())
+		}
+		withSheet(galChat, func(s *Shell) { s.ModelSheetOpen = true })(g)
+		g.sh.Sync()
+		g.settle()
+		g.sh.modelFamily.Set(family)
+	}
+}
+
+// manyProviders are more than fit in the sheet, one with more models than fit,
+// one that isn't signed in and one that isn't there.
+func manyProviders() []protocol.ProviderInfo {
+	open := protocol.ProviderInfo{ID: "opencode", Name: "OpenCode", Available: true, Authenticated: true}
+	for i := range 24 {
+		open.Models = append(open.Models, protocol.ModelInfo{ID: fmt.Sprint("m", i), ProviderID: "opencode", Name: fmt.Sprintf("Model %d with a longer name", i), Enabled: true, SupportsEffort: true})
+	}
+	return append(galProviders()[:2],
+		protocol.ProviderInfo{ID: "antigravity", Name: "Antigravity", Available: true},
+		open,
+		protocol.ProviderInfo{ID: "grok", Name: "Grok", Error: "grok: executable file not found in $PATH"},
+		protocol.ProviderInfo{ID: "cursor", Name: "Cursor", Available: true, Authenticated: true},
+		protocol.ProviderInfo{ID: "copilot", Name: "Copilot", Available: true, Error: "Not logged in"},
+		protocol.ProviderInfo{ID: "kimi", Name: "Kimi", Available: true, Authenticated: true},
+		protocol.ProviderInfo{ID: "qwen", Name: "Qwen", Available: true, Authenticated: true})
+}
+
 func openChat(id string) func(*mobileGallery) {
 	return func(g *mobileGallery) {
 		g.sh.openThread(g.st, id)
@@ -1637,6 +1672,25 @@ func mobileGalleryScenes() []mobileScene {
 
 		// Composer sheets.
 		{name: "model-sheet", setup: withSheet(galChat, func(s *Shell) { s.ModelSheetOpen = true })},
+		{name: "model-sheet-320", setup: modelScene(320, 1, "claude")},
+		{name: "model-sheet-360", setup: modelScene(360, 1, "claude")},
+		{name: "model-sheet-430", setup: modelScene(430, 1, "claude")},
+		{name: "model-sheet-long-320", setup: modelScene(320, 1, "opencode")},
+		{name: "model-sheet-long-text-320", setup: modelScene(320, 1.3, "opencode")},
+		{name: "model-sheet-long-360", setup: modelScene(360, 1, "opencode")},
+		{name: "model-sheet-search-360", setup: func(g *mobileGallery) {
+			modelScene(360, 1, "opencode")(g)
+			g.settle()
+			tapByLabel(g.t, g.tt, "Search models")
+			g.tt.Type("model 1")
+		}},
+		{name: "model-sheet-no-effort-360", setup: func(g *mobileGallery) {
+			modelScene(360, 1, "claude")(g)
+			g.settle()
+			tapByLabel(g.t, g.tt, "Claude Haiku 4.5")
+		}},
+		{name: "model-sheet-sign-in-360", setup: modelScene(360, 1, "antigravity")},
+		{name: "model-sheet-unavailable-360", setup: modelScene(360, 1, "grok")},
 		{name: "access-sheet", setup: withSheet(galChat, func(s *Shell) { s.AccessSheetOpen = true })},
 		{name: "access-sheet-plan-320", setup: func(g *mobileGallery) {
 			g.tt.Resize(320, 640)

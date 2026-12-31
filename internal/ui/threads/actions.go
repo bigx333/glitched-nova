@@ -17,7 +17,7 @@ type bulk struct {
 	change func(*protocol.Thread)
 	undo   func(cur *protocol.Thread, tried, was protocol.Thread)
 	call   func(ctx context.Context, hub state.Backend, id string) error
-	done   func(n int) // told once, of how many the hub took
+	done   func(ids []string) // told once, of those the hub took
 	failed string      // e.g. "Not archived"
 	gone   bool        // what the hub took is deleted
 	// ask, if set, gets the threads the hub refused to delete because their
@@ -27,7 +27,8 @@ type bulk struct {
 
 func (tc bulk) run(st *state.AppState, ids []string) {
 	hub, async := st.OnHub(st.RunAsync)
-	ok, left := 0, len(ids)
+	var ok []string
+	left := len(ids)
 	var lastErr error
 	var refused []string
 	var sandboxes []protocol.SandboxDeletePreview
@@ -52,7 +53,7 @@ func (tc bulk) run(st *state.AppState, ids []string) {
 		async(timeout, func(ctx context.Context) error { return tc.call(ctx, hub, id) }, func(err error) {
 			left--
 			if err == nil {
-				ok++
+				ok = append(ok, id)
 				if tc.gone {
 					st.ForgetThread(id)
 					st.Touch(state.DomainThreads)
@@ -75,11 +76,11 @@ func (tc bulk) run(st *state.AppState, ids []string) {
 			if left > 0 {
 				return
 			}
-			if ok > 0 && tc.done != nil {
+			if len(ok) > 0 && tc.done != nil {
 				tc.done(ok)
 			}
 			if lastErr != nil {
-				st.PushToast(state.ToastError, fmt.Sprintf("%s: %d of %d threads", tc.failed, len(ids)-ok-len(refused), len(ids)), lastErr.Error())
+				st.PushToast(state.ToastError, fmt.Sprintf("%s: %d of %d threads", tc.failed, len(ids)-len(ok)-len(refused), len(ids)), lastErr.Error())
 			}
 			if len(refused) > 0 {
 				tc.ask(refused, sandboxes, losses)
@@ -105,7 +106,8 @@ func MarkRead(st *state.AppState, ids []string) {
 		call: func(ctx context.Context, hub state.Backend, id string) error {
 			return hub.MarkThreadRead(ctx, id, false)
 		},
-		done: func(n int) {
+		done: func(took []string) {
+			n := len(took)
 			st.PushToast(state.ToastInfo, "Marked read", fmt.Sprintf("Updated %d threads", n))
 		},
 		failed: "Not marked read",
@@ -150,8 +152,14 @@ func Archive(st *state.AppState, ids []string, archived bool) {
 		call: func(ctx context.Context, hub state.Backend, id string) error {
 			return hub.ArchiveThread(ctx, id, archived)
 		},
-		done: func(n int) {
-			st.PushToast(state.ToastInfo, title, fmt.Sprintf("%s %d threads", what, n))
+		done: func(took []string) {
+			n := len(took)
+			said := fmt.Sprintf("%s %d threads", what, n)
+			if !archived {
+				st.PushToast(state.ToastInfo, title, said)
+				return
+			}
+			st.OfferUnarchive(title, said, took)
 		},
 		failed: failed,
 	}.run(st, ids)
@@ -173,7 +181,8 @@ func AddTag(st *state.AppState, ids []string, tag protocol.Tag) {
 		call: func(ctx context.Context, hub state.Backend, id string) error {
 			return hub.Call(ctx, protocol.MethodTagAssign, protocol.TagThreadParams{TagID: tag.ID, ThreadID: id}, nil)
 		},
-		done: func(n int) {
+		done: func(took []string) {
+			n := len(took)
 			st.PushToast(state.ToastSuccess, "Tag added", fmt.Sprintf("Tagged %d threads with %s", n, tag.Name))
 		},
 		failed: "Not tagged",
@@ -205,7 +214,8 @@ func Unfile(st *state.AppState, ids []string) {
 			}
 			return nil
 		},
-		done: func(n int) {
+		done: func(took []string) {
+			n := len(took)
 			st.PushToast(state.ToastSuccess, "Removed from folder", fmt.Sprintf("Moved %d threads to Unfiled", n))
 		},
 		failed: "Not moved",
@@ -220,7 +230,8 @@ func MoveToFolder(st *state.AppState, ids []string, f protocol.Folder) {
 		call: func(ctx context.Context, hub state.Backend, id string) error {
 			return hub.Call(ctx, protocol.MethodFolderAssign, protocol.FolderThreadParams{FolderID: f.ID, ThreadID: id}, nil)
 		},
-		done: func(n int) {
+		done: func(took []string) {
+			n := len(took)
 			st.PushToast(state.ToastSuccess, "Moved to folder", fmt.Sprintf("Moved %d threads to %s", n, f.Name))
 		},
 		failed: "Not moved",
@@ -248,7 +259,8 @@ func deleteThreads(st *state.AppState, ids []string, how protocol.ThreadDeletePa
 			return hub.DeleteThread(ctx, p)
 		},
 		gone: true,
-		done: func(n int) {
+		done: func(took []string) {
+			n := len(took)
 			st.PushToast(state.ToastInfo, "Deleted threads", fmt.Sprintf("Removed %d threads", n))
 		},
 		failed: "Not deleted",

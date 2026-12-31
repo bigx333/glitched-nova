@@ -1,6 +1,7 @@
 package orchestrator
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"strings"
@@ -527,6 +528,8 @@ func (e *Engine) runSilentIdleCompaction(parentCtx context.Context, thread proto
 		return e.idleCompactEnabled.Load() && compactCtx.Err() == nil && !e.hasActiveRun(fresh.ID) && !e.followUpPending(fresh.ID)
 	}
 	out, err := e.compactConversation(compactCtx, adapter, fresh, freshLast.ProviderSessionID, firstNonEmpty(fresh.ModelID, freshLast.ModelID), "", false, wanted)
+	// A message that calls this off waits until it has ended, so the line goes above it.
+	e.noteIdleCompaction(fresh, out, err, compactCtx.Err() != nil)
 	if err != nil {
 		if errors.Is(err, provider.ErrCompactDeclined) || compactCtx.Err() == nil {
 			e.markSilentCompacted(fresh.ID, freshLast.RunID)
@@ -555,9 +558,13 @@ func (e *Engine) runSilentIdleCompaction(parentCtx context.Context, thread proto
 type compactOutcome struct {
 	calledOff bool // before the agent was asked
 	completed bool // the turn ended
+	settled   bool // and nothing cut it short
 	compacted bool // the agent said that it has compacted
 	problem   string
 	context   *protocol.ContextUsage
+
+	before, after int64     // tokens, or 0 if the agent doesn't say
+	at            time.Time // when the agent told how it went
 }
 
 // compactConversation has the agent compact the conversation sessionID, in a
@@ -623,6 +630,7 @@ func (e *Engine) compactConversation(ctx context.Context, adapter provider.Provi
 			if !open {
 				return out, nil
 			}
+			ev = redactAgentEvent(ev, e.redactValues(thread.ID))
 			switch ev.Kind {
 			case provider.EventUsageUpdate:
 				if ev.UsageUpdate != nil && ev.UsageUpdate.ContextUsage != nil {
@@ -630,13 +638,21 @@ func (e *Engine) compactConversation(ctx context.Context, adapter provider.Provi
 					out.context = &cu
 				}
 			case provider.EventCompacted:
+				out.at = e.nowFn()
 				if ev.Compacted != nil && ev.Compacted.Error != "" {
 					out.problem = ev.Compacted.Error
 				} else {
 					out.compacted = true
+					if ev.Compacted != nil {
+						out.before, out.after = ev.Compacted.Before, ev.Compacted.After
+					}
 				}
 			case provider.EventTurnCompleted:
 				out.completed = true
+				out.settled = ev.TurnCompleted != nil && ev.TurnCompleted.Outcome == "settled"
+				if ev.TurnCompleted != nil && !out.compacted {
+					out.problem = cmp.Or(out.problem, ev.TurnCompleted.Error)
+				}
 				return out, nil
 			case provider.EventError:
 				if ev.Error != nil {

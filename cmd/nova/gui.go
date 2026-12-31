@@ -21,6 +21,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/permissionflow"
 	mygoprotocol "github.com/egoist/mygo/protocol"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/browse/sysweb"
@@ -34,6 +35,7 @@ import (
 	"glitched-nova/internal/ui/shell"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/terminals"
+	"glitched-nova/internal/ui/theme"
 	"glitched-nova/internal/ui/thread"
 	"glitched-nova/internal/ui/tile"
 	"glitched-nova/internal/ui/visuals"
@@ -168,7 +170,7 @@ func buildRouteRenderer(paneMgr *panes.Manager, pg *pages.Pages) shell.RouteRend
 		pg.BindRoutes(&routes)
 	}
 	routes.RenderHome = thread.HomeView
-	routes.RenderThread = func(st *state.AppState, threadID string) ui.Element {
+	renderThread := func(st *state.AppState, threadID string) ui.Element {
 		var paneRenderer tile.PaneRenderer
 		if paneMgr != nil {
 			// The route mounts once per thread; prune as tabs and leaves close.
@@ -179,10 +181,35 @@ func buildRouteRenderer(paneMgr *panes.Manager, pg *pages.Pages) shell.RouteRend
 		}
 		return thread.ThreadWorkspaceView(st, threadID, paneRenderer)
 	}
+	routes.RenderThread = func(st *state.AppState, threadID string) ui.Element {
+		return whenKnown(st, threadID, func() ui.Element { return renderThread(st, threadID) })
+	}
 	if paneMgr != nil {
 		routes.RenderFloating = paneMgr.RenderFloatingBrowser
 	}
 	return routes
+}
+
+// whenKnown builds the page of a thread, which goes by its record. For a tab of the
+// last start, that comes with the hub's first answer.
+func whenKnown(st *state.AppState, threadID string, page func() ui.Element) ui.Element {
+	if !st.AwaitsReopened(threadID) {
+		return page()
+	}
+	waits := func() bool {
+		st.Track(state.DomainThreads, state.DomainData, state.DomainNav)
+		return st.AwaitsReopened(threadID)
+	}
+	title := ""
+	if tab := st.ActiveTab(); tab != nil {
+		title = tab.Title
+	}
+	return ui.Column().Style(style.Grow(1), style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+		ui.Show(waits, func() {
+			theme.EmptyState("bubble.left.and.bubble.right", title, "Loading messages…", nil)
+		})
+		ui.Show(func() bool { return !waits() }, func() { page() })
+	})
 }
 
 // renderGUIRoot renders the window's content: the shell, what browser pages
@@ -498,8 +525,11 @@ func runGUI(args []string) error {
 
 		paths, pathsErr := resolveCLIPaths(launchCfg.dataDir, launchCfg.port, launchCfg.dev)
 		var hubMgr *HubManager
+		keepTabs := !launchCfg.hubOverride().active() // A start with --hub is for once.
+		var drafts *draftSaver
 		if pathsErr == nil {
 			if strings.TrimSpace(paths.DataDir) != "" {
+				drafts = keepDrafts(st, paths.DataDir)
 				backend.SetProviderCachePath(filepath.Join(paths.DataDir, client.ClientModelsCacheFileName))
 				backend.SetClientCachePath(filepath.Join(paths.DataDir, client.ClientCacheFileName))
 			}
@@ -512,6 +542,10 @@ func runGUI(args []string) error {
 			})
 			st.Hubs = hubMgr
 			hubMgr.LoadInitialProfiles()
+			if keepTabs {
+				shell.ReopenTabs(st)
+				time.AfterFunc(5*time.Second, func() { st.Dispatch(st.StopAwaitingReopened) })
+			}
 		}
 
 		paneMgr := panes.NewManager()
@@ -578,6 +612,9 @@ func runGUI(args []string) error {
 			TrafficLightPosition: &mygo.Point{X: 14, Y: 13},
 			TitleBarHeight:       40,
 			Content: ui.View(func() {
+				if keepTabs {
+					shell.KeepTabs(st)
+				}
 				renderGUIRoot(st, routes, paneMgr)
 			}),
 		})
@@ -757,6 +794,9 @@ func runGUI(args []string) error {
 			thread.OnAddProjectFolder = nil
 			st.OnBrowseFolder = nil
 			_ = shell.SaveShellPrefs(st)
+			if drafts != nil {
+				drafts.save()
+			}
 			paneMgr.Close()
 			visualRT.Close()
 			mygoprotocol.Unhandle(visuals.Scheme)
@@ -784,6 +824,7 @@ func runGUI(args []string) error {
 			visualRT.AttachWindow(nil)
 			st.AttachWindow(nil)
 		})
+		win.OnFocus(func() { st.DispatchQuiet(st.WindowFocused) })
 
 		mygo.App.OnActivate(func(_ bool) {
 			if !win.IsDestroyed() {

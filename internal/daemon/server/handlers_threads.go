@@ -124,6 +124,16 @@ func (s *Server) handleProjectRPC(ctx context.Context, req protocol.Request) (an
 			homePath, _ := os.UserHomeDir()
 			p.RootPath = expandHomePath(p.RootPath, homePath)
 		}
+		if p.RootPath = strings.TrimSpace(p.RootPath); p.RootPath != "" {
+			if err := s.unusedFolder(ctx, p.RootPath); err != nil {
+				return nil, err
+			}
+			if !p.InitGit {
+				if err := s.openableFolder(ctx, p.RootPath); err != nil {
+					return nil, err
+				}
+			}
+		}
 		if p.InitGit && p.RootPath != "" {
 			if err := os.MkdirAll(p.RootPath, 0o755); err != nil {
 				return nil, protocol.NewRPCError(protocol.ErrCodeFSError, fmt.Sprintf("create project folder %s: %v", p.RootPath, err), false)
@@ -295,7 +305,11 @@ func (s *Server) handleProjectRPC(ctx context.Context, req protocol.Request) (an
 		}
 		if create := p.CreateProject; create != nil {
 			p.CreateProject = nil
-			return s.cloneAndCreateProject(ctx, p, *create)
+			res, err := s.cloneAndCreateProject(ctx, p, *create)
+			if rpc := (*protocol.RPCError)(nil); errors.As(err, &rpc) && rpc.Code == protocol.ErrCodeGitError {
+				err = cloneFailure(err)
+			}
+			return res, err
 		}
 		launchID := strings.TrimSpace(p.LaunchID)
 		remoteURL := git.NormalizeCloneURL(p.RemoteURL)
@@ -1287,9 +1301,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 				res.Threads = append(res.Threads, th)
 				res.Total++
 			}
-			sort.SliceStable(res.Threads, func(i, j int) bool {
-				return res.Threads[i].UpdatedAt.After(res.Threads[j].UpdatedAt)
-			})
+			slices.SortStableFunc(res.Threads, listedBefore)
 		}
 		if p.CaptainID != "" {
 			res.Threads = threadPage(res.Threads, page)
@@ -2122,20 +2134,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		if err != nil {
 			return nil, err
 		}
-		if hostID := s.resolveThreadHost(ctx, p.ID); hostID != "" {
-			var remote protocol.Thread
-			if err := s.proxyTypedRPC(ctx, hostID, protocol.MethodThreadMarkRead, p, &remote); err != nil {
-				return nil, err
-			}
-			remote.HostID = hostID
-			return remote, nil
-		}
-		th, err := s.store.MarkThreadRead(ctx, p.ID, p.Unread)
-		if err != nil {
-			return nil, err
-		}
-		s.engine.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, th.ID, protocol.HintScopes{ProjectID: th.ProjectID, ThreadID: th.ID})
-		return th, nil
+		return s.markThreadRead(ctx, p)
 
 	case protocol.MethodThreadFork:
 		p, err := decodeParams[protocol.ThreadForkParams](req.Params)
@@ -2627,7 +2626,8 @@ func (s *Server) handleThreadMessageRPC(ctx context.Context, req protocol.Reques
 			if agentThreadFromContext(ctx) != "" {
 				return s.messageOrKeep(ctx, hostID, req.CommandID, p)
 			}
-			if err := s.prepareMessageHost(ctx, hostID); err != nil {
+			ctx, err := s.prepareMessageHost(ctx, hostID)
+			if err != nil {
 				return nil, err
 			}
 			p.CommandID = req.CommandID
@@ -2666,7 +2666,8 @@ func (s *Server) handleThreadMessageRPC(ctx context.Context, req protocol.Reques
 			return nil, err
 		}
 		if hostID := s.resolveThreadHost(ctx, p.ThreadID); hostID != "" {
-			if err := s.prepareMessageHost(ctx, hostID); err != nil {
+			ctx, err := s.prepareMessageHost(ctx, hostID)
+			if err != nil {
 				return nil, err
 			}
 			return s.proxyRemoteThreadRPC(ctx, p.ThreadID, hostID, protocol.MethodMessageEdit, p, true)
@@ -2679,7 +2680,8 @@ func (s *Server) handleThreadMessageRPC(ctx context.Context, req protocol.Reques
 			return nil, err
 		}
 		if hostID := s.resolveThreadHost(ctx, p.ThreadID); hostID != "" {
-			if err := s.prepareMessageHost(ctx, hostID); err != nil {
+			ctx, err := s.prepareMessageHost(ctx, hostID)
+			if err != nil {
 				return nil, err
 			}
 			return s.proxyRemoteThreadRPC(ctx, p.ThreadID, hostID, protocol.MethodMessageRetry, p, true)
@@ -2729,7 +2731,8 @@ func (s *Server) handleThreadMessageRPC(ctx context.Context, req protocol.Reques
 			return nil, err
 		}
 		if hostID := s.resolveThreadHost(ctx, p.ThreadID); hostID != "" {
-			if err := s.prepareMessageHost(ctx, hostID); err != nil {
+			ctx, err := s.prepareMessageHost(ctx, hostID)
+			if err != nil {
 				return nil, err
 			}
 			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodMessageQueueNow, p)
@@ -4082,4 +4085,22 @@ func scrubbedProcessEnv(base []string) []string {
 		env = append(env, entry)
 	}
 	return env
+}
+
+// listedBefore orders threads of several machines as each lists its own: a
+// thread moves up with a message, not when it is renamed or read.
+func listedBefore(a, b protocol.Thread) int {
+	if a.Pinned != b.Pinned {
+		if a.Pinned {
+			return -1
+		}
+		return 1
+	}
+	active := func(t protocol.Thread) time.Time {
+		if t.LastMessageAt != nil {
+			return *t.LastMessageAt
+		}
+		return t.UpdatedAt
+	}
+	return cmp.Or(active(b).Compare(active(a)), b.CreatedAt.Compare(a.CreatedAt), cmp.Compare(a.ID, b.ID))
 }

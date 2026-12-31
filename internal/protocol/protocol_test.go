@@ -82,7 +82,7 @@ func TestRPCEnvelopeRoundTrip(t *testing.T) {
 	}
 
 	errResp := roundTrip(t, NewErrorResponse(42, NewRPCError(ErrCodeNotFound, "thread missing", false)))
-	if errResp.Err == nil || errResp.Err.Code != ErrCodeNotFound || errResp.Err.Error() != "not_found: thread missing" {
+	if errResp.Err == nil || errResp.Err.Code != ErrCodeNotFound || errResp.Err.Error() != "thread missing" {
 		t.Fatalf("unexpected err response: %+v", errResp)
 	}
 

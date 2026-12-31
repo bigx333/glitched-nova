@@ -1838,6 +1838,9 @@ func (s *Server) handleCrewRead(ctx context.Context, raw json.RawMessage) (any, 
 			msgs = msgRes.Messages
 		}
 		reqs = msgRes.Requests
+		for i := range reqs {
+			reqs[i].Files = nil // For the user, who decides.
+		}
 		hasMore = msgRes.HasMore
 		highSeq = msgRes.HighSeq
 	}

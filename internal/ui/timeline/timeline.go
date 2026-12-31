@@ -14,13 +14,34 @@ import (
 	"glitched-nova/internal/visual"
 )
 
-// SummaryTitle names the KindSummaryCard of m, which shows its text once opened.
+// SummaryTitle names the KindSummaryCard of m, which shows its SummaryDetail once
+// opened.
 func SummaryTitle(m protocol.Message) string {
+	if protocol.IsCompactionNote(m) {
+		title, _, _ := strings.Cut(m.Text, "\n")
+		return title
+	}
 	// The hub writes this one as a thread moves to another machine.
 	if strings.HasPrefix(m.Text, "## Thread Handoff Context") {
 		return "Moved from another machine"
 	}
-	return "Context compacted"
+	return protocol.Compacted
+}
+
+// SummaryDetail is what the KindSummaryCard of m has to open, or "".
+func SummaryDetail(m protocol.Message) string {
+	if protocol.IsCompactionNote(m) {
+		_, detail, _ := strings.Cut(m.Text, "\n")
+		return strings.TrimSpace(detail)
+	}
+	return m.Text
+}
+
+// compacts reports whether the agent of th compacts its conversation right now.
+func compacts(msgs []protocol.Message, th *protocol.Thread) bool {
+	return slices.ContainsFunc(msgs, func(m protocol.Message) bool {
+		return m.Status == "streaming" && protocol.IsCompactionNote(m) && (th.ActiveRunID == "" || m.RunID == th.ActiveRunID)
+	})
 }
 
 // Kind says what an Entry shows.
@@ -305,12 +326,15 @@ func Build(st *state.AppState, threadID string, th *protocol.Thread) []Entry {
 				Detail:     ErrorDetail(m),
 			})
 		case KindSummaryCard:
+			if protocol.IsCompactionNote(m) && m.Status != "complete" {
+				continue // The last row says so while it runs.
+			}
 			entries = append(entries, Entry{
 				Key:        "summary-" + m.ID,
 				Kind:       KindSummaryCard,
 				MessageIdx: i,
 				Title:      SummaryTitle(m),
-				Detail:     m.Text,
+				Detail:     SummaryDetail(m),
 			})
 		case KindCaptainBootstrap:
 			entries = append(entries, Entry{
@@ -388,11 +412,15 @@ func Build(st *state.AppState, threadID string, th *protocol.Thread) []Entry {
 	case st.WaitsForUser(th): // NeedsAttention alone doesn't stop an agent
 		entries = append(entries, Entry{Key: "needs-you-" + threadID, Kind: KindNeedsYouMarker, MessageIdx: -1})
 	case th.Status == protocol.ThreadStatusWorking, th.ActiveRunID != "":
+		key, title := "wait-active-", state.WorkingTitle
+		if compacts(msgs, th) {
+			key, title = "wait-compact-", state.CompactingTitle
+		}
 		entries = append(entries, Entry{
-			Key:        "wait-active-" + threadID,
+			Key:        key + threadID,
 			Kind:       KindWaitingMarker,
 			MessageIdx: -1,
-			Title:      state.WorkingTitle,
+			Title:      title,
 		})
 	case th.Status == protocol.ThreadStatusBackground:
 		entries = append(entries, Entry{Key: "background-" + threadID, Kind: KindBackgroundMarker, MessageIdx: -1})
@@ -459,7 +487,7 @@ func isCompactionMessage(m protocol.Message) bool {
 		return true
 	}
 	for _, pt := range m.Parts {
-		if pt.Type == "compact" {
+		if pt.Type == protocol.PartCompact {
 			return true
 		}
 	}
@@ -499,8 +527,8 @@ func ErrorDetail(m protocol.Message) string {
 
 // ClusterStats sums up the tool calls of an activity cluster.
 type ClusterStats struct {
-	Total, Running, Failed int
-	Ms                     int64
+	Total, Running, Failed, Denied int
+	Ms                             int64
 }
 
 // Stats sums up items.
@@ -512,7 +540,11 @@ func Stats(items []protocol.TurnItem) ClusterStats {
 		case protocol.TurnPhaseForming, protocol.TurnPhaseRunning:
 			s.Running++
 		case protocol.TurnPhaseFailed:
-			s.Failed++
+			if Denied(it) {
+				s.Denied++
+			} else {
+				s.Failed++
+			}
 		}
 	}
 	return s
@@ -527,6 +559,9 @@ func (s ClusterStats) Label() string {
 	// Failures come first: a narrow line may be cut at its end.
 	if s.Failed > 0 {
 		label += fmt.Sprintf(" · %d failed", s.Failed)
+	}
+	if s.Denied > 0 {
+		label += fmt.Sprintf(" · %d denied", s.Denied)
 	}
 	if s.Running > 0 {
 		label += fmt.Sprintf(" · %d running", s.Running)
@@ -548,8 +583,17 @@ func ToolTitle(it protocol.TurnItem) string {
 	return cmp.Or(it.Title, it.ToolName, string(it.Kind), "Tool")
 }
 
+// Denied reports whether the user didn't let a tool call run. Nothing went wrong
+// then.
+func Denied(it protocol.TurnItem) bool {
+	return it.Phase == protocol.TurnPhaseFailed && strings.TrimSpace(it.Error) == protocol.DeniedByUser
+}
+
 // ToolFailure says how a tool call failed: "exit 1", "failed", or "".
 func ToolFailure(it protocol.TurnItem) string {
+	if Denied(it) {
+		return ""
+	}
 	if it.ExitCode != nil && *it.ExitCode != 0 {
 		return fmt.Sprintf("exit %d", *it.ExitCode)
 	}

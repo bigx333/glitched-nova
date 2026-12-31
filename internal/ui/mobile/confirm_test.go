@@ -189,7 +189,7 @@ func TestPhoneAsksAgainWhenHistoryWouldBeLost(t *testing.T) {
 	if !tt.HasText(askLoss.Consequences()) {
 		t.Fatalf("the loss is not named; texts=%q", tt.Texts())
 	}
-	if tt.HasText("Access mode") {
+	if _, open := tt.AccessByRole(ui.RoleHeading, "Access"); open {
 		t.Fatal("a tap went through to the chat")
 	}
 	tapByLabel(t, tt, "Delete Sandbox Too")

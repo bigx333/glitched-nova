@@ -18,7 +18,7 @@ var errNo = errors.New("the hub said no")
 func TestThreadsTheHubRefusesStay(t *testing.T) {
 	st := state.NewAppState(state.BaseBackend{})
 	st.Threads = []protocol.Thread{{ID: "a"}, {ID: "b"}}
-	said := 0
+	var said []string
 	bulk{
 		change: func(th *protocol.Thread) { th.Archived = true },
 		undo: func(cur *protocol.Thread, tried, was protocol.Thread) {
@@ -30,11 +30,11 @@ func TestThreadsTheHubRefusesStay(t *testing.T) {
 			}
 			return nil
 		},
-		done:   func(n int) { said = n },
+		done:   func(ids []string) { said = ids },
 		failed: "Not archived",
 	}.run(st, []string{"a", "b"})
-	if !st.Threads[0].Archived || st.Threads[1].Archived || said != 1 {
-		t.Fatalf("threads %+v, said %d", st.Threads, said)
+	if !st.Threads[0].Archived || st.Threads[1].Archived || !slices.Equal(said, []string{"a"}) {
+		t.Fatalf("threads %+v, said %v", st.Threads, said)
 	}
 	if got := st.Toasts[len(st.Toasts)-1].Title; got != "Not archived: 1 of 2 threads" {
 		t.Fatalf("toast %q", got)
