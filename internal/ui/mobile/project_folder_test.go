@@ -48,6 +48,9 @@ func TestChangeFolderOnThePhone(t *testing.T) {
 	sh.DraftHostID, sh.DraftProjectID = "host-x", "proj-1"
 	sh.remotePathSig.Set("/typed/to/add")
 	sh.ProjectBrowsePath = "/on/another/machine"
+	apply := perHub(sh, newSetupUI).apply
+	apply.Set(false) // for the folder typed there
+	sh.ProjectInspectPath, sh.ProjectInspectResult = "/typed/to/add", &protocol.ProjectInspectDirResult{Path: "/typed/to/add"}
 	hub := &folderHub{Backend: st.Backend, project: st.Projects[0], refuse: true}
 	st.Backend = hub
 	sh.openPage(projectsPage, "")
@@ -86,6 +89,9 @@ func TestChangeFolderOnThePhone(t *testing.T) {
 	}
 	if got := sh.remotePathSig.Peek(); got != "/typed/to/add" {
 		t.Errorf("the path of the project to add is %q", got)
+	}
+	if apply.Peek() || sh.ProjectInspectPath != "/typed/to/add" || sh.ProjectBrowsePath != "" {
+		t.Errorf("adding a project: setup %v, looked at %q, browses %q", apply.Peek(), sh.ProjectInspectPath, sh.ProjectBrowsePath)
 	}
 	if sh.DraftHostID != "host-x" || sh.DraftProjectID != "proj-1" {
 		t.Errorf("the next chat is on %q in %q", sh.DraftHostID, sh.DraftProjectID)

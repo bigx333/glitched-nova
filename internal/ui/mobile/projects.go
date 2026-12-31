@@ -62,7 +62,7 @@ func (s *Shell) changeFolder(p protocol.Project) {
 	s.folderOf, s.pathBeforeChanging = p, s.remotePathSig.Peek()
 	s.RemotePathInput = ""
 	s.remotePathSig.Set("")
-	s.resetProjectSheetCache() // It can be of another machine.
+	s.resetProjectBrowser()
 	s.addProject()
 	s.ProjectSheetMode = 2
 }
@@ -98,6 +98,7 @@ func (s *Shell) projectSheetClosed() {
 	if s.folderOf.ID != "" {
 		s.RemotePathInput = s.pathBeforeChanging
 		s.remotePathSig.Set(s.pathBeforeChanging)
+		s.resetProjectBrowser()
 	}
 	s.picksBeforeAdding, s.addingProject, s.folderOf = nil, false, protocol.Project{}
 	s.touch()

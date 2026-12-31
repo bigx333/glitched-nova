@@ -37,17 +37,7 @@ func (s *Shell) resetProjectSheetCache() {
 	s.ProjectGHError = ""
 	s.ProjectGHRepos = nil
 
-	s.ProjectBrowseRequestSeq++
-	s.ProjectBrowseHostID = ""
-	s.ProjectBrowseLoaded = false
-	s.ProjectBrowseLoading = false
-	s.ProjectBrowsePath = ""
-	s.ProjectBrowseParentPath = ""
-	s.ProjectBrowseHomePath = ""
-	s.ProjectBrowseQuickRoots = nil
-	s.ProjectBrowseEntries = nil
-	s.ProjectBrowseError = ""
-	s.ProjectBrowseShowAll = false
+	s.resetProjectBrowser()
 
 	s.ProjectCheckoutsRequestSeq++
 	s.ProjectCheckoutsHostID = ""
@@ -62,6 +52,21 @@ func (s *Shell) resetProjectSheetCache() {
 	s.ProjectInspectPath = ""
 	s.ProjectInspectLoading = false
 	s.ProjectInspectResult = nil
+}
+
+// resetProjectBrowser forgets the folders shown, which are of one machine.
+func (s *Shell) resetProjectBrowser() {
+	s.ProjectBrowseRequestSeq++
+	s.ProjectBrowseHostID = ""
+	s.ProjectBrowseLoaded = false
+	s.ProjectBrowseLoading = false
+	s.ProjectBrowsePath = ""
+	s.ProjectBrowseParentPath = ""
+	s.ProjectBrowseHomePath = ""
+	s.ProjectBrowseQuickRoots = nil
+	s.ProjectBrowseEntries = nil
+	s.ProjectBrowseError = ""
+	s.ProjectBrowseShowAll = false
 }
 
 func renderProjectHostSheet(st *state.AppState, s *Shell) {
@@ -804,7 +809,7 @@ func renderProjectBrowseTab(st *state.AppState, s *Shell, th *protocol.Thread, c
 					ui.Dynamic(func() {
 						_ = s.track()
 						curPath := s.remotePathSig.Get()
-						if insp := s.inspection(rpcHostID, curPath); insp != nil {
+						if insp := s.inspection(rpcHostID, curPath); insp != nil && s.folderOf.ID == "" {
 							ui.Row().Key("mobile-inspect-badges").Style(mygostyle.Width(mygostyle.Fill), mygostyle.Wrap(true), mygostyle.Gap(6), mygostyle.Padding(0, 4)).Children(func() {
 								if insp.IsGitRepo {
 									lbl := "Git repo"
@@ -819,9 +824,7 @@ func renderProjectBrowseTab(st *state.AppState, s *Shell, th *protocol.Thread, c
 									Chip(theme.ChipSpec{Kind: theme.ChipNeutral, Label: tech})
 								}
 							})
-							if s.folderOf.ID == "" {
-								renderSuggestedSetup(s, insp)
-							}
+							renderSuggestedSetup(s, insp)
 						}
 					})
 					if s.folderOf.ID != "" {
@@ -1514,7 +1517,8 @@ func inspectTypedPath(st *state.AppState, s *Shell, rpcHostID string) {
 }
 
 func inspectProjectDir(st *state.AppState, s *Shell, rpcHostID, dirPath string) {
-	if s == nil || strings.TrimSpace(dirPath) == "" || st == nil || st.Backend == nil {
+	if s == nil || s.folderOf.ID != "" || // It is about adding one, and what is known stays for that.
+		strings.TrimSpace(dirPath) == "" || st == nil || st.Backend == nil {
 		return
 	}
 	s.ProjectInspectRequestSeq++
