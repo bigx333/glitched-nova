@@ -136,6 +136,7 @@ func TestTitlesAreCutWhereTheyAreStored(t *testing.T) {
 
 	const replica = `SELECT json_extract(thread_json, '$.title') FROM remote_threads_replica WHERE thread_id = 'copy'`
 	seen := protocol.Thread{ID: "copy", HostID: "vm", Title: long}
+	addHosts(t, s, "vm")
 	must(s.UpsertRemoteThreadReplicaMeta(ctx, "vm", seen))
 	stored("copy", replica)
 	must(s.UpdateKeptThread(ctx, protocol.Thread{ID: "copy", HostID: "vm", Title: short}))

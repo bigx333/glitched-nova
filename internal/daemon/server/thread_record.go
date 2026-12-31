@@ -209,7 +209,7 @@ func (s *Server) threadsElsewhere(ctx context.Context, p protocol.ThreadListPara
 			continue
 		}
 		if !l.remembered {
-			s.dropDeleted(&l) // Before anything reads whose the threads are.
+			s.dropDeleted(ctx, &l) // Before anything reads whose the threads are.
 			for _, th := range l.Threads {
 				on[th.ID] = append(on[th.ID], l.hostID)
 			}
@@ -297,10 +297,11 @@ func (s *Server) noteListed(ctx context.Context, l *hostThreads, whole bool) {
 	})
 }
 
-// dropDeleted drops threads that were deleted while the answer was on its way.
-func (s *Server) dropDeleted(l *hostThreads) {
+// dropDeleted drops threads that were deleted while the answer was on its way, or
+// whose machine was.
+func (s *Server) dropDeleted(ctx context.Context, l *hostThreads) {
 	had := len(l.Threads)
-	l.Threads = slices.DeleteFunc(l.Threads, func(th protocol.Thread) bool { return s.store.ReplicaClosed(l.hostID, th.ID) })
+	l.Threads = s.store.WithoutClosed(ctx, l.hostID, l.Threads)
 	l.Total -= had - len(l.Threads)
 }
 
@@ -311,7 +312,7 @@ func (s *Server) ownThreads(ctx context.Context, l *hostThreads, on map[string][
 	if l.remembered {
 		// Not from the stored copies: the hub keeps chats that are in no list now.
 		l.ThreadListResult, _ = s.store.PickThreads(ctx, s.listedOn(l.hostID), l.asked)
-		s.dropDeleted(l)
+		s.dropDeleted(ctx, l)
 		return
 	}
 	listed := len(l.Threads)
