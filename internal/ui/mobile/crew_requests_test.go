@@ -114,3 +114,62 @@ func TestMobileTellsRequestsWithTheSameIDApart(t *testing.T) {
 		t.Fatalf("answers = %+v", be.resolved)
 	}
 }
+
+func TestMobileParentChatShowsSubagentQuestion(t *testing.T) {
+	be := &mockMobileBackend{}
+	st := seededAppState(be, &mockMobileHubs{})
+	st.UpsertThread(protocol.Thread{ID: "sub", Kind: protocol.ThreadKindSubagent, ParentThreadID: "th-1", Title: "Reviewer"})
+	st.ActiveRequests["sub"] = needsYouAsk("sub", protocol.RequestKindClarify, "Which build?", "Release")
+	sh := NewShell()
+	messagesLoaded(st, sh, "th-1", "sub")
+	tt := newPhoneTester(t, st, sh)
+	sh.openThread(st, "th-1")
+	tt.Frame()
+	if !tt.HasText("Subagent") || !tt.HasText("Which build?") {
+		t.Fatalf("texts=%q", tt.Texts())
+	}
+	tapByLabel(t, tt, "Open thread Reviewer")
+	if sh.ActiveThreadID != "sub" {
+		t.Fatalf("link opened %q", sh.ActiveThreadID)
+	}
+	sh.openThread(st, "th-1")
+	tt.Frame()
+	tapByLabel(t, tt, "Release")
+	advanceFrames(tt, stopGuard+50*time.Millisecond)
+	tapByLabel(t, tt, "Confirm")
+	be.mu.Lock()
+	defer be.mu.Unlock()
+	if len(be.resolved) != 1 || be.resolved[0].ThreadID != "sub" || be.resolved[0].ID != "req-sub" || be.resolved[0].Resolution.Decision != "confirm" {
+		t.Fatalf("answers = %+v", be.resolved)
+	}
+}
+
+func TestMobileParentDropsSubagentRequestAnsweredElsewhere(t *testing.T) {
+	be := &mockMobileBackend{}
+	st := seededAppState(be, &mockMobileHubs{})
+	st.UpsertThread(protocol.Thread{ID: "sub", Kind: protocol.ThreadKindSubagent, ParentThreadID: "th-1", Title: "Reviewer"})
+	st.ActiveRequests["sub"] = needsYouAsk("sub", protocol.RequestKindPermission, "Run checks?", "")
+	sh := NewShell()
+	messagesLoaded(st, sh, "th-1")
+	tt := newPhoneTester(t, st, sh)
+	sh.openThread(st, "th-1")
+	tt.Frame()
+	if !tt.HasText("Run checks?") {
+		t.Fatalf("missing permission; texts=%q", tt.Texts())
+	}
+	// A tap on the old card reaches the app after the other device's answer.
+	card := st.RequestsShownIn("th-1")[0]
+	closed := card
+	closed.Status = protocol.RequestStatusResolved
+	closed.Resolution = &protocol.RuntimeRequestResolution{Decision: "deny"}
+	st.ApplyRealtimeEvent(protocol.RealtimeEvent{Type: protocol.RealtimeDelta, Delta: &protocol.DeltaEvent{
+		Kind: protocol.DeltaRuntimeRequest, ThreadID: "sub", RuntimeRequest: &protocol.RuntimeRequestDelta{Request: closed},
+	}})
+	st.AnswerPermission(card, "allow", "")
+	tt.Frame()
+	be.mu.Lock()
+	defer be.mu.Unlock()
+	if tt.HasText("Run checks?") || len(be.resolved) != 0 || st.ActiveRequests["sub"][0].Resolution.Decision != "deny" {
+		t.Fatalf("after a late tap: answers=%+v, requests=%+v", be.resolved, st.ActiveRequests["sub"])
+	}
+}

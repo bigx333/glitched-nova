@@ -407,3 +407,13 @@ func TestPhoneCaptainLeavesTheBranchToTheHub(t *testing.T) {
 	}
 	t.Errorf("no Captain started: %q", sh.NewCaptainError)
 }
+
+// NEW-03. The target is visible while typing. The worktree picker
+// identifies the checked-out branch before a base branch is chosen.
+func TestPhoneFirstMessageShowsItsDestination(t *testing.T) {
+	_, _, sh, tt := workPhone(t)
+	typeDraft(tt, sh, "Paint the shed")
+	wantTexts(t, tt, "Prod VPS · capy-swarm", "New worktree")
+	openWork(t, tt)
+	wantTexts(t, tt, "topic, checked out")
+}

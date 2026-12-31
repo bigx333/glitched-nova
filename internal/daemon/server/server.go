@@ -430,6 +430,7 @@ type Server struct {
 	sandboxLastRenewed    map[string]sandboxRenewal
 	metSandboxes          sync.Map // host IDs, see meetSandboxes
 	setupsLookedAt        sync.Map // host IDs, see findOldNovads
+	repairsByUse          sync.Map // host ID to whether it is repaired now, see novadNotReached
 	novadWatches          sync.Map // *novadWatch by host ID
 	novadRepair           chan struct{} // holds a value during repairNovad
 	atStepForTest         func(step string)
@@ -746,6 +747,7 @@ func New(cfg Config) (*Server, error) {
 			LoginProven:     hostSec.loginProven,
 			SandboxWaker:    s.wakeSandboxHost,
 			SandboxFailure:  whyHostFailed,
+			NotReached:      s.novadNotReached,
 			HostDeleted:     s.errIfMachineDeleted,
 			OnProxyActivity: s.onRemoteProxyActivity,
 			EnterHost:       s.enterHost,

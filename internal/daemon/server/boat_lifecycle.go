@@ -371,13 +371,19 @@ func (s *Server) connectAwake(ctx context.Context, hostID string, repair bool) (
 		if reason, _ := whyNotReached(err); err == nil || !repair || ctx.Err() != nil || reason != notReached {
 			return h, err
 		}
+		s.reachedForTest("unreached")
 	}
 	// Nothing was sent yet.
 	switch done, rerr := s.repairNovad(ctx, hostID, repairForUse); {
 	case rerr != nil:
 		return h, rerr
 	case done == repairNotNeeded && !marked:
-		return h, err
+		// Another use may have repaired it and connected meanwhile. Without that, no
+		// second try: the first one may have ended because another login was saved.
+		if s.hosts.ConnectedPeerClient(hostID) == nil {
+			return h, err
+		}
+		return s.hosts.GetHost(ctx, protocol.HostGetParams{ID: hostID})
 	}
 	s.reachedForTest("repaired")
 	return s.hosts.Connect(ctx, hostID)
