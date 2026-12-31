@@ -32,6 +32,9 @@ func (h *diffsHub) Call(ctx context.Context, method string, params, result any) 
 	}
 	switch p := params.(type) {
 	case protocol.GitDiffParams:
+		if p.Recount { // It only counts: nobody asked for the changes.
+			return copyJSON(protocol.GitDiffResult{Scope: protocol.DiffScopeUncommitted}, result)
+		}
 		h.asked = append(h.asked, p)
 		return copyJSON(protocol.GitDiffResult{Files: h.files, Top: h.top, Folder: h.in}, result)
 	case protocol.GitCommitParams:
