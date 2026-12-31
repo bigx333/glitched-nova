@@ -27,7 +27,7 @@ func TestTurnKeepsItsOrder(t *testing.T) {
 		tc.Phase = protocol.TurnPhaseDone
 		send(provider.AgentEvent{Kind: provider.EventToolCallUpdate, ToolCallUpdate: &tc, MidBlock: mid})
 	}
-	waitUntil(t, 3*time.Second, func() bool { id, _ := activeSessionState(eng, th.ID); return id != "" }, "the turn did not start")
+	awaitTurnSent(t, eng, th.ID)
 	as = eng.liveSession(th.ID)
 
 	think("r1", "Hm.")
@@ -122,7 +122,7 @@ func TestSecretCutByACall(t *testing.T) {
 	})
 	sub := eng.Hub().Subscribe(EventFilter{ThreadID: th.ID})
 	defer sub.Close()
-	waitUntil(t, 3*time.Second, func() bool { id, _ := activeSessionState(eng, th.ID); return id != "" }, "the turn did not start")
+	awaitTurnSent(t, eng, th.ID)
 	as := eng.liveSession(th.ID)
 	send := func(ev provider.AgentEvent) { eng.handleProviderEvent(ctx, as, ev) }
 	say := func(s string) {
@@ -187,7 +187,7 @@ func TestThoughtsAreNotMerged(t *testing.T) {
 // thread waits for, and its steps stay with the call that started it.
 func TestSubagentStepAfterTheTurn(t *testing.T) {
 	ctx, st, eng, th := startInterleaveThread(t, provider.MockTurnScript{WaitUntilStopped: true})
-	waitUntil(t, 3*time.Second, func() bool { id, _ := activeSessionState(eng, th.ID); return id != "" }, "the turn did not start")
+	awaitTurnSent(t, eng, th.ID)
 	as := eng.liveSession(th.ID)
 	call := func(tc provider.ToolCallUpdateEvent) {
 		tc.Phase = protocol.TurnPhaseDone
@@ -235,7 +235,7 @@ func TestPlaceAfterHeldSecret(t *testing.T) {
 	ctx, st, eng, th := startInterleaveThread(t, provider.MockTurnScript{WaitUntilStopped: true}, func(e *Engine, _ protocol.Thread) {
 		e.SetExtraRedactions(func() map[string]string { return map[string]string{"A": short, "B": short + "-longer"} })
 	})
-	waitUntil(t, 3*time.Second, func() bool { id, _ := activeSessionState(eng, th.ID); return id != "" }, "the turn did not start")
+	awaitTurnSent(t, eng, th.ID)
 	as := eng.liveSession(th.ID)
 	send := func(ev provider.AgentEvent) { eng.handleProviderEvent(ctx, as, ev) }
 	send(provider.AgentEvent{Kind: provider.EventTextDelta, TextDelta: &provider.TextDeltaEvent{BlockID: "t1", Delta: "It is " + short}})
@@ -259,4 +259,19 @@ func TestPlaceAfterHeldSecret(t *testing.T) {
 	if len(reply.Thoughts) != 1 || reply.Thoughts[0].Text != len(before) {
 		t.Errorf("thoughts %v, want one at %d", reply.Thoughts, len(before))
 	}
+}
+
+// awaitTurnSent waits until the agent has been given the turn. Until then the
+// hub takes an end of turn for that of an earlier one.
+func awaitTurnSent(t *testing.T, eng *Engine, threadID string) {
+	t.Helper()
+	waitUntil(t, 10*time.Second, func() bool {
+		as := eng.liveSession(threadID)
+		if as == nil {
+			return false
+		}
+		as.mu.Lock()
+		defer as.mu.Unlock()
+		return as.activeRunID != "" && !as.turnUnsent
+	}, "the turn was not sent")
 }
