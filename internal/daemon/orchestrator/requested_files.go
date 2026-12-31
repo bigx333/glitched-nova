@@ -2,6 +2,7 @@ package orchestrator
 
 import (
 	"cmp"
+	"regexp"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -47,6 +48,8 @@ func requestedFiles(edits []provider.FileEdit, vals map[string]string) []protoco
 	return out
 }
 
+var lineText = regexp.MustCompile(`[^\r\n]+`)
+
 // hideInParts is redact.Text for text that can have only some lines of a
 // secret, with other line ends than the secret has: a hunk begins and ends anywhere.
 // Each line of a secret stays a line, so those after it keep their numbers.
@@ -54,22 +57,19 @@ func hideInParts(vals map[string]string) func(string) string {
 	type part struct{ text, mask string }
 	var parts []part
 	for name, v := range vals {
-		v = strings.Trim(strings.ReplaceAll(v, "\r\n", "\n"), "\n")
+		v = strings.Trim(v, "\r\n")
 		if len(v) < redact.MinLength {
 			continue
 		}
-		lines := strings.Split(v, "\n")
-		masks := slices.Clone(lines)
-		for i, l := range lines {
-			if strings.TrimSpace(l) != "" {
-				masks[i] = "[" + name + "]"
-			}
-			if l = strings.TrimSpace(l); len(l) >= redact.MinLength {
-				parts = append(parts, part{l, "[" + name + "]"})
-			}
+		mask := "[" + name + "]"
+		lf := strings.ReplaceAll(v, "\r\n", "\n")
+		for _, form := range []string{v, lf, strings.ReplaceAll(lf, "\n", "\r\n")} {
+			parts = append(parts, part{form, lineText.ReplaceAllLiteralString(form, mask)})
 		}
-		for _, end := range []string{"\n", "\r\n"} {
-			parts = append(parts, part{strings.Join(lines, end), strings.Join(masks, end)})
+		for l := range strings.Lines(lf) {
+			if l = strings.TrimSpace(l); len(l) >= redact.MinLength {
+				parts = append(parts, part{l, mask})
+			}
 		}
 	}
 	// The first that fits counts: the longest.

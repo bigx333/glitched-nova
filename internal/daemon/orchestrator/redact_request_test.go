@@ -21,10 +21,11 @@ func TestRedactionKeepsOnceOnly(t *testing.T) {
 // was cut.
 func TestHideInParts(t *testing.T) {
 	const a, b = "-----BEGIN KEY-----\naaaaaaaaaa\na=\n", "-----BEGIN KEY-----\r\nbbbbbbbbbb\r\nb=\r\n"
-	hide := hideInParts(map[string]string{"A": a, "B": b, "PIN": "1234", "WORD": "correct horse"})
+	hide := hideInParts(map[string]string{"A": a, "B": b, "PIN": "1234", "MIXED": "cccccccccc\r\nc=\nc", "WORD": "correct horse"})
 	for _, tc := range []struct{ name, in, want string }{
 		{"whole", "x\n" + a + "y\n", "x\n[A]\n[A]\n[A]\ny\n"},
 		{"whole, other line ends", strings.ReplaceAll(a, "\n", "\r\n") + strings.ReplaceAll(b, "\r\n", "\n"), "[A]\r\n[A]\r\n[A]\r\n[B]\n[B]\n[B]\n"},
+		{"whole, with both line ends", "cccccccccc\r\nc=\nc\n", "[MIXED]\r\n[MIXED]\n[MIXED]\n"},
 		{"a part", "bbbbbbbbbb\r\nb=\r\n", "[B]\r\nb=\r\n"},
 		{"one line", "pw = correct horse # 1234", "pw = [WORD] # 1234"},
 	} {
