@@ -2598,30 +2598,36 @@ func renderToolResult(st *state.AppState, ts *chatViewState, threadID string, it
 		if !chat.HasToolOutput(st, threadID, item) {
 			return
 		}
-		fields, text := toolview.Result(chat.ToolOutput(st, threadID, item), names)
+		fields, text, failed := chat.ToolResult(st, threadID, item, names)
 		ui.Column().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(theme.Space6), mygostyle.Padding(theme.Space4, 0, 0, 0)).Children(func() {
 			theme.Label(theme.SmallStrong, "Result", theme.Roles.Text)
 			renderToolFields(ts, item.ID, fields, true)
-			if text == "" && item.Error == "" && len(fields) > 0 {
+			if text == "" && failed == "" && len(fields) > 0 {
 				return
 			}
 			toolWell(pFn, func() {
-				shown, left := toolview.Preview(text, item.Kind == protocol.TurnItemCommand)
+				long := text
+				if text == "" {
+					long = failed // An error by itself can be as long as an output.
+				}
+				shown, left := toolview.Preview(long, item.Kind == protocol.TurnItemCommand)
 				all := showAll()
 				if all {
-					shown = text
+					shown = long
 				}
-				if shown != "" {
+				if text == "" {
+					failed = shown
+				} else {
 					ts.mark(theme.Label(theme.Mono, shown, theme.Roles.TextSecondary).Selectable(), item.ID, chat.FindOutput)
-				} else if item.Error == "" {
-					theme.Label(theme.Mono, chat.NoOutputYet, theme.Roles.TextMuted)
 				}
-				if item.Error != "" {
+				if failed != "" {
 					ink := theme.Roles.DangerInk
 					if timeline.Halted(item) != "" {
 						ink = theme.Roles.TextSecondary
 					}
-					ts.mark(theme.Label(theme.Mono, item.Error, ink).Selectable(), item.ID, chat.FindError)
+					ts.mark(theme.Label(theme.Mono, failed, ink).Selectable(), item.ID, chat.FindError)
+				} else if text == "" {
+					theme.Label(theme.Mono, chat.NoOutputYet, theme.Roles.TextMuted)
 				}
 				if left > 0 {
 					label := fmt.Sprintf("Show %d more lines", left)
