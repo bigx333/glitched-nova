@@ -112,6 +112,61 @@ func TestTurnKeepsItsOrder(t *testing.T) {
 	}
 }
 
+// An ACP agent can go on with a message after a call, in the middle of a secret.
+// The call's place is then a few bytes off, but the text is whole, live and
+// stored, and the secret is hidden in both.
+func TestSecretCutByACall(t *testing.T) {
+	const begun, rest = "hunter-22-and-quite-some", "-more-of-it"
+	ctx, st, eng, th := startInterleaveThread(t, provider.MockTurnScript{WaitUntilStopped: true}, func(e *Engine, _ protocol.Thread) {
+		e.SetExtraRedactions(func() map[string]string { return map[string]string{"KEY": begun + rest} })
+	})
+	sub := eng.Hub().Subscribe(EventFilter{ThreadID: th.ID})
+	defer sub.Close()
+	waitUntil(t, 3*time.Second, func() bool { id, _ := activeSessionState(eng, th.ID); return id != "" }, "the turn did not start")
+	as := eng.liveSession(th.ID)
+	send := func(ev provider.AgentEvent) { eng.handleProviderEvent(ctx, as, ev) }
+	say := func(s string) {
+		send(provider.AgentEvent{Kind: provider.EventTextDelta, TextDelta: &provider.TextDeltaEvent{BlockID: "y", Delta: s}})
+	}
+	say("It is " + begun)
+	send(provider.AgentEvent{Kind: provider.EventToolCallUpdate, ToolCallUpdate: &provider.ToolCallUpdateEvent{ItemID: "ran", Kind: protocol.TurnItemCommand, ToolName: "Bash", Phase: protocol.TurnPhaseDone}})
+	say(rest + ". Then more.")
+	send(turnEndEvent(nil))
+
+	const want = "It is [KEY]. Then more."
+	list, err := st.ListMessages(ctx, protocol.MessageListParams{ThreadID: th.ID, Limit: 50})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := list.Messages[len(list.Messages)-1].Text; got != want {
+		t.Errorf("stored %q, want %q", got, want)
+	}
+	if len(list.TurnItems) != 1 || list.TurnItems[0].Place == nil {
+		t.Errorf("calls %+v, want one with a place", list.TurnItems)
+	}
+	live := ""
+	for done := false; !done; {
+		select {
+		case ev := <-sub.Events():
+			switch d := ev.Delta; {
+			case d == nil:
+			case d.Text != nil && d.Text.Delta != "":
+				if d.Text.Offset == nil || *d.Text.Offset != len(live) {
+					t.Errorf("%q came at %v after %q", d.Text.Delta, d.Text.Offset, live)
+				}
+				live += d.Text.Delta
+			case d.Kind == protocol.DeltaRunEnd:
+				done = true
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("the run did not end")
+		}
+	}
+	if live != want {
+		t.Errorf("live %q, want %q", live, want)
+	}
+}
+
 // Pieces of two thoughts must not reach an app as one: it would not know that
 // text goes between them.
 func TestThoughtsAreNotMerged(t *testing.T) {

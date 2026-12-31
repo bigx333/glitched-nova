@@ -86,6 +86,31 @@ func TestTurnInTheOrderItHappened(t *testing.T) {
 	}
 }
 
+// A place can be off by some bytes, as when a secret in the text was complete,
+// and so hidden, only after the call. All of the text still shows once.
+func TestTextShowsOnceWhereverItIsCut(t *testing.T) {
+	const text = "Der Schlüssel ist [KEY]. Then more."
+	for at := 0; at <= len(text)+20; at++ {
+		st := state.NewAppState(nil)
+		st.Threads = []protocol.Thread{{ID: chat}}
+		st.ActiveMessages[chat] = []protocol.Message{{ID: "m1", ThreadID: chat, RunID: "r", Role: protocol.RoleAssistant, Status: "complete", Text: text}}
+		st.ActiveTurnItems[chat] = []protocol.TurnItem{{ID: "a", MessageID: "m1", Kind: protocol.TurnItemCommand, Phase: protocol.TurnPhaseDone, Place: &protocol.Place{Text: at}}}
+		th, _ := st.FindThread(chat)
+		shown, calls := "", 0
+		for _, e := range timeline.Build(st, chat, th) {
+			switch e.Kind {
+			case timeline.KindAgentMessage:
+				shown += e.Part.Text(st.MessagesFor(chat)[e.MessageIdx])
+			case timeline.KindActivityCluster:
+				calls += len(e.Items)
+			}
+		}
+		if shown != text || calls != 1 {
+			t.Errorf("cut at %d: %q with %d calls", at, shown, calls)
+		}
+	}
+}
+
 // A row keeps its key as the turn goes on, or it would be made again.
 func TestRowsOfATurnKeepTheirKeys(t *testing.T) {
 	st := state.NewAppState(nil)
