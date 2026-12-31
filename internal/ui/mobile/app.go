@@ -95,6 +95,7 @@ type Shell struct {
 	ComposerEl              ui.Element
 	mentions                thread.MentionSearch
 	chips                   thread.MentionChips
+	sendWaits               map[string]*sendWait    // by DraftChat
 	draftFiles              *ui.Signal[[]DraftFile] // read through files
 	draftFileKey            int
 	cancelUpload            context.CancelFunc                  // of the upload that runs

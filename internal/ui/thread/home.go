@@ -156,7 +156,7 @@ func HomeView(st *state.AppState) ui.Element {
 			// What was typed stays with the hub it was typed for.
 			left, _ := st.LeftNewThread()
 			d := st.Draft(state.NewThreadChat(left))
-			cs.place = &draftPlace{hub: hub, chat: state.NewThreadChat(left)}
+			cs.goTo(st, &draftPlace{hub: hub, chat: state.NewThreadChat(left)})
 			cs.resume(d, &protocol.ThreadCreateParams{ProjectID: left})
 			cs.loadDraft(d)
 		}

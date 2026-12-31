@@ -124,12 +124,24 @@ func (s *AppState) Draft(chat string) ComposerDraft {
 func (s *AppState) moveDrafts() {
 	hub := s.ActiveHub.Key()
 	moved := MoveDrafts(s, s.drafts.byKey, hub, JoinComposerDrafts)
+	if MoveDrafts(s, s.draftUploads, hub, func(there, u *DraftUploads) *DraftUploads {
+		if there == nil {
+			return u
+		}
+		u.join(there)
+		return there
+	}) {
+		for key, u := range s.draftUploads {
+			u.Hub, u.Chat, _ = strings.Cut(key, " ")
+		}
+	}
 	for key, d := range s.drafts.byKey {
 		if of, id, _ := strings.Cut(key, " "); of == hub && IsPendingLaunchID(id) && s.LaunchedThread(id) == "" {
 			// The hub no longer knows which thread that was.
 			delete(s.drafts.byKey, key)
 			d.Start = nil
 			s.addDraft(DraftKey(hub, newThreadChat), d)
+			s.moveUploads(key, DraftKey(hub, newThreadChat))
 			moved = true
 		}
 	}
