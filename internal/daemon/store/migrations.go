@@ -1464,6 +1464,14 @@ var schemaMigrations = []Migration{
 			`ALTER TABLE turn_items ADD COLUMN parent_item_id TEXT NOT NULL DEFAULT ''`,
 		},
 	},
+	{
+		Version: 46,
+		Name:    "queued_message_edit",
+		Statements: []string{
+			`ALTER TABLE queued_messages ADD COLUMN edit_id TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE queued_messages ADD COLUMN edit_due INTEGER NOT NULL DEFAULT 0`,
+		},
+	},
 }
 
 func (s *Store) migrate(ctx context.Context) error {

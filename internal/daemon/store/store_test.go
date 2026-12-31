@@ -96,8 +96,8 @@ func TestOpenPragmasMigrationsHealthAndVacuum(t *testing.T) {
 		t.Fatalf("HealthCheck: %v", err)
 	}
 	ver, err := s.SchemaVersion(ctx)
-	if err != nil || ver != 45 {
-		t.Fatalf("SchemaVersion = (%d, %v), want (45, nil)", ver, err)
+	if err != nil || ver != 46 {
+		t.Fatalf("SchemaVersion = (%d, %v), want (46, nil)", ver, err)
 	}
 
 	// Verify seeded default issue states (6 states).
@@ -2380,7 +2380,7 @@ func TestOldWaitingErrorsAreReplaced(t *testing.T) {
 	if _, err := s.KeepDeletedMachine(ctx, protocol.DeletedMachine{HostID: "gone", Name: "sbx-1", DeletedAt: time.Now()}, nil, false); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `ALTER TABLE turn_items DROP COLUMN parent_item_id`}, {SQL: `ALTER TABLE turn_items DROP COLUMN thought_at`}, {SQL: `ALTER TABLE turn_items DROP COLUMN text_at`}, {SQL: `ALTER TABLE messages DROP COLUMN thoughts_json`}, {SQL: `ALTER TABLE turn_items DROP COLUMN input_json`}, {SQL: `DROP INDEX idx_runs_limit`}, {SQL: `ALTER TABLE runs DROP COLUMN limit_login`}, {SQL: `ALTER TABLE runs DROP COLUMN limit_resets_at`}, {SQL: `ALTER TABLE runs DROP COLUMN limit_choice`}, {SQL: `ALTER TABLE runs DROP COLUMN instructions_told`}, {SQL: `ALTER TABLE runs DROP COLUMN continues`}, {SQL: `ALTER TABLE runtime_requests DROP COLUMN files_json`}, {SQL: `DROP TABLE thread_reads`}, {SQL: `ALTER TABLE threads DROP COLUMN answered_at`}, {SQL: `ALTER TABLE runs DROP COLUMN started_by`}, {SQL: `ALTER TABLE runs DROP COLUMN answer`}, {SQL: `ALTER TABLE queued_messages DROP COLUMN started_by`}, {SQL: `ALTER TABLE push_outbox DROP COLUMN started_by`}, {SQL: `ALTER TABLE remote_threads_replica DROP COLUMN active_run_id`}, {SQL: `ALTER TABLE threads DROP COLUMN access_before_plan`}, {SQL: `ALTER TABLE crew_links DROP COLUMN replaces`}, {SQL: `ALTER TABLE deleted_machines DROP COLUMN confirmed`}, {SQL: `ALTER TABLE runtime_requests DROP COLUMN raw_input`}, {SQL: `ALTER TABLE waiting_messages DROP COLUMN sends`}, {SQL: `ALTER TABLE waiting_messages DROP COLUMN send_failed`}, {SQL: `DROP TABLE github_issue_sync`}, {SQL: `DROP TABLE github_issue_links`}, {SQL: `DROP TABLE github_comment_links`}, {SQL: `DELETE FROM schema_migrations WHERE version >= 29`}}); err != nil {
+	if _, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `ALTER TABLE queued_messages DROP COLUMN edit_id`}, {SQL: `ALTER TABLE queued_messages DROP COLUMN edit_due`}, {SQL: `ALTER TABLE turn_items DROP COLUMN parent_item_id`}, {SQL: `ALTER TABLE turn_items DROP COLUMN thought_at`}, {SQL: `ALTER TABLE turn_items DROP COLUMN text_at`}, {SQL: `ALTER TABLE messages DROP COLUMN thoughts_json`}, {SQL: `ALTER TABLE turn_items DROP COLUMN input_json`}, {SQL: `DROP INDEX idx_runs_limit`}, {SQL: `ALTER TABLE runs DROP COLUMN limit_login`}, {SQL: `ALTER TABLE runs DROP COLUMN limit_resets_at`}, {SQL: `ALTER TABLE runs DROP COLUMN limit_choice`}, {SQL: `ALTER TABLE runs DROP COLUMN instructions_told`}, {SQL: `ALTER TABLE runs DROP COLUMN continues`}, {SQL: `ALTER TABLE runtime_requests DROP COLUMN files_json`}, {SQL: `DROP TABLE thread_reads`}, {SQL: `ALTER TABLE threads DROP COLUMN answered_at`}, {SQL: `ALTER TABLE runs DROP COLUMN started_by`}, {SQL: `ALTER TABLE runs DROP COLUMN answer`}, {SQL: `ALTER TABLE queued_messages DROP COLUMN started_by`}, {SQL: `ALTER TABLE push_outbox DROP COLUMN started_by`}, {SQL: `ALTER TABLE remote_threads_replica DROP COLUMN active_run_id`}, {SQL: `ALTER TABLE threads DROP COLUMN access_before_plan`}, {SQL: `ALTER TABLE crew_links DROP COLUMN replaces`}, {SQL: `ALTER TABLE deleted_machines DROP COLUMN confirmed`}, {SQL: `ALTER TABLE runtime_requests DROP COLUMN raw_input`}, {SQL: `ALTER TABLE waiting_messages DROP COLUMN sends`}, {SQL: `ALTER TABLE waiting_messages DROP COLUMN send_failed`}, {SQL: `DROP TABLE github_issue_sync`}, {SQL: `DROP TABLE github_issue_links`}, {SQL: `DROP TABLE github_comment_links`}, {SQL: `DELETE FROM schema_migrations WHERE version >= 29`}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.migrate(ctx); err != nil {
@@ -2531,5 +2531,22 @@ func TestBulkDeleteLeavesACaptainsSubagent(t *testing.T) {
 				t.Errorf("events and effects of the subagent: %+v, %v, want 2 each", rows, err)
 			}
 		})
+	}
+}
+
+func TestReceiptOfChange(t *testing.T) {
+	ctx, s := t.Context(), openTestStore(t)
+	for id, want := range map[string]int{"preset": 1, "missing": 0} {
+		if _, err := s.WriteTx(ctx, []sqlite.Statement{
+			{SQL: `INSERT OR IGNORE INTO settings (key, value_json, updated_at) VALUES ('preset', '1', 0)`},
+			{SQL: `UPDATE settings SET value_json = '2' WHERE key = ?`, Args: []any{id}},
+			ReceiptOfChange("cmd-"+id, "", "test", time.Now()),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		rows, err := s.readQuery(ctx, `SELECT 1 FROM command_receipts WHERE command_id = ?`, "cmd-"+id)
+		if err != nil || len(rows.Values) != want {
+			t.Errorf("%s: %d receipts, %v, want %d", id, len(rows.Values), err, want)
+		}
 	}
 }

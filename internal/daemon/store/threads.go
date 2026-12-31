@@ -3630,7 +3630,7 @@ func listQueuedMessagesConn(ctx context.Context, db *sqlite.DB, threadID string)
 	return out, nil
 }
 
-const queuedMessageColumns = `id, thread_id, text, attachments_json, mode, position, created_at, settings_json, started_by`
+const queuedMessageColumns = `id, thread_id, text, attachments_json, mode, position, created_at, settings_json, started_by, edit_id, edit_due`
 
 func queuedMessageOf(r []any) protocol.QueuedMessage {
 	qm := protocol.QueuedMessage{
@@ -3641,6 +3641,8 @@ func queuedMessageOf(r []any) protocol.QueuedMessage {
 		Position:  asInt(r[5]),
 		CreatedAt: asTime(r[6]),
 		StartedBy: protocol.RunStarter(asString(r[8])),
+		EditID:    asString(r[9]),
+		EditDue:   asInt(r[10]) != 0,
 	}
 	if a := asString(r[3]); a != "" {
 		_ = unmarshalJSONString(a, &qm.Attachments)

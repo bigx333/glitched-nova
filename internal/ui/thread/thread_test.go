@@ -5453,6 +5453,8 @@ func TestComposerSteerOrQueueWhileBusy(t *testing.T) {
 		mb := &mockBackend{}
 		st := state.NewAppState(mb)
 		st.Sound.SetMuted(true)
+		st.ActiveHub = state.HubProfileView{ID: "hub-1"} // Drafts belong to a hub.
+		st.LoadDrafts(nil, nil)
 		st.SetProviders([]protocol.ProviderInfo{{
 			ID: "claude", Name: "Claude Code", Available: true, Authenticated: true, DefaultModel: "claude-opus-4-6",
 			Capabilities: protocol.ProviderCapabilities{SteerInFlight: steer},
@@ -5598,6 +5600,19 @@ func TestComposerSteerOrQueueWhileBusy(t *testing.T) {
 		}
 		if len(st.QueuedMessages[tid]) != 1 {
 			t.Fatalf("expected 1 queued item, got %d", len(st.QueuedMessages[tid]))
+		}
+	})
+
+	t.Run("an_edit_of_a_queued_message_only_saves", func(t *testing.T) {
+		_, st, tt, tid := newSetup(true)
+		qm := protocol.QueuedMessage{ID: "q1", ThreadID: tid, Text: "Later", Mode: "queue"}
+		st.QueuedMessages[tid] = []protocol.QueuedMessage{qm}
+		st.Backend = &queueHub{queue: []protocol.QueuedMessage{qm}}
+		st.EditQueued(tid, "q1")
+		tt.Frame()
+		tt.Frame()
+		if !button(tt, "Save to queue") || button(tt, "Steer") || button(tt, "Queue") {
+			t.Fatalf("texts=%q", tt.Texts())
 		}
 	})
 
