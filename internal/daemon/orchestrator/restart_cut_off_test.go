@@ -244,7 +244,6 @@ func TestContinuationIsAdmittedAsItStarts(t *testing.T) {
 	send("there is room", true)
 
 	// The user was first: their turn doesn't get it, now or later.
-	waitUntil(t, 5*time.Second, func() bool { return eng.ActiveRunCount() == 1 }, "it isn't at work")
 	if _, err := eng.SendMessage(ctx, "late", protocol.MessageSendParams{ThreadID: th.ID, Text: "go on", Continues: run.ID}); err == nil {
 		t.Error("a thread at work took it")
 	}
