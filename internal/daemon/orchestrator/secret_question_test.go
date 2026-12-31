@@ -164,27 +164,6 @@ func TestSecretsInTouchedPathsAreHidden(t *testing.T) {
 	}
 }
 
-// The agent has a secret answer before it is stored, so its turn can end first.
-func TestTurnThatEndsBeforeItsSecretAnswerIsStored(t *testing.T) {
-	ctx := t.Context()
-	eng, st, _ := newMockEngine(t, asksSecret())
-	th, err := st.CreateThread(ctx, protocol.ThreadCreateParams{Title: "T", ProviderID: provider.MockDriverID, ModelID: "mock-fast"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	req := openPlan(t, eng, st, th.ID)
-	if !eng.deliverRequestResolution(ctx, th.ID, req.ID, secretAnswer) {
-		t.Fatal("the agent didn't get it")
-	}
-	waitUntil(t, 5*time.Second, func() bool {
-		th, _ = st.GetThread(ctx, th.ID)
-		return th.ActiveRunID == "" && !eng.HasActiveRun(th.ID)
-	}, "the turn didn't end")
-	if th.NeedsAttention || th.Status != protocol.ThreadStatusIdle {
-		t.Errorf("the thread is %s, needs attention %v", th.Status, th.NeedsAttention)
-	}
-}
-
 func TestSecretAnswerIsHiddenWithAndWithoutItsSpaces(t *testing.T) {
 	eng, _, _ := newMockEngine(t)
 	req := protocol.RuntimeRequest{ThreadID: "t", Questions: asksSecret().Requests[0].Questions}

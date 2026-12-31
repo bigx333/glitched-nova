@@ -2158,16 +2158,6 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 	}
 
 	thread, _ := e.store.GetThread(ctx, existing.ThreadID)
-	gone := false
-	if existing.AsksSecret() && !isDismissDecision(p.Resolution.Decision) {
-		// Only the call that asked takes a secret: any other way would store it. So
-		// the agent has it first, or else the card closes without an answer.
-		ctx = context.WithoutCancel(ctx)
-		e.hideAnswers(existing, p.Resolution)
-		if gone = !e.deliverRequestResolution(ctx, existing.ThreadID, existing.ID, p.Resolution); gone {
-			p.Resolution = protocol.RuntimeRequestResolution{Decision: "dismiss"}
-		}
-	}
 	resCopy := existing.Shown(p.Resolution)
 
 	// If env_request provides env values, validate names & optional git-ignored
@@ -2308,6 +2298,18 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 		Resolution: resCopy,
 	})
 
+	secret := existing.AsksSecret() && !isDismissDecision(p.Resolution.Decision)
+	effects := []store.EffectInput{{
+		ThreadID:    resolved.ThreadID,
+		Kind:        EffectRuntimeRequestRespond,
+		Payload:     effectRaw,
+		ReplaySafe:  false,
+		MaxAttempts: 1,
+		AvailableAt: now,
+	}}
+	if secret {
+		effects = nil // It has no answer for the agent. Only the call below does.
+	}
 	commit, err := e.commitAndPublish(ctx, store.CommitRequest{
 		CommandID:   commandID,
 		CommandType: command,
@@ -2336,16 +2338,7 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 			{ThreadID: resolved.ThreadID, RunID: resolved.RunID, EventType: string(protocol.RealtimeHint), Payload: threadHintRaw, OccurredAt: now},
 			{ThreadID: resolved.ThreadID, RunID: resolved.RunID, EventType: string(protocol.RealtimeDelta), Payload: deltaRaw, OccurredAt: now},
 		},
-		Effects: []store.EffectInput{
-			{
-				ThreadID:    resolved.ThreadID,
-				Kind:        EffectRuntimeRequestRespond,
-				Payload:     effectRaw,
-				ReplaySafe:  false,
-				MaxAttempts: 1,
-				AvailableAt: now,
-			},
-		},
+		Effects: effects,
 	}, func(events []store.StoredEvent) {
 		if len(events) >= 3 {
 			hint.Seq = events[0].Seq
@@ -2366,7 +2359,23 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 	e.answerAsk(resolved, dec == "allow")
 
 	// Deliver directly to the live session immediately as well (idempotent with effect worker).
-	e.deliverRequestResolution(ctx, resolved.ThreadID, resolved.ID, resCopy)
+	unused := false
+	if secret {
+		ctx = context.WithoutCancel(ctx) // Nobody else has the answer.
+		e.hideAnswers(existing, p.Resolution)
+		if unused = !e.deliverRequestResolution(ctx, resolved.ThreadID, resolved.ID, p.Resolution); unused {
+			// Only the call that asked takes a secret: any other way would store it.
+			p.Resolution = protocol.RuntimeRequestResolution{Decision: "dismiss"}
+			resolved.Status, resolved.Resolution = protocol.RequestStatusDismissed, &p.Resolution
+			raw, _ := json.Marshal(p.Resolution)
+			if _, err := e.store.WriteTx(ctx, []sqlite.Statement{store.AnswerProjection(resolved.ID, resolved.Status, string(raw), now, store.AnswerNone)}); err != nil {
+				log.Printf("orchestrator: close card %s, whose answer the agent didn't take: %v", resolved.ID, err)
+			}
+			e.publishRequest(ctx, resolved, protocol.HintUpdate, now)
+		}
+	} else {
+		e.deliverRequestResolution(ctx, resolved.ThreadID, resolved.ID, resCopy)
+	}
 	// Before the subagents' reports: the user goes first.
 	e.cardAnsweredLocked(ctx, resolved)
 	switch strings.ToLower(strings.TrimSpace(p.Resolution.Decision)) {
@@ -2377,7 +2386,7 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 			e.scheduleSubagentWake(ctx, resolved.ThreadID)
 		}
 	}
-	return resolved, !gone, nil
+	return resolved, !unused, nil
 }
 
 // lockRequest reads a request under its thread's lock.
@@ -5476,9 +5485,7 @@ func (e *Engine) settleTurn(ctx context.Context, as *activeSession, ended *turnR
 	for _, rq := range openReqs {
 		current, err := e.store.GetRuntimeRequest(ctx, rq.ID)
 		if err == nil && current.Status == protocol.RequestStatusPending && !e.outlives(current) {
-			if e.closeUnanswered(ctx, current) != nil {
-				continue // answered just now
-			}
+			_ = e.closeUnanswered(ctx, current)
 			current.Status = protocol.RequestStatusDismissed
 			current.ResolvedAt = &now
 			e.hub.PublishDelta(protocol.DeltaEvent{
@@ -6348,10 +6355,8 @@ func (e *Engine) deliverRequestResolution(ctx context.Context, threadID, request
 
 	as.mu.Lock()
 	req := as.openRequests[requestID]
+	delete(as.openRequests, requestID)
 	name, ok := as.requestNames[requestID]
-	if !ok || !req.AsksSecret() { // A secret answer is stored after this. Until then the turn's end has to close the card.
-		delete(as.openRequests, requestID)
-	}
 	delete(as.requestNames, requestID)
 	sess := as.session
 	as.mu.Unlock()
