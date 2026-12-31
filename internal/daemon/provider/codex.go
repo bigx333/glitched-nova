@@ -1404,7 +1404,7 @@ func (s *codexSession) handshake(ctx context.Context) error {
 		resolvedCwd = s.req.Cwd
 	}
 
-	plan := s.negotiatePlanMode(ctx, resolvedModel)
+	plan := s.negotiatePlanMode(ctx, resolvedModel, resolvedCwd)
 	s.stateMu.Lock()
 	s.plan = plan
 	s.providerSessionID = sid
@@ -1575,7 +1575,7 @@ func (s *codexSession) sendTurn(ctx context.Context, input TurnInput, after prot
 		runID = s.req.RunID
 	}
 	threadID := s.providerSessionID
-	if s.plan.waiting != "" {
+	if s.plan.waiting != "" && after == "" {
 		s.stateMu.Unlock()
 		return ErrTurnInProgress
 	}
@@ -1592,6 +1592,7 @@ func (s *codexSession) sendTurn(ctx context.Context, input TurnInput, after prot
 		s.runUsage = protocol.TokenUsage{}
 	}
 	s.turnStartedEmit = ""
+	s.plan.waiting, s.plan.proposals = "", nil
 	planning := s.plan.model != "" && !input.Compact
 	if planning {
 		s.plan.next = TurnInput{
@@ -1632,13 +1633,17 @@ func (s *codexSession) sendTurn(ctx context.Context, input TurnInput, after prot
 		params["serviceTier"] = string(protocol.ModelSpeedUltrafast)
 	}
 
+	var res json.RawMessage
+	var err error
 	method := "turn/start"
 	if input.Compact {
 		method, params = "thread/compact/start", map[string]any{"threadId": threadID}
 	} else if planning {
-		plan.configure(params, after)
+		err = s.configurePlan(ctx, plan, params, after)
 	}
-	res, err := s.call(ctx, method, params)
+	if err == nil {
+		res, err = s.call(ctx, method, params)
+	}
 	if planning && after == "" && codexModeRefused(err) {
 		s.stateMu.Lock()
 		s.plan = codexPlanMode{}
@@ -1676,6 +1681,8 @@ func (s *codexSession) sendTurn(ctx context.Context, input TurnInput, after prot
 		turnID = startResp.Turn.ID
 	} else if startResp.TurnID != "" {
 		turnID = startResp.TurnID
+	} else if after != "" {
+		return errors.New("codex turn/start: no turn id after plan answer")
 	}
 
 	shouldEmit := false
@@ -1742,23 +1749,32 @@ func (s *codexSession) Steer(ctx context.Context, steerID, text string, attachme
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	// Record in at-least-once steer ledger BEFORE RPC dispatch.
+	s.stateMu.Lock()
+	threadID, turnID := s.providerSessionID, s.activeTurnID
+	waiting := s.plan.waiting != ""
+	s.stateMu.Unlock()
+	if waiting || turnID == "" {
+		return ErrTurnStopped
+	}
 	entry := s.ctrl.RecordSteer(steerID, text, attachments)
 
-	s.stateMu.Lock()
-	threadID := s.providerSessionID
-	turnID := s.activeTurnID
-	s.stateMu.Unlock()
-
 	params := map[string]any{
-		"threadId": threadID,
-		"input":    buildCodexUserInputs(text, entry.Attachments),
-	}
-	if turnID != "" {
-		params["expectedTurnId"] = turnID
+		"threadId":       threadID,
+		"input":          buildCodexUserInputs(text, entry.Attachments),
+		"expectedTurnId": turnID,
 	}
 
 	if _, err := s.call(ctx, "turn/steer", params); err != nil {
+		// The rejection can arrive on either side of turn/completed.
+		// Leave the ledger entry for the orchestrator to queue exactly once.
+		if rpc, ok := errors.AsType[*codexRPCError](err); ok {
+			s.stateMu.Lock()
+			ended := s.plan.waiting != "" || s.activeTurnID != turnID
+			s.stateMu.Unlock()
+			if ended || strings.Contains(rpc.Message, "no active turn") {
+				return ErrTurnStopped
+			}
+		}
 		return fmt.Errorf("codex turn/steer: %w", err)
 	}
 
@@ -1817,7 +1833,6 @@ func (s *codexSession) RespondRequest(ctx context.Context, reqID string, resolut
 		delete(s.serverRequests, reqID)
 		if reqID == s.plan.waiting {
 			input := s.plan.next
-			s.plan.waiting = ""
 			s.stateMu.Unlock()
 			return s.answerPlan(ctx, input, pending.Request, resolution)
 		}
@@ -1984,7 +1999,7 @@ func (s *codexSession) Close() error {
 	return s.closeInternal(true)
 }
 
-func (s *codexSession) closeInternal(killGroup bool) error {
+func (s *codexSession) closeInput() {
 	s.stateMu.Lock()
 	alreadyClosed := s.closed
 	s.closed = true
@@ -1999,7 +2014,10 @@ func (s *codexSession) closeInternal(killGroup bool) error {
 	if !alreadyClosed {
 		_ = s.stdin.Close() // Without writeMu: it ends a write to an agent that reads no more.
 	}
+}
 
+func (s *codexSession) closeInternal(killGroup bool) error {
+	s.closeInput()
 	if killGroup {
 		_ = s.ctrl.KillProcessGroup()
 	}
@@ -2866,10 +2884,18 @@ func (s *codexSession) handleItemCompleted(params json.RawMessage, rawLine []byt
 	}
 
 	if it.Type == "plan" {
-		// Deltas can differ from the finished Markdown.
+		// Keep the last finished proposal of each turn. Items can arrive
+		// before the turn/start reply or late from an earlier turn.
+		text := strings.TrimSpace(it.Text)
+		if wrapper.TurnID == "" || text == "" {
+			return
+		}
 		s.stateMu.Lock()
 		if p := &s.plan; p.model != "" && p.waiting == "" && s.activeTurnID != "" {
-			p.turnID, p.itemID, p.text = wrapper.TurnID, it.ID, strings.TrimSpace(it.Text)
+			if p.proposals == nil {
+				p.proposals = make(map[string]codexProposal)
+			}
+			p.proposals[wrapper.TurnID] = codexProposal{itemID: it.ID, text: text}
 		}
 		s.stateMu.Unlock()
 		return
@@ -3160,7 +3186,7 @@ func (s *codexSession) handleTurnCompleted(params json.RawMessage, rawLine []byt
 	nativeThreadID := s.providerSessionID
 	runID := s.activeRunID
 	turnSeq := s.turnSeq
-	if s.plan.waiting != "" {
+	if s.plan.waiting != "" || (s.plan.model != "" && s.turnStartedEmit != "" && turnID != s.turnStartedEmit) {
 		s.stateMu.Unlock()
 		return
 	}

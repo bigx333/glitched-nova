@@ -15,7 +15,7 @@ import (
 
 // Codex's experimental collaboration modes are a pair. Only ask for a plan
 // if we can also return the same conversation to its default mode.
-func (s *codexSession) negotiatePlanMode(ctx context.Context, model string) codexPlanMode {
+func (s *codexSession) negotiatePlanMode(ctx context.Context, model, cwd string) codexPlanMode {
 	if s.req.PermissionMode != protocol.PermissionPlan || s.req.OneQuestion || s.req.ResumeOnly || model == "" {
 		return codexPlanMode{}
 	}
@@ -38,30 +38,72 @@ func (s *codexSession) negotiatePlanMode(ctx context.Context, model string) code
 	if !plan || !normal {
 		return codexPlanMode{}
 	}
-	return codexPlanMode{model: model}
+	return codexPlanMode{model: model, cwd: cwd}
 }
 
 // Guarded by stateMu. A proposal is provisional until its turn succeeds.
 // While waiting, the Codex turn has ended but the Nova run is still open.
 type codexPlanMode struct {
-	model                string
-	next                 TurnInput
-	turnID, itemID, text string
-	waiting              string
+	model, cwd string
+	next       TurnInput
+	proposals  map[string]codexProposal
+	waiting    string
 }
 
-func (p *codexPlanMode) configure(params map[string]any, after protocol.PermissionMode) {
+type codexProposal struct {
+	itemID, text string
+}
+
+// thread/start resolves workspace-write from the project's configuration.
+// turn/start requires the whole policy. Sending only the type would make
+// /tmp and $TMPDIR writable even when the user excluded them.
+func (s *codexSession) workspaceWritePolicy(ctx context.Context, cwd string) (map[string]any, error) {
+	params := map[string]any{}
+	if cwd != "" {
+		params["cwd"] = cwd
+	}
+	raw, err := s.call(ctx, "config/read", params)
+	if err != nil {
+		return nil, err
+	}
+	var read struct {
+		Config *struct {
+			Workspace struct {
+				Roots         []string `json:"writable_roots"`
+				Network       bool     `json:"network_access"`
+				ExcludeTmpdir bool     `json:"exclude_tmpdir_env_var"`
+				ExcludeTmp    bool     `json:"exclude_slash_tmp"`
+			} `json:"sandbox_workspace_write"`
+		} `json:"config"`
+	}
+	if json.Unmarshal(raw, &read) != nil || read.Config == nil {
+		return nil, errors.New("codex config/read: missing workspace sandbox configuration")
+	}
+	w := read.Config.Workspace
+	return map[string]any{
+		"type":                "workspaceWrite",
+		"writableRoots":       append([]string{}, w.Roots...),
+		"networkAccess":       w.Network,
+		"excludeTmpdirEnvVar": w.ExcludeTmpdir,
+		"excludeSlashTmp":     w.ExcludeTmp,
+	}, nil
+}
+
+func (s *codexSession) configurePlan(ctx context.Context, p codexPlanMode, params map[string]any, after protocol.PermissionMode) error {
 	mode := "plan"
 	if after != "" && after != protocol.PermissionPlan {
 		mode = "default"
 		policy, sandbox := codexApprovalAndSandbox(after)
 		params["approvalPolicy"] = policy
-		// turn/start takes a SandboxPolicy, thread/start a SandboxMode.
-		kind := "workspaceWrite"
 		if sandbox == "danger-full-access" {
-			kind = "dangerFullAccess"
+			params["sandboxPolicy"] = map[string]any{"type": "dangerFullAccess"}
+		} else {
+			workspace, err := s.workspaceWritePolicy(ctx, p.cwd)
+			if err != nil {
+				return err
+			}
+			params["sandboxPolicy"] = workspace
 		}
-		params["sandboxPolicy"] = map[string]any{"type": kind}
 	}
 	var effort any
 	if p.next.Effort != "" {
@@ -71,6 +113,7 @@ func (p *codexPlanMode) configure(params map[string]any, after protocol.Permissi
 		"mode":     mode,
 		"settings": map[string]any{"model": p.next.Model, "reasoning_effort": effort, "developer_instructions": nil},
 	}
+	return nil
 }
 
 // A rejected field can safely be left out on an old server. Never replay
@@ -83,16 +126,16 @@ func codexModeRefused(err error) bool {
 
 func (s *codexSession) askPlanLocked(turnID, status string) *protocol.RuntimeRequest {
 	p := &s.plan
-	text := p.text
-	p.text = ""
-	if text == "" || status != "completed" || s.ctrl.StopRequested() || p.turnID != "" && p.turnID != turnID {
+	proposal := p.proposals[turnID]
+	p.proposals = nil
+	if proposal.text == "" || status != "completed" || s.ctrl.StopRequested() {
 		return nil
 	}
 	p.waiting = "codex_plan_" + uuid.NewString()
 	req := protocol.RuntimeRequest{
-		ID: p.waiting, ThreadID: s.req.ThreadID, RunID: s.activeRunID, ToolCallID: p.itemID,
+		ID: p.waiting, ThreadID: s.req.ThreadID, RunID: s.activeRunID, ToolCallID: proposal.itemID,
 		Kind: protocol.RequestKindPermission, Status: protocol.RequestStatusPending,
-		Title: "Approve plan", ToolName: protocol.ToolExitPlan, Description: text, RawInput: true, OnceOnly: true,
+		Title: "Approve plan", ToolName: protocol.ToolExitPlan, Description: proposal.text, RawInput: true, OnceOnly: true,
 	}
 	s.serverRequests[req.ID] = &codexPendingRequest{Request: req}
 	return &req
@@ -116,9 +159,9 @@ func (s *codexSession) answerPlan(ctx context.Context, input TurnInput, req prot
 			s.finishPlan("settled", nil)
 			return nil
 		}
-		input.Text = "Implement the approved plan."
+		input.Text = "Implement the following approved plan.\n\n" + req.Plan()
 	case note != "" && decision == "deny":
-		input.Text = planChangesText + note
+		input.Text = "Revise the following plan.\n\n" + req.Plan() + "\n\n" + planChangesText + note
 	default:
 		s.finishPlan("settled", nil)
 		return nil
@@ -126,8 +169,22 @@ func (s *codexSession) answerPlan(ctx context.Context, input TurnInput, req prot
 	s.emit(AgentEvent{Kind: EventToolCallUpdate, ToolCallUpdate: &ToolCallUpdateEvent{
 		ItemID: req.ToolCallID, ToolCallID: req.ToolCallID, Kind: protocol.TurnItemToolCall, Phase: protocol.TurnPhaseDone, ToolName: req.ToolName,
 	}})
+	// The hub holds the thread lock while delivering the answer. Bound both
+	// the write and the wait for turn/start so Stop can take that lock.
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	stop := context.AfterFunc(ctx, s.closeInput)
 	err := s.sendTurn(ctx, input, after)
+	if !stop() && err == nil { // The deadline already closed the session.
+		err = ctx.Err()
+	}
 	if err != nil {
+		// Unless Codex explicitly refused, the turn might be running with
+		// the new access. Don't reuse this session or wait for it to exit.
+		if _, refused := errors.AsType[*codexRPCError](err); !refused && !errors.Is(err, ErrTurnStopped) {
+			s.closeInput()
+			go s.ctrl.KillProcessGroup()
+		}
 		s.finishPlan("error", err)
 	}
 	return err
@@ -141,7 +198,7 @@ func (s *codexSession) finishPlan(outcome string, err error) {
 		return
 	}
 	done := &TurnCompletedEvent{TurnID: s.activeTurnID, MessageID: s.activeMessageID, Outcome: outcome}
-	s.activeRunID, s.activeTurnID = "", ""
+	s.activeRunID, s.activeTurnID, s.plan.waiting = "", "", ""
 	s.stateMu.Unlock()
 	if err != nil {
 		done.Error = err.Error()
