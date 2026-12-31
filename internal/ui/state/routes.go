@@ -570,7 +570,11 @@ func (s *AppState) pinnedCount() int {
 }
 
 func (s *AppState) syncRouteContext(route Route) {
+	s.askKeyboardFor(route)
 	if route.Kind == RouteThread {
+		if route.ID != s.LastThreadID {
+			s.addedProject, s.projectAdded = "", false
+		}
 		s.LastThreadID = route.ID
 	}
 	if route.Kind == RouteSettings && route.Section != "" {

@@ -145,11 +145,12 @@ func (s *AppState) RetryLaunch(id string) {
 }
 
 // DismissPendingLaunch removes a launch and its placeholder thread, and has
-// the hub stop and forget it.
-func (s *AppState) DismissPendingLaunch(id string) {
+// the hub stop and forget it. It returns what the user wrote for it.
+func (s *AppState) DismissPendingLaunch(id string) (d ComposerDraft) {
 	if s == nil || id == "" {
-		return
+		return d
 	}
+	d = s.launchDraft(s.PendingLaunch(id))
 	if pl := s.PendingLaunch(id); pl != nil && pl.cancelDelivery != nil {
 		pl.cancelDelivery()
 	}
@@ -162,6 +163,7 @@ func (s *AppState) DismissPendingLaunch(id string) {
 			s.PushToast(ToastWarning, "Not deleted on the hub yet", err.Error()+". Until it is, it may show again.")
 		}
 	})
+	return d
 }
 
 func (s *AppState) sendDismiss(id string, done func(error)) {

@@ -371,6 +371,14 @@ func findExistingProjectForModal(st *state.AppState, hostID, rootPath, repoRef s
 	return existing, true
 }
 
+// typeFirst gives the first field of a tab the keyboard as the tab opens, but not
+// while the arrow keys go through the tabs.
+func typeFirst(field ui.Element) {
+	if c := ui.Current(); !c.KeyDown(ui.KeyLeft) && !c.KeyDown(ui.KeyRight) {
+		field.AutoFocus()
+	}
+}
+
 // finishAddProjectSelection gives proj to what opened the dialog of ms. Another
 // one may show by the time that a project is made.
 func finishAddProjectSelection(st *state.AppState, ms *addProjectModalState, proj protocol.Project) {
@@ -387,6 +395,8 @@ func finishAddProjectSelection(st *state.AppState, ms *addProjectModalState, pro
 	st.CloseAddProjectModal()
 	if cb != nil {
 		cb(proj)
+	} else {
+		st.ComposeInProject(proj.ID)
 	}
 }
 
@@ -402,14 +412,14 @@ func renderAddProjectGitHubTab(st *state.AppState, ms *addProjectModalState, hos
 
 	// Search bar (mounted once so typing keeps focus & caret)
 	ui.Row().Key("add-proj-gh-search-row").Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-		theme.Field(ms.GHQuery, theme.FieldSpec{Size: theme.SizeLarge}).
+		typeFirst(theme.Field(ms.GHQuery, theme.FieldSpec{Size: theme.SizeLarge}).
 			Placeholder("Search GitHub repositories or paste owner/repo…").
 			OnSubmit(func() {
 				fetchGitHubReposForModal(st, ms, hostID, strings.TrimSpace(ms.GHQuery.Peek()))
 			}).
 			Style(s.Grow(1)).
 			Key("add-proj-gh-query").
-			Label("Search GitHub repositories")
+			Label("Search GitHub repositories"))
 
 		hasQuery := ui.NewMemo(func() bool { return strings.TrimSpace(ms.GHQuery.Get()) != "" })
 		ui.DynamicOn(hasQuery.Get, func(hq bool) {
@@ -912,6 +922,7 @@ func renderAddProjectFolderTab(st *state.AppState, ms *addProjectModalState, hos
 		if ms.FolderOf == "" {
 			theme.Field(ms.FolderName, theme.FieldSpec{Size: theme.SizeLarge}).
 				Placeholder("Display name (optional)").
+				OnSubmit(func() { submitFolderProjectFromModal(st, ms, hostID) }).
 				Style(s.Grow(1)).
 				Key("add-proj-folder-name").
 				Label("Display name")
@@ -938,9 +949,6 @@ func renderAddProjectFolderTab(st *state.AppState, ms *addProjectModalState, hos
 				}).
 				Label(does).
 				OnClick(func() {
-					if ms.FolderSubmitting {
-						return
-					}
 					submitFolderProjectFromModal(st, ms, hostID)
 				})
 		})
@@ -966,14 +974,12 @@ func renderAddProjectFolderTab(st *state.AppState, ms *addProjectModalState, hos
 
 func renderLocalFolderPickerSection(st *state.AppState, ms *addProjectModalState, hostID string) {
 	ui.Row().Key("add-proj-local-path-row").Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-		theme.Field(ms.FolderPath, theme.FieldSpec{Size: theme.SizeLarge}).
+		typeFirst(theme.Field(ms.FolderPath, theme.FieldSpec{Size: theme.SizeLarge}).
 			Placeholder("/Users/you/Projects/my-app").
-			OnSubmit(func() {
-				inspectFolderForModal(st, ms, hostID, strings.TrimSpace(ms.FolderPath.Peek()))
-			}).
+			OnSubmit(func() { submitFolderProjectFromModal(st, ms, hostID) }).
 			Style(s.Grow(1)).
 			Key("add-proj-folder-path").
-			Label("Folder path")
+			Label("Folder path"))
 
 		chooseBtn := theme.Button("add-proj-choose-folder", theme.ButtonSpec{Variant: theme.ButtonSecondary, Label: "Choose Folder…"})
 		if st.OnBrowseFolder == nil {
@@ -1010,18 +1016,20 @@ func renderRemoteFolderBrowserSection(st *state.AppState, ms *addProjectModalSta
 				}
 			})
 
-		theme.Field(ms.FolderPath, theme.FieldSpec{Size: theme.SizeLarge}).
+		typeFirst(theme.Field(ms.FolderPath, theme.FieldSpec{Size: theme.SizeLarge}).
 			Placeholder("/srv/repos/myapp").
 			OnSubmit(func() {
 				target := strings.TrimSpace(ms.FolderPath.Peek())
-				if target != "" {
+				if target != "" && target == strings.TrimSpace(ms.BrowsePath) && !ms.BrowseLoading {
+					submitFolderProjectFromModal(st, ms, hostID) // Its folders show already.
+				} else if target != "" {
 					fetchRemoteDirsForModal(st, ms, hostID, target)
 					inspectFolderForModal(st, ms, hostID, target)
 				}
 			}).
 			Style(s.Grow(1)).
 			Key("add-proj-remote-path").
-			Label("Remote folder path")
+			Label("Remote folder path"))
 
 		theme.Button("add-proj-use-folder", theme.ButtonSpec{Variant: theme.ButtonSecondary, Label: "Use this folder"}).
 			Disabled(func() bool {
@@ -1380,20 +1388,24 @@ func renderDiscoveredCheckoutsSection(st *state.AppState, ms *addProjectModalSta
 
 func renderAddProjectURLTab(st *state.AppState, ms *addProjectModalState, hostID string, isCloud, isLocalMac bool) {
 	ui.Column().Key("add-proj-url-form").Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
-		theme.Field(ms.URLInput, theme.FieldSpec{Size: theme.SizeLarge}).
+		submit := func() { submitURLProjectFromModal(st, ms, hostID, isCloud) }
+		typeFirst(theme.Field(ms.URLInput, theme.FieldSpec{Size: theme.SizeLarge}).
 			Placeholder("https://github.com/owner/repo.git or owner/repo").
+			OnSubmit(submit).
 			Style(s.Width(s.Fill)).
 			Key("add-proj-url-input").
-			Label("Git URL or owner/repo")
+			Label("Git URL or owner/repo"))
 
 		ui.Row().Key("add-proj-url-opt-row").Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
 			theme.Field(ms.URLName, theme.FieldSpec{Size: theme.SizeLarge}).
 				Placeholder("Project name (optional)").
+				OnSubmit(submit).
 				Style(s.Grow(1)).
 				Key("add-proj-url-name").
 				Label("Project name")
 			theme.Field(ms.URLBranch, theme.FieldSpec{Size: theme.SizeLarge}).
 				Placeholder("Branch (optional)").
+				OnSubmit(submit).
 				Style(s.Width(180)).
 				Key("add-proj-url-branch").
 				Label("Branch")
@@ -1466,9 +1478,6 @@ func renderAddProjectURLTab(st *state.AppState, ms *addProjectModalState, hostID
 					return ms.URLBusy || strings.TrimSpace(ms.URLInput.Get()) == ""
 				}).
 				OnClick(func() {
-					if ms.URLBusy {
-						return
-					}
 					submitURLProjectFromModal(st, ms, hostID, isCloud)
 				})
 		})
@@ -1868,7 +1877,7 @@ func cloneAndAddProjectFromModal(st *state.AppState, ms *addProjectModalState, h
 }
 
 func submitFolderProjectFromModal(st *state.AppState, ms *addProjectModalState, hostID string) {
-	if st == nil || st.Backend == nil || ms == nil {
+	if st == nil || st.Backend == nil || ms == nil || ms.FolderSubmitting {
 		return
 	}
 	rootPath := strings.TrimSpace(ms.FolderPath.Peek())
@@ -2063,7 +2072,7 @@ func addDiscoveredCheckoutFromModal(st *state.AppState, ms *addProjectModalState
 }
 
 func submitURLProjectFromModal(st *state.AppState, ms *addProjectModalState, hostID string, isCloud bool) {
-	if st == nil || st.Backend == nil || ms == nil {
+	if st == nil || st.Backend == nil || ms == nil || ms.URLBusy {
 		return
 	}
 	rawURL := strings.TrimSpace(ms.URLInput.Peek())
