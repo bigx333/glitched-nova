@@ -29,8 +29,18 @@ func TestChatBeforeTheHubAnswers(t *testing.T) {
 		if err := tt.Click(box); err != nil {
 			t.Fatal(err)
 		}
+		composer := func(want string) ui.Rect {
+			t.Helper()
+			// The chat's only text field changes its placeholder on desktop.
+			field, ok := tt.AccessByRole(ui.RoleTextField, "")
+			if !ok || field.Value != want {
+				t.Fatalf("composer present: %v, value %q, want %q", ok, field.Value, want)
+			}
+			return field.Bounds
+		}
 		const prompt = "Check the totals"
 		tt.Type(prompt)
+		composer(prompt)
 		hub := &orderedHub{}
 		st.Backend = hub
 		sent := false
@@ -40,17 +50,13 @@ func TestChatBeforeTheHubAnswers(t *testing.T) {
 				tapByLabel(t, tt, "Send message")
 			} else {
 				tt.Key(0, ui.KeyEnter)
-				box = "Stop" // The composer changes its placeholder while the agent works.
 			}
 			tt.Frame()
 			message := findRect(t, tt, prompt)
 			status := findRect(t, tt, state.WorkingTitle)
-			input := findRect(t, tt, box)
+			input := composer("")
 			if status.Y < message.Y+message.H || status.Y+status.H > input.Y {
 				t.Errorf("message %v, status %v, composer %v", message, status, input)
-			}
-			if strings.Count(strings.Join(tt.Texts(), "\n"), prompt) != 1 {
-				t.Errorf("expected the prompt only in the chat: %q", tt.Texts())
 			}
 		}
 		plan := protocol.PermissionPlan
@@ -160,22 +166,23 @@ func TestFinishedTextWhileStreaming(t *testing.T) {
 		top, first := findRect(t, tt, prompt), findRect(t, tt, paragraph)
 		frame := tt.Image()
 		before, bold := part(frame, top), part(frame, first)
-		for _, piece := range []string{"\n\nHere is **some", " more text**."} {
-			streamText(st, piece)
-			tt.Frame()
+		for _, piece := range []struct{ delta, visible string }{
+			{"\n\nHere is **some", "some"},
+			{" more text**.", "more text"},
+		} {
+			streamText(st, piece.delta)
+			for i := 0; !tt.HasText(piece.visible); i++ {
+				if i == 120 {
+					t.Fatalf("%q never appeared: %q", piece.visible, tt.Texts())
+				}
+				tt.Frame()
+			}
 			now := tt.Image()
 			if findRect(t, tt, prompt) != top || findRect(t, tt, paragraph) != first ||
 				!slices.Equal(before, part(now, top)) || !slices.Equal(bold, part(now, first)) {
-				t.Fatalf("finished text changed when %q arrived", piece)
+				t.Fatalf("finished text changed when %q appeared", piece.visible)
 			}
 		}
-		for range 120 {
-			if tt.HasText("more text") {
-				return
-			}
-			tt.Frame()
-		}
-		t.Fatal("new paragraph never appeared")
 	})
 }
 
