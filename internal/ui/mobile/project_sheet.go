@@ -1325,7 +1325,7 @@ func selectProjectFromSheet(st *state.AppState, s *Shell, th *protocol.Thread, p
 	adding := s.addingProject
 	if before := s.picksBeforeAdding; adding && before != nil { // The next new chat starts in it.
 		before.host, before.project, before.work = proj.HostID, proj.ID, WorkPick{}
-		s.LeftIn = nil
+		delete(s.newStarts, state.DraftKey(st.ActiveHub.ID, ""))
 	}
 	s.ProjectSheetOpen = false
 	s.projectSheetSig.Set(false)
