@@ -327,6 +327,9 @@ func Build(st *state.AppState, threadID string, th *protocol.Thread) []Entry {
 				MessageIdx: i,
 			})
 		default:
+			if !showsAgentMessage(st, threadID, m) {
+				continue
+			}
 			entries = append(entries, Entry{
 				Key:        "agent-" + m.ID,
 				Kind:       KindAgentMessage,
@@ -411,6 +414,31 @@ func compareTime(a, b time.Time) int {
 		return -1
 	}
 	return a.Compare(b)
+}
+
+// HasAnswer reports whether a message of the agent has something to read or
+// open, and so gets the line that says which model wrote it and when. The hub
+// saves the message, with its model, before the agent has written any of it.
+// Reasoning alone, or tool calls, which have rows of their own, don't count.
+func HasAnswer(st *state.AppState, threadID string, m protocol.Message) bool {
+	return strings.TrimSpace(m.Text) != "" ||
+		slices.ContainsFunc(m.Parts, NamesFile) ||
+		len(st.ReplyActionsForMessage(threadID, m.ID)) > 0
+}
+
+// NamesFile reports whether a part of a message is a file, which shows as one
+// to open.
+func NamesFile(pt protocol.ContentPart) bool {
+	switch pt.Type {
+	case "drive_ref", "diff_ref", "mention":
+		return true
+	}
+	return pt.Path != ""
+}
+
+// showsAgentMessage reports whether a message of the agent has a row.
+func showsAgentMessage(st *state.AppState, threadID string, m protocol.Message) bool {
+	return m.Status == "aborted" || strings.TrimSpace(m.Reasoning) != "" || HasAnswer(st, threadID, m)
 }
 
 // MessageKind returns the kind of row that shows m.

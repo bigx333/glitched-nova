@@ -167,6 +167,8 @@ type SessionRequest struct {
 	CompactAsked bool `json:"compactAsked,omitempty"`
 	// Rights are what the user allowed for the session that this one resumes.
 	Rights SessionRights `json:"rights,omitzero"`
+	// Hub is what the user chose on the hub, on a sandbox of it.
+	Hub AgentSettings `json:"hub,omitzero"`
 	PromptSuggestions bool                     `json:"promptSuggestions,omitempty"`
 	IsCaptain         bool                     `json:"isCaptain,omitempty"`
 	DisableTools      bool                     `json:"disableTools,omitempty"`
@@ -236,6 +238,7 @@ const (
 	EventPromptSuggestion   AgentEventKind = "prompt_suggestion"
 	EventCompacted          AgentEventKind = "compacted"
 	EventBackgroundWork     AgentEventKind = "background_work"
+	EventPlanUpdated        AgentEventKind = "plan_updated"
 )
 
 // AgentEvent is the normalized event union emitted by all provider sessions.
@@ -267,6 +270,7 @@ type AgentEvent struct {
 	Heartbeat          *HeartbeatEvent          `json:"heartbeat,omitempty"`
 	PromptSuggestion   *PromptSuggestionEvent   `json:"promptSuggestion,omitempty"`
 	Compacted          *CompactedEvent          `json:"compacted,omitempty"`
+	PlanUpdated        *PlanUpdatedEvent        `json:"planUpdated,omitempty"`
 }
 
 // PartOfInput reports whether ev only tells how much of a tool call's input has

@@ -36,6 +36,8 @@ type tokenBox struct {
 
 	proxyRefuses atomic.Bool            // It answers them with a 401 of its own instead.
 	afterTicket  atomic.Pointer[func()] // Runs once, after an answer about a token.
+	works        atomic.Bool            // novad says that it has a run.
+	answers      sync.Map               // Part of a command to what it prints.
 
 	mu       sync.Mutex
 	staged   string
@@ -62,6 +64,19 @@ func newTokenBox(t *testing.T) *tokenBox {
 		}
 		if r.URL.Path == "/api/ws-ticket" && r.Header.Get("Authorization") == "" {
 			http.Error(w, "Sign in to the provider", http.StatusUnauthorized)
+			return
+		}
+		if r.URL.Path == "/healthz" && b.works.Load() {
+			resp, err := http.Get(novad.URL() + "/healthz")
+			if err != nil {
+				w.WriteHeader(http.StatusBadGateway)
+				return
+			}
+			defer resp.Body.Close()
+			var health protocol.HealthStatus
+			_ = json.NewDecoder(resp.Body).Decode(&health)
+			health.ActiveRuns = 1
+			_ = json.NewEncoder(w).Encode(health)
 			return
 		}
 		target, _ := url.Parse(novad.URL())
@@ -131,6 +146,16 @@ func (b *tokenBox) Exec(ctx context.Context, creds map[string]string, id string,
 		} else {
 			run()
 		}
+	}
+	answer := ""
+	b.answers.Range(func(part, prints any) bool {
+		if strings.Contains(params.Command, part.(string)) {
+			answer = prints.(string)
+		}
+		return answer == ""
+	})
+	if answer != "" {
+		return protocol.SandboxExecResult{Stdout: answer}, nil
 	}
 	return b.mockSandboxAdapter.Exec(ctx, creds, id, params)
 }

@@ -152,17 +152,33 @@ func Detect(provider, path, home, folder, goos, goarch string) Install {
 		return npmGlobal(in, slash, codexPackage, "latest", name)
 
 	case provider == "antigravity" && home != "" && real == filepath.Join(home, ".local", "bin", "agy"):
-		if (goos == "darwin" || goos == "linux") && (goarch == "arm64" || goarch == "amd64") {
-			in.Source = Source{
-				URL:   "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/" + goos + "_" + goarch + ".json",
-				Field: "version",
-			}
-		}
+		in.Source = agySource(goos, goarch)
 		return adminOnly(in, name, filepath.Dir(real))
+
+	case provider == "antigravity" && goos == "linux" && real == boatAgyWrapper && executable(boatAgy):
+		in.Source = agySource(goos, goarch)
+		return adminOnly(in, name, boatAgy, filepath.Dir(boatAgy))
 	}
 
 	in.Manual = fmt.Sprintf("Glitched Nova can't tell how %s was installed, so it won't run its updater for you.", name)
 	return in
+}
+
+// Boat's image has agy in a folder of its own and a wrapper in the PATH, which
+// runs an agy elsewhere in the PATH first. "agy update" replaces boatAgy.
+var (
+	boatAgyWrapper = "/usr/local/bin/agy"
+	boatAgy        = "/usr/local/lib/ascii-harnesses/bin/agy"
+)
+
+func agySource(goos, goarch string) Source {
+	if (goos != "darwin" && goos != "linux") || (goarch != "arm64" && goarch != "amd64") {
+		return Source{}
+	}
+	return Source{
+		URL:   "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/" + goos + "_" + goarch + ".json",
+		Field: "version",
+	}
 }
 
 // npmSource returns the npm registry Source for pkg under dist-tag tag.

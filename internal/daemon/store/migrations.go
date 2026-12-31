@@ -1396,6 +1396,16 @@ var schemaMigrations = []Migration{
 			`CREATE INDEX IF NOT EXISTS idx_push_outbox_open ON push_outbox(next_at) WHERE done_at IS NULL`,
 		},
 	},
+	{
+		Version: 38,
+		Name:    "run_starters",
+		Statements: []string{
+			`ALTER TABLE runs ADD COLUMN started_by TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE runs ADD COLUMN answer TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE queued_messages ADD COLUMN started_by TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE push_outbox ADD COLUMN started_by TEXT NOT NULL DEFAULT ''`,
+		},
+	},
 }
 
 func (s *Store) migrate(ctx context.Context) error {

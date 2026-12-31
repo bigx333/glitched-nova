@@ -70,6 +70,19 @@ func renderModelSheet(st *state.AppState, s *Shell) {
 						_ = s.track()
 						curProv, curModel, _, _, hostID, _ := configOf()
 						models := st.FavoritesFirst(availableModels(st, hostID, s.ModelProviderFilter))
+						if s.ModelProviderFilter == "antigravity" {
+							if title, body, missing := st.AntigravitySignIn(hostID); missing {
+								Group(func() {
+									ui.Column().Key("mobile-antigravity-sign-in").Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(12, 16), mygostyle.Gap(4)).Children(func() {
+										Label(MetaStrong, title, theme.Current().Text)
+										Label(Meta, body, theme.Current().TextSecondary)
+									})
+								}).Style(mygostyle.Margin(0, 0, 12, 0))
+							}
+						}
+						if len(models) == 0 {
+							return
+						}
 						Group(func() {
 							for _, m := range models {
 								mod := m
@@ -332,33 +345,6 @@ func renderAccessSheet(st *state.AppState, s *Shell) {
 					}).Style(mygostyle.Margin(accessPlanGap, 0, 0, 0))
 				})
 			})
-		})
-	})
-}
-
-// renderCaptainAccessButton shows the access of the Captain whose chat is open,
-// and opens the sheet to change it.
-func renderCaptainAccessButton(st *state.AppState, s *Shell) {
-	ui.DynamicOn(func() protocol.PermissionMode {
-		_ = s.track()
-		_ = st.Track(state.DomainThreads, state.DomainData)
-		id := s.currentChatThreadID(st)
-		if th, ok := chatThread(st, id); ok && th.Kind == protocol.ThreadKindCaptain && !state.IsPendingLaunchID(id) {
-			return st.ThreadAccess(th)
-		}
-		return ""
-	}, func(mode protocol.PermissionMode) {
-		if mode == "" {
-			return
-		}
-		label, icon, _, _ := accessModeVisuals(ui.Untrack(theme.Current), mode)
-		navIconButton("mobile-captain-access", "Captain access: "+label, func() {
-			ui.Icon(icon).Style(mygostyle.Width(IconNav), mygostyle.Height(IconNav), mygostyle.TextColor(func() mygostyle.Color { return theme.Current().TextSecondary }))
-		}).OnClick(func() {
-			mygo.Haptics.Selection()
-			s.AccessSheetOpen = true
-			s.accessSheetSig.Set(true)
-			s.touch()
 		})
 	})
 }
@@ -639,16 +625,15 @@ func mobileModelRowSubtitle(st *state.AppState, hostID string, mod protocol.Mode
 }
 
 func accessModeVisuals(p theme.Palette, mode protocol.PermissionMode) (label string, icon *ui.SVG, fg, bg mygostyle.Color) {
+	t := thread.AccessTone(mode, p)
 	switch mode {
 	case protocol.PermissionAutoEdit:
-		t := p.Tone(theme.ToneInfo)
 		return "Approve for me", theme.GlitchedSVG("shield-check"), t.Ink, t.Soft
 	case protocol.PermissionFullAccess:
-		t := p.Tone(theme.ToneDanger)
 		return "Full access", theme.GlitchedSVG("shield-warning"), t.Ink, t.Soft
 	case protocol.PermissionPlan:
-		return "Plan", theme.GlitchedSVG("hand"), p.TextMuted, p.Hover
+		return "Plan", nil, p.TextSecondary, p.Hover
 	default:
-		return "Ask for approval", theme.GlitchedSVG("hand"), p.TextMuted, p.Hover
+		return "Ask for approval", theme.GlitchedSVG("hand"), t.Ink, t.Soft
 	}
 }

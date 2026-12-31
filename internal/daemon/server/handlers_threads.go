@@ -1328,6 +1328,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		if err != nil {
 			return nil, err
 		}
+		p.StartedBy = startedBy(ctx, p.StartedBy)
 		firstID, unlockCommand, err := s.engine.CreatedThread(ctx, req.CommandID, req.Method)
 		if err != nil {
 			return nil, err
@@ -1465,7 +1466,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			}
 			s.takeRemoteThread(&remote, targetHost)
 			if len(firstMessage) > 0 {
-				if err := s.proxyTypedRPC(ctx, targetHost, protocol.MethodMessageSend, protocol.MessageSendParams{ThreadID: remote.ID, AttachmentIDs: firstMessage}, nil); err != nil {
+				if err := s.proxyTypedRPC(ctx, targetHost, protocol.MethodMessageSend, protocol.MessageSendParams{ThreadID: remote.ID, AttachmentIDs: firstMessage, StartedBy: p.StartedBy}, nil); err != nil {
 					// Trying again makes the thread anew, so don't leave this one.
 					dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 					defer cancel()
@@ -1670,6 +1671,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 				Text:           p.InitialPrompt,
 				AttachmentIDs:  p.AttachmentIDs,
 				PermissionMode: th.PermissionMode,
+				StartedBy:      p.StartedBy,
 			})
 			if fresh, ferr := s.store.GetThread(ctx, th.ID); ferr == nil {
 				th = fresh
@@ -2190,8 +2192,9 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		})
 		if strings.TrimSpace(p.InitialPrompt) != "" {
 			_, _ = s.engine.SendMessage(ctx, orchestrator.PromptCommandID(req.CommandID), protocol.MessageSendParams{
-				ThreadID: side.ID,
-				Text:     p.InitialPrompt,
+				ThreadID:  side.ID,
+				Text:      p.InitialPrompt,
+				StartedBy: startedBy(ctx, ""),
 			})
 		}
 		return side, nil
@@ -2599,6 +2602,7 @@ func (s *Server) handleThreadMessageRPC(ctx context.Context, req protocol.Reques
 		}
 		p.ThreadID = strings.TrimSpace(p.ThreadID) // Before any lookup, as each finds it by the exact ID.
 		isAgent := rpcScopeFromContext(ctx) == protocol.ScopeAgent
+		p.StartedBy = startedBy(ctx, p.StartedBy)
 		if th, ok := s.unstartedCrew(ctx, p.ThreadID); ok {
 			if th.LastError != "" {
 				return nil, refuse(protocol.ErrCodePrecondition, "%s", th.LastError)
@@ -2643,6 +2647,7 @@ func (s *Server) handleThreadMessageRPC(ctx context.Context, req protocol.Reques
 		if err != nil {
 			return nil, err
 		}
+		p.StartedBy = startedBy(ctx, p.StartedBy)
 		if hostID := s.resolveThreadHost(ctx, p.ThreadID); hostID != "" {
 			p.Delivery = "steer"
 			return s.sendOrKeep(ctx, hostID, req.CommandID, p, nil)
@@ -3389,6 +3394,7 @@ func (s *Server) handleCaptainRPC(ctx context.Context, req protocol.Request) (an
 					ThreadID:       captain.ID,
 					Text:           bootstrapPrompt,
 					PermissionMode: captain.PermissionMode,
+					StartedBy:      protocol.RunByItself,
 				})
 				if sendErr != nil {
 					if watched, ok := s.popNewbornCaptain(captain.ID); ok {

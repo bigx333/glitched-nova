@@ -207,19 +207,37 @@ func (s *AppState) AllCrew() []protocol.Thread {
 	return crew
 }
 
-// TellsRunEnd returns the title of the notification for the end of a run. ok is
-// false if the user gets neither that nor a sound.
-func (s *AppState) TellsRunEnd(threadID string, status protocol.RunStatus) (title string, ok bool) {
-	// Only for a completed run does it matter whether it is crew.
-	crew := status == protocol.RunStatusCompleted &&
+// TellsRunEnd returns what to say of the end of a run. ok is false if the
+// user gets neither a notification nor a sound.
+func (s *AppState) TellsRunEnd(threadID string, end protocol.RunEndDelta) (what string, ok bool) {
+	// Only for a completed run that may be anyone's does it matter whether it is crew.
+	crew := end.Status == protocol.RunStatusCompleted && end.StartedBy == "" &&
 		slices.ContainsFunc(s.AllCrew(), func(th protocol.Thread) bool { return th.ID == threadID })
-	return notice.RunEnd(status, crew)
+	return notice.RunEnd(end.Status, end.StartedBy, crew)
 }
 
 // QuietRunEnd reports whether a run that completed is no news for the user.
-func (s *AppState) QuietRunEnd(threadID string, status protocol.RunStatus) bool {
-	_, tells := s.TellsRunEnd(threadID, status)
-	return status == protocol.RunStatusCompleted && !tells
+func (s *AppState) QuietRunEnd(threadID string, end protocol.RunEndDelta) bool {
+	_, tells := s.TellsRunEnd(threadID, end)
+	return end.Status == protocol.RunStatusCompleted && !tells
+}
+
+// NoticeTitle returns a thread's name for its notifications, with its project if
+// a thread of another one has the same name.
+func (s *AppState) NoticeTitle(th protocol.Thread) string {
+	title := strings.TrimSpace(th.Title)
+	if title == "" {
+		return ""
+	}
+	twin := func(o protocol.Thread) bool {
+		return o.ID != th.ID && !o.Archived && o.ProjectID != th.ProjectID && strings.EqualFold(strings.TrimSpace(o.Title), title)
+	}
+	if slices.ContainsFunc(slices.Concat(s.Threads, s.Captains, s.AllCrew()), twin) {
+		if i := slices.IndexFunc(s.Projects, func(p protocol.Project) bool { return p.ID == th.ProjectID }); i >= 0 {
+			return title + " · " + s.Projects[i].Name
+		}
+	}
+	return title
 }
 
 // ApplyCaptainRosters stores crew rosters fetched at generation gen

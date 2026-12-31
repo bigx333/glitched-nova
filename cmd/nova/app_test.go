@@ -179,7 +179,7 @@ func TestFullStackDaemonClientUIAndAllRoutesLightDark(t *testing.T) {
 
 	backend := newClientBackend(cli)
 	backend.SetDispatcher(queue.Post)
-	backend.SetNotifyFunc(func(title, subtitle, body, group string) {
+	backend.SetNotifyFunc(func(_, title, _, _ string) {
 		notifMu.Lock()
 		notifTitles = append(notifTitles, title)
 		notifMu.Unlock()
