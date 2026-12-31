@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"maps"
+	"slices"
 	"strings"
 
 	"github.com/egoist/mygo/plugins/sqlite"
@@ -11,8 +12,8 @@ import (
 	"glitched-nova/internal/protocol"
 )
 
-// KeepDeletedMachine records that a machine is gone, with the threads in seen, and
-// ends the copying of its chats, in one step. The first record stays: added is false for the next ones.
+// KeepDeletedMachine records that a machine is gone, with the threads in seen, which
+// ends the copying of its chats. The first record stays: added is false for the next ones.
 // With news, which came from its provider and can be late, the host and the
 // sandbox become deleted too, and it returns ErrNotFound if that host is gone.
 func (s *Store) KeepDeletedMachine(ctx context.Context, m protocol.DeletedMachine, seen []protocol.Thread, news bool) (added bool, err error) {
@@ -38,8 +39,13 @@ func (s *Store) KeepDeletedMachine(ctx context.Context, m protocol.DeletedMachin
 				Args: args,
 			})
 		}
+		// The first record had the last word on its chats.
+		had, err := w.Query(ctx, `SELECT 1 FROM deleted_machines WHERE host_id = ?`, m.HostID)
+		if err != nil {
+			return err
+		}
 		for _, th := range seen {
-			if s.replicaClosed(m.HostID, th.ID) {
+			if len(had.Values) > 0 || s.closedReplicas[[2]string{m.HostID, th.ID}] {
 				continue
 			}
 			stmt, err := threadMetaStatement(m.HostID, th.ID, th)
@@ -55,7 +61,6 @@ func (s *Store) KeepDeletedMachine(ctx context.Context, m protocol.DeletedMachin
 			return err
 		}
 		added = results[0].Changes > 0
-		s.closeReplicas(m.HostID, "")
 		return nil
 	})
 	return added, err
@@ -133,16 +138,11 @@ func (s *Store) ForgetDeletedMachine(ctx context.Context, m protocol.DeletedMach
 	return err
 }
 
-// CloseReplicas ends the copying of a thread, or of a whole host when threadID
-// is empty. A read that was under way must not bring back what was deleted, or
-// put an older state over the last one.
-func (s *Store) CloseReplicas(hostID, threadID string) {
+// CloseReplica ends the copying of a thread that was deleted. A read that was
+// under way must not bring it back.
+func (s *Store) CloseReplica(hostID, threadID string) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	s.closeReplicas(hostID, threadID)
-}
-
-func (s *Store) closeReplicas(hostID, threadID string) {
 	if s.closedReplicas == nil {
 		s.closedReplicas = make(map[[2]string]bool)
 	}
@@ -159,16 +159,33 @@ func (s *Store) OpenReplicas(ctx context.Context, sb protocol.SandboxInstance, s
 	})
 }
 
-// replicaClosed reports whether CloseReplicas covers a thread. The caller holds writeMu.
-func (s *Store) replicaClosed(hostID, threadID string) bool {
-	return s.closedReplicas[[2]string{hostID, ""}] || s.closedReplicas[[2]string{hostID, threadID}]
+// copiesHost reports whether the hub copies the chats of a machine: one that it has,
+// and that isn't on record as deleted. A read that was under way as the machine was
+// removed or deleted must not bring back what went with it, or put an older state
+// over the last one. The caller holds writeMu.
+func (s *Store) copiesHost(ctx context.Context, hostID string) (bool, error) {
+	rows, err := s.readQuery(ctx, `SELECT 1 FROM hosts WHERE id = ?1 AND NOT EXISTS (SELECT 1 FROM deleted_machines WHERE host_id = ?1)`, hostID)
+	return err == nil && len(rows.Values) > 0, err
 }
 
-// ReplicaClosed is replicaClosed for callers without writeMu.
-func (s *Store) ReplicaClosed(hostID, threadID string) bool {
+// replicaClosed reports whether a thread of a machine is not copied, or no longer.
+// Everything that writes a copy asks it. The caller holds writeMu.
+func (s *Store) replicaClosed(ctx context.Context, hostID, threadID string) (bool, error) {
+	if s.closedReplicas[[2]string{hostID, threadID}] {
+		return true, nil
+	}
+	copied, err := s.copiesHost(ctx, hostID)
+	return !copied, err
+}
+
+// WithoutClosed drops the threads of a machine that aren't copied any longer.
+func (s *Store) WithoutClosed(ctx context.Context, hostID string, threads []protocol.Thread) []protocol.Thread {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	return s.replicaClosed(hostID, threadID)
+	if copied, err := s.copiesHost(ctx, hostID); err == nil && !copied {
+		return nil
+	}
+	return slices.DeleteFunc(threads, func(th protocol.Thread) bool { return s.closedReplicas[[2]string{hostID, th.ID}] })
 }
 
 // UpdateKeptThread changes a thread kept from a deleted machine.
