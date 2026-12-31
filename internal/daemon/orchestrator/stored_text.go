@@ -47,9 +47,9 @@ func (e *Engine) updateRunStatus(ctx context.Context, runID string, status proto
 	if status == protocol.RunStatusRunning { // They go with its next text.
 		return e.store.UpdateRunStatus(ctx, runID, status, providerSessionID, errMsg, usage, completedAt)
 	}
-	return e.withUnstored(runID, func(texts []protocol.Message) error {
-		return e.store.UpdateRunStatus(ctx, runID, status, providerSessionID, errMsg, usage, completedAt, texts...)
-	})
+	update := store.RunUpdate{ID: runID, Status: status, ProviderSessionID: providerSessionID, Error: errMsg, Usage: usage, CompletedAt: completedAt}
+	_, err := e.commitAndPublish(ctx, store.CommitRequest{RunUpdate: &update}, e.publishStored)
+	return err
 }
 
 // withUnstored forgets the unstored texts of a run once save has stored them. It
@@ -118,10 +118,8 @@ func (e *Engine) untilStored(as *activeSession, runID string, save func() error)
 	if stored(err) {
 		return true
 	}
-	if release, held := e.unstoredEnds.LoadOrStore(as.threadID, nil); !held {
+	if _, held := e.unstoredEnds.LoadOrStore(as.threadID, nil); !held {
 		defer e.unstoredEnds.Delete(as.threadID)
-	} else if release != nil {
-		release.(func())() // Stop is waiting for this first attempt.
 	}
 	var canceled <-chan struct{}
 	if as.ctrl != nil {

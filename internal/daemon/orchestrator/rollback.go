@@ -69,6 +69,9 @@ func (e *Engine) PreviewRollback(ctx context.Context, p protocol.ThreadRollbackP
 			if err != nil {
 				return none, err
 			}
+			if status == store.OutboxStatusRetired {
+				return none, protocol.NewRPCError(protocol.ErrCodePrecondition, "the latest turn has no checkpoint", false)
+			}
 			if status == store.OutboxStatusFailed {
 				return none, protocol.NewRPCError(protocol.ErrCodePrecondition, "the latest checkpoint could not be saved", false)
 			}

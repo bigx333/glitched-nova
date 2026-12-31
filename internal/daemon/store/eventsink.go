@@ -62,6 +62,7 @@ type CommandReceipt struct {
 
 // EffectInput describes a durable side effect enqueued atomically with a commit.
 type EffectInput struct {
+	retired     bool // A checkpoint that cannot be captured.
 	ThreadID    string
 	Kind        string
 	Payload     json.RawMessage
@@ -158,6 +159,10 @@ func (e *EventSink) Commit(ctx context.Context, req CommitRequest) (CommitResult
 		return CommitResult{}, ErrClosed
 	}
 
+	return e.commitLocked(ctx, req)
+}
+
+func (e *EventSink) commitLocked(ctx context.Context, req CommitRequest) (CommitResult, error) {
 	if req.CommandID != "" {
 		existing, err := queryReceiptConn(ctx, e.store.writer, req.CommandID)
 		if err != nil {
@@ -179,7 +184,7 @@ func (e *EventSink) Commit(ctx context.Context, req CommitRequest) (CommitResult
 
 	stmts := make([]sqlite.Statement, 0, len(req.ProjectionStatements)+len(req.Events)+len(req.Effects)+1)
 	if req.RunUpdate != nil {
-		updates, err := req.RunUpdate.statements(ctx, e.store.writer)
+		updates, err := req.RunUpdate.statements(ctx, e.store.writer, &req)
 		if err != nil {
 			return CommitResult{}, mapSQLiteError(err)
 		}
@@ -258,7 +263,12 @@ func (e *EventSink) Commit(ctx context.Context, req CommitRequest) (CommitResult
 		if e.store.deletedThreads[[2]string{"", threadID}] {
 			continue
 		}
-		effectIndices = append(effectIndices, len(stmts))
+		status := OutboxStatusPending
+		if ef.retired {
+			status = OutboxStatusRetired
+		} else {
+			effectIndices = append(effectIndices, len(stmts))
+		}
 		stmts = append(stmts, sqlite.Statement{
 			SQL: `INSERT INTO effect_outbox
 			      (thread_id, kind, payload_json, replay_safe, attempts, max_attempts, status, last_error, created_at, available_at, updated_at)
@@ -269,7 +279,7 @@ func (e *EventSink) Commit(ctx context.Context, req CommitRequest) (CommitResult
 				string(payload),
 				boolToInt(ef.ReplaySafe),
 				maxAttempts,
-				string(OutboxStatusPending),
+				string(status),
 				timeToInt64(now),
 				timeToInt64(avail),
 				timeToInt64(now),

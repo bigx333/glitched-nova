@@ -60,15 +60,3 @@ func (e *Engine) joinRun(ctx context.Context, by protocol.RunStarter, runID stri
 		slog.Error("who a run is for", "run", runID, "err", err)
 	}
 }
-
-// runEnd describes the end of a run, with what the store knows of it.
-func (e *Engine) runEnd(ctx context.Context, runID string, status protocol.RunStatus, errMsg string, usage *protocol.TokenUsage) *protocol.RunEndDelta {
-	end := &protocol.RunEndDelta{RunID: runID, Status: status, Error: errMsg, Usage: usage}
-	if run, err := e.store.GetRun(ctx, runID); err == nil {
-		end.StartedBy, end.Answer = run.StartedBy, run.Answer
-		if usage == nil {
-			end.Usage = run.Usage
-		}
-	}
-	return end
-}

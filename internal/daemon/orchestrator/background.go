@@ -4,7 +4,6 @@ import (
 	"context"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"glitched-nova/internal/daemon/provider"
@@ -215,7 +214,7 @@ func (e *Engine) endingWait(threadID string) bool {
 
 // stopWait takes the wait or follow-up before Stop reaches the provider.
 // The caller runs the returned function after releasing the thread lock.
-func (e *Engine) stopWait(as *activeSession) func() {
+func (e *Engine) stopWait(as *activeSession) func(context.Context) {
 	if as == nil {
 		return nil
 	}
@@ -229,17 +228,16 @@ func (e *Engine) stopWait(as *activeSession) func() {
 		if held == nil {
 			return nil
 		}
-		return func() { as.awaitRelease(held) }
+		return func(context.Context) { as.awaitRelease(held) }
 	}
 
-	// Normally Stop returns with the run stored. If storage fails, let
-	// Stop return on the first failure while untilStored keeps trying.
-	done := make(chan struct{})
-	release := sync.OnceFunc(func() { close(done) })
-	e.unstoredEnds.Store(as.threadID, release)
-	return func() {
+	// Give a healthy store time to finish before Stop returns. A blocked
+	// first write and any retries continue independently of the request.
+	e.unstoredEnds.Store(as.threadID, nil)
+	return func(ctx context.Context) {
+		done := make(chan struct{})
 		go func() {
-			defer release()
+			defer close(done)
 			defer e.unstoredEnds.Delete(as.threadID)
 			if w != nil {
 				e.endWait(as, w, protocol.RunStatusInterrupted, "", false)
@@ -249,7 +247,11 @@ func (e *Engine) stopWait(as *activeSession) func() {
 				fu.finish("settled", "", false)
 			}
 		}()
-		<-done
+		select {
+		case <-done:
+		case <-ctx.Done():
+		case <-time.After(storeRetry):
+		}
 	}
 }
 
@@ -318,11 +320,9 @@ func (e *Engine) endWait(as *activeSession, w *waitingRun, status protocol.RunSt
 	if len(pending) > 0 {
 		update.ThreadStatus, update.NeedsAttention = protocol.ThreadStatusWaiting, true
 	}
-	end := protocol.DeltaEvent{Kind: protocol.DeltaRunEnd, ThreadID: as.threadID, RunID: w.runID, Timestamp: now,
-		RunEnd: e.runEnd(ctx, w.runID, status, errMsg, nil)}
 	hint := protocol.HintEvent{Table: protocol.TableThreads, Op: protocol.HintUpdate, EntityID: as.threadID, Timestamp: now,
 		Scopes: protocol.HintScopes{ProjectID: w.thread.ProjectID, ThreadID: as.threadID, RunID: w.runID}}
-	if !e.commitEnd(ctx, as, update, nil, hint, end) {
+	if !e.commitEnd(ctx, as, update, hint) {
 		giveUp()
 		return
 	}

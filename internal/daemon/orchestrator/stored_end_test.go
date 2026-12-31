@@ -1,6 +1,7 @@
 package orchestrator
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"sync"
@@ -450,4 +451,126 @@ func TestLatestCheckpointFailed(t *testing.T) {
 		got, err := preview()
 		return err == nil && got.CheckpointID != "" && got.CheckpointID != previous.ID
 	}, "the new checkpoint wasn't offered")
+}
+
+func TestEndWithoutSession(t *testing.T) {
+	for _, how := range []string{"restart", "stop", "replace"} {
+		t.Run(how, func(t *testing.T) {
+			ctx := t.Context()
+			e, root := subagentFixture(t)
+			child := sharedChild(t, e, root.ID)
+			id := child.Thread.ID
+			cp, err := e.store.CreateCheckpoint(ctx, protocol.Checkpoint{ThreadID: id, TreeSHA: "older"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			sub := e.Hub().Subscribe(EventFilter{ThreadID: id})
+			defer sub.Close()
+			r := &lastTextRig{sub: sub}
+			end := func() error {
+				switch how {
+				case "restart":
+					_, err := e.RecoverOnBoot(ctx)
+					return err
+				case "stop":
+					return e.StopThread(ctx, "", protocol.ThreadStopParams{ThreadID: id})
+				default:
+					unlock := e.threadLocks.Lock(id)
+					defer unlock()
+					return e.interruptAndAwaitSettleLocked(ctx, child.Thread)
+				}
+			}
+			free := failStatement(t, e.store, runEndInsert)
+			if err := end(); err == nil {
+				t.Error("the end didn't try to write a run_end")
+			}
+			run, err := e.store.GetRun(ctx, child.RunID)
+			if err != nil || run.CompletedAt != nil || r.heard() != "" {
+				t.Errorf("ended before the event could be stored: %s, %v", run.Status, err)
+			}
+			free()
+			if err := end(); err != nil {
+				t.Fatal(err)
+			}
+			if got := r.heard(); got != "run_end" {
+				t.Errorf("heard %q", got)
+			}
+			events, _, err := e.store.EventSink().ListEventsAfter(ctx, id, 0, 0, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			run, err = e.store.GetRun(ctx, child.RunID)
+			if err != nil || run.CompletedAt == nil {
+				t.Fatalf("run didn't end: %s, %v", run.Status, err)
+			}
+			var ends int
+			for _, ev := range events {
+				rt, _ := StoredEventToRealtime(ev)
+				if d := rt.Delta; d != nil && d.RunEnd != nil && d.RunID == run.ID && d.RunEnd.Status == run.Status && d.RunEnd.Error == run.Error {
+					ends++
+				}
+			}
+			if ends != 1 {
+				t.Errorf("got %d matching run ends", ends)
+			}
+			var rpcErr *protocol.RPCError
+			if got, err := e.PreviewRollback(ctx, protocol.ThreadRollbackParams{ThreadID: id}); !errors.As(err, &rpcErr) || rpcErr.Retryable || !strings.Contains(err.Error(), "checkpoint") || got.CheckpointID != "" {
+				t.Errorf("latest preview with no checkpoint: %q, %v (older %q)", got.CheckpointID, err, cp.ID)
+			}
+		})
+	}
+}
+
+func TestExpiredFollowUpHoldsThread(t *testing.T) {
+	ctx, e, as, th, _ := startUnackedSteerThread(t)
+	e.followUpWindow = time.Minute
+	e.handleProviderEvent(ctx, as, turnEndEvent(nil))
+	as.mu.Lock()
+	fu := as.followUp
+	as.mu.Unlock()
+	e.unstoredMu.Lock()
+	resume := sync.OnceFunc(e.unstoredMu.Unlock)
+	defer resume()
+	go e.expireFollowUp(as, fu)
+	waitUntil(t, 3*time.Second, func() bool { return !e.followUpPending(th.ID) }, "follow-up didn't expire")
+	sent, err := e.SendMessage(ctx, "", protocol.MessageSendParams{ThreadID: th.ID, Text: "next"})
+	if err != nil || sent.Queued == nil {
+		t.Errorf("input didn't queue during expiry: %v", err)
+	}
+	resume()
+	waitUntil(t, 5*time.Second, func() bool {
+		runs, err := e.store.ListRuns(ctx, th.ID)
+		return err == nil && len(runs) == 2 && runs[0].Status == protocol.RunStatusCompleted
+	}, "next input wasn't released")
+}
+
+func TestStopLeavesBlockedFirstWriteRunning(t *testing.T) {
+	r := newLastTextRig(t)
+	as := sessionFor(t, r.eng, r.th.ID)
+	runID, _ := activeSessionState(r.eng, r.th.ID)
+	r.eng.backgroundWorkChanged(as, []provider.BackgroundWork{{Started: time.Now()}})
+	r.eng.handleProviderEvent(t.Context(), as, turnEndEvent(nil))
+	r.eng.unstoredMu.Lock()
+	resume := sync.OnceFunc(r.eng.unstoredMu.Unlock)
+	defer resume()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	stopped := make(chan error, 1)
+	go func() { stopped <- r.eng.StopThread(ctx, "", protocol.ThreadStopParams{ThreadID: r.th.ID}) }()
+	waitUntil(t, 3*time.Second, func() bool { return r.sess.StopCount() > 0 }, "stop didn't reach agent")
+	r.eng.threadLocks.Lock(r.th.ID)()
+	cancel()
+	select {
+	case err := <-stopped:
+		if err != nil && !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Error("Stop still waiting after request ended")
+	}
+	resume()
+	waitUntil(t, 5*time.Second, func() bool {
+		run, err := r.st.GetRun(t.Context(), runID)
+		return err == nil && run.Status == protocol.RunStatusInterrupted
+	}, "canceling Stop also canceled the save")
 }

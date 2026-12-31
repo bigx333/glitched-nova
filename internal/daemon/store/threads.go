@@ -1875,28 +1875,69 @@ type RunUpdate struct {
 	Texts             []protocol.Message
 	ThreadStatus      protocol.ThreadStatus
 	NeedsAttention    bool
+	Checkpoint        *EffectInput
+	ThreadHint        *protocol.HintEvent
+}
+
+const EffectCheckpointCapture = "checkpoint.capture"
+
+// setRun is the only write that ends a run, including on restart. Record
+// its event from the same values, while the writer still owns the run.
+func (req *CommitRequest) setRun(run protocol.Run, u RunUpdate) sqlite.Statement {
+	if u.Checkpoint != nil {
+		req.Effects = append(req.Effects, *u.Checkpoint)
+	} else if (runIsOver(u.Status) || u.Status == protocol.RunStatusWaiting) && run.Status != protocol.RunStatusWaiting {
+		// A wait already recorded its turn's capture. Otherwise an older
+		// checkpoint must never stand in for this turn's missing one.
+		payload, _ := json.Marshal(map[string]string{"runId": run.ID})
+		req.Effects = append(req.Effects, EffectInput{ThreadID: run.ThreadID, Kind: EffectCheckpointCapture, Payload: payload, retired: true})
+	}
+	if runIsOver(u.Status) {
+		now := nowUTC()
+		if u.CompletedAt != nil {
+			now = *u.CompletedAt
+		}
+		end := protocol.RunEndDelta{RunID: run.ID, Status: u.Status, Error: u.Error, StartedBy: run.StartedBy,
+			Answer: cmp.Or(u.Answer, run.Answer), Usage: cmp.Or(u.Usage, run.Usage)}
+		raw, _ := json.Marshal(protocol.DeltaEvent{Kind: protocol.DeltaRunEnd, ThreadID: run.ThreadID, RunID: run.ID, Timestamp: now, RunEnd: &end})
+		req.Events = append(req.Events, EventInput{ThreadID: run.ThreadID, RunID: run.ID, EventType: string(protocol.RealtimeDelta), Payload: raw, OccurredAt: now})
+	}
+	if h := u.ThreadHint; h != nil {
+		raw, _ := json.Marshal(h)
+		req.Events = append(req.Events, EventInput{ThreadID: run.ThreadID, RunID: run.ID, EventType: string(protocol.RealtimeHint), Payload: raw, OccurredAt: h.Timestamp})
+	}
+	usage, _ := marshalOptionalJSON(u.Usage)
+	return sqlite.Statement{
+		SQL:  `UPDATE runs SET status = ?, provider_session_id = ?, error = ?, usage_json = COALESCE(?, usage_json), completed_at = ? WHERE id = ?`,
+		Args: []any{string(u.Status), cmp.Or(u.ProviderSessionID, run.ProviderSessionID), u.Error, usage, nullTime(u.CompletedAt), run.ID},
+	}
 }
 
 // Read the current run under the same writer lock as the eventual commit.
-func (u *RunUpdate) statements(ctx context.Context, writer *sqlite.DB) ([]sqlite.Statement, error) {
-	id, status, providerSessionID, errMsg, completedAt := u.ID, u.Status, u.ProviderSessionID, u.Error, u.CompletedAt
-	usageJSON, err := marshalOptionalJSON(u.Usage)
-	if err != nil {
-		return nil, err
-	}
+func (u RunUpdate) statements(ctx context.Context, writer *sqlite.DB, req *CommitRequest) ([]sqlite.Statement, error) {
+	id := u.ID
 	stmts, err := messageUpdates(u.Texts)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := writer.Query(ctx, `SELECT thread_id, provider_session_id, usage_json,
-			EXISTS(SELECT 1 FROM subagent_states WHERE thread_id=runs.thread_id), status, error FROM runs WHERE id = ?`, id)
+	rows, err := writer.Query(ctx, `SELECT `+runColumns+`, EXISTS(SELECT 1 FROM subagent_states WHERE thread_id=runs.thread_id) FROM runs WHERE id = ?`, id)
 	if err != nil {
 		return nil, err
 	}
 	if len(rows.Values) == 0 {
 		return nil, ErrNotFound
 	}
-	threadID := asString(rows.Values[0][0])
+	row := rows.Values[0]
+	run, managed := scanRun(row), asBool(row[len(row)-1])
+	threadID := run.ThreadID
+	if runIsOver(run.Status) {
+		// Late session starts and stops cannot reopen a run or end it twice.
+		req.Events = nil
+		if !managed && u.Status == protocol.RunStatusRunning && u.ProviderSessionID != "" {
+			stmts = append(stmts, sqlite.Statement{SQL: "UPDATE runs SET provider_session_id = ? WHERE id = ?", Args: []any{u.ProviderSessionID, id}})
+		}
+		return stmts, nil
+	}
 	if u.TurnEndedAt != nil {
 		stmts = append(stmts, sqlite.Statement{
 			SQL: `UPDATE threads SET last_turn_ended_at = ?, cache_expires = ?
@@ -1907,42 +1948,16 @@ func (u *RunUpdate) statements(ctx context.Context, writer *sqlite.DB) ([]sqlite
 	if u.Answer != "" {
 		stmts = append(stmts, sqlite.Statement{SQL: "UPDATE runs SET answer = ? WHERE id = ?", Args: []any{u.Answer, id}})
 	}
-	managed := asBool(rows.Values[0][3])
-	if managed {
-		// A late provider callback after a stop or a replayed completion
-		// must never produce a new report for an already settled run.
-		if runIsOver(protocol.RunStatus(asString(rows.Values[0][4]))) {
-			return stmts, nil
+	if run.Error == runStopped {
+		if !runIsOver(u.Status) {
+			u.Error = runStopped // It can only just have begun.
+		} else if u.Error == protocol.RunErrorRestarted {
+			u.Status, u.Error = protocol.RunStatusInterrupted, ""
 		}
 	}
-	if status == protocol.RunStatusRunning && runIsOver(protocol.RunStatus(asString(rows.Values[0][4]))) {
-		// The start of its session can be told after a run has ended. It
-		// must not run again by that; ReopenRun is for one that does.
-		if providerSessionID != "" {
-			stmts = append(stmts, sqlite.Statement{SQL: "UPDATE runs SET provider_session_id = ? WHERE id = ?", Args: []any{providerSessionID, id}})
-		}
-		return stmts, nil
-	}
-	if asString(rows.Values[0][5]) == runStopped {
-		if !runIsOver(status) {
-			errMsg = runStopped // It can only just have begun.
-		} else if errMsg == protocol.RunErrorRestarted {
-			status, errMsg = protocol.RunStatusInterrupted, ""
-		}
-	}
-	if providerSessionID == "" {
-		providerSessionID = asString(rows.Values[0][1])
-	}
-	if usageJSON == nil && rows.Values[0][2] != nil {
-		usageJSON = rows.Values[0][2]
-	}
-
-	stmts = append(stmts, sqlite.Statement{
-		SQL:  `UPDATE runs SET status = ?, provider_session_id = ?, error = ?, usage_json = ?, completed_at = ? WHERE id = ?`,
-		Args: []any{string(status), providerSessionID, errMsg, usageJSON, nullTime(completedAt), id},
-	})
-
-	if status == protocol.RunStatusCompleted || status == protocol.RunStatusInterrupted || status == protocol.RunStatusAborted || status == protocol.RunStatusFailed {
+	stmts = append(stmts, req.setRun(run, u))
+	status, errMsg, completedAt := u.Status, u.Error, u.CompletedAt
+	if runIsOver(status) {
 		thrStatus := protocol.ThreadStatusIdle
 		if status == protocol.RunStatusFailed {
 			thrStatus = protocol.ThreadStatusError
@@ -1981,45 +1996,59 @@ func (u *RunUpdate) statements(ctx context.Context, writer *sqlite.DB) ([]sqlite
 //
 // Nothing says when the process died, so such a run ended after the last that it left.
 func (s *Store) AbortActiveRuns(ctx context.Context, reason string) (int64, error) {
+	ends, err := s.RecoverActiveRuns(ctx, reason)
+	return int64(len(ends)), err
+}
+
+// RecoverActiveRuns returns the committed ends for live subscribers.
+func (s *Store) RecoverActiveRuns(ctx context.Context, reason string) ([]StoredEvent, error) {
 	if reason == "" {
 		reason = "daemon restarted while run was active"
 	}
 	nowNS := timeToInt64(nowUTC())
 	const lastSign = `MAX(started_at, COALESCE((SELECT MAX(m.updated_at) FROM messages m WHERE m.thread_id = runs.thread_id AND m.run_id = runs.id), 0), COALESCE((SELECT MAX(i.updated_at) FROM turn_items i WHERE i.thread_id = runs.thread_id AND i.run_id = runs.id), 0))`
 	const inactiveRuns = `SELECT id FROM runs WHERE status NOT IN ('starting', 'running', 'waiting')`
-	results, err := s.WriteTx(ctx, []sqlite.Statement{
-		{
-			// Not of one that is stored as failed below: its report is still due.
-			SQL:  `UPDATE subagent_states SET rest_state='idle',deferred_report_at=NULL,report_at=NULL,updated_at=? WHERE thread_id IN (SELECT thread_id FROM runs WHERE status IN ('starting', 'running', 'waiting') AND (limit_login = '' OR error = ?))`,
-			Args: []any{nowNS, runStopped},
-		},
-		{
-			// One with a limit_login was about to be stored as failed, see NoteRunLimit.
-			SQL: `UPDATE runs SET status = CASE WHEN error = ?1 THEN 'interrupted' WHEN limit_login <> '' THEN 'failed' ELSE 'aborted' END,
-				error = CASE WHEN error = ?1 THEN '' WHEN limit_login <> '' THEN 'Usage limit reached' ELSE ?2 END, completed_at = ` + lastSign + ` + 1 WHERE status IN ('starting', 'running', 'waiting')`,
-			Args: []any{runStopped, reason},
-		},
-		{
-			SQL:  `UPDATE messages SET status = 'aborted', updated_at = ? WHERE status = 'streaming' AND run_id IN (` + inactiveRuns + `)`,
-			Args: []any{nowNS},
-		},
-		{
-			SQL: `UPDATE turn_items SET phase = ?, error = CASE WHEN error = '' THEN ? ELSE error END, updated_at = ?
+	var res CommitResult
+	err := s.WithWriteLock(ctx, func(writer *sqlite.DB) error {
+		rows, err := writer.Query(ctx, `SELECT `+runColumns+`, `+lastSign+` + 1 FROM runs WHERE status IN ('starting', 'running', 'waiting') ORDER BY ordinal`)
+		if err != nil {
+			return err
+		}
+		var req CommitRequest
+		for _, row := range rows.Values {
+			run := scanRun(row)
+			ended := asTime(row[len(row)-1])
+			u := RunUpdate{ID: run.ID, Status: protocol.RunStatusAborted, Error: reason, CompletedAt: &ended}
+			switch {
+			case run.Error == runStopped:
+				u.Status, u.Error = protocol.RunStatusInterrupted, ""
+			case run.LimitLogin != "":
+				u.Status, u.Error = protocol.RunStatusFailed, "Usage limit reached"
+			}
+			req.ProjectionStatements = append(req.ProjectionStatements, req.setRun(run, u))
+			if u.Status != protocol.RunStatusFailed { // A limited run's report is still due.
+				req.ProjectionStatements = append(req.ProjectionStatements, sqlite.Statement{SQL: `UPDATE subagent_states SET rest_state='idle',deferred_report_at=NULL,report_at=NULL,updated_at=? WHERE thread_id=?`, Args: []any{nowNS, run.ThreadID}})
+			}
+		}
+		req.ProjectionStatements = append(req.ProjectionStatements, []sqlite.Statement{
+			{
+				SQL:  `UPDATE messages SET status = 'aborted', updated_at = ? WHERE status = 'streaming' AND run_id IN (` + inactiveRuns + `)`,
+				Args: []any{nowNS},
+			},
+			{
+				SQL: `UPDATE turn_items SET phase = ?, error = CASE WHEN error = '' THEN ? ELSE error END, updated_at = ?
 				WHERE phase IN (?, ?) AND run_id IN (` + inactiveRuns + `)`,
-			Args: []any{string(protocol.TurnPhaseFailed), reason, nowNS, string(protocol.TurnPhaseForming), string(protocol.TurnPhaseRunning)},
-		},
-		{
-			SQL:  `UPDATE threads SET status = ?, active_run_id = '', updated_at = ? WHERE status IN ('working', 'waiting', 'background') AND id NOT IN (SELECT thread_id FROM subagent_peers)`,
-			Args: []any{string(protocol.ThreadStatusIdle), nowNS},
-		},
+				Args: []any{string(protocol.TurnPhaseFailed), reason, nowNS, string(protocol.TurnPhaseForming), string(protocol.TurnPhaseRunning)},
+			},
+			{
+				SQL:  `UPDATE threads SET status = ?, active_run_id = '', updated_at = ? WHERE status IN ('working', 'waiting', 'background') AND id NOT IN (SELECT thread_id FROM subagent_peers)`,
+				Args: []any{string(protocol.ThreadStatusIdle), nowNS},
+			},
+		}...)
+		res, err = s.EventSink().commitLocked(ctx, req)
+		return err
 	})
-	if err != nil {
-		return 0, err
-	}
-	if len(results) < 2 {
-		return 0, nil
-	}
-	return results[1].Changes, nil
+	return res.Events, err
 }
 
 // runStopped is the error of a run that the user has stopped until it has ended.

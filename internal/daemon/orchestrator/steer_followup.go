@@ -255,6 +255,12 @@ func (e *Engine) expireFollowUp(as *activeSession, fu *followUpTurn) {
 		return
 	}
 	takeFollowUpLocked(as)
+	if fu.finish != nil && fu.wait == nil {
+		// Keep the thread held through the first write, just as when
+		// background work expires. The finish releases it before draining.
+		fu.wait = &waitingRun{runID: fu.runID}
+		as.held = fu.wait
+	}
 	drain := !as.closed && !e.closed.Load()
 	as.mu.Unlock()
 	if fu.finish != nil {
