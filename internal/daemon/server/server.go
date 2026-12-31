@@ -416,9 +416,8 @@ type Server struct {
 	metSandboxes          sync.Map // host IDs, see meetSandboxes
 	setupsLookedAt        sync.Map // host IDs, see findOldNovads
 	novadWatches          sync.Map // *novadWatch by host ID
-	// novadRepair holds a value during repairNovad.
-	novadRepair        chan struct{}
-	afterRepairForTest func()
+	novadRepair           chan struct{} // holds a value during repairNovad
+	afterRepairForTest    func()
 	sandboxPrefRaisedAt   time.Time
 	sandboxPrefRaisedVer  uint64
 	beforeIdleStopForTest func(hostID string)
