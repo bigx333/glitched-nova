@@ -787,7 +787,7 @@ type ThreadUpdateParams struct {
 	ClearSnooze    bool               `json:"clearSnooze,omitempty"`
 	CompactAt      *int64             `json:"compactAt,omitempty"`
 	Todos          *[]TodoItem      `json:"todos,omitempty"`
-	TodoChange     *TodoChange      `json:"todoChange,omitempty"` // Older daemons ignore it and answer without TodoChangeDone.
+	TodoChange     json.RawMessage  `json:"todoChange,omitempty"` // What older apps send to change an agent's list. It is refused.
 	PaneLayoutJSON json.RawMessage  `json:"paneLayoutJson,omitempty"`
 
 	// KeepLowerAccess has PermissionMode not replace one that allows less. A
