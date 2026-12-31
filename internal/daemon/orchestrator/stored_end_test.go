@@ -309,6 +309,11 @@ func TestTurnAndCheckpointCommitTogether(t *testing.T) {
 func TestBackgroundFirstWriteHoldsThread(t *testing.T) {
 	r := newLastTextRig(t)
 	as := sessionFor(t, r.eng, r.th.ID)
+	r.eng.beforeHold = func() {
+		if r.eng.hasActiveRun(r.th.ID) {
+			t.Error("a wait just beginning to take messages already counts as ending")
+		}
+	}
 	r.eng.backgroundWorkChanged(as, []provider.BackgroundWork{{Started: time.Now()}})
 	r.eng.handleProviderEvent(t.Context(), as, turnEndEvent(nil))
 	// Block the first status write before SQLite, so that another input

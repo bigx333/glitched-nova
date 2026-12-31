@@ -33,6 +33,7 @@ type waitingRun struct {
 	managedSubagent bool
 	since           time.Time
 	timer           *time.Timer
+	ending          bool // Taken to store its end, under as.mu.
 	timed           int    // How often timer was set. An older one says nothing.
 	dequeued        func() // Set if someone waits until the queue has been looked at.
 }
@@ -87,6 +88,7 @@ func (e *Engine) holdRun(as *activeSession, w *waitingRun) {
 	}
 	dequeued := w.dequeued
 	w.dequeued = nil // It is ours, whoever ends the wait from now on.
+	w.ending = false
 	as.waiting = w
 	e.timeWaitLocked(as, w)
 	as.mu.Unlock()
@@ -121,7 +123,7 @@ func (e *Engine) timeWaitLocked(as *activeSession, w *waitingRun) {
 			as.mu.Unlock()
 			return
 		}
-		as.waiting = nil
+		takeWaitLocked(as)
 		as.mu.Unlock()
 		e.endWait(as, w, protocol.RunStatusCompleted, "", true)
 	})
@@ -135,8 +137,11 @@ func takeWaitLocked(as *activeSession) *waitingRun {
 	}
 	w := as.waiting
 	as.waiting = nil
-	if w != nil && w.timer != nil {
-		w.timer.Stop()
+	if w != nil {
+		w.ending = true
+		if w.timer != nil {
+			w.timer.Stop()
+		}
 	}
 	return w
 }
@@ -156,6 +161,7 @@ func (e *Engine) followWaitLocked(as *activeSession, fu *followUpTurn) {
 // doesn't come, leaves w to wait for the work.
 func (e *Engine) waitBehind(as *activeSession, fu *followUpTurn, w *waitingRun) {
 	fu.wait = w
+	w.ending = false
 	fu.finish = func(outcome, errMsg string, drain bool) { // It ended without output.
 		as.mu.Lock()
 		more := as.stoppedAt.After(w.since) || time.Now().Before(as.wakeBy) || e.workLeftLocked(as) > 0
@@ -199,7 +205,7 @@ func (e *Engine) carryWait(as *activeSession) {
 // A wait accepts new input until someone takes it to end the run. The
 // first write can block before untilStored knows that it needs to retry.
 func (as *activeSession) endingWaitLocked() bool {
-	return as.held != nil && as.waiting == nil && as.followUp == nil
+	return as.held != nil && as.held.ending
 }
 
 func (e *Engine) endingWait(threadID string) bool {
