@@ -2923,15 +2923,20 @@ func renderBackgroundMarker(st *state.AppState, threadID, key string, onStop fun
 	size := theme.Small.Spec().Size
 	ui.Column().Key(key).Style(mygostyle.Width(mygostyle.Fill), mygostyle.Padding(theme.Space4, 0)).Children(func() {
 		ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space8)).Children(func() {
-			theme.WaitingSign(state.BackgroundTitle, size)
+			chat.BackgroundSign(st, threadID, size)
 			if onStop != nil {
 				ghostAction(key+"-stop", "Stop waiting and end helper agents", "Stop", "", nil, onStop)
 			}
 		})
-		chat.BackgroundList(st, threadID, func(name string, took func() string) {
+		chat.BackgroundList(st, threadID, func(name, stopID string, took func() string) {
 			ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space8), mygostyle.Padding(theme.Space2, 0, theme.Space2, 16+theme.Space8)).Children(func() {
-				theme.Label(theme.Small, name, theme.Roles.TextSecondary).Style(mygostyle.SingleLine(true), mygostyle.MinWidth(0))
+				theme.Label(theme.Small, name, theme.Roles.TextSecondary).Style(mygostyle.SingleLine(true), mygostyle.MinWidth(0), mygostyle.Grow(1), mygostyle.Basis(0))
 				theme.Tabular(theme.Small.Apply(ui.Text(took))).Style(mygostyle.TextColor(func() mygostyle.Color { return theme.Current().TextFaint }), mygostyle.SingleLine(true), mygostyle.NoShrink(true))
+				if stopID != "" {
+					ghostAction(key+"-stop-"+stopID, "Stop "+name, "Stop", "", nil, func() {
+						st.StopBackground(threadRunCall(st), threadID, stopID)
+					}).Style(mygostyle.NoShrink(true))
+				}
 			})
 		})
 	})

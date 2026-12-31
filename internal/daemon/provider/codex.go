@@ -947,6 +947,7 @@ func (a *CodexAdapter) StartSession(ctx context.Context, req SessionRequest, ctr
 		openItems:         make(map[string]*codexOpenItem),
 		streamedTextItems: make(map[string]bool),
 		cmdOffsets:        make(map[string]int64),
+		checkTerminals:    make(chan struct{}, 1),
 	}
 	s.promptSuggestionsEnabled.Store(req.PromptSuggestions)
 
@@ -980,6 +981,7 @@ func (a *CodexAdapter) StartSession(ctx context.Context, req SessionRequest, ctr
 		return nil, err
 	}
 	a.rateLimits.addSession(s, s.done)
+	go s.watchTerminals()
 
 	return s, nil
 }
@@ -1059,6 +1061,8 @@ type codexSession struct {
 	streamedTextItems map[string]bool
 	openText          atomic.Bool // A message item streams.
 	cmdOffsets        map[string]int64
+	terminals         map[string]BackgroundWork // by Codex processId, not OS pid
+	checkTerminals    chan struct{}
 
 	emitMu       sync.RWMutex
 	eventsClosed bool
@@ -3254,6 +3258,7 @@ func (s *codexSession) handleTurnCompleted(params json.RawMessage, rawLine []byt
 	s.ctrl.EndTurn()
 	if s.adapter != nil {
 		s.adapter.rateLimits.probeAfterTurn(s)
+		s.refreshTerminals()
 	}
 
 	if outcome == "settled" && s.promptSuggestionsEnabled.Load() && nativeThreadID != "" && turnID != "" {

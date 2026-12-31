@@ -1170,13 +1170,18 @@ func renderMobileHTMLVisualCard(st *state.AppState, s *Shell, p theme.Palette, t
 func renderBackgroundRow(st *state.AppState, threadID string, stop func()) {
 	ui.Column().Key("mobile-background").Style(mygostyle.Width(mygostyle.Fill)).Children(func() {
 		ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Gap(8)).Children(func() {
-			theme.WaitingSign(state.BackgroundTitle, typeScale[Meta].Size)
+			chat.BackgroundSign(st, threadID, typeScale[Meta].Size)
 			Button("mobile-background-stop", ButtonSpec{Label: "Stop", Compact: true}).OnClick(stop)
 		})
-		chat.BackgroundList(st, threadID, func(name string, took func() string) {
+		chat.BackgroundList(st, threadID, func(name, stopID string, took func() string) {
 			ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Gap(8), mygostyle.Padding(3, 0, 3, 24)).Children(func() {
-				Label(Meta, name, theme.Roles.TextSecondary).Style(mygostyle.SingleLine(true), mygostyle.MinWidth(0))
+				Label(Meta, name, theme.Roles.TextSecondary).Style(mygostyle.SingleLine(true), mygostyle.MinWidth(0), mygostyle.Grow(1), mygostyle.Basis(0))
 				theme.Tabular(LabelBind(Meta, took, theme.Roles.TextFaint)).Style(mygostyle.SingleLine(true), mygostyle.NoShrink(true))
+				if stopID != "" {
+					Button("mobile-background-stop-"+stopID, ButtonSpec{Label: "Stop", AccessLabel: "Stop " + name, Compact: true}).OnClick(func() {
+						st.StopBackground(phoneRunCall(st), threadID, stopID)
+					})
+				}
 			})
 		})
 	})

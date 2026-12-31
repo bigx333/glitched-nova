@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -14,6 +15,7 @@ import (
 
 	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/protocol"
+	"glitched-nova/internal/testscript"
 )
 
 // runFakeClaudeBackground mimics CLI 2.1.358 with background work. A message
@@ -36,7 +38,13 @@ func runFakeClaudeBackground(dir string) {
 		f["type"], f["subtype"], f["session_id"] = "system", subtype, "fake_sess"
 		return f
 	}
-	initFrame := func() frame { return system("init", frame{"model": "claude-sonnet-4-6", "cwd": "."}) }
+	version := "2.1.358"
+	if _, err := os.Stat(filepath.Join(dir, "legacy")); err == nil {
+		version = "2.1.40"
+	}
+	initFrame := func() frame {
+		return system("init", frame{"model": "claude-sonnet-4-6", "cwd": ".", "claude_code_version": version})
+	}
 	text := func(s string) frame {
 		return frame{"type": "stream_event", "event": frame{"type": "content_block_delta", "index": 0, "delta": frame{"type": "text_delta", "text": s}}}
 	}
@@ -106,6 +114,7 @@ func runFakeClaudeBackground(dir string) {
 			Message   json.RawMessage `json:"message"`
 			Request   struct {
 				Subtype string `json:"subtype"`
+				TaskID  string `json:"task_id"`
 			} `json:"request"`
 		}
 		if json.Unmarshal(in.Bytes(), &msg) != nil {
@@ -114,7 +123,22 @@ func runFakeClaudeBackground(dir string) {
 		mu.Lock()
 		switch msg.Type {
 		case "control_request":
+			if msg.Request.Subtype == "stop_task" {
+				// Acknowledge the request now. Only the later "drop" cue ends the task.
+				id := msg.Request.TaskID
+				if id == "helper" {
+					write(frame{"type": "control_response", "response": frame{"subtype": "error", "request_id": msg.RequestID, "error": "helper refused"}})
+					break
+				}
+				f, err := os.OpenFile(filepath.Join(dir, "stops"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
+				if err != nil {
+					panic(err)
+				}
+				_, _ = f.WriteString(id + "\n")
+				_ = f.Close()
+			}
 			if msg.Request.Subtype == "interrupt" { // It ends helpers, not commands.
+				_ = os.WriteFile(filepath.Join(dir, "interrupted"), nil, 0600)
 				write(end("helper", "killed")...)
 			}
 			write(frame{"type": "control_response", "response": frame{"subtype": "success", "request_id": msg.RequestID, "response": frame{}}})
@@ -642,4 +666,155 @@ func TestReportKeepsRunsCarriedMeanwhile(t *testing.T) {
 	if got := e.carriedBy("t"); len(got) != 1 || got[0] != "new" {
 		t.Errorf("carried = %v, want only the new one", got)
 	}
+}
+
+func TestStopOneBackgroundTask(t *testing.T) {
+	c := newBackgroundCrew(t, nil)
+	run := c.send("start suite and start server")
+	c.awaitStatus(protocol.ThreadStatusBackground)
+	work := func() []protocol.BackgroundTask { return liveFacts(c.eng, c.id).Background }
+	stops := func() string {
+		raw, _ := os.ReadFile(filepath.Join(c.dir, "stops"))
+		return string(raw)
+	}
+	var server, suite string
+	for _, w := range work() {
+		switch w.Name {
+		case "dev server":
+			server = w.StopID
+		case "full suite":
+			suite = w.StopID
+		}
+	}
+	if server == "" || suite == "" || server == suite {
+		t.Fatalf("want two stoppable tasks, got %+v", work())
+	}
+	stop := func() {
+		t.Helper()
+		if err := c.eng.StopBackground(t.Context(), protocol.ThreadStopBackgroundParams{ThreadID: c.id, StopID: server}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stop()
+	if stops() != "server\n" || len(work()) != 2 {
+		t.Fatalf("before confirmation, stops %q, work %+v", stops(), work())
+	}
+	c.cue("drop server")
+	waitUntil(t, 5*time.Second, func() bool { return len(work()) == 1 }, "stopped server still listed")
+	stop() // Another click was on its way when the server finished.
+	if stops() != "server\n" || work()[0].StopID != suite || c.run(run).Status != protocol.RunStatusWaiting {
+		t.Fatalf("stale stop affected the suite: stops %q, work %+v, run %s", stops(), work(), c.run(run).Status)
+	}
+	c.cue("finish suite")
+	c.awaitStatus(protocol.ThreadStatusIdle)
+}
+
+func TestBackgroundStopRefused(t *testing.T) {
+	c := newBackgroundCrew(t, nil)
+	c.send("start helper")
+	c.awaitStatus(protocol.ThreadStatusBackground)
+	w := liveFacts(c.eng, c.id).Background[0]
+	err := c.eng.StopBackground(t.Context(), protocol.ThreadStopBackgroundParams{ThreadID: c.id, StopID: w.StopID})
+	if err == nil || !strings.Contains(err.Error(), "helper refused") {
+		t.Fatalf("got %v, want the agent's failure", err)
+	}
+	if left := liveFacts(c.eng, c.id).Background; len(left) != 1 || left[0] != w || c.thread().Status != protocol.ThreadStatusBackground {
+		t.Fatalf("refusal changed the work: %+v", left)
+	}
+}
+
+func TestGroupStopRequestsEveryBackgroundTask(t *testing.T) {
+	c := newBackgroundCrew(t, nil)
+	c.send("start server and start suite")
+	c.awaitStatus(protocol.ThreadStatusBackground)
+	if err := c.eng.StopThread(t.Context(), "", protocol.ThreadStopParams{ThreadID: c.id}); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := os.ReadFile(filepath.Join(c.dir, "stops"))
+	if string(raw) != "server\nsuite\n" && string(raw) != "suite\nserver\n" {
+		t.Errorf("group stop sent %q", raw)
+	}
+	c.awaitStatus(protocol.ThreadStatusIdle)
+}
+
+func TestGroupStopStillInterruptsClaude(t *testing.T) {
+	for _, legacy := range []bool{true, false} {
+		t.Run(map[bool]string{true: "legacy", false: "refused"}[legacy], func(t *testing.T) {
+			c := newBackgroundCrew(t, nil)
+			if legacy {
+				if err := os.WriteFile(filepath.Join(c.dir, "legacy"), nil, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			c.send("start helper")
+			c.awaitStatus(protocol.ThreadStatusBackground)
+			work := liveFacts(c.eng, c.id).Background
+			if len(work) != 1 || (work[0].StopID == "") != legacy {
+				t.Fatalf("unexpected availability of row Stop: %+v", work)
+			}
+			err := c.eng.StopThread(t.Context(), "", protocol.ThreadStopParams{ThreadID: c.id})
+			if legacy && err != nil || !legacy && (err == nil || !strings.Contains(err.Error(), "helper refused")) {
+				t.Fatalf("group stop error = %v, legacy = %t", err, legacy)
+			}
+			waitUntil(t, 5*time.Second, func() bool {
+				_, err := os.Stat(filepath.Join(c.dir, "interrupted"))
+				return err == nil
+			}, "group Stop did not interrupt")
+			c.awaitStatus(protocol.ThreadStatusIdle)
+		})
+	}
+}
+
+// Codex can refuse clean after the turn ended, or acknowledge it before
+// the terminals actually disappear from its list.
+func TestGroupStopIdleCodexTerminals(t *testing.T) {
+	f := newFakeCodex(t, "0", ":")
+	ended := filepath.Join(f.dir, "ended")
+	testscript.Write(t, filepath.Join(f.dir, "codex"), `#!/bin/sh
+while read -r line; do
+  id=$(printf '%s' "$line" | sed 's/.*"id":\([0-9]*\).*/\1/')
+  case "$line" in
+  *'"method":"thread/start"'*) echo '{"id":'$id',"result":{"thread":{"id":"th-1"}}}' ;;
+  *'"method":"turn/start"'*)
+    echo '{"id":'$id',"result":{"turn":{"id":"tu-1"}}}'
+    echo '{"method":"turn/completed","params":{"threadId":"th-1","turn":{"id":"tu-1","status":"completed"}}}' ;;
+  *'"method":"thread/backgroundTerminals/list"'*)
+    data='[{"processId":"1","itemId":"a","command":"serve"},{"processId":"2","itemId":"b","command":"build"}]'
+    if [ -e "`+ended+`" ]; then data='[]'; fi
+    echo '{"id":'$id',"result":{"data":'$data'}}' ;;
+  *'"method":"thread/backgroundTerminals/clean"'*'"threadId":"th-1"'*)
+    if [ -z "$tried" ]; then
+      tried=yes
+      echo '{"id":'$id',"error":{"code":-32000,"message":"clean refused"}}'
+    else
+      echo '{"id":'$id',"result":{}}'
+    fi ;;
+  *'"id":'*) echo '{"id":'$id',"result":{}}' ;;
+  esac
+done
+`)
+	f.send()
+	f.ended()
+	work := func() []protocol.BackgroundTask { return liveFacts(f.eng, f.thread.ID).Background }
+	waitUntil(t, 5*time.Second, func() bool { return len(work()) == 2 }, "the terminals never appeared")
+	before := work()
+	stop := func() error {
+		return f.eng.StopThread(t.Context(), "", protocol.ThreadStopParams{ThreadID: f.thread.ID})
+	}
+	if err := stop(); err == nil || !strings.Contains(err.Error(), "clean refused") {
+		t.Fatalf("first group stop = %v, want Codex's refusal", err)
+	}
+	if !slices.Equal(work(), before) {
+		t.Fatalf("refusal changed the terminals: %+v", work())
+	}
+	if err := stop(); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(work(), before) {
+		t.Fatalf("acknowledgment removed live terminals: %+v", work())
+	}
+	if err := os.WriteFile(ended, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, 5*time.Second, func() bool { return len(work()) == 0 }, "ended terminals still listed")
 }
