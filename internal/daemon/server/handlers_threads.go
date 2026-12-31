@@ -1929,7 +1929,7 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 			}
 		}
 
-		th, err := s.engine.ChangeThread(ctx, p)
+		th, err := s.store.UpdateThread(ctx, p)
 		if err != nil {
 			return nil, err
 		}

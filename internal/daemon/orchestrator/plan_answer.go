@@ -34,19 +34,12 @@ func (e *Engine) waitsForPlan(req protocol.RuntimeRequest) bool {
 // the agent has the answer: it stays there if the agent took the plan back, was
 // stopped, or ends with the hub.
 func (e *Engine) allowPlan(ctx context.Context, as *activeSession, tell func(after protocol.PermissionMode) error) {
-	defer e.accessLocks.Lock(as.threadID)()
 	after, entry := protocol.PermissionPlan, ""
 	stays, err := e.staysInPlan(ctx, as.threadID)
 	if err == nil && !stays {
 		if after, entry, err = e.store.AccessAfterPlan(ctx, as.threadID); err != nil {
 			after = protocol.PermissionPlan
 		}
-	}
-	as.mu.Lock()
-	stopped := as.stop != stopNothing
-	as.mu.Unlock()
-	if stopped {
-		return
 	}
 	was := e.setAccessOfRun(as, after)
 	if terr := tell(after); terr != nil {
@@ -62,20 +55,21 @@ func (e *Engine) allowPlan(ctx context.Context, as *activeSession, tell func(aft
 	th, err := e.store.UpdateThread(ctx, protocol.ThreadUpdateParams{ID: as.threadID, PermissionMode: &ask, LeavePlan: &entry})
 	if err != nil {
 		log.Printf("orchestrator: end plan mode of thread %s: %v", as.threadID, err)
+	}
+	as.mu.Lock()
+	stopped := as.stop != stopNothing
+	as.mu.Unlock()
+	if err != nil || stopped || e.hasMoreAccess(as) {
+		// The thread was stopped, or got less access, while the answer was on
+		// its way.
+		as.markStop(false)
+		e.stopSession(ctx, as, false)
+	}
+	if err != nil {
 		return
 	}
 	e.NotifyThreadChanged(th.ID)
 	e.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, th.ID, protocol.HintScopes{ProjectID: th.ProjectID, ThreadID: th.ID})
-}
-
-// ChangeThread stores a change of a thread that the user or an agent makes. One
-// of its access comes before or after the answer to a plan, not between what
-// that answer names and its sending.
-func (e *Engine) ChangeThread(ctx context.Context, p protocol.ThreadUpdateParams) (protocol.Thread, error) {
-	if p.PermissionMode != nil {
-		defer e.accessLocks.Lock(p.ID)()
-	}
-	return e.store.UpdateThread(ctx, p)
 }
 
 // setAccessOfRun sets what the agent of as runs with, and returns what it was.

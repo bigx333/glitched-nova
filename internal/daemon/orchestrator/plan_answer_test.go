@@ -148,35 +148,56 @@ func TestAllowedPlanGoesByTheAccessOfThatMoment(t *testing.T) {
 	}
 }
 
-// An access that is picked while the answer is on its way comes after it.
-func TestAccessIsNotChangedInTheMiddleOfAnAnswer(t *testing.T) {
-	ctx := t.Context()
-	eng, st, _ := newMockEngine(t, planTurn())
-	th, err := st.CreateThread(ctx, protocol.ThreadCreateParams{Title: "T", ProviderID: provider.MockDriverID, ModelID: "mock-fast", PermissionMode: protocol.PermissionPlan, AccessBeforePlan: protocol.PermissionFullAccess})
-	if err != nil {
-		t.Fatal(err)
-	}
-	openPlan(t, eng, st, th.ID)
-	ask, changed := protocol.PermissionSupervised, make(chan error, 1)
-	eng.allowPlan(ctx, eng.session(th.ID), func(after protocol.PermissionMode) error {
-		go func() {
-			_, err := eng.ChangeThread(ctx, protocol.ThreadUpdateParams{ID: th.ID, PermissionMode: &ask})
-			changed <- err
-		}()
-		time.Sleep(50 * time.Millisecond)
-		if now, _ := st.GetThread(ctx, th.ID); after != protocol.PermissionFullAccess || now.PermissionMode != protocol.PermissionPlan {
-			t.Errorf("the agent gets %s, the thread has %s", after, now.PermissionMode)
-		}
-		return nil
-	})
-	if err := <-changed; err != nil {
-		t.Fatal(err)
-	}
-	if now, _ := st.GetThread(ctx, th.ID); now.PermissionMode != ask {
-		t.Errorf("the thread has %s, not what was picked last", now.PermissionMode)
-	}
-	if !eng.hasMoreAccess(eng.session(th.ID)) {
-		t.Error("the agent still gets messages")
+// What happens while the yes is on its way comes after it: the agent, which has
+// the access of before, may not go on.
+func TestTheTurnEndsIfItsAccessIsLoweredAsThePlanIsAllowed(t *testing.T) {
+	ask := protocol.PermissionSupervised
+	for name, c := range map[string]struct {
+		meanwhile func(eng *Engine, st *store.Store, threadID string) error
+		stops     bool
+	}{
+		"nothing": {func(*Engine, *store.Store, string) error { return nil }, false},
+		"access": {func(_ *Engine, st *store.Store, threadID string) error {
+			_, err := st.UpdateThread(context.Background(), protocol.ThreadUpdateParams{ID: threadID, PermissionMode: &ask})
+			return err
+		}, true},
+		"default": {func(_ *Engine, st *store.Store, _ string) error {
+			_, err := st.UpdatePreferences(context.Background(), []byte(`{"defaultPermissions":"supervised"}`))
+			return err
+		}, true},
+		"stop": {func(eng *Engine, _ *store.Store, threadID string) error {
+			eng.session(threadID).markStop(false)
+			return nil
+		}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			eng, st, mock := newMockEngine(t, planTurn())
+			if _, err := st.UpdatePreferences(ctx, []byte(`{"defaultPermissions":"full_access"}`)); err != nil {
+				t.Fatal(err)
+			}
+			th, err := st.CreateThread(ctx, protocol.ThreadCreateParams{Title: "T", ProviderID: provider.MockDriverID, ModelID: "mock-fast"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			plan := protocol.PermissionPlan
+			if _, err := st.UpdateThread(ctx, protocol.ThreadUpdateParams{ID: th.ID, PermissionMode: &plan}); err != nil {
+				t.Fatal(err)
+			}
+			openPlan(t, eng, st, th.ID)
+			eng.allowPlan(ctx, eng.session(th.ID), func(after protocol.PermissionMode) error {
+				if after != protocol.PermissionFullAccess {
+					t.Errorf("the agent gets %s", after)
+				}
+				return c.meanwhile(eng, st, th.ID)
+			})
+			if got := mock.Sessions()[0].StopCount() > 0; got != c.stops {
+				t.Errorf("stopped %v, want %v", got, c.stops)
+			}
+			if now, _ := st.GetThread(ctx, th.ID); now.PermissionMode == plan || name == "access" && now.PermissionMode != ask {
+				t.Errorf("the thread has %q", now.PermissionMode)
+			}
+		})
 	}
 }
 

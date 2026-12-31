@@ -221,7 +221,6 @@ type Engine struct {
 	interruptSteerSend func(ctx context.Context, threadID, text string, attachmentIDs []string) (protocol.MessageSendResult, error)
 
 	threadLocks  *KeyedLock
-	accessLocks  *KeyedLock // For a change of a thread's access, see ChangeThread.
 	commandLocks *KeyedLock // by command ID, for calls that create a thread
 
 	folderUse folderUse
@@ -521,7 +520,6 @@ func NewEngine(cfg Config) (*Engine, error) {
 		answerCollectGrace: defaultAnswerCollectGrace,
 		turnStartWatch:     defaultProviderTurnWatchdog,
 		threadLocks:        NewKeyedLock(),
-		accessLocks:        NewKeyedLock(),
 		commandLocks:       NewKeyedLock(),
 		driveLocks:         NewKeyedLock(),
 		sessions:           make(map[string]*activeSession),
