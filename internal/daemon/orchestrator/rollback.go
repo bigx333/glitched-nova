@@ -65,7 +65,7 @@ func (e *Engine) PreviewRollback(ctx context.Context, p protocol.ThreadRollbackP
 		if p.BeforeMessageID == "" {
 			// Looking up an older turn by message doesn't need the latest
 			// capture. Never offer that older turn as the latest one.
-			status, err := e.store.EventSink().LatestEffectStatus(ctx, thread.ID, EffectCheckpointCapture)
+			status, err := e.store.EventSink().LatestCheckpointStatus(ctx, thread.ID)
 			if err != nil {
 				return none, err
 			}

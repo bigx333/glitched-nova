@@ -1886,11 +1886,6 @@ const EffectCheckpointCapture = "checkpoint.capture"
 func (req *CommitRequest) setRun(run protocol.Run, u RunUpdate) sqlite.Statement {
 	if u.Checkpoint != nil {
 		req.Effects = append(req.Effects, *u.Checkpoint)
-	} else if (runIsOver(u.Status) || u.Status == protocol.RunStatusWaiting) && run.Status != protocol.RunStatusWaiting {
-		// A wait already recorded its turn's capture. Otherwise an older
-		// checkpoint must never stand in for this turn's missing one.
-		payload, _ := json.Marshal(map[string]string{"runId": run.ID})
-		req.Effects = append(req.Effects, EffectInput{ThreadID: run.ThreadID, Kind: EffectCheckpointCapture, Payload: payload, retired: true})
 	}
 	if runIsOver(u.Status) {
 		now := nowUTC()
@@ -1930,8 +1925,9 @@ func (u RunUpdate) statements(ctx context.Context, writer *sqlite.DB, req *Commi
 	row := rows.Values[0]
 	run, managed := scanRun(row), asBool(row[len(row)-1])
 	threadID := run.ThreadID
-	if runIsOver(run.Status) {
+	if runIsOver(run.Status) && (managed || u.Status == protocol.RunStatusRunning || u.ThreadHint != nil) {
 		// Late session starts and stops cannot reopen a run or end it twice.
+		// The store can still correct the end of an unmanaged run.
 		req.Events = nil
 		if !managed && u.Status == protocol.RunStatusRunning && u.ProviderSessionID != "" {
 			stmts = append(stmts, sqlite.Statement{SQL: "UPDATE runs SET provider_session_id = ? WHERE id = ?", Args: []any{u.ProviderSessionID, id}})

@@ -62,7 +62,6 @@ type CommandReceipt struct {
 
 // EffectInput describes a durable side effect enqueued atomically with a commit.
 type EffectInput struct {
-	retired     bool // A checkpoint that cannot be captured.
 	ThreadID    string
 	Kind        string
 	Payload     json.RawMessage
@@ -263,12 +262,7 @@ func (e *EventSink) commitLocked(ctx context.Context, req CommitRequest) (Commit
 		if e.store.deletedThreads[[2]string{"", threadID}] {
 			continue
 		}
-		status := OutboxStatusPending
-		if ef.retired {
-			status = OutboxStatusRetired
-		} else {
-			effectIndices = append(effectIndices, len(stmts))
-		}
+		effectIndices = append(effectIndices, len(stmts))
 		stmts = append(stmts, sqlite.Statement{
 			SQL: `INSERT INTO effect_outbox
 			      (thread_id, kind, payload_json, replay_safe, attempts, max_attempts, status, last_error, created_at, available_at, updated_at)
@@ -279,7 +273,7 @@ func (e *EventSink) commitLocked(ctx context.Context, req CommitRequest) (Commit
 				string(payload),
 				boolToInt(ef.ReplaySafe),
 				maxAttempts,
-				string(status),
+				string(OutboxStatusPending),
 				timeToInt64(now),
 				timeToInt64(avail),
 				timeToInt64(now),
@@ -649,11 +643,18 @@ func (e *EventSink) RetireProcessBoundEffects(ctx context.Context, reason string
 	return results[0].Changes, nil
 }
 
-// LatestEffectStatus includes a permanently failed last attempt. An older
-// failure stops mattering once a new capture succeeds.
-func (e *EventSink) LatestEffectStatus(ctx context.Context, threadID, kind string) (OutboxStatus, error) {
-	rows, err := e.store.readQuery(ctx, `SELECT status FROM effect_outbox
-		WHERE thread_id = ? AND kind = ? ORDER BY id DESC LIMIT 1`, threadID, kind)
+// LatestCheckpointStatus looks up the capture of the newest settled turn,
+// never one for a previous run. The run and its optional capture commit
+// together, so no matching job means none, even after a restart. A wait
+// already stored its turn, though the run can end later.
+func (e *EventSink) LatestCheckpointStatus(ctx context.Context, threadID string) (OutboxStatus, error) {
+	rows, err := e.store.readQuery(ctx, `SELECT COALESCE(
+		(SELECT status FROM effect_outbox WHERE thread_id = r.thread_id AND kind = ?
+		 AND json_extract(payload_json, '$.runId') = r.id ORDER BY id DESC LIMIT 1),
+		(SELECT 'completed' FROM checkpoints WHERE thread_id = r.thread_id AND run_id = r.id LIMIT 1),
+		'retired')
+		FROM runs r WHERE thread_id = ? AND status NOT IN ('starting', 'running')
+		ORDER BY ordinal DESC LIMIT 1`, EffectCheckpointCapture, threadID)
 	if err != nil || len(rows.Values) == 0 {
 		return "", err
 	}
