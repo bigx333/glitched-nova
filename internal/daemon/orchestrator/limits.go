@@ -312,8 +312,9 @@ func (e *Engine) sameAsLimited(ctx context.Context, thread protocol.Thread, runI
 	return nil
 }
 
-// mayStartAfterLimit is sameAsLimited once more for the login that the agent of runID is
-// about to get. Its start comes a moment after the run was stored.
+// mayStartAfterLimit is sameAsLimited once more for the login that the agent of runID
+// has or is about to get, and for the one that it would get now. Its start comes a moment
+// after the run was stored, and its turn a moment after that.
 func (e *Engine) mayStartAfterLimit(ctx context.Context, runID, login string) error {
 	if runID == "" {
 		return nil
@@ -329,8 +330,12 @@ func (e *Engine) mayStartAfterLimit(ctx context.Context, runID, login string) er
 	if before.LimitLogin != login {
 		return errOtherLogin
 	}
-	if thread, err := e.store.GetThread(ctx, run.ThreadID); err != nil || thread.Archived {
+	thread, err := e.store.GetThread(ctx, run.ThreadID)
+	if err != nil || thread.Archived {
 		return errors.New("the chat was archived before it went on")
+	}
+	if e.loginOf(ctx, thread, run.ProviderID) != login { // It changed since the agent started.
+		return errOtherLogin
 	}
 	return nil
 }

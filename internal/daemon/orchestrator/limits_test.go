@@ -675,3 +675,46 @@ func TestArchivingWaitsForTheThread(t *testing.T) {
 		t.Errorf("afterwards: archived %v, %v", r.thread().Archived, err)
 	}
 }
+
+// The pool can change once the agent of a continuation runs, before it is told to go on.
+func TestAnotherPoolJustBeforeTheTurn(t *testing.T) {
+	r := newLimitRig(t)
+	r.eng.SetAccountPoolRouter(&fakePoolRouter{signature: "s"})
+	r.hit()
+	_ = r.eng.Shutdown(t.Context())
+	r.clock.move(3 * time.Hour)
+	r.mock = provider.NewMockAdapter(provider.MockTurnScript{WaitUntilStopped: true})
+	r.eng = newCardEngineAt(t, r.st, r.mock, r.clock.now)
+	r.eng.SetAccountPoolRouter(&changingRouter{&fakePoolRouter{signature: "s"}, r.mock})
+	if _, err := r.eng.RecoverOnBoot(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	r.eng.StartEffectWorkers(context.Background())
+	waitUntil(t, 5*time.Second, func() bool {
+		runs := r.runs()
+		return len(runs) == 2 && runs[1].Status == protocol.RunStatusFailed
+	}, "the continuation wasn't refused")
+	if n := len(r.mock.Sessions()); n != 1 {
+		t.Errorf("%d agents started, want 1", n)
+	}
+	if turns, _ := r.received(); len(turns) != 0 {
+		t.Errorf("the agent was told %q", turns)
+	}
+	if limit := r.thread().LastRunLimit; limit == nil || limit.Then != protocol.LimitOtherLogin {
+		t.Errorf("the limit is %+v", limit)
+	}
+}
+
+// changingRouter routes to another pool once an agent has started.
+type changingRouter struct {
+	*fakePoolRouter
+	mock *provider.MockAdapter
+}
+
+func (r *changingRouter) SessionRouting(ctx context.Context, providerID, threadID string) (map[string]string, []string, string, string) {
+	env, args, signature, pool := r.fakePoolRouter.SessionRouting(ctx, providerID, threadID)
+	if len(r.mock.Sessions()) > 0 {
+		pool = "pool:other"
+	}
+	return env, args, signature, pool
+}
