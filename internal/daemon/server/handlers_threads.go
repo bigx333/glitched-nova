@@ -2741,7 +2741,7 @@ func (s *Server) handleThreadMessageRPC(ctx context.Context, req protocol.Reques
 			}
 			return s.proxyRemoteThreadRPC(ctx, p.ThreadID, hostID, protocol.MethodMessageEdit, p, true)
 		}
-		return s.engine.EditMessage(ctx, req.CommandID, p)
+		return s.engine.EditMessage(ctx, cmp.Or(p.CommandID, req.CommandID), p)
 
 	case protocol.MethodMessageRetry:
 		p, err := decodeParams[protocol.MessageRetryParams](req.Params)

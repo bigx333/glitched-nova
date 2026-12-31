@@ -143,7 +143,7 @@ func renderQueuedEdit(st *state.AppState, keyPrefix, threadID string) {
 	}
 	ui.Show(func() bool {
 		st.Track(state.DomainNav)
-		return st.EditedQueued(threadID) != ""
+		return st.EditedMessage(threadID) != ""
 	}, func() {
 		ui.Row().Key(keyPrefix+"-queued-edit").
 			Style(style.Width(style.Fill), style.Padding(0, theme.Space8), style.Align(style.Center), style.Gap(theme.Space8)).
@@ -154,7 +154,7 @@ func renderQueuedEdit(st *state.AppState, keyPrefix, threadID string) {
 					return st.EditingTitle(threadID)
 				})).Style(style.TextColor(func() style.Color { return theme.Current().TextSecondary }), style.Grow(1), style.Shrink(1), style.MinWidth(0))
 				theme.Button(keyPrefix+"-queued-edit-cancel", theme.ButtonSpec{Variant: theme.ButtonGhost, Size: theme.SizeCompact, Label: "Cancel edit"}).
-					OnClick(func() { st.CancelQueuedEdit(threadID) })
+					OnClick(func() { st.CancelEdit(threadID) })
 			})
 	})
 }
