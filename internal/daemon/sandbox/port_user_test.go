@@ -234,30 +234,39 @@ func TestNovadRuns(t *testing.T) {
 		t.Fatal(err)
 	}
 	const port = 47921
+	home := t.TempDir()
 	runs := func() bool {
 		got, err := NovadRuns(port, func(p protocol.SandboxExecParams) (protocol.SandboxExecResult, error) {
-			return (&localShellAdapter{home: t.TempDir()}).Exec(t.Context(), nil, "bx", p)
+			return (&localShellAdapter{home: home}).Exec(t.Context(), nil, "bx", p)
 		})
 		if err != nil {
 			t.Error(err)
 		}
 		return got
 	}
-	// The words after the script are its arguments, which it doesn't read.
-	cmd := exec.Command(exe, "-c", "read _", "daemon", "--data-dir", "/x", "--listen", fmt.Sprintf("0.0.0.0:%d", port), "--take-over", "/y")
-	stdin, err := cmd.StdinPipe()
-	if err == nil {
-		err = cmd.Start()
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !runs() {
-		t.Error("it wasn't found")
-	}
-	_ = stdin.Close()
-	_ = cmd.Wait()
-	if runs() {
-		t.Error("it was found after its end")
+	for _, tc := range []struct {
+		name, dir string
+		want      bool
+	}{
+		{"the hub's", filepath.Join(home, DataDirName), true},
+		{"another one", filepath.Join(home, "test-data"), false},
+	} {
+		// The words after the script are its arguments, which it doesn't read.
+		cmd := exec.Command(exe, "-c", "read _", "novad", "daemon", "--data-dir", tc.dir, "--listen", fmt.Sprintf("0.0.0.0:%d", port), "--remote-token-file", "/x", "--take-over", "/y")
+		stdin, err := cmd.StdinPipe()
+		if err == nil {
+			err = cmd.Start()
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := runs(); got != tc.want {
+			t.Errorf("%s runs: %v", tc.name, got)
+		}
+		_ = stdin.Close()
+		_ = cmd.Wait()
+		if runs() {
+			t.Errorf("%s was found after its end", tc.name)
+		}
 	}
 }

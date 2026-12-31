@@ -279,6 +279,10 @@ func (s *Server) startFreshIfHung(ctx context.Context, sb *protocol.HostSandboxM
 	}
 	slog.Warn("novad hangs, so the user's start gets a fresh machine", "sandbox", sb.SandboxID)
 	sandbox.ReportProgress(ctx, "wait_running", "Waiting for sandbox to boot", "Nova hangs there. Starting the machine afresh…", "running")
+	// If this start ends early, the next use has to look at novad and its address.
+	if err = s.changeSandboxMeta(ctx, inst.HostID, func(sb *protocol.HostSandboxMeta) { sb.NeedsBootstrap = true }); err != nil {
+		return inst, err
+	}
 	if _, err = s.sandboxes.Stop(ctx, sb.ProviderID, sb.SandboxID); err != nil {
 		return inst, err
 	}

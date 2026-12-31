@@ -72,10 +72,10 @@ func AskNovad(port int, exec func(protocol.SandboxExecParams) (protocol.SandboxE
 }
 
 // NovadRuns reports whether the hub's novad runs in a sandbox, also if it doesn't
-// listen yet.
+// listen yet. It is one that was started as bootstrapNovad does.
 func NovadRuns(port int, exec func(protocol.SandboxExecParams) (protocol.SandboxExecResult, error)) (bool, error) {
 	out, err := printed(exec, fmt.Sprintf(`for d in /proc/[0-9]*; do case "$(readlink "$d/exe" 2>/dev/null)" in */novad|*"/novad (deleted)") `+
-		`case "$(tr '\0' ' ' 2>/dev/null <"$d/cmdline")" in *" daemon "*" --listen 0.0.0.0:%[1]d "*|*" daemon "*" --listen 127.0.0.1:%[1]d "*) echo runs; exit 0;; esac;; esac; done; echo none`, port))
+		`case "$(tr '\0' ' ' 2>/dev/null <"$d/cmdline")" in *" daemon --data-dir %[2]s --listen "*":%[1]d "*) echo runs; exit 0;; esac;; esac; done; echo none`, port, remoteNovadData))
 	return out == "runs", err
 }
 

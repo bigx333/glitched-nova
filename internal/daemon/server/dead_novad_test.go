@@ -476,7 +476,7 @@ func TestTheUsersStopJoinsAnother(t *testing.T) {
 	h.disconnect()
 	h.box.hangs.Store(true)
 	stopping, finish := make(chan struct{}), make(chan struct{})
-	hold := func() { close(stopping); <-finish }
+	hold := sync.OnceFunc(func() { close(stopping); <-finish })
 	h.box.beforeStop.Store(&hold)
 	agent := newConnectedClient(t, h.hub, h.hub.Tokens().Agent, protocol.ScopeAgent)
 	done := make(chan error, 2)
@@ -500,6 +500,21 @@ func TestTheUsersStopJoinsAnother(t *testing.T) {
 	}
 	if err := h.start(); err != nil || h.box.boots.Load() != 1 {
 		t.Errorf("%v, %d fresh machines", err, h.box.boots.Load())
+	}
+}
+
+// The start ends early, with a fresh machine whose novad nobody has set up.
+func TestStartEndsAfterTheFreshMachine(t *testing.T) {
+	h := newTokenHub(t)
+	h.disconnect()
+	h.box.hangs.Store(true)
+	h.sleep()
+	h.box.failFresh.Store(true)
+	if err := h.start(); err == nil || !h.sandboxMeta().NeedsBootstrap || !h.sandboxMeta().StoppedByUser {
+		t.Errorf("%v, %+v", err, h.sandboxMeta())
+	}
+	if _, err := h.cli.HostConnect(t.Context(), h.hostID); err != nil || h.sandboxMeta().NeedsBootstrap || h.box.boots.Load() != 1 {
+		t.Errorf("the next use: %v, %+v", err, h.sandboxMeta())
 	}
 }
 

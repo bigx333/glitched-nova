@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -52,6 +53,7 @@ type tokenBox struct {
 	recovers     atomic.Int32           // After how many more questions it answers again, if set.
 	boots        atomic.Int32           // How often it got a fresh machine.
 	beforeStop   atomic.Pointer[func()] // Runs before a stop.
+	failFresh    atomic.Bool            // The answer about a fresh machine gets lost.
 	keepsMachine atomic.Bool            // The provider can't give it a fresh one.
 
 	mu       sync.Mutex
@@ -196,7 +198,11 @@ func (b *tokenBox) StartFresh(ctx context.Context, creds map[string]string, id s
 		b.hangs.Store(false)
 		b.boots.Add(1)
 	}
-	return b.Start(ctx, creds, id)
+	inst, err := b.Start(ctx, creds, id)
+	if err == nil && b.failFresh.Load() {
+		err = errors.New("connection lost")
+	}
+	return inst, err
 }
 
 func (b *tokenBox) Exec(ctx context.Context, creds map[string]string, id string, params protocol.SandboxExecParams) (protocol.SandboxExecResult, error) {
