@@ -15,12 +15,13 @@ type rateLimitBackend struct {
 	BaseBackend
 	calls  []protocol.ProviderRateLimitsParams
 	result []protocol.ProviderRateLimits
+	hosts  []string
 }
 
 func (b *rateLimitBackend) Call(_ context.Context, method string, params any, result any) error {
 	if method == protocol.MethodProviderRateLimits {
 		b.calls = append(b.calls, params.(protocol.ProviderRateLimitsParams))
-		result.(*protocol.ProviderRateLimitsResult).Providers = b.result
+		*result.(*protocol.ProviderRateLimitsResult) = protocol.ProviderRateLimitsResult{Providers: b.result, Hosts: b.hosts}
 	}
 	return nil
 }
@@ -462,11 +463,12 @@ func TestHubAnswerReplacesAccounts(t *testing.T) {
 		return protocol.ProviderRateLimits{ProviderID: "claude", HostID: "local", PoolAccountID: id, AccountName: id}
 	}
 	remote := protocol.ProviderRateLimits{ProviderID: "codex", HostID: "vps-1"}
-	b := &rateLimitBackend{result: []protocol.ProviderRateLimits{pool("p1"), pool("p2")}}
+	own := protocol.ProviderRateLimits{ProviderID: "claude", HostID: "local"}
+	b := &rateLimitBackend{result: []protocol.ProviderRateLimits{own, pool("p1"), pool("p2")}, hosts: []string{"local"}}
 	s := NewAppState(b)
 	s.UpsertRateLimits(remote)
 	s.ReloadRateLimits(time.Now())
-	if len(s.RateLimits) != 3 {
+	if len(s.RateLimits) != 4 {
 		t.Fatalf("limits = %+v", s.RateLimits)
 	}
 	// An event without usage says that the pool's accounts changed.
@@ -474,6 +476,11 @@ func TestHubAnswerReplacesAccounts(t *testing.T) {
 	s.ApplyRealtimeEvent(protocol.RealtimeEvent{Type: protocol.RealtimeDelta, Delta: &protocol.DeltaEvent{Kind: protocol.DeltaProviderRateLimits}})
 	if _, gone := s.RateLimits[UsageKey(pool("p1"))]; gone || len(s.RateLimits) != 2 {
 		t.Errorf("limits = %+v, want p2 and those of the host that didn't answer", s.RateLimits)
+	}
+	b.result, b.hosts = nil, []string{"local", "vps-1"}
+	s.ReloadRateLimits(time.Now())
+	if len(s.RateLimits) != 0 {
+		t.Errorf("limits = %+v after both hosts said that they have none", s.RateLimits)
 	}
 }
 

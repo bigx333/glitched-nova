@@ -199,47 +199,41 @@ func TestReportingWithAnAccountPool(t *testing.T) {
 	claude := func(host string, m ...func(*protocol.ProviderRateLimits)) protocol.ProviderRateLimits {
 		return limits(host, "claude", 10, 1, m...)
 	}
-	signedIn := protocol.ProviderInfo{ID: "claude", Available: true, Authenticated: true}
-	byPool, signedOut := signedIn, signedIn
-	byPool.SignedOut = true
-	signedOut.Authenticated, signedOut.SignedOut = false, true
 	for _, tc := range []struct {
-		name     string
-		provider protocol.ProviderInfo
-		list     []protocol.ProviderRateLimits
-		want     []string // host|pool account|number
+		name string
+		list []protocol.ProviderRateLimits
+		want []string // host|pool account|number
 	}{
-		{"two pooled accounts", byPool, []protocol.ProviderRateLimits{
+		{"two pooled accounts", []protocol.ProviderRateLimits{
 			claude("local", inPool("p2", "b", "two", 2)), claude("local", inPool("p1", "a", "one", 1)),
 		}, []string{"local|p1|1", "local|p2|2"}},
-		{"pooled without usage", byPool, []protocol.ProviderRateLimits{claude("local", inPool("p1", "", "one", 1), withoutUsage(""))}, []string{"local|p1|0"}},
-		{"the CLI has the pool's login", signedIn, []protocol.ProviderRateLimits{
+		{"pooled without usage", []protocol.ProviderRateLimits{claude("local", inPool("p1", "", "one", 1), withoutUsage(""))}, []string{"local|p1|0"}},
+		{"the CLI has the pool's login", []protocol.ProviderRateLimits{
 			claude("local", inPool("p1", "a", "one", 1)), claude("local", keyed("a")),
 		}, []string{"local|p1|0"}},
-		{"the CLI may have the pool's login: the pool's isn't identified", signedIn, []protocol.ProviderRateLimits{
+		{"the CLI may have the pool's login: the pool's isn't identified", []protocol.ProviderRateLimits{
 			claude("local", inPool("p1", "", "one", 1)), claude("local", keyed("a")),
 		}, []string{"local|p1|0"}},
-		{"the CLI may have the pool's login: its own isn't identified", signedIn, []protocol.ProviderRateLimits{
+		{"the CLI may have the pool's login: its own isn't identified", []protocol.ProviderRateLimits{
 			claude("local", inPool("p1", "a", "one", 1)), claude("local"),
 		}, []string{"local|p1|0"}},
-		{"the CLI has another login", signedIn, []protocol.ProviderRateLimits{
+		{"the CLI has another login", []protocol.ProviderRateLimits{
 			claude("local", inPool("p1", "a", "one", 1)), claude("local", keyed("b")),
 		}, []string{"local|p1|1", "local||2"}},
-		{"sandboxes use the pool", byPool, []protocol.ProviderRateLimits{
+		{"sandboxes use the pool", []protocol.ProviderRateLimits{
 			claude("local", inPool("p1", "a", "one", 1)), claude("vps-1", keyed("a"), viaPool), claude("vps-2", viaPool),
 		}, []string{"local|p1|0"}},
-		{"an older sandbox says the pool's account has no limits", byPool, []protocol.ProviderRateLimits{
+		{"an older sandbox says the pool's account has no limits", []protocol.ProviderRateLimits{
 			claude("local", inPool("p1", "a", "one", 1)), claude("vps-1", withoutUsage("no limits")),
 		}, []string{"local|p1|0"}},
-		{"a sandbox used an account that is off", signedOut, []protocol.ProviderRateLimits{claude("vps-1", keyed("off"), viaPool)}, nil},
-		{"the hub uses the pool of another", byPool, []protocol.ProviderRateLimits{claude("local", viaPool)}, []string{"local||0"}},
-		{"signed in, nothing reported", signedIn, nil, []string{"local||0"}},
-		{"signed in, no usage", signedIn, []protocol.ProviderRateLimits{claude("local", withoutUsage("why"))}, []string{"local||0"}},
-		{"signed out", signedOut, nil, nil},
-		{"signed out after use", signedOut, []protocol.ProviderRateLimits{claude("local", keyed("a"))}, nil},
+		{"a sandbox used an account that is off", []protocol.ProviderRateLimits{claude("vps-1", keyed("off"), viaPool)}, nil},
+		{"the hub uses the pool of another", []protocol.ProviderRateLimits{claude("local", viaPool)}, []string{"local||0"}},
+		{"another host uses the pool, and the hub's own login isn't identified", []protocol.ProviderRateLimits{
+			claude("vps-1", inPool("p1", "a", "one", 1)), claude("local"),
+		}, []string{"vps-1|p1|0"}},
+		{"signed in, no usage", []protocol.ProviderRateLimits{claude("local", withoutUsage("why"))}, []string{"local||0"}},
 	} {
 		st := newState([]protocol.Host{vps, {ID: "vps-2", Name: "Second", Kind: protocol.HostKindMachine}}, tc.list...)
-		st.SetProviders([]protocol.ProviderInfo{tc.provider})
 		all := usage.Reporting(st)
 		var got []string
 		for _, rl := range all {

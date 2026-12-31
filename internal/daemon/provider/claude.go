@@ -512,8 +512,8 @@ func (a *ClaudeAdapter) discoverModelsLive(ctx context.Context, bin string, wait
 						u := claudeUsageFailed()
 						if frame.Response.Subtype != "error" && json.Unmarshal(trimmed, &body) == nil {
 							u = parseClaudeUsageResponse(body.Response.Response)
-							u.AccountKey = a.loginAccountKey(nil)
 						}
+						u.AccountKey = a.loginKey()
 						a.rateLimits.apply(u)
 						return
 					}
@@ -3910,10 +3910,10 @@ func (s *claudeSession) probeRateLimits(ctx context.Context) (RateLimitUpdate, e
 		if !ok {
 			return RateLimitUpdate{}, ErrSessionClosed
 		}
-		if body == nil {
-			return claudeUsageFailed(), nil
+		u := claudeUsageFailed()
+		if body != nil {
+			u = parseClaudeUsageResponse(body)
 		}
-		u := parseClaudeUsageResponse(body)
 		u.AccountKey = s.accountKey()
 		return u, nil
 	case <-ctx.Done():
@@ -3940,6 +3940,8 @@ func (a *ClaudeAdapter) loginAccountKey(sessionEnv map[string]string) string {
 	}
 	return accountpool.ClaudeLoginKey(raw)
 }
+
+func (a *ClaudeAdapter) loginKey() string { return a.loginAccountKey(nil) }
 
 // accountKey identifies the account that answers this session's turns.
 func (s *claudeSession) accountKey() string {

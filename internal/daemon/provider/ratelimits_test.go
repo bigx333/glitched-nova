@@ -721,6 +721,10 @@ func TestRateLimitStoreAccountSwitchDropsOldWindows(t *testing.T) {
 	if rl.AccountKey != "b" || rl.PlanLabel != "" || len(rl.Windows) != 1 || rl.Windows[0].ID != "seven_day" {
 		t.Fatalf("another account's windows and plan must go: %+v", rl)
 	}
+	st.Apply(RateLimitUpdate{ProviderID: "claude", AccountKey: "c", Probe: true, Unavailable: "no usage"})
+	if rl, _ := st.Get("claude"); rl.AccountKey != "c" || len(rl.Windows) != 0 || rl.UpdatedAt != nil {
+		t.Fatalf("after a failed probe of another login: %+v", rl)
+	}
 	// Nor may they come back through an unknown account.
 	st.Apply(RateLimitUpdate{ProviderID: "claude", Windows: window("five_hour", 40)})
 	st.Apply(RateLimitUpdate{ProviderID: "claude", AccountKey: "a", Windows: window("seven_day", 21)})
@@ -817,6 +821,29 @@ type failingProber struct {
 	err error
 }
 
+func (p failingProber) loginKey() string { return "key" }
+
+// A login has its entry before it told any usage, on every host.
+func TestSnapshotListsALoginWithoutUsage(t *testing.T) {
+	r := NewRegistry()
+	r.Register(failingProber{MockAdapter: NewMockAdapter()})
+	r.rateLimits.Apply(RateLimitUpdate{ProviderID: MockDriverID, Pooled: true})
+	for _, tc := range []struct {
+		info protocol.ProviderInfo
+		want bool
+	}{
+		{protocol.ProviderInfo{Available: true, Authenticated: true}, true},
+		{protocol.ProviderInfo{Available: true, SignedOut: true}, false},
+		{protocol.ProviderInfo{Available: true}, false},
+	} {
+		r.probes[MockDriverID] = tc.info
+		got := r.RateLimitSnapshot(MockDriverID)
+		if listed := len(got) == 2 && !got[0].Pooled && got[0].AccountKey == "key" && got[0].Unavailable != ""; listed != tc.want {
+			t.Errorf("%+v: %+v, want the login listed: %v", tc.info, got, tc.want)
+		}
+	}
+}
+
 func (p failingProber) ProbeRateLimits(context.Context, bool) error { return p.err }
 
 func TestRefreshRecordsAFailedProbe(t *testing.T) {
@@ -827,7 +854,7 @@ func TestRefreshRecordsAFailedProbe(t *testing.T) {
 		r := NewRegistry()
 		r.Register(failingProber{NewMockAdapter(), tc.err})
 		r.RefreshRateLimits(context.Background(), "", true)
-		if rl, _ := r.RateLimits().Get(MockDriverID); (rl.Unavailable != "") != tc.want {
+		if rl, _ := r.RateLimits().Get(MockDriverID); (rl.Unavailable != "" && rl.AccountKey == "key") != tc.want {
 			t.Errorf("%v: %+v", tc.err, rl)
 		}
 	}

@@ -59,6 +59,17 @@ type RateLimitProber interface {
 	ProbeRateLimits(ctx context.Context, spawn bool) error
 }
 
+// loginKeyer is a RateLimitProber that can identify the account that its CLI is
+// signed in to. The key is empty if it can't tell.
+type loginKeyer interface{ loginKey() string }
+
+func loginKeyOf(p RateLimitProber) string {
+	if k, ok := p.(loginKeyer); ok {
+		return k.loginKey()
+	}
+	return ""
+}
+
 // limitsKey tells apart the two reports that a provider can have.
 type limitsKey struct {
 	providerID string
@@ -307,7 +318,16 @@ func mergeRateLimits(prev protocol.ProviderRateLimits, u RateLimitUpdate, now ti
 	}
 	if u.Probe && u.Unavailable != "" && len(u.Windows) == 0 {
 		// Keep last good windows after a failed probe; the UI shows them with
-		// their last-seen time.
+		// their last-seen time. Not those of an account signed out since.
+		if u.AccountKey != "" && u.AccountKey != next.AccountKey {
+			if next.AccountKey != "" {
+				next.Windows, next.UpdatedAt, next.Stale = nil, nil, false
+				next.PlanLabel = strings.TrimSpace(u.PlanLabel)
+			}
+			if len(next.Windows) == 0 {
+				next.AccountKey = u.AccountKey
+			}
+		}
 		return next
 	}
 	if len(u.Windows) == 0 && !u.Replace {

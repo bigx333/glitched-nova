@@ -48,6 +48,7 @@ func (s *Server) handleProviderRateLimits(ctx context.Context, req protocol.Requ
 			return nil, err
 		}
 		remote.Providers = stampRateLimitsHostID(remote.Providers, hostID)
+		remote.Hosts = []string{hostID}
 		return remote, nil
 	}
 	providerID := strings.TrimSpace(p.ProviderID)
@@ -62,6 +63,7 @@ func (s *Server) handleProviderRateLimits(ctx context.Context, req protocol.Requ
 		localLimits  []protocol.ProviderRateLimits
 		pooledLimits []protocol.ProviderRateLimits
 		remoteSlices = make([][]protocol.ProviderRateLimits, len(remotes))
+		answered     = make([]bool, len(remotes))
 		wg           sync.WaitGroup
 	)
 	if s.registry != nil {
@@ -94,7 +96,7 @@ func (s *Server) handleProviderRateLimits(ctx context.Context, req protocol.Requ
 			var remote protocol.ProviderRateLimitsResult
 			rp := protocol.ProviderRateLimitsParams{HostID: hosts.LocalHostIDAlias, ProviderID: providerID, Refresh: p.Refresh}
 			if err := s.proxyTypedRPC(fanCtx, hostID, protocol.MethodProviderRateLimits, rp, &remote); err == nil {
-				remoteSlices[idx] = stampRateLimitsHostID(remote.Providers, hostID)
+				remoteSlices[idx], answered[idx] = stampRateLimitsHostID(remote.Providers, hostID), true
 			}
 		}(i, h.ID)
 	}
@@ -107,15 +109,28 @@ func (s *Server) handleProviderRateLimits(ctx context.Context, req protocol.Requ
 			return rl.Pooled && !s.pool.UsesParent(ctx, rl.ProviderID) &&
 				!slices.ContainsFunc(pooledLimits, func(p protocol.ProviderRateLimits) bool { return p.AccountKey != "" && p.AccountKey == rl.AccountKey })
 		})
+		for _, id := range []protocol.PoolProvider{protocol.PoolProviderClaude, protocol.PoolProviderCodex} {
+			if (providerID == "" || providerID == string(id)) && s.pool.UsesParent(ctx, string(id)) &&
+				!slices.ContainsFunc(localLimits, func(rl protocol.ProviderRateLimits) bool { return rl.Pooled && rl.ProviderID == string(id) }) {
+				localLimits = append(localLimits, protocol.ProviderRateLimits{
+					ProviderID: string(id), HostID: hosts.LocalHostIDAlias, Pooled: true,
+					Unavailable: "Nova uses another machine's account pool here. Settings → Account pool there shows the usage.",
+				})
+			}
+		}
 	}
 	// An app that keeps one entry per host and provider keeps the last.
 	all := make([]protocol.ProviderRateLimits, 0, len(localLimits)+len(pooledLimits))
 	all = append(all, localLimits...)
 	all = append(all, pooledLimits...)
-	for _, rs := range remoteSlices {
+	complete := []string{hosts.LocalHostIDAlias}
+	for i, rs := range remoteSlices {
 		all = append(all, rs...)
+		if answered[i] {
+			complete = append(complete, remotes[i].ID)
+		}
 	}
-	return protocol.ProviderRateLimitsResult{Providers: all}, nil
+	return protocol.ProviderRateLimitsResult{Providers: all, Hosts: complete}, nil
 }
 
 // poolUsageDelay gathers changes of the pool's usage, which can come with
@@ -129,34 +144,35 @@ func (s *Server) poolUsageChanged() {
 	if s.shutting.Load() || !s.poolUsagePending.CompareAndSwap(false, true) {
 		return
 	}
-	time.AfterFunc(poolUsageDelay, func() {
-		s.poolUsagePending.Store(false)
-		if s.shutting.Load() {
-			return
-		}
-		list, err := s.pool.UsageLimits(context.Background(), "")
-		if err != nil {
-			return
-		}
-		for i := range list { // Only what somebody sees change counts.
-			list[i].UpdatedAt = nil
-			for j, w := range list[i].Windows {
-				if w.UsedPercent != nil {
-					used := math.Round(*w.UsedPercent)
-					list[i].Windows[j].UsedPercent = &used
-				}
+	time.AfterFunc(poolUsageDelay, func() { s.goCleanup(s.tellPoolUsage) })
+}
+
+func (s *Server) tellPoolUsage() {
+	// One at a time, so that an older look doesn't replace a newer one. A change
+	// from here on gets a look of its own.
+	s.poolUsageMu.Lock()
+	defer s.poolUsageMu.Unlock()
+	s.poolUsagePending.Store(false)
+	list, err := s.pool.UsageLimits(context.Background(), "")
+	if err != nil {
+		return
+	}
+	for i := range list { // Only what somebody sees change counts.
+		list[i].UpdatedAt = nil
+		for j, w := range list[i].Windows {
+			if w.UsedPercent != nil {
+				used := math.Round(*w.UsedPercent)
+				list[i].Windows[j].UsedPercent = &used
 			}
 		}
-		slices.SortFunc(list, func(a, b protocol.ProviderRateLimits) int { return cmp.Compare(a.PoolAccountID, b.PoolAccountID) })
-		raw, _ := json.Marshal(list)
-		s.poolUsageMu.Lock()
-		same := string(raw) == s.poolUsageSeen
-		s.poolUsageSeen = string(raw)
-		s.poolUsageMu.Unlock()
-		if hub := s.engine.Hub(); !same && hub != nil {
-			hub.PublishDelta(protocol.DeltaEvent{Kind: protocol.DeltaProviderRateLimits, Timestamp: time.Now().UTC()})
-		}
-	})
+	}
+	slices.SortFunc(list, func(a, b protocol.ProviderRateLimits) int { return cmp.Compare(a.PoolAccountID, b.PoolAccountID) })
+	raw, _ := json.Marshal(list)
+	same := string(raw) == s.poolUsageSeen
+	s.poolUsageSeen = string(raw)
+	if hub := s.engine.Hub(); !same && hub != nil {
+		hub.PublishDelta(protocol.DeltaEvent{Kind: protocol.DeltaProviderRateLimits, Timestamp: time.Now().UTC()})
+	}
 }
 
 // wireRateLimits restores persisted usage and pushes every change to

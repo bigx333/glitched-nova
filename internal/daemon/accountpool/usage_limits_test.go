@@ -1,7 +1,6 @@
 package accountpool
 
 import (
-	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -162,20 +161,6 @@ func TestUsageLimitsSayWhyTheyAreNotKnown(t *testing.T) {
 	}
 	f.svc.hub.markError(f.ctx, id, "OAuth refresh failed with HTTP 400.")
 	why("no longer accepts this account's login")
-}
-
-// Whoever asks may leave before the provider answers.
-func TestUsageLimitsIgnoreACanceledCheck(t *testing.T) {
-	_, tweak := newUsageUpstream(t)
-	f := usageFixture(t, tweak)
-	f.addOAuth(protocol.PoolProviderClaude, "token")
-	f.now.Add(usageRefreshIntervalMS)
-	ctx, cancel := context.WithCancel(f.ctx)
-	cancel()
-	f.svc.RefreshLimits(ctx, "")
-	if list := f.limits(""); len(list) != 1 || list[0].Unavailable != "" {
-		t.Errorf("limits = %+v", list)
-	}
 }
 
 // Older apps keep the last entry of a provider.

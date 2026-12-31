@@ -3,6 +3,7 @@ package state
 import (
 	"context"
 	"errors"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -69,19 +70,15 @@ func (s *AppState) UpsertRateLimits(rl protocol.ProviderRateLimits) {
 	s.Touch(DomainData)
 }
 
-// replaceRateLimits stores the hub's answer. Accounts of an account pool that it
-// doesn't list any more, of the hub or of another host in it, are gone.
-func (s *AppState) replaceRateLimits(list []protocol.ProviderRateLimits) {
-	answered := map[string]bool{"local": true}
-	for _, rl := range list {
-		answered[rateLimitHostKey(rl.HostID)] = true
-	}
+// replaceRateLimits stores the hub's answer. What a host that answered doesn't
+// list any more is gone: signed out, turned off or removed.
+func (s *AppState) replaceRateLimits(res protocol.ProviderRateLimitsResult) {
 	for key, rl := range s.RateLimits {
-		if answered[rl.HostID] && (rl.PoolAccountID != "" || rl.Pooled) {
+		if slices.Contains(res.Hosts, rl.HostID) {
 			delete(s.RateLimits, key)
 		}
 	}
-	s.SetRateLimits(list)
+	s.SetRateLimits(res.Providers)
 }
 
 // SetRateLimits stores the usage of each account in list.
@@ -219,7 +216,7 @@ func (s *AppState) fetchRateLimits(now time.Time, refresh bool) {
 		default:
 			s.rateLimitsFetchedAt = applied
 			s.rateLimitsFailedAt, s.rateLimitsRefused = time.Time{}, false
-			s.replaceRateLimits(res.Providers)
+			s.replaceRateLimits(res)
 		}
 		s.Touch(DomainData)
 		if again := s.rateLimitsAgain; again {

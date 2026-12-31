@@ -122,9 +122,6 @@ func Reporting(st *state.AppState) []protocol.ProviderRateLimits {
 		if !SupportsLimits(rl.ProviderID) || len(rl.Windows) == 0 && rl.Unavailable == "" && rl.PoolAccountID == "" {
 			continue
 		}
-		if rl.HostID == "local" && rl.PoolAccountID == "" && !rl.Pooled && signedOut(st, rl.ProviderID) {
-			continue
-		}
 		if rl.HostID != "local" {
 			if _, listed := st.HostByID(rl.HostID); !listed || !st.IsRemoteHost(rl.HostID) {
 				continue
@@ -132,7 +129,7 @@ func Reporting(st *state.AppState) []protocol.ProviderRateLimits {
 		}
 		out = append(out, rl)
 	}
-	out = withSignedIn(st, notInPool(out))
+	out = notInPool(out)
 	sort.Slice(out, func(i, j int) bool {
 		a, b := out[i], out[j]
 		if (a.HostID == "local") != (b.HostID == "local") {
@@ -179,32 +176,6 @@ func notInPool(list []protocol.ProviderRateLimits) []protocol.ProviderRateLimits
 		}
 		return pooled[rl.ProviderID] && (rl.AccountKey == "" || unknown[rl.ProviderID])
 	})
-}
-
-func signedOut(st *state.AppState, providerID string) bool {
-	return slices.ContainsFunc(st.Providers, func(pr protocol.ProviderInfo) bool {
-		return pr.ID == providerID && pr.SignedOut && !st.IsRemoteHost(pr.HostID)
-	})
-}
-
-// withSignedIn adds the providers that the hub is signed in to but has said
-// nothing about.
-func withSignedIn(st *state.AppState, list []protocol.ProviderRateLimits) []protocol.ProviderRateLimits {
-	if st.RateLimitsLoading() && st.RateLimitsFetchedAt().IsZero() {
-		return list
-	}
-	for _, pr := range st.Providers {
-		if !SupportsLimits(pr.ID) || !pr.Available || !pr.Authenticated || st.IsRemoteHost(pr.HostID) ||
-			slices.ContainsFunc(list, func(rl protocol.ProviderRateLimits) bool { return rl.HostID == "local" && rl.ProviderID == pr.ID }) {
-			continue
-		}
-		rl := protocol.ProviderRateLimits{ProviderID: pr.ID, HostID: "local"}
-		if pr.SignedOut || pr.AccountLabel == "Account Pool" {
-			rl.Unavailable = "Nova uses an account pool here, whose usage the hub doesn't tell. See Settings → Account pool on the machine that has the pool, or update Nova on the hub."
-		}
-		list = append(list, rl)
-	}
-	return list
 }
 
 // OnePerAccount merges the entries of hosts that use the same provider

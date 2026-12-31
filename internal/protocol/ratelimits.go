@@ -223,6 +223,9 @@ type ProviderRateLimitsParams struct {
 // ProviderRateLimitsResult lists the latest rate limits per provider.
 type ProviderRateLimitsResult struct {
 	Providers []ProviderRateLimits `json:"providers"`
+	// Hosts are those that answered, for which Providers is complete. A hub
+	// before it could say so leaves it empty.
+	Hosts []string `json:"hosts,omitempty"`
 }
 
 // usageLimitErrorRE matches provider errors for a subscription usage limit:

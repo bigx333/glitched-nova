@@ -679,13 +679,20 @@ func (r *Registry) RateLimits() *RateLimitStore {
 }
 
 // RateLimitSnapshot returns the latest usage per provider, filling a missing
-// plan from the provider's auth probe. An account that the CLI was signed out of
-// is left out.
+// plan from the provider's auth probe. A login of a CLI that hasn't told its usage
+// is listed without, and one that the CLI was signed out of is left out.
 func (r *Registry) RateLimitSnapshot(providerID string) []protocol.ProviderRateLimits {
 	all := r.rateLimits.Snapshot()
 	out := all[:0]
 	r.mu.RLock()
-	defer r.mu.RUnlock()
+	silent := map[string]RateLimitProber{} // signed in, nothing reported
+	for id, a := range r.adapters {
+		p, ok := a.(RateLimitProber)
+		info := r.probes[id]
+		if ok && (providerID == "" || id == providerID) && info.Available && info.Authenticated && !info.SignedOut {
+			silent[id] = p
+		}
+	}
 	for _, rl := range all {
 		if providerID != "" && rl.ProviderID != providerID {
 			continue
@@ -696,8 +703,24 @@ func (r *Registry) RateLimitSnapshot(providerID string) []protocol.ProviderRateL
 		if rl.PlanLabel == "" && !rl.Pooled {
 			rl.PlanLabel = r.probes[rl.ProviderID].PlanLabel
 		}
+		if !rl.Pooled {
+			delete(silent, rl.ProviderID)
+		}
 		out = append(out, rl)
 	}
+	for id := range silent {
+		out = append(out, protocol.ProviderRateLimits{
+			ProviderID: id, PlanLabel: r.probes[id].PlanLabel,
+			Unavailable: "Nova hasn't seen this account's usage yet. It appears after the next turn, or use Refresh.",
+		})
+	}
+	r.mu.RUnlock()
+	for i, rl := range out {
+		if p := silent[rl.ProviderID]; p != nil && !rl.Pooled {
+			out[i].AccountKey = loginKeyOf(p)
+		}
+	}
+	sortReports(out)
 	return out
 }
 
@@ -754,7 +777,7 @@ func (r *Registry) RefreshRateLimits(ctx context.Context, providerID string, all
 				r.rlMu.Unlock()
 			}()
 			if err := t.prober.ProbeRateLimits(ctx, spawn); err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, ErrSessionClosed) {
-				r.rateLimits.Apply(RateLimitUpdate{ProviderID: t.id, Probe: true, Unavailable: t.name + " didn't answer when Nova asked for the usage. Refresh asks again."})
+				r.rateLimits.Apply(RateLimitUpdate{ProviderID: t.id, AccountKey: loginKeyOf(t.prober), Probe: true, Unavailable: t.name + " didn't answer when Nova asked for the usage. Refresh asks again."})
 			}
 		}(t, spawn)
 	}

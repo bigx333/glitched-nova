@@ -504,13 +504,12 @@ func (a *CodexAdapter) discoverModelsLive(ctx context.Context, bin string, waitU
 			return
 		}
 		// Same app-server, no extra spawn: read subscription usage.
+		u := codexUsageFailed()
 		if raw, err := call("account/rateLimits/read", nil); err == nil {
-			u := parseCodexRateLimitsRead(raw)
-			u.AccountKey = a.loginAccountKey()
-			a.rateLimits.apply(u)
-		} else {
-			a.rateLimits.apply(codexUsageFailed())
+			u = parseCodexRateLimitsRead(raw)
 		}
+		u.AccountKey = a.loginKey()
+		a.rateLimits.apply(u)
 	}()
 
 	select {
@@ -3074,15 +3073,14 @@ func (s *codexSession) answersUsage() bool { return true }
 
 func (s *codexSession) probeRateLimits(ctx context.Context) (RateLimitUpdate, error) {
 	raw, err := s.call(ctx, "account/rateLimits/read", nil)
-	if err != nil {
-		var rpcErr *codexRPCError
-		if errors.As(err, &rpcErr) {
-			return codexUsageFailed(), nil
-		}
+	u := codexUsageFailed()
+	var rpcErr *codexRPCError
+	if err == nil {
+		u = parseCodexRateLimitsRead(raw)
+	} else if !errors.As(err, &rpcErr) {
 		return RateLimitUpdate{}, err
 	}
 	// Codex reads usage with its own login, even in a pooled session.
-	u := parseCodexRateLimitsRead(raw)
 	u.AccountKey = s.adapter.loginAccountKey(s.req.Env)
 	return u, nil
 }
@@ -3095,6 +3093,8 @@ func (a *CodexAdapter) loginAccountKey(sessionEnv ...map[string]string) string {
 	}
 	return accountpool.CodexLoginKey(raw)
 }
+
+func (a *CodexAdapter) loginKey() string { return a.loginAccountKey() }
 
 // accountKey identifies the account that answers this session's turns.
 func (s *codexSession) accountKey() string {
