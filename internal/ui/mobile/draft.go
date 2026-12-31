@@ -402,7 +402,7 @@ func (s *Shell) dismissLaunch(st *state.AppState, id string, captain bool) {
 	hub, _, _ := strings.Cut(s.DraftChat, " ")
 	from, to := state.DraftKey(hub, id), state.DraftKey(hub, "")
 	shown := s.currentChatThreadID(st) == id
-	if pl := st.PendingLaunch(id); pl != nil && !captain {
+	if pl := st.PendingLaunch(id); pl != nil && pl.CanEditPrompt() {
 		s.switchNewDraft(st, pl.ProjectID, true)
 	}
 	d := st.EditPendingLaunch(id)
