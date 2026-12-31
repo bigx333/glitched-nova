@@ -1340,6 +1340,13 @@ func (e *Engine) sendMessageWithExistingUserLocked(ctx context.Context, commandI
 			return protocol.MessageSendResult{}, err
 		}
 	}
+	if p.AfterRun != "" {
+		if runs, err := e.store.ListRuns(ctx, thread.ID); err != nil {
+			return protocol.MessageSendResult{}, err
+		} else if len(runs) == 0 || runs[len(runs)-1].ID != p.AfterRun {
+			return protocol.MessageSendResult{}, fmt.Errorf("%w: the chat has gone on since", store.ErrConflict)
+		}
+	}
 	upd := settingsNamedIn(p, providerID, modelID)
 	if p.ProviderID != "" || p.ModelID != "" || p.Effort != "" || p.Speed != "" {
 		p.ProviderID, p.ModelID, p.Effort, p.Speed = providerID, modelID, effort, speed // For the queue.
@@ -3823,29 +3830,6 @@ func (e *Engine) CleanupThreadMCPConfig(threadID string) {
 	_ = os.Remove(filepath.Join(dataDir, "mcp-configs", safeName+".json"))
 }
 
-// agentEnv is the environment that the thread's agent gets beside the daemon's own.
-func (e *Engine) agentEnv(ctx context.Context, thread protocol.Thread) map[string]string {
-	envVars, _ := e.store.ResolveEnvVars(ctx, thread.ProjectID, thread.ID)
-	if e.vault != nil {
-		_ = e.vault.SeedThread(thread.ID, thread.ProjectID)
-		if _, verr := e.vault.Prepare(thread.ID); verr == nil {
-			for k := range e.vault.RedactValues(thread.ID) {
-				delete(envVars, k)
-			}
-			if envVars == nil {
-				envVars = make(map[string]string, 2)
-			}
-			if claudeEnv := e.vault.ClaudeEnvPath(thread.ID); claudeEnv != "" {
-				envVars["CLAUDE_ENV_FILE"] = claudeEnv
-			}
-			if envScript := e.vault.EnvScriptPath(thread.ID); envScript != "" {
-				envVars["NOVA_SECRETS_ENV"] = envScript
-			}
-		}
-	}
-	return envVars
-}
-
 func (e *Engine) ensureSession(
 	ctx context.Context,
 	thread protocol.Thread,
@@ -3880,6 +3864,9 @@ func (e *Engine) ensureSessionAttempt(
 	}
 	poolEnv, poolArgs, poolSignature := e.poolRouting(ctx, adapter.DriverID(), thread.ID)
 	login := e.loginOf(ctx, thread, adapter.DriverID())
+	if err := e.mayStartAfterLimit(ctx, cmp.Or(attempt.runID, attempt.startsRun), login); err != nil {
+		return nil, err
+	}
 	hub := e.askHubSettings(ctx, adapter, modelID)
 	hubSignature := hub.Signature(adapter.DriverID())
 
@@ -3912,11 +3899,11 @@ func (e *Engine) ensureSessionAttempt(
 			speedMatches &&
 			effortMatches &&
 			existing.hubSignature == hubSignature &&
-			existing.poolSignature == poolSignature
+			existing.poolSignature == poolSignature &&
+			existing.limits.login == login // Its process may keep the one it has.
 		if reusable {
 			existing.speed = speed
 			existing.effort = effort
-			existing.limits.login = login
 		}
 		existing.mu.Unlock()
 		if reusable {
@@ -3946,7 +3933,24 @@ func (e *Engine) ensureSessionAttempt(
 		}
 	}
 
-	envVars := e.agentEnv(ctx, thread)
+	envVars, _ := e.store.ResolveEnvVars(ctx, thread.ProjectID, thread.ID)
+	if e.vault != nil {
+		_ = e.vault.SeedThread(thread.ID, thread.ProjectID)
+		if _, verr := e.vault.Prepare(thread.ID); verr == nil {
+			for k := range e.vault.RedactValues(thread.ID) {
+				delete(envVars, k)
+			}
+			if envVars == nil {
+				envVars = make(map[string]string, 2)
+			}
+			if claudeEnv := e.vault.ClaudeEnvPath(thread.ID); claudeEnv != "" {
+				envVars["CLAUDE_ENV_FILE"] = claudeEnv
+			}
+			if envScript := e.vault.EnvScriptPath(thread.ID); envScript != "" {
+				envVars["NOVA_SECRETS_ENV"] = envScript
+			}
+		}
+	}
 	var systemPrompt string
 	if isolated {
 		prefs, _ := e.store.GetPreferences(ctx)

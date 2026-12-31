@@ -561,6 +561,8 @@ type Run struct {
 	LimitLogin string `json:"-"`
 	// LimitResetsAt is when the provider said that the limit resets.
 	LimitResetsAt *time.Time `json:"-"`
+	// LimitChoice is what the user chose for then, or empty if their setting decides.
+	LimitChoice LimitThen `json:"-"`
 	// Answer is how the agent's last words begin: those after its last tool call.
 	Answer string `json:"answer,omitempty"`
 }

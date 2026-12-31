@@ -1024,6 +1024,8 @@ type MessageSendParams struct {
 	FromQueue string `json:"-"`
 	// Continues is for a run that goes on by itself with one that was cut off.
 	Continues string `json:"-"`
+	// AfterRun has the message refused if another run than this one is the thread's last.
+	AfterRun string `json:"afterRun,omitempty"`
 
 	ThreadID       string          `json:"threadId"`
 	Text           string          `json:"text"`

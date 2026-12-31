@@ -40,6 +40,8 @@ type NovaChoices struct {
 	CompactBeforeExpire *bool `json:"compactBeforeExpire,omitempty"`
 	WrittenTitles       *bool `json:"writtenTitles,omitempty"`
 	ContinueAfterLimit  *bool `json:"continueAfterLimit,omitempty"`
+	// Old is set on a sandbox while its hub is away: the user may have changed these.
+	Old bool `json:"-"`
 }
 
 // ClaudeChoices are settings of Claude Code, by their names there.

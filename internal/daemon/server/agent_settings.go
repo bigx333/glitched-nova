@@ -85,7 +85,7 @@ func (s *Server) agentSettings(ctx context.Context, driverID, model string) prov
 		if last.Nova != nil {
 			nova = *last.Nova
 		}
-		nova.WrittenTitles, last.Nova = new(false), &nova
+		nova.WrittenTitles, nova.Old, last.Nova = new(false), true, &nova
 		return last
 	}
 	s.fromHub.mu.Lock()

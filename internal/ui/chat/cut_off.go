@@ -71,7 +71,7 @@ func goOn(st *state.AppState, run state.RunCall, threadID, last, prompt string, 
 	}
 	hub, run := st.OnHub(st.WaitForAccessPick(threadID, run))
 	// It names no access or model: the hub goes by what the thread has.
-	p := protocol.MessageSendParams{ThreadID: threadID, Text: prompt, CommandID: protocol.ContinueID(last)}
+	p := protocol.MessageSendParams{ThreadID: threadID, Text: prompt, CommandID: protocol.ContinueID(last), AfterRun: last}
 	run(st.MessageTimeout(threadID, messageTimeout), func(ctx context.Context) error {
 		_, err := hub.SendMessage(ctx, p)
 		if errors.Is(err, state.ErrBackendUnavailable) {

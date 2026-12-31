@@ -2,8 +2,11 @@ package orchestrator
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
+
+	"github.com/egoist/mygo/plugins/sqlite"
 
 	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/daemon/store"
@@ -292,6 +295,7 @@ func TestLimitedAgainWaitsForTheNextReset(t *testing.T) {
 		then protocol.LimitThen
 	}{"in hours": {8 * time.Hour, protocol.LimitContinues}, "right away": {time.Hour + 3*limitGrace, protocol.LimitWaits}} {
 		t.Run(name, func(t *testing.T) {
+			pauseFor(t, 50*time.Millisecond)
 			first, next := time.Now().Add(time.Hour), time.Now().Add(tc.next)
 			r := newLimitRig(t, provider.MockTurnScript{Error: limitError, Limits: usedUp(&first)}, provider.MockTurnScript{Error: limitError, Limits: usedUp(&next)})
 			r.hit()
@@ -317,6 +321,12 @@ func TestLimitedAgainWaitsForTheNextReset(t *testing.T) {
 			}
 		})
 	}
+}
+
+func pauseFor(t *testing.T, d time.Duration) {
+	was := continuePause
+	continuePause = d
+	t.Cleanup(func() { continuePause = was })
 }
 
 // limitedThreads has a thread per script end at its limit, each with a login.
@@ -347,6 +357,7 @@ func limitedThreads(t *testing.T, clock *testClock, resets map[string]time.Time)
 
 // Two threads with an account each go by their own limit, whichever was told last.
 func TestLimitsOfTwoAccounts(t *testing.T) {
+	pauseFor(t, 50*time.Millisecond)
 	clock := newTestClock()
 	early, late := clock.now().Add(time.Hour).Truncate(time.Second), clock.now().Add(5*time.Hour).Truncate(time.Second)
 	st, eng, ids := limitedThreads(t, clock, map[string]time.Time{"first": early, "second": late})
@@ -375,9 +386,7 @@ func TestLimitsOfTwoAccounts(t *testing.T) {
 
 // Many threads at one reset go on a few at a time, and no more than the user allows.
 func TestLimitedRunsGoOnAFewAtATime(t *testing.T) {
-	was := continuePause
-	continuePause = 400 * time.Millisecond
-	t.Cleanup(func() { continuePause = was })
+	pauseFor(t, 400*time.Millisecond)
 	clock := newTestClock()
 	reset := clock.now().Add(time.Hour)
 	st, eng, _ := limitedThreads(t, clock, map[string]time.Time{"a": reset, "b": reset, "c": reset, "d": reset, "e": reset})
@@ -387,6 +396,7 @@ func TestLimitedRunsGoOnAFewAtATime(t *testing.T) {
 	clock.move(2 * time.Hour)
 	eng.wakeAtLimitReset()
 	waitUntil(t, 5*time.Second, func() bool { return eng.ActiveRunCount() > 0 }, "none goes on")
+	eng.wakeAtLimitReset() // Another run ends meanwhile.
 	time.Sleep(150 * time.Millisecond)
 	if n := eng.ActiveRunCount(); n != continuedAtOnce {
 		t.Errorf("%d go on at once, want %d", n, continuedAtOnce)
@@ -398,5 +408,107 @@ func TestLimitedRunsGoOnAFewAtATime(t *testing.T) {
 	}
 	if left, err := st.RunsAtLimitReset(t.Context()); err != nil || len(left) != 1 {
 		t.Errorf("%d are left to go on, want 1, %v", len(left), err)
+	}
+}
+
+// What holds at the reset stays: a setting or a model that changes later starts no
+// chat of long ago.
+func TestLimitedRunIsSettledAtTheReset(t *testing.T) {
+	r := newLimitRig(t)
+	r.set(`{"autoResumeAfterLimit":false}`)
+	r.hit()
+	r.pass()
+	waitUntil(t, 5*time.Second, func() bool { return r.runs()[0].LimitChoice == protocol.LimitWaits }, "the reset settled nothing")
+	r.set(`{"autoResumeAfterLimit":true}`)
+	r.eng.wakeAtLimitReset()
+	r.rests(protocol.LimitWaits)
+}
+
+// The provider can say why a run failed after the user has stopped its thread.
+func TestStoppedBeforeTheLimitIsTold(t *testing.T) {
+	r := newLimitRig(t, provider.MockTurnScript{Error: limitError})
+	r.hit()
+	if err := r.eng.StopThread(t.Context(), "", protocol.ThreadStopParams{ThreadID: r.th.ID}); err != nil {
+		t.Fatal(err)
+	}
+	r.eng.noteUsage(t.Context(), r.eng.session(r.th.ID), usedUp(&r.reset))
+	if limit := r.thread().LastRunLimit; limit == nil || limit.ResetsAt == nil {
+		t.Fatalf("the late reset isn't noted: %+v", limit)
+	}
+	r.pass()
+	r.rests(protocol.LimitWaits)
+}
+
+// A limit that comes without its reset doesn't take that of the one before.
+func TestLimitWithoutItsResetAfterAnother(t *testing.T) {
+	first := time.Now().Add(time.Hour)
+	r := newLimitRig(t, provider.MockTurnScript{Error: limitError, Limits: usedUp(&first)}, provider.MockTurnScript{Error: limitError, Limits: usedUp(nil)})
+	r.hit()
+	r.pass()
+	waitUntil(t, 5*time.Second, func() bool {
+		runs := r.runs()
+		return len(runs) == 2 && runs[1].Status == protocol.RunStatusFailed
+	}, "it didn't try again")
+	time.Sleep(200 * time.Millisecond)
+	if limit := r.thread().LastRunLimit; len(r.runs()) != 2 || limit == nil || limit.ResetsAt != nil {
+		t.Errorf("%d runs, the limit is %+v", len(r.runs()), limit)
+	}
+}
+
+// A process keeps the login that it started with, so another login gets another one.
+func TestAnotherLoginGetsAnotherProcess(t *testing.T) {
+	r := newLimitRig(t, provider.MockTurnScript{TextChunks: []string{"one"}}, provider.MockTurnScript{TextChunks: []string{"two"}})
+	send := func(text string, sessions int) {
+		t.Helper()
+		if _, err := r.eng.SendMessage(t.Context(), "", protocol.MessageSendParams{ThreadID: r.th.ID, Text: text}); err != nil {
+			t.Fatal(err)
+		}
+		waitUntil(t, 5*time.Second, func() bool { return r.thread().LastRunStatus == protocol.RunStatusCompleted && r.eng.ActiveRunCount() == 0 }, "the run didn't end")
+		if n := len(r.mock.Sessions()); n != sessions {
+			t.Errorf("after %q there are %d sessions, want %d", text, n, sessions)
+		}
+	}
+	send("one", 1)
+	send("two", 1)
+	r.signIn("second")
+	send("three", 2)
+}
+
+// The login or the thread can change between the run being stored and its agent's start.
+func TestContinuationIsCheckedAsItsAgentStarts(t *testing.T) {
+	r := newLimitRig(t)
+	limit := r.hit()
+	run, err := r.st.CreateRun(t.Context(), protocol.Run{ThreadID: r.th.ID, Ordinal: 2, ProviderID: provider.MockDriverID, ModelID: "mock-fast", Status: protocol.RunStatusRunning, StartedAt: time.Now()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.st.WriteTx(t.Context(), []sqlite.Statement{{SQL: `UPDATE runs SET continues = ? WHERE id = ?`, Args: []any{limit.RunID, run.ID}}}); err != nil {
+		t.Fatal(err)
+	}
+	login := r.runs()[0].LimitLogin
+	if err := r.eng.mayStartAfterLimit(t.Context(), run.ID, login); err != nil {
+		t.Errorf("with the same login: %v", err)
+	}
+	if err := r.eng.mayStartAfterLimit(t.Context(), run.ID, "pool"); err == nil {
+		t.Error("it starts with another login")
+	}
+	if _, err := r.st.SetThreadArchived(t.Context(), r.th.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.eng.mayStartAfterLimit(t.Context(), run.ID, login); err == nil {
+		t.Error("it starts though it is archived")
+	}
+}
+
+// The button of an app that is behind starts nothing once the chat has gone on.
+func TestContinueButtonOfAnAppThatIsBehind(t *testing.T) {
+	r := newLimitRig(t)
+	limit := r.hit()
+	if _, err := r.eng.SendMessage(t.Context(), "", protocol.MessageSendParams{ThreadID: r.th.ID, Text: "I go on myself"}); err != nil {
+		t.Fatal(err)
+	}
+	_, err := r.eng.SendMessage(t.Context(), protocol.ContinueID(limit.RunID), protocol.MessageSendParams{ThreadID: r.th.ID, Text: protocol.LimitContinuePrompt, AfterRun: limit.RunID})
+	if !errors.Is(err, store.ErrConflict) || len(r.runs()) != 2 {
+		t.Errorf("%d runs, %v", len(r.runs()), err)
 	}
 }

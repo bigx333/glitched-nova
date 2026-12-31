@@ -28,7 +28,7 @@ const (
 // sessionLimits is what the provider told one session of its account's usage.
 // Another thread's account can have other limits.
 type sessionLimits struct {
-	login      string // whose, as the turn began
+	login      string // whose, as its process started
 	usage      protocol.ProviderRateLimits
 	rejectedAt time.Time
 	failedRun  string // that ended last, if it failed
@@ -43,6 +43,11 @@ func (e *Engine) noteUsage(ctx context.Context, as *activeSession, u *provider.R
 	}
 	now := e.nowFn()
 	as.mu.Lock()
+	for i, w := range as.limits.usage.Windows { // A new limit doesn't reset when the last one did.
+		if w.ResetsAt != nil && !w.ResetsAt.After(now) {
+			as.limits.usage.Windows[i].ResetsAt = nil
+		}
+	}
 	as.limits.usage = provider.MergeRateLimits(as.limits.usage, *u, now)
 	if u.Rejected() {
 		as.limits.rejectedAt = now
@@ -126,7 +131,8 @@ func (e *Engine) loginOf(ctx context.Context, thread protocol.Thread, providerID
 		return protocol.LimitLoginUnknown
 	}
 	if a, ok := adapter.(provider.LoginTeller); ok {
-		if login := a.LoginID(e.agentEnv(ctx, thread)); login != "" {
+		env, err := e.store.PlainEnvVars(ctx, thread.ProjectID, thread.ID) // An agent gets no secret ones.
+		if login := a.LoginID(env); err == nil && login != "" {
 			return "login:" + login
 		}
 	}
@@ -172,17 +178,22 @@ func (e *Engine) continueAtLimitResets(ctx context.Context) {
 		if err != nil && ctx.Err() == nil {
 			log.Printf("orchestrator: read the runs that wait for a usage limit: %v", err)
 		}
-		wait, now := limitCheck, e.nowFn()
-		for i, run := range runs {
+		wait, now, tried := limitCheck, e.nowFn(), 0
+		for _, run := range runs {
 			if left := run.LimitResetsAt.Add(time.Duration(e.limitGrace.Load())).Sub(now); left > 0 {
 				wait = min(wait, left)
 				break
 			}
-			wait = continuePause
-			if i == continuedAtOnce {
+			if tried == continuedAtOnce {
 				break
 			}
-			e.continueLimited(ctx, run)
+			if e.continueLimited(ctx, run) {
+				tried++
+			}
+		}
+		if tried > 0 {
+			e.wait(ctx, continuePause) // Whatever else happens.
+			continue
 		}
 		select {
 		case <-ctx.Done():
@@ -192,40 +203,55 @@ func (e *Engine) continueAtLimitResets(ctx context.Context) {
 	}
 }
 
-func (e *Engine) continueLimited(ctx context.Context, run protocol.Run) {
+// continueLimited has a run go on whose limit has reset, unless the user has to say
+// so. It reports whether the run did, or may yet.
+func (e *Engine) continueLimited(ctx context.Context, run protocol.Run) bool {
 	adapter, err := e.registry.Get(run.ProviderID)
 	if err != nil {
 		e.leaveLimited(ctx, run, protocol.LimitWaits, err)
-		return
+		return false
 	}
 	// On a sandbox it is the hub that knows the accounts and the user's setting.
 	if err := e.waitForAccounts(ctx, adapter, run.ThreadID); err != nil {
-		return
+		return true
 	}
-	_ = e.askHubSettings(ctx, adapter, run.ModelID)
+	if n := e.askHubSettings(ctx, adapter, run.ModelID).Nova; n != nil && n.Old && run.LimitChoice == "" {
+		return true
+	}
+	thread, err := e.store.GetThread(ctx, run.ThreadID)
+	if err != nil {
+		return true
+	}
+	if limit := thread.LastRunLimit; limit == nil || limit.RunID != run.ID || limit.Then != protocol.LimitContinues {
+		e.leaveLimited(ctx, run, protocol.LimitWaits, nil)
+		return false
+	}
 	if may, err := e.store.MayContinue(ctx, run.ID); err != nil || !may {
-		return // As many agents work as the user allows, or the thread waits no more.
+		return true // As many agents work as the user allows.
 	}
 	_, err = e.SendMessage(ctx, protocol.ContinueID(run.ID), protocol.MessageSendParams{
 		ThreadID: run.ThreadID, Text: protocol.LimitContinuePrompt, StartedBy: run.StartedBy, Continues: run.ID,
 	})
 	if err == nil || ctx.Err() != nil {
-		return
+		return true
 	}
 	if errors.Is(err, errOtherLogin) {
 		e.leaveLimited(ctx, run, protocol.LimitOtherLogin, err)
 	} else if may, still := e.store.MayContinue(ctx, run.ID); still == nil && may { // Nothing else came first.
 		e.leaveLimited(ctx, run, protocol.LimitWaits, err)
 	}
+	return true
 }
 
 func (e *Engine) leaveLimited(ctx context.Context, run protocol.Run, why protocol.LimitThen, err error) {
-	log.Printf("orchestrator: continue thread %s after a usage limit: %v", run.ThreadID, err)
+	if err != nil {
+		log.Printf("orchestrator: continue thread %s after a usage limit: %v", run.ThreadID, err)
+	}
 	_ = e.store.LeaveLimited(ctx, run.ID, why)
 	e.threadChanged(ctx, run.ThreadID)
 }
 
-var errOtherLogin = errors.New("the login may not be the one that met the usage limit")
+var errOtherLogin = errors.New("the account may not be the one that met the usage limit")
 
 // sameAsLimited refuses to have a run go on by itself after a usage limit with another
 // account, or on another model, than it had. The caller holds the thread's lock.
@@ -239,6 +265,29 @@ func (e *Engine) sameAsLimited(ctx context.Context, thread protocol.Thread, runI
 	}
 	if run.LimitLogin == protocol.LimitLoginUnknown || e.loginOf(ctx, thread, providerID) != run.LimitLogin {
 		return errOtherLogin
+	}
+	return nil
+}
+
+// mayStartAfterLimit is sameAsLimited once more for the login that the agent of runID is
+// about to get. Its start comes a moment after the run was stored.
+func (e *Engine) mayStartAfterLimit(ctx context.Context, runID, login string) error {
+	if runID == "" {
+		return nil
+	}
+	run, err := e.store.GetRun(ctx, runID)
+	if err != nil || run.Continues == "" {
+		return nil
+	}
+	before, err := e.store.GetRun(ctx, run.Continues)
+	if err != nil || before.LimitLogin == "" {
+		return err
+	}
+	if before.LimitLogin != login {
+		return errOtherLogin
+	}
+	if thread, err := e.store.GetThread(ctx, run.ThreadID); err != nil || thread.Archived {
+		return errors.New("the chat was archived before it went on")
 	}
 	return nil
 }

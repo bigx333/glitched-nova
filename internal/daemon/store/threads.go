@@ -1924,7 +1924,9 @@ func StopRuns(threadID string) []sqlite.Statement {
 	return []sqlite.Statement{
 		{SQL: `UPDATE runs SET error = ? WHERE thread_id = ? AND status IN ('starting', 'running', 'waiting')`, Args: []any{runStopped, threadID}},
 		{SQL: `UPDATE runs SET continues = '` + protocol.ContinuesStopped + `' WHERE thread_id = ? AND ` + cutOffRun, Args: []any{threadID}},
-		{SQL: `UPDATE runs SET continues = '` + protocol.ContinuesStopped + `', limit_choice = 'waits' WHERE thread_id = ? AND ` + limitRun + ` AND NOT ` + goneOn, Args: []any{threadID}},
+		{SQL: `UPDATE runs SET continues = '` + protocol.ContinuesStopped + `' WHERE thread_id = ? AND ` + limitRun + ` AND NOT ` + goneOn, Args: []any{threadID}},
+		// The provider may have yet to say that a limit ended it.
+		{SQL: `UPDATE runs SET limit_choice = 'waits' WHERE thread_id = ? AND status = 'failed' AND NOT ` + goneOn, Args: []any{threadID}},
 	}
 }
 
@@ -1953,7 +1955,7 @@ const (
 var (
 	// limitThen is the protocol.LimitThen of a limitRun. Its limit_choice is the user's
 	// ("continues" or "waits"), or empty: then their setting decides, also if they
-	// change it until the limit resets. "login" is not a choice, but found then.
+	// change it until the limit resets. What holds then is stored, see LeaveLimited.
 	limitThen = `CASE
 		WHEN runs.limit_login = '` + protocol.LimitLoginUnknown + `' OR runs.limit_choice = 'login' THEN 'login'
 		WHEN ` + ofAutopilot + ` OR ` + rests + ` OR NOT EXISTS (SELECT 1 FROM threads t WHERE t.id = runs.thread_id AND t.provider_id = runs.provider_id AND t.model_id = runs.model_id) THEN 'user'
@@ -2051,16 +2053,20 @@ func (s *Store) ChooseAtLimitReset(ctx context.Context, threadID, runID string, 
 	return err
 }
 
-// LeaveLimited leaves it to the user whether a run that was to go on by itself does.
+// LeaveLimited leaves it to the user whether a run goes on whose usage limit has reset.
+// Nothing that changes later starts it.
 func (s *Store) LeaveLimited(ctx context.Context, runID string, why protocol.LimitThen) error {
 	_, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE runs SET limit_choice = ? WHERE id = ? AND ` + limitRun, Args: []any{string(why), runID}}})
 	return err
 }
 
-// RunsAtLimitReset returns the runs that go on by themselves when a usage limit
-// resets, and has the next first.
+// RunsAtLimitReset returns the runs for which it is open whether they go on by
+// themselves when a usage limit resets, and has the next first.
 func (s *Store) RunsAtLimitReset(ctx context.Context) ([]protocol.Run, error) {
-	rows, err := s.readQuery(ctx, `SELECT `+runColumns+` FROM runs WHERE limit_login <> '' AND `+continuesAtReset+` ORDER BY limit_resets_at, started_at`, s.localHost)
+	rows, err := s.readQuery(ctx, `SELECT `+runColumns+` FROM runs WHERE limit_login <> '' AND `+limitRun+` AND limit_resets_at IS NOT NULL
+		AND limit_choice IN ('', 'continues') AND NOT `+goneOn+`
+		AND EXISTS (SELECT 1 FROM threads t WHERE t.id = runs.thread_id AND t.host_id IN ('', 'local', ?1))
+		ORDER BY limit_resets_at, started_at`, s.localHost)
 	if err != nil {
 		return nil, err
 	}
@@ -2114,7 +2120,7 @@ func (s *Store) ClearLeftAttention(ctx context.Context) error {
 	return err
 }
 
-const runColumns = `id, thread_id, ordinal, provider_id, provider_session_id, model_id, status, error, usage_json, started_at, completed_at, started_by, answer, continues, limit_login, limit_resets_at`
+const runColumns = `id, thread_id, ordinal, provider_id, provider_session_id, model_id, status, error, usage_json, started_at, completed_at, started_by, answer, continues, limit_login, limit_resets_at, limit_choice`
 
 func scanRun(r []any) protocol.Run {
 	run := protocol.Run{
@@ -2133,6 +2139,7 @@ func scanRun(r []any) protocol.Run {
 		Answer:            asString(r[12]),
 		LimitLogin:        asString(r[14]),
 		LimitResetsAt:     asTimePtr(r[15]),
+		LimitChoice:       protocol.LimitThen(asString(r[16])),
 	}
 	if u := asString(r[8]); u != "" {
 		var tu protocol.TokenUsage
