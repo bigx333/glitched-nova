@@ -299,7 +299,7 @@ func TestSlowOldNovadThatWorksStays(t *testing.T) {
 		t.Errorf("the mark is gone: %+v", meta)
 	}
 	h.box.answers.Store(inside, `{"ready":true,"pid":7,"activeRuns":1}`)
-	stays("it only answers in the sandbox", "can't be reached")
+	stays("it only answers in the sandbox", "502")
 	h.box.fail.Store("nobody")
 	stays("it answers and works", "")
 

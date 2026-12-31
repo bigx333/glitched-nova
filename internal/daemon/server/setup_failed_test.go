@@ -156,6 +156,7 @@ func TestHubLeavesAGoodSetupAlone(t *testing.T) {
 func TestConnectKeepsTheMarkOfASetupThatFailedMeanwhile(t *testing.T) {
 	h := newTokenHub(t)
 	h.disconnect()
+	h.save(savedToken{Token: h.old, Next: h.old}) // So that the hub asks which one is right.
 	fail := func() { h.hub.NoteSetupFailedForTest(context.WithoutCancel(t.Context()), h.hostID) }
 	h.box.afterTicket.Store(&fail)
 	if _, err := h.cli.HostConnect(t.Context(), h.hostID); err != nil {
