@@ -79,6 +79,14 @@ type Session interface {
 	ProviderSessionID() string
 }
 
+// PlanAccessSession is implemented by sessions that may not be able to carry out
+// a plan with some access.
+type PlanAccessSession interface {
+	// PlanAccessProblem says to the user, beside the name of access, why the plan
+	// that waits can't be carried out with it, or "".
+	PlanAccessProblem(access protocol.PermissionMode) string
+}
+
 // PromptSuggestionController is an optional interface implemented by live
 // provider sessions that support runtime toggling of prompt prediction.
 type PromptSuggestionController interface {
@@ -281,6 +289,10 @@ const HubRulesOff = "The hub's rules don't apply here\n\nYour organisation's pol
 // FullAccessOff is the notice that Claude Code doesn't give full access. Its first
 // line has to fit on a phone.
 const FullAccessOff = "Full access is turned off\n\nThe Claude Code settings don't allow it, so Claude asks before it changes something."
+
+// PlanAccessOver is the notice that Claude Code went on from its plan with more
+// than it was told.
+const PlanAccessOver = "The agent was stopped\n\nClaude Code began the plan with more access than you allowed, so Nova stopped it."
 
 // AgentEvent is the normalized event union emitted by all provider sessions.
 type AgentEvent struct {

@@ -18,6 +18,7 @@ const (
 	PlanChangesHint = "What should change? Leave empty to carry out the plan as it is"
 	PlanChangesName = "Changes to the plan" // the field's accessible name
 	PlanYouAsked    = "You asked for changes"
+	PlanAccessName  = "Access for this plan"
 )
 
 // PlanStatus says in a word what has become of a plan.
@@ -25,6 +26,8 @@ func PlanStatus(p state.PlanCard) (string, theme.Tone) {
 	switch {
 	case p.Waits:
 		return "Ready", theme.ToneWarning
+	case p.Problem != "":
+		return "Not started", theme.ToneDanger
 	case protocol.Allows(p.Decision):
 		return "Approved", theme.ToneSuccess
 	case p.Note != "":
@@ -48,4 +51,19 @@ func PlanAction(changes *ui.Signal[string]) string {
 		return PlanAskChanges
 	}
 	return PlanCarryOut
+}
+
+// PlanAccess is state.AppState.PlanAccess for a view. It is reactive.
+func PlanAccess(st *state.AppState, req protocol.RuntimeRequest) protocol.PermissionMode {
+	st.Track(state.DomainThreads, state.DomainData, state.DomainConnection)
+	mode, _ := st.PlanAccess(req)
+	return mode
+}
+
+// PlanAccessShown reports whether the card of req names the access: if the hub
+// takes one with the answer, and the button carries out the plan. It is reactive.
+func PlanAccessShown(st *state.AppState, req protocol.RuntimeRequest, changes *ui.Signal[string]) bool {
+	st.Track(state.DomainThreads, state.DomainData, state.DomainConnection)
+	_, ok := st.PlanAccess(req)
+	return ok && PlanAction(changes) == PlanCarryOut
 }

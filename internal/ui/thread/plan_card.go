@@ -52,6 +52,11 @@ func renderPlanCard(st *state.AppState, ts *chatViewState, threadID, key, itemID
 						ts.mark(theme.Label(theme.Body, note, mygostyle.Palette.Text), itemID, chat.FindNote)
 					})
 			})
+			ui.DynamicOn(func() string { return card.Get().Problem }, func(problem string) {
+				if problem != "" {
+					theme.Label(theme.Small, problem, theme.Roles.DangerInk)
+				}
+			})
 			ui.DynamicOn(func() string { return card.Get().Request.ID }, func(id string) {
 				if id != "" {
 					guard := chat.NewCardGuard()
@@ -84,13 +89,43 @@ func renderPlanAnswer(st *state.AppState, guard *chat.CardGuard, req protocol.Ru
 		})
 		theme.Body.Apply(theme.FieldFrame(field.Key("plan-changes-"+key), theme.Palette{}, theme.SizeDefault)).
 			Style(mygostyle.Width(mygostyle.Fill), mygostyle.Height(mygostyle.Auto), mygostyle.Padding(theme.Space8, theme.Space12))
-		ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Justify(mygostyle.End)).Children(func() {
+		ui.DynamicOn(st.PlanProblem(req).Get, func(problem string) {
+			if problem != "" {
+				theme.Label(theme.Small, problem, theme.Roles.DangerInk).Role(ui.RoleAlert)
+			}
+		})
+		ui.Row().Style(mygostyle.Width(mygostyle.Fill), mygostyle.Align(mygostyle.Center), mygostyle.Gap(theme.Space8)).Children(func() {
+			ui.Show(func() bool { return chat.PlanAccessShown(st, req, changes) }, func() { renderPlanAccess(st, req) })
+			ui.Box().Style(mygostyle.Grow(1))
 			ui.DynamicOn(func() string { return chat.PlanAction(changes) }, func(action string) {
 				guard.Button(theme.Button("plan-go-"+key, theme.ButtonSpec{Variant: theme.ButtonPrimary, Label: action}),
 					func() { st.AnswerPlan(req, changes.Peek()) })
 			})
 		})
 	})
+}
+
+// renderPlanAccess renders what the plan of req is carried out with, and the menu
+// to pick another access for it.
+func renderPlanAccess(st *state.AppState, req protocol.RuntimeRequest) {
+	name := func() string { return AccessLabel(chat.PlanAccess(st, req)) }
+	envControl("plan-access-"+req.Key(), "shield", name, func() string { return chat.PlanAccessName + ": " + name() }, nil, true).
+		PopoverMenuButton(func(m *ui.Menu) {
+			now, _ := st.PlanAccess(req)
+			for _, spec := range AccessModes {
+				desc, off := PlanAccessDesc(req, spec)
+				m.Item(spec.Name).Subtitle(desc).Radio(now == spec.Mode).Disabled(off).OnClick(func() { st.PickPlanAccess(req, spec.Mode) })
+			}
+		})
+}
+
+// PlanAccessDesc is what the choice of spec for the plan of req says, or why it
+// can't be picked.
+func PlanAccessDesc(req protocol.RuntimeRequest, spec AccessMode) (desc string, off bool) {
+	if spec.Mode == protocol.PermissionFullAccess && req.FullAccessProblem != "" {
+		return req.FullAccessProblem, true
+	}
+	return spec.Desc, false
 }
 
 // renderPlanTakeover renders the plan of a crew thread in its Captain's chat.

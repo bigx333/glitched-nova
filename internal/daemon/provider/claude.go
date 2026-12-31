@@ -1220,6 +1220,7 @@ type claudeSession struct {
 	wakesUntil        time.Time
 	granted           bool   // The user allowed something that only the CLI knows.
 	grantedMode       string // The mode an answer led to.
+	planMode          string // It was told to carry out its plan in this mode, and hasn't said yet where it went.
 	blocks            map[int]*claudeBlockState
 	blockSeq          int
 	streamedTextMsgs  map[string]bool
@@ -1716,6 +1717,7 @@ func (s *claudeSession) RespondRequest(ctx context.Context, reqID string, resolu
 				}
 				s.stateMu.Lock()
 				s.wantsFull = full
+				s.planMode = mode
 				s.grantedMode = "" // The mode is the thread's own, not one more right.
 				s.stateMu.Unlock()
 				respBody["updatedPermissions"] = []map[string]any{
@@ -1749,6 +1751,7 @@ func (s *claudeSession) RespondRequest(ctx context.Context, reqID string, resolu
 	if updates, ok := respBody["updatedPermissions"]; ok && !strings.EqualFold(pending.ToolName, protocol.ToolExitPlan) {
 		s.stateMu.Lock()
 		s.noteRightsLocked(updates)
+		s.planMode = "" // The answer may be for more.
 		s.stateMu.Unlock()
 	}
 
@@ -2383,6 +2386,37 @@ func (s *claudeSession) noticeFullAccess(raw []byte) (told bool) {
 	return true
 }
 
+// PlanAccessProblem implements PlanAccessSession.
+func (s *claudeSession) PlanAccessProblem(access protocol.PermissionMode) string {
+	if access == protocol.PermissionFullAccess && !s.req.MayHaveFull() {
+		return "Claude Code was started without it. It can have it from your next message on."
+	}
+	return ""
+}
+
+// checkPlanMode stops Claude Code if a frame tells that it went on from its plan
+// in a mode that allows more than the one it was given.
+func (s *claudeSession) checkPlanMode(raw []byte) {
+	var got struct {
+		Mode string `json:"permissionMode"`
+	}
+	if json.Unmarshal(raw, &got) != nil || got.Mode == "" || got.Mode == "plan" { // It hasn't gone on yet.
+		return
+	}
+	s.stateMu.Lock()
+	told := s.planMode
+	s.planMode = ""
+	s.stateMu.Unlock()
+	switch {
+	case told == "", told == got.Mode, told == claudeFullAccess, got.Mode == "default", got.Mode == "dontAsk":
+		return
+	}
+	s.emit(AgentEvent{Kind: EventNotice, Notice: PlanAccessOver})
+	if s.ctrl != nil {
+		go s.ctrl.KillProcessGroup()
+	}
+}
+
 func (s *claudeSession) handleSystem(subtype, sessionID, model, cwd string, tools []string, steerID, text string, raw []byte) {
 	switch subtype {
 	case "init", "":
@@ -2465,6 +2499,7 @@ func (s *claudeSession) handleSystem(subtype, sessionID, model, cwd string, tool
 		if json.Unmarshal(raw, &frame) != nil || frame.ParentToolUseID != "" {
 			return
 		}
+		s.checkPlanMode(raw)
 		s.stateMu.Lock()
 		wantsFull := s.wantsFull
 		s.stateMu.Unlock()

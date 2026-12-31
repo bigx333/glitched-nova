@@ -503,6 +503,9 @@ type Thread struct {
 	// PlanEntry tells one time in plan mode from the next, for LeavePlan. It is
 	// blank if the thread's machine doesn't know what the thread had before.
 	PlanEntry string `json:"planEntry,omitempty"`
+	// AccessAfterPlan is what a thread in plan mode goes back to after it. An
+	// older machine leaves it blank.
+	AccessAfterPlan PermissionMode `json:"accessAfterPlan,omitempty"`
 	// LivePermissionMode is what the running turn was started with. Only thread.get gives it.
 	LivePermissionMode PermissionMode `json:"livePermissionMode,omitempty"`
 	WorktreePath    string          `json:"worktreePath,omitempty"`
@@ -808,6 +811,11 @@ type RuntimeRequestResolution struct {
 	// Outcome is what came of an allowed ToolCrossThreadSend, set by the hub.
 	// It is empty while the message is on its way.
 	Outcome string `json:"outcome,omitempty"`
+	// Access is what the agent carries out its plan with, as the user saw or
+	// picked it: exactly that, whatever the thread has by now. It goes only with a
+	// yes to a plan, and only to a machine with CapabilityPlanAccess: an older one
+	// ignores it. Without it the thread goes back to what it had before.
+	Access PermissionMode `json:"access,omitempty"`
 }
 
 // ToolCrossThreadSend is the ToolName of a card on which the user allows an
@@ -850,6 +858,9 @@ type RuntimeRequest struct {
 	Files      []RequestedFile           `json:"files,omitempty"`
 	// ProviderID is the agent that asks. The thread's can be another by now.
 	ProviderID string                    `json:"providerId,omitempty"`
+	// FullAccessProblem is why the agent can't carry out this plan, which waits,
+	// with full access. It is blank if it can.
+	FullAccessProblem string `json:"fullAccessProblem,omitempty"`
 	Resolution *RuntimeRequestResolution `json:"resolution,omitempty"`
 	CreatedAt   time.Time                 `json:"createdAt"`
 	ResolvedAt  *time.Time                `json:"resolvedAt,omitempty"`

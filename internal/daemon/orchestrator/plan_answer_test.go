@@ -2,7 +2,9 @@ package orchestrator
 
 import (
 	"context"
+	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -186,7 +188,7 @@ func TestTheTurnEndsIfItsAccessIsLoweredAsThePlanIsAllowed(t *testing.T) {
 				t.Fatal(err)
 			}
 			openPlan(t, eng, st, th.ID)
-			eng.allowPlan(ctx, eng.session(th.ID), func(after protocol.PermissionMode) error {
+			eng.allowPlan(ctx, eng.session(th.ID), protocol.RuntimeRequest{}, "", func(after protocol.PermissionMode) error {
 				if after != protocol.PermissionFullAccess {
 					t.Errorf("the agent gets %s", after)
 				}
@@ -455,5 +457,171 @@ func TestFullAccessAfterAPlanGoesOnOnlyIfTheAgentKnewOfIt(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func pickedPlan(id string, access protocol.PermissionMode) protocol.RequestResolveParams {
+	return protocol.RequestResolveParams{ID: id, Resolution: protocol.RuntimeRequestResolution{Decision: "allow", Access: access}}
+}
+
+// The access that was picked on the card is what the agent carries out the plan
+// with, and what the thread has then, whatever it had or gets elsewhere meanwhile.
+func TestAPlanIsCarriedOutWithThePickedAccess(t *testing.T) {
+	const none, plan, ask, edits, full = protocol.PermissionMode(""), protocol.PermissionPlan, protocol.PermissionSupervised, protocol.PermissionAutoEdit, protocol.PermissionFullAccess
+	for name, c := range map[string]struct {
+		before, during, defaults, pick, thread protocol.PermissionMode
+	}{
+		"lower":                          {before: full, defaults: ask, pick: ask, thread: ask},
+		"higher":                         {before: ask, defaults: ask, pick: full, thread: full},
+		"the same":                       {before: edits, defaults: ask, pick: edits, thread: edits},
+		"the default, which it follows":  {before: none, defaults: edits, pick: edits, thread: none},
+		"not the default":                {before: none, defaults: full, pick: ask, thread: ask},
+		"raised in another window":       {before: ask, during: full, defaults: ask, pick: ask, thread: ask},
+		"lowered in another window":      {before: full, during: ask, defaults: ask, pick: edits, thread: edits},
+		"in plan mode by default":        {before: none, defaults: plan, pick: full, thread: full},
+		"changed to what was picked too": {before: ask, during: full, defaults: ask, pick: full, thread: full},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			eng, st, mock := newMockEngine(t, planTurn(), provider.MockTurnScript{TextChunks: []string{"more"}})
+			if _, err := st.UpdatePreferences(ctx, []byte(`{"defaultPermissions":"`+string(c.defaults)+`"}`)); err != nil {
+				t.Fatal(err)
+			}
+			th, err := st.CreateThread(ctx, protocol.ThreadCreateParams{Title: "T", ProviderID: provider.MockDriverID, ModelID: "mock-fast", PermissionMode: c.before})
+			if err != nil {
+				t.Fatal(err)
+			}
+			set := func(mode protocol.PermissionMode) {
+				if _, err := st.UpdateThread(ctx, protocol.ThreadUpdateParams{ID: th.ID, PermissionMode: &mode}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if c.defaults != plan {
+				set(plan)
+			}
+			req := openPlan(t, eng, st, th.ID)
+			if c.during != "" {
+				set(c.during)
+			}
+			if _, ok, err := eng.AnswerRequest(ctx, "", pickedPlan(req.ID, c.pick)); err != nil || !ok {
+				t.Fatalf("answered %v, %v", ok, err)
+			}
+			if got := mock.Sessions()[0].RecordedResolutions(); len(got) != 1 || got[0].Resolution["afterPlan"] != string(c.pick) {
+				t.Errorf("the agent got %+v, want %s", got, c.pick)
+			}
+			if now, _ := st.GetThread(ctx, th.ID); now.PermissionMode != c.thread || now.PlanEntry != "" || now.AccessAfterPlan != "" {
+				t.Errorf("the thread has %q (%q, then %q), want %q", now.PermissionMode, now.PlanEntry, now.AccessAfterPlan, c.thread)
+			}
+			if as := eng.liveSession(th.ID); as == nil || eng.hasMoreAccess(as) || as.permissionMode != c.pick || mock.Sessions()[0].StopCount() != 0 {
+				t.Errorf("the agent's session isn't at %s, or was stopped", c.pick)
+			}
+			waitUntil(t, 5*time.Second, func() bool {
+				now, _ := st.GetThread(ctx, th.ID)
+				return !eng.HasActiveRun(th.ID) && !eng.threadBusy(now)
+			}, "the work didn't go on")
+			if _, err := eng.SendMessage(ctx, "", protocol.MessageSendParams{ThreadID: th.ID, Text: "go on"}); err != nil {
+				t.Fatal(err)
+			}
+			waitUntil(t, 5*time.Second, func() bool { return len(mock.Sessions()[0].SentTurns()) == 2 }, "the next message started another agent")
+		})
+	}
+}
+
+// A change of the access while the picked one is on its way to the agent comes
+// after the answer: the thread keeps it, and an agent that has more is stopped.
+func TestAnAccessChangedAsAPickedOneIsHandedOverCounts(t *testing.T) {
+	const plan, ask, edits, full = protocol.PermissionPlan, protocol.PermissionSupervised, protocol.PermissionAutoEdit, protocol.PermissionFullAccess
+	for _, c := range []struct {
+		later protocol.PermissionMode
+		stops bool
+	}{{ask, true}, {full, false}} {
+		ctx := t.Context()
+		eng, st, mock := newMockEngine(t, planTurn())
+		th, err := st.CreateThread(ctx, protocol.ThreadCreateParams{Title: "T", ProviderID: provider.MockDriverID, ModelID: "mock-fast", PermissionMode: plan, AccessBeforePlan: ask})
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := openPlan(t, eng, st, th.ID)
+		eng.allowPlan(ctx, eng.session(th.ID), req, edits, func(after protocol.PermissionMode) error {
+			if after != edits {
+				t.Errorf("the agent gets %s", after)
+			}
+			_, err := st.UpdateThread(ctx, protocol.ThreadUpdateParams{ID: th.ID, PermissionMode: &c.later})
+			return err
+		})
+		if got := mock.Sessions()[0].StopCount() > 0; got != c.stops {
+			t.Errorf("then %s: stopped %v", c.later, got)
+		}
+		if now, _ := st.GetThread(ctx, th.ID); now.PermissionMode != c.later {
+			t.Errorf("then %s: the thread has %q", c.later, now.PermissionMode)
+		}
+	}
+}
+
+// What the agent can't have is refused before anything is answered: the plan
+// goes on waiting, and can be carried out with another access.
+func TestAPickedAccessThatTheAgentCannotHaveIsRefused(t *testing.T) {
+	const ask, full = protocol.PermissionSupervised, protocol.PermissionFullAccess
+	ctx := t.Context()
+	eng, st, mock := newMockEngine(t, planTurn())
+	th, err := st.CreateThread(ctx, protocol.ThreadCreateParams{Title: "T", ProviderID: provider.MockDriverID, ModelID: "mock-fast", PermissionMode: protocol.PermissionPlan, AccessBeforePlan: ask})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := openPlan(t, eng, st, th.ID)
+	mock.Sessions()[0].SetPlanAccessProblem(full, "It was started without it.")
+	if got := eng.WithPlanAccess(req)[0].FullAccessProblem; got != "It was started without it." {
+		t.Errorf("the card says %q", got)
+	}
+	for _, p := range []protocol.RequestResolveParams{
+		pickedPlan(req.ID, full),
+		pickedPlan(req.ID, protocol.PermissionPlan),
+		pickedPlan(req.ID, "everything"),
+		{ID: req.ID, Resolution: protocol.RuntimeRequestResolution{Decision: "deny", Note: "no", Access: ask}},
+	} {
+		_, ok, err := eng.AnswerRequest(ctx, "", p)
+		var why *protocol.RPCError
+		if p.Resolution.Access == full && (!errors.As(err, &why) || why.Code != protocol.ErrCodePrecondition || !strings.Contains(why.Message, "It was started without it.")) {
+			t.Errorf("full access: %v", err)
+		} else if err == nil || ok {
+			t.Errorf("%+v was taken", p.Resolution)
+		}
+	}
+	if now, _ := st.GetRuntimeRequest(ctx, req.ID); now.Status != protocol.RequestStatusPending || len(mock.Sessions()[0].RecordedResolutions()) != 0 {
+		t.Errorf("the plan is %s", now.Status)
+	}
+	if now, _ := st.GetThread(ctx, th.ID); now.PermissionMode != protocol.PermissionPlan || now.AccessAfterPlan != ask {
+		t.Errorf("the thread has %q, then %q", now.PermissionMode, now.AccessAfterPlan)
+	}
+	if _, ok, err := eng.AnswerRequest(ctx, "", pickedPlan(req.ID, ask)); err != nil || !ok {
+		t.Errorf("another access: %v, %v", ok, err)
+	}
+	if got := eng.WithPlanAccess(protocol.RuntimeRequest{ThreadID: th.ID, Status: protocol.RequestStatusResolved, Kind: protocol.RequestKindPermission, ToolName: protocol.ToolExitPlan}); got[0].FullAccessProblem != "" {
+		t.Error("an answered plan still names the problem")
+	}
+}
+
+// An agent that fails to take the answer has no more access than before, and the
+// plan says why it wasn't begun.
+func TestAPlanThatTheAgentRefusesSaysWhy(t *testing.T) {
+	ctx := t.Context()
+	eng, st, mock := newMockEngine(t, planTurn())
+	th, err := st.CreateThread(ctx, protocol.ThreadCreateParams{Title: "T", ProviderID: provider.MockDriverID, ModelID: "mock-fast", PermissionMode: protocol.PermissionPlan, AccessBeforePlan: protocol.PermissionSupervised})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := openPlan(t, eng, st, th.ID)
+	mock.Sessions()[0].RefuseAnswers(errors.New("no such sandbox"))
+	if _, _, err := eng.AnswerRequest(ctx, "", pickedPlan(req.ID, protocol.PermissionFullAccess)); err != nil {
+		t.Fatal(err)
+	}
+	if now, _ := st.GetThread(ctx, th.ID); now.PermissionMode != protocol.PermissionPlan || now.AccessAfterPlan != protocol.PermissionSupervised {
+		t.Errorf("the thread has %q, then %q", now.PermissionMode, now.AccessAfterPlan)
+	}
+	if as := eng.liveSession(th.ID); as == nil || as.permissionMode != protocol.PermissionPlan {
+		t.Error("the agent's session left plan mode")
+	}
+	if got := planOf(t, st, th.ID); got != (protocol.PlanCall{Plan: planText, Decision: "allow", Problem: "no such sandbox"}) {
+		t.Errorf("the chat keeps %+v", got)
 	}
 }

@@ -10,6 +10,7 @@ import (
 	"glitched-nova/internal/ui/chat"
 	"glitched-nova/internal/ui/state"
 	"glitched-nova/internal/ui/theme"
+	"glitched-nova/internal/ui/thread"
 )
 
 // renderPlanCard draws the plan that the call itemID handed in, whole, with what
@@ -48,11 +49,16 @@ func renderPlanCard(st *state.AppState, s *Shell, threadID, key, itemID string) 
 					s.find.Mark(Label(Body, note, theme.Roles.Text), itemID, chat.FindNote)
 				})
 		})
+		ui.DynamicOn(func() string { return card.Get().Problem }, func(problem string) {
+			if problem != "" {
+				Label(Meta, problem, theme.Roles.DangerInk)
+			}
+		})
 		ui.DynamicOn(func() string { return card.Get().Request.ID }, func(id string) {
 			if id != "" {
 				guard := chat.NewCardGuard()
 				guard.Show(id)
-				renderPlanAnswer(st, guard, ui.Untrack(card.Get).Request)
+				renderPlanAnswer(st, s, guard, ui.Untrack(card.Get).Request)
 			}
 		})
 	})
@@ -60,16 +66,70 @@ func renderPlanCard(st *state.AppState, s *Shell, threadID, key, itemID string) 
 
 // renderPlanAnswer draws the field for changes and the button that sends them or
 // has the plan carried out.
-func renderPlanAnswer(st *state.AppState, guard *chat.CardGuard, req protocol.RuntimeRequest) {
+func renderPlanAnswer(st *state.AppState, s *Shell, guard *chat.CardGuard, req protocol.RuntimeRequest) {
 	key, changes := req.Key(), chat.PlanChanges(st, req)
 	ui.Column().Key("m-plan-answer-"+key).Style(mygostyle.Width(mygostyle.Fill), mygostyle.Gap(10)).Children(func() {
 		textBox("m-plan-changes-"+key, changes, chat.PlanChangesHint, chat.PlanChangesName, 2, 6).
 			Style(mygostyle.Background(func() mygostyle.Color { return theme.Current().Panel }))
+		ui.DynamicOn(st.PlanProblem(req).Get, func(problem string) {
+			if problem != "" {
+				Label(Meta, problem, theme.Roles.DangerInk).Role(ui.RoleAlert)
+			}
+		})
+		ui.Show(func() bool { return chat.PlanAccessShown(st, req, changes) }, func() { renderPlanAccess(st, s, req) })
 		ui.DynamicOn(func() string { return chat.PlanAction(changes) }, func(action string) {
 			guard.Button(Button("m-plan-go-"+key, ButtonSpec{Variant: ButtonPrimary, Label: action}), func() {
 				mygo.Haptics.Selection()
 				st.AnswerPlan(req, changes.Peek())
 			}).Style(mygostyle.Width(mygostyle.Fill))
+		})
+	})
+}
+
+// renderPlanAccess draws what the plan of req is carried out with. A tap opens the
+// sheet to pick another access for it.
+func renderPlanAccess(st *state.AppState, s *Shell, req protocol.RuntimeRequest) {
+	open, key := ui.NewSignal(false), req.Key()
+	name := func() string { return thread.AccessLabel(chat.PlanAccess(st, req)) }
+	ui.DynamicOn(name, func(label string) {
+		Button("m-plan-access-"+key, ButtonSpec{Variant: ButtonSecondary, Label: thread.AccessName + ": " + label, AccessLabel: chat.PlanAccessName + ": " + label}).
+			Style(mygostyle.Width(mygostyle.Fill)).
+			OnClick(func() {
+				mygo.Haptics.Selection()
+				open.Set(true)
+			})
+	})
+	c := ui.Current()
+	safe, window := c.SafeArea(), c.Size()
+	Sheet(s, open, SheetSpec{
+		DetentsFunc: func() []float32 {
+			const height = sheetGrabberHeight + 48 + 3*76 + sheetScrollBottom // with descriptions of two lines
+			return []float32{min((height+safe.Get().Bottom)/max(window.Get().Height, 1), 0.9)}
+		},
+		Title: chat.PlanAccessName,
+	}, func() {
+		ui.ScrollView().Style(mygostyle.Grow(1), mygostyle.Basis(0), mygostyle.Width(mygostyle.Fill)).Children(func() {
+			sheetInset().Style(mygostyle.Padding(0, ScreenMargin, sheetScrollBottom, ScreenMargin)).Children(func() {
+				ui.DynamicOn(func() protocol.PermissionMode { return chat.PlanAccess(st, req) }, func(now protocol.PermissionMode) {
+					Group(func() {
+						for _, o := range thread.AccessModes {
+							desc, off := thread.PlanAccessDesc(req, o)
+							row := GroupRow("m-plan-access-"+string(o.Mode), GroupRowSpec{
+								Leading: func() { accessTile(o.Mode) }, Title: o.Name, Subtitle: desc, Checked: now == o.Mode,
+							})
+							if off {
+								row.Disabled(true)
+								continue
+							}
+							row.OnClick(func() {
+								mygo.Haptics.Selection()
+								open.Set(false)
+								st.PickPlanAccess(req, o.Mode)
+							})
+						}
+					})
+				})
+			})
 		})
 	})
 }
@@ -84,6 +144,6 @@ func renderPlanTakeover(st *state.AppState, s *Shell, guard *chat.CardGuard, p t
 		s.markdownView(func(o *markdown.Options) {
 			markdown.View(req.Plan(), o).Key("m-plan-md-" + req.Key()).Style(mygostyle.Width(mygostyle.Fill))
 		})
-		renderPlanAnswer(st, guard, req)
+		renderPlanAnswer(st, s, guard, req)
 	})
 }

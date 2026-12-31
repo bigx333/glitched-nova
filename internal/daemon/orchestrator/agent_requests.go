@@ -72,7 +72,7 @@ func (e *Engine) handleAgentRequest(ctx context.Context, as *activeSession, req 
 		e.refuseAgentRequest(ctx, as, req, err)
 		return
 	}
-	req = created
+	req = e.WithPlanAccess(created)[0]
 	e.ClearPromptSuggestion(as.threadID)
 	_ = e.store.UpdateThreadRuntimeState(ctx, as.threadID, protocol.ThreadStatusWaiting, runID, true)
 	e.publishRequest(ctx, req, protocol.HintInsert, now)

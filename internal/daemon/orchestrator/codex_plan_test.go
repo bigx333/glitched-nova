@@ -261,3 +261,42 @@ func TestCodexPlanStopDuringAnswer(t *testing.T) {
 		t.Fatal("an unconfirmed approval raised access")
 	}
 }
+
+// Codex carries out the plan with what was picked on the card, although the
+// thread had full access before it and another window has changed that.
+func TestCodexPlanWithThePickedAccess(t *testing.T) {
+	for _, tc := range []struct {
+		pick                    protocol.PermissionMode
+		policy, sandbox, failed string
+	}{
+		{protocol.PermissionSupervised, "untrusted", "workspaceWrite", ""},
+		{protocol.PermissionFullAccess, "never", "dangerFullAccess", ""},
+		{protocol.PermissionSupervised, "", "", "missing"},
+	} {
+		eng, th, dir := codexPlanThread(t, tc.failed)
+		ctx := t.Context()
+		req := openPlan(t, eng, eng.store, th.ID)
+		other := protocol.PermissionAutoEdit
+		if _, err := eng.store.UpdateThread(ctx, protocol.ThreadUpdateParams{ID: th.ID, PermissionMode: &other}); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok, err := eng.AnswerRequest(ctx, "", pickedPlan(req.ID, tc.pick)); err != nil || !ok {
+			t.Fatalf("answered %v, %v", ok, err)
+		}
+		raw, _ := os.ReadFile(filepath.Join(dir, "turns"))
+		turns := strings.Split(strings.TrimSpace(string(raw)), "\n")
+		now, _ := eng.store.GetThread(ctx, th.ID)
+		if tc.failed != "" {
+			if len(turns) != 1 || now.PermissionMode != other || !strings.Contains(planOf(t, eng.store, th.ID).Problem, "missing workspace sandbox") {
+				t.Errorf("without a sandbox: %d turns, the thread has %s, the plan says %+v", len(turns), now.PermissionMode, planOf(t, eng.store, th.ID))
+			}
+			continue
+		}
+		if len(turns) != 2 || !strings.Contains(turns[1], `"approvalPolicy":"`+tc.policy+`"`) || !strings.Contains(turns[1], `"type":"`+tc.sandbox+`"`) {
+			t.Errorf("%s: turns %s", tc.pick, raw)
+		}
+		if now.PermissionMode != tc.pick {
+			t.Errorf("%s: the thread has %s", tc.pick, now.PermissionMode)
+		}
+	}
+}

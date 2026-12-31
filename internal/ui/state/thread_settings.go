@@ -46,6 +46,9 @@ func newThreadSetting[T ~string](name string, of func(*protocol.Thread) *T, in f
 
 // ApplyThreadSettings writes the settings p changes into th.
 func ApplyThreadSettings(th *protocol.Thread, p protocol.ThreadUpdateParams) {
+	if p.PermissionMode != nil && *p.PermissionMode == protocol.PermissionPlan && th.PermissionMode != protocol.PermissionPlan {
+		th.AccessAfterPlan = "" // Its machine says it anew.
+	}
 	for _, set := range threadSettings {
 		if v, ok := set.picked(p); ok {
 			set.set(th, v)

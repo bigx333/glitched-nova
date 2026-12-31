@@ -413,11 +413,18 @@ func (s *Store) AccessAfterPlan(ctx context.Context, threadID string) (mode prot
 		return "", "", ErrNotFound
 	}
 	thr := scanThread(rows.Values[0])
-	mode = thr.PermissionMode
-	if cmp.Or(mode, thr.DefaultAccess) == protocol.PermissionPlan {
-		mode = accessAfterPlan(thr, asString(rows.Values[0][39]))
-	}
-	return cmp.Or(mode, thr.DefaultAccess, protocol.PermissionSupervised).OrPlan(), thr.PlanEntry, nil
+	return cmp.Or(thr.AccessAfterPlan, thr.PermissionMode, thr.DefaultAccess, protocol.PermissionSupervised).OrPlan(), thr.PlanEntry, nil
+}
+
+// SetAccessAfterPlan gives the thread the access mode, picked for its plan,
+// unless somebody changed the access since it was as was says. The later change
+// counts then.
+func (s *Store) SetAccessAfterPlan(ctx context.Context, was protocol.Thread, mode protocol.PermissionMode) (protocol.Thread, error) {
+	return s.updateThread(ctx, protocol.ThreadUpdateParams{ID: was.ID, LeavePlan: &was.PlanEntry}, func(now *protocol.Thread) {
+		if now.PermissionMode == was.PermissionMode && now.PlanEntry == was.PlanEntry {
+			now.PermissionMode, now.PlanEntry = mode, ""
+		}
+	})
 }
 
 // UpdateThread applies partial updates to a thread's mutable fields.
@@ -4021,6 +4028,9 @@ func scanThread(r []any) protocol.Thread {
 	if len(r) > 40 {
 		_, thr.PlanEntry, _ = strings.Cut(asString(r[39]), " ")
 		thr.DefaultAccess = protocol.PermissionMode(asString(r[40]))
+		if cmp.Or(thr.PermissionMode, thr.DefaultAccess) == protocol.PermissionPlan {
+			thr.AccessAfterPlan = cmp.Or(accessAfterPlan(thr, asString(r[39])), thr.DefaultAccess, protocol.PermissionSupervised).OrPlan()
+		}
 	}
 	if len(r) > 42 {
 		status, started, _ := strings.Cut(asString(r[41]), " ")

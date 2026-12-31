@@ -261,3 +261,83 @@ func TestPlanTakesNoClickRightAway(t *testing.T) {
 		})
 	}
 }
+
+func planTakesAccess(st *state.AppState) {
+	st.Hosts = []protocol.Host{{ID: "hub", IsLocal: true, Capabilities: []string{protocol.CapabilityPlanAccess}}}
+	st.UpdateThreadCopies("t", func(th *protocol.Thread) { th.AccessAfterPlan = protocol.PermissionFullAccess })
+}
+
+// The card names the access and sends it, with another picked there.
+func TestThePlanCardNamesAndPicksTheAccess(t *testing.T) {
+	for name, inChat := range map[string]bool{"in the chat": true, "above the composer": false} {
+		be, st, tt := planChat(t, func(st *state.AppState) {
+			planTakesAccess(st)
+			if !inChat {
+				delete(st.ActiveTurnItems, "t")
+			}
+		})
+		if _, ok := tt.AccessNamed(chat.PlanAccessName + ": " + state.AccessFull); !ok {
+			t.Fatalf("%s: the card doesn't name the access", name)
+		}
+		readCard(tt)
+		if err := tt.Click(chat.PlanAccessName + ": " + state.AccessFull); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+		tt.Frame()
+		if err := tt.Click(state.AccessSupervised); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		tt.Frame()
+		if _, ok := tt.AccessNamed(chat.PlanAccessName + ": " + state.AccessSupervised); !ok {
+			t.Errorf("%s: the card doesn't name what was picked", name)
+		}
+		if th, _ := st.KnownThread("t"); th.PermissionMode != protocol.PermissionPlan {
+			t.Errorf("%s: the pick changed the thread to %s", name, th.PermissionMode)
+		}
+		chat.PlanChanges(st, planRequest("t")).Set("Scroll")
+		tt.Frame()
+		if _, ok := tt.AccessNamed(chat.PlanAccessName + ": " + state.AccessSupervised); ok {
+			t.Errorf("%s: asking for changes names an access", name)
+		}
+		chat.PlanChanges(st, planRequest("t")).Set("")
+		tt.Frame()
+		if err := tt.Click(chat.PlanCarryOut); err != nil {
+			t.Fatal(err)
+		}
+		if got := waitAnswer(t, be, tt); got.Decision != "allow" || got.Access != protocol.PermissionSupervised {
+			t.Errorf("%s: answer = %+v", name, got)
+		}
+	}
+}
+
+// Full access that the agent can't have isn't offered, and the choice says why.
+// A plan that wasn't begun says that too.
+func TestThePlanCardSaysWhatTheAgentCannotHave(t *testing.T) {
+	const why = "Claude Code was started without it."
+	be, _, tt := planChat(t, func(st *state.AppState) {
+		planTakesAccess(st)
+		st.ActiveRequests["t"][0].FullAccessProblem = why
+	})
+	readCard(tt)
+	if err := tt.Click(chat.PlanAccessName + ": " + state.AccessAutoEdit); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	tt.Frame()
+	wantTexts(t, tt, true, why)
+	_ = tt.Click(why)
+	tt.Frame()
+	if _, ok := tt.AccessNamed(chat.PlanAccessName + ": " + state.AccessAutoEdit); !ok || len(answersOf(be)) != 0 {
+		t.Error("full access could be picked")
+	}
+
+	_, _, tt = planChat(t, func(st *state.AppState) {
+		it := planItem("t", "allow", "", protocol.TurnPhaseDone)
+		it.Meta, _ = json.Marshal(protocol.PlanCall{Plan: testPlan, Decision: "allow", Problem: "no such sandbox"})
+		st.ActiveTurnItems["t"] = []protocol.TurnItem{it}
+		delete(st.ActiveRequests, "t")
+	})
+	wantTexts(t, tt, true, "Not started", "no such sandbox")
+	wantTexts(t, tt, false, "Approved")
+}

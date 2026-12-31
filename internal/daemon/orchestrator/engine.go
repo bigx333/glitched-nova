@@ -2207,6 +2207,9 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 	if err := checkEnv(existing, p.Resolution); err != nil {
 		return protocol.RuntimeRequest{}, false, err
 	}
+	if err := checkPlanAccess(existing, p.Resolution); err != nil {
+		return protocol.RuntimeRequest{}, false, err
+	}
 	if p.Resolution, err = e.checkSendAnswer(existing, p.Resolution); err != nil {
 		return protocol.RuntimeRequest{}, false, err
 	}
@@ -2304,6 +2307,11 @@ func (e *Engine) AnswerRequest(ctx context.Context, commandID string, p protocol
 	}
 	if existing.EndsPlan() && protocol.Allows(resCopy.Decision) && (late || !e.waitsForPlan(existing)) {
 		return existing, false, nil // Nobody would carry it out.
+	}
+	if resCopy.Access != "" {
+		if err := e.canCarryOut(ctx, existing.ThreadID, resCopy.Access); err != nil {
+			return protocol.RuntimeRequest{}, false, err
+		}
 	}
 	if late {
 		answerState = store.AnswerOwed // The turn that asked is gone.
@@ -6590,7 +6598,7 @@ func (e *Engine) deliverRequestResolution(ctx context.Context, threadID, request
 	var m map[string]any
 	_ = json.Unmarshal(raw, &m)
 	if req.EndsPlan() && protocol.Allows(resolution.Decision) {
-		e.allowPlan(ctx, as, func(after protocol.PermissionMode) error {
+		e.allowPlan(ctx, as, req, resolution.Access, func(after protocol.PermissionMode) error {
 			m["afterPlan"] = string(after)
 			return sess.RespondRequest(ctx, name, m)
 		})

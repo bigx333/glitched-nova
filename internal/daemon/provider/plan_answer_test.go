@@ -131,3 +131,55 @@ func TestPlanChangesAreTheUsersWords(t *testing.T) {
 		t.Errorf("answer = %v", got)
 	}
 }
+
+// Claude Code can only go to full access if it was started for that.
+func TestClaudeSaysWhichAccessAPlanCanHave(t *testing.T) {
+	for _, launched := range []bool{false, true} {
+		s, _ := planSession(protocol.PermissionPlan)
+		s.req.FullAfterPlan = launched
+		if got := s.PlanAccessProblem(protocol.PermissionFullAccess); (got == "") != launched {
+			t.Errorf("started for it %v: %q", launched, got)
+		}
+		if got := s.PlanAccessProblem(protocol.PermissionAutoEdit); got != "" {
+			t.Errorf("to accept edits: %q", got)
+		}
+	}
+}
+
+// If Claude Code says that it went on with more than it was told, it is stopped.
+func TestClaudeIsStoppedIfItGoesOnFromAPlanWithMore(t *testing.T) {
+	const ask, edits, full = protocol.PermissionSupervised, protocol.PermissionAutoEdit, protocol.PermissionFullAccess
+	for _, tc := range []struct {
+		picked protocol.PermissionMode
+		modes  []string
+		over   bool
+	}{
+		{ask, []string{"plan", "default"}, false},
+		{ask, []string{"plan", "acceptEdits"}, true},
+		{ask, []string{"bypassPermissions"}, true},
+		{ask, []string{"auto"}, true},
+		{edits, []string{"default"}, false},
+		{edits, []string{"acceptEdits"}, false},
+		{edits, []string{"bypassPermissions"}, true},
+		{full, []string{"bypassPermissions"}, false},
+		{ask, []string{"default", "acceptEdits"}, false}, // The user allowed that later.
+	} {
+		s, _ := planSession(protocol.PermissionPlan)
+		s.req.FullAfterPlan = true
+		s.ask(t, "1", protocol.ToolExitPlan, planInput)
+		if err := s.RespondRequest(t.Context(), "1", map[string]any{"decision": "allow", "afterPlan": string(tc.picked)}); err != nil {
+			t.Fatal(err)
+		}
+		for _, mode := range tc.modes {
+			s.handleLine([]byte(`{"type":"system","subtype":"status","status":null,"permissionMode":"` + mode + `"}`))
+		}
+		over := false
+		for len(s.events) > 0 {
+			ev := <-s.events
+			over = over || ev.Notice == PlanAccessOver
+		}
+		if over != tc.over {
+			t.Errorf("%s, then %v: stopped %v", tc.picked, tc.modes, over)
+		}
+	}
+}

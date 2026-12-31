@@ -2588,7 +2588,7 @@ func (s *Server) handleMessageRPC(ctx context.Context, req protocol.Request) (an
 	case protocol.MessageListResult:
 		p, _ := decodeParams[protocol.MessageListParams](req.Params)
 		r.Queue = s.withWaiting(ctx, p.ThreadID, r.Queue)
-		r.Requests = s.withAnswers(ctx, r.Requests, "")
+		r.Requests = s.engine.WithPlanAccess(s.withAnswers(ctx, r.Requests, "")...)
 		return r, err
 	case protocol.MessageQueueListResult:
 		p, _ := decodeParams[protocol.IDParams](req.Params)
@@ -2858,6 +2858,7 @@ func (s *Server) handleRequestRPC(ctx context.Context, req protocol.Request) (an
 		if err != nil {
 			return nil, err
 		}
+		s.engine.WithPlanAccess(reqs...)
 		var failed []string
 		if p.ThreadID == "" && s.hosts != nil {
 			hosts, _ := s.hosts.ListHosts(ctx, protocol.HostListParams{})
@@ -2886,7 +2887,11 @@ func (s *Server) handleRequestRPC(ctx context.Context, req protocol.Request) (an
 		if hostID := s.resolveRequestHost(ctx, p.ID); hostID != "" {
 			return s.hosts.ProxyRPC(ctx, hostID, protocol.MethodRequestGet, p)
 		}
-		return s.store.GetRuntimeRequest(ctx, p.ID)
+		card, err := s.store.GetRuntimeRequest(ctx, p.ID)
+		if err != nil {
+			return nil, err
+		}
+		return s.engine.WithPlanAccess(card)[0], nil
 
 	case protocol.MethodRequestCreate:
 		p, err := decodeParams[protocol.RequestCreateParams](req.Params)
