@@ -38,7 +38,7 @@ const (
 var waitingPauses = []time.Duration{2 * time.Second, 10 * time.Second, 30 * time.Second, time.Minute, 2 * time.Minute}
 
 // errMachineAsleep is what prepareAwakeHost says instead of waking a machine.
-var errMachineAsleep = errors.New("the machine is asleep")
+var errMachineAsleep = hosts.ErrAsleep
 
 type waitingDelivery struct {
 	mu      sync.Mutex               // also held while messages fail or wait again
@@ -102,7 +102,7 @@ func (s *Server) sendOrKeep(ctx context.Context, hostID, commandID string, p pro
 		sendCtx, cancel = context.WithTimeout(ctx, waitingAnswerTimeout)
 		defer cancel()
 	}
-	err = s.prepareAwakeHost(sendCtx, hostID)
+	sendCtx, err = s.prepareAwakeHost(sendCtx, hostID)
 	if err == nil {
 		_, err = s.hosts.Connect(sendCtx, hostID) // Any failure here is before the send.
 	}
@@ -129,7 +129,7 @@ func (s *Server) sendOrKeep(ctx context.Context, hostID, commandID string, p pro
 // hub or the machine itself refuses is an answer.
 func (s *Server) unreachable(ctx context.Context, err error) bool {
 	var refused *protocol.RPCError
-	return ctx.Err() == nil && !errors.As(err, &refused) && client.IsTransportOrUnavailableError(err)
+	return ctx.Err() == nil && !errors.As(err, &refused) && (client.IsTransportOrUnavailableError(err) || errors.Is(err, errMachineAsleep))
 }
 
 // sendToHost sends a message to a thread on hostID, which has to be awake. may, if
@@ -207,7 +207,8 @@ func (s *Server) deliverWaitingTo(ctx context.Context, hostID string) error {
 		} else if limited {
 			continue
 		}
-		sent, cause := false, s.wakeForWaiting(ctx, hostID)
+		sent := false
+		awake, cause := s.wakeForWaiting(ctx, hostID)
 		if cause == nil {
 			if sent, err = s.takeWaiting(ctx, m); err != nil || !sent {
 				done()
@@ -216,7 +217,7 @@ func (s *Server) deliverWaitingTo(ctx context.Context, hostID string) error {
 				}
 				continue // The user cancelled it meanwhile.
 			}
-			sendCtx, cancel := context.WithTimeout(ctx, waitingDeliverTimeout)
+			sendCtx, cancel := context.WithTimeout(awake, waitingDeliverTimeout)
 			if m.Agent != nil {
 				cause = s.sendKeptAgentMessage(sendCtx, m)
 			} else {
@@ -342,7 +343,12 @@ func whyNotReached(err error) (reason string, temporary bool) {
 	var provider *sandbox.APIError
 	var refused *protocol.RPCError
 	isRPC := errors.As(err, &refused)
+	var taken *portTakenError
 	switch {
+	case errors.As(err, &taken):
+		return fmt.Sprintf("Another program on this sandbox (%s) uses the port that Nova needs. Stop that program.", taken.program), true
+	case errors.Is(err, errNotStarted):
+		return "Nova stopped on this sandbox and could not be started again. The hub keeps trying.", true
 	case errors.Is(err, sandbox.ErrOtherLogin):
 		return "The sandbox belongs to another login. Sign in with that one in Settings > Machines & sandboxes.", false
 	case errors.Is(err, sandbox.ErrMissingCredentials), errors.Is(err, sandbox.ErrUnauthorized), errors.Is(err, sandbox.ErrBoatOAuthRevoked), errors.Is(err, sandbox.ErrBoatOAuthNotConfigured):
@@ -367,14 +373,20 @@ func whyHostFailed(err error) string {
 	return reason
 }
 
-func (s *Server) wakeForWaiting(ctx context.Context, hostID string) error {
-	ctx, cancel := context.WithTimeout(ctx, waitingDeliverTimeout)
+// wakeForWaiting is one attempt to reach a machine. The send has to use the returned
+// context, which wakes the machine no more: the next attempt decides that anew.
+func (s *Server) wakeForWaiting(ctx context.Context, hostID string) (context.Context, error) {
+	tryCtx, cancel := context.WithTimeout(ctx, waitingDeliverTimeout)
 	defer cancel()
-	if err := s.prepareMessageHost(ctx, hostID); err != nil {
-		return err
+	ready, err := s.prepareHost(tryCtx, hostID, true)
+	if err != nil {
+		return ctx, err
 	}
-	_, err := s.hosts.Connect(ctx, hostID)
-	return err
+	if _, err = s.hosts.Connect(ready, hostID); err != nil {
+		return ctx, err
+	}
+	s.reachedForTest("connected")
+	return hosts.SameWaking(ctx, ready), nil
 }
 
 // takeWaiting reports whether m still waits, and counts the send that follows.

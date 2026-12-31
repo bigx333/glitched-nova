@@ -88,10 +88,15 @@ func composerImagesUnsupported(st *state.AppState, cs *composerState, threadID s
 // order files were added, so attachments keep their batch order and only one
 // file's bytes are held in memory at once.
 func attachLocalFile(st *state.AppState, cs *composerState, threadID, rawPath string) {
+	queueUpload(st, cs, queuedUpload{threadID: threadID, path: rawPath})
+}
+
+func queueUpload(st *state.AppState, cs *composerState, up queuedUpload) {
 	if cs == nil {
 		return
 	}
-	cs.uploadQueue = append(cs.uploadQueue, queuedUpload{threadID: threadID, path: rawPath, hubEpoch: st.HubEpoch()})
+	up.hubEpoch, up.place = st.HubEpoch(), cs.place
+	cs.uploadQueue = append(cs.uploadQueue, up)
 	cs.PendingUploads.Set(cs.PendingUploads.Peek() + 1)
 	if !cs.uploadRunning {
 		startNextUpload(st, cs)
@@ -101,6 +106,7 @@ func attachLocalFile(st *state.AppState, cs *composerState, threadID, rawPath st
 func startNextUpload(st *state.AppState, cs *composerState) {
 	// Files queued before a hub switch are dropped, not sent to the new hub.
 	for len(cs.uploadQueue) > 0 && cs.uploadQueue[0].hubEpoch != st.HubEpoch() {
+		cs.uploadQueue[0].paste(st, cs)
 		cs.uploadQueue = cs.uploadQueue[1:]
 		cs.PendingUploads.Set(max(0, cs.PendingUploads.Peek()-1))
 	}
@@ -111,7 +117,10 @@ func startNextUpload(st *state.AppState, cs *composerState) {
 	next := cs.uploadQueue[0]
 	cs.uploadQueue = cs.uploadQueue[1:]
 	cs.uploadRunning = true
-	uploadLocalFile(st, cs, next.threadID, next.path, func() {
+	uploadLocalFile(st, cs, next.threadID, next.path, next.place, func(attached bool) {
+		if !attached {
+			next.paste(st, cs)
+		}
 		cs.PendingUploads.Set(max(0, cs.PendingUploads.Peek()-1))
 		startNextUpload(st, cs)
 	})
@@ -121,6 +130,30 @@ type queuedUpload struct {
 	threadID string
 	path     string
 	hubEpoch uint64
+	place    *draftPlace
+	text     string // of a paste, which is pasted after all if the upload fails
+	// Where it was pasted, in that version of the draft.
+	anchor, caret int
+	version       uint64
+}
+
+// paste puts the text, if there is one, where it was pasted, or at the end of
+// that draft if it has changed since, so that it replaces nothing else.
+func (u queuedUpload) paste(st *state.AppState, cs *composerState) {
+	if u.text == "" {
+		return
+	}
+	if cs.left(st, u.place) {
+		st.AddToDraft(u.place.hub, u.place.chat, state.ComposerDraft{Text: u.text})
+		return
+	}
+	d := cs.editor.document(cs.Draft.Peek())
+	if doc := d.Document(); doc.Version() == u.version {
+		doc.SetSelection(u.anchor, u.caret)
+	} else {
+		cs.editor.caretToEnd()
+	}
+	d.PasteText(u.text)
 }
 
 func attachLocalFiles(st *state.AppState, cs *composerState, threadID string, paths []string) {
@@ -144,9 +177,20 @@ func pickComposerAttachments(st *state.AppState, cs *composerState, threadID str
 // pasteComposerImages attaches the images on the clipboard and reports whether
 // it took the paste.
 func pasteComposerImages(st *state.AppState, cs *composerState, threadID string, clip transfer.Data, text string) bool {
+	if LongPaste(text) && st.PendingLaunch(threadID) != nil {
+		return false // The thread to attach it to is still to come, and the draft goes there.
+	}
 	files, took, err := PastedFiles(clip, text)
 	if err != nil && st != nil {
 		st.PushToast(state.ToastError, "Paste failed", err.Error())
+	}
+	if took && len(files) == 1 && LongPaste(text) {
+		up := queuedUpload{threadID: threadID, path: files[0], text: text}
+		doc := cs.editor.document(cs.Draft.Peek()).Document()
+		up.anchor, up.caret = doc.Selection()
+		up.version = doc.Version()
+		queueUpload(st, cs, up)
+		return true
 	}
 	attachLocalFiles(st, cs, threadID, files)
 	return took
@@ -178,7 +222,7 @@ func pastedImagesDir() string {
 	return filepath.Join(os.TempDir(), "glitched-nova-pastes")
 }
 
-// prunePastedImages removes pasted-image temp files older than maxAge, but for
+// prunePastedImages removes the temp files of pastes older than maxAge, but for
 // the paths in keep.
 func prunePastedImages(dir string, maxAge time.Duration, now time.Time, keep ...string) {
 	entries, err := os.ReadDir(dir)
@@ -186,7 +230,7 @@ func prunePastedImages(dir string, maxAge time.Duration, now time.Time, keep ...
 		return
 	}
 	for _, e := range entries {
-		if e.IsDir() || !strings.HasPrefix(e.Name(), "pasted-image-") && !strings.HasPrefix(e.Name(), "browser-annotation-") {
+		if e.IsDir() || !strings.HasPrefix(e.Name(), "pasted-") && !strings.HasPrefix(e.Name(), "browser-annotation-") {
 			continue
 		}
 		if slices.Contains(keep, filepath.Join(dir, e.Name())) {
@@ -198,17 +242,24 @@ func prunePastedImages(dir string, maxAge time.Duration, now time.Time, keep ...
 	}
 }
 
-func savePastedImage(png []byte, keep []string) (string, error) {
+// pastedTextFileBytes is from where a pasted text is attached as a file
+// instead of filling the message field.
+const pastedTextFileBytes = 32 << 10
+
+// LongPaste reports whether PastedFiles makes a file of text.
+func LongPaste(text string) bool { return len(text) >= pastedTextFileBytes }
+
+func savePasted(name string, data []byte, keep []string) (string, error) {
 	dir := pastedImagesDir()
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
 	}
 	prunePastedImages(dir, pastedImageRetention, time.Now(), keep...)
-	f, err := os.CreateTemp(dir, "pasted-image-*.png")
+	f, err := os.CreateTemp(dir, name)
 	if err != nil {
 		return "", err
 	}
-	if _, err := f.Write(png); err != nil {
+	if _, err := f.Write(data); err != nil {
 		f.Close()
 		return "", err
 	}

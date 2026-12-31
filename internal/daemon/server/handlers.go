@@ -53,6 +53,9 @@ func mapRPCError(err error) *protocol.RPCError {
 	if errors.Is(err, store.ErrAlreadyExists) {
 		return protocol.NewRPCError(protocol.ErrCodeAlreadyExists, err.Error(), false)
 	}
+	if errors.Is(err, errMachineAsleep) { // It ran when the request came, or else that would have woken it.
+		return protocol.NewRPCError(protocol.ErrCodeUnavailable, "The machine stopped before this could be sent. Try again.", true)
+	}
 	if errors.Is(err, sandbox.ErrOtherLogin) {
 		return protocol.NewRPCError(protocol.ErrCodePrecondition, err.Error(), false)
 	}

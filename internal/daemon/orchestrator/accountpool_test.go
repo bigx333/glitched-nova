@@ -2,6 +2,7 @@ package orchestrator
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"sync"
 	"testing"
@@ -34,6 +35,12 @@ type fakePoolRouter struct {
 	mu        sync.Mutex
 	signature string
 	calls     []string
+
+	noAccounts error
+}
+
+func (r *fakePoolRouter) WaitForAccounts(context.Context, provider.ProviderAdapter, string) error {
+	return r.noAccounts
 }
 
 func (r *fakePoolRouter) SessionRouting(_ context.Context, providerID, threadID string) (map[string]string, []string, string) {
@@ -81,6 +88,12 @@ func TestEngineInjectsPoolRoutingAndRestartsOnSignatureChange(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+
+	router.noAccounts = errors.New("no accounts yet")
+	if _, err := engine.ensureSession(ctx, thread, adapter, "mock-fast", dir, "", "", ""); !errors.Is(err, router.noAccounts) || len(adapter.started()) != 0 {
+		t.Fatalf("without accounts: %v, %d started", err, len(adapter.started()))
+	}
+	router.noAccounts = nil
 
 	first, err := engine.ensureSession(ctx, thread, adapter, "mock-fast", dir, "", "", "")
 	if err != nil {

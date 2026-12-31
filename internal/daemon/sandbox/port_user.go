@@ -1,0 +1,72 @@
+package sandbox
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+
+	"glitched-nova/internal/protocol"
+)
+
+// PortUser is what listens where novad does in a sandbox.
+type PortUser struct {
+	Nobody, Novad bool
+	Program       string // the name of another program
+}
+
+// WhoHasPort asks a sandbox that runs who listens on port of 127.0.0.1. Boat's
+// own proxy listens on the same port of other addresses. An error says that it
+// isn't clear.
+func WhoHasPort(port int, exec func(protocol.SandboxExecParams) (protocol.SandboxExecResult, error)) (PortUser, error) {
+	const mark = "nova-port:"
+	hex := fmt.Sprintf("%04X", port)
+	res, err := exec(protocol.SandboxExecParams{
+		TimeoutSeconds: 10,
+		// Column 2 is the local address, 4 the state and 10 the socket.
+		// A socket for every IPv6 address may be for IPv4 too or not, which only a
+		// connection shows, and that only if no socket for IPv4 has the port.
+		Command: fmt.Sprintf(`cat /proc/net/tcp > /dev/null || exit 1; `+
+			`all=$(cat /proc/net/tcp /proc/net/tcp6 2>/dev/null | while read -r _ at _ st _ _ _ _ _ i _; do `+
+			`case "$st $at" in "0A 0100007F:%[1]s"|"0A 00000000:%[1]s"|"0A 0000000000000000FFFF00000100007F:%[1]s") echo "4 $i";; `+
+			`"0A 00000000000000000000000000000000:%[1]s") echo "6 $i";; esac; done); s=$(echo "$all" | sed -n 's/^4 //p'); `+
+			`if [ -z "$s" ] && ! LC_ALL=C timeout 3 bash -c 'exec 3<>/dev/tcp/127.0.0.1/%[3]d' 2>&1 </dev/null | grep -q 'Connection refused'; then s=$(echo "$all" | sed -n 's/^6 //p'); fi; `+
+			`if [ -z "$s" ]; then echo %[2]snobody; exit 0; fi; `+
+			`for i in $s; do for d in /proc/[0-9]*; do if ls -l "$d/fd" 2>/dev/null | grep -qF "socket:[$i]"; then `+
+			`case "$(readlink "$d/exe")" in */novad|*"/novad (deleted)") echo %[2]snovad; exit 0;; esac; other=$(cat "$d/comm"); fi; done; done; `+
+			`if [ -n "$other" ]; then echo "%[2]sother $other"; else echo %[2]sunclear; fi`, hex, mark, port),
+	})
+	if err != nil {
+		return PortUser{}, err
+	}
+	switch out, marked := strings.CutPrefix(strings.TrimSpace(res.Stdout), mark); {
+	case res.TimedOut || res.ExitCode != 0 || !marked:
+		return PortUser{}, fmt.Errorf("no clear answer (exit %d): %s", res.ExitCode, strings.TrimSpace(res.Stderr))
+	case out == "nobody":
+		return PortUser{Nobody: true}, nil
+	case out == "novad":
+		return PortUser{Novad: true}, nil
+	case strings.HasPrefix(out, "other "):
+		return PortUser{Program: strings.TrimSpace(strings.TrimPrefix(out, "other "))}, nil
+	}
+	return PortUser{}, errors.New("a process that can't be seen has the port")
+}
+
+// AskNovad asks a novad in its sandbox how it is, also if it can't be reached from
+// outside.
+func AskNovad(port int, exec func(protocol.SandboxExecParams) (protocol.SandboxExecResult, error)) (health protocol.HealthStatus, err error) {
+	res, err := exec(protocol.SandboxExecParams{
+		TimeoutSeconds: 10,
+		Command:        fmt.Sprintf(`curl -fsS -m 4 http://127.0.0.1:%[1]d/healthz 2>/dev/null || wget -qO- -T 4 -t 1 http://127.0.0.1:%[1]d/healthz`, port),
+	})
+	if err != nil {
+		return health, err
+	}
+	if res.TimedOut || res.ExitCode != 0 {
+		return health, fmt.Errorf("no answer in the sandbox (exit %d): %s", res.ExitCode, strings.TrimSpace(res.Stderr))
+	}
+	if err = json.Unmarshal([]byte(res.Stdout), &health); err == nil && health.PID == 0 {
+		err = errors.New("the answer in the sandbox isn't novad's")
+	}
+	return health, err
+}

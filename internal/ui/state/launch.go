@@ -207,6 +207,7 @@ func (s *AppState) ApplyLaunch(l protocol.Launch) {
 			s.launchedThreads = make(map[string]string)
 		}
 		s.launchedThreads[l.ID] = l.Thread.ID
+		s.moveDrafts()
 		th := *l.Thread
 		if cur, ok := s.FindThread(th.ID); ok {
 			th = *cur // newer than the record, which has the thread as created
@@ -260,6 +261,7 @@ func (s *AppState) ApplyLaunches(launches []protocol.Launch, asked time.Time) {
 		return true
 	})
 	s.launchesListed = true
+	s.moveDrafts()
 	s.Touch(DomainThreads, DomainData)
 }
 

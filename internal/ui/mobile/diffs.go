@@ -128,6 +128,7 @@ func renderDiffsPage(st *state.AppState, s *Shell, id string) {
 	if !one || !ch.Loaded.Peek() {
 		load()
 	}
+	ch.FollowUncommitted(st, phoneRunCall(st), threadID)
 	ui.Watch(asleep, func(now, was bool) {
 		if was && !now {
 			load() // It may have changed meanwhile, or not have loaded.

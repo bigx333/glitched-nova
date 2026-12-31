@@ -498,8 +498,10 @@ func runGUI(args []string) error {
 
 		paths, pathsErr := resolveCLIPaths(launchCfg.dataDir, launchCfg.port, launchCfg.dev)
 		var hubMgr *HubManager
+		var drafts *draftSaver
 		if pathsErr == nil {
 			if strings.TrimSpace(paths.DataDir) != "" {
+				drafts = keepDrafts(st, paths.DataDir)
 				backend.SetProviderCachePath(filepath.Join(paths.DataDir, client.ClientModelsCacheFileName))
 				backend.SetClientCachePath(filepath.Join(paths.DataDir, client.ClientCacheFileName))
 			}
@@ -757,6 +759,9 @@ func runGUI(args []string) error {
 			thread.OnAddProjectFolder = nil
 			st.OnBrowseFolder = nil
 			_ = shell.SaveShellPrefs(st)
+			if drafts != nil {
+				drafts.save()
+			}
 			paneMgr.Close()
 			visualRT.Close()
 			mygoprotocol.Unhandle(visuals.Scheme)
@@ -784,6 +789,7 @@ func runGUI(args []string) error {
 			visualRT.AttachWindow(nil)
 			st.AttachWindow(nil)
 		})
+		win.OnFocus(func() { st.DispatchQuiet(st.WindowFocused) })
 
 		mygo.App.OnActivate(func(_ bool) {
 			if !win.IsDestroyed() {

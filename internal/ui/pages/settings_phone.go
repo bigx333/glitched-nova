@@ -72,6 +72,7 @@ var phoneNotes = map[string]string{
 	"app-diff-layout":        desktopOnly,
 	"th-subagents":           "Only for the desktop app; the phone has no thread tabs.",
 	"sc-opt-meta":            "Only for the desktop app.",
+	"mod-enter-key":          "Only for the desktop app; on the phone, Return starts a new line.",
 	"notif-sys":              "This switch is for this phone alone.",
 	"app-bg":                 "The phone shows only Aurora; the others are for the desktop app.",
 }

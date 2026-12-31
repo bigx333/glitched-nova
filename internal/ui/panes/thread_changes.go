@@ -40,7 +40,8 @@ type Changes struct {
 	// OnFiles, if any, runs as Files were loaded.
 	OnFiles func()
 
-	outdated int // how often Outdate said that what is there is too old
+	counted  protocol.DiffStat // of the uncommitted changes that Load read last
+	outdated int               // how often Outdate said that what is there is too old
 	Loading  *ui.Signal[bool]
 	Loaded   *ui.Signal[bool]
 	Err      *ui.Signal[string]
@@ -298,6 +299,9 @@ func (s *Changes) Load(st *state.AppState, run state.RunCall, threadID string) {
 			s.Turns = turns.Turns
 		}
 		s.Files, s.root, s.top, s.folder = diff.Files, req.WorktreePath, diff.Top, diff.Folder
+		if req.Scope == protocol.DiffScopeUncommitted {
+			s.counted = diff.DiffStat
+		}
 		if s.OnFiles != nil {
 			s.OnFiles()
 		}
@@ -321,6 +325,26 @@ func gitUnsent(ctx context.Context, hub state.Backend, p protocol.GitStatusParam
 
 func (t diffGitTarget) status(ctx context.Context, hub state.Backend) (unsent string, uncommitted int) {
 	return gitUnsent(ctx, hub, protocol.GitStatusParams{HostID: t.HostID, WorktreePath: t.WorktreePath, ThreadID: t.ThreadID})
+}
+
+// FollowUncommitted loads the uncommitted changes that show again when the thread
+// has another number of them than those: the two would contradict each other.
+func (s *Changes) FollowUncommitted(st *state.AppState, run state.RunCall, threadID string) {
+	ui.Watch(func() protocol.DiffStat {
+		_ = st.Track(state.DomainThreads, state.DomainData)
+		if th, ok := st.KnownThread(threadID); ok && th.DiffStat != nil {
+			return *th.DiffStat
+		}
+		return protocol.DiffStat{}
+	}, func(now, was protocol.DiffStat) {
+		switch {
+		case now == was || now == s.counted || s.Scope != protocol.DiffScopeUncommitted:
+		case s.Loading.Peek():
+			s.outdated++ // The answer on its way can be from before the change.
+		case s.Loaded.Peek() && !st.ThreadBoatStatus(threadID).DeferReads:
+			s.Load(st, run, threadID)
+		}
+	})
 }
 
 // start marks a call as under way, unless there is one.
