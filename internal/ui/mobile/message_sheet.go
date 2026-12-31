@@ -147,9 +147,14 @@ func renderMessageSheet(st *state.AppState, s *Shell) {
 			default:
 				messageHeader("Message", nil)
 				messageBody(func() {
+					offered := false
 					retry := func() bool {
 						st.Track(state.DomainThreads) // A turn can end or start meanwhile.
-						return slices.Contains(phoneActions(st, pg.thread, pg.msg), chat.Retry)
+						st.TrackThreadMessages(pg.thread)
+						if _, ok := findMessageByKey(st, pg.thread, pg.key); ok { // A tap says if it is gone.
+							offered = slices.Contains(phoneActions(st, pg.thread, pg.msg), chat.Retry)
+						}
+						return offered
 					}
 					ui.DynamicOn(retry, func(bool) {
 						Group(func() {

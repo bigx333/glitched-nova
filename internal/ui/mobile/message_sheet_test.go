@@ -78,6 +78,24 @@ func TestAnAnsweredMessageOffersNoRetry(t *testing.T) {
 	}
 }
 
+// After a reconnect the thread can say that its turn was stopped before the messages do.
+func TestTheOpenSheetFollowsTheMessages(t *testing.T) {
+	_, st, _, tt := messagePhone(t)
+	answer := &st.ActiveMessages["th-1"][1]
+	answer.Status = "streaming"
+	st.TouchThreadMessages("th-1")
+	holdByLabel(t, tt, "Second try")
+	if tt.HasText("Retry") {
+		t.Fatalf("too early; texts=%q", tt.Texts())
+	}
+	answer.Status = "aborted"
+	st.TouchThreadMessages("th-1")
+	advanceFrames(tt, time.Second)
+	if !tt.HasText("Retry") {
+		t.Errorf("texts=%q", tt.Texts())
+	}
+}
+
 func TestMessageActionsOnThePhone(t *testing.T) {
 	be, st, sh, tt := messagePhone(t)
 	do := func(text, action string) {
