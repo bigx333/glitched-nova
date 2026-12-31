@@ -816,6 +816,9 @@ type ThreadToggleParams struct {
 type ThreadMarkReadParams struct {
 	ID     string `json:"id"`
 	Unread bool   `json:"unread,omitempty"`
+	// AnsweredAt is that of the thread that the user saw: a later answer stays
+	// unread. Without it, all there is counts as read.
+	AnsweredAt *time.Time `json:"answeredAt,omitempty"`
 }
 
 type ThreadForkParams struct {

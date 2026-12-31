@@ -1,7 +1,9 @@
 package server
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"log/slog"
 
 	"glitched-nova/internal/daemon/hosts"
@@ -38,6 +40,7 @@ func runsNothing(h protocol.Host) bool {
 //     machine that went to sleep. The newest copy counts, and nothing runs there.
 //   - An older novad doesn't say how the last run ended. The chat shows it.
 //   - Messages wait here for machines, and questions of crew for their Captain.
+//   - What the user has read is noted here, so that opening a thread wakes nothing.
 func (s *Server) threadFacts(ctx context.Context, threads []protocol.Thread) {
 	if len(threads) == 0 || s.store == nil {
 		return
@@ -72,6 +75,47 @@ func (s *Server) threadFacts(ctx context.Context, threads []protocol.Thread) {
 	for i := range threads {
 		threads[i].AsksCaptain = asking[threads[i].ID] || threads[i].AsksCaptain && s.isRemoteHost(threads[i].HostID)
 	}
+	ids := make([]string, len(threads))
+	for i := range threads {
+		ids[i] = threads[i].ID
+	}
+	reads, err := s.store.ThreadReads(ctx, ids)
+	failed("what was read", err)
+	for i := range threads {
+		threads[i].UnreadCount = 0
+		if err == nil && reads[threads[i].ID].Unread(threads[i]) {
+			threads[i].UnreadCount = 1
+		}
+	}
+}
+
+// markThreadRead notes that the user opened a thread or marked it unread. It
+// asks no machine: the app or else the hub's newest copy says what there was to
+// read.
+func (s *Server) markThreadRead(ctx context.Context, p protocol.ThreadMarkReadParams) (protocol.Thread, error) {
+	copies, err := s.store.RemoteThreadCopies(ctx, []string{p.ID})
+	if err != nil {
+		return protocol.Thread{}, err
+	}
+	th, found := copies[p.ID]
+	if local, err := s.store.GetThread(ctx, p.ID); err == nil {
+		th, found = local, true
+	} else if !errors.Is(err, store.ErrNotFound) {
+		return protocol.Thread{}, err
+	}
+	s.remoteIndexMu.RLock()
+	seen, listed := s.remoteThreadMeta[p.ID]
+	s.remoteIndexMu.RUnlock()
+	if listed && (!found || seen.UpdatedAt.After(th.UpdatedAt)) {
+		th = seen
+	} else if !found {
+		return protocol.Thread{}, store.ErrNotFound
+	}
+	if err := s.store.MarkThreadRead(ctx, p.ID, cmp.Or(p.AnsweredAt, th.AnsweredAt), p.Unread); err != nil {
+		return protocol.Thread{}, err
+	}
+	s.engine.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, th.ID, protocol.HintScopes{HostID: th.HostID, ProjectID: th.ProjectID, ThreadID: th.ID})
+	return th, nil
 }
 
 func (s *Server) remoteRunFacts(ctx context.Context, threads []protocol.Thread, failed func(string, error)) {
@@ -167,7 +211,7 @@ func (s *Server) remoteRunFacts(ctx context.Context, threads []protocol.Thread, 
 // is and whose crew, which the hub knows better.
 func takeRunState(th *protocol.Thread, c protocol.Thread) {
 	th.Status, th.ActiveRunID, th.LastRunStatus, th.LastRunCutOff, th.LastRunStartedAt, th.LastError = c.Status, c.ActiveRunID, c.LastRunStatus, c.LastRunCutOff, c.LastRunStartedAt, c.LastError
-	th.NeedsAttention, th.AttentionReason, th.UnreadCount = c.NeedsAttention, c.AttentionReason, c.UnreadCount
+	th.NeedsAttention, th.AttentionReason, th.AnsweredAt = c.NeedsAttention, c.AttentionReason, c.AnsweredAt
 	th.WaitingMessage, th.Todos = c.WaitingMessage, c.Todos
 	th.LastTurnEndedAt, th.LastMessageAt, th.UpdatedAt = c.LastTurnEndedAt, c.LastMessageAt, c.UpdatedAt
 	if c.Subagent != nil && th.Subagent != nil {

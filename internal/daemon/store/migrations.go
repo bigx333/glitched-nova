@@ -1408,17 +1408,31 @@ var schemaMigrations = []Migration{
 	},
 	{
 		Version: 39,
-		Name:    "run_continues",
+		Name:    "thread_reads",
 		Statements: []string{
-			`ALTER TABLE runs ADD COLUMN continues TEXT NOT NULL DEFAULT ''`,
-			// Those of before don't all go on now.
-			`UPDATE runs SET continues = 'earlier' WHERE status = 'aborted' AND error = 'daemon restarted before run completed'`,
+			`ALTER TABLE threads ADD COLUMN answered_at INTEGER`,
+			// Not tied to threads: the hub also has the marks of threads elsewhere.
+			`CREATE TABLE thread_reads (
+				thread_id TEXT PRIMARY KEY,
+				read_answer_at INTEGER NOT NULL DEFAULT 0,
+				marked_unread INTEGER NOT NULL DEFAULT 0
+			)`,
+			`INSERT INTO thread_reads (thread_id, marked_unread) SELECT id, 1 FROM threads WHERE unread_count > 0`,
 		},
 	},
 	{
 		Version:    40,
 		Name:       "runtime_request_files",
 		Statements: []string{`ALTER TABLE runtime_requests ADD COLUMN files_json TEXT`},
+	},
+	{
+		Version: 41,
+		Name:    "run_continues",
+		Statements: []string{
+			`ALTER TABLE runs ADD COLUMN continues TEXT NOT NULL DEFAULT ''`,
+			// Those of before don't all go on now.
+			`UPDATE runs SET continues = 'earlier' WHERE status = 'aborted' AND error = 'daemon restarted before run completed'`,
+		},
 	},
 }
 
