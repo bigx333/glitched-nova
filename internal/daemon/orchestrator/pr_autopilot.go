@@ -935,18 +935,14 @@ func (g PRGitPublisher) Publish(ctx context.Context, dir string, a protocol.PRAu
 // StopTurn has nothing to interrupt before provider dispatch. Settle a stopped
 // outbox notification here without creating an assistant message or sending it.
 func (e *Engine) cancelStoppedPRStart(ctx context.Context, th protocol.Thread, runID string) bool {
-	a, err := e.store.GetPRAutopilot(ctx, th.ID)
-	if err != nil || runID == "" || a.StoppedRunID != runID {
+	if !e.prStartStopped(ctx, th, runID) {
 		return false
 	}
-	now := e.nowFn()
-	_ = e.updateRunStatus(ctx, runID, protocol.RunStatusAborted, "", "", nil, &now)
-	_ = e.store.UpdateThreadRuntimeStateIfRun(ctx, th.ID, runID, protocol.ThreadStatusIdle, "", false)
-	e.hub.PublishDelta(protocol.DeltaEvent{
-		Kind: protocol.DeltaRunEnd, ThreadID: th.ID, RunID: runID, Timestamp: now,
-		RunEnd: &protocol.RunEndDelta{RunID: runID, Status: protocol.RunStatusAborted},
-	})
-	e.EmitHint(ctx, protocol.TableThreads, protocol.HintUpdate, th.ID, protocol.HintScopes{ThreadID: th.ID, ProjectID: th.ProjectID, RunID: runID})
-	e.notifyThreadRunEnd(th.ID, runID, protocol.RunStatusAborted, "")
+	e.endBeforeDispatch(th, runID, protocol.RunStatusAborted, "", e.nowFn())
 	return true
+}
+
+func (e *Engine) prStartStopped(ctx context.Context, th protocol.Thread, runID string) bool {
+	a, err := e.store.GetPRAutopilot(ctx, th.ID)
+	return err == nil && runID != "" && a.StoppedRunID == runID
 }

@@ -1244,6 +1244,13 @@ func (b *clientBackend) UpdateSettings(ctx context.Context, prefs protocol.AppPr
 	prefs.SandboxDefaultSizes = nil // Each provider is saved separately by SaveSandboxDefaultSize.
 	raw, err := json.Marshal(struct {
 		protocol.AppPreferences
+		// SavePreferencesPatch sends these independently. An older window
+		// or queued layout save must never put their previous values back.
+		UserName           *string   `json:"userName,omitempty"`
+		UserEmail          *string   `json:"userEmail,omitempty"`
+		GlobalInstructions *string   `json:"globalInstructions,omitempty"`
+		IssuePrefix        *string   `json:"issuePrefix,omitempty"`
+		BackgroundImage    *string   `json:"backgroundImage,omitempty"`
 		WorktreeFolder     *string   `json:"worktreeFolder,omitempty"`     // left out: SetWorktreeFolder
 		SidebarThreadOrder *[]string `json:"sidebarThreadOrder,omitempty"` // left out: MoveSidebarThread
 	}{AppPreferences: prefs})
