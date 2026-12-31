@@ -2,7 +2,9 @@ package mobile
 
 import (
 	"context"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -207,18 +209,20 @@ func TestEditLaunchKeepsTheOtherProjectsDraft(t *testing.T) {
 	st.SetConnection(state.ConnDisconnected)
 	other := protocol.ThreadCreateParams{ProjectID: "proj-2", HostID: "host-2", WorktreeMode: "existing_worktree", WorktreePath: "/other"}
 	first := protocol.ThreadCreateParams{ProjectID: "proj-1", InitialPrompt: "for A", WorktreeMode: "existing_worktree", WorktreePath: "/first", AttachmentIDs: []string{"a"}}
-	id := st.StartLaunch(protocol.LaunchStartParams{Thread: &first}, protocol.Attachment{ID: "a", Filename: "a.txt"})
+	st.Hosts = append(st.Hosts, protocol.Host{ID: other.HostID, Name: "Box", Kind: protocol.HostKindMachine, Enabled: true, Status: protocol.HostStatusOnline})
+	st.Projects = append(st.Projects, protocol.Project{ID: other.ProjectID, HostID: other.HostID, Name: "api", RootPath: "/srv/api"})
+	id := st.StartLaunch(protocol.LaunchStartParams{Thread: &first}, protocol.Attachment{ID: "a", Filename: "notes.txt"})
 	st.KeepUnsent(id, st.UnsentMessages[id][0], protocol.NewRPCError(protocol.ErrCodeNotFound, "refused", false))
 	sh.openThread(st, id)
 	tt.Frame()
 	k := &keptDrafts{t: t}
 	sh.LoadDrafts(map[string]state.ComposerDraft{state.DraftKey(st.ActiveHub.ID, ""): {
-		Text: "for B", Start: &other, Files: []protocol.Attachment{{ID: "b", Filename: "b.txt"}},
+		Text: "for B", Start: &other, Files: []protocol.Attachment{{ID: "b", Filename: "beach.png"}},
 	}}, k.keep)
 	tt.Frame()
-	sh.dismissLaunch(st, id, false)
+	tapByLabel(t, tt, "Edit")
 	tt.Frame()
-	wantDraft(t, tt, sh, "after editing A", "for A", "a.txt")
+	wantDraft(t, tt, sh, "after editing A", "for A", "notes.txt")
 	if sh.DraftProjectID != first.ProjectID || sh.DraftWork.Path != first.WorktreePath {
 		t.Fatalf("A: %q %+v", sh.DraftProjectID, sh.DraftWork)
 	}
@@ -226,13 +230,31 @@ func TestEditLaunchKeepsTheOtherProjectsDraft(t *testing.T) {
 	sh, tt = k.open(st)
 	sh.startNewThread(st)
 	tt.Frame()
-	changeThreadSettings(st, sh, nil, protocol.ThreadUpdateParams{ProjectID: &other.ProjectID})
-	tt.Frame()
-	wantDraft(t, tt, sh, "back to B", "for B", "b.txt")
-	if sh.DraftHostID != other.HostID || sh.DraftWork.Path != other.WorktreePath {
-		t.Fatalf("B: %q %+v", sh.DraftHostID, sh.DraftWork)
+	pick := func(host, row string) {
+		t.Helper()
+		for _, a := range tt.AccessAll() {
+			if strings.HasPrefix(a.Name, "Project and host ") {
+				tapByLabel(t, tt, a.Name)
+				break
+			}
+		}
+		advanceFrames(tt, 400*time.Millisecond)
+		before := sh.picks()
+		tapByLabel(t, tt, "Host "+host)
+		if sh.picks() != before {
+			t.Errorf("browsing %s changed the draft from %+v to %+v", host, before, sh.picks())
+		}
+		tapByLabel(t, tt, row)
+		advanceFrames(tt, 400*time.Millisecond)
 	}
-	changeThreadSettings(st, sh, nil, protocol.ThreadUpdateParams{ProjectID: &first.ProjectID})
-	tt.Frame()
-	wantDraft(t, tt, sh, "back to A", "for A", "a.txt")
+	pick("Box", "api, /srv/api")
+	wantDraft(t, tt, sh, "back to B", "for B", "beach.png")
+	if sh.DraftProjectID != other.ProjectID || sh.DraftHostID != other.HostID || sh.DraftWork.Path != other.WorktreePath {
+		t.Fatalf("B: %q %q %+v", sh.DraftProjectID, sh.DraftHostID, sh.DraftWork)
+	}
+	pick("Prod VPS", "capy-swarm, /srv/repos/capy-swarm")
+	wantDraft(t, tt, sh, "back to A", "for A", "notes.txt")
+	if sh.DraftProjectID != first.ProjectID || sh.DraftHostID != first.HostID || sh.DraftWork.Path != first.WorktreePath {
+		t.Fatalf("back to A: %q %q %+v", sh.DraftProjectID, sh.DraftHostID, sh.DraftWork)
+	}
 }
