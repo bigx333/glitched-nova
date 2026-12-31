@@ -869,11 +869,11 @@ func RootView(st *state.AppState, s *Shell) ui.Element {
 		st.VisualRuntime.RenderLightbox() // a switch closes it, and it lets go of what it holds
 	}
 	hub(func() {
+		renderNewCaptainSheet(st, s) // under the sheets that its rows open
 		renderModelSheet(st, s)
 		renderAccessSheet(st, s)
 		renderContextSheet(st, s)
 		renderContentsSheet(st, s)
-		renderNewCaptainSheet(st, s)
 		renderWorkSheet(st, s) // over the New Captain sheet
 		renderThreadWorkSheet(st, s)
 		renderTodoSheet(st, s)

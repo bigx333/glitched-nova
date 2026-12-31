@@ -1232,6 +1232,15 @@ func providersOf(providers []protocol.ProviderInfo, hostID string) []protocol.Pr
 	return out
 }
 
+// CatalogHost is the machine whose models to offer on hostID: the hub, until
+// that machine has reported its own.
+func (s *AppState) CatalogHost(hostID string) string {
+	if s != nil && s.IsRemoteHost(hostID) && len(s.ProvidersForHost(hostID)) == 0 && len(s.ModelsForHost(hostID)) == 0 {
+		return ""
+	}
+	return hostID
+}
+
 // ModelsForHost returns deduplicated models available on hostID, falling back
 // cleanly to local models when hostID is local, empty, or an on-demand cloud provider.
 // For on-demand cloud providers, Linux-sandbox-compatible providers (claude,
