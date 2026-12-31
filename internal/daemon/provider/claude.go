@@ -1240,9 +1240,8 @@ type claudeSession struct {
 	// turnsReported is set once the CLI has reported a turn's command. One
 	// that doesn't, as older ones, has all its results taken as the turn's.
 	turnsReported bool
-	// controlWaiters receive the body of the control_response answering a
-	// control_request this session sent (get_usage); nil on error.
-	controlWaiters    map[string]chan json.RawMessage
+	// controlWaiters receive the matching reply to a session control_request.
+	controlWaiters    map[string]chan claudeControlReply
 	lastUsage         protocol.TokenUsage // of the turn in progress
 	usageDone         bool                // lastUsage is of a turn that has ended
 	cost              costMeter
@@ -2280,13 +2279,16 @@ func (s *claudeSession) handleRateLimitEvent(line []byte) {
 	}
 }
 
+type claudeControlReply struct {
+	Subtype   string          `json:"subtype"`
+	RequestID string          `json:"request_id"`
+	Response  json.RawMessage `json:"response"`
+	Error     string          `json:"error"`
+}
+
 func (s *claudeSession) handleControlResponse(line []byte) {
 	var envelope struct {
-		Response struct {
-			Subtype   string          `json:"subtype"`
-			RequestID string          `json:"request_id"`
-			Response  json.RawMessage `json:"response"`
-		} `json:"response"`
+		Response claudeControlReply `json:"response"`
 	}
 	parsed := json.Unmarshal(line, &envelope) == nil
 	if parsed && s.rulesRequestID != "" && envelope.Response.RequestID == s.rulesRequestID {
@@ -2316,11 +2318,7 @@ func (s *claudeSession) handleControlResponse(line []byte) {
 		delete(s.controlWaiters, envelope.Response.RequestID)
 		s.stateMu.Unlock()
 		if ok {
-			var body json.RawMessage
-			if envelope.Response.Subtype != "error" {
-				body = append(json.RawMessage(nil), envelope.Response.Response...)
-			}
-			ch <- body
+			ch <- envelope.Response
 			return
 		}
 	}
@@ -4127,43 +4125,77 @@ func (a *ClaudeAdapter) usesLoginToken(sessionEnv map[string]string) bool {
 // waits for the matching control_response.
 func (s *claudeSession) probeRateLimits(ctx context.Context) (RateLimitUpdate, error) {
 	id := "usage_" + uuid.NewString()
-	ch := make(chan json.RawMessage, 1)
+	reply, err := s.controlRequest(ctx, id, claudeUsageRequest(id))
+	if err != nil {
+		return RateLimitUpdate{}, err
+	}
+	u := claudeUsageFailed()
+	if reply.Subtype == "success" && reply.Response != nil {
+		u = parseClaudeUsageResponse(reply.Response)
+	}
+	u.AccountKey = s.accountKey()
+	return u, nil
+}
+
+func (s *claudeSession) StopBackground(ctx context.Context, stopID string) error {
+	s.stateMu.Lock()
+	task := taskID(s.tasks, stopID)
+	s.stateMu.Unlock()
+	if task == "" {
+		return nil
+	}
+	id := "stop_" + uuid.NewString()
+	reply, err := s.controlRequest(ctx, id, map[string]any{
+		"type": "control_request", "request_id": id,
+		"request": map[string]string{"subtype": "stop_task", "task_id": task},
+	})
+	if err != nil {
+		return err
+	}
+	if reply.Subtype != "success" {
+		s.stateMu.Lock()
+		ended := taskID(s.tasks, stopID) == ""
+		s.stateMu.Unlock()
+		if !ended {
+			return fmt.Errorf("claude stop_task: %s", cmp.Or(reply.Error, "request failed"))
+		}
+	}
+	return nil
+}
+
+func (s *claudeSession) controlRequest(ctx context.Context, id string, request any) (claudeControlReply, error) {
+	if err := ctx.Err(); err != nil {
+		return claudeControlReply{}, err
+	}
+	ch := make(chan claudeControlReply, 1)
 	s.stateMu.Lock()
 	if s.closed {
 		s.stateMu.Unlock()
-		return RateLimitUpdate{}, ErrSessionClosed
+		return claudeControlReply{}, ErrSessionClosed
 	}
 	if s.controlWaiters == nil {
-		s.controlWaiters = make(map[string]chan json.RawMessage)
+		s.controlWaiters = make(map[string]chan claudeControlReply)
 	}
 	s.controlWaiters[id] = ch
 	s.stateMu.Unlock()
-	drop := func() {
+	defer func() {
 		s.stateMu.Lock()
 		delete(s.controlWaiters, id)
 		s.stateMu.Unlock()
-	}
-	if err := s.writeJSON(claudeUsageRequest(id)); err != nil {
-		drop()
-		return RateLimitUpdate{}, err
+	}()
+	if err := s.writeJSON(request); err != nil {
+		return claudeControlReply{}, err
 	}
 	select {
-	case body, ok := <-ch:
+	case reply, ok := <-ch:
 		if !ok {
-			return RateLimitUpdate{}, ErrSessionClosed
+			return claudeControlReply{}, ErrSessionClosed
 		}
-		u := claudeUsageFailed()
-		if body != nil {
-			u = parseClaudeUsageResponse(body)
-		}
-		u.AccountKey = s.accountKey()
-		return u, nil
+		return reply, nil
 	case <-ctx.Done():
-		drop()
-		return RateLimitUpdate{}, ctx.Err()
+		return claudeControlReply{}, ctx.Err()
 	case <-s.done:
-		drop()
-		return RateLimitUpdate{}, ErrSessionClosed
+		return claudeControlReply{}, ErrSessionClosed
 	}
 }
 

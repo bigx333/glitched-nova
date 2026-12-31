@@ -267,6 +267,7 @@ func (s *Server) routeRPC(ctx context.Context, req protocol.Request) (any, error
 		protocol.MethodThreadCreateSide,
 		protocol.MethodThreadChildren,
 		protocol.MethodThreadStop,
+		protocol.MethodThreadStopBackground,
 		protocol.MethodThreadCompact,
 		protocol.MethodThreadAtLimitReset,
 		protocol.MethodThreadRegenerateTitle,

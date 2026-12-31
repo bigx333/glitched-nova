@@ -3,6 +3,7 @@ package orchestrator
 import (
 	"context"
 
+	"glitched-nova/internal/daemon/provider"
 	"glitched-nova/internal/protocol"
 )
 
@@ -19,10 +20,17 @@ func (e *Engine) AddLiveFacts(th *protocol.Thread) {
 	as.mu.Lock()
 	defer as.mu.Unlock()
 	th.Retry = as.retry
+	_, canStop := as.session.(provider.BackgroundStopper)
 	for _, w := range as.work {
-		if as.mayHold(w) {
-			th.Background = append(th.Background, protocol.BackgroundTask{Name: w.Name, StartedAt: w.Started})
+		// A dev server doesn't hold a run open, but still needs a Stop.
+		if !w.Started.After(as.stoppedAt) || w.Endless && !canStop {
+			continue
 		}
+		task := protocol.BackgroundTask{Name: w.Name, StartedAt: w.Started}
+		if canStop {
+			task.StopID = w.StopID
+		}
+		th.Background = append(th.Background, task)
 	}
 }
 

@@ -537,6 +537,9 @@ type ProviderRetry struct {
 // BackgroundTask is something that an agent started and that runs on after its
 // turn. Its name can be empty.
 type BackgroundTask struct {
+	// StopID is an opaque handle for this live task. Absent on older
+	// machines and for agents that can't stop one task.
+	StopID    string    `json:"stopId,omitempty"`
 	Name      string    `json:"name,omitempty"`
 	StartedAt time.Time `json:"startedAt"`
 }

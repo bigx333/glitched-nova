@@ -867,6 +867,7 @@ func outlivesConnection(method string) bool {
 		protocol.MethodThreadCreate,
 		protocol.MethodThreadUpdate,
 		protocol.MethodThreadStop,
+		protocol.MethodThreadStopBackground,
 		protocol.MethodThreadCompact,
 		protocol.MethodThreadMoveHost,
 		protocol.MethodCaptainCreate,

@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"glitched-nova/internal/protocol"
+
+	"github.com/google/uuid"
 )
 
 // SessionRights is what the user allowed for the rest of a session, as far as
@@ -68,6 +70,9 @@ func (s *claudeSession) Rest() Resting {
 func (s *codexSession) Rest() Resting {
 	s.stateMu.Lock()
 	defer s.stateMu.Unlock()
+	if len(s.terminals) > 0 {
+		return Resting{Why: whyTask}
+	}
 	if s.granted {
 		return Resting{Why: whyGranted}
 	}
@@ -84,11 +89,36 @@ func (s *acpSession) Rest() Resting {
 }
 
 // BackgroundWork is something that the agent started and that runs on after its
-// turn. The agent goes on by itself once it is over.
+// turn. StopID is unique to this occurrence, even if an agent reuses an ID.
 type BackgroundWork struct {
+	StopID  string    `json:"stopId,omitempty"`
 	Name    string    `json:"name,omitempty"`
 	Started time.Time `json:"started"`
 	Endless bool      `json:"endless,omitempty"` // Such as a dev server: nobody waits for its end.
+	itemID  string    // Distinguishes Codex commands that reuse a processId.
+}
+
+// BackgroundStopper asks the originating session to stop just one task.
+// Only the agent's subsequent background events change the list.
+type BackgroundStopper interface {
+	StopBackground(ctx context.Context, stopID string) error
+}
+
+func newBackgroundWork(name string) BackgroundWork {
+	return BackgroundWork{StopID: uuid.NewString(), Name: name, Started: time.Now()}
+}
+
+func backgroundList(tasks map[string]BackgroundWork) []BackgroundWork {
+	return slices.SortedFunc(maps.Values(tasks), func(a, b BackgroundWork) int { return a.Started.Compare(b.Started) })
+}
+
+func taskID(tasks map[string]BackgroundWork, stopID string) string {
+	for id, task := range tasks {
+		if task.StopID == stopID && stopID != "" {
+			return id
+		}
+	}
+	return "" // Finished before the click reached us.
 }
 
 var (
@@ -147,9 +177,12 @@ func (s *claudeSession) followTask(raw []byte) {
 	case "background_tasks_changed":
 		clear(s.tasks)
 		for _, t := range f.Tasks {
+			if t.TaskID == "" {
+				continue
+			}
 			w, known := before[t.TaskID]
 			if !known {
-				w = BackgroundWork{Name: t.Description, Started: time.Now()}
+				w = newBackgroundWork(t.Description)
 			}
 			s.tasks[t.TaskID] = w
 		}
@@ -159,7 +192,7 @@ func (s *claudeSession) followTask(raw []byte) {
 		}
 		w, known := before[f.TaskID]
 		if !known {
-			w = BackgroundWork{Name: f.Description, Started: time.Now()}
+			w = newBackgroundWork(f.Description)
 		}
 		if tool := s.openTools[f.ToolUseID]; tool != nil {
 			w.Endless = endless(tool.Command)
@@ -183,7 +216,7 @@ func (s *claudeSession) followTask(raw []byte) {
 		}
 	}
 	changed := !maps.Equal(before, s.tasks)
-	now := slices.SortedFunc(maps.Values(s.tasks), func(a, b BackgroundWork) int { return a.Started.Compare(b.Started) })
+	now := backgroundList(s.tasks)
 	s.stateMu.Unlock()
 	for _, t := range left {
 		s.settleTool(t, protocol.TurnPhaseDone)

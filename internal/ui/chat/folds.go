@@ -9,6 +9,7 @@ import (
 
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
+	"glitched-nova/internal/ui/theme"
 	"glitched-nova/internal/ui/timeline"
 )
 
@@ -111,19 +112,30 @@ func RunTime(st *state.AppState, threadID string) func() string {
 	}
 }
 
-// BackgroundList draws a line for each thing that the thread's agent waits for,
-// with how long that has run.
-func BackgroundList(st *state.AppState, threadID string, line func(name string, took func() string)) {
+// BackgroundSign distinguishes a held run from a finished turn that left
+// a server running.
+func BackgroundSign(st *state.AppState, threadID string, size float32) {
+	ui.DynamicOn(func() string {
+		st.Track(state.DomainThreads)
+		if th, _ := st.KnownThread(threadID); th != nil && th.Status == protocol.ThreadStatusIdle {
+			return "Background work"
+		}
+		return state.BackgroundTitle
+	}, func(title string) { theme.WaitingSign(title, size) })
+}
+
+// BackgroundList draws each task with its elapsed time and optional stop handle.
+func BackgroundList(st *state.AppState, threadID string, line func(name, stopID string, took func() string)) {
 	now := Clock()
 	ui.DynamicOn(func() string { // Threads come anew, with the same work.
 		var key strings.Builder
 		for _, t := range background(st, threadID) {
-			key.WriteString(t.Name + "\x00" + t.StartedAt.String() + "\x00")
+			key.WriteString(t.StopID + "\x00" + t.Name + "\x00" + t.StartedAt.String() + "\x00")
 		}
 		return key.String()
 	}, func(string) {
 		for _, t := range ui.Untrack(func() []protocol.BackgroundTask { return background(st, threadID) }) {
-			line(cmp.Or(t.Name, "Unnamed task"), func() string { return timeline.FormatElapsed(now().Sub(t.StartedAt)) })
+			line(cmp.Or(t.Name, "Unnamed task"), t.StopID, func() string { return timeline.FormatElapsed(now().Sub(t.StartedAt)) })
 		}
 	})
 }

@@ -498,7 +498,7 @@ func Build(st *state.AppState, threadID string, th *protocol.Thread) []Entry {
 			MessageIdx: -1,
 			Title:      title,
 		})
-	case th.Status == protocol.ThreadStatusBackground:
+	case th.Status == protocol.ThreadStatusBackground || th.Status == protocol.ThreadStatusIdle && len(th.Background) > 0:
 		entries = append(entries, Entry{Key: "background-" + threadID, Kind: KindBackgroundMarker, MessageIdx: -1})
 	}
 

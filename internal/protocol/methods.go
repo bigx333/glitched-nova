@@ -63,6 +63,7 @@ const (
 	MethodThreadCreateSide      = "thread.createSide"
 	MethodThreadChildren        = "thread.children"
 	MethodThreadStop            = "thread.stop"
+	MethodThreadStopBackground  = "thread.stopBackground"
 	MethodThreadCompact         = "thread.compact"
 	MethodThreadAtLimitReset    = "thread.atLimitReset"
 	MethodThreadRegenerateTitle = "thread.regenerateTitle"
@@ -883,6 +884,13 @@ type ThreadChildrenResult struct {
 type ThreadStopParams struct {
 	ThreadID string `json:"threadId"`
 	Teardown bool   `json:"teardown,omitempty"` // false = TurnControl.StopTurn, true = full runtime kill
+}
+
+// ThreadStopBackgroundParams never go to thread.stop: an old daemon
+// would ignore the task and interrupt the entire thread.
+type ThreadStopBackgroundParams struct {
+	ThreadID string `json:"threadId"`
+	StopID   string `json:"stopId"`
 }
 
 // ThreadAtLimitResetParams choose whether a run that ended at a usage limit goes on

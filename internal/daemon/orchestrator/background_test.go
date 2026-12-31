@@ -106,6 +106,7 @@ func runFakeClaudeBackground(dir string) {
 			Message   json.RawMessage `json:"message"`
 			Request   struct {
 				Subtype string `json:"subtype"`
+				TaskID  string `json:"task_id"`
 			} `json:"request"`
 		}
 		if json.Unmarshal(in.Bytes(), &msg) != nil {
@@ -114,6 +115,20 @@ func runFakeClaudeBackground(dir string) {
 		mu.Lock()
 		switch msg.Type {
 		case "control_request":
+			if msg.Request.Subtype == "stop_task" {
+				// Acknowledge the request now. Only the later "drop" cue ends the task.
+				id := msg.Request.TaskID
+				if id == "helper" {
+					write(frame{"type": "control_response", "response": frame{"subtype": "error", "request_id": msg.RequestID, "error": "helper refused"}})
+					break
+				}
+				f, err := os.OpenFile(filepath.Join(dir, "stops"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
+				if err != nil {
+					panic(err)
+				}
+				_, _ = f.WriteString(id + "\n")
+				_ = f.Close()
+			}
 			if msg.Request.Subtype == "interrupt" { // It ends helpers, not commands.
 				write(end("helper", "killed")...)
 			}
@@ -642,4 +657,73 @@ func TestReportKeepsRunsCarriedMeanwhile(t *testing.T) {
 	if got := e.carriedBy("t"); len(got) != 1 || got[0] != "new" {
 		t.Errorf("carried = %v, want only the new one", got)
 	}
+}
+
+func TestStopOneBackgroundTask(t *testing.T) {
+	c := newBackgroundCrew(t, nil)
+	run := c.send("start suite and start server")
+	c.awaitStatus(protocol.ThreadStatusBackground)
+	work := func() []protocol.BackgroundTask { return liveFacts(c.eng, c.id).Background }
+	stops := func() string {
+		raw, _ := os.ReadFile(filepath.Join(c.dir, "stops"))
+		return string(raw)
+	}
+	var server, suite string
+	for _, w := range work() {
+		switch w.Name {
+		case "dev server":
+			server = w.StopID
+		case "full suite":
+			suite = w.StopID
+		}
+	}
+	if server == "" || suite == "" || server == suite {
+		t.Fatalf("want two stoppable tasks, got %+v", work())
+	}
+	stop := func() {
+		t.Helper()
+		if err := c.eng.StopBackground(t.Context(), protocol.ThreadStopBackgroundParams{ThreadID: c.id, StopID: server}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stop()
+	if stops() != "server\n" || len(work()) != 2 {
+		t.Fatalf("before confirmation, stops %q, work %+v", stops(), work())
+	}
+	c.cue("drop server")
+	waitUntil(t, 5*time.Second, func() bool { return len(work()) == 1 }, "stopped server still listed")
+	stop() // Another click was on its way when the server finished.
+	if stops() != "server\n" || work()[0].StopID != suite || c.run(run).Status != protocol.RunStatusWaiting {
+		t.Fatalf("stale stop affected the suite: stops %q, work %+v, run %s", stops(), work(), c.run(run).Status)
+	}
+	c.cue("finish suite")
+	c.awaitStatus(protocol.ThreadStatusIdle)
+}
+
+func TestBackgroundStopRefused(t *testing.T) {
+	c := newBackgroundCrew(t, nil)
+	c.send("start helper")
+	c.awaitStatus(protocol.ThreadStatusBackground)
+	w := liveFacts(c.eng, c.id).Background[0]
+	err := c.eng.StopBackground(t.Context(), protocol.ThreadStopBackgroundParams{ThreadID: c.id, StopID: w.StopID})
+	if err == nil || !strings.Contains(err.Error(), "helper refused") {
+		t.Fatalf("got %v, want the agent's failure", err)
+	}
+	if left := liveFacts(c.eng, c.id).Background; len(left) != 1 || left[0] != w || c.thread().Status != protocol.ThreadStatusBackground {
+		t.Fatalf("refusal changed the work: %+v", left)
+	}
+}
+
+func TestGroupStopRequestsEveryBackgroundTask(t *testing.T) {
+	c := newBackgroundCrew(t, nil)
+	c.send("start server and start suite")
+	c.awaitStatus(protocol.ThreadStatusBackground)
+	if err := c.eng.StopThread(t.Context(), "", protocol.ThreadStopParams{ThreadID: c.id}); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := os.ReadFile(filepath.Join(c.dir, "stops"))
+	if string(raw) != "server\nsuite\n" && string(raw) != "suite\nserver\n" {
+		t.Errorf("group stop sent %q", raw)
+	}
+	c.awaitStatus(protocol.ThreadStatusIdle)
 }
