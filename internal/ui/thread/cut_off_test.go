@@ -68,3 +68,18 @@ func TestChatOffersToContinueAfterARestart(t *testing.T) {
 		t.Errorf("sent %+v", b.sent)
 	}
 }
+
+// A chat that goes on by itself says so, and has no button that would do it twice.
+func TestChatSaysThatItContinuesAfterARestart(t *testing.T) {
+	st := state.NewAppState(&mockBackend{})
+	st.UpsertThread(protocol.Thread{ID: "t", Title: "Work", Status: protocol.ThreadStatusIdle, LastRunStatus: protocol.RunStatusAborted, ContinuesSoon: true})
+	tt := ui.NewTester(func() {
+		theme.ApplyTheme(true, s.Color{})
+		thread.ChatView(st, "t")
+	}, 700, 500)
+	defer tt.Close()
+	tt.Frame()
+	if !tt.HasText("The hub restarted while the agent was working. This chat continues soon.") || tt.HasText(chat.Continue) {
+		t.Errorf("texts=%q", tt.Texts())
+	}
+}

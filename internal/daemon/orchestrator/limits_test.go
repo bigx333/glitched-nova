@@ -718,3 +718,17 @@ func (r *changingRouter) SessionRouting(ctx context.Context, providerID, threadI
 	}
 	return env, args, signature, pool
 }
+
+// Only a restart is too long ago after 12 hours: a limit can take longer to reset.
+func TestLimitedRunIsNeverTooOld(t *testing.T) {
+	r := newLimitRig(t)
+	r.hit()
+	if _, err := r.st.WriteTx(t.Context(), []sqlite.Statement{{SQL: `UPDATE runs SET completed_at = ? WHERE thread_id = ?`, Args: []any{time.Now().Add(-5 * 24 * time.Hour).UnixNano(), r.th.ID}}}); err != nil {
+		t.Fatal(err)
+	}
+	if l := r.thread().LastRunLimit; l == nil || l.Then != protocol.LimitContinues {
+		t.Fatalf("it won't go on: %+v", l)
+	}
+	r.pass()
+	r.goesOn("it doesn't go on once the limit has reset")
+}

@@ -221,6 +221,8 @@ type Shell struct {
 	newCaptainTitleSig *ui.Signal[string]
 	clarifyOtherSigs   map[string]*ui.Signal[string]
 	envDraftSigs       map[string]*ui.Signal[string]
+	secretCards        map[string]protocol.RuntimeRequest // with a secret question, that the open chat has shown
+	secretChat         int                                // counts the chats that were drawn
 	swipeOffsetSigs    map[string]*ui.Signal[ui.Point]
 
 	modelSheetSig      *ui.Signal[bool]
@@ -349,6 +351,9 @@ func (s *Shell) ensureMaps() {
 	}
 	if s.clarifyOtherSigs == nil {
 		s.clarifyOtherSigs = make(map[string]*ui.Signal[string])
+	}
+	if s.secretCards == nil {
+		s.secretCards = make(map[string]protocol.RuntimeRequest)
 	}
 	if s.envDraftSigs == nil {
 		s.envDraftSigs = make(map[string]*ui.Signal[string])
