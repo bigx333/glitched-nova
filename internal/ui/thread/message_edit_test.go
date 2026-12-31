@@ -21,10 +21,14 @@ import (
 type editHub struct {
 	state.BaseBackend
 	texts  []string
-	answer error
+	answer  error
+	preview protocol.ThreadRollbackPreview
 }
 
-func (h *editHub) Call(_ context.Context, method string, params, _ any) error {
+func (h *editHub) Call(_ context.Context, method string, params, result any) error {
+	if out, ok := result.(*protocol.ThreadRollbackPreview); ok {
+		*out = h.preview
+	}
 	if method != protocol.MethodMessageEdit {
 		return nil
 	}
@@ -32,8 +36,8 @@ func (h *editHub) Call(_ context.Context, method string, params, _ any) error {
 	return h.answer
 }
 
-// Two panes of a thread share one draft and one save of a message, and one of
-// them has the editor. What the hub refuses is there again to edit.
+// A message is edited in the message box, in all panes of its thread. What the hub
+// refuses stays there, and the thread's own draft comes back in the end.
 func TestEditingAMessageInTwoPanes(t *testing.T) {
 	const tid = "th-edit"
 	hub := &editHub{answer: errors.New("no")}
@@ -78,76 +82,78 @@ func TestEditingAMessageInTwoPanes(t *testing.T) {
 		tt.ClickAt(ui.Point{X: b.X + b.W/2, Y: b.Y + b.H/2})
 		settle()
 	}
+	box := func() string {
+		if st.EditedMessage(tid) != "" {
+			return "Message"
+		}
+		return draftPrompt
+	}
 	write := func(text string) {
 		t.Helper()
-		click("Edit message", 0)
+		click(box(), 0)
 		tt.Key(ui.Cmd, ui.KeyA)
 		tt.Type(text)
 		settle()
 	}
-	shows := func(when, want string, n int) {
+	shows := func(when, want string, edits bool) {
 		t.Helper()
-		all := named("Edit message")
-		if len(all) != n {
-			t.Fatalf("%s: %d editors, want %d", when, len(all), n)
+		if got := st.Draft(st.DraftChat(tid)).Text; got != want || (st.EditedMessage(tid) != "") != edits {
+			t.Fatalf("%s: the draft is %q, want %q; edits %q", when, got, want, st.EditedMessage(tid))
 		}
-		if got := st.MessageEdits(tid).Draft("u1").Text.Peek(); got != want {
-			t.Fatalf("%s: the draft is %q, want %q", when, got, want)
+		for i, b := range named(box()) {
+			if b.Value != want {
+				t.Fatalf("%s: message box %d has %q, want %q", when, i, b.Value, want)
+			}
+		}
+		if n := len(named("Cancel edit")); (n > 0) != edits {
+			t.Fatalf("%s: %d edits can be cancelled", when, n)
 		}
 	}
 	settle()
 
+	write("My own")
+	panes.Set(1)
+	settle()
 	click("Edit", 0)
-	shows("after Edit in the left pane", "First", 1)
-	write("Second")
-	click("Edit", 0) // of the right pane
-	shows("after Edit in the right pane", "Second", 1)
-	write("Third")
-	click("Save & Branch", 0)
-	shows("after the refusal", "Third", 0)
-	if got := st.ActiveMessages[tid][0].Text; got != "First" || !slices.Equal(hub.texts, []string{"Third"}) {
+	shows("after Edit", "First", true)
+	tt.Type("!") // The cursor is at its end.
+	settle()
+	shows("after typing", "First!", true)
+	click("Send edited message", 0)
+	shows("after the refusal", "First!", true)
+	if got := st.ActiveMessages[tid][0].Text; got != "First" || !slices.Equal(hub.texts, []string{"First!"}) {
 		t.Fatalf("the message is %q; the hub got %q", got, hub.texts)
 	}
 
-	click("Edit", 1)
 	panes.Set(0) // The thread closes.
 	settle()
 	panes.Set(2)
 	settle()
-	shows("opened again", "Third", 0)
-	click("Edit", 1)
-	shows("after Edit", "Third", 1)
+	shows("opened again", "First!", true)
 	var refuse func(error)
-	chat.SaveDraft(st, func(_ time.Duration, _ func(context.Context) error, done func(error)) { refuse = done }, tid, "u1")
+	run := func(_ time.Duration, work func(context.Context) error, done func(error)) {
+		refuse = func(err error) { _ = work; done(err) }
+	}
+	chat.SendEdit(st, run, tid, state.ComposerDraft{Text: "First!"}, "First!")
 	settle()
-	if save := named("Save & Branch"); len(save) != 1 || !save[0].Disabled {
-		t.Fatalf("a second save is offered: %+v", save)
+	if send := named("Send edited message"); len(send) != 2 || !send[0].Disabled {
+		t.Fatalf("a second send is offered: %+v", send)
 	}
 	refuse(errors.New("no"))
 	settle()
 	hub.answer = nil
-	click("Save & Branch", 0)
-	if len(hub.texts) != 2 {
+	click("Send edited message", 0)
+	shows("after the hub took it", "My own", false)
+	if len(hub.texts) != 2 || st.ActiveMessages[tid][0].Text != "First!" {
 		t.Fatalf("the hub got %q", hub.texts)
 	}
 	click("Edit", 0)
-	shows("after the hub took it", "Third", 1)
 	write("Dropped")
-	click("Cancel", 0)
+	click("Cancel edit", 0)
+	shows("after Cancel", "My own", false)
 	click("Edit", 0)
-	shows("after Cancel", "Third", 1)
 	write(" ")
-	if save := named("Save & Branch"); len(save) != 1 || !save[0].Disabled {
-		t.Fatalf("an empty message can be saved: %+v", save)
+	if send := named("Send edited message"); len(send) != 2 || !send[0].Disabled {
+		t.Fatalf("an empty message can be sent: %+v", send)
 	}
-
-	// The app may learn only now which hub it is on, with the thread on screen.
-	write("Of hub a")
-	st.ApplyHubProfiles([]state.HubProfileView{{ID: "b"}}, "b")
-	settle()
-	if n := len(named("Edit message")); n != 0 {
-		t.Fatalf("%d editors are still open on another hub", n)
-	}
-	click("Edit", 0)
-	shows("on another hub", "Third", 1)
 }

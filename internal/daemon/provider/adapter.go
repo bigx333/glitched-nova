@@ -275,6 +275,9 @@ const (
 // the hub's rules for Claude Code.
 const HubRulesUnknown = "The hub's rules aren't fully known yet\n\nThis sandbox hasn't heard from the hub everything that Claude Code may not do, or has to ask for first. Until it does, some of those rules may not hold here."
 
+// HubRulesOff is the notice that Claude Code accepts only managed permission rules.
+const HubRulesOff = "The hub's rules don't apply here\n\nYour organisation's policy stops Claude Code from using the hub's rules about what to block and when to ask you first."
+
 // FullAccessOff is the notice that Claude Code doesn't give full access. Its first
 // line has to fit on a phone.
 const FullAccessOff = "Full access is turned off\n\nThe Claude Code settings don't allow it, so Claude asks before it changes something."

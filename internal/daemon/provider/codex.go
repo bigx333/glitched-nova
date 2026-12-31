@@ -42,6 +42,7 @@ type CodexAdapter struct {
 	cfg CodexConfig
 
 	rateLimits rateLimitTracker[*codexSession]
+	nativePlan atomic.Bool // last app-server that was asked for collaboration modes
 
 	mu           sync.RWMutex
 	cachedModels []protocol.ModelInfo
@@ -84,7 +85,7 @@ func (a *CodexAdapter) Capabilities() protocol.ProviderCapabilities {
 			string(protocol.EffortXHigh),
 			string(protocol.EffortMax),
 		},
-		NativePlanMode:    false,
+		NativePlanMode:    a.nativePlan.Load(),
 		PromptSuggestions: true,
 		SteerAttachments:  true,
 	}
@@ -1038,19 +1039,19 @@ type codexSession struct {
 	activeMessageID   string
 	turnStartedEmit   string
 	turnSeq           uint64
+	plan              codexPlanMode
 	// usageTotal is the last thread-cumulative tokenUsage.total seen;
-	// runUsage sums the per-response deltas of Codex turn usageTurnID.
+	// runUsage sums the deltas across every Codex turn in this run.
 	usageTotal        *protocol.TokenUsage
 	contextTokens     int64 // in the context, as last told
 	compacting        bool
 	compactingFrom    int64 // contextTokens as a compaction began
 	compactedTo       int64 // what Codex counts in the context since then
 	compactItems      bool  // Compactions come as items, and then maybe once more in the older way.
-	usageTurnID       string
 	runUsage          protocol.TokenUsage
 	sampleCancel      context.CancelFunc
 	closed            bool
-	granted           bool // Something was allowed for the session, which only Codex knows.
+	granted           bool   // Something was allowed for the session, which only Codex knows.
 	tellInstructions  string // goes with the next message, as Codex didn't take it by itself
 	untold            bool   // The next turn brings the conversation its instructions.
 	serverRequests    map[string]*codexPendingRequest
@@ -1403,7 +1404,9 @@ func (s *codexSession) handshake(ctx context.Context) error {
 		resolvedCwd = s.req.Cwd
 	}
 
+	plan := s.negotiatePlanMode(ctx, resolvedModel, resolvedCwd)
 	s.stateMu.Lock()
+	s.plan = plan
 	s.providerSessionID = sid
 	s.stateMu.Unlock()
 
@@ -1544,6 +1547,10 @@ type codexWireModel struct {
 }
 
 func (s *codexSession) SendTurn(ctx context.Context, input TurnInput) error {
+	return s.sendTurn(ctx, input, "")
+}
+
+func (s *codexSession) sendTurn(ctx context.Context, input TurnInput, after protocol.PermissionMode) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -1568,17 +1575,42 @@ func (s *codexSession) SendTurn(ctx context.Context, input TurnInput) error {
 		runID = s.req.RunID
 	}
 	threadID := s.providerSessionID
+	if s.plan.waiting != "" && after == "" {
+		s.stateMu.Unlock()
+		return ErrTurnInProgress
+	}
+	if after != "" && s.ctrl.StopRequested() {
+		s.stateMu.Unlock()
+		return ErrTurnStopped
+	}
 	s.turnSeq++
+	seq := s.turnSeq
 	s.activeRunID = runID
 	s.activeTurnID = turnID
 	s.activeMessageID = msgID
-	s.usageTurnID = ""
-	s.runUsage = protocol.TokenUsage{}
+	if after == "" {
+		s.runUsage = protocol.TokenUsage{}
+	}
 	s.turnStartedEmit = ""
+	s.plan.waiting, s.plan.proposals = "", nil
+	planning := s.plan.model != "" && !input.Compact
+	if planning {
+		s.plan.next = TurnInput{
+			RunID: runID, MessageID: msgID,
+			Model:  cmp.Or(normalizeWireModel(input.Model), s.plan.model),
+			Effort: cmp.Or(input.Effort, s.req.Effort), Speed: input.Speed,
+		}
+	}
+	plan := s.plan
+	if after != "" && after != protocol.PermissionPlan {
+		s.plan = codexPlanMode{}
+	}
 	tell, untold := s.tellInstructions, s.untold && !input.Compact
 	s.stateMu.Unlock()
 
-	s.ctrl.BeginTurn(turnID)
+	if after == "" {
+		s.ctrl.BeginTurn(turnID)
+	}
 
 	params := map[string]any{
 		"threadId":    threadID,
@@ -1601,16 +1633,34 @@ func (s *codexSession) SendTurn(ctx context.Context, input TurnInput) error {
 		params["serviceTier"] = string(protocol.ModelSpeedUltrafast)
 	}
 
+	var res json.RawMessage
+	var err error
 	method := "turn/start"
 	if input.Compact {
 		method, params = "thread/compact/start", map[string]any{"threadId": threadID}
+	} else if planning {
+		err = s.configurePlan(ctx, plan, params, after)
 	}
-	res, err := s.call(ctx, method, params)
+	if err == nil {
+		res, err = s.call(ctx, method, params)
+	}
+	if planning && after == "" && codexModeRefused(err) {
+		s.stateMu.Lock()
+		s.plan = codexPlanMode{}
+		s.stateMu.Unlock()
+		s.adapter.nativePlan.Store(false)
+		delete(params, "collaborationMode")
+		res, err = s.call(ctx, method, params)
+	}
 	if err != nil {
 		s.stateMu.Lock()
-		s.activeTurnID = ""
+		if after != "" {
+			s.plan = plan
+		} else {
+			s.activeTurnID = ""
+			s.ctrl.EndTurn()
+		}
 		s.stateMu.Unlock()
-		s.ctrl.EndTurn()
 		return fmt.Errorf("codex %s: %w", method, err)
 	}
 	if untold {
@@ -1631,14 +1681,16 @@ func (s *codexSession) SendTurn(ctx context.Context, input TurnInput) error {
 		turnID = startResp.Turn.ID
 	} else if startResp.TurnID != "" {
 		turnID = startResp.TurnID
+	} else if after != "" {
+		return errors.New("codex turn/start: no turn id after plan answer")
 	}
 
 	shouldEmit := false
 	s.stateMu.Lock()
 	// A fast provider can emit turn/completed before the turn/start response is
-	// processed. handleTurnCompleted clears activeTurnID in that case; never
-	// resurrect it here, or the completion-time prompt sample is discarded as stale.
-	turnAlreadyCompleted := s.activeTurnID == ""
+	// processed. Don't resurrect a completed turn or overwrite the turn
+	// that an answer to its plan has already started.
+	turnAlreadyCompleted := s.activeTurnID == "" || s.turnSeq != seq || s.plan.waiting != ""
 	if !turnAlreadyCompleted {
 		s.activeTurnID = turnID
 		if s.turnStartedEmit != turnID {
@@ -1697,23 +1749,32 @@ func (s *codexSession) Steer(ctx context.Context, steerID, text string, attachme
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	// Record in at-least-once steer ledger BEFORE RPC dispatch.
+	s.stateMu.Lock()
+	threadID, turnID := s.providerSessionID, s.activeTurnID
+	waiting := s.plan.waiting != ""
+	s.stateMu.Unlock()
+	if waiting || turnID == "" {
+		return ErrTurnStopped
+	}
 	entry := s.ctrl.RecordSteer(steerID, text, attachments)
 
-	s.stateMu.Lock()
-	threadID := s.providerSessionID
-	turnID := s.activeTurnID
-	s.stateMu.Unlock()
-
 	params := map[string]any{
-		"threadId": threadID,
-		"input":    buildCodexUserInputs(text, entry.Attachments),
-	}
-	if turnID != "" {
-		params["expectedTurnId"] = turnID
+		"threadId":       threadID,
+		"input":          buildCodexUserInputs(text, entry.Attachments),
+		"expectedTurnId": turnID,
 	}
 
 	if _, err := s.call(ctx, "turn/steer", params); err != nil {
+		// The rejection can arrive on either side of turn/completed.
+		// Leave the ledger entry for the orchestrator to queue exactly once.
+		if rpc, ok := errors.AsType[*codexRPCError](err); ok {
+			s.stateMu.Lock()
+			ended := s.plan.waiting != "" || s.activeTurnID != turnID
+			s.stateMu.Unlock()
+			if ended || strings.Contains(rpc.Message, "no active turn") {
+				return ErrTurnStopped
+			}
+		}
 		return fmt.Errorf("codex turn/steer: %w", err)
 	}
 
@@ -1739,15 +1800,23 @@ func (s *codexSession) StopTurn(ctx context.Context) error {
 	s.stateMu.Lock()
 	threadID := s.providerSessionID
 	turnID := s.activeTurnID
+	if s.plan.waiting != "" {
+		id := s.plan.waiting
+		pending := s.serverRequests[id]
+		delete(s.serverRequests, id)
+		s.plan.waiting = ""
+		s.stateMu.Unlock()
+		if pending != nil {
+			s.emit(canceledRequestEvent(pending.Request))
+			s.finishPlan("interrupted", nil)
+		}
+		return nil
+	}
 	s.stateMu.Unlock()
-
-	params := map[string]any{
-		"threadId": threadID,
+	if turnID == "" {
+		return nil
 	}
-	if turnID != "" {
-		params["turnId"] = turnID
-	}
-	_, err := s.call(ctx, "turn/interrupt", params)
+	_, err := s.call(ctx, "turn/interrupt", map[string]any{"threadId": threadID, "turnId": turnID})
 	if err != nil {
 		return fmt.Errorf("codex turn/interrupt: %w", err)
 	}
@@ -1762,6 +1831,11 @@ func (s *codexSession) RespondRequest(ctx context.Context, reqID string, resolut
 	pending, ok := s.serverRequests[reqID]
 	if ok {
 		delete(s.serverRequests, reqID)
+		if reqID == s.plan.waiting {
+			input := s.plan.next
+			s.stateMu.Unlock()
+			return s.answerPlan(ctx, input, pending.Request, resolution)
+		}
 	}
 	s.stateMu.Unlock()
 	if !ok {
@@ -1925,7 +1999,7 @@ func (s *codexSession) Close() error {
 	return s.closeInternal(true)
 }
 
-func (s *codexSession) closeInternal(killGroup bool) error {
+func (s *codexSession) closeInput() {
 	s.stateMu.Lock()
 	alreadyClosed := s.closed
 	s.closed = true
@@ -1940,7 +2014,10 @@ func (s *codexSession) closeInternal(killGroup bool) error {
 	if !alreadyClosed {
 		_ = s.stdin.Close() // Without writeMu: it ends a write to an agent that reads no more.
 	}
+}
 
+func (s *codexSession) closeInternal(killGroup bool) error {
+	s.closeInput()
 	if killGroup {
 		_ = s.ctrl.KillProcessGroup()
 	}
@@ -2758,7 +2835,7 @@ func (s *codexSession) handleItemStarted(params json.RawMessage, rawLine []byte)
 		s.emit(AgentEvent{Kind: EventCompacting})
 		return
 	}
-	if it.Type == "agentMessage" || it.Type == "userMessage" || it.Type == "reasoning" {
+	if it.Type == "agentMessage" || it.Type == "userMessage" || it.Type == "reasoning" || it.Type == "plan" {
 		return
 	}
 
@@ -2795,13 +2872,32 @@ func (s *codexSession) handleItemStarted(params json.RawMessage, rawLine []byte)
 
 func (s *codexSession) handleItemCompleted(params json.RawMessage, rawLine []byte) {
 	var wrapper struct {
-		Item codexItemPayload `json:"item"`
+		TurnID string           `json:"turnId"`
+		Item   codexItemPayload `json:"item"`
 	}
 	if err := json.Unmarshal(params, &wrapper); err != nil {
 		return
 	}
 	it := wrapper.Item
 	if it.ID == "" {
+		return
+	}
+
+	if it.Type == "plan" {
+		// Keep the last finished proposal of each turn. Items can arrive
+		// before the turn/start reply or late from an earlier turn.
+		text := strings.TrimSpace(it.Text)
+		if wrapper.TurnID == "" || text == "" {
+			return
+		}
+		s.stateMu.Lock()
+		if p := &s.plan; p.model != "" && p.waiting == "" && s.activeTurnID != "" {
+			if p.proposals == nil {
+				p.proposals = make(map[string]codexProposal)
+			}
+			p.proposals[wrapper.TurnID] = codexProposal{itemID: it.ID, text: text}
+		}
+		s.stateMu.Unlock()
 		return
 	}
 
@@ -3019,10 +3115,6 @@ func (s *codexSession) handleUsageNotification(params json.RawMessage, rawLine [
 			turnID = ""
 		}
 		if turnID != "" {
-			if turnID != s.usageTurnID {
-				s.usageTurnID = turnID
-				s.runUsage = protocol.TokenUsage{}
-			}
 			s.runUsage = addTokenUsage(s.runUsage, delta)
 		}
 		runUsage = s.runUsage
@@ -3094,16 +3186,19 @@ func (s *codexSession) handleTurnCompleted(params json.RawMessage, rawLine []byt
 	nativeThreadID := s.providerSessionID
 	runID := s.activeRunID
 	turnSeq := s.turnSeq
-	s.activeRunID = ""
-	s.activeTurnID = ""
+	if s.plan.waiting != "" || (s.plan.model != "" && s.turnStartedEmit != "" && turnID != s.turnStartedEmit) {
+		s.stateMu.Unlock()
+		return
+	}
+	status := cmp.Or(p.Turn.Status, p.Status)
+	proposal := s.askPlanLocked(turnID, status)
+	if proposal == nil {
+		s.activeRunID = ""
+		s.activeTurnID = ""
+	}
 	openItems := s.openItems
 	s.openItems = make(map[string]*codexOpenItem)
 	s.stateMu.Unlock()
-
-	status := p.Turn.Status
-	if status == "" {
-		status = p.Status
-	}
 
 	for _, it := range openItems {
 		phase := protocol.TurnPhaseDone
@@ -3122,6 +3217,11 @@ func (s *codexSession) handleTurnCompleted(params json.RawMessage, rawLine []byt
 				DurationMs: time.Since(it.StartedAt).Milliseconds(),
 			},
 		})
+	}
+
+	if proposal != nil {
+		s.emit(AgentEvent{Kind: EventRuntimeRequest, RunID: runID, RuntimeRequest: &RuntimeRequestEvent{Request: *proposal}})
+		return
 	}
 
 	outcome := "settled"
