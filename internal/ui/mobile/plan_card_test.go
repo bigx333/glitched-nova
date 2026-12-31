@@ -2,8 +2,11 @@ package mobile
 
 import (
 	"encoding/json"
+	"fmt"
 	"testing"
 	"time"
+
+	"github.com/egoist/mygo/ui"
 
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/chat"
@@ -70,5 +73,38 @@ func TestPhoneChatStartedInPlanModeNamesTheAccessBefore(t *testing.T) {
 	}
 	if th := got[0].(protocol.LaunchStartParams).Thread; th.PermissionMode != protocol.PermissionPlan || th.AccessBeforePlan != mine {
 		t.Errorf("it starts with %q, before %q", th.PermissionMode, th.AccessBeforePlan)
+	}
+}
+
+// On a small phone with the keyboard open, the button of a long plan is a scroll
+// away.
+func TestPhoneLongPlanInALowWindow(t *testing.T) {
+	plan := "## Wrap long lines"
+	for i := range 80 {
+		plan += fmt.Sprintf("\n\nPart %d of the plan has a paragraph of its own.", i)
+	}
+	for name, inChat := range map[string]bool{"in the chat": true, "above the composer": false} {
+		st := seededAppState(&mockMobileBackend{}, &mockMobileHubs{})
+		st.Sound.SetMuted(true)
+		meta, _ := json.Marshal(protocol.PlanCall{Plan: plan})
+		st.UpsertThread(protocol.Thread{ID: "t", Title: "Plan it", Status: protocol.ThreadStatusWaiting, PermissionMode: protocol.PermissionPlan, CreatedAt: time.Now(), UpdatedAt: time.Now()})
+		if inChat {
+			st.ActiveTurnItems["t"] = []protocol.TurnItem{{ID: "item-plan", ThreadID: "t", ToolCallID: "call-plan", Kind: protocol.TurnItemToolCall, Phase: protocol.TurnPhaseRunning, ToolName: protocol.ToolExitPlan, Meta: meta, CreatedAt: time.Now()}}
+		}
+		st.ActiveRequests["t"] = []protocol.RuntimeRequest{{ID: "req-plan", ThreadID: "t", ToolCallID: "call-plan", Kind: protocol.RequestKindPermission, Status: protocol.RequestStatusPending, Title: "Approve plan", ToolName: protocol.ToolExitPlan, Description: plan, RawInput: true}}
+		s := NewShell()
+		s.openThread(st, "t")
+		tt := ui.NewTester(func() { RootView(st, s) }, 320, 568)
+		t.Cleanup(tt.Close)
+		tt.SetInsets(20, 0, 216, 0)
+		advanceFrames(tt, time.Second)
+		for _, dy := range []float32{-100000, 100000} { // to the top and back to the end
+			tt.Scroll(ui.Point{X: 160, Y: 130}, 0, dy)
+			advanceFrames(tt, time.Second)
+		}
+		r, ok := tt.Find(chat.PlanCarryOut)
+		if !ok || r.Y < 20 || r.Y+r.H > 568-216 {
+			t.Errorf("%s: the button is at %+v, %v", name, r, ok)
+		}
 	}
 }
