@@ -226,6 +226,11 @@ func TestAgentsStartWithoutSettingsOfTheHub(t *testing.T) {
 			if got := b.turn(t, b.claude, b.thread(t, provider.ClaudeDriverID), b.here); got != "" || time.Since(started) > 20*time.Second {
 				t.Errorf("Claude Code starts with %q after %s", got, time.Since(started))
 			}
+			// The hub's user may have turned off what costs something.
+			n := b.box.AgentSettings(t.Context(), provider.ClaudeDriverID, "opus").Nova
+			if off := n != nil && n.WrittenTitles != nil && !*n.WrittenTitles; !off {
+				t.Error("written titles are on")
+			}
 		})
 	}
 }

@@ -142,7 +142,10 @@ func (e *Engine) askOnce(ctx context.Context, adapter provider.ProviderAdapter, 
 	}
 	defer func() { _ = os.RemoveAll(dir) }()
 
-	env, _ := e.store.ResolveEnvVars(ctx, thread.ProjectID, thread.ID)
+	env, err := e.store.PlainEnvVars(ctx, thread.ProjectID, thread.ID)
+	if err != nil {
+		return "", err
+	}
 	if e.vault != nil { // As for the thread's own agent, but without a way to the secrets.
 		_ = e.vault.SeedThread(thread.ID, thread.ProjectID)
 		for k := range e.vault.RedactValues(thread.ID) {

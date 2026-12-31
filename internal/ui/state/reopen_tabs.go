@@ -81,13 +81,22 @@ func (s *AppState) ReopenedUnlisted() []string {
 }
 
 // AwaitsReopened reports whether the thread is of a reopened tab and nothing is
-// known about it yet.
+// known about it yet, before StopAwaitingReopened.
 func (s *AppState) AwaitsReopened(id string) bool {
-	if !slices.Contains(s.reopened, id) {
+	if s.reopenedLate || !slices.Contains(s.reopened, id) {
 		return false
 	}
 	_, known := s.KnownThread(id)
 	return !known
+}
+
+// StopAwaitingReopened is for a hub that takes long or is away: the chats then show
+// the messages that this computer keeps. The hub is still asked once it answers.
+func (s *AppState) StopAwaitingReopened() {
+	if len(s.reopened) > 0 {
+		s.reopenedLate = true
+		s.Touch(DomainThreads)
+	}
 }
 
 // ReopenedNoAnswer is for one of the ReopenedUnlisted that the hub couldn't tell

@@ -1809,9 +1809,7 @@ func (b *clientBackend) Hydrate(ctx context.Context, st *state.AppState) error {
 			st.ShowCaptains(snap.captains)
 			st.UnrecordedCaptains = snap.unrecorded
 		}
-		if snap.hasThreads {
-			b.askReopened(ctx, st, cli)
-		}
+		b.askReopened(ctx, st, cli)
 		if snap.hasStates {
 			st.SetIssueStates(snap.issueStates)
 		}

@@ -1235,6 +1235,32 @@ func (s *codexSession) hubConfig(ctx context.Context) map[string]any {
 	return config
 }
 
+// questionConfig turns off what a question could act with beside the shell, which
+// the sandbox holds: the user's MCP servers, apps, plugins and web search.
+func (s *codexSession) questionConfig(ctx context.Context) (map[string]any, error) {
+	res, err := s.call(ctx, "config/read", map[string]any{"includeLayers": false, "cwd": s.req.Cwd})
+	if err != nil {
+		return nil, fmt.Errorf("codex config/read: %w", err)
+	}
+	var read struct {
+		Config *struct {
+			Servers map[string]any `json:"mcp_servers"`
+		} `json:"config"`
+	}
+	if err := json.Unmarshal(res, &read); err != nil || read.Config == nil {
+		return nil, errors.New("codex config/read: no config")
+	}
+	servers := make(map[string]any)
+	for name := range read.Config.Servers {
+		servers[name] = map[string]any{"enabled": false}
+	}
+	return map[string]any{
+		"mcp_servers": servers,
+		"features":    map[string]any{"apps": false, "plugins": false},
+		"web_search":  "disabled",
+	}, nil
+}
+
 func (s *codexSession) handshake(ctx context.Context) error {
 	_, err := s.call(ctx, "initialize", map[string]any{
 		"clientInfo": map[string]any{
@@ -1280,7 +1306,14 @@ func (s *codexSession) handshake(ctx context.Context) error {
 
 	var res json.RawMessage
 	resumed := false
-	config := s.hubConfig(ctx)
+	var config map[string]any
+	if s.req.OneQuestion {
+		if config, err = s.questionConfig(ctx); err != nil {
+			return err
+		}
+	} else {
+		config = s.hubConfig(ctx)
+	}
 	if sid := strings.TrimSpace(s.req.ProviderSessionID); sid != "" {
 		resumed = true
 		params := map[string]any{
@@ -2312,6 +2345,9 @@ func (s *codexSession) openThread(ctx context.Context, method string, params, hu
 		both := maps.Clone(hub)
 		maps.Copy(both, plan)
 		configs = []map[string]any{both, plan, hub, nil}
+	}
+	if s.req.OneQuestion {
+		configs = []map[string]any{hub} // Not without: it is what keeps tools away.
 	}
 	var res json.RawMessage
 	var err error

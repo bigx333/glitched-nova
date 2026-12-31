@@ -77,7 +77,11 @@ func (s *Server) agentSettings(ctx context.Context, driverID, model string) prov
 	var reply hubReply
 	var news provider.AgentSettings
 	if err != nil || status != http.StatusOK || json.Unmarshal(raw, &reply) != nil || reply.Error != nil || json.Unmarshal(reply.Result, &news) != nil {
-		return s.fromHub.current()
+		last := s.fromHub.current()
+		if last.Nova == nil { // The user may have turned off what costs something.
+			last.Nova = &provider.NovaChoices{WrittenTitles: new(false)}
+		}
+		return last
 	}
 	s.fromHub.mu.Lock()
 	defer s.fromHub.mu.Unlock()

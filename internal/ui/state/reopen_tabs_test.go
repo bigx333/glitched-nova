@@ -59,6 +59,10 @@ func TestTabsReopen(t *testing.T) {
 	if s.AwaitsReopened("a") || !s.AwaitsReopened("b") || !s.AwaitsReopened("c") || s.AwaitsReopened("d") {
 		t.Fatal("wrong threads awaited")
 	}
+	s.StopAwaitingReopened() // The hub is slow.
+	if s.AwaitsReopened("b") || !slices.Equal(s.ReopenedUnlisted(), []string{"c", "b"}) {
+		t.Fatal("the pages still wait, or the hub isn't asked any more")
+	}
 	s.ReopenedIs(protocol.Thread{ID: "c", Title: "C renamed", Archived: true})
 	s.RemoveThread("b")
 	if got, front := tabNames(s); !slices.Equal(got, []string{"C renamed", "A", "New thread", "Issues"}) || front != "New thread" {

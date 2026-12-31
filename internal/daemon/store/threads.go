@@ -112,7 +112,7 @@ func (s *Store) createThread(ctx context.Context, p protocol.ThreadCreateParams,
 				)`,
 				Args: []any{
 					id, code, string(kind), nullString(p.ProjectID), nullString(p.ParentThreadID), nullString(p.CaptainID),
-					title, boolToInt(p.Title != "" && !strings.EqualFold(title, "New Thread")), captainMetaJSON, nullString(p.FolderID),
+					title, boolToInt(p.Title != "" && title != "New Thread"), captainMetaJSON, nullString(p.FolderID),
 					string(protocol.ThreadStatusIdle), p.ProviderID, p.ModelID,
 					string(p.Effort), string(p.PermissionMode), p.WorktreePath, p.WorktreeMode, p.BaseBranch,
 					nowNS, nowNS, strings.TrimSpace(p.HostID),

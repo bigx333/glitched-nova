@@ -542,6 +542,7 @@ func runGUI(args []string) error {
 			hubMgr.LoadInitialProfiles()
 			if keepTabs {
 				shell.ReopenTabs(st)
+				time.AfterFunc(5*time.Second, func() { st.Dispatch(st.StopAwaitingReopened) })
 			}
 		}
 
