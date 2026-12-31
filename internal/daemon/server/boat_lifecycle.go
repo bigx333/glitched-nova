@@ -277,7 +277,7 @@ func (s *Server) findOldNovads(ctx context.Context, _ time.Time) {
 			return nil
 		})
 		if err != nil {
-			slog.Warn("look at the setup of a sandbox", "host", h.ID, "err", withoutURLSecrets(err.Error()))
+			slog.Warn("look at the setup of a sandbox", "host", h.ID, "err", client.WithoutURLSecrets(err.Error()))
 		}
 	})
 }
