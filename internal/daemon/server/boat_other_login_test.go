@@ -910,8 +910,9 @@ func (h *loginHub) threadHints(id string) func(want ...string) {
 		h.t.Fatal(err)
 	}
 	h.t.Cleanup(func() { _ = events.Cancel() })
-	for h.hub.Engine().Hub().SubscriberCount() == 0 && h.ctx.Err() == nil {
-		time.Sleep(10 * time.Millisecond)
+	// The next RPC on this connection waits for the stream's high-water mark.
+	if _, err := h.cli.DaemonInfo(h.ctx); err != nil {
+		h.t.Fatal(err)
 	}
 	return func(want ...string) {
 		h.t.Helper()
