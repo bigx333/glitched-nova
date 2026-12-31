@@ -504,7 +504,7 @@ func (s *Server) handleHostRPC(ctx context.Context, req protocol.Request) (any, 
 		if err != nil {
 			return nil, err
 		}
-		h, err := s.hosts.Connect(ctx, p.ID)
+		h, err := s.connectAwake(ctx, p.ID, s.runsOnBoat(ctx, p.ID) != nil)
 		if err != nil {
 			return nil, err
 		}

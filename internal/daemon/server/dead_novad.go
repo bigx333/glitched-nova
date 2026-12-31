@@ -397,3 +397,51 @@ func (s *Server) saveNovadAddress(ctx context.Context, h protocol.Host, ep sandb
 	}
 	return err
 }
+
+// notAnsweringError is what the user gets for a Boat machine whose novad gave no answer.
+type notAnsweringError struct {
+	error
+	name string
+}
+
+func (e *notAnsweringError) Unwrap() error { return e.error }
+func (e *notAnsweringError) Error() string {
+	return fmt.Sprintf("Nova on %s isn't answering. The hub looks at it, and starts it again if it has ended. Try again in a moment.", e.name)
+}
+
+// runsOnBoat returns the record of a Boat machine that runs, as far as the hub knows.
+func (s *Server) runsOnBoat(ctx context.Context, hostID string) *protocol.Host {
+	h, err := s.store.GetHost(ctx, hostID)
+	if err != nil || !h.Enabled || h.Sandbox == nil || h.Sandbox.ProviderID != protocol.SandboxProviderBoat ||
+		h.Sandbox.SandboxState != sandbox.StateRunning || h.Status == protocol.HostStatusStopped || s.cfg.SkipSandboxBootstrap {
+		return nil
+	}
+	return &h
+}
+
+// novadNotReached starts the repair that a message gets, if the user opens a chat or
+// does something else on a machine whose novad doesn't answer. The caller doesn't wait
+// for it. What the apps read by themselves for every machine is no use of one.
+func (s *Server) novadNotReached(hostID, method string, err error) error {
+	if hosts.IsPassiveRemoteMethod(method) && method != protocol.MethodMessageList || errors.Is(err, errMachineAsleep) {
+		return err
+	}
+	h := s.runsOnBoat(s.bgCtx, hostID)
+	if reason, _ := whyNotReached(err); h == nil || reason != notReached {
+		return err
+	}
+	now := time.Now()
+	last, before := s.repairsByUse.Swap(hostID, now)
+	if before && now.Sub(last.(time.Time)) < deadNovadPauses[0] { // An open chat asks again and again.
+		s.repairsByUse.Store(hostID, last)
+	} else {
+		s.goCleanup(func() {
+			ctx, cancel := context.WithTimeout(s.bgCtx, waitingDeliverTimeout)
+			defer cancel()
+			if _, err := s.connectAwake(hosts.WithoutWaking(ctx, hostID), hostID, true); err != nil && ctx.Err() == nil {
+				slog.Warn("repair a sandbox for its use", "host", hostID, "err", client.WithoutURLSecrets(err.Error()))
+			}
+		})
+	}
+	return &notAnsweringError{err, cmp.Or(h.Name, "this machine")}
+}
