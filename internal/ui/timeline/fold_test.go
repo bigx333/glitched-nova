@@ -64,6 +64,7 @@ func shown(st *state.AppState, open bool) string {
 }
 
 func TestFinishedTurnFolds(t *testing.T) {
+	compacted := protocol.Message{ID: "s1", ThreadID: chat, Role: protocol.RoleSystem, Status: "complete", Text: "Compacted", Parts: []protocol.ContentPart{{Type: protocol.PartCompact}}}
 	const line = "(Worked for 2m 05s, Edited 2 files)"
 	const all = "~ I look. [a] {a.go} Now the other. [b] {b.go} Done."
 	for _, tc := range []struct {
@@ -80,6 +81,13 @@ func TestFinishedTurnFolds(t *testing.T) {
 		}, "> Go " + all, ""},
 		{"stopped", func(st *state.AppState, _ *protocol.Thread) {
 			st.ActiveMessages[chat][3].Status = "aborted"
+		}, "> Go " + all, ""},
+		{"compacted while idle", func(st *state.AppState, _ *protocol.Thread) {
+			st.ActiveMessages[chat] = append(st.ActiveMessages[chat], compacted)
+		}, "> Go " + line + " {a.go b.go} Done.", "> Go " + line + " " + all},
+		{"compacted as it waits", func(st *state.AppState, th *protocol.Thread) {
+			st.ActiveMessages[chat] = append(st.ActiveMessages[chat], compacted)
+			th.Status = protocol.ThreadStatusBackground
 		}, "> Go " + all, ""},
 		{"stopped as it waited", func(_ *state.AppState, th *protocol.Thread) {
 			th.LastRunStatus = protocol.RunStatusInterrupted

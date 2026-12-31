@@ -86,8 +86,11 @@ func unfinishedRuns(msgs []protocol.Message, entries []Entry, th *protocol.Threa
 		// that is stopped as it waits has messages that are complete. It folds
 		// with the user's next message: what it wrote is finished.
 		ended := th.Status == protocol.ThreadStatusIdle && (th.LastRunStatus == "" || th.LastRunStatus == protocol.RunStatusCompleted)
-		if n := len(msgs); n > 0 && !ended {
-			runs[msgs[n-1].RunID] = true
+		for i := len(msgs) - 1; i >= 0 && !ended && msgs[i].Role != protocol.RoleUser; i-- {
+			if msgs[i].Role == protocol.RoleAssistant { // not a note that the hub wrote after it
+				runs[msgs[i].RunID] = true
+				break
+			}
 		}
 	}
 	return runs
@@ -128,7 +131,7 @@ func fold(st *state.AppState, threadID string, msgs []protocol.Message, spans ma
 	for i, e := range turn {
 		if e.MessageIdx >= 0 {
 			m := msgs[e.MessageIdx]
-			if span = spans[m.ID]; e.Kind == KindAgentMessage && e.Part.Text(m) != "" {
+			if span = cmp.Or(span, spans[m.ID]); e.Kind == KindAgentMessage && e.Part.Text(m) != "" {
 				answer = i
 			}
 		}
