@@ -12,6 +12,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"glitched-nova/internal/client"
 	"glitched-nova/internal/protocol"
 	"glitched-nova/internal/ui/state"
 )
@@ -168,6 +169,19 @@ func TestPhoneCommitPushAndPR(t *testing.T) {
 		t.Fatalf("the hub was asked for %+v", hub.done)
 	}
 	wantTexts(t, tt, "PR created")
+}
+
+func TestPhonePushLostReply(t *testing.T) {
+	hub, _, sh, tt := diffsPhone(t)
+	hub.status.Unpushed = 1
+	sh.openPage(diffsPage, "th-1")
+	advanceFrames(tt, 300*time.Millisecond)
+	wantTexts(t, tt, "1 commit not pushed")
+	hub.status.Unpushed = 0 // The push took effect, but its answer was lost.
+	hub.fail[protocol.MethodGitPush] = fmt.Errorf("%w: failed to get reader", client.ErrConnectionLost)
+	press(t, tt, "Push")
+	wantTexts(t, tt, "The connection was lost. The push may have gone through.")
+	wantNoTexts(t, tt, "1 commit not pushed", "Push failed", "failed to get reader")
 }
 
 func TestPhoneDiffsOfAnotherHub(t *testing.T) {
