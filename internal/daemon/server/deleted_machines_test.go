@@ -397,6 +397,13 @@ func TestDeleteWokenSandboxNeedsAnAnswerAboutUnknownWork(t *testing.T) {
 		t.Fatalf("after wake: %+v", ask)
 	}
 	p.Agreed = ask[0].AgreeID()
+	if _, err := h.cli.SandboxDelete(h.ctx, p); err == nil || !strings.Contains(err.Error(), "cannot close") || h.adapter.deleteCalls.Load() != 0 {
+		t.Fatalf("deleted a newly awake machine without closing it: %v", err)
+	}
+	if _, err := h.adapter.Stop(h.ctx, nil, h.sbID); err != nil {
+		t.Fatal(err)
+	}
+	p.Agreed = preview.AgreeID()
 	if _, err := h.cli.SandboxDelete(h.ctx, p); err != nil {
 		t.Fatal(err)
 	}
@@ -909,7 +916,17 @@ func TestDeleteUnreachableSandboxSaysWhatMayBeLost(t *testing.T) {
 	if len(protocol.SandboxDeletesToConfirm(err)) != 0 {
 		t.Fatal("the old app was asked again")
 	}
-	if _, err := h.cli.SandboxDelete(h.ctx, protocol.SandboxDeleteParams{HostID: h.hostID, Agreed: ask.AgreeID()}); err != nil {
+	if _, err := h.cli.SandboxDelete(h.ctx, protocol.SandboxDeleteParams{HostID: h.hostID, Agreed: ask.AgreeID()}); err == nil || h.adapter.deleteCalls.Load() != 0 {
+		t.Fatalf("deleted a running sandbox without a close: %v", err)
+	}
+	if _, err := h.adapter.Stop(h.ctx, nil, h.sbID); err != nil {
+		t.Fatal(err)
+	}
+	preview, err := h.cli.SandboxDeletePreview(h.ctx, protocol.SandboxActionParams{HostID: h.hostID})
+	if err != nil || preview.WorkingUnknown {
+		t.Fatalf("stopped: %+v, %v", preview, err)
+	}
+	if _, err := h.cli.SandboxDelete(h.ctx, protocol.SandboxDeleteParams{HostID: h.hostID, Agreed: preview.AgreeID()}); err != nil {
 		t.Fatal(err)
 	}
 	h.wantKept(th.ID, 5)

@@ -3,6 +3,8 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"net/http"
 	"os"
 	"path/filepath"
 	"time"
@@ -12,16 +14,18 @@ import (
 	"glitched-nova/internal/atomicfile"
 	"glitched-nova/internal/client"
 	"glitched-nova/internal/daemon/sandbox"
+	"glitched-nova/internal/daemon/store"
 	"glitched-nova/internal/protocol"
 )
 
-// Keep only the routing information needed to reopen a sandbox. A hub
-// restart must neither retry the deletion nor mistake a lost reply for failure.
+// Remember the approved local cleanup before DELETE. Recovery must never
+// repeat the DELETE or mistake a lost reply for a refusal.
 type submittedDelete struct {
 	HostID, SandboxID, Token string
 	ProviderID               protocol.SandboxProviderID
-	CheckAfter, Until        time.Time
+	Until                    time.Time
 	Submitted                bool
+	Leaving                  []string
 }
 
 const providerDeleteLimit = time.Minute
@@ -53,68 +57,78 @@ func (s *Server) resumeSubmittedDeletes() {
 
 func (s *Server) watchSubmittedDelete(p submittedDelete) {
 	s.goCleanup(func() {
-		delay := time.Until(p.CheckAfter)
-		for {
+		for !s.resolveSubmittedDelete(p) && time.Now().Before(p.Until) {
 			select {
 			case <-s.bgCtx.Done():
 				return
-			case <-time.After(delay):
+			case <-time.After(3 * time.Second):
 			}
-			if time.Now().After(p.Until) || s.resolveSubmittedDelete(p) {
-				_ = os.Remove(p.path(s))
-				return
-			}
-			delay = 3 * time.Second
 		}
+		_ = os.Remove(p.path(s))
 	})
 }
 
-// Only a positive answer about this same machine can let it run again.
-// NoWake avoids starting a stopped sandbox just to reopen it.
 func (s *Server) resolveSubmittedDelete(p submittedDelete) bool {
+	if p.Submitted {
+		defer s.sandboxDeleteLocks.Lock(p.SandboxID)()
+	}
 	ctx, cancel := context.WithTimeout(s.bgCtx, 12*time.Second)
 	defer cancel()
 	h, err := s.store.GetHost(ctx, p.HostID)
-	if err != nil || h.Sandbox == nil || h.Sandbox.ProviderID != p.ProviderID || h.Sandbox.SandboxID != p.SandboxID {
-		return false
+	if err != nil {
+		return errors.Is(err, store.ErrNotFound)
 	}
-	// A lost acknowledgment before submission is safe to undo even
-	// when the provider is unreachable.
+	if h.Sandbox == nil || h.Sandbox.ProviderID != p.ProviderID || h.Sandbox.SandboxID != p.SandboxID {
+		return true // The host ID now belongs to a different machine.
+	}
 	if p.Submitted {
-		state, err := s.sandboxProviderState(ctx, h)
-		if isSandboxNotFound(err) {
-			return true
-		}
-		if err != nil || state != sandbox.StateRunning && state != sandbox.StateStopped {
-			return false
-		}
+		// Both running and stopped can be intermediate states of a DELETE.
+		_, err := s.sandboxProviderState(ctx, h)
+		return isSandboxNotFound(err) && s.finishSandboxDeletion(ctx, h, p.Leaving) == nil
 	}
+	// A lost acknowledgment before submission is safe to undo. Don't
+	// start a stopped machine just to reopen it.
 	cli, err := s.hosts.NoWakePeerClient(ctx, h.ID)
 	return err == nil && cli.Call(ctx, methodSandboxClose, closureRequest{Action: "open", Token: p.Token}, nil) == nil
 }
 
-// Closing is reversible until the provider has been asked. After that,
-// reopen only if the provider says the machine survived.
+// Only an explicit refusal proves the provider will not finish later.
+func deleteRefused(err error) bool {
+	if errors.Is(err, sandbox.ErrUnauthorized) || errors.Is(err, sandbox.ErrNotSupported) || errors.Is(err, sandbox.ErrOtherLogin) {
+		return true
+	}
+	if api, ok := errors.AsType[*sandbox.APIError](err); ok {
+		switch api.StatusCode {
+		case http.StatusBadRequest, http.StatusMethodNotAllowed, http.StatusUnprocessableEntity:
+			return true
+		}
+	}
+	return false
+}
+
 type closingSandbox struct {
 	submittedDelete
-	cli  *client.Client
-	work []protocol.Thread
+	cli    *client.Client
+	work   []protocol.Thread
+	legacy bool
 }
 
 func (s *Server) closeForDelete(ctx context.Context, h protocol.Host) (*closingSandbox, error) {
-	cli := s.hosts.ConnectedPeerClient(h.ID)
-	if cli == nil || s.sandboxIsAsleep(h) {
-		return nil, nil
-	}
-	c := &closingSandbox{cli: cli, submittedDelete: submittedDelete{
+	c := &closingSandbox{submittedDelete: submittedDelete{
 		HostID: h.ID, SandboxID: h.Sandbox.SandboxID, ProviderID: h.Sandbox.ProviderID, Token: uuid.NewString(),
 	}}
+	cli := s.hosts.ConnectedPeerClient(h.ID)
+	if cli == nil || s.sandboxIsAsleep(h) {
+		return c, nil // Requires a fresh stopped state at the provider.
+	}
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	err := cli.Call(ctx, methodSandboxClose, closureRequest{Action: "close", Token: c.Token}, &c.work)
 	if protocol.UnknownMethod(err) {
-		return nil, nil
+		c.legacy = true
+		return c, nil
 	}
+	c.cli = cli
 	if err != nil {
 		c.finish(s, err)
 		return nil, err
@@ -124,16 +138,17 @@ func (s *Server) closeForDelete(ctx context.Context, h protocol.Host) (*closingS
 
 func (c *closingSandbox) submit(ctx context.Context, s *Server) error {
 	c.Until = time.Now().Add(submittedLimit)
-	if err := c.save(s); err != nil {
-		return err
-	}
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	if err := c.cli.Call(ctx, methodSandboxClose, closureRequest{Action: "submit", Token: c.Token}, nil); err != nil {
-		return err
+	if c.cli != nil {
+		if err := c.save(s); err != nil {
+			return err
+		}
+		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		if err := c.cli.Call(ctx, methodSandboxClose, closureRequest{Action: "submit", Token: c.Token}, nil); err != nil {
+			return err
+		}
 	}
 	// From here a restart must assume the provider got the request.
-	c.CheckAfter = time.Now().Add(providerDeleteLimit)
 	c.Submitted = true
 	if err := c.save(s); err != nil {
 		c.Submitted = false
@@ -143,24 +158,21 @@ func (c *closingSandbox) submit(ctx context.Context, s *Server) error {
 }
 
 func (c *closingSandbox) finish(s *Server, cause error) {
-	if cause != nil {
-		if !c.Submitted {
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			if c.cli.Call(ctx, methodSandboxClose, closureRequest{Action: "open", Token: c.Token}, nil) == nil {
-				_ = os.Remove(c.path(s))
-				return
-			}
-			if c.Until.IsZero() {
-				c.Until = time.Now().Add(closeLimit)
-			}
-		}
-		c.CheckAfter = time.Now()
-		if !s.resolveSubmittedDelete(c.submittedDelete) {
-			_ = c.save(s)
-			s.watchSubmittedDelete(c.submittedDelete)
+	if cause == nil || !c.Submitted && c.cli == nil {
+		_ = os.Remove(c.path(s))
+		return
+	}
+	if !c.Submitted {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if c.cli.Call(ctx, methodSandboxClose, closureRequest{Action: "open", Token: c.Token}, nil) == nil || s.resolveSubmittedDelete(c.submittedDelete) {
+			_ = os.Remove(c.path(s))
 			return
 		}
+		if c.Until.IsZero() {
+			c.Until = time.Now().Add(closeLimit)
+		}
 	}
-	_ = os.Remove(c.path(s))
+	_ = c.save(s)
+	s.watchSubmittedDelete(c.submittedDelete)
 }

@@ -56,6 +56,7 @@ type mockSandboxAdapter struct {
 	failGet          atomic.Bool
 	missed           atomic.Pointer[func()] // runs once, after Get found nothing
 	failDelete       atomic.Bool
+	deleteTimeout    atomic.Bool
 	deleteCalls      atomic.Int32
 	execCalls        atomic.Int32
 	deletedIDs       []string
@@ -286,8 +287,11 @@ func (m *mockSandboxAdapter) Delete(_ context.Context, _ map[string]string, id s
 	if f := m.onDelete.Load(); f != nil {
 		(*f)()
 	}
+	if m.deleteTimeout.Load() {
+		return context.DeadlineExceeded
+	}
 	if m.failDelete.Load() {
-		return errors.New("provider unavailable")
+		return &sandbox.APIError{Provider: m.providerID, StatusCode: 403, Message: "provider unavailable"}
 	}
 	m.deleteCalls.Add(1)
 	m.mu.Lock()

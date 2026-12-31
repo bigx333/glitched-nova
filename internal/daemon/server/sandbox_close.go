@@ -20,6 +20,7 @@ import (
 // Private full-scope RPC. The token ties a submit or reopen to one close,
 // even across a lost connection or a restart of either daemon.
 const methodSandboxClose = "sandbox.closeForDelete"
+const drainLimit = 30 * time.Second
 const closeLimit = 3 * time.Minute
 const submittedLimit = 30 * time.Minute
 
@@ -70,7 +71,7 @@ func (s *Server) timeReopen() {
 	s.reopenTimer = time.AfterFunc(time.Until(s.closed.Until), func() {
 		s.closeMu.Lock()
 		defer s.closeMu.Unlock()
-		if s.shutting.Load() || s.active != nil || time.Now().Before(s.closed.Until) {
+		if s.shutting.Load() || s.draining != nil || s.active != nil || time.Now().Before(s.closed.Until) {
 			return
 		}
 		if err := s.reopen(); err != nil {
@@ -130,7 +131,7 @@ func (s *Server) changeClosure(ctx context.Context, req protocol.Request) (any, 
 	}
 	s.closeMu.Lock()
 	defer s.closeMu.Unlock()
-	if s.shutting.Load() || p.Token == "" || s.closed.Token != "" && s.closed.Token != p.Token {
+	if s.shutting.Load() || s.draining != nil || p.Token == "" || s.closed.Token != "" && s.closed.Token != p.Token {
 		return nil, errSandboxClosed()
 	}
 	switch p.Action {
@@ -153,15 +154,50 @@ func (s *Server) changeClosure(ctx context.Context, req protocol.Request) (any, 
 			return nil, err
 		}
 		s.active = nil
-		// A disconnect cannot interrupt teardown halfway through.
-		current.stopRuntime(context.Background())
-		work, err := current.engine.ShutdownForDeletion(context.Background())
+		// Teardown must outlive both a lost connection and the wait limit.
+		// A late drain is a failed close, never permission to delete.
+		done := make(chan struct{})
+		s.draining = done
+		var work []protocol.Thread
+		go func() {
+			defer close(done)
+			current.stopRuntime(context.Background())
+			work, err = current.engine.ShutdownForDeletion(context.Background())
+		}()
+		wait, cancel := context.WithTimeout(ctx, drainLimit)
+		defer cancel()
+		s.closeMu.Unlock()
+		select {
+		case <-done:
+			s.closeMu.Lock()
+			s.draining = nil
+			if s.shutting.Load() {
+				return nil, errSandboxClosed()
+			}
+		case <-wait.Done():
+			s.closeMu.Lock()
+			go s.reopenAfterDrain(done)
+			return nil, wait.Err()
+		}
 		if err != nil {
 			return nil, errors.Join(err, s.reopen())
 		}
 		return slices.DeleteFunc(work, func(th protocol.Thread) bool { return !isChat(th) }), nil
 	}
 	return nil, protocol.NewRPCError(protocol.ErrCodeInvalidRequest, "unknown close action", false)
+}
+
+func (s *Server) reopenAfterDrain(done <-chan struct{}) {
+	<-done
+	s.closeMu.Lock()
+	defer s.closeMu.Unlock()
+	s.draining = nil
+	if !s.shutting.Load() {
+		if err := s.reopen(); err != nil {
+			slog.Error("reopen after failed close", "error", err)
+			s.timeReopen()
+		}
+	}
 }
 
 // Only local reads needed for the final copy are available. In particular
@@ -232,6 +268,21 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			current.calls.Add(1)
 			s.closeMu.RUnlock()
 			defer current.calls.Done()
+			if body := r.Body; body != nil && body != http.NoBody {
+				// Close alone can block behind Read or try to drain the body.
+				// Interrupt the socket first and finish before returning w.
+				done := make(chan struct{})
+				stop := context.AfterFunc(current.bgCtx, func() {
+					defer close(done)
+					_ = http.NewResponseController(w).SetReadDeadline(time.Now())
+					_ = body.Close()
+				})
+				defer func() {
+					if !stop() {
+						<-done
+					}
+				}()
+			}
 			current.routes.ServeHTTP(w, r)
 			return
 		}

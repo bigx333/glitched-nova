@@ -255,6 +255,7 @@ type Server struct {
 	// close. Each reopen gets a fresh runtime, just as at daemon startup.
 	closeMu     sync.RWMutex
 	active      *Server
+	draining    chan struct{} // old runtime still owns the store
 	closed      sandboxClosure
 	reopenTimer *time.Timer
 	routes      *http.ServeMux
@@ -1177,11 +1178,11 @@ func (s *Server) startRuntime(ctx context.Context, port int) {
 	// Rehydrate cached thread routing metadata from sleeping/stopped sandboxes so
 	// Captains and threads stay routable across daemon restarts without waking containers.
 	s.rehydrateCachedSandboxThreads(ctx)
-	s.resumeSubmittedDeletes()
 	if err := s.loadDeletedMachines(ctx); err != nil {
 		slog.Error("load deleted sandboxes", "err", err)
 	}
 
+	s.resumeSubmittedDeletes()
 	if err := s.dropLostAnswers(ctx); err != nil {
 		slog.Error("answers waiting for a machine", "err", err)
 	}
@@ -1313,6 +1314,24 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		defer cancel()
 	}
 
+	// Bound the caller's wait even if a handler ignores cancellation. Keep
+	// the store and daemon lock until the last writer actually leaves.
+	ctx, cancel := context.WithTimeout(ctx, drainLimit)
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.shutdown(ctx)
+	}()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (s *Server) shutdown(ctx context.Context) {
 	// Close all active WebSocket connections first so HTTP Shutdown returns promptly.
 	s.connsMu.Lock()
 	activeConns := make([]*wsConn, 0, len(s.conns))
@@ -1333,9 +1352,14 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	if s.reopenTimer != nil {
 		s.reopenTimer.Stop()
 	}
+	if done := s.draining; done != nil {
+		s.closeMu.Unlock()
+		<-done
+		s.closeMu.Lock()
+	}
 	if s.active != nil {
 		s.active.stopRuntime(ctx)
-		_ = s.active.engine.Shutdown(ctx)
+		_ = s.active.engine.Shutdown(context.WithoutCancel(ctx))
 	}
 	if srv != nil {
 		_ = srv.Shutdown(ctx)
@@ -1349,19 +1373,12 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	if lk != nil {
 		_ = lk.Unlock()
 	}
-	return nil
 }
 
 func (s *Server) stopRuntime(ctx context.Context) {
 	s.cleanupMu.Lock()
 	s.cleanupClosed = true
 	s.cleanupMu.Unlock()
-	s.autopilot.Stop()
-	_ = s.scheduler.Stop(ctx)
-	if s.sandboxes != nil && s.sandboxes.BoatOAuth() != nil {
-		s.sandboxes.BoatOAuth().CancelFlow()
-	}
-
 	s.mu.RLock()
 	tsSrv := s.tsHTTPServer
 	tsLn := s.tsListener
@@ -1371,6 +1388,12 @@ func (s *Server) stopRuntime(ctx context.Context) {
 	if bgCancel != nil {
 		bgCancel()
 	}
+	s.autopilot.Stop()
+	_ = s.scheduler.Stop(ctx)
+	if s.sandboxes != nil && s.sandboxes.BoatOAuth() != nil {
+		s.sandboxes.BoatOAuth().CancelFlow()
+	}
+
 	if tsSrv != nil {
 		_ = tsSrv.Close()
 	} else if tsLn != nil {
@@ -2430,6 +2453,10 @@ func (c *wsConn) handleFrame(req protocol.Request) {
 	}
 	defer root.closeMu.RUnlock()
 	if root.shutting.Load() {
+		return
+	}
+	if root.draining != nil {
+		_ = c.sendResponse(protocol.NewErrorResponse(req.ID, errSandboxClosed()))
 		return
 	}
 	s := root.active

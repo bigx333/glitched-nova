@@ -654,8 +654,8 @@ func (s *Server) destroySandbox(ctx context.Context, h protocol.Host, d sandboxD
 		if err != nil {
 			return err
 		}
-		if closed != nil {
-			d.closed = closed
+		d.closed = closed
+		if closed.cli != nil {
 			// A streamed edit can be behind a newer message. Fetch the
 			// complete final copy even when every last message looks current.
 			*d.chats = s.copySandboxChats(ctx, h, d.leaving, false)
@@ -668,16 +668,20 @@ func (s *Server) destroySandbox(ctx context.Context, h protocol.Host, d sandboxD
 		*d.chats = s.copySandboxChats(ctx, h, d.leaving, false)
 		err = s.deleteAtProvider(ctx, h, d, pending, false)
 	}
+	if err == nil {
+		err = s.finishSandboxDeletion(context.WithoutCancel(ctx), h, d.leaving)
+	}
 	if d.closed != nil {
 		d.closed.finish(s, err)
 	}
-	if err != nil {
-		return err
-	}
-	// Once the provider has deleted it, the records must follow.
-	ctx = context.WithoutCancel(ctx)
-	for _, id := range d.leaving {
-		if err := s.forgetThreadOf(ctx, hostID, id); err != nil {
+	return err
+}
+
+// Finish exactly the approved cleanup, whether DELETE answered immediately
+// or the provider confirmed the disappearance after a hub restart.
+func (s *Server) finishSandboxDeletion(ctx context.Context, h protocol.Host, leaving []string) error {
+	for _, id := range leaving {
+		if err := s.forgetThreadOf(ctx, h.ID, id); err != nil {
 			return err
 		}
 	}
@@ -724,20 +728,28 @@ func (s *Server) deleteAtProvider(ctx context.Context, h protocol.Host, d sandbo
 	// Everything before this point is reversible. Don't remove even the
 	// first thread until we know the answer covers the whole machine.
 	ctx = context.WithoutCancel(ctx)
-	if d.closed != nil {
-		if err := d.closed.submit(ctx, s); err != nil {
-			return err
+	if c := d.closed; c != nil {
+		if c.cli == nil && !c.legacy && state != sandbox.StateStopped {
+			return protocol.NewRPCError(protocol.ErrCodePrecondition, "cannot close the sandbox for deletion. Reconnect or stop it and try again.", true)
 		}
-	} else if d.yes != nil && state != sandbox.StateStopped {
-		if cli := s.hosts.ConnectedPeerClient(h.ID); cli != nil {
-			if err := takeOffSandbox(ctx, cli, d.leaving, d.yes, 10*time.Second); err != nil {
-				return err
+		if c.legacy && d.yes != nil && state != sandbox.StateStopped {
+			if cli := s.hosts.ConnectedPeerClient(h.ID); cli != nil {
+				if err := takeOffSandbox(ctx, cli, d.leaving, d.yes, 10*time.Second); err != nil {
+					return err
+				}
 			}
+		}
+		c.Leaving = slices.Clone(d.leaving)
+		if err := c.submit(ctx, s); err != nil {
+			return err
 		}
 	}
 	delCtx, cancel := context.WithTimeout(ctx, providerDeleteLimit)
 	defer cancel()
 	if err := s.sandboxes.Delete(delCtx, provider, id); err != nil && !isSandboxNotFound(err) {
+		if d.closed != nil && deleteRefused(err) {
+			d.closed.Submitted = false
+		}
 		s.noteDeleteFailed(ctx, h, err)
 		return err
 	}

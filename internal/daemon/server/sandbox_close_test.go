@@ -1,8 +1,11 @@
 package server_test
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
+	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -138,26 +141,107 @@ func TestSandboxDeleteDisconnectDuringProviderCall(t *testing.T) {
 	eventually(t, 15*time.Second, func() bool { return len(mock.Sessions()) > 1 && len(mock.Sessions()[1].SentTurns()) > 0 }, "agent did not resume after provider refusal")
 }
 
+func TestSandboxDeleteTimeoutWhileRunning(t *testing.T) {
+	for _, stopped := range []bool{false, true} {
+		t.Run(fmt.Sprintf("stopped=%t", stopped), func(t *testing.T) {
+			t.Parallel()
+			h := newSandboxHub(t, protocol.SandboxProviderBoat, false)
+			h.thread("Keep", 1)
+			h.adapter.deleteTimeout.Store(true)
+			if stopped {
+				stop := func() {
+					if _, err := h.adapter.Stop(h.ctx, nil, h.sbID); err != nil {
+						t.Error(err)
+					}
+				}
+				h.adapter.onDelete.Store(&stop)
+			}
+			if err := h.delete(protocol.MethodSandboxDelete, h.sbID, "confirm"); err == nil {
+				t.Fatal("expected a lost reply")
+			}
+			peer := newConnectedClient(t, h.peer, h.peer.Tokens().Full, protocol.ScopeFull)
+			if _, err := peer.ThreadCreate(h.ctx, protocol.ThreadCreateParams{Title: "Late", WorktreeMode: "scratch"}); err == nil || !strings.Contains(err.Error(), "closed for deletion") {
+				t.Fatalf("reopened after a timeout: %v", err)
+			}
+			h.adapter.vanish(h.sbID)
+			eventually(t, 12*time.Second, func() bool {
+				_, err := h.hub.Store().GetHost(h.ctx, h.hostID)
+				return err != nil
+			}, "stopped checking the result of DELETE")
+		})
+	}
+}
+
 func TestSandboxDeleteUnknownOutcomeAcrossHubRestart(t *testing.T) {
 	t.Parallel()
-	h := newSandboxHub(t, protocol.SandboxProviderBoat, false)
-	th := h.thread("Keep", 1)
-	h.adapter.failDelete.Store(true)
+	h := newSandboxHub(t, protocol.SandboxProviderBoat, true)
+	old := h.thread("Keep", 1)
+	if _, err := h.cli.ThreadArchive(h.ctx, protocol.ThreadToggleParams{ID: old.ID, Value: true}); err != nil {
+		t.Fatal(err)
+	}
+	last := h.thread("Remove", 1)
+	h.adapter.deleteTimeout.Store(true)
 	fail := func() { h.adapter.failGet.Store(true) }
 	h.adapter.onDelete.Store(&fail)
-	if err := h.delete(protocol.MethodSandboxDelete, h.sbID, "confirm"); err == nil {
-		t.Fatal("expected provider failure")
-	}
-	peer := newConnectedClient(t, h.peer, h.peer.Tokens().Full, protocol.ScopeFull)
-	stop := func() error {
-		return peer.Call(h.ctx, protocol.MethodThreadStop, protocol.ThreadStopParams{ThreadID: th.ID}, nil)
+	if err := h.deleteAsAsked(last.ID); err == nil {
+		t.Fatal("expected a lost reply")
 	}
 	h.restart()
-	if err := stop(); err == nil || !strings.Contains(err.Error(), "closed for deletion") {
+	peer := newConnectedClient(t, h.peer, h.peer.Tokens().Full, protocol.ScopeFull)
+	if err := peer.Call(h.ctx, protocol.MethodThreadStop, protocol.ThreadStopParams{ThreadID: last.ID}, nil); err == nil || !strings.Contains(err.Error(), "closed for deletion") {
 		t.Fatalf("reopened without a provider answer: %v", err)
 	}
+	h.adapter.vanish(h.sbID)
 	h.adapter.failGet.Store(false)
-	eventually(t, 25*time.Second, func() bool { return stop() == nil }, "hub did not reopen the sandbox after restart")
+	eventually(t, 12*time.Second, func() bool { _, err := h.hub.Store().GetHost(h.ctx, h.hostID); return err != nil }, "the provider finished but the hub kept its host")
+	h.wantGone(last.ID)
+	h.wantKept(old.ID, 1)
+}
+
+func TestSandboxCloseEndsStalledUpload(t *testing.T) {
+	for _, shutdown := range []bool{false, true} {
+		t.Run(fmt.Sprintf("shutdown=%t", shutdown), func(t *testing.T) {
+			t.Parallel()
+			box := startTestSandbox(t)
+			cli := newConnectedClient(t, box, box.Tokens().Full, protocol.ScopeFull)
+			conn, err := net.DialTimeout("tcp", box.Addr(), time.Second)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
+			// A 100 Continue proves the handler has already begun its body read.
+			fmt.Fprintf(conn, "POST /api/attachments HTTP/1.1\r\nHost: %s\r\nAuthorization: Bearer %s\r\nContent-Type: multipart/form-data; boundary=test\r\nContent-Length: 1000\r\nExpect: 100-continue\r\n\r\n", box.Addr(), box.Tokens().Full)
+			if line, err := bufio.NewReader(conn).ReadString('\n'); err != nil || !strings.Contains(line, "100 Continue") {
+				t.Fatalf("upload: %s %v", line, err)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+			defer cancel()
+			done := make(chan error, 1)
+			go func() {
+				if shutdown {
+					done <- box.Shutdown(ctx)
+					return
+				}
+				done <- cli.Call(ctx, closeMethod, map[string]string{"action": "close", "token": "upload"}, nil)
+			}()
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-ctx.Done():
+				_ = conn.Close()
+				<-done
+				t.Fatal("the stalled body held up shutdown")
+			}
+			if !shutdown {
+				if err := cli.Call(ctx, closeMethod, map[string]string{"action": "open", "token": "upload"}, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+	}
 }
 
 // A late edit can be behind the last message, so neither the thread time
