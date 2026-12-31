@@ -273,7 +273,73 @@ func TestWaitingCaptainStaysWithItsHub(t *testing.T) {
 	st.SetConnection(ConnReconnecting)
 	st.SwitchToHub(HubProfileView{ID: "a"})
 	connect(st)
-	if len(hub.ids) != 1 || hub.ids[0] != id || len(st.UnsentMessages) != 0 {
+	if len(hub.ids) != 1 || hub.ids[0] != id || len(st.UnsentMessages[id]) != 1 || st.UnsentMessages[id][0].LaunchStatus != protocol.LaunchRunning {
 		t.Fatalf("starts %v, outbox %+v", hub.ids, st.UnsentMessages)
+	}
+}
+
+func TestLaunchKeptThroughSetupAndFailure(t *testing.T) {
+	d := &device{}
+	hub := &flakyHub{reply: func(p protocol.LaunchStartParams) (protocol.Launch, error) {
+		l := protocol.NewLaunch(p, time.Now())
+		l.Rev = 1
+		return l, nil
+	}}
+	st := d.open(t, hub)
+	connect(st)
+	p := protocol.LaunchStartParams{Thread: &protocol.ThreadCreateParams{
+		InitialPrompt: "read this", ProjectID: "p", AttachmentIDs: []string{"a"},
+	}}
+	id := st.StartLaunch(p, protocol.Attachment{ID: "a"})
+	p.ID = id
+	st = d.open(t, hub)
+	if pl := st.PendingLaunch(id); pl == nil || pl.InitialPrompt != "read this" || len(pl.Attachments) != 1 || pl.Failed {
+		t.Fatalf("offline during setup: %+v", pl)
+	}
+	connect(st)
+	if len(hub.ids) != 1 {
+		t.Fatalf("restarted a known launch: %v", hub.ids)
+	}
+	l := protocol.NewLaunch(p, time.Now())
+	l.Rev, l.Status, l.Error = 2, protocol.LaunchFailed, "worktree gone"
+	st.ApplyLaunch(l)
+	st = d.open(t, hub)
+	st.ApplyLaunches(nil, time.Now().Add(time.Minute))
+	if pl := st.PendingLaunch(id); pl == nil || !pl.CanEditPrompt() || pl.Error != l.Error || len(pl.Attachments) != 1 {
+		t.Fatalf("lost failed setup: %+v", pl)
+	}
+	st.RetryLaunch(id)
+	if len(hub.calls) != 2 || hub.calls[1] != protocol.MethodLaunchRetry {
+		t.Fatalf("calls: %v", hub.calls)
+	}
+	l.Rev, l.Status, l.Thread = 3, protocol.LaunchDone, &protocol.Thread{ID: "real"}
+	st.ApplyLaunch(l)
+	if len(d.open(t, hub).UnsentMessages) != 0 {
+		t.Fatal("copy left after the thread started")
+	}
+}
+
+func TestUnknownLaunchOutcomeExpiresWithoutAnotherStart(t *testing.T) {
+	d := &device{}
+	hub := &flakyHub{lost: 5}
+	st := d.open(t, hub)
+	connect(st)
+	id := st.StartLaunch(protocol.LaunchStartParams{Thread: &protocol.ThreadCreateParams{InitialPrompt: "only once"}})
+	msg := st.UnsentMessages[id][0]
+	msg.At = time.Now().Add(-waitingLimit - time.Minute)
+	st.SaveUnsentMessage(id, msg)
+	st = d.open(t, hub)
+	connect(st)
+	for range 2 {
+		pl := st.PendingLaunch(id)
+		if pl == nil || !pl.Failed || pl.InitialPrompt != "only once" || pl.RetryFn != nil {
+			t.Fatalf("expired launch: %+v", pl)
+		}
+		st.RetryLaunch(id)
+		st = d.open(t, hub)
+		connect(st)
+	}
+	if len(hub.ids) != 1 {
+		t.Fatalf("started again after the hub could have forgotten: %v", hub.ids)
 	}
 }

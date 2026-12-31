@@ -26,6 +26,8 @@ type UnsentMessage struct {
 	// Launch is the first message of a new thread, or a new Captain. Its
 	// placeholder ID is both the thread key and the command ID.
 	Launch *protocol.LaunchStartParams `json:",omitempty"`
+	// A running or failed setup is on the hub. Only launch.retry can retry it.
+	LaunchStatus protocol.LaunchStatus `json:",omitempty"`
 	// MayHaveArrived is set when no answer came to one of its sends.
 	MayHaveArrived bool
 
@@ -202,7 +204,10 @@ func (s *AppState) RecordSend(threadID string, msg UnsentMessage, sendNow bool) 
 	if msg.CommandID == "" {
 		msg.CommandID = uuid.NewString()
 	}
-	msg.HubID, msg.At, msg.Reason, msg.NoAnswer, msg.Passed = s.ActiveHub.Key(), time.Now(), "", false, false
+	if msg.Launch == nil || !msg.MayHaveArrived {
+		msg.At = time.Now() // Never extend the retry window after a lost launch reply.
+	}
+	msg.HubID, msg.Reason, msg.NoAnswer, msg.Passed = s.ActiveHub.Key(), "", false, false
 	msg.Waiting = s.hubAway() || !sendNow && slices.ContainsFunc(s.UnsentMessages[threadID], func(m UnsentMessage) bool {
 		return s.forThisHub(m) && m.Waiting && !m.NoAnswer && m.CommandID != msg.CommandID
 	})
@@ -460,8 +465,15 @@ func (s *AppState) SendWaitingOf(threadID string) {
 		s.noteUnsent(threadID, msgs)
 		if msg.Launch != nil {
 			s.FailPendingLaunch(threadID, reason)
+			if pl := s.PendingLaunch(threadID); pl != nil && msg.launchExpired() {
+				pl.RetryFn = nil
+			}
 		}
 		s.PushToast(kind, "Message not sent"+s.inThread(threadID), reason)
+	}
+	if msg.launchExpired() {
+		stop(ToastWarning, unknownLaunchOutcome)
+		return
 	}
 	if time.Since(msg.At) > waitingLimit {
 		stop(ToastWarning, tooOldToSend)

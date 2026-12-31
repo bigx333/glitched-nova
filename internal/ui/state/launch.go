@@ -54,6 +54,14 @@ func (s *AppState) StartLaunch(p protocol.LaunchStartParams, attachments ...prot
 
 const WaitingForHub = "Waiting for the hub"
 
+const unknownLaunchOutcome = "This may have started more than a day ago. Check your threads before sending it again."
+
+// The hub forgets completed launches after a day. An old launch.start could
+// create another thread. launch.retry, in contrast, never starts an unknown ID.
+func (m UnsentMessage) launchExpired() bool {
+	return m.Launch != nil && m.LaunchStatus == "" && m.MayHaveArrived && time.Since(m.At) >= waitingLimit
+}
+
 // recordLaunch keeps the whole request before opening the chat or calling
 // launch.start. A retry uses the same ID, even after a lost reply.
 func (s *AppState) recordLaunch(msg UnsentMessage, open bool) bool {
@@ -79,7 +87,11 @@ func (s *AppState) restoreUnsentLaunches() {
 func (s *AppState) showUnsentLaunch(m UnsentMessage, open bool) {
 	pl := &PendingLaunch{request: m.Launch, startedHere: true, Attachments: m.Attachments}
 	s.fillPendingLaunch(pl, protocol.NewLaunch(*m.Launch, m.At))
-	if !m.Sending {
+	if m.LaunchStatus != "" {
+		pl.confirmedAt = time.Now()
+		pl.Waiting = m.LaunchStatus == protocol.LaunchRunning
+		pl.Steps = nil
+	} else if !m.Sending {
 		pl.Waiting = m.Waiting
 		pl.localOnly = !m.MayHaveArrived
 		pl.Steps = nil
@@ -94,8 +106,11 @@ func (s *AppState) showUnsentLaunch(m UnsentMessage, open bool) {
 	}
 	if m.Sending {
 		s.deliverLaunch(pl, m)
-	} else if !m.Waiting {
+	} else if !pl.Waiting {
 		s.FailPendingLaunch(pl.ID, m.Reason)
+		if m.launchExpired() {
+			pl.RetryFn = nil
+		}
 	}
 }
 
@@ -162,7 +177,13 @@ func (s *AppState) RetryLaunch(id string) {
 	}
 	if pl.confirmedAt.IsZero() && pl.request != nil {
 		if i := s.unsentAt(id, id); i >= 0 {
-			s.recordLaunch(s.UnsentMessages[id][i], false)
+			msg := s.UnsentMessages[id][i]
+			if msg.launchExpired() {
+				pl.RetryFn = nil
+				s.FailPendingLaunch(id, unknownLaunchOutcome)
+				return
+			}
+			s.recordLaunch(msg, false)
 		}
 		return
 	}
@@ -197,9 +218,9 @@ func (pl *PendingLaunch) ComposerPlaceholder() string {
 	}
 }
 
-// CanEditPrompt reports whether the first message was refused before setup.
+// CanEditPrompt reports whether this device has a failed first message to edit.
 func (pl *PendingLaunch) CanEditPrompt() bool {
-	return pl.Failed && pl.confirmedAt.IsZero() && pl.request != nil && pl.request.Thread != nil
+	return pl.Failed && pl.request != nil && pl.request.Thread != nil
 }
 
 // takeLaunch must succeed before the placeholder goes or a draft replaces it.
@@ -280,7 +301,23 @@ func (s *AppState) ApplyLaunch(l protocol.Launch) {
 		if pl.request.Thread != nil && l.Status != protocol.LaunchDismissed {
 			s.messageAccepted()
 		}
-		s.SentUnsent(l.ID, l.ID)
+	}
+	if i := s.unsentAt(l.ID, l.ID); i >= 0 && s.forThisHub(s.UnsentMessages[l.ID][i]) {
+		m := s.UnsentMessages[l.ID][i]
+		switch l.Status {
+		case protocol.LaunchDone, protocol.LaunchDismissed:
+			if l.Status == protocol.LaunchDismissed || l.Thread != nil {
+				s.SentUnsent(l.ID, l.ID)
+			}
+		case protocol.LaunchRunning, protocol.LaunchFailed:
+			// Accepting the request isn't starting the thread. Keep the full
+			// local request through setup, without sending it a second time.
+			if m.LaunchStatus != l.Status || m.Reason != l.Error {
+				m.Sending, m.Waiting, m.NoAnswer = false, false, false
+				m.LaunchStatus, m.Reason = l.Status, l.Error
+				s.SaveUnsentMessage(l.ID, m)
+			}
+		}
 	}
 	switch l.Status {
 	case protocol.LaunchDismissed:
@@ -342,6 +379,13 @@ func (s *AppState) ApplyLaunches(launches []protocol.Launch, asked time.Time) {
 	}
 	for id, pl := range s.PendingLaunches {
 		if !listed[id] && !pl.confirmedAt.IsZero() && pl.confirmedAt.Before(asked) {
+			if s.unsentAt(id, id) >= 0 {
+				// An absent record can also mean that the hub pruned it.
+				if !pl.Failed {
+					s.FailPendingLaunch(id, "The hub no longer lists this launch. Check your threads before sending it again.")
+				}
+				continue
+			}
 			delete(s.PendingLaunches, id) // dismissed while this client was away
 			s.RemoveThread(id)
 		}
@@ -368,7 +412,7 @@ func (s *AppState) LaunchedThread(id string) string {
 
 func (s *AppState) hideUnsentLaunches() {
 	for id, pl := range s.PendingLaunches {
-		if pl.request != nil && pl.confirmedAt.IsZero() {
+		if pl.request != nil {
 			s.interruptLaunch(pl)
 			s.RemoveThread(id)
 		}
