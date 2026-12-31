@@ -4624,13 +4624,18 @@ func filterToolInput(ev provider.AgentEvent, vals map[string]string) provider.Ag
 		return ev
 	}
 	cp := *ev.ToolCallUpdate
+	failed := truncateHead(cp.Error, maxAdapterText)
+	if cp.Error != cp.OutputPreview && failed == truncateHead(cp.OutputPreview, maxAdapterText) {
+		// The app takes the same text for one that is both. These only begin alike.
+		failed = "..." + strings.ToValidUTF8(truncateTail(cp.Error, maxAdapterText-len("...")), "")
+	}
 	switch cp.Kind {
 	case protocol.TurnItemSubagentText, protocol.TurnItemSubagentThought:
 		cp.OutputPreview = cutText(cp.OutputPreview, maxSubagentText)
 	default:
 		cp.OutputPreview = truncateHead(cp.OutputPreview, maxAdapterText)
 	}
-	cp.Error = truncateHead(cp.Error, maxAdapterText)
+	cp.Error = failed
 	cp.InputJSON, cp.InputSummary = toolinput.Filter(cp.ToolName, cp.Kind == protocol.TurnItemMCPTool, cp.InputJSON, cp.InputSummary)
 	// The name decides the above, so it is last. Some agents put the title there.
 	if incomplete(&cp) {

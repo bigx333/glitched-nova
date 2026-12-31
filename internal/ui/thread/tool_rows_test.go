@@ -150,3 +150,41 @@ func TestDeniedCallSaysSo(t *testing.T) {
 		t.Errorf("shows %q", tt.Texts())
 	}
 }
+
+// Agents give the text of a failed command as its output and as its error. It
+// shows once, as the error. The hub has only the start of a long error, so that
+// is taken from the output.
+func TestFailedCallShowsItsErrorOnce(t *testing.T) {
+	long := strings.Repeat("a line of the build\n", 400) + "the last line"
+	for name, tc := range map[string]struct {
+		output, live, failed, want string
+	}{
+		"same":        {"Exit code 3\nboom", "", "Exit code 3\nboom", "boom"},
+		"cut":         {long[:497] + "...", long, long[:497] + "...", "the last line"},
+		"old hub":     {long[len(long)-4096:], "", long, "the last line"},
+		"in a letter": {"\uFFFD" + long[len(long)-4096:], "", "é" + long[len(long)-4096:], "the last line"},
+		"alike":       {long[:497] + "...", long, "..." + long[:400] + "why", "why"},
+		"different":   {"compiling\nboom", "", "exit code 3", "exit code 3"},
+		"no output":   {"", "", "boom", "boom"},
+	} {
+		st, tt := toolRowChat(t, &mockBackend{}, 920, protocol.TurnItem{
+			ID: "f", Kind: protocol.TurnItemCommand, Phase: protocol.TurnPhaseFailed, ToolName: "Bash", InputSummary: "make", OutputPreview: tc.output, Error: tc.failed,
+		})
+		if tc.live != "" {
+			st.CommandOutputs = map[state.ItemKey]state.CommandOutput{{ThreadID: "thr-rows", ItemID: "f"}: {Text: tc.live}}
+		}
+		clickText(t, tt, "Ran a command · 1 failed")
+		clickText(t, tt, "Ran make")
+		tt.Frame()
+		texts := strings.Join(tt.Texts(), "\n")
+		if n := strings.Count(texts, tc.want); n != 1 {
+			t.Errorf("%s: %q stands there %d times: %q", name, tc.want, n, tt.Texts())
+		}
+		if name == "different" && !strings.Contains(texts, "compiling") {
+			t.Errorf("the output is gone: %q", tt.Texts())
+		}
+		if (name == "cut" || name == "old hub" || name == "in a letter") && (strings.Count(texts, "a line of the build") > 12 || !tt.HasText("more lines")) {
+			t.Errorf("all of a long error shows: %d lines", strings.Count(texts, "a line of the build"))
+		}
+	}
+}

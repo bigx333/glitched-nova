@@ -60,7 +60,7 @@ func (ts *chatViewState) findOpens(p chat.FindPart) []*ui.Signal[bool] {
 			return open
 		case chat.FindThinking:
 			return append(open, ts.reasonOpen("thinking-"+p.Of))
-		case chat.FindOutput:
+		case chat.FindOutput, chat.FindError:
 			open = append(open, ts.toolOutOpen(p.Of+"/all"))
 		}
 		return append(open, ts.toolOutOpen(p.Of))
