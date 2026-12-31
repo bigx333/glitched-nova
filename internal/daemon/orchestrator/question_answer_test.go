@@ -42,6 +42,7 @@ func TestAnswerToAnAgentsQuestionShowsInTheChat(t *testing.T) {
 	}{
 		"claude":    {protocol.ToolAskUser, confirm, answered},
 		"codex":     {"requestUserInput", confirm, answered},
+		"closed":    {"requestUserInput", protocol.RuntimeRequestResolution{}, protocol.AskedCall{Dismissed: true, Asked: []protocol.AskedQuestion{{Question: "Which color?"}, {Question: "Which name?"}}}},
 		"dismissed": {protocol.ToolAskUser, protocol.RuntimeRequestResolution{Decision: "dismiss"}, protocol.AskedCall{Dismissed: true, Asked: []protocol.AskedQuestion{{Question: "Which color?"}, {Question: "Which name?"}}}},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -65,7 +66,11 @@ func TestAnswerToAnAgentsQuestionShowsInTheChat(t *testing.T) {
 				}})
 				call.ID = "call-ask"
 			}
-			if _, _, err := eng.AnswerRequest(ctx, "", protocol.RequestResolveParams{ID: req.ID, Resolution: c.answer}); err != nil {
+			if c.answer.Decision == "" {
+				if _, err := eng.DismissRequest(ctx, "", req.ID); err != nil {
+					t.Fatal(err)
+				}
+			} else if _, _, err := eng.AnswerRequest(ctx, "", protocol.RequestResolveParams{ID: req.ID, Resolution: c.answer}); err != nil {
 				t.Fatal(err)
 			}
 			waitUntil(t, 5*time.Second, func() bool { return !eng.HasActiveRun(th.ID) }, "the turn didn't end")
@@ -76,8 +81,8 @@ func TestAnswerToAnAgentsQuestionShowsInTheChat(t *testing.T) {
 			if call.ID != "" && items[0].ID != call.ID {
 				t.Errorf("it is in %q, not in the call that asked", items[0].ID)
 			}
-			if call.ID == "" && items[0].Phase != protocol.TurnPhaseDone {
-				t.Errorf("it is %s", items[0].Phase)
+			if call.ID == "" && (items[0].Phase != protocol.TurnPhaseDone || items[0].MessageID != "") {
+				t.Errorf("it is %s, with message %q", items[0].Phase, items[0].MessageID)
 			}
 		})
 	}
@@ -108,4 +113,13 @@ func TestCollectedAnswerShowsInTheChat(t *testing.T) {
 	}
 	r.release()
 	r.waitState(card.ID, store.AnswerDelivered)
+}
+
+// A question that comes without an ID gets one, for its answer to name.
+func TestQuestionsGetIDs(t *testing.T) {
+	r := newCardRig(t, true, heldTurn())
+	req, err := r.eng.CreateRuntimeRequest(t.Context(), protocol.RequestCreateParams{ThreadID: r.th.ID, Kind: protocol.RequestKindClarify, Questions: []protocol.ClarifyQuestion{{Prompt: "One?"}, {ID: "two", Prompt: "Two?"}}})
+	if err != nil || len(req.Questions) != 2 || req.Questions[0].ID != "q-0" || req.Questions[1].ID != "two" {
+		t.Errorf("%+v, %v", req.Questions, err)
+	}
 }

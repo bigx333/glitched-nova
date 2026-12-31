@@ -91,10 +91,14 @@ func Build(st *state.AppState, threadID string, th *protocol.Thread) []Entry {
 	}
 
 	for _, it := range items {
+		_, answers := it.AskedCall()
+		if msgIDSet[protocol.AnswerMessageOf(it.ID)] {
+			continue
+		}
 		switch {
 		case it.MessageID != "" && msgIDSet[it.MessageID]:
 			byMsg[it.MessageID] = append(byMsg[it.MessageID], it)
-		case it.Kind == protocol.TurnItemKindNotification && it.MessageID == "" && it.RunID != "" && runLastMsg[it.RunID] != "":
+		case (answers || it.Kind == protocol.TurnItemKindNotification) && it.MessageID == "" && it.RunID != "" && runLastMsg[it.RunID] != "":
 			// A card steered into a run sits where it arrived; the hub starts
 			// a new assistant message for any output after it.
 			unlinkedItems = append(unlinkedItems, it)

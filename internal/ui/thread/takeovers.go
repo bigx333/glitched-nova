@@ -634,7 +634,13 @@ func renderClarifyTakeover(
 					theme.HoverFade,
 				).
 				Label(label)
-			row.OnClick(onClick)
+			row.OnClick(func() {
+				c.Blur() // Enter confirms, instead of clicking the row again.
+				if q.MultiSelect {
+					pointed.Set(i)
+				}
+				onClick()
+			})
 			row.Children(func() {
 				kc := ui.Row().
 					Style(

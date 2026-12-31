@@ -24,6 +24,24 @@ type AskedQuestion struct {
 	Answers  []string `json:"answers,omitempty"`
 }
 
+// AnswerItemID is the ID of the turn item that shows the answer to a request, if
+// no call does, and AnswerMessageID that of the user message that takes the
+// answer to the agent. A chat shows the message if it has both: the answer went
+// out again, as the agent may not have got it from the call that waited for it.
+func AnswerItemID(requestID string) string    { return answerItem + requestID }
+func AnswerMessageID(requestID string) string { return "ans_" + requestID }
+
+const answerItem = "answer_"
+
+// AnswerMessageOf returns the ID of the message that shows what the item with
+// the given ID does, or "".
+func AnswerMessageOf(itemID string) string {
+	if id, ok := strings.CutPrefix(itemID, answerItem); ok {
+		return AnswerMessageID(id)
+	}
+	return ""
+}
+
 // AskedCall returns the questions that t asked and their answers, if any.
 func (t TurnItem) AskedCall() (AskedCall, bool) {
 	var c AskedCall
@@ -35,10 +53,12 @@ func (t TurnItem) AskedCall() (AskedCall, bool) {
 
 // Asked returns the questions of r with the answers in res.
 func (r RuntimeRequest) Asked(res RuntimeRequestResolution) AskedCall {
-	c := AskedCall{Note: strings.TrimSpace(res.Note)}
+	var c AskedCall
 	switch strings.ToLower(strings.TrimSpace(res.Decision)) {
 	case "dismiss", "later", "cancel", "deny", "rejected":
-		c.Dismissed = true
+		c.Dismissed = true // The note is Nova's then.
+	default:
+		c.Note = strings.TrimSpace(res.Note)
 	}
 	about := strings.TrimSpace(r.Description)
 	if about == "" {
@@ -51,7 +71,8 @@ func (r RuntimeRequest) Asked(res RuntimeRequestResolution) AskedCall {
 		for _, vals := range res.Answers {
 			said = append(said, vals...)
 		}
-		return AskedCall{Asked: []AskedQuestion{{Question: about, Answers: said}}, Note: c.Note, Dismissed: c.Dismissed}
+		c.Asked = []AskedQuestion{{Question: about, Answers: said}}
+		return c
 	}
 	for _, q := range questions {
 		a := AskedQuestion{Question: strings.TrimSpace(q.Prompt)}

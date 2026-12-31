@@ -1974,6 +1974,10 @@ func (e *Engine) CreateRuntimeRequest(ctx context.Context, p protocol.RequestCre
 		}
 	}
 
+	questions := slices.Clone(p.Questions)
+	for i := range questions { // An answer names its question.
+		questions[i].ID = cmp.Or(strings.TrimSpace(questions[i].ID), fmt.Sprintf("q-%d", i))
+	}
 	now := e.nowFn()
 	request := protocol.RuntimeRequest{
 		ThreadID:    threadID,
@@ -1985,7 +1989,7 @@ func (e *Engine) CreateRuntimeRequest(ctx context.Context, p protocol.RequestCre
 		Description: strings.TrimSpace(p.Description),
 		ToolName:    strings.TrimSpace(p.ToolName),
 		EnvFile:     envFile,
-		Questions:   p.Questions,
+		Questions:   questions,
 		EnvFields:   p.EnvFields,
 		CreatedAt:   now,
 	}

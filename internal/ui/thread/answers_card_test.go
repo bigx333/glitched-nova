@@ -71,6 +71,8 @@ func TestArrowKeysChooseAnAnswer(t *testing.T) {
 		"around the end":    {keys: []ui.Key{up, down}, want: []string{"o1"}},
 		"custom answer":     {keys: []ui.Key{up}, typed: "Sky", want: []string{"Sky"}},
 		"after a click":     {click: "Red", keys: []ui.Key{down}, want: []string{"o2"}},
+		"click and enter":   {click: "Red", want: []string{"o1"}},
+		"click of several":  {multi: true, click: "Red", keys: []ui.Key{down, space}, want: []string{"o1", "o2"}},
 		"several":           {multi: true, keys: []ui.Key{down, space, down, down, space}, want: []string{"o1", "o3"}},
 		"several, unpicked": {multi: true, keys: []ui.Key{down, space, down, space, up, space}, want: []string{"o2"}},
 		"several and own":   {multi: true, keys: []ui.Key{down, space, up, space}, typed: "Sky", then: []ui.Key{up, space}, want: []string{"o1", "o3", "Sky"}},

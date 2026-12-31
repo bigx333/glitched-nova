@@ -314,7 +314,7 @@ func (e *Engine) steerAnswerLocked(ctx context.Context, thread protocol.Thread, 
 // answerMessage returns the user message that shows the answer in the thread.
 // An answer that is delivered again keeps the one it has.
 func (e *Engine) answerMessage(ctx context.Context, thread protocol.Thread, req protocol.RuntimeRequest, runID string) (protocol.Message, error) {
-	id := "ans_" + req.ID
+	id := protocol.AnswerMessageID(req.ID)
 	msg, err := e.store.GetMessage(ctx, id)
 	if !errors.Is(err, store.ErrNotFound) {
 		return msg, err
@@ -356,7 +356,7 @@ func (e *Engine) carryAnswers(ctx context.Context, p *turnStartEffectPayload) {
 		}
 		texts = append(texts, cardAnswerText(req))
 		// A message from an earlier try is this run's now, not history.
-		shown = append(shown, sqlite.Statement{SQL: `UPDATE messages SET run_id = ? WHERE id = ?`, Args: []any{p.RunID, "ans_" + req.ID}})
+		shown = append(shown, sqlite.Statement{SQL: `UPDATE messages SET run_id = ? WHERE id = ?`, Args: []any{p.RunID, protocol.AnswerMessageID(req.ID)}})
 	}
 	if len(shown) > 0 {
 		if _, err := e.store.WriteTx(ctx, shown); err != nil {
