@@ -177,3 +177,103 @@ func TestHighest(t *testing.T) {
 		}
 	}
 }
+
+func inPool(id, key, name string, number int) func(*protocol.ProviderRateLimits) {
+	return func(rl *protocol.ProviderRateLimits) {
+		rl.PoolAccountID, rl.AccountKey, rl.AccountName, rl.AccountNumber = id, key, name, number
+	}
+}
+
+func keyed(key string) func(*protocol.ProviderRateLimits) {
+	return func(rl *protocol.ProviderRateLimits) { rl.AccountKey = key }
+}
+
+func viaPool(rl *protocol.ProviderRateLimits) { rl.Pooled = true }
+
+func withoutUsage(why string) func(*protocol.ProviderRateLimits) {
+	return func(rl *protocol.ProviderRateLimits) { rl.Windows, rl.UpdatedAt, rl.Unavailable = nil, nil, why }
+}
+
+// Every account in use has an entry, and none has two.
+func TestReportingWithAnAccountPool(t *testing.T) {
+	claude := func(host string, m ...func(*protocol.ProviderRateLimits)) protocol.ProviderRateLimits {
+		return limits(host, "claude", 10, 1, m...)
+	}
+	for _, tc := range []struct {
+		name string
+		list []protocol.ProviderRateLimits
+		want []string // host|pool account|number
+	}{
+		{"two pooled accounts", []protocol.ProviderRateLimits{
+			claude("local", inPool("p2", "b", "two", 2)), claude("local", inPool("p1", "a", "one", 1)),
+		}, []string{"local|p1|1", "local|p2|2"}},
+		{"pooled without usage", []protocol.ProviderRateLimits{claude("local", inPool("p1", "", "one", 1), withoutUsage(""))}, []string{"local|p1|0"}},
+		{"the CLI has the pool's login", []protocol.ProviderRateLimits{
+			claude("local", inPool("p1", "a", "one", 1)), claude("local", keyed("a")),
+		}, []string{"local|p1|0"}},
+		{"the CLI may have the pool's login: the pool's isn't identified", []protocol.ProviderRateLimits{
+			claude("local", inPool("p1", "", "one", 1)), claude("local", keyed("a")),
+		}, []string{"local|p1|0"}},
+		{"the CLI may have the pool's login: its own isn't identified", []protocol.ProviderRateLimits{
+			claude("local", inPool("p1", "a", "one", 1)), claude("local"),
+		}, []string{"local|p1|0"}},
+		{"the CLI has another login", []protocol.ProviderRateLimits{
+			claude("local", inPool("p1", "a", "one", 1)), claude("local", keyed("b")),
+		}, []string{"local|p1|1", "local||2"}},
+		{"sandboxes use the pool", []protocol.ProviderRateLimits{
+			claude("local", inPool("p1", "a", "one", 1)), claude("vps-1", keyed("a"), viaPool), claude("vps-2", viaPool),
+		}, []string{"local|p1|0"}},
+		{"an older sandbox says the pool's account has no limits", []protocol.ProviderRateLimits{
+			claude("local", inPool("p1", "a", "one", 1)), claude("vps-1", withoutUsage("no limits")),
+		}, []string{"local|p1|0"}},
+		{"a sandbox used an account that is off", []protocol.ProviderRateLimits{claude("vps-1", keyed("off"), viaPool)}, nil},
+		{"the hub uses the pool of another", []protocol.ProviderRateLimits{claude("local", viaPool)}, []string{"local||0"}},
+		{"another host uses the pool, and the hub's own login isn't identified", []protocol.ProviderRateLimits{
+			claude("vps-1", inPool("p1", "a", "one", 1)), claude("local"),
+		}, []string{"vps-1|p1|0"}},
+		{"the CLI may have the login of the other hub's pool", []protocol.ProviderRateLimits{claude("local", viaPool), claude("local", keyed("a"))}, []string{"local||0"}},
+		{"signed in, no usage", []protocol.ProviderRateLimits{claude("local", withoutUsage("why"))}, []string{"local||0"}},
+	} {
+		st := newState([]protocol.Host{vps, {ID: "vps-2", Name: "Second", Kind: protocol.HostKindMachine}}, tc.list...)
+		all := usage.Reporting(st)
+		var got []string
+		for _, rl := range all {
+			got = append(got, fmt.Sprintf("%s|%s|%d", rl.HostID, rl.PoolAccountID, usage.AccountNumber(all, rl)))
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+// A newer report by the CLI brings its usage, not its identity.
+func TestMergedPoolAccountKeepsItsName(t *testing.T) {
+	older := now.Add(-time.Hour)
+	pool := limits("local", "codex", 10, 1, inPool("p1", "a", "dev@example.com", 1), func(rl *protocol.ProviderRateLimits) { rl.UpdatedAt = &older })
+	got := usage.OnePerAccount([]protocol.ProviderRateLimits{pool, limits("vps-1", "codex", 77, 1, keyed("a"), viaPool)})
+	if len(got) != 1 || got[0].PoolAccountID != "p1" || got[0].AccountName != "dev@example.com" || got[0].HostID != "local" || got[0].Pooled || *got[0].Windows[0].UsedPercent != 77 {
+		t.Errorf("merged = %+v", got)
+	}
+	if name := usage.AccountName(newState(nil), got[0]); name != "Codex · dev@example.com" {
+		t.Errorf("name %q", name)
+	}
+}
+
+func TestStatusLineSaysWhy(t *testing.T) {
+	seen := now.Add(-3 * time.Hour)
+	for _, tc := range []struct {
+		rl   protocol.ProviderRateLimits
+		want string
+	}{
+		{protocol.ProviderRateLimits{Unavailable: "Sign in again."}, "Sign in again."},
+		{protocol.ProviderRateLimits{Unavailable: "Sign in again.", UpdatedAt: &seen, Stale: true}, "Last seen 3 hr ago. Sign in again."},
+		{protocol.ProviderRateLimits{}, "No usage seen yet. It appears after the next turn."},
+	} {
+		if got := usage.StatusLine(tc.rl, true, now); got != tc.want {
+			t.Errorf("got %q, want %q", got, tc.want)
+		}
+	}
+	if tip := usage.ProviderTooltip(newState(nil), protocol.ProviderRateLimits{ProviderID: "claude", HostID: "local"}, now); tip != "Claude Code · usage not known" {
+		t.Errorf("tooltip %q", tip)
+	}
+}

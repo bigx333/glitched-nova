@@ -124,7 +124,8 @@ const (
 	DeltaSetupProgress       DeltaKind = "setup_progress"
 	DeltaPromptSuggestion    DeltaKind = "prompt_suggestion"
 	// DeltaProviderRateLimits pushes the latest subscription usage of one
-	// provider; ThreadID is empty.
+	// provider; ThreadID is empty. Without RateLimits it says that accounts of
+	// the account pool changed: ask for provider.rateLimits again.
 	DeltaProviderRateLimits DeltaKind = "provider_rate_limits"
 	// DeltaReplyAction pushes the latest snapshot of one reply action.
 	DeltaReplyAction DeltaKind = "reply_action"

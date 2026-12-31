@@ -45,18 +45,18 @@ func LevelColor(p theme.Palette, level int, normal s.Color) s.Color {
 }
 
 // StatusLine describes how current rl is: "Updated 2 min ago", "Last seen
-// 3 hr ago", "No usage seen yet", or the unavailable reason.
+// 3 hr ago", "No usage seen yet", or why it isn't known and what to do.
 func StatusLine(rl protocol.ProviderRateLimits, ok bool, now time.Time) string {
 	switch {
 	case !ok || rl.UpdatedAt == nil:
 		if ok && rl.Unavailable != "" {
-			return "Unavailable: " + rl.Unavailable
+			return rl.Unavailable
 		}
 		return "No usage seen yet. It appears after the next turn."
+	case rl.Unavailable != "":
+		return "Last seen " + state.FormatLastSeen(rl.UpdatedAt, now) + ". " + rl.Unavailable
 	case rl.Stale:
 		return "Last seen " + state.FormatLastSeen(rl.UpdatedAt, now) + " — waiting for a turn or refresh"
-	case rl.Unavailable != "":
-		return "Refresh failed (" + rl.Unavailable + "). Last seen " + state.FormatLastSeen(rl.UpdatedAt, now)
 	}
 	return "Updated " + state.FormatLastSeen(rl.UpdatedAt, now)
 }

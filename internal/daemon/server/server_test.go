@@ -24,6 +24,7 @@ import (
 	"github.com/coder/websocket"
 
 	"glitched-nova/internal/client"
+	"glitched-nova/internal/daemon/accountpool"
 	"glitched-nova/internal/daemon/captaintest"
 	"glitched-nova/internal/daemon/lifecycle"
 	"glitched-nova/internal/daemon/orchestrator"
@@ -88,6 +89,8 @@ func startTestServerIn(t *testing.T, sandbox *sandboxgithub.Setup, adapters ...p
 		Registry:   reg,
 
 		SandboxGitHub: sandbox,
+		// These tests can run in a sandbox that uses a hub's account pool itself.
+		AccountPool: accountpool.ServiceOptions{Getenv: func(string) string { return "" }},
 	})
 	if err != nil {
 		t.Fatalf("server.New: %v", err)
