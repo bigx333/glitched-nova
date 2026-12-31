@@ -63,7 +63,10 @@ const (
 	MethodThreadStop            = "thread.stop"
 	MethodThreadCompact         = "thread.compact"
 	MethodThreadRegenerateTitle = "thread.regenerateTitle"
-	MethodThreadRollback        = "thread.rollback"
+	// The rollback has a new name, so that an older Nova doesn't do it: it would
+	// neither check nor keep a copy.
+	MethodThreadRollback        = "thread.rollbackTo"
+	MethodThreadRollbackUnasked = "thread.rollback" // from older apps, refused
 	MethodThreadRollbackPreview = "thread.rollbackPreview"
 	MethodThreadRollbackState   = "thread.rollbackState"
 	MethodThreadRollbackUndo    = "thread.rollbackUndo"
@@ -876,6 +879,7 @@ const (
 	RollbackChanges  RollbackAction = "changes"
 	RollbackDeletes  RollbackAction = "deletes"
 	RollbackRestores RollbackAction = "restores" // It isn't there now.
+	RollbackUnstages RollbackAction = "unstages" // Only what is staged of it changes.
 )
 
 type RollbackFile struct {

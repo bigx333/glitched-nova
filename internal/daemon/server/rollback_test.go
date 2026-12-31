@@ -67,8 +67,13 @@ func TestThreadRollbackAndUndo(t *testing.T) {
 		t.Fatalf("the preview has %+v", p.Files)
 	}
 
-	ask.State = "of other files"
 	var rpcErr *protocol.RPCError
+	for _, method := range []string{protocol.MethodThreadRollbackUnasked, protocol.MethodThreadRollback} {
+		if err := e.user.Call(ctx, method, ask, nil); err == nil || read() != "mine\n" {
+			t.Fatalf("%s without a preview: %v, %q", method, err, read())
+		}
+	}
+	ask.State = "of other files"
 	if _, err := e.user.ThreadRollback(ctx, ask); !errors.As(err, &rpcErr) || rpcErr.Code != protocol.ErrCodeConflict || read() != "mine\n" {
 		t.Fatalf("a rollback that the user didn't see: %v", err)
 	}

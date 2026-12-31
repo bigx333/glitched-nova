@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -329,46 +328,38 @@ func (r *Runner) withIndex(ctx context.Context, dir string, do func(env map[stri
 }
 
 // RestoreTree makes the index and the files of the checkout dir those of tree.
-// It refuses if that would write or delete files in the data folder.
+// It refuses if that would write or delete files in the data folder. The caller
+// has the index from withIndex in env.
 func (r *Runner) RestoreTree(ctx context.Context, dir string, env map[string]string, tree string) error {
-	restore := func(env map[string]string) error {
-		_, _, err := r.Run(ctx, dir, PriorityInteractive, env, "read-tree", "--reset", "-u", tree)
-		return err
-	}
-	if r.DataDir() == "" {
-		return restore(env)
-	}
-	top, err := r.topLevel(ctx, dir)
-	if err != nil {
-		return err
-	}
-	place, rel, err := r.dataDirOfRepo(ctx, dir)
-	if err != nil {
-		return err
-	}
-	if rel == "" {
-		return restore(env)
-	}
-	return r.withIndex(ctx, dir, func(index map[string]string) error {
-		all := maps.Clone(index)
-		maps.Copy(all, env)
-		// Only what is in the index or in the tree is touched.
-		staged, _, err := r.Run(ctx, top, PriorityInteractive, all, "ls-files", "-z", "--", onlyDataDir(rel))
+	if r.DataDir() != "" {
+		top, err := r.topLevel(ctx, dir)
 		if err != nil {
 			return err
 		}
-		stored, err := r.dataDirInTree(ctx, all, place, rel, tree)
+		place, rel, err := r.dataDirOfRepo(ctx, dir)
 		if err != nil {
 			return err
 		}
-		if place != top {
-			staged = nil // Another worktree may lose its copies, but not get any.
+		if rel != "" {
+			// Only what is in the index or in the tree is touched.
+			staged, _, err := r.Run(ctx, top, PriorityInteractive, env, "ls-files", "-z", "--", onlyDataDir(rel))
+			if err != nil {
+				return err
+			}
+			stored, err := r.dataDirInTree(ctx, env, place, rel, tree)
+			if err != nil {
+				return err
+			}
+			if place != top {
+				staged = nil // Another worktree may lose its copies, but not get any.
+			}
+			if len(staged)+len(stored) > 0 {
+				return fmt.Errorf("%w: going back would change files in it, so no file was changed", ErrDataDir)
+			}
 		}
-		if len(staged)+len(stored) > 0 {
-			return fmt.Errorf("%w: going back would change files in it, so no file was changed", ErrDataDir)
-		}
-		return restore(all)
-	})
+	}
+	_, _, err := r.Run(ctx, dir, PriorityInteractive, env, "read-tree", "--reset", "-u", tree)
+	return err
 }
 
 // refuseWorktree refuses a new worktree of rev if that would put files of the

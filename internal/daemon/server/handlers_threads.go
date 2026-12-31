@@ -2276,10 +2276,16 @@ func (s *Server) handleThreadRPC(ctx context.Context, req protocol.Request) (any
 		}
 		return s.engine.RegenerateTitle(ctx, p.ID)
 
+	case protocol.MethodThreadRollbackUnasked:
+		return nil, errors.New("nothing was rolled back: this version of Nova can't show first which files change. Update Nova on this device")
+
 	case protocol.MethodThreadRollback:
 		p, err := decodeParams[protocol.ThreadRollbackParams](req.Params)
 		if err != nil {
 			return nil, err
+		}
+		if p.State == "" {
+			return nil, fmt.Errorf("%w: a rollback needs the state of its preview", store.ErrInvalidInput)
 		}
 		if hostID := s.resolveThreadHost(ctx, p.ThreadID); hostID != "" {
 			res, err := s.hosts.ProxyRPC(ctx, hostID, protocol.MethodThreadRollback, p)

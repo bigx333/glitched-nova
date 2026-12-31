@@ -183,6 +183,8 @@ func RollbackQuestion(p protocol.ThreadRollbackPreview, to string) *ModalState {
 			what = "is deleted"
 		case protocol.RollbackRestores:
 			what = "comes back"
+		case protocol.RollbackUnstages:
+			what = "stays, but not what is staged of it"
 		}
 		if f.Uncommitted {
 			what += ", has uncommitted edits"
@@ -197,7 +199,11 @@ func RollbackQuestion(p protocol.ThreadRollbackPreview, to string) *ModalState {
 		fmt.Fprintf(&b, "\nUncommitted edits in %s go too, also your own.", count(edited, "file"))
 	}
 	if p.Commits > 0 {
-		fmt.Fprintf(&b, "\nGit keeps the %s made since, but the files won't have them.", count(p.Commits, "commit"))
+		them := "them"
+		if p.Commits == 1 {
+			them = "it"
+		}
+		fmt.Fprintf(&b, "\nGit keeps the %s made since, but the files won't have %s.", count(p.Commits, "commit"), them)
 	}
 	if p.Running {
 		b.WriteString("\nThe run that is going stops.")
