@@ -128,11 +128,12 @@ func tocTickName(it ContentsItem) string {
 
 // renderChatTOC renders the right-edge message rail and its hover popover.
 func renderChatTOC(st *state.AppState, ts *chatViewState, threadID string, entriesFn func() []timelineEntry, paneWidthFn func() float32) {
+	labels := contentsLabels{}
 	itemsMemo := ui.NewMemoFunc(func() []ContentsItem {
 		if st != nil {
 			st.TrackThreadMessages(threadID)
 		}
-		return ChatContents(entriesFn(), st.ActiveMessages[threadID])
+		return labels.contents(entriesFn(), st.ActiveMessages[threadID])
 	}, slices.Equal)
 	itemsFn := itemsMemo.Get
 	visibleMemo := ui.NewMemo(func() bool {

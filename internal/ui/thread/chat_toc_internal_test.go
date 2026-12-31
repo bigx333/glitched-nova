@@ -2,6 +2,8 @@ package thread
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -137,6 +139,30 @@ func TestTocPreviewLabels(t *testing.T) {
 	items := ChatContents([]timelineEntry{{Kind: entryUserMessage, MessageIdx: 0}}, []protocol.Message{{ID: "u"}})
 	if len(items) != 1 || items[0].Label != "Message" {
 		t.Fatalf("empty user message must read \"Message\", got %+v", items)
+	}
+}
+
+// A part of a reply that streams in makes one label, however long the chat is.
+func TestTocKeepsTheLabelsOfUnchangedMessages(t *testing.T) {
+	entries, msgs := tocTestTimeline(1000)
+	labels := contentsLabels{}
+	labels.contents(entries, msgs)
+	before := maps.Clone(labels)
+	last := &msgs[len(msgs)-1]
+	last.Text += " and more"
+	items := labels.contents(entries, msgs)
+	var made []string
+	for id, l := range labels {
+		if l != before[id] {
+			made = append(made, id)
+		}
+	}
+	if !slices.Equal(made, []string{last.ID}) || !slices.Equal(items, ChatContents(entries, msgs)) {
+		t.Errorf("made the labels of %q again, want that of %s", made, last.ID)
+	}
+	kept := testing.AllocsPerRun(5, func() { labels.contents(entries, msgs) })
+	if anew := testing.AllocsPerRun(5, func() { ChatContents(entries, msgs) }); kept > anew/10 {
+		t.Errorf("%.0f allocations with the labels kept, %.0f without", kept, anew)
 	}
 }
 

@@ -33,6 +33,26 @@ type ContentsItem struct {
 // ChatContents lists the user and agent messages of the timeline in
 // order, skipping tools, diffs, reasoning and agent messages without text.
 func ChatContents(entries []timelineEntry, msgs []protocol.Message) []ContentsItem {
+	return contentsLabels{}.contents(entries, msgs)
+}
+
+// contentsLabels are the labels made before, by message. Each part of a reply
+// that streams in makes the contents again, and only its own label is new then.
+type contentsLabels map[string]struct{ text, label string }
+
+func (l contentsLabels) of(m protocol.Message) string {
+	if m.ID == "" || strings.TrimSpace(m.Text) == "" { // the label is of its parts
+		return contentsLabel(m)
+	}
+	made, ok := l[m.ID]
+	if !ok || made.text != m.Text {
+		made.text, made.label = m.Text, contentsLabel(m)
+		l[m.ID] = made
+	}
+	return made.label
+}
+
+func (l contentsLabels) contents(entries []timelineEntry, msgs []protocol.Message) []ContentsItem {
 	var items []ContentsItem
 	for i, e := range entries {
 		if e.Kind != entryUserMessage && e.Kind != entryAgentMessage {
@@ -42,7 +62,7 @@ func ChatContents(entries []timelineEntry, msgs []protocol.Message) []ContentsIt
 			continue
 		}
 		m := msgs[e.MessageIdx]
-		label := contentsLabel(m)
+		label := l.of(m)
 		role := ContentsUser
 		if e.Kind == entryAgentMessage {
 			role = ContentsAgent
