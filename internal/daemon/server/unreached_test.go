@@ -94,7 +94,7 @@ func TestACallToAMachineThatIsAwayHidesItsAddress(t *testing.T) {
 	link.down.Store(true)
 	link.breakAll()
 	link.hold.Unlock()
-	check("an archive whose connection breaks", protocol.ErrCodeInternal, <-lost)
+	check("an archive whose connection breaks", protocol.ErrCodeOutcomeUnknown, <-lost)
 
 	for what, call := range calls {
 		check(what, protocol.ErrCodeInternal, call(ctx))
