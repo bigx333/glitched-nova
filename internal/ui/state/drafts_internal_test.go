@@ -6,7 +6,7 @@ import "testing"
 func TestADraftFollowsItsLaunch(t *testing.T) {
 	s := NewAppState(nil)
 	s.ActiveHub.ID = "hub-1"
-	pending := pendingLaunchPrefix + "1"
+	pending := "pending-1"
 	s.PendingLaunches[pending] = &PendingLaunch{}
 	s.SetDraft("hub-1", pending, ComposerDraft{Text: "and then"})
 	if d := s.Draft(pending); d.Text != "and then" {
