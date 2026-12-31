@@ -150,7 +150,6 @@ type settingsPageState struct {
 	ShowStoppedSandboxes    *ui.Signal[bool]
 	NewSandboxProviderIdx   *ui.Signal[int]
 	NewSandboxName          *ui.Signal[string]
-	NewSandboxSizeIdx       *ui.Signal[int] // 0=small, 1=default, 2=large, 3=xlarge
 	NewSandboxImage         *ui.Signal[string]
 	NewSandboxSnapshot      *ui.Signal[string]
 	NewSandboxRepoURL       *ui.Signal[string]
@@ -278,7 +277,6 @@ func newSettingsPageState() *settingsPageState {
 		ShowStoppedSandboxes:    ui.NewSignal(false),
 		NewSandboxProviderIdx:   ui.NewSignal(0),
 		NewSandboxName:          ui.NewSignal(""),
-		NewSandboxSizeIdx:       ui.NewSignal(1),
 		NewSandboxImage:         ui.NewSignal(""),
 		NewSandboxSnapshot:      ui.NewSignal(""),
 		NewSandboxRepoURL:       ui.NewSignal(""),
