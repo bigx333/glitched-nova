@@ -80,7 +80,7 @@ type Session interface {
 }
 
 // ErrPlanAccess is the answer of RespondRequest if the agent didn't confirm the
-// access that the user picked for its plan. The plan waits on in the agent.
+// access that the user picked for its plan. What the process has now isn't known, so it must not go on.
 var ErrPlanAccess = errors.New("Claude Code didn't confirm the access you picked, so Nova stopped it before it began the plan.")
 
 // PlanAccessSession is implemented by sessions that may not be able to carry out

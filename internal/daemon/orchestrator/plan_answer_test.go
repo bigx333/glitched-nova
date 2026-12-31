@@ -640,7 +640,13 @@ func TestAnAgentThatDoesNotConfirmThePickedAccessIsStopped(t *testing.T) {
 	if _, _, err := eng.AnswerRequest(ctx, "", pickedPlan(req.ID, protocol.PermissionAutoEdit)); err != nil {
 		t.Fatal(err)
 	}
-	waitUntil(t, 5*time.Second, func() bool { return !eng.HasActiveRun(th.ID) }, "the turn goes on")
+	waitUntil(t, 5*time.Second, func() bool {
+		now, _ := st.GetThread(ctx, th.ID)
+		return now.Status == protocol.ThreadStatusIdle && now.ActiveRunID == "" && !eng.HasActiveRun(th.ID)
+	}, "the turn goes on")
+	if eng.liveSession(th.ID) != nil {
+		t.Error("the next message goes to the same process")
+	}
 	if now, _ := st.GetThread(ctx, th.ID); now.PermissionMode != protocol.PermissionPlan {
 		t.Errorf("the thread has %q", now.PermissionMode)
 	}

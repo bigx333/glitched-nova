@@ -124,9 +124,9 @@ func (e *Engine) allowPlan(ctx context.Context, as *activeSession, req protocol.
 		e.setAccessOfRun(as, was)
 		ctx = context.WithoutCancel(ctx)
 		e.planNotBegun(ctx, as, req, terr)
-		if errors.Is(terr, provider.ErrPlanAccess) { // It still waits, and may have changed its access.
-			as.markStop(false)
-			e.stopSession(ctx, as, false)
+		if errors.Is(terr, provider.ErrPlanAccess) { // Nobody knows which access its process has now.
+			as.markStop(true)
+			e.stopSession(ctx, as, true)
 		}
 		return
 	}

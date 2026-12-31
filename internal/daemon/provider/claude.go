@@ -1651,6 +1651,7 @@ func (s *claudeSession) RespondRequest(ctx context.Context, reqID string, resolu
 
 	decision := strings.ToLower(strings.TrimSpace(asString(resolution["decision"])))
 	respBody := map[string]any{}
+	picked := false // Its plan goes on with an access that the user picked for it.
 
 	switch pending.Request.Kind {
 	case protocol.RequestKindClarify:
@@ -1709,7 +1710,7 @@ func (s *claudeSession) RespondRequest(ctx context.Context, reqID string, resolu
 			if plan {
 				mode := claudePermissionMode(after)
 				full := after == protocol.PermissionFullAccess
-				picked := asString(resolution["access"]) != ""
+				picked = asString(resolution["access"]) != ""
 				if full && !s.req.MayHaveFull() && !picked {
 					// Access was raised while it planned. It asks until it is
 					// started again, for the next turn.
@@ -1768,6 +1769,9 @@ func (s *claudeSession) RespondRequest(ctx context.Context, reqID string, resolu
 		},
 	}
 	if err := s.writeJSON(frame); err != nil {
+		if picked {
+			return ErrPlanAccess // Its mode has changed already.
+		}
 		return fmt.Errorf("claude respond request: %w", err)
 	}
 	return nil

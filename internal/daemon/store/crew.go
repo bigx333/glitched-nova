@@ -461,6 +461,12 @@ func (s *Store) SetRemoteCaptainMode(ctx context.Context, captainID string, mode
 	return err
 }
 
+// ReplaceRemoteCaptainMode is SetRemoteCaptainMode if the Captain still has was.
+func (s *Store) ReplaceRemoteCaptainMode(ctx context.Context, captainID string, was, mode protocol.PermissionMode) error {
+	_, err := s.WriteTx(ctx, []sqlite.Statement{{SQL: `UPDATE remote_captains SET permission_mode = ? WHERE captain_id = ? AND permission_mode = ?`, Args: []any{string(mode), captainID, string(was)}}})
+	return err
+}
+
 // LowerRemoteCaptainMode lowers what a Captain that is known may do to mode. If
 // it may do less already, that stays.
 func (s *Store) LowerRemoteCaptainMode(ctx context.Context, captainID string, mode protocol.PermissionMode) error {

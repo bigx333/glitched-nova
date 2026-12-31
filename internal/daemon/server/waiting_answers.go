@@ -29,6 +29,13 @@ var (
 
 // sendAnswer sends an answer to a card on hostID, which has to be awake.
 func (s *Server) sendAnswer(ctx context.Context, hostID, commandID string, p protocol.RequestResolveParams) (res protocol.RequestResolveResult, err error) {
+	var captain store.RemoteCaptain
+	if p.Resolution.Access != "" {
+		defer s.accessLocks.Lock(p.ThreadID)() // Changes of a Captain's access go one at a time.
+		if captain, err = s.store.RemoteCaptain(ctx, p.ThreadID); err != nil && !errors.Is(err, store.ErrNotFound) {
+			return res, err
+		}
+	}
 	// An older novad there looks at the ID only.
 	var there protocol.RuntimeRequest
 	if err := s.proxyTypedRPC(ctx, hostID, protocol.MethodRequestGet, protocol.IDParams{ID: p.ID}, &there); err != nil {
@@ -48,33 +55,25 @@ func (s *Server) sendAnswer(ctx context.Context, hostID, commandID string, p pro
 	}
 	// An older novad there doesn't say that it was closed.
 	res.AlreadyAnswered = res.AlreadyAnswered || there.Status != protocol.RequestStatusPending && !res.Answered
-	if err == nil && res.Answered && p.Resolution.Access != "" {
-		err = s.noteCaptainMode(context.WithoutCancel(ctx), hostID, p.ThreadID)
+	if err == nil && res.Answered && captain.HostID != "" {
+		err = s.notePickedAccess(context.WithoutCancel(ctx), hostID, p.ThreadID, captain.PermissionMode, p.Resolution.Access)
 	}
 	return res, err
 }
 
-// noteCaptainMode records what a Captain on hostID may do now, by what its
-// machine says: the agent can have refused the answer, or this is an old one sent
-// again. It asks until nothing has changed while it recorded that.
-func (s *Server) noteCaptainMode(ctx context.Context, hostID, threadID string) error {
-	if _, err := s.store.RemoteCaptain(ctx, threadID); errors.Is(err, store.ErrNotFound) {
+// notePickedAccess records that the Captain on hostID has the access picked, which
+// the user gave it with a plan, if the hub still has was for it. Its machine has
+// to say so too: the agent can have refused the answer, or this is an old one sent
+// again after another change. What a machine says never gives more by itself.
+func (s *Server) notePickedAccess(ctx context.Context, hostID, captainID string, was, picked protocol.PermissionMode) error {
+	var now protocol.Thread
+	if err := s.proxyTypedRPC(ctx, hostID, protocol.MethodThreadGet, protocol.IDParams{ID: captainID}, &now); err != nil {
+		return err
+	}
+	if cmp.Or(now.PermissionMode, now.DefaultAccess) != picked {
 		return nil
 	}
-	for noted := protocol.PermissionMode(""); ; {
-		var now protocol.Thread
-		if err := s.proxyTypedRPC(ctx, hostID, protocol.MethodThreadGet, protocol.IDParams{ID: threadID}, &now); err != nil {
-			return err
-		}
-		mode := cmp.Or(now.PermissionMode, now.DefaultAccess, protocol.PermissionSupervised)
-		if mode == noted {
-			return nil
-		}
-		if err := s.store.SetRemoteCaptainMode(ctx, threadID, mode); err != nil {
-			return err
-		}
-		noted = mode
-	}
+	return s.store.ReplaceRemoteCaptainMode(ctx, captainID, was, picked)
 }
 
 // takesPlanAccess refuses a machine that would carry out a plan with another
