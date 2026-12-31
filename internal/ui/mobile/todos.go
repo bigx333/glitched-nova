@@ -28,13 +28,14 @@ func todoStatusLine(st *state.AppState, threadID string) string {
 }
 
 // renderTodoStrip is the line above a chat with the progress of the agent's
-// to-dos, which opens the list. It shows only if there is one.
+// to-dos, which opens the list. It shows only while something is left; the
+// thread menu always has the list.
 func renderTodoStrip(st *state.AppState, s *Shell, threadID string) {
 	if threadID == "" {
 		return
 	}
 	todos := func() []protocol.TodoItem { return chatTodos(st, threadID) }
-	ui.Show(func() bool { return len(todos()) > 0 }, func() {
+	ui.Show(func() bool { return state.TodosLeft(todos()) }, func() {
 		strip := ui.Column().Key("mobile-todo-strip").
 			Style(mygostyle.Width(mygostyle.Fill), mygostyle.NoShrink(true), mygostyle.Background(func() mygostyle.Color { return theme.Current().Panel }))
 		strip.Children(func() {

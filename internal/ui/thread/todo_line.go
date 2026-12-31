@@ -34,10 +34,7 @@ func renderTodoLine(st *state.AppState, threadID string) {
 		th := thread()
 		return state.TodoLine(th.Todos, th.AtWork())
 	}
-	ui.Show(func() bool {
-		done, total := state.TodoProgress(thread().Todos)
-		return total > done
-	}, func() {
+	ui.Show(func() bool { return state.TodosLeft(thread().Todos) }, func() {
 		row := ui.ButtonBase().Key("chat-todos-" + threadID).
 			Label(func() string {
 				done, total := state.TodoProgress(thread().Todos)

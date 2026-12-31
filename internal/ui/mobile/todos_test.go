@@ -90,8 +90,8 @@ func TestPhoneTodosFollowTheAgent(t *testing.T) {
 	next[1].Status, next[2].Status = "completed", "completed"
 	set(next)
 	wantTodo(t, tt, "Run the tests", "Done")
-	if !tt.HasText("All done") || !tt.HasText("3/3") {
-		t.Errorf("not shown as finished; texts=%q", tt.Texts())
+	if tt.HasText("3/3") {
+		t.Errorf("the line above the chat stays when everything is done; texts=%q", tt.Texts())
 	}
 	set(nil)
 	if tt.HasText("Run the tests") || !tt.HasText("The agent has no to-dos now.") {

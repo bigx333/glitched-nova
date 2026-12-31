@@ -27,12 +27,13 @@ func TestTodoLine(t *testing.T) {
 	}{
 		{todoList("completed", "pending", "in_progress"), "a in_progress one", "2 left"},
 		{todoList("completed", "canceled", "pending"), "a pending one", "1 left"},
-		{todoList("completed", "canceled"), "All done", "All done"},
-		{todoList("canceled"), "Canceled", "Canceled"},
 	} {
 		if a, q := TodoLine(tc.todos, true), TodoLine(tc.todos, false); a != tc.atWork || q != tc.quiet {
 			t.Errorf("%+v: %q and %q, want %q and %q", tc.todos, a, q, tc.atWork, tc.quiet)
 		}
+	}
+	if TodosLeft(todoList("completed", "canceled")) || TodosLeft(nil) || !TodosLeft(todoList("completed", "in_progress")) {
+		t.Error("a list with nothing left counts as open, or the other way round")
 	}
 	if _, word := TodoMark("in_progress", false); word != "Open" {
 		t.Errorf("without a run the item is %q", word)

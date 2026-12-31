@@ -26,25 +26,26 @@ func TodoProgress(todos []protocol.TodoItem) (done, total int) {
 // else the next one. When the agent is not at work it names none, as the list
 // may stay as it is, and says how many are left.
 func TodoLine(todos []protocol.TodoItem, atWork bool) string {
-	done, total := TodoProgress(todos)
-	switch {
-	case total > done && !atWork:
+	if !atWork {
+		done, total := TodoProgress(todos)
 		return fmt.Sprintf("%d left", total-done)
-	case total > done:
-		next := ""
-		for _, td := range todos {
-			if td.Status == "in_progress" {
-				return td.Title
-			}
-			if td.Status == "pending" && next == "" {
-				next = td.Title
-			}
-		}
-		return next
-	case done > 0:
-		return "All done"
 	}
-	return "Canceled"
+	next := ""
+	for _, td := range todos {
+		if td.Status == "in_progress" {
+			return td.Title
+		}
+		if td.Status == "pending" && next == "" {
+			next = td.Title
+		}
+	}
+	return next
+}
+
+// TodosLeft reports whether something is left to do. The line shows only then.
+func TodosLeft(todos []protocol.TodoItem) bool {
+	done, total := TodoProgress(todos)
+	return total > done
 }
 
 // TodoMark returns the icon and the word for an item's status. An item is only
