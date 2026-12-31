@@ -169,8 +169,10 @@ type idleCompactMockAdapter struct {
 	mu            sync.Mutex
 	compactCalls  []provider.SessionRequest
 	compactInputs []provider.TurnInput
-	compactBlock  chan struct{} // optional block while inside silent /compact
-	compactEnter  chan struct{} // optional signal when silent /compact begins
+	compactBlock  chan struct{}            // optional block while inside silent /compact
+	compactEnter  chan struct{}            // optional signal when silent /compact begins
+	compactHow    *provider.CompactedEvent // optional answer to a silent /compact
+	compactError  string                   // how the turn of a silent /compact ends
 	preempted     atomic.Bool
 }
 
@@ -274,6 +276,12 @@ func (s *idleCompactMockSession) SendTurn(ctx context.Context, input provider.Tu
 					return
 				}
 			}
+			s.adapter.mu.Lock()
+			how, turnError := s.adapter.compactHow, s.adapter.compactError
+			s.adapter.mu.Unlock()
+			if how != nil {
+				s.emit(provider.AgentEvent{Kind: provider.EventCompacted, Compacted: how})
+			}
 			if input.Compact {
 				s.emit(provider.AgentEvent{Kind: provider.EventCompacted, Compacted: &provider.CompactedEvent{}})
 			}
@@ -285,7 +293,7 @@ func (s *idleCompactMockSession) SendTurn(ctx context.Context, input provider.Tu
 			})
 			s.emit(provider.AgentEvent{
 				Kind:          provider.EventTurnCompleted,
-				TurnCompleted: &provider.TurnCompletedEvent{TurnID: input.TurnID, Outcome: "settled"},
+				TurnCompleted: &provider.TurnCompletedEvent{TurnID: input.TurnID, Outcome: "settled", Error: turnError},
 			})
 		}()
 		return nil
