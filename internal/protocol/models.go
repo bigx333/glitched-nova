@@ -497,6 +497,17 @@ type TokenUsage struct {
 	EstimatedCostUSD float64 `json:"estimatedCostUsd,omitempty"`
 }
 
+// RunStarter says what a run is about, for its notification. It is empty if that
+// isn't known, as for a run of an older version.
+type RunStarter string
+
+const (
+	// RunByUser: the user's message started the run, or joined it.
+	RunByUser RunStarter = "user"
+	// RunByItself: a report, an agent's message or a schedule started it.
+	RunByItself RunStarter = "automatic"
+)
+
 // Run tracks one execution attempt against a provider adapter inside a thread.
 type Run struct {
 	ID                string      `json:"id"`
@@ -510,6 +521,9 @@ type Run struct {
 	Usage             *TokenUsage `json:"usage,omitempty"`
 	StartedAt         time.Time   `json:"startedAt"`
 	CompletedAt       *time.Time  `json:"completedAt,omitempty"`
+	StartedBy         RunStarter  `json:"startedBy,omitempty"`
+	// Answer is how the agent's last words begin: those after its last tool call.
+	Answer string `json:"answer,omitempty"`
 }
 
 // MessageRole identifies the author of a timeline message.
@@ -780,6 +794,8 @@ type QueuedMessage struct {
 
 	// Settings is nil for a message that was sent without its own.
 	Settings *QueuedSettings `json:"-"`
+	// StartedBy is for the run that the message starts.
+	StartedBy RunStarter `json:"-"`
 }
 
 // QueuedSettings are those that a queued message was sent with. ProviderID,

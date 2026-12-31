@@ -39,7 +39,7 @@ type phoneNotifier struct {
 
 	allowed     func() bool // Not on the UI thread, as ask and show.
 	ask         func() bool
-	show        func(id, title, subtitle, body string) error
+	show        func(id, title, body string) error
 	remove      func(id string)
 	save        func(on bool)
 	keepRunning func(reason string) (release func())
@@ -216,7 +216,7 @@ func (n *phoneNotifier) resume() {
 // tell shows a notification about a thread. Its ID is the link that a tap opens,
 // so a thread has one notification at most.
 // request is the key of the one that it is about, or "".
-func (n *phoneNotifier) tell(threadID, request, title, subtitle, body string) {
+func (n *phoneNotifier) tell(threadID, request, title, body string) {
 	if hub := n.st.ActiveHub.ID; n.push.sends(hub) {
 		if request != "" {
 			n.expect(hub, false, threadID)
@@ -234,7 +234,7 @@ func (n *phoneNotifier) tell(threadID, request, title, subtitle, body string) {
 		n.saveOpen(maps.Clone(n.open))
 	}
 	n.post(func() {
-		if err := n.show(id, title, subtitle, body); err != nil {
+		if err := n.show(id, title, body); err != nil {
 			log.Printf("nova mobile: notification: %v", err)
 		}
 	})

@@ -1397,6 +1397,16 @@ var schemaMigrations = []Migration{
 		},
 	},
 	{
+		Version: 38,
+		Name:    "run_starters",
+		Statements: []string{
+			`ALTER TABLE runs ADD COLUMN started_by TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE runs ADD COLUMN answer TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE queued_messages ADD COLUMN started_by TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE push_outbox ADD COLUMN started_by TEXT NOT NULL DEFAULT ''`,
+		},
+	},
+	{
 		Version:    40,
 		Name:       "runtime_request_files",
 		Statements: []string{`ALTER TABLE runtime_requests ADD COLUMN files_json TEXT`},

@@ -810,13 +810,14 @@ func ConfirmQuitIfActiveRuns(app *mygo.Application, st *state.AppState, onConfir
 	}()
 }
 
-// SendNotification posts a native desktop notification via MyGo.
-func SendNotification(title, subtitle, body, group string) *mygo.Notification {
+// SendNotification posts a native desktop notification via MyGo. id is the link
+// that a click opens. Another one with the same id takes its place.
+func SendNotification(id, title, body, group string) *mygo.Notification {
 	n := mygo.NewNotification(mygo.NotificationOptions{
-		Title:    title,
-		Subtitle: subtitle,
-		Body:     body,
-		Group:    group,
+		ID:    id,
+		Title: title,
+		Body:  body,
+		Group: group,
 	})
 	n.Show()
 	return n

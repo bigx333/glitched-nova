@@ -490,7 +490,7 @@ func (m *launchManager) finish(it *launchItem, th protocol.Thread, err, ctxErr e
 	}
 }
 
-func (s *Server) handleLaunchRPC(req protocol.Request) (any, error) {
+func (s *Server) handleLaunchRPC(ctx context.Context, req protocol.Request) (any, error) {
 	if req.Method == protocol.MethodLaunchList {
 		return protocol.LaunchListResult{Launches: s.launches.list()}, nil
 	}
@@ -504,6 +504,9 @@ func (s *Server) handleLaunchRPC(req protocol.Request) (any, error) {
 		}
 		if p.Crew != nil {
 			return nil, refuse(protocol.ErrCodeInvalidRequest, "crew are started with %s", protocol.MethodCaptainCrewStart)
+		}
+		if p.Thread != nil {
+			p.Thread.StartedBy = startedBy(ctx, p.Thread.StartedBy)
 		}
 		return s.launches.start(p)
 	}
